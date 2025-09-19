@@ -138,14 +138,6 @@ module gnrl_ram_pseudo_dual_axi #(
 
     wire bfifo_full = (bfifo_count == FIFO_DEPTH - 1);
 
-    // 读通道相关信号
-    reg [C_S_AXI_ID_WIDTH-1:0] axi_arid_r;
-    reg [7:0] axi_arlen;
-    reg [7:0] axi_arlen_cntr;
-    reg [1:0] axi_arburst;
-    reg [C_S_AXI_ADDR_WIDTH-1:0] axi_araddr;
-    reg axi_ar_flag;
-
     wire axi_rlast_signal;
 
     // AXI写数据通道处理
@@ -153,41 +145,7 @@ module gnrl_ram_pseudo_dual_axi #(
     wire bvalid;
     wire [1:0] bvalid_resp;
 
-    // 写通道相关信号
-    reg [C_S_AXI_ID_WIDTH-1:0] axi_awid_r;
-    reg [C_S_AXI_ADDR_WIDTH-1:0] axi_awaddr;
-    reg [C_S_AXI_ADDR_WIDTH-1:0] axi_awaddr_next;
-    reg [7:0] axi_awlen;
-    reg [7:0] axi_awlen_cntr;
-    reg [1:0] axi_awburst;
-    reg axi_aw_flag;
-    reg wlast_received;
-    reg wvalid_r;  // 增加一个寄存器保存上一个周期的WVALID
-
-    // 添加burst相关的辅助函数和信号
-    wire [C_S_AXI_ADDR_WIDTH-1:0] wrap_boundary;
-    wire [C_S_AXI_ADDR_WIDTH-1:0] next_addr;
-    wire [C_S_AXI_ADDR_WIDTH-1:0] addr_increment;
-
-    // 读操作的wrap相关信号
-    wire [C_S_AXI_ADDR_WIDTH-1:0] ar_wrap_size;
-    wire ar_wrap_en;
-
-    // 写操作的wrap相关信号  
-    wire [C_S_AXI_ADDR_WIDTH-1:0] aw_wrap_size;
-    wire aw_wrap_en;
-
     reg ram_data_valid;  // RAM数据有效标志
-    // 计算地址增量（基于传输大小）
-    assign addr_increment = (1 << ADDR_LSB);
-
-    // 读操作wrap边界计算
-    assign ar_wrap_size = ((axi_arlen + 1) * addr_increment);
-    assign ar_wrap_en = ((axi_araddr & ar_wrap_size) == ar_wrap_size);
-
-    // 写操作wrap边界计算
-    assign aw_wrap_size = ((axi_awlen + 1) * addr_increment);
-    assign aw_wrap_en = ((axi_awaddr_next & aw_wrap_size) == aw_wrap_size);
 
     // FIFO操作控制：{push, pop}
     assign rd_fifo_op = {
@@ -285,81 +243,21 @@ module gnrl_ram_pseudo_dual_axi #(
         end
     end
 
-    // 读地址通道处理
-    always @(posedge S_AXI_ACLK) begin
-        if (!S_AXI_ARESETN) begin
-            axi_ar_flag    <= 1'b0;
-            axi_arid_r     <= 'b0;
-            axi_araddr     <= 'b0;
-            axi_arlen      <= 8'b0;
-            axi_arburst    <= 2'b0;
-            axi_arlen_cntr <= 8'b0;
-            // 删除 axi_arvalid_r 的复位
-        end else begin
-            // 存储读请求信息
-            if (S_AXI_ARVALID && S_AXI_ARREADY) begin
-                // 保存burst信息用于后续访问
-                axi_ar_flag    <= 1'b1;
-                axi_arid_r     <= S_AXI_ARID;
-                axi_araddr     <= S_AXI_ARADDR + addr_increment;
-                axi_arlen      <= S_AXI_ARLEN;
-                axi_arburst    <= S_AXI_ARBURST;
-                axi_arlen_cntr <= 8'b0;
-            end else begin
-                // 删除 axi_arvalid_r 的赋值
-            end
-
-            // 处理读传输计数和地址更新
-            if (S_AXI_RVALID && S_AXI_RREADY) begin
-                if (axi_arlen_cntr < axi_arlen) begin
-                    axi_arlen_cntr <= axi_arlen_cntr + 1;
-
-                    // 基于burst类型更新下一个读地址
-                    case (axi_arburst)
-                        2'b00: begin  // FIXED burst - 地址保持不变
-                            // axi_araddr保持不变
-                        end
-                        2'b01: begin  // INCR burst - 地址递增
-                            axi_araddr[C_S_AXI_ADDR_WIDTH-1:ADDR_LSB] <= axi_araddr[C_S_AXI_ADDR_WIDTH-1:ADDR_LSB] + 1;
-                            axi_araddr[ADDR_LSB-1:0] <= {ADDR_LSB{1'b0}};
-                        end
-                        2'b10: begin  // Wrapping burst
-                            // The read address wraps when the address reaches wrap boundary
-                            if (ar_wrap_en) begin
-                                axi_araddr <= (axi_araddr - ar_wrap_size);
-                            end else begin
-                                axi_araddr[C_S_AXI_ADDR_WIDTH-1:ADDR_LSB] <= axi_araddr[C_S_AXI_ADDR_WIDTH-1:ADDR_LSB] + 1;
-                                //araddr aligned to 4 byte boundary
-                                axi_araddr[ADDR_LSB-1:0] <= {ADDR_LSB{1'b0}};
-                            end
-                        end
-                        default: begin  // 保留类型，按INCR处理
-                            axi_araddr[C_S_AXI_ADDR_WIDTH-1:ADDR_LSB] <= axi_araddr[C_S_AXI_ADDR_WIDTH-1:ADDR_LSB] + 1;
-                            axi_araddr[ADDR_LSB-1:0] <= {ADDR_LSB{1'b0}};
-                        end
-                    endcase
-
-                end else begin
-                    axi_ar_flag    <= 1'b0;
-                    axi_arlen_cntr <= 8'b0;
-                end
-            end
-        end
-    end
-
-    // 生成RLAST信号的逻辑，如果当前传输计数等于总长度，则表示这是最后一个数据
-    assign axi_rlast_signal = (axi_arlen_cntr == axi_arlen) ? 1'b1 : 1'b0;
+    // 简化的RLAST信号生成逻辑，默认每次读操作都是最后一个数据
+    assign axi_rlast_signal = 1'b1;
 
     // AXI读数据通道信号 - 修改为从数据FIFO读取
     assign S_AXI_RVALID = (rdata_fifo_count > 0) || ram_data_valid;
     assign S_AXI_RID = fifo_arid[rfifo_rd_ptr];
     assign S_AXI_RRESP = 2'b00;  // OKAY
-    assign S_AXI_RLAST = (rdata_fifo_count > 0) ? rdata_fifo_last[rdata_fifo_rd_ptr] : axi_rlast_signal;  // 使用FIFO中保存的最后一个标志
+    assign S_AXI_RLAST = (rdata_fifo_count > 0) ?
+                         rdata_fifo_last[rdata_fifo_rd_ptr] :
+                         axi_rlast_signal;
     assign S_AXI_RDATA = (rdata_fifo_count > 0) ? rdata_fifo[rdata_fifo_rd_ptr] : ram_rdata;
 
     // 添加S_AXI_ARREADY的赋值逻辑
-    // 当地址FIFO未满且当前没有正在进行的BURST传输时才接受新的读请求
-    assign S_AXI_ARREADY = !(rd_fifo_full || rdata_fifo_full) && (axi_arlen_cntr == axi_arlen);
+    // 当地址FIFO未满时才接受新的读请求
+    assign S_AXI_ARREADY = !(rd_fifo_full || rdata_fifo_full);
 
     // 修改S_AXI_AWREADY的赋值逻辑，支持outstanding写入
     // 当写地址FIFO未满时才接受新的写请求
@@ -368,62 +266,7 @@ module gnrl_ram_pseudo_dual_axi #(
     // S_AXI_WREADY始终为1
     assign S_AXI_WREADY = 1'b1;
 
-    // AXI写地址通道处理
-    always @(posedge S_AXI_ACLK) begin
-        if (!S_AXI_ARESETN) begin
-            axi_aw_flag     <= 1'b0;
-            axi_awid_r      <= 'b0;
-            axi_awaddr      <= 'b0;
-            axi_awaddr_next <= 'b0;
-            axi_awlen       <= 8'b0;
-            axi_awlen_cntr  <= 8'b0;
-            axi_awburst     <= 2'b0;
-        end else begin
-            if (S_AXI_AWVALID && S_AXI_AWREADY && !axi_aw_flag) begin
-                axi_aw_flag     <= 1'b1;
-                axi_awid_r      <= S_AXI_AWID;
-                axi_awaddr      <= S_AXI_AWADDR;
-                axi_awaddr_next <= S_AXI_AWADDR;
-                axi_awlen       <= S_AXI_AWLEN;
-                axi_awlen_cntr  <= 8'b0;
-                axi_awburst     <= S_AXI_AWBURST;
-            end else if (S_AXI_WVALID && S_AXI_WREADY && axi_aw_flag) begin
-                if (axi_awlen_cntr < axi_awlen) begin
-                    axi_awlen_cntr <= axi_awlen_cntr + 1;
 
-                    // 基于burst类型更新写地址
-                    case (axi_awburst)
-                        2'b00: begin  // FIXED burst - 地址保持不变
-                            // axi_awaddr_next保持不变
-                        end
-                        2'b01: begin  // INCR burst - 地址递增
-                            axi_awaddr_next[C_S_AXI_ADDR_WIDTH-1:ADDR_LSB] <= axi_awaddr_next[C_S_AXI_ADDR_WIDTH-1:ADDR_LSB] + 1;
-                            axi_awaddr_next[ADDR_LSB-1:0] <= {ADDR_LSB{1'b0}};
-                        end
-                        2'b10: begin  // Wrapping burst
-                            // The write address wraps when the address reaches wrap boundary
-                            if (aw_wrap_en) begin
-                                axi_awaddr_next <= (axi_awaddr_next - aw_wrap_size);
-                            end else begin
-                                axi_awaddr_next[C_S_AXI_ADDR_WIDTH-1:ADDR_LSB] <= axi_awaddr_next[C_S_AXI_ADDR_WIDTH-1:ADDR_LSB] + 1;
-                                //awaddr aligned to 4 byte boundary
-                                axi_awaddr_next[ADDR_LSB-1:0] <= {ADDR_LSB{1'b0}};
-                            end
-                        end
-                        default: begin
-                            axi_awaddr_next[C_S_AXI_ADDR_WIDTH-1:ADDR_LSB] <= axi_awaddr_next[C_S_AXI_ADDR_WIDTH-1:ADDR_LSB] + 1;
-                            axi_awaddr_next[ADDR_LSB-1:0] <= {ADDR_LSB{1'b0}};
-                        end
-                    endcase
-                end
-
-                if (S_AXI_WLAST) begin
-                    axi_aw_flag    <= 1'b0;
-                    axi_awlen_cntr <= 8'b0;
-                end
-            end
-        end
-    end
 
     // 写FIFO处理逻辑
     always @(posedge S_AXI_ACLK) begin
@@ -463,7 +306,7 @@ module gnrl_ram_pseudo_dual_axi #(
     end
 
     assign bvalid      = (S_AXI_WLAST && S_AXI_WVALID && S_AXI_WREADY);
-    assign bvalid_id   = axi_awid_r;
+    assign bvalid_id   = wr_fifo_id[wfifo_rd_ptr];
     assign bvalid_resp = 2'b00;
 
     // 写响应FIFO推入/弹出逻辑，使用bfifo_op控制
@@ -511,27 +354,20 @@ module gnrl_ram_pseudo_dual_axi #(
     assign S_AXI_BRESP = (bfifo_count > 0) ? bfifo_resp[bfifo_rd_ptr] : bvalid_resp;
 
     // 写逻辑连接
-    assign ram_waddr = (wr_fifo_count > 0) ? 
-                       wr_fifo_addr[wfifo_rd_ptr][ADDR_WIDTH-1:0] : 
+    assign ram_waddr = (wr_fifo_count > 0) ?
+                       wr_fifo_addr[wfifo_rd_ptr][ADDR_WIDTH-1:0] :
                        S_AXI_AWADDR[ADDR_WIDTH-1:0];
     assign ram_wdata = S_AXI_WDATA;
     assign ram_we_mask = S_AXI_WSTRB;
-    assign ram_we = (S_AXI_WVALID && S_AXI_WREADY) ? 1'b1 : 1'b0;
-
-    // 读逻辑连接 - 修改为直接使用输入地址、burst地址或FIFO中的地址
-    // 当有新的地址有效时，直接使用输入地址；
-    // 当处于burst传输中时，使用axi_araddr；
-    // 其他情况使用FIFO中的地址
-    assign ram_raddr = (S_AXI_ARVALID && S_AXI_ARREADY) ? 
-                       S_AXI_ARADDR[ADDR_WIDTH-1:0] : 
-                       axi_araddr[ADDR_WIDTH-1:0];
+    assign ram_we = (S_AXI_WVALID && S_AXI_WREADY) ? 1'b1 : 1'b0;    // 读逻辑连接 - 直接使用输入地址
+    assign ram_raddr = S_AXI_ARADDR[ADDR_WIDTH-1:0];
 
     always @(posedge S_AXI_ACLK) begin
         if (!S_AXI_ARESETN) begin
             ram_data_valid <= 1'b0;
         end else begin
             // 当有新的读请求时，设置数据有效标志
-            if (S_AXI_ARVALID && S_AXI_ARREADY || (axi_arlen > 0 && axi_arlen_cntr > 0)) begin
+            if (S_AXI_ARVALID && S_AXI_ARREADY) begin
                 ram_data_valid <= 1'b1;
             end else begin
                 ram_data_valid <= 1'b0;  // 清除数据有效标志
