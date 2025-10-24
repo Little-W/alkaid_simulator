@@ -25,25 +25,11 @@
 `include "defines.svh"
 
 // AXI 1对多 Crossbar
-module axi_crossbar #(
-    parameter int IMEM_ADDR_WIDTH = 16,  // IMEM地址宽度
-    parameter int DMEM_ADDR_WIDTH = 16,  // DMEM地址宽度
-    parameter int DATA_WIDTH      = 32,  // RAM数据宽度
-
+module axi_slave_demux #(
     // AXI接口参数
     parameter int C_AXI_ID_WIDTH   = 2,   // AXI ID宽度
     parameter int C_AXI_DATA_WIDTH = 32,  // AXI数据宽度
-    parameter int C_AXI_ADDR_WIDTH = 32,  // AXI地址宽度
-
-    // APB AXI-Lite接口参数
-    parameter int C_OM0_AXI_ADDR_WIDTH = 32,  // APB AXI-Lite 地址宽度
-    parameter int C_OM0_AXI_DATA_WIDTH = 32,  // APB AXI-Lite 数据宽度
-    // CLINT AXI-Lite接口参数
-    parameter int C_OM1_AXI_ADDR_WIDTH = 32,  // CLINT AXI-Lite 地址宽度
-    parameter int C_OM1_AXI_DATA_WIDTH = 32,  // CLINT AXI-Lite 数据宽度
-    // PLIC AXI-Lite接口参数
-    parameter int C_OM2_AXI_ADDR_WIDTH = 32,  // PLIC AXI-Lite 地址宽度
-    parameter int C_OM2_AXI_DATA_WIDTH = 32   // PLIC AXI-Lite 数据宽度
+    parameter int C_AXI_ADDR_WIDTH = 32   // AXI地址宽度
 ) (
     // 全局信号
     input wire clk,   // 时钟信号
@@ -101,72 +87,72 @@ module axi_crossbar #(
     input  wire                        S_AXI_RREADY,
 
     // APB AXI-lite 接口
-    output wire                                  OM0_AXI_ACLK,
-    output wire                                  OM0_AXI_ARESETN,
-    output wire [    C_OM0_AXI_ADDR_WIDTH-1 : 0] OM0_AXI_AWADDR,
-    output wire [                         2 : 0] OM0_AXI_AWPROT,
-    output wire                                  OM0_AXI_AWVALID,
-    input  wire                                  OM0_AXI_AWREADY,
-    output wire [    C_OM0_AXI_DATA_WIDTH-1 : 0] OM0_AXI_WDATA,
-    output wire [(C_OM0_AXI_DATA_WIDTH/8)-1 : 0] OM0_AXI_WSTRB,
-    output wire                                  OM0_AXI_WVALID,
-    input  wire                                  OM0_AXI_WREADY,
-    input  wire [                         1 : 0] OM0_AXI_BRESP,
-    input  wire                                  OM0_AXI_BVALID,
-    output wire                                  OM0_AXI_BREADY,
-    output wire [    C_OM0_AXI_ADDR_WIDTH-1 : 0] OM0_AXI_ARADDR,
-    output wire [                         2 : 0] OM0_AXI_ARPROT,
-    output wire                                  OM0_AXI_ARVALID,
-    input  wire                                  OM0_AXI_ARREADY,
-    input  wire [    C_OM0_AXI_DATA_WIDTH-1 : 0] OM0_AXI_RDATA,
-    input  wire [                         1 : 0] OM0_AXI_RRESP,
-    input  wire                                  OM0_AXI_RVALID,
-    output wire                                  OM0_AXI_RREADY,
+    output wire                                OM0_AXI_ACLK,
+    output wire                                OM0_AXI_ARESETN,
+    output wire [  C_AXI_ADDR_WIDTH-1 : 0] OM0_AXI_AWADDR,
+    output wire [                   2 : 0] OM0_AXI_AWPROT,
+    output wire                                OM0_AXI_AWVALID,
+    input  wire                                OM0_AXI_AWREADY,
+    output wire [  C_AXI_DATA_WIDTH-1 : 0] OM0_AXI_WDATA,
+    output wire [(C_AXI_DATA_WIDTH/8)-1 : 0] OM0_AXI_WSTRB,
+    output wire                                OM0_AXI_WVALID,
+    input  wire                                OM0_AXI_WREADY,
+    input  wire [                   1 : 0] OM0_AXI_BRESP,
+    input  wire                                OM0_AXI_BVALID,
+    output wire                                OM0_AXI_BREADY,
+    output wire [  C_AXI_ADDR_WIDTH-1 : 0] OM0_AXI_ARADDR,
+    output wire [                   2 : 0] OM0_AXI_ARPROT,
+    output wire                                OM0_AXI_ARVALID,
+    input  wire                                OM0_AXI_ARREADY,
+    input  wire [  C_AXI_DATA_WIDTH-1 : 0] OM0_AXI_RDATA,
+    input  wire [                   1 : 0] OM0_AXI_RRESP,
+    input  wire                                OM0_AXI_RVALID,
+    output wire                                OM0_AXI_RREADY,
     // CLINT AXI-lite 接口
-    output wire                                  OM1_AXI_ACLK,
-    output wire                                  OM1_AXI_ARESETN,
-    output wire [    C_OM1_AXI_ADDR_WIDTH-1 : 0] OM1_AXI_AWADDR,
-    output wire [                         2 : 0] OM1_AXI_AWPROT,
-    output wire                                  OM1_AXI_AWVALID,
-    input  wire                                  OM1_AXI_AWREADY,
-    output wire [    C_OM1_AXI_DATA_WIDTH-1 : 0] OM1_AXI_WDATA,
-    output wire [(C_OM1_AXI_DATA_WIDTH/8)-1 : 0] OM1_AXI_WSTRB,
-    output wire                                  OM1_AXI_WVALID,
-    input  wire                                  OM1_AXI_WREADY,
-    input  wire [                         1 : 0] OM1_AXI_BRESP,
-    input  wire                                  OM1_AXI_BVALID,
-    output wire                                  OM1_AXI_BREADY,
-    output wire [    C_OM1_AXI_ADDR_WIDTH-1 : 0] OM1_AXI_ARADDR,
-    output wire [                         2 : 0] OM1_AXI_ARPROT,
-    output wire                                  OM1_AXI_ARVALID,
-    input  wire                                  OM1_AXI_ARREADY,
-    input  wire [    C_OM1_AXI_DATA_WIDTH-1 : 0] OM1_AXI_RDATA,
-    input  wire [                         1 : 0] OM1_AXI_RRESP,
-    input  wire                                  OM1_AXI_RVALID,
-    output wire                                  OM1_AXI_RREADY,
+    output wire                                OM1_AXI_ACLK,
+    output wire                                OM1_AXI_ARESETN,
+    output wire [  C_AXI_ADDR_WIDTH-1 : 0] OM1_AXI_AWADDR,
+    output wire [                   2 : 0] OM1_AXI_AWPROT,
+    output wire                                OM1_AXI_AWVALID,
+    input  wire                                OM1_AXI_AWREADY,
+    output wire [  C_AXI_DATA_WIDTH-1 : 0] OM1_AXI_WDATA,
+    output wire [(C_AXI_DATA_WIDTH/8)-1 : 0] OM1_AXI_WSTRB,
+    output wire                                OM1_AXI_WVALID,
+    input  wire                                OM1_AXI_WREADY,
+    input  wire [                   1 : 0] OM1_AXI_BRESP,
+    input  wire                                OM1_AXI_BVALID,
+    output wire                                OM1_AXI_BREADY,
+    output wire [  C_AXI_ADDR_WIDTH-1 : 0] OM1_AXI_ARADDR,
+    output wire [                   2 : 0] OM1_AXI_ARPROT,
+    output wire                                OM1_AXI_ARVALID,
+    input  wire                                OM1_AXI_ARREADY,
+    input  wire [  C_AXI_DATA_WIDTH-1 : 0] OM1_AXI_RDATA,
+    input  wire [                   1 : 0] OM1_AXI_RRESP,
+    input  wire                                OM1_AXI_RVALID,
+    output wire                                OM1_AXI_RREADY,
 
     // PLIC AXI-lite 接口
-    output wire                                  OM2_AXI_ACLK,
-    output wire                                  OM2_AXI_ARESETN,
-    output wire [    C_OM2_AXI_ADDR_WIDTH-1 : 0] OM2_AXI_AWADDR,
-    output wire [                         2 : 0] OM2_AXI_AWPROT,
-    output wire                                  OM2_AXI_AWVALID,
-    input  wire                                  OM2_AXI_AWREADY,
-    output wire [    C_OM2_AXI_DATA_WIDTH-1 : 0] OM2_AXI_WDATA,
-    output wire [(C_OM2_AXI_DATA_WIDTH/8)-1 : 0] OM2_AXI_WSTRB,
-    output wire                                  OM2_AXI_WVALID,
-    input  wire                                  OM2_AXI_WREADY,
-    input  wire [                         1 : 0] OM2_AXI_BRESP,
-    input  wire                                  OM2_AXI_BVALID,
-    output wire                                  OM2_AXI_BREADY,
-    output wire [    C_OM2_AXI_ADDR_WIDTH-1 : 0] OM2_AXI_ARADDR,
-    output wire [                         2 : 0] OM2_AXI_ARPROT,
-    output wire                                  OM2_AXI_ARVALID,
-    input  wire                                  OM2_AXI_ARREADY,
-    input  wire [    C_OM2_AXI_DATA_WIDTH-1 : 0] OM2_AXI_RDATA,
-    input  wire [                         1 : 0] OM2_AXI_RRESP,
-    input  wire                                  OM2_AXI_RVALID,
-    output wire                                  OM2_AXI_RREADY,
+    output wire                                OM2_AXI_ACLK,
+    output wire                                OM2_AXI_ARESETN,
+    output wire [  C_AXI_ADDR_WIDTH-1 : 0] OM2_AXI_AWADDR,
+    output wire [                   2 : 0] OM2_AXI_AWPROT,
+    output wire                                OM2_AXI_AWVALID,
+    input  wire                                OM2_AXI_AWREADY,
+    output wire [  C_AXI_DATA_WIDTH-1 : 0] OM2_AXI_WDATA,
+    output wire [(C_AXI_DATA_WIDTH/8)-1 : 0] OM2_AXI_WSTRB,
+    output wire                                OM2_AXI_WVALID,
+    input  wire                                OM2_AXI_WREADY,
+    input  wire [                   1 : 0] OM2_AXI_BRESP,
+    input  wire                                OM2_AXI_BVALID,
+    output wire                                OM2_AXI_BREADY,
+    output wire [  C_AXI_ADDR_WIDTH-1 : 0] OM2_AXI_ARADDR,
+    output wire [                   2 : 0] OM2_AXI_ARPROT,
+    output wire                                OM2_AXI_ARVALID,
+    input  wire                                OM2_AXI_ARREADY,
+    input  wire [  C_AXI_DATA_WIDTH-1 : 0] OM2_AXI_RDATA,
+    input  wire [                   1 : 0] OM2_AXI_RRESP,
+    input  wire                                OM2_AXI_RVALID,
+    output wire                                OM2_AXI_RREADY,
 
     // IMEM AXI接口 (指令存储器)
     // 写地址通道

@@ -491,10 +491,7 @@ module alioth_soc_top (
     wire                           OM2_AXI_RREADY;
 
     // AXI 互连模块例化
-    axi_interconnect #(
-        .IMEM_ADDR_WIDTH(`ITCM_ADDR_WIDTH),
-        .DMEM_ADDR_WIDTH(`DTCM_ADDR_WIDTH)
-    ) u_axi_interconnect (
+    axi_interconnect u_axi_interconnect (
         .clk  (clk),
         .rst_n(rst_n),
 
