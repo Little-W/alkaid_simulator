@@ -25,7 +25,7 @@ module plic_priority_arbiter #(
     logic [NUM_STAGES:0] valid_regs;
 
     // 计算输入是否有效
-    always_ff @(posedge clk or negedge rst_n) begin
+    always_ff @(posedge clk) begin
         if (!rst_n) valid_regs[0] <= 1'b0;
         else valid_regs[0] <= |valid_in;
     end
@@ -34,7 +34,7 @@ module plic_priority_arbiter #(
     genvar vstage;
     generate
         for (vstage = 0; vstage < NUM_STAGES; vstage = vstage + 1) begin : valid_regsline
-            always_ff @(posedge clk or negedge rst_n) begin
+            always_ff @(posedge clk) begin
                 if (!rst_n) valid_regs[vstage+1] <= 1'b0;
                 else valid_regs[vstage+1] <= valid_regs[vstage];
             end
@@ -45,14 +45,14 @@ module plic_priority_arbiter #(
     genvar i;
     generate
         for (i = 0; i < NUM_SOURCES; i = i + 1) begin : stage0_initial
-            always_ff @(posedge clk or negedge rst_n) begin
+            always_ff @(posedge clk) begin
                 if (!rst_n) pri_regs[0][i] <= 8'd0;
                 else pri_regs[0][i] <= valid_in[i] ? pri_in[i] : 8'd0;
             end
             assign id_regs[0][i] = i;
         end
         for (i = NUM_SOURCES; i < MAX_SOURCES_POW2; i = i + 1) begin : stage0_pad
-            always_ff @(posedge clk or negedge rst_n) begin
+            always_ff @(posedge clk) begin
                 if (!rst_n) pri_regs[0][i] <= 8'd0;
                 else pri_regs[0][i] <= 8'd0;
             end
@@ -84,7 +84,7 @@ module plic_priority_arbiter #(
                 assign next_id  = (pri_l > pri_r) ? id_l : (pri_r > pri_l) ? id_r : id_l;
 
                 // 注册每个阶段的结果到下一级
-                always_ff @(posedge clk or negedge rst_n) begin
+                always_ff @(posedge clk) begin
                     if (!rst_n) begin
                         pri_regs[stage+1][j] <= 8'd0;
                         id_regs[stage+1][j]  <= '0;
@@ -104,13 +104,13 @@ module plic_priority_arbiter #(
     // 初始化第一级输入 - 固定优先级
     generate
         for (i = 0; i < NUM_SOURCES; i = i + 1) begin : fixed_stage0_initial
-            always_ff @(posedge clk or negedge rst_n) begin
+            always_ff @(posedge clk) begin
                 if (!rst_n) fixed_id_regs[0][i] <= {ID_WIDTH{1'b1}};
                 else fixed_id_regs[0][i] <= valid_in[i] ? i : {ID_WIDTH{1'b1}};
             end
         end
         for (i = NUM_SOURCES; i < MAX_SOURCES_POW2; i = i + 1) begin : fixed_stage0_pad
-            always_ff @(posedge clk or negedge rst_n) begin
+            always_ff @(posedge clk) begin
                 if (!rst_n) fixed_id_regs[0][i] <= {ID_WIDTH{1'b1}};
                 else fixed_id_regs[0][i] <= {ID_WIDTH{1'b1}};
             end
@@ -131,7 +131,7 @@ module plic_priority_arbiter #(
                 wire [ID_WIDTH-1:0] next_id;
                 assign next_id = (id_l < id_r) ? id_l : id_r;
 
-                always_ff @(posedge clk or negedge rst_n) begin
+                always_ff @(posedge clk) begin
                     if (!rst_n) fixed_id_regs[stage+1][j] <= {ID_WIDTH{1'b1}};
                     else fixed_id_regs[stage+1][j] <= next_id;
                 end
@@ -153,7 +153,7 @@ module plic_priority_arbiter #(
     // all_pri_equal流水线寄存器
     logic [NUM_STAGES:0] all_pri_equal_regs;
 
-    always_ff @(posedge clk or negedge rst_n) begin
+    always_ff @(posedge clk) begin
         if (!rst_n) all_pri_equal_regs[0] <= 1'b0;
         else all_pri_equal_regs[0] <= all_pri_equal;
     end
@@ -161,7 +161,7 @@ module plic_priority_arbiter #(
     genvar estage;
     generate
         for (estage = 0; estage < NUM_STAGES; estage = estage + 1) begin : all_pri_equal_pipeline
-            always_ff @(posedge clk or negedge rst_n) begin
+            always_ff @(posedge clk) begin
                 if (!rst_n) all_pri_equal_regs[estage+1] <= 1'b0;
                 else all_pri_equal_regs[estage+1] <= all_pri_equal_regs[estage];
             end

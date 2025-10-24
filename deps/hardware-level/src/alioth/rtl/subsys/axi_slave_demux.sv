@@ -436,7 +436,7 @@ module axi_slave_demux #(
     wire [5:0] active_b_nxt = has_active_b_nxt;  // 写响应通道下一周期激活状态
 
     // 读通道优先权切换逻辑 - case实现
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (!rst_n) begin
             slave_sel_r <= 6'b000001;
         end else begin
@@ -454,7 +454,7 @@ module axi_slave_demux #(
     end
 
     // 写响应通道优先权切换逻辑 - 使用b通道nxt信号
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (!rst_n) begin
             slave_sel_b <= 6'b000001;
         end else begin
@@ -472,7 +472,7 @@ module axi_slave_demux #(
     end
 
     // 写数据通道优先权切换逻辑 - 使用w通道nxt信号
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (!rst_n) begin
             slave_sel_w <= 6'b000001;
         end else begin

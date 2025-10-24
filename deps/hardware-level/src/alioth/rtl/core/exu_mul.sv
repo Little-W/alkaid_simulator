@@ -107,7 +107,7 @@ module exu_mul (
     // Buffer写入条件 - 当流水线暂停时需要buffer
     wire buffer_write_en = is_mul_op && ctrl_stall;
 
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (!rst_n) begin
             buffer_req_valid    <= 1'b0;
             waddr_buffer        <= {`REG_ADDR_WIDTH{1'b0}};

@@ -405,7 +405,7 @@ module exu_lsu #(
     wire [3:0] mem_wmask_out = !write_fifo_empty ? write_fifo_strb[write_fifo_rd_ptr] : effective_mem_wmask_i;
 
     // 输入请求FIFO更新逻辑 - 简化为普通32位指令处理
-    always_ff @(posedge clk or negedge rst_n) begin
+    always_ff @(posedge clk) begin
         if (!rst_n) begin
             input_fifo_wr_ptr <= {INPUT_FIFO_PTR_WIDTH{1'b0}};
             input_fifo_rd_ptr <= {INPUT_FIFO_PTR_WIDTH{1'b0}};
@@ -483,7 +483,7 @@ module exu_lsu #(
     end
 
     // 合并读请求类型FIFO - 更新64位支持
-    always_ff @(posedge clk or negedge rst_n) begin
+    always_ff @(posedge clk) begin
         if (!rst_n) begin
             read_fifo_wr_ptr <= {FIFO_PTR_WIDTH{1'b0}};
             read_fifo_rd_ptr <= {FIFO_PTR_WIDTH{1'b0}};
@@ -546,7 +546,7 @@ module exu_lsu #(
     end
 
     // 合并写数据通道FIFO
-    always_ff @(posedge clk or negedge rst_n) begin
+    always_ff @(posedge clk) begin
         if (!rst_n) begin
             write_fifo_wr_ptr <= {FIFO_PTR_WIDTH{1'b0}};
             write_fifo_rd_ptr <= {FIFO_PTR_WIDTH{1'b0}};

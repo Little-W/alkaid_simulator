@@ -69,7 +69,7 @@ module plic (
     reg [`PLIC_NUM_SOURCES-1:0] irq_sources_r; // 新增打一拍寄存器
 
     // irq_sources打一拍
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (!rst_n)
             irq_sources_r <= {`PLIC_NUM_SOURCES{1'b0}};
         else
@@ -82,7 +82,7 @@ module plic (
     end
 
     // valid_mask打一拍
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (!rst_n) valid_mask_r <= {`PLIC_NUM_SOURCES{1'b0}};
         else valid_mask_r <= valid_mask;
     end
@@ -93,7 +93,7 @@ module plic (
         irq_id_next    = arbiter_max_id;
     end
 
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (!rst_n) begin
             irq_id    <= {($clog2(`PLIC_NUM_SOURCES)) {1'b0}};
             irq_valid <= 1'b0;
@@ -117,7 +117,7 @@ module plic (
     end
 
     // 写操作
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (!rst_n) begin
             int_en <= {`PLIC_NUM_SOURCES{1'b0}};
             for (i = 0; i < `PLIC_NUM_SOURCES; i = i + 1) int_pri[i] <= 8'd0;

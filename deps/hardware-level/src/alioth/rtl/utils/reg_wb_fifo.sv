@@ -69,7 +69,7 @@ module reg_wb_fifo #(
     wire [1:0] fifo_op = {push, pop};
 
     // FIFO操作逻辑
-    always_ff @(posedge clk or negedge rst_n) begin
+    always_ff @(posedge clk) begin
         if (!rst_n) begin
             wr_ptr <= '0;
             rd_ptr <= '0;

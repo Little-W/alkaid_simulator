@@ -103,7 +103,7 @@ module hdu (
     endgenerate
 
     // RAW冒险掩码更新
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (~rst_n) begin
             alu_raw_mask    <= 8'hFF;
             alu_raw_mask_id <= 3'd0;
@@ -142,7 +142,7 @@ module hdu (
           ~fifo_valid[7] ? 7 : 0 ) : 0;
 
     // 更新FIFO
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (~rst_n) begin
             // 复位时清空FIFO
             for (int i = 0; i < 8; i = i + 1) begin

@@ -58,7 +58,7 @@ module tb_top;
     wire [31:0] current_instructions = csr_instret[31:0];
 
     // 周期计数器 - 简化为只更新last_pc
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (!rst_n) begin
             last_pc <= 32'b0;
         end else begin
@@ -87,7 +87,7 @@ module tb_top;
     end
 
     // 超时监控 - 使用CSR的cycle计数
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (!rst_n) begin
             // Reset logic
         end else begin

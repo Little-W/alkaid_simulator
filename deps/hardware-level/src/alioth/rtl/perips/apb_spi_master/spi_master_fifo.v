@@ -43,7 +43,7 @@ module spi_master_fifo
     assign full = (elements == BUFFER_DEPTH);
     assign elements_o = elements;
     
-    always @(posedge clk_i or negedge rst_ni) begin : elements_sequential
+    always @(posedge clk_ii) begin : elements_sequential
         if (rst_ni == 1'b0)
             elements <= 0;
         else if (clr_i)
@@ -61,7 +61,7 @@ module spi_master_fifo
     end
 
 
-    always @(posedge clk_i or negedge rst_ni) begin : buffers_sequential
+    always @(posedge clk_ii) begin : buffers_sequential
         if (rst_ni == 1'b0) begin
             for (loop1 = 0; loop1 < BUFFER_DEPTH; loop1 = loop1 + 1)
                 buffer[loop1] <= 0;
@@ -72,7 +72,7 @@ module spi_master_fifo
     end
 
 
-    always @(posedge clk_i or negedge rst_ni) begin : sequential
+    always @(posedge clk_ii) begin : sequential
         if (rst_ni == 1'b0) begin
             pointer_out <= 0;
             pointer_in  <= 0;
