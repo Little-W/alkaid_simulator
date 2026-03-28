@@ -65,4 +65,17 @@ module ifu_ifetch (
         .qout (pc_o)
     );
 
+    // always_ff @(posedge clk) begin
+    //     if (rst_n && (jump_flag_i || stall_pc_actual || pc_o == `ZeroWord)) begin
+    //         $display("IFU pc=0x%08x next=0x%08x jump=%0d jaddr=0x%08x stall=%0d axi_ready=%0d", 
+    //             pc_o, pc_nxt, jump_flag_i, jump_addr_i, stall_pc_actual, axi_arready_i);
+    //         $display("IFU fetch rst=%0d jump=%0d stall_req=%0d axi_block=%0d",
+    //             rst_n, jump_flag_i, stall_pc_i, !axi_arready_i);
+    //         $display("IFU fetch hold=%0d misaligned=%0d",
+    //             (pc_nxt == pc_o), pc_misaligned_o);
+    //         $display("IFU fetch cur=%08x nxt=%08x jaddr=%08x pc_plus4=%08x",
+    //             pc_o, pc_nxt, jump_addr_i, pc_o + 32'd4);
+    //     end
+    // end
+
 endmodule

@@ -46,17 +46,25 @@ module plic_priority_arbiter #(
     generate
         for (i = 0; i < NUM_SOURCES; i = i + 1) begin : stage0_initial
             always_ff @(posedge clk) begin
-                if (!rst_n) pri_regs[0][i] <= 8'd0;
-                else pri_regs[0][i] <= valid_in[i] ? pri_in[i] : 8'd0;
+                if (!rst_n) begin
+                    pri_regs[0][i] <= 8'd0;
+                    id_regs[0][i]  <= '0;
+                end else begin
+                    pri_regs[0][i] <= valid_in[i] ? pri_in[i] : 8'd0;
+                    id_regs[0][i]  <= i;
+                end
             end
-            assign id_regs[0][i] = i;
         end
         for (i = NUM_SOURCES; i < MAX_SOURCES_POW2; i = i + 1) begin : stage0_pad
             always_ff @(posedge clk) begin
-                if (!rst_n) pri_regs[0][i] <= 8'd0;
-                else pri_regs[0][i] <= 8'd0;
+                if (!rst_n) begin
+                    pri_regs[0][i] <= 8'd0;
+                    id_regs[0][i]  <= '0;
+                end else begin
+                    pri_regs[0][i] <= 8'd0;
+                    id_regs[0][i]  <= i;
+                end
             end
-            assign id_regs[0][i] = i;
         end
     endgenerate
 
