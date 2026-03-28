@@ -305,7 +305,7 @@ module csr (
     );
 
     gnrl_dff #(
-        .DW(`DOUBLE_REG_WIDTH)
+        .DW(`REG_DATA_WIDTH)
     ) minstret_dff (
         .clk  (clk),
         .rst_n(rst_n),
@@ -314,7 +314,7 @@ module csr (
     );
 
     gnrl_dff #(
-        .DW(`DOUBLE_REG_WIDTH)
+        .DW(`REG_DATA_WIDTH)
     ) minstreth_dff (
         .clk  (clk),
         .rst_n(rst_n),

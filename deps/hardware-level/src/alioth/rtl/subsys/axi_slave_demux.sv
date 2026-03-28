@@ -304,46 +304,36 @@ module axi_slave_demux #(
     localparam int PlicIdx = 4;  // 平台级中断控制器
     localparam int DmIdx = 5;  // 调试模块
 
-    // 基地址数组 - 按索引顺序对应各外设
-    localparam logic [C_AXI_ADDR_WIDTH-1:0] BaseAddr[NumSlaves] = '{
-        `ITCM_BASE_ADDR,  // [0] ITCM
-        `DTCM_BASE_ADDR,  // [1] DTCM
-        `APB_BASE_ADDR,  // [2] APB
-        `CLINT_BASE_ADDR,  // [3] CLINT
-        `PLIC_BASE_ADDR,  // [4] PLIC
-        `DM_BASE_ADDR  // [5] DM
-    };
-
     // ==================== 地址解码逻辑 ====================
     // 读地址解码数组 - [0]:ITCM [1]:DTCM [2]:APB [3]:CLINT [4]:PLIC [5]:DM
     wire [NumSlaves-1:0] addr_decode_r;
-    assign addr_decode_r[ItcmIdx]  = (S_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:`ITCM_ADDR_WIDTH] ==
-                                      BaseAddr[ItcmIdx][C_AXI_ADDR_WIDTH-1:`ITCM_ADDR_WIDTH]);
-    assign addr_decode_r[DtcmIdx]  = (S_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
-                                      BaseAddr[DtcmIdx][C_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH]);
-    assign addr_decode_r[ApbIdx]   = (S_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:`APB_ADDR_WIDTH] ==
-                                      BaseAddr[ApbIdx][C_AXI_ADDR_WIDTH-1:`APB_ADDR_WIDTH]);
-    assign addr_decode_r[ClintIdx] = (S_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:`CLINT_AXI_ADDR_WIDTH] ==
-                                      BaseAddr[ClintIdx][C_AXI_ADDR_WIDTH-1:`CLINT_AXI_ADDR_WIDTH]);
-    assign addr_decode_r[PlicIdx]  = (S_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:`PLIC_AXI_ADDR_WIDTH] ==
-                                      BaseAddr[PlicIdx][C_AXI_ADDR_WIDTH-1:`PLIC_AXI_ADDR_WIDTH]);
-    assign addr_decode_r[DmIdx]    = (S_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:`DM_ADDR_WIDTH] ==
-                                      BaseAddr[DmIdx][C_AXI_ADDR_WIDTH-1:`DM_ADDR_WIDTH]);
+    assign addr_decode_r[ItcmIdx]  = ((S_AXI_ARADDR >> `ITCM_ADDR_WIDTH) ==
+                                      (`ITCM_BASE_ADDR >> `ITCM_ADDR_WIDTH));
+    assign addr_decode_r[DtcmIdx]  = ((S_AXI_ARADDR >> `DTCM_ADDR_WIDTH) ==
+                                      (`DTCM_BASE_ADDR >> `DTCM_ADDR_WIDTH));
+    assign addr_decode_r[ApbIdx]   = ((S_AXI_ARADDR >> `APB_ADDR_WIDTH) ==
+                                      (`APB_BASE_ADDR >> `APB_ADDR_WIDTH));
+    assign addr_decode_r[ClintIdx] = ((S_AXI_ARADDR >> `CLINT_AXI_ADDR_WIDTH) ==
+                                      (`CLINT_BASE_ADDR >> `CLINT_AXI_ADDR_WIDTH));
+    assign addr_decode_r[PlicIdx]  = ((S_AXI_ARADDR >> `PLIC_AXI_ADDR_WIDTH) ==
+                                      (`PLIC_BASE_ADDR >> `PLIC_AXI_ADDR_WIDTH));
+    assign addr_decode_r[DmIdx]    = ((S_AXI_ARADDR >> `DM_ADDR_WIDTH) ==
+                                      (`DM_BASE_ADDR >> `DM_ADDR_WIDTH));
 
     // 写地址解码数组 - [0]:ITCM [1]:DTCM [2]:APB [3]:CLINT [4]:PLIC [5]:DM
     wire [NumSlaves-1:0] addr_decode_w;
-    assign addr_decode_w[ItcmIdx]  = (S_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:`ITCM_ADDR_WIDTH] ==
-                                      BaseAddr[ItcmIdx][C_AXI_ADDR_WIDTH-1:`ITCM_ADDR_WIDTH]);
-    assign addr_decode_w[DtcmIdx]  = (S_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
-                                      BaseAddr[DtcmIdx][C_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH]);
-    assign addr_decode_w[ApbIdx]   = (S_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:`APB_ADDR_WIDTH] ==
-                                      BaseAddr[ApbIdx][C_AXI_ADDR_WIDTH-1:`APB_ADDR_WIDTH]);
-    assign addr_decode_w[ClintIdx] = (S_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:`CLINT_AXI_ADDR_WIDTH] ==
-                                      BaseAddr[ClintIdx][C_AXI_ADDR_WIDTH-1:`CLINT_AXI_ADDR_WIDTH]);
-    assign addr_decode_w[PlicIdx]  = (S_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:`PLIC_AXI_ADDR_WIDTH] ==
-                                      BaseAddr[PlicIdx][C_AXI_ADDR_WIDTH-1:`PLIC_AXI_ADDR_WIDTH]);
-    assign addr_decode_w[DmIdx]    = (S_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:`DM_ADDR_WIDTH] ==
-                                      BaseAddr[DmIdx][C_AXI_ADDR_WIDTH-1:`DM_ADDR_WIDTH]);
+    assign addr_decode_w[ItcmIdx]  = ((S_AXI_AWADDR >> `ITCM_ADDR_WIDTH) ==
+                                      (`ITCM_BASE_ADDR >> `ITCM_ADDR_WIDTH));
+    assign addr_decode_w[DtcmIdx]  = ((S_AXI_AWADDR >> `DTCM_ADDR_WIDTH) ==
+                                      (`DTCM_BASE_ADDR >> `DTCM_ADDR_WIDTH));
+    assign addr_decode_w[ApbIdx]   = ((S_AXI_AWADDR >> `APB_ADDR_WIDTH) ==
+                                      (`APB_BASE_ADDR >> `APB_ADDR_WIDTH));
+    assign addr_decode_w[ClintIdx] = ((S_AXI_AWADDR >> `CLINT_AXI_ADDR_WIDTH) ==
+                                      (`CLINT_BASE_ADDR >> `CLINT_AXI_ADDR_WIDTH));
+    assign addr_decode_w[PlicIdx]  = ((S_AXI_AWADDR >> `PLIC_AXI_ADDR_WIDTH) ==
+                                      (`PLIC_BASE_ADDR >> `PLIC_AXI_ADDR_WIDTH));
+    assign addr_decode_w[DmIdx]    = ((S_AXI_AWADDR >> `DM_ADDR_WIDTH) ==
+                                      (`DM_BASE_ADDR >> `DM_ADDR_WIDTH));
 
     // ==================== 仲裁和选择信号数组 ====================
     // AR通道授权信号数组 - [0]:ITCM [1]:DTCM [2]:APB [3]:CLINT [4]:PLIC [5]:DM

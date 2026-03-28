@@ -10,11 +10,12 @@
 // `define DEBUG_DISPLAY_REGS 1
 
 // ToHost程序地址,用于监控测试是否结束
-`define PC_WRITE_TOHOST 32'h00000040
+`define PC_WRITE_TOHOST 32'h80000040
 
-`define ITCM alioth_soc_top_0.u_cpu_top.u_mems.itcm_inst.ram_inst
+`define ITCM alioth_soc_top_0.u_imem.ram_inst
+`define DTCM alioth_soc_top_0.u_dmem.ram_inst
 
-module tb_top;
+module tb_top ();
     // 定义信号
     reg  clk;
     reg  rst_n;
@@ -25,26 +26,50 @@ module tb_top;
     reg  tdi_i;
     wire tdo_o;
 
+    // UART和GPIO接口信号
+    reg         uart0_rxd_i;
+    wire        uart0_txd_o;
+    reg  [31:0] gpio0_in_i;
+    wire [31:0] gpio0_out_o;
+    wire [31:0] gpio0_dir_o;
+    reg  [31:0] gpio1_in_i;
+    wire [31:0] gpio1_out_o;
+    wire [31:0] gpio1_dir_o;
+
+    // 主时钟64分频，生成低速时钟 lfextclk
+    wire       lfextclk;
+    reg  [5:0] cnt;
+
     // 生成50MHz时钟信号
     always #10 clk = ~clk;
 
     // 通用寄存器访问 - 仅用于错误信息显示
     wire    [   31:0] x3 = alioth_soc_top_0.u_cpu_top.u_gpr.regs[3];
     // 添加通用寄存器监控 - 用于结果判断
-    wire    [   31:0] pc = alioth_soc_top_0.u_cpu_top.u_ifu.u_ifu_ifetch.pc_o;
-    wire    [   63:0] csr_cycle = alioth_soc_top_0.u_cpu_top.u_csr.mcycle[31:0];
+    wire    [   31:0] pc = alioth_soc_top_0.u_cpu_top.u_dispatch.pipe_inst_addr_o;
+    wire    [   31:0] csr_cycle = alioth_soc_top_0.u_cpu_top.u_csr.mcycle[31:0];
+    wire    [   31:0] csr_cycleh = alioth_soc_top_0.u_cpu_top.u_csr.mcycle[63:32];
     wire    [   31:0] csr_instret = alioth_soc_top_0.u_cpu_top.u_csr.minstret[31:0];
+    wire    [   63:0] cycle = {csr_cycleh, csr_cycle};
+    wire    [  10:0] irq_sources = alioth_soc_top_0.u_cpu_top.u_plic.irq_sources;
+    wire              irq_valid = alioth_soc_top_0.u_cpu_top.u_plic.irq_valid;
+    wire              swi = alioth_soc_top_0.u_cpu_top.u_clint.soft_irq;
+    wire              timer_irq = alioth_soc_top_0.u_cpu_top.u_clint.timer_irq;
 
     integer           r;
     reg     [8*300:1] testcase;
     integer           dumpwave;
+    real              ipc;
 
-    // 计算ITCM的深度和字节大小
-    localparam ITCM_DEPTH = (1 << (`ITCM_ADDR_WIDTH - 2));  // ITCM中的字数
-    localparam ITCM_BYTE_SIZE = ITCM_DEPTH * 4;  // 总字节数
+    // 计算ITCM和DTCM的深度和字节大小
+    localparam int unsigned ItcmDepth = (1 << (`ITCM_ADDR_WIDTH - 2));  // ITCM中的字数
+    localparam int unsigned ItcmByteSize = ItcmDepth * 4;  // 总字节数
+    localparam int unsigned DtcmDepth = (1 << (`DTCM_ADDR_WIDTH - 2));  // DTCM中的字数
+    localparam int unsigned DtcmByteSize = DtcmDepth * 4;  // 总字节数
 
-    // 创建与ITCM容量相同的临时字节数组
-    reg [7:0] prog_mem[0:ITCM_BYTE_SIZE-1];  // 注意数组声明顺序调整
+    // 创建与ITCM/DTCM容量相同的临时字节数组
+    reg [7:0] itcm_prog_mem[ItcmByteSize];
+    reg [7:0] dtcm_prog_mem[DtcmByteSize];
     integer i;
 
     // 添加PC监控变量
@@ -65,56 +90,91 @@ module tb_top;
             last_pc <= pc;  // 仍然保留PC变化监测，用于触发to_host判断
         end
     end
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            cnt <= 6'b0;
+        end else begin
+            cnt <= cnt + 1'b1;
+        end
+    end
+    assign lfextclk = cnt[5];
 
-    // PC监控逻辑 - 保留用于测试结束判断
+`ifdef ENABLE_PC_WRITE_TOHOST
     always @(pc) begin
         if (pc == `PC_WRITE_TOHOST && pc != last_pc) begin
             pc_write_to_host_cnt = pc_write_to_host_cnt + 1'b1;
             if (pc_write_to_host_flag == 1'b0) begin
-                pc_write_to_host_cycle = current_cycle;  // 使用CSR获取的cycle值
+                pc_write_to_host_cycle = current_cycle;
                 pc_write_to_host_flag  = 1'b1;
             end
         end
     end
 
-    // 添加异步复位逻辑
     always @(negedge rst_n) begin
         if (!rst_n) begin
-            pc_write_to_host_cnt   = 32'b0;
+            pc_write_to_host_cnt  = 32'b0;
             pc_write_to_host_flag  = 1'b0;
             pc_write_to_host_cycle = 32'b0;
         end
     end
+`endif
 
-    // 超时监控 - 使用CSR的cycle计数
     always @(posedge clk) begin
         if (!rst_n) begin
-            // Reset logic
+            // Reset state handled in initial block.
         end else begin
 `ifndef NO_TIMEOUT
+`ifndef DISABLE_TIMEOUT
             if (current_cycle[20] == 1'b1) begin
                 $display("Time Out !!!");
                 $finish;
             end
 `endif
+`endif
         end
     end
 
-    // 测试用例解析
+    reg [31:0] pc_last;
+    reg [7:0]  pc_stuck_cnt;
+
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            pc_last      <= 32'b0;
+            pc_stuck_cnt <= 8'b0;
+        end else begin
+            if (pc == pc_last) begin
+                pc_stuck_cnt <= pc_stuck_cnt + 1'b1;
+            end else begin
+                pc_stuck_cnt <= 8'b0;
+                pc_last      <= pc;
+            end
+            if (pc_stuck_cnt >= 8'd100) begin
+                $display("PC stuck detection: PC has not changed for 100 cycles,");
+                $display("simulation terminated!");
+                $display("PC value when stuck: 0x%08x", pc_last);
+                $finish;
+            end
+        end
+    end
+
     initial begin
-        // 初始化信号
-        clk                    = 0;
-        rst_n                  = 0;
-        tck_i                  = 0;
-        tms_i                  = 0;
-        tdi_i                  = 0;
+        clk = 0;
+        rst_n = 0;
+        tck_i = 0;
+        tms_i = 0;
+        tdi_i = 0;
+        uart0_rxd_i = 1'b1;
+        gpio0_in_i = 32'b0;
+        gpio1_in_i = 32'b0;
+        cnt = 6'b0;
 
-        // 初始化监控变量
-        pc_write_to_host_cnt   = 0;
-        pc_write_to_host_flag  = 0;
-        pc_write_to_host_cycle = 0;
+`ifdef ENABLE_PC_WRITE_TOHOST
+        pc_write_to_host_cnt  = 32'b0;
+        pc_write_to_host_flag = 1'b0;
+        pc_write_to_host_cycle = 32'b0;
+        last_pc = 32'b0;
+`endif
 
-        // 波形转储
         if ($value$plusargs("dumpwave=%d", dumpwave) && dumpwave != 0) begin
             $dumpfile("tb_top.vcd");
             $dumpvars(0, tb_top);
@@ -123,7 +183,7 @@ module tb_top;
 
         $display("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!");
         if ($value$plusargs("itcm_init=%s", testcase)) begin
-            // 只输出有效的testcase内容
+            $display("TB_TOP: itcm_init=%s", testcase);
             display_testcase_name();
             $display("");
         end else begin
@@ -131,42 +191,64 @@ module tb_top;
             $finish;
         end
 
-        // 从.verilog文件中读取字节数据
-        $readmemh({testcase, ".verilog"}, prog_mem);
-
-        // 复位保持一段时间
-        #100;
-
-        // 处理小端序格式并更新到新的ITCM存储位置
-        for (i = 0; i < ITCM_DEPTH; i = i + 1) begin  // 遍历ITCM的每个字
-            `ITCM.mem_r[i] = {prog_mem[i*4+3], prog_mem[i*4+2], prog_mem[i*4+1], prog_mem[i*4+0]};
+        $display("TB_TOP: clearing temp buffers");
+        for (i = 0; i < ItcmByteSize; i = i + 1) begin
+            itcm_prog_mem[i] = 8'h00;
+        end
+        for (i = 0; i < DtcmByteSize; i = i + 1) begin
+            dtcm_prog_mem[i] = 8'h00;
         end
 
-        $display("Successfully loaded instructions to ITCM");
+        $display("TB_TOP: loading ITCM image");
+        load_split_byte_file({testcase, "_itcm.verilog"}, 1);
+        $display("TB_TOP: loading DTCM image");
+        load_split_byte_file({testcase, "_dtcm.verilog"}, 0);
+
+        $display("TB_TOP: copying into RAMs");
+        #100;
+
+        for (i = 0; i < ItcmDepth; i = i + 1) begin
+            `ITCM.mem_r[i] = {
+                itcm_prog_mem[i*4+3],
+                itcm_prog_mem[i*4+2],
+                itcm_prog_mem[i*4+1],
+                itcm_prog_mem[i*4+0]
+            };
+        end
+
+        for (i = 0; i < DtcmDepth; i = i + 1) begin
+            `DTCM.mem_r[i] = {
+                dtcm_prog_mem[i*4+3],
+                dtcm_prog_mem[i*4+2],
+                dtcm_prog_mem[i*4+1],
+                dtcm_prog_mem[i*4+0]
+            };
+        end
+
+        $display("Successfully loaded instructions to ITCM and data to DTCM");
         $display("ITCM 0x00: %h", `ITCM.mem_r[0]);
         $display("ITCM 0x01: %h", `ITCM.mem_r[1]);
         $display("ITCM 0x02: %h", `ITCM.mem_r[2]);
         $display("ITCM 0x03: %h", `ITCM.mem_r[3]);
         $display("ITCM 0x04: %h", `ITCM.mem_r[4]);
+        $display("DTCM 0x00: %h", `DTCM.mem_r[0]);
+        $display("DTCM 0x01: %h", `DTCM.mem_r[1]);
 
-        // 释放复位
         #100;
         rst_n = 1;
     end
 
-    // 对pc_write_to_host_cnt的变化进行监控
+`ifdef ENABLE_PC_WRITE_TOHOST
     always @(pc_write_to_host_cnt) begin
         if (pc_write_to_host_cnt == 32'd2) begin
-            // 计算IPC - 使用CSR计数器
-            real ipc = (current_instructions > 0 && current_cycle > 0) ? 
-                      (current_instructions * 1.0) / current_cycle : 0.0;
+            ipc = (current_instructions > 0 && current_cycle > 0) ?
+                  (current_instructions * 1.0) / current_cycle : 0.0;
 
             $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
             $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
             $display("~~~~~~~~~~~~~ Test Result Summary ~~~~~~~~~~~~~~~~~~~~~~");
             $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
             $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
-            // 使用处理过的输出代替直接输出testcase
             $write("~TESTCASE: ");
             display_testcase_name();
             $display("~");
@@ -200,15 +282,17 @@ module tb_top;
                 $display("~~~~~~~~~~#       #    #     #    ######~~~~~~~~~~");
                 $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
                 $display("fail testnum = %2d", x3);
-                for (r = 0; r < 32; r = r + 1)
-                $display("x%2d = 0x%x", r, alioth_soc_top_0.u_cpu_top.u_gpr.regs[r]);
+                for (r = 0; r < 32; r = r + 1) begin
+                    $display("x%2d = 0x%x", r, alioth_soc_top_0.u_cpu_top.u_gpr.regs[r]);
+                end
             end
-            // 输出性能指标，方便脚本提取
+
             $display("PERF_METRIC: CYCLES=%-d INSTS=%-d IPC=%.4f", current_cycle,
                      current_instructions, ipc);
             $finish;
         end
     end
+`endif
 
     // 添加一个任务来显示处理过的testcase名称
     task automatic display_testcase_name;
@@ -230,14 +314,54 @@ module tb_top;
             // 如果处于打印模式且碰到结束字符，则停止
             if (printing && (ch == 8'h00 || ch == 8'h0A)) begin
                 printing = 0;
-                // 完成打印
-                break;
             end
 
             // 处于打印模式且有有效字符时输出
             if (printing && ch >= 8'h20) begin
                 $write("%c", ch);
             end
+        end
+    endtask
+
+    task automatic load_split_byte_file;
+        input reg [8*300:1] file_name;
+        input integer        load_itcm;
+        integer              fd;
+        reg     [8*300:1]    line;
+        integer              line_len;
+        integer              current_addr;
+        integer              next_addr;
+        integer              byte_value;
+
+        begin
+            fd = $fopen(file_name, "r");
+            if (fd == 0) begin
+                $display("TB_TOP: failed to open %s", file_name);
+                $finish;
+            end
+
+            current_addr = 0;
+            while (!$feof(fd)) begin
+                line = {8*300{1'b0}};
+                line_len = $fgets(line, fd);
+
+                if ($sscanf(line, "@%h", next_addr) == 1) begin
+                    current_addr = next_addr;
+                end else if ($sscanf(line, "%h", byte_value) == 1) begin
+                    if (load_itcm != 0) begin
+                        if (current_addr < ItcmByteSize) begin
+                            itcm_prog_mem[current_addr] = byte_value[7:0];
+                        end
+                    end else begin
+                        if (current_addr < DtcmByteSize) begin
+                            dtcm_prog_mem[current_addr] = byte_value[7:0];
+                        end
+                    end
+                    current_addr = current_addr + 1;
+                end
+            end
+
+            $fclose(fd);
         end
     endtask
 
@@ -262,8 +386,17 @@ module tb_top;
 
     // 实例化顶层模块
     alioth_soc_top alioth_soc_top_0 (
-        .clk  (clk),
-        .rst_n(rst_n)
+        .clk            (clk),
+        .rst_n          (rst_n),
+        .uart0_rxd_i    (uart0_rxd_i),
+        .uart0_txd_o    (uart0_txd_o),
+        .gpio0_in_i     (gpio0_in_i),
+        .gpio0_out_o    (gpio0_out_o),
+        .gpio0_dir_o    (gpio0_dir_o),
+        .gpio1_in_i     (gpio1_in_i),
+        .gpio1_out_o    (gpio1_out_o),
+        .gpio1_dir_o    (gpio1_dir_o),
+        .low_speed_clk_i(lfextclk)
     );
 
     // 添加可选的寄存器调试输出功能
@@ -297,4 +430,4 @@ module tb_top;
     end
 `endif
 
-endmodule
+endmodule : tb_top

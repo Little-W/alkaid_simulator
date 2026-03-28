@@ -50,10 +50,17 @@ module gnrl_ram #(
 
     // 使用计算出的深度定义存储器
     (* ram_style = "block" *) reg [DATA_WIDTH-1:0] mem_r[0:DEPTH-1];
+    integer init_fd;
 
     initial begin
         if (INIT_MEM) begin
-            $readmemh(INIT_FILE, mem_r);
+            init_fd = $fopen(INIT_FILE, "r");
+            if (init_fd != 0) begin
+                $fclose(init_fd);
+                $readmemh(INIT_FILE, mem_r);
+            end else begin
+                $display("WARNING: %m could not open %s, skip RAM init.", INIT_FILE);
+            end
         end
     end
 
