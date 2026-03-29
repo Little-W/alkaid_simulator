@@ -3,7 +3,7 @@ import platform
 
 # toolchains options
 ARCH='risc-v'
-CPU='alioth'
+CPU='alkaid'
 CROSS_TOOL='gcc'
 
 if os.getenv('RTT_CC'):

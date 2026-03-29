@@ -27,19 +27,19 @@ extern "C"
 #define CPU_FREQ_HZ (SYSTEM_CLOCK)
 #define CPU_FREQ_MHZ (SYSTEM_CLOCK_MHZ)
 
-#define ALIOTH_PERIPH_BASE (0x84000000UL) /*!< Alioth APB Peripherals Base Address */
-#define ALIOTH_CLINT_BASE (0x02000000UL)  /*!< Alioth CLINT Base Address */
-#define ALIOTH_PLIC_BASE (0x0C000000UL)  /*!< Alioth PLIC Base Address */
+#define ALKAID_PERIPH_BASE (0x84000000UL) /*!< Alkaid APB Peripherals Base Address */
+#define ALKAID_CLINT_BASE (0x02000000UL)  /*!< Alkaid CLINT Base Address */
+#define ALKAID_PLIC_BASE (0x0C000000UL)  /*!< Alkaid PLIC Base Address */
 
 /* Peripheral memory map */
-#define PWM_BASE (ALIOTH_PERIPH_BASE + 0x00000)   /*!< (Timer) Base Address */
-#define SPI0_BASE (ALIOTH_PERIPH_BASE + 0x01000)  /*!< (SPI0) Base Address */
-#define I2C0_BASE (ALIOTH_PERIPH_BASE + 0x02000)  /*!< (I2C0) Base Address */
-#define I2C1_BASE (ALIOTH_PERIPH_BASE + 0x03000)  /*!< (I2C1) Base Address */
-#define UART0_BASE (ALIOTH_PERIPH_BASE + 0x04000) /*!< (UART0) Base Address */
-#define UART1_BASE (ALIOTH_PERIPH_BASE + 0x05000) /*!< (UART1) Base Address */
-#define GPIO0_BASE (ALIOTH_PERIPH_BASE + 0x06000) /*!< (GPIO0) Base Address */
-#define GPIO1_BASE (ALIOTH_PERIPH_BASE + 0x07000) /*!< (GPIO1) Base Address */
+#define PWM_BASE (ALKAID_PERIPH_BASE + 0x00000)   /*!< (Timer) Base Address */
+#define SPI0_BASE (ALKAID_PERIPH_BASE + 0x01000)  /*!< (SPI0) Base Address */
+#define I2C0_BASE (ALKAID_PERIPH_BASE + 0x02000)  /*!< (I2C0) Base Address */
+#define I2C1_BASE (ALKAID_PERIPH_BASE + 0x03000)  /*!< (I2C1) Base Address */
+#define UART0_BASE (ALKAID_PERIPH_BASE + 0x04000) /*!< (UART0) Base Address */
+#define UART1_BASE (ALKAID_PERIPH_BASE + 0x05000) /*!< (UART1) Base Address */
+#define GPIO0_BASE (ALKAID_PERIPH_BASE + 0x06000) /*!< (GPIO0) Base Address */
+#define GPIO1_BASE (ALKAID_PERIPH_BASE + 0x07000) /*!< (GPIO1) Base Address */
 
     /**
      * @brief GPIO

@@ -476,6 +476,6 @@
 /* Board extended module Drivers */
 
 /* end of Hardware Drivers Config */
-#define ALIOTH_SOC
+#define ALKAID_SOC
 
 #endif

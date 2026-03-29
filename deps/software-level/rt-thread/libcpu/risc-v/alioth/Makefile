@@ -1,4 +1,4 @@
-# Makefile for libcpu (alioth)
+# Makefile for libcpu (alkaid)
 
 CFLAGS  += -I$(CURDIR)
 ASFLAGS += -I$(CURDIR)

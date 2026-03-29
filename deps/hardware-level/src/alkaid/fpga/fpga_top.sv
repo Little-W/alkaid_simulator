@@ -5,7 +5,7 @@
 // ToHost程序地址,用于监控测试是否结束
 `define PC_WRITE_TOHOST 32'h00000040
 
-`define ITCM alioth_soc_top_0.u_cpu_top.u_mems.u_itcm
+`define ITCM alkaid_soc_top_0.u_cpu_top.u_mems.u_itcm
 
 module fpga_top (
     input  wire       clk,      // 系统时钟
@@ -15,8 +15,8 @@ module fpga_top (
 );
 
     // 通用寄存器访问 - 用于结果判断
-    wire    [   31:0] x3 = alioth_soc_top_0.u_cpu_top.u_gpr.regs[3];
-    wire    [   31:0] pc = alioth_soc_top_0.u_cpu_top.u_ifu.u_ifu_ifetch.pc_o;
+    wire    [   31:0] x3 = alkaid_soc_top_0.u_cpu_top.u_gpr.regs[3];
+    wire    [   31:0] pc = alkaid_soc_top_0.u_cpu_top.u_ifu.u_ifu_ifetch.pc_o;
 
     // 计算ITCM的深度和字节大小
     localparam ITCM_DEPTH = (1 << (`ITCM_ADDR_WIDTH - 2));  // ITCM中的字数
@@ -68,7 +68,7 @@ module fpga_top (
     end
 
     // 实例化顶层模块
-    alioth_soc_top alioth_soc_top_0 (
+    alkaid_soc_top alkaid_soc_top_0 (
         .clk           (clk),
         .rst_n           (rst_n)
     );

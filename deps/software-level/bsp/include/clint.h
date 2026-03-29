@@ -26,7 +26,7 @@ extern "C"
 #define CLINT_MSIP_MSK (0xFFFFFFFFUL)               // Systick timer MSIP value mask
 
 // System timer memory mapping of device
-#define CLINT ((CLINT_Type *)ALIOTH_CLINT_BASE) // Systick configuration struct
+#define CLINT ((CLINT_Type *)ALKAID_CLINT_BASE) // Systick configuration struct
 
     __STATIC_FORCEINLINE void CLINT_SetLoadValue(uint64_t value)
     {

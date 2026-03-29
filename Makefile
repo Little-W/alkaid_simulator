@@ -23,7 +23,7 @@ ASM_SRC_DIR := ${SIM_ROOT_DIR}/c_src
 C_SRC_DIR := ${SIM_ROOT_DIR}/c_src
 RT_THREAD_ROOT := ${SIM_ROOT_DIR}/deps/software-level/rt-thread
 
-alioth:
+alkaid:
 	@mkdir -p ${BUILD_DIR}
 	@if [ ! -h ${BUILD_DIR}/Makefile ] ; \
 	then \
@@ -38,7 +38,7 @@ alioth:
 	fi
 	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON=${SIM_OPTIONS_COMMON} PC_WRITE_TOHOST=0 -C ${BUILD_DIR}
 
-alioth_no_timeout:
+alkaid_no_timeout:
 	@mkdir -p ${BUILD_DIR}
 	@if [ ! -h ${BUILD_DIR}/Makefile ] ; \
 	then \
@@ -55,7 +55,7 @@ alioth_no_timeout:
 	fi
 	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON=${SIM_OPTIONS_COMMON} PC_WRITE_TOHOST=0 ENABLE_UART_SIM=1 -C ${BUILD_DIR}
 
-alioth_test:
+alkaid_test:
 	@mkdir -p ${BUILD_DIR}
 	@if [ ! -h ${BUILD_DIR}/Makefile ] ; \
 	then \
@@ -70,7 +70,7 @@ alioth_test:
 	fi
 	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON=${SIM_OPTIONS_COMMON} PC_WRITE_TOHOST=1 -C ${BUILD_DIR}
 
-test: alioth_test compile_test_src
+test: alkaid_test compile_test_src
 	@if [ ! -e ${BUILD_DIR}/test_compiled ] ; \
 	then	\
 		echo ;	\
@@ -112,7 +112,7 @@ compile_test_src:
 		echo "Memory splitting completed"; \
 	fi
 
-asm: alioth
+asm: alkaid
 	@mkdir -p ${ASM_BUILD_DIR}
 	@echo "Compiling assembly files from ${ASM_SRC_DIR}"
 	@if [ ! -d ${ASM_SRC_DIR} ] ; \
@@ -123,7 +123,7 @@ asm: alioth
 	make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} -C ${ASM_SRC_DIR}
 	@echo "Assembly compilation completed"
 
-run: alioth
+run: alkaid
 	@if [ -z "$(PROGRAM_NAME)" ] ; \
 	then \
 		echo "Error: Please specify a program with PROGRAM_NAME=<filename>"; \
@@ -162,7 +162,7 @@ run: alioth
 		fi \
 	fi
 
-test_all: alioth_test compile_test_src
+test_all: alkaid_test compile_test_src
 	@if [ ! -e ${BUILD_DIR}/test_compiled ] ; then \
 		echo -e "\n" ; \
 		echo "****************************************" ; \
@@ -250,7 +250,7 @@ c_src:
 
 run_csrc: c_src sim_csrc
 
-coremark: alioth_no_timeout
+coremark: alkaid_no_timeout
 	@mkdir -p ${BUILD_DIR}/coremark_tmp
 	@cp -f ${SIM_ROOT_DIR}/deps/software-level/bsp/bsp.mk ${BUILD_DIR}/coremark_tmp/Makefile
 	@ln -sf ${SIM_ROOT_DIR}/deps/software-level/test/coremark/coremark.mk ${BUILD_DIR}/coremark_tmp/coremark.mk
@@ -295,7 +295,7 @@ coremark: alioth_no_timeout
 		fi; \
 	fi
 
-sim_csrc: alioth_no_timeout
+sim_csrc: alkaid_no_timeout
 	@mkdir -p ${BUILD_DIR}
 	@if [ ! -h ${BUILD_DIR}/Makefile ]; then \
 		ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile; \
@@ -325,7 +325,7 @@ sim_csrc: alioth_no_timeout
 		fi \
 	fi
 
-build_rt_thread: alioth_no_timeout
+build_rt_thread: alkaid_no_timeout
 	@mkdir -p ${BUILD_DIR}/rt_thread_tmp
 	@cp -f ${SIM_ROOT_DIR}/deps/software-level/rt-thread/rt_thread.mk ${BUILD_DIR}/rt_thread_tmp/Makefile
 	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp RT_THREAD_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread BUILD_DIR=${BUILD_DIR}/rt_thread_tmp RT_THREAD_ROOT=${RT_THREAD_ROOT} -C ${BUILD_DIR}/rt_thread_tmp
@@ -387,7 +387,7 @@ pkgs_update:
 	@echo "RT_THREAD_ROOT: $(RT_THREAD_ROOT)"
 	@export SIM_ROOT_DIR=$(SIM_ROOT_DIR) && cd $(RT_THREAD_ROOT)/bsp && source $(abspath ${SIM_ROOT_DIR}/deps/tools/env_tools/env.sh) && pkgs --update
 
-rt_thread_nano: alioth_no_timeout
+rt_thread_nano: alkaid_no_timeout
 	@mkdir -p ${BUILD_DIR}/rt_thread_nano_tmp
 	@cp -f ${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano/rtthread_nano.mk ${BUILD_DIR}/rt_thread_nano_tmp/Makefile
 	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano BUILD_DIR=${BUILD_DIR}/rt_thread_nano_tmp RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano -C ${BUILD_DIR}/rt_thread_nano_tmp
@@ -403,4 +403,4 @@ rt_thread_nano: alioth_no_timeout
 	@echo "Simulating with DTCM: ${BUILD_DIR}/rt_thread_nano_tmp/main_dtcm.verilog"
 	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/rt_thread_nano_tmp/main" SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
 
-.PHONY: compile install clean all alioth test test_all compile_test_src debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc alioth_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update
+.PHONY: compile install clean all alkaid test test_all compile_test_src debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update

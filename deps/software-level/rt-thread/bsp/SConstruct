@@ -42,8 +42,8 @@ libraries_path_prefix = os.path.join(BSP_DIR, 'libraries')
 SDK_LIB = libraries_path_prefix
 Export('SDK_LIB')
 
-alioth_library = 'alioth'
-rtconfig.BSP_LIBRARY_TYPE = alioth_library
+alkaid_library = 'alkaid'
+rtconfig.BSP_LIBRARY_TYPE = alkaid_library
 
 # 先准备基础objs
 objs = PrepareBuilding(env, RTT_ROOT)

@@ -58,16 +58,16 @@ module hdu (
     output wire csr_pass_op1_o  // CSR rs1 RAW冒险旁路前递
 );
 
-    // 定义FIFO表项结构
+    // FIFO表项数据
     typedef struct packed {
-        logic [`REG_ADDR_WIDTH-1:0] rd_addr;
-        logic [`EX_INFO_BUS_WIDTH-1:0] exu_type;
-        logic [`INST_ADDR_WIDTH-1:0] inst_addr; // 新增
-        logic [`INST_DATA_WIDTH-1:0] inst;      // 新增
+        logic [`INST_ADDR_WIDTH-1:0] inst_addr;
+        logic [`INST_DATA_WIDTH-1:0] inst;
     } fifo_entry_t;
 
+    fifo_entry_t fifo_entry [0:7];
     reg [7:0] fifo_valid;  // 有效位，深度8
-    fifo_entry_t fifo_entry[0:7];  // 存储表项结构体，深度8
+    reg [`REG_ADDR_WIDTH-1:0] fifo_rd_addr [0:7];  // 存储rd_addr，深度8
+    reg [`EX_INFO_BUS_WIDTH-1:0] fifo_exu_type [0:7];  // 存储exu_type，深度8
 
     // 冒险检测信号
     reg raw_hazard;  // 读后写冒险
@@ -99,10 +99,10 @@ module hdu (
     generate
         for (i = 0; i < 8; i = i + 1) begin : hazard_vec_gen
             assign raw_hazard_vec[i] = fifo_valid[i] && !(commit_valid_i && commit_id_i == i) &&
-                ((rs1_re && rs1_addr == fifo_entry[i].rd_addr) || (rs2_re && rs2_addr == fifo_entry[i].rd_addr));
+                ((rs1_re && rs1_addr == fifo_rd_addr[i]) || (rs2_re && rs2_addr == fifo_rd_addr[i]));
             // waw检测：只有exu_type不同才算冲突
             assign waw_hazard_vec[i] = fifo_valid[i] && !(commit_valid_i && commit_id_i == i) &&
-                (rd_we && rd_addr == fifo_entry[i].rd_addr && ex_info_bus != fifo_entry[i].exu_type);
+                (rd_we && rd_addr == fifo_rd_addr[i] && ex_info_bus != fifo_exu_type[i]);
         end
     endgenerate
 
@@ -150,9 +150,9 @@ module hdu (
         if (~rst_n) begin
             // 复位时清空FIFO
             for (int i = 0; i < 8; i = i + 1) begin
-                fifo_valid[i]          <= 1'b0;
-                fifo_entry[i].rd_addr  <= 5'h0;
-                fifo_entry[i].exu_type <= {`EX_INFO_BUS_WIDTH{1'b0}};
+                fifo_valid[i]     <= 1'b0;
+                fifo_rd_addr[i]   <= 5'h0;
+                fifo_exu_type[i]  <= {`EX_INFO_BUS_WIDTH{1'b0}};
                 fifo_entry[i].inst_addr<= {`INST_ADDR_WIDTH{1'b0}}; // 新增
                 fifo_entry[i].inst     <= {`INST_DATA_WIDTH{1'b0}}; // 新增
             end
@@ -164,9 +164,9 @@ module hdu (
 
             // 添加新的长指令到FIFO
             if (rd_we_valid && ~hazard) begin
-                fifo_valid[commit_id_o]          <= 1'b1;
-                fifo_entry[commit_id_o].rd_addr  <= rd_addr;
-                fifo_entry[commit_id_o].exu_type <= ex_info_bus;
+                fifo_valid[commit_id_o]    <= 1'b1;
+                fifo_rd_addr[commit_id_o]  <= rd_addr;
+                fifo_exu_type[commit_id_o] <= ex_info_bus;
                 fifo_entry[commit_id_o].inst_addr<= inst_addr_i; // 新增
                 fifo_entry[commit_id_o].inst     <= inst_i;      // 新增
             end
@@ -186,28 +186,28 @@ module hdu (
             // 只需检查alu_raw_mask_id对应的FIFO表项，且只关心通道一写回
             if (fifo_valid[alu_raw_mask_id] && alu_raw_mask != 8'hFF &&
                 !(commit_valid_i && commit_id_i == alu_raw_mask_id)) begin
-                if (rs1_re && rs1_addr == fifo_entry[alu_raw_mask_id].rd_addr) alu_raw_rs1 = 1'b1;
-                if (rs2_re && rs2_addr == fifo_entry[alu_raw_mask_id].rd_addr) alu_raw_rs2 = 1'b1;
+                if (rs1_re && rs1_addr == fifo_rd_addr[alu_raw_mask_id]) alu_raw_rs1 = 1'b1;
+                if (rs2_re && rs2_addr == fifo_rd_addr[alu_raw_mask_id]) alu_raw_rs2 = 1'b1;
             end
         end
         if (is_mul_inst) begin
             if (fifo_valid[alu_raw_mask_id] && alu_raw_mask != 8'hFF &&
                 !(commit_valid_i && commit_id_i == alu_raw_mask_id)) begin
-                if (rs1_re && rs1_addr == fifo_entry[alu_raw_mask_id].rd_addr) mul_raw_rs1 = 1'b1;
-                if (rs2_re && rs2_addr == fifo_entry[alu_raw_mask_id].rd_addr) mul_raw_rs2 = 1'b1;
+                if (rs1_re && rs1_addr == fifo_rd_addr[alu_raw_mask_id]) mul_raw_rs1 = 1'b1;
+                if (rs2_re && rs2_addr == fifo_rd_addr[alu_raw_mask_id]) mul_raw_rs2 = 1'b1;
             end
         end
         if (is_div_inst) begin
             if (fifo_valid[alu_raw_mask_id] && alu_raw_mask != 8'hFF &&
                 !(commit_valid_i && commit_id_i == alu_raw_mask_id)) begin
-                if (rs1_re && rs1_addr == fifo_entry[alu_raw_mask_id].rd_addr) div_raw_rs1 = 1'b1;
-                if (rs2_re && rs2_addr == fifo_entry[alu_raw_mask_id].rd_addr) div_raw_rs2 = 1'b1;
+                if (rs1_re && rs1_addr == fifo_rd_addr[alu_raw_mask_id]) div_raw_rs1 = 1'b1;
+                if (rs2_re && rs2_addr == fifo_rd_addr[alu_raw_mask_id]) div_raw_rs2 = 1'b1;
             end
         end
         if (is_csr_inst) begin
             if (fifo_valid[alu_raw_mask_id] && alu_raw_mask != 8'hFF &&
                 !(commit_valid_i && commit_id_i == alu_raw_mask_id)) begin
-                if (rs1_re && rs1_addr == fifo_entry[alu_raw_mask_id].rd_addr) csr_raw_rs1 = 1'b1;
+                if (rs1_re && rs1_addr == fifo_rd_addr[alu_raw_mask_id]) csr_raw_rs1 = 1'b1;
             end
         end
     end

@@ -22,8 +22,8 @@
  SOFTWARE.
  */
 
-`ifndef ALIOTH_DEFINES_SVH
-`define ALIOTH_DEFINES_SVH
+`ifndef ALKAID_DEFINES_SVH
+`define ALKAID_DEFINES_SVH
 
 `include "config.svh"
 
@@ -406,4 +406,4 @@ typedef enum logic [`BP_KIND_WIDTH-1:0] {
 `define BHT_CNT_WIDTH 2      // 饱和计数器位宽
 `define BHT_IDX_WIDTH $clog2(`BHT_ENTRIES)  // BHT索引位宽
 
-`endif  // ALIOTH_DEFINES_SVH
+`endif  // ALKAID_DEFINES_SVH
