@@ -51,6 +51,16 @@ module uart_tx (
     reg        baudgen_en;
     reg        bit_done;
 
+`ifdef ENABLE_UART_SIM
+    assign busy_o = 1'b0;
+
+    always @(*) begin
+        tx_o       = 1'b1;
+        tx_ready_o = cfg_en_i;
+    end
+
+    // Fast simulation path: the APB UART block emits the byte directly.
+`else
     assign busy_o = (CS != IDLE);
 
     always @(*) begin
@@ -188,5 +198,6 @@ module uart_tx (
             $fwrite(32'h80000002, "%c", tx_data_i);
     end
     //synopsys translate_on    
+`endif
 
 endmodule

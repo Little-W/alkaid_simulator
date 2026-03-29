@@ -25,6 +25,7 @@ SIM_OPTIONS   += -Wno-WIDTH -Wno-CASEINCOMPLETE -Wno-UNOPTFLAT -Wno-TIMESCALEMOD
 
 # 仅当 ENABLE_UART_SIM=1 时追加
 ifeq ($(ENABLE_UART_SIM),1)
+SIM_OPTIONS   += +define+ENABLE_UART_SIM
 SIM_OPTIONS   += -CFLAGS -DENABLE_UART_SIM
 endif
 
@@ -41,10 +42,16 @@ ifeq ($(TRUE_SIM_TOOL),vcs)
 SIM_OPTIONS   := +v2k -sverilog -q +lint=all,noSVA-NSVU,noVCDE,noUI,noSVA-CE,noSVA-DIU  -debug_access+all -full64 -timescale=1ns/10ps
 SIM_OPTIONS   += +incdir+"${VSRC_DIR}/core/"+"${VSRC_DIR}/perips/"+"${VSRC_DIR}/perips/apb_i2c/"
 SIM_OPTIONS   += ${SIM_OPTIONS_COMMON}
+ifeq ($(ENABLE_UART_SIM),1)
+SIM_OPTIONS   += +define+ENABLE_UART_SIM
+endif
 endif
 ifeq ($(TRUE_SIM_TOOL),iverilog)
 SIM_OPTIONS   := -o vvp.exec -I "${VSRC_DIR}/core/" -I "${VSRC_DIR}/perips/" -I "${VSRC_DIR}/perips/apb_i2c/" -D DISABLE_SV_ASSERTION=1 -g2005-sv
 SIM_OPTIONS   += ${SIM_OPTIONS_COMMON}
+ifeq ($(ENABLE_UART_SIM),1)
+SIM_OPTIONS   += -D ENABLE_UART_SIM
+endif
 endif
 
 RTL_V_FILES		:= $(wildcard ${VSRC_DIR}/*/*.v ${VSRC_DIR}/*/*/*.v ${VSRC_DIR}/*/*.sv ${VSRC_DIR}/*/*/*.sv)

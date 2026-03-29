@@ -186,6 +186,9 @@ module apb_uart_sv
 		    end else begin
                         fifo_tx_data  = PWDATA[7:0];
                         fifo_tx_valid = 1'b1;
+`ifdef ENABLE_UART_SIM
+                        $fwrite(32'h80000002, "%c", PWDATA[7:0]);
+`endif
                     end
                 end
 
