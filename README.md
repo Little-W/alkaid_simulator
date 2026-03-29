@@ -1,14 +1,14 @@
-# Alioth RISC-V CPU 仿真测试环境
+# Alkaid RISC-V CPU 仿真测试环境
 
 ## 项目概述
 
-这是一个用于测试和验证代号为Alioth的RISC-V处理器的仿真项目。本项目提供了完整的编译、仿真和测试环境，可用于验证处理器功能和性能。
+这是一个用于测试和验证代号为Alkaid的RISC-V处理器的仿真项目。本项目提供了完整的编译、仿真和测试环境，可用于验证处理器功能和性能。
 
-**CPU源代码位置**: 本项目的RISC-V CPU（Alioth）源代码存储在 `deps/hardware-level/src/alioth/` 目录中。
+**CPU源代码位置**: 本项目的RISC-V CPU（Alkaid）源代码存储在 `deps/hardware-level/src/alkaid/` 目录中。
 
 ## 功能特性
 
-- RISC-V Alioth处理器的Verilator仿真
+- RISC-V Alkaid处理器的Verilator仿真
 - RISC-V汇编和C代码的编译与执行
 - 标准RISC-V指令集测试套件的运行与验证
 - 支持RT-Thread/RT-Thread Nano实时操作系统仿真
@@ -30,7 +30,7 @@
 ├── c_src/                  # C源代码及汇编代码目录（裸机程序/测试用例）
 ├── deps/                   # 依赖项目目录
 │   ├── hardware-level/     # 硬件级模拟器相关
-│   │   └── src/alioth/     # CPU源代码存储位置
+│   │   └── src/alkaid/     # CPU源代码存储位置
 │   ├── software-level/     # 软件级工具链和测试
 │   │   ├── bsp/                # C语言裸机BSP支持包
 │   │   ├── test/               # 测试相关源代码
@@ -57,7 +57,7 @@
 
 | 命令 | 说明 |
 |------|------|
-| `make alioth` | 编译Alioth处理器的Verilator仿真模型 |
+| `make alkaid` | 编译Alkaid处理器的Verilator仿真模型 |
 | `make test_all TESTCASE=xxx` | **一键编译CPU仿真模型并执行所有指令集测试，可选参数TESTCASE指定测试类型(支持um,ui,mi)** |
 | `make clean` | 清理所有构建产物 |
 
@@ -92,8 +92,8 @@
 编译CPU仿真器并运行测试程序:
 
 ```bash
-# 编译Alioth处理器仿真器
-make alioth
+# 编译Alkaid处理器仿真器
+make alkaid
 
 # 编译测试程序
 make asm

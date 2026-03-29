@@ -4,7 +4,7 @@
 void SystemBannerPrint(void)
 {
 #if defined(SDK_BANNER) && (SDK_BANNER == 1)
-    printf("Alioth SDK Build Time: %s, %s\r\n", __DATE__, __TIME__);
+    printf("Alkaid SDK Build Time: %s, %s\r\n", __DATE__, __TIME__);
     printf("CPU Frequency %lu Hz\r\n", SYSTEM_CLOCK);
 #endif
 }

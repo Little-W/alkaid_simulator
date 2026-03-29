@@ -120,7 +120,7 @@ ifeq ($(wildcard $(VERILATOR_BIN_DIR)),)
 endif
 
 SIM_TOOL_EXEC  := ${VERILATOR_ROOT_DIR}/bin/verilator
-CPU_EXEC_DIR := ${BUILD_DIR}/alioth_exec_verilator
+CPU_EXEC_DIR := ${BUILD_DIR}/alkaid_exec_verilator
 ifeq ($(ARCH),x86_64)
 VERILATOR_COMPILE_CMD := make -f Vtb_top.mk -C ${VERILATOR_BUILD_DIR} -j$(nproc)
 else ifeq ($(ARCH),aarch64)
@@ -153,7 +153,7 @@ ifeq ($(TRUE_SIM_TOOL),vcs)
 SIM_EXEC      := ${VCS_DIR}/simv +ntb_random_seed_automatic
 endif
 ifeq ($(TRUE_SIM_TOOL),iverilog)
-CPU_EXEC_DIR := ${BUILD_DIR}/alioth_exec_iverilog
+CPU_EXEC_DIR := ${BUILD_DIR}/alkaid_exec_iverilog
 SIM_EXEC      := ${IVERILOG_DIR}/vvp ${CPU_EXEC_DIR}/vvp.exec -lxt2
 SIM_TOOL_EXEC := ${IVERILOG_DIR}/iverilog
 SIM_CMD := ${SIM_EXEC} +dumpwave=${DUMPWAVE} +itcm_init=${PROGRAM} ${TEST_PLUSARGS} 2>&1 | tee ${SIM_OUT_DIR}/run.log
@@ -348,7 +348,7 @@ debug_env:
 	$(eval SIM_OPTIONS  += +incdir+${JTAG_DIR} -CFLAGS -I${JTAG_DIR})
 	$(eval VERILATOR_CC_FILE  += ${JTAG_DIR}/jtag_common.c)
 	$(eval VERILATOR_CC_FILE  += ${JTAG_DIR}/jtagServer.cpp)
-	$(eval SIM_OPTIONS_BACK  += -DJTAGVPI=1 -CFLAGS -DJTAGVPI=1 -Dalioth_CFG_ITCM_ADDR_WIDTH=20)
+	$(eval SIM_OPTIONS_BACK  += -DJTAGVPI=1 -CFLAGS -DJTAGVPI=1 -Dalkaid_CFG_ITCM_ADDR_WIDTH=20)
 
 
 debug_sim: debug_env compile
@@ -357,7 +357,7 @@ debug_sim: debug_env compile
 	@cd ${SIM_OUT_DIR};${DEBUG_CMD}
 
 debug_openocd: 
-	${OPENOCD} -s ${JTAG_DIR} -f hbird-alioth.cfg
+	${OPENOCD} -s ${JTAG_DIR} -f hbird-alkaid.cfg
 
 debug_gdb:
 	gvim -p ${PROGRAM}.dump &

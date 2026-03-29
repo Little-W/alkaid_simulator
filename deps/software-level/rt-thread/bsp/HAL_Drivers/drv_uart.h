@@ -20,17 +20,17 @@
 #define UART1 ((UART_TypeDef *)UART1_BASE)
 
 /* config class */
-struct alioth_uart_config
+struct alkaid_uart_config
 {
     const char *name;
     UART_TypeDef *uart;
     IRQn_Type irqn;
 };
 
-/* alioth uart dirver class */
-struct alioth_uart
+/* alkaid uart dirver class */
+struct alkaid_uart
 {
-    struct alioth_uart_config *config;
+    struct alkaid_uart_config *config;
     struct rt_serial_device serial;
 };
 

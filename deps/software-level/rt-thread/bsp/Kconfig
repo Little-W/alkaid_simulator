@@ -10,7 +10,7 @@ source "$(RTT_DIR)/Kconfig"
 osource "$PKGS_DIR/Kconfig"
 rsource "board/Kconfig"
 
-config ALIOTH_SOC
+config ALKAID_SOC
     bool
     select ARCH_RISCV
     select RT_USING_COMPONENTS_INIT

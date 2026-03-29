@@ -24,8 +24,8 @@
 
 `include "defines.svh"
 
-// alioth soc顶层模块
-module alioth_soc_top (
+// alkaid soc顶层模块
+module alkaid_soc_top (
     input wire clk,
     input wire rst_n,
 
@@ -238,7 +238,7 @@ module alioth_soc_top (
     wire                        DMEM_AXI_RVALID;
     wire                        DMEM_AXI_RREADY;
 
-    // alioth处理器核模块例化
+    // alkaid处理器核模块例化
     cpu_top u_cpu_top (
         .clk        (clk),
         .rst_n      (rst_n),

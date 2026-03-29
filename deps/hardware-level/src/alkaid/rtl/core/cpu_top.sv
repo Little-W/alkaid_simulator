@@ -24,7 +24,7 @@
 
 `include "defines.svh"
 
-// alioth处理器核顶层模块
+// alkaid处理器核顶层模块
 module cpu_top (
 
     input  wire                             clk,

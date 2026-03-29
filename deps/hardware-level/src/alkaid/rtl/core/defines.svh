@@ -22,6 +22,9 @@
  SOFTWARE.
  */
 
+`ifndef ALKAID_DEFINES_SVH
+`define ALKAID_DEFINES_SVH
+
 `include "config.svh"
 
 `define ZeroWord 32'h0
@@ -381,3 +384,5 @@
 // `define ENABLE_UART1      1
 `define ENABLE_GPIO0 1
 // `define ENABLE_GPIO1      1
+
+`endif  // ALKAID_DEFINES_SVH

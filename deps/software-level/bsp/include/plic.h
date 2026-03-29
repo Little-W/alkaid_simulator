@@ -26,7 +26,7 @@ typedef struct {
     volatile uint32_t objtable[PLIC_NUM_SOURCES];       // 0x3000~0x3000+N-1*4
 } PLIC_type;
 
-#define PLIC    ((PLIC_type *)(ALIOTH_PLIC_BASE))
+#define PLIC    ((PLIC_type *)(ALKAID_PLIC_BASE))
 
 // API声明
 void plic_enable_irq(uint8_t irq_id);
