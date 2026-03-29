@@ -243,6 +243,12 @@ module tb_top (
             // 计算IPC - 使用CSR计数器
             ipc = (current_instructions > 0 && current_cycle > 0) ? 
                 (current_instructions * 1.0) / current_cycle : 0.0;
+            real bp_dir_acc = (alkaid_soc_top_0.u_cpu_top.u_exu.u_bru.bp_total_cnt > 0) ?
+                              (alkaid_soc_top_0.u_cpu_top.u_exu.u_bru.bp_dir_hit_cnt * 1.0) /
+                                  alkaid_soc_top_0.u_cpu_top.u_exu.u_bru.bp_total_cnt : 0.0;
+            real bp_full_acc = (alkaid_soc_top_0.u_cpu_top.u_exu.u_bru.bp_total_cnt > 0) ?
+                               (alkaid_soc_top_0.u_cpu_top.u_exu.u_bru.bp_full_hit_cnt * 1.0) /
+                                   alkaid_soc_top_0.u_cpu_top.u_exu.u_bru.bp_total_cnt : 0.0;
 
             $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
             $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
@@ -259,6 +265,14 @@ module tb_top (
             $display("~~~~~~~~~~Total instructions executed: %d ~~~~~~~~~~~~~",
                      current_instructions);
             $display("~~~~~~~~~~~~~~~~~~ IPC value: %.4f ~~~~~~~~~~~~~~~~~~", ipc);
+            $display("~~~~~~~~~~~~ Branch prediction stats ~~~~~~~~~~~~~~~~~~~");
+            $display("~BP_TOTAL: %0d  DIR_HIT: %0d  FULL_HIT: %0d ~~~~~~~~~~~~~",
+                     alkaid_soc_top_0.u_cpu_top.u_exu.u_bru.bp_total_cnt,
+                     alkaid_soc_top_0.u_cpu_top.u_exu.u_bru.bp_dir_hit_cnt,
+                     alkaid_soc_top_0.u_cpu_top.u_exu.u_bru.bp_full_hit_cnt);
+            $display("~BP_DIR_ACC: %.2f%%  BP_FULL_ACC: %.2f%% ~~~~~~~~~~~~~~",
+                     bp_dir_acc * 100.0,
+                     bp_full_acc * 100.0);
             $display("~~~~~~~~~~~~~~~The final x3 Reg value: %d ~~~~~~~~~~~~~", x3);
             $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
 

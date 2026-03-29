@@ -385,8 +385,15 @@
 `define ENABLE_GPIO0 1
 // `define ENABLE_GPIO1      1
 
-// 分支预测配置
-`define BHT_CNT_WIDTH 2      // 饱和计数器位宽
-`define BHT_IDX_WIDTH $clog2(`BHT_ENTRIES)  // BHT索引位宽
+// `define ENABLE_BP_DEBUG
+
+typedef enum logic [`BP_KIND_WIDTH-1:0] {
+    BPKIND_BRANCH   = `BP_KIND_WIDTH'd0,
+    BPKIND_JAL      = `BP_KIND_WIDTH'd1,
+    BPKIND_CALL     = `BP_KIND_WIDTH'd2,
+    BPKIND_RET      = `BP_KIND_WIDTH'd3,
+    BPKIND_INDIRECT = `BP_KIND_WIDTH'd4,
+    BPKIND_INVALID  = `BP_KIND_WIDTH'd7
+} bpkind_t;
 
 `endif  // ALKAID_DEFINES_SVH

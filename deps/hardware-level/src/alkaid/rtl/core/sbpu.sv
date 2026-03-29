@@ -1,18 +1,18 @@
-/*         
+/*
  The MIT License (MIT)
 
  Copyright © 2025 Yusen Wang @yusen.w@qq.com
-                                                                         
+
  Permission is hereby granted, free of charge, to any person obtaining a copy
  of this software and associated documentation files (the "Software"), to deal
  in the Software without restriction, including without limitation the rights
  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
  copies of the Software, and to permit persons to whom the Software is
  furnished to do so, subject to the following conditions:
-                                                                         
+
  The above copyright notice and this permission notice shall be included in all
  copies or substantial portions of the Software.
-                                                                         
+
  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -24,122 +24,346 @@
 
 `include "defines.svh"
 
-//分支预测模块
+// 动态分支预测模块
 module sbpu (
     input wire clk,
     input wire rst_n,
 
-    // -------- IF 侧接口 --------
-    input wire [`INST_DATA_WIDTH-1:0] inst_i,        // 指令内容
-    input wire                        inst_valid_i,  // 指令有效
     input wire [`INST_ADDR_WIDTH-1:0] pc_i,          // 当前 PC
-    input wire                        any_stall_i,   // 流水线暂停
+    input wire                        pc_valid_i,    // 当前 PC 是否有效
 
-    output wire                        branch_taken_o,   // 预测是否跳
-    output wire [`INST_ADDR_WIDTH-1:0] branch_addr_o,    // 预测目标
-    output wire                        is_pred_branch_o, // 本条是否为预测分支
+    output wire                       branch_taken_o,   // 预测是否跳
+    output wire [`INST_ADDR_WIDTH-1:0] branch_addr_o,   // 预测目标
+    output wire                       is_pred_branch_o, // 本条是否为预测分支
+    output wire [`GHR_WIDTH-1:0]      pred_ghr_o,       // 预测时的 GHR 快照
 
-    // -------- EXU -> BHT 回写接口 --------
-    input wire                        update_valid_i,  // 需更新?
-    input wire [`INST_ADDR_WIDTH-1:0] update_pc_i,     // 被更新 PC
-    input wire                        real_taken_i     // 实际结果
+    // -------- EXU -> predictor 回写接口 --------
+    input wire                        update_valid_i,   // 需更新?
+    input wire [`INST_ADDR_WIDTH-1:0] update_pc_i,      // 被更新 PC
+    input wire [`INST_ADDR_WIDTH-1:0] update_target_i,  // 实际目标
+    input wire [  `BP_KIND_WIDTH-1:0] update_kind_i,    // 实际类型
+    input wire                        real_taken_i,     // 实际结果
+    input wire [`GHR_WIDTH-1:0]       update_ghr_i      // 预测时 GHR 快照
 );
 
-    // -----------------------------------------------------------
-    // 1. 指令类型判定
-    // -----------------------------------------------------------
-    wire [6:0] opcode = inst_i[6:0];
+    typedef enum logic [`BHT_CNT_WIDTH-1:0] {
+        STRONG_NOT_TAKEN = 2'b00,
+        WEAK_NOT_TAKEN   = 2'b01,
+        WEAK_TAKEN       = 2'b10,
+        STRONG_TAKEN     = 2'b11
+    } bht_cnt_t;
 
-    localparam OPC_BRANCH = 7'b1100011;
-    localparam OPC_JAL = 7'b1101111;
-    localparam OPC_JALR = 7'b1100111;
+    // BTB: 记录分支/跳转的历史目标，采用 2 路组相联降低冲突替换
+    logic                         btb_valid  [`BTB_WAYS][`BTB_SETS];
+    logic [`BTB_TAG_WIDTH-1:0]    btb_tag    [`BTB_WAYS][`BTB_SETS];
+    logic [  `BP_KIND_WIDTH-1:0]  btb_kind   [`BTB_WAYS][`BTB_SETS];
+    logic [`INST_ADDR_WIDTH-1:0]  btb_target [`BTB_WAYS][`BTB_SETS];
+    logic                         btb_lru    [`BTB_SETS];
 
-    wire inst_branch = (opcode == OPC_BRANCH);
-    wire inst_jal = (opcode == OPC_JAL);
-    // JALR 此处仍不预测
-    // -----------------------------------------------------------
-    // 2. 立即数解码
-    // -----------------------------------------------------------
-    wire [31:0] imm_b = {{20{inst_i[31]}}, inst_i[7], inst_i[30:25], inst_i[11:8], 1'b0};
-    wire [31:0] imm_j = {{12{inst_i[31]}}, inst_i[19:12], inst_i[20], inst_i[30:21], 1'b0};
+    // BHT + GHR: 用全局历史对条件分支做方向预测
+    logic [`BHT_CNT_WIDTH-1:0]    bht [`BHT_ENTRIES];
+    logic [`GHR_WIDTH-1:0]        ghr;
 
-    // -----------------------------------------------------------
-    // 3. BHT 存储体 (同步写、组合读)
-    // -----------------------------------------------------------
-    // 使用宏定义BHT计数器位宽
-    reg [`BHT_CNT_WIDTH-1:0] bht[0:`BHT_ENTRIES-1];
+    // RAS: 只服务于函数返回，CALL 入栈、RET 出栈，减少 return 目标误判
+`ifndef DISABLE_BP_RAS
+    logic [`INST_ADDR_WIDTH-1:0]  ras_stack [`RAS_DEPTH];
+    logic [`RAS_PTR_WIDTH:0]      ras_count;
+`endif
 
-    // 读索引：PC对齐4B，取低`BHT_IDX_WIDTH位
-    wire [`BHT_IDX_WIDTH-1:0] bht_ridx = pc_i[`BHT_IDX_WIDTH+1:2];
-    wire [`BHT_CNT_WIDTH-1:0] bht_rval = bht[bht_ridx];
+    logic [`BTB_IDX_WIDTH-1:0]    btb_ridx;
+    logic [`BTB_TAG_WIDTH-1:0]    btb_rtag;
+    logic                         btb_hit_way0;
+    logic                         btb_hit_way1;
+    logic                         btb_hit;
+    logic                         btb_pred_way;
 
-    // 静态分支预测BTFN
-    wire is_pred_branch_static = inst_branch & imm_b[31];
-    // 简单2-bit饱和计数器预测：最高位决定预测结果
-    wire bht_predict_taken = bht_rval[`BHT_CNT_WIDTH-1] | (bht_rval[0] & is_pred_branch_static);
+    logic [`BHT_IDX_WIDTH-1:0]    pc_bht_idx;
+    logic [`BHT_IDX_WIDTH-1:0]    ghr_ext;
+    logic [`BHT_IDX_WIDTH-1:0]    bht_ridx;
+    logic [`BHT_CNT_WIDTH-1:0]    bht_rval;
 
-    // -----------------------------------------------------------
-    // 4. 预测输出
-    // -----------------------------------------------------------
-    wire predict_taken = inst_valid_i & (inst_branch ? bht_predict_taken : inst_jal ? 1'b1 : 1'b0);
+`ifndef DISABLE_BP_RAS
+    logic [`INST_ADDR_WIDTH-1:0]  ras_top;
+`endif
 
-    reg [`INST_ADDR_WIDTH-1:0] predict_addr;
-    always @(*) begin
-        predict_addr = pc_i + 32'd4;
-        if (inst_branch) predict_addr = pc_i + imm_b;
-        else if (inst_jal) predict_addr = pc_i + imm_j;
-        // JALR: Not predicted here
-    end
+    logic                         predict_taken_r;
+    logic [`INST_ADDR_WIDTH-1:0]  predict_addr_r;
 
-    assign branch_taken_o   = predict_taken & ~any_stall_i;
-    assign branch_addr_o    = predict_addr;
-    assign is_pred_branch_o = inst_valid_i & inst_branch & branch_taken_o;
+    logic [`BTB_IDX_WIDTH-1:0]    update_btb_idx;
+    logic [`BTB_TAG_WIDTH-1:0]    update_btb_tag;
+    logic                         update_hit_way0;
+    logic                         update_hit_way1;
+    logic                         update_way;
+    logic [`BHT_IDX_WIDTH-1:0]    update_pc_idx;
+    logic [`BHT_IDX_WIDTH-1:0]    update_bht_idx;
 
-    // -----------------------------------------------------------
-    // 5. BHT 更新逻辑
-    // -----------------------------------------------------------
-    wire [`BHT_IDX_WIDTH-1:0] bht_widx = update_pc_i[`BHT_IDX_WIDTH+1:2];
-    reg  [`BHT_CNT_WIDTH-1:0] bht_wval;
+    logic [`BTB_IDX_WIDTH-1:0]    update_btb_idx_q;
+    logic [`BTB_TAG_WIDTH-1:0]    update_btb_tag_q;
+    logic [`BHT_IDX_WIDTH-1:0]    update_pc_idx_q;
 
-    // 定义状态常量，提高可读性
-    localparam [`BHT_CNT_WIDTH-1:0] STRONG_NOT_TAKEN = 2'b00;
-    localparam [`BHT_CNT_WIDTH-1:0] WEAK_NOT_TAKEN = 2'b01;
-    localparam [`BHT_CNT_WIDTH-1:0] WEAK_TAKEN = 2'b10;
-    localparam [`BHT_CNT_WIDTH-1:0] STRONG_TAKEN = 2'b11;
+    logic [`BHT_CNT_WIDTH-1:0]    bht_wval;
+    logic [`GHR_WIDTH-1:0]        ghr_next;
 
-    always @(*) begin
-        bht_wval = bht[bht_widx];
-        if (update_valid_i) begin
-            if (real_taken_i) begin
-                // 实际跳转，状态向上饱和
-                case (bht[bht_widx])
-                    STRONG_NOT_TAKEN: bht_wval = WEAK_NOT_TAKEN;
-                    WEAK_NOT_TAKEN:   bht_wval = WEAK_TAKEN;
-                    WEAK_TAKEN:       bht_wval = STRONG_TAKEN;
-                    STRONG_TAKEN:     bht_wval = STRONG_TAKEN;  // 饱和
-                endcase
-            end else begin
-                // 实际不跳转，状态向下饱和
-                case (bht[bht_widx])
-                    STRONG_NOT_TAKEN: bht_wval = STRONG_NOT_TAKEN;  // 饱和
-                    WEAK_NOT_TAKEN:   bht_wval = STRONG_NOT_TAKEN;
-                    WEAK_TAKEN:       bht_wval = WEAK_NOT_TAKEN;
-                    STRONG_TAKEN:     bht_wval = WEAK_TAKEN;
-                endcase
-            end
+    logic                         update_valid_q;
+    logic [`INST_ADDR_WIDTH-1:0]  update_pc_q;
+    logic [`INST_ADDR_WIDTH-1:0]  update_target_q;
+    logic [  `BP_KIND_WIDTH-1:0]  update_kind_q;
+    logic                         real_taken_q;
+    logic [`GHR_WIDTH-1:0]        update_ghr_q;
+
+    // 用 PC 低位索引 BTB；tag 用高位区分同组内不同地址
+    assign btb_ridx     = pc_i[`BTB_IDX_WIDTH+1:2];
+    assign btb_rtag     = pc_i[`INST_ADDR_WIDTH-1:(`BTB_IDX_WIDTH+2)];
+    assign btb_hit_way0 = btb_valid[0][btb_ridx] && (btb_tag[0][btb_ridx] == btb_rtag);
+    assign btb_hit_way1 = btb_valid[1][btb_ridx] && (btb_tag[1][btb_ridx] == btb_rtag);
+    assign btb_hit      = btb_hit_way0 || btb_hit_way1;
+    assign btb_pred_way = btb_hit_way0 ? 1'b0 : 1'b1;
+
+    // BHT 采用 PC XOR GHR 的经典索引方式，降低同向分支的别名冲突
+    assign pc_bht_idx = pc_i[`BHT_IDX_WIDTH+1:2];
+    assign ghr_ext    = ghr[`BHT_IDX_WIDTH-1:0];
+    assign bht_ridx   = pc_bht_idx ^ ghr_ext;
+    assign bht_rval   = bht[bht_ridx];
+
+    // 默认返回地址是顺序执行 PC+4；只有预测为 RET 时才改用 RAS 顶部值
+`ifndef DISABLE_BP_RAS
+    assign ras_top = (ras_count == 0)
+        ? (pc_i + 32'd4)
+        : ras_stack[ras_count - 1'b1];
+`endif
+
+    always_comb begin
+        predict_taken_r = 1'b0;
+        predict_addr_r  = pc_i + 32'd4;
+
+        if (btb_hit) begin
+            case (btb_kind[btb_pred_way][btb_ridx])
+                BPKIND_BRANCH: begin
+                    // 条件分支直接使用 BHT 结果
+                    predict_taken_r = bht_rval[`BHT_CNT_WIDTH-1];
+                    if (predict_taken_r) begin
+                        predict_addr_r = btb_target[btb_pred_way][btb_ridx];
+                    end
+                end
+
+                BPKIND_JAL,
+                BPKIND_CALL,
+                BPKIND_INDIRECT: begin
+                    // JAL/CALL/INDIRECT 都是直接给出目标的跳转，目标直接取 BTB
+                    predict_taken_r = 1'b1;
+                    predict_addr_r  = btb_target[btb_pred_way][btb_ridx];
+                end
+
+                BPKIND_RET: begin
+                    // RET 不靠 BTB 目标，而是优先使用 RAS 顶部的返回地址
+                    predict_taken_r = 1'b1;
+`ifdef DISABLE_BP_RAS
+                    predict_addr_r  = btb_target[btb_pred_way][btb_ridx];
+`else
+                    predict_addr_r  = ras_top;
+`endif
+                end
+
+                default: begin
+                    predict_taken_r = 1'b0;
+                    predict_addr_r  = pc_i + 32'd4;
+                end
+            endcase
         end
     end
 
-    integer i;
-    always @(posedge clk or negedge rst_n) begin
+    assign branch_taken_o   = predict_taken_r & pc_valid_i;
+    assign branch_addr_o    = predict_addr_r;
+    assign is_pred_branch_o = branch_taken_o;
+    assign pred_ghr_o       = ghr;
+
+    assign update_btb_idx = update_btb_idx_q;
+    assign update_btb_tag = update_btb_tag_q;
+    assign update_pc_idx  = update_pc_idx_q;
+
+    // 回写阶段必须使用“预测时快照 GHR”，否则在流水线并发下 BHT 索引会漂移
+    assign update_bht_idx = update_pc_idx ^ update_ghr_q;
+
+    assign update_hit_way0 = btb_valid[0][update_btb_idx] &&
+                             (btb_tag[0][update_btb_idx] == update_btb_tag);
+    assign update_hit_way1 = btb_valid[1][update_btb_idx] &&
+                             (btb_tag[1][update_btb_idx] == update_btb_tag);
+
+    assign update_way = update_hit_way0 ? 1'b0 :
+                        update_hit_way1 ? 1'b1 :
+                        btb_lru[update_btb_idx];
+
+    assign bht_wval = (update_valid_q && (update_kind_q == BPKIND_BRANCH))
+        ? (real_taken_q
+            ? ((bht[update_bht_idx] == STRONG_TAKEN)
+                ? bht[update_bht_idx]
+                : (bht[update_bht_idx] + 1'b1))
+            : ((bht[update_bht_idx] == STRONG_NOT_TAKEN)
+                ? bht[update_bht_idx]
+                : (bht[update_bht_idx] - 1'b1)))
+        : bht[update_bht_idx];
+
+    assign ghr_next = (update_valid_q && (update_kind_q != BPKIND_INVALID))
+        ? {ghr[`GHR_WIDTH-2:0], real_taken_q}
+        : ghr;
+
+    // ------------------------------------------------------------------------
+    // 更新信息打一拍
+    // ------------------------------------------------------------------------
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            // 初始化为弱不跳状态
-            for (i = 0; i < `BHT_ENTRIES; i = i + 1) begin
-                bht[i] = WEAK_NOT_TAKEN;
-            end
-        end else if (update_valid_i) begin
-            bht[bht_widx] <= bht_wval;  // 保持非阻塞，正常时钟写
+            update_valid_q   <= 1'b0;
+            update_pc_q      <= {`INST_ADDR_WIDTH{1'b0}};
+            update_target_q  <= {`INST_ADDR_WIDTH{1'b0}};
+            update_kind_q    <= BPKIND_INVALID;
+            real_taken_q     <= 1'b0;
+            update_ghr_q     <= {`GHR_WIDTH{1'b0}};
+            update_btb_idx_q <= {`BTB_IDX_WIDTH{1'b0}};
+            update_btb_tag_q <= {`BTB_TAG_WIDTH{1'b0}};
+            update_pc_idx_q  <= {`BHT_IDX_WIDTH{1'b0}};
+        end else begin
+            update_valid_q   <= update_valid_i;
+            update_pc_q      <= update_pc_i;
+            update_target_q  <= update_target_i;
+            update_kind_q    <= update_kind_i;
+            real_taken_q     <= real_taken_i;
+            update_ghr_q     <= update_ghr_i;
+            update_btb_idx_q <= update_pc_i[`BTB_IDX_WIDTH+1:2];
+            update_btb_tag_q <= update_pc_i[`INST_ADDR_WIDTH-1:(`BTB_IDX_WIDTH+2)];
+            update_pc_idx_q  <= update_pc_i[`BHT_IDX_WIDTH+1:2];
         end
     end
+
+    // ------------------------------------------------------------------------
+    // BHT
+    // 使用 generate 逐项生成寄存器，避免 Verilator BLKLOOPINIT：
+    // Unsupported: Delayed assignment to array inside for loops
+    // ------------------------------------------------------------------------
+    genvar g_bht;
+    generate
+        for (g_bht = 0; g_bht < `BHT_ENTRIES; g_bht = g_bht + 1) begin : GEN_BHT
+            localparam logic [`BHT_IDX_WIDTH-1:0] BHT_IDX = g_bht[`BHT_IDX_WIDTH-1:0];
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    bht[g_bht] <= WEAK_NOT_TAKEN;
+                end else if (update_valid_q &&
+                             (update_kind_q == BPKIND_BRANCH) &&
+                             (update_bht_idx == BHT_IDX)) begin
+                    bht[g_bht] <= bht_wval;
+                end
+            end
+        end
+    endgenerate
+
+    // ------------------------------------------------------------------------
+    // BTB entry array
+    // 同样用 generate 拆开，避免在 for 循环中对二维 unpacked array 做 <=
+    // ------------------------------------------------------------------------
+    genvar g_way;
+    genvar g_set;
+    generate
+        for (g_way = 0; g_way < `BTB_WAYS; g_way = g_way + 1) begin : GEN_BTB_WAY
+            for (g_set = 0; g_set < `BTB_SETS; g_set = g_set + 1) begin : GEN_BTB_SET
+                localparam logic [`BTB_IDX_WIDTH-1:0] BTB_SET_IDX = g_set[`BTB_IDX_WIDTH-1:0];
+                localparam logic                      BTB_WAY_IDX = g_way[0];
+
+                always_ff @(posedge clk or negedge rst_n) begin
+                    if (!rst_n) begin
+                        btb_valid[g_way][g_set]  <= 1'b0;
+                        btb_tag[g_way][g_set]    <= {`BTB_TAG_WIDTH{1'b0}};
+                        btb_kind[g_way][g_set]   <= BPKIND_BRANCH;
+                        btb_target[g_way][g_set] <= {`INST_ADDR_WIDTH{1'b0}};
+                    end else if (update_valid_q &&
+                                 (update_btb_idx == BTB_SET_IDX) &&
+                                 (update_way == BTB_WAY_IDX)) begin
+                        if (update_kind_q == BPKIND_INVALID) begin
+                            btb_valid[g_way][g_set] <= 1'b0;
+                        end else begin
+                            btb_valid[g_way][g_set]  <= 1'b1;
+                            btb_tag[g_way][g_set]    <= update_btb_tag;
+                            btb_kind[g_way][g_set]   <= update_kind_q;
+                            btb_target[g_way][g_set] <= update_target_q;
+                        end
+                    end
+                end
+            end
+        end
+    endgenerate
+
+    // ------------------------------------------------------------------------
+    // BTB LRU
+    // ------------------------------------------------------------------------
+    genvar g_lru;
+    generate
+        for (g_lru = 0; g_lru < `BTB_SETS; g_lru = g_lru + 1) begin : GEN_BTB_LRU
+            localparam logic [`BTB_IDX_WIDTH-1:0] BTB_LRU_IDX = g_lru[`BTB_IDX_WIDTH-1:0];
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    btb_lru[g_lru] <= 1'b0;
+                end else if (update_valid_q &&
+                             (update_kind_q != BPKIND_INVALID) &&
+                             (update_btb_idx == BTB_LRU_IDX)) begin
+                    btb_lru[g_lru] <= ~update_way;
+                end
+            end
+        end
+    endgenerate
+
+    // ------------------------------------------------------------------------
+    // GHR
+    // ------------------------------------------------------------------------
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            ghr <= {`GHR_WIDTH{1'b0}};
+        end else if (update_valid_q) begin
+            ghr <= ghr_next;
+        end
+    end
+
+`ifndef DISABLE_BP_RAS
+    // ------------------------------------------------------------------------
+    // RAS stack
+    // ------------------------------------------------------------------------
+    genvar g_ras;
+    generate
+        for (g_ras = 0; g_ras < `RAS_DEPTH; g_ras = g_ras + 1) begin : GEN_RAS_STACK
+            localparam logic [`RAS_PTR_WIDTH:0] RAS_IDX = g_ras[`RAS_PTR_WIDTH:0];
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    ras_stack[g_ras] <= {`INST_ADDR_WIDTH{1'b0}};
+                end else if (update_valid_q &&
+                             (update_kind_q == BPKIND_CALL) &&
+                             (ras_count < `RAS_DEPTH) &&
+                             (ras_count == RAS_IDX)) begin
+                    ras_stack[g_ras] <= update_pc_q + 32'd4;
+                end
+            end
+        end
+    endgenerate
+
+    // ------------------------------------------------------------------------
+    // RAS count
+    // ------------------------------------------------------------------------
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            ras_count <= {(`RAS_PTR_WIDTH+1){1'b0}};
+        end else if (update_valid_q) begin
+            if (update_kind_q == BPKIND_CALL) begin
+                // CALL 入栈：记录下一条顺序地址，RET 预测时从这里取返回目标
+                if (ras_count < `RAS_DEPTH) begin
+                    ras_count <= ras_count + 1'b1;
+                end
+            end else if (update_kind_q == BPKIND_RET) begin
+                // RET 出栈：返回地址已被消费，计数减一即可
+                if (ras_count != 0) begin
+                    ras_count <= ras_count - 1'b1;
+                end
+            end
+        end
+    end
+`endif
 
 endmodule

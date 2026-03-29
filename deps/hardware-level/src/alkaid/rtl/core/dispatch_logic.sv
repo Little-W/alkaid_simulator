@@ -30,6 +30,8 @@ module dispatch_logic (
     input wire [`DECINFO_WIDTH-1:0] dec_info_bus_i,
     input wire [              31:0] dec_imm_i,
     input wire [              31:0] dec_pc_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] reg_waddr_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] reg1_raddr_i,
     input wire [              31:0] rs1_rdata_i,
     input wire [              31:0] rs2_rdata_i,
 
@@ -49,6 +51,7 @@ module dispatch_logic (
     output wire bjp_op_bge_o,
     output wire bjp_op_bgeu_o,
     output wire bjp_op_jalr_o,
+    output wire [  `BP_KIND_WIDTH-1:0] bjp_kind_o,
 
     // 输出
     output wire [31:0] bjp_adder_result_o,
@@ -188,6 +191,18 @@ module dispatch_logic (
     assign req_bjp_o     = op_bjp;
     assign bjp_op_jal_o  = bjp_info[`DECINFO_BJP_JUMP] && !bjp_op1_rs1;  // JAL指令标志
     assign bjp_op_jalr_o = bjp_op1_rs1;  // JALR指令标志
+    wire bjp_is_ret = bjp_op_jalr_o &&
+                      (reg_waddr_i == `ZeroReg) &&
+                      ((reg1_raddr_i == 5'h1) || (reg1_raddr_i == 5'h5)) &&
+                      (dec_imm_i == 32'h0);
+    wire bjp_is_call = bjp_op_jal_o &&
+                       ((reg_waddr_i == 5'h1) || (reg_waddr_i == 5'h5));
+    assign bjp_kind_o    = !req_bjp_o ? BPKIND_INVALID :
+                           (bjp_op_beq_o | bjp_op_bne_o | bjp_op_blt_o | bjp_op_bltu_o |
+                            bjp_op_bge_o | bjp_op_bgeu_o) ? BPKIND_BRANCH :
+                           bjp_op_jal_o ? (bjp_is_call ? BPKIND_CALL : BPKIND_JAL) :
+                           bjp_op_jalr_o ? (bjp_is_ret ? BPKIND_RET : BPKIND_INDIRECT) :
+                           BPKIND_INVALID;
 
     wire [31:0] bjp_jump_op1 = bjp_op1_rs1 ? rs1_rdata_i : dec_pc_i;
     wire [31:0] bjp_jump_op2 = dec_imm_i;  // 使用立即数作为跳转偏移量
