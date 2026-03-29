@@ -70,26 +70,6 @@ module sbpu (
     // confidence: 只有当循环长度足够稳定后，loop predictor 才接管 BHT 结果
     logic [1:0]                  loop_confidence [`BTB_WAYS][`BTB_SETS];
 
-    // TAGE: 多级历史表，用 tagged geometric history 提升条件分支方向预测准确率
-    logic                         tage_valid [`TAGE_TABLES][`TAGE_TABLE_ENTRIES];
-    logic [`TAGE_TAG_WIDTH-1:0]    tage_tag   [`TAGE_TABLES][`TAGE_TABLE_ENTRIES];
-    logic [`TAGE_CTR_WIDTH-1:0]    tage_ctr   [`TAGE_TABLES][`TAGE_TABLE_ENTRIES];
-    logic [`TAGE_USEFUL_WIDTH-1:0] tage_useful[`TAGE_TABLES][`TAGE_TABLE_ENTRIES];
-    logic [`TAGE_IDX_WIDTH-1:0]    tage_ridx  [`TAGE_TABLES];
-    logic [`TAGE_TAG_WIDTH-1:0]    tage_rtag  [`TAGE_TABLES];
-    logic [`TAGE_IDX_WIDTH-1:0]    tage_uidx  [`TAGE_TABLES];
-    logic [`TAGE_TAG_WIDTH-1:0]    tage_utag  [`TAGE_TABLES];
-
-    logic                         tage_pred_taken;
-
-    logic                         tage_update_hit;
-    logic                         tage_update_taken;
-    logic [$clog2(`TAGE_TABLES)-1:0] tage_update_table;
-    logic [`TAGE_IDX_WIDTH-1:0]    tage_update_idx;
-    logic                         tage_alloc_en;
-    logic                         tage_alloc_found;
-    logic [$clog2(`TAGE_TABLES)-1:0] tage_alloc_table;
-
     // BHT + GHR: 用全局历史对条件分支做方向预测
     logic [`BHT_CNT_WIDTH-1:0]    bht [`BHT_ENTRIES];
     logic [`GHR_WIDTH-1:0]        ghr;
@@ -107,8 +87,8 @@ module sbpu (
     logic [`BHT_IDX_WIDTH-1:0] pc_bht_idx;
     logic [`BHT_IDX_WIDTH-1:0] ghr_ext;
     logic [`BHT_IDX_WIDTH-1:0] bht_ridx;
+    logic [`BHT_CNT_WIDTH-1:0] bht_rval;
     logic [`INST_ADDR_WIDTH-1:0] ras_top;
-    logic [`RAS_PTR_WIDTH-1:0] ras_top_idx;
 
     logic predict_taken_r;
     logic [`INST_ADDR_WIDTH-1:0] predict_addr_r;
@@ -162,69 +142,6 @@ module sbpu (
         end
     endfunction
 
-    function automatic integer tage_hist_len(input integer table_idx);
-        case (table_idx)
-            0: tage_hist_len = `TAGE_HIST0;
-            1: tage_hist_len = `TAGE_HIST1;
-            2: tage_hist_len = `TAGE_HIST2;
-            default: tage_hist_len = `TAGE_HIST3;
-        endcase
-    endfunction
-
-    function automatic logic [`TAGE_IDX_WIDTH-1:0] tage_fold_idx(
-        input logic [`GHR_WIDTH-1:0] history,
-        input integer table_idx
-    );
-        logic [`TAGE_IDX_WIDTH-1:0] folded;
-        integer k;
-        integer hist_len;
-        begin
-            hist_len = tage_hist_len(table_idx);
-            folded = '0;
-            for (k = 0; k < hist_len; k = k + 1) begin
-                folded[k % `TAGE_IDX_WIDTH] ^= history[k];
-            end
-            tage_fold_idx = folded;
-        end
-    endfunction
-
-    function automatic logic [`TAGE_TAG_WIDTH-1:0] tage_fold_tag(
-        input logic [`GHR_WIDTH-1:0] history,
-        input integer table_idx
-    );
-        logic [`TAGE_TAG_WIDTH-1:0] folded;
-        integer k;
-        integer hist_len;
-        begin
-            hist_len = tage_hist_len(table_idx);
-            folded = '0;
-            for (k = 0; k < hist_len; k = k + 1) begin
-                folded[k % `TAGE_TAG_WIDTH] ^= history[k];
-            end
-            tage_fold_tag = folded;
-        end
-    endfunction
-
-    function automatic logic [`TAGE_IDX_WIDTH-1:0] tage_index(
-        input logic [`TAGE_IDX_WIDTH-1:0] pc_idx,
-        input logic [`GHR_WIDTH-1:0] history,
-        input integer table_idx
-    );
-        begin
-            tage_index = pc_idx ^ tage_fold_idx(history, table_idx);
-        end
-    endfunction
-
-    function automatic logic [`TAGE_TAG_WIDTH-1:0] tage_tag_calc(
-        input logic [`TAGE_TAG_WIDTH-1:0] pc_tag,
-        input logic [`GHR_WIDTH-1:0] history,
-        input integer table_idx
-    );
-        begin
-            tage_tag_calc = pc_tag ^ tage_fold_tag(history, table_idx);
-        end
-    endfunction
-
     // 用 PC 低位索引 BTB；tag 用高位区分同组内不同地址
     assign btb_ridx      = pc_i[`BTB_IDX_WIDTH+1:2];
     assign btb_rtag      = pc_i[`INST_ADDR_WIDTH-1:(`BTB_IDX_WIDTH+2)];
@@ -237,50 +154,21 @@ module sbpu (
     assign pc_bht_idx = pc_i[`BHT_IDX_WIDTH+1:2];
     assign ghr_ext    = ghr[`BHT_IDX_WIDTH-1:0];
     assign bht_ridx   = pc_bht_idx ^ ghr_ext;
-
-    genvar tage_t;
-    generate
-        for (tage_t = 0; tage_t < `TAGE_TABLES; tage_t = tage_t + 1) begin : g_tage_lookup
-            assign tage_ridx[tage_t] = tage_index(pc_i[`TAGE_IDX_WIDTH+1:2], ghr, tage_t);
-            assign tage_rtag[tage_t] = tage_tag_calc(pc_i[`INST_ADDR_WIDTH-1 -: `TAGE_TAG_WIDTH],
-                                                     ghr,
-                                                     tage_t);
-            assign tage_uidx[tage_t] = tage_index(update_pc_i[`TAGE_IDX_WIDTH+1:2],
-                                                  update_ghr_i,
-                                                  tage_t);
-            assign tage_utag[tage_t] = tage_tag_calc(update_pc_i[`INST_ADDR_WIDTH-1 -: `TAGE_TAG_WIDTH],
-                                                     update_ghr_i,
-                                                     tage_t);
-        end
-    endgenerate
-
+    assign bht_rval   = bht[bht_ridx];
     // 默认返回地址是顺序执行 PC+4；只有预测为 RET 时才改用 RAS 顶部值
-    assign ras_top_idx = ras_count[`RAS_PTR_WIDTH-1:0] - 1'b1;
-    assign ras_top     = (ras_count == 0)
+    assign ras_top    = (ras_count == 0)
         ? (pc_i + 32'd4)
-        : ras_stack[ras_top_idx];
+        : ras_stack[ras_count - 1'b1];
 
     always_comb begin
-        integer tage_search_idx;
-
         predict_taken_r = 1'b0;
         predict_addr_r  = pc_i + 32'd4;
-        tage_pred_taken = bht[bht_ridx][`BHT_CNT_WIDTH-1];
-        for (tage_search_idx = 0; tage_search_idx < `TAGE_TABLES;
-             tage_search_idx = tage_search_idx + 1) begin
-            if (tage_valid[tage_search_idx][tage_ridx[tage_search_idx]] &&
-                (tage_tag[tage_search_idx][tage_ridx[tage_search_idx]] ==
-                 tage_rtag[tage_search_idx])) begin
-                tage_pred_taken  =
-                    tage_ctr[tage_search_idx][tage_ridx[tage_search_idx]][`TAGE_CTR_WIDTH-1];
-            end
-        end
 
         if (btb_hit) begin
             case (btb_kind[btb_pred_way][btb_ridx])
                 BPKIND_BRANCH: begin
-                    // 条件分支先看 TAGE；如果 loop predictor 已经收敛，则由 loop 结果覆盖 TAGE
-                    predict_taken_r = tage_pred_taken;
+                    // 条件分支先看 BHT；如果 loop predictor 已经收敛，则由 loop 结果覆盖 BHT
+                    predict_taken_r = bht_rval[`BHT_CNT_WIDTH-1];
                     if (btb_valid[btb_pred_way][btb_ridx] &&
                         loop_valid[btb_pred_way][btb_ridx] &&
                         (loop_confidence[btb_pred_way][btb_ridx] >= 2'd2) &&
@@ -322,7 +210,7 @@ module sbpu (
     assign update_btb_tag = update_pc_i[`INST_ADDR_WIDTH-1:(`BTB_IDX_WIDTH+2)];
     assign update_pc_idx  = update_pc_i[`BHT_IDX_WIDTH+1:2];
     // 回写阶段必须使用“预测时快照 GHR”，否则在流水线并发下 BHT 索引会漂移
-    assign update_bht_idx = update_pc_idx ^ update_ghr_i[`BHT_IDX_WIDTH-1:0];
+    assign update_bht_idx = update_pc_idx ^ update_ghr_i;
     assign update_hit_way0 = btb_valid[0][update_btb_idx] &&
                              (btb_tag[0][update_btb_idx] == update_btb_tag);
     assign update_hit_way1 = btb_valid[1][update_btb_idx] &&
@@ -332,60 +220,13 @@ module sbpu (
                             btb_lru[update_btb_idx];
 
     always_comb begin
-        integer tage_update_search_idx;
-        integer tage_alloc_search_idx;
-        logic [2:0] tage_min_table;
-
         bht_wval = bht[update_bht_idx];
         ghr_next  = ghr;
-        tage_update_hit = 1'b0;
-        tage_update_taken = bht[update_bht_idx][`BHT_CNT_WIDTH-1];
-        tage_update_table = '0;
-        tage_update_idx = '0;
-        tage_alloc_en = 1'b0;
-        tage_alloc_found = 1'b0;
-        tage_alloc_table = '0;
-        tage_min_table = 3'd0;
 
         if (update_valid_i && (update_kind_i != BPKIND_INVALID)) begin
             ghr_next = {ghr[`GHR_WIDTH-2:0], real_taken_i};
 
             if (update_kind_i == BPKIND_BRANCH) begin
-                for (tage_update_search_idx = 0; tage_update_search_idx < `TAGE_TABLES;
-                     tage_update_search_idx = tage_update_search_idx + 1) begin
-                    if (tage_valid[tage_update_search_idx][tage_uidx[tage_update_search_idx]] &&
-                        (tage_tag[tage_update_search_idx][tage_uidx[tage_update_search_idx]] ==
-                         tage_utag[tage_update_search_idx])) begin
-                        tage_update_hit    = 1'b1;
-                        tage_update_taken  =
-                            tage_ctr[tage_update_search_idx][tage_uidx[tage_update_search_idx]]
-                                [`TAGE_CTR_WIDTH-1];
-                        tage_update_table  = tage_update_search_idx[$clog2(`TAGE_TABLES)-1:0];
-                        tage_update_idx    = tage_uidx[tage_update_search_idx];
-                    end
-                end
-
-                tage_alloc_en = (tage_update_hit && (tage_update_taken != real_taken_i)) ||
-                                (!tage_update_hit &&
-                                 (bht[update_bht_idx][`BHT_CNT_WIDTH-1] != real_taken_i));
-
-                if (tage_alloc_en) begin
-                    tage_min_table = tage_update_hit ?
-                                     ({1'b0, tage_update_table} + 3'd1) :
-                                     3'd0;
-                    for (tage_alloc_search_idx = `TAGE_TABLES - 1;
-                         tage_alloc_search_idx >= 0;
-                         tage_alloc_search_idx = tage_alloc_search_idx - 1) begin
-                        if (!tage_alloc_found && (tage_alloc_search_idx >= tage_min_table) &&
-                            (!tage_valid[tage_alloc_search_idx][tage_uidx[tage_alloc_search_idx]] ||
-                             (tage_useful[tage_alloc_search_idx][tage_uidx[tage_alloc_search_idx]]
-                              == {`TAGE_USEFUL_WIDTH{1'b0}}))) begin
-                            tage_alloc_found = 1'b1;
-                            tage_alloc_table  = tage_alloc_search_idx[$clog2(`TAGE_TABLES)-1:0];
-                        end
-                    end
-                end
-
                 // 只有条件分支才更新 BHT 计数器；跳转类只更新 BTB/RAS/loop 元数据
                 if (real_taken_i) begin
                     bht_wval = bht_cnt_inc(bht[update_bht_idx]);
@@ -402,14 +243,6 @@ module sbpu (
         if (!rst_n) begin
             for (i = 0; i < `BHT_ENTRIES; i = i + 1) begin
                 bht[i] <= WEAK_NOT_TAKEN;
-            end
-            for (i = 0; i < `TAGE_TABLES; i = i + 1) begin
-                for (j = 0; j < `TAGE_TABLE_ENTRIES; j = j + 1) begin
-                    tage_valid[i][j]  <= 1'b0;
-                    tage_tag[i][j]    <= {`TAGE_TAG_WIDTH{1'b0}};
-                    tage_ctr[i][j]    <= WEAK_NOT_TAKEN;
-                    tage_useful[i][j] <= {`TAGE_USEFUL_WIDTH{1'b0}};
-                end
             end
             for (i = 0; i < `BTB_SETS; i = i + 1) begin
                 btb_lru[i] <= 1'b0;
@@ -448,30 +281,6 @@ module sbpu (
                 if (update_kind_i == BPKIND_BRANCH) begin
                     // loop predictor 只记录“后跳”分支，因为前向分支不形成稳定循环
                     bht[update_bht_idx] <= bht_wval;
-
-                    if (tage_update_hit) begin
-                        tage_ctr[tage_update_table][tage_update_idx] <=
-                            real_taken_i ?
-                                bht_cnt_inc(tage_ctr[tage_update_table][tage_update_idx]) :
-                                bht_cnt_dec(tage_ctr[tage_update_table][tage_update_idx]);
-                        if (tage_update_taken == real_taken_i) begin
-                            tage_useful[tage_update_table][tage_update_idx] <=
-                                bht_cnt_inc(tage_useful[tage_update_table][tage_update_idx]);
-                        end else begin
-                            tage_useful[tage_update_table][tage_update_idx] <=
-                                bht_cnt_dec(tage_useful[tage_update_table][tage_update_idx]);
-                        end
-                    end
-
-                    if (tage_alloc_en && tage_alloc_found) begin
-                        tage_valid[tage_alloc_table][tage_uidx[tage_alloc_table]]  <= 1'b1;
-                        tage_tag[tage_alloc_table][tage_uidx[tage_alloc_table]]    <=
-                            tage_utag[tage_alloc_table];
-                        tage_ctr[tage_alloc_table][tage_uidx[tage_alloc_table]]    <=
-                            real_taken_i ? WEAK_TAKEN : WEAK_NOT_TAKEN;
-                        tage_useful[tage_alloc_table][tage_uidx[tage_alloc_table]] <=
-                            {`TAGE_USEFUL_WIDTH{1'b0}};
-                    end
 
                     if (update_target_i < update_pc_i) begin
                         if (!loop_valid[update_way][update_btb_idx] ||
@@ -529,7 +338,7 @@ module sbpu (
                 if (update_kind_i == BPKIND_CALL) begin
                     // CALL 入栈：记录下一条顺序地址，RET 预测时从这里取返回目标
                     if (ras_count < `RAS_DEPTH) begin
-                        ras_stack[ras_count[`RAS_PTR_WIDTH-1:0]] <= update_pc_i + 32'd4;
+                        ras_stack[ras_count] <= update_pc_i + 32'd4;
                         ras_count <= ras_count + 1'b1;
                     end
                 end else if (update_kind_i == BPKIND_RET) begin
