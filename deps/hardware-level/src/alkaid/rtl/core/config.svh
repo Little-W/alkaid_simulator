@@ -99,3 +99,15 @@
 `define LOOP_ENTRIES 16      // loop predictor条目数
 `define LOOP_IDX_WIDTH $clog2(`LOOP_ENTRIES)  // loop predictor索引位宽
 `define LOOP_CNT_WIDTH 10    // loop predictor迭代计数位宽
+
+// TAGE配置：采用多级历史表做条件分支方向预测
+`define TAGE_TABLES 4            // TAGE历史表数量
+`define TAGE_TABLE_ENTRIES 256   // 每张TAGE表的表项数，必须为2的幂
+`define TAGE_IDX_WIDTH $clog2(`TAGE_TABLE_ENTRIES)  // TAGE组索引位宽
+`define TAGE_TAG_WIDTH 8         // TAGE标记位宽
+`define TAGE_CTR_WIDTH 2         // TAGE方向计数器位宽
+`define TAGE_USEFUL_WIDTH 2      // TAGE useful计数器位宽
+`define TAGE_HIST0 4             // 第0张表使用的历史长度
+`define TAGE_HIST1 8             // 第1张表使用的历史长度
+`define TAGE_HIST2 12            // 第2张表使用的历史长度
+`define TAGE_HIST3 16            // 第3张表使用的历史长度
