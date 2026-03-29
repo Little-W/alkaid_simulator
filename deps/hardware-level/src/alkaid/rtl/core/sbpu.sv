@@ -60,23 +60,15 @@ module sbpu (
     logic [`INST_ADDR_WIDTH-1:0] btb_target [`BTB_WAYS][`BTB_SETS];
     logic                        btb_lru  [`BTB_SETS];
 
-    // loop predictor: 只对回跳循环分支生效，用 trip_count + iter_count 预测最后一次不跳
-    logic                        loop_valid [`BTB_WAYS][`BTB_SETS];
-    logic [`INST_ADDR_WIDTH-1:0]  loop_target [`BTB_WAYS][`BTB_SETS];
-    // trip_count: 该循环历史上“连续 taken 的总次数”，也就是本轮预计要跳几次
-    logic [`LOOP_CNT_WIDTH-1:0]   loop_trip_count [`BTB_WAYS][`BTB_SETS];
-    // iter_count: 当前这一轮已经观察到的 taken 次数，用来判断是否该在本次退出
-    logic [`LOOP_CNT_WIDTH-1:0]   loop_iter_count [`BTB_WAYS][`BTB_SETS];
-    // confidence: 只有当循环长度足够稳定后，loop predictor 才接管 BHT 结果
-    logic [1:0]                  loop_confidence [`BTB_WAYS][`BTB_SETS];
-
     // BHT + GHR: 用全局历史对条件分支做方向预测
     logic [`BHT_CNT_WIDTH-1:0]    bht [`BHT_ENTRIES];
     logic [`GHR_WIDTH-1:0]        ghr;
 
     // RAS: 只服务于函数返回，CALL 入栈、RET 出栈，减少 return 目标误判
+`ifndef DISABLE_BP_RAS
     logic [`INST_ADDR_WIDTH-1:0]  ras_stack [`RAS_DEPTH];
     logic [`RAS_PTR_WIDTH:0]      ras_count;
+`endif
 
     logic [`BTB_IDX_WIDTH-1:0] btb_ridx;
     logic [`BTB_TAG_WIDTH-1:0] btb_rtag;
@@ -88,7 +80,9 @@ module sbpu (
     logic [`BHT_IDX_WIDTH-1:0] ghr_ext;
     logic [`BHT_IDX_WIDTH-1:0] bht_ridx;
     logic [`BHT_CNT_WIDTH-1:0] bht_rval;
+`ifndef DISABLE_BP_RAS
     logic [`INST_ADDR_WIDTH-1:0] ras_top;
+`endif
 
     logic predict_taken_r;
     logic [`INST_ADDR_WIDTH-1:0] predict_addr_r;
@@ -107,51 +101,12 @@ module sbpu (
 
     logic [`BHT_CNT_WIDTH-1:0] bht_wval;
     logic [`GHR_WIDTH-1:0] ghr_next;
-
     logic                        update_valid_q;
     logic [`INST_ADDR_WIDTH-1:0] update_pc_q;
     logic [`INST_ADDR_WIDTH-1:0] update_target_q;
     logic [  `BP_KIND_WIDTH-1:0] update_kind_q;
     logic                        real_taken_q;
     logic [`GHR_WIDTH-1:0]       update_ghr_q;
-
-    function automatic logic [`BHT_CNT_WIDTH-1:0] bht_cnt_inc(
-        input logic [`BHT_CNT_WIDTH-1:0] value
-    );
-        if (value == STRONG_TAKEN) begin
-            bht_cnt_inc = value;
-        end else begin
-            bht_cnt_inc = value + 1'b1;
-        end
-    endfunction
-
-    function automatic logic [`BHT_CNT_WIDTH-1:0] bht_cnt_dec(
-        input logic [`BHT_CNT_WIDTH-1:0] value
-    );
-        if (value == STRONG_NOT_TAKEN) begin
-            bht_cnt_dec = value;
-        end else begin
-            bht_cnt_dec = value - 1'b1;
-        end
-    endfunction
-
-    function automatic logic [`LOOP_CNT_WIDTH-1:0] loop_cnt_inc(
-        input logic [`LOOP_CNT_WIDTH-1:0] value
-    );
-        if (value == {`LOOP_CNT_WIDTH{1'b1}}) begin
-            loop_cnt_inc = value;
-        end else begin
-            loop_cnt_inc = value + 1'b1;
-        end
-    endfunction
-
-    function automatic logic [1:0] loop_conf_inc(input logic [1:0] value);
-        if (value == 2'b11) begin
-            loop_conf_inc = value;
-        end else begin
-            loop_conf_inc = value + 1'b1;
-        end
-    endfunction
 
     // 用 PC 低位索引 BTB；tag 用高位区分同组内不同地址
     assign btb_ridx      = pc_i[`BTB_IDX_WIDTH+1:2];
@@ -167,9 +122,11 @@ module sbpu (
     assign bht_ridx   = pc_bht_idx ^ ghr_ext;
     assign bht_rval   = bht[bht_ridx];
     // 默认返回地址是顺序执行 PC+4；只有预测为 RET 时才改用 RAS 顶部值
+`ifndef DISABLE_BP_RAS
     assign ras_top    = (ras_count == 0)
         ? (pc_i + 32'd4)
         : ras_stack[ras_count - 1'b1];
+`endif
 
     always_comb begin
         predict_taken_r = 1'b0;
@@ -178,16 +135,8 @@ module sbpu (
         if (btb_hit) begin
             case (btb_kind[btb_pred_way][btb_ridx])
                 BPKIND_BRANCH: begin
-                    // 条件分支先看 BHT；如果 loop predictor 已经收敛，则由 loop 结果覆盖 BHT
+                    // 条件分支直接使用 BHT 结果
                     predict_taken_r = bht_rval[`BHT_CNT_WIDTH-1];
-                    if (btb_valid[btb_pred_way][btb_ridx] &&
-                        loop_valid[btb_pred_way][btb_ridx] &&
-                        (loop_confidence[btb_pred_way][btb_ridx] >= 2'd2) &&
-                        (loop_trip_count[btb_pred_way][btb_ridx] != {`LOOP_CNT_WIDTH{1'b0}})) begin
-                        // 当已学到稳定循环时，当前迭代次数达到 trip_count 就预测退出，否则继续跳回
-                        predict_taken_r = (loop_iter_count[btb_pred_way][btb_ridx] + 1'b1) <
-                                          loop_trip_count[btb_pred_way][btb_ridx];
-                    end
                     if (predict_taken_r) begin
                         predict_addr_r = btb_target[btb_pred_way][btb_ridx];
                     end
@@ -202,7 +151,11 @@ module sbpu (
                 BPKIND_RET: begin
                     // RET 不靠 BTB 目标，而是优先使用 RAS 顶部的返回地址
                     predict_taken_r = 1'b1;
+`ifdef DISABLE_BP_RAS
+                    predict_addr_r  = btb_target[btb_pred_way][btb_ridx];
+`else
                     predict_addr_r  = ras_top;
+`endif
                 end
                 default: begin
                     predict_taken_r = 1'b0;
@@ -230,23 +183,19 @@ module sbpu (
                             update_hit_way1 ? 1'b1 :
                             btb_lru[update_btb_idx];
 
-    always_comb begin
-        bht_wval = bht[update_bht_idx];
-        ghr_next  = ghr;
+    assign bht_wval = (update_valid_q && (update_kind_q == BPKIND_BRANCH))
+        ? (real_taken_q
+            ? ((bht[update_bht_idx] == STRONG_TAKEN)
+                ? bht[update_bht_idx]
+                : (bht[update_bht_idx] + 1'b1))
+            : ((bht[update_bht_idx] == STRONG_NOT_TAKEN)
+                ? bht[update_bht_idx]
+                : (bht[update_bht_idx] - 1'b1)))
+        : bht[update_bht_idx];
 
-        if (update_valid_q && (update_kind_q != BPKIND_INVALID)) begin
-            ghr_next = {ghr[`GHR_WIDTH-2:0], real_taken_q};
-
-            if (update_kind_q == BPKIND_BRANCH) begin
-                // 只有条件分支才更新 BHT 计数器；跳转类只更新 BTB/RAS/loop 元数据
-                if (real_taken_q) begin
-                    bht_wval = bht_cnt_inc(bht[update_bht_idx]);
-                end else begin
-                    bht_wval = bht_cnt_dec(bht[update_bht_idx]);
-                end
-            end
-        end
-    end
+    assign ghr_next = (update_valid_q && (update_kind_q != BPKIND_INVALID))
+        ? {ghr[`GHR_WIDTH-2:0], real_taken_q}
+        : ghr;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -286,26 +235,20 @@ module sbpu (
                     btb_tag[j][i]        <= {`BTB_TAG_WIDTH{1'b0}};
                     btb_kind[j][i]       <= BPKIND_BRANCH;
                     btb_target[j][i]     <= {`INST_ADDR_WIDTH{1'b0}};
-                    loop_valid[j][i]     <= 1'b0;
-                    loop_target[j][i]    <= {`INST_ADDR_WIDTH{1'b0}};
-                    loop_trip_count[j][i]<= {`LOOP_CNT_WIDTH{1'b0}};
-                    loop_iter_count[j][i]<= {`LOOP_CNT_WIDTH{1'b0}};
-                    loop_confidence[j][i]<= 2'b00;
                 end
             end
+`ifndef DISABLE_BP_RAS
             for (i = 0; i < `RAS_DEPTH; i = i + 1) begin
                 ras_stack[i] <= {`INST_ADDR_WIDTH{1'b0}};
             end
+`endif
             ghr       <= {`GHR_WIDTH{1'b0}};
+`ifndef DISABLE_BP_RAS
             ras_count <= {(`RAS_PTR_WIDTH+1){1'b0}};
+`endif
         end else if (update_valid_q) begin
             if (update_kind_q == BPKIND_INVALID) begin
                 btb_valid[update_way][update_btb_idx]   <= 1'b0;
-                loop_valid[update_way][update_btb_idx]  <= 1'b0;
-                loop_target[update_way][update_btb_idx] <= {`INST_ADDR_WIDTH{1'b0}};
-                loop_trip_count[update_way][update_btb_idx] <= {`LOOP_CNT_WIDTH{1'b0}};
-                loop_iter_count[update_way][update_btb_idx] <= {`LOOP_CNT_WIDTH{1'b0}};
-                loop_confidence[update_way][update_btb_idx] <= 2'b00;
             end else begin
                 btb_valid[update_way][update_btb_idx]  <= 1'b1;
                 btb_tag[update_way][update_btb_idx]    <= update_btb_tag;
@@ -314,62 +257,15 @@ module sbpu (
                 btb_lru[update_btb_idx]                <= ~update_way;
 
                 if (update_kind_q == BPKIND_BRANCH) begin
-                    // loop predictor 只记录“后跳”分支，因为前向分支不形成稳定循环
+                    // 只对条件分支更新 BHT
                     bht[update_bht_idx] <= bht_wval;
-
-                    if (update_target_q < update_pc_q) begin
-                        if (!loop_valid[update_way][update_btb_idx] ||
-                            (loop_target[update_way][update_btb_idx] != update_target_q)) begin
-                            // 第一次看到这个回跳边，先建立循环项；trip_count 先空着，等完整跑一轮再学习
-                            loop_valid[update_way][update_btb_idx]  <= 1'b1;
-                            loop_target[update_way][update_btb_idx] <= update_target_q;
-                            loop_trip_count[update_way][update_btb_idx] <=
-                                {`LOOP_CNT_WIDTH{1'b0}};
-                            loop_iter_count[update_way][update_btb_idx] <=
-                                {{(`LOOP_CNT_WIDTH-1){1'b0}}, 1'b1};
-                            loop_confidence[update_way][update_btb_idx] <= 2'b00;
-                        end else if (real_taken_q) begin
-                            // 循环体内每次跳回都累加迭代次数
-                            loop_iter_count[update_way][update_btb_idx] <=
-                                loop_cnt_inc(loop_iter_count[update_way][update_btb_idx]);
-                        end else begin
-                            // 遇到最终不跳时，更新本轮 trip_count，并根据稳定度提升 confidence
-                            if (loop_trip_count[update_way][update_btb_idx] ==
-                                {`LOOP_CNT_WIDTH{1'b0}}) begin
-                                // 第一次收集到完整循环长度，用当前迭代次数 + 1 作为 trip_count
-                                loop_trip_count[update_way][update_btb_idx] <=
-                                    loop_iter_count[update_way][update_btb_idx] + 1'b1;
-                                loop_confidence[update_way][update_btb_idx] <= 2'b01;
-                            end else if (loop_trip_count[update_way][update_btb_idx] ==
-                                         (loop_iter_count[update_way][update_btb_idx] + 1'b1)) begin
-                                // 多次观测到相同循环长度，说明这个 loop 已经比较稳定，逐步提高置信度
-                                loop_confidence[update_way][update_btb_idx] <=
-                                    loop_conf_inc(loop_confidence[update_way][update_btb_idx]);
-                            end else begin
-                                // 观察到新的循环长度，说明模式变化，重新学习 trip_count 并降低置信度
-                                loop_trip_count[update_way][update_btb_idx] <=
-                                    loop_iter_count[update_way][update_btb_idx] + 1'b1;
-                                loop_confidence[update_way][update_btb_idx] <= 2'b00;
-                            end
-                            loop_iter_count[update_way][update_btb_idx] <= {`LOOP_CNT_WIDTH{1'b0}};
-                        end
-                    end else begin
-                        loop_valid[update_way][update_btb_idx]      <= 1'b0;
-                        loop_target[update_way][update_btb_idx]     <= {`INST_ADDR_WIDTH{1'b0}};
-                        loop_trip_count[update_way][update_btb_idx] <= {`LOOP_CNT_WIDTH{1'b0}};
-                        loop_iter_count[update_way][update_btb_idx] <= {`LOOP_CNT_WIDTH{1'b0}};
-                        loop_confidence[update_way][update_btb_idx] <= 2'b00;
-                    end
-                end else begin
-                    loop_valid[update_way][update_btb_idx]      <= 1'b0;
-                    loop_target[update_way][update_btb_idx]     <= {`INST_ADDR_WIDTH{1'b0}};
-                    loop_trip_count[update_way][update_btb_idx] <= {`LOOP_CNT_WIDTH{1'b0}};
-                    loop_iter_count[update_way][update_btb_idx] <= {`LOOP_CNT_WIDTH{1'b0}};
-                    loop_confidence[update_way][update_btb_idx] <= 2'b00;
                 end
 
-                ghr <= ghr_next;
+            end
 
+            ghr <= ghr_next;
+
+`ifndef DISABLE_BP_RAS
                 if (update_kind_q == BPKIND_CALL) begin
                     // CALL 入栈：记录下一条顺序地址，RET 预测时从这里取返回目标
                     if (ras_count < `RAS_DEPTH) begin
@@ -382,8 +278,8 @@ module sbpu (
                         ras_count <= ras_count - 1'b1;
                     end
                 end
+`endif
             end
         end
-    end
 
 endmodule

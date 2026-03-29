@@ -93,7 +93,7 @@
 `define BHT_CNT_WIDTH 2      // 饱和计数器位宽
 `define BHT_IDX_WIDTH $clog2(`BHT_ENTRIES)  // BHT索引位宽
 `define GHR_WIDTH `BHT_IDX_WIDTH         // 全局历史寄存器位宽
-`define RAS_DEPTH 32         // 返回地址栈深度
+`define RAS_DEPTH 16         // 返回地址栈深度
 `define RAS_PTR_WIDTH $clog2(`RAS_DEPTH)  // RAS指针位宽
 `define BP_KIND_WIDTH 3      // 预测/更新类型编码位宽
-`define LOOP_CNT_WIDTH 10    // loop predictor迭代计数位宽
+// `define DISABLE_BP_RAS
