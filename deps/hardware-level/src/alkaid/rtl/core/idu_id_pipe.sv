@@ -32,6 +32,7 @@ module idu_id_pipe (
     // 输入
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,  // 指令地址
     input wire [`INST_ADDR_WIDTH-1:0] pred_addr_i,  // 预测目标地址
+    input wire [`GHR_WIDTH-1:0]       pred_ghr_i,   // 预测时GHR快照
     input wire reg_we_i,  // 写通用寄存器标志
     input wire [`REG_ADDR_WIDTH-1:0] reg_waddr_i,  // 写通用寄存器地址
     input wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_i,  // 读通用寄存器1地址
@@ -53,6 +54,7 @@ module idu_id_pipe (
 
     output wire [  `INST_ADDR_WIDTH-1:0] inst_addr_o,       // 指令地址
     output wire [  `INST_ADDR_WIDTH-1:0] pred_addr_o,       // 预测目标地址
+    output wire [  `GHR_WIDTH-1:0]       pred_ghr_o,        // 预测时GHR快照
     output wire                          reg_we_o,          // 写通用寄存器标志
     output wire [   `REG_ADDR_WIDTH-1:0] reg_waddr_o,       // 写通用寄存器地址
     output wire [   `REG_ADDR_WIDTH-1:0] reg1_raddr_o,      // 读通用寄存器1地址
@@ -96,6 +98,17 @@ module idu_id_pipe (
         pred_addr
     );
     assign pred_addr_o = pred_addr;
+
+    wire [`GHR_WIDTH-1:0] pred_ghr_dnxt = flush_en ? {`GHR_WIDTH{1'b0}} : pred_ghr_i;
+    wire [`GHR_WIDTH-1:0] pred_ghr;
+    gnrl_dfflr #(`GHR_WIDTH) pred_ghr_ff (
+        clk,
+        rst_n,
+        reg_update_en,
+        pred_ghr_dnxt,
+        pred_ghr
+    );
+    assign pred_ghr_o = pred_ghr;
 
     wire reg_we_dnxt = flush_en ? `WriteDisable : reg_we_i;
     wire reg_we;

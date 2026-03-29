@@ -39,6 +39,7 @@ module ifu_axi_master #(
     input wire jump_flag_i,  // 跳转标志信号
     input wire [`INST_ADDR_WIDTH-1:0] pc_i,  // PC指针
     input wire [`INST_ADDR_WIDTH-1:0] pred_addr_i,  // 预测目标地址
+    input wire [`GHR_WIDTH-1:0] pred_ghr_i,  // 预测时GHR快照
     input wire pred_branch_i,  // 预测分支标志
     output wire read_resp_error_o,  // 读响应错误信号
 
@@ -46,6 +47,7 @@ module ifu_axi_master #(
     output wire [`INST_DATA_WIDTH-1:0] inst_data_o,   // 指令数据输出
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,   // 指令地址输出
     output wire [`INST_ADDR_WIDTH-1:0] pred_addr_o,   // 预测目标地址输出
+    output wire [`GHR_WIDTH-1:0] pred_ghr_o,          // 预测时GHR快照输出
     output wire                        pred_branch_o, // 预测分支标志输出
     output wire                        inst_valid_o,  // 指令有效信号输出
     output wire                        pc_stall_o,    // PC暂停信号输出
@@ -86,6 +88,7 @@ module ifu_axi_master #(
     // 地址FIFO实现 - 保存待处理的地址请求
     reg [`INST_ADDR_WIDTH-1:0] addr_fifo[0:ADDR_FIFO_DEPTH-1];  // 地址FIFO
     reg [`INST_ADDR_WIDTH-1:0] pred_addr_fifo[0:ADDR_FIFO_DEPTH-1];  // 预测目标FIFO
+    reg [`GHR_WIDTH-1:0] pred_ghr_fifo[0:ADDR_FIFO_DEPTH-1];  // 预测GHR快照FIFO
     reg pred_branch_fifo[0:ADDR_FIFO_DEPTH-1];  // 预测分支标志FIFO
     reg [$clog2(ADDR_FIFO_DEPTH)-1:0] addr_rd_ptr;  // 地址FIFO读指针
     reg [$clog2(ADDR_FIFO_DEPTH)-1:0] addr_wr_ptr;  // 地址FIFO写指针
@@ -245,6 +248,7 @@ module ifu_axi_master #(
                     2'b10: begin  // 只推入
                         addr_fifo[addr_wr_ptr] <= M_AXI_ARADDR;  // 仅保存地址
                         pred_addr_fifo[addr_wr_ptr] <= pred_addr_i;
+                        pred_ghr_fifo[addr_wr_ptr] <= pred_ghr_i;
                         pred_branch_fifo[addr_wr_ptr] <= pred_branch_i;
                         addr_wr_ptr            <= addr_wr_ptr + 1'd1;  // 循环指针
                         if (addr_wr_ptr == ADDR_FIFO_DEPTH - 1) addr_wr_ptr <= 0;  // 循环回到0
@@ -262,6 +266,7 @@ module ifu_axi_master #(
                     2'b11: begin  // 同时推入和弹出
                         addr_fifo[addr_wr_ptr] <= M_AXI_ARADDR;  // 仅保存地址
                         pred_addr_fifo[addr_wr_ptr] <= pred_addr_i;
+                        pred_ghr_fifo[addr_wr_ptr] <= pred_ghr_i;
                         pred_branch_fifo[addr_wr_ptr] <= pred_branch_i;
                         addr_wr_ptr            <= addr_wr_ptr + 1'd1;
                         if (addr_wr_ptr == ADDR_FIFO_DEPTH - 1) addr_wr_ptr <= 0;  // 循环回到0
@@ -285,6 +290,8 @@ module ifu_axi_master #(
                          (same_cycle_resp) ? M_AXI_ARADDR : 0;
     assign pred_addr_o = (!addr_fifo_empty) ? pred_addr_fifo[addr_rd_ptr] :
                          (same_cycle_resp) ? pred_addr_i : 0;
+    assign pred_ghr_o = (!addr_fifo_empty) ? pred_ghr_fifo[addr_rd_ptr] :
+                        (same_cycle_resp) ? pred_ghr_i : {`GHR_WIDTH{1'b0}};
     assign pred_branch_o = (!addr_fifo_empty) ? pred_branch_fifo[addr_rd_ptr] :
                            (same_cycle_resp) ? pred_branch_i : 1'b0;
     assign inst_valid_o = !inst_fifo_empty || valid_resp;

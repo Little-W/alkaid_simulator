@@ -37,6 +37,7 @@ module dispatch_pipe (
     // 指令信息输入端口
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_addr_i,
+    input wire [`GHR_WIDTH-1:0] pred_ghr_i,
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
 
     // 新增：额外的信号直接从IDU传递
@@ -79,6 +80,7 @@ module dispatch_pipe (
     input wire        bjp_op_bgeu_i,
     input wire        bjp_op_jalr_i,
     input wire        bjp_is_ret_i,
+    input wire        bjp_is_call_i,
     // 新增端口
     input wire [31:0] bjp_adder_result_i,
     input wire [31:0] bjp_next_pc_i,
@@ -143,6 +145,7 @@ module dispatch_pipe (
     // 指令信息输出端口
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pred_addr_o,
+    output wire [`GHR_WIDTH-1:0] pred_ghr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,
     // 新增：指令有效信号输出
     output wire                        inst_valid_o,
@@ -186,6 +189,7 @@ module dispatch_pipe (
     output wire        bjp_op_bgeu_o,
     output wire        bjp_op_jalr_o,
     output wire        bjp_is_ret_o,
+    output wire        bjp_is_call_o,
     // 新增端口
     output wire [31:0] bjp_adder_result_o,
     output wire [31:0] bjp_next_pc_o,
@@ -277,6 +281,17 @@ module dispatch_pipe (
         pred_addr
     );
     assign pred_addr_o = pred_addr;
+
+    wire [`GHR_WIDTH-1:0] pred_ghr_dnxt = pred_ghr_i;
+    wire [`GHR_WIDTH-1:0] pred_ghr;
+    gnrl_dfflr #(`GHR_WIDTH) pred_ghr_ff (
+        clk,
+        rst_n,
+        reg_update_en,
+        pred_ghr_dnxt,
+        pred_ghr
+    );
+    assign pred_ghr_o = pred_ghr;
 
     // 指令ID寄存器
     wire [`COMMIT_ID_WIDTH-1:0] commit_id_dnxt = commit_id_i;
@@ -589,6 +604,17 @@ module dispatch_pipe (
         bjp_is_ret
     );
     assign bjp_is_ret_o = bjp_is_ret;
+
+    wire bjp_is_call_dnxt = bjp_is_call_i;
+    wire bjp_is_call;
+    gnrl_dfflr #(1) bjp_is_call_ff (
+        clk,
+        rst_n,
+        reg_update_en,
+        bjp_is_call_dnxt,
+        bjp_is_call
+    );
+    assign bjp_is_call_o = bjp_is_call;
 
     // MUL信号寄存器
     wire req_mul_dnxt = flush_en ? 1'b0 : req_mul_i;

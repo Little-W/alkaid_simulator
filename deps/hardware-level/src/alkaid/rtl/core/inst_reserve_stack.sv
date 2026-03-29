@@ -41,6 +41,7 @@ module inst_reserve_stack #(
     input wire [`INST_DATA_WIDTH-1:0] inst_i,            // 指令内容
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,       // 指令地址
     input wire [`INST_ADDR_WIDTH-1:0] pred_addr_i,       // 预测目标地址
+    input wire [`GHR_WIDTH-1:0]       pred_ghr_i,        // 预测时GHR快照
     input wire                        is_pred_branch_i,  // 预测分支指令标志
     input wire                        inst_valid_i,      // 指令有效
 
@@ -48,6 +49,7 @@ module inst_reserve_stack #(
     output wire [`INST_DATA_WIDTH-1:0] inst_o,
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pred_addr_o,
+    output wire [`GHR_WIDTH-1:0]       pred_ghr_o,
     output wire                        is_pred_branch_o,
     output wire                        inst_valid_o
 );
@@ -73,6 +75,7 @@ module inst_reserve_stack #(
         logic [`INST_DATA_WIDTH-1:0] inst;
         logic [`INST_ADDR_WIDTH-1:0] inst_addr;
         logic [`INST_ADDR_WIDTH-1:0] pred_addr;
+        logic [`GHR_WIDTH-1:0]       pred_ghr;
         logic                        is_pred_branch;
         logic                        inst_valid;
     } fifo_data_t;
@@ -85,6 +88,7 @@ module inst_reserve_stack #(
     assign input_data.inst           = inst_i;
     assign input_data.inst_addr      = inst_addr_i;
     assign input_data.pred_addr      = pred_addr_i;
+    assign input_data.pred_ghr       = pred_ghr_i;
     assign input_data.is_pred_branch = is_pred_branch_i;
     assign input_data.inst_valid     = inst_valid_i;
 
@@ -98,6 +102,7 @@ module inst_reserve_stack #(
     assign inst_o           = output_data.inst;
     assign inst_addr_o      = output_data.inst_addr;
     assign pred_addr_o      = output_data.pred_addr;
+    assign pred_ghr_o       = output_data.pred_ghr;
     assign is_pred_branch_o = output_data.is_pred_branch;
     assign inst_valid_o     = output_data.inst_valid;
 

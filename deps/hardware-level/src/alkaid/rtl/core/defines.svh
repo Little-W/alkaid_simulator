@@ -385,14 +385,7 @@
 `define ENABLE_GPIO0 1
 // `define ENABLE_GPIO1      1
 
-// 分支预测配置
-`define BTB_ENTRIES 64      // BTB表项数，必须为2的幂
-`define BTB_IDX_WIDTH $clog2(`BTB_ENTRIES)  // BTB索引位宽
-`define BTB_TAG_WIDTH (`INST_ADDR_WIDTH-`BTB_IDX_WIDTH-2)  // BTB标记位宽
-`define GHR_WIDTH 8         // 全局历史寄存器位宽
-`define RAS_DEPTH 8         // 返回地址栈深度
-`define RAS_PTR_WIDTH $clog2(`RAS_DEPTH)  // RAS指针位宽
-`define BP_KIND_WIDTH 3     // 预测/更新类型编码位宽
+// `define ENABLE_BP_DEBUG
 
 typedef enum logic [`BP_KIND_WIDTH-1:0] {
     BPKIND_BRANCH   = `BP_KIND_WIDTH'd0,
@@ -402,8 +395,5 @@ typedef enum logic [`BP_KIND_WIDTH-1:0] {
     BPKIND_INDIRECT = `BP_KIND_WIDTH'd4,
     BPKIND_INVALID  = `BP_KIND_WIDTH'd7
 } bpkind_t;
-
-`define BHT_CNT_WIDTH 2      // 饱和计数器位宽
-`define BHT_IDX_WIDTH $clog2(`BHT_ENTRIES)  // BHT索引位宽
 
 `endif  // ALKAID_DEFINES_SVH

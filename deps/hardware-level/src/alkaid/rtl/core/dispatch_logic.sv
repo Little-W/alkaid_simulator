@@ -52,6 +52,7 @@ module dispatch_logic (
     output wire bjp_op_bgeu_o,
     output wire bjp_op_jalr_o,
     output wire bjp_is_ret_o,
+    output wire bjp_is_call_o,
 
     // 新增输出
     output wire [31:0] bjp_adder_result_o,
@@ -195,6 +196,8 @@ module dispatch_logic (
                            (reg_waddr_i == `ZeroReg) &&
                            ((reg1_raddr_i == 5'h1) || (reg1_raddr_i == 5'h5)) &&
                            (dec_imm_i == 32'h0);
+    assign bjp_is_call_o = bjp_op_jal_o &&
+                           ((reg_waddr_i == 5'h1) || (reg_waddr_i == 5'h5));
 
     wire [31:0] bjp_jump_op1 = bjp_op1_rs1 ? rs1_rdata_i : dec_pc_i;
     wire [31:0] bjp_jump_op2 = dec_imm_i;  // 使用立即数作为跳转偏移量

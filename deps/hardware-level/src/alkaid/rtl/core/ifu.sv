@@ -34,6 +34,7 @@ module ifu (
     input wire                        jump_flag_i,  // 跳转标志
     input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,  // 跳转地址
     input wire [   `CU_BUS_WIDTH-1:0] stall_flag_i, // 流水线暂停标志
+    input wire [`GHR_WIDTH-1:0]       update_ghr_i,
 
     // EXU -> BHT 回写接口
     input wire                        update_valid_i,  // 需更新?
@@ -46,6 +47,7 @@ module ifu (
     output wire [`INST_DATA_WIDTH-1:0] inst_o,             // 指令内容
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,        // 指令地址
     output wire [`INST_ADDR_WIDTH-1:0] pred_addr_o,        // 预测目标地址
+    output wire [`GHR_WIDTH-1:0]       pred_ghr_o,         // 预测时GHR快照
     output wire                        read_resp_error_o,  // AXI读响应错误信号
     output wire                        is_pred_branch_o,   // 添加预测分支指令标志输出
     output wire                        inst_valid_o,       // 添加指令有效信号输出
@@ -83,9 +85,12 @@ module ifu (
     wire branch_taken;  // 分支预测结果：是否跳转
     wire [`INST_ADDR_WIDTH-1:0] branch_addr;  // 预测的分支目标地址
     wire is_pred_branch;  // 当前指令是否为预测分支指令
+    wire [`GHR_WIDTH-1:0] pred_ghr;  // 预测时GHR快照
     wire is_pred_branch_r;  // 预测分支信号寄存后
     wire [`INST_ADDR_WIDTH-1:0] pred_addr_r;  // 预测目标信号寄存后
+    wire [`GHR_WIDTH-1:0] pred_ghr_r;
     wire [`INST_ADDR_WIDTH-1:0] pred_addr_axi;
+    wire [`GHR_WIDTH-1:0] pred_ghr_axi;
     wire                        pred_branch_axi;
 
     wire pc_valid;
@@ -111,13 +116,15 @@ module ifu (
         .branch_taken_o  (branch_taken),   // 预测是否为分支
         .branch_addr_o   (branch_addr),    // 预测的分支地址
         .is_pred_branch_o(is_pred_branch), // 当前指令是否为预测分支
+        .pred_ghr_o      (pred_ghr),       // 预测时GHR快照
 
         // 连接 BHT 回写接口
         .update_valid_i(update_valid_i),  // 需要更新
         .update_pc_i   (update_pc_i),     // 被更新 PC
         .update_target_i(update_target_i),
         .update_kind_i (update_kind_i),
-        .real_taken_i  (real_taken_i)     // 分支实际结果
+        .real_taken_i  (real_taken_i),    // 分支实际结果
+        .update_ghr_i  (update_ghr_i)     // 预测时GHR快照
     );
 
     // 实例化IFetch模块，现不再包含ifu_pipe功能
@@ -138,6 +145,7 @@ module ifu (
         .rst_n           (rst_n),
         .inst_i          (inst_data),         // 使用从AXI读取的指令
         .pred_addr_i     (pred_addr_axi),     // 与指令对齐的预测目标地址
+        .pred_ghr_i      (pred_ghr_axi),      // 与指令对齐的预测GHR快照
         .inst_addr_i     (inst_addr),         // 使用从AXI读取的指令地址
         .is_pred_branch_i(pred_branch_axi),   // 连接与指令对齐的预测分支信号
         .flush_flag_i    (flush_flag),
@@ -145,6 +153,7 @@ module ifu (
         .stall_i         (stall_if),          // 连接IF阶段暂停信号
         .inst_o          (inst_o),            // 指令输出
         .pred_addr_o     (pred_addr_r),       // 预测目标输出
+        .pred_ghr_o      (pred_ghr_r),        // 预测时GHR快照输出
         .inst_addr_o     (inst_addr_o),       // 指令地址输出
         .is_pred_branch_o(is_pred_branch_r),  // 连接预测分支信号输出
         .inst_valid_o    (inst_valid_o)       // 连接指令有效信号输出
@@ -153,6 +162,7 @@ module ifu (
     // 将内部信号连接到输出端口
     assign is_pred_branch_o = is_pred_branch_r;
     assign pred_addr_o      = pred_addr_r;
+    assign pred_ghr_o       = pred_ghr_r;
 
     // 实例化AXI主机模块
     ifu_axi_master #(
@@ -166,11 +176,13 @@ module ifu (
         .jump_flag_i      (jump_flag_i),        // 仅外部跳转触发AXI请求清空，预测分支不应冲刷取指请求
         .pc_i             (pc),
         .pred_addr_i      (branch_addr),        // 预测目标与请求一起入队
+        .pred_ghr_i       (pred_ghr),           // 预测时GHR快照与请求一起入队
         .pred_branch_i    (is_pred_branch),     // 预测分支标志与请求一起入队
         .read_resp_error_o(read_resp_error_o),
         .inst_data_o      (inst_data),          // 连接指令数据输出
         .inst_addr_o      (inst_addr),          // 连接指令地址输出
         .pred_addr_o      (pred_addr_axi),      // 取回与指令对齐的预测目标
+        .pred_ghr_o       (pred_ghr_axi),       // 取回与指令对齐的预测GHR快照
         .pred_branch_o    (pred_branch_axi),    // 取回与指令对齐的预测分支标志
         .inst_valid_o     (inst_valid),         // 连接指令有效信号输出
         .pc_stall_o       (axi_pc_stall),       // 连接PC暂停信号输出

@@ -40,6 +40,7 @@ module dispatch (
     input wire [                31:0] dec_imm_i,
     input wire [`INST_ADDR_WIDTH-1:0] dec_pc_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_addr_i,
+    input wire [`GHR_WIDTH-1:0] pred_ghr_i,
     input wire [`INST_DATA_WIDTH-1:0] inst_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs1_rdata_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs2_rdata_i,
@@ -78,6 +79,7 @@ module dispatch (
     output wire                        pipe_reg_we_o,
     output wire [ `REG_ADDR_WIDTH-1:0] pipe_reg_waddr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pipe_pred_addr_o,
+    output wire [`GHR_WIDTH-1:0] pipe_pred_ghr_o,
     output wire                        pipe_csr_we_o,
     output wire [ `BUS_ADDR_WIDTH-1:0] pipe_csr_waddr_o,
     output wire [ `BUS_ADDR_WIDTH-1:0] pipe_csr_raddr_o,
@@ -104,6 +106,7 @@ module dispatch (
     output wire        bjp_op_bgeu_o,
     output wire        bjp_op_jalr_o,
     output wire        bjp_is_ret_o,
+    output wire        bjp_is_call_o,
     output wire [31:0] bjp_adder_result_o,
     output wire [31:0] bjp_next_pc_o,
     output wire        op1_eq_op2_o,
@@ -210,6 +213,7 @@ module dispatch (
     wire                        logic_bjp_op_bgeu;
     wire                        logic_bjp_op_jalr;
     wire                        logic_bjp_is_ret;
+    wire                        logic_bjp_is_call;
     wire [                31:0] logic_bjp_adder_result;
     wire [                31:0] logic_bjp_next_pc;
     wire                        logic_op1_eq_op2;
@@ -333,6 +337,7 @@ module dispatch (
         .bjp_op_bgeu_o        (logic_bjp_op_bgeu),
         .bjp_op_jalr_o        (logic_bjp_op_jalr),
         .bjp_is_ret_o         (logic_bjp_is_ret),
+        .bjp_is_call_o        (logic_bjp_is_call),
         .bjp_adder_result_o   (logic_bjp_adder_result),
         .bjp_next_pc_o        (logic_bjp_next_pc),
         .op1_eq_op2_o         (logic_op1_eq_op2),
@@ -401,6 +406,7 @@ module dispatch (
         .inst_valid_i(inst_valid_i),
         .inst_addr_i (dec_pc_i),
         .pred_addr_i (pred_addr_i),
+        .pred_ghr_i  (pred_ghr_i),
         .inst_i      (inst_i),
         .commit_id_i (hdu_long_inst_id),
 
@@ -444,6 +450,7 @@ module dispatch (
         .bjp_op_bgeu_i        (logic_bjp_op_bgeu),
         .bjp_op_jalr_i        (logic_bjp_op_jalr),
         .bjp_is_ret_i         (logic_bjp_is_ret),
+        .bjp_is_call_i        (logic_bjp_is_call),
         .bjp_adder_result_i   (logic_bjp_adder_result),
         .bjp_next_pc_i        (logic_bjp_next_pc),
         .op1_eq_op2_i         (logic_op1_eq_op2),
@@ -510,6 +517,7 @@ module dispatch (
         .reg_we_o      (pipe_reg_we_o),
         .reg_waddr_o   (pipe_reg_waddr_o),
         .pred_addr_o   (pipe_pred_addr_o),
+        .pred_ghr_o    (pipe_pred_ghr_o),
         .csr_we_o      (pipe_csr_we_o),
         .csr_waddr_o   (pipe_csr_waddr_o),
         .csr_raddr_o   (pipe_csr_raddr_o),
@@ -544,6 +552,7 @@ module dispatch (
         .bjp_op_bgeu_o        (bjp_op_bgeu_o),
         .bjp_op_jalr_o        (bjp_op_jalr_o),
         .bjp_is_ret_o         (bjp_is_ret_o),
+        .bjp_is_call_o        (bjp_is_call_o),
         .bjp_adder_result_o   (bjp_adder_result_o),
         .bjp_next_pc_o        (bjp_next_pc_o),
         .op1_eq_op2_o         (op1_eq_op2_o),

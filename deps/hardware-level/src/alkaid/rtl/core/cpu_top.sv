@@ -150,12 +150,14 @@ module cpu_top (
     wire [`INST_DATA_WIDTH-1:0] if_inst_o;
     wire [`INST_ADDR_WIDTH-1:0] if_inst_addr_o;
     wire [`INST_ADDR_WIDTH-1:0] if_pred_addr_o;
+    wire [`GHR_WIDTH-1:0] if_pred_ghr_o;
     wire [`INST_DATA_WIDTH-1:0] if_int_flag_o;
     wire if_is_pred_branch_o;  // 添加预测分支信号线
 
     // id模块输出信号
     wire [`INST_ADDR_WIDTH-1:0] idu_inst_addr_o;
     wire [`INST_ADDR_WIDTH-1:0] idu_pred_addr_o;
+    wire [`GHR_WIDTH-1:0] idu_pred_ghr_o;
     wire idu_reg_we_o;
     wire [`REG_ADDR_WIDTH-1:0] idu_reg_waddr_o;
     wire [`REG_ADDR_WIDTH-1:0] idu_reg1_raddr_o;
@@ -178,6 +180,7 @@ module cpu_top (
     wire [`REG_DATA_WIDTH-1:0] exu_csr_wdata_o;
     wire exu_csr_we_o;
     wire [`BUS_ADDR_WIDTH-1:0] exu_csr_waddr_o;
+    wire [`GHR_WIDTH-1:0] exu_update_ghr_o;
 
     // 系统操作信号
     wire exu_ecall_o;
@@ -300,6 +303,7 @@ module cpu_top (
     wire dispatch_bjp_op_jalr;
     wire [31:0] dispatch_bjp_adder_result;
     wire [31:0] dispatch_bjp_next_pc;
+    wire dispatch_bjp_is_call;
     wire dispatch_op1_eq_op2;
     wire dispatch_op1_ge_op2_signed;
     wire dispatch_op1_ge_op2_unsigned;
@@ -347,6 +351,7 @@ module cpu_top (
     wire [`DECINFO_WIDTH-1:0] dispatch_dec_info_bus_o;
     wire [`INST_ADDR_WIDTH-1:0] dispatch_inst_addr_o;
     wire [`INST_ADDR_WIDTH-1:0] dispatch_pred_addr_o;
+    wire [`GHR_WIDTH-1:0] dispatch_pred_ghr_o;
     wire [`INST_DATA_WIDTH-1:0] dispatch_inst_o;  // 新增：指令内容输出
 
     // dispatch to MEM
@@ -407,10 +412,12 @@ module cpu_top (
         .update_target_i(bht_update_target),
         .update_kind_i (bht_update_kind),
         .real_taken_i  (bht_real_taken),
+        .update_ghr_i  (exu_update_ghr_o),
 
         .inst_o           (if_inst_o),
         .inst_addr_o      (if_inst_addr_o),
         .pred_addr_o      (if_pred_addr_o),
+        .pred_ghr_o       (if_pred_ghr_o),
         .read_resp_error_o(ifu_read_resp_error_o),
         .is_pred_branch_o (if_is_pred_branch_o),    // 连接预测分支信号输出
         .inst_valid_o     (if_inst_valid_o),        // 添加指令有效信号输出
@@ -494,6 +501,7 @@ module cpu_top (
         .inst_i          (if_inst_o),
         .inst_addr_i     (if_inst_addr_o),
         .pred_addr_i     (if_pred_addr_o),
+        .pred_ghr_i      (if_pred_ghr_o),
         .stall_flag_i    (ctrl_stall_flag_o),
         .is_pred_branch_i(if_is_pred_branch_o), // 连接预测分支信号输入
         .inst_valid_i    (if_inst_valid_o),      // 添加指令有效信号输入
@@ -501,6 +509,7 @@ module cpu_top (
         .csr_raddr_o     (idu_csr_raddr_o),
         .inst_addr_o     (idu_inst_addr_o),
         .pred_addr_o     (idu_pred_addr_o),
+        .pred_ghr_o      (idu_pred_ghr_o),
         .reg_we_o        (idu_reg_we_o),
         .reg_waddr_o     (idu_reg_waddr_o),
         .reg1_raddr_o    (idu_reg1_raddr_o),
@@ -533,6 +542,7 @@ module cpu_top (
         .dec_imm_i       (idu_dec_imm_o),
         .dec_pc_i        (idu_inst_addr_o),
         .pred_addr_i     (idu_pred_addr_o),
+        .pred_ghr_i      (idu_pred_ghr_o),
         .inst_i          (idu_inst_o),
         .rs1_rdata_i     (regs_rdata1_o),
         .rs2_rdata_i     (regs_rdata2_o),
@@ -578,6 +588,7 @@ module cpu_top (
         .pipe_dec_info_bus_o(dispatch_dec_info_bus_o),
         .pipe_inst_addr_o   (dispatch_inst_addr_o),
         .pipe_pred_addr_o   (dispatch_pred_addr_o),
+        .pipe_pred_ghr_o    (dispatch_pred_ghr_o),
         .pipe_inst_o        (dispatch_inst_o),
         .pipe_rs1_rdata_o   (dispatch_rs1_rdata),
         .pipe_rs2_rdata_o   (dispatch_rs2_rdata),
@@ -600,6 +611,7 @@ module cpu_top (
         .bjp_op_bgeu_o        (dispatch_bjp_op_bgeu),
         .bjp_op_jalr_o        (dispatch_bjp_op_jalr),
         .bjp_is_ret_o         (dispatch_bjp_is_ret),
+        .bjp_is_call_o        (dispatch_bjp_is_call),
         .bjp_adder_result_o   (dispatch_bjp_adder_result),
         .bjp_next_pc_o        (dispatch_bjp_next_pc),
         .op1_eq_op2_o         (dispatch_op1_eq_op2),
@@ -709,7 +721,9 @@ module cpu_top (
         .bjp_op_bgeu_i        (dispatch_bjp_op_bgeu),
         .bjp_op_jalr_i        (dispatch_bjp_op_jalr),
         .bjp_is_ret_i         (dispatch_bjp_is_ret),
+        .bjp_is_call_i        (dispatch_bjp_is_call),
         .pred_addr_i          (dispatch_pred_addr_o),
+        .pred_ghr_i           (dispatch_pred_ghr_o),
         .bjp_adder_result_i   (dispatch_bjp_adder_result),
         .bjp_next_pc_i        (dispatch_bjp_next_pc),
         .op1_eq_op2_i         (dispatch_op1_eq_op2),
@@ -814,6 +828,7 @@ module cpu_top (
         .update_pc_o   (bht_update_pc),
         .update_target_o(bht_update_target),
         .update_kind_o (bht_update_kind),
+        .update_ghr_o  (exu_update_ghr_o),
         .real_taken_o  (bht_real_taken),
         // 添加AXI接口连接 - 保持不变
         .M_AXI_AWID        (M1_AXI_AWID),

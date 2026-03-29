@@ -84,4 +84,18 @@
 `define FPGA_SOURCE 1 // FPGA源代码标志
 
 // 分支预测配置
-`define BHT_ENTRIES 256      // BHT表项数，必须为2的幂
+`define BTB_WAYS 2          // BTB组相联路数
+`define BTB_SETS 128        // BTB组数，必须为2的幂
+`define BTB_ENTRIES (`BTB_WAYS*`BTB_SETS)  // BTB总表项数
+`define BTB_IDX_WIDTH $clog2(`BTB_SETS)  // BTB组索引位宽
+`define BTB_TAG_WIDTH (`INST_ADDR_WIDTH-`BTB_IDX_WIDTH-2)  // BTB标记位宽
+`define BHT_ENTRIES 1024     // BHT表项数，必须为2的幂
+`define BHT_CNT_WIDTH 2      // 饱和计数器位宽
+`define BHT_IDX_WIDTH $clog2(`BHT_ENTRIES)  // BHT索引位宽
+`define GHR_WIDTH 16         // 全局历史寄存器位宽
+`define RAS_DEPTH 32         // 返回地址栈深度
+`define RAS_PTR_WIDTH $clog2(`RAS_DEPTH)  // RAS指针位宽
+`define BP_KIND_WIDTH 3      // 预测/更新类型编码位宽
+`define LOOP_ENTRIES 16      // loop predictor条目数
+`define LOOP_IDX_WIDTH $clog2(`LOOP_ENTRIES)  // loop predictor索引位宽
+`define LOOP_CNT_WIDTH 10    // loop predictor迭代计数位宽

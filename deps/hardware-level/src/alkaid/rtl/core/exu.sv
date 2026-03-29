@@ -75,7 +75,9 @@ module exu (
     input wire        bjp_op_bgeu_i,
     input wire        bjp_op_jalr_i,
     input wire        bjp_is_ret_i,
+    input wire        bjp_is_call_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_addr_i,
+    input wire [`GHR_WIDTH-1:0] pred_ghr_i,
     input wire [31:0] bjp_adder_result_i,
     input wire [31:0] bjp_next_pc_i,
     input wire        op1_eq_op2_i,
@@ -192,6 +194,7 @@ module exu (
     output wire [`INST_ADDR_WIDTH-1:0] update_target_o, // 被更新目标地址
     output wire [  `BP_KIND_WIDTH-1:0] update_kind_o,   // 被更新类型
     output wire                        real_taken_o,    // 分支实际结果
+    output wire [`GHR_WIDTH-1:0]       update_ghr_o,     // 回写用GHR快照
 
     // misaligned_fetch信号输出
     output wire                     misaligned_fetch_o,
@@ -295,6 +298,7 @@ module exu (
     wire [`INST_ADDR_WIDTH-1:0] bru_update_pc;  // BHT 更新的 PC
     wire [`INST_ADDR_WIDTH-1:0] bru_update_target;
     wire [  `BP_KIND_WIDTH-1:0] bru_update_kind;
+    wire [`GHR_WIDTH-1:0] bru_update_ghr;
     wire                        bru_real_taken;  // 分支实际结果
 
     // 地址生成单元模块例化
@@ -411,7 +415,9 @@ module exu (
         .bjp_op_bgeu_i        (bjp_op_bgeu_i),
         .bjp_op_jalr_i        (bjp_op_jalr_i),
         .bjp_is_ret_i         (bjp_is_ret_i),
+        .bjp_is_call_i        (bjp_is_call_i),
         .pred_addr_i          (pred_addr_i),
+        .pred_ghr_i           (pred_ghr_i),
         .is_pred_branch_i     (is_pred_branch_i),       // 预测分支指令标志输入
         .inst_addr_i          (inst_addr_i),
         .bjp_adder_result_i   (bjp_adder_result_i),
@@ -430,6 +436,7 @@ module exu (
         .update_pc_o          (bru_update_pc),          // 连接回写PC
         .update_target_o      (bru_update_target),
         .update_kind_o        (bru_update_kind),
+        .update_ghr_o         (bru_update_ghr),
         .real_taken_o         (bru_real_taken)          // 连接实际跳转结果
     );
 
@@ -536,6 +543,7 @@ module exu (
     assign update_pc_o     = bru_update_pc;
     assign update_target_o = bru_update_target;
     assign update_kind_o   = bru_update_kind;
+    assign update_ghr_o    = bru_update_ghr;
     assign real_taken_o    = bru_real_taken;
 
 endmodule

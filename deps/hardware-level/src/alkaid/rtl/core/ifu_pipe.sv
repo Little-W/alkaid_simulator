@@ -32,6 +32,7 @@ module ifu_pipe (
 
     input wire [`INST_DATA_WIDTH-1:0] inst_i,      // 指令内容
     input wire [`INST_ADDR_WIDTH-1:0] pred_addr_i, // 预测目标地址
+    input wire [`GHR_WIDTH-1:0] pred_ghr_i,        // 预测时GHR快照
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,  // 指令地址
     input wire                        is_pred_branch_i, // 是否为预测分支指令
 
@@ -41,6 +42,7 @@ module ifu_pipe (
 
     output wire [`INST_DATA_WIDTH-1:0] inst_o,      // 指令内容
     output wire [`INST_ADDR_WIDTH-1:0] pred_addr_o, // 预测目标地址
+    output wire [`GHR_WIDTH-1:0] pred_ghr_o,       // 预测时GHR快照
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o, // 指令地址
     output wire                        is_pred_branch_o,  // 输出到ID/EXU的预测分支标志
     output wire                        inst_valid_o       // 输出指令有效信号
@@ -73,6 +75,17 @@ module ifu_pipe (
         .qout (pred_addr)
     );
     assign pred_addr_o = pred_addr;
+
+    // 保留预测时GHR快照
+    wire [`GHR_WIDTH-1:0] pred_ghr;
+    gnrl_dfflr #(`GHR_WIDTH) pred_ghr_ff (
+        .clk  (clk),
+        .rst_n(rst_n),
+        .lden (!stall_i),
+        .dnxt (pred_ghr_i),
+        .qout (pred_ghr)
+    );
+    assign pred_ghr_o = pred_ghr;
 
     // 指令地址同样保留，避免 flush 将控制流元数据清零
     wire [`INST_ADDR_WIDTH-1:0] inst_addr;

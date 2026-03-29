@@ -34,6 +34,7 @@ module idu (
     input wire [`INST_DATA_WIDTH-1:0] inst_i,            // 指令内容
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,       // 指令地址
     input wire [`INST_ADDR_WIDTH-1:0] pred_addr_i,       // 预测目标地址
+    input wire [`GHR_WIDTH-1:0]       pred_ghr_i,        // 预测时GHR快照
     input wire                        is_pred_branch_i,  // 添加预测分支指令标志输入
     input wire                        inst_valid_i,      // 新增：指令有效输入
 
@@ -46,6 +47,7 @@ module idu (
     // to ex
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,  // 指令地址
     output wire [`INST_ADDR_WIDTH-1:0] pred_addr_o,  // 预测目标地址
+    output wire [`GHR_WIDTH-1:0]       pred_ghr_o,   // 预测时GHR快照
     output wire reg_we_o,  // 写通用寄存器标志
     output wire [`REG_ADDR_WIDTH-1:0] reg_waddr_o,  // 写通用寄存器地址
     output wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_o,  // 读通用寄存器1地址(传给EX)
@@ -82,17 +84,16 @@ module idu (
     wire                          id_pipe_rs1_re;
     wire                          id_pipe_rs2_re;
     wire [`EX_INFO_BUS_WIDTH-1:0] id_ex_info_bus;  // 新增
-
-    // FIFO输出信号定义
+    wire [`GHR_WIDTH-1:0]       id_pipe_pred_ghr;
     wire [  `INST_DATA_WIDTH-1:0] fifo_inst;
     wire [  `INST_ADDR_WIDTH-1:0] fifo_inst_addr;
     wire [  `INST_ADDR_WIDTH-1:0] fifo_pred_addr;
+    wire [  `GHR_WIDTH-1:0]       fifo_pred_ghr;
     wire                          fifo_is_pred_branch;
     wire                          fifo_inst_valid;
     wire                          fifo_full;
 
     wire                          stall_idu_req;
-
     // FIFO控制信号（可根据实际需求调整）
     wire                          push_req;
     wire                          fifo_stall;
@@ -117,11 +118,13 @@ module idu (
         .inst_i          (inst_i),
         .inst_addr_i     (inst_addr_i),
         .pred_addr_i     (pred_addr_i),
+        .pred_ghr_i      (pred_ghr_i),
         .is_pred_branch_i(is_pred_branch_i),
         .inst_valid_i    (inst_valid_i),
         .inst_o          (fifo_inst),
         .inst_addr_o     (fifo_inst_addr),
         .pred_addr_o     (fifo_pred_addr),
+        .pred_ghr_o      (fifo_pred_ghr),
         .is_pred_branch_o(fifo_is_pred_branch),
         .inst_valid_o    (fifo_inst_valid)
     );
@@ -129,6 +132,7 @@ module idu (
     // 输出最终rs1_re/rs2_re信号
     assign rs1_re_o = id_pipe_rs1_re;
     assign rs2_re_o = id_pipe_rs2_re;
+    assign pred_ghr_o = id_pipe_pred_ghr;
 
     // 实例化id模块，输入改为FIFO输出
     idu_decode u_idu_decode (
@@ -138,7 +142,6 @@ module idu (
         .inst_i      (fifo_inst),
         .inst_addr_i (fifo_inst_addr),
         .inst_valid_i(fifo_inst_valid), // 新增：指令有效输入
-
         // to regs
         .reg1_raddr_o(id_reg1_raddr),
         .reg2_raddr_o(id_reg2_raddr),
@@ -184,6 +187,8 @@ module idu (
         .dec_imm_i       (id_dec_imm),
         .is_pred_branch_i(fifo_is_pred_branch),  // 改为fifo输出
         .inst_valid_i    (fifo_inst_valid),      // 改为fifo输出
+        .pred_ghr_i      (fifo_pred_ghr),
+        .pred_ghr_o    (id_pipe_pred_ghr),
         .illegal_inst_i  (id_illegal_inst),      // 新增：非法指令输入
         .ex_info_bus_i   (id_ex_info_bus),       // 新增
 
