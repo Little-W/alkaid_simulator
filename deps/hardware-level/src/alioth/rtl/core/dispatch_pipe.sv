@@ -36,6 +36,7 @@ module dispatch_pipe (
 
     // 指令信息输入端口
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,
+    input wire [`INST_ADDR_WIDTH-1:0] pred_addr_i,
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
 
     // 新增：额外的信号直接从IDU传递
@@ -77,6 +78,7 @@ module dispatch_pipe (
     input wire        bjp_op_bge_i,
     input wire        bjp_op_bgeu_i,
     input wire        bjp_op_jalr_i,
+    input wire        bjp_is_ret_i,
     // 新增端口
     input wire [31:0] bjp_adder_result_i,
     input wire [31:0] bjp_next_pc_i,
@@ -140,6 +142,7 @@ module dispatch_pipe (
 
     // 指令信息输出端口
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,
+    output wire [`INST_ADDR_WIDTH-1:0] pred_addr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,
     // 新增：指令有效信号输出
     output wire                        inst_valid_o,
@@ -182,6 +185,7 @@ module dispatch_pipe (
     output wire        bjp_op_bge_o,
     output wire        bjp_op_bgeu_o,
     output wire        bjp_op_jalr_o,
+    output wire        bjp_is_ret_o,
     // 新增端口
     output wire [31:0] bjp_adder_result_o,
     output wire [31:0] bjp_next_pc_o,
@@ -262,6 +266,17 @@ module dispatch_pipe (
         inst_addr
     );
     assign inst_addr_o = inst_addr;
+
+    wire [`INST_ADDR_WIDTH-1:0] pred_addr_dnxt = pred_addr_i;
+    wire [`INST_ADDR_WIDTH-1:0] pred_addr;
+    gnrl_dfflr #(32) pred_addr_ff (
+        clk,
+        rst_n,
+        reg_update_en,
+        pred_addr_dnxt,
+        pred_addr
+    );
+    assign pred_addr_o = pred_addr;
 
     // 指令ID寄存器
     wire [`COMMIT_ID_WIDTH-1:0] commit_id_dnxt = commit_id_i;
@@ -563,6 +578,17 @@ module dispatch_pipe (
         bjp_op_jalr
     );
     assign bjp_op_jalr_o = bjp_op_jalr;
+
+    wire bjp_is_ret_dnxt = bjp_is_ret_i;
+    wire bjp_is_ret;
+    gnrl_dfflr #(1) bjp_is_ret_ff (
+        clk,
+        rst_n,
+        reg_update_en,
+        bjp_is_ret_dnxt,
+        bjp_is_ret
+    );
+    assign bjp_is_ret_o = bjp_is_ret;
 
     // MUL信号寄存器
     wire req_mul_dnxt = flush_en ? 1'b0 : req_mul_i;
@@ -968,7 +994,7 @@ module dispatch_pipe (
     assign rs2_rdata_o = rs2_rdata;
 
     // 新增：预测分支信号寄存器
-    wire is_pred_branch_dnxt = is_pred_branch_i;
+    wire is_pred_branch_dnxt = flush_en ? 1'b0 : is_pred_branch_i;
     wire is_pred_branch;
     gnrl_dfflr #(1) is_pred_branch_ff (
         clk,

@@ -31,6 +31,7 @@ module idu_id_pipe (
     input wire rst_n,
     // 输入
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,  // 指令地址
+    input wire [`INST_ADDR_WIDTH-1:0] pred_addr_i,  // 预测目标地址
     input wire reg_we_i,  // 写通用寄存器标志
     input wire [`REG_ADDR_WIDTH-1:0] reg_waddr_i,  // 写通用寄存器地址
     input wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_i,  // 读通用寄存器1地址
@@ -51,6 +52,7 @@ module idu_id_pipe (
     input wire [`CU_BUS_WIDTH-1:0] stall_flag_i,  // 流水线暂停标志
 
     output wire [  `INST_ADDR_WIDTH-1:0] inst_addr_o,       // 指令地址
+    output wire [  `INST_ADDR_WIDTH-1:0] pred_addr_o,       // 预测目标地址
     output wire                          reg_we_o,          // 写通用寄存器标志
     output wire [   `REG_ADDR_WIDTH-1:0] reg_waddr_o,       // 写通用寄存器地址
     output wire [   `REG_ADDR_WIDTH-1:0] reg1_raddr_o,      // 读通用寄存器1地址
@@ -83,6 +85,17 @@ module idu_id_pipe (
         inst_addr
     );
     assign inst_addr_o = inst_addr;
+
+    wire [`INST_ADDR_WIDTH-1:0] pred_addr_dnxt = flush_en ? `ZeroWord : pred_addr_i;
+    wire [`INST_ADDR_WIDTH-1:0] pred_addr;
+    gnrl_dfflr #(`INST_ADDR_WIDTH) pred_addr_ff (
+        clk,
+        rst_n,
+        reg_update_en,
+        pred_addr_dnxt,
+        pred_addr
+    );
+    assign pred_addr_o = pred_addr;
 
     wire reg_we_dnxt = flush_en ? `WriteDisable : reg_we_i;
     wire reg_we;

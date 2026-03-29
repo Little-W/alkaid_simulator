@@ -1,18 +1,18 @@
-/*         
+/*
  The MIT License (MIT)
 
  Copyright © 2025 Yusen Wang @yusen.w@qq.com
-                                                                         
+
  Permission is hereby granted, free of charge, to any person obtaining a copy
  of this software and associated documentation files (the "Software"), to deal
  in the Software without restriction, including without limitation the rights
  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
  copies of the Software, and to permit persons to whom the Software is
  furnished to do so, subject to the following conditions:
-                                                                         
+
  The above copyright notice and this permission notice shall be included in all
  copies or substantial portions of the Software.
-                                                                         
+
  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -149,11 +149,13 @@ module cpu_top (
     // if_id模块输出信号
     wire [`INST_DATA_WIDTH-1:0] if_inst_o;
     wire [`INST_ADDR_WIDTH-1:0] if_inst_addr_o;
+    wire [`INST_ADDR_WIDTH-1:0] if_pred_addr_o;
     wire [`INST_DATA_WIDTH-1:0] if_int_flag_o;
     wire if_is_pred_branch_o;  // 添加预测分支信号线
 
     // id模块输出信号
     wire [`INST_ADDR_WIDTH-1:0] idu_inst_addr_o;
+    wire [`INST_ADDR_WIDTH-1:0] idu_pred_addr_o;
     wire idu_reg_we_o;
     wire [`REG_ADDR_WIDTH-1:0] idu_reg_waddr_o;
     wire [`REG_ADDR_WIDTH-1:0] idu_reg1_raddr_o;
@@ -292,6 +294,7 @@ module cpu_top (
     wire dispatch_bjp_op_bne;
     wire dispatch_bjp_op_blt;
     wire dispatch_bjp_op_bltu;
+    wire dispatch_bjp_is_ret;
     wire dispatch_bjp_op_bge;
     wire dispatch_bjp_op_bgeu;
     wire dispatch_bjp_op_jalr;
@@ -343,6 +346,7 @@ module cpu_top (
     wire [31:0] dispatch_dec_imm_o;
     wire [`DECINFO_WIDTH-1:0] dispatch_dec_info_bus_o;
     wire [`INST_ADDR_WIDTH-1:0] dispatch_inst_addr_o;
+    wire [`INST_ADDR_WIDTH-1:0] dispatch_pred_addr_o;
     wire [`INST_DATA_WIDTH-1:0] dispatch_inst_o;  // 新增：指令内容输出
 
     // dispatch to MEM
@@ -373,13 +377,15 @@ module cpu_top (
     // 新增 BHT 回写接口信号
     wire bht_update_valid;  // BHT更新有效
     wire [`INST_ADDR_WIDTH-1:0] bht_update_pc;  // BHT更新的PC
+    wire [`INST_ADDR_WIDTH-1:0] bht_update_target;
+    wire [  `BP_KIND_WIDTH-1:0] bht_update_kind;
     wire bht_real_taken;  // 分支实际结果
 
     // 给dispatch和HDU的译码信息
     wire dis_is_pred_branch_o;
     wire ext_int_req;
     wire inst_valid = (ctrl_stall_flag_o == 0);
-    wire inst_exu_valid = (ctrl_stall_flag_o[`CU_STALL_DISPATCH] == 0) && 
+    wire inst_exu_valid = (ctrl_stall_flag_o[`CU_STALL_DISPATCH] == 0) &&
                         (idu_dec_info_bus_o[`DECINFO_GRP_BUS] != `DECINFO_GRP_NONE);
     wire inst_clint_valid = !dis_is_pred_branch_o && (dispatch_inst_valid_o);
     // wire is_muldiv_long_inst = (idu_dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_MULDIV);
@@ -398,10 +404,13 @@ module cpu_top (
         // 连接 BHT 回写接口
         .update_valid_i(bht_update_valid),
         .update_pc_i   (bht_update_pc),
+        .update_target_i(bht_update_target),
+        .update_kind_i (bht_update_kind),
         .real_taken_i  (bht_real_taken),
 
         .inst_o           (if_inst_o),
         .inst_addr_o      (if_inst_addr_o),
+        .pred_addr_o      (if_pred_addr_o),
         .read_resp_error_o(ifu_read_resp_error_o),
         .is_pred_branch_o (if_is_pred_branch_o),    // 连接预测分支信号输出
         .inst_valid_o     (if_inst_valid_o),        // 添加指令有效信号输出
@@ -484,12 +493,14 @@ module cpu_top (
         .rst_n           (rst_n),
         .inst_i          (if_inst_o),
         .inst_addr_i     (if_inst_addr_o),
+        .pred_addr_i     (if_pred_addr_o),
         .stall_flag_i    (ctrl_stall_flag_o),
         .is_pred_branch_i(if_is_pred_branch_o), // 连接预测分支信号输入
         .inst_valid_i    (if_inst_valid_o),      // 添加指令有效信号输入
 
         .csr_raddr_o     (idu_csr_raddr_o),
         .inst_addr_o     (idu_inst_addr_o),
+        .pred_addr_o     (idu_pred_addr_o),
         .reg_we_o        (idu_reg_we_o),
         .reg_waddr_o     (idu_reg_waddr_o),
         .reg1_raddr_o    (idu_reg1_raddr_o),
@@ -521,6 +532,7 @@ module cpu_top (
         .dec_info_bus_i  (idu_dec_info_bus_o),
         .dec_imm_i       (idu_dec_imm_o),
         .dec_pc_i        (idu_inst_addr_o),
+        .pred_addr_i     (idu_pred_addr_o),
         .inst_i          (idu_inst_o),
         .rs1_rdata_i     (regs_rdata1_o),
         .rs2_rdata_i     (regs_rdata2_o),
@@ -565,6 +577,7 @@ module cpu_top (
         .pipe_dec_imm_o     (dispatch_dec_imm_o),
         .pipe_dec_info_bus_o(dispatch_dec_info_bus_o),
         .pipe_inst_addr_o   (dispatch_inst_addr_o),
+        .pipe_pred_addr_o   (dispatch_pred_addr_o),
         .pipe_inst_o        (dispatch_inst_o),
         .pipe_rs1_rdata_o   (dispatch_rs1_rdata),
         .pipe_rs2_rdata_o   (dispatch_rs2_rdata),
@@ -586,6 +599,7 @@ module cpu_top (
         .bjp_op_bge_o         (dispatch_bjp_op_bge),
         .bjp_op_bgeu_o        (dispatch_bjp_op_bgeu),
         .bjp_op_jalr_o        (dispatch_bjp_op_jalr),
+        .bjp_is_ret_o         (dispatch_bjp_is_ret),
         .bjp_adder_result_o   (dispatch_bjp_adder_result),
         .bjp_next_pc_o        (dispatch_bjp_next_pc),
         .op1_eq_op2_o         (dispatch_op1_eq_op2),
@@ -694,6 +708,8 @@ module cpu_top (
         .bjp_op_bge_i         (dispatch_bjp_op_bge),
         .bjp_op_bgeu_i        (dispatch_bjp_op_bgeu),
         .bjp_op_jalr_i        (dispatch_bjp_op_jalr),
+        .bjp_is_ret_i         (dispatch_bjp_is_ret),
+        .pred_addr_i          (dispatch_pred_addr_o),
         .bjp_adder_result_i   (dispatch_bjp_adder_result),
         .bjp_next_pc_i        (dispatch_bjp_next_pc),
         .op1_eq_op2_i         (dispatch_op1_eq_op2),
@@ -796,6 +812,8 @@ module cpu_top (
         // BHT回写接口连接
         .update_valid_o(bht_update_valid),
         .update_pc_o   (bht_update_pc),
+        .update_target_o(bht_update_target),
+        .update_kind_o (bht_update_kind),
         .real_taken_o  (bht_real_taken),
         // 添加AXI接口连接 - 保持不变
         .M_AXI_AWID        (M1_AXI_AWID),

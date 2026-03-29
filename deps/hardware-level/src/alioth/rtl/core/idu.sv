@@ -1,18 +1,18 @@
-/*         
+/*
  The MIT License (MIT)
 
  Copyright © 2025 Yusen Wang @yusen.w@qq.com
-                                                                         
+
  Permission is hereby granted, free of charge, to any person obtaining a copy
  of this software and associated documentation files (the "Software"), to deal
  in the Software without restriction, including without limitation the rights
  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
  copies of the Software, and to permit persons to whom the Software is
  furnished to do so, subject to the following conditions:
-                                                                         
+
  The above copyright notice and this permission notice shall be included in all
  copies or substantial portions of the Software.
-                                                                         
+
  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -33,6 +33,7 @@ module idu (
     // from if_id
     input wire [`INST_DATA_WIDTH-1:0] inst_i,            // 指令内容
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,       // 指令地址
+    input wire [`INST_ADDR_WIDTH-1:0] pred_addr_i,       // 预测目标地址
     input wire                        is_pred_branch_i,  // 添加预测分支指令标志输入
     input wire                        inst_valid_i,      // 新增：指令有效输入
 
@@ -44,6 +45,7 @@ module idu (
 
     // to ex
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,  // 指令地址
+    output wire [`INST_ADDR_WIDTH-1:0] pred_addr_o,  // 预测目标地址
     output wire reg_we_o,  // 写通用寄存器标志
     output wire [`REG_ADDR_WIDTH-1:0] reg_waddr_o,  // 写通用寄存器地址
     output wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_o,  // 读通用寄存器1地址(传给EX)
@@ -84,6 +86,7 @@ module idu (
     // FIFO输出信号定义
     wire [  `INST_DATA_WIDTH-1:0] fifo_inst;
     wire [  `INST_ADDR_WIDTH-1:0] fifo_inst_addr;
+    wire [  `INST_ADDR_WIDTH-1:0] fifo_pred_addr;
     wire                          fifo_is_pred_branch;
     wire                          fifo_inst_valid;
     wire                          fifo_full;
@@ -97,7 +100,7 @@ module idu (
 
     assign irs_stall_flag_o = fifo_full;  // 指令保留栈FIFO满时暂停IF阶段
     assign stall_idu_req = stall_flag_i[`CU_STALL_ID];
-    assign push_req = stall_idu_req;  // 当ID阶段需要暂停时，推入新指令
+        assign push_req = stall_idu_req;  // 当ID阶段需要暂停时，推入新指令
     assign fifo_stall = stall_idu_req;  // 当ID阶段需要暂停时，FIFO也需要暂停
     assign fifo_flush = stall_flag_i[`CU_FLUSH];  // 当需要flush时，FIFO也需要flush
 
@@ -113,10 +116,12 @@ module idu (
         .fifo_full_o     (fifo_full),
         .inst_i          (inst_i),
         .inst_addr_i     (inst_addr_i),
+        .pred_addr_i     (pred_addr_i),
         .is_pred_branch_i(is_pred_branch_i),
         .inst_valid_i    (inst_valid_i),
         .inst_o          (fifo_inst),
         .inst_addr_o     (fifo_inst_addr),
+        .pred_addr_o     (fifo_pred_addr),
         .is_pred_branch_o(fifo_is_pred_branch),
         .inst_valid_o    (fifo_inst_valid)
     );
@@ -164,6 +169,7 @@ module idu (
         // from id
         .inst_i          (fifo_inst),            // 新增：指令内容输入
         .inst_addr_i     (id_inst_addr),
+        .pred_addr_i     (fifo_pred_addr),
         .reg_we_i        (id_reg_we),
         .reg_waddr_i     (id_reg_waddr),
         .reg1_raddr_i    (id_reg1_raddr),
@@ -195,6 +201,7 @@ module idu (
         .csr_raddr_o     (csr_raddr_o),
         .dec_imm_o       (dec_imm_o),
         .dec_info_bus_o  (dec_info_bus_o),
+        .pred_addr_o     (pred_addr_o),
         .is_pred_branch_o(is_pred_branch_o),  // 添加预测分支信号输出
         .inst_valid_o    (inst_valid_o),      // 新增：指令有效输出
         .illegal_inst_o  (illegal_inst_o),    // 新增：非法指令输出
