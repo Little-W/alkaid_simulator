@@ -101,8 +101,19 @@ module sbpu (
     logic [`BHT_IDX_WIDTH-1:0] update_pc_idx;
     logic [`BHT_IDX_WIDTH-1:0] update_bht_idx;
 
+    logic [`BTB_IDX_WIDTH-1:0] update_btb_idx_q;
+    logic [`BTB_TAG_WIDTH-1:0] update_btb_tag_q;
+    logic [`BHT_IDX_WIDTH-1:0] update_pc_idx_q;
+
     logic [`BHT_CNT_WIDTH-1:0] bht_wval;
     logic [`GHR_WIDTH-1:0] ghr_next;
+
+    logic                        update_valid_q;
+    logic [`INST_ADDR_WIDTH-1:0] update_pc_q;
+    logic [`INST_ADDR_WIDTH-1:0] update_target_q;
+    logic [  `BP_KIND_WIDTH-1:0] update_kind_q;
+    logic                        real_taken_q;
+    logic [`GHR_WIDTH-1:0]       update_ghr_q;
 
     function automatic logic [`BHT_CNT_WIDTH-1:0] bht_cnt_inc(
         input logic [`BHT_CNT_WIDTH-1:0] value
@@ -206,11 +217,11 @@ module sbpu (
     assign is_pred_branch_o = branch_taken_o;
     assign pred_ghr_o       = ghr;
 
-    assign update_btb_idx = update_pc_i[`BTB_IDX_WIDTH+1:2];
-    assign update_btb_tag = update_pc_i[`INST_ADDR_WIDTH-1:(`BTB_IDX_WIDTH+2)];
-    assign update_pc_idx  = update_pc_i[`BHT_IDX_WIDTH+1:2];
+    assign update_btb_idx = update_btb_idx_q;
+    assign update_btb_tag = update_btb_tag_q;
+    assign update_pc_idx  = update_pc_idx_q;
     // 回写阶段必须使用“预测时快照 GHR”，否则在流水线并发下 BHT 索引会漂移
-    assign update_bht_idx = update_pc_idx ^ update_ghr_i;
+    assign update_bht_idx = update_pc_idx ^ update_ghr_q;
     assign update_hit_way0 = btb_valid[0][update_btb_idx] &&
                              (btb_tag[0][update_btb_idx] == update_btb_tag);
     assign update_hit_way1 = btb_valid[1][update_btb_idx] &&
@@ -223,17 +234,41 @@ module sbpu (
         bht_wval = bht[update_bht_idx];
         ghr_next  = ghr;
 
-        if (update_valid_i && (update_kind_i != BPKIND_INVALID)) begin
-            ghr_next = {ghr[`GHR_WIDTH-2:0], real_taken_i};
+        if (update_valid_q && (update_kind_q != BPKIND_INVALID)) begin
+            ghr_next = {ghr[`GHR_WIDTH-2:0], real_taken_q};
 
-            if (update_kind_i == BPKIND_BRANCH) begin
+            if (update_kind_q == BPKIND_BRANCH) begin
                 // 只有条件分支才更新 BHT 计数器；跳转类只更新 BTB/RAS/loop 元数据
-                if (real_taken_i) begin
+                if (real_taken_q) begin
                     bht_wval = bht_cnt_inc(bht[update_bht_idx]);
                 end else begin
                     bht_wval = bht_cnt_dec(bht[update_bht_idx]);
                 end
             end
+        end
+    end
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            update_valid_q <= 1'b0;
+            update_pc_q     <= {`INST_ADDR_WIDTH{1'b0}};
+            update_target_q <= {`INST_ADDR_WIDTH{1'b0}};
+            update_kind_q   <= BPKIND_INVALID;
+            real_taken_q    <= 1'b0;
+            update_ghr_q    <= {`GHR_WIDTH{1'b0}};
+            update_btb_idx_q <= {`BTB_IDX_WIDTH{1'b0}};
+            update_btb_tag_q <= {`BTB_TAG_WIDTH{1'b0}};
+            update_pc_idx_q  <= {`BHT_IDX_WIDTH{1'b0}};
+        end else begin
+            update_valid_q <= update_valid_i;
+            update_pc_q    <= update_pc_i;
+            update_target_q <= update_target_i;
+            update_kind_q   <= update_kind_i;
+            real_taken_q   <= real_taken_i;
+            update_ghr_q   <= update_ghr_i;
+            update_btb_idx_q <= update_pc_i[`BTB_IDX_WIDTH+1:2];
+            update_btb_tag_q <= update_pc_i[`INST_ADDR_WIDTH-1:(`BTB_IDX_WIDTH+2)];
+            update_pc_idx_q  <= update_pc_i[`BHT_IDX_WIDTH+1:2];
         end
     end
 
@@ -263,8 +298,8 @@ module sbpu (
             end
             ghr       <= {`GHR_WIDTH{1'b0}};
             ras_count <= {(`RAS_PTR_WIDTH+1){1'b0}};
-        end else if (update_valid_i) begin
-            if (update_kind_i == BPKIND_INVALID) begin
+        end else if (update_valid_q) begin
+            if (update_kind_q == BPKIND_INVALID) begin
                 btb_valid[update_way][update_btb_idx]   <= 1'b0;
                 loop_valid[update_way][update_btb_idx]  <= 1'b0;
                 loop_target[update_way][update_btb_idx] <= {`INST_ADDR_WIDTH{1'b0}};
@@ -274,26 +309,26 @@ module sbpu (
             end else begin
                 btb_valid[update_way][update_btb_idx]  <= 1'b1;
                 btb_tag[update_way][update_btb_idx]    <= update_btb_tag;
-                btb_kind[update_way][update_btb_idx]   <= update_kind_i;
-                btb_target[update_way][update_btb_idx] <= update_target_i;
+                btb_kind[update_way][update_btb_idx]   <= update_kind_q;
+                btb_target[update_way][update_btb_idx] <= update_target_q;
                 btb_lru[update_btb_idx]                <= ~update_way;
 
-                if (update_kind_i == BPKIND_BRANCH) begin
+                if (update_kind_q == BPKIND_BRANCH) begin
                     // loop predictor 只记录“后跳”分支，因为前向分支不形成稳定循环
                     bht[update_bht_idx] <= bht_wval;
 
-                    if (update_target_i < update_pc_i) begin
+                    if (update_target_q < update_pc_q) begin
                         if (!loop_valid[update_way][update_btb_idx] ||
-                            (loop_target[update_way][update_btb_idx] != update_target_i)) begin
+                            (loop_target[update_way][update_btb_idx] != update_target_q)) begin
                             // 第一次看到这个回跳边，先建立循环项；trip_count 先空着，等完整跑一轮再学习
                             loop_valid[update_way][update_btb_idx]  <= 1'b1;
-                            loop_target[update_way][update_btb_idx] <= update_target_i;
+                            loop_target[update_way][update_btb_idx] <= update_target_q;
                             loop_trip_count[update_way][update_btb_idx] <=
                                 {`LOOP_CNT_WIDTH{1'b0}};
                             loop_iter_count[update_way][update_btb_idx] <=
                                 {{(`LOOP_CNT_WIDTH-1){1'b0}}, 1'b1};
                             loop_confidence[update_way][update_btb_idx] <= 2'b00;
-                        end else if (real_taken_i) begin
+                        end else if (real_taken_q) begin
                             // 循环体内每次跳回都累加迭代次数
                             loop_iter_count[update_way][update_btb_idx] <=
                                 loop_cnt_inc(loop_iter_count[update_way][update_btb_idx]);
@@ -335,13 +370,13 @@ module sbpu (
 
                 ghr <= ghr_next;
 
-                if (update_kind_i == BPKIND_CALL) begin
+                if (update_kind_q == BPKIND_CALL) begin
                     // CALL 入栈：记录下一条顺序地址，RET 预测时从这里取返回目标
                     if (ras_count < `RAS_DEPTH) begin
-                        ras_stack[ras_count] <= update_pc_i + 32'd4;
+                        ras_stack[ras_count] <= update_pc_q + 32'd4;
                         ras_count <= ras_count + 1'b1;
                     end
-                end else if (update_kind_i == BPKIND_RET) begin
+                end else if (update_kind_q == BPKIND_RET) begin
                     // RET 出栈：返回地址已被消费，计数减一即可
                     if (ras_count != 0) begin
                         ras_count <= ras_count - 1'b1;

@@ -304,6 +304,7 @@ module cpu_top (
     wire [31:0] dispatch_bjp_adder_result;
     wire [31:0] dispatch_bjp_next_pc;
     wire dispatch_bjp_is_call;
+    wire [  `BP_KIND_WIDTH-1:0] dispatch_bjp_kind;
     wire dispatch_op1_eq_op2;
     wire dispatch_op1_ge_op2_signed;
     wire dispatch_op1_ge_op2_unsigned;
@@ -610,8 +611,7 @@ module cpu_top (
         .bjp_op_bge_o         (dispatch_bjp_op_bge),
         .bjp_op_bgeu_o        (dispatch_bjp_op_bgeu),
         .bjp_op_jalr_o        (dispatch_bjp_op_jalr),
-        .bjp_is_ret_o         (dispatch_bjp_is_ret),
-        .bjp_is_call_o        (dispatch_bjp_is_call),
+        .bjp_kind_o           (dispatch_bjp_kind),
         .bjp_adder_result_o   (dispatch_bjp_adder_result),
         .bjp_next_pc_o        (dispatch_bjp_next_pc),
         .op1_eq_op2_o         (dispatch_op1_eq_op2),
@@ -720,8 +720,7 @@ module cpu_top (
         .bjp_op_bge_i         (dispatch_bjp_op_bge),
         .bjp_op_bgeu_i        (dispatch_bjp_op_bgeu),
         .bjp_op_jalr_i        (dispatch_bjp_op_jalr),
-        .bjp_is_ret_i         (dispatch_bjp_is_ret),
-        .bjp_is_call_i        (dispatch_bjp_is_call),
+        .bjp_kind_i           (dispatch_bjp_kind),
         .pred_addr_i          (dispatch_pred_addr_o),
         .pred_ghr_i           (dispatch_pred_ghr_o),
         .bjp_adder_result_i   (dispatch_bjp_adder_result),

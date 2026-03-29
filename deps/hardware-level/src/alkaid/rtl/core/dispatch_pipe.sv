@@ -79,8 +79,7 @@ module dispatch_pipe (
     input wire        bjp_op_bge_i,
     input wire        bjp_op_bgeu_i,
     input wire        bjp_op_jalr_i,
-    input wire        bjp_is_ret_i,
-    input wire        bjp_is_call_i,
+    input wire [  `BP_KIND_WIDTH-1:0] bjp_kind_i,
     // 新增端口
     input wire [31:0] bjp_adder_result_i,
     input wire [31:0] bjp_next_pc_i,
@@ -188,8 +187,7 @@ module dispatch_pipe (
     output wire        bjp_op_bge_o,
     output wire        bjp_op_bgeu_o,
     output wire        bjp_op_jalr_o,
-    output wire        bjp_is_ret_o,
-    output wire        bjp_is_call_o,
+    output wire [  `BP_KIND_WIDTH-1:0] bjp_kind_o,
     // 新增端口
     output wire [31:0] bjp_adder_result_o,
     output wire [31:0] bjp_next_pc_o,
@@ -594,27 +592,16 @@ module dispatch_pipe (
     );
     assign bjp_op_jalr_o = bjp_op_jalr;
 
-    wire bjp_is_ret_dnxt = bjp_is_ret_i;
-    wire bjp_is_ret;
-    gnrl_dfflr #(1) bjp_is_ret_ff (
+    wire [  `BP_KIND_WIDTH-1:0] bjp_kind_dnxt = bjp_kind_i;
+    wire [  `BP_KIND_WIDTH-1:0] bjp_kind;
+    gnrl_dfflr #(`BP_KIND_WIDTH) bjp_kind_ff (
         clk,
         rst_n,
         reg_update_en,
-        bjp_is_ret_dnxt,
-        bjp_is_ret
+        bjp_kind_dnxt,
+        bjp_kind
     );
-    assign bjp_is_ret_o = bjp_is_ret;
-
-    wire bjp_is_call_dnxt = bjp_is_call_i;
-    wire bjp_is_call;
-    gnrl_dfflr #(1) bjp_is_call_ff (
-        clk,
-        rst_n,
-        reg_update_en,
-        bjp_is_call_dnxt,
-        bjp_is_call
-    );
-    assign bjp_is_call_o = bjp_is_call;
+    assign bjp_kind_o = bjp_kind;
 
     // MUL信号寄存器
     wire req_mul_dnxt = flush_en ? 1'b0 : req_mul_i;

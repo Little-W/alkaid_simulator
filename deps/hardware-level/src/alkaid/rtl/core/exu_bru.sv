@@ -37,8 +37,7 @@ module exu_bru (
     input wire                        bjp_op_bge_i,
     input wire                        bjp_op_bgeu_i,
     input wire                        bjp_op_jalr_i,     // JALR指令标志
-    input wire                        bjp_is_ret_i,      // JALR返回指示
-    input wire                        bjp_is_call_i,     // JALR调用指示
+    input wire [  `BP_KIND_WIDTH-1:0] bjp_kind_i,        // dispatch级别已分类的控制流类型
     input wire                        is_pred_branch_i,  // 前级是否进行了分支预测
     input wire [`INST_ADDR_WIDTH-1:0] pred_addr_i,       // 前级预测目标
     input wire [      `GHR_WIDTH-1:0] pred_ghr_i,        // 前级预测GHR快照
@@ -140,25 +139,9 @@ module exu_bru (
     assign jump_addr_o = sys_op_fence_i ? bjp_next_pc_i :
                          (actual_taken ? actual_target : bjp_next_pc_i);
 
-    // BHT/BTB/RAS回写接口实现
-    wire is_cond_branch = req_bjp_i & (bjp_op_beq_i | bjp_op_bne_i | bjp_op_blt_i |
-                          bjp_op_bltu_i | bjp_op_bge_i | bjp_op_bgeu_i);
-    wire is_jal = req_bjp_i & bjp_op_jal_i;
-    wire is_jalr = req_bjp_i & bjp_op_jalr_i;
-
     wire update_valid_d = (req_bjp_i || is_pred_branch_i) & ~int_assert_i;
     wire [`INST_ADDR_WIDTH-1:0] update_pc_d = inst_addr_i;  // 当前指令的PC
     wire [`INST_ADDR_WIDTH-1:0] update_target_d = actual_target;
-    wire [  `BP_KIND_WIDTH-1:0] update_kind_d = !req_bjp_i ? BPKIND_INVALID :
-                                                is_cond_branch ? BPKIND_BRANCH :
-                                                is_jal ?
-                                                    (bjp_is_call_i ?
-                                                        BPKIND_CALL :
-                                                        BPKIND_JAL) :
-                                                                is_jalr
-                                                                     ? (bjp_is_ret_i ? BPKIND_RET :
-                                                                         BPKIND_INDIRECT)
-                                                                     : BPKIND_INVALID;
     wire real_taken_d = actual_taken;
 
     reg update_valid_q;
@@ -173,7 +156,7 @@ module exu_bru (
             update_valid_q  <= 1'b0;
             update_pc_q     <= {`INST_ADDR_WIDTH{1'b0}};
             update_target_q <= {`INST_ADDR_WIDTH{1'b0}};
-            update_kind_q   <= BPKIND_BRANCH;
+            update_kind_q   <= BPKIND_INVALID;
             real_taken_q    <= 1'b0;
             update_ghr_q    <= {`GHR_WIDTH{1'b0}};
 `ifdef ENABLE_BP_DEBUG
@@ -193,7 +176,7 @@ module exu_bru (
                 end
 
                 $display("[BP][%0t] pc=0x%08x kind=%s pred_taken=%0d actual_taken=%0d", $time,
-                         inst_addr_i, bp_kind_to_str(update_kind_d), is_pred_branch_i,
+                         inst_addr_i, bp_kind_to_str(bjp_kind_i), is_pred_branch_i,
                          actual_taken);
                 $display("      pred_target=0x%08x actual_target=0x%08x dir_hit=%0d full_hit=%0d",
                          pred_addr_i, actual_target, bp_dir_hit, bp_full_hit);
@@ -208,7 +191,7 @@ module exu_bru (
             update_valid_q  <= update_valid_d;
             update_pc_q     <= update_pc_d;
             update_target_q <= update_target_d;
-            update_kind_q   <= update_kind_d;
+            update_kind_q   <= bjp_kind_i;
             real_taken_q    <= real_taken_d;
             update_ghr_q    <= pred_ghr_i;
         end

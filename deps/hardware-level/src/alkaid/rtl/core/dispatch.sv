@@ -105,8 +105,7 @@ module dispatch (
     output wire        bjp_op_bge_o,
     output wire        bjp_op_bgeu_o,
     output wire        bjp_op_jalr_o,
-    output wire        bjp_is_ret_o,
-    output wire        bjp_is_call_o,
+    output wire [  `BP_KIND_WIDTH-1:0] bjp_kind_o,
     output wire [31:0] bjp_adder_result_o,
     output wire [31:0] bjp_next_pc_o,
     output wire        op1_eq_op2_o,
@@ -212,8 +211,7 @@ module dispatch (
     wire                        logic_bjp_op_bge;
     wire                        logic_bjp_op_bgeu;
     wire                        logic_bjp_op_jalr;
-    wire                        logic_bjp_is_ret;
-    wire                        logic_bjp_is_call;
+    wire [  `BP_KIND_WIDTH-1:0] logic_bjp_kind;
     wire [                31:0] logic_bjp_adder_result;
     wire [                31:0] logic_bjp_next_pc;
     wire                        logic_op1_eq_op2;
@@ -336,8 +334,7 @@ module dispatch (
         .bjp_op_bge_o         (logic_bjp_op_bge),
         .bjp_op_bgeu_o        (logic_bjp_op_bgeu),
         .bjp_op_jalr_o        (logic_bjp_op_jalr),
-        .bjp_is_ret_o         (logic_bjp_is_ret),
-        .bjp_is_call_o        (logic_bjp_is_call),
+        .bjp_kind_o           (logic_bjp_kind),
         .bjp_adder_result_o   (logic_bjp_adder_result),
         .bjp_next_pc_o        (logic_bjp_next_pc),
         .op1_eq_op2_o         (logic_op1_eq_op2),
@@ -449,8 +446,7 @@ module dispatch (
         .bjp_op_bge_i         (logic_bjp_op_bge),
         .bjp_op_bgeu_i        (logic_bjp_op_bgeu),
         .bjp_op_jalr_i        (logic_bjp_op_jalr),
-        .bjp_is_ret_i         (logic_bjp_is_ret),
-        .bjp_is_call_i        (logic_bjp_is_call),
+        .bjp_kind_i           (logic_bjp_kind),
         .bjp_adder_result_i   (logic_bjp_adder_result),
         .bjp_next_pc_i        (logic_bjp_next_pc),
         .op1_eq_op2_i         (logic_op1_eq_op2),
@@ -551,8 +547,7 @@ module dispatch (
         .bjp_op_bge_o         (bjp_op_bge_o),
         .bjp_op_bgeu_o        (bjp_op_bgeu_o),
         .bjp_op_jalr_o        (bjp_op_jalr_o),
-        .bjp_is_ret_o         (bjp_is_ret_o),
-        .bjp_is_call_o        (bjp_is_call_o),
+        .bjp_kind_o           (bjp_kind_o),
         .bjp_adder_result_o   (bjp_adder_result_o),
         .bjp_next_pc_o        (bjp_next_pc_o),
         .op1_eq_op2_o         (op1_eq_op2_o),
