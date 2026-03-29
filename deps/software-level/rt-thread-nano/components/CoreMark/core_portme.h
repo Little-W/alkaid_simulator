@@ -29,7 +29,7 @@ Original Author: Shay Gal-on
 #define FLAGS_STR "-O2 -fno-common -funroll-loops -finline-functions --param max-inline-insns-auto=20 -falign-functions=4 -falign-jumps=4 -falign-loops=4"
 #endif
 #define PERFORMANCE_RUN 1
-#define ITERATIONS 10000
+#define ITERATIONS 1
 
 /************************/
 /* Data types and settings */
@@ -38,7 +38,7 @@ Original Author: Shay Gal-on
 	Define to 1 if the platform supports floating point.
 */
 #ifndef HAS_FLOAT 
-#define HAS_FLOAT 0
+#define HAS_FLOAT 1
 #endif
 /* Configuration : HAS_TIME_H
 	Define to 1 if platform has the time.h header file,
