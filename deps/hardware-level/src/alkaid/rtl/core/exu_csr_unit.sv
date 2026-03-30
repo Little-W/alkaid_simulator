@@ -54,8 +54,8 @@ module exu_csr_unit (
     input  wire wb_ready_i,  // 写回单元准备好接收CSR结果
     output wire csr_stall_o, // CSR暂停信号
 
-    // 中断信号
-    input wire int_assert_i,
+    // 统一冲刷请求
+    input wire flush_req_i,
 
     // CSR写数据输出 - 完整输出所有CSR相关信号
     output wire [`REG_DATA_WIDTH-1:0] csr_wdata_o,  // CSR写数据
@@ -76,15 +76,15 @@ module exu_csr_unit (
     wire [`REG_DATA_WIDTH-1:0] csr_op1_muxed;
     assign csr_op1_muxed = csr_pass_op_i ? alu_result_bypass_i : csr_op1_i;
 
-    assign csr_wdata_nxt = int_assert_i ? `ZeroWord :
+    assign csr_wdata_nxt = flush_req_i ? `ZeroWord :
         ({`REG_DATA_WIDTH{csr_csrrw_i}} & csr_op1_muxed) |
         ({`REG_DATA_WIDTH{csr_csrrs_i}} & (csr_op1_muxed | csr_rdata_i)) |
         ({`REG_DATA_WIDTH{csr_csrrc_i}} & (csr_rdata_i & (~csr_op1_muxed)));
 
-    assign reg_wdata_nxt = int_assert_i ? `ZeroWord : (req_csr_i ? csr_rdata_i : `ZeroWord);
+    assign reg_wdata_nxt = flush_req_i ? `ZeroWord : (req_csr_i ? csr_rdata_i : `ZeroWord);
 
     // 握手信号控制逻辑
-    wire valid_csr_op = req_csr_i & ~int_assert_i;  // 当前有有效的CSR操作
+    wire valid_csr_op = req_csr_i & ~flush_req_i;  // 当前有有效的CSR操作
     wire update_output = (wb_ready_i | ~csr_reg_we_o);
 
     wire csr_reg_we_nxt = (valid_csr_op & csr_reg_we_i) ? `WriteEnable : `WriteDisable;

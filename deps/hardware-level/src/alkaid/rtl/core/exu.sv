@@ -36,7 +36,7 @@ module exu (
     input wire                        csr_we_i,
     input wire [ `BUS_ADDR_WIDTH-1:0] csr_waddr_i,
     input wire [ `REG_DATA_WIDTH-1:0] csr_rdata_i,
-    input wire                        int_assert_i,
+    input wire                        clint_flush_req_i,
     input wire                        int_jump_i,
     input wire [`INST_ADDR_WIDTH-1:0] int_addr_i,
     input wire [  `DECINFO_WIDTH-1:0] dec_info_bus_i,
@@ -267,6 +267,7 @@ module exu (
 
     wire                        bru_jump_flag;
     wire [`INST_ADDR_WIDTH-1:0] bru_jump_addr;
+    wire                        exu_flush_req = clint_flush_req_i | bru_jump_flag;
 
     wire [ `REG_DATA_WIDTH-1:0] csr_unit_wdata;
     wire [ `REG_DATA_WIDTH-1:0] csr_unit_reg_wdata;
@@ -321,7 +322,7 @@ module exu (
         .mem_wdata_i   (mem_wdata_i),
         .mem_wmask_i   (mem_wmask_i),
         .commit_id_i   (mem_commit_id),
-        .int_assert_i  (int_assert_i),
+        .flush_req_i   (exu_flush_req),
         .mem_stall_o   (mem_stall_o),
         .mem_busy_o    (mem_store_busy_o),
         .reg_wdata_o   (lsu_reg_wdata_o),
@@ -390,7 +391,7 @@ module exu (
         .wb_ready_i         (alu_wb_ready_i),
         .reg_we_i           (reg_we_i),
         .alu_stall_o        (alu_stall),
-        .int_assert_i       (int_assert_i),
+        .flush_req_i        (exu_flush_req),
         // 新增：连接misaligned_fetch信号
         .misaligned_fetch_i (misaligned_fetch_bru),
         .result_o           (alu_reg_wdata_o),
@@ -424,7 +425,7 @@ module exu (
         .op1_ge_op2_signed_i  (op1_ge_op2_signed_i),
         .op1_ge_op2_unsigned_i(op1_ge_op2_unsigned_i),
         .sys_op_fence_i       (sys_op_fence_i),
-        .int_assert_i         (int_assert_i),
+        .flush_req_i         (exu_flush_req),
         .int_addr_i           (int_addr_i),
         .jump_flag_o          (bru_jump_flag),
         .jump_addr_o          (bru_jump_addr),
@@ -458,7 +459,7 @@ module exu (
         .reg_waddr_i        (reg_waddr_i),
         .wb_ready_i         (csr_wb_ready_i),
         .csr_stall_o        (csr_stall),
-        .int_assert_i       (int_assert_i),
+        .flush_req_i       (exu_flush_req),
         .csr_wdata_o        (csr_wdata_o),
         .csr_we_o           (csr_we_o),
         .csr_waddr_o        (csr_waddr_o),
@@ -485,7 +486,7 @@ module exu (
         .mul_pass_op1_i     (mul_pass_op1_i),     // 新增
         .mul_pass_op2_i     (mul_pass_op2_i),     // 新增
         .alu_result_bypass_i(alu_result_bypass),
-        .int_assert_i       (int_assert_i),
+        .flush_req_i       (exu_flush_req),
         .mul_stall_flag_o   (mul_stall_flag),
         .reg_wdata_o        (mul_reg_wdata),
         .reg_we_o           (mul_reg_we),
@@ -510,7 +511,7 @@ module exu (
         .div_pass_op1_i     (div_pass_op1_i),     // 新增
         .div_pass_op2_i     (div_pass_op2_i),     // 新增
         .alu_result_bypass_i(alu_result_bypass),
-        .int_assert_i       (int_assert_i),
+        .flush_req_i       (exu_flush_req),
         .div_stall_flag_o   (div_stall_flag),
         .reg_wdata_o        (div_reg_wdata),
         .reg_we_o           (div_reg_we),

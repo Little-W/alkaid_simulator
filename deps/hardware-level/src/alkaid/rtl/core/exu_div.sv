@@ -47,8 +47,8 @@ module exu_div (
     input wire div_op_rem_i,
     input wire div_op_remu_i,
 
-    // 中断信号
-    input wire int_assert_i,
+    // 统一冲刷请求
+    input wire flush_req_i,
 
     // 控制输出
     output wire div_stall_flag_o,
@@ -90,7 +90,7 @@ module exu_div (
     wire div1_valid;
 
     // 直接使用输入的总除法信号
-    wire is_div_op = req_div_i && !int_assert_i;
+    wire is_div_op = req_div_i && !flush_req_i;
 
     wire div_busy = div0_busy || div1_busy;
 

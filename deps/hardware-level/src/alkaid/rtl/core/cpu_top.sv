@@ -393,7 +393,8 @@ module cpu_top (
     wire inst_valid = (ctrl_stall_flag_o == 0);
     wire inst_exu_valid = (ctrl_stall_flag_o[`CU_STALL_DISPATCH] == 0) &&
                         (idu_dec_info_bus_o[`DECINFO_GRP_BUS] != `DECINFO_GRP_NONE);
-    wire inst_clint_valid = !dis_is_pred_branch_o && (dispatch_inst_valid_o);
+    wire inst_clint_valid = !dis_is_pred_branch_o && dispatch_inst_valid_o && !exu_flush_req;
+    wire exu_flush_req = clint_int_assert_o | exu_jump_flag_o;
     // wire is_muldiv_long_inst = (idu_dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_MULDIV);
     // wire is_mem_long_inst = ((idu_dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_MEM) && idu_dec_info_bus_o[`DECINFO_MEM_OP_LOAD]);
     // wire is_long_inst = is_muldiv_long_inst | is_mem_long_inst;
@@ -567,6 +568,7 @@ module cpu_top (
 
         // 长指令有效信号 - 用于HDU
         .clint_req_valid_i(clint_req_valid_o),
+        .flush_req_i      (exu_flush_req),
 
         // 写回阶段提交信号
         .commit_valid_i(wbu_commit_valid_o),
@@ -684,7 +686,7 @@ module cpu_top (
         .csr_rdata_i(csr_data_o),
         .dec_info_bus_i(dispatch_dec_info_bus_o),     // 修改为从dispatch pipe获取译码信息总线
         .dec_imm_i(dispatch_dec_imm_o),  // 修改为从dispatch pipe获取立即数
-        .int_assert_i(clint_int_assert_o),
+        .clint_flush_req_i(clint_int_assert_o),
         .int_jump_i(clint_int_jump_o),  // 添加中断跳转信号输入
         .int_addr_i(clint_int_addr_o),
         .is_pred_branch_i(dis_is_pred_branch_o),  // 连接预测分支信号输入

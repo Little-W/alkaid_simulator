@@ -45,8 +45,8 @@ module exu_alu (
     input  wire                        reg_we_i,        // ALU结果写回寄存器使能
     output wire                        alu_stall_o,     // ALU暂停信号
 
-    // 中断信号
-    input wire int_assert_i,
+    // 统一冲刷请求
+    input wire flush_req_i,
 
     // 新增：misaligned_fetch输入信号
     input wire misaligned_fetch_i,
@@ -217,7 +217,7 @@ module exu_alu (
     // 6. 结果选择器 - 根据操作类型选择最终结果
     //////////////////////////////////////////////////////////////
     wire [31:0] alu_res =
-        ({32{int_assert_i == `INT_ASSERT}} & 32'h0) |
+        ({32{flush_req_i == `INT_ASSERT}} & 32'h0) |
         ({32{!req_alu_i}} & 32'h0) |
         ({32{op_add | op_auipc | op_jump}} & adder_res[31:0]) |
         ({32{op_sub}} & adder_res[31:0]) |
@@ -233,10 +233,10 @@ module exu_alu (
 
     // 所有算术逻辑操作都需要写回寄存器
     // 如果misaligned_fetch_i为1，则忽略op_jump
-    wire alu_r_we = !(int_assert_i) && (req_alu_i) && reg_we_i;
+    wire alu_r_we = !(flush_req_i) && (req_alu_i) && reg_we_i;
 
     // 目标寄存器地址逻辑
-    wire [4:0] alu_r_waddr = (int_assert_i == `INT_ASSERT || misaligned_fetch_i) ? 5'b0 : alu_rd_i;
+    wire [4:0] alu_r_waddr = (flush_req_i == `INT_ASSERT || misaligned_fetch_i) ? 5'b0 : alu_rd_i;
 
     // 增加写回数据寄存器
     reg [`REG_DATA_WIDTH-1:0] last_result_reg;

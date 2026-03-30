@@ -47,8 +47,8 @@ module exu_mul (
     input wire mul_op_mulhsu_i,
     input wire mul_op_mulhu_i,
 
-    // 中断信号
-    input wire int_assert_i,
+    // 统一冲刷请求
+    input wire flush_req_i,
 
     // 控制输出
     output wire mul_stall_flag_o,
@@ -73,7 +73,7 @@ module exu_mul (
     wire mul_valid_in;
 
     // 直接使用输入的总乘法信号
-    wire is_mul_op = req_mul_i && !int_assert_i;
+    wire is_mul_op = req_mul_i && !flush_req_i;
 
     // Buffer寄存器定义
     reg [`REG_ADDR_WIDTH-1:0] waddr_buffer;

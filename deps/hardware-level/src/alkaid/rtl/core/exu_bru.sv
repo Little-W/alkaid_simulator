@@ -50,8 +50,8 @@ module exu_bru (
     input wire        op1_ge_op2_unsigned_i,
 
     input wire                        sys_op_fence_i,  // FENCE指令
-    // 中断信号
-    input wire                        int_assert_i,
+    // 统一冲刷请求（CLINT或BRU跳转）
+    input wire                        flush_req_i,
     input wire [`INST_ADDR_WIDTH-1:0] int_addr_i,
 
     // 跳转输出
@@ -91,7 +91,7 @@ module exu_bru (
 `endif
 
     // 内部信号
-    wire        jump_flag;
+    wire        jump_flag_d;
     wire [31:0] jalr_target_addr;
     wire        branch_cond;
 
@@ -123,7 +123,7 @@ module exu_bru (
     wire target_miss = is_pred_branch_i & actual_taken & (pred_addr_i != actual_target);
 
 `ifdef ENABLE_BP_DEBUG
-    wire    bp_event_valid = (req_bjp_i || is_pred_branch_i) & ~int_assert_i;
+    wire    bp_event_valid = (req_bjp_i || is_pred_branch_i) & ~flush_req_i;
     wire    bp_dir_hit = (is_pred_branch_i == actual_taken);
     wire    bp_full_hit = bp_dir_hit & (~actual_taken | (pred_addr_i == actual_target));
 
@@ -133,16 +133,23 @@ module exu_bru (
 `endif
 
     // 跳转标志判断，增加目标失配处理
-    assign jump_flag = sys_op_fence_i | taken_miss | target_miss;
+    assign jump_flag_d = sys_op_fence_i | taken_miss | target_miss;
 
     // 跳转地址选择逻辑
-    assign jump_addr_o = sys_op_fence_i ? bjp_next_pc_i :
-                         (actual_taken ? actual_target : bjp_next_pc_i);
+    wire [`INST_ADDR_WIDTH-1:0] jump_addr_d =
+        sys_op_fence_i ? bjp_next_pc_i : (actual_taken ? actual_target : bjp_next_pc_i);
 
-    wire update_valid_d = (req_bjp_i || is_pred_branch_i) & ~int_assert_i;
+    wire misaligned_fetch_d = ((jump_addr_d[1:0] != 2'b00) && (jump_flag_d || bjp_op_jal_i));
+    wire jump_flag_reg_d = jump_flag_d & ~misaligned_fetch_d & ~flush_req_i;
+
+    wire update_valid_d = (req_bjp_i || is_pred_branch_i) & ~flush_req_i;
     wire [`INST_ADDR_WIDTH-1:0] update_pc_d = inst_addr_i;  // 当前指令的PC
     wire [`INST_ADDR_WIDTH-1:0] update_target_d = actual_target;
     wire real_taken_d = actual_taken;
+
+    reg jump_flag_q;
+    reg [`INST_ADDR_WIDTH-1:0] jump_addr_q;
+    reg misaligned_fetch_q;
 
     reg update_valid_q;
     reg [`INST_ADDR_WIDTH-1:0] update_pc_q;
@@ -153,6 +160,9 @@ module exu_bru (
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
+            jump_flag_q     <= 1'b0;
+            jump_addr_q     <= {`INST_ADDR_WIDTH{1'b0}};
+            misaligned_fetch_q <= 1'b0;
             update_valid_q  <= 1'b0;
             update_pc_q     <= {`INST_ADDR_WIDTH{1'b0}};
             update_target_q <= {`INST_ADDR_WIDTH{1'b0}};
@@ -165,6 +175,9 @@ module exu_bru (
             bp_full_hit_cnt <= 0;
 `endif
         end else begin
+        jump_flag_q     <= jump_flag_reg_d;
+        jump_addr_q     <= jump_addr_d;
+        misaligned_fetch_q <= misaligned_fetch_d & ~flush_req_i;
 `ifdef ENABLE_BP_DEBUG
             if (bp_event_valid) begin
                 bp_total_cnt <= bp_total_cnt + 1;
@@ -204,9 +217,8 @@ module exu_bru (
     assign real_taken_o = real_taken_q;
     assign update_ghr_o = update_ghr_q;
 
-    // 非对齐跳转判断（跳转地址低2位非0）
-    assign misaligned_fetch_o = ((jump_addr_o[1:0] != 2'b00) && (jump_flag || bjp_op_jal_i));
-
-    assign jump_flag_o = jump_flag & ~misaligned_fetch_o & ~int_assert_i;  // 跳转标志输出，排除预测回退情况，并屏蔽中断
+    assign jump_flag_o = jump_flag_q;
+    assign jump_addr_o = jump_addr_q;
+    assign misaligned_fetch_o = misaligned_fetch_q;
 
 endmodule

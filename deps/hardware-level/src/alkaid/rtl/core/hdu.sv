@@ -46,6 +46,7 @@ module hdu (
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,     // 执行完成的长指令ID
 
     // 控制信号
+    input wire flush_pop_i,  // 冲刷时按需弹出上一拍入队指令
     output wire hazard_stall_o,  // 暂停流水线信号
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,  // 为新的长指令分配的ID
     output wire long_inst_atom_lock_o,  // 原子锁信号，FIFO中有未销毁的长指令时为1
@@ -88,12 +89,17 @@ module hdu (
     wire [7:0] raw_hazard_vec;
     wire [7:0] waw_hazard_vec;
     wire [7:0] masked_raw_hazard_vec;
+    wire       fifo_push;
+
+    reg        prev_fifo_push_valid;
+    reg [`COMMIT_ID_WIDTH-1:0]  prev_fifo_push_id;
 
     wire       is_alu_inst = (ex_info_bus == `EX_INFO_ALU);
     wire       is_mul_inst = (ex_info_bus == `EX_INFO_MUL);
     wire       is_div_inst = (ex_info_bus == `EX_INFO_DIV);
     wire       is_csr_inst = (ex_info_bus == `EX_INFO_CSR);
     wire       is_alu_bypass_inst = (ex_info_bus[`EX_INFO_BYPASS_BIT] == 1'b0);
+    assign fifo_push = rd_we_valid && ~hazard;
 
     genvar i;
     generate
@@ -118,9 +124,14 @@ module hdu (
                 alu_raw_mask_id <= 3'd0;
             end
             // 添加新的ALU写寄存器指令，分配mask并记录id
-            if (rd_we_valid && ~hazard && is_alu_inst && rd_we) begin
+            if (fifo_push && is_alu_inst && rd_we) begin
                 alu_raw_mask    <= ~(8'b1 << commit_id_o);
                 alu_raw_mask_id <= commit_id_o;
+            end
+            // 跳转/中断冲刷撤销上一拍新入队ALU写回指令时，逆向清空mask状态
+            if (flush_pop_i && prev_fifo_push_valid && (alu_raw_mask_id == prev_fifo_push_id)) begin
+                alu_raw_mask    <= 8'hFF;
+                alu_raw_mask_id <= 3'd0;
             end
         end
     end
@@ -156,19 +167,31 @@ module hdu (
                 fifo_entry[i].inst_addr<= {`INST_ADDR_WIDTH{1'b0}}; // 新增
                 fifo_entry[i].inst     <= {`INST_DATA_WIDTH{1'b0}}; // 新增
             end
+            prev_fifo_push_valid <= 1'b0;
+            prev_fifo_push_id    <= 3'd0;
         end else begin
             // 清除已完成的长指令
             if (commit_valid_i) begin
                 fifo_valid[commit_id_i] <= 1'b0;
             end
 
+            // 跳转/中断冲刷时，按条件弹出上一拍真实入队的指令
+            if (flush_pop_i && prev_fifo_push_valid) begin
+                fifo_valid[prev_fifo_push_id] <= 1'b0;
+            end
+
             // 添加新的长指令到FIFO
-            if (rd_we_valid && ~hazard) begin
+            if (fifo_push) begin
                 fifo_valid[commit_id_o]    <= 1'b1;
                 fifo_rd_addr[commit_id_o]  <= rd_addr;
                 fifo_exu_type[commit_id_o] <= ex_info_bus;
                 fifo_entry[commit_id_o].inst_addr<= inst_addr_i; // 新增
                 fifo_entry[commit_id_o].inst     <= inst_i;      // 新增
+            end
+
+            prev_fifo_push_valid <= fifo_push;
+            if (fifo_push) begin
+                prev_fifo_push_id <= commit_id_o;
             end
         end
     end

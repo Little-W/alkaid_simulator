@@ -62,6 +62,7 @@ module dispatch (
 
     // 长指令有效信号 - 用于HDU
     input wire clint_req_valid_i,
+    input wire flush_req_i,
 
     // 写回阶段提交信号 - 用于HDU
     input wire                        commit_valid_i,
@@ -283,6 +284,7 @@ module dispatch (
         .clk(clk),
         .rst_n(rst_n),
         .rd_we_valid(reg_we_i && hdu_inst_we_en && !clint_req_valid_i),
+        .flush_pop_i         (flush_req_i),
         .inst_i               (inst_i),
         .inst_addr_i          (dec_pc_i),
         .rd_addr(reg_waddr_i),
