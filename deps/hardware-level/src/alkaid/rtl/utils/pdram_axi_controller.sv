@@ -1,18 +1,18 @@
-/*         
+/*
  The MIT License (MIT)
 
  Copyright © 2025 Yusen Wang @yusen.w@qq.com
-                                                                         
+
  Permission is hereby granted, free of charge, to any person obtaining a copy
  of this software and associated documentation files (the "Software"), to deal
  in the Software without restriction, including without limitation the rights
  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
  copies of the Software, and to permit persons to whom the Software is
  furnished to do so, subject to the following conditions:
-                                                                         
+
  The above copyright notice and this permission notice shall be included in all
  copies or substantial portions of the Software.
-                                                                         
+
  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -26,19 +26,15 @@
 
 // AXI接口控制器模块
 module pdram_axi_controller #(
-    parameter ADDR_WIDTH = 16,  // 地址宽度参数
-    parameter DATA_WIDTH = 32,  // 数据宽度参数
-
-    // AXI接口参数
-    parameter integer C_S_AXI_ID_WIDTH   = 4,   // AXI ID宽度
-    parameter integer C_S_AXI_DATA_WIDTH = 32,  // AXI数据宽度
-    parameter integer C_S_AXI_ADDR_WIDTH = 16   // AXI地址宽度
+    parameter ADDR_WIDTH = 16,
+    parameter DATA_WIDTH = 32,
+    parameter integer C_S_AXI_ID_WIDTH   = 4,
+    parameter integer C_S_AXI_DATA_WIDTH = 32,
+    parameter integer C_S_AXI_ADDR_WIDTH = 16
 ) (
-    // 全局时钟和复位信号
     input wire S_AXI_ACLK,
     input wire S_AXI_ARESETN,
 
-    // AXI写地址通道
     input  wire [  C_S_AXI_ID_WIDTH-1:0] S_AXI_AWID,
     input  wire [C_S_AXI_ADDR_WIDTH-1:0] S_AXI_AWADDR,
     input  wire [                   7:0] S_AXI_AWLEN,
@@ -50,20 +46,17 @@ module pdram_axi_controller #(
     input  wire                          S_AXI_AWVALID,
     output wire                          S_AXI_AWREADY,
 
-    // AXI写数据通道
     input  wire [    C_S_AXI_DATA_WIDTH-1:0] S_AXI_WDATA,
     input  wire [(C_S_AXI_DATA_WIDTH/8)-1:0] S_AXI_WSTRB,
     input  wire                              S_AXI_WLAST,
     input  wire                              S_AXI_WVALID,
     output wire                              S_AXI_WREADY,
 
-    // AXI写响应通道
     output wire [C_S_AXI_ID_WIDTH-1:0] S_AXI_BID,
     output wire [                 1:0] S_AXI_BRESP,
     output wire                        S_AXI_BVALID,
     input  wire                        S_AXI_BREADY,
 
-    // AXI读地址通道
     input  wire [  C_S_AXI_ID_WIDTH-1:0] S_AXI_ARID,
     input  wire [C_S_AXI_ADDR_WIDTH-1:0] S_AXI_ARADDR,
     input  wire [                   7:0] S_AXI_ARLEN,
@@ -75,7 +68,6 @@ module pdram_axi_controller #(
     input  wire                          S_AXI_ARVALID,
     output wire                          S_AXI_ARREADY,
 
-    // AXI读数据通道
     output wire [  C_S_AXI_ID_WIDTH-1:0] S_AXI_RID,
     output wire [C_S_AXI_DATA_WIDTH-1:0] S_AXI_RDATA,
     output wire [                   1:0] S_AXI_RRESP,
@@ -83,7 +75,6 @@ module pdram_axi_controller #(
     output wire                          S_AXI_RVALID,
     input  wire                          S_AXI_RREADY,
 
-    // RAM接口信号
     output wire [ADDR_WIDTH-1:0] ram_waddr,
     output wire [ADDR_WIDTH-1:0] ram_raddr,
     output wire [DATA_WIDTH-1:0] ram_wdata,
@@ -92,283 +83,467 @@ module pdram_axi_controller #(
     input  wire [DATA_WIDTH-1:0] ram_rdata
 );
 
-    // ADDR_LSB用于字节寻址转换为字寻址
-    localparam integer ADDR_LSB = (C_S_AXI_DATA_WIDTH / 32) + 1;
+    localparam int ReqDepth = 8;
+    localparam int ReqPtrWidth = (ReqDepth <= 1) ? 1 : $clog2(ReqDepth);
+    localparam int RespDepth = 8;
+    localparam int RespPtrWidth = (RespDepth <= 1) ? 1 : $clog2(RespDepth);
 
-    // 定义FIFO深度和指针位宽
-    localparam integer FIFO_DEPTH = 4;
-    localparam integer PTR_WIDTH = $clog2(FIFO_DEPTH);
+    function automatic [C_S_AXI_ADDR_WIDTH-1:0] axi_next_addr;
+        input [C_S_AXI_ADDR_WIDTH-1:0] curr_addr;
+        input [1:0] burst;
+        input [2:0] size;
+        input [7:0] len;
+        reg [C_S_AXI_ADDR_WIDTH:0] step_bytes;
+        reg [C_S_AXI_ADDR_WIDTH:0] wrap_bytes;
+        reg [C_S_AXI_ADDR_WIDTH-1:0] next_addr;
+        reg [C_S_AXI_ADDR_WIDTH-1:0] wrap_mask;
+        begin
+            step_bytes = {{C_S_AXI_ADDR_WIDTH{1'b0}}, 1'b1} << size;
+            next_addr  = curr_addr + step_bytes[C_S_AXI_ADDR_WIDTH-1:0];
+            wrap_bytes = ({1'b0, len} + 1'b1) * step_bytes;
+            wrap_mask  = wrap_bytes[C_S_AXI_ADDR_WIDTH-1:0] - 1'b1;
 
-    // 读FIFO相关信号定义
-    reg [PTR_WIDTH-1:0] rfifo_rd_ptr;
-    reg [PTR_WIDTH-1:0] rfifo_wr_ptr;
-    reg [PTR_WIDTH:0] rd_fifo_count;
-    reg [C_S_AXI_ID_WIDTH-1:0] fifo_arid[0:FIFO_DEPTH-1];  // 添加FIFO ID存储
-    wire [1:0] rd_fifo_op;
-    wire rd_fifo_full = (rd_fifo_count == FIFO_DEPTH - 1);
-
-    // 读数据FIFO相关信号
-    reg [PTR_WIDTH-1:0] rdata_fifo_rd_ptr;
-    reg [PTR_WIDTH-1:0] rdata_fifo_wr_ptr;
-    reg [PTR_WIDTH:0] rdata_fifo_count;
-    reg [C_S_AXI_DATA_WIDTH-1:0] rdata_fifo[0:FIFO_DEPTH-1];  // 读数据FIFO
-    reg [C_S_AXI_ID_WIDTH-1:0] rdata_fifo_rid[0:FIFO_DEPTH-1];  // 读数据对应的ID
-    reg rdata_fifo_last[0:FIFO_DEPTH-1];  // 读数据是否为最后一个
-    wire [1:0] rdata_fifo_op;
-    wire rdata_fifo_full = (rdata_fifo_count == FIFO_DEPTH - 1);
-
-    // 写FIFO相关信号定义
-    reg [PTR_WIDTH-1:0] wfifo_rd_ptr;
-    reg [PTR_WIDTH-1:0] wfifo_wr_ptr;
-    reg [PTR_WIDTH:0] wr_fifo_count;
-    reg [C_S_AXI_ADDR_WIDTH-1:0] wr_fifo_addr[0:FIFO_DEPTH-1];
-    reg [C_S_AXI_ID_WIDTH-1:0] wr_fifo_id[0:FIFO_DEPTH-1];  // 添加写FIFO ID存储
-    wire [1:0] wr_fifo_op;
-    wire wfifo_full = (wr_fifo_count == FIFO_DEPTH - 1);
-
-    // 写响应FIFO相关信号定义
-    reg [PTR_WIDTH-1:0] bfifo_rd_ptr;
-    reg [PTR_WIDTH-1:0] bfifo_wr_ptr;
-    reg [PTR_WIDTH:0] bfifo_count;
-    reg [C_S_AXI_ID_WIDTH-1:0] bfifo_id[0:FIFO_DEPTH-1];
-    reg [1:0] bfifo_resp[0:FIFO_DEPTH-1];
-    reg bfifo_valid[0:FIFO_DEPTH-1];
-
-    wire bfifo_full = (bfifo_count == FIFO_DEPTH - 1);
-
-    wire axi_rlast_signal;
-
-    // AXI写数据通道处理
-    wire [C_S_AXI_ID_WIDTH-1:0] bvalid_id;
-    wire bvalid;
-    wire [1:0] bvalid_resp;
-
-    reg ram_data_valid;  // RAM数据有效标志
-
-    // FIFO操作控制：{push, pop}
-    assign rd_fifo_op = {
-        S_AXI_ARVALID && S_AXI_ARREADY,  // 推入操作条件 [1]
-        S_AXI_RVALID && S_AXI_RREADY && S_AXI_RLAST  // 弹出操作条件 [0]
-    };
-
-    // 写FIFO操作控制: {push, pop}
-    assign wr_fifo_op = {
-        S_AXI_AWVALID && S_AXI_AWREADY,  // 写地址有效并握手完成 - 推入操作条件 [1]
-        S_AXI_WVALID && S_AXI_WREADY     // 写数据输入有效且握手完成 - 弹出操作条件 [0]
-    };
-
-    // 读数据FIFO操作控制: {push, pop}
-    assign rdata_fifo_op = {
-        ram_data_valid && (rdata_fifo_count <= rd_fifo_count) &&
-         (!S_AXI_RREADY || rdata_fifo_count > 0) ,  // 推入操作条件 [1]
-        S_AXI_RVALID && S_AXI_RREADY  // 弹出操作条件 [0]
-    };
-
-    // 写响应FIFO操作控制: {push, pop}
-    wire [1:0] bfifo_op;
-    assign bfifo_op = {
-        bvalid && (!S_AXI_BREADY || (bfifo_count > 0)),  // 推入操作条件 [1]: bvalid有效但握手失败
-        S_AXI_BREADY && S_AXI_BVALID  // 弹出操作条件 [0]: FIFO非空且握手成功
-    };
-
-    // 读地址通道处理
-    always @(posedge S_AXI_ACLK) begin
-        if (!S_AXI_ARESETN) begin
-            rfifo_rd_ptr  <= 0;
-            rfifo_wr_ptr  <= 0;
-            rd_fifo_count <= 0;
-        end else begin
-            // 处理FIFO推入和弹出
-            case (rd_fifo_op)
-                2'b10: begin  // 只推入
-                    fifo_arid[rfifo_wr_ptr] <= S_AXI_ARID;  // 保存读请求ID
-                    rfifo_wr_ptr            <= rfifo_wr_ptr + 1'd1;  // 循环指针
-                    rd_fifo_count           <= rd_fifo_count + 1'd1;
-                end
-                2'b01: begin  // 只弹出
-                    if (rd_fifo_count > 0) begin
-                        rfifo_rd_ptr  <= rfifo_rd_ptr + 1'd1;  // 循环指针
-                        rd_fifo_count <= rd_fifo_count - 1'd1;
+            case (burst)
+                2'b00: axi_next_addr = curr_addr;
+                2'b01: axi_next_addr = next_addr;
+                2'b10: begin
+                    if (wrap_bytes != 0) begin
+                        axi_next_addr = (curr_addr & ~wrap_mask) | (next_addr & wrap_mask);
+                    end else begin
+                        axi_next_addr = next_addr;
                     end
                 end
-                2'b11: begin  // 同时推入和弹出
-                    fifo_arid[rfifo_wr_ptr] <= S_AXI_ARID;  // 保存读请求ID
-                    rfifo_wr_ptr            <= rfifo_wr_ptr + 1'd1;
-                    rfifo_rd_ptr            <= rfifo_rd_ptr + 1'd1;
-                    // fifo_count保持不变
-                end
-                default: begin  // 2'b00: 无操作
-                    // 保持当前状态
-                end
+                default: axi_next_addr = next_addr;
             endcase
         end
-    end
+    endfunction
 
-    // 读数据FIFO处理逻辑
-    always @(posedge S_AXI_ACLK) begin
-        if (!S_AXI_ARESETN) begin
-            rdata_fifo_rd_ptr <= 0;
-            rdata_fifo_wr_ptr <= 0;
-            rdata_fifo_count  <= 0;
-        end else begin
-            // 处理FIFO推入和弹出
-            case (rdata_fifo_op)
-                2'b10: begin  // 只推入
-                    rdata_fifo[rdata_fifo_wr_ptr] <= ram_rdata;  // 保存RAM读取的数据
-                    rdata_fifo_last[rdata_fifo_wr_ptr] <= axi_rlast_signal;  // 保存是否为最后一个数据
-                    rdata_fifo_wr_ptr <= rdata_fifo_wr_ptr + 1'd1;  // 循环指针
-                    rdata_fifo_count <= rdata_fifo_count + 1'd1;
-                    rdata_fifo_rid[rdata_fifo_wr_ptr] <= fifo_arid[rfifo_rd_ptr];  // 保存对应的ID
-                end
-                2'b01: begin  // 只弹出
-                    if (rdata_fifo_count > 0) begin
-                        rdata_fifo_rd_ptr <= rdata_fifo_rd_ptr + 1'd1;  // 循环指针
-                        rdata_fifo_count  <= rdata_fifo_count - 1'd1;
-                    end
-                end
-                2'b11: begin  // 同时推入和弹出
-                    rdata_fifo_rid[rdata_fifo_wr_ptr] <= fifo_arid[rfifo_rd_ptr];  // 保存对应的ID
-                    rdata_fifo[rdata_fifo_wr_ptr] <= ram_rdata;  // 保存RAM读取的数据
-                    rdata_fifo_last[rdata_fifo_wr_ptr] <= axi_rlast_signal;  // 保存是否为最后一个数据
-                    rdata_fifo_wr_ptr <= rdata_fifo_wr_ptr + 1'd1;
-                    rdata_fifo_rd_ptr <= rdata_fifo_rd_ptr + 1'd1;
-                    // rdata_fifo_count保持不变
-                end
-                default: begin  // 2'b00: 无操作
-                    // 保持当前状态
-                end
-            endcase
-        end
-    end
+    reg [C_S_AXI_ID_WIDTH-1:0] rd_req_id[0:ReqDepth-1];
+    reg [C_S_AXI_ADDR_WIDTH-1:0] rd_req_addr[0:ReqDepth-1];
+    reg [7:0] rd_req_len[0:ReqDepth-1];
+    reg [2:0] rd_req_size[0:ReqDepth-1];
+    reg [1:0] rd_req_burst[0:ReqDepth-1];
+    reg [ReqPtrWidth-1:0] rd_req_rd_ptr;
+    reg [ReqPtrWidth-1:0] rd_req_wr_ptr;
+    reg [ReqPtrWidth:0] rd_req_count;
 
-    // 简化的RLAST信号生成逻辑，默认每次读操作都是最后一个数据
-    assign axi_rlast_signal = 1'b1;
+    reg [C_S_AXI_ID_WIDTH-1:0] wr_req_id[0:ReqDepth-1];
+    reg [C_S_AXI_ADDR_WIDTH-1:0] wr_req_addr[0:ReqDepth-1];
+    reg [7:0] wr_req_len[0:ReqDepth-1];
+    reg [2:0] wr_req_size[0:ReqDepth-1];
+    reg [1:0] wr_req_burst[0:ReqDepth-1];
+    reg [ReqPtrWidth-1:0] wr_req_rd_ptr;
+    reg [ReqPtrWidth-1:0] wr_req_wr_ptr;
+    reg [ReqPtrWidth:0] wr_req_count;
 
-    // AXI读数据通道信号 - 修改为从数据FIFO读取
-    assign S_AXI_RVALID = (rdata_fifo_count > 0) || ram_data_valid;
-    assign S_AXI_RID = fifo_arid[rfifo_rd_ptr];
-    assign S_AXI_RRESP = 2'b00;  // OKAY
-    assign S_AXI_RLAST = (rdata_fifo_count > 0) ?
-                         rdata_fifo_last[rdata_fifo_rd_ptr] :
-                         axi_rlast_signal;
-    assign S_AXI_RDATA = (rdata_fifo_count > 0) ? rdata_fifo[rdata_fifo_rd_ptr] : ram_rdata;
+    reg [C_S_AXI_DATA_WIDTH-1:0] r_resp_data[0:RespDepth-1];
+    reg [C_S_AXI_ID_WIDTH-1:0] r_resp_id[0:RespDepth-1];
+    reg r_resp_last[0:RespDepth-1];
+    reg [RespPtrWidth-1:0] r_resp_rd_ptr;
+    reg [RespPtrWidth-1:0] r_resp_wr_ptr;
+    reg [RespPtrWidth:0] r_resp_count;
 
-    // 添加S_AXI_ARREADY的赋值逻辑
-    // 当地址FIFO未满时才接受新的读请求
-    assign S_AXI_ARREADY = !(rd_fifo_full || rdata_fifo_full);
+    reg [C_S_AXI_ID_WIDTH-1:0] b_resp_id[0:RespDepth-1];
+    reg [RespPtrWidth-1:0] b_resp_rd_ptr;
+    reg [RespPtrWidth-1:0] b_resp_wr_ptr;
+    reg [RespPtrWidth:0] b_resp_count;
 
-    // 修改S_AXI_AWREADY的赋值逻辑，支持outstanding写入
-    // 当写地址FIFO未满时才接受新的写请求
-    assign S_AXI_AWREADY = !(wfifo_full || bfifo_full);
+    // Ping-pong descriptors: active槽处理当前burst，prefetch槽缓存下一笔事务。
+    reg rd_active_valid;
+    reg [C_S_AXI_ID_WIDTH-1:0] rd_active_id;
+    reg [C_S_AXI_ADDR_WIDTH-1:0] rd_active_addr;
+    reg [7:0] rd_active_len;
+    reg [2:0] rd_active_size;
+    reg [1:0] rd_active_burst;
+    reg [8:0] rd_beats_left;
+    reg rd_prefetch_valid;
+    reg [C_S_AXI_ID_WIDTH-1:0] rd_prefetch_id;
+    reg [C_S_AXI_ADDR_WIDTH-1:0] rd_prefetch_addr;
+    reg [7:0] rd_prefetch_len;
+    reg [2:0] rd_prefetch_size;
+    reg [1:0] rd_prefetch_burst;
 
-    // S_AXI_WREADY始终为1
-    assign S_AXI_WREADY = 1'b1;
+    reg wr_active_valid;
+    reg [C_S_AXI_ID_WIDTH-1:0] wr_active_id;
+    reg [C_S_AXI_ADDR_WIDTH-1:0] wr_active_addr;
+    reg [7:0] wr_active_len;
+    reg [2:0] wr_active_size;
+    reg [1:0] wr_active_burst;
+    reg [8:0] wr_beats_left;
+    reg wr_prefetch_valid;
+    reg [C_S_AXI_ID_WIDTH-1:0] wr_prefetch_id;
+    reg [C_S_AXI_ADDR_WIDTH-1:0] wr_prefetch_addr;
+    reg [7:0] wr_prefetch_len;
+    reg [2:0] wr_prefetch_size;
+    reg [1:0] wr_prefetch_burst;
 
-    // 写FIFO处理逻辑
-    always @(posedge S_AXI_ACLK) begin
-        if (!S_AXI_ARESETN) begin
-            wfifo_rd_ptr  <= 0;
-            wfifo_wr_ptr  <= 0;
-            wr_fifo_count <= 0;
-        end else begin
-            // 处理写FIFO推入和弹出
-            case (wr_fifo_op)
-                2'b10: begin  // 只推入
-                    wr_fifo_addr[wfifo_wr_ptr] <= S_AXI_AWADDR;  // 保存写请求地址
-                    wr_fifo_id[wfifo_wr_ptr]   <= S_AXI_AWID;  // 保存写请求ID
-                    wfifo_wr_ptr               <= wfifo_wr_ptr + 1'd1;  // 循环指针
-                    wr_fifo_count              <= wr_fifo_count + 1'd1;
-                end
-                2'b01: begin  // 只弹出
-                    if (wr_fifo_count > 0) begin
-                        // 仅当FIFO有数据时才进行弹出操作
-                        wfifo_rd_ptr  <= wfifo_rd_ptr + 1'd1;  // 循环指针
-                        wr_fifo_count <= wr_fifo_count - 1'd1;
-                    end
-                end
-                2'b11: begin  // 同时推入和弹出
-                    // 仅当FIFO有数据时才进行推入操作
-                    wr_fifo_addr[wfifo_wr_ptr] <= S_AXI_AWADDR;  // 保存写请求地址
-                    wr_fifo_id[wfifo_wr_ptr]   <= S_AXI_AWID;  // 保存写请求ID
-                    wfifo_wr_ptr               <= wfifo_wr_ptr + 1'd1;
-                    wfifo_rd_ptr               <= wfifo_rd_ptr + 1'd1;
-                    // wr_fifo_count保持不变
-                end
-                default: begin  // 2'b00: 无操作
-                    // 保持当前状态
-                end
-            endcase
-        end
-    end
+    reg rd_pipe_valid;
+    reg [C_S_AXI_ID_WIDTH-1:0] rd_pipe_id;
+    reg rd_pipe_last;
 
-    assign bvalid      = (S_AXI_WLAST && S_AXI_WVALID && S_AXI_WREADY);
-    assign bvalid_id   = wr_fifo_id[wfifo_rd_ptr];
-    assign bvalid_resp = 2'b00;
+    wire rd_req_full  = (rd_req_count == ReqDepth);
+    wire rd_req_empty = (rd_req_count == 0);
+    wire wr_req_full  = (wr_req_count == ReqDepth);
+    wire wr_req_empty = (wr_req_count == 0);
+    wire r_resp_empty = (r_resp_count == 0);
+    wire b_resp_full  = (b_resp_count == RespDepth);
+    wire b_resp_empty = (b_resp_count == 0);
 
-    // 写响应FIFO推入/弹出逻辑，使用bfifo_op控制
-    always @(posedge S_AXI_ACLK) begin
-        if (!S_AXI_ARESETN) begin
-            bfifo_rd_ptr <= 0;
-            bfifo_wr_ptr <= 0;
-            bfifo_count  <= 0;
-        end else begin
-            case (bfifo_op)
-                2'b10: begin  // 只推入
-                    bfifo_id[bfifo_wr_ptr]    <= bvalid_id;
-                    bfifo_resp[bfifo_wr_ptr]  <= bvalid_resp;
-                    bfifo_valid[bfifo_wr_ptr] <= 1'b1;
-                    bfifo_wr_ptr              <= bfifo_wr_ptr + 1'd1;
-                    bfifo_count               <= bfifo_count + 1'd1;
-                end
-                2'b01: begin  // 只弹出
-                    if (bfifo_count > 0) begin
-                        // 仅当FIFO有数据时才进行弹出操作
-                        bfifo_valid[bfifo_rd_ptr] <= 1'b0;
-                        bfifo_rd_ptr              <= bfifo_rd_ptr + 1'd1;
-                        bfifo_count               <= bfifo_count - 1'd1;
-                    end
-                end
-                2'b11: begin  // 同时推入和弹出
-                    bfifo_id[bfifo_wr_ptr]    <= bvalid_id;
-                    bfifo_resp[bfifo_wr_ptr]  <= bvalid_resp;
-                    bfifo_valid[bfifo_wr_ptr] <= 1'b1;
-                    bfifo_wr_ptr              <= bfifo_wr_ptr + 1'd1;
-                    bfifo_valid[bfifo_rd_ptr] <= 1'b0;
-                    bfifo_rd_ptr              <= bfifo_rd_ptr + 1'd1;
-                    // bfifo_count保持不变
-                end
-                default: begin  // 2'b00: 无操作
-                    // 保持当前状态
-                end
-            endcase
-        end
-    end
+    wire ar_push = S_AXI_ARVALID && S_AXI_ARREADY;
+    wire aw_push = S_AXI_AWVALID && S_AXI_AWREADY;
+    wire r_pop   = S_AXI_RVALID && S_AXI_RREADY;
+    wire b_pop   = S_AXI_BVALID && S_AXI_BREADY;
 
-    // 写响应输出选择：优先输出FIFO内容
-    assign S_AXI_BVALID = (bfifo_count > 0) ? bfifo_valid[bfifo_rd_ptr] : bvalid;
-    assign S_AXI_BID = (bfifo_count > 0) ? bfifo_id[bfifo_rd_ptr] : bvalid_id;
-    assign S_AXI_BRESP = (bfifo_count > 0) ? bfifo_resp[bfifo_rd_ptr] : bvalid_resp;
+    wire rd_direct_to_active   = ar_push && !rd_active_valid && !rd_prefetch_valid && rd_req_empty;
+    wire rd_direct_to_prefetch = ar_push &&  rd_active_valid && !rd_prefetch_valid && rd_req_empty;
+    wire rd_fifo_push          = ar_push && !rd_direct_to_active && !rd_direct_to_prefetch;
+    wire rd_fifo_pop           = !rd_prefetch_valid && !rd_req_empty;
+    wire rd_fifo_pop_to_active = rd_fifo_pop && !rd_active_valid;
+    wire rd_fifo_pop_to_prefetch = rd_fifo_pop && rd_active_valid;
 
-    // 写逻辑连接
-    assign ram_waddr = (wr_fifo_count > 0) ?
-                       wr_fifo_addr[wfifo_rd_ptr][ADDR_WIDTH-1:0] :
-                       S_AXI_AWADDR[ADDR_WIDTH-1:0];
-    assign ram_wdata = S_AXI_WDATA;
+    wire wr_direct_to_active   = aw_push && !wr_active_valid && !wr_prefetch_valid && wr_req_empty;
+    wire wr_direct_to_prefetch = aw_push &&  wr_active_valid && !wr_prefetch_valid && wr_req_empty;
+    wire wr_fifo_push          = aw_push && !wr_direct_to_active && !wr_direct_to_prefetch;
+    wire wr_fifo_pop           = !wr_prefetch_valid && !wr_req_empty;
+    wire wr_fifo_pop_to_active = wr_fifo_pop && !wr_active_valid;
+    wire wr_fifo_pop_to_prefetch = wr_fifo_pop && wr_active_valid;
+
+    wire rd_issue = rd_active_valid && ((r_resp_count + rd_pipe_valid) < RespDepth);
+    wire rd_issue_last = rd_issue && (rd_beats_left == 9'd1);
+    wire wr_last_beat = (wr_beats_left == 9'd1);
+    wire wr_fire  = wr_active_valid && S_AXI_WVALID && S_AXI_WREADY;
+    wire wr_fire_last = wr_fire && wr_last_beat;
+    wire b_push   = wr_fire_last;
+
+    assign S_AXI_ARREADY = !rd_req_full;
+    assign S_AXI_AWREADY = !wr_req_full && !b_resp_full;
+    assign S_AXI_WREADY  = wr_active_valid && !(wr_last_beat && b_resp_full);
+
+    assign S_AXI_RVALID = !r_resp_empty;
+    assign S_AXI_RID    = r_resp_id[r_resp_rd_ptr];
+    assign S_AXI_RDATA  = r_resp_data[r_resp_rd_ptr];
+    assign S_AXI_RRESP  = 2'b00;
+    assign S_AXI_RLAST  = r_resp_last[r_resp_rd_ptr];
+
+    assign S_AXI_BVALID = !b_resp_empty;
+    assign S_AXI_BID    = b_resp_id[b_resp_rd_ptr];
+    assign S_AXI_BRESP  = 2'b00;
+
+    assign ram_waddr   = wr_active_addr[ADDR_WIDTH-1:0];
+    assign ram_wdata   = S_AXI_WDATA;
     assign ram_we_mask = S_AXI_WSTRB;
-    assign ram_we = (S_AXI_WVALID && S_AXI_WREADY) ? 1'b1 : 1'b0;
-
-    // 读逻辑连接 - 直接使用输入地址
-    assign ram_raddr = S_AXI_ARADDR[ADDR_WIDTH-1:0];
+    assign ram_we      = wr_fire;
+    assign ram_raddr   = rd_active_addr[ADDR_WIDTH-1:0];
 
     always @(posedge S_AXI_ACLK) begin
         if (!S_AXI_ARESETN) begin
-            ram_data_valid <= 1'b0;
+            rd_req_rd_ptr     <= '0;
+            rd_req_wr_ptr     <= '0;
+            rd_req_count      <= '0;
+            wr_req_rd_ptr     <= '0;
+            wr_req_wr_ptr     <= '0;
+            wr_req_count      <= '0;
+            r_resp_rd_ptr     <= '0;
+            r_resp_wr_ptr     <= '0;
+            r_resp_count      <= '0;
+            b_resp_rd_ptr     <= '0;
+            b_resp_wr_ptr     <= '0;
+            b_resp_count      <= '0;
+
+            rd_active_valid   <= 1'b0;
+            rd_active_id      <= '0;
+            rd_active_addr    <= '0;
+            rd_active_len     <= '0;
+            rd_active_size    <= '0;
+            rd_active_burst   <= '0;
+            rd_beats_left     <= '0;
+            rd_prefetch_valid <= 1'b0;
+            rd_prefetch_id    <= '0;
+            rd_prefetch_addr  <= '0;
+            rd_prefetch_len   <= '0;
+            rd_prefetch_size  <= '0;
+            rd_prefetch_burst <= '0;
+
+            wr_active_valid   <= 1'b0;
+            wr_active_id      <= '0;
+            wr_active_addr    <= '0;
+            wr_active_len     <= '0;
+            wr_active_size    <= '0;
+            wr_active_burst   <= '0;
+            wr_beats_left     <= '0;
+            wr_prefetch_valid <= 1'b0;
+            wr_prefetch_id    <= '0;
+            wr_prefetch_addr  <= '0;
+            wr_prefetch_len   <= '0;
+            wr_prefetch_size  <= '0;
+            wr_prefetch_burst <= '0;
+
+            rd_pipe_valid     <= 1'b0;
+            rd_pipe_id        <= '0;
+            rd_pipe_last      <= 1'b0;
         end else begin
-            // 当有新的读请求时，设置数据有效标志
-            if (S_AXI_ARVALID && S_AXI_ARREADY) begin
-                ram_data_valid <= 1'b1;
-            end else begin
-                ram_data_valid <= 1'b0;  // 清除数据有效标志
+            case ({rd_fifo_push, rd_fifo_pop})
+                2'b10: begin
+                    rd_req_id[rd_req_wr_ptr]    <= S_AXI_ARID;
+                    rd_req_addr[rd_req_wr_ptr]  <= S_AXI_ARADDR;
+                    rd_req_len[rd_req_wr_ptr]   <= S_AXI_ARLEN;
+                    rd_req_size[rd_req_wr_ptr]  <= S_AXI_ARSIZE;
+                    rd_req_burst[rd_req_wr_ptr] <= S_AXI_ARBURST;
+                    rd_req_wr_ptr               <= rd_req_wr_ptr + 1'b1;
+                    rd_req_count                <= rd_req_count + 1'b1;
+                end
+                2'b01: begin
+                    rd_req_rd_ptr <= rd_req_rd_ptr + 1'b1;
+                    rd_req_count  <= rd_req_count - 1'b1;
+                end
+                2'b11: begin
+                    rd_req_id[rd_req_wr_ptr]    <= S_AXI_ARID;
+                    rd_req_addr[rd_req_wr_ptr]  <= S_AXI_ARADDR;
+                    rd_req_len[rd_req_wr_ptr]   <= S_AXI_ARLEN;
+                    rd_req_size[rd_req_wr_ptr]  <= S_AXI_ARSIZE;
+                    rd_req_burst[rd_req_wr_ptr] <= S_AXI_ARBURST;
+                    rd_req_wr_ptr               <= rd_req_wr_ptr + 1'b1;
+                    rd_req_rd_ptr               <= rd_req_rd_ptr + 1'b1;
+                end
+                default: begin
+                end
+            endcase
+
+            case ({wr_fifo_push, wr_fifo_pop})
+                2'b10: begin
+                    wr_req_id[wr_req_wr_ptr]    <= S_AXI_AWID;
+                    wr_req_addr[wr_req_wr_ptr]  <= S_AXI_AWADDR;
+                    wr_req_len[wr_req_wr_ptr]   <= S_AXI_AWLEN;
+                    wr_req_size[wr_req_wr_ptr]  <= S_AXI_AWSIZE;
+                    wr_req_burst[wr_req_wr_ptr] <= S_AXI_AWBURST;
+                    wr_req_wr_ptr               <= wr_req_wr_ptr + 1'b1;
+                    wr_req_count                <= wr_req_count + 1'b1;
+                end
+                2'b01: begin
+                    wr_req_rd_ptr <= wr_req_rd_ptr + 1'b1;
+                    wr_req_count  <= wr_req_count - 1'b1;
+                end
+                2'b11: begin
+                    wr_req_id[wr_req_wr_ptr]    <= S_AXI_AWID;
+                    wr_req_addr[wr_req_wr_ptr]  <= S_AXI_AWADDR;
+                    wr_req_len[wr_req_wr_ptr]   <= S_AXI_AWLEN;
+                    wr_req_size[wr_req_wr_ptr]  <= S_AXI_AWSIZE;
+                    wr_req_burst[wr_req_wr_ptr] <= S_AXI_AWBURST;
+                    wr_req_wr_ptr               <= wr_req_wr_ptr + 1'b1;
+                    wr_req_rd_ptr               <= wr_req_rd_ptr + 1'b1;
+                end
+                default: begin
+                end
+            endcase
+
+            case ({rd_pipe_valid, r_pop})
+                2'b10: begin
+                    r_resp_data[r_resp_wr_ptr] <= ram_rdata;
+                    r_resp_id[r_resp_wr_ptr]   <= rd_pipe_id;
+                    r_resp_last[r_resp_wr_ptr] <= rd_pipe_last;
+                    r_resp_wr_ptr              <= r_resp_wr_ptr + 1'b1;
+                    r_resp_count               <= r_resp_count + 1'b1;
+                end
+                2'b01: begin
+                    r_resp_rd_ptr <= r_resp_rd_ptr + 1'b1;
+                    r_resp_count  <= r_resp_count - 1'b1;
+                end
+                2'b11: begin
+                    r_resp_data[r_resp_wr_ptr] <= ram_rdata;
+                    r_resp_id[r_resp_wr_ptr]   <= rd_pipe_id;
+                    r_resp_last[r_resp_wr_ptr] <= rd_pipe_last;
+                    r_resp_wr_ptr              <= r_resp_wr_ptr + 1'b1;
+                    r_resp_rd_ptr              <= r_resp_rd_ptr + 1'b1;
+                end
+                default: begin
+                end
+            endcase
+
+            case ({b_push, b_pop})
+                2'b10: begin
+                    b_resp_id[b_resp_wr_ptr] <= wr_active_id;
+                    b_resp_wr_ptr            <= b_resp_wr_ptr + 1'b1;
+                    b_resp_count             <= b_resp_count + 1'b1;
+                end
+                2'b01: begin
+                    b_resp_rd_ptr <= b_resp_rd_ptr + 1'b1;
+                    b_resp_count  <= b_resp_count - 1'b1;
+                end
+                2'b11: begin
+                    b_resp_id[b_resp_wr_ptr] <= wr_active_id;
+                    b_resp_wr_ptr            <= b_resp_wr_ptr + 1'b1;
+                    b_resp_rd_ptr            <= b_resp_rd_ptr + 1'b1;
+                end
+                default: begin
+                end
+            endcase
+
+            rd_pipe_valid <= rd_issue;
+            rd_pipe_id    <= rd_active_id;
+            rd_pipe_last  <= (rd_beats_left == 9'd1);
+
+            if (rd_direct_to_active) begin
+                rd_active_valid <= 1'b1;
+                rd_active_id    <= S_AXI_ARID;
+                rd_active_addr  <= S_AXI_ARADDR;
+                rd_active_len   <= S_AXI_ARLEN;
+                rd_active_size  <= S_AXI_ARSIZE;
+                rd_active_burst <= S_AXI_ARBURST;
+                rd_beats_left   <= {1'b0, S_AXI_ARLEN} + 1'b1;
+            end else if (rd_fifo_pop_to_active) begin
+                rd_active_valid <= 1'b1;
+                rd_active_id    <= rd_req_id[rd_req_rd_ptr];
+                rd_active_addr  <= rd_req_addr[rd_req_rd_ptr];
+                rd_active_len   <= rd_req_len[rd_req_rd_ptr];
+                rd_active_size  <= rd_req_size[rd_req_rd_ptr];
+                rd_active_burst <= rd_req_burst[rd_req_rd_ptr];
+                rd_beats_left   <= {1'b0, rd_req_len[rd_req_rd_ptr]} + 1'b1;
+            end
+
+            if (!rd_issue_last) begin
+                if (rd_direct_to_prefetch) begin
+                    rd_prefetch_valid <= 1'b1;
+                    rd_prefetch_id    <= S_AXI_ARID;
+                    rd_prefetch_addr  <= S_AXI_ARADDR;
+                    rd_prefetch_len   <= S_AXI_ARLEN;
+                    rd_prefetch_size  <= S_AXI_ARSIZE;
+                    rd_prefetch_burst <= S_AXI_ARBURST;
+                end else if (rd_fifo_pop_to_prefetch) begin
+                    rd_prefetch_valid <= 1'b1;
+                    rd_prefetch_id    <= rd_req_id[rd_req_rd_ptr];
+                    rd_prefetch_addr  <= rd_req_addr[rd_req_rd_ptr];
+                    rd_prefetch_len   <= rd_req_len[rd_req_rd_ptr];
+                    rd_prefetch_size  <= rd_req_size[rd_req_rd_ptr];
+                    rd_prefetch_burst <= rd_req_burst[rd_req_rd_ptr];
+                end
+            end
+
+            if (wr_direct_to_active) begin
+                wr_active_valid <= 1'b1;
+                wr_active_id    <= S_AXI_AWID;
+                wr_active_addr  <= S_AXI_AWADDR;
+                wr_active_len   <= S_AXI_AWLEN;
+                wr_active_size  <= S_AXI_AWSIZE;
+                wr_active_burst <= S_AXI_AWBURST;
+                wr_beats_left   <= {1'b0, S_AXI_AWLEN} + 1'b1;
+            end else if (wr_fifo_pop_to_active) begin
+                wr_active_valid <= 1'b1;
+                wr_active_id    <= wr_req_id[wr_req_rd_ptr];
+                wr_active_addr  <= wr_req_addr[wr_req_rd_ptr];
+                wr_active_len   <= wr_req_len[wr_req_rd_ptr];
+                wr_active_size  <= wr_req_size[wr_req_rd_ptr];
+                wr_active_burst <= wr_req_burst[wr_req_rd_ptr];
+                wr_beats_left   <= {1'b0, wr_req_len[wr_req_rd_ptr]} + 1'b1;
+            end
+
+            if (!wr_fire_last) begin
+                if (wr_direct_to_prefetch) begin
+                    wr_prefetch_valid <= 1'b1;
+                    wr_prefetch_id    <= S_AXI_AWID;
+                    wr_prefetch_addr  <= S_AXI_AWADDR;
+                    wr_prefetch_len   <= S_AXI_AWLEN;
+                    wr_prefetch_size  <= S_AXI_AWSIZE;
+                    wr_prefetch_burst <= S_AXI_AWBURST;
+                end else if (wr_fifo_pop_to_prefetch) begin
+                    wr_prefetch_valid <= 1'b1;
+                    wr_prefetch_id    <= wr_req_id[wr_req_rd_ptr];
+                    wr_prefetch_addr  <= wr_req_addr[wr_req_rd_ptr];
+                    wr_prefetch_len   <= wr_req_len[wr_req_rd_ptr];
+                    wr_prefetch_size  <= wr_req_size[wr_req_rd_ptr];
+                    wr_prefetch_burst <= wr_req_burst[wr_req_rd_ptr];
+                end
+            end
+
+            if (rd_issue) begin
+                if (rd_issue_last) begin
+                    if (rd_prefetch_valid) begin
+                        rd_active_valid   <= 1'b1;
+                        rd_active_id      <= rd_prefetch_id;
+                        rd_active_addr    <= rd_prefetch_addr;
+                        rd_active_len     <= rd_prefetch_len;
+                        rd_active_size    <= rd_prefetch_size;
+                        rd_active_burst   <= rd_prefetch_burst;
+                        rd_beats_left     <= {1'b0, rd_prefetch_len} + 1'b1;
+                        rd_prefetch_valid <= 1'b0;
+                    end else if (rd_direct_to_prefetch) begin
+                        rd_active_valid <= 1'b1;
+                        rd_active_id    <= S_AXI_ARID;
+                        rd_active_addr  <= S_AXI_ARADDR;
+                        rd_active_len   <= S_AXI_ARLEN;
+                        rd_active_size  <= S_AXI_ARSIZE;
+                        rd_active_burst <= S_AXI_ARBURST;
+                        rd_beats_left   <= {1'b0, S_AXI_ARLEN} + 1'b1;
+                    end else if (rd_fifo_pop_to_prefetch) begin
+                        rd_active_valid <= 1'b1;
+                        rd_active_id    <= rd_req_id[rd_req_rd_ptr];
+                        rd_active_addr  <= rd_req_addr[rd_req_rd_ptr];
+                        rd_active_len   <= rd_req_len[rd_req_rd_ptr];
+                        rd_active_size  <= rd_req_size[rd_req_rd_ptr];
+                        rd_active_burst <= rd_req_burst[rd_req_rd_ptr];
+                        rd_beats_left   <= {1'b0, rd_req_len[rd_req_rd_ptr]} + 1'b1;
+                    end else begin
+                        rd_active_valid <= 1'b0;
+                        rd_beats_left   <= '0;
+                    end
+                end else begin
+                    rd_active_addr <= axi_next_addr(rd_active_addr, rd_active_burst, rd_active_size, rd_active_len);
+                    rd_beats_left  <= rd_beats_left - 1'b1;
+                end
+            end else if (!rd_active_valid && rd_prefetch_valid) begin
+                rd_active_valid   <= 1'b1;
+                rd_active_id      <= rd_prefetch_id;
+                rd_active_addr    <= rd_prefetch_addr;
+                rd_active_len     <= rd_prefetch_len;
+                rd_active_size    <= rd_prefetch_size;
+                rd_active_burst   <= rd_prefetch_burst;
+                rd_beats_left     <= {1'b0, rd_prefetch_len} + 1'b1;
+                rd_prefetch_valid <= 1'b0;
+            end
+
+            if (wr_fire) begin
+                if (wr_fire_last) begin
+                    if (wr_prefetch_valid) begin
+                        wr_active_valid   <= 1'b1;
+                        wr_active_id      <= wr_prefetch_id;
+                        wr_active_addr    <= wr_prefetch_addr;
+                        wr_active_len     <= wr_prefetch_len;
+                        wr_active_size    <= wr_prefetch_size;
+                        wr_active_burst   <= wr_prefetch_burst;
+                        wr_beats_left     <= {1'b0, wr_prefetch_len} + 1'b1;
+                        wr_prefetch_valid <= 1'b0;
+                    end else if (wr_direct_to_prefetch) begin
+                        wr_active_valid <= 1'b1;
+                        wr_active_id    <= S_AXI_AWID;
+                        wr_active_addr  <= S_AXI_AWADDR;
+                        wr_active_len   <= S_AXI_AWLEN;
+                        wr_active_size  <= S_AXI_AWSIZE;
+                        wr_active_burst <= S_AXI_AWBURST;
+                        wr_beats_left   <= {1'b0, S_AXI_AWLEN} + 1'b1;
+                    end else if (wr_fifo_pop_to_prefetch) begin
+                        wr_active_valid <= 1'b1;
+                        wr_active_id    <= wr_req_id[wr_req_rd_ptr];
+                        wr_active_addr  <= wr_req_addr[wr_req_rd_ptr];
+                        wr_active_len   <= wr_req_len[wr_req_rd_ptr];
+                        wr_active_size  <= wr_req_size[wr_req_rd_ptr];
+                        wr_active_burst <= wr_req_burst[wr_req_rd_ptr];
+                        wr_beats_left   <= {1'b0, wr_req_len[wr_req_rd_ptr]} + 1'b1;
+                    end else begin
+                        wr_active_valid <= 1'b0;
+                        wr_beats_left   <= '0;
+                    end
+                end else begin
+                    wr_active_addr <= axi_next_addr(wr_active_addr, wr_active_burst, wr_active_size, wr_active_len);
+                    wr_beats_left  <= wr_beats_left - 1'b1;
+                end
+            end else if (!wr_active_valid && wr_prefetch_valid) begin
+                wr_active_valid   <= 1'b1;
+                wr_active_id      <= wr_prefetch_id;
+                wr_active_addr    <= wr_prefetch_addr;
+                wr_active_len     <= wr_prefetch_len;
+                wr_active_size    <= wr_prefetch_size;
+                wr_active_burst   <= wr_prefetch_burst;
+                wr_beats_left     <= {1'b0, wr_prefetch_len} + 1'b1;
+                wr_prefetch_valid <= 1'b0;
             end
         end
     end
