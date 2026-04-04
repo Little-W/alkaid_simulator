@@ -242,7 +242,6 @@ module alioth_soc_top (
     wire [`INST_ADDR_WIDTH-1:0] clint_int_addr_i;
     wire                        clint_int_jump_i;
     wire                        clint_int_assert_i;
-    wire                        clint_req_valid_i;
     wire [`INST_ADDR_WIDTH-1:0] clint_inst_addr_o;
     wire [`INST_DATA_WIDTH-1:0] clint_inst_data_o;
     wire                        clint_inst_valid_o;
@@ -277,7 +276,6 @@ module alioth_soc_top (
         .clint_int_addr_i      (clint_int_addr_i),
         .clint_int_jump_i      (clint_int_jump_i),
         .clint_int_assert_i    (clint_int_assert_i),
-        .clint_req_valid_i     (clint_req_valid_i),
         .clint_inst_addr_o     (clint_inst_addr_o),
         .clint_inst_data_o     (clint_inst_data_o),
         .clint_inst_valid_o    (clint_inst_valid_o),
@@ -444,7 +442,6 @@ module alioth_soc_top (
         .int_addr_o        (clint_int_addr_i),
         .int_jump_o        (clint_int_jump_i),
         .int_assert_o      (clint_int_assert_i),
-        .clint_req_valid_o (clint_req_valid_i),
         .ext_int_req_i     (clint_ext_int_req),
         .S_AXI_ACLK        (OM1_AXI_ACLK),
         .S_AXI_ARESETN     (OM1_AXI_ARESETN),

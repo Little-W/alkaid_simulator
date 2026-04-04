@@ -58,8 +58,8 @@ module dispatch (
     input wire [   `BUS_ADDR_WIDTH-1:0] csr_raddr_i,
     input wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_i,
 
-    // 长指令有效信号 - 用于HDU
-    input wire clint_req_valid_i,
+    // CLINT中断断言 - 用于HDU回滚弹出
+    input wire int_assert_i,
 
     // 写回阶段提交信号 - 用于HDU
     input wire                        commit_valid_i,
@@ -277,7 +277,8 @@ module dispatch (
     hdu u_hdu (
         .clk(clk),
         .rst_n(rst_n),
-        .rd_we_valid(reg_we_i && hdu_inst_we_en && !clint_req_valid_i),
+        .rd_we_valid(reg_we_i && hdu_inst_we_en),
+        .flush_pop_i         (int_assert_i),
         .inst_i               (inst_i),
         .inst_addr_i          (dec_pc_i),
         .rd_addr(reg_waddr_i),

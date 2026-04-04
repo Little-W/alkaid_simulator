@@ -46,6 +46,7 @@ module hdu (
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,     // 执行完成的长指令ID
 
     // 控制信号
+    input wire flush_pop_i,  // 回滚最近一次已压入的长指令
     output wire hazard_stall_o,  // 暂停流水线信号
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,  // 为新的长指令分配的ID
     output wire long_inst_atom_lock_o,  // 原子锁信号，FIFO中有未销毁的长指令时为1
@@ -78,6 +79,10 @@ module hdu (
     reg [7:0] alu_raw_mask;
     reg [2:0] alu_raw_mask_id;  // 记录当前mask对应的commit_id
 
+    // 记录最近一次成功压入FIFO的长指令ID，用于回滚弹出
+    reg       prev_fifo_push_valid;
+    reg [2:0] prev_fifo_push_id;
+
     // RAW冒险对象指示
     reg alu_raw_rs1, alu_raw_rs2;
     reg mul_raw_rs1, mul_raw_rs2;
@@ -88,6 +93,7 @@ module hdu (
     wire [7:0] raw_hazard_vec;
     wire [7:0] waw_hazard_vec;
     wire [7:0] masked_raw_hazard_vec;
+    wire       rollback_last_push = flush_pop_i && prev_fifo_push_valid;
 
     wire       is_alu_inst = (ex_info_bus == `EX_INFO_ALU);
     wire       is_mul_inst = (ex_info_bus == `EX_INFO_MUL);
@@ -114,6 +120,11 @@ module hdu (
         end else begin
             // 清除已完成的长指令
             if (commit_valid_i && (alu_raw_mask_id == commit_id_i)) begin
+                alu_raw_mask    <= 8'hFF;
+                alu_raw_mask_id <= 3'd0;
+            end
+            // 回滚最近一次压入的ALU写寄存器指令（逆向清空）
+            if (rollback_last_push && (alu_raw_mask_id == prev_fifo_push_id)) begin
                 alu_raw_mask    <= 8'hFF;
                 alu_raw_mask_id <= 3'd0;
             end
@@ -156,10 +167,21 @@ module hdu (
                 fifo_entry[i].inst_addr<= {`INST_ADDR_WIDTH{1'b0}}; // 
                 fifo_entry[i].inst     <= {`INST_DATA_WIDTH{1'b0}}; // 
             end
+            prev_fifo_push_valid <= 1'b0;
+            prev_fifo_push_id    <= 3'd0;
         end else begin
             // 清除已完成的长指令
             if (commit_valid_i) begin
                 fifo_valid[commit_id_i] <= 1'b0;
+                if (prev_fifo_push_valid && (prev_fifo_push_id == commit_id_i)) begin
+                    prev_fifo_push_valid <= 1'b0;
+                end
+            end
+
+            // 回滚最近一次压入的长指令
+            if (rollback_last_push) begin
+                fifo_valid[prev_fifo_push_id] <= 1'b0;
+                prev_fifo_push_valid          <= 1'b0;
             end
 
             // 添加新的长指令到FIFO
@@ -169,6 +191,8 @@ module hdu (
                 fifo_exu_type[commit_id_o] <= ex_info_bus;
                 fifo_entry[commit_id_o].inst_addr<= inst_addr_i; // 
                 fifo_entry[commit_id_o].inst     <= inst_i;      // 
+                prev_fifo_push_valid       <= 1'b1;
+                prev_fifo_push_id          <= commit_id_o;
             end
         end
     end

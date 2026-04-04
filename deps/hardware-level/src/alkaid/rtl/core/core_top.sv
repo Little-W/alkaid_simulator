@@ -33,7 +33,6 @@ module core_top (
     input  wire [`INST_ADDR_WIDTH-1:0]      clint_int_addr_i,
     input  wire                             clint_int_jump_i,
     input  wire                             clint_int_assert_i,
-    input  wire                             clint_req_valid_i,
 
     output wire [`INST_ADDR_WIDTH-1:0]      clint_inst_addr_o,
     output wire [`INST_DATA_WIDTH-1:0]      clint_inst_data_o,
@@ -546,8 +545,8 @@ module core_top (
 
         .ex_info_bus_i(idu_ex_info_bus_o),  // 连接IDU ex_info_bus到dispatch
 
-        // 长指令有效信号 - 用于HDU
-        .clint_req_valid_i(clint_req_valid_i),
+        // CLINT中断断言 - 用于HDU回滚弹出
+        .int_assert_i(clint_int_assert_i),
 
         // 写回阶段提交信号
         .commit_valid_i(wbu_commit_valid_o),

@@ -78,8 +78,6 @@ module clint (
     output reg                         int_jump_o,
     output wire                        int_assert_o, // 中断断言输出信号
 
-    output wire clint_req_valid_o,  // 中断请求有效信号
-
     // === AXI4-Lite slave interface for clint_swi ===
     input  wire                                 S_AXI_ACLK,
     input  wire                                 S_AXI_ARESETN,
@@ -158,8 +156,6 @@ module clint (
     wire exception_or_int_valid = (exception_or_int && !exu_stall_i && inst_valid_i);
 
     assign int_assert_o      = int_pending;
-
-    assign clint_req_valid_o = exception_or_int_valid | sys_op_mret_i;
 
     always @(posedge clk) begin
         if (~rst_n) begin
