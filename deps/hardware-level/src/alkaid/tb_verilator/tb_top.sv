@@ -22,11 +22,11 @@
 `define ITCM alkaid_soc_top_0.u_imem.ram_inst
 `define DTCM alkaid_soc_top_0.u_dmem.ram_inst
 
-`define inst_commit_valid alkaid_soc_top_0.u_cpu_top.u_wbu.commit_valid_o
-`define inst_commit_id alkaid_soc_top_0.u_cpu_top.u_wbu.commit_id_o
-`define inst_wb_data alkaid_soc_top_0.u_cpu_top.u_wbu.reg_wdata_o
-`define inst_wb_waddr alkaid_soc_top_0.u_cpu_top.u_wbu.reg_waddr_o
-`define inst_fifo alkaid_soc_top_0.u_cpu_top.u_dispatch.u_hdu.fifo_entry
+`define inst_commit_valid alkaid_soc_top_0.u_core.u_wbu.commit_valid_o
+`define inst_commit_id alkaid_soc_top_0.u_core.u_wbu.commit_id_o
+`define inst_wb_data alkaid_soc_top_0.u_core.u_wbu.reg_wdata_o
+`define inst_wb_waddr alkaid_soc_top_0.u_core.u_wbu.reg_waddr_o
+`define inst_fifo alkaid_soc_top_0.u_core.u_dispatch.u_hdu.fifo_entry
 
 // 支持dump使能区间
 parameter DUMP_START_CYCLE = 133262798;
@@ -41,7 +41,7 @@ module tb_top (
     input  tms_i,
     input  tdi_i,
     output tdo_o,
-    output dump_en, // 新增dump_en输出端口
+    output dump_en, // dump_en输出端口
 
     // UART接口引脚
     output uart_tx,
@@ -49,16 +49,16 @@ module tb_top (
 );
 
     // 通用寄存器访问 - 仅用于错误信息显示
-    wire [31:0] x3 = alkaid_soc_top_0.u_cpu_top.u_gpr.regs[3];
+    wire [31:0] x3 = alkaid_soc_top_0.u_core.u_gpr.regs[3];
     // 添加通用寄存器监控 - 用于结果判断
-    wire [31:0] pc = alkaid_soc_top_0.u_cpu_top.u_dispatch.pipe_inst_addr_o;
-    wire [31:0] csr_cyclel = alkaid_soc_top_0.u_cpu_top.u_csr.cycle[31:0];
-    wire [31:0] csr_cycleh = alkaid_soc_top_0.u_cpu_top.u_csr.cycleh[31:0];
-    wire [31:0] csr_instret = alkaid_soc_top_0.u_cpu_top.u_csr.minstret[31:0];
-    wire swi = alkaid_soc_top_0.u_cpu_top.u_clint.soft_irq;
-    wire timer_irq = alkaid_soc_top_0.u_cpu_top.u_clint.timer_irq;
-    wire [10:0] irq_sources = alkaid_soc_top_0.u_cpu_top.u_plic.irq_sources;  // 修改为11位
-    wire irq_valid = alkaid_soc_top_0.u_cpu_top.u_plic.irq_valid;
+    wire [31:0] pc = alkaid_soc_top_0.u_core.u_dispatch.pipe_inst_addr_o;
+    wire [31:0] csr_cyclel = alkaid_soc_top_0.u_core.u_csr.cycle[31:0];
+    wire [31:0] csr_cycleh = alkaid_soc_top_0.u_core.u_csr.cycleh[31:0];
+    wire [31:0] csr_instret = alkaid_soc_top_0.u_core.u_csr.minstret[31:0];
+    wire swi = alkaid_soc_top_0.u_clint.soft_irq;
+    wire timer_irq = alkaid_soc_top_0.u_clint.timer_irq;
+    wire [10:0] irq_sources = alkaid_soc_top_0.u_plic.irq_sources;  // 修改为11位
+    wire irq_valid = alkaid_soc_top_0.u_plic.irq_valid;
 
 
     integer r;
@@ -290,7 +290,7 @@ module tb_top (
                 $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
                 $display("fail testnum = %2d", x3);
                 for (r = 0; r < 32; r = r + 1)
-                $display("x%2d = 0x%x", r, alkaid_soc_top_0.u_cpu_top.u_gpr.regs[r]);
+                $display("x%2d = 0x%x", r, alkaid_soc_top_0.u_core.u_gpr.regs[r]);
             end
             // 输出性能指标，方便脚本提取
             $display("PERF_METRIC: CYCLES=%-d INSTS=%-d IPC=%.4f", current_cycle,
@@ -363,7 +363,7 @@ module tb_top (
     assign lfextclk = cnt[5];
 
     // 实例化顶层模块
-    alkaid_soc_top alkaid_soc_top_0 (
+    alioth_soc_top alkaid_soc_top_0 (
         .clk            (clk),
         .rst_n          (rst_n),
         .low_speed_clk_i(lfextclk),
@@ -375,30 +375,30 @@ module tb_top (
     // 添加可选的寄存器调试输出功能
 `ifdef DEBUG_DISPLAY_REGS
     // 监控GPR寄存器写入
-    wire        write_gpr_reg = alkaid_soc_top_0.u_cpu_top.u_gpr.we_i;
-    wire [ 4:0] write_gpr_addr = alkaid_soc_top_0.u_cpu_top.u_gpr.waddr_i;
+    wire        write_gpr_reg = alkaid_soc_top_0.u_core.u_gpr.we_i;
+    wire [ 4:0] write_gpr_addr = alkaid_soc_top_0.u_core.u_gpr.waddr_i;
 
     // 监控CSR寄存器写入
-    wire        write_csr_reg = alkaid_soc_top_0.u_cpu_top.u_csr_reg.we_i;
-    wire [31:0] write_csr_addr = alkaid_soc_top_0.u_cpu_top.u_csr_reg.waddr_i;
+    wire        write_csr_reg = alkaid_soc_top_0.u_core.u_csr.we_i;
+    wire [31:0] write_csr_addr = alkaid_soc_top_0.u_core.u_csr.waddr_i;
 
     always @(posedge clk) begin
         if (write_gpr_reg && (write_gpr_addr == 5'd31)) begin
             $display("\n");
             $display("GPR Register Status:");
             for (r = 0; r < 32; r = r + 1)
-            $display("x%2d = 0x%x", r, alkaid_soc_top_0.u_cpu_top.u_gpr.regs[r]);
+            $display("x%2d = 0x%x", r, alkaid_soc_top_0.u_core.u_gpr.regs[r]);
         end else if (write_csr_reg && (write_csr_addr[11:0] == 12'hc00)) begin
             $display("\n");
             $display("CSR Register Status:");
-            $display("cycle = 0x%x", alkaid_soc_top_0.u_cpu_top.u_csr_reg.cycle[31:0]);
-            $display("cycleh = 0x%x", alkaid_soc_top_0.u_cpu_top.u_csr_reg.cycle[63:32]);
-            $display("mtvec = 0x%x", alkaid_soc_top_0.u_cpu_top.u_csr_reg.mtvec);
-            $display("mstatus = 0x%x", alkaid_soc_top_0.u_cpu_top.u_csr_reg.mstatus);
-            $display("mepc = 0x%x", alkaid_soc_top_0.u_cpu_top.u_csr_reg.mepc);
-            $display("mie = 0x%x", alkaid_soc_top_0.u_cpu_top.u_csr_reg.mie);
-            $display("mcause = 0x%x", alkaid_soc_top_0.u_cpu_top.u_csr_reg.mcause);
-            $display("mscratch = 0x%x", alkaid_soc_top_0.u_cpu_top.u_csr_reg.mscratch);
+            $display("cycle = 0x%x", alkaid_soc_top_0.u_core.u_csr.cycle[31:0]);
+            $display("cycleh = 0x%x", alkaid_soc_top_0.u_core.u_csr.cycle[63:32]);
+            $display("mtvec = 0x%x", alkaid_soc_top_0.u_core.u_csr.mtvec);
+            $display("mstatus = 0x%x", alkaid_soc_top_0.u_core.u_csr.mstatus);
+            $display("mepc = 0x%x", alkaid_soc_top_0.u_core.u_csr.mepc);
+            $display("mie = 0x%x", alkaid_soc_top_0.u_core.u_csr.mie);
+            $display("mcause = 0x%x", alkaid_soc_top_0.u_core.u_csr.mcause);
+            $display("mscratch = 0x%x", alkaid_soc_top_0.u_core.u_csr.mscratch);
         end
     end
 `endif
@@ -436,7 +436,7 @@ module tb_top (
 `endif
 
 `ifdef ENABLE_EXT_IRQ_MONITOR
-    // 新增：监控irq_sources和irq_valid变化
+    // 监控irq_sources和irq_valid变化
     reg [10:0] irq_sources_last;  // 修改为11位
     reg        irq_valid_last;
     always @(posedge clk) begin

@@ -1,18 +1,18 @@
-/*         
+/*
  The MIT License (MIT)
 
  Copyright © 2025 Yusen Wang @yusen.w@qq.com
-                                                                         
+
  Permission is hereby granted, free of charge, to any person obtaining a copy
  of this software and associated documentation files (the "Software"), to deal
  in the Software without restriction, including without limitation the rights
  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
  copies of the Software, and to permit persons to whom the Software is
  furnished to do so, subject to the following conditions:
-                                                                         
+
  The above copyright notice and this permission notice shall be included in all
  copies or substantial portions of the Software.
-                                                                         
+
  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -25,10 +25,41 @@
 `include "defines.svh"
 
 // alkaid处理器核顶层模块
-module cpu_top (
+module core_top (
 
     input  wire                             clk,
     input  wire                             rst_n,
+    // 外部CLINT接口 - 由SoC层实例化
+    input  wire [`INST_ADDR_WIDTH-1:0]      clint_int_addr_i,
+    input  wire                             clint_int_jump_i,
+    input  wire                             clint_int_assert_i,
+    input  wire                             clint_req_valid_i,
+
+    output wire [`INST_ADDR_WIDTH-1:0]      clint_inst_addr_o,
+    output wire [`INST_DATA_WIDTH-1:0]      clint_inst_data_o,
+    output wire                             clint_inst_valid_o,
+    output wire                             clint_jump_flag_o,
+    output wire [`INST_ADDR_WIDTH-1:0]      clint_jump_addr_o,
+    output wire [`CU_BUS_WIDTH-1:0]         clint_stall_flag_o,
+    output wire                             clint_atom_opt_busy_o,
+    output wire                             clint_sys_op_ecall_o,
+    output wire                             clint_sys_op_ebreak_o,
+    output wire                             clint_sys_op_mret_o,
+    output wire                             clint_illegal_inst_o,
+    output wire                             clint_misaligned_load_o,
+    output wire                             clint_misaligned_store_o,
+    output wire                             clint_misaligned_fetch_o,
+    output wire                             clint_exu_stall_o,
+
+    input  wire                             clint_we_i,
+    input  wire [`BUS_ADDR_WIDTH-1:0]       clint_waddr_i,
+    input  wire [`BUS_ADDR_WIDTH-1:0]       clint_raddr_i,
+    input  wire [`REG_DATA_WIDTH-1:0]       clint_data_i,
+    output wire [`REG_DATA_WIDTH-1:0]       clint_data_o,
+    output wire [`REG_DATA_WIDTH-1:0]       clint_csr_mtvec_o,
+    output wire [`REG_DATA_WIDTH-1:0]       clint_csr_mepc_o,
+    output wire [`REG_DATA_WIDTH-1:0]       clint_csr_mstatus_o,
+    output wire [`REG_DATA_WIDTH-1:0]       clint_csr_mie_o,
     input  wire [                      7:0] irq_sources,      // 中断ID
 
     // M0 AXI接口 - IFU指令获取
@@ -164,10 +195,10 @@ module cpu_top (
     wire [31:0] idu_dec_imm_o;
     wire [`DECINFO_WIDTH-1:0] idu_dec_info_bus_o;
     wire idu_is_pred_branch_o;  // 添加预测分支指令标志输出
-    // 新增rs1/rs2读使能信号
+    // rs1/rs2读使能信号
     wire idu_rs1_re_o;
     wire idu_rs2_re_o;
-    wire [`EX_INFO_BUS_WIDTH-1:0] idu_ex_info_bus_o;  // 新增：IDU ex_info_bus信号
+    wire [`EX_INFO_BUS_WIDTH-1:0] idu_ex_info_bus_o;  // IDU ex_info_bus信号
     wire idu_irs_stall_flag_o;
     // exu模块输出信号
     wire exu_stall_flag_o;
@@ -185,7 +216,7 @@ module cpu_top (
     // CSR寄存器写数据信号
     wire [`REG_DATA_WIDTH-1:0] exu_csr_reg_wdata_o;
     wire [`REG_ADDR_WIDTH-1:0] exu_csr_reg_waddr_o;
-    wire exu_csr_reg_we_o;  // 新增：csr_reg_we信号线
+    wire exu_csr_reg_we_o;  // csr_reg_we信号线
 
     // EXU的Commit ID信号
     wire [`COMMIT_ID_WIDTH-1:0] exu_csr_commit_id_o;
@@ -227,28 +258,13 @@ module cpu_top (
 
     // csr_reg模块输出信号
     wire [`REG_DATA_WIDTH-1:0] csr_data_o;
-    wire [`REG_DATA_WIDTH-1:0] csr_clint_data_o;
-    wire [`REG_DATA_WIDTH-1:0] csr_clint_csr_mtvec;
-    wire [`REG_DATA_WIDTH-1:0] csr_clint_csr_mepc;
-    wire [`REG_DATA_WIDTH-1:0] csr_clint_csr_mstatus;
-    wire [`REG_DATA_WIDTH-1:0] csr_clint_csr_mie;
 
     // ctrl模块输出信号
     wire [`CU_BUS_WIDTH-1:0] ctrl_stall_flag_o;
     wire ctrl_jump_flag_o;
     wire [`INST_ADDR_WIDTH-1:0] ctrl_jump_addr_o;
 
-    // clint模块输出信号
-    wire clint_we_o;
-    wire [`BUS_ADDR_WIDTH-1:0] clint_waddr_o;
-    wire [`BUS_ADDR_WIDTH-1:0] clint_raddr_o;
-    wire [`REG_DATA_WIDTH-1:0] clint_data_o;
-    wire [`INST_ADDR_WIDTH-1:0] clint_int_addr_o;
-    wire clint_int_assert_o;
-    wire clint_int_jump_o;  // 添加中断跳转信号
-    wire clint_req_valid_o;  // 添加中断请求有效信号
-
-    // 新增信号定义
+    // 信号定义
     wire ifu_read_resp_error_o;
     wire exu_mem_stall_o;
     wire exu_mem_store_busy_o;
@@ -282,8 +298,8 @@ module cpu_top (
     wire [31:0] dispatch_alu_op2;
     wire dispatch_req_alu;
     wire [`ALU_OP_WIDTH-1:0] dispatch_alu_op_info;
-    wire dispatch_alu_pass_op1;  // 新增：ALU旁路信号
-    wire dispatch_alu_pass_op2;  // 新增：ALU旁路信号
+    wire dispatch_alu_pass_op1;  // ALU旁路信号
+    wire dispatch_alu_pass_op2;  // ALU旁路信号
 
     // dispatch to Bru
     wire dispatch_req_bjp;
@@ -310,8 +326,8 @@ module cpu_top (
     wire dispatch_mul_op_mulhsu;
     wire dispatch_mul_op_mulhu;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_mul_commit_id;
-    wire dispatch_mul_pass_op1;  // 新增：MUL旁路信号
-    wire dispatch_mul_pass_op2;  // 新增：MUL旁路信号
+    wire dispatch_mul_pass_op1;  // MUL旁路信号
+    wire dispatch_mul_pass_op2;  // MUL旁路信号
 
     // dispatch to DIV
     wire dispatch_req_div;
@@ -322,8 +338,8 @@ module cpu_top (
     wire dispatch_div_op_rem;
     wire dispatch_div_op_remu;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_div_commit_id;
-    wire dispatch_div_pass_op1;  // 新增：DIV旁路信号
-    wire dispatch_div_pass_op2;  // 新增：DIV旁路信号
+    wire dispatch_div_pass_op1;  // DIV旁路信号
+    wire dispatch_div_pass_op2;  // DIV旁路信号
 
     // dispatch to CSR
     wire dispatch_req_csr;
@@ -332,7 +348,7 @@ module cpu_top (
     wire dispatch_csr_csrrw;
     wire dispatch_csr_csrrs;
     wire dispatch_csr_csrrc;
-    wire dispatch_csr_pass_op;  // 新增：CSR旁路信号
+    wire dispatch_csr_pass_op;  // CSR旁路信号
 
     wire [`BUS_ADDR_WIDTH-1:0] idu_csr_raddr_o;
     wire dispatch_reg_we_o;
@@ -343,7 +359,7 @@ module cpu_top (
     wire [31:0] dispatch_dec_imm_o;
     wire [`DECINFO_WIDTH-1:0] dispatch_dec_info_bus_o;
     wire [`INST_ADDR_WIDTH-1:0] dispatch_inst_addr_o;
-    wire [`INST_DATA_WIDTH-1:0] dispatch_inst_o;  // 新增：指令内容输出
+    wire [`INST_DATA_WIDTH-1:0] dispatch_inst_o;  // 指令内容输出
 
     // dispatch to MEM
     wire dispatch_req_mem;
@@ -372,9 +388,8 @@ module cpu_top (
 
     // 给dispatch和HDU的译码信息
     wire dis_is_pred_branch_o;
-    wire ext_int_req;
     wire inst_valid = (ctrl_stall_flag_o == 0);
-    wire inst_exu_valid = (ctrl_stall_flag_o[`CU_STALL_DISPATCH] == 0) && 
+    wire inst_exu_valid = (ctrl_stall_flag_o[`CU_STALL_DISPATCH] == 0) &&
                         (idu_dec_info_bus_o[`DECINFO_GRP_BUS] != `DECINFO_GRP_NONE);
     wire inst_clint_valid = !dis_is_pred_branch_o && (dispatch_inst_valid_o);
     // wire is_muldiv_long_inst = (idu_dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_MULDIV);
@@ -425,7 +440,7 @@ module cpu_top (
         .jump_addr_i       (exu_jump_addr_o),
         .atom_opt_busy_i   (atom_opt_busy),
         .stall_flag_ex_i   (exu_stall_flag_o),
-        .flush_flag_clint_i(clint_int_assert_o),     // 添加连接到clint的flush信号
+        .flush_flag_clint_i(clint_int_assert_i),     // 添加连接到clint的flush信号
         .stall_flag_hdu_i  (dispatch_stall_flag_o),  // 修改为从dispatch获取HDU暂停信号
         .stall_flag_irs_i  (idu_irs_stall_flag_o),   // 添加连接到IDU的IRS暂停信号
         .stall_flag_o      (ctrl_stall_flag_o),
@@ -456,15 +471,15 @@ module cpu_top (
         .data_i           (wbu_csr_wdata_o),
         .inst_valid_i     (inst_exu_valid),
         .data_o           (csr_data_o),
-        .clint_we_i       (clint_we_o),
-        .clint_raddr_i    (clint_raddr_o),
-        .clint_waddr_i    (clint_waddr_o),
-        .clint_data_i     (clint_data_o),
-        .clint_data_o     (csr_clint_data_o),
-        .clint_csr_mtvec  (csr_clint_csr_mtvec),
-        .clint_csr_mepc   (csr_clint_csr_mepc),
-        .clint_csr_mstatus(csr_clint_csr_mstatus),
-        .clint_csr_mie    (csr_clint_csr_mie)
+        .clint_we_i       (clint_we_i),
+        .clint_raddr_i    (clint_raddr_i),
+        .clint_waddr_i    (clint_waddr_i),
+        .clint_data_i     (clint_data_i),
+        .clint_data_o     (clint_data_o),
+        .clint_csr_mtvec  (clint_csr_mtvec_o),
+        .clint_csr_mepc   (clint_csr_mepc_o),
+        .clint_csr_mstatus(clint_csr_mstatus_o),
+        .clint_csr_mie    (clint_csr_mie_o)
     );
 
     // idu模块例化 - 更新接口，移除长指令ID相关接口
@@ -491,10 +506,10 @@ module cpu_top (
         .inst_valid_o    (idu_inst_valid_o),      // 添加指令有效信号输出
         .illegal_inst_o  (idu_illegal_inst_o),
         .inst_o          (idu_inst_o),            // 添加非法指令值输出
-        // 新增rs1/rs2读使能信号输出
+        // rs1/rs2读使能信号输出
         .rs1_re_o        (idu_rs1_re_o),
         .rs2_re_o        (idu_rs2_re_o),
-        .ex_info_bus_o   (idu_ex_info_bus_o),     // 新增
+        .ex_info_bus_o   (idu_ex_info_bus_o),     // 
         .irs_stall_flag_o(idu_irs_stall_flag_o)
     );
 
@@ -520,7 +535,7 @@ module cpu_top (
         .reg1_raddr_i(idu_reg1_raddr_o),
         .reg2_raddr_i(idu_reg2_raddr_o),
         .reg_we_i    (idu_reg_we_o),
-        // 新增rs1/rs2读使能信号输入
+        // rs1/rs2读使能信号输入
         .rs1_re_i    (idu_rs1_re_o),
         .rs2_re_i    (idu_rs2_re_o),
 
@@ -529,10 +544,10 @@ module cpu_top (
         .csr_waddr_i(idu_csr_waddr_o),
         .csr_raddr_i(idu_csr_raddr_o),
 
-        .ex_info_bus_i(idu_ex_info_bus_o),  // 新增：连接IDU ex_info_bus到dispatch
+        .ex_info_bus_i(idu_ex_info_bus_o),  // 连接IDU ex_info_bus到dispatch
 
         // 长指令有效信号 - 用于HDU
-        .clint_req_valid_i(clint_req_valid_o),
+        .clint_req_valid_i(clint_req_valid_i),
 
         // 写回阶段提交信号
         .commit_valid_i(wbu_commit_valid_o),
@@ -545,7 +560,7 @@ module cpu_top (
 
         .pipe_inst_valid_o(dispatch_inst_valid_o),
 
-        // 新增：额外的流水线寄存输出信号
+        // 额外的流水线寄存输出信号
         .pipe_reg_we_o      (dispatch_reg_we_o),
         .pipe_reg_waddr_o   (dispatch_reg_waddr_o),
         .pipe_csr_we_o      (dispatch_csr_we_o),
@@ -563,8 +578,8 @@ module cpu_top (
         .alu_op1_o     (dispatch_alu_op1),
         .alu_op2_o     (dispatch_alu_op2),
         .alu_op_info_o (dispatch_alu_op_info),
-        .alu_pass_op1_o(dispatch_alu_pass_op1),  // 新增：ALU旁路信号
-        .alu_pass_op2_o(dispatch_alu_pass_op2),  // 新增：ALU旁路信号
+        .alu_pass_op1_o(dispatch_alu_pass_op1),  // ALU旁路信号
+        .alu_pass_op2_o(dispatch_alu_pass_op2),  // ALU旁路信号
 
         .req_bjp_o            (dispatch_req_bjp),
         .bjp_op_jal_o         (dispatch_bjp_op_jal),
@@ -588,8 +603,8 @@ module cpu_top (
         .mul_op_mulh_o  (dispatch_mul_op_mulh),
         .mul_op_mulhsu_o(dispatch_mul_op_mulhsu),
         .mul_op_mulhu_o (dispatch_mul_op_mulhu),
-        .mul_pass_op1_o (dispatch_mul_pass_op1),   // 新增：MUL旁路信号
-        .mul_pass_op2_o (dispatch_mul_pass_op2),   // 新增：MUL旁路信号
+        .mul_pass_op1_o (dispatch_mul_pass_op1),   // MUL旁路信号
+        .mul_pass_op2_o (dispatch_mul_pass_op2),   // MUL旁路信号
         .req_div_o      (dispatch_req_div),
         .div_op1_o      (dispatch_div_op1),
         .div_op2_o      (dispatch_div_op2),
@@ -597,8 +612,8 @@ module cpu_top (
         .div_op_divu_o  (dispatch_div_op_divu),
         .div_op_rem_o   (dispatch_div_op_rem),
         .div_op_remu_o  (dispatch_div_op_remu),
-        .div_pass_op1_o (dispatch_div_pass_op1),   // 新增：DIV旁路信号
-        .div_pass_op2_o (dispatch_div_pass_op2),   // 新增：DIV旁路信号
+        .div_pass_op1_o (dispatch_div_pass_op1),   // DIV旁路信号
+        .div_pass_op2_o (dispatch_div_pass_op2),   // DIV旁路信号
         .mul_commit_id_o(dispatch_mul_commit_id),
         .div_commit_id_o(dispatch_div_commit_id),
 
@@ -608,7 +623,7 @@ module cpu_top (
         .csr_csrrw_o   (dispatch_csr_csrrw),
         .csr_csrrs_o   (dispatch_csr_csrrs),
         .csr_csrrc_o   (dispatch_csr_csrrc),
-        .csr_pass_op1_o(dispatch_csr_pass_op), // 新增：CSR旁路信号
+        .csr_pass_op1_o(dispatch_csr_pass_op), // CSR旁路信号
 
         .req_mem_o         (dispatch_req_mem),
         .mem_op_lb_o       (dispatch_mem_op_lb),
@@ -647,9 +662,9 @@ module cpu_top (
         .csr_rdata_i(csr_data_o),
         .dec_info_bus_i(dispatch_dec_info_bus_o),     // 修改为从dispatch pipe获取译码信息总线
         .dec_imm_i(dispatch_dec_imm_o),  // 修改为从dispatch pipe获取立即数
-        .int_assert_i(clint_int_assert_o),
-        .int_jump_i(clint_int_jump_o),  // 添加中断跳转信号输入
-        .int_addr_i(clint_int_addr_o),
+        .int_assert_i(clint_int_assert_i),
+        .int_jump_i(clint_int_jump_i),  // 添加中断跳转信号输入
+        .int_addr_i(clint_int_addr_i),
         .is_pred_branch_i(dis_is_pred_branch_o),  // 连接预测分支信号输入
 
         // 从dispatch获取长指令ID
@@ -671,8 +686,8 @@ module cpu_top (
         .alu_op1_i     (dispatch_alu_op1),
         .alu_op2_i     (dispatch_alu_op2),
         .alu_op_info_i (dispatch_alu_op_info),
-        .alu_pass_op1_i(dispatch_alu_pass_op1),  // 新增：ALU旁路信号
-        .alu_pass_op2_i(dispatch_alu_pass_op2),  // 新增：ALU旁路信号
+        .alu_pass_op1_i(dispatch_alu_pass_op1),  // ALU旁路信号
+        .alu_pass_op2_i(dispatch_alu_pass_op2),  // ALU旁路信号
 
         .req_bjp_i            (dispatch_req_bjp),
         .bjp_op_jal_i         (dispatch_bjp_op_jal),
@@ -703,10 +718,10 @@ module cpu_top (
         .div_op_divu_i  (dispatch_div_op_divu),
         .div_op_rem_i   (dispatch_div_op_rem),
         .div_op_remu_i  (dispatch_div_op_remu),
-        .mul_pass_op1_i (dispatch_mul_pass_op1),   // 新增：MUL旁路信号
-        .mul_pass_op2_i (dispatch_mul_pass_op2),   // 新增：MUL旁路信号
-        .div_pass_op1_i (dispatch_div_pass_op1),   // 新增：DIV旁路信号
-        .div_pass_op2_i (dispatch_div_pass_op2),   // 新增：DIV旁路信号
+        .mul_pass_op1_i (dispatch_mul_pass_op1),   // MUL旁路信号
+        .mul_pass_op2_i (dispatch_mul_pass_op2),   // MUL旁路信号
+        .div_pass_op1_i (dispatch_div_pass_op1),   // DIV旁路信号
+        .div_pass_op2_i (dispatch_div_pass_op2),   // DIV旁路信号
         .mul_commit_id_i(dispatch_mul_commit_id),
         .div_commit_id_i(dispatch_div_commit_id),
 
@@ -716,7 +731,7 @@ module cpu_top (
         .csr_csrrw_i   (dispatch_csr_csrrw),
         .csr_csrrs_i   (dispatch_csr_csrrs),
         .csr_csrrc_i   (dispatch_csr_csrrc),
-        .csr_pass_op1_i(dispatch_csr_pass_op), // 新增：CSR旁路信号
+        .csr_pass_op1_i(dispatch_csr_pass_op), // CSR旁路信号
 
         .req_mem_i      (dispatch_req_mem),
         .mem_op_lb_i    (dispatch_mem_op_lb),
@@ -766,7 +781,7 @@ module cpu_top (
         .csr_reg_wdata_o(exu_csr_reg_wdata_o),
         .csr_reg_waddr_o(exu_csr_reg_waddr_o),
         .csr_commit_id_o(exu_csr_commit_id_o),  // 添加缺失的CSR commit_id输出连接
-        .csr_reg_we_o   (exu_csr_reg_we_o),     // 新增：连接csr_reg_we_o
+        .csr_reg_we_o   (exu_csr_reg_we_o),     // 连接csr_reg_we_o
 
         .csr_wdata_o(exu_csr_wdata_o),
         .csr_we_o   (exu_csr_we_o),
@@ -781,7 +796,7 @@ module cpu_top (
         .exu_op_ebreak_o(exu_ebreak_o),
         .exu_op_mret_o  (exu_mret_o),
 
-        .misaligned_fetch_o(misaligned_fetch_o),  // 新增misaligned fetch信号输出
+        .misaligned_fetch_o(misaligned_fetch_o),  // misaligned fetch信号输出
         // 添加AXI接口连接 - 保持不变
         .M_AXI_AWID        (M1_AXI_AWID),
         .M_AXI_AWADDR      (M1_AXI_AWADDR),
@@ -859,14 +874,14 @@ module cpu_top (
         // CSR对通用寄存器的写数据输入
         .csr_reg_wdata_i(exu_csr_reg_wdata_o),
         .csr_reg_waddr_i(exu_csr_reg_waddr_o),
-        .csr_reg_we_i   (exu_csr_reg_we_o),     // 新增：csr_reg_we输入端口
+        .csr_reg_we_i   (exu_csr_reg_we_o),     // csr_reg_we输入端口
 
         .lsu_reg_wdata_i(exu_lsu_reg_wdata_o),
         .lsu_reg_we_i   (exu_lsu_reg_we_o),
         .lsu_reg_waddr_i(exu_lsu_reg_waddr_o),
         .lsu_commit_id_i(exu_lsu_commit_id_o),  // 直接使用全宽度
 
-        // 新增长指令完成输出
+        // 长指令完成输出
         .commit_valid_o(wbu_commit_valid_o),
         .commit_id_o   (wbu_commit_id_o),
 
@@ -879,95 +894,21 @@ module cpu_top (
         .csr_waddr_o(wbu_csr_waddr_o)
     );
 
-    // clint模块例化 - 增加AXI-lite slave接口直连
-    clint u_clint (
-        .clk               (clk),
-        .rst_n             (rst_n),
-        .inst_addr_i       (dispatch_inst_addr_o),
-        .inst_data_i       (dispatch_inst_o),
-        .inst_valid_i      (inst_clint_valid),
-        .jump_flag_i       (jump_addr_valid),
-        .jump_addr_i       (exu_jump_addr_o),
-        .stall_flag_i      (ctrl_stall_flag_o),
-        .atom_opt_busy_i   (atom_opt_busy),
-        .sys_op_ecall_i    (exu_ecall_o),
-        .sys_op_ebreak_i   (exu_ebreak_o),
-        .sys_op_mret_i     (exu_mret_o),
-        .illegal_inst_i    (dispatch_illegal_inst_o),      // 连接非法指令信号
-        .misaligned_load_i (dispatch_misaligned_load_o),
-        .misaligned_store_i(dispatch_misaligned_store_o),
-        .misaligned_fetch_i(misaligned_fetch_o),           // misaligned fetch信号输入
-
-        .exu_stall_i      (exu_stall_flag_o),
-        .data_i           (csr_clint_data_o),
-        .csr_mtvec        (csr_clint_csr_mtvec),
-        .csr_mepc         (csr_clint_csr_mepc),
-        .csr_mstatus      (csr_clint_csr_mstatus),
-        .csr_mie          (csr_clint_csr_mie),
-        .we_o             (clint_we_o),
-        .waddr_o          (clint_waddr_o),
-        .raddr_o          (clint_raddr_o),
-        .data_o           (clint_data_o),
-        .int_addr_o       (clint_int_addr_o),
-        .int_jump_o       (clint_int_jump_o),
-        .int_assert_o     (clint_int_assert_o),
-        .clint_req_valid_o(clint_req_valid_o),
-        // === 连接外部中断信号 ===
-        .ext_int_req_i    (ext_int_req),
-
-        // AXI-lite slave接口直连
-        .S_AXI_ACLK   (OM1_AXI_ACLK),
-        .S_AXI_ARESETN(OM1_AXI_ARESETN),
-        .S_AXI_AWADDR (OM1_AXI_AWADDR),
-        .S_AXI_AWPROT (OM1_AXI_AWPROT),
-        .S_AXI_AWVALID(OM1_AXI_AWVALID),
-        .S_AXI_AWREADY(OM1_AXI_AWREADY),
-        .S_AXI_WDATA  (OM1_AXI_WDATA),
-        .S_AXI_WSTRB  (OM1_AXI_WSTRB),
-        .S_AXI_WVALID (OM1_AXI_WVALID),
-        .S_AXI_WREADY (OM1_AXI_WREADY),
-        .S_AXI_BRESP  (OM1_AXI_BRESP),
-        .S_AXI_BVALID (OM1_AXI_BVALID),
-        .S_AXI_BREADY (OM1_AXI_BREADY),
-        .S_AXI_ARADDR (OM1_AXI_ARADDR),
-        .S_AXI_ARPROT (OM1_AXI_ARPROT),
-        .S_AXI_ARVALID(OM1_AXI_ARVALID),
-        .S_AXI_ARREADY(OM1_AXI_ARREADY),
-        .S_AXI_RDATA  (OM1_AXI_RDATA),
-        .S_AXI_RRESP  (OM1_AXI_RRESP),
-        .S_AXI_RVALID (OM1_AXI_RVALID),
-        .S_AXI_RREADY (OM1_AXI_RREADY)
-    );
-
-    // plic_top模块例化 - PLIC外部中断控制器
-    plic_top #(
-        .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
-        .C_S_AXI_ADDR_WIDTH(`PLIC_ADDR_WIDTH)
-    ) u_plic (
-        .S_AXI_ACLK   (OM2_AXI_ACLK),
-        .S_AXI_ARESETN(OM2_AXI_ARESETN),
-        .S_AXI_AWADDR (OM2_AXI_AWADDR),
-        .S_AXI_AWPROT (OM2_AXI_AWPROT),
-        .S_AXI_AWVALID(OM2_AXI_AWVALID),
-        .S_AXI_AWREADY(OM2_AXI_AWREADY),
-        .S_AXI_WDATA  (OM2_AXI_WDATA),
-        .S_AXI_WSTRB  (OM2_AXI_WSTRB),
-        .S_AXI_WVALID (OM2_AXI_WVALID),
-        .S_AXI_WREADY (OM2_AXI_WREADY),
-        .S_AXI_BRESP  (OM2_AXI_BRESP),
-        .S_AXI_BVALID (OM2_AXI_BVALID),
-        .S_AXI_BREADY (OM2_AXI_BREADY),
-        .S_AXI_ARADDR (OM2_AXI_ARADDR),
-        .S_AXI_ARPROT (OM2_AXI_ARPROT),
-        .S_AXI_ARVALID(OM2_AXI_ARVALID),
-        .S_AXI_ARREADY(OM2_AXI_ARREADY),
-        .S_AXI_RDATA  (OM2_AXI_RDATA),
-        .S_AXI_RRESP  (OM2_AXI_RRESP),
-        .S_AXI_RVALID (OM2_AXI_RVALID),
-        .S_AXI_RREADY (OM2_AXI_RREADY),
-        .irq_sources  (irq_sources),
-        .irq_valid    (ext_int_req)
-    );
+    assign clint_inst_addr_o     = dispatch_inst_addr_o;
+    assign clint_inst_data_o     = dispatch_inst_o;
+    assign clint_inst_valid_o    = inst_clint_valid;
+    assign clint_jump_flag_o     = jump_addr_valid;
+    assign clint_jump_addr_o     = exu_jump_addr_o;
+    assign clint_stall_flag_o    = ctrl_stall_flag_o;
+    assign clint_atom_opt_busy_o = dispatch_long_inst_atom_lock_o | exu_mem_store_busy_o;
+    assign clint_sys_op_ecall_o  = exu_ecall_o;
+    assign clint_sys_op_ebreak_o = exu_ebreak_o;
+    assign clint_sys_op_mret_o   = exu_mret_o;
+    assign clint_illegal_inst_o  = dispatch_illegal_inst_o;
+    assign clint_misaligned_load_o = dispatch_misaligned_load_o;
+    assign clint_misaligned_store_o = dispatch_misaligned_store_o;
+    assign clint_misaligned_fetch_o = misaligned_fetch_o;
+    assign clint_exu_stall_o     = exu_stall_flag_o;
 
     // 定义原子操作忙信号 - 使用dispatch提供的HDU原子锁信号
     assign atom_opt_busy = dispatch_long_inst_atom_lock_o | exu_mem_store_busy_o;

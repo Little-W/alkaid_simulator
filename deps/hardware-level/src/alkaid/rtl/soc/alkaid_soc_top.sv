@@ -1,18 +1,18 @@
-/*         
+/*
  The MIT License (MIT)
 
  Copyright © 2025 Yusen Wang @yusen.w@qq.com
-                                                                         
+
  Permission is hereby granted, free of charge, to any person obtaining a copy
  of this software and associated documentation files (the "Software"), to deal
  in the Software without restriction, including without limitation the rights
  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
  copies of the Software, and to permit persons to whom the Software is
  furnished to do so, subject to the following conditions:
-                                                                         
+
  The above copyright notice and this permission notice shall be included in all
  copies or substantial portions of the Software.
-                                                                         
+
  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -25,7 +25,7 @@
 `include "defines.svh"
 
 // alkaid soc顶层模块
-module alkaid_soc_top (
+module alioth_soc_top (
     input wire clk,
     input wire rst_n,
 
@@ -238,11 +238,70 @@ module alkaid_soc_top (
     wire                        DMEM_AXI_RVALID;
     wire                        DMEM_AXI_RREADY;
 
+    // 核与外部CLINT之间的接口信号
+    wire [`INST_ADDR_WIDTH-1:0] clint_int_addr_i;
+    wire                        clint_int_jump_i;
+    wire                        clint_int_assert_i;
+    wire                        clint_req_valid_i;
+    wire [`INST_ADDR_WIDTH-1:0] clint_inst_addr_o;
+    wire [`INST_DATA_WIDTH-1:0] clint_inst_data_o;
+    wire                        clint_inst_valid_o;
+    wire                        clint_jump_flag_o;
+    wire [`INST_ADDR_WIDTH-1:0] clint_jump_addr_o;
+    wire [`CU_BUS_WIDTH-1:0]    clint_stall_flag_o;
+    wire                        clint_atom_opt_busy_o;
+    wire                        clint_sys_op_ecall_o;
+    wire                        clint_sys_op_ebreak_o;
+    wire                        clint_sys_op_mret_o;
+    wire                        clint_illegal_inst_o;
+    wire                        clint_misaligned_load_o;
+    wire                        clint_misaligned_store_o;
+    wire                        clint_misaligned_fetch_o;
+    wire                        clint_exu_stall_o;
+    wire                        clint_we_i;
+    wire [`BUS_ADDR_WIDTH-1:0]  clint_waddr_i;
+    wire [`BUS_ADDR_WIDTH-1:0]  clint_raddr_i;
+    wire [`REG_DATA_WIDTH-1:0]  clint_data_i;
+    wire [`REG_DATA_WIDTH-1:0]  clint_data_o;
+    wire [`REG_DATA_WIDTH-1:0]  clint_csr_mtvec_o;
+    wire [`REG_DATA_WIDTH-1:0]  clint_csr_mepc_o;
+    wire [`REG_DATA_WIDTH-1:0]  clint_csr_mstatus_o;
+    wire [`REG_DATA_WIDTH-1:0]  clint_csr_mie_o;
+    wire                        clint_ext_int_req;
+
     // alkaid处理器核模块例化
-    cpu_top u_cpu_top (
+    core_top u_core (
         .clk        (clk),
         .rst_n      (rst_n),
         .irq_sources(irq_vec), // 中断向量输入
+        .clint_int_addr_i      (clint_int_addr_i),
+        .clint_int_jump_i      (clint_int_jump_i),
+        .clint_int_assert_i    (clint_int_assert_i),
+        .clint_req_valid_i     (clint_req_valid_i),
+        .clint_inst_addr_o     (clint_inst_addr_o),
+        .clint_inst_data_o     (clint_inst_data_o),
+        .clint_inst_valid_o    (clint_inst_valid_o),
+        .clint_jump_flag_o     (clint_jump_flag_o),
+        .clint_jump_addr_o     (clint_jump_addr_o),
+        .clint_stall_flag_o    (clint_stall_flag_o),
+        .clint_atom_opt_busy_o (clint_atom_opt_busy_o),
+        .clint_sys_op_ecall_o  (clint_sys_op_ecall_o),
+        .clint_sys_op_ebreak_o (clint_sys_op_ebreak_o),
+        .clint_sys_op_mret_o   (clint_sys_op_mret_o),
+        .clint_illegal_inst_o  (clint_illegal_inst_o),
+        .clint_misaligned_load_o(clint_misaligned_load_o),
+        .clint_misaligned_store_o(clint_misaligned_store_o),
+        .clint_misaligned_fetch_o(clint_misaligned_fetch_o),
+        .clint_exu_stall_o     (clint_exu_stall_o),
+        .clint_we_i            (clint_we_i),
+        .clint_waddr_i         (clint_waddr_i),
+        .clint_raddr_i         (clint_raddr_i),
+        .clint_data_i          (clint_data_i),
+        .clint_data_o          (clint_data_o),
+        .clint_csr_mtvec_o     (clint_csr_mtvec_o),
+        .clint_csr_mepc_o      (clint_csr_mepc_o),
+        .clint_csr_mstatus_o   (clint_csr_mstatus_o),
+        .clint_csr_mie_o       (clint_csr_mie_o),
 
         // M0 AXI接口 - IFU指令获取
         .M0_AXI_ARID   (M0_AXI_ARID),
@@ -352,6 +411,92 @@ module alkaid_soc_top (
         .OM2_AXI_RRESP  (OM2_AXI_RRESP),
         .OM2_AXI_RVALID (OM2_AXI_RVALID),
         .OM2_AXI_RREADY (OM2_AXI_RREADY)
+    );
+
+    // 外部CLINT模块例化
+    clint u_clint (
+        .clk               (clk),
+        .rst_n             (rst_n),
+        .inst_addr_i       (clint_inst_addr_o),
+        .inst_data_i       (clint_inst_data_o),
+        .inst_valid_i      (clint_inst_valid_o),
+        .jump_flag_i       (clint_jump_flag_o),
+        .jump_addr_i       (clint_jump_addr_o),
+        .stall_flag_i      (clint_stall_flag_o),
+        .atom_opt_busy_i   (clint_atom_opt_busy_o),
+        .sys_op_ecall_i    (clint_sys_op_ecall_o),
+        .sys_op_ebreak_i   (clint_sys_op_ebreak_o),
+        .sys_op_mret_i     (clint_sys_op_mret_o),
+        .illegal_inst_i    (clint_illegal_inst_o),
+        .misaligned_load_i (clint_misaligned_load_o),
+        .misaligned_store_i(clint_misaligned_store_o),
+        .misaligned_fetch_i(clint_misaligned_fetch_o),
+        .exu_stall_i       (clint_exu_stall_o),
+        .data_i            (clint_data_o),
+        .csr_mtvec         (clint_csr_mtvec_o),
+        .csr_mepc          (clint_csr_mepc_o),
+        .csr_mstatus       (clint_csr_mstatus_o),
+        .csr_mie           (clint_csr_mie_o),
+        .we_o              (clint_we_i),
+        .waddr_o           (clint_waddr_i),
+        .raddr_o           (clint_raddr_i),
+        .data_o            (clint_data_i),
+        .int_addr_o        (clint_int_addr_i),
+        .int_jump_o        (clint_int_jump_i),
+        .int_assert_o      (clint_int_assert_i),
+        .clint_req_valid_o (clint_req_valid_i),
+        .ext_int_req_i     (clint_ext_int_req),
+        .S_AXI_ACLK        (OM1_AXI_ACLK),
+        .S_AXI_ARESETN     (OM1_AXI_ARESETN),
+        .S_AXI_AWADDR      (OM1_AXI_AWADDR),
+        .S_AXI_AWPROT      (OM1_AXI_AWPROT),
+        .S_AXI_AWVALID     (OM1_AXI_AWVALID),
+        .S_AXI_AWREADY     (OM1_AXI_AWREADY),
+        .S_AXI_WDATA       (OM1_AXI_WDATA),
+        .S_AXI_WSTRB       (OM1_AXI_WSTRB),
+        .S_AXI_WVALID      (OM1_AXI_WVALID),
+        .S_AXI_WREADY      (OM1_AXI_WREADY),
+        .S_AXI_BRESP       (OM1_AXI_BRESP),
+        .S_AXI_BVALID      (OM1_AXI_BVALID),
+        .S_AXI_BREADY      (OM1_AXI_BREADY),
+        .S_AXI_ARADDR      (OM1_AXI_ARADDR),
+        .S_AXI_ARPROT      (OM1_AXI_ARPROT),
+        .S_AXI_ARVALID     (OM1_AXI_ARVALID),
+        .S_AXI_ARREADY     (OM1_AXI_ARREADY),
+        .S_AXI_RDATA       (OM1_AXI_RDATA),
+        .S_AXI_RRESP       (OM1_AXI_RRESP),
+        .S_AXI_RVALID      (OM1_AXI_RVALID),
+        .S_AXI_RREADY      (OM1_AXI_RREADY)
+    );
+
+    // 外部PLIC模块例化
+    plic_top #(
+        .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
+        .C_S_AXI_ADDR_WIDTH(`PLIC_ADDR_WIDTH)
+    ) u_plic (
+        .S_AXI_ACLK   (OM2_AXI_ACLK),
+        .S_AXI_ARESETN(OM2_AXI_ARESETN),
+        .S_AXI_AWADDR (OM2_AXI_AWADDR),
+        .S_AXI_AWPROT (OM2_AXI_AWPROT),
+        .S_AXI_AWVALID(OM2_AXI_AWVALID),
+        .S_AXI_AWREADY(OM2_AXI_AWREADY),
+        .S_AXI_WDATA  (OM2_AXI_WDATA),
+        .S_AXI_WSTRB  (OM2_AXI_WSTRB),
+        .S_AXI_WVALID (OM2_AXI_WVALID),
+        .S_AXI_WREADY (OM2_AXI_WREADY),
+        .S_AXI_BRESP  (OM2_AXI_BRESP),
+        .S_AXI_BVALID (OM2_AXI_BVALID),
+        .S_AXI_BREADY (OM2_AXI_BREADY),
+        .S_AXI_ARADDR (OM2_AXI_ARADDR),
+        .S_AXI_ARPROT (OM2_AXI_ARPROT),
+        .S_AXI_ARVALID(OM2_AXI_ARVALID),
+        .S_AXI_ARREADY(OM2_AXI_ARREADY),
+        .S_AXI_RDATA  (OM2_AXI_RDATA),
+        .S_AXI_RRESP  (OM2_AXI_RRESP),
+        .S_AXI_RVALID (OM2_AXI_RVALID),
+        .S_AXI_RREADY (OM2_AXI_RREADY),
+        .irq_sources  (irq_vec),
+        .irq_valid    (clint_ext_int_req)
     );
 
     // AXI2APB桥模块例化
