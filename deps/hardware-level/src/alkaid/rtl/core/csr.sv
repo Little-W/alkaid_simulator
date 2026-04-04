@@ -117,12 +117,6 @@ module csr (
     wire [`REG_DATA_WIDTH-1:0] time_val;  // 低32位
     wire [`REG_DATA_WIDTH-1:0] timeh_val;  // 高32位
 
-    // 硬件性能监控计数器
-    wire [`REG_DATA_WIDTH-1:0] hpmcounter3;
-    wire [`REG_DATA_WIDTH-1:0] hpmcounter4;
-    wire [`REG_DATA_WIDTH-1:0] hpmcounter5;
-    wire [`REG_DATA_WIDTH-1:0] hpmcounter6;
-
     // 内部寄存器的值更新信号
     wire [`REG_DATA_WIDTH-1:0] mtvec_next;
     wire [`REG_DATA_WIDTH-1:0] mcause_next;
@@ -153,12 +147,6 @@ module csr (
     wire [`REG_DATA_WIDTH-1:0] time_next;
     wire [`REG_DATA_WIDTH-1:0] timeh_next;
 
-    // 硬件性能监控计数器
-    wire [`REG_DATA_WIDTH-1:0] hpmcounter3_next;
-    wire [`REG_DATA_WIDTH-1:0] hpmcounter4_next;
-    wire [`REG_DATA_WIDTH-1:0] hpmcounter5_next;
-    wire [`REG_DATA_WIDTH-1:0] hpmcounter6_next;
-
     // 寄存器写使能信号
 
     // 机器模式
@@ -184,12 +172,6 @@ module csr (
     wire mcycleh_we;
     wire minstret_we;
     wire minstreth_we;
-
-    // 硬件性能监控计数器
-    wire hpmcounter3_we;
-    wire hpmcounter4_we;
-    wire hpmcounter5_we;
-    wire hpmcounter6_we;
 
     // cycle寄存器
     wire [`REG_DATA_WIDTH-1:0] cycle;  // 低32位
@@ -427,23 +409,6 @@ module csr (
                               (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MCOUNTINHIBIT);
     assign mcountinhibit_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCOUNTINHIBIT) ? data_i : clint_data_i;
 
-    // 硬件性能监控计数器
-    assign hpmcounter3_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_HPMCOUNTER3) || 
-                            (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_HPMCOUNTER3);
-    assign hpmcounter3_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_HPMCOUNTER3) ? data_i : clint_data_i;
-
-    assign hpmcounter4_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_HPMCOUNTER4) || 
-                            (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_HPMCOUNTER4);
-    assign hpmcounter4_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_HPMCOUNTER4) ? data_i : clint_data_i;
-
-    assign hpmcounter5_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_HPMCOUNTER5) || 
-                            (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_HPMCOUNTER5);
-    assign hpmcounter5_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_HPMCOUNTER5) ? data_i : clint_data_i;
-
-    assign hpmcounter6_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_HPMCOUNTER6) || 
-                            (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_HPMCOUNTER6);
-    assign hpmcounter6_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_HPMCOUNTER6) ? data_i : clint_data_i;
-
     // 使用带使能信号的D触发器实现CSR寄存器
     // 原有寄存器
     gnrl_dfflr #(
@@ -609,47 +574,6 @@ module csr (
         .qout (mcountinhibit)
     );
 
-    // 硬件性能监控计数器
-    gnrl_dfflr #(
-        .DW(`REG_DATA_WIDTH)
-    ) hpmcounter3_dfflr (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .lden (hpmcounter3_we),
-        .dnxt (hpmcounter3_next),
-        .qout (hpmcounter3)
-    );
-
-    gnrl_dfflr #(
-        .DW(`REG_DATA_WIDTH)
-    ) hpmcounter4_dfflr (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .lden (hpmcounter4_we),
-        .dnxt (hpmcounter4_next),
-        .qout (hpmcounter4)
-    );
-
-    gnrl_dfflr #(
-        .DW(`REG_DATA_WIDTH)
-    ) hpmcounter5_dfflr (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .lden (hpmcounter5_we),
-        .dnxt (hpmcounter5_next),
-        .qout (hpmcounter5)
-    );
-
-    gnrl_dfflr #(
-        .DW(`REG_DATA_WIDTH)
-    ) hpmcounter6_dfflr (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .lden (hpmcounter6_we),
-        .dnxt (hpmcounter6_next),
-        .qout (hpmcounter6)
-    );
-
     // ex模块读CSR寄存器
     assign data_o = ((waddr_i[11:0] == raddr_i[11:0]) && (we_i == `WriteEnable)) ? data_i :
         // 更新读取寄存器逻辑，使用单独的32位寄存器
@@ -679,11 +603,6 @@ module csr (
         (raddr_i[11:0] == `CSR_MCOUNTINHIBIT) ? mcountinhibit :
         // 性能计数器
         (raddr_i[11:0] == `CSR_TIME) ? time_val : (raddr_i[11:0] == `CSR_TIMEH) ? timeh_val :
-        // 硬件性能监控计数器
-        (raddr_i[11:0] == `CSR_HPMCOUNTER3) ? hpmcounter3 :
-        (raddr_i[11:0] == `CSR_HPMCOUNTER4) ? hpmcounter4 :
-        (raddr_i[11:0] == `CSR_HPMCOUNTER5) ? hpmcounter5 :
-        (raddr_i[11:0] == `CSR_HPMCOUNTER6) ? hpmcounter6 :
         `ZeroWord;
 
     // clint模块读CSR寄存器
@@ -715,11 +634,6 @@ module csr (
         // 性能计数器
         (clint_raddr_i[11:0] == `CSR_TIME) ? time_val :
         (clint_raddr_i[11:0] == `CSR_TIMEH) ? timeh_val :
-        // 硬件性能监控计数器
-        (clint_raddr_i[11:0] == `CSR_HPMCOUNTER3) ? hpmcounter3 :
-        (clint_raddr_i[11:0] == `CSR_HPMCOUNTER4) ? hpmcounter4 :
-        (clint_raddr_i[11:0] == `CSR_HPMCOUNTER5) ? hpmcounter5 :
-        (clint_raddr_i[11:0] == `CSR_HPMCOUNTER6) ? hpmcounter6 :
         (clint_raddr_i[11:0] == `CSR_MCOUNTINHIBIT) ? mcountinhibit :
         `ZeroWord;
 
