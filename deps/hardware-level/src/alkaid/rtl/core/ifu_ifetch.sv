@@ -36,7 +36,7 @@ module ifu_ifetch (
     input wire                        axi_arready_i, // AXI读地址通道准备好信号
 
     output wire [`INST_ADDR_WIDTH-1:0] pc_o,  // PC指针
-    // 新增输出：非对齐取指信号
+    // 输出：非对齐取指信号
     output wire pc_misaligned_o
 );
 

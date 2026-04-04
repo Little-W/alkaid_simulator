@@ -50,7 +50,7 @@ module dispatch_logic (
     output wire bjp_op_bgeu_o,
     output wire bjp_op_jalr_o,
 
-    // 新增输出
+    // 输出
     output wire [31:0] bjp_adder_result_o,
     output wire [31:0] bjp_next_pc_o,
     output wire        op1_eq_op2_o,
@@ -106,7 +106,7 @@ module dispatch_logic (
     output wire sys_op_fence_o,
     output wire sys_op_dret_o,
 
-    // 新增：未对齐访存异常输出
+    // 未对齐访存异常输出
     output wire misaligned_load_o,
     output wire misaligned_store_o
 );

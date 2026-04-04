@@ -41,12 +41,12 @@ module idu_id_pipe (
     input wire [`DECINFO_WIDTH-1:0] dec_info_bus_i,
     input wire [31:0] dec_imm_i,
     input wire is_pred_branch_i,  // 添加预测分支指令标志输入
-    input wire inst_valid_i,  // 新增：指令有效输入
-    input wire illegal_inst_i,  // 新增：非法指令输入
-    input wire [`INST_DATA_WIDTH-1:0] inst_i,  // 新增：指令内容输入
-    input wire rs1_re,  // 新增：rs1寄存器是否需要访问
-    input wire rs2_re,  // 新增：rs2寄存器是否需要访问
-    input wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_i,  // 新增
+    input wire inst_valid_i,  // 指令有效输入
+    input wire illegal_inst_i,  // 非法指令输入
+    input wire [`INST_DATA_WIDTH-1:0] inst_i,  // 指令内容输入
+    input wire rs1_re,  // rs1寄存器是否需要访问
+    input wire rs2_re,  // rs2寄存器是否需要访问
+    input wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_i,  // 
 
     input wire [`CU_BUS_WIDTH-1:0] stall_flag_i,  // 流水线暂停标志
 
@@ -61,12 +61,12 @@ module idu_id_pipe (
     output wire [                  31:0] dec_imm_o,         // 立即数
     output wire [    `DECINFO_WIDTH-1:0] dec_info_bus_o,    // 译码信息总线
     output wire                          is_pred_branch_o,  // 添加预测分支指令标志输出
-    output wire                          inst_valid_o,      // 新增：指令有效输出
-    output wire                          illegal_inst_o,    // 新增：非法指令输出
-    output wire [  `INST_DATA_WIDTH-1:0] inst_o,            // 新增：指令内容输出
+    output wire                          inst_valid_o,      // 指令有效输出
+    output wire                          illegal_inst_o,    // 非法指令输出
+    output wire [  `INST_DATA_WIDTH-1:0] inst_o,            // 指令内容输出
     output wire                          rs1_re_o,
     output wire                          rs2_re_o,
-    output wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_o      // 新增
+    output wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_o      // 
 );
 
     wire                        flush_en = stall_flag_i[`CU_FLUSH];

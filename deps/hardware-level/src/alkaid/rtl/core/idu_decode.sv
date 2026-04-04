@@ -53,7 +53,7 @@ module idu_decode (
     output wire                          csr_we_o,        // 写CSR寄存器标志
     output wire [   `BUS_ADDR_WIDTH-1:0] csr_waddr_o,     // 写CSR寄存器地址
     output wire                          illegal_inst_o,
-    output wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_o    // 新增：ex单元类型输出
+    output wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_o    // ex单元类型输出
 );
 
     assign inst_addr_o = inst_addr_i;

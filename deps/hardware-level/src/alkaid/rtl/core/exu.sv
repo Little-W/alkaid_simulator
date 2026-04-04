@@ -55,14 +55,14 @@ module exu (
 
     input wire hazard_stall_i,  // 来自HDU的冒险暂停信号
 
-    // 新增从顶层dispatch接收的信号
+    // 从顶层dispatch接收的信号
     // dispatch to ALU
     input wire                     req_alu_i,
     input wire [             31:0] alu_op1_i,
     input wire [             31:0] alu_op2_i,
     input wire [`ALU_OP_WIDTH-1:0] alu_op_info_i,
-    input wire                     alu_pass_op1_i,  // 新增：ALU旁路信号
-    input wire                     alu_pass_op2_i,  // 新增：ALU旁路信号
+    input wire                     alu_pass_op1_i,  // ALU旁路信号
+    input wire                     alu_pass_op2_i,  // ALU旁路信号
 
     // dispatch to BJP
     input wire        req_bjp_i,
@@ -111,7 +111,7 @@ module exu (
     input wire        csr_csrrw_i,
     input wire        csr_csrrs_i,
     input wire        csr_csrrc_i,
-    input wire        csr_pass_op1_i, // 新增：CSR旁路信号
+    input wire        csr_pass_op1_i, // CSR旁路信号
 
     // dispatch to MEM
     input wire                        req_mem_i,
@@ -123,7 +123,7 @@ module exu (
     input wire                        mem_op_load_i,
     input wire                        mem_op_store_i,
     input wire [`COMMIT_ID_WIDTH-1:0] mem_commit_id_i,
-    // 新增：直接访存信号
+    // 直接访存信号
     input wire [                31:0] mem_addr_i,
     input wire [                31:0] mem_wdata_i,
     input wire [                 3:0] mem_wmask_i,
@@ -136,7 +136,7 @@ module exu (
     input wire sys_op_fence_i,
     input wire sys_op_dret_i,
 
-    // 新增访存阻塞信号
+    // 访存阻塞信号
     output wire mem_stall_o,
 
     // to regs
@@ -186,7 +186,7 @@ module exu (
 
     // misaligned_fetch信号输出
     output wire                     misaligned_fetch_o,
-    // AXI接口 - 新增
+    // AXI接口 - 
     output wire [`BUS_ID_WIDTH-1:0] M_AXI_AWID,          // 使用BUS_ID_WIDTH定义位宽
     output wire [             31:0] M_AXI_AWADDR,
     output wire [              7:0] M_AXI_AWLEN,
@@ -277,7 +277,7 @@ module exu (
 
     wire [ `REG_DATA_WIDTH-1:0] alu_result_bypass;
 
-    // 新增：misaligned_fetch信号连线
+    // misaligned_fetch信号连线
     wire                        misaligned_fetch_bru;
     // wire misaligned_fetch_alu; // 目前ALU不产生该信号，仅作为输入
 
@@ -366,13 +366,13 @@ module exu (
         .alu_op_info_i      (alu_op_info_i),
         .alu_rd_i           (reg_waddr_i),
         .commit_id_i        (commit_id_i),
-        .alu_pass_op1_i     (alu_pass_op1_i),        // 新增：ALU旁路信号
-        .alu_pass_op2_i     (alu_pass_op2_i),        // 新增：ALU旁路信号
+        .alu_pass_op1_i     (alu_pass_op1_i),        // ALU旁路信号
+        .alu_pass_op2_i     (alu_pass_op2_i),        // ALU旁路信号
         .wb_ready_i         (alu_wb_ready_i),
         .reg_we_i           (reg_we_i),
         .alu_stall_o        (alu_stall),
         .int_assert_i       (int_assert_i),
-        // 新增：连接misaligned_fetch信号
+        // 连接misaligned_fetch信号
         .misaligned_fetch_i (misaligned_fetch_bru),
         .result_o           (alu_reg_wdata_o),
         .reg_we_o           (alu_reg_we_o),
@@ -393,8 +393,8 @@ module exu (
         .bjp_op_bge_i         (bjp_op_bge_i),
         .bjp_op_bgeu_i        (bjp_op_bgeu_i),
         .bjp_op_jalr_i        (bjp_op_jalr_i),
-        .is_pred_branch_i     (is_pred_branch_i),       // 新增：预测分支指令标志输入
-        // 新增信号
+        .is_pred_branch_i     (is_pred_branch_i),       // 预测分支指令标志输入
+        // 信号
         .bjp_adder_result_i   (bjp_adder_result_i),
         .bjp_next_pc_i        (bjp_next_pc_i),
         .op1_eq_op2_i         (op1_eq_op2_i),
@@ -405,7 +405,7 @@ module exu (
         .int_addr_i           (int_addr_i),
         .jump_flag_o          (bru_jump_flag),
         .jump_addr_o          (bru_jump_addr),
-        // 新增：连接misaligned_fetch信号
+        // 连接misaligned_fetch信号
         .misaligned_fetch_o   (misaligned_fetch_bru)
     );
 
@@ -421,7 +421,7 @@ module exu (
         .csr_csrrc_i        (csr_csrrc_i),
         .csr_rdata_i        (csr_rdata_i),
         .commit_id_i        (commit_id_i),
-        .csr_pass_op_i      (csr_pass_op1_i),     // 新增：CSR旁路信号
+        .csr_pass_op_i      (csr_pass_op1_i),     // CSR旁路信号
         .alu_result_bypass_i(alu_result_bypass),
         .csr_we_i           (csr_we_i),
         .csr_reg_we_i       (reg_we_i),
@@ -453,8 +453,8 @@ module exu (
         .mul_op_mulh_i      (mul_op_mulh_i),
         .mul_op_mulhsu_i    (mul_op_mulhsu_i),
         .mul_op_mulhu_i     (mul_op_mulhu_i),
-        .mul_pass_op1_i     (mul_pass_op1_i),     // 新增
-        .mul_pass_op2_i     (mul_pass_op2_i),     // 新增
+        .mul_pass_op1_i     (mul_pass_op1_i),     // 
+        .mul_pass_op2_i     (mul_pass_op2_i),     // 
         .alu_result_bypass_i(alu_result_bypass),
         .int_assert_i       (int_assert_i),
         .mul_stall_flag_o   (mul_stall_flag),
@@ -478,8 +478,8 @@ module exu (
         .div_op_divu_i      (div_op_divu_i),
         .div_op_rem_i       (div_op_rem_i),
         .div_op_remu_i      (div_op_remu_i),
-        .div_pass_op1_i     (div_pass_op1_i),     // 新增
-        .div_pass_op2_i     (div_pass_op2_i),     // 新增
+        .div_pass_op1_i     (div_pass_op1_i),     // 
+        .div_pass_op2_i     (div_pass_op2_i),     // 
         .alu_result_bypass_i(alu_result_bypass),
         .int_assert_i       (int_assert_i),
         .div_stall_flag_o   (div_stall_flag),
@@ -508,7 +508,7 @@ module exu (
     assign exu_op_ebreak_o = sys_op_ebreak_i;
     assign exu_op_mret_o = sys_op_mret_i;
 
-    // 新增：misaligned_fetch信号输出
+    // misaligned_fetch信号输出
     assign misaligned_fetch_o = misaligned_fetch_bru;
 
 endmodule

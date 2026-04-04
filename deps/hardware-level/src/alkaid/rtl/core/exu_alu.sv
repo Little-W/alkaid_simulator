@@ -37,7 +37,7 @@ module exu_alu (
     input  wire [   `ALU_OP_WIDTH-1:0] alu_op_info_i,   // 统一的ALU操作信息信号
     input  wire [                 4:0] alu_rd_i,
     input  wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,     // ALU指令ID
-    // 新增：前递控制信号
+    // 前递控制信号
     input  wire                        alu_pass_op1_i,
     input  wire                        alu_pass_op2_i,
     // 握手信号和控制
@@ -48,7 +48,7 @@ module exu_alu (
     // 中断信号
     input wire int_assert_i,
 
-    // 新增：misaligned_fetch输入信号
+    // misaligned_fetch输入信号
     input wire misaligned_fetch_i,
 
     // 结果输出
@@ -56,7 +56,7 @@ module exu_alu (
     output wire                        reg_we_o,
     output wire [ `REG_ADDR_WIDTH-1:0] reg_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,   // 输出指令ID
-    output wire [ `REG_DATA_WIDTH-1:0] alu_result_bypass_o  // 新增：ALU结果旁路输出
+    output wire [ `REG_DATA_WIDTH-1:0] alu_result_bypass_o  // ALU结果旁路输出
 );
 
     // ALU操作数选择 - 支持前递
@@ -257,6 +257,6 @@ module exu_alu (
     assign reg_we_o    = alu_r_we;
     assign reg_waddr_o = alu_r_waddr;
     assign commit_id_o = commit_id_i;
-    assign alu_result_bypass_o = last_result_reg;  // 新增：ALU结果旁路输出
+    assign alu_result_bypass_o = last_result_reg;  // ALU结果旁路输出
 
 endmodule

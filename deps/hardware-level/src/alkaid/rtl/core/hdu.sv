@@ -37,9 +37,9 @@ module hdu (
     input wire                          rd_we,       // 新指令是否写寄存器
     input wire                          rs1_re,      // 是否检测rs1
     input wire                          rs2_re,      // 是否检测rs2
-    input wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus, // 新增：指令ex单元类型
-    input wire [`INST_ADDR_WIDTH-1:0]   inst_addr_i, // 新增：指令地址
-    input wire [`INST_DATA_WIDTH-1:0]   inst_i,      // 新增：指令内容
+    input wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus, // 指令ex单元类型
+    input wire [`INST_ADDR_WIDTH-1:0]   inst_addr_i, // 指令地址
+    input wire [`INST_DATA_WIDTH-1:0]   inst_i,      // 指令内容
 
     // 长指令完成信号
     input wire                        commit_valid_i,  // 长指令执行完成有效信号
@@ -153,8 +153,8 @@ module hdu (
                 fifo_valid[i]     <= 1'b0;
                 fifo_rd_addr[i]   <= 5'h0;
                 fifo_exu_type[i]  <= {`EX_INFO_BUS_WIDTH{1'b0}};
-                fifo_entry[i].inst_addr<= {`INST_ADDR_WIDTH{1'b0}}; // 新增
-                fifo_entry[i].inst     <= {`INST_DATA_WIDTH{1'b0}}; // 新增
+                fifo_entry[i].inst_addr<= {`INST_ADDR_WIDTH{1'b0}}; // 
+                fifo_entry[i].inst     <= {`INST_DATA_WIDTH{1'b0}}; // 
             end
         end else begin
             // 清除已完成的长指令
@@ -167,8 +167,8 @@ module hdu (
                 fifo_valid[commit_id_o]    <= 1'b1;
                 fifo_rd_addr[commit_id_o]  <= rd_addr;
                 fifo_exu_type[commit_id_o] <= ex_info_bus;
-                fifo_entry[commit_id_o].inst_addr<= inst_addr_i; // 新增
-                fifo_entry[commit_id_o].inst     <= inst_i;      // 新增
+                fifo_entry[commit_id_o].inst_addr<= inst_addr_i; // 
+                fifo_entry[commit_id_o].inst     <= inst_i;      // 
             end
         end
     end

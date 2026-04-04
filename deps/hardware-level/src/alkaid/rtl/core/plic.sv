@@ -35,14 +35,14 @@ module plic (
 
     // MVEC寄存器
     reg     [                 31:0] mvec;
-    reg     [                 31:0] mvec_next; // 新增打一拍寄存器
+    reg     [                 31:0] mvec_next; // 打一拍寄存器
 
     // OBJ参数表，每个中断源32位参数
     reg     [                 31:0] objtable[`PLIC_NUM_SOURCES-1:0];
 
     // MARG寄存器
     reg     [                 31:0] marg;
-    reg     [                 31:0] marg_next; // 新增打一拍寄存器
+    reg     [                 31:0] marg_next; // 打一拍寄存器
 
     integer                         i;
 
@@ -66,7 +66,7 @@ module plic (
         .find_max_valid_out(arbiter_max_valid)
     );
 
-    reg [`PLIC_NUM_SOURCES-1:0] irq_sources_r; // 新增打一拍寄存器
+    reg [`PLIC_NUM_SOURCES-1:0] irq_sources_r; // 打一拍寄存器
 
     // irq_sources打一拍
     always @(posedge clk) begin

@@ -34,7 +34,7 @@ module idu (
     input wire [`INST_DATA_WIDTH-1:0] inst_i,            // 指令内容
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,       // 指令地址
     input wire                        is_pred_branch_i,  // 添加预测分支指令标志输入
-    input wire                        inst_valid_i,      // 新增：指令有效输入
+    input wire                        inst_valid_i,      // 指令有效输入
 
     // from ctrl
     input wire [`CU_BUS_WIDTH-1:0] stall_flag_i,  // 流水线暂停标志
@@ -53,12 +53,12 @@ module idu (
     output wire [31:0] dec_imm_o,  // 立即数
     output wire [`DECINFO_WIDTH-1:0] dec_info_bus_o,  // 译码信息总线
     output wire is_pred_branch_o,  // 添加预测分支指令标志输出
-    output wire inst_valid_o,  // 新增：指令有效输出
-    output wire illegal_inst_o,  // 新增：非法指令输出
-    output wire [`INST_DATA_WIDTH-1:0] inst_o,  // 新增：指令内容输出
-    output wire rs1_re_o,  // 新增：rs1寄存器是否需要访问
-    output wire rs2_re_o,  // 新增：rs2寄存器是否需要
-    output wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_o,  // 新增：ex单元类型输出
+    output wire inst_valid_o,  // 指令有效输出
+    output wire illegal_inst_o,  // 非法指令输出
+    output wire [`INST_DATA_WIDTH-1:0] inst_o,  // 指令内容输出
+    output wire rs1_re_o,  // rs1寄存器是否需要访问
+    output wire rs2_re_o,  // rs2寄存器是否需要
+    output wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_o,  // ex单元类型输出
     output wire irs_stall_flag_o  // 指令保留栈FIFO暂停信号输出
 );
 
@@ -73,13 +73,13 @@ module idu (
     wire [   `BUS_ADDR_WIDTH-1:0] id_csr_raddr;  // CSR读地址
     wire [                  31:0] id_dec_imm;
     wire [    `DECINFO_WIDTH-1:0] id_dec_info_bus;
-    wire                          id_illegal_inst;  // 新增：非法指令信号
-    // 新增rs1_re/rs2_re信号连线
+    wire                          id_illegal_inst;  // 非法指令信号
+    // rs1_re/rs2_re信号连线
     wire                          id_rs1_re;
     wire                          id_rs2_re;
     wire                          id_pipe_rs1_re;
     wire                          id_pipe_rs2_re;
-    wire [`EX_INFO_BUS_WIDTH-1:0] id_ex_info_bus;  // 新增
+    wire [`EX_INFO_BUS_WIDTH-1:0] id_ex_info_bus;  // 
 
     // FIFO输出信号定义
     wire [  `INST_DATA_WIDTH-1:0] fifo_inst;
@@ -132,12 +132,12 @@ module idu (
         // from if_id (改为fifo输出)
         .inst_i      (fifo_inst),
         .inst_addr_i (fifo_inst_addr),
-        .inst_valid_i(fifo_inst_valid), // 新增：指令有效输入
+        .inst_valid_i(fifo_inst_valid), // 指令有效输入
 
         // to regs
         .reg1_raddr_o(id_reg1_raddr),
         .reg2_raddr_o(id_reg2_raddr),
-        // 新增
+        // 
         .rs1_re_o    (id_rs1_re),
         .rs2_re_o    (id_rs2_re),
 
@@ -153,7 +153,7 @@ module idu (
         .csr_we_o      (id_csr_we),
         .csr_waddr_o   (id_csr_waddr),
         .illegal_inst_o(id_illegal_inst),  // 输出非法指令信号
-        .ex_info_bus_o (id_ex_info_bus)    // 新增
+        .ex_info_bus_o (id_ex_info_bus)    // 
     );
 
 
@@ -162,13 +162,13 @@ module idu (
         .rst_n(rst_n),
 
         // from id
-        .inst_i          (fifo_inst),            // 新增：指令内容输入
+        .inst_i          (fifo_inst),            // 指令内容输入
         .inst_addr_i     (id_inst_addr),
         .reg_we_i        (id_reg_we),
         .reg_waddr_i     (id_reg_waddr),
         .reg1_raddr_i    (id_reg1_raddr),
         .reg2_raddr_i    (id_reg2_raddr),
-        // 新增
+        // 
         .rs1_re          (id_rs1_re),
         .rs2_re          (id_rs2_re),
         .csr_we_i        (id_csr_we),
@@ -178,8 +178,8 @@ module idu (
         .dec_imm_i       (id_dec_imm),
         .is_pred_branch_i(fifo_is_pred_branch),  // 改为fifo输出
         .inst_valid_i    (fifo_inst_valid),      // 改为fifo输出
-        .illegal_inst_i  (id_illegal_inst),      // 新增：非法指令输入
-        .ex_info_bus_i   (id_ex_info_bus),       // 新增
+        .illegal_inst_i  (id_illegal_inst),      // 非法指令输入
+        .ex_info_bus_i   (id_ex_info_bus),       // 
 
         // from ctrl
         .stall_flag_i(stall_flag_i),
@@ -196,12 +196,12 @@ module idu (
         .dec_imm_o       (dec_imm_o),
         .dec_info_bus_o  (dec_info_bus_o),
         .is_pred_branch_o(is_pred_branch_o),  // 添加预测分支信号输出
-        .inst_valid_o    (inst_valid_o),      // 新增：指令有效输出
-        .illegal_inst_o  (illegal_inst_o),    // 新增：非法指令输出
-        .inst_o          (inst_o),            // 新增：指令内容输出
-        .rs1_re_o        (id_pipe_rs1_re),    // 新增：rs1寄存器是否需要访问
-        .rs2_re_o        (id_pipe_rs2_re),    // 新增：rs2寄存器是否需要访问
-        .ex_info_bus_o   (ex_info_bus_o)      // 新增
+        .inst_valid_o    (inst_valid_o),      // 指令有效输出
+        .illegal_inst_o  (illegal_inst_o),    // 非法指令输出
+        .inst_o          (inst_o),            // 指令内容输出
+        .rs1_re_o        (id_pipe_rs1_re),    // rs1寄存器是否需要访问
+        .rs2_re_o        (id_pipe_rs2_re),    // rs2寄存器是否需要访问
+        .ex_info_bus_o   (ex_info_bus_o)      // 
     );
 
 endmodule

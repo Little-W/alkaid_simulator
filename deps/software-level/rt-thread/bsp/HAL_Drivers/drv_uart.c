@@ -9,7 +9,7 @@
  */
 
 #include <drv_uart.h>
-#include "uart.h" // 新增，包含裸机UART函数声明
+#include "uart.h" // ，包含裸机UART函数声明
 
 #ifdef RT_USING_SERIAL
 

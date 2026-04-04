@@ -13,9 +13,9 @@
 #include <rtthread.h>
 #include <rtdevice.h>
 #include <drv_config.h>
-#include "platform.h" // 新增：包含裸机平台相关定义
+#include "platform.h" // 包含裸机平台相关定义
 
-// 新增：定义UART0和UART1为指向UART_TypeDef的指针
+// 定义UART0和UART1为指向UART_TypeDef的指针
 #define UART0 ((UART_TypeDef *)UART0_BASE)
 #define UART1 ((UART_TypeDef *)UART1_BASE)
 

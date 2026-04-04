@@ -124,7 +124,7 @@ module clint (
     reg jump_flag_r, inst_valid_r;
     reg [`REG_DATA_WIDTH-1:0] inst_data_r;  // 保存的指令数据
 
-    // 新增：mret_req寄存器
+    // mret_req寄存器
     reg mret_req;
 
     wire global_int_en = (csr_mstatus[3] == 1'b1);  // 全局中断使能标志
@@ -267,8 +267,8 @@ module clint (
     end
 
     // 删除异常信号打一拍相关内容
-    reg [`REG_DATA_WIDTH-1:0] illegal_inst_val_reg;  // 新增：保存非法指令内容
-    // 新增：保存MTVAL内容
+    reg [`REG_DATA_WIDTH-1:0] illegal_inst_val_reg;  // 保存非法指令内容
+    // 保存MTVAL内容
     reg [`REG_DATA_WIDTH-1:0] mtval_reg;
 
     // 保存异常内容

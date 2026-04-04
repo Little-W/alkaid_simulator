@@ -52,7 +52,7 @@ module exu_bru (
     // 跳转输出
     output wire                        jump_flag_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_addr_o,
-    // 新增：非对齐跳转信号
+    // 非对齐跳转信号
     output wire                        misaligned_fetch_o
 );
     // 内部信号

@@ -32,7 +32,7 @@ module dispatch (
 
     // 指令有效信号输入
     input wire inst_valid_i,
-    // 新增：非法指令信号输入
+    // 非法指令信号输入
     input wire illegal_inst_i,
 
     // 输入译码信息总线和立即数
@@ -49,7 +49,7 @@ module dispatch (
     input wire [   `REG_ADDR_WIDTH-1:0] reg1_raddr_i,
     input wire [   `REG_ADDR_WIDTH-1:0] reg2_raddr_i,
     input wire                          reg_we_i,
-    // 新增：rs1和rs2寄存器是否需要访问
+    // rs1和rs2寄存器是否需要访问
     input wire                          rs1_re_i,
     input wire                          rs2_re_i,
     // 从IDU接收额外的CSR信号
@@ -138,7 +138,7 @@ module dispatch (
     output wire        csr_csrrw_o,
     output wire        csr_csrrs_o,
     output wire        csr_csrrc_o,
-    output wire        csr_pass_op1_o, // 新增：CSR旁路信号
+    output wire        csr_pass_op1_o, // CSR旁路信号
 
     // dispatch to MEM
     output wire                        req_mem_o,
@@ -165,9 +165,9 @@ module dispatch (
 
     output wire misaligned_load_o,   // 未对齐加载异常信号输出
     output wire misaligned_store_o,  // 未对齐存储异常信号输出
-    // 新增：非法指令信号输出
+    // 非法指令信号输出
     output wire illegal_inst_o,
-    // 新增：ALU RAW冒险旁路前递信号输出
+    // ALU RAW冒险旁路前递信号输出
     output wire alu_pass_op1_o,
     output wire alu_pass_op2_o
 );
@@ -176,10 +176,10 @@ module dispatch (
 
     wire [`COMMIT_ID_WIDTH-1:0] hdu_long_inst_id;
 
-    // 新增：hdu旁路信号连线
+    // hdu旁路信号连线
     wire                        alu_pass_op1;
     wire                        alu_pass_op2;
-    // 新增：MUL/DIV/CSR旁路信号连线
+    // MUL/DIV/CSR旁路信号连线
     wire                        mul_pass_op1;
     wire                        mul_pass_op2;
     wire                        div_pass_op1;
@@ -286,16 +286,16 @@ module dispatch (
         .rs1_re(rs1_re_i),
         .rs2_re(rs2_re_i),
         .rd_we(reg_we_i),
-        .ex_info_bus(ex_info_bus_i),  // 新增：连接到hdu
+        .ex_info_bus(ex_info_bus_i),  // 连接到hdu
         .commit_valid_i(commit_valid_i),
         .commit_id_i(commit_id_i),
         .hazard_stall_o(hazard_stall_o),
         .commit_id_o(hdu_long_inst_id),
         .long_inst_atom_lock_o(long_inst_atom_lock_o),
-        // 新增旁路信号输出
+        // 旁路信号输出
         .alu_pass_op1_o(alu_pass_op1),
         .alu_pass_op2_o(alu_pass_op2),
-        // 新增MUL/DIV/CSR旁路信号输出
+        // MUL/DIV/CSR旁路信号输出
         .mul_pass_op1_o(mul_pass_op1),
         .mul_pass_op2_o(mul_pass_op2),
         .div_pass_op1_o(div_pass_op1),
@@ -409,7 +409,7 @@ module dispatch (
         .rs1_rdata_i     (rs1_rdata_i),
         .rs2_rdata_i     (rs2_rdata_i),
         .is_pred_branch_i(is_pred_branch_i),  // 连接预测分支信号输入
-        // 新增：非法指令信号输入
+        // 非法指令信号输入
         .illegal_inst_i  (illegal_inst_i),
 
         // ALU信号输入
@@ -419,7 +419,7 @@ module dispatch (
         .alu_op_info_i (logic_alu_op_info),
         .alu_pass_op1_i(alu_pass_op1),       // 连接旁路信号输入
         .alu_pass_op2_i(alu_pass_op2),       // 连接旁路信号输入
-        // 新增MUL/DIV/CSR旁路信号输入
+        // MUL/DIV/CSR旁路信号输入
         .mul_pass_op1_i(mul_pass_op1),
         .mul_pass_op2_i(mul_pass_op2),
         .div_pass_op1_i(div_pass_op1),
@@ -517,7 +517,7 @@ module dispatch (
         .alu_op_info_o (alu_op_info_o),
         .alu_pass_op1_o(alu_pass_op1_o),  // 连接旁路信号输出
         .alu_pass_op2_o(alu_pass_op2_o),  // 连接旁路
-        // 新增MUL/DIV/CSR旁路信号输出
+        // MUL/DIV/CSR旁路信号输出
         .mul_pass_op1_o(mul_pass_op1_o),
         .mul_pass_op2_o(mul_pass_op2_o),
         .div_pass_op1_o(div_pass_op1_o),
@@ -591,7 +591,7 @@ module dispatch (
         .is_pred_branch_o  (is_pred_branch_o),    // 连接预测分支信号输出
         .misaligned_load_o (misaligned_load_o),
         .misaligned_store_o(misaligned_store_o),
-        .illegal_inst_o    (illegal_inst_o)       // 新增：非法指令信号输出
+        .illegal_inst_o    (illegal_inst_o)       // 非法指令信号输出
     );
 
 endmodule

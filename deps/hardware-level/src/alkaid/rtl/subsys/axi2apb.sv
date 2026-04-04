@@ -275,7 +275,7 @@ module axi2apb #(
             rresp_reg   <= 2'b00;  // OKAY
             rdata_reg   <= 0;
             araddr_reg  <= 0;
-            axi_read    <= 1'b0;  // 新增初始化
+            axi_read    <= 1'b0;  // 初始化
             apb_start_read <= 1'b0;
         end else begin
             case (read_state)
@@ -290,11 +290,11 @@ module axi2apb #(
                         if (apb_state == IDLE && write_state == WRITE_IDLE &&
                          !(S_AXI_AWVALID && S_AXI_AWREADY)) begin
                             read_state     <= READ_DATA;
-                            axi_read       <= 1'b1;  // 新增读请求标志
+                            axi_read       <= 1'b1;  // 读请求标志
                             apb_start_read <= 1'b1;
                         end else begin
                             read_state     <= READ_WAIT;
-                            axi_read       <= 1'b1;  // 新增读请求标志
+                            axi_read       <= 1'b1;  // 读请求标志
                             apb_start_read <= 1'b0;
                         end
                     end

@@ -108,7 +108,7 @@ module csr (
     wire [`REG_DATA_WIDTH-1:0] mip;  // 待处理中断寄存器
     wire [`REG_DATA_WIDTH-1:0] mtval;  // 陷阱值寄存器
     wire [`REG_DATA_WIDTH-1:0] mcounteren;  // 计数器使能寄存器
-    // 新增 mcountinhibit
+    //  mcountinhibit
     wire [`REG_DATA_WIDTH-1:0] mcountinhibit;  // 性能计数器禁止寄存器
 
     // 性能计数器
@@ -144,7 +144,7 @@ module csr (
     wire [`REG_DATA_WIDTH-1:0] mip_next;
     wire [`REG_DATA_WIDTH-1:0] mtval_next;
     wire [`REG_DATA_WIDTH-1:0] mcounteren_next;
-    // 新增 mcountinhibit_next
+    //  mcountinhibit_next
     wire [`REG_DATA_WIDTH-1:0] mcountinhibit_next;
 
     // 性能计数器
@@ -422,7 +422,7 @@ module csr (
                            (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MCOUNTEREN);
     assign mcounteren_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCOUNTEREN) ? data_i : clint_data_i;
 
-    // 新增 mcountinhibit 写使能和下一个值
+    //  mcountinhibit 写使能和下一个值
     assign mcountinhibit_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCOUNTINHIBIT) ||
                               (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MCOUNTINHIBIT);
     assign mcountinhibit_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCOUNTINHIBIT) ? data_i : clint_data_i;
@@ -506,7 +506,7 @@ module csr (
         .qout (mscratch)
     );
 
-    // 新增寄存器的D触发器实例
+    // 寄存器的D触发器实例
     // 机器模式
     gnrl_dfflr #(
         .DW(`REG_DATA_WIDTH)
@@ -598,7 +598,7 @@ module csr (
         .qout (mcounteren)
     );
 
-    // 新增 mcountinhibit D触发器
+    //  mcountinhibit D触发器
     gnrl_dfflr #(
         .DW(`REG_DATA_WIDTH)
     ) mcountinhibit_dfflr (

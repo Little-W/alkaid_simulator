@@ -34,7 +34,7 @@ module exu_div (
     input wire [ `REG_ADDR_WIDTH-1:0] reg_waddr_i,
     input wire [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,
     input wire [ `REG_DATA_WIDTH-1:0] reg2_rdata_i,
-    // 新增旁路输入和选择信号
+    // 旁路输入和选择信号
     input wire [ `REG_DATA_WIDTH-1:0] alu_result_bypass_i,
     input wire                        div_pass_op1_i,
     input wire                        div_pass_op2_i,
@@ -104,7 +104,7 @@ module exu_div (
 
     // Buffer数据选择
     wire use_buffer = buffer_req_valid;
-    // 新增旁路mux
+    // 旁路mux
     wire [`REG_DATA_WIDTH-1:0] reg1_rdata_pre_mux = use_buffer ? dividend_buffer : reg1_rdata_i;
     wire [`REG_DATA_WIDTH-1:0] reg2_rdata_pre_mux = use_buffer ? divisor_buffer : reg2_rdata_i;
     wire [`REG_DATA_WIDTH-1:0] reg1_rdata_mux = div_pass_op1_i ? alu_result_bypass_i : reg1_rdata_pre_mux;

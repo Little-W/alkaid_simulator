@@ -30,7 +30,7 @@ module dispatch_pipe (
     input wire                     rst_n,
     input wire [`CU_BUS_WIDTH-1:0] stall_flag_i, // 流水线暂停标志
 
-    // 新增：指令有效信号输入
+    // 指令有效信号输入
     input wire                        inst_valid_i,
     input wire [`INST_DATA_WIDTH-1:0] inst_i,        // 指令内容
 
@@ -38,7 +38,7 @@ module dispatch_pipe (
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
 
-    // 新增：额外的信号直接从IDU传递
+    // 额外的信号直接从IDU传递
     input wire                       reg_we_i,
     input wire [`REG_ADDR_WIDTH-1:0] reg_waddr_i,
     input wire                       csr_we_i,
@@ -46,11 +46,11 @@ module dispatch_pipe (
     input wire [`BUS_ADDR_WIDTH-1:0] csr_raddr_i,
     input wire [               31:0] dec_imm_i,
     input wire [ `DECINFO_WIDTH-1:0] dec_info_bus_i,
-    // 新增：寄存rs1/rs2数据
+    // 寄存rs1/rs2数据
     input wire [               31:0] rs1_rdata_i,
     input wire [               31:0] rs2_rdata_i,
-    input wire                       is_pred_branch_i,  // 新增：预测分支信号输入
-    // 新增：非法指令信号输入
+    input wire                       is_pred_branch_i,  // 预测分支信号输入
+    // 非法指令信号输入
     input wire                       illegal_inst_i,
 
     // ALU输入端口
@@ -60,7 +60,7 @@ module dispatch_pipe (
     input wire [`ALU_OP_WIDTH-1:0] alu_op_info_i,
     input wire                     alu_pass_op1_i,
     input wire                     alu_pass_op2_i,
-    // 新增旁路信号输入
+    // 旁路信号输入
     input wire                     mul_pass_op1_i,
     input wire                     mul_pass_op2_i,
     input wire                     div_pass_op1_i,
@@ -77,7 +77,7 @@ module dispatch_pipe (
     input wire        bjp_op_bge_i,
     input wire        bjp_op_bgeu_i,
     input wire        bjp_op_jalr_i,
-    // 新增端口
+    // 端口
     input wire [31:0] bjp_adder_result_i,
     input wire [31:0] bjp_next_pc_i,
     input wire        op1_eq_op2_i,
@@ -126,7 +126,7 @@ module dispatch_pipe (
     input wire [ 3:0] mem_wmask_i,
     input wire [31:0] mem_wdata_i,
 
-    // 新增：未对齐访存异常输入
+    // 未对齐访存异常输入
     input wire misaligned_load_i,
     input wire misaligned_store_i,
 
@@ -141,11 +141,11 @@ module dispatch_pipe (
     // 指令信息输出端口
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,
-    // 新增：指令有效信号输出
+    // 指令有效信号输出
     output wire                        inst_valid_o,
     output wire [`INST_DATA_WIDTH-1:0] inst_o,        // 指令内容
 
-    // 新增：额外的信号输出到其他模块
+    // 额外的信号输出到其他模块
     output wire                       reg_we_o,
     output wire [`REG_ADDR_WIDTH-1:0] reg_waddr_o,
     output wire                       csr_we_o,
@@ -153,7 +153,7 @@ module dispatch_pipe (
     output wire [`BUS_ADDR_WIDTH-1:0] csr_raddr_o,
     output wire [               31:0] dec_imm_o,
     output wire [ `DECINFO_WIDTH-1:0] dec_info_bus_o,
-    // 新增：寄存rs1/rs2数据
+    // 寄存rs1/rs2数据
     output wire [               31:0] rs1_rdata_o,
     output wire [               31:0] rs2_rdata_o,
 
@@ -162,10 +162,10 @@ module dispatch_pipe (
     output wire [             31:0] alu_op1_o,
     output wire [             31:0] alu_op2_o,
     output wire [`ALU_OP_WIDTH-1:0] alu_op_info_o,
-    // 新增旁路信号输出
+    // 旁路信号输出
     output wire                     alu_pass_op1_o,
     output wire                     alu_pass_op2_o,
-    // 新增MUL/DIV/CSR旁路信号输出
+    // MUL/DIV/CSR旁路信号输出
     output wire                     mul_pass_op1_o,
     output wire                     mul_pass_op2_o,
     output wire                     div_pass_op1_o,
@@ -182,7 +182,7 @@ module dispatch_pipe (
     output wire        bjp_op_bge_o,
     output wire        bjp_op_bgeu_o,
     output wire        bjp_op_jalr_o,
-    // 新增端口
+    // 端口
     output wire [31:0] bjp_adder_result_o,
     output wire [31:0] bjp_next_pc_o,
     output wire        op1_eq_op2_o,
@@ -230,7 +230,7 @@ module dispatch_pipe (
     output wire [ 3:0] mem_wmask_o,
     output wire [31:0] mem_wdata_o,
 
-    // 新增：未对齐访存异常输出
+    // 未对齐访存异常输出
     output wire misaligned_load_o,
     output wire misaligned_store_o,
 
@@ -241,8 +241,8 @@ module dispatch_pipe (
     output wire sys_op_ebreak_o,
     output wire sys_op_fence_o,
     output wire sys_op_dret_o,
-    output wire is_pred_branch_o,  // 新增：预测分支信号输出
-    // 新增：非法指令信号输出
+    output wire is_pred_branch_o,  // 预测分支信号输出
+    // 非法指令信号输出
     output wire illegal_inst_o
 );
 
@@ -275,7 +275,7 @@ module dispatch_pipe (
     );
     assign commit_id_o = commit_id;
 
-    // 新增：寄存器写使能寄存器
+    // 寄存器写使能寄存器
     wire reg_we_dnxt = reg_we_i;
     wire reg_we;
     gnrl_dfflr #(1) reg_we_ff (
@@ -287,7 +287,7 @@ module dispatch_pipe (
     );
     assign reg_we_o = reg_we;
 
-    // 新增：寄存器写地址寄存器
+    // 寄存器写地址寄存器
     wire [`REG_ADDR_WIDTH-1:0] reg_waddr_dnxt = reg_waddr_i;
     wire [`REG_ADDR_WIDTH-1:0] reg_waddr;
     gnrl_dfflr #(`REG_ADDR_WIDTH) reg_waddr_ff (
@@ -299,7 +299,7 @@ module dispatch_pipe (
     );
     assign reg_waddr_o = reg_waddr;
 
-    // 新增：CSR写使能寄存器
+    // CSR写使能寄存器
     wire csr_we_dnxt = csr_we_i;
     wire csr_we;
     gnrl_dfflr #(1) csr_we_ff (
@@ -311,7 +311,7 @@ module dispatch_pipe (
     );
     assign csr_we_o = csr_we;
 
-    // 新增：CSR写地址寄存器
+    // CSR写地址寄存器
     wire [`BUS_ADDR_WIDTH-1:0] csr_waddr_dnxt = csr_waddr_i;
     wire [`BUS_ADDR_WIDTH-1:0] csr_waddr;
     gnrl_dfflr #(`BUS_ADDR_WIDTH) csr_waddr_ff (
@@ -323,7 +323,7 @@ module dispatch_pipe (
     );
     assign csr_waddr_o = csr_waddr;
 
-    // 新增：CSR读地址寄存器
+    // CSR读地址寄存器
     wire [`BUS_ADDR_WIDTH-1:0] csr_raddr_dnxt = csr_raddr_i;
     wire [`BUS_ADDR_WIDTH-1:0] csr_raddr;
     gnrl_dfflr #(`BUS_ADDR_WIDTH) csr_raddr_ff (
@@ -335,7 +335,7 @@ module dispatch_pipe (
     );
     assign csr_raddr_o = csr_raddr;
 
-    // 新增：立即数寄存器
+    // 立即数寄存器
     wire [31:0] dec_imm_dnxt = dec_imm_i;
     wire [31:0] dec_imm;
     gnrl_dfflr #(32) dec_imm_ff (
@@ -347,7 +347,7 @@ module dispatch_pipe (
     );
     assign dec_imm_o = dec_imm;
 
-    // 新增：译码信息总线寄存器
+    // 译码信息总线寄存器
     wire [`DECINFO_WIDTH-1:0] dec_info_bus_dnxt = flush_en ? {`DECINFO_WIDTH{1'b0}} : dec_info_bus_i;
     wire [`DECINFO_WIDTH-1:0] dec_info_bus;
     gnrl_dfflr #(`DECINFO_WIDTH) dec_info_bus_ff (
@@ -416,7 +416,7 @@ module dispatch_pipe (
     );
     assign req_bjp_o = req_bjp;
 
-    // 新增：bjp_adder_result寄存器
+    // bjp_adder_result寄存器
     wire [31:0] bjp_adder_result_dnxt = bjp_adder_result_i;
     wire [31:0] bjp_adder_result;
     gnrl_dfflr #(32) bjp_adder_result_ff (
@@ -428,7 +428,7 @@ module dispatch_pipe (
     );
     assign bjp_adder_result_o = bjp_adder_result;
 
-    // 新增：bjp_next_pc寄存器
+    // bjp_next_pc寄存器
     wire [31:0] bjp_next_pc_dnxt = bjp_next_pc_i;
     wire [31:0] bjp_next_pc;
     gnrl_dfflr #(32) bjp_next_pc_ff (
@@ -440,7 +440,7 @@ module dispatch_pipe (
     );
     assign bjp_next_pc_o = bjp_next_pc;
 
-    // 新增：op1_eq_op2寄存器
+    // op1_eq_op2寄存器
     wire op1_eq_op2_dnxt = op1_eq_op2_i;
     wire op1_eq_op2;
     gnrl_dfflr #(1) op1_eq_op2_ff (
@@ -452,7 +452,7 @@ module dispatch_pipe (
     );
     assign op1_eq_op2_o = op1_eq_op2;
 
-    // 新增：op1_ge_op2_signed寄存器
+    // op1_ge_op2_signed寄存器
     wire op1_ge_op2_signed_dnxt = op1_ge_op2_signed_i;
     wire op1_ge_op2_signed;
     gnrl_dfflr #(1) op1_ge_op2_signed_ff (
@@ -464,7 +464,7 @@ module dispatch_pipe (
     );
     assign op1_ge_op2_signed_o = op1_ge_op2_signed;
 
-    // 新增：op1_ge_op2_unsigned寄存器
+    // op1_ge_op2_unsigned寄存器
     wire op1_ge_op2_unsigned_dnxt = op1_ge_op2_unsigned_i;
     wire op1_ge_op2_unsigned;
     gnrl_dfflr #(1) op1_ge_op2_unsigned_ff (
@@ -943,7 +943,7 @@ module dispatch_pipe (
     );
     assign sys_op_dret_o = sys_op_dret;
 
-    // 新增：rs1_rdata寄存器
+    // rs1_rdata寄存器
     wire [31:0] rs1_rdata_dnxt = rs1_rdata_i;
     wire [31:0] rs1_rdata;
     gnrl_dfflr #(32) rs1_rdata_ff (
@@ -955,7 +955,7 @@ module dispatch_pipe (
     );
     assign rs1_rdata_o = rs1_rdata;
 
-    // 新增：rs2_rdata寄存器
+    // rs2_rdata寄存器
     wire [31:0] rs2_rdata_dnxt = rs2_rdata_i;
     wire [31:0] rs2_rdata;
     gnrl_dfflr #(32) rs2_rdata_ff (
@@ -967,7 +967,7 @@ module dispatch_pipe (
     );
     assign rs2_rdata_o = rs2_rdata;
 
-    // 新增：预测分支信号寄存器
+    // 预测分支信号寄存器
     wire is_pred_branch_dnxt = is_pred_branch_i;
     wire is_pred_branch;
     gnrl_dfflr #(1) is_pred_branch_ff (
@@ -979,7 +979,7 @@ module dispatch_pipe (
     );
     assign is_pred_branch_o = is_pred_branch;
 
-    // 新增：内存地址寄存器
+    // 内存地址寄存器
     wire [31:0] mem_addr_dnxt = mem_addr_i;
     wire [31:0] mem_addr;
     gnrl_dfflr #(32) mem_addr_ff (
@@ -991,7 +991,7 @@ module dispatch_pipe (
     );
     assign mem_addr_o = mem_addr;
 
-    // 新增：内存写掩码寄存器
+    // 内存写掩码寄存器
     wire [3:0] mem_wmask_dnxt = mem_wmask_i;
     wire [3:0] mem_wmask;
     gnrl_dfflr #(4) mem_wmask_ff (
@@ -1003,7 +1003,7 @@ module dispatch_pipe (
     );
     assign mem_wmask_o = mem_wmask;
 
-    // 新增：内存写数据寄存器
+    // 内存写数据寄存器
     wire [31:0] mem_wdata_dnxt = mem_wdata_i;
     wire [31:0] mem_wdata;
     gnrl_dfflr #(32) mem_wdata_ff (
@@ -1015,7 +1015,7 @@ module dispatch_pipe (
     );
     assign mem_wdata_o = mem_wdata;
 
-    // 新增：指令有效信号寄存器
+    // 指令有效信号寄存器
     wire inst_valid_dnxt = flush_en ? 1'b0 : inst_valid_i;
     wire inst_valid;
     gnrl_dfflr #(1) inst_valid_ff (
@@ -1027,7 +1027,7 @@ module dispatch_pipe (
     );
     assign inst_valid_o = inst_valid;
 
-    // 新增：未对齐访存异常流水线寄存器
+    // 未对齐访存异常流水线寄存器
     wire misaligned_load_dnxt = flush_en ? 1'b0 : misaligned_load_i;
     wire misaligned_load;
     gnrl_dfflr #(1) misaligned_load_ff (
@@ -1050,7 +1050,7 @@ module dispatch_pipe (
     );
     assign misaligned_store_o = misaligned_store;
 
-    // 新增：指令内容流水线寄存器
+    // 指令内容流水线寄存器
     wire [31:0] inst_dnxt = inst_i;
     wire [31:0] inst;
     gnrl_dfflr #(32) inst_ff (
@@ -1062,7 +1062,7 @@ module dispatch_pipe (
     );
     assign inst_o = inst;
 
-    // 新增：非法指令流水线寄存器
+    // 非法指令流水线寄存器
     wire illegal_inst_dnxt = flush_en ? 1'b0 : illegal_inst_i;
     wire illegal_inst;
     gnrl_dfflr #(1) illegal_inst_ff (
@@ -1074,7 +1074,7 @@ module dispatch_pipe (
     );
     assign illegal_inst_o = illegal_inst;
 
-    // 新增：ALU RAW冒险旁路前递信号寄存器
+    // ALU RAW冒险旁路前递信号寄存器
     wire alu_pass_op1_dnxt = alu_pass_op1_i;
     wire alu_pass_op1;
     gnrl_dfflr #(1) alu_pass_op1_ff (
@@ -1097,7 +1097,7 @@ module dispatch_pipe (
     );
     assign alu_pass_op2_o = alu_pass_op2;
 
-    // 新增：MUL RAW冒险旁路前递信号寄存器
+    // MUL RAW冒险旁路前递信号寄存器
     wire mul_pass_op1_dnxt = mul_pass_op1_i;
     wire mul_pass_op1;
     gnrl_dfflr #(1) mul_pass_op1_ff (
@@ -1120,7 +1120,7 @@ module dispatch_pipe (
     );
     assign mul_pass_op2_o = mul_pass_op2;
 
-    // 新增：DIV RAW冒险旁路前递信号寄存器
+    // DIV RAW冒险旁路前递信号寄存器
     wire div_pass_op1_dnxt = div_pass_op1_i;
     wire div_pass_op1;
     gnrl_dfflr #(1) div_pass_op1_ff (
@@ -1143,7 +1143,7 @@ module dispatch_pipe (
     );
     assign div_pass_op2_o = div_pass_op2;
 
-    // 新增：CSR RAW冒险旁路前递信号寄存器
+    // CSR RAW冒险旁路前递信号寄存器
     wire csr_pass_op1_dnxt = csr_pass_op1_i;
     wire csr_pass_op1;
     gnrl_dfflr #(1) csr_pass_op1_ff (

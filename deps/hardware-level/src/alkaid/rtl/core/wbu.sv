@@ -60,7 +60,7 @@ module wbu (
     // CSR寄存器写数据输入
     input wire [`REG_DATA_WIDTH-1:0] csr_reg_wdata_i,
     input wire [`REG_ADDR_WIDTH-1:0] csr_reg_waddr_i,  // 保留寄存器写地址输入
-    input wire                       csr_reg_we_i,     // 新增：csr写回使能输入
+    input wire                       csr_reg_we_i,     // csr写回使能输入
 
     // 来自EXU的lsu/LSU数据
     input wire [ `REG_DATA_WIDTH-1:0] lsu_reg_wdata_i,

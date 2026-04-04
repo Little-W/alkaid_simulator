@@ -50,7 +50,7 @@ module exu_lsu #(
     input wire       mem_op_store_i,
     input wire [4:0] rd_addr_i,
 
-    // 新增的输入信号，直接提供写数据相关信号
+    // 的输入信号，直接提供写数据相关信号
     input wire [               31:0] mem_addr_i,
     input wire [`REG_DATA_WIDTH-1:0] mem_wdata_i,
 
@@ -64,7 +64,7 @@ module exu_lsu #(
     // 访存阻塞指示输出
     output wire mem_stall_o,
 
-    // 新增：指示当前是否有未完成的传输事务
+    // 指示当前是否有未完成的传输事务
     output wire mem_busy_o,
 
     // 寄存器写回接口
@@ -167,7 +167,7 @@ module exu_lsu #(
     wire input_fifo_rd_en;
     wire input_fifo_wr_allow;  // 允许写入
     wire input_fifo_rd_allow;  // 允许读取
-    wire input_fifo_has_space_for_two;  // 新增：是否有空间容纳两个请求
+    wire input_fifo_has_space_for_two;  // 是否有空间容纳两个请求
     wire [                     1:0] input_fifo_op;        // FIFO操作码：00-无操作，01-只弹出，10-只推入，11-同时推入弹出
 
     // 输入FIFO状态计算 - 使用计数器

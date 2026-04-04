@@ -81,7 +81,7 @@ module ifu (
     wire jump_flag = jump_flag_i | branch_taken;  // 跳转标志
     wire [`INST_ADDR_WIDTH-1:0] jump_addr = jump_flag_i ? jump_addr_i : branch_addr;  // 跳转地址
 
-    wire pc_misaligned;  // 新增：PC非对齐信号
+    wire pc_misaligned;  // PC非对齐信号
 
     wire axi_pc_stall;
     wire stall_if = stall_flag_i[`CU_STALL_IF];  // IF阶段暂停信号
@@ -110,7 +110,7 @@ module ifu (
         .stall_pc_i     (stall_pc),
         .axi_arready_i  (M_AXI_ARREADY),  // 连接AXI读地址通道准备好信号
         .pc_o           (pc),             // PC输出
-        .pc_misaligned_o(pc_misaligned)   // 新增：连接PC非对齐信号
+        .pc_misaligned_o(pc_misaligned)   // 连接PC非对齐信号
     );
 
     // 实例化ifu_pipe模块
