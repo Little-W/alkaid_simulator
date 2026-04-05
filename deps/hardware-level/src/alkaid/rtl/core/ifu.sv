@@ -134,7 +134,7 @@ module ifu (
 
     // 实例化AXI主机模块
     ifu_axi_master #(
-        .C_M_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
+        .ID_WIDTH(`BUS_ID_WIDTH),
         .C_M_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
         .C_M_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH)
     ) u_ifu_axi_master (

@@ -26,7 +26,7 @@
 
 // 指令获取模块的AXI主机接口
 module ifu_axi_master #(
-    parameter C_M_AXI_ID_WIDTH   = 2,   // AXI ID宽度
+    parameter ID_WIDTH   = 2,   // AXI ID宽度
     parameter C_M_AXI_ADDR_WIDTH = 32,  // AXI地址宽度
     parameter C_M_AXI_DATA_WIDTH = 32   // AXI数据宽度
 ) (
@@ -46,41 +46,31 @@ module ifu_axi_master #(
     output wire                        inst_valid_o,  // 指令有效信号输出
     output wire                        pc_stall_o,    // PC暂停信号输出
 
-    // AXI读地址通道
-    output wire [  C_M_AXI_ID_WIDTH-1:0] M_AXI_ARID,
+    // AXI-Lite读地址通道
     output wire [C_M_AXI_ADDR_WIDTH-1:0] M_AXI_ARADDR,
-    output wire [                   7:0] M_AXI_ARLEN,
-    output wire [                   2:0] M_AXI_ARSIZE,
-    output wire [                   1:0] M_AXI_ARBURST,
-    output wire                          M_AXI_ARLOCK,
-    output wire [                   3:0] M_AXI_ARCACHE,
     output wire [                   2:0] M_AXI_ARPROT,
-    output wire [                   3:0] M_AXI_ARQOS,
-    output wire [                   3:0] M_AXI_ARUSER,
     output wire                          M_AXI_ARVALID,
     input  wire                          M_AXI_ARREADY,
 
-    // AXI读数据通道
-    input  wire [  C_M_AXI_ID_WIDTH-1:0] M_AXI_RID,
+    // AXI-Lite读数据通道
     input  wire [C_M_AXI_DATA_WIDTH-1:0] M_AXI_RDATA,
     input  wire [                   1:0] M_AXI_RRESP,
-    input  wire                          M_AXI_RLAST,
-    input  wire [                   3:0] M_AXI_RUSER,
     input  wire                          M_AXI_RVALID,
     output wire                          M_AXI_RREADY
 );
 
     localparam ADDR_FIFO_DEPTH = 4;  // 地址FIFO深度参数化
     localparam INST_FIFO_DEPTH = 4;  // 指令FIFO深度
+    localparam REQ_ID_FIFO_DEPTH = 4;  // 请求批次FIFO深度
     // AXI参数定义
     localparam C_M_AXI_BURST_LEN = 1;  // 突发长度为1，每次只读取一条指令
 
     // 内部寄存器
     reg error_reg;  // 错误寄存器
-    reg [C_M_AXI_ID_WIDTH-1:0] arid_reg;  // ARID寄存器
+    reg [ID_WIDTH-1:0] arid_reg;  // 本地批次标识
 
     // 地址FIFO实现 - 保存待处理的地址请求
-    reg [`INST_ADDR_WIDTH-1:0] addr_fifo[0:ADDR_FIFO_DEPTH-1];  // 地址FIFO
+    reg [`INST_ADDR_WIDTH-1:0] addr_fifo[ADDR_FIFO_DEPTH];  // 地址FIFO
     reg [$clog2(ADDR_FIFO_DEPTH)-1:0] addr_rd_ptr;  // 地址FIFO读指针
     reg [$clog2(ADDR_FIFO_DEPTH)-1:0] addr_wr_ptr;  // 地址FIFO写指针
     reg [$clog2(ADDR_FIFO_DEPTH):0] addr_fifo_count;  // 地址FIFO中数据数量
@@ -88,7 +78,7 @@ module ifu_axi_master #(
     wire addr_fifo_full;  // 地址FIFO已满标志
 
     // 指令FIFO实现 - 用于在stall期间缓存收到的指令响应
-    reg [`INST_DATA_WIDTH-1:0] inst_fifo_data[0:INST_FIFO_DEPTH-1];  // 指令数据FIFO
+    reg [`INST_DATA_WIDTH-1:0] inst_fifo_data[INST_FIFO_DEPTH];  // 指令数据FIFO
     // reg [`INST_ADDR_WIDTH-1:0] inst_fifo_addr[0:INST_FIFO_DEPTH-1];  // 指令地址FIFO - 删除
     reg [$clog2(INST_FIFO_DEPTH)-1:0] inst_rd_ptr;  // 指令FIFO读指针
     reg [$clog2(INST_FIFO_DEPTH)-1:0] inst_wr_ptr;  // 指令FIFO写指针
@@ -97,15 +87,28 @@ module ifu_axi_master #(
     wire inst_fifo_full;  // 指令FIFO已满标志
     reg stall_prev;  // 前一周期的stall状态
 
+    // 请求批次FIFO - 跟踪尚未返回的请求批次
+    reg [ID_WIDTH-1:0] req_id_fifo[REQ_ID_FIFO_DEPTH];  // 请求批次FIFO
+    wire [ID_WIDTH-1:0] req_id_fifo_top;  // 请求批次FIFO顶部元素
+    reg [$clog2(REQ_ID_FIFO_DEPTH)-1:0] req_id_rd_ptr;  // 请求批次FIFO读指针
+    reg [$clog2(REQ_ID_FIFO_DEPTH)-1:0] req_id_wr_ptr;  // 请求批次FIFO写指针
+    reg [$clog2(REQ_ID_FIFO_DEPTH):0] req_id_fifo_count;  // 请求批次FIFO中数据数量
+    wire req_id_fifo_empty;  // 请求批次FIFO为空标志
+    wire req_id_fifo_full;  // 请求批次FIFO已满标志
+
     // 控制信号
     wire push_addr_fifo;  // 推入数据到地址FIFO
     wire pop_addr_fifo;  // 从地址FIFO读取数据
     wire push_inst_fifo;  // 推入数据到指令FIFO
     wire pop_inst_fifo;  // 从指令FIFO读取数据
+    wire push_req_id_fifo;  // 推入数据到请求批次FIFO
+    wire pop_req_id_fifo;  // 从请求批次FIFO读取数据
     wire same_cycle_resp;  // 同一周期响应
+    wire resp_accept;  // 接收到了AXI响应
+    wire resp_batch_match;  // 响应批次是否与当前批次匹配
     wire [1:0] addr_fifo_op;  // 地址FIFO操作类型: {push, pop}
     wire [1:0] inst_fifo_op;  // 指令FIFO操作类型: {push, pop}
-    wire rid_match;  // RID匹配信号
+    wire [1:0] req_id_fifo_op;  // 请求批次FIFO操作类型: {push, pop}
     wire read_hsked;  // 读握手完成
     wire valid_resp;  // 有效响应信号
 
@@ -117,18 +120,27 @@ module ifu_axi_master #(
     assign inst_fifo_empty = (inst_fifo_count == 0);
     assign inst_fifo_full = (inst_fifo_count == INST_FIFO_DEPTH);
 
-    // RID匹配检查
-    assign rid_match = (M_AXI_RID == arid_reg);
+    // 请求批次FIFO状态信号
+    assign req_id_fifo_empty = (req_id_fifo_count == 0);
+    assign req_id_fifo_full = (req_id_fifo_count == REQ_ID_FIFO_DEPTH);
+    assign req_id_fifo_top = req_id_fifo[req_id_rd_ptr];
 
-    assign read_hsked = M_AXI_RVALID && M_AXI_RREADY && !M_AXI_RRESP[1];
+    assign resp_accept = M_AXI_RVALID && M_AXI_RREADY;
 
-    assign valid_resp = read_hsked && rid_match;
+    assign read_hsked = resp_accept && !M_AXI_RRESP[1];
+
+    // 同一周期响应或FIFO头部批次与当前批次匹配，才认为是当前批次响应
+    assign resp_batch_match = same_cycle_resp ||
+                              (!req_id_fifo_empty && req_id_fifo_top == arid_reg);
+
+    assign valid_resp = read_hsked && resp_batch_match;
 
     // PC暂停信号输出 - 当指令FIFO不为空时需要暂停PC
-    assign pc_stall_o = (M_AXI_ARVALID && !M_AXI_ARREADY) || addr_fifo_full || !inst_fifo_empty;
+    assign pc_stall_o = (M_AXI_ARVALID && !M_AXI_ARREADY) || addr_fifo_full ||
+                        req_id_fifo_full || !inst_fifo_empty;
 
     // 同一周期响应检测
-    assign same_cycle_resp = M_AXI_ARVALID && M_AXI_ARREADY && valid_resp && addr_fifo_empty;
+    assign same_cycle_resp = M_AXI_ARVALID && M_AXI_ARREADY && resp_accept && req_id_fifo_empty;
 
     // 推入条件：收到有效地址响应且RID匹配且不是同一周期响应且FIFO未满
     assign push_addr_fifo = M_AXI_ARVALID && M_AXI_ARREADY && !same_cycle_resp && !addr_fifo_full;
@@ -149,24 +161,23 @@ module ifu_axi_master #(
     // 指令FIFO操作类型
     assign inst_fifo_op = {push_inst_fifo, pop_inst_fifo};
 
+    assign push_req_id_fifo = M_AXI_ARVALID && M_AXI_ARREADY && !same_cycle_resp &&
+                              !req_id_fifo_full;
+    assign pop_req_id_fifo = resp_accept && !same_cycle_resp && !req_id_fifo_empty;
+
+    // 请求批次FIFO操作类型
+    assign req_id_fifo_op = {push_req_id_fifo, pop_req_id_fifo};
+
     // I/O连接
     // 读地址通道
-    assign M_AXI_ARID = arid_reg;  // 使用ARID寄存器
     assign M_AXI_ARADDR = pc_i;  // 直接使用PC指针作为地址
-    assign M_AXI_ARLEN = C_M_AXI_BURST_LEN - 1;  // 突发长度
-    assign M_AXI_ARSIZE = $clog2((C_M_AXI_DATA_WIDTH / 8));  // 数据宽度
-    assign M_AXI_ARBURST = 2'b01;  // INCR类型突发
-    assign M_AXI_ARLOCK = 1'b0;
-    assign M_AXI_ARCACHE = 4'b0010;  // Normal Non-cacheable Non-bufferable
     assign M_AXI_ARPROT = 3'h0;
-    assign M_AXI_ARQOS = 4'h0;
-    assign M_AXI_ARUSER = 4'h0;
-    assign M_AXI_ARVALID = !stall_axi_i && !addr_fifo_full && inst_fifo_empty;
+    assign M_AXI_ARVALID = !stall_axi_i && !addr_fifo_full && !req_id_fifo_full && inst_fifo_empty;
     assign M_AXI_RREADY = !inst_fifo_full;  // 当指令FIFO未满时才接收数据
 
     // 读响应错误检测
     wire read_resp_error;
-    assign read_resp_error   = M_AXI_RREADY & M_AXI_RVALID & M_AXI_RRESP[1] & rid_match;
+    assign read_resp_error   = resp_accept & M_AXI_RRESP[1] & resp_batch_match;
     assign read_resp_error_o = error_reg;  // 输出错误状态
 
     // FIFO管理和ARID控制逻辑
@@ -178,13 +189,16 @@ module ifu_axi_master #(
             inst_rd_ptr     <= 0;
             inst_wr_ptr     <= 0;
             inst_fifo_count <= 0;
+            req_id_rd_ptr   <= 0;
+            req_id_wr_ptr   <= 0;
+            req_id_fifo_count <= 0;
             error_reg       <= 1'b0;
-            arid_reg        <= {C_M_AXI_ID_WIDTH{1'b0}};  // 初始化ARID
+            arid_reg        <= {ID_WIDTH{1'b0}};  // 初始化ARID
             stall_prev      <= 1'b0;
         end else begin
             stall_prev <= stall_axi_i;
 
-            // 跳转处理：翻转ARID，清空FIFO
+            // 跳转处理：翻转批次标识，清空已缓存指令和地址FIFO
             if (jump_flag_i) begin
                 arid_reg        <= arid_reg + 1;  // 循环切换ID
                 addr_rd_ptr     <= 0;
@@ -262,6 +276,33 @@ module ifu_axi_master #(
                     end
                 endcase
             end
+
+            // 请求批次FIFO管理：不受jump_flag_i控制
+            case (req_id_fifo_op)
+                2'b10: begin  // 只推入
+                    req_id_fifo[req_id_wr_ptr] <= arid_reg;
+                    req_id_wr_ptr <= req_id_wr_ptr + 1'd1;
+                    if (req_id_wr_ptr == REQ_ID_FIFO_DEPTH - 1) req_id_wr_ptr <= 0;
+                    req_id_fifo_count <= req_id_fifo_count + 1'd1;
+                end
+                2'b01: begin  // 只弹出
+                    if (req_id_fifo_count > 0) begin
+                        req_id_rd_ptr <= req_id_rd_ptr + 1'd1;
+                        if (req_id_rd_ptr == REQ_ID_FIFO_DEPTH - 1) req_id_rd_ptr <= 0;
+                        req_id_fifo_count <= req_id_fifo_count - 1'd1;
+                    end
+                end
+                2'b11: begin  // 同时推入和弹出
+                    req_id_fifo[req_id_wr_ptr] <= arid_reg;
+                    req_id_wr_ptr <= req_id_wr_ptr + 1'd1;
+                    if (req_id_wr_ptr == REQ_ID_FIFO_DEPTH - 1) req_id_wr_ptr <= 0;
+                    req_id_rd_ptr <= req_id_rd_ptr + 1'd1;
+                    if (req_id_rd_ptr == REQ_ID_FIFO_DEPTH - 1) req_id_rd_ptr <= 0;
+                end
+                default: begin  // 2'b00: 无操作
+                    // 保持当前状态
+                end
+            endcase
         end
     end
 
