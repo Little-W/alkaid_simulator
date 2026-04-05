@@ -31,13 +31,13 @@ module axi_pingpong_chan #(
     parameter int unsigned FIFO_PTR_WIDTH = $clog2(FIFO_DEPTH),
     parameter int unsigned FIFO_CNT_WIDTH = $clog2(FIFO_DEPTH + 1)
 ) (
-    input  wire                 clk,
-    input  wire                 rst_n,
-    input  wire                 in_valid,
-    output wire                 in_ready,
+    input  wire                  clk,
+    input  wire                  rst_n,
+    input  wire                  in_valid,
+    output wire                  in_ready,
     input  wire [DATA_WIDTH-1:0] in_data,
-    output wire                 out_valid,
-    input  wire                 out_ready,
+    output wire                  out_valid,
+    input  wire                  out_ready,
     output wire [DATA_WIDTH-1:0] out_data
 );
 
@@ -79,7 +79,7 @@ module axi_pingpong_chan #(
                     rd_ptr <= rd_ptr + 1'd1;
                 end
                 default: begin
-                    // 保持当前状态
+                    // hold
                 end
             endcase
         end
@@ -87,12 +87,7 @@ module axi_pingpong_chan #(
 
 endmodule
 
-//
-
-
-
-// AXI全通道乒乓buffer
-// 用于把AXI Master侧到Slave侧的组合路径切开
+// AXI-Lite全通道乒乓buffer
 module axi_pingpong_buffer #(
     parameter int C_AXI_ID_WIDTH   = 2,
     parameter int C_AXI_DATA_WIDTH = 32,
@@ -101,106 +96,62 @@ module axi_pingpong_buffer #(
     input wire clk,
     input wire rst_n,
 
-    // Slave侧输入接口（上游Master）
-    input  wire [  C_AXI_ID_WIDTH-1:0] S_AXI_AWID,
+    // Slave side (upstream)
     input  wire [C_AXI_ADDR_WIDTH-1:0] S_AXI_AWADDR,
-    input  wire [                 7:0] S_AXI_AWLEN,
-    input  wire [                 2:0] S_AXI_AWSIZE,
-    input  wire [                 1:0] S_AXI_AWBURST,
-    input  wire                        S_AXI_AWLOCK,
-    input  wire [                 3:0] S_AXI_AWCACHE,
-    input  wire [                 2:0] S_AXI_AWPROT,
-    input  wire [                 3:0] S_AXI_AWQOS,
-    input  wire [                 3:0] S_AXI_AWUSER,
+    input  wire [2:0]                  S_AXI_AWPROT,
     input  wire                        S_AXI_AWVALID,
     output wire                        S_AXI_AWREADY,
 
-    input  wire [    C_AXI_DATA_WIDTH-1:0] S_AXI_WDATA,
+    input  wire [C_AXI_DATA_WIDTH-1:0] S_AXI_WDATA,
     input  wire [(C_AXI_DATA_WIDTH/8)-1:0] S_AXI_WSTRB,
-    input  wire                            S_AXI_WLAST,
-    input  wire                            S_AXI_WVALID,
-    output wire                            S_AXI_WREADY,
+    input  wire                        S_AXI_WVALID,
+    output wire                        S_AXI_WREADY,
 
-    output wire [C_AXI_ID_WIDTH-1:0] S_AXI_BID,
-    output wire [               1:0] S_AXI_BRESP,
-    output wire                      S_AXI_BVALID,
-    input  wire                      S_AXI_BREADY,
+    output wire [1:0]                  S_AXI_BRESP,
+    output wire                        S_AXI_BVALID,
+    input  wire                        S_AXI_BREADY,
 
-    input  wire [  C_AXI_ID_WIDTH-1:0] S_AXI_ARID,
     input  wire [C_AXI_ADDR_WIDTH-1:0] S_AXI_ARADDR,
-    input  wire [                 7:0] S_AXI_ARLEN,
-    input  wire [                 2:0] S_AXI_ARSIZE,
-    input  wire [                 1:0] S_AXI_ARBURST,
-    input  wire                        S_AXI_ARLOCK,
-    input  wire [                 3:0] S_AXI_ARCACHE,
-    input  wire [                 2:0] S_AXI_ARPROT,
-    input  wire [                 3:0] S_AXI_ARQOS,
-    input  wire [                 3:0] S_AXI_ARUSER,
+    input  wire [2:0]                  S_AXI_ARPROT,
     input  wire                        S_AXI_ARVALID,
     output wire                        S_AXI_ARREADY,
 
-    output wire [  C_AXI_ID_WIDTH-1:0] S_AXI_RID,
     output wire [C_AXI_DATA_WIDTH-1:0] S_AXI_RDATA,
-    output wire [                 1:0] S_AXI_RRESP,
-    output wire                        S_AXI_RLAST,
-    output wire [                 3:0] S_AXI_RUSER,
+    output wire [1:0]                  S_AXI_RRESP,
     output wire                        S_AXI_RVALID,
     input  wire                        S_AXI_RREADY,
 
-    // Master侧输出接口（下游Slave）
-    output wire [  C_AXI_ID_WIDTH-1:0] M_AXI_AWID,
+    // Master side (downstream)
     output wire [C_AXI_ADDR_WIDTH-1:0] M_AXI_AWADDR,
-    output wire [                 7:0] M_AXI_AWLEN,
-    output wire [                 2:0] M_AXI_AWSIZE,
-    output wire [                 1:0] M_AXI_AWBURST,
-    output wire                        M_AXI_AWLOCK,
-    output wire [                 3:0] M_AXI_AWCACHE,
-    output wire [                 2:0] M_AXI_AWPROT,
-    output wire [                 3:0] M_AXI_AWQOS,
-    output wire [                 3:0] M_AXI_AWUSER,
+    output wire [2:0]                  M_AXI_AWPROT,
     output wire                        M_AXI_AWVALID,
     input  wire                        M_AXI_AWREADY,
 
-    output wire [    C_AXI_DATA_WIDTH-1:0] M_AXI_WDATA,
+    output wire [C_AXI_DATA_WIDTH-1:0] M_AXI_WDATA,
     output wire [(C_AXI_DATA_WIDTH/8)-1:0] M_AXI_WSTRB,
-    output wire                            M_AXI_WLAST,
-    output wire                            M_AXI_WVALID,
-    input  wire                            M_AXI_WREADY,
+    output wire                        M_AXI_WVALID,
+    input  wire                        M_AXI_WREADY,
 
-    input  wire [C_AXI_ID_WIDTH-1:0] M_AXI_BID,
-    input  wire [               1:0] M_AXI_BRESP,
-    input  wire                      M_AXI_BVALID,
-    output wire                      M_AXI_BREADY,
+    input  wire [1:0]                  M_AXI_BRESP,
+    input  wire                        M_AXI_BVALID,
+    output wire                        M_AXI_BREADY,
 
-    output wire [  C_AXI_ID_WIDTH-1:0] M_AXI_ARID,
     output wire [C_AXI_ADDR_WIDTH-1:0] M_AXI_ARADDR,
-    output wire [                 7:0] M_AXI_ARLEN,
-    output wire [                 2:0] M_AXI_ARSIZE,
-    output wire [                 1:0] M_AXI_ARBURST,
-    output wire                        M_AXI_ARLOCK,
-    output wire [                 3:0] M_AXI_ARCACHE,
-    output wire [                 2:0] M_AXI_ARPROT,
-    output wire [                 3:0] M_AXI_ARQOS,
-    output wire [                 3:0] M_AXI_ARUSER,
+    output wire [2:0]                  M_AXI_ARPROT,
     output wire                        M_AXI_ARVALID,
     input  wire                        M_AXI_ARREADY,
 
-    input  wire [  C_AXI_ID_WIDTH-1:0] M_AXI_RID,
     input  wire [C_AXI_DATA_WIDTH-1:0] M_AXI_RDATA,
-    input  wire [                 1:0] M_AXI_RRESP,
-    input  wire                        M_AXI_RLAST,
-    input  wire [                 3:0] M_AXI_RUSER,
+    input  wire [1:0]                  M_AXI_RRESP,
     input  wire                        M_AXI_RVALID,
     output wire                        M_AXI_RREADY
 );
 
-    localparam int unsigned AwChanWidth =
-        C_AXI_ID_WIDTH + C_AXI_ADDR_WIDTH + 8 + 3 + 2 + 1 + 4 + 3 + 4 + 4;
-    localparam int unsigned WChanWidth = C_AXI_DATA_WIDTH + (C_AXI_DATA_WIDTH / 8) + 1;
-    localparam int unsigned BChanWidth = C_AXI_ID_WIDTH + 2;
-    localparam int unsigned ArChanWidth =
-        C_AXI_ID_WIDTH + C_AXI_ADDR_WIDTH + 8 + 3 + 2 + 1 + 4 + 3 + 4 + 4;
-    localparam int unsigned RChanWidth = C_AXI_ID_WIDTH + C_AXI_DATA_WIDTH + 2 + 1 + 4;
+    localparam int unsigned AwChanWidth = C_AXI_ADDR_WIDTH + 3;
+    localparam int unsigned WChanWidth = C_AXI_DATA_WIDTH + (C_AXI_DATA_WIDTH / 8);
+    localparam int unsigned BChanWidth = 2;
+    localparam int unsigned ArChanWidth = C_AXI_ADDR_WIDTH + 3;
+    localparam int unsigned RChanWidth = C_AXI_DATA_WIDTH + 2;
 
     wire [AwChanWidth-1:0] s_aw_data;
     wire [AwChanWidth-1:0] m_aw_data;
@@ -214,48 +165,27 @@ module axi_pingpong_buffer #(
     wire [RChanWidth-1:0]  m_r_data;
 
     assign s_aw_data = {
-        S_AXI_AWID,
         S_AXI_AWADDR,
-        S_AXI_AWLEN,
-        S_AXI_AWSIZE,
-        S_AXI_AWBURST,
-        S_AXI_AWLOCK,
-        S_AXI_AWCACHE,
-        S_AXI_AWPROT,
-        S_AXI_AWQOS,
-        S_AXI_AWUSER
+        S_AXI_AWPROT
     };
 
     assign s_w_data = {
         S_AXI_WDATA,
-        S_AXI_WSTRB,
-        S_AXI_WLAST
+        S_AXI_WSTRB
     };
 
     assign s_ar_data = {
-        S_AXI_ARID,
         S_AXI_ARADDR,
-        S_AXI_ARLEN,
-        S_AXI_ARSIZE,
-        S_AXI_ARBURST,
-        S_AXI_ARLOCK,
-        S_AXI_ARCACHE,
-        S_AXI_ARPROT,
-        S_AXI_ARQOS,
-        S_AXI_ARUSER
+        S_AXI_ARPROT
     };
 
     assign m_b_data = {
-        M_AXI_BID,
         M_AXI_BRESP
     };
 
     assign m_r_data = {
-        M_AXI_RID,
         M_AXI_RDATA,
-        M_AXI_RRESP,
-        M_AXI_RLAST,
-        M_AXI_RUSER
+        M_AXI_RRESP
     };
 
     axi_pingpong_chan #(
@@ -324,49 +254,27 @@ module axi_pingpong_buffer #(
     );
 
     assign {
-        M_AXI_AWID,
         M_AXI_AWADDR,
-        M_AXI_AWLEN,
-        M_AXI_AWSIZE,
-        M_AXI_AWBURST,
-        M_AXI_AWLOCK,
-        M_AXI_AWCACHE,
-        M_AXI_AWPROT,
-        M_AXI_AWQOS,
-        M_AXI_AWUSER
+        M_AXI_AWPROT
     } = m_aw_data;
 
     assign {
         M_AXI_WDATA,
-        M_AXI_WSTRB,
-        M_AXI_WLAST
+        M_AXI_WSTRB
     } = m_w_data;
 
     assign {
-        S_AXI_BID,
         S_AXI_BRESP
     } = s_b_data;
 
     assign {
-        M_AXI_ARID,
         M_AXI_ARADDR,
-        M_AXI_ARLEN,
-        M_AXI_ARSIZE,
-        M_AXI_ARBURST,
-        M_AXI_ARLOCK,
-        M_AXI_ARCACHE,
-        M_AXI_ARPROT,
-        M_AXI_ARQOS,
-        M_AXI_ARUSER
+        M_AXI_ARPROT
     } = m_ar_data;
 
     assign {
-        S_AXI_RID,
         S_AXI_RDATA,
-        S_AXI_RRESP,
-        S_AXI_RLAST,
-        S_AXI_RUSER
+        S_AXI_RRESP
     } = s_r_data;
 
 endmodule
-

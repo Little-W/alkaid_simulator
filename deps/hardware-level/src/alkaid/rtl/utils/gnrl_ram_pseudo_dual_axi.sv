@@ -1,6 +1,6 @@
 /*         
  The MIT License (MIT)
-
+                                                                 
  Copyright © 2025 Yusen Wang @yusen.w@qq.com
                                                                          
  Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -24,15 +24,14 @@
 
 `include "defines.svh"
 
-// 带AXI接口的伪双端口RAM模块
+// 带AXI-Lite接口的伪双端口RAM模块
 module gnrl_ram_pseudo_dual_axi #(
     parameter ADDR_WIDTH = 16,  // 地址宽度参数
     parameter DATA_WIDTH = 32,  // 数据宽度参数
     parameter INIT_MEM = 1,  // 是否初始化内存，1表示初始化，0表示不初始化
     parameter INIT_FILE = "prog.mem",  // 初始化文件路径
 
-    // AXI接口参数
-    parameter integer C_S_AXI_ID_WIDTH   = 4,   // AXI ID宽度
+    // AXI-Lite接口参数
     parameter integer C_S_AXI_DATA_WIDTH = 32,  // AXI数据宽度
     parameter integer C_S_AXI_ADDR_WIDTH = 16   // AXI地址宽度
 ) (
@@ -41,13 +40,7 @@ module gnrl_ram_pseudo_dual_axi #(
     input wire S_AXI_ARESETN,
 
     // AXI写地址通道
-    input  wire [  C_S_AXI_ID_WIDTH-1:0] S_AXI_AWID,
     input  wire [C_S_AXI_ADDR_WIDTH-1:0] S_AXI_AWADDR,
-    input  wire [                   7:0] S_AXI_AWLEN,
-    input  wire [                   2:0] S_AXI_AWSIZE,
-    input  wire [                   1:0] S_AXI_AWBURST,
-    input  wire                          S_AXI_AWLOCK,
-    input  wire [                   3:0] S_AXI_AWCACHE,
     input  wire [                   2:0] S_AXI_AWPROT,
     input  wire                          S_AXI_AWVALID,
     output wire                          S_AXI_AWREADY,
@@ -55,33 +48,23 @@ module gnrl_ram_pseudo_dual_axi #(
     // AXI写数据通道
     input  wire [    C_S_AXI_DATA_WIDTH-1:0] S_AXI_WDATA,
     input  wire [(C_S_AXI_DATA_WIDTH/8)-1:0] S_AXI_WSTRB,
-    input  wire                              S_AXI_WLAST,
     input  wire                              S_AXI_WVALID,
     output wire                              S_AXI_WREADY,
 
     // AXI写响应通道
-    output wire [C_S_AXI_ID_WIDTH-1:0] S_AXI_BID,
-    output wire [                 1:0] S_AXI_BRESP,
-    output wire                        S_AXI_BVALID,
-    input  wire                        S_AXI_BREADY,
+    output wire [1:0] S_AXI_BRESP,
+    output wire       S_AXI_BVALID,
+    input  wire       S_AXI_BREADY,
 
     // AXI读地址通道
-    input  wire [  C_S_AXI_ID_WIDTH-1:0] S_AXI_ARID,
     input  wire [C_S_AXI_ADDR_WIDTH-1:0] S_AXI_ARADDR,
-    input  wire [                   7:0] S_AXI_ARLEN,
-    input  wire [                   2:0] S_AXI_ARSIZE,
-    input  wire [                   1:0] S_AXI_ARBURST,
-    input  wire                          S_AXI_ARLOCK,
-    input  wire [                   3:0] S_AXI_ARCACHE,
     input  wire [                   2:0] S_AXI_ARPROT,
     input  wire                          S_AXI_ARVALID,
     output wire                          S_AXI_ARREADY,
 
     // AXI读数据通道
-    output wire [  C_S_AXI_ID_WIDTH-1:0] S_AXI_RID,
     output wire [C_S_AXI_DATA_WIDTH-1:0] S_AXI_RDATA,
     output wire [                   1:0] S_AXI_RRESP,
-    output wire                          S_AXI_RLAST,
     output wire                          S_AXI_RVALID,
     input  wire                          S_AXI_RREADY
 );
@@ -98,7 +81,6 @@ module gnrl_ram_pseudo_dual_axi #(
     pdram_axi_controller #(
         .ADDR_WIDTH        (ADDR_WIDTH),
         .DATA_WIDTH        (DATA_WIDTH),
-        .C_S_AXI_ID_WIDTH  (C_S_AXI_ID_WIDTH),
         .C_S_AXI_DATA_WIDTH(C_S_AXI_DATA_WIDTH),
         .C_S_AXI_ADDR_WIDTH(C_S_AXI_ADDR_WIDTH)
     ) axi_controller_inst (
@@ -106,13 +88,7 @@ module gnrl_ram_pseudo_dual_axi #(
         .S_AXI_ARESETN(S_AXI_ARESETN),
 
         // AXI写地址通道
-        .S_AXI_AWID   (S_AXI_AWID),
         .S_AXI_AWADDR (S_AXI_AWADDR),
-        .S_AXI_AWLEN  (S_AXI_AWLEN),
-        .S_AXI_AWSIZE (S_AXI_AWSIZE),
-        .S_AXI_AWBURST(S_AXI_AWBURST),
-        .S_AXI_AWLOCK (S_AXI_AWLOCK),
-        .S_AXI_AWCACHE(S_AXI_AWCACHE),
         .S_AXI_AWPROT (S_AXI_AWPROT),
         .S_AXI_AWVALID(S_AXI_AWVALID),
         .S_AXI_AWREADY(S_AXI_AWREADY),
@@ -120,33 +96,23 @@ module gnrl_ram_pseudo_dual_axi #(
         // AXI写数据通道
         .S_AXI_WDATA (S_AXI_WDATA),
         .S_AXI_WSTRB (S_AXI_WSTRB),
-        .S_AXI_WLAST (S_AXI_WLAST),
         .S_AXI_WVALID(S_AXI_WVALID),
         .S_AXI_WREADY(S_AXI_WREADY),
 
         // AXI写响应通道
-        .S_AXI_BID   (S_AXI_BID),
         .S_AXI_BRESP (S_AXI_BRESP),
         .S_AXI_BVALID(S_AXI_BVALID),
         .S_AXI_BREADY(S_AXI_BREADY),
 
         // AXI读地址通道
-        .S_AXI_ARID   (S_AXI_ARID),
         .S_AXI_ARADDR (S_AXI_ARADDR),
-        .S_AXI_ARLEN  (S_AXI_ARLEN),
-        .S_AXI_ARSIZE (S_AXI_ARSIZE),
-        .S_AXI_ARBURST(S_AXI_ARBURST),
-        .S_AXI_ARLOCK (S_AXI_ARLOCK),
-        .S_AXI_ARCACHE(S_AXI_ARCACHE),
         .S_AXI_ARPROT (S_AXI_ARPROT),
         .S_AXI_ARVALID(S_AXI_ARVALID),
         .S_AXI_ARREADY(S_AXI_ARREADY),
 
         // AXI读数据通道
-        .S_AXI_RID   (S_AXI_RID),
         .S_AXI_RDATA (S_AXI_RDATA),
         .S_AXI_RRESP (S_AXI_RRESP),
-        .S_AXI_RLAST (S_AXI_RLAST),
         .S_AXI_RVALID(S_AXI_RVALID),
         .S_AXI_RREADY(S_AXI_RREADY),
 

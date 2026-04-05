@@ -74,58 +74,35 @@ module exu_lsu #(
 
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,
 
-    // AXI Master接口
+    // AXI-Lite Master接口
     // 写地址通道
-    output wire [    C_M_AXI_ID_WIDTH-1:0] M_AXI_AWID,
     output wire [  C_M_AXI_ADDR_WIDTH-1:0] M_AXI_AWADDR,
-    output wire [                     7:0] M_AXI_AWLEN,
-    output wire [                     2:0] M_AXI_AWSIZE,
-    output wire [                     1:0] M_AXI_AWBURST,
-    output wire                            M_AXI_AWLOCK,
-    output wire [                     3:0] M_AXI_AWCACHE,
     output wire [                     2:0] M_AXI_AWPROT,
-    output wire [                     3:0] M_AXI_AWQOS,
-    output wire [C_M_AXI_AWUSER_WIDTH-1:0] M_AXI_AWUSER,
     output wire                            M_AXI_AWVALID,
     input  wire                            M_AXI_AWREADY,
 
     // 写数据通道
     output wire [  C_M_AXI_DATA_WIDTH-1:0] M_AXI_WDATA,
     output wire [C_M_AXI_DATA_WIDTH/8-1:0] M_AXI_WSTRB,
-    output wire                            M_AXI_WLAST,
-    output wire [ C_M_AXI_WUSER_WIDTH-1:0] M_AXI_WUSER,
     output wire                            M_AXI_WVALID,
     input  wire                            M_AXI_WREADY,
 
     // 写响应通道
-    input  wire [   C_M_AXI_ID_WIDTH-1:0] M_AXI_BID,
     input  wire [                    1:0] M_AXI_BRESP,
-    input  wire [C_M_AXI_BUSER_WIDTH-1:0] M_AXI_BUSER,
     input  wire                           M_AXI_BVALID,
     output wire                           M_AXI_BREADY,
 
     // 读地址通道
-    output wire [    C_M_AXI_ID_WIDTH-1:0] M_AXI_ARID,
     output wire [  C_M_AXI_ADDR_WIDTH-1:0] M_AXI_ARADDR,
-    output wire [                     7:0] M_AXI_ARLEN,
-    output wire [                     2:0] M_AXI_ARSIZE,
-    output wire [                     1:0] M_AXI_ARBURST,
-    output wire                            M_AXI_ARLOCK,
-    output wire [                     3:0] M_AXI_ARCACHE,
     output wire [                     2:0] M_AXI_ARPROT,
-    output wire [                     3:0] M_AXI_ARQOS,
-    output wire [C_M_AXI_ARUSER_WIDTH-1:0] M_AXI_ARUSER,
     output wire                            M_AXI_ARVALID,
     input  wire                            M_AXI_ARREADY,
 
     // 读数据通道
-    input  wire [   C_M_AXI_ID_WIDTH-1:0] M_AXI_RID,
     input  wire [ C_M_AXI_DATA_WIDTH-1:0] M_AXI_RDATA,
-    input  wire [                    1:0] M_AXI_RRESP,
-    input  wire                           M_AXI_RLAST,
-    input  wire [C_M_AXI_RUSER_WIDTH-1:0] M_AXI_RUSER,
-    input  wire                           M_AXI_RVALID,
-    output wire                           M_AXI_RREADY
+    input  wire [                   1:0] M_AXI_RRESP,
+    input  wire                          M_AXI_RVALID,
+    output wire                          M_AXI_RREADY
 );
     // 内部信号定义
     wire [1:0] mem_addr_index;
@@ -591,39 +568,21 @@ module exu_lsu #(
     assign axi_bready    = 1'b1;  // 始终准备接收写响应
 
     // 写地址通道 - 使用effective信号，添加write_fifo_full阻塞
-    assign M_AXI_AWID    = 'b0;
     assign M_AXI_AWADDR  = effective_mem_addr_i;
-    assign M_AXI_AWLEN   = 8'b0;  // 单次传输
-    assign M_AXI_AWSIZE  = 3'b010;  // 4字节
-    assign M_AXI_AWBURST = 2'b01;  // INCR
-    assign M_AXI_AWLOCK  = 1'b0;
-    assign M_AXI_AWCACHE = 4'b0010;
     assign M_AXI_AWPROT  = 3'h0;
-    assign M_AXI_AWQOS   = 4'h0;
-    assign M_AXI_AWUSER  = 'b1;
     assign M_AXI_AWVALID = write_req_valid && !write_fifo_full;  // 写FIFO满时不发送写请求
 
     // 写数据通道
     assign M_AXI_WDATA   = mem_wdata_out;
     assign M_AXI_WSTRB   = mem_wmask_out;
-    assign M_AXI_WLAST   = 1'b1;  // 每次写入一组数据，Burst长度为1
-    assign M_AXI_WUSER   = 'b0;
     assign M_AXI_WVALID  = write_req_valid || !write_fifo_empty;
 
     // 写响应通道
     assign M_AXI_BREADY  = axi_bready;
 
     // 读地址通道 - 使用effective信号，添加read_fifo_full阻塞
-    assign M_AXI_ARID    = 'b0;  // ARID固定为0,使用顺序Outstanding
     assign M_AXI_ARADDR  = effective_mem_addr_i;
-    assign M_AXI_ARLEN   = 8'b0;  // 单次传输
-    assign M_AXI_ARSIZE  = 3'b010;  // 4字节
-    assign M_AXI_ARBURST = 2'b01;  // INCR
-    assign M_AXI_ARLOCK  = 1'b0;
-    assign M_AXI_ARCACHE = 4'b0010;
     assign M_AXI_ARPROT  = 3'h0;
-    assign M_AXI_ARQOS   = 4'h0;
-    assign M_AXI_ARUSER  = 'b1;
     assign M_AXI_ARVALID = read_req_valid && !read_fifo_full;  // 读FIFO满时不发送读请求
 
     // 读数据通道

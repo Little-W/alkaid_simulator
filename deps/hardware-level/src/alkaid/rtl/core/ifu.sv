@@ -42,26 +42,15 @@ module ifu (
     output wire                        is_pred_branch_o,   // 添加预测分支指令标志输出
     output wire                        inst_valid_o,       // 添加指令有效信号输出
 
-    // AXI接口
+    // AXI-Lite接口
     // AXI读地址通道
-    output wire [   `BUS_ID_WIDTH-1:0] M_AXI_ARID,     // 使用BUS_ID_WIDTH定义宽度
     output wire [`INST_ADDR_WIDTH-1:0] M_AXI_ARADDR,
-    output wire [                 7:0] M_AXI_ARLEN,
-    output wire [                 2:0] M_AXI_ARSIZE,
-    output wire [                 1:0] M_AXI_ARBURST,
-    output wire                        M_AXI_ARLOCK,
-    output wire [                 3:0] M_AXI_ARCACHE,
     output wire [                 2:0] M_AXI_ARPROT,
-    output wire [                 3:0] M_AXI_ARQOS,
-    output wire [                 3:0] M_AXI_ARUSER,
     output wire                        M_AXI_ARVALID,
     input  wire                        M_AXI_ARREADY,
     // AXI读数据通道
-    input  wire [   `BUS_ID_WIDTH-1:0] M_AXI_RID,
     input  wire [`INST_DATA_WIDTH-1:0] M_AXI_RDATA,
     input  wire [                 1:0] M_AXI_RRESP,
-    input  wire                        M_AXI_RLAST,
-    input  wire [                 3:0] M_AXI_RUSER,
     input  wire                        M_AXI_RVALID,
     output wire                        M_AXI_RREADY
 );
@@ -149,26 +138,15 @@ module ifu (
         .inst_valid_o     (inst_valid),         // 连接指令有效信号输出
         .pc_stall_o       (axi_pc_stall),       // 连接PC暂停信号输出
 
-        // AXI读地址通道
-        .M_AXI_ARID   (M_AXI_ARID),
+        // AXI-Lite读地址通道
         .M_AXI_ARADDR (M_AXI_ARADDR),
-        .M_AXI_ARLEN  (M_AXI_ARLEN),
-        .M_AXI_ARSIZE (M_AXI_ARSIZE),
-        .M_AXI_ARBURST(M_AXI_ARBURST),
-        .M_AXI_ARLOCK (M_AXI_ARLOCK),
-        .M_AXI_ARCACHE(M_AXI_ARCACHE),
         .M_AXI_ARPROT (M_AXI_ARPROT),
-        .M_AXI_ARQOS  (M_AXI_ARQOS),
-        .M_AXI_ARUSER (M_AXI_ARUSER),
         .M_AXI_ARVALID(M_AXI_ARVALID),
         .M_AXI_ARREADY(M_AXI_ARREADY),
 
-        // AXI读数据通道
-        .M_AXI_RID   (M_AXI_RID),
+        // AXI-Lite读数据通道
         .M_AXI_RDATA (M_AXI_RDATA),
         .M_AXI_RRESP (M_AXI_RRESP),
-        .M_AXI_RLAST (M_AXI_RLAST),
-        .M_AXI_RUSER (M_AXI_RUSER),
         .M_AXI_RVALID(M_AXI_RVALID),
         .M_AXI_RREADY(M_AXI_RREADY)
     );

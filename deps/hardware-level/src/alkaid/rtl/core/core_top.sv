@@ -61,68 +61,34 @@ module core_top (
     output wire [`REG_DATA_WIDTH-1:0]       clint_csr_mie_o,
     input  wire [                      7:0] irq_sources,      // 中断ID
 
-    // M0 AXI接口 - IFU指令获取
-    output wire [`BUS_ID_WIDTH-1:0]         M0_AXI_ARID,
+    // M0 AXI-Lite接口 - IFU指令获取
     output wire [`INST_ADDR_WIDTH-1:0]      M0_AXI_ARADDR,
-    output wire [7:0]                       M0_AXI_ARLEN,
-    output wire [2:0]                       M0_AXI_ARSIZE,
-    output wire [1:0]                       M0_AXI_ARBURST,
-    output wire                             M0_AXI_ARLOCK,
-    output wire [3:0]                       M0_AXI_ARCACHE,
     output wire [2:0]                       M0_AXI_ARPROT,
-    output wire [3:0]                       M0_AXI_ARQOS,
-    output wire [3:0]                       M0_AXI_ARUSER,
     output wire                             M0_AXI_ARVALID,
     input  wire                             M0_AXI_ARREADY,
-    input  wire [`BUS_ID_WIDTH-1:0]         M0_AXI_RID,
     input  wire [`INST_DATA_WIDTH-1:0]      M0_AXI_RDATA,
     input  wire [1:0]                       M0_AXI_RRESP,
-    input  wire                             M0_AXI_RLAST,
-    input  wire [3:0]                       M0_AXI_RUSER,
     input  wire                             M0_AXI_RVALID,
     output wire                             M0_AXI_RREADY,
 
-    // M1 AXI接口 - EXU数据访问
-    output wire [`BUS_ID_WIDTH-1:0]         M1_AXI_AWID,
+    // M1 AXI-Lite接口 - EXU数据访问
     output wire [31:0]                      M1_AXI_AWADDR,
-    output wire [7:0]                       M1_AXI_AWLEN,
-    output wire [2:0]                       M1_AXI_AWSIZE,
-    output wire [1:0]                       M1_AXI_AWBURST,
-    output wire                             M1_AXI_AWLOCK,
-    output wire [3:0]                       M1_AXI_AWCACHE,
     output wire [2:0]                       M1_AXI_AWPROT,
-    output wire [3:0]                       M1_AXI_AWQOS,
-    output wire                             M1_AXI_AWUSER,
     output wire                             M1_AXI_AWVALID,
     input  wire                             M1_AXI_AWREADY,
     output wire [31:0]                      M1_AXI_WDATA,
     output wire [3:0]                       M1_AXI_WSTRB,
-    output wire                             M1_AXI_WLAST,
-    output wire                             M1_AXI_WUSER,
     output wire                             M1_AXI_WVALID,
     input  wire                             M1_AXI_WREADY,
-    input  wire [`BUS_ID_WIDTH-1:0]         M1_AXI_BID,
     input  wire [1:0]                       M1_AXI_BRESP,
-    input  wire                             M1_AXI_BUSER,
     input  wire                             M1_AXI_BVALID,
     output wire                             M1_AXI_BREADY,
-    output wire [`BUS_ID_WIDTH-1:0]         M1_AXI_ARID,
     output wire [31:0]                      M1_AXI_ARADDR,
-    output wire [7:0]                       M1_AXI_ARLEN,
-    output wire [2:0]                       M1_AXI_ARSIZE,
-    output wire [1:0]                       M1_AXI_ARBURST,
-    output wire                             M1_AXI_ARLOCK,
-    output wire [3:0]                       M1_AXI_ARCACHE,
     output wire [2:0]                       M1_AXI_ARPROT,
-    output wire [3:0]                       M1_AXI_ARQOS,
-    output wire                             M1_AXI_ARUSER,
     output wire                             M1_AXI_ARVALID,
     input  wire                             M1_AXI_ARREADY,
-    input  wire [`BUS_ID_WIDTH-1:0]         M1_AXI_RID,
     input  wire [31:0]                      M1_AXI_RDATA,
     input  wire [1:0]                       M1_AXI_RRESP,
-    input  wire                             M1_AXI_RLAST,
-    input  wire                             M1_AXI_RUSER,
     input  wire                             M1_AXI_RVALID,
     output wire                             M1_AXI_RREADY,
 
@@ -409,26 +375,15 @@ module core_top (
         .is_pred_branch_o (if_is_pred_branch_o),    // 连接预测分支信号输出
         .inst_valid_o     (if_inst_valid_o),        // 添加指令有效信号输出
 
-        // AXI接口
-        .M_AXI_ARID   (M0_AXI_ARID),
-        .M_AXI_ARADDR (M0_AXI_ARADDR),
-        .M_AXI_ARLEN  (M0_AXI_ARLEN),
-        .M_AXI_ARSIZE (M0_AXI_ARSIZE),
-        .M_AXI_ARBURST(M0_AXI_ARBURST),
-        .M_AXI_ARLOCK (M0_AXI_ARLOCK),
-        .M_AXI_ARCACHE(M0_AXI_ARCACHE),
-        .M_AXI_ARPROT (M0_AXI_ARPROT),
-        .M_AXI_ARQOS  (M0_AXI_ARQOS),
-        .M_AXI_ARUSER (M0_AXI_ARUSER),
-        .M_AXI_ARVALID(M0_AXI_ARVALID),
-        .M_AXI_ARREADY(M0_AXI_ARREADY),
-        .M_AXI_RID    (M0_AXI_RID),
-        .M_AXI_RDATA  (M0_AXI_RDATA),
-        .M_AXI_RRESP  (M0_AXI_RRESP),
-        .M_AXI_RLAST  (M0_AXI_RLAST),
-        .M_AXI_RUSER  (M0_AXI_RUSER),
-        .M_AXI_RVALID (M0_AXI_RVALID),
-        .M_AXI_RREADY (M0_AXI_RREADY)
+        // AXI-Lite接口
+        .M_AXI_ARADDR      (M0_AXI_ARADDR),
+        .M_AXI_ARPROT      (M0_AXI_ARPROT),
+        .M_AXI_ARVALID     (M0_AXI_ARVALID),
+        .M_AXI_ARREADY     (M0_AXI_ARREADY),
+        .M_AXI_RDATA       (M0_AXI_RDATA),
+        .M_AXI_RRESP       (M0_AXI_RRESP),
+        .M_AXI_RVALID      (M0_AXI_RVALID),
+        .M_AXI_RREADY      (M0_AXI_RREADY)
     );
 
     // ctrl模块例化 - 修改使用来自dispatch的HDU暂停信号
@@ -508,7 +463,7 @@ module core_top (
         // rs1/rs2读使能信号输出
         .rs1_re_o        (idu_rs1_re_o),
         .rs2_re_o        (idu_rs2_re_o),
-        .ex_info_bus_o   (idu_ex_info_bus_o),     // 
+        .ex_info_bus_o   (idu_ex_info_bus_o),
         .irs_stall_flag_o(idu_irs_stall_flag_o)
     );
 
@@ -796,47 +751,24 @@ module core_top (
         .exu_op_mret_o  (exu_mret_o),
 
         .misaligned_fetch_o(misaligned_fetch_o),  // misaligned fetch信号输出
-        // 添加AXI接口连接 - 保持不变
-        .M_AXI_AWID        (M1_AXI_AWID),
+        // 添加AXI-Lite接口连接
         .M_AXI_AWADDR      (M1_AXI_AWADDR),
-        .M_AXI_AWLEN       (M1_AXI_AWLEN),
-        .M_AXI_AWSIZE      (M1_AXI_AWSIZE),
-        .M_AXI_AWBURST     (M1_AXI_AWBURST),
-        .M_AXI_AWLOCK      (M1_AXI_AWLOCK),
-        .M_AXI_AWCACHE     (M1_AXI_AWCACHE),
         .M_AXI_AWPROT      (M1_AXI_AWPROT),
-        .M_AXI_AWQOS       (M1_AXI_AWQOS),
-        .M_AXI_AWUSER      (M1_AXI_AWUSER),
         .M_AXI_AWVALID     (M1_AXI_AWVALID),
         .M_AXI_AWREADY     (M1_AXI_AWREADY),
         .M_AXI_WDATA       (M1_AXI_WDATA),
         .M_AXI_WSTRB       (M1_AXI_WSTRB),
-        .M_AXI_WLAST       (M1_AXI_WLAST),
-        .M_AXI_WUSER       (M1_AXI_WUSER),
         .M_AXI_WVALID      (M1_AXI_WVALID),
         .M_AXI_WREADY      (M1_AXI_WREADY),
-        .M_AXI_BID         (M1_AXI_BID),
         .M_AXI_BRESP       (M1_AXI_BRESP),
-        .M_AXI_BUSER       (M1_AXI_BUSER),
         .M_AXI_BVALID      (M1_AXI_BVALID),
         .M_AXI_BREADY      (M1_AXI_BREADY),
-        .M_AXI_ARID        (M1_AXI_ARID),
         .M_AXI_ARADDR      (M1_AXI_ARADDR),
-        .M_AXI_ARLEN       (M1_AXI_ARLEN),
-        .M_AXI_ARSIZE      (M1_AXI_ARSIZE),
-        .M_AXI_ARBURST     (M1_AXI_ARBURST),
-        .M_AXI_ARLOCK      (M1_AXI_ARLOCK),
-        .M_AXI_ARCACHE     (M1_AXI_ARCACHE),
         .M_AXI_ARPROT      (M1_AXI_ARPROT),
-        .M_AXI_ARQOS       (M1_AXI_ARQOS),
-        .M_AXI_ARUSER      (M1_AXI_ARUSER),
         .M_AXI_ARVALID     (M1_AXI_ARVALID),
         .M_AXI_ARREADY     (M1_AXI_ARREADY),
-        .M_AXI_RID         (M1_AXI_RID),
         .M_AXI_RDATA       (M1_AXI_RDATA),
         .M_AXI_RRESP       (M1_AXI_RRESP),
-        .M_AXI_RLAST       (M1_AXI_RLAST),
-        .M_AXI_RUSER       (M1_AXI_RUSER),
         .M_AXI_RVALID      (M1_AXI_RVALID),
         .M_AXI_RREADY      (M1_AXI_RREADY)
     );
