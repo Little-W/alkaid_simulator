@@ -133,46 +133,6 @@ module alioth_soc_top (
     wire                        M1_AXI_RVALID;
     wire                        M1_AXI_RREADY;
 
-    wire [                31:0] ICACHE_AXI_AWADDR;
-    wire [                 2:0] ICACHE_AXI_AWPROT;
-    wire                        ICACHE_AXI_AWVALID;
-    wire                        ICACHE_AXI_AWREADY;
-    wire [                31:0] ICACHE_AXI_WDATA;
-    wire [                 3:0] ICACHE_AXI_WSTRB;
-    wire                        ICACHE_AXI_WVALID;
-    wire                        ICACHE_AXI_WREADY;
-    wire [                 1:0] ICACHE_AXI_BRESP;
-    wire                        ICACHE_AXI_BVALID;
-    wire                        ICACHE_AXI_BREADY;
-    wire [                31:0] ICACHE_AXI_ARADDR;
-    wire [                 2:0] ICACHE_AXI_ARPROT;
-    wire                        ICACHE_AXI_ARVALID;
-    wire                        ICACHE_AXI_ARREADY;
-    wire [                31:0] ICACHE_AXI_RDATA;
-    wire [                 1:0] ICACHE_AXI_RRESP;
-    wire                        ICACHE_AXI_RVALID;
-    wire                        ICACHE_AXI_RREADY;
-
-    wire [                31:0] DCACHE_AXI_AWADDR;
-    wire [                 2:0] DCACHE_AXI_AWPROT;
-    wire                        DCACHE_AXI_AWVALID;
-    wire                        DCACHE_AXI_AWREADY;
-    wire [                31:0] DCACHE_AXI_WDATA;
-    wire [                 3:0] DCACHE_AXI_WSTRB;
-    wire                        DCACHE_AXI_WVALID;
-    wire                        DCACHE_AXI_WREADY;
-    wire [                 1:0] DCACHE_AXI_BRESP;
-    wire                        DCACHE_AXI_BVALID;
-    wire                        DCACHE_AXI_BREADY;
-    wire [                31:0] DCACHE_AXI_ARADDR;
-    wire [                 2:0] DCACHE_AXI_ARPROT;
-    wire                        DCACHE_AXI_ARVALID;
-    wire                        DCACHE_AXI_ARREADY;
-    wire [                31:0] DCACHE_AXI_RDATA;
-    wire [                 1:0] DCACHE_AXI_RRESP;
-    wire                        DCACHE_AXI_RVALID;
-    wire                        DCACHE_AXI_RREADY;
-
     // IMEM/DMEM AXI-Lite接口信号定义
     wire [                31:0] IMEM_AXI_AWADDR;
     wire [                 2:0] IMEM_AXI_AWPROT;
@@ -329,7 +289,6 @@ module alioth_soc_top (
         .OM1_AXI_RRESP  (OM1_AXI_RRESP),
         .OM1_AXI_RVALID (OM1_AXI_RVALID),
         .OM1_AXI_RREADY (OM1_AXI_RREADY),
-
         // OM2 AXI-Lite
         .OM2_AXI_ACLK   (OM2_AXI_ACLK),
         .OM2_AXI_ARESETN(OM2_AXI_ARESETN),
@@ -352,100 +311,6 @@ module alioth_soc_top (
         .OM2_AXI_RRESP  (OM2_AXI_RRESP),
         .OM2_AXI_RVALID (OM2_AXI_RVALID),
         .OM2_AXI_RREADY (OM2_AXI_RREADY)
-    );
-
-    axi_lite_wb_cache_4way #(
-        .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
-        .C_S_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH),
-        .UNCACHE_ENABLE(1'b0)
-    ) u_icache (
-        .S_AXI_ACLK   (clk),
-        .S_AXI_ARESETN(rst_n),
-        .S_AXI_AWADDR ('0),
-        .S_AXI_AWPROT  ('0),
-        .S_AXI_AWVALID (1'b0),
-        .S_AXI_AWREADY (),
-        .S_AXI_WDATA   ('0),
-        .S_AXI_WSTRB   ('0),
-        .S_AXI_WVALID  (1'b0),
-        .S_AXI_WREADY  (),
-        .S_AXI_BRESP   (),
-        .S_AXI_BVALID  (),
-        .S_AXI_BREADY  (1'b0),
-        .S_AXI_ARADDR  (M0_AXI_ARADDR),
-        .S_AXI_ARPROT  (M0_AXI_ARPROT),
-        .S_AXI_ARVALID (M0_AXI_ARVALID),
-        .S_AXI_ARREADY (M0_AXI_ARREADY),
-        .S_AXI_RDATA   (M0_AXI_RDATA),
-        .S_AXI_RRESP   (M0_AXI_RRESP),
-        .S_AXI_RVALID  (M0_AXI_RVALID),
-        .S_AXI_RREADY  (M0_AXI_RREADY),
-        .M_AXI_AWADDR  (ICACHE_AXI_AWADDR),
-        .M_AXI_AWPROT  (ICACHE_AXI_AWPROT),
-        .M_AXI_AWVALID (ICACHE_AXI_AWVALID),
-        .M_AXI_AWREADY (ICACHE_AXI_AWREADY),
-        .M_AXI_WDATA   (ICACHE_AXI_WDATA),
-        .M_AXI_WSTRB   (ICACHE_AXI_WSTRB),
-        .M_AXI_WVALID  (ICACHE_AXI_WVALID),
-        .M_AXI_WREADY  (ICACHE_AXI_WREADY),
-        .M_AXI_BRESP   (ICACHE_AXI_BRESP),
-        .M_AXI_BVALID  (ICACHE_AXI_BVALID),
-        .M_AXI_BREADY  (ICACHE_AXI_BREADY),
-        .M_AXI_ARADDR  (ICACHE_AXI_ARADDR),
-        .M_AXI_ARPROT  (ICACHE_AXI_ARPROT),
-        .M_AXI_ARVALID (ICACHE_AXI_ARVALID),
-        .M_AXI_ARREADY (ICACHE_AXI_ARREADY),
-        .M_AXI_RDATA   (ICACHE_AXI_RDATA),
-        .M_AXI_RRESP   (ICACHE_AXI_RRESP),
-        .M_AXI_RVALID  (ICACHE_AXI_RVALID),
-        .M_AXI_RREADY  (ICACHE_AXI_RREADY)
-    );
-
-    axi_lite_wb_cache_4way #(
-        .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
-        .C_S_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH),
-        .UNCACHE_ENABLE(1'b0)
-    ) u_dcache (
-        .S_AXI_ACLK   (clk),
-        .S_AXI_ARESETN(rst_n),
-        .S_AXI_AWADDR (M1_AXI_AWADDR),
-        .S_AXI_AWPROT (M1_AXI_AWPROT),
-        .S_AXI_AWVALID(M1_AXI_AWVALID),
-        .S_AXI_AWREADY(M1_AXI_AWREADY),
-        .S_AXI_WDATA  (M1_AXI_WDATA),
-        .S_AXI_WSTRB  (M1_AXI_WSTRB),
-        .S_AXI_WVALID (M1_AXI_WVALID),
-        .S_AXI_WREADY (M1_AXI_WREADY),
-        .S_AXI_BRESP  (M1_AXI_BRESP),
-        .S_AXI_BVALID (M1_AXI_BVALID),
-        .S_AXI_BREADY (M1_AXI_BREADY),
-        .S_AXI_ARADDR (M1_AXI_ARADDR),
-        .S_AXI_ARPROT (M1_AXI_ARPROT),
-        .S_AXI_ARVALID(M1_AXI_ARVALID),
-        .S_AXI_ARREADY(M1_AXI_ARREADY),
-        .S_AXI_RDATA  (M1_AXI_RDATA),
-        .S_AXI_RRESP  (M1_AXI_RRESP),
-        .S_AXI_RVALID (M1_AXI_RVALID),
-        .S_AXI_RREADY (M1_AXI_RREADY),
-        .M_AXI_AWADDR (DCACHE_AXI_AWADDR),
-        .M_AXI_AWPROT (DCACHE_AXI_AWPROT),
-        .M_AXI_AWVALID(DCACHE_AXI_AWVALID),
-        .M_AXI_AWREADY(DCACHE_AXI_AWREADY),
-        .M_AXI_WDATA  (DCACHE_AXI_WDATA),
-        .M_AXI_WSTRB  (DCACHE_AXI_WSTRB),
-        .M_AXI_WVALID (DCACHE_AXI_WVALID),
-        .M_AXI_WREADY (DCACHE_AXI_WREADY),
-        .M_AXI_BRESP  (DCACHE_AXI_BRESP),
-        .M_AXI_BVALID (DCACHE_AXI_BVALID),
-        .M_AXI_BREADY (DCACHE_AXI_BREADY),
-        .M_AXI_ARADDR (DCACHE_AXI_ARADDR),
-        .M_AXI_ARPROT (DCACHE_AXI_ARPROT),
-        .M_AXI_ARVALID(DCACHE_AXI_ARVALID),
-        .M_AXI_ARREADY(DCACHE_AXI_ARREADY),
-        .M_AXI_RDATA  (DCACHE_AXI_RDATA),
-        .M_AXI_RRESP  (DCACHE_AXI_RRESP),
-        .M_AXI_RVALID (DCACHE_AXI_RVALID),
-        .M_AXI_RREADY (DCACHE_AXI_RREADY)
     );
 
     // 外部CLINT模块例化
@@ -674,36 +539,36 @@ module alioth_soc_top (
         .clk  (clk),
         .rst_n(rst_n),
 
-        // M0 AXI-Lite接口 (icache)
-        .M0_AXI_ARADDR (ICACHE_AXI_ARADDR),
-        .M0_AXI_ARPROT (ICACHE_AXI_ARPROT),
-        .M0_AXI_ARVALID(ICACHE_AXI_ARVALID),
-        .M0_AXI_ARREADY(ICACHE_AXI_ARREADY),
-        .M0_AXI_RDATA  (ICACHE_AXI_RDATA),
-        .M0_AXI_RRESP  (ICACHE_AXI_RRESP),
-        .M0_AXI_RVALID (ICACHE_AXI_RVALID),
-        .M0_AXI_RREADY (ICACHE_AXI_RREADY),
+        // M0 AXI-Lite接口 (IFU)
+        .M0_AXI_ARADDR (M0_AXI_ARADDR),
+        .M0_AXI_ARPROT (M0_AXI_ARPROT),
+        .M0_AXI_ARVALID(M0_AXI_ARVALID),
+        .M0_AXI_ARREADY(M0_AXI_ARREADY),
+        .M0_AXI_RDATA  (M0_AXI_RDATA),
+        .M0_AXI_RRESP  (M0_AXI_RRESP),
+        .M0_AXI_RVALID (M0_AXI_RVALID),
+        .M0_AXI_RREADY (M0_AXI_RREADY),
 
-        // M1 AXI-Lite接口 (dcache)
-        .M1_AXI_AWADDR (DCACHE_AXI_AWADDR),
-        .M1_AXI_AWPROT (DCACHE_AXI_AWPROT),
-        .M1_AXI_AWVALID(DCACHE_AXI_AWVALID),
-        .M1_AXI_AWREADY(DCACHE_AXI_AWREADY),
-        .M1_AXI_WDATA  (DCACHE_AXI_WDATA),
-        .M1_AXI_WSTRB  (DCACHE_AXI_WSTRB),
-        .M1_AXI_WVALID (DCACHE_AXI_WVALID),
-        .M1_AXI_WREADY (DCACHE_AXI_WREADY),
-        .M1_AXI_BRESP  (DCACHE_AXI_BRESP),
-        .M1_AXI_BVALID (DCACHE_AXI_BVALID),
-        .M1_AXI_BREADY (DCACHE_AXI_BREADY),
-        .M1_AXI_ARADDR (DCACHE_AXI_ARADDR),
-        .M1_AXI_ARPROT (DCACHE_AXI_ARPROT),
-        .M1_AXI_ARVALID(DCACHE_AXI_ARVALID),
-        .M1_AXI_ARREADY(DCACHE_AXI_ARREADY),
-        .M1_AXI_RDATA  (DCACHE_AXI_RDATA),
-        .M1_AXI_RRESP  (DCACHE_AXI_RRESP),
-        .M1_AXI_RVALID (DCACHE_AXI_RVALID),
-        .M1_AXI_RREADY (DCACHE_AXI_RREADY),
+        // M1 AXI-Lite接口 (EXU)
+        .M1_AXI_AWADDR (M1_AXI_AWADDR),
+        .M1_AXI_AWPROT (M1_AXI_AWPROT),
+        .M1_AXI_AWVALID(M1_AXI_AWVALID),
+        .M1_AXI_AWREADY(M1_AXI_AWREADY),
+        .M1_AXI_WDATA  (M1_AXI_WDATA),
+        .M1_AXI_WSTRB  (M1_AXI_WSTRB),
+        .M1_AXI_WVALID (M1_AXI_WVALID),
+        .M1_AXI_WREADY (M1_AXI_WREADY),
+        .M1_AXI_BRESP  (M1_AXI_BRESP),
+        .M1_AXI_BVALID (M1_AXI_BVALID),
+        .M1_AXI_BREADY (M1_AXI_BREADY),
+        .M1_AXI_ARADDR (M1_AXI_ARADDR),
+        .M1_AXI_ARPROT (M1_AXI_ARPROT),
+        .M1_AXI_ARVALID(M1_AXI_ARVALID),
+        .M1_AXI_ARREADY(M1_AXI_ARREADY),
+        .M1_AXI_RDATA  (M1_AXI_RDATA),
+        .M1_AXI_RRESP  (M1_AXI_RRESP),
+        .M1_AXI_RVALID (M1_AXI_RVALID),
+        .M1_AXI_RREADY (M1_AXI_RREADY),
 
         // IMEM AXI-Lite接口
         .IMEM_AXI_AWADDR (IMEM_AXI_AWADDR),
