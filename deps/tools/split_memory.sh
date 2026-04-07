@@ -1,4 +1,13 @@
 #!/bin/bash
+# Wrapper to call the Python split_memory.py provided in the same folder.
+DIR="$(cd "$(dirname "$0")" && pwd)"
+PY="$DIR/split_memory.py"
+if [ ! -f "$PY" ]; then
+    echo "Error: $PY not found"
+    exit 1
+fi
+python3 "$PY" "$@"
+#!/bin/bash
 
 # 内存分割脚本 - 将.verilog文件分割为ITCM和DTCM两部分
 # 参数: $1 = 输入的.verilog文件路径
