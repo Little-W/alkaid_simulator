@@ -55,6 +55,12 @@ module exu_lsu #(
     input wire [`REG_DATA_WIDTH-1:0] mem_wdata_i,
 
     input wire [3:0] mem_wmask_i,
+    input wire       mem_split_i,
+    input wire       mem_split_second_valid_i,
+    input wire [31:0] mem_second_addr_i,
+    input wire [31:0] mem_second_wdata_i,
+    input wire [3:0] mem_second_wmask_i,
+    input wire [1:0] mem_load_offset_i,
 
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
 
@@ -172,14 +178,101 @@ module exu_lsu #(
     wire [31:0] effective_mem_wdata_i = input_fifo_empty ? mem_wdata_i : input_fifo_mem_wdata[input_fifo_rd_ptr];
     wire [3:0] effective_mem_wmask_i = input_fifo_empty ? mem_wmask_i : input_fifo_mem_wmask[input_fifo_rd_ptr];
     wire [`COMMIT_ID_WIDTH-1:0] effective_commit_id_i = input_fifo_empty ? commit_id_i : input_fifo_commit_id[input_fifo_rd_ptr];
+    wire effective_mem_split_i = input_fifo_empty ? mem_split_i : 1'b0;
+    wire effective_mem_split_second_valid_i = input_fifo_empty ? mem_split_second_valid_i : 1'b0;
+    wire [31:0] effective_mem_second_addr_i = mem_second_addr_i;
+    wire [31:0] effective_mem_second_wdata_i = mem_second_wdata_i;
+    wire [3:0] effective_mem_second_wmask_i = mem_second_wmask_i;
+    wire [1:0] effective_mem_load_offset_i = input_fifo_empty ? mem_load_offset_i : 2'b00;
+
+    reg split_second_pending_r;
+    reg split_first_pending_r;
+    reg split_first_is_load_r;
+    reg split_first_is_store_r;
+    reg split_first_mem_op_lb_r;
+    reg split_first_mem_op_lh_r;
+    reg split_first_mem_op_lw_r;
+    reg split_first_mem_op_lbu_r;
+    reg split_first_mem_op_lhu_r;
+    reg [4:0] split_first_rd_addr_r;
+    reg [31:0] split_first_mem_addr_r;
+    reg [31:0] split_first_mem_wdata_r;
+    reg [3:0] split_first_mem_wmask_r;
+    reg [`COMMIT_ID_WIDTH-1:0] split_first_commit_id_r;
+    reg split_first_second_valid_r;
+    reg [31:0] split_first_second_addr_r;
+    reg [31:0] split_first_second_wdata_r;
+    reg [3:0] split_first_second_wmask_r;
+    reg [1:0] split_first_load_offset_r;
+
+    reg split_second_is_load_r;
+    reg split_second_is_store_r;
+    reg split_second_mem_op_lb_r;
+    reg split_second_mem_op_lh_r;
+    reg split_second_mem_op_lw_r;
+    reg split_second_mem_op_lbu_r;
+    reg split_second_mem_op_lhu_r;
+    reg [4:0] split_second_rd_addr_r;
+    reg [31:0] split_second_mem_addr_r;
+    reg [31:0] split_second_mem_wdata_r;
+    reg [3:0] split_second_mem_wmask_r;
+    reg [`COMMIT_ID_WIDTH-1:0] split_second_commit_id_r;
+
+    reg split_load_wait_second_r;
+    reg split_load_first_done_r;
+    reg [31:0] split_load_first_data_r;
+    reg [1:0] split_load_offset_r;
+
+    wire issue_from_split_first = 1'b0;
+    wire issue_from_split_second = split_second_pending_r;
+
+    wire issue_req_mem_i = (issue_from_split_first || issue_from_split_second) ? 1'b1 : effective_req_mem_i;
+    wire issue_mem_op_lb_i = issue_from_split_first ? split_first_mem_op_lb_r :
+                             (issue_from_split_second ? split_second_mem_op_lb_r : effective_mem_op_lb_i);
+    wire issue_mem_op_lh_i = issue_from_split_first ? split_first_mem_op_lh_r :
+                             (issue_from_split_second ? split_second_mem_op_lh_r : effective_mem_op_lh_i);
+    wire issue_mem_op_lw_i = issue_from_split_first ? split_first_mem_op_lw_r :
+                             (issue_from_split_second ? split_second_mem_op_lw_r : effective_mem_op_lw_i);
+    wire issue_mem_op_lbu_i = issue_from_split_first ? split_first_mem_op_lbu_r :
+                              (issue_from_split_second ? split_second_mem_op_lbu_r : effective_mem_op_lbu_i);
+    wire issue_mem_op_lhu_i = issue_from_split_first ? split_first_mem_op_lhu_r :
+                              (issue_from_split_second ? split_second_mem_op_lhu_r : effective_mem_op_lhu_i);
+    wire issue_mem_op_load_i = issue_from_split_first ? split_first_is_load_r :
+                               (issue_from_split_second ? split_second_is_load_r : effective_mem_op_load_i);
+    wire issue_mem_op_store_i = issue_from_split_first ? split_first_is_store_r :
+                                (issue_from_split_second ? split_second_is_store_r : effective_mem_op_store_i);
+    wire [4:0] issue_rd_addr_i = issue_from_split_first ? split_first_rd_addr_r :
+                                 (issue_from_split_second ? split_second_rd_addr_r : effective_rd_addr_i);
+    wire [31:0] issue_mem_addr_i = issue_from_split_first ? split_first_mem_addr_r :
+                                   (issue_from_split_second ? split_second_mem_addr_r : effective_mem_addr_i);
+    wire [31:0] issue_mem_wdata_i = issue_from_split_first ? split_first_mem_wdata_r :
+                                    (issue_from_split_second ? split_second_mem_wdata_r : effective_mem_wdata_i);
+    wire [3:0] issue_mem_wmask_i = issue_from_split_first ? split_first_mem_wmask_r :
+                                   (issue_from_split_second ? split_second_mem_wmask_r : effective_mem_wmask_i);
+    wire [`COMMIT_ID_WIDTH-1:0] issue_commit_id_i = issue_from_split_first ? split_first_commit_id_r :
+                                                    (issue_from_split_second ? split_second_commit_id_r : effective_commit_id_i);
+    wire [1:0] issue_mem_addr_index = issue_mem_addr_i[1:0];
 
     // 输入FIFO控制逻辑 - 简化为普通请求处理
-    wire input_request_accepted = effective_req_mem_i && !int_assert_i &&
-                                  ((effective_mem_op_load_i && M_AXI_ARVALID && M_AXI_ARREADY) ||
-                                   (effective_mem_op_store_i && M_AXI_AWVALID && M_AXI_AWREADY));
+    wire input_request_accepted = !issue_from_split_first && !issue_from_split_second && effective_req_mem_i && !int_assert_i &&
+                                  ((issue_mem_op_load_i && M_AXI_ARVALID && M_AXI_ARREADY) ||
+                                   (issue_mem_op_store_i && M_AXI_AWVALID && M_AXI_AWREADY));
+
+    wire split_first_request_accepted = issue_from_split_first && !int_assert_i &&
+                                        ((issue_mem_op_load_i && M_AXI_ARVALID && M_AXI_ARREADY) ||
+                                         (issue_mem_op_store_i && M_AXI_AWVALID && M_AXI_AWREADY));
+
+    wire split_second_request_accepted = issue_from_split_second && !int_assert_i &&
+                                         ((issue_mem_op_load_i && M_AXI_ARVALID && M_AXI_ARREADY) ||
+                                          (issue_mem_op_store_i && M_AXI_AWVALID && M_AXI_AWREADY));
+
+    wire split_load_launch_now = input_request_accepted && effective_mem_split_i &&
+                                 effective_mem_split_second_valid_i && input_fifo_empty &&
+                                 effective_mem_op_load_i;
+    wire split_load_first_resp_now = split_load_launch_now && (axi_rready & M_AXI_RVALID);
 
     // 推入条件：所有指令都按32位指令处理
-    wire should_push_input_fifo = req_mem_i && !int_assert_i && input_fifo_wr_allow && 
+    wire should_push_input_fifo = req_mem_i && !int_assert_i && !mem_split_i && input_fifo_wr_allow &&
                                   (!input_request_accepted || !input_fifo_empty);
 
     // 输入FIFO写入使能
@@ -192,12 +285,12 @@ module exu_lsu #(
     assign input_fifo_op    = {input_fifo_wr_en, input_fifo_rd_en};
 
     // 基本信号计算 - 使用effective信号
-    assign mem_addr_index   = effective_mem_addr_i[1:0];
-    assign valid_op         = effective_req_mem_i && !int_assert_i;
+    assign mem_addr_index   = issue_mem_addr_i[1:0];
+    assign valid_op         = issue_req_mem_i && !int_assert_i;
 
     // 直接使用输入的load和store信号 - 使用effective信号
-    wire                       is_load_op = effective_mem_op_load_i;
-    wire                       is_store_op = effective_mem_op_store_i;
+    wire                       is_load_op = issue_mem_op_load_i;
+    wire                       is_store_op = issue_mem_op_store_i;
 
     // AXI请求相关寄存器
     wire [`BUS_DATA_WIDTH-1:0] axi_read_data;
@@ -267,10 +360,15 @@ module exu_lsu #(
 
     // 同周期响应判断
     wire same_cycle_response;
-    assign same_cycle_response = (read_fifo_empty & M_AXI_ARVALID & M_AXI_ARREADY & M_AXI_RVALID & axi_rready);
+    assign same_cycle_response = (read_fifo_empty & M_AXI_ARVALID & M_AXI_ARREADY & M_AXI_RVALID & axi_rready & !issue_from_split_first & !issue_from_split_second);
 
     // 访存阻塞信号 - 简化为32位指令处理
-    assign mem_stall_o = req_mem_i && !int_assert_i && input_fifo_full;
+    assign mem_stall_o = req_mem_i && !int_assert_i &&
+                         (input_fifo_full || split_first_pending_r || split_second_pending_r ||
+                          split_load_wait_second_r ||
+                          (mem_split_i && !split_first_pending_r && !split_second_pending_r &&
+                           !split_load_wait_second_r &&
+                           (!input_fifo_empty || !input_request_accepted)));
     assign mem_busy_o = !write_fifo_empty;
 
     // 读请求FIFO操作
@@ -308,21 +406,33 @@ module exu_lsu #(
     wire reg_write_valid_set;
     wire reg_write_valid_nxt;
 
-    assign reg_write_valid_set = (axi_rready & M_AXI_RVALID);
+    assign reg_write_valid_set = (axi_rready & M_AXI_RVALID) &&
+                                 !(split_load_wait_second_r && !split_load_first_done_r) &&
+                                 !split_load_first_resp_now;
     assign reg_write_valid_nxt = reg_write_valid_set;
 
     // 直接从AXI读取数据
     assign axi_read_data       = M_AXI_RDATA;
 
     // 从FIFO中获取当前处理的请求信息 - 使用effective信号
-    wire [1:0] curr_mem_addr_index = same_cycle_response ? mem_addr_index : read_fifo_mem_addr_index[read_fifo_rd_ptr];
-    wire curr_mem_op_lb = same_cycle_response ? effective_mem_op_lb_i : read_fifo_mem_op_lb[read_fifo_rd_ptr];
-    wire curr_mem_op_lh = same_cycle_response ? effective_mem_op_lh_i : read_fifo_mem_op_lh[read_fifo_rd_ptr];
-    wire curr_mem_op_lw = same_cycle_response ? effective_mem_op_lw_i : read_fifo_mem_op_lw[read_fifo_rd_ptr];
-    wire curr_mem_op_lbu = same_cycle_response ? effective_mem_op_lbu_i : read_fifo_mem_op_lbu[read_fifo_rd_ptr];
-    wire curr_mem_op_lhu = same_cycle_response ? effective_mem_op_lhu_i : read_fifo_mem_op_lhu[read_fifo_rd_ptr];
-    wire [`REG_ADDR_WIDTH-1:0] curr_rd_addr = same_cycle_response ? effective_rd_addr_i : read_fifo_rd_addr[read_fifo_rd_ptr];
-    wire [`COMMIT_ID_WIDTH-1:0] curr_commit_id = same_cycle_response ? effective_commit_id_i : read_fifo_commit_id[read_fifo_rd_ptr];
+    wire [1:0] curr_mem_addr_index = same_cycle_response ? issue_mem_addr_index : read_fifo_mem_addr_index[read_fifo_rd_ptr];
+    wire curr_mem_op_lb = same_cycle_response ? issue_mem_op_lb_i : read_fifo_mem_op_lb[read_fifo_rd_ptr];
+    wire curr_mem_op_lh = same_cycle_response ? issue_mem_op_lh_i : read_fifo_mem_op_lh[read_fifo_rd_ptr];
+    wire curr_mem_op_lw = same_cycle_response ? issue_mem_op_lw_i : read_fifo_mem_op_lw[read_fifo_rd_ptr];
+    wire curr_mem_op_lbu = same_cycle_response ? issue_mem_op_lbu_i : read_fifo_mem_op_lbu[read_fifo_rd_ptr];
+    wire curr_mem_op_lhu = same_cycle_response ? issue_mem_op_lhu_i : read_fifo_mem_op_lhu[read_fifo_rd_ptr];
+    wire [`REG_ADDR_WIDTH-1:0] curr_rd_addr = same_cycle_response ? issue_rd_addr_i : read_fifo_rd_addr[read_fifo_rd_ptr];
+    wire [`COMMIT_ID_WIDTH-1:0] curr_commit_id = same_cycle_response ? issue_commit_id_i : read_fifo_commit_id[read_fifo_rd_ptr];
+
+    wire [63:0] split_concat_data = {axi_read_data, split_load_first_data_r};
+    wire [4:0] split_shift_bits = {3'b000, split_load_offset_r} << 3;
+    wire [63:0] split_shifted_data = split_concat_data >> split_shift_bits;
+    wire [31:0] split_aligned_word = split_shifted_data[31:0];
+    wire [31:0] split_lb_data = {{24{split_aligned_word[7]}}, split_aligned_word[7:0]};
+    wire [31:0] split_lbu_data = {24'h0, split_aligned_word[7:0]};
+    wire [31:0] split_lh_data = {{16{split_aligned_word[15]}}, split_aligned_word[15:0]};
+    wire [31:0] split_lhu_data = {16'h0, split_aligned_word[15:0]};
+    wire split_second_resp = split_load_wait_second_r && split_load_first_done_r && (axi_rready & M_AXI_RVALID);
 
     // 字节加载数据的与或逻辑
     wire [31:0] lb_data, lh_data, lw_data, lbu_data, lhu_data;
@@ -370,16 +480,31 @@ module exu_lsu #(
     assign lw_data = axi_read_data;
 
     // 与或逻辑并行选择当前读取数据的寄存器写回值
-    wire [`REG_DATA_WIDTH-1:0] current_reg_wdata =
+        wire [`REG_DATA_WIDTH-1:0] normal_reg_wdata =
            ({32{curr_mem_op_lb}} & lb_data) |
            ({32{curr_mem_op_lbu}} & lbu_data) |
            ({32{curr_mem_op_lh}} & lh_data) |
            ({32{curr_mem_op_lhu}} & lhu_data) |
            ({32{curr_mem_op_lw}} & lw_data);  // ldl直接使用读取数据
 
+            wire split_curr_mem_op_lb = split_second_mem_op_lb_r;
+            wire split_curr_mem_op_lh = split_second_mem_op_lh_r;
+            wire split_curr_mem_op_lw = split_second_mem_op_lw_r;
+            wire split_curr_mem_op_lbu = split_second_mem_op_lbu_r;
+            wire split_curr_mem_op_lhu = split_second_mem_op_lhu_r;
+
+            wire [`REG_DATA_WIDTH-1:0] split_reg_wdata =
+                ({32{split_curr_mem_op_lb}} & split_lb_data) |
+                ({32{split_curr_mem_op_lbu}} & split_lbu_data) |
+                ({32{split_curr_mem_op_lh}} & split_lh_data) |
+                ({32{split_curr_mem_op_lhu}} & split_lhu_data) |
+                ({32{split_curr_mem_op_lw}} & split_aligned_word);
+
+        wire [`REG_DATA_WIDTH-1:0] current_reg_wdata = split_second_resp ? split_reg_wdata : normal_reg_wdata;
+
     // 从FIFO获取或直接使用的写数据 - 使用effective信号
-    wire [31:0] mem_wdata_out = !write_fifo_empty ? write_fifo_data[write_fifo_rd_ptr] : effective_mem_wdata_i;
-    wire [3:0] mem_wmask_out = !write_fifo_empty ? write_fifo_strb[write_fifo_rd_ptr] : effective_mem_wmask_i;
+    wire [31:0] mem_wdata_out = !write_fifo_empty ? write_fifo_data[write_fifo_rd_ptr] : issue_mem_wdata_i;
+    wire [3:0] mem_wmask_out = !write_fifo_empty ? write_fifo_strb[write_fifo_rd_ptr] : issue_mem_wmask_i;
 
     // 输入请求FIFO更新逻辑 - 简化为普通32位指令处理
     always_ff @(posedge clk) begin
@@ -459,6 +584,135 @@ module exu_lsu #(
         end
     end
 
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            split_first_pending_r <= 1'b0;
+            split_first_is_load_r <= 1'b0;
+            split_first_is_store_r <= 1'b0;
+            split_first_mem_op_lb_r <= 1'b0;
+            split_first_mem_op_lh_r <= 1'b0;
+            split_first_mem_op_lw_r <= 1'b0;
+            split_first_mem_op_lbu_r <= 1'b0;
+            split_first_mem_op_lhu_r <= 1'b0;
+            split_first_rd_addr_r <= 5'b0;
+            split_first_mem_addr_r <= 32'b0;
+            split_first_mem_wdata_r <= 32'b0;
+            split_first_mem_wmask_r <= 4'b0;
+            split_first_commit_id_r <= {`COMMIT_ID_WIDTH{1'b0}};
+            split_first_second_valid_r <= 1'b0;
+            split_first_second_addr_r <= 32'b0;
+            split_first_second_wdata_r <= 32'b0;
+            split_first_second_wmask_r <= 4'b0;
+            split_first_load_offset_r <= 2'b00;
+
+            split_second_pending_r <= 1'b0;
+            split_second_is_load_r <= 1'b0;
+            split_second_is_store_r <= 1'b0;
+            split_second_mem_op_lb_r <= 1'b0;
+            split_second_mem_op_lh_r <= 1'b0;
+            split_second_mem_op_lw_r <= 1'b0;
+            split_second_mem_op_lbu_r <= 1'b0;
+            split_second_mem_op_lhu_r <= 1'b0;
+            split_second_rd_addr_r <= 5'b0;
+            split_second_mem_addr_r <= 32'b0;
+            split_second_mem_wdata_r <= 32'b0;
+            split_second_mem_wmask_r <= 4'b0;
+            split_second_commit_id_r <= {`COMMIT_ID_WIDTH{1'b0}};
+            split_load_wait_second_r <= 1'b0;
+            split_load_first_done_r <= 1'b0;
+            split_load_first_data_r <= 32'b0;
+            split_load_offset_r <= 2'b00;
+        end else begin
+            if (int_assert_i) begin
+                split_first_pending_r <= 1'b0;
+                split_second_pending_r <= 1'b0;
+                split_load_wait_second_r <= 1'b0;
+                split_load_first_done_r <= 1'b0;
+            end else begin
+                if (1'b0 && !split_first_pending_r && !split_second_pending_r && input_fifo_empty && req_mem_i && mem_split_i && !input_request_accepted) begin
+                    split_first_pending_r <= 1'b1;
+                    split_first_is_load_r <= mem_op_load_i;
+                    split_first_is_store_r <= mem_op_store_i;
+                    split_first_mem_op_lb_r <= mem_op_lb_i;
+                    split_first_mem_op_lh_r <= mem_op_lh_i;
+                    split_first_mem_op_lw_r <= mem_op_lw_i;
+                    split_first_mem_op_lbu_r <= mem_op_lbu_i;
+                    split_first_mem_op_lhu_r <= mem_op_lhu_i;
+                    split_first_rd_addr_r <= rd_addr_i;
+                    split_first_mem_addr_r <= mem_addr_i;
+                    split_first_mem_wdata_r <= mem_wdata_i;
+                    split_first_mem_wmask_r <= mem_wmask_i;
+                    split_first_commit_id_r <= commit_id_i;
+                    split_first_second_valid_r <= mem_split_second_valid_i;
+                    split_first_second_addr_r <= mem_second_addr_i;
+                    split_first_second_wdata_r <= mem_second_wdata_i;
+                    split_first_second_wmask_r <= mem_second_wmask_i;
+                    split_first_load_offset_r <= mem_load_offset_i;
+                end
+
+                if (input_request_accepted && effective_mem_split_i && effective_mem_split_second_valid_i && input_fifo_empty) begin
+                    split_second_pending_r <= 1'b1;
+                    split_second_is_load_r <= effective_mem_op_load_i;
+                    split_second_is_store_r <= effective_mem_op_store_i;
+                    split_second_mem_op_lb_r <= effective_mem_op_lb_i;
+                    split_second_mem_op_lh_r <= effective_mem_op_lh_i;
+                    split_second_mem_op_lw_r <= effective_mem_op_lw_i;
+                    split_second_mem_op_lbu_r <= effective_mem_op_lbu_i;
+                    split_second_mem_op_lhu_r <= effective_mem_op_lhu_i;
+                    split_second_rd_addr_r <= effective_rd_addr_i;
+                    split_second_mem_addr_r <= effective_mem_second_addr_i;
+                    split_second_mem_wdata_r <= effective_mem_second_wdata_i;
+                    split_second_mem_wmask_r <= effective_mem_second_wmask_i;
+                    split_second_commit_id_r <= effective_commit_id_i;
+
+                    if (effective_mem_op_load_i) begin
+                        split_load_wait_second_r <= 1'b1;
+                        split_load_first_done_r <= split_load_first_resp_now;
+                        if (split_load_first_resp_now) begin
+                            split_load_first_data_r <= axi_read_data;
+                        end
+                        split_load_offset_r <= effective_mem_load_offset_i;
+                    end
+                end else if (split_first_request_accepted) begin
+                    split_first_pending_r <= 1'b0;
+                    if (split_first_second_valid_r) begin
+                        split_second_pending_r <= 1'b1;
+                        split_second_is_load_r <= split_first_is_load_r;
+                        split_second_is_store_r <= split_first_is_store_r;
+                        split_second_mem_op_lb_r <= split_first_mem_op_lb_r;
+                        split_second_mem_op_lh_r <= split_first_mem_op_lh_r;
+                        split_second_mem_op_lw_r <= split_first_mem_op_lw_r;
+                        split_second_mem_op_lbu_r <= split_first_mem_op_lbu_r;
+                        split_second_mem_op_lhu_r <= split_first_mem_op_lhu_r;
+                        split_second_rd_addr_r <= split_first_rd_addr_r;
+                        split_second_mem_addr_r <= split_first_second_addr_r;
+                        split_second_mem_wdata_r <= split_first_second_wdata_r;
+                        split_second_mem_wmask_r <= split_first_second_wmask_r;
+                        split_second_commit_id_r <= split_first_commit_id_r;
+
+                        if (split_first_is_load_r) begin
+                            split_load_wait_second_r <= 1'b1;
+                            split_load_first_done_r <= 1'b0;
+                            split_load_offset_r <= split_first_load_offset_r;
+                        end
+                    end
+                end else if (split_second_request_accepted) begin
+                    split_second_pending_r <= 1'b0;
+                end
+
+                if (split_load_wait_second_r && (axi_rready & M_AXI_RVALID)) begin
+                    if (!split_load_first_done_r) begin
+                        split_load_first_done_r <= 1'b1;
+                        split_load_first_data_r <= axi_read_data;
+                    end else begin
+                        split_load_wait_second_r <= 1'b0;
+                        split_load_first_done_r <= 1'b0;
+                    end
+                end
+            end
+        end
+    end
+
     // 合并读请求类型FIFO - 更新64位支持
     always_ff @(posedge clk) begin
         if (!rst_n) begin
@@ -483,15 +737,15 @@ module exu_lsu #(
                         read_fifo_wr_ptr <= (read_fifo_wr_ptr + 1'b1) % FIFO_DEPTH;
                         read_fifo_count <= read_fifo_count + 1'b1;
 
-                        // 更新当前写指针位置的数据 - 使用effective信号
-                        read_fifo_mem_op_lb[read_fifo_wr_ptr] <= effective_mem_op_lb_i;
-                        read_fifo_mem_op_lh[read_fifo_wr_ptr] <= effective_mem_op_lh_i;
-                        read_fifo_mem_op_lw[read_fifo_wr_ptr] <= effective_mem_op_lw_i;
-                        read_fifo_mem_op_lbu[read_fifo_wr_ptr] <= effective_mem_op_lbu_i;
-                        read_fifo_mem_op_lhu[read_fifo_wr_ptr] <= effective_mem_op_lhu_i;
-                        read_fifo_rd_addr[read_fifo_wr_ptr] <= effective_rd_addr_i;
-                        read_fifo_mem_addr_index[read_fifo_wr_ptr] <= mem_addr_index;
-                        read_fifo_commit_id[read_fifo_wr_ptr] <= effective_commit_id_i;
+                        // 更新当前写指针位置的数据 - 使用issue信号
+                        read_fifo_mem_op_lb[read_fifo_wr_ptr] <= issue_mem_op_lb_i;
+                        read_fifo_mem_op_lh[read_fifo_wr_ptr] <= issue_mem_op_lh_i;
+                        read_fifo_mem_op_lw[read_fifo_wr_ptr] <= issue_mem_op_lw_i;
+                        read_fifo_mem_op_lbu[read_fifo_wr_ptr] <= issue_mem_op_lbu_i;
+                        read_fifo_mem_op_lhu[read_fifo_wr_ptr] <= issue_mem_op_lhu_i;
+                        read_fifo_rd_addr[read_fifo_wr_ptr] <= issue_rd_addr_i;
+                        read_fifo_mem_addr_index[read_fifo_wr_ptr] <= issue_mem_addr_index;
+                        read_fifo_commit_id[read_fifo_wr_ptr] <= issue_commit_id_i;
                     end
                 end
                 2'b01: begin  // 只弹出
@@ -505,15 +759,15 @@ module exu_lsu #(
                     read_fifo_rd_ptr <= (read_fifo_rd_ptr + 1'b1) % FIFO_DEPTH;
                     // 计数器不变
 
-                    // 更新当前写指针位置的数据 - 使用effective信号
-                    read_fifo_mem_op_lb[read_fifo_wr_ptr] <= effective_mem_op_lb_i;
-                    read_fifo_mem_op_lh[read_fifo_wr_ptr] <= effective_mem_op_lh_i;
-                    read_fifo_mem_op_lw[read_fifo_wr_ptr] <= effective_mem_op_lw_i;
-                    read_fifo_mem_op_lbu[read_fifo_wr_ptr] <= effective_mem_op_lbu_i;
-                    read_fifo_mem_op_lhu[read_fifo_wr_ptr] <= effective_mem_op_lhu_i;
-                    read_fifo_rd_addr[read_fifo_wr_ptr] <= effective_rd_addr_i;
-                    read_fifo_mem_addr_index[read_fifo_wr_ptr] <= mem_addr_index;
-                    read_fifo_commit_id[read_fifo_wr_ptr] <= effective_commit_id_i;
+                    // 更新当前写指针位置的数据 - 使用issue信号
+                    read_fifo_mem_op_lb[read_fifo_wr_ptr] <= issue_mem_op_lb_i;
+                    read_fifo_mem_op_lh[read_fifo_wr_ptr] <= issue_mem_op_lh_i;
+                    read_fifo_mem_op_lw[read_fifo_wr_ptr] <= issue_mem_op_lw_i;
+                    read_fifo_mem_op_lbu[read_fifo_wr_ptr] <= issue_mem_op_lbu_i;
+                    read_fifo_mem_op_lhu[read_fifo_wr_ptr] <= issue_mem_op_lhu_i;
+                    read_fifo_rd_addr[read_fifo_wr_ptr] <= issue_rd_addr_i;
+                    read_fifo_mem_addr_index[read_fifo_wr_ptr] <= issue_mem_addr_index;
+                    read_fifo_commit_id[read_fifo_wr_ptr] <= issue_commit_id_i;
                 end
                 default: begin
                     // 保持当前状态
@@ -539,8 +793,8 @@ module exu_lsu #(
                     if (write_fifo_wr_allow) begin
                         write_fifo_wr_ptr <= (write_fifo_wr_ptr + 1'b1) % FIFO_DEPTH;
                         write_fifo_count <= write_fifo_count + 1'b1;
-                        write_fifo_data[write_fifo_wr_ptr] <= effective_mem_wdata_i;
-                        write_fifo_strb[write_fifo_wr_ptr] <= effective_mem_wmask_i;
+                        write_fifo_data[write_fifo_wr_ptr] <= issue_mem_wdata_i;
+                        write_fifo_strb[write_fifo_wr_ptr] <= issue_mem_wmask_i;
                     end
                 end
                 2'b01: begin  // 只弹出
@@ -553,8 +807,8 @@ module exu_lsu #(
                     write_fifo_wr_ptr                  <= (write_fifo_wr_ptr + 1'b1) % FIFO_DEPTH;
                     write_fifo_rd_ptr                  <= (write_fifo_rd_ptr + 1'b1) % FIFO_DEPTH;
                     // 计数器不变
-                    write_fifo_data[write_fifo_wr_ptr] <= effective_mem_wdata_i;
-                    write_fifo_strb[write_fifo_wr_ptr] <= effective_mem_wmask_i;
+                    write_fifo_data[write_fifo_wr_ptr] <= issue_mem_wdata_i;
+                    write_fifo_strb[write_fifo_wr_ptr] <= issue_mem_wmask_i;
                 end
                 default: begin
                     // 保持当前状态
@@ -568,7 +822,7 @@ module exu_lsu #(
     assign axi_bready    = 1'b1;  // 始终准备接收写响应
 
     // 写地址通道 - 使用effective信号，添加write_fifo_full阻塞
-    assign M_AXI_AWADDR  = effective_mem_addr_i;
+    assign M_AXI_AWADDR  = issue_mem_addr_i;
     assign M_AXI_AWPROT  = 3'h0;
     assign M_AXI_AWVALID = write_req_valid && !write_fifo_full;  // 写FIFO满时不发送写请求
 
@@ -581,7 +835,7 @@ module exu_lsu #(
     assign M_AXI_BREADY  = axi_bready;
 
     // 读地址通道 - 使用effective信号，添加read_fifo_full阻塞
-    assign M_AXI_ARADDR  = effective_mem_addr_i;
+    assign M_AXI_ARADDR  = issue_mem_addr_i;
     assign M_AXI_ARPROT  = 3'h0;
     assign M_AXI_ARVALID = read_req_valid && !read_fifo_full;  // 读FIFO满时不发送读请求
 
@@ -591,7 +845,7 @@ module exu_lsu #(
     // 寄存器写回信号 - 直接使用组合逻辑连接，支持64位
     assign reg_we_o      = reg_write_valid_nxt;
     assign reg_wdata_o   = current_reg_wdata;
-    assign reg_waddr_o   = curr_rd_addr;
-    assign commit_id_o   = curr_commit_id;
+    assign reg_waddr_o   = split_second_resp ? split_second_rd_addr_r : curr_rd_addr;
+    assign commit_id_o   = split_second_resp ? split_second_commit_id_r : curr_commit_id;
 
 endmodule

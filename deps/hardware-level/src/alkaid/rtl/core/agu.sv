@@ -43,6 +43,12 @@ module agu (
     output wire [31:0] mem_addr_o,
     output wire [ 3:0] mem_wmask_o,
     output wire [31:0] mem_wdata_o,
+    output wire        mem_split_o,
+    output wire        mem_split_second_valid_o,
+    output wire [31:0] mem_second_addr_o,
+    output wire [ 3:0] mem_second_wmask_o,
+    output wire [31:0] mem_second_wdata_o,
+    output wire [ 1:0] mem_load_offset_o,
     output wire        misaligned_load_o,
     output wire        misaligned_store_o
 );
@@ -71,6 +77,8 @@ module agu (
     // 直接计算内存地址
     wire [31:0] mem_addr = rs1_rdata_i + dec_imm_i;
     wire [ 1:0] mem_addr_index = mem_addr[1:0];
+    wire [31:0] mem_addr_aligned = {mem_addr[31:2], 2'b00};
+    wire [31:0] mem_addr_second = mem_addr_aligned + 32'd4;
     wire        valid_op = op_mem;
 
     // 存储操作的掩码和数据计算
@@ -106,19 +114,51 @@ module agu (
                        ({32{valid_op & mem_op_sh}} & sh_data) |
                        ({32{valid_op & mem_op_sw}} & sw_data);
 
-    assign mem_addr_o = mem_addr;
-    assign mem_wmask_o = mem_wmask;
-    assign mem_wdata_o = mem_wdata;
-
     // 地址对齐检测逻辑
     assign misaligned_load_o  = mem_op_load_o  & (
-        (mem_op_lw_o  && (mem_addr_o[1:0] != 2'b00)) ||
-        ((mem_op_lh_o | mem_op_lhu_o) && (mem_addr_o[0] != 1'b0))
+        (mem_op_lw_o  && (mem_addr[1:0] != 2'b00)) ||
+        ((mem_op_lh_o | mem_op_lhu_o) && (mem_addr[0] != 1'b0))
     );
 
     assign misaligned_store_o = mem_op_store_o & (
-        (mem_op_sw_o && (mem_addr_o[1:0] != 2'b00)) ||
-        (mem_op_sh_o && (mem_addr_o[0] != 1'b0))
+        (mem_op_sw_o && (mem_addr[1:0] != 2'b00)) ||
+        (mem_op_sh_o && (mem_addr[0] != 1'b0))
     );
+
+    wire mem_split = misaligned_load_o | misaligned_store_o;
+
+    // 非对齐拆分相关参数
+    wire [2:0] mem_size_bytes =
+        (mem_op_lw | mem_op_sw) ? 3'd4 :
+        ((mem_op_lh | mem_op_lhu | mem_op_sh) ? 3'd2 : 3'd1);
+
+    wire [2:0] bytes_until_boundary = 3'd4 - {1'b0, mem_addr_index};
+    wire [2:0] first_bytes = (mem_size_bytes < bytes_until_boundary) ? mem_size_bytes : bytes_until_boundary;
+    wire [2:0] second_bytes = mem_size_bytes - first_bytes;
+
+    wire [31:0] store_data_raw = rs2_rdata_i;
+    wire [4:0] first_shift_bits = {3'b000, mem_addr_index} << 3;
+    wire [4:0] second_shift_bits = {2'b00, first_bytes} << 3;
+    wire [4:0] first_mask_bits = {2'b00, first_bytes};
+    wire [4:0] second_mask_bits = {2'b00, second_bytes};
+
+    wire [31:0] first_mask_base = (first_bytes == 3'd0) ? 32'h0000_0000 : ((32'h1 << first_mask_bits) - 1);
+    wire [31:0] second_mask_base = (second_bytes == 3'd0) ? 32'h0000_0000 : ((32'h1 << second_mask_bits) - 1);
+
+    wire [3:0] split_first_wmask = (first_mask_base[3:0] << mem_addr_index);
+    wire [3:0] split_second_wmask = second_mask_base[3:0];
+    wire [31:0] split_first_wdata = (store_data_raw << first_shift_bits);
+    wire [31:0] split_second_wdata = (store_data_raw >> second_shift_bits);
+
+    assign mem_addr_o = mem_split ? mem_addr_aligned : mem_addr;
+    assign mem_wmask_o = mem_split ? split_first_wmask : mem_wmask;
+    assign mem_wdata_o = mem_split ? split_first_wdata : mem_wdata;
+
+    assign mem_split_o = mem_split;
+    assign mem_split_second_valid_o = mem_split;
+    assign mem_second_addr_o = mem_addr_second;
+    assign mem_second_wmask_o = split_second_wmask;
+    assign mem_second_wdata_o = split_second_wdata;
+    assign mem_load_offset_o = mem_addr_index;
 
 endmodule
