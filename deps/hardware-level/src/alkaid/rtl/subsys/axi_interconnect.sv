@@ -2,17 +2,17 @@
  The MIT License (MIT)
 
  Copyright © 2025 Yusen Wang @yusen.w@qq.com
-
+                                                                         
  Permission is hereby granted, free of charge, to any person obtaining a copy
  of this software and associated documentation files (the "Software"), to deal
  in the Software without restriction, including without limitation the rights
  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
  copies of the Software, and to permit persons to whom the Software is
  furnished to do so, subject to the following conditions:
-
+                                                                         
  The above copyright notice and this permission notice shall be included in all
  copies or substantial portions of the Software.
-
+                                                                         
  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -193,7 +193,7 @@ module axi_interconnect #(
     output wire                        DM_AXI_RREADY
 );
 
-    // MUX、Ping-Pong Buffer和Crossbar之间的连线
+    // MUX和Crossbar之间的连线
     wire [C_AXI_ADDR_WIDTH-1:0]  mux_s_axi_awaddr;
     wire [2:0]                    mux_s_axi_awprot;
     wire                          mux_s_axi_awvalid;
@@ -213,26 +213,6 @@ module axi_interconnect #(
     wire [1:0]                    mux_s_axi_rresp;
     wire                          mux_s_axi_rvalid;
     wire                          mux_s_axi_rready;
-
-    wire [C_AXI_ADDR_WIDTH-1:0]  ppb_m_axi_awaddr;
-    wire [2:0]                    ppb_m_axi_awprot;
-    wire                          ppb_m_axi_awvalid;
-    wire                          ppb_m_axi_awready;
-    wire [C_AXI_DATA_WIDTH-1:0]  ppb_m_axi_wdata;
-    wire [(C_AXI_DATA_WIDTH/8)-1:0] ppb_m_axi_wstrb;
-    wire                          ppb_m_axi_wvalid;
-    wire                          ppb_m_axi_wready;
-    wire [1:0]                    ppb_m_axi_bresp;
-    wire                          ppb_m_axi_bvalid;
-    wire                          ppb_m_axi_bready;
-    wire [C_AXI_ADDR_WIDTH-1:0]  ppb_m_axi_araddr;
-    wire [2:0]                    ppb_m_axi_arprot;
-    wire                          ppb_m_axi_arvalid;
-    wire                          ppb_m_axi_arready;
-    wire [C_AXI_DATA_WIDTH-1:0]  ppb_m_axi_rdata;
-    wire [1:0]                    ppb_m_axi_rresp;
-    wire                          ppb_m_axi_rvalid;
-    wire                          ppb_m_axi_rready;
 
     axi_master_mux #(
         .C_AXI_ID_WIDTH(C_AXI_ID_WIDTH),
@@ -292,11 +272,11 @@ module axi_interconnect #(
         .S_AXI_RREADY(mux_s_axi_rready)
     );
 
-    axi_pingpong_buffer #(
+    axi_slave_demux #(
         .C_AXI_ID_WIDTH(C_AXI_ID_WIDTH),
         .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH)
-    ) i_axi_pingpong_buffer (
+    ) i_axi_slave_demux (
         .clk(clk),
         .rst_n(rst_n),
 
@@ -319,55 +299,6 @@ module axi_interconnect #(
         .S_AXI_RRESP(mux_s_axi_rresp),
         .S_AXI_RVALID(mux_s_axi_rvalid),
         .S_AXI_RREADY(mux_s_axi_rready),
-
-        .M_AXI_AWADDR(ppb_m_axi_awaddr),
-        .M_AXI_AWPROT(ppb_m_axi_awprot),
-        .M_AXI_AWVALID(ppb_m_axi_awvalid),
-        .M_AXI_AWREADY(ppb_m_axi_awready),
-        .M_AXI_WDATA(ppb_m_axi_wdata),
-        .M_AXI_WSTRB(ppb_m_axi_wstrb),
-        .M_AXI_WVALID(ppb_m_axi_wvalid),
-        .M_AXI_WREADY(ppb_m_axi_wready),
-        .M_AXI_BRESP(ppb_m_axi_bresp),
-        .M_AXI_BVALID(ppb_m_axi_bvalid),
-        .M_AXI_BREADY(ppb_m_axi_bready),
-        .M_AXI_ARADDR(ppb_m_axi_araddr),
-        .M_AXI_ARPROT(ppb_m_axi_arprot),
-        .M_AXI_ARVALID(ppb_m_axi_arvalid),
-        .M_AXI_ARREADY(ppb_m_axi_arready),
-        .M_AXI_RDATA(ppb_m_axi_rdata),
-        .M_AXI_RRESP(ppb_m_axi_rresp),
-        .M_AXI_RVALID(ppb_m_axi_rvalid),
-        .M_AXI_RREADY(ppb_m_axi_rready)
-    );
-
-    axi_slave_demux #(
-        .C_AXI_ID_WIDTH(C_AXI_ID_WIDTH),
-        .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
-        .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH)
-    ) i_axi_slave_demux (
-        .clk(clk),
-        .rst_n(rst_n),
-
-        .S_AXI_AWADDR(ppb_m_axi_awaddr),
-        .S_AXI_AWPROT(ppb_m_axi_awprot),
-        .S_AXI_AWVALID(ppb_m_axi_awvalid),
-        .S_AXI_AWREADY(ppb_m_axi_awready),
-        .S_AXI_WDATA(ppb_m_axi_wdata),
-        .S_AXI_WSTRB(ppb_m_axi_wstrb),
-        .S_AXI_WVALID(ppb_m_axi_wvalid),
-        .S_AXI_WREADY(ppb_m_axi_wready),
-        .S_AXI_BRESP(ppb_m_axi_bresp),
-        .S_AXI_BVALID(ppb_m_axi_bvalid),
-        .S_AXI_BREADY(ppb_m_axi_bready),
-        .S_AXI_ARADDR(ppb_m_axi_araddr),
-        .S_AXI_ARPROT(ppb_m_axi_arprot),
-        .S_AXI_ARVALID(ppb_m_axi_arvalid),
-        .S_AXI_ARREADY(ppb_m_axi_arready),
-        .S_AXI_RDATA(ppb_m_axi_rdata),
-        .S_AXI_RRESP(ppb_m_axi_rresp),
-        .S_AXI_RVALID(ppb_m_axi_rvalid),
-        .S_AXI_RREADY(ppb_m_axi_rready),
 
         .OM0_AXI_ACLK(OM0_AXI_ACLK),
         .OM0_AXI_ARESETN(OM0_AXI_ARESETN),
