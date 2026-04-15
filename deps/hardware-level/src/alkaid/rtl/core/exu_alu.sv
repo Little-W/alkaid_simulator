@@ -32,8 +32,8 @@ module exu_alu (
     // ALU
     input  wire                        req_alu_i,
     input  wire                        hazard_stall_i,  // 来自HDU的冒险暂停信号
-    input  wire [                31:0] alu_op1_i,
-    input  wire [                31:0] alu_op2_i,
+    input  wire [ `REG_DATA_WIDTH-1:0] alu_op1_i,
+    input  wire [ `REG_DATA_WIDTH-1:0] alu_op2_i,
     input  wire [   `ALU_OP_WIDTH-1:0] alu_op_info_i,   // 统一的ALU操作信息信号
     input  wire [                 4:0] alu_rd_i,
     input  wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,     // ALU指令ID
@@ -60,8 +60,10 @@ module exu_alu (
 );
 
     // ALU操作数选择 - 支持前递
-    wire [31:0] mux_op1 = alu_pass_op1_i ? last_result_reg : alu_op1_i;
-    wire [31:0] mux_op2 = alu_pass_op2_i ? last_result_reg : alu_op2_i;
+    localparam int SHAMT_W = (`REG_DATA_WIDTH == 64) ? 6 : 5;
+
+    wire [`REG_DATA_WIDTH-1:0] mux_op1 = alu_pass_op1_i ? last_result_reg : alu_op1_i;
+    wire [`REG_DATA_WIDTH-1:0] mux_op2 = alu_pass_op2_i ? last_result_reg : alu_op2_i;
 
     // ALU运算类型选择(包括R与I类型)
     wire        op_add = alu_op_info_i[`ALU_OP_ADD];
@@ -77,6 +79,7 @@ module exu_alu (
     wire        op_lui = alu_op_info_i[`ALU_OP_LUI];
     wire        op_auipc = alu_op_info_i[`ALU_OP_AUIPC];
     wire        op_jump = alu_op_info_i[`ALU_OP_JUMP];
+    wire        op_word = alu_op_info_i[`ALU_OP_WORD];
 
     // 指令分类信号 - 便于复用运算器
     wire        op_addsub = op_add | op_sub;  // 加减法操作
@@ -85,81 +88,29 @@ module exu_alu (
     wire        op_compare = op_slt | op_sltu;  // 比较操作
     wire        op_mvop2 = op_lui;  // 直接使用操作数2
 
-    //////////////////////////////////////////////////////////////
-    // 1. 实现移位器 - 统一实现左移，右移通过输入翻转实现
-    //////////////////////////////////////////////////////////////
-    wire [31:0] shifter_in1;
-    wire [ 4:0] shifter_in2;
-    wire [31:0] shifter_res;
+    wire [SHAMT_W-1:0] shamt = mux_op2[SHAMT_W-1:0];
+    wire [4:0] shamt_word = mux_op2[4:0];
+    wire signed [`REG_DATA_WIDTH-1:0] mux_op1_signed = $signed(mux_op1);
+    wire [31:0] word_sll = mux_op1[31:0] << shamt_word;
+    wire [31:0] word_srl = mux_op1[31:0] >> shamt_word;
+    wire [31:0] word_sra = $signed(mux_op1[31:0]) >>> shamt_word;
+    wire [(2*`REG_DATA_WIDTH)-1:0] sra_ext = {{`REG_DATA_WIDTH{mux_op1[`REG_DATA_WIDTH-1]}}, mux_op1};
+    wire [`REG_DATA_WIDTH-1:0] sra_full = sra_ext >> shamt;
 
-    // 为右移操作翻转输入位
-    assign shifter_in1 = {32{op_shift}} & ((op_sra | op_srl) ? {  // 输入位反转
-        mux_op1[00],mux_op1[01],mux_op1[02],mux_op1[03],
-            mux_op1[04],mux_op1[05],mux_op1[06],mux_op1[07],
-            mux_op1[08],mux_op1[09],mux_op1[10],mux_op1[11],
-            mux_op1[12],mux_op1[13],mux_op1[14],mux_op1[15],
-            mux_op1[16],mux_op1[17],mux_op1[18],mux_op1[19],
-            mux_op1[20],mux_op1[21],mux_op1[22],mux_op1[23],
-            mux_op1[24],mux_op1[25],mux_op1[26],mux_op1[27],
-            mux_op1[28],mux_op1[29],mux_op1[30],mux_op1[31]
-        } : mux_op1
-    );
-
-    assign shifter_in2 = {5{op_shift}} & mux_op2[4:0];
-
-    // 执行左移操作
-    assign shifter_res = (shifter_in1 << shifter_in2);
-
-    // 左移结果
-    wire [31:0] sll_res = shifter_res;
-
-    // 逻辑右移结果 - 通过反转左移结果
-    wire [31:0] srl_res = {
-        shifter_res[00],
-        shifter_res[01],
-        shifter_res[02],
-        shifter_res[03],
-        shifter_res[04],
-        shifter_res[05],
-        shifter_res[06],
-        shifter_res[07],
-        shifter_res[08],
-        shifter_res[09],
-        shifter_res[10],
-        shifter_res[11],
-        shifter_res[12],
-        shifter_res[13],
-        shifter_res[14],
-        shifter_res[15],
-        shifter_res[16],
-        shifter_res[17],
-        shifter_res[18],
-        shifter_res[19],
-        shifter_res[20],
-        shifter_res[21],
-        shifter_res[22],
-        shifter_res[23],
-        shifter_res[24],
-        shifter_res[25],
-        shifter_res[26],
-        shifter_res[27],
-        shifter_res[28],
-        shifter_res[29],
-        shifter_res[30],
-        shifter_res[31]
-    };
-
-    // 算术右移结果 - 在逻辑右移基础上处理符号位
-    wire [31:0] shift_mask = ~(32'hffffffff >> shifter_in2);
-    wire [31:0] sra_res = (srl_res & (~shift_mask)) | ({32{mux_op1[31]}} & shift_mask);
+    wire [`REG_DATA_WIDTH-1:0] sll_res = op_word ? {{(`REG_DATA_WIDTH-32){word_sll[31]}}, word_sll} :
+                                                   (mux_op1 << shamt);
+    wire [`REG_DATA_WIDTH-1:0] srl_res = op_word ? {{(`REG_DATA_WIDTH-32){word_srl[31]}}, word_srl} :
+                                                   (mux_op1 >> shamt);
+    wire [`REG_DATA_WIDTH-1:0] sra_res = op_word ? {{(`REG_DATA_WIDTH-32){word_sra[31]}}, word_sra} :
+                                                   sra_full;
 
     //////////////////////////////////////////////////////////////
     // 2. 实现加减法器 - 统一处理加减法和比较操作
     //////////////////////////////////////////////////////////////
-    wire [31:0] adder_in1;
-    wire [31:0] adder_in2;
+    wire [`REG_DATA_WIDTH-1:0] adder_in1;
+    wire [`REG_DATA_WIDTH-1:0] adder_in2;
     wire adder_cin;
-    wire [32:0] adder_res;  // 33位，包含进位信息
+    wire [`REG_DATA_WIDTH:0] adder_res;
 
     // 标识无符号操作
     wire op_unsigned = op_sltu;
@@ -169,19 +120,19 @@ module exu_alu (
 
     // 操作数选择 - 使用门控优化
     // 无符号操作时不进行符号扩展
-    assign adder_in1 = {32{adder_op}} & mux_op1;
-    assign adder_in2 = {32{adder_op}} & (op_sub | op_compare ? ~mux_op2 : mux_op2);
+    assign adder_in1 = {`REG_DATA_WIDTH{adder_op}} & mux_op1;
+    assign adder_in2 = {`REG_DATA_WIDTH{adder_op}} & (op_sub | op_compare ? ~mux_op2 : mux_op2);
     assign adder_cin = adder_op & (op_sub | op_compare);
 
     // 执行加法运算
-    assign adder_res = {1'b0, adder_in1} + {1'b0, adder_in2} + {{32{1'b0}}, adder_cin};
+    assign adder_res = {1'b0, adder_in1} + {1'b0, adder_in2} + {{`REG_DATA_WIDTH{1'b0}}, adder_cin};
 
     //////////////////////////////////////////////////////////////
     // 3. 实现逻辑运算单元 - XOR, OR, AND
     //////////////////////////////////////////////////////////////
-    wire [31:0] xor_res = {32{op_xor}} & (mux_op1 ^ mux_op2);
-    wire [31:0] or_res = {32{op_or}} & (mux_op1 | mux_op2);
-    wire [31:0] and_res = {32{op_and}} & (mux_op1 & mux_op2);
+    wire [`REG_DATA_WIDTH-1:0] xor_res = {`REG_DATA_WIDTH{op_xor}} & (mux_op1 ^ mux_op2);
+    wire [`REG_DATA_WIDTH-1:0] or_res = {`REG_DATA_WIDTH{op_or}} & (mux_op1 | mux_op2);
+    wire [`REG_DATA_WIDTH-1:0] and_res = {`REG_DATA_WIDTH{op_and}} & (mux_op1 & mux_op2);
 
     //////////////////////////////////////////////////////////////
     // 4. 实现比较运算结果
@@ -190,46 +141,49 @@ module exu_alu (
     // 对于有符号比较，需要考虑两种情况：
     // 1. 如果两个操作数符号不同，则负数 < 正数
     // 2. 如果两个操作数符号相同，则比较减法结果的符号位
-    wire op1_sign = mux_op1[31];
-    wire op2_sign = mux_op2[31];
+    wire op1_sign = op_word ? mux_op1[31] : mux_op1[`REG_DATA_WIDTH-1];
+    wire op2_sign = op_word ? mux_op2[31] : mux_op2[`REG_DATA_WIDTH-1];
     wire signs_differ = op1_sign != op2_sign;
 
     // 当符号不同时，op1为负数则op1<op2
     // 当符号相同时，检查减法结果的符号位
-    wire is_lt_signed = signs_differ ? op1_sign : adder_res[31];
+    wire is_lt_signed = signs_differ ? op1_sign : (op_word ? adder_res[31] : adder_res[`REG_DATA_WIDTH-1]);
 
     // 无符号比较结果: mux_op1 < mux_op2
     // 对于无符号比较，直接检查加法器的进位输出
     // 注意：进行减法运算时为(A + ~B + 1)，如果结果有进位，则表示A >= B
     // 如果无进位(adder_res[32]=0)，则表示发生借位，即A < B
-    wire is_lt_unsigned = ~adder_res[32];
+    wire is_lt_unsigned = ~adder_res[`REG_DATA_WIDTH];
 
     // 生成比较结果，将最低位设置为比较结果，高位全为0
-    wire [31:0] slt_res = {31'b0, is_lt_signed};
-    wire [31:0] sltu_res = {31'b0, is_lt_unsigned};
+    wire [`REG_DATA_WIDTH-1:0] slt_res = {{(`REG_DATA_WIDTH-1){1'b0}}, is_lt_signed};
+    wire [`REG_DATA_WIDTH-1:0] sltu_res = {{(`REG_DATA_WIDTH-1){1'b0}}, is_lt_unsigned};
 
     //////////////////////////////////////////////////////////////
     // 5. LUI操作结果 - 直接使用操作数2
     //////////////////////////////////////////////////////////////
-    wire [31:0] lui_res = mux_op2;
+    wire [`REG_DATA_WIDTH-1:0] lui_res = mux_op2;
 
     //////////////////////////////////////////////////////////////
     // 6. 结果选择器 - 根据操作类型选择最终结果
     //////////////////////////////////////////////////////////////
-    wire [31:0] alu_res =
-        ({32{int_assert_i == `INT_ASSERT}} & 32'h0) |
-        ({32{!req_alu_i}} & 32'h0) |
-        ({32{op_add | op_auipc | op_jump}} & adder_res[31:0]) |
-        ({32{op_sub}} & adder_res[31:0]) |
-        ({32{op_xor}} & xor_res) |
-        ({32{op_or}} & or_res) |
-        ({32{op_and}} & and_res) |
-        ({32{op_sll}} & sll_res) |
-        ({32{op_srl}} & srl_res) |
-        ({32{op_sra}} & sra_res) |
-        ({32{op_slt}} & slt_res) |
-        ({32{op_sltu}} & sltu_res) |
-        ({32{op_lui}} & lui_res);
+    wire [`REG_DATA_WIDTH-1:0] base_adder_res = adder_res[`REG_DATA_WIDTH-1:0];
+    wire [`REG_DATA_WIDTH-1:0] word_adder_res = {{(`REG_DATA_WIDTH-32){base_adder_res[31]}}, base_adder_res[31:0]};
+    wire [`REG_DATA_WIDTH-1:0] alu_addsub_res = op_word ? word_adder_res : base_adder_res;
+    wire [`REG_DATA_WIDTH-1:0] alu_res =
+        ({`REG_DATA_WIDTH{int_assert_i == `INT_ASSERT}} & {`REG_DATA_WIDTH{1'b0}}) |
+        ({`REG_DATA_WIDTH{!req_alu_i}} & {`REG_DATA_WIDTH{1'b0}}) |
+        ({`REG_DATA_WIDTH{op_add | op_auipc | op_jump}} & alu_addsub_res) |
+        ({`REG_DATA_WIDTH{op_sub}} & alu_addsub_res) |
+        ({`REG_DATA_WIDTH{op_xor}} & xor_res) |
+        ({`REG_DATA_WIDTH{op_or}} & or_res) |
+        ({`REG_DATA_WIDTH{op_and}} & and_res) |
+        ({`REG_DATA_WIDTH{op_sll}} & sll_res) |
+        ({`REG_DATA_WIDTH{op_srl}} & srl_res) |
+        ({`REG_DATA_WIDTH{op_sra}} & sra_res) |
+        ({`REG_DATA_WIDTH{op_slt}} & slt_res) |
+        ({`REG_DATA_WIDTH{op_sltu}} & sltu_res) |
+        ({`REG_DATA_WIDTH{op_lui}} & lui_res);
 
     // 所有算术逻辑操作都需要写回寄存器
     // 如果misaligned_fetch_i为1，则忽略op_jump
@@ -248,6 +202,14 @@ module exu_alu (
             last_result_reg <= alu_res;
         end
     end
+
+`ifdef DEBUG_RV64_SRLIW
+    always_ff @(posedge clk) begin
+        if (rst_n && req_alu_i && op_srl && op_word) begin
+            $display("DEBUG_SRLIW op1=%h op2=%h shamt=%0d res=%h", mux_op1, mux_op2, shamt_word, srl_res);
+        end
+    end
+`endif
 
     // 握手失败时输出stall信号
     assign alu_stall_o = reg_we_o & ~wb_ready_i;

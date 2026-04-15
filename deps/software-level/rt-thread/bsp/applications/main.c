@@ -11,7 +11,6 @@
 #include <rtthread.h>
 #include <rtdevice.h>
 #include "platform.h"
-#include <utest.h>
 
 #define MCYCLE_THREAD_STACK_SIZE 512
 static rt_uint8_t mcycle_stack[MCYCLE_THREAD_STACK_SIZE];

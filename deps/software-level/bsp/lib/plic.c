@@ -20,16 +20,13 @@ void plic_set_priority(uint8_t irq_id, uint8_t priority) {
 
 void plic_set_handler(uint8_t irq_id, void (*handler)(void *), void *arg) {
     if (irq_id < PLIC_NUM_SOURCES) {
-        PLIC->vectable[irq_id] = (uint32_t)handler;
-        PLIC->objtable[irq_id] = (uint32_t)arg;
+        PLIC->vectable[irq_id] = (uint32_t)(uintptr_t)handler;
+        PLIC->objtable[irq_id] = (uint32_t)(uintptr_t)arg;
     }
 }
 
 void plic_default_handler(void *arg) {
     (void)arg;
-    // 可以添加日志或断言等
-    printf("Default PLIC handler called. No specific handler set for this IRQ.\n");
-    // while (1); // 默认死循环
 }
 
 void plic_init(void) {
@@ -43,8 +40,8 @@ void plic_init(void) {
 void plic_dispatch(void) {
     void (*handler)(void *);
     void *arg;
-    handler = (void (*)(void *))(PLIC->mvec);
-    arg = (void *)(PLIC->marg);
+    handler = (void (*)(void *))(uintptr_t)PLIC->mvec;
+    arg = (void *)(uintptr_t)PLIC->marg;
     if (handler) {
         handler(arg);
     }

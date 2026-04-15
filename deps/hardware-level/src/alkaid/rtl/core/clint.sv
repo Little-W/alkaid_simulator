@@ -277,7 +277,7 @@ module clint (
             if (misaligned_fetch_i) begin
                 mtval_reg <= 0;
             end else if (misaligned_load_i || misaligned_store_i) begin
-                mtval_reg <= inst_data_r;
+                mtval_reg <= `ZeroWord;
             end else if (jump_flag_r == `JumpEnable) begin
                 mtval_reg <= `ZeroWord;
             end else if (illegal_inst_i) begin

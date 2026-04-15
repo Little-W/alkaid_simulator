@@ -9,12 +9,7 @@ OUT_DIR := $(BUILD_DIR)/asm_compiled
 
 RISCV_GCC_FLAGS ?= -static -mcmodel=medany -fvisibility=hidden -nostdlib -nostartfiles
 
-# 根据编译器版本设置不同的架构标志
-ifeq ($(USE_OPEN_GNU_GCC),1)
-  MARCH_FLAGS := -march=rv$(XLEN)imf_zifencei -mabi=ilp32
-else
-  MARCH_FLAGS := -march=rv$(XLEN)imf -mabi=ilp32
-endif
+MARCH_FLAGS := -march=$(DEFAULT_RISCV_ARCH) -mabi=$(DEFAULT_RISCV_ABI)
 
 asm_sources := $(wildcard $(ASM_SRC_DIR)/*.s)
 asm_tests := $(basename $(notdir $(asm_sources)))
@@ -29,6 +24,9 @@ default: compile_asm
 %.dump: % 
 	$(OBJDUMP) --disassemble-all $< > $@
 	$(OBJCOPY) -O verilog $< $<.verilog
+	@if [ -n "$${SIM_ROOT_DIR}" ]; then \
+		${SIM_ROOT_DIR}/deps/tools/split_memory.sh $<.verilog; \
+	fi
 
 $(OUT_DIR)/%: %.s
 	$(CC) $(RISCV_GCC_FLAGS) $(MARCH_FLAGS) -I $(ISA_TEST_DIR)/test_libs -I $(SOTFWARE_TEST_DIR)/common_libs -T $(ISA_TEST_DIR)/test_libs/link.ld $< -o $@

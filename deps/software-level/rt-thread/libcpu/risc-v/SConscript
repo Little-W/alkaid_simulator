@@ -9,7 +9,12 @@ cwd   = GetCurrentDir()
 group = []
 list  = os.listdir(cwd)
 
-# 始终添加alkaid文件夹下的SConscript
-group += SConscript(os.path.join('alkaid', 'SConscript'))
+cpu_dir = getattr(rtconfig, 'CPU', 'alioth')
+cpu_sconscript = os.path.join(cpu_dir, 'SConscript')
+
+if not os.path.exists(os.path.join(cwd, cpu_sconscript)) and cpu_dir == 'alkaid':
+    cpu_sconscript = os.path.join('alioth', 'SConscript')
+
+group += SConscript(cpu_sconscript)
 
 Return('group')

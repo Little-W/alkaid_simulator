@@ -10,13 +10,19 @@ static volatile rt_hw_stack_frame_t *s_stack_frame;
 static struct rt_irq_desc rv32irq_table[ISR_NUMBER];
 void rt_show_stack_frame(void);
 
+#ifdef ARCH_CPU_64BIT
+#define RT_RISCV_MCAUSE_INT_MASK (0x1UL << 63)
+#else
+#define RT_RISCV_MCAUSE_INT_MASK 0x80000000UL
+#endif
+
 /**
  * Temporary interrupt entry function
  *
  * @param mcause Machine Cause Register
  * @return RT_NULL
  */
-rt_isr_handler_t rt_hw_interrupt_handle(rt_uint32_t mcause)
+rt_isr_handler_t rt_hw_interrupt_handle(rt_ubase_t mcause)
 {
     rt_kprintf("UN-handled interrupt %d occurred!!!\n", mcause);
     return RT_NULL;
@@ -82,14 +88,14 @@ void rt_hw_interrupt_uninstall(int vector, rt_isr_handler_t handler, void *param
  * @param mepc   Machine Exception Program Counter
  * @param sp     Stack Pointer
  */
-void rt_rv32_system_irq_handler(rt_uint32_t mcause, rt_uint32_t mepc, rt_uint32_t sp)
+void rt_rv32_system_irq_handler(rt_ubase_t mcause, rt_ubase_t mepc, rt_ubase_t sp)
 {
-    rt_uint32_t irq_id = (mcause & 0x1F);
+    rt_ubase_t irq_id = (mcause & 0x1FUL);
     // Save the stack frame pointer
     s_stack_frame = (volatile rt_hw_stack_frame_t *)(uintptr_t)sp;
 
     // Check if it's an exception or interrupt
-    if ((mcause & 0x80000000) == 0)
+    if ((mcause & RT_RISCV_MCAUSE_INT_MASK) == 0)
     {
         // It's an exception
         rt_show_stack_frame();

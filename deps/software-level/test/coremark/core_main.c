@@ -292,20 +292,48 @@ MAIN_RETURN_TYPE main(int argc, char *argv[]) {
 	}
 	total_errors+=check_data_types();
 	/* and report results */
-	ee_printf("CoreMark Size    : %lu\n",(ee_u32)results[0].size);
-	ee_printf("Total ticks      : %lu\n",(ee_u32)total_time);
-#if HAS_FLOAT
-	ee_printf("Total time (secs): %f\n",time_in_secs(total_time));
-	if (time_in_secs(total_time) > 0)
-		ee_printf("Iterations/Sec   : %f\n",default_num_contexts*results[0].iterations/time_in_secs(total_time));
-#else 
-	ee_printf("Total time (secs): %d\n",time_in_secs(total_time));
-	if (time_in_secs(total_time) > 0)
-		ee_printf("Iterations/Sec   : %d\n",default_num_contexts*results[0].iterations/time_in_secs(total_time));
-#endif
-	if (time_in_secs(total_time) < 10) {
+	{
+		uint64_t total_usec = ((uint64_t)total_time * 1000000ULL) / CPU_FREQ_HZ;
+		uint64_t total_msec = total_usec / 1000ULL;
+		uint64_t iter_count = (uint64_t)default_num_contexts * results[0].iterations;
+		uint64_t iter_per_sec_x1000 = (total_usec > 0) ? ((iter_count * 1000000000ULL) / total_usec) : 0ULL;
+
+		ee_printf("CoreMark Size    : %lu\n",(ee_u32)results[0].size);
+		ee_printf("Total ticks      : %lu\n",(ee_u32)total_time);
+		ee_printf("Total time (secs): %lu.%03lu\n",
+		          (ee_u32)(total_msec / 1000ULL),
+		          (ee_u32)(total_msec % 1000ULL));
+		if (total_usec > 0) {
+			ee_printf("Iterations/Sec   : %lu.%03lu\n",
+			          (ee_u32)(iter_per_sec_x1000 / 1000ULL),
+			          (ee_u32)(iter_per_sec_x1000 % 1000ULL));
+		}
+		if (total_usec < 10000000ULL) {
 		ee_printf("ERROR! Must execute for at least 10 secs for a valid result!\n");
 		total_errors++;
+		}
+
+		if (total_errors==0) {
+			ee_printf("Correct operation validated. See readme.txt for run and reporting rules.\n");
+	        ee_printf("[INFO] Benchmark completed successfully. No errors detected.\n");
+			if (known_id==3 && total_usec > 0) {
+				ee_printf("CoreMark 1.0 : %lu.%03lu / %s %s",
+				          (ee_u32)(iter_per_sec_x1000 / 1000ULL),
+				          (ee_u32)(iter_per_sec_x1000 % 1000ULL),
+				          COMPILER_VERSION,
+				          COMPILER_FLAGS);
+#if defined(MEM_LOCATION) && !defined(MEM_LOCATION_UNSPEC)
+				ee_printf(" / %s",MEM_LOCATION);
+#else
+				ee_printf(" / %s",mem_name[MEM_METHOD]);
+#endif
+
+#if (MULTITHREAD>1)
+				ee_printf(" / %d:%s",default_num_contexts,PARALLEL_METHOD);
+#endif
+				ee_printf("\n");
+			}
+		}
 	}
 
 	ee_printf("Iterations       : %lu\n",(ee_u32)default_num_contexts*results[0].iterations);
@@ -329,25 +357,6 @@ MAIN_RETURN_TYPE main(int argc, char *argv[]) {
 			ee_printf("[%d]crcstate      : 0x%04x\n",i,results[i].crcstate);
 	for (i=0 ; i<default_num_contexts; i++) 
 		ee_printf("[%d]crcfinal      : 0x%04x\n",i,results[i].crc);
-	if (total_errors==0) {
-		ee_printf("Correct operation validated. See readme.txt for run and reporting rules.\n");
-        ee_printf("[INFO] Benchmark completed successfully. No errors detected.\n");
-#if HAS_FLOAT
-		if (known_id==3) {
-			ee_printf("CoreMark 1.0 : %f / %s %s",default_num_contexts*results[0].iterations/time_in_secs(total_time),COMPILER_VERSION,COMPILER_FLAGS);
-#if defined(MEM_LOCATION) && !defined(MEM_LOCATION_UNSPEC)
-			ee_printf(" / %s",MEM_LOCATION);
-#else
-			ee_printf(" / %s",mem_name[MEM_METHOD]);
-#endif
-
-#if (MULTITHREAD>1)
-			ee_printf(" / %d:%s",default_num_contexts,PARALLEL_METHOD);
-#endif
-			ee_printf("\n");
-		}
-#endif
-	}
 	if (total_errors>0)
 		ee_printf("Errors detected\n");
 	if (total_errors<0)

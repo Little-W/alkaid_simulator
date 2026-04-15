@@ -8,13 +8,19 @@ static volatile rt_hw_stack_frame_t *s_stack_frame;
 static struct rt_irq_desc rv32irq_table[ISR_NUMBER];
 void rt_show_stack_frame(void);
 
+#ifdef ARCH_CPU_64BIT
+#define RT_RISCV_MCAUSE_INT_MASK (0x1UL << 63)
+#else
+#define RT_RISCV_MCAUSE_INT_MASK 0x80000000UL
+#endif
+
 /**
  * Temporary interrupt entry function
  *
  * @param mcause Machine Cause Register
  * @return RT_NULL
  */
-rt_isr_handler_t rt_hw_interrupt_handle(rt_uint32_t mcause)
+rt_isr_handler_t rt_hw_interrupt_handle(rt_ubase_t mcause)
 {
     rt_kprintf("UN-handled interrupt %d occurred!!!\n", mcause);
     return RT_NULL;
@@ -78,14 +84,13 @@ void rt_hw_interrupt_uninstall(int vector, rt_isr_handler_t handler, void *param
  *
  * @param mcause Machine Cause Register
  */
-void rt_rv32_system_irq_handler(rt_uint32_t mcause)
+void rt_rv32_system_irq_handler(rt_ubase_t mcause, rt_ubase_t mepc, rt_ubase_t sp)
 {
-    rt_uint32_t mscratch = read_csr(0x340);
-    rt_uint32_t irq_id = (mcause & 0x1F);
-    rt_uint32_t exception = !(mcause & 0x80000000);
+    rt_ubase_t irq_id = (mcause & 0x1FUL);
+    rt_ubase_t exception = ((mcause & RT_RISCV_MCAUSE_INT_MASK) == 0);
     if(exception)
     {
-        s_stack_frame = (volatile rt_hw_stack_frame_t *)(uintptr_t)mscratch;
+        s_stack_frame = (volatile rt_hw_stack_frame_t *)(uintptr_t)sp;
         rt_show_stack_frame();
     }
     else
@@ -118,23 +123,23 @@ __attribute__((weak)) uintptr_t handle_trap(uintptr_t mcause, uintptr_t sp)
 void rt_show_stack_frame(void)
 {
     rt_kprintf("Stack frame:\r\n----------------------------------------\r\n");
-    rt_kprintf("ra      : 0x%08x\r\n", s_stack_frame->ra);
-    rt_kprintf("mstatus : 0x%08x\r\n", read_csr(0x300));//mstatus
-    rt_kprintf("t0      : 0x%08x\r\n", s_stack_frame->t0);
-    rt_kprintf("t1      : 0x%08x\r\n", s_stack_frame->t1);
-    rt_kprintf("t2      : 0x%08x\r\n", s_stack_frame->t2);
-    rt_kprintf("a0      : 0x%08x\r\n", s_stack_frame->a0);
-    rt_kprintf("a1      : 0x%08x\r\n", s_stack_frame->a1);
-    rt_kprintf("a2      : 0x%08x\r\n", s_stack_frame->a2);
-    rt_kprintf("a3      : 0x%08x\r\n", s_stack_frame->a3);
-    rt_kprintf("a4      : 0x%08x\r\n", s_stack_frame->a4);
-    rt_kprintf("a5      : 0x%08x\r\n", s_stack_frame->a5);
+    rt_kprintf("ra      : 0x%lx\r\n", (rt_ubase_t)s_stack_frame->ra);
+    rt_kprintf("mstatus : 0x%lx\r\n", (rt_ubase_t)read_csr(0x300));
+    rt_kprintf("t0      : 0x%lx\r\n", (rt_ubase_t)s_stack_frame->t0);
+    rt_kprintf("t1      : 0x%lx\r\n", (rt_ubase_t)s_stack_frame->t1);
+    rt_kprintf("t2      : 0x%lx\r\n", (rt_ubase_t)s_stack_frame->t2);
+    rt_kprintf("a0      : 0x%lx\r\n", (rt_ubase_t)s_stack_frame->a0);
+    rt_kprintf("a1      : 0x%lx\r\n", (rt_ubase_t)s_stack_frame->a1);
+    rt_kprintf("a2      : 0x%lx\r\n", (rt_ubase_t)s_stack_frame->a2);
+    rt_kprintf("a3      : 0x%lx\r\n", (rt_ubase_t)s_stack_frame->a3);
+    rt_kprintf("a4      : 0x%lx\r\n", (rt_ubase_t)s_stack_frame->a4);
+    rt_kprintf("a5      : 0x%lx\r\n", (rt_ubase_t)s_stack_frame->a5);
 #ifndef __riscv_32e
-    rt_kprintf("a6      : 0x%08x\r\n", s_stack_frame->a6);
-    rt_kprintf("a7      : 0x%08x\r\n", s_stack_frame->a7);
-    rt_kprintf("t3      : 0x%08x\r\n", s_stack_frame->t3);
-    rt_kprintf("t4      : 0x%08x\r\n", s_stack_frame->t4);
-    rt_kprintf("t5      : 0x%08x\r\n", s_stack_frame->t5);
-    rt_kprintf("t6      : 0x%08x\r\n", s_stack_frame->t6);
+    rt_kprintf("a6      : 0x%lx\r\n", (rt_ubase_t)s_stack_frame->a6);
+    rt_kprintf("a7      : 0x%lx\r\n", (rt_ubase_t)s_stack_frame->a7);
+    rt_kprintf("t3      : 0x%lx\r\n", (rt_ubase_t)s_stack_frame->t3);
+    rt_kprintf("t4      : 0x%lx\r\n", (rt_ubase_t)s_stack_frame->t4);
+    rt_kprintf("t5      : 0x%lx\r\n", (rt_ubase_t)s_stack_frame->t5);
+    rt_kprintf("t6      : 0x%lx\r\n", (rt_ubase_t)s_stack_frame->t6);
 #endif
 }

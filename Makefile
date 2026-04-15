@@ -6,8 +6,8 @@ CORE_NAME = $(shell echo $(CORE) | tr a-z A-Z)
 core_name = $(shell echo $(CORE) | tr A-Z a-z)
 
 # 定义各类测试集合
-UM_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv32um-p*.dump))
-UA_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv32ua-p*.dump))
+UM_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}um-p*.dump))
+UA_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}ua-p*.dump))
 UI_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}ui-p*.dump))
 MI_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}mi-p*.dump))
 
@@ -30,13 +30,11 @@ alkaid:
 	rm -f ${BUILD_DIR}/Makefile; \
 	ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile; \
 	fi
-	@if [ ! -d ${BUILD_DIR}/${CORE}_tb/ ] ; \
-	then	\
-	mkdir -p ${BUILD_DIR}/${CORE}_tb/; \
+	@mkdir -p ${BUILD_DIR}/${CORE}_tb/; \
+	rm -rf ${BUILD_DIR}/${CORE}_tb/tb ${BUILD_DIR}/${CORE}_tb/tb_verilator; \
 	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb; \
-	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator; \
-	fi
-	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON=${SIM_OPTIONS_COMMON} PC_WRITE_TOHOST=0 -C ${BUILD_DIR}
+	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator;
+	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON="${SIM_OPTIONS_COMMON}" PC_WRITE_TOHOST=0 -C ${BUILD_DIR}
 
 alkaid_no_timeout:
 	@mkdir -p ${BUILD_DIR}
@@ -45,15 +43,13 @@ alkaid_no_timeout:
 	rm -f ${BUILD_DIR}/Makefile; \
 	ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile; \
 	fi
-	@if [ ! -d ${BUILD_DIR}/${CORE}_tb/ ] ; \
-	then	\
-	mkdir -p ${BUILD_DIR}/${CORE}_tb/; \
+	@mkdir -p ${BUILD_DIR}/${CORE}_tb/; \
+	rm -rf ${BUILD_DIR}/${CORE}_tb/tb ${BUILD_DIR}/${CORE}_tb/tb_verilator; \
 	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb; \
 	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator; \
 	echo "Inserting DISABLE_TIMEOUT macro into tb_top.sv"; \
-	sed -i '1i`define DISABLE_TIMEOUT' ${BUILD_DIR}/${CORE}_tb/tb_verilator/tb_top.sv; \
-	fi
-	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON=${SIM_OPTIONS_COMMON} PC_WRITE_TOHOST=0 ENABLE_UART_SIM=1 -C ${BUILD_DIR}
+	sed -i '1i`define DISABLE_TIMEOUT' ${BUILD_DIR}/${CORE}_tb/tb_verilator/tb_top.sv;
+	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON="${SIM_OPTIONS_COMMON}" PC_WRITE_TOHOST=0 ENABLE_UART_SIM=1 -C ${BUILD_DIR}
 
 alkaid_test:
 	@mkdir -p ${BUILD_DIR}
@@ -62,13 +58,11 @@ alkaid_test:
 	rm -f ${BUILD_DIR}/Makefile; \
 	ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile; \
 	fi
-	@if [ ! -d ${BUILD_DIR}/${CORE}_tb/ ] ; \
-	then	\
-	mkdir -p ${BUILD_DIR}/${CORE}_tb/; \
+	@mkdir -p ${BUILD_DIR}/${CORE}_tb/; \
+	rm -rf ${BUILD_DIR}/${CORE}_tb/tb ${BUILD_DIR}/${CORE}_tb/tb_verilator; \
 	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb; \
-	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator; \
-	fi
-	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON=${SIM_OPTIONS_COMMON} PC_WRITE_TOHOST=1 -C ${BUILD_DIR}
+	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator;
+	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON="${SIM_OPTIONS_COMMON}" PC_WRITE_TOHOST=1 -C ${BUILD_DIR}
 
 test: alkaid_test compile_test_src
 	@if [ ! -e ${BUILD_DIR}/test_compiled ] ; \
@@ -108,7 +102,7 @@ compile_test_src:
 	then	\
 		make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} USE_OPEN_GNU_GCC=${USE_OPEN_GNU_GCC} -j$(nproc) -C ${ISA_TEST_DIR}/test_src/;	\
 		echo "Processing .verilog files for dual memory layout..."; \
-		find ${BUILD_DIR}/test_compiled/ -name "*.verilog" -exec ${SIM_ROOT_DIR}/deps/tools/split_memory.sh {} \; ; \
+		find ${BUILD_DIR}/test_compiled/ -name "*.verilog" -exec ${SIM_ROOT_DIR}/deps/tools/split_memory.sh --force {} \; ; \
 		echo "Memory splitting completed"; \
 	fi
 
@@ -176,8 +170,8 @@ test_all: alkaid_test compile_test_src
 		echo "TESTCASE值是: '$(TESTCASE)'" ; \
 		TESTCASE_VALUE="$(TESTCASE)" ; \
 		# 编译后重新定义各类测试集合 \
-		UM_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv32um-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
-		UA_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv32ua-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
+		UM_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv${XLEN}um-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
+		UA_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv${XLEN}ua-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
 		UI_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv${XLEN}ui-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
 		MI_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv${XLEN}mi-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
 		SELF_TESTS="$$UM_TESTS $$UA_TESTS $$UI_TESTS $$MI_TESTS" ; \
@@ -242,27 +236,31 @@ clean:
 	@echo "Clean done."
 
 c_src:
+	@rm -rf ${BUILD_DIR}/bsp_tmp
 	@mkdir -p ${BUILD_DIR}/bsp_tmp
 	@if [ ! -h ${BUILD_DIR}/bsp_tmp/Makefile ]; then \
 		ln -sf ${SIM_ROOT_DIR}/deps/software-level/bsp/bsp.mk ${BUILD_DIR}/bsp_tmp/Makefile; \
 	fi
-	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp C_SRC_DIR=${C_SRC_DIR} BUILD_DIR=${BUILD_DIR}/bsp_tmp -C ${BUILD_DIR}/bsp_tmp
+	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp C_SRC_DIR=${C_SRC_DIR} BUILD_DIR=${BUILD_DIR}/bsp_tmp -C ${BUILD_DIR}/bsp_tmp
 
 run_csrc: c_src sim_csrc
 
 coremark: alkaid_no_timeout
+	@rm -rf ${BUILD_DIR}/coremark_tmp
 	@mkdir -p ${BUILD_DIR}/coremark_tmp
 	@cp -f ${SIM_ROOT_DIR}/deps/software-level/bsp/bsp.mk ${BUILD_DIR}/coremark_tmp/Makefile
 	@ln -sf ${SIM_ROOT_DIR}/deps/software-level/test/coremark/coremark.mk ${BUILD_DIR}/coremark_tmp/coremark.mk
 	@echo '' >> ${BUILD_DIR}/coremark_tmp/Makefile
 	@echo 'include coremark.mk' >> ${BUILD_DIR}/coremark_tmp/Makefile
-	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp C_SRC_DIR=${SIM_ROOT_DIR}/deps/software-level/test/coremark BUILD_DIR=${BUILD_DIR}/coremark_tmp -C ${BUILD_DIR}/coremark_tmp
-	@echo "Splitting coremark.verilog for ITCM/DTCM..."
-	@if [ -e ${BUILD_DIR}/coremark_tmp/main.verilog ]; then \
-		${SIM_ROOT_DIR}/deps/tools/split_memory.sh ${BUILD_DIR}/coremark_tmp/coremark.verilog; \
+	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp C_SRC_DIR=${SIM_ROOT_DIR}/deps/software-level/test/coremark BUILD_DIR=${BUILD_DIR}/coremark_tmp -C ${BUILD_DIR}/coremark_tmp
+	@echo "Splitting main.verilog for ITCM/DTCM..."
+	@if [ ! -e ${BUILD_DIR}/coremark_tmp/main_itcm.verilog ] && [ -e ${BUILD_DIR}/coremark_tmp/main.verilog ]; then \
+		${SIM_ROOT_DIR}/deps/tools/split_memory.sh --force ${BUILD_DIR}/coremark_tmp/main.verilog; \
 		echo "Memory splitting completed"; \
+	elif [ -e ${BUILD_DIR}/coremark_tmp/main_itcm.verilog ]; then \
+		echo "Memory split outputs already available"; \
 	else \
-		echo "coremark.verilog not found, skip memory split"; \
+		echo "main.verilog not found, skip memory split"; \
 	fi
 	@echo "------ Running coremark simulation ------"
 	@mkdir -p ${BUILD_DIR}
@@ -326,17 +324,18 @@ sim_csrc: alkaid_no_timeout
 	fi
 
 build_rt_thread: alkaid_no_timeout
+	@rm -rf ${BUILD_DIR}/rt_thread_tmp
 	@mkdir -p ${BUILD_DIR}/rt_thread_tmp
 	@cp -f ${SIM_ROOT_DIR}/deps/software-level/rt-thread/rt_thread.mk ${BUILD_DIR}/rt_thread_tmp/Makefile
-	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp RT_THREAD_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread BUILD_DIR=${BUILD_DIR}/rt_thread_tmp RT_THREAD_ROOT=${RT_THREAD_ROOT} -C ${BUILD_DIR}/rt_thread_tmp
+	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp RT_THREAD_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread BUILD_DIR=${BUILD_DIR}/rt_thread_tmp RT_THREAD_ROOT=${RT_THREAD_ROOT} -C ${BUILD_DIR}/rt_thread_tmp
 
 sim_rt_thread: build_rt_thread
 	@echo "Splitting rt_thread.verilog for ITCM/DTCM..."
 	@if [ -e ${BUILD_DIR}/rt_thread_tmp/main.verilog ]; then \
-		${SIM_ROOT_DIR}/deps/tools/split_memory.sh ${BUILD_DIR}/rt_thread_tmp/rt_thread.verilog; \
+		${SIM_ROOT_DIR}/deps/tools/split_memory.sh --force ${BUILD_DIR}/rt_thread_tmp/main.verilog; \
 		echo "Memory splitting completed"; \
 	else \
-		echo "rt_thread.verilog not found, skip memory split"; \
+		echo "main.verilog not found, skip memory split"; \
 	fi
 	@echo "------ Running rt_thread simulation ------"
 	@mkdir -p ${BUILD_DIR}
@@ -388,9 +387,10 @@ pkgs_update:
 	@export SIM_ROOT_DIR=$(SIM_ROOT_DIR) && cd $(RT_THREAD_ROOT)/bsp && source $(abspath ${SIM_ROOT_DIR}/deps/tools/env_tools/env.sh) && pkgs --update
 
 rt_thread_nano: alkaid_no_timeout
+	@rm -rf ${BUILD_DIR}/rt_thread_nano_tmp
 	@mkdir -p ${BUILD_DIR}/rt_thread_nano_tmp
 	@cp -f ${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano/rtthread_nano.mk ${BUILD_DIR}/rt_thread_nano_tmp/Makefile
-	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano BUILD_DIR=${BUILD_DIR}/rt_thread_nano_tmp RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano -C ${BUILD_DIR}/rt_thread_nano_tmp
+	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano BUILD_DIR=${BUILD_DIR}/rt_thread_nano_tmp RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano -C ${BUILD_DIR}/rt_thread_nano_tmp
 	@if [ ! -h ${BUILD_DIR}/Makefile ]; then \
 		ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile; \
 	fi

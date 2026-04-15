@@ -1,6 +1,14 @@
 import os
 import platform
 
+XLEN = os.getenv('XLEN', '32')
+if XLEN not in ('32', '64'):
+    raise RuntimeError(f"Unsupported XLEN={XLEN}. Only 32 and 64 are supported")
+
+DEFAULT_RISCV_ARCH = os.getenv('DEFAULT_RISCV_ARCH', f'rv{XLEN}im_zicsr_zifencei')
+DEFAULT_RISCV_ABI = os.getenv('DEFAULT_RISCV_ABI', 'lp64' if XLEN == '64' else 'ilp32')
+ARCH_CPU_FLAGS = '-DARCH_CPU_64BIT' if XLEN == '64' else ''
+
 # toolchains options
 ARCH='risc-v'
 CPU='alkaid'
@@ -21,6 +29,7 @@ if CROSS_TOOL == 'gcc':
         GCC_ROOT = os.path.join(SOFTWARE_TOOLS_DIR, 'gcc')
     else:
         GCC_ROOT = os.path.join(SOFTWARE_TOOLS_DIR, 'gcc_open')
+    SYSROOT = os.path.join(GCC_ROOT, 'riscv64-unknown-elf')
     EXEC_PATH = os.path.join(GCC_ROOT, 'bin')
     if not os.path.exists(EXEC_PATH):
         print("Warning: Toolchain path %s doesn't exist, assume it is already in PATH" % EXEC_PATH)
@@ -56,17 +65,17 @@ if PLATFORM == 'gcc':
     SIZE    = PREFIX + 'size'
     OBJDUMP = PREFIX + 'objdump'
     OBJCPY  = PREFIX + 'objcopy'
-    DEVICE = ' -march=rv32im_zicsr -mabi=ilp32 -DSDK_BANNER=1 -DRTOS_RTTHREAD=1  \
+    DEVICE = f' --sysroot={SYSROOT} -march={DEFAULT_RISCV_ARCH} -mabi={DEFAULT_RISCV_ABI} -DSDK_BANNER=1 -DRTOS_RTTHREAD=1 {ARCH_CPU_FLAGS} \
+            -I{BSP_DIR}/include \
             -mcmodel=medany -ffunction-sections -fdata-sections \
             -fno-builtin-printf -fno-builtin-malloc \
-            -L.  -nostartfiles -nostdlib -lc'
+            -fno-builtin-memset -fno-builtin-memcpy -fno-builtin-memmove \
+            -fno-builtin-memcmp -fno-builtin-strlen \
+            -L.  -nostartfiles -nostdlib'
     CFLAGS = DEVICE
     AFLAGS  = CFLAGS
     LFLAGS = DEVICE
     LFLAGS += ' -Wl,--gc-sections'
-    # 添加32位库路径
-    LFLAGS += f' -L{GCC_ROOT}/riscv64-unknown-elf/lib/rv32im/ilp32'
-    LFLAGS += f' -L{GCC_ROOT}/lib/gcc/riscv64-unknown-elf/12.2.0/rv32im/ilp32'
     # 添加链接脚本
     LFLAGS += f' -T{BSP_DIR}/link.lds'
     # LFLAGS += ' -Wl,-cref,-Map=rtthread.map'
@@ -74,7 +83,7 @@ if PLATFORM == 'gcc':
     CPATH   = ''
     LPATH   = ''
     # 推荐顺序：c库、gcc库、stdc++库
-    LIBS = ['c', 'gcc', 'stdc++']
+    LIBS = ['gcc'] if XLEN == '64' else ['c', 'gcc', 'stdc++']
     AFLAGS += ' -D"irq_entry=SW_handler" '
 
     if BUILD == 'debug':

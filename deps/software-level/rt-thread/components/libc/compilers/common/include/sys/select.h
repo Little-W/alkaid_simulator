@@ -14,12 +14,13 @@
 
 #include <rtconfig.h>
 #include <sys/types.h>
-#include <sys/time.h>
 #include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+struct timeval;
 
 #ifndef  FD_SETSIZE
 #define  FD_SETSIZE  32

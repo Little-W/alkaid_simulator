@@ -48,6 +48,8 @@ module tb_top (
     input  uart_rx
 );
 
+    localparam [31:0] SIM_END_ADDR = 32'hE0000000;
+
     // 通用寄存器访问 - 仅用于错误信息显示
     wire [31:0] x3 = alkaid_soc_top_0.u_core.u_gpr.regs[3];
     // 添加通用寄存器监控 - 用于结果判断
@@ -66,15 +68,20 @@ module tb_top (
     integer dumpwave;
 
     // 计算ITCM和DTCM的深度和字节大小
-    localparam ITCM_DEPTH = (1 << (`ITCM_ADDR_WIDTH - 2));  // ITCM中的字数
-    localparam ITCM_BYTE_SIZE = ITCM_DEPTH * 4;  // 总字节数
-    localparam DTCM_DEPTH = (1 << (`DTCM_ADDR_WIDTH - 2));  // DTCM中的字数
-    localparam DTCM_BYTE_SIZE = DTCM_DEPTH * 4;  // 总字节数
+    localparam MEM_WORD_BYTES = `BUS_BYTES;
+    localparam MEM_WORD_ADDR_LSB = (MEM_WORD_BYTES == 8) ? 3 : 2;
+    localparam ITCM_DEPTH = (1 << (`ITCM_ADDR_WIDTH - MEM_WORD_ADDR_LSB));  // ITCM中的字数
+    localparam ITCM_BYTE_SIZE = ITCM_DEPTH * MEM_WORD_BYTES;  // 总字节数
+    localparam DTCM_DEPTH = (1 << (`DTCM_ADDR_WIDTH - MEM_WORD_ADDR_LSB));  // DTCM中的字数
+    localparam DTCM_BYTE_SIZE = DTCM_DEPTH * MEM_WORD_BYTES;  // 总字节数
 
     // 创建与ITCM和DTCM容量相同的临时字节数组
     reg     [ 7:0] itcm_prog_mem                                             [0:ITCM_BYTE_SIZE-1];
     reg     [ 7:0] dtcm_prog_mem                                             [0:DTCM_BYTE_SIZE-1];
     integer        i;
+    integer        byte_idx;
+    reg [`BUS_DATA_WIDTH-1:0] itcm_word;
+    reg [`BUS_DATA_WIDTH-1:0] dtcm_word;
 
     wire    [63:0] cycle = {csr_cycleh, csr_cyclel};  // 合并cycle高低位
     wire    [31:0] current_cycle = csr_cyclel[31:0];
@@ -166,12 +173,16 @@ module tb_top (
     // PC卡死检测相关变量
     reg [31:0] pc_last;
     reg [ 7:0] pc_stuck_cnt;
-
     always @(posedge clk) begin
         if (!rst_n) begin
             pc_last      <= 32'b0;
             pc_stuck_cnt <= 8'b0;
         end else begin
+            if (alkaid_soc_top_0.M1_AXI_AWVALID && alkaid_soc_top_0.M1_AXI_AWADDR == SIM_END_ADDR) begin
+                $display("Simulation end requested by software.");
+                $finish;
+            end
+
             // PC stuck detection: if PC does not change for 100 cycles, terminate simulation
             if (pc == pc_last) begin
                 pc_stuck_cnt <= pc_stuck_cnt + 1'b1;
@@ -214,22 +225,20 @@ module tb_top (
 
         // 处理小端序格式并更新到ITCM
         for (i = 0; i < ITCM_DEPTH; i = i + 1) begin  // 遍历ITCM的每个字
-            `ITCM.mem_r[i] = {
-                itcm_prog_mem[i*4+3],
-                itcm_prog_mem[i*4+2],
-                itcm_prog_mem[i*4+1],
-                itcm_prog_mem[i*4+0]
-            };
+            itcm_word = '0;
+            for (byte_idx = 0; byte_idx < MEM_WORD_BYTES; byte_idx = byte_idx + 1) begin
+                itcm_word[(byte_idx*8)+:8] = itcm_prog_mem[i*MEM_WORD_BYTES+byte_idx];
+            end
+            `ITCM.mem_r[i] = itcm_word;
         end
 
         // 处理小端序格式并更新到DTCM
         for (i = 0; i < DTCM_DEPTH; i = i + 1) begin  // 遍历DTCM的每个字
-            `DTCM.mem_r[i] = {
-                dtcm_prog_mem[i*4+3],
-                dtcm_prog_mem[i*4+2],
-                dtcm_prog_mem[i*4+1],
-                dtcm_prog_mem[i*4+0]
-            };
+            dtcm_word = '0;
+            for (byte_idx = 0; byte_idx < MEM_WORD_BYTES; byte_idx = byte_idx + 1) begin
+                dtcm_word[(byte_idx*8)+:8] = dtcm_prog_mem[i*MEM_WORD_BYTES+byte_idx];
+            end
+            `DTCM.mem_r[i] = dtcm_word;
         end
 
         $display("Successfully loaded instructions to ITCM and data to DTCM");

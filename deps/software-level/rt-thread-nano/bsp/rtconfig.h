@@ -14,7 +14,11 @@
 #define RT_TICK_PER_SECOND  100
 // <o>Alignment size for CPU architecture data access
 //  <i>Default: 4
+#ifdef ARCH_CPU_64BIT
+#define RT_ALIGN_SIZE   8
+#else
 #define RT_ALIGN_SIZE   4
+#endif
 // <o>the max length of object name<2-16>
 //  <i>Default: 8
 #define RT_NAME_MAX    8

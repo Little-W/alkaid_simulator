@@ -20,6 +20,10 @@ include $(src_dir)/rv32si/Makefrag
 
 RISCV_GCC_FLAGS ?= -static -mcmodel=medany -fvisibility=hidden -nostdlib -nostartfiles
 
+ISA_ABI := $(if $(filter 64,$(XLEN)),lp64,ilp32)
+ISA_ARCH := rv$(XLEN)im_zicsr_zifencei
+HEXDUMP_FMT := $(if $(filter 64,$(XLEN)),1/8 "%016x\n",1/4 "%08x\n")
+
 vpath %.S $(src_dir)
 vpath %.c $(src_dir)
 
@@ -37,11 +41,11 @@ default: compile_test_src
 	$(OBJCOPY) -O binary $(OUT_DIR)/$< $(OUT_DIR)/$@
 
 %.mem: %.bin
-	hexdump -v -e '1/4 "%08x\n"' $(OUT_DIR)/$< > $(OUT_DIR)/$@
+	hexdump -v -e '$(HEXDUMP_FMT)' $(OUT_DIR)/$< > $(OUT_DIR)/$@
 
 define compile_template
 
-$$($(1)_p_tests): $(1)-p-%: $(1)/%.S
+$$($(1)_p_tests): $(1)-p-%: $(1)/%.S $(ISA_TEST_DIR)/test_libs/link.ld
 	$$(CC) $(2) $$(RISCV_GCC_FLAGS) -I $(ISA_TEST_DIR)/test_libs -I $(SOTFWARE_TEST_DIR)/common_libs  -T $(ISA_TEST_DIR)/test_libs/link.ld $$< -o $(OUT_DIR)/$$@
 $(1)_tests += $$($(1)_p_tests)
 
@@ -55,15 +59,9 @@ tests += $$($(1)_tests)
 
 endef
 
-ifeq ($(USE_OPEN_GNU_GCC),1)
-$(eval $(call compile_template,rv32ui,-march=rv32imf_zifencei -mabi=ilp32))
-$(eval $(call compile_template,rv32um,-march=rv32imf_zifencei -mabi=ilp32))
-$(eval $(call compile_template,rv32mi,-march=rv32imf_zifencei -mabi=ilp32))
-else
-$(eval $(call compile_template,rv32ui,-march=rv32imf -mabi=ilp32))
-$(eval $(call compile_template,rv32um,-march=rv32imf -mabi=ilp32))
-$(eval $(call compile_template,rv32mi,-march=rv32imf -mabi=ilp32))
-endif
+$(eval $(call compile_template,rv$(XLEN)ui,-march=$(ISA_ARCH) -mabi=$(ISA_ABI)))
+$(eval $(call compile_template,rv$(XLEN)um,-march=$(ISA_ARCH) -mabi=$(ISA_ABI)))
+$(eval $(call compile_template,rv$(XLEN)mi,-march=$(ISA_ARCH) -mabi=$(ISA_ABI)))
 
 tests_verilog = $(addsuffix .verilog, $(tests))
 tests_dump = $(addsuffix .dump, $(tests))
@@ -75,4 +73,3 @@ $(OUT_DIR):
 	mkdir -p $(OUT_DIR)
 
 compile_test_src: $(OUT_DIR) $(tests_dump) $(tests_bin) $(tests_mem)
-

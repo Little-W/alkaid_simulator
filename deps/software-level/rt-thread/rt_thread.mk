@@ -26,5 +26,5 @@ $(TARGET):
 	$(OBJDUMP) -d $(TARGET) > ${BUILD_DIR}/main.dump
 	$(OBJCOPY) -O verilog $(TARGET) ${BUILD_DIR}/main.verilog
 	@if [ -n "$${SIM_ROOT_DIR}" ]; then \
-		${SIM_ROOT_DIR}/deps/tools/split_memory.sh ${BUILD_DIR}/main.verilog; \
+		${SIM_ROOT_DIR}/deps/tools/split_memory.sh --force ${BUILD_DIR}/main.verilog; \
 	fi

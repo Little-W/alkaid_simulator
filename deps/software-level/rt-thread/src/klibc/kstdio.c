@@ -91,6 +91,15 @@ int rt_vsscanf(const char *buffer, const char *format, va_list ap)
     return vsscanf(buffer, format, ap);
 }
 #endif /* RT_KLIBC_USING_LIBC_VSSCANF */
+#if !defined(RT_KLIBC_USING_LIBC_VSSCANF) && defined(RT_USING_EXTERNAL_LIBC)
+int rt_vsscanf(const char *buffer, const char *format, va_list ap)
+{
+    RT_UNUSED(buffer);
+    RT_UNUSED(format);
+    RT_UNUSED(ap);
+    return -1;
+}
+#endif
 RTM_EXPORT(rt_vsscanf);
 
 /**

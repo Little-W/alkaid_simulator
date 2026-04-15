@@ -46,6 +46,7 @@ module exu_mul (
     input wire mul_op_mulh_i,
     input wire mul_op_mulhsu_i,
     input wire mul_op_mulhu_i,
+    input wire mul_op_word_i,
 
     // 中断信号
     input wire int_assert_i,
@@ -68,6 +69,7 @@ module exu_mul (
 
     // 声明用于连接mul的输入信号
     wire [3:0] mul_op;
+    wire mul_word;
     wire [`REG_DATA_WIDTH-1:0] mul_multiplicand;
     wire [`REG_DATA_WIDTH-1:0] mul_multiplier;
     wire mul_valid_in;
@@ -81,6 +83,7 @@ module exu_mul (
     reg [`REG_DATA_WIDTH-1:0] multiplier_buffer;
     reg [`COMMIT_ID_WIDTH-1:0] commit_id_buffer;
     reg [3:0] mul_op_buffer;  // 4位：mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i
+    reg mul_word_buffer;
     reg buffer_req_valid;
 
     // Buffer数据选择
@@ -93,9 +96,11 @@ module exu_mul (
     wire [`REG_ADDR_WIDTH-1:0] reg_waddr_mux = use_buffer ? waddr_buffer : reg_waddr_i;
     wire [`COMMIT_ID_WIDTH-1:0] commit_id_mux = use_buffer ? commit_id_buffer : commit_id_i;
     wire [3:0] mul_op_mux = use_buffer ? mul_op_buffer : {mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i};
+    wire mul_word_mux = use_buffer ? mul_word_buffer : mul_op_word_i;
 
     // 乘法器输入
     assign mul_op           = mul_op_mux;
+    assign mul_word         = mul_word_mux;
     assign mul_multiplicand = reg1_rdata_mux;
     assign mul_multiplier   = reg2_rdata_mux;
 
@@ -115,6 +120,7 @@ module exu_mul (
             multiplier_buffer   <= {`REG_DATA_WIDTH{1'b0}};
             commit_id_buffer    <= {`COMMIT_ID_WIDTH{1'b0}};
             mul_op_buffer       <= 4'b0;
+            mul_word_buffer     <= 1'b0;
         end else if ((buffer_write_en && !buffer_req_valid) || (buffer_req_valid && is_mul_op && ctrl_ready)) begin
             buffer_req_valid    <= 1'b1;
             waddr_buffer        <= reg_waddr_i;
@@ -122,6 +128,7 @@ module exu_mul (
             multiplier_buffer   <= reg2_rdata_mux;
             commit_id_buffer    <= commit_id_i;
             mul_op_buffer       <= {mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i};
+            mul_word_buffer     <= mul_op_word_i;
         end else if (mul_valid_in && ctrl_ready) begin
             buffer_req_valid <= 1'b0;
         end
@@ -144,6 +151,7 @@ module exu_mul (
         .valid_in      (mul_valid_in),
         .ctrl_ready_i  (ctrl_ready),
         .op_i          (mul_op),
+        .word_i        (mul_word),
         .reg_waddr_i   (reg_waddr_mux),
         .commit_id_i   (commit_id_mux),
         .result_o      (mul_result),

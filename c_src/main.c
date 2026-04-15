@@ -3,7 +3,6 @@
 
 int main()
 {
-
     printf("Hello, World!\n");
     __enable_irq(); // Enable global interrupts
     printf("Global interrupts enabled.\n");
@@ -18,5 +17,5 @@ int main()
     CLINT_SetSWIRQ();
     printf("Software interrupt triggered again.\n");
 
-    while (1);
+    return 0;
 }

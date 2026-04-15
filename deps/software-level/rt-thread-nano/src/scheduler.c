@@ -176,7 +176,7 @@ void rt_system_scheduler_start(void)
     rt_current_thread = to_thread;
 
     /* switch to new thread */
-    rt_hw_context_switch_to((rt_uint32_t)&to_thread->sp);
+    rt_hw_context_switch_to((rt_ubase_t)&to_thread->sp);
 
     /* never come back */
 }
@@ -420,4 +420,3 @@ rt_uint16_t rt_critical_level(void)
     return rt_scheduler_lock_nest;
 }
 /**@}*/
-

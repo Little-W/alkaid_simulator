@@ -110,10 +110,10 @@ SW_handler:
 
     /* Determine whether to trigger scheduling at the interrupt function */
     la    t0, rt_thread_switch_interrupt_flag
-    lw    t2, 0(t0)
+    LOAD  t2, 0(t0)
     beqz  t2, 1f
     /* clear the flag of rt_thread_switch_interrupt_flag */
-    sw    zero, 0(t0)
+    STORE zero, 0(t0)
 
     csrr  a0, mepc
     STORE a0, 0 * REGBYTES(sp)

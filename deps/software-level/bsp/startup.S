@@ -55,6 +55,7 @@ bss_clear_end:
 	call     entry
 #else
 	call     main
+	call     sim_end
 #endif
 
 loop:

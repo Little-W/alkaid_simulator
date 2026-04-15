@@ -39,7 +39,7 @@ module idu_id_pipe (
     input wire [`BUS_ADDR_WIDTH-1:0] csr_waddr_i,  // 写CSR寄存器地址
     input wire [`BUS_ADDR_WIDTH-1:0] csr_raddr_i,  // 读CSR寄存器地址
     input wire [`DECINFO_WIDTH-1:0] dec_info_bus_i,
-    input wire [31:0] dec_imm_i,
+    input wire [`REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire is_pred_branch_i,  // 添加预测分支指令标志输入
     input wire inst_valid_i,  // 指令有效输入
     input wire illegal_inst_i,  // 非法指令输入
@@ -58,7 +58,7 @@ module idu_id_pipe (
     output wire                          csr_we_o,          // 写CSR寄存器标志
     output wire [   `BUS_ADDR_WIDTH-1:0] csr_waddr_o,       // 写CSR寄存器地址
     output wire [   `BUS_ADDR_WIDTH-1:0] csr_raddr_o,       // 读CSR寄存器地址
-    output wire [                  31:0] dec_imm_o,         // 立即数
+    output wire [`REG_DATA_WIDTH-1:0] dec_imm_o,         // 立即数
     output wire [    `DECINFO_WIDTH-1:0] dec_info_bus_o,    // 译码信息总线
     output wire                          is_pred_branch_o,  // 添加预测分支指令标志输出
     output wire                          inst_valid_o,      // 指令有效输出
@@ -176,9 +176,9 @@ module idu_id_pipe (
     assign dec_info_bus_o = dec_info_bus;
 
     // 立即数传递
-    wire [31:0] dec_imm_dnxt = flush_en ? `ZeroWord : dec_imm_i;
-    wire [31:0] dec_imm;
-    gnrl_dfflr #(32) dec_imm_ff (
+    wire [`REG_DATA_WIDTH-1:0] dec_imm_dnxt = flush_en ? `ZeroWord : dec_imm_i;
+    wire [`REG_DATA_WIDTH-1:0] dec_imm;
+    gnrl_dfflr #(`REG_DATA_WIDTH) dec_imm_ff (
         clk,
         rst_n,
         reg_update_en,

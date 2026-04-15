@@ -284,6 +284,7 @@ rt_err_t rt_thread_startup(rt_thread_t thread)
 
     RT_DEBUG_LOG(RT_DEBUG_THREAD, ("startup a thread:%s with priority:%d\n",
                                    thread->name, thread->init_priority));
+
     /* change thread stat */
     thread->stat = RT_THREAD_SUSPEND;
     /* then resume it */

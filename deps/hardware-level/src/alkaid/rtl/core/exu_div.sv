@@ -46,6 +46,7 @@ module exu_div (
     input wire div_op_divu_i,
     input wire div_op_rem_i,
     input wire div_op_remu_i,
+    input wire div_op_word_i,
 
     // 中断信号
     input wire int_assert_i,
@@ -65,6 +66,7 @@ module exu_div (
     wire [`COMMIT_ID_WIDTH-1:0] saved_div_commit_id;
 
     wire [3:0] div_op_mux;
+    wire div_word_mux;
     wire ctrl_ready;
     wire div_start;
 
@@ -89,6 +91,7 @@ module exu_div (
     reg [`REG_DATA_WIDTH-1:0] divisor_buffer;
     reg [`COMMIT_ID_WIDTH-1:0] commit_id_buffer;
     reg [3:0] div_op_buffer;  // 4位：div_op_remu_i, div_op_rem_i, div_op_divu_i, div_op_div_i
+    reg div_word_buffer;
     reg buffer_req_valid;
 
     // Buffer数据选择
@@ -106,8 +109,10 @@ module exu_div (
         use_buffer
             ? div_op_buffer
             : {div_op_remu_i, div_op_rem_i, div_op_divu_i, div_op_div_i};
+    wire div_word_mux_data = use_buffer ? div_word_buffer : div_op_word_i;
 
     assign div_op_mux = div_op_mux_data;
+    assign div_word_mux = div_word_mux_data;
     assign div_dividend = reg1_rdata_mux;
     assign div_divisor  = reg2_rdata_mux;
 
@@ -143,6 +148,7 @@ module exu_div (
             divisor_buffer   <= {`REG_DATA_WIDTH{1'b0}};
             commit_id_buffer <= {`COMMIT_ID_WIDTH{1'b0}};
             div_op_buffer    <= 4'b0;
+            div_word_buffer  <= 1'b0;
         end else if (buffer_write_en) begin
             buffer_req_valid <= 1'b1;
             waddr_buffer     <= reg_waddr_i;
@@ -151,6 +157,7 @@ module exu_div (
             divisor_buffer   <= reg2_rdata_mux;
             commit_id_buffer <= commit_id_i;
             div_op_buffer    <= {div_op_remu_i, div_op_rem_i, div_op_divu_i, div_op_div_i};
+            div_word_buffer  <= div_op_word_i;
         end else if (div_start) begin
             buffer_req_valid <= 1'b0;
         end
@@ -179,6 +186,7 @@ module exu_div (
         .start_i     (div_start),
         .ctrl_ready_i(ctrl_ready),
         .op_i        (div_op_mux),
+        .word_i      (div_word_mux),
         .result_o    (div_result),
         .busy_o      (div_busy),
         .valid_o     (div_valid)

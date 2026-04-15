@@ -70,7 +70,7 @@ module pdram_axi_controller #(
     output wire [ADDR_WIDTH-1:0] ram_waddr,
     output wire [ADDR_WIDTH-1:0] ram_raddr,
     output wire [DATA_WIDTH-1:0] ram_wdata,
-    output wire [           3:0] ram_we_mask,
+    output wire [(DATA_WIDTH/8)-1:0] ram_we_mask,
     output wire                  ram_we,
     input  wire [DATA_WIDTH-1:0] ram_rdata
 );

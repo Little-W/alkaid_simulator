@@ -50,7 +50,7 @@ module idu (
     output wire [`REG_ADDR_WIDTH-1:0] reg2_raddr_o,  // 读通用寄存器2地址(传给EX)
     output wire csr_we_o,  // 写CSR寄存器标志
     output wire [`BUS_ADDR_WIDTH-1:0] csr_waddr_o,  // 写CSR寄存器地址
-    output wire [31:0] dec_imm_o,  // 立即数
+    output wire [`REG_DATA_WIDTH-1:0] dec_imm_o,  // 立即数
     output wire [`DECINFO_WIDTH-1:0] dec_info_bus_o,  // 译码信息总线
     output wire is_pred_branch_o,  // 添加预测分支指令标志输出
     output wire inst_valid_o,  // 指令有效输出
@@ -71,7 +71,7 @@ module idu (
     wire                          id_csr_we;
     wire [   `BUS_ADDR_WIDTH-1:0] id_csr_waddr;
     wire [   `BUS_ADDR_WIDTH-1:0] id_csr_raddr;  // CSR读地址
-    wire [                  31:0] id_dec_imm;
+    wire [`REG_DATA_WIDTH-1:0] id_dec_imm;
     wire [    `DECINFO_WIDTH-1:0] id_dec_info_bus;
     wire                          id_illegal_inst;  // 非法指令信号
     // rs1_re/rs2_re信号连线
