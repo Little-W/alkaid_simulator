@@ -113,36 +113,29 @@ module tb_top (
     reg  [31:0] pc_write_to_host_cycle;
     reg         pc_write_to_host_flag;
     reg  [31:0] last_pc;  // 保留用于监测PC变化
+    reg         test_summary_printed;
+    real        ipc;
 
     // 不再自己维护周期和指令计数，直接从CSR获取
     wire [31:0] current_instructions = csr_instret[31:0];
 
-    // 周期计数器 - 简化为只更新last_pc
+    // 周期计数器 - 同步更新last_pc和tohost监控状态，避免pc异步触发额外delta收敛
     always @(posedge clk) begin
         if (!rst_n) begin
             last_pc <= 32'b0;
+            pc_write_to_host_cnt <= 32'b0;
+            pc_write_to_host_flag <= 1'b0;
+            pc_write_to_host_cycle <= 32'b0;
+            test_summary_printed <= 1'b0;
         end else begin
-            last_pc <= pc;  // 仍然保留PC变化监测，用于触发to_host判断
-        end
-    end
-
-    // PC监控逻辑 - 保留用于测试结束判断
-    always @(pc) begin
-        if (pc == `PC_WRITE_TOHOST && pc != last_pc) begin
-            pc_write_to_host_cnt = pc_write_to_host_cnt + 1'b1;
-            if (pc_write_to_host_flag == 1'b0) begin
-                pc_write_to_host_cycle = current_cycle;  // 使用CSR获取的cycle值
-                pc_write_to_host_flag  = 1'b1;
+            if (pc == `PC_WRITE_TOHOST && pc != last_pc) begin
+                pc_write_to_host_cnt <= pc_write_to_host_cnt + 1'b1;
+                if (pc_write_to_host_flag == 1'b0) begin
+                    pc_write_to_host_cycle <= current_cycle;  // 使用CSR获取的cycle值
+                    pc_write_to_host_flag  <= 1'b1;
+                end
             end
-        end
-    end
-
-    // 添加异步复位逻辑
-    always @(negedge rst_n) begin
-        if (!rst_n) begin
-            pc_write_to_host_cnt   = 32'b0;
-            pc_write_to_host_flag  = 1'b0;
-            pc_write_to_host_cycle = 32'b0;
+            last_pc <= pc;  // 仍然保留PC变化监测，用于触发to_host判断
         end
     end
 `endif
@@ -244,11 +237,12 @@ module tb_top (
 
 `ifdef ENABLE_PC_WRITE_TOHOST
     // 对pc_write_to_host_cnt的变化进行监控
-    always @(pc_write_to_host_cnt) begin
-        if (pc_write_to_host_cnt == 32'd2) begin
+    always @(posedge clk) begin
+        if (rst_n && !test_summary_printed && pc_write_to_host_cnt == 32'd2) begin
+            test_summary_printed <= 1'b1;
             // 计算IPC - 使用CSR计数器
-            real ipc = (current_instructions > 0 && current_cycle > 0) ? 
-                      (current_instructions * 1.0) / current_cycle : 0.0;
+            ipc = (current_instructions > 0 && current_cycle > 0) ? 
+                (current_instructions * 1.0) / current_cycle : 0.0;
 
             $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
             $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");

@@ -1,6 +1,7 @@
 #include "Vtb_top.h"
 #include "verilated.h"
 #include "verilated_vcd_c.h"
+#include <cstdlib>
 #include <iostream>
 #include <string>
 #include <queue>
@@ -91,14 +92,22 @@ int main(int argc, char **argv) {
     soc->clk = 0;
     soc->rst_n = 0;
     soc->eval();
+    if (Verilated::gotFinish()) {
+        if (trace_en) tfp->close();
+        std::exit(0);
+    }
     // 修改为：仅当dump_en为1时才dump
     if (trace_en && soc->dump_en) tfp->dump(tick); tick++;
 
     // enough time to reset
-    for (int i = 0; i < 100; i++)
+    for (int i = 0; i < 100 && !Verilated::gotFinish(); i++)
     {
         soc->clk = !soc->clk;
         soc->eval();
+        if (Verilated::gotFinish()) {
+            if (trace_en) tfp->close();
+            std::exit(0);
+        }
         if (trace_en && soc->dump_en)
         {
             tfp->dump(tick);
@@ -110,11 +119,19 @@ int main(int argc, char **argv) {
 
     soc->rst_n = 1;
     soc->eval();
+    if (Verilated::gotFinish()) {
+        if (trace_en) tfp->close();
+        std::exit(0);
+    }
 
-    for (int i = 0; i < 50000; i++)
+    for (int i = 0; i < 50000 && !Verilated::gotFinish(); i++)
     {
         soc->clk = !soc->clk;
         soc->eval();
+        if (Verilated::gotFinish()) {
+            if (trace_en) tfp->close();
+            std::exit(0);
+        }
         if (trace_en && soc->dump_en)
         {
             tfp->dump(tick);
@@ -136,6 +153,10 @@ int main(int argc, char **argv) {
     {
         soc->clk = !soc->clk;
         soc->eval();
+        if (Verilated::gotFinish()) {
+            if (trace_en) tfp->close();
+            std::exit(0);
+        }
 
 #ifdef ENABLE_UART_SIM
         // 仅在时钟上升沿处理UART RX
@@ -192,7 +213,6 @@ int main(int argc, char **argv) {
 #ifdef ENABLE_UART_SIM
     uart_thread.detach(); // 或 join，视情况而定
 #endif
-
     if (trace_en)
     {
         tfp->close();
