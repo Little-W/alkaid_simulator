@@ -339,12 +339,6 @@ module core_top (
     wire [31:0] dispatch_mem_addr;
     wire [31:0] dispatch_mem_wdata;
     wire [3:0] dispatch_mem_wmask;
-    wire dispatch_mem_split;
-    wire dispatch_mem_split_second_valid;
-    wire [31:0] dispatch_mem_second_addr;
-    wire [31:0] dispatch_mem_second_wdata;
-    wire [3:0] dispatch_mem_second_wmask;
-    wire [1:0] dispatch_mem_load_offset;
 
     // dispatch to SYS
     wire dispatch_sys_op_nop;
@@ -597,12 +591,6 @@ module core_top (
         .mem_addr_o        (dispatch_mem_addr),
         .mem_wmask_o       (dispatch_mem_wmask),
         .mem_wdata_o       (dispatch_mem_wdata),
-        .mem_split_o       (dispatch_mem_split),
-        .mem_split_second_valid_o(dispatch_mem_split_second_valid),
-        .mem_second_addr_o (dispatch_mem_second_addr),
-        .mem_second_wmask_o(dispatch_mem_second_wmask),
-        .mem_second_wdata_o(dispatch_mem_second_wdata),
-        .mem_load_offset_o (dispatch_mem_load_offset),
         .sys_op_nop_o      (dispatch_sys_op_nop),
         .sys_op_mret_o     (dispatch_sys_op_mret),
         .sys_op_ecall_o    (dispatch_sys_op_ecall),
@@ -711,12 +699,6 @@ module core_top (
         .mem_addr_i     (dispatch_mem_addr),
         .mem_wdata_i    (dispatch_mem_wdata),
         .mem_wmask_i    (dispatch_mem_wmask),
-        .mem_split_i    (dispatch_mem_split),
-        .mem_split_second_valid_i(dispatch_mem_split_second_valid),
-        .mem_second_addr_i(dispatch_mem_second_addr),
-        .mem_second_wdata_i(dispatch_mem_second_wdata),
-        .mem_second_wmask_i(dispatch_mem_second_wmask),
-        .mem_load_offset_i(dispatch_mem_load_offset),
 
         .sys_op_nop_i   (dispatch_sys_op_nop),
         .sys_op_mret_i  (dispatch_sys_op_mret),
@@ -854,8 +836,8 @@ module core_top (
     assign clint_sys_op_ebreak_o = exu_ebreak_o;
     assign clint_sys_op_mret_o   = exu_mret_o;
     assign clint_illegal_inst_o  = dispatch_illegal_inst_o;
-    assign clint_misaligned_load_o = 1'b0;
-    assign clint_misaligned_store_o = 1'b0;
+    assign clint_misaligned_load_o = dispatch_misaligned_load_o;
+    assign clint_misaligned_store_o = dispatch_misaligned_store_o;
     assign clint_misaligned_fetch_o = misaligned_fetch_o;
     assign clint_exu_stall_o     = exu_stall_flag_o;
 

@@ -153,12 +153,6 @@ module dispatch (
     output wire [                31:0] mem_addr_o,
     output wire [                 3:0] mem_wmask_o,
     output wire [                31:0] mem_wdata_o,
-    output wire                        mem_split_o,
-    output wire                        mem_split_second_valid_o,
-    output wire [                31:0] mem_second_addr_o,
-    output wire [                 3:0] mem_second_wmask_o,
-    output wire [                31:0] mem_second_wdata_o,
-    output wire [                 1:0] mem_load_offset_o,
 
     // dispatch to SYS
     output wire sys_op_nop_o,
@@ -196,12 +190,6 @@ module dispatch (
     wire [                31:0] logic_mem_addr;
     wire [                 3:0] logic_mem_wmask;
     wire [                31:0] logic_mem_wdata;
-    wire                        logic_mem_split;
-    wire                        logic_mem_split_second_valid;
-    wire [                31:0] logic_mem_second_addr;
-    wire [                 3:0] logic_mem_second_wmask;
-    wire [                31:0] logic_mem_second_wdata;
-    wire [                 1:0] logic_mem_load_offset;
 
     // 用于连接dispatch_logic输出到dispatch_pipe输入的内部信号
     wire                        logic_req_alu;
@@ -385,12 +373,6 @@ module dispatch (
         .mem_addr_o    (logic_mem_addr),
         .mem_wmask_o   (logic_mem_wmask),
         .mem_wdata_o   (logic_mem_wdata),
-        .mem_split_o   (logic_mem_split),
-        .mem_split_second_valid_o(logic_mem_split_second_valid),
-        .mem_second_addr_o(logic_mem_second_addr),
-        .mem_second_wmask_o(logic_mem_second_wmask),
-        .mem_second_wdata_o(logic_mem_second_wdata),
-        .mem_load_offset_o(logic_mem_load_offset),
 
         // SYS信号
         .sys_op_nop_o   (logic_sys_op_nop),
@@ -499,12 +481,6 @@ module dispatch (
         .mem_addr_i    (logic_mem_addr),
         .mem_wmask_i   (logic_mem_wmask),
         .mem_wdata_i   (logic_mem_wdata),
-        .mem_split_i   (logic_mem_split),
-        .mem_split_second_valid_i(logic_mem_split_second_valid),
-        .mem_second_addr_i(logic_mem_second_addr),
-        .mem_second_wmask_i(logic_mem_second_wmask),
-        .mem_second_wdata_i(logic_mem_second_wdata),
-        .mem_load_offset_i(logic_mem_load_offset),
 
         // SYS信号输入
         .sys_op_nop_i   (logic_sys_op_nop),
@@ -605,12 +581,6 @@ module dispatch (
         .mem_addr_o    (mem_addr_o),
         .mem_wmask_o   (mem_wmask_o),
         .mem_wdata_o   (mem_wdata_o),
-        .mem_split_o   (mem_split_o),
-        .mem_split_second_valid_o(mem_split_second_valid_o),
-        .mem_second_addr_o(mem_second_addr_o),
-        .mem_second_wmask_o(mem_second_wmask_o),
-        .mem_second_wdata_o(mem_second_wdata_o),
-        .mem_load_offset_o(mem_load_offset_o),
 
         // SYS信号输出
         .sys_op_nop_o      (sys_op_nop_o),
