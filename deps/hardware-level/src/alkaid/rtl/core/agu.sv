@@ -57,6 +57,19 @@ module agu (
 );
 
     localparam int BEAT_BYTES = `BUS_BYTES;
+    localparam int BUS_W = `BUS_DATA_WIDTH;
+    localparam int REG_W = `REG_DATA_WIDTH;
+
+    wire [`BUS_DATA_WIDTH-1:0] rs2_bus_data;
+    generate
+        if (BUS_W > REG_W) begin : gen_rs2_bus_extend
+            assign rs2_bus_data = {{(BUS_W-REG_W){1'b0}}, rs2_rdata_i};
+        end else if (BUS_W == REG_W) begin : gen_rs2_bus_same
+            assign rs2_bus_data = rs2_rdata_i;
+        end else begin : gen_rs2_bus_slice
+            assign rs2_bus_data = rs2_rdata_i[BUS_W-1:0];
+        end
+    endgenerate
 
     wire mem_op_lb  = mem_info[`DECINFO_MEM_LB];
     wire mem_op_lh  = mem_info[`DECINFO_MEM_LH];
@@ -100,7 +113,7 @@ module agu (
     wire [`BUS_DATA_WIDTH-1:0] sw_data = {{(`BUS_DATA_WIDTH-32){1'b0}}, rs2_rdata_i[31:0]} << (mem_addr_index * 8);
 
     wire [`MEM_WMASK_WIDTH-1:0] sd_mask = {`MEM_WMASK_WIDTH{1'b1}};
-    wire [`BUS_DATA_WIDTH-1:0] sd_data = rs2_rdata_i[`BUS_DATA_WIDTH-1:0];
+    wire [`BUS_DATA_WIDTH-1:0] sd_data = rs2_bus_data;
 
     wire [`MEM_WMASK_WIDTH-1:0] mem_wmask =
         ({`MEM_WMASK_WIDTH{op_mem & mem_op_sb}} & sb_mask) |
@@ -139,7 +152,7 @@ module agu (
     wire [3:0] bytes_until_boundary = BEAT_BYTES - {1'b0, mem_addr_index};
     wire [3:0] first_bytes = (mem_size_bytes < bytes_until_boundary) ? mem_size_bytes : bytes_until_boundary;
     wire [3:0] second_bytes = mem_size_bytes - first_bytes;
-    wire [`BUS_DATA_WIDTH-1:0] store_data_raw = rs2_rdata_i[`BUS_DATA_WIDTH-1:0];
+    wire [`BUS_DATA_WIDTH-1:0] store_data_raw = rs2_bus_data;
     wire [5:0] first_shift_bits = mem_addr_index * 8;
     wire [5:0] second_shift_bits = first_bytes * 8;
     wire [4:0] first_mask_bits = first_bytes;

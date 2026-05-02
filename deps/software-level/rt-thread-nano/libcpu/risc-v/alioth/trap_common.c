@@ -10,11 +10,12 @@ static volatile rt_hw_stack_frame_t *s_stack_frame;
 static struct rt_irq_desc rv32irq_table[ISR_NUMBER];
 void rt_show_stack_frame(void);
 
-#ifdef ARCH_CPU_64BIT
-#define RT_RISCV_MCAUSE_INT_MASK (0x1UL << 63)
-#else
+/*
+ * Alkaid currently reports the interrupt flag in mcause bit31 for both RV32
+ * and RV64 profiles. Keep the interrupt decode aligned with the hardware CSR
+ * encoding instead of the generic RV64 bit63 convention.
+ */
 #define RT_RISCV_MCAUSE_INT_MASK 0x80000000UL
-#endif
 
 /**
  * Temporary interrupt entry function

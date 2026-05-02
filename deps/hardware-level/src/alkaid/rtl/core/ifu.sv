@@ -81,6 +81,7 @@ module ifu (
     wire pc_misaligned;  // PC非对齐信号
 
     wire axi_pc_stall;
+    wire axi_pc_step_8;
     wire stall_if = stall_flag_i[`CU_STALL_IF];  // IF阶段暂停信号
     wire flush_flag = stall_flag_i[`CU_FLUSH];  // 冲刷信号
     wire stall_axi = stall_if | flush_flag | pc_misaligned;  // AXI暂停信号，增加pc_misaligned
@@ -111,6 +112,7 @@ module ifu (
         .jump_flag_i    (jump_flag),      // 使用合并后的跳转标志
         .jump_addr_i    (jump_addr),      // 使用合并后的跳转地址
         .stall_pc_i     (stall_pc),
+        .pc_step_8_i    (axi_pc_step_8),
         .axi_arready_i  (M_AXI_ARREADY),  // 连接AXI读地址通道准备好信号
         .pc_o           (pc),             // PC输出
         .pc_misaligned_o(pc_misaligned)   // 连接PC非对齐信号
@@ -154,6 +156,7 @@ module ifu (
         .inst_addr_o      (inst_addr),          // 连接指令地址输出
         .inst_valid_o     (inst_valid),         // 连接指令有效信号输出
         .pc_stall_o       (axi_pc_stall),       // 连接PC暂停信号输出
+        .pc_step_8_o      (axi_pc_step_8),
 
         // AXI-Lite读地址通道
         .M_AXI_ARADDR (M_AXI_ARADDR),

@@ -44,20 +44,20 @@ ifneq ($(filter $(COREMARK_RV64_PROFILE),balanced safe),)
 COREMARK_PROFILE_FLAGS := $(COREMARK_SAFE_FLAGS)
 COREMARK_REPORT_FLAGS := rv64-safe -O2 -funroll-loops -finline-functions
 else ifeq ($(COREMARK_RV64_PROFILE),aggressive)
-COREMARK_PROFILE_FLAGS := $(COREMARK_AGGRESSIVE_FLAGS)
-COREMARK_REPORT_FLAGS := rv64-aggressive -O3 -funroll-all-loops -finline-functions -frename-registers
+COREMARK_PROFILE_FLAGS := -mtune=size $(COREMARK_AGGRESSIVE_FLAGS)
+COREMARK_REPORT_FLAGS := rv64-aggressive -O3 -mtune=size -funroll-all-loops -finline-functions -frename-registers
 else ifeq ($(COREMARK_RV64_PROFILE),peak)
-COREMARK_PROFILE_FLAGS := $(COREMARK_AGGRESSIVE_FLAGS)
-COREMARK_REPORT_FLAGS := rv64-aggressive -O3 -funroll-all-loops -finline-functions -frename-registers
+COREMARK_PROFILE_FLAGS := -mtune=size $(COREMARK_AGGRESSIVE_FLAGS)
+COREMARK_REPORT_FLAGS := rv64-aggressive -O3 -mtune=size -funroll-all-loops -finline-functions -frename-registers
 else ifeq ($(COREMARK_RV64_PROFILE),tuned)
-COREMARK_PROFILE_FLAGS := $(COREMARK_TUNED_FLAGS)
-COREMARK_REPORT_FLAGS := rv64-tuned -O3 -funroll-all-loops -finline-functions -frename-registers
+COREMARK_PROFILE_FLAGS := -mtune=size $(COREMARK_TUNED_FLAGS) -fno-crossjumping
+COREMARK_REPORT_FLAGS := rv64-tuned -O3 -mtune=size -fno-crossjumping -funroll-all-loops -finline-functions -frename-registers
 else
 $(error Unsupported COREMARK_RV64_PROFILE=$(COREMARK_RV64_PROFILE). Use safe, tuned, or aggressive)
 endif
 else
-COREMARK_PROFILE_FLAGS := -mtune=alioth $(COREMARK_AGGRESSIVE_FLAGS)
-COREMARK_REPORT_FLAGS := rv32-peak -O3 -mtune=alioth -funroll-all-loops -finline-functions -frename-registers
+COREMARK_PROFILE_FLAGS := -mtune=size $(COREMARK_AGGRESSIVE_FLAGS)
+COREMARK_REPORT_FLAGS := rv32-peak -O3 -mtune=size -funroll-all-loops -finline-functions -frename-registers
 endif
 
 COREMARK_FLAG_STRING := $(strip $(COREMARK_REPORT_FLAGS))

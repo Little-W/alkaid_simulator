@@ -33,6 +33,7 @@ module ifu_ifetch (
     input wire                        jump_flag_i,   // 跳转标志
     input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,   // 跳转地址
     input wire                        stall_pc_i,    // PC暂停信号
+    input wire                        pc_step_8_i,   // 顺序PC前进8字节
     input wire                        axi_arready_i, // AXI读地址通道准备好信号
 
     output wire [`INST_ADDR_WIDTH-1:0] pc_o,  // PC指针
@@ -43,14 +44,17 @@ module ifu_ifetch (
     // 下一个PC值
     wire [`INST_ADDR_WIDTH-1:0] pc_nxt;
 
-    // 计算实际的PC暂停信号：原有暂停信号或AXI未就绪
-    wire                        stall_pc_actual = stall_pc_i || !axi_arready_i;
+    // AXI握手暂停已经由ifu_axi_master汇总到stall_pc_i。
+    wire                        stall_pc_actual = stall_pc_i;
+    wire [`INST_ADDR_WIDTH-1:0] pc_stride = pc_step_8_i ?
+        {{(`INST_ADDR_WIDTH-4){1'b0}}, 4'd8} :
+        {{(`INST_ADDR_WIDTH-3){1'b0}}, 3'd4};
 
     // 根据控制信号计算下一个PC值
     assign pc_nxt = (!rst_n) ? `PC_RESET_ADDR :  // 复位
         (jump_flag_i == `JumpEnable) ? jump_addr_i :  // 跳转
         (stall_pc_actual) ? pc_o :  // 暂停（包括AXI未就绪的情况）
-        pc_o + 4'h4;  // 地址加4
+        pc_o + pc_stride;  // 地址递增
 
     // 非对齐判断：PC最低两位不为0即为非对齐
     assign pc_misaligned_o = |pc_o[1:0];
