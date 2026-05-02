@@ -122,17 +122,18 @@ int main(int argc, char **argv) {
     soc->rst_n = 0;
     soc->eval();
 #if VM_TRACE
-    if (trace_en && soc->dump_en) {
+    if (!Verilated::gotFinish() && trace_en && soc->dump_en) {
         tfp->dump(tick);
     }
 #endif
     tick++;
 
     // enough time to reset
-    for (int i = 0; i < 100; i++)
+    for (int i = 0; i < 100 && !Verilated::gotFinish(); i++)
     {
         soc->clk = !soc->clk;
         soc->eval();
+        if (Verilated::gotFinish()) break;
 #if VM_TRACE
         if (trace_en && soc->dump_en)
         {
@@ -147,10 +148,11 @@ int main(int argc, char **argv) {
     soc->rst_n = 1;
     soc->eval();
 
-    for (int i = 0; i < 50000; i++)
+    for (int i = 0; i < 50000 && !Verilated::gotFinish(); i++)
     {
         soc->clk = !soc->clk;
         soc->eval();
+        if (Verilated::gotFinish()) break;
 #if VM_TRACE
         if (trace_en && soc->dump_en)
         {
@@ -175,6 +177,7 @@ int main(int argc, char **argv) {
     {
         soc->clk = !soc->clk;
         soc->eval();
+        if (Verilated::gotFinish()) break;
 
 #ifdef ENABLE_UART_SIM
         // 仅在时钟上升沿处理UART RX
