@@ -50,8 +50,8 @@ else ifeq ($(COREMARK_RV64_PROFILE),peak)
 COREMARK_PROFILE_FLAGS := -mtune=size $(COREMARK_AGGRESSIVE_FLAGS)
 COREMARK_REPORT_FLAGS := rv64-aggressive -O3 -mtune=size -funroll-all-loops -finline-functions -frename-registers
 else ifeq ($(COREMARK_RV64_PROFILE),tuned)
-COREMARK_PROFILE_FLAGS := -mtune=size $(COREMARK_TUNED_FLAGS) -fno-crossjumping
-COREMARK_REPORT_FLAGS := rv64-tuned -O3 -mtune=size -fno-crossjumping -funroll-all-loops -finline-functions -frename-registers
+COREMARK_PROFILE_FLAGS := -mtune=size $(COREMARK_TUNED_FLAGS) -fno-crossjumping -fno-code-hoisting -fno-caller-saves -fno-tree-forwprop
+COREMARK_REPORT_FLAGS := rv64-tuned -O3 -mtune=size -fno-crossjumping -fno-code-hoisting -fno-caller-saves -fno-tree-forwprop -funroll-all-loops -finline-functions -frename-registers
 else
 $(error Unsupported COREMARK_RV64_PROFILE=$(COREMARK_RV64_PROFILE). Use safe, tuned, or aggressive)
 endif

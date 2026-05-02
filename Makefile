@@ -222,6 +222,11 @@ define ensure_subbuild_makefile
 	fi
 endef
 
+define purge_subbuild_dir
+	@echo "Fresh build: removing $(1)"
+	@rm -rf "$(1)"
+endef
+
 c_src:
 	$(call ensure_subbuild_makefile,${BUILD_DIR}/bsp_tmp,${SIM_ROOT_DIR}/deps/software-level/bsp/bsp.mk)
 	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp C_SRC_DIR=${C_SRC_DIR} BUILD_DIR=${BUILD_DIR}/bsp_tmp -C ${BUILD_DIR}/bsp_tmp
@@ -248,6 +253,7 @@ sim_rtl_gap_probe: build_rtl_gap_probe
 rtl_gap_probe: sim_rtl_gap_probe
 
 build_coremark: alkaid_no_timeout
+	$(call purge_subbuild_dir,${BUILD_DIR}/coremark_tmp)
 	$(call ensure_subbuild_makefile,${BUILD_DIR}/coremark_tmp,${SIM_ROOT_DIR}/deps/software-level/bsp/bsp.mk)
 	@ln -sf ${SIM_ROOT_DIR}/deps/software-level/test/coremark/coremark.mk ${BUILD_DIR}/coremark_tmp/coremark.mk
 	@if ! rg -qxF 'include coremark.mk' ${BUILD_DIR}/coremark_tmp/Makefile; then \
@@ -334,6 +340,7 @@ RT_THREAD_TMP_DIR ?= rt_thread_tmp
 RTT_PROFILE ?= default
 
 build_rt_thread: alkaid_no_timeout
+	$(call purge_subbuild_dir,${BUILD_DIR}/${RT_THREAD_TMP_DIR})
 	@mkdir -p ${BUILD_DIR}/${RT_THREAD_TMP_DIR}
 	$(call ensure_subbuild_makefile,${BUILD_DIR}/${RT_THREAD_TMP_DIR},${SIM_ROOT_DIR}/deps/software-level/rt-thread/rt_thread.mk)
 		@make SIM_ROOT_DIR=${SIM_ROOT_DIR} \
@@ -429,6 +436,7 @@ pkgs_update:
 	@export SIM_ROOT_DIR=$(SIM_ROOT_DIR) && cd $(RT_THREAD_ROOT)/bsp && source $(abspath ${SIM_ROOT_DIR}/deps/tools/env_tools/env.sh) && pkgs --update
 
 build_rt_thread_nano: alkaid_no_timeout
+	$(call purge_subbuild_dir,${BUILD_DIR}/rt_thread_nano_tmp)
 	$(call ensure_subbuild_makefile,${BUILD_DIR}/rt_thread_nano_tmp,${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano/rtthread_nano.mk)
 	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano BUILD_DIR=${BUILD_DIR}/rt_thread_nano_tmp RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano -C ${BUILD_DIR}/rt_thread_nano_tmp
 

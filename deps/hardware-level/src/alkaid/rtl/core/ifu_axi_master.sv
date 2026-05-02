@@ -122,8 +122,11 @@ module ifu_axi_master #(
     wire [`INST_DATA_WIDTH-1:0] axi_low_word;
     wire [`INST_DATA_WIDTH-1:0] axi_high_word;
     wire rv64_high_hit;
+    wire rv64_high_pending;
+    wire rv64_high_wait_fifo;
     wire rv64_cache_fill_hold;
     wire [`INST_ADDR_WIDTH-1:0] next_pair_addr;
+    wire inst_fifo_room_after_pop;
 
     // FIFO状态信号
     assign addr_fifo_empty = (addr_fifo_count == 0);
@@ -174,7 +177,9 @@ module ifu_axi_master #(
 
     // 指令FIFO控制信号
     // 推入条件： 收到有效响应且处于stall状态，或者指令FIFO非空，且FIFO未满
-    assign push_inst_fifo = ((valid_resp && (stall_axi_i || !inst_fifo_empty)) && !inst_fifo_full);
+    assign inst_fifo_room_after_pop = !inst_fifo_full || pop_inst_fifo;
+    assign push_inst_fifo = ((valid_resp && (stall_axi_i || !inst_fifo_empty)) &&
+                             inst_fifo_room_after_pop);
 
     // 弹出条件：不处于stall状态且指令FIFO非空
     assign pop_inst_fifo = !stall_axi_i && !inst_fifo_empty;
@@ -193,6 +198,8 @@ module ifu_axi_master #(
     // 读地址通道
     assign rv64_high_hit = WIDE_FETCH && rv64_high_valid && !stall_axi_i &&
                            inst_fifo_empty && (pc_i == rv64_high_addr);
+    assign rv64_high_pending = WIDE_FETCH && rv64_high_valid && (pc_i == rv64_high_addr);
+    assign rv64_high_wait_fifo = rv64_high_pending && !inst_fifo_empty;
     assign rv64_cache_fill_hold = WIDE_FETCH && valid_resp && !stall_axi_i &&
                                   inst_fifo_empty && !resp_addr[2] &&
                                   (pc_i == (resp_addr + {{(`INST_ADDR_WIDTH-3){1'b0}}, 3'd4}));
@@ -201,8 +208,9 @@ module ifu_axi_master #(
     assign M_AXI_ARADDR = rv64_high_hit ? next_pair_addr : pc_i;
     assign M_AXI_ARPROT = 3'h0;
     assign M_AXI_ARVALID = !stall_axi_i && !addr_fifo_full && !req_id_fifo_full &&
-                           inst_fifo_empty && !rv64_cache_fill_hold;
-    assign M_AXI_RREADY = !inst_fifo_full;  // 当指令FIFO未满时才接收数据
+                           inst_fifo_room_after_pop &&
+                           !rv64_high_wait_fifo && !rv64_cache_fill_hold;
+    assign M_AXI_RREADY = inst_fifo_room_after_pop;  // 当指令FIFO有空间时才接收数据
     assign pc_step_8_o = rv64_high_hit && M_AXI_ARVALID && M_AXI_ARREADY;
 
     // RV64高半字缓存命中时即使下一取指未被接受，也允许PC先前进到下一条指令，
@@ -210,7 +218,7 @@ module ifu_axi_master #(
     assign pc_stall_o = rv64_cache_fill_hold ||
                         (!rv64_high_hit &&
                          ((M_AXI_ARVALID && !M_AXI_ARREADY) || addr_fifo_full ||
-                          req_id_fifo_full || !inst_fifo_empty));
+                          req_id_fifo_full || inst_fifo_full || rv64_high_wait_fifo));
 
     // 读响应错误检测
     wire read_resp_error;

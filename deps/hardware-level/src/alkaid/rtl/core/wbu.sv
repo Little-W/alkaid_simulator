@@ -267,13 +267,6 @@ module wbu (
                       mul_en || div_en || alu_en || csr_en || lsu_active;
     assign commit_valid_r = reg_we_r;
 
-    // === 写回输出一级流水寄存器 ===
-    reg [`REG_DATA_WIDTH-1:0] reg_wdata_ff;
-    reg [`REG_ADDR_WIDTH-1:0] reg_waddr_ff;
-    reg [`COMMIT_ID_WIDTH-1:0] commit_id_ff;
-    reg reg_we_ff;
-    reg commit_valid_ff;
-
     // csr输出打一拍
     reg csr_we_ff;
     reg [`REG_DATA_WIDTH-1:0] csr_wdata_ff;
@@ -281,40 +274,28 @@ module wbu (
 
     always_ff @(posedge clk) begin
         if (!rst_n) begin
-            reg_wdata_ff    <= '0;
-            reg_waddr_ff    <= '0;
-            commit_id_ff    <= '0;
-            reg_we_ff       <= 1'b0;
-            commit_valid_ff <= 1'b0;
-            // csr打一拍复位
             csr_we_ff       <= 1'b0;
             csr_wdata_ff    <= '0;
             csr_waddr_ff    <= '0;
         end else begin
-            reg_wdata_ff    <= reg_wdata_r;
-            reg_waddr_ff    <= reg_waddr_r;
-            commit_id_ff    <= commit_id_r;
-            reg_we_ff       <= reg_we_r;
-            commit_valid_ff <= commit_valid_r;
-            // csr打一拍
             csr_we_ff       <= csr_we_i;
             csr_wdata_ff    <= csr_wdata_i;
             csr_waddr_ff    <= csr_waddr_i;
         end
     end
 
-    // 输出到寄存器文件的信号（改为流水寄存器输出）
-    assign reg_we_o      = reg_we_ff;
-    assign reg_wdata_o   = reg_wdata_ff;
-    assign reg_waddr_o   = reg_waddr_ff;
+    // 输出到寄存器文件的信号
+    assign reg_we_o      = reg_we_r;
+    assign reg_wdata_o   = reg_wdata_r;
+    assign reg_waddr_o   = reg_waddr_r;
 
     // CSR寄存器写回信号打一拍输出
     assign csr_we_o      = csr_we_ff;
     assign csr_wdata_o   = csr_wdata_ff;
     assign csr_waddr_o   = csr_waddr_ff;
 
-    // 长指令完成信号（改为流水寄存器输出）
-    assign commit_valid_o = commit_valid_ff;
-    assign commit_id_o    = commit_id_ff;
+    // 长指令完成信号
+    assign commit_valid_o = commit_valid_r;
+    assign commit_id_o    = commit_id_r;
 
 endmodule
