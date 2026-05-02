@@ -51,6 +51,46 @@ static struct alkaid_uart uart_obj[sizeof(uart_config) / sizeof(uart_config[0])]
 
 void uart_irq_handler(void *arg);
 static void alkaid_uart_isr(struct rt_serial_device *serial); // 前置声明
+static void rt_hw_serial_rcvtsk(void *parameter);
+
+#define UART_RX_POLL_PERIOD_MS 5
+
+#ifdef ARCH_CPU_64BIT
+/*
+ * The RV64 simulator path can bring up msh but miss UART RX interrupts,
+ * which leaves finsh blocked on rx_sem forever. Keep a lightweight polling
+ * fallback for RX so the shell remains interactive even when INT_RX is not
+ * delivered.
+ */
+#define UART_RX_POLL_THREAD_STACK_SIZE 1024
+#define UART_RX_POLL_THREAD_PRIORITY   20
+
+static rt_thread_t uart_rx_poll_thread = RT_NULL;
+
+static void alkaid_uart_start_rx_poll_fallback(void)
+{
+    if (uart_rx_poll_thread != RT_NULL)
+    {
+        return;
+    }
+
+    uart_rx_poll_thread = rt_thread_create("uart_rx",
+                                           rt_hw_serial_rcvtsk,
+                                           RT_NULL,
+                                           UART_RX_POLL_THREAD_STACK_SIZE,
+                                           UART_RX_POLL_THREAD_PRIORITY,
+                                           10);
+    RT_ASSERT(uart_rx_poll_thread != RT_NULL);
+    rt_thread_startup(uart_rx_poll_thread);
+}
+
+static int alkaid_uart_rx_poll_init(void)
+{
+    alkaid_uart_start_rx_poll_fallback();
+    return RT_EOK;
+}
+INIT_DEVICE_EXPORT(alkaid_uart_rx_poll_init);
+#endif
 
 static rt_err_t alkaid_control(struct rt_serial_device *serial, int cmd,
                                void *arg)
@@ -227,7 +267,7 @@ int rt_hw_uart_init(void)
     return result;
 }
 
-void rt_hw_serial_rcvtsk(void *parameter)
+static void rt_hw_serial_rcvtsk(void *parameter)
 {
     struct alkaid_uart_config *uart_cfg;
 
@@ -247,7 +287,7 @@ void rt_hw_serial_rcvtsk(void *parameter)
             alkaid_uart_isr(&uart_obj[UART1_INDEX].serial);
         }
 #endif
-        rt_thread_mdelay(50);
+        rt_thread_mdelay(UART_RX_POLL_PERIOD_MS);
     }
 }
 

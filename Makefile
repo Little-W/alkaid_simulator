@@ -30,10 +30,6 @@ alkaid:
 	rm -f ${BUILD_DIR}/Makefile; \
 	ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile; \
 	fi
-	@mkdir -p ${BUILD_DIR}/${CORE}_tb/; \
-	rm -rf ${BUILD_DIR}/${CORE}_tb/tb ${BUILD_DIR}/${CORE}_tb/tb_verilator; \
-	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb; \
-	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator;
 	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON="${SIM_OPTIONS_COMMON}" PC_WRITE_TOHOST=0 -C ${BUILD_DIR}
 
 alkaid_no_timeout:
@@ -43,13 +39,7 @@ alkaid_no_timeout:
 	rm -f ${BUILD_DIR}/Makefile; \
 	ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile; \
 	fi
-	@mkdir -p ${BUILD_DIR}/${CORE}_tb/; \
-	rm -rf ${BUILD_DIR}/${CORE}_tb/tb ${BUILD_DIR}/${CORE}_tb/tb_verilator; \
-	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb; \
-	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator; \
-	echo "Inserting DISABLE_TIMEOUT macro into tb_top.sv"; \
-	sed -i '1i`define DISABLE_TIMEOUT' ${BUILD_DIR}/${CORE}_tb/tb_verilator/tb_top.sv;
-	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON="${SIM_OPTIONS_COMMON}" PC_WRITE_TOHOST=0 ENABLE_UART_SIM=1 -C ${BUILD_DIR}
+	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON="${SIM_OPTIONS_COMMON} +define+DISABLE_TIMEOUT" PC_WRITE_TOHOST=0 ENABLE_UART_SIM=1 -C ${BUILD_DIR}
 
 alkaid_test:
 	@mkdir -p ${BUILD_DIR}
@@ -58,10 +48,6 @@ alkaid_test:
 	rm -f ${BUILD_DIR}/Makefile; \
 	ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile; \
 	fi
-	@mkdir -p ${BUILD_DIR}/${CORE}_tb/; \
-	rm -rf ${BUILD_DIR}/${CORE}_tb/tb ${BUILD_DIR}/${CORE}_tb/tb_verilator; \
-	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb; \
-	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator;
 	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON="${SIM_OPTIONS_COMMON}" PC_WRITE_TOHOST=1 -C ${BUILD_DIR}
 
 test: alkaid_test compile_test_src
@@ -79,21 +65,23 @@ test: alkaid_test compile_test_src
 		else \
 			make test SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR} ;	\
 		fi; \
-		if [ -e "${BUILD_DIR}/dump.vcd" ] ; then \
-			if command -v gtkwave > /dev/null 2>&1; then \
-				gtkwave ${BUILD_DIR}/dump.vcd & \
-			else \
-				echo "gtkwave not found, skipping waveform display"; \
-			fi \
-		fi; \
-		if [ -e "${BUILD_DIR}/run.log" ] ; then \
-			if command -v gvim > /dev/null 2>&1; then \
-				gvim ${BUILD_DIR}/run.log & \
-			elif command -v vim > /dev/null 2>&1; then \
-				vim ${BUILD_DIR}/run.log & \
-			else \
-				echo "vim/gvim not found, skipping log view"; \
-			fi \
+		if [ "${SIM_DEBUG}" = "1" ]; then \
+			if [ -e "${BUILD_DIR}/dump.vcd" ] ; then \
+				if command -v gtkwave > /dev/null 2>&1; then \
+					gtkwave ${BUILD_DIR}/dump.vcd & \
+				else \
+					echo "gtkwave not found, skipping waveform display"; \
+				fi; \
+			fi; \
+			if [ -e "${BUILD_DIR}/run.log" ] ; then \
+				if command -v gvim > /dev/null 2>&1; then \
+					gvim ${BUILD_DIR}/run.log & \
+				elif command -v vim > /dev/null 2>&1; then \
+					vim ${BUILD_DIR}/run.log & \
+				else \
+					echo "vim/gvim not found, skipping log view"; \
+				fi; \
+			fi; \
 		fi \
 	fi
 
@@ -133,27 +121,25 @@ run: alkaid
 	fi
 	
 	@echo "Running $(PROGRAM_NAME)"
-	@make run SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=1 PROGRAM="${ASM_BUILD_DIR}/$(PROGRAM_NAME)" SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
+	@make run SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${ASM_BUILD_DIR}/$(PROGRAM_NAME)" SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
 	
-	@# 打开波形和日志文件
-	@if [ -e "${BUILD_DIR}/sim_out/tb_top.vcd" ] ; \
-	then \
-		if command -v gtkwave > /dev/null 2>&1; then \
-			gtkwave ${BUILD_DIR}/sim_out/tb_top.vcd & \
-		else \
-			echo "gtkwave not found, skipping waveform display"; \
-		fi \
-	fi
-	
-	@if [ -e "${ASM_BUILD_DIR}/$(PROGRAM_NAME).dump" ] ; \
-	then \
-		if command -v gvim > /dev/null 2>&1; then \
-			gvim ${ASM_BUILD_DIR}/$(PROGRAM_NAME).dump & \
-		elif command -v vim > /dev/null 2>&1; then \
-			vim ${ASM_BUILD_DIR}/$(PROGRAM_NAME).dump & \
-		else \
-			echo "vim/gvim not found, skipping asm view"; \
-		fi \
+	@if [ "${SIM_DEBUG}" = "1" ]; then \
+		if [ -e "${BUILD_DIR}/sim_out/tb_top.vcd" ] ; then \
+			if command -v gtkwave > /dev/null 2>&1; then \
+				gtkwave ${BUILD_DIR}/sim_out/tb_top.vcd & \
+			else \
+				echo "gtkwave not found, skipping waveform display"; \
+			fi; \
+		fi; \
+		if [ -e "${ASM_BUILD_DIR}/$(PROGRAM_NAME).dump" ] ; then \
+			if command -v gvim > /dev/null 2>&1; then \
+				gvim ${ASM_BUILD_DIR}/$(PROGRAM_NAME).dump & \
+			elif command -v vim > /dev/null 2>&1; then \
+				vim ${ASM_BUILD_DIR}/$(PROGRAM_NAME).dump & \
+			else \
+				echo "vim/gvim not found, skipping asm view"; \
+			fi; \
+		fi; \
 	fi
 
 test_all: alkaid_test compile_test_src
@@ -213,12 +199,6 @@ debug_env:
 	@ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile
 	
 debug_sim: debug_env
-	@if [ ! -d ${BUILD_DIR}/${CORE}_tb/ ] ; \
-	then	\
-	mkdir -p ${BUILD_DIR}/${CORE}_tb/; \
-	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb; \
-	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator; \
-	fi
 	make debug_sim SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM=${DUMMY_TEST_PROGRAM} SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
 
 debug_openocd: 
@@ -235,24 +215,47 @@ clean:
 	@rm -rf "${RT_THREAD_ROOT}/bsp/build"
 	@echo "Clean done."
 
-c_src:
-	@rm -rf ${BUILD_DIR}/bsp_tmp
-	@mkdir -p ${BUILD_DIR}/bsp_tmp
-	@if [ ! -h ${BUILD_DIR}/bsp_tmp/Makefile ]; then \
-		ln -sf ${SIM_ROOT_DIR}/deps/software-level/bsp/bsp.mk ${BUILD_DIR}/bsp_tmp/Makefile; \
+define ensure_subbuild_makefile
+	@mkdir -p $(1)
+	@if [ ! -e "$(1)/Makefile" ] || [ "$(2)" -nt "$(1)/Makefile" ]; then \
+		cp -f "$(2)" "$(1)/Makefile"; \
 	fi
+endef
+
+c_src:
+	$(call ensure_subbuild_makefile,${BUILD_DIR}/bsp_tmp,${SIM_ROOT_DIR}/deps/software-level/bsp/bsp.mk)
 	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp C_SRC_DIR=${C_SRC_DIR} BUILD_DIR=${BUILD_DIR}/bsp_tmp -C ${BUILD_DIR}/bsp_tmp
 
 run_csrc: c_src sim_csrc
 
-coremark: alkaid_no_timeout
-	@rm -rf ${BUILD_DIR}/coremark_tmp
-	@mkdir -p ${BUILD_DIR}/coremark_tmp
-	@cp -f ${SIM_ROOT_DIR}/deps/software-level/bsp/bsp.mk ${BUILD_DIR}/coremark_tmp/Makefile
+build_rtl_gap_probe: alkaid_no_timeout
+	$(call ensure_subbuild_makefile,${BUILD_DIR}/rtl_gap_probe_tmp,${SIM_ROOT_DIR}/deps/software-level/bsp/bsp.mk)
+	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp C_SRC_DIR=${SIM_ROOT_DIR}/c_src/rtl_gap_probe BUILD_DIR=${BUILD_DIR}/rtl_gap_probe_tmp -C ${BUILD_DIR}/rtl_gap_probe_tmp
+
+sim_rtl_gap_probe: build_rtl_gap_probe
+	@mkdir -p ${BUILD_DIR}
+	@if [ ! -h ${BUILD_DIR}/Makefile ]; then \
+		ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile; \
+	fi
+	@if [ ! -e ${BUILD_DIR}/rtl_gap_probe_tmp/main_itcm.verilog ] ; then \
+		echo "Error: ITCM file not found, please check rtl_gap_probe build."; \
+		exit 1; \
+	fi
+	@echo "Simulating with ITCM: ${BUILD_DIR}/rtl_gap_probe_tmp/main_itcm.verilog"
+	@echo "Simulating with DTCM: ${BUILD_DIR}/rtl_gap_probe_tmp/main_dtcm.verilog"
+	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/rtl_gap_probe_tmp/main" SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
+
+rtl_gap_probe: sim_rtl_gap_probe
+
+build_coremark: alkaid_no_timeout
+	$(call ensure_subbuild_makefile,${BUILD_DIR}/coremark_tmp,${SIM_ROOT_DIR}/deps/software-level/bsp/bsp.mk)
 	@ln -sf ${SIM_ROOT_DIR}/deps/software-level/test/coremark/coremark.mk ${BUILD_DIR}/coremark_tmp/coremark.mk
-	@echo '' >> ${BUILD_DIR}/coremark_tmp/Makefile
-	@echo 'include coremark.mk' >> ${BUILD_DIR}/coremark_tmp/Makefile
+	@if ! rg -qxF 'include coremark.mk' ${BUILD_DIR}/coremark_tmp/Makefile; then \
+		printf '\ninclude coremark.mk\n' >> ${BUILD_DIR}/coremark_tmp/Makefile; \
+	fi
 	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp C_SRC_DIR=${SIM_ROOT_DIR}/deps/software-level/test/coremark BUILD_DIR=${BUILD_DIR}/coremark_tmp -C ${BUILD_DIR}/coremark_tmp
+
+sim_coremark: build_coremark
 	@echo "Splitting main.verilog for ITCM/DTCM..."
 	@if [ ! -e ${BUILD_DIR}/coremark_tmp/main_itcm.verilog ] && [ -e ${BUILD_DIR}/coremark_tmp/main.verilog ]; then \
 		${SIM_ROOT_DIR}/deps/tools/split_memory.sh --force ${BUILD_DIR}/coremark_tmp/main.verilog; \
@@ -293,6 +296,8 @@ coremark: alkaid_no_timeout
 		fi; \
 	fi
 
+coremark: sim_coremark
+
 sim_csrc: alkaid_no_timeout
 	@mkdir -p ${BUILD_DIR}
 	@if [ ! -h ${BUILD_DIR}/Makefile ]; then \
@@ -306,33 +311,52 @@ sim_csrc: alkaid_no_timeout
 	@echo "Simulating with ITCM: ${BUILD_DIR}/bsp_tmp/main_itcm.verilog"
 	@echo "Simulating with DTCM: ${BUILD_DIR}/bsp_tmp/main_dtcm.verilog"
 	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/bsp_tmp/main" SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
-	@if [ -e "${BUILD_DIR}/sim_out/tb_top.vcd" ] ; then \
-		if command -v gtkwave > /dev/null 2>&1; then \
-			gtkwave ${BUILD_DIR}/sim_out/tb_top.vcd & \
-		else \
-			echo "gtkwave not found, skipping waveform display"; \
-		fi \
-	fi
-	@if [ -e "${BUILD_DIR}/bsp_tmp/main.dump" ] ; then \
-		if command -v gvim > /dev/null 2>&1; then \
-			gvim ${BUILD_DIR}/bsp_tmp/main.dump & \
-		elif command -v vim > /dev/null 2>&1; then \
-			vim ${BUILD_DIR}/bsp_tmp/main.dump & \
-		else \
-			echo "vim/gvim not found, skipping dump view"; \
-		fi \
+	@if [ "${SIM_DEBUG}" = "1" ]; then \
+		if [ -e "${BUILD_DIR}/sim_out/tb_top.vcd" ] ; then \
+			if command -v gtkwave > /dev/null 2>&1; then \
+				gtkwave ${BUILD_DIR}/sim_out/tb_top.vcd & \
+			else \
+				echo "gtkwave not found, skipping waveform display"; \
+			fi; \
+		fi; \
+		if [ -e "${BUILD_DIR}/bsp_tmp/main.dump" ] ; then \
+			if command -v gvim > /dev/null 2>&1; then \
+				gvim ${BUILD_DIR}/bsp_tmp/main.dump & \
+			elif command -v vim > /dev/null 2>&1; then \
+				vim ${BUILD_DIR}/bsp_tmp/main.dump & \
+			else \
+				echo "vim/gvim not found, skipping dump view"; \
+			fi; \
+		fi; \
 	fi
 
+RT_THREAD_TMP_DIR ?= rt_thread_tmp
+RTT_PROFILE ?= default
+
 build_rt_thread: alkaid_no_timeout
-	@rm -rf ${BUILD_DIR}/rt_thread_tmp
-	@mkdir -p ${BUILD_DIR}/rt_thread_tmp
-	@cp -f ${SIM_ROOT_DIR}/deps/software-level/rt-thread/rt_thread.mk ${BUILD_DIR}/rt_thread_tmp/Makefile
-	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp RT_THREAD_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread BUILD_DIR=${BUILD_DIR}/rt_thread_tmp RT_THREAD_ROOT=${RT_THREAD_ROOT} -C ${BUILD_DIR}/rt_thread_tmp
+	@mkdir -p ${BUILD_DIR}/${RT_THREAD_TMP_DIR}
+	$(call ensure_subbuild_makefile,${BUILD_DIR}/${RT_THREAD_TMP_DIR},${SIM_ROOT_DIR}/deps/software-level/rt-thread/rt_thread.mk)
+		@make SIM_ROOT_DIR=${SIM_ROOT_DIR} \
+			XLEN=${XLEN} \
+			BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp \
+			RT_THREAD_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread \
+			BUILD_DIR=${BUILD_DIR}/${RT_THREAD_TMP_DIR} \
+			RTT_PROFILE=${RTT_PROFILE} \
+			COREMARK_ITERATIONS=${COREMARK_ITERATIONS} \
+			COREMARK_RV64_PROFILE=${COREMARK_RV64_PROFILE} \
+			COREMARK_TIMING_MODE=${COREMARK_TIMING_MODE} \
+			COREMARK_TIMING_DISABLE_INTERRUPTS=${COREMARK_TIMING_DISABLE_INTERRUPTS} \
+			COREMARK_USE_RV64_FAST_CYCLE_READ=${COREMARK_USE_RV64_FAST_CYCLE_READ} \
+			COREMARK_AUTORUN=${COREMARK_AUTORUN} \
+			COREMARK_AUTORUN_EXIT=${COREMARK_AUTORUN_EXIT} \
+			COREMARK_EXTRA_CCFLAGS='${COREMARK_EXTRA_CCFLAGS}' \
+			$(if $(strip $(RTT_VARIANT_DIR)),RTT_VARIANT_DIR="${RTT_VARIANT_DIR}",) \
+			-C ${BUILD_DIR}/${RT_THREAD_TMP_DIR}
 
 sim_rt_thread: build_rt_thread
 	@echo "Splitting rt_thread.verilog for ITCM/DTCM..."
-	@if [ -e ${BUILD_DIR}/rt_thread_tmp/main.verilog ]; then \
-		${SIM_ROOT_DIR}/deps/tools/split_memory.sh --force ${BUILD_DIR}/rt_thread_tmp/main.verilog; \
+	@if [ -e ${BUILD_DIR}/${RT_THREAD_TMP_DIR}/main.verilog ]; then \
+		${SIM_ROOT_DIR}/deps/tools/split_memory.sh --force ${BUILD_DIR}/${RT_THREAD_TMP_DIR}/main.verilog; \
 		echo "Memory splitting completed"; \
 	else \
 		echo "main.verilog not found, skip memory split"; \
@@ -342,13 +366,13 @@ sim_rt_thread: build_rt_thread
 	@if [ ! -h ${BUILD_DIR}/Makefile ]; then \
 		ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile; \
 	fi
-	@if [ ! -e ${BUILD_DIR}/rt_thread_tmp/main_itcm.verilog ] ; then \
+	@if [ ! -e ${BUILD_DIR}/${RT_THREAD_TMP_DIR}/main_itcm.verilog ] ; then \
 		echo "Error: ITCM file not found, please check rt_thread build."; \
 		exit 1; \
 	fi
-	@echo "Simulating with ITCM: ${BUILD_DIR}/rt_thread_tmp/main_itcm.verilog"
-	@echo "Simulating with DTCM: ${BUILD_DIR}/rt_thread_tmp/main_dtcm.verilog"
-	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/rt_thread_tmp/main" SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
+	@echo "Simulating with ITCM: ${BUILD_DIR}/${RT_THREAD_TMP_DIR}/main_itcm.verilog"
+	@echo "Simulating with DTCM: ${BUILD_DIR}/${RT_THREAD_TMP_DIR}/main_dtcm.verilog"
+	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/${RT_THREAD_TMP_DIR}/main" SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
 	@if [ "${SIM_DEBUG}" = "1" ]; then \
 		if [ -e "${BUILD_DIR}/sim_out/tb_top.vcd" ] ; then \
 			if command -v gtkwave > /dev/null 2>&1; then \
@@ -357,11 +381,11 @@ sim_rt_thread: build_rt_thread
 				echo "gtkwave not found, skipping waveform display"; \
 			fi \
 		fi; \
-		if [ -e "${BUILD_DIR}/rt_thread_tmp/main.dump" ] ; then \
+		if [ -e "${BUILD_DIR}/${RT_THREAD_TMP_DIR}/main.dump" ] ; then \
 			if command -v gvim > /dev/null 2>&1; then \
-				gvim ${BUILD_DIR}/rt_thread_tmp/main.dump & \
+				gvim ${BUILD_DIR}/${RT_THREAD_TMP_DIR}/main.dump & \
 			elif command -v vim > /dev/null 2>&1; then \
-				vim ${BUILD_DIR}/rt_thread_tmp/main.dump & \
+				vim ${BUILD_DIR}/${RT_THREAD_TMP_DIR}/main.dump & \
 			else \
 				echo "vim/gvim not found, skipping dump view"; \
 			fi \
@@ -369,6 +393,24 @@ sim_rt_thread: build_rt_thread
 	fi
 
 rt_thread: sim_rt_thread
+
+build_rt_thread_coremark: RT_THREAD_TMP_DIR=rt_thread_coremark_tmp
+build_rt_thread_coremark: RTT_PROFILE=coremark
+build_rt_thread_coremark: COREMARK_AUTORUN=1
+build_rt_thread_coremark: COREMARK_AUTORUN_EXIT=1
+build_rt_thread_coremark: build_rt_thread
+
+sim_rt_thread_coremark: RT_THREAD_TMP_DIR=rt_thread_coremark_tmp
+sim_rt_thread_coremark: RTT_PROFILE=coremark
+sim_rt_thread_coremark: COREMARK_AUTORUN=1
+sim_rt_thread_coremark: COREMARK_AUTORUN_EXIT=1
+sim_rt_thread_coremark: sim_rt_thread
+
+rt_thread_coremark: RT_THREAD_TMP_DIR=rt_thread_coremark_tmp
+rt_thread_coremark: RTT_PROFILE=coremark
+rt_thread_coremark: COREMARK_AUTORUN=1
+rt_thread_coremark: COREMARK_AUTORUN_EXIT=1
+rt_thread_coremark: sim_rt_thread_coremark
 
 menuconfig:
 	@if [ -z "$(RT_THREAD_ROOT)" ]; then \
@@ -386,11 +428,11 @@ pkgs_update:
 	@echo "RT_THREAD_ROOT: $(RT_THREAD_ROOT)"
 	@export SIM_ROOT_DIR=$(SIM_ROOT_DIR) && cd $(RT_THREAD_ROOT)/bsp && source $(abspath ${SIM_ROOT_DIR}/deps/tools/env_tools/env.sh) && pkgs --update
 
-rt_thread_nano: alkaid_no_timeout
-	@rm -rf ${BUILD_DIR}/rt_thread_nano_tmp
-	@mkdir -p ${BUILD_DIR}/rt_thread_nano_tmp
-	@cp -f ${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano/rtthread_nano.mk ${BUILD_DIR}/rt_thread_nano_tmp/Makefile
+build_rt_thread_nano: alkaid_no_timeout
+	$(call ensure_subbuild_makefile,${BUILD_DIR}/rt_thread_nano_tmp,${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano/rtthread_nano.mk)
 	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano BUILD_DIR=${BUILD_DIR}/rt_thread_nano_tmp RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano -C ${BUILD_DIR}/rt_thread_nano_tmp
+
+sim_rt_thread_nano: build_rt_thread_nano
 	@if [ ! -h ${BUILD_DIR}/Makefile ]; then \
 		ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile; \
 	fi
@@ -403,4 +445,86 @@ rt_thread_nano: alkaid_no_timeout
 	@echo "Simulating with DTCM: ${BUILD_DIR}/rt_thread_nano_tmp/main_dtcm.verilog"
 	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/rt_thread_nano_tmp/main" SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
 
-.PHONY: compile install clean all alkaid test test_all compile_test_src debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update
+rt_thread_nano: sim_rt_thread_nano
+
+coremark_compare:
+	@SIM_ROOT_DIR=${SIM_ROOT_DIR} \
+	 COREMARK_ITERATIONS=${COREMARK_ITERATIONS} \
+	 COREMARK_RV64_PROFILE=${COREMARK_RV64_PROFILE} \
+	 COREMARK_TIMING_MODE=${COREMARK_TIMING_MODE} \
+	 COREMARK_USE_RV64_FAST_CYCLE_READ=${COREMARK_USE_RV64_FAST_CYCLE_READ} \
+	 COREMARK_TIMING_DISABLE_INTERRUPTS=${COREMARK_TIMING_DISABLE_INTERRUPTS} \
+	 COREMARK_EXTRA_CCFLAGS='${COREMARK_EXTRA_CCFLAGS}' \
+	 DUMPWAVE=${DUMPWAVE} \
+	 REUSE_BUILD_DIRS=${REUSE_BUILD_DIRS} \
+	 CACHE_ROOT='${CACHE_ROOT}' \
+	 PARALLEL_XLEN_GROUPS=${PARALLEL_XLEN_GROUPS} \
+	 PURGE_CACHE=${PURGE_CACHE} \
+	 bash ${SIM_ROOT_DIR}/deps/tools/coremark_compare.sh
+
+coremark_compare_fresh:
+	@SIM_ROOT_DIR=${SIM_ROOT_DIR} \
+	 COREMARK_ITERATIONS=${COREMARK_ITERATIONS} \
+	 COREMARK_RV64_PROFILE=${COREMARK_RV64_PROFILE} \
+	 COREMARK_TIMING_MODE=${COREMARK_TIMING_MODE} \
+	 COREMARK_USE_RV64_FAST_CYCLE_READ=${COREMARK_USE_RV64_FAST_CYCLE_READ} \
+	 COREMARK_TIMING_DISABLE_INTERRUPTS=${COREMARK_TIMING_DISABLE_INTERRUPTS} \
+	 COREMARK_EXTRA_CCFLAGS='${COREMARK_EXTRA_CCFLAGS}' \
+	 DUMPWAVE=${DUMPWAVE} \
+	 REUSE_BUILD_DIRS=${REUSE_BUILD_DIRS} \
+	 CACHE_ROOT='${CACHE_ROOT}' \
+	 PARALLEL_XLEN_GROUPS=${PARALLEL_XLEN_GROUPS} \
+	 PURGE_CACHE=1 \
+	 bash ${SIM_ROOT_DIR}/deps/tools/coremark_compare.sh
+
+coremark_check:
+	@SIM_ROOT_DIR=${SIM_ROOT_DIR} \
+	 COREMARK_ITERATIONS=${COREMARK_ITERATIONS} \
+	 COREMARK_RV64_PROFILE=${COREMARK_RV64_PROFILE} \
+	 COREMARK_TIMING_MODE=${COREMARK_TIMING_MODE} \
+	 COREMARK_USE_RV64_FAST_CYCLE_READ=${COREMARK_USE_RV64_FAST_CYCLE_READ} \
+	 COREMARK_TIMING_DISABLE_INTERRUPTS=${COREMARK_TIMING_DISABLE_INTERRUPTS} \
+	 COREMARK_EXTRA_CCFLAGS='${COREMARK_EXTRA_CCFLAGS}' \
+	 DUMPWAVE=${DUMPWAVE} \
+	 REUSE_BUILD_DIRS=${REUSE_BUILD_DIRS} \
+	 CACHE_ROOT='${CACHE_ROOT}' \
+	 PARALLEL_XLEN_GROUPS=${PARALLEL_XLEN_GROUPS} \
+	 PURGE_CACHE=${PURGE_CACHE} \
+	 COREMARK_ENFORCE_RV64_NOT_WORSE=1 \
+	 bash ${SIM_ROOT_DIR}/deps/tools/coremark_compare.sh
+
+smoke_regress:
+	@SIM_ROOT_DIR=${SIM_ROOT_DIR} \
+	 SMOKE_TESTCASE="${SMOKE_TESTCASE}" \
+	 COREMARK_ITERATIONS=${COREMARK_ITERATIONS} \
+	 COREMARK_RV64_PROFILE=${COREMARK_RV64_PROFILE} \
+	 COREMARK_TIMING_MODE=${COREMARK_TIMING_MODE} \
+	 COREMARK_USE_RV64_FAST_CYCLE_READ=${COREMARK_USE_RV64_FAST_CYCLE_READ} \
+	 COREMARK_TIMING_DISABLE_INTERRUPTS=${COREMARK_TIMING_DISABLE_INTERRUPTS} \
+	 COREMARK_EXTRA_CCFLAGS='${COREMARK_EXTRA_CCFLAGS}' \
+	 DUMPWAVE=${DUMPWAVE} \
+	 REUSE_BUILD_DIRS=${REUSE_BUILD_DIRS} \
+	 CACHE_ROOT='${CACHE_ROOT}' \
+	 PARALLEL_XLEN_GROUPS=${PARALLEL_XLEN_GROUPS} \
+	 PURGE_CACHE=${PURGE_CACHE} \
+	 bash ${SIM_ROOT_DIR}/deps/tools/smoke_regress.sh
+
+smoke_regress_fresh:
+	@SIM_ROOT_DIR=${SIM_ROOT_DIR} \
+	 SMOKE_TESTCASE="${SMOKE_TESTCASE}" \
+	 COREMARK_ITERATIONS=${COREMARK_ITERATIONS} \
+	 COREMARK_RV64_PROFILE=${COREMARK_RV64_PROFILE} \
+	 COREMARK_TIMING_MODE=${COREMARK_TIMING_MODE} \
+	 COREMARK_USE_RV64_FAST_CYCLE_READ=${COREMARK_USE_RV64_FAST_CYCLE_READ} \
+	 COREMARK_TIMING_DISABLE_INTERRUPTS=${COREMARK_TIMING_DISABLE_INTERRUPTS} \
+	 COREMARK_EXTRA_CCFLAGS='${COREMARK_EXTRA_CCFLAGS}' \
+	 DUMPWAVE=${DUMPWAVE} \
+	 REUSE_BUILD_DIRS=${REUSE_BUILD_DIRS} \
+	 CACHE_ROOT='${CACHE_ROOT}' \
+	 PARALLEL_XLEN_GROUPS=${PARALLEL_XLEN_GROUPS} \
+	 PURGE_CACHE=1 \
+	 bash ${SIM_ROOT_DIR}/deps/tools/smoke_regress.sh
+
+precheck: smoke_regress
+
+.PHONY: compile install clean all alkaid test test_all compile_test_src debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc build_rtl_gap_probe sim_rtl_gap_probe rtl_gap_probe alkaid_no_timeout rt_thread rt_thread_coremark build_rt_thread build_rt_thread_coremark sim_rt_thread sim_rt_thread_coremark build_rt_thread_nano sim_rt_thread_nano rt_thread_nano menuconfig pkgs_update coremark_compare coremark_compare_fresh coremark_check smoke_regress smoke_regress_fresh precheck

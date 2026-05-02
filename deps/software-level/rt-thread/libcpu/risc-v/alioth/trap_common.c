@@ -8,11 +8,12 @@ static volatile rt_hw_stack_frame_t *s_stack_frame;
 static struct rt_irq_desc rv32irq_table[ISR_NUMBER];
 void rt_show_stack_frame(void);
 
-#ifdef ARCH_CPU_64BIT
-#define RT_RISCV_MCAUSE_INT_MASK (0x1UL << 63)
-#else
+/*
+ * Alkaid currently reports the interrupt flag in mcause bit31 for both RV32
+ * and RV64 profiles. Keep the interrupt decode aligned with the hardware CSR
+ * encoding instead of the generic RV64 bit63 convention.
+ */
 #define RT_RISCV_MCAUSE_INT_MASK 0x80000000UL
-#endif
 
 /**
  * Temporary interrupt entry function
@@ -123,6 +124,9 @@ __attribute__((weak)) uintptr_t handle_trap(uintptr_t mcause, uintptr_t sp)
 void rt_show_stack_frame(void)
 {
     rt_kprintf("Stack frame:\r\n----------------------------------------\r\n");
+    rt_kprintf("mcause  : 0x%lx\r\n", (rt_ubase_t)read_csr(mcause));
+    rt_kprintf("mepc    : 0x%lx\r\n", (rt_ubase_t)read_csr(mepc));
+    rt_kprintf("mtval   : 0x%lx\r\n", (rt_ubase_t)read_csr(mtval));
     rt_kprintf("ra      : 0x%lx\r\n", (rt_ubase_t)s_stack_frame->ra);
     rt_kprintf("mstatus : 0x%lx\r\n", (rt_ubase_t)read_csr(0x300));
     rt_kprintf("t0      : 0x%lx\r\n", (rt_ubase_t)s_stack_frame->t0);

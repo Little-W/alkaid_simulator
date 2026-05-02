@@ -15,6 +15,7 @@
 #include "platform.h"
 
 void rt_hw_board_init(void);
+int rt_hw_console_getchar(void);
 
 #endif /* __BOARD__ */
 

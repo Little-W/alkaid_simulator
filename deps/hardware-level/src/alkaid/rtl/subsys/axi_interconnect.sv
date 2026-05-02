@@ -133,6 +133,29 @@ module axi_interconnect #(
     input  wire                                  OM2_AXI_RVALID,
     output wire                                  OM2_AXI_RREADY,
 
+    // Simulator MMIO AXI-lite 接口
+    output wire                                  OM3_AXI_ACLK,
+    output wire                                  OM3_AXI_ARESETN,
+    output wire [    C_AXI_ADDR_WIDTH-1 : 0] OM3_AXI_AWADDR,
+    output wire [                     2 : 0] OM3_AXI_AWPROT,
+    output wire                                  OM3_AXI_AWVALID,
+    input  wire                                  OM3_AXI_AWREADY,
+    output wire [    C_AXI_DATA_WIDTH-1 : 0] OM3_AXI_WDATA,
+    output wire [(C_AXI_DATA_WIDTH/8)-1 : 0] OM3_AXI_WSTRB,
+    output wire                                  OM3_AXI_WVALID,
+    input  wire                                  OM3_AXI_WREADY,
+    input  wire [                     1 : 0] OM3_AXI_BRESP,
+    input  wire                                  OM3_AXI_BVALID,
+    output wire                                  OM3_AXI_BREADY,
+    output wire [    C_AXI_ADDR_WIDTH-1 : 0] OM3_AXI_ARADDR,
+    output wire [                     2 : 0] OM3_AXI_ARPROT,
+    output wire                                  OM3_AXI_ARVALID,
+    input  wire                                  OM3_AXI_ARREADY,
+    input  wire [    C_AXI_DATA_WIDTH-1 : 0] OM3_AXI_RDATA,
+    input  wire [                     1 : 0] OM3_AXI_RRESP,
+    input  wire                                  OM3_AXI_RVALID,
+    output wire                                  OM3_AXI_RREADY,
+
     output wire [C_AXI_ADDR_WIDTH-1:0] IMEM_AXI_AWADDR,
     output wire [                 2:0] IMEM_AXI_AWPROT,
     output wire                        IMEM_AXI_AWVALID,
@@ -193,7 +216,7 @@ module axi_interconnect #(
     output wire                        DM_AXI_RREADY
 );
 
-    // MUX、Ping-Pong Buffer和Crossbar之间的连线
+    // MUX、register slice和Demux之间的连线
     wire [C_AXI_ADDR_WIDTH-1:0]  mux_s_axi_awaddr;
     wire [2:0]                    mux_s_axi_awprot;
     wire                          mux_s_axi_awvalid;
@@ -214,25 +237,25 @@ module axi_interconnect #(
     wire                          mux_s_axi_rvalid;
     wire                          mux_s_axi_rready;
 
-    wire [C_AXI_ADDR_WIDTH-1:0]  ppb_m_axi_awaddr;
-    wire [2:0]                    ppb_m_axi_awprot;
-    wire                          ppb_m_axi_awvalid;
-    wire                          ppb_m_axi_awready;
-    wire [C_AXI_DATA_WIDTH-1:0]  ppb_m_axi_wdata;
-    wire [(C_AXI_DATA_WIDTH/8)-1:0] ppb_m_axi_wstrb;
-    wire                          ppb_m_axi_wvalid;
-    wire                          ppb_m_axi_wready;
-    wire [1:0]                    ppb_m_axi_bresp;
-    wire                          ppb_m_axi_bvalid;
-    wire                          ppb_m_axi_bready;
-    wire [C_AXI_ADDR_WIDTH-1:0]  ppb_m_axi_araddr;
-    wire [2:0]                    ppb_m_axi_arprot;
-    wire                          ppb_m_axi_arvalid;
-    wire                          ppb_m_axi_arready;
-    wire [C_AXI_DATA_WIDTH-1:0]  ppb_m_axi_rdata;
-    wire [1:0]                    ppb_m_axi_rresp;
-    wire                          ppb_m_axi_rvalid;
-    wire                          ppb_m_axi_rready;
+    wire [C_AXI_ADDR_WIDTH-1:0]  cut_m_axi_awaddr;
+    wire [2:0]                    cut_m_axi_awprot;
+    wire                          cut_m_axi_awvalid;
+    wire                          cut_m_axi_awready;
+    wire [C_AXI_DATA_WIDTH-1:0]  cut_m_axi_wdata;
+    wire [(C_AXI_DATA_WIDTH/8)-1:0] cut_m_axi_wstrb;
+    wire                          cut_m_axi_wvalid;
+    wire                          cut_m_axi_wready;
+    wire [1:0]                    cut_m_axi_bresp;
+    wire                          cut_m_axi_bvalid;
+    wire                          cut_m_axi_bready;
+    wire [C_AXI_ADDR_WIDTH-1:0]  cut_m_axi_araddr;
+    wire [2:0]                    cut_m_axi_arprot;
+    wire                          cut_m_axi_arvalid;
+    wire                          cut_m_axi_arready;
+    wire [C_AXI_DATA_WIDTH-1:0]  cut_m_axi_rdata;
+    wire [1:0]                    cut_m_axi_rresp;
+    wire                          cut_m_axi_rvalid;
+    wire                          cut_m_axi_rready;
 
     axi_master_mux #(
         .C_AXI_ID_WIDTH(C_AXI_ID_WIDTH),
@@ -292,11 +315,10 @@ module axi_interconnect #(
         .S_AXI_RREADY(mux_s_axi_rready)
     );
 
-    axi_pingpong_buffer #(
-        .C_AXI_ID_WIDTH(C_AXI_ID_WIDTH),
+    axi_lite_register_slice #(
         .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH)
-    ) i_axi_pingpong_buffer (
+    ) i_axi_lite_register_slice (
         .clk(clk),
         .rst_n(rst_n),
 
@@ -320,25 +342,25 @@ module axi_interconnect #(
         .S_AXI_RVALID(mux_s_axi_rvalid),
         .S_AXI_RREADY(mux_s_axi_rready),
 
-        .M_AXI_AWADDR(ppb_m_axi_awaddr),
-        .M_AXI_AWPROT(ppb_m_axi_awprot),
-        .M_AXI_AWVALID(ppb_m_axi_awvalid),
-        .M_AXI_AWREADY(ppb_m_axi_awready),
-        .M_AXI_WDATA(ppb_m_axi_wdata),
-        .M_AXI_WSTRB(ppb_m_axi_wstrb),
-        .M_AXI_WVALID(ppb_m_axi_wvalid),
-        .M_AXI_WREADY(ppb_m_axi_wready),
-        .M_AXI_BRESP(ppb_m_axi_bresp),
-        .M_AXI_BVALID(ppb_m_axi_bvalid),
-        .M_AXI_BREADY(ppb_m_axi_bready),
-        .M_AXI_ARADDR(ppb_m_axi_araddr),
-        .M_AXI_ARPROT(ppb_m_axi_arprot),
-        .M_AXI_ARVALID(ppb_m_axi_arvalid),
-        .M_AXI_ARREADY(ppb_m_axi_arready),
-        .M_AXI_RDATA(ppb_m_axi_rdata),
-        .M_AXI_RRESP(ppb_m_axi_rresp),
-        .M_AXI_RVALID(ppb_m_axi_rvalid),
-        .M_AXI_RREADY(ppb_m_axi_rready)
+        .M_AXI_AWADDR(cut_m_axi_awaddr),
+        .M_AXI_AWPROT(cut_m_axi_awprot),
+        .M_AXI_AWVALID(cut_m_axi_awvalid),
+        .M_AXI_AWREADY(cut_m_axi_awready),
+        .M_AXI_WDATA(cut_m_axi_wdata),
+        .M_AXI_WSTRB(cut_m_axi_wstrb),
+        .M_AXI_WVALID(cut_m_axi_wvalid),
+        .M_AXI_WREADY(cut_m_axi_wready),
+        .M_AXI_BRESP(cut_m_axi_bresp),
+        .M_AXI_BVALID(cut_m_axi_bvalid),
+        .M_AXI_BREADY(cut_m_axi_bready),
+        .M_AXI_ARADDR(cut_m_axi_araddr),
+        .M_AXI_ARPROT(cut_m_axi_arprot),
+        .M_AXI_ARVALID(cut_m_axi_arvalid),
+        .M_AXI_ARREADY(cut_m_axi_arready),
+        .M_AXI_RDATA(cut_m_axi_rdata),
+        .M_AXI_RRESP(cut_m_axi_rresp),
+        .M_AXI_RVALID(cut_m_axi_rvalid),
+        .M_AXI_RREADY(cut_m_axi_rready)
     );
 
     axi_slave_demux #(
@@ -349,25 +371,25 @@ module axi_interconnect #(
         .clk(clk),
         .rst_n(rst_n),
 
-        .S_AXI_AWADDR(ppb_m_axi_awaddr),
-        .S_AXI_AWPROT(ppb_m_axi_awprot),
-        .S_AXI_AWVALID(ppb_m_axi_awvalid),
-        .S_AXI_AWREADY(ppb_m_axi_awready),
-        .S_AXI_WDATA(ppb_m_axi_wdata),
-        .S_AXI_WSTRB(ppb_m_axi_wstrb),
-        .S_AXI_WVALID(ppb_m_axi_wvalid),
-        .S_AXI_WREADY(ppb_m_axi_wready),
-        .S_AXI_BRESP(ppb_m_axi_bresp),
-        .S_AXI_BVALID(ppb_m_axi_bvalid),
-        .S_AXI_BREADY(ppb_m_axi_bready),
-        .S_AXI_ARADDR(ppb_m_axi_araddr),
-        .S_AXI_ARPROT(ppb_m_axi_arprot),
-        .S_AXI_ARVALID(ppb_m_axi_arvalid),
-        .S_AXI_ARREADY(ppb_m_axi_arready),
-        .S_AXI_RDATA(ppb_m_axi_rdata),
-        .S_AXI_RRESP(ppb_m_axi_rresp),
-        .S_AXI_RVALID(ppb_m_axi_rvalid),
-        .S_AXI_RREADY(ppb_m_axi_rready),
+        .S_AXI_AWADDR(cut_m_axi_awaddr),
+        .S_AXI_AWPROT(cut_m_axi_awprot),
+        .S_AXI_AWVALID(cut_m_axi_awvalid),
+        .S_AXI_AWREADY(cut_m_axi_awready),
+        .S_AXI_WDATA(cut_m_axi_wdata),
+        .S_AXI_WSTRB(cut_m_axi_wstrb),
+        .S_AXI_WVALID(cut_m_axi_wvalid),
+        .S_AXI_WREADY(cut_m_axi_wready),
+        .S_AXI_BRESP(cut_m_axi_bresp),
+        .S_AXI_BVALID(cut_m_axi_bvalid),
+        .S_AXI_BREADY(cut_m_axi_bready),
+        .S_AXI_ARADDR(cut_m_axi_araddr),
+        .S_AXI_ARPROT(cut_m_axi_arprot),
+        .S_AXI_ARVALID(cut_m_axi_arvalid),
+        .S_AXI_ARREADY(cut_m_axi_arready),
+        .S_AXI_RDATA(cut_m_axi_rdata),
+        .S_AXI_RRESP(cut_m_axi_rresp),
+        .S_AXI_RVALID(cut_m_axi_rvalid),
+        .S_AXI_RREADY(cut_m_axi_rready),
 
         .OM0_AXI_ACLK(OM0_AXI_ACLK),
         .OM0_AXI_ARESETN(OM0_AXI_ARESETN),
@@ -432,6 +454,27 @@ module axi_interconnect #(
         .OM2_AXI_RRESP(OM2_AXI_RRESP),
         .OM2_AXI_RVALID(OM2_AXI_RVALID),
         .OM2_AXI_RREADY(OM2_AXI_RREADY),
+        .OM3_AXI_ACLK(OM3_AXI_ACLK),
+        .OM3_AXI_ARESETN(OM3_AXI_ARESETN),
+        .OM3_AXI_AWADDR(OM3_AXI_AWADDR),
+        .OM3_AXI_AWPROT(OM3_AXI_AWPROT),
+        .OM3_AXI_AWVALID(OM3_AXI_AWVALID),
+        .OM3_AXI_AWREADY(OM3_AXI_AWREADY),
+        .OM3_AXI_WDATA(OM3_AXI_WDATA),
+        .OM3_AXI_WSTRB(OM3_AXI_WSTRB),
+        .OM3_AXI_WVALID(OM3_AXI_WVALID),
+        .OM3_AXI_WREADY(OM3_AXI_WREADY),
+        .OM3_AXI_BRESP(OM3_AXI_BRESP),
+        .OM3_AXI_BVALID(OM3_AXI_BVALID),
+        .OM3_AXI_BREADY(OM3_AXI_BREADY),
+        .OM3_AXI_ARADDR(OM3_AXI_ARADDR),
+        .OM3_AXI_ARPROT(OM3_AXI_ARPROT),
+        .OM3_AXI_ARVALID(OM3_AXI_ARVALID),
+        .OM3_AXI_ARREADY(OM3_AXI_ARREADY),
+        .OM3_AXI_RDATA(OM3_AXI_RDATA),
+        .OM3_AXI_RRESP(OM3_AXI_RRESP),
+        .OM3_AXI_RVALID(OM3_AXI_RVALID),
+        .OM3_AXI_RREADY(OM3_AXI_RREADY),
 
         .IMEM_AXI_AWADDR(IMEM_AXI_AWADDR),
         .IMEM_AXI_AWPROT(IMEM_AXI_AWPROT),

@@ -41,6 +41,7 @@ module idu_id_pipe (
     input wire [`DECINFO_WIDTH-1:0] dec_info_bus_i,
     input wire [`REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire is_pred_branch_i,  // 添加预测分支指令标志输入
+    input wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_i,  // 预测跳转地址输入
     input wire inst_valid_i,  // 指令有效输入
     input wire illegal_inst_i,  // 非法指令输入
     input wire [`INST_DATA_WIDTH-1:0] inst_i,  // 指令内容输入
@@ -61,6 +62,7 @@ module idu_id_pipe (
     output wire [`REG_DATA_WIDTH-1:0] dec_imm_o,         // 立即数
     output wire [    `DECINFO_WIDTH-1:0] dec_info_bus_o,    // 译码信息总线
     output wire                          is_pred_branch_o,  // 添加预测分支指令标志输出
+    output wire [`INST_ADDR_WIDTH-1:0]   pred_jump_addr_o,  // 预测跳转地址输出
     output wire                          inst_valid_o,      // 指令有效输出
     output wire                          illegal_inst_o,    // 非法指令输出
     output wire [  `INST_DATA_WIDTH-1:0] inst_o,            // 指令内容输出
@@ -198,6 +200,17 @@ module idu_id_pipe (
         is_pred_branch
     );
     assign is_pred_branch_o = is_pred_branch;
+
+    wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_dnxt = flush_en ? `ZeroWord : pred_jump_addr_i;
+    wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr;
+    gnrl_dfflr #(`INST_ADDR_WIDTH) pred_jump_addr_ff (
+        clk,
+        rst_n,
+        reg_update_en,
+        pred_jump_addr_dnxt,
+        pred_jump_addr
+    );
+    assign pred_jump_addr_o = pred_jump_addr;
 
     // 指令有效信号传递
     wire inst_valid_dnxt = flush_en ? 1'b0 : inst_valid_i;

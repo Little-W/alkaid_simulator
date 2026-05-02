@@ -127,6 +127,29 @@ module axi_slave_demux #(
     input  wire                                OM2_AXI_RVALID,
     output wire                                OM2_AXI_RREADY,
 
+    // Simulator MMIO AXI-lite interface
+    output wire                                OM3_AXI_ACLK,
+    output wire                                OM3_AXI_ARESETN,
+    output wire [  C_AXI_ADDR_WIDTH-1 : 0] OM3_AXI_AWADDR,
+    output wire [                   2 : 0] OM3_AXI_AWPROT,
+    output wire                                OM3_AXI_AWVALID,
+    input  wire                                OM3_AXI_AWREADY,
+    output wire [  C_AXI_DATA_WIDTH-1 : 0] OM3_AXI_WDATA,
+    output wire [(C_AXI_DATA_WIDTH/8)-1 : 0] OM3_AXI_WSTRB,
+    output wire                                OM3_AXI_WVALID,
+    input  wire                                OM3_AXI_WREADY,
+    input  wire [                   1 : 0] OM3_AXI_BRESP,
+    input  wire                                OM3_AXI_BVALID,
+    output wire                                OM3_AXI_BREADY,
+    output wire [  C_AXI_ADDR_WIDTH-1 : 0] OM3_AXI_ARADDR,
+    output wire [                   2 : 0] OM3_AXI_ARPROT,
+    output wire                                OM3_AXI_ARVALID,
+    input  wire                                OM3_AXI_ARREADY,
+    input  wire [  C_AXI_DATA_WIDTH-1 : 0] OM3_AXI_RDATA,
+    input  wire [                   1 : 0] OM3_AXI_RRESP,
+    input  wire                                OM3_AXI_RVALID,
+    output wire                                OM3_AXI_RREADY,
+
     // IMEM AXI-Lite interface
     output wire [C_AXI_ADDR_WIDTH-1:0] IMEM_AXI_AWADDR,
     output wire [2:0]                  IMEM_AXI_AWPROT,
@@ -191,7 +214,7 @@ module axi_slave_demux #(
     output wire                        DM_AXI_RREADY
 );
 
-    localparam int NumSlaves = 6;
+    localparam int NumSlaves = 7;
 
     localparam int ItcmIdx = 0;
     localparam int DtcmIdx = 1;
@@ -199,6 +222,7 @@ module axi_slave_demux #(
     localparam int ClintIdx = 3;
     localparam int PlicIdx = 4;
     localparam int DmIdx = 5;
+    localparam int SimIdx = 6;
 
     wire [NumSlaves-1:0] addr_decode_r;
     assign addr_decode_r[ItcmIdx]  = ((S_AXI_ARADDR >> `ITCM_ADDR_WIDTH) ==
@@ -213,6 +237,8 @@ module axi_slave_demux #(
                                       (`PLIC_BASE_ADDR >> `PLIC_AXI_ADDR_WIDTH));
     assign addr_decode_r[DmIdx]    = ((S_AXI_ARADDR >> `DM_ADDR_WIDTH) ==
                                       (`DM_BASE_ADDR >> `DM_ADDR_WIDTH));
+    assign addr_decode_r[SimIdx]   = ((S_AXI_ARADDR >> `SIM_MMIO_ADDR_WIDTH) ==
+                                      (`SIM_MMIO_BASE_ADDR >> `SIM_MMIO_ADDR_WIDTH));
 
     wire [NumSlaves-1:0] addr_decode_w;
     assign addr_decode_w[ItcmIdx]  = ((S_AXI_AWADDR >> `ITCM_ADDR_WIDTH) ==
@@ -227,6 +253,8 @@ module axi_slave_demux #(
                                       (`PLIC_BASE_ADDR >> `PLIC_AXI_ADDR_WIDTH));
     assign addr_decode_w[DmIdx]    = ((S_AXI_AWADDR >> `DM_ADDR_WIDTH) ==
                                       (`DM_BASE_ADDR >> `DM_ADDR_WIDTH));
+    assign addr_decode_w[SimIdx]   = ((S_AXI_AWADDR >> `SIM_MMIO_ADDR_WIDTH) ==
+                                      (`SIM_MMIO_BASE_ADDR >> `SIM_MMIO_ADDR_WIDTH));
 
     wire [NumSlaves-1:0] ar_grant;
     wire [NumSlaves-1:0] aw_grant;
@@ -257,6 +285,7 @@ module axi_slave_demux #(
     assign ar_trans[ClintIdx] = S_AXI_ARVALID && S_AXI_ARREADY && addr_decode_r[ClintIdx];
     assign ar_trans[PlicIdx]  = S_AXI_ARVALID && S_AXI_ARREADY && addr_decode_r[PlicIdx];
     assign ar_trans[DmIdx]    = S_AXI_ARVALID && S_AXI_ARREADY && addr_decode_r[DmIdx];
+    assign ar_trans[SimIdx]   = S_AXI_ARVALID && S_AXI_ARREADY && addr_decode_r[SimIdx];
 
     assign r_trans[ItcmIdx]  = S_AXI_RVALID && S_AXI_RREADY && select_r[ItcmIdx];
     assign r_trans[DtcmIdx]  = S_AXI_RVALID && S_AXI_RREADY && select_r[DtcmIdx];
@@ -264,6 +293,7 @@ module axi_slave_demux #(
     assign r_trans[ClintIdx] = S_AXI_RVALID && S_AXI_RREADY && select_r[ClintIdx];
     assign r_trans[PlicIdx]  = S_AXI_RVALID && S_AXI_RREADY && select_r[PlicIdx];
     assign r_trans[DmIdx]    = S_AXI_RVALID && S_AXI_RREADY && select_r[DmIdx];
+    assign r_trans[SimIdx]   = S_AXI_RVALID && S_AXI_RREADY && select_r[SimIdx];
 
     assign aw_trans[ItcmIdx]  = S_AXI_AWVALID && S_AXI_AWREADY && addr_decode_w[ItcmIdx];
     assign aw_trans[DtcmIdx]  = S_AXI_AWVALID && S_AXI_AWREADY && addr_decode_w[DtcmIdx];
@@ -271,6 +301,7 @@ module axi_slave_demux #(
     assign aw_trans[ClintIdx] = S_AXI_AWVALID && S_AXI_AWREADY && addr_decode_w[ClintIdx];
     assign aw_trans[PlicIdx]  = S_AXI_AWVALID && S_AXI_AWREADY && addr_decode_w[PlicIdx];
     assign aw_trans[DmIdx]    = S_AXI_AWVALID && S_AXI_AWREADY && addr_decode_w[DmIdx];
+    assign aw_trans[SimIdx]   = S_AXI_AWVALID && S_AXI_AWREADY && addr_decode_w[SimIdx];
 
     assign w_trans[ItcmIdx]  = S_AXI_WVALID && IMEM_AXI_WREADY && select_w[ItcmIdx];
     assign w_trans[DtcmIdx]  = S_AXI_WVALID && DMEM_AXI_WREADY && select_w[DtcmIdx];
@@ -278,6 +309,7 @@ module axi_slave_demux #(
     assign w_trans[ClintIdx] = S_AXI_WVALID && OM1_AXI_WREADY && select_w[ClintIdx];
     assign w_trans[PlicIdx]  = S_AXI_WVALID && OM2_AXI_WREADY && select_w[PlicIdx];
     assign w_trans[DmIdx]    = S_AXI_WVALID && DM_AXI_WREADY && select_w[DmIdx];
+    assign w_trans[SimIdx]   = S_AXI_WVALID && OM3_AXI_WREADY && select_w[SimIdx];
 
     assign b_trans[ItcmIdx]  = IMEM_AXI_BVALID && S_AXI_BREADY && select_b[ItcmIdx];
     assign b_trans[DtcmIdx]  = DMEM_AXI_BVALID && S_AXI_BREADY && select_b[DtcmIdx];
@@ -285,31 +317,33 @@ module axi_slave_demux #(
     assign b_trans[ClintIdx] = OM1_AXI_BVALID && S_AXI_BREADY && select_b[ClintIdx];
     assign b_trans[PlicIdx]  = OM2_AXI_BVALID && S_AXI_BREADY && select_b[PlicIdx];
     assign b_trans[DmIdx]    = DM_AXI_BVALID && S_AXI_BREADY && select_b[DmIdx];
+    assign b_trans[SimIdx]   = OM3_AXI_BVALID && S_AXI_BREADY && select_b[SimIdx];
 
-    reg [5:0] slave_sel_r;
-    reg [5:0] slave_sel_w;
-    reg [5:0] slave_sel_b;
+    reg [6:0] slave_sel_r;
+    reg [6:0] slave_sel_w;
+    reg [6:0] slave_sel_b;
 
-    wire [5:0] active_r = has_active_r;
-    wire [5:0] active_w = has_active_w;
-    wire [5:0] active_b = has_active_b;
+    wire [6:0] active_r = has_active_r;
+    wire [6:0] active_w = has_active_w;
+    wire [6:0] active_b = has_active_b;
 
-    wire [5:0] active_r_nxt = has_active_r_nxt;
-    wire [5:0] active_w_nxt = has_active_w_nxt;
-    wire [5:0] active_b_nxt = has_active_b_nxt;
+    wire [6:0] active_r_nxt = has_active_r_nxt;
+    wire [6:0] active_w_nxt = has_active_w_nxt;
+    wire [6:0] active_b_nxt = has_active_b_nxt;
 
     always @(posedge clk) begin
         if (!rst_n) begin
-            slave_sel_r <= 6'b000001;
+            slave_sel_r <= 7'b0000001;
         end else begin
             case (active_r_nxt)
-                6'b000000: slave_sel_r <= 6'b000000;
-                6'b000001: slave_sel_r <= 6'b000001;
-                6'b000010: slave_sel_r <= 6'b000010;
-                6'b000100: slave_sel_r <= 6'b000100;
-                6'b001000: slave_sel_r <= 6'b001000;
-                6'b010000: slave_sel_r <= 6'b010000;
-                6'b100000: slave_sel_r <= 6'b100000;
+                7'b0000000: slave_sel_r <= 7'b0000000;
+                7'b0000001: slave_sel_r <= 7'b0000001;
+                7'b0000010: slave_sel_r <= 7'b0000010;
+                7'b0000100: slave_sel_r <= 7'b0000100;
+                7'b0001000: slave_sel_r <= 7'b0001000;
+                7'b0010000: slave_sel_r <= 7'b0010000;
+                7'b0100000: slave_sel_r <= 7'b0100000;
+                7'b1000000: slave_sel_r <= 7'b1000000;
                 default:   slave_sel_r <= slave_sel_r;
             endcase
         end
@@ -317,16 +351,17 @@ module axi_slave_demux #(
 
     always @(posedge clk) begin
         if (!rst_n) begin
-            slave_sel_b <= 6'b000001;
+            slave_sel_b <= 7'b0000001;
         end else begin
             case (active_b_nxt)
-                6'b000000: slave_sel_b <= 6'b000000;
-                6'b000001: slave_sel_b <= 6'b000001;
-                6'b000010: slave_sel_b <= 6'b000010;
-                6'b000100: slave_sel_b <= 6'b000100;
-                6'b001000: slave_sel_b <= 6'b001000;
-                6'b010000: slave_sel_b <= 6'b010000;
-                6'b100000: slave_sel_b <= 6'b100000;
+                7'b0000000: slave_sel_b <= 7'b0000000;
+                7'b0000001: slave_sel_b <= 7'b0000001;
+                7'b0000010: slave_sel_b <= 7'b0000010;
+                7'b0000100: slave_sel_b <= 7'b0000100;
+                7'b0001000: slave_sel_b <= 7'b0001000;
+                7'b0010000: slave_sel_b <= 7'b0010000;
+                7'b0100000: slave_sel_b <= 7'b0100000;
+                7'b1000000: slave_sel_b <= 7'b1000000;
                 default:   slave_sel_b <= slave_sel_b;
             endcase
         end
@@ -334,16 +369,17 @@ module axi_slave_demux #(
 
     always @(posedge clk) begin
         if (!rst_n) begin
-            slave_sel_w <= 6'b000001;
+            slave_sel_w <= 7'b0000001;
         end else begin
             case (active_w_nxt)
-                6'b000000: slave_sel_w <= 6'b000000;
-                6'b000001: slave_sel_w <= 6'b000001;
-                6'b000010: slave_sel_w <= 6'b000010;
-                6'b000100: slave_sel_w <= 6'b000100;
-                6'b001000: slave_sel_w <= 6'b001000;
-                6'b010000: slave_sel_w <= 6'b010000;
-                6'b100000: slave_sel_w <= 6'b100000;
+                7'b0000000: slave_sel_w <= 7'b0000000;
+                7'b0000001: slave_sel_w <= 7'b0000001;
+                7'b0000010: slave_sel_w <= 7'b0000010;
+                7'b0000100: slave_sel_w <= 7'b0000100;
+                7'b0001000: slave_sel_w <= 7'b0001000;
+                7'b0010000: slave_sel_w <= 7'b0010000;
+                7'b0100000: slave_sel_w <= 7'b0100000;
+                7'b1000000: slave_sel_w <= 7'b1000000;
                 default:   slave_sel_w <= slave_sel_w;
             endcase
         end
@@ -461,6 +497,8 @@ module axi_slave_demux #(
     assign OM1_AXI_ARESETN = rst_n;
     assign OM2_AXI_ACLK = clk;
     assign OM2_AXI_ARESETN = rst_n;
+    assign OM3_AXI_ACLK = clk;
+    assign OM3_AXI_ARESETN = rst_n;
 
     assign OM0_AXI_ARADDR = S_AXI_ARADDR;
     assign OM0_AXI_ARPROT = S_AXI_ARPROT;
@@ -471,6 +509,9 @@ module axi_slave_demux #(
     assign OM2_AXI_ARADDR = S_AXI_ARADDR;
     assign OM2_AXI_ARPROT = S_AXI_ARPROT;
     assign OM2_AXI_ARVALID = ar_grant[PlicIdx];
+    assign OM3_AXI_ARADDR = S_AXI_ARADDR;
+    assign OM3_AXI_ARPROT = S_AXI_ARPROT;
+    assign OM3_AXI_ARVALID = ar_grant[SimIdx];
 
     assign OM0_AXI_AWADDR = S_AXI_AWADDR;
     assign OM0_AXI_AWPROT = S_AXI_AWPROT;
@@ -481,6 +522,9 @@ module axi_slave_demux #(
     assign OM2_AXI_AWADDR = S_AXI_AWADDR;
     assign OM2_AXI_AWPROT = S_AXI_AWPROT;
     assign OM2_AXI_AWVALID = aw_grant[PlicIdx];
+    assign OM3_AXI_AWADDR = S_AXI_AWADDR;
+    assign OM3_AXI_AWPROT = S_AXI_AWPROT;
+    assign OM3_AXI_AWVALID = aw_grant[SimIdx];
 
     assign OM0_AXI_WDATA = S_AXI_WDATA;
     assign OM0_AXI_WSTRB = S_AXI_WSTRB;
@@ -491,68 +535,81 @@ module axi_slave_demux #(
     assign OM2_AXI_WDATA = S_AXI_WDATA;
     assign OM2_AXI_WSTRB = S_AXI_WSTRB;
     assign OM2_AXI_WVALID = S_AXI_WVALID && select_w[PlicIdx];
+    assign OM3_AXI_WDATA = S_AXI_WDATA;
+    assign OM3_AXI_WSTRB = S_AXI_WSTRB;
+    assign OM3_AXI_WVALID = S_AXI_WVALID && select_w[SimIdx];
 
     assign OM0_AXI_BREADY = S_AXI_BREADY && select_b[ApbIdx];
     assign OM1_AXI_BREADY = S_AXI_BREADY && select_b[ClintIdx];
     assign OM2_AXI_BREADY = S_AXI_BREADY && select_b[PlicIdx];
+    assign OM3_AXI_BREADY = S_AXI_BREADY && select_b[SimIdx];
     assign OM0_AXI_RREADY = S_AXI_RREADY && select_r[ApbIdx];
     assign OM1_AXI_RREADY = S_AXI_RREADY && select_r[ClintIdx];
     assign OM2_AXI_RREADY = S_AXI_RREADY && select_r[PlicIdx];
+    assign OM3_AXI_RREADY = S_AXI_RREADY && select_r[SimIdx];
 
     assign S_AXI_ARREADY = (addr_decode_r[ItcmIdx] && IMEM_AXI_ARREADY) ||
                            (addr_decode_r[DtcmIdx] && DMEM_AXI_ARREADY) ||
                            (addr_decode_r[ApbIdx] && OM0_AXI_ARREADY) ||
                            (addr_decode_r[ClintIdx] && OM1_AXI_ARREADY) ||
                            (addr_decode_r[PlicIdx] && OM2_AXI_ARREADY) ||
-                           (addr_decode_r[DmIdx] && DM_AXI_ARREADY);
+                           (addr_decode_r[DmIdx] && DM_AXI_ARREADY) ||
+                           (addr_decode_r[SimIdx] && OM3_AXI_ARREADY);
 
     assign S_AXI_AWREADY = (addr_decode_w[ItcmIdx] && IMEM_AXI_AWREADY) ||
                            (addr_decode_w[DtcmIdx] && DMEM_AXI_AWREADY) ||
                            (addr_decode_w[ApbIdx] && OM0_AXI_AWREADY) ||
                            (addr_decode_w[ClintIdx] && OM1_AXI_AWREADY) ||
                            (addr_decode_w[PlicIdx] && OM2_AXI_AWREADY) ||
-                           (addr_decode_w[DmIdx] && DM_AXI_AWREADY);
+                           (addr_decode_w[DmIdx] && DM_AXI_AWREADY) ||
+                           (addr_decode_w[SimIdx] && OM3_AXI_AWREADY);
 
     assign S_AXI_WREADY = (select_w[ItcmIdx] && IMEM_AXI_WREADY) ||
                           (select_w[DtcmIdx] && DMEM_AXI_WREADY) ||
                           (select_w[ApbIdx] && OM0_AXI_WREADY) ||
                           (select_w[ClintIdx] && OM1_AXI_WREADY) ||
                           (select_w[PlicIdx] && OM2_AXI_WREADY) ||
-                          (select_w[DmIdx] && DM_AXI_WREADY);
+                          (select_w[DmIdx] && DM_AXI_WREADY) ||
+                          (select_w[SimIdx] && OM3_AXI_WREADY);
 
     assign S_AXI_RDATA = select_r[ItcmIdx] ? IMEM_AXI_RDATA :
                          select_r[DtcmIdx] ? DMEM_AXI_RDATA :
                          select_r[ApbIdx]  ? OM0_AXI_RDATA :
                          select_r[ClintIdx]? OM1_AXI_RDATA :
                          select_r[PlicIdx] ? OM2_AXI_RDATA :
-                         select_r[DmIdx]   ? DM_AXI_RDATA : '0;
+                         select_r[DmIdx]   ? DM_AXI_RDATA :
+                         select_r[SimIdx]  ? OM3_AXI_RDATA : '0;
 
     assign S_AXI_RRESP = select_r[ItcmIdx] ? IMEM_AXI_RRESP :
                          select_r[DtcmIdx] ? DMEM_AXI_RRESP :
                          select_r[ApbIdx]  ? OM0_AXI_RRESP :
                          select_r[ClintIdx]? OM1_AXI_RRESP :
                          select_r[PlicIdx] ? OM2_AXI_RRESP :
-                         select_r[DmIdx]   ? DM_AXI_RRESP : '0;
+                         select_r[DmIdx]   ? DM_AXI_RRESP :
+                         select_r[SimIdx]  ? OM3_AXI_RRESP : '0;
 
     assign S_AXI_RVALID = (select_r[ItcmIdx] && IMEM_AXI_RVALID) ||
                           (select_r[DtcmIdx] && DMEM_AXI_RVALID) ||
                           (select_r[ApbIdx] && OM0_AXI_RVALID) ||
                           (select_r[ClintIdx] && OM1_AXI_RVALID) ||
                           (select_r[PlicIdx] && OM2_AXI_RVALID) ||
-                          (select_r[DmIdx] && DM_AXI_RVALID);
+                          (select_r[DmIdx] && DM_AXI_RVALID) ||
+                          (select_r[SimIdx] && OM3_AXI_RVALID);
 
     assign S_AXI_BRESP = select_b[ItcmIdx] ? IMEM_AXI_BRESP :
                          select_b[DtcmIdx] ? DMEM_AXI_BRESP :
                          select_b[ApbIdx]  ? OM0_AXI_BRESP :
                          select_b[ClintIdx]? OM1_AXI_BRESP :
                          select_b[PlicIdx] ? OM2_AXI_BRESP :
-                         select_b[DmIdx]   ? DM_AXI_BRESP : '0;
+                         select_b[DmIdx]   ? DM_AXI_BRESP :
+                         select_b[SimIdx]  ? OM3_AXI_BRESP : '0;
 
     assign S_AXI_BVALID = (select_b[ItcmIdx] && IMEM_AXI_BVALID) ||
                           (select_b[DtcmIdx] && DMEM_AXI_BVALID) ||
                           (select_b[ApbIdx] && OM0_AXI_BVALID) ||
                           (select_b[ClintIdx] && OM1_AXI_BVALID) ||
                           (select_b[PlicIdx] && OM2_AXI_BVALID) ||
-                          (select_b[DmIdx] && DM_AXI_BVALID);
+                          (select_b[DmIdx] && DM_AXI_BVALID) ||
+                          (select_b[SimIdx] && OM3_AXI_BVALID);
 
 endmodule

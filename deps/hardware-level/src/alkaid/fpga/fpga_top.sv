@@ -17,6 +17,11 @@ module fpga_top (
     // 通用寄存器访问 - 用于结果判断
     wire    [   31:0] x3 = alkaid_soc_top_0.u_core.u_gpr.regs[3];
     wire    [   31:0] pc = alkaid_soc_top_0.u_core.u_ifu.u_ifu_ifetch.pc_o;
+    wire              sim_end_req;
+    wire              sim_stdout_valid;
+    wire    [    7:0] sim_stdout_data;
+    wire              sim_dump_en;
+    wire              unused_sim_outputs = &{1'b0, sim_end_req, sim_stdout_valid, sim_dump_en, sim_stdout_data};
 
     // 计算ITCM的深度和字节大小
     localparam ITCM_DEPTH = (1 << (`ITCM_ADDR_WIDTH - 2));  // ITCM中的字数
@@ -70,7 +75,11 @@ module fpga_top (
     // 实例化顶层模块
     alioth_soc_top alkaid_soc_top_0 (
         .clk           (clk),
-        .rst_n           (rst_n)
+        .rst_n         (rst_n),
+        .sim_end_req_o (sim_end_req),
+        .sim_stdout_valid_o(sim_stdout_valid),
+        .sim_stdout_data_o(sim_stdout_data),
+        .sim_dump_en_o (sim_dump_en)
     );
 
 endmodule

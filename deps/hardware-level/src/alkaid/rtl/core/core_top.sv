@@ -147,6 +147,7 @@ module core_top (
     wire [`INST_ADDR_WIDTH-1:0] if_inst_addr_o;
     wire [`INST_DATA_WIDTH-1:0] if_int_flag_o;
     wire if_is_pred_branch_o;  // 添加预测分支信号线
+    wire [`INST_ADDR_WIDTH-1:0] if_pred_jump_addr_o;
 
     // id模块输出信号
     wire [`INST_ADDR_WIDTH-1:0] idu_inst_addr_o;
@@ -160,6 +161,7 @@ module core_top (
     wire [`REG_DATA_WIDTH-1:0] idu_dec_imm_o;
     wire [`DECINFO_WIDTH-1:0] idu_dec_info_bus_o;
     wire idu_is_pred_branch_o;  // 添加预测分支指令标志输出
+    wire [`INST_ADDR_WIDTH-1:0] idu_pred_jump_addr_o;
     // rs1/rs2读使能信号
     wire idu_rs1_re_o;
     wire idu_rs2_re_o;
@@ -169,6 +171,12 @@ module core_top (
     wire exu_stall_flag_o;
     wire exu_jump_flag_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_jump_addr_o;
+    wire exu_branch_feedback_valid_o;
+    wire exu_branch_feedback_taken_o;
+    wire [`INST_ADDR_WIDTH-1:0] exu_branch_feedback_pc_o;
+    wire exu_ras_push_valid_o;
+    wire exu_ras_pop_valid_o;
+    wire [`INST_ADDR_WIDTH-1:0] exu_ras_push_addr_o;
     wire [`REG_DATA_WIDTH-1:0] exu_csr_wdata_o;
     wire exu_csr_we_o;
     wire [`BUS_ADDR_WIDTH-1:0] exu_csr_waddr_o;
@@ -234,6 +242,7 @@ module core_top (
     wire exu_mem_stall_o;
     wire exu_mem_store_busy_o;
     wire dispatch_stall_flag_o;
+    wire dispatch_jump_hdu_stall;
     wire dispatch_long_inst_atom_lock_o;
     wire [`COMMIT_ID_WIDTH-1:0] hdu_long_inst_id_o;
     wire [`COMMIT_ID_WIDTH-1:0] wbu_commit_id_o;
@@ -355,6 +364,7 @@ module core_top (
     wire dispatch_sys_op_ebreak;
     wire dispatch_sys_op_fence;
     wire dispatch_sys_op_dret;
+    wire [`INST_ADDR_WIDTH-1:0] dispatch_pred_jump_addr;
 
     wire [`REG_DATA_WIDTH-1:0] dispatch_rs1_rdata;
     wire [`REG_DATA_WIDTH-1:0] dispatch_rs2_rdata;
@@ -369,6 +379,8 @@ module core_top (
     // wire is_mem_long_inst = ((idu_dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_MEM) && idu_dec_info_bus_o[`DECINFO_MEM_OP_LOAD]);
     // wire is_long_inst = is_muldiv_long_inst | is_mem_long_inst;
     wire jump_addr_valid = dispatch_bjp_op_jal || exu_jump_flag_o;
+    assign dispatch_jump_hdu_stall = dispatch_stall_flag_o &&
+                                     (dispatch_inst_addr_o == idu_inst_addr_o);
 
     // IFU模块例化
     ifu u_ifu (
@@ -377,10 +389,17 @@ module core_top (
         .jump_flag_i      (ctrl_jump_flag_o),
         .jump_addr_i      (ctrl_jump_addr_o),
         .stall_flag_i     (ctrl_stall_flag_o),
+        .branch_feedback_valid_i(exu_branch_feedback_valid_o),
+        .branch_feedback_taken_i(exu_branch_feedback_taken_o),
+        .branch_feedback_pc_i(exu_branch_feedback_pc_o),
+        .ras_push_valid_i (exu_ras_push_valid_o),
+        .ras_push_addr_i  (exu_ras_push_addr_o),
+        .ras_pop_valid_i  (exu_ras_pop_valid_o),
         .inst_o           (if_inst_o),
         .inst_addr_o      (if_inst_addr_o),
         .read_resp_error_o(ifu_read_resp_error_o),
         .is_pred_branch_o (if_is_pred_branch_o),    // 连接预测分支信号输出
+        .pred_jump_addr_o (if_pred_jump_addr_o),
         .inst_valid_o     (if_inst_valid_o),        // 添加指令有效信号输出
 
         // AXI-Lite接口
@@ -404,6 +423,7 @@ module core_top (
         .stall_flag_ex_i   (exu_stall_flag_o),
         .flush_flag_clint_i(clint_int_assert_i),     // 添加连接到clint的flush信号
         .stall_flag_hdu_i  (dispatch_stall_flag_o),  // 修改为从dispatch获取HDU暂停信号
+        .stall_flag_jump_hdu_i(dispatch_jump_hdu_stall),
         .stall_flag_irs_i  (idu_irs_stall_flag_o),   // 添加连接到IDU的IRS暂停信号
         .stall_flag_o      (ctrl_stall_flag_o),
         .jump_flag_o       (ctrl_jump_flag_o),
@@ -452,6 +472,7 @@ module core_top (
         .inst_addr_i     (if_inst_addr_o),
         .stall_flag_i    (ctrl_stall_flag_o),
         .is_pred_branch_i(if_is_pred_branch_o),  // 连接预测分支信号输入
+        .pred_jump_addr_i(if_pred_jump_addr_o),
         .inst_valid_i    (if_inst_valid_o),      // 添加指令有效信号输入
 
         .csr_raddr_o     (idu_csr_raddr_o),
@@ -465,6 +486,7 @@ module core_top (
         .dec_imm_o       (idu_dec_imm_o),
         .dec_info_bus_o  (idu_dec_info_bus_o),
         .is_pred_branch_o(idu_is_pred_branch_o),  // 连接预测分支信号输出
+        .pred_jump_addr_o(idu_pred_jump_addr_o),
         .inst_valid_o    (idu_inst_valid_o),      // 添加指令有效信号输出
         .illegal_inst_o  (idu_illegal_inst_o),
         .inst_o          (idu_inst_o),            // 添加非法指令值输出
@@ -480,6 +502,7 @@ module core_top (
         .clk           (clk),
         .rst_n         (rst_n),
         .stall_flag_i  (ctrl_stall_flag_o),
+        .exu_stall_i   (exu_stall_flag_o),
         .inst_valid_i  (idu_inst_valid_o),
         .illegal_inst_i(idu_illegal_inst_o),
 
@@ -491,6 +514,7 @@ module core_top (
         .rs1_rdata_i     (regs_rdata1_o),
         .rs2_rdata_i     (regs_rdata2_o),
         .is_pred_branch_i(idu_is_pred_branch_o), // 连接预测分支信号输入
+        .pred_jump_addr_i(idu_pred_jump_addr_o),
 
         // 寄存器访问信息 - 用于HDU冒险检测
         .reg_waddr_i (idu_reg_waddr_o),
@@ -614,6 +638,7 @@ module core_top (
         .sys_op_fence_o    (dispatch_sys_op_fence),
         .sys_op_dret_o     (dispatch_sys_op_dret),
         .is_pred_branch_o  (dis_is_pred_branch_o),         // 连接预测分支信号输出
+        .pred_jump_addr_o  (dispatch_pred_jump_addr),
         .misaligned_load_o (dispatch_misaligned_load_o),
         .misaligned_store_o(dispatch_misaligned_store_o),
         .illegal_inst_o    (dispatch_illegal_inst_o)       // 连接IDU的非法指令输出
@@ -624,6 +649,7 @@ module core_top (
     exu u_exu (
         .clk(clk),
         .rst_n(rst_n),
+        .inst_i(dispatch_inst_o),
         .inst_addr_i(dispatch_inst_addr_o),  // 从dispatch pipe获取指令地址
         .reg_we_i(dispatch_reg_we_o),  // 修改为从dispatch pipe获取寄存器写使能
         .reg_waddr_i(dispatch_reg_waddr_o),  // 修改为从dispatch pipe获取寄存器写地址
@@ -636,6 +662,7 @@ module core_top (
         .int_jump_i(clint_int_jump_i),  // 添加中断跳转信号输入
         .int_addr_i(clint_int_addr_i),
         .is_pred_branch_i(dis_is_pred_branch_o),  // 连接预测分支信号输入
+        .pred_jump_addr_i(dispatch_pred_jump_addr),
 
         // 从dispatch获取长指令ID
         .commit_id_i(dispatch_commit_id_o),
@@ -768,6 +795,12 @@ module core_top (
         .stall_flag_o(exu_stall_flag_o),
         .jump_flag_o (exu_jump_flag_o),
         .jump_addr_o (exu_jump_addr_o),
+        .branch_feedback_valid_o(exu_branch_feedback_valid_o),
+        .branch_feedback_taken_o(exu_branch_feedback_taken_o),
+        .branch_feedback_pc_o(exu_branch_feedback_pc_o),
+        .ras_push_valid_o(exu_ras_push_valid_o),
+        .ras_pop_valid_o(exu_ras_pop_valid_o),
+        .ras_push_addr_o(exu_ras_push_addr_o),
 
         // 系统操作信号输出
         .exu_op_ecall_o (exu_ecall_o),

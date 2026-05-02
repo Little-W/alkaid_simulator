@@ -33,6 +33,7 @@ module ifu_pipe (
     input wire [`INST_DATA_WIDTH-1:0] inst_i,      // 指令内容
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i, // 指令地址
     input wire                        is_pred_branch_i, // 是否为预测分支指令
+    input wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_i, // 预测跳转地址
 
     input wire flush_flag_i,  // 流水线冲刷标志
     input wire inst_valid_i,  // 指令有效信号
@@ -41,6 +42,7 @@ module ifu_pipe (
     output wire [`INST_DATA_WIDTH-1:0] inst_o,      // 指令内容
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o, // 指令地址
     output wire                        is_pred_branch_o,  // 输出到ID/EXU的预测分支标志
+    output wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_o, // 输出到ID/EXU的预测跳转地址
     output wire                        inst_valid_o       // 输出指令有效信号
 );
 
@@ -86,6 +88,16 @@ module ifu_pipe (
         .qout (is_pred_branch_r)
     );
     assign is_pred_branch_o = is_pred_branch_r;
+
+    wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_r;
+    gnrl_dfflr #(`INST_ADDR_WIDTH) pred_jump_addr_ff (
+        .clk  (clk),
+        .rst_n(rst_n),
+        .lden (!stall_i),
+        .dnxt (flush_en ? `ZeroWord : pred_jump_addr_i),
+        .qout (pred_jump_addr_r)
+    );
+    assign pred_jump_addr_o = pred_jump_addr_r;
 
     // 寄存指令有效信号
     wire inst_valid_r;

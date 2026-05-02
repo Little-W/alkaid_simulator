@@ -34,6 +34,7 @@ module idu (
     input wire [`INST_DATA_WIDTH-1:0] inst_i,            // 指令内容
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,       // 指令地址
     input wire                        is_pred_branch_i,  // 添加预测分支指令标志输入
+    input wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_i,  // 预测跳转地址输入
     input wire                        inst_valid_i,      // 指令有效输入
 
     // from ctrl
@@ -53,6 +54,7 @@ module idu (
     output wire [`REG_DATA_WIDTH-1:0] dec_imm_o,  // 立即数
     output wire [`DECINFO_WIDTH-1:0] dec_info_bus_o,  // 译码信息总线
     output wire is_pred_branch_o,  // 添加预测分支指令标志输出
+    output wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_o, // 预测跳转地址输出
     output wire inst_valid_o,  // 指令有效输出
     output wire illegal_inst_o,  // 非法指令输出
     output wire [`INST_DATA_WIDTH-1:0] inst_o,  // 指令内容输出
@@ -85,6 +87,7 @@ module idu (
     wire [  `INST_DATA_WIDTH-1:0] fifo_inst;
     wire [  `INST_ADDR_WIDTH-1:0] fifo_inst_addr;
     wire                          fifo_is_pred_branch;
+    wire [  `INST_ADDR_WIDTH-1:0] fifo_pred_jump_addr;
     wire                          fifo_inst_valid;
     wire                          fifo_full;
 
@@ -114,10 +117,12 @@ module idu (
         .inst_i          (inst_i),
         .inst_addr_i     (inst_addr_i),
         .is_pred_branch_i(is_pred_branch_i),
+        .pred_jump_addr_i(pred_jump_addr_i),
         .inst_valid_i    (inst_valid_i),
         .inst_o          (fifo_inst),
         .inst_addr_o     (fifo_inst_addr),
         .is_pred_branch_o(fifo_is_pred_branch),
+        .pred_jump_addr_o(fifo_pred_jump_addr),
         .inst_valid_o    (fifo_inst_valid)
     );
 
@@ -177,6 +182,7 @@ module idu (
         .dec_info_bus_i  (id_dec_info_bus),
         .dec_imm_i       (id_dec_imm),
         .is_pred_branch_i(fifo_is_pred_branch),  // 改为fifo输出
+        .pred_jump_addr_i(fifo_pred_jump_addr),
         .inst_valid_i    (fifo_inst_valid),      // 改为fifo输出
         .illegal_inst_i  (id_illegal_inst),      // 非法指令输入
         .ex_info_bus_i   (id_ex_info_bus),       // 
@@ -196,6 +202,7 @@ module idu (
         .dec_imm_o       (dec_imm_o),
         .dec_info_bus_o  (dec_info_bus_o),
         .is_pred_branch_o(is_pred_branch_o),  // 添加预测分支信号输出
+        .pred_jump_addr_o(pred_jump_addr_o),
         .inst_valid_o    (inst_valid_o),      // 指令有效输出
         .illegal_inst_o  (illegal_inst_o),    // 非法指令输出
         .inst_o          (inst_o),            // 指令内容输出

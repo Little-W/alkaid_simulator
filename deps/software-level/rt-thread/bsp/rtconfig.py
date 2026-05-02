@@ -90,7 +90,16 @@ if PLATFORM == 'gcc':
         CFLAGS += ' -O2 -ggdb'
         AFLAGS += ' -ggdb'
     else:
-        CFLAGS += ' -O2 -Os'
+        if XLEN == '64':
+            CFLAGS += (
+                ' -O3 -funroll-loops -finline-functions'
+                ' -falign-functions=4 -falign-jumps=4 -falign-loops=4'
+                ' -fno-tree-loop-distribute-patterns'
+                ' -fno-tree-loop-vectorize -fno-tree-slp-vectorize'
+                ' -fno-strict-aliasing'
+            )
+        else:
+            CFLAGS += ' -O2 -Os'
 
     CXXFLAGS = CFLAGS
 

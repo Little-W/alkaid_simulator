@@ -22,6 +22,16 @@ make XLEN=64 <target>
 
 不需要手改 RTL 宏，也不需要切换不同工程。
 
+补充：
+
+- CoreMark 相关入口还支持：
+  - `COREMARK_RV64_PROFILE=safe|tuned|aggressive`
+  - `COREMARK_TIMING_MODE=cycle|instret`
+  - `COREMARK_USE_RV64_FAST_CYCLE_READ=0|1`
+  - `COREMARK_AUTORUN=0|1`
+  - `COREMARK_AUTORUN_EXIT=0|1`
+- 当前默认 `RV64` CoreMark profile 为 `aggressive`
+
 ## 2. 已支持范围
 
 ### 2.1 RTL ISA 支持
@@ -95,10 +105,28 @@ make XLEN=64 DUMPWAVE=0 rt_thread
 - `rt_thread_nano`：进入 `msh >`
 - `rt_thread`：进入 `msh >`
 
+### 3.3 CoreMark 性能现状
+
+以下结果基于快速回归口径：
+
+- `COREMARK_ITERATIONS=1`
+- `DUMPWAVE=0`
+- 显式使用隔离 `BUILD_DIR=/tmp/...`
+
+当前实测：
+
+| 路径 | RV32 Iterations/Sec | RV64 Iterations/Sec | 结论 |
+| --- | ---: | ---: | --- |
+| baremetal `coremark` | 188.430 | 193.050 | 在动态分支预测基础上继续优化 CoreMark `matrix` 热路径后再次提升 |
+| `RT-Thread Nano core_mark` | 187.774 | 193.049 | Nano 路径同步 `matrix` 热路径优化，`RV64` 继续领先 |
+| 正式 `RT-Thread BSP core_mark` | 188.940 | 193.049 | 正式 BSP CoreMark profile 与 baremetal/Nano 继续保持同量级 |
+
 说明：
 
 - `COREMARK_ITERATIONS=1` 只是快速仿真参数，不代表有效跑分配置
+- 这些数字用于回归比较，不是满足 EEMBC 10 秒规则的最终公开跑分
 - `CoreMark` 输出里的 `Errors detected` / “小于 10 秒”提示属于 benchmark 有效性提示，不是 RTL 失败
+- 本轮额外通过 `matrix` 热路径的别名分析优化（`const`/`restrict`/文件内收口）继续提升了三条路径的 CoreMark 分数
 
 ## 4. 实现机制与关键修改点
 
@@ -109,6 +137,11 @@ make XLEN=64 DUMPWAVE=0 rt_thread
 - `DEFAULT_RISCV_ARCH`
 - `DEFAULT_RISCV_ABI`
 - `DEFAULT_RISCV_MCMODEL`
+- `COREMARK_RV64_PROFILE`
+- `COREMARK_TIMING_MODE`
+- `COREMARK_USE_RV64_FAST_CYCLE_READ`
+- `COREMARK_AUTORUN`
+- `COREMARK_AUTORUN_EXIT`
 
 顶层入口由 [Makefile](/home/jrq/alkaid_simulator/Makefile) 传递 `XLEN=32|64`。
 
@@ -184,12 +217,48 @@ make XLEN=64 DUMPWAVE=0 rt_thread_nano
 # RV32/RV64 正式 RT-Thread BSP
 make XLEN=32 DUMPWAVE=0 rt_thread
 make XLEN=64 DUMPWAVE=0 rt_thread
+
+# RV32/RV64 正式 RT-Thread BSP CoreMark profile
+make XLEN=32 DUMPWAVE=0 rt_thread_coremark
+make XLEN=64 DUMPWAVE=0 rt_thread_coremark
+```
+
+如果目标是自动回归 CoreMark，推荐直接使用：
+
+```bash
+# Nano 自动运行 CoreMark
+make BUILD_DIR=/tmp/rttnano_rv32 XLEN=32 DUMPWAVE=0 COREMARK_ITERATIONS=1 COREMARK_AUTORUN=1 COREMARK_AUTORUN_EXIT=1 rt_thread_nano
+make BUILD_DIR=/tmp/rttnano_rv64 XLEN=64 DUMPWAVE=0 COREMARK_ITERATIONS=1 COREMARK_AUTORUN=1 COREMARK_AUTORUN_EXIT=1 rt_thread_nano
+
+# 正式 BSP CoreMark profile 自动运行 CoreMark
+make BUILD_DIR=/tmp/rtthread_rv32 XLEN=32 DUMPWAVE=0 COREMARK_ITERATIONS=1 COREMARK_AUTORUN=1 COREMARK_AUTORUN_EXIT=1 rt_thread_coremark
+make BUILD_DIR=/tmp/rtthread_rv64 XLEN=64 DUMPWAVE=0 COREMARK_ITERATIONS=1 COREMARK_AUTORUN=1 COREMARK_AUTORUN_EXIT=1 rt_thread_coremark
+```
+
+若只想快速汇总三条路径的 `rv32/rv64` CoreMark 对比，可直接运行：
+
+```bash
+make COREMARK_ITERATIONS=1 DUMPWAVE=0 coremark_compare
+```
+
+若要把“`rv64` 不低于 `rv32`”作为快速门禁检查，可直接运行：
+
+```bash
+make COREMARK_ITERATIONS=1 DUMPWAVE=0 coremark_check
+```
+
+若要把 `rv32/rv64 ISA` 快速回归与 `CoreMark` 性能门禁一起执行，可直接运行：
+
+```bash
+make SMOKE_TESTCASE=ui COREMARK_ITERATIONS=1 DUMPWAVE=0 smoke_regress
 ```
 
 ## 6. 注意事项
 
 - 顶层 `build/` 目录是共享构建目录，不建议并行发起多个不同目标的仿真构建
+- 若要并行或批量做 `rv32/rv64` CoreMark 回归，建议显式指定独立 `BUILD_DIR=/tmp/...`
 - 若在 `XLEN=32` 和 `XLEN=64` 之间频繁切换，建议直接重新执行目标命令，不要手动复用旧产物
+- `rt_thread` 保留默认正式 BSP；若目标是 CoreMark 回归，请使用 `rt_thread_coremark`
 - 共享 BSP 头文件里仍可能看到少量非阻塞 warning，但当前不影响构建和功能
 
 ## 7. 结论

@@ -28,9 +28,16 @@ extern "C"
 // System timer memory mapping of device
 #define CLINT ((CLINT_Type *)ALKAID_CLINT_BASE) // Systick configuration struct
 
+#define CLINT_MSIP_REG       (*(volatile uint32_t *)(ALKAID_CLINT_BASE + 0x0000UL))
+#define CLINT_MTIMECMP_LO_REG (*(volatile uint32_t *)(ALKAID_CLINT_BASE + 0x4000UL))
+#define CLINT_MTIMECMP_HI_REG (*(volatile uint32_t *)(ALKAID_CLINT_BASE + 0x4004UL))
+#define CLINT_MTIME_LO_REG   (*(volatile uint32_t *)(ALKAID_CLINT_BASE + 0xBFF8UL))
+#define CLINT_MTIME_HI_REG   (*(volatile uint32_t *)(ALKAID_CLINT_BASE + 0xBFFCUL))
+
     __STATIC_FORCEINLINE void CLINT_SetLoadValue(uint64_t value)
     {
-        CLINT->MTIME = value;
+        CLINT_MTIME_LO_REG = (uint32_t)value;
+        CLINT_MTIME_HI_REG = (uint32_t)(value >> 32);
     }
 
     /**
@@ -44,7 +51,16 @@ extern "C"
      */
     __STATIC_FORCEINLINE uint64_t CLINT_GetLoadValue(void)
     {
-        return CLINT->MTIME;
+        uint32_t hi0, lo, hi1;
+
+        do
+        {
+            hi0 = CLINT_MTIME_HI_REG;
+            lo = CLINT_MTIME_LO_REG;
+            hi1 = CLINT_MTIME_HI_REG;
+        } while (hi0 != hi1);
+
+        return (((uint64_t)hi1) << 32) | lo;
     }
 
     /**
@@ -60,7 +76,9 @@ extern "C"
      */
     __STATIC_FORCEINLINE void CLINT_SetCompareValue(uint64_t value)
     {
-        CLINT->MTIMECMP = value;
+        CLINT_MTIMECMP_HI_REG = 0xFFFFFFFFUL;
+        CLINT_MTIMECMP_LO_REG = (uint32_t)value;
+        CLINT_MTIMECMP_HI_REG = (uint32_t)(value >> 32);
     }
 
     /**
@@ -74,7 +92,7 @@ extern "C"
      */
     __STATIC_FORCEINLINE uint64_t CLINT_GetCompareValue(void)
     {
-        return CLINT->MTIMECMP;
+        return (((uint64_t)CLINT_MTIMECMP_HI_REG) << 32) | CLINT_MTIMECMP_LO_REG;
     }
 
     /**
@@ -88,7 +106,7 @@ extern "C"
      */
     __STATIC_FORCEINLINE void CLINT_SetSWIRQ(void)
     {
-        CLINT->MSIP |= CLINT_MSIP_MSIP_MSK;
+        CLINT_MSIP_REG = CLINT_MSIP_MSIP_MSK;
     }
 
     /**
@@ -102,7 +120,7 @@ extern "C"
      */
     __STATIC_FORCEINLINE void CLINT_ClearSWIRQ(void)
     {
-        CLINT->MSIP &= ~CLINT_MSIP_MSIP_MSK;
+        CLINT_MSIP_REG = 0;
     }
 
     /**
@@ -118,7 +136,7 @@ extern "C"
      */
     __STATIC_FORCEINLINE uint32_t CLINT_GetMsipValue(void)
     {
-        return (uint32_t)(CLINT->MSIP & CLINT_MSIP_MSK);
+        return (uint32_t)(CLINT_MSIP_REG & CLINT_MSIP_MSK);
     }
 
     /**
@@ -129,7 +147,7 @@ extern "C"
      */
     __STATIC_FORCEINLINE void CLINT_SetMsipValue(uint32_t msip)
     {
-        CLINT->MSIP = (msip & CLINT_MSIP_MSK);
+        CLINT_MSIP_REG = (msip & CLINT_MSIP_MSK);
     }
 
     /**

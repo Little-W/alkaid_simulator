@@ -34,12 +34,19 @@ module ifu (
     input wire                        jump_flag_i,  // 跳转标志
     input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,  // 跳转地址
     input wire [   `CU_BUS_WIDTH-1:0] stall_flag_i, // 流水线暂停标志
+    input wire                        branch_feedback_valid_i,
+    input wire                        branch_feedback_taken_i,
+    input wire [`INST_ADDR_WIDTH-1:0] branch_feedback_pc_i,
+    input wire                        ras_push_valid_i,
+    input wire [`INST_ADDR_WIDTH-1:0] ras_push_addr_i,
+    input wire                        ras_pop_valid_i,
 
     // 输出到ID阶段的信息
     output wire [`INST_DATA_WIDTH-1:0] inst_o,             // 指令内容
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,        // 指令地址
     output wire                        read_resp_error_o,  // AXI读响应错误信号
     output wire                        is_pred_branch_o,   // 添加预测分支指令标志输出
+    output wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_o,   // 预测跳转地址输出
     output wire                        inst_valid_o,       // 添加指令有效信号输出
 
     // AXI-Lite接口
@@ -65,6 +72,7 @@ module ifu (
     wire [`INST_ADDR_WIDTH-1:0] branch_addr;  // 预测的分支目标地址
     wire is_pred_branch;  // 当前指令是否为预测分支指令
     wire is_pred_branch_r;  // 预测分支信号寄存后
+    wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_r;
 
     // 合并跳转信号和地址
     wire jump_flag = jump_flag_i | branch_taken;  // 跳转标志
@@ -85,6 +93,12 @@ module ifu (
         .inst_valid_i    (inst_valid),     // 指令有效信号
         .pc_i            (inst_addr),      // 指令地址
         .any_stall_i     (stall_axi),      // 流水线暂停信号
+        .branch_feedback_valid_i(branch_feedback_valid_i),
+        .branch_feedback_taken_i(branch_feedback_taken_i),
+        .branch_feedback_pc_i(branch_feedback_pc_i),
+        .ras_push_valid_i (ras_push_valid_i),
+        .ras_push_addr_i  (ras_push_addr_i),
+        .ras_pop_valid_i  (ras_pop_valid_i),
         .branch_taken_o  (branch_taken),   // 预测是否为分支
         .branch_addr_o   (branch_addr),    // 预测的分支地址
         .is_pred_branch_o(is_pred_branch)  // 当前指令是否为预测分支
@@ -109,17 +123,20 @@ module ifu (
         .inst_i          (inst_data),         // 使用从AXI读取的指令
         .inst_addr_i     (inst_addr),         // 使用从AXI读取的指令地址
         .is_pred_branch_i(is_pred_branch),    // 连接预测分支信号
+        .pred_jump_addr_i(branch_addr),       // 连接预测跳转地址
         .flush_flag_i    (flush_flag),
         .inst_valid_i    (inst_valid),        // 从AXI控制器获取的有效信号
         .stall_i         (stall_if),          // 连接IF阶段暂停信号
         .inst_o          (inst_o),            // 指令输出
         .inst_addr_o     (inst_addr_o),       // 指令地址输出
         .is_pred_branch_o(is_pred_branch_r),  // 连接预测分支信号输出
+        .pred_jump_addr_o(pred_jump_addr_r),  // 连接预测跳转地址输出
         .inst_valid_o    (inst_valid_o)       // 连接指令有效信号输出
     );
 
     // 将内部信号连接到输出端口
     assign is_pred_branch_o = is_pred_branch_r;
+    assign pred_jump_addr_o = pred_jump_addr_r;
 
     // 实例化AXI主机模块
     ifu_axi_master #(

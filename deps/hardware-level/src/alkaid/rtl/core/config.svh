@@ -44,6 +44,11 @@
 `define DM_SIZE (1 << `DM_ADDR_WIDTH)        // DM大小：4KB (0x0000_0000 -- 0x0000_0FFF)
 `define DM_HALT_ADDR `DM_BASE_ADDR + 32'h0000_0800 // DM HALT寄存器地址
 
+// Simulator MMIO地址配置
+`define SIM_MMIO_ADDR_WIDTH 12
+`define SIM_MMIO_BASE_ADDR 32'hE000_0000
+`define SIM_MMIO_SIZE (1 << `SIM_MMIO_ADDR_WIDTH)
+
 // 内存初始化控制
 `define INIT_ITCM 0       // 控制ITCM是否初始化，1表示初始化，0表示不初始化
 `define ITCM_INIT_FILE "main_itcm.mem" // ITCM初始化文件路径

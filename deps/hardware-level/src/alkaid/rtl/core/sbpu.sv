@@ -33,6 +33,12 @@ module sbpu (
     input wire                        inst_valid_i,  // 指令有效信号
     input wire [`INST_ADDR_WIDTH-1:0] pc_i,          // PC指针
     input wire                        any_stall_i,   // 流水线暂停信号
+    input wire                        branch_feedback_valid_i,
+    input wire                        branch_feedback_taken_i,
+    input wire [`INST_ADDR_WIDTH-1:0] branch_feedback_pc_i,
+    input wire                        ras_push_valid_i,
+    input wire [`INST_ADDR_WIDTH-1:0] ras_push_addr_i,
+    input wire                        ras_pop_valid_i,
 
     output wire branch_taken_o,  // 预测是否为分支
     output wire [`INST_ADDR_WIDTH-1:0] branch_addr_o,  // 预测的分支地址
@@ -40,7 +46,20 @@ module sbpu (
     output wire is_pred_branch_o  // 当前指令是经过预测的有条件分支指令
     // 删除与预测验证相关的接口，因为已移至EXU
 );
+    localparam int BHT_ENTRIES = 16384;
+    localparam int BHT_INDEX_W = $clog2(BHT_ENTRIES);
+    localparam int RAS_DEPTH = 16;
+    localparam int RAS_PTR_W = $clog2(RAS_DEPTH + 1);
+    reg [1:0] bht_counter [0:BHT_ENTRIES-1];
+    reg       bht_valid   [0:BHT_ENTRIES-1];
+    reg [`INST_ADDR_WIDTH-1:0] ras_stack [0:RAS_DEPTH-1];
+    reg [RAS_PTR_W-1:0] ras_count;
+
     wire [6:0] opcode = inst_i[6:0];
+    wire [2:0] funct3 = inst_i[14:12];
+    wire [4:0] rd = inst_i[11:7];
+    wire [4:0] rs1 = inst_i[19:15];
+    wire [11:0] imm12 = inst_i[31:20];
 
     wire opcode_1100011 = (opcode == 7'b1100011);
     wire opcode_1101111 = (opcode == 7'b1101111);
@@ -55,19 +74,94 @@ module sbpu (
         {(`INST_ADDR_WIDTH-20){inst_i[31]}}, inst_i[19:12], inst_i[20], inst_i[30:21], 1'b0
     };
 
+    wire [BHT_INDEX_W-1:0] bht_index = pc_i[BHT_INDEX_W+1:2];
+    wire [BHT_INDEX_W-1:0] bht_update_index = branch_feedback_pc_i[BHT_INDEX_W+1:2];
+    wire bht_predict_taken = bht_valid[bht_index] ? bht_counter[bht_index][1] :
+                             inst_b_type_imm[`INST_ADDR_WIDTH-1];
+    wire rd_is_link = (rd == 5'd1) || (rd == 5'd5);
+    wire rs1_is_link = (rs1 == 5'd1) || (rs1 == 5'd5);
+    wire ras_empty = (ras_count == {RAS_PTR_W{1'b0}});
+    wire [RAS_PTR_W-1:0] ras_top_idx = ras_empty ? {RAS_PTR_W{1'b0}} : (ras_count - 1'b1);
+    wire [`INST_ADDR_WIDTH-1:0] ras_top_addr = ras_stack[ras_top_idx];
+`ifdef ENABLE_RETURN_RAS_PRED
+    wire inst_ret = inst_valid_i & inst_jalr & (funct3 == 3'b000) & (rd == `ZeroReg) &
+                    rs1_is_link & (imm12 == 12'b0) & !ras_empty;
+`else
+    wire inst_ret = 1'b0;
+`endif
+
+    integer i;
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            for (i = 0; i < BHT_ENTRIES; i = i + 1) begin
+                bht_counter[i] <= 2'b01;
+                bht_valid[i] <= 1'b0;
+            end
+            ras_count <= {RAS_PTR_W{1'b0}};
+        end else begin
+            if (branch_feedback_valid_i) begin
+                bht_valid[bht_update_index] <= 1'b1;
+                if (branch_feedback_taken_i) begin
+                    if (bht_counter[bht_update_index] != 2'b11)
+                        bht_counter[bht_update_index] <= bht_counter[bht_update_index] + 2'b01;
+                end else begin
+                    if (bht_counter[bht_update_index] != 2'b00)
+                        bht_counter[bht_update_index] <= bht_counter[bht_update_index] - 2'b01;
+                end
+            end
+
+            case ({ras_push_valid_i, ras_pop_valid_i})
+                2'b10: begin
+                    if (ras_count < RAS_DEPTH) begin
+                        ras_stack[ras_count] <= ras_push_addr_i;
+                        ras_count <= ras_count + 1'b1;
+                    end else begin
+                        ras_stack[RAS_DEPTH-1] <= ras_push_addr_i;
+                    end
+                end
+                2'b01: begin
+                    if (!ras_empty)
+                        ras_count <= ras_count - 1'b1;
+                end
+                2'b11: begin
+                    if (ras_empty) begin
+                        ras_stack[0] <= ras_push_addr_i;
+                        ras_count <= {{(RAS_PTR_W-1){1'b0}}, 1'b1};
+                    end else begin
+                        ras_stack[ras_top_idx] <= ras_push_addr_i;
+                    end
+                end
+                default: begin
+                end
+            endcase
+        end
+    end
+
+`ifdef DEBUG_RAS_TRACE
+    always @(posedge clk) begin
+        if (rst_n) begin
+            if (ras_push_valid_i) begin
+                $display("RASDBG push addr=%08x depth=%0d", ras_push_addr_i, ras_count);
+            end
+            if (ras_pop_valid_i) begin
+                $display("RASDBG pop depth=%0d", ras_count);
+            end
+            if (inst_ret && !any_stall_i) begin
+                $display("RASDBG pred_ret pc=%08x target=%08x depth=%0d", pc_i, ras_top_addr, ras_count);
+            end
+        end
+    end
+`endif
+
     // 内部信号
-    wire is_pred_branch = inst_valid_i & (inst_type_branch & inst_b_type_imm[`INST_ADDR_WIDTH-1]);
+    wire is_pred_branch = inst_valid_i & inst_type_branch & bht_predict_taken;
+    wire is_pred_ret = inst_ret;
     wire is_pred_jal = inst_valid_i & (inst_jal);
 
-    // 标识当前指令是否为分支指令（用于传递给EXU）
-    // 加回JALR和JAL判断
-    assign is_pred_branch_o = is_pred_branch;
+    assign is_pred_branch_o = is_pred_branch | is_pred_ret;
 
-    // wire [31:0] inst_i_type_imm = {{20{inst_i[31]}}, inst_i[31:20]};  // 为JALR添加I-type立即数
-
-    // 只预测条件分支指令和JAL
-    // 我们不预测JALR，因为我们无法在这个阶段读取寄存器
-    wire        branch_taken = is_pred_branch | is_pred_jal;
+    // 预测条件分支、JAL和标准ret。
+    wire        branch_taken = is_pred_branch | is_pred_jal | is_pred_ret;
 
     reg  [`INST_ADDR_WIDTH-1:0] branch_addr;
 
@@ -78,7 +172,7 @@ module sbpu (
         case (1'b1)
             inst_type_branch: branch_addr = pc_i + inst_b_type_imm;
             inst_jal:         branch_addr = pc_i + inst_j_type_imm;
-            // JALR不计算预测地址，因为需要寄存器值
+            inst_ret:         branch_addr = ras_top_addr;
             default:          ;
         endcase
     end

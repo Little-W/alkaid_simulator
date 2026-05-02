@@ -94,6 +94,11 @@ module hdu (
     wire [7:0] waw_hazard_vec;
     wire [7:0] masked_raw_hazard_vec;
     wire       rollback_last_push = flush_pop_i && prev_fifo_push_valid;
+    wire [7:0] commit_clear_mask = commit_valid_i ? (8'b1 << commit_id_i) : 8'b0;
+    wire [7:0] rollback_clear_mask = rollback_last_push ? (8'b1 << prev_fifo_push_id) : 8'b0;
+    wire [7:0] fifo_live = fifo_valid & ~commit_clear_mask & ~rollback_clear_mask;
+    wire       fifo_full_live = &fifo_live;
+    wire       can_allocate;
 
     wire       is_alu_inst = (ex_info_bus == `EX_INFO_ALU);
     wire       is_mul_inst = (ex_info_bus == `EX_INFO_MUL);
@@ -104,10 +109,10 @@ module hdu (
     genvar i;
     generate
         for (i = 0; i < 8; i = i + 1) begin : hazard_vec_gen
-            assign raw_hazard_vec[i] = fifo_valid[i] && !(commit_valid_i && commit_id_i == i) &&
+            assign raw_hazard_vec[i] = fifo_live[i] &&
                 ((rs1_re && rs1_addr == fifo_rd_addr[i]) || (rs2_re && rs2_addr == fifo_rd_addr[i]));
             // waw检测：只有exu_type不同才算冲突
-            assign waw_hazard_vec[i] = fifo_valid[i] && !(commit_valid_i && commit_id_i == i) &&
+            assign waw_hazard_vec[i] = fifo_live[i] &&
                 (rd_we && rd_addr == fifo_rd_addr[i] && ex_info_bus != fifo_exu_type[i]);
         end
     endgenerate
@@ -129,7 +134,7 @@ module hdu (
                 alu_raw_mask_id <= 3'd0;
             end
             // 添加新的ALU写寄存器指令，分配mask并记录id
-            if (rd_we_valid && ~hazard && is_alu_inst && rd_we) begin
+            if (can_allocate && is_alu_inst && rd_we) begin
                 alu_raw_mask    <= ~(8'b1 << commit_id_o);
                 alu_raw_mask_id <= commit_id_o;
             end
@@ -143,18 +148,19 @@ module hdu (
 
     // 只有在有新指令且存在冒险时才暂停流水线
     assign hazard = (raw_hazard || waw_hazard);
-    assign hazard_stall_o = hazard || (&fifo_valid);  // 如果FIFO已满也暂停流水线
+    assign hazard_stall_o = hazard || fifo_full_live;  // 如果FIFO已满也暂停流水线
+    assign can_allocate = rd_we_valid && ~hazard && ~fifo_full_live;
 
     // 为新的长指令分配ID - 使用assign语句
-    assign commit_id_o = (rd_we_valid && ~hazard) ?
-        ( ~fifo_valid[0] ? 0 :
-          ~fifo_valid[1] ? 1 :
-          ~fifo_valid[2] ? 2 :
-          ~fifo_valid[3] ? 3 :
-          ~fifo_valid[4] ? 4 :
-          ~fifo_valid[5] ? 5 :
-          ~fifo_valid[6] ? 6 :
-          ~fifo_valid[7] ? 7 : 0 ) : 0;
+    assign commit_id_o = can_allocate ?
+        ( ~fifo_live[0] ? 0 :
+          ~fifo_live[1] ? 1 :
+          ~fifo_live[2] ? 2 :
+          ~fifo_live[3] ? 3 :
+          ~fifo_live[4] ? 4 :
+          ~fifo_live[5] ? 5 :
+          ~fifo_live[6] ? 6 :
+          ~fifo_live[7] ? 7 : 0 ) : 0;
 
     // 更新FIFO
     always @(posedge clk) begin
@@ -185,7 +191,7 @@ module hdu (
             end
 
             // 添加新的长指令到FIFO
-            if (rd_we_valid && ~hazard) begin
+            if (can_allocate) begin
                 fifo_valid[commit_id_o]    <= 1'b1;
                 fifo_rd_addr[commit_id_o]  <= rd_addr;
                 fifo_exu_type[commit_id_o] <= ex_info_bus;
@@ -207,30 +213,25 @@ module hdu (
         div_raw_rs2 = 1'b0;
         csr_raw_rs1 = 1'b0;
         if (is_alu_inst) begin
-            // 只需检查alu_raw_mask_id对应的FIFO表项，且只关心通道一写回
-            if (fifo_valid[alu_raw_mask_id] && alu_raw_mask != 8'hFF &&
-                !(commit_valid_i && commit_id_i == alu_raw_mask_id)) begin
+            if (fifo_live[alu_raw_mask_id] && alu_raw_mask != 8'hFF) begin
                 if (rs1_re && rs1_addr == fifo_rd_addr[alu_raw_mask_id]) alu_raw_rs1 = 1'b1;
                 if (rs2_re && rs2_addr == fifo_rd_addr[alu_raw_mask_id]) alu_raw_rs2 = 1'b1;
             end
         end
         if (is_mul_inst) begin
-            if (fifo_valid[alu_raw_mask_id] && alu_raw_mask != 8'hFF &&
-                !(commit_valid_i && commit_id_i == alu_raw_mask_id)) begin
+            if (fifo_live[alu_raw_mask_id] && alu_raw_mask != 8'hFF) begin
                 if (rs1_re && rs1_addr == fifo_rd_addr[alu_raw_mask_id]) mul_raw_rs1 = 1'b1;
                 if (rs2_re && rs2_addr == fifo_rd_addr[alu_raw_mask_id]) mul_raw_rs2 = 1'b1;
             end
         end
         if (is_div_inst) begin
-            if (fifo_valid[alu_raw_mask_id] && alu_raw_mask != 8'hFF &&
-                !(commit_valid_i && commit_id_i == alu_raw_mask_id)) begin
+            if (fifo_live[alu_raw_mask_id] && alu_raw_mask != 8'hFF) begin
                 if (rs1_re && rs1_addr == fifo_rd_addr[alu_raw_mask_id]) div_raw_rs1 = 1'b1;
                 if (rs2_re && rs2_addr == fifo_rd_addr[alu_raw_mask_id]) div_raw_rs2 = 1'b1;
             end
         end
         if (is_csr_inst) begin
-            if (fifo_valid[alu_raw_mask_id] && alu_raw_mask != 8'hFF &&
-                !(commit_valid_i && commit_id_i == alu_raw_mask_id)) begin
+            if (fifo_live[alu_raw_mask_id] && alu_raw_mask != 8'hFF) begin
                 if (rs1_re && rs1_addr == fifo_rd_addr[alu_raw_mask_id]) csr_raw_rs1 = 1'b1;
             end
         end

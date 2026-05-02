@@ -35,6 +35,10 @@ module tb_top ();
     reg  [31:0] gpio1_in_i;
     wire [31:0] gpio1_out_o;
     wire [31:0] gpio1_dir_o;
+    wire        sim_end_req;
+    wire        sim_stdout_valid;
+    wire [7:0]  sim_stdout_data;
+    wire        sim_dump_en;
 
     // 主时钟64分频，生成低速时钟 lfextclk
     wire       lfextclk;
@@ -123,6 +127,14 @@ module tb_top ();
         if (!rst_n) begin
             // Reset state handled in initial block.
         end else begin
+            if (sim_stdout_valid) begin
+                $write("%c", sim_stdout_data);
+                $fflush();
+            end
+            if (sim_end_req) begin
+                $display("Simulation end requested by software.");
+                $finish;
+            end
 `ifndef NO_TIMEOUT
 `ifndef DISABLE_TIMEOUT
             if (current_cycle[20] == 1'b1) begin
@@ -396,7 +408,11 @@ module tb_top ();
         .gpio1_in_i     (gpio1_in_i),
         .gpio1_out_o    (gpio1_out_o),
         .gpio1_dir_o    (gpio1_dir_o),
-        .low_speed_clk_i(lfextclk)
+        .low_speed_clk_i(lfextclk),
+        .sim_end_req_o  (sim_end_req),
+        .sim_stdout_valid_o(sim_stdout_valid),
+        .sim_stdout_data_o(sim_stdout_data),
+        .sim_dump_en_o  (sim_dump_en)
     );
 
     // 添加可选的寄存器调试输出功能

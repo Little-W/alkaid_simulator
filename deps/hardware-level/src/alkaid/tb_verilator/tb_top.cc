@@ -1,6 +1,8 @@
 #include "Vtb_top.h"
 #include "verilated.h"
+#if VM_TRACE
 #include "verilated_vcd_c.h"
+#endif
 #include <cerrno>
 #include <iostream>
 #include <mutex>
@@ -95,11 +97,18 @@ int main(int argc, char **argv) {
     {
         std::cout << "Trace is disabled.\n";
     }
+#if !VM_TRACE
+    if (trace_en)
+    {
+        std::cout << "Trace requested, but this build was compiled without waveform tracing.\n";
+        trace_en = 0;
+    }
+#endif
 #ifdef JTAGVPI
         VerilatorJtagServer* jtag = new VerilatorJtagServer(10);
         jtag->init_jtag_server(5555, false);
     #endif
-    //enable waveform
+#if VM_TRACE
     VerilatedVcdC* tfp = new VerilatedVcdC;
     if (trace_en)
     {
@@ -107,18 +116,24 @@ int main(int argc, char **argv) {
         soc->trace(tfp, 99); // Trace 99 levels of hierarchy
         tfp->open("tb_top.vcd");
     }
+#endif
 
     soc->clk = 0;
     soc->rst_n = 0;
     soc->eval();
-    // 修改为：仅当dump_en为1时才dump
-    if (trace_en && soc->dump_en) tfp->dump(tick); tick++;
+#if VM_TRACE
+    if (trace_en && soc->dump_en) {
+        tfp->dump(tick);
+    }
+#endif
+    tick++;
 
     // enough time to reset
     for (int i = 0; i < 100; i++)
     {
         soc->clk = !soc->clk;
         soc->eval();
+#if VM_TRACE
         if (trace_en && soc->dump_en)
         {
             tfp->dump(tick);
@@ -126,6 +141,7 @@ int main(int argc, char **argv) {
             tfp->dump(tick); // 第二次时间尺度更新
             tick++;
         }
+#endif
     }
 
     soc->rst_n = 1;
@@ -135,6 +151,7 @@ int main(int argc, char **argv) {
     {
         soc->clk = !soc->clk;
         soc->eval();
+#if VM_TRACE
         if (trace_en && soc->dump_en)
         {
             tfp->dump(tick);
@@ -142,6 +159,7 @@ int main(int argc, char **argv) {
             tfp->dump(tick); // 第二次时间尺度更新
             tick++;
         }
+#endif
     }
 
 #ifdef ENABLE_UART_SIM
@@ -225,6 +243,7 @@ int main(int argc, char **argv) {
 #ifdef JTAGVPI
         jtag->doJTAG(tick, &soc->tms_i, &soc->tdi_i, &soc->tck_i, soc->tdo_o);
 #endif
+#if VM_TRACE
         if (trace_en && soc->dump_en)
         {
             tfp->dump(tick);
@@ -232,6 +251,7 @@ int main(int argc, char **argv) {
             tfp->dump(tick); // 第二次时间尺度更新
             tick++;
         }
+#endif
     }
 
 #ifdef ENABLE_UART_SIM
@@ -239,10 +259,13 @@ int main(int argc, char **argv) {
     if (uart_thread.joinable()) uart_thread.join();
 #endif
 
+    #if VM_TRACE
     if (trace_en)
     {
         tfp->close();
     }
+    delete tfp;
+    #endif
     delete soc;
 
     return 0;

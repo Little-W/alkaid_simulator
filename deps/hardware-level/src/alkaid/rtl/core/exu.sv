@@ -30,6 +30,7 @@ module exu (
     input wire rst_n,
 
     // from id_ex
+    input wire [`INST_DATA_WIDTH-1:0] inst_i,
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,
     input wire                        reg_we_i,
     input wire [ `REG_ADDR_WIDTH-1:0] reg_waddr_i,
@@ -48,6 +49,7 @@ module exu (
     input wire div_wb_ready_i,   // DIV写回握手信号
     input wire csr_wb_ready_i,   // CSR写回握手信号
     input wire is_pred_branch_i, // 添加预测分支指令标志输入
+    input wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_i,
 
     // from regs
     input wire [`REG_DATA_WIDTH-1:0] reg1_rdata_i,
@@ -183,6 +185,12 @@ module exu (
     output wire                        stall_flag_o,
     output wire                        jump_flag_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_addr_o,
+    output wire                        branch_feedback_valid_o,
+    output wire                        branch_feedback_taken_o,
+    output wire [`INST_ADDR_WIDTH-1:0] branch_feedback_pc_o,
+    output wire                        ras_push_valid_o,
+    output wire                        ras_pop_valid_o,
+    output wire [`INST_ADDR_WIDTH-1:0] ras_push_addr_o,
 
     // 输出LSU未完成传输事务信号
     output wire mem_store_busy_o,
@@ -265,6 +273,11 @@ module exu (
 
     // misaligned_fetch信号连线
     wire                        misaligned_fetch_bru;
+    wire                        bru_branch_feedback_valid;
+    wire                        bru_branch_feedback_taken;
+    wire                        bru_ras_push_valid;
+    wire                        bru_ras_pop_valid;
+    wire [`INST_ADDR_WIDTH-1:0] bru_ras_push_addr;
     // wire misaligned_fetch_alu; // 目前ALU不产生该信号，仅作为输入
 
     // 地址生成单元模块例化 
@@ -356,6 +369,7 @@ module exu (
     exu_bru u_bru (
         .rst_n                (rst_n),
         .req_bjp_i            (req_bjp_i),
+        .inst_i               (inst_i),
         .bjp_op_jal_i         (bjp_op_jal_i),
         .bjp_op_beq_i         (bjp_op_beq_i),
         .bjp_op_bne_i         (bjp_op_bne_i),
@@ -365,17 +379,23 @@ module exu (
         .bjp_op_bgeu_i        (bjp_op_bgeu_i),
         .bjp_op_jalr_i        (bjp_op_jalr_i),
         .is_pred_branch_i     (is_pred_branch_i),       // 预测分支指令标志输入
+        .pred_jump_addr_i     (pred_jump_addr_i),
         // 信号
         .bjp_adder_result_i   (bjp_adder_result_i),
         .bjp_next_pc_i        (bjp_next_pc_i),
-        .op1_eq_op2_i         (op1_eq_op2_i),
-        .op1_ge_op2_signed_i  (op1_ge_op2_signed_i),
-        .op1_ge_op2_unsigned_i(op1_ge_op2_unsigned_i),
+        .op1_eq_op2_i         (reg1_rdata_i == reg2_rdata_i),
+        .op1_ge_op2_signed_i  ($signed(reg1_rdata_i) >= $signed(reg2_rdata_i)),
+        .op1_ge_op2_unsigned_i(reg1_rdata_i >= reg2_rdata_i),
         .sys_op_fence_i       (sys_op_fence_i),
         .int_assert_i         (int_assert_i),
         .int_addr_i           (int_addr_i),
         .jump_flag_o          (bru_jump_flag),
         .jump_addr_o          (bru_jump_addr),
+        .branch_feedback_valid_o(bru_branch_feedback_valid),
+        .branch_feedback_taken_o(bru_branch_feedback_taken),
+        .ras_push_valid_o     (bru_ras_push_valid),
+        .ras_pop_valid_o      (bru_ras_pop_valid),
+        .ras_push_addr_o      (bru_ras_push_addr),
         // 连接misaligned_fetch信号
         .misaligned_fetch_o   (misaligned_fetch_bru)
     );
@@ -475,6 +495,12 @@ module exu (
     assign stall_flag_o = mul_stall_flag | div_stall_flag | alu_stall | csr_stall | mem_stall_o;
     assign jump_flag_o = bru_jump_flag || int_jump_i;
     assign jump_addr_o = int_jump_i ? int_addr_i : bru_jump_addr;
+    assign branch_feedback_valid_o = bru_branch_feedback_valid;
+    assign branch_feedback_taken_o = bru_branch_feedback_taken;
+    assign branch_feedback_pc_o = inst_addr_i;
+    assign ras_push_valid_o = bru_ras_push_valid;
+    assign ras_pop_valid_o = bru_ras_pop_valid;
+    assign ras_push_addr_o = bru_ras_push_addr;
 
     // 将SYS操作信号连接到输出
     assign exu_op_ecall_o = sys_op_ecall_i;

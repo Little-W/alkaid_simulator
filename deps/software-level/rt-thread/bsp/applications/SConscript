@@ -1,3 +1,5 @@
+import os
+
 Import('RTT_ROOT')
 Import('rtconfig')
 from building import *
@@ -6,6 +8,142 @@ cwd = GetCurrentDir()
 src = Glob('*.c')
 CPPPATH = [cwd, ]
 
-group = DefineGroup('Applications', src, depend = [''], CPPPATH = CPPPATH)
+coremark_dir = os.path.normpath(os.path.join(RTT_ROOT, '..', 'rt-thread-nano', 'components', 'CoreMark'))
+coremark_root = os.getenv('RTT_COREMARK_DIR')
+if coremark_root:
+    coremark_dir = os.path.normpath(coremark_root)
+coremark_src = [
+    os.path.join(coremark_dir, name) for name in [
+        'core_list_join.c',
+        'core_main.c',
+        'core_matrix.c',
+        'core_portme.c',
+        'core_state.c',
+        'core_util.c',
+    ]
+]
+coremark_iterations = os.getenv('COREMARK_ITERATIONS', '10')
+coremark_extra_ccflags = os.getenv('COREMARK_EXTRA_CCFLAGS', '')
+coremark_rv64_profile = os.getenv('COREMARK_RV64_PROFILE', 'aggressive')
+coremark_timing_mode = os.getenv('COREMARK_TIMING_MODE', 'cycle')
+coremark_disable_interrupts = os.getenv('COREMARK_TIMING_DISABLE_INTERRUPTS', '1')
+coremark_fast_cycle = os.getenv('COREMARK_USE_RV64_FAST_CYCLE_READ', '1')
+coremark_autorun = os.getenv('COREMARK_AUTORUN', '0')
+coremark_autorun_exit = os.getenv('COREMARK_AUTORUN_EXIT', '1')
+
+if coremark_timing_mode not in ('cycle', 'instret'):
+    raise RuntimeError(
+        f'Unsupported COREMARK_TIMING_MODE={coremark_timing_mode}. Use cycle or instret'
+    )
+
+if getattr(rtconfig, 'XLEN', '32') == '64':
+    if coremark_rv64_profile in ('balanced', 'safe'):
+        coremark_report_flags = 'rv64-safe -O2 -funroll-loops -finline-functions'
+        coremark_local_ccflags = (
+            ' -O2'
+            ' -funroll-loops -finline-functions'
+            ' --param max-inline-insns-auto=20'
+            ' -falign-functions=4 -falign-jumps=4 -falign-loops=4'
+            ' -fno-strict-aliasing'
+        )
+    elif coremark_rv64_profile == 'tuned':
+        coremark_report_flags = 'rv64-tuned -O3 -funroll-all-loops -finline-functions -frename-registers'
+        coremark_local_ccflags = (
+            ' -O3'
+            ' -funroll-loops -funroll-all-loops'
+            ' -finline-functions -finline-small-functions'
+            ' -findirect-inlining -finline-functions-called-once'
+            ' --param max-inline-insns-auto=4000 --param large-function-insns=4000'
+            ' --param large-function-growth=4000 --param inline-unit-growth=4000'
+            ' -finline-limit=4000'
+            ' -frename-registers -fweb -fomit-frame-pointer'
+            ' -falign-functions=4 -falign-jumps=4 -falign-loops=4'
+            ' -fno-tree-loop-distribute-patterns'
+            ' -fno-tree-loop-vectorize -fno-tree-slp-vectorize'
+            ' -fno-strict-aliasing'
+        )
+    elif coremark_rv64_profile in ('peak', 'aggressive'):
+        coremark_report_flags = 'rv64-aggressive -O3 -funroll-all-loops -finline-functions -frename-registers'
+        coremark_local_ccflags = (
+            ' -O3'
+            ' -funroll-loops -funroll-all-loops'
+            ' -finline-functions -finline-small-functions'
+            ' -findirect-inlining -finline-functions-called-once'
+            ' --param max-inline-insns-auto=4000 --param large-function-insns=4000'
+            ' --param large-function-growth=4000 --param inline-unit-growth=4000'
+            ' -finline-limit=4000'
+            ' -frename-registers -fweb -fomit-frame-pointer'
+            ' -falign-functions=4 -falign-jumps=4 -falign-loops=4'
+            ' -fno-tree-loop-distribute-patterns'
+            ' -fno-tree-loop-vectorize -fno-tree-slp-vectorize'
+            ' -fno-caller-saves -fno-branch-count-reg -fno-crossjumping'
+            ' -fno-if-conversion -fno-if-conversion2'
+            ' -fno-peel-loops -fno-split-loops -fno-code-hoisting'
+            ' -fno-tree-dse -fno-section-anchors'
+            ' -fno-tree-forwprop -fno-tree-partial-pre'
+            ' -fno-strict-aliasing'
+        )
+    else:
+        raise RuntimeError(
+            f'Unsupported COREMARK_RV64_PROFILE={coremark_rv64_profile}. '
+            'Use safe, tuned, or aggressive'
+        )
+else:
+    coremark_report_flags = 'rv32-peak -O3 -mtune=alioth -funroll-all-loops -finline-functions -frename-registers'
+    coremark_local_ccflags = (
+        ' -O3'
+        ' -mtune=alioth'
+        ' -funroll-loops -funroll-all-loops'
+        ' -finline-functions -finline-small-functions'
+        ' -findirect-inlining -finline-functions-called-once'
+        ' --param max-inline-insns-auto=4000 --param large-function-insns=4000'
+        ' --param large-function-growth=4000 --param inline-unit-growth=4000'
+        ' -finline-limit=4000'
+        ' -frename-registers -fweb -fomit-frame-pointer'
+        ' -falign-functions=4 -falign-jumps=4 -falign-loops=4'
+        ' -fno-tree-loop-distribute-patterns'
+        ' -fno-tree-loop-vectorize -fno-tree-slp-vectorize'
+        ' -fno-caller-saves -fno-branch-count-reg -fno-crossjumping'
+        ' -fno-if-conversion -fno-if-conversion2'
+        ' -fno-peel-loops -fno-split-loops -fno-code-hoisting'
+        ' -fno-tree-dse -fno-section-anchors'
+        ' -fno-tree-forwprop -fno-tree-partial-pre'
+    )
+
+if coremark_extra_ccflags:
+    coremark_local_ccflags += ' ' + coremark_extra_ccflags
+
+app_cppdefines = [
+    'COREMARK_AUTORUN=' + coremark_autorun,
+    'COREMARK_AUTORUN_EXIT=' + coremark_autorun_exit,
+]
+
+coremark_cppdefines = [
+    'PERFORMANCE_RUN',
+    'ITERATIONS=' + coremark_iterations,
+    'COREMARK_USE_RV64_FAST_CYCLE_READ=' + coremark_fast_cycle,
+    'FLAGS_STR=\\"' + coremark_report_flags + '\\"',
+]
+if coremark_timing_mode == 'instret':
+    coremark_cppdefines.append('COREMARK_USE_INSTRET_TIMING=1')
+if coremark_disable_interrupts == '1':
+    coremark_cppdefines.append('COREMARK_TIMING_DISABLE_INTERRUPTS=1')
+
+group = DefineGroup(
+    'Applications',
+    src,
+    depend = [''],
+    CPPPATH = CPPPATH,
+    CPPDEFINES = app_cppdefines,
+)
+coremark_group = DefineGroup(
+    'CoreMark',
+    coremark_src,
+    depend = [''],
+    CPPPATH = [coremark_dir],
+    LOCAL_CFLAGS = coremark_local_ccflags,
+    LOCAL_CPPDEFINES = coremark_cppdefines,
+)
+group = group + coremark_group
 
 Return('group')

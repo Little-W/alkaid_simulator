@@ -79,6 +79,7 @@ make XLEN=64 test_all TESTCASE=ui,um,mi
 | `make c_src` | 编译C语言裸机程序 |
 | `make coremark` | 编译并仿真CoreMark跑分程序 |
 | `make build_rt_thread` | 编译RT-Thread实时操作系统 |
+| `make rt_thread_coremark` | 使用精简 CoreMark profile 编译并仿真正式 RT-Thread BSP |
 | `make rt_thread_nano` | 编译并仿真RT-Thread Nano |
 | `make pkgs_update` | 更新RT-Thread依赖包 |
 | `make menuconfig` | 配置RT-Thread内核和组件 |
@@ -91,8 +92,7 @@ make XLEN=64 test_all TESTCASE=ui,um,mi
 | `make test TESTCASE=xxx` | 编译并运行测试用例，可选参数TESTCASE指定特定的RISC-V指令测试程序 |
 | `make run_csrc` | 仿真C语言裸机程序 |
 | `make sim_rt_thread` | 仿真RT-Thread操作系统 |
-| `make sim_rt_thread` | 仿真RT-Thread |
-| `make sim_rt_thread_nano` | 仿真RT-Thread Nano |
+| `make rt_thread_nano` | 仿真RT-Thread Nano |
 
 ## 使用教程
 
@@ -144,8 +144,56 @@ make coremark
 # 编译并仿真RT-Thread
 make sim_rt_thread
 
+# 使用 CoreMark profile 编译并仿真正式 RT-Thread BSP
+make rt_thread_coremark
+
 # 编译并仿真RT-Thread Nano
 make rt_thread_nano
+```
+
+#### CoreMark 跑分建议
+
+当前默认 `RV64` CoreMark profile 已切到 `rv64-aggressive`，目标是让 `rv64` 在 baremetal、`RT-Thread Nano`、正式 `RT-Thread BSP` 三条路径上都不再落后于 `rv32`。
+
+推荐命令：
+
+```bash
+# 裸机 CoreMark
+make BUILD_DIR=/tmp/coremark_rv32 XLEN=32 DUMPWAVE=0 COREMARK_ITERATIONS=1 coremark
+make BUILD_DIR=/tmp/coremark_rv64 XLEN=64 DUMPWAVE=0 COREMARK_ITERATIONS=1 coremark
+
+# RT-Thread Nano 自动跑 CoreMark 并自动退出仿真
+make BUILD_DIR=/tmp/rttnano_rv32 XLEN=32 DUMPWAVE=0 COREMARK_ITERATIONS=1 COREMARK_AUTORUN=1 COREMARK_AUTORUN_EXIT=1 rt_thread_nano
+make BUILD_DIR=/tmp/rttnano_rv64 XLEN=64 DUMPWAVE=0 COREMARK_ITERATIONS=1 COREMARK_AUTORUN=1 COREMARK_AUTORUN_EXIT=1 rt_thread_nano
+
+# 正式 RT-Thread BSP CoreMark profile 自动跑分并自动退出仿真
+make BUILD_DIR=/tmp/rtthread_rv32 XLEN=32 DUMPWAVE=0 COREMARK_ITERATIONS=1 COREMARK_AUTORUN=1 COREMARK_AUTORUN_EXIT=1 rt_thread_coremark
+make BUILD_DIR=/tmp/rtthread_rv64 XLEN=64 DUMPWAVE=0 COREMARK_ITERATIONS=1 COREMARK_AUTORUN=1 COREMARK_AUTORUN_EXIT=1 rt_thread_coremark
+```
+
+说明：
+
+- `COREMARK_ITERATIONS=1` 只是快速回归口径，不是有效公开跑分配置
+- `COREMARK_AUTORUN=1` 只影响当前命令，不会改变默认交互启动行为
+- `rt_thread` 保留默认正式 BSP 行为；`rt_thread_coremark` 使用专门的精简 profile 做 CoreMark 回归
+- 建议显式指定隔离的 `BUILD_DIR=/tmp/...`，避免共享 `build/` 目录在不同 profile/目标间相互覆盖
+
+如果只想快速看三条路径的 `rv32/rv64` 对比，也可以直接运行：
+
+```bash
+make COREMARK_ITERATIONS=1 DUMPWAVE=0 coremark_compare
+```
+
+如果希望在 `rv64` 退化时直接返回失败，可运行：
+
+```bash
+make COREMARK_ITERATIONS=1 DUMPWAVE=0 coremark_check
+```
+
+如果希望把 `rv32/rv64 ISA` 快速回归和 `CoreMark` 性能门禁一起跑，可运行：
+
+```bash
+make SMOKE_TESTCASE=ui COREMARK_ITERATIONS=1 DUMPWAVE=0 smoke_regress
 ```
 
 ## 环境兼容性
@@ -161,10 +209,17 @@ make rt_thread_nano
 
 本项目支持多种调试方式:
 
-- 通过`make run`、`make run_csrc`、`make coremark`等命令会自动打开波形查看器(如果安装了gtkwave)
+- 对 `make run`、`make test`、`make run_csrc`、`make coremark`、`make rt_thread` 等命令，可通过 `SIM_DEBUG=1` 打开波形/日志/反汇编查看器
 - 支持汇编/反汇编/内存dump文件查看(通过vim/gvim)
 - 支持RT-Thread/RT-Thread Nano仿真调试
 - 支持批量自动化测试与回归分析
+
+例如：
+
+```bash
+make SIM_DEBUG=1 run PROGRAM_NAME=test
+make SIM_DEBUG=1 run_csrc
+```
 
 ## 注意事项
 

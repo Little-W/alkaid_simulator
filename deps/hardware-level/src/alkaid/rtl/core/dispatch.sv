@@ -29,6 +29,7 @@ module dispatch (
     input wire                     clk,
     input wire                     rst_n,
     input wire [`CU_BUS_WIDTH-1:0] stall_flag_i, // 流水线暂停标志
+    input wire                     exu_stall_i,
 
     // 指令有效信号输入
     input wire inst_valid_i,
@@ -43,6 +44,7 @@ module dispatch (
     input wire [ `REG_DATA_WIDTH-1:0] rs1_rdata_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs2_rdata_i,
     input wire                        is_pred_branch_i,
+    input wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_i,
 
     // 寄存器写入信息 - 用于HDU检测冒险
     input wire [   `REG_ADDR_WIDTH-1:0] reg_waddr_i,
@@ -170,6 +172,7 @@ module dispatch (
     output wire sys_op_fence_o,
     output wire sys_op_dret_o,
     output wire is_pred_branch_o, // 预测分支信号输出
+    output wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_o,
 
     output wire misaligned_load_o,   // 未对齐加载异常信号输出
     output wire misaligned_store_o,  // 未对齐存储异常信号输出
@@ -292,6 +295,11 @@ module dispatch (
                             !logic_misaligned_load &&
                             !logic_misaligned_store &&
                             !illegal_inst_i;
+    wire refresh_pipe_data = hazard_stall_o &&
+                             (pipe_inst_addr_o == dec_pc_i) &&
+                             stall_flag_i[`CU_STALL_DISPATCH] &&
+                             !exu_stall_i &&
+                             !stall_flag_i[`CU_FLUSH];
     // 实例化HDU模块
     hdu u_hdu (
         .clk(clk),
@@ -419,6 +427,7 @@ module dispatch (
         .clk         (clk),
         .rst_n       (rst_n),
         .stall_flag_i(stall_flag_i),
+        .refresh_data_i(refresh_pipe_data),
 
         .inst_valid_i(inst_valid_i),
         .inst_addr_i (dec_pc_i),
@@ -437,6 +446,7 @@ module dispatch (
         .rs1_rdata_i     (rs1_rdata_i),
         .rs2_rdata_i     (rs2_rdata_i),
         .is_pred_branch_i(is_pred_branch_i),  // 连接预测分支信号输入
+        .pred_jump_addr_i(pred_jump_addr_i),
         // 非法指令信号输入
         .illegal_inst_i  (illegal_inst_i),
 
@@ -633,6 +643,7 @@ module dispatch (
         .sys_op_fence_o    (sys_op_fence_o),
         .sys_op_dret_o     (sys_op_dret_o),
         .is_pred_branch_o  (is_pred_branch_o),    // 连接预测分支信号输出
+        .pred_jump_addr_o  (pred_jump_addr_o),
         .misaligned_load_o (misaligned_load_o),
         .misaligned_store_o(misaligned_store_o),
         .illegal_inst_o    (illegal_inst_o)       // 非法指令信号输出

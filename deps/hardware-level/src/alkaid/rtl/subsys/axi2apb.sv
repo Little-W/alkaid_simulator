@@ -167,12 +167,25 @@ module axi2apb #(
 
     function [APB_DATA_WIDTH-1:0] axi_to_apb_wdata;
         input [C_S_AXI_DATA_WIDTH-1:0] axi_wdata;
-        input [C_S_AXI_ADDR_WIDTH-1:0] axi_addr;
+        input [(C_S_AXI_DATA_WIDTH/8)-1:0] axi_wstrb;
         begin
             if (C_S_AXI_DATA_WIDTH == 64) begin
-                axi_to_apb_wdata = axi_addr[2] ? axi_wdata[63:32] : axi_wdata[31:0];
+                axi_to_apb_wdata = (|axi_wstrb[7:4] && ~|axi_wstrb[3:0]) ? axi_wdata[63:32] : axi_wdata[31:0];
             end else begin
                 axi_to_apb_wdata = axi_wdata[31:0];
+            end
+        end
+    endfunction
+
+    function [C_APB_ADDR_WIDTH-1:0] axi_to_apb_addr;
+        input [C_S_AXI_ADDR_WIDTH-1:0] axi_addr;
+        input [(C_S_AXI_DATA_WIDTH/8)-1:0] axi_wstrb;
+        begin
+            axi_to_apb_addr = axi_addr[C_APB_ADDR_WIDTH-1:0];
+            if (C_S_AXI_DATA_WIDTH == 64) begin
+                if (|axi_wstrb[7:4] && ~|axi_wstrb[3:0]) begin
+                    axi_to_apb_addr = axi_addr[C_APB_ADDR_WIDTH-1:0] + C_APB_ADDR_WIDTH'(4);
+                end
             end
         end
     endfunction
@@ -224,9 +237,9 @@ module axi2apb #(
                     if (S_AXI_AWVALID && S_AXI_AWREADY) begin
                         awaddr_reg  <= S_AXI_AWADDR[C_APB_ADDR_WIDTH-1:0];  // 写请求赋值
                         awready_reg <= 1'b0;
-
                         if (S_AXI_WVALID) begin
-                            wdata_reg  <= axi_to_apb_wdata(S_AXI_WDATA, S_AXI_AWADDR);
+                            awaddr_reg <= axi_to_apb_addr(S_AXI_AWADDR, S_AXI_WSTRB);
+                            wdata_reg  <= axi_to_apb_wdata(S_AXI_WDATA, S_AXI_WSTRB);
                             wready_reg <= 1'b0;
                             if (apb_state == IDLE && read_state == READ_IDLE) begin
                                 write_state    <= WRITE_RESP;
@@ -245,7 +258,8 @@ module axi2apb #(
 
                 WRITE_DATA: begin
                     if (S_AXI_WVALID) begin
-                        wdata_reg  <= axi_to_apb_wdata(S_AXI_WDATA, awaddr_reg);
+                        awaddr_reg <= axi_to_apb_addr(awaddr_reg, S_AXI_WSTRB);
+                        wdata_reg  <= axi_to_apb_wdata(S_AXI_WDATA, S_AXI_WSTRB);
                         wready_reg <= 1'b0;
                         if (apb_state == IDLE && read_state == READ_IDLE) begin
                             write_state    <= WRITE_RESP;

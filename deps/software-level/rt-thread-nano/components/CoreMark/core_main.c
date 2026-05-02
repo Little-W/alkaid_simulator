@@ -22,6 +22,11 @@ Original Author: Shay Gal-on
 */
 #include "coremark.h"
 #include <rtthread.h>
+#include "platform.h"
+
+#ifndef GPIO0
+#define GPIO0 ((GPIO_TypeDef *)GPIO0_BASE)
+#endif
 /* Function: iterate
         Run the benchmark for a specified number of iterations.
 
@@ -82,7 +87,7 @@ ee_s32 get_seed_32(int i);
 #endif
 
 #if (MEM_METHOD == MEM_STATIC)
-ee_u8 static_memblk[TOTAL_DATA_SIZE];
+    ee_u8 static_memblk[TOTAL_DATA_SIZE + COREMARK_ALIGN_BYTES];
 #endif
 char *mem_name[3] = { "Static", "Heap", "Stack" };
 /* Function: main
@@ -117,6 +122,8 @@ MAIN_RETURN_TYPE core_mark(int argc, char *argv[])
     ee_s16       known_id = -1, total_errors = 0;
     ee_u16       seedcrc = 0;
     CORE_TICKS   total_time;
+    uint64_t     total_time_us = 0;
+    uint64_t     iterations_per_sec_milli = 0;
     core_results results[MULTITHREAD];
 #if (MEM_METHOD == MEM_STACK)
     ee_u8 stack_memblock[TOTAL_DATA_SIZE * MULTITHREAD];
@@ -157,7 +164,7 @@ MAIN_RETURN_TYPE core_mark(int argc, char *argv[])
         results[0].seed3 = 0x66;
     }
 #if (MEM_METHOD == MEM_STATIC)
-    results[0].memblock[0] = (void *)static_memblk;
+    results[0].memblock[0] = align_mem(static_memblk);
     results[0].size        = TOTAL_DATA_SIZE;
     results[0].err         = 0;
 #if (MULTITHREAD > 1)
@@ -260,7 +267,6 @@ for (i = 0; i < MULTITHREAD; i++)
         results[0].iterations *= 1 + 10 / divisor;
     }
     /* perform actual benchmark */
-    gpio_write(GPIO0, 0x00000001,1); // Set GPIO0 pin 0 high to indicate start of benchmark
     start_time();
 #if (MULTITHREAD > 1)
     if (default_num_contexts > MULTITHREAD)
@@ -281,7 +287,6 @@ for (i = 0; i < MULTITHREAD; i++)
     iterate(&results[0]);
 #endif
     stop_time();
-    gpio_write(GPIO0, 0x00000001,0); // Set GPIO0 pin 0 low to indicate end of benchmark
     total_time = get_time();
     /* get a function of the input to report */
     seedcrc = crc16(results[0].seed1, seedcrc);
@@ -364,11 +369,20 @@ for (i = 0; i < MULTITHREAD; i++)
                   default_num_contexts * results[0].iterations
                       / time_in_secs(total_time));
 #else
-    ee_printf("Total time (secs): %d\n", time_in_secs(total_time));
-    if (time_in_secs(total_time) > 0)
-        ee_printf("Iterations/Sec   : %d\n",
-                  default_num_contexts * results[0].iterations
-                      / time_in_secs(total_time));
+    total_time_us = ((uint64_t)total_time * 1000000ULL) / (uint64_t)CPU_FREQ_HZ;
+    ee_printf("Total time (secs): %lu.%06lu\n",
+              (long unsigned)(total_time_us / 1000000ULL),
+              (long unsigned)(total_time_us % 1000000ULL));
+    if (total_time > 0)
+    {
+        iterations_per_sec_milli =
+            ((uint64_t)default_num_contexts * (uint64_t)results[0].iterations * 1000ULL
+             * (uint64_t)CPU_FREQ_HZ)
+            / (uint64_t)total_time;
+        ee_printf("Iterations/Sec   : %lu.%03lu\n",
+                  (long unsigned)(iterations_per_sec_milli / 1000ULL),
+                  (long unsigned)(iterations_per_sec_milli % 1000ULL));
+    }
 #endif
     // if (time_in_secs(total_time) < 10)
     // {
@@ -417,6 +431,24 @@ for (i = 0; i < MULTITHREAD; i++)
             ee_printf(" / %s", mem_name[MEM_METHOD]);
 #endif
 
+#if (MULTITHREAD > 1)
+            ee_printf(" / %d:%s", default_num_contexts, PARALLEL_METHOD);
+#endif
+            ee_printf("\n");
+        }
+#else
+        if (known_id == 3 && total_time > 0)
+        {
+            ee_printf("CoreMark 1.0 : %lu.%03lu / %s %s",
+                      (long unsigned)(iterations_per_sec_milli / 1000ULL),
+                      (long unsigned)(iterations_per_sec_milli % 1000ULL),
+                      COMPILER_VERSION,
+                      COMPILER_FLAGS);
+#if defined(MEM_LOCATION) && !defined(MEM_LOCATION_UNSPEC)
+            ee_printf(" / %s", MEM_LOCATION);
+#else
+            ee_printf(" / %s", mem_name[MEM_METHOD]);
+#endif
 #if (MULTITHREAD > 1)
             ee_printf(" / %d:%s", default_num_contexts, PARALLEL_METHOD);
 #endif
