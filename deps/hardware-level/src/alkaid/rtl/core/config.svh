@@ -1,3 +1,15 @@
+`ifndef ALKAID_XLEN
+`define ALKAID_XLEN 32
+`endif
+
+`ifndef ALKAID_PADDR_WIDTH
+`define ALKAID_PADDR_WIDTH 32
+`endif
+
+`ifndef ALKAID_AXI_DATA_WIDTH
+`define ALKAID_AXI_DATA_WIDTH ((`ALKAID_XLEN == 64) ? 64 : 32)
+`endif
+
 // 内存和地址配置
 `define ITCM_ADDR_WIDTH 17  // ITCM地址宽度，16位对应64KB
 `define DTCM_ADDR_WIDTH 16  // DTCM地址宽度，16位对应64KB
@@ -40,17 +52,18 @@
 `define DTCM_INIT_FILE "main_dtcm.mem" // ITCM初始化文件路径
 
 // 总线宽度定义
-`define BUS_DATA_WIDTH 32
-`define BUS_ADDR_WIDTH 32
+`define BUS_DATA_WIDTH `ALKAID_AXI_DATA_WIDTH
+`define BUS_ADDR_WIDTH `ALKAID_PADDR_WIDTH
 `define BUS_ID_WIDTH 2
+`define BUS_BYTES (`BUS_DATA_WIDTH / 8)
 
 `define INST_DATA_WIDTH 32
-`define INST_ADDR_WIDTH 32
+`define INST_ADDR_WIDTH `ALKAID_PADDR_WIDTH
 
 // 寄存器配置
 `define REG_ADDR_WIDTH 5
-`define REG_DATA_WIDTH 32
-`define DOUBLE_REG_WIDTH 64
+`define REG_DATA_WIDTH `ALKAID_XLEN
+`define DOUBLE_REG_WIDTH (`REG_DATA_WIDTH * 2)
 `define REG_NUM 32
 `define COMMIT_ID_WIDTH 3
 

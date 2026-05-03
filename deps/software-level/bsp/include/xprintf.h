@@ -5,6 +5,10 @@
 #ifndef _XPRINTF_H_
 #define _XPRINTF_H_
 
+#ifndef XPRINTF_ENABLE_FLOAT
+#define XPRINTF_ENABLE_FLOAT 0
+#endif
+
 #define	_CR_CRLF		0	/* 1: Convert \n ==> \r\n in the output char */
 
 #define xdev_out(func) xfunc_out = (void(*)(unsigned char))(func)

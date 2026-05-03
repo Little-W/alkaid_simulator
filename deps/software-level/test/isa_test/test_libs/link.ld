@@ -7,8 +7,11 @@ SECTIONS
   . = 0x80000000;
   .text.init : { *(.text.init) }
   .text : { *(.text) }
+  .tohost : { *(.tohost) }
+
+  /* DTCM区域 - 测试数据存储 */
+  . = 0x80100000;
   .data : { *(.data) }
   .bss : { *(.bss) }
   _end = .;
 }
-

@@ -17,6 +17,8 @@
 #define SYSTICK_TICK_CONST (SOC_TIMER_FREQ / RT_TICK_PER_SECOND)
 #define RT_KERNEL_INTERRUPT_LEVEL 1
 
+extern void *__rt_rvstack;
+
 #ifdef RT_USING_SERIAL
 #include <drv_uart.h>
 #endif
@@ -63,15 +65,7 @@ void timer_irq_handler(int vector, void *param)
 {
     /* Reload systimer */
     SysTick_Reload(SYSTICK_TICK_CONST);
-
-    /* enter interrupt */
-    rt_interrupt_enter();
-
-    /* tick increase */
     rt_tick_increase();
-
-    /* leave interrupt */
-    rt_interrupt_leave();
 }
 
 /**
@@ -80,6 +74,11 @@ void timer_irq_handler(int vector, void *param)
  */
 void rt_hw_board_init(void)
 {
+    /* alioth interrupt entry swaps sp with mscratch, so mscratch must point to
+     * a valid interrupt stack before any IRQ source is enabled.
+     */
+    __asm__ volatile("csrw mscratch, %0" :: "r"((rt_ubase_t)&__rt_rvstack));
+
     rt_hw_interrupt_init();
     /* OS Tick Configuration */
     rt_hw_ticksetup();

@@ -66,28 +66,28 @@ module core_top (
     output wire [2:0]                       M0_AXI_ARPROT,
     output wire                             M0_AXI_ARVALID,
     input  wire                             M0_AXI_ARREADY,
-    input  wire [`INST_DATA_WIDTH-1:0]      M0_AXI_RDATA,
+    input  wire [`BUS_DATA_WIDTH-1:0]       M0_AXI_RDATA,
     input  wire [1:0]                       M0_AXI_RRESP,
     input  wire                             M0_AXI_RVALID,
     output wire                             M0_AXI_RREADY,
 
     // M1 AXI-Lite接口 - EXU数据访问
-    output wire [31:0]                      M1_AXI_AWADDR,
+    output wire [`BUS_ADDR_WIDTH-1:0]       M1_AXI_AWADDR,
     output wire [2:0]                       M1_AXI_AWPROT,
     output wire                             M1_AXI_AWVALID,
     input  wire                             M1_AXI_AWREADY,
-    output wire [31:0]                      M1_AXI_WDATA,
-    output wire [3:0]                       M1_AXI_WSTRB,
+    output wire [`BUS_DATA_WIDTH-1:0]       M1_AXI_WDATA,
+    output wire [(`BUS_DATA_WIDTH/8)-1:0]   M1_AXI_WSTRB,
     output wire                             M1_AXI_WVALID,
     input  wire                             M1_AXI_WREADY,
     input  wire [1:0]                       M1_AXI_BRESP,
     input  wire                             M1_AXI_BVALID,
     output wire                             M1_AXI_BREADY,
-    output wire [31:0]                      M1_AXI_ARADDR,
+    output wire [`BUS_ADDR_WIDTH-1:0]       M1_AXI_ARADDR,
     output wire [2:0]                       M1_AXI_ARPROT,
     output wire                             M1_AXI_ARVALID,
     input  wire                             M1_AXI_ARREADY,
-    input  wire [31:0]                      M1_AXI_RDATA,
+    input  wire [`BUS_DATA_WIDTH-1:0]       M1_AXI_RDATA,
     input  wire [1:0]                       M1_AXI_RRESP,
     input  wire                             M1_AXI_RVALID,
     output wire                             M1_AXI_RREADY,
@@ -157,7 +157,7 @@ module core_top (
     wire idu_csr_we_o;
     wire [`BUS_ADDR_WIDTH-1:0] idu_csr_waddr_o;
     wire [`REG_DATA_WIDTH-1:0] idu_csr_rdata_o;
-    wire [31:0] idu_dec_imm_o;
+    wire [`REG_DATA_WIDTH-1:0] idu_dec_imm_o;
     wire [`DECINFO_WIDTH-1:0] idu_dec_info_bus_o;
     wire idu_is_pred_branch_o;  // 添加预测分支指令标志输出
     // rs1/rs2读使能信号
@@ -259,8 +259,8 @@ module core_top (
     wire misaligned_fetch_o;  // EXU输出misaligned fetch信号
 
     // dispatch to ALU
-    wire [31:0] dispatch_alu_op1;
-    wire [31:0] dispatch_alu_op2;
+    wire [`REG_DATA_WIDTH-1:0] dispatch_alu_op1;
+    wire [`REG_DATA_WIDTH-1:0] dispatch_alu_op2;
     wire dispatch_req_alu;
     wire [`ALU_OP_WIDTH-1:0] dispatch_alu_op_info;
     wire dispatch_alu_pass_op1;  // ALU旁路信号
@@ -276,16 +276,16 @@ module core_top (
     wire dispatch_bjp_op_bge;
     wire dispatch_bjp_op_bgeu;
     wire dispatch_bjp_op_jalr;
-    wire [31:0] dispatch_bjp_adder_result;
-    wire [31:0] dispatch_bjp_next_pc;
+    wire [`INST_ADDR_WIDTH-1:0] dispatch_bjp_adder_result;
+    wire [`INST_ADDR_WIDTH-1:0] dispatch_bjp_next_pc;
     wire dispatch_op1_eq_op2;
     wire dispatch_op1_ge_op2_signed;
     wire dispatch_op1_ge_op2_unsigned;
 
     // dispatch to MUL
     wire dispatch_req_mul;
-    wire [31:0] dispatch_mul_op1;
-    wire [31:0] dispatch_mul_op2;
+    wire [`REG_DATA_WIDTH-1:0] dispatch_mul_op1;
+    wire [`REG_DATA_WIDTH-1:0] dispatch_mul_op2;
     wire dispatch_mul_op_mul;
     wire dispatch_mul_op_mulh;
     wire dispatch_mul_op_mulhsu;
@@ -296,8 +296,8 @@ module core_top (
 
     // dispatch to DIV
     wire dispatch_req_div;
-    wire [31:0] dispatch_div_op1;
-    wire [31:0] dispatch_div_op2;
+    wire [`REG_DATA_WIDTH-1:0] dispatch_div_op1;
+    wire [`REG_DATA_WIDTH-1:0] dispatch_div_op2;
     wire dispatch_div_op_div;
     wire dispatch_div_op_divu;
     wire dispatch_div_op_rem;
@@ -308,8 +308,8 @@ module core_top (
 
     // dispatch to CSR
     wire dispatch_req_csr;
-    wire [31:0] dispatch_csr_op1;
-    wire [31:0] dispatch_csr_addr;
+    wire [`REG_DATA_WIDTH-1:0] dispatch_csr_op1;
+    wire [`REG_DATA_WIDTH-1:0] dispatch_csr_addr;
     wire dispatch_csr_csrrw;
     wire dispatch_csr_csrrs;
     wire dispatch_csr_csrrc;
@@ -321,7 +321,7 @@ module core_top (
     wire dispatch_csr_we_o;
     wire [`BUS_ADDR_WIDTH-1:0] dispatch_csr_waddr_o;
     wire [`BUS_ADDR_WIDTH-1:0] dispatch_csr_raddr_o;
-    wire [31:0] dispatch_dec_imm_o;
+    wire [`REG_DATA_WIDTH-1:0] dispatch_dec_imm_o;
     wire [`DECINFO_WIDTH-1:0] dispatch_dec_info_bus_o;
     wire [`INST_ADDR_WIDTH-1:0] dispatch_inst_addr_o;
     wire [`INST_DATA_WIDTH-1:0] dispatch_inst_o;  // 指令内容输出
@@ -331,14 +331,22 @@ module core_top (
     wire dispatch_mem_op_lb;
     wire dispatch_mem_op_lh;
     wire dispatch_mem_op_lw;
+    wire dispatch_mem_op_ld;
     wire dispatch_mem_op_lbu;
     wire dispatch_mem_op_lhu;
+    wire dispatch_mem_op_lwu;
     wire dispatch_mem_op_load;
     wire dispatch_mem_op_store;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_mem_commit_id;
-    wire [31:0] dispatch_mem_addr;
-    wire [31:0] dispatch_mem_wdata;
-    wire [3:0] dispatch_mem_wmask;
+    wire [`BUS_ADDR_WIDTH-1:0] dispatch_mem_addr;
+    wire [`BUS_DATA_WIDTH-1:0] dispatch_mem_wdata;
+    wire [`MEM_WMASK_WIDTH-1:0] dispatch_mem_wmask;
+    wire dispatch_mem_split;
+    wire dispatch_mem_split_second_valid;
+    wire [`BUS_ADDR_WIDTH-1:0] dispatch_mem_second_addr;
+    wire [`BUS_DATA_WIDTH-1:0] dispatch_mem_second_wdata;
+    wire [`MEM_WMASK_WIDTH-1:0] dispatch_mem_second_wmask;
+    wire [`MEM_OFFSET_WIDTH-1:0] dispatch_mem_load_offset;
 
     // dispatch to SYS
     wire dispatch_sys_op_nop;
@@ -348,8 +356,8 @@ module core_top (
     wire dispatch_sys_op_fence;
     wire dispatch_sys_op_dret;
 
-    wire [31:0] dispatch_rs1_rdata;
-    wire [31:0] dispatch_rs2_rdata;
+    wire [`REG_DATA_WIDTH-1:0] dispatch_rs1_rdata;
+    wire [`REG_DATA_WIDTH-1:0] dispatch_rs2_rdata;
 
     // 给dispatch和HDU的译码信息
     wire dis_is_pred_branch_o;
@@ -583,14 +591,22 @@ module core_top (
         .mem_op_lb_o       (dispatch_mem_op_lb),
         .mem_op_lh_o       (dispatch_mem_op_lh),
         .mem_op_lw_o       (dispatch_mem_op_lw),
+        .mem_op_ld_o       (dispatch_mem_op_ld),
         .mem_op_lbu_o      (dispatch_mem_op_lbu),
         .mem_op_lhu_o      (dispatch_mem_op_lhu),
+        .mem_op_lwu_o      (dispatch_mem_op_lwu),
         .mem_op_load_o     (dispatch_mem_op_load),
         .mem_op_store_o    (dispatch_mem_op_store),
         .mem_commit_id_o   (dispatch_mem_commit_id),
         .mem_addr_o        (dispatch_mem_addr),
         .mem_wmask_o       (dispatch_mem_wmask),
         .mem_wdata_o       (dispatch_mem_wdata),
+        .mem_split_o       (dispatch_mem_split),
+        .mem_split_second_valid_o(dispatch_mem_split_second_valid),
+        .mem_second_addr_o (dispatch_mem_second_addr),
+        .mem_second_wmask_o(dispatch_mem_second_wmask),
+        .mem_second_wdata_o(dispatch_mem_second_wdata),
+        .mem_load_offset_o (dispatch_mem_load_offset),
         .sys_op_nop_o      (dispatch_sys_op_nop),
         .sys_op_mret_o     (dispatch_sys_op_mret),
         .sys_op_ecall_o    (dispatch_sys_op_ecall),
@@ -691,14 +707,22 @@ module core_top (
         .mem_op_lb_i    (dispatch_mem_op_lb),
         .mem_op_lh_i    (dispatch_mem_op_lh),
         .mem_op_lw_i    (dispatch_mem_op_lw),
+        .mem_op_ld_i    (dispatch_mem_op_ld),
         .mem_op_lbu_i   (dispatch_mem_op_lbu),
         .mem_op_lhu_i   (dispatch_mem_op_lhu),
+        .mem_op_lwu_i   (dispatch_mem_op_lwu),
         .mem_op_load_i  (dispatch_mem_op_load),
         .mem_op_store_i (dispatch_mem_op_store),
         .mem_commit_id_i(dispatch_mem_commit_id),
         .mem_addr_i     (dispatch_mem_addr),
         .mem_wdata_i    (dispatch_mem_wdata),
         .mem_wmask_i    (dispatch_mem_wmask),
+        .mem_split_i    (dispatch_mem_split),
+        .mem_split_second_valid_i(dispatch_mem_split_second_valid),
+        .mem_second_addr_i(dispatch_mem_second_addr),
+        .mem_second_wdata_i(dispatch_mem_second_wdata),
+        .mem_second_wmask_i(dispatch_mem_second_wmask),
+        .mem_load_offset_i(dispatch_mem_load_offset),
 
         .sys_op_nop_i   (dispatch_sys_op_nop),
         .sys_op_mret_i  (dispatch_sys_op_mret),

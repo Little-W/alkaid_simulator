@@ -102,7 +102,8 @@ void xvprintf (
 		d = c;
 		if (d >= 'a') d -= 0x20;
 
-		// 增加对%f浮点数的支持
+		// Optional floating-point formatting support.
+#if XPRINTF_ENABLE_FLOAT
 		if (d == 'F') {
 			double fv = va_arg(arp, double);
 			int prec = 6; // 默认小数点后6位
@@ -142,6 +143,7 @@ void xvprintf (
 			}
 			continue;
 		}
+#endif
 
 		switch (d) {				/* Type is... */
 		case 'S' :					/* String */

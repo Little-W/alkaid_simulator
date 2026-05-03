@@ -56,6 +56,25 @@ module csr (
 
 );
 
+    function automatic [`REG_DATA_WIDTH-1:0] sanitize_mstatus;
+        input [`REG_DATA_WIDTH-1:0] value;
+        reg [`REG_DATA_WIDTH-1:0] tmp;
+        begin
+            tmp = value;
+`ifdef ALKAID_RV64
+            if (`MISA_U_SUPPORT == 1'b0) tmp[33:32] = 2'b00;
+            else tmp[33:32] = `MISA_MXL;
+
+            if (`MISA_S_SUPPORT == 1'b0) tmp[35:34] = 2'b00;
+            else tmp[35:34] = `MISA_MXL;
+`endif
+            if ((`MISA_S_SUPPORT == 1'b0) && (`MISA_U_SUPPORT == 1'b0)) begin
+                tmp[12:11] = 2'b11;
+            end
+            sanitize_mstatus = tmp;
+        end
+    endfunction
+
     // 基本CSR寄存器
     // 将64位计数器改为32位高低两个寄存器
     wire [`REG_DATA_WIDTH-1:0] mcycle;  // 低32位
@@ -75,7 +94,7 @@ module csr (
     // misa为只读寄存器，由宏定义配置
     wire [`REG_DATA_WIDTH-1:0] misa = {
         `MISA_MXL,
-        4'b0,
+        {(`REG_DATA_WIDTH-28){1'b0}},
         `MISA_Z_SUPPORT,
         `MISA_Y_SUPPORT,
         `MISA_X_SUPPORT,
@@ -110,6 +129,7 @@ module csr (
     wire [`REG_DATA_WIDTH-1:0] mcounteren;  // 计数器使能寄存器
     //  mcountinhibit
     wire [`REG_DATA_WIDTH-1:0] mcountinhibit;  // 性能计数器禁止寄存器
+    wire [`REG_DATA_WIDTH-1:0] tselect = `REG_DATA_WIDTH'(1);  // Hard-wired non-zero: trigger module unsupported
 
     // 性能计数器
     wire [`REG_DATA_WIDTH-1:0] minstret;  // 低32位
@@ -202,6 +222,21 @@ module csr (
     assign clint_csr_mepc = mepc;
     assign clint_csr_mstatus = mstatus;
     assign clint_csr_mie = mie;
+
+    wire [`REG_DATA_WIDTH-1:0] ex_bypass_data =
+        (waddr_i[11:0] == `CSR_MSTATUS) ? sanitize_mstatus(data_i) : data_i;
+    wire [`REG_DATA_WIDTH-1:0] clint_bypass_data =
+        (clint_waddr_i[11:0] == `CSR_MSTATUS) ? sanitize_mstatus(clint_data_i) : clint_data_i;
+    wire ex_bypass_ok =
+        (waddr_i[11:0] != `CSR_TSELECT) &&
+        (waddr_i[11:0] != `CSR_TDATA1) &&
+        (waddr_i[11:0] != `CSR_TDATA2) &&
+        (waddr_i[11:0] != `CSR_TCONTROL);
+    wire clint_bypass_ok =
+        (clint_waddr_i[11:0] != `CSR_TSELECT) &&
+        (clint_waddr_i[11:0] != `CSR_TDATA1) &&
+        (clint_waddr_i[11:0] != `CSR_TDATA2) &&
+        (clint_waddr_i[11:0] != `CSR_TCONTROL);
 
     // mcycle counter
     // 复位撤销后就一直计数，但现在还要考虑写操作
@@ -362,7 +397,9 @@ module csr (
 
     assign mstatus_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MSTATUS) || 
                         (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MSTATUS);
-    assign mstatus_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MSTATUS) ? data_i : clint_data_i;
+    assign mstatus_next = sanitize_mstatus(
+        (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MSTATUS) ? data_i : clint_data_i
+    );
 
     assign mscratch_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MSCRATCH) || 
                          (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MSCRATCH);
@@ -575,8 +612,8 @@ module csr (
     );
 
     // ex模块读CSR寄存器
-    assign data_o = ((waddr_i[11:0] == raddr_i[11:0]) && (we_i == `WriteEnable)) ? data_i :
-        // 更新读取寄存器逻辑，使用单独的32位寄存器
+    assign data_o = ((waddr_i[11:0] == raddr_i[11:0]) && (we_i == `WriteEnable) && ex_bypass_ok) ? ex_bypass_data :
+        // 这里的旁路来自WBU上一拍提交的CSR写，供后续CSR指令读取新值。
         (raddr_i[11:0] == `CSR_MCYCLE) ? mcycle :
         (raddr_i[11:0] == `CSR_MCYCLEH) ? mcycleh :
         (raddr_i[11:0] == `CSR_CYCLE) ? cycle :
@@ -601,13 +638,13 @@ module csr (
         (raddr_i[11:0] == `CSR_MTVAL) ? mtval :
         (raddr_i[11:0] == `CSR_MCOUNTEREN) ? mcounteren :
         (raddr_i[11:0] == `CSR_MCOUNTINHIBIT) ? mcountinhibit :
+        (raddr_i[11:0] == `CSR_TSELECT) ? tselect :
         // 性能计数器
         (raddr_i[11:0] == `CSR_TIME) ? time_val : (raddr_i[11:0] == `CSR_TIMEH) ? timeh_val :
         `ZeroWord;
 
     // clint模块读CSR寄存器
-    assign clint_data_o = ((clint_waddr_i[11:0] == clint_raddr_i[11:0]) && (clint_we_i == `WriteEnable)) ? clint_data_i :
-        // 更新读取寄存器逻辑，使用单独的32位寄存器
+    assign clint_data_o = ((clint_waddr_i[11:0] == clint_raddr_i[11:0]) && (clint_we_i == `WriteEnable) && clint_bypass_ok) ? clint_bypass_data :
         (clint_raddr_i[11:0] == `CSR_MCYCLE) ? mcycle :
         (clint_raddr_i[11:0] == `CSR_MCYCLEH) ? mcycleh :
         (clint_raddr_i[11:0] == `CSR_CYCLE) ? cycle :
@@ -631,6 +668,7 @@ module csr (
         (clint_raddr_i[11:0] == `CSR_MIP) ? mip :
         (clint_raddr_i[11:0] == `CSR_MTVAL) ? mtval :
         (clint_raddr_i[11:0] == `CSR_MCOUNTEREN) ? mcounteren :
+        (clint_raddr_i[11:0] == `CSR_TSELECT) ? tselect :
         // 性能计数器
         (clint_raddr_i[11:0] == `CSR_TIME) ? time_val :
         (clint_raddr_i[11:0] == `CSR_TIMEH) ? timeh_val :

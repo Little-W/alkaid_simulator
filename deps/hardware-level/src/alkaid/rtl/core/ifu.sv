@@ -49,7 +49,7 @@ module ifu (
     output wire                        M_AXI_ARVALID,
     input  wire                        M_AXI_ARREADY,
     // AXI读数据通道
-    input  wire [`INST_DATA_WIDTH-1:0] M_AXI_RDATA,
+    input  wire [`BUS_DATA_WIDTH-1:0] M_AXI_RDATA,
     input  wire [                 1:0] M_AXI_RRESP,
     input  wire                        M_AXI_RVALID,
     output wire                        M_AXI_RREADY

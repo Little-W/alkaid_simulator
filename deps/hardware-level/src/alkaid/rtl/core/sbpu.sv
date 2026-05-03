@@ -50,13 +50,13 @@ module sbpu (
     wire inst_jal = opcode_1101111;
     wire inst_jalr = opcode_1100111;
 
-    wire [31:0] inst_b_type_imm = {{20{inst_i[31]}}, inst_i[7], inst_i[30:25], inst_i[11:8], 1'b0};
-    wire [31:0] inst_j_type_imm = {
-        {12{inst_i[31]}}, inst_i[19:12], inst_i[20], inst_i[30:21], 1'b0
+    wire [`INST_ADDR_WIDTH-1:0] inst_b_type_imm = {{(`INST_ADDR_WIDTH-12){inst_i[31]}}, inst_i[7], inst_i[30:25], inst_i[11:8], 1'b0};
+    wire [`INST_ADDR_WIDTH-1:0] inst_j_type_imm = {
+        {(`INST_ADDR_WIDTH-20){inst_i[31]}}, inst_i[19:12], inst_i[20], inst_i[30:21], 1'b0
     };
 
     // 内部信号
-    wire is_pred_branch = inst_valid_i & (inst_type_branch & inst_b_type_imm[31]);
+    wire is_pred_branch = inst_valid_i & (inst_type_branch & inst_b_type_imm[`INST_ADDR_WIDTH-1]);
     wire is_pred_jal = inst_valid_i & (inst_jal);
 
     // 标识当前指令是否为分支指令（用于传递给EXU）
@@ -69,7 +69,7 @@ module sbpu (
     // 我们不预测JALR，因为我们无法在这个阶段读取寄存器
     wire        branch_taken = is_pred_branch | is_pred_jal;
 
-    reg  [31:0] branch_addr;
+    reg  [`INST_ADDR_WIDTH-1:0] branch_addr;
 
     always @(*) begin
         // 默认值，避免锁存器

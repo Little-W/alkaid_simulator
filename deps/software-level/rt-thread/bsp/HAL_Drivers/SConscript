@@ -1,5 +1,6 @@
 Import('RTT_ROOT')
 Import('rtconfig')
+import os
 from building import *
 
 cwd = GetCurrentDir()
@@ -11,7 +12,9 @@ src = Split("""
 if GetDepend(['RT_USING_SERIAL']):
     src += ['drv_uart.c']
 
-path =  [cwd]
+path =  [cwd,
+         os.path.join(GetCurrentDir(), '..', 'board'),
+         os.path.join(rtconfig.BSP_DIR, 'include')]
 
 group = DefineGroup('Drivers', src, depend = [''], CPPPATH = path)
 

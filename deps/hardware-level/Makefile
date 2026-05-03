@@ -1,5 +1,7 @@
 include $(SIM_ROOT_DIR)/make.conf
 
+AUTO_DOWNLOAD_DEBUG_TOOLS ?= 0
+
 DUMPWAVE     := 1
 TEST_ALL := 0
 SMIC130LL    := 0
@@ -121,10 +123,11 @@ endif
 
 SIM_TOOL_EXEC  := ${VERILATOR_ROOT_DIR}/bin/verilator
 CPU_EXEC_DIR := ${BUILD_DIR}/alkaid_exec_verilator
+VERILATOR_BUILD_JOBS ?= 2
 ifeq ($(ARCH),x86_64)
-VERILATOR_COMPILE_CMD := make -f Vtb_top.mk -C ${VERILATOR_BUILD_DIR} -j$(nproc)
+VERILATOR_COMPILE_CMD := make -f Vtb_top.mk -C ${VERILATOR_BUILD_DIR} CFG_CXXFLAGS_PCH_I=-include -j${VERILATOR_BUILD_JOBS}
 else ifeq ($(ARCH),aarch64)
-VERILATOR_COMPILE_CMD := make -f Vtb_top.mk -C ${VERILATOR_BUILD_DIR} -j4
+VERILATOR_COMPILE_CMD := make -f Vtb_top.mk -C ${VERILATOR_BUILD_DIR} CFG_CXXFLAGS_PCH_I=-include -j${VERILATOR_BUILD_JOBS}
 endif
 SIM_EXEC := ${CPU_EXEC_DIR}/Vtb_top
 
@@ -194,6 +197,7 @@ ifeq ($(ARCH),x86_64)
 		shell := $(shell mkdir -p ${SOFTWARE_TOOLS_DIR}/gcc_open && mv x86_64-open_riscv-gnu-toolchain.tar.xz ${SOFTWARE_TOOLS_DIR}/gcc_open && cd ${SOFTWARE_TOOLS_DIR}/gcc_open && tar -xvf x86_64-open_riscv-gnu-toolchain.tar.xz && rm x86_64-open_riscv-gnu-toolchain.tar.xz)
 		endif
 	endif
+	ifeq ($(AUTO_DOWNLOAD_DEBUG_TOOLS),1)
 	ifeq ($(wildcard $(OPENOCD)),)
 	shell := $(shell rm openocd-12.0_x86_64.tar.xz)
 	shell := $(shell wget https://bitbucket.org/little-w/e203_simulator/downloads/openocd-12.0_x86_64.tar.xz ||  rm openocd-12.0_x86_64.tar.xz)
@@ -205,6 +209,7 @@ ifeq ($(ARCH),x86_64)
 	shell := $(shell wget https://bitbucket.org/little-w/e203_simulator/downloads/x86_64_qemu-riscv.tar.xz || rm openocd-12.0_x86_64.tar.xz)
 	shell := $(shell rm -rf ${SOFTWARE_TOOLS_DIR}/qemu)
 	shell := $(shell mkdir -p ${SOFTWARE_TOOLS_DIR}/qemu && mv x86_64_qemu-riscv.tar.xz ${SOFTWARE_TOOLS_DIR}/qemu && cd ${SOFTWARE_TOOLS_DIR}/qemu && tar -xvf x86_64_qemu-riscv.tar.xz && rm x86_64_qemu-riscv.tar.xz)
+	endif
 	endif
 
 else ifeq ($(ARCH),aarch64)
@@ -222,6 +227,7 @@ else ifeq ($(ARCH),aarch64)
 		shell := $(shell mkdir -p ${SOFTWARE_TOOLS_DIR}/gcc_open && mv arm64-open_riscv-gnu-toolchain.tar.xz ${SOFTWARE_TOOLS_DIR}/gcc_open && cd ${SOFTWARE_TOOLS_DIR}/gcc_open && tar -xvf arm64-open_riscv-gnu-toolchain.tar.xz && rm arm64-open_riscv-gnu-toolchain.tar.xz)
 		endif
 	endif
+	ifeq ($(AUTO_DOWNLOAD_DEBUG_TOOLS),1)
 	ifeq ($(wildcard $(OPENOCD)),)
 	shell := $(shell rm openocd-12.0_arm64.tar.xz)
 	shell := $(shell wget https://bitbucket.org/little-w/e203_simulator/downloads/openocd-12.0_arm64.tar.xz || rm openocd-12.0_arm64.tar.xz)
@@ -233,6 +239,7 @@ else ifeq ($(ARCH),aarch64)
 	shell := $(shell wget https://bitbucket.org/little-w/e203_simulator/downloads/arm64_qemu-riscv.tar.xz || rm arm64_qemu-riscv.tar.xz)
 	shell := $(shell rm -rf ${SOFTWARE_TOOLS_DIR}/qemu)
 	shell := $(shell mkdir -p ${SOFTWARE_TOOLS_DIR}/qemu && mv arm64_qemu-riscv.tar.xz ${SOFTWARE_TOOLS_DIR}/qemu && cd ${SOFTWARE_TOOLS_DIR}/qemu && tar -xvf arm64_qemu-riscv.tar.xz && rm arm64_qemu-riscv.tar.xz)
+	endif
 	endif
 
 else
@@ -306,7 +313,7 @@ endef
 
 all: run
 
-compile.flg: ${RTL_V_FILES} ${TB_V_FILES}
+compile.flg: ${RTL_V_FILES} ${TB_V_FILES} ${VERILATOR_CC_FILE}
 	@-rm -rf compile.flg
 	@rm -rf ${CPU_EXEC_DIR}
 	@mkdir -p ${CPU_EXEC_DIR}
@@ -364,4 +371,3 @@ debug_gdb:
 	${GDB} -ex "set remotetimeout 14000" -ex "target extended-remote localhost:3333"  -ex "info reg" ${PROGRAM}.elf
 
 .PHONY: run
-

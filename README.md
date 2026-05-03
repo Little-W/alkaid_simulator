@@ -53,6 +53,8 @@
 
 ## 命令指南
 
+当前仓库支持通过 `XLEN=32|64` 在 `RV32` / `RV64` 两套固定 profile 之间切换。详细说明见 [docs/rv32_rv64_parameterized_switch.md](/home/jrq/alkaid_simulator/docs/rv32_rv64_parameterized_switch.md)。
+
 ### 核心命令
 
 | 命令 | 说明 |
@@ -60,6 +62,13 @@
 | `make alkaid` | 编译Alkaid处理器的Verilator仿真模型 |
 | `make test_all TESTCASE=xxx` | **一键编译CPU仿真模型并执行所有指令集测试，可选参数TESTCASE指定测试类型(支持um,ui,mi)** |
 | `make clean` | 清理所有构建产物 |
+
+常用切换方式：
+
+```bash
+make XLEN=32 test_all TESTCASE=ui,um,mi
+make XLEN=64 test_all TESTCASE=ui,um,mi
+```
 
 ### 代码编译指令
 

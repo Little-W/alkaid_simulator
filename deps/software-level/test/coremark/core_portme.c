@@ -46,11 +46,15 @@ CORE_TICKS get_time(void)
 
 secs_ret time_in_secs(CORE_TICKS ticks)
 {
-  // scale timer down to avoid uint64_t -> double conversion in RV32
   int scale = 256;
-  uint32_t delta = ticks / scale;
-  uint32_t freq = CPU_FREQ_HZ / scale;
-  return delta / (double)freq;
+  uint64_t delta = ticks / scale;
+  uint64_t freq = CPU_FREQ_HZ / scale;
+
+  if (freq == 0) {
+    return 0;
+  }
+
+  return (secs_ret)(delta / freq);
 }
 
 void portable_init(core_portable *p, int *argc, char *argv[])

@@ -247,7 +247,6 @@ int rtthread_startup(void)
      */
     rt_hw_board_init();
 
-    /* show RT-Thread version */
     rt_show_version();
 
     /* timer system initialization */

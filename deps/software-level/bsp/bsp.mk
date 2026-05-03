@@ -36,6 +36,8 @@ CFLAGS += -march=$(DEFAULT_RISCV_ARCH)
 CFLAGS += -mabi=$(DEFAULT_RISCV_ABI)
 CFLAGS += -mcmodel=$(DEFAULT_RISCV_MCMODEL) 
 CFLAGS += -ffunction-sections -fdata-sections -fno-builtin-printf -fno-builtin-malloc
+CFLAGS += -fno-builtin-memset -fno-builtin-memcpy -fno-builtin-memmove
+CFLAGS += -fno-builtin-memcmp -fno-builtin-strlen
 # CFLAGS += -O0
 # CFLAGS += -DSIMULATION_XLSPIKE
 CFLAGS += -DSDK_BANNER=1
@@ -45,9 +47,6 @@ LDFLAGS += -nostartfiles -nostdlib -T $(LINKER_SCRIPT)
 LDFLAGS += -Wl,--gc-sections
 LDFLAGS += -march=$(DEFAULT_RISCV_ARCH)
 LDFLAGS += -mabi=$(DEFAULT_RISCV_ABI)
-# 添加32位库路径
-LDFLAGS += -L$(RISCV_GCC_ROOT)/riscv64-unknown-elf/lib/rv32im/ilp32
-LDFLAGS += -L$(RISCV_GCC_ROOT)/lib/gcc/riscv64-unknown-elf/12.2.0/rv32im/ilp32
 
 .PHONY: all
 all: $(TARGET)
@@ -58,7 +57,7 @@ $(TARGET): $(LINK_OBJS) $(LINK_DEPS) Makefile
 	$(OBJDUMP) -d $@ > ${BUILD_DIR}/main.dump
 	$(OBJCOPY) -O verilog $@ ${BUILD_DIR}/main.verilog
 	@if [ -n "$${SIM_ROOT_DIR}" ]; then \
-		${SIM_ROOT_DIR}/deps/tools/split_memory.sh ${BUILD_DIR}/main.verilog; \
+		${SIM_ROOT_DIR}/deps/tools/split_memory.sh --force ${BUILD_DIR}/main.verilog; \
 	fi
 
 ${BUILD_DIR}/%.o: $(BSP_DIR)/%.S
