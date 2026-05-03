@@ -41,7 +41,9 @@ module clint_swi #(
     reg                             axi_rvalid;
 
     wire [C_S_AXI_ADDR_WIDTH-1 : 0] mem_waddr;
-    wire [C_S_AXI_DATA_WIDTH-1 : 0] mem_raddr;
+    wire [C_S_AXI_ADDR_WIDTH-1 : 0] mem_raddr;
+    wire [31:0]                     mem_wdata;
+    wire [3:0]                      mem_wstrb;
 
 
     // CLINT寄存器
@@ -60,12 +62,64 @@ module clint_swi #(
     assign S_AXI_ARREADY = axi_arready;
     assign S_AXI_RRESP   = axi_rresp;
     assign S_AXI_RVALID  = axi_rvalid;
-    assign mem_waddr     = (S_AXI_AWVALID) ? S_AXI_AWADDR : axi_awaddr;
+    assign mem_waddr     = axi_to_clint_addr((S_AXI_AWVALID) ? S_AXI_AWADDR : axi_awaddr, S_AXI_WSTRB);
+    assign mem_wdata     = axi_to_clint_wdata(S_AXI_WDATA, S_AXI_WSTRB);
+    assign mem_wstrb     = axi_to_clint_wstrb(S_AXI_WSTRB);
     assign mem_raddr     = (S_AXI_ARVALID) ? S_AXI_ARADDR : axi_araddr;
 
     reg [1:0] state_write;
     reg [1:0] state_read;
     localparam Idle = 2'b00, Raddr = 2'b10, Rdata = 2'b11, Waddr = 2'b10, Wdata = 2'b11;
+
+    function [31:0] axi_to_clint_wdata;
+        input [C_S_AXI_DATA_WIDTH-1:0] axi_wdata;
+        input [(C_S_AXI_DATA_WIDTH/8)-1:0] axi_wstrb;
+        begin
+            if (C_S_AXI_DATA_WIDTH == 64) begin
+                axi_to_clint_wdata = (|axi_wstrb[7:4] && !(|axi_wstrb[3:0])) ?
+                    axi_wdata[63:32] : axi_wdata[31:0];
+            end else begin
+                axi_to_clint_wdata = axi_wdata[31:0];
+            end
+        end
+    endfunction
+
+    function [C_S_AXI_ADDR_WIDTH-1:0] axi_to_clint_addr;
+        input [C_S_AXI_ADDR_WIDTH-1:0] axi_addr;
+        input [(C_S_AXI_DATA_WIDTH/8)-1:0] axi_wstrb;
+        begin
+            axi_to_clint_addr = axi_addr;
+            if (C_S_AXI_DATA_WIDTH == 64) begin
+                if (|axi_wstrb[7:4] && !(|axi_wstrb[3:0])) begin
+                    axi_to_clint_addr = axi_addr + C_S_AXI_ADDR_WIDTH'(4);
+                end
+            end
+        end
+    endfunction
+
+    function [3:0] axi_to_clint_wstrb;
+        input [(C_S_AXI_DATA_WIDTH/8)-1:0] axi_wstrb;
+        begin
+            if (C_S_AXI_DATA_WIDTH == 64) begin
+                axi_to_clint_wstrb = (|axi_wstrb[7:4] && !(|axi_wstrb[3:0])) ?
+                    axi_wstrb[7:4] : axi_wstrb[3:0];
+            end else begin
+                axi_to_clint_wstrb = axi_wstrb[3:0];
+            end
+        end
+    endfunction
+
+    function [C_S_AXI_DATA_WIDTH-1:0] clint_to_axi_rdata;
+        input [31:0] clint_rdata_in;
+        input [C_S_AXI_ADDR_WIDTH-1:0] axi_addr;
+        begin
+            if (C_S_AXI_DATA_WIDTH == 64) begin
+                clint_to_axi_rdata = axi_addr[2] ? {clint_rdata_in, 32'b0} : {32'b0, clint_rdata_in};
+            end else begin
+                clint_to_axi_rdata = clint_rdata_in;
+            end
+        end
+    endfunction
 
     always @(posedge S_AXI_ACLK) begin
         if (S_AXI_ARESETN == 1'b0) begin
@@ -167,26 +221,26 @@ module clint_swi #(
             // mtime自增
             {mtime_hi, mtime_lo} <= {mtime_hi, mtime_lo} + 64'd1;
 
-            if (S_AXI_WVALID) begin
+            if (S_AXI_WVALID && S_AXI_WREADY) begin
                 case (mem_waddr)
                     `CLINT_MSIP_ADDR: begin
-                        if (S_AXI_WSTRB[0]) msip <= S_AXI_WDATA[0];
+                        if (mem_wstrb[0]) msip <= mem_wdata[0];
                     end
                     `CLINT_MTIMECMP_ADDR: begin
                         for (int i = 0; i < 4; i = i + 1)
-                        if (S_AXI_WSTRB[i]) mtimecmp_lo[i*8+:8] <= S_AXI_WDATA[i*8+:8];
+                        if (mem_wstrb[i]) mtimecmp_lo[i*8+:8] <= mem_wdata[i*8+:8];
                     end
                     `CLINT_MTIMECMP_ADDR_H: begin
                         for (int i = 0; i < 4; i = i + 1)
-                        if (S_AXI_WSTRB[i]) mtimecmp_hi[i*8+:8] <= S_AXI_WDATA[i*8+:8];
+                        if (mem_wstrb[i]) mtimecmp_hi[i*8+:8] <= mem_wdata[i*8+:8];
                     end
                     `CLINT_MTIME_ADDR: begin
                         for (int i = 0; i < 4; i = i + 1)
-                        if (S_AXI_WSTRB[i]) mtime_lo[i*8+:8] <= S_AXI_WDATA[i*8+:8];
+                        if (mem_wstrb[i]) mtime_lo[i*8+:8] <= mem_wdata[i*8+:8];
                     end
                     `CLINT_MTIME_ADDR_H: begin
                         for (int i = 0; i < 4; i = i + 1)
-                        if (S_AXI_WSTRB[i]) mtime_hi[i*8+:8] <= S_AXI_WDATA[i*8+:8];
+                        if (mem_wstrb[i]) mtime_hi[i*8+:8] <= mem_wdata[i*8+:8];
                     end
                     default: ;
                 endcase
@@ -212,6 +266,6 @@ module clint_swi #(
         end
     end
 
-    assign S_AXI_RDATA = clint_rdata;
+    assign S_AXI_RDATA = clint_to_axi_rdata(clint_rdata, mem_raddr);
 
 endmodule

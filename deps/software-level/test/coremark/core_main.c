@@ -66,7 +66,7 @@ ee_s32 get_seed_32(int i);
 #endif
 
 #if (MEM_METHOD==MEM_STATIC)
-ee_u8 static_memblk[TOTAL_DATA_SIZE];
+ee_u8 static_memblk[TOTAL_DATA_SIZE + COREMARK_ALIGN_BYTES];
 #endif
 char *mem_name[3] = {"Static","Heap","Stack"};
 /* Function: main
@@ -133,7 +133,7 @@ MAIN_RETURN_TYPE main(int argc, char *argv[]) {
 		results[0].seed3=0x66;
 	}
 #if (MEM_METHOD==MEM_STATIC)
-	results[0].memblock[0]=(void *)static_memblk;
+	results[0].memblock[0]=align_mem(static_memblk);
 	results[0].size=TOTAL_DATA_SIZE;
 	results[0].err=0;
 	#if (MULTITHREAD>1)

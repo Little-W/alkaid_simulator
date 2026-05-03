@@ -1,5 +1,7 @@
 include $(SIM_ROOT_DIR)/make.conf
 
+.DEFAULT_GOAL := all
+
 AUTO_DOWNLOAD_DEBUG_TOOLS ?= 0
 
 DUMPWAVE     := 1
@@ -9,7 +11,7 @@ GATE_SIM     := 0
 GATE_SDF     := 0
 GATE_NOTIME     := 0
 VSRC_DIR     := ${HARDWARE_SRC_DIR}/${CORE}/rtl
-VTB_DIR      := ${BUILD_DIR}/${CORE}_tb/tb
+VTB_DIR      := ${HARDWARE_SRC_DIR}/${CORE}/tb
 JTAG_DIR 	 := ${HARDWARE_SRC_DIR}/${CORE}/jtag_vpi
 TEST_NAME     := $(notdir $(patsubst %.dump,%,${TEST_PROGRAM}))
 
@@ -21,8 +23,11 @@ VERILATOR_BUILD_DIR := ${BUILD_DIR}/verilator_build
 SIM_OPTIONS   := --Mdir ${VERILATOR_BUILD_DIR} 
 SIM_OPTIONS   += --cc +incdir+${VSRC_DIR}/core  -CFLAGS -I${VSRC_DIR}/core +incdir+${VSRC_DIR}/perips/ -CFLAGS -I${VSRC_DIR}/perips
 SIM_OPTIONS   += +incdir+${VSRC_DIR}/perips/apb_i2c/ -CFLAGS -I${VSRC_DIR}/perips/apb_i2c/
-SIM_OPTIONS   += --exe --trace --trace-structs --trace-params --trace-max-array 1024
-SIM_OPTIONS   += -CFLAGS "-Wall -DTOPLEVEL_NAME=tb_top -g -O0" -LDFLAGS "-pthread -lutil -lelf"
+SIM_OPTIONS   += --exe
+ifeq ($(VERILATOR_TRACE_ENABLE),1)
+SIM_OPTIONS   += --trace --trace-structs --trace-params --trace-max-array 1024
+endif
+SIM_OPTIONS   += -CFLAGS "-Wall -DTOPLEVEL_NAME=tb_top $(VERILATOR_HOST_OPT_FLAGS)" -LDFLAGS "-pthread -lutil -lelf"
 SIM_OPTIONS   += -Wno-WIDTH -Wno-CASEINCOMPLETE -Wno-UNOPTFLAT -Wno-TIMESCALEMOD -Wno-fatal
 
 # 仅当 ENABLE_UART_SIM=1 时追加
@@ -36,7 +41,8 @@ SIM_OPTIONS   += --no-timing
 endif
 SIM_OPTIONS_BACK := --top-module tb_top --exe
 SIM_OPTIONS_BACK   += ${SIM_OPTIONS_COMMON}
-VTB_DIR      := ${BUILD_DIR}/${CORE}_tb/tb_verilator
+VTB_DIR      := ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator
+SIM_OPTIONS   += +incdir+${VTB_DIR} -CFLAGS -I${VTB_DIR}
 VERILATOR_CC_FILE := ${VTB_DIR}/tb_top.cc
 endif
 
@@ -123,7 +129,7 @@ endif
 
 SIM_TOOL_EXEC  := ${VERILATOR_ROOT_DIR}/bin/verilator
 CPU_EXEC_DIR := ${BUILD_DIR}/alkaid_exec_verilator
-VERILATOR_BUILD_JOBS ?= 2
+VERILATOR_BUILD_JOBS ?= $(shell nproc 2>/dev/null || echo 2)
 ifeq ($(ARCH),x86_64)
 VERILATOR_COMPILE_CMD := make -f Vtb_top.mk -C ${VERILATOR_BUILD_DIR} CFG_CXXFLAGS_PCH_I=-include -j${VERILATOR_BUILD_JOBS}
 else ifeq ($(ARCH),aarch64)
@@ -300,33 +306,48 @@ TEST_WAV_FILE      := ${TEST_RUNDIR}/tb_top.vcd
 SIM_WAV_FILE 	   := ${SIM_OUT_DIR}/tb_top.vcd
 endif
 
-# 支持PC_WRITE_TOHOST参数，控制tb_top.sv中的宏定义
 PC_WRITE_TOHOST ?= 0
+ifeq ($(PC_WRITE_TOHOST),1)
+SIM_OPTIONS_BACK += +define+ENABLE_PC_WRITE_TOHOST
+endif
 
-define enable_pc_write_tohost
-	@sed -i '/^\/\/ ToHost程序地址,用于监控测试是否结束$$/a\`define ENABLE_PC_WRITE_TOHOST' ${VTB_DIR}/tb_top.sv
-endef
+SIM_CONFIG_STAMP := ${BUILD_DIR}/.sim_config.stamp
 
-define disable_pc_write_tohost
-	@sed -i '/^`define ENABLE_PC_WRITE_TOHOST$$/d' ${VTB_DIR}/tb_top.sv
-endef
+.PHONY: FORCE
+FORCE:
+
+$(SIM_CONFIG_STAMP): FORCE
+	@mkdir -p $(dir $@)
+	@tmp="$@.$$$$.tmp"; { \
+		printf '%s\n' 'SIM_TOOL=$(SIM_TOOL)'; \
+		printf '%s\n' 'TRUE_SIM_TOOL=$(TRUE_SIM_TOOL)'; \
+		printf '%s\n' 'SIM_TOOL_EXEC=$(SIM_TOOL_EXEC)'; \
+		printf '%s\n' 'SIM_OPTIONS=$(SIM_OPTIONS)'; \
+		printf '%s\n' 'SIM_OPTIONS_BACK=$(SIM_OPTIONS_BACK)'; \
+		printf '%s\n' 'SIM_OPTIONS_COMMON=$(SIM_OPTIONS_COMMON)'; \
+		printf '%s\n' 'ENABLE_UART_SIM=$(ENABLE_UART_SIM)'; \
+		printf '%s\n' 'PC_WRITE_TOHOST=$(PC_WRITE_TOHOST)'; \
+		printf '%s\n' 'VERILATOR_TRACE_ENABLE=$(VERILATOR_TRACE_ENABLE)'; \
+		printf '%s\n' 'VERILATOR_HOST_OPT_FLAGS=$(VERILATOR_HOST_OPT_FLAGS)'; \
+		printf '%s\n' 'VERILATOR_COMPILE_CMD=$(VERILATOR_COMPILE_CMD)'; \
+		printf '%s\n' 'DUMPWAVE=$(DUMPWAVE)'; \
+	} > "$$tmp"; \
+	if [ ! -f $@ ] || ! cmp -s "$$tmp" $@; then \
+		mv -f "$$tmp" $@; \
+	else \
+		rm -f "$$tmp"; \
+	fi
 
 all: run
 
-compile.flg: ${RTL_V_FILES} ${TB_V_FILES} ${VERILATOR_CC_FILE}
-	@-rm -rf compile.flg
+compile.flg: ${RTL_V_FILES} ${TB_V_FILES} ${VERILATOR_CC_FILE} $(SIM_CONFIG_STAMP)
+	@rm -f $@
 	@rm -rf ${CPU_EXEC_DIR}
 	@mkdir -p ${CPU_EXEC_DIR}
-	@sed -i '1i\`define ${SIM_TOOL}\'  ${VTB_DIR}/tb_top.sv
-ifeq ($(PC_WRITE_TOHOST),1)
-	$(enable_pc_write_tohost)
-else
-	$(disable_pc_write_tohost)
-endif
 	${SIM_TOOL_EXEC} ${SIM_OPTIONS}  ${RTL_V_FILES} ${TB_V_FILES} ${VERILATOR_CC_FILE} ${SIM_OPTIONS_BACK}
 	${VERILATOR_COMPILE_CMD}
 	${EXEC_POST_PROC}
-	@touch compile.flg
+	@touch $@
 
 compile: compile.flg
 

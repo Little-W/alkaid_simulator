@@ -162,7 +162,8 @@ module apb_uart_sv
         regs_n          = regs_q;
         trigger_level_n = trigger_level_q;
 
-        fifo_tx_valid   = 1'b0;        
+        fifo_tx_valid   = 1'b0;
+        fifo_tx_data    = 8'h00;
         tx_fifo_clr_n   = 1'b0; // self clearing
         rx_fifo_clr_n   = 1'b0; // self clearing
 
@@ -195,13 +196,17 @@ module apb_uart_sv
                 IER: // either IER or DLM
                 begin
                     if (regs_q[(LCR * 8) + 7]) // Divisor Latch Access Bit (DLAB)
+                    begin
                         regs_n[(DLM + 'd8) * 8+:8] = PWDATA[7:0];
+                    end
                     else
                         regs_n[IER * 8+:8] = PWDATA[7:0];
                 end
 
                 LCR:
+                begin
                     regs_n[LCR * 8+:8] = PWDATA[7:0];
+                end
 
                 FCR: // write only register, fifo control register
                 begin

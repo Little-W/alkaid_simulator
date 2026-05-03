@@ -33,13 +33,13 @@ Topic: Description
 
 	The actual values for A and B must be derived based on input that is not available at compile time.
 */
-ee_s16 matrix_test(ee_u32 N, MATRES *C, MATDAT *A, MATDAT *B, MATDAT val);
-ee_s16 matrix_sum(ee_u32 N, MATRES *C, MATDAT clipval);
-void matrix_mul_const(ee_u32 N, MATRES *C, MATDAT *A, MATDAT val);
-void matrix_mul_vect(ee_u32 N, MATRES *C, MATDAT *A, MATDAT *B);
-void matrix_mul_matrix(ee_u32 N, MATRES *C, MATDAT *A, MATDAT *B);
-void matrix_mul_matrix_bitextract(ee_u32 N, MATRES *C, MATDAT *A, MATDAT *B);
-void matrix_add_const(ee_u32 N, MATDAT *A, MATDAT val);
+static ee_s16 matrix_test(ee_u32 N, MATRES *C, MATDAT *A, MATDAT *B, MATDAT val);
+static ee_s16 matrix_sum(ee_u32 N, MATRES *C, MATDAT clipval);
+static void matrix_mul_const(ee_u32 N, MATRES *restrict C, const MATDAT *restrict A, MATDAT val);
+static void matrix_mul_vect(ee_u32 N, MATRES *restrict C, const MATDAT *restrict A, const MATDAT *restrict B);
+static void matrix_mul_matrix(ee_u32 N, MATRES *restrict C, const MATDAT *restrict A, const MATDAT *restrict B);
+static void matrix_mul_matrix_bitextract(ee_u32 N, MATRES *restrict C, const MATDAT *restrict A, const MATDAT *restrict B);
+static void matrix_add_const(ee_u32 N, MATDAT *A, MATDAT val);
 
 #define matrix_test_next(x) (x+1)
 #define matrix_clip(x,y) ((y) ? (x) & 0x0ff : (x) & 0x0ffff)
@@ -114,7 +114,7 @@ ee_u16 core_bench_matrix(mat_params *p, ee_s16 seed, ee_u16 crc) {
 
 	After the last step, matrix A is back to original contents.
 */
-ee_s16 matrix_test(ee_u32 N, MATRES *C, MATDAT *A, MATDAT *B, MATDAT val) {
+static ee_s16 matrix_test(ee_u32 N, MATRES *C, MATDAT *A, MATDAT *B, MATDAT val) {
 	ee_u16 crc=0;
 	MATDAT clipval=matrix_big(val);
 
@@ -213,22 +213,21 @@ ee_u32 core_init_matrix(ee_u32 blksize, void *memblk, ee_s32 seed, mat_params *p
 	
 	Otherwise, reset the accumulator and add 10 to the result.
 */
-ee_s16 matrix_sum(ee_u32 N, MATRES *C, MATDAT clipval) {
+static ee_s16 matrix_sum(ee_u32 N, MATRES *C, MATDAT clipval) {
 	MATRES tmp=0,prev=0,cur=0;
 	ee_s16 ret=0;
-	ee_u32 i,j;
-	for (i=0; i<N; i++) {
-		for (j=0; j<N; j++) {
-			cur=C[i*N+j];
-			tmp+=cur;
-			if (tmp>clipval) {
-				ret+=10;
-				tmp=0;
-			} else {
-				ret += (cur>prev) ? 1 : 0;
-			}
-			prev=cur;
+	MATRES *c = C;
+	MATRES *c_end = C + (N * N);
+	while (c < c_end) {
+		cur=*c++;
+		tmp+=cur;
+		if (tmp>clipval) {
+			ret+=10;
+			tmp=0;
+		} else {
+			ret += (cur>prev) ? 1 : 0;
 		}
+		prev=cur;
 	}
 	return ret;
 }
@@ -237,24 +236,24 @@ ee_s16 matrix_sum(ee_u32 N, MATRES *C, MATDAT clipval) {
 	Multiply a matrix by a constant.
 	This could be used as a scaler for instance.
 */
-void matrix_mul_const(ee_u32 N, MATRES *C, MATDAT *A, MATDAT val) {
-	ee_u32 i,j;
-	for (i=0; i<N; i++) {
-		for (j=0; j<N; j++) {
-			C[i*N+j]=(MATRES)A[i*N+j] * (MATRES)val;
-		}
+static void matrix_mul_const(ee_u32 N, MATRES *restrict C, const MATDAT *restrict A, MATDAT val) {
+	const MATDAT *a = A;
+	MATRES *c = C;
+	const MATDAT *a_end = A + (N * N);
+	while (a < a_end) {
+		*c++ = (MATRES)(*a++) * (MATRES)val;
 	}
 }
 
 /* Function: matrix_add_const
 	Add a constant value to all elements of a matrix.
 */
-void matrix_add_const(ee_u32 N, MATDAT *A, MATDAT val) {
-	ee_u32 i,j;
-	for (i=0; i<N; i++) {
-		for (j=0; j<N; j++) {
-			A[i*N+j] += val;
-		}
+static void matrix_add_const(ee_u32 N, MATDAT *A, MATDAT val) {
+	MATDAT *a = A;
+	MATDAT *a_end = A + (N * N);
+	while (a < a_end) {
+		*a = (MATDAT)(*a + val);
+		a++;
 	}
 }
 
@@ -262,13 +261,20 @@ void matrix_add_const(ee_u32 N, MATDAT *A, MATDAT val) {
 	Multiply a matrix by a vector.
 	This is common in many simple filters (e.g. fir where a vector of coefficients is applied to the matrix.)
 */
-void matrix_mul_vect(ee_u32 N, MATRES *C, MATDAT *A, MATDAT *B) {
-	ee_u32 i,j;
-	for (i=0; i<N; i++) {
-		C[i]=0;
-		for (j=0; j<N; j++) {
-			C[i]+=(MATRES)A[i*N+j] * (MATRES)B[j];
+static void matrix_mul_vect(ee_u32 N, MATRES *restrict C, const MATDAT *restrict A, const MATDAT *restrict B) {
+	const MATDAT *a_row = A;
+	MATRES *c = C;
+	const MATDAT *a_end = A + (N * N);
+	while (a_row < a_end) {
+		MATRES sum = 0;
+		const MATDAT *a = a_row;
+		const MATDAT *b = B;
+		const MATDAT *a_row_end = a_row + N;
+		while (a < a_row_end) {
+			sum += (MATRES)(*a++) * (MATRES)(*b++);
 		}
+		*c++ = sum;
+		a_row += N;
 	}
 }
 
@@ -276,16 +282,25 @@ void matrix_mul_vect(ee_u32 N, MATRES *C, MATDAT *A, MATDAT *B) {
 	Multiply a matrix by a matrix.
 	Basic code is used in many algorithms, mostly with minor changes such as scaling.
 */
-void matrix_mul_matrix(ee_u32 N, MATRES *C, MATDAT *A, MATDAT *B) {
-	ee_u32 i,j,k;
-	for (i=0; i<N; i++) {
+static void matrix_mul_matrix(ee_u32 N, MATRES *restrict C, const MATDAT *restrict A, const MATDAT *restrict B) {
+	const MATDAT *a_row = A;
+	MATRES *c_row = C;
+	const MATDAT *a_end = A + (N * N);
+	while (a_row < a_end) {
+		ee_u32 j;
 		for (j=0; j<N; j++) {
-			C[i*N+j]=0;
-			for(k=0;k<N;k++)
-			{
-				C[i*N+j]+=(MATRES)A[i*N+k] * (MATRES)B[k*N+j];
+			MATRES sum = 0;
+			const MATDAT *a = a_row;
+			const MATDAT *b = B + j;
+			const MATDAT *a_row_end = a_row + N;
+			while (a < a_row_end) {
+				sum += (MATRES)(*a++) * (MATRES)(*b);
+				b += N;
 			}
+			c_row[j] = sum;
 		}
+		a_row += N;
+		c_row += N;
 	}
 }
 
@@ -293,16 +308,25 @@ void matrix_mul_matrix(ee_u32 N, MATRES *C, MATDAT *A, MATDAT *B) {
 	Multiply a matrix by a matrix, and extract some bits from the result.
 	Basic code is used in many algorithms, mostly with minor changes such as scaling.
 */
-void matrix_mul_matrix_bitextract(ee_u32 N, MATRES *C, MATDAT *A, MATDAT *B) {
-	ee_u32 i,j,k;
-	for (i=0; i<N; i++) {
+static void matrix_mul_matrix_bitextract(ee_u32 N, MATRES *restrict C, const MATDAT *restrict A, const MATDAT *restrict B) {
+	const MATDAT *a_row = A;
+	MATRES *c_row = C;
+	const MATDAT *a_end = A + (N * N);
+	while (a_row < a_end) {
+		ee_u32 j;
 		for (j=0; j<N; j++) {
-			C[i*N+j]=0;
-			for(k=0;k<N;k++)
-			{
-				MATRES tmp=(MATRES)A[i*N+k] * (MATRES)B[k*N+j];
-				C[i*N+j]+=bit_extract(tmp,2,4)*bit_extract(tmp,5,7);
+			MATRES sum = 0;
+			const MATDAT *a = a_row;
+			const MATDAT *b = B + j;
+			const MATDAT *a_row_end = a_row + N;
+			while (a < a_row_end) {
+				MATRES tmp=(MATRES)(*a++) * (MATRES)(*b);
+				sum += bit_extract(tmp,2,4)*bit_extract(tmp,5,7);
+				b += N;
 			}
+			c_row[j] = sum;
 		}
+		a_row += N;
+		c_row += N;
 	}
 }

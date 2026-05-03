@@ -43,7 +43,13 @@ module alioth_soc_top (
     output wire [31:0] gpio1_dir_o,
 
     // Timer
-    input wire low_speed_clk_i
+    input wire low_speed_clk_i,
+
+    // Simulator MMIO sideband outputs
+    output wire sim_end_req_o,
+    output wire sim_stdout_valid_o,
+    output wire [7:0] sim_stdout_data_o,
+    output wire sim_dump_en_o
 );
 
     // AXI2APB桥模块信号
@@ -398,6 +404,37 @@ module alioth_soc_top (
         .irq_valid    (clint_ext_int_req)
     );
 
+    sim_mmio_axi #(
+        .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
+        .C_S_AXI_ADDR_WIDTH(`SIM_MMIO_ADDR_WIDTH)
+    ) u_sim_mmio (
+        .S_AXI_ACLK        (OM3_AXI_ACLK),
+        .S_AXI_ARESETN     (OM3_AXI_ARESETN),
+        .S_AXI_AWADDR      (OM3_AXI_AWADDR[`SIM_MMIO_ADDR_WIDTH-1:0]),
+        .S_AXI_AWPROT      (OM3_AXI_AWPROT),
+        .S_AXI_AWVALID     (OM3_AXI_AWVALID),
+        .S_AXI_AWREADY     (OM3_AXI_AWREADY),
+        .S_AXI_WDATA       (OM3_AXI_WDATA),
+        .S_AXI_WSTRB       (OM3_AXI_WSTRB),
+        .S_AXI_WVALID      (OM3_AXI_WVALID),
+        .S_AXI_WREADY      (OM3_AXI_WREADY),
+        .S_AXI_BRESP       (OM3_AXI_BRESP),
+        .S_AXI_BVALID      (OM3_AXI_BVALID),
+        .S_AXI_BREADY      (OM3_AXI_BREADY),
+        .S_AXI_ARADDR      (OM3_AXI_ARADDR[`SIM_MMIO_ADDR_WIDTH-1:0]),
+        .S_AXI_ARPROT      (OM3_AXI_ARPROT),
+        .S_AXI_ARVALID     (OM3_AXI_ARVALID),
+        .S_AXI_ARREADY     (OM3_AXI_ARREADY),
+        .S_AXI_RDATA       (OM3_AXI_RDATA),
+        .S_AXI_RRESP       (OM3_AXI_RRESP),
+        .S_AXI_RVALID      (OM3_AXI_RVALID),
+        .S_AXI_RREADY      (OM3_AXI_RREADY),
+        .sim_end_req_o     (sim_end_req_o),
+        .sim_stdout_valid_o(sim_stdout_valid_o),
+        .sim_stdout_data_o (sim_stdout_data_o),
+        .sim_dump_en_o     (sim_dump_en_o)
+    );
+
     // AXI2APB桥模块例化
     axi2apb #(
         .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
@@ -533,6 +570,28 @@ module alioth_soc_top (
     wire [                    1:0] OM2_AXI_RRESP;
     wire                           OM2_AXI_RVALID;
     wire                           OM2_AXI_RREADY;
+
+    wire                           OM3_AXI_ACLK;
+    wire                           OM3_AXI_ARESETN;
+    wire [    `BUS_ADDR_WIDTH-1:0] OM3_AXI_AWADDR;
+    wire [                    2:0] OM3_AXI_AWPROT;
+    wire                           OM3_AXI_AWVALID;
+    wire                           OM3_AXI_AWREADY;
+    wire [    `BUS_DATA_WIDTH-1:0] OM3_AXI_WDATA;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] OM3_AXI_WSTRB;
+    wire                           OM3_AXI_WVALID;
+    wire                           OM3_AXI_WREADY;
+    wire [                    1:0] OM3_AXI_BRESP;
+    wire                           OM3_AXI_BVALID;
+    wire                           OM3_AXI_BREADY;
+    wire [    `BUS_ADDR_WIDTH-1:0] OM3_AXI_ARADDR;
+    wire [                    2:0] OM3_AXI_ARPROT;
+    wire                           OM3_AXI_ARVALID;
+    wire                           OM3_AXI_ARREADY;
+    wire [    `BUS_DATA_WIDTH-1:0] OM3_AXI_RDATA;
+    wire [                    1:0] OM3_AXI_RRESP;
+    wire                           OM3_AXI_RVALID;
+    wire                           OM3_AXI_RREADY;
 
     // AXI 互连模块例化
     axi_interconnect #(
@@ -684,6 +743,29 @@ module alioth_soc_top (
         .OM2_AXI_RRESP  (OM2_AXI_RRESP),
         .OM2_AXI_RVALID (OM2_AXI_RVALID),
         .OM2_AXI_RREADY (OM2_AXI_RREADY),
+
+        // Simulator MMIO AXI-Lite 接口
+        .OM3_AXI_ACLK   (OM3_AXI_ACLK),
+        .OM3_AXI_ARESETN(OM3_AXI_ARESETN),
+        .OM3_AXI_AWADDR (OM3_AXI_AWADDR),
+        .OM3_AXI_AWPROT (OM3_AXI_AWPROT),
+        .OM3_AXI_AWVALID(OM3_AXI_AWVALID),
+        .OM3_AXI_AWREADY(OM3_AXI_AWREADY),
+        .OM3_AXI_WDATA  (OM3_AXI_WDATA),
+        .OM3_AXI_WSTRB  (OM3_AXI_WSTRB),
+        .OM3_AXI_WVALID (OM3_AXI_WVALID),
+        .OM3_AXI_WREADY (OM3_AXI_WREADY),
+        .OM3_AXI_BRESP  (OM3_AXI_BRESP),
+        .OM3_AXI_BVALID (OM3_AXI_BVALID),
+        .OM3_AXI_BREADY (OM3_AXI_BREADY),
+        .OM3_AXI_ARADDR (OM3_AXI_ARADDR),
+        .OM3_AXI_ARPROT (OM3_AXI_ARPROT),
+        .OM3_AXI_ARVALID(OM3_AXI_ARVALID),
+        .OM3_AXI_ARREADY(OM3_AXI_ARREADY),
+        .OM3_AXI_RDATA  (OM3_AXI_RDATA),
+        .OM3_AXI_RRESP  (OM3_AXI_RRESP),
+        .OM3_AXI_RVALID (OM3_AXI_RVALID),
+        .OM3_AXI_RREADY (OM3_AXI_RREADY),
 
         // DM AXI-Lite接口 (Debug Module) 不连接
         .DM_AXI_AWADDR (),

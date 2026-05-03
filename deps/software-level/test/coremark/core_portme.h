@@ -1,6 +1,10 @@
 //Bob: put some macro here such that the IDE SDK do not need to specify the macro specially
+#ifndef FLAGS_STR
 #define FLAGS_STR "-O2 -fno-common -funroll-loops -finline-functions --param max-inline-insns-auto=20 -falign-functions=4 -falign-jumps=4 -falign-loops=4"
+#endif
+#ifndef PERFORMANCE_RUN
 #define PERFORMANCE_RUN 1
+#endif
 // #define ITERATIONS 10000
 
 #ifndef FESDK_CORE_PORTME_H
@@ -10,6 +14,13 @@
 #include <stddef.h>
 
 #include "../../bsp/include/xprintf.h"
+
+#ifndef COREMARK_USE_RV64_FAST_CYCLE_READ
+#define COREMARK_USE_RV64_FAST_CYCLE_READ 1
+#endif
+#ifndef COREMARK_USE_INSTRET_TIMING
+#define COREMARK_USE_INSTRET_TIMING 0
+#endif
 
 #define HAS_FLOAT 0
 #define HAS_TIME_H 1
@@ -27,7 +38,8 @@
 #define ee_size_t size_t
 #define COMPILER_FLAGS FLAGS_STR
 
-#define align_mem(x) (void *)(((ee_ptr_int)(x) + sizeof(ee_u32) - 1) & -sizeof(ee_u32))
+#define COREMARK_ALIGN_BYTES ((sizeof(ee_ptr_int) > sizeof(ee_u32)) ? sizeof(ee_ptr_int) : sizeof(ee_u32))
+#define align_mem(x) (void *)((((ee_ptr_int)(x)) + COREMARK_ALIGN_BYTES - 1) & ~((ee_ptr_int)COREMARK_ALIGN_BYTES - 1))
 
 #ifdef __GNUC__
 # define COMPILER_VERSION "GCC"__VERSION__

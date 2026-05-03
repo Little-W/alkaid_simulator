@@ -620,6 +620,8 @@ module csr (
         (raddr_i[11:0] == `CSR_CYCLEH) ? cycleh :
         (raddr_i[11:0] == `CSR_MINSTRET) ? minstret :
         (raddr_i[11:0] == `CSR_MINSTRETH) ? minstreth :
+        (raddr_i[11:0] == `CSR_INSTRET) ? minstret :
+        (raddr_i[11:0] == `CSR_INSTRETH) ? minstreth :
         (raddr_i[11:0] == `CSR_MTVEC) ? mtvec :
         (raddr_i[11:0] == `CSR_MCAUSE) ? mcause :
         (raddr_i[11:0] == `CSR_MEPC) ? mepc :
@@ -651,6 +653,8 @@ module csr (
         (clint_raddr_i[11:0] == `CSR_CYCLEH) ? cycleh :
         (clint_raddr_i[11:0] == `CSR_MINSTRET) ? minstret :
         (clint_raddr_i[11:0] == `CSR_MINSTRETH) ? minstreth :
+        (clint_raddr_i[11:0] == `CSR_INSTRET) ? minstret :
+        (clint_raddr_i[11:0] == `CSR_INSTRETH) ? minstreth :
         (clint_raddr_i[11:0] == `CSR_MTVEC) ? mtvec :
         (clint_raddr_i[11:0] == `CSR_MCAUSE) ? mcause :
         (clint_raddr_i[11:0] == `CSR_MEPC) ? mepc :

@@ -25,11 +25,22 @@ Original Author: Shay Gal-on
 #include <stdint.h>
 #include <stddef.h>
 
+#ifndef COREMARK_USE_RV64_FAST_CYCLE_READ
+#define COREMARK_USE_RV64_FAST_CYCLE_READ 1
+#endif
+#ifndef COREMARK_USE_INSTRET_TIMING
+#define COREMARK_USE_INSTRET_TIMING 0
+#endif
+
 #ifndef FLAGS_STR
 #define FLAGS_STR "-O2 -fno-common -funroll-loops -finline-functions --param max-inline-insns-auto=20 -falign-functions=4 -falign-jumps=4 -falign-loops=4"
 #endif
+#ifndef PERFORMANCE_RUN
 #define PERFORMANCE_RUN 1
+#endif
+#ifndef ITERATIONS
 #define ITERATIONS 1
+#endif
 
 /************************/
 /* Data types and settings */
@@ -38,7 +49,7 @@ Original Author: Shay Gal-on
 	Define to 1 if the platform supports floating point.
 */
 #ifndef HAS_FLOAT 
-#define HAS_FLOAT 1
+#define HAS_FLOAT 0
 #endif
 /* Configuration : HAS_TIME_H
 	Define to 1 if platform has the time.h header file,
@@ -101,12 +112,17 @@ typedef signed int ee_s32;
 typedef double ee_f32;
 typedef unsigned char ee_u8;
 typedef unsigned int ee_u32;
-typedef ee_u32 ee_ptr_int;
+typedef uintptr_t ee_ptr_int;
 typedef size_t ee_size_t;
 /* align_mem :
-	This macro is used to align an offset to point to a 32b value. It is used in the Matrix algorithm to initialize the input memory blocks.
+	Align work buffers to the native pointer width so RV64 list nodes and matrix
+	buffers do not start at a 4 mod 8 address.
 */
-#define align_mem(x) (void *)(4 + (((ee_ptr_int)(x) - 1) & ~3))
+#define COREMARK_ALIGN_BYTES \
+    ((sizeof(ee_ptr_int) > sizeof(ee_u32)) ? sizeof(ee_ptr_int) : sizeof(ee_u32))
+#define align_mem(x)                                                     \
+    (void *)((((ee_ptr_int)(x)) + COREMARK_ALIGN_BYTES - 1)             \
+             & ~((ee_ptr_int)COREMARK_ALIGN_BYTES - 1))
 
 /* Configuration : SEED_METHOD
 	Defines method to get seed values that cannot be computed at compile time.
@@ -191,8 +207,6 @@ typedef struct CORE_PORTABLE_S {
 /* target specific init/fini */
 void portable_init(core_portable *p, int *argc, char *argv[]);
 void portable_fini(core_portable *p);
-void rt_fkprintf(const char *fmt, ...);
-
 #if !defined(PROFILE_RUN) && !defined(PERFORMANCE_RUN) && !defined(VALIDATION_RUN)
 #if (TOTAL_DATA_SIZE==1200)
 #define PROFILE_RUN 1

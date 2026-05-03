@@ -38,6 +38,7 @@ __STATIC_FORCEINLINE void __ECALL(void)
 }
 
 uint64_t get_cycle_value();
+uint64_t get_instret_value();
 
 #ifdef SIMULATION
 #define set_test_pass() asm("csrrwi x0, sstatus, 0x3")

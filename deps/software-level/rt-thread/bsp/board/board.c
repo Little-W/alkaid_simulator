@@ -108,3 +108,15 @@ void rt_hw_board_init(void)
     rt_components_board_init();
 #endif
 }
+
+#ifdef RT_USING_FINSH
+int rt_hw_console_getchar(void)
+{
+    if (UART0->LSR & 0x1)
+    {
+        return uart_read(UART0);
+    }
+
+    return -1;
+}
+#endif

@@ -1,6 +1,3 @@
-`define verilator5
-`define verilator5
-`define DISABLE_TIMEOUT
 `timescale 1 ns / 1 ps
 
 `include "defines.svh"
@@ -47,9 +44,6 @@ module tb_top (
     output uart_tx,
     input  uart_rx
 );
-
-    localparam [31:0] SIM_END_ADDR = 32'hE0000000;
-
     // 通用寄存器访问 - 仅用于错误信息显示
     wire [31:0] x3 = alkaid_soc_top_0.u_core.u_gpr.regs[3];
     // 添加通用寄存器监控 - 用于结果判断
@@ -61,6 +55,16 @@ module tb_top (
     wire timer_irq = alkaid_soc_top_0.u_clint.timer_irq;
     wire [10:0] irq_sources = alkaid_soc_top_0.u_plic.irq_sources;  // 修改为11位
     wire irq_valid = alkaid_soc_top_0.u_plic.irq_valid;
+    wire [31:0] gpio0_in = 32'b0;
+    wire [31:0] gpio1_in = 32'b0;
+    wire [31:0] gpio0_out;
+    wire [31:0] gpio0_dir;
+    wire [31:0] gpio1_out;
+    wire [31:0] gpio1_dir;
+    wire        sim_end_req;
+    wire        sim_stdout_valid;
+    wire [7:0]  sim_stdout_data;
+    wire        sim_dump_en;
 
 
     integer r;
@@ -99,7 +103,7 @@ module tb_top (
 
 `ifdef ENABLE_DUMP_EN
     reg dump_en_reg;
-    assign dump_en = dump_en_reg;
+    assign dump_en = dump_en_reg || sim_dump_en;
 
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -171,12 +175,18 @@ module tb_top (
             pc_last      <= 32'b0;
             pc_stuck_cnt <= 8'b0;
         end else begin
-            if (alkaid_soc_top_0.M1_AXI_AWVALID && alkaid_soc_top_0.M1_AXI_AWADDR == SIM_END_ADDR) begin
+            if (sim_stdout_valid) begin
+                $write("%c", sim_stdout_data);
+                $fflush();
+            end
+            if (sim_end_req) begin
                 $display("Simulation end requested by software.");
                 $finish;
             end
 
-            // PC stuck detection: if PC does not change for 100 cycles, terminate simulation
+`ifndef ENABLE_UART_SIM
+            // PC stuck detection is useful for short baremetal tests, but it
+            // falsely triggers on long-running RTT/CoreMark loops under UART sim.
             if (pc == pc_last) begin
                 pc_stuck_cnt <= pc_stuck_cnt + 1'b1;
             end else begin
@@ -189,6 +199,10 @@ module tb_top (
                 $display("PC value when stuck: 0x%08x", pc_last);
                 $finish;
             end
+`else
+            pc_stuck_cnt <= 8'b0;
+            pc_last      <= pc;
+`endif
         end
     end
 
@@ -370,98 +384,20 @@ module tb_top (
         .clk            (clk),
         .rst_n          (rst_n),
         .low_speed_clk_i(lfextclk),
+        .gpio0_in_i     (gpio0_in),
+        .gpio0_out_o    (gpio0_out),
+        .gpio0_dir_o    (gpio0_dir),
+        .gpio1_in_i     (gpio1_in),
+        .gpio1_out_o    (gpio1_out),
+        .gpio1_dir_o    (gpio1_dir),
         // UART端口连接
         .uart0_txd_o    (uart_tx),
-        .uart0_rxd_i    (uart_rx)
+        .uart0_rxd_i    (uart_rx),
+        .sim_end_req_o  (sim_end_req),
+        .sim_stdout_valid_o(sim_stdout_valid),
+        .sim_stdout_data_o(sim_stdout_data),
+        .sim_dump_en_o  (sim_dump_en)
     );
 
-    // 添加可选的寄存器调试输出功能
-`ifdef DEBUG_DISPLAY_REGS
-    // 监控GPR寄存器写入
-    wire        write_gpr_reg = alkaid_soc_top_0.u_core.u_gpr.we_i;
-    wire [ 4:0] write_gpr_addr = alkaid_soc_top_0.u_core.u_gpr.waddr_i;
-
-    // 监控CSR寄存器写入
-    wire        write_csr_reg = alkaid_soc_top_0.u_core.u_csr.we_i;
-    wire [31:0] write_csr_addr = alkaid_soc_top_0.u_core.u_csr.waddr_i;
-
-    always @(posedge clk) begin
-        if (write_gpr_reg && (write_gpr_addr == 5'd31)) begin
-            $display("\n");
-            $display("GPR Register Status:");
-            for (r = 0; r < 32; r = r + 1)
-            $display("x%2d = 0x%x", r, alkaid_soc_top_0.u_core.u_gpr.regs[r]);
-        end else if (write_csr_reg && (write_csr_addr[11:0] == 12'hc00)) begin
-            $display("\n");
-            $display("CSR Register Status:");
-            $display("cycle = 0x%x", alkaid_soc_top_0.u_core.u_csr.cycle[31:0]);
-            $display("cycleh = 0x%x", alkaid_soc_top_0.u_core.u_csr.cycle[63:32]);
-            $display("mtvec = 0x%x", alkaid_soc_top_0.u_core.u_csr.mtvec);
-            $display("mstatus = 0x%x", alkaid_soc_top_0.u_core.u_csr.mstatus);
-            $display("mepc = 0x%x", alkaid_soc_top_0.u_core.u_csr.mepc);
-            $display("mie = 0x%x", alkaid_soc_top_0.u_core.u_csr.mie);
-            $display("mcause = 0x%x", alkaid_soc_top_0.u_core.u_csr.mcause);
-            $display("mscratch = 0x%x", alkaid_soc_top_0.u_core.u_csr.mscratch);
-        end
-    end
-`endif
-
-`ifdef ENABLE_IRQ_MONITOR
-    // 监控swi变化并打印pc和cycle
-    reg swi_last;
-    always @(posedge clk) begin
-        if (!rst_n) begin
-            swi_last <= 1'b0;
-        end else begin
-            if (swi != swi_last) begin
-                $display("------------------------------------------------------------");
-                $display("swi changed to %b at pc=0x%08x, cycle=%0d", swi, pc, cycle);
-                $display("------------------------------------------------------------");
-                swi_last <= swi;
-            end
-        end
-    end
-
-    // 监控timer_irq变化并打印pc和cycle
-    reg timer_irq_last;
-    always @(posedge clk) begin
-        if (!rst_n) begin
-            timer_irq_last <= 1'b0;
-        end else begin
-            if (timer_irq != timer_irq_last) begin
-                $display("------------------------------------------------------------");
-                $display("timer_irq changed to %b at pc=0x%08x, cycle=%0d", timer_irq, pc, cycle);
-                $display("------------------------------------------------------------");
-                timer_irq_last <= timer_irq;
-            end
-        end
-    end
-`endif
-
-`ifdef ENABLE_EXT_IRQ_MONITOR
-    // 监控irq_sources和irq_valid变化
-    reg [10:0] irq_sources_last;  // 修改为11位
-    reg        irq_valid_last;
-    always @(posedge clk) begin
-        if (!rst_n) begin
-            irq_sources_last <= 11'b0;  // 修改为11位
-            irq_valid_last   <= 1'b0;
-        end else begin
-            if (irq_sources != irq_sources_last) begin
-                $display("------------------------------------------------------------");
-                $display("irq_sources changed to %b at pc=0x%08x, cycle=%0d", irq_sources, pc,
-                         cycle);
-                $display("------------------------------------------------------------");
-                irq_sources_last <= irq_sources;
-            end
-            if (irq_valid != irq_valid_last) begin
-                $display("------------------------------------------------------------");
-                $display("irq_valid changed to %b at pc=0x%08x, cycle=%0d", irq_valid, pc, cycle);
-                $display("------------------------------------------------------------");
-                irq_valid_last <= irq_valid;
-            end
-        end
-    end
-
-`endif
+`include "tb_debug_hooks.svh"
 endmodule

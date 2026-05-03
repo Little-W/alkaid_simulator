@@ -61,14 +61,14 @@ typedef ee_s32(*list_cmp)(list_data *a, list_data *b, core_results *res);
 list_head *core_list_mergesort(list_head *list, list_cmp cmp, core_results *res);
 
 ee_s16 calc_func(ee_s16 *pdata, core_results *res) {
-	ee_s16 data=*pdata;
+	ee_u16 data=(ee_u16)(*pdata);
 	ee_s16 retval;
-	ee_u8 optype=(data>>7) & 1; /* bit 7 indicates if the function result has been cached */
+	ee_u8 optype=(ee_u8)((data >> 7) & 1U); /* bit 7 indicates if the function result has been cached */
 	if (optype) /* if cached, use cache */
-		return (data & 0x007f);
+		return (ee_s16)(data & 0x007fU);
 	else { /* otherwise calculate and cache the result */
-		ee_s16 flag=data & 0x7; /* bits 0-2 is type of function to perform */
-		ee_s16 dtype=((data>>3) & 0xf); /* bits 3-6 is specific data for the operation */
+		ee_u8 flag=(ee_u8)(data & 0x7U); /* bits 0-2 is type of function to perform */
+		ee_s16 dtype=(ee_s16)((data >> 3) & 0x0fU); /* bits 3-6 is specific data for the operation */
 		dtype |= dtype << 4; /* replicate the lower 4 bits to get an 8b value */
 		switch (flag) {
 			case 0:
@@ -87,9 +87,9 @@ ee_s16 calc_func(ee_s16 *pdata, core_results *res) {
 				retval=data;
 				break;
 		}
-		res->crc=crcu16(retval,res->crc);
-		retval &= 0x007f; 
-		*pdata = (data & 0xff00) | 0x0080 | retval; /* cache the result */
+		res->crc=crcu16((ee_u16)retval,res->crc);
+		retval = (ee_s16)((ee_u16)retval & 0x007fU);
+		*pdata = (ee_s16)((data & 0xff00U) | 0x0080U | (ee_u16)retval); /* cache the result */
 		return retval;
 	}
 }
@@ -111,8 +111,10 @@ ee_s32 cmp_complex(list_data *a, list_data *b, core_results *res) {
 */
 ee_s32 cmp_idx(list_data *a, list_data *b, core_results *res) {
 	if (res==NULL) {
-		a->data16 = (a->data16 & 0xff00) | (0x00ff & (a->data16>>8));
-		b->data16 = (b->data16 & 0xff00) | (0x00ff & (b->data16>>8));
+		ee_u16 a_data = (ee_u16)a->data16;
+		ee_u16 b_data = (ee_u16)b->data16;
+		a->data16 = (ee_s16)((a_data & 0xff00U) | ((a_data >> 8) & 0x00ffU));
+		b->data16 = (ee_s16)((b_data & 0xff00U) | ((b_data >> 8) & 0x00ffU));
 	}
 	return a->idx - b->idx;
 }

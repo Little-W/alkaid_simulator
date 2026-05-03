@@ -12,6 +12,7 @@
 /-------------------------------------------------------------------------*/
 
 #include "../include/xprintf.h"
+#include "../include/sim_ctrl.h"
 #include "../include/uart.h"
 #include "../include/sys_defs.h"
 
@@ -21,6 +22,10 @@
 void (*xfunc_out)(unsigned char);	/* Pointer to the output stream */
 static char *outptr;
 
+#ifndef XPRINTF_USE_UART0_STDOUT
+#define XPRINTF_USE_UART0_STDOUT 0
+#endif
+
 /*----------------------------------------------*/
 /* Put a character                              */
 /*----------------------------------------------*/
@@ -29,12 +34,17 @@ void xputc (char c)
 {
 	if (_CR_CRLF && c == '\n') xputc('\r');		/* CR -> CRLF */
 
+	/* In this BSP, xprintf is only used for immediate console output.
+	   Prefer the registered output hook first to avoid the buffer-pointer path. */
+	if (xfunc_out) {
+		xfunc_out((unsigned char)c);
+		return;
+	}
+
 	if (outptr) {
 		*outptr++ = (unsigned char)c;
 		return;
 	}
-
-	if (xfunc_out) xfunc_out((unsigned char)c);
 }
 
 
@@ -207,7 +217,15 @@ static void uart_putchar(unsigned char c) {
     uart_write((UART_TypeDef *)UART0_BASE, c);
 }
 
+static void sim_putchar(unsigned char c) {
+    *(volatile int *)SIM_STDOUT_REG = c;
+}
+
 // 初始化xprintf重定向到UART
 void xprintf_uart_init(void) {
+#if XPRINTF_USE_UART0_STDOUT
     xdev_out(uart_putchar);
+#else
+    xdev_out(sim_putchar);
+#endif
 }

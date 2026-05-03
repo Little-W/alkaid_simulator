@@ -2,15 +2,36 @@
 
 #include "../include/utils.h"
 
+static uint64_t read_cycle_counter(void)
+{
+#if __riscv_xlen == 64
+    return (uint64_t)read_csr(cycle);
+#else
+    uint64_t cycle = (uint64_t)read_csr(cycle);
+    cycle += (uint64_t)(read_csr(cycleh)) << 32;
+    return cycle;
+#endif
+}
+
+static uint64_t read_instret_counter(void)
+{
+#if __riscv_xlen == 64
+    return (uint64_t)read_csr(instret);
+#else
+    uint64_t instret = (uint64_t)read_csr(instret);
+    instret += (uint64_t)(read_csr(instreth)) << 32;
+    return instret;
+#endif
+}
 
 uint64_t get_cycle_value()
 {
-    uint64_t cycle;
+    return read_cycle_counter();
+}
 
-    cycle = read_csr(cycle);
-    cycle += (uint64_t)(read_csr(cycleh)) << 32;
-
-    return cycle;
+uint64_t get_instret_value()
+{
+    return read_instret_counter();
 }
 
 void busy_wait(uint32_t us)

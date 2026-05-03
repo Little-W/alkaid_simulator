@@ -180,6 +180,20 @@ int finsh_getchar(void)
 
     while (rt_device_read(device, -1, &ch, 1) != 1)
     {
+#ifdef ARCH_CPU_64BIT
+        if (device == rt_console_get_device())
+        {
+            extern int rt_hw_console_getchar(void);
+            int polled_ch = rt_hw_console_getchar();
+
+            if (polled_ch >= 0)
+            {
+                return polled_ch;
+            }
+
+            continue;
+        }
+#endif
         rt_sem_take(&shell->rx_sem, RT_WAITING_FOREVER);
         if (shell->device != device)
         {

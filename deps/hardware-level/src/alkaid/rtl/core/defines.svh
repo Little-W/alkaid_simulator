@@ -171,6 +171,8 @@
 `define CSR_TIMEH 12'hC81   // 时间计数器高32位
 `define CSR_CYCLE 12'hC00   // 周期计数器低32位
 `define CSR_CYCLEH 12'hC80   // 周期计数器高32位
+`define CSR_INSTRET 12'hC02   // 指令计数器低32位
+`define CSR_INSTRETH 12'hC82   // 指令计数器高32位
 
 // 机器模式计数器CSR地址 (Machine Counter CSRs)
 `define CSR_MCYCLE 12'hB00   // 机器模式周期计数器低32位
@@ -373,7 +375,7 @@
 `define MISA_Y_SUPPORT 1'b0  // 保留
 `define MISA_Z_SUPPORT 1'b0  // 保留
 
-`define CLINT_AXI_DATA_WIDTH 32
+`define CLINT_AXI_DATA_WIDTH `BUS_DATA_WIDTH
 `define CLINT_AXI_ADDR_WIDTH 16
 
 // CLINT寄存器地址（RISC-V官方推荐）

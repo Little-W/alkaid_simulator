@@ -19,8 +19,9 @@ Original Author: Shay Gal-on
 #include <stdio.h>
 #include <stdlib.h>
 #include <rtthread.h>
+#include <rthw.h>
 #include "coremark.h"
-#include "utils.h"
+#include "platform.h"
 
 #if VALIDATION_RUN
 	volatile ee_s32 seed1_volatile=0x3415;
@@ -37,9 +38,48 @@ Original Author: Shay Gal-on
 	volatile ee_s32 seed2_volatile=0x8;
 	volatile ee_s32 seed3_volatile=0x8;
 #endif
-	volatile ee_s32 seed4_volatile=ITERATIONS;
-	volatile ee_s32 seed5_volatile=0;
+volatile ee_s32 seed4_volatile=ITERATIONS;
+volatile ee_s32 seed5_volatile=0;
 static CORE_TICKS t0, t1;
+#ifdef COREMARK_IRQ_DIAG
+static rt_tick_t coremark_tick_start, coremark_tick_stop;
+#endif
+#ifdef COREMARK_TIMING_DISABLE_INTERRUPTS
+static rt_base_t coremark_irq_level;
+#endif
+
+static CORE_TICKS coremark_cycle_value(void)
+{
+#if COREMARK_USE_RV64_FAST_CYCLE_READ && (__riscv_xlen == 64)
+    return (CORE_TICKS)read_csr(cycle);
+#elif __riscv_xlen == 64
+    return (CORE_TICKS)read_csr(cycle);
+#else
+    CORE_TICKS cycle = (CORE_TICKS)read_csr(cycle);
+    cycle += ((CORE_TICKS)read_csr(cycleh)) << 32;
+    return cycle;
+#endif
+}
+
+static CORE_TICKS coremark_instret_value(void)
+{
+#if __riscv_xlen == 64
+    return (CORE_TICKS)read_csr(instret);
+#else
+    CORE_TICKS instret = (CORE_TICKS)read_csr(instret);
+    instret += ((CORE_TICKS)read_csr(instreth)) << 32;
+    return instret;
+#endif
+}
+
+static CORE_TICKS coremark_time_value(void)
+{
+#if COREMARK_USE_INSTRET_TIMING
+    return coremark_instret_value();
+#else
+    return coremark_cycle_value();
+#endif
+}
 
 
 /* Function : start_time
@@ -50,7 +90,13 @@ static CORE_TICKS t0, t1;
 */
 void start_time(void)
 {
-  t0 = get_cycle_value();
+#ifdef COREMARK_IRQ_DIAG
+  coremark_tick_start = rt_tick_get();
+#endif
+#ifdef COREMARK_TIMING_DISABLE_INTERRUPTS
+  coremark_irq_level = rt_hw_interrupt_disable();
+#endif
+  t0 = coremark_time_value();
 }
 /* Function : stop_time
 	This function will be called right after ending the timed portion of the benchmark.
@@ -60,7 +106,13 @@ void start_time(void)
 */
 void stop_time(void)
 {
-  t1 = get_cycle_value();
+  t1 = coremark_time_value();
+#ifdef COREMARK_TIMING_DISABLE_INTERRUPTS
+  rt_hw_interrupt_enable(coremark_irq_level);
+#endif
+#ifdef COREMARK_IRQ_DIAG
+  coremark_tick_stop = rt_tick_get();
+#endif
 }
 /* Function : get_time
 	Return an abstract "ticks" number that signifies time on the system.
@@ -108,5 +160,12 @@ void portable_init(core_portable *p, int *argc, char *argv[])
 */
 void portable_fini(core_portable *p)
 {
+#ifdef COREMARK_IRQ_DIAG
+	ee_printf("RT-Thread ticks during timed run : %u\n",
+	          (unsigned)(coremark_tick_stop - coremark_tick_start));
+#endif
+#ifdef COREMARK_TIMING_DISABLE_INTERRUPTS
+	ee_printf("CoreMark timing excluded RT-Thread interrupts.\n");
+#endif
 	p->portable_id=0;
 }
