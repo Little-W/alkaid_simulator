@@ -46,13 +46,15 @@ module ifu_axi_master #(
     output wire                        inst_valid_o,  // 指令有效信号输出
     output wire                        pc_stall_o,    // PC暂停信号输出
 
-    // AXI-Lite读地址通道
+    // AXI读地址通道
+    output wire [ID_WIDTH-1:0]             M_AXI_ARID,
     output wire [C_M_AXI_ADDR_WIDTH-1:0] M_AXI_ARADDR,
     output wire [                   2:0] M_AXI_ARPROT,
     output wire                          M_AXI_ARVALID,
     input  wire                          M_AXI_ARREADY,
 
-    // AXI-Lite读数据通道
+    // AXI读数据通道
+    input  wire [ID_WIDTH-1:0]             M_AXI_RID,
     input  wire [C_M_AXI_DATA_WIDTH-1:0] M_AXI_RDATA,
     input  wire [                   1:0] M_AXI_RRESP,
     input  wire                          M_AXI_RVALID,
@@ -146,7 +148,8 @@ module ifu_axi_master #(
 
     // 同一周期响应或FIFO头部批次与当前批次匹配，才认为是当前批次响应
     assign resp_batch_match = same_cycle_resp ||
-                              (!req_id_fifo_empty && req_id_fifo_top == arid_reg);
+                              (!req_id_fifo_empty && req_id_fifo_top == M_AXI_RID &&
+                               M_AXI_RID == M_AXI_ARID);
 
     assign valid_resp = read_hsked && resp_batch_match;
     assign resp_addr = (!addr_fifo_empty) ? addr_fifo[addr_rd_ptr] :
@@ -158,7 +161,8 @@ module ifu_axi_master #(
                         req_id_fifo_full || !inst_fifo_empty;
 
     // 同一周期响应检测
-    assign same_cycle_resp = M_AXI_ARVALID && M_AXI_ARREADY && resp_accept && req_id_fifo_empty;
+    assign same_cycle_resp = M_AXI_ARVALID && M_AXI_ARREADY && resp_accept &&
+                             req_id_fifo_empty && (M_AXI_RID == M_AXI_ARID);
 
     // 推入条件：收到有效地址响应且RID匹配且不是同一周期响应且FIFO未满
     assign push_addr_fifo = M_AXI_ARVALID && M_AXI_ARREADY && !same_cycle_resp && !addr_fifo_full;
@@ -189,6 +193,7 @@ module ifu_axi_master #(
 
     // I/O连接
     // 读地址通道
+    assign M_AXI_ARID = {1'b0, arid_reg[ID_WIDTH-2:0]};
     assign M_AXI_ARADDR = pc_i;  // 直接使用PC指针作为地址
     assign M_AXI_ARPROT = 3'h0;
     assign M_AXI_ARVALID = !stall_axi_i && !addr_fifo_full && !req_id_fifo_full && inst_fifo_empty;
@@ -297,7 +302,7 @@ module ifu_axi_master #(
             // 请求批次FIFO管理：不受jump_flag_i控制
             case (req_id_fifo_op)
                 2'b10: begin  // 只推入
-                    req_id_fifo[req_id_wr_ptr] <= arid_reg;
+                    req_id_fifo[req_id_wr_ptr] <= M_AXI_ARID;
                     req_id_wr_ptr <= req_id_wr_ptr + 1'd1;
                     if (req_id_wr_ptr == REQ_ID_FIFO_DEPTH - 1) req_id_wr_ptr <= 0;
                     req_id_fifo_count <= req_id_fifo_count + 1'd1;
@@ -310,7 +315,7 @@ module ifu_axi_master #(
                     end
                 end
                 2'b11: begin  // 同时推入和弹出
-                    req_id_fifo[req_id_wr_ptr] <= arid_reg;
+                    req_id_fifo[req_id_wr_ptr] <= M_AXI_ARID;
                     req_id_wr_ptr <= req_id_wr_ptr + 1'd1;
                     if (req_id_wr_ptr == REQ_ID_FIFO_DEPTH - 1) req_id_wr_ptr <= 0;
                     req_id_rd_ptr <= req_id_rd_ptr + 1'd1;

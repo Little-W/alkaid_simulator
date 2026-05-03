@@ -189,6 +189,7 @@ module exu (
     // misaligned_fetch信号输出
     output wire                     misaligned_fetch_o,
     // AXI-Lite接口
+    output wire [`BUS_ID_WIDTH-1:0] M_AXI_AWID,
     output wire [`BUS_ADDR_WIDTH-1:0]              M_AXI_AWADDR,
     output wire [ 2:0]              M_AXI_AWPROT,
     output wire                     M_AXI_AWVALID,
@@ -199,15 +200,18 @@ module exu (
     output wire                     M_AXI_WVALID,
     input  wire                     M_AXI_WREADY,
 
+    input  wire [`BUS_ID_WIDTH-1:0] M_AXI_BID,
     input  wire [1:0]               M_AXI_BRESP,
     input  wire                     M_AXI_BVALID,
     output wire                     M_AXI_BREADY,
 
+    output wire [`BUS_ID_WIDTH-1:0] M_AXI_ARID,
     output wire [`BUS_ADDR_WIDTH-1:0]              M_AXI_ARADDR,
     output wire [ 2:0]              M_AXI_ARPROT,
     output wire                     M_AXI_ARVALID,
     input  wire                     M_AXI_ARREADY,
 
+    input  wire [`BUS_ID_WIDTH-1:0] M_AXI_RID,
     input  wire [`BUS_DATA_WIDTH-1:0]              M_AXI_RDATA,
     input  wire [ 1:0]              M_AXI_RRESP,
     input  wire                     M_AXI_RVALID,
@@ -293,6 +297,7 @@ module exu (
         .commit_id_o   (lsu_commit_id_o),
 
         // AXI-Lite接口连接
+        .M_AXI_AWID   (M_AXI_AWID),
         .M_AXI_AWADDR (M_AXI_AWADDR),
         .M_AXI_AWPROT (M_AXI_AWPROT),
         .M_AXI_AWVALID(M_AXI_AWVALID),
@@ -301,13 +306,16 @@ module exu (
         .M_AXI_WSTRB  (M_AXI_WSTRB),
         .M_AXI_WVALID (M_AXI_WVALID),
         .M_AXI_WREADY (M_AXI_WREADY),
+        .M_AXI_BID    (M_AXI_BID),
         .M_AXI_BRESP  (M_AXI_BRESP),
         .M_AXI_BVALID (M_AXI_BVALID),
         .M_AXI_BREADY (M_AXI_BREADY),
+        .M_AXI_ARID   (M_AXI_ARID),
         .M_AXI_ARADDR (M_AXI_ARADDR),
         .M_AXI_ARPROT (M_AXI_ARPROT),
         .M_AXI_ARVALID(M_AXI_ARVALID),
         .M_AXI_ARREADY(M_AXI_ARREADY),
+        .M_AXI_RID    (M_AXI_RID),
         .M_AXI_RDATA  (M_AXI_RDATA),
         .M_AXI_RRESP  (M_AXI_RRESP),
         .M_AXI_RVALID (M_AXI_RVALID),

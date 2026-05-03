@@ -78,6 +78,7 @@ module exu_lsu #(
 
     // AXI-Lite Master接口
     // 写地址通道
+    output wire [  C_M_AXI_ID_WIDTH-1:0] M_AXI_AWID,
     output wire [  C_M_AXI_ADDR_WIDTH-1:0] M_AXI_AWADDR,
     output wire [                     2:0] M_AXI_AWPROT,
     output wire                            M_AXI_AWVALID,
@@ -90,17 +91,20 @@ module exu_lsu #(
     input  wire                            M_AXI_WREADY,
 
     // 写响应通道
+    input  wire [C_M_AXI_ID_WIDTH-1:0] M_AXI_BID,
     input  wire [                    1:0] M_AXI_BRESP,
     input  wire                           M_AXI_BVALID,
     output wire                           M_AXI_BREADY,
 
     // 读地址通道
+    output wire [  C_M_AXI_ID_WIDTH-1:0] M_AXI_ARID,
     output wire [  C_M_AXI_ADDR_WIDTH-1:0] M_AXI_ARADDR,
     output wire [                     2:0] M_AXI_ARPROT,
     output wire                            M_AXI_ARVALID,
     input  wire                            M_AXI_ARREADY,
 
     // 读数据通道
+    input  wire [ C_M_AXI_ID_WIDTH-1:0] M_AXI_RID,
     input  wire [ C_M_AXI_DATA_WIDTH-1:0] M_AXI_RDATA,
     input  wire [                   1:0] M_AXI_RRESP,
     input  wire                          M_AXI_RVALID,
@@ -244,8 +248,9 @@ module exu_lsu #(
     // AXI请求相关寄存器
     wire [`BUS_DATA_WIDTH-1:0] axi_read_data;
 
-    // FIFO相关参数定义
-    localparam FIFO_DEPTH = 4;
+    // AXI ID 0xxx 留给 IFU，1xxx 留给 LSU。
+    localparam int LSU_LOCAL_ID_WIDTH = C_M_AXI_ID_WIDTH - 1;
+    localparam int FIFO_DEPTH = (1 << LSU_LOCAL_ID_WIDTH);
     localparam FIFO_PTR_WIDTH = $clog2(FIFO_DEPTH);
     localparam FIFO_CNT_WIDTH = $clog2(FIFO_DEPTH + 1);
 
@@ -254,11 +259,14 @@ module exu_lsu #(
     reg [FIFO_PTR_WIDTH-1:0] read_fifo_rd_ptr;
     reg [FIFO_CNT_WIDTH-1:0] read_fifo_count;
     reg  [            1:0] read_fifo_op;    // FIFO操作码：00-无操作，01-只弹出，10-只推入，11-同时推入弹出
+    reg read_fifo_valid[0:FIFO_DEPTH-1];
 
     // 写通道和响应状态
     reg store_aw_done_r;
     reg store_w_done_r;
     reg [FIFO_CNT_WIDTH-1:0] write_resp_count;
+    reg [FIFO_PTR_WIDTH-1:0] write_id_wr_ptr;
+    reg write_id_valid[0:FIFO_DEPTH-1];
 
     // 读取请求FIFO数组 - 改为reg类型
     reg read_fifo_mem_op_lb[0:FIFO_DEPTH-1];
@@ -281,14 +289,22 @@ module exu_lsu #(
     wire read_fifo_rd_allow;  // 允许读取
 
     // FIFO状态计算 - 使用计数器
+    wire [FIFO_PTR_WIDTH-1:0] read_resp_ptr = M_AXI_RID[FIFO_PTR_WIDTH-1:0];
+    wire [FIFO_PTR_WIDTH-1:0] write_resp_ptr = M_AXI_BID[FIFO_PTR_WIDTH-1:0];
+    wire read_alloc_blocked = read_fifo_valid[read_fifo_wr_ptr];
+    wire write_alloc_blocked = write_id_valid[write_id_wr_ptr];
+
+    wire lsu_rid_match = M_AXI_RID[C_M_AXI_ID_WIDTH-1] && read_fifo_valid[read_resp_ptr];
+    wire lsu_bid_match = M_AXI_BID[C_M_AXI_ID_WIDTH-1] && write_id_valid[write_resp_ptr];
+
     assign read_fifo_empty     = (read_fifo_count == {FIFO_CNT_WIDTH{1'b0}});
-    assign read_fifo_full      = (read_fifo_count == FIFO_DEPTH[FIFO_CNT_WIDTH-1:0]);
+    assign read_fifo_full      = (read_fifo_count == FIFO_DEPTH[FIFO_CNT_WIDTH-1:0]) || read_alloc_blocked;
     assign write_resp_empty    = (write_resp_count == {FIFO_CNT_WIDTH{1'b0}});
-    assign write_resp_full     = (write_resp_count == FIFO_DEPTH[FIFO_CNT_WIDTH-1:0]);
+    assign write_resp_full     = (write_resp_count == FIFO_DEPTH[FIFO_CNT_WIDTH-1:0]) || write_alloc_blocked;
 
     // FIFO保护机制
     assign read_fifo_wr_allow  = !read_fifo_full;
-    assign read_fifo_rd_allow  = !read_fifo_empty;
+    assign read_fifo_rd_allow  = !read_fifo_empty && lsu_rid_match;
 
     // 生成请求有效信号
     wire store_in_progress     = store_aw_done_r || store_w_done_r;
@@ -326,7 +342,7 @@ module exu_lsu #(
 
     wire write_aw_accepted = M_AXI_AWVALID && M_AXI_AWREADY;
     wire write_w_accepted = M_AXI_WVALID && M_AXI_WREADY;
-    wire write_resp_accepted = M_AXI_BVALID && M_AXI_BREADY && !write_resp_empty;
+    wire write_resp_accepted = M_AXI_BVALID && M_AXI_BREADY && !write_resp_empty && lsu_bid_match;
     assign write_req_accepted = write_req_valid &&
                                 (store_aw_done_r || write_aw_accepted) &&
                                 (store_w_done_r || write_w_accepted);
@@ -335,23 +351,23 @@ module exu_lsu #(
     wire reg_write_valid_set;
     wire reg_write_valid_nxt;
 
-    assign reg_write_valid_set = axi_rready & M_AXI_RVALID;
+    assign reg_write_valid_set = read_fifo_rd_en;
     assign reg_write_valid_nxt = reg_write_valid_set;
 
     // 直接从AXI读取数据
     assign axi_read_data       = M_AXI_RDATA;
 
     // 从FIFO中获取当前处理的请求信息 - 使用effective信号
-    wire [`MEM_OFFSET_WIDTH-1:0] curr_mem_addr_index = same_cycle_response ? issue_mem_addr_index : read_fifo_mem_addr_index[read_fifo_rd_ptr];
-    wire curr_mem_op_lb = same_cycle_response ? issue_mem_op_lb_i : read_fifo_mem_op_lb[read_fifo_rd_ptr];
-    wire curr_mem_op_lh = same_cycle_response ? issue_mem_op_lh_i : read_fifo_mem_op_lh[read_fifo_rd_ptr];
-    wire curr_mem_op_lw = same_cycle_response ? issue_mem_op_lw_i : read_fifo_mem_op_lw[read_fifo_rd_ptr];
-    wire curr_mem_op_ld = same_cycle_response ? issue_mem_op_ld_i : read_fifo_mem_op_ld[read_fifo_rd_ptr];
-    wire curr_mem_op_lbu = same_cycle_response ? issue_mem_op_lbu_i : read_fifo_mem_op_lbu[read_fifo_rd_ptr];
-    wire curr_mem_op_lhu = same_cycle_response ? issue_mem_op_lhu_i : read_fifo_mem_op_lhu[read_fifo_rd_ptr];
-    wire curr_mem_op_lwu = same_cycle_response ? issue_mem_op_lwu_i : read_fifo_mem_op_lwu[read_fifo_rd_ptr];
-    wire [`REG_ADDR_WIDTH-1:0] curr_rd_addr = same_cycle_response ? issue_rd_addr_i : read_fifo_rd_addr[read_fifo_rd_ptr];
-    wire [`COMMIT_ID_WIDTH-1:0] curr_commit_id = same_cycle_response ? issue_commit_id_i : read_fifo_commit_id[read_fifo_rd_ptr];
+    wire [`MEM_OFFSET_WIDTH-1:0] curr_mem_addr_index = read_fifo_mem_addr_index[read_resp_ptr];
+    wire curr_mem_op_lb = read_fifo_mem_op_lb[read_resp_ptr];
+    wire curr_mem_op_lh = read_fifo_mem_op_lh[read_resp_ptr];
+    wire curr_mem_op_lw = read_fifo_mem_op_lw[read_resp_ptr];
+    wire curr_mem_op_ld = read_fifo_mem_op_ld[read_resp_ptr];
+    wire curr_mem_op_lbu = read_fifo_mem_op_lbu[read_resp_ptr];
+    wire curr_mem_op_lhu = read_fifo_mem_op_lhu[read_resp_ptr];
+    wire curr_mem_op_lwu = read_fifo_mem_op_lwu[read_resp_ptr];
+    wire [`REG_ADDR_WIDTH-1:0] curr_rd_addr = read_fifo_rd_addr[read_resp_ptr];
+    wire [`COMMIT_ID_WIDTH-1:0] curr_commit_id = read_fifo_commit_id[read_resp_ptr];
 
     // 字节加载数据的与或逻辑
     wire [6:0] load_shift_bits = curr_mem_addr_index * 8;
@@ -481,6 +497,7 @@ module exu_lsu #(
             read_fifo_count  <= {FIFO_CNT_WIDTH{1'b0}};
             // 重置所有读FIFO条目
             for (int i = 0; i < FIFO_DEPTH; i++) begin
+                read_fifo_valid[i]          <= 1'b0;
                 read_fifo_mem_op_lb[i]      <= 1'b0;
                 read_fifo_mem_op_lh[i]      <= 1'b0;
                 read_fifo_mem_op_lw[i]      <= 1'b0;
@@ -500,6 +517,7 @@ module exu_lsu #(
                         read_fifo_count <= read_fifo_count + 1'b1;
 
                         // 更新当前写指针位置的数据 - 使用issue信号
+                        read_fifo_valid[read_fifo_wr_ptr] <= 1'b1;
                         read_fifo_mem_op_lb[read_fifo_wr_ptr] <= issue_mem_op_lb_i;
                         read_fifo_mem_op_lh[read_fifo_wr_ptr] <= issue_mem_op_lh_i;
                         read_fifo_mem_op_lw[read_fifo_wr_ptr] <= issue_mem_op_lw_i;
@@ -514,16 +532,17 @@ module exu_lsu #(
                 end
                 2'b01: begin  // 只弹出
                     if (read_fifo_rd_allow) begin
-                        read_fifo_rd_ptr <= (read_fifo_rd_ptr + 1'b1) % FIFO_DEPTH;
+                        read_fifo_valid[read_resp_ptr] <= 1'b0;
                         read_fifo_count  <= read_fifo_count - 1'b1;
                     end
                 end
                 2'b11: begin  // 同时推入弹出
                     read_fifo_wr_ptr <= (read_fifo_wr_ptr + 1'b1) % FIFO_DEPTH;
-                    read_fifo_rd_ptr <= (read_fifo_rd_ptr + 1'b1) % FIFO_DEPTH;
+                    read_fifo_valid[read_resp_ptr] <= 1'b0;
                     // 计数器不变
 
                     // 更新当前写指针位置的数据 - 使用issue信号
+                    read_fifo_valid[read_fifo_wr_ptr] <= 1'b1;
                     read_fifo_mem_op_lb[read_fifo_wr_ptr] <= issue_mem_op_lb_i;
                     read_fifo_mem_op_lh[read_fifo_wr_ptr] <= issue_mem_op_lh_i;
                     read_fifo_mem_op_lw[read_fifo_wr_ptr] <= issue_mem_op_lw_i;
@@ -548,10 +567,16 @@ module exu_lsu #(
             store_aw_done_r <= 1'b0;
             store_w_done_r  <= 1'b0;
             write_resp_count <= {FIFO_CNT_WIDTH{1'b0}};
+            write_id_wr_ptr <= {FIFO_PTR_WIDTH{1'b0}};
+            for (int i = 0; i < FIFO_DEPTH; i++) begin
+                write_id_valid[i] <= 1'b0;
+            end
         end else begin
             if (write_req_accepted) begin
                 store_aw_done_r <= 1'b0;
                 store_w_done_r  <= 1'b0;
+                write_id_valid[write_id_wr_ptr] <= 1'b1;
+                write_id_wr_ptr <= (write_id_wr_ptr + 1'b1) % FIFO_DEPTH;
             end else begin
                 if (write_aw_accepted) begin
                     store_aw_done_r <= 1'b1;
@@ -566,7 +591,12 @@ module exu_lsu #(
                     write_resp_count <= write_resp_count + 1'b1;
                 end
                 2'b01: begin
+                    write_id_valid[write_resp_ptr] <= 1'b0;
                     write_resp_count <= write_resp_count - 1'b1;
+                end
+                2'b11: begin
+                    write_id_valid[write_resp_ptr] <= 1'b0;
+                    write_id_valid[write_id_wr_ptr] <= 1'b1;
                 end
                 default: begin end
             endcase
@@ -580,6 +610,7 @@ module exu_lsu #(
     wire write_can_issue = !write_resp_full || store_in_progress;
 
     // 写地址通道
+    assign M_AXI_AWID    = {1'b1, write_id_wr_ptr};
     assign M_AXI_AWADDR  = issue_mem_addr_i;
     assign M_AXI_AWPROT  = 3'h0;
     assign M_AXI_AWVALID = write_req_valid && !store_aw_done_r && write_can_issue;
@@ -593,6 +624,7 @@ module exu_lsu #(
     assign M_AXI_BREADY  = axi_bready;
 
     // 读地址通道 - 使用effective信号，添加read_fifo_full阻塞
+    assign M_AXI_ARID    = {1'b1, read_fifo_wr_ptr};
     assign M_AXI_ARADDR  = issue_mem_addr_i;
     assign M_AXI_ARPROT  = 3'h0;
     assign M_AXI_ARVALID = read_req_valid && !read_fifo_full;

@@ -44,11 +44,13 @@ module ifu (
 
     // AXI-Lite接口
     // AXI读地址通道
+    output wire [`BUS_ID_WIDTH-1:0]   M_AXI_ARID,
     output wire [`INST_ADDR_WIDTH-1:0] M_AXI_ARADDR,
     output wire [                 2:0] M_AXI_ARPROT,
     output wire                        M_AXI_ARVALID,
     input  wire                        M_AXI_ARREADY,
     // AXI读数据通道
+    input  wire [`BUS_ID_WIDTH-1:0]   M_AXI_RID,
     input  wire [`BUS_DATA_WIDTH-1:0] M_AXI_RDATA,
     input  wire [                 1:0] M_AXI_RRESP,
     input  wire                        M_AXI_RVALID,
@@ -139,12 +141,14 @@ module ifu (
         .pc_stall_o       (axi_pc_stall),       // 连接PC暂停信号输出
 
         // AXI-Lite读地址通道
+        .M_AXI_ARID   (M_AXI_ARID),
         .M_AXI_ARADDR (M_AXI_ARADDR),
         .M_AXI_ARPROT (M_AXI_ARPROT),
         .M_AXI_ARVALID(M_AXI_ARVALID),
         .M_AXI_ARREADY(M_AXI_ARREADY),
 
         // AXI-Lite读数据通道
+        .M_AXI_RID   (M_AXI_RID),
         .M_AXI_RDATA (M_AXI_RDATA),
         .M_AXI_RRESP (M_AXI_RRESP),
         .M_AXI_RVALID(M_AXI_RVALID),

@@ -90,11 +90,13 @@ endmodule
 
 module axi_lite_register_slice #(
     parameter int C_AXI_DATA_WIDTH = 32,
-    parameter int C_AXI_ADDR_WIDTH = 32
+    parameter int C_AXI_ADDR_WIDTH = 32,
+    parameter int C_AXI_ID_WIDTH   = 3
 ) (
     input wire clk,
     input wire rst_n,
 
+    input  wire [C_AXI_ID_WIDTH-1:0]        S_AXI_AWID,
     input  wire [C_AXI_ADDR_WIDTH-1:0]      S_AXI_AWADDR,
     input  wire [2:0]                       S_AXI_AWPROT,
     input  wire                             S_AXI_AWVALID,
@@ -103,18 +105,22 @@ module axi_lite_register_slice #(
     input  wire [(C_AXI_DATA_WIDTH/8)-1:0]  S_AXI_WSTRB,
     input  wire                             S_AXI_WVALID,
     output wire                             S_AXI_WREADY,
+    output wire [C_AXI_ID_WIDTH-1:0]        S_AXI_BID,
     output wire [1:0]                       S_AXI_BRESP,
     output wire                             S_AXI_BVALID,
     input  wire                             S_AXI_BREADY,
+    input  wire [C_AXI_ID_WIDTH-1:0]        S_AXI_ARID,
     input  wire [C_AXI_ADDR_WIDTH-1:0]      S_AXI_ARADDR,
     input  wire [2:0]                       S_AXI_ARPROT,
     input  wire                             S_AXI_ARVALID,
     output wire                             S_AXI_ARREADY,
+    output wire [C_AXI_ID_WIDTH-1:0]        S_AXI_RID,
     output wire [C_AXI_DATA_WIDTH-1:0]      S_AXI_RDATA,
     output wire [1:0]                       S_AXI_RRESP,
     output wire                             S_AXI_RVALID,
     input  wire                             S_AXI_RREADY,
 
+    output wire [C_AXI_ID_WIDTH-1:0]        M_AXI_AWID,
     output wire [C_AXI_ADDR_WIDTH-1:0]      M_AXI_AWADDR,
     output wire [2:0]                       M_AXI_AWPROT,
     output wire                             M_AXI_AWVALID,
@@ -123,24 +129,27 @@ module axi_lite_register_slice #(
     output wire [(C_AXI_DATA_WIDTH/8)-1:0]  M_AXI_WSTRB,
     output wire                             M_AXI_WVALID,
     input  wire                             M_AXI_WREADY,
+    input  wire [C_AXI_ID_WIDTH-1:0]        M_AXI_BID,
     input  wire [1:0]                       M_AXI_BRESP,
     input  wire                             M_AXI_BVALID,
     output wire                             M_AXI_BREADY,
+    output wire [C_AXI_ID_WIDTH-1:0]        M_AXI_ARID,
     output wire [C_AXI_ADDR_WIDTH-1:0]      M_AXI_ARADDR,
     output wire [2:0]                       M_AXI_ARPROT,
     output wire                             M_AXI_ARVALID,
     input  wire                             M_AXI_ARREADY,
+    input  wire [C_AXI_ID_WIDTH-1:0]        M_AXI_RID,
     input  wire [C_AXI_DATA_WIDTH-1:0]      M_AXI_RDATA,
     input  wire [1:0]                       M_AXI_RRESP,
     input  wire                             M_AXI_RVALID,
     output wire                             M_AXI_RREADY
 );
 
-    localparam int unsigned AwChanWidth = C_AXI_ADDR_WIDTH + 3;
+    localparam int unsigned AwChanWidth = C_AXI_ID_WIDTH + C_AXI_ADDR_WIDTH + 3;
     localparam int unsigned WChanWidth  = C_AXI_DATA_WIDTH + (C_AXI_DATA_WIDTH / 8);
-    localparam int unsigned BChanWidth  = 2;
-    localparam int unsigned ArChanWidth = C_AXI_ADDR_WIDTH + 3;
-    localparam int unsigned RChanWidth  = C_AXI_DATA_WIDTH + 2;
+    localparam int unsigned BChanWidth  = C_AXI_ID_WIDTH + 2;
+    localparam int unsigned ArChanWidth = C_AXI_ID_WIDTH + C_AXI_ADDR_WIDTH + 3;
+    localparam int unsigned RChanWidth  = C_AXI_ID_WIDTH + C_AXI_DATA_WIDTH + 2;
 
     wire [AwChanWidth-1:0] s_aw_data;
     wire [AwChanWidth-1:0] m_aw_data;
@@ -153,11 +162,11 @@ module axi_lite_register_slice #(
     wire [RChanWidth-1:0]  s_r_data;
     wire [RChanWidth-1:0]  m_r_data;
 
-    assign s_aw_data = {S_AXI_AWADDR, S_AXI_AWPROT};
+    assign s_aw_data = {S_AXI_AWID, S_AXI_AWADDR, S_AXI_AWPROT};
     assign s_w_data  = {S_AXI_WDATA, S_AXI_WSTRB};
-    assign s_ar_data = {S_AXI_ARADDR, S_AXI_ARPROT};
-    assign m_b_data  = M_AXI_BRESP;
-    assign m_r_data  = {M_AXI_RDATA, M_AXI_RRESP};
+    assign s_ar_data = {S_AXI_ARID, S_AXI_ARADDR, S_AXI_ARPROT};
+    assign m_b_data  = {M_AXI_BID, M_AXI_BRESP};
+    assign m_r_data  = {M_AXI_RID, M_AXI_RDATA, M_AXI_RRESP};
 
     axi_reg_slice_chan #(
         .DATA_WIDTH(AwChanWidth)
@@ -227,10 +236,10 @@ module axi_lite_register_slice #(
         .out_data (s_r_data)
     );
 
-    assign {M_AXI_AWADDR, M_AXI_AWPROT} = m_aw_data;
+    assign {M_AXI_AWID, M_AXI_AWADDR, M_AXI_AWPROT} = m_aw_data;
     assign {M_AXI_WDATA, M_AXI_WSTRB}   = m_w_data;
-    assign S_AXI_BRESP                  = s_b_data;
-    assign {M_AXI_ARADDR, M_AXI_ARPROT} = m_ar_data;
-    assign {S_AXI_RDATA, S_AXI_RRESP}   = s_r_data;
+    assign {S_AXI_BID, S_AXI_BRESP}     = s_b_data;
+    assign {M_AXI_ARID, M_AXI_ARADDR, M_AXI_ARPROT} = m_ar_data;
+    assign {S_AXI_RID, S_AXI_RDATA, S_AXI_RRESP}    = s_r_data;
 
 endmodule

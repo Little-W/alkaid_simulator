@@ -34,16 +34,19 @@ module axi_master_mux #(
     input wire rst_n,
 
     // Master 0: read-only
+    input  wire [C_AXI_ID_WIDTH-1:0]   M0_AXI_ARID,
     input  wire [C_AXI_ADDR_WIDTH-1:0] M0_AXI_ARADDR,
     input  wire [2:0]                  M0_AXI_ARPROT,
     input  wire                        M0_AXI_ARVALID,
     output wire                        M0_AXI_ARREADY,
     output wire [C_AXI_DATA_WIDTH-1:0] M0_AXI_RDATA,
+    output wire [C_AXI_ID_WIDTH-1:0]   M0_AXI_RID,
     output wire [1:0]                  M0_AXI_RRESP,
     output wire                        M0_AXI_RVALID,
     input  wire                        M0_AXI_RREADY,
 
     // Master 1: read/write
+    input  wire [C_AXI_ID_WIDTH-1:0]   M1_AXI_AWID,
     input  wire [C_AXI_ADDR_WIDTH-1:0] M1_AXI_AWADDR,
     input  wire [2:0]                  M1_AXI_AWPROT,
     input  wire                        M1_AXI_AWVALID,
@@ -52,19 +55,23 @@ module axi_master_mux #(
     input  wire [(C_AXI_DATA_WIDTH/8)-1:0] M1_AXI_WSTRB,
     input  wire                        M1_AXI_WVALID,
     output wire                        M1_AXI_WREADY,
+    output wire [C_AXI_ID_WIDTH-1:0]   M1_AXI_BID,
     output wire [1:0]                  M1_AXI_BRESP,
     output wire                        M1_AXI_BVALID,
     input  wire                        M1_AXI_BREADY,
+    input  wire [C_AXI_ID_WIDTH-1:0]   M1_AXI_ARID,
     input  wire [C_AXI_ADDR_WIDTH-1:0] M1_AXI_ARADDR,
     input  wire [2:0]                  M1_AXI_ARPROT,
     input  wire                        M1_AXI_ARVALID,
     output wire                        M1_AXI_ARREADY,
     output wire [C_AXI_DATA_WIDTH-1:0] M1_AXI_RDATA,
+    output wire [C_AXI_ID_WIDTH-1:0]   M1_AXI_RID,
     output wire [1:0]                  M1_AXI_RRESP,
     output wire                        M1_AXI_RVALID,
     input  wire                        M1_AXI_RREADY,
 
     // Mux output: AXI-Lite
+    output wire [C_AXI_ID_WIDTH-1:0]   S_AXI_AWID,
     output wire [C_AXI_ADDR_WIDTH-1:0] S_AXI_AWADDR,
     output wire [2:0]                  S_AXI_AWPROT,
     output wire                        S_AXI_AWVALID,
@@ -73,13 +80,16 @@ module axi_master_mux #(
     output wire [(C_AXI_DATA_WIDTH/8)-1:0] S_AXI_WSTRB,
     output wire                        S_AXI_WVALID,
     input  wire                        S_AXI_WREADY,
+    input  wire [C_AXI_ID_WIDTH-1:0]   S_AXI_BID,
     input  wire [1:0]                  S_AXI_BRESP,
     input  wire                        S_AXI_BVALID,
     output wire                        S_AXI_BREADY,
+    output wire [C_AXI_ID_WIDTH-1:0]   S_AXI_ARID,
     output wire [C_AXI_ADDR_WIDTH-1:0] S_AXI_ARADDR,
     output wire [2:0]                  S_AXI_ARPROT,
     output wire                        S_AXI_ARVALID,
     input  wire                        S_AXI_ARREADY,
+    input  wire [C_AXI_ID_WIDTH-1:0]   S_AXI_RID,
     input  wire [C_AXI_DATA_WIDTH-1:0] S_AXI_RDATA,
     input  wire [1:0]                  S_AXI_RRESP,
     input  wire                        S_AXI_RVALID,
@@ -161,19 +171,21 @@ module axi_master_mux #(
     wire m1_has_ar_req = M1_AXI_ARVALID;
     wire m1_has_aw_req = M1_AXI_AWVALID;
 
-    assign m0_ar_grant = m0_has_ar_req && !m1_has_ar_req && !m1_has_active_r;
+    assign m0_ar_grant = m0_has_ar_req && !m1_has_ar_req;
     assign m1_ar_grant = m1_has_ar_req;
     assign m1_aw_grant = m1_has_aw_req;
 
-    assign m0_select_r = m0_has_active_r;
-    assign m1_select_r = m1_has_active_r && !m0_has_active_r;
+    assign m0_select_r = !S_AXI_RID[C_AXI_ID_WIDTH-1];
+    assign m1_select_r =  S_AXI_RID[C_AXI_ID_WIDTH-1];
     assign m1_select_w = 1'b1;
     assign m1_select_b = 1'b1;
 
+    assign S_AXI_ARID    = m1_ar_grant ? M1_AXI_ARID    : (m0_ar_grant ? M0_AXI_ARID    : '0);
     assign S_AXI_ARADDR  = m1_ar_grant ? M1_AXI_ARADDR  : (m0_ar_grant ? M0_AXI_ARADDR  : '0);
     assign S_AXI_ARPROT  = m1_ar_grant ? M1_AXI_ARPROT  : (m0_ar_grant ? M0_AXI_ARPROT  : '0);
     assign S_AXI_ARVALID = m1_ar_grant ? M1_AXI_ARVALID : (m0_ar_grant ? M0_AXI_ARVALID : 1'b0);
 
+    assign S_AXI_AWID    = M1_AXI_AWID;
     assign S_AXI_AWADDR  = M1_AXI_AWADDR;
     assign S_AXI_AWPROT  = M1_AXI_AWPROT;
     assign S_AXI_AWVALID = m1_aw_grant ? M1_AXI_AWVALID : 1'b0;
@@ -185,14 +197,17 @@ module axi_master_mux #(
     assign S_AXI_RREADY = (m0_select_r && M0_AXI_RREADY) || (m1_select_r && M1_AXI_RREADY);
     assign S_AXI_BREADY = m1_select_b ? M1_AXI_BREADY : 1'b0;
 
+    assign M0_AXI_RID    = m0_select_r ? S_AXI_RID    : '0;
     assign M0_AXI_RDATA  = m0_select_r ? S_AXI_RDATA  : '0;
     assign M0_AXI_RRESP  = m0_select_r ? S_AXI_RRESP  : '0;
     assign M0_AXI_RVALID = m0_select_r ? S_AXI_RVALID : 1'b0;
 
+    assign M1_AXI_RID    = m1_select_r ? S_AXI_RID    : '0;
     assign M1_AXI_RDATA  = m1_select_r ? S_AXI_RDATA  : '0;
     assign M1_AXI_RRESP  = m1_select_r ? S_AXI_RRESP  : '0;
     assign M1_AXI_RVALID = m1_select_r ? S_AXI_RVALID : 1'b0;
 
+    assign M1_AXI_BID    = m1_select_b ? S_AXI_BID    : '0;
     assign M1_AXI_BRESP  = m1_select_b ? S_AXI_BRESP  : '0;
     assign M1_AXI_BVALID = m1_select_b ? S_AXI_BVALID : 1'b0;
 
