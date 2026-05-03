@@ -46,17 +46,9 @@ module agu (
     output wire [`BUS_ADDR_WIDTH-1:0]   mem_addr_o,
     output wire [`MEM_WMASK_WIDTH-1:0]  mem_wmask_o,
     output wire [`BUS_DATA_WIDTH-1:0]   mem_wdata_o,
-    output wire                         mem_split_o,
-    output wire                         mem_split_second_valid_o,
-    output wire [`BUS_ADDR_WIDTH-1:0]   mem_second_addr_o,
-    output wire [`MEM_WMASK_WIDTH-1:0]  mem_second_wmask_o,
-    output wire [`BUS_DATA_WIDTH-1:0]   mem_second_wdata_o,
-    output wire [`MEM_OFFSET_WIDTH-1:0] mem_load_offset_o,
     output wire                         misaligned_load_o,
     output wire                         misaligned_store_o
 );
-
-    localparam int BEAT_BYTES = `BUS_BYTES;
 
     wire mem_op_lb  = mem_info[`DECINFO_MEM_LB];
     wire mem_op_lh  = mem_info[`DECINFO_MEM_LH];
@@ -87,8 +79,6 @@ module agu (
     wire [`REG_DATA_WIDTH-1:0] mem_addr_full = rs1_rdata_i + dec_imm_i;
     wire [`BUS_ADDR_WIDTH-1:0] mem_addr = mem_addr_full[`BUS_ADDR_WIDTH-1:0];
     wire [`MEM_OFFSET_WIDTH-1:0] mem_addr_index = mem_addr[`MEM_OFFSET_WIDTH-1:0];
-    wire [`BUS_ADDR_WIDTH-1:0] mem_addr_aligned = {mem_addr[`BUS_ADDR_WIDTH-1:`MEM_OFFSET_WIDTH], {`MEM_OFFSET_WIDTH{1'b0}}};
-    wire [`BUS_ADDR_WIDTH-1:0] mem_addr_second = mem_addr_aligned + `BUS_ADDR_WIDTH'(BEAT_BYTES);
 
     wire [`MEM_WMASK_WIDTH-1:0] sb_mask = (`MEM_WMASK_WIDTH'(1) << mem_addr_index);
     wire [`BUS_DATA_WIDTH-1:0] sb_data = {{(`BUS_DATA_WIDTH-8){1'b0}}, rs2_rdata_i[7:0]} << (mem_addr_index * 8);
@@ -126,41 +116,10 @@ module agu (
         (mem_op_sh && mem_addr[0])
     );
 
-    wire mem_cross_beat = ({1'b0, mem_addr_index} + mem_size_bytes) > BEAT_BYTES;
-    wire mem_split = op_mem && mem_cross_beat;
-    assign misaligned_load_o = 1'b0;
-    assign misaligned_store_o = 1'b0;
-
-    wire [3:0] mem_size_bytes =
-        (mem_op_ld | mem_op_sd) ? 4'd8 :
-        ((mem_op_lw | mem_op_lwu | mem_op_sw) ? 4'd4 :
-        ((mem_op_lh | mem_op_lhu | mem_op_sh) ? 4'd2 : 4'd1));
-
-    wire [3:0] bytes_until_boundary = BEAT_BYTES - {1'b0, mem_addr_index};
-    wire [3:0] first_bytes = (mem_size_bytes < bytes_until_boundary) ? mem_size_bytes : bytes_until_boundary;
-    wire [3:0] second_bytes = mem_size_bytes - first_bytes;
-    wire [`BUS_DATA_WIDTH-1:0] store_data_raw = rs2_rdata_i[`BUS_DATA_WIDTH-1:0];
-    wire [5:0] first_shift_bits = mem_addr_index * 8;
-    wire [5:0] second_shift_bits = first_bytes * 8;
-    wire [4:0] first_mask_bits = first_bytes;
-    wire [4:0] second_mask_bits = second_bytes;
-
-    wire [`MEM_WMASK_WIDTH-1:0] first_mask_base = (first_bytes == 3'd0) ? '0 : ((`MEM_WMASK_WIDTH'(1) << first_mask_bits) - 1);
-    wire [`MEM_WMASK_WIDTH-1:0] second_mask_base = (second_bytes == 3'd0) ? '0 : ((`MEM_WMASK_WIDTH'(1) << second_mask_bits) - 1);
-
-    wire [`MEM_WMASK_WIDTH-1:0] split_first_wmask = first_mask_base << mem_addr_index;
-    wire [`MEM_WMASK_WIDTH-1:0] split_second_wmask = second_mask_base;
-    wire [`BUS_DATA_WIDTH-1:0] split_first_wdata = store_data_raw << first_shift_bits;
-    wire [`BUS_DATA_WIDTH-1:0] split_second_wdata = store_data_raw >> second_shift_bits;
-
-    assign mem_addr_o = (mem_split || mem_op_store_o) ? mem_addr_aligned : mem_addr;
-    assign mem_wmask_o = mem_split ? split_first_wmask : mem_wmask;
-    assign mem_wdata_o = mem_split ? split_first_wdata : mem_wdata;
-    assign mem_split_o = mem_split;
-    assign mem_split_second_valid_o = mem_split && (second_bytes != 4'd0);
-    assign mem_second_addr_o = mem_addr_second;
-    assign mem_second_wmask_o = split_second_wmask;
-    assign mem_second_wdata_o = split_second_wdata;
-    assign mem_load_offset_o = mem_addr_index;
+    assign mem_addr_o = mem_addr;
+    assign mem_wmask_o = mem_wmask;
+    assign mem_wdata_o = mem_wdata;
+    assign misaligned_load_o = misaligned_load;
+    assign misaligned_store_o = misaligned_store;
 
 endmodule

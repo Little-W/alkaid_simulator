@@ -99,12 +99,6 @@ module dispatch_logic (
     output wire [`BUS_ADDR_WIDTH-1:0] mem_addr_o,
     output wire [`MEM_WMASK_WIDTH-1:0] mem_wmask_o,
     output wire [`BUS_DATA_WIDTH-1:0] mem_wdata_o,
-    output wire        mem_split_o,
-    output wire        mem_split_second_valid_o,
-    output wire [`BUS_ADDR_WIDTH-1:0] mem_second_addr_o,
-    output wire [`MEM_WMASK_WIDTH-1:0] mem_second_wmask_o,
-    output wire [`BUS_DATA_WIDTH-1:0] mem_second_wdata_o,
-    output wire [`MEM_OFFSET_WIDTH-1:0] mem_load_offset_o,
 
     // dispatch to SYS
     output wire sys_op_nop_o,
@@ -237,12 +231,6 @@ module dispatch_logic (
     wire [`BUS_ADDR_WIDTH-1:0] agu_mem_addr;
     wire [`MEM_WMASK_WIDTH-1:0] agu_mem_wmask;
     wire [`BUS_DATA_WIDTH-1:0] agu_mem_wdata;
-    wire agu_mem_split;
-    wire agu_mem_split_second_valid;
-    wire [`BUS_ADDR_WIDTH-1:0] agu_mem_second_addr;
-    wire [`MEM_WMASK_WIDTH-1:0] agu_mem_second_wmask;
-    wire [`BUS_DATA_WIDTH-1:0] agu_mem_second_wdata;
-    wire [`MEM_OFFSET_WIDTH-1:0] agu_mem_load_offset;
     wire agu_misaligned_load, agu_misaligned_store;
 
     agu u_agu (
@@ -267,12 +255,6 @@ module dispatch_logic (
         .mem_addr_o    (agu_mem_addr),
         .mem_wmask_o   (agu_mem_wmask),
         .mem_wdata_o   (agu_mem_wdata),
-        .mem_split_o   (agu_mem_split),
-        .mem_split_second_valid_o(agu_mem_split_second_valid),
-        .mem_second_addr_o (agu_mem_second_addr),
-        .mem_second_wmask_o(agu_mem_second_wmask),
-        .mem_second_wdata_o(agu_mem_second_wdata),
-        .mem_load_offset_o (agu_mem_load_offset),
         .misaligned_load_o  (agu_misaligned_load),
         .misaligned_store_o (agu_misaligned_store)
     );
@@ -290,12 +272,6 @@ module dispatch_logic (
     assign mem_addr_o     = agu_mem_addr;
     assign mem_wmask_o    = agu_mem_wmask;
     assign mem_wdata_o    = agu_mem_wdata;
-    assign mem_split_o = agu_mem_split;
-    assign mem_split_second_valid_o = agu_mem_split_second_valid;
-    assign mem_second_addr_o = agu_mem_second_addr;
-    assign mem_second_wmask_o = agu_mem_second_wmask;
-    assign mem_second_wdata_o = agu_mem_second_wdata;
-    assign mem_load_offset_o = agu_mem_load_offset;
 
     // 地址对齐检测逻辑直接由agu输出
     assign misaligned_load_o  = agu_misaligned_load;

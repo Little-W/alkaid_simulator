@@ -127,12 +127,6 @@ module dispatch_pipe (
     input wire [`BUS_ADDR_WIDTH-1:0] mem_addr_i,
     input wire [`MEM_WMASK_WIDTH-1:0] mem_wmask_i,
     input wire [`BUS_DATA_WIDTH-1:0] mem_wdata_i,
-    input wire        mem_split_i,
-    input wire        mem_split_second_valid_i,
-    input wire [`BUS_ADDR_WIDTH-1:0] mem_second_addr_i,
-    input wire [`MEM_WMASK_WIDTH-1:0] mem_second_wmask_i,
-    input wire [`BUS_DATA_WIDTH-1:0] mem_second_wdata_i,
-    input wire [`MEM_OFFSET_WIDTH-1:0] mem_load_offset_i,
 
     // 未对齐访存异常输入
     input wire misaligned_load_i,
@@ -239,12 +233,6 @@ module dispatch_pipe (
     output wire [`BUS_ADDR_WIDTH-1:0] mem_addr_o,
     output wire [`MEM_WMASK_WIDTH-1:0] mem_wmask_o,
     output wire [`BUS_DATA_WIDTH-1:0] mem_wdata_o,
-    output wire        mem_split_o,
-    output wire        mem_split_second_valid_o,
-    output wire [`BUS_ADDR_WIDTH-1:0] mem_second_addr_o,
-    output wire [`MEM_WMASK_WIDTH-1:0] mem_second_wmask_o,
-    output wire [`BUS_DATA_WIDTH-1:0] mem_second_wdata_o,
-    output wire [`MEM_OFFSET_WIDTH-1:0] mem_load_offset_o,
 
     // 未对齐访存异常输出
     output wire misaligned_load_o,
@@ -913,72 +901,6 @@ module dispatch_pipe (
         mem_op_store
     );
     assign mem_op_store_o = mem_op_store;
-
-    wire mem_split_dnxt = mem_split_i;
-    wire mem_split;
-    gnrl_dfflr #(1) mem_split_ff (
-        clk,
-        rst_n,
-        reg_update_en,
-        mem_split_dnxt,
-        mem_split
-    );
-    assign mem_split_o = mem_split;
-
-    wire mem_split_second_valid_dnxt = mem_split_second_valid_i;
-    wire mem_split_second_valid;
-    gnrl_dfflr #(1) mem_split_second_valid_ff (
-        clk,
-        rst_n,
-        reg_update_en,
-        mem_split_second_valid_dnxt,
-        mem_split_second_valid
-    );
-    assign mem_split_second_valid_o = mem_split_second_valid;
-
-    wire [`BUS_ADDR_WIDTH-1:0] mem_second_addr_dnxt = mem_second_addr_i;
-    wire [`BUS_ADDR_WIDTH-1:0] mem_second_addr;
-    gnrl_dfflr #(`BUS_ADDR_WIDTH) mem_second_addr_ff (
-        clk,
-        rst_n,
-        reg_update_en,
-        mem_second_addr_dnxt,
-        mem_second_addr
-    );
-    assign mem_second_addr_o = mem_second_addr;
-
-    wire [`MEM_WMASK_WIDTH-1:0] mem_second_wmask_dnxt = mem_second_wmask_i;
-    wire [`MEM_WMASK_WIDTH-1:0] mem_second_wmask;
-    gnrl_dfflr #(`MEM_WMASK_WIDTH) mem_second_wmask_ff (
-        clk,
-        rst_n,
-        reg_update_en,
-        mem_second_wmask_dnxt,
-        mem_second_wmask
-    );
-    assign mem_second_wmask_o = mem_second_wmask;
-
-    wire [`BUS_DATA_WIDTH-1:0] mem_second_wdata_dnxt = mem_second_wdata_i;
-    wire [`BUS_DATA_WIDTH-1:0] mem_second_wdata;
-    gnrl_dfflr #(`BUS_DATA_WIDTH) mem_second_wdata_ff (
-        clk,
-        rst_n,
-        reg_update_en,
-        mem_second_wdata_dnxt,
-        mem_second_wdata
-    );
-    assign mem_second_wdata_o = mem_second_wdata;
-
-    wire [`MEM_OFFSET_WIDTH-1:0] mem_load_offset_dnxt = mem_load_offset_i;
-    wire [`MEM_OFFSET_WIDTH-1:0] mem_load_offset;
-    gnrl_dfflr #(`MEM_OFFSET_WIDTH) mem_load_offset_ff (
-        clk,
-        rst_n,
-        reg_update_en,
-        mem_load_offset_dnxt,
-        mem_load_offset
-    );
-    assign mem_load_offset_o = mem_load_offset;
 
     // SYS信号寄存
     wire sys_op_nop_dnxt = sys_op_nop_i;
