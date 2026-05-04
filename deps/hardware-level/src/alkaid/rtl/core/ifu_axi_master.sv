@@ -45,21 +45,34 @@ module ifu_axi_master #(
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,   // 指令地址输出
     output wire                        inst_valid_o,  // 指令有效信号输出
     output wire                        pc_stall_o,    // PC暂停信号输出
-    output wire                        pc_step_8_o,   // RV64缓存命中且下一取指已发出
 
-    // AXI-Lite读地址通道
+    // AXI读地址通道
+    output wire [ID_WIDTH-1:0]             M_AXI_ARID,
     output wire [C_M_AXI_ADDR_WIDTH-1:0] M_AXI_ARADDR,
     output wire [                   2:0] M_AXI_ARPROT,
     output wire                          M_AXI_ARVALID,
     input  wire                          M_AXI_ARREADY,
 
-    // AXI-Lite读数据通道
+    // AXI读数据通道
+    input  wire [ID_WIDTH-1:0]             M_AXI_RID,
     input  wire [C_M_AXI_DATA_WIDTH-1:0] M_AXI_RDATA,
     input  wire [                   1:0] M_AXI_RRESP,
     input  wire                          M_AXI_RVALID,
     output wire                          M_AXI_RREADY
 );
-    localparam bit WIDE_FETCH = (C_M_AXI_DATA_WIDTH >= 64);
+    localparam bit RV64_FETCH = (C_M_AXI_DATA_WIDTH == 64);
+
+    function automatic [`INST_DATA_WIDTH-1:0] select_inst_word;
+        input [C_M_AXI_DATA_WIDTH-1:0] data;
+        input [`INST_ADDR_WIDTH-1:0] addr;
+        begin
+            if (RV64_FETCH && addr[2]) begin
+                select_inst_word = data[63:32];
+            end else begin
+                select_inst_word = data[31:0];
+            end
+        end
+    endfunction
 
     localparam ADDR_FIFO_DEPTH = 4;  // 地址FIFO深度参数化
     localparam INST_FIFO_DEPTH = 4;  // 指令FIFO深度
@@ -89,10 +102,6 @@ module ifu_axi_master #(
     wire inst_fifo_full;  // 指令FIFO已满标志
     reg stall_prev;  // 前一周期的stall状态
 
-    reg                        rv64_high_valid;
-    reg [`INST_DATA_WIDTH-1:0] rv64_high_inst;
-    reg [`INST_ADDR_WIDTH-1:0] rv64_high_addr;
-
     // 请求批次FIFO - 跟踪尚未返回的请求批次
     reg [ID_WIDTH-1:0] req_id_fifo[REQ_ID_FIFO_DEPTH];  // 请求批次FIFO
     wire [ID_WIDTH-1:0] req_id_fifo_top;  // 请求批次FIFO顶部元素
@@ -119,14 +128,6 @@ module ifu_axi_master #(
     wire valid_resp;  // 有效响应信号
     wire [`INST_ADDR_WIDTH-1:0] resp_addr;
     wire [`INST_DATA_WIDTH-1:0] resp_inst_data;
-    wire [`INST_DATA_WIDTH-1:0] axi_low_word;
-    wire [`INST_DATA_WIDTH-1:0] axi_high_word;
-    wire rv64_high_hit;
-    wire rv64_high_pending;
-    wire rv64_high_wait_fifo;
-    wire rv64_cache_fill_hold;
-    wire [`INST_ADDR_WIDTH-1:0] next_pair_addr;
-    wire inst_fifo_room_after_pop;
 
     // FIFO状态信号
     assign addr_fifo_empty = (addr_fifo_count == 0);
@@ -147,23 +148,21 @@ module ifu_axi_master #(
 
     // 同一周期响应或FIFO头部批次与当前批次匹配，才认为是当前批次响应
     assign resp_batch_match = same_cycle_resp ||
-                              (!req_id_fifo_empty && req_id_fifo_top == arid_reg);
+                              (!req_id_fifo_empty && req_id_fifo_top == M_AXI_RID &&
+                               M_AXI_RID == M_AXI_ARID);
 
     assign valid_resp = read_hsked && resp_batch_match;
     assign resp_addr = (!addr_fifo_empty) ? addr_fifo[addr_rd_ptr] :
                        (same_cycle_resp ? M_AXI_ARADDR : pc_i);
-    assign axi_low_word = M_AXI_RDATA[31:0];
-    generate
-        if (C_M_AXI_DATA_WIDTH >= 64) begin : gen_axi_high_word
-            assign axi_high_word = M_AXI_RDATA[63:32];
-        end else begin : gen_axi_high_word_tieoff
-            assign axi_high_word = M_AXI_RDATA[31:0];
-        end
-    endgenerate
-    assign resp_inst_data = (WIDE_FETCH && resp_addr[2]) ? axi_high_word : axi_low_word;
+    assign resp_inst_data = select_inst_word(M_AXI_RDATA, resp_addr);
+
+    // PC暂停信号输出 - 当指令FIFO不为空时需要暂停PC
+    assign pc_stall_o = (M_AXI_ARVALID && !M_AXI_ARREADY) || addr_fifo_full ||
+                        req_id_fifo_full || !inst_fifo_empty;
 
     // 同一周期响应检测
-    assign same_cycle_resp = M_AXI_ARVALID && M_AXI_ARREADY && resp_accept && req_id_fifo_empty;
+    assign same_cycle_resp = M_AXI_ARVALID && M_AXI_ARREADY && resp_accept &&
+                             req_id_fifo_empty && (M_AXI_RID == M_AXI_ARID);
 
     // 推入条件：收到有效地址响应且RID匹配且不是同一周期响应且FIFO未满
     assign push_addr_fifo = M_AXI_ARVALID && M_AXI_ARREADY && !same_cycle_resp && !addr_fifo_full;
@@ -177,9 +176,7 @@ module ifu_axi_master #(
 
     // 指令FIFO控制信号
     // 推入条件： 收到有效响应且处于stall状态，或者指令FIFO非空，且FIFO未满
-    assign inst_fifo_room_after_pop = !inst_fifo_full || pop_inst_fifo;
-    assign push_inst_fifo = ((valid_resp && (stall_axi_i || !inst_fifo_empty)) &&
-                             inst_fifo_room_after_pop);
+    assign push_inst_fifo = ((valid_resp && (stall_axi_i || !inst_fifo_empty)) && !inst_fifo_full);
 
     // 弹出条件：不处于stall状态且指令FIFO非空
     assign pop_inst_fifo = !stall_axi_i && !inst_fifo_empty;
@@ -196,29 +193,11 @@ module ifu_axi_master #(
 
     // I/O连接
     // 读地址通道
-    assign rv64_high_hit = WIDE_FETCH && rv64_high_valid && !stall_axi_i &&
-                           inst_fifo_empty && (pc_i == rv64_high_addr);
-    assign rv64_high_pending = WIDE_FETCH && rv64_high_valid && (pc_i == rv64_high_addr);
-    assign rv64_high_wait_fifo = rv64_high_pending && !inst_fifo_empty;
-    assign rv64_cache_fill_hold = WIDE_FETCH && valid_resp && !stall_axi_i &&
-                                  inst_fifo_empty && !resp_addr[2] &&
-                                  (pc_i == (resp_addr + {{(`INST_ADDR_WIDTH-3){1'b0}}, 3'd4}));
-    assign next_pair_addr = pc_i + {{(`INST_ADDR_WIDTH-3){1'b0}}, 3'd4};
-
-    assign M_AXI_ARADDR = rv64_high_hit ? next_pair_addr : pc_i;
+    assign M_AXI_ARID = {1'b0, arid_reg[ID_WIDTH-2:0]};
+    assign M_AXI_ARADDR = pc_i;  // 直接使用PC指针作为地址
     assign M_AXI_ARPROT = 3'h0;
-    assign M_AXI_ARVALID = !stall_axi_i && !addr_fifo_full && !req_id_fifo_full &&
-                           inst_fifo_room_after_pop &&
-                           !rv64_high_wait_fifo && !rv64_cache_fill_hold;
-    assign M_AXI_RREADY = inst_fifo_room_after_pop;  // 当指令FIFO有空间时才接收数据
-    assign pc_step_8_o = rv64_high_hit && M_AXI_ARVALID && M_AXI_ARREADY;
-
-    // RV64高半字缓存命中时即使下一取指未被接受，也允许PC先前进到下一条指令，
-    // 之后再补发对应取指；cache fill拍保持PC以便下一拍输出高半字。
-    assign pc_stall_o = rv64_cache_fill_hold ||
-                        (!rv64_high_hit &&
-                         ((M_AXI_ARVALID && !M_AXI_ARREADY) || addr_fifo_full ||
-                          req_id_fifo_full || inst_fifo_full || rv64_high_wait_fifo));
+    assign M_AXI_ARVALID = !stall_axi_i && !addr_fifo_full && !req_id_fifo_full && inst_fifo_empty;
+    assign M_AXI_RREADY = !inst_fifo_full;  // 当指令FIFO未满时才接收数据
 
     // 读响应错误检测
     wire read_resp_error;
@@ -237,9 +216,6 @@ module ifu_axi_master #(
             req_id_rd_ptr   <= 0;
             req_id_wr_ptr   <= 0;
             req_id_fifo_count <= 0;
-            rv64_high_valid <= 1'b0;
-            rv64_high_inst  <= `INST_NOP;
-            rv64_high_addr  <= `ZeroWord;
             error_reg       <= 1'b0;
             arid_reg        <= {ID_WIDTH{1'b0}};  // 初始化ARID
             stall_prev      <= 1'b0;
@@ -255,17 +231,7 @@ module ifu_axi_master #(
                 inst_rd_ptr     <= 0;
                 inst_wr_ptr     <= 0;
                 inst_fifo_count <= 0;
-                rv64_high_valid <= 1'b0;
             end else begin
-                if (rv64_high_hit) begin
-                    rv64_high_valid <= 1'b0;
-                end
-                if (rv64_cache_fill_hold) begin
-                    rv64_high_valid <= 1'b1;
-                    rv64_high_inst  <= axi_high_word;
-                    rv64_high_addr  <= resp_addr + {{(`INST_ADDR_WIDTH-3){1'b0}}, 3'd4};
-                end
-
                 // 错误寄存器更新
                 if (read_resp_error) begin
                     error_reg <= 1'b1;
@@ -336,7 +302,7 @@ module ifu_axi_master #(
             // 请求批次FIFO管理：不受jump_flag_i控制
             case (req_id_fifo_op)
                 2'b10: begin  // 只推入
-                    req_id_fifo[req_id_wr_ptr] <= arid_reg;
+                    req_id_fifo[req_id_wr_ptr] <= M_AXI_ARID;
                     req_id_wr_ptr <= req_id_wr_ptr + 1'd1;
                     if (req_id_wr_ptr == REQ_ID_FIFO_DEPTH - 1) req_id_wr_ptr <= 0;
                     req_id_fifo_count <= req_id_fifo_count + 1'd1;
@@ -349,7 +315,7 @@ module ifu_axi_master #(
                     end
                 end
                 2'b11: begin  // 同时推入和弹出
-                    req_id_fifo[req_id_wr_ptr] <= arid_reg;
+                    req_id_fifo[req_id_wr_ptr] <= M_AXI_ARID;
                     req_id_wr_ptr <= req_id_wr_ptr + 1'd1;
                     if (req_id_wr_ptr == REQ_ID_FIFO_DEPTH - 1) req_id_wr_ptr <= 0;
                     req_id_rd_ptr <= req_id_rd_ptr + 1'd1;
@@ -363,10 +329,8 @@ module ifu_axi_master #(
     end
 
     // 输出逻辑 - 当指令FIFO不空时从FIFO输出，否则直接输出
-    assign inst_data_o = !inst_fifo_empty ? inst_fifo_data[inst_rd_ptr] :
-                         (rv64_high_hit ? rv64_high_inst : resp_inst_data);
-    assign inst_addr_o = !inst_fifo_empty ? inst_fifo_addr[inst_rd_ptr] :
-                         (rv64_high_hit ? rv64_high_addr : resp_addr);
-    assign inst_valid_o = !inst_fifo_empty || rv64_high_hit || valid_resp;
+    assign inst_data_o = !inst_fifo_empty ? inst_fifo_data[inst_rd_ptr] : resp_inst_data;
+    assign inst_addr_o = !inst_fifo_empty ? inst_fifo_addr[inst_rd_ptr] : resp_addr;
+    assign inst_valid_o = !inst_fifo_empty || valid_resp;
 
 endmodule

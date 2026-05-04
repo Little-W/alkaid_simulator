@@ -334,6 +334,17 @@
 `define MEM_WMASK_WIDTH (`BUS_DATA_WIDTH/8)
 `define MEM_OFFSET_WIDTH (($clog2(`BUS_DATA_WIDTH/8) < 1) ? 1 : $clog2(`BUS_DATA_WIDTH/8))
 
+`define BP_KIND_WIDTH 3
+
+typedef enum logic [`BP_KIND_WIDTH-1:0] {
+    BPKIND_BRANCH   = `BP_KIND_WIDTH'd0,
+    BPKIND_JAL      = `BP_KIND_WIDTH'd1,
+    BPKIND_CALL     = `BP_KIND_WIDTH'd2,
+    BPKIND_RET      = `BP_KIND_WIDTH'd3,
+    BPKIND_INDIRECT = `BP_KIND_WIDTH'd4,
+    BPKIND_INVALID  = {`BP_KIND_WIDTH{1'b1}}
+} bpkind_t;
+
 // CPU字长和指令集扩展定义
 // CPU字长定义
 `define MISA_MXL_32 2'b01      // 32位CPU

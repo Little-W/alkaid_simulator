@@ -48,8 +48,10 @@ module exu (
     input wire mul_wb_ready_i,   // MUL写回握手信号
     input wire div_wb_ready_i,   // DIV写回握手信号
     input wire csr_wb_ready_i,   // CSR写回握手信号
+    input wire pred_taken_i,     // 预测跳转标志输入
     input wire is_pred_branch_i, // 添加预测分支指令标志输入
     input wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_i,
+    input wire [`BP_GHR_WIDTH-1:0] pred_ghr_i,
 
     // from regs
     input wire [`REG_DATA_WIDTH-1:0] reg1_rdata_i,
@@ -76,6 +78,7 @@ module exu (
     input wire        bjp_op_bge_i,
     input wire        bjp_op_bgeu_i,
     input wire        bjp_op_jalr_i,
+    input wire [`BP_KIND_WIDTH-1:0] bjp_kind_i,
     input wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_i,
     input wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc_i,
     input wire        op1_eq_op2_i,
@@ -131,12 +134,6 @@ module exu (
     input wire [`BUS_ADDR_WIDTH-1:0]  mem_addr_i,
     input wire [`BUS_DATA_WIDTH-1:0]  mem_wdata_i,
     input wire [`MEM_WMASK_WIDTH-1:0] mem_wmask_i,
-    input wire                        mem_split_i,
-    input wire                        mem_split_second_valid_i,
-    input wire [`BUS_ADDR_WIDTH-1:0]  mem_second_addr_i,
-    input wire [`BUS_DATA_WIDTH-1:0]  mem_second_wdata_i,
-    input wire [`MEM_WMASK_WIDTH-1:0] mem_second_wmask_i,
-    input wire [`MEM_OFFSET_WIDTH-1:0] mem_load_offset_i,
 
     // dispatch to SYS
     input wire sys_op_nop_i,
@@ -188,6 +185,9 @@ module exu (
     output wire                        branch_feedback_valid_o,
     output wire                        branch_feedback_taken_o,
     output wire [`INST_ADDR_WIDTH-1:0] branch_feedback_pc_o,
+    output wire [`INST_ADDR_WIDTH-1:0] branch_feedback_target_o,
+    output wire [`BP_KIND_WIDTH-1:0]   branch_feedback_kind_o,
+    output wire [`BP_GHR_WIDTH-1:0]    branch_feedback_ghr_o,
     output wire                        ras_push_valid_o,
     output wire                        ras_pop_valid_o,
     output wire [`INST_ADDR_WIDTH-1:0] ras_push_addr_o,
@@ -203,6 +203,7 @@ module exu (
     // misaligned_fetch信号输出
     output wire                     misaligned_fetch_o,
     // AXI-Lite接口
+    output wire [`BUS_ID_WIDTH-1:0] M_AXI_AWID,
     output wire [`BUS_ADDR_WIDTH-1:0]              M_AXI_AWADDR,
     output wire [ 2:0]              M_AXI_AWPROT,
     output wire                     M_AXI_AWVALID,
@@ -213,15 +214,18 @@ module exu (
     output wire                     M_AXI_WVALID,
     input  wire                     M_AXI_WREADY,
 
+    input  wire [`BUS_ID_WIDTH-1:0] M_AXI_BID,
     input  wire [1:0]               M_AXI_BRESP,
     input  wire                     M_AXI_BVALID,
     output wire                     M_AXI_BREADY,
 
+    output wire [`BUS_ID_WIDTH-1:0] M_AXI_ARID,
     output wire [`BUS_ADDR_WIDTH-1:0]              M_AXI_ARADDR,
     output wire [ 2:0]              M_AXI_ARPROT,
     output wire                     M_AXI_ARVALID,
     input  wire                     M_AXI_ARREADY,
 
+    input  wire [`BUS_ID_WIDTH-1:0] M_AXI_RID,
     input  wire [`BUS_DATA_WIDTH-1:0]              M_AXI_RDATA,
     input  wire [ 1:0]              M_AXI_RRESP,
     input  wire                     M_AXI_RVALID,
@@ -275,6 +279,9 @@ module exu (
     wire                        misaligned_fetch_bru;
     wire                        bru_branch_feedback_valid;
     wire                        bru_branch_feedback_taken;
+    wire [`INST_ADDR_WIDTH-1:0] bru_branch_feedback_target;
+    wire [`BP_KIND_WIDTH-1:0]   bru_branch_feedback_kind;
+    wire [`BP_GHR_WIDTH-1:0]    bru_branch_feedback_ghr;
     wire                        bru_ras_push_valid;
     wire                        bru_ras_pop_valid;
     wire [`INST_ADDR_WIDTH-1:0] bru_ras_push_addr;
@@ -302,12 +309,6 @@ module exu (
         .mem_addr_i    (mem_addr_i),
         .mem_wdata_i   (mem_wdata_i),
         .mem_wmask_i   (mem_wmask_i),
-        .mem_split_i   (mem_split_i),
-        .mem_split_second_valid_i(mem_split_second_valid_i),
-        .mem_second_addr_i(mem_second_addr_i),
-        .mem_second_wdata_i(mem_second_wdata_i),
-        .mem_second_wmask_i(mem_second_wmask_i),
-        .mem_load_offset_i(mem_load_offset_i),
         .commit_id_i   (mem_commit_id),
         .int_assert_i  (int_assert_i),
         .mem_stall_o   (mem_stall_o),
@@ -318,6 +319,7 @@ module exu (
         .commit_id_o   (lsu_commit_id_o),
 
         // AXI-Lite接口连接
+        .M_AXI_AWID   (M_AXI_AWID),
         .M_AXI_AWADDR (M_AXI_AWADDR),
         .M_AXI_AWPROT (M_AXI_AWPROT),
         .M_AXI_AWVALID(M_AXI_AWVALID),
@@ -326,13 +328,16 @@ module exu (
         .M_AXI_WSTRB  (M_AXI_WSTRB),
         .M_AXI_WVALID (M_AXI_WVALID),
         .M_AXI_WREADY (M_AXI_WREADY),
+        .M_AXI_BID    (M_AXI_BID),
         .M_AXI_BRESP  (M_AXI_BRESP),
         .M_AXI_BVALID (M_AXI_BVALID),
         .M_AXI_BREADY (M_AXI_BREADY),
+        .M_AXI_ARID   (M_AXI_ARID),
         .M_AXI_ARADDR (M_AXI_ARADDR),
         .M_AXI_ARPROT (M_AXI_ARPROT),
         .M_AXI_ARVALID(M_AXI_ARVALID),
         .M_AXI_ARREADY(M_AXI_ARREADY),
+        .M_AXI_RID    (M_AXI_RID),
         .M_AXI_RDATA  (M_AXI_RDATA),
         .M_AXI_RRESP  (M_AXI_RRESP),
         .M_AXI_RVALID (M_AXI_RVALID),
@@ -367,6 +372,7 @@ module exu (
 
     // 分支单元模块例化 - 使用从顶层接收的dispatch信号
     exu_bru u_bru (
+        .clk                  (clk),
         .rst_n                (rst_n),
         .req_bjp_i            (req_bjp_i),
         .inst_i               (inst_i),
@@ -378,14 +384,18 @@ module exu (
         .bjp_op_bge_i         (bjp_op_bge_i),
         .bjp_op_bgeu_i        (bjp_op_bgeu_i),
         .bjp_op_jalr_i        (bjp_op_jalr_i),
+        .bjp_kind_i           (bjp_kind_i),
+        .pred_taken_i         (pred_taken_i),
         .is_pred_branch_i     (is_pred_branch_i),       // 预测分支指令标志输入
         .pred_jump_addr_i     (pred_jump_addr_i),
+        .pred_ghr_i           (pred_ghr_i),
+        .inst_addr_i          (inst_addr_i),
         // 信号
         .bjp_adder_result_i   (bjp_adder_result_i),
         .bjp_next_pc_i        (bjp_next_pc_i),
-        .op1_eq_op2_i         (reg1_rdata_i == reg2_rdata_i),
-        .op1_ge_op2_signed_i  ($signed(reg1_rdata_i) >= $signed(reg2_rdata_i)),
-        .op1_ge_op2_unsigned_i(reg1_rdata_i >= reg2_rdata_i),
+        .op1_eq_op2_i         (op1_eq_op2_i),
+        .op1_ge_op2_signed_i  (op1_ge_op2_signed_i),
+        .op1_ge_op2_unsigned_i(op1_ge_op2_unsigned_i),
         .sys_op_fence_i       (sys_op_fence_i),
         .int_assert_i         (int_assert_i),
         .int_addr_i           (int_addr_i),
@@ -393,6 +403,9 @@ module exu (
         .jump_addr_o          (bru_jump_addr),
         .branch_feedback_valid_o(bru_branch_feedback_valid),
         .branch_feedback_taken_o(bru_branch_feedback_taken),
+        .branch_feedback_target_o(bru_branch_feedback_target),
+        .branch_feedback_kind_o(bru_branch_feedback_kind),
+        .branch_feedback_ghr_o(bru_branch_feedback_ghr),
         .ras_push_valid_o     (bru_ras_push_valid),
         .ras_pop_valid_o      (bru_ras_pop_valid),
         .ras_push_addr_o      (bru_ras_push_addr),
@@ -498,6 +511,9 @@ module exu (
     assign branch_feedback_valid_o = bru_branch_feedback_valid;
     assign branch_feedback_taken_o = bru_branch_feedback_taken;
     assign branch_feedback_pc_o = inst_addr_i;
+    assign branch_feedback_target_o = bru_branch_feedback_target;
+    assign branch_feedback_kind_o = bru_branch_feedback_kind;
+    assign branch_feedback_ghr_o = bru_branch_feedback_ghr;
     assign ras_push_valid_o = bru_ras_push_valid;
     assign ras_pop_valid_o = bru_ras_pop_valid;
     assign ras_push_addr_o = bru_ras_push_addr;

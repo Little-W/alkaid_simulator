@@ -62,16 +62,19 @@ module core_top (
     input  wire [                      7:0] irq_sources,      // 中断ID
 
     // M0 AXI-Lite接口 - IFU指令获取
+    output wire [`BUS_ID_WIDTH-1:0]        M0_AXI_ARID,
     output wire [`INST_ADDR_WIDTH-1:0]      M0_AXI_ARADDR,
     output wire [2:0]                       M0_AXI_ARPROT,
     output wire                             M0_AXI_ARVALID,
     input  wire                             M0_AXI_ARREADY,
+    input  wire [`BUS_ID_WIDTH-1:0]         M0_AXI_RID,
     input  wire [`BUS_DATA_WIDTH-1:0]       M0_AXI_RDATA,
     input  wire [1:0]                       M0_AXI_RRESP,
     input  wire                             M0_AXI_RVALID,
     output wire                             M0_AXI_RREADY,
 
     // M1 AXI-Lite接口 - EXU数据访问
+    output wire [`BUS_ID_WIDTH-1:0]         M1_AXI_AWID,
     output wire [`BUS_ADDR_WIDTH-1:0]       M1_AXI_AWADDR,
     output wire [2:0]                       M1_AXI_AWPROT,
     output wire                             M1_AXI_AWVALID,
@@ -80,13 +83,16 @@ module core_top (
     output wire [(`BUS_DATA_WIDTH/8)-1:0]   M1_AXI_WSTRB,
     output wire                             M1_AXI_WVALID,
     input  wire                             M1_AXI_WREADY,
+    input  wire [`BUS_ID_WIDTH-1:0]         M1_AXI_BID,
     input  wire [1:0]                       M1_AXI_BRESP,
     input  wire                             M1_AXI_BVALID,
     output wire                             M1_AXI_BREADY,
+    output wire [`BUS_ID_WIDTH-1:0]         M1_AXI_ARID,
     output wire [`BUS_ADDR_WIDTH-1:0]       M1_AXI_ARADDR,
     output wire [2:0]                       M1_AXI_ARPROT,
     output wire                             M1_AXI_ARVALID,
     input  wire                             M1_AXI_ARREADY,
+    input  wire [`BUS_ID_WIDTH-1:0]         M1_AXI_RID,
     input  wire [`BUS_DATA_WIDTH-1:0]       M1_AXI_RDATA,
     input  wire [1:0]                       M1_AXI_RRESP,
     input  wire                             M1_AXI_RVALID,
@@ -146,8 +152,10 @@ module core_top (
     wire [`INST_DATA_WIDTH-1:0] if_inst_o;
     wire [`INST_ADDR_WIDTH-1:0] if_inst_addr_o;
     wire [`INST_DATA_WIDTH-1:0] if_int_flag_o;
+    wire if_pred_taken_o;
     wire if_is_pred_branch_o;  // 添加预测分支信号线
     wire [`INST_ADDR_WIDTH-1:0] if_pred_jump_addr_o;
+    wire [`BP_GHR_WIDTH-1:0] if_pred_ghr_o;
 
     // id模块输出信号
     wire [`INST_ADDR_WIDTH-1:0] idu_inst_addr_o;
@@ -160,8 +168,10 @@ module core_top (
     wire [`REG_DATA_WIDTH-1:0] idu_csr_rdata_o;
     wire [`REG_DATA_WIDTH-1:0] idu_dec_imm_o;
     wire [`DECINFO_WIDTH-1:0] idu_dec_info_bus_o;
+    wire idu_pred_taken_o;
     wire idu_is_pred_branch_o;  // 添加预测分支指令标志输出
     wire [`INST_ADDR_WIDTH-1:0] idu_pred_jump_addr_o;
+    wire [`BP_GHR_WIDTH-1:0] idu_pred_ghr_o;
     // rs1/rs2读使能信号
     wire idu_rs1_re_o;
     wire idu_rs2_re_o;
@@ -174,6 +184,9 @@ module core_top (
     wire exu_branch_feedback_valid_o;
     wire exu_branch_feedback_taken_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_branch_feedback_pc_o;
+    wire [`INST_ADDR_WIDTH-1:0] exu_branch_feedback_target_o;
+    wire [`BP_KIND_WIDTH-1:0] exu_branch_feedback_kind_o;
+    wire [`BP_GHR_WIDTH-1:0] exu_branch_feedback_ghr_o;
     wire exu_ras_push_valid_o;
     wire exu_ras_pop_valid_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_ras_push_addr_o;
@@ -242,7 +255,6 @@ module core_top (
     wire exu_mem_stall_o;
     wire exu_mem_store_busy_o;
     wire dispatch_stall_flag_o;
-    wire dispatch_jump_hdu_stall;
     wire dispatch_long_inst_atom_lock_o;
     wire [`COMMIT_ID_WIDTH-1:0] hdu_long_inst_id_o;
     wire [`COMMIT_ID_WIDTH-1:0] wbu_commit_id_o;
@@ -285,6 +297,7 @@ module core_top (
     wire dispatch_bjp_op_bge;
     wire dispatch_bjp_op_bgeu;
     wire dispatch_bjp_op_jalr;
+    wire [`BP_KIND_WIDTH-1:0] dispatch_bjp_kind;
     wire [`INST_ADDR_WIDTH-1:0] dispatch_bjp_adder_result;
     wire [`INST_ADDR_WIDTH-1:0] dispatch_bjp_next_pc;
     wire dispatch_op1_eq_op2;
@@ -350,12 +363,6 @@ module core_top (
     wire [`BUS_ADDR_WIDTH-1:0] dispatch_mem_addr;
     wire [`BUS_DATA_WIDTH-1:0] dispatch_mem_wdata;
     wire [`MEM_WMASK_WIDTH-1:0] dispatch_mem_wmask;
-    wire dispatch_mem_split;
-    wire dispatch_mem_split_second_valid;
-    wire [`BUS_ADDR_WIDTH-1:0] dispatch_mem_second_addr;
-    wire [`BUS_DATA_WIDTH-1:0] dispatch_mem_second_wdata;
-    wire [`MEM_WMASK_WIDTH-1:0] dispatch_mem_second_wmask;
-    wire [`MEM_OFFSET_WIDTH-1:0] dispatch_mem_load_offset;
 
     // dispatch to SYS
     wire dispatch_sys_op_nop;
@@ -364,7 +371,9 @@ module core_top (
     wire dispatch_sys_op_ebreak;
     wire dispatch_sys_op_fence;
     wire dispatch_sys_op_dret;
+    wire dispatch_pred_taken;
     wire [`INST_ADDR_WIDTH-1:0] dispatch_pred_jump_addr;
+    wire [`BP_GHR_WIDTH-1:0] dispatch_pred_ghr;
 
     wire [`REG_DATA_WIDTH-1:0] dispatch_rs1_rdata;
     wire [`REG_DATA_WIDTH-1:0] dispatch_rs2_rdata;
@@ -379,8 +388,6 @@ module core_top (
     // wire is_mem_long_inst = ((idu_dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_MEM) && idu_dec_info_bus_o[`DECINFO_MEM_OP_LOAD]);
     // wire is_long_inst = is_muldiv_long_inst | is_mem_long_inst;
     wire jump_addr_valid = dispatch_bjp_op_jal || exu_jump_flag_o;
-    assign dispatch_jump_hdu_stall = dispatch_stall_flag_o &&
-                                     (dispatch_inst_addr_o == idu_inst_addr_o);
 
     // IFU模块例化
     ifu u_ifu (
@@ -389,24 +396,28 @@ module core_top (
         .jump_flag_i      (ctrl_jump_flag_o),
         .jump_addr_i      (ctrl_jump_addr_o),
         .stall_flag_i     (ctrl_stall_flag_o),
-        .branch_feedback_valid_i(exu_branch_feedback_valid_o),
-        .branch_feedback_taken_i(exu_branch_feedback_taken_o),
-        .branch_feedback_pc_i(exu_branch_feedback_pc_o),
-        .ras_push_valid_i (exu_ras_push_valid_o),
-        .ras_push_addr_i  (exu_ras_push_addr_o),
-        .ras_pop_valid_i  (exu_ras_pop_valid_o),
+        .update_valid_i   (exu_branch_feedback_valid_o),
+        .update_pc_i      (exu_branch_feedback_pc_o),
+        .update_target_i  (exu_branch_feedback_target_o),
+        .update_kind_i    (exu_branch_feedback_kind_o),
+        .real_taken_i     (exu_branch_feedback_taken_o),
+        .update_ghr_i     (exu_branch_feedback_ghr_o),
         .inst_o           (if_inst_o),
         .inst_addr_o      (if_inst_addr_o),
         .read_resp_error_o(ifu_read_resp_error_o),
+        .pred_taken_o     (if_pred_taken_o),
         .is_pred_branch_o (if_is_pred_branch_o),    // 连接预测分支信号输出
         .pred_jump_addr_o (if_pred_jump_addr_o),
+        .pred_ghr_o       (if_pred_ghr_o),
         .inst_valid_o     (if_inst_valid_o),        // 添加指令有效信号输出
 
         // AXI-Lite接口
+        .M_AXI_ARID        (M0_AXI_ARID),
         .M_AXI_ARADDR      (M0_AXI_ARADDR),
         .M_AXI_ARPROT      (M0_AXI_ARPROT),
         .M_AXI_ARVALID     (M0_AXI_ARVALID),
         .M_AXI_ARREADY     (M0_AXI_ARREADY),
+        .M_AXI_RID         (M0_AXI_RID),
         .M_AXI_RDATA       (M0_AXI_RDATA),
         .M_AXI_RRESP       (M0_AXI_RRESP),
         .M_AXI_RVALID      (M0_AXI_RVALID),
@@ -423,7 +434,6 @@ module core_top (
         .stall_flag_ex_i   (exu_stall_flag_o),
         .flush_flag_clint_i(clint_int_assert_i),     // 添加连接到clint的flush信号
         .stall_flag_hdu_i  (dispatch_stall_flag_o),  // 修改为从dispatch获取HDU暂停信号
-        .stall_flag_jump_hdu_i(dispatch_jump_hdu_stall),
         .stall_flag_irs_i  (idu_irs_stall_flag_o),   // 添加连接到IDU的IRS暂停信号
         .stall_flag_o      (ctrl_stall_flag_o),
         .jump_flag_o       (ctrl_jump_flag_o),
@@ -471,8 +481,10 @@ module core_top (
         .inst_i          (if_inst_o),
         .inst_addr_i     (if_inst_addr_o),
         .stall_flag_i    (ctrl_stall_flag_o),
+        .pred_taken_i    (if_pred_taken_o),
         .is_pred_branch_i(if_is_pred_branch_o),  // 连接预测分支信号输入
         .pred_jump_addr_i(if_pred_jump_addr_o),
+        .pred_ghr_i      (if_pred_ghr_o),
         .inst_valid_i    (if_inst_valid_o),      // 添加指令有效信号输入
 
         .csr_raddr_o     (idu_csr_raddr_o),
@@ -485,8 +497,10 @@ module core_top (
         .csr_waddr_o     (idu_csr_waddr_o),
         .dec_imm_o       (idu_dec_imm_o),
         .dec_info_bus_o  (idu_dec_info_bus_o),
+        .pred_taken_o    (idu_pred_taken_o),
         .is_pred_branch_o(idu_is_pred_branch_o),  // 连接预测分支信号输出
         .pred_jump_addr_o(idu_pred_jump_addr_o),
+        .pred_ghr_o      (idu_pred_ghr_o),
         .inst_valid_o    (idu_inst_valid_o),      // 添加指令有效信号输出
         .illegal_inst_o  (idu_illegal_inst_o),
         .inst_o          (idu_inst_o),            // 添加非法指令值输出
@@ -502,7 +516,6 @@ module core_top (
         .clk           (clk),
         .rst_n         (rst_n),
         .stall_flag_i  (ctrl_stall_flag_o),
-        .exu_stall_i   (exu_stall_flag_o),
         .inst_valid_i  (idu_inst_valid_o),
         .illegal_inst_i(idu_illegal_inst_o),
 
@@ -513,8 +526,10 @@ module core_top (
         .inst_i          (idu_inst_o),
         .rs1_rdata_i     (regs_rdata1_o),
         .rs2_rdata_i     (regs_rdata2_o),
+        .pred_taken_i    (idu_pred_taken_o),
         .is_pred_branch_i(idu_is_pred_branch_o), // 连接预测分支信号输入
         .pred_jump_addr_i(idu_pred_jump_addr_o),
+        .pred_ghr_i      (idu_pred_ghr_o),
 
         // 寄存器访问信息 - 用于HDU冒险检测
         .reg_waddr_i (idu_reg_waddr_o),
@@ -576,6 +591,7 @@ module core_top (
         .bjp_op_bge_o         (dispatch_bjp_op_bge),
         .bjp_op_bgeu_o        (dispatch_bjp_op_bgeu),
         .bjp_op_jalr_o        (dispatch_bjp_op_jalr),
+        .bjp_kind_o           (dispatch_bjp_kind),
         .bjp_adder_result_o   (dispatch_bjp_adder_result),
         .bjp_next_pc_o        (dispatch_bjp_next_pc),
         .op1_eq_op2_o         (dispatch_op1_eq_op2),
@@ -625,20 +641,16 @@ module core_top (
         .mem_addr_o        (dispatch_mem_addr),
         .mem_wmask_o       (dispatch_mem_wmask),
         .mem_wdata_o       (dispatch_mem_wdata),
-        .mem_split_o       (dispatch_mem_split),
-        .mem_split_second_valid_o(dispatch_mem_split_second_valid),
-        .mem_second_addr_o (dispatch_mem_second_addr),
-        .mem_second_wmask_o(dispatch_mem_second_wmask),
-        .mem_second_wdata_o(dispatch_mem_second_wdata),
-        .mem_load_offset_o (dispatch_mem_load_offset),
         .sys_op_nop_o      (dispatch_sys_op_nop),
         .sys_op_mret_o     (dispatch_sys_op_mret),
         .sys_op_ecall_o    (dispatch_sys_op_ecall),
         .sys_op_ebreak_o   (dispatch_sys_op_ebreak),
         .sys_op_fence_o    (dispatch_sys_op_fence),
         .sys_op_dret_o     (dispatch_sys_op_dret),
+        .pred_taken_o      (dispatch_pred_taken),
         .is_pred_branch_o  (dis_is_pred_branch_o),         // 连接预测分支信号输出
         .pred_jump_addr_o  (dispatch_pred_jump_addr),
+        .pred_ghr_o        (dispatch_pred_ghr),
         .misaligned_load_o (dispatch_misaligned_load_o),
         .misaligned_store_o(dispatch_misaligned_store_o),
         .illegal_inst_o    (dispatch_illegal_inst_o)       // 连接IDU的非法指令输出
@@ -661,8 +673,10 @@ module core_top (
         .int_assert_i(clint_int_assert_i),
         .int_jump_i(clint_int_jump_i),  // 添加中断跳转信号输入
         .int_addr_i(clint_int_addr_i),
+        .pred_taken_i(dispatch_pred_taken),
         .is_pred_branch_i(dis_is_pred_branch_o),  // 连接预测分支信号输入
         .pred_jump_addr_i(dispatch_pred_jump_addr),
+        .pred_ghr_i(dispatch_pred_ghr),
 
         // 从dispatch获取长指令ID
         .commit_id_i(dispatch_commit_id_o),
@@ -695,6 +709,7 @@ module core_top (
         .bjp_op_bge_i         (dispatch_bjp_op_bge),
         .bjp_op_bgeu_i        (dispatch_bjp_op_bgeu),
         .bjp_op_jalr_i        (dispatch_bjp_op_jalr),
+        .bjp_kind_i           (dispatch_bjp_kind),
         .bjp_adder_result_i   (dispatch_bjp_adder_result),
         .bjp_next_pc_i        (dispatch_bjp_next_pc),
         .op1_eq_op2_i         (dispatch_op1_eq_op2),
@@ -744,12 +759,6 @@ module core_top (
         .mem_addr_i     (dispatch_mem_addr),
         .mem_wdata_i    (dispatch_mem_wdata),
         .mem_wmask_i    (dispatch_mem_wmask),
-        .mem_split_i    (dispatch_mem_split),
-        .mem_split_second_valid_i(dispatch_mem_split_second_valid),
-        .mem_second_addr_i(dispatch_mem_second_addr),
-        .mem_second_wdata_i(dispatch_mem_second_wdata),
-        .mem_second_wmask_i(dispatch_mem_second_wmask),
-        .mem_load_offset_i(dispatch_mem_load_offset),
 
         .sys_op_nop_i   (dispatch_sys_op_nop),
         .sys_op_mret_i  (dispatch_sys_op_mret),
@@ -798,6 +807,9 @@ module core_top (
         .branch_feedback_valid_o(exu_branch_feedback_valid_o),
         .branch_feedback_taken_o(exu_branch_feedback_taken_o),
         .branch_feedback_pc_o(exu_branch_feedback_pc_o),
+        .branch_feedback_target_o(exu_branch_feedback_target_o),
+        .branch_feedback_kind_o(exu_branch_feedback_kind_o),
+        .branch_feedback_ghr_o(exu_branch_feedback_ghr_o),
         .ras_push_valid_o(exu_ras_push_valid_o),
         .ras_pop_valid_o(exu_ras_pop_valid_o),
         .ras_push_addr_o(exu_ras_push_addr_o),
@@ -809,6 +821,7 @@ module core_top (
 
         .misaligned_fetch_o(misaligned_fetch_o),  // misaligned fetch信号输出
         // 添加AXI-Lite接口连接
+        .M_AXI_AWID        (M1_AXI_AWID),
         .M_AXI_AWADDR      (M1_AXI_AWADDR),
         .M_AXI_AWPROT      (M1_AXI_AWPROT),
         .M_AXI_AWVALID     (M1_AXI_AWVALID),
@@ -817,13 +830,16 @@ module core_top (
         .M_AXI_WSTRB       (M1_AXI_WSTRB),
         .M_AXI_WVALID      (M1_AXI_WVALID),
         .M_AXI_WREADY      (M1_AXI_WREADY),
+        .M_AXI_BID         (M1_AXI_BID),
         .M_AXI_BRESP       (M1_AXI_BRESP),
         .M_AXI_BVALID      (M1_AXI_BVALID),
         .M_AXI_BREADY      (M1_AXI_BREADY),
+        .M_AXI_ARID        (M1_AXI_ARID),
         .M_AXI_ARADDR      (M1_AXI_ARADDR),
         .M_AXI_ARPROT      (M1_AXI_ARPROT),
         .M_AXI_ARVALID     (M1_AXI_ARVALID),
         .M_AXI_ARREADY     (M1_AXI_ARREADY),
+        .M_AXI_RID         (M1_AXI_RID),
         .M_AXI_RDATA       (M1_AXI_RDATA),
         .M_AXI_RRESP       (M1_AXI_RRESP),
         .M_AXI_RVALID      (M1_AXI_RVALID),

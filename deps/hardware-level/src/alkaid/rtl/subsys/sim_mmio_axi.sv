@@ -81,7 +81,7 @@ module sim_mmio_axi #(
     wire [C_S_AXI_ADDR_WIDTH-1:0] awaddr_curr = aw_handshake ? S_AXI_AWADDR : awaddr_reg;
     wire [C_S_AXI_DATA_WIDTH-1:0] wdata_curr = w_handshake ? S_AXI_WDATA : wdata_reg;
     wire [(C_S_AXI_DATA_WIDTH/8)-1:0] wstrb_curr = w_handshake ? S_AXI_WSTRB : wstrb_reg;
-    wire [C_S_AXI_ADDR_WIDTH-1:0] mmio_waddr = axi_to_mmio_addr(awaddr_curr, wstrb_curr);
+    wire [C_S_AXI_ADDR_WIDTH-1:0] mmio_waddr = awaddr_curr;
     wire [31:0] mmio_wdata = axi_to_mmio_wdata(wdata_curr, wstrb_curr);
 
     assign S_AXI_AWREADY = !aw_pending && !axi_bvalid;
@@ -98,23 +98,10 @@ module sim_mmio_axi #(
         input [(C_S_AXI_DATA_WIDTH/8)-1:0] axi_wstrb;
         begin
             if (C_S_AXI_DATA_WIDTH == 64) begin
-                axi_to_mmio_wdata = (|axi_wstrb[7:4] && !(|axi_wstrb[3:0])) ?
+                axi_to_mmio_wdata = ((|axi_wstrb[7:4]) && !(|axi_wstrb[3:0])) ?
                     axi_wdata[63:32] : axi_wdata[31:0];
             end else begin
                 axi_to_mmio_wdata = axi_wdata[31:0];
-            end
-        end
-    endfunction
-
-    function [C_S_AXI_ADDR_WIDTH-1:0] axi_to_mmio_addr;
-        input [C_S_AXI_ADDR_WIDTH-1:0] axi_addr;
-        input [(C_S_AXI_DATA_WIDTH/8)-1:0] axi_wstrb;
-        begin
-            axi_to_mmio_addr = axi_addr;
-            if (C_S_AXI_DATA_WIDTH == 64) begin
-                if (|axi_wstrb[7:4] && !(|axi_wstrb[3:0])) begin
-                    axi_to_mmio_addr = axi_addr + C_S_AXI_ADDR_WIDTH'(4);
-                end
             end
         end
     endfunction

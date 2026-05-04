@@ -110,15 +110,18 @@ module alioth_soc_top (
     };
 
     // M0/M1 AXI-Lite接口信号定义
+    wire [`BUS_ID_WIDTH-1:0]   M0_AXI_ARID;
     wire [`INST_ADDR_WIDTH-1:0] M0_AXI_ARADDR;
     wire [                 2:0] M0_AXI_ARPROT;
     wire                        M0_AXI_ARVALID;
     wire                        M0_AXI_ARREADY;
+    wire [`BUS_ID_WIDTH-1:0]   M0_AXI_RID;
     wire [`BUS_DATA_WIDTH-1:0] M0_AXI_RDATA;
     wire [                 1:0] M0_AXI_RRESP;
     wire                        M0_AXI_RVALID;
     wire                        M0_AXI_RREADY;
 
+    wire [`BUS_ID_WIDTH-1:0]   M1_AXI_AWID;
     wire [`BUS_ADDR_WIDTH-1:0] M1_AXI_AWADDR;
     wire [                 2:0] M1_AXI_AWPROT;
     wire                        M1_AXI_AWVALID;
@@ -127,13 +130,16 @@ module alioth_soc_top (
     wire [(`BUS_DATA_WIDTH/8)-1:0] M1_AXI_WSTRB;
     wire                        M1_AXI_WVALID;
     wire                        M1_AXI_WREADY;
+    wire [`BUS_ID_WIDTH-1:0]   M1_AXI_BID;
     wire [                 1:0] M1_AXI_BRESP;
     wire                        M1_AXI_BVALID;
     wire                        M1_AXI_BREADY;
+    wire [`BUS_ID_WIDTH-1:0]   M1_AXI_ARID;
     wire [`BUS_ADDR_WIDTH-1:0] M1_AXI_ARADDR;
     wire [                 2:0] M1_AXI_ARPROT;
     wire                        M1_AXI_ARVALID;
     wire                        M1_AXI_ARREADY;
+    wire [`BUS_ID_WIDTH-1:0]   M1_AXI_RID;
     wire [`BUS_DATA_WIDTH-1:0] M1_AXI_RDATA;
     wire [                 1:0] M1_AXI_RRESP;
     wire                        M1_AXI_RVALID;
@@ -244,16 +250,19 @@ module alioth_soc_top (
         .clint_csr_mie_o       (clint_csr_mie_o),
 
         // M0 AXI-Lite接口 - IFU指令获取
+        .M0_AXI_ARID   (M0_AXI_ARID),
         .M0_AXI_ARADDR (M0_AXI_ARADDR),
         .M0_AXI_ARPROT (M0_AXI_ARPROT),
         .M0_AXI_ARVALID(M0_AXI_ARVALID),
         .M0_AXI_ARREADY(M0_AXI_ARREADY),
+        .M0_AXI_RID    (M0_AXI_RID),
         .M0_AXI_RDATA  (M0_AXI_RDATA),
         .M0_AXI_RRESP  (M0_AXI_RRESP),
         .M0_AXI_RVALID (M0_AXI_RVALID),
         .M0_AXI_RREADY (M0_AXI_RREADY),
 
         // M1 AXI-Lite接口 - EXU数据访问
+        .M1_AXI_AWID   (M1_AXI_AWID),
         .M1_AXI_AWADDR (M1_AXI_AWADDR),
         .M1_AXI_AWPROT (M1_AXI_AWPROT),
         .M1_AXI_AWVALID(M1_AXI_AWVALID),
@@ -262,13 +271,16 @@ module alioth_soc_top (
         .M1_AXI_WSTRB  (M1_AXI_WSTRB),
         .M1_AXI_WVALID (M1_AXI_WVALID),
         .M1_AXI_WREADY (M1_AXI_WREADY),
+        .M1_AXI_BID    (M1_AXI_BID),
         .M1_AXI_BRESP  (M1_AXI_BRESP),
         .M1_AXI_BVALID (M1_AXI_BVALID),
         .M1_AXI_BREADY (M1_AXI_BREADY),
+        .M1_AXI_ARID   (M1_AXI_ARID),
         .M1_AXI_ARADDR (M1_AXI_ARADDR),
         .M1_AXI_ARPROT (M1_AXI_ARPROT),
         .M1_AXI_ARVALID(M1_AXI_ARVALID),
         .M1_AXI_ARREADY(M1_AXI_ARREADY),
+        .M1_AXI_RID    (M1_AXI_RID),
         .M1_AXI_RDATA  (M1_AXI_RDATA),
         .M1_AXI_RRESP  (M1_AXI_RRESP),
         .M1_AXI_RVALID (M1_AXI_RVALID),
@@ -603,16 +615,19 @@ module alioth_soc_top (
         .rst_n(rst_n),
 
         // M0 AXI-Lite接口 (IFU)
+        .M0_AXI_ARID   (M0_AXI_ARID),
         .M0_AXI_ARADDR (M0_AXI_ARADDR),
         .M0_AXI_ARPROT (M0_AXI_ARPROT),
         .M0_AXI_ARVALID(M0_AXI_ARVALID),
         .M0_AXI_ARREADY(M0_AXI_ARREADY),
+        .M0_AXI_RID    (M0_AXI_RID),
         .M0_AXI_RDATA  (M0_AXI_RDATA),
         .M0_AXI_RRESP  (M0_AXI_RRESP),
         .M0_AXI_RVALID (M0_AXI_RVALID),
         .M0_AXI_RREADY (M0_AXI_RREADY),
 
         // M1 AXI-Lite接口 (EXU)
+        .M1_AXI_AWID   (M1_AXI_AWID),
         .M1_AXI_AWADDR (M1_AXI_AWADDR),
         .M1_AXI_AWPROT (M1_AXI_AWPROT),
         .M1_AXI_AWVALID(M1_AXI_AWVALID),
@@ -621,13 +636,16 @@ module alioth_soc_top (
         .M1_AXI_WSTRB  (M1_AXI_WSTRB),
         .M1_AXI_WVALID (M1_AXI_WVALID),
         .M1_AXI_WREADY (M1_AXI_WREADY),
+        .M1_AXI_BID    (M1_AXI_BID),
         .M1_AXI_BRESP  (M1_AXI_BRESP),
         .M1_AXI_BVALID (M1_AXI_BVALID),
         .M1_AXI_BREADY (M1_AXI_BREADY),
+        .M1_AXI_ARID   (M1_AXI_ARID),
         .M1_AXI_ARADDR (M1_AXI_ARADDR),
         .M1_AXI_ARPROT (M1_AXI_ARPROT),
         .M1_AXI_ARVALID(M1_AXI_ARVALID),
         .M1_AXI_ARREADY(M1_AXI_ARREADY),
+        .M1_AXI_RID    (M1_AXI_RID),
         .M1_AXI_RDATA  (M1_AXI_RDATA),
         .M1_AXI_RRESP  (M1_AXI_RRESP),
         .M1_AXI_RVALID (M1_AXI_RVALID),

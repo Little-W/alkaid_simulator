@@ -62,7 +62,7 @@ module clint_swi #(
     assign S_AXI_ARREADY = axi_arready;
     assign S_AXI_RRESP   = axi_rresp;
     assign S_AXI_RVALID  = axi_rvalid;
-    assign mem_waddr     = axi_to_clint_addr((S_AXI_AWVALID) ? S_AXI_AWADDR : axi_awaddr, S_AXI_WSTRB);
+    assign mem_waddr     = (S_AXI_AWVALID) ? S_AXI_AWADDR : axi_awaddr;
     assign mem_wdata     = axi_to_clint_wdata(S_AXI_WDATA, S_AXI_WSTRB);
     assign mem_wstrb     = axi_to_clint_wstrb(S_AXI_WSTRB);
     assign mem_raddr     = (S_AXI_ARVALID) ? S_AXI_ARADDR : axi_araddr;
@@ -76,23 +76,10 @@ module clint_swi #(
         input [(C_S_AXI_DATA_WIDTH/8)-1:0] axi_wstrb;
         begin
             if (C_S_AXI_DATA_WIDTH == 64) begin
-                axi_to_clint_wdata = (|axi_wstrb[7:4] && !(|axi_wstrb[3:0])) ?
+                axi_to_clint_wdata = ((|axi_wstrb[7:4]) && !(|axi_wstrb[3:0])) ?
                     axi_wdata[63:32] : axi_wdata[31:0];
             end else begin
                 axi_to_clint_wdata = axi_wdata[31:0];
-            end
-        end
-    endfunction
-
-    function [C_S_AXI_ADDR_WIDTH-1:0] axi_to_clint_addr;
-        input [C_S_AXI_ADDR_WIDTH-1:0] axi_addr;
-        input [(C_S_AXI_DATA_WIDTH/8)-1:0] axi_wstrb;
-        begin
-            axi_to_clint_addr = axi_addr;
-            if (C_S_AXI_DATA_WIDTH == 64) begin
-                if (|axi_wstrb[7:4] && !(|axi_wstrb[3:0])) begin
-                    axi_to_clint_addr = axi_addr + C_S_AXI_ADDR_WIDTH'(4);
-                end
             end
         end
     endfunction
@@ -101,7 +88,7 @@ module clint_swi #(
         input [(C_S_AXI_DATA_WIDTH/8)-1:0] axi_wstrb;
         begin
             if (C_S_AXI_DATA_WIDTH == 64) begin
-                axi_to_clint_wstrb = (|axi_wstrb[7:4] && !(|axi_wstrb[3:0])) ?
+                axi_to_clint_wstrb = ((|axi_wstrb[7:4]) && !(|axi_wstrb[3:0])) ?
                     axi_wstrb[7:4] : axi_wstrb[3:0];
             end else begin
                 axi_to_clint_wstrb = axi_wstrb[3:0];

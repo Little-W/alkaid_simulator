@@ -34,6 +34,7 @@ module axi_slave_demux #(
     input wire rst_n,
 
     // Single AXI-Lite master input
+    input  wire [C_AXI_ID_WIDTH-1:0]   S_AXI_AWID,
     input  wire [C_AXI_ADDR_WIDTH-1:0] S_AXI_AWADDR,
     input  wire [2:0]                  S_AXI_AWPROT,
     input  wire                        S_AXI_AWVALID,
@@ -44,15 +45,18 @@ module axi_slave_demux #(
     input  wire                        S_AXI_WVALID,
     output wire                        S_AXI_WREADY,
 
+    output wire [C_AXI_ID_WIDTH-1:0]   S_AXI_BID,
     output wire [1:0]                  S_AXI_BRESP,
     output wire                        S_AXI_BVALID,
     input  wire                        S_AXI_BREADY,
 
+    input  wire [C_AXI_ID_WIDTH-1:0]   S_AXI_ARID,
     input  wire [C_AXI_ADDR_WIDTH-1:0] S_AXI_ARADDR,
     input  wire [2:0]                  S_AXI_ARPROT,
     input  wire                        S_AXI_ARVALID,
     output wire                        S_AXI_ARREADY,
 
+    output wire [C_AXI_ID_WIDTH-1:0]   S_AXI_RID,
     output wire [C_AXI_DATA_WIDTH-1:0] S_AXI_RDATA,
     output wire [1:0]                  S_AXI_RRESP,
     output wire                        S_AXI_RVALID,
@@ -223,6 +227,33 @@ module axi_slave_demux #(
     localparam int PlicIdx = 4;
     localparam int DmIdx = 5;
     localparam int SimIdx = 6;
+    localparam int IdFifoDepth = 4;
+    localparam int IdFifoPtrWidth = $clog2(IdFifoDepth);
+    localparam int IdFifoCntWidth = $clog2(IdFifoDepth + 1);
+
+    reg [C_AXI_ID_WIDTH-1:0] r_id_fifo [0:NumSlaves-1][0:IdFifoDepth-1];
+    reg [C_AXI_ID_WIDTH-1:0] b_id_fifo [0:NumSlaves-1][0:IdFifoDepth-1];
+    reg [NumSlaves-1:0] w_route_fifo [0:IdFifoDepth-1];
+    reg [IdFifoPtrWidth-1:0] r_id_wr_ptr [0:NumSlaves-1];
+    reg [IdFifoPtrWidth-1:0] r_id_rd_ptr [0:NumSlaves-1];
+    reg [IdFifoPtrWidth-1:0] b_id_wr_ptr [0:NumSlaves-1];
+    reg [IdFifoPtrWidth-1:0] b_id_rd_ptr [0:NumSlaves-1];
+    reg [IdFifoPtrWidth-1:0] w_route_wr_ptr;
+    reg [IdFifoPtrWidth-1:0] w_route_rd_ptr;
+    reg [IdFifoCntWidth-1:0] r_id_count [0:NumSlaves-1];
+    reg [IdFifoCntWidth-1:0] b_id_count [0:NumSlaves-1];
+    reg [IdFifoCntWidth-1:0] w_route_count;
+
+    wire [NumSlaves-1:0] r_id_full;
+    wire [NumSlaves-1:0] b_id_full;
+    wire [NumSlaves-1:0] r_resp_valid;
+    wire [NumSlaves-1:0] b_resp_valid;
+    wire w_route_empty;
+    wire w_route_full;
+    wire w_route_bypass;
+    wire w_route_push;
+    wire w_route_pop;
+    wire [NumSlaves-1:0] w_route_sel;
 
     wire [NumSlaves-1:0] addr_decode_r;
     assign addr_decode_r[ItcmIdx]  = ((S_AXI_ARADDR >> `ITCM_ADDR_WIDTH) ==
@@ -331,6 +362,46 @@ module axi_slave_demux #(
     wire [6:0] active_w_nxt = has_active_w_nxt;
     wire [6:0] active_b_nxt = has_active_b_nxt;
 
+    assign w_route_empty = (w_route_count == '0);
+    assign w_route_full  = (w_route_count == IdFifoDepth[IdFifoCntWidth-1:0]);
+    assign w_route_bypass = w_route_empty && S_AXI_AWVALID && S_AXI_AWREADY;
+    assign w_route_sel = w_route_empty ? (w_route_bypass ? addr_decode_w : '0) :
+                         w_route_fifo[w_route_rd_ptr];
+    assign w_route_push = S_AXI_AWVALID && S_AXI_AWREADY && !(w_route_bypass && S_AXI_WVALID && S_AXI_WREADY);
+    assign w_route_pop  = S_AXI_WVALID && S_AXI_WREADY && !w_route_bypass;
+
+    assign r_id_full[ItcmIdx]  = (r_id_count[ItcmIdx]  == IdFifoDepth[IdFifoCntWidth-1:0]);
+    assign r_id_full[DtcmIdx]  = (r_id_count[DtcmIdx]  == IdFifoDepth[IdFifoCntWidth-1:0]);
+    assign r_id_full[ApbIdx]   = (r_id_count[ApbIdx]   == IdFifoDepth[IdFifoCntWidth-1:0]);
+    assign r_id_full[ClintIdx] = (r_id_count[ClintIdx] == IdFifoDepth[IdFifoCntWidth-1:0]);
+    assign r_id_full[PlicIdx]  = (r_id_count[PlicIdx]  == IdFifoDepth[IdFifoCntWidth-1:0]);
+    assign r_id_full[DmIdx]    = (r_id_count[DmIdx]    == IdFifoDepth[IdFifoCntWidth-1:0]);
+    assign r_id_full[SimIdx]   = (r_id_count[SimIdx]   == IdFifoDepth[IdFifoCntWidth-1:0]);
+
+    assign b_id_full[ItcmIdx]  = (b_id_count[ItcmIdx]  == IdFifoDepth[IdFifoCntWidth-1:0]);
+    assign b_id_full[DtcmIdx]  = (b_id_count[DtcmIdx]  == IdFifoDepth[IdFifoCntWidth-1:0]);
+    assign b_id_full[ApbIdx]   = (b_id_count[ApbIdx]   == IdFifoDepth[IdFifoCntWidth-1:0]);
+    assign b_id_full[ClintIdx] = (b_id_count[ClintIdx] == IdFifoDepth[IdFifoCntWidth-1:0]);
+    assign b_id_full[PlicIdx]  = (b_id_count[PlicIdx]  == IdFifoDepth[IdFifoCntWidth-1:0]);
+    assign b_id_full[DmIdx]    = (b_id_count[DmIdx]    == IdFifoDepth[IdFifoCntWidth-1:0]);
+    assign b_id_full[SimIdx]   = (b_id_count[SimIdx]   == IdFifoDepth[IdFifoCntWidth-1:0]);
+
+    assign r_resp_valid[ItcmIdx]  = IMEM_AXI_RVALID && (r_id_count[ItcmIdx]  != '0);
+    assign r_resp_valid[DtcmIdx]  = DMEM_AXI_RVALID && (r_id_count[DtcmIdx]  != '0);
+    assign r_resp_valid[ApbIdx]   = OM0_AXI_RVALID  && (r_id_count[ApbIdx]   != '0);
+    assign r_resp_valid[ClintIdx] = OM1_AXI_RVALID  && (r_id_count[ClintIdx] != '0);
+    assign r_resp_valid[PlicIdx]  = OM2_AXI_RVALID  && (r_id_count[PlicIdx]  != '0);
+    assign r_resp_valid[DmIdx]    = DM_AXI_RVALID   && (r_id_count[DmIdx]    != '0);
+    assign r_resp_valid[SimIdx]   = OM3_AXI_RVALID  && (r_id_count[SimIdx]   != '0);
+
+    assign b_resp_valid[ItcmIdx]  = IMEM_AXI_BVALID && (b_id_count[ItcmIdx]  != '0);
+    assign b_resp_valid[DtcmIdx]  = DMEM_AXI_BVALID && (b_id_count[DtcmIdx]  != '0);
+    assign b_resp_valid[ApbIdx]   = OM0_AXI_BVALID  && (b_id_count[ApbIdx]   != '0);
+    assign b_resp_valid[ClintIdx] = OM1_AXI_BVALID  && (b_id_count[ClintIdx] != '0);
+    assign b_resp_valid[PlicIdx]  = OM2_AXI_BVALID  && (b_id_count[PlicIdx]  != '0);
+    assign b_resp_valid[DmIdx]    = DM_AXI_BVALID   && (b_id_count[DmIdx]    != '0);
+    assign b_resp_valid[SimIdx]   = OM3_AXI_BVALID  && (b_id_count[SimIdx]   != '0);
+
     always @(posedge clk) begin
         if (!rst_n) begin
             slave_sel_r <= 7'b0000001;
@@ -382,6 +453,85 @@ module axi_slave_demux #(
                 7'b1000000: slave_sel_w <= 7'b1000000;
                 default:   slave_sel_w <= slave_sel_w;
             endcase
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            w_route_wr_ptr <= '0;
+            w_route_rd_ptr <= '0;
+            w_route_count  <= '0;
+            for (int j = 0; j < IdFifoDepth; j++) begin
+                w_route_fifo[j] <= '0;
+            end
+            for (int s = 0; s < NumSlaves; s++) begin
+                r_id_wr_ptr[s] <= '0;
+                r_id_rd_ptr[s] <= '0;
+                b_id_wr_ptr[s] <= '0;
+                b_id_rd_ptr[s] <= '0;
+                r_id_count[s]  <= '0;
+                b_id_count[s]  <= '0;
+                for (int j = 0; j < IdFifoDepth; j++) begin
+                    r_id_fifo[s][j] <= '0;
+                    b_id_fifo[s][j] <= '0;
+                end
+            end
+        end else begin
+            case ({w_route_push, w_route_pop})
+                2'b10: begin
+                    w_route_fifo[w_route_wr_ptr] <= addr_decode_w;
+                    w_route_wr_ptr <= (w_route_wr_ptr + 1'b1) % IdFifoDepth;
+                    w_route_count <= w_route_count + 1'b1;
+                end
+                2'b01: begin
+                    w_route_rd_ptr <= (w_route_rd_ptr + 1'b1) % IdFifoDepth;
+                    w_route_count <= w_route_count - 1'b1;
+                end
+                2'b11: begin
+                    w_route_fifo[w_route_wr_ptr] <= addr_decode_w;
+                    w_route_wr_ptr <= (w_route_wr_ptr + 1'b1) % IdFifoDepth;
+                    w_route_rd_ptr <= (w_route_rd_ptr + 1'b1) % IdFifoDepth;
+                end
+                default: begin end
+            endcase
+
+            for (int s = 0; s < NumSlaves; s++) begin
+                case ({ar_trans[s], r_trans[s]})
+                    2'b10: begin
+                        r_id_fifo[s][r_id_wr_ptr[s]] <= S_AXI_ARID;
+                        r_id_wr_ptr[s] <= (r_id_wr_ptr[s] + 1'b1) % IdFifoDepth;
+                        r_id_count[s] <= r_id_count[s] + 1'b1;
+                    end
+                    2'b01: begin
+                        r_id_rd_ptr[s] <= (r_id_rd_ptr[s] + 1'b1) % IdFifoDepth;
+                        r_id_count[s] <= r_id_count[s] - 1'b1;
+                    end
+                    2'b11: begin
+                        r_id_fifo[s][r_id_wr_ptr[s]] <= S_AXI_ARID;
+                        r_id_wr_ptr[s] <= (r_id_wr_ptr[s] + 1'b1) % IdFifoDepth;
+                        r_id_rd_ptr[s] <= (r_id_rd_ptr[s] + 1'b1) % IdFifoDepth;
+                    end
+                    default: begin end
+                endcase
+
+                case ({aw_trans[s], b_trans[s]})
+                    2'b10: begin
+                        b_id_fifo[s][b_id_wr_ptr[s]] <= S_AXI_AWID;
+                        b_id_wr_ptr[s] <= (b_id_wr_ptr[s] + 1'b1) % IdFifoDepth;
+                        b_id_count[s] <= b_id_count[s] + 1'b1;
+                    end
+                    2'b01: begin
+                        b_id_rd_ptr[s] <= (b_id_rd_ptr[s] + 1'b1) % IdFifoDepth;
+                        b_id_count[s] <= b_id_count[s] - 1'b1;
+                    end
+                    2'b11: begin
+                        b_id_fifo[s][b_id_wr_ptr[s]] <= S_AXI_AWID;
+                        b_id_wr_ptr[s] <= (b_id_wr_ptr[s] + 1'b1) % IdFifoDepth;
+                        b_id_rd_ptr[s] <= (b_id_rd_ptr[s] + 1'b1) % IdFifoDepth;
+                    end
+                    default: begin end
+                endcase
+            end
         end
     end
 
@@ -445,11 +595,43 @@ module axi_slave_demux #(
 
     generate
         for (i = 0; i < NumSlaves; i = i + 1) begin : gen_channel_select
-            assign select_r[i] = (slave_sel_r[i] && has_active_r[i]) || (!active_r && ar_grant[i]);
-            assign select_w[i] = (slave_sel_w[i] && has_active_w[i]) || (!active_w && aw_grant[i]);
-            assign select_b[i] = (slave_sel_b[i] && has_active_b[i]) || (!active_b && aw_grant[i]);
+            assign select_w[i] = w_route_sel[i];
         end
     endgenerate
+
+    assign select_r[ItcmIdx]  = r_resp_valid[ItcmIdx];
+    assign select_r[DtcmIdx]  = !select_r[ItcmIdx]  && r_resp_valid[DtcmIdx];
+    assign select_r[ApbIdx]   = !select_r[ItcmIdx]  && !select_r[DtcmIdx] &&
+                                r_resp_valid[ApbIdx];
+    assign select_r[ClintIdx] = !select_r[ItcmIdx]  && !select_r[DtcmIdx] &&
+                                !select_r[ApbIdx] && r_resp_valid[ClintIdx];
+    assign select_r[PlicIdx]  = !select_r[ItcmIdx]  && !select_r[DtcmIdx] &&
+                                !select_r[ApbIdx] && !select_r[ClintIdx] &&
+                                r_resp_valid[PlicIdx];
+    assign select_r[DmIdx]    = !select_r[ItcmIdx]  && !select_r[DtcmIdx] &&
+                                !select_r[ApbIdx] && !select_r[ClintIdx] &&
+                                !select_r[PlicIdx] && r_resp_valid[DmIdx];
+    assign select_r[SimIdx]   = !select_r[ItcmIdx]  && !select_r[DtcmIdx] &&
+                                !select_r[ApbIdx] && !select_r[ClintIdx] &&
+                                !select_r[PlicIdx] && !select_r[DmIdx] &&
+                                r_resp_valid[SimIdx];
+
+    assign select_b[ItcmIdx]  = b_resp_valid[ItcmIdx];
+    assign select_b[DtcmIdx]  = !select_b[ItcmIdx]  && b_resp_valid[DtcmIdx];
+    assign select_b[ApbIdx]   = !select_b[ItcmIdx]  && !select_b[DtcmIdx] &&
+                                b_resp_valid[ApbIdx];
+    assign select_b[ClintIdx] = !select_b[ItcmIdx]  && !select_b[DtcmIdx] &&
+                                !select_b[ApbIdx] && b_resp_valid[ClintIdx];
+    assign select_b[PlicIdx]  = !select_b[ItcmIdx]  && !select_b[DtcmIdx] &&
+                                !select_b[ApbIdx] && !select_b[ClintIdx] &&
+                                b_resp_valid[PlicIdx];
+    assign select_b[DmIdx]    = !select_b[ItcmIdx]  && !select_b[DtcmIdx] &&
+                                !select_b[ApbIdx] && !select_b[ClintIdx] &&
+                                !select_b[PlicIdx] && b_resp_valid[DmIdx];
+    assign select_b[SimIdx]   = !select_b[ItcmIdx]  && !select_b[DtcmIdx] &&
+                                !select_b[ApbIdx] && !select_b[ClintIdx] &&
+                                !select_b[PlicIdx] && !select_b[DmIdx] &&
+                                b_resp_valid[SimIdx];
 
     // IMEM
     assign IMEM_AXI_ARADDR = S_AXI_ARADDR;
@@ -548,21 +730,22 @@ module axi_slave_demux #(
     assign OM2_AXI_RREADY = S_AXI_RREADY && select_r[PlicIdx];
     assign OM3_AXI_RREADY = S_AXI_RREADY && select_r[SimIdx];
 
-    assign S_AXI_ARREADY = (addr_decode_r[ItcmIdx] && IMEM_AXI_ARREADY) ||
-                           (addr_decode_r[DtcmIdx] && DMEM_AXI_ARREADY) ||
-                           (addr_decode_r[ApbIdx] && OM0_AXI_ARREADY) ||
-                           (addr_decode_r[ClintIdx] && OM1_AXI_ARREADY) ||
-                           (addr_decode_r[PlicIdx] && OM2_AXI_ARREADY) ||
-                           (addr_decode_r[DmIdx] && DM_AXI_ARREADY) ||
-                           (addr_decode_r[SimIdx] && OM3_AXI_ARREADY);
+    assign S_AXI_ARREADY = (addr_decode_r[ItcmIdx] && !r_id_full[ItcmIdx] && IMEM_AXI_ARREADY) ||
+                           (addr_decode_r[DtcmIdx] && !r_id_full[DtcmIdx] && DMEM_AXI_ARREADY) ||
+                           (addr_decode_r[ApbIdx] && !r_id_full[ApbIdx] && OM0_AXI_ARREADY) ||
+                           (addr_decode_r[ClintIdx] && !r_id_full[ClintIdx] && OM1_AXI_ARREADY) ||
+                           (addr_decode_r[PlicIdx] && !r_id_full[PlicIdx] && OM2_AXI_ARREADY) ||
+                           (addr_decode_r[DmIdx] && !r_id_full[DmIdx] && DM_AXI_ARREADY) ||
+                           (addr_decode_r[SimIdx] && !r_id_full[SimIdx] && OM3_AXI_ARREADY);
 
-    assign S_AXI_AWREADY = (addr_decode_w[ItcmIdx] && IMEM_AXI_AWREADY) ||
-                           (addr_decode_w[DtcmIdx] && DMEM_AXI_AWREADY) ||
-                           (addr_decode_w[ApbIdx] && OM0_AXI_AWREADY) ||
-                           (addr_decode_w[ClintIdx] && OM1_AXI_AWREADY) ||
-                           (addr_decode_w[PlicIdx] && OM2_AXI_AWREADY) ||
-                           (addr_decode_w[DmIdx] && DM_AXI_AWREADY) ||
-                           (addr_decode_w[SimIdx] && OM3_AXI_AWREADY);
+    assign S_AXI_AWREADY = !w_route_full &&
+                           ((addr_decode_w[ItcmIdx] && !b_id_full[ItcmIdx] && IMEM_AXI_AWREADY) ||
+                            (addr_decode_w[DtcmIdx] && !b_id_full[DtcmIdx] && DMEM_AXI_AWREADY) ||
+                            (addr_decode_w[ApbIdx] && !b_id_full[ApbIdx] && OM0_AXI_AWREADY) ||
+                            (addr_decode_w[ClintIdx] && !b_id_full[ClintIdx] && OM1_AXI_AWREADY) ||
+                            (addr_decode_w[PlicIdx] && !b_id_full[PlicIdx] && OM2_AXI_AWREADY) ||
+                            (addr_decode_w[DmIdx] && !b_id_full[DmIdx] && DM_AXI_AWREADY) ||
+                            (addr_decode_w[SimIdx] && !b_id_full[SimIdx] && OM3_AXI_AWREADY));
 
     assign S_AXI_WREADY = (select_w[ItcmIdx] && IMEM_AXI_WREADY) ||
                           (select_w[DtcmIdx] && DMEM_AXI_WREADY) ||
@@ -571,6 +754,14 @@ module axi_slave_demux #(
                           (select_w[PlicIdx] && OM2_AXI_WREADY) ||
                           (select_w[DmIdx] && DM_AXI_WREADY) ||
                           (select_w[SimIdx] && OM3_AXI_WREADY);
+
+    assign S_AXI_RID = select_r[ItcmIdx] ? r_id_fifo[ItcmIdx][r_id_rd_ptr[ItcmIdx]] :
+                       select_r[DtcmIdx] ? r_id_fifo[DtcmIdx][r_id_rd_ptr[DtcmIdx]] :
+                       select_r[ApbIdx]  ? r_id_fifo[ApbIdx][r_id_rd_ptr[ApbIdx]] :
+                       select_r[ClintIdx]? r_id_fifo[ClintIdx][r_id_rd_ptr[ClintIdx]] :
+                       select_r[PlicIdx] ? r_id_fifo[PlicIdx][r_id_rd_ptr[PlicIdx]] :
+                       select_r[DmIdx]   ? r_id_fifo[DmIdx][r_id_rd_ptr[DmIdx]] :
+                       select_r[SimIdx]  ? r_id_fifo[SimIdx][r_id_rd_ptr[SimIdx]] : '0;
 
     assign S_AXI_RDATA = select_r[ItcmIdx] ? IMEM_AXI_RDATA :
                          select_r[DtcmIdx] ? DMEM_AXI_RDATA :
@@ -595,6 +786,14 @@ module axi_slave_demux #(
                           (select_r[PlicIdx] && OM2_AXI_RVALID) ||
                           (select_r[DmIdx] && DM_AXI_RVALID) ||
                           (select_r[SimIdx] && OM3_AXI_RVALID);
+
+    assign S_AXI_BID = select_b[ItcmIdx] ? b_id_fifo[ItcmIdx][b_id_rd_ptr[ItcmIdx]] :
+                       select_b[DtcmIdx] ? b_id_fifo[DtcmIdx][b_id_rd_ptr[DtcmIdx]] :
+                       select_b[ApbIdx]  ? b_id_fifo[ApbIdx][b_id_rd_ptr[ApbIdx]] :
+                       select_b[ClintIdx]? b_id_fifo[ClintIdx][b_id_rd_ptr[ClintIdx]] :
+                       select_b[PlicIdx] ? b_id_fifo[PlicIdx][b_id_rd_ptr[PlicIdx]] :
+                       select_b[DmIdx]   ? b_id_fifo[DmIdx][b_id_rd_ptr[DmIdx]] :
+                       select_b[SimIdx]  ? b_id_fifo[SimIdx][b_id_rd_ptr[SimIdx]] : '0;
 
     assign S_AXI_BRESP = select_b[ItcmIdx] ? IMEM_AXI_BRESP :
                          select_b[DtcmIdx] ? DMEM_AXI_BRESP :

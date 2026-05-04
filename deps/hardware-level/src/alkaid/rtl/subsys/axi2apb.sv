@@ -170,7 +170,7 @@ module axi2apb #(
         input [(C_S_AXI_DATA_WIDTH/8)-1:0] axi_wstrb;
         begin
             if (C_S_AXI_DATA_WIDTH == 64) begin
-                axi_to_apb_wdata = (|axi_wstrb[7:4] && ~|axi_wstrb[3:0]) ? axi_wdata[63:32] : axi_wdata[31:0];
+                axi_to_apb_wdata = ((|axi_wstrb[7:4]) && !(|axi_wstrb[3:0])) ? axi_wdata[63:32] : axi_wdata[31:0];
             end else begin
                 axi_to_apb_wdata = axi_wdata[31:0];
             end
@@ -182,11 +182,6 @@ module axi2apb #(
         input [(C_S_AXI_DATA_WIDTH/8)-1:0] axi_wstrb;
         begin
             axi_to_apb_addr = axi_addr[C_APB_ADDR_WIDTH-1:0];
-            if (C_S_AXI_DATA_WIDTH == 64) begin
-                if (|axi_wstrb[7:4] && ~|axi_wstrb[3:0]) begin
-                    axi_to_apb_addr = axi_addr[C_APB_ADDR_WIDTH-1:0] + C_APB_ADDR_WIDTH'(4);
-                end
-            end
         end
     endfunction
 

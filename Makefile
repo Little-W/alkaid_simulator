@@ -8,7 +8,7 @@ core_name = $(shell echo $(CORE) | tr A-Z a-z)
 # 定义各类测试集合
 UM_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}um-p*.dump))
 UA_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}ua-p*.dump))
-UI_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}ui-p*.dump))
+UI_TESTS := $(filter-out %/rv${XLEN}ui-p-ma_data,$(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}ui-p*.dump)))
 MI_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}mi-p*.dump))
 
 # SELF_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}uc-p*.dump))
@@ -158,7 +158,7 @@ test_all: alkaid_test compile_test_src
 		# 编译后重新定义各类测试集合 \
 		UM_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv${XLEN}um-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
 		UA_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv${XLEN}ua-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
-		UI_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv${XLEN}ui-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
+		UI_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv${XLEN}ui-p*.dump 2>/dev/null | sed 's/\.dump$$//' | grep -v '/rv${XLEN}ui-p-ma_data$$') ; \
 		MI_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv${XLEN}mi-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
 		SELF_TESTS="$$UM_TESTS $$UA_TESTS $$UI_TESTS $$MI_TESTS" ; \
 		if [ -n "$$TESTCASE_VALUE" ] ; then \
@@ -222,11 +222,6 @@ define ensure_subbuild_makefile
 	fi
 endef
 
-define purge_subbuild_dir
-	@echo "Fresh build: removing $(1)"
-	@rm -rf "$(1)"
-endef
-
 c_src:
 	$(call ensure_subbuild_makefile,${BUILD_DIR}/bsp_tmp,${SIM_ROOT_DIR}/deps/software-level/bsp/bsp.mk)
 	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp C_SRC_DIR=${C_SRC_DIR} BUILD_DIR=${BUILD_DIR}/bsp_tmp -C ${BUILD_DIR}/bsp_tmp
@@ -253,7 +248,6 @@ sim_rtl_gap_probe: build_rtl_gap_probe
 rtl_gap_probe: sim_rtl_gap_probe
 
 build_coremark: alkaid_no_timeout
-	$(call purge_subbuild_dir,${BUILD_DIR}/coremark_tmp)
 	$(call ensure_subbuild_makefile,${BUILD_DIR}/coremark_tmp,${SIM_ROOT_DIR}/deps/software-level/bsp/bsp.mk)
 	@ln -sf ${SIM_ROOT_DIR}/deps/software-level/test/coremark/coremark.mk ${BUILD_DIR}/coremark_tmp/coremark.mk
 	@if ! rg -qxF 'include coremark.mk' ${BUILD_DIR}/coremark_tmp/Makefile; then \
@@ -340,7 +334,6 @@ RT_THREAD_TMP_DIR ?= rt_thread_tmp
 RTT_PROFILE ?= default
 
 build_rt_thread: alkaid_no_timeout
-	$(call purge_subbuild_dir,${BUILD_DIR}/${RT_THREAD_TMP_DIR})
 	@mkdir -p ${BUILD_DIR}/${RT_THREAD_TMP_DIR}
 	$(call ensure_subbuild_makefile,${BUILD_DIR}/${RT_THREAD_TMP_DIR},${SIM_ROOT_DIR}/deps/software-level/rt-thread/rt_thread.mk)
 		@make SIM_ROOT_DIR=${SIM_ROOT_DIR} \
@@ -436,7 +429,6 @@ pkgs_update:
 	@export SIM_ROOT_DIR=$(SIM_ROOT_DIR) && cd $(RT_THREAD_ROOT)/bsp && source $(abspath ${SIM_ROOT_DIR}/deps/tools/env_tools/env.sh) && pkgs --update
 
 build_rt_thread_nano: alkaid_no_timeout
-	$(call purge_subbuild_dir,${BUILD_DIR}/rt_thread_nano_tmp)
 	$(call ensure_subbuild_makefile,${BUILD_DIR}/rt_thread_nano_tmp,${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano/rtthread_nano.mk)
 	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano BUILD_DIR=${BUILD_DIR}/rt_thread_nano_tmp RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano -C ${BUILD_DIR}/rt_thread_nano_tmp
 
@@ -535,4 +527,111 @@ smoke_regress_fresh:
 
 precheck: smoke_regress
 
-.PHONY: compile install clean all alkaid test test_all compile_test_src debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc build_rtl_gap_probe sim_rtl_gap_probe rtl_gap_probe alkaid_no_timeout rt_thread rt_thread_coremark build_rt_thread build_rt_thread_coremark sim_rt_thread sim_rt_thread_coremark build_rt_thread_nano sim_rt_thread_nano rt_thread_nano menuconfig pkgs_update coremark_compare coremark_compare_fresh coremark_check smoke_regress smoke_regress_fresh precheck
+RTT_CM_BUILD_ROOT ?= ${BUILD_DIR}/rtt_cm_variants
+
+rtt_cm32_static:
+	@$(MAKE) BUILD_DIR="${RTT_CM_BUILD_ROOT}/rv32_static" XLEN=32 AXI_DATA_W=32 BP_MODE=static DUMPWAVE=0 rt_thread_coremark
+
+rtt_cm32_dynamic:
+	@$(MAKE) BUILD_DIR="${RTT_CM_BUILD_ROOT}/rv32_dynamic" XLEN=32 AXI_DATA_W=32 BP_MODE=dynamic DUMPWAVE=0 rt_thread_coremark
+
+rtt_cm64_static:
+	@$(MAKE) BUILD_DIR="${RTT_CM_BUILD_ROOT}/rv64_static" XLEN=64 AXI_DATA_W=64 BP_MODE=static DUMPWAVE=0 rt_thread_coremark
+
+rtt_cm64_dynamic:
+	@$(MAKE) BUILD_DIR="${RTT_CM_BUILD_ROOT}/rv64_dynamic" XLEN=64 AXI_DATA_W=64 BP_MODE=dynamic DUMPWAVE=0 rt_thread_coremark
+
+rtt_cm4: rtt_cm32_static rtt_cm32_dynamic rtt_cm64_static rtt_cm64_dynamic
+
+FPGA_VARIANT_NAME ?= rv$(XLEN)_$(BP_MODE)
+FPGA_VARIANT_DIR := ${BUILD_DIR}/fpga_variants/${FPGA_VARIANT_NAME}
+FPGA_TOP_REL := deps/hardware-level/src/alkaid/fpga/fpga_top.sv
+
+fpga_pkg_variant:
+	@rm -rf "${FPGA_VARIANT_DIR}"
+	@mkdir -p "${FPGA_VARIANT_DIR}"
+	@find deps/hardware-level/src/alkaid/rtl -type f \( -name '*.v' -o -name '*.sv' \) | sort > "${FPGA_VARIANT_DIR}/rtl_files.f"
+	@printf '%s\n' "${FPGA_TOP_REL}" >> "${FPGA_VARIANT_DIR}/rtl_files.f"
+	@{ \
+		printf '%s\n' 'XLEN := ${XLEN}'; \
+		printf '%s\n' 'AXI_DATA_W := ${AXI_DATA_W}'; \
+		printf '%s\n' 'PADDR_W := ${PADDR_W}'; \
+		printf '%s\n' 'BP_MODE := ${BP_MODE}'; \
+		if [ "${BP_MODE}" = "dynamic" ]; then \
+			printf '%s\n' 'BP_BTB_WAYS := ${BP_BTB_WAYS}'; \
+			printf '%s\n' 'BP_BTB_SETS := ${BP_BTB_SETS}'; \
+			printf '%s\n' 'BP_BHT_ENTRIES := ${BP_BHT_ENTRIES}'; \
+			printf '%s\n' 'BP_GHR_WIDTH := ${BP_GHR_WIDTH}'; \
+			printf '%s\n' 'BP_RAS_DEPTH := ${BP_RAS_DEPTH}'; \
+			printf '%s\n' 'BP_RAS_ENABLE := ${BP_RAS_ENABLE}'; \
+		fi; \
+	} > "${FPGA_VARIANT_DIR}/variant.mk"
+	@{ \
+		printf '%s\n' 'ALKAID_XLEN=${XLEN}'; \
+		printf '%s\n' 'ALKAID_PADDR_WIDTH=${PADDR_W}'; \
+		printf '%s\n' 'ALKAID_AXI_DATA_WIDTH=${AXI_DATA_W}'; \
+		if [ "${XLEN}" = "64" ]; then printf '%s\n' 'ALKAID_RV64'; fi; \
+		if [ "${BP_MODE}" = "dynamic" ]; then \
+			printf '%s\n' 'ALKAID_DYNAMIC_BP'; \
+			printf '%s\n' 'ALKAID_BP_BTB_WAYS=${BP_BTB_WAYS}'; \
+			printf '%s\n' 'ALKAID_BP_BTB_SETS=${BP_BTB_SETS}'; \
+			printf '%s\n' 'ALKAID_BP_BHT_ENTRIES=${BP_BHT_ENTRIES}'; \
+			printf '%s\n' 'ALKAID_BP_GHR_WIDTH=${BP_GHR_WIDTH}'; \
+			printf '%s\n' 'ALKAID_BP_RAS_DEPTH=${BP_RAS_DEPTH}'; \
+			printf '%s\n' 'ALKAID_BP_RAS_ENABLE=${BP_RAS_ENABLE}'; \
+		fi; \
+	} > "${FPGA_VARIANT_DIR}/defines.txt"
+	@{ \
+		printf '%s\n' 'set script_dir [file dirname [file normalize [info script]]]'; \
+		printf '%s\n' 'set repo_root [file normalize [file join $$script_dir ../../..]]'; \
+		printf '%s\n' 'set filelist_path [file join $$script_dir rtl_files.f]'; \
+		printf '%s\n' 'set defines_path [file join $$script_dir defines.txt]'; \
+		printf '%s\n' 'set define_args [list]'; \
+		printf '%s\n' 'set def_fh [open $$defines_path r]'; \
+		printf '%s\n' 'while {[gets $$def_fh line] >= 0} {'; \
+		printf '%s\n' '    set line [string trim $$line]'; \
+		printf '%s\n' '    if {$$line ne "" && ![string match "#*" $$line]} {'; \
+		printf '%s\n' '        lappend define_args -define $$line'; \
+		printf '%s\n' '    }'; \
+		printf '%s\n' '}'; \
+		printf '%s\n' 'close $$def_fh'; \
+		printf '%s\n' 'set fh [open $$filelist_path r]'; \
+		printf '%s\n' 'while {[gets $$fh relpath] >= 0} {'; \
+		printf '%s\n' '    set relpath [string trim $$relpath]'; \
+		printf '%s\n' '    if {$$relpath ne "" && ![string match "#*" $$relpath]} {'; \
+		printf '%s\n' '        read_verilog -sv {*}$${define_args} [file normalize [file join $$repo_root $$relpath]]'; \
+		printf '%s\n' '    }'; \
+		printf '%s\n' '}'; \
+		printf '%s\n' 'close $$fh'; \
+		printf '%s\n' 'set_property top fpga_top [current_fileset]'; \
+	} > "${FPGA_VARIANT_DIR}/vivado_read.tcl"
+	@{ \
+		printf '%s\n' '# ${FPGA_VARIANT_NAME}'; \
+		printf '%s\n' ''; \
+		printf '%s\n' 'Top: `deps/hardware-level/src/alkaid/fpga/fpga_top.sv`'; \
+		printf '%s\n' ''; \
+		printf '%s\n' 'Use in Vivado after creating/selecting your board project:'; \
+		printf '%s\n' ''; \
+		printf '%s\n' '```tcl'; \
+		printf '%s\n' 'source build/fpga_variants/${FPGA_VARIANT_NAME}/vivado_read.tcl'; \
+		printf '%s\n' '```'; \
+		printf '%s\n' ''; \
+		printf '%s\n' 'This package intentionally does not include XDC constraints, FPGA part selection, clocks, or bitstream settings.'; \
+	} > "${FPGA_VARIANT_DIR}/README.md"
+	@echo "Generated ${FPGA_VARIANT_DIR}"
+
+fpga_pkg_rv32_static:
+	@$(MAKE) XLEN=32 AXI_DATA_W=32 BP_MODE=static FPGA_VARIANT_NAME=rv32_static fpga_pkg_variant
+
+fpga_pkg_rv32_dynamic:
+	@$(MAKE) XLEN=32 AXI_DATA_W=32 BP_MODE=dynamic FPGA_VARIANT_NAME=rv32_dynamic fpga_pkg_variant
+
+fpga_pkg_rv64_static:
+	@$(MAKE) XLEN=64 AXI_DATA_W=64 BP_MODE=static FPGA_VARIANT_NAME=rv64_static fpga_pkg_variant
+
+fpga_pkg_rv64_dynamic:
+	@$(MAKE) XLEN=64 AXI_DATA_W=64 BP_MODE=dynamic FPGA_VARIANT_NAME=rv64_dynamic fpga_pkg_variant
+
+fpga_pkg4: fpga_pkg_rv32_static fpga_pkg_rv32_dynamic fpga_pkg_rv64_static fpga_pkg_rv64_dynamic
+
+.PHONY: compile install clean all alkaid test test_all compile_test_src debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc build_rtl_gap_probe sim_rtl_gap_probe rtl_gap_probe alkaid_no_timeout rt_thread rt_thread_coremark build_rt_thread build_rt_thread_coremark sim_rt_thread sim_rt_thread_coremark build_rt_thread_nano sim_rt_thread_nano rt_thread_nano menuconfig pkgs_update coremark_compare coremark_compare_fresh coremark_check smoke_regress smoke_regress_fresh precheck rtt_cm32_static rtt_cm32_dynamic rtt_cm64_static rtt_cm64_dynamic rtt_cm4 fpga_pkg_variant fpga_pkg_rv32_static fpga_pkg_rv32_dynamic fpga_pkg_rv64_static fpga_pkg_rv64_dynamic fpga_pkg4

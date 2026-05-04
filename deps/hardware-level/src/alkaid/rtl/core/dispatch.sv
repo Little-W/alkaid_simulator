@@ -29,7 +29,6 @@ module dispatch (
     input wire                     clk,
     input wire                     rst_n,
     input wire [`CU_BUS_WIDTH-1:0] stall_flag_i, // 流水线暂停标志
-    input wire                     exu_stall_i,
 
     // 指令有效信号输入
     input wire inst_valid_i,
@@ -43,8 +42,10 @@ module dispatch (
     input wire [`INST_DATA_WIDTH-1:0] inst_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs1_rdata_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs2_rdata_i,
+    input wire                        pred_taken_i,
     input wire                        is_pred_branch_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_i,
+    input wire [`BP_GHR_WIDTH-1:0]    pred_ghr_i,
 
     // 寄存器写入信息 - 用于HDU检测冒险
     input wire [   `REG_ADDR_WIDTH-1:0] reg_waddr_i,
@@ -103,6 +104,7 @@ module dispatch (
     output wire        bjp_op_bge_o,
     output wire        bjp_op_bgeu_o,
     output wire        bjp_op_jalr_o,
+    output wire [`BP_KIND_WIDTH-1:0] bjp_kind_o,
     output wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_o,
     output wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc_o,
     output wire        op1_eq_op2_o,
@@ -157,12 +159,6 @@ module dispatch (
     output wire [`BUS_ADDR_WIDTH-1:0]  mem_addr_o,
     output wire [`MEM_WMASK_WIDTH-1:0] mem_wmask_o,
     output wire [`BUS_DATA_WIDTH-1:0]  mem_wdata_o,
-    output wire                        mem_split_o,
-    output wire                        mem_split_second_valid_o,
-    output wire [`BUS_ADDR_WIDTH-1:0]  mem_second_addr_o,
-    output wire [`MEM_WMASK_WIDTH-1:0] mem_second_wmask_o,
-    output wire [`BUS_DATA_WIDTH-1:0]  mem_second_wdata_o,
-    output wire [`MEM_OFFSET_WIDTH-1:0] mem_load_offset_o,
 
     // dispatch to SYS
     output wire sys_op_nop_o,
@@ -171,8 +167,10 @@ module dispatch (
     output wire sys_op_ebreak_o,
     output wire sys_op_fence_o,
     output wire sys_op_dret_o,
+    output wire pred_taken_o, // 预测跳转信号输出
     output wire is_pred_branch_o, // 预测分支信号输出
     output wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_o,
+    output wire [`BP_GHR_WIDTH-1:0] pred_ghr_o,
 
     output wire misaligned_load_o,   // 未对齐加载异常信号输出
     output wire misaligned_store_o,  // 未对齐存储异常信号输出
@@ -198,15 +196,9 @@ module dispatch (
     wire                        csr_pass_op1;
 
     // 用于连接dispatch_logic输出到dispatch_pipe输入的内部地址、掩码和数据信号
-    wire [                31:0] logic_mem_addr;
+    wire [`BUS_ADDR_WIDTH-1:0] logic_mem_addr;
     wire [`MEM_WMASK_WIDTH-1:0] logic_mem_wmask;
     wire [`BUS_DATA_WIDTH-1:0] logic_mem_wdata;
-    wire                        logic_mem_split;
-    wire                        logic_mem_split_second_valid;
-    wire [`BUS_ADDR_WIDTH-1:0] logic_mem_second_addr;
-    wire [`MEM_WMASK_WIDTH-1:0] logic_mem_second_wmask;
-    wire [`BUS_DATA_WIDTH-1:0] logic_mem_second_wdata;
-    wire [`MEM_OFFSET_WIDTH-1:0] logic_mem_load_offset;
 
     // 用于连接dispatch_logic输出到dispatch_pipe输入的内部信号
     wire                        logic_req_alu;
@@ -228,6 +220,7 @@ module dispatch (
     wire                        logic_op1_eq_op2;
     wire                        logic_op1_ge_op2_signed;
     wire                        logic_op1_ge_op2_unsigned;
+    wire [`BP_KIND_WIDTH-1:0]   logic_bjp_kind;
 
     wire [`REG_DATA_WIDTH-1:0] logic_mul_op1;
     wire [`REG_DATA_WIDTH-1:0] logic_mul_op2;
@@ -287,6 +280,25 @@ module dispatch (
 
     wire hdu_inst_we_en;
 
+    wire [4:0] logic_inst_rd = inst_i[11:7];
+    wire [4:0] logic_inst_rs1 = inst_i[19:15];
+    wire [11:0] logic_inst_imm12 = inst_i[31:20];
+    wire logic_rd_is_link = (logic_inst_rd == 5'd1) || (logic_inst_rd == 5'd5);
+    wire logic_rs1_is_link = (logic_inst_rs1 == 5'd1) || (logic_inst_rs1 == 5'd5);
+    wire logic_cond_branch = logic_bjp_op_beq | logic_bjp_op_bne | logic_bjp_op_blt |
+                             logic_bjp_op_bltu | logic_bjp_op_bge | logic_bjp_op_bgeu;
+    wire logic_inst_ret = logic_bjp_op_jalr && (logic_inst_rd == `ZeroReg) &&
+                          logic_rs1_is_link && (logic_inst_imm12 == 12'b0);
+    wire logic_inst_call = (logic_bjp_op_jal || logic_bjp_op_jalr) && logic_rd_is_link;
+
+    assign logic_bjp_kind = !logic_req_bjp    ? BPKIND_INVALID :
+                            logic_cond_branch ? BPKIND_BRANCH :
+                            logic_inst_ret    ? BPKIND_RET :
+                            logic_inst_call   ? BPKIND_CALL :
+                            logic_bjp_op_jal  ? BPKIND_JAL :
+                            logic_bjp_op_jalr ? BPKIND_INDIRECT :
+                                                 BPKIND_INVALID;
+
     assign mem_commit_id_o = commit_id_o;
     assign mul_commit_id_o = commit_id_o;
     assign div_commit_id_o = commit_id_o;
@@ -295,11 +307,6 @@ module dispatch (
                             !logic_misaligned_load &&
                             !logic_misaligned_store &&
                             !illegal_inst_i;
-    wire refresh_pipe_data = hazard_stall_o &&
-                             (pipe_inst_addr_o == dec_pc_i) &&
-                             stall_flag_i[`CU_STALL_DISPATCH] &&
-                             !exu_stall_i &&
-                             !stall_flag_i[`CU_FLUSH];
     // 实例化HDU模块
     hdu u_hdu (
         .clk(clk),
@@ -402,12 +409,6 @@ module dispatch (
         .mem_addr_o    (logic_mem_addr),
         .mem_wmask_o   (logic_mem_wmask),
         .mem_wdata_o   (logic_mem_wdata),
-        .mem_split_o   (logic_mem_split),
-        .mem_split_second_valid_o(logic_mem_split_second_valid),
-        .mem_second_addr_o(logic_mem_second_addr),
-        .mem_second_wmask_o(logic_mem_second_wmask),
-        .mem_second_wdata_o(logic_mem_second_wdata),
-        .mem_load_offset_o(logic_mem_load_offset),
 
         // SYS信号
         .sys_op_nop_o   (logic_sys_op_nop),
@@ -427,7 +428,6 @@ module dispatch (
         .clk         (clk),
         .rst_n       (rst_n),
         .stall_flag_i(stall_flag_i),
-        .refresh_data_i(refresh_pipe_data),
 
         .inst_valid_i(inst_valid_i),
         .inst_addr_i (dec_pc_i),
@@ -445,8 +445,10 @@ module dispatch (
         // 寄存rs1/rs2数据
         .rs1_rdata_i     (rs1_rdata_i),
         .rs2_rdata_i     (rs2_rdata_i),
+        .pred_taken_i    (pred_taken_i),
         .is_pred_branch_i(is_pred_branch_i),  // 连接预测分支信号输入
         .pred_jump_addr_i(pred_jump_addr_i),
+        .pred_ghr_i      (pred_ghr_i),
         // 非法指令信号输入
         .illegal_inst_i  (illegal_inst_i),
 
@@ -474,6 +476,7 @@ module dispatch (
         .bjp_op_bge_i         (logic_bjp_op_bge),
         .bjp_op_bgeu_i        (logic_bjp_op_bgeu),
         .bjp_op_jalr_i        (logic_bjp_op_jalr),
+        .bjp_kind_i           (logic_bjp_kind),
         .bjp_adder_result_i   (logic_bjp_adder_result),
         .bjp_next_pc_i        (logic_bjp_next_pc),
         .op1_eq_op2_i         (logic_op1_eq_op2),
@@ -520,12 +523,6 @@ module dispatch (
         .mem_addr_i    (logic_mem_addr),
         .mem_wmask_i   (logic_mem_wmask),
         .mem_wdata_i   (logic_mem_wdata),
-        .mem_split_i   (logic_mem_split),
-        .mem_split_second_valid_i(logic_mem_split_second_valid),
-        .mem_second_addr_i(logic_mem_second_addr),
-        .mem_second_wmask_i(logic_mem_second_wmask),
-        .mem_second_wdata_i(logic_mem_second_wdata),
-        .mem_load_offset_i(logic_mem_load_offset),
 
         // SYS信号输入
         .sys_op_nop_i   (logic_sys_op_nop),
@@ -580,6 +577,7 @@ module dispatch (
         .bjp_op_bge_o         (bjp_op_bge_o),
         .bjp_op_bgeu_o        (bjp_op_bgeu_o),
         .bjp_op_jalr_o        (bjp_op_jalr_o),
+        .bjp_kind_o           (bjp_kind_o),
         .bjp_adder_result_o   (bjp_adder_result_o),
         .bjp_next_pc_o        (bjp_next_pc_o),
         .op1_eq_op2_o         (op1_eq_op2_o),
@@ -628,12 +626,6 @@ module dispatch (
         .mem_addr_o    (mem_addr_o),
         .mem_wmask_o   (mem_wmask_o),
         .mem_wdata_o   (mem_wdata_o),
-        .mem_split_o   (mem_split_o),
-        .mem_split_second_valid_o(mem_split_second_valid_o),
-        .mem_second_addr_o(mem_second_addr_o),
-        .mem_second_wmask_o(mem_second_wmask_o),
-        .mem_second_wdata_o(mem_second_wdata_o),
-        .mem_load_offset_o(mem_load_offset_o),
 
         // SYS信号输出
         .sys_op_nop_o      (sys_op_nop_o),
@@ -642,8 +634,10 @@ module dispatch (
         .sys_op_ebreak_o   (sys_op_ebreak_o),
         .sys_op_fence_o    (sys_op_fence_o),
         .sys_op_dret_o     (sys_op_dret_o),
+        .pred_taken_o      (pred_taken_o),
         .is_pred_branch_o  (is_pred_branch_o),    // 连接预测分支信号输出
         .pred_jump_addr_o  (pred_jump_addr_o),
+        .pred_ghr_o        (pred_ghr_o),
         .misaligned_load_o (misaligned_load_o),
         .misaligned_store_o(misaligned_store_o),
         .illegal_inst_o    (illegal_inst_o)       // 非法指令信号输出

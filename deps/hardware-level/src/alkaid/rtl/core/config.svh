@@ -10,6 +10,36 @@
 `define ALKAID_AXI_DATA_WIDTH ((`ALKAID_XLEN == 64) ? 64 : 32)
 `endif
 
+`ifdef ALKAID_DYNAMIC_BP
+`ifndef ALKAID_BP_BTB_WAYS
+`define ALKAID_BP_BTB_WAYS 2
+`endif
+`ifndef ALKAID_BP_BTB_SETS
+`define ALKAID_BP_BTB_SETS 32
+`endif
+`ifndef ALKAID_BP_BHT_ENTRIES
+`define ALKAID_BP_BHT_ENTRIES 128
+`endif
+`ifndef ALKAID_BP_GHR_WIDTH
+`define ALKAID_BP_GHR_WIDTH 7
+`endif
+`ifndef ALKAID_BP_RAS_DEPTH
+`define ALKAID_BP_RAS_DEPTH 8
+`endif
+`ifndef ALKAID_BP_RAS_ENABLE
+`define ALKAID_BP_RAS_ENABLE 1
+`endif
+`define BP_BTB_WAYS `ALKAID_BP_BTB_WAYS
+`define BP_BTB_SETS `ALKAID_BP_BTB_SETS
+`define BP_BHT_ENTRIES `ALKAID_BP_BHT_ENTRIES
+`define BP_GHR_WIDTH `ALKAID_BP_GHR_WIDTH
+`define BP_RAS_DEPTH `ALKAID_BP_RAS_DEPTH
+`define BP_RAS_ENABLE `ALKAID_BP_RAS_ENABLE
+`else
+`define BP_GHR_WIDTH 1
+`define BP_RAS_ENABLE 0
+`endif
+
 // 内存和地址配置
 `define ITCM_ADDR_WIDTH 17  // ITCM地址宽度，16位对应64KB
 `define DTCM_ADDR_WIDTH 16  // DTCM地址宽度，16位对应64KB
@@ -50,11 +80,23 @@
 `define SIM_MMIO_SIZE (1 << `SIM_MMIO_ADDR_WIDTH)
 
 // 内存初始化控制
-`define INIT_ITCM 0       // 控制ITCM是否初始化，1表示初始化，0表示不初始化
-`define ITCM_INIT_FILE "main_itcm.mem" // ITCM初始化文件路径
+`ifndef ALKAID_INIT_ITCM
+`define ALKAID_INIT_ITCM 0
+`endif
+`ifndef ALKAID_INIT_DTCM
+`define ALKAID_INIT_DTCM 0
+`endif
+`ifndef ALKAID_ITCM_INIT_FILE
+`define ALKAID_ITCM_INIT_FILE "main_itcm.mem"
+`endif
+`ifndef ALKAID_DTCM_INIT_FILE
+`define ALKAID_DTCM_INIT_FILE "main_dtcm.mem"
+`endif
 
-`define INIT_DTCM 0       // 控制DTCM是否初始化，1表示初始化，0表示不初始化
-`define DTCM_INIT_FILE "main_dtcm.mem" // ITCM初始化文件路径
+`define INIT_ITCM `ALKAID_INIT_ITCM
+`define ITCM_INIT_FILE `ALKAID_ITCM_INIT_FILE
+`define INIT_DTCM `ALKAID_INIT_DTCM
+`define DTCM_INIT_FILE `ALKAID_DTCM_INIT_FILE
 
 // 总线宽度定义
 `define BUS_DATA_WIDTH `ALKAID_AXI_DATA_WIDTH

@@ -51,6 +51,67 @@ module gnrl_ram_pseudo_dual #(
     // 自动计算深度 = 2^(ADDR_WIDTH - ADDR_OFFSET)，因为是按字寻址
     localparam DEPTH = (1 << (ADDR_WIDTH - ADDR_OFFSET));
 
+    // 从字节地址计算出字地址
+    wire [ADDR_WIDTH-ADDR_OFFSET-1:0] rword_addr;
+    wire [ADDR_WIDTH-ADDR_OFFSET-1:0] wword_addr;
+    assign rword_addr = raddr_i[ADDR_WIDTH-1:ADDR_OFFSET];
+    assign wword_addr = waddr_i[ADDR_WIDTH-1:ADDR_OFFSET];
+
+`ifdef ALKAID_XILINX_XPM
+    localparam INIT_FILE_XPM = (INIT_MEM != 0) ? INIT_FILE : "none";
+
+    wire [DATA_WIDTH-1:0] xpm_data_o;
+    wire [(DATA_WIDTH/8)-1:0] xpm_we = we_i ? we_mask_i : {(DATA_WIDTH/8){1'b0}};
+
+    xpm_memory_sdpram #(
+        .ADDR_WIDTH_A          (ADDR_WIDTH - ADDR_OFFSET),
+        .ADDR_WIDTH_B          (ADDR_WIDTH - ADDR_OFFSET),
+        .AUTO_SLEEP_TIME       (0),
+        .BYTE_WRITE_WIDTH_A    (8),
+        .CASCADE_HEIGHT        (0),
+        .CLOCKING_MODE         ("common_clock"),
+        .ECC_MODE              ("no_ecc"),
+        .MEMORY_INIT_FILE      (INIT_FILE_XPM),
+        .MEMORY_INIT_PARAM     ("0"),
+        .MEMORY_OPTIMIZATION   ("true"),
+        .MEMORY_PRIMITIVE      ("block"),
+        .MEMORY_SIZE           (DEPTH * DATA_WIDTH),
+        .MESSAGE_CONTROL       (0),
+        .READ_DATA_WIDTH_B     (DATA_WIDTH),
+        .READ_LATENCY_B        (1),
+        .READ_RESET_VALUE_B    ("0"),
+        .RST_MODE_B            ("SYNC"),
+        .SIM_ASSERT_CHK        (0),
+        .USE_EMBEDDED_CONSTRAINT(0),
+        .USE_MEM_INIT          (1),
+        .USE_MEM_INIT_MMI      (0),
+        .WAKEUP_TIME           ("disable_sleep"),
+        .WRITE_DATA_WIDTH_A    (DATA_WIDTH),
+        .WRITE_MODE_B          ("read_first")
+    ) xpm_ram_inst (
+        .dbiterrb      (),
+        .doutb         (xpm_data_o),
+        .sbiterrb      (),
+        .addra         (wword_addr),
+        .addrb         (rword_addr),
+        .clka          (clk),
+        .clkb          (clk),
+        .dina          (data_i),
+        .ena           (1'b1),
+        .enb           (1'b1),
+        .injectdbiterra(1'b0),
+        .injectsbiterra(1'b0),
+        .regceb        (1'b1),
+        .rstb          (1'b0),
+        .sleep         (1'b0),
+        .wea           (xpm_we)
+    );
+
+    always @(*) begin
+        data_o = xpm_data_o;
+    end
+
+`else
     // 使用计算出的深度定义存储器
     (* ram_style = "block" *) reg [DATA_WIDTH-1:0] mem_r[0:DEPTH-1];
 
@@ -59,12 +120,6 @@ module gnrl_ram_pseudo_dual #(
             $readmemh(INIT_FILE, mem_r);
         end
     end
-
-    // 从字节地址计算出字地址
-    wire [ADDR_WIDTH-ADDR_OFFSET-1:0] rword_addr;
-    wire [ADDR_WIDTH-ADDR_OFFSET-1:0] wword_addr;
-    assign rword_addr = raddr_i[ADDR_WIDTH-1:ADDR_OFFSET];
-    assign wword_addr = waddr_i[ADDR_WIDTH-1:ADDR_OFFSET];
 
     // 写入逻辑
     always @(posedge clk) begin
@@ -94,5 +149,7 @@ module gnrl_ram_pseudo_dual #(
             end
         end
     end
+
+`endif
 
 endmodule

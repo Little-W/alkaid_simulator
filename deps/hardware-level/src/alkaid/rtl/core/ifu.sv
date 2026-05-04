@@ -34,28 +34,32 @@ module ifu (
     input wire                        jump_flag_i,  // 跳转标志
     input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,  // 跳转地址
     input wire [   `CU_BUS_WIDTH-1:0] stall_flag_i, // 流水线暂停标志
-    input wire                        branch_feedback_valid_i,
-    input wire                        branch_feedback_taken_i,
-    input wire [`INST_ADDR_WIDTH-1:0] branch_feedback_pc_i,
-    input wire                        ras_push_valid_i,
-    input wire [`INST_ADDR_WIDTH-1:0] ras_push_addr_i,
-    input wire                        ras_pop_valid_i,
+    input wire                        update_valid_i,
+    input wire [`INST_ADDR_WIDTH-1:0] update_pc_i,
+    input wire [`INST_ADDR_WIDTH-1:0] update_target_i,
+    input wire [`BP_KIND_WIDTH-1:0]   update_kind_i,
+    input wire                        real_taken_i,
+    input wire [`BP_GHR_WIDTH-1:0]    update_ghr_i,
 
     // 输出到ID阶段的信息
     output wire [`INST_DATA_WIDTH-1:0] inst_o,             // 指令内容
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,        // 指令地址
     output wire                        read_resp_error_o,  // AXI读响应错误信号
+    output wire                        pred_taken_o,
     output wire                        is_pred_branch_o,   // 添加预测分支指令标志输出
-    output wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_o,   // 预测跳转地址输出
+    output wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_o,
+    output wire [`BP_GHR_WIDTH-1:0]    pred_ghr_o,
     output wire                        inst_valid_o,       // 添加指令有效信号输出
 
     // AXI-Lite接口
     // AXI读地址通道
+    output wire [`BUS_ID_WIDTH-1:0]   M_AXI_ARID,
     output wire [`INST_ADDR_WIDTH-1:0] M_AXI_ARADDR,
     output wire [                 2:0] M_AXI_ARPROT,
     output wire                        M_AXI_ARVALID,
     input  wire                        M_AXI_ARREADY,
     // AXI读数据通道
+    input  wire [`BUS_ID_WIDTH-1:0]   M_AXI_RID,
     input  wire [`BUS_DATA_WIDTH-1:0] M_AXI_RDATA,
     input  wire [                 1:0] M_AXI_RRESP,
     input  wire                        M_AXI_RVALID,
@@ -70,9 +74,13 @@ module ifu (
     // 分支预测相关信号
     wire branch_taken;  // 分支预测结果：是否跳转
     wire [`INST_ADDR_WIDTH-1:0] branch_addr;  // 预测的分支目标地址
+    wire pred_taken;
+    wire [`BP_GHR_WIDTH-1:0] pred_ghr;
     wire is_pred_branch;  // 当前指令是否为预测分支指令
+    wire pred_taken_r;
     wire is_pred_branch_r;  // 预测分支信号寄存后
     wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_r;
+    wire [`BP_GHR_WIDTH-1:0] pred_ghr_r;
 
     // 合并跳转信号和地址
     wire jump_flag = jump_flag_i | branch_taken;  // 跳转标志
@@ -81,7 +89,6 @@ module ifu (
     wire pc_misaligned;  // PC非对齐信号
 
     wire axi_pc_stall;
-    wire axi_pc_step_8;
     wire stall_if = stall_flag_i[`CU_STALL_IF];  // IF阶段暂停信号
     wire flush_flag = stall_flag_i[`CU_FLUSH];  // 冲刷信号
     wire stall_axi = stall_if | flush_flag | pc_misaligned;  // AXI暂停信号，增加pc_misaligned
@@ -94,14 +101,16 @@ module ifu (
         .inst_valid_i    (inst_valid),     // 指令有效信号
         .pc_i            (inst_addr),      // 指令地址
         .any_stall_i     (stall_axi),      // 流水线暂停信号
-        .branch_feedback_valid_i(branch_feedback_valid_i),
-        .branch_feedback_taken_i(branch_feedback_taken_i),
-        .branch_feedback_pc_i(branch_feedback_pc_i),
-        .ras_push_valid_i (ras_push_valid_i),
-        .ras_push_addr_i  (ras_push_addr_i),
-        .ras_pop_valid_i  (ras_pop_valid_i),
+        .update_valid_i  (update_valid_i),
+        .update_pc_i     (update_pc_i),
+        .update_target_i (update_target_i),
+        .update_kind_i   (update_kind_i),
+        .real_taken_i    (real_taken_i),
+        .update_ghr_i    (update_ghr_i),
         .branch_taken_o  (branch_taken),   // 预测是否为分支
         .branch_addr_o   (branch_addr),    // 预测的分支地址
+        .pred_taken_o    (pred_taken),
+        .pred_ghr_o      (pred_ghr),
         .is_pred_branch_o(is_pred_branch)  // 当前指令是否为预测分支
     );
 
@@ -112,7 +121,6 @@ module ifu (
         .jump_flag_i    (jump_flag),      // 使用合并后的跳转标志
         .jump_addr_i    (jump_addr),      // 使用合并后的跳转地址
         .stall_pc_i     (stall_pc),
-        .pc_step_8_i    (axi_pc_step_8),
         .axi_arready_i  (M_AXI_ARREADY),  // 连接AXI读地址通道准备好信号
         .pc_o           (pc),             // PC输出
         .pc_misaligned_o(pc_misaligned)   // 连接PC非对齐信号
@@ -124,21 +132,27 @@ module ifu (
         .rst_n           (rst_n),
         .inst_i          (inst_data),         // 使用从AXI读取的指令
         .inst_addr_i     (inst_addr),         // 使用从AXI读取的指令地址
+        .pred_taken_i    (pred_taken),
         .is_pred_branch_i(is_pred_branch),    // 连接预测分支信号
-        .pred_jump_addr_i(branch_addr),       // 连接预测跳转地址
+        .pred_jump_addr_i(branch_addr),
+        .pred_ghr_i      (pred_ghr),
         .flush_flag_i    (flush_flag),
         .inst_valid_i    (inst_valid),        // 从AXI控制器获取的有效信号
         .stall_i         (stall_if),          // 连接IF阶段暂停信号
         .inst_o          (inst_o),            // 指令输出
         .inst_addr_o     (inst_addr_o),       // 指令地址输出
+        .pred_taken_o    (pred_taken_r),
         .is_pred_branch_o(is_pred_branch_r),  // 连接预测分支信号输出
-        .pred_jump_addr_o(pred_jump_addr_r),  // 连接预测跳转地址输出
+        .pred_jump_addr_o(pred_jump_addr_r),
+        .pred_ghr_o      (pred_ghr_r),
         .inst_valid_o    (inst_valid_o)       // 连接指令有效信号输出
     );
 
     // 将内部信号连接到输出端口
+    assign pred_taken_o = pred_taken_r;
     assign is_pred_branch_o = is_pred_branch_r;
     assign pred_jump_addr_o = pred_jump_addr_r;
+    assign pred_ghr_o = pred_ghr_r;
 
     // 实例化AXI主机模块
     ifu_axi_master #(
@@ -156,15 +170,16 @@ module ifu (
         .inst_addr_o      (inst_addr),          // 连接指令地址输出
         .inst_valid_o     (inst_valid),         // 连接指令有效信号输出
         .pc_stall_o       (axi_pc_stall),       // 连接PC暂停信号输出
-        .pc_step_8_o      (axi_pc_step_8),
 
         // AXI-Lite读地址通道
+        .M_AXI_ARID   (M_AXI_ARID),
         .M_AXI_ARADDR (M_AXI_ARADDR),
         .M_AXI_ARPROT (M_AXI_ARPROT),
         .M_AXI_ARVALID(M_AXI_ARVALID),
         .M_AXI_ARREADY(M_AXI_ARREADY),
 
         // AXI-Lite读数据通道
+        .M_AXI_RID   (M_AXI_RID),
         .M_AXI_RDATA (M_AXI_RDATA),
         .M_AXI_RRESP (M_AXI_RRESP),
         .M_AXI_RVALID(M_AXI_RVALID),

@@ -40,15 +40,19 @@ module inst_reserve_stack #(
     // from if_id
     input wire [`INST_DATA_WIDTH-1:0] inst_i,            // 指令内容
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,       // 指令地址
+    input wire                        pred_taken_i,      // 预测跳转标志
     input wire                        is_pred_branch_i,  // 预测分支指令标志
     input wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_i,  // 预测跳转地址
+    input wire [`BP_GHR_WIDTH-1:0]    pred_ghr_i,        // 预测时GHR快照
     input wire                        inst_valid_i,      // 指令有效
 
     // 输出信号组
     output wire [`INST_DATA_WIDTH-1:0] inst_o,
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,
+    output wire                        pred_taken_o,
     output wire                        is_pred_branch_o,
     output wire [`INST_ADDR_WIDTH-1:0] pred_jump_addr_o,
+    output wire [`BP_GHR_WIDTH-1:0]    pred_ghr_o,
     output wire                        inst_valid_o
 );
 
@@ -72,8 +76,10 @@ module inst_reserve_stack #(
     typedef struct packed {
         logic [`INST_DATA_WIDTH-1:0] inst;
         logic [`INST_ADDR_WIDTH-1:0] inst_addr;
+        logic                        pred_taken;
         logic                        is_pred_branch;
         logic [`INST_ADDR_WIDTH-1:0] pred_jump_addr;
+        logic [`BP_GHR_WIDTH-1:0]    pred_ghr;
         logic                        inst_valid;
     } fifo_data_t;
 
@@ -84,8 +90,10 @@ module inst_reserve_stack #(
     fifo_data_t input_data;
     assign input_data.inst           = inst_i;
     assign input_data.inst_addr      = inst_addr_i;
+    assign input_data.pred_taken     = pred_taken_i;
     assign input_data.is_pred_branch = is_pred_branch_i;
     assign input_data.pred_jump_addr = pred_jump_addr_i;
+    assign input_data.pred_ghr       = pred_ghr_i;
     assign input_data.inst_valid     = inst_valid_i;
 
     // FIFO输出数据
@@ -97,8 +105,10 @@ module inst_reserve_stack #(
     // 解包输出数据
     assign inst_o           = output_data.inst;
     assign inst_addr_o      = output_data.inst_addr;
+    assign pred_taken_o     = output_data.pred_taken;
     assign is_pred_branch_o = output_data.is_pred_branch;
     assign pred_jump_addr_o = output_data.pred_jump_addr;
+    assign pred_ghr_o       = output_data.pred_ghr;
     assign inst_valid_o     = output_data.inst_valid;
 
     // FIFO满状态输出
