@@ -92,8 +92,6 @@
 `define BHT_ENTRIES 512     // BHT表项数，必须为2的幂
 `define BHT_CNT_WIDTH 2      // 饱和计数器位宽
 `define BHT_IDX_WIDTH $clog2(`BHT_ENTRIES)  // BHT索引位宽
-`define BP_CORR_ENTRIES 256
-`define BP_CORR_TAG_WIDTH $clog2(`BP_CORR_ENTRIES)
 `define GHR_WIDTH `BHT_IDX_WIDTH         // 全局历史寄存器位宽
 `define RAS_DEPTH 16         // 返回地址栈深度
 `define RAS_PTR_WIDTH $clog2(`RAS_DEPTH)  // RAS指针位宽
