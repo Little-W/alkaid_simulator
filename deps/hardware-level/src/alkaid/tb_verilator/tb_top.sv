@@ -94,7 +94,7 @@ module tb_top (
     reg dump_en_reg;
     assign dump_en = dump_en_reg;
 
-    always @(posedge clk) begin
+    always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             dump_en_reg <= 1'b0;
         end else begin
@@ -120,7 +120,7 @@ module tb_top (
     wire [31:0] current_instructions = csr_instret[31:0];
 
     // 周期计数器 - 同步更新last_pc和tohost监控状态，避免pc异步触发额外delta收敛
-    always @(posedge clk) begin
+    always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             last_pc <= 32'b0;
             pc_write_to_host_cnt <= 32'b0;
@@ -141,7 +141,7 @@ module tb_top (
 `endif
 
     // 超时监控 - 使用mcycleh的最高位作为超时
-    always @(posedge clk) begin
+    always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             // Reset logic
         end else begin
@@ -160,7 +160,7 @@ module tb_top (
     reg [31:0] pc_last;
     reg [ 7:0] pc_stuck_cnt;
 
-    always @(posedge clk) begin
+    always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             pc_last      <= 32'b0;
             pc_stuck_cnt <= 8'b0;
@@ -347,7 +347,7 @@ module tb_top (
     // 主时钟64分频，生成低速时钟 lfextclk
     wire       lfextclk;
     reg  [5:0] cnt;
-    always @(posedge clk) begin
+    always @(posedge clk or negedge rst_n) begin
         if (rst_n == 1'b0) begin
             cnt <= 0;
         end else begin
@@ -400,7 +400,7 @@ module tb_top (
 `ifdef ENABLE_IRQ_MONITOR
     // 监控swi变化并打印pc和cycle
     reg swi_last;
-    always @(posedge clk) begin
+    always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             swi_last <= 1'b0;
         end else begin
@@ -415,7 +415,7 @@ module tb_top (
 
     // 监控timer_irq变化并打印pc和cycle
     reg timer_irq_last;
-    always @(posedge clk) begin
+    always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             timer_irq_last <= 1'b0;
         end else begin
@@ -433,7 +433,7 @@ module tb_top (
     // 监控irq_sources和irq_valid变化
     reg [10:0] irq_sources_last;  // 修改为11位
     reg        irq_valid_last;
-    always @(posedge clk) begin
+    always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             irq_sources_last <= 11'b0;  // 修改为11位
             irq_valid_last   <= 1'b0;

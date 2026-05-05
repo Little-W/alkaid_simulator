@@ -241,7 +241,7 @@ module exu_alu (
     // 增加写回数据寄存器
     reg [`REG_DATA_WIDTH-1:0] last_result_reg;
 
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             last_result_reg <= '0;
         end else if (reg_we_o & wb_ready_i) begin

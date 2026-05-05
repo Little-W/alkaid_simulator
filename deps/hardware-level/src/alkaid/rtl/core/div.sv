@@ -80,7 +80,7 @@ module div (
     wire [31:0] divisor_abs = divisor_r[31] ? -divisor_r : divisor_r;
 
     // 状态机实现
-    always @(posedge clk) begin
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state         <= STATE_IDLE;
             result_o      <= `ZeroWord;

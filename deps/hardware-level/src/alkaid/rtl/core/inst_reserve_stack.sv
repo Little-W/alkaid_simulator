@@ -100,7 +100,7 @@ module inst_reserve_stack #(
     assign fifo_full_o      = fifo_full;
 
     // FIFO控制逻辑
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n || fifo_flush_i) begin  // 修改：添加flush条件
             fifo_count <= 0;
             wr_ptr     <= 0;

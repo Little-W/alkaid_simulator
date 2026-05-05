@@ -28,7 +28,7 @@ module fpga_top (
     reg test_completed;  // 测试完成标志
 
     // 周期计数器 - 保持同步实现
-    always @(posedge clk) begin
+    always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             cycle_count <= 32'b0;
             last_pc     <= 32'b0;  // 初始化上一次的PC值
@@ -39,7 +39,7 @@ module fpga_top (
     end
 
     // PC监控逻辑
-    always @(posedge clk) begin
+    always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             pc_write_to_host_cnt <= 32'b0;
             test_completed <= 1'b0;

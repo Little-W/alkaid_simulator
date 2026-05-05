@@ -80,7 +80,7 @@ module gnrl_ram #(
     end
 
     // 同步读取逻辑
-    always @(posedge clk) begin
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             data_o <= {DATA_WIDTH{1'b0}};
         end else begin

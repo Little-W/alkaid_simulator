@@ -37,7 +37,7 @@ module gnrl_dfflr #(
 
     reg [DW-1:0] qout_r;
 
-    always @(posedge clk) begin : DFFLR_PROC
+    always_ff @(posedge clk or negedge rst_n) begin : DFFLR_PROC
         if (!rst_n) qout_r <= {DW{1'b0}};  // 复位时输出0
         else if (lden) qout_r <= #1 dnxt;  // 使能时更新数据
     end
@@ -60,7 +60,7 @@ module gnrl_dff #(
 
     reg [DW-1:0] qout_r;
 
-    always @(posedge clk) begin : DFF_PROC
+    always_ff @(posedge clk or negedge rst_n) begin : DFF_PROC
         if (!rst_n) qout_r <= {DW{1'b0}};  // 复位时输出0
         else qout_r <= #1 dnxt;            // 正常情况下更新数据
     end

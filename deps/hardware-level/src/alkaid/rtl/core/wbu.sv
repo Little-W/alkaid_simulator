@@ -279,7 +279,7 @@ module wbu (
     reg [`REG_DATA_WIDTH-1:0] csr_wdata_ff;
     reg [`BUS_ADDR_WIDTH-1:0] csr_waddr_ff;
 
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             reg_wdata_ff    <= '0;
             reg_waddr_ff    <= '0;

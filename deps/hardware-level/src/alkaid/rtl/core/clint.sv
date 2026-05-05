@@ -157,7 +157,7 @@ module clint (
 
     assign int_assert_o      = int_pending;
 
-    always @(posedge clk) begin
+    always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             int_state    <= S_INT_IDLE;
             jump_flag_r  <= 1'b0;
@@ -223,7 +223,7 @@ module clint (
     end
 
     // cause更新逻辑
-    always @(posedge clk) begin
+    always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             cause <= `ZeroWord;
         end else if (int_state == S_INT_IDLE) begin
@@ -268,7 +268,7 @@ module clint (
     reg [`REG_DATA_WIDTH-1:0] mtval_reg;
 
     // 保存异常内容
-    always @(posedge clk) begin
+    always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             illegal_inst_val_reg <= `ZeroWord;
             mtval_reg            <= `ZeroWord;
@@ -289,7 +289,7 @@ module clint (
     end
 
     // CSR写使能、写地址和写数据逻辑
-    always @(posedge clk) begin
+    always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             we_o    <= `WriteDisable;
             waddr_o <= `ZeroWord;
@@ -333,7 +333,7 @@ module clint (
     end
 
     // 中断跳转信号和中断地址逻辑
-    always @(posedge clk) begin
+    always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             int_jump_o <= `INT_DEASSERT;
             int_addr_o <= `ZeroWord;
@@ -362,7 +362,7 @@ module clint (
     end
 
     // 读地址寄存器更新逻辑
-    always @(posedge clk) begin
+    always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             raddr_o <= `ZeroWord;
         end else begin

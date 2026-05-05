@@ -181,7 +181,7 @@ module ifu_axi_master #(
     assign read_resp_error_o = error_reg;  // 输出错误状态
 
     // FIFO管理和ARID控制逻辑
-    always @(posedge clk) begin
+    always_ff @(posedge clk or negedge rst_n) begin
         if (rst_n == 1'b0) begin
             addr_rd_ptr     <= 0;
             addr_wr_ptr     <= 0;

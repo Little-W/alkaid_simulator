@@ -86,7 +86,7 @@ module mul (
     wire [`REG_DATA_WIDTH-1:0] mplier_tmp = both_unsigned ? multiplier_i   : (mplier_is_neg ? -multiplier_i : multiplier_i);
 
     // 第一级流水线：符号处理和操作数准备
-    always @(posedge clk) begin
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             op_s1                                      <= 4'h0;
             abs_multiplicand_s1                        <= `ZeroWord;
@@ -119,7 +119,7 @@ module mul (
     end
 
     // 第二级流水线：分块乘法计算
-    always @(posedge clk) begin
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             op_s2          <= 4'h0;
             result_sign_s2 <= 1'b0;
@@ -147,7 +147,7 @@ module mul (
     end
 
     // 第三级流水线：结果累加和输出选择
-    always @(posedge clk) begin
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             result_o <= `ZeroWord;
             valid_o  <= 1'b0;

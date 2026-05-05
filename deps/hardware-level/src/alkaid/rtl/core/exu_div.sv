@@ -135,7 +135,7 @@ module exu_div (
     // Buffer写入条件
     wire buffer_write_en = is_div_op && !div_available && !div_wb_accept && !buffer_req_valid;
 
-    always @(posedge clk) begin
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             buffer_req_valid <= 1'b0;
             waddr_buffer     <= {`REG_ADDR_WIDTH{1'b0}};
