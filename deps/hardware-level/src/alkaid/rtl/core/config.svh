@@ -89,9 +89,7 @@
 `define BTB_ENTRIES (`BTB_WAYS*`BTB_SETS)  // BTB总表项数
 `define BTB_IDX_WIDTH $clog2(`BTB_SETS)  // BTB组索引位宽
 `define BTB_TAG_WIDTH (`INST_ADDR_WIDTH-`BTB_IDX_WIDTH-2)  // BTB标记位宽
-`define BHT_WAYS 2
-`define BHT_TAG_WIDTH 8
-`define BHT_ENTRIES 256     // BHT表项数，必须为2的幂
+`define BHT_ENTRIES 512     // BHT表项数，必须为2的幂
 `define BHT_CNT_WIDTH 2      // 饱和计数器位宽
 `define BHT_IDX_WIDTH $clog2(`BHT_ENTRIES)  // BHT索引位宽
 `define GHR_WIDTH `BHT_IDX_WIDTH         // 全局历史寄存器位宽
