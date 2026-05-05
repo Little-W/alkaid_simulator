@@ -174,6 +174,56 @@ module alioth_soc_top (
     wire                        DMEM_AXI_RVALID;
     wire                        DMEM_AXI_RREADY;
 
+    // OM1 AXI-Lite (CLINT) 接口
+    wire                           OM1_AXI_ACLK;
+    wire                           OM1_AXI_ARESETN;
+    wire [    `BUS_ADDR_WIDTH-1:0] OM1_AXI_AWADDR;
+    wire [                    2:0] OM1_AXI_AWPROT;
+    wire                           OM1_AXI_AWVALID;
+    wire                           OM1_AXI_AWREADY;
+    wire [    `BUS_DATA_WIDTH-1:0] OM1_AXI_WDATA;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] OM1_AXI_WSTRB;
+    wire                           OM1_AXI_WVALID;
+    wire                           OM1_AXI_WREADY;
+    wire [                    1:0] OM1_AXI_BRESP;
+    wire                           OM1_AXI_BVALID;
+    wire                           OM1_AXI_BREADY;
+    wire [    `BUS_ADDR_WIDTH-1:0] OM1_AXI_ARADDR;
+    wire [                    2:0] OM1_AXI_ARPROT;
+    wire                           OM1_AXI_ARVALID;
+    wire                           OM1_AXI_ARREADY;
+    wire [    `BUS_DATA_WIDTH-1:0] OM1_AXI_RDATA;
+    wire [                    1:0] OM1_AXI_RRESP;
+    wire                           OM1_AXI_RVALID;
+    wire                           OM1_AXI_RREADY;
+
+    // OM2 AXI-Lite (PLIC) 接口
+    wire                           OM2_AXI_ACLK;
+    wire                           OM2_AXI_ARESETN;
+    wire [   `PLIC_ADDR_WIDTH-1:0] OM2_AXI_AWADDR;
+    wire [                    2:0] OM2_AXI_AWPROT;
+    wire                           OM2_AXI_AWVALID;
+    wire                           OM2_AXI_AWREADY;
+    wire [    `BUS_DATA_WIDTH-1:0] OM2_AXI_WDATA;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] OM2_AXI_WSTRB;
+    wire                           OM2_AXI_WVALID;
+    wire                           OM2_AXI_WREADY;
+    wire [                    1:0] OM2_AXI_BRESP;
+    wire                           OM2_AXI_BVALID;
+    wire                           OM2_AXI_BREADY;
+    wire [   `PLIC_ADDR_WIDTH-1:0] OM2_AXI_ARADDR;
+    wire [                    2:0] OM2_AXI_ARPROT;
+    wire                           OM2_AXI_ARVALID;
+    wire                           OM2_AXI_ARREADY;
+    wire [    `BUS_DATA_WIDTH-1:0] OM2_AXI_RDATA;
+    wire [                    1:0] OM2_AXI_RRESP;
+    wire                           OM2_AXI_RVALID;
+    wire                           OM2_AXI_RREADY;
+
+    // GPIO 方向信号
+    wire [31:0] gpio0_dir;
+    wire [31:0] gpio1_dir;
+
     // 核与外部CLINT之间的接口信号
     wire [`INST_ADDR_WIDTH-1:0] clint_int_addr_i;
     wire                        clint_int_jump_i;
@@ -479,8 +529,6 @@ module alioth_soc_top (
     );
 
     // === GPIO方向信号处理 ===
-    wire [31:0] gpio0_dir;
-    wire [31:0] gpio1_dir;
 `ifdef FPGA_SOURCE
     assign gpio0_dir_o = ~gpio0_dir;
     assign gpio1_dir_o = ~gpio1_dir;
@@ -488,51 +536,6 @@ module alioth_soc_top (
     assign gpio0_dir_o = gpio0_dir;
     assign gpio1_dir_o = gpio1_dir;
 `endif
-
-    // CLINT/PLIC AXI-Lite接口信号
-    wire                           OM1_AXI_ACLK;
-    wire                           OM1_AXI_ARESETN;
-    wire [    `BUS_ADDR_WIDTH-1:0] OM1_AXI_AWADDR;
-    wire [                    2:0] OM1_AXI_AWPROT;
-    wire                           OM1_AXI_AWVALID;
-    wire                           OM1_AXI_AWREADY;
-    wire [    `BUS_DATA_WIDTH-1:0] OM1_AXI_WDATA;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] OM1_AXI_WSTRB;
-    wire                           OM1_AXI_WVALID;
-    wire                           OM1_AXI_WREADY;
-    wire [                    1:0] OM1_AXI_BRESP;
-    wire                           OM1_AXI_BVALID;
-    wire                           OM1_AXI_BREADY;
-    wire [    `BUS_ADDR_WIDTH-1:0] OM1_AXI_ARADDR;
-    wire [                    2:0] OM1_AXI_ARPROT;
-    wire                           OM1_AXI_ARVALID;
-    wire                           OM1_AXI_ARREADY;
-    wire [    `BUS_DATA_WIDTH-1:0] OM1_AXI_RDATA;
-    wire [                    1:0] OM1_AXI_RRESP;
-    wire                           OM1_AXI_RVALID;
-    wire                           OM1_AXI_RREADY;
-
-    wire                           OM2_AXI_ACLK;
-    wire                           OM2_AXI_ARESETN;
-    wire [   `PLIC_ADDR_WIDTH-1:0] OM2_AXI_AWADDR;
-    wire [                    2:0] OM2_AXI_AWPROT;
-    wire                           OM2_AXI_AWVALID;
-    wire                           OM2_AXI_AWREADY;
-    wire [    `BUS_DATA_WIDTH-1:0] OM2_AXI_WDATA;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] OM2_AXI_WSTRB;
-    wire                           OM2_AXI_WVALID;
-    wire                           OM2_AXI_WREADY;
-    wire [                    1:0] OM2_AXI_BRESP;
-    wire                           OM2_AXI_BVALID;
-    wire                           OM2_AXI_BREADY;
-    wire [   `PLIC_ADDR_WIDTH-1:0] OM2_AXI_ARADDR;
-    wire [                    2:0] OM2_AXI_ARPROT;
-    wire                           OM2_AXI_ARVALID;
-    wire                           OM2_AXI_ARREADY;
-    wire [    `BUS_DATA_WIDTH-1:0] OM2_AXI_RDATA;
-    wire [                    1:0] OM2_AXI_RRESP;
-    wire                           OM2_AXI_RVALID;
-    wire                           OM2_AXI_RREADY;
 
     // AXI 互连模块例化
     axi_interconnect u_axi_interconnect (
