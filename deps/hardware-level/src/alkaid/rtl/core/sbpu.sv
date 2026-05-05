@@ -24,18 +24,27 @@
 
 `include "defines.svh"
 
+`ifndef BP_CORR_ENTRIES
+`define BP_CORR_ENTRIES 64
+`endif
+
+`ifndef BP_CORR_TAG_WIDTH
+`define BP_CORR_TAG_WIDTH 6
+`endif
+
 // 动态分支预测模块
+// BTB + RAS + Base GShare + Tagged Correction Table
 module sbpu (
     input wire clk,
     input wire rst_n,
 
-    input wire [`INST_ADDR_WIDTH-1:0] pc_i,          // 当前 PC
-    input wire                        pc_valid_i,    // 当前 PC 是否有效
+    input wire [`INST_ADDR_WIDTH-1:0] pc_i,       // 当前 PC
+    input wire                        pc_valid_i, // 当前 PC 是否有效
 
-    output wire                       branch_taken_o,   // 预测是否跳
-    output wire [`INST_ADDR_WIDTH-1:0] branch_addr_o,   // 预测目标
-    output wire                       is_pred_branch_o, // 本条是否为预测分支
-    output wire [`GHR_WIDTH-1:0]      pred_ghr_o,       // 预测时的 GHR 快照
+    output wire                        branch_taken_o,    // 预测是否跳
+    output wire [`INST_ADDR_WIDTH-1:0] branch_addr_o,     // 预测目标
+    output wire                        is_pred_branch_o,  // 本条是否为预测分支
+    output wire [      `GHR_WIDTH-1:0] pred_ghr_o,        // 预测时的 GHR 快照
 
     // -------- EXU -> predictor 回写接口 --------
     input wire                        update_valid_i,   // 需更新?
@@ -43,7 +52,7 @@ module sbpu (
     input wire [`INST_ADDR_WIDTH-1:0] update_target_i,  // 实际目标
     input wire [  `BP_KIND_WIDTH-1:0] update_kind_i,    // 实际类型
     input wire                        real_taken_i,     // 实际结果
-    input wire [`GHR_WIDTH-1:0]       update_ghr_i      // 预测时 GHR 快照
+    input wire [      `GHR_WIDTH-1:0] update_ghr_i      // 预测时 GHR 快照
 );
 
     typedef enum logic [`BHT_CNT_WIDTH-1:0] {
@@ -53,83 +62,243 @@ module sbpu (
         STRONG_TAKEN     = 2'b11
     } bht_cnt_t;
 
+    localparam int CORR_IDX_WIDTH = $clog2(`BP_CORR_ENTRIES);
+
+    // ------------------------------------------------------------------------
     // BTB: 记录分支/跳转的历史目标，采用 2 路组相联降低冲突替换
-    logic                         btb_valid  [`BTB_WAYS][`BTB_SETS];
-    logic [`BTB_TAG_WIDTH-1:0]    btb_tag    [`BTB_WAYS][`BTB_SETS];
-    logic [  `BP_KIND_WIDTH-1:0]  btb_kind   [`BTB_WAYS][`BTB_SETS];
-    logic [`INST_ADDR_WIDTH-1:0]  btb_target [`BTB_WAYS][`BTB_SETS];
-    logic                         btb_lru    [`BTB_SETS];
+    // ------------------------------------------------------------------------
+    logic                          btb_valid              [       `BTB_WAYS] [`BTB_SETS];
+    logic [    `BTB_TAG_WIDTH-1:0] btb_tag                [       `BTB_WAYS] [`BTB_SETS];
+    logic [    `BP_KIND_WIDTH-1:0] btb_kind               [       `BTB_WAYS] [`BTB_SETS];
+    logic [  `INST_ADDR_WIDTH-1:0] btb_target             [       `BTB_WAYS] [`BTB_SETS];
+    logic                          btb_lru                [       `BTB_SETS];
 
-    // BHT + GHR: 用全局历史对条件分支做方向预测
-    logic [`BHT_CNT_WIDTH-1:0]    bht [`BHT_ENTRIES];
-    logic [`GHR_WIDTH-1:0]        ghr;
+    // ------------------------------------------------------------------------
+    // Base GShare BHT
+    // 主预测器，只保存 2-bit 饱和计数器，面积很小
+    // ------------------------------------------------------------------------
+    logic [    `BHT_CNT_WIDTH-1:0] bht                    [    `BHT_ENTRIES];
+    logic [        `GHR_WIDTH-1:0] ghr;
 
+    logic [    `BHT_IDX_WIDTH-1:0] bht_ridx;
+    logic [    `BHT_CNT_WIDTH-1:0] bht_rval;
+    logic                          bht_base_pred_taken;
+
+    logic [    `BHT_IDX_WIDTH-1:0] update_bht_idx;
+    logic [    `BHT_CNT_WIDTH-1:0] update_bht_rval;
+    logic                          update_base_pred_taken;
+    logic [    `BHT_CNT_WIDTH-1:0] bht_wval;
+
+    // ------------------------------------------------------------------------
+    // Tagged Correction Table
+    // 只缓存 Base GShare 预测错误的分支上下文
+    // ------------------------------------------------------------------------
+    logic                          corr_valid             [`BP_CORR_ENTRIES];
+    logic [`BP_CORR_TAG_WIDTH-1:0] corr_tag               [`BP_CORR_ENTRIES];
+    logic [    `BHT_CNT_WIDTH-1:0] corr_ctr               [`BP_CORR_ENTRIES];
+
+    logic [    CORR_IDX_WIDTH-1:0] corr_ridx;
+    logic [`BP_CORR_TAG_WIDTH-1:0] corr_rtag;
+    logic                          corr_hit;
+    logic                          corr_pred_taken;
+
+    logic [    CORR_IDX_WIDTH-1:0] update_corr_idx;
+    logic [`BP_CORR_TAG_WIDTH-1:0] update_corr_tag;
+    logic                          update_corr_hit;
+    logic                          update_corr_pred_taken;
+    logic                          corr_need_alloc;
+
+    // ------------------------------------------------------------------------
     // RAS: 只服务于函数返回，CALL 入栈、RET 出栈，减少 return 目标误判
+    // ------------------------------------------------------------------------
 `ifndef DISABLE_BP_RAS
-    logic [`INST_ADDR_WIDTH-1:0]  ras_stack [`RAS_DEPTH];
-    logic [`RAS_PTR_WIDTH:0]      ras_count;
+    logic [`INST_ADDR_WIDTH-1:0] ras_stack [`RAS_DEPTH];
+    logic [    `RAS_PTR_WIDTH:0] ras_count;
 `endif
 
-    logic [`BTB_IDX_WIDTH-1:0]    btb_ridx;
-    logic [`BTB_TAG_WIDTH-1:0]    btb_rtag;
-    logic                         btb_hit_way0;
-    logic                         btb_hit_way1;
-    logic                         btb_hit;
-    logic                         btb_pred_way;
-
-    logic [`BHT_IDX_WIDTH-1:0]    pc_bht_idx;
-    logic [`BHT_IDX_WIDTH-1:0]    ghr_ext;
-    logic [`BHT_IDX_WIDTH-1:0]    bht_ridx;
-    logic [`BHT_CNT_WIDTH-1:0]    bht_rval;
+    logic [`BTB_IDX_WIDTH-1:0] btb_ridx;
+    logic [`BTB_TAG_WIDTH-1:0] btb_rtag;
+    logic                      btb_hit_way0;
+    logic                      btb_hit_way1;
+    logic                      btb_hit;
+    logic                      btb_pred_way;
 
 `ifndef DISABLE_BP_RAS
-    logic [`INST_ADDR_WIDTH-1:0]  ras_top;
+    logic [`INST_ADDR_WIDTH-1:0] ras_top;
 `endif
 
-    logic                         predict_taken_r;
-    logic [`INST_ADDR_WIDTH-1:0]  predict_addr_r;
+    logic                        predict_taken_r;
+    logic [`INST_ADDR_WIDTH-1:0] predict_addr_r;
 
-    logic [`BTB_IDX_WIDTH-1:0]    update_btb_idx;
-    logic [`BTB_TAG_WIDTH-1:0]    update_btb_tag;
-    logic                         update_hit_way0;
-    logic                         update_hit_way1;
-    logic                         update_way;
-    logic [`BHT_IDX_WIDTH-1:0]    update_pc_idx;
-    logic [`BHT_IDX_WIDTH-1:0]    update_bht_idx;
+    logic [  `BTB_IDX_WIDTH-1:0] update_btb_idx;
+    logic [  `BTB_TAG_WIDTH-1:0] update_btb_tag;
+    logic                        update_hit_way0;
+    logic                        update_hit_way1;
+    logic                        update_way;
+    logic [  `BHT_IDX_WIDTH-1:0] update_pc_idx;
 
-    logic [`BTB_IDX_WIDTH-1:0]    update_btb_idx_q;
-    logic [`BTB_TAG_WIDTH-1:0]    update_btb_tag_q;
-    logic [`BHT_IDX_WIDTH-1:0]    update_pc_idx_q;
+    logic [  `BTB_IDX_WIDTH-1:0] update_btb_idx_q;
+    logic [  `BTB_TAG_WIDTH-1:0] update_btb_tag_q;
+    logic [  `BHT_IDX_WIDTH-1:0] update_pc_idx_q;
 
-    logic [`BHT_CNT_WIDTH-1:0]    bht_wval;
-    logic [`GHR_WIDTH-1:0]        ghr_next;
+    logic [      `GHR_WIDTH-1:0] ghr_next;
 
-    logic                         update_valid_q;
-    logic [`INST_ADDR_WIDTH-1:0]  update_pc_q;
-    logic [`INST_ADDR_WIDTH-1:0]  update_target_q;
-    logic [  `BP_KIND_WIDTH-1:0]  update_kind_q;
-    logic                         real_taken_q;
-    logic [`GHR_WIDTH-1:0]        update_ghr_q;
+    logic                        update_valid_q;
+    logic [`INST_ADDR_WIDTH-1:0] update_pc_q;
+    logic [`INST_ADDR_WIDTH-1:0] update_target_q;
+    logic [  `BP_KIND_WIDTH-1:0] update_kind_q;
+    logic                        real_taken_q;
+    logic [      `GHR_WIDTH-1:0] update_ghr_q;
 
-    // 用 PC 低位索引 BTB；tag 用高位区分同组内不同地址
-    assign btb_ridx     = pc_i[`BTB_IDX_WIDTH+1:2];
-    assign btb_rtag     = pc_i[`INST_ADDR_WIDTH-1:(`BTB_IDX_WIDTH+2)];
-    assign btb_hit_way0 = btb_valid[0][btb_ridx] && (btb_tag[0][btb_ridx] == btb_rtag);
-    assign btb_hit_way1 = btb_valid[1][btb_ridx] && (btb_tag[1][btb_ridx] == btb_rtag);
-    assign btb_hit      = btb_hit_way0 || btb_hit_way1;
-    assign btb_pred_way = btb_hit_way0 ? 1'b0 : 1'b1;
+    // ------------------------------------------------------------------------
+    // 辅助函数
+    // ------------------------------------------------------------------------
 
-    // BHT 采用 PC XOR GHR 的经典索引方式，降低同向分支的别名冲突
-    assign pc_bht_idx = pc_i[`BHT_IDX_WIDTH+1:2];
-    assign ghr_ext    = ghr[`BHT_IDX_WIDTH-1:0];
-    assign bht_ridx   = pc_bht_idx ^ ghr_ext;
-    assign bht_rval   = bht[bht_ridx];
+    function automatic logic [`BHT_IDX_WIDTH-1:0] fold_hist_bht_idx;
+        input logic [`GHR_WIDTH-1:0] hist;
+        integer k;
+        begin
+            fold_hist_bht_idx = {`BHT_IDX_WIDTH{1'b0}};
+            for (k = 0; k < `GHR_WIDTH; k = k + 1) begin
+                fold_hist_bht_idx[k%`BHT_IDX_WIDTH] = fold_hist_bht_idx[k%`BHT_IDX_WIDTH] ^ hist[k];
+            end
+        end
+    endfunction
 
-    // 默认返回地址是顺序执行 PC+4；只有预测为 RET 时才改用 RAS 顶部值
+    function automatic logic [`BHT_IDX_WIDTH-1:0] make_bht_idx;
+        input logic [`INST_ADDR_WIDTH-1:0] pc;
+        input logic [`GHR_WIDTH-1:0] hist;
+
+        logic [`BHT_IDX_WIDTH-1:0] pc_idx;
+        logic [`BHT_IDX_WIDTH-1:0] hist_idx;
+        begin
+            pc_idx       = pc[`BHT_IDX_WIDTH+1:2];
+            hist_idx     = fold_hist_bht_idx(hist);
+
+            // Base GShare: PC index XOR global history
+            make_bht_idx = pc_idx ^ hist_idx;
+        end
+    endfunction
+
+    function automatic logic [CORR_IDX_WIDTH-1:0] fold_hist_corr_idx;
+        input logic [`GHR_WIDTH-1:0] hist;
+        integer k;
+        begin
+            fold_hist_corr_idx = {CORR_IDX_WIDTH{1'b0}};
+            for (k = 0; k < `GHR_WIDTH; k = k + 1) begin
+                fold_hist_corr_idx[(k + 1) % CORR_IDX_WIDTH] =
+                    fold_hist_corr_idx[(k + 1) % CORR_IDX_WIDTH] ^ hist[k];
+            end
+        end
+    endfunction
+
+    function automatic logic [CORR_IDX_WIDTH-1:0] make_corr_idx;
+        input logic [`INST_ADDR_WIDTH-1:0] pc;
+        input logic [`GHR_WIDTH-1:0] hist;
+
+        logic [CORR_IDX_WIDTH-1:0] pc_idx;
+        logic [CORR_IDX_WIDTH-1:0] hist_idx;
+        begin
+            pc_idx = pc[CORR_IDX_WIDTH+1:2];
+            hist_idx = fold_hist_corr_idx(hist);
+
+            // Correction table 使用与 Base GShare 略不同的 hash，减少相关冲突
+            make_corr_idx = pc_idx ^ hist_idx ^
+                            {hist_idx[CORR_IDX_WIDTH-2:0], hist_idx[CORR_IDX_WIDTH-1]};
+        end
+    endfunction
+
+    function automatic logic [`BP_CORR_TAG_WIDTH-1:0] fold_pc_corr_tag;
+        input logic [`INST_ADDR_WIDTH-1:0] pc;
+        integer k;
+        begin
+            fold_pc_corr_tag = {`BP_CORR_TAG_WIDTH{1'b0}};
+            for (k = 2; k < `INST_ADDR_WIDTH; k = k + 1) begin
+                fold_pc_corr_tag[(k * 3 + 1) % `BP_CORR_TAG_WIDTH] =
+                    fold_pc_corr_tag[(k * 3 + 1) % `BP_CORR_TAG_WIDTH] ^ pc[k];
+            end
+        end
+    endfunction
+
+    function automatic logic [`BP_CORR_TAG_WIDTH-1:0] fold_hist_corr_tag;
+        input logic [`GHR_WIDTH-1:0] hist;
+        integer k;
+        begin
+            fold_hist_corr_tag = {`BP_CORR_TAG_WIDTH{1'b0}};
+            for (k = 0; k < `GHR_WIDTH; k = k + 1) begin
+                fold_hist_corr_tag[(k * 5 + 2) % `BP_CORR_TAG_WIDTH] =
+                    fold_hist_corr_tag[(k * 5 + 2) % `BP_CORR_TAG_WIDTH] ^ hist[k];
+            end
+        end
+    endfunction
+
+    localparam logic [`BP_CORR_TAG_WIDTH-1:0] CORR_TAG_SALT = 32'h2A;
+
+    function automatic logic [`BP_CORR_TAG_WIDTH-1:0] make_corr_tag;
+        input logic [`INST_ADDR_WIDTH-1:0] pc;
+        input logic [`GHR_WIDTH-1:0] hist;
+
+        logic [`BP_CORR_TAG_WIDTH-1:0] pc_tag;
+        logic [`BP_CORR_TAG_WIDTH-1:0] hist_tag;
+        begin
+            pc_tag = fold_pc_corr_tag(pc);
+            hist_tag = fold_hist_corr_tag(hist);
+
+            // tag 主要由 PC 决定，混入少量 GHR，用于区分相同 index 下的上下文
+            make_corr_tag = pc_tag ^
+                        {hist_tag[`BP_CORR_TAG_WIDTH-2:0],
+                         hist_tag[`BP_CORR_TAG_WIDTH-1]} ^
+                        CORR_TAG_SALT;
+        end
+    endfunction
+
+    function automatic logic [`BHT_CNT_WIDTH-1:0] bht_sat_update;
+        input logic [`BHT_CNT_WIDTH-1:0] old_cnt;
+        input logic taken;
+        begin
+            if (taken) begin
+                if (old_cnt == STRONG_TAKEN) begin
+                    bht_sat_update = old_cnt;
+                end else begin
+                    bht_sat_update = old_cnt + 1'b1;
+                end
+            end else begin
+                if (old_cnt == STRONG_NOT_TAKEN) begin
+                    bht_sat_update = old_cnt;
+                end else begin
+                    bht_sat_update = old_cnt - 1'b1;
+                end
+            end
+        end
+    endfunction
+
+    // ------------------------------------------------------------------------
+    // BTB 预测路径
+    // ------------------------------------------------------------------------
+    assign btb_ridx            = pc_i[`BTB_IDX_WIDTH+1:2];
+    assign btb_rtag            = pc_i[`INST_ADDR_WIDTH-1:(`BTB_IDX_WIDTH+2)];
+    assign btb_hit_way0        = btb_valid[0][btb_ridx] && (btb_tag[0][btb_ridx] == btb_rtag);
+    assign btb_hit_way1        = btb_valid[1][btb_ridx] && (btb_tag[1][btb_ridx] == btb_rtag);
+    assign btb_hit             = btb_hit_way0 || btb_hit_way1;
+    assign btb_pred_way        = btb_hit_way0 ? 1'b0 : 1'b1;
+
+    // ------------------------------------------------------------------------
+    // Base GShare 预测
+    // ------------------------------------------------------------------------
+    assign bht_ridx            = make_bht_idx(pc_i, ghr);
+    assign bht_rval            = bht[bht_ridx];
+    assign bht_base_pred_taken = bht_rval[`BHT_CNT_WIDTH-1];
+
+    // ------------------------------------------------------------------------
+    // Tagged Correction Table 预测
+    // ------------------------------------------------------------------------
+    assign corr_ridx           = make_corr_idx(pc_i, ghr);
+    assign corr_rtag           = make_corr_tag(pc_i, ghr);
+    assign corr_hit            = corr_valid[corr_ridx] && (corr_tag[corr_ridx] == corr_rtag);
+    assign corr_pred_taken     = corr_ctr[corr_ridx][`BHT_CNT_WIDTH-1];
+
 `ifndef DISABLE_BP_RAS
-    assign ras_top = (ras_count == 0)
-        ? (pc_i + 32'd4)
-        : ras_stack[ras_count - 1'b1];
+    assign ras_top = (ras_count == 0) ? (pc_i + 32'd4) : ras_stack[ras_count-1'b1];
 `endif
 
     always_comb begin
@@ -139,28 +308,25 @@ module sbpu (
         if (btb_hit) begin
             case (btb_kind[btb_pred_way][btb_ridx])
                 BPKIND_BRANCH: begin
-                    // 条件分支直接使用 BHT 结果
-                    predict_taken_r = bht_rval[`BHT_CNT_WIDTH-1];
+                    // 先使用 Base GShare，若 correction table tag 命中则覆盖预测
+                    predict_taken_r = corr_hit ? corr_pred_taken : bht_base_pred_taken;
+
                     if (predict_taken_r) begin
                         predict_addr_r = btb_target[btb_pred_way][btb_ridx];
                     end
                 end
 
-                BPKIND_JAL,
-                BPKIND_CALL,
-                BPKIND_INDIRECT: begin
-                    // JAL/CALL/INDIRECT 都是直接给出目标的跳转，目标直接取 BTB
+                BPKIND_JAL, BPKIND_CALL, BPKIND_INDIRECT: begin
                     predict_taken_r = 1'b1;
                     predict_addr_r  = btb_target[btb_pred_way][btb_ridx];
                 end
 
                 BPKIND_RET: begin
-                    // RET 不靠 BTB 目标，而是优先使用 RAS 顶部的返回地址
                     predict_taken_r = 1'b1;
 `ifdef DISABLE_BP_RAS
-                    predict_addr_r  = btb_target[btb_pred_way][btb_ridx];
+                    predict_addr_r = btb_target[btb_pred_way][btb_ridx];
 `else
-                    predict_addr_r  = ras_top;
+                    predict_addr_r = ras_top;
 `endif
                 end
 
@@ -172,36 +338,41 @@ module sbpu (
         end
     end
 
-    assign branch_taken_o   = predict_taken_r & pc_valid_i;
-    assign branch_addr_o    = predict_addr_r;
+    assign branch_taken_o = predict_taken_r & pc_valid_i;
+    assign branch_addr_o = predict_addr_r;
     assign is_pred_branch_o = branch_taken_o;
-    assign pred_ghr_o       = ghr;
+    assign pred_ghr_o = ghr;
 
+    // ------------------------------------------------------------------------
+    // 更新路径组合逻辑
+    // ------------------------------------------------------------------------
     assign update_btb_idx = update_btb_idx_q;
     assign update_btb_tag = update_btb_tag_q;
-    assign update_pc_idx  = update_pc_idx_q;
+    assign update_pc_idx = update_pc_idx_q;
 
-    // 回写阶段必须使用“预测时快照 GHR”，否则在流水线并发下 BHT 索引会漂移
-    assign update_bht_idx = update_pc_idx ^ update_ghr_q;
+    assign update_bht_idx = make_bht_idx(update_pc_q, update_ghr_q);
+    assign update_bht_rval = bht[update_bht_idx];
+    assign update_base_pred_taken = update_bht_rval[`BHT_CNT_WIDTH-1];
+    assign bht_wval = bht_sat_update(update_bht_rval, real_taken_q);
+
+    assign update_corr_idx = make_corr_idx(update_pc_q, update_ghr_q);
+    assign update_corr_tag = make_corr_tag(update_pc_q, update_ghr_q);
+    assign update_corr_hit         = corr_valid[update_corr_idx] &&
+                                     (corr_tag[update_corr_idx] == update_corr_tag);
+    assign update_corr_pred_taken = corr_ctr[update_corr_idx][`BHT_CNT_WIDTH-1];
+
+    // correction table 只在 GShare 错误时分配，避免无意义占用
+    assign corr_need_alloc = update_valid_q &&
+                             (update_kind_q == BPKIND_BRANCH) &&
+                             !update_corr_hit &&
+                             (update_base_pred_taken != real_taken_q);
 
     assign update_hit_way0 = btb_valid[0][update_btb_idx] &&
                              (btb_tag[0][update_btb_idx] == update_btb_tag);
     assign update_hit_way1 = btb_valid[1][update_btb_idx] &&
                              (btb_tag[1][update_btb_idx] == update_btb_tag);
 
-    assign update_way = update_hit_way0 ? 1'b0 :
-                        update_hit_way1 ? 1'b1 :
-                        btb_lru[update_btb_idx];
-
-    assign bht_wval = (update_valid_q && (update_kind_q == BPKIND_BRANCH))
-        ? (real_taken_q
-            ? ((bht[update_bht_idx] == STRONG_TAKEN)
-                ? bht[update_bht_idx]
-                : (bht[update_bht_idx] + 1'b1))
-            : ((bht[update_bht_idx] == STRONG_NOT_TAKEN)
-                ? bht[update_bht_idx]
-                : (bht[update_bht_idx] - 1'b1)))
-        : bht[update_bht_idx];
+    assign update_way = update_hit_way0 ? 1'b0 : update_hit_way1 ? 1'b1 : btb_lru[update_btb_idx];
 
     assign ghr_next = (update_valid_q && (update_kind_q != BPKIND_INVALID))
         ? {ghr[`GHR_WIDTH-2:0], real_taken_q}
@@ -235,9 +406,8 @@ module sbpu (
     end
 
     // ------------------------------------------------------------------------
-    // BHT
-    // 使用 generate 逐项生成寄存器，避免 Verilator BLKLOOPINIT：
-    // Unsupported: Delayed assignment to array inside for loops
+    // Base GShare BHT
+    // 使用 generate 逐项生成寄存器，避免 Verilator BLKLOOPINIT
     // ------------------------------------------------------------------------
     genvar g_bht;
     generate
@@ -257,6 +427,35 @@ module sbpu (
     endgenerate
 
     // ------------------------------------------------------------------------
+    // Tagged Correction Table
+    // 直接映射，低面积。命中则更新，GShare 错误且未命中时分配。
+    // ------------------------------------------------------------------------
+    genvar g_corr;
+    generate
+        for (g_corr = 0; g_corr < `BP_CORR_ENTRIES; g_corr = g_corr + 1) begin : GEN_CORR
+            localparam logic [CORR_IDX_WIDTH-1:0] CORR_IDX = g_corr[CORR_IDX_WIDTH-1:0];
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    corr_valid[g_corr] <= 1'b0;
+                    corr_tag[g_corr]   <= {`BP_CORR_TAG_WIDTH{1'b0}};
+                    corr_ctr[g_corr]   <= WEAK_NOT_TAKEN;
+                end else if (update_valid_q &&
+                             (update_kind_q == BPKIND_BRANCH) &&
+                             (update_corr_idx == CORR_IDX)) begin
+                    if (update_corr_hit) begin
+                        corr_ctr[g_corr] <= bht_sat_update(corr_ctr[g_corr], real_taken_q);
+                    end else if (corr_need_alloc) begin
+                        corr_valid[g_corr] <= 1'b1;
+                        corr_tag[g_corr]   <= update_corr_tag;
+                        corr_ctr[g_corr]   <= real_taken_q ? WEAK_TAKEN : WEAK_NOT_TAKEN;
+                    end
+                end
+            end
+        end
+    endgenerate
+
+    // ------------------------------------------------------------------------
     // BTB entry array
     // 同样用 generate 拆开，避免在 for 循环中对二维 unpacked array 做 <=
     // ------------------------------------------------------------------------
@@ -266,7 +465,7 @@ module sbpu (
         for (g_way = 0; g_way < `BTB_WAYS; g_way = g_way + 1) begin : GEN_BTB_WAY
             for (g_set = 0; g_set < `BTB_SETS; g_set = g_set + 1) begin : GEN_BTB_SET
                 localparam logic [`BTB_IDX_WIDTH-1:0] BTB_SET_IDX = g_set[`BTB_IDX_WIDTH-1:0];
-                localparam logic                      BTB_WAY_IDX = g_way[0];
+                localparam logic BTB_WAY_IDX = g_way[0];
 
                 always_ff @(posedge clk or negedge rst_n) begin
                     if (!rst_n) begin
@@ -349,15 +548,13 @@ module sbpu (
     // ------------------------------------------------------------------------
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            ras_count <= {(`RAS_PTR_WIDTH+1){1'b0}};
+            ras_count <= {(`RAS_PTR_WIDTH + 1) {1'b0}};
         end else if (update_valid_q) begin
             if (update_kind_q == BPKIND_CALL) begin
-                // CALL 入栈：记录下一条顺序地址，RET 预测时从这里取返回目标
                 if (ras_count < `RAS_DEPTH) begin
                     ras_count <= ras_count + 1'b1;
                 end
             end else if (update_kind_q == BPKIND_RET) begin
-                // RET 出栈：返回地址已被消费，计数减一即可
                 if (ras_count != 0) begin
                     ras_count <= ras_count - 1'b1;
                 end
