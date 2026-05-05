@@ -25,6 +25,7 @@
 `include "defines.svh"
 
 // 动态分支预测模块
+// BTB + optimized tagged skewed GShare BHT + RAS
 module sbpu (
     input wire clk,
     input wire rst_n,
@@ -53,18 +54,81 @@ module sbpu (
         STRONG_TAKEN     = 2'b11
     } bht_cnt_t;
 
-    // BTB: 记录分支/跳转的历史目标，采用 2 路组相联降低冲突替换
+    localparam int BHT_WAY_WIDTH = (`BHT_WAYS <= 1) ? 1 : $clog2(`BHT_WAYS);
+
+    // ------------------------------------------------------------------------
+    // BTB: 记录分支/跳转的历史目标，采用原有 2 路组相联结构
+    // ------------------------------------------------------------------------
     logic                         btb_valid  [`BTB_WAYS][`BTB_SETS];
     logic [`BTB_TAG_WIDTH-1:0]    btb_tag    [`BTB_WAYS][`BTB_SETS];
     logic [  `BP_KIND_WIDTH-1:0]  btb_kind   [`BTB_WAYS][`BTB_SETS];
     logic [`INST_ADDR_WIDTH-1:0]  btb_target [`BTB_WAYS][`BTB_SETS];
     logic                         btb_lru    [`BTB_SETS];
 
-    // BHT + GHR: 用全局历史对条件分支做方向预测
-    logic [`BHT_CNT_WIDTH-1:0]    bht [`BHT_ENTRIES];
+    // ------------------------------------------------------------------------
+    // Optimized tagged skewed GShare BHT
+    //
+    // 每个 way 是一张独立 bank：
+    // - 每个 way 使用不同 PC hash + 不同 GHR fold；
+    // - 每个 entry 保存 valid + tag + 2-bit counter；
+    // - tag 命中才使用该 way 的预测；
+    // - 多个 way 命中时采用固定优先级：高编号 way 优先；
+    // - tag miss 时回退到 BTFN；
+    // - 仅 fallback 预测错误时分配新 entry，减少表项抖动。
+    //
+    // 时序优化：
+    // - 预测路径使用 ghr_idx_fold_way / ghr_tag_fold_way 寄存器；
+    // - 不在 pc_i -> branch_taken_o 的路径上展开长 GHR fold 网络。
+    // ------------------------------------------------------------------------
+    logic                         bht_valid [`BHT_WAYS][`BHT_ENTRIES];
+    logic [`BHT_TAG_WIDTH-1:0]    bht_tag   [`BHT_WAYS][`BHT_ENTRIES];
+    logic [`BHT_CNT_WIDTH-1:0]    bht_ctr   [`BHT_WAYS][`BHT_ENTRIES];
+
+    logic [`BHT_IDX_WIDTH-1:0]    bht_ridx_way       [`BHT_WAYS];
+    logic [`BHT_TAG_WIDTH-1:0]    bht_rtag_way       [`BHT_WAYS];
+
+    logic [`BHT_IDX_WIDTH-1:0]    update_bht_idx_way [`BHT_WAYS];
+    logic [`BHT_TAG_WIDTH-1:0]    update_bht_tag_way [`BHT_WAYS];
+
+    logic                         bht_way_hit        [`BHT_WAYS];
+    logic                         bht_update_way_hit [`BHT_WAYS];
+
+    logic                         bht_tag_hit;
+    logic [BHT_WAY_WIDTH-1:0]     bht_hit_way;
+    logic                         bht_pred_taken;
+
+    logic                         bht_update_hit;
+    logic [BHT_WAY_WIDTH-1:0]     bht_update_hit_way;
+
+    logic                         bht_has_invalid;
+    logic [BHT_WAY_WIDTH-1:0]     bht_invalid_way;
+
+    logic                         bht_has_weak;
+    logic [BHT_WAY_WIDTH-1:0]     bht_weak_way;
+
+    logic [BHT_WAY_WIDTH-1:0]     bht_alloc_way;
+    logic                         bht_need_alloc;
+
+    logic [BHT_WAY_WIDTH-1:0]     bht_replace_ptr [`BHT_ENTRIES];
+    logic [BHT_WAY_WIDTH-1:0]     bht_replace_next;
+    logic [`BHT_IDX_WIDTH-1:0]    bht_replace_idx;
+
+    logic                         bht_fallback_pred;
+    logic                         update_fallback_pred;
+
+    integer                       bht_find_i;
+
     logic [`GHR_WIDTH-1:0]        ghr;
 
-    // RAS: 只服务于函数返回，CALL 入栈、RET 出栈，减少 return 目标误判
+    // 预折叠 GHR 寄存器，专门优化预测路径
+    logic [`BHT_IDX_WIDTH-1:0]    ghr_idx_fold_way      [`BHT_WAYS];
+    logic [`BHT_TAG_WIDTH-1:0]    ghr_tag_fold_way      [`BHT_WAYS];
+    logic [`BHT_IDX_WIDTH-1:0]    ghr_idx_fold_next_way [`BHT_WAYS];
+    logic [`BHT_TAG_WIDTH-1:0]    ghr_tag_fold_next_way [`BHT_WAYS];
+
+    // ------------------------------------------------------------------------
+    // RAS: 只服务于函数返回，CALL 入栈、RET 出栈
+    // ------------------------------------------------------------------------
 `ifndef DISABLE_BP_RAS
     logic [`INST_ADDR_WIDTH-1:0]  ras_stack [`RAS_DEPTH];
     logic [`RAS_PTR_WIDTH:0]      ras_count;
@@ -76,11 +140,6 @@ module sbpu (
     logic                         btb_hit_way1;
     logic                         btb_hit;
     logic                         btb_pred_way;
-
-    logic [`BHT_IDX_WIDTH-1:0]    pc_bht_idx;
-    logic [`BHT_IDX_WIDTH-1:0]    ghr_ext;
-    logic [`BHT_IDX_WIDTH-1:0]    bht_ridx;
-    logic [`BHT_CNT_WIDTH-1:0]    bht_rval;
 
 `ifndef DISABLE_BP_RAS
     logic [`INST_ADDR_WIDTH-1:0]  ras_top;
@@ -94,14 +153,11 @@ module sbpu (
     logic                         update_hit_way0;
     logic                         update_hit_way1;
     logic                         update_way;
-    logic [`BHT_IDX_WIDTH-1:0]    update_pc_idx;
-    logic [`BHT_IDX_WIDTH-1:0]    update_bht_idx;
 
     logic [`BTB_IDX_WIDTH-1:0]    update_btb_idx_q;
     logic [`BTB_TAG_WIDTH-1:0]    update_btb_tag_q;
     logic [`BHT_IDX_WIDTH-1:0]    update_pc_idx_q;
 
-    logic [`BHT_CNT_WIDTH-1:0]    bht_wval;
     logic [`GHR_WIDTH-1:0]        ghr_next;
 
     logic                         update_valid_q;
@@ -111,21 +167,244 @@ module sbpu (
     logic                         real_taken_q;
     logic [`GHR_WIDTH-1:0]        update_ghr_q;
 
-    // 用 PC 低位索引 BTB；tag 用高位区分同组内不同地址
+    // ------------------------------------------------------------------------
+    // Hash / update helper functions
+    // ------------------------------------------------------------------------
+
+    // 慢速 GHR fold：只用于更新路径和 fold 寄存器更新，不在预测输出关键路径上
+    function automatic logic [`BHT_IDX_WIDTH-1:0] fold_hist_idx_slow;
+        input logic [`GHR_WIDTH-1:0] hist;
+        input int unsigned           way_id;
+
+        integer k;
+        integer pos;
+        begin
+            fold_hist_idx_slow = {`BHT_IDX_WIDTH{1'b0}};
+
+            for (k = 0; k < `GHR_WIDTH; k = k + 1) begin
+                pos = (k * (2 * way_id + 1) + way_id) % `BHT_IDX_WIDTH;
+                fold_hist_idx_slow[pos] = fold_hist_idx_slow[pos] ^ hist[k];
+            end
+        end
+    endfunction
+
+    function automatic logic [`BHT_TAG_WIDTH-1:0] fold_hist_tag_slow;
+        input logic [`GHR_WIDTH-1:0] hist;
+        input int unsigned           way_id;
+
+        integer k;
+        integer pos;
+        begin
+            fold_hist_tag_slow = {`BHT_TAG_WIDTH{1'b0}};
+
+            for (k = 0; k < `GHR_WIDTH; k = k + 1) begin
+                pos = (k * (2 * way_id + 3) + 1) % `BHT_TAG_WIDTH;
+                fold_hist_tag_slow[pos] = fold_hist_tag_slow[pos] ^ hist[k];
+            end
+        end
+    endfunction
+
+    // 快速 PC index hash：预测路径使用，只做少量移位和异或
+    function automatic logic [`BHT_IDX_WIDTH-1:0] fast_pc_idx_hash;
+        input logic [`INST_ADDR_WIDTH-1:0] pc;
+        input int unsigned                 way_id;
+
+        logic [`INST_ADDR_WIDTH-1:0] pc_word;
+        logic [`INST_ADDR_WIDTH-1:0] mix0;
+        logic [`INST_ADDR_WIDTH-1:0] mix1;
+        logic [31:0]                 salt32;
+        begin
+            pc_word = pc >> 2;
+
+            mix0   = pc_word;
+            mix1   = (pc_word >> (way_id + 1)) ^
+                     (pc_word >> (`BHT_IDX_WIDTH + way_id + 1));
+
+            salt32 = 32'h9e37_79b9 ^ (way_id * 32'h7f4a_7c15);
+
+            fast_pc_idx_hash = mix0[`BHT_IDX_WIDTH-1:0] ^
+                               mix1[`BHT_IDX_WIDTH-1:0] ^
+                               salt32[`BHT_IDX_WIDTH-1:0];
+        end
+    endfunction
+
+    // 快速 PC tag hash：预测路径使用
+    function automatic logic [`BHT_TAG_WIDTH-1:0] fast_pc_tag_hash;
+        input logic [`INST_ADDR_WIDTH-1:0] pc;
+        input int unsigned                 way_id;
+
+        logic [`INST_ADDR_WIDTH-1:0] pc_word;
+        logic [`INST_ADDR_WIDTH-1:0] mix0;
+        logic [`INST_ADDR_WIDTH-1:0] mix1;
+        logic [`INST_ADDR_WIDTH-1:0] mix2;
+        logic [31:0]                 salt32;
+        begin
+            pc_word = pc >> 2;
+
+            mix0   = pc_word;
+            mix1   = pc_word >> (`BHT_IDX_WIDTH + way_id + 1);
+            mix2   = pc_word >> ((2 * `BHT_IDX_WIDTH) + way_id + 1);
+
+            salt32 = 32'h5a5a_a5a5 ^ (way_id * 32'h85eb_ca6b);
+
+            fast_pc_tag_hash = mix0[`BHT_TAG_WIDTH-1:0] ^
+                               mix1[`BHT_TAG_WIDTH-1:0] ^
+                               mix2[`BHT_TAG_WIDTH-1:0] ^
+                               salt32[`BHT_TAG_WIDTH-1:0];
+        end
+    endfunction
+
+    function automatic logic [`BHT_IDX_WIDTH-1:0] make_bht_idx_fast;
+        input logic [`INST_ADDR_WIDTH-1:0] pc;
+        input logic [`BHT_IDX_WIDTH-1:0]   hist_fold;
+        input int unsigned                 way_id;
+
+        begin
+            make_bht_idx_fast = fast_pc_idx_hash(pc, way_id) ^ hist_fold;
+        end
+    endfunction
+
+    function automatic logic [`BHT_TAG_WIDTH-1:0] make_bht_tag_fast;
+        input logic [`INST_ADDR_WIDTH-1:0] pc;
+        input logic [`BHT_TAG_WIDTH-1:0]   hist_fold;
+        input int unsigned                 way_id;
+
+        begin
+            make_bht_tag_fast = fast_pc_tag_hash(pc, way_id) ^ hist_fold;
+        end
+    endfunction
+
+    function automatic logic [`BHT_CNT_WIDTH-1:0] bht_sat_update;
+        input logic [`BHT_CNT_WIDTH-1:0] old_cnt;
+        input logic                      taken;
+
+        begin
+            if (taken) begin
+                if (old_cnt == STRONG_TAKEN) begin
+                    bht_sat_update = old_cnt;
+                end else begin
+                    bht_sat_update = old_cnt + 1'b1;
+                end
+            end else begin
+                if (old_cnt == STRONG_NOT_TAKEN) begin
+                    bht_sat_update = old_cnt;
+                end else begin
+                    bht_sat_update = old_cnt - 1'b1;
+                end
+            end
+        end
+    endfunction
+
+    function automatic logic bht_is_weak;
+        input logic [`BHT_CNT_WIDTH-1:0] cnt;
+
+        begin
+            bht_is_weak = (cnt == WEAK_NOT_TAKEN) ||
+                          (cnt == WEAK_TAKEN);
+        end
+    endfunction
+
+    function automatic logic [BHT_WAY_WIDTH-1:0] bht_way_next;
+        input logic [BHT_WAY_WIDTH-1:0] way;
+
+        begin
+            if (`BHT_WAYS <= 1) begin
+                bht_way_next = {BHT_WAY_WIDTH{1'b0}};
+            end else if (way == (`BHT_WAYS - 1)) begin
+                bht_way_next = {BHT_WAY_WIDTH{1'b0}};
+            end else begin
+                bht_way_next = way + {{(BHT_WAY_WIDTH-1){1'b0}}, 1'b1};
+            end
+        end
+    endfunction
+
+    // ------------------------------------------------------------------------
+    // BTB 预测路径
+    // ------------------------------------------------------------------------
     assign btb_ridx     = pc_i[`BTB_IDX_WIDTH+1:2];
     assign btb_rtag     = pc_i[`INST_ADDR_WIDTH-1:(`BTB_IDX_WIDTH+2)];
-    assign btb_hit_way0 = btb_valid[0][btb_ridx] && (btb_tag[0][btb_ridx] == btb_rtag);
-    assign btb_hit_way1 = btb_valid[1][btb_ridx] && (btb_tag[1][btb_ridx] == btb_rtag);
+    assign btb_hit_way0 = btb_valid[0][btb_ridx] &&
+                          (btb_tag[0][btb_ridx] == btb_rtag);
+    assign btb_hit_way1 = btb_valid[1][btb_ridx] &&
+                          (btb_tag[1][btb_ridx] == btb_rtag);
     assign btb_hit      = btb_hit_way0 || btb_hit_way1;
     assign btb_pred_way = btb_hit_way0 ? 1'b0 : 1'b1;
 
-    // BHT 采用 PC XOR GHR 的经典索引方式，降低同向分支的别名冲突
-    assign pc_bht_idx = pc_i[`BHT_IDX_WIDTH+1:2];
-    assign ghr_ext    = ghr[`BHT_IDX_WIDTH-1:0];
-    assign bht_ridx   = pc_bht_idx ^ ghr_ext;
-    assign bht_rval   = bht[bht_ridx];
+    // ------------------------------------------------------------------------
+    // Optimized tagged skewed GShare 预测路径
+    // ------------------------------------------------------------------------
+    genvar g_hash_way;
+    generate
+        for (g_hash_way = 0; g_hash_way < `BHT_WAYS; g_hash_way = g_hash_way + 1) begin : GEN_BHT_HASH
+            localparam int BHT_WAY_ID = g_hash_way;
 
-    // 默认返回地址是顺序执行 PC+4；只有预测为 RET 时才改用 RAS 顶部值
+            // 预测路径：使用预折叠 GHR，减少 pc_i -> prediction 的组合路径
+            assign bht_ridx_way[BHT_WAY_ID] =
+                make_bht_idx_fast(
+                    pc_i,
+                    ghr_idx_fold_way[BHT_WAY_ID],
+                    BHT_WAY_ID
+                );
+
+            assign bht_rtag_way[BHT_WAY_ID] =
+                make_bht_tag_fast(
+                    pc_i,
+                    ghr_tag_fold_way[BHT_WAY_ID],
+                    BHT_WAY_ID
+                );
+
+            // 更新路径：使用 update_ghr_q，保证和预测时历史一致
+            assign update_bht_idx_way[BHT_WAY_ID] =
+                make_bht_idx_fast(
+                    update_pc_q,
+                    fold_hist_idx_slow(update_ghr_q, BHT_WAY_ID),
+                    BHT_WAY_ID
+                );
+
+            assign update_bht_tag_way[BHT_WAY_ID] =
+                make_bht_tag_fast(
+                    update_pc_q,
+                    fold_hist_tag_slow(update_ghr_q, BHT_WAY_ID),
+                    BHT_WAY_ID
+                );
+
+            assign bht_way_hit[BHT_WAY_ID] =
+                bht_valid[BHT_WAY_ID][bht_ridx_way[BHT_WAY_ID]] &&
+                (bht_tag[BHT_WAY_ID][bht_ridx_way[BHT_WAY_ID]] ==
+                 bht_rtag_way[BHT_WAY_ID]);
+
+            assign bht_update_way_hit[BHT_WAY_ID] =
+                bht_valid[BHT_WAY_ID][update_bht_idx_way[BHT_WAY_ID]] &&
+                (bht_tag[BHT_WAY_ID][update_bht_idx_way[BHT_WAY_ID]] ==
+                 update_bht_tag_way[BHT_WAY_ID]);
+
+            // 下一拍 GHR 对应的预折叠值
+            assign ghr_idx_fold_next_way[BHT_WAY_ID] =
+                fold_hist_idx_slow(ghr_next, BHT_WAY_ID);
+
+            assign ghr_tag_fold_next_way[BHT_WAY_ID] =
+                fold_hist_tag_slow(ghr_next, BHT_WAY_ID);
+        end
+    endgenerate
+
+    always_comb begin
+        bht_tag_hit    = 1'b0;
+        bht_hit_way    = {BHT_WAY_WIDTH{1'b0}};
+        bht_pred_taken = 1'b0;
+
+        // 固定优先级：高编号 way 优先
+        for (bht_find_i = `BHT_WAYS - 1; bht_find_i >= 0; bht_find_i = bht_find_i - 1) begin
+            if (!bht_tag_hit && bht_way_hit[bht_find_i]) begin
+                bht_tag_hit    = 1'b1;
+                bht_hit_way    = bht_find_i[BHT_WAY_WIDTH-1:0];
+                bht_pred_taken = bht_ctr[bht_find_i][bht_ridx_way[bht_find_i]][`BHT_CNT_WIDTH-1];
+            end
+        end
+    end
+
+    // tag miss 时的冷启动 fallback：BTFN
+    assign bht_fallback_pred = (btb_target[btb_pred_way][btb_ridx] < pc_i);
+
 `ifndef DISABLE_BP_RAS
     assign ras_top = (ras_count == 0)
         ? (pc_i + 32'd4)
@@ -139,8 +418,12 @@ module sbpu (
         if (btb_hit) begin
             case (btb_kind[btb_pred_way][btb_ridx])
                 BPKIND_BRANCH: begin
-                    // 条件分支直接使用 BHT 结果
-                    predict_taken_r = bht_rval[`BHT_CNT_WIDTH-1];
+                    if (bht_tag_hit) begin
+                        predict_taken_r = bht_pred_taken;
+                    end else begin
+                        predict_taken_r = bht_fallback_pred;
+                    end
+
                     if (predict_taken_r) begin
                         predict_addr_r = btb_target[btb_pred_way][btb_ridx];
                     end
@@ -149,13 +432,11 @@ module sbpu (
                 BPKIND_JAL,
                 BPKIND_CALL,
                 BPKIND_INDIRECT: begin
-                    // JAL/CALL/INDIRECT 都是直接给出目标的跳转，目标直接取 BTB
                     predict_taken_r = 1'b1;
                     predict_addr_r  = btb_target[btb_pred_way][btb_ridx];
                 end
 
                 BPKIND_RET: begin
-                    // RET 不靠 BTB 目标，而是优先使用 RAS 顶部的返回地址
                     predict_taken_r = 1'b1;
 `ifdef DISABLE_BP_RAS
                     predict_addr_r  = btb_target[btb_pred_way][btb_ridx];
@@ -177,12 +458,71 @@ module sbpu (
     assign is_pred_branch_o = branch_taken_o;
     assign pred_ghr_o       = ghr;
 
+    // ------------------------------------------------------------------------
+    // 更新路径
+    // ------------------------------------------------------------------------
     assign update_btb_idx = update_btb_idx_q;
     assign update_btb_tag = update_btb_tag_q;
-    assign update_pc_idx  = update_pc_idx_q;
 
-    // 回写阶段必须使用“预测时快照 GHR”，否则在流水线并发下 BHT 索引会漂移
-    assign update_bht_idx = update_pc_idx ^ update_ghr_q;
+    always_comb begin
+        bht_update_hit     = 1'b0;
+        bht_update_hit_way = {BHT_WAY_WIDTH{1'b0}};
+
+        bht_has_invalid    = 1'b0;
+        bht_invalid_way    = {BHT_WAY_WIDTH{1'b0}};
+
+        bht_has_weak       = 1'b0;
+        bht_weak_way       = {BHT_WAY_WIDTH{1'b0}};
+
+        // 更新命中检测：高编号 way 优先
+        for (bht_find_i = `BHT_WAYS - 1; bht_find_i >= 0; bht_find_i = bht_find_i - 1) begin
+            if (!bht_update_hit && bht_update_way_hit[bht_find_i]) begin
+                bht_update_hit     = 1'b1;
+                bht_update_hit_way = bht_find_i[BHT_WAY_WIDTH-1:0];
+            end
+        end
+
+        // invalid way 检测：低编号 way 优先
+        for (bht_find_i = 0; bht_find_i < `BHT_WAYS; bht_find_i = bht_find_i + 1) begin
+            if (!bht_has_invalid &&
+                !bht_valid[bht_find_i][update_bht_idx_way[bht_find_i]]) begin
+                bht_has_invalid = 1'b1;
+                bht_invalid_way = bht_find_i[BHT_WAY_WIDTH-1:0];
+            end
+        end
+
+        // weak way 检测：低编号 way 优先
+        for (bht_find_i = 0; bht_find_i < `BHT_WAYS; bht_find_i = bht_find_i + 1) begin
+            if (!bht_has_weak &&
+                bht_valid[bht_find_i][update_bht_idx_way[bht_find_i]] &&
+                bht_is_weak(bht_ctr[bht_find_i][update_bht_idx_way[bht_find_i]])) begin
+                bht_has_weak = 1'b1;
+                bht_weak_way = bht_find_i[BHT_WAY_WIDTH-1:0];
+            end
+        end
+
+        if (bht_update_hit) begin
+            bht_alloc_way = bht_update_hit_way;
+        end else if (bht_has_invalid) begin
+            bht_alloc_way = bht_invalid_way;
+        end else if (bht_has_weak) begin
+            bht_alloc_way = bht_weak_way;
+        end else begin
+            bht_alloc_way = bht_replace_ptr[bht_replace_idx];
+        end
+
+        bht_replace_next = bht_way_next(bht_alloc_way);
+    end
+
+    assign update_fallback_pred = (update_target_q < update_pc_q);
+
+    assign bht_need_alloc = update_valid_q &&
+                            (update_kind_q == BPKIND_BRANCH) &&
+                            !bht_update_hit &&
+                            (update_fallback_pred != real_taken_q);
+
+    // replacement pointer 使用 way0 的 skewed index 作为上下文索引
+    assign bht_replace_idx = update_bht_idx_way[0];
 
     assign update_hit_way0 = btb_valid[0][update_btb_idx] &&
                              (btb_tag[0][update_btb_idx] == update_btb_tag);
@@ -192,16 +532,6 @@ module sbpu (
     assign update_way = update_hit_way0 ? 1'b0 :
                         update_hit_way1 ? 1'b1 :
                         btb_lru[update_btb_idx];
-
-    assign bht_wval = (update_valid_q && (update_kind_q == BPKIND_BRANCH))
-        ? (real_taken_q
-            ? ((bht[update_bht_idx] == STRONG_TAKEN)
-                ? bht[update_bht_idx]
-                : (bht[update_bht_idx] + 1'b1))
-            : ((bht[update_bht_idx] == STRONG_NOT_TAKEN)
-                ? bht[update_bht_idx]
-                : (bht[update_bht_idx] - 1'b1)))
-        : bht[update_bht_idx];
 
     assign ghr_next = (update_valid_q && (update_kind_q != BPKIND_INVALID))
         ? {ghr[`GHR_WIDTH-2:0], real_taken_q}
@@ -235,22 +565,59 @@ module sbpu (
     end
 
     // ------------------------------------------------------------------------
-    // BHT
-    // 使用 generate 逐项生成寄存器，避免 Verilator BLKLOOPINIT：
-    // Unsupported: Delayed assignment to array inside for loops
+    // Tagged skewed BHT entry array
+    // generate 逐项生成，避免 Verilator BLKLOOPINIT
     // ------------------------------------------------------------------------
-    genvar g_bht;
+    genvar g_bht_way;
+    genvar g_bht_entry;
     generate
-        for (g_bht = 0; g_bht < `BHT_ENTRIES; g_bht = g_bht + 1) begin : GEN_BHT
-            localparam logic [`BHT_IDX_WIDTH-1:0] BHT_IDX = g_bht[`BHT_IDX_WIDTH-1:0];
+        for (g_bht_way = 0; g_bht_way < `BHT_WAYS; g_bht_way = g_bht_way + 1) begin : GEN_BHT_WAY
+            for (g_bht_entry = 0; g_bht_entry < `BHT_ENTRIES; g_bht_entry = g_bht_entry + 1) begin : GEN_BHT_ENTRY
+                localparam logic [BHT_WAY_WIDTH-1:0]  BHT_WAY_IDX   = g_bht_way[BHT_WAY_WIDTH-1:0];
+                localparam logic [`BHT_IDX_WIDTH-1:0] BHT_ENTRY_IDX = g_bht_entry[`BHT_IDX_WIDTH-1:0];
+
+                always_ff @(posedge clk or negedge rst_n) begin
+                    if (!rst_n) begin
+                        bht_valid[g_bht_way][g_bht_entry] <= 1'b0;
+                        bht_tag[g_bht_way][g_bht_entry]   <= {`BHT_TAG_WIDTH{1'b0}};
+                        bht_ctr[g_bht_way][g_bht_entry]   <= WEAK_NOT_TAKEN;
+                    end else if (update_valid_q &&
+                                 (update_kind_q == BPKIND_BRANCH) &&
+                                 (bht_alloc_way == BHT_WAY_IDX) &&
+                                 (update_bht_idx_way[g_bht_way] == BHT_ENTRY_IDX)) begin
+                        if (bht_update_hit) begin
+                            bht_ctr[g_bht_way][g_bht_entry] <=
+                                bht_sat_update(
+                                    bht_ctr[g_bht_way][g_bht_entry],
+                                    real_taken_q
+                                );
+                        end else if (bht_need_alloc) begin
+                            bht_valid[g_bht_way][g_bht_entry] <= 1'b1;
+                            bht_tag[g_bht_way][g_bht_entry]   <= update_bht_tag_way[g_bht_way];
+                            bht_ctr[g_bht_way][g_bht_entry]   <=
+                                real_taken_q ? WEAK_TAKEN : WEAK_NOT_TAKEN;
+                        end
+                    end
+                end
+            end
+        end
+    endgenerate
+
+    // ------------------------------------------------------------------------
+    // BHT replacement pointer
+    // 仅在真正分配新 entry 时推进
+    // ------------------------------------------------------------------------
+    genvar g_bht_rr;
+    generate
+        for (g_bht_rr = 0; g_bht_rr < `BHT_ENTRIES; g_bht_rr = g_bht_rr + 1) begin : GEN_BHT_REPLACE_PTR
+            localparam logic [`BHT_IDX_WIDTH-1:0] BHT_RR_IDX = g_bht_rr[`BHT_IDX_WIDTH-1:0];
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    bht[g_bht] <= WEAK_NOT_TAKEN;
-                end else if (update_valid_q &&
-                             (update_kind_q == BPKIND_BRANCH) &&
-                             (update_bht_idx == BHT_IDX)) begin
-                    bht[g_bht] <= bht_wval;
+                    bht_replace_ptr[g_bht_rr] <= {BHT_WAY_WIDTH{1'b0}};
+                end else if (bht_need_alloc &&
+                             (bht_replace_idx == BHT_RR_IDX)) begin
+                    bht_replace_ptr[g_bht_rr] <= bht_replace_next;
                 end
             end
         end
@@ -258,7 +625,6 @@ module sbpu (
 
     // ------------------------------------------------------------------------
     // BTB entry array
-    // 同样用 generate 拆开，避免在 for 循环中对二维 unpacked array 做 <=
     // ------------------------------------------------------------------------
     genvar g_way;
     genvar g_set;
@@ -312,7 +678,7 @@ module sbpu (
     endgenerate
 
     // ------------------------------------------------------------------------
-    // GHR
+    // GHR + 预折叠 GHR 寄存器
     // ------------------------------------------------------------------------
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -321,6 +687,21 @@ module sbpu (
             ghr <= ghr_next;
         end
     end
+
+    genvar g_ghr_fold;
+    generate
+        for (g_ghr_fold = 0; g_ghr_fold < `BHT_WAYS; g_ghr_fold = g_ghr_fold + 1) begin : GEN_GHR_FOLD_REG
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    ghr_idx_fold_way[g_ghr_fold] <= {`BHT_IDX_WIDTH{1'b0}};
+                    ghr_tag_fold_way[g_ghr_fold] <= {`BHT_TAG_WIDTH{1'b0}};
+                end else if (update_valid_q) begin
+                    ghr_idx_fold_way[g_ghr_fold] <= ghr_idx_fold_next_way[g_ghr_fold];
+                    ghr_tag_fold_way[g_ghr_fold] <= ghr_tag_fold_next_way[g_ghr_fold];
+                end
+            end
+        end
+    endgenerate
 
 `ifndef DISABLE_BP_RAS
     // ------------------------------------------------------------------------
@@ -352,12 +733,10 @@ module sbpu (
             ras_count <= {(`RAS_PTR_WIDTH+1){1'b0}};
         end else if (update_valid_q) begin
             if (update_kind_q == BPKIND_CALL) begin
-                // CALL 入栈：记录下一条顺序地址，RET 预测时从这里取返回目标
                 if (ras_count < `RAS_DEPTH) begin
                     ras_count <= ras_count + 1'b1;
                 end
             end else if (update_kind_q == BPKIND_RET) begin
-                // RET 出栈：返回地址已被消费，计数减一即可
                 if (ras_count != 0) begin
                     ras_count <= ras_count - 1'b1;
                 end
