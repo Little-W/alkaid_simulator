@@ -85,26 +85,15 @@
 
 // 分支预测配置
 `define BTB_WAYS 2          // BTB组相联路数
-`define BTB_SETS 128        // BTB组数，必须为2的幂
+`define BTB_SETS 64        // BTB组数，必须为2的幂
 `define BTB_ENTRIES (`BTB_WAYS*`BTB_SETS)  // BTB总表项数
 `define BTB_IDX_WIDTH $clog2(`BTB_SETS)  // BTB组索引位宽
 `define BTB_TAG_WIDTH (`INST_ADDR_WIDTH-`BTB_IDX_WIDTH-2)  // BTB标记位宽
 `define BHT_ENTRIES 512     // BHT表项数，必须为2的幂
 `define BHT_CNT_WIDTH 2      // 饱和计数器位宽
 `define BHT_IDX_WIDTH $clog2(`BHT_ENTRIES)  // BHT索引位宽
-`define GHR_WIDTH 16         // 全局历史寄存器位宽，需覆盖最长TAGE历史
+`define GHR_WIDTH `BHT_IDX_WIDTH         // 全局历史寄存器位宽
 `define RAS_DEPTH 16         // 返回地址栈深度
 `define RAS_PTR_WIDTH $clog2(`RAS_DEPTH)  // RAS指针位宽
 `define BP_KIND_WIDTH 3      // 预测/更新类型编码位宽
-`define TAGE_TABLES 4        // TAGE历史表数量
-`define TAGE_TABLE_ENTRIES 128 // 每张TAGE表的表项数，必须为2的幂
-`define TAGE_IDX_WIDTH $clog2(`TAGE_TABLE_ENTRIES) // TAGE index位宽
-`define TAGE_TAG_WIDTH 8     // TAGE tag位宽
-`define TAGE_CTR_WIDTH 2     // TAGE方向计数器位宽
-`define TAGE_USEFUL_WIDTH 2  // TAGE useful计数器位宽
-`define TAGE_HIST0 4        // TAGE表0历史长度
-`define TAGE_HIST1 8        // TAGE表1历史长度
-`define TAGE_HIST2 12       // TAGE表2历史长度
-`define TAGE_HIST3 16       // TAGE表3历史长度
 // `define DISABLE_BP_RAS
-// `define DISABLE_BP_TAGE
