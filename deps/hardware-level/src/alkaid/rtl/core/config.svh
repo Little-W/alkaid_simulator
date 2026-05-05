@@ -85,7 +85,7 @@
 
 // 分支预测配置
 `define BTB_WAYS 2          // BTB组相联路数
-`define BTB_SETS 64        // BTB组数，必须为2的幂
+`define BTB_SETS 128        // BTB组数，必须为2的幂
 `define BTB_ENTRIES (`BTB_WAYS*`BTB_SETS)  // BTB总表项数
 `define BTB_IDX_WIDTH $clog2(`BTB_SETS)  // BTB组索引位宽
 `define BTB_TAG_WIDTH (`INST_ADDR_WIDTH-`BTB_IDX_WIDTH-2)  // BTB标记位宽
