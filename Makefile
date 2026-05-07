@@ -22,6 +22,12 @@ ASM_BUILD_DIR := ${BUILD_DIR}/asm_compiled
 ASM_SRC_DIR := ${SIM_ROOT_DIR}/c_src
 C_SRC_DIR := ${SIM_ROOT_DIR}/c_src
 RT_THREAD_ROOT := ${SIM_ROOT_DIR}/deps/software-level/rt-thread
+DHRYSTONE_RUNS ?= 10000
+SYSTEM_CLOCK ?= 50000000UL
+SYSTEM_CLOCK_MHZ ?= 50UL
+DHRYSTONE_DUMPWAVE ?= 0
+DHRYSTONE_OPT_PROFILE ?= rtt_nano
+DHRYSTONE_RTT_NANO_TUNE ?=
 
 alkaid:
 	@mkdir -p ${BUILD_DIR}
@@ -295,6 +301,47 @@ coremark: alkaid_no_timeout
 		fi; \
 	fi
 
+dhrystone: alkaid_no_timeout
+	@mkdir -p ${BUILD_DIR}/dhrystone_tmp
+	@cp -f ${SIM_ROOT_DIR}/deps/software-level/bsp/bsp.mk ${BUILD_DIR}/dhrystone_tmp/Makefile
+	@ln -sf ${SIM_ROOT_DIR}/deps/software-level/test/dhrystone/dhrystone.mk ${BUILD_DIR}/dhrystone_tmp/dhrystone.mk
+	@echo '' >> ${BUILD_DIR}/dhrystone_tmp/Makefile
+	@echo 'include dhrystone.mk' >> ${BUILD_DIR}/dhrystone_tmp/Makefile
+	@rm -f ${BUILD_DIR}/dhrystone_tmp/*.o ${BUILD_DIR}/dhrystone_tmp/main.elf ${BUILD_DIR}/dhrystone_tmp/main.bin ${BUILD_DIR}/dhrystone_tmp/main.hex ${BUILD_DIR}/dhrystone_tmp/main.dump ${BUILD_DIR}/dhrystone_tmp/main.verilog ${BUILD_DIR}/dhrystone_tmp/main_itcm.verilog ${BUILD_DIR}/dhrystone_tmp/main_dtcm.verilog ${BUILD_DIR}/dhrystone_tmp/main_itcm.mem ${BUILD_DIR}/dhrystone_tmp/main_dtcm.mem ${BUILD_DIR}/dhrystone_tmp/main_ilm.verilog ${BUILD_DIR}/dhrystone_tmp/main_extram.verilog ${BUILD_DIR}/dhrystone_tmp/main_ram.verilog ${BUILD_DIR}/dhrystone_tmp/main_ilm.mem ${BUILD_DIR}/dhrystone_tmp/main_extram.mem ${BUILD_DIR}/dhrystone_tmp/main_ram.mem
+	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp C_SRC_DIR=${SIM_ROOT_DIR}/deps/software-level/test/dhrystone BUILD_DIR=${BUILD_DIR}/dhrystone_tmp DHRYSTONE_RUNS=${DHRYSTONE_RUNS} SYSTEM_CLOCK=${SYSTEM_CLOCK} SYSTEM_CLOCK_MHZ=${SYSTEM_CLOCK_MHZ} DHRYSTONE_OPT_PROFILE=${DHRYSTONE_OPT_PROFILE} DHRYSTONE_RTT_NANO_TUNE=${DHRYSTONE_RTT_NANO_TUNE} LIBS= -C ${BUILD_DIR}/dhrystone_tmp
+	@echo "------ Running dhrystone simulation ------"
+	@mkdir -p ${BUILD_DIR}
+	@if [ ! -h ${BUILD_DIR}/Makefile ]; then \
+		ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile; \
+	fi
+	@if [ ! -e ${BUILD_DIR}/dhrystone_tmp/main_itcm.verilog ] ; then \
+		echo "Error: ITCM file not found, please check dhrystone build."; \
+		exit 1; \
+	fi
+	@echo "Simulating with ITCM: ${BUILD_DIR}/dhrystone_tmp/main_itcm.verilog"
+	@echo "Simulating with DTCM: ${BUILD_DIR}/dhrystone_tmp/main_dtcm.verilog"
+	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DHRYSTONE_DUMPWAVE} PROGRAM="${BUILD_DIR}/dhrystone_tmp/main" SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
+	@if [ "${SIM_DEBUG}" = "1" ]; then \
+		if [ -e "${BUILD_DIR}/sim_out/tb_top.vcd" ] ; then \
+			if command -v gtkwave > /dev/null 2>&1; then \
+				gtkwave ${BUILD_DIR}/sim_out/tb_top.vcd & \
+			else \
+				echo "gtkwave not found, skipping waveform display"; \
+			fi \
+		fi; \
+		if [ -e "${BUILD_DIR}/dhrystone_tmp/main.dump" ] ; then \
+			if command -v gvim > /dev/null 2>&1; then \
+				gvim ${BUILD_DIR}/dhrystone_tmp/main.dump & \
+			elif command -v vim > /dev/null 2>&1; then \
+				vim ${BUILD_DIR}/dhrystone_tmp/main.dump & \
+			else \
+				echo "vim/gvim not found, skipping dump view"; \
+			fi \
+		fi; \
+	fi
+
+dhry: dhrystone
+
 sim_csrc: alkaid_no_timeout
 	@mkdir -p ${BUILD_DIR}
 	@if [ ! -h ${BUILD_DIR}/Makefile ]; then \
@@ -403,4 +450,4 @@ rt_thread_nano: alkaid_no_timeout
 	@echo "Simulating with DTCM: ${BUILD_DIR}/rt_thread_nano_tmp/main_dtcm.verilog"
 	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/rt_thread_nano_tmp/main" SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
 
-.PHONY: compile install clean all alkaid test test_all compile_test_src debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update
+.PHONY: compile install clean all alkaid test test_all compile_test_src debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc alkaid_no_timeout coremark dhrystone dhry rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update

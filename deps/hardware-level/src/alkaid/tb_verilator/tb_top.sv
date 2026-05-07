@@ -1,6 +1,3 @@
-`define verilator5
-`define verilator5
-`define DISABLE_TIMEOUT
 `timescale 1 ns / 1 ps
 
 `include "defines.svh"
@@ -59,10 +56,12 @@ module tb_top (
     wire timer_irq = alkaid_soc_top_0.u_clint.timer_irq;
     wire [10:0] irq_sources = alkaid_soc_top_0.u_plic.irq_sources;  // 修改为11位
     wire irq_valid = alkaid_soc_top_0.u_plic.irq_valid;
+    wire sim_end_req = alkaid_soc_top_0.u_core.M1_AXI_AWVALID &&
+                       (alkaid_soc_top_0.u_core.M1_AXI_AWADDR == 32'hE0000000);
 
 
     integer r;
-    reg [8*300:1] testcase;
+    reg [8*128:1] testcase;
     integer dumpwave;
 
     // 计算ITCM和DTCM的深度和字节大小
@@ -178,6 +177,13 @@ module tb_top (
                 $display("PC value when stuck: 0x%08x", pc_last);
                 $finish;
             end
+        end
+    end
+
+    always @(posedge clk) begin
+        if (rst_n && sim_end_req) begin
+            $display("SIM_END");
+            $finish;
         end
     end
 
@@ -317,7 +323,7 @@ module tb_top (
         printing = 0;
 
         // 跳过前导空格和空字符
-        for (i = 300; i >= 1; i = i - 1) begin
+        for (i = 128; i >= 1; i = i - 1) begin
             ch = testcase[i*8-:8];
 
             // 如果找到有效字符，开始打印

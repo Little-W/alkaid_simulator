@@ -12,6 +12,9 @@ JTAG_DIR 	 := ${HARDWARE_SRC_DIR}/${CORE}/jtag_vpi
 TEST_NAME     := $(notdir $(patsubst %.dump,%,${TEST_PROGRAM}))
 
 TRUE_SIM_TOOL := $(shell echo ${SIM_TOOL} | grep -o '[^0-9]*')
+VERILATOR_VERSION_TEXT := $(shell ${VERILATOR_ROOT_DIR}/bin/verilator --version 2>/dev/null)
+VERILATOR_MAJOR := $(shell printf '%s\n' "$(VERILATOR_VERSION_TEXT)" | sed -n 's/^Verilator \([0-9][0-9]*\).*/\1/p')
+VERILATOR_LEGACY ?= $(if $(VERILATOR_MAJOR),$(shell [ $(VERILATOR_MAJOR) -lt 4 ] && echo 1 || echo 0),0)
 
 #To-ADD: to add the simulatoin tool options
 ifeq ($(TRUE_SIM_TOOL),verilator)
@@ -19,9 +22,15 @@ VERILATOR_BUILD_DIR := ${BUILD_DIR}/verilator_build
 SIM_OPTIONS   := --Mdir ${VERILATOR_BUILD_DIR} 
 SIM_OPTIONS   += --cc +incdir+${VSRC_DIR}/core  -CFLAGS -I${VSRC_DIR}/core +incdir+${VSRC_DIR}/perips/ -CFLAGS -I${VSRC_DIR}/perips
 SIM_OPTIONS   += +incdir+${VSRC_DIR}/perips/apb_i2c/ -CFLAGS -I${VSRC_DIR}/perips/apb_i2c/
-SIM_OPTIONS   += --exe --trace --trace-structs --trace-params --trace-max-array 1024
-SIM_OPTIONS   += -CFLAGS "-Wall -DTOPLEVEL_NAME=tb_top -g -O0" -LDFLAGS "-pthread -lutil -lelf"
-SIM_OPTIONS   += -Wno-WIDTH -Wno-CASEINCOMPLETE -Wno-UNOPTFLAT -Wno-TIMESCALEMOD -Wno-fatal
+SIM_OPTIONS   += --exe --trace
+ifneq ($(VERILATOR_LEGACY),1)
+SIM_OPTIONS   += --trace-structs --trace-params --trace-max-array 1024
+endif
+SIM_OPTIONS   += -CFLAGS "-Wall -DTOPLEVEL_NAME=tb_top -g -O0 -std=gnu++11" -LDFLAGS "-pthread -lutil -lelf"
+SIM_OPTIONS   += -Wno-WIDTH -Wno-CASEINCOMPLETE -Wno-UNOPTFLAT -Wno-REDEFMACRO -Wno-PINMISSING
+ifneq ($(VERILATOR_LEGACY),1)
+SIM_OPTIONS   += -Wno-TIMESCALEMOD -Wno-fatal
+endif
 
 # 仅当 ENABLE_UART_SIM=1 时追加
 ifeq ($(ENABLE_UART_SIM),1)
@@ -54,7 +63,7 @@ SIM_OPTIONS   += -D ENABLE_UART_SIM
 endif
 endif
 
-RTL_V_FILES		:= $(wildcard ${VSRC_DIR}/*/*.v ${VSRC_DIR}/*/*/*.v ${VSRC_DIR}/*/*.sv ${VSRC_DIR}/*/*/*.sv)
+RTL_V_FILES		:= $(filter-out %_tb.v %_tb.sv,$(wildcard ${VSRC_DIR}/*/*.v ${VSRC_DIR}/*/*/*.v ${VSRC_DIR}/*/*.sv ${VSRC_DIR}/*/*/*.sv))
 TB_V_FILES		:= $(wildcard ${VTB_DIR}/*.v ${VTB_DIR}/*.sv)
 
 ifeq ($(SMIC130LL),1)
@@ -310,7 +319,12 @@ compile.flg: ${RTL_V_FILES} ${TB_V_FILES}
 	@-rm -rf compile.flg
 	@rm -rf ${CPU_EXEC_DIR}
 	@mkdir -p ${CPU_EXEC_DIR}
+ifeq ($(TRUE_SIM_TOOL),verilator)
+	@sed -i '/^`define verilator[0-9]*$$/d' ${VTB_DIR}/tb_top.sv
+else
+	@sed -i '/^`define ${SIM_TOOL}$$/d' ${VTB_DIR}/tb_top.sv
 	@sed -i '1i\`define ${SIM_TOOL}\'  ${VTB_DIR}/tb_top.sv
+endif
 ifeq ($(PC_WRITE_TOHOST),1)
 	$(enable_pc_write_tohost)
 else
@@ -364,4 +378,3 @@ debug_gdb:
 	${GDB} -ex "set remotetimeout 14000" -ex "target extended-remote localhost:3333"  -ex "info reg" ${PROGRAM}.elf
 
 .PHONY: run
-

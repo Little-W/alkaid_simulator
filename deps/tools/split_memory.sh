@@ -152,7 +152,7 @@ echo "  DTCM: $dtcm_file ($dtcm_count entries)"
 
 # 更高效的mem输出函数
 output_mem_file_arr() {
-    local -n bytes_arr=$1
+    local bytes_arr_name=$1
     local min_addr=$2
     local max_addr=$3
     local mem_file="$4"
@@ -164,10 +164,10 @@ output_mem_file_arr() {
     local addr=$min_addr
     while [ $addr -le $max_addr ]; do
         # 取4字节
-        byte0=${bytes_arr[$addr]:-00}
-        byte1=${bytes_arr[$((addr+1))]:-00}
-        byte2=${bytes_arr[$((addr+2))]:-00}
-        byte3=${bytes_arr[$((addr+3))]:-00}
+        eval "byte0=\${${bytes_arr_name}[$addr]:-00}"
+        eval "byte1=\${${bytes_arr_name}[$((addr+1))]:-00}"
+        eval "byte2=\${${bytes_arr_name}[$((addr+2))]:-00}"
+        eval "byte3=\${${bytes_arr_name}[$((addr+3))]:-00}"
         printf "%s%s%s%s\n" "$byte3" "$byte2" "$byte1" "$byte0" >> "$mem_file"
         addr=$((addr + 4))
     done

@@ -7,6 +7,8 @@ include $(SIM_ROOT_DIR)/make.conf
 BIN_TO_MEM    := $(BSP_DIR)/../../tools/BinToMem.py
 
 BUILD_DIR ?= .
+TARGET_TRIPLE ?= $(patsubst %-,%,$(COMPILE_PREFIX))
+LIBS ?= -lc -lgcc
 
 # 自动搜索汇编和C源文件
 ASM_SRCS := $(wildcard $(BSP_DIR)/*.S)
@@ -31,7 +33,7 @@ TARGET ?= ${BUILD_DIR}/main.elf
 
 CLEAN_OBJS += $(TARGET) $(LINK_OBJS) ${BUILD_DIR}/main.dump ${BUILD_DIR}/main.bin ${BUILD_DIR}/main.hex ${BUILD_DIR}/main.mem
 
-CFLAGS += --sysroot=$(RISCV_GCC_ROOT)/riscv64-unknown-elf
+CFLAGS += --sysroot=$(RISCV_GCC_ROOT)/$(TARGET_TRIPLE)
 CFLAGS += -march=$(DEFAULT_RISCV_ARCH)
 CFLAGS += -mabi=$(DEFAULT_RISCV_ABI)
 CFLAGS += -mcmodel=$(DEFAULT_RISCV_MCMODEL) 
@@ -46,14 +48,18 @@ LDFLAGS += -Wl,--gc-sections
 LDFLAGS += -march=$(DEFAULT_RISCV_ARCH)
 LDFLAGS += -mabi=$(DEFAULT_RISCV_ABI)
 # 添加32位库路径
-LDFLAGS += -L$(RISCV_GCC_ROOT)/riscv64-unknown-elf/lib/rv32im/ilp32
-LDFLAGS += -L$(RISCV_GCC_ROOT)/lib/gcc/riscv64-unknown-elf/12.2.0/rv32im/ilp32
+LDFLAGS += -L$(RISCV_GCC_ROOT)/$(TARGET_TRIPLE)/lib
+LDFLAGS += -L$(RISCV_GCC_ROOT)/$(TARGET_TRIPLE)/lib/rv32im/ilp32
+LDFLAGS += -L$(RISCV_GCC_ROOT)/lib/gcc/$(TARGET_TRIPLE)/11.1.0
+LDFLAGS += -L$(RISCV_GCC_ROOT)/lib/gcc/$(TARGET_TRIPLE)/11.1.0/rv32im/ilp32
+LDFLAGS += -L$(RISCV_GCC_ROOT)/lib/gcc/$(TARGET_TRIPLE)/12.2.0
+LDFLAGS += -L$(RISCV_GCC_ROOT)/lib/gcc/$(TARGET_TRIPLE)/12.2.0/rv32im/ilp32
 
 .PHONY: all
 all: $(TARGET)
 
 $(TARGET): $(LINK_OBJS) $(LINK_DEPS) Makefile
-	$(CC) $(CFLAGS) $(INCLUDES) $(LINK_OBJS) -o $@ $(LDFLAGS) -lc -lgcc
+	$(CC) $(CFLAGS) $(INCLUDES) $(LINK_OBJS) -o $@ $(LDFLAGS) $(LIBS)
 	$(OBJCOPY) -O binary $@ ${BUILD_DIR}/main.bin
 	$(OBJDUMP) -d $@ > ${BUILD_DIR}/main.dump
 	$(OBJCOPY) -O verilog $@ ${BUILD_DIR}/main.verilog
