@@ -30,6 +30,17 @@ DHRYSTONE_OPT_PROFILE ?= rtt_nano
 DHRYSTONE_RTT_NANO_TUNE ?=
 DHRYSTONE_LTO ?= 1
 DHRYSTONE_EXTRA_CFLAGS ?=
+DHRYSTONE_SOURCE ?= original
+
+ifeq ($(DHRYSTONE_SOURCE),original)
+DHRYSTONE_TEST_DIR := ${SIM_ROOT_DIR}/deps/software-level/test/dhrystone_original
+DHRYSTONE_TEST_MK := ${SIM_ROOT_DIR}/deps/software-level/test/dhrystone_original/dhrystone_original.mk
+else ifeq ($(DHRYSTONE_SOURCE),ported)
+DHRYSTONE_TEST_DIR := ${SIM_ROOT_DIR}/deps/software-level/test/dhrystone
+DHRYSTONE_TEST_MK := ${SIM_ROOT_DIR}/deps/software-level/test/dhrystone/dhrystone.mk
+else
+$(error Unsupported DHRYSTONE_SOURCE '$(DHRYSTONE_SOURCE)')
+endif
 
 alkaid:
 	@mkdir -p ${BUILD_DIR}
@@ -315,11 +326,11 @@ coremark: alkaid_no_timeout
 dhrystone: alkaid_no_timeout
 	@mkdir -p ${BUILD_DIR}/dhrystone_tmp
 	@cp -f ${SIM_ROOT_DIR}/deps/software-level/bsp/bsp.mk ${BUILD_DIR}/dhrystone_tmp/Makefile
-	@ln -sf ${SIM_ROOT_DIR}/deps/software-level/test/dhrystone/dhrystone.mk ${BUILD_DIR}/dhrystone_tmp/dhrystone.mk
+	@ln -sf ${DHRYSTONE_TEST_MK} ${BUILD_DIR}/dhrystone_tmp/dhrystone.mk
 	@echo '' >> ${BUILD_DIR}/dhrystone_tmp/Makefile
 	@echo 'include dhrystone.mk' >> ${BUILD_DIR}/dhrystone_tmp/Makefile
 	@rm -f ${BUILD_DIR}/dhrystone_tmp/*.o ${BUILD_DIR}/dhrystone_tmp/main.elf ${BUILD_DIR}/dhrystone_tmp/main.bin ${BUILD_DIR}/dhrystone_tmp/main.hex ${BUILD_DIR}/dhrystone_tmp/main.dump ${BUILD_DIR}/dhrystone_tmp/main.verilog ${BUILD_DIR}/dhrystone_tmp/main_itcm.verilog ${BUILD_DIR}/dhrystone_tmp/main_dtcm.verilog ${BUILD_DIR}/dhrystone_tmp/main_itcm.mem ${BUILD_DIR}/dhrystone_tmp/main_dtcm.mem ${BUILD_DIR}/dhrystone_tmp/main_ilm.verilog ${BUILD_DIR}/dhrystone_tmp/main_extram.verilog ${BUILD_DIR}/dhrystone_tmp/main_ram.verilog ${BUILD_DIR}/dhrystone_tmp/main_ilm.mem ${BUILD_DIR}/dhrystone_tmp/main_extram.mem ${BUILD_DIR}/dhrystone_tmp/main_ram.mem
-	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp C_SRC_DIR=${SIM_ROOT_DIR}/deps/software-level/test/dhrystone BUILD_DIR=${BUILD_DIR}/dhrystone_tmp DHRYSTONE_RUNS=${DHRYSTONE_RUNS} SYSTEM_CLOCK=${SYSTEM_CLOCK} SYSTEM_CLOCK_MHZ=${SYSTEM_CLOCK_MHZ} DHRYSTONE_OPT_PROFILE=${DHRYSTONE_OPT_PROFILE} DHRYSTONE_RTT_NANO_TUNE=${DHRYSTONE_RTT_NANO_TUNE} DHRYSTONE_LTO=${DHRYSTONE_LTO} DHRYSTONE_EXTRA_CFLAGS="${DHRYSTONE_EXTRA_CFLAGS}" LIBS= -C ${BUILD_DIR}/dhrystone_tmp
+	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp C_SRC_DIR=${DHRYSTONE_TEST_DIR} BUILD_DIR=${BUILD_DIR}/dhrystone_tmp DHRYSTONE_RUNS=${DHRYSTONE_RUNS} SYSTEM_CLOCK=${SYSTEM_CLOCK} SYSTEM_CLOCK_MHZ=${SYSTEM_CLOCK_MHZ} DHRYSTONE_OPT_PROFILE=${DHRYSTONE_OPT_PROFILE} DHRYSTONE_RTT_NANO_TUNE=${DHRYSTONE_RTT_NANO_TUNE} DHRYSTONE_LTO=${DHRYSTONE_LTO} DHRYSTONE_EXTRA_CFLAGS="${DHRYSTONE_EXTRA_CFLAGS}" LIBS= -C ${BUILD_DIR}/dhrystone_tmp
 	@echo "------ Running dhrystone simulation ------"
 	@mkdir -p ${BUILD_DIR}
 	@if [ ! -h ${BUILD_DIR}/Makefile ]; then \
