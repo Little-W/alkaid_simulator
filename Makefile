@@ -51,11 +51,20 @@ alkaid_no_timeout:
 	rm -f ${BUILD_DIR}/Makefile; \
 	ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile; \
 	fi
-	@if [ ! -d ${BUILD_DIR}/${CORE}_tb/ ] ; \
-	then	\
-	mkdir -p ${BUILD_DIR}/${CORE}_tb/; \
+	@mkdir -p ${BUILD_DIR}/${CORE}_tb
+	@if [ ! -d ${BUILD_DIR}/${CORE}_tb/tb/ ] ; \
+	then \
 	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb; \
+	fi
+	@if [ ! -e ${BUILD_DIR}/${CORE}_tb/tb_verilator/tb_top.sv ] || \
+		! grep -q 'sim_end_req' ${BUILD_DIR}/${CORE}_tb/tb_verilator/tb_top.sv || \
+		! grep -q '8\*128' ${BUILD_DIR}/${CORE}_tb/tb_verilator/tb_top.sv ; \
+	then \
+	rm -rf ${BUILD_DIR}/${CORE}_tb/tb_verilator; \
 	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator; \
+	fi
+	@if ! grep -q '^`define DISABLE_TIMEOUT$$' ${BUILD_DIR}/${CORE}_tb/tb_verilator/tb_top.sv ; \
+	then \
 	echo "Inserting DISABLE_TIMEOUT macro into tb_top.sv"; \
 	sed -i '1i`define DISABLE_TIMEOUT' ${BUILD_DIR}/${CORE}_tb/tb_verilator/tb_top.sv; \
 	fi
