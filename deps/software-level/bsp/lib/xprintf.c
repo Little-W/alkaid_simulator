@@ -102,6 +102,7 @@ void xvprintf (
 		d = c;
 		if (d >= 'a') d -= 0x20;
 
+#if defined(XPRINTF_ENABLE_FLOAT) && (XPRINTF_ENABLE_FLOAT == 1)
 		// 增加对%f浮点数的支持
 		if (d == 'F') {
 			double fv = va_arg(arp, double);
@@ -142,6 +143,7 @@ void xvprintf (
 			}
 			continue;
 		}
+#endif
 
 		switch (d) {				/* Type is... */
 		case 'S' :					/* String */
