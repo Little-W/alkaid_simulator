@@ -28,6 +28,8 @@ SYSTEM_CLOCK_MHZ ?= 100UL
 DHRYSTONE_DUMPWAVE ?= 0
 DHRYSTONE_OPT_PROFILE ?= rtt_nano
 DHRYSTONE_RTT_NANO_TUNE ?=
+DHRYSTONE_LTO ?= 1
+DHRYSTONE_EXTRA_CFLAGS ?=
 
 alkaid:
 	@mkdir -p ${BUILD_DIR}
@@ -317,7 +319,7 @@ dhrystone: alkaid_no_timeout
 	@echo '' >> ${BUILD_DIR}/dhrystone_tmp/Makefile
 	@echo 'include dhrystone.mk' >> ${BUILD_DIR}/dhrystone_tmp/Makefile
 	@rm -f ${BUILD_DIR}/dhrystone_tmp/*.o ${BUILD_DIR}/dhrystone_tmp/main.elf ${BUILD_DIR}/dhrystone_tmp/main.bin ${BUILD_DIR}/dhrystone_tmp/main.hex ${BUILD_DIR}/dhrystone_tmp/main.dump ${BUILD_DIR}/dhrystone_tmp/main.verilog ${BUILD_DIR}/dhrystone_tmp/main_itcm.verilog ${BUILD_DIR}/dhrystone_tmp/main_dtcm.verilog ${BUILD_DIR}/dhrystone_tmp/main_itcm.mem ${BUILD_DIR}/dhrystone_tmp/main_dtcm.mem ${BUILD_DIR}/dhrystone_tmp/main_ilm.verilog ${BUILD_DIR}/dhrystone_tmp/main_extram.verilog ${BUILD_DIR}/dhrystone_tmp/main_ram.verilog ${BUILD_DIR}/dhrystone_tmp/main_ilm.mem ${BUILD_DIR}/dhrystone_tmp/main_extram.mem ${BUILD_DIR}/dhrystone_tmp/main_ram.mem
-	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp C_SRC_DIR=${SIM_ROOT_DIR}/deps/software-level/test/dhrystone BUILD_DIR=${BUILD_DIR}/dhrystone_tmp DHRYSTONE_RUNS=${DHRYSTONE_RUNS} SYSTEM_CLOCK=${SYSTEM_CLOCK} SYSTEM_CLOCK_MHZ=${SYSTEM_CLOCK_MHZ} DHRYSTONE_OPT_PROFILE=${DHRYSTONE_OPT_PROFILE} DHRYSTONE_RTT_NANO_TUNE=${DHRYSTONE_RTT_NANO_TUNE} LIBS= -C ${BUILD_DIR}/dhrystone_tmp
+	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp C_SRC_DIR=${SIM_ROOT_DIR}/deps/software-level/test/dhrystone BUILD_DIR=${BUILD_DIR}/dhrystone_tmp DHRYSTONE_RUNS=${DHRYSTONE_RUNS} SYSTEM_CLOCK=${SYSTEM_CLOCK} SYSTEM_CLOCK_MHZ=${SYSTEM_CLOCK_MHZ} DHRYSTONE_OPT_PROFILE=${DHRYSTONE_OPT_PROFILE} DHRYSTONE_RTT_NANO_TUNE=${DHRYSTONE_RTT_NANO_TUNE} DHRYSTONE_LTO=${DHRYSTONE_LTO} DHRYSTONE_EXTRA_CFLAGS="${DHRYSTONE_EXTRA_CFLAGS}" LIBS= -C ${BUILD_DIR}/dhrystone_tmp
 	@echo "------ Running dhrystone simulation ------"
 	@mkdir -p ${BUILD_DIR}
 	@if [ ! -h ${BUILD_DIR}/Makefile ]; then \

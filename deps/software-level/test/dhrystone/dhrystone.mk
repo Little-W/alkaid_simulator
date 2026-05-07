@@ -1,4 +1,5 @@
 DHRYSTONE_OPT_PROFILE ?= rtt_nano
+DHRYSTONE_LTO ?= 1
 
 DHRYSTONE_RTT_NANO_CFLAGS := -ffunction-sections -fdata-sections
 DHRYSTONE_RTT_NANO_CFLAGS += -fno-builtin-printf -fno-builtin-malloc
@@ -39,6 +40,13 @@ else
 $(error Unsupported DHRYSTONE_OPT_PROFILE '$(DHRYSTONE_OPT_PROFILE)')
 endif
 
+ifeq ($(DHRYSTONE_LTO),1)
+CFLAGS += -flto
+CFLAGS += -ftree-sra -ftree-vrp -ftree-pre -ftree-dominator-opts
+CFLAGS += -ftree-dse -ftree-forwprop -ftree-partial-pre
+endif
+
+CFLAGS += $(DHRYSTONE_EXTRA_CFLAGS)
 CFLAGS += -DDHRYSTONE_RUNS=$(DHRYSTONE_RUNS)
 CFLAGS += -DSYSTEM_CLOCK=$(SYSTEM_CLOCK) -DSYSTEM_CLOCK_MHZ=$(SYSTEM_CLOCK_MHZ)
 
