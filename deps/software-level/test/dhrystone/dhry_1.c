@@ -49,6 +49,33 @@ static uint32_t dhry_u32_div_round(uint32_t num, uint32_t den)
     return (num + (den / 2U)) / den;
 }
 
+static uint32_t dhry_u64_div_round(uint64_t num, uint32_t den)
+{
+    uint64_t rem = 0;
+    uint32_t quot = 0;
+    int bit;
+
+    if (den == 0) {
+        return 0;
+    }
+
+    num += den / 2U;
+
+    for (bit = 63; bit >= 0; bit--) {
+        rem = (rem << 1) | ((num >> bit) & 1U);
+        if (rem >= den) {
+            rem -= den;
+            if (bit < 32) {
+                quot |= 1UL << bit;
+            } else {
+                return 0xffffffffUL;
+            }
+        }
+    }
+
+    return quot;
+}
+
 static uint32_t cycles_to_us(uint32_t cycles)
 {
     uint32_t cycles_per_us = CPU_FREQ_HZ / Mic_secs_Per_Second;
@@ -193,9 +220,9 @@ int main(void)
     }
 
     us_per_run_x100 = dhry_u32_div_round(user_time_us * 100U, (uint32_t)Number_Of_Runs);
-    dhrystones_per_second = dhry_u32_div_round((uint32_t)Number_Of_Runs * Mic_secs_Per_Second,
-                                               user_time_us);
-    dmips_x1000 = dhry_u32_div_round(dhrystones_per_second * 1000U, 1757U);
+    dhrystones_per_second = dhry_u64_div_round((uint64_t)Number_Of_Runs *
+                                               Mic_secs_Per_Second, user_time_us);
+    dmips_x1000 = dhry_u64_div_round((uint64_t)dhrystones_per_second * 1000U, 1757U);
 
     printf("Total cycles:                              %d\n", total_cycles);
     printf("Total time (us):                           %d\n", user_time_us);
