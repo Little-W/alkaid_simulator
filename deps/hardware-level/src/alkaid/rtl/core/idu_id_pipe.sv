@@ -39,7 +39,7 @@ module idu_id_pipe (
     input wire [`BUS_ADDR_WIDTH-1:0] csr_waddr_i,  // 写CSR寄存器地址
     input wire [`BUS_ADDR_WIDTH-1:0] csr_raddr_i,  // 读CSR寄存器地址
     input wire [`DECINFO_WIDTH-1:0] dec_info_bus_i,
-    input wire [31:0] dec_imm_i,
+    input wire [`REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire is_pred_branch_i,  // 添加预测分支指令标志输入
     input wire inst_valid_i,  // 指令有效输入
     input wire illegal_inst_i,  // 非法指令输入
@@ -58,7 +58,7 @@ module idu_id_pipe (
     output wire                          csr_we_o,          // 写CSR寄存器标志
     output wire [   `BUS_ADDR_WIDTH-1:0] csr_waddr_o,       // 写CSR寄存器地址
     output wire [   `BUS_ADDR_WIDTH-1:0] csr_raddr_o,       // 读CSR寄存器地址
-    output wire [                  31:0] dec_imm_o,         // 立即数
+    output wire [ `REG_DATA_WIDTH-1:0] dec_imm_o,         // 立即数
     output wire [    `DECINFO_WIDTH-1:0] dec_info_bus_o,    // 译码信息总线
     output wire                          is_pred_branch_o,  // 添加预测分支指令标志输出
     output wire                          inst_valid_o,      // 指令有效输出
@@ -75,7 +75,7 @@ module idu_id_pipe (
 
     wire [`INST_ADDR_WIDTH-1:0] inst_addr_dnxt = flush_en ? `ZeroWord : inst_addr_i;
     wire [`INST_ADDR_WIDTH-1:0] inst_addr;
-    gnrl_dfflr #(32) inst_addr_ff (
+    gnrl_dfflr #(`INST_ADDR_WIDTH) inst_addr_ff (
         clk,
         rst_n,
         reg_update_en,
@@ -97,7 +97,7 @@ module idu_id_pipe (
 
     wire [`REG_ADDR_WIDTH-1:0] reg_waddr_dnxt = flush_en ? `ZeroReg : reg_waddr_i;
     wire [`REG_ADDR_WIDTH-1:0] reg_waddr;
-    gnrl_dfflr #(5) reg_waddr_ff (
+    gnrl_dfflr #(`REG_ADDR_WIDTH) reg_waddr_ff (
         clk,
         rst_n,
         reg_update_en,
@@ -109,7 +109,7 @@ module idu_id_pipe (
     // 传递寄存器地址而非数据
     wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_dnxt = flush_en ? `ZeroReg : reg1_raddr_i;
     wire [`REG_ADDR_WIDTH-1:0] reg1_raddr;
-    gnrl_dfflr #(5) reg1_raddr_ff (
+    gnrl_dfflr #(`REG_ADDR_WIDTH) reg1_raddr_ff (
         clk,
         rst_n,
         reg_update_en,
@@ -120,7 +120,7 @@ module idu_id_pipe (
 
     wire [`REG_ADDR_WIDTH-1:0] reg2_raddr_dnxt = flush_en ? `ZeroReg : reg2_raddr_i;
     wire [`REG_ADDR_WIDTH-1:0] reg2_raddr;
-    gnrl_dfflr #(5) reg2_raddr_ff (
+    gnrl_dfflr #(`REG_ADDR_WIDTH) reg2_raddr_ff (
         clk,
         rst_n,
         reg_update_en,
@@ -142,7 +142,7 @@ module idu_id_pipe (
 
     wire [`BUS_ADDR_WIDTH-1:0] csr_waddr_dnxt = flush_en ? `ZeroWord : csr_waddr_i;
     wire [`BUS_ADDR_WIDTH-1:0] csr_waddr;
-    gnrl_dfflr #(32) csr_waddr_ff (
+    gnrl_dfflr #(`BUS_ADDR_WIDTH) csr_waddr_ff (
         clk,
         rst_n,
         reg_update_en,
@@ -154,7 +154,7 @@ module idu_id_pipe (
     // 传递CSR读地址
     wire [`BUS_ADDR_WIDTH-1:0] csr_raddr_dnxt = flush_en ? `ZeroWord : csr_raddr_i;
     wire [`BUS_ADDR_WIDTH-1:0] csr_raddr;
-    gnrl_dfflr #(32) csr_raddr_ff (
+    gnrl_dfflr #(`BUS_ADDR_WIDTH) csr_raddr_ff (
         clk,
         rst_n,
         reg_update_en,
@@ -164,7 +164,7 @@ module idu_id_pipe (
     assign csr_raddr_o = csr_raddr;
 
     // 译码信息总线传递
-    wire [`DECINFO_WIDTH-1:0] dec_info_bus_dnxt = flush_en ? `ZeroWord : dec_info_bus_i;
+    wire [`DECINFO_WIDTH-1:0] dec_info_bus_dnxt = flush_en ? {`DECINFO_WIDTH{1'b0}} : dec_info_bus_i;
     wire [`DECINFO_WIDTH-1:0] dec_info_bus;
     gnrl_dfflr #(`DECINFO_WIDTH) dec_info_bus_ff (
         clk,
@@ -176,9 +176,9 @@ module idu_id_pipe (
     assign dec_info_bus_o = dec_info_bus;
 
     // 立即数传递
-    wire [31:0] dec_imm_dnxt = flush_en ? `ZeroWord : dec_imm_i;
-    wire [31:0] dec_imm;
-    gnrl_dfflr #(32) dec_imm_ff (
+    wire [`REG_DATA_WIDTH-1:0] dec_imm_dnxt = flush_en ? `ZeroWord : dec_imm_i;
+    wire [`REG_DATA_WIDTH-1:0] dec_imm;
+    gnrl_dfflr #(`REG_DATA_WIDTH) dec_imm_ff (
         clk,
         rst_n,
         reg_update_en,
@@ -224,7 +224,7 @@ module idu_id_pipe (
     assign illegal_inst_o = illegal_inst;
 
     // 指令内容传递
-    wire [`INST_DATA_WIDTH-1:0] inst_dnxt = flush_en ? `ZeroWord : inst_i;
+    wire [`INST_DATA_WIDTH-1:0] inst_dnxt = flush_en ? {`INST_DATA_WIDTH{1'b0}} : inst_i;
     wire [`INST_DATA_WIDTH-1:0] inst;
     gnrl_dfflr #(`INST_DATA_WIDTH) inst_ff (
         clk,

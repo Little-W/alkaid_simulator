@@ -55,14 +55,24 @@ tests += $$($(1)_tests)
 
 endef
 
-ifeq ($(USE_OPEN_GNU_GCC),1)
+ifeq ($(strip $(USE_OPEN_GNU_GCC)),1)
+ifeq ($(XLEN),64)
+$(eval $(call compile_template,rv64ui,-march=rv64im_zicsr_zifencei -mabi=lp64))
+$(eval $(call compile_template,rv64um,-march=rv64im_zicsr_zifencei -mabi=lp64))
+else
 $(eval $(call compile_template,rv32ui,-march=rv32imf_zifencei -mabi=ilp32))
 $(eval $(call compile_template,rv32um,-march=rv32imf_zifencei -mabi=ilp32))
 $(eval $(call compile_template,rv32mi,-march=rv32imf_zifencei -mabi=ilp32))
+endif
+else
+ifeq ($(XLEN),64)
+$(eval $(call compile_template,rv64ui,-march=rv64im_zicsr -mabi=lp64))
+$(eval $(call compile_template,rv64um,-march=rv64im_zicsr -mabi=lp64))
 else
 $(eval $(call compile_template,rv32ui,-march=rv32imf -mabi=ilp32))
 $(eval $(call compile_template,rv32um,-march=rv32imf -mabi=ilp32))
 $(eval $(call compile_template,rv32mi,-march=rv32imf -mabi=ilp32))
+endif
 endif
 
 tests_verilog = $(addsuffix .verilog, $(tests))
@@ -75,4 +85,3 @@ $(OUT_DIR):
 	mkdir -p $(OUT_DIR)
 
 compile_test_src: $(OUT_DIR) $(tests_dump) $(tests_bin) $(tests_mem)
-

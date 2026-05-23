@@ -17,6 +17,7 @@ INCLUDES += -I$(C_SRC_DIR)
 endif
 
 LINKER_SCRIPT := $(BSP_DIR)/link.lds
+RISCV_SYSROOT ?= $(shell $(CC) -print-sysroot)
 
 INCLUDES += -I$(BSP_DIR)/include
 
@@ -31,11 +32,11 @@ TARGET ?= ${BUILD_DIR}/main.elf
 
 CLEAN_OBJS += $(TARGET) $(LINK_OBJS) ${BUILD_DIR}/main.dump ${BUILD_DIR}/main.bin ${BUILD_DIR}/main.hex ${BUILD_DIR}/main.mem
 
-CFLAGS += --sysroot=$(RISCV_GCC_ROOT)/riscv64-unknown-elf
+CFLAGS += --sysroot=$(RISCV_SYSROOT)
 CFLAGS += -march=$(DEFAULT_RISCV_ARCH)
 CFLAGS += -mabi=$(DEFAULT_RISCV_ABI)
 CFLAGS += -mcmodel=$(DEFAULT_RISCV_MCMODEL) 
-CFLAGS += -ffunction-sections -fdata-sections -fno-builtin-printf -fno-builtin-malloc
+CFLAGS += -ffunction-sections -fdata-sections -fno-builtin-printf -fno-builtin-malloc -fno-builtin-memset
 # CFLAGS += -O0
 # CFLAGS += -DSIMULATION_XLSPIKE
 CFLAGS += -DSDK_BANNER=1
@@ -45,20 +46,22 @@ LDFLAGS += -nostartfiles -nostdlib -T $(LINKER_SCRIPT)
 LDFLAGS += -Wl,--gc-sections
 LDFLAGS += -march=$(DEFAULT_RISCV_ARCH)
 LDFLAGS += -mabi=$(DEFAULT_RISCV_ABI)
-# 添加32位库路径
-LDFLAGS += -L$(RISCV_GCC_ROOT)/riscv64-unknown-elf/lib/rv32im/ilp32
-LDFLAGS += -L$(RISCV_GCC_ROOT)/lib/gcc/riscv64-unknown-elf/12.2.0/rv32im/ilp32
+ifeq ($(XLEN),64)
+LIBS += -lgcc
+else
+LIBS += -lc -lgcc
+endif
 
 .PHONY: all
 all: $(TARGET)
 
 $(TARGET): $(LINK_OBJS) $(LINK_DEPS) Makefile
-	$(CC) $(CFLAGS) $(INCLUDES) $(LINK_OBJS) -o $@ $(LDFLAGS) -lc -lgcc
+	$(CC) $(CFLAGS) $(INCLUDES) $(LINK_OBJS) -o $@ $(LDFLAGS) $(LIBS)
 	$(OBJCOPY) -O binary $@ ${BUILD_DIR}/main.bin
 	$(OBJDUMP) -d $@ > ${BUILD_DIR}/main.dump
 	$(OBJCOPY) -O verilog $@ ${BUILD_DIR}/main.verilog
 	@if [ -n "$${SIM_ROOT_DIR}" ]; then \
-		${SIM_ROOT_DIR}/deps/tools/split_memory.sh ${BUILD_DIR}/main.verilog; \
+		${SIM_ROOT_DIR}/deps/tools/split_memory.sh ${BUILD_DIR}/main.verilog --force; \
 	fi
 
 ${BUILD_DIR}/%.o: $(BSP_DIR)/%.S

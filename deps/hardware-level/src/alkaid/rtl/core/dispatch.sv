@@ -37,7 +37,7 @@ module dispatch (
 
     // 输入译码信息总线和立即数
     input wire [  `DECINFO_WIDTH-1:0] dec_info_bus_i,
-    input wire [                31:0] dec_imm_i,
+    input wire [ `REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire [`INST_ADDR_WIDTH-1:0] dec_pc_i,
     input wire [`INST_DATA_WIDTH-1:0] inst_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs1_rdata_i,
@@ -65,6 +65,15 @@ module dispatch (
     input wire                        commit_valid_i,
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
 
+    // 当前EXU ALU结果，用于相邻ALU->MEM前递
+    input wire                        exu_alu_forward_valid_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] exu_alu_forward_rd_i,
+    input wire [   `REG_DATA_WIDTH-1:0] exu_alu_forward_data_i,
+    input wire                        exu_lsu_forward_valid_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] exu_lsu_forward_rd_i,
+    input wire [   `REG_DATA_WIDTH-1:0] exu_lsu_forward_data_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_forward_commit_id_i,
+
     // HDU输出信号
     output wire                        hazard_stall_o,
     output wire                        long_inst_atom_lock_o,
@@ -79,16 +88,16 @@ module dispatch (
     output wire                        pipe_csr_we_o,
     output wire [ `BUS_ADDR_WIDTH-1:0] pipe_csr_waddr_o,
     output wire [ `BUS_ADDR_WIDTH-1:0] pipe_csr_raddr_o,
-    output wire [                31:0] pipe_dec_imm_o,
+    output wire [ `REG_DATA_WIDTH-1:0] pipe_dec_imm_o,
     output wire [  `DECINFO_WIDTH-1:0] pipe_dec_info_bus_o,
     // 寄存rs1/rs2数据
-    output wire [                31:0] pipe_rs1_rdata_o,
-    output wire [                31:0] pipe_rs2_rdata_o,
+    output wire [ `REG_DATA_WIDTH-1:0] pipe_rs1_rdata_o,
+    output wire [ `REG_DATA_WIDTH-1:0] pipe_rs2_rdata_o,
 
     // dispatch to ALU
     output wire                     req_alu_o,
-    output wire [             31:0] alu_op1_o,
-    output wire [             31:0] alu_op2_o,
+    output wire [ `REG_DATA_WIDTH-1:0] alu_op1_o,
+    output wire [ `REG_DATA_WIDTH-1:0] alu_op2_o,
     output wire [`ALU_OP_WIDTH-1:0] alu_op_info_o,
 
     // dispatch to Bru
@@ -101,8 +110,8 @@ module dispatch (
     output wire        bjp_op_bge_o,
     output wire        bjp_op_bgeu_o,
     output wire        bjp_op_jalr_o,
-    output wire [31:0] bjp_adder_result_o,
-    output wire [31:0] bjp_next_pc_o,
+    output wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_o,
+    output wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc_o,
     output wire        op1_eq_op2_o,
     output wire        op1_ge_op2_signed_o,
     output wire        op1_ge_op2_unsigned_o,
@@ -113,8 +122,8 @@ module dispatch (
     output wire                        mul_op_mulh_o,
     output wire                        mul_op_mulhsu_o,
     output wire                        mul_op_mulhu_o,
-    output wire [                31:0] mul_op1_o,
-    output wire [                31:0] mul_op2_o,
+    output wire [ `REG_DATA_WIDTH-1:0] mul_op1_o,
+    output wire [ `REG_DATA_WIDTH-1:0] mul_op2_o,
     output wire [`COMMIT_ID_WIDTH-1:0] mul_commit_id_o,
     output wire                        mul_pass_op1_o,
     output wire                        mul_pass_op2_o,
@@ -125,16 +134,16 @@ module dispatch (
     output wire                        div_op_divu_o,
     output wire                        div_op_rem_o,
     output wire                        div_op_remu_o,
-    output wire [                31:0] div_op1_o,
-    output wire [                31:0] div_op2_o,
+    output wire [ `REG_DATA_WIDTH-1:0] div_op1_o,
+    output wire [ `REG_DATA_WIDTH-1:0] div_op2_o,
     output wire [`COMMIT_ID_WIDTH-1:0] div_commit_id_o,
     output wire                        div_pass_op1_o,
     output wire                        div_pass_op2_o,
 
     // dispatch to CSR
     output wire        req_csr_o,
-    output wire [31:0] csr_op1_o,
-    output wire [31:0] csr_addr_o,
+    output wire [`REG_DATA_WIDTH-1:0] csr_op1_o,
+    output wire [`BUS_ADDR_WIDTH-1:0] csr_addr_o,
     output wire        csr_csrrw_o,
     output wire        csr_csrrs_o,
     output wire        csr_csrrc_o,
@@ -147,12 +156,15 @@ module dispatch (
     output wire                        mem_op_lw_o,
     output wire                        mem_op_lbu_o,
     output wire                        mem_op_lhu_o,
+    output wire                        mem_op_lwu_o,
+    output wire                        mem_op_ld_o,
+    output wire                        mem_op_sd_o,
     output wire                        mem_op_load_o,
     output wire                        mem_op_store_o,
     output wire [`COMMIT_ID_WIDTH-1:0] mem_commit_id_o,
-    output wire [                31:0] mem_addr_o,
-    output wire [                 3:0] mem_wmask_o,
-    output wire [                31:0] mem_wdata_o,
+    output wire [  `BUS_ADDR_WIDTH-1:0] mem_addr_o,
+    output wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_o,
+    output wire [ `REG_DATA_WIDTH-1:0] mem_wdata_o,
 
     // dispatch to SYS
     output wire sys_op_nop_o,
@@ -187,14 +199,14 @@ module dispatch (
     wire                        csr_pass_op1;
 
     // 用于连接dispatch_logic输出到dispatch_pipe输入的内部地址、掩码和数据信号
-    wire [                31:0] logic_mem_addr;
-    wire [                 3:0] logic_mem_wmask;
-    wire [                31:0] logic_mem_wdata;
+    wire [  `BUS_ADDR_WIDTH-1:0] logic_mem_addr;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] logic_mem_wmask;
+    wire [ `REG_DATA_WIDTH-1:0] logic_mem_wdata;
 
     // 用于连接dispatch_logic输出到dispatch_pipe输入的内部信号
     wire                        logic_req_alu;
-    wire [                31:0] logic_alu_op1;
-    wire [                31:0] logic_alu_op2;
+    wire [ `REG_DATA_WIDTH-1:0] logic_alu_op1;
+    wire [ `REG_DATA_WIDTH-1:0] logic_alu_op2;
     wire [   `ALU_OP_WIDTH-1:0] logic_alu_op_info;
 
     wire                        logic_req_bjp;
@@ -206,14 +218,14 @@ module dispatch (
     wire                        logic_bjp_op_bge;
     wire                        logic_bjp_op_bgeu;
     wire                        logic_bjp_op_jalr;
-    wire [                31:0] logic_bjp_adder_result;
-    wire [                31:0] logic_bjp_next_pc;
+    wire [`INST_ADDR_WIDTH-1:0] logic_bjp_adder_result;
+    wire [`INST_ADDR_WIDTH-1:0] logic_bjp_next_pc;
     wire                        logic_op1_eq_op2;
     wire                        logic_op1_ge_op2_signed;
     wire                        logic_op1_ge_op2_unsigned;
 
-    wire [                31:0] logic_mul_op1;
-    wire [                31:0] logic_mul_op2;
+    wire [ `REG_DATA_WIDTH-1:0] logic_mul_op1;
+    wire [ `REG_DATA_WIDTH-1:0] logic_mul_op2;
     wire                        logic_mul_op_mul;
     wire                        logic_mul_op_mulh;
     wire                        logic_mul_op_mulhsu;
@@ -222,8 +234,8 @@ module dispatch (
     wire                        logic_req_mul;
     wire [`COMMIT_ID_WIDTH-1:0] logic_mul_commit_id;
 
-    wire [                31:0] logic_div_op1;
-    wire [                31:0] logic_div_op2;
+    wire [ `REG_DATA_WIDTH-1:0] logic_div_op1;
+    wire [ `REG_DATA_WIDTH-1:0] logic_div_op2;
     wire                        logic_div_op_div;
     wire                        logic_div_op_divu;
     wire                        logic_div_op_rem;
@@ -233,24 +245,24 @@ module dispatch (
     wire [`COMMIT_ID_WIDTH-1:0] logic_div_commit_id;
 
     wire                        logic_req_csr;
-    wire [                31:0] logic_csr_op1;
-    wire [                31:0] logic_csr_addr;
+    wire [ `REG_DATA_WIDTH-1:0] logic_csr_op1;
+    wire [  `BUS_ADDR_WIDTH-1:0] logic_csr_addr;
     wire                        logic_csr_csrrw;
     wire                        logic_csr_csrrs;
     wire                        logic_csr_csrrc;
 
     wire                        logic_req_mem;
-    wire [                31:0] logic_mem_op1;
-    wire [                31:0] logic_mem_op2;
-    wire [                31:0] logic_mem_rs2_data;
     wire                        logic_mem_op_lb;
     wire                        logic_mem_op_lh;
     wire                        logic_mem_op_lw;
     wire                        logic_mem_op_lbu;
     wire                        logic_mem_op_lhu;
+    wire                        logic_mem_op_lwu;
+    wire                        logic_mem_op_ld;
     wire                        logic_mem_op_sb;
     wire                        logic_mem_op_sh;
     wire                        logic_mem_op_sw;
+    wire                        logic_mem_op_sd;
     wire                        logic_mem_op_load;
     wire                        logic_mem_op_store;
     wire [`COMMIT_ID_WIDTH-1:0] logic_mem_commit_id;
@@ -267,6 +279,29 @@ module dispatch (
     wire                        logic_misaligned_store;
 
     wire hdu_inst_we_en;
+    wire logic_is_mem_inst = (dec_info_bus_i[`DECINFO_GRP_BUS] == `DECINFO_GRP_MEM);
+    wire logic_is_bjp_inst = (dec_info_bus_i[`DECINFO_GRP_BUS] == `DECINFO_GRP_BJP);
+    wire mem_pass_op1 = logic_is_mem_inst && rs1_re_i && exu_alu_forward_valid_i &&
+                        (reg1_raddr_i != `ZeroReg) &&
+                        (reg1_raddr_i == exu_alu_forward_rd_i);
+    wire mem_pass_op2 = logic_is_mem_inst && rs2_re_i && exu_alu_forward_valid_i &&
+                        (reg2_raddr_i != `ZeroReg) &&
+                        (reg2_raddr_i == exu_alu_forward_rd_i);
+    wire mem_alu_bypass = mem_pass_op1 | mem_pass_op2;
+    wire bjp_pass_op1 = logic_is_bjp_inst && rs1_re_i && exu_alu_forward_valid_i &&
+                        (reg1_raddr_i != `ZeroReg) &&
+                        (reg1_raddr_i == exu_alu_forward_rd_i);
+    wire bjp_pass_op2 = logic_is_bjp_inst && rs2_re_i && exu_alu_forward_valid_i &&
+                        (reg2_raddr_i != `ZeroReg) &&
+                        (reg2_raddr_i == exu_alu_forward_rd_i);
+    wire bjp_alu_bypass = bjp_pass_op1 | bjp_pass_op2;
+    wire lsu_pass_op1 = rs1_re_i && exu_lsu_forward_valid_i &&
+                        (reg1_raddr_i != `ZeroReg) &&
+                        (reg1_raddr_i == exu_lsu_forward_rd_i);
+    wire lsu_pass_op2 = rs2_re_i && exu_lsu_forward_valid_i &&
+                        (reg2_raddr_i != `ZeroReg) &&
+                        (reg2_raddr_i == exu_lsu_forward_rd_i);
+    wire lsu_load_bypass = lsu_pass_op1 | lsu_pass_op2;
 
     assign mem_commit_id_o = commit_id_o;
     assign mul_commit_id_o = commit_id_o;
@@ -288,6 +323,11 @@ module dispatch (
         .rs2_re(rs2_re_i),
         .rd_we(reg_we_i),
         .ex_info_bus(ex_info_bus_i),  // 连接到hdu
+        .is_mem_inst_i(logic_is_mem_inst),
+        .mem_alu_bypass_i(mem_alu_bypass),
+        .bjp_alu_bypass_i(bjp_alu_bypass),
+        .lsu_load_bypass_i(lsu_load_bypass),
+        .lsu_load_bypass_id_i(exu_lsu_forward_commit_id_i),
         .commit_valid_i(commit_valid_i),
         .commit_id_i(commit_id_i),
         .hazard_stall_o(hazard_stall_o),
@@ -311,6 +351,14 @@ module dispatch (
         .dec_pc_i      (dec_pc_i),
         .rs1_rdata_i   (rs1_rdata_i),
         .rs2_rdata_i   (rs2_rdata_i),
+        .mem_pass_op1_i(mem_pass_op1),
+        .mem_pass_op2_i(mem_pass_op2),
+        .bjp_pass_op1_i(bjp_pass_op1),
+        .bjp_pass_op2_i(bjp_pass_op2),
+        .alu_bypass_data_i(exu_alu_forward_data_i),
+        .lsu_pass_op1_i(lsu_pass_op1),
+        .lsu_pass_op2_i(lsu_pass_op2),
+        .lsu_bypass_data_i(exu_lsu_forward_data_i),
 
         // ALU信号
         .req_alu_o    (logic_req_alu),
@@ -367,6 +415,9 @@ module dispatch (
         .mem_op_lw_o   (logic_mem_op_lw),
         .mem_op_lbu_o  (logic_mem_op_lbu),
         .mem_op_lhu_o  (logic_mem_op_lhu),
+        .mem_op_lwu_o  (logic_mem_op_lwu),
+        .mem_op_ld_o   (logic_mem_op_ld),
+        .mem_op_sd_o   (logic_mem_op_sd),
         .mem_op_load_o (logic_mem_op_load),
         .mem_op_store_o(logic_mem_op_store),
         // 直接计算的内存地址和掩码/数据
@@ -476,6 +527,9 @@ module dispatch (
         .mem_op_lw_i   (logic_mem_op_lw),
         .mem_op_lbu_i  (logic_mem_op_lbu),
         .mem_op_lhu_i  (logic_mem_op_lhu),
+        .mem_op_lwu_i  (logic_mem_op_lwu),
+        .mem_op_ld_i   (logic_mem_op_ld),
+        .mem_op_sd_i   (logic_mem_op_sd),
         .mem_op_load_i (logic_mem_op_load),
         .mem_op_store_i(logic_mem_op_store),
         .mem_addr_i    (logic_mem_addr),
@@ -576,6 +630,9 @@ module dispatch (
         .mem_op_lw_o   (mem_op_lw_o),
         .mem_op_lbu_o  (mem_op_lbu_o),
         .mem_op_lhu_o  (mem_op_lhu_o),
+        .mem_op_lwu_o  (mem_op_lwu_o),
+        .mem_op_ld_o   (mem_op_ld_o),
+        .mem_op_sd_o   (mem_op_sd_o),
         .mem_op_load_o (mem_op_load_o),
         .mem_op_store_o(mem_op_store_o),
         .mem_addr_o    (mem_addr_o),

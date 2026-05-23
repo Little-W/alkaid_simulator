@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-内存分割脚本 - 将.verilog或.hex文件分割为ilm、extram和ram三部分
+内存分割脚本 - 将.verilog或.hex文件分割为itcm和dtcm两部分
 用法: python3 split_memory.py <verilog_file|hex_file>
 """
 
@@ -12,17 +12,13 @@ from typing import Dict, Tuple, Optional
 
 # 定义内存区域配置
 MEMORY_REGIONS = {
-    'ilm': {
+    'itcm': {
         'start': 0x80000000,
         'size': 256 * 1024,  # 256KB
     },
-    'extram': {
-        'start': 0x00080000,
-        'size': 512 * 1024,  # 512KB
-    },
-    'ram': {
-        'start': 0x90000000,
-        'size': 512 * 1024,  # 256KB
+    'dtcm': {
+        'start': 0x80100000,
+        'size': 256 * 1024,  # 256KB
     }
 }
 
@@ -202,7 +198,7 @@ class MemorySplitter:
                     f.write("// No data found\n")
                     continue
                 addr = region['min_addr']
-                step = 8 if region_name == 'ilm' else 4
+                step = 8 if region_name == 'itcm' else 4
                 while addr <= region['max_addr']:
                     bytes_vals = [region['bytes'].get(addr + i, '00') for i in range(step)]
                     word = "".join(reversed(bytes_vals)) + "\n"
@@ -236,7 +232,7 @@ class MemorySplitter:
 
 def main():
     import argparse
-    parser = argparse.ArgumentParser(description="内存分割脚本 - 将.verilog或.hex文件分割为ilm、extram和ram三部分")
+    parser = argparse.ArgumentParser(description="内存分割脚本 - 将.verilog或.hex文件分割为itcm和dtcm两部分")
     parser.add_argument("input_file", help="输入的.verilog或.hex文件路径")
     parser.add_argument("--force", action="store_true", help="覆盖已存在的输出文件")
     args = parser.parse_args()

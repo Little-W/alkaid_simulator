@@ -117,7 +117,7 @@ module clint (
     int_state_e                        int_state;  // 合并后的状态机
 
     reg         [`INST_ADDR_WIDTH-1:0] saved_pc;  // 保存的PC地址
-    reg         [                31:0] cause;  // 中断原因代码
+    reg         [`REG_DATA_WIDTH-1:0] cause;  // 中断原因代码
 
     reg jump_flag_r, inst_valid_r;
     reg [`REG_DATA_WIDTH-1:0] inst_data_r;  // 保存的指令数据
@@ -181,7 +181,7 @@ module clint (
                             if (jump_flag_i) begin
                                 saved_pc <= jump_addr_i;
                             end else begin
-                                saved_pc <= inst_addr_i + 4;
+                                saved_pc <= inst_addr_i + `INST_ADDR_WIDTH'd4;
                             end
                         end
                     end else if (sys_op_mret_i) begin
@@ -230,19 +230,19 @@ module clint (
             // if (exception_req_r) begin
             if (exception_req) begin
                 if (sys_op_ecall_i) begin
-                    cause <= 32'd11;
+                    cause <= `REG_DATA_WIDTH'd11;
                 end else if (sys_op_ebreak_i) begin
-                    cause <= 32'd3;
+                    cause <= `REG_DATA_WIDTH'd3;
                 end else if (misaligned_fetch_i) begin
-                    cause <= 32'd0;  // 指令地址非对齐异常
+                    cause <= `REG_DATA_WIDTH'd0;  // 指令地址非对齐异常
                 end else if (misaligned_load_i) begin
-                    cause <= 32'd4;  // Misaligned Load
+                    cause <= `REG_DATA_WIDTH'd4;  // Misaligned Load
                 end else if (misaligned_store_i) begin
-                    cause <= 32'd6;  // Misaligned Store
+                    cause <= `REG_DATA_WIDTH'd6;  // Misaligned Store
                 end else if (illegal_inst_i) begin
-                    cause <= 32'd2;  // 非法指令
+                    cause <= `REG_DATA_WIDTH'd2;  // 非法指令
                 end else begin
-                    cause <= 32'd10;
+                    cause <= `REG_DATA_WIDTH'd10;
                 end
                 // end else if (int_req_r) begin
             end else if (int_req) begin
@@ -250,13 +250,13 @@ module clint (
                 // 优先级：外部最高 > 定时器 > 软件
                 if (ext_irq_en) begin
                     // 外部中断
-                    cause <= 32'h8000000B;  // 外部中断 cause = 11 | 0x80000000
+                    cause <= ({1'b1, {(`REG_DATA_WIDTH-1){1'b0}}} | `REG_DATA_WIDTH'd11);
                 end else if (timer_irq_en) begin
-                    // 定时器中断 cause = 7 | 0x80000000
-                    cause <= 32'h80000007;
+                    // 定时器中断 cause = 7 | XLEN最高位
+                    cause <= ({1'b1, {(`REG_DATA_WIDTH-1){1'b0}}} | `REG_DATA_WIDTH'd7);
                 end else if (soft_irq_en) begin
-                    // 软件中断 cause = 3 | 0x80000000
-                    cause <= 32'h80000003;
+                    // 软件中断 cause = 3 | XLEN最高位
+                    cause <= ({1'b1, {(`REG_DATA_WIDTH-1){1'b0}}} | `REG_DATA_WIDTH'd3);
                 end
             end
         end
@@ -298,31 +298,31 @@ module clint (
             case (int_state)
                 S_INT_MEPC: begin
                     we_o    <= `WriteEnable;
-                    waddr_o <= {20'h0, `CSR_MEPC};
+                    waddr_o <= {{(`BUS_ADDR_WIDTH-12){1'b0}}, `CSR_MEPC};
                     data_o  <= saved_pc;
                 end
                 S_INT_MSTATUS: begin
                     we_o <= `WriteEnable;
-                    waddr_o <= {20'h0, `CSR_MSTATUS};
+                    waddr_o <= {{(`BUS_ADDR_WIDTH-12){1'b0}}, `CSR_MSTATUS};
                     data_o <= {
-                        csr_mstatus[31:8], csr_mstatus[3], csr_mstatus[6:4], 1'b0, csr_mstatus[2:0]
+                        csr_mstatus[`REG_DATA_WIDTH-1:8], csr_mstatus[3], csr_mstatus[6:4], 1'b0, csr_mstatus[2:0]
                     };
                 end
                 S_INT_MTVAL: begin
                     we_o    <= `WriteEnable;
-                    waddr_o <= {20'h0, `CSR_MTVAL};
+                    waddr_o <= {{(`BUS_ADDR_WIDTH-12){1'b0}}, `CSR_MTVAL};
                     data_o  <= mtval_reg;
                 end
                 S_INT_MCAUSE: begin
                     we_o    <= `WriteEnable;
-                    waddr_o <= {20'h0, `CSR_MCAUSE};
+                    waddr_o <= {{(`BUS_ADDR_WIDTH-12){1'b0}}, `CSR_MCAUSE};
                     data_o  <= cause;
                 end
                 S_INT_MSTATUS_MRET: begin
                     we_o <= `WriteEnable;
-                    waddr_o <= {20'h0, `CSR_MSTATUS};
+                    waddr_o <= {{(`BUS_ADDR_WIDTH-12){1'b0}}, `CSR_MSTATUS};
                     data_o <= {
-                        csr_mstatus[31:8], 1'b1, csr_mstatus[6:4], csr_mstatus[7], csr_mstatus[2:0]
+                        csr_mstatus[`REG_DATA_WIDTH-1:8], 1'b1, csr_mstatus[6:4], csr_mstatus[7], csr_mstatus[2:0]
                     };
                 end
                 default: begin
@@ -349,7 +349,7 @@ module clint (
                 end else begin
                     int_jump_o <= 1'b1;
                     if (int_req && csr_mtvec[0]) begin
-                        int_addr_o <= {csr_mtvec[31:2], 2'b00} + ((cause[3:0]) << 2);
+                        int_addr_o <= {csr_mtvec[`INST_ADDR_WIDTH-1:2], 2'b00} + ((cause[3:0]) << 2);
                     end else begin
                         int_addr_o <= csr_mtvec;
                     end

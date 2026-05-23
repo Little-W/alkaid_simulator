@@ -53,8 +53,8 @@ module alioth_soc_top (
     wire                           PENABLE;
     wire [    `APB_ADDR_WIDTH-1:0] PADDR;
     wire                           PWRITE;
-    wire [    `BUS_DATA_WIDTH-1:0] PWDATA;
-    wire [    `BUS_DATA_WIDTH-1:0] PRDATA        [`APB_DEV_COUNT];
+    wire [                  31:0] PWDATA;
+    wire [                  31:0] PRDATA        [`APB_DEV_COUNT];
     wire [     `APB_DEV_COUNT-1:0] PREADY;
     wire [     `APB_DEV_COUNT-1:0] PSLVERR;
 
@@ -108,68 +108,68 @@ module alioth_soc_top (
     wire [                 2:0] M0_AXI_ARPROT;
     wire                        M0_AXI_ARVALID;
     wire                        M0_AXI_ARREADY;
-    wire [`INST_DATA_WIDTH-1:0] M0_AXI_RDATA;
+    wire [`BUS_DATA_WIDTH-1:0]  M0_AXI_RDATA;
     wire [                 1:0] M0_AXI_RRESP;
     wire                        M0_AXI_RVALID;
     wire                        M0_AXI_RREADY;
 
-    wire [                31:0] M1_AXI_AWADDR;
+    wire [    `BUS_ADDR_WIDTH-1:0] M1_AXI_AWADDR;
     wire [                 2:0] M1_AXI_AWPROT;
     wire                        M1_AXI_AWVALID;
     wire                        M1_AXI_AWREADY;
-    wire [                31:0] M1_AXI_WDATA;
-    wire [                 3:0] M1_AXI_WSTRB;
+    wire [    `BUS_DATA_WIDTH-1:0] M1_AXI_WDATA;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] M1_AXI_WSTRB;
     wire                        M1_AXI_WVALID;
     wire                        M1_AXI_WREADY;
     wire [                 1:0] M1_AXI_BRESP;
     wire                        M1_AXI_BVALID;
     wire                        M1_AXI_BREADY;
-    wire [                31:0] M1_AXI_ARADDR;
+    wire [    `BUS_ADDR_WIDTH-1:0] M1_AXI_ARADDR;
     wire [                 2:0] M1_AXI_ARPROT;
     wire                        M1_AXI_ARVALID;
     wire                        M1_AXI_ARREADY;
-    wire [                31:0] M1_AXI_RDATA;
+    wire [    `BUS_DATA_WIDTH-1:0] M1_AXI_RDATA;
     wire [                 1:0] M1_AXI_RRESP;
     wire                        M1_AXI_RVALID;
     wire                        M1_AXI_RREADY;
 
     // IMEM/DMEM AXI-Lite接口信号定义
-    wire [                31:0] IMEM_AXI_AWADDR;
+    wire [    `BUS_ADDR_WIDTH-1:0] IMEM_AXI_AWADDR;
     wire [                 2:0] IMEM_AXI_AWPROT;
     wire                        IMEM_AXI_AWVALID;
     wire                        IMEM_AXI_AWREADY;
-    wire [                31:0] IMEM_AXI_WDATA;
-    wire [                 3:0] IMEM_AXI_WSTRB;
+    wire [    `BUS_DATA_WIDTH-1:0] IMEM_AXI_WDATA;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] IMEM_AXI_WSTRB;
     wire                        IMEM_AXI_WVALID;
     wire                        IMEM_AXI_WREADY;
     wire [                 1:0] IMEM_AXI_BRESP;
     wire                        IMEM_AXI_BVALID;
     wire                        IMEM_AXI_BREADY;
-    wire [                31:0] IMEM_AXI_ARADDR;
+    wire [    `BUS_ADDR_WIDTH-1:0] IMEM_AXI_ARADDR;
     wire [                 2:0] IMEM_AXI_ARPROT;
     wire                        IMEM_AXI_ARVALID;
     wire                        IMEM_AXI_ARREADY;
-    wire [                31:0] IMEM_AXI_RDATA;
+    wire [    `BUS_DATA_WIDTH-1:0] IMEM_AXI_RDATA;
     wire [                 1:0] IMEM_AXI_RRESP;
     wire                        IMEM_AXI_RVALID;
     wire                        IMEM_AXI_RREADY;
 
-    wire [                31:0] DMEM_AXI_AWADDR;
+    wire [    `BUS_ADDR_WIDTH-1:0] DMEM_AXI_AWADDR;
     wire [                 2:0] DMEM_AXI_AWPROT;
     wire                        DMEM_AXI_AWVALID;
     wire                        DMEM_AXI_AWREADY;
-    wire [                31:0] DMEM_AXI_WDATA;
-    wire [                 3:0] DMEM_AXI_WSTRB;
+    wire [    `BUS_DATA_WIDTH-1:0] DMEM_AXI_WDATA;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] DMEM_AXI_WSTRB;
     wire                        DMEM_AXI_WVALID;
     wire                        DMEM_AXI_WREADY;
     wire [                 1:0] DMEM_AXI_BRESP;
     wire                        DMEM_AXI_BVALID;
     wire                        DMEM_AXI_BREADY;
-    wire [                31:0] DMEM_AXI_ARADDR;
+    wire [    `BUS_ADDR_WIDTH-1:0] DMEM_AXI_ARADDR;
     wire [                 2:0] DMEM_AXI_ARPROT;
     wire                        DMEM_AXI_ARVALID;
     wire                        DMEM_AXI_ARREADY;
-    wire [                31:0] DMEM_AXI_RDATA;
+    wire [    `BUS_DATA_WIDTH-1:0] DMEM_AXI_RDATA;
     wire [                 1:0] DMEM_AXI_RRESP;
     wire                        DMEM_AXI_RVALID;
     wire                        DMEM_AXI_RREADY;
@@ -494,7 +494,11 @@ module alioth_soc_top (
 `endif
 
     // AXI 互连模块例化
-    axi_interconnect u_axi_interconnect (
+    axi_interconnect #(
+        .C_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
+        .C_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
+        .C_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH)
+    ) u_axi_interconnect (
         .clk  (clk),
         .rst_n(rst_n),
 

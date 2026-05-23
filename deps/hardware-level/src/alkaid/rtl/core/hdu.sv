@@ -38,6 +38,11 @@ module hdu (
     input wire                          rs1_re,      // 是否检测rs1
     input wire                          rs2_re,      // 是否检测rs2
     input wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus, // 指令ex单元类型
+    input wire                          is_mem_inst_i,
+    input wire                          mem_alu_bypass_i,
+    input wire                          bjp_alu_bypass_i,
+    input wire                          lsu_load_bypass_i,
+    input wire [`COMMIT_ID_WIDTH-1:0]   lsu_load_bypass_id_i,
     input wire [`INST_ADDR_WIDTH-1:0]   inst_addr_i, // 指令地址
     input wire [`INST_DATA_WIDTH-1:0]   inst_i,      // 指令内容
 
@@ -93,13 +98,19 @@ module hdu (
     wire [7:0] raw_hazard_vec;
     wire [7:0] waw_hazard_vec;
     wire [7:0] masked_raw_hazard_vec;
+    wire [7:0] masked_waw_hazard_vec;
     wire       rollback_last_push = flush_pop_i && prev_fifo_push_valid;
 
     wire       is_alu_inst = (ex_info_bus == `EX_INFO_ALU);
     wire       is_mul_inst = (ex_info_bus == `EX_INFO_MUL);
     wire       is_div_inst = (ex_info_bus == `EX_INFO_DIV);
     wire       is_csr_inst = (ex_info_bus == `EX_INFO_CSR);
-    wire       is_alu_bypass_inst = (ex_info_bus[`EX_INFO_BYPASS_BIT] == 1'b0);
+    wire       is_bjp_inst = (ex_info_bus == `EX_INFO_BJP);
+    wire       is_alu_bypass_inst = (ex_info_bus[`EX_INFO_BYPASS_BIT] == 1'b0) |
+                                    (is_mem_inst_i & mem_alu_bypass_i) |
+                                    (is_bjp_inst & bjp_alu_bypass_i);
+    wire [7:0] alu_bypass_mask = is_alu_bypass_inst ? alu_raw_mask : 8'hFF;
+    wire [7:0] lsu_bypass_mask = lsu_load_bypass_i ? ~(8'b1 << lsu_load_bypass_id_i) : 8'hFF;
 
     genvar i;
     generate
@@ -136,10 +147,11 @@ module hdu (
         end
     end
 
-    assign masked_raw_hazard_vec = is_alu_bypass_inst ? (raw_hazard_vec & alu_raw_mask) : raw_hazard_vec;
+    assign masked_raw_hazard_vec = raw_hazard_vec & alu_bypass_mask & lsu_bypass_mask;
+    assign masked_waw_hazard_vec = waw_hazard_vec & lsu_bypass_mask;
     // RAW冒险输出（掩码屏蔽新分配ID）
     assign raw_hazard = |masked_raw_hazard_vec;
-    assign waw_hazard = |waw_hazard_vec;
+    assign waw_hazard = |masked_waw_hazard_vec;
 
     // 只有在有新指令且存在冒险时才暂停流水线
     assign hazard = (raw_hazard || waw_hazard);

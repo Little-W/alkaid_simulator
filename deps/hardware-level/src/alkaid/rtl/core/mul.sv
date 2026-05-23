@@ -70,6 +70,7 @@ module mul (
     reg [3:0] op_s2;
     reg result_sign_s2;
     reg [31:0] mul_blk_s2[0:3];
+    reg [2*`REG_DATA_WIDTH-1:0] full_mul_s2;
     reg valid_s2;
     reg [ `REG_ADDR_WIDTH-1:0] reg_waddr_s2;
     reg [`COMMIT_ID_WIDTH-1:0] commit_id_s2;
@@ -127,6 +128,7 @@ module mul (
             mul_blk_s2[1]  <= 32'b0;
             mul_blk_s2[2]  <= 32'b0;
             mul_blk_s2[3]  <= 32'b0;
+            full_mul_s2    <= {2*`REG_DATA_WIDTH{1'b0}};
             valid_s2       <= 1'b0;
             reg_waddr_s2   <= {`REG_ADDR_WIDTH{1'b0}};
             commit_id_s2   <= {`COMMIT_ID_WIDTH{1'b0}};
@@ -139,6 +141,7 @@ module mul (
             mul_blk_s2[1]  <= a_high_s1 * b_low_s1;
             mul_blk_s2[2]  <= a_low_s1 * b_high_s1;
             mul_blk_s2[3]  <= a_high_s1 * b_high_s1;
+            full_mul_s2    <= abs_multiplicand_s1 * abs_multiplier_s1;
 
             valid_s2       <= valid_s1;
             reg_waddr_s2   <= reg_waddr_s1;
@@ -155,21 +158,30 @@ module mul (
             commit_id_o <= {`COMMIT_ID_WIDTH{1'b0}};
         end else if (pipeline_enable) begin
             logic [2*`REG_DATA_WIDTH-1:0] final_result;
+            logic [`REG_DATA_WIDTH-1:0] low_result;
 
-            // 统一移位和累加
-            final_result = {32'b0, mul_blk_s2[0]} +
-                          ({16'b0, mul_blk_s2[1], 16'b0}) +
-                          ({16'b0, mul_blk_s2[2], 16'b0}) +
-                          ({mul_blk_s2[3], 32'b0});
+            if (`IS_RV64) begin
+                final_result = full_mul_s2;
+            end else begin
+                // 统一移位和累加
+                final_result = {32'b0, mul_blk_s2[0]} +
+                              ({16'b0, mul_blk_s2[1], 16'b0}) +
+                              ({16'b0, mul_blk_s2[2], 16'b0}) +
+                              ({mul_blk_s2[3], 32'b0});
+            end
 
             // MULHU无符号乘法直接输出，其他类型需恢复符号
             if (op_s2 != 4'b1000) begin
                 final_result = result_sign_s2 ? -final_result : final_result;
             end
 
+            low_result = final_result[`REG_DATA_WIDTH-1:0];
+
             // 指令类型选择输出高/低32位
             case (op_s2)
-                4'b0001: result_o <= final_result[`REG_DATA_WIDTH-1:0];  // MUL，低32位
+                4'b0001: result_o <= low_result;  // MUL，低位结果
+                4'b0011:
+                result_o <= {{32{low_result[31]}}, low_result[31:0]};  // MULW，低32位符号扩展
                 4'b0010:
                 result_o <= final_result[2*`REG_DATA_WIDTH-1:`REG_DATA_WIDTH];  // MULH，高32位
                 4'b0100:

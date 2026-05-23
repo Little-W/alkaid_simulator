@@ -35,8 +35,8 @@ module axi2apb #(
     output wire                          PENABLE,
     output wire [  C_APB_ADDR_WIDTH-1:0] PADDR,
     output wire                          PWRITE,
-    output wire [C_S_AXI_DATA_WIDTH-1:0] PWDATA,
-    input  wire [C_S_AXI_DATA_WIDTH-1:0] PRDATA [`APB_DEV_COUNT],
+    output wire [                  31:0] PWDATA,
+    input  wire [                  31:0] PRDATA [`APB_DEV_COUNT],
     input  wire [    `APB_DEV_COUNT-1:0] PREADY,
     input  wire [    `APB_DEV_COUNT-1:0] PSLVERR
 );
@@ -79,7 +79,7 @@ module axi2apb #(
     reg           [  C_APB_ADDR_WIDTH-1:0] awaddr_reg;
     reg           [  C_APB_ADDR_WIDTH-1:0] araddr_reg;
     reg           [  C_APB_ADDR_WIDTH-1:0] paddr_reg;
-    reg           [C_S_AXI_DATA_WIDTH-1:0] wdata_reg;
+    reg           [                  31:0] wdata_reg;
     reg           [C_S_AXI_DATA_WIDTH-1:0] rdata_reg;
     reg                                    write_reg;
     reg           [                   1:0] resp_reg;
@@ -156,7 +156,7 @@ module axi2apb #(
     end
 
     // 读数据多路复用器 - 使用临时变量避免对rdata_reg进行阻塞赋值
-    reg [C_S_AXI_DATA_WIDTH-1:0] rdata_mux;
+    reg [31:0] rdata_mux;
     always @(*) begin
         rdata_mux = 0;
         for (int i = 0; i < `APB_DEV_COUNT; i++) begin
@@ -167,6 +167,33 @@ module axi2apb #(
     // PREADY信号汇总
     wire apb_ready;
     assign apb_ready = pwrite_reg ? (|(PREADY & dev_sel_write)) : (|(PREADY & dev_sel_read));
+
+    function automatic [31:0] select_apb_wdata(
+        input [C_S_AXI_DATA_WIDTH-1:0] data,
+        input [C_APB_ADDR_WIDTH-1:0] addr
+    );
+        integer byte_offset;
+        integer bit_offset;
+        begin
+            byte_offset = addr % (C_S_AXI_DATA_WIDTH / 8);
+            bit_offset = (byte_offset & 32'hffff_fffc) * 8;
+            select_apb_wdata = data[bit_offset+:32];
+        end
+    endfunction
+
+    function automatic [C_S_AXI_DATA_WIDTH-1:0] align_apb_rdata(
+        input [31:0] data,
+        input [C_APB_ADDR_WIDTH-1:0] addr
+    );
+        integer byte_offset;
+        integer bit_offset;
+        begin
+            byte_offset = addr % (C_S_AXI_DATA_WIDTH / 8);
+            bit_offset = (byte_offset & 32'hffff_fffc) * 8;
+            align_apb_rdata = {C_S_AXI_DATA_WIDTH{1'b0}};
+            align_apb_rdata[bit_offset+:32] = data;
+        end
+    endfunction
 
     // PSLVERR信号汇总
     wire apb_slverr;
@@ -201,7 +228,7 @@ module axi2apb #(
                         awready_reg <= 1'b0;
 
                         if (S_AXI_WVALID) begin
-                            wdata_reg  <= S_AXI_WDATA;
+                            wdata_reg  <= select_apb_wdata(S_AXI_WDATA, S_AXI_AWADDR[C_APB_ADDR_WIDTH-1:0]);
                             wready_reg <= 1'b0;
                             if (apb_state == IDLE && read_state == READ_IDLE) begin
                                 write_state    <= WRITE_RESP;
@@ -220,7 +247,7 @@ module axi2apb #(
 
                 WRITE_DATA: begin
                     if (S_AXI_WVALID) begin
-                        wdata_reg  <= S_AXI_WDATA;
+                        wdata_reg  <= select_apb_wdata(S_AXI_WDATA, awaddr_reg);
                         wready_reg <= 1'b0;
                         if (apb_state == IDLE && read_state == READ_IDLE) begin
                             write_state    <= WRITE_RESP;
@@ -315,7 +342,7 @@ module axi2apb #(
                     if (apb_read_done) begin
                         rvalid_reg <= 1'b1;
                         rresp_reg  <= apb_slverr ? 2'b10 : 2'b00;  // SLVERR : OKAY
-                        rdata_reg  <= rdata_mux;  // 使用多路复用器的输出
+                        rdata_reg  <= align_apb_rdata(rdata_mux, araddr_reg);  // APB外设保持32位，按AXI地址lane对齐
                         read_state <= READ_RESP;
                     end
                 end

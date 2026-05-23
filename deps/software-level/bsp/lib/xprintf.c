@@ -17,6 +17,10 @@
 
 #include <stdarg.h>
 
+#ifndef HAS_FLOAT
+#define HAS_FLOAT 1
+#endif
+
 
 void (*xfunc_out)(unsigned char);	/* Pointer to the output stream */
 static char *outptr;
@@ -102,6 +106,7 @@ void xvprintf (
 		d = c;
 		if (d >= 'a') d -= 0x20;
 
+#if HAS_FLOAT
 		// 增加对%f浮点数的支持
 		if (d == 'F') {
 			double fv = va_arg(arp, double);
@@ -142,6 +147,7 @@ void xvprintf (
 			}
 			continue;
 		}
+#endif
 
 		switch (d) {				/* Type is... */
 		case 'S' :					/* String */

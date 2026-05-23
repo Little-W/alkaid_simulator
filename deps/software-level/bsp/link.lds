@@ -155,12 +155,18 @@ SECTIONS
   PROVIDE( _end = . );
   PROVIDE( end = . );
 
-  /* Reserve space for heap before stack */
-  . = . + 16K;  /* Reserve 16KB for heap */
-  PROVIDE( _heap_end = . );
-
-  .stack :
+  .heap (NOLOAD) :
   {
+    . = ALIGN(8);
+    PROVIDE( _heap_start = . );
+    . = . + 16K;
+    PROVIDE( _heap_end = . );
+  } >dtcm
+
+  .stack (NOLOAD) :
+  {
+    . = ALIGN(16);
+    PROVIDE( __stack_bottom = . );
     . = . + __stack_size;
     PROVIDE( _sp = . );
     __stack_top = .;

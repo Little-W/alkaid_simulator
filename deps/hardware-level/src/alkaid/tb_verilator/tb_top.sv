@@ -16,7 +16,7 @@
 `define ENABLE_DUMP_EN
 // ToHost程序地址,用于监控测试是否结束
 `ifdef ENABLE_PC_WRITE_TOHOST
-`define PC_WRITE_TOHOST 32'h80000040
+`define PC_WRITE_TOHOST `INST_ADDR_WIDTH'h8000_0040
 `endif
 
 `define ITCM alkaid_soc_top_0.u_imem.ram_inst
@@ -49,9 +49,23 @@ module tb_top (
 );
 
     // 通用寄存器访问 - 仅用于错误信息显示
-    wire [31:0] x3 = alkaid_soc_top_0.u_core.u_gpr.regs[3];
+    wire [`REG_DATA_WIDTH-1:0] x3 = alkaid_soc_top_0.u_core.u_gpr.regs[3];
     // 添加通用寄存器监控 - 用于结果判断
-    wire [31:0] pc = alkaid_soc_top_0.u_core.u_dispatch.pipe_inst_addr_o;
+    wire [`INST_ADDR_WIDTH-1:0] pc = alkaid_soc_top_0.u_core.u_dispatch.pipe_inst_addr_o;
+    wire [`INST_ADDR_WIDTH-1:0] if_pc = alkaid_soc_top_0.u_core.u_ifu.u_ifu_ifetch.pc_o;
+    wire [`INST_ADDR_WIDTH-1:0] if_inst_addr = alkaid_soc_top_0.u_core.u_ifu.inst_addr_o;
+    wire [`INST_DATA_WIDTH-1:0] if_inst = alkaid_soc_top_0.u_core.u_ifu.inst_o;
+    wire if_inst_valid = alkaid_soc_top_0.u_core.u_ifu.inst_valid_o;
+    wire if_arvalid = alkaid_soc_top_0.u_core.M0_AXI_ARVALID;
+    wire if_arready = alkaid_soc_top_0.u_core.M0_AXI_ARREADY;
+    wire if_rvalid = alkaid_soc_top_0.u_core.M0_AXI_RVALID;
+    wire if_rready = alkaid_soc_top_0.u_core.M0_AXI_RREADY;
+    wire if_jump_flag = alkaid_soc_top_0.u_core.u_ifu.jump_flag;
+    wire [`INST_ADDR_WIDTH-1:0] if_jump_addr = alkaid_soc_top_0.u_core.u_ifu.jump_addr;
+    wire if_branch_taken = alkaid_soc_top_0.u_core.u_ifu.branch_taken;
+    wire [`INST_ADDR_WIDTH-1:0] if_branch_addr = alkaid_soc_top_0.u_core.u_ifu.branch_addr;
+    wire ctrl_jump_flag = alkaid_soc_top_0.u_core.ctrl_jump_flag_o;
+    wire [`INST_ADDR_WIDTH-1:0] ctrl_jump_addr = alkaid_soc_top_0.u_core.ctrl_jump_addr_o;
     wire [31:0] csr_cyclel = alkaid_soc_top_0.u_core.u_csr.cycle[31:0];
     wire [31:0] csr_cycleh = alkaid_soc_top_0.u_core.u_csr.cycleh[31:0];
     wire [31:0] csr_instret = alkaid_soc_top_0.u_core.u_csr.minstret[31:0];
@@ -62,23 +76,44 @@ module tb_top (
 
 
     integer r;
+    integer h;
     reg [8*300:1] testcase;
     integer dumpwave;
+    reg [3:0] commit_hist_ptr;
+    reg [`INST_ADDR_WIDTH-1:0] commit_pc_hist   [0:15];
+    reg [`INST_DATA_WIDTH-1:0] commit_inst_hist [0:15];
 
     // 计算ITCM和DTCM的深度和字节大小
-    localparam ITCM_DEPTH = (1 << (`ITCM_ADDR_WIDTH - 2));  // ITCM中的字数
-    localparam ITCM_BYTE_SIZE = ITCM_DEPTH * 4;  // 总字节数
-    localparam DTCM_DEPTH = (1 << (`DTCM_ADDR_WIDTH - 2));  // DTCM中的字数
-    localparam DTCM_BYTE_SIZE = DTCM_DEPTH * 4;  // 总字节数
+    localparam BUS_BYTES = `BUS_DATA_WIDTH / 8;
+    localparam BUS_ADDR_OFFSET = $clog2(BUS_BYTES);
+    localparam ITCM_DEPTH = (1 << (`ITCM_ADDR_WIDTH - BUS_ADDR_OFFSET));  // ITCM中的总线字数
+    localparam ITCM_BYTE_SIZE = ITCM_DEPTH * BUS_BYTES;  // 总字节数
+    localparam DTCM_DEPTH = (1 << (`DTCM_ADDR_WIDTH - BUS_ADDR_OFFSET));  // DTCM中的总线字数
+    localparam DTCM_BYTE_SIZE = DTCM_DEPTH * BUS_BYTES;  // 总字节数
 
     // 创建与ITCM和DTCM容量相同的临时字节数组
     reg     [ 7:0] itcm_prog_mem                                             [0:ITCM_BYTE_SIZE-1];
     reg     [ 7:0] dtcm_prog_mem                                             [0:DTCM_BYTE_SIZE-1];
     integer        i;
+    integer        j;
 
     wire    [63:0] cycle = {csr_cycleh, csr_cyclel};  // 合并cycle高低位
     wire    [31:0] current_cycle = csr_cyclel[31:0];
     wire    [31:0] current_cycleh = csr_cycleh[31:0];
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            commit_hist_ptr <= 4'd0;
+            for (h = 0; h < 16; h = h + 1) begin
+                commit_pc_hist[h]   <= {`INST_ADDR_WIDTH{1'b0}};
+                commit_inst_hist[h] <= {`INST_DATA_WIDTH{1'b0}};
+            end
+        end else if (`inst_commit_valid) begin
+            commit_pc_hist[commit_hist_ptr]   <= `inst_fifo[`inst_commit_id].inst_addr;
+            commit_inst_hist[commit_hist_ptr] <= `inst_fifo[`inst_commit_id].inst;
+            commit_hist_ptr <= commit_hist_ptr + 4'd1;
+        end
+    end
 
     // always @(posedge clk) begin
     //     if(`inst_commit_valid) begin
@@ -112,7 +147,7 @@ module tb_top (
     reg  [31:0] pc_write_to_host_cnt;
     reg  [31:0] pc_write_to_host_cycle;
     reg         pc_write_to_host_flag;
-    reg  [31:0] last_pc;  // 保留用于监测PC变化
+    reg  [`INST_ADDR_WIDTH-1:0] last_pc;  // 保留用于监测PC变化
     reg         test_summary_printed;
     real        ipc;
 
@@ -122,7 +157,7 @@ module tb_top (
     // 周期计数器 - 同步更新last_pc和tohost监控状态，避免pc异步触发额外delta收敛
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            last_pc <= 32'b0;
+            last_pc <= {`INST_ADDR_WIDTH{1'b0}};
             pc_write_to_host_cnt <= 32'b0;
             pc_write_to_host_flag <= 1'b0;
             pc_write_to_host_cycle <= 32'b0;
@@ -157,12 +192,12 @@ module tb_top (
     end
 
     // PC卡死检测相关变量
-    reg [31:0] pc_last;
+    reg [`INST_ADDR_WIDTH-1:0] pc_last;
     reg [ 7:0] pc_stuck_cnt;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            pc_last      <= 32'b0;
+            pc_last      <= {`INST_ADDR_WIDTH{1'b0}};
             pc_stuck_cnt <= 8'b0;
         end else begin
             // PC stuck detection: if PC does not change for 100 cycles, terminate simulation
@@ -175,7 +210,19 @@ module tb_top (
             if (pc_stuck_cnt >= 8'd100) begin
                 $display(
                     "PC stuck detection: PC has not changed for 100 cycles, simulation terminated!");
-                $display("PC value when stuck: 0x%08x", pc_last);
+                $display("Dispatch PC value when stuck: 0x%0h", pc_last);
+                $display("IF PC: 0x%0h, IF inst_valid=%b, IF inst_addr=0x%0h, IF inst=0x%08x",
+                         if_pc, if_inst_valid, if_inst_addr, if_inst);
+                $display("IF AXI: ARVALID=%b ARREADY=%b RVALID=%b RREADY=%b",
+                         if_arvalid, if_arready, if_rvalid, if_rready);
+                $display("IF jump: jump=%b jump_addr=0x%0h branch_taken=%b branch_addr=0x%0h",
+                         if_jump_flag, if_jump_addr, if_branch_taken, if_branch_addr);
+                $display("CTRL jump: jump=%b jump_addr=0x%0h", ctrl_jump_flag, ctrl_jump_addr);
+                for (h = 0; h < 16; h = h + 1) begin
+                    $display("Commit hist[%0d]: PC=0x%0h INST=0x%08x",
+                             h, commit_pc_hist[(commit_hist_ptr + h) & 4'hf],
+                             commit_inst_hist[(commit_hist_ptr + h) & 4'hf]);
+                end
                 $finish;
             end
         end
@@ -206,23 +253,19 @@ module tb_top (
         $readmemh({testcase, "_dtcm.verilog"}, dtcm_prog_mem);
 
         // 处理小端序格式并更新到ITCM
-        for (i = 0; i < ITCM_DEPTH; i = i + 1) begin  // 遍历ITCM的每个字
-            `ITCM.mem_r[i] = {
-                itcm_prog_mem[i*4+3],
-                itcm_prog_mem[i*4+2],
-                itcm_prog_mem[i*4+1],
-                itcm_prog_mem[i*4+0]
-            };
+        for (i = 0; i < ITCM_DEPTH; i = i + 1) begin  // 遍历ITCM的每个总线字
+            `ITCM.mem_r[i] = {`BUS_DATA_WIDTH{1'b0}};
+            for (j = 0; j < BUS_BYTES; j = j + 1) begin
+                `ITCM.mem_r[i][j*8+:8] = itcm_prog_mem[i*BUS_BYTES+j];
+            end
         end
 
         // 处理小端序格式并更新到DTCM
-        for (i = 0; i < DTCM_DEPTH; i = i + 1) begin  // 遍历DTCM的每个字
-            `DTCM.mem_r[i] = {
-                dtcm_prog_mem[i*4+3],
-                dtcm_prog_mem[i*4+2],
-                dtcm_prog_mem[i*4+1],
-                dtcm_prog_mem[i*4+0]
-            };
+        for (i = 0; i < DTCM_DEPTH; i = i + 1) begin  // 遍历DTCM的每个总线字
+            `DTCM.mem_r[i] = {`BUS_DATA_WIDTH{1'b0}};
+            for (j = 0; j < BUS_BYTES; j = j + 1) begin
+                `DTCM.mem_r[i][j*8+:8] = dtcm_prog_mem[i*BUS_BYTES+j];
+            end
         end
 
         $display("Successfully loaded instructions to ITCM and data to DTCM");

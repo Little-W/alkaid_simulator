@@ -38,8 +38,8 @@ module exu_bru (
     input wire        bjp_op_jalr_i,    // JALR指令标志
     input wire        is_pred_branch_i, // 前级是否进行了分支预测
 
-    input wire [31:0] bjp_adder_result_i,
-    input wire [31:0] bjp_next_pc_i,
+    input wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_i,
+    input wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc_i,
     input wire        op1_eq_op2_i,
     input wire        op1_ge_op2_signed_i,
     input wire        op1_ge_op2_unsigned_i,
@@ -57,7 +57,7 @@ module exu_bru (
 );
     // 内部信号
     wire        jump_flag;
-    wire [31:0] jalr_target_addr;
+    wire [`INST_ADDR_WIDTH-1:0] jalr_target_addr;
     wire        branch_cond;
 
     // 使用dispatch_pipe传递下来的比较结果
@@ -78,7 +78,7 @@ module exu_bru (
     wire pred_rollback = is_pred_branch_i & req_bjp_i & ~branch_cond;
 
     // JALR目标地址需要清除最低位
-    assign jalr_target_addr = (bjp_adder_result_i & ~32'h1);
+    assign jalr_target_addr = (bjp_adder_result_i & ~`INST_ADDR_WIDTH'h1);
 
     // 跳转标志判断，增加预测回退条件
     assign jump_flag = (branch_cond & ~is_pred_branch_i) | sys_op_fence_i | pred_rollback;

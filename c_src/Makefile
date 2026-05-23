@@ -9,11 +9,17 @@ OUT_DIR := $(BUILD_DIR)/asm_compiled
 
 RISCV_GCC_FLAGS ?= -static -mcmodel=medany -fvisibility=hidden -nostdlib -nostartfiles
 
-# 根据编译器版本设置不同的架构标志
-ifeq ($(USE_OPEN_GNU_GCC),1)
-  MARCH_FLAGS := -march=rv$(XLEN)imf_zifencei -mabi=ilp32
+ifeq ($(XLEN),64)
+  RISCV_ABI := lp64
 else
-  MARCH_FLAGS := -march=rv$(XLEN)imf -mabi=ilp32
+  RISCV_ABI := ilp32
+endif
+
+# 根据编译器版本设置不同的架构标志
+ifeq ($(strip $(USE_OPEN_GNU_GCC)),1)
+  MARCH_FLAGS := -march=rv$(XLEN)imf_zifencei -mabi=$(RISCV_ABI)
+else
+  MARCH_FLAGS := -march=rv$(XLEN)imf -mabi=$(RISCV_ABI)
 endif
 
 asm_sources := $(wildcard $(ASM_SRC_DIR)/*.s)

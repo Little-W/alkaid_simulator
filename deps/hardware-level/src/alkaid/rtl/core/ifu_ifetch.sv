@@ -40,29 +40,26 @@ module ifu_ifetch (
     output wire pc_misaligned_o
 );
 
-    // 下一个PC值
+    // PC寄存器和下一个PC值
+    reg  [`INST_ADDR_WIDTH-1:0] pc_r;
     wire [`INST_ADDR_WIDTH-1:0] pc_nxt;
 
     // 计算实际的PC暂停信号：原有暂停信号或AXI未就绪
     wire                        stall_pc_actual = stall_pc_i || !axi_arready_i;
 
     // 根据控制信号计算下一个PC值
-    assign pc_nxt = (!rst_n) ? `PC_RESET_ADDR :  // 复位
-        (jump_flag_i == `JumpEnable) ? jump_addr_i :  // 跳转
+    assign pc_nxt = (jump_flag_i == `JumpEnable) ? jump_addr_i :  // 跳转
         (stall_pc_actual) ? pc_o :  // 暂停（包括AXI未就绪的情况）
-        pc_o + 4'h4;  // 地址加4
+        pc_o + `INST_ADDR_WIDTH'd4;  // 地址加4
 
     // 非对齐判断：PC最低两位不为0即为非对齐
     assign pc_misaligned_o = |pc_o[1:0];
 
-    // 使用gnrl_dff模块实现PC寄存器
-    gnrl_dff #(
-        .DW(`INST_ADDR_WIDTH)
-    ) pc_dff (
-        .clk  (clk),
-        .rst_n(1'b1),  // 不需要复位
-        .dnxt (pc_nxt),
-        .qout (pc_o)
-    );
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) pc_r <= `PC_RESET_ADDR;
+        else pc_r <= pc_nxt;
+    end
+
+    assign pc_o = pc_r;
 
 endmodule

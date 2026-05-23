@@ -40,7 +40,7 @@ module exu (
     input wire                        int_jump_i,
     input wire [`INST_ADDR_WIDTH-1:0] int_addr_i,
     input wire [  `DECINFO_WIDTH-1:0] dec_info_bus_i,
-    input wire [                31:0] dec_imm_i,
+    input wire [ `REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
 
     input wire alu_wb_ready_i,   // ALU写回握手信号
@@ -58,8 +58,8 @@ module exu (
     // 从顶层dispatch接收的信号
     // dispatch to ALU
     input wire                     req_alu_i,
-    input wire [             31:0] alu_op1_i,
-    input wire [             31:0] alu_op2_i,
+    input wire [ `REG_DATA_WIDTH-1:0] alu_op1_i,
+    input wire [ `REG_DATA_WIDTH-1:0] alu_op2_i,
     input wire [`ALU_OP_WIDTH-1:0] alu_op_info_i,
     input wire                     alu_pass_op1_i,  // ALU旁路信号
     input wire                     alu_pass_op2_i,  // ALU旁路信号
@@ -74,15 +74,15 @@ module exu (
     input wire        bjp_op_bge_i,
     input wire        bjp_op_bgeu_i,
     input wire        bjp_op_jalr_i,
-    input wire [31:0] bjp_adder_result_i,
-    input wire [31:0] bjp_next_pc_i,
+    input wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_i,
+    input wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc_i,
     input wire        op1_eq_op2_i,
     input wire        op1_ge_op2_signed_i,
     input wire        op1_ge_op2_unsigned_i,
 
     // dispatch to MUL
-    input wire [                31:0] mul_op1_i,
-    input wire [                31:0] mul_op2_i,
+    input wire [ `REG_DATA_WIDTH-1:0] mul_op1_i,
+    input wire [ `REG_DATA_WIDTH-1:0] mul_op2_i,
     input wire                        mul_op_mul_i,
     input wire                        mul_op_mulh_i,
     input wire                        mul_op_mulhsu_i,
@@ -93,8 +93,8 @@ module exu (
     input wire                        mul_pass_op2_i,   // 新
 
     // dispatch to DIV
-    input wire [                31:0] div_op1_i,
-    input wire [                31:0] div_op2_i,
+    input wire [ `REG_DATA_WIDTH-1:0] div_op1_i,
+    input wire [ `REG_DATA_WIDTH-1:0] div_op2_i,
     input wire                        div_op_div_i,
     input wire                        div_op_divu_i,
     input wire                        div_op_rem_i,
@@ -106,8 +106,8 @@ module exu (
 
     // dispatch to CSR
     input wire        req_csr_i,
-    input wire [31:0] csr_op1_i,
-    input wire [31:0] csr_addr_i,
+    input wire [`REG_DATA_WIDTH-1:0] csr_op1_i,
+    input wire [`BUS_ADDR_WIDTH-1:0] csr_addr_i,
     input wire        csr_csrrw_i,
     input wire        csr_csrrs_i,
     input wire        csr_csrrc_i,
@@ -120,13 +120,16 @@ module exu (
     input wire                        mem_op_lw_i,
     input wire                        mem_op_lbu_i,
     input wire                        mem_op_lhu_i,
+    input wire                        mem_op_lwu_i,
+    input wire                        mem_op_ld_i,
+    input wire                        mem_op_sd_i,
     input wire                        mem_op_load_i,
     input wire                        mem_op_store_i,
     input wire [`COMMIT_ID_WIDTH-1:0] mem_commit_id_i,
     // 直接访存信号
-    input wire [                31:0] mem_addr_i,
-    input wire [                31:0] mem_wdata_i,
-    input wire [                 3:0] mem_wmask_i,
+    input wire [  `BUS_ADDR_WIDTH-1:0] mem_addr_i,
+    input wire [ `REG_DATA_WIDTH-1:0] mem_wdata_i,
+    input wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_i,
 
     // dispatch to SYS
     input wire sys_op_nop_i,
@@ -187,13 +190,13 @@ module exu (
     // misaligned_fetch信号输出
     output wire                     misaligned_fetch_o,
     // AXI-Lite接口
-    output wire [31:0]              M_AXI_AWADDR,
+    output wire [`BUS_ADDR_WIDTH-1:0] M_AXI_AWADDR,
     output wire [ 2:0]              M_AXI_AWPROT,
     output wire                     M_AXI_AWVALID,
     input  wire                     M_AXI_AWREADY,
 
-    output wire [31:0]              M_AXI_WDATA,
-    output wire [ 3:0]              M_AXI_WSTRB,
+    output wire [`BUS_DATA_WIDTH-1:0] M_AXI_WDATA,
+    output wire [(`BUS_DATA_WIDTH/8)-1:0] M_AXI_WSTRB,
     output wire                     M_AXI_WVALID,
     input  wire                     M_AXI_WREADY,
 
@@ -201,12 +204,12 @@ module exu (
     input  wire                     M_AXI_BVALID,
     output wire                     M_AXI_BREADY,
 
-    output wire [31:0]              M_AXI_ARADDR,
+    output wire [`BUS_ADDR_WIDTH-1:0] M_AXI_ARADDR,
     output wire [ 2:0]              M_AXI_ARPROT,
     output wire                     M_AXI_ARVALID,
     input  wire                     M_AXI_ARREADY,
 
-    input  wire [31:0]              M_AXI_RDATA,
+    input  wire [`BUS_DATA_WIDTH-1:0] M_AXI_RDATA,
     input  wire [ 1:0]              M_AXI_RRESP,
     input  wire                     M_AXI_RVALID,
     output wire                     M_AXI_RREADY
@@ -249,9 +252,6 @@ module exu (
     wire [`COMMIT_ID_WIDTH-1:0] div_commit_id;
 
     // 来自ALU的分支比较结果
-    wire [                31:0] bjp_res;
-    wire                        bjp_cmp_res;
-
     wire [ `REG_DATA_WIDTH-1:0] alu_result_bypass;
 
     // misaligned_fetch信号连线
@@ -272,6 +272,9 @@ module exu (
         .mem_op_lw_i   (mem_op_lw_i),
         .mem_op_lbu_i  (mem_op_lbu_i),
         .mem_op_lhu_i  (mem_op_lhu_i),
+        .mem_op_lwu_i  (mem_op_lwu_i),
+        .mem_op_ld_i   (mem_op_ld_i),
+        .mem_op_sd_i   (mem_op_sd_i),
         .mem_op_load_i (mem_op_load_i),
         .mem_op_store_i(mem_op_store_i),
         .rd_addr_i     (reg_waddr_i),

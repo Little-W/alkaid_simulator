@@ -6,8 +6,8 @@ CORE_NAME = $(shell echo $(CORE) | tr a-z A-Z)
 core_name = $(shell echo $(CORE) | tr A-Z a-z)
 
 # 定义各类测试集合
-UM_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv32um-p*.dump))
-UA_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv32ua-p*.dump))
+UM_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}um-p*.dump))
+UA_TESTS := $(if $(filter 32,$(XLEN)),$(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv32ua-p*.dump)),)
 UI_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}ui-p*.dump))
 MI_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}mi-p*.dump))
 
@@ -108,7 +108,11 @@ compile_test_src:
 	then	\
 		make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} USE_OPEN_GNU_GCC=${USE_OPEN_GNU_GCC} -j$(nproc) -C ${ISA_TEST_DIR}/test_src/;	\
 		echo "Processing .verilog files for dual memory layout..."; \
-		find ${BUILD_DIR}/test_compiled/ -name "*.verilog" -exec ${SIM_ROOT_DIR}/deps/tools/split_memory.sh {} \; ; \
+		find ${BUILD_DIR}/test_compiled/ -maxdepth 1 -name "rv${XLEN}*.verilog" \
+			! -name "*_ilm.verilog" ! -name "*_itcm.verilog" \
+			! -name "*_dtcm.verilog" ! -name "*_extram.verilog" \
+			! -name "*_ram.verilog" \
+			-exec ${SIM_ROOT_DIR}/deps/tools/split_memory.sh {} --force \; ; \
 		echo "Memory splitting completed"; \
 	fi
 
@@ -176,8 +180,8 @@ test_all: alkaid_test compile_test_src
 		echo "TESTCASE值是: '$(TESTCASE)'" ; \
 		TESTCASE_VALUE="$(TESTCASE)" ; \
 		# 编译后重新定义各类测试集合 \
-		UM_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv32um-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
-		UA_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv32ua-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
+		UM_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv${XLEN}um-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
+		UA_TESTS=$$(if [ "$(XLEN)" = "32" ]; then ls ${BUILD_DIR}/test_compiled/rv32ua-p*.dump 2>/dev/null | sed 's/\.dump$$//'; fi) ; \
 		UI_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv${XLEN}ui-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
 		MI_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv${XLEN}mi-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
 		SELF_TESTS="$$UM_TESTS $$UA_TESTS $$UI_TESTS $$MI_TESTS" ; \
@@ -259,7 +263,7 @@ coremark: alkaid_no_timeout
 	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp C_SRC_DIR=${SIM_ROOT_DIR}/deps/software-level/test/coremark BUILD_DIR=${BUILD_DIR}/coremark_tmp -C ${BUILD_DIR}/coremark_tmp
 	@echo "Splitting coremark.verilog for ITCM/DTCM..."
 	@if [ -e ${BUILD_DIR}/coremark_tmp/main.verilog ]; then \
-		${SIM_ROOT_DIR}/deps/tools/split_memory.sh ${BUILD_DIR}/coremark_tmp/coremark.verilog; \
+		${SIM_ROOT_DIR}/deps/tools/split_memory.sh ${BUILD_DIR}/coremark_tmp/main.verilog --force; \
 		echo "Memory splitting completed"; \
 	else \
 		echo "coremark.verilog not found, skip memory split"; \
@@ -333,7 +337,7 @@ build_rt_thread: alkaid_no_timeout
 sim_rt_thread: build_rt_thread
 	@echo "Splitting rt_thread.verilog for ITCM/DTCM..."
 	@if [ -e ${BUILD_DIR}/rt_thread_tmp/main.verilog ]; then \
-		${SIM_ROOT_DIR}/deps/tools/split_memory.sh ${BUILD_DIR}/rt_thread_tmp/rt_thread.verilog; \
+		${SIM_ROOT_DIR}/deps/tools/split_memory.sh ${BUILD_DIR}/rt_thread_tmp/main.verilog --force; \
 		echo "Memory splitting completed"; \
 	else \
 		echo "rt_thread.verilog not found, skip memory split"; \

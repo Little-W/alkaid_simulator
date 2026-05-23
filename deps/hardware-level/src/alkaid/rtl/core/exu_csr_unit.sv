@@ -31,11 +31,11 @@ module exu_csr_unit (
 
     // 指令和操作数输入
     input wire                        req_csr_i,
-    input wire [                31:0] csr_op1_i,
+    input wire [ `REG_DATA_WIDTH-1:0] csr_op1_i,
     // 端口
     input wire [`REG_DATA_WIDTH-1:0] alu_result_bypass_i,
     input wire                       csr_pass_op_i,
-    input wire [                31:0] csr_addr_i,
+    input wire [ `BUS_ADDR_WIDTH-1:0] csr_addr_i,
     input wire                        csr_csrrw_i,
     input wire                        csr_csrrs_i,
     input wire                        csr_csrrc_i,

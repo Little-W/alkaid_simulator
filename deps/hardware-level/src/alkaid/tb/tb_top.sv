@@ -10,7 +10,7 @@
 // `define DEBUG_DISPLAY_REGS 1
 
 // ToHost程序地址,用于监控测试是否结束
-`define PC_WRITE_TOHOST 32'h80000040
+`define PC_WRITE_TOHOST `INST_ADDR_WIDTH'h8000_0040
 
 `define ITCM alkaid_soc_top_0.u_imem.ram_inst
 `define DTCM alkaid_soc_top_0.u_dmem.ram_inst
@@ -44,9 +44,9 @@ module tb_top ();
     always #10 clk = ~clk;
 
     // 通用寄存器访问 - 仅用于错误信息显示
-    wire    [   31:0] x3 = alkaid_soc_top_0.u_core.u_gpr.regs[3];
+    wire    [`REG_DATA_WIDTH-1:0] x3 = alkaid_soc_top_0.u_core.u_gpr.regs[3];
     // 添加通用寄存器监控 - 用于结果判断
-    wire    [   31:0] pc = alkaid_soc_top_0.u_core.u_dispatch.pipe_inst_addr_o;
+    wire    [`INST_ADDR_WIDTH-1:0] pc = alkaid_soc_top_0.u_core.u_dispatch.pipe_inst_addr_o;
     wire    [   31:0] csr_cycle = alkaid_soc_top_0.u_core.u_csr.mcycle[31:0];
     wire    [   31:0] csr_cycleh = alkaid_soc_top_0.u_core.u_csr.mcycle[63:32];
     wire    [   31:0] csr_instret = alkaid_soc_top_0.u_core.u_csr.minstret[31:0];
@@ -62,21 +62,24 @@ module tb_top ();
     real              ipc;
 
     // 计算ITCM和DTCM的深度和字节大小
-    localparam int unsigned ItcmDepth = (1 << (`ITCM_ADDR_WIDTH - 2));  // ITCM中的字数
-    localparam int unsigned ItcmByteSize = ItcmDepth * 4;  // 总字节数
-    localparam int unsigned DtcmDepth = (1 << (`DTCM_ADDR_WIDTH - 2));  // DTCM中的字数
-    localparam int unsigned DtcmByteSize = DtcmDepth * 4;  // 总字节数
+    localparam int unsigned BusBytes = `BUS_DATA_WIDTH / 8;
+    localparam int unsigned BusAddrOffset = $clog2(BusBytes);
+    localparam int unsigned ItcmDepth = (1 << (`ITCM_ADDR_WIDTH - BusAddrOffset));  // ITCM中的总线字数
+    localparam int unsigned ItcmByteSize = ItcmDepth * BusBytes;  // 总字节数
+    localparam int unsigned DtcmDepth = (1 << (`DTCM_ADDR_WIDTH - BusAddrOffset));  // DTCM中的总线字数
+    localparam int unsigned DtcmByteSize = DtcmDepth * BusBytes;  // 总字节数
 
     // 创建与ITCM/DTCM容量相同的临时字节数组
     reg [7:0] itcm_prog_mem[ItcmByteSize];
     reg [7:0] dtcm_prog_mem[DtcmByteSize];
     integer i;
+    integer j;
 
     // 添加PC监控变量
     reg [31:0] pc_write_to_host_cnt;
     reg [31:0] pc_write_to_host_cycle;
     reg pc_write_to_host_flag;
-    reg [31:0] last_pc;  // 保留用于监测PC变化
+    reg [`INST_ADDR_WIDTH-1:0] last_pc;  // 保留用于监测PC变化
 
     // 不再自己维护周期和指令计数，直接从CSR获取
     wire [31:0] current_cycle = csr_cycle[31:0];
@@ -85,7 +88,7 @@ module tb_top ();
     // 周期计数器 - 简化为只更新last_pc
     always @(posedge clk) begin
         if (!rst_n) begin
-            last_pc <= 32'b0;
+            last_pc <= {`INST_ADDR_WIDTH{1'b0}};
         end else begin
             last_pc <= pc;  // 仍然保留PC变化监测，用于触发to_host判断
         end
@@ -134,12 +137,12 @@ module tb_top ();
         end
     end
 
-    reg [31:0] pc_last;
+    reg [`INST_ADDR_WIDTH-1:0] pc_last;
     reg [7:0]  pc_stuck_cnt;
 
     always @(posedge clk) begin
         if (!rst_n) begin
-            pc_last      <= 32'b0;
+            pc_last      <= {`INST_ADDR_WIDTH{1'b0}};
             pc_stuck_cnt <= 8'b0;
         end else begin
             if (pc == pc_last) begin
@@ -172,7 +175,7 @@ module tb_top ();
         pc_write_to_host_cnt  = 32'b0;
         pc_write_to_host_flag = 1'b0;
         pc_write_to_host_cycle = 32'b0;
-        last_pc = 32'b0;
+        last_pc = {`INST_ADDR_WIDTH{1'b0}};
 `endif
 
         if ($value$plusargs("dumpwave=%d", dumpwave) && dumpwave != 0) begin
@@ -208,21 +211,17 @@ module tb_top ();
         #100;
 
         for (i = 0; i < ItcmDepth; i = i + 1) begin
-            `ITCM.mem_r[i] = {
-                itcm_prog_mem[i*4+3],
-                itcm_prog_mem[i*4+2],
-                itcm_prog_mem[i*4+1],
-                itcm_prog_mem[i*4+0]
-            };
+            `ITCM.mem_r[i] = {`BUS_DATA_WIDTH{1'b0}};
+            for (j = 0; j < BusBytes; j = j + 1) begin
+                `ITCM.mem_r[i][j*8+:8] = itcm_prog_mem[i*BusBytes+j];
+            end
         end
 
         for (i = 0; i < DtcmDepth; i = i + 1) begin
-            `DTCM.mem_r[i] = {
-                dtcm_prog_mem[i*4+3],
-                dtcm_prog_mem[i*4+2],
-                dtcm_prog_mem[i*4+1],
-                dtcm_prog_mem[i*4+0]
-            };
+            `DTCM.mem_r[i] = {`BUS_DATA_WIDTH{1'b0}};
+            for (j = 0; j < BusBytes; j = j + 1) begin
+                `DTCM.mem_r[i][j*8+:8] = dtcm_prog_mem[i*BusBytes+j];
+            end
         end
 
         $display("Successfully loaded instructions to ITCM and data to DTCM");

@@ -1,8 +1,30 @@
+// CPU XLEN配置，可通过仿真参数 +define+XLEN=32/64 覆盖
+`ifndef XLEN
+`define XLEN 32
+`endif
+
+`define IS_RV64 (`XLEN == 64)
+
+`ifndef ENABLE_ZBA
+`define ENABLE_ZBA 1
+`endif
+`define HAS_ZBA (`IS_RV64 && `ENABLE_ZBA)
+
+`ifndef ENABLE_ZBB
+`define ENABLE_ZBB 1
+`endif
+`define HAS_ZBB (`IS_RV64 && `ENABLE_ZBB)
+
+`ifndef ENABLE_ZBS
+`define ENABLE_ZBS 1
+`endif
+`define HAS_ZBS (`IS_RV64 && `ENABLE_ZBS)
+
 // 内存和地址配置
 `define ITCM_ADDR_WIDTH 17  // ITCM地址宽度，16位对应64KB
 `define DTCM_ADDR_WIDTH 16  // DTCM地址宽度，16位对应64KB
 
-`define PC_RESET_ADDR 32'h8000_0000
+`define PC_RESET_ADDR `XLEN'h8000_0000
 
 // 内存映射地址
 `define ITCM_BASE_ADDR 32'h8000_0000         // ITCM基地址
@@ -40,16 +62,16 @@
 `define DTCM_INIT_FILE "main_dtcm.mem" // ITCM初始化文件路径
 
 // 总线宽度定义
-`define BUS_DATA_WIDTH 32
-`define BUS_ADDR_WIDTH 32
+`define BUS_DATA_WIDTH `XLEN
+`define BUS_ADDR_WIDTH `XLEN
 `define BUS_ID_WIDTH 2
 
 `define INST_DATA_WIDTH 32
-`define INST_ADDR_WIDTH 32
+`define INST_ADDR_WIDTH `XLEN
 
 // 寄存器配置
 `define REG_ADDR_WIDTH 5
-`define REG_DATA_WIDTH 32
+`define REG_DATA_WIDTH `XLEN
 `define DOUBLE_REG_WIDTH 64
 `define REG_NUM 32
 `define COMMIT_ID_WIDTH 3

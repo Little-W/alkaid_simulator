@@ -73,7 +73,7 @@ module gnrl_ram_pseudo_dual_axi #(
     wire [ADDR_WIDTH-1:0] ram_waddr;
     wire [ADDR_WIDTH-1:0] ram_raddr;
     wire [DATA_WIDTH-1:0] ram_wdata;
-    wire [           3:0] ram_we_mask;
+    wire [(DATA_WIDTH/8)-1:0] ram_we_mask;
     wire                  ram_we;
     wire [DATA_WIDTH-1:0] ram_rdata;
 
@@ -143,4 +143,3 @@ module gnrl_ram_pseudo_dual_axi #(
     );
 
 endmodule
-

@@ -16,6 +16,7 @@ C_SRCS := $(wildcard $(BSP_DIR)/lib/*.c)
 
 # 自动递归查找所有C和S文件（包含小写.s）
 C_SRCS += $(shell find $(RT_THREAD_ROOT) -type f -name "*.c")
+C_SRCS := $(filter-out $(RT_THREAD_ROOT)/components/CoreMark/rv64i_softint.c,$(C_SRCS))
 ASM_SRCS += $(shell find $(RT_THREAD_ROOT) -type f \( -name "*.S" -o -name "*.s" \))
 
 INCLUDES += -I$(BSP_DIR)/include
@@ -25,6 +26,10 @@ INCLUDE_DIRS := $(shell find $(RT_THREAD_ROOT) -type d -exec bash -c 'ls "$$0"/*
 INCLUDES += $(addprefix -I, $(INCLUDE_DIRS))
 
 LINKER_SCRIPT := $(BSP_DIR)/link.lds
+DEFAULT_RISCV_TUNE ?= $(if $(filter 64,$(XLEN)),size,alioth)
+RV64_HAS_FLOAT ?= 0
+RISCV_SYSROOT ?= $(shell $(CC) -print-sysroot)
+RISCV_TUNE_CFLAG := $(if $(strip $(DEFAULT_RISCV_TUNE)),-mtune=$(DEFAULT_RISCV_TUNE),)
 
 
 # 目标文件和产物输出到BUILD_DIR（保持目录结构）
@@ -40,12 +45,19 @@ TARGET ?= ${BUILD_DIR}/main.elf
 CLEAN_OBJS += $(TARGET) $(LINK_OBJS) ${BUILD_DIR}/main.dump ${BUILD_DIR}/main.bin ${BUILD_DIR}/main.hex ${BUILD_DIR}/main.mem
 
 # CFLAGS 和 LDFLAGS
-CFLAGS += --sysroot=$(RISCV_GCC_ROOT)/riscv64-unknown-elf
+CFLAGS += --sysroot=$(RISCV_SYSROOT)
 CFLAGS += -march=$(DEFAULT_RISCV_ARCH)
 CFLAGS += -mabi=$(DEFAULT_RISCV_ABI)
 CFLAGS += -mcmodel=$(DEFAULT_RISCV_MCMODEL)
+ifeq ($(XLEN),64)
+CFLAGS += -DARCH_CPU_64BIT
+CFLAGS += -DHAS_FLOAT=$(RV64_HAS_FLOAT)
+endif
 CFLAGS += -ffunction-sections -fdata-sections
 CFLAGS += -fno-builtin-printf -fno-builtin-malloc
+ifeq ($(XLEN),64)
+CFLAGS += -fno-builtin
+endif
 CFLAGS += -fno-common
 CFLAGS += -funroll-loops -funroll-all-loops  #显著提升
 CFLAGS += -finline-functions -finline-small-functions
@@ -70,17 +82,21 @@ CFLAGS += -fno-tree-dse
 CFLAGS += -fno-section-anchors
 CFLAGS += -fno-tree-forwprop
 CFLAGS += -fno-tree-partial-pre
-CFLAGS += -O3 -mtune=alioth
+CFLAGS += -O3 $(RISCV_TUNE_CFLAG)
+ifeq ($(XLEN),64)
+CFLAGS += -fno-web -ftree-dse
+endif
 
 # 移除以下针对coremark的激进优化参数
 # CFLAGS += -fno-tree-pre -fno-tree-forwprop -fno-tree-partial-pre -fno-tree-dominator-opts
 
 # CFLAGS += -flto
 
-COREMARK_CFLAGS := "\"-O3 -mtune=alioth -ffunction-sections -fdata-sections -fno-common -funroll-loops -finline-functions --param max-inline-insns-auto=20 -falign-functions=4 -falign-jumps=4 -falign-loops=4 -fno-strict-aliasing -frename-registers\""
+COREMARK_CFLAGS := "\"-O3 $(RISCV_TUNE_CFLAG) -ffunction-sections -fdata-sections -fno-common -funroll-loops -finline-functions --param max-inline-insns-auto=20 -falign-functions=4 -falign-jumps=4 -falign-loops=4 -fno-strict-aliasing -frename-registers\""
 
 CFLAGS += -DRTOS_RTTHREAD=1
 CFLAGS += -DFLAGS_STR=$(COREMARK_CFLAGS)
+CFLAGS += $(EXTRA_CFLAGS)
 
 
 # CFLAGS += -DSIMULATION_XLSPIKE
@@ -88,20 +104,26 @@ CFLAGS += -DFLAGS_STR=$(COREMARK_CFLAGS)
 
 LDFLAGS += -nostartfiles -nostdlib -T $(LINKER_SCRIPT)
 LDFLAGS += -Wl,--gc-sections
+LDFLAGS += -Wl,--build-id=none
 LDFLAGS += -march=$(DEFAULT_RISCV_ARCH)
 LDFLAGS += -mabi=$(DEFAULT_RISCV_ABI)
-LDFLAGS += -L$(RISCV_GCC_ROOT)/riscv64-unknown-elf/lib/rv32im/ilp32
+
+ifeq ($(XLEN),64)
+LIBS += -lgcc
+else
+LIBS += -lc -lgcc
+endif
 
 .PHONY: all
 all: $(TARGET)
 
 $(TARGET): $(LINK_OBJS) $(LINK_DEPS) Makefile
-	$(CC) $(CFLAGS) $(INCLUDES) $(LINK_OBJS) -o $@ $(LDFLAGS) -lc -lgcc
+	$(CC) $(CFLAGS) $(INCLUDES) $(LINK_OBJS) -o $@ $(LDFLAGS) $(LIBS)
 	$(OBJCOPY) -O binary $@ ${BUILD_DIR}/main.bin
 	$(OBJDUMP) -d $@ > ${BUILD_DIR}/main.dump
 	$(OBJCOPY) -O verilog $@ ${BUILD_DIR}/main.verilog
 	@if [ -n "$${SIM_ROOT_DIR}" ]; then \
-		${SIM_ROOT_DIR}/deps/tools/split_memory.sh ${BUILD_DIR}/main.verilog; \
+		${SIM_ROOT_DIR}/deps/tools/split_memory.sh ${BUILD_DIR}/main.verilog --force; \
 	fi
 
 # 编译规则，自动创建目录
@@ -119,4 +141,3 @@ ${BUILD_DIR}/%.o: $(RT_THREAD_ROOT)/%.s
 	$(CC) $(CFLAGS) $(INCLUDES) -c -o $@ $<
 	$(CC) $(CFLAGS) $(INCLUDES) -c -o $@ $<
 	$(CC) $(CFLAGS) $(INCLUDES) -c -o $@ $<
-

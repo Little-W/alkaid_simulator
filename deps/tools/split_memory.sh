@@ -7,6 +7,7 @@ if [ ! -f "$PY" ]; then
     exit 1
 fi
 python3 "$PY" "$@"
+exit $?
 #!/bin/bash
 
 # 内存分割脚本 - 将.verilog文件分割为ITCM和DTCM两部分

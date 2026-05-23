@@ -64,6 +64,7 @@ module ifu_axi_master #(
     localparam REQ_ID_FIFO_DEPTH = 4;  // 请求批次FIFO深度
     // AXI参数定义
     localparam C_M_AXI_BURST_LEN = 1;  // 突发长度为1，每次只读取一条指令
+    localparam int INSTS_PER_AXI_BEAT = C_M_AXI_DATA_WIDTH / `INST_DATA_WIDTH;
 
     // 内部寄存器
     reg error_reg;  // 错误寄存器
@@ -111,6 +112,18 @@ module ifu_axi_master #(
     wire [1:0] req_id_fifo_op;  // 请求批次FIFO操作类型: {push, pop}
     wire read_hsked;  // 读握手完成
     wire valid_resp;  // 有效响应信号
+    wire [C_M_AXI_ADDR_WIDTH-1:0] resp_addr;
+    wire [`INST_DATA_WIDTH-1:0] selected_inst_data;
+
+    function automatic [`INST_DATA_WIDTH-1:0] pick_inst_data;
+        input [C_M_AXI_DATA_WIDTH-1:0] data;
+        input [C_M_AXI_ADDR_WIDTH-1:0] addr;
+        integer inst_index;
+        begin
+            inst_index = (INSTS_PER_AXI_BEAT > 1) ? ((addr / 4) % INSTS_PER_AXI_BEAT) : 0;
+            pick_inst_data = data[inst_index*`INST_DATA_WIDTH+:`INST_DATA_WIDTH];
+        end
+    endfunction
 
     // FIFO状态信号
     assign addr_fifo_empty = (addr_fifo_count == 0);
@@ -134,6 +147,10 @@ module ifu_axi_master #(
                               (!req_id_fifo_empty && req_id_fifo_top == arid_reg);
 
     assign valid_resp = read_hsked && resp_batch_match;
+    assign resp_addr = (!addr_fifo_empty) ? addr_fifo[addr_rd_ptr] :
+                       (same_cycle_resp) ? M_AXI_ARADDR :
+                       M_AXI_ARADDR;
+    assign selected_inst_data = pick_inst_data(M_AXI_RDATA, resp_addr);
 
     // PC暂停信号输出 - 当指令FIFO不为空时需要暂停PC
     assign pc_stall_o = (M_AXI_ARVALID && !M_AXI_ARREADY) || addr_fifo_full ||
@@ -216,7 +233,7 @@ module ifu_axi_master #(
                 // 指令FIFO管理 - 使用统一的操作逻辑
                 case (inst_fifo_op)
                     2'b10: begin  // 只推入
-                        inst_fifo_data[inst_wr_ptr] <= M_AXI_RDATA;
+                        inst_fifo_data[inst_wr_ptr] <= selected_inst_data;
                         // inst_fifo_addr[inst_wr_ptr] <= (!addr_fifo_empty) ? addr_fifo[addr_rd_ptr] :
                         //                                (same_cycle_resp) ? M_AXI_ARADDR : 32'h0; - 删除
                         inst_wr_ptr <= inst_wr_ptr + 1'd1;
@@ -232,7 +249,7 @@ module ifu_axi_master #(
                         end
                     end
                     2'b11: begin  // 同时推入和弹出
-                        inst_fifo_data[inst_wr_ptr] <= M_AXI_RDATA;
+                        inst_fifo_data[inst_wr_ptr] <= selected_inst_data;
                         // inst_fifo_addr[inst_wr_ptr] <= (!addr_fifo_empty) ? addr_fifo[addr_rd_ptr] :
                         //                                (same_cycle_resp) ? M_AXI_ARADDR : 32'h0; - 删除
                         inst_wr_ptr <= inst_wr_ptr + 1'd1;
@@ -307,9 +324,8 @@ module ifu_axi_master #(
     end
 
     // 输出逻辑 - 当指令FIFO不空时从FIFO输出，否则直接输出
-    assign inst_data_o = !inst_fifo_empty ? inst_fifo_data[inst_rd_ptr] : M_AXI_RDATA;
-    assign inst_addr_o = (!addr_fifo_empty) ? addr_fifo[addr_rd_ptr] :
-                         (same_cycle_resp) ? M_AXI_ARADDR : 0;
+    assign inst_data_o = !inst_fifo_empty ? inst_fifo_data[inst_rd_ptr] : selected_inst_data;
+    assign inst_addr_o = resp_addr;
     assign inst_valid_o = !inst_fifo_empty || valid_resp;
 
 endmodule

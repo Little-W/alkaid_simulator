@@ -63,10 +63,85 @@ module div (
     reg invert_result;
 
     // 从op_i解析具体操作类型
-    wire op_div = op_r[0];
-    wire op_divu = op_r[1];
-    wire op_rem = op_r[2];
-    wire op_remu = op_r[3];
+    wire op_div = (op_r == 4'b0001) | (op_r == 4'b1001);
+    wire op_divu = (op_r == 4'b0010) | (op_r == 4'b1010);
+    wire op_rem = (op_r == 4'b0100) | (op_r == 4'b1100);
+    wire op_remu = (op_r == 4'b1000) | (op_r == 4'b1111);
+
+    function automatic [`REG_DATA_WIDTH-1:0] calc_rv64_div_result;
+        input [`REG_DATA_WIDTH-1:0] dividend;
+        input [`REG_DATA_WIDTH-1:0] divisor;
+        input [3:0] op;
+        logic is_word;
+        logic is_div;
+        logic is_divu;
+        logic is_rem;
+        logic is_remu;
+        logic [31:0] word_dividend;
+        logic [31:0] word_divisor;
+        logic [31:0] word_result;
+        logic signed [31:0] signed_word_dividend;
+        logic signed [31:0] signed_word_divisor;
+        logic signed [63:0] signed_dividend;
+        logic signed [63:0] signed_divisor;
+        begin
+            is_word = (op == 4'b1001) | (op == 4'b1010) | (op == 4'b1100) | (op == 4'b1111);
+            is_div = (op == 4'b0001) | (op == 4'b1001);
+            is_divu = (op == 4'b0010) | (op == 4'b1010);
+            is_rem = (op == 4'b0100) | (op == 4'b1100);
+            is_remu = (op == 4'b1000) | (op == 4'b1111);
+
+            if (is_word) begin
+                word_dividend = dividend[31:0];
+                word_divisor = divisor[31:0];
+                signed_word_dividend = word_dividend;
+                signed_word_divisor = word_divisor;
+
+                if (word_divisor == 32'b0) begin
+                    word_result = (is_div | is_divu) ? 32'hffff_ffff : word_dividend;
+                end else if (is_div && (word_dividend == 32'h8000_0000) &&
+                             (word_divisor == 32'hffff_ffff)) begin
+                    word_result = word_dividend;
+                end else if (is_rem && (word_dividend == 32'h8000_0000) &&
+                             (word_divisor == 32'hffff_ffff)) begin
+                    word_result = 32'b0;
+                end else if (is_div) begin
+                    word_result = signed_word_dividend / signed_word_divisor;
+                end else if (is_divu) begin
+                    word_result = word_dividend / word_divisor;
+                end else if (is_rem) begin
+                    word_result = signed_word_dividend % signed_word_divisor;
+                end else if (is_remu) begin
+                    word_result = word_dividend % word_divisor;
+                end else begin
+                    word_result = 32'b0;
+                end
+
+                calc_rv64_div_result = {{32{word_result[31]}}, word_result};
+            end else begin
+                signed_dividend = dividend;
+                signed_divisor = divisor;
+
+                if (divisor == `ZeroWord) begin
+                    calc_rv64_div_result = (is_div | is_divu) ? {`REG_DATA_WIDTH{1'b1}} : dividend;
+                end else if (is_div && (dividend == 64'h8000_0000_0000_0000) &&
+                             (divisor == 64'hffff_ffff_ffff_ffff)) begin
+                    calc_rv64_div_result = dividend;
+                end else if (is_rem && (dividend == 64'h8000_0000_0000_0000) &&
+                             (divisor == 64'hffff_ffff_ffff_ffff)) begin
+                    calc_rv64_div_result = `ZeroWord;
+                end else if (is_div) begin
+                    calc_rv64_div_result = signed_dividend / signed_divisor;
+                end else if (is_divu) begin
+                    calc_rv64_div_result = dividend / divisor;
+                end else if (is_rem) begin
+                    calc_rv64_div_result = signed_dividend % signed_divisor;
+                end else begin
+                    calc_rv64_div_result = dividend % divisor;
+                end
+            end
+        end
+    endfunction
 
     wire [31:0] dividend_invert = (-dividend_r);
     wire [31:0] divisor_invert = (-divisor_r);
@@ -117,8 +192,13 @@ module div (
 
                 STATE_START: begin
                     valid_o <= 1'b0;
+                    if (`IS_RV64) begin
+                        state   <= STATE_IDLE;
+                        busy_o  <= 1'b0;
+                        valid_o <= 1'b1;
+                        result_o <= calc_rv64_div_result(dividend_r, divisor_r, op_r);
                     // 除数为0
-                    if (divisor_r == `ZeroWord) begin
+                    end else if (divisor_r == `ZeroWord) begin
                         if (op_div | op_divu) begin
                             result_o <= 32'hffffffff;
                         end else begin

@@ -20,6 +20,7 @@ SIM_OPTIONS   := --Mdir ${VERILATOR_BUILD_DIR}
 SIM_OPTIONS   += --cc +incdir+${VSRC_DIR}/core  -CFLAGS -I${VSRC_DIR}/core +incdir+${VSRC_DIR}/perips/ -CFLAGS -I${VSRC_DIR}/perips
 SIM_OPTIONS   += +incdir+${VSRC_DIR}/perips/apb_i2c/ -CFLAGS -I${VSRC_DIR}/perips/apb_i2c/
 SIM_OPTIONS   += --exe --trace --trace-structs --trace-params --trace-max-array 1024
+SIM_OPTIONS   += +define+XLEN=${XLEN}
 SIM_OPTIONS   += -CFLAGS "-Wall -DTOPLEVEL_NAME=tb_top -g -O0" -LDFLAGS "-pthread -lutil -lelf"
 SIM_OPTIONS   += -Wno-WIDTH -Wno-CASEINCOMPLETE -Wno-UNOPTFLAT -Wno-TIMESCALEMOD -Wno-fatal
 
@@ -40,6 +41,7 @@ endif
 
 ifeq ($(TRUE_SIM_TOOL),vcs)
 SIM_OPTIONS   := +v2k -sverilog -q +lint=all,noSVA-NSVU,noVCDE,noUI,noSVA-CE,noSVA-DIU  -debug_access+all -full64 -timescale=1ns/10ps
+SIM_OPTIONS   += +define+XLEN=${XLEN}
 SIM_OPTIONS   += +incdir+"${VSRC_DIR}/core/"+"${VSRC_DIR}/perips/"+"${VSRC_DIR}/perips/apb_i2c/"
 SIM_OPTIONS   += ${SIM_OPTIONS_COMMON}
 ifeq ($(ENABLE_UART_SIM),1)
@@ -47,7 +49,7 @@ SIM_OPTIONS   += +define+ENABLE_UART_SIM
 endif
 endif
 ifeq ($(TRUE_SIM_TOOL),iverilog)
-SIM_OPTIONS   := -o vvp.exec -I "${VSRC_DIR}/core/" -I "${VSRC_DIR}/perips/" -I "${VSRC_DIR}/perips/apb_i2c/" -D DISABLE_SV_ASSERTION=1 -g2005-sv
+SIM_OPTIONS   := -o vvp.exec -I "${VSRC_DIR}/core/" -I "${VSRC_DIR}/perips/" -I "${VSRC_DIR}/perips/apb_i2c/" -D DISABLE_SV_ASSERTION=1 -D XLEN=${XLEN} -g2005-sv
 SIM_OPTIONS   += ${SIM_OPTIONS_COMMON}
 ifeq ($(ENABLE_UART_SIM),1)
 SIM_OPTIONS   += -D ENABLE_UART_SIM
@@ -122,9 +124,11 @@ endif
 SIM_TOOL_EXEC  := ${VERILATOR_ROOT_DIR}/bin/verilator
 CPU_EXEC_DIR := ${BUILD_DIR}/alkaid_exec_verilator
 ifeq ($(ARCH),x86_64)
-VERILATOR_COMPILE_CMD := make -f Vtb_top.mk -C ${VERILATOR_BUILD_DIR} -j$(nproc)
+VERILATOR_COMPILE_JOBS ?= 1
+VERILATOR_COMPILE_CMD := make -f Vtb_top.mk -C ${VERILATOR_BUILD_DIR} -j${VERILATOR_COMPILE_JOBS} VK_PCH_I_FAST= VK_PCH_I_SLOW=
 else ifeq ($(ARCH),aarch64)
-VERILATOR_COMPILE_CMD := make -f Vtb_top.mk -C ${VERILATOR_BUILD_DIR} -j4
+VERILATOR_COMPILE_JOBS ?= 1
+VERILATOR_COMPILE_CMD := make -f Vtb_top.mk -C ${VERILATOR_BUILD_DIR} -j${VERILATOR_COMPILE_JOBS} VK_PCH_I_FAST= VK_PCH_I_SLOW=
 endif
 SIM_EXEC := ${CPU_EXEC_DIR}/Vtb_top
 
@@ -295,8 +299,10 @@ endif
 
 # 支持PC_WRITE_TOHOST参数，控制tb_top.sv中的宏定义
 PC_WRITE_TOHOST ?= 0
+COMPILE_FLG := compile_$(SIM_TOOL)_xlen$(XLEN)_pc$(PC_WRITE_TOHOST)_uart$(ENABLE_UART_SIM).flg
 
 define enable_pc_write_tohost
+	@sed -i '/^`define ENABLE_PC_WRITE_TOHOST$$/d' ${VTB_DIR}/tb_top.sv
 	@sed -i '/^\/\/ ToHost程序地址,用于监控测试是否结束$$/a\`define ENABLE_PC_WRITE_TOHOST' ${VTB_DIR}/tb_top.sv
 endef
 
@@ -306,10 +312,11 @@ endef
 
 all: run
 
-compile.flg: ${RTL_V_FILES} ${TB_V_FILES}
-	@-rm -rf compile.flg
+$(COMPILE_FLG): ${RTL_V_FILES} ${TB_V_FILES}
+	@-rm -rf compile*.flg
 	@rm -rf ${CPU_EXEC_DIR}
 	@mkdir -p ${CPU_EXEC_DIR}
+	@sed -i '/^`define verilator4$$/d;/^`define verilator5$$/d;/^`define vcs$$/d;/^`define iverilog$$/d' ${VTB_DIR}/tb_top.sv
 	@sed -i '1i\`define ${SIM_TOOL}\'  ${VTB_DIR}/tb_top.sv
 ifeq ($(PC_WRITE_TOHOST),1)
 	$(enable_pc_write_tohost)
@@ -319,9 +326,9 @@ endif
 	${SIM_TOOL_EXEC} ${SIM_OPTIONS}  ${RTL_V_FILES} ${TB_V_FILES} ${VERILATOR_CC_FILE} ${SIM_OPTIONS_BACK}
 	${VERILATOR_COMPILE_CMD}
 	${EXEC_POST_PROC}
-	@touch compile.flg
+	@touch $(COMPILE_FLG)
 
-compile: compile.flg
+compile: $(COMPILE_FLG)
 
 wave:
 	gvim -p ${PROGRAM}.dump &
@@ -364,4 +371,3 @@ debug_gdb:
 	${GDB} -ex "set remotetimeout 14000" -ex "target extended-remote localhost:3333"  -ex "info reg" ${PROGRAM}.elf
 
 .PHONY: run
-

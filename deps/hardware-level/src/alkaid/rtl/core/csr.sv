@@ -75,7 +75,7 @@ module csr (
     // misa为只读寄存器，由宏定义配置
     wire [`REG_DATA_WIDTH-1:0] misa = {
         `MISA_MXL,
-        4'b0,
+        {(`REG_DATA_WIDTH-28){1'b0}},
         `MISA_Z_SUPPORT,
         `MISA_Y_SUPPORT,
         `MISA_X_SUPPORT,
@@ -207,12 +207,13 @@ module csr (
     // 复位撤销后就一直计数，但现在还要考虑写操作
     assign mcycle_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCYCLE) || 
                       (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MCYCLE);
-    assign mcycleh_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCYCLEH) || 
-                        (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MCYCLEH);
+    assign mcycleh_we = !`IS_RV64 && (
+                        (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCYCLEH) ||
+                        (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MCYCLEH));
 
     // 检测低32位溢出产生进位
     wire mcycle_carry;
-    assign mcycle_carry = (mcycle == 32'hffffffff) ? 1'b1 : 1'b0;
+    assign mcycle_carry = (mcycle == {`REG_DATA_WIDTH{1'b1}}) ? 1'b1 : 1'b0;
 
     // 低32位寄存器更新
     assign mcycle_next = mcycle_we ? (we_i == `WriteEnable ? data_i : clint_data_i) : 
@@ -226,11 +227,12 @@ module csr (
     // cycle counter
     assign cycle_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_CYCLE) ||
                       (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_CYCLE);
-    assign cycleh_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_CYCLEH) ||
-                       (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_CYCLEH);
+    assign cycleh_we = !`IS_RV64 && (
+                       (we_i == `WriteEnable && waddr_i[11:0] == `CSR_CYCLEH) ||
+                       (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_CYCLEH));
 
     wire cycle_carry;
-    assign cycle_carry = (cycle == 32'hffffffff) ? 1'b1 : 1'b0;
+    assign cycle_carry = (cycle == {`REG_DATA_WIDTH{1'b1}}) ? 1'b1 : 1'b0;
 
     assign cycle_next = cycle_we ? (we_i == `WriteEnable ? data_i : clint_data_i) : (inhibit_cy ? cycle : cycle + 1'b1);
 
@@ -241,12 +243,13 @@ module csr (
     // 指令完成计数器，可写入
     assign minstret_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MINSTRET) || 
                          (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MINSTRET);
-    assign minstreth_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MINSTRETH) || 
-                          (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MINSTRETH);
+    assign minstreth_we = !`IS_RV64 && (
+                          (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MINSTRETH) ||
+                          (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MINSTRETH));
 
     // 检测低32位溢出产生进位
     wire minstret_carry;
-    assign minstret_carry = inst_valid_i && (minstret == 32'hffffffff) ? 1'b1 : 1'b0;
+    assign minstret_carry = inst_valid_i && (minstret == {`REG_DATA_WIDTH{1'b1}}) ? 1'b1 : 1'b0;
 
     // 低32位寄存器更新
     assign minstret_next = minstret_we ? (we_i == `WriteEnable ? data_i : clint_data_i) :
@@ -259,7 +262,7 @@ module csr (
 
     // 实时时钟，每个周期自增
     wire time_carry;
-    assign time_carry = (time_val == 32'hffffffff) ? 1'b1 : 1'b0;
+    assign time_carry = (time_val == {`REG_DATA_WIDTH{1'b1}}) ? 1'b1 : 1'b0;
 
     // 时钟低32位更新
     assign time_next  = inhibit_tm ? time_val : time_val + 1'b1;
@@ -578,11 +581,11 @@ module csr (
     assign data_o = ((waddr_i[11:0] == raddr_i[11:0]) && (we_i == `WriteEnable)) ? data_i :
         // 更新读取寄存器逻辑，使用单独的32位寄存器
         (raddr_i[11:0] == `CSR_MCYCLE) ? mcycle :
-        (raddr_i[11:0] == `CSR_MCYCLEH) ? mcycleh :
+        (raddr_i[11:0] == `CSR_MCYCLEH) ? (`IS_RV64 ? `ZeroWord : mcycleh) :
         (raddr_i[11:0] == `CSR_CYCLE) ? cycle :
-        (raddr_i[11:0] == `CSR_CYCLEH) ? cycleh :
+        (raddr_i[11:0] == `CSR_CYCLEH) ? (`IS_RV64 ? `ZeroWord : cycleh) :
         (raddr_i[11:0] == `CSR_MINSTRET) ? minstret :
-        (raddr_i[11:0] == `CSR_MINSTRETH) ? minstreth :
+        (raddr_i[11:0] == `CSR_MINSTRETH) ? (`IS_RV64 ? `ZeroWord : minstreth) :
         (raddr_i[11:0] == `CSR_MTVEC) ? mtvec :
         (raddr_i[11:0] == `CSR_MCAUSE) ? mcause :
         (raddr_i[11:0] == `CSR_MEPC) ? mepc :
@@ -602,18 +605,19 @@ module csr (
         (raddr_i[11:0] == `CSR_MCOUNTEREN) ? mcounteren :
         (raddr_i[11:0] == `CSR_MCOUNTINHIBIT) ? mcountinhibit :
         // 性能计数器
-        (raddr_i[11:0] == `CSR_TIME) ? time_val : (raddr_i[11:0] == `CSR_TIMEH) ? timeh_val :
+        (raddr_i[11:0] == `CSR_TIME) ? time_val :
+        (raddr_i[11:0] == `CSR_TIMEH) ? (`IS_RV64 ? `ZeroWord : timeh_val) :
         `ZeroWord;
 
     // clint模块读CSR寄存器
     assign clint_data_o = ((clint_waddr_i[11:0] == clint_raddr_i[11:0]) && (clint_we_i == `WriteEnable)) ? clint_data_i :
         // 更新读取寄存器逻辑，使用单独的32位寄存器
         (clint_raddr_i[11:0] == `CSR_MCYCLE) ? mcycle :
-        (clint_raddr_i[11:0] == `CSR_MCYCLEH) ? mcycleh :
+        (clint_raddr_i[11:0] == `CSR_MCYCLEH) ? (`IS_RV64 ? `ZeroWord : mcycleh) :
         (clint_raddr_i[11:0] == `CSR_CYCLE) ? cycle :
-        (clint_raddr_i[11:0] == `CSR_CYCLEH) ? cycleh :
+        (clint_raddr_i[11:0] == `CSR_CYCLEH) ? (`IS_RV64 ? `ZeroWord : cycleh) :
         (clint_raddr_i[11:0] == `CSR_MINSTRET) ? minstret :
-        (clint_raddr_i[11:0] == `CSR_MINSTRETH) ? minstreth :
+        (clint_raddr_i[11:0] == `CSR_MINSTRETH) ? (`IS_RV64 ? `ZeroWord : minstreth) :
         (clint_raddr_i[11:0] == `CSR_MTVEC) ? mtvec :
         (clint_raddr_i[11:0] == `CSR_MCAUSE) ? mcause :
         (clint_raddr_i[11:0] == `CSR_MEPC) ? mepc :
@@ -633,7 +637,7 @@ module csr (
         (clint_raddr_i[11:0] == `CSR_MCOUNTEREN) ? mcounteren :
         // 性能计数器
         (clint_raddr_i[11:0] == `CSR_TIME) ? time_val :
-        (clint_raddr_i[11:0] == `CSR_TIMEH) ? timeh_val :
+        (clint_raddr_i[11:0] == `CSR_TIMEH) ? (`IS_RV64 ? `ZeroWord : timeh_val) :
         (clint_raddr_i[11:0] == `CSR_MCOUNTINHIBIT) ? mcountinhibit :
         `ZeroWord;
 

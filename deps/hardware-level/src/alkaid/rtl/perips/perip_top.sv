@@ -12,7 +12,7 @@ module perip_top #(
     input  wire                            PWRITE,
     input  wire [       APB_DEV_COUNT-1:0] PSEL,
     input  wire                            PENABLE,
-    output wire [      BUS_DATA_WIDTH-1:0] PRDATA [APB_DEV_COUNT],
+    output wire [                    31:0] PRDATA [APB_DEV_COUNT],
     output wire [       APB_DEV_COUNT-1:0] PREADY,
     output wire [       APB_DEV_COUNT-1:0] PSLVERR,
 
