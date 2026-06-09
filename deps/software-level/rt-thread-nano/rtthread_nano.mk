@@ -17,6 +17,7 @@ C_SRCS := $(wildcard $(BSP_DIR)/lib/*.c)
 # 自动递归查找所有C和S文件（包含小写.s）
 C_SRCS += $(shell find $(RT_THREAD_ROOT) -type f -name "*.c")
 C_SRCS := $(filter-out $(RT_THREAD_ROOT)/components/CoreMark/rv64i_softint.c,$(C_SRCS))
+C_SRCS := $(filter-out $(RT_THREAD_ROOT)/components/CoreMark/fprintf.c,$(C_SRCS))
 ASM_SRCS += $(shell find $(RT_THREAD_ROOT) -type f \( -name "*.S" -o -name "*.s" \))
 
 INCLUDES += -I$(BSP_DIR)/include
