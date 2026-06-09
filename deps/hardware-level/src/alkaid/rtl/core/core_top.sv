@@ -99,11 +99,15 @@ module core_top (
     // if_id模块输出信号
     wire [`INST_DATA_WIDTH-1:0] if_inst_o;
     wire [`INST_ADDR_WIDTH-1:0] if_inst_addr_o;
+    wire [`INST_ADDR_WIDTH-1:0] if_pred_addr_o;
+    wire [`GHR_WIDTH-1:0] if_pred_ghr_o;
     wire [`INST_DATA_WIDTH-1:0] if_int_flag_o;
     wire if_is_pred_branch_o;  // 添加预测分支信号线
 
     // id模块输出信号
     wire [`INST_ADDR_WIDTH-1:0] idu_inst_addr_o;
+    wire [`INST_ADDR_WIDTH-1:0] idu_pred_addr_o;
+    wire [`GHR_WIDTH-1:0] idu_pred_ghr_o;
     wire idu_reg_we_o;
     wire [`REG_ADDR_WIDTH-1:0] idu_reg_waddr_o;
     wire [`REG_ADDR_WIDTH-1:0] idu_reg1_raddr_o;
@@ -126,6 +130,7 @@ module core_top (
     wire [`REG_DATA_WIDTH-1:0] exu_csr_wdata_o;
     wire exu_csr_we_o;
     wire [`BUS_ADDR_WIDTH-1:0] exu_csr_waddr_o;
+    wire [`GHR_WIDTH-1:0] exu_update_ghr_o;
 
     // 系统操作信号
     wire exu_ecall_o;
@@ -227,11 +232,14 @@ module core_top (
     wire dispatch_bjp_op_bne;
     wire dispatch_bjp_op_blt;
     wire dispatch_bjp_op_bltu;
+    wire dispatch_bjp_is_ret;
     wire dispatch_bjp_op_bge;
     wire dispatch_bjp_op_bgeu;
     wire dispatch_bjp_op_jalr;
     wire [`INST_ADDR_WIDTH-1:0] dispatch_bjp_adder_result;
     wire [`INST_ADDR_WIDTH-1:0] dispatch_bjp_next_pc;
+    wire dispatch_bjp_is_call;
+    wire [  `BP_KIND_WIDTH-1:0] dispatch_bjp_kind;
     wire dispatch_op1_eq_op2;
     wire dispatch_op1_ge_op2_signed;
     wire dispatch_op1_ge_op2_unsigned;
@@ -278,6 +286,8 @@ module core_top (
     wire [`REG_DATA_WIDTH-1:0] dispatch_dec_imm_o;
     wire [`DECINFO_WIDTH-1:0] dispatch_dec_info_bus_o;
     wire [`INST_ADDR_WIDTH-1:0] dispatch_inst_addr_o;
+    wire [`INST_ADDR_WIDTH-1:0] dispatch_pred_addr_o;
+    wire [`GHR_WIDTH-1:0] dispatch_pred_ghr_o;
     wire [`INST_DATA_WIDTH-1:0] dispatch_inst_o;  // 指令内容输出
 
     // dispatch to MEM
@@ -308,6 +318,13 @@ module core_top (
     wire [`REG_DATA_WIDTH-1:0] dispatch_rs1_rdata;
     wire [`REG_DATA_WIDTH-1:0] dispatch_rs2_rdata;
 
+    // 新增 BHT 回写接口信号
+    wire bht_update_valid;  // BHT更新有效
+    wire [`INST_ADDR_WIDTH-1:0] bht_update_pc;  // BHT更新的PC
+    wire [`INST_ADDR_WIDTH-1:0] bht_update_target;
+    wire [  `BP_KIND_WIDTH-1:0] bht_update_kind;
+    wire bht_real_taken;  // 分支实际结果
+
     // 给dispatch和HDU的译码信息
     wire dis_is_pred_branch_o;
     wire inst_valid = (ctrl_stall_flag_o == 0);
@@ -321,13 +338,24 @@ module core_top (
 
     // IFU模块例化
     ifu u_ifu (
-        .clk              (clk),
-        .rst_n            (rst_n),
-        .jump_flag_i      (ctrl_jump_flag_o),
-        .jump_addr_i      (ctrl_jump_addr_o),
-        .stall_flag_i     (ctrl_stall_flag_o),
+        .clk         (clk),
+        .rst_n       (rst_n),
+        .jump_flag_i (ctrl_jump_flag_o),
+        .jump_addr_i (ctrl_jump_addr_o),
+        .stall_flag_i(ctrl_stall_flag_o),
+
+        // 连接 BHT 回写接口
+        .update_valid_i(bht_update_valid),
+        .update_pc_i   (bht_update_pc),
+        .update_target_i(bht_update_target),
+        .update_kind_i (bht_update_kind),
+        .real_taken_i  (bht_real_taken),
+        .update_ghr_i  (exu_update_ghr_o),
+
         .inst_o           (if_inst_o),
         .inst_addr_o      (if_inst_addr_o),
+        .pred_addr_o      (if_pred_addr_o),
+        .pred_ghr_o       (if_pred_ghr_o),
         .read_resp_error_o(ifu_read_resp_error_o),
         .is_pred_branch_o (if_is_pred_branch_o),    // 连接预测分支信号输出
         .inst_valid_o     (if_inst_valid_o),        // 添加指令有效信号输出
@@ -399,12 +427,16 @@ module core_top (
         .rst_n           (rst_n),
         .inst_i          (if_inst_o),
         .inst_addr_i     (if_inst_addr_o),
+        .pred_addr_i     (if_pred_addr_o),
+        .pred_ghr_i      (if_pred_ghr_o),
         .stall_flag_i    (ctrl_stall_flag_o),
-        .is_pred_branch_i(if_is_pred_branch_o),  // 连接预测分支信号输入
+        .is_pred_branch_i(if_is_pred_branch_o), // 连接预测分支信号输入
         .inst_valid_i    (if_inst_valid_o),      // 添加指令有效信号输入
 
         .csr_raddr_o     (idu_csr_raddr_o),
         .inst_addr_o     (idu_inst_addr_o),
+        .pred_addr_o     (idu_pred_addr_o),
+        .pred_ghr_o      (idu_pred_ghr_o),
         .reg_we_o        (idu_reg_we_o),
         .reg_waddr_o     (idu_reg_waddr_o),
         .reg1_raddr_o    (idu_reg1_raddr_o),
@@ -436,6 +468,8 @@ module core_top (
         .dec_info_bus_i  (idu_dec_info_bus_o),
         .dec_imm_i       (idu_dec_imm_o),
         .dec_pc_i        (idu_inst_addr_o),
+        .pred_addr_i     (idu_pred_addr_o),
+        .pred_ghr_i      (idu_pred_ghr_o),
         .inst_i          (idu_inst_o),
         .rs1_rdata_i     (regs_rdata1_o),
         .rs2_rdata_i     (regs_rdata2_o),
@@ -489,6 +523,8 @@ module core_top (
         .pipe_dec_imm_o     (dispatch_dec_imm_o),
         .pipe_dec_info_bus_o(dispatch_dec_info_bus_o),
         .pipe_inst_addr_o   (dispatch_inst_addr_o),
+        .pipe_pred_addr_o   (dispatch_pred_addr_o),
+        .pipe_pred_ghr_o    (dispatch_pred_ghr_o),
         .pipe_inst_o        (dispatch_inst_o),
         .pipe_rs1_rdata_o   (dispatch_rs1_rdata),
         .pipe_rs2_rdata_o   (dispatch_rs2_rdata),
@@ -510,6 +546,7 @@ module core_top (
         .bjp_op_bge_o         (dispatch_bjp_op_bge),
         .bjp_op_bgeu_o        (dispatch_bjp_op_bgeu),
         .bjp_op_jalr_o        (dispatch_bjp_op_jalr),
+        .bjp_kind_o           (dispatch_bjp_kind),
         .bjp_adder_result_o   (dispatch_bjp_adder_result),
         .bjp_next_pc_o        (dispatch_bjp_next_pc),
         .op1_eq_op2_o         (dispatch_op1_eq_op2),
@@ -621,6 +658,9 @@ module core_top (
         .bjp_op_bge_i         (dispatch_bjp_op_bge),
         .bjp_op_bgeu_i        (dispatch_bjp_op_bgeu),
         .bjp_op_jalr_i        (dispatch_bjp_op_jalr),
+        .bjp_kind_i           (dispatch_bjp_kind),
+        .pred_addr_i          (dispatch_pred_addr_o),
+        .pred_ghr_i           (dispatch_pred_ghr_o),
         .bjp_adder_result_i   (dispatch_bjp_adder_result),
         .bjp_next_pc_i        (dispatch_bjp_next_pc),
         .op1_eq_op2_i         (dispatch_op1_eq_op2),
@@ -723,6 +763,13 @@ module core_top (
         .exu_op_mret_o  (exu_mret_o),
 
         .misaligned_fetch_o(misaligned_fetch_o),  // misaligned fetch信号输出
+        // BHT回写接口连接
+        .update_valid_o(bht_update_valid),
+        .update_pc_o   (bht_update_pc),
+        .update_target_o(bht_update_target),
+        .update_kind_o (bht_update_kind),
+        .update_ghr_o  (exu_update_ghr_o),
+        .real_taken_o  (bht_real_taken),
         // 添加AXI-Lite接口连接
         .M_AXI_AWADDR      (M1_AXI_AWADDR),
         .M_AXI_AWPROT      (M1_AXI_AWPROT),

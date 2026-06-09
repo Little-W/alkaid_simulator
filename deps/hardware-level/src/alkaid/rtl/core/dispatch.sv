@@ -1,18 +1,18 @@
-/*         
+/*
  The MIT License (MIT)
 
  Copyright © 2025 Yusen Wang @yusen.w@qq.com
-                                                                         
+
  Permission is hereby granted, free of charge, to any person obtaining a copy
  of this software and associated documentation files (the "Software"), to deal
  in the Software without restriction, including without limitation the rights
  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
  copies of the Software, and to permit persons to whom the Software is
  furnished to do so, subject to the following conditions:
-                                                                         
+
  The above copyright notice and this permission notice shall be included in all
  copies or substantial portions of the Software.
-                                                                         
+
  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -39,6 +39,8 @@ module dispatch (
     input wire [  `DECINFO_WIDTH-1:0] dec_info_bus_i,
     input wire [ `REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire [`INST_ADDR_WIDTH-1:0] dec_pc_i,
+    input wire [`INST_ADDR_WIDTH-1:0] pred_addr_i,
+    input wire [`GHR_WIDTH-1:0] pred_ghr_i,
     input wire [`INST_DATA_WIDTH-1:0] inst_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs1_rdata_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs2_rdata_i,
@@ -85,6 +87,8 @@ module dispatch (
     // 向其他模块输出的额外信号
     output wire                        pipe_reg_we_o,
     output wire [ `REG_ADDR_WIDTH-1:0] pipe_reg_waddr_o,
+    output wire [`INST_ADDR_WIDTH-1:0] pipe_pred_addr_o,
+    output wire [`GHR_WIDTH-1:0] pipe_pred_ghr_o,
     output wire                        pipe_csr_we_o,
     output wire [ `BUS_ADDR_WIDTH-1:0] pipe_csr_waddr_o,
     output wire [ `BUS_ADDR_WIDTH-1:0] pipe_csr_raddr_o,
@@ -110,6 +114,7 @@ module dispatch (
     output wire        bjp_op_bge_o,
     output wire        bjp_op_bgeu_o,
     output wire        bjp_op_jalr_o,
+    output wire [  `BP_KIND_WIDTH-1:0] bjp_kind_o,
     output wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_o,
     output wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc_o,
     output wire        op1_eq_op2_o,
@@ -218,6 +223,7 @@ module dispatch (
     wire                        logic_bjp_op_bge;
     wire                        logic_bjp_op_bgeu;
     wire                        logic_bjp_op_jalr;
+    wire [  `BP_KIND_WIDTH-1:0] logic_bjp_kind;
     wire [`INST_ADDR_WIDTH-1:0] logic_bjp_adder_result;
     wire [`INST_ADDR_WIDTH-1:0] logic_bjp_next_pc;
     wire                        logic_op1_eq_op2;
@@ -273,7 +279,6 @@ module dispatch (
     wire                        logic_sys_op_ebreak;
     wire                        logic_sys_op_fence;
     wire                        logic_sys_op_dret;
-
     // 未对齐访存异常信号
     wire                        logic_misaligned_load;
     wire                        logic_misaligned_store;
@@ -349,6 +354,8 @@ module dispatch (
         .dec_info_bus_i(dec_info_bus_i),
         .dec_imm_i     (dec_imm_i),
         .dec_pc_i      (dec_pc_i),
+        .reg_waddr_i   (reg_waddr_i),
+        .reg1_raddr_i  (reg1_raddr_i),
         .rs1_rdata_i   (rs1_rdata_i),
         .rs2_rdata_i   (rs2_rdata_i),
         .mem_pass_op1_i(mem_pass_op1),
@@ -376,6 +383,7 @@ module dispatch (
         .bjp_op_bge_o         (logic_bjp_op_bge),
         .bjp_op_bgeu_o        (logic_bjp_op_bgeu),
         .bjp_op_jalr_o        (logic_bjp_op_jalr),
+        .bjp_kind_o           (logic_bjp_kind),
         .bjp_adder_result_o   (logic_bjp_adder_result),
         .bjp_next_pc_o        (logic_bjp_next_pc),
         .op1_eq_op2_o         (logic_op1_eq_op2),
@@ -446,6 +454,8 @@ module dispatch (
 
         .inst_valid_i(inst_valid_i),
         .inst_addr_i (dec_pc_i),
+        .pred_addr_i (pred_addr_i),
+        .pred_ghr_i  (pred_ghr_i),
         .inst_i      (inst_i),
         .commit_id_i (hdu_long_inst_id),
 
@@ -488,6 +498,7 @@ module dispatch (
         .bjp_op_bge_i         (logic_bjp_op_bge),
         .bjp_op_bgeu_i        (logic_bjp_op_bgeu),
         .bjp_op_jalr_i        (logic_bjp_op_jalr),
+        .bjp_kind_i           (logic_bjp_kind),
         .bjp_adder_result_i   (logic_bjp_adder_result),
         .bjp_next_pc_i        (logic_bjp_next_pc),
         .op1_eq_op2_i         (logic_op1_eq_op2),
@@ -556,6 +567,8 @@ module dispatch (
         // 额外的IDU信号输出
         .reg_we_o      (pipe_reg_we_o),
         .reg_waddr_o   (pipe_reg_waddr_o),
+        .pred_addr_o   (pipe_pred_addr_o),
+        .pred_ghr_o    (pipe_pred_ghr_o),
         .csr_we_o      (pipe_csr_we_o),
         .csr_waddr_o   (pipe_csr_waddr_o),
         .csr_raddr_o   (pipe_csr_raddr_o),
@@ -589,6 +602,7 @@ module dispatch (
         .bjp_op_bge_o         (bjp_op_bge_o),
         .bjp_op_bgeu_o        (bjp_op_bgeu_o),
         .bjp_op_jalr_o        (bjp_op_jalr_o),
+        .bjp_kind_o           (bjp_kind_o),
         .bjp_adder_result_o   (bjp_adder_result_o),
         .bjp_next_pc_o        (bjp_next_pc_o),
         .op1_eq_op2_o         (op1_eq_op2_o),

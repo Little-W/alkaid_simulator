@@ -150,6 +150,8 @@ module tb_top (
     reg  [`INST_ADDR_WIDTH-1:0] last_pc;  // 保留用于监测PC变化
     reg         test_summary_printed;
     real        ipc;
+    real        bp_dir_acc;
+    real        bp_full_acc;
 
     // 不再自己维护周期和指令计数，直接从CSR获取
     wire [31:0] current_instructions = csr_instret[31:0];
@@ -286,6 +288,12 @@ module tb_top (
             // 计算IPC - 使用CSR计数器
             ipc = (current_instructions > 0 && current_cycle > 0) ? 
                 (current_instructions * 1.0) / current_cycle : 0.0;
+            bp_dir_acc = (alkaid_soc_top_0.u_core.u_exu.u_bru.bp_total_cnt > 0) ?
+                         (alkaid_soc_top_0.u_core.u_exu.u_bru.bp_dir_hit_cnt * 1.0) /
+                             alkaid_soc_top_0.u_core.u_exu.u_bru.bp_total_cnt : 0.0;
+            bp_full_acc = (alkaid_soc_top_0.u_core.u_exu.u_bru.bp_total_cnt > 0) ?
+                          (alkaid_soc_top_0.u_core.u_exu.u_bru.bp_full_hit_cnt * 1.0) /
+                              alkaid_soc_top_0.u_core.u_exu.u_bru.bp_total_cnt : 0.0;
 
             $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
             $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
@@ -302,6 +310,14 @@ module tb_top (
             $display("~~~~~~~~~~Total instructions executed: %d ~~~~~~~~~~~~~",
                      current_instructions);
             $display("~~~~~~~~~~~~~~~~~~ IPC value: %.4f ~~~~~~~~~~~~~~~~~~", ipc);
+            $display("~~~~~~~~~~~~ Branch prediction stats ~~~~~~~~~~~~~~~~~~~");
+            $display("~BP_TOTAL: %0d  DIR_HIT: %0d  FULL_HIT: %0d ~~~~~~~~~~~~~",
+                     alkaid_soc_top_0.u_core.u_exu.u_bru.bp_total_cnt,
+                     alkaid_soc_top_0.u_core.u_exu.u_bru.bp_dir_hit_cnt,
+                     alkaid_soc_top_0.u_core.u_exu.u_bru.bp_full_hit_cnt);
+            $display("~BP_DIR_ACC: %.2f%%  BP_FULL_ACC: %.2f%% ~~~~~~~~~~~~~~",
+                     bp_dir_acc * 100.0,
+                     bp_full_acc * 100.0);
             $display("~~~~~~~~~~~~~~~The final x3 Reg value: %d ~~~~~~~~~~~~~", x3);
             $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
 

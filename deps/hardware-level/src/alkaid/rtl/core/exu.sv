@@ -1,18 +1,18 @@
-/*         
+/*
  The MIT License (MIT)
 
  Copyright © 2025 Yusen Wang @yusen.w@qq.com
-                                                                         
+
  Permission is hereby granted, free of charge, to any person obtaining a copy
  of this software and associated documentation files (the "Software"), to deal
  in the Software without restriction, including without limitation the rights
  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
  copies of the Software, and to permit persons to whom the Software is
  furnished to do so, subject to the following conditions:
-                                                                         
+
  The above copyright notice and this permission notice shall be included in all
  copies or substantial portions of the Software.
-                                                                         
+
  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -74,6 +74,9 @@ module exu (
     input wire        bjp_op_bge_i,
     input wire        bjp_op_bgeu_i,
     input wire        bjp_op_jalr_i,
+    input wire [  `BP_KIND_WIDTH-1:0] bjp_kind_i,
+    input wire [`INST_ADDR_WIDTH-1:0] pred_addr_i,
+    input wire [`GHR_WIDTH-1:0] pred_ghr_i,
     input wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_i,
     input wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc_i,
     input wire        op1_eq_op2_i,
@@ -187,6 +190,14 @@ module exu (
     output wire exu_op_ebreak_o,
     output wire exu_op_mret_o,
 
+    // BHT回写接口输出
+    output wire                        update_valid_o,  // 需要更新BHT
+    output wire [`INST_ADDR_WIDTH-1:0] update_pc_o,     // 被更新指令PC
+    output wire [`INST_ADDR_WIDTH-1:0] update_target_o, // 被更新目标地址
+    output wire [  `BP_KIND_WIDTH-1:0] update_kind_o,   // 被更新类型
+    output wire                        real_taken_o,    // 分支实际结果
+    output wire [`GHR_WIDTH-1:0]       update_ghr_o,     // 回写用GHR快照
+
     // misaligned_fetch信号输出
     output wire                     misaligned_fetch_o,
     // AXI-Lite接口
@@ -258,7 +269,15 @@ module exu (
     wire                        misaligned_fetch_bru;
     // wire misaligned_fetch_alu; // 目前ALU不产生该信号，仅作为输入
 
-    // 地址生成单元模块例化 
+    // BHT 回写相关信号
+    wire                        bru_update_valid;  // BHT 更新有效信号
+    wire [`INST_ADDR_WIDTH-1:0] bru_update_pc;  // BHT 更新的 PC
+    wire [`INST_ADDR_WIDTH-1:0] bru_update_target;
+    wire [  `BP_KIND_WIDTH-1:0] bru_update_kind;
+    wire [`GHR_WIDTH-1:0] bru_update_ghr;
+    wire                        bru_real_taken;  // 分支实际结果
+
+    // 地址生成单元模块例化
     exu_lsu #(
         .C_M_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
         .C_M_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
@@ -340,7 +359,9 @@ module exu (
 
     // 分支单元模块例化 - 使用从顶层接收的dispatch信号
     exu_bru u_bru (
+        .clk                  (clk),
         .rst_n                (rst_n),
+        .inst_addr_i          (inst_addr_i),
         .req_bjp_i            (req_bjp_i),
         .bjp_op_jal_i         (bjp_op_jal_i),
         .bjp_op_beq_i         (bjp_op_beq_i),
@@ -350,8 +371,10 @@ module exu (
         .bjp_op_bge_i         (bjp_op_bge_i),
         .bjp_op_bgeu_i        (bjp_op_bgeu_i),
         .bjp_op_jalr_i        (bjp_op_jalr_i),
+        .bjp_kind_i           (bjp_kind_i),
+        .pred_addr_i          (pred_addr_i),
+        .pred_ghr_i           (pred_ghr_i),
         .is_pred_branch_i     (is_pred_branch_i),       // 预测分支指令标志输入
-        // 信号
         .bjp_adder_result_i   (bjp_adder_result_i),
         .bjp_next_pc_i        (bjp_next_pc_i),
         .op1_eq_op2_i         (op1_eq_op2_i),
@@ -362,8 +385,14 @@ module exu (
         .int_addr_i           (int_addr_i),
         .jump_flag_o          (bru_jump_flag),
         .jump_addr_o          (bru_jump_addr),
+        .misaligned_fetch_o   (misaligned_fetch_bru),
         // 连接misaligned_fetch信号
-        .misaligned_fetch_o   (misaligned_fetch_bru)
+        .update_valid_o       (bru_update_valid),       // 连接回写有效信号
+        .update_pc_o          (bru_update_pc),          // 连接回写PC
+        .update_target_o      (bru_update_target),
+        .update_kind_o        (bru_update_kind),
+        .update_ghr_o         (bru_update_ghr),
+        .real_taken_o         (bru_real_taken)          // 连接实际跳转结果
     );
 
     // CSR处理单元模块例化
@@ -447,25 +476,29 @@ module exu (
     );
 
     assign mul_reg_wdata_o = mul_reg_wdata;
-    assign mul_reg_we_o = mul_reg_we;
+    assign mul_reg_we_o    = mul_reg_we;
     assign mul_reg_waddr_o = mul_reg_waddr;
     assign mul_commit_id_o = mul_commit_id;
 
     assign div_reg_wdata_o = div_reg_wdata;
-    assign div_reg_we_o = div_reg_we;
+    assign div_reg_we_o    = div_reg_we;
     assign div_reg_waddr_o = div_reg_waddr;
     assign div_commit_id_o = div_commit_id;
 
-    assign stall_flag_o = mul_stall_flag | div_stall_flag | alu_stall | csr_stall | mem_stall_o;
-    assign jump_flag_o = bru_jump_flag || int_jump_i;
-    assign jump_addr_o = int_jump_i ? int_addr_i : bru_jump_addr;
+    assign stall_flag_o    = mul_stall_flag | div_stall_flag | alu_stall | csr_stall | mem_stall_o;
+    assign jump_flag_o     = bru_jump_flag || int_jump_i;
+    assign jump_addr_o     = int_jump_i ? int_addr_i : bru_jump_addr;
 
     // 将SYS操作信号连接到输出
-    assign exu_op_ecall_o = sys_op_ecall_i;
+    assign exu_op_ecall_o  = sys_op_ecall_i;
     assign exu_op_ebreak_o = sys_op_ebreak_i;
-    assign exu_op_mret_o = sys_op_mret_i;
+    assign exu_op_mret_o   = sys_op_mret_i;
 
-    // misaligned_fetch信号输出
-    assign misaligned_fetch_o = misaligned_fetch_bru;
+    assign update_valid_o  = bru_update_valid;
+    assign update_pc_o     = bru_update_pc;
+    assign update_target_o = bru_update_target;
+    assign update_kind_o   = bru_update_kind;
+    assign update_ghr_o    = bru_update_ghr;
+    assign real_taken_o    = bru_real_taken;
 
 endmodule

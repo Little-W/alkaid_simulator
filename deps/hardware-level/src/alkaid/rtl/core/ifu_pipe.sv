@@ -1,18 +1,18 @@
-/*         
+/*
  The MIT License (MIT)
 
  Copyright © 2025 Yusen Wang @yusen.w@qq.com
-                                                                         
+
  Permission is hereby granted, free of charge, to any person obtaining a copy
  of this software and associated documentation files (the "Software"), to deal
  in the Software without restriction, including without limitation the rights
  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
  copies of the Software, and to permit persons to whom the Software is
  furnished to do so, subject to the following conditions:
-                                                                         
+
  The above copyright notice and this permission notice shall be included in all
  copies or substantial portions of the Software.
-                                                                         
+
  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -31,21 +31,25 @@ module ifu_pipe (
     input wire rst_n,
 
     input wire [`INST_DATA_WIDTH-1:0] inst_i,      // 指令内容
-    input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i, // 指令地址
+    input wire [`INST_ADDR_WIDTH-1:0] pred_addr_i, // 预测目标地址
+    input wire [`GHR_WIDTH-1:0] pred_ghr_i,        // 预测时GHR快照
+    input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,  // 指令地址
     input wire                        is_pred_branch_i, // 是否为预测分支指令
 
     input wire flush_flag_i,  // 流水线冲刷标志
-    input wire inst_valid_i,  // 指令有效信号
-    input wire stall_i,       // 保持信号，为1时触发器保持不更新
+    input wire inst_valid_i,   // 指令有效信号
+    input wire stall_i,        // 保持信号，为1时触发器保持不更新
 
     output wire [`INST_DATA_WIDTH-1:0] inst_o,      // 指令内容
+    output wire [`INST_ADDR_WIDTH-1:0] pred_addr_o, // 预测目标地址
+    output wire [`GHR_WIDTH-1:0] pred_ghr_o,       // 预测时GHR快照
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o, // 指令地址
     output wire                        is_pred_branch_o,  // 输出到ID/EXU的预测分支标志
     output wire                        inst_valid_o       // 输出指令有效信号
 );
 
     // 直接使用flush_flag_i，不再寄存
-    wire                        flush_en = flush_flag_i;
+    wire flush_en = flush_flag_i;
 
     // 在指令无效或冲刷信号有效时，选择填充0作为寄存器输入
     wire [`INST_DATA_WIDTH-1:0] inst_selected = (flush_en || !inst_valid_i) ? `INST_NOP : inst_i;
@@ -55,23 +59,41 @@ module ifu_pipe (
     gnrl_dfflr #(`INST_DATA_WIDTH) inst_ff (
         .clk  (clk),
         .rst_n(rst_n),
-        .lden (!stall_i),       // 当stall_i为1时不更新
+        .lden (!stall_i),
         .dnxt (inst_selected),
         .qout (inst_r)
     );
-
-    // 直接输出寄存器内容
     assign inst_o = inst_r;
 
-    wire [`INST_ADDR_WIDTH-1:0] inst_addr;
-    // 选择指令地址：如果需要冲刷水线则选择ZeroWord，否则选择输入地址
-    wire [`INST_ADDR_WIDTH-1:0] addr_selected = flush_en ? `ZeroWord : inst_addr_i;
+    // 直接输出预测目标，保留 PC 跟踪信息
+    wire [`INST_ADDR_WIDTH-1:0] pred_addr;
+    gnrl_dfflr #(`INST_ADDR_WIDTH) pred_addr_ff (
+        .clk  (clk),
+        .rst_n(rst_n),
+        .lden (!stall_i),
+        .dnxt (pred_addr_i),
+        .qout (pred_addr)
+    );
+    assign pred_addr_o = pred_addr;
 
+    // 保留预测时GHR快照
+    wire [`GHR_WIDTH-1:0] pred_ghr;
+    gnrl_dfflr #(`GHR_WIDTH) pred_ghr_ff (
+        .clk  (clk),
+        .rst_n(rst_n),
+        .lden (!stall_i),
+        .dnxt (pred_ghr_i),
+        .qout (pred_ghr)
+    );
+    assign pred_ghr_o = pred_ghr;
+
+    // 指令地址同样保留，避免 flush 将控制流元数据清零
+    wire [`INST_ADDR_WIDTH-1:0] inst_addr;
     gnrl_dfflr #(`INST_ADDR_WIDTH) inst_addr_ff (
         .clk  (clk),
         .rst_n(rst_n),
-        .lden (!stall_i),       // 当stall_i为1时不更新
-        .dnxt (addr_selected),
+        .lden (!stall_i),
+        .dnxt (inst_addr_i),
         .qout (inst_addr)
     );
     assign inst_addr_o = inst_addr;
@@ -81,7 +103,7 @@ module ifu_pipe (
     gnrl_dfflr #(1) is_pred_branch_ff (
         .clk  (clk),
         .rst_n(rst_n),
-        .lden (!stall_i),       // 当stall_i为1时不更新
+        .lden (!stall_i),
         .dnxt (flush_en ? 1'b0 : is_pred_branch_i),
         .qout (is_pred_branch_r)
     );
@@ -92,7 +114,7 @@ module ifu_pipe (
     gnrl_dfflr #(1) inst_valid_ff (
         .clk  (clk),
         .rst_n(rst_n),
-        .lden (!stall_i),       // 当stall_i为1时不更新
+        .lden (!stall_i),
         .dnxt (flush_en ? 1'b0 : inst_valid_i),
         .qout (inst_valid_r)
     );

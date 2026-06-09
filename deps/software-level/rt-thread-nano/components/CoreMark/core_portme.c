@@ -18,6 +18,7 @@ Original Author: Shay Gal-on
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <rtthread.h>
 #include "coremark.h"
 #include "utils.h"
@@ -40,6 +41,59 @@ Original Author: Shay Gal-on
 	volatile ee_s32 seed4_volatile=ITERATIONS;
 	volatile ee_s32 seed5_volatile=0;
 static CORE_TICKS t0, t1;
+/* Avoid the integer-second truncation in CoreMark's no-float report path. */
+static CORE_TICKS report_ticks;
+static int report_score_printed;
+
+static void print_fixed(const char *label, uint64_t whole, uint64_t remainder,
+	uint64_t divisor)
+{
+	uint64_t fraction = remainder * 1000000 / divisor;
+
+	rt_kprintf("%s%lu.%06lu\n", label, (unsigned long)whole,
+		(unsigned long)fraction);
+}
+
+void rt_fkprintf(const char *fmt, ...)
+{
+	char buffer[256];
+	va_list args;
+
+	va_start(args, fmt);
+	if (strcmp(fmt, "Total ticks      : %lu\n") == 0)
+	{
+		report_ticks = (CORE_TICKS)va_arg(args, unsigned long);
+		rt_kprintf("Total ticks      : %lu\n", (unsigned long)report_ticks);
+		va_end(args);
+		return;
+	}
+#if !HAS_FLOAT
+	if ((strcmp(fmt, "Total time (secs): %d\n") == 0) && report_ticks)
+	{
+		(void)va_arg(args, int);
+		print_fixed("Total time (secs): ", report_ticks / CPU_FREQ_HZ,
+			report_ticks % CPU_FREQ_HZ, CPU_FREQ_HZ);
+		va_end(args);
+		return;
+	}
+	if ((strcmp(fmt, "Iterations/Sec   : %d\n") == 0) && report_ticks)
+	{
+		uint64_t iterations = (uint64_t)default_num_contexts
+			* (uint64_t)seed4_volatile;
+		uint64_t cycles = iterations * CPU_FREQ_HZ;
+
+		(void)va_arg(args, int);
+		print_fixed("Iterations/Sec   : ", cycles / report_ticks,
+			cycles % report_ticks, report_ticks);
+		report_score_printed = 1;
+		va_end(args);
+		return;
+	}
+#endif
+	rt_vsnprintf(buffer, sizeof(buffer), fmt, args);
+	va_end(args);
+	rt_kprintf("%s", buffer);
+}
 
 
 /* Function : start_time
@@ -94,7 +148,10 @@ ee_u32 default_num_contexts=1;
 */
 void portable_init(core_portable *p, int *argc, char *argv[])
 {
+	report_ticks = 0;
+	report_score_printed = 0;
 	ee_printf("Benchmark started, please make sure it runs for at least 10s.\n\n");
+	ee_printf("CPU Frequency    : %lu Hz\n", (unsigned long)CPU_FREQ_HZ);
 	if (sizeof(ee_ptr_int) != sizeof(ee_u8 *)) {
 		ee_printf("ERROR! Please define ee_ptr_int to a type that holds a pointer!\n");
 	}
@@ -108,5 +165,20 @@ void portable_init(core_portable *p, int *argc, char *argv[])
 */
 void portable_fini(core_portable *p)
 {
+#if !HAS_FLOAT
+	if (report_ticks)
+	{
+		uint64_t iterations = (uint64_t)default_num_contexts
+			* (uint64_t)seed4_volatile;
+		uint64_t cycles = iterations * CPU_FREQ_HZ;
+		uint64_t coremark_per_mhz = iterations * 1000000;
+
+		if (!report_score_printed)
+			print_fixed("Iterations/Sec   : ", cycles / report_ticks,
+				cycles % report_ticks, report_ticks);
+		print_fixed("CoreMark/MHz     : ", coremark_per_mhz / report_ticks,
+			coremark_per_mhz % report_ticks, report_ticks);
+	}
+#endif
 	p->portable_id=0;
 }
