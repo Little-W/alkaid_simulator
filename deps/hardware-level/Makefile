@@ -47,7 +47,7 @@ SIM_OPTIONS   += +define+ENABLE_UART_SIM
 endif
 endif
 ifeq ($(TRUE_SIM_TOOL),iverilog)
-SIM_OPTIONS   := -o vvp.exec -I "${VSRC_DIR}/core/" -I "${VSRC_DIR}/perips/" -I "${VSRC_DIR}/perips/apb_i2c/" -D DISABLE_SV_ASSERTION=1 -g2005-sv
+SIM_OPTIONS   := -o vvp.exec -s tb_top -I "${VSRC_DIR}/core/" -I "${VSRC_DIR}/perips/" -I "${VSRC_DIR}/perips/apb_i2c/" -D DISABLE_SV_ASSERTION=1 -g2005-sv
 SIM_OPTIONS   += ${SIM_OPTIONS_COMMON}
 ifeq ($(ENABLE_UART_SIM),1)
 SIM_OPTIONS   += -D ENABLE_UART_SIM
@@ -154,10 +154,10 @@ SIM_EXEC      := ${VCS_DIR}/simv +ntb_random_seed_automatic
 endif
 ifeq ($(TRUE_SIM_TOOL),iverilog)
 CPU_EXEC_DIR := ${BUILD_DIR}/alkaid_exec_iverilog
-SIM_EXEC      := ${IVERILOG_DIR}/vvp ${CPU_EXEC_DIR}/vvp.exec -lxt2
+SIM_EXEC      := ${IVERILOG_DIR}/vvp ${CPU_EXEC_DIR}/vvp.exec
 SIM_TOOL_EXEC := ${IVERILOG_DIR}/iverilog
 SIM_CMD := ${SIM_EXEC} +dumpwave=${DUMPWAVE} +itcm_init=${PROGRAM} ${TEST_PLUSARGS} 2>&1 | tee ${SIM_OUT_DIR}/run.log
-TEST_CMD := mkdir -p ${TEST_RUNDIR} && cd ${TEST_RUNDIR} && ${SIM_EXEC} +dumpwave=${DUMPWAVE} +itcm_init=${TEST_PROGRAM} ${TEST_PLUSARGS} 2>&1 | tee ${TEST_NAME}.log
+TEST_CMD := ${SIM_EXEC} +dumpwave=${DUMPWAVE} +itcm_init=${TEST_PROGRAM} ${TEST_PLUSARGS} 2>&1 | tee ${TEST_NAME}.log
 EXEC_POST_PROC := @cp -f ${BUILD_DIR}/vvp.exec ${CPU_EXEC_DIR}
 
 ifeq ($(wildcard $(IVERILOG_DIR)),)
@@ -364,4 +364,3 @@ debug_gdb:
 	${GDB} -ex "set remotetimeout 14000" -ex "target extended-remote localhost:3333"  -ex "info reg" ${PROGRAM}.elf
 
 .PHONY: run
-

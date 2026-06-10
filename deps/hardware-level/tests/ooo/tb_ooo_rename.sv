@@ -21,6 +21,7 @@ module tb_ooo_rename;
 
     ooo_rename dut (
         .clk(clk), .rst_n(rst_n), .flush_i(flush), .rename_accept_i(1'b1),
+        .sync_valid_i(1'b0), .sync_arch_i(5'b0), .sync_phys_o(),
         .rename_valid0_i(v0), .src1_arch0_i(s1a0), .src2_arch0_i(s2a0),
         .src1_used0_i(s1u0), .src2_used0_i(s2u0),
         .dst_arch0_i(da0), .dst_we0_i(dwen0),

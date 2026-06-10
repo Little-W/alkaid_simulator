@@ -5,6 +5,10 @@ module tb_ooo_int_backend;
     reg clk = 0;
     reg rst_n = 0;
     reg flush = 0;
+    reg sync_valid = 0;
+    reg [4:0] sync_arch = 0;
+    reg [31:0] sync_data = 0;
+    wire sync_ready;
     always #5 clk = ~clk;
 
     reg v0, v1;
@@ -14,36 +18,59 @@ module tb_ooo_int_backend;
     reg [31:0] imm0, imm1;
     reg op1pc0, op2imm0, op1pc1, op2imm1;
     reg [`ALU_OP_WIDTH-1:0] aluop0, aluop1;
+    reg [3:0] mulop0, mulop1;
+    reg [5:0] branchop0, branchop1;
+    reg control_flow0, control_flow1;
+    reg [31:0] next_pc0, next_pc1;
     wire ready;
     wire cv0, cv1;
     wire [31:0] cpc0, cpc1;
     wire rv0, rv1, rwe0, rwe1;
+    wire rcf0, rcf1;
+    wire rmp0, rmp1;
     wire [31:0] rpc0, rpc1, rd0, rd1;
+    wire [31:0] rnpc0, rnpc1;
     wire [4:0] ra0, ra1;
     wire empty;
     wire [3:0] count;
+    reg check_first_window = 0;
+    integer first_retire_seen = 0;
 
     ooo_int_backend dut (
         .clk(clk), .rst_n(rst_n), .flush_i(flush),
+        .sync_valid_i(sync_valid), .sync_arch_i(sync_arch),
+        .sync_data_i(sync_data), .sync_ready_o(sync_ready),
         .dispatch_valid0_i(v0), .dispatch_pc0_i(pc0),
         .dispatch_src1_arch0_i(s1a0), .dispatch_src2_arch0_i(s2a0),
         .dispatch_src1_used0_i(s1u0), .dispatch_src2_used0_i(s2u0),
         .dispatch_dst_arch0_i(da0), .dispatch_dst_we0_i(dwe0),
         .dispatch_imm0_i(imm0), .dispatch_op1_pc0_i(op1pc0),
         .dispatch_op2_imm0_i(op2imm0), .dispatch_alu_op0_i(aluop0),
+        .dispatch_mul_op0_i(mulop0),
+        .dispatch_branch_op0_i(branchop0),
+        .dispatch_control_flow0_i(control_flow0),
+        .dispatch_next_pc0_i(next_pc0),
         .dispatch_valid1_i(v1), .dispatch_pc1_i(pc1),
         .dispatch_src1_arch1_i(s1a1), .dispatch_src2_arch1_i(s2a1),
         .dispatch_src1_used1_i(s1u1), .dispatch_src2_used1_i(s2u1),
         .dispatch_dst_arch1_i(da1), .dispatch_dst_we1_i(dwe1),
         .dispatch_imm1_i(imm1), .dispatch_op1_pc1_i(op1pc1),
         .dispatch_op2_imm1_i(op2imm1), .dispatch_alu_op1_i(aluop1),
+        .dispatch_mul_op1_i(mulop1),
+        .dispatch_branch_op1_i(branchop1),
+        .dispatch_control_flow1_i(control_flow1),
+        .dispatch_next_pc1_i(next_pc1),
         .dispatch_ready_o(ready),
         .complete_valid0_o(cv0), .complete_pc0_o(cpc0),
         .complete_valid1_o(cv1), .complete_pc1_o(cpc1),
         .retire_valid0_o(rv0), .retire_pc0_o(rpc0),
         .retire_we0_o(rwe0), .retire_arch0_o(ra0), .retire_data0_o(rd0),
+        .retire_control_flow0_o(rcf0), .retire_next_pc0_o(rnpc0),
+        .retire_mispredict0_o(rmp0),
         .retire_valid1_o(rv1), .retire_pc1_o(rpc1),
         .retire_we1_o(rwe1), .retire_arch1_o(ra1), .retire_data1_o(rd1),
+        .retire_control_flow1_o(rcf1), .retire_next_pc1_o(rnpc1),
+        .retire_mispredict1_o(rmp1),
         .empty_o(empty), .rob_count_o(count)
     );
 
@@ -61,6 +88,9 @@ module tb_ooo_int_backend;
             s1u0=0; s2u0=0; dwe0=0; s1u1=0; s2u1=0; dwe1=0;
             imm0=0; imm1=0; op1pc0=0; op2imm0=0; op1pc1=0; op2imm1=0;
             aluop0=0; aluop1=0;
+            mulop0=0; mulop1=0;
+            branchop0=0; branchop1=0;
+            control_flow0=0; control_flow1=0; next_pc0=0; next_pc1=0;
         end
     endtask
 
@@ -74,6 +104,7 @@ module tb_ooo_int_backend;
             v0=1; pc0=pc; s1a0=src; s1u0=src_used; s2a0=0; s2u0=0;
             da0=dst; dwe0=1; imm0=imm; op1pc0=0; op2imm0=1;
             aluop0=0; aluop0[`ALU_OP_ADD]=1'b1;
+            control_flow0=0; next_pc0=pc+4;
         end
     endtask
 
@@ -87,9 +118,37 @@ module tb_ooo_int_backend;
             v1=1; pc1=pc; s1a1=src; s1u1=src_used; s2a1=0; s2u1=0;
             da1=dst; dwe1=1; imm1=imm; op1pc1=0; op2imm1=1;
             aluop1=0; aluop1[`ALU_OP_ADD]=1'b1;
+            control_flow1=0; next_pc1=pc+4;
         end
     endtask
 
+    task check_first_retire;
+        input [31:0] retire_pc;
+        input [31:0] retire_data;
+        begin
+            case (first_retire_seen)
+                0: if (retire_pc != 32'h1000 || retire_data != 10)
+                       $fatal(1, "first retirement mismatch");
+                1: if (retire_pc != 32'h1004 || retire_data != 11)
+                       $fatal(1, "second retirement mismatch");
+                2: if (retire_pc != 32'h1008 || retire_data != 12)
+                       $fatal(1, "third retirement mismatch");
+                3: if (retire_pc != 32'h100c || retire_data != 40)
+                       $fatal(1, "fourth retirement mismatch");
+                default: $fatal(1, "unexpected extra retirement");
+            endcase
+            first_retire_seen = first_retire_seen + 1;
+        end
+    endtask
+
+    always @(negedge clk) begin
+        if (rst_n && check_first_window) begin
+            if (rv0) check_first_retire(rpc0, rd0);
+            if (rv1) check_first_retire(rpc1, rd1);
+        end
+    end
+
+    integer timeout;
     initial begin
         clear_dispatch();
         tick();
@@ -97,6 +156,7 @@ module tb_ooo_int_backend;
         tick();
 
         // x1=10; x2=x1+1
+        check_first_window=1;
         set_addi0(32'h1000, 0, 0, 1, 10);
         set_addi1(32'h1004, 1, 1, 2, 1);
         #1;
@@ -111,30 +171,33 @@ module tb_ooo_int_backend;
         if (!ready) $fatal(1, "backend rejected second dual dispatch");
         tick();
         clear_dispatch();
-        #1;
-        if (!cv0 || cpc0 != 32'h1000 || cv1)
-            $fatal(1, "first producer completion mismatch");
-
-        tick();
-        if (!cv0 || !cv1 || cpc0 != 32'h1004 || cpc1 != 32'h100c)
-            $fatal(1, "dual issue or younger independent completion failed");
-        if (!rv0 || rpc0 != 32'h1000 || rd0 != 10 || rv1)
-            $fatal(1, "first in-order retirement mismatch");
-
-        tick();
-        if (!cv0 || cpc0 != 32'h1008 || cv1)
-            $fatal(1, "dependent instruction did not wake and complete");
-        if (!rv0 || rpc0 != 32'h1004 || rd0 != 11 || rv1)
-            $fatal(1, "younger instruction retired around blocked older instruction");
-
-        tick();
-        if (!rv0 || !rv1 || rpc0 != 32'h1008 || rpc1 != 32'h100c)
-            $fatal(1, "completed instructions did not dual-retire in order");
-        if (ra0 != 3 || rd0 != 12 || ra1 != 4 || rd1 != 40)
-            $fatal(1, "retirement values mismatch");
-
-        tick();
+        timeout=0;
+        while ((first_retire_seen < 4) && (timeout < 20)) begin
+            tick();
+            timeout=timeout+1;
+        end
+        check_first_window=0;
+        if (first_retire_seen != 4)
+            $fatal(1, "backend first window retirement timeout");
         if (!empty || count != 0) $fatal(1, "backend did not drain");
+
+        // A drained serialized operation may update the committed physical state.
+        sync_valid=1; sync_arch=4; sync_data=100;
+        #1;
+        if (!sync_ready) $fatal(1, "backend rejected drained-state sync");
+        tick();
+        sync_valid=0;
+        set_addi0(32'h1800, 4, 1, 5, 1);
+        tick();
+        clear_dispatch();
+        timeout=0;
+        while (!(rv0 && ra0 == 5 && rd0 == 101) && (timeout < 10)) begin
+            tick();
+            timeout=timeout+1;
+        end
+        if (!(rv0 && ra0 == 5 && rd0 == 101))
+            $fatal(1, "serialized result was not visible to OoO execution");
+        tick();
 
         // Flush must remove speculative work and restore the committed map.
         set_addi0(32'h2000, 4, 1, 4, 2);

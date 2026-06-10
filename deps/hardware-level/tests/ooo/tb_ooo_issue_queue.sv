@@ -13,6 +13,7 @@ module tb_ooo_issue_queue;
     reg [3:0] dr0, dr1;
     reg [4:0] df0, df1;
     reg [P-1:0] dpayload0, dpayload1;
+    reg bypass0, bypass1;
     wire dready;
     reg wv0, wv1;
     reg [5:0] wd0, wd1;
@@ -23,9 +24,11 @@ module tb_ooo_issue_queue;
     wire [3:0] ir0, ir1;
     wire [4:0] iof0, iof1;
     wire [P-1:0] ip0, ip1;
+    wire empty;
 
     ooo_issue_queue #(.PAYLOAD_WIDTH(P)) dut (
         .clk(clk), .rst_n(rst_n), .flush_i(flush), .dispatch_accept_i(1'b1),
+        .dispatch_bypass0_i(bypass0), .dispatch_bypass1_i(bypass1),
         .dispatch_valid0_i(dv0), .dispatch_src1_0_i(ds10), .dispatch_src2_0_i(ds20),
         .dispatch_src1_ready0_i(ds1r0), .dispatch_src2_ready0_i(ds2r0),
         .dispatch_dst0_i(dd0), .dispatch_rob_tag0_i(dr0),
@@ -44,7 +47,7 @@ module tb_ooo_issue_queue;
         .issue_accept1_i(ia1), .issue_fu_mask1_i(if1),
         .issue_valid1_o(iv1), .issue_src1_1_o(is11), .issue_src2_1_o(is21),
         .issue_dst1_o(id1), .issue_rob_tag1_o(ir1), .issue_fu_mask1_o(iof1),
-        .issue_payload1_o(ip1)
+        .issue_payload1_o(ip1), .empty_o(empty)
     );
 
     task tick;
@@ -59,6 +62,7 @@ module tb_ooo_issue_queue;
             dv0=0; dv1=0; ds10=0; ds20=0; dd0=0; ds11=0; ds21=0; dd1=0;
             ds1r0=0; ds2r0=0; ds1r1=0; ds2r1=0; dr0=0; dr1=0; df0=0; df1=0;
             dpayload0=0; dpayload1=0;
+            bypass0=0; bypass1=0;
         end
     endtask
 
@@ -88,6 +92,23 @@ module tb_ooo_issue_queue;
         tick();
         wv0=0;
 
+        // A younger ready instruction must bypass an older blocked one.
+        dv0=1; ds10=40; ds1r0=0; ds2r0=1; dd0=36; dr0=2; df0=1; dpayload0=32'hE;
+        dv1=1; ds1r1=1; ds2r1=1; dd1=37; dr1=3; df1=1; dpayload1=32'hF;
+        tick();
+        clear_dispatch();
+        #1;
+        if (!iv0 || ip0 != 32'hF || iv1)
+            $fatal(1, "younger ready op did not bypass blocked older op");
+        tick();
+
+        wv0=1; wd0=40;
+        #1;
+        if (!iv0 || ip0 != 32'hE)
+            $fatal(1, "bypassed older op did not issue after wakeup");
+        tick();
+        wv0=0;
+
         dv0=1; ds1r0=1; ds2r0=1; dd0=34; dr0=2; df0=1; dpayload0=32'hC;
         dv1=1; ds1r1=1; ds2r1=1; dd1=35; dr1=3; df1=1; dpayload1=32'hD;
         tick();
@@ -100,6 +121,16 @@ module tb_ooo_issue_queue;
         tick();
         flush=0;
         if (iv0 || iv1) $fatal(1, "IQ flush failed");
+
+        dv0=1; ds1r0=1; ds2r0=1; dd0=36; dr0=4; df0=1;
+        dpayload0=32'hE; bypass0=1;
+        #1;
+        if (!dready || !empty) $fatal(1, "IQ bypass readiness mismatch");
+        tick();
+        clear_dispatch();
+        #1;
+        if (!empty || iv0 || iv1)
+            $fatal(1, "IQ retained a directly issued uop");
 
         $display("tb_ooo_issue_queue: PASS");
         $finish;

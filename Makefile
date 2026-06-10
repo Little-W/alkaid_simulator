@@ -257,12 +257,12 @@ coremark: alkaid_no_timeout
 	@echo '' >> ${BUILD_DIR}/coremark_tmp/Makefile
 	@echo 'include coremark.mk' >> ${BUILD_DIR}/coremark_tmp/Makefile
 	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp C_SRC_DIR=${SIM_ROOT_DIR}/deps/software-level/test/coremark BUILD_DIR=${BUILD_DIR}/coremark_tmp -C ${BUILD_DIR}/coremark_tmp
-	@echo "Splitting coremark.verilog for ITCM/DTCM..."
-	@if [ -e ${BUILD_DIR}/coremark_tmp/main.verilog ]; then \
-		${SIM_ROOT_DIR}/deps/tools/split_memory.sh ${BUILD_DIR}/coremark_tmp/coremark.verilog; \
+	@echo "Checking CoreMark ITCM/DTCM image..."
+	@if [ -e ${BUILD_DIR}/coremark_tmp/main.verilog ] && [ ! -e ${BUILD_DIR}/coremark_tmp/main_itcm.verilog ]; then \
+		${SIM_ROOT_DIR}/deps/tools/split_memory.sh ${BUILD_DIR}/coremark_tmp/main.verilog; \
 		echo "Memory splitting completed"; \
 	else \
-		echo "coremark.verilog not found, skip memory split"; \
+		echo "CoreMark memory image already split, skip memory split"; \
 	fi
 	@echo "------ Running coremark simulation ------"
 	@mkdir -p ${BUILD_DIR}

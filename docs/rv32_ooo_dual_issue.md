@@ -2,90 +2,110 @@
 
 ## Goal
 
-Replace the RV32 single-issue back end on `main` with a two-wide
-out-of-order engine while retaining the existing static backward-taken
-branch predictor and the SoC interfaces.
+Replace the RV32 single-issue pipeline on `main` with a two-wide
+out-of-order integer core while preserving the existing SoC interfaces,
+precise architectural state, and static branch prediction policy.
 
 ## References Studied
 
-- [RSD](https://github.com/rsd-devel/RSD), commit `7b65f6b`: a SystemVerilog
-  RV32 out-of-order superscalar core. The implementation informed the split
-  between rename, active-list/ROB, issue queue, wakeup/select, and recovery.
+- [RSD](https://github.com/rsd-devel/RSD), commit `7b65f6b`: the separation
+  between rename, active list/ROB, issue queue, wakeup/select, and recovery.
 - [BOOM rename documentation](https://docs.boom-core.org/en/latest/sections/rename-stage.html),
-  source commit `af3023c`: physical-register map table, committed map table,
-  busy table, free list, stale destination handling, and same-bundle rename
-  bypass.
+  source commit `af3023c`: physical-register maps, committed maps, busy
+  tracking, stale destinations, and same-bundle rename bypass.
 - [BOOM ROB documentation](https://docs.boom-core.org/en/latest/sections/reorder-buffer.html):
-  in-order retirement, completion bits, and precise recovery.
+  in-order retirement, completion tracking, and precise recovery.
 - [BOOM issue-unit documentation](https://docs.boom-core.org/en/latest/sections/issue-units.html):
-  operand wakeup and age-prioritized issue selection.
+  operand wakeup and age-prioritized selection.
 
 The repository's historical `chaobiaoliang-new_waw-dev` branch was also
-reviewed. It contains useful two-lane fetch/decode and completion-ID ideas,
-but it does not implement physical register renaming or a precise ROB and
-therefore is not used as the OoO base.
+reviewed. It has useful two-lane fetch/decode and completion-ID ideas, but
+does not provide physical register renaming or a precise ROB.
 
-## Initial Microarchitecture
+## Integrated Microarchitecture
 
 | Property | Value |
 | --- | --- |
-| Decode / rename / dispatch width | 2 |
-| Integer issue width | 2 |
-| Commit width | 2 |
+| Fetch / decode / rename / dispatch width | 2 |
+| Integer issue / completion / retirement width | 2 |
 | Physical integer registers | 40 |
-| ROB entries | 8 |
-| Unified issue queue entries | 8 |
-| Branch prediction | Existing static backward-taken predictor |
+| ROB entries | 8, generation tagged |
+| Unified integer issue queue entries | 8, age prioritized |
+| Instruction cache | 256-entry direct mapped, 8 outstanding reads |
+| Fetch queue | 4-entry fall-through, dual input/output |
+| Branch prediction | Static backward-taken plus direct JAL target |
 
-The first integration stage serializes memory, CSR, system, and control-flow
-operations. Integer ALU and multiply/divide operations may execute out of
-order and issue two per cycle when operands and functional units are ready.
-This preserves precise side effects while the LSU and branch recovery paths
-are converted.
+`core_top.sv` now instantiates the integrated out-of-order pipeline.
+The former core is retained as `core_top_inorder.sv` for reference.
 
-## Required Invariants
+The out-of-order path handles integer ALU operations, NOPs, multiply
+operations, aligned direct JALs, and aligned conditional branches.
+Two ready independent operations can issue and complete in one cycle.
+
+Loads, stores, division, JALR, CSR, fence, and system operations use a
+serialized executor after all older out-of-order work has retired. The
+serialized executor has independent AXI-Lite load/store state machines and
+supports split cross-word misaligned accesses. It may start in the cycle
+that the final older ROB entries retire, avoiding an unnecessary empty
+cycle.
+
+## Front End
+
+The nonblocking IFU can emit two sequential instructions each cycle and
+keeps a 64-byte prefetch window. The fall-through fetch queue forms its
+outputs from queued entries followed by same-cycle IFU inputs, so an empty
+queue does not impose a fill bubble.
+
+Static prediction redirects fetch for backward conditional branches and
+direct JALs. Conditional branches execute out of order. At retirement, the
+ROB compares the actual next PC with the predicted next PC. A mismatch
+flushes the speculative backend and fetch queue, restores the committed
+rename map, and redirects the IFU. `fence.i` invalidates the instruction
+cache and discards stale outstanding fetch responses.
+
+## Precise State And Recovery
 
 1. Physical register zero is never allocated and always reads as zero.
-2. Lane 1 observes lane 0's rename-map update for same-cycle RAW and WAW
+2. Lane 1 observes lane 0's same-cycle map update for RAW and WAW
    dependencies.
-3. A stale physical destination is freed only when its replacing instruction
-   retires.
+3. A stale physical destination is freed only when its replacement retires.
 4. Issue requires every used source operand to be ready.
-5. Completion may occur out of order, but retirement is consecutive from the
-   ROB head.
+5. Completion may occur out of order, but retirement is consecutive from
+   the ROB head.
 6. A flush restores the speculative map from the committed map and rebuilds
    the free list from committed mappings.
-7. Stores, CSR writes, traps, and interrupts become architecturally visible
-   only at retirement.
+7. Serialized side effects begin only after all older work is retired.
+8. Traps, interrupts, branch events, and `minstret` updates observe
+   retirement order.
 
-## Implementation Sequence
+The CLINT flushes the pipeline as soon as an exception or interrupt event is
+accepted and holds it until the final registered CSR write has been
+consumed. The CSR retirement counter accepts a two-bit retirement count and
+handles low-word overflow into `minstret[h]`.
 
-1. Land and unit-test rename, PRF, issue queue, and ROB. **Complete.**
-2. Add two-instruction fetch buffering and dual decode.
-3. Replace the current HDU/dispatch path with rename, ROB allocation, and
-   issue-queue dispatch.
-4. Add two integer execution lanes and physical-register wakeup/writeback.
-5. Route retirement to the architectural/debug/CLINT-visible state.
-6. Integrate serialized LSU/CSR/control flow, then relax serialization where
-   precise recovery has been verified.
-7. Run ISA regression, directed OoO tests, CoreMark, and compare committed
-   instruction traces against the baseline.
+## Verification
 
-## Implemented Foundation
+- 11/11 directed out-of-order unit and integration tests pass.
+- The issue-queue test demonstrates a younger ready operation bypassing an
+  older blocked operation.
+- The backend tests cover same-bundle RAW/WAW, dual issue, out-of-order
+  completion, ordered retirement, and flush recovery.
+- Verilator lint passes for both `ooo_hybrid_pipeline` and `core_top`; no
+  combinational-loop (`UNOPTFLAT`) warning remains.
+- RISC-V ISA regression passes 66/66 tests:
+  - `rv32ui`: 42/42
+  - `rv32um`: 8/8
+  - `rv32mi`: 16/16
+- Representative pure-integer tests exceed the previous approximately
+  0.9-IPC single-issue result:
+  - `rv32ui-p-add`: 513 instructions / 536 cycles, IPC 0.9571
+  - `rv32um-p-mul`: 507 instructions / 530 cycles, IPC 0.9566
+- The official 10,000-iteration CoreMark run and a generated 100-iteration
+  smoke image both entered the benchmark without functional errors, but did
+  not finish within the available Icarus simulation time. No CoreMark score
+  is claimed.
 
-The first implementation milestone includes:
-
-- Two-wide physical-register rename with committed-map recovery.
-- Four-read/two-write physical register file with writeback bypass.
-- Eight-entry age-prioritized issue queue with two wakeup and issue ports.
-- Eight-entry generation-tagged ROB with out-of-order completion, result
-  storage, and two-wide in-order retirement.
-- Two pipelined integer ALUs connected through an integrated OoO back end.
-- Directed tests that demonstrate same-bundle RAW/WAW handling, dual issue,
-  younger-independent completion ahead of an older blocked instruction,
-  ordered retirement, and flush recovery.
-
-The integrated integer back end is intentionally a staging boundary. It is
-not yet the processor top: fetch/decode, branch recovery, LSU, CSR, traps, and
-the SoC-visible retirement path still need to be connected before the core is
-complete.
+Memory-, CSR-, division-, and recovery-heavy workloads remain constrained
+by the serialized execution path. Moving those classes into speculative
+queues is the next major performance step; doing so requires retirement-time
+store visibility and equivalent precise recovery guarantees.

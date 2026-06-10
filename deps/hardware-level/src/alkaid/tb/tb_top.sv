@@ -44,11 +44,11 @@ module tb_top ();
     always #10 clk = ~clk;
 
     // 通用寄存器访问 - 仅用于错误信息显示
-    wire    [   31:0] x3 = alkaid_soc_top_0.u_core.u_gpr.regs[3];
+    wire    [   31:0] x3 = alkaid_soc_top_0.u_core.u_pipeline.u_gpr.regs[3];
     // 添加通用寄存器监控 - 用于结果判断
-    wire    [   31:0] pc = alkaid_soc_top_0.u_core.u_dispatch.pipe_inst_addr_o;
+    wire    [   31:0] pc = alkaid_soc_top_0.u_core.debug_commit_pc;
     wire    [   31:0] csr_cycle = alkaid_soc_top_0.u_core.u_csr.mcycle[31:0];
-    wire    [   31:0] csr_cycleh = alkaid_soc_top_0.u_core.u_csr.mcycle[63:32];
+    wire    [   31:0] csr_cycleh = alkaid_soc_top_0.u_core.u_csr.mcycleh[31:0];
     wire    [   31:0] csr_instret = alkaid_soc_top_0.u_core.u_csr.minstret[31:0];
     wire    [   63:0] cycle = {csr_cycleh, csr_cycle};
     wire    [  10:0] irq_sources = alkaid_soc_top_0.u_plic.irq_sources;
@@ -152,6 +152,29 @@ module tb_top ();
                 $display("PC stuck detection: PC has not changed for 100 cycles,");
                 $display("simulation terminated!");
                 $display("PC value when stuck: 0x%08x", pc_last);
+                $display("queue: count=%0d head_pc=0x%08x head_inst=0x%08x",
+                         alkaid_soc_top_0.u_core.u_pipeline.queue_count,
+                         alkaid_soc_top_0.u_core.u_pipeline.queue_pc0,
+                         alkaid_soc_top_0.u_core.u_pipeline.queue_inst0);
+                $display("pipeline: backend_empty=%b pending_sync=%b serial_state=%0d",
+                         alkaid_soc_top_0.u_core.u_pipeline.backend_empty_o,
+                         alkaid_soc_top_0.u_core.u_pipeline.pending_sync_valid,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_serial_exec.state);
+                $display("M1 AXI: aw=%b/%b addr=0x%08x w=%b/%b b=%b/%b ar=%b/%b r=%b/%b",
+                         alkaid_soc_top_0.M1_AXI_AWVALID,
+                         alkaid_soc_top_0.M1_AXI_AWREADY,
+                         alkaid_soc_top_0.M1_AXI_AWADDR,
+                         alkaid_soc_top_0.M1_AXI_WVALID,
+                         alkaid_soc_top_0.M1_AXI_WREADY,
+                         alkaid_soc_top_0.M1_AXI_BVALID,
+                         alkaid_soc_top_0.M1_AXI_BREADY,
+                         alkaid_soc_top_0.M1_AXI_ARVALID,
+                         alkaid_soc_top_0.M1_AXI_ARREADY,
+                         alkaid_soc_top_0.M1_AXI_RVALID,
+                         alkaid_soc_top_0.M1_AXI_RREADY);
+                $display("GPR: gp=0x%08x t5=0x%08x",
+                         alkaid_soc_top_0.u_core.u_pipeline.u_gpr.regs[3],
+                         alkaid_soc_top_0.u_core.u_pipeline.u_gpr.regs[30]);
                 $finish;
             end
         end
@@ -283,7 +306,7 @@ module tb_top ();
                 $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
                 $display("fail testnum = %2d", x3);
                 for (r = 0; r < 32; r = r + 1) begin
-                    $display("x%2d = 0x%x", r, alkaid_soc_top_0.u_core.u_gpr.regs[r]);
+                    $display("x%2d = 0x%x", r, alkaid_soc_top_0.u_core.u_pipeline.u_gpr.regs[r]);
                 end
             end
 
@@ -402,8 +425,9 @@ module tb_top ();
     // 添加可选的寄存器调试输出功能
 `ifdef DEBUG_DISPLAY_REGS
     // 监控GPR寄存器写入
-    wire        write_gpr_reg = alkaid_soc_top_0.u_core.u_gpr.we_i;
-    wire [ 4:0] write_gpr_addr = alkaid_soc_top_0.u_core.u_gpr.waddr_i;
+    wire        write_gpr_reg = alkaid_soc_top_0.u_core.retire_valid0 &&
+                                alkaid_soc_top_0.u_core.retire_we0;
+    wire [ 4:0] write_gpr_addr = alkaid_soc_top_0.u_core.retire_arch0;
 
     // 监控CSR寄存器写入
     wire        write_csr_reg = alkaid_soc_top_0.u_core.u_csr.we_i;
@@ -414,12 +438,12 @@ module tb_top ();
             $display("\n");
             $display("GPR Register Status:");
             for (r = 0; r < 32; r = r + 1)
-            $display("x%2d = 0x%x", r, alkaid_soc_top_0.u_core.u_gpr.regs[r]);
+            $display("x%2d = 0x%x", r, alkaid_soc_top_0.u_core.u_pipeline.u_gpr.regs[r]);
         end else if (write_csr_reg && (write_csr_addr[11:0] == 12'hc00)) begin
             $display("\n");
             $display("CSR Register Status:");
             $display("cycle = 0x%x", alkaid_soc_top_0.u_core.u_csr.cycle[31:0]);
-            $display("cycleh = 0x%x", alkaid_soc_top_0.u_core.u_csr.cycle[63:32]);
+            $display("cycleh = 0x%x", alkaid_soc_top_0.u_core.u_csr.cycleh[31:0]);
             $display("mtvec = 0x%x", alkaid_soc_top_0.u_core.u_csr.mtvec);
             $display("mstatus = 0x%x", alkaid_soc_top_0.u_core.u_csr.mstatus);
             $display("mepc = 0x%x", alkaid_soc_top_0.u_core.u_csr.mepc);

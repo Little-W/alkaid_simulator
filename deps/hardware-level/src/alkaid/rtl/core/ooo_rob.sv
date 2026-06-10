@@ -20,6 +20,8 @@ module ooo_rob (
     input wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] alloc_stale0_i,
     input wire alloc_serial0_i,
     input wire alloc_branch0_i,
+    input wire alloc_cond_branch0_i,
+    input wire [`INST_ADDR_WIDTH-1:0] alloc_next_pc0_i,
 
     input wire alloc_valid1_i,
     input wire [`INST_ADDR_WIDTH-1:0] alloc_pc1_i,
@@ -29,6 +31,8 @@ module ooo_rob (
     input wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] alloc_stale1_i,
     input wire alloc_serial1_i,
     input wire alloc_branch1_i,
+    input wire alloc_cond_branch1_i,
+    input wire [`INST_ADDR_WIDTH-1:0] alloc_next_pc1_i,
 
     output reg alloc_ready_o,
     output reg [`OOO_ROB_TAG_WIDTH-1:0] alloc_tag0_o,
@@ -50,6 +54,8 @@ module ooo_rob (
     output reg [`REG_DATA_WIDTH-1:0] retire_data0_o,
     output reg retire_serial0_o,
     output reg retire_branch0_o,
+    output reg retire_mispredict0_o,
+    output reg [`INST_ADDR_WIDTH-1:0] retire_next_pc0_o,
 
     output reg retire_valid1_o,
     output reg [`INST_ADDR_WIDTH-1:0] retire_pc1_o,
@@ -60,6 +66,8 @@ module ooo_rob (
     output reg [`REG_DATA_WIDTH-1:0] retire_data1_o,
     output reg retire_serial1_o,
     output reg retire_branch1_o,
+    output reg retire_mispredict1_o,
+    output reg [`INST_ADDR_WIDTH-1:0] retire_next_pc1_o,
 
     output wire empty_o,
     output wire [`OOO_ROB_INDEX_WIDTH:0] entry_count_o
@@ -73,9 +81,11 @@ module ooo_rob (
     reg [`OOO_PHYS_REG_ADDR_WIDTH-1:0] phys_dst [0:`OOO_ROB_ENTRIES-1];
     reg [`OOO_PHYS_REG_ADDR_WIDTH-1:0] stale_dst [0:`OOO_ROB_ENTRIES-1];
     reg [`REG_DATA_WIDTH-1:0] result [0:`OOO_ROB_ENTRIES-1];
+    reg [`INST_ADDR_WIDTH-1:0] next_pc [0:`OOO_ROB_ENTRIES-1];
     reg [`OOO_ROB_ENTRIES-1:0] writes_reg;
     reg [`OOO_ROB_ENTRIES-1:0] serial;
     reg [`OOO_ROB_ENTRIES-1:0] branch;
+    reg [`OOO_ROB_ENTRIES-1:0] cond_branch;
 
     reg [`OOO_ROB_TAG_WIDTH-1:0] head_ptr;
     reg [`OOO_ROB_TAG_WIDTH-1:0] tail_ptr;
@@ -83,27 +93,93 @@ module ooo_rob (
 
     reg [1:0] alloc_count;
     reg [1:0] retire_count;
-    reg [`OOO_ROB_INDEX_WIDTH-1:0] head_index;
-    reg [`OOO_ROB_INDEX_WIDTH-1:0] next_head_index;
-    reg [`OOO_ROB_INDEX_WIDTH-1:0] alloc_index0;
-    reg [`OOO_ROB_INDEX_WIDTH-1:0] alloc_index1;
+    wire [`OOO_ROB_INDEX_WIDTH-1:0] head_index;
+    wire [`OOO_ROB_INDEX_WIDTH-1:0] next_head_index;
+    wire [`OOO_ROB_INDEX_WIDTH-1:0] alloc_index0;
+    wire [`OOO_ROB_INDEX_WIDTH-1:0] alloc_index1;
     reg [`OOO_ROB_INDEX_WIDTH:0] available_count;
+    reg retire_candidate1;
+    reg head_mispredict;
+    reg next_mispredict;
+    reg head_complete0;
+    reg head_complete1;
+    reg next_complete0;
+    reg next_complete1;
+    reg head_done_now;
+    reg next_done_now;
+    reg [`REG_DATA_WIDTH-1:0] head_result_now;
+    reg [`REG_DATA_WIDTH-1:0] next_result_now;
     wire alloc_fire = alloc_ready_o && alloc_accept_i;
     integer i;
 
     assign empty_o = (count == 0);
     assign entry_count_o = count;
+    assign head_index = head_ptr[`OOO_ROB_INDEX_WIDTH-1:0];
+    assign next_head_index = head_ptr[`OOO_ROB_INDEX_WIDTH-1:0] +
+                             {{(`OOO_ROB_INDEX_WIDTH-1){1'b0}}, 1'b1};
+    assign alloc_index0 = tail_ptr[`OOO_ROB_INDEX_WIDTH-1:0];
+    assign alloc_index1 = tail_ptr[`OOO_ROB_INDEX_WIDTH-1:0] +
+                          {{(`OOO_ROB_INDEX_WIDTH-1){1'b0}},
+                           alloc_valid0_i};
 
     always @(*) begin
-        head_index = head_ptr[`OOO_ROB_INDEX_WIDTH-1:0];
-        next_head_index = head_ptr[`OOO_ROB_INDEX_WIDTH-1:0] +
-                          {{(`OOO_ROB_INDEX_WIDTH-1){1'b0}}, 1'b1};
+        head_complete0 = complete_valid0_i && valid[head_index] &&
+                         (stored_tag[head_index] == complete_tag0_i);
+        head_complete1 = complete_valid1_i && valid[head_index] &&
+                         (stored_tag[head_index] == complete_tag1_i);
+        next_complete0 = complete_valid0_i && valid[next_head_index] &&
+                         (stored_tag[next_head_index] == complete_tag0_i);
+        next_complete1 = complete_valid1_i && valid[next_head_index] &&
+                         (stored_tag[next_head_index] == complete_tag1_i);
+        head_done_now = done[head_index] || head_complete0 || head_complete1;
+        next_done_now = done[next_head_index] || next_complete0 ||
+                        next_complete1;
+        head_result_now = head_complete1 ? complete_data1_i :
+                          head_complete0 ? complete_data0_i :
+                          result[head_index];
+        next_result_now = next_complete1 ? complete_data1_i :
+                          next_complete0 ? complete_data0_i :
+                          result[next_head_index];
 
-        retire_valid0_o = (count != 0) && valid[head_index] && done[head_index];
-        retire_valid1_o = retire_valid0_o && (count > 1) &&
-                          valid[next_head_index] && done[next_head_index];
+        retire_valid0_o = (count != 0) && valid[head_index] && head_done_now;
+        retire_candidate1 = retire_valid0_o && (count > 1) &&
+                            valid[next_head_index] && next_done_now;
+        head_mispredict = retire_valid0_o && cond_branch[head_index] &&
+                          (head_result_now != next_pc[head_index]);
+        next_mispredict = retire_candidate1 && cond_branch[next_head_index] &&
+                          (next_result_now != next_pc[next_head_index]);
+        retire_valid1_o = retire_candidate1 && !head_mispredict &&
+                          !next_mispredict;
         retire_count = (retire_valid0_o ? 1 : 0) + (retire_valid1_o ? 1 : 0);
 
+        retire_pc0_o = retire_valid0_o ? pc[head_index] : 0;
+        retire_we0_o = retire_valid0_o ? writes_reg[head_index] : 0;
+        retire_arch0_o = retire_valid0_o ? arch_dst[head_index] : 0;
+        retire_phys0_o = retire_valid0_o ? phys_dst[head_index] : 0;
+        retire_stale0_o = retire_valid0_o ? stale_dst[head_index] : 0;
+        retire_data0_o = retire_valid0_o ? head_result_now : 0;
+        retire_serial0_o = retire_valid0_o ? serial[head_index] : 0;
+        retire_branch0_o = retire_valid0_o ? branch[head_index] : 0;
+        retire_mispredict0_o = head_mispredict;
+        retire_next_pc0_o = retire_valid0_o ?
+            (cond_branch[head_index] ? head_result_now :
+             next_pc[head_index]) : 0;
+
+        retire_pc1_o = retire_valid1_o ? pc[next_head_index] : 0;
+        retire_we1_o = retire_valid1_o ? writes_reg[next_head_index] : 0;
+        retire_arch1_o = retire_valid1_o ? arch_dst[next_head_index] : 0;
+        retire_phys1_o = retire_valid1_o ? phys_dst[next_head_index] : 0;
+        retire_stale1_o = retire_valid1_o ? stale_dst[next_head_index] : 0;
+        retire_data1_o = retire_valid1_o ? next_result_now : 0;
+        retire_serial1_o = retire_valid1_o ? serial[next_head_index] : 0;
+        retire_branch1_o = retire_valid1_o ? branch[next_head_index] : 0;
+        retire_mispredict1_o = 1'b0;
+        retire_next_pc1_o = retire_valid1_o ?
+            (cond_branch[next_head_index] ? next_result_now :
+             next_pc[next_head_index]) : 0;
+    end
+
+    always @(*) begin
         alloc_count = (alloc_valid0_i ? 1 : 0) + (alloc_valid1_i ? 1 : 0);
         available_count = `OOO_ROB_ENTRIES - count +
                           {{(`OOO_ROB_INDEX_WIDTH-1){1'b0}}, retire_count};
@@ -113,28 +189,6 @@ module ooo_rob (
         alloc_tag0_o = tail_ptr;
         alloc_tag1_o = tail_ptr +
                        {{(`OOO_ROB_TAG_WIDTH-1){1'b0}}, alloc_valid0_i};
-
-        retire_pc0_o = retire_valid0_o ? pc[head_index] : 0;
-        retire_we0_o = retire_valid0_o ? writes_reg[head_index] : 0;
-        retire_arch0_o = retire_valid0_o ? arch_dst[head_index] : 0;
-        retire_phys0_o = retire_valid0_o ? phys_dst[head_index] : 0;
-        retire_stale0_o = retire_valid0_o ? stale_dst[head_index] : 0;
-        retire_data0_o = retire_valid0_o ? result[head_index] : 0;
-        retire_serial0_o = retire_valid0_o ? serial[head_index] : 0;
-        retire_branch0_o = retire_valid0_o ? branch[head_index] : 0;
-
-        retire_pc1_o = retire_valid1_o ? pc[next_head_index] : 0;
-        retire_we1_o = retire_valid1_o ? writes_reg[next_head_index] : 0;
-        retire_arch1_o = retire_valid1_o ? arch_dst[next_head_index] : 0;
-        retire_phys1_o = retire_valid1_o ? phys_dst[next_head_index] : 0;
-        retire_stale1_o = retire_valid1_o ? stale_dst[next_head_index] : 0;
-        retire_data1_o = retire_valid1_o ? result[next_head_index] : 0;
-        retire_serial1_o = retire_valid1_o ? serial[next_head_index] : 0;
-        retire_branch1_o = retire_valid1_o ? branch[next_head_index] : 0;
-
-        alloc_index0 = tail_ptr[`OOO_ROB_INDEX_WIDTH-1:0];
-        alloc_index1 = tail_ptr[`OOO_ROB_INDEX_WIDTH-1:0] +
-                       {{(`OOO_ROB_INDEX_WIDTH-1){1'b0}}, alloc_valid0_i};
     end
 
     always @(posedge clk or negedge rst_n) begin
@@ -144,6 +198,7 @@ module ooo_rob (
             writes_reg <= {`OOO_ROB_ENTRIES{1'b0}};
             serial <= {`OOO_ROB_ENTRIES{1'b0}};
             branch <= {`OOO_ROB_ENTRIES{1'b0}};
+            cond_branch <= {`OOO_ROB_ENTRIES{1'b0}};
             head_ptr <= 0;
             tail_ptr <= 0;
             count <= 0;
@@ -154,6 +209,7 @@ module ooo_rob (
                 phys_dst[i] <= 0;
                 stale_dst[i] <= 0;
                 result[i] <= 0;
+                next_pc[i] <= 0;
             end
         end else if (flush_i) begin
             valid <= {`OOO_ROB_ENTRIES{1'b0}};
@@ -201,6 +257,8 @@ module ooo_rob (
                     result[alloc_index0] <= 0;
                     serial[alloc_index0] <= alloc_serial0_i;
                     branch[alloc_index0] <= alloc_branch0_i;
+                    cond_branch[alloc_index0] <= alloc_cond_branch0_i;
+                    next_pc[alloc_index0] <= alloc_next_pc0_i;
                 end
                 if (alloc_valid1_i) begin
                     valid[alloc_index1] <= 1'b1;
@@ -214,6 +272,8 @@ module ooo_rob (
                     result[alloc_index1] <= 0;
                     serial[alloc_index1] <= alloc_serial1_i;
                     branch[alloc_index1] <= alloc_branch1_i;
+                    cond_branch[alloc_index1] <= alloc_cond_branch1_i;
+                    next_pc[alloc_index1] <= alloc_next_pc1_i;
                 end
             end
 

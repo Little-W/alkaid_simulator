@@ -42,7 +42,7 @@ module csr (
     input wire [`BUS_ADDR_WIDTH-1:0] clint_waddr_i,  // clint模块写寄存器地址
     input wire [`REG_DATA_WIDTH-1:0] clint_data_i,   // clint模块写寄存器数据
 
-    input wire inst_valid_i,  // 指令有效信号
+    input wire [1:0] retire_count_i,  // 本周期退休指令数量
 
     // to clint
     output wire [`REG_DATA_WIDTH-1:0] clint_data_o,       // clint模块读寄存器数据
@@ -244,18 +244,22 @@ module csr (
     assign minstreth_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MINSTRETH) || 
                           (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MINSTRETH);
 
-    // 检测低32位溢出产生进位
-    wire minstret_carry;
-    assign minstret_carry = inst_valid_i && (minstret == 32'hffffffff) ? 1'b1 : 1'b0;
+    // 双提交退休计数与低32位溢出进位
+    wire [32:0] minstret_sum =
+        {1'b0, minstret} + {{31{1'b0}}, retire_count_i};
+    wire minstret_increment =
+        (retire_count_i != 0) && !inhibit_ir && !minstret_we;
+    wire minstret_carry = minstret_increment && minstret_sum[32];
 
     // 低32位寄存器更新
     assign minstret_next = minstret_we ? (we_i == `WriteEnable ? data_i : clint_data_i) :
-                                        ((inst_valid_i && !inhibit_ir) ? minstret + 1'b1 : minstret);
+                                        (minstret_increment ? minstret_sum[31:0] : minstret);
 
     // 高32位寄存器更新，考虑写操作和进位
     assign minstreth_next = minstreth_we
-        ? ((we_i == `WriteEnable ? data_i : clint_data_i) + (minstret_carry && !inhibit_ir ? 1'b1 : 1'b0))
-        : (minstret_carry && !inhibit_ir ? minstreth + 1'b1 : minstreth);
+        ? ((we_i == `WriteEnable ? data_i : clint_data_i) +
+           (minstret_carry ? 1'b1 : 1'b0))
+        : (minstret_carry ? minstreth + 1'b1 : minstreth);
 
     // 实时时钟，每个周期自增
     wire time_carry;
@@ -575,7 +579,11 @@ module csr (
     );
 
     // ex模块读CSR寄存器
-    assign data_o = ((waddr_i[11:0] == raddr_i[11:0]) && (we_i == `WriteEnable)) ? data_i :
+    // Debug trigger CSRs are not implemented; do not advertise them through
+    // the generic same-cycle write-to-read bypass.
+    wire debug_trigger_write = (waddr_i[11:4] == 8'h7a);
+    assign data_o = ((waddr_i[11:0] == raddr_i[11:0]) &&
+                     (we_i == `WriteEnable) && !debug_trigger_write) ? data_i :
         // 更新读取寄存器逻辑，使用单独的32位寄存器
         (raddr_i[11:0] == `CSR_MCYCLE) ? mcycle :
         (raddr_i[11:0] == `CSR_MCYCLEH) ? mcycleh :

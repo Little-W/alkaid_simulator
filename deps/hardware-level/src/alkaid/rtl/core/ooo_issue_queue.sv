@@ -13,6 +13,8 @@ module ooo_issue_queue #(
     input wire rst_n,
     input wire flush_i,
     input wire dispatch_accept_i,
+    input wire dispatch_bypass0_i,
+    input wire dispatch_bypass1_i,
 
     input wire dispatch_valid0_i,
     input wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] dispatch_src1_0_i,
@@ -58,7 +60,8 @@ module ooo_issue_queue #(
     output reg [`OOO_PHYS_REG_ADDR_WIDTH-1:0] issue_dst1_o,
     output reg [`OOO_ROB_TAG_WIDTH-1:0] issue_rob_tag1_o,
     output reg [`OOO_FU_MASK_WIDTH-1:0] issue_fu_mask1_o,
-    output reg [PAYLOAD_WIDTH-1:0] issue_payload1_o
+    output reg [PAYLOAD_WIDTH-1:0] issue_payload1_o,
+    output wire empty_o
 );
 
     reg [`OOO_IQ_ENTRIES-1:0] valid;
@@ -89,6 +92,8 @@ module ooo_issue_queue #(
     reg [15:0] best_age1;
 
     integer i;
+    assign empty_o = (valid == {`OOO_IQ_ENTRIES{1'b0}});
+
     always @(*) begin
         free_count = 0;
         slot0_found = 1'b0;
@@ -203,7 +208,7 @@ module ooo_issue_queue #(
             end
 
             if (dispatch_ready_o && dispatch_accept_i) begin
-                if (dispatch_valid0_i) begin
+                if (dispatch_valid0_i && !dispatch_bypass0_i) begin
                     valid[slot0] <= 1'b1;
                     src1_tag[slot0] <= dispatch_src1_0_i;
                     src2_tag[slot0] <= dispatch_src2_0_i;
@@ -219,21 +224,31 @@ module ooo_issue_queue #(
                     payload[slot0] <= dispatch_payload0_i;
                     age[slot0] <= next_age;
                 end
-                if (dispatch_valid1_i) begin
-                    valid[dispatch_valid0_i ? slot1 : slot0] <= 1'b1;
-                    src1_tag[dispatch_valid0_i ? slot1 : slot0] <= dispatch_src1_1_i;
-                    src2_tag[dispatch_valid0_i ? slot1 : slot0] <= dispatch_src2_1_i;
-                    src1_ready[dispatch_valid0_i ? slot1 : slot0] <= dispatch_src1_ready1_i ||
+                if (dispatch_valid1_i && !dispatch_bypass1_i) begin
+                    valid[(dispatch_valid0_i && !dispatch_bypass0_i) ?
+                          slot1 : slot0] <= 1'b1;
+                    src1_tag[(dispatch_valid0_i && !dispatch_bypass0_i) ?
+                             slot1 : slot0] <= dispatch_src1_1_i;
+                    src2_tag[(dispatch_valid0_i && !dispatch_bypass0_i) ?
+                             slot1 : slot0] <= dispatch_src2_1_i;
+                    src1_ready[(dispatch_valid0_i && !dispatch_bypass0_i) ?
+                               slot1 : slot0] <= dispatch_src1_ready1_i ||
                         (wakeup_valid0_i && (wakeup_dst0_i == dispatch_src1_1_i)) ||
                         (wakeup_valid1_i && (wakeup_dst1_i == dispatch_src1_1_i));
-                    src2_ready[dispatch_valid0_i ? slot1 : slot0] <= dispatch_src2_ready1_i ||
+                    src2_ready[(dispatch_valid0_i && !dispatch_bypass0_i) ?
+                               slot1 : slot0] <= dispatch_src2_ready1_i ||
                         (wakeup_valid0_i && (wakeup_dst0_i == dispatch_src2_1_i)) ||
                         (wakeup_valid1_i && (wakeup_dst1_i == dispatch_src2_1_i));
-                    dst_tag[dispatch_valid0_i ? slot1 : slot0] <= dispatch_dst1_i;
-                    rob_tag[dispatch_valid0_i ? slot1 : slot0] <= dispatch_rob_tag1_i;
-                    fu_mask[dispatch_valid0_i ? slot1 : slot0] <= dispatch_fu_mask1_i;
-                    payload[dispatch_valid0_i ? slot1 : slot0] <= dispatch_payload1_i;
-                    age[dispatch_valid0_i ? slot1 : slot0] <=
+                    dst_tag[(dispatch_valid0_i && !dispatch_bypass0_i) ?
+                            slot1 : slot0] <= dispatch_dst1_i;
+                    rob_tag[(dispatch_valid0_i && !dispatch_bypass0_i) ?
+                            slot1 : slot0] <= dispatch_rob_tag1_i;
+                    fu_mask[(dispatch_valid0_i && !dispatch_bypass0_i) ?
+                            slot1 : slot0] <= dispatch_fu_mask1_i;
+                    payload[(dispatch_valid0_i && !dispatch_bypass0_i) ?
+                            slot1 : slot0] <= dispatch_payload1_i;
+                    age[(dispatch_valid0_i && !dispatch_bypass0_i) ?
+                        slot1 : slot0] <=
                         next_age + (dispatch_valid0_i ? 1 : 0);
                 end
                 next_age <= next_age + {{14{1'b0}}, dispatch_count};

@@ -276,7 +276,8 @@ module idu_decode (
 
     // 操作码逻辑优化
     wire op_alu = (inst_lui | inst_auipc | (opcode_0010011 & (~inst_nop)) | (opcode_0110011 & (~inst_type_muldiv)));
-    wire op_bjp = inst_jal | inst_jalr | inst_type_branch;
+    wire op_bjp = inst_jal | inst_jalr | inst_beq | inst_bne | inst_blt |
+                  inst_bge | inst_bltu | inst_bgeu;
     wire op_muldiv = inst_type_muldiv;
     wire op_csr = insr_type_cstr & (funct3_001 | funct3_010 | funct3_011 | funct3_101 | funct3_110 | funct3_111);
     wire op_sys = inst_ebreak | inst_ecall | inst_nop | inst_wfi | inst_mret | inst_fence | inst_fence_i | inst_dret;
@@ -317,13 +318,13 @@ module idu_decode (
 
     assign csr_waddr_o = insr_type_cstr ? {20'h0, inst_i[31:20]} : `ZeroWord;
     assign csr_we_o    = insr_type_cstr;
-    assign csr_raddr_o = csr_we_o ? inst[31:20] : `ZeroWord;
+    assign csr_raddr_o = csr_we_o ? {20'h0, inst[31:20]} : `ZeroWord;
 
     // 增加对slli非法移位量的检测
     wire slli_illegal_shamt = opcode_0010011 & funct3_001 & funct7_0000001;
 
     // 增加非法指令检测输出
-    assign illegal_inst_o = (
+    assign illegal_inst_o = rst_n && (
         ((dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_NONE) && inst_valid_i)
         || slli_illegal_shamt
     );

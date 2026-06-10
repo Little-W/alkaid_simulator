@@ -152,10 +152,12 @@ module clint (
 
     // wire exception_or_int = exception_req_r | int_req_r;
     wire exception_or_int = exception_req | int_req;
-    wire int_pending = (int_state == S_INT_PENDING);
     wire exception_or_int_valid = (exception_or_int && !exu_stall_i && inst_valid_i);
 
-    assign int_assert_o      = int_pending;
+    // Flush on the accepting cycle, then hold until trap CSR writes are
+    // architecturally visible.
+    assign int_assert_o = exception_or_int_valid ||
+                          (int_state != S_INT_IDLE) || we_o;
 
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin

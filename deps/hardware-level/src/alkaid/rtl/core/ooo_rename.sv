@@ -11,6 +11,9 @@ module ooo_rename (
     input wire rst_n,
     input wire flush_i,
     input wire rename_accept_i,
+    input wire sync_valid_i,
+    input wire [`REG_ADDR_WIDTH-1:0] sync_arch_i,
+    output wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] sync_phys_o,
 
     input wire rename_valid0_i,
     input wire [`REG_ADDR_WIDTH-1:0] src1_arch0_i,
@@ -77,6 +80,7 @@ module ooo_rename (
     wire need_dst1 = rename_valid1_i && dst_we1_i && (dst_arch1_i != 0);
     wire rename_fire = rename_accept_i && rename_ready_o &&
                        (rename_valid0_i || rename_valid1_i);
+    assign sync_phys_o = committed_map[sync_arch_i];
 
     integer i;
     always @(*) begin
@@ -200,6 +204,9 @@ module ooo_rename (
             end
             if (wb_valid1_i && (wb_phys1_i != 0)) begin
                 ready_mask[wb_phys1_i] <= 1'b1;
+            end
+            if (sync_valid_i && (sync_arch_i != 0)) begin
+                ready_mask[sync_phys_o] <= 1'b1;
             end
 
             if (rename_fire) begin
