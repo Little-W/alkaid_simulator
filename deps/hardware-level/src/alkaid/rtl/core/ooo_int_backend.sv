@@ -1,0 +1,388 @@
+/*
+ The MIT License (MIT)
+
+ Copyright (c) 2026 Alkaid contributors
+*/
+
+`include "defines.svh"
+
+module ooo_int_backend (
+    input wire clk,
+    input wire rst_n,
+    input wire flush_i,
+
+    input wire dispatch_valid0_i,
+    input wire [`INST_ADDR_WIDTH-1:0] dispatch_pc0_i,
+    input wire [`REG_ADDR_WIDTH-1:0] dispatch_src1_arch0_i,
+    input wire [`REG_ADDR_WIDTH-1:0] dispatch_src2_arch0_i,
+    input wire dispatch_src1_used0_i,
+    input wire dispatch_src2_used0_i,
+    input wire [`REG_ADDR_WIDTH-1:0] dispatch_dst_arch0_i,
+    input wire dispatch_dst_we0_i,
+    input wire [`REG_DATA_WIDTH-1:0] dispatch_imm0_i,
+    input wire dispatch_op1_pc0_i,
+    input wire dispatch_op2_imm0_i,
+    input wire [`ALU_OP_WIDTH-1:0] dispatch_alu_op0_i,
+
+    input wire dispatch_valid1_i,
+    input wire [`INST_ADDR_WIDTH-1:0] dispatch_pc1_i,
+    input wire [`REG_ADDR_WIDTH-1:0] dispatch_src1_arch1_i,
+    input wire [`REG_ADDR_WIDTH-1:0] dispatch_src2_arch1_i,
+    input wire dispatch_src1_used1_i,
+    input wire dispatch_src2_used1_i,
+    input wire [`REG_ADDR_WIDTH-1:0] dispatch_dst_arch1_i,
+    input wire dispatch_dst_we1_i,
+    input wire [`REG_DATA_WIDTH-1:0] dispatch_imm1_i,
+    input wire dispatch_op1_pc1_i,
+    input wire dispatch_op2_imm1_i,
+    input wire [`ALU_OP_WIDTH-1:0] dispatch_alu_op1_i,
+    output wire dispatch_ready_o,
+
+    output wire complete_valid0_o,
+    output wire [`INST_ADDR_WIDTH-1:0] complete_pc0_o,
+    output wire complete_valid1_o,
+    output wire [`INST_ADDR_WIDTH-1:0] complete_pc1_o,
+
+    output wire retire_valid0_o,
+    output wire [`INST_ADDR_WIDTH-1:0] retire_pc0_o,
+    output wire retire_we0_o,
+    output wire [`REG_ADDR_WIDTH-1:0] retire_arch0_o,
+    output wire [`REG_DATA_WIDTH-1:0] retire_data0_o,
+    output wire retire_valid1_o,
+    output wire [`INST_ADDR_WIDTH-1:0] retire_pc1_o,
+    output wire retire_we1_o,
+    output wire [`REG_ADDR_WIDTH-1:0] retire_arch1_o,
+    output wire [`REG_DATA_WIDTH-1:0] retire_data1_o,
+    output wire empty_o,
+    output wire [`OOO_ROB_INDEX_WIDTH:0] rob_count_o
+);
+
+    localparam PAYLOAD_OP_LSB = 0;
+    localparam PAYLOAD_OP_MSB = PAYLOAD_OP_LSB + `ALU_OP_WIDTH - 1;
+    localparam PAYLOAD_OP1_PC = PAYLOAD_OP_MSB + 1;
+    localparam PAYLOAD_OP2_IMM = PAYLOAD_OP1_PC + 1;
+    localparam PAYLOAD_IMM_LSB = PAYLOAD_OP2_IMM + 1;
+    localparam PAYLOAD_IMM_MSB = PAYLOAD_IMM_LSB + `REG_DATA_WIDTH - 1;
+    localparam PAYLOAD_PC_LSB = PAYLOAD_IMM_MSB + 1;
+    localparam PAYLOAD_PC_MSB = PAYLOAD_PC_LSB + `INST_ADDR_WIDTH - 1;
+    localparam PAYLOAD_WIDTH = PAYLOAD_PC_MSB + 1;
+
+    wire rename_ready;
+    wire iq_ready;
+    wire rob_ready;
+    wire dispatch_fire = dispatch_ready_o &&
+                         (dispatch_valid0_i || dispatch_valid1_i);
+    assign dispatch_ready_o = rename_ready && iq_ready && rob_ready && !flush_i;
+
+    wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] src1_phys0;
+    wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] src2_phys0;
+    wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] dst_phys0;
+    wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] stale_phys0;
+    wire src1_ready0;
+    wire src2_ready0;
+    wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] src1_phys1;
+    wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] src2_phys1;
+    wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] dst_phys1;
+    wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] stale_phys1;
+    wire src1_ready1;
+    wire src2_ready1;
+
+    wire [`OOO_ROB_TAG_WIDTH-1:0] alloc_tag0;
+    wire [`OOO_ROB_TAG_WIDTH-1:0] alloc_tag1;
+    wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] retire_phys0;
+    wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] retire_stale0;
+    wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] retire_phys1;
+    wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] retire_stale1;
+
+    reg wb_valid0;
+    reg [`OOO_PHYS_REG_ADDR_WIDTH-1:0] wb_dst0;
+    reg [`OOO_ROB_TAG_WIDTH-1:0] wb_rob_tag0;
+    reg [`REG_DATA_WIDTH-1:0] wb_data0;
+    reg [`INST_ADDR_WIDTH-1:0] wb_pc0;
+    reg wb_valid1;
+    reg [`OOO_PHYS_REG_ADDR_WIDTH-1:0] wb_dst1;
+    reg [`OOO_ROB_TAG_WIDTH-1:0] wb_rob_tag1;
+    reg [`REG_DATA_WIDTH-1:0] wb_data1;
+    reg [`INST_ADDR_WIDTH-1:0] wb_pc1;
+
+    wire wakeup_valid0 = wb_valid0 && (wb_dst0 != 0);
+    wire wakeup_valid1 = wb_valid1 && (wb_dst1 != 0);
+
+    ooo_rename u_rename (
+        .clk(clk),
+        .rst_n(rst_n),
+        .flush_i(flush_i),
+        .rename_accept_i(dispatch_fire),
+        .rename_valid0_i(dispatch_valid0_i),
+        .src1_arch0_i(dispatch_src1_arch0_i),
+        .src2_arch0_i(dispatch_src2_arch0_i),
+        .src1_used0_i(dispatch_src1_used0_i),
+        .src2_used0_i(dispatch_src2_used0_i),
+        .dst_arch0_i(dispatch_dst_arch0_i),
+        .dst_we0_i(dispatch_dst_we0_i),
+        .rename_valid1_i(dispatch_valid1_i),
+        .src1_arch1_i(dispatch_src1_arch1_i),
+        .src2_arch1_i(dispatch_src2_arch1_i),
+        .src1_used1_i(dispatch_src1_used1_i),
+        .src2_used1_i(dispatch_src2_used1_i),
+        .dst_arch1_i(dispatch_dst_arch1_i),
+        .dst_we1_i(dispatch_dst_we1_i),
+        .rename_ready_o(rename_ready),
+        .src1_phys0_o(src1_phys0),
+        .src2_phys0_o(src2_phys0),
+        .src1_ready0_o(src1_ready0),
+        .src2_ready0_o(src2_ready0),
+        .dst_phys0_o(dst_phys0),
+        .stale_phys0_o(stale_phys0),
+        .src1_phys1_o(src1_phys1),
+        .src2_phys1_o(src2_phys1),
+        .src1_ready1_o(src1_ready1),
+        .src2_ready1_o(src2_ready1),
+        .dst_phys1_o(dst_phys1),
+        .stale_phys1_o(stale_phys1),
+        .commit_valid0_i(retire_valid0_o),
+        .commit_we0_i(retire_we0_o),
+        .commit_arch0_i(retire_arch0_o),
+        .commit_phys0_i(retire_phys0),
+        .commit_stale0_i(retire_stale0),
+        .commit_valid1_i(retire_valid1_o),
+        .commit_we1_i(retire_we1_o),
+        .commit_arch1_i(retire_arch1_o),
+        .commit_phys1_i(retire_phys1),
+        .commit_stale1_i(retire_stale1),
+        .wb_valid0_i(wakeup_valid0),
+        .wb_phys0_i(wb_dst0),
+        .wb_valid1_i(wakeup_valid1),
+        .wb_phys1_i(wb_dst1)
+    );
+
+    wire [PAYLOAD_WIDTH-1:0] dispatch_payload0 = {
+        dispatch_pc0_i,
+        dispatch_imm0_i,
+        dispatch_op2_imm0_i,
+        dispatch_op1_pc0_i,
+        dispatch_alu_op0_i
+    };
+    wire [PAYLOAD_WIDTH-1:0] dispatch_payload1 = {
+        dispatch_pc1_i,
+        dispatch_imm1_i,
+        dispatch_op2_imm1_i,
+        dispatch_op1_pc1_i,
+        dispatch_alu_op1_i
+    };
+
+    wire issue_valid0;
+    wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] issue_src1_0;
+    wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] issue_src2_0;
+    wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] issue_dst0;
+    wire [`OOO_ROB_TAG_WIDTH-1:0] issue_rob_tag0;
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire [`OOO_FU_MASK_WIDTH-1:0] issue_fu_mask0;
+    /* verilator lint_on UNUSEDSIGNAL */
+    wire [PAYLOAD_WIDTH-1:0] issue_payload0;
+    wire issue_valid1;
+    wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] issue_src1_1;
+    wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] issue_src2_1;
+    wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] issue_dst1;
+    wire [`OOO_ROB_TAG_WIDTH-1:0] issue_rob_tag1;
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire [`OOO_FU_MASK_WIDTH-1:0] issue_fu_mask1;
+    /* verilator lint_on UNUSEDSIGNAL */
+    wire [PAYLOAD_WIDTH-1:0] issue_payload1;
+    wire [`OOO_FU_MASK_WIDTH-1:0] alu_fu_mask =
+        {{(`OOO_FU_MASK_WIDTH-1){1'b0}}, 1'b1} << `OOO_FU_ALU;
+
+    ooo_issue_queue #(
+        .PAYLOAD_WIDTH(PAYLOAD_WIDTH)
+    ) u_issue_queue (
+        .clk(clk),
+        .rst_n(rst_n),
+        .flush_i(flush_i),
+        .dispatch_accept_i(dispatch_fire),
+        .dispatch_valid0_i(dispatch_valid0_i),
+        .dispatch_src1_0_i(src1_phys0),
+        .dispatch_src2_0_i(src2_phys0),
+        .dispatch_src1_ready0_i(src1_ready0),
+        .dispatch_src2_ready0_i(src2_ready0),
+        .dispatch_dst0_i(dst_phys0),
+        .dispatch_rob_tag0_i(alloc_tag0),
+        .dispatch_fu_mask0_i(alu_fu_mask),
+        .dispatch_payload0_i(dispatch_payload0),
+        .dispatch_valid1_i(dispatch_valid1_i),
+        .dispatch_src1_1_i(src1_phys1),
+        .dispatch_src2_1_i(src2_phys1),
+        .dispatch_src1_ready1_i(src1_ready1),
+        .dispatch_src2_ready1_i(src2_ready1),
+        .dispatch_dst1_i(dst_phys1),
+        .dispatch_rob_tag1_i(alloc_tag1),
+        .dispatch_fu_mask1_i(alu_fu_mask),
+        .dispatch_payload1_i(dispatch_payload1),
+        .dispatch_ready_o(iq_ready),
+        .wakeup_valid0_i(wakeup_valid0),
+        .wakeup_dst0_i(wb_dst0),
+        .wakeup_valid1_i(wakeup_valid1),
+        .wakeup_dst1_i(wb_dst1),
+        .issue_accept0_i(1'b1),
+        .issue_fu_mask0_i(alu_fu_mask),
+        .issue_valid0_o(issue_valid0),
+        .issue_src1_0_o(issue_src1_0),
+        .issue_src2_0_o(issue_src2_0),
+        .issue_dst0_o(issue_dst0),
+        .issue_rob_tag0_o(issue_rob_tag0),
+        .issue_fu_mask0_o(issue_fu_mask0),
+        .issue_payload0_o(issue_payload0),
+        .issue_accept1_i(1'b1),
+        .issue_fu_mask1_i(alu_fu_mask),
+        .issue_valid1_o(issue_valid1),
+        .issue_src1_1_o(issue_src1_1),
+        .issue_src2_1_o(issue_src2_1),
+        .issue_dst1_o(issue_dst1),
+        .issue_rob_tag1_o(issue_rob_tag1),
+        .issue_fu_mask1_o(issue_fu_mask1),
+        .issue_payload1_o(issue_payload1)
+    );
+
+    wire [`REG_DATA_WIDTH-1:0] issue_src1_data0;
+    wire [`REG_DATA_WIDTH-1:0] issue_src2_data0;
+    wire [`REG_DATA_WIDTH-1:0] issue_src1_data1;
+    wire [`REG_DATA_WIDTH-1:0] issue_src2_data1;
+
+    ooo_prf u_prf (
+        .clk(clk),
+        .rst_n(rst_n),
+        .raddr0_i(issue_src1_0),
+        .raddr1_i(issue_src2_0),
+        .raddr2_i(issue_src1_1),
+        .raddr3_i(issue_src2_1),
+        .rdata0_o(issue_src1_data0),
+        .rdata1_o(issue_src2_data0),
+        .rdata2_o(issue_src1_data1),
+        .rdata3_o(issue_src2_data1),
+        .wb_valid0_i(wakeup_valid0),
+        .wb_addr0_i(wb_dst0),
+        .wb_data0_i(wb_data0),
+        .wb_valid1_i(wakeup_valid1),
+        .wb_addr1_i(wb_dst1),
+        .wb_data1_i(wb_data1)
+    );
+
+    wire [`REG_DATA_WIDTH-1:0] issue_result0;
+    wire [`REG_DATA_WIDTH-1:0] issue_result1;
+    wire [`INST_ADDR_WIDTH-1:0] issue_pc0 =
+        issue_payload0[PAYLOAD_PC_MSB:PAYLOAD_PC_LSB];
+    wire [`INST_ADDR_WIDTH-1:0] issue_pc1 =
+        issue_payload1[PAYLOAD_PC_MSB:PAYLOAD_PC_LSB];
+
+    ooo_alu u_alu0 (
+        .src1_i(issue_src1_data0),
+        .src2_i(issue_src2_data0),
+        .pc_i(issue_pc0),
+        .imm_i(issue_payload0[PAYLOAD_IMM_MSB:PAYLOAD_IMM_LSB]),
+        .op1_pc_i(issue_payload0[PAYLOAD_OP1_PC]),
+        .op2_imm_i(issue_payload0[PAYLOAD_OP2_IMM]),
+        .op_i(issue_payload0[PAYLOAD_OP_MSB:PAYLOAD_OP_LSB]),
+        .result_o(issue_result0)
+    );
+
+    ooo_alu u_alu1 (
+        .src1_i(issue_src1_data1),
+        .src2_i(issue_src2_data1),
+        .pc_i(issue_pc1),
+        .imm_i(issue_payload1[PAYLOAD_IMM_MSB:PAYLOAD_IMM_LSB]),
+        .op1_pc_i(issue_payload1[PAYLOAD_OP1_PC]),
+        .op2_imm_i(issue_payload1[PAYLOAD_OP2_IMM]),
+        .op_i(issue_payload1[PAYLOAD_OP_MSB:PAYLOAD_OP_LSB]),
+        .result_o(issue_result1)
+    );
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n || flush_i) begin
+            wb_valid0 <= 1'b0;
+            wb_dst0 <= 0;
+            wb_rob_tag0 <= 0;
+            wb_data0 <= 0;
+            wb_pc0 <= 0;
+            wb_valid1 <= 1'b0;
+            wb_dst1 <= 0;
+            wb_rob_tag1 <= 0;
+            wb_data1 <= 0;
+            wb_pc1 <= 0;
+        end else begin
+            wb_valid0 <= issue_valid0;
+            wb_dst0 <= issue_dst0;
+            wb_rob_tag0 <= issue_rob_tag0;
+            wb_data0 <= issue_result0;
+            wb_pc0 <= issue_pc0;
+            wb_valid1 <= issue_valid1;
+            wb_dst1 <= issue_dst1;
+            wb_rob_tag1 <= issue_rob_tag1;
+            wb_data1 <= issue_result1;
+            wb_pc1 <= issue_pc1;
+        end
+    end
+
+    assign complete_valid0_o = wb_valid0;
+    assign complete_pc0_o = wb_pc0;
+    assign complete_valid1_o = wb_valid1;
+    assign complete_pc1_o = wb_pc1;
+
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire retire_serial0;
+    wire retire_branch0;
+    wire retire_serial1;
+    wire retire_branch1;
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    ooo_rob u_rob (
+        .clk(clk),
+        .rst_n(rst_n),
+        .flush_i(flush_i),
+        .alloc_accept_i(dispatch_fire),
+        .alloc_valid0_i(dispatch_valid0_i),
+        .alloc_pc0_i(dispatch_pc0_i),
+        .alloc_we0_i(dispatch_dst_we0_i),
+        .alloc_arch0_i(dispatch_dst_arch0_i),
+        .alloc_phys0_i(dst_phys0),
+        .alloc_stale0_i(stale_phys0),
+        .alloc_serial0_i(1'b0),
+        .alloc_branch0_i(1'b0),
+        .alloc_valid1_i(dispatch_valid1_i),
+        .alloc_pc1_i(dispatch_pc1_i),
+        .alloc_we1_i(dispatch_dst_we1_i),
+        .alloc_arch1_i(dispatch_dst_arch1_i),
+        .alloc_phys1_i(dst_phys1),
+        .alloc_stale1_i(stale_phys1),
+        .alloc_serial1_i(1'b0),
+        .alloc_branch1_i(1'b0),
+        .alloc_ready_o(rob_ready),
+        .alloc_tag0_o(alloc_tag0),
+        .alloc_tag1_o(alloc_tag1),
+        .complete_valid0_i(wb_valid0),
+        .complete_tag0_i(wb_rob_tag0),
+        .complete_data0_i(wb_data0),
+        .complete_valid1_i(wb_valid1),
+        .complete_tag1_i(wb_rob_tag1),
+        .complete_data1_i(wb_data1),
+        .retire_valid0_o(retire_valid0_o),
+        .retire_pc0_o(retire_pc0_o),
+        .retire_we0_o(retire_we0_o),
+        .retire_arch0_o(retire_arch0_o),
+        .retire_phys0_o(retire_phys0),
+        .retire_stale0_o(retire_stale0),
+        .retire_data0_o(retire_data0_o),
+        .retire_serial0_o(retire_serial0),
+        .retire_branch0_o(retire_branch0),
+        .retire_valid1_o(retire_valid1_o),
+        .retire_pc1_o(retire_pc1_o),
+        .retire_we1_o(retire_we1_o),
+        .retire_arch1_o(retire_arch1_o),
+        .retire_phys1_o(retire_phys1),
+        .retire_stale1_o(retire_stale1),
+        .retire_data1_o(retire_data1_o),
+        .retire_serial1_o(retire_serial1),
+        .retire_branch1_o(retire_branch1),
+        .empty_o(empty_o),
+        .entry_count_o(rob_count_o)
+    );
+
+endmodule

@@ -54,6 +54,23 @@
 `define REG_NUM 32
 `define COMMIT_ID_WIDTH 3
 
+// RV32 out-of-order dual-issue configuration
+`define OOO_RENAME_WIDTH 2
+`define OOO_COMMIT_WIDTH 2
+`define OOO_PHYS_REG_NUM 40
+`define OOO_PHYS_REG_ADDR_WIDTH 6
+`define OOO_ROB_ENTRIES 8
+`define OOO_ROB_INDEX_WIDTH 3
+`define OOO_ROB_TAG_WIDTH 4
+`define OOO_IQ_ENTRIES 8
+`define OOO_IQ_INDEX_WIDTH 3
+`define OOO_FU_MASK_WIDTH 5
+`define OOO_FU_ALU 0
+`define OOO_FU_BRANCH 1
+`define OOO_FU_MULDIV 2
+`define OOO_FU_MEMORY 3
+`define OOO_FU_SYSTEM 4
+
 // APB外设地址空间定义（顺序：Timer, SPI, I2C0, I2C1, UART0, UART1, GPIO0, GPIO1）
 `define APB_DEV7_ADDR_LOW  20'h00000 // Timer
 `define APB_DEV7_ADDR_HIGH 20'h00FFF // Timer，4KB地址空间
