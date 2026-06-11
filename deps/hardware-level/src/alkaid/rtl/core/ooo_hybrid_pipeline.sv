@@ -30,6 +30,13 @@ module ooo_hybrid_pipeline (
     output wire redirect_valid_o,
     output wire [`INST_ADDR_WIDTH-1:0] redirect_pc_o,
 
+    output wire branch_update_valid0_o,
+    output wire [`INST_ADDR_WIDTH-1:0] branch_update_pc0_o,
+    output wire branch_update_taken0_o,
+    output wire branch_update_valid1_o,
+    output wire [`INST_ADDR_WIDTH-1:0] branch_update_pc1_o,
+    output wire branch_update_taken1_o,
+
     output wire event_valid_o,
     output wire [`INST_ADDR_WIDTH-1:0] event_pc_o,
     output wire [`INST_DATA_WIDTH-1:0] event_inst_o,
@@ -208,9 +215,11 @@ module ooo_hybrid_pipeline (
     wire [`OOO_ROB_INDEX_WIDTH:0] backend_rob_count;
     /* verilator lint_on UNUSEDSIGNAL */
     wire backend_retire_control_flow0;
+    wire backend_retire_cond_branch0;
     wire backend_retire_mispredict0;
     wire [`INST_ADDR_WIDTH-1:0] backend_retire_next_pc0;
     wire backend_retire_control_flow1;
+    wire backend_retire_cond_branch1;
     wire backend_retire_mispredict1;
     wire [`INST_ADDR_WIDTH-1:0] backend_retire_next_pc1;
     reg pending_sync_valid;
@@ -346,6 +355,7 @@ module ooo_hybrid_pipeline (
         .retire_arch0_o(retire_arch0_o),
         .retire_data0_o(retire_data0_o),
         .retire_control_flow0_o(backend_retire_control_flow0),
+        .retire_cond_branch0_o(backend_retire_cond_branch0),
         .retire_mispredict0_o(backend_retire_mispredict0),
         .retire_next_pc0_o(backend_retire_next_pc0),
         .retire_valid1_o(retire_valid1_o),
@@ -354,6 +364,7 @@ module ooo_hybrid_pipeline (
         .retire_arch1_o(retire_arch1_o),
         .retire_data1_o(retire_data1_o),
         .retire_control_flow1_o(backend_retire_control_flow1),
+        .retire_cond_branch1_o(backend_retire_cond_branch1),
         .retire_mispredict1_o(backend_retire_mispredict1),
         .retire_next_pc1_o(backend_retire_next_pc1),
         .empty_o(backend_empty_o),
@@ -455,6 +466,17 @@ module ooo_hybrid_pipeline (
     assign csr_we_o = serial_done && serial_csr_we;
     assign csr_waddr_o = serial_csr_addr;
     assign csr_wdata_o = serial_csr_data;
+
+    assign branch_update_valid0_o = retire_valid0_o &&
+                                    backend_retire_cond_branch0;
+    assign branch_update_pc0_o = retire_pc0_o;
+    assign branch_update_taken0_o = backend_retire_next_pc0 !=
+                                    (retire_pc0_o + 4);
+    assign branch_update_valid1_o = retire_valid1_o &&
+                                    backend_retire_cond_branch1;
+    assign branch_update_pc1_o = retire_pc1_o;
+    assign branch_update_taken1_o = backend_retire_next_pc1 !=
+                                    (retire_pc1_o + 4);
 
     assign event_valid_o = serial_done || retire_valid0_o || retire_valid1_o;
     assign event_pc_o = serial_done ? serial_done_pc :

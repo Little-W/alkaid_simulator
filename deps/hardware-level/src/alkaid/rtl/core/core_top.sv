@@ -86,6 +86,12 @@ module core_top (
     wire pipeline_mem_busy;
     wire backend_empty;
     wire [1:0] retire_count;
+    wire branch_update_valid0;
+    wire [`INST_ADDR_WIDTH-1:0] branch_update_pc0;
+    wire branch_update_taken0;
+    wire branch_update_valid1;
+    wire [`INST_ADDR_WIDTH-1:0] branch_update_pc1;
+    wire branch_update_taken1;
 
     wire event_valid;
     wire [`INST_ADDR_WIDTH-1:0] event_pc;
@@ -131,6 +137,12 @@ module core_top (
         .jump_addr_i(front_jump_pc),
         .invalidate_i(ifu_invalidate),
         .output_ready_i(pipeline_input_ready),
+        .branch_update_valid0_i(branch_update_valid0),
+        .branch_update_pc0_i(branch_update_pc0),
+        .branch_update_taken0_i(branch_update_taken0),
+        .branch_update_valid1_i(branch_update_valid1),
+        .branch_update_pc1_i(branch_update_pc1),
+        .branch_update_taken1_i(branch_update_taken1),
         .output_valid0_o(if_valid0),
         .output_inst0_o(if_inst0),
         .output_pc0_o(if_pc0),
@@ -181,6 +193,12 @@ module core_top (
         .csr_wdata_o(pipeline_csr_wdata),
         .redirect_valid_o(pipeline_redirect),
         .redirect_pc_o(pipeline_redirect_pc),
+        .branch_update_valid0_o(branch_update_valid0),
+        .branch_update_pc0_o(branch_update_pc0),
+        .branch_update_taken0_o(branch_update_taken0),
+        .branch_update_valid1_o(branch_update_valid1),
+        .branch_update_pc1_o(branch_update_pc1),
+        .branch_update_taken1_o(branch_update_taken1),
         .event_valid_o(event_valid),
         .event_pc_o(event_pc),
         .event_inst_o(event_inst),

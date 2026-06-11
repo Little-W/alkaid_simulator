@@ -9,6 +9,12 @@ module tb_ooo_ifu;
     reg [31:0] jump_addr = 0;
     reg invalidate = 0;
     reg output_ready = 0;
+    reg branch_update_valid0 = 0;
+    reg [31:0] branch_update_pc0 = 0;
+    reg branch_update_taken0 = 0;
+    reg branch_update_valid1 = 0;
+    reg [31:0] branch_update_pc1 = 0;
+    reg branch_update_taken1 = 0;
     always #5 clk = ~clk;
 
     wire v0, v1, p0, p1, error;
@@ -26,6 +32,12 @@ module tb_ooo_ifu;
         .jump_flag_i(jump), .jump_addr_i(jump_addr),
         .invalidate_i(invalidate),
         .output_ready_i(output_ready),
+        .branch_update_valid0_i(branch_update_valid0),
+        .branch_update_pc0_i(branch_update_pc0),
+        .branch_update_taken0_i(branch_update_taken0),
+        .branch_update_valid1_i(branch_update_valid1),
+        .branch_update_pc1_i(branch_update_pc1),
+        .branch_update_taken1_i(branch_update_taken1),
         .output_valid0_o(v0), .output_inst0_o(inst0), .output_pc0_o(pc0),
         .output_pred_branch0_o(p0),
         .output_valid1_o(v1), .output_inst1_o(inst1), .output_pc1_o(pc1),
@@ -104,6 +116,34 @@ module tb_ooo_ifu;
         if (!v0 || inst0 != 32'h00100093)
             $fatal(1, "instruction cache did not refill after invalidate");
         if (error) $fatal(1, "unexpected read response error");
+
+        jump_addr = 32'h80000200;
+        jump = 1;
+        tick();
+        jump = 0;
+        respond(32'h80000200, 32'h00000463);
+        respond(32'h80000204, 32'h00100093);
+        if (!v0 || !v1 || p0)
+            $fatal(1, "cold forward branch prediction mismatch");
+
+        branch_update_pc0 = 32'h80000200;
+        branch_update_taken0 = 1;
+        branch_update_valid0 = 1;
+        tick();
+        branch_update_valid0 = 0;
+        if (!v0 || v1 || !p0)
+            $fatal(1, "trained forward branch prediction mismatch");
+
+        branch_update_taken0 = 0;
+        branch_update_valid0 = 1;
+        branch_update_pc1 = branch_update_pc0;
+        branch_update_taken1 = 0;
+        branch_update_valid1 = 1;
+        tick();
+        branch_update_valid0 = 0;
+        branch_update_valid1 = 0;
+        if (!v0 || !v1 || p0)
+            $fatal(1, "same-entry dual branch update mismatch");
 
         $display("tb_ooo_ifu: PASS");
         $finish;

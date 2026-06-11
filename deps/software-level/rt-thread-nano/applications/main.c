@@ -11,6 +11,14 @@
 int main(void)
 {
     /* user app entry */
+#ifdef RT_NANO_AUTORUN_COREMARK
+    extern int core_mark(int argc, char *argv[]);
+
+    core_mark(0, (char **)0);
+    for (;;)
+    {
+    }
+#endif
 
     return 0;
 }

@@ -54,6 +54,7 @@ module ooo_rob (
     output reg [`REG_DATA_WIDTH-1:0] retire_data0_o,
     output reg retire_serial0_o,
     output reg retire_branch0_o,
+    output reg retire_cond_branch0_o,
     output reg retire_mispredict0_o,
     output reg [`INST_ADDR_WIDTH-1:0] retire_next_pc0_o,
 
@@ -66,6 +67,7 @@ module ooo_rob (
     output reg [`REG_DATA_WIDTH-1:0] retire_data1_o,
     output reg retire_serial1_o,
     output reg retire_branch1_o,
+    output reg retire_cond_branch1_o,
     output reg retire_mispredict1_o,
     output reg [`INST_ADDR_WIDTH-1:0] retire_next_pc1_o,
 
@@ -160,6 +162,7 @@ module ooo_rob (
         retire_data0_o = retire_valid0_o ? head_result_now : 0;
         retire_serial0_o = retire_valid0_o ? serial[head_index] : 0;
         retire_branch0_o = retire_valid0_o ? branch[head_index] : 0;
+        retire_cond_branch0_o = retire_valid0_o ? cond_branch[head_index] : 0;
         retire_mispredict0_o = head_mispredict;
         retire_next_pc0_o = retire_valid0_o ?
             (cond_branch[head_index] ? head_result_now :
@@ -173,6 +176,8 @@ module ooo_rob (
         retire_data1_o = retire_valid1_o ? next_result_now : 0;
         retire_serial1_o = retire_valid1_o ? serial[next_head_index] : 0;
         retire_branch1_o = retire_valid1_o ? branch[next_head_index] : 0;
+        retire_cond_branch1_o = retire_valid1_o ?
+                                cond_branch[next_head_index] : 0;
         retire_mispredict1_o = 1'b0;
         retire_next_pc1_o = retire_valid1_o ?
             (cond_branch[next_head_index] ? next_result_now :

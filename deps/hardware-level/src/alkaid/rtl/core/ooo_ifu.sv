@@ -14,6 +14,12 @@ module ooo_ifu (
     input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,
     input wire invalidate_i,
     input wire output_ready_i,
+    input wire branch_update_valid0_i,
+    input wire [`INST_ADDR_WIDTH-1:0] branch_update_pc0_i,
+    input wire branch_update_taken0_i,
+    input wire branch_update_valid1_i,
+    input wire [`INST_ADDR_WIDTH-1:0] branch_update_pc1_i,
+    input wire branch_update_taken1_i,
 
     output wire output_valid0_o,
     output wire [`INST_DATA_WIDTH-1:0] output_inst0_o,
@@ -41,6 +47,8 @@ module ooo_ifu (
     localparam OUTSTANDING_DEPTH = 8;
     localparam OUTSTANDING_INDEX_WIDTH = 3;
     localparam PREFETCH_BYTES = 64;
+    localparam BHT_ENTRIES = 256;
+    localparam BHT_INDEX_WIDTH = 8;
 
     reg [`INST_DATA_WIDTH-1:0] cache_data [0:CACHE_ENTRIES-1];
     reg [CACHE_TAG_WIDTH-1:0] cache_tag [0:CACHE_ENTRIES-1];
@@ -55,6 +63,8 @@ module ooo_ifu (
     reg [OUTSTANDING_INDEX_WIDTH-1:0] outstanding_tail;
     reg [OUTSTANDING_INDEX_WIDTH:0] outstanding_count;
     reg read_resp_error;
+    reg [1:0] branch_history [0:BHT_ENTRIES-1];
+    reg [BHT_ENTRIES-1:0] branch_history_valid;
 
     wire [`INST_ADDR_WIDTH-1:0] pc1 = fetch_pc + 4;
     wire [CACHE_INDEX_WIDTH-1:0] index0 =
@@ -74,6 +84,27 @@ module ooo_ifu (
         input [`INST_DATA_WIDTH-1:0] inst;
         begin
             is_backward_branch = (inst[6:0] == 7'b1100011) && inst[31];
+        end
+    endfunction
+
+    function automatic is_branch;
+        input [`INST_DATA_WIDTH-1:0] inst;
+        begin
+            is_branch = (inst[6:0] == 7'b1100011);
+        end
+    endfunction
+
+    function automatic [1:0] update_counter;
+        input [1:0] counter;
+        input taken;
+        begin
+            if (taken) begin
+                update_counter = (counter == 2'b11) ? counter :
+                                 counter + 1'b1;
+            end else begin
+                update_counter = (counter == 2'b00) ? counter :
+                                 counter - 1'b1;
+            end
         end
     endfunction
 
@@ -98,9 +129,31 @@ module ooo_ifu (
         end
     endfunction
 
-    wire pred_branch0 = hit0 && is_backward_branch(inst0);
+    wire [BHT_INDEX_WIDTH-1:0] branch_update_index0 =
+        branch_update_pc0_i[BHT_INDEX_WIDTH+1:2];
+    wire [BHT_INDEX_WIDTH-1:0] branch_update_index1 =
+        branch_update_pc1_i[BHT_INDEX_WIDTH+1:2];
+    wire [1:0] branch_update_base0 =
+        branch_history_valid[branch_update_index0] ?
+        branch_history[branch_update_index0] : 2'b01;
+    wire [1:0] branch_update_value0 =
+        update_counter(branch_update_base0, branch_update_taken0_i);
+    wire [1:0] branch_update_base1 =
+        (branch_update_valid0_i &&
+         (branch_update_index0 == branch_update_index1)) ?
+        branch_update_value0 :
+        (branch_history_valid[branch_update_index1] ?
+         branch_history[branch_update_index1] : 2'b01);
+    wire [1:0] branch_update_value1 =
+        update_counter(branch_update_base1, branch_update_taken1_i);
+
+    wire pred_branch0 = hit0 && is_branch(inst0) &&
+        (branch_history_valid[index0] ? branch_history[index0][1] :
+         is_backward_branch(inst0));
     wire pred_taken0 = pred_branch0 || (hit0 && is_jal(inst0));
-    wire pred_branch1 = hit1 && is_backward_branch(inst1);
+    wire pred_branch1 = hit1 && is_branch(inst1) &&
+        (branch_history_valid[index1] ? branch_history[index1][1] :
+         is_backward_branch(inst1));
     wire pred_taken1 = pred_branch1 || (hit1 && is_jal(inst1));
 
     assign output_valid0_o = hit0 && !flush_i && !jump_flag_i;
@@ -174,7 +227,17 @@ module ooo_ifu (
             outstanding_count <= 0;
             read_resp_error <= 1'b0;
             cache_valid <= {CACHE_ENTRIES{1'b0}};
+            branch_history_valid <= {BHT_ENTRIES{1'b0}};
         end else begin
+            if (branch_update_valid0_i) begin
+                branch_history[branch_update_index0] <= branch_update_value0;
+                branch_history_valid[branch_update_index0] <= 1'b1;
+            end
+            if (branch_update_valid1_i) begin
+                branch_history[branch_update_index1] <= branch_update_value1;
+                branch_history_valid[branch_update_index1] <= 1'b1;
+            end
+
             if (invalidate_i) begin
                 cache_valid <= {CACHE_ENTRIES{1'b0}};
                 outstanding_discard <= outstanding_valid;

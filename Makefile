@@ -22,6 +22,11 @@ ASM_BUILD_DIR := ${BUILD_DIR}/asm_compiled
 ASM_SRC_DIR := ${SIM_ROOT_DIR}/c_src
 C_SRC_DIR := ${SIM_ROOT_DIR}/c_src
 RT_THREAD_ROOT := ${SIM_ROOT_DIR}/deps/software-level/rt-thread
+RT_NANO_EXTRA_CFLAGS ?=
+COREMARK_ITERATIONS ?= 4000
+RT_THREAD_NANO_BUILD_DIR ?= ${BUILD_DIR}/rt_thread_nano_tmp
+COREMARK_HOST_MK ?= $(wildcard ${SIM_ROOT_DIR}/.verilator-host-compat.mk)
+COREMARK_HOST_MAKE_ARG := $(if $(strip ${COREMARK_HOST_MK}),EXTRA_MKS="${COREMARK_HOST_MK}",)
 
 alkaid:
 	@mkdir -p ${BUILD_DIR}
@@ -388,19 +393,26 @@ pkgs_update:
 	@export SIM_ROOT_DIR=$(SIM_ROOT_DIR) && cd $(RT_THREAD_ROOT)/bsp && source $(abspath ${SIM_ROOT_DIR}/deps/tools/env_tools/env.sh) && pkgs --update
 
 rt_thread_nano: alkaid_no_timeout
-	@mkdir -p ${BUILD_DIR}/rt_thread_nano_tmp
-	@cp -f ${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano/rtthread_nano.mk ${BUILD_DIR}/rt_thread_nano_tmp/Makefile
-	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano BUILD_DIR=${BUILD_DIR}/rt_thread_nano_tmp RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano -C ${BUILD_DIR}/rt_thread_nano_tmp
+	@mkdir -p ${RT_THREAD_NANO_BUILD_DIR}
+	@cp -f ${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano/rtthread_nano.mk ${RT_THREAD_NANO_BUILD_DIR}/Makefile
+	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano BUILD_DIR=${RT_THREAD_NANO_BUILD_DIR} EXTRA_CFLAGS="${RT_NANO_EXTRA_CFLAGS}" -C ${RT_THREAD_NANO_BUILD_DIR}
 	@if [ ! -h ${BUILD_DIR}/Makefile ]; then \
 		ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile; \
 	fi
-	@if [ ! -e ${BUILD_DIR}/rt_thread_nano_tmp/main_itcm.verilog ] ; \
+	@if [ ! -e ${RT_THREAD_NANO_BUILD_DIR}/main_itcm.verilog ] ; \
 	then \
 		echo "Error: ITCM file not found, please check rt_thread_nano build."; \
 		exit 1; \
 	fi
-	@echo "Simulating with ITCM: ${BUILD_DIR}/rt_thread_nano_tmp/main_itcm.verilog"
-	@echo "Simulating with DTCM: ${BUILD_DIR}/rt_thread_nano_tmp/main_dtcm.verilog"
-	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/rt_thread_nano_tmp/main" SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
+	@echo "Simulating with ITCM: ${RT_THREAD_NANO_BUILD_DIR}/main_itcm.verilog"
+	@echo "Simulating with DTCM: ${RT_THREAD_NANO_BUILD_DIR}/main_dtcm.verilog"
+	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${RT_THREAD_NANO_BUILD_DIR}/main" SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
 
-.PHONY: compile install clean all alkaid test test_all compile_test_src debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update
+rt_thread_nano_coremark:
+	@echo "Running RT-Thread Nano CoreMark automatically ($(COREMARK_ITERATIONS) iterations)"
+	@$(MAKE) rt_thread_nano XLEN=${XLEN} ${COREMARK_HOST_MAKE_ARG} \
+		DUMPWAVE=0 \
+		RT_THREAD_NANO_BUILD_DIR="${BUILD_DIR}/rt_thread_nano_coremark_$(COREMARK_ITERATIONS)_tmp" \
+		RT_NANO_EXTRA_CFLAGS="-DRT_NANO_AUTORUN_COREMARK -DITERATIONS=$(COREMARK_ITERATIONS)"
+
+.PHONY: compile install clean all alkaid test test_all compile_test_src debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread rt_thread_nano rt_thread_nano_coremark menuconfig pkgs_update

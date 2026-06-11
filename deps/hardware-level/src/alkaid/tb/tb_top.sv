@@ -82,6 +82,88 @@ module tb_top ();
     wire [31:0] current_cycle = csr_cycle[31:0];
     wire [31:0] current_instructions = csr_instret[31:0];
 
+    reg perf_window_enabled;
+    reg perf_finish_enabled;
+    reg perf_window_active;
+    reg perf_window_done;
+    reg [31:0] perf_start_pc;
+    reg [31:0] perf_stop_pc;
+    reg [63:0] perf_cycles;
+    reg [63:0] perf_retired;
+    reg [63:0] perf_issue_insts;
+    reg [63:0] perf_dual_issue_cycles;
+    reg [63:0] perf_retire_cycles;
+    reg [63:0] perf_dual_retire_cycles;
+    reg [63:0] perf_serial_insts;
+    reg [63:0] perf_redirects;
+
+    initial begin
+        perf_window_enabled =
+            $value$plusargs("perf_start_pc=%h", perf_start_pc) &&
+            $value$plusargs("perf_stop_pc=%h", perf_stop_pc);
+        perf_finish_enabled = $test$plusargs("perf_finish");
+    end
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            perf_window_active <= 1'b0;
+            perf_window_done <= 1'b0;
+            perf_cycles <= 0;
+            perf_retired <= 0;
+            perf_issue_insts <= 0;
+            perf_dual_issue_cycles <= 0;
+            perf_retire_cycles <= 0;
+            perf_dual_retire_cycles <= 0;
+            perf_serial_insts <= 0;
+            perf_redirects <= 0;
+        end else if (perf_window_enabled && !perf_window_active &&
+                     !perf_window_done && (pc == perf_start_pc)) begin
+            perf_window_active <= 1'b1;
+            perf_cycles <= 0;
+            perf_retired <= 0;
+            perf_issue_insts <= 0;
+            perf_dual_issue_cycles <= 0;
+            perf_retire_cycles <= 0;
+            perf_dual_retire_cycles <= 0;
+            perf_serial_insts <= 0;
+            perf_redirects <= 0;
+            $display("OOO_PERF_BEGIN pc=0x%08x", pc);
+        end else if (perf_window_active && (pc == perf_stop_pc)) begin
+            perf_window_active <= 1'b0;
+            perf_window_done <= 1'b1;
+            $display("OOO_PERF cycles=%0d retired=%0d issue_insts=%0d dual_issue_cycles=%0d retire_cycles=%0d dual_retire_cycles=%0d serial_insts=%0d redirects=%0d",
+                     perf_cycles, perf_retired, perf_issue_insts,
+                     perf_dual_issue_cycles, perf_retire_cycles,
+                     perf_dual_retire_cycles, perf_serial_insts,
+                     perf_redirects);
+            if (perf_finish_enabled)
+                $finish;
+        end else if (perf_window_active) begin
+            perf_cycles <= perf_cycles + 1;
+            perf_retired <= perf_retired +
+                alkaid_soc_top_0.u_core.retire_valid0 +
+                alkaid_soc_top_0.u_core.retire_valid1 +
+                alkaid_soc_top_0.u_core.u_pipeline.serial_done;
+            perf_issue_insts <= perf_issue_insts +
+                alkaid_soc_top_0.u_core.u_pipeline.u_backend.issue_valid0 +
+                alkaid_soc_top_0.u_core.u_pipeline.u_backend.issue_valid1;
+            perf_dual_issue_cycles <= perf_dual_issue_cycles +
+                (alkaid_soc_top_0.u_core.u_pipeline.u_backend.issue_valid0 &&
+                 alkaid_soc_top_0.u_core.u_pipeline.u_backend.issue_valid1);
+            perf_retire_cycles <= perf_retire_cycles +
+                (alkaid_soc_top_0.u_core.retire_valid0 ||
+                 alkaid_soc_top_0.u_core.retire_valid1 ||
+                 alkaid_soc_top_0.u_core.u_pipeline.serial_done);
+            perf_dual_retire_cycles <= perf_dual_retire_cycles +
+                (alkaid_soc_top_0.u_core.retire_valid0 &&
+                 alkaid_soc_top_0.u_core.retire_valid1);
+            perf_serial_insts <= perf_serial_insts +
+                alkaid_soc_top_0.u_core.u_pipeline.serial_done;
+            perf_redirects <= perf_redirects +
+                alkaid_soc_top_0.u_core.pipeline_redirect;
+        end
+    end
+
     // 周期计数器 - 简化为只更新last_pc
     always @(posedge clk) begin
         if (!rst_n) begin
