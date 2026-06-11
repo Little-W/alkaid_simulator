@@ -1,6 +1,8 @@
 #include "Vtb_top.h"
 #include "verilated.h"
+#if VM_TRACE
 #include "verilated_vcd_c.h"
+#endif
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -81,6 +83,7 @@ int main(int argc, char **argv) {
         jtag->init_jtag_server(5555, false);
     #endif
     //enable waveform
+#if VM_TRACE
     VerilatedVcdC* tfp = new VerilatedVcdC;
     if (trace_en)
     {
@@ -88,16 +91,24 @@ int main(int argc, char **argv) {
         soc->trace(tfp, 99); // Trace 99 levels of hierarchy
         tfp->open("tb_top.vcd");
     }
+#else
+    trace_en = 0;
+#endif
 
     soc->clk = 0;
     soc->rst_n = 0;
     soc->eval();
     if (Verilated::gotFinish()) {
+#if VM_TRACE
         if (trace_en) tfp->close();
+#endif
         std::exit(0);
     }
     // 修改为：仅当dump_en为1时才dump
-    if (trace_en && soc->dump_en) tfp->dump(tick); tick++;
+#if VM_TRACE
+    if (trace_en && soc->dump_en) tfp->dump(tick);
+#endif
+    tick++;
 
     // enough time to reset
     for (int i = 0; i < 100 && !Verilated::gotFinish(); i++)
@@ -105,9 +116,12 @@ int main(int argc, char **argv) {
         soc->clk = !soc->clk;
         soc->eval();
         if (Verilated::gotFinish()) {
+#if VM_TRACE
             if (trace_en) tfp->close();
+#endif
             std::exit(0);
         }
+#if VM_TRACE
         if (trace_en && soc->dump_en)
         {
             tfp->dump(tick);
@@ -115,12 +129,15 @@ int main(int argc, char **argv) {
             tfp->dump(tick); // 第二次时间尺度更新
             tick++;
         }
+#endif
     }
 
     soc->rst_n = 1;
     soc->eval();
     if (Verilated::gotFinish()) {
+#if VM_TRACE
         if (trace_en) tfp->close();
+#endif
         std::exit(0);
     }
 
@@ -129,9 +146,12 @@ int main(int argc, char **argv) {
         soc->clk = !soc->clk;
         soc->eval();
         if (Verilated::gotFinish()) {
+#if VM_TRACE
             if (trace_en) tfp->close();
+#endif
             std::exit(0);
         }
+#if VM_TRACE
         if (trace_en && soc->dump_en)
         {
             tfp->dump(tick);
@@ -139,6 +159,7 @@ int main(int argc, char **argv) {
             tfp->dump(tick); // 第二次时间尺度更新
             tick++;
         }
+#endif
     }
 
 #ifdef ENABLE_UART_SIM
@@ -154,7 +175,9 @@ int main(int argc, char **argv) {
         soc->clk = !soc->clk;
         soc->eval();
         if (Verilated::gotFinish()) {
+#if VM_TRACE
             if (trace_en) tfp->close();
+#endif
             std::exit(0);
         }
 
@@ -201,6 +224,7 @@ int main(int argc, char **argv) {
 #ifdef JTAGVPI
         jtag->doJTAG(tick, &soc->tms_i, &soc->tdi_i, &soc->tck_i, soc->tdo_o);
 #endif
+#if VM_TRACE
         if (trace_en && soc->dump_en)
         {
             tfp->dump(tick);
@@ -208,15 +232,18 @@ int main(int argc, char **argv) {
             tfp->dump(tick); // 第二次时间尺度更新
             tick++;
         }
+#endif
     }
 
 #ifdef ENABLE_UART_SIM
     uart_thread.detach(); // 或 join，视情况而定
 #endif
+#if VM_TRACE
     if (trace_en)
     {
         tfp->close();
     }
+#endif
     delete soc;
 
     return 0;

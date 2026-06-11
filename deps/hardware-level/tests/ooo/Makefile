@@ -15,6 +15,7 @@ test: $(BUILD_DIR)/tb_ooo_prf.vvp \
       $(BUILD_DIR)/tb_ooo_rename.vvp \
       $(BUILD_DIR)/tb_ooo_issue_queue.vvp \
       $(BUILD_DIR)/tb_ooo_rob.vvp \
+      $(BUILD_DIR)/tb_ooo_load_unit.vvp \
       $(BUILD_DIR)/tb_ooo_int_backend.vvp \
       $(BUILD_DIR)/tb_ooo_alu_pipeline.vvp \
       $(BUILD_DIR)/tb_ooo_serial_exec.vvp \
@@ -26,6 +27,7 @@ test: $(BUILD_DIR)/tb_ooo_prf.vvp \
 	$(VVP) $(BUILD_DIR)/tb_ooo_rename.vvp
 	$(VVP) $(BUILD_DIR)/tb_ooo_issue_queue.vvp
 	$(VVP) $(BUILD_DIR)/tb_ooo_rob.vvp
+	$(VVP) $(BUILD_DIR)/tb_ooo_load_unit.vvp
 	$(VVP) $(BUILD_DIR)/tb_ooo_int_backend.vvp
 	$(VVP) $(BUILD_DIR)/tb_ooo_alu_pipeline.vvp
 	$(VVP) $(BUILD_DIR)/tb_ooo_serial_exec.vvp
@@ -55,8 +57,12 @@ $(BUILD_DIR)/tb_ooo_issue_queue.vvp: tb_ooo_issue_queue.sv $(CORE_DIR)/ooo_issue
 $(BUILD_DIR)/tb_ooo_rob.vvp: tb_ooo_rob.sv $(CORE_DIR)/ooo_rob.sv | $(BUILD_DIR)
 	$(IVERILOG) -g2012 -I $(CORE_DIR) -s tb_ooo_rob -o $@ $^
 
+$(BUILD_DIR)/tb_ooo_load_unit.vvp: tb_ooo_load_unit.sv $(CORE_DIR)/ooo_load_unit.sv | $(BUILD_DIR)
+	$(IVERILOG) -g2012 -I $(CORE_DIR) -s tb_ooo_load_unit -o $@ $^
+
 $(BUILD_DIR)/tb_ooo_int_backend.vvp: tb_ooo_int_backend.sv \
                                     $(CORE_DIR)/ooo_int_backend.sv \
+                                    $(CORE_DIR)/ooo_load_unit.sv \
                                     $(CORE_DIR)/ooo_alu.sv \
                                     $(CORE_DIR)/ooo_prf.sv \
                                     $(CORE_DIR)/ooo_rename.sv \
@@ -68,6 +74,7 @@ $(BUILD_DIR)/tb_ooo_alu_pipeline.vvp: tb_ooo_alu_pipeline.sv \
                                     $(CORE_DIR)/ooo_alu_pipeline.sv \
                                     $(CORE_DIR)/ooo_dual_decode.sv \
                                     $(CORE_DIR)/ooo_int_backend.sv \
+                                    $(CORE_DIR)/ooo_load_unit.sv \
                                     $(CORE_DIR)/ooo_alu.sv \
                                     $(CORE_DIR)/ooo_prf.sv \
                                     $(CORE_DIR)/ooo_rename.sv \
@@ -95,6 +102,7 @@ $(BUILD_DIR)/tb_ooo_hybrid_pipeline.vvp: tb_ooo_hybrid_pipeline.sv \
                                        $(CORE_DIR)/ooo_fetch_queue.sv \
                                        $(CORE_DIR)/ooo_dual_decode.sv \
                                        $(CORE_DIR)/ooo_int_backend.sv \
+                                       $(CORE_DIR)/ooo_load_unit.sv \
                                        $(CORE_DIR)/ooo_commit_gpr.sv \
                                        $(CORE_DIR)/ooo_serial_exec.sv \
                                        $(CORE_DIR)/ooo_alu.sv \

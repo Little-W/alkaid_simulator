@@ -28,6 +28,7 @@ module ooo_int_backend (
     input wire dispatch_op2_imm0_i,
     input wire [`ALU_OP_WIDTH-1:0] dispatch_alu_op0_i,
     input wire [3:0] dispatch_mul_op0_i,
+    input wire [4:0] dispatch_load_op0_i,
     input wire [5:0] dispatch_branch_op0_i,
     input wire dispatch_control_flow0_i,
     input wire [`INST_ADDR_WIDTH-1:0] dispatch_next_pc0_i,
@@ -45,6 +46,7 @@ module ooo_int_backend (
     input wire dispatch_op2_imm1_i,
     input wire [`ALU_OP_WIDTH-1:0] dispatch_alu_op1_i,
     input wire [3:0] dispatch_mul_op1_i,
+    input wire [4:0] dispatch_load_op1_i,
     input wire [5:0] dispatch_branch_op1_i,
     input wire dispatch_control_flow1_i,
     input wire [`INST_ADDR_WIDTH-1:0] dispatch_next_pc1_i,
@@ -74,14 +76,26 @@ module ooo_int_backend (
     output wire retire_mispredict1_o,
     output wire [`INST_ADDR_WIDTH-1:0] retire_next_pc1_o,
     output wire empty_o,
-    output wire [`OOO_ROB_INDEX_WIDTH:0] rob_count_o
+    output wire [`OOO_ROB_INDEX_WIDTH:0] rob_count_o,
+    output wire mem_busy_o,
+
+    output wire [31:0] M_AXI_ARADDR,
+    output wire [2:0] M_AXI_ARPROT,
+    output wire M_AXI_ARVALID,
+    input wire M_AXI_ARREADY,
+    input wire [31:0] M_AXI_RDATA,
+    input wire [1:0] M_AXI_RRESP,
+    input wire M_AXI_RVALID,
+    output wire M_AXI_RREADY
 );
 
     localparam PAYLOAD_OP_LSB = 0;
     localparam PAYLOAD_OP_MSB = PAYLOAD_OP_LSB + `ALU_OP_WIDTH - 1;
     localparam PAYLOAD_MUL_LSB = PAYLOAD_OP_MSB + 1;
     localparam PAYLOAD_MUL_MSB = PAYLOAD_MUL_LSB + 3;
-    localparam PAYLOAD_BRANCH_LSB = PAYLOAD_MUL_MSB + 1;
+    localparam PAYLOAD_LOAD_LSB = PAYLOAD_MUL_MSB + 1;
+    localparam PAYLOAD_LOAD_MSB = PAYLOAD_LOAD_LSB + 4;
+    localparam PAYLOAD_BRANCH_LSB = PAYLOAD_LOAD_MSB + 1;
     localparam PAYLOAD_BRANCH_MSB = PAYLOAD_BRANCH_LSB + 5;
     localparam PAYLOAD_OP1_PC = PAYLOAD_BRANCH_MSB + 1;
     localparam PAYLOAD_OP2_IMM = PAYLOAD_OP1_PC + 1;
@@ -192,6 +206,7 @@ module ooo_int_backend (
         dispatch_op2_imm0_i,
         dispatch_op1_pc0_i,
         dispatch_branch_op0_i,
+        dispatch_load_op0_i,
         dispatch_mul_op0_i,
         dispatch_alu_op0_i
     };
@@ -201,6 +216,7 @@ module ooo_int_backend (
         dispatch_op2_imm1_i,
         dispatch_op1_pc1_i,
         dispatch_branch_op1_i,
+        dispatch_load_op1_i,
         dispatch_mul_op1_i,
         dispatch_alu_op1_i
     };
@@ -224,12 +240,30 @@ module ooo_int_backend (
     /* verilator lint_on UNUSEDSIGNAL */
     wire [PAYLOAD_WIDTH-1:0] iq_issue_payload1;
     wire iq_empty;
+    wire load_ready;
+    wire load_done;
+    wire dispatch_is_load0 = (dispatch_load_op0_i != 0);
+    wire dispatch_is_load1 = (dispatch_load_op1_i != 0);
     wire direct_issue0 = dispatch_fire && iq_empty && dispatch_valid0_i &&
-                         src1_ready0 && src2_ready0;
+                         src1_ready0 && src2_ready0 && !load_done &&
+                         (!dispatch_is_load0 || load_ready);
     wire direct_issue1 = dispatch_fire && iq_empty && dispatch_valid1_i &&
-                         src1_ready1 && src2_ready1;
+                         src1_ready1 && src2_ready1 && !load_done &&
+                         !dispatch_is_load1;
     wire [`OOO_FU_MASK_WIDTH-1:0] alu_fu_mask =
         {{(`OOO_FU_MASK_WIDTH-1){1'b0}}, 1'b1} << `OOO_FU_ALU;
+    wire [`OOO_FU_MASK_WIDTH-1:0] load_fu_mask =
+        {{(`OOO_FU_MASK_WIDTH-1){1'b0}}, 1'b1} << `OOO_FU_MEMORY;
+    wire [`OOO_FU_MASK_WIDTH-1:0] dispatch_fu_mask0 =
+        dispatch_is_load0 ? load_fu_mask : alu_fu_mask;
+    wire [`OOO_FU_MASK_WIDTH-1:0] dispatch_fu_mask1 =
+        dispatch_is_load1 ? load_fu_mask : alu_fu_mask;
+    wire [`OOO_FU_MASK_WIDTH-1:0] issue0_fu_mask =
+        load_done ? {`OOO_FU_MASK_WIDTH{1'b0}} :
+        (alu_fu_mask | (load_ready ? load_fu_mask :
+                        {`OOO_FU_MASK_WIDTH{1'b0}}));
+    wire [`OOO_FU_MASK_WIDTH-1:0] issue1_fu_mask =
+        load_done ? {`OOO_FU_MASK_WIDTH{1'b0}} : alu_fu_mask;
 
     ooo_issue_queue #(
         .PAYLOAD_WIDTH(PAYLOAD_WIDTH)
@@ -247,7 +281,7 @@ module ooo_int_backend (
         .dispatch_src2_ready0_i(src2_ready0),
         .dispatch_dst0_i(dst_phys0),
         .dispatch_rob_tag0_i(alloc_tag0),
-        .dispatch_fu_mask0_i(alu_fu_mask),
+        .dispatch_fu_mask0_i(dispatch_fu_mask0),
         .dispatch_payload0_i(dispatch_payload0),
         .dispatch_valid1_i(dispatch_valid1_i),
         .dispatch_src1_1_i(src1_phys1),
@@ -256,7 +290,7 @@ module ooo_int_backend (
         .dispatch_src2_ready1_i(src2_ready1),
         .dispatch_dst1_i(dst_phys1),
         .dispatch_rob_tag1_i(alloc_tag1),
-        .dispatch_fu_mask1_i(alu_fu_mask),
+        .dispatch_fu_mask1_i(dispatch_fu_mask1),
         .dispatch_payload1_i(dispatch_payload1),
         .dispatch_ready_o(iq_ready),
         .wakeup_valid0_i(wakeup_valid0),
@@ -264,7 +298,7 @@ module ooo_int_backend (
         .wakeup_valid1_i(wakeup_valid1),
         .wakeup_dst1_i(wb_dst1),
         .issue_accept0_i(1'b1),
-        .issue_fu_mask0_i(alu_fu_mask),
+        .issue_fu_mask0_i(issue0_fu_mask),
         .issue_valid0_o(iq_issue_valid0),
         .issue_src1_0_o(iq_issue_src1_0),
         .issue_src2_0_o(iq_issue_src2_0),
@@ -273,7 +307,7 @@ module ooo_int_backend (
         .issue_fu_mask0_o(issue_fu_mask0),
         .issue_payload0_o(iq_issue_payload0),
         .issue_accept1_i(1'b1),
-        .issue_fu_mask1_i(alu_fu_mask),
+        .issue_fu_mask1_i(issue1_fu_mask),
         .issue_valid1_o(iq_issue_valid1),
         .issue_src1_1_o(iq_issue_src1_1),
         .issue_src2_1_o(iq_issue_src2_1),
@@ -337,6 +371,10 @@ module ooo_int_backend (
         issue_payload0[PAYLOAD_MUL_MSB:PAYLOAD_MUL_LSB];
     wire [3:0] issue_mul_op1 =
         issue_payload1[PAYLOAD_MUL_MSB:PAYLOAD_MUL_LSB];
+    wire [4:0] issue_load_op0 =
+        issue_payload0[PAYLOAD_LOAD_MSB:PAYLOAD_LOAD_LSB];
+    wire [4:0] issue_load_op1 =
+        issue_payload1[PAYLOAD_LOAD_MSB:PAYLOAD_LOAD_LSB];
     wire [5:0] issue_branch_op0 =
         issue_payload0[PAYLOAD_BRANCH_MSB:PAYLOAD_BRANCH_LSB];
     wire [5:0] issue_branch_op1 =
@@ -345,6 +383,10 @@ module ooo_int_backend (
         issue_payload0[PAYLOAD_PC_MSB:PAYLOAD_PC_LSB];
     wire [`INST_ADDR_WIDTH-1:0] issue_pc1 =
         issue_payload1[PAYLOAD_PC_MSB:PAYLOAD_PC_LSB];
+    wire issue_is_load0 = (issue_load_op0 != 0);
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire issue_is_load1 = (issue_load_op1 != 0);
+    /* verilator lint_on UNUSEDSIGNAL */
 
     function automatic branch_taken;
         input [`REG_DATA_WIDTH-1:0] operand1;
@@ -426,6 +468,41 @@ module ooo_int_backend (
         mul_result(issue_src1_data1, issue_src2_data1, issue_mul_op1) :
         issue_result1;
 
+    wire [`INST_ADDR_WIDTH-1:0] load_done_pc;
+    wire [`OOO_ROB_TAG_WIDTH-1:0] load_done_rob_tag;
+    wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] load_done_dst;
+    wire [`REG_DATA_WIDTH-1:0] load_done_data;
+    wire load_busy;
+
+    ooo_load_unit u_load_unit (
+        .clk(clk),
+        .rst_n(rst_n),
+        .flush_i(flush_i),
+        .req_valid_i(issue_valid0 && issue_is_load0),
+        .req_ready_o(load_ready),
+        .req_pc_i(issue_pc0),
+        .req_rob_tag_i(issue_rob_tag0),
+        .req_dst_i(issue_dst0),
+        .req_addr_i(issue_src1_data0 +
+                    issue_payload0[PAYLOAD_IMM_MSB:PAYLOAD_IMM_LSB]),
+        .req_op_i(issue_load_op0),
+        .done_o(load_done),
+        .done_pc_o(load_done_pc),
+        .done_rob_tag_o(load_done_rob_tag),
+        .done_dst_o(load_done_dst),
+        .done_data_o(load_done_data),
+        .busy_o(load_busy),
+        .M_AXI_ARADDR(M_AXI_ARADDR),
+        .M_AXI_ARPROT(M_AXI_ARPROT),
+        .M_AXI_ARVALID(M_AXI_ARVALID),
+        .M_AXI_ARREADY(M_AXI_ARREADY),
+        .M_AXI_RDATA(M_AXI_RDATA),
+        .M_AXI_RRESP(M_AXI_RRESP),
+        .M_AXI_RVALID(M_AXI_RVALID),
+        .M_AXI_RREADY(M_AXI_RREADY)
+    );
+    assign mem_busy_o = load_busy;
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n || flush_i) begin
             wb_valid0 <= 1'b0;
@@ -438,8 +515,19 @@ module ooo_int_backend (
             wb_rob_tag1 <= 0;
             wb_data1 <= 0;
             wb_pc1 <= 0;
+        end else if (load_done) begin
+            wb_valid0 <= 1'b1;
+            wb_dst0 <= load_done_dst;
+            wb_rob_tag0 <= load_done_rob_tag;
+            wb_data0 <= load_done_data;
+            wb_pc0 <= load_done_pc;
+            wb_valid1 <= 1'b0;
+            wb_dst1 <= 0;
+            wb_rob_tag1 <= 0;
+            wb_data1 <= 0;
+            wb_pc1 <= 0;
         end else begin
-            wb_valid0 <= issue_valid0;
+            wb_valid0 <= issue_valid0 && !issue_is_load0;
             wb_dst0 <= issue_dst0;
             wb_rob_tag0 <= issue_rob_tag0;
             wb_data0 <= execute_result0;
@@ -461,6 +549,8 @@ module ooo_int_backend (
     wire retire_serial0;
     wire retire_serial1;
     /* verilator lint_on UNUSEDSIGNAL */
+    wire rob_empty;
+    assign empty_o = rob_empty && !load_busy;
 
     ooo_rob u_rob (
         .clk(clk),
@@ -520,7 +610,7 @@ module ooo_int_backend (
         .retire_cond_branch1_o(retire_cond_branch1_o),
         .retire_mispredict1_o(retire_mispredict1_o),
         .retire_next_pc1_o(retire_next_pc1_o),
-        .empty_o(empty_o),
+        .empty_o(rob_empty),
         .entry_count_o(rob_count_o)
     );
 

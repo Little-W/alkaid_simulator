@@ -31,6 +31,7 @@ does not provide physical register renaming or a precise ROB.
 | Physical integer registers | 40 |
 | ROB entries | 8, generation tagged |
 | Unified integer issue queue entries | 8, age prioritized |
+| Nonblocking load queue entries | 8, ordered responses and precise flush discard |
 | Instruction cache | 256-entry direct mapped, 8 outstanding reads |
 | Fetch queue | 4-entry fall-through, dual input/output |
 | Branch prediction | 256-entry 2-bit BHT, cold backward-taken fallback, direct JAL target |
@@ -39,15 +40,19 @@ does not provide physical register renaming or a precise ROB.
 The former core is retained as `core_top_inorder.sv` for reference.
 
 The out-of-order path handles integer ALU operations, NOPs, multiply
-operations, aligned direct JALs, and aligned conditional branches.
+operations, aligned direct JALs, aligned conditional branches, and loads.
 Two ready independent operations can issue and complete in one cycle.
+The nonblocking load queue allows younger independent work to execute while
+older loads wait, supports multiple same-target AXI reads in flight, handles
+split cross-word accesses, and drains flushed responses without exposing
+their results.
 
-Loads, stores, division, JALR, CSR, fence, and system operations use a
-serialized executor after all older out-of-order work has retired. The
-serialized executor has independent AXI-Lite load/store state machines and
-supports split cross-word misaligned accesses. It may start in the cycle
-that the final older ROB entries retire, avoiding an unnecessary empty
-cycle.
+Stores, division, JALR, CSR, fence, and system operations use a serialized
+executor after all older out-of-order work has retired. Stores remain a
+front-end ordering barrier, so no younger load can pass an older store. The
+serialized executor supports split cross-word misaligned stores and may start
+in the cycle that the final older ROB entries retire, avoiding an unnecessary
+empty cycle.
 
 ## Front End
 
@@ -76,8 +81,10 @@ instruction cache and discards stale outstanding fetch responses.
    the ROB head.
 6. A flush restores the speculative map from the committed map and rebuilds
    the free list from committed mappings.
-7. Serialized side effects begin only after all older work is retired.
-8. Traps, interrupts, branch events, and `minstret` updates observe
+7. Flushed load responses are drained and discarded before serialized work
+   may use the shared data-read channel.
+8. Serialized side effects begin only after all older work is retired.
+9. Traps, interrupts, branch events, and `minstret` updates observe
    retirement order.
 
 The CLINT flushes the pipeline as soon as an exception or interrupt event is
@@ -87,11 +94,13 @@ handles low-word overflow into `minstret[h]`.
 
 ## Verification
 
-- 11/11 directed out-of-order unit and integration tests pass.
+- 12/12 directed out-of-order unit and integration tests pass.
 - The issue-queue test demonstrates a younger ready operation bypassing an
   older blocked operation.
 - The backend tests cover same-bundle RAW/WAW, dual issue, out-of-order
   completion, ordered retirement, and flush recovery.
+- The load-queue test covers multiple outstanding loads, cross-word loads,
+  and repeated-cycle flush response discard.
 - Verilator lint passes for both `ooo_hybrid_pipeline` and `core_top`; no
   combinational-loop (`UNOPTFLAT`) warning remains.
 - RISC-V ISA regression passes 66/66 tests:
@@ -104,30 +113,32 @@ handles low-word overflow into `minstret[h]`.
   - `rv32um-p-mul`: 507 instructions / 530 cycles, IPC 0.9566
 - RT-Thread Nano CoreMark one-iteration RTL smoke run:
   - correct CRC and `Correct operation validated`
-  - 308,816 measured benchmark cycles at 100 MHz
-  - 3.238174 CoreMark/MHz
-  - 0.800238 IPC in the measured workload window
+  - 294,997 measured benchmark cycles at 100 MHz
+  - 3.389864 CoreMark/MHz
+  - 0.837728 IPC in the measured workload window
 - The one-iteration result is useful for cycle-accurate comparison, but is
   not an official CoreMark submission because its simulated duration is less
   than the required ten seconds.
 
-Memory-, CSR-, division-, and recovery-heavy workloads remain constrained
-by the serialized execution path. Moving those classes into speculative
-queues is the next major performance step; doing so requires retirement-time
-store visibility and equivalent precise recovery guarantees.
+Store-, CSR-, division-, and recovery-heavy workloads remain constrained by
+the serialized execution path. Retirement-time store buffering is the next
+major performance step and is required before this can be described as a
+fully out-of-order memory core.
 
 ## CoreMark IPC Analysis
 
-The BHT reduced the one-iteration RT-Thread CoreMark workload from 318,244
-to 308,817 measured window cycles. Retired instructions remained 247,127,
-so IPC improved from 0.776533 to 0.800238. Redirects fell from 10,869 to
-4,516, a 58.45% reduction.
+The BHT first reduced the one-iteration RT-Thread CoreMark workload from
+318,244 to 308,817 measured window cycles. Moving loads into the nonblocking
+out-of-order path then reduced it to 294,997 cycles. Retired instructions
+remained 247,127, so IPC improved from 0.776533 before the BHT, to 0.800238
+with the BHT, and to 0.837728 with out-of-order loads.
 
 The result is below the previous approximately 0.9 IPC single-issue number
-because this implementation is a hybrid core, not a fully out-of-order
-memory core. The measured workload retired 66,124 serialized instructions,
-or 26.76% of all retired instructions. Each load, store, division, JALR,
-CSR, fence, or system operation drains older out-of-order work and executes
-through the serialized path. The integer backend still issued two
-instructions in 66,185 cycles, and 71.69% of its issued instructions were
-issued during dual-issue cycles, demonstrating that dual issue is active.
+because this remains a hybrid core, not a fully out-of-order memory core.
+The measured workload retired 14,304 serialized instructions, of which
+14,066, or 98.34%, were stores. Every store still drains older out-of-order
+work and blocks younger dispatch. The integer backend issued two instructions
+in 76,740 cycles, and 63.61% of its issued instructions were issued during
+dual-issue cycles, demonstrating that dual issue and out-of-order load overlap
+are active. Removing the remaining store barrier requires a retirement-time
+store queue with load/store ordering and precise recovery.

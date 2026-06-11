@@ -27,6 +27,7 @@ module ooo_dual_decode (
     output wire uop_op2_imm0_o,
     output wire [`ALU_OP_WIDTH-1:0] uop_alu_op0_o,
     output wire [3:0] uop_mul_op0_o,
+    output wire [4:0] uop_load_op0_o,
     output wire [5:0] uop_branch_op0_o,
     output wire uop_control_flow0_o,
     output wire [`INST_ADDR_WIDTH-1:0] uop_next_pc0_o,
@@ -49,6 +50,7 @@ module ooo_dual_decode (
     output wire uop_op2_imm1_o,
     output wire [`ALU_OP_WIDTH-1:0] uop_alu_op1_o,
     output wire [3:0] uop_mul_op1_o,
+    output wire [4:0] uop_load_op1_o,
     output wire [5:0] uop_branch_op1_o,
     output wire uop_control_flow1_o,
     output wire [`INST_ADDR_WIDTH-1:0] uop_next_pc1_o
@@ -122,6 +124,18 @@ module ooo_dual_decode (
     wire nop1 = (inst1_i == `INST_NOP);
     wire mul0 = (ex_info0 == `EX_INFO_MUL);
     wire mul1 = (ex_info1 == `EX_INFO_MUL);
+    wire load0 = (inst0_i[6:0] == `INST_TYPE_L) &&
+                 ((inst0_i[14:12] == `INST_LB) ||
+                  (inst0_i[14:12] == `INST_LH) ||
+                  (inst0_i[14:12] == `INST_LW) ||
+                  (inst0_i[14:12] == `INST_LBU) ||
+                  (inst0_i[14:12] == `INST_LHU));
+    wire load1 = (inst1_i[6:0] == `INST_TYPE_L) &&
+                 ((inst1_i[14:12] == `INST_LB) ||
+                  (inst1_i[14:12] == `INST_LH) ||
+                  (inst1_i[14:12] == `INST_LW) ||
+                  (inst1_i[14:12] == `INST_LBU) ||
+                  (inst1_i[14:12] == `INST_LHU));
     wire jal0 = (inst0_i[6:0] == `INST_JAL);
     wire jal1 = (inst1_i[6:0] == `INST_JAL);
     wire branch0 = (inst0_i[6:0] == `INST_TYPE_B) &&
@@ -146,10 +160,10 @@ module ooo_dual_decode (
     wire aligned_jal1 = jal1 && (jal_target1[1:0] == 0);
     wire aligned_branch0 = branch0 && (branch_target0[1:0] == 0);
     wire aligned_branch1 = branch1 && (branch_target1[1:0] == 0);
-    wire supported0 = (ex_info0 == `EX_INFO_ALU) || mul0 || aligned_jal0 ||
-                      aligned_branch0 || nop0;
-    wire supported1 = (ex_info1 == `EX_INFO_ALU) || mul1 || aligned_jal1 ||
-                      aligned_branch1 || nop1;
+    wire supported0 = (ex_info0 == `EX_INFO_ALU) || mul0 || load0 ||
+                      aligned_jal0 || aligned_branch0 || nop0;
+    wire supported1 = (ex_info1 == `EX_INFO_ALU) || mul1 || load1 ||
+                      aligned_jal1 || aligned_branch1 || nop1;
 
     assign unsupported0_o = inst_valid0_i && (illegal0 || !supported0);
     assign unsupported1_o = inst_valid1_i && (illegal1 || !supported1);
@@ -203,7 +217,20 @@ module ooo_dual_decode (
         dec_info1[`DECINFO_MULDIV_MUL]
     } : 4'b0;
 
-    assign uop_alu_op0_o = (nop0 || mul0 || aligned_jal0 ||
+    assign uop_load_op0_o = !load0 ? 5'b0 :
+        (inst0_i[14:12] == `INST_LB)  ? 5'b00001 :
+        (inst0_i[14:12] == `INST_LH)  ? 5'b00010 :
+        (inst0_i[14:12] == `INST_LW)  ? 5'b00100 :
+        (inst0_i[14:12] == `INST_LBU) ? 5'b01000 :
+                                        5'b10000;
+    assign uop_load_op1_o = !load1 ? 5'b0 :
+        (inst1_i[14:12] == `INST_LB)  ? 5'b00001 :
+        (inst1_i[14:12] == `INST_LH)  ? 5'b00010 :
+        (inst1_i[14:12] == `INST_LW)  ? 5'b00100 :
+        (inst1_i[14:12] == `INST_LBU) ? 5'b01000 :
+                                        5'b10000;
+
+    assign uop_alu_op0_o = (nop0 || mul0 || load0 || aligned_jal0 ||
                              aligned_branch0) ?
         {{(`ALU_OP_WIDTH-1){1'b0}}, 1'b1} : {
         1'b0,
@@ -221,7 +248,7 @@ module ooo_dual_decode (
         dec_info0[`DECINFO_ALU_ADD]
     };
 
-    assign uop_alu_op1_o = (nop1 || mul1 || aligned_jal1 ||
+    assign uop_alu_op1_o = (nop1 || mul1 || load1 || aligned_jal1 ||
                              aligned_branch1) ?
         {{(`ALU_OP_WIDTH-1){1'b0}}, 1'b1} : {
         1'b0,

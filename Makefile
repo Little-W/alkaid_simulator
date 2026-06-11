@@ -24,6 +24,7 @@ C_SRC_DIR := ${SIM_ROOT_DIR}/c_src
 RT_THREAD_ROOT := ${SIM_ROOT_DIR}/deps/software-level/rt-thread
 RT_NANO_EXTRA_CFLAGS ?=
 COREMARK_ITERATIONS ?= 4000
+VERILATOR_TRACE ?= 1
 RT_THREAD_NANO_BUILD_DIR ?= ${BUILD_DIR}/rt_thread_nano_tmp
 COREMARK_HOST_MK ?= $(wildcard ${SIM_ROOT_DIR}/.verilator-host-compat.mk)
 COREMARK_HOST_MAKE_ARG := $(if $(strip ${COREMARK_HOST_MK}),EXTRA_MKS="${COREMARK_HOST_MK}",)
@@ -58,7 +59,7 @@ alkaid_no_timeout:
 	echo "Inserting DISABLE_TIMEOUT macro into tb_top.sv"; \
 	sed -i '1i`define DISABLE_TIMEOUT' ${BUILD_DIR}/${CORE}_tb/tb_verilator/tb_top.sv; \
 	fi
-	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON=${SIM_OPTIONS_COMMON} PC_WRITE_TOHOST=0 ENABLE_UART_SIM=1 -C ${BUILD_DIR}
+	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON=${SIM_OPTIONS_COMMON} PC_WRITE_TOHOST=0 ENABLE_UART_SIM=${ENABLE_UART_SIM} VERILATOR_TRACE=${VERILATOR_TRACE} -C ${BUILD_DIR}
 
 alkaid_test:
 	@mkdir -p ${BUILD_DIR}

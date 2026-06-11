@@ -92,6 +92,12 @@ module tb_top (
     reg [63:0] perf_retire_cycles;
     reg [63:0] perf_dual_retire_cycles;
     reg [63:0] perf_serial_insts;
+    reg [63:0] perf_serial_loads;
+    reg [63:0] perf_serial_stores;
+    reg [63:0] perf_serial_jalr;
+    reg [63:0] perf_serial_div;
+    reg [63:0] perf_serial_system;
+    reg [63:0] perf_serial_other;
     reg [63:0] perf_redirects;
 
     initial begin
@@ -112,6 +118,12 @@ module tb_top (
             perf_retire_cycles <= 0;
             perf_dual_retire_cycles <= 0;
             perf_serial_insts <= 0;
+            perf_serial_loads <= 0;
+            perf_serial_stores <= 0;
+            perf_serial_jalr <= 0;
+            perf_serial_div <= 0;
+            perf_serial_system <= 0;
+            perf_serial_other <= 0;
             perf_redirects <= 0;
         end else if (perf_window_enabled && !perf_window_active &&
                      !perf_window_done && (pc == perf_start_pc)) begin
@@ -123,6 +135,12 @@ module tb_top (
             perf_retire_cycles <= 0;
             perf_dual_retire_cycles <= 0;
             perf_serial_insts <= 0;
+            perf_serial_loads <= 0;
+            perf_serial_stores <= 0;
+            perf_serial_jalr <= 0;
+            perf_serial_div <= 0;
+            perf_serial_system <= 0;
+            perf_serial_other <= 0;
             perf_redirects <= 0;
             $display("OOO_PERF_BEGIN pc=0x%08x", pc);
         end else if (perf_window_active && (pc == perf_stop_pc)) begin
@@ -133,6 +151,9 @@ module tb_top (
                      perf_dual_issue_cycles, perf_retire_cycles,
                      perf_dual_retire_cycles, perf_serial_insts,
                      perf_redirects);
+            $display("OOO_SERIAL_CLASSES loads=%0d stores=%0d jalr=%0d div=%0d system=%0d other=%0d",
+                     perf_serial_loads, perf_serial_stores, perf_serial_jalr,
+                     perf_serial_div, perf_serial_system, perf_serial_other);
             if (perf_finish_enabled)
                 $finish;
         end else if (perf_window_active) begin
@@ -156,6 +177,23 @@ module tb_top (
                  alkaid_soc_top_0.u_core.retire_valid1);
             perf_serial_insts <= perf_serial_insts +
                 alkaid_soc_top_0.u_core.u_pipeline.serial_done;
+            if (alkaid_soc_top_0.u_core.u_pipeline.serial_done) begin
+                case (alkaid_soc_top_0.u_core.u_pipeline.serial_done_inst[6:0])
+                    7'b0000011: perf_serial_loads <= perf_serial_loads + 1;
+                    7'b0100011: perf_serial_stores <= perf_serial_stores + 1;
+                    7'b1100111: perf_serial_jalr <= perf_serial_jalr + 1;
+                    7'b1110011: perf_serial_system <= perf_serial_system + 1;
+                    7'b0110011: begin
+                        if ((alkaid_soc_top_0.u_core.u_pipeline.serial_done_inst[31:25] ==
+                             7'b0000001) &&
+                            alkaid_soc_top_0.u_core.u_pipeline.serial_done_inst[14])
+                            perf_serial_div <= perf_serial_div + 1;
+                        else
+                            perf_serial_other <= perf_serial_other + 1;
+                    end
+                    default: perf_serial_other <= perf_serial_other + 1;
+                endcase
+            end
             perf_redirects <= perf_redirects +
                 alkaid_soc_top_0.u_core.pipeline_redirect;
         end
@@ -240,6 +278,34 @@ module tb_top (
     // PC卡死检测相关变量
     reg [31:0] pc_last;
     reg [ 7:0] pc_stuck_cnt;
+    reg bus_debug_enabled;
+
+    initial bus_debug_enabled = $test$plusargs("bus_debug");
+
+    always @(posedge clk) begin
+        if (rst_n && bus_debug_enabled &&
+            ((alkaid_soc_top_0.M1_AXI_ARVALID &&
+              alkaid_soc_top_0.M1_AXI_ARREADY) ||
+             (alkaid_soc_top_0.M1_AXI_RVALID &&
+              alkaid_soc_top_0.M1_AXI_RREADY) ||
+             alkaid_soc_top_0.u_core.u_pipeline.pipeline_flush)) begin
+            $display("BUSDBG pc=%08x flush=%b serial=%b ar=%b/%b addr=%08x r=%b/%b entries=%0d send=%0d out=%0d discard=%0d active=%b sel=%b",
+                     pc,
+                     alkaid_soc_top_0.u_core.u_pipeline.pipeline_flush,
+                     alkaid_soc_top_0.u_core.u_pipeline.serial_busy,
+                     alkaid_soc_top_0.M1_AXI_ARVALID,
+                     alkaid_soc_top_0.M1_AXI_ARREADY,
+                     alkaid_soc_top_0.M1_AXI_ARADDR,
+                     alkaid_soc_top_0.M1_AXI_RVALID,
+                     alkaid_soc_top_0.M1_AXI_RREADY,
+                     alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_load_unit.entry_count,
+                     alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_load_unit.to_send_count,
+                     alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_load_unit.outstanding_beats,
+                     alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_load_unit.discard_beats,
+                     alkaid_soc_top_0.u_axi_interconnect.m1_active_r,
+                     alkaid_soc_top_0.u_axi_interconnect.m1_slave_sel_r);
+        end
+    end
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -265,6 +331,24 @@ module tb_top (
                          alkaid_soc_top_0.u_core.u_pipeline.backend_empty_o,
                          alkaid_soc_top_0.u_core.u_pipeline.pending_sync_valid,
                          alkaid_soc_top_0.u_core.u_pipeline.u_serial_exec.state);
+                $display("loadq: entries=%0d to_send=%0d outstanding=%0d discard=%0d ar=%b/%b r=%b/%b",
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_load_unit.entry_count,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_load_unit.to_send_count,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_load_unit.outstanding_beats,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_load_unit.discard_beats,
+                         alkaid_soc_top_0.u_core.u_pipeline.backend_arvalid,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.M_AXI_ARREADY,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.M_AXI_RVALID,
+                         alkaid_soc_top_0.u_core.u_pipeline.backend_rready);
+                $display("interconnect read: active=%b sel=%b imem=%0d dmem=%0d dm=%0d apb=%0d clint=%0d plic=%0d",
+                         alkaid_soc_top_0.u_axi_interconnect.m1_active_r,
+                         alkaid_soc_top_0.u_axi_interconnect.m1_slave_sel_r,
+                         alkaid_soc_top_0.u_axi_interconnect.m1_imem_r_outstanding_cnt,
+                         alkaid_soc_top_0.u_axi_interconnect.m1_dmem_r_outstanding_cnt,
+                         alkaid_soc_top_0.u_axi_interconnect.m1_dm_r_outstanding_cnt,
+                         alkaid_soc_top_0.u_axi_interconnect.m1_apb_r_outstanding_cnt,
+                         alkaid_soc_top_0.u_axi_interconnect.m1_clint_r_outstanding_cnt,
+                         alkaid_soc_top_0.u_axi_interconnect.m1_plic_r_outstanding_cnt);
                 $display("M1 AXI: aw=%b/%b addr=0x%08x w=%b/%b b=%b/%b ar=%b/%b r=%b/%b",
                          alkaid_soc_top_0.M1_AXI_AWVALID,
                          alkaid_soc_top_0.M1_AXI_AWREADY,

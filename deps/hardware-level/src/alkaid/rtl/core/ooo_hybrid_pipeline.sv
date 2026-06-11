@@ -138,6 +138,7 @@ module ooo_hybrid_pipeline (
     wire uop_op2_imm0;
     wire [`ALU_OP_WIDTH-1:0] uop_alu_op0;
     wire [3:0] uop_mul_op0;
+    wire [4:0] uop_load_op0;
     wire [5:0] uop_branch_op0;
     wire uop_control_flow0;
     wire [`INST_ADDR_WIDTH-1:0] uop_next_pc0;
@@ -155,6 +156,7 @@ module ooo_hybrid_pipeline (
     wire uop_op2_imm1;
     wire [`ALU_OP_WIDTH-1:0] uop_alu_op1;
     wire [3:0] uop_mul_op1;
+    wire [4:0] uop_load_op1;
     wire [5:0] uop_branch_op1;
     wire uop_control_flow1;
     wire [`INST_ADDR_WIDTH-1:0] uop_next_pc1;
@@ -179,6 +181,7 @@ module ooo_hybrid_pipeline (
         .uop_op2_imm0_o(uop_op2_imm0),
         .uop_alu_op0_o(uop_alu_op0),
         .uop_mul_op0_o(uop_mul_op0),
+        .uop_load_op0_o(uop_load_op0),
         .uop_branch_op0_o(uop_branch_op0),
         .uop_control_flow0_o(uop_control_flow0),
         .uop_next_pc0_o(uop_next_pc0),
@@ -200,6 +203,7 @@ module ooo_hybrid_pipeline (
         .uop_op2_imm1_o(uop_op2_imm1),
         .uop_alu_op1_o(uop_alu_op1),
         .uop_mul_op1_o(uop_mul_op1),
+        .uop_load_op1_o(uop_load_op1),
         .uop_branch_op1_o(uop_branch_op1),
         .uop_control_flow1_o(uop_control_flow1),
         .uop_next_pc1_o(uop_next_pc1)
@@ -207,6 +211,11 @@ module ooo_hybrid_pipeline (
 
     wire backend_ready;
     wire backend_sync_ready;
+    wire backend_mem_busy;
+    wire [31:0] backend_araddr;
+    wire [2:0] backend_arprot;
+    wire backend_arvalid;
+    wire backend_rready;
     /* verilator lint_off UNUSEDSIGNAL */
     wire complete_valid0;
     wire [`INST_ADDR_WIDTH-1:0] complete_pc0;
@@ -228,6 +237,7 @@ module ooo_hybrid_pipeline (
 
     wire serial_ready;
     wire serial_busy;
+    wire serial_mem_busy;
     wire serial_done;
     wire [`INST_ADDR_WIDTH-1:0] serial_done_pc;
     wire [`INST_DATA_WIDTH-1:0] serial_done_inst;
@@ -248,6 +258,10 @@ module ooo_hybrid_pipeline (
     wire serial_misaligned_load;
     wire serial_misaligned_store;
     wire serial_misaligned_fetch;
+    wire [31:0] serial_araddr;
+    wire [2:0] serial_arprot;
+    wire serial_arvalid;
+    wire serial_rready;
     wire [`REG_ADDR_WIDTH-1:0] serial_rs1_arch;
     wire [`REG_ADDR_WIDTH-1:0] serial_rs2_arch;
     wire [`REG_DATA_WIDTH-1:0] serial_rs1_data;
@@ -325,6 +339,7 @@ module ooo_hybrid_pipeline (
         .dispatch_op2_imm0_i(uop_op2_imm0),
         .dispatch_alu_op0_i(uop_alu_op0),
         .dispatch_mul_op0_i(uop_mul_op0),
+        .dispatch_load_op0_i(uop_load_op0),
         .dispatch_branch_op0_i(uop_branch_op0),
         .dispatch_control_flow0_i(uop_control_flow0),
         .dispatch_next_pc0_i(uop_next_pc0),
@@ -341,6 +356,7 @@ module ooo_hybrid_pipeline (
         .dispatch_op2_imm1_i(uop_op2_imm1),
         .dispatch_alu_op1_i(uop_alu_op1),
         .dispatch_mul_op1_i(uop_mul_op1),
+        .dispatch_load_op1_i(uop_load_op1),
         .dispatch_branch_op1_i(uop_branch_op1),
         .dispatch_control_flow1_i(uop_control_flow1),
         .dispatch_next_pc1_i(uop_next_pc1),
@@ -368,7 +384,16 @@ module ooo_hybrid_pipeline (
         .retire_mispredict1_o(backend_retire_mispredict1),
         .retire_next_pc1_o(backend_retire_next_pc1),
         .empty_o(backend_empty_o),
-        .rob_count_o(backend_rob_count)
+        .rob_count_o(backend_rob_count),
+        .mem_busy_o(backend_mem_busy),
+        .M_AXI_ARADDR(backend_araddr),
+        .M_AXI_ARPROT(backend_arprot),
+        .M_AXI_ARVALID(backend_arvalid),
+        .M_AXI_ARREADY(M_AXI_ARREADY && !serial_busy),
+        .M_AXI_RDATA(M_AXI_RDATA),
+        .M_AXI_RRESP(M_AXI_RRESP),
+        .M_AXI_RVALID(M_AXI_RVALID && !serial_busy),
+        .M_AXI_RREADY(backend_rready)
     );
 
     ooo_commit_gpr u_gpr (
@@ -427,7 +452,7 @@ module ooo_hybrid_pipeline (
         .done_misaligned_load_o(serial_misaligned_load),
         .done_misaligned_store_o(serial_misaligned_store),
         .done_misaligned_fetch_o(serial_misaligned_fetch),
-        .mem_busy_o(mem_busy_o),
+        .mem_busy_o(serial_mem_busy),
         .M_AXI_AWADDR(M_AXI_AWADDR),
         .M_AXI_AWPROT(M_AXI_AWPROT),
         .M_AXI_AWVALID(M_AXI_AWVALID),
@@ -439,15 +464,20 @@ module ooo_hybrid_pipeline (
         .M_AXI_BRESP(M_AXI_BRESP),
         .M_AXI_BVALID(M_AXI_BVALID),
         .M_AXI_BREADY(M_AXI_BREADY),
-        .M_AXI_ARADDR(M_AXI_ARADDR),
-        .M_AXI_ARPROT(M_AXI_ARPROT),
-        .M_AXI_ARVALID(M_AXI_ARVALID),
-        .M_AXI_ARREADY(M_AXI_ARREADY),
+        .M_AXI_ARADDR(serial_araddr),
+        .M_AXI_ARPROT(serial_arprot),
+        .M_AXI_ARVALID(serial_arvalid),
+        .M_AXI_ARREADY(M_AXI_ARREADY && serial_busy),
         .M_AXI_RDATA(M_AXI_RDATA),
         .M_AXI_RRESP(M_AXI_RRESP),
-        .M_AXI_RVALID(M_AXI_RVALID),
-        .M_AXI_RREADY(M_AXI_RREADY)
+        .M_AXI_RVALID(M_AXI_RVALID && serial_busy),
+        .M_AXI_RREADY(serial_rready)
     );
+
+    assign M_AXI_ARADDR = serial_busy ? serial_araddr : backend_araddr;
+    assign M_AXI_ARPROT = serial_busy ? serial_arprot : backend_arprot;
+    assign M_AXI_ARVALID = serial_busy ? serial_arvalid : backend_arvalid;
+    assign M_AXI_RREADY = serial_busy ? serial_rready : backend_rready;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -499,6 +529,7 @@ module ooo_hybrid_pipeline (
     assign retire_count_o = {1'b0, retire_valid0_o} +
                             {1'b0, retire_valid1_o} +
                             {1'b0, serial_done};
+    assign mem_busy_o = backend_mem_busy || serial_mem_busy;
     assign busy_o = (queue_count != 0) || !backend_empty_o || serial_busy ||
                     serial_done;
 

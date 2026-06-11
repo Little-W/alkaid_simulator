@@ -40,6 +40,9 @@ module tb_ooo_hybrid_pipeline;
     wire [2:0] awprot, arprot;
     wire awvalid, wvalid, bready, arvalid, rready;
     wire [3:0] wstrb;
+    reg arready = 0;
+    reg [31:0] rdata = 0;
+    reg rvalid = 0;
 
     ooo_hybrid_pipeline dut (
         .clk(clk), .rst_n(rst_n), .flush_i(flush),
@@ -69,8 +72,8 @@ module tb_ooo_hybrid_pipeline;
         .M_AXI_WREADY(1'b0), .M_AXI_BRESP(2'b0), .M_AXI_BVALID(1'b0),
         .M_AXI_BREADY(bready), .M_AXI_ARADDR(araddr),
         .M_AXI_ARPROT(arprot), .M_AXI_ARVALID(arvalid),
-        .M_AXI_ARREADY(1'b0), .M_AXI_RDATA(32'b0), .M_AXI_RRESP(2'b0),
-        .M_AXI_RVALID(1'b0), .M_AXI_RREADY(rready)
+        .M_AXI_ARREADY(arready), .M_AXI_RDATA(rdata), .M_AXI_RRESP(2'b0),
+        .M_AXI_RVALID(rvalid), .M_AXI_RREADY(rready)
     );
 
     reg saw_dual_retire = 0;
@@ -80,6 +83,9 @@ module tb_ooo_hybrid_pipeline;
     reg saw_x8 = 0;
     reg saw_redirect = 0;
     reg saw_target = 0;
+    reg saw_load = 0;
+    reg saw_load_dependent = 0;
+    reg saw_load_bypass = 0;
 
     always @(posedge clk) begin
         #1;
@@ -102,6 +108,18 @@ module tb_ooo_hybrid_pipeline;
                 $fatal(1, "wrong-path instruction retired");
             if (rv0 && rwe0 && ra0 == 9 && rd0 == 9) saw_target = 1;
             if (rv1 && rwe1 && ra1 == 9 && rd1 == 9) saw_target = 1;
+            if (rv0 && rwe0 && ra0 == 11 && rd0 == 32'h12345678)
+                saw_load = 1;
+            if (rv1 && rwe1 && ra1 == 11 && rd1 == 32'h12345678)
+                saw_load = 1;
+            if (rv0 && rwe0 && ra0 == 13 && rd0 == 32'h12345679)
+                saw_load_dependent = 1;
+            if (rv1 && rwe1 && ra1 == 13 && rd1 == 32'h12345679)
+                saw_load_dependent = 1;
+            if (mem_busy &&
+                ((dut.complete_valid0 && dut.complete_pc0 == 32'h1038) ||
+                 (dut.complete_valid1 && dut.complete_pc1 == 32'h1038)))
+                saw_load_bypass = 1;
             if (retire_count > 2)
                 $fatal(1, "retire count exceeded dual-commit width");
             if (event_ecall || event_ebreak || event_mret || event_illegal ||
@@ -208,6 +226,41 @@ module tb_ooo_hybrid_pipeline;
         if (!saw_x8) $fatal(1, "CSR register result was not synchronized");
         if (!saw_target) $fatal(1, "redirect target did not retire");
         if (busy || !backend_empty) $fatal(1, "hybrid pipeline did not drain");
+
+        send_inst(32'h1030, 32'h10000513, 0); // addi x10,x0,0x100
+        timeout = 0;
+        while (busy && timeout < 40) begin
+            tick();
+            timeout = timeout + 1;
+        end
+        send_pair(32'h1034, 32'h00052583,      // lw x11,0(x10)
+                  32'h1038, 32'h00c00613);     // addi x12,x0,12
+        send_inst(32'h103c, 32'h00158693, 0); // addi x13,x11,1
+        timeout = 0;
+        while (!arvalid && timeout < 40) begin
+            tick();
+            timeout = timeout + 1;
+        end
+        if (!arvalid || araddr != 32'h100)
+            $fatal(1, "OoO load request mismatch");
+        repeat (3) tick();
+        if (!saw_load_bypass)
+            $fatal(1, "younger independent ALU did not bypass waiting load");
+        arready = 1;
+        rvalid = 1;
+        rdata = 32'h12345678;
+        tick();
+        arready = 0;
+        rvalid = 0;
+        timeout = 0;
+        while ((!saw_load_dependent || busy) && timeout < 80) begin
+            tick();
+            timeout = timeout + 1;
+        end
+        if (!saw_load) $fatal(1, "OoO load did not retire");
+        if (!saw_load_dependent)
+            $fatal(1, "OoO load result did not wake dependent ALU");
+        if (busy || !backend_empty) $fatal(1, "OoO load window did not drain");
 
         $display("tb_ooo_hybrid_pipeline: PASS");
         $finish;

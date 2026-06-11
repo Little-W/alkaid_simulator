@@ -734,9 +734,20 @@ module axi_interconnect #(
     assign m0_has_imem_ar_req = M0_AXI_ARVALID && is_m0_imem_r;
     assign m1_has_imem_ar_req = M1_AXI_ARVALID && is_m1_imem_r;
 
+    // M1 has no read IDs, so responses from different slaves cannot be
+    // reordered back into request order. Keep multiple reads in flight only
+    // while they target the currently selected slave.
+    wire m1_read_idle = (m1_active_r == 6'b0);
+    wire m1_can_issue_imem_r  = m1_read_idle || m1_slave_sel_r[0];
+    wire m1_can_issue_dmem_r  = m1_read_idle || m1_slave_sel_r[1];
+    wire m1_can_issue_dm_r    = m1_read_idle || m1_slave_sel_r[2];
+    wire m1_can_issue_apb_r   = m1_read_idle || m1_slave_sel_r[3];
+    wire m1_can_issue_clint_r = m1_read_idle || m1_slave_sel_r[4];
+    wire m1_can_issue_plic_r  = m1_read_idle || m1_slave_sel_r[5];
+
     // M1优先；M0只有在M1没有同目标请求且M1没有IMEM读未完成事务时才能发起。
     assign m0_imem_ar_grant = m0_has_imem_ar_req && !m1_has_imem_ar_req && !m1_has_active_imem_r;
-    assign m1_imem_ar_grant = m1_has_imem_ar_req;
+    assign m1_imem_ar_grant = m1_has_imem_ar_req && m1_can_issue_imem_r;
 
     // ==================== 从机选择逻辑（M1 对各从机）====================
     assign m1_has_dmem_ar_req  = M1_AXI_ARVALID && is_m1_dmem_r;
@@ -745,11 +756,11 @@ module axi_interconnect #(
     assign m1_has_clint_ar_req = M1_AXI_ARVALID && is_m1_clint_r;
     assign m1_has_plic_ar_req  = M1_AXI_ARVALID && is_m1_plic_r;
 
-    assign m1_dmem_ar_grant  = m1_has_dmem_ar_req;
-    assign m1_dm_ar_grant    = m1_has_dm_ar_req;
-    assign m1_apb_ar_grant   = m1_has_apb_ar_req;
-    assign m1_clint_ar_grant = m1_has_clint_ar_req;
-    assign m1_plic_ar_grant  = m1_has_plic_ar_req;
+    assign m1_dmem_ar_grant  = m1_has_dmem_ar_req && m1_can_issue_dmem_r;
+    assign m1_dm_ar_grant    = m1_has_dm_ar_req && m1_can_issue_dm_r;
+    assign m1_apb_ar_grant   = m1_has_apb_ar_req && m1_can_issue_apb_r;
+    assign m1_clint_ar_grant = m1_has_clint_ar_req && m1_can_issue_clint_r;
+    assign m1_plic_ar_grant  = m1_has_plic_ar_req && m1_can_issue_plic_r;
 
     // ==================== 读数据通道仲裁 ====================
     assign m0_select_imem_r = m0_has_active_imem_r && !m1_select_imem_r;
@@ -833,12 +844,12 @@ module axi_interconnect #(
     assign OM2_AXI_ARVALID  = m1_plic_ar_grant;
 
     assign M0_AXI_ARREADY = is_m0_imem_r ? (IMEM_AXI_ARREADY && m0_imem_ar_grant) : 1'b0;
-    assign M1_AXI_ARREADY = (is_m1_imem_r  && IMEM_AXI_ARREADY) ||
-                            (is_m1_dmem_r  && DMEM_AXI_ARREADY) ||
-                            (is_m1_dm_r    && DM_AXI_ARREADY)   ||
-                            (is_m1_apb_r   && OM0_AXI_ARREADY)  ||
-                            (is_m1_clint_r && OM1_AXI_ARREADY)  ||
-                            (is_m1_plic_r  && OM2_AXI_ARREADY);
+    assign M1_AXI_ARREADY = (m1_imem_ar_grant  && IMEM_AXI_ARREADY) ||
+                            (m1_dmem_ar_grant  && DMEM_AXI_ARREADY) ||
+                            (m1_dm_ar_grant    && DM_AXI_ARREADY)   ||
+                            (m1_apb_ar_grant   && OM0_AXI_ARREADY)  ||
+                            (m1_clint_ar_grant && OM1_AXI_ARREADY)  ||
+                            (m1_plic_ar_grant  && OM2_AXI_ARREADY);
 
     // 读响应通道
     assign M0_AXI_RDATA  = !m0_rdata_empty ? m0_rdata_rdata[m0_rdata_rd_ptr] : IMEM_AXI_RDATA;

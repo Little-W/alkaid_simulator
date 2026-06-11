@@ -16,10 +16,14 @@ TRUE_SIM_TOOL := $(shell echo ${SIM_TOOL} | grep -o '[^0-9]*')
 #To-ADD: to add the simulatoin tool options
 ifeq ($(TRUE_SIM_TOOL),verilator)
 VERILATOR_BUILD_DIR := ${BUILD_DIR}/verilator_build
+VERILATOR_TRACE ?= 1
 SIM_OPTIONS   := --Mdir ${VERILATOR_BUILD_DIR} 
 SIM_OPTIONS   += --cc +incdir+${VSRC_DIR}/core  -CFLAGS -I${VSRC_DIR}/core +incdir+${VSRC_DIR}/perips/ -CFLAGS -I${VSRC_DIR}/perips
 SIM_OPTIONS   += +incdir+${VSRC_DIR}/perips/apb_i2c/ -CFLAGS -I${VSRC_DIR}/perips/apb_i2c/
-SIM_OPTIONS   += --exe --trace --trace-structs --trace-params --trace-max-array 1024
+SIM_OPTIONS   += --exe
+ifeq ($(VERILATOR_TRACE),1)
+SIM_OPTIONS   += --trace --trace-structs --trace-params --trace-max-array 1024
+endif
 SIM_OPTIONS   += -CFLAGS "-Wall -DTOPLEVEL_NAME=tb_top -g -O0" -LDFLAGS "-pthread -lutil -lelf"
 SIM_OPTIONS   += -Wno-WIDTH -Wno-CASEINCOMPLETE -Wno-UNOPTFLAT -Wno-TIMESCALEMOD -Wno-fatal
 
