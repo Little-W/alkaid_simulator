@@ -20,6 +20,7 @@ module tb_ooo_int_backend;
     reg [`ALU_OP_WIDTH-1:0] aluop0, aluop1;
     reg [3:0] mulop0, mulop1;
     reg [4:0] loadop0, loadop1;
+    reg [2:0] storeop0, storeop1;
     reg [5:0] branchop0, branchop1;
     reg control_flow0, control_flow1;
     reg [31:0] next_pc0, next_pc1;
@@ -34,6 +35,11 @@ module tb_ooo_int_backend;
     wire [4:0] ra0, ra1;
     wire empty;
     wire [3:0] count;
+    wire store_pending;
+    wire [31:0] awaddr, wdata;
+    wire [3:0] wstrb;
+    wire awvalid, wvalid, bready;
+    reg bvalid = 0;
     reg check_first_window = 0;
     integer first_retire_seen = 0;
 
@@ -49,6 +55,7 @@ module tb_ooo_int_backend;
         .dispatch_op2_imm0_i(op2imm0), .dispatch_alu_op0_i(aluop0),
         .dispatch_mul_op0_i(mulop0),
         .dispatch_load_op0_i(loadop0),
+        .dispatch_store_op0_i(storeop0),
         .dispatch_branch_op0_i(branchop0),
         .dispatch_control_flow0_i(control_flow0),
         .dispatch_next_pc0_i(next_pc0),
@@ -60,6 +67,7 @@ module tb_ooo_int_backend;
         .dispatch_op2_imm1_i(op2imm1), .dispatch_alu_op1_i(aluop1),
         .dispatch_mul_op1_i(mulop1),
         .dispatch_load_op1_i(loadop1),
+        .dispatch_store_op1_i(storeop1),
         .dispatch_branch_op1_i(branchop1),
         .dispatch_control_flow1_i(control_flow1),
         .dispatch_next_pc1_i(next_pc1),
@@ -77,6 +85,11 @@ module tb_ooo_int_backend;
         .retire_cond_branch1_o(),
         .retire_mispredict1_o(rmp1),
         .empty_o(empty), .rob_count_o(count), .mem_busy_o(),
+        .store_pending_o(store_pending),
+        .M_AXI_AWADDR(awaddr), .M_AXI_AWPROT(), .M_AXI_AWVALID(awvalid),
+        .M_AXI_AWREADY(1'b1), .M_AXI_WDATA(wdata), .M_AXI_WSTRB(wstrb),
+        .M_AXI_WVALID(wvalid), .M_AXI_WREADY(1'b1),
+        .M_AXI_BRESP(2'b0), .M_AXI_BVALID(bvalid), .M_AXI_BREADY(bready),
         .M_AXI_ARADDR(), .M_AXI_ARPROT(), .M_AXI_ARVALID(),
         .M_AXI_ARREADY(1'b0), .M_AXI_RDATA(32'b0), .M_AXI_RRESP(2'b0),
         .M_AXI_RVALID(1'b0), .M_AXI_RREADY()
@@ -98,6 +111,7 @@ module tb_ooo_int_backend;
             aluop0=0; aluop1=0;
             mulop0=0; mulop1=0;
             loadop0=0; loadop1=0;
+            storeop0=0; storeop1=0;
             branchop0=0; branchop1=0;
             control_flow0=0; control_flow1=0; next_pc0=0; next_pc1=0;
         end

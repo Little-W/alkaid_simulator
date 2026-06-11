@@ -231,30 +231,34 @@ module tb_top (
     reg  [31:0] pc_write_to_host_cnt;
     reg  [31:0] pc_write_to_host_cycle;
     reg         pc_write_to_host_flag;
-    reg  [31:0] last_pc;  // 保留用于监测PC变化
     reg         test_summary_printed;
     real        ipc;
 
     // 不再自己维护周期和指令计数，直接从CSR获取
     wire [31:0] current_instructions = csr_instret[31:0];
 
-    // 周期计数器 - 同步更新last_pc和tohost监控状态，避免pc异步触发额外delta收敛
+    wire retire_tohost0 = alkaid_soc_top_0.u_core.retire_valid0 &&
+                          (alkaid_soc_top_0.u_core.retire_pc0 ==
+                           `PC_WRITE_TOHOST);
+    wire retire_tohost1 = alkaid_soc_top_0.u_core.retire_valid1 &&
+                          (alkaid_soc_top_0.u_core.retire_pc1 ==
+                           `PC_WRITE_TOHOST);
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            last_pc <= 32'b0;
             pc_write_to_host_cnt <= 32'b0;
             pc_write_to_host_flag <= 1'b0;
             pc_write_to_host_cycle <= 32'b0;
             test_summary_printed <= 1'b0;
         end else begin
-            if (pc == `PC_WRITE_TOHOST && pc != last_pc) begin
-                pc_write_to_host_cnt <= pc_write_to_host_cnt + 1'b1;
+            if (retire_tohost0 || retire_tohost1) begin
+                pc_write_to_host_cnt <= pc_write_to_host_cnt +
+                                        retire_tohost0 + retire_tohost1;
                 if (pc_write_to_host_flag == 1'b0) begin
-                    pc_write_to_host_cycle <= current_cycle;  // 使用CSR获取的cycle值
+                    pc_write_to_host_cycle <= current_cycle;
                     pc_write_to_host_flag  <= 1'b1;
                 end
             end
-            last_pc <= pc;  // 仍然保留PC变化监测，用于触发to_host判断
         end
     end
 `endif
@@ -340,6 +344,34 @@ module tb_top (
                          alkaid_soc_top_0.u_core.u_pipeline.u_backend.M_AXI_ARREADY,
                          alkaid_soc_top_0.u_core.u_pipeline.u_backend.M_AXI_RVALID,
                          alkaid_soc_top_0.u_core.u_pipeline.backend_rready);
+                $display("storeq: valid=%b ready=%b state=%0d active_tag=%0d head=%b/%0d query=%b tag=%0d addr=0x%08x safe=%b",
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.valid,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.ready,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.state,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.active_tag,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.store_head_valid,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.store_head_tag,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.load_query_valid_i,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.load_query_rob_tag_i,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.load_query_addr_i,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.load_query_safe_o);
+                $display("storeq tags=%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d addrs=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.stored_tag[0],
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.stored_tag[1],
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.stored_tag[2],
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.stored_tag[3],
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.stored_tag[4],
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.stored_tag[5],
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.stored_tag[6],
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.stored_tag[7],
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.addr[0],
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.addr[1],
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.addr[2],
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.addr[3],
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.addr[4],
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.addr[5],
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.addr[6],
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.addr[7]);
                 $display("interconnect read: active=%b sel=%b imem=%0d dmem=%0d dm=%0d apb=%0d clint=%0d plic=%0d",
                          alkaid_soc_top_0.u_axi_interconnect.m1_active_r,
                          alkaid_soc_top_0.u_axi_interconnect.m1_slave_sel_r,
@@ -349,7 +381,7 @@ module tb_top (
                          alkaid_soc_top_0.u_axi_interconnect.m1_apb_r_outstanding_cnt,
                          alkaid_soc_top_0.u_axi_interconnect.m1_clint_r_outstanding_cnt,
                          alkaid_soc_top_0.u_axi_interconnect.m1_plic_r_outstanding_cnt);
-                $display("M1 AXI: aw=%b/%b addr=0x%08x w=%b/%b b=%b/%b ar=%b/%b r=%b/%b",
+                $display("M1 AXI: aw=%b/%b addr=0x%08x w=%b/%b b=%b/%b ar=%b/%b addr=0x%08x r=%b/%b",
                          alkaid_soc_top_0.M1_AXI_AWVALID,
                          alkaid_soc_top_0.M1_AXI_AWREADY,
                          alkaid_soc_top_0.M1_AXI_AWADDR,
@@ -359,6 +391,7 @@ module tb_top (
                          alkaid_soc_top_0.M1_AXI_BREADY,
                          alkaid_soc_top_0.M1_AXI_ARVALID,
                          alkaid_soc_top_0.M1_AXI_ARREADY,
+                         alkaid_soc_top_0.M1_AXI_ARADDR,
                          alkaid_soc_top_0.M1_AXI_RVALID,
                          alkaid_soc_top_0.M1_AXI_RREADY);
                 $display("GPR: gp=0x%08x t5=0x%08x",

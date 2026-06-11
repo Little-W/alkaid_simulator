@@ -40,6 +40,9 @@ module tb_ooo_hybrid_pipeline;
     wire [2:0] awprot, arprot;
     wire awvalid, wvalid, bready, arvalid, rready;
     wire [3:0] wstrb;
+    reg awready = 0;
+    reg wready = 0;
+    reg bvalid = 0;
     reg arready = 0;
     reg [31:0] rdata = 0;
     reg rvalid = 0;
@@ -67,9 +70,9 @@ module tb_ooo_hybrid_pipeline;
         .retire_arch1_o(ra1), .retire_data1_o(rd1),
         .backend_empty_o(backend_empty), .busy_o(busy), .mem_busy_o(mem_busy),
         .M_AXI_AWADDR(awaddr), .M_AXI_AWPROT(awprot),
-        .M_AXI_AWVALID(awvalid), .M_AXI_AWREADY(1'b0),
+        .M_AXI_AWVALID(awvalid), .M_AXI_AWREADY(awready),
         .M_AXI_WDATA(wdata), .M_AXI_WSTRB(wstrb), .M_AXI_WVALID(wvalid),
-        .M_AXI_WREADY(1'b0), .M_AXI_BRESP(2'b0), .M_AXI_BVALID(1'b0),
+        .M_AXI_WREADY(wready), .M_AXI_BRESP(2'b0), .M_AXI_BVALID(bvalid),
         .M_AXI_BREADY(bready), .M_AXI_ARADDR(araddr),
         .M_AXI_ARPROT(arprot), .M_AXI_ARVALID(arvalid),
         .M_AXI_ARREADY(arready), .M_AXI_RDATA(rdata), .M_AXI_RRESP(2'b0),
@@ -86,6 +89,9 @@ module tb_ooo_hybrid_pipeline;
     reg saw_load = 0;
     reg saw_load_dependent = 0;
     reg saw_load_bypass = 0;
+    reg saw_store_bypass = 0;
+    reg saw_store_retire = 0;
+    reg saw_post_store_load = 0;
 
     always @(posedge clk) begin
         #1;
@@ -120,6 +126,15 @@ module tb_ooo_hybrid_pipeline;
                 ((dut.complete_valid0 && dut.complete_pc0 == 32'h1038) ||
                  (dut.complete_valid1 && dut.complete_pc1 == 32'h1038)))
                 saw_load_bypass = 1;
+            if ((dut.complete_valid0 && dut.complete_pc0 == 32'h1044) ||
+                (dut.complete_valid1 && dut.complete_pc1 == 32'h1044))
+                saw_store_bypass = 1;
+            if ((rv0 && rpc0 == 32'h1040) || (rv1 && rpc1 == 32'h1040))
+                saw_store_retire = 1;
+            if (rv0 && rwe0 && ra0 == 15 && rd0 == 32'hfeedbeef)
+                saw_post_store_load = 1;
+            if (rv1 && rwe1 && ra1 == 15 && rd1 == 32'hfeedbeef)
+                saw_post_store_load = 1;
             if (retire_count > 2)
                 $fatal(1, "retire count exceeded dual-commit width");
             if (event_ecall || event_ebreak || event_mret || event_illegal ||
@@ -261,6 +276,61 @@ module tb_ooo_hybrid_pipeline;
         if (!saw_load_dependent)
             $fatal(1, "OoO load result did not wake dependent ALU");
         if (busy || !backend_empty) $fatal(1, "OoO load window did not drain");
+
+        send_pair(32'h1040, 32'h00c52023,      // sw x12,0(x10)
+                  32'h1044, 32'h00e00713);     // addi x14,x0,14
+        send_inst(32'h1048, 32'h00052783, 0); // lw x15,0(x10)
+        timeout = 0;
+        while (!awvalid && timeout < 40) begin
+            tick();
+            timeout = timeout + 1;
+        end
+        if (!awvalid || !wvalid || awaddr != 32'h100 ||
+            wdata != 32'h0000000c || wstrb != 4'hf)
+            $fatal(1, "OoO store request mismatch");
+        repeat (3) begin
+            tick();
+            if (arvalid)
+                $fatal(1, "younger load bypassed uncommitted store");
+        end
+        if (!saw_store_bypass)
+            $fatal(1, "younger independent ALU did not bypass waiting store");
+
+        awready = 1;
+        wready = 1;
+        tick();
+        awready = 0;
+        wready = 0;
+        tick();
+        if (!saw_store_retire)
+            $fatal(1, "store did not retire into write-response buffer");
+        if (arvalid)
+            $fatal(1, "younger load issued before store write response");
+        bvalid = 1;
+        tick();
+        bvalid = 0;
+        timeout = 0;
+        while (!arvalid && timeout < 40) begin
+            tick();
+            timeout = timeout + 1;
+        end
+        if (!arvalid || araddr != 32'h100)
+            $fatal(1, "younger load did not issue after store commit");
+        arready = 1;
+        rvalid = 1;
+        rdata = 32'hfeedbeef;
+        tick();
+        arready = 0;
+        rvalid = 0;
+        timeout = 0;
+        while ((!saw_post_store_load || busy) && timeout < 80) begin
+            tick();
+            timeout = timeout + 1;
+        end
+        if (!saw_post_store_load)
+            $fatal(1, "post-store load did not retire");
+        if (busy || !backend_empty)
+            $fatal(1, "OoO store window did not drain");
 
         $display("tb_ooo_hybrid_pipeline: PASS");
         $finish;

@@ -7,7 +7,8 @@ module tb_ooo_rob;
     reg flush = 0;
     always #5 clk = ~clk;
 
-    reg av0, av1, awe0, awe1, aser0, aser1, abr0, abr1, acbr0, acbr1;
+    reg av0, av1, awe0, awe1, aser0, aser1, astore0, astore1;
+    reg abr0, abr1, acbr0, acbr1;
     reg [31:0] apc0, apc1;
     reg [31:0] anpc0, anpc1;
     reg [4:0] aa0, aa1;
@@ -24,22 +25,32 @@ module tb_ooo_rob;
     wire [5:0] rph0, rph1, rst0, rst1;
     wire empty;
     wire [3:0] count;
+    reg store_done;
+    reg [3:0] store_done_tag;
+    wire store_head_valid;
+    wire [3:0] store_head_tag;
+    wire store_pending;
 
     ooo_rob dut (
         .clk(clk), .rst_n(rst_n), .flush_i(flush), .alloc_accept_i(1'b1),
         .alloc_valid0_i(av0), .alloc_pc0_i(apc0), .alloc_we0_i(awe0),
         .alloc_arch0_i(aa0), .alloc_phys0_i(aph0), .alloc_stale0_i(ast0),
-        .alloc_serial0_i(aser0), .alloc_branch0_i(abr0),
+        .alloc_serial0_i(aser0), .alloc_store0_i(astore0),
+        .alloc_branch0_i(abr0),
         .alloc_cond_branch0_i(acbr0),
         .alloc_next_pc0_i(anpc0),
         .alloc_valid1_i(av1), .alloc_pc1_i(apc1), .alloc_we1_i(awe1),
         .alloc_arch1_i(aa1), .alloc_phys1_i(aph1), .alloc_stale1_i(ast1),
-        .alloc_serial1_i(aser1), .alloc_branch1_i(abr1),
+        .alloc_serial1_i(aser1), .alloc_store1_i(astore1),
+        .alloc_branch1_i(abr1),
         .alloc_cond_branch1_i(acbr1),
         .alloc_next_pc1_i(anpc1),
         .alloc_ready_o(aready), .alloc_tag0_o(at0), .alloc_tag1_o(at1),
         .complete_valid0_i(cv0), .complete_tag0_i(ct0), .complete_data0_i(32'h11111111),
         .complete_valid1_i(cv1), .complete_tag1_i(ct1), .complete_data1_i(32'h22222222),
+        .store_commit_done_i(store_done), .store_commit_tag_i(store_done_tag),
+        .store_head_valid_o(store_head_valid),
+        .store_head_tag_o(store_head_tag), .store_pending_o(store_pending),
         .retire_valid0_o(rv0), .retire_pc0_o(rpc0), .retire_we0_o(rwe0),
         .retire_arch0_o(ra0), .retire_phys0_o(rph0), .retire_stale0_o(rst0),
         .retire_data0_o(),
@@ -64,11 +75,13 @@ module tb_ooo_rob;
 
     task clear_inputs;
         begin
-            av0=0; av1=0; awe0=0; awe1=0; aser0=0; aser1=0; abr0=0; abr1=0;
+            av0=0; av1=0; awe0=0; awe1=0; aser0=0; aser1=0;
+            astore0=0; astore1=0; abr0=0; abr1=0;
             acbr0=0; acbr1=0;
             apc0=0; apc1=0; aa0=0; aa1=0; aph0=0; aph1=0; ast0=0; ast1=0;
             anpc0=0; anpc1=0;
             cv0=0; cv1=0; ct0=0; ct1=0; flush=0;
+            store_done=0; store_done_tag=0;
         end
     endtask
 
@@ -111,6 +124,25 @@ module tb_ooo_rob;
         tick();
         flush=0;
         if (!empty || count != 0) $fatal(1, "ROB flush failed");
+
+        av0=1; apc0=32'h3000; astore0=1;
+        tick();
+        clear_inputs();
+        cv0=1; ct0=0;
+        #1;
+        if (rv0 || !store_head_valid || store_head_tag != 0 ||
+            !store_pending)
+            $fatal(1, "ROB store did not wait for ordered commit");
+        tick();
+        clear_inputs();
+        if (rv0 || !store_head_valid)
+            $fatal(1, "ROB store retired before write response");
+        store_done=1; store_done_tag=0;
+        #1;
+        if (!rv0) $fatal(1, "ROB store did not retire after write response");
+        tick();
+        clear_inputs();
+        if (!empty || store_pending) $fatal(1, "ROB store did not drain");
 
         $display("tb_ooo_rob: PASS");
         $finish;

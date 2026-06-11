@@ -76,7 +76,6 @@ module tb_top ();
     reg [31:0] pc_write_to_host_cnt;
     reg [31:0] pc_write_to_host_cycle;
     reg pc_write_to_host_flag;
-    reg [31:0] last_pc;  // 保留用于监测PC变化
 
     // 不再自己维护周期和指令计数，直接从CSR获取
     wire [31:0] current_cycle = csr_cycle[31:0];
@@ -202,14 +201,6 @@ module tb_top ();
         end
     end
 
-    // 周期计数器 - 简化为只更新last_pc
-    always @(posedge clk) begin
-        if (!rst_n) begin
-            last_pc <= 32'b0;
-        end else begin
-            last_pc <= pc;  // 仍然保留PC变化监测，用于触发to_host判断
-        end
-    end
     always @(posedge clk) begin
         if (!rst_n) begin
             cnt <= 6'b0;
@@ -220,21 +211,25 @@ module tb_top ();
     assign lfextclk = cnt[5];
 
 `ifdef ENABLE_PC_WRITE_TOHOST
-    always @(pc) begin
-        if (pc == `PC_WRITE_TOHOST && pc != last_pc) begin
-            pc_write_to_host_cnt = pc_write_to_host_cnt + 1'b1;
-            if (pc_write_to_host_flag == 1'b0) begin
-                pc_write_to_host_cycle = current_cycle;
-                pc_write_to_host_flag  = 1'b1;
-            end
-        end
-    end
+    wire retire_tohost0 = alkaid_soc_top_0.u_core.retire_valid0 &&
+                          (alkaid_soc_top_0.u_core.retire_pc0 ==
+                           `PC_WRITE_TOHOST);
+    wire retire_tohost1 = alkaid_soc_top_0.u_core.retire_valid1 &&
+                          (alkaid_soc_top_0.u_core.retire_pc1 ==
+                           `PC_WRITE_TOHOST);
 
-    always @(negedge rst_n) begin
+    always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            pc_write_to_host_cnt  = 32'b0;
-            pc_write_to_host_flag  = 1'b0;
-            pc_write_to_host_cycle = 32'b0;
+            pc_write_to_host_cnt <= 32'b0;
+            pc_write_to_host_flag <= 1'b0;
+            pc_write_to_host_cycle <= 32'b0;
+        end else if (retire_tohost0 || retire_tohost1) begin
+            pc_write_to_host_cnt <= pc_write_to_host_cnt +
+                                    retire_tohost0 + retire_tohost1;
+            if (pc_write_to_host_flag == 1'b0) begin
+                pc_write_to_host_cycle <= current_cycle;
+                pc_write_to_host_flag  <= 1'b1;
+            end
         end
     end
 `endif
@@ -361,7 +356,6 @@ module tb_top ();
         pc_write_to_host_cnt  = 32'b0;
         pc_write_to_host_flag = 1'b0;
         pc_write_to_host_cycle = 32'b0;
-        last_pc = 32'b0;
 `endif
 
         if ($value$plusargs("dumpwave=%d", dumpwave) && dumpwave != 0) begin

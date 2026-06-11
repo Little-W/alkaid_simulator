@@ -19,6 +19,7 @@ module ooo_rob (
     input wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] alloc_phys0_i,
     input wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] alloc_stale0_i,
     input wire alloc_serial0_i,
+    input wire alloc_store0_i,
     input wire alloc_branch0_i,
     input wire alloc_cond_branch0_i,
     input wire [`INST_ADDR_WIDTH-1:0] alloc_next_pc0_i,
@@ -30,6 +31,7 @@ module ooo_rob (
     input wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] alloc_phys1_i,
     input wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] alloc_stale1_i,
     input wire alloc_serial1_i,
+    input wire alloc_store1_i,
     input wire alloc_branch1_i,
     input wire alloc_cond_branch1_i,
     input wire [`INST_ADDR_WIDTH-1:0] alloc_next_pc1_i,
@@ -44,6 +46,12 @@ module ooo_rob (
     input wire complete_valid1_i,
     input wire [`OOO_ROB_TAG_WIDTH-1:0] complete_tag1_i,
     input wire [`REG_DATA_WIDTH-1:0] complete_data1_i,
+
+    input wire store_commit_done_i,
+    input wire [`OOO_ROB_TAG_WIDTH-1:0] store_commit_tag_i,
+    output wire store_head_valid_o,
+    output wire [`OOO_ROB_TAG_WIDTH-1:0] store_head_tag_o,
+    output wire store_pending_o,
 
     output reg retire_valid0_o,
     output reg [`INST_ADDR_WIDTH-1:0] retire_pc0_o,
@@ -86,6 +94,7 @@ module ooo_rob (
     reg [`INST_ADDR_WIDTH-1:0] next_pc [0:`OOO_ROB_ENTRIES-1];
     reg [`OOO_ROB_ENTRIES-1:0] writes_reg;
     reg [`OOO_ROB_ENTRIES-1:0] serial;
+    reg [`OOO_ROB_ENTRIES-1:0] store;
     reg [`OOO_ROB_ENTRIES-1:0] branch;
     reg [`OOO_ROB_ENTRIES-1:0] cond_branch;
 
@@ -109,6 +118,7 @@ module ooo_rob (
     reg next_complete1;
     reg head_done_now;
     reg next_done_now;
+    reg head_store_commit_done;
     reg [`REG_DATA_WIDTH-1:0] head_result_now;
     reg [`REG_DATA_WIDTH-1:0] next_result_now;
     wire alloc_fire = alloc_ready_o && alloc_accept_i;
@@ -116,6 +126,10 @@ module ooo_rob (
 
     assign empty_o = (count == 0);
     assign entry_count_o = count;
+    assign store_head_valid_o = (count != 0) && valid[head_index] &&
+                                store[head_index] && head_done_now;
+    assign store_head_tag_o = stored_tag[head_index];
+    assign store_pending_o = |(valid & store);
     assign head_index = head_ptr[`OOO_ROB_INDEX_WIDTH-1:0];
     assign next_head_index = head_ptr[`OOO_ROB_INDEX_WIDTH-1:0] +
                              {{(`OOO_ROB_INDEX_WIDTH-1){1'b0}}, 1'b1};
@@ -136,6 +150,10 @@ module ooo_rob (
         head_done_now = done[head_index] || head_complete0 || head_complete1;
         next_done_now = done[next_head_index] || next_complete0 ||
                         next_complete1;
+        head_store_commit_done = store_commit_done_i &&
+                                 valid[head_index] &&
+                                 (stored_tag[head_index] ==
+                                  store_commit_tag_i);
         head_result_now = head_complete1 ? complete_data1_i :
                           head_complete0 ? complete_data0_i :
                           result[head_index];
@@ -143,9 +161,11 @@ module ooo_rob (
                           next_complete0 ? complete_data0_i :
                           result[next_head_index];
 
-        retire_valid0_o = (count != 0) && valid[head_index] && head_done_now;
+        retire_valid0_o = (count != 0) && valid[head_index] && head_done_now &&
+                          (!store[head_index] || head_store_commit_done);
         retire_candidate1 = retire_valid0_o && (count > 1) &&
-                            valid[next_head_index] && next_done_now;
+                            valid[next_head_index] && next_done_now &&
+                            !store[next_head_index];
         head_mispredict = retire_valid0_o && cond_branch[head_index] &&
                           (head_result_now != next_pc[head_index]);
         next_mispredict = retire_candidate1 && cond_branch[next_head_index] &&
@@ -202,6 +222,7 @@ module ooo_rob (
             done <= {`OOO_ROB_ENTRIES{1'b0}};
             writes_reg <= {`OOO_ROB_ENTRIES{1'b0}};
             serial <= {`OOO_ROB_ENTRIES{1'b0}};
+            store <= {`OOO_ROB_ENTRIES{1'b0}};
             branch <= {`OOO_ROB_ENTRIES{1'b0}};
             cond_branch <= {`OOO_ROB_ENTRIES{1'b0}};
             head_ptr <= 0;
@@ -219,6 +240,7 @@ module ooo_rob (
         end else if (flush_i) begin
             valid <= {`OOO_ROB_ENTRIES{1'b0}};
             done <= {`OOO_ROB_ENTRIES{1'b0}};
+            store <= {`OOO_ROB_ENTRIES{1'b0}};
             head_ptr <= 0;
             tail_ptr <= 0;
             count <= 0;
@@ -261,6 +283,7 @@ module ooo_rob (
                     stale_dst[alloc_index0] <= alloc_stale0_i;
                     result[alloc_index0] <= 0;
                     serial[alloc_index0] <= alloc_serial0_i;
+                    store[alloc_index0] <= alloc_store0_i;
                     branch[alloc_index0] <= alloc_branch0_i;
                     cond_branch[alloc_index0] <= alloc_cond_branch0_i;
                     next_pc[alloc_index0] <= alloc_next_pc0_i;
@@ -276,6 +299,7 @@ module ooo_rob (
                     stale_dst[alloc_index1] <= alloc_stale1_i;
                     result[alloc_index1] <= 0;
                     serial[alloc_index1] <= alloc_serial1_i;
+                    store[alloc_index1] <= alloc_store1_i;
                     branch[alloc_index1] <= alloc_branch1_i;
                     cond_branch[alloc_index1] <= alloc_cond_branch1_i;
                     next_pc[alloc_index1] <= alloc_next_pc1_i;
