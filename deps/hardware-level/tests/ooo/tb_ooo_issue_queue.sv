@@ -132,6 +132,24 @@ module tb_ooo_issue_queue;
         if (!empty || iv0 || iv1)
             $fatal(1, "IQ retained a directly issued uop");
 
+        // Age ordering must remain correct when the sequence counter wraps.
+        flush=1;
+        tick();
+        flush=0;
+        dut.next_age=16'hfffe;
+        ia0=0;
+        ia1=0;
+        dv0=1; ds1r0=1; ds2r0=1; dr0=5; df0=1; dpayload0=32'h11;
+        dv1=1; ds1r1=1; ds2r1=1; dr1=6; df1=1; dpayload1=32'h12;
+        tick();
+        clear_dispatch();
+        dv0=1; ds1r0=1; ds2r0=1; dr0=7; df0=1; dpayload0=32'h13;
+        tick();
+        clear_dispatch();
+        #1;
+        if (!iv0 || !iv1 || ip0 != 32'h11 || ip1 != 32'h12)
+            $fatal(1, "IQ age ordering failed across counter wrap");
+
         $display("tb_ooo_issue_queue: PASS");
         $finish;
     end

@@ -47,8 +47,8 @@ module ooo_ifu (
     localparam OUTSTANDING_DEPTH = 8;
     localparam OUTSTANDING_INDEX_WIDTH = 3;
     localparam PREFETCH_BYTES = 64;
-    localparam BHT_ENTRIES = 256;
-    localparam BHT_INDEX_WIDTH = 8;
+    localparam BHT_ENTRIES = 1024;
+    localparam BHT_INDEX_WIDTH = 10;
 
     reg [`INST_DATA_WIDTH-1:0] cache_data [0:CACHE_ENTRIES-1];
     reg [CACHE_TAG_WIDTH-1:0] cache_tag [0:CACHE_ENTRIES-1];
@@ -71,6 +71,10 @@ module ooo_ifu (
         fetch_pc[CACHE_INDEX_WIDTH+1:2];
     wire [CACHE_INDEX_WIDTH-1:0] index1 =
         pc1[CACHE_INDEX_WIDTH+1:2];
+    wire [BHT_INDEX_WIDTH-1:0] bht_index0 =
+        fetch_pc[BHT_INDEX_WIDTH+1:2];
+    wire [BHT_INDEX_WIDTH-1:0] bht_index1 =
+        pc1[BHT_INDEX_WIDTH+1:2];
     wire [CACHE_TAG_WIDTH-1:0] tag0 =
         fetch_pc[`INST_ADDR_WIDTH-1:CACHE_INDEX_WIDTH+2];
     wire [CACHE_TAG_WIDTH-1:0] tag1 =
@@ -148,11 +152,11 @@ module ooo_ifu (
         update_counter(branch_update_base1, branch_update_taken1_i);
 
     wire pred_branch0 = hit0 && is_branch(inst0) &&
-        (branch_history_valid[index0] ? branch_history[index0][1] :
+        (branch_history_valid[bht_index0] ? branch_history[bht_index0][1] :
          is_backward_branch(inst0));
     wire pred_taken0 = pred_branch0 || (hit0 && is_jal(inst0));
     wire pred_branch1 = hit1 && is_branch(inst1) &&
-        (branch_history_valid[index1] ? branch_history[index1][1] :
+        (branch_history_valid[bht_index1] ? branch_history[bht_index1][1] :
          is_backward_branch(inst1));
     wire pred_taken1 = pred_branch1 || (hit1 && is_jal(inst1));
 

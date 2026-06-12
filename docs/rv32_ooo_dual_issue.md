@@ -35,7 +35,7 @@ does not provide physical register renaming or a precise ROB.
 | Store queue entries | 8, generation tagged, ROB-head write commit |
 | Instruction cache | 256-entry direct mapped, 8 outstanding reads |
 | Fetch queue | 4-entry fall-through, dual input/output |
-| Branch prediction | 256-entry 2-bit BHT, cold backward-taken fallback, direct JAL target |
+| Branch prediction | 1024-entry 2-bit BHT, cold backward-taken fallback, direct JAL target |
 
 `core_top.sv` now instantiates the integrated out-of-order pipeline.
 The former core is retained as `core_top_inorder.sv` for reference.
@@ -68,7 +68,7 @@ keeps a 64-byte prefetch window. The fall-through fetch queue forms its
 outputs from queued entries followed by same-cycle IFU inputs, so an empty
 queue does not impose a fill bubble.
 
-Conditional branches use a 256-entry two-bit saturating-counter BHT. Cold
+Conditional branches use a 1024-entry two-bit saturating-counter BHT. Cold
 entries use backward-taken/forward-not-taken prediction, and precise branch
 retirement trains up to two counters per cycle. Direct JAL targets are
 predicted statically. Conditional branches execute out of order. At
@@ -105,7 +105,9 @@ handles low-word overflow into `minstret[h]`.
 
 - 13/13 directed out-of-order unit and integration tests pass.
 - The issue-queue test demonstrates a younger ready operation bypassing an
-  older blocked operation.
+  older blocked operation and verifies age priority across counter wrap.
+- The IFU test verifies that the larger BHT uses its full index instead of
+  aliasing through the narrower instruction-cache index.
 - The backend tests cover same-bundle RAW/WAW, dual issue, out-of-order
   completion, ordered retirement, and flush recovery.
 - The load-queue test covers multiple outstanding loads, cross-word loads,
@@ -123,13 +125,13 @@ handles low-word overflow into `minstret[h]`.
   - `rv32mi`: 16/16
 - Representative pure-integer tests exceed the previous approximately
   0.9-IPC single-issue result:
-  - `rv32ui-p-add`: 513 instructions / 535 cycles, IPC 0.9589
-  - `rv32um-p-mul`: 507 instructions / 529 cycles, IPC 0.9584
+  - `rv32ui-p-add`: 515 instructions / 536 cycles, IPC 0.9608
+  - `rv32um-p-mul`: 509 instructions / 530 cycles, IPC 0.9604
 - RT-Thread Nano CoreMark one-iteration RTL smoke run:
   - correct CRC and `Correct operation validated`
-  - 288,481 measured benchmark cycles at 100 MHz
-  - 3.466432 CoreMark/MHz
-  - 0.856649 IPC in the measured workload window
+  - 287,483 total ticks and 3.478466 CoreMark/MHz
+  - 287,459 measured benchmark-window cycles
+  - 0.85965 IPC in the measured workload window
 - The one-iteration result is useful for cycle-accurate comparison, but is
   not an official CoreMark submission because its simulated duration is less
   than the required ten seconds.
@@ -147,15 +149,32 @@ out-of-order path then reduced it to 294,997 cycles. Retired instructions
 remained 247,127, so IPC improved from 0.776533 before the BHT, to 0.800238
 with the BHT, and to 0.837728 with out-of-order loads. Moving stores into the
 out-of-order path and committing their writes at the ROB head reduced the
-window again to 288,481 cycles and raised IPC to 0.856649.
+window again to 288,481 cycles and raised IPC to 0.856649. Expanding the BHT
+from 256 to 1024 entries then reduced redirects from 4,514 to 3,889 and the
+window to 287,459 cycles, raising IPC to approximately 0.85965.
 
 The result is below the previous approximately 0.9 IPC single-issue number
 because IPC must be compared on the same workload and measurement window.
-The CoreMark window includes 4,520 redirects and is constrained by an
+The CoreMark window includes 3,889 redirects and is constrained by an
 eight-entry ROB, one in-flight write transaction, store-head memory priority,
 and the lack of store-to-load forwarding. Stores are no longer serialized
-instructions: the measured serialized count fell from 14,304 to 238, with no
+instructions: the measured serialized count fell from 14,304 to 234, with no
 stores remaining in that class. The backend issued two instructions in
-83,757 cycles and retired two instructions in 83,717 cycles, demonstrating
+83,783 cycles and retired two instructions in 83,984 cycles, demonstrating
 that dual issue and out-of-order memory overlap are active. Representative
-pure-integer ISA tests still reach approximately 0.957 IPC.
+pure-integer ISA tests still reach approximately 0.96 IPC.
+
+## Verilator 5 Host Compatibility
+
+On older x86-64 hosts where the prebuilt Verilator 5 binary requires a newer
+glibc than the system provides, use the independent compatibility entry
+point:
+
+```sh
+HOST_GLIBC_ROOT=/path/to/host-glibc-2.35 \
+  scripts/verilator5-host-compat.sh alkaid_no_timeout DUMPWAVE=0
+```
+
+The script creates a private runtime under `build/verilator5-host-compat`,
+invokes the existing build through command-line overrides, and leaves the
+root and hardware-level Makefiles unchanged.

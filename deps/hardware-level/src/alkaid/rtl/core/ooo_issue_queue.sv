@@ -94,6 +94,14 @@ module ooo_issue_queue #(
     integer i;
     assign empty_o = (valid == {`OOO_IQ_ENTRIES{1'b0}});
 
+    function automatic age_older;
+        input [15:0] lhs;
+        input [15:0] rhs;
+        begin
+            age_older = $signed(lhs - rhs) < 0;
+        end
+    endfunction
+
     always @(*) begin
         free_count = 0;
         slot0_found = 1'b0;
@@ -135,7 +143,7 @@ module ooo_issue_queue #(
 
         for (i = 0; i < `OOO_IQ_ENTRIES; i = i + 1) begin
             if (ready_now[i] && ((fu_mask[i] & issue_fu_mask0_i) != 0) &&
-                (!select0_found || (age[i] < best_age0))) begin
+                (!select0_found || age_older(age[i], best_age0))) begin
                 select0_found = 1'b1;
                 select0 = i[`OOO_IQ_INDEX_WIDTH-1:0];
                 best_age0 = age[i];
@@ -145,7 +153,7 @@ module ooo_issue_queue #(
             if (ready_now[i] && ((fu_mask[i] & issue_fu_mask1_i) != 0) &&
                 (!select0_found ||
                  (i[`OOO_IQ_INDEX_WIDTH-1:0] != select0)) &&
-                (!select1_found || (age[i] < best_age1))) begin
+                (!select1_found || age_older(age[i], best_age1))) begin
                 select1_found = 1'b1;
                 select1 = i[`OOO_IQ_INDEX_WIDTH-1:0];
                 best_age1 = age[i];
