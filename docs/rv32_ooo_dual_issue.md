@@ -28,12 +28,12 @@ does not provide physical register renaming or a precise ROB.
 | --- | --- |
 | Fetch / decode / rename / dispatch width | 2 |
 | Integer issue / completion / retirement width | 2 |
-| Physical integer registers | 40 |
-| ROB entries | 8, generation tagged |
-| Unified integer issue queue entries | 8, age prioritized |
+| Physical integer registers | 48 |
+| ROB entries | 16, generation tagged |
+| Unified integer issue queue entries | 16, age prioritized |
 | Nonblocking load queue entries | 8, ordered responses and precise flush discard |
-| Store queue entries | 8, generation tagged, ROB-head write commit |
-| Instruction cache | 256-entry direct mapped, 8 outstanding reads |
+| Store queue entries | 16, generation tagged, ROB-head write commit |
+| Instruction cache | 1024-entry direct mapped, 8 outstanding reads |
 | Fetch queue | 4-entry fall-through, dual input/output |
 | Branch prediction | 1024-entry 2-bit BHT, cold backward-taken fallback, direct JAL target |
 
@@ -106,8 +106,7 @@ handles low-word overflow into `minstret[h]`.
 - 13/13 directed out-of-order unit and integration tests pass.
 - The issue-queue test demonstrates a younger ready operation bypassing an
   older blocked operation and verifies age priority across counter wrap.
-- The IFU test verifies that the larger BHT uses its full index instead of
-  aliasing through the narrower instruction-cache index.
+- The IFU test verifies independent BHT entries and same-entry dual updates.
 - The backend tests cover same-bundle RAW/WAW, dual issue, out-of-order
   completion, ordered retirement, and flush recovery.
 - The load-queue test covers multiple outstanding loads, cross-word loads,
@@ -125,13 +124,13 @@ handles low-word overflow into `minstret[h]`.
   - `rv32mi`: 16/16
 - Representative pure-integer tests exceed the previous approximately
   0.9-IPC single-issue result:
-  - `rv32ui-p-add`: 515 instructions / 536 cycles, IPC 0.9608
-  - `rv32um-p-mul`: 509 instructions / 530 cycles, IPC 0.9604
+  - `rv32ui-p-add`: 515 instructions / 534 cycles, IPC 0.9644
+  - `rv32um-p-mul`: 509 instructions / 528 cycles, IPC 0.9640
 - RT-Thread Nano CoreMark one-iteration RTL smoke run:
   - correct CRC and `Correct operation validated`
-  - 287,483 total ticks and 3.478466 CoreMark/MHz
-  - 287,459 measured benchmark-window cycles
-  - 0.85965 IPC in the measured workload window
+  - 271,779 total ticks and 3.679460 CoreMark/MHz
+  - 271,755 measured benchmark-window cycles
+  - 0.90933 IPC in the measured workload window
 - The one-iteration result is useful for cycle-accurate comparison, but is
   not an official CoreMark submission because its simulated duration is less
   than the required ten seconds.
@@ -151,16 +150,24 @@ with the BHT, and to 0.837728 with out-of-order loads. Moving stores into the
 out-of-order path and committing their writes at the ROB head reduced the
 window again to 288,481 cycles and raised IPC to 0.856649. Expanding the BHT
 from 256 to 1024 entries then reduced redirects from 4,514 to 3,889 and the
-window to 287,459 cycles, raising IPC to approximately 0.85965.
+window to 287,459 cycles, raising IPC to approximately 0.85965. Expanding the
+instruction cache from 256 to 1024 entries reduced the window to 284,566
+cycles. Expanding the ROB and issue queue from 8 to 16 entries, with 48
+physical registers, reduced it again to 271,755 cycles and raised IPC to
+0.90933.
 
-The result is below the previous approximately 0.9 IPC single-issue number
-because IPC must be compared on the same workload and measurement window.
-The CoreMark window includes 3,889 redirects and is constrained by an
-eight-entry ROB, one in-flight write transaction, store-head memory priority,
-and the lack of store-to-load forwarding. Stores are no longer serialized
+Verilator performance counters identified the original eight-entry ROB as the
+largest dispatch bottleneck: it blocked dispatch in 129,491 of 284,566
+measured cycles. The 16-entry configuration reduced ROB-blocked cycles to
+106,699. A 32-entry experiment reached 270,332 measured cycles, only 0.52%
+better than 16 entries, so the final design keeps the smaller configuration.
+
+The CoreMark window includes 3,889 redirects and remains constrained by one
+in-flight write transaction, store-head memory priority, and the lack of
+store-to-load forwarding. Stores are no longer serialized
 instructions: the measured serialized count fell from 14,304 to 234, with no
 stores remaining in that class. The backend issued two instructions in
-83,783 cycles and retired two instructions in 83,984 cycles, demonstrating
+97,702 cycles and retired two instructions in 88,623 cycles, demonstrating
 that dual issue and out-of-order memory overlap are active. Representative
 pure-integer ISA tests still reach approximately 0.96 IPC.
 

@@ -145,8 +145,8 @@ module tb_ooo_ifu;
         if (!v0 || !v1 || p0)
             $fatal(1, "same-entry dual branch update mismatch");
 
-        // This PC aliases the branch above in the I-cache index, but not in
-        // the larger BHT. Training it must not change the current prediction.
+        // Train a distinct BHT entry. It must not change the current
+        // branch's prediction.
         branch_update_pc0 = 32'h80000600;
         branch_update_taken0 = 1;
         branch_update_valid0 = 1;

@@ -34,7 +34,7 @@ module tb_ooo_int_backend;
     wire [31:0] rnpc0, rnpc1;
     wire [4:0] ra0, ra1;
     wire empty;
-    wire [3:0] count;
+    wire [`OOO_ROB_INDEX_WIDTH:0] count;
     wire store_pending;
     wire [31:0] awaddr, wdata;
     wire [3:0] wstrb;

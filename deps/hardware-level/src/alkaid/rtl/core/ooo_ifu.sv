@@ -41,8 +41,8 @@ module ooo_ifu (
     output wire M_AXI_RREADY
 );
 
-    localparam CACHE_ENTRIES = 256;
-    localparam CACHE_INDEX_WIDTH = 8;
+    localparam CACHE_ENTRIES = 1024;
+    localparam CACHE_INDEX_WIDTH = 10;
     localparam CACHE_TAG_WIDTH = `INST_ADDR_WIDTH - CACHE_INDEX_WIDTH - 2;
     localparam OUTSTANDING_DEPTH = 8;
     localparam OUTSTANDING_INDEX_WIDTH = 3;

@@ -16,7 +16,7 @@ module tb_ooo_alu_pipeline;
     wire [31:0] rpc0, rpc1, rd0, rd1;
     wire [4:0] ra0, ra1;
     wire empty;
-    wire [3:0] count;
+    wire [`OOO_ROB_INDEX_WIDTH:0] count;
     reg check_first_window = 0;
     integer first_retire_seen = 0;
     integer timeout;

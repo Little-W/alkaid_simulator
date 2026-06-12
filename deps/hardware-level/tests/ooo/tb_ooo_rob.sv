@@ -14,9 +14,9 @@ module tb_ooo_rob;
     reg [4:0] aa0, aa1;
     reg [5:0] aph0, aph1, ast0, ast1;
     wire aready;
-    wire [3:0] at0, at1;
+    wire [`OOO_ROB_TAG_WIDTH-1:0] at0, at1;
     reg cv0, cv1;
-    reg [3:0] ct0, ct1;
+    reg [`OOO_ROB_TAG_WIDTH-1:0] ct0, ct1;
     wire rv0, rv1;
     wire [31:0] rpc0, rpc1;
     wire [31:0] rnpc0, rnpc1;
@@ -24,11 +24,11 @@ module tb_ooo_rob;
     wire [4:0] ra0, ra1;
     wire [5:0] rph0, rph1, rst0, rst1;
     wire empty;
-    wire [3:0] count;
+    wire [`OOO_ROB_INDEX_WIDTH:0] count;
     reg store_done;
-    reg [3:0] store_done_tag;
+    reg [`OOO_ROB_TAG_WIDTH-1:0] store_done_tag;
     wire store_head_valid;
-    wire [3:0] store_head_tag;
+    wire [`OOO_ROB_TAG_WIDTH-1:0] store_head_tag;
     wire store_pending;
 
     ooo_rob dut (

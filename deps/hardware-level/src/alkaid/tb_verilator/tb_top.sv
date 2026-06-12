@@ -99,6 +99,16 @@ module tb_top (
     reg [63:0] perf_serial_system;
     reg [63:0] perf_serial_other;
     reg [63:0] perf_redirects;
+    reg [63:0] perf_frontend_empty_cycles;
+    reg [63:0] perf_serial_block_cycles;
+    reg [63:0] perf_backend_block_cycles;
+    reg [63:0] perf_rename_block_cycles;
+    reg [63:0] perf_iq_block_cycles;
+    reg [63:0] perf_rob_block_cycles;
+    reg [63:0] perf_rob_empty_no_retire_cycles;
+    reg [63:0] perf_rob_wait_no_retire_cycles;
+    reg [63:0] perf_store_head_wait_cycles;
+    reg [63:0] perf_issue_empty_cycles;
 
     initial begin
         perf_window_enabled =
@@ -125,6 +135,16 @@ module tb_top (
             perf_serial_system <= 0;
             perf_serial_other <= 0;
             perf_redirects <= 0;
+            perf_frontend_empty_cycles <= 0;
+            perf_serial_block_cycles <= 0;
+            perf_backend_block_cycles <= 0;
+            perf_rename_block_cycles <= 0;
+            perf_iq_block_cycles <= 0;
+            perf_rob_block_cycles <= 0;
+            perf_rob_empty_no_retire_cycles <= 0;
+            perf_rob_wait_no_retire_cycles <= 0;
+            perf_store_head_wait_cycles <= 0;
+            perf_issue_empty_cycles <= 0;
         end else if (perf_window_enabled && !perf_window_active &&
                      !perf_window_done && (pc == perf_start_pc)) begin
             perf_window_active <= 1'b1;
@@ -142,6 +162,16 @@ module tb_top (
             perf_serial_system <= 0;
             perf_serial_other <= 0;
             perf_redirects <= 0;
+            perf_frontend_empty_cycles <= 0;
+            perf_serial_block_cycles <= 0;
+            perf_backend_block_cycles <= 0;
+            perf_rename_block_cycles <= 0;
+            perf_iq_block_cycles <= 0;
+            perf_rob_block_cycles <= 0;
+            perf_rob_empty_no_retire_cycles <= 0;
+            perf_rob_wait_no_retire_cycles <= 0;
+            perf_store_head_wait_cycles <= 0;
+            perf_issue_empty_cycles <= 0;
             $display("OOO_PERF_BEGIN pc=0x%08x", pc);
         end else if (perf_window_active && (pc == perf_stop_pc)) begin
             perf_window_active <= 1'b0;
@@ -154,6 +184,14 @@ module tb_top (
             $display("OOO_SERIAL_CLASSES loads=%0d stores=%0d jalr=%0d div=%0d system=%0d other=%0d",
                      perf_serial_loads, perf_serial_stores, perf_serial_jalr,
                      perf_serial_div, perf_serial_system, perf_serial_other);
+            $display("OOO_DISPATCH_STALL frontend_empty=%0d serial_block=%0d backend_block=%0d rename_block=%0d iq_block=%0d rob_block=%0d",
+                     perf_frontend_empty_cycles, perf_serial_block_cycles,
+                     perf_backend_block_cycles, perf_rename_block_cycles,
+                     perf_iq_block_cycles, perf_rob_block_cycles);
+            $display("OOO_RETIRE_STALL rob_empty=%0d rob_wait=%0d store_head_wait=%0d issue_empty=%0d",
+                     perf_rob_empty_no_retire_cycles,
+                     perf_rob_wait_no_retire_cycles,
+                     perf_store_head_wait_cycles, perf_issue_empty_cycles);
             if (perf_finish_enabled)
                 $finish;
         end else if (perf_window_active) begin
@@ -196,6 +234,37 @@ module tb_top (
             end
             perf_redirects <= perf_redirects +
                 alkaid_soc_top_0.u_core.pipeline_redirect;
+            perf_frontend_empty_cycles <= perf_frontend_empty_cycles +
+                !alkaid_soc_top_0.u_core.u_pipeline.queue_valid0;
+            perf_serial_block_cycles <= perf_serial_block_cycles +
+                (alkaid_soc_top_0.u_core.u_pipeline.queue_valid0 &&
+                 (alkaid_soc_top_0.u_core.u_pipeline.unsupported0 ||
+                  alkaid_soc_top_0.u_core.u_pipeline.serial_busy ||
+                  alkaid_soc_top_0.u_core.u_pipeline.pending_sync_valid));
+            perf_backend_block_cycles <= perf_backend_block_cycles +
+                (alkaid_soc_top_0.u_core.u_pipeline.backend_dispatch_valid0 &&
+                 !alkaid_soc_top_0.u_core.u_pipeline.backend_ready);
+            perf_rename_block_cycles <= perf_rename_block_cycles +
+                (alkaid_soc_top_0.u_core.u_pipeline.backend_dispatch_valid0 &&
+                 !alkaid_soc_top_0.u_core.u_pipeline.u_backend.rename_ready);
+            perf_iq_block_cycles <= perf_iq_block_cycles +
+                (alkaid_soc_top_0.u_core.u_pipeline.backend_dispatch_valid0 &&
+                 !alkaid_soc_top_0.u_core.u_pipeline.u_backend.iq_ready);
+            perf_rob_block_cycles <= perf_rob_block_cycles +
+                (alkaid_soc_top_0.u_core.u_pipeline.backend_dispatch_valid0 &&
+                 !alkaid_soc_top_0.u_core.u_pipeline.u_backend.rob_ready);
+            perf_rob_empty_no_retire_cycles <=
+                perf_rob_empty_no_retire_cycles +
+                (alkaid_soc_top_0.u_core.u_pipeline.backend_rob_count == 0 &&
+                 !alkaid_soc_top_0.u_core.u_pipeline.serial_done);
+            perf_rob_wait_no_retire_cycles <= perf_rob_wait_no_retire_cycles +
+                (alkaid_soc_top_0.u_core.u_pipeline.backend_rob_count != 0 &&
+                 !alkaid_soc_top_0.u_core.retire_valid0 &&
+                 !alkaid_soc_top_0.u_core.u_pipeline.serial_done);
+            perf_store_head_wait_cycles <= perf_store_head_wait_cycles +
+                alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_rob.store_head_valid_o;
+            perf_issue_empty_cycles <= perf_issue_empty_cycles +
+                !alkaid_soc_top_0.u_core.u_pipeline.u_backend.issue_valid0;
         end
     end
 

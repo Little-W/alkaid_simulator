@@ -10,7 +10,7 @@ module tb_ooo_issue_queue;
 
     reg dv0, dv1, ds1r0, ds2r0, ds1r1, ds2r1;
     reg [5:0] ds10, ds20, dd0, ds11, ds21, dd1;
-    reg [3:0] dr0, dr1;
+    reg [`OOO_ROB_TAG_WIDTH-1:0] dr0, dr1;
     reg [4:0] df0, df1;
     reg [P-1:0] dpayload0, dpayload1;
     reg bypass0, bypass1;
@@ -21,7 +21,7 @@ module tb_ooo_issue_queue;
     reg [4:0] if0, if1;
     wire iv0, iv1;
     wire [5:0] is10, is20, id0, is11, is21, id1;
-    wire [3:0] ir0, ir1;
+    wire [`OOO_ROB_TAG_WIDTH-1:0] ir0, ir1;
     wire [4:0] iof0, iof1;
     wire [P-1:0] ip0, ip1;
     wire empty;

@@ -2,6 +2,9 @@
 `include "defines.svh"
 
 module tb_ooo_store_unit;
+    localparam [`OOO_ROB_TAG_WIDTH-1:0] NEXT_GENERATION_TAG =
+        `OOO_ROB_ENTRIES;
+
     reg clk = 0;
     reg rst_n = 0;
     reg flush = 0;
@@ -10,21 +13,21 @@ module tb_ooo_store_unit;
     reg alloc_accept = 0;
     reg alloc_valid0 = 0;
     reg alloc_valid1 = 0;
-    reg [3:0] alloc_tag0 = 0;
-    reg [3:0] alloc_tag1 = 0;
+    reg [`OOO_ROB_TAG_WIDTH-1:0] alloc_tag0 = 0;
+    reg [`OOO_ROB_TAG_WIDTH-1:0] alloc_tag1 = 0;
     reg req_valid = 0;
     wire req_ready;
-    reg [3:0] req_tag = 0;
+    reg [`OOO_ROB_TAG_WIDTH-1:0] req_tag = 0;
     reg [31:0] req_addr = 0;
     reg [31:0] req_data = 0;
     reg [2:0] req_op = 0;
     reg commit_valid = 0;
-    reg [3:0] commit_tag = 0;
+    reg [`OOO_ROB_TAG_WIDTH-1:0] commit_tag = 0;
     wire commit_done;
-    wire [3:0] commit_done_tag;
+    wire [`OOO_ROB_TAG_WIDTH-1:0] commit_done_tag;
     wire busy;
     reg load_query_valid = 0;
-    reg [3:0] load_query_tag = 0;
+    reg [`OOO_ROB_TAG_WIDTH-1:0] load_query_tag = 0;
     reg [31:0] load_query_addr = 0;
     reg [4:0] load_query_op = 0;
     wire load_query_safe;
@@ -194,12 +197,12 @@ module tb_ooo_store_unit;
         flush = 0;
         alloc_accept = 1;
         alloc_valid0 = 1;
-        alloc_tag0 = 4'h8;
+        alloc_tag0 = NEXT_GENERATION_TAG;
         tick();
         alloc_accept = 0;
         alloc_valid0 = 0;
         req_valid = 1;
-        req_tag = 4'h8;
+        req_tag = NEXT_GENERATION_TAG;
         req_addr = 32'h4000;
         req_data = 32'hcafef00d;
         req_op = 3'b100;
@@ -212,7 +215,7 @@ module tb_ooo_store_unit;
             $fatal(1, "old store response did not drain");
 
         commit_valid = 1;
-        commit_tag = 4'h8;
+        commit_tag = NEXT_GENERATION_TAG;
         tick();
         commit_valid = 0;
         if (!busy || !awvalid || !wvalid || awaddr != 32'h4000 ||
