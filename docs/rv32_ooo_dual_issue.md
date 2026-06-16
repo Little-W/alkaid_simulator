@@ -64,6 +64,16 @@ proceed while writes or `B` responses drain. MMIO remains conservatively
 ordered, and the AXI-Lite interconnect locks outstanding writes to one target
 to avoid response ambiguity without transaction IDs.
 
+The dispatch-bypass path uses the same store-query interface as issue-queue
+loads. A lane-0 load that is ready at dispatch computes its candidate address,
+queries older stores with its newly allocated ROB tag, and directly enters
+the load queue only when the query is safe. If the query finds a full or
+partial forwarding match, the forwarding mask/data are passed into the load
+queue in the same cycle. If an unresolved older store or MMIO ordering rule
+blocks the query, the load is inserted into the issue queue and retried later.
+The PRF read mux is driven by the bypass candidate rather than final issue
+acceptance so the query can be formed without a combinational loop.
+
 Division, JALR, CSR, fence, and system operations use a serialized executor
 after all older out-of-order and memory work has completed.
 
@@ -118,7 +128,9 @@ handles low-word overflow into `minstret[h]`.
   older blocked operation and verifies age priority across counter wrap.
 - The IFU test verifies independent BHT entries and same-entry dual updates.
 - The backend tests cover same-bundle RAW/WAW, dual issue, out-of-order
-  completion, ordered retirement, and flush recovery.
+  completion, ordered retirement, flush recovery, and a dispatch-bypass load
+  that fully forwards from an older store while the store's `B` response is
+  still pending.
 - The load-queue test covers full and partial forwarding, multiple
   outstanding loads, cross-word loads, and repeated-cycle flush response
   discard.
@@ -142,10 +154,10 @@ handles low-word overflow into `minstret[h]`.
   - `rv32um-p-mul`: 509 instructions / 528 cycles, IPC 0.9640
 - RT-Thread Nano CoreMark one-iteration RTL smoke run:
   - correct CRC and `Correct operation validated`
-  - 251,837 total ticks and 3.970822 CoreMark/MHz
-  - 251,855 measured benchmark-window cycles
-  - 247,133 retired instructions and 0.981251 IPC
-  - 221 fully forwarded loads, 10,487 load/write-drain overlap cycles
+  - 251,721 total ticks and 3.972652 CoreMark/MHz
+  - 251,739 measured benchmark-window cycles
+  - 247,133 retired instructions and 0.981703 IPC
+  - 222 fully forwarded loads, 10,572 load/write-drain overlap cycles
   - maximum observed outstanding write beats: 1 in this workload
 - The one-iteration result is useful for cycle-accurate comparison, but is
   not an official CoreMark submission because its simulated duration is less
@@ -170,8 +182,10 @@ instruction cache from 256 to 1024 entries reduced the window to 284,566
 cycles. Expanding the ROB and issue queue from 8 to 16 entries, with 48
 physical registers, reduced it again to 271,755 cycles and raised IPC to
 0.90933. Byte-level forwarding, a four-entry write-response FIFO, and safe
-regular read/write overlap then reduced the window to 251,855 cycles and
-raised IPC to 0.981251, a 19,900-cycle or 7.32% improvement over `a1961ea`.
+regular read/write overlap then reduced the window to 251,855 cycles. Letting
+dispatch-bypass loads use the same forwarding query path removed another
+small conservative bubble, reducing the window to 251,739 cycles and raising
+IPC to 0.981703, a 20,016-cycle or 7.37% improvement over `a1961ea`.
 
 Verilator performance counters identified the original eight-entry ROB as the
 largest dispatch bottleneck: it blocked dispatch in 129,491 of 284,566
@@ -181,8 +195,8 @@ better than 16 entries, so the final design keeps the smaller configuration.
 
 The current CoreMark window includes 3,894 redirects. Stores remain
 non-serialized instructions, and regular loads overlap store write/response
-drain in 10,487 cycles. The backend issued two instructions in 99,395 cycles
-and retired two instructions in 89,328 cycles. CoreMark observed 221 fully
+drain in 10,572 cycles. The backend issued two instructions in 99,486 cycles
+and retired two instructions in 89,340 cycles. CoreMark observed 222 fully
 forwarded loads and no partially forwarded loads; directed tests cover the
 partial case. The workload reached only one outstanding write beat, although
 directed tests verify the implemented depth of four. Remaining IPC loss is

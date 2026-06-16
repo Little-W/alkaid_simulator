@@ -259,14 +259,20 @@ module ooo_int_backend (
     wire [PAYLOAD_WIDTH-1:0] iq_issue_payload1;
     wire iq_issue_accept0;
     wire iq_issue_is_load0;
-    wire iq_load_safe;
+    wire load_query_safe;
     wire iq_empty;
     wire load_ready;
     wire load_done;
     wire store_ready;
     wire store_busy;
-    wire [3:0] iq_load_forward_mask;
-    wire [31:0] iq_load_forward_data;
+    wire [3:0] load_query_forward_mask;
+    wire [31:0] load_query_forward_data;
+    wire direct_issue0_candidate;
+    wire load_query_from_direct;
+    wire load_query_valid;
+    wire [`OOO_ROB_TAG_WIDTH-1:0] load_query_rob_tag;
+    wire [`REG_DATA_WIDTH-1:0] load_query_addr;
+    wire [4:0] load_query_op;
     wire dispatch_is_load0 = (dispatch_load_op0_i != 0);
     wire dispatch_is_load1 = (dispatch_load_op1_i != 0);
     wire dispatch_is_store0 = (dispatch_store_op0_i != 0);
@@ -274,11 +280,14 @@ module ooo_int_backend (
     wire dispatch_is_memory0 = dispatch_is_load0 || dispatch_is_store0;
     wire dispatch_is_memory1 = dispatch_is_load1 || dispatch_is_store1;
     wire memory_ready = load_ready && store_ready;
-    wire direct_issue0 = dispatch_fire && iq_empty && dispatch_valid0_i &&
-                         src1_ready0 && src2_ready0 && !load_done &&
-                         (!dispatch_is_memory0 || memory_ready) &&
-                         (!dispatch_is_load0 ||
-                          (!store_pending_o && !store_busy));
+    assign direct_issue0_candidate =
+        dispatch_fire && iq_empty && dispatch_valid0_i &&
+        src1_ready0 && src2_ready0 && !load_done &&
+        (!dispatch_is_memory0 || memory_ready);
+    assign load_query_from_direct =
+        direct_issue0_candidate && dispatch_is_load0;
+    wire direct_issue0 = direct_issue0_candidate &&
+                         (!dispatch_is_load0 || load_query_safe);
     wire direct_issue1 = dispatch_fire && iq_empty && dispatch_valid1_i &&
                          src1_ready1 && src2_ready1 && !load_done &&
                          !dispatch_is_memory1;
@@ -353,9 +362,9 @@ module ooo_int_backend (
     wire issue_valid0 = direct_issue0 ||
                         (iq_issue_valid0 && iq_issue_accept0);
     wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] issue_src1_0 =
-        direct_issue0 ? src1_phys0 : iq_issue_src1_0;
+        direct_issue0_candidate ? src1_phys0 : iq_issue_src1_0;
     wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] issue_src2_0 =
-        direct_issue0 ? src2_phys0 : iq_issue_src2_0;
+        direct_issue0_candidate ? src2_phys0 : iq_issue_src2_0;
     wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] issue_dst0 =
         direct_issue0 ? dst_phys0 : iq_issue_dst0;
     wire [`OOO_ROB_TAG_WIDTH-1:0] issue_rob_tag0 =
@@ -429,7 +438,7 @@ module ooo_int_backend (
     assign iq_issue_is_load0 =
         (iq_issue_payload0[PAYLOAD_LOAD_MSB:PAYLOAD_LOAD_LSB] != 0);
     assign iq_issue_accept0 = !iq_issue_is_load0 ||
-                              iq_load_safe;
+                              (!load_query_from_direct && load_query_safe);
 
     function automatic branch_taken;
         input [`REG_DATA_WIDTH-1:0] operand1;
@@ -520,6 +529,19 @@ module ooo_int_backend (
     wire [`OOO_ROB_TAG_WIDTH-1:0] store_commit_done_tag;
     wire store_head_valid;
     wire [`OOO_ROB_TAG_WIDTH-1:0] store_head_tag;
+    assign load_query_valid =
+        load_query_from_direct || (iq_issue_valid0 && iq_issue_is_load0);
+    assign load_query_rob_tag =
+        load_query_from_direct ? alloc_tag0 : iq_issue_rob_tag0;
+    assign load_query_addr =
+        issue_src1_data0 +
+        (load_query_from_direct ?
+         dispatch_imm0_i :
+         iq_issue_payload0[PAYLOAD_IMM_MSB:PAYLOAD_IMM_LSB]);
+    assign load_query_op =
+        load_query_from_direct ?
+        dispatch_load_op0_i :
+        iq_issue_payload0[PAYLOAD_LOAD_MSB:PAYLOAD_LOAD_LSB];
 
     ooo_load_unit u_load_unit (
         .clk(clk),
@@ -533,10 +555,8 @@ module ooo_int_backend (
         .req_addr_i(issue_src1_data0 +
                     issue_payload0[PAYLOAD_IMM_MSB:PAYLOAD_IMM_LSB]),
         .req_op_i(issue_load_op0),
-        .req_forward_mask_i(direct_issue0 ? 4'b0 :
-                            iq_load_forward_mask),
-        .req_forward_data_i(direct_issue0 ? 32'b0 :
-                            iq_load_forward_data),
+        .req_forward_mask_i(load_query_forward_mask),
+        .req_forward_data_i(load_query_forward_data),
         .done_o(load_done),
         .done_pc_o(load_done_pc),
         .done_rob_tag_o(load_done_rob_tag),
@@ -574,16 +594,13 @@ module ooo_int_backend (
         .commit_done_o(store_commit_done),
         .commit_done_rob_tag_o(store_commit_done_tag),
         .busy_o(store_busy),
-        .load_query_valid_i(iq_issue_valid0 && iq_issue_is_load0),
-        .load_query_rob_tag_i(iq_issue_rob_tag0),
-        .load_query_addr_i(issue_src1_data0 +
-                           iq_issue_payload0[PAYLOAD_IMM_MSB:
-                                             PAYLOAD_IMM_LSB]),
-        .load_query_op_i(iq_issue_payload0[PAYLOAD_LOAD_MSB:
-                                           PAYLOAD_LOAD_LSB]),
-        .load_query_safe_o(iq_load_safe),
-        .load_query_forward_mask_o(iq_load_forward_mask),
-        .load_query_forward_data_o(iq_load_forward_data),
+        .load_query_valid_i(load_query_valid),
+        .load_query_rob_tag_i(load_query_rob_tag),
+        .load_query_addr_i(load_query_addr),
+        .load_query_op_i(load_query_op),
+        .load_query_safe_o(load_query_safe),
+        .load_query_forward_mask_o(load_query_forward_mask),
+        .load_query_forward_data_o(load_query_forward_data),
         .M_AXI_AWADDR(M_AXI_AWADDR),
         .M_AXI_AWPROT(M_AXI_AWPROT),
         .M_AXI_AWVALID(M_AXI_AWVALID),

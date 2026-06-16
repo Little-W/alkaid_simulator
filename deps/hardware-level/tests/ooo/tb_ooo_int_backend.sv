@@ -39,6 +39,8 @@ module tb_ooo_int_backend;
     wire [31:0] awaddr, wdata;
     wire [3:0] wstrb;
     wire awvalid, wvalid, bready;
+    wire [31:0] araddr;
+    wire arvalid, rready;
     reg bvalid = 0;
     reg check_first_window = 0;
     integer first_retire_seen = 0;
@@ -90,9 +92,9 @@ module tb_ooo_int_backend;
         .M_AXI_AWREADY(1'b1), .M_AXI_WDATA(wdata), .M_AXI_WSTRB(wstrb),
         .M_AXI_WVALID(wvalid), .M_AXI_WREADY(1'b1),
         .M_AXI_BRESP(2'b0), .M_AXI_BVALID(bvalid), .M_AXI_BREADY(bready),
-        .M_AXI_ARADDR(), .M_AXI_ARPROT(), .M_AXI_ARVALID(),
+        .M_AXI_ARADDR(araddr), .M_AXI_ARPROT(), .M_AXI_ARVALID(arvalid),
         .M_AXI_ARREADY(1'b0), .M_AXI_RDATA(32'b0), .M_AXI_RRESP(2'b0),
-        .M_AXI_RVALID(1'b0), .M_AXI_RREADY()
+        .M_AXI_RVALID(1'b0), .M_AXI_RREADY(rready)
     );
 
     task tick;
@@ -142,6 +144,30 @@ module tb_ooo_int_backend;
             da1=dst; dwe1=1; imm1=imm; op1pc1=0; op2imm1=1;
             aluop1=0; aluop1[`ALU_OP_ADD]=1'b1;
             control_flow1=0; next_pc1=pc+4;
+        end
+    endtask
+
+    task set_sw0;
+        input [31:0] pc;
+        input [4:0] base;
+        input [4:0] data_src;
+        input [31:0] addr_imm;
+        begin
+            v0=1; pc0=pc; s1a0=base; s1u0=1; s2a0=data_src; s2u0=1;
+            da0=0; dwe0=0; imm0=addr_imm; op1pc0=0; op2imm0=1;
+            aluop0=0; storeop0=3'b100; control_flow0=0; next_pc0=pc+4;
+        end
+    endtask
+
+    task set_lw0;
+        input [31:0] pc;
+        input [4:0] base;
+        input [4:0] dst;
+        input [31:0] addr_imm;
+        begin
+            v0=1; pc0=pc; s1a0=base; s1u0=1; s2a0=0; s2u0=0;
+            da0=dst; dwe0=1; imm0=addr_imm; op1pc0=0; op2imm0=1;
+            aluop0=0; loadop0=5'b00100; control_flow0=0; next_pc0=pc+4;
         end
     endtask
 
@@ -231,6 +257,54 @@ module tb_ooo_int_backend;
         flush=0;
         tick();
         if (!empty || rv0 || rv1) $fatal(1, "backend flush failed");
+
+        // A dispatch-bypass load may use store queue forwarding even while the
+        // older store's B response is still pending.
+        sync_valid=1; sync_arch=6; sync_data=32'h1234abcd;
+        #1;
+        if (!sync_ready) $fatal(1, "backend rejected store-data sync");
+        tick();
+        sync_valid=0;
+
+        set_sw0(32'h3000, 0, 6, 32'h8010_7000);
+        #1;
+        if (!ready) $fatal(1, "backend rejected forwarding setup store");
+        tick();
+        clear_dispatch();
+        timeout=0;
+        while (!bready && (timeout < 10)) begin
+            tick();
+            timeout=timeout+1;
+        end
+        if (!bready) $fatal(1, "setup store did not reach response FIFO");
+
+        set_lw0(32'h3004, 0, 7, 32'h8010_7000);
+        #1;
+        if (!ready) $fatal(1, "backend rejected direct forwarded load");
+        if (!dut.load_query_from_direct || !dut.direct_issue0 ||
+            dut.load_query_forward_mask != 4'b1111)
+            $fatal(1, "direct load did not use store forwarding");
+        tick();
+        clear_dispatch();
+        timeout=0;
+        while (!(rv0 && ra0 == 7 && rd0 == 32'h1234abcd) &&
+               (timeout < 10)) begin
+            if (arvalid)
+                $fatal(1, "fully forwarded direct load issued AXI read");
+            tick();
+            timeout=timeout+1;
+        end
+        if (!(rv0 && ra0 == 7 && rd0 == 32'h1234abcd))
+            $fatal(1, "direct forwarded load did not retire");
+        bvalid=1;
+        tick();
+        bvalid=0;
+        timeout=0;
+        while (!empty && (timeout < 10)) begin
+            tick();
+            timeout=timeout+1;
+        end
+        if (!empty) $fatal(1, "backend did not drain after forwarded load");
 
         $display("tb_ooo_int_backend: PASS");
         $finish;

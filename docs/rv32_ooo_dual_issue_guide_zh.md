@@ -164,6 +164,28 @@ PRF 保存推测执行结果。物理寄存器 ready 状态由 rename/issue/wake
 `ooo_int_backend.sv` 将 rename、PRF、IQ、ROB、load queue 和 store queue 连接起来。
 它还提供 dispatch bypass：当 IQ 为空且新指令立即 ready 时，可绕过 IQ 直接发射。
 
+### 7.1 Direct load forwarding bypass
+
+这次优化把 dispatch bypass 的 lane 0 load 也接入 store queue 查询路径。旧逻辑中，
+ready load 如果想直接发射，会因为 `store_pending_o || store_busy` 被整体挡住；即使
+store queue 已经能证明安全并给出完整 forwarding，也只能先进 IQ 下一拍再重试。
+
+当前 `ooo_int_backend.sv` 拆成两步：
+
+1. `direct_issue0_candidate` 只判断 dispatch、IQ 空、源操作数 ready 和 load/store
+   queue 空间是否允许，用它选择 PRF 读地址，从而先算出 candidate load 地址。
+2. `load_query_from_direct` 将 store query 的 ROB tag、地址和 load op 切到新分配的
+   `alloc_tag0`、`dispatch_imm0_i` 和 `dispatch_load_op0_i`。
+3. `direct_issue0 = direct_issue0_candidate && load_query_safe`。查询安全时，load
+   当拍进入 load queue；查询不安全时，它正常落入 IQ，等待后续重新发射。
+4. `load_query_forward_mask/data` 不再只服务 IQ load，而是直接送入 `ooo_load_unit`，
+   所以 direct load 也能完整跳过 AXI，或在部分覆盖时等待内存数据后逐字节合并。
+
+这样保持了“未解析旧 store 和 MMIO 顺序仍阻塞”的不变量，同时去掉了安全 fully
+forwarded load 的保守一拍延迟。后端定向测试加入了一个 older store 已进入写响应
+FIFO、`B` 尚未返回时，younger direct `lw` 从 store queue 完整 forwarding 且不发
+AXI `AR` 的场景。
+
 ## 8. ROB、退休和精确恢复
 
 ### 8.1 `ooo_rob.sv`
@@ -409,16 +431,18 @@ OOO_MEMORY_FORWARD full=... partial=... load_store_overlap=... max_outstanding_w
 
 | 指标 | `a1961ea` | 当前分支 |
 | --- | ---: | ---: |
-| CoreMark total ticks | 271,779 | 251,837 |
-| CoreMark/MHz | 3.679460 | 3.970822 |
-| 测量窗口 cycles | 271,755 | 251,855 |
+| CoreMark total ticks | 271,779 | 251,721 |
+| CoreMark/MHz | 3.679460 | 3.972652 |
+| 测量窗口 cycles | 271,755 | 251,739 |
 | 测量窗口 retired | 247,127 | 247,133 |
-| 测量窗口 IPC | 0.90933 | 0.981251 |
+| 测量窗口 IPC | 0.90933 | 0.981703 |
 
-当前分支相对 `a1961ea` 少 19,900 个窗口周期，提升约 7.32%。新计数器结果为：
+当前分支相对 `a1961ea` 少 20,016 个窗口周期，提升约 7.37%。其中本轮
+direct load forwarding bypass 在完整 forwarding 和多写在途基础上又减少了 116
+个窗口周期。新计数器结果为：
 
 ```text
-OOO_MEMORY_FORWARD full=221 partial=0 load_store_overlap=10487 max_outstanding_writes=1
+OOO_MEMORY_FORWARD full=222 partial=0 load_store_overlap=10572 max_outstanding_writes=1
 ```
 
 `partial=0` 和 `max_outstanding_writes=1` 只说明 CoreMark 没有形成相应动态模式；
