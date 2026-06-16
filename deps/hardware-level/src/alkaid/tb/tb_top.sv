@@ -101,6 +101,10 @@ module tb_top ();
     reg [63:0] perf_serial_system;
     reg [63:0] perf_serial_other;
     reg [63:0] perf_redirects;
+    reg [63:0] perf_full_forward_loads;
+    reg [63:0] perf_partial_forward_loads;
+    reg [63:0] perf_load_store_overlap_cycles;
+    reg [2:0] perf_max_outstanding_writes;
 
     initial begin
         perf_window_enabled =
@@ -127,6 +131,10 @@ module tb_top ();
             perf_serial_system <= 0;
             perf_serial_other <= 0;
             perf_redirects <= 0;
+            perf_full_forward_loads <= 0;
+            perf_partial_forward_loads <= 0;
+            perf_load_store_overlap_cycles <= 0;
+            perf_max_outstanding_writes <= 0;
         end else if (perf_window_enabled && !perf_window_active &&
                      !perf_window_done && (pc == perf_start_pc)) begin
             perf_window_active <= 1'b1;
@@ -144,6 +152,10 @@ module tb_top ();
             perf_serial_system <= 0;
             perf_serial_other <= 0;
             perf_redirects <= 0;
+            perf_full_forward_loads <= 0;
+            perf_partial_forward_loads <= 0;
+            perf_load_store_overlap_cycles <= 0;
+            perf_max_outstanding_writes <= 0;
             $display("OOO_PERF_BEGIN pc=0x%08x", pc);
         end else if (perf_window_active && (pc == perf_stop_pc)) begin
             perf_window_active <= 1'b0;
@@ -156,6 +168,10 @@ module tb_top ();
             $display("OOO_SERIAL_CLASSES loads=%0d stores=%0d jalr=%0d div=%0d system=%0d other=%0d",
                      perf_serial_loads, perf_serial_stores, perf_serial_jalr,
                      perf_serial_div, perf_serial_system, perf_serial_other);
+            $display("OOO_MEMORY_FORWARD full=%0d partial=%0d load_store_overlap=%0d max_outstanding_writes=%0d",
+                     perf_full_forward_loads, perf_partial_forward_loads,
+                     perf_load_store_overlap_cycles,
+                     perf_max_outstanding_writes);
             if (perf_finish_enabled)
                 $finish;
         end else if (perf_window_active) begin
@@ -198,6 +214,20 @@ module tb_top ();
             end
             perf_redirects <= perf_redirects +
                 alkaid_soc_top_0.u_core.pipeline_redirect;
+            perf_full_forward_loads <= perf_full_forward_loads +
+                (alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_load_unit.req_fire &&
+                 alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_load_unit.req_fully_forwarded);
+            perf_partial_forward_loads <= perf_partial_forward_loads +
+                (alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_load_unit.req_fire &&
+                 (alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_load_unit.req_forward_mask_i != 0) &&
+                 !alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_load_unit.req_fully_forwarded);
+            perf_load_store_overlap_cycles <= perf_load_store_overlap_cycles +
+                (alkaid_soc_top_0.u_core.u_pipeline.u_backend.load_busy &&
+                 alkaid_soc_top_0.u_core.u_pipeline.u_backend.store_busy);
+            if (alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.resp_count >
+                perf_max_outstanding_writes)
+                perf_max_outstanding_writes <=
+                    alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.resp_count;
         end
     end
 
@@ -312,6 +342,16 @@ module tb_top ();
                          alkaid_soc_top_0.u_core.u_pipeline.u_backend.M_AXI_ARREADY,
                          alkaid_soc_top_0.u_core.u_pipeline.u_backend.M_AXI_RVALID,
                          alkaid_soc_top_0.u_core.u_pipeline.backend_rready);
+                $display("storeq: valid=%b ready=%b issued=%b responded=%b state=%0d active_tag=%0d responses=%0d head=%b/%0d",
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.valid,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.ready,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.issued,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.responded,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.state,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.active_tag,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.resp_count,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.store_head_valid,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.store_head_tag);
                 $display("interconnect read: active=%b sel=%b imem=%0d dmem=%0d dm=%0d apb=%0d clint=%0d plic=%0d",
                          alkaid_soc_top_0.u_axi_interconnect.m1_active_r,
                          alkaid_soc_top_0.u_axi_interconnect.m1_slave_sel_r,

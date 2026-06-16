@@ -265,6 +265,8 @@ module ooo_int_backend (
     wire load_done;
     wire store_ready;
     wire store_busy;
+    wire [3:0] iq_load_forward_mask;
+    wire [31:0] iq_load_forward_data;
     wire dispatch_is_load0 = (dispatch_load_op0_i != 0);
     wire dispatch_is_load1 = (dispatch_load_op1_i != 0);
     wire dispatch_is_store0 = (dispatch_store_op0_i != 0);
@@ -427,8 +429,7 @@ module ooo_int_backend (
     assign iq_issue_is_load0 =
         (iq_issue_payload0[PAYLOAD_LOAD_MSB:PAYLOAD_LOAD_LSB] != 0);
     assign iq_issue_accept0 = !iq_issue_is_load0 ||
-                              (iq_load_safe && !store_busy &&
-                               !store_head_valid);
+                              iq_load_safe;
 
     function automatic branch_taken;
         input [`REG_DATA_WIDTH-1:0] operand1;
@@ -532,6 +533,10 @@ module ooo_int_backend (
         .req_addr_i(issue_src1_data0 +
                     issue_payload0[PAYLOAD_IMM_MSB:PAYLOAD_IMM_LSB]),
         .req_op_i(issue_load_op0),
+        .req_forward_mask_i(direct_issue0 ? 4'b0 :
+                            iq_load_forward_mask),
+        .req_forward_data_i(direct_issue0 ? 32'b0 :
+                            iq_load_forward_data),
         .done_o(load_done),
         .done_pc_o(load_done_pc),
         .done_rob_tag_o(load_done_rob_tag),
@@ -577,6 +582,8 @@ module ooo_int_backend (
         .load_query_op_i(iq_issue_payload0[PAYLOAD_LOAD_MSB:
                                            PAYLOAD_LOAD_LSB]),
         .load_query_safe_o(iq_load_safe),
+        .load_query_forward_mask_o(iq_load_forward_mask),
+        .load_query_forward_data_o(iq_load_forward_data),
         .M_AXI_AWADDR(M_AXI_AWADDR),
         .M_AXI_AWPROT(M_AXI_AWPROT),
         .M_AXI_AWVALID(M_AXI_AWVALID),

@@ -788,12 +788,36 @@ module axi_interconnect #(
     assign m1_has_clint_aw_req = M1_AXI_AWVALID && is_m1_clint_w;
     assign m1_has_plic_aw_req  = M1_AXI_AWVALID && is_m1_plic_w;
 
-    assign m1_imem_aw_grant  = m1_has_imem_aw_req;
-    assign m1_dmem_aw_grant  = m1_has_dmem_aw_req;
-    assign m1_dm_aw_grant    = m1_has_dm_aw_req;
-    assign m1_apb_aw_grant   = m1_has_apb_aw_req;
-    assign m1_clint_aw_grant = m1_has_clint_aw_req;
-    assign m1_plic_aw_grant  = m1_has_plic_aw_req;
+    // AXI-Lite has no transaction IDs. Multiple writes may remain in flight
+    // only while they target the same slave, otherwise B responses could be
+    // returned to M1 in a different order from the requests.
+    wire m1_write_response_idle = (m1_active_b == 6'b0);
+    wire m1_write_data_idle = (m1_active_w == 6'b0);
+    wire m1_can_issue_imem_w =
+        (m1_write_response_idle || m1_slave_sel_b[0]) &&
+        (m1_write_data_idle || m1_slave_sel_w[0]);
+    wire m1_can_issue_dmem_w =
+        (m1_write_response_idle || m1_slave_sel_b[1]) &&
+        (m1_write_data_idle || m1_slave_sel_w[1]);
+    wire m1_can_issue_dm_w =
+        (m1_write_response_idle || m1_slave_sel_b[2]) &&
+        (m1_write_data_idle || m1_slave_sel_w[2]);
+    wire m1_can_issue_apb_w =
+        (m1_write_response_idle || m1_slave_sel_b[3]) &&
+        (m1_write_data_idle || m1_slave_sel_w[3]);
+    wire m1_can_issue_clint_w =
+        (m1_write_response_idle || m1_slave_sel_b[4]) &&
+        (m1_write_data_idle || m1_slave_sel_w[4]);
+    wire m1_can_issue_plic_w =
+        (m1_write_response_idle || m1_slave_sel_b[5]) &&
+        (m1_write_data_idle || m1_slave_sel_w[5]);
+
+    assign m1_imem_aw_grant  = m1_has_imem_aw_req && m1_can_issue_imem_w;
+    assign m1_dmem_aw_grant  = m1_has_dmem_aw_req && m1_can_issue_dmem_w;
+    assign m1_dm_aw_grant    = m1_has_dm_aw_req && m1_can_issue_dm_w;
+    assign m1_apb_aw_grant   = m1_has_apb_aw_req && m1_can_issue_apb_w;
+    assign m1_clint_aw_grant = m1_has_clint_aw_req && m1_can_issue_clint_w;
+    assign m1_plic_aw_grant  = m1_has_plic_aw_req && m1_can_issue_plic_w;
 
     // 这里使用 aw_trans 而不是单纯 aw_grant，避免AXI-Lite AW未握手但W先握手导致计数器下溢。
     assign m1_select_imem_w  = (m1_slave_sel_w[0] && m1_has_active_imem_w)  || (!m1_active_w && m1_imem_aw_trans);
@@ -909,12 +933,12 @@ module axi_interconnect #(
     assign OM2_AXI_AWPROT   = M1_AXI_AWPROT;
     assign OM2_AXI_AWVALID  = m1_plic_aw_grant;
 
-    assign M1_AXI_AWREADY = (is_m1_imem_w  && IMEM_AXI_AWREADY) ||
-                            (is_m1_dmem_w  && DMEM_AXI_AWREADY) ||
-                            (is_m1_dm_w    && DM_AXI_AWREADY)   ||
-                            (is_m1_apb_w   && OM0_AXI_AWREADY)  ||
-                            (is_m1_clint_w && OM1_AXI_AWREADY)  ||
-                            (is_m1_plic_w  && OM2_AXI_AWREADY);
+    assign M1_AXI_AWREADY = (m1_imem_aw_grant  && IMEM_AXI_AWREADY) ||
+                            (m1_dmem_aw_grant  && DMEM_AXI_AWREADY) ||
+                            (m1_dm_aw_grant    && DM_AXI_AWREADY)   ||
+                            (m1_apb_aw_grant   && OM0_AXI_AWREADY)  ||
+                            (m1_clint_aw_grant && OM1_AXI_AWREADY)  ||
+                            (m1_plic_aw_grant  && OM2_AXI_AWREADY);
 
     // 写数据通道
     assign IMEM_AXI_WDATA  = M1_AXI_WDATA;

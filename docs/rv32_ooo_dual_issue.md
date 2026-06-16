@@ -32,7 +32,8 @@ does not provide physical register renaming or a precise ROB.
 | ROB entries | 16, generation tagged |
 | Unified integer issue queue entries | 16, age prioritized |
 | Nonblocking load queue entries | 8, ordered responses and precise flush discard |
-| Store queue entries | 16, generation tagged, ROB-head write commit |
+| Store queue entries | 16, generation tagged, byte-level forwarding |
+| Outstanding write beats | 4, restricted to one AXI-Lite target at a time |
 | Instruction cache | 1024-entry direct mapped, 8 outstanding reads |
 | Fetch queue | 4-entry fall-through, dual input/output |
 | Branch prediction | 1024-entry 2-bit BHT, cold backward-taken fallback, direct JAL target |
@@ -51,12 +52,17 @@ their results.
 Stores allocate queue entries at dispatch and calculate their address and
 data out of order. A store may initiate its AXI write only when it reaches
 the ROB head. The ROB may retire it after the full write request is accepted,
-while the store unit drains the write response in the background. Younger
-resolved non-alias loads may bypass older stores; unresolved or aliasing
-stores block them. Store-head writes have priority over speculative loads,
-and split cross-word misaligned stores are supported. A generation-tag check
-prevents an old write response from clearing a newly allocated store entry
-after a flush.
+while a four-entry response metadata FIFO drains `B` responses in the
+background. The entry remains available for forwarding until its final
+response has returned and the ROB has advanced past it.
+
+Younger regular-memory loads query every older store byte. An unresolved
+older store blocks the load; otherwise each load byte selects the youngest
+matching older store. Fully covered loads skip AXI, while partially covered
+loads merge forwarded bytes with the memory response. Regular reads can
+proceed while writes or `B` responses drain. MMIO remains conservatively
+ordered, and the AXI-Lite interconnect locks outstanding writes to one target
+to avoid response ambiguity without transaction IDs.
 
 Division, JALR, CSR, fence, and system operations use a serialized executor
 after all older out-of-order and memory work has completed.
@@ -90,10 +96,14 @@ instruction cache and discards stale outstanding fetch responses.
    the free list from committed mappings.
 7. Flushed load responses are drained and discarded before serialized work
    may use the shared data-read channel.
-8. Store side effects begin only at the ROB head; write responses are drained
-   before younger memory or serialized work may proceed.
-9. Serialized side effects begin only after all older work is retired.
-10. Traps, interrupts, branch events, and `minstret` updates observe
+8. Store side effects begin only at the ROB head; regular-memory loads may
+   overlap safe stores, but serialized work waits for all responses to drain.
+9. Every forwarded load byte selects the youngest matching older store;
+   unresolved stores and MMIO retain conservative ordering.
+10. A store entry is reusable only after its final `B` response and after the
+    ROB has advanced past the issued store.
+11. Serialized side effects begin only after all older work is retired.
+12. Traps, interrupts, branch events, and `minstret` updates observe
    retirement order.
 
 The CLINT flushes the pipeline as soon as an exception or interrupt event is
@@ -103,17 +113,21 @@ handles low-word overflow into `minstret[h]`.
 
 ## Verification
 
-- 13/13 directed out-of-order unit and integration tests pass.
+- 14/14 directed out-of-order unit and integration tests pass.
 - The issue-queue test demonstrates a younger ready operation bypassing an
   older blocked operation and verifies age priority across counter wrap.
 - The IFU test verifies independent BHT entries and same-entry dual updates.
 - The backend tests cover same-bundle RAW/WAW, dual issue, out-of-order
   completion, ordered retirement, and flush recovery.
-- The load-queue test covers multiple outstanding loads, cross-word loads,
-  and repeated-cycle flush response discard.
-- The store-queue test covers unresolved and alias load blocking, non-alias
-  bypass, cross-word writes, pre-commit flush discard, AXI backpressure, and
+- The load-queue test covers full and partial forwarding, multiple
+  outstanding loads, cross-word loads, and repeated-cycle flush response
+  discard.
+- The store-queue test covers byte-level youngest-store-wins forwarding,
+  multi-store merge, unresolved and MMIO blocking, cross-word writes,
+  multiple writes before old `B` responses, AXI backpressure, flush, and
   old-response protection after same-index reallocation.
+- The interconnect write-order test covers same-target outstanding writes,
+  cross-target locking, independent AW/W backpressure, and response drain.
 - ISA test completion is detected from retirement PCs rather than a
   front-end PC sample, so out-of-order stores cannot outrun the monitor.
 - Verilator lint passes for both `ooo_hybrid_pipeline` and `core_top`; no
@@ -128,17 +142,18 @@ handles low-word overflow into `minstret[h]`.
   - `rv32um-p-mul`: 509 instructions / 528 cycles, IPC 0.9640
 - RT-Thread Nano CoreMark one-iteration RTL smoke run:
   - correct CRC and `Correct operation validated`
-  - 271,779 total ticks and 3.679460 CoreMark/MHz
-  - 271,755 measured benchmark-window cycles
-  - 0.90933 IPC in the measured workload window
+  - 251,837 total ticks and 3.970822 CoreMark/MHz
+  - 251,855 measured benchmark-window cycles
+  - 247,133 retired instructions and 0.981251 IPC
+  - 221 fully forwarded loads, 10,487 load/write-drain overlap cycles
+  - maximum observed outstanding write beats: 1 in this workload
 - The one-iteration result is useful for cycle-accurate comparison, but is
   not an official CoreMark submission because its simulated duration is less
   than the required ten seconds.
 
 CSR-, division-, branch-recovery-, and memory-alias-heavy workloads remain
-constrained. The memory path has one write transaction in flight, gives a
-ROB-head store priority over speculative loads, and does not yet forward data
-from older stores to younger loads.
+constrained. The memory path still has a single memory issue lane, and
+AXI-Lite writes may be outstanding only to one target at a time.
 
 ## CoreMark IPC Analysis
 
@@ -154,7 +169,9 @@ window to 287,459 cycles, raising IPC to approximately 0.85965. Expanding the
 instruction cache from 256 to 1024 entries reduced the window to 284,566
 cycles. Expanding the ROB and issue queue from 8 to 16 entries, with 48
 physical registers, reduced it again to 271,755 cycles and raised IPC to
-0.90933.
+0.90933. Byte-level forwarding, a four-entry write-response FIFO, and safe
+regular read/write overlap then reduced the window to 251,855 cycles and
+raised IPC to 0.981251, a 19,900-cycle or 7.32% improvement over `a1961ea`.
 
 Verilator performance counters identified the original eight-entry ROB as the
 largest dispatch bottleneck: it blocked dispatch in 129,491 of 284,566
@@ -162,14 +179,15 @@ measured cycles. The 16-entry configuration reduced ROB-blocked cycles to
 106,699. A 32-entry experiment reached 270,332 measured cycles, only 0.52%
 better than 16 entries, so the final design keeps the smaller configuration.
 
-The CoreMark window includes 3,889 redirects and remains constrained by one
-in-flight write transaction, store-head memory priority, and the lack of
-store-to-load forwarding. Stores are no longer serialized
-instructions: the measured serialized count fell from 14,304 to 234, with no
-stores remaining in that class. The backend issued two instructions in
-97,702 cycles and retired two instructions in 88,623 cycles, demonstrating
-that dual issue and out-of-order memory overlap are active. Representative
-pure-integer ISA tests still reach approximately 0.96 IPC.
+The current CoreMark window includes 3,894 redirects. Stores remain
+non-serialized instructions, and regular loads overlap store write/response
+drain in 10,487 cycles. The backend issued two instructions in 99,395 cycles
+and retired two instructions in 89,328 cycles. CoreMark observed 221 fully
+forwarded loads and no partially forwarded loads; directed tests cover the
+partial case. The workload reached only one outstanding write beat, although
+directed tests verify the implemented depth of four. Remaining IPC loss is
+dominated by ROB-head waits, front-end/control-flow recovery, the single
+memory issue lane, and serialized JALR/system execution.
 
 ## Verilator 5 Host Compatibility
 
@@ -185,3 +203,28 @@ HOST_GLIBC_ROOT=/path/to/host-glibc-2.35 \
 The script creates a private runtime under `build/verilator5-host-compat`,
 invokes the existing build through command-line overrides, and leaves the
 root and hardware-level Makefiles unchanged.
+
+The build copies testbench sources into `build/alkaid_tb` only when that
+directory does not exist. Remove generated simulator copies before measuring
+new RTL or testbench changes:
+
+```sh
+rm -rf build/alkaid_tb build/verilator_build build/alkaid_exec_verilator \
+  build/compile.flg
+```
+
+For the current one-iteration RT-Thread image, run CoreMark and then collect
+the exact benchmark window with:
+
+```sh
+HOST_GLIBC_ROOT=/path/to/host-glibc-2.35 \
+  scripts/verilator5-host-compat.sh rt_thread_nano_coremark \
+  COREMARK_ITERATIONS=1 DUMPWAVE=0
+
+build/alkaid_exec_verilator/Vtb_top +dumpwave=0 \
+  +itcm_init="$PWD/build/rt_thread_nano_coremark_1_tmp/main" \
+  +perf_start_pc=80004748 +perf_stop_pc=800047a0 +perf_finish
+```
+
+The two performance-window PCs are the calls around the measured CoreMark
+loop; derive them again from `main.dump` if the software image changes.

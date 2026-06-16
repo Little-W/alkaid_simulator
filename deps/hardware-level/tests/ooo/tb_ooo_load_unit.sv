@@ -14,6 +14,8 @@ module tb_ooo_load_unit;
     reg [`OOO_PHYS_REG_ADDR_WIDTH-1:0] req_dst = 0;
     reg [31:0] req_addr = 0;
     reg [4:0] req_op = 0;
+    reg [3:0] req_forward_mask = 0;
+    reg [31:0] req_forward_data = 0;
     wire done;
     wire [31:0] done_pc;
     wire [`OOO_ROB_TAG_WIDTH-1:0] done_rob_tag;
@@ -33,6 +35,8 @@ module tb_ooo_load_unit;
         .req_valid_i(req_valid), .req_ready_o(req_ready),
         .req_pc_i(req_pc), .req_rob_tag_i(req_rob_tag),
         .req_dst_i(req_dst), .req_addr_i(req_addr), .req_op_i(req_op),
+        .req_forward_mask_i(req_forward_mask),
+        .req_forward_data_i(req_forward_data),
         .done_o(done), .done_pc_o(done_pc), .done_rob_tag_o(done_rob_tag),
         .done_dst_o(done_dst), .done_data_o(done_data), .busy_o(busy),
         .M_AXI_ARADDR(araddr), .M_AXI_ARPROT(arprot),
@@ -60,10 +64,37 @@ module tb_ooo_load_unit;
             req_dst = dst;
             req_addr = addr;
             req_op = op;
+            req_forward_mask = 0;
+            req_forward_data = 0;
             req_valid = 1;
             if (!req_ready) $fatal(1, "load unit rejected idle request");
             tick();
             req_valid = 0;
+        end
+    endtask
+
+    task start_forwarded_load;
+        input [31:0] pc;
+        input [`OOO_ROB_TAG_WIDTH-1:0] tag;
+        input [`OOO_PHYS_REG_ADDR_WIDTH-1:0] dst;
+        input [31:0] addr;
+        input [4:0] op;
+        input [3:0] mask;
+        input [31:0] data;
+        begin
+            req_pc = pc;
+            req_rob_tag = tag;
+            req_dst = dst;
+            req_addr = addr;
+            req_op = op;
+            req_forward_mask = mask;
+            req_forward_data = data;
+            req_valid = 1;
+            if (!req_ready) $fatal(1, "load unit rejected forwarded request");
+            tick();
+            req_valid = 0;
+            req_forward_mask = 0;
+            req_forward_data = 0;
         end
     endtask
 
@@ -152,6 +183,21 @@ module tb_ooo_load_unit;
         tick();
         rvalid = 0;
         if (done || busy) $fatal(1, "flushed load response was not discarded");
+
+        start_forwarded_load(32'h1010, 4'h7, 6'd39, 32'h4000,
+                             5'b00100, 4'b1111, 32'hdeadbeef);
+        if (arvalid) $fatal(1, "fully forwarded load accessed memory");
+        tick();
+        if (!done || done_rob_tag != 4'h7 || done_data != 32'hdeadbeef)
+            $fatal(1, "fully forwarded load completion mismatch");
+        tick();
+
+        start_forwarded_load(32'h1014, 4'h8, 6'd40, 32'h4000,
+                             5'b00100, 4'b0101, 32'h00cc00aa);
+        respond(32'h4000, 32'h44332211);
+        if (!done || done_rob_tag != 4'h8 || done_data != 32'h44cc22aa)
+            $fatal(1, "partially forwarded load merge mismatch");
+        tick();
 
         $display("tb_ooo_load_unit: PASS");
         $finish;

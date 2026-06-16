@@ -18,6 +18,8 @@ module ooo_load_unit (
     input wire [`OOO_PHYS_REG_ADDR_WIDTH-1:0] req_dst_i,
     input wire [`REG_DATA_WIDTH-1:0] req_addr_i,
     input wire [4:0] req_op_i,
+    input wire [3:0] req_forward_mask_i,
+    input wire [31:0] req_forward_data_i,
 
     output reg done_o,
     output reg [`INST_ADDR_WIDTH-1:0] done_pc_o,
@@ -47,8 +49,11 @@ module ooo_load_unit (
     reg [`REG_DATA_WIDTH-1:0] addr [0:QUEUE_ENTRIES-1];
     reg [4:0] op [0:QUEUE_ENTRIES-1];
     reg [QUEUE_ENTRIES-1:0] cross_word;
+    reg [QUEUE_ENTRIES-1:0] fully_forwarded;
     reg [QUEUE_ENTRIES-1:0] first_received;
     reg [31:0] first_word [0:QUEUE_ENTRIES-1];
+    reg [3:0] forward_mask [0:QUEUE_ENTRIES-1];
+    reg [31:0] forward_data [0:QUEUE_ENTRIES-1];
 
     reg [QUEUE_INDEX_WIDTH-1:0] head_ptr;
     reg [QUEUE_INDEX_WIDTH-1:0] tail_ptr;
@@ -63,15 +68,28 @@ module ooo_load_unit (
         (req_op_i[2] && (req_addr_i[1:0] != 0)) ||
         ((req_op_i[1] || req_op_i[4]) &&
          (req_addr_i[1:0] == 2'b11));
+    wire [3:0] req_byte_mask =
+        req_op_i[2] ? 4'b1111 :
+        (req_op_i[1] || req_op_i[4]) ? 4'b0011 : 4'b0001;
+    wire req_fully_forwarded =
+        ((req_forward_mask_i & req_byte_mask) == req_byte_mask);
     wire req_fire = req_valid_i && req_ready_o;
     wire addr_fire = M_AXI_ARVALID && M_AXI_ARREADY;
     wire response_fire = M_AXI_RVALID && M_AXI_RREADY;
-    wire send_entry_complete = addr_fire &&
-                               (!cross_word[send_ptr] || send_second);
+    wire skip_forwarded_send = !flush_i && !discarding &&
+                               (to_send_count != 0) &&
+                               fully_forwarded[send_ptr];
+    wire send_entry_complete = skip_forwarded_send ||
+                               (addr_fire &&
+                                (!cross_word[send_ptr] || send_second));
+    wire forwarded_complete = !flush_i && !discarding &&
+                              (entry_count != 0) &&
+                              fully_forwarded[head_ptr];
     wire response_entry_complete = response_fire &&
                                    !discarding &&
                                    (!cross_word[head_ptr] ||
-                                    first_received[head_ptr]);
+                                    first_received[head_ptr]) ||
+                                   forwarded_complete;
     wire discarding = (discard_beats != 0);
 
     wire [4:0] head_op = op[head_ptr];
@@ -80,16 +98,26 @@ module ooo_load_unit (
     wire [63:0] cross_window =
         {M_AXI_RDATA, first_word[head_ptr]} >>
         {addr[head_ptr][1:0], 3'b000};
-    wire [63:0] load_window = cross_word[head_ptr] ?
-                              cross_window : single_window;
-    wire [7:0] load_byte = load_window[7:0];
-    wire [15:0] load_half = load_window[15:0];
+    wire [63:0] memory_window = cross_word[head_ptr] ?
+                                cross_window : single_window;
+    reg [31:0] merged_data;
+    integer merge_i;
+    always @(*) begin
+        merged_data = memory_window[31:0];
+        for (merge_i = 0; merge_i < 4; merge_i = merge_i + 1) begin
+            if (forward_mask[head_ptr][merge_i])
+                merged_data[merge_i * 8 +: 8] =
+                    forward_data[head_ptr][merge_i * 8 +: 8];
+        end
+    end
+    wire [7:0] load_byte = merged_data[7:0];
+    wire [15:0] load_half = merged_data[15:0];
     wire [31:0] load_result =
         head_op[0] ? {{24{load_byte[7]}}, load_byte} :
         head_op[3] ? {24'b0, load_byte} :
         head_op[1] ? {{16{load_half[15]}}, load_half} :
         head_op[4] ? {16'b0, load_half} :
-        head_op[2] ? load_window[31:0] : 32'b0;
+        head_op[2] ? merged_data : 32'b0;
 
     assign req_ready_o = !flush_i && !discarding &&
                          (entry_count < QUEUE_ENTRIES);
@@ -98,9 +126,11 @@ module ooo_load_unit (
                           (send_second ? 32'd4 : 32'd0);
     assign M_AXI_ARPROT = 3'b0;
     assign M_AXI_ARVALID = !flush_i && !discarding &&
-                           (to_send_count != 0);
-    assign M_AXI_RREADY = discarding || (outstanding_beats != 0) ||
-                          addr_fire;
+                           (to_send_count != 0) &&
+                           !fully_forwarded[send_ptr];
+    assign M_AXI_RREADY = discarding ||
+                          (!forwarded_complete &&
+                           ((outstanding_beats != 0) || addr_fire));
 
     /* verilator lint_off UNUSEDSIGNAL */
     wire [1:0] unused_rresp = M_AXI_RRESP;
@@ -110,6 +140,7 @@ module ooo_load_unit (
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             cross_word <= 0;
+            fully_forwarded <= 0;
             first_received <= 0;
             head_ptr <= 0;
             tail_ptr <= 0;
@@ -131,12 +162,15 @@ module ooo_load_unit (
                 addr[i] <= 0;
                 op[i] <= 0;
                 first_word[i] <= 0;
+                forward_mask[i] <= 0;
+                forward_data[i] <= 0;
             end
         end else begin
             done_o <= 1'b0;
 
             if (flush_i) begin
                 cross_word <= 0;
+                fully_forwarded <= 0;
                 first_received <= 0;
                 head_ptr <= 0;
                 tail_ptr <= 0;
@@ -159,12 +193,18 @@ module ooo_load_unit (
                     addr[tail_ptr] <= req_addr_i;
                     op[tail_ptr] <= req_op_i;
                     cross_word[tail_ptr] <= req_cross;
+                    fully_forwarded[tail_ptr] <= req_fully_forwarded;
                     first_received[tail_ptr] <= 1'b0;
                     first_word[tail_ptr] <= 0;
+                    forward_mask[tail_ptr] <= req_forward_mask_i;
+                    forward_data[tail_ptr] <= req_forward_data_i;
                     tail_ptr <= tail_ptr + 1'b1;
                 end
 
-                if (addr_fire) begin
+                if (skip_forwarded_send) begin
+                    send_second <= 1'b0;
+                    send_ptr <= send_ptr + 1'b1;
+                end else if (addr_fire) begin
                     if (cross_word[send_ptr] && !send_second) begin
                         send_second <= 1'b1;
                     end else begin
@@ -173,7 +213,17 @@ module ooo_load_unit (
                     end
                 end
 
-                if (response_fire) begin
+                if (forwarded_complete) begin
+                    done_o <= 1'b1;
+                    done_pc_o <= pc[head_ptr];
+                    done_rob_tag_o <= rob_tag[head_ptr];
+                    done_dst_o <= dst[head_ptr];
+                    done_data_o <= load_result;
+                    fully_forwarded[head_ptr] <= 1'b0;
+                    cross_word[head_ptr] <= 1'b0;
+                    first_received[head_ptr] <= 1'b0;
+                    head_ptr <= head_ptr + 1'b1;
+                end else if (response_fire) begin
                     if (cross_word[head_ptr] &&
                         !first_received[head_ptr]) begin
                         first_received[head_ptr] <= 1'b1;
@@ -184,6 +234,7 @@ module ooo_load_unit (
                         done_rob_tag_o <= rob_tag[head_ptr];
                         done_dst_o <= dst[head_ptr];
                         done_data_o <= load_result;
+                        fully_forwarded[head_ptr] <= 1'b0;
                         cross_word[head_ptr] <= 1'b0;
                         first_received[head_ptr] <= 1'b0;
                         head_ptr <= head_ptr + 1'b1;

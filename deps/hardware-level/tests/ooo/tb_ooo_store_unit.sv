@@ -31,6 +31,8 @@ module tb_ooo_store_unit;
     reg [31:0] load_query_addr = 0;
     reg [4:0] load_query_op = 0;
     wire load_query_safe;
+    wire [3:0] load_query_forward_mask;
+    wire [31:0] load_query_forward_data;
     wire [31:0] awaddr;
     wire awvalid;
     reg awready = 0;
@@ -56,6 +58,8 @@ module tb_ooo_store_unit;
         .load_query_rob_tag_i(load_query_tag),
         .load_query_addr_i(load_query_addr), .load_query_op_i(load_query_op),
         .load_query_safe_o(load_query_safe),
+        .load_query_forward_mask_o(load_query_forward_mask),
+        .load_query_forward_data_o(load_query_forward_data),
         .M_AXI_AWADDR(awaddr), .M_AXI_AWPROT(), .M_AXI_AWVALID(awvalid),
         .M_AXI_AWREADY(awready), .M_AXI_WDATA(wdata),
         .M_AXI_WSTRB(wstrb), .M_AXI_WVALID(wvalid),
@@ -83,7 +87,7 @@ module tb_ooo_store_unit;
         alloc_valid0 = 0;
         load_query_valid = 1;
         load_query_tag = 4'h4;
-        load_query_addr = 32'h2000;
+        load_query_addr = 32'h8010_2000;
         load_query_op = 5'b00100;
         #1;
         if (load_query_safe)
@@ -91,7 +95,7 @@ module tb_ooo_store_unit;
 
         req_valid = 1;
         req_tag = 4'h3;
-        req_addr = 32'h1001;
+        req_addr = 32'h8010_1001;
         req_data = 32'haabbccdd;
         req_op = 3'b100;
         if (!req_ready) $fatal(1, "store request not ready");
@@ -100,10 +104,11 @@ module tb_ooo_store_unit;
         #1;
         if (!load_query_safe)
             $fatal(1, "non-alias load did not bypass resolved store");
-        load_query_addr = 32'h1002;
+        load_query_addr = 32'h8010_1002;
         #1;
-        if (load_query_safe)
-            $fatal(1, "alias load bypassed unresolved store commit");
+        if (!load_query_safe || load_query_forward_mask != 4'b0111 ||
+            load_query_forward_data != 32'h00aabbcc)
+            $fatal(1, "alias load forwarding mismatch");
         load_query_valid = 0;
 
         if (awvalid || wvalid || busy)
@@ -113,7 +118,7 @@ module tb_ooo_store_unit;
         commit_tag = 4'h3;
         tick();
         commit_valid = 0;
-        if (!busy || !awvalid || !wvalid || awaddr != 32'h1000 ||
+        if (!busy || !awvalid || !wvalid || awaddr != 32'h8010_1000 ||
             wdata != 32'hbbccdd00 || wstrb != 4'b1110)
             $fatal(1, "first cross-word store beat mismatch");
 
@@ -126,7 +131,7 @@ module tb_ooo_store_unit;
         bvalid = 1;
         tick();
         bvalid = 0;
-        if (!awvalid || !wvalid || awaddr != 32'h1004 ||
+        if (!awvalid || !wvalid || awaddr != 32'h8010_1004 ||
             wdata != 32'h000000aa || wstrb != 4'b0001)
             $fatal(1, "second cross-word store beat mismatch");
 
@@ -152,7 +157,7 @@ module tb_ooo_store_unit;
         alloc_valid0 = 0;
         req_valid = 1;
         req_tag = 4'h4;
-        req_addr = 32'h2000;
+        req_addr = 32'h8010_2000;
         req_data = 32'h12345678;
         req_op = 3'b100;
         tick();
@@ -175,7 +180,7 @@ module tb_ooo_store_unit;
         alloc_valid0 = 0;
         req_valid = 1;
         req_tag = 4'h0;
-        req_addr = 32'h3000;
+        req_addr = 32'h8010_3000;
         req_data = 32'hdeadbeef;
         req_op = 3'b100;
         tick();
@@ -203,7 +208,7 @@ module tb_ooo_store_unit;
         alloc_valid0 = 0;
         req_valid = 1;
         req_tag = NEXT_GENERATION_TAG;
-        req_addr = 32'h4000;
+        req_addr = 32'h8010_4000;
         req_data = 32'hcafef00d;
         req_op = 3'b100;
         tick();
@@ -218,7 +223,7 @@ module tb_ooo_store_unit;
         commit_tag = NEXT_GENERATION_TAG;
         tick();
         commit_valid = 0;
-        if (!busy || !awvalid || !wvalid || awaddr != 32'h4000 ||
+        if (!busy || !awvalid || !wvalid || awaddr != 32'h8010_4000 ||
             wdata != 32'hcafef00d || wstrb != 4'b1111)
             $fatal(1, "old response cleared reallocated store entry");
         awready = 1;
@@ -233,6 +238,117 @@ module tb_ooo_store_unit;
         bvalid = 0;
         if (busy)
             $fatal(1, "reallocated store did not drain");
+
+        // Two older stores may contribute bytes; the youngest matching store
+        // wins for each byte independently.
+        alloc_accept = 1;
+        alloc_valid0 = 1;
+        alloc_valid1 = 1;
+        alloc_tag0 = 5'h5;
+        alloc_tag1 = 5'h6;
+        tick();
+        alloc_accept = 0;
+        alloc_valid0 = 0;
+        alloc_valid1 = 0;
+        req_valid = 1;
+        req_tag = 5'h5;
+        req_addr = 32'h8010_5000;
+        req_data = 32'h11223344;
+        req_op = 3'b100;
+        tick();
+        req_tag = 5'h6;
+        req_addr = 32'h8010_5001;
+        req_data = 32'h000000aa;
+        req_op = 3'b001;
+        tick();
+        req_valid = 0;
+        load_query_valid = 1;
+        load_query_tag = 5'h7;
+        load_query_addr = 32'h8010_5000;
+        load_query_op = 5'b00100;
+        #1;
+        if (!load_query_safe || load_query_forward_mask != 4'b1111 ||
+            load_query_forward_data != 32'h1122aa44)
+            $fatal(1, "youngest-store byte merge mismatch");
+
+        load_query_addr = `APB_BASE_ADDR;
+        #1;
+        if (load_query_safe || load_query_forward_mask != 0)
+            $fatal(1, "MMIO load bypassed older stores");
+        load_query_valid = 0;
+
+        // The second committed store may issue before the first B response.
+        commit_valid = 1;
+        commit_tag = 5'h5;
+        tick();
+        awready = 1;
+        wready = 1;
+        tick();
+        awready = 0;
+        wready = 0;
+        if (!commit_done)
+            $fatal(1, "first outstanding store did not release ROB");
+        commit_tag = 5'h6;
+        #1;
+        if (!awvalid || !wvalid || awaddr != 32'h8010_5000 ||
+            wdata != 32'h0000aa00 || wstrb != 4'b0010)
+            $fatal(1, "second store did not issue before first response");
+        awready = 1;
+        wready = 1;
+        tick();
+        commit_valid = 0;
+        awready = 0;
+        wready = 0;
+        if (!commit_done || dut.resp_count != 2)
+            $fatal(1, "multiple outstanding write beats were not tracked");
+        bvalid = 1;
+        tick();
+        if (!busy || dut.resp_count != 1)
+            $fatal(1, "first outstanding response drained incorrectly");
+        tick();
+        bvalid = 0;
+        if (busy || dut.resp_count != 0)
+            $fatal(1, "second outstanding response did not drain");
+
+        // Fill all four response FIFO entries before allowing any B response.
+        for (integer outstanding_i = 0; outstanding_i < 4;
+             outstanding_i = outstanding_i + 1) begin
+            alloc_accept = 1;
+            alloc_valid0 = 1;
+            alloc_tag0 = 5'h8 + outstanding_i;
+            tick();
+            alloc_accept = 0;
+            alloc_valid0 = 0;
+            req_valid = 1;
+            req_tag = 5'h8 + outstanding_i;
+            req_addr = 32'h8010_6000 + outstanding_i * 4;
+            req_data = 32'h60000000 + outstanding_i;
+            req_op = 3'b100;
+            tick();
+            req_valid = 0;
+        end
+        commit_valid = 1;
+        awready = 1;
+        wready = 1;
+        for (integer outstanding_i = 0; outstanding_i < 4;
+             outstanding_i = outstanding_i + 1) begin
+            commit_tag = 5'h8 + outstanding_i;
+            tick();
+            if (!commit_done)
+                $fatal(1, "outstanding store %0d did not release ROB",
+                       outstanding_i);
+        end
+        commit_valid = 0;
+        awready = 0;
+        wready = 0;
+        if (dut.resp_count != 4 || !busy)
+            $fatal(1, "response FIFO did not reach depth four: %0d",
+                   dut.resp_count);
+        bvalid = 1;
+        repeat (4) tick();
+        bvalid = 0;
+        if (dut.resp_count != 0 || busy)
+            $fatal(1, "four outstanding responses did not drain");
 
         $display("tb_ooo_store_unit: PASS");
         $finish;

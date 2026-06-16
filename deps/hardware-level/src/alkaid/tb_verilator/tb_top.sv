@@ -109,6 +109,10 @@ module tb_top (
     reg [63:0] perf_rob_wait_no_retire_cycles;
     reg [63:0] perf_store_head_wait_cycles;
     reg [63:0] perf_issue_empty_cycles;
+    reg [63:0] perf_full_forward_loads;
+    reg [63:0] perf_partial_forward_loads;
+    reg [63:0] perf_load_store_overlap_cycles;
+    reg [2:0] perf_max_outstanding_writes;
 
     initial begin
         perf_window_enabled =
@@ -145,6 +149,10 @@ module tb_top (
             perf_rob_wait_no_retire_cycles <= 0;
             perf_store_head_wait_cycles <= 0;
             perf_issue_empty_cycles <= 0;
+            perf_full_forward_loads <= 0;
+            perf_partial_forward_loads <= 0;
+            perf_load_store_overlap_cycles <= 0;
+            perf_max_outstanding_writes <= 0;
         end else if (perf_window_enabled && !perf_window_active &&
                      !perf_window_done && (pc == perf_start_pc)) begin
             perf_window_active <= 1'b1;
@@ -172,6 +180,10 @@ module tb_top (
             perf_rob_wait_no_retire_cycles <= 0;
             perf_store_head_wait_cycles <= 0;
             perf_issue_empty_cycles <= 0;
+            perf_full_forward_loads <= 0;
+            perf_partial_forward_loads <= 0;
+            perf_load_store_overlap_cycles <= 0;
+            perf_max_outstanding_writes <= 0;
             $display("OOO_PERF_BEGIN pc=0x%08x", pc);
         end else if (perf_window_active && (pc == perf_stop_pc)) begin
             perf_window_active <= 1'b0;
@@ -192,6 +204,10 @@ module tb_top (
                      perf_rob_empty_no_retire_cycles,
                      perf_rob_wait_no_retire_cycles,
                      perf_store_head_wait_cycles, perf_issue_empty_cycles);
+            $display("OOO_MEMORY_FORWARD full=%0d partial=%0d load_store_overlap=%0d max_outstanding_writes=%0d",
+                     perf_full_forward_loads, perf_partial_forward_loads,
+                     perf_load_store_overlap_cycles,
+                     perf_max_outstanding_writes);
             if (perf_finish_enabled)
                 $finish;
         end else if (perf_window_active) begin
@@ -265,6 +281,20 @@ module tb_top (
                 alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_rob.store_head_valid_o;
             perf_issue_empty_cycles <= perf_issue_empty_cycles +
                 !alkaid_soc_top_0.u_core.u_pipeline.u_backend.issue_valid0;
+            perf_full_forward_loads <= perf_full_forward_loads +
+                (alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_load_unit.req_fire &&
+                 alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_load_unit.req_fully_forwarded);
+            perf_partial_forward_loads <= perf_partial_forward_loads +
+                (alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_load_unit.req_fire &&
+                 (alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_load_unit.req_forward_mask_i != 0) &&
+                 !alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_load_unit.req_fully_forwarded);
+            perf_load_store_overlap_cycles <= perf_load_store_overlap_cycles +
+                (alkaid_soc_top_0.u_core.u_pipeline.u_backend.load_busy &&
+                 alkaid_soc_top_0.u_core.u_pipeline.u_backend.store_busy);
+            if (alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.resp_count >
+                perf_max_outstanding_writes)
+                perf_max_outstanding_writes <=
+                    alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.resp_count;
         end
     end
 
@@ -413,17 +443,22 @@ module tb_top (
                          alkaid_soc_top_0.u_core.u_pipeline.u_backend.M_AXI_ARREADY,
                          alkaid_soc_top_0.u_core.u_pipeline.u_backend.M_AXI_RVALID,
                          alkaid_soc_top_0.u_core.u_pipeline.backend_rready);
-                $display("storeq: valid=%b ready=%b state=%0d active_tag=%0d head=%b/%0d query=%b tag=%0d addr=0x%08x safe=%b",
+                $display("storeq: valid=%b ready=%b issued=%b responded=%b state=%0d active_tag=%0d responses=%0d head=%b/%0d query=%b tag=%0d addr=0x%08x safe=%b fmask=%b fdata=%08x",
                          alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.valid,
                          alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.ready,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.issued,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.responded,
                          alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.state,
                          alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.active_tag,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.resp_count,
                          alkaid_soc_top_0.u_core.u_pipeline.u_backend.store_head_valid,
                          alkaid_soc_top_0.u_core.u_pipeline.u_backend.store_head_tag,
                          alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.load_query_valid_i,
                          alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.load_query_rob_tag_i,
                          alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.load_query_addr_i,
-                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.load_query_safe_o);
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.load_query_safe_o,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.load_query_forward_mask_o,
+                         alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.load_query_forward_data_o);
                 $display("storeq tags=%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d addrs=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
                          alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.stored_tag[0],
                          alkaid_soc_top_0.u_core.u_pipeline.u_backend.u_store_unit.stored_tag[1],
