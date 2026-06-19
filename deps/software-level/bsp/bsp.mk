@@ -12,6 +12,7 @@ BUILD_DIR ?= .
 ASM_SRCS := $(wildcard $(BSP_DIR)/*.S)
 C_SRCS := $(wildcard $(BSP_DIR)/lib/*.c)
 ifdef C_SRC_DIR
+ASM_SRCS += $(wildcard $(C_SRC_DIR)/*.S)
 C_SRCS += $(wildcard $(C_SRC_DIR)/*.c)
 INCLUDES += -I$(C_SRC_DIR)
 endif
@@ -71,4 +72,7 @@ ${BUILD_DIR}/%.o: $(BSP_DIR)/lib/%.c
 	$(CC) $(CFLAGS) $(INCLUDES) -c -o $@ $<
 
 ${BUILD_DIR}/%.o: $(C_SRC_DIR)/%.c
+	$(CC) $(CFLAGS) $(INCLUDES) -c -o $@ $<
+
+${BUILD_DIR}/%.o: $(C_SRC_DIR)/%.S
 	$(CC) $(CFLAGS) $(INCLUDES) -c -o $@ $<
