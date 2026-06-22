@@ -22,6 +22,29 @@ ASM_BUILD_DIR := ${BUILD_DIR}/asm_compiled
 ASM_SRC_DIR := ${SIM_ROOT_DIR}/c_src
 C_SRC_DIR := ${SIM_ROOT_DIR}/c_src
 RT_THREAD_ROOT := ${SIM_ROOT_DIR}/deps/software-level/rt-thread
+VIVADO_CMD ?= /home/yusen/opt/Xilinx/Vivado/2024.2/bin/vivado
+VIVADO_SYN_DIRECTIVE ?= AreaOptimized_high
+VIVADO_SYN_RESOURCE_SHARING ?= auto
+VIVADO_SYN_NO_LC ?= 0
+VIVADO_MAX_THREADS ?= 2
+VIVADO_OPT_DIRECTIVE ?= Explore
+VIVADO_PLACE_DIRECTIVE ?= ExtraNetDelay_high
+VIVADO_PHYS_OPT_DIRECTIVE ?= AggressiveExplore
+VIVADO_ROUTE_DIRECTIVE ?= Explore
+VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE ?= AggressiveExplore
+ALIOTH_SOC_DIR ?= /home/etc/FPGA/jichuangsai/alioth_soc
+ALIOTH_SOC_XPR ?= ${ALIOTH_SOC_DIR}/rv_test.xpr
+ALIOTH_IP_REPO_DIR ?= /home/etc/FPGA/jichuangsai/ip_soc
+ALIOTH_IP_SRC_DIR ?= ${ALIOTH_IP_REPO_DIR}/src
+ALIOTH_RTL_SRC_DIR ?= ${HARDWARE_SRC_DIR}/${CORE}/rtl
+ALIOTH_SOC_SYNTH_RUN_DIR ?= ${ALIOTH_SOC_DIR}/rv_test.runs/synth_1
+ALIOTH_SOC_IMPL_RUN_DIR ?= ${ALIOTH_SOC_DIR}/rv_test.runs/impl_1
+ALIOTH_SOC_IP_SYNTH_RUN_DIR ?= ${ALIOTH_SOC_DIR}/rv_test.runs/alioth_soc_t1_alioth_soc_0_0_synth_1
+ALIOTH_SOC_SYNTH_DCP ?= ${ALIOTH_SOC_SYNTH_RUN_DIR}/alioth_soc_t1_wrapper.dcp
+ALIOTH_SOC_IP_SYNTH_DCP ?= ${ALIOTH_SOC_IP_SYNTH_RUN_DIR}/alioth_soc_t1_alioth_soc_0_0.dcp
+ALIOTH_SOC_SYNTH_UTIL_RPT ?= ${ALIOTH_SOC_SYNTH_RUN_DIR}/alioth_soc_t1_wrapper_utilization_synth.rpt
+ALIOTH_SOC_IMPL_TIMING_RPT ?= ${ALIOTH_SOC_IMPL_RUN_DIR}/alioth_soc_t1_wrapper_timing_summary_routed.rpt
+ALIOTH_SOC_IMPL_ROUTED_DCP ?= ${ALIOTH_SOC_IMPL_RUN_DIR}/alioth_soc_t1_wrapper_routed.dcp
 
 alkaid:
 	@mkdir -p ${BUILD_DIR}
@@ -245,6 +268,40 @@ clean:
 	@rm -rf "${RT_THREAD_ROOT}/bsp/build"
 	@echo "Clean done."
 
+vivado_alioth_soc_sync_rtl:
+	@test -d ${ALIOTH_RTL_SRC_DIR}
+	@test -d ${ALIOTH_IP_SRC_DIR}
+	@echo "Syncing repo RTL from ${ALIOTH_RTL_SRC_DIR} to ${ALIOTH_IP_SRC_DIR}"
+	@find ${ALIOTH_RTL_SRC_DIR} -type f \( -name '*.sv' -o -name '*.svh' -o -name '*.v' \) -exec cp -f {} ${ALIOTH_IP_SRC_DIR}/ \;
+
+vivado_alioth_soc_sync_ip: vivado_alioth_soc_sync_rtl
+	@test -f ${ALIOTH_SOC_XPR}
+	@echo "Refreshing alioth_soc IP metadata and generated ipshared RTL"
+	@HOME=/tmp ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_sync_ip.tcl -tclargs ${ALIOTH_SOC_XPR} ${ALIOTH_IP_SRC_DIR} -nojournal -nolog
+
+vivado_alioth_soc_ip_synth: vivado_alioth_soc_sync_ip
+	@echo "Launching wrapper synth to materialize refreshed alioth_soc OOC IP checkpoint"
+	@HOME=/tmp VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} VIVADO_SYN_RESOURCE_SHARING=${VIVADO_SYN_RESOURCE_SHARING} VIVADO_SYN_NO_LC=${VIVADO_SYN_NO_LC} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_launch_run.tcl -tclargs ${ALIOTH_SOC_XPR} synth_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
+	@test -f ${ALIOTH_SOC_IP_SYNTH_DCP}
+	@echo "OOC IP synthesis DCP: ${ALIOTH_SOC_IP_SYNTH_DCP}"
+
+vivado_alioth_soc_synth: vivado_alioth_soc_ip_synth
+	@test -f ${ALIOTH_SOC_SYNTH_DCP}
+	@echo "Synthesis DCP: ${ALIOTH_SOC_SYNTH_DCP}"
+	@echo "Synthesis utilization report: ${ALIOTH_SOC_SYNTH_UTIL_RPT}"
+
+vivado_alioth_soc_impl: vivado_alioth_soc_synth
+	@test -f ${ALIOTH_SOC_SYNTH_DCP}
+	@echo "Running real alioth_soc Vivado implementation run"
+	@HOME=/tmp VIVADO_OPT_DIRECTIVE=${VIVADO_OPT_DIRECTIVE} VIVADO_PLACE_DIRECTIVE=${VIVADO_PLACE_DIRECTIVE} VIVADO_PHYS_OPT_DIRECTIVE=${VIVADO_PHYS_OPT_DIRECTIVE} VIVADO_ROUTE_DIRECTIVE=${VIVADO_ROUTE_DIRECTIVE} VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE=${VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_launch_run.tcl -tclargs ${ALIOTH_SOC_XPR} impl_1 route_design ${VIVADO_MAX_THREADS} -nojournal -nolog
+	@test -f ${ALIOTH_SOC_IMPL_ROUTED_DCP}
+	@test -f ${ALIOTH_SOC_IMPL_TIMING_RPT}
+	@echo "Routed DCP: ${ALIOTH_SOC_IMPL_ROUTED_DCP}"
+	@echo "Routed timing report: ${ALIOTH_SOC_IMPL_TIMING_RPT}"
+
+vivado_alioth_soc: vivado_alioth_soc_impl
+	@echo "Real alioth_soc synth+impl flow completed."
+
 c_src:
 	@mkdir -p ${BUILD_DIR}/bsp_tmp
 	@if [ ! -h ${BUILD_DIR}/bsp_tmp/Makefile ]; then \
@@ -445,4 +502,4 @@ rt_thread_nano: alkaid_no_timeout
 	@echo "Simulating with DTCM: ${BUILD_DIR}/rt_thread_nano_tmp/main_dtcm.verilog"
 	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/rt_thread_nano_tmp/main" SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
 
-.PHONY: compile install clean all alkaid test test_all compile_test_src debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update
+.PHONY: compile install clean all alkaid test test_all compile_test_src debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update vivado_alioth_soc_sync_rtl vivado_alioth_soc_sync_ip vivado_alioth_soc_ip_synth vivado_alioth_soc_synth vivado_alioth_soc_impl vivado_alioth_soc
