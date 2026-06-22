@@ -26,17 +26,19 @@
 
 
 module exu_bru (
-    input wire        rst_n,
-    input wire        req_bjp_i,
-    input wire        bjp_op_jal_i,     // JAL指令标志
-    input wire        bjp_op_beq_i,
-    input wire        bjp_op_bne_i,
-    input wire        bjp_op_blt_i,
-    input wire        bjp_op_bltu_i,
-    input wire        bjp_op_bge_i,
-    input wire        bjp_op_bgeu_i,
-    input wire        bjp_op_jalr_i,    // JALR指令标志
-    input wire        is_pred_branch_i, // 前级是否进行了分支预测
+    input wire rst_n,
+    input wire req_bjp_i,
+    input wire bjp_op_jal_i,     // JAL指令标志
+    input wire bjp_op_beq_i,
+    input wire bjp_op_bne_i,
+    input wire bjp_op_blt_i,
+    input wire bjp_op_bltu_i,
+    input wire bjp_op_bge_i,
+    input wire bjp_op_bgeu_i,
+    input wire bjp_op_jalr_i,    // JALR指令标志
+    input wire is_pred_branch_i, // 前级是否进行了分支预测
+    input wire is_pred_jalr_i,
+    input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
 
     input wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_i,
     input wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc_i,
@@ -48,7 +50,6 @@ module exu_bru (
     input wire                        bjp_pass_op2_i,
     input wire [ `REG_DATA_WIDTH-1:0] bjp_bypass_data_op1_i,
     input wire [ `REG_DATA_WIDTH-1:0] bjp_bypass_data_op2_i,
-
     input wire                        sys_op_fence_i,  // FENCE指令
     // 中断信号
     input wire                        int_assert_i,
@@ -60,35 +61,40 @@ module exu_bru (
     output wire                        bp_update_valid_o,
     output wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_o,
     output wire                        bp_update_taken_o,
+    output wire                        bp_update_static_taken_o,
+    output wire                        bp_update_backward_o,
+    output wire                        jalr_update_valid_o,
+    output wire [`INST_ADDR_WIDTH-1:0] jalr_update_pc_o,
+    output wire [`INST_ADDR_WIDTH-1:0] jalr_update_target_o,
     // 非对齐跳转信号
     output wire                        misaligned_fetch_o
 );
     // 内部信号
-    wire        jump_flag;
+    wire                        jump_flag;
     wire [`INST_ADDR_WIDTH-1:0] jalr_target_addr;
-    wire        branch_cond;
+    wire                        branch_cond;
 
-    wire [`REG_DATA_WIDTH-1:0] bru_op1 =
+    wire [ `REG_DATA_WIDTH-1:0] bru_op1 =
         bjp_pass_op1_i ? bjp_bypass_data_op1_i : reg1_rdata_i;
-    wire [`REG_DATA_WIDTH-1:0] bru_op2 =
+    wire [ `REG_DATA_WIDTH-1:0] bru_op2 =
         bjp_pass_op2_i ? bjp_bypass_data_op2_i : reg2_rdata_i;
-    // Branch operands are registered by dispatch_pipe; adjacent ALU data is
-    // forwarded locally from the EXU ALU result register.
-    wire op1_eq_op2          = (bru_op1 == bru_op2);
-    wire op1_ge_op2_signed   = $signed(bru_op1) >= $signed(bru_op2);
-    wire op1_ge_op2_unsigned = bru_op1 >= bru_op2;
+    wire                        cmp_eq = (bru_op1 == bru_op2);
+    wire                        cmp_lt_signed = $signed(bru_op1) < $signed(bru_op2);
+    wire                        cmp_lt_unsigned = bru_op1 < bru_op2;
 
-	    // 预测回退条件：当预测分支但实际不需要跳转
-	    assign branch_cond = req_bjp_i & (
-	        (bjp_op_beq_i  &  op1_eq_op2) |
-	        (bjp_op_bne_i  & ~op1_eq_op2) |
-	        (bjp_op_blt_i  & ~op1_ge_op2_signed) |
-        (bjp_op_bge_i  &  op1_ge_op2_signed) |
-        (bjp_op_bltu_i & ~op1_ge_op2_unsigned) |
-        (bjp_op_bgeu_i &  op1_ge_op2_unsigned) |
+    // 预测回退条件：当预测分支但实际不需要跳转
+    assign branch_cond = req_bjp_i & (
+        (bjp_op_beq_i  &  cmp_eq) |
+        (bjp_op_bne_i  & ~cmp_eq) |
+        (bjp_op_blt_i  &  cmp_lt_signed) |
+        (bjp_op_bge_i  & ~cmp_lt_signed) |
+        (bjp_op_bltu_i &  cmp_lt_unsigned) |
+        (bjp_op_bgeu_i & ~cmp_lt_unsigned) |
         bjp_op_jalr_i
     );
     wire pred_rollback = is_pred_branch_i & req_bjp_i & ~branch_cond;
+    wire pred_jalr_miss = is_pred_jalr_i & req_bjp_i & bjp_op_jalr_i &
+                          (jalr_target_addr != pred_target_i);
 
     wire [`INST_ADDR_WIDTH-1:0] jalr_target_sum =
         bru_op1[`INST_ADDR_WIDTH-1:0] + dec_imm_i[`INST_ADDR_WIDTH-1:0];
@@ -97,10 +103,12 @@ module exu_bru (
     assign jalr_target_addr = (jalr_target_sum & ~`INST_ADDR_WIDTH'h1);
 
     // 跳转标志判断，增加预测回退条件
-    assign jump_flag = (branch_cond & ~is_pred_branch_i) | sys_op_fence_i | pred_rollback;
+    assign jump_flag = (branch_cond & ~is_pred_branch_i & ~is_pred_jalr_i) |
+                       pred_jalr_miss | sys_op_fence_i | pred_rollback;
 
     // 跳转地址选择逻辑
-    assign jump_addr_o = (sys_op_fence_i || pred_rollback) ? bjp_next_pc_i :
+    assign jump_addr_o = pred_jalr_miss ? jalr_target_addr :
+                         (sys_op_fence_i || pred_rollback) ? bjp_next_pc_i :
                          (bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i);
 
     wire cond_branch = req_bjp_i & (
@@ -108,8 +116,17 @@ module exu_bru (
         bjp_op_bltu_i | bjp_op_bge_i | bjp_op_bgeu_i
     );
     assign bp_update_valid_o = cond_branch & ~int_assert_i;
-    assign bp_update_pc_o = bp_update_pc_i;
+    assign bp_update_pc_o    = bp_update_pc_i;
     assign bp_update_taken_o = branch_cond;
+    wire bp_update_backward = dec_imm_i[`INST_ADDR_WIDTH-1];
+    wire bp_update_forward_likely =
+        !bp_update_backward && (bjp_op_bne_i || bjp_op_bgeu_i);
+    assign bp_update_static_taken_o =
+        bp_update_backward || bp_update_forward_likely;
+    assign bp_update_backward_o = bp_update_backward;
+    assign jalr_update_valid_o = req_bjp_i & bjp_op_jalr_i & ~int_assert_i;
+    assign jalr_update_pc_o = bp_update_pc_i;
+    assign jalr_update_target_o = jalr_target_addr;
 
     // 非对齐跳转判断。JAL/JALR直接看目标地址；条件分支保持与原
     // jump_flag语义一致，只在未预测且实际跳转时触发。

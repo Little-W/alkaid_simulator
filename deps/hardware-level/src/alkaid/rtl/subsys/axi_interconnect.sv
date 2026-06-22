@@ -77,7 +77,6 @@ module axi_interconnect #(
     output wire [C_AXI_DATA_WIDTH-1:0]     M1_AXI_RDATA,
     output wire [                 1:0]     M1_AXI_RRESP,
     output wire                           M1_AXI_RVALID,
-    output wire                           M1_AXI_DMEM_RVALID,
     input  wire                           M1_AXI_RREADY,
 
     // APB AXI-Lite 接口
@@ -869,7 +868,6 @@ module axi_interconnect #(
                            m1_select_apb_r   ? OM0_AXI_RVALID :
                            m1_select_clint_r ? OM1_AXI_RVALID :
                            m1_select_plic_r  ? OM2_AXI_RVALID : 1'b0;
-    assign M1_AXI_DMEM_RVALID = m1_select_dmem_r && DMEM_AXI_RVALID;
 
     // 写地址通道
     assign IMEM_AXI_AWADDR  = M1_AXI_AWADDR;

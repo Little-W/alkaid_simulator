@@ -131,7 +131,6 @@ module alioth_soc_top (
     wire [    `BUS_DATA_WIDTH-1:0] M1_AXI_RDATA;
     wire [                 1:0] M1_AXI_RRESP;
     wire                        M1_AXI_RVALID;
-    wire                        M1_AXI_DMEM_RVALID;
     wire                        M1_AXI_RREADY;
 
     // IMEM/DMEM AXI-Lite接口信号定义
@@ -317,7 +316,6 @@ module alioth_soc_top (
         .M1_AXI_RDATA  (M1_AXI_RDATA),
         .M1_AXI_RRESP  (M1_AXI_RRESP),
         .M1_AXI_RVALID (M1_AXI_RVALID),
-        .M1_AXI_DMEM_RVALID(M1_AXI_DMEM_RVALID),
         .M1_AXI_RREADY (M1_AXI_RREADY)
     );
 
@@ -533,7 +531,6 @@ module alioth_soc_top (
         .M1_AXI_RDATA  (M1_AXI_RDATA),
         .M1_AXI_RRESP  (M1_AXI_RRESP),
         .M1_AXI_RVALID (M1_AXI_RVALID),
-        .M1_AXI_DMEM_RVALID(M1_AXI_DMEM_RVALID),
         .M1_AXI_RREADY (M1_AXI_RREADY),
 
         // IMEM AXI-Lite接口

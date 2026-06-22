@@ -83,6 +83,19 @@ module dispatch_logic (
 
     // dispatch to MEM
     output wire req_mem_o,
+    output wire mem_op_lb_o,
+    output wire mem_op_lh_o,
+    output wire mem_op_lw_o,
+    output wire mem_op_lbu_o,
+    output wire mem_op_lhu_o,
+    output wire mem_op_lwu_o,
+    output wire mem_op_ld_o,
+    output wire mem_op_load_o,
+    output wire mem_op_store_o,
+    output wire mem_op_sb_o,
+    output wire mem_op_sh_o,
+    output wire mem_op_sw_o,
+    output wire mem_op_sd_o,
     output wire [`BUS_ADDR_WIDTH-1:0] mem_addr_o,
     output wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_o,
     output wire [`REG_DATA_WIDTH-1:0] mem_wdata_o,
@@ -115,18 +128,35 @@ module dispatch_logic (
 
     // ALU info
     wire bjp_wb_req = bjp_info[`DECINFO_BJP_JUMP];
+    wire bjp_cond_req = op_bjp && !bjp_wb_req;
+    wire bjp_eq_compare = bjp_cond_req &&
+                          (bjp_info[`DECINFO_BJP_BEQ] |
+                           bjp_info[`DECINFO_BJP_BNE]);
+    wire bjp_signed_compare = bjp_cond_req &&
+                              (bjp_info[`DECINFO_BJP_BLT] |
+                               bjp_info[`DECINFO_BJP_BGE]);
+    wire bjp_unsigned_compare = bjp_cond_req &&
+                                (bjp_info[`DECINFO_BJP_BLTU] |
+                                 bjp_info[`DECINFO_BJP_BGEU]);
     wire op_alu = (disp_info_grp == `DECINFO_GRP_ALU);
     wire [`DECINFO_WIDTH-1:0] alu_info = {`DECINFO_WIDTH{op_alu}} & dec_info_bus_i;
     // ALU op1
     wire alu_op1_pc = alu_info[`DECINFO_ALU_OP1PC];  // 使用PC作为操作数1 (AUIPC指令)
     wire alu_op1_zero = alu_info[`DECINFO_ALU_LUI];  // 使用0作为操作数1 (LUI指令)
-    wire [`REG_DATA_WIDTH-1:0] alu_op1 = (alu_op1_pc | bjp_wb_req) ? dec_pc_i : alu_op1_zero ? `ZeroWord : rs1_rdata;
-    assign alu_op1_o = (op_alu | bjp_wb_req) ? alu_op1 : `ZeroWord;  // ALU指令的操作数1
+    wire [`REG_DATA_WIDTH-1:0] alu_op1 =
+        bjp_wb_req ? dec_pc_i :
+        bjp_cond_req ? rs1_rdata :
+        alu_op1_pc ? dec_pc_i :
+        alu_op1_zero ? `ZeroWord : rs1_rdata;
+    assign alu_op1_o = (op_alu | bjp_wb_req | bjp_cond_req) ? alu_op1 : `ZeroWord;  // ALU指令的操作数1
 
     // ALU op2
     wire alu_op2_imm = alu_info[`DECINFO_ALU_OP2IMM];  // 使用立即数作为操作数2 (I型指令、LUI、AUIPC)
     wire [`REG_DATA_WIDTH-1:0] alu_op2 = alu_op2_imm ? dec_imm_i : rs2_rdata;
-    assign alu_op2_o = bjp_wb_req ? `REG_DATA_WIDTH'd4 : op_alu ? alu_op2 : `ZeroWord;
+    assign alu_op2_o =
+        bjp_wb_req ? `REG_DATA_WIDTH'd4 :
+        bjp_cond_req ? rs2_rdata :
+        op_alu ? alu_op2 : `ZeroWord;
 
     assign alu_op_info_o = {
         alu_info[`DECINFO_ALU_BINV],  // ALU_OP_BINV
@@ -153,14 +183,14 @@ module dispatch_logic (
         alu_info[`DECINFO_ALU_SRA],  // ALU_OP_SRA
         alu_info[`DECINFO_ALU_SRL],  // ALU_OP_SRL
         alu_info[`DECINFO_ALU_XOR],  // ALU_OP_XOR
-        alu_info[`DECINFO_ALU_SLTU],  // ALU_OP_SLTU
-        alu_info[`DECINFO_ALU_SLT],  // ALU_OP_SLT
+        (alu_info[`DECINFO_ALU_SLTU] | bjp_unsigned_compare),  // ALU_OP_SLTU
+        (alu_info[`DECINFO_ALU_SLT] | bjp_signed_compare),  // ALU_OP_SLT
         alu_info[`DECINFO_ALU_SLL],  // ALU_OP_SLL
-        alu_info[`DECINFO_ALU_SUB],  // ALU_OP_SUB
+        (alu_info[`DECINFO_ALU_SUB] | bjp_eq_compare),  // ALU_OP_SUB
         alu_info[`DECINFO_ALU_ADD]  // ALU_OP_ADD
     };
 
-    assign req_alu_o = op_alu | bjp_wb_req;
+    assign req_alu_o = op_alu | bjp_wb_req | bjp_cond_req;
 
     // MULDIV info
     wire                      op_muldiv = (disp_info_grp == `DECINFO_GRP_MULDIV);
@@ -221,35 +251,28 @@ module dispatch_logic (
 
     // MEM info
 
-    wire mem_op_lb_unused;
-    wire mem_op_lh_unused;
-    wire mem_op_lw_unused;
-    wire mem_op_lbu_unused;
-    wire mem_op_lhu_unused;
-    wire mem_op_lwu_unused;
-    wire mem_op_ld_unused;
-    wire mem_op_load_unused;
-    wire mem_op_store_unused;
+    wire [`DECINFO_WIDTH-1:0] mem_info = {`DECINFO_WIDTH{op_mem}} & dec_info_bus_i;
+    assign mem_op_sb_o = mem_info[`DECINFO_MEM_SB];
+    assign mem_op_sh_o = mem_info[`DECINFO_MEM_SH];
+    assign mem_op_sw_o = mem_info[`DECINFO_MEM_SW];
+    assign mem_op_sd_o = `IS_RV64 ? mem_info[`DECINFO_MEM_SD] : 1'b0;
 
     agu u_dispatch_agu (
         .op_mem              (op_mem),
-        .mem_info            ({`DECINFO_WIDTH{op_mem}} & dec_info_bus_i),
-        .dec_imm_i           (dec_imm_i),
+        .mem_info            (mem_info),
         .mem_addr_i          (shared_addr_sum),
-        .mem_op1_bypass_i    ({`REG_DATA_WIDTH{1'b0}}),
         .rs2_rdata_i         (mem_rs2_rdata_i),
         .alu_result_bypass_i ({`REG_DATA_WIDTH{1'b0}}),
-        .mem_pass_op1_i      (1'b0),
         .mem_pass_op2_i      (1'b0),
-        .mem_op_lb_o         (mem_op_lb_unused),
-        .mem_op_lh_o         (mem_op_lh_unused),
-        .mem_op_lw_o         (mem_op_lw_unused),
-        .mem_op_lbu_o        (mem_op_lbu_unused),
-        .mem_op_lhu_o        (mem_op_lhu_unused),
-        .mem_op_lwu_o        (mem_op_lwu_unused),
-        .mem_op_ld_o         (mem_op_ld_unused),
-        .mem_op_load_o       (mem_op_load_unused),
-        .mem_op_store_o      (mem_op_store_unused),
+        .mem_op_lb_o         (mem_op_lb_o),
+        .mem_op_lh_o         (mem_op_lh_o),
+        .mem_op_lw_o         (mem_op_lw_o),
+        .mem_op_lbu_o        (mem_op_lbu_o),
+        .mem_op_lhu_o        (mem_op_lhu_o),
+        .mem_op_lwu_o        (mem_op_lwu_o),
+        .mem_op_ld_o         (mem_op_ld_o),
+        .mem_op_load_o       (mem_op_load_o),
+        .mem_op_store_o      (mem_op_store_o),
         .mem_addr_o          (mem_addr_o),
         .mem_wmask_o         (mem_wmask_o),
         .mem_wdata_o         (mem_wdata_o),

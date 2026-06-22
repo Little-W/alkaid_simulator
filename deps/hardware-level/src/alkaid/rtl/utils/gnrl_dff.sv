@@ -46,6 +46,28 @@ module gnrl_dfflr #(
 
 endmodule
 
+// 带使能、无复位的D触发器，适合由valid位保护的流水线payload
+module gnrl_dffl #(
+    parameter DW = 32
+) (
+
+    input clk,
+
+    input           lden,
+    input  [DW-1:0] dnxt,
+    output [DW-1:0] qout
+);
+
+    reg [DW-1:0] qout_r;
+
+    always_ff @(posedge clk) begin : DFFL_PROC
+        if (lden) qout_r <= #1 dnxt;
+    end
+
+    assign qout = qout_r;
+
+endmodule
+
 // 无使能信号的D触发器
 module gnrl_dff #(
     parameter DW = 32

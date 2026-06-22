@@ -37,12 +37,19 @@ module ifu (
     input wire                        bp_update_valid_i,
     input wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_i,
     input wire                        bp_update_taken_i,
+    input wire                        bp_update_static_taken_i,
+    input wire                        bp_update_backward_i,
+    input wire                        jalr_update_valid_i,
+    input wire [`INST_ADDR_WIDTH-1:0] jalr_update_pc_i,
+    input wire [`INST_ADDR_WIDTH-1:0] jalr_update_target_i,
 
     // 输出到ID阶段的信息
     output wire [`INST_DATA_WIDTH-1:0] inst_o,             // 指令内容
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,        // 指令地址
     output wire                        read_resp_error_o,  // AXI读响应错误信号
     output wire                        is_pred_branch_o,   // 添加预测分支指令标志输出
+    output wire                        is_pred_jalr_o,
+    output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
     output wire                        inst_valid_o,       // 添加指令有效信号输出
 
     // AXI-Lite接口
@@ -68,6 +75,10 @@ module ifu (
     wire [`INST_ADDR_WIDTH-1:0] branch_addr;  // 预测的分支目标地址
     wire is_pred_branch;  // 当前指令是否为预测分支指令
     wire is_pred_branch_r;  // 预测分支信号寄存后
+    wire is_pred_jalr;
+    wire is_pred_jalr_r;
+    wire [`INST_ADDR_WIDTH-1:0] pred_target;
+    wire [`INST_ADDR_WIDTH-1:0] pred_target_r;
 
     // 合并跳转信号和地址
     wire jump_flag = jump_flag_i | branch_taken;  // 跳转标志
@@ -78,8 +89,9 @@ module ifu (
     wire axi_pc_stall;
     wire stall_if = stall_flag_i[`CU_STALL_IF];  // IF阶段暂停信号
     wire flush_flag = stall_flag_i[`CU_FLUSH];  // 冲刷信号
-    wire stall_axi = stall_if | flush_flag | pc_misaligned;  // AXI暂停信号，增加pc_misaligned
-    wire stall_pc = stall_axi || axi_pc_stall;  // PC暂停信号
+    wire stall_fetch = stall_if | pc_misaligned;
+    wire stall_predict = stall_fetch | flush_flag;
+    wire stall_pc = stall_fetch || axi_pc_stall;  // PC暂停信号
     // 实例化静态分支预测单元
     sbpu u_sbpu (
         .clk             (clk),
@@ -87,13 +99,20 @@ module ifu (
         .inst_i          (inst_data),      // 指令内容
         .inst_valid_i    (inst_valid),     // 指令有效信号
         .pc_i            (inst_addr),      // 指令地址
-        .any_stall_i     (stall_axi),      // 流水线暂停信号
+        .any_stall_i     (stall_predict),  // 流水线暂停信号
         .bp_update_valid_i(bp_update_valid_i),
         .bp_update_pc_i   (bp_update_pc_i),
         .bp_update_taken_i(bp_update_taken_i),
+        .bp_update_static_taken_i(bp_update_static_taken_i),
+        .bp_update_backward_i(bp_update_backward_i),
+        .jalr_update_valid_i(jalr_update_valid_i),
+        .jalr_update_pc_i   (jalr_update_pc_i),
+        .jalr_update_target_i(jalr_update_target_i),
         .branch_taken_o  (branch_taken),   // 预测是否为分支
         .branch_addr_o   (branch_addr),    // 预测的分支地址
-        .is_pred_branch_o(is_pred_branch)  // 当前指令是否为预测分支
+        .is_pred_branch_o(is_pred_branch), // 当前指令是否为预测分支
+        .is_pred_jalr_o  (is_pred_jalr),
+        .pred_target_o   (pred_target)
     );
 
     // 实例化IFetch模块，现不再包含ifu_pipe功能
@@ -115,17 +134,23 @@ module ifu (
         .inst_i          (inst_data),         // 使用从AXI读取的指令
         .inst_addr_i     (inst_addr),         // 使用从AXI读取的指令地址
         .is_pred_branch_i(is_pred_branch),    // 连接预测分支信号
+        .is_pred_jalr_i  (is_pred_jalr),
+        .pred_target_i   (pred_target),
         .flush_flag_i    (flush_flag),
         .inst_valid_i    (inst_valid),        // 从AXI控制器获取的有效信号
         .stall_i         (stall_if),          // 连接IF阶段暂停信号
         .inst_o          (inst_o),            // 指令输出
         .inst_addr_o     (inst_addr_o),       // 指令地址输出
         .is_pred_branch_o(is_pred_branch_r),  // 连接预测分支信号输出
+        .is_pred_jalr_o  (is_pred_jalr_r),
+        .pred_target_o   (pred_target_r),
         .inst_valid_o    (inst_valid_o)       // 连接指令有效信号输出
     );
 
     // 将内部信号连接到输出端口
     assign is_pred_branch_o = is_pred_branch_r;
+    assign is_pred_jalr_o = is_pred_jalr_r;
+    assign pred_target_o = pred_target_r;
 
     // 实例化AXI主机模块
     ifu_axi_master #(
@@ -135,7 +160,7 @@ module ifu (
     ) u_ifu_axi_master (
         .clk              (clk),
         .rst_n            (rst_n),
-        .stall_axi_i      (stall_axi),
+        .stall_axi_i      (stall_fetch),
         .jump_flag_i      (jump_flag),          // 连接跳转标志信号
         .pc_i             (pc),
         .read_resp_error_o(read_resp_error_o),

@@ -33,6 +33,8 @@ module ifu_pipe (
     input wire [`INST_DATA_WIDTH-1:0] inst_i,      // 指令内容
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i, // 指令地址
     input wire                        is_pred_branch_i, // 是否为预测分支指令
+    input wire                        is_pred_jalr_i,
+    input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
 
     input wire flush_flag_i,  // 流水线冲刷标志
     input wire inst_valid_i,  // 指令有效信号
@@ -41,22 +43,20 @@ module ifu_pipe (
     output wire [`INST_DATA_WIDTH-1:0] inst_o,      // 指令内容
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o, // 指令地址
     output wire                        is_pred_branch_o,  // 输出到ID/EXU的预测分支标志
+    output wire                        is_pred_jalr_o,
+    output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
     output wire                        inst_valid_o       // 输出指令有效信号
 );
 
     // 直接使用flush_flag_i，不再寄存
     wire                        flush_en = flush_flag_i;
 
-    // 在指令无效或冲刷信号有效时，选择填充0作为寄存器输入
-    wire [`INST_DATA_WIDTH-1:0] inst_selected = (flush_en || !inst_valid_i) ? `INST_NOP : inst_i;
-
     // 储存指令内容
     wire [`INST_DATA_WIDTH-1:0] inst_r;
-    gnrl_dfflr #(`INST_DATA_WIDTH) inst_ff (
+    gnrl_dffl #(`INST_DATA_WIDTH) inst_ff (
         .clk  (clk),
-        .rst_n(rst_n),
         .lden (!stall_i),       // 当stall_i为1时不更新
-        .dnxt (inst_selected),
+        .dnxt (inst_i),
         .qout (inst_r)
     );
 
@@ -64,14 +64,10 @@ module ifu_pipe (
     assign inst_o = inst_r;
 
     wire [`INST_ADDR_WIDTH-1:0] inst_addr;
-    // 选择指令地址：如果需要冲刷水线则选择ZeroWord，否则选择输入地址
-    wire [`INST_ADDR_WIDTH-1:0] addr_selected = flush_en ? `ZeroWord : inst_addr_i;
-
-    gnrl_dfflr #(`INST_ADDR_WIDTH) inst_addr_ff (
+    gnrl_dffl #(`INST_ADDR_WIDTH) inst_addr_ff (
         .clk  (clk),
-        .rst_n(rst_n),
         .lden (!stall_i),       // 当stall_i为1时不更新
-        .dnxt (addr_selected),
+        .dnxt (inst_addr_i),
         .qout (inst_addr)
     );
     assign inst_addr_o = inst_addr;
@@ -86,6 +82,25 @@ module ifu_pipe (
         .qout (is_pred_branch_r)
     );
     assign is_pred_branch_o = is_pred_branch_r;
+
+    wire is_pred_jalr_r;
+    gnrl_dfflr #(1) is_pred_jalr_ff (
+        .clk  (clk),
+        .rst_n(rst_n),
+        .lden (!stall_i),
+        .dnxt (flush_en ? 1'b0 : is_pred_jalr_i),
+        .qout (is_pred_jalr_r)
+    );
+    assign is_pred_jalr_o = is_pred_jalr_r;
+
+    wire [`INST_ADDR_WIDTH-1:0] pred_target_r;
+    gnrl_dffl #(`INST_ADDR_WIDTH) pred_target_ff (
+        .clk  (clk),
+        .lden (!stall_i),
+        .dnxt (pred_target_i),
+        .qout (pred_target_r)
+    );
+    assign pred_target_o = pred_target_r;
 
     // 寄存指令有效信号
     wire inst_valid_r;

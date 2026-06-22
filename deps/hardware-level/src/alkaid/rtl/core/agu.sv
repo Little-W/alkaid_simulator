@@ -27,12 +27,9 @@
 module agu (
     input  wire        op_mem,
     input  wire [`DECINFO_WIDTH-1:0] mem_info,
-    input  wire [`REG_DATA_WIDTH-1:0] dec_imm_i,
     input  wire [`BUS_ADDR_WIDTH-1:0] mem_addr_i,
-    input  wire [`REG_DATA_WIDTH-1:0] mem_op1_bypass_i,
     input  wire [`REG_DATA_WIDTH-1:0] rs2_rdata_i,
     input  wire [`REG_DATA_WIDTH-1:0] alu_result_bypass_i,
-    input  wire        mem_pass_op1_i,
     input  wire        mem_pass_op2_i,
     output wire        mem_op_lb_o,
     output wire        mem_op_lh_o,
@@ -79,11 +76,7 @@ module agu (
     wire [`REG_DATA_WIDTH-1:0] rs2_rdata =
         mem_pass_op2_i ? alu_result_bypass_i : rs2_rdata_i;
 
-    wire [`BUS_ADDR_WIDTH-1:0] mem_addr_late =
-        mem_op1_bypass_i[`BUS_ADDR_WIDTH-1:0] +
-        dec_imm_i[`BUS_ADDR_WIDTH-1:0];
-    wire [`BUS_ADDR_WIDTH-1:0] mem_addr =
-        mem_pass_op1_i ? mem_addr_late : mem_addr_i;
+    wire [`BUS_ADDR_WIDTH-1:0] mem_addr = mem_addr_i;
     wire [BUS_BYTE_IDX_WIDTH-1:0] mem_addr_index = mem_addr[BUS_BYTE_IDX_WIDTH-1:0];
     wire        valid_op = op_mem;
 

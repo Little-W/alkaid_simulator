@@ -26,7 +26,6 @@
 
 // 算术逻辑单元 - 采用复用设计
 module exu_alu (
-    input wire clk,   // 添加时钟信号
     input wire rst_n,
 
     // ALU
@@ -57,14 +56,10 @@ module exu_alu (
     output wire [ `REG_DATA_WIDTH-1:0] result_o,
     output wire                        reg_we_o,
     output wire [ `REG_ADDR_WIDTH-1:0] reg_waddr_o,
-    output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,   // 输出指令ID
-    output wire [ `REG_DATA_WIDTH-1:0] alu_result_bypass_o  // ALU结果旁路输出
+    output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o   // 输出指令ID
 );
 
     localparam int SHAMT_WIDTH = (`REG_DATA_WIDTH == 64) ? 6 : 5;
-
-    // 增加写回数据寄存器
-    reg [`REG_DATA_WIDTH-1:0] last_result_reg;
 
     wire [`REG_DATA_WIDTH-1:0] mux_op1 =
         alu_pass_op1_i ? alu_result_bypass_op1_i : alu_op1_i;
@@ -263,14 +258,6 @@ module exu_alu (
     // 目标寄存器地址逻辑
     wire [4:0] alu_r_waddr = (int_assert_i == `INT_ASSERT || misaligned_fetch_i) ? 5'b0 : alu_rd_i;
 
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            last_result_reg <= '0;
-        end else if (reg_we_o & wb_ready_i) begin
-            last_result_reg <= alu_res;
-        end
-    end
-
     // 握手失败时输出stall信号
     assign alu_stall_o = reg_we_o & ~wb_ready_i;
 
@@ -279,6 +266,5 @@ module exu_alu (
     assign reg_we_o    = alu_r_we;
     assign reg_waddr_o = alu_r_waddr;
     assign commit_id_o = commit_id_i;
-    assign alu_result_bypass_o = last_result_reg;  // ALU结果旁路输出
 
 endmodule

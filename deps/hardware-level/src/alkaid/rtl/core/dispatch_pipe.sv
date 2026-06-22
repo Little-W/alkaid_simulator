@@ -45,50 +45,109 @@ module dispatch_pipe (
     input wire [`BUS_ADDR_WIDTH-1:0] csr_waddr_i,
     input wire [`BUS_ADDR_WIDTH-1:0] csr_raddr_i,
     input wire [ `REG_DATA_WIDTH-1:0] dec_imm_i,
-    input wire [ `DECINFO_WIDTH-1:0] dec_info_bus_i,
     // 寄存rs1/rs2数据
     input wire [ `REG_DATA_WIDTH-1:0] rs1_rdata_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs2_rdata_i,
     input wire [`COMMIT_ID_WIDTH-1:0] rs1_dep_id_i,
     input wire [`COMMIT_ID_WIDTH-1:0] rs2_dep_id_i,
     input wire                       is_pred_branch_i,  // 预测分支信号输入
+    input wire                       is_pred_jalr_i,
+    input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
     // 非法指令信号输入
     input wire                       illegal_inst_i,
 
     // ALU输入端口
+    input wire                     req_alu_i,
     input wire [ `REG_DATA_WIDTH-1:0] alu_op1_i,
     input wire [ `REG_DATA_WIDTH-1:0] alu_op2_i,
+    input wire [`ALU_OP_WIDTH-1:0] alu_op_info_i,
     input wire                     alu_pass_op1_i,
     input wire                     alu_pass_op2_i,
+    input wire                     alu_bypass_bank_op1_i,
+    input wire                     alu_bypass_bank_op2_i,
+    input wire                     lsu_bypass_op1_i,
+    input wire                     lsu_bypass_op2_i,
+    input wire                     lsu_bypass_bank_op1_i,
+    input wire                     lsu_bypass_bank_op2_i,
+    input wire                     mul_bypass_op1_i,
+    input wire                     mul_bypass_op2_i,
+    input wire                     mul_bypass_bank_op1_i,
+    input wire                     mul_bypass_bank_op2_i,
+    input wire                     alu_result_bank_i,
     // 旁路信号输入
     input wire                     mul_pass_op1_i,
     input wire                     mul_pass_op2_i,
 
     // BJP输入端口
+    input wire        req_bjp_i,
+    input wire        bjp_op_jal_i,
+    input wire        bjp_op_beq_i,
+    input wire        bjp_op_bne_i,
+    input wire        bjp_op_blt_i,
+    input wire        bjp_op_bltu_i,
+    input wire        bjp_op_bge_i,
+    input wire        bjp_op_bgeu_i,
+    input wire        bjp_op_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_i,
     input wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc_i,
     input wire        bjp_pass_op1_i,
     input wire        bjp_pass_op2_i,
 
     // MUL输入端口
+    input wire        req_mul_i,
     input wire [`REG_DATA_WIDTH-1:0] mul_op1_i,
     input wire [`REG_DATA_WIDTH-1:0] mul_op2_i,
+    input wire        mul_op_mul_i,
+    input wire        mul_op_mulh_i,
+    input wire        mul_op_mulhsu_i,
+    input wire        mul_op_mulhu_i,
 
     // DIV输入端口
+    input wire        req_div_i,
     input wire [`REG_DATA_WIDTH-1:0] div_op1_i,
     input wire [`REG_DATA_WIDTH-1:0] div_op2_i,
+    input wire        div_op_div_i,
+    input wire        div_op_divu_i,
+    input wire        div_op_rem_i,
+    input wire        div_op_remu_i,
 
     // CSR输入端口
+    input wire        req_csr_i,
     input wire [`REG_DATA_WIDTH-1:0] csr_op1_i,
+    input wire [`BUS_ADDR_WIDTH-1:0] csr_addr_i,
+    input wire        csr_csrrw_i,
+    input wire        csr_csrrs_i,
+    input wire        csr_csrrc_i,
 
     // MEM输入端口
+    input wire req_mem_i,
+    input wire mem_op_lb_i,
+    input wire mem_op_lh_i,
+    input wire mem_op_lw_i,
+    input wire mem_op_lbu_i,
+    input wire mem_op_lhu_i,
+    input wire mem_op_lwu_i,
+    input wire mem_op_ld_i,
+    input wire mem_op_load_i,
+    input wire mem_op_store_i,
+    input wire mem_op_sb_i,
+    input wire mem_op_sh_i,
+    input wire mem_op_sw_i,
+    input wire mem_op_sd_i,
     input wire [`BUS_ADDR_WIDTH-1:0] mem_addr_i,
     input wire [`REG_DATA_WIDTH-1:0] mem_wdata_i,
     input wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_i,
     input wire mem_misaligned_load_i,
     input wire mem_misaligned_store_i,
-    input wire mem_pass_op1_i,
     input wire mem_pass_op2_i,
+
+    // SYS输入端口
+    input wire sys_op_nop_i,
+    input wire sys_op_mret_i,
+    input wire sys_op_ecall_i,
+    input wire sys_op_ebreak_i,
+    input wire sys_op_fence_i,
+    input wire sys_op_dret_i,
 
     // 指令信息输出端口
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,
@@ -104,7 +163,6 @@ module dispatch_pipe (
     output wire [`BUS_ADDR_WIDTH-1:0] csr_waddr_o,
     output wire [`BUS_ADDR_WIDTH-1:0] csr_raddr_o,
     output wire [ `REG_DATA_WIDTH-1:0] dec_imm_o,
-    output wire [ `DECINFO_WIDTH-1:0] dec_info_bus_o,
     // 寄存rs1/rs2数据
     output wire [ `REG_DATA_WIDTH-1:0] rs1_rdata_o,
     output wire [ `REG_DATA_WIDTH-1:0] rs2_rdata_o,
@@ -119,12 +177,22 @@ module dispatch_pipe (
     // 旁路信号输出
     output wire                     alu_pass_op1_o,
     output wire                     alu_pass_op2_o,
-    // MUL/DIV/CSR旁路信号输出
+    output wire                     alu_bypass_bank_op1_o,
+    output wire                     alu_bypass_bank_op2_o,
+    output wire                     lsu_bypass_op1_o,
+    output wire                     lsu_bypass_op2_o,
+    output wire                     lsu_bypass_bank_op1_o,
+    output wire                     lsu_bypass_bank_op2_o,
+    output wire                     mul_bypass_op1_o,
+    output wire                     mul_bypass_op2_o,
+    output wire                     mul_bypass_bank_op1_o,
+    output wire                     mul_bypass_bank_op2_o,
+    output wire                     alu_result_bank_o,
+    // MUL/DIV旁路信号输出
     output wire                     mul_pass_op1_o,
     output wire                     mul_pass_op2_o,
     output wire                     div_pass_op1_o,
     output wire                     div_pass_op2_o,
-    output wire                     csr_pass_op1_o,
 
     // BJP输出端口
     output wire        req_bjp_o,
@@ -170,12 +238,24 @@ module dispatch_pipe (
 
     // MEM输出端口
     output wire req_mem_o,
+    output wire mem_op_lb_o,
+    output wire mem_op_lh_o,
+    output wire mem_op_lw_o,
+    output wire mem_op_lbu_o,
+    output wire mem_op_lhu_o,
+    output wire mem_op_lwu_o,
+    output wire mem_op_ld_o,
+    output wire mem_op_load_o,
+    output wire mem_op_store_o,
+    output wire mem_op_sb_o,
+    output wire mem_op_sh_o,
+    output wire mem_op_sw_o,
+    output wire mem_op_sd_o,
     output wire [`BUS_ADDR_WIDTH-1:0] mem_addr_o,
     output wire [`REG_DATA_WIDTH-1:0] mem_wdata_o,
     output wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_o,
     output wire mem_misaligned_load_o,
     output wire mem_misaligned_store_o,
-    output wire mem_pass_op1_o,
     output wire mem_pass_op2_o,
 
     // SYS输出端口
@@ -186,6 +266,8 @@ module dispatch_pipe (
     output wire sys_op_fence_o,
     output wire sys_op_dret_o,
     output wire is_pred_branch_o,  // 预测分支信号输出
+    output wire is_pred_jalr_o,
+    output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
     // 非法指令信号输出
     output wire illegal_inst_o
 );
@@ -198,9 +280,8 @@ module dispatch_pipe (
     // 指令地址寄存器
     wire [`INST_ADDR_WIDTH-1:0] inst_addr_dnxt = inst_addr_i;
     wire [`INST_ADDR_WIDTH-1:0] inst_addr;
-    gnrl_dfflr #(`INST_ADDR_WIDTH) inst_addr_ff (
+    gnrl_dffl #(`INST_ADDR_WIDTH) inst_addr_ff (
         clk,
-        rst_n,
         reg_update_en,
         inst_addr_dnxt,
         inst_addr
@@ -210,9 +291,8 @@ module dispatch_pipe (
     // 指令ID寄存器
     wire [`COMMIT_ID_WIDTH-1:0] commit_id_dnxt = commit_id_i;
     wire [`COMMIT_ID_WIDTH-1:0] commit_id;
-    gnrl_dfflr #(`COMMIT_ID_WIDTH) commit_id_ff (
+    gnrl_dffl #(`COMMIT_ID_WIDTH) commit_id_ff (
         clk,
-        rst_n,
         reg_update_en,
         commit_id_dnxt,
         commit_id
@@ -222,9 +302,8 @@ module dispatch_pipe (
     // 寄存器写使能寄存器
     wire reg_we_dnxt = reg_we_i;
     wire reg_we;
-    gnrl_dfflr #(1) reg_we_ff (
+    gnrl_dffl #(1) reg_we_ff (
         clk,
-        rst_n,
         reg_update_en,
         reg_we_dnxt,
         reg_we
@@ -234,9 +313,8 @@ module dispatch_pipe (
     // 寄存器写地址寄存器
     wire [`REG_ADDR_WIDTH-1:0] reg_waddr_dnxt = reg_waddr_i;
     wire [`REG_ADDR_WIDTH-1:0] reg_waddr;
-    gnrl_dfflr #(`REG_ADDR_WIDTH) reg_waddr_ff (
+    gnrl_dffl #(`REG_ADDR_WIDTH) reg_waddr_ff (
         clk,
-        rst_n,
         reg_update_en,
         reg_waddr_dnxt,
         reg_waddr
@@ -246,9 +324,8 @@ module dispatch_pipe (
     // CSR写使能寄存器
     wire csr_we_dnxt = csr_we_i;
     wire csr_we;
-    gnrl_dfflr #(1) csr_we_ff (
+    gnrl_dffl #(1) csr_we_ff (
         clk,
-        rst_n,
         reg_update_en,
         csr_we_dnxt,
         csr_we
@@ -258,9 +335,8 @@ module dispatch_pipe (
     // CSR写地址寄存器
     wire [`BUS_ADDR_WIDTH-1:0] csr_waddr_dnxt = csr_waddr_i;
     wire [`BUS_ADDR_WIDTH-1:0] csr_waddr;
-    gnrl_dfflr #(`BUS_ADDR_WIDTH) csr_waddr_ff (
+    gnrl_dffl #(`BUS_ADDR_WIDTH) csr_waddr_ff (
         clk,
-        rst_n,
         reg_update_en,
         csr_waddr_dnxt,
         csr_waddr
@@ -270,9 +346,8 @@ module dispatch_pipe (
     // CSR读地址寄存器
     wire [`BUS_ADDR_WIDTH-1:0] csr_raddr_dnxt = csr_raddr_i;
     wire [`BUS_ADDR_WIDTH-1:0] csr_raddr;
-    gnrl_dfflr #(`BUS_ADDR_WIDTH) csr_raddr_ff (
+    gnrl_dffl #(`BUS_ADDR_WIDTH) csr_raddr_ff (
         clk,
-        rst_n,
         reg_update_en,
         csr_raddr_dnxt,
         csr_raddr
@@ -282,34 +357,19 @@ module dispatch_pipe (
     // 立即数寄存器
     wire [`REG_DATA_WIDTH-1:0] dec_imm_dnxt = dec_imm_i;
     wire [`REG_DATA_WIDTH-1:0] dec_imm;
-    gnrl_dfflr #(`REG_DATA_WIDTH) dec_imm_ff (
+    gnrl_dffl #(`REG_DATA_WIDTH) dec_imm_ff (
         clk,
-        rst_n,
         reg_update_en,
         dec_imm_dnxt,
         dec_imm
     );
     assign dec_imm_o = dec_imm;
 
-    // 译码信息总线寄存器
-    wire [`DECINFO_WIDTH-1:0] dec_info_bus_dnxt =
-        (flush_en || !inst_valid_i) ? {`DECINFO_WIDTH{1'b0}} : dec_info_bus_i;
-    wire [`DECINFO_WIDTH-1:0] dec_info_bus;
-    gnrl_dfflr #(`DECINFO_WIDTH) dec_info_bus_ff (
-        clk,
-        rst_n,
-        reg_update_en,
-        dec_info_bus_dnxt,
-        dec_info_bus
-    );
-    assign dec_info_bus_o = dec_info_bus;
-
     // rs1_rdata寄存器
     wire [`REG_DATA_WIDTH-1:0] rs1_rdata_dnxt = rs1_rdata_i;
     wire [`REG_DATA_WIDTH-1:0] rs1_rdata;
-    gnrl_dfflr #(`REG_DATA_WIDTH) rs1_rdata_ff (
+    gnrl_dffl #(`REG_DATA_WIDTH) rs1_rdata_ff (
         clk,
-        rst_n,
         reg_update_en,
         rs1_rdata_dnxt,
         rs1_rdata
@@ -319,33 +379,28 @@ module dispatch_pipe (
     // rs2_rdata寄存器
     wire [`REG_DATA_WIDTH-1:0] rs2_rdata_dnxt = rs2_rdata_i;
     wire [`REG_DATA_WIDTH-1:0] rs2_rdata;
-    gnrl_dfflr #(`REG_DATA_WIDTH) rs2_rdata_ff (
+    gnrl_dffl #(`REG_DATA_WIDTH) rs2_rdata_ff (
         clk,
-        rst_n,
         reg_update_en,
         rs2_rdata_dnxt,
         rs2_rdata
     );
     assign rs2_rdata_o = rs2_rdata;
 
-    wire [`COMMIT_ID_WIDTH-1:0] rs1_dep_id_dnxt =
-        flush_en ? {`COMMIT_ID_WIDTH{1'b0}} : rs1_dep_id_i;
+    wire [`COMMIT_ID_WIDTH-1:0] rs1_dep_id_dnxt = rs1_dep_id_i;
     wire [`COMMIT_ID_WIDTH-1:0] rs1_dep_id;
-    gnrl_dfflr #(`COMMIT_ID_WIDTH) rs1_dep_id_ff (
+    gnrl_dffl #(`COMMIT_ID_WIDTH) rs1_dep_id_ff (
         clk,
-        rst_n,
         reg_update_en,
         rs1_dep_id_dnxt,
         rs1_dep_id
     );
     assign rs1_dep_id_o = rs1_dep_id;
 
-    wire [`COMMIT_ID_WIDTH-1:0] rs2_dep_id_dnxt =
-        flush_en ? {`COMMIT_ID_WIDTH{1'b0}} : rs2_dep_id_i;
+    wire [`COMMIT_ID_WIDTH-1:0] rs2_dep_id_dnxt = rs2_dep_id_i;
     wire [`COMMIT_ID_WIDTH-1:0] rs2_dep_id;
-    gnrl_dfflr #(`COMMIT_ID_WIDTH) rs2_dep_id_ff (
+    gnrl_dffl #(`COMMIT_ID_WIDTH) rs2_dep_id_ff (
         clk,
-        rst_n,
         reg_update_en,
         rs2_dep_id_dnxt,
         rs2_dep_id
@@ -355,9 +410,8 @@ module dispatch_pipe (
     // ALU操作数寄存
     wire [`REG_DATA_WIDTH-1:0] alu_op1_dnxt = alu_op1_i;
     wire [`REG_DATA_WIDTH-1:0] alu_op1;
-    gnrl_dfflr #(`REG_DATA_WIDTH) alu_op1_ff (
+    gnrl_dffl #(`REG_DATA_WIDTH) alu_op1_ff (
         clk,
-        rst_n,
         reg_update_en,
         alu_op1_dnxt,
         alu_op1
@@ -366,9 +420,8 @@ module dispatch_pipe (
 
     wire [`REG_DATA_WIDTH-1:0] alu_op2_dnxt = alu_op2_i;
     wire [`REG_DATA_WIDTH-1:0] alu_op2;
-    gnrl_dfflr #(`REG_DATA_WIDTH) alu_op2_ff (
+    gnrl_dffl #(`REG_DATA_WIDTH) alu_op2_ff (
         clk,
-        rst_n,
         reg_update_en,
         alu_op2_dnxt,
         alu_op2
@@ -378,9 +431,8 @@ module dispatch_pipe (
     // BJP数据寄存
     wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_dnxt = bjp_adder_result_i;
     wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result;
-    gnrl_dfflr #(`INST_ADDR_WIDTH) bjp_adder_result_ff (
+    gnrl_dffl #(`INST_ADDR_WIDTH) bjp_adder_result_ff (
         clk,
-        rst_n,
         reg_update_en,
         bjp_adder_result_dnxt,
         bjp_adder_result
@@ -389,9 +441,8 @@ module dispatch_pipe (
 
     wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc_dnxt = bjp_next_pc_i;
     wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc;
-    gnrl_dfflr #(`INST_ADDR_WIDTH) bjp_next_pc_ff (
+    gnrl_dffl #(`INST_ADDR_WIDTH) bjp_next_pc_ff (
         clk,
-        rst_n,
         reg_update_en,
         bjp_next_pc_dnxt,
         bjp_next_pc
@@ -400,9 +451,8 @@ module dispatch_pipe (
 
     wire bjp_pass_op1_dnxt = bjp_pass_op1_i;
     wire bjp_pass_op1;
-    gnrl_dfflr #(1) bjp_pass_op1_ff (
+    gnrl_dffl #(1) bjp_pass_op1_ff (
         clk,
-        rst_n,
         reg_update_en,
         bjp_pass_op1_dnxt,
         bjp_pass_op1
@@ -411,9 +461,8 @@ module dispatch_pipe (
 
     wire bjp_pass_op2_dnxt = bjp_pass_op2_i;
     wire bjp_pass_op2;
-    gnrl_dfflr #(1) bjp_pass_op2_ff (
+    gnrl_dffl #(1) bjp_pass_op2_ff (
         clk,
-        rst_n,
         reg_update_en,
         bjp_pass_op2_dnxt,
         bjp_pass_op2
@@ -423,9 +472,8 @@ module dispatch_pipe (
     // MUL操作数寄存器
     wire [`REG_DATA_WIDTH-1:0] mul_op1_dnxt = mul_op1_i;
     wire [`REG_DATA_WIDTH-1:0] mul_op1;
-    gnrl_dfflr #(`REG_DATA_WIDTH) mul_op1_ff (
+    gnrl_dffl #(`REG_DATA_WIDTH) mul_op1_ff (
         clk,
-        rst_n,
         reg_update_en,
         mul_op1_dnxt,
         mul_op1
@@ -434,9 +482,8 @@ module dispatch_pipe (
 
     wire [`REG_DATA_WIDTH-1:0] mul_op2_dnxt = mul_op2_i;
     wire [`REG_DATA_WIDTH-1:0] mul_op2;
-    gnrl_dfflr #(`REG_DATA_WIDTH) mul_op2_ff (
+    gnrl_dffl #(`REG_DATA_WIDTH) mul_op2_ff (
         clk,
-        rst_n,
         reg_update_en,
         mul_op2_dnxt,
         mul_op2
@@ -446,9 +493,8 @@ module dispatch_pipe (
     // DIV操作数寄存器
     wire [`REG_DATA_WIDTH-1:0] div_op1_dnxt = div_op1_i;
     wire [`REG_DATA_WIDTH-1:0] div_op1;
-    gnrl_dfflr #(`REG_DATA_WIDTH) div_op1_ff (
+    gnrl_dffl #(`REG_DATA_WIDTH) div_op1_ff (
         clk,
-        rst_n,
         reg_update_en,
         div_op1_dnxt,
         div_op1
@@ -457,9 +503,8 @@ module dispatch_pipe (
 
     wire [`REG_DATA_WIDTH-1:0] div_op2_dnxt = div_op2_i;
     wire [`REG_DATA_WIDTH-1:0] div_op2;
-    gnrl_dfflr #(`REG_DATA_WIDTH) div_op2_ff (
+    gnrl_dffl #(`REG_DATA_WIDTH) div_op2_ff (
         clk,
-        rst_n,
         reg_update_en,
         div_op2_dnxt,
         div_op2
@@ -469,9 +514,8 @@ module dispatch_pipe (
     // CSR操作数寄存
     wire [`REG_DATA_WIDTH-1:0] csr_op1_dnxt = csr_op1_i;
     wire [`REG_DATA_WIDTH-1:0] csr_op1;
-    gnrl_dfflr #(`REG_DATA_WIDTH) csr_op1_ff (
+    gnrl_dffl #(`REG_DATA_WIDTH) csr_op1_ff (
         clk,
-        rst_n,
         reg_update_en,
         csr_op1_dnxt,
         csr_op1
@@ -481,9 +525,8 @@ module dispatch_pipe (
     // MEM地址寄存
     wire [`BUS_ADDR_WIDTH-1:0] mem_addr_dnxt = mem_addr_i;
     wire [`BUS_ADDR_WIDTH-1:0] mem_addr;
-    gnrl_dfflr #(`BUS_ADDR_WIDTH) mem_addr_ff (
+    gnrl_dffl #(`BUS_ADDR_WIDTH) mem_addr_ff (
         clk,
-        rst_n,
         reg_update_en,
         mem_addr_dnxt,
         mem_addr
@@ -492,9 +535,8 @@ module dispatch_pipe (
 
     wire [`REG_DATA_WIDTH-1:0] mem_wdata_dnxt = mem_wdata_i;
     wire [`REG_DATA_WIDTH-1:0] mem_wdata;
-    gnrl_dfflr #(`REG_DATA_WIDTH) mem_wdata_ff (
+    gnrl_dffl #(`REG_DATA_WIDTH) mem_wdata_ff (
         clk,
-        rst_n,
         reg_update_en,
         mem_wdata_dnxt,
         mem_wdata
@@ -503,33 +545,28 @@ module dispatch_pipe (
 
     wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_dnxt = mem_wmask_i;
     wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask;
-    gnrl_dfflr #(`BUS_DATA_WIDTH/8) mem_wmask_ff (
+    gnrl_dffl #(`BUS_DATA_WIDTH/8) mem_wmask_ff (
         clk,
-        rst_n,
         reg_update_en,
         mem_wmask_dnxt,
         mem_wmask
     );
     assign mem_wmask_o = mem_wmask;
 
-    wire mem_misaligned_load_dnxt =
-        (flush_en || !inst_valid_i) ? 1'b0 : mem_misaligned_load_i;
+    wire mem_misaligned_load_dnxt = mem_misaligned_load_i;
     wire mem_misaligned_load;
-    gnrl_dfflr #(1) mem_misaligned_load_ff (
+    gnrl_dffl #(1) mem_misaligned_load_ff (
         clk,
-        rst_n,
         reg_update_en,
         mem_misaligned_load_dnxt,
         mem_misaligned_load
     );
     assign mem_misaligned_load_o = mem_misaligned_load;
 
-    wire mem_misaligned_store_dnxt =
-        (flush_en || !inst_valid_i) ? 1'b0 : mem_misaligned_store_i;
+    wire mem_misaligned_store_dnxt = mem_misaligned_store_i;
     wire mem_misaligned_store;
-    gnrl_dfflr #(1) mem_misaligned_store_ff (
+    gnrl_dffl #(1) mem_misaligned_store_ff (
         clk,
-        rst_n,
         reg_update_en,
         mem_misaligned_store_dnxt,
         mem_misaligned_store
@@ -539,14 +576,33 @@ module dispatch_pipe (
     // 预测分支信号寄存器
     wire is_pred_branch_dnxt = is_pred_branch_i;
     wire is_pred_branch;
-    gnrl_dfflr #(1) is_pred_branch_ff (
+    gnrl_dffl #(1) is_pred_branch_ff (
         clk,
-        rst_n,
         reg_update_en,
         is_pred_branch_dnxt,
         is_pred_branch
     );
     assign is_pred_branch_o = is_pred_branch;
+
+    wire is_pred_jalr_dnxt = is_pred_jalr_i;
+    wire is_pred_jalr;
+    gnrl_dffl #(1) is_pred_jalr_ff (
+        clk,
+        reg_update_en,
+        is_pred_jalr_dnxt,
+        is_pred_jalr
+    );
+    assign is_pred_jalr_o = is_pred_jalr;
+
+    wire [`INST_ADDR_WIDTH-1:0] pred_target_dnxt = pred_target_i;
+    wire [`INST_ADDR_WIDTH-1:0] pred_target;
+    gnrl_dffl #(`INST_ADDR_WIDTH) pred_target_ff (
+        clk,
+        reg_update_en,
+        pred_target_dnxt,
+        pred_target
+    );
+    assign pred_target_o = pred_target;
 
     // 指令有效信号寄存器
     wire inst_valid_dnxt = flush_en ? 1'b0 : inst_valid_i;
@@ -563,9 +619,8 @@ module dispatch_pipe (
     // 指令内容流水线寄存器
     wire [`INST_DATA_WIDTH-1:0] inst_dnxt = inst_i;
     wire [`INST_DATA_WIDTH-1:0] inst;
-    gnrl_dfflr #(`INST_DATA_WIDTH) inst_ff (
+    gnrl_dffl #(`INST_DATA_WIDTH) inst_ff (
         clk,
-        rst_n,
         reg_update_en,
         inst_dnxt,
         inst
@@ -584,113 +639,186 @@ module dispatch_pipe (
     );
     assign illegal_inst_o = illegal_inst;
 
-    wire [`DECINFO_GRP_WIDTH-1:0] pipe_grp =
-        dec_info_bus[`DECINFO_GRP_BUS];
-    wire pipe_op_alu    = (pipe_grp == `DECINFO_GRP_ALU);
-    wire pipe_op_bjp    = (pipe_grp == `DECINFO_GRP_BJP);
-    wire pipe_op_muldiv = (pipe_grp == `DECINFO_GRP_MULDIV);
-    wire pipe_op_csr    = (pipe_grp == `DECINFO_GRP_CSR);
-    wire pipe_op_mem    = (pipe_grp == `DECINFO_GRP_MEM);
-    wire pipe_op_sys    = (pipe_grp == `DECINFO_GRP_SYS);
-    wire [`DECINFO_WIDTH-1:0] pipe_alu_info =
-        {`DECINFO_WIDTH{pipe_op_alu}} & dec_info_bus;
-    wire [`DECINFO_WIDTH-1:0] pipe_bjp_info =
-        {`DECINFO_WIDTH{pipe_op_bjp}} & dec_info_bus;
-    wire [`DECINFO_WIDTH-1:0] pipe_muldiv_info =
-        {`DECINFO_WIDTH{pipe_op_muldiv}} & dec_info_bus;
-    wire [`DECINFO_WIDTH-1:0] pipe_csr_info =
-        {`DECINFO_WIDTH{pipe_op_csr}} & dec_info_bus;
-    wire [`DECINFO_WIDTH-1:0] pipe_sys_info =
-        {`DECINFO_WIDTH{pipe_op_sys}} & dec_info_bus;
+    wire ctrl_clear = flush_en || !inst_valid_i;
 
-    wire pipe_bjp_wb_req = pipe_bjp_info[`DECINFO_BJP_JUMP];
-    assign req_alu_o = inst_valid && (pipe_op_alu || pipe_bjp_wb_req);
-    assign alu_op_info_o = {
-`ifdef DECINFO_ALU_BINV
-        pipe_alu_info[`DECINFO_ALU_BINV],
-`endif
-`ifdef DECINFO_ALU_BCLR
-        pipe_alu_info[`DECINFO_ALU_BCLR],
-`endif
-        pipe_alu_info[`DECINFO_ALU_BEXT],
-        pipe_alu_info[`DECINFO_ALU_BSET],
-        pipe_alu_info[`DECINFO_ALU_ZEXT_H],
-        pipe_alu_info[`DECINFO_ALU_SEXT_H],
-        pipe_alu_info[`DECINFO_ALU_MAXU],
-        pipe_alu_info[`DECINFO_ALU_MINU],
-        pipe_alu_info[`DECINFO_ALU_MAX],
-        pipe_alu_info[`DECINFO_ALU_MIN],
-        pipe_alu_info[`DECINFO_ALU_ANDN],
-        pipe_alu_info[`DECINFO_ALU_SH3ADD],
-        pipe_alu_info[`DECINFO_ALU_SH2ADD],
-        pipe_alu_info[`DECINFO_ALU_SH1ADD],
-        pipe_alu_info[`DECINFO_ALU_ZEXT32],
-        pipe_alu_info[`DECINFO_ALU_WORD],
-        pipe_bjp_wb_req,
-        pipe_alu_info[`DECINFO_ALU_AUIPC],
-        pipe_alu_info[`DECINFO_ALU_LUI],
-        pipe_alu_info[`DECINFO_ALU_AND],
-        pipe_alu_info[`DECINFO_ALU_OR],
-        pipe_alu_info[`DECINFO_ALU_SRA],
-        pipe_alu_info[`DECINFO_ALU_SRL],
-        pipe_alu_info[`DECINFO_ALU_XOR],
-        pipe_alu_info[`DECINFO_ALU_SLTU],
-        pipe_alu_info[`DECINFO_ALU_SLT],
-        pipe_alu_info[`DECINFO_ALU_SLL],
-        pipe_alu_info[`DECINFO_ALU_SUB],
-        pipe_alu_info[`DECINFO_ALU_ADD]
-    };
+    wire req_alu_dnxt = ctrl_clear ? 1'b0 : req_alu_i;
+    wire req_alu;
+    gnrl_dfflr #(1) req_alu_ff (
+        clk,
+        rst_n,
+        reg_update_en,
+        req_alu_dnxt,
+        req_alu
+    );
+    assign req_alu_o = req_alu;
 
-    wire pipe_req_bjp = inst_valid && pipe_op_bjp;
-    wire pipe_bjp_op1_rs1 = pipe_bjp_info[`DECINFO_BJP_OP1RS1];
-    assign req_bjp_o      = pipe_req_bjp;
-    assign bjp_op_jal_o   = pipe_req_bjp && pipe_bjp_wb_req && !pipe_bjp_op1_rs1;
-    assign bjp_op_beq_o   = pipe_req_bjp && pipe_bjp_info[`DECINFO_BJP_BEQ];
-    assign bjp_op_bne_o   = pipe_req_bjp && pipe_bjp_info[`DECINFO_BJP_BNE];
-    assign bjp_op_blt_o   = pipe_req_bjp && pipe_bjp_info[`DECINFO_BJP_BLT];
-    assign bjp_op_bltu_o  = pipe_req_bjp && pipe_bjp_info[`DECINFO_BJP_BLTU];
-    assign bjp_op_bge_o   = pipe_req_bjp && pipe_bjp_info[`DECINFO_BJP_BGE];
-    assign bjp_op_bgeu_o  = pipe_req_bjp && pipe_bjp_info[`DECINFO_BJP_BGEU];
-    assign bjp_op_jalr_o  = pipe_req_bjp && pipe_bjp_op1_rs1;
+    wire [`ALU_OP_WIDTH-1:0] alu_op_info_dnxt = alu_op_info_i;
+    wire [`ALU_OP_WIDTH-1:0] alu_op_info;
+    gnrl_dffl #(`ALU_OP_WIDTH) alu_op_info_ff (
+        clk,
+        reg_update_en,
+        alu_op_info_dnxt,
+        alu_op_info
+    );
+    assign alu_op_info_o = alu_op_info;
 
-    assign req_mul_o       = inst_valid && pipe_muldiv_info[`DECINFO_MULDIV_OP_MUL];
-    assign mul_op_mul_o    = pipe_muldiv_info[`DECINFO_MULDIV_MUL];
-    assign mul_op_mulh_o   = pipe_muldiv_info[`DECINFO_MULDIV_MULH];
-    assign mul_op_mulhsu_o = pipe_muldiv_info[`DECINFO_MULDIV_MULHSU];
-    assign mul_op_mulhu_o  = pipe_muldiv_info[`DECINFO_MULDIV_MULHU];
+    wire req_bjp_dnxt = ctrl_clear ? 1'b0 : req_bjp_i;
+    wire req_bjp;
+    gnrl_dfflr #(1) req_bjp_ff (
+        clk,
+        rst_n,
+        reg_update_en,
+        req_bjp_dnxt,
+        req_bjp
+    );
+    assign req_bjp_o = req_bjp;
 
-    assign req_div_o       = inst_valid && pipe_muldiv_info[`DECINFO_MULDIV_OP_DIV];
-    assign div_op_div_o    = pipe_muldiv_info[`DECINFO_MULDIV_DIV];
-    assign div_op_divu_o   = pipe_muldiv_info[`DECINFO_MULDIV_DIVU];
-    assign div_op_rem_o    = pipe_muldiv_info[`DECINFO_MULDIV_REM];
-    assign div_op_remu_o   = pipe_muldiv_info[`DECINFO_MULDIV_REMU];
+    wire [7:0] bjp_ctrl_dnxt =
+        {bjp_op_jal_i, bjp_op_beq_i, bjp_op_bne_i, bjp_op_blt_i,
+         bjp_op_bltu_i, bjp_op_bge_i, bjp_op_bgeu_i, bjp_op_jalr_i};
+    wire [7:0] bjp_ctrl;
+    gnrl_dffl #(8) bjp_ctrl_ff (
+        clk,
+        reg_update_en,
+        bjp_ctrl_dnxt,
+        bjp_ctrl
+    );
+    assign {bjp_op_jal_o, bjp_op_beq_o, bjp_op_bne_o,
+            bjp_op_blt_o, bjp_op_bltu_o, bjp_op_bge_o, bjp_op_bgeu_o,
+            bjp_op_jalr_o} = bjp_ctrl;
 
-    assign req_csr_o   = inst_valid && pipe_op_csr;
-    assign csr_addr_o  = {{(`BUS_ADDR_WIDTH-12){1'b0}},
-                          pipe_csr_info[`DECINFO_CSR_CSRADDR]};
-    assign csr_csrrw_o = pipe_csr_info[`DECINFO_CSR_CSRRW];
-    assign csr_csrrs_o = pipe_csr_info[`DECINFO_CSR_CSRRS];
-    assign csr_csrrc_o = pipe_csr_info[`DECINFO_CSR_CSRRC];
+    wire req_mul_dnxt = ctrl_clear ? 1'b0 : req_mul_i;
+    wire req_mul;
+    gnrl_dfflr #(1) req_mul_ff (
+        clk,
+        rst_n,
+        reg_update_en,
+        req_mul_dnxt,
+        req_mul
+    );
+    assign req_mul_o = req_mul;
 
-    assign req_mem_o = inst_valid && pipe_op_mem;
+    wire [3:0] mul_ctrl_dnxt =
+        {mul_op_mul_i, mul_op_mulh_i, mul_op_mulhsu_i, mul_op_mulhu_i};
+    wire [3:0] mul_ctrl;
+    gnrl_dffl #(4) mul_ctrl_ff (
+        clk,
+        reg_update_en,
+        mul_ctrl_dnxt,
+        mul_ctrl
+    );
+    assign {mul_op_mul_o, mul_op_mulh_o, mul_op_mulhsu_o,
+            mul_op_mulhu_o} = mul_ctrl;
 
-    assign sys_op_nop_o    = inst_valid && pipe_sys_info[`DECINFO_SYS_NOP];
-    assign sys_op_mret_o   = inst_valid && pipe_sys_info[`DECINFO_SYS_MRET];
-    assign sys_op_ecall_o  = inst_valid && pipe_sys_info[`DECINFO_SYS_ECALL];
-    assign sys_op_ebreak_o = inst_valid && pipe_sys_info[`DECINFO_SYS_EBREAK];
-    assign sys_op_fence_o  = inst_valid && pipe_sys_info[`DECINFO_SYS_FENCE];
-    assign sys_op_dret_o   = inst_valid && pipe_sys_info[`DECINFO_SYS_DRET];
+    wire req_div_dnxt = ctrl_clear ? 1'b0 : req_div_i;
+    wire req_div;
+    gnrl_dfflr #(1) req_div_ff (
+        clk,
+        rst_n,
+        reg_update_en,
+        req_div_dnxt,
+        req_div
+    );
+    assign req_div_o = req_div;
+
+    wire [3:0] div_ctrl_dnxt =
+        {div_op_div_i, div_op_divu_i, div_op_rem_i, div_op_remu_i};
+    wire [3:0] div_ctrl;
+    gnrl_dffl #(4) div_ctrl_ff (
+        clk,
+        reg_update_en,
+        div_ctrl_dnxt,
+        div_ctrl
+    );
+    assign {div_op_div_o, div_op_divu_o, div_op_rem_o,
+            div_op_remu_o} = div_ctrl;
+
+    wire req_csr_dnxt = ctrl_clear ? 1'b0 : req_csr_i;
+    wire req_csr;
+    gnrl_dfflr #(1) req_csr_ff (
+        clk,
+        rst_n,
+        reg_update_en,
+        req_csr_dnxt,
+        req_csr
+    );
+    assign req_csr_o = req_csr;
+
+    wire [2:0] csr_ctrl_dnxt = {csr_csrrw_i, csr_csrrs_i, csr_csrrc_i};
+    wire [2:0] csr_ctrl;
+    gnrl_dffl #(3) csr_ctrl_ff (
+        clk,
+        reg_update_en,
+        csr_ctrl_dnxt,
+        csr_ctrl
+    );
+    assign {csr_csrrw_o, csr_csrrs_o, csr_csrrc_o} = csr_ctrl;
+
+    wire [`BUS_ADDR_WIDTH-1:0] csr_addr_dnxt = csr_addr_i;
+    wire [`BUS_ADDR_WIDTH-1:0] csr_addr;
+    gnrl_dffl #(`BUS_ADDR_WIDTH) csr_addr_ff (
+        clk,
+        reg_update_en,
+        csr_addr_dnxt,
+        csr_addr
+    );
+    assign csr_addr_o = csr_addr;
+
+    wire req_mem_dnxt = ctrl_clear ? 1'b0 : req_mem_i;
+    wire req_mem;
+    gnrl_dfflr #(1) req_mem_ff (
+        clk,
+        rst_n,
+        reg_update_en,
+        req_mem_dnxt,
+        req_mem
+    );
+    assign req_mem_o = req_mem;
+
+    wire [12:0] mem_ctrl_dnxt =
+        {mem_op_lb_i, mem_op_lh_i, mem_op_lw_i, mem_op_lbu_i,
+         mem_op_lhu_i, mem_op_lwu_i, mem_op_ld_i, mem_op_load_i, mem_op_store_i,
+         mem_op_sb_i, mem_op_sh_i, mem_op_sw_i, mem_op_sd_i};
+    wire [12:0] mem_ctrl;
+    gnrl_dffl #(13) mem_ctrl_ff (
+        clk,
+        reg_update_en,
+        mem_ctrl_dnxt,
+        mem_ctrl
+    );
+    assign {mem_op_lb_o, mem_op_lh_o, mem_op_lw_o, mem_op_lbu_o,
+            mem_op_lhu_o, mem_op_lwu_o, mem_op_ld_o, mem_op_load_o,
+            mem_op_store_o, mem_op_sb_o, mem_op_sh_o, mem_op_sw_o,
+            mem_op_sd_o} = mem_ctrl;
+
+    wire [5:0] sys_ctrl_dnxt = ctrl_clear ? 6'b0 :
+        {sys_op_nop_i, sys_op_mret_i, sys_op_ecall_i, sys_op_ebreak_i,
+         sys_op_fence_i, sys_op_dret_i};
+    wire [5:0] sys_ctrl;
+    gnrl_dfflr #(6) sys_ctrl_ff (
+        clk,
+        rst_n,
+        reg_update_en,
+        sys_ctrl_dnxt,
+        sys_ctrl
+    );
+    assign {sys_op_nop_o, sys_op_mret_o, sys_op_ecall_o, sys_op_ebreak_o,
+            sys_op_fence_o, sys_op_dret_o} = sys_ctrl;
 
     // EXU-local bypass control. Data stays inside EXU; dispatch only carries
     // these one-bit selects through the pipe.
-    wire [5:0] pass_ctrl_dnxt = flush_en ?
-        6'b0 :
-        {mem_pass_op2_i, mem_pass_op1_i, mul_pass_op2_i, mul_pass_op1_i,
+    wire [15:0] pass_ctrl_dnxt =
+        {alu_result_bank_i,
+         mul_bypass_bank_op2_i, mul_bypass_bank_op1_i,
+         mul_bypass_op2_i, mul_bypass_op1_i,
+         lsu_bypass_bank_op2_i, lsu_bypass_bank_op1_i,
+         lsu_bypass_op2_i, lsu_bypass_op1_i,
+         alu_bypass_bank_op2_i, alu_bypass_bank_op1_i,
+         mem_pass_op2_i, mul_pass_op2_i, mul_pass_op1_i,
          alu_pass_op2_i, alu_pass_op1_i};
-    wire [5:0] pass_ctrl;
-    gnrl_dfflr #(6) pass_ctrl_ff (
+    wire [15:0] pass_ctrl;
+    gnrl_dffl #(16) pass_ctrl_ff (
         clk,
-        rst_n,
         reg_update_en,
         pass_ctrl_dnxt,
         pass_ctrl
@@ -702,8 +830,17 @@ module dispatch_pipe (
     assign mul_pass_op2_o = pass_ctrl[3];
     assign div_pass_op1_o = 1'b0;
     assign div_pass_op2_o = 1'b0;
-    assign csr_pass_op1_o = 1'b0;
-    assign mem_pass_op1_o = pass_ctrl[4];
-    assign mem_pass_op2_o = pass_ctrl[5];
+    assign mem_pass_op2_o = pass_ctrl[4];
+    assign alu_bypass_bank_op1_o = pass_ctrl[5];
+    assign alu_bypass_bank_op2_o = pass_ctrl[6];
+    assign lsu_bypass_op1_o = pass_ctrl[7];
+    assign lsu_bypass_op2_o = pass_ctrl[8];
+    assign lsu_bypass_bank_op1_o = pass_ctrl[9];
+    assign lsu_bypass_bank_op2_o = pass_ctrl[10];
+    assign mul_bypass_op1_o = pass_ctrl[11];
+    assign mul_bypass_op2_o = pass_ctrl[12];
+    assign mul_bypass_bank_op1_o = pass_ctrl[13];
+    assign mul_bypass_bank_op2_o = pass_ctrl[14];
+    assign alu_result_bank_o = pass_ctrl[15];
 
 endmodule

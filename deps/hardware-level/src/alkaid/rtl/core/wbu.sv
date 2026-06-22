@@ -91,6 +91,7 @@ module wbu (
     // === 使用FIFO模块实例化各种缓冲区 ===
     localparam int unsigned MUL_FIFO_DEPTH = 1;
     localparam int unsigned ALU_FIFO_DEPTH = 2;
+    localparam int unsigned WB_SLOT_COUNT = (1 << `COMMIT_ID_WIDTH);
 
     // MUL FIFO
     wire [`REG_DATA_WIDTH-1:0] mul_fifo_wdata;
@@ -148,6 +149,10 @@ module wbu (
 
     wire any_fifo_valid = !mul_fifo_empty || !alu_fifo_empty;
 
+    reg [WB_SLOT_COUNT-1:0] wb_slot_valid;
+    reg [WB_SLOT_COUNT-1:0] wb_slot_latest;
+    reg [`REG_ADDR_WIDTH-1:0] wb_slot_waddr [0:WB_SLOT_COUNT-1];
+
     // === ready信号修改为FIFO未满 ===
     assign mul_ready_o = !mul_fifo_full;
     assign alu_ready_o = !alu_fifo_full;
@@ -180,6 +185,7 @@ module wbu (
     logic [`REG_ADDR_WIDTH-1:0] reg_waddr_r;
     logic [`COMMIT_ID_WIDTH-1:0] commit_id_r;
     logic reg_we_r;
+    logic commit_valid_sel;
     wire commit_valid_r;
 
     always_comb begin
@@ -187,46 +193,82 @@ module wbu (
         reg_waddr_r = {`REG_ADDR_WIDTH{1'b0}};
         commit_id_r = {`COMMIT_ID_WIDTH{1'b0}};
         reg_we_r = 1'b0;
+        commit_valid_sel = 1'b0;
 
         if (lsu_active) begin
             reg_wdata_r = lsu_reg_wdata_i;
             reg_waddr_r = lsu_reg_waddr_i;
             commit_id_r = lsu_commit_id_i;
-            reg_we_r = 1'b1;
+            commit_valid_sel = 1'b1;
+            reg_we_r = wb_slot_latest[lsu_commit_id_i];
         end else if (mul_fifo_en) begin
             reg_wdata_r = mul_fifo_wdata;
             reg_waddr_r = mul_fifo_waddr;
             commit_id_r = mul_fifo_commit_id;
-            reg_we_r = 1'b1;
+            commit_valid_sel = 1'b1;
+            reg_we_r = wb_slot_latest[mul_fifo_commit_id];
         end else if (alu_fifo_en) begin
             reg_wdata_r = alu_fifo_wdata;
             reg_waddr_r = alu_fifo_waddr;
             commit_id_r = alu_fifo_commit_id;
-            reg_we_r = 1'b1;
+            commit_valid_sel = 1'b1;
+            reg_we_r = wb_slot_latest[alu_fifo_commit_id];
         end else if (mul_en) begin
             reg_wdata_r = mul_reg_wdata_i;
             reg_waddr_r = mul_reg_waddr_i;
             commit_id_r = mul_commit_id_i;
-            reg_we_r = 1'b1;
+            commit_valid_sel = 1'b1;
+            reg_we_r = wb_slot_latest[mul_commit_id_i];
         end else if (div_en) begin
             reg_wdata_r = div_reg_wdata_i;
             reg_waddr_r = div_reg_waddr_i;
             commit_id_r = div_commit_id_i;
-            reg_we_r = 1'b1;
+            commit_valid_sel = 1'b1;
+            reg_we_r = wb_slot_latest[div_commit_id_i];
         end else if (alu_en) begin
             reg_wdata_r = alu_reg_wdata_i;
             reg_waddr_r = alu_reg_waddr_i;
             commit_id_r = alu_commit_id_i;
-            reg_we_r = 1'b1;
+            commit_valid_sel = 1'b1;
+            reg_we_r = wb_slot_latest[alu_commit_id_i];
         end else if (csr_en) begin
             reg_wdata_r = csr_reg_wdata_i;
             reg_waddr_r = csr_reg_waddr_i;
             commit_id_r = csr_commit_id_i;
-            reg_we_r = 1'b1;
+            commit_valid_sel = 1'b1;
+            reg_we_r = wb_slot_latest[csr_commit_id_i];
         end
     end
 
-    assign commit_valid_r = reg_we_r;
+    assign commit_valid_r = commit_valid_sel;
+
+    integer wb_slot_i;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            wb_slot_valid <= {WB_SLOT_COUNT{1'b0}};
+            wb_slot_latest <= {WB_SLOT_COUNT{1'b0}};
+            for (wb_slot_i = 0; wb_slot_i < WB_SLOT_COUNT; wb_slot_i = wb_slot_i + 1) begin
+                wb_slot_waddr[wb_slot_i] <= {`REG_ADDR_WIDTH{1'b0}};
+            end
+        end else begin
+            if (commit_valid_r) begin
+                wb_slot_valid[commit_id_r] <= 1'b0;
+                wb_slot_latest[commit_id_r] <= 1'b0;
+            end
+
+            if (alloc_valid_i && (alloc_waddr_i != `ZeroReg)) begin
+                for (wb_slot_i = 0; wb_slot_i < WB_SLOT_COUNT; wb_slot_i = wb_slot_i + 1) begin
+                    if (wb_slot_valid[wb_slot_i] &&
+                        (wb_slot_waddr[wb_slot_i] == alloc_waddr_i)) begin
+                        wb_slot_latest[wb_slot_i] <= 1'b0;
+                    end
+                end
+                wb_slot_valid[alloc_commit_id_i] <= 1'b1;
+                wb_slot_latest[alloc_commit_id_i] <= 1'b1;
+                wb_slot_waddr[alloc_commit_id_i] <= alloc_waddr_i;
+            end
+        end
+    end
 
 // synthesis translate_off
 `ifndef SYNTHESIS

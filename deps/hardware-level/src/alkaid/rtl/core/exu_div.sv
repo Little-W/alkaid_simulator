@@ -34,10 +34,6 @@ module exu_div (
     input wire [ `REG_ADDR_WIDTH-1:0] reg_waddr_i,
     input wire [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,
     input wire [ `REG_DATA_WIDTH-1:0] reg2_rdata_i,
-    // 旁路输入和选择信号
-    input wire [ `REG_DATA_WIDTH-1:0] alu_result_bypass_i,
-    input wire                        div_pass_op1_i,
-    input wire                        div_pass_op2_i,
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
 
     // 译码输入
@@ -83,33 +79,26 @@ module exu_div (
     wire div_available = !div_busy && !div_result_pending;
     wire div_wb_accept = div_valid && wb_ready;
 
-    // 旁路mux
-    wire [`REG_DATA_WIDTH-1:0] reg1_rdata_mux =
-        div_pass_op1_i ? alu_result_bypass_i : reg1_rdata_i;
-    wire [`REG_DATA_WIDTH-1:0] reg2_rdata_mux =
-        div_pass_op2_i ? alu_result_bypass_i : reg2_rdata_i;
     wire [3:0] div_op_mux_data = {div_op_remu_i, div_op_rem_i, div_op_divu_i, div_op_div_i};
 
     assign div_op_mux = div_op_mux_data;
-    assign div_dividend = reg1_rdata_mux;
-    assign div_divisor  = reg2_rdata_mux;
+    assign div_dividend = reg1_rdata_i;
+    assign div_divisor  = reg2_rdata_i;
 
     // 保存除法器写回地址和commit_id
-    gnrl_dfflr #(
+    gnrl_dffl #(
         .DW(`REG_ADDR_WIDTH)
-    ) saved_div_waddr_dfflr (
+    ) saved_div_waddr_dffl (
         .clk  (clk),
-        .rst_n(rst_n),
         .lden (div_start),
         .dnxt (reg_waddr_i),
         .qout (saved_div_waddr)
     );
 
-    gnrl_dfflr #(
+    gnrl_dffl #(
         .DW(`COMMIT_ID_WIDTH)
-    ) saved_div_commit_id_dfflr (
+    ) saved_div_commit_id_dffl (
         .clk  (clk),
-        .rst_n(rst_n),
         .lden (div_start),
         .dnxt (commit_id_i),
         .qout (saved_div_commit_id)

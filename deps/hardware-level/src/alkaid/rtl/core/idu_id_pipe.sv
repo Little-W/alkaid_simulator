@@ -41,6 +41,8 @@ module idu_id_pipe (
     input wire [`DECINFO_WIDTH-1:0] dec_info_bus_i,
     input wire [`REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire is_pred_branch_i,  // 添加预测分支指令标志输入
+    input wire is_pred_jalr_i,
+    input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
     input wire inst_valid_i,  // 指令有效输入
     input wire illegal_inst_i,  // 非法指令输入
     input wire [`INST_DATA_WIDTH-1:0] inst_i,  // 指令内容输入
@@ -61,6 +63,8 @@ module idu_id_pipe (
     output wire [ `REG_DATA_WIDTH-1:0] dec_imm_o,         // 立即数
     output wire [    `DECINFO_WIDTH-1:0] dec_info_bus_o,    // 译码信息总线
     output wire                          is_pred_branch_o,  // 添加预测分支指令标志输出
+    output wire                          is_pred_jalr_o,
+    output wire [  `INST_ADDR_WIDTH-1:0] pred_target_o,
     output wire                          inst_valid_o,      // 指令有效输出
     output wire                          illegal_inst_o,    // 非法指令输出
     output wire [  `INST_DATA_WIDTH-1:0] inst_o,            // 指令内容输出
@@ -75,9 +79,8 @@ module idu_id_pipe (
 
     wire [`INST_ADDR_WIDTH-1:0] inst_addr_dnxt = inst_addr_i;
     wire [`INST_ADDR_WIDTH-1:0] inst_addr;
-    gnrl_dfflr #(`INST_ADDR_WIDTH) inst_addr_ff (
+    gnrl_dffl #(`INST_ADDR_WIDTH) inst_addr_ff (
         clk,
-        rst_n,
         reg_update_en,
         inst_addr_dnxt,
         inst_addr
@@ -97,9 +100,8 @@ module idu_id_pipe (
 
     wire [`REG_ADDR_WIDTH-1:0] reg_waddr_dnxt = reg_waddr_i;
     wire [`REG_ADDR_WIDTH-1:0] reg_waddr;
-    gnrl_dfflr #(`REG_ADDR_WIDTH) reg_waddr_ff (
+    gnrl_dffl #(`REG_ADDR_WIDTH) reg_waddr_ff (
         clk,
-        rst_n,
         reg_update_en,
         reg_waddr_dnxt,
         reg_waddr
@@ -109,9 +111,8 @@ module idu_id_pipe (
     // 传递寄存器地址而非数据
     wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_dnxt = reg1_raddr_i;
     wire [`REG_ADDR_WIDTH-1:0] reg1_raddr;
-    gnrl_dfflr #(`REG_ADDR_WIDTH) reg1_raddr_ff (
+    gnrl_dffl #(`REG_ADDR_WIDTH) reg1_raddr_ff (
         clk,
-        rst_n,
         reg_update_en,
         reg1_raddr_dnxt,
         reg1_raddr
@@ -120,9 +121,8 @@ module idu_id_pipe (
 
     wire [`REG_ADDR_WIDTH-1:0] reg2_raddr_dnxt = reg2_raddr_i;
     wire [`REG_ADDR_WIDTH-1:0] reg2_raddr;
-    gnrl_dfflr #(`REG_ADDR_WIDTH) reg2_raddr_ff (
+    gnrl_dffl #(`REG_ADDR_WIDTH) reg2_raddr_ff (
         clk,
-        rst_n,
         reg_update_en,
         reg2_raddr_dnxt,
         reg2_raddr
@@ -142,9 +142,8 @@ module idu_id_pipe (
 
     wire [`BUS_ADDR_WIDTH-1:0] csr_waddr_dnxt = csr_waddr_i;
     wire [`BUS_ADDR_WIDTH-1:0] csr_waddr;
-    gnrl_dfflr #(`BUS_ADDR_WIDTH) csr_waddr_ff (
+    gnrl_dffl #(`BUS_ADDR_WIDTH) csr_waddr_ff (
         clk,
-        rst_n,
         reg_update_en,
         csr_waddr_dnxt,
         csr_waddr
@@ -154,9 +153,8 @@ module idu_id_pipe (
     // 传递CSR读地址
     wire [`BUS_ADDR_WIDTH-1:0] csr_raddr_dnxt = csr_raddr_i;
     wire [`BUS_ADDR_WIDTH-1:0] csr_raddr;
-    gnrl_dfflr #(`BUS_ADDR_WIDTH) csr_raddr_ff (
+    gnrl_dffl #(`BUS_ADDR_WIDTH) csr_raddr_ff (
         clk,
-        rst_n,
         reg_update_en,
         csr_raddr_dnxt,
         csr_raddr
@@ -166,9 +164,8 @@ module idu_id_pipe (
     // 译码信息总线传递
     wire [`DECINFO_WIDTH-1:0] dec_info_bus_dnxt = dec_info_bus_i;
     wire [`DECINFO_WIDTH-1:0] dec_info_bus;
-    gnrl_dfflr #(`DECINFO_WIDTH) dec_info_bus_ff (
+    gnrl_dffl #(`DECINFO_WIDTH) dec_info_bus_ff (
         clk,
-        rst_n,
         reg_update_en,
         dec_info_bus_dnxt,
         dec_info_bus
@@ -178,9 +175,8 @@ module idu_id_pipe (
     // 立即数传递
     wire [`REG_DATA_WIDTH-1:0] dec_imm_dnxt = dec_imm_i;
     wire [`REG_DATA_WIDTH-1:0] dec_imm;
-    gnrl_dfflr #(`REG_DATA_WIDTH) dec_imm_ff (
+    gnrl_dffl #(`REG_DATA_WIDTH) dec_imm_ff (
         clk,
-        rst_n,
         reg_update_en,
         dec_imm_dnxt,
         dec_imm
@@ -198,6 +194,27 @@ module idu_id_pipe (
         is_pred_branch
     );
     assign is_pred_branch_o = is_pred_branch;
+
+    wire is_pred_jalr_dnxt = flush_en ? 1'b0 : is_pred_jalr_i;
+    wire is_pred_jalr;
+    gnrl_dfflr #(1) is_pred_jalr_ff (
+        clk,
+        rst_n,
+        reg_update_en,
+        is_pred_jalr_dnxt,
+        is_pred_jalr
+    );
+    assign is_pred_jalr_o = is_pred_jalr;
+
+    wire [`INST_ADDR_WIDTH-1:0] pred_target_dnxt = pred_target_i;
+    wire [`INST_ADDR_WIDTH-1:0] pred_target;
+    gnrl_dffl #(`INST_ADDR_WIDTH) pred_target_ff (
+        clk,
+        reg_update_en,
+        pred_target_dnxt,
+        pred_target
+    );
+    assign pred_target_o = pred_target;
 
     // 指令有效信号传递
     wire inst_valid_dnxt = flush_en ? 1'b0 : inst_valid_i;
@@ -226,9 +243,8 @@ module idu_id_pipe (
     // 指令内容传递
     wire [`INST_DATA_WIDTH-1:0] inst_dnxt = inst_i;
     wire [`INST_DATA_WIDTH-1:0] inst;
-    gnrl_dfflr #(`INST_DATA_WIDTH) inst_ff (
+    gnrl_dffl #(`INST_DATA_WIDTH) inst_ff (
         clk,
-        rst_n,
         reg_update_en,
         inst_dnxt,
         inst
@@ -262,9 +278,8 @@ module idu_id_pipe (
     // ex_info_bus流水传递
     wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_dnxt = ex_info_bus_i;
     wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_q;
-    gnrl_dfflr #(`EX_INFO_BUS_WIDTH) ex_info_bus_ff (
+    gnrl_dffl #(`EX_INFO_BUS_WIDTH) ex_info_bus_ff (
         clk,
-        rst_n,
         reg_update_en,
         ex_info_bus_dnxt,
         ex_info_bus_q

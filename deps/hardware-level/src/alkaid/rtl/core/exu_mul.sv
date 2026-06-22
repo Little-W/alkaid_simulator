@@ -35,7 +35,8 @@ module exu_mul (
     input wire [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,
     input wire [ `REG_DATA_WIDTH-1:0] reg2_rdata_i,
     // 旁路输入和选择信号
-    input wire [ `REG_DATA_WIDTH-1:0] alu_result_bypass_i,
+    input wire [ `REG_DATA_WIDTH-1:0] alu_result_bypass_op1_i,
+    input wire [ `REG_DATA_WIDTH-1:0] alu_result_bypass_op2_i,
     input wire                        mul_pass_op1_i,
     input wire                        mul_pass_op2_i,
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
@@ -88,9 +89,9 @@ module exu_mul (
     wire use_buffer = buffer_req_valid;
     // 旁路mux
     wire [`REG_DATA_WIDTH-1:0] current_reg1_rdata_mux =
-        mul_pass_op1_i ? alu_result_bypass_i : reg1_rdata_i;
+        mul_pass_op1_i ? alu_result_bypass_op1_i : reg1_rdata_i;
     wire [`REG_DATA_WIDTH-1:0] current_reg2_rdata_mux =
-        mul_pass_op2_i ? alu_result_bypass_i : reg2_rdata_i;
+        mul_pass_op2_i ? alu_result_bypass_op2_i : reg2_rdata_i;
     wire [`REG_DATA_WIDTH-1:0] reg1_rdata_mux =
         use_buffer ? multiplicand_buffer : current_reg1_rdata_mux;
     wire [`REG_DATA_WIDTH-1:0] reg2_rdata_mux =

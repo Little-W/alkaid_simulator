@@ -41,12 +41,16 @@ module inst_reserve_stack #(
     input wire [`INST_DATA_WIDTH-1:0] inst_i,            // 指令内容
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,       // 指令地址
     input wire                        is_pred_branch_i,  // 预测分支指令标志
+    input wire                        is_pred_jalr_i,
+    input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
     input wire                        inst_valid_i,      // 指令有效
 
     // 输出信号组
     output wire [`INST_DATA_WIDTH-1:0] inst_o,
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,
     output wire                        is_pred_branch_o,
+    output wire                        is_pred_jalr_o,
+    output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
     output wire                        inst_valid_o
 );
 
@@ -64,7 +68,6 @@ module inst_reserve_stack #(
     // 推入和弹出条件
     wire                          push_en = inst_valid_i && (push_req_i || !fifo_empty);
     wire                          pop_en = !fifo_empty && !fifo_stall_i;
-
     // FIFO操作控制
     wire [                   1:0] fifo_op = {push_en && !fifo_full, pop_en};
 
@@ -73,29 +76,36 @@ module inst_reserve_stack #(
         logic [`INST_DATA_WIDTH-1:0] inst;
         logic [`INST_ADDR_WIDTH-1:0] inst_addr;
         logic                        is_pred_branch;
+        logic                        is_pred_jalr;
+        logic [`INST_ADDR_WIDTH-1:0] pred_target;
         logic                        inst_valid;
     } fifo_data_t;
 
     // FIFO存储器
-    fifo_data_t fifo_mem   [FIFO_DEPTH-1:0];
+    localparam int FIFO_DATA_WIDTH = $bits(fifo_data_t);
+    (* ram_style = "distributed" *) reg [FIFO_DATA_WIDTH-1:0] fifo_mem [0:FIFO_DEPTH-1];
 
     // 输入数据打包
     fifo_data_t input_data;
     assign input_data.inst           = inst_i;
     assign input_data.inst_addr      = inst_addr_i;
     assign input_data.is_pred_branch = is_pred_branch_i;
+    assign input_data.is_pred_jalr   = is_pred_jalr_i;
+    assign input_data.pred_target    = pred_target_i;
     assign input_data.inst_valid     = inst_valid_i;
 
     // FIFO输出数据
     fifo_data_t output_data;
 
     // 输出逻辑：FIFO为空时直连输入，否则输出FIFO数据
-    assign output_data      = fifo_empty ? input_data : fifo_mem[rd_ptr];
+    assign output_data      = fifo_empty ? input_data : fifo_data_t'(fifo_mem[rd_ptr]);
 
     // 解包输出数据
     assign inst_o           = output_data.inst;
     assign inst_addr_o      = output_data.inst_addr;
     assign is_pred_branch_o = output_data.is_pred_branch;
+    assign is_pred_jalr_o   = output_data.is_pred_jalr;
+    assign pred_target_o    = output_data.pred_target;
     assign inst_valid_o     = output_data.inst_valid;
 
     // FIFO满状态输出

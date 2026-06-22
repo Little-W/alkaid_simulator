@@ -71,10 +71,6 @@ module exu_lsu #(
     // 寄存器写回接口
     output wire [`REG_DATA_WIDTH-1:0] reg_wdata_o,
     output wire                       reg_we_o,
-    output wire                       forward_valid_o,
-    output wire                       wait_forward_valid_o,
-    output wire                       load_bypass_next_valid_o,
-    output wire [`COMMIT_ID_WIDTH-1:0] load_bypass_next_commit_id_o,
     output wire [`REG_ADDR_WIDTH-1:0] reg_waddr_o,
 
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,
@@ -107,7 +103,6 @@ module exu_lsu #(
     input  wire [ C_M_AXI_DATA_WIDTH-1:0] M_AXI_RDATA,
     input  wire [                   1:0] M_AXI_RRESP,
     input  wire                          M_AXI_RVALID,
-    input  wire                          M_AXI_DMEM_RVALID,
     output wire                          M_AXI_RREADY
 );
     // 内部信号定义
@@ -192,15 +187,15 @@ module exu_lsu #(
                                   ((effective_mem_op_load_i && M_AXI_ARVALID && M_AXI_ARREADY) ||
                                    (effective_mem_op_store_i && M_AXI_AWVALID && M_AXI_AWREADY));
 
-    // 推入条件：所有指令都按32位指令处理
-    wire should_push_input_fifo = req_mem_i && !int_assert_i && input_fifo_wr_allow &&
-                                  (!input_request_accepted || !input_fifo_empty);
+    // MEM请求出现时先写入输入FIFO；若FIFO为空且本拍已被AXI接受，则同拍弹出，
+    // 保持直通语义，同时避免FIFO写CE经过AXI ready/IFU/BRU长组合路径。
+    wire should_push_input_fifo = req_mem_i && !int_assert_i && input_fifo_wr_allow;
 
     // 输入FIFO写入使能
     assign input_fifo_wr_en = should_push_input_fifo;
 
-    // 输入FIFO读取使能 - 当FIFO非空且能够处理请求时
-    assign input_fifo_rd_en = input_fifo_rd_allow && input_request_accepted;
+    // 输入FIFO读取使能 - FIFO为空时允许push+pop丢弃已直通接受的当前请求
+    assign input_fifo_rd_en = (input_fifo_rd_allow || input_fifo_wr_en) && input_request_accepted;
 
     // 输入FIFO操作码生成
     assign input_fifo_op    = {input_fifo_wr_en, input_fifo_rd_en};
@@ -304,21 +299,6 @@ module exu_lsu #(
 
     // 读FIFO写入使能 - 当地址握手成功但数据未同时到达时，添加保护机制
     wire queued_read_response = M_AXI_RVALID & axi_rready & read_fifo_rd_allow;
-    wire queued_dmem_response = M_AXI_DMEM_RVALID & axi_rready & read_fifo_rd_allow;
-    wire lsu_forward_valid = queued_dmem_response;
-    wire lsu_wait_forward_valid = queued_dmem_response;
-    assign effective_addr_is_dmem =
-        (effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
-         DTCM_BASE_ADDR_L[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH]);
-    wire read_fifo_empty_after_response =
-        read_fifo_empty ||
-        (queued_read_response &&
-         (read_fifo_count == {{(FIFO_CNT_WIDTH-1){1'b0}}, 1'b1}));
-    assign load_bypass_next_valid_o =
-        read_req_valid && M_AXI_ARVALID && M_AXI_ARREADY &&
-        read_fifo_empty_after_response && effective_addr_is_dmem;
-    assign load_bypass_next_commit_id_o = effective_commit_id_i;
-
     assign read_fifo_wr_en = (M_AXI_ARVALID & M_AXI_ARREADY) &
                              (~(M_AXI_RVALID | read_fifo_full) | read_fifo_rd_allow) &
                              read_fifo_wr_allow;
@@ -405,6 +385,150 @@ module exu_lsu #(
             default:       current_reg_wdata = `ZeroWord;
         endcase
     end
+
+// synthesis translate_off
+`ifndef SYNTHESIS
+    reg lsu_dbg;
+    reg [31:0] perf_cycle;
+    reg [31:0] perf_read_req_cycle;
+    reg [31:0] perf_read_req_block_store;
+    reg [31:0] perf_read_req_block_read_full;
+    reg [31:0] perf_read_req_wait_ready;
+    reg [31:0] perf_read_latency_1;
+    reg [31:0] perf_read_latency_2;
+    reg [31:0] perf_read_latency_3;
+    reg [31:0] perf_read_latency_4;
+    reg [31:0] perf_read_latency_5p;
+    reg [31:0] perf_write_resp_pending_cycle;
+    reg [31:0] perf_write_fifo_nonempty_cycle;
+    reg [31:0] perf_read_block_store_same_word;
+    reg [31:0] perf_read_block_store_diff_word;
+    reg [31:0] perf_store_pending_overflow;
+    reg [31:0] perf_read_issue_cycle[0:FIFO_DEPTH-1];
+    reg perf_store_pending_valid[0:15];
+    reg [C_M_AXI_ADDR_WIDTH-1:0] perf_store_pending_addr[0:15];
+    reg [3:0] perf_store_pending_wr_ptr;
+    reg [3:0] perf_store_pending_rd_ptr;
+    logic perf_pending_store_same_word;
+    wire [31:0] perf_read_latency_now =
+        perf_cycle - perf_read_issue_cycle[read_fifo_rd_ptr];
+
+    always_comb begin
+        perf_pending_store_same_word = 1'b0;
+        for (int perf_store_i = 0; perf_store_i < 16; perf_store_i++) begin
+            if (perf_store_pending_valid[perf_store_i] &&
+                (perf_store_pending_addr[perf_store_i]
+                 [C_M_AXI_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH] ==
+                 effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH])) begin
+                perf_pending_store_same_word = 1'b1;
+            end
+        end
+    end
+
+    initial lsu_dbg = $test$plusargs("lsu_dbg");
+
+    always_ff @(posedge clk) begin
+        if (lsu_dbg && read_req_valid && M_AXI_ARVALID && M_AXI_ARREADY) begin
+            $display("LSU_DBG AR  t=%0t addr=0x%08x idx=%0d rd=x%0d cid=%0d load_type=%0d fifo_wr=%0d fifo_rd=%0d fifo_cnt=%0d",
+                     $time, effective_mem_addr_i, mem_addr_index, effective_rd_addr_i,
+                     effective_commit_id_i, effective_load_type_i, read_fifo_wr_ptr,
+                     read_fifo_rd_ptr, read_fifo_count);
+        end
+        if (lsu_dbg && queued_read_response) begin
+            $display("LSU_DBG R   t=%0t idx=%0d rd=x%0d cid=%0d load_type=%0d rdata=0x%08x reg=0x%08x fifo_wr=%0d fifo_rd=%0d fifo_cnt=%0d",
+                     $time, curr_mem_addr_index, curr_rd_addr, curr_commit_id,
+                     curr_load_type, M_AXI_RDATA, current_reg_wdata,
+                     read_fifo_wr_ptr, read_fifo_rd_ptr,
+                     read_fifo_count);
+        end
+    end
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            perf_cycle <= 32'd0;
+            perf_read_req_cycle <= 32'd0;
+            perf_read_req_block_store <= 32'd0;
+            perf_read_req_block_read_full <= 32'd0;
+            perf_read_req_wait_ready <= 32'd0;
+            perf_read_latency_1 <= 32'd0;
+            perf_read_latency_2 <= 32'd0;
+            perf_read_latency_3 <= 32'd0;
+            perf_read_latency_4 <= 32'd0;
+            perf_read_latency_5p <= 32'd0;
+            perf_write_resp_pending_cycle <= 32'd0;
+            perf_write_fifo_nonempty_cycle <= 32'd0;
+            perf_read_block_store_same_word <= 32'd0;
+            perf_read_block_store_diff_word <= 32'd0;
+            perf_store_pending_overflow <= 32'd0;
+            perf_store_pending_wr_ptr <= 4'd0;
+            perf_store_pending_rd_ptr <= 4'd0;
+            for (int perf_i = 0; perf_i < FIFO_DEPTH; perf_i++) begin
+                perf_read_issue_cycle[perf_i] <= 32'd0;
+            end
+            for (int perf_store_i = 0; perf_store_i < 16; perf_store_i++) begin
+                perf_store_pending_valid[perf_store_i] <= 1'b0;
+                perf_store_pending_addr[perf_store_i] <= {C_M_AXI_ADDR_WIDTH{1'b0}};
+            end
+        end else begin
+            perf_cycle <= perf_cycle + 32'd1;
+            if (read_req_valid) begin
+                perf_read_req_cycle <= perf_read_req_cycle + 32'd1;
+                if (read_fifo_full) begin
+                    perf_read_req_block_read_full <=
+                        perf_read_req_block_read_full + 32'd1;
+                end
+                if (!read_after_write_clear) begin
+                    perf_read_req_block_store <=
+                        perf_read_req_block_store + 32'd1;
+                    if (perf_pending_store_same_word) begin
+                        perf_read_block_store_same_word <=
+                            perf_read_block_store_same_word + 32'd1;
+                    end else begin
+                        perf_read_block_store_diff_word <=
+                            perf_read_block_store_diff_word + 32'd1;
+                    end
+                end
+                if (M_AXI_ARVALID && !M_AXI_ARREADY) begin
+                    perf_read_req_wait_ready <=
+                        perf_read_req_wait_ready + 32'd1;
+                end
+            end
+            if (write_resp_pending) begin
+                perf_write_resp_pending_cycle <=
+                    perf_write_resp_pending_cycle + 32'd1;
+            end
+            if (!write_fifo_empty) begin
+                perf_write_fifo_nonempty_cycle <=
+                    perf_write_fifo_nonempty_cycle + 32'd1;
+            end
+            if (M_AXI_ARVALID && M_AXI_ARREADY) begin
+                perf_read_issue_cycle[read_fifo_wr_ptr] <= perf_cycle;
+            end
+            if (queued_read_response) begin
+                unique case (perf_read_latency_now)
+                    32'd0, 32'd1: perf_read_latency_1 <= perf_read_latency_1 + 32'd1;
+                    32'd2:       perf_read_latency_2 <= perf_read_latency_2 + 32'd1;
+                    32'd3:       perf_read_latency_3 <= perf_read_latency_3 + 32'd1;
+                    32'd4:       perf_read_latency_4 <= perf_read_latency_4 + 32'd1;
+                    default:     perf_read_latency_5p <= perf_read_latency_5p + 32'd1;
+                endcase
+            end
+            if (write_resp_fire) begin
+                perf_store_pending_valid[perf_store_pending_rd_ptr] <= 1'b0;
+                perf_store_pending_rd_ptr <= perf_store_pending_rd_ptr + 4'd1;
+            end
+            if (write_addr_fire) begin
+                if (perf_store_pending_valid[perf_store_pending_wr_ptr]) begin
+                    perf_store_pending_overflow <= perf_store_pending_overflow + 32'd1;
+                end
+                perf_store_pending_valid[perf_store_pending_wr_ptr] <= 1'b1;
+                perf_store_pending_addr[perf_store_pending_wr_ptr] <= effective_mem_addr_i;
+                perf_store_pending_wr_ptr <= perf_store_pending_wr_ptr + 4'd1;
+            end
+        end
+    end
+`endif
+// synthesis translate_on
 
     // 从FIFO获取或直接使用的写数据 - 使用effective信号
     wire [`REG_DATA_WIDTH-1:0] mem_wdata_out = !write_fifo_empty ? write_fifo_data[write_fifo_rd_ptr] : effective_mem_wdata_i;
@@ -615,8 +739,6 @@ module exu_lsu #(
 
     // 寄存器写回信号 - 直接使用组合逻辑连接，支持64位
     assign reg_we_o      = reg_write_valid_nxt;
-    assign forward_valid_o = lsu_forward_valid;
-    assign wait_forward_valid_o = lsu_wait_forward_valid;
     assign reg_wdata_o   = current_reg_wdata;
     assign reg_waddr_o   = curr_rd_addr;
     assign commit_id_o   = curr_commit_id;
