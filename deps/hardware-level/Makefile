@@ -221,9 +221,9 @@ else ifeq ($(ARCH),aarch64)
 		shell := $(shell mkdir -p ${SOFTWARE_TOOLS_DIR}/gcc && mv arm64-riscv-gnu-toolchain.tar.xz ${SOFTWARE_TOOLS_DIR}/gcc && cd ${SOFTWARE_TOOLS_DIR}/gcc && tar -xvf arm64-riscv-gnu-toolchain.tar.xz && rm arm64-riscv-gnu-toolchain.tar.xz)
 		else
 		shell := $(shell rm arm64-open_riscv-gnu-toolchain.tar.xz)
-		shell := $(shell wget https://bitbucket.org/little-w/e203_simulator/downloads/arm64-open_riscv-gnu-toolchain.tar.xz || rm arm64-open_riscv-gnu-toolchain.tar.xz)
+		shell := $(shell wget https://github.com/Little-W/riscv-gnu-toolchain/releases/download/2026.06.19/riscv-elf-ubuntu-22.04-gcc-nightly.tar.xz)
 		shell := $(shell rm -rf ${SOFTWARE_TOOLS_DIR}/gcc_open)
-		shell := $(shell mkdir -p ${SOFTWARE_TOOLS_DIR}/gcc_open && mv arm64-open_riscv-gnu-toolchain.tar.xz ${SOFTWARE_TOOLS_DIR}/gcc_open && cd ${SOFTWARE_TOOLS_DIR}/gcc_open && tar -xvf arm64-open_riscv-gnu-toolchain.tar.xz && rm arm64-open_riscv-gnu-toolchain.tar.xz)
+		shell := $(shell mkdir -p ${SOFTWARE_TOOLS_DIR}/gcc_open && mv arm64-open_riscv-gnu-toolchain.tar.xz ${SOFTWARE_TOOLS_DIR}/gcc_open && cd ${SOFTWARE_TOOLS_DIR}/gcc_open && tar -xvf arm64-open_riscv-gnu-toolchain.tar.xz && rm arm64-open_riscv-gnu-toolchain.tar.xz && mv riscv/* ${SOFTWARE_TOOLS_DIR}/gcc_open && rm -rf riscv)
 		endif
 	endif
 	ifeq ($(wildcard $(OPENOCD)),)
