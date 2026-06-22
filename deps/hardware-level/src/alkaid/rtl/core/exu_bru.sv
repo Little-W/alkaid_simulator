@@ -40,6 +40,7 @@ module exu_bru (
 
     input wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_i,
     input wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc_i,
+    input wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_i,
     input wire        op1_eq_op2_i,
     input wire        op1_ge_op2_signed_i,
     input wire        op1_ge_op2_unsigned_i,
@@ -52,6 +53,9 @@ module exu_bru (
     // 跳转输出
     output wire                        jump_flag_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_addr_o,
+    output wire                        bp_update_valid_o,
+    output wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_o,
+    output wire                        bp_update_taken_o,
     // 非对齐跳转信号
     output wire                        misaligned_fetch_o
 );
@@ -86,6 +90,14 @@ module exu_bru (
     // 跳转地址选择逻辑
     assign jump_addr_o = (sys_op_fence_i || pred_rollback) ? bjp_next_pc_i :
                          (bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i);
+
+    wire cond_branch = req_bjp_i & (
+        bjp_op_beq_i | bjp_op_bne_i | bjp_op_blt_i |
+        bjp_op_bltu_i | bjp_op_bge_i | bjp_op_bgeu_i
+    );
+    assign bp_update_valid_o = cond_branch & ~int_assert_i;
+    assign bp_update_pc_o = bp_update_pc_i;
+    assign bp_update_taken_o = branch_cond;
 
     // 非对齐跳转判断（跳转地址低2位非0）
     assign misaligned_fetch_o = ((jump_addr_o[1:0] != 2'b00) && (jump_flag || bjp_op_jal_i));

@@ -123,6 +123,9 @@ module core_top (
     wire exu_stall_flag_o;
     wire exu_jump_flag_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_jump_addr_o;
+    wire exu_bp_update_valid_o;
+    wire [`INST_ADDR_WIDTH-1:0] exu_bp_update_pc_o;
+    wire exu_bp_update_taken_o;
     wire [`REG_DATA_WIDTH-1:0] exu_csr_wdata_o;
     wire exu_csr_we_o;
     wire [`BUS_ADDR_WIDTH-1:0] exu_csr_waddr_o;
@@ -326,6 +329,9 @@ module core_top (
         .jump_flag_i      (ctrl_jump_flag_o),
         .jump_addr_i      (ctrl_jump_addr_o),
         .stall_flag_i     (ctrl_stall_flag_o),
+        .bp_update_valid_i(exu_bp_update_valid_o),
+        .bp_update_pc_i   (exu_bp_update_pc_o),
+        .bp_update_taken_i(exu_bp_update_taken_o),
         .inst_o           (if_inst_o),
         .inst_addr_o      (if_inst_addr_o),
         .read_resp_error_o(ifu_read_resp_error_o),
@@ -716,6 +722,9 @@ module core_top (
         .stall_flag_o(exu_stall_flag_o),
         .jump_flag_o (exu_jump_flag_o),
         .jump_addr_o (exu_jump_addr_o),
+        .bp_update_valid_o(exu_bp_update_valid_o),
+        .bp_update_pc_o   (exu_bp_update_pc_o),
+        .bp_update_taken_o(exu_bp_update_taken_o),
 
         // 系统操作信号输出
         .exu_op_ecall_o (exu_ecall_o),

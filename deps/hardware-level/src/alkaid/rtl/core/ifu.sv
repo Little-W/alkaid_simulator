@@ -34,6 +34,9 @@ module ifu (
     input wire                        jump_flag_i,  // 跳转标志
     input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,  // 跳转地址
     input wire [   `CU_BUS_WIDTH-1:0] stall_flag_i, // 流水线暂停标志
+    input wire                        bp_update_valid_i,
+    input wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_i,
+    input wire                        bp_update_taken_i,
 
     // 输出到ID阶段的信息
     output wire [`INST_DATA_WIDTH-1:0] inst_o,             // 指令内容
@@ -85,6 +88,9 @@ module ifu (
         .inst_valid_i    (inst_valid),     // 指令有效信号
         .pc_i            (inst_addr),      // 指令地址
         .any_stall_i     (stall_axi),      // 流水线暂停信号
+        .bp_update_valid_i(bp_update_valid_i),
+        .bp_update_pc_i   (bp_update_pc_i),
+        .bp_update_taken_i(bp_update_taken_i),
         .branch_taken_o  (branch_taken),   // 预测是否为分支
         .branch_addr_o   (branch_addr),    // 预测的分支地址
         .is_pred_branch_o(is_pred_branch)  // 当前指令是否为预测分支

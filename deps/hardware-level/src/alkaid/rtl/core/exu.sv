@@ -178,6 +178,9 @@ module exu (
     output wire                        stall_flag_o,
     output wire                        jump_flag_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_addr_o,
+    output wire                        bp_update_valid_o,
+    output wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_o,
+    output wire                        bp_update_taken_o,
 
     // 输出LSU未完成传输事务信号
     output wire mem_store_busy_o,
@@ -354,6 +357,7 @@ module exu (
         // 信号
         .bjp_adder_result_i   (bjp_adder_result_i),
         .bjp_next_pc_i        (bjp_next_pc_i),
+        .bp_update_pc_i       (inst_addr_i),
         .op1_eq_op2_i         (op1_eq_op2_i),
         .op1_ge_op2_signed_i  (op1_ge_op2_signed_i),
         .op1_ge_op2_unsigned_i(op1_ge_op2_unsigned_i),
@@ -362,6 +366,9 @@ module exu (
         .int_addr_i           (int_addr_i),
         .jump_flag_o          (bru_jump_flag),
         .jump_addr_o          (bru_jump_addr),
+        .bp_update_valid_o    (bp_update_valid_o),
+        .bp_update_pc_o       (bp_update_pc_o),
+        .bp_update_taken_o    (bp_update_taken_o),
         // 连接misaligned_fetch信号
         .misaligned_fetch_o   (misaligned_fetch_bru)
     );
