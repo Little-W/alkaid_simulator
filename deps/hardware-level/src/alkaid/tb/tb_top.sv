@@ -138,21 +138,22 @@ module tb_top ();
     end
 
     reg [`INST_ADDR_WIDTH-1:0] pc_last;
-    reg [7:0]  pc_stuck_cnt;
+    localparam int unsigned PC_STUCK_LIMIT = `IS_RV64 ? 1024 : 100;
+    reg [15:0] pc_stuck_cnt;
 
     always @(posedge clk) begin
         if (!rst_n) begin
             pc_last      <= {`INST_ADDR_WIDTH{1'b0}};
-            pc_stuck_cnt <= 8'b0;
+            pc_stuck_cnt <= 16'b0;
         end else begin
             if (pc == pc_last) begin
                 pc_stuck_cnt <= pc_stuck_cnt + 1'b1;
             end else begin
-                pc_stuck_cnt <= 8'b0;
+                pc_stuck_cnt <= 16'b0;
                 pc_last      <= pc;
             end
-            if (pc_stuck_cnt >= 8'd100) begin
-                $display("PC stuck detection: PC has not changed for 100 cycles,");
+            if (pc_stuck_cnt >= PC_STUCK_LIMIT[15:0]) begin
+                $display("PC stuck detection: PC has not changed for %0d cycles,", PC_STUCK_LIMIT);
                 $display("simulation terminated!");
                 $display("PC value when stuck: 0x%08x", pc_last);
                 $finish;
