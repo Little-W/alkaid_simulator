@@ -24,7 +24,7 @@
 
 `include "defines.svh"
 
-// 除法控制单元 - 管理一个除法器实例和一个等待缓冲
+// 除法控制单元 - 管理一个除法器实例
 module exu_div (
     input wire clk,
     input wire rst_n,
@@ -83,29 +83,12 @@ module exu_div (
     wire div_available = !div_busy && !div_result_pending;
     wire div_wb_accept = div_valid && wb_ready;
 
-    // Buffer寄存器定义
-    reg [`REG_ADDR_WIDTH-1:0] waddr_buffer;
-    reg [`REG_DATA_WIDTH-1:0] dividend_buffer;
-    reg [`REG_DATA_WIDTH-1:0] divisor_buffer;
-    reg [`COMMIT_ID_WIDTH-1:0] commit_id_buffer;
-    reg [3:0] div_op_buffer;  // 4位：div_op_remu_i, div_op_rem_i, div_op_divu_i, div_op_div_i
-    reg buffer_req_valid;
-
-    // Buffer数据选择
-    wire use_buffer = buffer_req_valid;
     // 旁路mux
-    wire [`REG_DATA_WIDTH-1:0] reg1_rdata_pre_mux = use_buffer ? dividend_buffer : reg1_rdata_i;
-    wire [`REG_DATA_WIDTH-1:0] reg2_rdata_pre_mux = use_buffer ? divisor_buffer : reg2_rdata_i;
     wire [`REG_DATA_WIDTH-1:0] reg1_rdata_mux =
-        div_pass_op1_i ? alu_result_bypass_i : reg1_rdata_pre_mux;
+        div_pass_op1_i ? alu_result_bypass_i : reg1_rdata_i;
     wire [`REG_DATA_WIDTH-1:0] reg2_rdata_mux =
-        div_pass_op2_i ? alu_result_bypass_i : reg2_rdata_pre_mux;
-    wire [`REG_ADDR_WIDTH-1:0] reg_waddr_mux = use_buffer ? waddr_buffer : reg_waddr_i;
-    wire [`COMMIT_ID_WIDTH-1:0] commit_id_mux = use_buffer ? commit_id_buffer : commit_id_i;
-    wire [3:0] div_op_mux_data =
-        use_buffer
-            ? div_op_buffer
-            : {div_op_remu_i, div_op_rem_i, div_op_divu_i, div_op_div_i};
+        div_pass_op2_i ? alu_result_bypass_i : reg2_rdata_i;
+    wire [3:0] div_op_mux_data = {div_op_remu_i, div_op_rem_i, div_op_divu_i, div_op_div_i};
 
     assign div_op_mux = div_op_mux_data;
     assign div_dividend = reg1_rdata_mux;
@@ -118,7 +101,7 @@ module exu_div (
         .clk  (clk),
         .rst_n(rst_n),
         .lden (div_start),
-        .dnxt (reg_waddr_mux),
+        .dnxt (reg_waddr_i),
         .qout (saved_div_waddr)
     );
 
@@ -128,40 +111,16 @@ module exu_div (
         .clk  (clk),
         .rst_n(rst_n),
         .lden (div_start),
-        .dnxt (commit_id_mux),
+        .dnxt (commit_id_i),
         .qout (saved_div_commit_id)
     );
 
-    // Buffer写入条件
-    wire buffer_write_en = is_div_op && !div_available && !div_wb_accept && !buffer_req_valid;
-
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            buffer_req_valid <= 1'b0;
-            waddr_buffer     <= {`REG_ADDR_WIDTH{1'b0}};
-            dividend_buffer  <= {`REG_DATA_WIDTH{1'b0}};
-            divisor_buffer   <= {`REG_DATA_WIDTH{1'b0}};
-            commit_id_buffer <= {`COMMIT_ID_WIDTH{1'b0}};
-            div_op_buffer    <= 4'b0;
-        end else if (buffer_write_en) begin
-            buffer_req_valid <= 1'b1;
-            waddr_buffer     <= reg_waddr_i;
-            // buffer写入时使用mux数据
-            dividend_buffer  <= reg1_rdata_mux;
-            divisor_buffer   <= reg2_rdata_mux;
-            commit_id_buffer <= commit_id_i;
-            div_op_buffer    <= {div_op_remu_i, div_op_rem_i, div_op_divu_i, div_op_div_i};
-        end else if (div_start) begin
-            buffer_req_valid <= 1'b0;
-        end
-    end
-
     // 流水线保持控制逻辑
-    assign div_stall_flag_o = buffer_req_valid & is_div_op;
+    assign div_stall_flag_o = is_div_op & ~div_start;
     assign ctrl_ready        = wb_ready || !div_valid;
 
     // 启动条件：空闲时直接启动；结果刚被写回确认时也允许无气泡接续启动
-    assign div_start = (is_div_op || buffer_req_valid) && (div_available || div_wb_accept);
+    assign div_start = is_div_op && (div_available || div_wb_accept);
 
     // 结果写回数据和地址选择逻辑
     assign reg_wdata_o = div_valid ? div_result : {`REG_DATA_WIDTH{1'b0}};

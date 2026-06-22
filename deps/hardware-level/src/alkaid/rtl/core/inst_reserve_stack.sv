@@ -51,9 +51,11 @@ module inst_reserve_stack #(
 );
 
     // FIFO状态信号
+    localparam PTR_WIDTH = (FIFO_DEPTH <= 1) ? 1 : $clog2(FIFO_DEPTH);
+
     reg  [  $clog2(FIFO_DEPTH):0] fifo_count;
-    reg  [$clog2(FIFO_DEPTH)-1:0] wr_ptr;
-    reg  [$clog2(FIFO_DEPTH)-1:0] rd_ptr;
+    reg  [         PTR_WIDTH-1:0] wr_ptr;
+    reg  [         PTR_WIDTH-1:0] rd_ptr;
 
     // FIFO满和空状态
     wire                          fifo_empty = (fifo_count == 0);
@@ -101,7 +103,11 @@ module inst_reserve_stack #(
 
     // FIFO控制逻辑
     always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n || fifo_flush_i) begin  // 修改：添加flush条件
+        if (!rst_n) begin
+            fifo_count <= 0;
+            wr_ptr     <= 0;
+            rd_ptr     <= 0;
+        end else if (fifo_flush_i) begin
             fifo_count <= 0;
             wr_ptr     <= 0;
             rd_ptr     <= 0;

@@ -25,12 +25,9 @@
 `include "defines.svh"
 
 /*
- 乘法模块
- 3级流水线实现，支持有符号和无符号32位整数乘法指令（MUL/MULH/MULHSU/MULHU）
- 第一级：符号处理和操作数准备
- 第二级：分块乘法计算
- 第三级：结果累加和输出选择
- 支持流水线暂停控制，兼容RISC-V乘法扩展指令
+ 16x16 分段流水乘法器。
+ RV32 使用 4 个 partial product 并在 s2 后寄存归约输出；RV64 使用 16 个 partial
+ product，并增加一级 row-sum 寄存器，避免单个 64x64 乘法器和过长累加链。
 */
 module mul (
     input wire clk,
@@ -46,154 +43,217 @@ module mul (
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,    // 提交ID
 
     // 输出到执行单元
-    output reg [`REG_DATA_WIDTH-1:0] result_o,        // 乘法结果
-    output reg                       valid_o,         // 结果有效信号
-    output reg [ `REG_ADDR_WIDTH-1:0] reg_waddr_o,    // 写回地址输出
-    output reg [`COMMIT_ID_WIDTH-1:0] commit_id_o     // 提交ID输出
+    output logic [`REG_DATA_WIDTH-1:0] result_o,        // 乘法结果
+    output logic                       valid_o,         // 结果有效信号
+    output logic [ `REG_ADDR_WIDTH-1:0] reg_waddr_o,    // 写回地址输出
+    output logic [`COMMIT_ID_WIDTH-1:0] commit_id_o,    // 提交ID输出
+    output wire                        ready_o          // 输入接收就绪
 );
 
-    // 流水线暂停控制信号
-    wire                       pipeline_enable = ctrl_ready_i;
+    localparam int CHUNK_WIDTH = 16;
+    localparam int CHUNK_COUNT = `REG_DATA_WIDTH / CHUNK_WIDTH;
+    localparam int PART_COUNT = CHUNK_COUNT * CHUNK_COUNT;
+    localparam int PRODUCT_WIDTH = 2 * `REG_DATA_WIDTH;
+    localparam int PART_WIDTH = 2 * CHUNK_WIDTH;
 
-    // 第一级流水线寄存器
-    reg  [                3:0] op_s1;
-    reg  [`REG_DATA_WIDTH-1:0] abs_multiplicand_s1;
-    reg  [`REG_DATA_WIDTH-1:0] abs_multiplier_s1;
-    reg                        result_sign_s1;
-    reg [15:0] a_low_s1, a_high_s1;
-    reg [15:0] b_low_s1, b_high_s1;
-    reg valid_s1;
-    reg [ `REG_ADDR_WIDTH-1:0] reg_waddr_s1;
-    reg [`COMMIT_ID_WIDTH-1:0] commit_id_s1;
+    localparam [1:0] ST_IDLE   = 2'd0;
+    localparam [1:0] ST_ROW    = 2'd1;
+    localparam [1:0] ST_RESULT = 2'd2;
 
-    // 第二级流水线寄存器
-    reg [3:0] op_s2;
-    reg result_sign_s2;
-    reg [31:0] mul_blk_s2[0:3];
-    reg [2*`REG_DATA_WIDTH-1:0] full_mul_s2;
-    reg valid_s2;
-    reg [ `REG_ADDR_WIDTH-1:0] reg_waddr_s2;
-    reg [`COMMIT_ID_WIDTH-1:0] commit_id_s2;
+    reg [1:0] state_q;
+    reg [3:0] op_q;
+    reg result_sign_q;
+    reg [`REG_ADDR_WIDTH-1:0] reg_waddr_q;
+    reg [`COMMIT_ID_WIDTH-1:0] commit_id_q;
+    reg [PART_WIDTH-1:0] part_product_q [0:PART_COUNT-1];
+    reg [PRODUCT_WIDTH-1:0] row_sum_q [0:CHUNK_COUNT-1];
 
-    // 操作类型相关信号：用于符号处理和绝对值计算
-    wire mcand_signed = (op_i == 4'b0001) || (op_i == 4'b0010) || (op_i == 4'b0100);
-    wire mplier_signed = (op_i == 4'b0001) || (op_i == 4'b0010);
-    wire both_unsigned = (op_i == 4'b1000);
-    wire mcand_is_neg = mcand_signed && multiplicand_i[`REG_DATA_WIDTH-1];
-    wire mplier_is_neg = mplier_signed && multiplier_i[`REG_DATA_WIDTH-1];
+    wire op_mulh = (op_i == 4'b0010);
+    wire op_mulhsu = (op_i == 4'b0100);
+    wire mcand_signed = op_mulh | op_mulhsu;
+    wire mplier_signed = op_mulh;
+    wire mcand_is_neg = mcand_signed & multiplicand_i[`REG_DATA_WIDTH-1];
+    wire mplier_is_neg = mplier_signed & multiplier_i[`REG_DATA_WIDTH-1];
+    wire [`REG_DATA_WIDTH-1:0] multiplicand_abs =
+        mcand_is_neg ? (~multiplicand_i + {{(`REG_DATA_WIDTH-1){1'b0}}, 1'b1}) : multiplicand_i;
+    wire [`REG_DATA_WIDTH-1:0] multiplier_abs =
+        mplier_is_neg ? (~multiplier_i + {{(`REG_DATA_WIDTH-1){1'b0}}, 1'b1}) : multiplier_i;
 
-    // 绝对值选择逻辑
-    wire [`REG_DATA_WIDTH-1:0] mcand_tmp  = both_unsigned ? multiplicand_i : (mcand_is_neg ? -multiplicand_i : multiplicand_i);
-    wire [`REG_DATA_WIDTH-1:0] mplier_tmp = both_unsigned ? multiplier_i   : (mplier_is_neg ? -multiplier_i : multiplier_i);
-
-    // 第一级流水线：符号处理和操作数准备
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            op_s1                                      <= 4'h0;
-            abs_multiplicand_s1                        <= `ZeroWord;
-            abs_multiplier_s1                          <= `ZeroWord;
-            result_sign_s1                             <= 1'b0;
-            {a_low_s1, a_high_s1, b_low_s1, b_high_s1} <= 0;
-            valid_s1                                   <= 1'b0;
-            reg_waddr_s1                               <= {`REG_ADDR_WIDTH{1'b0}};
-            commit_id_s1                               <= {`COMMIT_ID_WIDTH{1'b0}};
-        end else if (pipeline_enable) begin
-            op_s1 <= op_i;
-
-            // 操作数绝对值计算
-            abs_multiplicand_s1 <= mcand_tmp;
-            abs_multiplier_s1 <= mplier_tmp;
-
-            // 结果符号计算（仅有符号乘法需要）
-            result_sign_s1 <= both_unsigned ? 1'b0 : ((mcand_is_neg ^ mplier_is_neg) && (mcand_signed || mplier_signed));
-
-            // 拆分为16位块
-            a_low_s1 <= mcand_tmp[15:0];
-            a_high_s1 <= mcand_tmp[31:16];
-            b_low_s1 <= mplier_tmp[15:0];
-            b_high_s1 <= mplier_tmp[31:16];
-
-            valid_s1 <= valid_in;
-            reg_waddr_s1 <= reg_waddr_i;
-            commit_id_s1 <= commit_id_i;
+    function automatic [`REG_DATA_WIDTH-1:0] sext32;
+        input [31:0] data;
+        begin
+            sext32 = `REG_DATA_WIDTH'($signed(data));
         end
-    end
+    endfunction
 
-    // 第二级流水线：分块乘法计算
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            op_s2          <= 4'h0;
-            result_sign_s2 <= 1'b0;
-            mul_blk_s2[0]  <= 32'b0;
-            mul_blk_s2[1]  <= 32'b0;
-            mul_blk_s2[2]  <= 32'b0;
-            mul_blk_s2[3]  <= 32'b0;
-            full_mul_s2    <= {2*`REG_DATA_WIDTH{1'b0}};
-            valid_s2       <= 1'b0;
-            reg_waddr_s2   <= {`REG_ADDR_WIDTH{1'b0}};
-            commit_id_s2   <= {`COMMIT_ID_WIDTH{1'b0}};
-        end else if (pipeline_enable) begin
-            op_s2          <= op_s1;
-            result_sign_s2 <= result_sign_s1;
-
-            // 一次性计算4个分块乘法结果
-            mul_blk_s2[0]  <= a_low_s1 * b_low_s1;
-            mul_blk_s2[1]  <= a_high_s1 * b_low_s1;
-            mul_blk_s2[2]  <= a_low_s1 * b_high_s1;
-            mul_blk_s2[3]  <= a_high_s1 * b_high_s1;
-            full_mul_s2    <= abs_multiplicand_s1 * abs_multiplier_s1;
-
-            valid_s2       <= valid_s1;
-            reg_waddr_s2   <= reg_waddr_s1;
-            commit_id_s2   <= commit_id_s1;
+    function automatic [PRODUCT_WIDTH-1:0] extend_part;
+        input [PART_WIDTH-1:0] part;
+        input int unsigned     shift_chunks;
+        begin
+            extend_part = {{(PRODUCT_WIDTH-PART_WIDTH){1'b0}}, part} << (shift_chunks * CHUNK_WIDTH);
         end
-    end
+    endfunction
 
-    // 第三级流水线：结果累加和输出选择
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            result_o <= `ZeroWord;
-            valid_o  <= 1'b0;
-            reg_waddr_o <= {`REG_ADDR_WIDTH{1'b0}};
-            commit_id_o <= {`COMMIT_ID_WIDTH{1'b0}};
-        end else if (pipeline_enable) begin
-            logic [2*`REG_DATA_WIDTH-1:0] final_result;
-            logic [`REG_DATA_WIDTH-1:0] low_result;
+    function automatic [PRODUCT_WIDTH-1:0] restore_sign;
+        input logic sign;
+        input logic [PRODUCT_WIDTH-1:0] product_abs;
+        begin
+            restore_sign = sign ?
+                (~product_abs + {{(PRODUCT_WIDTH-1){1'b0}}, 1'b1}) :
+                product_abs;
+        end
+    endfunction
 
-            if (`IS_RV64) begin
-                final_result = full_mul_s2;
-            end else begin
-                // 统一移位和累加
-                final_result = {32'b0, mul_blk_s2[0]} +
-                              ({16'b0, mul_blk_s2[1], 16'b0}) +
-                              ({16'b0, mul_blk_s2[2], 16'b0}) +
-                              ({mul_blk_s2[3], 32'b0});
-            end
+    function automatic [31:0] low32_from_parts;
+        input [PART_WIDTH-1:0] p00;
+        input [PART_WIDTH-1:0] p01;
+        input [PART_WIDTH-1:0] p10;
+        logic [17:0] mid_sum;
+        begin
+            mid_sum = {2'b0, p00[31:16]} +
+                      {2'b0, p01[15:0]} +
+                      {2'b0, p10[15:0]};
+            low32_from_parts = {mid_sum[15:0], p00[15:0]};
+        end
+    endfunction
 
-            // MULHU无符号乘法直接输出，其他类型需恢复符号
-            if (op_s2 != 4'b1000) begin
-                final_result = result_sign_s2 ? -final_result : final_result;
-            end
+    function automatic [31:0] low32_from_operands;
+        input [`REG_DATA_WIDTH-1:0] multiplicand;
+        input [`REG_DATA_WIDTH-1:0] multiplier;
+        logic [PART_WIDTH-1:0] p00;
+        logic [PART_WIDTH-1:0] p01;
+        logic [PART_WIDTH-1:0] p10;
+        begin
+            p00 = multiplicand[15:0] * multiplier[15:0];
+            p01 = multiplicand[15:0] * multiplier[31:16];
+            p10 = multiplicand[31:16] * multiplier[15:0];
+            low32_from_operands = low32_from_parts(p00, p01, p10);
+        end
+    endfunction
 
-            low_result = final_result[`REG_DATA_WIDTH-1:0];
-
-            // 指令类型选择输出高/低32位
-            case (op_s2)
-                4'b0001: result_o <= low_result;  // MUL，低位结果
-                4'b0011:
-                result_o <= {{32{low_result[31]}}, low_result[31:0]};  // MULW，低32位符号扩展
-                4'b0010:
-                result_o <= final_result[2*`REG_DATA_WIDTH-1:`REG_DATA_WIDTH];  // MULH，高32位
-                4'b0100:
-                result_o <= final_result[2*`REG_DATA_WIDTH-1:`REG_DATA_WIDTH];  // MULHSU，高32位
-                4'b1000:
-                result_o <= final_result[2*`REG_DATA_WIDTH-1:`REG_DATA_WIDTH];  // MULHU，高32位
-                default: result_o <= final_result[`REG_DATA_WIDTH-1:0];
+    function automatic [`REG_DATA_WIDTH-1:0] select_result;
+        input logic [3:0] op;
+        input logic [PRODUCT_WIDTH-1:0] product;
+        begin
+            case (op)
+                4'b0001: select_result = product[`REG_DATA_WIDTH-1:0];
+                4'b0011: select_result = sext32(product[31:0]);
+                4'b0010,
+                4'b0100,
+                4'b1000: select_result = product[PRODUCT_WIDTH-1:`REG_DATA_WIDTH];
+                default: select_result = `ZeroWord;
             endcase
+        end
+    endfunction
 
-            valid_o <= valid_s2;
-            reg_waddr_o <= reg_waddr_s2;
-            commit_id_o <= commit_id_s2;
+    wire fast_low_op =
+        ((`REG_DATA_WIDTH == 32) && ((op_i == 4'b0001) || (op_i == 4'b0011))) ||
+        ((`REG_DATA_WIDTH == 64) && (op_i == 4'b0011));
+    wire input_fire = valid_in && ready_o;
+    wire [`REG_DATA_WIDTH-1:0] fast_low_result = sext32(low32_from_operands(
+        multiplicand_abs,
+        multiplier_abs
+    ));
+
+    assign ready_o = (state_q == ST_IDLE) && ctrl_ready_i;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            state_q       <= ST_IDLE;
+            op_q          <= 4'h0;
+            result_sign_q <= 1'b0;
+            reg_waddr_q   <= {`REG_ADDR_WIDTH{1'b0}};
+            commit_id_q   <= {`COMMIT_ID_WIDTH{1'b0}};
+            result_o      <= `ZeroWord;
+            valid_o       <= 1'b0;
+            reg_waddr_o   <= {`REG_ADDR_WIDTH{1'b0}};
+            commit_id_o   <= {`COMMIT_ID_WIDTH{1'b0}};
+            for (int unsigned idx = 0; idx < PART_COUNT; idx++) begin
+                part_product_q[idx] <= {PART_WIDTH{1'b0}};
+            end
+            for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
+                row_sum_q[row] <= {PRODUCT_WIDTH{1'b0}};
+            end
+        end else begin
+            if (valid_o && ctrl_ready_i) begin
+                valid_o <= 1'b0;
+            end
+
+            unique case (state_q)
+                ST_IDLE: begin
+                    if (input_fire) begin
+                        if (fast_low_op) begin
+                            result_o    <= fast_low_result;
+                            valid_o     <= 1'b1;
+                            reg_waddr_o <= reg_waddr_i;
+                            commit_id_o <= commit_id_i;
+                        end else begin
+                            op_q          <= op_i;
+                            result_sign_q <= mcand_is_neg ^ mplier_is_neg;
+                            reg_waddr_q   <= reg_waddr_i;
+                            commit_id_q   <= commit_id_i;
+                            valid_o       <= 1'b0;
+                            for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
+                                for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
+                                    part_product_q[(row*CHUNK_COUNT)+col] <=
+                                        multiplicand_abs[(row*CHUNK_WIDTH)+:CHUNK_WIDTH] *
+                                        multiplier_abs[(col*CHUNK_WIDTH)+:CHUNK_WIDTH];
+                                end
+                            end
+                            state_q <= (`REG_DATA_WIDTH == 64) ? ST_ROW : ST_RESULT;
+                        end
+                    end
+                end
+
+                ST_ROW: begin
+                    for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
+                        logic [PRODUCT_WIDTH-1:0] row_sum;
+
+                        row_sum = {PRODUCT_WIDTH{1'b0}};
+                        for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
+                            row_sum = row_sum + extend_part(
+                                part_product_q[(row*CHUNK_COUNT)+col],
+                                row + col
+                            );
+                        end
+                        row_sum_q[row] <= row_sum;
+                    end
+                    state_q <= ST_RESULT;
+                end
+
+                ST_RESULT: begin
+                    logic [PRODUCT_WIDTH-1:0] product_abs;
+                    logic [PRODUCT_WIDTH-1:0] product_signed;
+
+                    product_abs = {PRODUCT_WIDTH{1'b0}};
+                    if (`REG_DATA_WIDTH == 64) begin
+                        for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
+                            product_abs = product_abs + row_sum_q[row];
+                        end
+                    end else begin
+                        for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
+                            for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
+                                product_abs = product_abs + extend_part(
+                                    part_product_q[(row*CHUNK_COUNT)+col],
+                                    row + col
+                                );
+                            end
+                        end
+                    end
+
+                    product_signed = restore_sign(result_sign_q, product_abs);
+                    result_o       <= select_result(op_q, product_signed);
+                    valid_o        <= 1'b1;
+                    reg_waddr_o    <= reg_waddr_q;
+                    commit_id_o    <= commit_id_q;
+                    state_q        <= ST_IDLE;
+                end
+
+                default: begin
+                    state_q <= ST_IDLE;
+                    valid_o <= 1'b0;
+                end
+            endcase
         end
     end
 

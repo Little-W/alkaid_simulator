@@ -90,6 +90,7 @@ module core_top (
     input  wire [`BUS_DATA_WIDTH-1:0]       M1_AXI_RDATA,
     input  wire [1:0]                       M1_AXI_RRESP,
     input  wire                             M1_AXI_RVALID,
+    input  wire                             M1_AXI_DMEM_RVALID,
     output wire                             M1_AXI_RREADY
 );
 
@@ -162,6 +163,10 @@ module core_top (
 
     wire [`REG_DATA_WIDTH-1:0] exu_lsu_reg_wdata_o;
     wire exu_lsu_reg_we_o;
+    wire exu_lsu_forward_valid_o;
+    wire exu_lsu_wait_forward_valid_o;
+    wire exu_lsu_bypass_next_valid_o;
+    wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_bypass_next_commit_id_o;
     wire [`REG_ADDR_WIDTH-1:0] exu_lsu_reg_waddr_o;
 
     // wbu输出信号
@@ -203,6 +208,9 @@ module core_top (
     // 添加缺少的信号声明
     wire wbu_commit_valid_o;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_commit_id_o;
+    wire dispatch_wb_alloc_valid_o;
+    wire [`REG_ADDR_WIDTH-1:0] dispatch_wb_alloc_waddr_o;
+    wire [`COMMIT_ID_WIDTH-1:0] dispatch_wb_alloc_commit_id_o;
 
     // inst_valid相关信号定义
     wire if_inst_valid_o;  // IFU输出指令有效信号
@@ -210,8 +218,8 @@ module core_top (
     wire dispatch_inst_valid_o;  // dispatch输出流水线指令有效信号
     wire idu_illegal_inst_o;  // IDU输出非法指令信号
     wire [`INST_DATA_WIDTH-1:0] idu_inst_o;  // IDU输出非法指令内容
-    wire dispatch_misaligned_load_o;  // dispatch输出misaligned load信号
-    wire dispatch_misaligned_store_o;  // dispatch输出misaligned store信号
+    wire exu_misaligned_load_o;  // EXU输出misaligned load信号
+    wire exu_misaligned_store_o;  // EXU输出misaligned store信号
     wire dispatch_illegal_inst_o;  // dispatch输出非法指令信号
     wire misaligned_fetch_o;  // EXU输出misaligned fetch信号
 
@@ -235,9 +243,8 @@ module core_top (
     wire dispatch_bjp_op_jalr;
     wire [`INST_ADDR_WIDTH-1:0] dispatch_bjp_adder_result;
     wire [`INST_ADDR_WIDTH-1:0] dispatch_bjp_next_pc;
-    wire dispatch_op1_eq_op2;
-    wire dispatch_op1_ge_op2_signed;
-    wire dispatch_op1_ge_op2_unsigned;
+    wire dispatch_bjp_pass_op1;
+    wire dispatch_bjp_pass_op2;
 
     // dispatch to MUL
     wire dispatch_req_mul;
@@ -285,20 +292,14 @@ module core_top (
 
     // dispatch to MEM
     wire dispatch_req_mem;
-    wire dispatch_mem_op_lb;
-    wire dispatch_mem_op_lh;
-    wire dispatch_mem_op_lw;
-    wire dispatch_mem_op_lbu;
-    wire dispatch_mem_op_lhu;
-    wire dispatch_mem_op_lwu;
-    wire dispatch_mem_op_ld;
-    wire dispatch_mem_op_sd;
-    wire dispatch_mem_op_load;
-    wire dispatch_mem_op_store;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_mem_commit_id;
     wire [`BUS_ADDR_WIDTH-1:0] dispatch_mem_addr;
     wire [`REG_DATA_WIDTH-1:0] dispatch_mem_wdata;
     wire [(`BUS_DATA_WIDTH/8)-1:0] dispatch_mem_wmask;
+    wire dispatch_mem_misaligned_load;
+    wire dispatch_mem_misaligned_store;
+    wire dispatch_mem_pass_op1;
+    wire dispatch_mem_pass_op2;
 
     // dispatch to SYS
     wire dispatch_sys_op_nop;
@@ -310,12 +311,13 @@ module core_top (
 
     wire [`REG_DATA_WIDTH-1:0] dispatch_rs1_rdata;
     wire [`REG_DATA_WIDTH-1:0] dispatch_rs2_rdata;
+    wire [`COMMIT_ID_WIDTH-1:0] dispatch_rs1_dep_id;
+    wire [`COMMIT_ID_WIDTH-1:0] dispatch_rs2_dep_id;
 
     // 给dispatch和HDU的译码信息
     wire dis_is_pred_branch_o;
     wire inst_valid = (ctrl_stall_flag_o == 0);
-    wire inst_exu_valid = (ctrl_stall_flag_o[`CU_STALL_DISPATCH] == 0) &&
-                        (idu_dec_info_bus_o[`DECINFO_GRP_BUS] != `DECINFO_GRP_NONE);
+    wire inst_exu_valid = dispatch_inst_valid_o && (dispatch_inst_o != `INST_NOP);
     wire inst_clint_valid = !dis_is_pred_branch_o && (dispatch_inst_valid_o);
     // wire is_muldiv_long_inst = (idu_dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_MULDIV);
     // wire is_mem_long_inst = ((idu_dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_MEM) && idu_dec_info_bus_o[`DECINFO_MEM_OP_LOAD]);
@@ -469,20 +471,38 @@ module core_top (
         // 写回阶段提交信号
         .commit_valid_i(wbu_commit_valid_o),
         .commit_id_i   (wbu_commit_id_o),
+        .commit_reg_we_i(wbu_reg_we_o),
+        .commit_reg_waddr_i(wbu_reg_waddr_o),
+        .commit_reg_wdata_i(wbu_reg_wdata_o),
 
         // 当前EXU ALU结果，用于相邻ALU->MEM前递
         .exu_alu_forward_valid_i(exu_alu_reg_we_o),
         .exu_alu_forward_rd_i   (exu_alu_reg_waddr_o),
         .exu_alu_forward_data_i (exu_alu_reg_wdata_o),
-        .exu_lsu_forward_valid_i(exu_lsu_reg_we_o),
+        .exu_alu_forward_commit_id_i(exu_alu_commit_id_o),
+        .exu_mul_forward_valid_i(exu_mul_reg_we_o),
+        .exu_mul_forward_rd_i   (exu_mul_reg_waddr_o),
+        .exu_mul_forward_data_i (exu_mul_reg_wdata_o),
+        .exu_mul_forward_commit_id_i(exu_mul_commit_id_o),
+        .exu_lsu_forward_valid_i(exu_lsu_forward_valid_o),
+        .exu_lsu_wait_forward_valid_i(exu_lsu_wait_forward_valid_o),
+        .exu_lsu_bypass_next_valid_i(exu_lsu_bypass_next_valid_o),
+        .exu_lsu_bypass_next_commit_id_i(exu_lsu_bypass_next_commit_id_o),
         .exu_lsu_forward_rd_i   (exu_lsu_reg_waddr_o),
         .exu_lsu_forward_data_i (exu_lsu_reg_wdata_o),
         .exu_lsu_forward_commit_id_i(exu_lsu_commit_id_o),
+        .exu_csr_forward_valid_i(exu_csr_reg_we_o),
+        .exu_csr_forward_rd_i   (exu_csr_reg_waddr_o),
+        .exu_csr_forward_data_i (exu_csr_reg_wdata_o),
+        .exu_csr_forward_commit_id_i(exu_csr_commit_id_o),
 
         // HDU输出信号
         .hazard_stall_o       (dispatch_stall_flag_o),
         .long_inst_atom_lock_o(dispatch_long_inst_atom_lock_o),
         .commit_id_o          (dispatch_commit_id_o),
+        .wb_alloc_valid_o     (dispatch_wb_alloc_valid_o),
+        .wb_alloc_waddr_o     (dispatch_wb_alloc_waddr_o),
+        .wb_alloc_commit_id_o (dispatch_wb_alloc_commit_id_o),
 
         .pipe_inst_valid_o(dispatch_inst_valid_o),
 
@@ -498,6 +518,8 @@ module core_top (
         .pipe_inst_o        (dispatch_inst_o),
         .pipe_rs1_rdata_o   (dispatch_rs1_rdata),
         .pipe_rs2_rdata_o   (dispatch_rs2_rdata),
+        .pipe_rs1_dep_id_o   (dispatch_rs1_dep_id),
+        .pipe_rs2_dep_id_o   (dispatch_rs2_dep_id),
 
         // 分发到各功能单元的信号
         .req_alu_o     (dispatch_req_alu),
@@ -518,9 +540,8 @@ module core_top (
         .bjp_op_jalr_o        (dispatch_bjp_op_jalr),
         .bjp_adder_result_o   (dispatch_bjp_adder_result),
         .bjp_next_pc_o        (dispatch_bjp_next_pc),
-        .op1_eq_op2_o         (dispatch_op1_eq_op2),
-        .op1_ge_op2_signed_o  (dispatch_op1_ge_op2_signed),
-        .op1_ge_op2_unsigned_o(dispatch_op1_ge_op2_unsigned),
+        .bjp_pass_op1_o       (dispatch_bjp_pass_op1),
+        .bjp_pass_op2_o       (dispatch_bjp_pass_op2),
 
         .req_mul_o      (dispatch_req_mul),
         .mul_op1_o      (dispatch_mul_op1),
@@ -552,20 +573,14 @@ module core_top (
         .csr_pass_op1_o(dispatch_csr_pass_op), // CSR旁路信号
 
         .req_mem_o         (dispatch_req_mem),
-        .mem_op_lb_o       (dispatch_mem_op_lb),
-        .mem_op_lh_o       (dispatch_mem_op_lh),
-        .mem_op_lw_o       (dispatch_mem_op_lw),
-        .mem_op_lbu_o      (dispatch_mem_op_lbu),
-        .mem_op_lhu_o      (dispatch_mem_op_lhu),
-        .mem_op_lwu_o      (dispatch_mem_op_lwu),
-        .mem_op_ld_o       (dispatch_mem_op_ld),
-        .mem_op_sd_o       (dispatch_mem_op_sd),
-        .mem_op_load_o     (dispatch_mem_op_load),
-        .mem_op_store_o    (dispatch_mem_op_store),
         .mem_commit_id_o   (dispatch_mem_commit_id),
         .mem_addr_o        (dispatch_mem_addr),
-        .mem_wmask_o       (dispatch_mem_wmask),
         .mem_wdata_o       (dispatch_mem_wdata),
+        .mem_wmask_o       (dispatch_mem_wmask),
+        .mem_misaligned_load_o(dispatch_mem_misaligned_load),
+        .mem_misaligned_store_o(dispatch_mem_misaligned_store),
+        .mem_pass_op1_o    (dispatch_mem_pass_op1),
+        .mem_pass_op2_o    (dispatch_mem_pass_op2),
         .sys_op_nop_o      (dispatch_sys_op_nop),
         .sys_op_mret_o     (dispatch_sys_op_mret),
         .sys_op_ecall_o    (dispatch_sys_op_ecall),
@@ -573,8 +588,6 @@ module core_top (
         .sys_op_fence_o    (dispatch_sys_op_fence),
         .sys_op_dret_o     (dispatch_sys_op_dret),
         .is_pred_branch_o  (dis_is_pred_branch_o),         // 连接预测分支信号输出
-        .misaligned_load_o (dispatch_misaligned_load_o),
-        .misaligned_store_o(dispatch_misaligned_store_o),
         .illegal_inst_o    (dispatch_illegal_inst_o)       // 连接IDU的非法指令输出
 
     );
@@ -607,6 +620,8 @@ module core_top (
 
         .reg1_rdata_i(dispatch_rs1_rdata),
         .reg2_rdata_i(dispatch_rs2_rdata),
+        .rs1_dep_id_i(dispatch_rs1_dep_id),
+        .rs2_dep_id_i(dispatch_rs2_dep_id),
 
         .hazard_stall_i(dispatch_stall_flag_o),
 
@@ -629,9 +644,8 @@ module core_top (
         .bjp_op_jalr_i        (dispatch_bjp_op_jalr),
         .bjp_adder_result_i   (dispatch_bjp_adder_result),
         .bjp_next_pc_i        (dispatch_bjp_next_pc),
-        .op1_eq_op2_i         (dispatch_op1_eq_op2),
-        .op1_ge_op2_signed_i  (dispatch_op1_ge_op2_signed),
-        .op1_ge_op2_unsigned_i(dispatch_op1_ge_op2_unsigned),
+        .bjp_pass_op1_i       (dispatch_bjp_pass_op1),
+        .bjp_pass_op2_i       (dispatch_bjp_pass_op2),
 
         .req_mul_i      (dispatch_req_mul),
         .mul_op1_i      (dispatch_mul_op1),
@@ -663,20 +677,14 @@ module core_top (
         .csr_pass_op1_i(dispatch_csr_pass_op), // CSR旁路信号
 
         .req_mem_i      (dispatch_req_mem),
-        .mem_op_lb_i    (dispatch_mem_op_lb),
-        .mem_op_lh_i    (dispatch_mem_op_lh),
-        .mem_op_lw_i    (dispatch_mem_op_lw),
-        .mem_op_lbu_i   (dispatch_mem_op_lbu),
-        .mem_op_lhu_i   (dispatch_mem_op_lhu),
-        .mem_op_lwu_i   (dispatch_mem_op_lwu),
-        .mem_op_ld_i    (dispatch_mem_op_ld),
-        .mem_op_sd_i    (dispatch_mem_op_sd),
-        .mem_op_load_i  (dispatch_mem_op_load),
-        .mem_op_store_i (dispatch_mem_op_store),
         .mem_commit_id_i(dispatch_mem_commit_id),
         .mem_addr_i     (dispatch_mem_addr),
         .mem_wdata_i    (dispatch_mem_wdata),
         .mem_wmask_i    (dispatch_mem_wmask),
+        .mem_misaligned_load_i(dispatch_mem_misaligned_load),
+        .mem_misaligned_store_i(dispatch_mem_misaligned_store),
+        .mem_pass_op1_i (dispatch_mem_pass_op1),
+        .mem_pass_op2_i (dispatch_mem_pass_op2),
 
         .sys_op_nop_i   (dispatch_sys_op_nop),
         .sys_op_mret_i  (dispatch_sys_op_mret),
@@ -706,6 +714,10 @@ module core_top (
 
         .lsu_reg_wdata_o(exu_lsu_reg_wdata_o),
         .lsu_reg_we_o   (exu_lsu_reg_we_o),
+        .lsu_forward_valid_o(exu_lsu_forward_valid_o),
+        .lsu_wait_forward_valid_o(exu_lsu_wait_forward_valid_o),
+        .lsu_bypass_next_valid_o(exu_lsu_bypass_next_valid_o),
+        .lsu_bypass_next_commit_id_o(exu_lsu_bypass_next_commit_id_o),
         .lsu_reg_waddr_o(exu_lsu_reg_waddr_o),
         .lsu_commit_id_o(exu_lsu_commit_id_o),
 
@@ -731,6 +743,8 @@ module core_top (
         .exu_op_ebreak_o(exu_ebreak_o),
         .exu_op_mret_o  (exu_mret_o),
 
+        .misaligned_load_o (exu_misaligned_load_o),
+        .misaligned_store_o(exu_misaligned_store_o),
         .misaligned_fetch_o(misaligned_fetch_o),  // misaligned fetch信号输出
         // 添加AXI-Lite接口连接
         .M_AXI_AWADDR      (M1_AXI_AWADDR),
@@ -751,6 +765,7 @@ module core_top (
         .M_AXI_RDATA       (M1_AXI_RDATA),
         .M_AXI_RRESP       (M1_AXI_RRESP),
         .M_AXI_RVALID      (M1_AXI_RVALID),
+        .M_AXI_DMEM_RVALID (M1_AXI_DMEM_RVALID),
         .M_AXI_RREADY      (M1_AXI_RREADY)
     );
 
@@ -758,6 +773,10 @@ module core_top (
     wbu u_wbu (
         .clk  (clk),
         .rst_n(rst_n),
+
+        .alloc_valid_i    (dispatch_wb_alloc_valid_o),
+        .alloc_waddr_i    (dispatch_wb_alloc_waddr_o),
+        .alloc_commit_id_i(dispatch_wb_alloc_commit_id_o),
 
         .alu_reg_wdata_i(exu_alu_reg_wdata_o),
         .alu_reg_we_i   (exu_alu_reg_we_o),
@@ -817,8 +836,8 @@ module core_top (
     assign clint_sys_op_ebreak_o = exu_ebreak_o;
     assign clint_sys_op_mret_o   = exu_mret_o;
     assign clint_illegal_inst_o  = dispatch_illegal_inst_o;
-    assign clint_misaligned_load_o = dispatch_misaligned_load_o;
-    assign clint_misaligned_store_o = dispatch_misaligned_store_o;
+    assign clint_misaligned_load_o = exu_misaligned_load_o;
+    assign clint_misaligned_store_o = exu_misaligned_store_o;
     assign clint_misaligned_fetch_o = misaligned_fetch_o;
     assign clint_exu_stall_o     = exu_stall_flag_o;
 

@@ -49,34 +49,39 @@ module gpr (
 
 );
 
-    wire [`REG_DATA_WIDTH-1:0] regs[0:`REG_NUM - 1];
-    wire [`REG_NUM-1:0] reg_we;  // 每个寄存器的写使能信号
+    (* ram_style = "distributed" *) reg [`REG_DATA_WIDTH-1:0] regs_rp1[0:`REG_NUM-1];
+    (* ram_style = "distributed" *) reg [`REG_DATA_WIDTH-1:0] regs_rp2[0:`REG_NUM-1];
 
-    // 为每个寄存器生成写使能信号
-    // 零寄存器(x0)永远不能被写入
-    assign reg_we[0] = 1'b0;
+`ifndef SYNTHESIS
+    wire [`REG_DATA_WIDTH-1:0] regs[0:`REG_NUM-1];
 
-    // 为其他寄存器生成写使能信号
-    genvar i;
+    genvar dbg_i;
     generate
-        for (i = 1; i < `REG_NUM; i = i + 1) begin : gen_reg_we
-            assign reg_we[i] = (we_i == `WriteEnable) && (waddr_i == i) && rst_n;
+        for (dbg_i = 0; dbg_i < `REG_NUM; dbg_i = dbg_i + 1) begin : gen_debug_regs
+            assign regs[dbg_i] = (dbg_i == `ZeroReg) ? `ZeroWord : regs_rp1[dbg_i];
         end
     endgenerate
 
-    generate
-        for (i = 0; i < `REG_NUM; i = i + 1) begin : gen_regs
-            gnrl_dfflr #(
-                .DW(`REG_DATA_WIDTH)
-            ) reg_dfflr (
-                .clk(clk),
-                .rst_n(rst_n),
-                .lden(reg_we[i]),
-                .dnxt(wdata_i),
-                .qout(regs[i])
-            );
+    integer init_i;
+    initial begin
+        for (init_i = 0; init_i < `REG_NUM; init_i = init_i + 1) begin
+            regs_rp1[init_i] = `ZeroWord;
+            regs_rp2[init_i] = `ZeroWord;
         end
-    endgenerate
+    end
+`endif
+
+    wire write_en = rst_n && (we_i == `WriteEnable) && (waddr_i != `ZeroReg);
+
+    always_ff @(posedge clk) begin
+        if (write_en) begin
+            regs_rp1[waddr_i] <= wdata_i;
+            regs_rp2[waddr_i] <= wdata_i;
+        end
+    end
+
+    wire [`REG_DATA_WIDTH-1:0] rdata1_ram = regs_rp1[raddr1_i];
+    wire [`REG_DATA_WIDTH-1:0] rdata2_ram = regs_rp2[raddr2_i];
 
     // 读寄存器1
     // 如果读地址为零寄存器，则返回零
@@ -84,7 +89,7 @@ module gpr (
     // 否则返回寄存器值
     assign rdata1_o = (raddr1_i == `ZeroReg) ? `ZeroWord :
                       ((raddr1_i == waddr_i) && (we_i == `WriteEnable)) ? wdata_i :
-                      regs[raddr1_i];
+                      rdata1_ram;
 
     // 读寄存器2
     // 如果读地址为零寄存器，则返回零
@@ -92,6 +97,6 @@ module gpr (
     // 否则返回寄存器值
     assign rdata2_o = (raddr2_i == `ZeroReg) ? `ZeroWord :
                       ((raddr2_i == waddr_i) && (we_i == `WriteEnable)) ? wdata_i :
-                      regs[raddr2_i];
+                      rdata2_ram;
 
 endmodule

@@ -31,16 +31,9 @@ module dispatch_logic (
     input wire [ `REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire [`INST_ADDR_WIDTH-1:0] dec_pc_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs1_rdata_i,
+    input wire [ `REG_DATA_WIDTH-1:0] mem_rs1_rdata_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs2_rdata_i,
-    input wire                        mem_pass_op1_i,
-    input wire                        mem_pass_op2_i,
-    input wire                        bjp_pass_op1_i,
-    input wire                        bjp_pass_op2_i,
-    input wire [ `REG_DATA_WIDTH-1:0] alu_bypass_data_i,
-    input wire                        lsu_pass_op1_i,
-    input wire                        lsu_pass_op2_i,
-    input wire [ `REG_DATA_WIDTH-1:0] lsu_bypass_data_i,
-
+    input wire [ `REG_DATA_WIDTH-1:0] mem_rs2_rdata_i,
     // dispatch to ALU
     output wire                     req_alu_o,
     output wire [ `REG_DATA_WIDTH-1:0] alu_op1_o,
@@ -61,9 +54,6 @@ module dispatch_logic (
     // 输出
     output wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_o,
     output wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc_o,
-    output wire        op1_eq_op2_o,
-    output wire        op1_ge_op2_signed_o,
-    output wire        op1_ge_op2_unsigned_o,
 
     // dispatch to MUL
     output wire [`REG_DATA_WIDTH-1:0] mul_op1_o,
@@ -93,21 +83,11 @@ module dispatch_logic (
 
     // dispatch to MEM
     output wire req_mem_o,
-    output wire mem_op_lb_o,
-    output wire mem_op_lh_o,
-    output wire mem_op_lw_o,
-    output wire mem_op_lbu_o,
-    output wire mem_op_lhu_o,
-    output wire mem_op_lwu_o,
-    output wire mem_op_ld_o,
-    output wire mem_op_sd_o,
-    output wire mem_op_load_o,
-    output wire mem_op_store_o,
-
-    // 直接计算的内存地址和掩码/数据
     output wire [`BUS_ADDR_WIDTH-1:0] mem_addr_o,
     output wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_o,
     output wire [`REG_DATA_WIDTH-1:0] mem_wdata_o,
+    output wire misaligned_load_o,
+    output wire misaligned_store_o,
 
     // dispatch to SYS
     output wire sys_op_nop_o,
@@ -115,18 +95,24 @@ module dispatch_logic (
     output wire sys_op_ecall_o,
     output wire sys_op_ebreak_o,
     output wire sys_op_fence_o,
-    output wire sys_op_dret_o,
-
-    // 未对齐访存异常输出
-    output wire misaligned_load_o,
-    output wire misaligned_store_o
+    output wire sys_op_dret_o
 );
 
     wire [`DECINFO_GRP_WIDTH-1:0] disp_info_grp = dec_info_bus_i[`DECINFO_GRP_BUS];
 
+    wire op_bjp = (disp_info_grp == `DECINFO_GRP_BJP);
+    wire op_mem = (disp_info_grp == `DECINFO_GRP_MEM);
     wire [`DECINFO_WIDTH-1:0] bjp_info;
-    wire [`REG_DATA_WIDTH-1:0] rs1_rdata = lsu_pass_op1_i ? lsu_bypass_data_i : rs1_rdata_i;
-    wire [`REG_DATA_WIDTH-1:0] rs2_rdata = lsu_pass_op2_i ? lsu_bypass_data_i : rs2_rdata_i;
+    wire [`REG_DATA_WIDTH-1:0] rs1_rdata = rs1_rdata_i;
+    wire [`REG_DATA_WIDTH-1:0] rs2_rdata = rs2_rdata_i;
+    wire bjp_op1_rs1 = bjp_info[`DECINFO_BJP_OP1RS1];
+    wire [`BUS_ADDR_WIDTH-1:0] shared_addr_op1 =
+        op_mem ? mem_rs1_rdata_i[`BUS_ADDR_WIDTH-1:0] :
+        dec_pc_i[`BUS_ADDR_WIDTH-1:0];
+    wire [`BUS_ADDR_WIDTH-1:0] shared_addr_sum =
+        shared_addr_op1 +
+        dec_imm_i[`BUS_ADDR_WIDTH-1:0];
+
     // ALU info
     wire bjp_wb_req = bjp_info[`DECINFO_BJP_JUMP];
     wire op_alu = (disp_info_grp == `DECINFO_GRP_ALU);
@@ -143,7 +129,8 @@ module dispatch_logic (
     assign alu_op2_o = bjp_wb_req ? `REG_DATA_WIDTH'd4 : op_alu ? alu_op2 : `ZeroWord;
 
     assign alu_op_info_o = {
-        alu_info[`DECINFO_ALU_MUL],  // ALU_OP_MUL
+        alu_info[`DECINFO_ALU_BINV],  // ALU_OP_BINV
+        alu_info[`DECINFO_ALU_BCLR],  // ALU_OP_BCLR
         alu_info[`DECINFO_ALU_BEXT],  // ALU_OP_BEXT
         alu_info[`DECINFO_ALU_BSET],  // ALU_OP_BSET
         alu_info[`DECINFO_ALU_ZEXT_H],  // ALU_OP_ZEXT_H
@@ -203,10 +190,8 @@ module dispatch_logic (
 
     // Bru info
 
-    wire op_bjp = (disp_info_grp == `DECINFO_GRP_BJP);
     assign bjp_info = {`DECINFO_WIDTH{op_bjp}} & dec_info_bus_i;
     // BJP op1
-    wire bjp_op1_rs1 = bjp_info[`DECINFO_BJP_OP1RS1];  // 使用rs1寄存器作为跳转基地址 (JALR指令)
     assign bjp_op_beq_o  = bjp_info[`DECINFO_BJP_BEQ];  // BEQ指令
     assign bjp_op_bne_o  = bjp_info[`DECINFO_BJP_BNE];  // BNE指令
     assign bjp_op_blt_o  = bjp_info[`DECINFO_BJP_BLT];  // BLT指令
@@ -217,18 +202,8 @@ module dispatch_logic (
     assign bjp_op_jal_o  = bjp_info[`DECINFO_BJP_JUMP] && !bjp_op1_rs1;  // JAL指令标志
     assign bjp_op_jalr_o = bjp_op1_rs1;  // JALR指令标志
 
-    wire [`REG_DATA_WIDTH-1:0] bjp_rs1_rdata = bjp_pass_op1_i ? alu_bypass_data_i : rs1_rdata;
-    wire [`REG_DATA_WIDTH-1:0] bjp_rs2_rdata = bjp_pass_op2_i ? alu_bypass_data_i : rs2_rdata;
-    wire [`INST_ADDR_WIDTH-1:0] bjp_jump_op1 = bjp_op1_rs1 ? bjp_rs1_rdata : dec_pc_i;
-    wire [`INST_ADDR_WIDTH-1:0] bjp_jump_op2 = dec_imm_i;  // 使用立即数作为跳转偏移量
-    assign bjp_adder_result_o = bjp_jump_op1 + bjp_jump_op2;
+    assign bjp_adder_result_o = shared_addr_sum[`INST_ADDR_WIDTH-1:0];  // JAL/branch目标
     assign bjp_next_pc_o      = dec_pc_i + `INST_ADDR_WIDTH'd4;  // 默认下一条指令地址
-
-    wire [`REG_DATA_WIDTH-1:0] bjp_op1 = op_bjp ? bjp_rs1_rdata : `ZeroWord;  // 用于分支指令的比较操作数1
-    wire [`REG_DATA_WIDTH-1:0] bjp_op2 = op_bjp ? bjp_rs2_rdata : `ZeroWord;  // 用于分支指令的比较操作数2
-    assign op1_eq_op2_o          = (bjp_op1 == bjp_op2);
-    assign op1_ge_op2_signed_o   = $signed(bjp_op1) >= $signed(bjp_op2);
-    assign op1_ge_op2_unsigned_o = bjp_op1 >= bjp_op2;
 
     // CSR info
 
@@ -246,64 +221,43 @@ module dispatch_logic (
 
     // MEM info
 
-    wire                      op_mem = (disp_info_grp == `DECINFO_GRP_MEM);
-    wire [`DECINFO_WIDTH-1:0] mem_info = {`DECINFO_WIDTH{op_mem}} & dec_info_bus_i;
-    wire [`REG_DATA_WIDTH-1:0] mem_rs1_rdata = mem_pass_op1_i ? alu_bypass_data_i : rs1_rdata;
-    wire [`REG_DATA_WIDTH-1:0] mem_rs2_rdata = mem_pass_op2_i ? alu_bypass_data_i : rs2_rdata;
+    wire mem_op_lb_unused;
+    wire mem_op_lh_unused;
+    wire mem_op_lw_unused;
+    wire mem_op_lbu_unused;
+    wire mem_op_lhu_unused;
+    wire mem_op_lwu_unused;
+    wire mem_op_ld_unused;
+    wire mem_op_load_unused;
+    wire mem_op_store_unused;
 
-    // AGU实例化，负责所有mem op相关输出
-    wire agu_mem_op_lb, agu_mem_op_lh, agu_mem_op_lw, agu_mem_op_lbu, agu_mem_op_lhu, agu_mem_op_lwu, agu_mem_op_ld;
-    wire agu_mem_op_sb, agu_mem_op_sh, agu_mem_op_sw, agu_mem_op_sd;
-    wire agu_mem_op_load, agu_mem_op_store;
-    wire [`BUS_ADDR_WIDTH-1:0] agu_mem_addr;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] agu_mem_wmask;
-    wire [`REG_DATA_WIDTH-1:0] agu_mem_wdata;
-    wire agu_misaligned_load, agu_misaligned_store;
-
-    agu u_agu (
-        .op_mem        (op_mem),
-        .mem_info      (mem_info),
-        .rs1_rdata_i   (mem_rs1_rdata),
-        .rs2_rdata_i   (mem_rs2_rdata),
-        .dec_imm_i     (dec_imm_i),
-        .mem_op_lb_o   (agu_mem_op_lb),
-        .mem_op_lh_o   (agu_mem_op_lh),
-        .mem_op_lw_o   (agu_mem_op_lw),
-        .mem_op_lbu_o  (agu_mem_op_lbu),
-        .mem_op_lhu_o  (agu_mem_op_lhu),
-        .mem_op_lwu_o  (agu_mem_op_lwu),
-        .mem_op_ld_o   (agu_mem_op_ld),
-        .mem_op_sb_o   (agu_mem_op_sb),
-        .mem_op_sh_o   (agu_mem_op_sh),
-        .mem_op_sw_o   (agu_mem_op_sw),
-        .mem_op_sd_o   (agu_mem_op_sd),
-        .mem_op_load_o (agu_mem_op_load),
-        .mem_op_store_o(agu_mem_op_store),
-        .mem_addr_o    (agu_mem_addr),
-        .mem_wmask_o   (agu_mem_wmask),
-        .mem_wdata_o   (agu_mem_wdata),
-        .misaligned_load_o  (agu_misaligned_load),
-        .misaligned_store_o (agu_misaligned_store)
+    agu u_dispatch_agu (
+        .op_mem              (op_mem),
+        .mem_info            ({`DECINFO_WIDTH{op_mem}} & dec_info_bus_i),
+        .dec_imm_i           (dec_imm_i),
+        .mem_addr_i          (shared_addr_sum),
+        .mem_op1_bypass_i    ({`REG_DATA_WIDTH{1'b0}}),
+        .rs2_rdata_i         (mem_rs2_rdata_i),
+        .alu_result_bypass_i ({`REG_DATA_WIDTH{1'b0}}),
+        .mem_pass_op1_i      (1'b0),
+        .mem_pass_op2_i      (1'b0),
+        .mem_op_lb_o         (mem_op_lb_unused),
+        .mem_op_lh_o         (mem_op_lh_unused),
+        .mem_op_lw_o         (mem_op_lw_unused),
+        .mem_op_lbu_o        (mem_op_lbu_unused),
+        .mem_op_lhu_o        (mem_op_lhu_unused),
+        .mem_op_lwu_o        (mem_op_lwu_unused),
+        .mem_op_ld_o         (mem_op_ld_unused),
+        .mem_op_load_o       (mem_op_load_unused),
+        .mem_op_store_o      (mem_op_store_unused),
+        .mem_addr_o          (mem_addr_o),
+        .mem_wmask_o         (mem_wmask_o),
+        .mem_wdata_o         (mem_wdata_o),
+        .misaligned_load_o   (misaligned_load_o),
+        .misaligned_store_o  (misaligned_store_o)
     );
 
-    assign req_mem_o      = op_mem;
-    assign mem_op_lb_o    = agu_mem_op_lb;
-    assign mem_op_lh_o    = agu_mem_op_lh;
-    assign mem_op_lw_o    = agu_mem_op_lw;
-    assign mem_op_lbu_o   = agu_mem_op_lbu;
-    assign mem_op_lhu_o   = agu_mem_op_lhu;
-    assign mem_op_lwu_o   = agu_mem_op_lwu;
-    assign mem_op_ld_o    = agu_mem_op_ld;
-    assign mem_op_sd_o    = agu_mem_op_sd;
-    assign mem_op_load_o  = agu_mem_op_load;
-    assign mem_op_store_o = agu_mem_op_store;
-    assign mem_addr_o     = agu_mem_addr;
-    assign mem_wmask_o    = agu_mem_wmask;
-    assign mem_wdata_o    = agu_mem_wdata;
-
-    // 地址对齐检测逻辑直接由agu输出
-    assign misaligned_load_o  = agu_misaligned_load;
-    assign misaligned_store_o = agu_misaligned_store;
+    assign req_mem_o = op_mem;
 
     // SYS info
 

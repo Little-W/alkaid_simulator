@@ -42,7 +42,7 @@ module gnrl_ram_pseudo_dual #(
 
     // 读端口
     input  wire [ADDR_WIDTH-1:0] raddr_i,   // read addr
-    output reg  [DATA_WIDTH-1:0] data_o     // read data
+    output wire [DATA_WIDTH-1:0] data_o     // read data
 );
 
     // 字节地址到字地址转换的偏移量
@@ -76,13 +76,12 @@ module gnrl_ram_pseudo_dual #(
         end
     end
 
-    // 同步读取逻辑
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            data_o <= {DATA_WIDTH{1'b0}};
-        end else begin
-            data_o <= mem_r[rword_addr];
-        end
+    reg [DATA_WIDTH-1:0] data_r;
+
+    always @(posedge clk) begin
+        data_r <= mem_r[rword_addr];
     end
+
+    assign data_o = data_r;
 
 endmodule

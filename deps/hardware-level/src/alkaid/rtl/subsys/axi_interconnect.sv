@@ -77,6 +77,7 @@ module axi_interconnect #(
     output wire [C_AXI_DATA_WIDTH-1:0]     M1_AXI_RDATA,
     output wire [                 1:0]     M1_AXI_RRESP,
     output wire                           M1_AXI_RVALID,
+    output wire                           M1_AXI_DMEM_RVALID,
     input  wire                           M1_AXI_RREADY,
 
     // APB AXI-Lite 接口
@@ -295,40 +296,36 @@ module axi_interconnect #(
     localparam int unsigned PLIC_ADDR_WIDTH_L = 20;
 `endif
 
-    function automatic logic hit_region(
-        input logic [C_AXI_ADDR_WIDTH-1:0] addr,
-        input logic [C_AXI_ADDR_WIDTH-1:0] base,
-        input int unsigned                 low_addr_bits
-    );
-        logic [C_AXI_ADDR_WIDTH-1:0] mask;
-        begin
-            if (low_addr_bits >= C_AXI_ADDR_WIDTH) begin
-                mask = '0;
-            end else if (low_addr_bits == 0) begin
-                mask = '1;
-            end else begin
-                mask = ({C_AXI_ADDR_WIDTH{1'b1}} << low_addr_bits);
-            end
-            hit_region = ((addr & mask) == (base & mask));
-        end
-    endfunction
+    wire is_m0_imem_r = (M0_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L] ==
+                         IMEM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L]);
 
-    // 地址解码逻辑
-    wire is_m0_imem_r = hit_region(M0_AXI_ARADDR, IMEM_BASE_ADDR_L, IMEM_ADDR_WIDTH_L);
+    wire is_m1_imem_r  = (M1_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L]  ==
+                          IMEM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L]);
+    wire is_m1_dmem_r  = (M1_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:DMEM_ADDR_WIDTH_L]  ==
+                          DMEM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DMEM_ADDR_WIDTH_L]);
+    wire is_m1_dm_r    = HAS_DM_L &&
+                         (M1_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L] ==
+                          DM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L]);
+    wire is_m1_apb_r   = (M1_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:APB_ADDR_WIDTH_L]   ==
+                          APB_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:APB_ADDR_WIDTH_L]);
+    wire is_m1_clint_r = (M1_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:CLINT_ADDR_WIDTH_L] ==
+                          CLINT_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:CLINT_ADDR_WIDTH_L]);
+    wire is_m1_plic_r  = (M1_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:PLIC_ADDR_WIDTH_L]  ==
+                          PLIC_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:PLIC_ADDR_WIDTH_L]);
 
-    wire is_m1_imem_r  = hit_region(M1_AXI_ARADDR, IMEM_BASE_ADDR_L,  IMEM_ADDR_WIDTH_L);
-    wire is_m1_dmem_r  = hit_region(M1_AXI_ARADDR, DMEM_BASE_ADDR_L,  DMEM_ADDR_WIDTH_L);
-    wire is_m1_dm_r    = HAS_DM_L && hit_region(M1_AXI_ARADDR, DM_BASE_ADDR_L,    DM_ADDR_WIDTH_L);
-    wire is_m1_apb_r   = hit_region(M1_AXI_ARADDR, APB_BASE_ADDR_L,   APB_ADDR_WIDTH_L);
-    wire is_m1_clint_r = hit_region(M1_AXI_ARADDR, CLINT_BASE_ADDR_L, CLINT_ADDR_WIDTH_L);
-    wire is_m1_plic_r  = hit_region(M1_AXI_ARADDR, PLIC_BASE_ADDR_L,  PLIC_ADDR_WIDTH_L);
-
-    wire is_m1_imem_w  = hit_region(M1_AXI_AWADDR, IMEM_BASE_ADDR_L,  IMEM_ADDR_WIDTH_L);
-    wire is_m1_dmem_w  = hit_region(M1_AXI_AWADDR, DMEM_BASE_ADDR_L,  DMEM_ADDR_WIDTH_L);
-    wire is_m1_dm_w    = HAS_DM_L && hit_region(M1_AXI_AWADDR, DM_BASE_ADDR_L,    DM_ADDR_WIDTH_L);
-    wire is_m1_apb_w   = hit_region(M1_AXI_AWADDR, APB_BASE_ADDR_L,   APB_ADDR_WIDTH_L);
-    wire is_m1_clint_w = hit_region(M1_AXI_AWADDR, CLINT_BASE_ADDR_L, CLINT_ADDR_WIDTH_L);
-    wire is_m1_plic_w  = hit_region(M1_AXI_AWADDR, PLIC_BASE_ADDR_L,  PLIC_ADDR_WIDTH_L);
+    wire is_m1_imem_w  = (M1_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L]  ==
+                          IMEM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L]);
+    wire is_m1_dmem_w  = (M1_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:DMEM_ADDR_WIDTH_L]  ==
+                          DMEM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DMEM_ADDR_WIDTH_L]);
+    wire is_m1_dm_w    = HAS_DM_L &&
+                         (M1_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L] ==
+                          DM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L]);
+    wire is_m1_apb_w   = (M1_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:APB_ADDR_WIDTH_L]   ==
+                          APB_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:APB_ADDR_WIDTH_L]);
+    wire is_m1_clint_w = (M1_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:CLINT_ADDR_WIDTH_L] ==
+                          CLINT_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:CLINT_ADDR_WIDTH_L]);
+    wire is_m1_plic_w  = (M1_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:PLIC_ADDR_WIDTH_L]  ==
+                          PLIC_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:PLIC_ADDR_WIDTH_L]);
 
     // ==================== 主机间仲裁逻辑（M0 vs M1 对 IMEM）====================
     wire m0_has_imem_ar_req;
@@ -408,15 +405,15 @@ module axi_interconnect #(
     wire m1_has_active_clint_r = m1_clint_r_outstanding_cnt > 0;
     wire m1_has_active_plic_r = m1_plic_r_outstanding_cnt > 0;
 
-    wire m0_imem_ar_trans = M0_AXI_ARVALID && M0_AXI_ARREADY && is_m0_imem_r;
+    wire m0_imem_ar_trans = m0_imem_ar_grant && IMEM_AXI_ARREADY;
     wire m0_imem_r_trans  = M0_AXI_RVALID && M0_AXI_RREADY;
 
-    wire m1_imem_ar_trans  = M1_AXI_ARVALID && M1_AXI_ARREADY && is_m1_imem_r;
-    wire m1_dmem_ar_trans  = M1_AXI_ARVALID && M1_AXI_ARREADY && is_m1_dmem_r;
-    wire m1_dm_ar_trans    = M1_AXI_ARVALID && M1_AXI_ARREADY && is_m1_dm_r;
-    wire m1_apb_ar_trans   = M1_AXI_ARVALID && M1_AXI_ARREADY && is_m1_apb_r;
-    wire m1_clint_ar_trans = M1_AXI_ARVALID && M1_AXI_ARREADY && is_m1_clint_r;
-    wire m1_plic_ar_trans  = M1_AXI_ARVALID && M1_AXI_ARREADY && is_m1_plic_r;
+    wire m1_imem_ar_trans  = m1_imem_ar_grant  && IMEM_AXI_ARREADY;
+    wire m1_dmem_ar_trans  = m1_dmem_ar_grant  && DMEM_AXI_ARREADY;
+    wire m1_dm_ar_trans    = m1_dm_ar_grant    && DM_AXI_ARREADY;
+    wire m1_apb_ar_trans   = m1_apb_ar_grant   && OM0_AXI_ARREADY;
+    wire m1_clint_ar_trans = m1_clint_ar_grant && OM1_AXI_ARREADY;
+    wire m1_plic_ar_trans  = m1_plic_ar_grant  && OM2_AXI_ARREADY;
 
     wire m1_imem_r_trans  = M1_AXI_RVALID && M1_AXI_RREADY && m1_select_imem_r;
     wire m1_dmem_r_trans  = M1_AXI_RVALID && M1_AXI_RREADY && m1_select_dmem_r;
@@ -440,12 +437,12 @@ module axi_interconnect #(
     wire m1_has_active_clint_w = m1_clint_w_outstanding_cnt > 0;
     wire m1_has_active_plic_w = m1_plic_w_outstanding_cnt > 0;
 
-    wire m1_imem_aw_trans  = M1_AXI_AWVALID && M1_AXI_AWREADY && is_m1_imem_w;
-    wire m1_dmem_aw_trans  = M1_AXI_AWVALID && M1_AXI_AWREADY && is_m1_dmem_w;
-    wire m1_dm_aw_trans    = M1_AXI_AWVALID && M1_AXI_AWREADY && is_m1_dm_w;
-    wire m1_apb_aw_trans   = M1_AXI_AWVALID && M1_AXI_AWREADY && is_m1_apb_w;
-    wire m1_clint_aw_trans = M1_AXI_AWVALID && M1_AXI_AWREADY && is_m1_clint_w;
-    wire m1_plic_aw_trans  = M1_AXI_AWVALID && M1_AXI_AWREADY && is_m1_plic_w;
+    wire m1_imem_aw_trans  = m1_imem_aw_grant  && IMEM_AXI_AWREADY;
+    wire m1_dmem_aw_trans  = m1_dmem_aw_grant  && DMEM_AXI_AWREADY;
+    wire m1_dm_aw_trans    = m1_dm_aw_grant    && DM_AXI_AWREADY;
+    wire m1_apb_aw_trans   = m1_apb_aw_grant   && OM0_AXI_AWREADY;
+    wire m1_clint_aw_trans = m1_clint_aw_grant && OM1_AXI_AWREADY;
+    wire m1_plic_aw_trans  = m1_plic_aw_grant  && OM2_AXI_AWREADY;
 
     wire m1_imem_w_trans  = M1_AXI_WVALID && IMEM_AXI_WREADY && m1_select_imem_w;
     wire m1_dmem_w_trans  = M1_AXI_WVALID && DMEM_AXI_WREADY && m1_select_dmem_w;
@@ -852,26 +849,27 @@ module axi_interconnect #(
     assign OM1_AXI_RREADY  = m1_clint_rready;
     assign OM2_AXI_RREADY  = m1_plic_rready;
 
-    assign M1_AXI_RDATA = m1_select_imem_r  ? IMEM_AXI_RDATA :
-                          m1_select_dmem_r  ? DMEM_AXI_RDATA :
+    assign M1_AXI_RDATA = m1_select_dmem_r  ? DMEM_AXI_RDATA :
+                          m1_select_imem_r  ? IMEM_AXI_RDATA :
                           m1_select_dm_r    ? DM_AXI_RDATA :
                           m1_select_apb_r   ? OM0_AXI_RDATA :
                           m1_select_clint_r ? OM1_AXI_RDATA :
                           m1_select_plic_r  ? OM2_AXI_RDATA : '0;
 
-    assign M1_AXI_RRESP = m1_select_imem_r  ? IMEM_AXI_RRESP :
-                          m1_select_dmem_r  ? DMEM_AXI_RRESP :
+    assign M1_AXI_RRESP = m1_select_dmem_r  ? DMEM_AXI_RRESP :
+                          m1_select_imem_r  ? IMEM_AXI_RRESP :
                           m1_select_dm_r    ? DM_AXI_RRESP :
                           m1_select_apb_r   ? OM0_AXI_RRESP :
                           m1_select_clint_r ? OM1_AXI_RRESP :
                           m1_select_plic_r  ? OM2_AXI_RRESP : 2'b00;
 
-    assign M1_AXI_RVALID = m1_select_imem_r  ? IMEM_AXI_RVALID :
-                           m1_select_dmem_r  ? DMEM_AXI_RVALID :
+    assign M1_AXI_RVALID = m1_select_dmem_r  ? DMEM_AXI_RVALID :
+                           m1_select_imem_r  ? IMEM_AXI_RVALID :
                            m1_select_dm_r    ? DM_AXI_RVALID :
                            m1_select_apb_r   ? OM0_AXI_RVALID :
                            m1_select_clint_r ? OM1_AXI_RVALID :
                            m1_select_plic_r  ? OM2_AXI_RVALID : 1'b0;
+    assign M1_AXI_DMEM_RVALID = m1_select_dmem_r && DMEM_AXI_RVALID;
 
     // 写地址通道
     assign IMEM_AXI_AWADDR  = M1_AXI_AWADDR;

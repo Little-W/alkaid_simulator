@@ -103,7 +103,7 @@ module idu (
 
     // 实例化inst_reserve_stack FIFO
     inst_reserve_stack #(
-        .FIFO_DEPTH(4)
+        .FIFO_DEPTH(1)
     ) u_inst_reserve_stack (
         .clk             (clk),
         .rst_n           (rst_n),

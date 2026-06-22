@@ -64,20 +64,38 @@ module dispatch (
     // 写回阶段提交信号 - 用于HDU
     input wire                        commit_valid_i,
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
+    input wire                        commit_reg_we_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] commit_reg_waddr_i,
+    input wire [   `REG_DATA_WIDTH-1:0] commit_reg_wdata_i,
 
     // 当前EXU ALU结果，用于相邻ALU->MEM前递
     input wire                        exu_alu_forward_valid_i,
     input wire [   `REG_ADDR_WIDTH-1:0] exu_alu_forward_rd_i,
     input wire [   `REG_DATA_WIDTH-1:0] exu_alu_forward_data_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] exu_alu_forward_commit_id_i,
+    input wire                        exu_mul_forward_valid_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] exu_mul_forward_rd_i,
+    input wire [   `REG_DATA_WIDTH-1:0] exu_mul_forward_data_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] exu_mul_forward_commit_id_i,
     input wire                        exu_lsu_forward_valid_i,
+    input wire                        exu_lsu_wait_forward_valid_i,
+    input wire                        exu_lsu_bypass_next_valid_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_bypass_next_commit_id_i,
     input wire [   `REG_ADDR_WIDTH-1:0] exu_lsu_forward_rd_i,
     input wire [   `REG_DATA_WIDTH-1:0] exu_lsu_forward_data_i,
     input wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_forward_commit_id_i,
+    input wire                        exu_csr_forward_valid_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] exu_csr_forward_rd_i,
+    input wire [   `REG_DATA_WIDTH-1:0] exu_csr_forward_data_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] exu_csr_forward_commit_id_i,
 
     // HDU输出信号
     output wire                        hazard_stall_o,
     output wire                        long_inst_atom_lock_o,
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,
+    output wire                        wb_alloc_valid_o,
+    output wire [ `REG_ADDR_WIDTH-1:0] wb_alloc_waddr_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] wb_alloc_commit_id_o,
     output wire [`INST_ADDR_WIDTH-1:0] pipe_inst_addr_o,
     output wire [`INST_DATA_WIDTH-1:0] pipe_inst_o,
     // 指令有效信号输出
@@ -93,6 +111,8 @@ module dispatch (
     // 寄存rs1/rs2数据
     output wire [ `REG_DATA_WIDTH-1:0] pipe_rs1_rdata_o,
     output wire [ `REG_DATA_WIDTH-1:0] pipe_rs2_rdata_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] pipe_rs1_dep_id_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] pipe_rs2_dep_id_o,
 
     // dispatch to ALU
     output wire                     req_alu_o,
@@ -112,9 +132,8 @@ module dispatch (
     output wire        bjp_op_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_o,
     output wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc_o,
-    output wire        op1_eq_op2_o,
-    output wire        op1_ge_op2_signed_o,
-    output wire        op1_ge_op2_unsigned_o,
+    output wire        bjp_pass_op1_o,
+    output wire        bjp_pass_op2_o,
 
     // dispatch to MUL
     output wire                        req_mul_o,
@@ -151,20 +170,14 @@ module dispatch (
 
     // dispatch to MEM
     output wire                        req_mem_o,
-    output wire                        mem_op_lb_o,
-    output wire                        mem_op_lh_o,
-    output wire                        mem_op_lw_o,
-    output wire                        mem_op_lbu_o,
-    output wire                        mem_op_lhu_o,
-    output wire                        mem_op_lwu_o,
-    output wire                        mem_op_ld_o,
-    output wire                        mem_op_sd_o,
-    output wire                        mem_op_load_o,
-    output wire                        mem_op_store_o,
     output wire [`COMMIT_ID_WIDTH-1:0] mem_commit_id_o,
-    output wire [  `BUS_ADDR_WIDTH-1:0] mem_addr_o,
+    output wire [`BUS_ADDR_WIDTH-1:0]   mem_addr_o,
+    output wire [`REG_DATA_WIDTH-1:0]   mem_wdata_o,
     output wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_o,
-    output wire [ `REG_DATA_WIDTH-1:0] mem_wdata_o,
+    output wire                        mem_misaligned_load_o,
+    output wire                        mem_misaligned_store_o,
+    output wire                        mem_pass_op1_o,
+    output wire                        mem_pass_op2_o,
 
     // dispatch to SYS
     output wire sys_op_nop_o,
@@ -175,8 +188,6 @@ module dispatch (
     output wire sys_op_dret_o,
     output wire is_pred_branch_o, // 预测分支信号输出
 
-    output wire misaligned_load_o,   // 未对齐加载异常信号输出
-    output wire misaligned_store_o,  // 未对齐存储异常信号输出
     // 非法指令信号输出
     output wire illegal_inst_o,
     // ALU RAW冒险旁路前递信号输出
@@ -198,11 +209,6 @@ module dispatch (
     wire                        div_pass_op2;
     wire                        csr_pass_op1;
 
-    // 用于连接dispatch_logic输出到dispatch_pipe输入的内部地址、掩码和数据信号
-    wire [  `BUS_ADDR_WIDTH-1:0] logic_mem_addr;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] logic_mem_wmask;
-    wire [ `REG_DATA_WIDTH-1:0] logic_mem_wdata;
-
     // 用于连接dispatch_logic输出到dispatch_pipe输入的内部信号
     wire                        logic_req_alu;
     wire [ `REG_DATA_WIDTH-1:0] logic_alu_op1;
@@ -220,10 +226,6 @@ module dispatch (
     wire                        logic_bjp_op_jalr;
     wire [`INST_ADDR_WIDTH-1:0] logic_bjp_adder_result;
     wire [`INST_ADDR_WIDTH-1:0] logic_bjp_next_pc;
-    wire                        logic_op1_eq_op2;
-    wire                        logic_op1_ge_op2_signed;
-    wire                        logic_op1_ge_op2_unsigned;
-
     wire [ `REG_DATA_WIDTH-1:0] logic_mul_op1;
     wire [ `REG_DATA_WIDTH-1:0] logic_mul_op2;
     wire                        logic_mul_op_mul;
@@ -252,20 +254,11 @@ module dispatch (
     wire                        logic_csr_csrrc;
 
     wire                        logic_req_mem;
-    wire                        logic_mem_op_lb;
-    wire                        logic_mem_op_lh;
-    wire                        logic_mem_op_lw;
-    wire                        logic_mem_op_lbu;
-    wire                        logic_mem_op_lhu;
-    wire                        logic_mem_op_lwu;
-    wire                        logic_mem_op_ld;
-    wire                        logic_mem_op_sb;
-    wire                        logic_mem_op_sh;
-    wire                        logic_mem_op_sw;
-    wire                        logic_mem_op_sd;
-    wire                        logic_mem_op_load;
-    wire                        logic_mem_op_store;
-    wire [`COMMIT_ID_WIDTH-1:0] logic_mem_commit_id;
+    wire [`BUS_ADDR_WIDTH-1:0]  logic_mem_addr;
+    wire [`REG_DATA_WIDTH-1:0]  logic_mem_wdata;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] logic_mem_wmask;
+    wire                        logic_mem_misaligned_load;
+    wire                        logic_mem_misaligned_store;
 
     wire                        logic_sys_op_nop;
     wire                        logic_sys_op_mret;
@@ -274,46 +267,796 @@ module dispatch (
     wire                        logic_sys_op_fence;
     wire                        logic_sys_op_dret;
 
-    // 未对齐访存异常信号
-    wire                        logic_misaligned_load;
-    wire                        logic_misaligned_store;
-
     wire hdu_inst_we_en;
-    wire logic_is_mem_inst = (dec_info_bus_i[`DECINFO_GRP_BUS] == `DECINFO_GRP_MEM);
-    wire logic_is_bjp_inst = (dec_info_bus_i[`DECINFO_GRP_BUS] == `DECINFO_GRP_BJP);
-    wire mem_pass_op1 = logic_is_mem_inst && rs1_re_i && exu_alu_forward_valid_i &&
-                        (reg1_raddr_i != `ZeroReg) &&
-                        (reg1_raddr_i == exu_alu_forward_rd_i);
-    wire mem_pass_op2 = logic_is_mem_inst && rs2_re_i && exu_alu_forward_valid_i &&
-                        (reg2_raddr_i != `ZeroReg) &&
-                        (reg2_raddr_i == exu_alu_forward_rd_i);
-    wire mem_alu_bypass = mem_pass_op1 | mem_pass_op2;
-    wire bjp_pass_op1 = logic_is_bjp_inst && rs1_re_i && exu_alu_forward_valid_i &&
-                        (reg1_raddr_i != `ZeroReg) &&
-                        (reg1_raddr_i == exu_alu_forward_rd_i);
-    wire bjp_pass_op2 = logic_is_bjp_inst && rs2_re_i && exu_alu_forward_valid_i &&
-                        (reg2_raddr_i != `ZeroReg) &&
-                        (reg2_raddr_i == exu_alu_forward_rd_i);
-    wire bjp_alu_bypass = bjp_pass_op1 | bjp_pass_op2;
-    wire lsu_pass_op1 = rs1_re_i && exu_lsu_forward_valid_i &&
-                        (reg1_raddr_i != `ZeroReg) &&
-                        (reg1_raddr_i == exu_lsu_forward_rd_i);
-    wire lsu_pass_op2 = rs2_re_i && exu_lsu_forward_valid_i &&
-                        (reg2_raddr_i != `ZeroReg) &&
-                        (reg2_raddr_i == exu_lsu_forward_rd_i);
-    wire lsu_load_bypass = lsu_pass_op1 | lsu_pass_op2;
+
+    (* max_fanout = 64 *) reg wait_valid;
+    reg [`DECINFO_WIDTH-1:0] wait_dec_info_bus;
+    reg [`REG_DATA_WIDTH-1:0] wait_dec_imm;
+    reg [`INST_ADDR_WIDTH-1:0] wait_dec_pc;
+    reg [`INST_DATA_WIDTH-1:0] wait_inst;
+    reg [`REG_DATA_WIDTH-1:0] wait_rs1_rdata;
+    reg [`REG_DATA_WIDTH-1:0] wait_rs2_rdata;
+    reg [`REG_ADDR_WIDTH-1:0] wait_reg_waddr;
+    reg [`REG_ADDR_WIDTH-1:0] wait_reg1_raddr;
+    reg [`REG_ADDR_WIDTH-1:0] wait_reg2_raddr;
+    (* max_fanout = 64 *) reg wait_reg_we;
+    reg wait_rs1_re;
+    reg wait_rs2_re;
+    reg wait_csr_we;
+    reg [`BUS_ADDR_WIDTH-1:0] wait_csr_waddr;
+    reg [`BUS_ADDR_WIDTH-1:0] wait_csr_raddr;
+    reg [`EX_INFO_BUS_WIDTH-1:0] wait_ex_info_bus;
+    reg wait_is_pred_branch;
+    reg wait_illegal_inst;
+    reg wait_rs1_ready;
+    reg wait_rs2_ready;
+    reg [`COMMIT_ID_WIDTH-1:0] wait_rs1_dep_id;
+    reg [`COMMIT_ID_WIDTH-1:0] wait_rs2_dep_id;
+    reg hdu_flush_rollback;
+
+    wire [`DECINFO_GRP_WIDTH-1:0] current_grp = dec_info_bus_i[`DECINFO_GRP_BUS];
+    wire current_inst_valid = inst_valid_i && (current_grp != `DECINFO_GRP_NONE);
+    wire current_is_mem_inst = (current_grp == `DECINFO_GRP_MEM);
+    wire current_is_bjp_inst = (current_grp == `DECINFO_GRP_BJP);
+    wire current_is_load = current_is_mem_inst && dec_info_bus_i[`DECINFO_MEM_OP_LOAD];
+    wire current_is_store = current_is_mem_inst && dec_info_bus_i[`DECINFO_MEM_OP_STORE];
+    wire current_bjp_jalr = current_is_bjp_inst && dec_info_bus_i[`DECINFO_BJP_OP1RS1];
+    wire current_bjp_cond_compare =
+        current_is_bjp_inst && !current_bjp_jalr && !dec_info_bus_i[`DECINFO_BJP_JUMP];
+    wire current_is_barrier = (current_grp == `DECINFO_GRP_BJP) ||
+                              (current_grp == `DECINFO_GRP_CSR) ||
+                              (current_grp == `DECINFO_GRP_SYS) ||
+                              current_is_store ||
+                              illegal_inst_i;
+
+    wire [`DECINFO_GRP_WIDTH-1:0] wait_grp = wait_dec_info_bus[`DECINFO_GRP_BUS];
+    wire wait_is_mem_inst = (wait_grp == `DECINFO_GRP_MEM);
+    wire wait_is_bjp_inst = (wait_grp == `DECINFO_GRP_BJP);
+    wire wait_is_store = (wait_grp == `DECINFO_GRP_MEM) && wait_dec_info_bus[`DECINFO_MEM_OP_STORE];
+    wire wait_is_control_barrier = (wait_grp == `DECINFO_GRP_BJP) ||
+                                   (wait_grp == `DECINFO_GRP_CSR) ||
+                                   (wait_grp == `DECINFO_GRP_SYS) ||
+                                   wait_illegal_inst;
+    wire wait_is_barrier = (wait_grp == `DECINFO_GRP_BJP) ||
+                           (wait_grp == `DECINFO_GRP_CSR) ||
+                           (wait_grp == `DECINFO_GRP_SYS) ||
+                           wait_is_store ||
+                           wait_illegal_inst;
+    wire wait_requires_full_barrier = (wait_grp == `DECINFO_GRP_SYS) ||
+                                      wait_illegal_inst;
+
+    wire hdu_raw_hazard;
+    wire hdu_waw_hazard;
+    wire hdu_fifo_full;
+    wire hdu_hazard_stall_unused;
+    wire hdu_non_alu_busy;
+    wire hdu_ordered_busy;
+    wire hdu_rs1_dep_valid;
+    wire hdu_rs2_dep_valid;
+    wire [`COMMIT_ID_WIDTH-1:0] hdu_rs1_dep_id;
+    wire [`COMMIT_ID_WIDTH-1:0] hdu_rs2_dep_id;
+    wire hdu_rs1_dep_is_alu;
+    wire hdu_rs2_dep_is_alu;
+    wire hdu_rs1_dep_is_load;
+    wire hdu_rs2_dep_is_load;
+    wire hdu_bjp_pass_op1;
+    wire hdu_bjp_pass_op2;
+    wire hdu_mem_pass_op2;
+
+    wire current_mem_pass_op1 = current_is_mem_inst && rs1_re_i &&
+                                hdu_rs1_dep_valid && hdu_rs1_dep_is_alu &&
+                                exu_alu_forward_valid_i &&
+                                (exu_alu_forward_commit_id_i == hdu_rs1_dep_id) &&
+                                (reg1_raddr_i != `ZeroReg) &&
+                                (reg1_raddr_i == exu_alu_forward_rd_i);
+    wire current_mem_pass_op2 = current_is_store && hdu_mem_pass_op2;
+    wire mem_alu_bypass = current_is_store;
+    wire current_bjp_bypass_op1_req = current_is_bjp_inst && rs1_re_i;
+    wire current_bjp_bypass_op2_req = current_bjp_cond_compare && rs2_re_i;
+    wire current_bjp_alu_pass_op1 = current_bjp_bypass_op1_req && hdu_bjp_pass_op1;
+    wire current_bjp_alu_pass_op2 = current_bjp_bypass_op2_req && hdu_bjp_pass_op2;
+    wire bjp_alu_bypass = current_is_bjp_inst;
+    // Keep LSU completion forwarding enabled; CoreMark depends on this path for
+    // load-use throughput. Timing cuts must not change this issue behavior.
+    wire exu_lsu_forward_valid_timing = exu_lsu_forward_valid_i;
+    wire exu_lsu_wait_forward_valid_timing = exu_lsu_wait_forward_valid_i;
+    wire current_lsu_pass_op1 = rs1_re_i && exu_lsu_forward_valid_timing &&
+                                (reg1_raddr_i != `ZeroReg) &&
+                                (reg1_raddr_i == exu_lsu_forward_rd_i);
+    wire current_lsu_pass_op2 = rs2_re_i && exu_lsu_forward_valid_timing &&
+                                (reg2_raddr_i != `ZeroReg) &&
+                                (reg2_raddr_i == exu_lsu_forward_rd_i);
+    wire lsu_load_bypass = current_lsu_pass_op1 | current_lsu_pass_op2;
+    wire current_alu_lsu_next_pass_op1 =
+        (current_grp == `DECINFO_GRP_ALU) && rs1_re_i &&
+        hdu_rs1_dep_valid && hdu_rs1_dep_is_load &&
+        exu_lsu_bypass_next_valid_i &&
+        (exu_lsu_bypass_next_commit_id_i == hdu_rs1_dep_id);
+    wire current_alu_lsu_next_pass_op2 =
+        (current_grp == `DECINFO_GRP_ALU) && rs2_re_i &&
+        hdu_rs2_dep_valid && hdu_rs2_dep_is_load &&
+        exu_lsu_bypass_next_valid_i &&
+        (exu_lsu_bypass_next_commit_id_i == hdu_rs2_dep_id);
+    wire current_alu_lsu_hold_pass_op1 =
+        (current_grp == `DECINFO_GRP_ALU) && current_lsu_pass_op1 &&
+        hdu_rs1_dep_valid &&
+        (exu_lsu_forward_commit_id_i == hdu_rs1_dep_id);
+    wire current_alu_lsu_hold_pass_op2 =
+        (current_grp == `DECINFO_GRP_ALU) && current_lsu_pass_op2 &&
+        hdu_rs2_dep_valid &&
+        (exu_lsu_forward_commit_id_i == hdu_rs2_dep_id);
+    wire current_bjp_lsu_next_pass_op1 =
+        current_bjp_cond_compare && rs1_re_i &&
+        hdu_rs1_dep_valid && hdu_rs1_dep_is_load &&
+        exu_lsu_bypass_next_valid_i &&
+        (exu_lsu_bypass_next_commit_id_i == hdu_rs1_dep_id);
+    wire current_bjp_lsu_next_pass_op2 =
+        current_bjp_cond_compare && rs2_re_i &&
+        hdu_rs2_dep_valid && hdu_rs2_dep_is_load &&
+        exu_lsu_bypass_next_valid_i &&
+        (exu_lsu_bypass_next_commit_id_i == hdu_rs2_dep_id);
+    wire current_mem_store_lsu_next_pass_op2 = 1'b0;
+    wire current_mem_lsu_next_pass_op1 =
+        current_is_mem_inst && rs1_re_i &&
+        hdu_rs1_dep_valid && hdu_rs1_dep_is_load &&
+        exu_lsu_forward_valid_timing &&
+        (exu_lsu_forward_commit_id_i == hdu_rs1_dep_id) &&
+        (reg1_raddr_i != `ZeroReg) &&
+        (reg1_raddr_i == exu_lsu_forward_rd_i);
+    wire current_bjp_pass_op1 = current_bjp_alu_pass_op1 ||
+                                current_bjp_lsu_next_pass_op1;
+    wire current_bjp_pass_op2 = current_bjp_alu_pass_op2 ||
+                                current_bjp_lsu_next_pass_op2;
+    wire current_mem_store_lsu_pass_op2 =
+        current_is_store && (current_lsu_pass_op2 ||
+                             current_mem_store_lsu_next_pass_op2);
+    wire current_mem_store_pass_op2 = current_mem_pass_op2 ||
+                                      current_mem_store_lsu_pass_op2;
+    wire current_csr_pass_op1 = 1'b0;
+    wire current_csr_pass_op2 = 1'b0;
+    wire csr_result_bypass = current_csr_pass_op1 | current_csr_pass_op2;
+
+    localparam int RESULT_FORWARD_DEPTH = 4;
+    localparam int RESULT_FORWARD_IDX_WIDTH =
+        (RESULT_FORWARD_DEPTH <= 1) ? 1 : $clog2(RESULT_FORWARD_DEPTH);
+
+    reg [RESULT_FORWARD_DEPTH-1:0] result_forward_valid;
+    reg [`REG_ADDR_WIDTH-1:0] result_forward_rd [0:RESULT_FORWARD_DEPTH-1];
+    reg [`REG_DATA_WIDTH-1:0] result_forward_data [0:RESULT_FORWARD_DEPTH-1];
+    integer result_fwd_i;
+
+    wire commit_result_forward_hit = 1'b1;
+    wire exu_alu_result_forward_hit = 1'b1;
+    wire exu_mul_result_forward_hit = 1'b1;
+    wire exu_lsu_result_forward_hit = 1'b1;
+    wire [RESULT_FORWARD_IDX_WIDTH-1:0] commit_result_forward_idx =
+        commit_id_i[RESULT_FORWARD_IDX_WIDTH-1:0];
+    wire [RESULT_FORWARD_IDX_WIDTH-1:0] exu_alu_result_forward_idx =
+        exu_alu_forward_commit_id_i[RESULT_FORWARD_IDX_WIDTH-1:0];
+    wire [RESULT_FORWARD_IDX_WIDTH-1:0] exu_mul_result_forward_idx =
+        exu_mul_forward_commit_id_i[RESULT_FORWARD_IDX_WIDTH-1:0];
+    wire [RESULT_FORWARD_IDX_WIDTH-1:0] exu_lsu_result_forward_idx =
+        exu_lsu_forward_commit_id_i[RESULT_FORWARD_IDX_WIDTH-1:0];
+    wire hdu_rs1_result_forward_hit = 1'b1;
+    wire hdu_rs2_result_forward_hit = 1'b1;
+    wire [RESULT_FORWARD_IDX_WIDTH-1:0] hdu_rs1_result_forward_idx =
+        hdu_rs1_dep_id[RESULT_FORWARD_IDX_WIDTH-1:0];
+    wire [RESULT_FORWARD_IDX_WIDTH-1:0] hdu_rs2_result_forward_idx =
+        hdu_rs2_dep_id[RESULT_FORWARD_IDX_WIDTH-1:0];
+    wire wait_rs1_result_forward_hit = 1'b1;
+    wire [RESULT_FORWARD_IDX_WIDTH-1:0] wait_rs1_result_forward_idx =
+        wait_rs1_dep_id[RESULT_FORWARD_IDX_WIDTH-1:0];
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            result_forward_valid <= {RESULT_FORWARD_DEPTH{1'b0}};
+            for (result_fwd_i = 0; result_fwd_i < RESULT_FORWARD_DEPTH; result_fwd_i = result_fwd_i + 1) begin
+                result_forward_rd[result_fwd_i] <= {`REG_ADDR_WIDTH{1'b0}};
+                result_forward_data[result_fwd_i] <= {`REG_DATA_WIDTH{1'b0}};
+            end
+        end else begin
+            if (commit_valid_i && commit_result_forward_hit) begin
+                result_forward_valid[commit_result_forward_idx] <= 1'b0;
+                result_forward_rd[commit_result_forward_idx] <= {`REG_ADDR_WIDTH{1'b0}};
+            end
+            if (exu_alu_forward_valid_i && exu_alu_result_forward_hit &&
+                !(commit_valid_i && (commit_id_i == exu_alu_forward_commit_id_i))) begin
+                result_forward_valid[exu_alu_result_forward_idx] <= 1'b1;
+                result_forward_rd[exu_alu_result_forward_idx] <= exu_alu_forward_rd_i;
+                result_forward_data[exu_alu_result_forward_idx] <= exu_alu_forward_data_i;
+            end
+            if (exu_mul_forward_valid_i && exu_mul_result_forward_hit &&
+                !(commit_valid_i && (commit_id_i == exu_mul_forward_commit_id_i))) begin
+                result_forward_valid[exu_mul_result_forward_idx] <= 1'b1;
+                result_forward_rd[exu_mul_result_forward_idx] <= exu_mul_forward_rd_i;
+                result_forward_data[exu_mul_result_forward_idx] <= exu_mul_forward_data_i;
+            end
+            if (exu_lsu_forward_valid_timing && exu_lsu_result_forward_hit &&
+                !(commit_valid_i && (commit_id_i == exu_lsu_forward_commit_id_i))) begin
+                result_forward_valid[exu_lsu_result_forward_idx] <= 1'b1;
+                result_forward_rd[exu_lsu_result_forward_idx] <= exu_lsu_forward_rd_i;
+                result_forward_data[exu_lsu_result_forward_idx] <= exu_lsu_forward_data_i;
+            end
+        end
+    end
+
+    wire hdu_busy = long_inst_atom_lock_o;
+    wire hdu_barrier_busy = hdu_non_alu_busy;
+    wire wait_barrier_busy = wait_is_store ? hdu_ordered_busy : hdu_non_alu_busy;
+    wire wait_bjp_jalr = wait_is_bjp_inst && wait_dec_info_bus[`DECINFO_BJP_OP1RS1];
+    wire wait_issue_forward_allowed = !wait_bjp_jalr;
+    wire wait_rs1_alu_forward_now = wait_valid && !wait_rs1_ready &&
+                                    exu_alu_forward_valid_i &&
+                                    (wait_rs1_dep_id == exu_alu_forward_commit_id_i);
+    wire wait_rs2_alu_forward_now = wait_valid && !wait_rs2_ready &&
+                                    exu_alu_forward_valid_i &&
+                                    (wait_rs2_dep_id == exu_alu_forward_commit_id_i);
+    wire wait_rs1_alu_issue_forward_now =
+        wait_issue_forward_allowed && wait_rs1_alu_forward_now;
+    wire wait_rs2_alu_issue_forward_now =
+        wait_issue_forward_allowed && wait_rs2_alu_forward_now;
+    wire wait_rs1_mul_forward_now = wait_valid && !wait_rs1_ready &&
+                                    exu_mul_forward_valid_i &&
+                                    (wait_rs1_dep_id == exu_mul_forward_commit_id_i);
+    wire wait_rs2_mul_forward_now = wait_valid && !wait_rs2_ready &&
+                                    exu_mul_forward_valid_i &&
+                                    (wait_rs2_dep_id == exu_mul_forward_commit_id_i);
+    wire wait_rs1_mul_issue_forward_now =
+        wait_issue_forward_allowed && wait_rs1_mul_forward_now;
+    wire wait_rs2_mul_issue_forward_now =
+        wait_issue_forward_allowed && wait_rs2_mul_forward_now;
+    wire wait_rs1_lsu_forward_now = wait_valid && !wait_rs1_ready &&
+                                    exu_lsu_wait_forward_valid_timing &&
+                                    (wait_rs1_dep_id == exu_lsu_forward_commit_id_i);
+    wire wait_rs2_lsu_forward_now = wait_valid && !wait_rs2_ready &&
+                                    exu_lsu_wait_forward_valid_timing &&
+                                    (wait_rs2_dep_id == exu_lsu_forward_commit_id_i);
+    wire wait_rs1_lsu_issue_forward_now =
+        wait_issue_forward_allowed && wait_rs1_lsu_forward_now;
+    wire wait_rs2_lsu_issue_forward_now =
+        wait_issue_forward_allowed && wait_rs2_lsu_forward_now;
+    wire wait_rs1_agu_forward_hold_now =
+        wait_valid && wait_is_mem_inst && wait_rs1_re && !wait_rs1_ready &&
+        wait_rs1_result_forward_hit &&
+        result_forward_valid[wait_rs1_result_forward_idx] &&
+        (result_forward_rd[wait_rs1_result_forward_idx] == wait_reg1_raddr);
+    wire wait_rs2_agu_forward_hold_now = 1'b0;
+    wire wait_rs1_commit_forward_now = wait_valid && !wait_rs1_ready &&
+                                       commit_valid_i && commit_reg_we_i &&
+                                       (wait_rs1_dep_id == commit_id_i);
+    wire wait_rs2_commit_forward_now = wait_valid && !wait_rs2_ready &&
+                                       commit_valid_i && commit_reg_we_i &&
+                                       (wait_rs2_dep_id == commit_id_i);
+    wire wait_rs1_commit_issue_forward_now =
+        wait_issue_forward_allowed && wait_rs1_commit_forward_now;
+    wire wait_rs2_commit_issue_forward_now =
+        wait_issue_forward_allowed && wait_rs2_commit_forward_now;
+    wire wait_rs1_ready_fast = wait_rs1_ready ||
+                               wait_rs1_alu_issue_forward_now ||
+                               wait_rs1_mul_issue_forward_now ||
+                               wait_rs1_lsu_issue_forward_now ||
+                               wait_rs1_agu_forward_hold_now ||
+                               wait_rs1_commit_issue_forward_now;
+    wire wait_rs2_ready_fast = wait_rs2_ready ||
+                               wait_rs2_alu_issue_forward_now ||
+                               wait_rs2_mul_issue_forward_now ||
+                               wait_rs2_lsu_issue_forward_now ||
+                               wait_rs2_agu_forward_hold_now ||
+                               wait_rs2_commit_issue_forward_now;
+    wire [`REG_DATA_WIDTH-1:0] wait_rs1_rdata_fast =
+        wait_rs1_ready ? wait_rs1_rdata :
+        wait_rs1_alu_issue_forward_now ? exu_alu_forward_data_i :
+        wait_rs1_mul_issue_forward_now ? exu_mul_forward_data_i :
+        wait_rs1_lsu_issue_forward_now ? exu_lsu_forward_data_i :
+        wait_rs1_agu_forward_hold_now ? result_forward_data[wait_rs1_result_forward_idx] :
+        wait_rs1_commit_issue_forward_now ? commit_reg_wdata_i :
+        wait_rs1_rdata;
+    wire [`REG_DATA_WIDTH-1:0] wait_rs1_rdata_mem_fast =
+        wait_rs1_ready ? wait_rs1_rdata :
+        wait_rs1_alu_issue_forward_now ? exu_alu_forward_data_i :
+        wait_rs1_mul_issue_forward_now ? exu_mul_forward_data_i :
+        wait_rs1_lsu_issue_forward_now ? exu_lsu_forward_data_i :
+        wait_rs1_agu_forward_hold_now ? result_forward_data[wait_rs1_result_forward_idx] :
+        wait_rs1_commit_issue_forward_now ? commit_reg_wdata_i :
+        wait_rs1_rdata;
+    wire [`REG_DATA_WIDTH-1:0] wait_rs2_rdata_fast =
+        wait_rs2_ready ? wait_rs2_rdata :
+        wait_rs2_alu_issue_forward_now ? exu_alu_forward_data_i :
+        wait_rs2_mul_issue_forward_now ? exu_mul_forward_data_i :
+        wait_rs2_lsu_issue_forward_now ? exu_lsu_forward_data_i :
+        wait_rs2_commit_issue_forward_now ? commit_reg_wdata_i :
+        wait_rs2_rdata;
+
+    wire wait_ready = wait_valid && wait_rs1_ready_fast && wait_rs2_ready_fast &&
+                      !(wait_requires_full_barrier ? hdu_busy :
+                        (wait_is_barrier && wait_barrier_busy));
+    wire current_rs1_dep_wait_queue = wait_valid && wait_reg_we && rs1_re_i &&
+                                      (reg1_raddr_i != `ZeroReg) &&
+                                      (reg1_raddr_i == wait_reg_waddr);
+    wire current_rs2_dep_wait_queue = wait_valid && wait_reg_we && rs2_re_i &&
+                                      (reg2_raddr_i != `ZeroReg) &&
+                                      (reg2_raddr_i == wait_reg_waddr);
+    wire current_dep_wait_queue = current_rs1_dep_wait_queue || current_rs2_dep_wait_queue;
+    wire current_waw_wait_queue = wait_valid && wait_reg_we && reg_we_i &&
+                                  (reg_waddr_i != `ZeroReg) &&
+                                  (reg_waddr_i == wait_reg_waddr);
+    wire wait_struct_blocked = wait_ready && wait_reg_we && hdu_fifo_full;
+    wire issue_wait_pre = wait_ready && !wait_struct_blocked;
+    wire current_struct_blocked = current_inst_valid && reg_we_i && hdu_fifo_full;
+    wire current_rs1_result_cached = hdu_rs1_dep_valid &&
+                                     hdu_rs1_result_forward_hit &&
+                                     result_forward_valid[hdu_rs1_result_forward_idx] &&
+                                     (result_forward_rd[hdu_rs1_result_forward_idx] == reg1_raddr_i);
+    wire current_rs2_result_cached = hdu_rs2_dep_valid &&
+                                     hdu_rs2_result_forward_hit &&
+                                     result_forward_valid[hdu_rs2_result_forward_idx] &&
+                                     (result_forward_rd[hdu_rs2_result_forward_idx] == reg2_raddr_i);
+    wire current_mul_direct_allowed = !current_bjp_jalr;
+    wire current_rs1_mul_direct = current_mul_direct_allowed &&
+                                  hdu_rs1_dep_valid &&
+                                  exu_mul_forward_valid_i &&
+                                  (exu_mul_forward_commit_id_i == hdu_rs1_dep_id) &&
+                                  (exu_mul_forward_rd_i == reg1_raddr_i);
+    wire current_rs2_mul_direct = current_mul_direct_allowed &&
+                                  hdu_rs2_dep_valid &&
+                                  exu_mul_forward_valid_i &&
+                                  (exu_mul_forward_commit_id_i == hdu_rs2_dep_id) &&
+                                  (exu_mul_forward_rd_i == reg2_raddr_i);
+    wire current_rs1_exu_local_bypass = alu_pass_op1 || mul_pass_op1 ||
+                                        current_mem_pass_op1 || current_bjp_pass_op1 ||
+                                        current_alu_lsu_next_pass_op1 ||
+                                        current_alu_lsu_hold_pass_op1 ||
+                                        current_mem_lsu_next_pass_op1;
+    wire current_rs2_exu_local_bypass = alu_pass_op2 || mul_pass_op2 ||
+                                        current_mem_store_pass_op2 || current_bjp_pass_op2 ||
+                                        current_alu_lsu_next_pass_op2 ||
+                                        current_alu_lsu_hold_pass_op2;
+    wire current_rs1_dep_ready = current_rs1_exu_local_bypass ||
+                                 current_rs1_mul_direct ||
+                                 current_rs1_result_cached;
+    wire current_rs2_dep_ready = current_rs2_exu_local_bypass ||
+                                 current_rs2_mul_direct ||
+                                 current_rs2_result_cached;
+    wire current_rs1_dep_blocked = hdu_rs1_dep_valid && !current_rs1_dep_ready;
+    wire current_rs2_dep_blocked = hdu_rs2_dep_valid && !current_rs2_dep_ready;
+    wire current_raw_blocked = current_inst_valid &&
+                               (current_rs1_dep_blocked || current_rs2_dep_blocked);
+    wire current_waw_blocked = current_inst_valid && hdu_waw_hazard;
+    wire current_full_barrier = (current_grp == `DECINFO_GRP_SYS) ||
+                                illegal_inst_i;
+    wire current_store_barrier = current_is_store;
+    wire current_csr_barrier = (current_grp == `DECINFO_GRP_CSR);
+    wire current_barrier_blocked = current_inst_valid &&
+                                   ((current_is_bjp_inst && hdu_ordered_busy) ||
+                                    (current_full_barrier && hdu_busy) ||
+                                    (current_store_barrier && hdu_ordered_busy) ||
+                                    (current_csr_barrier && hdu_barrier_busy));
+    wire current_blocked = current_struct_blocked || current_raw_blocked ||
+                           current_waw_blocked || current_barrier_blocked;
+    wire wait_blocks_current_order =
+        wait_is_control_barrier ||
+        (wait_is_store && (current_is_mem_inst || current_is_barrier));
+    wire current_blocked_by_wait = wait_valid && !wait_ready &&
+                                   (wait_blocks_current_order || current_is_barrier ||
+                                    current_dep_wait_queue || current_waw_wait_queue);
+    wire current_can_ooo_issue = !current_is_barrier &&
+                                 !wait_blocks_current_order &&
+                                 !current_dep_wait_queue &&
+                                 !current_waw_wait_queue;
+    wire current_can_issue = current_inst_valid &&
+                             !current_blocked &&
+                             (!wait_valid || current_can_ooo_issue) &&
+                             !current_blocked_by_wait;
+    wire issue_current_pre = !issue_wait_pre && current_can_issue;
+    wire issue_valid_pre = issue_wait_pre || issue_current_pre;
+    wire wait_slot_available = !wait_valid || issue_wait_pre;
+    wire current_queueable = current_inst_valid &&
+                             !current_is_barrier &&
+                             !current_waw_blocked &&
+                             !current_struct_blocked;
+    wire capture_current_pre = wait_slot_available &&
+                               current_queueable &&
+                               (current_raw_blocked ||
+                                (issue_wait_pre && current_dep_wait_queue));
+    wire queue_stall = current_inst_valid &&
+                       !issue_current_pre &&
+                       !capture_current_pre;
+    wire dispatch_wait_update_blocked = stall_flag_i[`CU_STALL_DISPATCH] ||
+                                        (queue_stall && !issue_wait_pre);
+    wire dispatch_blocked = dispatch_wait_update_blocked ||
+                            stall_flag_i[`CU_FLUSH];
+    wire issue_hdu_accept = issue_valid_pre && !dispatch_wait_update_blocked;
+    wire wait_data_capture_pre = wait_slot_available && current_queueable;
+    wire wait_data_capture_update = !stall_flag_i[`CU_STALL_DISPATCH] &&
+                                    wait_data_capture_pre;
+    wire issue_accept = issue_valid_pre && !dispatch_blocked;
+    localparam [`CU_BUS_WIDTH-1:0] CU_STALL_ID_MASK =
+        ({{(`CU_BUS_WIDTH-1){1'b0}}, 1'b1} << `CU_STALL_ID);
+    wire [`CU_BUS_WIDTH-1:0] dispatch_pipe_stall_flag =
+        issue_accept ? (stall_flag_i & ~CU_STALL_ID_MASK) : stall_flag_i;
+
+    assign hazard_stall_o = queue_stall;
+
+    wire [`REG_DATA_WIDTH-1:0] current_rs1_mem_addr_data =
+        current_mem_pass_op1 ? exu_alu_forward_data_i :
+        current_rs1_mul_direct ? exu_mul_forward_data_i :
+        current_mem_lsu_next_pass_op1 ? exu_lsu_forward_data_i :
+        current_rs1_result_cached ? result_forward_data[hdu_rs1_result_forward_idx] :
+        rs1_rdata_i;
+    wire [`REG_DATA_WIDTH-1:0] current_rs1_capture_data =
+        current_rs1_mul_direct ? exu_mul_forward_data_i :
+        current_rs1_result_cached ? result_forward_data[hdu_rs1_result_forward_idx] :
+        rs1_rdata_i;
+    wire [`REG_DATA_WIDTH-1:0] current_rs2_capture_data =
+        current_rs2_mul_direct ? exu_mul_forward_data_i :
+        current_rs2_result_cached ? result_forward_data[hdu_rs2_result_forward_idx] :
+        rs2_rdata_i;
+    wire [`REG_DATA_WIDTH-1:0] current_rs2_mem_store_data =
+        current_rs2_mul_direct ? exu_mul_forward_data_i :
+        current_rs2_result_cached ? result_forward_data[hdu_rs2_result_forward_idx] :
+        rs2_rdata_i;
+
+    wire current_rs1_dep_issue_wait = issue_wait_pre && current_rs1_dep_wait_queue;
+    wire current_rs2_dep_issue_wait = issue_wait_pre && current_rs2_dep_wait_queue;
+    wire current_rs1_alu_pass_dep = current_rs1_exu_local_bypass;
+    wire current_rs2_alu_pass_dep = current_rs2_exu_local_bypass;
+    wire current_rs1_bypass_dep_capture =
+        capture_current_pre && current_rs1_alu_pass_dep;
+    wire current_rs2_bypass_dep_capture =
+        capture_current_pre && current_rs2_alu_pass_dep;
+    wire current_rs1_capture_dep_valid =
+        current_rs1_dep_issue_wait ||
+        current_rs1_dep_blocked ||
+        current_rs1_bypass_dep_capture;
+    wire current_rs2_capture_dep_valid =
+        current_rs2_dep_issue_wait ||
+        current_rs2_dep_blocked ||
+        current_rs2_bypass_dep_capture;
+    wire [`COMMIT_ID_WIDTH-1:0] current_rs1_capture_dep_id =
+        current_rs1_dep_issue_wait ? hdu_long_inst_id : hdu_rs1_dep_id;
+    wire [`COMMIT_ID_WIDTH-1:0] current_rs2_capture_dep_id =
+        current_rs2_dep_issue_wait ? hdu_long_inst_id : hdu_rs2_dep_id;
+    wire current_rs1_capture_commit_ready =
+        capture_current_pre && current_rs1_capture_dep_valid &&
+        commit_valid_i && commit_reg_we_i && rs1_re_i &&
+        (reg1_raddr_i != `ZeroReg) &&
+        (reg1_raddr_i == commit_reg_waddr_i) &&
+        (current_rs1_capture_dep_id == commit_id_i);
+    wire current_rs2_capture_commit_ready =
+        capture_current_pre && current_rs2_capture_dep_valid &&
+        commit_valid_i && commit_reg_we_i && rs2_re_i &&
+        (reg2_raddr_i != `ZeroReg) &&
+        (reg2_raddr_i == commit_reg_waddr_i) &&
+        (current_rs2_capture_dep_id == commit_id_i);
+    wire current_rs1_capture_ready =
+        !current_rs1_capture_dep_valid || current_rs1_capture_commit_ready;
+    wire current_rs2_capture_ready =
+        !current_rs2_capture_dep_valid || current_rs2_capture_commit_ready;
+    wire [`REG_DATA_WIDTH-1:0] current_rs1_wait_capture_data =
+        current_rs1_capture_commit_ready ? commit_reg_wdata_i :
+        current_rs1_capture_dep_valid ? `ZeroWord : current_rs1_capture_data;
+    wire [`REG_DATA_WIDTH-1:0] current_rs2_wait_capture_data =
+        current_rs2_capture_commit_ready ? commit_reg_wdata_i :
+        current_rs2_capture_dep_valid ? `ZeroWord : current_rs2_capture_data;
+
+    (* max_fanout = 64 *) wire issue_from_wait = issue_wait_pre;
+    wire issue_from_current = issue_current_pre;
+    wire issue_inst_valid = issue_accept;
+    wire [`DECINFO_WIDTH-1:0] issue_dec_info_bus =
+        issue_from_wait ? wait_dec_info_bus : dec_info_bus_i;
+    wire [`REG_DATA_WIDTH-1:0] issue_dec_imm =
+        issue_from_wait ? wait_dec_imm :
+        dec_imm_i;
+    wire [`INST_ADDR_WIDTH-1:0] issue_dec_pc =
+        issue_from_wait ? wait_dec_pc :
+        dec_pc_i;
+    wire [`INST_DATA_WIDTH-1:0] issue_inst =
+        issue_from_wait ? wait_inst :
+        inst_i;
+    wire [`DECINFO_WIDTH-1:0] issue_data_dec_info_bus = issue_dec_info_bus;
+    wire [`DECINFO_GRP_WIDTH-1:0] issue_data_grp =
+        issue_data_dec_info_bus[`DECINFO_GRP_BUS];
+    wire issue_is_mem_fast = (issue_data_grp == `DECINFO_GRP_MEM);
+    wire [`REG_DATA_WIDTH-1:0] issue_rs1_rdata =
+        issue_from_wait ? wait_rs1_rdata_fast :
+        current_rs1_capture_data;
+    wire [`REG_DATA_WIDTH-1:0] issue_mem_rs1_rdata =
+        !issue_is_mem_fast ? `ZeroWord :
+        issue_from_wait ? wait_rs1_rdata_mem_fast :
+        current_rs1_mem_addr_data;
+    wire [`REG_DATA_WIDTH-1:0] issue_rs2_rdata =
+        issue_from_wait ? wait_rs2_rdata_fast :
+        current_rs2_capture_data;
+    wire [`REG_DATA_WIDTH-1:0] issue_mem_rs2_rdata =
+        !issue_is_mem_fast ? `ZeroWord :
+        issue_from_wait ? wait_rs2_rdata_fast :
+        current_rs2_mem_store_data;
+    wire [`COMMIT_ID_WIDTH-1:0] issue_rs1_dep_id =
+        issue_from_wait ? wait_rs1_dep_id : hdu_rs1_dep_id;
+    wire [`COMMIT_ID_WIDTH-1:0] issue_rs2_dep_id =
+        issue_from_wait ? wait_rs2_dep_id : hdu_rs2_dep_id;
+    wire issue_data_op_alu = (issue_data_grp == `DECINFO_GRP_ALU);
+    wire issue_data_op_bjp = (issue_data_grp == `DECINFO_GRP_BJP);
+    wire issue_data_op_muldiv = (issue_data_grp == `DECINFO_GRP_MULDIV);
+    wire issue_data_op_csr = (issue_data_grp == `DECINFO_GRP_CSR);
+    wire [`DECINFO_WIDTH-1:0] issue_data_alu_info =
+        {`DECINFO_WIDTH{issue_data_op_alu}} & issue_data_dec_info_bus;
+    wire [`DECINFO_WIDTH-1:0] issue_data_bjp_info =
+        {`DECINFO_WIDTH{issue_data_op_bjp}} & issue_data_dec_info_bus;
+    wire [`DECINFO_WIDTH-1:0] issue_data_muldiv_info =
+        {`DECINFO_WIDTH{issue_data_op_muldiv}} & issue_data_dec_info_bus;
+    wire [`DECINFO_WIDTH-1:0] issue_data_csr_info =
+        {`DECINFO_WIDTH{issue_data_op_csr}} & issue_data_dec_info_bus;
+    wire issue_data_bjp_wb_req = issue_data_bjp_info[`DECINFO_BJP_JUMP];
+    wire issue_req_bjp_fast = issue_data_op_bjp;
+    wire issue_req_mem_fast = issue_is_mem_fast;
+    wire issue_rs1_re = issue_from_wait ? wait_rs1_re : rs1_re_i;
+    wire issue_rs2_re = issue_from_wait ? wait_rs2_re : rs2_re_i;
+    wire issue_mem_lsu_next_pass_op1 = 1'b0;
+    wire issue_mem_addr_forward_op1 =
+        issue_req_mem_fast &&
+        ((issue_from_current && (current_mem_pass_op1 ||
+                                 current_mem_lsu_next_pass_op1 ||
+                                 current_rs1_result_cached)) ||
+         (issue_from_wait && wait_is_mem_inst && wait_rs1_re &&
+          (wait_rs1_lsu_issue_forward_now || wait_rs1_agu_forward_hold_now)));
+    wire issue_mem_pass_op2 = issue_from_current && current_mem_store_pass_op2;
+    wire issue_wait_bjp_pass_op1 =
+        issue_from_wait && issue_req_bjp_fast &&
+        (wait_rs1_alu_issue_forward_now || wait_rs1_lsu_issue_forward_now);
+    wire issue_wait_bjp_pass_op2 =
+        issue_from_wait && issue_req_bjp_fast &&
+        (wait_rs2_alu_issue_forward_now || wait_rs2_lsu_issue_forward_now);
+    wire issue_bjp_pass_op1 =
+        (issue_from_current && current_bjp_pass_op1) ||
+        issue_wait_bjp_pass_op1;
+    wire issue_bjp_pass_op2 =
+        (issue_from_current && current_bjp_pass_op2) ||
+        issue_wait_bjp_pass_op2;
+    wire issue_alu_pass_op1 = issue_from_current &&
+                              (alu_pass_op1 || current_alu_lsu_next_pass_op1 ||
+                               current_alu_lsu_hold_pass_op1);
+    wire issue_alu_pass_op2 = issue_from_current &&
+                              (alu_pass_op2 || current_alu_lsu_next_pass_op2 ||
+                               current_alu_lsu_hold_pass_op2);
+    wire issue_mul_pass_op1 = issue_from_current && mul_pass_op1;
+    wire issue_mul_pass_op2 = issue_from_current && mul_pass_op2;
+    wire issue_pipe_raw_rs = issue_req_mem_fast || issue_req_bjp_fast;
+    wire issue_pipe_rs1_forwarded =
+        (issue_req_mem_fast && issue_mem_addr_forward_op1) ||
+        (issue_req_bjp_fast && issue_bjp_pass_op1);
+    wire issue_pipe_rs2_forwarded =
+        (issue_req_mem_fast && issue_mem_pass_op2) ||
+        (issue_req_bjp_fast && issue_bjp_pass_op2);
+    wire [`REG_DATA_WIDTH-1:0] issue_pipe_rs1_rdata =
+        (issue_pipe_raw_rs && issue_rs1_re) ?
+            (issue_pipe_rs1_forwarded ?
+                `ZeroWord : issue_rs1_rdata) :
+            `ZeroWord;
+    wire [`REG_DATA_WIDTH-1:0] issue_pipe_rs2_rdata =
+        (issue_pipe_raw_rs && issue_rs2_re) ?
+            (issue_pipe_rs2_forwarded ? `ZeroWord : issue_rs2_rdata) :
+            `ZeroWord;
+    wire [`REG_DATA_WIDTH-1:0] issue_alu_op1_fast =
+        (issue_data_alu_info[`DECINFO_ALU_OP1PC] || issue_data_bjp_wb_req) ? issue_dec_pc :
+        issue_data_alu_info[`DECINFO_ALU_LUI] ? `ZeroWord :
+        issue_rs1_rdata;
+    wire [`REG_DATA_WIDTH-1:0] issue_alu_op2_fast =
+        issue_data_bjp_wb_req ? `REG_DATA_WIDTH'd4 :
+        issue_data_op_alu ? (issue_data_alu_info[`DECINFO_ALU_OP2IMM] ? issue_dec_imm : issue_rs2_rdata) :
+        `ZeroWord;
+    wire issue_data_req_mul = issue_data_muldiv_info[`DECINFO_MULDIV_OP_MUL];
+    wire issue_data_req_div = issue_data_muldiv_info[`DECINFO_MULDIV_OP_DIV];
+    wire [`REG_DATA_WIDTH-1:0] issue_mul_op1_fast =
+        issue_data_req_mul ? issue_rs1_rdata : `ZeroWord;
+    wire [`REG_DATA_WIDTH-1:0] issue_mul_op2_fast =
+        issue_data_req_mul ? issue_rs2_rdata : `ZeroWord;
+    wire [`REG_DATA_WIDTH-1:0] issue_div_op1_fast =
+        issue_data_req_div ? issue_rs1_rdata : `ZeroWord;
+    wire [`REG_DATA_WIDTH-1:0] issue_div_op2_fast =
+        issue_data_req_div ? issue_rs2_rdata : `ZeroWord;
+    wire [`REG_DATA_WIDTH-1:0] issue_csr_op1_fast =
+        issue_data_op_csr ? (issue_data_csr_info[`DECINFO_CSR_RS1IMM] ? issue_dec_imm : issue_rs1_rdata) :
+        `ZeroWord;
+    wire [`REG_ADDR_WIDTH-1:0] issue_reg_waddr =
+        issue_from_wait ? wait_reg_waddr :
+        reg_waddr_i;
+    wire [`REG_ADDR_WIDTH-1:0] issue_reg1_raddr =
+        issue_from_wait ? wait_reg1_raddr :
+        reg1_raddr_i;
+    wire [`REG_ADDR_WIDTH-1:0] issue_reg2_raddr =
+        issue_from_wait ? wait_reg2_raddr :
+        reg2_raddr_i;
+    wire issue_reg_we_raw =
+        issue_from_wait ? wait_reg_we : reg_we_i;
+    wire issue_reg_we =
+        issue_accept && issue_reg_we_raw;
+    wire issue_csr_we =
+        issue_accept && (issue_from_wait ? wait_csr_we : csr_we_i);
+    wire [`BUS_ADDR_WIDTH-1:0] issue_csr_waddr =
+        issue_from_wait ? wait_csr_waddr :
+        csr_waddr_i;
+    wire [`BUS_ADDR_WIDTH-1:0] issue_csr_raddr =
+        issue_from_wait ? wait_csr_raddr :
+        csr_raddr_i;
+    wire [`EX_INFO_BUS_WIDTH-1:0] issue_ex_info_bus =
+        issue_from_wait ? wait_ex_info_bus :
+        ex_info_bus_i;
+    wire issue_is_pred_branch =
+        issue_from_wait ? wait_is_pred_branch :
+        is_pred_branch_i;
+    wire issue_illegal_inst =
+        issue_accept && (issue_from_wait ? wait_illegal_inst : illegal_inst_i);
+
+// synthesis translate_off
+`ifndef SYNTHESIS
+    reg [31:0] perf_issue_current;
+    reg [31:0] perf_issue_wait;
+    reg [31:0] perf_capture_current;
+    reg [31:0] perf_queue_stall;
+    reg [31:0] perf_raw_blocked;
+    reg [31:0] perf_barrier_blocked;
+    reg [31:0] perf_struct_blocked;
+    reg [31:0] perf_blocked_by_wait;
+    reg [31:0] perf_wait_not_ready;
+    reg [31:0] perf_hdu_busy;
+    reg [31:0] perf_hdu_non_alu_busy;
+    wire [31:0] perf_waw_blocked = 32'd0;
+    wire [31:0] perf_qstall_raw = 32'd0;
+    wire [31:0] perf_qstall_waw = 32'd0;
+    wire [31:0] perf_qstall_barrier = 32'd0;
+    wire [31:0] perf_qstall_bywait = 32'd0;
+    wire [31:0] perf_qstall_nonqueueable = 32'd0;
+    wire [31:0] perf_qstall_wait_full = 32'd0;
+    wire [31:0] perf_qstall_struct = 32'd0;
+    wire [31:0] perf_bywait_order = 32'd0;
+    wire [31:0] perf_bywait_current_barrier = 32'd0;
+    wire [31:0] perf_bywait_dep = 32'd0;
+    wire [31:0] perf_bywait_waw = 32'd0;
+    wire [31:0] perf_barrier_bjp = 32'd0;
+    wire [31:0] perf_barrier_full = 32'd0;
+    wire [31:0] perf_barrier_non_bjp = 32'd0;
+    wire [31:0] perf_bywait_current_bjp = 32'd0;
+    wire [31:0] perf_bywait_current_store = 32'd0;
+    wire [31:0] perf_bywait_current_csr = 32'd0;
+    wire [31:0] perf_bywait_current_sys = 32'd0;
+    wire [31:0] perf_bywait_current_illegal = 32'd0;
+    wire [31:0] perf_barrier_non_bjp_busy_div = 32'd0;
+    wire [31:0] perf_barrier_non_bjp_busy_load = 32'd0;
+    wire [31:0] perf_barrier_non_bjp_busy_csr = 32'd0;
+    wire [31:0] perf_barrier_non_bjp_busy_bjp = 32'd0;
+    wire [31:0] perf_barrier_non_bjp_busy_other = 32'd0;
+    wire [31:0] perf_barrier_bjp_busy_csr = 32'd0;
+    wire [31:0] perf_barrier_bjp_busy_bjp = 32'd0;
+    wire [31:0] perf_barrier_bjp_busy_other = 32'd0;
+    wire [31:0] perf_forward_hold_rs1 = 32'd0;
+    wire [31:0] perf_forward_hold_rs2 = 32'd0;
+    wire [31:0] perf_forward_hold_alu = 32'd0;
+    wire [31:0] perf_forward_hold_mul = 32'd0;
+    wire [31:0] perf_forward_hold_load = 32'd0;
+    wire [31:0] perf_forward_hold_csr = 32'd0;
+    wire [31:0] perf_forward_hold_other = 32'd0;
+    wire [31:0] perf_lsu_direct_rs1 = 32'd0;
+    wire [31:0] perf_lsu_direct_rs2 = 32'd0;
+    wire [31:0] perf_raw_relay_consumer_alu = 32'd0;
+    wire [31:0] perf_raw_relay_consumer_bjp = 32'd0;
+    wire [31:0] perf_raw_relay_consumer_mul = 32'd0;
+    wire [31:0] perf_raw_relay_consumer_div = 32'd0;
+    wire [31:0] perf_raw_relay_consumer_csr = 32'd0;
+    wire [31:0] perf_raw_relay_consumer_mem_store = 32'd0;
+    wire [31:0] perf_alu_raw_blocked = 32'd0;
+    wire [31:0] perf_alu_raw_qstall = 32'd0;
+    wire [31:0] perf_alu_raw_exu_bypass = 32'd0;
+    wire [31:0] perf_alu_raw_direct_forward = 32'd0;
+    wire [31:0] perf_alu_raw_forward_hold = 32'd0;
+    wire [31:0] perf_alu_to_alu_blocked = 32'd0;
+    wire [31:0] perf_alu_to_alu_qstall = 32'd0;
+    wire [31:0] perf_alu_to_alu_bypass = 32'd0;
+    wire [31:0] perf_alu_raw_blocked_mem = 32'd0;
+    wire [31:0] perf_alu_raw_blocked_mul = 32'd0;
+    wire [31:0] perf_alu_raw_blocked_bjp = 32'd0;
+    wire [31:0] perf_alu_raw_blocked_other = 32'd0;
+    wire [31:0] perf_alu_raw_blocked_hold_miss = 32'd0;
+    wire [31:0] perf_current_raw_alu = 32'd0;
+    wire [31:0] perf_current_raw_mul = 32'd0;
+    wire [31:0] perf_current_raw_div = 32'd0;
+    wire [31:0] perf_current_raw_load = 32'd0;
+    wire [31:0] perf_current_raw_csr = 32'd0;
+    wire [31:0] perf_current_raw_other = 32'd0;
+    wire [31:0] perf_qstall_raw_alu = 32'd0;
+    wire [31:0] perf_qstall_raw_mul = 32'd0;
+    wire [31:0] perf_qstall_raw_div = 32'd0;
+    wire [31:0] perf_qstall_raw_load = 32'd0;
+    wire [31:0] perf_qstall_raw_csr = 32'd0;
+    wire [31:0] perf_qstall_raw_other = 32'd0;
+    wire [31:0] perf_capture_raw_alu = 32'd0;
+    wire [31:0] perf_capture_raw_mul = 32'd0;
+    wire [31:0] perf_capture_raw_div = 32'd0;
+    wire [31:0] perf_capture_raw_load = 32'd0;
+    wire [31:0] perf_capture_raw_csr = 32'd0;
+    wire [31:0] perf_capture_raw_other = 32'd0;
+    wire [31:0] perf_load_raw_qstall_alu = 32'd0;
+    wire [31:0] perf_load_raw_qstall_mem = 32'd0;
+    wire [31:0] perf_load_raw_qstall_mul = 32'd0;
+    wire [31:0] perf_load_raw_qstall_bjp = 32'd0;
+    wire [31:0] perf_load_raw_qstall_csr = 32'd0;
+    wire [31:0] perf_load_raw_qstall_other = 32'd0;
+    wire [31:0] perf_load_raw_qstall_nonqueue = 32'd0;
+    wire [31:0] perf_load_raw_qstall_waitfull = 32'd0;
+    wire [31:0] perf_load_raw_qstall_bywait = 32'd0;
+    wire [31:0] perf_capture_load_alu = 32'd0;
+    wire [31:0] perf_capture_load_mem = 32'd0;
+    wire [31:0] perf_capture_load_mul = 32'd0;
+    wire [31:0] perf_capture_load_bjp = 32'd0;
+    wire [31:0] perf_capture_load_csr = 32'd0;
+    wire [31:0] perf_capture_load_other = 32'd0;
+    wire [31:0] perf_issue_mul_alu_bypass = 32'd0;
+    wire [31:0] perf_capture_mul_alu_bypass = 32'd0;
+    wire [31:0] perf_issue_mul_direct_forward = 32'd0;
+    wire [31:0] perf_issue_mul_wait_forward = 32'd0;
+    wire [31:0] perf_wait_rs1_not_ready = 32'd0;
+    wire [31:0] perf_wait_rs2_not_ready = 32'd0;
+    wire [31:0] perf_wait_barrier = 32'd0;
+    wire [31:0] perf_wait_dep_alu = 32'd0;
+    wire [31:0] perf_wait_dep_mul = 32'd0;
+    wire [31:0] perf_wait_dep_div = 32'd0;
+    wire [31:0] perf_wait_dep_load = 32'd0;
+    wire [31:0] perf_wait_dep_csr = 32'd0;
+    wire [31:0] perf_wait_dep_other = 32'd0;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            perf_issue_current <= 32'd0;
+            perf_issue_wait <= 32'd0;
+            perf_capture_current <= 32'd0;
+            perf_queue_stall <= 32'd0;
+            perf_raw_blocked <= 32'd0;
+            perf_barrier_blocked <= 32'd0;
+            perf_struct_blocked <= 32'd0;
+            perf_blocked_by_wait <= 32'd0;
+            perf_wait_not_ready <= 32'd0;
+            perf_hdu_busy <= 32'd0;
+            perf_hdu_non_alu_busy <= 32'd0;
+        end else begin
+            if (issue_accept && issue_from_current) perf_issue_current <= perf_issue_current + 32'd1;
+            if (issue_accept && issue_from_wait) perf_issue_wait <= perf_issue_wait + 32'd1;
+            if (capture_current_pre && !dispatch_blocked) perf_capture_current <= perf_capture_current + 32'd1;
+            if (queue_stall) perf_queue_stall <= perf_queue_stall + 32'd1;
+            if (current_raw_blocked) perf_raw_blocked <= perf_raw_blocked + 32'd1;
+            if (current_barrier_blocked) perf_barrier_blocked <= perf_barrier_blocked + 32'd1;
+            if (current_struct_blocked) perf_struct_blocked <= perf_struct_blocked + 32'd1;
+            if (current_blocked_by_wait) perf_blocked_by_wait <= perf_blocked_by_wait + 32'd1;
+            if (wait_valid && !wait_ready) perf_wait_not_ready <= perf_wait_not_ready + 32'd1;
+            if (hdu_busy) perf_hdu_busy <= perf_hdu_busy + 32'd1;
+            if (hdu_non_alu_busy) perf_hdu_non_alu_busy <= perf_hdu_non_alu_busy + 32'd1;
+        end
+    end
+`endif
+// synthesis translate_on
 
     assign mem_commit_id_o = commit_id_o;
     assign mul_commit_id_o = commit_id_o;
     assign div_commit_id_o = commit_id_o;
 
-    assign hdu_inst_we_en = !(stall_flag_i[`CU_STALL_ID] || stall_flag_i[`CU_FLUSH]);
+    assign hdu_inst_we_en = issue_hdu_accept && issue_reg_we_raw;
+    assign wb_alloc_valid_o = hdu_inst_we_en;
+    assign wb_alloc_waddr_o = issue_reg_waddr;
+    assign wb_alloc_commit_id_o = hdu_long_inst_id;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            hdu_flush_rollback <= 1'b0;
+        end else begin
+            hdu_flush_rollback <= stall_flag_i[`CU_FLUSH] && hdu_inst_we_en;
+        end
+    end
+
     // 实例化HDU模块
     hdu u_hdu (
         .clk(clk),
         .rst_n(rst_n),
-        .rd_we_valid(reg_we_i && hdu_inst_we_en),
-        .flush_pop_i         (int_assert_i),
+        .rd_we_valid(hdu_inst_we_en),
+        .flush_pop_i         (int_assert_i || hdu_flush_rollback),
         .inst_i               (inst_i),
         .inst_addr_i          (dec_pc_i),
         .rd_addr(reg_waddr_i),
@@ -323,16 +1066,25 @@ module dispatch (
         .rs2_re(rs2_re_i),
         .rd_we(reg_we_i),
         .ex_info_bus(ex_info_bus_i),  // 连接到hdu
-        .is_mem_inst_i(logic_is_mem_inst),
+        .is_mem_inst_i(current_is_mem_inst),
         .mem_alu_bypass_i(mem_alu_bypass),
         .bjp_alu_bypass_i(bjp_alu_bypass),
-        .lsu_load_bypass_i(lsu_load_bypass),
+        .lsu_load_bypass_i(exu_lsu_forward_valid_timing),
         .lsu_load_bypass_id_i(exu_lsu_forward_commit_id_i),
+        .csr_result_bypass_i(1'b0),
+        .csr_result_bypass_id_i({`COMMIT_ID_WIDTH{1'b0}}),
+        .alloc_rd_addr_i(issue_reg_waddr),
+        .alloc_rd_we_i(issue_reg_we),
+        .alloc_ex_info_bus_i(issue_ex_info_bus),
+        .alloc_inst_addr_i(issue_dec_pc),
+        .alloc_inst_i(issue_inst),
         .commit_valid_i(commit_valid_i),
         .commit_id_i(commit_id_i),
-        .hazard_stall_o(hazard_stall_o),
+        .hazard_stall_o(hdu_hazard_stall_unused),
         .commit_id_o(hdu_long_inst_id),
         .long_inst_atom_lock_o(long_inst_atom_lock_o),
+        .non_alu_busy_o(hdu_non_alu_busy),
+        .ordered_busy_o(hdu_ordered_busy),
         // 旁路信号输出
         .alu_pass_op1_o(alu_pass_op1),
         .alu_pass_op2_o(alu_pass_op2),
@@ -341,24 +1093,188 @@ module dispatch (
         .mul_pass_op2_o(mul_pass_op2),
         .div_pass_op1_o(div_pass_op1),
         .div_pass_op2_o(div_pass_op2),
-        .csr_pass_op1_o(csr_pass_op1)
+        .csr_pass_op1_o(csr_pass_op1),
+        .bjp_pass_op1_o(hdu_bjp_pass_op1),
+        .bjp_pass_op2_o(hdu_bjp_pass_op2),
+        .mem_pass_op2_o(hdu_mem_pass_op2),
+        .raw_hazard_o(hdu_raw_hazard),
+        .waw_hazard_o(hdu_waw_hazard),
+        .fifo_full_o(hdu_fifo_full),
+        .rs1_dep_valid_o(hdu_rs1_dep_valid),
+        .rs1_dep_id_o(hdu_rs1_dep_id),
+        .rs1_dep_is_alu_o(hdu_rs1_dep_is_alu),
+        .rs1_dep_is_load_o(hdu_rs1_dep_is_load),
+        .rs1_dep_has_older_o(),
+        .rs2_dep_valid_o(hdu_rs2_dep_valid),
+        .rs2_dep_id_o(hdu_rs2_dep_id),
+        .rs2_dep_is_alu_o(hdu_rs2_dep_is_alu),
+        .rs2_dep_is_load_o(hdu_rs2_dep_is_load),
+        .rs2_dep_has_older_o()
     );
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            wait_rs1_rdata <= {`REG_DATA_WIDTH{1'b0}};
+            wait_rs2_rdata <= {`REG_DATA_WIDTH{1'b0}};
+        end else begin
+            if (wait_valid && exu_alu_forward_valid_i) begin
+                if (!wait_rs1_ready && (wait_rs1_dep_id == exu_alu_forward_commit_id_i)) begin
+                    wait_rs1_rdata <= exu_alu_forward_data_i;
+                end
+                if (!wait_rs2_ready && (wait_rs2_dep_id == exu_alu_forward_commit_id_i)) begin
+                    wait_rs2_rdata <= exu_alu_forward_data_i;
+                end
+            end
+
+            if (wait_valid && exu_mul_forward_valid_i) begin
+                if (!wait_rs1_ready && (wait_rs1_dep_id == exu_mul_forward_commit_id_i)) begin
+                    wait_rs1_rdata <= exu_mul_forward_data_i;
+                end
+                if (!wait_rs2_ready && (wait_rs2_dep_id == exu_mul_forward_commit_id_i)) begin
+                    wait_rs2_rdata <= exu_mul_forward_data_i;
+                end
+            end
+
+            if (wait_valid && exu_lsu_wait_forward_valid_timing) begin
+                if (!wait_rs1_ready && (wait_rs1_dep_id == exu_lsu_forward_commit_id_i)) begin
+                    wait_rs1_rdata <= exu_lsu_forward_data_i;
+                end
+                if (!wait_rs2_ready && (wait_rs2_dep_id == exu_lsu_forward_commit_id_i)) begin
+                    wait_rs2_rdata <= exu_lsu_forward_data_i;
+                end
+            end
+
+            if (wait_rs1_agu_forward_hold_now) begin
+                wait_rs1_rdata <= result_forward_data[wait_rs1_result_forward_idx];
+            end
+            if (wait_valid && commit_valid_i && commit_reg_we_i) begin
+                if (!wait_rs1_ready && (wait_rs1_dep_id == commit_id_i)) begin
+                    wait_rs1_rdata <= commit_reg_wdata_i;
+                end
+                if (!wait_rs2_ready && (wait_rs2_dep_id == commit_id_i)) begin
+                    wait_rs2_rdata <= commit_reg_wdata_i;
+                end
+            end
+
+            if (wait_data_capture_update) begin
+                wait_rs1_rdata <= current_rs1_wait_capture_data;
+                wait_rs2_rdata <= current_rs2_wait_capture_data;
+            end
+        end
+    end
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            wait_valid <= 1'b0;
+            wait_rs1_ready <= 1'b1;
+            wait_rs2_ready <= 1'b1;
+            wait_rs1_dep_id <= {`COMMIT_ID_WIDTH{1'b0}};
+            wait_rs2_dep_id <= {`COMMIT_ID_WIDTH{1'b0}};
+        end else if (stall_flag_i[`CU_FLUSH] || int_assert_i) begin
+            wait_valid <= 1'b0;
+        end else begin
+            if (wait_valid && exu_alu_forward_valid_i) begin
+                if (!wait_rs1_ready && (wait_rs1_dep_id == exu_alu_forward_commit_id_i)) begin
+                    wait_rs1_ready <= 1'b1;
+                end
+                if (!wait_rs2_ready && (wait_rs2_dep_id == exu_alu_forward_commit_id_i)) begin
+                    wait_rs2_ready <= 1'b1;
+                end
+            end
+
+            if (wait_valid && exu_mul_forward_valid_i) begin
+                if (!wait_rs1_ready && (wait_rs1_dep_id == exu_mul_forward_commit_id_i)) begin
+                    wait_rs1_ready <= 1'b1;
+                end
+                if (!wait_rs2_ready && (wait_rs2_dep_id == exu_mul_forward_commit_id_i)) begin
+                    wait_rs2_ready <= 1'b1;
+                end
+            end
+
+            if (wait_valid && exu_lsu_wait_forward_valid_timing) begin
+                if (!wait_rs1_ready && (wait_rs1_dep_id == exu_lsu_forward_commit_id_i)) begin
+                    wait_rs1_ready <= 1'b1;
+                end
+                if (!wait_rs2_ready && (wait_rs2_dep_id == exu_lsu_forward_commit_id_i)) begin
+                    wait_rs2_ready <= 1'b1;
+                end
+            end
+
+            if (wait_rs1_agu_forward_hold_now) begin
+                wait_rs1_ready <= 1'b1;
+            end
+            if (wait_valid && commit_valid_i && commit_reg_we_i) begin
+                if (!wait_rs1_ready && (wait_rs1_dep_id == commit_id_i)) begin
+                    wait_rs1_ready <= 1'b1;
+                end
+                if (!wait_rs2_ready && (wait_rs2_dep_id == commit_id_i)) begin
+                    wait_rs2_ready <= 1'b1;
+                end
+            end
+
+            if (!dispatch_wait_update_blocked) begin
+                if (issue_accept && issue_from_wait) begin
+                    wait_valid <= 1'b0;
+                end
+
+                if (capture_current_pre) begin
+                    wait_valid <= 1'b1;
+                    wait_rs1_ready <= current_rs1_capture_ready;
+                    wait_rs2_ready <= current_rs2_capture_ready;
+                    wait_rs1_dep_id <= current_rs1_capture_dep_id;
+                    wait_rs2_dep_id <= current_rs2_capture_dep_id;
+                end
+            end
+        end
+    end
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            wait_dec_info_bus <= {`DECINFO_WIDTH{1'b0}};
+            wait_dec_imm <= {`REG_DATA_WIDTH{1'b0}};
+            wait_dec_pc <= {`INST_ADDR_WIDTH{1'b0}};
+            wait_inst <= {`INST_DATA_WIDTH{1'b0}};
+            wait_reg_waddr <= {`REG_ADDR_WIDTH{1'b0}};
+            wait_reg1_raddr <= {`REG_ADDR_WIDTH{1'b0}};
+            wait_reg2_raddr <= {`REG_ADDR_WIDTH{1'b0}};
+            wait_reg_we <= 1'b0;
+            wait_rs1_re <= 1'b0;
+            wait_rs2_re <= 1'b0;
+            wait_csr_we <= 1'b0;
+            wait_csr_waddr <= {`BUS_ADDR_WIDTH{1'b0}};
+            wait_csr_raddr <= {`BUS_ADDR_WIDTH{1'b0}};
+            wait_ex_info_bus <= {`EX_INFO_BUS_WIDTH{1'b0}};
+            wait_is_pred_branch <= 1'b0;
+            wait_illegal_inst <= 1'b0;
+        end else if (!dispatch_wait_update_blocked && capture_current_pre) begin
+            wait_dec_info_bus <= dec_info_bus_i;
+            wait_dec_imm <= dec_imm_i;
+            wait_dec_pc <= dec_pc_i;
+            wait_inst <= inst_i;
+            wait_reg_waddr <= reg_waddr_i;
+            wait_reg1_raddr <= reg1_raddr_i;
+            wait_reg2_raddr <= reg2_raddr_i;
+            wait_reg_we <= reg_we_i;
+            wait_rs1_re <= rs1_re_i;
+            wait_rs2_re <= rs2_re_i;
+            wait_csr_we <= csr_we_i;
+            wait_csr_waddr <= csr_waddr_i;
+            wait_csr_raddr <= csr_raddr_i;
+            wait_ex_info_bus <= ex_info_bus_i;
+            wait_is_pred_branch <= is_pred_branch_i;
+            wait_illegal_inst <= illegal_inst_i;
+        end
+    end
 
     // 实例化dispatch_logic模块
     dispatch_logic u_dispatch_logic (
-        .dec_info_bus_i(dec_info_bus_i),
-        .dec_imm_i     (dec_imm_i),
-        .dec_pc_i      (dec_pc_i),
-        .rs1_rdata_i   (rs1_rdata_i),
-        .rs2_rdata_i   (rs2_rdata_i),
-        .mem_pass_op1_i(mem_pass_op1),
-        .mem_pass_op2_i(mem_pass_op2),
-        .bjp_pass_op1_i(bjp_pass_op1),
-        .bjp_pass_op2_i(bjp_pass_op2),
-        .alu_bypass_data_i(exu_alu_forward_data_i),
-        .lsu_pass_op1_i(lsu_pass_op1),
-        .lsu_pass_op2_i(lsu_pass_op2),
-        .lsu_bypass_data_i(exu_lsu_forward_data_i),
+        .dec_info_bus_i(issue_dec_info_bus),
+        .dec_imm_i     (issue_dec_imm),
+        .dec_pc_i      (issue_dec_pc),
+        .rs1_rdata_i   (issue_rs1_rdata),
+        .mem_rs1_rdata_i(issue_mem_rs1_rdata),
+        .rs2_rdata_i   (issue_rs2_rdata),
+        .mem_rs2_rdata_i(issue_mem_rs2_rdata),
 
         // ALU信号
         .req_alu_o    (logic_req_alu),
@@ -378,9 +1294,6 @@ module dispatch (
         .bjp_op_jalr_o        (logic_bjp_op_jalr),
         .bjp_adder_result_o   (logic_bjp_adder_result),
         .bjp_next_pc_o        (logic_bjp_next_pc),
-        .op1_eq_op2_o         (logic_op1_eq_op2),
-        .op1_ge_op2_signed_o  (logic_op1_ge_op2_signed),
-        .op1_ge_op2_unsigned_o(logic_op1_ge_op2_unsigned),
 
         // MUL信号
         .req_mul_o      (logic_req_mul),
@@ -410,20 +1323,11 @@ module dispatch (
 
         // MEM信号
         .req_mem_o     (logic_req_mem),
-        .mem_op_lb_o   (logic_mem_op_lb),
-        .mem_op_lh_o   (logic_mem_op_lh),
-        .mem_op_lw_o   (logic_mem_op_lw),
-        .mem_op_lbu_o  (logic_mem_op_lbu),
-        .mem_op_lhu_o  (logic_mem_op_lhu),
-        .mem_op_lwu_o  (logic_mem_op_lwu),
-        .mem_op_ld_o   (logic_mem_op_ld),
-        .mem_op_sd_o   (logic_mem_op_sd),
-        .mem_op_load_o (logic_mem_op_load),
-        .mem_op_store_o(logic_mem_op_store),
-        // 直接计算的内存地址和掩码/数据
         .mem_addr_o    (logic_mem_addr),
         .mem_wmask_o   (logic_mem_wmask),
         .mem_wdata_o   (logic_mem_wdata),
+        .misaligned_load_o(logic_mem_misaligned_load),
+        .misaligned_store_o(logic_mem_misaligned_store),
 
         // SYS信号
         .sys_op_nop_o   (logic_sys_op_nop),
@@ -431,122 +1335,71 @@ module dispatch (
         .sys_op_ecall_o (logic_sys_op_ecall),
         .sys_op_ebreak_o(logic_sys_op_ebreak),
         .sys_op_fence_o (logic_sys_op_fence),
-        .sys_op_dret_o  (logic_sys_op_dret),
-
-        // 未对齐访存异常信号
-        .misaligned_load_o (logic_misaligned_load),
-        .misaligned_store_o(logic_misaligned_store)
+        .sys_op_dret_o  (logic_sys_op_dret)
     );
 
     // 实例化dispatch_pipe模块
-    dispatch_pipe u_dispatch_pipe (
-        .clk         (clk),
-        .rst_n       (rst_n),
-        .stall_flag_i(stall_flag_i),
+	    dispatch_pipe u_dispatch_pipe (
+	        .clk         (clk),
+	        .rst_n       (rst_n),
+	        .stall_flag_i(dispatch_pipe_stall_flag),
 
-        .inst_valid_i(inst_valid_i),
-        .inst_addr_i (dec_pc_i),
-        .inst_i      (inst_i),
+        .inst_valid_i(issue_inst_valid),
+        .inst_addr_i (issue_dec_pc),
+        .inst_i      (issue_inst),
         .commit_id_i (hdu_long_inst_id),
 
         // 额外的IDU信号输入
-        .reg_we_i        (reg_we_i),
-        .reg_waddr_i     (reg_waddr_i),
-        .csr_we_i        (csr_we_i),
-        .csr_waddr_i     (csr_waddr_i),
-        .csr_raddr_i     (csr_raddr_i),
-        .dec_imm_i       (dec_imm_i),
-        .dec_info_bus_i  (dec_info_bus_i),
+        .reg_we_i        (issue_reg_we),
+        .reg_waddr_i     (issue_reg_waddr),
+        .csr_we_i        (issue_csr_we),
+        .csr_waddr_i     (issue_csr_waddr),
+        .csr_raddr_i     (issue_csr_raddr),
+        .dec_imm_i       (issue_dec_imm),
+        .dec_info_bus_i  (issue_dec_info_bus),
         // 寄存rs1/rs2数据
-        .rs1_rdata_i     (rs1_rdata_i),
-        .rs2_rdata_i     (rs2_rdata_i),
-        .is_pred_branch_i(is_pred_branch_i),  // 连接预测分支信号输入
+        .rs1_rdata_i     (issue_pipe_rs1_rdata),
+        .rs2_rdata_i     (issue_pipe_rs2_rdata),
+        .rs1_dep_id_i     (issue_rs1_dep_id),
+        .rs2_dep_id_i     (issue_rs2_dep_id),
+        .is_pred_branch_i(issue_is_pred_branch),  // 连接预测分支信号输入
         // 非法指令信号输入
-        .illegal_inst_i  (illegal_inst_i),
+        .illegal_inst_i  (issue_illegal_inst),
 
         // ALU信号输入
-        .req_alu_i     (logic_req_alu),
-        .alu_op1_i     (logic_alu_op1),
-        .alu_op2_i     (logic_alu_op2),
-        .alu_op_info_i (logic_alu_op_info),
-        .alu_pass_op1_i(alu_pass_op1),       // 连接旁路信号输入
-        .alu_pass_op2_i(alu_pass_op2),       // 连接旁路信号输入
+        .alu_op1_i     (issue_alu_op1_fast),
+        .alu_op2_i     (issue_alu_op2_fast),
+        .alu_pass_op1_i(issue_alu_pass_op1),       // 连接旁路信号输入
+        .alu_pass_op2_i(issue_alu_pass_op2),       // 连接旁路信号输入
         // MUL/DIV/CSR旁路信号输入
-        .mul_pass_op1_i(mul_pass_op1),
-        .mul_pass_op2_i(mul_pass_op2),
-        .div_pass_op1_i(div_pass_op1),
-        .div_pass_op2_i(div_pass_op2),
-        .csr_pass_op1_i(csr_pass_op1),
+        .mul_pass_op1_i(issue_mul_pass_op1),
+        .mul_pass_op2_i(issue_mul_pass_op2),
 
         // BJP信号输入
-        .req_bjp_i            (logic_req_bjp),
-        .bjp_op_jal_i         (logic_bjp_op_jal),
-        .bjp_op_beq_i         (logic_bjp_op_beq),
-        .bjp_op_bne_i         (logic_bjp_op_bne),
-        .bjp_op_blt_i         (logic_bjp_op_blt),
-        .bjp_op_bltu_i        (logic_bjp_op_bltu),
-        .bjp_op_bge_i         (logic_bjp_op_bge),
-        .bjp_op_bgeu_i        (logic_bjp_op_bgeu),
-        .bjp_op_jalr_i        (logic_bjp_op_jalr),
         .bjp_adder_result_i   (logic_bjp_adder_result),
         .bjp_next_pc_i        (logic_bjp_next_pc),
-        .op1_eq_op2_i         (logic_op1_eq_op2),
-        .op1_ge_op2_signed_i  (logic_op1_ge_op2_signed),
-        .op1_ge_op2_unsigned_i(logic_op1_ge_op2_unsigned),
+        .bjp_pass_op1_i       (issue_bjp_pass_op1),
+        .bjp_pass_op2_i       (issue_bjp_pass_op2),
 
         // MUL信号输入
-        .req_mul_i      (logic_req_mul),
-        .mul_op1_i      (logic_mul_op1),
-        .mul_op2_i      (logic_mul_op2),
-        .mul_op_mul_i   (logic_mul_op_mul),
-        .mul_op_mulh_i  (logic_mul_op_mulh),
-        .mul_op_mulhsu_i(logic_mul_op_mulhsu),
-        .mul_op_mulhu_i (logic_mul_op_mulhu),
+        .mul_op1_i      (issue_mul_op1_fast),
+        .mul_op2_i      (issue_mul_op2_fast),
 
         // DIV信号输入
-        .req_div_i    (logic_req_div),
-        .div_op1_i    (logic_div_op1),
-        .div_op2_i    (logic_div_op2),
-        .div_op_div_i (logic_div_op_div),
-        .div_op_divu_i(logic_div_op_divu),
-        .div_op_rem_i (logic_div_op_rem),
-        .div_op_remu_i(logic_div_op_remu),
+        .div_op1_i    (issue_div_op1_fast),
+        .div_op2_i    (issue_div_op2_fast),
 
         // CSR信号输入
-        .req_csr_i  (logic_req_csr),
-        .csr_op1_i  (logic_csr_op1),
-        .csr_addr_i (logic_csr_addr),
-        .csr_csrrw_i(logic_csr_csrrw),
-        .csr_csrrs_i(logic_csr_csrrs),
-        .csr_csrrc_i(logic_csr_csrrc),
+        .csr_op1_i  (issue_csr_op1_fast),
 
-        // MEM信号输入
-        .req_mem_i     (logic_req_mem),
-        .mem_op_lb_i   (logic_mem_op_lb),
-        .mem_op_lh_i   (logic_mem_op_lh),
-        .mem_op_lw_i   (logic_mem_op_lw),
-        .mem_op_lbu_i  (logic_mem_op_lbu),
-        .mem_op_lhu_i  (logic_mem_op_lhu),
-        .mem_op_lwu_i  (logic_mem_op_lwu),
-        .mem_op_ld_i   (logic_mem_op_ld),
-        .mem_op_sd_i   (logic_mem_op_sd),
-        .mem_op_load_i (logic_mem_op_load),
-        .mem_op_store_i(logic_mem_op_store),
-        .mem_addr_i    (logic_mem_addr),
-        .mem_wmask_i   (logic_mem_wmask),
-        .mem_wdata_i   (logic_mem_wdata),
-
-        // SYS信号输入
-        .sys_op_nop_i   (logic_sys_op_nop),
-        .sys_op_mret_i  (logic_sys_op_mret),
-        .sys_op_ecall_i (logic_sys_op_ecall),
-        .sys_op_ebreak_i(logic_sys_op_ebreak),
-        .sys_op_fence_i (logic_sys_op_fence),
-        .sys_op_dret_i  (logic_sys_op_dret),
-
-        // 未对齐访存异常信号
-        .misaligned_load_i (logic_misaligned_load),
-        .misaligned_store_i(logic_misaligned_store),
+	        // MEM信号输入
+	        .mem_addr_i    (logic_mem_addr),
+	        .mem_wdata_i   (issue_mem_rs2_rdata),
+	        .mem_wmask_i   (logic_mem_wmask),
+        .mem_misaligned_load_i(logic_mem_misaligned_load),
+        .mem_misaligned_store_i(logic_mem_misaligned_store),
+        .mem_pass_op1_i(issue_mem_lsu_next_pass_op1),
+        .mem_pass_op2_i(issue_mem_pass_op2),
 
         // 指令地址和ID输出
         .inst_addr_o   (pipe_inst_addr_o),
@@ -564,6 +1417,8 @@ module dispatch (
         // 寄存rs1/rs2数据
         .rs1_rdata_o   (pipe_rs1_rdata_o),
         .rs2_rdata_o   (pipe_rs2_rdata_o),
+        .rs1_dep_id_o   (pipe_rs1_dep_id_o),
+        .rs2_dep_id_o   (pipe_rs2_dep_id_o),
 
         // ALU信号输出
         .req_alu_o     (req_alu_o),
@@ -591,9 +1446,8 @@ module dispatch (
         .bjp_op_jalr_o        (bjp_op_jalr_o),
         .bjp_adder_result_o   (bjp_adder_result_o),
         .bjp_next_pc_o        (bjp_next_pc_o),
-        .op1_eq_op2_o         (op1_eq_op2_o),
-        .op1_ge_op2_signed_o  (op1_ge_op2_signed_o),
-        .op1_ge_op2_unsigned_o(op1_ge_op2_unsigned_o),
+        .bjp_pass_op1_o       (bjp_pass_op1_o),
+        .bjp_pass_op2_o       (bjp_pass_op2_o),
 
         // MUL信号输出
         .req_mul_o      (req_mul_o),
@@ -625,19 +1479,13 @@ module dispatch (
 
         // MEM信号输出
         .req_mem_o     (req_mem_o),
-        .mem_op_lb_o   (mem_op_lb_o),
-        .mem_op_lh_o   (mem_op_lh_o),
-        .mem_op_lw_o   (mem_op_lw_o),
-        .mem_op_lbu_o  (mem_op_lbu_o),
-        .mem_op_lhu_o  (mem_op_lhu_o),
-        .mem_op_lwu_o  (mem_op_lwu_o),
-        .mem_op_ld_o   (mem_op_ld_o),
-        .mem_op_sd_o   (mem_op_sd_o),
-        .mem_op_load_o (mem_op_load_o),
-        .mem_op_store_o(mem_op_store_o),
         .mem_addr_o    (mem_addr_o),
-        .mem_wmask_o   (mem_wmask_o),
         .mem_wdata_o   (mem_wdata_o),
+        .mem_wmask_o   (mem_wmask_o),
+        .mem_misaligned_load_o(mem_misaligned_load_o),
+        .mem_misaligned_store_o(mem_misaligned_store_o),
+        .mem_pass_op1_o(mem_pass_op1_o),
+        .mem_pass_op2_o(mem_pass_op2_o),
 
         // SYS信号输出
         .sys_op_nop_o      (sys_op_nop_o),
@@ -647,8 +1495,6 @@ module dispatch (
         .sys_op_fence_o    (sys_op_fence_o),
         .sys_op_dret_o     (sys_op_dret_o),
         .is_pred_branch_o  (is_pred_branch_o),    // 连接预测分支信号输出
-        .misaligned_load_o (misaligned_load_o),
-        .misaligned_store_o(misaligned_store_o),
         .illegal_inst_o    (illegal_inst_o)       // 非法指令信号输出
     );
 

@@ -65,12 +65,13 @@ module exu_mul (
     wire mul_valid;
     wire [`REG_ADDR_WIDTH-1:0] mul_waddr;
     wire [`COMMIT_ID_WIDTH-1:0] mul_commit_id;
+    wire mul_input_ready;
 
-    // 声明用于连接mul的输入信号
-    wire [3:0] mul_op;
+    wire [3:0] mul_op_mux;
+    wire ctrl_ready;
+    wire mul_valid_in;
     wire [`REG_DATA_WIDTH-1:0] mul_multiplicand;
     wire [`REG_DATA_WIDTH-1:0] mul_multiplier;
-    wire mul_valid_in;
 
     // 直接使用输入的总乘法信号
     wire is_mul_op = req_mul_i && !int_assert_i;
@@ -86,26 +87,36 @@ module exu_mul (
     // Buffer数据选择
     wire use_buffer = buffer_req_valid;
     // 旁路mux
-    wire [`REG_DATA_WIDTH-1:0] reg1_rdata_pre_mux = use_buffer ? multiplicand_buffer : reg1_rdata_i;
-    wire [`REG_DATA_WIDTH-1:0] reg2_rdata_pre_mux = use_buffer ? multiplier_buffer : reg2_rdata_i;
-    wire [`REG_DATA_WIDTH-1:0] reg1_rdata_mux = mul_pass_op1_i ? alu_result_bypass_i : reg1_rdata_pre_mux;
-    wire [`REG_DATA_WIDTH-1:0] reg2_rdata_mux = mul_pass_op2_i ? alu_result_bypass_i : reg2_rdata_pre_mux;
+    wire [`REG_DATA_WIDTH-1:0] current_reg1_rdata_mux =
+        mul_pass_op1_i ? alu_result_bypass_i : reg1_rdata_i;
+    wire [`REG_DATA_WIDTH-1:0] current_reg2_rdata_mux =
+        mul_pass_op2_i ? alu_result_bypass_i : reg2_rdata_i;
+    wire [`REG_DATA_WIDTH-1:0] reg1_rdata_mux =
+        use_buffer ? multiplicand_buffer : current_reg1_rdata_mux;
+    wire [`REG_DATA_WIDTH-1:0] reg2_rdata_mux =
+        use_buffer ? multiplier_buffer : current_reg2_rdata_mux;
     wire [`REG_ADDR_WIDTH-1:0] reg_waddr_mux = use_buffer ? waddr_buffer : reg_waddr_i;
     wire [`COMMIT_ID_WIDTH-1:0] commit_id_mux = use_buffer ? commit_id_buffer : commit_id_i;
-    wire [3:0] mul_op_mux = use_buffer ? mul_op_buffer : {mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i};
+    wire [3:0] mul_op_mux_data =
+        use_buffer
+            ? mul_op_buffer
+            : {mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i};
 
     // 乘法器输入
-    assign mul_op           = mul_op_mux;
+    assign mul_op_mux       = mul_op_mux_data;
     assign mul_multiplicand = reg1_rdata_mux;
     assign mul_multiplier   = reg2_rdata_mux;
 
-    // 流水线控制逻辑
+    // 状态式乘法器控制逻辑
     wire ctrl_stall = mul_valid & ~wb_ready;
-    wire ctrl_ready = !ctrl_stall;
-    assign mul_valid_in = (is_mul_op || buffer_req_valid);
+    assign ctrl_ready = !ctrl_stall;
+    assign mul_valid_in = (is_mul_op || buffer_req_valid) && mul_input_ready;
 
-    // Buffer写入条件 - 当流水线暂停时需要buffer
-    wire buffer_write_en = is_mul_op && ctrl_stall;
+    wire buffer_send = buffer_req_valid && mul_input_ready;
+    wire buffer_write_en =
+        is_mul_op &&
+        ((!buffer_req_valid && !mul_input_ready) ||
+         (buffer_req_valid && buffer_send));
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -115,20 +126,64 @@ module exu_mul (
             multiplier_buffer   <= {`REG_DATA_WIDTH{1'b0}};
             commit_id_buffer    <= {`COMMIT_ID_WIDTH{1'b0}};
             mul_op_buffer       <= 4'b0;
-        end else if ((buffer_write_en && !buffer_req_valid) || (buffer_req_valid && is_mul_op && ctrl_ready)) begin
+        end else if (buffer_write_en) begin
             buffer_req_valid    <= 1'b1;
             waddr_buffer        <= reg_waddr_i;
-            multiplicand_buffer <= reg1_rdata_mux;
-            multiplier_buffer   <= reg2_rdata_mux;
+            multiplicand_buffer <= current_reg1_rdata_mux;
+            multiplier_buffer   <= current_reg2_rdata_mux;
             commit_id_buffer    <= commit_id_i;
             mul_op_buffer       <= {mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i};
-        end else if (mul_valid_in && ctrl_ready) begin
+        end else if (buffer_send) begin
             buffer_req_valid <= 1'b0;
         end
     end
 
-    // 流水线保持控制逻辑
-    assign mul_stall_flag_o = buffer_req_valid & is_mul_op & ctrl_stall;
+    // Buffer满且乘法器还不能接收时，暂停当前MUL请求。
+    assign mul_stall_flag_o = is_mul_op && buffer_req_valid && !buffer_send;
+
+`ifndef SYNTHESIS
+    reg [31:0] perf_req_mul;
+    reg [31:0] perf_accept;
+    reg [31:0] perf_back_to_back_accept;
+    reg [31:0] perf_result_valid;
+    reg [31:0] perf_wb_stall;
+    reg [31:0] perf_buffer_write;
+    reg        perf_prev_accept;
+
+    wire perf_accept_now = mul_valid_in && ctrl_ready;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            perf_req_mul             <= 32'b0;
+            perf_accept              <= 32'b0;
+            perf_back_to_back_accept <= 32'b0;
+            perf_result_valid        <= 32'b0;
+            perf_wb_stall            <= 32'b0;
+            perf_buffer_write        <= 32'b0;
+            perf_prev_accept         <= 1'b0;
+        end else begin
+            if (is_mul_op) begin
+                perf_req_mul <= perf_req_mul + 1'b1;
+            end
+            if (perf_accept_now) begin
+                perf_accept <= perf_accept + 1'b1;
+                if (perf_prev_accept) begin
+                    perf_back_to_back_accept <= perf_back_to_back_accept + 1'b1;
+                end
+            end
+            if (mul_valid) begin
+                perf_result_valid <= perf_result_valid + 1'b1;
+            end
+            if (ctrl_stall) begin
+                perf_wb_stall <= perf_wb_stall + 1'b1;
+            end
+            if (buffer_write_en) begin
+                perf_buffer_write <= perf_buffer_write + 1'b1;
+            end
+            perf_prev_accept <= perf_accept_now;
+        end
+    end
+`endif
 
     // 结果写回
     assign reg_wdata_o = mul_result;
@@ -143,13 +198,14 @@ module exu_mul (
         .multiplier_i  (mul_multiplier),
         .valid_in      (mul_valid_in),
         .ctrl_ready_i  (ctrl_ready),
-        .op_i          (mul_op),
+        .op_i          (mul_op_mux),
         .reg_waddr_i   (reg_waddr_mux),
         .commit_id_i   (commit_id_mux),
         .result_o      (mul_result),
         .valid_o       (mul_valid),
         .reg_waddr_o   (mul_waddr),
-        .commit_id_o   (mul_commit_id)
+        .commit_id_o   (mul_commit_id),
+        .ready_o       (mul_input_ready)
     );
 
 endmodule

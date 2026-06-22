@@ -27,9 +27,13 @@
 module agu (
     input  wire        op_mem,
     input  wire [`DECINFO_WIDTH-1:0] mem_info,
-    input  wire [`REG_DATA_WIDTH-1:0] rs1_rdata_i,
-    input  wire [`REG_DATA_WIDTH-1:0] rs2_rdata_i,
     input  wire [`REG_DATA_WIDTH-1:0] dec_imm_i,
+    input  wire [`BUS_ADDR_WIDTH-1:0] mem_addr_i,
+    input  wire [`REG_DATA_WIDTH-1:0] mem_op1_bypass_i,
+    input  wire [`REG_DATA_WIDTH-1:0] rs2_rdata_i,
+    input  wire [`REG_DATA_WIDTH-1:0] alu_result_bypass_i,
+    input  wire        mem_pass_op1_i,
+    input  wire        mem_pass_op2_i,
     output wire        mem_op_lb_o,
     output wire        mem_op_lh_o,
     output wire        mem_op_lw_o,
@@ -37,10 +41,6 @@ module agu (
     output wire        mem_op_lhu_o,
     output wire        mem_op_lwu_o,
     output wire        mem_op_ld_o,
-    output wire        mem_op_sb_o,
-    output wire        mem_op_sh_o,
-    output wire        mem_op_sw_o,
-    output wire        mem_op_sd_o,
     output wire        mem_op_load_o,
     output wire        mem_op_store_o,
     output wire [`BUS_ADDR_WIDTH-1:0] mem_addr_o,
@@ -59,12 +59,12 @@ module agu (
     wire mem_op_lw = mem_info[`DECINFO_MEM_LW];
     wire mem_op_lbu = mem_info[`DECINFO_MEM_LBU];
     wire mem_op_lhu = mem_info[`DECINFO_MEM_LHU];
-    wire mem_op_lwu = mem_info[`DECINFO_MEM_LWU];
-    wire mem_op_ld = mem_info[`DECINFO_MEM_LD];
+    wire mem_op_lwu = `IS_RV64 ? mem_info[`DECINFO_MEM_LWU] : 1'b0;
+    wire mem_op_ld = `IS_RV64 ? mem_info[`DECINFO_MEM_LD] : 1'b0;
     wire mem_op_sb = mem_info[`DECINFO_MEM_SB];
     wire mem_op_sh = mem_info[`DECINFO_MEM_SH];
     wire mem_op_sw = mem_info[`DECINFO_MEM_SW];
-    wire mem_op_sd = mem_info[`DECINFO_MEM_SD];
+    wire mem_op_sd = `IS_RV64 ? mem_info[`DECINFO_MEM_SD] : 1'b0;
 
     assign mem_op_lb_o    = mem_op_lb;
     assign mem_op_lh_o    = mem_op_lh;
@@ -73,28 +73,115 @@ module agu (
     assign mem_op_lhu_o   = mem_op_lhu;
     assign mem_op_lwu_o   = mem_op_lwu;
     assign mem_op_ld_o    = mem_op_ld;
-    assign mem_op_sb_o    = mem_op_sb;
-    assign mem_op_sh_o    = mem_op_sh;
-    assign mem_op_sw_o    = mem_op_sw;
-    assign mem_op_sd_o    = mem_op_sd;
     assign mem_op_load_o  = mem_info[`DECINFO_MEM_OP_LOAD];
     assign mem_op_store_o = mem_info[`DECINFO_MEM_OP_STORE];
 
-    // 直接计算内存地址
-    wire [`BUS_ADDR_WIDTH-1:0] mem_addr = rs1_rdata_i + dec_imm_i;
+    wire [`REG_DATA_WIDTH-1:0] rs2_rdata =
+        mem_pass_op2_i ? alu_result_bypass_i : rs2_rdata_i;
+
+    wire [`BUS_ADDR_WIDTH-1:0] mem_addr_late =
+        mem_op1_bypass_i[`BUS_ADDR_WIDTH-1:0] +
+        dec_imm_i[`BUS_ADDR_WIDTH-1:0];
+    wire [`BUS_ADDR_WIDTH-1:0] mem_addr =
+        mem_pass_op1_i ? mem_addr_late : mem_addr_i;
     wire [BUS_BYTE_IDX_WIDTH-1:0] mem_addr_index = mem_addr[BUS_BYTE_IDX_WIDTH-1:0];
     wire        valid_op = op_mem;
 
     // 存储操作的掩码和数据计算
-    wire [(`BUS_DATA_WIDTH/8)-1:0] sb_mask = {{(BUS_BYTES-1){1'b0}}, 1'b1} << mem_addr_index;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] sh_mask = {{(BUS_BYTES-2){1'b0}}, 2'b11} << mem_addr_index;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] sw_mask = ({BUS_BYTES{1'b1}} >> (BUS_BYTES - 4)) << mem_addr_index;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] sd_mask = {BUS_BYTES{1'b1}};
+    logic [(`BUS_DATA_WIDTH/8)-1:0] sb_mask;
+    logic [(`BUS_DATA_WIDTH/8)-1:0] sh_mask;
+    logic [(`BUS_DATA_WIDTH/8)-1:0] sw_mask;
+    logic [(`BUS_DATA_WIDTH/8)-1:0] sd_mask;
 
-    wire [`REG_DATA_WIDTH-1:0] sb_data = {{(`REG_DATA_WIDTH-8){1'b0}}, rs2_rdata_i[7:0]} << (mem_addr_index * 8);
-    wire [`REG_DATA_WIDTH-1:0] sh_data = {{(`REG_DATA_WIDTH-16){1'b0}}, rs2_rdata_i[15:0]} << (mem_addr_index * 8);
-    wire [`REG_DATA_WIDTH-1:0] sw_data = ({`REG_DATA_WIDTH{1'b0}} | rs2_rdata_i[31:0]) << (mem_addr_index * 8);
-    wire [`REG_DATA_WIDTH-1:0] sd_data = rs2_rdata_i;
+    generate
+        if (`IS_RV64) begin : gen_rv64_store_masks
+            always_comb begin
+                sd_mask = 8'b1111_1111;
+
+                unique case (mem_addr_index)
+                    3'd0: begin
+                        sb_mask = 8'b0000_0001;
+                        sh_mask = 8'b0000_0011;
+                        sw_mask = 8'b0000_1111;
+                    end
+                    3'd1: begin
+                        sb_mask = 8'b0000_0010;
+                        sh_mask = 8'b0000_0110;
+                        sw_mask = 8'b0001_1110;
+                    end
+                    3'd2: begin
+                        sb_mask = 8'b0000_0100;
+                        sh_mask = 8'b0000_1100;
+                        sw_mask = 8'b0011_1100;
+                    end
+                    3'd3: begin
+                        sb_mask = 8'b0000_1000;
+                        sh_mask = 8'b0001_1000;
+                        sw_mask = 8'b0111_1000;
+                    end
+                    3'd4: begin
+                        sb_mask = 8'b0001_0000;
+                        sh_mask = 8'b0011_0000;
+                        sw_mask = 8'b1111_0000;
+                    end
+                    3'd5: begin
+                        sb_mask = 8'b0010_0000;
+                        sh_mask = 8'b0110_0000;
+                        sw_mask = 8'b1110_0000;
+                    end
+                    3'd6: begin
+                        sb_mask = 8'b0100_0000;
+                        sh_mask = 8'b1100_0000;
+                        sw_mask = 8'b1100_0000;
+                    end
+                    3'd7: begin
+                        sb_mask = 8'b1000_0000;
+                        sh_mask = 8'b1000_0000;
+                        sw_mask = 8'b1000_0000;
+                    end
+                    default: begin
+                        sb_mask = 8'b0000_0000;
+                        sh_mask = 8'b0000_0000;
+                        sw_mask = 8'b0000_0000;
+                    end
+                endcase
+            end
+        end else begin : gen_rv32_store_masks
+            always_comb begin
+                sw_mask = 4'b1111;
+                sd_mask = 4'b0000;
+
+                unique case (mem_addr_index)
+                    2'd0: begin
+                        sb_mask = 4'b0001;
+                        sh_mask = 4'b0011;
+                    end
+                    2'd1: begin
+                        sb_mask = 4'b0010;
+                        sh_mask = 4'b0110;
+                    end
+                    2'd2: begin
+                        sb_mask = 4'b0100;
+                        sh_mask = 4'b1100;
+                    end
+                    2'd3: begin
+                        sb_mask = 4'b1000;
+                        sh_mask = 4'b1000;
+                    end
+                    default: begin
+                        sb_mask = 4'b0000;
+                        sh_mask = 4'b0000;
+                    end
+                endcase
+            end
+        end
+    endgenerate
+
+    wire [`REG_DATA_WIDTH-1:0] sb_data = {BUS_BYTES{rs2_rdata[7:0]}};
+    wire [`REG_DATA_WIDTH-1:0] sh_data = {(BUS_BYTES/2){rs2_rdata[15:0]}};
+    wire [`REG_DATA_WIDTH-1:0] sw_data = {(BUS_BYTES/4){rs2_rdata[31:0]}};
+    wire [`REG_DATA_WIDTH-1:0] sd_data =
+        `IS_RV64 ? rs2_rdata : {`REG_DATA_WIDTH{1'b0}};
 
     wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask;
     wire [`REG_DATA_WIDTH-1:0] mem_wdata;
@@ -120,9 +207,9 @@ module agu (
     );
 
     assign misaligned_store_o = mem_op_store_o & (
-        (mem_op_sw_o && (mem_addr_o[1:0] != 2'b00)) ||
-        (mem_op_sd_o && (mem_addr_o[2:0] != 3'b000)) ||
-        (mem_op_sh_o && (mem_addr_o[0] != 1'b0))
+        (mem_op_sw && (mem_addr_o[1:0] != 2'b00)) ||
+        (mem_op_sd && (mem_addr_o[2:0] != 3'b000)) ||
+        (mem_op_sh && (mem_addr_o[0] != 1'b0))
     );
 
 endmodule

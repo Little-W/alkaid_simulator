@@ -52,70 +52,135 @@ module reg_wb_fifo #(
     output wire [FIFO_PTR_WIDTH:0] count
 );
 
-    // 内部数据结构 - 使用分离的数组而不是结构体
-    reg [`REG_DATA_WIDTH-1:0] fifo_wdata [FIFO_DEPTH];
-    reg [`REG_ADDR_WIDTH-1:0] fifo_waddr [FIFO_DEPTH];
-    reg [`COMMIT_ID_WIDTH-1:0] fifo_commit_id [FIFO_DEPTH];
-    reg [FIFO_PTR_WIDTH-1:0] wr_ptr, rd_ptr;
-    reg [FIFO_PTR_WIDTH:0] entry_count;
-    integer i;
-
-    // 操作控制
-    wire [1:0] fifo_op = {push, pop};
-
-    // FIFO操作逻辑
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            wr_ptr <= '0;
-            rd_ptr <= '0;
-            entry_count <= '0;
-            for (i = 0; i < FIFO_DEPTH; i = i + 1) begin
-                fifo_wdata[i] <= '0;
-                fifo_waddr[i] <= '0;
-                fifo_commit_id[i] <= '0;
-            end
-        end else begin
-            case (fifo_op)
-                2'b10: begin  // 只推入
-                    if (!full) begin
-                        fifo_wdata[wr_ptr] <= wdata_i;
-                        fifo_waddr[wr_ptr] <= waddr_i;
-                        fifo_commit_id[wr_ptr] <= commit_id_i;
-                        wr_ptr <= wr_ptr + 1'd1;
-                        entry_count <= entry_count + 1'd1;
-                    end
-                end
-                2'b01: begin  // 只弹出
-                    if (!empty) begin
-                        rd_ptr <= rd_ptr + 1'd1;
-                        entry_count <= entry_count - 1'd1;
-                    end
-                end
-                2'b11: begin  // 同时推入和弹出
-                    if (!empty) begin
-                        fifo_wdata[wr_ptr] <= wdata_i;
-                        fifo_waddr[wr_ptr] <= waddr_i;
-                        fifo_commit_id[wr_ptr] <= commit_id_i;
-                        wr_ptr <= wr_ptr + 1'd1;
-                        rd_ptr <= rd_ptr + 1'd1;
-                        // entry_count保持不变
-                    end
-                end
-                default: begin  // 2'b00: 无操作
-                    // 保持当前状态
-                end
-            endcase
+`ifndef SYNTHESIS
+    initial begin
+        if ((FIFO_DEPTH != 1) && (FIFO_DEPTH != 2)) begin
+            $error("reg_wb_fifo supports FIFO_DEPTH=1 or FIFO_DEPTH=2");
         end
     end
+`endif
 
-    // 状态信号
-    assign full = (entry_count == FIFO_DEPTH);
-    assign empty = (entry_count == 0);
-    assign count = entry_count;
+    generate
+        if (FIFO_DEPTH == 1) begin : gen_depth1
+            reg [`REG_DATA_WIDTH-1:0] fifo0_wdata;
+            reg [`REG_ADDR_WIDTH-1:0] fifo0_waddr;
+            reg [`COMMIT_ID_WIDTH-1:0] fifo0_commit_id;
+            reg fifo0_valid;
 
-    // 输出信号
-    assign wdata_o = empty ? '0 : fifo_wdata[rd_ptr];
-    assign waddr_o = empty ? '0 : fifo_waddr[rd_ptr];
-    assign commit_id_o = empty ? '0 : fifo_commit_id[rd_ptr];
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    fifo0_valid <= 1'b0;
+                end else begin
+                    case ({push, pop})
+                        2'b10: begin
+                            if (!full) begin
+                                fifo0_wdata <= wdata_i;
+                                fifo0_waddr <= waddr_i;
+                                fifo0_commit_id <= commit_id_i;
+                                fifo0_valid <= 1'b1;
+                            end
+                        end
+                        2'b01: begin
+                            if (!empty) begin
+                                fifo0_valid <= 1'b0;
+                            end
+                        end
+                        2'b11: begin
+                            if (!empty) begin
+                                fifo0_wdata <= wdata_i;
+                                fifo0_waddr <= waddr_i;
+                                fifo0_commit_id <= commit_id_i;
+                                fifo0_valid <= 1'b1;
+                            end
+                        end
+                        default: begin
+                        end
+                    endcase
+                end
+            end
+
+            assign full = fifo0_valid;
+            assign empty = !fifo0_valid;
+            assign count = fifo0_valid;
+
+            assign wdata_o = fifo0_wdata;
+            assign waddr_o = fifo0_waddr;
+            assign commit_id_o = fifo0_commit_id;
+        end else begin : gen_depth2
+            reg [`REG_DATA_WIDTH-1:0] fifo0_wdata;
+            reg [`REG_DATA_WIDTH-1:0] fifo1_wdata;
+            reg [`REG_ADDR_WIDTH-1:0] fifo0_waddr;
+            reg [`REG_ADDR_WIDTH-1:0] fifo1_waddr;
+            reg [`COMMIT_ID_WIDTH-1:0] fifo0_commit_id;
+            reg [`COMMIT_ID_WIDTH-1:0] fifo1_commit_id;
+            reg fifo0_valid;
+            reg fifo1_valid;
+
+            wire [1:0] fifo_op = {push, pop};
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    fifo0_valid <= 1'b0;
+                    fifo1_valid <= 1'b0;
+                end else begin
+                    case (fifo_op)
+                        2'b10: begin  // 只推入
+                            if (!full) begin
+                                if (fifo0_valid) begin
+                                    fifo1_wdata <= wdata_i;
+                                    fifo1_waddr <= waddr_i;
+                                    fifo1_commit_id <= commit_id_i;
+                                    fifo1_valid <= 1'b1;
+                                end else begin
+                                    fifo0_wdata <= wdata_i;
+                                    fifo0_waddr <= waddr_i;
+                                    fifo0_commit_id <= commit_id_i;
+                                    fifo0_valid <= 1'b1;
+                                end
+                            end
+                        end
+                        2'b01: begin  // 只弹出
+                            if (!empty) begin
+                                if (fifo1_valid) begin
+                                    fifo0_wdata <= fifo1_wdata;
+                                    fifo0_waddr <= fifo1_waddr;
+                                    fifo0_commit_id <= fifo1_commit_id;
+                                    fifo1_valid <= 1'b0;
+                                end else begin
+                                    fifo0_valid <= 1'b0;
+                                end
+                            end
+                        end
+                        2'b11: begin  // 同时推入和弹出
+                            if (!empty) begin
+                                if (fifo1_valid) begin
+                                    fifo0_wdata <= fifo1_wdata;
+                                    fifo0_waddr <= fifo1_waddr;
+                                    fifo0_commit_id <= fifo1_commit_id;
+                                    fifo1_wdata <= wdata_i;
+                                    fifo1_waddr <= waddr_i;
+                                    fifo1_commit_id <= commit_id_i;
+                                end else begin
+                                    fifo0_wdata <= wdata_i;
+                                    fifo0_waddr <= waddr_i;
+                                    fifo0_commit_id <= commit_id_i;
+                                end
+                            end
+                        end
+                        default: begin  // 2'b00: 无操作
+                        end
+                    endcase
+                end
+            end
+
+            assign full = fifo0_valid && fifo1_valid;
+            assign empty = !fifo0_valid;
+            assign count = {fifo1_valid, fifo0_valid & !fifo1_valid};
+
+            assign wdata_o = fifo0_wdata;
+            assign waddr_o = fifo0_waddr;
+            assign commit_id_o = fifo0_commit_id;
+        end
+    endgenerate
 
 endmodule

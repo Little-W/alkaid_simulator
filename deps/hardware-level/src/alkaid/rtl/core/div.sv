@@ -45,114 +45,88 @@ module div (
 );
 
     // 状态定义
-    typedef enum logic [3:0] {
-        STATE_IDLE  = 4'b0001,
-        STATE_START = 4'b0010,
-        STATE_CALC  = 4'b0100,
-        STATE_END   = 4'b1000
+    typedef enum logic [1:0] {
+        STATE_IDLE  = 2'd0,
+        STATE_START = 2'd1,
+        STATE_CALC  = 2'd2,
+        STATE_END   = 2'd3
     } state_t;
+
+    localparam int DIV_WIDTH = `REG_DATA_WIDTH;
+    localparam int DIV_COUNT_WIDTH = $clog2(DIV_WIDTH + 1);
+    localparam bit SUPPORT_WORD_OPS = (`REG_DATA_WIDTH == 64);
 
     state_t state;
     reg [`REG_DATA_WIDTH-1:0] dividend_r;
     reg [`REG_DATA_WIDTH-1:0] divisor_r;
     reg [3:0] op_r;
-    reg [31:0] count;
+    reg [DIV_COUNT_WIDTH-1:0] count;
     reg [`REG_DATA_WIDTH-1:0] div_result;
     reg [`REG_DATA_WIDTH-1:0] div_remain;
-    reg [`REG_DATA_WIDTH-1:0] minuend;
     reg invert_result;
 
     // 从op_i解析具体操作类型
-    wire op_div = (op_r == 4'b0001) | (op_r == 4'b1001);
-    wire op_divu = (op_r == 4'b0010) | (op_r == 4'b1010);
-    wire op_rem = (op_r == 4'b0100) | (op_r == 4'b1100);
-    wire op_remu = (op_r == 4'b1000) | (op_r == 4'b1111);
+    wire op_div = (op_r == 4'b0001) | (SUPPORT_WORD_OPS && (op_r == 4'b1001));
+    wire op_divu = (op_r == 4'b0010) | (SUPPORT_WORD_OPS && (op_r == 4'b1010));
+    wire op_rem = (op_r == 4'b0100) | (SUPPORT_WORD_OPS && (op_r == 4'b1100));
+    wire op_remu = (op_r == 4'b1000) | (SUPPORT_WORD_OPS && (op_r == 4'b1111));
+    wire op_word = SUPPORT_WORD_OPS && ((op_r == 4'b1001) | (op_r == 4'b1010) |
+                                        (op_r == 4'b1100) | (op_r == 4'b1111));
+    wire op_signed = op_div | op_rem;
+    wire op_quotient = op_div | op_divu;
 
-    function automatic [`REG_DATA_WIDTH-1:0] calc_rv64_div_result;
-        input [`REG_DATA_WIDTH-1:0] dividend;
-        input [`REG_DATA_WIDTH-1:0] divisor;
-        input [3:0] op;
-        logic is_word;
-        logic is_div;
-        logic is_divu;
-        logic is_rem;
-        logic is_remu;
-        logic [31:0] word_dividend;
-        logic [31:0] word_divisor;
-        logic [31:0] word_result;
-        logic signed [31:0] signed_word_dividend;
-        logic signed [31:0] signed_word_divisor;
-        logic signed [63:0] signed_dividend;
-        logic signed [63:0] signed_divisor;
+    function automatic [`REG_DATA_WIDTH-1:0] zext32;
+        input [31:0] data;
         begin
-            is_word = (op == 4'b1001) | (op == 4'b1010) | (op == 4'b1100) | (op == 4'b1111);
-            is_div = (op == 4'b0001) | (op == 4'b1001);
-            is_divu = (op == 4'b0010) | (op == 4'b1010);
-            is_rem = (op == 4'b0100) | (op == 4'b1100);
-            is_remu = (op == 4'b1000) | (op == 4'b1111);
-
-            if (is_word) begin
-                word_dividend = dividend[31:0];
-                word_divisor = divisor[31:0];
-                signed_word_dividend = word_dividend;
-                signed_word_divisor = word_divisor;
-
-                if (word_divisor == 32'b0) begin
-                    word_result = (is_div | is_divu) ? 32'hffff_ffff : word_dividend;
-                end else if (is_div && (word_dividend == 32'h8000_0000) &&
-                             (word_divisor == 32'hffff_ffff)) begin
-                    word_result = word_dividend;
-                end else if (is_rem && (word_dividend == 32'h8000_0000) &&
-                             (word_divisor == 32'hffff_ffff)) begin
-                    word_result = 32'b0;
-                end else if (is_div) begin
-                    word_result = signed_word_dividend / signed_word_divisor;
-                end else if (is_divu) begin
-                    word_result = word_dividend / word_divisor;
-                end else if (is_rem) begin
-                    word_result = signed_word_dividend % signed_word_divisor;
-                end else if (is_remu) begin
-                    word_result = word_dividend % word_divisor;
-                end else begin
-                    word_result = 32'b0;
-                end
-
-                calc_rv64_div_result = {{32{word_result[31]}}, word_result};
-            end else begin
-                signed_dividend = dividend;
-                signed_divisor = divisor;
-
-                if (divisor == `ZeroWord) begin
-                    calc_rv64_div_result = (is_div | is_divu) ? {`REG_DATA_WIDTH{1'b1}} : dividend;
-                end else if (is_div && (dividend == 64'h8000_0000_0000_0000) &&
-                             (divisor == 64'hffff_ffff_ffff_ffff)) begin
-                    calc_rv64_div_result = dividend;
-                end else if (is_rem && (dividend == 64'h8000_0000_0000_0000) &&
-                             (divisor == 64'hffff_ffff_ffff_ffff)) begin
-                    calc_rv64_div_result = `ZeroWord;
-                end else if (is_div) begin
-                    calc_rv64_div_result = signed_dividend / signed_divisor;
-                end else if (is_divu) begin
-                    calc_rv64_div_result = dividend / divisor;
-                end else if (is_rem) begin
-                    calc_rv64_div_result = signed_dividend % signed_divisor;
-                end else begin
-                    calc_rv64_div_result = dividend % divisor;
-                end
-            end
+            zext32 = `REG_DATA_WIDTH'(data);
         end
     endfunction
 
-    wire [31:0] dividend_invert = (-dividend_r);
-    wire [31:0] divisor_invert = (-divisor_r);
-    wire minuend_ge_divisor = minuend >= divisor_r;
-    wire [31:0] minuend_sub_res = minuend - divisor_r;
-    wire [31:0] div_result_tmp = minuend_ge_divisor ? ({div_result[30:0], 1'b1}) : ({div_result[30:0], 1'b0});
-    wire [31:0] minuend_tmp = minuend_ge_divisor ? minuend_sub_res[30:0] : minuend[30:0];
+    function automatic [`REG_DATA_WIDTH-1:0] sext32;
+        input [31:0] data;
+        begin
+            sext32 = `REG_DATA_WIDTH'($signed(data));
+        end
+    endfunction
 
-    // 绝对值信号
-    wire [31:0] dividend_abs = dividend_r[31] ? -dividend_r : dividend_r;
-    wire [31:0] divisor_abs = divisor_r[31] ? -divisor_r : divisor_r;
+    wire dividend_sign = op_word ? dividend_r[31] : dividend_r[DIV_WIDTH-1];
+    wire divisor_sign  = op_word ? divisor_r[31] : divisor_r[DIV_WIDTH-1];
+    wire [`REG_DATA_WIDTH-1:0] dividend_full_abs =
+        dividend_r[DIV_WIDTH-1] ? (~dividend_r + {{(DIV_WIDTH-1){1'b0}}, 1'b1}) : dividend_r;
+    wire [`REG_DATA_WIDTH-1:0] divisor_full_abs =
+        divisor_r[DIV_WIDTH-1] ? (~divisor_r + {{(DIV_WIDTH-1){1'b0}}, 1'b1}) : divisor_r;
+    wire [31:0] dividend_word_abs =
+        dividend_r[31] ? (~dividend_r[31:0] + 32'b1) : dividend_r[31:0];
+    wire [31:0] divisor_word_abs =
+        divisor_r[31] ? (~divisor_r[31:0] + 32'b1) : divisor_r[31:0];
+
+    wire [`REG_DATA_WIDTH-1:0] dividend_abs =
+        op_signed ? (op_word ? zext32(dividend_word_abs) : dividend_full_abs) :
+                    (op_word ? zext32(dividend_r[31:0]) : dividend_r);
+    wire [`REG_DATA_WIDTH-1:0] divisor_abs =
+        op_signed ? (op_word ? zext32(divisor_word_abs) : divisor_full_abs) :
+                    (op_word ? zext32(divisor_r[31:0]) : divisor_r);
+    wire [`REG_DATA_WIDTH-1:0] dividend_abs_aligned =
+        op_word ? (dividend_abs << (DIV_WIDTH - 32)) : dividend_abs;
+    wire divisor_is_zero = op_word ? (divisor_r[31:0] == 32'b0) : (divisor_r == `ZeroWord);
+
+    wire [`REG_DATA_WIDTH:0] trial_remainder = {div_remain, dividend_r[DIV_WIDTH-1]};
+    wire [`REG_DATA_WIDTH:0] divisor_ext = {1'b0, divisor_r};
+    wire [`REG_DATA_WIDTH:0] trial_remainder_sub = trial_remainder - divisor_ext;
+    wire trial_ge_divisor = ~trial_remainder_sub[DIV_WIDTH];
+    wire [`REG_DATA_WIDTH-1:0] div_remain_tmp =
+        trial_ge_divisor ? trial_remainder_sub[DIV_WIDTH-1:0] : trial_remainder[DIV_WIDTH-1:0];
+    wire [`REG_DATA_WIDTH-1:0] div_result_tmp = {div_result[DIV_WIDTH-2:0], trial_ge_divisor};
+    wire [`REG_DATA_WIDTH-1:0] dividend_shift_tmp = {dividend_r[DIV_WIDTH-2:0], 1'b0};
+
+    wire [`REG_DATA_WIDTH-1:0] div_result_signed =
+        invert_result ? (~div_result + {{(DIV_WIDTH-1){1'b0}}, 1'b1}) : div_result;
+    wire [`REG_DATA_WIDTH-1:0] div_remain_signed =
+        invert_result ? (~div_remain + {{(DIV_WIDTH-1){1'b0}}, 1'b1}) : div_remain;
+    wire [`REG_DATA_WIDTH-1:0] quotient_result =
+        op_word ? sext32(div_result_signed[31:0]) : div_result_signed;
+    wire [`REG_DATA_WIDTH-1:0] remainder_result =
+        op_word ? sext32(div_remain_signed[31:0]) : div_remain_signed;
 
     // 状态机实现
     always_ff @(posedge clk or negedge rst_n) begin
@@ -164,11 +138,10 @@ module div (
             op_r          <= 4'h0;
             dividend_r    <= `ZeroWord;
             divisor_r     <= `ZeroWord;
-            minuend       <= `ZeroWord;
             invert_result <= 1'b0;
             busy_o        <= 1'b0;
             valid_o       <= 1'b0;
-            count         <= `ZeroWord;
+            count         <= {DIV_COUNT_WIDTH{1'b0}};
         end else begin
             case (state)
                 STATE_IDLE: begin
@@ -192,35 +165,12 @@ module div (
 
                 STATE_START: begin
                     valid_o <= 1'b0;
-                    if (`IS_RV64) begin
-                        state   <= STATE_IDLE;
-                        busy_o  <= 1'b0;
-                        valid_o <= 1'b1;
-                        result_o <= calc_rv64_div_result(dividend_r, divisor_r, op_r);
                     // 除数为0
-                    end else if (divisor_r == `ZeroWord) begin
-                        if (op_div | op_divu) begin
-                            result_o <= 32'hffffffff;
+                    if (divisor_is_zero) begin
+                        if (op_quotient) begin
+                            result_o <= op_word ? sext32(32'hffff_ffff) : {`REG_DATA_WIDTH{1'b1}};
                         end else begin
-                            result_o <= dividend_r;
-                        end
-                        state   <= STATE_IDLE;
-                        busy_o  <= 1'b0;
-                        valid_o <= 1'b1;
-                        // 提前退出：被除数小于除数
-                    end else if (
-                        (op_div | op_rem) ? (dividend_abs < divisor_abs) : (dividend_r < divisor_r)
-                    ) begin
-                        if (op_div) begin
-                            // 有符号除法，商为0，符号由被除数和除数决定
-                            result_o <= 32'b0;
-                        end else if (op_rem) begin
-                            // 有符号余数，余数就是被除数
-                            result_o <= dividend_r;
-                        end else if (op_divu) begin
-                            result_o <= 32'b0;
-                        end else if (op_remu) begin
-                            result_o <= dividend_r;
+                            result_o <= op_word ? sext32(dividend_r[31:0]) : dividend_r;
                         end
                         state   <= STATE_IDLE;
                         busy_o  <= 1'b0;
@@ -228,31 +178,15 @@ module div (
                         // 除数不为0
                     end else begin
                         busy_o     <= 1'b1;
-                        count      <= 32'h40000000;
+                        count      <= op_word ? DIV_COUNT_WIDTH'(32) : DIV_COUNT_WIDTH'(DIV_WIDTH);
                         state      <= STATE_CALC;
                         div_result <= `ZeroWord;
                         div_remain <= `ZeroWord;
-
-                        // DIV和REM这两条指令是有符号数运算指令
-                        if (op_div | op_rem) begin
-                            // 被除数求补码
-                            if (dividend_r[31] == 1'b1) begin
-                                dividend_r <= dividend_invert;
-                                minuend    <= dividend_invert[31];
-                            end else begin
-                                minuend <= dividend_r[31];
-                            end
-                            // 除数求补码
-                            if (divisor_r[31] == 1'b1) begin
-                                divisor_r <= divisor_invert;
-                            end
-                        end else begin
-                            minuend <= dividend_r[31];
-                        end
+                        dividend_r <= dividend_abs_aligned;
+                        divisor_r  <= divisor_abs;
 
                         // 运算结束后是否要对结果取补码
-                        if ((op_div && (dividend_r[31] ^ divisor_r[31] == 1'b1))
-                            || (op_rem && (dividend_r[31] == 1'b1))) begin
+                        if ((op_div && (dividend_sign ^ divisor_sign)) || (op_rem && dividend_sign)) begin
                             invert_result <= 1'b1;
                         end else begin
                             invert_result <= 1'b0;
@@ -262,18 +196,12 @@ module div (
 
                 STATE_CALC: begin
                     busy_o     <= 1'b1;
-                    dividend_r <= {dividend_r[30:0], 1'b0};
+                    dividend_r <= dividend_shift_tmp;
                     div_result <= div_result_tmp;
-                    count      <= {1'b0, count[31:1]};
-                    if (|count) begin
-                        minuend <= {minuend_tmp[30:0], dividend_r[30]};
-                    end else begin
+                    div_remain <= div_remain_tmp;
+                    count      <= count - {{(DIV_COUNT_WIDTH-1){1'b0}}, 1'b1};
+                    if (count == {{(DIV_COUNT_WIDTH-1){1'b0}}, 1'b1}) begin
                         state <= STATE_END;
-                        if (minuend_ge_divisor) begin
-                            div_remain <= minuend_sub_res;
-                        end else begin
-                            div_remain <= minuend;
-                        end
                     end
                 end
 
@@ -281,18 +209,10 @@ module div (
                     state   <= STATE_IDLE;
                     busy_o  <= 1'b0;
                     valid_o <= 1'b1;
-                    if (op_div | op_divu) begin
-                        if (invert_result) begin
-                            result_o <= (-div_result);
-                        end else begin
-                            result_o <= div_result;
-                        end
+                    if (op_quotient) begin
+                        result_o <= quotient_result;
                     end else begin
-                        if (invert_result) begin
-                            result_o <= (-div_remain);
-                        end else begin
-                            result_o <= div_remain;
-                        end
+                        result_o <= remainder_result;
                     end
                 end
 

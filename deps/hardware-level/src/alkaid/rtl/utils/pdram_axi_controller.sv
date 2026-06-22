@@ -79,13 +79,21 @@ module pdram_axi_controller #(
     localparam integer FIFO_DEPTH = 4;
     localparam integer PTR_WIDTH = $clog2(FIFO_DEPTH);
 
-    // 读数据FIFO相关信号
+    wire ar_fire;
+
+    reg read_pipe_valid_q;
+    reg [PTR_WIDTH:0] read_outstanding_count;
     reg [PTR_WIDTH-1:0] rdata_fifo_rd_ptr;
     reg [PTR_WIDTH-1:0] rdata_fifo_wr_ptr;
     reg [PTR_WIDTH:0] rdata_fifo_count;
-    reg [C_S_AXI_DATA_WIDTH-1:0] rdata_fifo[0:FIFO_DEPTH-1];  // 读数据FIFO
+    reg [C_S_AXI_DATA_WIDTH-1:0] rdata_fifo[0:FIFO_DEPTH-1];
     wire [1:0] rdata_fifo_op;
-    wire rdata_fifo_full = (rdata_fifo_count == FIFO_DEPTH - 1);
+    wire rdata_fifo_empty;
+    wire read_outstanding_full;
+    wire read_response_valid;
+    wire read_response_fire;
+    wire rdata_fifo_pop;
+    wire pipe_response_push;
 
     // 写FIFO相关信号定义
     reg [PTR_WIDTH-1:0] wfifo_rd_ptr;
@@ -107,20 +115,13 @@ module pdram_axi_controller #(
     wire bvalid;
     wire [1:0] bvalid_resp;
 
-    reg ram_data_valid;  // RAM数据有效标志
-
     // 写FIFO操作控制: {push, pop}
     assign wr_fifo_op = {
         S_AXI_AWVALID && S_AXI_AWREADY,  // 写地址有效并握手完成 - 推入操作条件 [1]
         S_AXI_WVALID && S_AXI_WREADY     // 写数据输入有效且握手完成 - 弹出操作条件 [0]
     };
 
-    // 读数据FIFO操作控制: {push, pop}
-    assign rdata_fifo_op = {
-        ram_data_valid && !rdata_fifo_full &&
-        (!S_AXI_RREADY || rdata_fifo_count > 0) ,  // 推入操作条件 [1]
-        S_AXI_RVALID && S_AXI_RREADY         // 弹出操作条件 [0]
-    };
+    assign ar_fire = S_AXI_ARVALID && S_AXI_ARREADY;
 
     // 写响应FIFO操作控制: {push, pop}
     wire [1:0] bfifo_op;
@@ -129,47 +130,55 @@ module pdram_axi_controller #(
         S_AXI_BREADY && S_AXI_BVALID  // 弹出操作条件 [0]: FIFO非空且握手成功
     };
 
-    // 读数据FIFO处理逻辑
+    assign rdata_fifo_empty = (rdata_fifo_count == {PTR_WIDTH+1{1'b0}});
+    assign read_outstanding_full = (read_outstanding_count == FIFO_DEPTH[PTR_WIDTH:0]);
+    assign read_response_valid = !rdata_fifo_empty || read_pipe_valid_q;
+    assign read_response_fire = read_response_valid && S_AXI_RREADY;
+    assign rdata_fifo_pop = !rdata_fifo_empty && S_AXI_RREADY;
+    assign pipe_response_push = read_pipe_valid_q && (!rdata_fifo_empty || !S_AXI_RREADY);
+    assign rdata_fifo_op = {pipe_response_push, rdata_fifo_pop};
+
     always @(posedge S_AXI_ACLK) begin
         if (!S_AXI_ARESETN) begin
-            rdata_fifo_rd_ptr <= 0;
-            rdata_fifo_wr_ptr <= 0;
-            rdata_fifo_count  <= 0;
+            read_pipe_valid_q <= 1'b0;
+            read_outstanding_count <= {PTR_WIDTH+1{1'b0}};
+            rdata_fifo_rd_ptr <= {PTR_WIDTH{1'b0}};
+            rdata_fifo_wr_ptr <= {PTR_WIDTH{1'b0}};
+            rdata_fifo_count <= {PTR_WIDTH+1{1'b0}};
         end else begin
-            // 处理FIFO推入和弹出
+            read_pipe_valid_q <= ar_fire;
+
+            case ({ar_fire, read_response_fire})
+                2'b10: read_outstanding_count <= read_outstanding_count + {{PTR_WIDTH{1'b0}}, 1'b1};
+                2'b01: read_outstanding_count <= read_outstanding_count - {{PTR_WIDTH{1'b0}}, 1'b1};
+                default: read_outstanding_count <= read_outstanding_count;
+            endcase
+
             case (rdata_fifo_op)
-                2'b10: begin  // 只推入
-                    rdata_fifo[rdata_fifo_wr_ptr] <= ram_rdata;  // 保存RAM读取的数据
-                    rdata_fifo_wr_ptr             <= rdata_fifo_wr_ptr + 1'd1;  // 循环指针
-                    rdata_fifo_count              <= rdata_fifo_count + 1'd1;
+                2'b10: begin
+                    rdata_fifo[rdata_fifo_wr_ptr] <= ram_rdata;
+                    rdata_fifo_wr_ptr <= rdata_fifo_wr_ptr + 1'b1;
+                    rdata_fifo_count <= rdata_fifo_count + {{PTR_WIDTH{1'b0}}, 1'b1};
                 end
-                2'b01: begin  // 只弹出
-                    if (rdata_fifo_count > 0) begin
-                        rdata_fifo_rd_ptr <= rdata_fifo_rd_ptr + 1'd1;  // 循环指针
-                        rdata_fifo_count  <= rdata_fifo_count - 1'd1;
-                    end
+                2'b01: begin
+                    rdata_fifo_rd_ptr <= rdata_fifo_rd_ptr + 1'b1;
+                    rdata_fifo_count <= rdata_fifo_count - {{PTR_WIDTH{1'b0}}, 1'b1};
                 end
-                2'b11: begin  // 同时推入和弹出
-                    rdata_fifo[rdata_fifo_wr_ptr] <= ram_rdata;  // 保存RAM读取的数据
-                    rdata_fifo_wr_ptr             <= rdata_fifo_wr_ptr + 1'd1;
-                    rdata_fifo_rd_ptr             <= rdata_fifo_rd_ptr + 1'd1;
-                    // rdata_fifo_count保持不变
+                2'b11: begin
+                    rdata_fifo[rdata_fifo_wr_ptr] <= ram_rdata;
+                    rdata_fifo_wr_ptr <= rdata_fifo_wr_ptr + 1'b1;
+                    rdata_fifo_rd_ptr <= rdata_fifo_rd_ptr + 1'b1;
                 end
-                default: begin  // 2'b00: 无操作
-                    // 保持当前状态
+                default: begin
                 end
             endcase
         end
     end
 
-    // AXI读数据通道信号 - 从数据FIFO读取
-    assign S_AXI_RVALID = (rdata_fifo_count > 0) || ram_data_valid;
-    assign S_AXI_RRESP = 2'b00;  // OKAY
-    assign S_AXI_RDATA = (rdata_fifo_count > 0) ? rdata_fifo[rdata_fifo_rd_ptr] : ram_rdata;
-
-    // 添加S_AXI_ARREADY的赋值逻辑
-    // 当读数据FIFO未满时才接受新的读请求
-    assign S_AXI_ARREADY = !rdata_fifo_full;
+    assign S_AXI_RVALID = read_response_valid;
+    assign S_AXI_RRESP = 2'b00;
+    assign S_AXI_RDATA = !rdata_fifo_empty ? rdata_fifo[rdata_fifo_rd_ptr] : ram_rdata;
+    assign S_AXI_ARREADY = !read_outstanding_full || read_response_fire;
 
     // 修改S_AXI_AWREADY的赋值逻辑，支持outstanding写入
     // 当写地址FIFO未满时才接受新的写请求
@@ -266,18 +275,5 @@ module pdram_axi_controller #(
 
     // 读逻辑连接 - 直接使用输入地址
     assign ram_raddr = S_AXI_ARADDR[ADDR_WIDTH-1:0];
-
-    always @(posedge S_AXI_ACLK) begin
-        if (!S_AXI_ARESETN) begin
-            ram_data_valid <= 1'b0;
-        end else begin
-            // 当有新的读请求时，设置数据有效标志
-            if (S_AXI_ARVALID && S_AXI_ARREADY) begin
-                ram_data_valid <= 1'b1;
-            end else begin
-                ram_data_valid <= 1'b0;  // 清除数据有效标志
-            end
-        end
-    end
 
 endmodule

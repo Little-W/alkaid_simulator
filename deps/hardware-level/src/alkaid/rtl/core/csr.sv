@@ -68,10 +68,10 @@ module csr (
     wire [`REG_DATA_WIDTH-1:0] mscratch;
 
     // 机器模式CSR寄存器
-    wire [`REG_DATA_WIDTH-1:0] mvendorid;  // 供应商ID寄存器
-    wire [`REG_DATA_WIDTH-1:0] marchid;  // 架构ID寄存器
-    wire [`REG_DATA_WIDTH-1:0] mimpid;  // 实现ID寄存器
-    wire [`REG_DATA_WIDTH-1:0] mhartid;  // 硬件线程ID寄存器
+    wire [`REG_DATA_WIDTH-1:0] mvendorid = `ZeroWord;  // 供应商ID寄存器
+    wire [`REG_DATA_WIDTH-1:0] marchid = `ZeroWord;  // 架构ID寄存器
+    wire [`REG_DATA_WIDTH-1:0] mimpid = `ZeroWord;  // 实现ID寄存器
+    wire [`REG_DATA_WIDTH-1:0] mhartid = `ZeroWord;  // 硬件线程ID寄存器
     // misa为只读寄存器，由宏定义配置
     wire [`REG_DATA_WIDTH-1:0] misa = {
         `MISA_MXL,
@@ -107,9 +107,10 @@ module csr (
     wire [`REG_DATA_WIDTH-1:0] mideleg;  // 机器中断委托寄存器
     wire [`REG_DATA_WIDTH-1:0] mip;  // 待处理中断寄存器
     wire [`REG_DATA_WIDTH-1:0] mtval;  // 陷阱值寄存器
-    wire [`REG_DATA_WIDTH-1:0] mcounteren;  // 计数器使能寄存器
-    //  mcountinhibit
-    wire [`REG_DATA_WIDTH-1:0] mcountinhibit;  // 性能计数器禁止寄存器
+    wire [2:0] mcounteren_bits;  // 仅实现 CY/TM/IR 位
+    wire [2:0] mcountinhibit_bits;  // 仅实现 CY/TM/IR 位
+    wire [`REG_DATA_WIDTH-1:0] mcounteren = {{(`REG_DATA_WIDTH-3){1'b0}}, mcounteren_bits};
+    wire [`REG_DATA_WIDTH-1:0] mcountinhibit = {{(`REG_DATA_WIDTH-3){1'b0}}, mcountinhibit_bits};
 
     // 性能计数器
     wire [`REG_DATA_WIDTH-1:0] minstret;  // 低32位
@@ -128,18 +129,13 @@ module csr (
     wire [`REG_DATA_WIDTH-1:0] mcycleh_next;
 
     // 机器模式
-    wire [`REG_DATA_WIDTH-1:0] mvendorid_next;
-    wire [`REG_DATA_WIDTH-1:0] marchid_next;
-    wire [`REG_DATA_WIDTH-1:0] mimpid_next;
-    wire [`REG_DATA_WIDTH-1:0] mhartid_next;
     // 移除misa_next因为misa是只读的
     wire [`REG_DATA_WIDTH-1:0] medeleg_next;
     wire [`REG_DATA_WIDTH-1:0] mideleg_next;
     wire [`REG_DATA_WIDTH-1:0] mip_next;
     wire [`REG_DATA_WIDTH-1:0] mtval_next;
-    wire [`REG_DATA_WIDTH-1:0] mcounteren_next;
-    //  mcountinhibit_next
-    wire [`REG_DATA_WIDTH-1:0] mcountinhibit_next;
+    wire [2:0] mcounteren_next;
+    wire [2:0] mcountinhibit_next;
 
     // 性能计数器
     wire [`REG_DATA_WIDTH-1:0] minstret_next;
@@ -156,10 +152,6 @@ module csr (
     wire mie_we;
     wire mstatus_we;
     wire mscratch_we;
-    wire mvendorid_we;
-    wire marchid_we;
-    wire mimpid_we;
-    wire mhartid_we;
     wire medeleg_we;
     wire mideleg_we;
     wire mip_we;
@@ -176,27 +168,23 @@ module csr (
     // cycle寄存器
     wire [`REG_DATA_WIDTH-1:0] cycle;  // 低32位
     wire [`REG_DATA_WIDTH-1:0] cycleh;  // 高32位
-    wire [`REG_DATA_WIDTH-1:0] cycle_next;
-    wire [`REG_DATA_WIDTH-1:0] cycleh_next;
-    wire cycle_we;
-    wire cycleh_we;
 
     wire inhibit_cy;  // cycle 计数禁止
     wire inhibit_tm;  // time 计数禁止（通常未定义，置0）
     wire inhibit_ir;  // instret 计数禁止
 
-    assign inhibit_cy = mcountinhibit[0];  // CY 位
+    assign inhibit_cy = mcountinhibit_bits[0];  // CY 位
     assign inhibit_tm = 1'b0;  // TM 位，通常不可禁止
-    assign inhibit_ir = mcountinhibit[2];  // IR 位
+    assign inhibit_ir = mcountinhibit_bits[2];  // IR 位
 
     // mcounteren 各位功能信号
     wire enable_cy;  // S/U模式cycle访问使能
     wire enable_tm;  // S/U模式time访问使能
     wire enable_ir;  // S/U模式instret访问使能
 
-    assign enable_cy = mcounteren[0];  // CY 位
-    assign enable_tm = mcounteren[1];  // TM 位
-    assign enable_ir = mcounteren[2];  // IR 位
+    assign enable_cy = mcounteren_bits[0];  // CY 位
+    assign enable_tm = mcounteren_bits[1];  // TM 位
+    assign enable_ir = mcounteren_bits[2];  // IR 位
 
     assign clint_csr_mtvec = mtvec;
     assign clint_csr_mepc = mepc;
@@ -224,21 +212,9 @@ module csr (
         ? ((we_i == `WriteEnable ? data_i : clint_data_i) + (mcycle_carry && !inhibit_cy ? 1'b1 : 1'b0))
         : (mcycle_carry && !inhibit_cy ? mcycleh + 1'b1 : mcycleh);
 
-    // cycle counter
-    assign cycle_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_CYCLE) ||
-                      (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_CYCLE);
-    assign cycleh_we = !`IS_RV64 && (
-                       (we_i == `WriteEnable && waddr_i[11:0] == `CSR_CYCLEH) ||
-                       (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_CYCLEH));
+    assign cycle  = mcycle;
+    assign cycleh = mcycleh;
 
-    wire cycle_carry;
-    assign cycle_carry = (cycle == {`REG_DATA_WIDTH{1'b1}}) ? 1'b1 : 1'b0;
-
-    assign cycle_next = cycle_we ? (we_i == `WriteEnable ? data_i : clint_data_i) : (inhibit_cy ? cycle : cycle + 1'b1);
-
-    assign cycleh_next = cycleh_we
-        ? ((we_i == `WriteEnable ? data_i : clint_data_i) + (cycle_carry && !inhibit_cy ? 1'b1 : 1'b0))
-        : (cycle_carry && !inhibit_cy ? cycleh + 1'b1 : cycleh);
 
     // 指令完成计数器，可写入
     assign minstret_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MINSTRET) || 
@@ -325,24 +301,6 @@ module csr (
         .qout (timeh_val)
     );
 
-    gnrl_dff #(
-        .DW(`REG_DATA_WIDTH)
-    ) cycle_dff (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .dnxt (cycle_next),
-        .qout (cycle)
-    );
-
-    gnrl_dff #(
-        .DW(`REG_DATA_WIDTH)
-    ) cycleh_dff (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .dnxt (cycleh_next),
-        .qout (cycleh)
-    );
-
     // 计算寄存器写使能信号和下一个值
     // 优先响应ex模块的写操作，其次是clint模块
 
@@ -371,22 +329,6 @@ module csr (
                          (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MSCRATCH);
     assign mscratch_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MSCRATCH) ? data_i : clint_data_i;
 
-    assign mvendorid_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MVENDORID) || 
-                          (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MVENDORID);
-    assign mvendorid_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MVENDORID) ? data_i : clint_data_i;
-
-    assign marchid_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MARCHID) || 
-                        (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MARCHID);
-    assign marchid_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MARCHID) ? data_i : clint_data_i;
-
-    assign mimpid_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MIMPID) || 
-                       (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MIMPID);
-    assign mimpid_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MIMPID) ? data_i : clint_data_i;
-
-    assign mhartid_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MHARTID) || 
-                        (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MHARTID);
-    assign mhartid_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MHARTID) ? data_i : clint_data_i;
-
     assign medeleg_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MEDELEG) || 
                         (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MEDELEG);
     assign medeleg_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MEDELEG) ? data_i : clint_data_i;
@@ -405,12 +347,12 @@ module csr (
 
     assign mcounteren_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCOUNTEREN) || 
                            (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MCOUNTEREN);
-    assign mcounteren_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCOUNTEREN) ? data_i : clint_data_i;
+    assign mcounteren_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCOUNTEREN) ? data_i[2:0] : clint_data_i[2:0];
 
     //  mcountinhibit 写使能和下一个值
     assign mcountinhibit_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCOUNTINHIBIT) ||
                               (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MCOUNTINHIBIT);
-    assign mcountinhibit_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCOUNTINHIBIT) ? data_i : clint_data_i;
+    assign mcountinhibit_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCOUNTINHIBIT) ? data_i[2:0] : clint_data_i[2:0];
 
     // 使用带使能信号的D触发器实现CSR寄存器
     // 原有寄存器
@@ -478,46 +420,6 @@ module csr (
     // 机器模式
     gnrl_dfflr #(
         .DW(`REG_DATA_WIDTH)
-    ) mvendorid_dfflr (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .lden (mvendorid_we),
-        .dnxt (mvendorid_next),
-        .qout (mvendorid)
-    );
-
-    gnrl_dfflr #(
-        .DW(`REG_DATA_WIDTH)
-    ) marchid_dfflr (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .lden (marchid_we),
-        .dnxt (marchid_next),
-        .qout (marchid)
-    );
-
-    gnrl_dfflr #(
-        .DW(`REG_DATA_WIDTH)
-    ) mimpid_dfflr (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .lden (mimpid_we),
-        .dnxt (mimpid_next),
-        .qout (mimpid)
-    );
-
-    gnrl_dfflr #(
-        .DW(`REG_DATA_WIDTH)
-    ) mhartid_dfflr (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .lden (mhartid_we),
-        .dnxt (mhartid_next),
-        .qout (mhartid)
-    );
-
-    gnrl_dfflr #(
-        .DW(`REG_DATA_WIDTH)
     ) medeleg_dfflr (
         .clk  (clk),
         .rst_n(rst_n),
@@ -557,24 +459,24 @@ module csr (
     );
 
     gnrl_dfflr #(
-        .DW(`REG_DATA_WIDTH)
+        .DW(3)
     ) mcounteren_dfflr (
         .clk  (clk),
         .rst_n(rst_n),
         .lden (mcounteren_we),
         .dnxt (mcounteren_next),
-        .qout (mcounteren)
+        .qout (mcounteren_bits)
     );
 
     //  mcountinhibit D触发器
     gnrl_dfflr #(
-        .DW(`REG_DATA_WIDTH)
+        .DW(3)
     ) mcountinhibit_dfflr (
         .clk  (clk),
         .rst_n(rst_n),
         .lden (mcountinhibit_we),
         .dnxt (mcountinhibit_next),
-        .qout (mcountinhibit)
+        .qout (mcountinhibit_bits)
     );
 
     // ex模块读CSR寄存器

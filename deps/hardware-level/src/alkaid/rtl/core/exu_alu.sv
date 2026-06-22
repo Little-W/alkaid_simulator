@@ -40,6 +40,8 @@ module exu_alu (
     // 前递控制信号
     input  wire                        alu_pass_op1_i,
     input  wire                        alu_pass_op2_i,
+    input  wire [ `REG_DATA_WIDTH-1:0] alu_result_bypass_op1_i,
+    input  wire [ `REG_DATA_WIDTH-1:0] alu_result_bypass_op2_i,
     // 握手信号和控制
     input  wire                        wb_ready_i,      // 写回单元准备好接收ALU结果
     input  wire                        reg_we_i,        // ALU结果写回寄存器使能
@@ -64,9 +66,30 @@ module exu_alu (
     // 增加写回数据寄存器
     reg [`REG_DATA_WIDTH-1:0] last_result_reg;
 
-    // ALU操作数选择 - 支持前递
-    wire [`REG_DATA_WIDTH-1:0] mux_op1 = alu_pass_op1_i ? last_result_reg : alu_op1_i;
-    wire [`REG_DATA_WIDTH-1:0] mux_op2 = alu_pass_op2_i ? last_result_reg : alu_op2_i;
+    wire [`REG_DATA_WIDTH-1:0] mux_op1 =
+        alu_pass_op1_i ? alu_result_bypass_op1_i : alu_op1_i;
+    wire [`REG_DATA_WIDTH-1:0] mux_op2 =
+        alu_pass_op2_i ? alu_result_bypass_op2_i : alu_op2_i;
+
+    function automatic [`REG_DATA_WIDTH-1:0] reverse_bits;
+        input [`REG_DATA_WIDTH-1:0] data;
+        integer i;
+        begin
+            for (i = 0; i < `REG_DATA_WIDTH; i = i + 1) begin
+                reverse_bits[i] = data[`REG_DATA_WIDTH-1-i];
+            end
+        end
+    endfunction
+
+    function automatic [31:0] reverse_bits32;
+        input [31:0] data;
+        integer i;
+        begin
+            for (i = 0; i < 32; i = i + 1) begin
+                reverse_bits32[i] = data[31-i];
+            end
+        end
+    endfunction
 
     // ALU运算类型选择(包括R与I类型)
     wire        op_add = alu_op_info_i[`ALU_OP_ADD];
@@ -82,21 +105,30 @@ module exu_alu (
     wire        op_lui = alu_op_info_i[`ALU_OP_LUI];
     wire        op_auipc = alu_op_info_i[`ALU_OP_AUIPC];
     wire        op_jump = alu_op_info_i[`ALU_OP_JUMP];
-    wire        op_word = alu_op_info_i[`ALU_OP_WORD];
-    wire        op_zext32 = alu_op_info_i[`ALU_OP_ZEXT32];
-    wire        op_sh1add = alu_op_info_i[`ALU_OP_SH1ADD];
-    wire        op_sh2add = alu_op_info_i[`ALU_OP_SH2ADD];
-    wire        op_sh3add = alu_op_info_i[`ALU_OP_SH3ADD];
-    wire        op_andn = alu_op_info_i[`ALU_OP_ANDN];
-    wire        op_min = alu_op_info_i[`ALU_OP_MIN];
-    wire        op_max = alu_op_info_i[`ALU_OP_MAX];
-    wire        op_minu = alu_op_info_i[`ALU_OP_MINU];
-    wire        op_maxu = alu_op_info_i[`ALU_OP_MAXU];
-    wire        op_sext_h = alu_op_info_i[`ALU_OP_SEXT_H];
-    wire        op_zext_h = alu_op_info_i[`ALU_OP_ZEXT_H];
-    wire        op_bset = alu_op_info_i[`ALU_OP_BSET];
-    wire        op_bext = alu_op_info_i[`ALU_OP_BEXT];
-    wire        op_mul = alu_op_info_i[`ALU_OP_MUL];
+    wire        op_word = (`REG_DATA_WIDTH == 64) ? alu_op_info_i[`ALU_OP_WORD] : 1'b0;
+    wire        op_zext32 = (`REG_DATA_WIDTH == 64) ? alu_op_info_i[`ALU_OP_ZEXT32] : 1'b0;
+    wire        op_sh1add = `HAS_ZBA ? alu_op_info_i[`ALU_OP_SH1ADD] : 1'b0;
+    wire        op_sh2add = `HAS_ZBA ? alu_op_info_i[`ALU_OP_SH2ADD] : 1'b0;
+    wire        op_sh3add = `HAS_ZBA ? alu_op_info_i[`ALU_OP_SH3ADD] : 1'b0;
+    wire        op_andn = `HAS_ZBB ? alu_op_info_i[`ALU_OP_ANDN] : 1'b0;
+    wire        op_min = `HAS_ZBB ? alu_op_info_i[`ALU_OP_MIN] : 1'b0;
+    wire        op_max = `HAS_ZBB ? alu_op_info_i[`ALU_OP_MAX] : 1'b0;
+    wire        op_minu = `HAS_ZBB ? alu_op_info_i[`ALU_OP_MINU] : 1'b0;
+    wire        op_maxu = `HAS_ZBB ? alu_op_info_i[`ALU_OP_MAXU] : 1'b0;
+    wire        op_sext_h = `HAS_ZBB ? alu_op_info_i[`ALU_OP_SEXT_H] : 1'b0;
+    wire        op_zext_h = `HAS_ZBB ? alu_op_info_i[`ALU_OP_ZEXT_H] : 1'b0;
+    wire        op_bset = `HAS_ZBS ? alu_op_info_i[`ALU_OP_BSET] : 1'b0;
+    wire        op_bext = `HAS_ZBS ? alu_op_info_i[`ALU_OP_BEXT] : 1'b0;
+`ifdef ALU_OP_BCLR
+    wire        op_bclr = `HAS_ZBS ? alu_op_info_i[`ALU_OP_BCLR] : 1'b0;
+`else
+    wire        op_bclr = 1'b0;
+`endif
+`ifdef ALU_OP_BINV
+    wire        op_binv = `HAS_ZBS ? alu_op_info_i[`ALU_OP_BINV] : 1'b0;
+`else
+    wire        op_binv = 1'b0;
+`endif
 
     wire [`REG_DATA_WIDTH-1:0] zext32_op1;
     generate
@@ -110,51 +142,93 @@ module exu_alu (
     wire [`REG_DATA_WIDTH-1:0] alu_op1 = op_zext32 ? zext32_op1 : mux_op1;
 
     wire [SHAMT_WIDTH-1:0] shamt = mux_op2[SHAMT_WIDTH-1:0];
-    wire [`REG_DATA_WIDTH-1:0] addsub_res = op_sub ? (alu_op1 - mux_op2) : (alu_op1 + mux_op2);
+
+    // 复用一条加法/减法链处理 add/sub、slt/sltu、jump/auipc 和 Zba shNadd。
+    wire        op_compare = op_slt | op_sltu | op_min | op_max | op_minu | op_maxu;
+    wire        op_shift_add = op_sh1add | op_sh2add | op_sh3add;
+    wire [`REG_DATA_WIDTH-1:0] adder_base_op1 =
+        op_sh3add ? (alu_op1 << 3) :
+        op_sh2add ? (alu_op1 << 2) :
+        op_sh1add ? (alu_op1 << 1) :
+        alu_op1;
+    wire        adder_op = op_add | op_sub | op_compare | op_auipc | op_jump | op_shift_add;
+    wire        adder_sub = op_sub | op_compare;
+    wire [`REG_DATA_WIDTH-1:0] adder_in1 = {`REG_DATA_WIDTH{adder_op}} & adder_base_op1;
+    wire [`REG_DATA_WIDTH-1:0] adder_in2 =
+        {`REG_DATA_WIDTH{adder_op}} & (adder_sub ? ~mux_op2 : mux_op2);
+    wire        adder_cin = adder_op & adder_sub;
+    wire [`REG_DATA_WIDTH:0] adder_res =
+        {1'b0, adder_in1} + {1'b0, adder_in2} + {{`REG_DATA_WIDTH{1'b0}}, adder_cin};
+
+    wire        op1_sign = alu_op1[`REG_DATA_WIDTH-1];
+    wire        op2_sign = mux_op2[`REG_DATA_WIDTH-1];
+    wire        signs_differ = op1_sign ^ op2_sign;
+    wire        compare_lt_signed = signs_differ ? op1_sign : adder_res[`REG_DATA_WIDTH-1];
+    wire        compare_lt_unsigned = ~adder_res[`REG_DATA_WIDTH];
+    wire [`REG_DATA_WIDTH-1:0] slt_res =
+        {{(`REG_DATA_WIDTH-1){1'b0}}, compare_lt_signed};
+    wire [`REG_DATA_WIDTH-1:0] sltu_res =
+        {{(`REG_DATA_WIDTH-1){1'b0}}, compare_lt_unsigned};
+    wire [`REG_DATA_WIDTH-1:0] min_res =
+        compare_lt_signed ? alu_op1 : mux_op2;
+    wire [`REG_DATA_WIDTH-1:0] max_res =
+        compare_lt_signed ? mux_op2 : alu_op1;
+    wire [`REG_DATA_WIDTH-1:0] minu_res =
+        compare_lt_unsigned ? alu_op1 : mux_op2;
+    wire [`REG_DATA_WIDTH-1:0] maxu_res =
+        compare_lt_unsigned ? mux_op2 : alu_op1;
+
+    // 复用左移器实现 SLL/SRL/SRA，右移通过位反转进入同一个 barrel shifter。
+    wire        op_shift = (op_sll | op_srl | op_sra) & ~op_word;
+    wire [`REG_DATA_WIDTH-1:0] shifter_src =
+        (op_srl | op_sra) ? reverse_bits(alu_op1) : alu_op1;
+    wire [`REG_DATA_WIDTH-1:0] shifter_in1 =
+        {`REG_DATA_WIDTH{op_shift}} & shifter_src;
+    wire [SHAMT_WIDTH-1:0] shifter_in2 =
+        {SHAMT_WIDTH{op_shift}} & shamt;
+    wire [`REG_DATA_WIDTH-1:0] shifter_res = shifter_in1 << shifter_in2;
+    wire [`REG_DATA_WIDTH-1:0] sll_res = shifter_res;
+    wire [`REG_DATA_WIDTH-1:0] srl_res = reverse_bits(shifter_res);
+    wire [`REG_DATA_WIDTH-1:0] shift_mask =
+        ~({`REG_DATA_WIDTH{1'b1}} >> shifter_in2);
+    wire [`REG_DATA_WIDTH-1:0] sra_res =
+        (srl_res & ~shift_mask) |
+        ({`REG_DATA_WIDTH{alu_op1[`REG_DATA_WIDTH-1]}} & shift_mask);
+
     wire [`REG_DATA_WIDTH-1:0] xor_res = alu_op1 ^ mux_op2;
     wire [`REG_DATA_WIDTH-1:0] or_res = alu_op1 | mux_op2;
     wire [`REG_DATA_WIDTH-1:0] and_res = alu_op1 & mux_op2;
     wire [`REG_DATA_WIDTH-1:0] andn_res = alu_op1 & ~mux_op2;
-    wire [`REG_DATA_WIDTH-1:0] sll_res = alu_op1 << shamt;
-    wire [`REG_DATA_WIDTH-1:0] srl_res = alu_op1 >> shamt;
-    wire [`REG_DATA_WIDTH-1:0] sra_res = $signed(alu_op1) >>> shamt;
-    wire [`REG_DATA_WIDTH-1:0] slt_res = {{(`REG_DATA_WIDTH-1){1'b0}}, ($signed(alu_op1) < $signed(mux_op2))};
-    wire [`REG_DATA_WIDTH-1:0] sltu_res = {{(`REG_DATA_WIDTH-1){1'b0}}, (alu_op1 < mux_op2)};
-    wire [`REG_DATA_WIDTH-1:0] sh1add_res = (alu_op1 << 1) + mux_op2;
-    wire [`REG_DATA_WIDTH-1:0] sh2add_res = (alu_op1 << 2) + mux_op2;
-    wire [`REG_DATA_WIDTH-1:0] sh3add_res = (alu_op1 << 3) + mux_op2;
-    wire signed [`REG_DATA_WIDTH-1:0] signed_op1 = alu_op1;
-    wire signed [`REG_DATA_WIDTH-1:0] signed_op2 = mux_op2;
-    wire [`REG_DATA_WIDTH-1:0] min_res = (signed_op1 < signed_op2) ? alu_op1 : mux_op2;
-    wire [`REG_DATA_WIDTH-1:0] max_res = (signed_op1 < signed_op2) ? mux_op2 : alu_op1;
-    wire [`REG_DATA_WIDTH-1:0] minu_res = (alu_op1 < mux_op2) ? alu_op1 : mux_op2;
-    wire [`REG_DATA_WIDTH-1:0] maxu_res = (alu_op1 < mux_op2) ? mux_op2 : alu_op1;
     wire [`REG_DATA_WIDTH-1:0] sext_h_res = {{(`REG_DATA_WIDTH-16){alu_op1[15]}}, alu_op1[15:0]};
     wire [`REG_DATA_WIDTH-1:0] zext_h_res = {{(`REG_DATA_WIDTH-16){1'b0}}, alu_op1[15:0]};
-    wire [`REG_DATA_WIDTH-1:0] bset_res = alu_op1 | (`REG_DATA_WIDTH'h1 << shamt);
-    wire [`REG_DATA_WIDTH-1:0] bext_res = {{(`REG_DATA_WIDTH-1){1'b0}}, ((alu_op1 >> shamt) & `REG_DATA_WIDTH'h1)};
-    wire [`REG_DATA_WIDTH-1:0] mul_res = alu_op1 * mux_op2;
-
+    wire [`REG_DATA_WIDTH-1:0] bit_one = {{(`REG_DATA_WIDTH-1){1'b0}}, 1'b1};
+    wire [`REG_DATA_WIDTH-1:0] bit_mask = bit_one << shamt;
+    wire [`REG_DATA_WIDTH-1:0] bset_res = alu_op1 | bit_mask;
+    wire [`REG_DATA_WIDTH-1:0] bclr_res = alu_op1 & ~bit_mask;
+    wire [`REG_DATA_WIDTH-1:0] binv_res = alu_op1 ^ bit_mask;
+    wire [`REG_DATA_WIDTH-1:0] bext_res = {{(`REG_DATA_WIDTH-1){1'b0}}, alu_op1[shamt]};
     wire [31:0] word_op1 = mux_op1[31:0];
-    wire [31:0] word_op2 = mux_op2[31:0];
     wire [4:0]  word_shamt = mux_op2[4:0];
-    wire [31:0] word_addsub_res = op_sub ? (word_op1 - word_op2) : (word_op1 + word_op2);
-    wire [31:0] word_sll_res = word_op1 << word_shamt;
-    wire [31:0] word_srl_res = word_op1 >> word_shamt;
-    wire [31:0] word_sra_res = $signed(word_op1) >>> word_shamt;
-    wire [31:0] word_mul_res = word_op1 * word_op2;
+    wire        word_shift_op = op_word & (op_sll | op_srl | op_sra);
+    wire [31:0] word_shifter_src =
+        (op_srl | op_sra) ? reverse_bits32(word_op1) : word_op1;
+    wire [31:0] word_shifter_in1 = {32{word_shift_op}} & word_shifter_src;
+    wire [4:0]  word_shifter_in2 = {5{word_shift_op}} & word_shamt;
+    wire [31:0] word_shifter_res = word_shifter_in1 << word_shifter_in2;
+    wire [31:0] word_sll_res = word_shifter_res;
+    wire [31:0] word_srl_res = reverse_bits32(word_shifter_res);
+    wire [31:0] word_shift_mask = ~(32'hffff_ffff >> word_shifter_in2);
+    wire [31:0] word_sra_res =
+        (word_srl_res & ~word_shift_mask) | ({32{word_op1[31]}} & word_shift_mask);
     wire [31:0] word_res32 =
-        op_mul ? word_mul_res :
         op_sll ? word_sll_res :
         op_srl ? word_srl_res :
         op_sra ? word_sra_res :
-        word_addsub_res;
+        adder_res[31:0];
     wire [`REG_DATA_WIDTH-1:0] word_res = (`REG_DATA_WIDTH == 64) ? {{32{word_res32[31]}}, word_res32} : word_res32;
 
     wire [`REG_DATA_WIDTH-1:0] normal_res =
-        op_sh1add ? sh1add_res :
-        op_sh2add ? sh2add_res :
-        op_sh3add ? sh3add_res :
+        (op_sh1add | op_sh2add | op_sh3add) ? adder_res[`REG_DATA_WIDTH-1:0] :
         op_andn ? andn_res :
         op_min ? min_res :
         op_max ? max_res :
@@ -163,9 +237,10 @@ module exu_alu (
         op_sext_h ? sext_h_res :
         op_zext_h ? zext_h_res :
         op_bset ? bset_res :
+        op_bclr ? bclr_res :
+        op_binv ? binv_res :
         op_bext ? bext_res :
-        op_mul ? mul_res :
-        (op_add | op_sub | op_auipc | op_jump) ? addsub_res :
+        (op_add | op_sub | op_auipc | op_jump) ? adder_res[`REG_DATA_WIDTH-1:0] :
         op_xor  ? xor_res :
         op_or   ? or_res :
         op_and  ? and_res :

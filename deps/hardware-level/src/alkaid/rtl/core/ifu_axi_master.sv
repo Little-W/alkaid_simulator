@@ -104,7 +104,6 @@ module ifu_axi_master #(
     wire pop_inst_fifo;  // 从指令FIFO读取数据
     wire push_req_id_fifo;  // 推入数据到请求批次FIFO
     wire pop_req_id_fifo;  // 从请求批次FIFO读取数据
-    wire same_cycle_resp;  // 同一周期响应
     wire resp_accept;  // 接收到了AXI响应
     wire resp_batch_match;  // 响应批次是否与当前批次匹配
     wire [1:0] addr_fifo_op;  // 地址FIFO操作类型: {push, pop}
@@ -142,31 +141,24 @@ module ifu_axi_master #(
 
     assign read_hsked = resp_accept && !M_AXI_RRESP[1];
 
-    // 同一周期响应或FIFO头部批次与当前批次匹配，才认为是当前批次响应
-    assign resp_batch_match = same_cycle_resp ||
-                              (!req_id_fifo_empty && req_id_fifo_top == arid_reg);
+    // 同步RAM响应必须匹配已入队请求批次，不支持AR/R同周期返回。
+    assign resp_batch_match = !req_id_fifo_empty && req_id_fifo_top == arid_reg;
 
     assign valid_resp = read_hsked && resp_batch_match;
-    assign resp_addr = (!addr_fifo_empty) ? addr_fifo[addr_rd_ptr] :
-                       (same_cycle_resp) ? M_AXI_ARADDR :
-                       M_AXI_ARADDR;
+    assign resp_addr = (!addr_fifo_empty) ? addr_fifo[addr_rd_ptr] : M_AXI_ARADDR;
     assign selected_inst_data = pick_inst_data(M_AXI_RDATA, resp_addr);
 
     // PC暂停信号输出 - 当指令FIFO不为空时需要暂停PC
     assign pc_stall_o = (M_AXI_ARVALID && !M_AXI_ARREADY) || addr_fifo_full ||
                         req_id_fifo_full || !inst_fifo_empty;
 
-    // 同一周期响应检测
-    assign same_cycle_resp = M_AXI_ARVALID && M_AXI_ARREADY && resp_accept && req_id_fifo_empty;
+    assign push_addr_fifo = M_AXI_ARVALID && M_AXI_ARREADY && !addr_fifo_full;
 
-    // 推入条件：收到有效地址响应且RID匹配且不是同一周期响应且FIFO未满
-    assign push_addr_fifo = M_AXI_ARVALID && M_AXI_ARREADY && !same_cycle_resp && !addr_fifo_full;
-
-    // 弹出条件：不冲刷且FIFO非空或同一周期有响应
+    // 弹出条件：不冲刷且FIFO非空
     assign pop_addr_fifo = !stall_axi_i && (!addr_fifo_empty && (valid_resp || pop_inst_fifo));
 
     // 地址FIFO操作类型
-    assign addr_fifo_op = {push_addr_fifo, pop_addr_fifo && !same_cycle_resp};
+    assign addr_fifo_op = {push_addr_fifo, pop_addr_fifo};
 
     // 指令FIFO控制信号
     // 推入条件： 收到有效响应且处于stall状态，或者指令FIFO非空，且FIFO未满
@@ -178,9 +170,8 @@ module ifu_axi_master #(
     // 指令FIFO操作类型
     assign inst_fifo_op = {push_inst_fifo, pop_inst_fifo};
 
-    assign push_req_id_fifo = M_AXI_ARVALID && M_AXI_ARREADY && !same_cycle_resp &&
-                              !req_id_fifo_full;
-    assign pop_req_id_fifo = resp_accept && !same_cycle_resp && !req_id_fifo_empty;
+    assign push_req_id_fifo = M_AXI_ARVALID && M_AXI_ARREADY && !req_id_fifo_full;
+    assign pop_req_id_fifo = resp_accept && !req_id_fifo_empty;
 
     // 请求批次FIFO操作类型
     assign req_id_fifo_op = {push_req_id_fifo, pop_req_id_fifo};
@@ -234,8 +225,6 @@ module ifu_axi_master #(
                 case (inst_fifo_op)
                     2'b10: begin  // 只推入
                         inst_fifo_data[inst_wr_ptr] <= selected_inst_data;
-                        // inst_fifo_addr[inst_wr_ptr] <= (!addr_fifo_empty) ? addr_fifo[addr_rd_ptr] :
-                        //                                (same_cycle_resp) ? M_AXI_ARADDR : 32'h0; - 删除
                         inst_wr_ptr <= inst_wr_ptr + 1'd1;
                         if (inst_wr_ptr == INST_FIFO_DEPTH - 1) inst_wr_ptr <= 0;
                         inst_fifo_count <= inst_fifo_count + 1'd1;
@@ -250,8 +239,6 @@ module ifu_axi_master #(
                     end
                     2'b11: begin  // 同时推入和弹出
                         inst_fifo_data[inst_wr_ptr] <= selected_inst_data;
-                        // inst_fifo_addr[inst_wr_ptr] <= (!addr_fifo_empty) ? addr_fifo[addr_rd_ptr] :
-                        //                                (same_cycle_resp) ? M_AXI_ARADDR : 32'h0; - 删除
                         inst_wr_ptr <= inst_wr_ptr + 1'd1;
                         if (inst_wr_ptr == INST_FIFO_DEPTH - 1) inst_wr_ptr <= 0;
                         inst_rd_ptr <= inst_rd_ptr + 1'd1;
