@@ -19,6 +19,8 @@ include $(src_dir)/rv32mi/Makefrag
 include $(src_dir)/rv32si/Makefrag
 
 RISCV_GCC_FLAGS ?= -static -mcmodel=medany -fvisibility=hidden -nostdlib -nostartfiles
+RV64_ISA_ARCH := rv64im$(if $(filter 1,$(RV64_ENABLE_ZBA)),_zba,)$(if $(filter 1,$(RV64_ENABLE_ZBB)),_zbb,)$(if $(filter 1,$(RV64_ENABLE_ZBS)),_zbs,)_zicsr
+RV64_ISA_OPEN_ARCH := $(RV64_ISA_ARCH)_zifencei
 
 vpath %.S $(src_dir)
 vpath %.c $(src_dir)
@@ -57,8 +59,8 @@ endef
 
 ifeq ($(strip $(USE_OPEN_GNU_GCC)),1)
 ifeq ($(XLEN),64)
-$(eval $(call compile_template,rv64ui,-march=rv64im_zicsr_zifencei -mabi=lp64))
-$(eval $(call compile_template,rv64um,-march=rv64im_zicsr_zifencei -mabi=lp64))
+$(eval $(call compile_template,rv64ui,-march=$(RV64_ISA_OPEN_ARCH) -mabi=lp64))
+$(eval $(call compile_template,rv64um,-march=$(RV64_ISA_OPEN_ARCH) -mabi=lp64))
 else
 $(eval $(call compile_template,rv32ui,-march=rv32imf_zifencei -mabi=ilp32))
 $(eval $(call compile_template,rv32um,-march=rv32imf_zifencei -mabi=ilp32))
@@ -66,8 +68,8 @@ $(eval $(call compile_template,rv32mi,-march=rv32imf_zifencei -mabi=ilp32))
 endif
 else
 ifeq ($(XLEN),64)
-$(eval $(call compile_template,rv64ui,-march=rv64im_zicsr -mabi=lp64))
-$(eval $(call compile_template,rv64um,-march=rv64im_zicsr -mabi=lp64))
+$(eval $(call compile_template,rv64ui,-march=$(RV64_ISA_ARCH) -mabi=lp64))
+$(eval $(call compile_template,rv64um,-march=$(RV64_ISA_ARCH) -mabi=lp64))
 else
 $(eval $(call compile_template,rv32ui,-march=rv32imf -mabi=ilp32))
 $(eval $(call compile_template,rv32um,-march=rv32imf -mabi=ilp32))

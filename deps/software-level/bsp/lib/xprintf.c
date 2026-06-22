@@ -18,7 +18,11 @@
 #include <stdarg.h>
 
 #ifndef HAS_FLOAT
+#if defined(__riscv_xlen) && (__riscv_xlen == 64)
+#define HAS_FLOAT 0
+#else
 #define HAS_FLOAT 1
+#endif
 #endif
 
 
