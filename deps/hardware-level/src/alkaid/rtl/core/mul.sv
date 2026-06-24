@@ -59,7 +59,6 @@ module mul (
     localparam [1:0] ST_IDLE = 2'd0;
     localparam [1:0] ST_ROW = 2'd1;
     localparam [1:0] ST_RESULT = 2'd2;
-    localparam [1:0] ST_FAST_RESULT = 2'd3;
 
     reg [1:0] state_q;
     reg [3:0] op_q;
@@ -116,6 +115,20 @@ module mul (
         end
     endfunction
 
+    function automatic [31:0] low32_from_operands;
+        input [`REG_DATA_WIDTH-1:0] multiplicand;
+        input [`REG_DATA_WIDTH-1:0] multiplier;
+        logic [PART_WIDTH-1:0] p00;
+        logic [PART_WIDTH-1:0] p01;
+        logic [PART_WIDTH-1:0] p10;
+        begin
+            p00 = multiplicand[15:0] * multiplier[15:0];
+            p01 = multiplicand[15:0] * multiplier[31:16];
+            p10 = multiplicand[31:16] * multiplier[15:0];
+            low32_from_operands = low32_from_parts(p00, p01, p10);
+        end
+    endfunction
+
     function automatic [`REG_DATA_WIDTH-1:0] select_result;
         input logic [3:0] op;
         input logic [PRODUCT_WIDTH-1:0] product;
@@ -133,6 +146,8 @@ module mul (
         ((`REG_DATA_WIDTH == 32) && ((op_i == 4'b0001) || (op_i == 4'b0011))) ||
         ((`REG_DATA_WIDTH == 64) && (op_i == 4'b0011));
     wire input_fire = valid_in && ready_o;
+    wire [`REG_DATA_WIDTH-1:0] fast_low_result =
+        sext32(low32_from_operands(multiplicand_abs, multiplier_abs));
 
     assign ready_o = (state_q == ST_IDLE) && ctrl_ready_i;
 
@@ -149,18 +164,12 @@ module mul (
                 ST_IDLE: begin
                     if (input_fire) begin
                         if (fast_low_op) begin
-                            valid_o <= 1'b0;
-                            state_q <= ST_FAST_RESULT;
+                            valid_o     <= 1'b1;
                         end else begin
                             valid_o       <= 1'b0;
                             state_q <= (`REG_DATA_WIDTH == 64) ? ST_ROW : ST_RESULT;
                         end
                     end
-                end
-
-                ST_FAST_RESULT: begin
-                    valid_o <= 1'b1;
-                    state_q <= ST_IDLE;
                 end
 
                 ST_ROW: begin
@@ -184,14 +193,13 @@ module mul (
         unique case (state_q)
             ST_IDLE: begin
                 if (input_fire) begin
-                    reg_waddr_q <= reg_waddr_i;
-                    commit_id_q <= commit_id_i;
                     if (fast_low_op) begin
-                        part_product_q[0] <= multiplicand_abs[15:0] * multiplier_abs[15:0];
-                        part_product_q[1] <= multiplicand_abs[15:0] * multiplier_abs[31:16];
-                        part_product_q[CHUNK_COUNT] <=
-                            multiplicand_abs[31:16] * multiplier_abs[15:0];
+                        result_o    <= fast_low_result;
+                        reg_waddr_o <= reg_waddr_i;
+                        commit_id_o <= commit_id_i;
                     end else begin
+                        reg_waddr_q <= reg_waddr_i;
+                        commit_id_q <= commit_id_i;
                         op_q          <= op_i;
                         result_sign_q <= mcand_is_neg ^ mplier_is_neg;
                         for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
@@ -203,15 +211,6 @@ module mul (
                         end
                     end
                 end
-            end
-
-            ST_FAST_RESULT: begin
-                result_o <= sext32(
-                    low32_from_parts(
-                        part_product_q[0], part_product_q[1], part_product_q[CHUNK_COUNT])
-                );
-                reg_waddr_o <= reg_waddr_q;
-                commit_id_o <= commit_id_q;
             end
 
             ST_ROW: begin

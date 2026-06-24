@@ -63,8 +63,8 @@ module sbpu (
     localparam int CORR_HISTORY_BITS = 2;
     localparam int CORR_PHT_ENTRIES = 128;
     localparam int CORR_PHT_INDEX_WIDTH = 7;
-    localparam int JALR_ENTRIES = 4;
-    localparam int JALR_INDEX_WIDTH = 2;
+    localparam int JALR_ENTRIES = 8;
+    localparam int JALR_INDEX_WIDTH = 3;
     localparam int JALR_TAG_WIDTH = `INST_ADDR_WIDTH - 2 - JALR_INDEX_WIDTH;
     localparam int RAS_DEPTH = 2;
     localparam int RAS_INDEX_WIDTH = 1;
@@ -202,7 +202,7 @@ module sbpu (
         (loop_tag[loop_pred_index] == loop_pred_tag);
     wire loop_pred_ready =
         loop_pred_hit &&
-        (loop_conf[loop_pred_index] != 2'b00) &&
+        loop_conf[loop_pred_index][1] &&
         (loop_trip[loop_pred_index] != {LOOP_COUNT_WIDTH{1'b0}});
     wire loop_pred_last_iter =
         loop_iter[loop_pred_index] ==
@@ -222,7 +222,7 @@ module sbpu (
         (loop_tag[loop_update_index] == loop_update_tag);
     wire loop_update_ready =
         loop_update_hit &&
-        (loop_conf[loop_update_index] != 2'b00) &&
+        loop_conf[loop_update_index][1] &&
         (loop_trip[loop_update_index] != {LOOP_COUNT_WIDTH{1'b0}});
     wire loop_update_last_iter =
         loop_iter[loop_update_index] ==
