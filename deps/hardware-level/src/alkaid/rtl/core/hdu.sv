@@ -66,7 +66,6 @@ module hdu (
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,
     output wire long_inst_atom_lock_o,
     output wire non_alu_busy_o,
-    output wire ordered_busy_o,
     output wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op1_o,
     output wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op2_o,
     output wire bypass_bank_op1_o,
@@ -104,11 +103,11 @@ module hdu (
 
     reg                         alu_alloc_bank;
     reg [FIFO_DEPTH-1:0]        fifo_alu_bank_valid;
-    reg                         fifo_alu_bank_id [0:FIFO_DEPTH-1];
+    reg [FIFO_DEPTH-1:0]        fifo_alu_bank_id;
     reg [FIFO_DEPTH-1:0]        fifo_lsu_bank_valid;
-    reg                         fifo_lsu_bank_id [0:FIFO_DEPTH-1];
+    reg [FIFO_DEPTH-1:0]        fifo_lsu_bank_id;
     reg [FIFO_DEPTH-1:0]        fifo_mul_bank_valid;
-    reg                         fifo_mul_bank_id [0:FIFO_DEPTH-1];
+    reg [FIFO_DEPTH-1:0]        fifo_mul_bank_id;
 
     wire rollback_last_push = flush_pop_i && prev_fifo_push_valid;
 
@@ -130,7 +129,6 @@ module hdu (
 
     wire is_alu_inst = (ex_info_bus == `EX_INFO_ALU);
     wire is_mul_inst = (ex_info_bus == `EX_INFO_MUL);
-    wire is_div_inst = (ex_info_bus == `EX_INFO_DIV);
     wire is_csr_inst = (ex_info_bus == `EX_INFO_CSR);
     wire is_bjp_inst = (ex_info_bus == `EX_INFO_BJP);
 
@@ -278,7 +276,6 @@ module hdu (
         alu_bank_op2;
     assign alu_result_bank_o     = alu_alloc_bank;
 
-    wire [FIFO_DEPTH-1:0] non_alu_busy_vec;
     wire [FIFO_DEPTH-1:0] ordered_busy_vec;
     wire [FIFO_DEPTH-1:0] busy_valid_vec;
     genvar busy_i;
@@ -287,9 +284,6 @@ module hdu (
             assign busy_valid_vec[busy_i] =
                 fifo_valid[busy_i] &&
                 !(commit_valid_i && (commit_id_i == busy_i));
-            assign non_alu_busy_vec[busy_i] =
-                busy_valid_vec[busy_i] &&
-                (fifo_exu_type[busy_i][2] || fifo_exu_type[busy_i][1]);
             assign ordered_busy_vec[busy_i] =
                 busy_valid_vec[busy_i] &&
                 ((fifo_exu_type[busy_i][2] && !fifo_exu_type[busy_i][0]) ||
@@ -416,12 +410,10 @@ module hdu (
     end
 
     wire scoreboard_busy = |fifo_valid;
-    wire non_alu_busy = |non_alu_busy_vec;
     wire ordered_busy = |ordered_busy_vec;
 
     assign long_inst_atom_lock_o = scoreboard_busy;
-    assign non_alu_busy_o = non_alu_busy;
-    assign ordered_busy_o = ordered_busy;
+    assign non_alu_busy_o = ordered_busy;
     assign waw_blocked_o = inst_valid_i && waw_hazard_o;
     assign struct_hazard_o = inst_valid_i && rd_we && fifo_full_o;
     assign barrier_hazard_o =
@@ -429,7 +421,7 @@ module hdu (
         ((is_bjp_inst && ordered_busy) ||
          (full_barrier_i && scoreboard_busy) ||
          (is_mem_store_i && ordered_busy) ||
-         (is_csr_inst && non_alu_busy));
+         (is_csr_inst && ordered_busy));
     assign hazard_blocked_o = raw_hazard_o || waw_blocked_o ||
                               struct_hazard_o || barrier_hazard_o;
 

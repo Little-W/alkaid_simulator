@@ -155,7 +155,6 @@ module inst_reserve_stack #(
                 logic                        is_pred_branch;
                 logic                        is_pred_jalr;
                 logic [`INST_ADDR_WIDTH-1:0] pred_target;
-                logic                        inst_valid;
             } fifo_data_t;
 
             // FIFO存储器
@@ -182,7 +181,6 @@ module inst_reserve_stack #(
             assign input_data.is_pred_branch = is_pred_branch_i;
             assign input_data.is_pred_jalr   = is_pred_jalr_i;
             assign input_data.pred_target    = pred_target_i;
-            assign input_data.inst_valid     = inst_valid_i;
 
             // FIFO输出数据
             fifo_data_t output_data;
@@ -196,7 +194,7 @@ module inst_reserve_stack #(
             assign is_pred_branch_o = output_data.is_pred_branch;
             assign is_pred_jalr_o   = output_data.is_pred_jalr;
             assign pred_target_o    = output_data.pred_target;
-            assign inst_valid_o     = output_data.inst_valid;
+            assign inst_valid_o     = fifo_empty ? inst_valid_i : 1'b1;
 
             // FIFO满状态输出
             assign fifo_full_o      = fifo_full;
@@ -225,10 +223,8 @@ module inst_reserve_stack #(
                             fifo_count <= fifo_count + 1'd1;
                         end
                         2'b01: begin  // 只弹出
-                            if (fifo_count > 0) begin
-                                rd_ptr <= ptr_inc(rd_ptr);
-                                fifo_count <= fifo_count - 1'd1;
-                            end
+                            rd_ptr <= ptr_inc(rd_ptr);
+                            fifo_count <= fifo_count - 1'd1;
                         end
                         2'b11: begin  // 同时推入和弹出
                             wr_ptr           <= ptr_inc(wr_ptr);

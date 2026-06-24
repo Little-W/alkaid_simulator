@@ -317,7 +317,6 @@ module dispatch (
     wire hdu_rs2_dep_blocked;
     wire hdu_agu_forward_op1;
     wire hdu_non_alu_busy;
-    wire hdu_ordered_busy;
     wire hdu_rs1_dep_valid;
     wire hdu_rs2_dep_valid;
     wire [`COMMIT_ID_WIDTH-1:0] hdu_rs1_dep_id;
@@ -331,8 +330,7 @@ module dispatch (
     wire exu_lsu_bypass_valid_timing = exu_lsu_bypass_valid_i;
     wire exu_mul_bypass_valid_timing = exu_mul_bypass_valid_i;
     wire hdu_busy = long_inst_atom_lock_o;
-    wire hdu_barrier_busy = hdu_non_alu_busy;
-    wire wait_barrier_busy = wait_is_store ? hdu_ordered_busy : hdu_non_alu_busy;
+    wire wait_barrier_busy = hdu_non_alu_busy;
     wire wait_bjp_jalr = wait_is_bjp_inst && wait_dec_info_bus[`DECINFO_BJP_OP1RS1];
     wire wait_is_alu_inst = (wait_grp == `DECINFO_GRP_ALU);
     wire wait_is_mul_inst = (wait_grp == `DECINFO_GRP_MULDIV) &&
@@ -697,7 +695,6 @@ module dispatch (
         .commit_id_o(hdu_long_inst_id),
         .long_inst_atom_lock_o(long_inst_atom_lock_o),
         .non_alu_busy_o(hdu_non_alu_busy),
-        .ordered_busy_o(hdu_ordered_busy),
         .bypass_src_op1_o(hdu_bypass_src_op1),
         .bypass_src_op2_o(hdu_bypass_src_op2),
         .bypass_bank_op1_o(hdu_bypass_bank_op1),
