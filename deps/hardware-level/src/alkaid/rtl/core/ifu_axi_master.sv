@@ -62,8 +62,6 @@ module ifu_axi_master #(
     localparam ADDR_FIFO_DEPTH = 4;  // 地址FIFO深度参数化
     localparam INST_FIFO_DEPTH = 4;  // 指令FIFO深度
     localparam REQ_ID_FIFO_DEPTH = 4;  // 请求批次FIFO深度
-    // AXI参数定义
-    localparam C_M_AXI_BURST_LEN = 1;  // 突发长度为1，每次只读取一条指令
     localparam int INSTS_PER_AXI_BEAT = C_M_AXI_DATA_WIDTH / `INST_DATA_WIDTH;
 
     // 内部寄存器
@@ -86,7 +84,6 @@ module ifu_axi_master #(
     reg [$clog2(INST_FIFO_DEPTH):0] inst_fifo_count;  // 指令FIFO中数据数量
     wire inst_fifo_empty;  // 指令FIFO为空标志
     wire inst_fifo_full;  // 指令FIFO已满标志
-    reg stall_prev;  // 前一周期的stall状态
 
     // 请求批次FIFO - 跟踪尚未返回的请求批次
     reg [ID_WIDTH-1:0] req_id_fifo[REQ_ID_FIFO_DEPTH];  // 请求批次FIFO
@@ -195,6 +192,21 @@ module ifu_axi_master #(
     assign read_resp_error   = resp_accept & M_AXI_RRESP[1] & resp_batch_match;
     assign read_resp_error_o = error_reg;  // 输出错误状态
 
+    always_ff @(posedge clk) begin
+        if (push_inst_fifo) begin
+            inst_fifo_data[inst_wr_ptr] <= selected_inst_data;
+            inst_fifo_addr[inst_wr_ptr] <= resp_addr;
+        end
+
+        if (push_addr_fifo) begin
+            addr_fifo[addr_wr_ptr] <= M_AXI_ARADDR;
+        end
+
+        if (push_req_id_fifo) begin
+            req_id_fifo[req_id_wr_ptr] <= arid_reg;
+        end
+    end
+
     // FIFO管理和ARID控制逻辑
     always_ff @(posedge clk or negedge rst_n) begin
         if (rst_n == 1'b0) begin
@@ -209,19 +221,7 @@ module ifu_axi_master #(
             req_id_fifo_count <= 0;
             error_reg       <= 1'b0;
             arid_reg        <= {ID_WIDTH{1'b0}};  // 初始化ARID
-            stall_prev      <= 1'b0;
         end else begin
-            stall_prev <= stall_axi_i;
-
-            if (push_inst_fifo) begin
-                inst_fifo_data[inst_wr_ptr] <= selected_inst_data;
-                inst_fifo_addr[inst_wr_ptr] <= resp_addr;
-            end
-
-            if (push_addr_fifo) begin
-                addr_fifo[addr_wr_ptr] <= M_AXI_ARADDR;
-            end
-
             // 跳转处理：翻转批次标识，清空已缓存指令和地址FIFO
             if (jump_flag_i) begin
                 arid_reg        <= arid_reg + 1;  // 循环切换ID
@@ -241,22 +241,18 @@ module ifu_axi_master #(
                 case (inst_fifo_op)
                     2'b10: begin  // 只推入
                         inst_wr_ptr <= inst_wr_ptr + 1'd1;
-                        if (inst_wr_ptr == INST_FIFO_DEPTH - 1) inst_wr_ptr <= 0;
                         inst_fifo_count <= inst_fifo_count + 1'd1;
                     end
                     2'b01: begin  // 只弹出
                         if (inst_fifo_count > 0) begin
                             // 仅当FIFO非空时才弹出
                             inst_rd_ptr <= inst_rd_ptr + 1'd1;
-                            if (inst_rd_ptr == INST_FIFO_DEPTH - 1) inst_rd_ptr <= 0;
                             inst_fifo_count <= inst_fifo_count - 1'd1;
                         end
                     end
                     2'b11: begin  // 同时推入和弹出
                         inst_wr_ptr <= inst_wr_ptr + 1'd1;
-                        if (inst_wr_ptr == INST_FIFO_DEPTH - 1) inst_wr_ptr <= 0;
                         inst_rd_ptr <= inst_rd_ptr + 1'd1;
-                        if (inst_rd_ptr == INST_FIFO_DEPTH - 1) inst_rd_ptr <= 0;
                         // inst_fifo_count保持不变
                     end
                     default: begin  // 2'b00: 无操作
@@ -267,24 +263,19 @@ module ifu_axi_master #(
                 // 处理FIFO推入和弹出
                 case (addr_fifo_op)
                     2'b10: begin  // 只推入
-                        addr_wr_ptr            <= addr_wr_ptr + 1'd1;  // 循环指针
-                        if (addr_wr_ptr == ADDR_FIFO_DEPTH - 1) addr_wr_ptr <= 0;  // 循环回到0
+                        addr_wr_ptr     <= addr_wr_ptr + 1'd1;
                         addr_fifo_count <= addr_fifo_count + 1'd1;
                     end
                     2'b01: begin  // 只弹出
                         if (addr_fifo_count > 0) begin
                             // 仅当FIFO非空时才弹出
-                            addr_rd_ptr <= addr_rd_ptr + 1'd1;  // 循环指针
-                            if (addr_rd_ptr == ADDR_FIFO_DEPTH - 1)
-                                addr_rd_ptr <= 0;  // 循环回到0
+                            addr_rd_ptr <= addr_rd_ptr + 1'd1;
                             addr_fifo_count <= addr_fifo_count - 1'd1;
                         end
                     end
                     2'b11: begin  // 同时推入和弹出
-                        addr_wr_ptr            <= addr_wr_ptr + 1'd1;
-                        if (addr_wr_ptr == ADDR_FIFO_DEPTH - 1) addr_wr_ptr <= 0;  // 循环回到0
+                        addr_wr_ptr <= addr_wr_ptr + 1'd1;
                         addr_rd_ptr <= addr_rd_ptr + 1'd1;
-                        if (addr_rd_ptr == ADDR_FIFO_DEPTH - 1) addr_rd_ptr <= 0;  // 循环回到0
                         // addr_fifo_count保持不变
                     end
                     default: begin  // 2'b00: 无操作
@@ -296,24 +287,18 @@ module ifu_axi_master #(
             // 请求批次FIFO管理：不受jump_flag_i控制
             case (req_id_fifo_op)
                 2'b10: begin  // 只推入
-                    req_id_fifo[req_id_wr_ptr] <= arid_reg;
                     req_id_wr_ptr <= req_id_wr_ptr + 1'd1;
-                    if (req_id_wr_ptr == REQ_ID_FIFO_DEPTH - 1) req_id_wr_ptr <= 0;
                     req_id_fifo_count <= req_id_fifo_count + 1'd1;
                 end
                 2'b01: begin  // 只弹出
                     if (req_id_fifo_count > 0) begin
                         req_id_rd_ptr <= req_id_rd_ptr + 1'd1;
-                        if (req_id_rd_ptr == REQ_ID_FIFO_DEPTH - 1) req_id_rd_ptr <= 0;
                         req_id_fifo_count <= req_id_fifo_count - 1'd1;
                     end
                 end
                 2'b11: begin  // 同时推入和弹出
-                    req_id_fifo[req_id_wr_ptr] <= arid_reg;
                     req_id_wr_ptr <= req_id_wr_ptr + 1'd1;
-                    if (req_id_wr_ptr == REQ_ID_FIFO_DEPTH - 1) req_id_wr_ptr <= 0;
                     req_id_rd_ptr <= req_id_rd_ptr + 1'd1;
-                    if (req_id_rd_ptr == REQ_ID_FIFO_DEPTH - 1) req_id_rd_ptr <= 0;
                 end
                 default: begin  // 2'b00: 无操作
                     // 保持当前状态

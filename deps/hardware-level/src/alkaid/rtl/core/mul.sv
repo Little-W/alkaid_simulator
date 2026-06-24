@@ -139,20 +139,7 @@ module mul (
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state_q       <= ST_IDLE;
-            op_q          <= 4'h0;
-            result_sign_q <= 1'b0;
-            reg_waddr_q   <= {`REG_ADDR_WIDTH{1'b0}};
-            commit_id_q   <= {`COMMIT_ID_WIDTH{1'b0}};
-            result_o      <= `ZeroWord;
             valid_o       <= 1'b0;
-            reg_waddr_o   <= {`REG_ADDR_WIDTH{1'b0}};
-            commit_id_o   <= {`COMMIT_ID_WIDTH{1'b0}};
-            for (int unsigned idx = 0; idx < PART_COUNT; idx++) begin
-                part_product_q[idx] <= {PART_WIDTH{1'b0}};
-            end
-            for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
-                row_sum_q[row] <= {PRODUCT_WIDTH{1'b0}};
-            end
         end else begin
             if (valid_o && ctrl_ready_i) begin
                 valid_o <= 1'b0;
@@ -162,80 +149,26 @@ module mul (
                 ST_IDLE: begin
                     if (input_fire) begin
                         if (fast_low_op) begin
-                            reg_waddr_q <= reg_waddr_i;
-                            commit_id_q <= commit_id_i;
                             valid_o <= 1'b0;
-                            part_product_q[0] <= multiplicand_abs[15:0] * multiplier_abs[15:0];
-                            part_product_q[1] <= multiplicand_abs[15:0] * multiplier_abs[31:16];
-                            part_product_q[CHUNK_COUNT] <=
-	                                multiplicand_abs[31:16] * multiplier_abs[15:0];
                             state_q <= ST_FAST_RESULT;
                         end else begin
-                            op_q          <= op_i;
-                            result_sign_q <= mcand_is_neg ^ mplier_is_neg;
-                            reg_waddr_q   <= reg_waddr_i;
-                            commit_id_q   <= commit_id_i;
                             valid_o       <= 1'b0;
-                            for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
-                                for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
-                                    part_product_q[(row*CHUNK_COUNT)+col] <=
-                                        multiplicand_abs[(row*CHUNK_WIDTH)+:CHUNK_WIDTH] *
-                                        multiplier_abs[(col*CHUNK_WIDTH)+:CHUNK_WIDTH];
-                                end
-                            end
                             state_q <= (`REG_DATA_WIDTH == 64) ? ST_ROW : ST_RESULT;
                         end
                     end
                 end
 
                 ST_FAST_RESULT: begin
-                    result_o <= sext32(
-                        low32_from_parts(
-                            part_product_q[0], part_product_q[1], part_product_q[CHUNK_COUNT])
-                    );
                     valid_o <= 1'b1;
-                    reg_waddr_o <= reg_waddr_q;
-                    commit_id_o <= commit_id_q;
                     state_q <= ST_IDLE;
                 end
 
                 ST_ROW: begin
-                    for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
-                        logic [PRODUCT_WIDTH-1:0] row_sum;
-
-                        row_sum = {PRODUCT_WIDTH{1'b0}};
-                        for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
-                            row_sum = row_sum +
-                                extend_part(part_product_q[(row*CHUNK_COUNT)+col], row + col);
-                        end
-                        row_sum_q[row] <= row_sum;
-                    end
                     state_q <= ST_RESULT;
                 end
 
                 ST_RESULT: begin
-                    logic [PRODUCT_WIDTH-1:0] product_abs;
-                    logic [PRODUCT_WIDTH-1:0] product_signed;
-
-                    product_abs = {PRODUCT_WIDTH{1'b0}};
-                    if (`REG_DATA_WIDTH == 64) begin
-                        for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
-                            product_abs = product_abs + row_sum_q[row];
-                        end
-                    end else begin
-                        for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
-                            for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
-                                product_abs = product_abs +
-                                    extend_part(part_product_q[(row*CHUNK_COUNT)+col], row + col);
-                            end
-                        end
-                    end
-
-                    product_signed = restore_sign(result_sign_q, product_abs);
-                    result_o    <= select_result(op_q, product_signed);
                     valid_o     <= 1'b1;
-                    reg_waddr_o <= reg_waddr_q;
-                    commit_id_o <= commit_id_q;
                     state_q     <= ST_IDLE;
                 end
 
@@ -245,6 +178,82 @@ module mul (
                 end
             endcase
         end
+    end
+
+    always_ff @(posedge clk) begin
+        unique case (state_q)
+            ST_IDLE: begin
+                if (input_fire) begin
+                    reg_waddr_q <= reg_waddr_i;
+                    commit_id_q <= commit_id_i;
+                    if (fast_low_op) begin
+                        part_product_q[0] <= multiplicand_abs[15:0] * multiplier_abs[15:0];
+                        part_product_q[1] <= multiplicand_abs[15:0] * multiplier_abs[31:16];
+                        part_product_q[CHUNK_COUNT] <=
+                            multiplicand_abs[31:16] * multiplier_abs[15:0];
+                    end else begin
+                        op_q          <= op_i;
+                        result_sign_q <= mcand_is_neg ^ mplier_is_neg;
+                        for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
+                            for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
+                                part_product_q[(row*CHUNK_COUNT)+col] <=
+                                    multiplicand_abs[(row*CHUNK_WIDTH)+:CHUNK_WIDTH] *
+                                    multiplier_abs[(col*CHUNK_WIDTH)+:CHUNK_WIDTH];
+                            end
+                        end
+                    end
+                end
+            end
+
+            ST_FAST_RESULT: begin
+                result_o <= sext32(
+                    low32_from_parts(
+                        part_product_q[0], part_product_q[1], part_product_q[CHUNK_COUNT])
+                );
+                reg_waddr_o <= reg_waddr_q;
+                commit_id_o <= commit_id_q;
+            end
+
+            ST_ROW: begin
+                for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
+                    logic [PRODUCT_WIDTH-1:0] row_sum;
+
+                    row_sum = {PRODUCT_WIDTH{1'b0}};
+                    for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
+                        row_sum = row_sum +
+                            extend_part(part_product_q[(row*CHUNK_COUNT)+col], row + col);
+                    end
+                    row_sum_q[row] <= row_sum;
+                end
+            end
+
+            ST_RESULT: begin
+                logic [PRODUCT_WIDTH-1:0] product_abs;
+                logic [PRODUCT_WIDTH-1:0] product_signed;
+
+                product_abs = {PRODUCT_WIDTH{1'b0}};
+                if (`REG_DATA_WIDTH == 64) begin
+                    for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
+                        product_abs = product_abs + row_sum_q[row];
+                    end
+                end else begin
+                    for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
+                        for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
+                            product_abs = product_abs +
+                                extend_part(part_product_q[(row*CHUNK_COUNT)+col], row + col);
+                        end
+                    end
+                end
+
+                product_signed = restore_sign(result_sign_q, product_abs);
+                result_o    <= select_result(op_q, product_signed);
+                reg_waddr_o <= reg_waddr_q;
+                commit_id_o <= commit_id_q;
+            end
+
+            default: begin
+            end
+        endcase
     end
 
 endmodule

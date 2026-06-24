@@ -200,7 +200,7 @@ module alioth_soc_top (
     // OM2 AXI-Lite (PLIC) 接口
     wire                           OM2_AXI_ACLK;
     wire                           OM2_AXI_ARESETN;
-    wire [   `PLIC_ADDR_WIDTH-1:0] OM2_AXI_AWADDR;
+    wire [    `BUS_ADDR_WIDTH-1:0] OM2_AXI_AWADDR;
     wire [                    2:0] OM2_AXI_AWPROT;
     wire                           OM2_AXI_AWVALID;
     wire                           OM2_AXI_AWREADY;
@@ -211,7 +211,7 @@ module alioth_soc_top (
     wire [                    1:0] OM2_AXI_BRESP;
     wire                           OM2_AXI_BVALID;
     wire                           OM2_AXI_BREADY;
-    wire [   `PLIC_ADDR_WIDTH-1:0] OM2_AXI_ARADDR;
+    wire [    `BUS_ADDR_WIDTH-1:0] OM2_AXI_ARADDR;
     wire [                    2:0] OM2_AXI_ARPROT;
     wire                           OM2_AXI_ARVALID;
     wire                           OM2_AXI_ARREADY;
@@ -258,7 +258,7 @@ module alioth_soc_top (
     core_top u_core (
         .clk        (clk),
         .rst_n      (rst_n),
-        .irq_sources(irq_vec), // 中断向量输入
+        .irq_sources(irq_vec[7:0]), // 中断向量输入
         .clint_int_addr_i      (clint_int_addr_i),
         .clint_int_jump_i      (clint_int_jump_i),
         .clint_int_assert_i    (clint_int_assert_i),
@@ -353,7 +353,7 @@ module alioth_soc_top (
         .ext_int_req_i     (clint_ext_int_req),
         .S_AXI_ACLK        (OM1_AXI_ACLK),
         .S_AXI_ARESETN     (OM1_AXI_ARESETN),
-        .S_AXI_AWADDR      (OM1_AXI_AWADDR),
+        .S_AXI_AWADDR      (OM1_AXI_AWADDR[`CLINT_AXI_ADDR_WIDTH-1:0]),
         .S_AXI_AWPROT      (OM1_AXI_AWPROT),
         .S_AXI_AWVALID     (OM1_AXI_AWVALID),
         .S_AXI_AWREADY     (OM1_AXI_AWREADY),
@@ -364,7 +364,7 @@ module alioth_soc_top (
         .S_AXI_BRESP       (OM1_AXI_BRESP),
         .S_AXI_BVALID      (OM1_AXI_BVALID),
         .S_AXI_BREADY      (OM1_AXI_BREADY),
-        .S_AXI_ARADDR      (OM1_AXI_ARADDR),
+        .S_AXI_ARADDR      (OM1_AXI_ARADDR[`CLINT_AXI_ADDR_WIDTH-1:0]),
         .S_AXI_ARPROT      (OM1_AXI_ARPROT),
         .S_AXI_ARVALID     (OM1_AXI_ARVALID),
         .S_AXI_ARREADY     (OM1_AXI_ARREADY),
@@ -381,7 +381,7 @@ module alioth_soc_top (
     ) u_plic (
         .S_AXI_ACLK   (OM2_AXI_ACLK),
         .S_AXI_ARESETN(OM2_AXI_ARESETN),
-        .S_AXI_AWADDR (OM2_AXI_AWADDR),
+        .S_AXI_AWADDR (OM2_AXI_AWADDR[`PLIC_ADDR_WIDTH-1:0]),
         .S_AXI_AWPROT (OM2_AXI_AWPROT),
         .S_AXI_AWVALID(OM2_AXI_AWVALID),
         .S_AXI_AWREADY(OM2_AXI_AWREADY),
@@ -392,7 +392,7 @@ module alioth_soc_top (
         .S_AXI_BRESP  (OM2_AXI_BRESP),
         .S_AXI_BVALID (OM2_AXI_BVALID),
         .S_AXI_BREADY (OM2_AXI_BREADY),
-        .S_AXI_ARADDR (OM2_AXI_ARADDR),
+        .S_AXI_ARADDR (OM2_AXI_ARADDR[`PLIC_ADDR_WIDTH-1:0]),
         .S_AXI_ARPROT (OM2_AXI_ARPROT),
         .S_AXI_ARVALID(OM2_AXI_ARVALID),
         .S_AXI_ARREADY(OM2_AXI_ARREADY),
@@ -412,7 +412,7 @@ module alioth_soc_top (
     ) u_axi2apb (
         .S_AXI_ACLK   (S_AXI_ACLK),     // AXI-Lite时钟信号
         .S_AXI_ARESETN(S_AXI_ARESETN),  // AXI-Lite复位信号
-        .S_AXI_AWADDR (S_AXI_AWADDR),   // AXI写地址信号
+        .S_AXI_AWADDR (S_AXI_AWADDR[`APB_ADDR_WIDTH-1:0]),  // AXI写地址信号
         .S_AXI_AWPROT (S_AXI_AWPROT),   // AXI写保护信号
         .S_AXI_AWVALID(S_AXI_AWVALID),  // AXI写地址有效信号
         .S_AXI_AWREADY(S_AXI_AWREADY),  // AXI写地址准备信号
@@ -423,7 +423,7 @@ module alioth_soc_top (
         .S_AXI_BRESP  (S_AXI_BRESP),    // AXI写响应信号
         .S_AXI_BVALID (S_AXI_BVALID),   // AXI写响应有效信号
         .S_AXI_BREADY (S_AXI_BREADY),   // AXI写响应准备信号
-        .S_AXI_ARADDR (S_AXI_ARADDR),   // AXI读地址信号
+        .S_AXI_ARADDR (S_AXI_ARADDR[`APB_ADDR_WIDTH-1:0]),  // AXI读地址信号
         .S_AXI_ARPROT (S_AXI_ARPROT),   // AXI读保护信号
         .S_AXI_ARVALID(S_AXI_ARVALID),  // AXI读地址有效信号
         .S_AXI_ARREADY(S_AXI_ARREADY),  // AXI读地址准备信号
@@ -479,7 +479,7 @@ module alioth_soc_top (
         .gpio1_dir_o      (gpio1_dir),
         .gpio1_interrupt_o(gpio1_interrupt),
         // Timer
-        .dft_cg_enable_i  (0),
+        .dft_cg_enable_i  (1'b0),
         .low_speed_clk_i  (low_speed_clk_i),
         .timer_events_o   (timer_events)
     );

@@ -41,9 +41,6 @@ module idu_decode (
     output wire rs1_re_o,
     output wire rs2_re_o,
 
-    // to csr reg
-    output wire [`BUS_ADDR_WIDTH-1:0] csr_raddr_o,  // 读CSR寄存器地址
-
     // to ex
     output wire [ `REG_DATA_WIDTH-1:0] dec_imm_o,       // 立即数
     output wire [    `DECINFO_WIDTH-1:0] dec_info_bus_o,  // 译码信息  [18:0] 
@@ -51,7 +48,6 @@ module idu_decode (
     output wire                          reg_we_o,        // 写通用寄存器标志
     output wire [   `REG_ADDR_WIDTH-1:0] reg_waddr_o,     // 写通用寄存器地址
     output wire                          csr_we_o,        // 写CSR寄存器标志
-    output wire [   `BUS_ADDR_WIDTH-1:0] csr_waddr_o,     // 写CSR寄存器地址
     output wire                          illegal_inst_o,
     output wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_o    // ex单元类型输出
 );
@@ -392,12 +388,19 @@ module idu_decode (
     wire op_mem = inst_type_load | inst_type_store;
     wire valid_inst = op_alu | op_bjp | op_muldiv | op_csr | op_sys | op_mem;
 
-    assign dec_info_bus_o = ({`DECINFO_WIDTH{op_alu}} & {{`DECINFO_WIDTH-`DECINFO_ALU_BUS_WIDTH{1'b0}}, dec_alu_info_bus}) |
-                            ({`DECINFO_WIDTH{op_bjp}} & {{`DECINFO_WIDTH-`DECINFO_BJP_BUS_WIDTH{1'b0}}, dec_bjp_info_bus}) |
-                            ({`DECINFO_WIDTH{op_muldiv}} & {{`DECINFO_WIDTH-`DECINFO_MULDIV_BUS_WIDTH{1'b0}}, dec_muldiv_info_bus}) |
-                            ({`DECINFO_WIDTH{op_csr}} & {{`DECINFO_WIDTH-`DECINFO_CSR_BUS_WIDTH{1'b0}}, dec_csr_info_bus}) |
-                            ({`DECINFO_WIDTH{op_mem}} & {{`DECINFO_WIDTH-`DECINFO_MEM_BUS_WIDTH{1'b0}}, dec_mem_info_bus}) |
-                            ({`DECINFO_WIDTH{op_sys}} & {{`DECINFO_WIDTH-`DECINFO_SYS_BUS_WIDTH{1'b0}}, dec_sys_info_bus});
+    wire [`DECINFO_WIDTH-1:0] dec_alu_info_ext    = dec_alu_info_bus;
+    wire [`DECINFO_WIDTH-1:0] dec_bjp_info_ext    = dec_bjp_info_bus;
+    wire [`DECINFO_WIDTH-1:0] dec_muldiv_info_ext = dec_muldiv_info_bus;
+    wire [`DECINFO_WIDTH-1:0] dec_csr_info_ext    = dec_csr_info_bus;
+    wire [`DECINFO_WIDTH-1:0] dec_mem_info_ext    = dec_mem_info_bus;
+    wire [`DECINFO_WIDTH-1:0] dec_sys_info_ext    = dec_sys_info_bus;
+
+    assign dec_info_bus_o = ({`DECINFO_WIDTH{op_alu}} & dec_alu_info_ext) |
+                            ({`DECINFO_WIDTH{op_bjp}} & dec_bjp_info_ext) |
+                            ({`DECINFO_WIDTH{op_muldiv}} & dec_muldiv_info_ext) |
+                            ({`DECINFO_WIDTH{op_csr}} & dec_csr_info_ext) |
+                            ({`DECINFO_WIDTH{op_mem}} & dec_mem_info_ext) |
+                            ({`DECINFO_WIDTH{op_sys}} & dec_sys_info_ext);
 
 
     // 是否需要访问rs1寄存器 - 优化为使用指令类型判断
@@ -431,9 +434,7 @@ module idu_decode (
     assign reg_waddr_o = access_rd ? rd : 5'h0;
     assign reg_we_o    = access_rd;
 
-    assign csr_waddr_o = op_csr ? {{(`BUS_ADDR_WIDTH-12){1'b0}}, inst_i[31:20]} : `ZeroWord;
     assign csr_we_o    = op_csr;
-    assign csr_raddr_o = op_csr ? {{(`BUS_ADDR_WIDTH-12){1'b0}}, inst[31:20]} : `ZeroWord;
 
     // 增加对非法移位量和RV64专属指令的检测
     wire rv32_illegal_64_opcode = !`IS_RV64 & (

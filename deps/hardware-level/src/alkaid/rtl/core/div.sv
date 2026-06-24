@@ -132,32 +132,17 @@ module div (
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state         <= STATE_IDLE;
-            result_o      <= `ZeroWord;
-            div_result    <= `ZeroWord;
-            div_remain    <= `ZeroWord;
-            op_r          <= 4'h0;
-            dividend_r    <= `ZeroWord;
-            divisor_r     <= `ZeroWord;
-            invert_result <= 1'b0;
             busy_o        <= 1'b0;
             valid_o       <= 1'b0;
-            count         <= {DIV_COUNT_WIDTH{1'b0}};
         end else begin
             case (state)
                 STATE_IDLE: begin
                     if (ctrl_ready_i) begin
                         valid_o <= 1'b0;
                         if (start_i == 1'b1) begin
-                            op_r       <= op_i;
-                            dividend_r <= dividend_i;
-                            divisor_r  <= divisor_i;
                             state      <= STATE_START;
                             busy_o     <= 1'b1;
                         end else begin
-                            op_r       <= 3'h0;
-                            dividend_r <= `ZeroWord;
-                            divisor_r  <= `ZeroWord;
-                            result_o   <= `ZeroWord;
                             busy_o     <= 1'b0;
                         end
                     end
@@ -167,39 +152,18 @@ module div (
                     valid_o <= 1'b0;
                     // 除数为0
                     if (divisor_is_zero) begin
-                        if (op_quotient) begin
-                            result_o <= op_word ? sext32(32'hffff_ffff) : {`REG_DATA_WIDTH{1'b1}};
-                        end else begin
-                            result_o <= op_word ? sext32(dividend_r[31:0]) : dividend_r;
-                        end
                         state   <= STATE_IDLE;
                         busy_o  <= 1'b0;
                         valid_o <= 1'b1;
                         // 除数不为0
                     end else begin
                         busy_o     <= 1'b1;
-                        count      <= op_word ? DIV_COUNT_WIDTH'(32) : DIV_COUNT_WIDTH'(DIV_WIDTH);
                         state      <= STATE_CALC;
-                        div_result <= `ZeroWord;
-                        div_remain <= `ZeroWord;
-                        dividend_r <= dividend_abs_aligned;
-                        divisor_r  <= divisor_abs;
-
-                        // 运算结束后是否要对结果取补码
-                        if ((op_div && (dividend_sign ^ divisor_sign)) || (op_rem && dividend_sign)) begin
-                            invert_result <= 1'b1;
-                        end else begin
-                            invert_result <= 1'b0;
-                        end
                     end
                 end
 
                 STATE_CALC: begin
                     busy_o     <= 1'b1;
-                    dividend_r <= dividend_shift_tmp;
-                    div_result <= div_result_tmp;
-                    div_remain <= div_remain_tmp;
-                    count      <= count - {{(DIV_COUNT_WIDTH-1){1'b0}}, 1'b1};
                     if (count == {{(DIV_COUNT_WIDTH-1){1'b0}}, 1'b1}) begin
                         state <= STATE_END;
                     end
@@ -209,15 +173,63 @@ module div (
                     state   <= STATE_IDLE;
                     busy_o  <= 1'b0;
                     valid_o <= 1'b1;
-                    if (op_quotient) begin
-                        result_o <= quotient_result;
-                    end else begin
-                        result_o <= remainder_result;
-                    end
                 end
 
             endcase
         end
+    end
+
+    always_ff @(posedge clk) begin
+        case (state)
+            STATE_IDLE: begin
+                if (ctrl_ready_i && start_i) begin
+                    op_r       <= op_i;
+                    dividend_r <= dividend_i;
+                    divisor_r  <= divisor_i;
+                end
+            end
+
+            STATE_START: begin
+                if (divisor_is_zero) begin
+                    if (op_quotient) begin
+                        result_o <= op_word ? sext32(32'hffff_ffff) : {`REG_DATA_WIDTH{1'b1}};
+                    end else begin
+                        result_o <= op_word ? sext32(dividend_r[31:0]) : dividend_r;
+                    end
+                end else begin
+                    count      <= op_word ? DIV_COUNT_WIDTH'(32) : DIV_COUNT_WIDTH'(DIV_WIDTH);
+                    div_result <= `ZeroWord;
+                    div_remain <= `ZeroWord;
+                    dividend_r <= dividend_abs_aligned;
+                    divisor_r  <= divisor_abs;
+
+                    if ((op_div && (dividend_sign ^ divisor_sign)) ||
+                        (op_rem && dividend_sign)) begin
+                        invert_result <= 1'b1;
+                    end else begin
+                        invert_result <= 1'b0;
+                    end
+                end
+            end
+
+            STATE_CALC: begin
+                dividend_r <= dividend_shift_tmp;
+                div_result <= div_result_tmp;
+                div_remain <= div_remain_tmp;
+                count      <= count - {{(DIV_COUNT_WIDTH-1){1'b0}}, 1'b1};
+            end
+
+            STATE_END: begin
+                if (op_quotient) begin
+                    result_o <= quotient_result;
+                end else begin
+                    result_o <= remainder_result;
+                end
+            end
+
+            default: begin
+            end
+        endcase
     end
 
 endmodule

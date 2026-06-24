@@ -108,7 +108,7 @@ module pdram_axi_controller #(
     reg [PTR_WIDTH-1:0] bfifo_wr_ptr;
     reg [PTR_WIDTH:0] bfifo_count;
     reg [1:0] bfifo_resp[0:FIFO_DEPTH-1];
-    reg bfifo_valid[0:FIFO_DEPTH-1];
+    reg [FIFO_DEPTH-1:0] bfifo_valid;
 
     wire bfifo_full = (bfifo_count == FIFO_DEPTH - 1);
 

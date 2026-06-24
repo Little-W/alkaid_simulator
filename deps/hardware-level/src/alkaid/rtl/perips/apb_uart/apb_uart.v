@@ -32,11 +32,11 @@ module apb_uart_sv
 );
 
     // register addresses
-    parameter RBR = 3'h0, THR = 3'h0, DLL = 3'h0, IER = 3'h1, DLM = 3'h1, IIR = 3'h2,
-              FCR = 3'h2, LCR = 3'h3, MCR = 3'h4, LSR = 3'h5, MSR = 3'h6, SCR = 3'h7;
+    localparam RBR = 3'h0, THR = 3'h0, DLL = 3'h0, IER = 3'h1, DLM = 3'h1, IIR = 3'h2,
+               FCR = 3'h2, LCR = 3'h3, MCR = 3'h4, LSR = 3'h5, MSR = 3'h6, SCR = 3'h7;
 
-    parameter TX_FIFO_DEPTH = 16; // in bytes
-    parameter RX_FIFO_DEPTH = 16; // in bytes
+    localparam TX_FIFO_DEPTH = 16; // in bytes
+    localparam RX_FIFO_DEPTH = 16; // in bytes
 
 
     wire [2:0]  register_adr;
@@ -163,6 +163,7 @@ module apb_uart_sv
         trigger_level_n = trigger_level_q;
 
         fifo_tx_valid   = 1'b0;        
+        fifo_tx_data    = 8'b0;
         tx_fifo_clr_n   = 1'b0; // self clearing
         rx_fifo_clr_n   = 1'b0; // self clearing
 
@@ -208,6 +209,8 @@ module apb_uart_sv
                     rx_fifo_clr_n   = PWDATA[1];
                     tx_fifo_clr_n   = PWDATA[2];
                     trigger_level_n = PWDATA[7:6];
+                end
+                default: begin
                 end
             endcase
         end

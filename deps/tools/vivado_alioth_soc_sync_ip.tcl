@@ -14,10 +14,156 @@ proc copy_tree_force {src_dir dst_dir} {
     }
 
     foreach item [glob -nocomplain -directory $src_dir *] {
+        set dst [file join $dst_dir [file tail $item]]
         if {[file isdirectory $item]} {
+            file mkdir $dst
+            copy_tree_force $item $dst
+        } else {
+            file copy -force $item $dst_dir
+        }
+    }
+}
+
+proc remove_xml_file_entry_by_suffix {xml_file source_suffix} {
+    if {![file exists $xml_file]} {
+        return
+    }
+
+    set fp [open $xml_file r]
+    set content [read $fp]
+    close $fp
+
+    set out_lines [list]
+    set block_lines [list]
+    set in_file 0
+    set removed 0
+
+    foreach line [split $content "\n"] {
+        if {!$in_file && ([string first "<spirit:file>" $line] >= 0)} {
+            set in_file 1
+            set block_lines [list $line]
             continue
         }
-        file copy -force $item $dst_dir
+
+        if {$in_file} {
+            lappend block_lines $line
+            if {[string first "</spirit:file>" $line] >= 0} {
+                set block_text [join $block_lines "\n"]
+                if {[string first "${source_suffix}</spirit:name>" $block_text] >= 0} {
+                    incr removed
+                } else {
+                    foreach block_line $block_lines {
+                        lappend out_lines $block_line
+                    }
+                }
+                set in_file 0
+                set block_lines [list]
+            }
+        } else {
+            lappend out_lines $line
+        }
+    }
+
+    if {$in_file} {
+        foreach block_line $block_lines {
+            lappend out_lines $block_line
+        }
+    }
+
+    if {$removed > 0} {
+        set fp [open $xml_file w]
+        puts -nonewline $fp [join $out_lines "\n"]
+        close $fp
+        puts "Removed $removed duplicate source entries ending with $source_suffix from $xml_file"
+    }
+}
+
+proc remove_duplicate_perip_top_sources {xml_file} {
+    remove_xml_file_entry_by_suffix $xml_file "src/apb_gpio/apb_gpio.v"
+    remove_xml_file_entry_by_suffix $xml_file "src/apb_uart/apb_uart.v"
+}
+
+proc ensure_component_source_file {component_xml source_name anchor_name} {
+    if {![file exists $component_xml]} {
+        puts "WARNING: IP component.xml not found: $component_xml"
+        return
+    }
+
+    set fp [open $component_xml r]
+    set content [read $fp]
+    close $fp
+
+    if {[string first "<spirit:name>$source_name</spirit:name>" $content] >= 0} {
+        return
+    }
+
+    set anchor_entry "      <spirit:file>\n        <spirit:name>$anchor_name</spirit:name>\n        <spirit:fileType>systemVerilogSource</spirit:fileType>\n        <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>\n      </spirit:file>\n"
+    if {[string first $anchor_entry $content] < 0} {
+        error "Could not insert $source_name into $component_xml; anchor $anchor_name not found"
+    }
+
+    set source_entry "      <spirit:file>\n        <spirit:name>$source_name</spirit:name>\n        <spirit:fileType>systemVerilogSource</spirit:fileType>\n        <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>\n      </spirit:file>\n"
+    set content [string map [list $anchor_entry "${anchor_entry}${source_entry}"] $content]
+
+    set fp [open $component_xml w]
+    puts -nonewline $fp $content
+    close $fp
+    puts "Registered $source_name in $component_xml"
+}
+
+proc ensure_generated_ip_source_file {ip_xml source_leaf anchor_leaf} {
+    if {![file exists $ip_xml]} {
+        return
+    }
+
+    set fp [open $ip_xml r]
+    set content [read $fp]
+    close $fp
+
+    if {[string first "/$source_leaf</spirit:name>" $content] >= 0} {
+        return
+    }
+
+    set anchor_pattern "<spirit:name>(\[^<\]*/$anchor_leaf)</spirit:name>"
+    if {![regexp $anchor_pattern $content match anchor_path]} {
+        puts "WARNING: anchor $anchor_leaf not found in generated IP XML $ip_xml"
+        return
+    }
+
+    set source_path "[file dirname $anchor_path]/$source_leaf"
+    set anchor_entry "      <spirit:file>\n        <spirit:name>$anchor_path</spirit:name>\n        <spirit:fileType>systemVerilogSource</spirit:fileType>\n      </spirit:file>\n"
+    set source_entry "      <spirit:file>\n        <spirit:name>$source_path</spirit:name>\n        <spirit:fileType>systemVerilogSource</spirit:fileType>\n      </spirit:file>\n"
+
+    if {[string first $anchor_entry $content] < 0} {
+        puts "WARNING: generated IP XML anchor entry not matched in $ip_xml"
+        return
+    }
+
+    set content [string map [list $anchor_entry "${anchor_entry}${source_entry}"] $content]
+
+    set fp [open $ip_xml w]
+    puts -nonewline $fp $content
+    close $fp
+    puts "Registered $source_leaf in generated IP XML $ip_xml"
+}
+
+proc ensure_generated_ip_source_files {project_path source_leaf anchor_leaf} {
+    set project_dir [file dirname $project_path]
+    set ip_xml_pattern [file join $project_dir rv_test.gen sources_1 bd alioth_soc_t1 ip \
+        "alioth_soc_t1_alioth_soc_0_0*" "alioth_soc_t1_alioth_soc_0_0.xml"]
+
+    foreach ip_xml [glob -nocomplain $ip_xml_pattern] {
+        ensure_generated_ip_source_file $ip_xml $source_leaf $anchor_leaf
+    }
+}
+
+proc remove_generated_duplicate_perip_top_sources {project_path} {
+    set project_dir [file dirname $project_path]
+    set ip_xml_pattern [file join $project_dir rv_test.gen sources_1 bd alioth_soc_t1 ip \
+        "alioth_soc_t1_alioth_soc_0_0*" "alioth_soc_t1_alioth_soc_0_0.xml"]
+
+    foreach ip_xml [glob -nocomplain $ip_xml_pattern] {
+        remove_duplicate_perip_top_sources $ip_xml
     }
 }
 
@@ -91,6 +237,11 @@ proc remove_stale_alioth_soc_products {project_path} {
     }
 }
 
+set ip_repo_dir [file dirname $ip_repo_src]
+remove_duplicate_perip_top_sources [file join $ip_repo_dir component.xml]
+ensure_component_source_file [file join $ip_repo_dir component.xml] \
+    "src/exu_bypass_bank.sv" "src/exu_bru.sv"
+
 open_project $project_path
 
 set bd_file [get_files -quiet */alioth_soc_t1.bd]
@@ -120,6 +271,8 @@ save_bd_design
 set_property synth_checkpoint_mode Hierarchical $bd_file
 generate_target all $bd_file
 export_ip_user_files -of_objects $bd_file -no_script -sync -force -quiet
+ensure_generated_ip_source_files $project_path "exu_bypass_bank.sv" "exu_bru.sv"
+remove_generated_duplicate_perip_top_sources $project_path
 sync_current_ipshared $project_path $ip_repo_src
 remove_stale_alioth_soc_products $project_path
 
