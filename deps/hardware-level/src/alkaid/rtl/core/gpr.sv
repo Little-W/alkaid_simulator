@@ -52,25 +52,6 @@ module gpr (
     (* ram_style = "distributed" *) reg [`REG_DATA_WIDTH-1:0] regs_rp1[0:`REG_NUM-1];
     (* ram_style = "distributed" *) reg [`REG_DATA_WIDTH-1:0] regs_rp2[0:`REG_NUM-1];
 
-`ifndef SYNTHESIS
-    wire [`REG_DATA_WIDTH-1:0] regs[0:`REG_NUM-1];
-
-    genvar dbg_i;
-    generate
-        for (dbg_i = 0; dbg_i < `REG_NUM; dbg_i = dbg_i + 1) begin : gen_debug_regs
-            assign regs[dbg_i] = (dbg_i == `ZeroReg) ? `ZeroWord : regs_rp1[dbg_i];
-        end
-    endgenerate
-
-    integer init_i;
-    initial begin
-        for (init_i = 0; init_i < `REG_NUM; init_i = init_i + 1) begin
-            regs_rp1[init_i] = `ZeroWord;
-            regs_rp2[init_i] = `ZeroWord;
-        end
-    end
-`endif
-
     wire write_en = rst_n && (we_i == `WriteEnable) && (waddr_i != `ZeroReg);
 
     always_ff @(posedge clk) begin
