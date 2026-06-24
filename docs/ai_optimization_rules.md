@@ -8,6 +8,7 @@
 - no-DBPU 静态分支预测设计、CoreMark/Dhrystone profile、BHT 面积边界: `docs/no_dbpu_static_branch_prediction_design.md`
 - MUL 可变延时状态机、低位快路径和流水吞吐实验: `docs/mul_variable_latency_experiment.md`
 - 关键路径优化历程、Vivado 综合结果、失败实验和经验: `docs/critical_path_optimization_summary.md`
+- FPGA 时序/面积优化闭环方法、可迁移策略、案例和反模式: `docs/fpga_timing_area_optimization_knowledge.md`
 - 有限乱序 dispatch、HDU、wait-slot、WBU 仲裁和冒险机制: `docs/out_of_order_cpu_design.md`
 - 动态分支预测分支的 BTB/BHT/RAS/TAGE 设计说明: `docs/branch_prediction_design.md`
 
