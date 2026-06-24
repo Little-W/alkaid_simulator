@@ -23,15 +23,15 @@ ASM_SRC_DIR := ${SIM_ROOT_DIR}/c_src
 C_SRC_DIR := ${SIM_ROOT_DIR}/c_src
 RT_THREAD_ROOT := ${SIM_ROOT_DIR}/deps/software-level/rt-thread
 VIVADO_CMD ?= /home/yusen/opt/Xilinx/Vivado/2024.2/bin/vivado
-VIVADO_SYN_DIRECTIVE ?= AreaOptimized_high
-VIVADO_SYN_RESOURCE_SHARING ?= auto
-VIVADO_SYN_NO_LC ?= 0
+VIVADO_SYN_DIRECTIVE ?=
+VIVADO_SYN_RESOURCE_SHARING ?=
+VIVADO_SYN_NO_LC ?=
 VIVADO_MAX_THREADS ?= 2
-VIVADO_OPT_DIRECTIVE ?= Explore
-VIVADO_PLACE_DIRECTIVE ?= ExtraNetDelay_high
-VIVADO_PHYS_OPT_DIRECTIVE ?= AggressiveExplore
-VIVADO_ROUTE_DIRECTIVE ?= Explore
-VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE ?= AggressiveExplore
+VIVADO_OPT_DIRECTIVE ?=
+VIVADO_PLACE_DIRECTIVE ?=
+VIVADO_PHYS_OPT_DIRECTIVE ?=
+VIVADO_ROUTE_DIRECTIVE ?=
+VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE ?=
 ALIOTH_SOC_DIR ?= /home/etc/FPGA/jichuangsai/alioth_soc
 ALIOTH_SOC_XPR ?= ${ALIOTH_SOC_DIR}/rv_test.xpr
 ALIOTH_IP_REPO_DIR ?= /home/etc/FPGA/jichuangsai/ip_soc
@@ -43,8 +43,8 @@ ALIOTH_SOC_IP_SYNTH_RUN_DIR ?= ${ALIOTH_SOC_DIR}/rv_test.runs/alioth_soc_t1_alio
 ALIOTH_SOC_SYNTH_DCP ?= ${ALIOTH_SOC_SYNTH_RUN_DIR}/alioth_soc_t1_wrapper.dcp
 ALIOTH_SOC_IP_SYNTH_DCP ?= ${ALIOTH_SOC_IP_SYNTH_RUN_DIR}/alioth_soc_t1_alioth_soc_0_0.dcp
 ALIOTH_SOC_SYNTH_UTIL_RPT ?= ${ALIOTH_SOC_SYNTH_RUN_DIR}/alioth_soc_t1_wrapper_utilization_synth.rpt
-ALIOTH_SOC_IMPL_TIMING_RPT ?= ${ALIOTH_SOC_IMPL_RUN_DIR}/alioth_soc_t1_wrapper_timing_summary_routed.rpt
-ALIOTH_SOC_IMPL_ROUTED_DCP ?= ${ALIOTH_SOC_IMPL_RUN_DIR}/alioth_soc_t1_wrapper_routed.dcp
+ALIOTH_SOC_IMPL_TIMING_RPT ?= ${ALIOTH_SOC_IMPL_RUN_DIR}/alioth_soc_t1_wrapper_timing_summary_postroute_physopted.rpt
+ALIOTH_SOC_IMPL_ROUTED_DCP ?= ${ALIOTH_SOC_IMPL_RUN_DIR}/alioth_soc_t1_wrapper_postroute_physopt.dcp
 
 alkaid:
 	@mkdir -p ${BUILD_DIR}
@@ -273,6 +273,7 @@ vivado_alioth_soc_sync_rtl:
 	@test -d ${ALIOTH_IP_SRC_DIR}
 	@echo "Syncing repo RTL from ${ALIOTH_RTL_SRC_DIR} to ${ALIOTH_IP_SRC_DIR}"
 	@find ${ALIOTH_RTL_SRC_DIR} -type f \( -name '*.sv' -o -name '*.svh' -o -name '*.v' \) -exec cp -f {} ${ALIOTH_IP_SRC_DIR}/ \;
+	@cd ${ALIOTH_RTL_SRC_DIR}/perips && find . -type f \( -name '*.sv' -o -name '*.svh' -o -name '*.v' \) -exec cp -f --parents {} ${ALIOTH_IP_SRC_DIR}/ \;
 
 vivado_alioth_soc_sync_ip: vivado_alioth_soc_sync_rtl
 	@test -f ${ALIOTH_SOC_XPR}
@@ -293,11 +294,11 @@ vivado_alioth_soc_synth: vivado_alioth_soc_ip_synth
 vivado_alioth_soc_impl: vivado_alioth_soc_synth
 	@test -f ${ALIOTH_SOC_SYNTH_DCP}
 	@echo "Running real alioth_soc Vivado implementation run"
-	@HOME=/tmp VIVADO_OPT_DIRECTIVE=${VIVADO_OPT_DIRECTIVE} VIVADO_PLACE_DIRECTIVE=${VIVADO_PLACE_DIRECTIVE} VIVADO_PHYS_OPT_DIRECTIVE=${VIVADO_PHYS_OPT_DIRECTIVE} VIVADO_ROUTE_DIRECTIVE=${VIVADO_ROUTE_DIRECTIVE} VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE=${VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_launch_run.tcl -tclargs ${ALIOTH_SOC_XPR} impl_1 route_design ${VIVADO_MAX_THREADS} -nojournal -nolog
+	@HOME=/tmp VIVADO_OPT_DIRECTIVE=${VIVADO_OPT_DIRECTIVE} VIVADO_PLACE_DIRECTIVE=${VIVADO_PLACE_DIRECTIVE} VIVADO_PHYS_OPT_DIRECTIVE=${VIVADO_PHYS_OPT_DIRECTIVE} VIVADO_ROUTE_DIRECTIVE=${VIVADO_ROUTE_DIRECTIVE} VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE=${VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_launch_run.tcl -tclargs ${ALIOTH_SOC_XPR} impl_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
 	@test -f ${ALIOTH_SOC_IMPL_ROUTED_DCP}
 	@test -f ${ALIOTH_SOC_IMPL_TIMING_RPT}
-	@echo "Routed DCP: ${ALIOTH_SOC_IMPL_ROUTED_DCP}"
-	@echo "Routed timing report: ${ALIOTH_SOC_IMPL_TIMING_RPT}"
+	@echo "Post-route physopt DCP: ${ALIOTH_SOC_IMPL_ROUTED_DCP}"
+	@echo "Post-route physopt timing report: ${ALIOTH_SOC_IMPL_TIMING_RPT}"
 
 vivado_alioth_soc: vivado_alioth_soc_impl
 	@echo "Real alioth_soc synth+impl flow completed."

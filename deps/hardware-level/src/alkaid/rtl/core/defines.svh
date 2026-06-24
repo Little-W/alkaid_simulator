@@ -50,6 +50,12 @@
 `define CU_STALL_ID 2
 `define CU_STALL_DISPATCH 3
 
+`define BYPASS_SRC_WIDTH 2
+`define BYPASS_SRC_NONE 2'b00
+`define BYPASS_SRC_ALU  2'b01
+`define BYPASS_SRC_LSU  2'b10
+`define BYPASS_SRC_MUL  2'b11
+
 // I type inst
 `define INST_TYPE_I 7'b0010011
 `define INST_ADDI 3'b000
@@ -125,6 +131,7 @@
 `define INST_CSRRWI 3'b101
 `define INST_CSRRSI 3'b110
 `define INST_CSRRCI 3'b111
+`define CSR_ADDR_WIDTH 12
 
 // CSR reg addr
 // 用户级CSR地址 (User Level CSRs)

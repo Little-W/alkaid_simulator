@@ -54,102 +54,194 @@ module inst_reserve_stack #(
     output wire                        inst_valid_o
 );
 
-    // FIFO状态信号
-    localparam PTR_WIDTH = (FIFO_DEPTH <= 1) ? 1 : $clog2(FIFO_DEPTH);
+    generate
+        if (FIFO_DEPTH == 2) begin : gen_depth2
+            typedef struct packed {
+                logic [`INST_DATA_WIDTH-1:0] inst;
+                logic [`INST_ADDR_WIDTH-1:0] inst_addr;
+                logic                        is_pred_branch;
+                logic                        is_pred_jalr;
+                logic [`INST_ADDR_WIDTH-1:0] pred_target;
+            } fifo_data_t;
 
-    reg  [  $clog2(FIFO_DEPTH):0] fifo_count;
-    reg  [         PTR_WIDTH-1:0] wr_ptr;
-    reg  [         PTR_WIDTH-1:0] rd_ptr;
+            localparam int FIFO_DATA_WIDTH = $bits(fifo_data_t);
 
-    // FIFO满和空状态
-    wire                          fifo_empty = (fifo_count == 0);
-    wire                          fifo_full = (fifo_count == FIFO_DEPTH);
+            reg [1:0] fifo_count;
+            reg       wr_ptr;
+            reg       rd_ptr;
+            (* ram_style = "distributed" *) reg [FIFO_DATA_WIDTH-1:0] fifo_mem [0:1];
 
-    // 推入和弹出条件
-    wire                          push_en = inst_valid_i && (push_req_i || !fifo_empty);
-    wire                          pop_en = !fifo_empty && !fifo_stall_i;
-    // FIFO操作控制
-    wire [                   1:0] fifo_op = {push_en && !fifo_full, pop_en};
+            wire fifo_empty = (fifo_count == 2'd0);
+            wire fifo_full = (fifo_count == 2'd2);
+            wire push_en = inst_valid_i && (push_req_i || !fifo_empty);
+            wire pop_en = !fifo_empty && !fifo_stall_i;
+            wire push_do = push_en && !fifo_full;
+            wire [1:0] fifo_op = {push_do, pop_en};
 
-    // 打包输入数据结构
-    typedef struct packed {
-        logic [`INST_DATA_WIDTH-1:0] inst;
-        logic [`INST_ADDR_WIDTH-1:0] inst_addr;
-        logic                        is_pred_branch;
-        logic                        is_pred_jalr;
-        logic [`INST_ADDR_WIDTH-1:0] pred_target;
-        logic                        inst_valid;
-    } fifo_data_t;
+            fifo_data_t input_data;
+            assign input_data.inst           = inst_i;
+            assign input_data.inst_addr      = inst_addr_i;
+            assign input_data.is_pred_branch = is_pred_branch_i;
+            assign input_data.is_pred_jalr   = is_pred_jalr_i;
+            assign input_data.pred_target    = pred_target_i;
 
-    // FIFO存储器
-    localparam int FIFO_DATA_WIDTH = $bits(fifo_data_t);
-    (* ram_style = "distributed" *) reg [FIFO_DATA_WIDTH-1:0] fifo_mem [0:FIFO_DEPTH-1];
+            fifo_data_t output_data;
+            assign output_data = fifo_empty ? input_data : fifo_data_t'(fifo_mem[rd_ptr]);
 
-    // 输入数据打包
-    fifo_data_t input_data;
-    assign input_data.inst           = inst_i;
-    assign input_data.inst_addr      = inst_addr_i;
-    assign input_data.is_pred_branch = is_pred_branch_i;
-    assign input_data.is_pred_jalr   = is_pred_jalr_i;
-    assign input_data.pred_target    = pred_target_i;
-    assign input_data.inst_valid     = inst_valid_i;
+            assign inst_o           = output_data.inst;
+            assign inst_addr_o      = output_data.inst_addr;
+            assign is_pred_branch_o = output_data.is_pred_branch;
+            assign is_pred_jalr_o   = output_data.is_pred_jalr;
+            assign pred_target_o    = output_data.pred_target;
+            assign inst_valid_o     = fifo_empty ? inst_valid_i : 1'b1;
+            assign fifo_full_o      = fifo_full;
 
-    // FIFO输出数据
-    fifo_data_t output_data;
-
-    // 输出逻辑：FIFO为空时直连输入，否则输出FIFO数据
-    assign output_data      = fifo_empty ? input_data : fifo_data_t'(fifo_mem[rd_ptr]);
-
-    // 解包输出数据
-    assign inst_o           = output_data.inst;
-    assign inst_addr_o      = output_data.inst_addr;
-    assign is_pred_branch_o = output_data.is_pred_branch;
-    assign is_pred_jalr_o   = output_data.is_pred_jalr;
-    assign pred_target_o    = output_data.pred_target;
-    assign inst_valid_o     = output_data.inst_valid;
-
-    // FIFO满状态输出
-    assign fifo_full_o      = fifo_full;
-
-    // FIFO控制逻辑
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            fifo_count <= 0;
-            wr_ptr     <= 0;
-            rd_ptr     <= 0;
-        end else if (fifo_flush_i) begin
-            fifo_count <= 0;
-            wr_ptr     <= 0;
-            rd_ptr     <= 0;
-        end else begin
-            // 处理FIFO推入和弹出
-            case (fifo_op)
-                2'b10: begin  // 只推入
+            always_ff @(posedge clk) begin
+                if (push_do) begin
                     fifo_mem[wr_ptr] <= input_data;
-                    wr_ptr           <= wr_ptr + 1'd1;
-                    if (wr_ptr == FIFO_DEPTH - 1) wr_ptr <= 0;
-                    fifo_count <= fifo_count + 1'd1;
                 end
-                2'b01: begin  // 只弹出
-                    if (fifo_count > 0) begin
-                        rd_ptr <= rd_ptr + 1'd1;
-                        if (rd_ptr == FIFO_DEPTH - 1) rd_ptr <= 0;
-                        fifo_count <= fifo_count - 1'd1;
+            end
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    fifo_count <= 2'd0;
+                    wr_ptr <= 1'b0;
+                    rd_ptr <= 1'b0;
+                end else if (fifo_flush_i) begin
+                    fifo_count <= 2'd0;
+                    wr_ptr <= 1'b0;
+                    rd_ptr <= 1'b0;
+                end else begin
+                    case (fifo_op)
+                        2'b10: begin
+                            wr_ptr <= ~wr_ptr;
+                            fifo_count <= fifo_count + 2'd1;
+                        end
+                        2'b01: begin
+                            rd_ptr <= ~rd_ptr;
+                            fifo_count <= fifo_count - 2'd1;
+                        end
+                        2'b11: begin
+                            wr_ptr <= ~wr_ptr;
+                            rd_ptr <= ~rd_ptr;
+                        end
+                        default: begin
+                        end
+                    endcase
+                end
+            end
+        end else begin : gen_generic
+            // FIFO状态信号
+            localparam PTR_WIDTH = (FIFO_DEPTH <= 1) ? 1 : $clog2(FIFO_DEPTH);
+
+            reg  [  $clog2(FIFO_DEPTH):0] fifo_count;
+            reg  [         PTR_WIDTH-1:0] wr_ptr;
+            reg  [         PTR_WIDTH-1:0] rd_ptr;
+
+            // FIFO满和空状态
+            wire                          fifo_empty = (fifo_count == 0);
+            wire                          fifo_full = (fifo_count == FIFO_DEPTH);
+
+            // 推入和弹出条件
+            wire                          push_en = inst_valid_i && (push_req_i || !fifo_empty);
+            wire                          pop_en = !fifo_empty && !fifo_stall_i;
+            // FIFO操作控制
+            wire [                   1:0] fifo_op = {push_en && !fifo_full, pop_en};
+
+            // 打包输入数据结构
+            typedef struct packed {
+                logic [`INST_DATA_WIDTH-1:0] inst;
+                logic [`INST_ADDR_WIDTH-1:0] inst_addr;
+                logic                        is_pred_branch;
+                logic                        is_pred_jalr;
+                logic [`INST_ADDR_WIDTH-1:0] pred_target;
+                logic                        inst_valid;
+            } fifo_data_t;
+
+            // FIFO存储器
+            localparam int FIFO_DATA_WIDTH = $bits(fifo_data_t);
+            (* ram_style = "distributed" *) reg [FIFO_DATA_WIDTH-1:0] fifo_mem [0:FIFO_DEPTH-1];
+
+            function automatic [PTR_WIDTH-1:0] ptr_inc;
+                input [PTR_WIDTH-1:0] ptr;
+                begin
+                    if (FIFO_DEPTH <= 1) begin
+                        ptr_inc = {PTR_WIDTH{1'b0}};
+                    end else if ((FIFO_DEPTH & (FIFO_DEPTH - 1)) == 0) begin
+                        ptr_inc = ptr + 1'd1;
+                    end else begin
+                        ptr_inc = (ptr == FIFO_DEPTH - 1) ? {PTR_WIDTH{1'b0}} : (ptr + 1'd1);
                     end
                 end
-                2'b11: begin  // 同时推入和弹出
+            endfunction
+
+            // 输入数据打包
+            fifo_data_t input_data;
+            assign input_data.inst           = inst_i;
+            assign input_data.inst_addr      = inst_addr_i;
+            assign input_data.is_pred_branch = is_pred_branch_i;
+            assign input_data.is_pred_jalr   = is_pred_jalr_i;
+            assign input_data.pred_target    = pred_target_i;
+            assign input_data.inst_valid     = inst_valid_i;
+
+            // FIFO输出数据
+            fifo_data_t output_data;
+
+            // 输出逻辑：FIFO为空时直连输入，否则输出FIFO数据
+            assign output_data      = fifo_empty ? input_data : fifo_data_t'(fifo_mem[rd_ptr]);
+
+            // 解包输出数据
+            assign inst_o           = output_data.inst;
+            assign inst_addr_o      = output_data.inst_addr;
+            assign is_pred_branch_o = output_data.is_pred_branch;
+            assign is_pred_jalr_o   = output_data.is_pred_jalr;
+            assign pred_target_o    = output_data.pred_target;
+            assign inst_valid_o     = output_data.inst_valid;
+
+            // FIFO满状态输出
+            assign fifo_full_o      = fifo_full;
+
+            always_ff @(posedge clk) begin
+                if (fifo_op[1]) begin
                     fifo_mem[wr_ptr] <= input_data;
-                    wr_ptr           <= wr_ptr + 1'd1;
-                    if (wr_ptr == FIFO_DEPTH - 1) wr_ptr <= 0;
-                    rd_ptr <= rd_ptr + 1'd1;
-                    if (rd_ptr == FIFO_DEPTH - 1) rd_ptr <= 0;
-                    // fifo_count保持不变
                 end
-                default: begin  // 2'b00: 无操作
-                    // 保持当前状态
+            end
+
+            // FIFO控制逻辑
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    fifo_count <= 0;
+                    wr_ptr     <= 0;
+                    rd_ptr     <= 0;
+                end else if (fifo_flush_i) begin
+                    fifo_count <= 0;
+                    wr_ptr     <= 0;
+                    rd_ptr     <= 0;
+                end else begin
+                    // 处理FIFO推入和弹出
+                    case (fifo_op)
+                        2'b10: begin  // 只推入
+                            wr_ptr           <= ptr_inc(wr_ptr);
+                            fifo_count <= fifo_count + 1'd1;
+                        end
+                        2'b01: begin  // 只弹出
+                            if (fifo_count > 0) begin
+                                rd_ptr <= ptr_inc(rd_ptr);
+                                fifo_count <= fifo_count - 1'd1;
+                            end
+                        end
+                        2'b11: begin  // 同时推入和弹出
+                            wr_ptr           <= ptr_inc(wr_ptr);
+                            rd_ptr           <= ptr_inc(rd_ptr);
+                            // fifo_count保持不变
+                        end
+                        default: begin  // 2'b00: 无操作
+                            // 保持当前状态
+                        end
+                    endcase
                 end
-            endcase
+            end
         end
-    end
+    endgenerate
 
 endmodule

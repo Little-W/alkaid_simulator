@@ -41,7 +41,6 @@ module exu_bru (
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
 
     input wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_i,
-    input wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc_i,
     input wire [ `REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_i,
     input wire [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,
@@ -98,6 +97,8 @@ module exu_bru (
 
     wire [`INST_ADDR_WIDTH-1:0] jalr_target_sum =
         bru_op1[`INST_ADDR_WIDTH-1:0] + dec_imm_i[`INST_ADDR_WIDTH-1:0];
+    wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc =
+        bp_update_pc_i + `INST_ADDR_WIDTH'd4;
 
     // JALR目标地址需要清除最低位
     assign jalr_target_addr = (jalr_target_sum & ~`INST_ADDR_WIDTH'h1);
@@ -108,7 +109,7 @@ module exu_bru (
 
     // 跳转地址选择逻辑
     assign jump_addr_o = pred_jalr_miss ? jalr_target_addr :
-                         (sys_op_fence_i || pred_rollback) ? bjp_next_pc_i :
+                         (sys_op_fence_i || pred_rollback) ? bjp_next_pc :
                          (bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i);
 
     wire cond_branch = req_bjp_i & (

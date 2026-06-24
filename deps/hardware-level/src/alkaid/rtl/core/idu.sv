@@ -41,9 +41,6 @@ module idu (
     // from ctrl
     input wire [`CU_BUS_WIDTH-1:0] stall_flag_i,  // 流水线暂停标志
 
-    // to csr reg
-    output wire [`BUS_ADDR_WIDTH-1:0] csr_raddr_o,  // 读CSR寄存器地址
-
     // to ex
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,  // 指令地址
     output wire reg_we_o,  // 写通用寄存器标志
@@ -51,7 +48,6 @@ module idu (
     output wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_o,  // 读通用寄存器1地址(传给EX)
     output wire [`REG_ADDR_WIDTH-1:0] reg2_raddr_o,  // 读通用寄存器2地址(传给EX)
     output wire csr_we_o,  // 写CSR寄存器标志
-    output wire [`BUS_ADDR_WIDTH-1:0] csr_waddr_o,  // 写CSR寄存器地址
     output wire [`REG_DATA_WIDTH-1:0] dec_imm_o,  // 立即数
     output wire [`DECINFO_WIDTH-1:0] dec_info_bus_o,  // 译码信息总线
     output wire is_pred_branch_o,  // 添加预测分支指令标志输出
@@ -73,8 +69,6 @@ module idu (
     wire [   `REG_ADDR_WIDTH-1:0] id_reg1_raddr;
     wire [   `REG_ADDR_WIDTH-1:0] id_reg2_raddr;
     wire                          id_csr_we;
-    wire [   `BUS_ADDR_WIDTH-1:0] id_csr_waddr;
-    wire [   `BUS_ADDR_WIDTH-1:0] id_csr_raddr;  // CSR读地址
     wire [ `REG_DATA_WIDTH-1:0] id_dec_imm;
     wire [    `DECINFO_WIDTH-1:0] id_dec_info_bus;
     wire                          id_illegal_inst;  // 非法指令信号
@@ -151,9 +145,6 @@ module idu (
         .rs1_re_o    (id_rs1_re),
         .rs2_re_o    (id_rs2_re),
 
-        // to csr reg
-        .csr_raddr_o(id_csr_raddr),
-
         // to id_ex
         .dec_imm_o     (id_dec_imm),
         .dec_info_bus_o(id_dec_info_bus),
@@ -161,7 +152,6 @@ module idu (
         .reg_we_o      (id_reg_we),
         .reg_waddr_o   (id_reg_waddr),
         .csr_we_o      (id_csr_we),
-        .csr_waddr_o   (id_csr_waddr),
         .illegal_inst_o(id_illegal_inst),  // 输出非法指令信号
         .ex_info_bus_o (id_ex_info_bus)    // 
     );
@@ -182,8 +172,6 @@ module idu (
         .rs1_re          (id_rs1_re),
         .rs2_re          (id_rs2_re),
         .csr_we_i        (id_csr_we),
-        .csr_waddr_i     (id_csr_waddr),
-        .csr_raddr_i     (id_csr_raddr),
         .dec_info_bus_i  (id_dec_info_bus),
         .dec_imm_i       (id_dec_imm),
         .is_pred_branch_i(fifo_is_pred_branch),  // 改为fifo输出
@@ -203,8 +191,6 @@ module idu (
         .reg1_raddr_o    (reg1_raddr_o),
         .reg2_raddr_o    (reg2_raddr_o),
         .csr_we_o        (csr_we_o),
-        .csr_waddr_o     (csr_waddr_o),
-        .csr_raddr_o     (csr_raddr_o),
         .dec_imm_o       (dec_imm_o),
         .dec_info_bus_o  (dec_info_bus_o),
         .is_pred_branch_o(is_pred_branch_o),  // 添加预测分支信号输出

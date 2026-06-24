@@ -247,9 +247,6 @@ module wbu (
         if (!rst_n) begin
             wb_slot_valid <= {WB_SLOT_COUNT{1'b0}};
             wb_slot_latest <= {WB_SLOT_COUNT{1'b0}};
-            for (wb_slot_i = 0; wb_slot_i < WB_SLOT_COUNT; wb_slot_i = wb_slot_i + 1) begin
-                wb_slot_waddr[wb_slot_i] <= {`REG_ADDR_WIDTH{1'b0}};
-            end
         end else begin
             if (commit_valid_r) begin
                 wb_slot_valid[commit_id_r] <= 1'b0;
@@ -265,52 +262,15 @@ module wbu (
                 end
                 wb_slot_valid[alloc_commit_id_i] <= 1'b1;
                 wb_slot_latest[alloc_commit_id_i] <= 1'b1;
-                wb_slot_waddr[alloc_commit_id_i] <= alloc_waddr_i;
             end
         end
     end
 
-// synthesis translate_off
-`ifndef SYNTHESIS
-    reg [31:0] perf_mul_alu_conflict;
-    reg [31:0] perf_mul_lsu_conflict;
-    reg [31:0] perf_mul_fifo_push;
-    reg [31:0] perf_alu_fifo_push;
-    reg [31:0] perf_mul_write;
-    reg [31:0] perf_alu_write;
-    wire [31:0] perf_commit2 = 32'd0;
-
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            perf_mul_alu_conflict <= 32'b0;
-            perf_mul_lsu_conflict <= 32'b0;
-            perf_mul_fifo_push    <= 32'b0;
-            perf_alu_fifo_push    <= 32'b0;
-            perf_mul_write        <= 32'b0;
-            perf_alu_write        <= 32'b0;
-        end else begin
-            if (mul_active && alu_active) begin
-                perf_mul_alu_conflict <= perf_mul_alu_conflict + 1'b1;
-            end
-            if (mul_active && lsu_active) begin
-                perf_mul_lsu_conflict <= perf_mul_lsu_conflict + 1'b1;
-            end
-            if (mul_fifo_push) begin
-                perf_mul_fifo_push <= perf_mul_fifo_push + 1'b1;
-            end
-            if (alu_fifo_push) begin
-                perf_alu_fifo_push <= perf_alu_fifo_push + 1'b1;
-            end
-            if (mul_en || mul_fifo_en) begin
-                perf_mul_write <= perf_mul_write + 1'b1;
-            end
-            if (alu_en || alu_fifo_en) begin
-                perf_alu_write <= perf_alu_write + 1'b1;
-            end
+    always_ff @(posedge clk) begin
+        if (alloc_valid_i && (alloc_waddr_i != `ZeroReg)) begin
+            wb_slot_waddr[alloc_commit_id_i] <= alloc_waddr_i;
         end
     end
-`endif
-// synthesis translate_on
 
     // === 写回输出一级流水寄存器 ===
     reg [`REG_DATA_WIDTH-1:0] reg_wdata_ff;
@@ -326,26 +286,22 @@ module wbu (
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            reg_wdata_ff    <= '0;
-            reg_waddr_ff    <= '0;
-            commit_id_ff    <= '0;
             reg_we_ff       <= 1'b0;
             commit_valid_ff <= 1'b0;
-            // csr打一拍复位
             csr_we_ff       <= 1'b0;
-            csr_wdata_ff    <= '0;
-            csr_waddr_ff    <= '0;
         end else begin
-            reg_wdata_ff    <= reg_wdata_r;
-            reg_waddr_ff    <= reg_waddr_r;
-            commit_id_ff    <= commit_id_r;
             reg_we_ff       <= reg_we_r;
             commit_valid_ff <= commit_valid_r;
-            // csr打一拍
             csr_we_ff       <= csr_reg_active ? (csr_en && csr_we_i) : csr_we_i;
-            csr_wdata_ff    <= csr_wdata_i;
-            csr_waddr_ff    <= csr_waddr_i;
         end
+    end
+
+    always_ff @(posedge clk) begin
+        reg_wdata_ff <= reg_wdata_r;
+        reg_waddr_ff <= reg_waddr_r;
+        commit_id_ff <= commit_id_r;
+        csr_wdata_ff <= csr_wdata_i;
+        csr_waddr_ff <= csr_waddr_i;
     end
 
     // 输出到寄存器文件的信号（改为流水寄存器输出）

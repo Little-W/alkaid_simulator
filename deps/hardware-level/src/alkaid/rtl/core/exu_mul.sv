@@ -121,70 +121,26 @@ module exu_mul (
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            buffer_req_valid    <= 1'b0;
-            waddr_buffer        <= {`REG_ADDR_WIDTH{1'b0}};
-            multiplicand_buffer <= {`REG_DATA_WIDTH{1'b0}};
-            multiplier_buffer   <= {`REG_DATA_WIDTH{1'b0}};
-            commit_id_buffer    <= {`COMMIT_ID_WIDTH{1'b0}};
-            mul_op_buffer       <= 4'b0;
+            buffer_req_valid <= 1'b0;
         end else if (buffer_write_en) begin
-            buffer_req_valid    <= 1'b1;
-            waddr_buffer        <= reg_waddr_i;
-            multiplicand_buffer <= current_reg1_rdata_mux;
-            multiplier_buffer   <= current_reg2_rdata_mux;
-            commit_id_buffer    <= commit_id_i;
-            mul_op_buffer       <= {mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i};
+            buffer_req_valid <= 1'b1;
         end else if (buffer_send) begin
             buffer_req_valid <= 1'b0;
         end
     end
 
-    // Buffer满且乘法器还不能接收时，暂停当前MUL请求。
-    assign mul_stall_flag_o = is_mul_op && buffer_req_valid && !buffer_send;
-
-`ifndef SYNTHESIS
-    reg [31:0] perf_req_mul;
-    reg [31:0] perf_accept;
-    reg [31:0] perf_back_to_back_accept;
-    reg [31:0] perf_result_valid;
-    reg [31:0] perf_wb_stall;
-    reg [31:0] perf_buffer_write;
-    reg        perf_prev_accept;
-
-    wire perf_accept_now = mul_valid_in && ctrl_ready;
-
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            perf_req_mul             <= 32'b0;
-            perf_accept              <= 32'b0;
-            perf_back_to_back_accept <= 32'b0;
-            perf_result_valid        <= 32'b0;
-            perf_wb_stall            <= 32'b0;
-            perf_buffer_write        <= 32'b0;
-            perf_prev_accept         <= 1'b0;
-        end else begin
-            if (is_mul_op) begin
-                perf_req_mul <= perf_req_mul + 1'b1;
-            end
-            if (perf_accept_now) begin
-                perf_accept <= perf_accept + 1'b1;
-                if (perf_prev_accept) begin
-                    perf_back_to_back_accept <= perf_back_to_back_accept + 1'b1;
-                end
-            end
-            if (mul_valid) begin
-                perf_result_valid <= perf_result_valid + 1'b1;
-            end
-            if (ctrl_stall) begin
-                perf_wb_stall <= perf_wb_stall + 1'b1;
-            end
-            if (buffer_write_en) begin
-                perf_buffer_write <= perf_buffer_write + 1'b1;
-            end
-            perf_prev_accept <= perf_accept_now;
+    always_ff @(posedge clk) begin
+        if (buffer_write_en) begin
+            waddr_buffer        <= reg_waddr_i;
+            multiplicand_buffer <= current_reg1_rdata_mux;
+            multiplier_buffer   <= current_reg2_rdata_mux;
+            commit_id_buffer    <= commit_id_i;
+            mul_op_buffer       <= {mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i};
         end
     end
-`endif
+
+    // Buffer满且乘法器还不能接收时，暂停当前MUL请求。
+    assign mul_stall_flag_o = is_mul_op && buffer_req_valid && !buffer_send;
 
     // 结果写回
     assign reg_wdata_o = mul_result;

@@ -53,8 +53,6 @@ module exu (
     // from regs
     input wire [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,
     input wire [ `REG_DATA_WIDTH-1:0] reg2_rdata_i,
-    input wire [`COMMIT_ID_WIDTH-1:0] rs1_dep_id_i,
-    input wire [`COMMIT_ID_WIDTH-1:0] rs2_dep_id_i,
 
     input wire hazard_stall_i,  // 来自HDU的冒险暂停信号
 
@@ -64,19 +62,11 @@ module exu (
     input wire [`REG_DATA_WIDTH-1:0] alu_op1_i,
     input wire [`REG_DATA_WIDTH-1:0] alu_op2_i,
     input wire [  `ALU_OP_WIDTH-1:0] alu_op_info_i,
-    input wire                       alu_pass_op1_i,  // ALU旁路信号
-    input wire                       alu_pass_op2_i,  // ALU旁路信号
-    input wire                       alu_bypass_bank_op1_i,
-    input wire                       alu_bypass_bank_op2_i,
-    input wire                       lsu_bypass_op1_i,
-    input wire                       lsu_bypass_op2_i,
-    input wire                       lsu_bypass_bank_op1_i,
-    input wire                       lsu_bypass_bank_op2_i,
-    input wire                       mul_bypass_op1_i,
-    input wire                       mul_bypass_op2_i,
-    input wire                       mul_bypass_bank_op1_i,
-    input wire                       mul_bypass_bank_op2_i,
-    input wire                       alu_result_bank_i,
+    input wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op1_i,
+    input wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op2_i,
+    input wire                         bypass_bank_op1_i,
+    input wire                         bypass_bank_op2_i,
+    input wire                         alu_result_bank_i,
 
     // dispatch to BJP
     input wire                        req_bjp_i,
@@ -89,10 +79,6 @@ module exu (
     input wire                        bjp_op_bgeu_i,
     input wire                        bjp_op_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_i,
-    input wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc_i,
-    input wire                        bjp_pass_op1_i,
-    input wire                        bjp_pass_op2_i,
-
     // dispatch to MUL
     input wire [ `REG_DATA_WIDTH-1:0] mul_op1_i,
     input wire [ `REG_DATA_WIDTH-1:0] mul_op2_i,
@@ -102,8 +88,6 @@ module exu (
     input wire                        mul_op_mulhu_i,
     input wire                        req_mul_i,
     input wire [`COMMIT_ID_WIDTH-1:0] mul_commit_id_i,
-    input wire                        mul_pass_op1_i,   // 新
-    input wire                        mul_pass_op2_i,   // 新
 
     // dispatch to DIV
     input wire [ `REG_DATA_WIDTH-1:0] div_op1_i,
@@ -118,7 +102,6 @@ module exu (
     // dispatch to CSR
     input wire                       req_csr_i,
     input wire [`REG_DATA_WIDTH-1:0] csr_op1_i,
-    input wire [`BUS_ADDR_WIDTH-1:0] csr_addr_i,
     input wire                       csr_csrrw_i,
     input wire                       csr_csrrs_i,
     input wire                       csr_csrrc_i,
@@ -144,7 +127,6 @@ module exu (
     input wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_i,
     input wire                           mem_misaligned_load_i,
     input wire                           mem_misaligned_store_i,
-    input wire                           mem_pass_op2_i,
 
     // dispatch to SYS
     input wire sys_op_nop_i,
@@ -299,95 +281,44 @@ module exu (
     wire [ `REG_ADDR_WIDTH-1:0] div_reg_waddr;
     wire [`COMMIT_ID_WIDTH-1:0] div_commit_id;
 
-    reg [ `REG_DATA_WIDTH-1:0] alu_result_bypass_bank [0:1];
-    reg [ `REG_DATA_WIDTH-1:0] lsu_result_bypass_bank [0:1];
-    reg [ `REG_DATA_WIDTH-1:0] mul_result_bypass_bank [0:1];
-    reg                        lsu_bypass_write_bank;
-    reg                        mul_bypass_write_bank;
-
     assign lsu_reg_wdata_o = lsu_reg_wdata;
     assign lsu_reg_we_o    = lsu_reg_we;
     assign lsu_reg_waddr_o = lsu_reg_waddr;
     assign lsu_commit_id_o = lsu_commit_id;
-    assign alu_bypass_bank_o = alu_result_bank_i;
-    assign lsu_bypass_bank_o = lsu_bypass_write_bank;
     assign mul_bypass_valid_o = mul_reg_we && mul_wb_ready_i;
     assign mul_bypass_commit_id_o = mul_commit_id;
-    assign mul_bypass_bank_o = mul_bypass_write_bank;
 
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            lsu_bypass_write_bank <= 1'b0;
-            mul_bypass_write_bank <= 1'b0;
-        end else if (int_assert_i) begin
-            lsu_bypass_write_bank <= 1'b0;
-            mul_bypass_write_bank <= 1'b0;
-        end else begin
-            if (lsu_reg_we) begin
-                lsu_bypass_write_bank <= ~lsu_bypass_write_bank;
-            end
-            if (mul_bypass_valid_o) begin
-                mul_bypass_write_bank <= ~mul_bypass_write_bank;
-            end
-        end
-    end
+    wire bypass_op1_used = |bypass_src_op1_i;
+    wire bypass_op2_used = |bypass_src_op2_i;
+    wire alu_pass_op1 = req_alu_i && !req_bjp_i && bypass_op1_used;
+    wire alu_pass_op2 = req_alu_i && !req_bjp_i && bypass_op2_used;
+    wire bjp_pass_op1 = req_bjp_i && bypass_op1_used;
+    wire bjp_pass_op2 = req_bjp_i && bypass_op2_used;
+    wire mul_pass_op1 = req_mul_i && bypass_op1_used;
+    wire mul_pass_op2 = req_mul_i && bypass_op2_used;
+    wire mem_pass_op2 = req_mem_i && mem_op_store_i && bypass_op2_used;
+    wire [`REG_DATA_WIDTH-1:0] bypass_data_op1;
+    wire [`REG_DATA_WIDTH-1:0] bypass_data_op2;
 
-    always_ff @(posedge clk) begin
-        if (alu_reg_we_o) begin
-            alu_result_bypass_bank[alu_result_bank_i] <= alu_reg_wdata_o;
-        end
-
-        if (lsu_reg_we) begin
-            lsu_result_bypass_bank[lsu_bypass_write_bank] <= lsu_reg_wdata;
-        end
-
-        if (mul_bypass_valid_o) begin
-            mul_result_bypass_bank[mul_bypass_write_bank] <= mul_reg_wdata;
-        end
-    end
-
-    wire [`REG_DATA_WIDTH-1:0] alu_bank_bypass_op1 =
-        alu_bypass_bank_op1_i ? alu_result_bypass_bank[1] :
-        alu_result_bypass_bank[0];
-    wire [`REG_DATA_WIDTH-1:0] alu_bank_bypass_op2 =
-        alu_bypass_bank_op2_i ? alu_result_bypass_bank[1] :
-        alu_result_bypass_bank[0];
-    wire [`REG_DATA_WIDTH-1:0] lsu_bank_bypass_op1 =
-        lsu_bypass_bank_op1_i ? lsu_result_bypass_bank[1] :
-        lsu_result_bypass_bank[0];
-    wire [`REG_DATA_WIDTH-1:0] lsu_bank_bypass_op2 =
-        lsu_bypass_bank_op2_i ? lsu_result_bypass_bank[1] :
-        lsu_result_bypass_bank[0];
-    wire [`REG_DATA_WIDTH-1:0] mul_bank_bypass_op1 =
-        mul_bypass_bank_op1_i ? mul_result_bypass_bank[1] :
-        mul_result_bypass_bank[0];
-    wire [`REG_DATA_WIDTH-1:0] mul_bank_bypass_op2 =
-        mul_bypass_bank_op2_i ? mul_result_bypass_bank[1] :
-        mul_result_bypass_bank[0];
-    wire [ `REG_DATA_WIDTH-1:0] alu_result_bypass_op1 =
-        lsu_bypass_op1_i ? lsu_bank_bypass_op1 :
-        mul_bypass_op1_i ? mul_bank_bypass_op1 :
-        alu_bank_bypass_op1;
-    wire [ `REG_DATA_WIDTH-1:0] alu_result_bypass_op2 =
-        lsu_bypass_op2_i ? lsu_bank_bypass_op2 :
-        mul_bypass_op2_i ? mul_bank_bypass_op2 :
-        alu_bank_bypass_op2;
-    wire [`REG_DATA_WIDTH-1:0] bru_result_bypass_op1 =
-        lsu_bypass_op1_i ? lsu_bank_bypass_op1 :
-        mul_bypass_op1_i ? mul_bank_bypass_op1 :
-        alu_bank_bypass_op1;
-    wire [`REG_DATA_WIDTH-1:0] bru_result_bypass_op2 =
-        lsu_bypass_op2_i ? lsu_bank_bypass_op2 :
-        mul_bypass_op2_i ? mul_bank_bypass_op2 :
-        alu_bank_bypass_op2;
-    wire [`REG_DATA_WIDTH-1:0] mul_result_bypass_op1 =
-        lsu_bypass_op1_i ? lsu_bank_bypass_op1 :
-        mul_bypass_op1_i ? mul_bank_bypass_op1 :
-        alu_bank_bypass_op1;
-    wire [`REG_DATA_WIDTH-1:0] mul_result_bypass_op2 =
-        lsu_bypass_op2_i ? lsu_bank_bypass_op2 :
-        mul_bypass_op2_i ? mul_bank_bypass_op2 :
-        alu_bank_bypass_op2;
+    exu_bypass_bank u_bypass_bank (
+        .clk                (clk),
+        .alu_write_en_i     (alu_reg_we_o),
+        .alu_write_bank_i   (alu_result_bank_i),
+        .alu_write_data_i   (alu_reg_wdata_o),
+        .lsu_write_en_i     (lsu_reg_we),
+        .lsu_write_data_i   (lsu_reg_wdata),
+        .mul_write_en_i     (mul_bypass_valid_o),
+        .mul_write_data_i   (mul_reg_wdata),
+        .bypass_src_op1_i   (bypass_src_op1_i),
+        .bypass_src_op2_i   (bypass_src_op2_i),
+        .bypass_bank_op1_i  (bypass_bank_op1_i),
+        .bypass_bank_op2_i  (bypass_bank_op2_i),
+        .bypass_data_op1_o  (bypass_data_op1),
+        .bypass_data_op2_o  (bypass_data_op2),
+        .alu_bypass_bank_o  (alu_bypass_bank_o),
+        .lsu_bypass_bank_o  (lsu_bypass_bank_o),
+        .mul_bypass_bank_o  (mul_bypass_bank_o)
+    );
 
     // misaligned_fetch信号连线
     wire misaligned_fetch_bru;
@@ -408,7 +339,7 @@ module exu (
     wire agu_mem_op_sd = `IS_RV64 ? (req_mem_i && mem_op_sd_i) : 1'b0;
     wire [`BUS_ADDR_WIDTH-1:0] lsu_mem_addr = mem_addr_i;
     wire [`REG_DATA_WIDTH-1:0] lsu_store_rs2_data =
-	        mem_pass_op2_i ? alu_result_bypass_op2 : mem_wdata_i;
+	        mem_pass_op2 ? bypass_data_op2 : mem_wdata_i;
     wire [`REG_DATA_WIDTH-1:0] lsu_store_sb_data = {BUS_BYTES{lsu_store_rs2_data[7:0]}};
     wire [`REG_DATA_WIDTH-1:0] lsu_store_sh_data = {(BUS_BYTES / 2) {lsu_store_rs2_data[15:0]}};
     wire [`REG_DATA_WIDTH-1:0] lsu_store_sw_data = {(BUS_BYTES / 4) {lsu_store_rs2_data[31:0]}};
@@ -483,10 +414,10 @@ module exu (
         .alu_op_info_i          (alu_op_info_i),
         .alu_rd_i               (reg_waddr_i),
         .commit_id_i            (commit_id_i),
-        .alu_pass_op1_i         (alu_pass_op1_i),         // ALU旁路信号
-        .alu_pass_op2_i         (alu_pass_op2_i),         // ALU旁路信号
-        .alu_result_bypass_op1_i(alu_result_bypass_op1),
-        .alu_result_bypass_op2_i(alu_result_bypass_op2),
+        .alu_pass_op1_i         (alu_pass_op1),
+        .alu_pass_op2_i         (alu_pass_op2),
+        .alu_result_bypass_op1_i(bypass_data_op1),
+        .alu_result_bypass_op2_i(bypass_data_op2),
         .wb_ready_i             (alu_wb_ready_i),
         .reg_we_i               (reg_we_i),
         .alu_stall_o            (alu_stall),
@@ -516,15 +447,14 @@ module exu (
         .pred_target_i        (pred_target_i),
         // 信号
         .bjp_adder_result_i   (bjp_adder_result_i),
-        .bjp_next_pc_i        (bjp_next_pc_i),
         .dec_imm_i            (dec_imm_i),
         .bp_update_pc_i       (inst_addr_i),
         .reg1_rdata_i         (reg1_rdata_i),
         .reg2_rdata_i         (reg2_rdata_i),
-        .bjp_pass_op1_i       (bjp_pass_op1_i),
-        .bjp_pass_op2_i       (bjp_pass_op2_i),
-        .bjp_bypass_data_op1_i(bru_result_bypass_op1),
-        .bjp_bypass_data_op2_i(bru_result_bypass_op2),
+        .bjp_pass_op1_i       (bjp_pass_op1),
+        .bjp_pass_op2_i       (bjp_pass_op2),
+        .bjp_bypass_data_op1_i(bypass_data_op1),
+        .bjp_bypass_data_op2_i(bypass_data_op2),
         .sys_op_fence_i       (sys_op_fence_i),
         .int_assert_i         (int_assert_i),
         .int_addr_i           (int_addr_i),
@@ -548,7 +478,6 @@ module exu (
         .rst_n       (rst_n),
         .req_csr_i   (req_csr_i),
         .csr_op1_i   (csr_op1_i),
-        .csr_addr_i  (csr_addr_i),
         .csr_csrrw_i (csr_csrrw_i),
         .csr_csrrs_i (csr_csrrs_i),
         .csr_csrrc_i (csr_csrrc_i),
@@ -584,10 +513,10 @@ module exu (
         .mul_op_mulh_i          (mul_op_mulh_i),
         .mul_op_mulhsu_i        (mul_op_mulhsu_i),
         .mul_op_mulhu_i         (mul_op_mulhu_i),
-        .mul_pass_op1_i         (mul_pass_op1_i),
-        .mul_pass_op2_i         (mul_pass_op2_i),
-        .alu_result_bypass_op1_i(mul_result_bypass_op1),
-        .alu_result_bypass_op2_i(mul_result_bypass_op2),
+        .mul_pass_op1_i         (mul_pass_op1),
+        .mul_pass_op2_i         (mul_pass_op2),
+        .alu_result_bypass_op1_i(bypass_data_op1),
+        .alu_result_bypass_op2_i(bypass_data_op2),
         .int_assert_i           (int_assert_i),
         .mul_stall_flag_o       (mul_stall_flag),
         .reg_wdata_o            (mul_reg_wdata),

@@ -111,7 +111,6 @@ module core_top (
     wire [`REG_ADDR_WIDTH-1:0] idu_reg1_raddr_o;
     wire [`REG_ADDR_WIDTH-1:0] idu_reg2_raddr_o;
     wire idu_csr_we_o;
-    wire [`BUS_ADDR_WIDTH-1:0] idu_csr_waddr_o;
     wire [`REG_DATA_WIDTH-1:0] idu_csr_rdata_o;
     wire [`REG_DATA_WIDTH-1:0] idu_dec_imm_o;
     wire [`DECINFO_WIDTH-1:0] idu_dec_info_bus_o;
@@ -235,14 +234,10 @@ module core_top (
     wire [`REG_DATA_WIDTH-1:0] dispatch_alu_op2;
     wire dispatch_req_alu;
     wire [`ALU_OP_WIDTH-1:0] dispatch_alu_op_info;
-    wire dispatch_alu_pass_op1;  // ALU旁路信号
-    wire dispatch_alu_pass_op2;  // ALU旁路信号
-    wire dispatch_alu_bypass_bank_op1;
-    wire dispatch_alu_bypass_bank_op2;
-    wire dispatch_lsu_bypass_op1;
-    wire dispatch_lsu_bypass_op2;
-    wire dispatch_lsu_bypass_bank_op1;
-    wire dispatch_lsu_bypass_bank_op2;
+    wire [`BYPASS_SRC_WIDTH-1:0] dispatch_bypass_src_op1;
+    wire [`BYPASS_SRC_WIDTH-1:0] dispatch_bypass_src_op2;
+    wire dispatch_bypass_bank_op1;
+    wire dispatch_bypass_bank_op2;
     wire dispatch_alu_result_bank;
     wire exu_alu_bypass_bank_o;
     wire exu_lsu_bypass_bank_o;
@@ -258,9 +253,6 @@ module core_top (
     wire dispatch_bjp_op_bgeu;
     wire dispatch_bjp_op_jalr;
     wire [`INST_ADDR_WIDTH-1:0] dispatch_bjp_adder_result;
-    wire [`INST_ADDR_WIDTH-1:0] dispatch_bjp_next_pc;
-    wire dispatch_bjp_pass_op1;
-    wire dispatch_bjp_pass_op2;
 
     // dispatch to MUL
     wire dispatch_req_mul;
@@ -271,12 +263,6 @@ module core_top (
     wire dispatch_mul_op_mulhsu;
     wire dispatch_mul_op_mulhu;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_mul_commit_id;
-    wire dispatch_mul_pass_op1;  // MUL旁路信号
-    wire dispatch_mul_pass_op2;  // MUL旁路信号
-    wire dispatch_mul_bypass_op1;
-    wire dispatch_mul_bypass_op2;
-    wire dispatch_mul_bypass_bank_op1;
-    wire dispatch_mul_bypass_bank_op2;
 
     // dispatch to DIV
     wire dispatch_req_div;
@@ -291,19 +277,18 @@ module core_top (
     // dispatch to CSR
     wire dispatch_req_csr;
     wire [`REG_DATA_WIDTH-1:0] dispatch_csr_op1;
-    wire [`BUS_ADDR_WIDTH-1:0] dispatch_csr_addr;
     wire dispatch_csr_csrrw;
     wire dispatch_csr_csrrs;
     wire dispatch_csr_csrrc;
-    wire [`BUS_ADDR_WIDTH-1:0] idu_csr_raddr_o;
     wire dispatch_reg_we_o;
     wire [`REG_ADDR_WIDTH-1:0] dispatch_reg_waddr_o;
     wire dispatch_csr_we_o;
-    wire [`BUS_ADDR_WIDTH-1:0] dispatch_csr_waddr_o;
-    wire [`BUS_ADDR_WIDTH-1:0] dispatch_csr_raddr_o;
-    wire [`REG_DATA_WIDTH-1:0] dispatch_dec_imm_o;
     wire [`INST_ADDR_WIDTH-1:0] dispatch_inst_addr_o;
     wire [`INST_DATA_WIDTH-1:0] dispatch_inst_o;  // 指令内容输出
+    wire [`BUS_ADDR_WIDTH-1:0] dispatch_inst_csr_addr =
+        {{(`BUS_ADDR_WIDTH-`CSR_ADDR_WIDTH){1'b0}}, dispatch_inst_o[31:20]};
+    wire [`REG_DATA_WIDTH-1:0] dispatch_bru_imm =
+        {{(`REG_DATA_WIDTH-12){dispatch_inst_o[31]}}, dispatch_inst_o[31:20]};
 
     // dispatch to MEM
     wire dispatch_req_mem;
@@ -326,7 +311,6 @@ module core_top (
     wire [(`BUS_DATA_WIDTH/8)-1:0] dispatch_mem_wmask;
     wire dispatch_mem_misaligned_load;
     wire dispatch_mem_misaligned_store;
-    wire dispatch_mem_pass_op2;
 
     // dispatch to SYS
     wire dispatch_sys_op_nop;
@@ -338,8 +322,6 @@ module core_top (
 
     wire [`REG_DATA_WIDTH-1:0] dispatch_rs1_rdata;
     wire [`REG_DATA_WIDTH-1:0] dispatch_rs2_rdata;
-    wire [`COMMIT_ID_WIDTH-1:0] dispatch_rs1_dep_id;
-    wire [`COMMIT_ID_WIDTH-1:0] dispatch_rs2_dep_id;
 
     // 给dispatch和HDU的译码信息
     wire dis_is_pred_branch_o;
@@ -419,12 +401,12 @@ module core_top (
         .rdata2_o(regs_rdata2_o)
     );
 
-    // csr模块例化 - 修改为从dispatch pipe获取CSR地址
+    // csr模块例化 - CSR读地址复用dispatch pipe的CSR执行地址
     csr u_csr (
         .clk              (clk),
         .rst_n            (rst_n),
         .we_i             (wbu_csr_we_o),
-        .raddr_i          (dispatch_csr_raddr_o),
+        .raddr_i          (dispatch_inst_csr_addr),
         .waddr_i          (wbu_csr_waddr_o),
         .data_i           (wbu_csr_wdata_o),
         .inst_valid_i     (inst_exu_valid),
@@ -452,14 +434,12 @@ module core_top (
         .pred_target_i   (if_pred_target_o),
         .inst_valid_i    (if_inst_valid_o),      // 添加指令有效信号输入
 
-        .csr_raddr_o     (idu_csr_raddr_o),
         .inst_addr_o     (idu_inst_addr_o),
         .reg_we_o        (idu_reg_we_o),
         .reg_waddr_o     (idu_reg_waddr_o),
         .reg1_raddr_o    (idu_reg1_raddr_o),
         .reg2_raddr_o    (idu_reg2_raddr_o),
         .csr_we_o        (idu_csr_we_o),
-        .csr_waddr_o     (idu_csr_waddr_o),
         .dec_imm_o       (idu_dec_imm_o),
         .dec_info_bus_o  (idu_dec_info_bus_o),
         .is_pred_branch_o(idu_is_pred_branch_o),  // 连接预测分支信号输出
@@ -505,8 +485,6 @@ module core_top (
 
         // 从IDU接收CSR信号
         .csr_we_i   (idu_csr_we_o),
-        .csr_waddr_i(idu_csr_waddr_o),
-        .csr_raddr_i(idu_csr_raddr_o),
 
         .ex_info_bus_i(idu_ex_info_bus_o),  // 连接IDU ex_info_bus到dispatch
 
@@ -546,33 +524,20 @@ module core_top (
         .pipe_reg_we_o      (dispatch_reg_we_o),
         .pipe_reg_waddr_o   (dispatch_reg_waddr_o),
         .pipe_csr_we_o      (dispatch_csr_we_o),
-        .pipe_csr_waddr_o   (dispatch_csr_waddr_o),
-        .pipe_csr_raddr_o   (dispatch_csr_raddr_o),
-        .pipe_dec_imm_o     (dispatch_dec_imm_o),
         .pipe_inst_addr_o   (dispatch_inst_addr_o),
         .pipe_inst_o        (dispatch_inst_o),
         .pipe_rs1_rdata_o   (dispatch_rs1_rdata),
         .pipe_rs2_rdata_o   (dispatch_rs2_rdata),
-        .pipe_rs1_dep_id_o   (dispatch_rs1_dep_id),
-        .pipe_rs2_dep_id_o   (dispatch_rs2_dep_id),
 
         // 分发到各功能单元的信号
         .req_alu_o     (dispatch_req_alu),
         .alu_op1_o     (dispatch_alu_op1),
         .alu_op2_o     (dispatch_alu_op2),
         .alu_op_info_o (dispatch_alu_op_info),
-        .alu_pass_op1_o(dispatch_alu_pass_op1),  // ALU旁路信号
-        .alu_pass_op2_o(dispatch_alu_pass_op2),  // ALU旁路信号
-        .alu_bypass_bank_op1_o(dispatch_alu_bypass_bank_op1),
-        .alu_bypass_bank_op2_o(dispatch_alu_bypass_bank_op2),
-        .lsu_bypass_op1_o(dispatch_lsu_bypass_op1),
-        .lsu_bypass_op2_o(dispatch_lsu_bypass_op2),
-        .lsu_bypass_bank_op1_o(dispatch_lsu_bypass_bank_op1),
-        .lsu_bypass_bank_op2_o(dispatch_lsu_bypass_bank_op2),
-        .mul_bypass_op1_o(dispatch_mul_bypass_op1),
-        .mul_bypass_op2_o(dispatch_mul_bypass_op2),
-        .mul_bypass_bank_op1_o(dispatch_mul_bypass_bank_op1),
-        .mul_bypass_bank_op2_o(dispatch_mul_bypass_bank_op2),
+        .bypass_src_op1_o(dispatch_bypass_src_op1),
+        .bypass_src_op2_o(dispatch_bypass_src_op2),
+        .bypass_bank_op1_o(dispatch_bypass_bank_op1),
+        .bypass_bank_op2_o(dispatch_bypass_bank_op2),
         .alu_result_bank_o(dispatch_alu_result_bank),
 
         .req_bjp_o            (dispatch_req_bjp),
@@ -585,9 +550,6 @@ module core_top (
         .bjp_op_bgeu_o        (dispatch_bjp_op_bgeu),
         .bjp_op_jalr_o        (dispatch_bjp_op_jalr),
         .bjp_adder_result_o   (dispatch_bjp_adder_result),
-        .bjp_next_pc_o        (dispatch_bjp_next_pc),
-        .bjp_pass_op1_o       (dispatch_bjp_pass_op1),
-        .bjp_pass_op2_o       (dispatch_bjp_pass_op2),
 
         .req_mul_o      (dispatch_req_mul),
         .mul_op1_o      (dispatch_mul_op1),
@@ -596,8 +558,6 @@ module core_top (
         .mul_op_mulh_o  (dispatch_mul_op_mulh),
         .mul_op_mulhsu_o(dispatch_mul_op_mulhsu),
         .mul_op_mulhu_o (dispatch_mul_op_mulhu),
-        .mul_pass_op1_o (dispatch_mul_pass_op1),   // MUL旁路信号
-        .mul_pass_op2_o (dispatch_mul_pass_op2),   // MUL旁路信号
         .req_div_o      (dispatch_req_div),
         .div_op1_o      (dispatch_div_op1),
         .div_op2_o      (dispatch_div_op2),
@@ -605,14 +565,11 @@ module core_top (
         .div_op_divu_o  (dispatch_div_op_divu),
         .div_op_rem_o   (dispatch_div_op_rem),
         .div_op_remu_o  (dispatch_div_op_remu),
-        .div_pass_op1_o (),   // DIV不使用旁路
-        .div_pass_op2_o (),   // DIV不使用旁路
         .mul_commit_id_o(dispatch_mul_commit_id),
         .div_commit_id_o(dispatch_div_commit_id),
 
         .req_csr_o     (dispatch_req_csr),
         .csr_op1_o     (dispatch_csr_op1),
-        .csr_addr_o    (dispatch_csr_addr),
         .csr_csrrw_o   (dispatch_csr_csrrw),
         .csr_csrrs_o   (dispatch_csr_csrrs),
         .csr_csrrc_o   (dispatch_csr_csrrc),
@@ -636,7 +593,6 @@ module core_top (
         .mem_wmask_o       (dispatch_mem_wmask),
         .mem_misaligned_load_o(dispatch_mem_misaligned_load),
         .mem_misaligned_store_o(dispatch_mem_misaligned_store),
-        .mem_pass_op2_o    (dispatch_mem_pass_op2),
         .sys_op_nop_o      (dispatch_sys_op_nop),
         .sys_op_mret_o     (dispatch_sys_op_mret),
         .sys_op_ecall_o    (dispatch_sys_op_ecall),
@@ -658,9 +614,9 @@ module core_top (
         .reg_we_i(dispatch_reg_we_o),  // 修改为从dispatch pipe获取寄存器写使能
         .reg_waddr_i(dispatch_reg_waddr_o),  // 修改为从dispatch pipe获取寄存器写地址
         .csr_we_i(dispatch_csr_we_o),  // 修改为从dispatch pipe获取CSR写使能
-        .csr_waddr_i(dispatch_csr_waddr_o),  // 修改为从dispatch pipe获取CSR写地址
+        .csr_waddr_i(dispatch_inst_csr_addr),  // CSR地址来自已寄存的指令字段
         .csr_rdata_i(csr_data_o),
-        .dec_imm_i(dispatch_dec_imm_o),  // 修改为从dispatch pipe获取立即数
+        .dec_imm_i(dispatch_bru_imm),
         .int_assert_i(clint_int_assert_i),
         .int_jump_i(clint_int_jump_i),  // 添加中断跳转信号输入
         .int_addr_i(clint_int_addr_i),
@@ -679,9 +635,6 @@ module core_top (
 
         .reg1_rdata_i(dispatch_rs1_rdata),
         .reg2_rdata_i(dispatch_rs2_rdata),
-        .rs1_dep_id_i(dispatch_rs1_dep_id),
-        .rs2_dep_id_i(dispatch_rs2_dep_id),
-
         .hazard_stall_i(dispatch_stall_flag_o),
 
         // 从dispatch获取的信号
@@ -689,18 +642,10 @@ module core_top (
         .alu_op1_i     (dispatch_alu_op1),
         .alu_op2_i     (dispatch_alu_op2),
         .alu_op_info_i (dispatch_alu_op_info),
-        .alu_pass_op1_i(dispatch_alu_pass_op1),  // ALU旁路信号
-        .alu_pass_op2_i(dispatch_alu_pass_op2),  // ALU旁路信号
-        .alu_bypass_bank_op1_i(dispatch_alu_bypass_bank_op1),
-        .alu_bypass_bank_op2_i(dispatch_alu_bypass_bank_op2),
-        .lsu_bypass_op1_i(dispatch_lsu_bypass_op1),
-        .lsu_bypass_op2_i(dispatch_lsu_bypass_op2),
-        .lsu_bypass_bank_op1_i(dispatch_lsu_bypass_bank_op1),
-        .lsu_bypass_bank_op2_i(dispatch_lsu_bypass_bank_op2),
-        .mul_bypass_op1_i(dispatch_mul_bypass_op1),
-        .mul_bypass_op2_i(dispatch_mul_bypass_op2),
-        .mul_bypass_bank_op1_i(dispatch_mul_bypass_bank_op1),
-        .mul_bypass_bank_op2_i(dispatch_mul_bypass_bank_op2),
+        .bypass_src_op1_i(dispatch_bypass_src_op1),
+        .bypass_src_op2_i(dispatch_bypass_src_op2),
+        .bypass_bank_op1_i(dispatch_bypass_bank_op1),
+        .bypass_bank_op2_i(dispatch_bypass_bank_op2),
         .alu_result_bank_i(dispatch_alu_result_bank),
 
         .req_bjp_i            (dispatch_req_bjp),
@@ -713,9 +658,6 @@ module core_top (
         .bjp_op_bgeu_i        (dispatch_bjp_op_bgeu),
         .bjp_op_jalr_i        (dispatch_bjp_op_jalr),
         .bjp_adder_result_i   (dispatch_bjp_adder_result),
-        .bjp_next_pc_i        (dispatch_bjp_next_pc),
-        .bjp_pass_op1_i       (dispatch_bjp_pass_op1),
-        .bjp_pass_op2_i       (dispatch_bjp_pass_op2),
 
         .req_mul_i      (dispatch_req_mul),
         .mul_op1_i      (dispatch_mul_op1),
@@ -731,14 +673,11 @@ module core_top (
         .div_op_divu_i  (dispatch_div_op_divu),
         .div_op_rem_i   (dispatch_div_op_rem),
         .div_op_remu_i  (dispatch_div_op_remu),
-        .mul_pass_op1_i (dispatch_mul_pass_op1),   // MUL旁路信号
-        .mul_pass_op2_i (dispatch_mul_pass_op2),   // MUL旁路信号
         .mul_commit_id_i(dispatch_mul_commit_id),
         .div_commit_id_i(dispatch_div_commit_id),
 
         .req_csr_i     (dispatch_req_csr),
         .csr_op1_i     (dispatch_csr_op1),
-        .csr_addr_i    (dispatch_csr_addr),
         .csr_csrrw_i   (dispatch_csr_csrrw),
         .csr_csrrs_i   (dispatch_csr_csrrs),
         .csr_csrrc_i   (dispatch_csr_csrrc),
@@ -762,7 +701,6 @@ module core_top (
         .mem_wmask_i    (dispatch_mem_wmask),
         .mem_misaligned_load_i(dispatch_mem_misaligned_load),
         .mem_misaligned_store_i(dispatch_mem_misaligned_store),
-        .mem_pass_op2_i (dispatch_mem_pass_op2),
 
         .sys_op_nop_i   (dispatch_sys_op_nop),
         .sys_op_mret_i  (dispatch_sys_op_mret),

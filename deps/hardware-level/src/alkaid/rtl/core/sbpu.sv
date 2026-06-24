@@ -53,21 +53,16 @@ module sbpu (
     localparam int BHT_ENTRIES = 32;
     localparam int BHT_INDEX_WIDTH = 5;
     localparam bit ENABLE_LOOP_PRED = 1'b1;
-    localparam int LOOP_ENTRIES = 16;
-    localparam int LOOP_INDEX_WIDTH = 4;
+    localparam int LOOP_ENTRIES = 4;
+    localparam int LOOP_INDEX_WIDTH = 2;
     localparam int LOOP_TAG_WIDTH = 10;
     localparam int LOOP_COUNT_WIDTH = 5;
-    localparam bit ENABLE_CORR_PRED = 1'b1;
-    localparam int CORR_HISTORY_ENTRIES = 32;
-    localparam int CORR_HISTORY_INDEX_WIDTH = 5;
-    localparam int CORR_PHT_ENTRIES = 128;
-    localparam int CORR_PHT_INDEX_WIDTH = 7;
-    localparam int JALR_ENTRIES = 8;
-    localparam int JALR_INDEX_WIDTH = 3;
+    localparam int JALR_ENTRIES = 4;
+    localparam int JALR_INDEX_WIDTH = 2;
     localparam int JALR_TAG_WIDTH = `INST_ADDR_WIDTH - 2 - JALR_INDEX_WIDTH;
-    localparam int RAS_DEPTH = 4;
-    localparam int RAS_INDEX_WIDTH = 2;
-    localparam int RAS_PTR_WIDTH = 3;
+    localparam int RAS_DEPTH = 2;
+    localparam int RAS_INDEX_WIDTH = 1;
+    localparam int RAS_PTR_WIDTH = 2;
 
     (* ram_style = "distributed" *) reg [1:0] bht_ctr [0:BHT_ENTRIES-1];
     reg loop_valid [0:LOOP_ENTRIES-1];
@@ -75,9 +70,6 @@ module sbpu (
     reg [LOOP_COUNT_WIDTH-1:0] loop_trip [0:LOOP_ENTRIES-1];
     reg [LOOP_COUNT_WIDTH-1:0] loop_iter [0:LOOP_ENTRIES-1];
     reg [1:0] loop_conf [0:LOOP_ENTRIES-1];
-    reg corr_hist [0:CORR_HISTORY_ENTRIES-1];
-    (* ram_style = "distributed" *) reg [1:0] corr_ctr [0:CORR_PHT_ENTRIES-1];
-    reg [1:0] corr_sel [0:CORR_HISTORY_ENTRIES-1];
     reg jalr_valid [0:JALR_ENTRIES-1];
     reg [JALR_TAG_WIDTH-1:0] jalr_tag [0:JALR_ENTRIES-1];
     reg [`INST_ADDR_WIDTH-1:0] jalr_target [0:JALR_ENTRIES-1];
@@ -92,19 +84,6 @@ module sbpu (
     wire [LOOP_INDEX_WIDTH-1:0] loop_update_index = bp_update_pc_i[2+:LOOP_INDEX_WIDTH];
     wire [LOOP_TAG_WIDTH-1:0] loop_pred_tag = pc_i[6+:LOOP_TAG_WIDTH];
     wire [LOOP_TAG_WIDTH-1:0] loop_update_tag = bp_update_pc_i[6+:LOOP_TAG_WIDTH];
-    wire [CORR_HISTORY_INDEX_WIDTH-1:0] corr_pred_hist_index =
-        pc_i[2+:CORR_HISTORY_INDEX_WIDTH] ^ pc_i[11+:CORR_HISTORY_INDEX_WIDTH];
-    wire [CORR_HISTORY_INDEX_WIDTH-1:0] corr_update_hist_index =
-        bp_update_pc_i[2+:CORR_HISTORY_INDEX_WIDTH] ^
-        bp_update_pc_i[11+:CORR_HISTORY_INDEX_WIDTH];
-    wire [CORR_PHT_INDEX_WIDTH-1:0] corr_pred_index =
-        (pc_i[2+:CORR_PHT_INDEX_WIDTH] ^ pc_i[11+:CORR_PHT_INDEX_WIDTH]) ^
-        {{(CORR_PHT_INDEX_WIDTH-1){1'b0}}, corr_hist[corr_pred_hist_index]};
-    wire [CORR_PHT_INDEX_WIDTH-1:0] corr_update_index =
-        (bp_update_pc_i[2+:CORR_PHT_INDEX_WIDTH] ^
-         bp_update_pc_i[11+:CORR_PHT_INDEX_WIDTH]) ^
-        {{(CORR_PHT_INDEX_WIDTH-1){1'b0}},
-         corr_hist[corr_update_hist_index]};
     wire [JALR_INDEX_WIDTH-1:0] jalr_pred_index = pc_i[2+:JALR_INDEX_WIDTH];
     wire [JALR_INDEX_WIDTH-1:0] jalr_update_index =
         jalr_update_pc_i[2+:JALR_INDEX_WIDTH];
@@ -124,13 +103,6 @@ module sbpu (
             loop_trip[bht_i] = {LOOP_COUNT_WIDTH{1'b0}};
             loop_iter[bht_i] = {LOOP_COUNT_WIDTH{1'b0}};
             loop_conf[bht_i] = 2'b00;
-        end
-        for (bht_i = 0; bht_i < CORR_HISTORY_ENTRIES; bht_i = bht_i + 1) begin
-            corr_hist[bht_i] = 1'b0;
-            corr_sel[bht_i] = 2'b01;
-        end
-        for (bht_i = 0; bht_i < CORR_PHT_ENTRIES; bht_i = bht_i + 1) begin
-            corr_ctr[bht_i] = 2'b10;
         end
         for (bht_i = 0; bht_i < JALR_ENTRIES; bht_i = bht_i + 1) begin
             jalr_valid[bht_i] = 1'b0;
@@ -163,7 +135,7 @@ module sbpu (
     wire ras_nonempty = (ras_sp != {RAS_PTR_WIDTH{1'b0}});
     wire ras_full = (ras_sp == RAS_PTR_WIDTH'(RAS_DEPTH));
     wire [RAS_INDEX_WIDTH-1:0] ras_top_index =
-        ras_sp[RAS_INDEX_WIDTH-1:0] - {{(RAS_INDEX_WIDTH-1){1'b0}}, 1'b1};
+        ras_sp[RAS_INDEX_WIDTH-1:0] - RAS_INDEX_WIDTH'(1);
     wire [RAS_INDEX_WIDTH-1:0] ras_push_index =
         ras_full ? RAS_INDEX_WIDTH'(RAS_DEPTH - 1) :
                    ras_sp[RAS_INDEX_WIDTH-1:0];
@@ -203,33 +175,12 @@ module sbpu (
         (loop_trip[loop_pred_index] - {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
     wire loop_pred_branch = !loop_pred_last_iter;
     wire base_pred_branch = loop_pred_ready ? loop_pred_branch : agree_pred_branch;
-    wire corr_agree_pred_branch =
-        corr_ctr[corr_pred_index][1] ? static_pred_branch : !static_pred_branch;
-    wire corr_pred_select =
-        ENABLE_CORR_PRED && corr_sel[corr_pred_hist_index][1];
-    wire cond_pred_branch =
-        corr_pred_select ? corr_agree_pred_branch : base_pred_branch;
+    wire cond_pred_branch = base_pred_branch;
     wire update_agree = (bp_update_taken_i == bp_update_static_taken_i);
     wire update_backward = bp_update_backward_i;
     wire loop_update_hit =
         loop_valid[loop_update_index] &&
         (loop_tag[loop_update_index] == loop_update_tag);
-    wire loop_update_ready =
-        loop_update_hit &&
-        (loop_conf[loop_update_index] != 2'b00) &&
-        (loop_trip[loop_update_index] != {LOOP_COUNT_WIDTH{1'b0}});
-    wire loop_update_last_iter =
-        loop_iter[loop_update_index] ==
-        (loop_trip[loop_update_index] - {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
-    wire loop_update_pred_branch = !loop_update_last_iter;
-    wire bht_update_pred_branch =
-        bht_ctr[update_index][1] ? bp_update_static_taken_i :
-        !bp_update_static_taken_i;
-    wire base_update_pred_branch =
-        loop_update_ready ? loop_update_pred_branch : bht_update_pred_branch;
-    wire corr_update_pred_branch =
-        corr_ctr[corr_update_index][1] ? bp_update_static_taken_i :
-        !bp_update_static_taken_i;
     wire loop_iter_sat = &loop_iter[loop_update_index];
     wire [LOOP_COUNT_WIDTH-1:0] loop_observed_trip =
         loop_iter_sat ? {LOOP_COUNT_WIDTH{1'b1}} :
@@ -248,30 +199,6 @@ module sbpu (
             end
         end
         if (rst_n && bp_update_valid_i) begin
-            if (ENABLE_CORR_PRED) begin
-                if (corr_update_pred_branch != base_update_pred_branch) begin
-                    if (corr_update_pred_branch == bp_update_taken_i) begin
-                        if (corr_sel[corr_update_hist_index] != 2'b11) begin
-                            corr_sel[corr_update_hist_index] <=
-                                corr_sel[corr_update_hist_index] + 2'b01;
-                        end
-                    end else if (base_update_pred_branch == bp_update_taken_i) begin
-                        if (corr_sel[corr_update_hist_index] != 2'b00) begin
-                            corr_sel[corr_update_hist_index] <=
-                                corr_sel[corr_update_hist_index] - 2'b01;
-                        end
-                    end
-                end
-
-                case (corr_ctr[corr_update_index])
-                    2'b00: corr_ctr[corr_update_index] <= update_agree ? 2'b01 : 2'b00;
-                    2'b01: corr_ctr[corr_update_index] <= update_agree ? 2'b10 : 2'b00;
-                    2'b10: corr_ctr[corr_update_index] <= update_agree ? 2'b11 : 2'b01;
-                    default: corr_ctr[corr_update_index] <= update_agree ? 2'b11 : 2'b10;
-                endcase
-                corr_hist[corr_update_hist_index] <= bp_update_taken_i;
-            end
-
             case (bht_ctr[update_index])
                 2'b00: bht_ctr[update_index] <= update_agree ? 2'b01 : 2'b00;
                 2'b01: bht_ctr[update_index] <= update_agree ? 2'b10 : 2'b00;

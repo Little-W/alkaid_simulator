@@ -28,9 +28,6 @@ module agu (
     input  wire        op_mem,
     input  wire [`DECINFO_WIDTH-1:0] mem_info,
     input  wire [`BUS_ADDR_WIDTH-1:0] mem_addr_i,
-    input  wire [`REG_DATA_WIDTH-1:0] rs2_rdata_i,
-    input  wire [`REG_DATA_WIDTH-1:0] alu_result_bypass_i,
-    input  wire        mem_pass_op2_i,
     output wire        mem_op_lb_o,
     output wire        mem_op_lh_o,
     output wire        mem_op_lw_o,
@@ -42,7 +39,6 @@ module agu (
     output wire        mem_op_store_o,
     output wire [`BUS_ADDR_WIDTH-1:0] mem_addr_o,
     output wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_o,
-    output wire [`REG_DATA_WIDTH-1:0] mem_wdata_o,
     output wire        misaligned_load_o,
     output wire        misaligned_store_o
 );
@@ -73,123 +69,39 @@ module agu (
     assign mem_op_load_o  = mem_info[`DECINFO_MEM_OP_LOAD];
     assign mem_op_store_o = mem_info[`DECINFO_MEM_OP_STORE];
 
-    wire [`REG_DATA_WIDTH-1:0] rs2_rdata =
-        mem_pass_op2_i ? alu_result_bypass_i : rs2_rdata_i;
-
     wire [`BUS_ADDR_WIDTH-1:0] mem_addr = mem_addr_i;
     wire [BUS_BYTE_IDX_WIDTH-1:0] mem_addr_index = mem_addr[BUS_BYTE_IDX_WIDTH-1:0];
     wire        valid_op = op_mem;
 
-    // 存储操作的掩码和数据计算
-    logic [(`BUS_DATA_WIDTH/8)-1:0] sb_mask;
-    logic [(`BUS_DATA_WIDTH/8)-1:0] sh_mask;
-    logic [(`BUS_DATA_WIDTH/8)-1:0] sw_mask;
-    logic [(`BUS_DATA_WIDTH/8)-1:0] sd_mask;
+    // 存储掩码是低位地址选择后的基础宽度左移，未对齐访问仍由
+    // misaligned_* 信号报告，掩码保持截断后的自然结果。
+    wire [(`BUS_DATA_WIDTH/8)-1:0] sb_mask;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] sh_mask;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] sw_mask;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] sd_mask;
 
     generate
         if (`IS_RV64) begin : gen_rv64_store_masks
-            always_comb begin
-                sd_mask = 8'b1111_1111;
-
-                unique case (mem_addr_index)
-                    3'd0: begin
-                        sb_mask = 8'b0000_0001;
-                        sh_mask = 8'b0000_0011;
-                        sw_mask = 8'b0000_1111;
-                    end
-                    3'd1: begin
-                        sb_mask = 8'b0000_0010;
-                        sh_mask = 8'b0000_0110;
-                        sw_mask = 8'b0001_1110;
-                    end
-                    3'd2: begin
-                        sb_mask = 8'b0000_0100;
-                        sh_mask = 8'b0000_1100;
-                        sw_mask = 8'b0011_1100;
-                    end
-                    3'd3: begin
-                        sb_mask = 8'b0000_1000;
-                        sh_mask = 8'b0001_1000;
-                        sw_mask = 8'b0111_1000;
-                    end
-                    3'd4: begin
-                        sb_mask = 8'b0001_0000;
-                        sh_mask = 8'b0011_0000;
-                        sw_mask = 8'b1111_0000;
-                    end
-                    3'd5: begin
-                        sb_mask = 8'b0010_0000;
-                        sh_mask = 8'b0110_0000;
-                        sw_mask = 8'b1110_0000;
-                    end
-                    3'd6: begin
-                        sb_mask = 8'b0100_0000;
-                        sh_mask = 8'b1100_0000;
-                        sw_mask = 8'b1100_0000;
-                    end
-                    3'd7: begin
-                        sb_mask = 8'b1000_0000;
-                        sh_mask = 8'b1000_0000;
-                        sw_mask = 8'b1000_0000;
-                    end
-                    default: begin
-                        sb_mask = 8'b0000_0000;
-                        sh_mask = 8'b0000_0000;
-                        sw_mask = 8'b0000_0000;
-                    end
-                endcase
-            end
+            assign sb_mask = 8'b0000_0001 << mem_addr_index;
+            assign sh_mask = 8'b0000_0011 << mem_addr_index;
+            assign sw_mask = 8'b0000_1111 << mem_addr_index;
+            assign sd_mask = 8'b1111_1111;
         end else begin : gen_rv32_store_masks
-            always_comb begin
-                sw_mask = 4'b1111;
-                sd_mask = 4'b0000;
-
-                unique case (mem_addr_index)
-                    2'd0: begin
-                        sb_mask = 4'b0001;
-                        sh_mask = 4'b0011;
-                    end
-                    2'd1: begin
-                        sb_mask = 4'b0010;
-                        sh_mask = 4'b0110;
-                    end
-                    2'd2: begin
-                        sb_mask = 4'b0100;
-                        sh_mask = 4'b1100;
-                    end
-                    2'd3: begin
-                        sb_mask = 4'b1000;
-                        sh_mask = 4'b1000;
-                    end
-                    default: begin
-                        sb_mask = 4'b0000;
-                        sh_mask = 4'b0000;
-                    end
-                endcase
-            end
+            assign sb_mask = 4'b0001 << mem_addr_index;
+            assign sh_mask = 4'b0011 << mem_addr_index;
+            assign sw_mask = 4'b1111;
+            assign sd_mask = 4'b0000;
         end
     endgenerate
 
-    wire [`REG_DATA_WIDTH-1:0] sb_data = {BUS_BYTES{rs2_rdata[7:0]}};
-    wire [`REG_DATA_WIDTH-1:0] sh_data = {(BUS_BYTES/2){rs2_rdata[15:0]}};
-    wire [`REG_DATA_WIDTH-1:0] sw_data = {(BUS_BYTES/4){rs2_rdata[31:0]}};
-    wire [`REG_DATA_WIDTH-1:0] sd_data =
-        `IS_RV64 ? rs2_rdata : {`REG_DATA_WIDTH{1'b0}};
-
     wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask;
-    wire [`REG_DATA_WIDTH-1:0] mem_wdata;
     assign mem_wmask = ({BUS_BYTES{valid_op & mem_op_sb}} & sb_mask) |
                        ({BUS_BYTES{valid_op & mem_op_sh}} & sh_mask) |
                        ({BUS_BYTES{valid_op & mem_op_sw}} & sw_mask) |
                        ({BUS_BYTES{valid_op & mem_op_sd}} & sd_mask);
-    assign mem_wdata = ({`REG_DATA_WIDTH{valid_op & mem_op_sb}} & sb_data) |
-                       ({`REG_DATA_WIDTH{valid_op & mem_op_sh}} & sh_data) |
-                       ({`REG_DATA_WIDTH{valid_op & mem_op_sw}} & sw_data) |
-                       ({`REG_DATA_WIDTH{valid_op & mem_op_sd}} & sd_data);
 
     assign mem_addr_o = mem_addr;
     assign mem_wmask_o = mem_wmask;
-    assign mem_wdata_o = mem_wdata;
 
     // 地址对齐检测逻辑
     assign misaligned_load_o  = mem_op_load_o  & (
