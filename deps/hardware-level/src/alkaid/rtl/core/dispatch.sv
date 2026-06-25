@@ -97,7 +97,6 @@ module dispatch (
     output wire                        pipe_csr_we_o,
     // 寄存rs1/rs2数据
     output wire [ `REG_DATA_WIDTH-1:0] pipe_rs1_rdata_o,
-    output wire [ `REG_DATA_WIDTH-1:0] pipe_rs2_rdata_o,
 
     // dispatch to ALU
     output wire                     req_alu_o,
@@ -279,6 +278,8 @@ module dispatch (
     wire current_bjp_jalr = current_is_bjp_inst && dec_info_bus_i[`DECINFO_BJP_OP1RS1];
     wire current_bjp_cond_compare =
         current_is_bjp_inst && !current_bjp_jalr && !dec_info_bus_i[`DECINFO_BJP_JUMP];
+    wire current_bjp_backward =
+        current_bjp_cond_compare && dec_imm_i[`REG_DATA_WIDTH-1];
     wire current_is_barrier = (current_grp == `DECINFO_GRP_BJP) ||
                               (current_grp == `DECINFO_GRP_CSR) ||
                               (current_grp == `DECINFO_GRP_SYS) ||
@@ -338,16 +339,6 @@ module dispatch (
         wait_rs1_alu_bypass_allowed && wait_rs1_alu_bypass_now;
     wire wait_rs2_alu_issue_bypass_now =
         wait_rs2_alu_bypass_allowed && wait_rs2_alu_bypass_now;
-    wire wait_rs1_mul_bypass_now = wait_valid && !wait_rs1_ready &&
-                                    exu_mul_bypass_valid_timing &&
-                                    (wait_rs1_dep_id == exu_mul_bypass_commit_id_i);
-    wire wait_rs2_mul_bypass_now = wait_valid && !wait_rs2_ready &&
-                                    exu_mul_bypass_valid_timing &&
-                                    (wait_rs2_dep_id == exu_mul_bypass_commit_id_i);
-    wire wait_rs1_mul_issue_bypass_now =
-        wait_rs1_mul_bypass_allowed && wait_rs1_mul_bypass_now;
-    wire wait_rs2_mul_issue_bypass_now =
-        wait_rs2_mul_bypass_allowed && wait_rs2_mul_bypass_now;
     wire wait_rs1_lsu_bypass_now = wait_valid && !wait_rs1_ready &&
                                     exu_lsu_bypass_valid_timing &&
                                     (wait_rs1_dep_id == exu_lsu_bypass_commit_id_i);
@@ -358,6 +349,16 @@ module dispatch (
         wait_rs1_lsu_bypass_allowed && wait_rs1_lsu_bypass_now;
     wire wait_rs2_lsu_issue_bypass_now =
         wait_rs2_lsu_bypass_allowed && wait_rs2_lsu_bypass_now;
+    wire wait_rs1_mul_bypass_now = wait_valid && !wait_rs1_ready &&
+                                    exu_mul_bypass_valid_timing &&
+                                    (wait_rs1_dep_id == exu_mul_bypass_commit_id_i);
+    wire wait_rs2_mul_bypass_now = wait_valid && !wait_rs2_ready &&
+                                    exu_mul_bypass_valid_timing &&
+                                    (wait_rs2_dep_id == exu_mul_bypass_commit_id_i);
+    wire wait_rs1_mul_issue_bypass_now =
+        wait_rs1_mul_bypass_allowed && wait_rs1_mul_bypass_now;
+    wire wait_rs2_mul_issue_bypass_now =
+        wait_rs2_mul_bypass_allowed && wait_rs2_mul_bypass_now;
     wire [`BYPASS_SRC_WIDTH-1:0] wait_bypass_src_op1 = {
         wait_rs1_lsu_issue_bypass_now || wait_rs1_mul_issue_bypass_now,
         !wait_rs1_lsu_issue_bypass_now &&
@@ -420,6 +421,7 @@ module dispatch (
     wire wait_blocks_current_order = 1'b0;
     wire current_bjp_can_pass_wait =
         wait_valid && !wait_ready && current_bjp_cond_compare &&
+        !current_bjp_backward &&
         !current_dep_wait_queue && !current_waw_wait_queue;
     wire current_blocked_by_wait = wait_valid && !wait_ready &&
                                    (wait_blocks_current_order || current_is_barrier ||
@@ -938,7 +940,6 @@ module dispatch (
         .csr_we_o      (pipe_csr_we_o),
         // 寄存rs1/rs2数据
         .rs1_rdata_o   (pipe_rs1_rdata_o),
-        .rs2_rdata_o   (pipe_rs2_rdata_o),
 
         // ALU信号输出
         .req_alu_o     (req_alu_o),

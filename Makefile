@@ -27,12 +27,12 @@ VIVADO_SYN_DIRECTIVE ?=
 VIVADO_SYN_RESOURCE_SHARING ?=
 VIVADO_SYN_NO_LC ?=
 VIVADO_MAX_THREADS ?= 2
-VIVADO_OPT_DIRECTIVE ?=
-VIVADO_PLACE_DIRECTIVE ?=
-VIVADO_PHYS_OPT_DIRECTIVE ?=
-VIVADO_ROUTE_DIRECTIVE ?=
-VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE ?=
-VIVADO_VERILOG_DEFINE ?=
+VIVADO_OPT_DIRECTIVE ?= ExploreArea
+VIVADO_PLACE_DIRECTIVE ?= ExtraTimingOpt
+VIVADO_PHYS_OPT_DIRECTIVE ?= AggressiveExplore
+VIVADO_ROUTE_DIRECTIVE ?= Explore
+VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE ?= AggressiveExplore
+VIVADO_VERILOG_DEFINE ?= XLEN=${XLEN} ENABLE_ZBA=${RV64_ENABLE_ZBA} ENABLE_ZBB=${RV64_ENABLE_ZBB} ENABLE_ZBS=${RV64_ENABLE_ZBS}
 ALIOTH_SOC_DIR ?= /home/etc/FPGA/jichuangsai/alioth_soc
 ALIOTH_SOC_XPR ?= ${ALIOTH_SOC_DIR}/rv_test.xpr
 ALIOTH_IP_REPO_DIR ?= /home/etc/FPGA/jichuangsai/ip_soc
@@ -54,12 +54,10 @@ alkaid:
 	rm -f ${BUILD_DIR}/Makefile; \
 	ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile; \
 	fi
-	@if [ ! -d ${BUILD_DIR}/${CORE}_tb/ ] ; \
-	then	\
-	mkdir -p ${BUILD_DIR}/${CORE}_tb/; \
-	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb; \
-	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator; \
-	fi
+	@mkdir -p ${BUILD_DIR}/${CORE}_tb/
+	@rm -rf ${BUILD_DIR}/${CORE}_tb/tb ${BUILD_DIR}/${CORE}_tb/tb_verilator
+	@cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb
+	@cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator
 	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON=${SIM_OPTIONS_COMMON} PC_WRITE_TOHOST=0 -C ${BUILD_DIR}
 
 alkaid_no_timeout:
@@ -69,14 +67,12 @@ alkaid_no_timeout:
 	rm -f ${BUILD_DIR}/Makefile; \
 	ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile; \
 	fi
-	@if [ ! -d ${BUILD_DIR}/${CORE}_tb/ ] ; \
-	then	\
-	mkdir -p ${BUILD_DIR}/${CORE}_tb/; \
-	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb; \
-	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator; \
-	echo "Inserting DISABLE_TIMEOUT macro into tb_top.sv"; \
-	sed -i '1i`define DISABLE_TIMEOUT' ${BUILD_DIR}/${CORE}_tb/tb_verilator/tb_top.sv; \
-	fi
+	@mkdir -p ${BUILD_DIR}/${CORE}_tb/
+	@rm -rf ${BUILD_DIR}/${CORE}_tb/tb ${BUILD_DIR}/${CORE}_tb/tb_verilator
+	@cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb
+	@cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator
+	@echo "Inserting DISABLE_TIMEOUT macro into tb_top.sv"
+	@sed -i '1i`define DISABLE_TIMEOUT' ${BUILD_DIR}/${CORE}_tb/tb_verilator/tb_top.sv
 	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON=${SIM_OPTIONS_COMMON} PC_WRITE_TOHOST=0 ENABLE_UART_SIM=1 -C ${BUILD_DIR}
 
 alkaid_test:
@@ -86,12 +82,10 @@ alkaid_test:
 	rm -f ${BUILD_DIR}/Makefile; \
 	ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile; \
 	fi
-	@if [ ! -d ${BUILD_DIR}/${CORE}_tb/ ] ; \
-	then	\
-	mkdir -p ${BUILD_DIR}/${CORE}_tb/; \
-	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb; \
-	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator; \
-	fi
+	@mkdir -p ${BUILD_DIR}/${CORE}_tb/
+	@rm -rf ${BUILD_DIR}/${CORE}_tb/tb ${BUILD_DIR}/${CORE}_tb/tb_verilator
+	@cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb
+	@cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator
 	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON=${SIM_OPTIONS_COMMON} PC_WRITE_TOHOST=1 -C ${BUILD_DIR}
 
 test: alkaid_test compile_test_src
@@ -207,6 +201,12 @@ test_all: alkaid_test compile_test_src
 		UM_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv${XLEN}um-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
 		UA_TESTS=$$(if [ "$(XLEN)" = "32" ]; then ls ${BUILD_DIR}/test_compiled/rv32ua-p*.dump 2>/dev/null | sed 's/\.dump$$//'; fi) ; \
 		UI_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv${XLEN}ui-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
+		if [ "$(XLEN)" = "64" ] && [ "$(RV64_ENABLE_ZBA)$(RV64_ENABLE_ZBB)$(RV64_ENABLE_ZBS)" != "111" ]; then \
+			UI_TESTS=$$(printf '%s\n' $$UI_TESTS | grep -v '/rv64ui-p-zb_basic$$' || true) ; \
+		fi ; \
+		if [ "$(ENABLE_MISALIGNED_DATA)" != "1" ]; then \
+			UI_TESTS=$$(printf '%s\n' $$UI_TESTS | grep -v '/rv${XLEN}ui-p-ma_data$$' || true) ; \
+		fi ; \
 		MI_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv${XLEN}mi-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
 		SELF_TESTS="$$UM_TESTS $$UA_TESTS $$UI_TESTS $$MI_TESTS" ; \
 		if [ -n "$$TESTCASE_VALUE" ] ; then \
@@ -247,12 +247,10 @@ debug_env:
 	@ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile
 	
 debug_sim: debug_env
-	@if [ ! -d ${BUILD_DIR}/${CORE}_tb/ ] ; \
-	then	\
-	mkdir -p ${BUILD_DIR}/${CORE}_tb/; \
-	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb; \
-	cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator; \
-	fi
+	@mkdir -p ${BUILD_DIR}/${CORE}_tb/
+	@rm -rf ${BUILD_DIR}/${CORE}_tb/tb ${BUILD_DIR}/${CORE}_tb/tb_verilator
+	@cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb
+	@cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator
 	make debug_sim SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM=${DUMMY_TEST_PROGRAM} SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
 
 debug_openocd: 
@@ -314,6 +312,7 @@ c_src:
 run_csrc: c_src sim_csrc
 
 coremark: alkaid_no_timeout
+	@rm -rf ${BUILD_DIR}/coremark_tmp
 	@mkdir -p ${BUILD_DIR}/coremark_tmp
 	@cp -f ${SIM_ROOT_DIR}/deps/software-level/bsp/bsp.mk ${BUILD_DIR}/coremark_tmp/Makefile
 	@ln -sf ${SIM_ROOT_DIR}/deps/software-level/test/coremark/coremark.mk ${BUILD_DIR}/coremark_tmp/coremark.mk

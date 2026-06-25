@@ -1320,6 +1320,7 @@ module tb_top (
     reg [31:0] perf_fwd_bge_taken;
     reg [31:0] perf_fwd_bgeu;
     reg [31:0] perf_fwd_bgeu_taken;
+    reg branch_dbg;
     reg [31:0] perf_ifu_ar_fire;
     reg [31:0] perf_ifu_r_fire;
     reg [31:0] perf_ifu_inst_valid;
@@ -1437,6 +1438,7 @@ module tb_top (
         coremark_timed_stop_pc  = COREMARK_TIMED_STOP_PC;
         void'($value$plusargs("coremark_start_pc=%h", coremark_timed_start_pc));
         void'($value$plusargs("coremark_stop_pc=%h", coremark_timed_stop_pc));
+        branch_dbg = $test$plusargs("branch_dbg");
     end
 
     task automatic capture_timed_region_start;
@@ -1738,6 +1740,23 @@ module tb_top (
             if (exu_bjp_taken) perf_bjp_taken <= perf_bjp_taken + 32'd1;
             if (exu_bjp_pred) perf_bjp_pred <= perf_bjp_pred + 32'd1;
             if (exu_bjp_rollback) perf_bjp_rollback <= perf_bjp_rollback + 32'd1;
+            if (branch_dbg && timed_region_seen_start && !timed_region_seen_stop &&
+                exu_bjp_cond &&
+                ((exu_bjp_pred && !exu_bjp_taken) ||
+                 (!exu_bjp_pred && exu_bjp_taken))) begin
+                $display("BJP_MISPRED cyc=%0d pc=0x%08x pred=%0d taken=%0d back=%0d type=%0d%d%d%d%d%d",
+                         current_cycle,
+                         alkaid_soc_top_0.u_core.u_exu.inst_addr_i,
+                         exu_bjp_pred,
+                         exu_bjp_taken,
+                         exu_bjp_backward,
+                         exu_bjp_beq,
+                         exu_bjp_bne,
+                         exu_bjp_blt,
+                         exu_bjp_bltu,
+                         exu_bjp_bge,
+                         exu_bjp_bgeu);
+            end
             if (exu_bjp_cond && exu_bjp_pred && !exu_bjp_taken) begin
                 perf_bjp_false_pos <= perf_bjp_false_pos + 32'd1;
                 if (exu_bjp_backward) begin
@@ -2548,6 +2567,12 @@ module tb_top (
         .clk            (clk),
         .rst_n          (rst_n),
         .low_speed_clk_i(lfextclk),
+        .gpio0_in_i     (32'b0),
+        .gpio0_out_o    (),
+        .gpio0_dir_o    (),
+        .gpio1_in_i     (32'b0),
+        .gpio1_out_o    (),
+        .gpio1_dir_o    (),
         // UART端口连接
         .uart0_txd_o    (uart_tx),
         .uart0_rxd_i    (uart_rx)

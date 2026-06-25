@@ -97,7 +97,10 @@ int main(int argc, char **argv) {
         std::exit(0);
     }
     // 修改为：仅当dump_en为1时才dump
-    if (trace_en && soc->dump_en) tfp->dump(tick); tick++;
+    if (trace_en && soc->dump_en) {
+        tfp->dump(tick);
+    }
+    tick++;
 
     // enough time to reset
     for (int i = 0; i < 100 && !Verilated::gotFinish(); i++)

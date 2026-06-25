@@ -93,7 +93,7 @@ module ifu (
     wire stall_if = stall_flag_i[`CU_STALL_IF];  // IF阶段暂停信号
     wire flush_flag = stall_flag_i[`CU_FLUSH];  // 冲刷信号
     wire stall_fetch = stall_if | pc_misaligned;
-    wire stall_predict = stall_fetch | flush_flag;
+    wire stall_predict = stall_fetch;
     wire stall_pc = stall_fetch || axi_pc_stall;  // PC暂停信号
     wire fast_redirect_fire;
     // 实例化静态分支预测单元

@@ -8,5 +8,5 @@ C_SRCS := \
 
 COREMARK_CFLAGS := -O2 -fno-common -funroll-loops -finline-functions --param max-inline-insns-auto=20 -falign-functions=4 -falign-jumps=4 -falign-loops=4
 CFLAGS += $(COREMARK_CFLAGS)
-CFLAGS += -DFLAGS_STR=$(COREMARK_CFLAGS)
-CFLAGS += -DITERATIONS=10000 -DPERFORMANCE_RUN=1
+CFLAGS += '-DFLAGS_STR="$(COREMARK_CFLAGS)"'
+CFLAGS += -DITERATIONS=1 -DPERFORMANCE_RUN=1

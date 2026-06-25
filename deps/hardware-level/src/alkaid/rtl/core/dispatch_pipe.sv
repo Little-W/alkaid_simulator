@@ -135,7 +135,6 @@ module dispatch_pipe (
     output wire                       csr_we_o,
     // 寄存rs1/rs2数据
     output wire [ `REG_DATA_WIDTH-1:0] rs1_rdata_o,
-    output wire [ `REG_DATA_WIDTH-1:0] rs2_rdata_o,
 
     // ALU输出端口
     output wire                     req_alu_o,
@@ -342,7 +341,6 @@ module dispatch_pipe (
     assign reg_waddr_o = payload_q.reg_waddr;
     assign csr_we_o = req_csr_q;
     assign rs1_rdata_o = payload_q.rs1_rdata;
-    assign rs2_rdata_o = payload_q.rs2_rdata;
     assign alu_op1_o = payload_q.alu_op1;
     assign alu_op2_o = payload_q.alu_op2;
     assign bjp_adder_result_o = payload_q.bjp_adder_result;

@@ -324,7 +324,6 @@ module core_top (
     wire dispatch_sys_op_dret;
 
     wire [`REG_DATA_WIDTH-1:0] dispatch_rs1_rdata;
-    wire [`REG_DATA_WIDTH-1:0] dispatch_rs2_rdata;
 
     // 给dispatch和HDU的译码信息
     wire dis_is_pred_branch_o;
@@ -534,7 +533,6 @@ module core_top (
         .pipe_inst_addr_o   (dispatch_inst_addr_o),
         .pipe_inst_o        (dispatch_inst_o),
         .pipe_rs1_rdata_o   (dispatch_rs1_rdata),
-        .pipe_rs2_rdata_o   (dispatch_rs2_rdata),
 
         // 分发到各功能单元的信号
         .req_alu_o     (dispatch_req_alu),

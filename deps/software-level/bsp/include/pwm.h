@@ -69,52 +69,56 @@
 #define ADV_TIMER_OP_TOGSET 5       // 101: Toggle then next is Set
 #define ADV_TIMER_OP_RSTSET 6       // 110: Clear then Set
 
+static inline volatile uint32_t *pwm_reg32(uintptr_t addr) {
+    return (volatile uint32_t *)addr;
+}
+
 static inline void pwm_timer_cmd(PwmTimerNum timer, PwmCounterCmd CMD) {
-    *(volatile unsigned int *)(volatile unsigned int)(PWM_TIMER_CMD_ADDR(timer)) = (unsigned int)CMD;
+    *pwm_reg32(PWM_TIMER_CMD_ADDR(timer)) = (uint32_t)CMD;
 }
 
 static inline void pwm_timer_config(PwmTimerNum timer, unsigned int conf) {
-    *(volatile unsigned int *)(volatile unsigned int)(PWM_TIMER_CONFIG_ADDR(timer)) = (unsigned int)conf;
+    *pwm_reg32(PWM_TIMER_CONFIG_ADDR(timer)) = (uint32_t)conf;
 }
 
 static inline unsigned int pwm_timer_config_get(PwmTimerNum timer) {
-    return (*(volatile unsigned int *)(volatile unsigned int)(PWM_TIMER_CONFIG_ADDR(timer)));
+    return *pwm_reg32(PWM_TIMER_CONFIG_ADDR(timer));
 }
 
 static inline void pwm_timer_threshold_set(PwmTimerNum timer, unsigned int value) {
-    *(volatile unsigned int *)(volatile unsigned int)(PWM_TIMER_THRESHOLD_ADDR(timer)) = (unsigned int)value;
+    *pwm_reg32(PWM_TIMER_THRESHOLD_ADDR(timer)) = (uint32_t)value;
 }
 
 static inline unsigned int pwm_timer_threshold_get(PwmTimerNum timer) {
-    return (*(volatile unsigned int *)(volatile unsigned int)(PWM_TIMER_THRESHOLD_ADDR(timer)));
+    return *pwm_reg32(PWM_TIMER_THRESHOLD_ADDR(timer));
 }
 
 static inline void pwm_timer_th_channel_set(PwmTimerNum timer, PwmTimerThChannel channel, unsigned int value) {
-    *(volatile unsigned int *)(volatile unsigned int)(PWM_TIMER_TH_CHANNEL_ADDR(timer, channel)) = (unsigned int)value;
+    *pwm_reg32(PWM_TIMER_TH_CHANNEL_ADDR(timer, channel)) = (uint32_t)value;
 }
 
 static inline unsigned int pwm_timer_th_channel_get(PwmTimerNum timer, PwmTimerThChannel channel) {
-    return (*(volatile unsigned int *)(volatile unsigned int)(PWM_TIMER_TH_CHANNEL_ADDR(timer, channel)));
+    return *pwm_reg32(PWM_TIMER_TH_CHANNEL_ADDR(timer, channel));
 }
 
 static inline unsigned int pwm_timer_read_counter(PwmTimerNum nTimer) {
-    return (*(volatile unsigned int *)(volatile unsigned int)(PWM_TIMER_COUNTER_ADDR(nTimer)));
+    return *pwm_reg32(PWM_TIMER_COUNTER_ADDR(nTimer));
 }
 
 static inline void pwm_timer_evt_reg_cfg (unsigned int CMD) {
-    *(volatile unsigned int *)(volatile unsigned int)(REG_EVENT_CFG) = (unsigned int)CMD;
+    *pwm_reg32(REG_EVENT_CFG) = (uint32_t)CMD;
 }
 
 static inline unsigned int pwm_timer_evt_reg_read() {
-    return (*(volatile unsigned int *)(volatile unsigned int)(REG_EVENT_CFG));
+    return *pwm_reg32(REG_EVENT_CFG);
 }
 
 static inline unsigned int pwm_timer_status() {
-    return (*(volatile unsigned int *)(volatile unsigned int)(REG_PWM_TIMER_EN));
+    return *pwm_reg32(REG_PWM_TIMER_EN);
 }
 
 static inline void pwm_timer_en_reg(unsigned int timer_en_val) {
-    *(volatile unsigned int *)(volatile unsigned int)(REG_PWM_TIMER_EN) = (unsigned int)timer_en_val;
+    *pwm_reg32(REG_PWM_TIMER_EN) = (uint32_t)timer_en_val;
 }
 
 

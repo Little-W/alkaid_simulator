@@ -125,6 +125,9 @@ module dispatch_logic (
     wire bjp_unsigned_compare = bjp_cond_req &&
                                 (bjp_info[`DECINFO_BJP_BLTU] |
                                  bjp_info[`DECINFO_BJP_BGEU]);
+    wire bjp_eq_compare_alu = `IS_RV64 ? 1'b0 : bjp_eq_compare;
+    wire bjp_signed_compare_alu = `IS_RV64 ? 1'b0 : bjp_signed_compare;
+    wire bjp_unsigned_compare_alu = `IS_RV64 ? 1'b0 : bjp_unsigned_compare;
     wire op_alu = (disp_info_grp == `DECINFO_GRP_ALU);
     wire [`DECINFO_WIDTH-1:0] alu_info = {`DECINFO_WIDTH{op_alu}} & dec_info_bus_i;
 
@@ -153,10 +156,10 @@ module dispatch_logic (
         alu_info[`DECINFO_ALU_SRA],  // ALU_OP_SRA
         alu_info[`DECINFO_ALU_SRL],  // ALU_OP_SRL
         alu_info[`DECINFO_ALU_XOR],  // ALU_OP_XOR
-        (alu_info[`DECINFO_ALU_SLTU] | bjp_unsigned_compare),  // ALU_OP_SLTU
-        (alu_info[`DECINFO_ALU_SLT] | bjp_signed_compare),  // ALU_OP_SLT
+        (alu_info[`DECINFO_ALU_SLTU] | bjp_unsigned_compare_alu),  // ALU_OP_SLTU
+        (alu_info[`DECINFO_ALU_SLT] | bjp_signed_compare_alu),  // ALU_OP_SLT
         alu_info[`DECINFO_ALU_SLL],  // ALU_OP_SLL
-        (alu_info[`DECINFO_ALU_SUB] | bjp_eq_compare),  // ALU_OP_SUB
+        (alu_info[`DECINFO_ALU_SUB] | bjp_eq_compare_alu),  // ALU_OP_SUB
         alu_info[`DECINFO_ALU_ADD]  // ALU_OP_ADD
     };
 

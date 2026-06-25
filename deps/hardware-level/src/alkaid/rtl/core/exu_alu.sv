@@ -157,9 +157,20 @@ module exu_alu (
     wire        op1_sign = alu_op1[`REG_DATA_WIDTH-1];
     wire        op2_sign = mux_op2[`REG_DATA_WIDTH-1];
     wire        signs_differ = op1_sign ^ op2_sign;
-    wire        compare_lt_signed = signs_differ ? op1_sign : adder_res[`REG_DATA_WIDTH-1];
-    wire        compare_lt_unsigned = ~adder_res[`REG_DATA_WIDTH];
     wire        compare_eq = ~|(alu_op1 ^ mux_op2);
+    wire        compare_lt_signed;
+    wire        compare_lt_unsigned;
+    generate
+        if (`REG_DATA_WIDTH == 64) begin : gen_rv64_compare
+            wire [`REG_DATA_WIDTH:0] compare_sub_res =
+                {1'b0, alu_op1} + {1'b0, ~mux_op2} + {{`REG_DATA_WIDTH{1'b0}}, 1'b1};
+            assign compare_lt_signed = signs_differ ? op1_sign : compare_sub_res[`REG_DATA_WIDTH-1];
+            assign compare_lt_unsigned = ~compare_sub_res[`REG_DATA_WIDTH];
+        end else begin : gen_rv32_compare
+            assign compare_lt_signed = signs_differ ? op1_sign : adder_res[`REG_DATA_WIDTH-1];
+            assign compare_lt_unsigned = ~adder_res[`REG_DATA_WIDTH];
+        end
+    endgenerate
     wire [`REG_DATA_WIDTH-1:0] slt_res =
         {{(`REG_DATA_WIDTH-1){1'b0}}, compare_lt_signed};
     wire [`REG_DATA_WIDTH-1:0] sltu_res =
@@ -247,9 +258,12 @@ module exu_alu (
         op_lui  ? mux_op2 :
         `ZeroWord;
 
+    wire [`REG_DATA_WIDTH-1:0] alu_res_raw = op_word ? word_res : normal_res;
+    wire alu_result_write_active =
+        (`REG_DATA_WIDTH == 64) ? ((int_assert_i != `INT_ASSERT) && reg_we_i) :
+                                  ((int_assert_i != `INT_ASSERT) && req_alu_i);
     wire [`REG_DATA_WIDTH-1:0] alu_res =
-        ((int_assert_i == `INT_ASSERT) || !req_alu_i) ? `ZeroWord :
-        op_word ? word_res : normal_res;
+        alu_result_write_active ? alu_res_raw : `ZeroWord;
 
     // 所有算术逻辑操作都需要写回寄存器
     // 如果misaligned_fetch_i为1，则忽略op_jump

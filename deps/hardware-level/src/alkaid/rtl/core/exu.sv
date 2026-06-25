@@ -294,7 +294,6 @@ module exu (
     assign lsu_commit_id_o = lsu_commit_id;
     assign mul_bypass_valid_o = mul_reg_we && mul_wb_ready_i;
     assign mul_bypass_commit_id_o = mul_commit_id;
-
     wire bypass_op1_used = |bypass_src_op1_i;
     wire bypass_op2_used = |bypass_src_op2_i;
     wire bjp_cond_compare =

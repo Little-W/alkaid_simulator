@@ -132,23 +132,27 @@ module hdu (
     wire is_csr_inst = (ex_info_bus == `EX_INFO_CSR);
     wire is_bjp_inst = (ex_info_bus == `EX_INFO_BJP);
 
-    wire [FIFO_DEPTH-1:0] slot_live;
+    wire [FIFO_DEPTH-1:0] slot_raw_live;
+    wire [FIFO_DEPTH-1:0] slot_waw_live;
     wire [FIFO_DEPTH-1:0] rs1_match_vec;
     wire [FIFO_DEPTH-1:0] rs2_match_vec;
     wire [FIFO_DEPTH-1:0] rd_match_vec;
     generate
         for (slot_i = 0; slot_i < FIFO_DEPTH; slot_i = slot_i + 1) begin : match_slot_gen
-            assign slot_live[slot_i] =
+            assign slot_raw_live[slot_i] =
+                fifo_valid[slot_i] &&
+                !(commit_valid_i && (commit_id_i == slot_i));
+            assign slot_waw_live[slot_i] =
                 fifo_valid[slot_i] &&
                 !(commit_valid_i && (commit_id_i == slot_i));
             assign rs1_match_vec[slot_i] = rs1_re && (rs1_addr != `ZeroReg) &&
-                                           slot_live[slot_i] && fifo_latest[slot_i] &&
+                                           slot_raw_live[slot_i] && fifo_latest[slot_i] &&
                                            (fifo_rd_addr[slot_i] == rs1_addr);
             assign rs2_match_vec[slot_i] = rs2_re && (rs2_addr != `ZeroReg) &&
-                                           slot_live[slot_i] && fifo_latest[slot_i] &&
+                                           slot_raw_live[slot_i] && fifo_latest[slot_i] &&
                                            (fifo_rd_addr[slot_i] == rs2_addr);
             assign rd_match_vec[slot_i] = rd_we && (rd_addr != `ZeroReg) &&
-                                          slot_live[slot_i] &&
+                                          slot_waw_live[slot_i] &&
                                           (fifo_rd_addr[slot_i] == rd_addr);
         end
     endgenerate

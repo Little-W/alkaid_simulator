@@ -42,7 +42,7 @@ module plic_top #(
     reg                             axi_rvalid;
 
     wire [C_S_AXI_ADDR_WIDTH-1 : 0] mem_waddr;
-    wire [C_S_AXI_DATA_WIDTH-1 : 0] mem_raddr;
+    wire [C_S_AXI_ADDR_WIDTH-1 : 0] mem_raddr;
 
 
     // === 定时器中断和软件中断信号 ===
@@ -135,12 +135,14 @@ module plic_top #(
                     if (S_AXI_ARVALID && S_AXI_ARREADY) begin
                         state_read  <= Rdata;
                         axi_araddr  <= S_AXI_ARADDR;
-                        axi_rvalid  <= 1'b1;
+                        axi_rvalid  <= 1'b0;
                         axi_arready <= 1'b0;
                     end else state_read <= state_read;
                 end
                 Rdata: begin
-                    if (S_AXI_RVALID && S_AXI_RREADY) begin
+                    if (!axi_rvalid) begin
+                        axi_rvalid <= 1'b1;
+                    end else if (S_AXI_RVALID && S_AXI_RREADY) begin
                         axi_rvalid  <= 1'b0;
                         axi_arready <= 1'b1;
                         state_read  <= Raddr;
@@ -190,13 +192,13 @@ module plic_top #(
     end
 
     // 读端口
-    assign plic_raddr = (S_AXI_ARVALID) ? S_AXI_ARADDR[`PLIC_AXI_ADDR_WIDTH-1:0] : axi_araddr[`PLIC_AXI_ADDR_WIDTH-1:0];
+    assign plic_raddr = axi_araddr[`PLIC_AXI_ADDR_WIDTH-1:0];
 
     // === 同步读取 ===
     reg [`PLIC_AXI_DATA_WIDTH-1:0] plic_rdata_reg;
     always @(posedge S_AXI_ACLK) begin
         if (!S_AXI_ARESETN) plic_rdata_reg <= {`PLIC_AXI_DATA_WIDTH{1'b0}};
-        else if (S_AXI_ARVALID && S_AXI_ARREADY) plic_rdata_reg <= plic_rdata;
+        else if ((state_read == Rdata) && !axi_rvalid) plic_rdata_reg <= plic_rdata;
     end
 
     assign S_AXI_RDATA = plic_rdata_reg;

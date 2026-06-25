@@ -177,15 +177,6 @@ module csr (
     assign inhibit_tm = 1'b0;  // TM 位，通常不可禁止
     assign inhibit_ir = mcountinhibit_bits[2];  // IR 位
 
-    // mcounteren 各位功能信号
-    wire enable_cy;  // S/U模式cycle访问使能
-    wire enable_tm;  // S/U模式time访问使能
-    wire enable_ir;  // S/U模式instret访问使能
-
-    assign enable_cy = mcounteren_bits[0];  // CY 位
-    assign enable_tm = mcounteren_bits[1];  // TM 位
-    assign enable_ir = mcounteren_bits[2];  // IR 位
-
     assign clint_csr_mtvec = mtvec;
     assign clint_csr_mepc = mepc;
     assign clint_csr_mstatus = mstatus;
@@ -258,15 +249,6 @@ module csr (
 
     gnrl_dff #(
         .DW(`REG_DATA_WIDTH)
-    ) mcycleh_dff (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .dnxt (mcycleh_next),
-        .qout (mcycleh)
-    );
-
-    gnrl_dff #(
-        .DW(`REG_DATA_WIDTH)
     ) minstret_dff (
         .clk  (clk),
         .rst_n(rst_n),
@@ -274,32 +256,50 @@ module csr (
         .qout (minstret)
     );
 
-    gnrl_dff #(
-        .DW(`REG_DATA_WIDTH)
-    ) minstreth_dff (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .dnxt (minstreth_next),
-        .qout (minstreth)
-    );
+    generate
+        if (`IS_RV64) begin : gen_rv64_counter_alias
+            assign mcycleh = `ZeroWord;
+            assign minstreth = `ZeroWord;
+            assign time_val = mcycle;
+            assign timeh_val = `ZeroWord;
+        end else begin : gen_rv32_counter_high
+            gnrl_dff #(
+                .DW(`REG_DATA_WIDTH)
+            ) mcycleh_dff (
+                .clk  (clk),
+                .rst_n(rst_n),
+                .dnxt (mcycleh_next),
+                .qout (mcycleh)
+            );
 
-    gnrl_dff #(
-        .DW(`REG_DATA_WIDTH)
-    ) time_dff (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .dnxt (time_next),
-        .qout (time_val)
-    );
+            gnrl_dff #(
+                .DW(`REG_DATA_WIDTH)
+            ) minstreth_dff (
+                .clk  (clk),
+                .rst_n(rst_n),
+                .dnxt (minstreth_next),
+                .qout (minstreth)
+            );
 
-    gnrl_dff #(
-        .DW(`REG_DATA_WIDTH)
-    ) timeh_dff (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .dnxt (timeh_next),
-        .qout (timeh_val)
-    );
+            gnrl_dff #(
+                .DW(`REG_DATA_WIDTH)
+            ) time_dff (
+                .clk  (clk),
+                .rst_n(rst_n),
+                .dnxt (time_next),
+                .qout (time_val)
+            );
+
+            gnrl_dff #(
+                .DW(`REG_DATA_WIDTH)
+            ) timeh_dff (
+                .clk  (clk),
+                .rst_n(rst_n),
+                .dnxt (timeh_next),
+                .qout (timeh_val)
+            );
+        end
+    endgenerate
 
     // 计算寄存器写使能信号和下一个值
     // 优先响应ex模块的写操作，其次是clint模块
@@ -416,27 +416,32 @@ module csr (
         .qout (mscratch)
     );
 
-    // 寄存器的D触发器实例
-    // 机器模式
-    gnrl_dfflr #(
-        .DW(`REG_DATA_WIDTH)
-    ) medeleg_dfflr (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .lden (medeleg_we),
-        .dnxt (medeleg_next),
-        .qout (medeleg)
-    );
+    generate
+        if (`MISA_S_SUPPORT) begin : gen_deleg_csr
+            gnrl_dfflr #(
+                .DW(`REG_DATA_WIDTH)
+            ) medeleg_dfflr (
+                .clk  (clk),
+                .rst_n(rst_n),
+                .lden (medeleg_we),
+                .dnxt (medeleg_next),
+                .qout (medeleg)
+            );
 
-    gnrl_dfflr #(
-        .DW(`REG_DATA_WIDTH)
-    ) mideleg_dfflr (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .lden (mideleg_we),
-        .dnxt (mideleg_next),
-        .qout (mideleg)
-    );
+            gnrl_dfflr #(
+                .DW(`REG_DATA_WIDTH)
+            ) mideleg_dfflr (
+                .clk  (clk),
+                .rst_n(rst_n),
+                .lden (mideleg_we),
+                .dnxt (mideleg_next),
+                .qout (mideleg)
+            );
+        end else begin : gen_no_deleg_csr
+            assign medeleg = `ZeroWord;
+            assign mideleg = `ZeroWord;
+        end
+    endgenerate
 
     gnrl_dfflr #(
         .DW(`REG_DATA_WIDTH)
@@ -458,15 +463,21 @@ module csr (
         .qout (mtval)
     );
 
-    gnrl_dfflr #(
-        .DW(3)
-    ) mcounteren_dfflr (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .lden (mcounteren_we),
-        .dnxt (mcounteren_next),
-        .qout (mcounteren_bits)
-    );
+    generate
+        if (`MISA_S_SUPPORT || `MISA_U_SUPPORT) begin : gen_counteren_csr
+            gnrl_dfflr #(
+                .DW(3)
+            ) mcounteren_dfflr (
+                .clk  (clk),
+                .rst_n(rst_n),
+                .lden (mcounteren_we),
+                .dnxt (mcounteren_next),
+                .qout (mcounteren_bits)
+            );
+        end else begin : gen_no_counteren_csr
+            assign mcounteren_bits = 3'b0;
+        end
+    endgenerate
 
     //  mcountinhibit D触发器
     gnrl_dfflr #(
