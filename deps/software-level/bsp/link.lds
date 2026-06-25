@@ -26,38 +26,38 @@ SECTIONS
     *(.gnu.linkonce.t.*)
 
     /* section information for utest */
-    . = ALIGN(4);
+    . = ALIGN(8);
     PROVIDE(__rt_utest_tc_tab_start = .);
     KEEP(*(UtestTcTab))
     PROVIDE(__rt_utest_tc_tab_end = .);
 
     /* section information for finsh shell */
-    . = ALIGN(4);
+    . = ALIGN(8);
     __fsymtab_start = .;
     KEEP(*(FSymTab))
     __fsymtab_end = .;
-    . = ALIGN(4);
+    . = ALIGN(8);
     __vsymtab_start = .;
     KEEP(*(VSymTab))
     __vsymtab_end = .;
-    . = ALIGN(4);
+    . = ALIGN(8);
 
     /* section information for initial. */
-    . = ALIGN(4);
+    . = ALIGN(8);
     __rt_init_start = .;
     KEEP(*(SORT(.rti_fn*)))
     __rt_init_end = .;
-    . = ALIGN(4);
+    . = ALIGN(8);
 
     /* section information for modules */
-    . = ALIGN(4);
+    . = ALIGN(8);
     __rtmsymtab_start = .;
     KEEP(*(RTMSymTab))
     __rtmsymtab_end = .;
 
-  } >itcm AT>itcm 
+  } >itcm AT>itcm
 
-  . = ALIGN(4);
+  . = ALIGN(8);
 
   PROVIDE (__etext = .);
   PROVIDE (_etext = .);
@@ -106,13 +106,13 @@ SECTIONS
 
   .lalign         :
   {
-    . = ALIGN(4);
+    . = ALIGN(8);
     PROVIDE( _data_lma = . );
-  } >itcm AT>itcm 
+  } >itcm AT>itcm
 
   .dalign         :
   {
-    . = ALIGN(4);
+    . = ALIGN(8);
     PROVIDE( _data = . );
   } >dtcm
 
@@ -135,7 +135,7 @@ SECTIONS
     *(.srodata .srodata.*)
   } >dtcm
 
-  . = ALIGN(4);
+  . = ALIGN(8);
   PROVIDE( _edata = . );
   PROVIDE( edata = . );
 
@@ -148,8 +148,8 @@ SECTIONS
     *(.bss .bss.*)
     *(.gnu.linkonce.b.*)
     *(COMMON)
-    . = ALIGN(4);
-  } >dtcm AT>dtcm 
+    . = ALIGN(8);
+  } >dtcm AT>dtcm
 
   . = ALIGN(8);
   PROVIDE( _end = . );

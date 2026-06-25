@@ -32,7 +32,7 @@ module div (
     input wire [`REG_DATA_WIDTH-1:0] divisor_i,
     input wire                       start_i,
     input wire                       ctrl_ready_i,
-    input wire [                3:0] op_i,
+    input wire [                4:0] op_i,
 
     output reg [`REG_DATA_WIDTH-1:0] result_o,
     output reg busy_o,
@@ -54,7 +54,7 @@ module div (
             state_t state;
             reg [63:0] dividend_r;
             reg [63:0] divisor_r;
-            reg [3:0] op_r;
+            reg [4:0] op_r;
             reg [COUNT_WIDTH-1:0] count;
             reg [63:0] quotient_r;
             reg [64:0] remain_r;
@@ -80,12 +80,11 @@ module div (
                 end
             endfunction
 
-            wire op_div = (op_r == 4'b0001) | (op_r == 4'b1001);
-            wire op_divu = (op_r == 4'b0010) | (op_r == 4'b1010);
-            wire op_rem = (op_r == 4'b0100) | (op_r == 4'b1100);
-            wire op_remu = (op_r == 4'b1000) | (op_r == 4'b1111);
-            wire op_word = (op_r == 4'b1001) | (op_r == 4'b1010) |
-                           (op_r == 4'b1100) | (op_r == 4'b1111);
+            wire op_word = op_r[4];
+            wire op_div = op_r[0];
+            wire op_divu = op_r[1];
+            wire op_rem = op_r[2];
+            wire op_remu = op_r[3];
             wire op_signed = op_div | op_rem;
             wire op_quotient = op_div | op_divu;
 
@@ -254,22 +253,18 @@ module div (
 
             localparam int DIV_WIDTH = `REG_DATA_WIDTH;
             localparam int DIV_COUNT_WIDTH = $clog2(DIV_WIDTH + 1);
-            localparam bit SUPPORT_WORD_OPS = 1'b0;
-
             state_t state;
             reg [`REG_DATA_WIDTH-1:0] dividend_r;
             reg [`REG_DATA_WIDTH-1:0] divisor_r;
-            reg [3:0] op_r;
+            reg [2:0] op_r;
             reg [DIV_COUNT_WIDTH-1:0] count;
             reg [`REG_DATA_WIDTH-1:0] div_result;
             reg [`REG_DATA_WIDTH-1:0] div_remain;
             reg invert_result;
 
-            wire op_div = (op_r == 4'b0001) | (SUPPORT_WORD_OPS && (op_r == 4'b1001));
-            wire op_divu = (op_r == 4'b0010) | (SUPPORT_WORD_OPS && (op_r == 4'b1010));
-            wire op_rem = (op_r == 4'b0100) | (SUPPORT_WORD_OPS && (op_r == 4'b1100));
-            wire op_remu = (op_r == 4'b1000) | (SUPPORT_WORD_OPS && (op_r == 4'b1111));
-            wire op_word = 1'b0;
+            wire op_div = op_r[0];
+            wire op_divu = op_r[1];
+            wire op_rem = op_r[2];
             wire op_signed = op_div | op_rem;
             wire op_quotient = op_div | op_divu;
 
@@ -371,7 +366,7 @@ module div (
                 case (state)
                     STATE_IDLE: begin
                         if (ctrl_ready_i && start_i) begin
-                            op_r       <= op_i;
+                            op_r       <= op_i[2:0];
                             dividend_r <= dividend_i;
                             divisor_r  <= divisor_i;
                         end

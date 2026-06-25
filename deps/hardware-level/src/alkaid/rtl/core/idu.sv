@@ -33,6 +33,7 @@ module idu (
     // from if_id
     input wire [`INST_DATA_WIDTH-1:0] inst_i,            // 指令内容
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,       // 指令地址
+    input wire                        inst_len_2_i,
     input wire                        is_pred_branch_i,  // 添加预测分支指令标志输入
     input wire                        is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
@@ -43,6 +44,7 @@ module idu (
 
     // to ex
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,  // 指令地址
+    output wire inst_len_2_o,
     output wire reg_we_o,  // 写通用寄存器标志
     output wire [`REG_ADDR_WIDTH-1:0] reg_waddr_o,  // 写通用寄存器地址
     output wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_o,  // 读通用寄存器1地址(传给EX)
@@ -82,6 +84,7 @@ module idu (
     // FIFO输出信号定义
     wire [  `INST_DATA_WIDTH-1:0] fifo_inst;
     wire [  `INST_ADDR_WIDTH-1:0] fifo_inst_addr;
+    wire                          fifo_inst_len_2;
     wire                          fifo_is_pred_branch;
     wire                          fifo_is_pred_jalr;
     wire [  `INST_ADDR_WIDTH-1:0] fifo_pred_target;
@@ -113,12 +116,14 @@ module idu (
         .fifo_full_o     (fifo_full),
         .inst_i          (inst_i),
         .inst_addr_i     (inst_addr_i),
+        .inst_len_2_i    (inst_len_2_i),
         .is_pred_branch_i(is_pred_branch_i),
         .is_pred_jalr_i  (is_pred_jalr_i),
         .pred_target_i   (pred_target_i),
         .inst_valid_i    (inst_valid_i),
         .inst_o          (fifo_inst),
         .inst_addr_o     (fifo_inst_addr),
+        .inst_len_2_o    (fifo_inst_len_2),
         .is_pred_branch_o(fifo_is_pred_branch),
         .is_pred_jalr_o  (fifo_is_pred_jalr),
         .pred_target_o   (fifo_pred_target),
@@ -164,6 +169,7 @@ module idu (
         // from id
         .inst_i          (fifo_inst),            // 指令内容输入
         .inst_addr_i     (id_inst_addr),
+        .inst_len_2_i    (fifo_inst_len_2),
         .reg_we_i        (id_reg_we),
         .reg_waddr_i     (id_reg_waddr),
         .reg1_raddr_i    (id_reg1_raddr),
@@ -186,6 +192,7 @@ module idu (
 
         // to ex
         .inst_addr_o     (inst_addr_o),
+        .inst_len_2_o    (inst_len_2_o),
         .reg_we_o        (reg_we_o),
         .reg_waddr_o     (reg_waddr_o),
         .reg1_raddr_o    (reg1_raddr_o),

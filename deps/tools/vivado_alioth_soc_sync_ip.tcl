@@ -266,6 +266,10 @@ set ip_repo_dir [file dirname $ip_repo_src]
 remove_duplicate_perip_top_sources [file join $ip_repo_dir component.xml]
 ensure_component_source_file [file join $ip_repo_dir component.xml] \
     "src/exu_bypass_bank.sv" "src/exu_bru.sv"
+ensure_component_source_file [file join $ip_repo_dir component.xml] \
+    "src/rvc_decompressor.sv" "src/ifu.sv"
+ensure_component_source_file [file join $ip_repo_dir component.xml] \
+    "src/ifu_c_stream.sv" "src/rvc_decompressor.sv"
 
 open_project $project_path
 configure_verilog_defines
@@ -298,6 +302,8 @@ set_property synth_checkpoint_mode Hierarchical $bd_file
 generate_target all $bd_file
 export_ip_user_files -of_objects $bd_file -no_script -sync -force -quiet
 ensure_generated_ip_source_files $project_path "exu_bypass_bank.sv" "exu_bru.sv"
+ensure_generated_ip_source_files $project_path "rvc_decompressor.sv" "ifu.sv"
+ensure_generated_ip_source_files $project_path "ifu_c_stream.sv" "rvc_decompressor.sv"
 remove_generated_duplicate_perip_top_sources $project_path
 sync_current_ipshared $project_path $ip_repo_src
 remove_stale_alioth_soc_products $project_path

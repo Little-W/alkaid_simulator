@@ -18,13 +18,8 @@
 #include <stdarg.h>
 
 #ifndef HAS_FLOAT
-#if defined(__riscv_xlen) && (__riscv_xlen == 64)
-#define HAS_FLOAT 0
-#else
 #define HAS_FLOAT 1
 #endif
-#endif
-
 
 void (*xfunc_out)(unsigned char);	/* Pointer to the output stream */
 static char *outptr;
@@ -73,7 +68,7 @@ void xputs (					/* Put a string to the default device */
     xprintf("%-4s", "abc");			"abc "
     xprintf("%4s", "abc");			" abc"
     xprintf("%c", 'a');				"a"
-    xprintf("%f", 10.0);            <xprintf lacks floating point support>
+    xprintf("%f", 10.0);            "10.000000"
 */
 
 static

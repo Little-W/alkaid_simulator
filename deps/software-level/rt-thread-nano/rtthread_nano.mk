@@ -26,8 +26,7 @@ INCLUDE_DIRS := $(shell find $(RT_THREAD_ROOT) -type d -exec bash -c 'ls "$$0"/*
 INCLUDES += $(addprefix -I, $(INCLUDE_DIRS))
 
 LINKER_SCRIPT := $(BSP_DIR)/link.lds
-DEFAULT_RISCV_TUNE ?= $(if $(filter 64,$(XLEN)),size,alkaid)
-RV64_HAS_FLOAT ?= 0
+DEFAULT_RISCV_TUNE ?= $(if $(filter 64,$(XLEN)),,alkaid)
 RISCV_SYSROOT ?= $(shell $(CC) -print-sysroot)
 RISCV_TUNE_CFLAG := $(if $(strip $(DEFAULT_RISCV_TUNE)),-mtune=$(DEFAULT_RISCV_TUNE),)
 
@@ -51,7 +50,6 @@ CFLAGS += -mabi=$(DEFAULT_RISCV_ABI)
 CFLAGS += -mcmodel=$(DEFAULT_RISCV_MCMODEL)
 ifeq ($(XLEN),64)
 CFLAGS += -DARCH_CPU_64BIT
-CFLAGS += -DHAS_FLOAT=$(RV64_HAS_FLOAT)
 endif
 CFLAGS += -ffunction-sections -fdata-sections
 CFLAGS += -fno-builtin-printf -fno-builtin-malloc
@@ -92,7 +90,11 @@ endif
 
 # CFLAGS += -flto
 
-COREMARK_CFLAGS := "\"-O3 $(RISCV_TUNE_CFLAG) -ffunction-sections -fdata-sections -fno-common -funroll-loops -finline-functions --param max-inline-insns-auto=20 -falign-functions=4 -falign-jumps=4 -falign-loops=4 -fno-strict-aliasing -frename-registers\""
+RTT_COREMARK_DEFAULT_FLAGS := -O3 $(RISCV_TUNE_CFLAG) -ffunction-sections -fdata-sections -fno-common -funroll-loops -finline-functions --param max-inline-insns-auto=20 -falign-functions=4 -falign-jumps=4 -falign-loops=4 -fno-strict-aliasing -frename-registers
+RTT_COREMARK_CFLAGS ?=
+RTT_COREMARK_LDFLAGS ?=
+RTT_COREMARK_FLAGS_TEXT ?= $(if $(strip $(RTT_COREMARK_CFLAGS)),$(RTT_COREMARK_CFLAGS),$(RTT_COREMARK_DEFAULT_FLAGS))
+COREMARK_CFLAGS := "\"$(RTT_COREMARK_FLAGS_TEXT)\""
 
 CFLAGS += -DRTOS_RTTHREAD=1
 CFLAGS += -DFLAGS_STR=$(COREMARK_CFLAGS)
@@ -107,6 +109,7 @@ LDFLAGS += -Wl,--gc-sections
 LDFLAGS += -Wl,--build-id=none
 LDFLAGS += -march=$(DEFAULT_RISCV_ARCH)
 LDFLAGS += -mabi=$(DEFAULT_RISCV_ABI)
+LDFLAGS += $(RTT_COREMARK_LDFLAGS)
 
 ifeq ($(XLEN),64)
 LIBS += -lgcc
@@ -127,6 +130,10 @@ $(TARGET): $(LINK_OBJS) $(LINK_DEPS) Makefile
 	fi
 
 # 编译规则，自动创建目录
+${BUILD_DIR}/components/CoreMark/%.o: $(RT_THREAD_ROOT)/components/CoreMark/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(RTT_COREMARK_CFLAGS) $(INCLUDES) -c -o $@ $<
+
 ${BUILD_DIR}/%.o: $(RT_THREAD_ROOT)/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(INCLUDES) -c -o $@ $<

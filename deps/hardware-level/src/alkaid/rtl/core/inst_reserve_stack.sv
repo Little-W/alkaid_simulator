@@ -40,6 +40,7 @@ module inst_reserve_stack #(
     // from if_id
     input wire [`INST_DATA_WIDTH-1:0] inst_i,            // 指令内容
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,       // 指令地址
+    input wire                        inst_len_2_i,
     input wire                        is_pred_branch_i,  // 预测分支指令标志
     input wire                        is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
@@ -48,6 +49,7 @@ module inst_reserve_stack #(
     // 输出信号组
     output wire [`INST_DATA_WIDTH-1:0] inst_o,
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,
+    output wire                        inst_len_2_o,
     output wire                        is_pred_branch_o,
     output wire                        is_pred_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
@@ -59,6 +61,9 @@ module inst_reserve_stack #(
             typedef struct packed {
                 logic [`INST_DATA_WIDTH-1:0] inst;
                 logic [`INST_ADDR_WIDTH-1:0] inst_addr;
+`ifdef ALKAID_ENABLE_C
+                logic                        inst_len_2;
+`endif
                 logic                        is_pred_branch;
                 logic                        is_pred_jalr;
                 logic [`INST_ADDR_WIDTH-1:0] pred_target;
@@ -81,6 +86,9 @@ module inst_reserve_stack #(
             fifo_data_t input_data;
             assign input_data.inst           = inst_i;
             assign input_data.inst_addr      = inst_addr_i;
+`ifdef ALKAID_ENABLE_C
+            assign input_data.inst_len_2     = inst_len_2_i;
+`endif
             assign input_data.is_pred_branch = is_pred_branch_i;
             assign input_data.is_pred_jalr   = is_pred_jalr_i;
             assign input_data.pred_target    = pred_target_i;
@@ -90,6 +98,11 @@ module inst_reserve_stack #(
 
             assign inst_o           = output_data.inst;
             assign inst_addr_o      = output_data.inst_addr;
+`ifdef ALKAID_ENABLE_C
+            assign inst_len_2_o     = output_data.inst_len_2;
+`else
+            assign inst_len_2_o     = 1'b0;
+`endif
             assign is_pred_branch_o = output_data.is_pred_branch;
             assign is_pred_jalr_o   = output_data.is_pred_jalr;
             assign pred_target_o    = output_data.pred_target;
@@ -152,6 +165,9 @@ module inst_reserve_stack #(
             typedef struct packed {
                 logic [`INST_DATA_WIDTH-1:0] inst;
                 logic [`INST_ADDR_WIDTH-1:0] inst_addr;
+`ifdef ALKAID_ENABLE_C
+                logic                        inst_len_2;
+`endif
                 logic                        is_pred_branch;
                 logic                        is_pred_jalr;
                 logic [`INST_ADDR_WIDTH-1:0] pred_target;
@@ -178,6 +194,9 @@ module inst_reserve_stack #(
             fifo_data_t input_data;
             assign input_data.inst           = inst_i;
             assign input_data.inst_addr      = inst_addr_i;
+`ifdef ALKAID_ENABLE_C
+            assign input_data.inst_len_2     = inst_len_2_i;
+`endif
             assign input_data.is_pred_branch = is_pred_branch_i;
             assign input_data.is_pred_jalr   = is_pred_jalr_i;
             assign input_data.pred_target    = pred_target_i;
@@ -191,6 +210,11 @@ module inst_reserve_stack #(
             // 解包输出数据
             assign inst_o           = output_data.inst;
             assign inst_addr_o      = output_data.inst_addr;
+`ifdef ALKAID_ENABLE_C
+            assign inst_len_2_o     = output_data.inst_len_2;
+`else
+            assign inst_len_2_o     = 1'b0;
+`endif
             assign is_pred_branch_o = output_data.is_pred_branch;
             assign is_pred_jalr_o   = output_data.is_pred_jalr;
             assign pred_target_o    = output_data.pred_target;

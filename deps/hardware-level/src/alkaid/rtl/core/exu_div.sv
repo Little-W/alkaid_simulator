@@ -42,6 +42,7 @@ module exu_div (
     input wire div_op_divu_i,
     input wire div_op_rem_i,
     input wire div_op_remu_i,
+    input wire div_op_word_i,
 
     // 中断信号
     input wire int_assert_i,
@@ -60,7 +61,7 @@ module exu_div (
     wire [`REG_ADDR_WIDTH-1:0] saved_div_waddr;
     wire [`COMMIT_ID_WIDTH-1:0] saved_div_commit_id;
 
-    wire [3:0] div_op_mux;
+    wire [4:0] div_op_mux;
     wire ctrl_ready;
     wire div_start;
 
@@ -79,7 +80,7 @@ module exu_div (
     wire div_available = !div_busy && !div_result_pending;
     wire div_wb_accept = div_valid && wb_ready;
 
-    wire [3:0] div_op_mux_data = {div_op_remu_i, div_op_rem_i, div_op_divu_i, div_op_div_i};
+    wire [4:0] div_op_mux_data = {div_op_word_i, div_op_remu_i, div_op_rem_i, div_op_divu_i, div_op_div_i};
 
     assign div_op_mux = div_op_mux_data;
     assign div_dividend = reg1_rdata_i;

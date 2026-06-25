@@ -4,21 +4,43 @@
 `endif
 
 `define IS_RV64 (`XLEN == 64)
+`define IS_RV32 (`XLEN == 32)
 
 `ifndef ENABLE_ZBA
-`define ENABLE_ZBA 1
+`define ENABLE_ZBA 0
 `endif
-`define HAS_ZBA (`IS_RV64 && `ENABLE_ZBA)
+`define HAS_ZBA (`ENABLE_ZBA)
+`define HAS_ZBA_RV64 (`IS_RV64 && `ENABLE_ZBA)
 
 `ifndef ENABLE_ZBB
-`define ENABLE_ZBB 1
+`define ENABLE_ZBB 0
 `endif
-`define HAS_ZBB (`IS_RV64 && `ENABLE_ZBB)
+`define HAS_ZBB (`ENABLE_ZBB)
+`define HAS_ZBB_RV64 (`IS_RV64 && `ENABLE_ZBB)
 
 `ifndef ENABLE_ZBS
-`define ENABLE_ZBS 1
+`define ENABLE_ZBS 0
 `endif
-`define HAS_ZBS (`IS_RV64 && `ENABLE_ZBS)
+`define HAS_ZBS (`ENABLE_ZBS)
+
+`ifndef ENABLE_C
+`define ENABLE_C 0
+`endif
+`ifdef ALKAID_ENABLE_C
+`define HAS_C 1
+`else
+`define HAS_C 0
+`endif
+
+`ifndef ENABLE_A
+`define ENABLE_A 0
+`endif
+`ifdef ALKAID_ENABLE_A
+`define HAS_A 1
+`else
+`define HAS_A 0
+`endif
+`define HAS_A_RV64 (`IS_RV64 && `HAS_A)
 
 // 内存和地址配置
 `define ITCM_ADDR_WIDTH 17  // ITCM地址宽度，16位对应64KB

@@ -31,6 +31,7 @@ module idu_id_pipe (
     input wire rst_n,
     // 输入
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,  // 指令地址
+    input wire                        inst_len_2_i,
     input wire reg_we_i,  // 写通用寄存器标志
     input wire [`REG_ADDR_WIDTH-1:0] reg_waddr_i,  // 写通用寄存器地址
     input wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_i,  // 读通用寄存器1地址
@@ -51,6 +52,7 @@ module idu_id_pipe (
     input wire [`CU_BUS_WIDTH-1:0] stall_flag_i,  // 流水线暂停标志
 
     output wire [  `INST_ADDR_WIDTH-1:0] inst_addr_o,       // 指令地址
+    output wire                          inst_len_2_o,
     output wire                          reg_we_o,          // 写通用寄存器标志
     output wire [   `REG_ADDR_WIDTH-1:0] reg_waddr_o,       // 写通用寄存器地址
     output wire [   `REG_ADDR_WIDTH-1:0] reg1_raddr_o,      // 读通用寄存器1地址
@@ -82,6 +84,19 @@ module idu_id_pipe (
         inst_addr
     );
     assign inst_addr_o = inst_addr;
+
+`ifdef ALKAID_ENABLE_C
+    wire inst_len_2;
+    gnrl_dffl #(1) inst_len_2_ff (
+        clk,
+        reg_update_en,
+        inst_len_2_i,
+        inst_len_2
+    );
+    assign inst_len_2_o = inst_len_2;
+`else
+    assign inst_len_2_o = 1'b0;
+`endif
 
     wire reg_we_dnxt = flush_en ? `WriteDisable : reg_we_i;
     wire reg_we;

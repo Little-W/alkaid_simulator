@@ -31,6 +31,7 @@ module sbpu (
 
     input wire [`INST_DATA_WIDTH-1:0] inst_i,        // 指令内容
     input wire                        inst_valid_i,  // 指令有效信号
+    input wire                        inst_len_2_i,
     input wire [`INST_ADDR_WIDTH-1:0] pc_i,          // PC指针
     input wire                        any_stall_i,   // 流水线暂停信号
     input wire                        bp_update_valid_i,
@@ -166,13 +167,10 @@ module sbpu (
     wire inst_jalr_ret = inst_jalr && (rd == 5'd0) &&
                          ((rs1 == 5'd1) || (rs1 == 5'd5)) &&
                          (inst_i_type_imm == {`INST_ADDR_WIDTH{1'b0}});
-    wire ras_nonempty = (ras_sp != {RAS_PTR_WIDTH{1'b0}});
-    wire ras_full = (ras_sp == RAS_PTR_WIDTH'(RAS_DEPTH));
-    wire [RAS_INDEX_WIDTH-1:0] ras_top_index =
-        ras_sp[RAS_INDEX_WIDTH-1:0] - RAS_INDEX_WIDTH'(1);
-    wire [RAS_INDEX_WIDTH-1:0] ras_push_index =
-        ras_full ? RAS_INDEX_WIDTH'(RAS_DEPTH - 1) :
-                   ras_sp[RAS_INDEX_WIDTH-1:0];
+    wire ras_nonempty = |ras_sp;
+    wire ras_full = ras_sp[1];
+    wire [RAS_INDEX_WIDTH-1:0] ras_top_index = ras_sp[1] ? 1'b1 : 1'b0;
+    wire [RAS_INDEX_WIDTH-1:0] ras_push_index = ras_full ? 1'b1 : ras_sp[0];
     wire ras_pred_hit = inst_jalr_ret && ras_nonempty;
     wire jalr_btb_hit =
         inst_jalr &&
@@ -241,11 +239,17 @@ module sbpu (
         loop_iter_sat ? {LOOP_COUNT_WIDTH{1'b1}} :
                         (loop_iter[loop_update_index] +
                          {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
+`ifdef ALKAID_ENABLE_C
+    wire [`INST_ADDR_WIDTH-1:0] link_pc =
+        pc_i + (inst_len_2_i ? `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4);
+`else
+    wire [`INST_ADDR_WIDTH-1:0] link_pc = pc_i + `INST_ADDR_WIDTH'd4;
+`endif
 
     always @(posedge clk) begin
         if (rst_n && inst_valid_i && !any_stall_i) begin
             if (inst_jal_call) begin
-                ras_stack[ras_push_index] <= pc_i + `INST_ADDR_WIDTH'd4;
+                ras_stack[ras_push_index] <= link_pc;
                 if (!ras_full) begin
                     ras_sp <= ras_sp + {{(RAS_PTR_WIDTH-1){1'b0}}, 1'b1};
                 end

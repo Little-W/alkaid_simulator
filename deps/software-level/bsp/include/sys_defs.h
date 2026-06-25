@@ -236,7 +236,11 @@ extern "C"
 #define printf xprintf
 
 #ifndef __RISCV_XLEN
+#if defined(__riscv_xlen)
+#define __RISCV_XLEN __riscv_xlen
+#else
 #define __RISCV_XLEN 32
+#endif
 #endif /* __RISCV_XLEN */
 
 #define SOC_TIMER_FREQ SYSTEM_CLOCK

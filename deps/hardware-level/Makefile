@@ -21,9 +21,29 @@ SIM_OPTIONS   += --cc +incdir+${VSRC_DIR}/core  -CFLAGS -I${VSRC_DIR}/core +incd
 SIM_OPTIONS   += +incdir+${VSRC_DIR}/perips/apb_i2c/ -CFLAGS -I${VSRC_DIR}/perips/apb_i2c/
 SIM_OPTIONS   += --exe --trace --trace-structs --trace-params --trace-max-array 1024
 SIM_OPTIONS   += +define+XLEN=${XLEN}
-SIM_OPTIONS   += +define+ENABLE_ZBA=${RV64_ENABLE_ZBA}
-SIM_OPTIONS   += +define+ENABLE_ZBB=${RV64_ENABLE_ZBB}
-SIM_OPTIONS   += +define+ENABLE_ZBS=${RV64_ENABLE_ZBS}
+SIM_OPTIONS   += +define+ENABLE_ZBA=${ENABLE_ZBA}
+SIM_OPTIONS   += +define+ENABLE_ZBB=${ENABLE_ZBB}
+SIM_OPTIONS   += +define+ENABLE_ZBS=${ENABLE_ZBS}
+SIM_OPTIONS   += +define+ENABLE_C=${ENABLE_C}
+SIM_OPTIONS   += +define+ENABLE_A=${ENABLE_A}
+ifeq ($(XLEN),64)
+SIM_OPTIONS   += +define+ALKAID_RV64
+endif
+ifeq ($(ENABLE_C),1)
+SIM_OPTIONS   += +define+ALKAID_ENABLE_C
+endif
+ifeq ($(ENABLE_A),1)
+SIM_OPTIONS   += +define+ALKAID_ENABLE_A
+endif
+ifeq ($(ENABLE_ZBA),1)
+SIM_OPTIONS   += +define+ALKAID_ENABLE_ZBA
+endif
+ifeq ($(ENABLE_ZBB),1)
+SIM_OPTIONS   += +define+ALKAID_ENABLE_ZBB
+endif
+ifeq ($(ENABLE_ZBS),1)
+SIM_OPTIONS   += +define+ALKAID_ENABLE_ZBS
+endif
 SIM_OPTIONS   += -CFLAGS "-Wall -DTOPLEVEL_NAME=tb_top -g -O0" -LDFLAGS "-pthread -lutil -lelf"
 SIM_OPTIONS   += -Wno-WIDTH -Wno-CASEINCOMPLETE -Wno-UNOPTFLAT -Wno-TIMESCALEMOD -Wno-fatal
 
@@ -45,9 +65,29 @@ endif
 ifeq ($(TRUE_SIM_TOOL),vcs)
 SIM_OPTIONS   := +v2k -sverilog -q +lint=all,noSVA-NSVU,noVCDE,noUI,noSVA-CE,noSVA-DIU  -debug_access+all -full64 -timescale=1ns/10ps
 SIM_OPTIONS   += +define+XLEN=${XLEN}
-SIM_OPTIONS   += +define+ENABLE_ZBA=${RV64_ENABLE_ZBA}
-SIM_OPTIONS   += +define+ENABLE_ZBB=${RV64_ENABLE_ZBB}
-SIM_OPTIONS   += +define+ENABLE_ZBS=${RV64_ENABLE_ZBS}
+SIM_OPTIONS   += +define+ENABLE_ZBA=${ENABLE_ZBA}
+SIM_OPTIONS   += +define+ENABLE_ZBB=${ENABLE_ZBB}
+SIM_OPTIONS   += +define+ENABLE_ZBS=${ENABLE_ZBS}
+SIM_OPTIONS   += +define+ENABLE_C=${ENABLE_C}
+SIM_OPTIONS   += +define+ENABLE_A=${ENABLE_A}
+ifeq ($(XLEN),64)
+SIM_OPTIONS   += +define+ALKAID_RV64
+endif
+ifeq ($(ENABLE_C),1)
+SIM_OPTIONS   += +define+ALKAID_ENABLE_C
+endif
+ifeq ($(ENABLE_A),1)
+SIM_OPTIONS   += +define+ALKAID_ENABLE_A
+endif
+ifeq ($(ENABLE_ZBA),1)
+SIM_OPTIONS   += +define+ALKAID_ENABLE_ZBA
+endif
+ifeq ($(ENABLE_ZBB),1)
+SIM_OPTIONS   += +define+ALKAID_ENABLE_ZBB
+endif
+ifeq ($(ENABLE_ZBS),1)
+SIM_OPTIONS   += +define+ALKAID_ENABLE_ZBS
+endif
 SIM_OPTIONS   += +incdir+"${VSRC_DIR}/core/"+"${VSRC_DIR}/perips/"+"${VSRC_DIR}/perips/apb_i2c/"
 SIM_OPTIONS   += ${SIM_OPTIONS_COMMON}
 ifeq ($(ENABLE_UART_SIM),1)
@@ -55,8 +95,26 @@ SIM_OPTIONS   += +define+ENABLE_UART_SIM
 endif
 endif
 ifeq ($(TRUE_SIM_TOOL),iverilog)
-SIM_OPTIONS   := -o vvp.exec -I "${VSRC_DIR}/core/" -I "${VSRC_DIR}/perips/" -I "${VSRC_DIR}/perips/apb_i2c/" -D DISABLE_SV_ASSERTION=1 -D XLEN=${XLEN} -D ENABLE_ZBA=${RV64_ENABLE_ZBA} -D ENABLE_ZBB=${RV64_ENABLE_ZBB} -D ENABLE_ZBS=${RV64_ENABLE_ZBS} -g2005-sv
+SIM_OPTIONS   := -o vvp.exec -I "${VSRC_DIR}/core/" -I "${VSRC_DIR}/perips/" -I "${VSRC_DIR}/perips/apb_i2c/" -D DISABLE_SV_ASSERTION=1 -D XLEN=${XLEN} -D ENABLE_ZBA=${ENABLE_ZBA} -D ENABLE_ZBB=${ENABLE_ZBB} -D ENABLE_ZBS=${ENABLE_ZBS} -D ENABLE_C=${ENABLE_C} -D ENABLE_A=${ENABLE_A} -g2005-sv
 SIM_OPTIONS   += ${SIM_OPTIONS_COMMON}
+ifeq ($(XLEN),64)
+SIM_OPTIONS   += -D ALKAID_RV64=1
+endif
+ifeq ($(ENABLE_C),1)
+SIM_OPTIONS   += -D ALKAID_ENABLE_C=1
+endif
+ifeq ($(ENABLE_A),1)
+SIM_OPTIONS   += -D ALKAID_ENABLE_A=1
+endif
+ifeq ($(ENABLE_ZBA),1)
+SIM_OPTIONS   += -D ALKAID_ENABLE_ZBA=1
+endif
+ifeq ($(ENABLE_ZBB),1)
+SIM_OPTIONS   += -D ALKAID_ENABLE_ZBB=1
+endif
+ifeq ($(ENABLE_ZBS),1)
+SIM_OPTIONS   += -D ALKAID_ENABLE_ZBS=1
+endif
 ifeq ($(ENABLE_UART_SIM),1)
 SIM_OPTIONS   += -D ENABLE_UART_SIM
 endif
@@ -305,7 +363,7 @@ endif
 
 # 支持PC_WRITE_TOHOST参数，控制tb_top.sv中的宏定义
 PC_WRITE_TOHOST ?= 0
-COMPILE_FLG := compile_$(SIM_TOOL)_xlen$(XLEN)_zba$(RV64_ENABLE_ZBA)_zbb$(RV64_ENABLE_ZBB)_zbs$(RV64_ENABLE_ZBS)_pc$(PC_WRITE_TOHOST)_uart$(ENABLE_UART_SIM).flg
+COMPILE_FLG := compile_$(SIM_TOOL)_xlen$(XLEN)_zba$(ENABLE_ZBA)_zbb$(ENABLE_ZBB)_zbs$(ENABLE_ZBS)_c$(ENABLE_C)_a$(ENABLE_A)_pc$(PC_WRITE_TOHOST)_uart$(ENABLE_UART_SIM).flg
 
 define enable_pc_write_tohost
 	@sed -i '/^`define ENABLE_PC_WRITE_TOHOST$$/d' ${VTB_DIR}/tb_top.sv

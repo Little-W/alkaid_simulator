@@ -41,6 +41,7 @@ module exu_bru (
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
 
     input wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_i,
+    input wire                        inst_len_2_i,
     input wire [ `REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_i,
     input wire [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,
@@ -95,10 +96,19 @@ module exu_bru (
 
     wire [`INST_ADDR_WIDTH-1:0] jalr_target_sum =
         bru_op1[`INST_ADDR_WIDTH-1:0] + dec_imm_i[`INST_ADDR_WIDTH-1:0];
+`ifdef ALKAID_ENABLE_C
+    wire [`INST_ADDR_WIDTH-1:0] inst_step =
+        inst_len_2_i ? `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4;
+    wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc =
+        bp_update_pc_i + inst_step;
+    wire [`INST_ADDR_WIDTH-1:0] bjp_next_next_pc =
+        bjp_next_pc + `INST_ADDR_WIDTH'd4;
+`else
     wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc =
         bp_update_pc_i + `INST_ADDR_WIDTH'd4;
     wire [`INST_ADDR_WIDTH-1:0] bjp_next_next_pc =
         bp_update_pc_i + `INST_ADDR_WIDTH'd8;
+`endif
 
     // JALR目标地址需要清除最低位
     assign jalr_target_addr = (jalr_target_sum & ~`INST_ADDR_WIDTH'h1);
@@ -134,11 +144,18 @@ module exu_bru (
 
     // 非对齐跳转是异常，预测分支实际跳转时也必须上报。
     wire branch_target_active = branch_cond & ~bjp_op_jalr_i;
+`ifdef ALKAID_ENABLE_C
+    wire jal_target_misaligned = bjp_adder_result_i[0];
+    wire jalr_target_misaligned = jalr_target_addr[0];
+`else
+    wire jal_target_misaligned = bjp_adder_result_i[1];
+    wire jalr_target_misaligned = jalr_target_addr[1];
+`endif
     assign misaligned_fetch_o =
         req_bjp_i &&
-        ((bjp_op_jal_i && bjp_adder_result_i[1]) ||
-         (bjp_op_jalr_i && jalr_target_addr[1]) ||
-         (branch_target_active && bjp_adder_result_i[1]));
+        ((bjp_op_jal_i && jal_target_misaligned) ||
+         (bjp_op_jalr_i && jalr_target_misaligned) ||
+         (branch_target_active && jal_target_misaligned));
 
     assign jump_flag_o = jump_flag & ~misaligned_fetch_o & ~int_assert_i;  // 跳转标志输出，排除预测回退情况，并屏蔽中断
 

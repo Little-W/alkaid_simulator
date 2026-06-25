@@ -11,6 +11,7 @@
 - FPGA 时序/面积优化闭环方法、可迁移策略、案例和反模式: `docs/fpga_timing_area_optimization_knowledge.md`
 - 有限乱序 dispatch、HDU、wait-slot、WBU 仲裁和冒险机制: `docs/out_of_order_cpu_design.md`
 - 动态分支预测分支的 BTB/BHT/RAS/TAGE 设计说明: `docs/branch_prediction_design.md`
+- RISC-V C/A 指令扩展的宏隔离、指令定义、IFU stream buffer、LSU AMO 实现和验证结果: `docs/riscv_ac_extension_design.md`
 
 ## Hard Constraints
 
@@ -24,6 +25,9 @@
 - IFU/LSU 不能依赖发出 `AR` 当拍就取得对应 `RDATA`。任何 fetch/load 性能优化必须在同步 RAM 延迟真实存在的前提下，通过前递、旁路、队列唤醒、预取或冲突缓解完成。
 - 删除同周期响应、异步 RAM 或 fast path 时，禁止同时收窄 IFU/LSU 的 outstanding/队列深度来“简化”控制。IFU 取指请求、LSU 输入请求、LSU load 跟踪和 store 数据缓冲当前都必须保留 4-entry 能力；若要缩减，必须先给出 CoreMark/Dhrystone、队列 stall、时序和面积的独立证据。
 - 当前面积目标只考核真实 `alioth_soc` Vivado hierarchy 中的 CORE hierarchy LUT，目标为 `4950 LUT` 以内。口径为 alioth_soc custom IP 内的 `u_core` 层级，例如 GUI hierarchy `alioth_soc_t1_wrapper/.../inst/u_core` 或 OOC IP DCP `alioth_soc_t1_alioth_soc_0_0` 内的 `u_core`；SoC wrapper、IP shell、外设层级面积不作为本阶段优化目标。
+- RV32/RV64 性能对比必须使用同一套 CoreMark 源码和可解释的同类编译参数；禁止为了跑分修改 CoreMark 程序本体。若正在定位 RV64 基础性能，必须显式关闭所有 B 扩展，即 `ENABLE_ZBA=0 ENABLE_ZBB=0 ENABLE_ZBS=0`，不得把 Zba/Zbb/Zbs 结果作为 RV32/RV64 基线比较。
+- RV64 专属优化必须用宏定义或 generate 块隔离结构本身，保证 RV32 elaboration 中不会出现新增寄存器、mux、控制扇入或探测逻辑；不能只依赖 `IS_RV64 ? value : 0` 让综合器“应该会优化掉”。任何 RV64-only RTL 修改都要单独记录 RV32 CoreMark 与 smoke 结果，证明 RV32 基线未漂移。
+- probe、性能计数器、debug FIFO、PC history 和临时观测信号只能放在 testbench/bind 模块中，禁止插入可综合 RTL。已确认无用的 RTL 观测变量要直接删除，不能用 `ifndef SYNTHESIS` 暂时包住后留在设计里。
 - 时序通过之后再做面积优化。当前版本发现新的 Vivado implementation 控制回路长路径，阶段已切回 timing-first；面积优化和性能补偿只能在不恶化 post-route timing 的前提下继续。
 - 面积优化的首要方向是结构复用和无用逻辑精简，例如 ALU/BRU/AGU 加法器复用、控制路径去冗余、FIFO/表项合理缩减。
 - 面积优化不是无差别阉割性能路径。优先裁剪命中少、对 CoreMark/Dhrystone/ISA 无收益或与其他前递/旁路重复覆盖的路径；对 LSU load-use、MUL operand、branch compare、MEM/JALR 地址等热点路径，只有在 Vivado 面积收益明确且性能仍有足够余量时才允许收紧。

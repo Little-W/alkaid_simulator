@@ -13,7 +13,7 @@
 `define ENABLE_DUMP_EN
 // ToHost程序地址,用于监控测试是否结束
 `ifdef ENABLE_PC_WRITE_TOHOST
-`define PC_WRITE_TOHOST `INST_ADDR_WIDTH'h8000_0040
+`define PC_WRITE_TOHOST (`HAS_C ? `INST_ADDR_WIDTH'h8000_0032 : `INST_ADDR_WIDTH'h8000_0040)
 `endif
 
 `define ITCM alkaid_soc_top_0.u_imem.ram_inst

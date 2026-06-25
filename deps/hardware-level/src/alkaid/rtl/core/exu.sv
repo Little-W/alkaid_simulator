@@ -31,6 +31,7 @@ module exu (
 
     // from id_ex
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,
+    input wire                        inst_len_2_i,
     input wire                        reg_we_i,
     input wire [ `REG_ADDR_WIDTH-1:0] reg_waddr_i,
     input wire                        csr_we_i,
@@ -95,6 +96,7 @@ module exu (
     input wire                        div_op_divu_i,
     input wire                        div_op_rem_i,
     input wire                        div_op_remu_i,
+    input wire                        div_op_word_i,
     input wire                        req_div_i,
     input wire [`COMMIT_ID_WIDTH-1:0] div_commit_id_i,
 
@@ -121,6 +123,19 @@ module exu (
     input wire                           mem_op_sh_i,
     input wire                           mem_op_sw_i,
     input wire                           mem_op_sd_i,
+    input wire                           mem_op_amo_i,
+    input wire                           mem_op_lr_i,
+    input wire                           mem_op_sc_i,
+    input wire                           mem_op_amoswap_i,
+    input wire                           mem_op_amoadd_i,
+    input wire                           mem_op_amoxor_i,
+    input wire                           mem_op_amoand_i,
+    input wire                           mem_op_amoor_i,
+    input wire                           mem_op_amomin_i,
+    input wire                           mem_op_amomax_i,
+    input wire                           mem_op_amominu_i,
+    input wire                           mem_op_amomaxu_i,
+    input wire                           mem_op_amo_d_i,
     input wire [    `BUS_ADDR_WIDTH-1:0] mem_addr_i,
     input wire [    `REG_DATA_WIDTH-1:0] mem_wdata_i,
     input wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_i,
@@ -296,10 +311,7 @@ module exu (
     assign mul_bypass_commit_id_o = mul_commit_id;
     wire bypass_op1_used = |bypass_src_op1_i;
     wire bypass_op2_used = |bypass_src_op2_i;
-    wire bjp_cond_compare =
-        req_bjp_i && (bjp_op_beq_i || bjp_op_bne_i || bjp_op_blt_i ||
-                      bjp_op_bltu_i || bjp_op_bge_i || bjp_op_bgeu_i);
-    wire alu_pass_allowed = req_alu_i && (!req_bjp_i || bjp_cond_compare);
+    wire alu_pass_allowed = req_alu_i && !(bjp_op_jal_i || bjp_op_jalr_i);
     wire alu_pass_op1 = alu_pass_allowed && bypass_op1_used;
     wire alu_pass_op2 = alu_pass_allowed && bypass_op2_used;
     wire bjp_pass_op1 = 1'b0;
@@ -378,6 +390,19 @@ module exu (
         .mem_op_ld_i                 (agu_mem_op_ld),
         .mem_op_load_i               (agu_mem_op_load),
         .mem_op_store_i              (agu_mem_op_store),
+        .mem_op_amo_i                (`HAS_A ? (req_mem_i && mem_op_amo_i) : 1'b0),
+        .mem_op_lr_i                 (`HAS_A ? (req_mem_i && mem_op_lr_i) : 1'b0),
+        .mem_op_sc_i                 (`HAS_A ? (req_mem_i && mem_op_sc_i) : 1'b0),
+        .mem_op_amoswap_i            (`HAS_A ? (req_mem_i && mem_op_amoswap_i) : 1'b0),
+        .mem_op_amoadd_i             (`HAS_A ? (req_mem_i && mem_op_amoadd_i) : 1'b0),
+        .mem_op_amoxor_i             (`HAS_A ? (req_mem_i && mem_op_amoxor_i) : 1'b0),
+        .mem_op_amoand_i             (`HAS_A ? (req_mem_i && mem_op_amoand_i) : 1'b0),
+        .mem_op_amoor_i              (`HAS_A ? (req_mem_i && mem_op_amoor_i) : 1'b0),
+        .mem_op_amomin_i             (`HAS_A ? (req_mem_i && mem_op_amomin_i) : 1'b0),
+        .mem_op_amomax_i             (`HAS_A ? (req_mem_i && mem_op_amomax_i) : 1'b0),
+        .mem_op_amominu_i            (`HAS_A ? (req_mem_i && mem_op_amominu_i) : 1'b0),
+        .mem_op_amomaxu_i            (`HAS_A ? (req_mem_i && mem_op_amomaxu_i) : 1'b0),
+        .mem_op_amo_d_i              (`HAS_A_RV64 ? (req_mem_i && mem_op_amo_d_i) : 1'b0),
         .rd_addr_i                   (reg_waddr_i),
         .mem_addr_i                  (lsu_mem_addr),
         .mem_wdata_i                 (lsu_mem_wdata),
@@ -459,6 +484,7 @@ module exu (
         .pred_target_i        (pred_target_i),
         // 信号
         .bjp_adder_result_i   (bjp_adder_result_i),
+        .inst_len_2_i         (inst_len_2_i),
         .dec_imm_i            (dec_imm_i),
         .bp_update_pc_i       (inst_addr_i),
         .reg1_rdata_i         (reg1_rdata_i),
@@ -554,6 +580,7 @@ module exu (
         .div_op_divu_i   (div_op_divu_i),
         .div_op_rem_i    (div_op_rem_i),
         .div_op_remu_i   (div_op_remu_i),
+        .div_op_word_i   (div_op_word_i),
         .int_assert_i    (int_assert_i),
         .div_stall_flag_o(div_stall_flag),
         .reg_wdata_o     (div_reg_wdata),

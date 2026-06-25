@@ -99,6 +99,7 @@ module core_top (
     // if_id模块输出信号
     wire [`INST_DATA_WIDTH-1:0] if_inst_o;
     wire [`INST_ADDR_WIDTH-1:0] if_inst_addr_o;
+    wire if_inst_len_2_o;
     wire [`INST_DATA_WIDTH-1:0] if_int_flag_o;
     wire if_is_pred_branch_o;  // 添加预测分支信号线
     wire if_is_pred_jalr_o;
@@ -106,6 +107,7 @@ module core_top (
 
     // id模块输出信号
     wire [`INST_ADDR_WIDTH-1:0] idu_inst_addr_o;
+    wire idu_inst_len_2_o;
     wire idu_reg_we_o;
     wire [`REG_ADDR_WIDTH-1:0] idu_reg_waddr_o;
     wire [`REG_ADDR_WIDTH-1:0] idu_reg1_raddr_o;
@@ -275,6 +277,7 @@ module core_top (
     wire dispatch_div_op_divu;
     wire dispatch_div_op_rem;
     wire dispatch_div_op_remu;
+    wire dispatch_div_op_word;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_div_commit_id;
 
     // dispatch to CSR
@@ -287,6 +290,7 @@ module core_top (
     wire [`REG_ADDR_WIDTH-1:0] dispatch_reg_waddr_o;
     wire dispatch_csr_we_o;
     wire [`INST_ADDR_WIDTH-1:0] dispatch_inst_addr_o;
+    wire dispatch_inst_len_2_o;
     wire [`INST_DATA_WIDTH-1:0] dispatch_inst_o;  // 指令内容输出
     wire [`BUS_ADDR_WIDTH-1:0] dispatch_inst_csr_addr =
         {{(`BUS_ADDR_WIDTH-`CSR_ADDR_WIDTH){1'b0}}, dispatch_inst_o[31:20]};
@@ -309,6 +313,19 @@ module core_top (
     wire dispatch_mem_op_sh;
     wire dispatch_mem_op_sw;
     wire dispatch_mem_op_sd;
+    wire dispatch_mem_op_amo;
+    wire dispatch_mem_op_lr;
+    wire dispatch_mem_op_sc;
+    wire dispatch_mem_op_amoswap;
+    wire dispatch_mem_op_amoadd;
+    wire dispatch_mem_op_amoxor;
+    wire dispatch_mem_op_amoand;
+    wire dispatch_mem_op_amoor;
+    wire dispatch_mem_op_amomin;
+    wire dispatch_mem_op_amomax;
+    wire dispatch_mem_op_amominu;
+    wire dispatch_mem_op_amomaxu;
+    wire dispatch_mem_op_amo_d;
     wire [`BUS_ADDR_WIDTH-1:0] dispatch_mem_addr;
     wire [`REG_DATA_WIDTH-1:0] dispatch_mem_wdata;
     wire [(`BUS_DATA_WIDTH/8)-1:0] dispatch_mem_wmask;
@@ -361,6 +378,7 @@ module core_top (
         .jalr_update_target_i(exu_jalr_update_target_o),
         .inst_o           (if_inst_o),
         .inst_addr_o      (if_inst_addr_o),
+        .inst_len_2_o     (if_inst_len_2_o),
         .read_resp_error_o(ifu_read_resp_error_o),
         .is_pred_branch_o (if_is_pred_branch_o),    // 连接预测分支信号输出
         .is_pred_jalr_o   (if_is_pred_jalr_o),
@@ -434,6 +452,7 @@ module core_top (
         .rst_n           (rst_n),
         .inst_i          (if_inst_o),
         .inst_addr_i     (if_inst_addr_o),
+        .inst_len_2_i    (if_inst_len_2_o),
         .stall_flag_i    (ctrl_stall_flag_o),
         .is_pred_branch_i(if_is_pred_branch_o),  // 连接预测分支信号输入
         .is_pred_jalr_i  (if_is_pred_jalr_o),
@@ -441,6 +460,7 @@ module core_top (
         .inst_valid_i    (if_inst_valid_o),      // 添加指令有效信号输入
 
         .inst_addr_o     (idu_inst_addr_o),
+        .inst_len_2_o    (idu_inst_len_2_o),
         .reg_we_o        (idu_reg_we_o),
         .reg_waddr_o     (idu_reg_waddr_o),
         .reg1_raddr_o    (idu_reg1_raddr_o),
@@ -474,6 +494,7 @@ module core_top (
         .dec_imm_i       (idu_dec_imm_o),
         .dec_pc_i        (idu_inst_addr_o),
         .inst_i          (idu_inst_o),
+        .inst_len_2_i    (idu_inst_len_2_o),
         .rs1_rdata_i     (regs_rdata1_o),
         .rs2_rdata_i     (regs_rdata2_o),
         .is_pred_branch_i(idu_is_pred_branch_o), // 连接预测分支信号输入
@@ -532,6 +553,7 @@ module core_top (
         .pipe_csr_we_o      (dispatch_csr_we_o),
         .pipe_inst_addr_o   (dispatch_inst_addr_o),
         .pipe_inst_o        (dispatch_inst_o),
+        .pipe_inst_len_2_o  (dispatch_inst_len_2_o),
         .pipe_rs1_rdata_o   (dispatch_rs1_rdata),
 
         // 分发到各功能单元的信号
@@ -570,6 +592,7 @@ module core_top (
         .div_op_divu_o  (dispatch_div_op_divu),
         .div_op_rem_o   (dispatch_div_op_rem),
         .div_op_remu_o  (dispatch_div_op_remu),
+        .div_op_word_o  (dispatch_div_op_word),
         .mul_commit_id_o(dispatch_mul_commit_id),
         .div_commit_id_o(dispatch_div_commit_id),
 
@@ -593,6 +616,19 @@ module core_top (
         .mem_op_sh_o       (dispatch_mem_op_sh),
         .mem_op_sw_o       (dispatch_mem_op_sw),
         .mem_op_sd_o       (dispatch_mem_op_sd),
+        .mem_op_amo_o      (dispatch_mem_op_amo),
+        .mem_op_lr_o       (dispatch_mem_op_lr),
+        .mem_op_sc_o       (dispatch_mem_op_sc),
+        .mem_op_amoswap_o  (dispatch_mem_op_amoswap),
+        .mem_op_amoadd_o   (dispatch_mem_op_amoadd),
+        .mem_op_amoxor_o   (dispatch_mem_op_amoxor),
+        .mem_op_amoand_o   (dispatch_mem_op_amoand),
+        .mem_op_amoor_o    (dispatch_mem_op_amoor),
+        .mem_op_amomin_o   (dispatch_mem_op_amomin),
+        .mem_op_amomax_o   (dispatch_mem_op_amomax),
+        .mem_op_amominu_o  (dispatch_mem_op_amominu),
+        .mem_op_amomaxu_o  (dispatch_mem_op_amomaxu),
+        .mem_op_amo_d_o    (dispatch_mem_op_amo_d),
         .mem_addr_o        (dispatch_mem_addr),
         .mem_wdata_o       (dispatch_mem_wdata),
         .mem_wmask_o       (dispatch_mem_wmask),
@@ -616,6 +652,7 @@ module core_top (
         .clk(clk),
         .rst_n(rst_n),
         .inst_addr_i(dispatch_inst_addr_o),  // 从dispatch pipe获取指令地址
+        .inst_len_2_i(dispatch_inst_len_2_o),
         .reg_we_i(dispatch_reg_we_o),  // 修改为从dispatch pipe获取寄存器写使能
         .reg_waddr_i(dispatch_reg_waddr_o),  // 修改为从dispatch pipe获取寄存器写地址
         .csr_we_i(dispatch_csr_we_o),  // 修改为从dispatch pipe获取CSR写使能
@@ -677,6 +714,7 @@ module core_top (
         .div_op_divu_i  (dispatch_div_op_divu),
         .div_op_rem_i   (dispatch_div_op_rem),
         .div_op_remu_i  (dispatch_div_op_remu),
+        .div_op_word_i  (dispatch_div_op_word),
         .mul_commit_id_i(dispatch_mul_commit_id),
         .div_commit_id_i(dispatch_div_commit_id),
 
@@ -700,6 +738,19 @@ module core_top (
         .mem_op_sh_i    (dispatch_mem_op_sh),
         .mem_op_sw_i    (dispatch_mem_op_sw),
         .mem_op_sd_i    (dispatch_mem_op_sd),
+        .mem_op_amo_i   (dispatch_mem_op_amo),
+        .mem_op_lr_i    (dispatch_mem_op_lr),
+        .mem_op_sc_i    (dispatch_mem_op_sc),
+        .mem_op_amoswap_i(dispatch_mem_op_amoswap),
+        .mem_op_amoadd_i(dispatch_mem_op_amoadd),
+        .mem_op_amoxor_i(dispatch_mem_op_amoxor),
+        .mem_op_amoand_i(dispatch_mem_op_amoand),
+        .mem_op_amoor_i (dispatch_mem_op_amoor),
+        .mem_op_amomin_i(dispatch_mem_op_amomin),
+        .mem_op_amomax_i(dispatch_mem_op_amomax),
+        .mem_op_amominu_i(dispatch_mem_op_amominu),
+        .mem_op_amomaxu_i(dispatch_mem_op_amomaxu),
+        .mem_op_amo_d_i (dispatch_mem_op_amo_d),
         .mem_addr_i     (dispatch_mem_addr),
         .mem_wdata_i    (dispatch_mem_wdata),
         .mem_wmask_i    (dispatch_mem_wmask),

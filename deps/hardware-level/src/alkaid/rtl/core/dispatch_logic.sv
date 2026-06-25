@@ -62,6 +62,7 @@ module dispatch_logic (
     output wire        div_op_divu_o,
     output wire        div_op_rem_o,
     output wire        div_op_remu_o,
+    output wire        div_op_word_o,
     output wire        req_div_o,
 
     // dispatch to CSR
@@ -85,6 +86,19 @@ module dispatch_logic (
     output wire mem_op_sh_o,
     output wire mem_op_sw_o,
     output wire mem_op_sd_o,
+    output wire mem_op_amo_o,
+    output wire mem_op_lr_o,
+    output wire mem_op_sc_o,
+    output wire mem_op_amoswap_o,
+    output wire mem_op_amoadd_o,
+    output wire mem_op_amoxor_o,
+    output wire mem_op_amoand_o,
+    output wire mem_op_amoor_o,
+    output wire mem_op_amomin_o,
+    output wire mem_op_amomax_o,
+    output wire mem_op_amominu_o,
+    output wire mem_op_amomaxu_o,
+    output wire mem_op_amo_d_o,
     output wire [`BUS_ADDR_WIDTH-1:0] mem_addr_o,
     output wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_o,
     output wire misaligned_load_o,
@@ -132,6 +146,18 @@ module dispatch_logic (
     wire [`DECINFO_WIDTH-1:0] alu_info = {`DECINFO_WIDTH{op_alu}} & dec_info_bus_i;
 
     assign alu_op_info_o = {
+`ifdef ALKAID_ENABLE_ZBB
+        alu_info[`DECINFO_ALU_ROR],  // ALU_OP_ROR
+        alu_info[`DECINFO_ALU_ROL],  // ALU_OP_ROL
+        alu_info[`DECINFO_ALU_REV8],  // ALU_OP_REV8
+        alu_info[`DECINFO_ALU_ORC_B],  // ALU_OP_ORC_B
+        alu_info[`DECINFO_ALU_SEXT_B],  // ALU_OP_SEXT_B
+        alu_info[`DECINFO_ALU_CPOP],  // ALU_OP_CPOP
+        alu_info[`DECINFO_ALU_CTZ],  // ALU_OP_CTZ
+        alu_info[`DECINFO_ALU_CLZ],  // ALU_OP_CLZ
+        alu_info[`DECINFO_ALU_XNOR],  // ALU_OP_XNOR
+        alu_info[`DECINFO_ALU_ORN],  // ALU_OP_ORN
+`endif
         alu_info[`DECINFO_ALU_BINV],  // ALU_OP_BINV
         alu_info[`DECINFO_ALU_BCLR],  // ALU_OP_BCLR
         alu_info[`DECINFO_ALU_BEXT],  // ALU_OP_BEXT
@@ -181,6 +207,7 @@ module dispatch_logic (
     assign div_op_divu_o   = muldiv_info[`DECINFO_MULDIV_DIVU];  // DIVU指令
     assign div_op_rem_o    = muldiv_info[`DECINFO_MULDIV_REM];  // REM指令
     assign div_op_remu_o   = muldiv_info[`DECINFO_MULDIV_REMU];  // REMU指令
+    assign div_op_word_o   = `IS_RV64 ? muldiv_info[`DECINFO_MULDIV_WORD] : 1'b0;
 
     // Bru info
 
@@ -214,6 +241,35 @@ module dispatch_logic (
     assign mem_op_sh_o = mem_info[`DECINFO_MEM_SH];
     assign mem_op_sw_o = mem_info[`DECINFO_MEM_SW];
     assign mem_op_sd_o = `IS_RV64 ? mem_info[`DECINFO_MEM_SD] : 1'b0;
+`ifdef ALKAID_ENABLE_A
+    assign mem_op_amo_o = mem_info[`DECINFO_MEM_AMO];
+    assign mem_op_lr_o = mem_info[`DECINFO_MEM_LR];
+    assign mem_op_sc_o = mem_info[`DECINFO_MEM_SC];
+    assign mem_op_amoswap_o = mem_info[`DECINFO_MEM_AMOSWAP];
+    assign mem_op_amoadd_o = mem_info[`DECINFO_MEM_AMOADD];
+    assign mem_op_amoxor_o = mem_info[`DECINFO_MEM_AMOXOR];
+    assign mem_op_amoand_o = mem_info[`DECINFO_MEM_AMOAND];
+    assign mem_op_amoor_o = mem_info[`DECINFO_MEM_AMOOR];
+    assign mem_op_amomin_o = mem_info[`DECINFO_MEM_AMOMIN];
+    assign mem_op_amomax_o = mem_info[`DECINFO_MEM_AMOMAX];
+    assign mem_op_amominu_o = mem_info[`DECINFO_MEM_AMOMINU];
+    assign mem_op_amomaxu_o = mem_info[`DECINFO_MEM_AMOMAXU];
+    assign mem_op_amo_d_o = `HAS_A_RV64 ? mem_info[`DECINFO_MEM_AMO_D] : 1'b0;
+`else
+    assign mem_op_amo_o = 1'b0;
+    assign mem_op_lr_o = 1'b0;
+    assign mem_op_sc_o = 1'b0;
+    assign mem_op_amoswap_o = 1'b0;
+    assign mem_op_amoadd_o = 1'b0;
+    assign mem_op_amoxor_o = 1'b0;
+    assign mem_op_amoand_o = 1'b0;
+    assign mem_op_amoor_o = 1'b0;
+    assign mem_op_amomin_o = 1'b0;
+    assign mem_op_amomax_o = 1'b0;
+    assign mem_op_amominu_o = 1'b0;
+    assign mem_op_amomaxu_o = 1'b0;
+    assign mem_op_amo_d_o = 1'b0;
+`endif
 
     agu u_dispatch_agu (
         .op_mem              (op_mem),

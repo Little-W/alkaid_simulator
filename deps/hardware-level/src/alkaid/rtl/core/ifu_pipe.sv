@@ -32,6 +32,7 @@ module ifu_pipe (
 
     input wire [`INST_DATA_WIDTH-1:0] inst_i,      // 指令内容
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i, // 指令地址
+    input wire                        inst_len_2_i,
     input wire                        is_pred_branch_i, // 是否为预测分支指令
     input wire                        is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
@@ -42,6 +43,7 @@ module ifu_pipe (
 
     output wire [`INST_DATA_WIDTH-1:0] inst_o,      // 指令内容
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o, // 指令地址
+    output wire                        inst_len_2_o,
     output wire                        is_pred_branch_o,  // 输出到ID/EXU的预测分支标志
     output wire                        is_pred_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
@@ -71,6 +73,19 @@ module ifu_pipe (
         .qout (inst_addr)
     );
     assign inst_addr_o = inst_addr;
+
+`ifdef ALKAID_ENABLE_C
+    wire inst_len_2_r;
+    gnrl_dffl #(1) inst_len_2_ff (
+        .clk  (clk),
+        .lden (!stall_i),
+        .dnxt (inst_len_2_i),
+        .qout (inst_len_2_r)
+    );
+    assign inst_len_2_o = inst_len_2_r;
+`else
+    assign inst_len_2_o = 1'b0;
+`endif
 
     // 寄存预测分支指令标志
     wire is_pred_branch_r;

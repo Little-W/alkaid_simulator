@@ -79,7 +79,7 @@ struct finsh_shell
 #endif
 
     char line[FINSH_CMD_SIZE];
-    rt_uint16_t line_position;
+    rt_uint16_t line_position __attribute__((aligned(4)));
     rt_uint16_t line_curpos;
 
 #if !defined(RT_USING_POSIX) && defined(RT_USING_DEVICE)
@@ -107,4 +107,3 @@ const char *finsh_get_password(void);
 #endif
 
 #endif
-

@@ -33,6 +33,7 @@ module dispatch_pipe (
     // 指令有效信号输入
     input wire                        inst_valid_i,
     input wire [`INST_DATA_WIDTH-1:0] inst_i,        // 指令内容
+    input wire                        inst_len_2_i,
 
     // 指令信息输入端口
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,
@@ -87,6 +88,7 @@ module dispatch_pipe (
     input wire        div_op_divu_i,
     input wire        div_op_rem_i,
     input wire        div_op_remu_i,
+    input wire        div_op_word_i,
 
     // CSR输入端口
     input wire        req_csr_i,
@@ -109,6 +111,19 @@ module dispatch_pipe (
     input wire mem_op_sh_i,
     input wire mem_op_sw_i,
     input wire mem_op_sd_i,
+    input wire mem_op_amo_i,
+    input wire mem_op_lr_i,
+    input wire mem_op_sc_i,
+    input wire mem_op_amoswap_i,
+    input wire mem_op_amoadd_i,
+    input wire mem_op_amoxor_i,
+    input wire mem_op_amoand_i,
+    input wire mem_op_amoor_i,
+    input wire mem_op_amomin_i,
+    input wire mem_op_amomax_i,
+    input wire mem_op_amominu_i,
+    input wire mem_op_amomaxu_i,
+    input wire mem_op_amo_d_i,
     input wire [`BUS_ADDR_WIDTH-1:0] mem_addr_i,
     input wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_i,
     input wire mem_misaligned_load_i,
@@ -128,6 +143,7 @@ module dispatch_pipe (
     // 指令有效信号输出
     output wire                        inst_valid_o,
     output wire [`INST_DATA_WIDTH-1:0] inst_o,        // 指令内容
+    output wire                        inst_len_2_o,
 
     // 额外的信号输出到其他模块
     output wire                       reg_we_o,
@@ -176,6 +192,7 @@ module dispatch_pipe (
     output wire        div_op_divu_o,
     output wire        div_op_rem_o,
     output wire        div_op_remu_o,
+    output wire        div_op_word_o,
 
     // CSR输出端口
     output wire        req_csr_o,
@@ -199,6 +216,19 @@ module dispatch_pipe (
     output wire mem_op_sh_o,
     output wire mem_op_sw_o,
     output wire mem_op_sd_o,
+    output wire mem_op_amo_o,
+    output wire mem_op_lr_o,
+    output wire mem_op_sc_o,
+    output wire mem_op_amoswap_o,
+    output wire mem_op_amoadd_o,
+    output wire mem_op_amoxor_o,
+    output wire mem_op_amoand_o,
+    output wire mem_op_amoor_o,
+    output wire mem_op_amomin_o,
+    output wire mem_op_amomax_o,
+    output wire mem_op_amominu_o,
+    output wire mem_op_amomaxu_o,
+    output wire mem_op_amo_d_o,
     output wire [`BUS_ADDR_WIDTH-1:0] mem_addr_o,
     output wire [`REG_DATA_WIDTH-1:0] mem_wdata_o,
     output wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_o,
@@ -226,6 +256,9 @@ module dispatch_pipe (
     localparam int BYPASS_CTRL_WIDTH = (`BYPASS_SRC_WIDTH * 2) + 3;
     typedef struct packed {
         logic [`INST_ADDR_WIDTH-1:0] inst_addr;
+`ifdef ALKAID_ENABLE_C
+        logic                        inst_len_2;
+`endif
         logic [`COMMIT_ID_WIDTH-1:0] commit_id;
         logic                        reg_we;
         logic [`REG_ADDR_WIDTH-1:0]  reg_waddr;
@@ -245,9 +278,16 @@ module dispatch_pipe (
         logic [`ALU_OP_WIDTH-1:0]    alu_op_info;
         logic [7:0]                  bjp_ctrl;
         logic [3:0]                  mul_ctrl;
+`ifdef ALKAID_RV64
+        logic [4:0]                  div_ctrl;
+`else
         logic [3:0]                  div_ctrl;
+`endif
         logic [2:0]                  csr_ctrl;
         logic [12:0]                 mem_ctrl;
+`ifdef ALKAID_ENABLE_A
+        logic [12:0]                 amo_ctrl;
+`endif
         logic [BYPASS_CTRL_WIDTH-1:0] bypass_ctrl;
     } pipe_payload_t;
 
@@ -268,6 +308,9 @@ module dispatch_pipe (
 
     always_comb begin
         payload_d.inst_addr = inst_addr_i;
+`ifdef ALKAID_ENABLE_C
+        payload_d.inst_len_2 = inst_len_2_i;
+`endif
         payload_d.commit_id = commit_id_i;
         payload_d.reg_we = reg_we_i;
         payload_d.reg_waddr = reg_waddr_i;
@@ -290,14 +333,28 @@ module dispatch_pipe (
                               bjp_op_bgeu_i, bjp_op_jalr_i};
         payload_d.mul_ctrl = {mul_op_mul_i, mul_op_mulh_i,
                               mul_op_mulhsu_i, mul_op_mulhu_i};
+`ifdef ALKAID_RV64
+        payload_d.div_ctrl = {div_op_div_i, div_op_divu_i,
+                              div_op_rem_i, div_op_remu_i,
+                              div_op_word_i};
+`else
         payload_d.div_ctrl = {div_op_div_i, div_op_divu_i,
                               div_op_rem_i, div_op_remu_i};
+`endif
         payload_d.csr_ctrl = {csr_csrrw_i, csr_csrrs_i, csr_csrrc_i};
         payload_d.mem_ctrl = {mem_op_lb_i, mem_op_lh_i, mem_op_lw_i,
                               mem_op_lbu_i, mem_op_lhu_i, mem_op_lwu_i,
                               mem_op_ld_i, mem_op_load_i, mem_op_store_i,
                               mem_op_sb_i, mem_op_sh_i, mem_op_sw_i,
                               mem_op_sd_i};
+`ifdef ALKAID_ENABLE_A
+        payload_d.amo_ctrl = {mem_op_amo_i, mem_op_lr_i, mem_op_sc_i,
+                              mem_op_amoswap_i, mem_op_amoadd_i,
+                              mem_op_amoxor_i, mem_op_amoand_i,
+                              mem_op_amoor_i, mem_op_amomin_i,
+                              mem_op_amomax_i, mem_op_amominu_i,
+                              mem_op_amomaxu_i, mem_op_amo_d_i};
+`endif
         payload_d.bypass_ctrl = {alu_result_bank_i, bypass_bank_op2_i,
                                  bypass_bank_op1_i, bypass_src_op2_i,
                                  bypass_src_op1_i};
@@ -336,6 +393,11 @@ module dispatch_pipe (
     end
 
     assign inst_addr_o = payload_q.inst_addr;
+`ifdef ALKAID_ENABLE_C
+    assign inst_len_2_o = payload_q.inst_len_2;
+`else
+    assign inst_len_2_o = 1'b0;
+`endif
     assign commit_id_o = payload_q.commit_id;
     assign reg_we_o = payload_q.reg_we;
     assign reg_waddr_o = payload_q.reg_waddr;
@@ -376,13 +438,40 @@ module dispatch_pipe (
             bjp_op_jalr_o} = payload_q.bjp_ctrl;
     assign {mul_op_mul_o, mul_op_mulh_o, mul_op_mulhsu_o,
             mul_op_mulhu_o} = payload_q.mul_ctrl;
+`ifdef ALKAID_RV64
+    assign {div_op_div_o, div_op_divu_o, div_op_rem_o,
+            div_op_remu_o, div_op_word_o} = payload_q.div_ctrl;
+`else
     assign {div_op_div_o, div_op_divu_o, div_op_rem_o,
             div_op_remu_o} = payload_q.div_ctrl;
+    assign div_op_word_o = 1'b0;
+`endif
     assign {csr_csrrw_o, csr_csrrs_o, csr_csrrc_o} = payload_q.csr_ctrl;
     assign {mem_op_lb_o, mem_op_lh_o, mem_op_lw_o, mem_op_lbu_o,
             mem_op_lhu_o, mem_op_lwu_o, mem_op_ld_o, mem_op_load_o,
             mem_op_store_o, mem_op_sb_o, mem_op_sh_o, mem_op_sw_o,
             mem_op_sd_o} = payload_q.mem_ctrl;
+`ifdef ALKAID_ENABLE_A
+    assign {mem_op_amo_o, mem_op_lr_o, mem_op_sc_o,
+            mem_op_amoswap_o, mem_op_amoadd_o, mem_op_amoxor_o,
+            mem_op_amoand_o, mem_op_amoor_o, mem_op_amomin_o,
+            mem_op_amomax_o, mem_op_amominu_o, mem_op_amomaxu_o,
+            mem_op_amo_d_o} = payload_q.amo_ctrl;
+`else
+    assign mem_op_amo_o = 1'b0;
+    assign mem_op_lr_o = 1'b0;
+    assign mem_op_sc_o = 1'b0;
+    assign mem_op_amoswap_o = 1'b0;
+    assign mem_op_amoadd_o = 1'b0;
+    assign mem_op_amoxor_o = 1'b0;
+    assign mem_op_amoand_o = 1'b0;
+    assign mem_op_amoor_o = 1'b0;
+    assign mem_op_amomin_o = 1'b0;
+    assign mem_op_amomax_o = 1'b0;
+    assign mem_op_amominu_o = 1'b0;
+    assign mem_op_amomaxu_o = 1'b0;
+    assign mem_op_amo_d_o = 1'b0;
+`endif
     assign {sys_op_nop_o, sys_op_mret_o, sys_op_ecall_o, sys_op_ebreak_o,
             sys_op_fence_o, sys_op_dret_o} = sys_ctrl_q;
 

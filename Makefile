@@ -7,15 +7,19 @@ core_name = $(shell echo $(CORE) | tr A-Z a-z)
 
 # 定义各类测试集合
 UM_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}um-p*.dump))
-UA_TESTS := $(if $(filter 32,$(XLEN)),$(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv32ua-p*.dump)),)
 UI_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}ui-p*.dump))
 MI_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}mi-p*.dump))
+UC_TESTS := $(if $(filter 1,$(ENABLE_C)),$(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}uc-p*.dump)),)
+UA_TESTS := $(if $(filter 1,$(ENABLE_A)),$(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}ua-p*.dump)),)
+UZ_TESTS := $(if $(filter 1,$(ENABLE_ZBA)),$(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}uzba-p*.dump)),) $(if $(filter 1,$(ENABLE_ZBB)),$(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}uzbb-p*.dump)),) $(if $(filter 1,$(ENABLE_ZBS)),$(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}uzbs-p*.dump)),)
 
 # SELF_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}uc-p*.dump))
 SELF_TESTS += $(UM_TESTS)
 SELF_TESTS += $(UA_TESTS)
+SELF_TESTS += $(UC_TESTS)
 SELF_TESTS += $(UI_TESTS)
 SELF_TESTS += $(MI_TESTS)
+SELF_TESTS += $(UZ_TESTS)
 
 # 添加ASM编译目录设置
 ASM_BUILD_DIR := ${BUILD_DIR}/asm_compiled
@@ -32,7 +36,7 @@ VIVADO_PLACE_DIRECTIVE ?= ExtraTimingOpt
 VIVADO_PHYS_OPT_DIRECTIVE ?= AggressiveExplore
 VIVADO_ROUTE_DIRECTIVE ?= Explore
 VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE ?= AggressiveExplore
-VIVADO_VERILOG_DEFINE ?= XLEN=${XLEN} ENABLE_ZBA=${RV64_ENABLE_ZBA} ENABLE_ZBB=${RV64_ENABLE_ZBB} ENABLE_ZBS=${RV64_ENABLE_ZBS}
+VIVADO_VERILOG_DEFINE ?= XLEN=${XLEN} ENABLE_ZBA=${ENABLE_ZBA} ENABLE_ZBB=${ENABLE_ZBB} ENABLE_ZBS=${ENABLE_ZBS} ENABLE_C=${ENABLE_C} ENABLE_A=${ENABLE_A} ${EXT_RTL_DEFINE_RV64} ${EXT_RTL_DEFINE_ZBA} ${EXT_RTL_DEFINE_ZBB} ${EXT_RTL_DEFINE_ZBS} ${EXT_RTL_DEFINE_C} ${EXT_RTL_DEFINE_A}
 ALIOTH_SOC_DIR ?= /home/etc/FPGA/jichuangsai/alioth_soc
 ALIOTH_SOC_XPR ?= ${ALIOTH_SOC_DIR}/rv_test.xpr
 ALIOTH_IP_REPO_DIR ?= /home/etc/FPGA/jichuangsai/ip_soc
@@ -122,17 +126,16 @@ test: alkaid_test compile_test_src
 	fi
 
 compile_test_src:
-	@if [ ! -e ${TEST_PROGRAM} ] ; \
-	then	\
-		make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} USE_OPEN_GNU_GCC=${USE_OPEN_GNU_GCC} -j$(nproc) -C ${ISA_TEST_DIR}/test_src/;	\
-		echo "Processing .verilog files for dual memory layout..."; \
+	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} USE_OPEN_GNU_GCC=${USE_OPEN_GNU_GCC} RV32_ENABLE_ZBA=${RV32_ENABLE_ZBA} RV32_ENABLE_ZBB=${RV32_ENABLE_ZBB} RV32_ENABLE_ZBS=${RV32_ENABLE_ZBS} RV32_ENABLE_C=${RV32_ENABLE_C} RV32_ENABLE_A=${RV32_ENABLE_A} RV64_ENABLE_ZBA=${RV64_ENABLE_ZBA} RV64_ENABLE_ZBB=${RV64_ENABLE_ZBB} RV64_ENABLE_ZBS=${RV64_ENABLE_ZBS} RV64_ENABLE_C=${RV64_ENABLE_C} RV64_ENABLE_A=${RV64_ENABLE_A} ENABLE_ZBA=${ENABLE_ZBA} ENABLE_ZBB=${ENABLE_ZBB} ENABLE_ZBS=${ENABLE_ZBS} ENABLE_C=${ENABLE_C} ENABLE_A=${ENABLE_A} -j$(nproc) -C ${ISA_TEST_DIR}/test_src/
+	@echo "Processing .verilog files for dual memory layout..."
+	@if [ -d ${BUILD_DIR}/test_compiled ]; then \
 		find ${BUILD_DIR}/test_compiled/ -maxdepth 1 -name "rv${XLEN}*.verilog" \
 			! -name "*_ilm.verilog" ! -name "*_itcm.verilog" \
 			! -name "*_dtcm.verilog" ! -name "*_extram.verilog" \
 			! -name "*_ram.verilog" \
 			-exec ${SIM_ROOT_DIR}/deps/tools/split_memory.sh {} --force \; ; \
-		echo "Memory splitting completed"; \
 	fi
+	@echo "Memory splitting completed"
 
 asm: alkaid
 	@mkdir -p ${ASM_BUILD_DIR}
@@ -199,16 +202,18 @@ test_all: alkaid_test compile_test_src
 		TESTCASE_VALUE="$(TESTCASE)" ; \
 		# 编译后重新定义各类测试集合 \
 		UM_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv${XLEN}um-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
-		UA_TESTS=$$(if [ "$(XLEN)" = "32" ]; then ls ${BUILD_DIR}/test_compiled/rv32ua-p*.dump 2>/dev/null | sed 's/\.dump$$//'; fi) ; \
+		UA_TESTS=$$(if [ "$(ENABLE_A)" = "1" ]; then ls ${BUILD_DIR}/test_compiled/rv${XLEN}ua-p*.dump 2>/dev/null | sed 's/\.dump$$//'; fi) ; \
+		UC_TESTS=$$(if [ "$(ENABLE_C)" = "1" ]; then ls ${BUILD_DIR}/test_compiled/rv${XLEN}uc-p*.dump 2>/dev/null | sed 's/\.dump$$//'; fi) ; \
 		UI_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv${XLEN}ui-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
-		if [ "$(XLEN)" = "64" ] && [ "$(RV64_ENABLE_ZBA)$(RV64_ENABLE_ZBB)$(RV64_ENABLE_ZBS)" != "111" ]; then \
-			UI_TESTS=$$(printf '%s\n' $$UI_TESTS | grep -v '/rv64ui-p-zb_basic$$' || true) ; \
-		fi ; \
 		if [ "$(ENABLE_MISALIGNED_DATA)" != "1" ]; then \
 			UI_TESTS=$$(printf '%s\n' $$UI_TESTS | grep -v '/rv${XLEN}ui-p-ma_data$$' || true) ; \
 		fi ; \
 		MI_TESTS=$$(ls ${BUILD_DIR}/test_compiled/rv${XLEN}mi-p*.dump 2>/dev/null | sed 's/\.dump$$//') ; \
-		SELF_TESTS="$$UM_TESTS $$UA_TESTS $$UI_TESTS $$MI_TESTS" ; \
+		ZBA_TESTS=$$(if [ "$(ENABLE_ZBA)" = "1" ]; then ls ${BUILD_DIR}/test_compiled/rv${XLEN}uzba-p*.dump 2>/dev/null | sed 's/\.dump$$//'; fi) ; \
+		ZBB_TESTS=$$(if [ "$(ENABLE_ZBB)" = "1" ]; then ls ${BUILD_DIR}/test_compiled/rv${XLEN}uzbb-p*.dump 2>/dev/null | sed 's/\.dump$$//'; fi) ; \
+		ZBS_TESTS=$$(if [ "$(ENABLE_ZBS)" = "1" ]; then ls ${BUILD_DIR}/test_compiled/rv${XLEN}uzbs-p*.dump 2>/dev/null | sed 's/\.dump$$//'; fi) ; \
+		UZ_TESTS="$$ZBA_TESTS $$ZBB_TESTS $$ZBS_TESTS" ; \
+		SELF_TESTS="$$UM_TESTS $$UA_TESTS $$UC_TESTS $$UI_TESTS $$MI_TESTS $$UZ_TESTS" ; \
 		if [ -n "$$TESTCASE_VALUE" ] ; then \
 			TESTS_TO_RUN="" ; \
 			if echo ",$$TESTCASE_VALUE," | grep -E "um" > /dev/null; then \
@@ -219,6 +224,10 @@ test_all: alkaid_test compile_test_src
 				echo "包含ua测试" ; \
 				TESTS_TO_RUN="$$TESTS_TO_RUN $$UA_TESTS" ; \
 			fi ; \
+			if echo ",$$TESTCASE_VALUE," | grep -E "uc" > /dev/null; then \
+				echo "包含uc测试" ; \
+				TESTS_TO_RUN="$$TESTS_TO_RUN $$UC_TESTS" ; \
+			fi ; \
 			if echo ",$$TESTCASE_VALUE," | grep -E "ui" > /dev/null; then \
 				echo "包含ui测试" ; \
 				TESTS_TO_RUN="$$TESTS_TO_RUN $$UI_TESTS" ; \
@@ -226,6 +235,22 @@ test_all: alkaid_test compile_test_src
 			if echo ",$$TESTCASE_VALUE," | grep -E "mi" > /dev/null; then \
 				echo "包含mi测试" ; \
 				TESTS_TO_RUN="$$TESTS_TO_RUN $$MI_TESTS" ; \
+			fi ; \
+			if echo ",$$TESTCASE_VALUE," | grep -E "uz" > /dev/null; then \
+				echo "包含uz测试" ; \
+				TESTS_TO_RUN="$$TESTS_TO_RUN $$UZ_TESTS" ; \
+			fi ; \
+			if echo ",$$TESTCASE_VALUE," | grep -E "zba" > /dev/null; then \
+				echo "包含zba测试" ; \
+				TESTS_TO_RUN="$$TESTS_TO_RUN $$ZBA_TESTS" ; \
+			fi ; \
+			if echo ",$$TESTCASE_VALUE," | grep -E "zbb" > /dev/null; then \
+				echo "包含zbb测试" ; \
+				TESTS_TO_RUN="$$TESTS_TO_RUN $$ZBB_TESTS" ; \
+			fi ; \
+			if echo ",$$TESTCASE_VALUE," | grep -E "zbs" > /dev/null; then \
+				echo "包含zbs测试" ; \
+				TESTS_TO_RUN="$$TESTS_TO_RUN $$ZBS_TESTS" ; \
 			fi ; \
 			echo "Running selected test categories: $$TESTCASE_VALUE" ; \
 			echo "测试集合: $$TESTS_TO_RUN" ; \

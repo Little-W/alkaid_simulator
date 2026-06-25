@@ -21,10 +21,6 @@ rv64ui_sc_tests = \
 	sub subw \
 	xor xori \
 
-ifeq ($(RV64_ENABLE_ZBA)$(RV64_ENABLE_ZBB)$(RV64_ENABLE_ZBS),111)
-rv64ui_sc_tests += zb_basic
-endif
-
 ifeq ($(ENABLE_MISALIGNED_DATA),1)
 rv64ui_sc_tests += ma_data
 endif

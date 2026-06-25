@@ -67,6 +67,25 @@ module clint_swi #(
     reg [1:0] state_read;
     localparam Idle = 2'b00, Raddr = 2'b10, Rdata = 2'b11, Waddr = 2'b10, Wdata = 2'b11;
 
+    wire [31:0] bus_wdata_low = S_AXI_WDATA[31:0];
+    wire [ 3:0] bus_wstrb_low = S_AXI_WSTRB[3:0];
+    wire [31:0] bus_wdata_high;
+    wire [ 3:0] bus_wstrb_high;
+
+    generate
+        if (C_S_AXI_DATA_WIDTH >= 64) begin : gen_bus64_lane
+            assign bus_wdata_high = S_AXI_WDATA[63:32];
+            assign bus_wstrb_high = S_AXI_WSTRB[7:4];
+        end else begin : gen_bus32_lane
+            assign bus_wdata_high = 32'b0;
+            assign bus_wstrb_high = 4'b0;
+        end
+    endgenerate
+
+    wire        word_hi_lane     = (C_S_AXI_DATA_WIDTH >= 64) && mem_waddr[2];
+    wire [31:0] clint_wdata_word = word_hi_lane ? bus_wdata_high : bus_wdata_low;
+    wire [ 3:0] clint_wstrb_word = word_hi_lane ? bus_wstrb_high : bus_wstrb_low;
+
     always @(posedge S_AXI_ACLK) begin
         if (S_AXI_ARESETN == 1'b0) begin
             axi_awready <= 0;
@@ -170,23 +189,27 @@ module clint_swi #(
             if (S_AXI_WVALID) begin
                 case (mem_waddr)
                     `CLINT_MSIP_ADDR: begin
-                        if (S_AXI_WSTRB[0]) msip <= S_AXI_WDATA[0];
+                        if (clint_wstrb_word[0]) msip <= clint_wdata_word[0];
                     end
                     `CLINT_MTIMECMP_ADDR: begin
                         for (int i = 0; i < 4; i = i + 1)
-                        if (S_AXI_WSTRB[i]) mtimecmp_lo[i*8+:8] <= S_AXI_WDATA[i*8+:8];
+                        if (clint_wstrb_word[i]) mtimecmp_lo[i*8+:8] <= clint_wdata_word[i*8+:8];
+                        for (int i = 0; i < 4; i = i + 1)
+                        if (bus_wstrb_high[i]) mtimecmp_hi[i*8+:8] <= bus_wdata_high[i*8+:8];
                     end
                     `CLINT_MTIMECMP_ADDR_H: begin
                         for (int i = 0; i < 4; i = i + 1)
-                        if (S_AXI_WSTRB[i]) mtimecmp_hi[i*8+:8] <= S_AXI_WDATA[i*8+:8];
+                        if (clint_wstrb_word[i]) mtimecmp_hi[i*8+:8] <= clint_wdata_word[i*8+:8];
                     end
                     `CLINT_MTIME_ADDR: begin
                         for (int i = 0; i < 4; i = i + 1)
-                        if (S_AXI_WSTRB[i]) mtime_lo[i*8+:8] <= S_AXI_WDATA[i*8+:8];
+                        if (clint_wstrb_word[i]) mtime_lo[i*8+:8] <= clint_wdata_word[i*8+:8];
+                        for (int i = 0; i < 4; i = i + 1)
+                        if (bus_wstrb_high[i]) mtime_hi[i*8+:8] <= bus_wdata_high[i*8+:8];
                     end
                     `CLINT_MTIME_ADDR_H: begin
                         for (int i = 0; i < 4; i = i + 1)
-                        if (S_AXI_WSTRB[i]) mtime_hi[i*8+:8] <= S_AXI_WDATA[i*8+:8];
+                        if (clint_wstrb_word[i]) mtime_hi[i*8+:8] <= clint_wdata_word[i*8+:8];
                     end
                     default: ;
                 endcase
@@ -212,6 +235,12 @@ module clint_swi #(
         end
     end
 
-    assign S_AXI_RDATA = clint_rdata;
+    generate
+        if (C_S_AXI_DATA_WIDTH >= 64) begin : gen_bus64_rdata
+            assign S_AXI_RDATA = axi_araddr[2] ? {clint_rdata, 32'b0} : {{(C_S_AXI_DATA_WIDTH - 32) {1'b0}}, clint_rdata};
+        end else begin : gen_bus32_rdata
+            assign S_AXI_RDATA = clint_rdata;
+        end
+    endgenerate
 
 endmodule

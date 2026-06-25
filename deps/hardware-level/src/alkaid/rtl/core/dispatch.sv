@@ -40,6 +40,7 @@ module dispatch (
     input wire [ `REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire [`INST_ADDR_WIDTH-1:0] dec_pc_i,
     input wire [`INST_DATA_WIDTH-1:0] inst_i,
+    input wire                        inst_len_2_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs1_rdata_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs2_rdata_i,
     input wire                        is_pred_branch_i,
@@ -89,6 +90,7 @@ module dispatch (
     output wire [`COMMIT_ID_WIDTH-1:0] wb_alloc_commit_id_o,
     output wire [`INST_ADDR_WIDTH-1:0] pipe_inst_addr_o,
     output wire [`INST_DATA_WIDTH-1:0] pipe_inst_o,
+    output wire                        pipe_inst_len_2_o,
     // 指令有效信号输出
     output wire                        pipe_inst_valid_o,
     // 向其他模块输出的额外信号
@@ -132,6 +134,7 @@ module dispatch (
     output wire                        div_op_divu_o,
     output wire                        div_op_rem_o,
     output wire                        div_op_remu_o,
+    output wire                        div_op_word_o,
     output wire [ `REG_DATA_WIDTH-1:0] div_op1_o,
     output wire [ `REG_DATA_WIDTH-1:0] div_op2_o,
     output wire [`COMMIT_ID_WIDTH-1:0] div_commit_id_o,
@@ -158,6 +161,19 @@ module dispatch (
     output wire                        mem_op_sh_o,
     output wire                        mem_op_sw_o,
     output wire                        mem_op_sd_o,
+    output wire                        mem_op_amo_o,
+    output wire                        mem_op_lr_o,
+    output wire                        mem_op_sc_o,
+    output wire                        mem_op_amoswap_o,
+    output wire                        mem_op_amoadd_o,
+    output wire                        mem_op_amoxor_o,
+    output wire                        mem_op_amoand_o,
+    output wire                        mem_op_amoor_o,
+    output wire                        mem_op_amomin_o,
+    output wire                        mem_op_amomax_o,
+    output wire                        mem_op_amominu_o,
+    output wire                        mem_op_amomaxu_o,
+    output wire                        mem_op_amo_d_o,
     output wire [`BUS_ADDR_WIDTH-1:0]   mem_addr_o,
     output wire [`REG_DATA_WIDTH-1:0]   mem_wdata_o,
     output wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_o,
@@ -213,6 +229,7 @@ module dispatch (
     wire                        logic_div_op_divu;
     wire                        logic_div_op_rem;
     wire                        logic_div_op_remu;
+    wire                        logic_div_op_word;
 
     wire                        logic_req_div;
 
@@ -235,6 +252,19 @@ module dispatch (
     wire                        logic_mem_op_sh;
     wire                        logic_mem_op_sw;
     wire                        logic_mem_op_sd;
+    wire                        logic_mem_op_amo;
+    wire                        logic_mem_op_lr;
+    wire                        logic_mem_op_sc;
+    wire                        logic_mem_op_amoswap;
+    wire                        logic_mem_op_amoadd;
+    wire                        logic_mem_op_amoxor;
+    wire                        logic_mem_op_amoand;
+    wire                        logic_mem_op_amoor;
+    wire                        logic_mem_op_amomin;
+    wire                        logic_mem_op_amomax;
+    wire                        logic_mem_op_amominu;
+    wire                        logic_mem_op_amomaxu;
+    wire                        logic_mem_op_amo_d;
     wire [`BUS_ADDR_WIDTH-1:0]  logic_mem_addr;
     wire [(`BUS_DATA_WIDTH/8)-1:0] logic_mem_wmask;
     wire                        logic_mem_misaligned_load;
@@ -254,6 +284,9 @@ module dispatch (
     reg [`REG_DATA_WIDTH-1:0] wait_dec_imm;
     reg [`INST_ADDR_WIDTH-1:0] wait_dec_pc;
     reg [`INST_DATA_WIDTH-1:0] wait_inst;
+`ifdef ALKAID_ENABLE_C
+    reg wait_inst_len_2;
+`endif
     reg [`REG_DATA_WIDTH-1:0] wait_rs1_rdata;
     reg [`REG_DATA_WIDTH-1:0] wait_rs2_rdata;
     reg [`REG_ADDR_WIDTH-1:0] wait_reg_waddr;
@@ -513,6 +546,13 @@ module dispatch (
     wire [`INST_DATA_WIDTH-1:0] issue_inst =
         issue_from_wait ? wait_inst :
         inst_i;
+`ifdef ALKAID_ENABLE_C
+    wire issue_inst_len_2 =
+        issue_from_wait ? wait_inst_len_2 :
+        inst_len_2_i;
+`else
+    wire issue_inst_len_2 = 1'b0;
+`endif
     wire [`DECINFO_WIDTH-1:0] issue_data_dec_info_bus = issue_dec_info_bus;
     wire [`DECINFO_GRP_WIDTH-1:0] issue_data_grp =
         issue_data_dec_info_bus[`DECINFO_GRP_BUS];
@@ -540,6 +580,8 @@ module dispatch (
         {`DECINFO_WIDTH{issue_data_op_bjp}} & issue_data_dec_info_bus;
     wire issue_data_bjp_wb_req = issue_data_bjp_info[`DECINFO_BJP_JUMP];
     wire issue_data_bjp_cond_req = issue_data_op_bjp && !issue_data_bjp_wb_req;
+    wire [`REG_DATA_WIDTH-1:0] issue_link_offset =
+        issue_inst_len_2 ? `REG_DATA_WIDTH'd2 : `REG_DATA_WIDTH'd4;
     wire [`BYPASS_SRC_WIDTH-1:0] issue_bypass_src_op1 =
         issue_from_wait ? wait_bypass_src_op1 : hdu_bypass_src_op1;
     wire [`BYPASS_SRC_WIDTH-1:0] issue_bypass_src_op2 =
@@ -556,7 +598,7 @@ module dispatch (
         issue_data_alu_info[`DECINFO_ALU_LUI] ? `ZeroWord :
         issue_rs1_rdata;
     wire [`REG_DATA_WIDTH-1:0] issue_alu_op2_fast =
-        issue_data_bjp_wb_req ? `REG_DATA_WIDTH'd4 :
+        issue_data_bjp_wb_req ? issue_link_offset :
         issue_data_bjp_cond_req ? issue_rs2_rdata :
         issue_data_op_alu ? (issue_data_alu_info[`DECINFO_ALU_OP2IMM] ? issue_dec_imm : issue_rs2_rdata) :
         `ZeroWord;
@@ -752,6 +794,9 @@ module dispatch (
             wait_dec_imm <= dec_imm_i;
             wait_dec_pc <= dec_pc_i;
             wait_inst <= inst_i;
+`ifdef ALKAID_ENABLE_C
+            wait_inst_len_2 <= inst_len_2_i;
+`endif
             wait_reg_waddr <= reg_waddr_i;
             wait_reg_we <= reg_we_i;
             wait_rs1_re <= rs1_re_i;
@@ -796,6 +841,7 @@ module dispatch (
         .div_op_divu_o(logic_div_op_divu),
         .div_op_rem_o (logic_div_op_rem),
         .div_op_remu_o(logic_div_op_remu),
+        .div_op_word_o(logic_div_op_word),
 
         // CSR信号
         .req_csr_o  (logic_req_csr),
@@ -818,6 +864,19 @@ module dispatch (
         .mem_op_sh_o   (logic_mem_op_sh),
         .mem_op_sw_o   (logic_mem_op_sw),
         .mem_op_sd_o   (logic_mem_op_sd),
+        .mem_op_amo_o  (logic_mem_op_amo),
+        .mem_op_lr_o   (logic_mem_op_lr),
+        .mem_op_sc_o   (logic_mem_op_sc),
+        .mem_op_amoswap_o(logic_mem_op_amoswap),
+        .mem_op_amoadd_o(logic_mem_op_amoadd),
+        .mem_op_amoxor_o(logic_mem_op_amoxor),
+        .mem_op_amoand_o(logic_mem_op_amoand),
+        .mem_op_amoor_o(logic_mem_op_amoor),
+        .mem_op_amomin_o(logic_mem_op_amomin),
+        .mem_op_amomax_o(logic_mem_op_amomax),
+        .mem_op_amominu_o(logic_mem_op_amominu),
+        .mem_op_amomaxu_o(logic_mem_op_amomaxu),
+        .mem_op_amo_d_o(logic_mem_op_amo_d),
         .mem_addr_o    (logic_mem_addr),
         .mem_wmask_o   (logic_mem_wmask),
         .misaligned_load_o(logic_mem_misaligned_load),
@@ -843,6 +902,7 @@ module dispatch (
         .inst_valid_i(issue_inst_valid),
         .inst_addr_i (issue_dec_pc),
         .inst_i      (issue_inst),
+        .inst_len_2_i(issue_inst_len_2),
         .commit_id_i (hdu_long_inst_id),
 
         // 额外的IDU信号输入
@@ -894,6 +954,7 @@ module dispatch (
         .div_op_divu_i(logic_div_op_divu),
         .div_op_rem_i (logic_div_op_rem),
         .div_op_remu_i(logic_div_op_remu),
+        .div_op_word_i(logic_div_op_word),
 
         // CSR信号输入
         .req_csr_i  (logic_req_csr),
@@ -916,6 +977,19 @@ module dispatch (
         .mem_op_sh_i   (logic_mem_op_sh),
         .mem_op_sw_i   (logic_mem_op_sw),
         .mem_op_sd_i   (logic_mem_op_sd),
+        .mem_op_amo_i  (logic_mem_op_amo),
+        .mem_op_lr_i   (logic_mem_op_lr),
+        .mem_op_sc_i   (logic_mem_op_sc),
+        .mem_op_amoswap_i(logic_mem_op_amoswap),
+        .mem_op_amoadd_i(logic_mem_op_amoadd),
+        .mem_op_amoxor_i(logic_mem_op_amoxor),
+        .mem_op_amoand_i(logic_mem_op_amoand),
+        .mem_op_amoor_i(logic_mem_op_amoor),
+        .mem_op_amomin_i(logic_mem_op_amomin),
+        .mem_op_amomax_i(logic_mem_op_amomax),
+        .mem_op_amominu_i(logic_mem_op_amominu),
+        .mem_op_amomaxu_i(logic_mem_op_amomaxu),
+        .mem_op_amo_d_i(logic_mem_op_amo_d),
 	        .mem_addr_i    (logic_mem_addr),
         .mem_wmask_i   (logic_mem_wmask),
         .mem_misaligned_load_i(logic_mem_misaligned_load),
@@ -932,6 +1006,7 @@ module dispatch (
         // 指令地址和ID输出
         .inst_addr_o   (pipe_inst_addr_o),
         .inst_o        (pipe_inst_o),
+        .inst_len_2_o  (pipe_inst_len_2_o),
         .commit_id_o   (commit_id_o),
         .inst_valid_o  (pipe_inst_valid_o),
         // 额外的IDU信号输出
@@ -980,6 +1055,7 @@ module dispatch (
         .div_op_divu_o(div_op_divu_o),
         .div_op_rem_o (div_op_rem_o),
         .div_op_remu_o(div_op_remu_o),
+        .div_op_word_o(div_op_word_o),
 
         // 删除原有的MULDIV信号输出
 
@@ -1005,6 +1081,19 @@ module dispatch (
         .mem_op_sh_o   (mem_op_sh_o),
         .mem_op_sw_o   (mem_op_sw_o),
         .mem_op_sd_o   (mem_op_sd_o),
+        .mem_op_amo_o  (mem_op_amo_o),
+        .mem_op_lr_o   (mem_op_lr_o),
+        .mem_op_sc_o   (mem_op_sc_o),
+        .mem_op_amoswap_o(mem_op_amoswap_o),
+        .mem_op_amoadd_o(mem_op_amoadd_o),
+        .mem_op_amoxor_o(mem_op_amoxor_o),
+        .mem_op_amoand_o(mem_op_amoand_o),
+        .mem_op_amoor_o(mem_op_amoor_o),
+        .mem_op_amomin_o(mem_op_amomin_o),
+        .mem_op_amomax_o(mem_op_amomax_o),
+        .mem_op_amominu_o(mem_op_amominu_o),
+        .mem_op_amomaxu_o(mem_op_amomaxu_o),
+        .mem_op_amo_d_o(mem_op_amo_d_o),
         .mem_addr_o    (mem_addr_o),
         .mem_wdata_o   (mem_wdata_o),
         .mem_wmask_o   (mem_wmask_o),
