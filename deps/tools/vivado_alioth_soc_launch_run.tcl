@@ -27,11 +27,47 @@ proc set_run_property_if_present {run_obj prop_name prop_value} {
         return
     }
 
-    if {[catch {set_property $prop_name $prop_value $run_obj} msg]} {
+    if {[catch {set_property -dict [list $prop_name $prop_value] $run_obj} msg]} {
         puts "WARNING: failed to set $prop_name on [get_property NAME $run_obj]: $msg"
     } else {
         puts "Set [get_property NAME $run_obj] $prop_name = $prop_value"
     }
+}
+
+proc configure_verilog_defines {} {
+    set defines [env_or_default VIVADO_VERILOG_DEFINE ""]
+    if {$defines eq ""} {
+        set defines [env_or_default VIVADO_VERILOG_DEFINES ""]
+    }
+    if {$defines eq ""} {
+        return
+    }
+
+    foreach fileset [get_filesets -quiet] {
+        set fileset_type [get_property FILESET_TYPE $fileset]
+        if {$fileset_type eq "DesignSrcs"} {
+            set_property verilog_define [split $defines] $fileset
+            puts "Set [get_property NAME $fileset] verilog_define = $defines"
+        }
+    }
+}
+
+proc verilog_define_synth_options {} {
+    set defines [env_or_default VIVADO_VERILOG_DEFINE ""]
+    if {$defines eq ""} {
+        set defines [env_or_default VIVADO_VERILOG_DEFINES ""]
+    }
+    if {$defines eq ""} {
+        return ""
+    }
+
+    set opts ""
+    foreach define [split $defines] {
+        if {$define ne ""} {
+            append opts " -verilog_define $define"
+        }
+    }
+    return [string trim $opts]
 }
 
 proc configure_synth_run {run_name} {
@@ -53,6 +89,9 @@ proc configure_synth_run {run_name} {
     if {$no_lc ne ""} {
         set_run_property_if_present $run_obj STEPS.SYNTH_DESIGN.ARGS.NO_LC $no_lc
     }
+
+    set define_opts [verilog_define_synth_options]
+    set_run_property_if_present $run_obj {STEPS.SYNTH_DESIGN.ARGS.MORE OPTIONS} $define_opts
 }
 
 proc configure_impl_run {run_name} {
@@ -85,6 +124,7 @@ proc configure_impl_run {run_name} {
 }
 
 open_project $project_path
+configure_verilog_defines
 
 set runs [get_runs -quiet $run_name]
 if {[llength $runs] == 0} {

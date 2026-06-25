@@ -203,6 +203,31 @@ proc reset_run_if_present {run_name} {
     }
 }
 
+proc env_or_default {name default_value} {
+    if {[info exists ::env($name)] && $::env($name) ne ""} {
+        return $::env($name)
+    }
+    return $default_value
+}
+
+proc configure_verilog_defines {} {
+    set defines [env_or_default VIVADO_VERILOG_DEFINE ""]
+    if {$defines eq ""} {
+        set defines [env_or_default VIVADO_VERILOG_DEFINES ""]
+    }
+    if {$defines eq ""} {
+        return
+    }
+
+    foreach fileset [get_filesets -quiet] {
+        set fileset_type [get_property FILESET_TYPE $fileset]
+        if {$fileset_type eq "DesignSrcs"} {
+            set_property verilog_define [split $defines] $fileset
+            puts "Set [get_property NAME $fileset] verilog_define = $defines"
+        }
+    }
+}
+
 proc remove_stale_alioth_soc_products {project_path} {
     set project_dir [file dirname $project_path]
     set ooc_run_dir [file join $project_dir rv_test.runs alioth_soc_t1_alioth_soc_0_0_synth_1]
@@ -243,6 +268,7 @@ ensure_component_source_file [file join $ip_repo_dir component.xml] \
     "src/exu_bypass_bank.sv" "src/exu_bru.sv"
 
 open_project $project_path
+configure_verilog_defines
 
 set bd_file [get_files -quiet */alioth_soc_t1.bd]
 if {[llength $bd_file] == 0} {

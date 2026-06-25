@@ -133,9 +133,9 @@ endif
 SIM_EXEC := ${CPU_EXEC_DIR}/Vtb_top
 
 ifeq ($(DUMPWAVE),1)
-SIM_CMD := ${SIM_EXEC}  -t +itcm_init=${PROGRAM}
+SIM_CMD := ${SIM_EXEC}  -t +itcm_init=${PROGRAM} ${TEST_PLUSARGS}
 else
-SIM_CMD := ${SIM_EXEC}  +itcm_init=${PROGRAM}
+SIM_CMD := ${SIM_EXEC}  +itcm_init=${PROGRAM} ${TEST_PLUSARGS}
 endif
 ifeq ($(DUMPWAVE),1)
 DEBUG_CMD := ${SIM_EXEC}  -t +itcm_init=${PROGRAM}

@@ -32,6 +32,7 @@ VIVADO_PLACE_DIRECTIVE ?=
 VIVADO_PHYS_OPT_DIRECTIVE ?=
 VIVADO_ROUTE_DIRECTIVE ?=
 VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE ?=
+VIVADO_VERILOG_DEFINE ?=
 ALIOTH_SOC_DIR ?= /home/etc/FPGA/jichuangsai/alioth_soc
 ALIOTH_SOC_XPR ?= ${ALIOTH_SOC_DIR}/rv_test.xpr
 ALIOTH_IP_REPO_DIR ?= /home/etc/FPGA/jichuangsai/ip_soc
@@ -278,11 +279,11 @@ vivado_alioth_soc_sync_rtl:
 vivado_alioth_soc_sync_ip: vivado_alioth_soc_sync_rtl
 	@test -f ${ALIOTH_SOC_XPR}
 	@echo "Refreshing alioth_soc IP metadata and generated ipshared RTL"
-	@HOME=/tmp ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_sync_ip.tcl -tclargs ${ALIOTH_SOC_XPR} ${ALIOTH_IP_SRC_DIR} -nojournal -nolog
+	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_sync_ip.tcl -tclargs ${ALIOTH_SOC_XPR} ${ALIOTH_IP_SRC_DIR} -nojournal -nolog
 
 vivado_alioth_soc_ip_synth: vivado_alioth_soc_sync_ip
 	@echo "Launching wrapper synth to materialize refreshed alioth_soc OOC IP checkpoint"
-	@HOME=/tmp VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} VIVADO_SYN_RESOURCE_SHARING=${VIVADO_SYN_RESOURCE_SHARING} VIVADO_SYN_NO_LC=${VIVADO_SYN_NO_LC} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_launch_run.tcl -tclargs ${ALIOTH_SOC_XPR} synth_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
+	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} VIVADO_SYN_RESOURCE_SHARING=${VIVADO_SYN_RESOURCE_SHARING} VIVADO_SYN_NO_LC=${VIVADO_SYN_NO_LC} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_launch_run.tcl -tclargs ${ALIOTH_SOC_XPR} synth_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
 	@test -f ${ALIOTH_SOC_IP_SYNTH_DCP}
 	@echo "OOC IP synthesis DCP: ${ALIOTH_SOC_IP_SYNTH_DCP}"
 
@@ -294,7 +295,7 @@ vivado_alioth_soc_synth: vivado_alioth_soc_ip_synth
 vivado_alioth_soc_impl: vivado_alioth_soc_synth
 	@test -f ${ALIOTH_SOC_SYNTH_DCP}
 	@echo "Running real alioth_soc Vivado implementation run"
-	@HOME=/tmp VIVADO_OPT_DIRECTIVE=${VIVADO_OPT_DIRECTIVE} VIVADO_PLACE_DIRECTIVE=${VIVADO_PLACE_DIRECTIVE} VIVADO_PHYS_OPT_DIRECTIVE=${VIVADO_PHYS_OPT_DIRECTIVE} VIVADO_ROUTE_DIRECTIVE=${VIVADO_ROUTE_DIRECTIVE} VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE=${VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_launch_run.tcl -tclargs ${ALIOTH_SOC_XPR} impl_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
+	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" VIVADO_OPT_DIRECTIVE=${VIVADO_OPT_DIRECTIVE} VIVADO_PLACE_DIRECTIVE=${VIVADO_PLACE_DIRECTIVE} VIVADO_PHYS_OPT_DIRECTIVE=${VIVADO_PHYS_OPT_DIRECTIVE} VIVADO_ROUTE_DIRECTIVE=${VIVADO_ROUTE_DIRECTIVE} VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE=${VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_launch_run.tcl -tclargs ${ALIOTH_SOC_XPR} impl_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
 	@test -f ${ALIOTH_SOC_IMPL_ROUTED_DCP}
 	@test -f ${ALIOTH_SOC_IMPL_TIMING_RPT}
 	@echo "Post-route physopt DCP: ${ALIOTH_SOC_IMPL_ROUTED_DCP}"
@@ -337,7 +338,14 @@ coremark: alkaid_no_timeout
 	fi
 	@echo "Simulating with ITCM: ${BUILD_DIR}/coremark_tmp/main_itcm.verilog"
 	@echo "Simulating with DTCM: ${BUILD_DIR}/coremark_tmp/main_dtcm.verilog"
-	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/coremark_tmp/main" SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
+		COREMARK_START_PC=$$(${OBJDUMP} -d ${BUILD_DIR}/coremark_tmp/test | awk '/^[[:xdigit:]]+ <main>:/ {in_main=1} in_main && /<start_time>/ {addr=$$1; sub(/:/, "", addr); print addr; exit}'); \
+		COREMARK_STOP_PC=$$(${OBJDUMP} -d ${BUILD_DIR}/coremark_tmp/test | awk '/^[[:xdigit:]]+ <main>:/ {in_main=1} in_main && /<stop_time>/ {addr=$$1; sub(/:/, "", addr); print addr; exit}'); \
+	COREMARK_PLUSARGS=""; \
+	if [ -n "$$COREMARK_START_PC" ] && [ -n "$$COREMARK_STOP_PC" ]; then \
+		COREMARK_PLUSARGS="+coremark_start_pc=$$COREMARK_START_PC +coremark_stop_pc=$$COREMARK_STOP_PC"; \
+		echo "CoreMark timed probe PCs: start=$$COREMARK_START_PC stop=$$COREMARK_STOP_PC"; \
+	fi; \
+	make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/coremark_tmp/main" SIM_TOOL=${SIM_TOOL} TEST_PLUSARGS="$$COREMARK_PLUSARGS" -C ${BUILD_DIR}
 	@if [ "${SIM_DEBUG}" = "1" ]; then \
 		if [ -e "${BUILD_DIR}/sim_out/tb_top.vcd" ] ; then \
 			if command -v gtkwave > /dev/null 2>&1; then \

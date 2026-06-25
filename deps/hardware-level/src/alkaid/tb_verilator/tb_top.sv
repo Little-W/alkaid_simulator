@@ -1337,6 +1337,8 @@ module tb_top (
     reg [31:0] perf_lsu_write_full;
     localparam [`INST_ADDR_WIDTH-1:0] COREMARK_TIMED_START_PC = `INST_ADDR_WIDTH'h8000_01bc;
     localparam [`INST_ADDR_WIDTH-1:0] COREMARK_TIMED_STOP_PC  = `INST_ADDR_WIDTH'h8000_0394;
+    reg [`INST_ADDR_WIDTH-1:0] coremark_timed_start_pc;
+    reg [`INST_ADDR_WIDTH-1:0] coremark_timed_stop_pc;
     reg timed_region_seen_start;
     reg timed_region_seen_stop;
     reg [31:0] timed_cycle_start;
@@ -1429,6 +1431,13 @@ module tb_top (
     reg [31:0] timed_bjp_cond_stop;
     reg [31:0] timed_bjp_pred_stop;
     reg [31:0] timed_bjp_rollback_stop;
+
+    initial begin
+        coremark_timed_start_pc = COREMARK_TIMED_START_PC;
+        coremark_timed_stop_pc  = COREMARK_TIMED_STOP_PC;
+        void'($value$plusargs("coremark_start_pc=%h", coremark_timed_start_pc));
+        void'($value$plusargs("coremark_stop_pc=%h", coremark_timed_stop_pc));
+    end
 
     task automatic capture_timed_region_start;
         begin
@@ -1600,12 +1609,12 @@ module tb_top (
             timed_region_seen_stop <= 1'b0;
         end else begin
             if (timed_commit_valid && !timed_region_seen_start &&
-                (timed_commit_pc == COREMARK_TIMED_START_PC)) begin
+                (timed_commit_pc == coremark_timed_start_pc)) begin
                 timed_region_seen_start <= 1'b1;
                 capture_timed_region_start();
             end
             if (timed_commit_valid && timed_region_seen_start &&
-                !timed_region_seen_stop && (timed_commit_pc == COREMARK_TIMED_STOP_PC)) begin
+                !timed_region_seen_stop && (timed_commit_pc == coremark_timed_stop_pc)) begin
                 timed_region_seen_stop <= 1'b1;
                 capture_timed_region_stop();
             end

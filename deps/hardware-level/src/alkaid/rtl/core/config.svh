@@ -24,7 +24,11 @@
 `define ITCM_ADDR_WIDTH 17  // ITCM地址宽度，16位对应64KB
 `define DTCM_ADDR_WIDTH 16  // DTCM地址宽度，16位对应64KB
 
-`define PC_RESET_ADDR `XLEN'h8000_0000
+`ifndef ALKAID_ADDR_WIDTH
+`define ALKAID_ADDR_WIDTH 32
+`endif
+
+`define PC_RESET_ADDR `ALKAID_ADDR_WIDTH'h8000_0000
 
 // 内存映射地址
 `define ITCM_BASE_ADDR 32'h8000_0000         // ITCM基地址
@@ -63,11 +67,11 @@
 
 // 总线宽度定义
 `define BUS_DATA_WIDTH `XLEN
-`define BUS_ADDR_WIDTH `XLEN
+`define BUS_ADDR_WIDTH `ALKAID_ADDR_WIDTH
 `define BUS_ID_WIDTH 2
 
 `define INST_DATA_WIDTH 32
-`define INST_ADDR_WIDTH `XLEN
+`define INST_ADDR_WIDTH `ALKAID_ADDR_WIDTH
 
 // 寄存器配置
 `define REG_ADDR_WIDTH 5
