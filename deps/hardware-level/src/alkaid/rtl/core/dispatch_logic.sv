@@ -31,7 +31,7 @@ module dispatch_logic (
     input wire [ `REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire [`INST_ADDR_WIDTH-1:0] dec_pc_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs1_rdata_i,
-    input wire [ `REG_DATA_WIDTH-1:0] mem_rs1_rdata_i,
+    input wire [ `BUS_ADDR_WIDTH-1:0] mem_rs1_rdata_i,
     // dispatch to ALU
     output wire                     req_alu_o,
     output wire [`ALU_OP_WIDTH-1:0] alu_op_info_o,
@@ -107,7 +107,7 @@ module dispatch_logic (
     wire [`REG_DATA_WIDTH-1:0] rs1_rdata = rs1_rdata_i;
     wire bjp_op1_rs1 = bjp_info[`DECINFO_BJP_OP1RS1];
     wire [`BUS_ADDR_WIDTH-1:0] shared_addr_op1 =
-        op_mem ? mem_rs1_rdata_i[`BUS_ADDR_WIDTH-1:0] :
+        op_mem ? mem_rs1_rdata_i :
         dec_pc_i[`BUS_ADDR_WIDTH-1:0];
     wire [`BUS_ADDR_WIDTH-1:0] shared_addr_sum =
         shared_addr_op1 +

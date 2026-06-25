@@ -76,7 +76,7 @@ module dispatch (
     input wire                        exu_lsu_bypass_valid_i,
     input wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_bypass_commit_id_i,
     input wire                        exu_lsu_bypass_bank_i,
-    input wire [ `REG_DATA_WIDTH-1:0] exu_lsu_bypass_data_i,
+    input wire [`BUS_ADDR_WIDTH-1:0]  exu_lsu_bypass_data_i,
     input wire                        exu_mul_bypass_valid_i,
     input wire [`COMMIT_ID_WIDTH-1:0] exu_mul_bypass_commit_id_i,
     input wire                        exu_mul_bypass_bank_i,
@@ -378,7 +378,7 @@ module dispatch (
         exu_alu_bypass_bank_i;
     localparam int AGU_FORWARD_DEPTH = (1 << `COMMIT_ID_WIDTH);
     reg [AGU_FORWARD_DEPTH-1:0] agu_forward_valid;
-    reg [AGU_FORWARD_DEPTH-1:0][`REG_DATA_WIDTH-1:0] agu_forward_data;
+    reg [AGU_FORWARD_DEPTH-1:0][`BUS_ADDR_WIDTH-1:0] agu_forward_data;
     wire current_rs1_agu_forward_hold = hdu_agu_forward_op1;
     wire wait_rs1_agu_bypass_hold_now =
         wait_valid && wait_is_mem_inst && wait_rs1_re && !wait_rs1_ready &&
@@ -389,9 +389,9 @@ module dispatch (
     wire wait_rs2_ready_fast = wait_rs2_ready ||
                                (|wait_bypass_src_op2);
     wire [`REG_DATA_WIDTH-1:0] wait_rs1_rdata_fast = wait_rs1_rdata;
-    wire [`REG_DATA_WIDTH-1:0] wait_rs1_rdata_mem_fast =
+    wire [`BUS_ADDR_WIDTH-1:0] wait_rs1_rdata_mem_fast =
         wait_rs1_agu_bypass_hold_now ? agu_forward_data[wait_rs1_dep_id] :
-        wait_rs1_rdata;
+        wait_rs1_rdata[`BUS_ADDR_WIDTH-1:0];
     wire [`REG_DATA_WIDTH-1:0] wait_rs1_rdata_exu_fast = wait_rs1_rdata;
     wire [`REG_DATA_WIDTH-1:0] wait_rs2_rdata_fast = wait_rs2_rdata;
     wire [`REG_DATA_WIDTH-1:0] wait_rs2_rdata_exu_fast = wait_rs2_rdata;
@@ -468,9 +468,9 @@ module dispatch (
 
     assign hazard_stall_o = queue_stall;
 
-    wire [`REG_DATA_WIDTH-1:0] current_rs1_mem_addr_data =
+    wire [`BUS_ADDR_WIDTH-1:0] current_rs1_mem_addr_data =
         current_rs1_agu_forward_hold ? agu_forward_data[hdu_rs1_dep_id] :
-        rs1_rdata_i;
+        rs1_rdata_i[`BUS_ADDR_WIDTH-1:0];
     wire [`REG_DATA_WIDTH-1:0] current_rs1_capture_data = rs1_rdata_i;
     wire [`REG_DATA_WIDTH-1:0] current_rs2_capture_data = rs2_rdata_i;
 
@@ -522,8 +522,8 @@ module dispatch (
         issue_from_wait ? (issue_data_exu_local_op_pre ? wait_rs1_rdata_exu_fast :
                            wait_rs1_rdata_fast) :
         current_rs1_capture_data;
-    wire [`REG_DATA_WIDTH-1:0] issue_mem_rs1_rdata =
-        !issue_is_mem_fast ? `ZeroWord :
+    wire [`BUS_ADDR_WIDTH-1:0] issue_mem_rs1_rdata =
+        !issue_is_mem_fast ? {`BUS_ADDR_WIDTH{1'b0}} :
         issue_from_wait ? wait_rs1_rdata_mem_fast :
         current_rs1_mem_addr_data;
     wire [`REG_DATA_WIDTH-1:0] issue_rs2_rdata =
@@ -624,11 +624,13 @@ module dispatch (
     always_ff @(posedge clk) begin
         if (exu_alu_bypass_valid_i &&
             !(commit_valid_i && (commit_id_i == exu_alu_bypass_commit_id_i))) begin
-            agu_forward_data[exu_alu_bypass_commit_id_i] <= exu_alu_bypass_data_i;
+            agu_forward_data[exu_alu_bypass_commit_id_i] <=
+                exu_alu_bypass_data_i[`BUS_ADDR_WIDTH-1:0];
         end
         if (exu_lsu_bypass_valid_i &&
             !(commit_valid_i && (commit_id_i == exu_lsu_bypass_commit_id_i))) begin
-            agu_forward_data[exu_lsu_bypass_commit_id_i] <= exu_lsu_bypass_data_i;
+            agu_forward_data[exu_lsu_bypass_commit_id_i] <=
+                exu_lsu_bypass_data_i;
         end
     end
 

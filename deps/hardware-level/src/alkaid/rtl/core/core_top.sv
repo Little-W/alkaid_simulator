@@ -513,7 +513,7 @@ module core_top (
         .exu_lsu_bypass_valid_i(exu_lsu_reg_we_o),
         .exu_lsu_bypass_commit_id_i(exu_lsu_commit_id_o),
         .exu_lsu_bypass_bank_i(exu_lsu_bypass_bank_o),
-        .exu_lsu_bypass_data_i(exu_lsu_reg_wdata_o),
+        .exu_lsu_bypass_data_i(exu_lsu_reg_wdata_o[`BUS_ADDR_WIDTH-1:0]),
         .exu_mul_bypass_valid_i(exu_mul_bypass_valid_o),
         .exu_mul_bypass_commit_id_i(exu_mul_commit_id_o),
         .exu_mul_bypass_bank_i(exu_mul_bypass_bank_o),
