@@ -33,6 +33,9 @@ module ifu (
     // 来自控制模块
     input wire                        jump_flag_i,  // 跳转标志
     input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,  // 跳转地址
+    input wire                        fast_redirect_valid_i,
+    input wire [`INST_ADDR_WIDTH-1:0] fast_redirect_addr_i,
+    input wire [`INST_ADDR_WIDTH-1:0] fast_redirect_next_addr_i,
     input wire [   `CU_BUS_WIDTH-1:0] stall_flag_i, // 流水线暂停标志
     input wire                        bp_update_valid_i,
     input wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_i,
@@ -92,6 +95,7 @@ module ifu (
     wire stall_fetch = stall_if | pc_misaligned;
     wire stall_predict = stall_fetch | flush_flag;
     wire stall_pc = stall_fetch || axi_pc_stall;  // PC暂停信号
+    wire fast_redirect_fire;
     // 实例化静态分支预测单元
     sbpu u_sbpu (
         .clk             (clk),
@@ -121,6 +125,8 @@ module ifu (
         .rst_n          (rst_n),
         .jump_flag_i    (jump_flag),      // 使用合并后的跳转标志
         .jump_addr_i    (jump_addr),      // 使用合并后的跳转地址
+        .fast_redirect_fire_i(fast_redirect_fire),
+        .fast_redirect_next_addr_i(fast_redirect_next_addr_i),
         .stall_pc_i     (stall_pc),
         .axi_arready_i  (M_AXI_ARREADY),  // 连接AXI读地址通道准备好信号
         .pc_o           (pc),             // PC输出
@@ -162,12 +168,15 @@ module ifu (
         .rst_n            (rst_n),
         .stall_axi_i      (stall_fetch),
         .jump_flag_i      (jump_flag),          // 连接跳转标志信号
+        .fast_redirect_valid_i(fast_redirect_valid_i),
+        .fast_redirect_addr_i (fast_redirect_addr_i),
         .pc_i             (pc),
         .read_resp_error_o(read_resp_error_o),
         .inst_data_o      (inst_data),          // 连接指令数据输出
         .inst_addr_o      (inst_addr),          // 连接指令地址输出
         .inst_valid_o     (inst_valid),         // 连接指令有效信号输出
         .pc_stall_o       (axi_pc_stall),       // 连接PC暂停信号输出
+        .fast_redirect_fire_o(fast_redirect_fire),
 
         // AXI-Lite读地址通道
         .M_AXI_ARADDR (M_AXI_ARADDR),

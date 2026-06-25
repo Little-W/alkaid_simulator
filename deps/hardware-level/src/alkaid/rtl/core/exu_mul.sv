@@ -92,16 +92,19 @@ module exu_mul (
         mul_pass_op1_i ? alu_result_bypass_op1_i : reg1_rdata_i;
     wire [`REG_DATA_WIDTH-1:0] current_reg2_rdata_mux =
         mul_pass_op2_i ? alu_result_bypass_op2_i : reg2_rdata_i;
+    wire current_uses_bypass = is_mul_op && (mul_pass_op1_i || mul_pass_op2_i);
+    wire current_direct_send = is_mul_op && !current_uses_bypass;
     wire [`REG_DATA_WIDTH-1:0] reg1_rdata_mux =
-        use_buffer ? multiplicand_buffer : current_reg1_rdata_mux;
+        use_buffer ? multiplicand_buffer : reg1_rdata_i;
     wire [`REG_DATA_WIDTH-1:0] reg2_rdata_mux =
-        use_buffer ? multiplier_buffer : current_reg2_rdata_mux;
-    wire [`REG_ADDR_WIDTH-1:0] reg_waddr_mux = use_buffer ? waddr_buffer : reg_waddr_i;
-    wire [`COMMIT_ID_WIDTH-1:0] commit_id_mux = use_buffer ? commit_id_buffer : commit_id_i;
+        use_buffer ? multiplier_buffer : reg2_rdata_i;
+    wire [`REG_ADDR_WIDTH-1:0] reg_waddr_mux =
+        use_buffer ? waddr_buffer : reg_waddr_i;
+    wire [`COMMIT_ID_WIDTH-1:0] commit_id_mux =
+        use_buffer ? commit_id_buffer : commit_id_i;
     wire [3:0] mul_op_mux_data =
-        use_buffer
-            ? mul_op_buffer
-            : {mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i};
+        use_buffer ? mul_op_buffer :
+        {mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i};
 
     // 乘法器输入
     assign mul_op_mux       = mul_op_mux_data;
@@ -111,12 +114,13 @@ module exu_mul (
     // 状态式乘法器控制逻辑
     wire ctrl_stall = mul_valid & ~wb_ready;
     assign ctrl_ready = !ctrl_stall;
-    assign mul_valid_in = (is_mul_op || buffer_req_valid) && mul_input_ready;
+    assign mul_valid_in = (current_direct_send || buffer_req_valid) && mul_input_ready;
 
     wire buffer_send = buffer_req_valid && mul_input_ready;
     wire buffer_write_en =
         is_mul_op &&
         ((!buffer_req_valid && !mul_input_ready) ||
+         (!buffer_req_valid && current_uses_bypass) ||
          (buffer_req_valid && buffer_send));
 
     always @(posedge clk or negedge rst_n) begin

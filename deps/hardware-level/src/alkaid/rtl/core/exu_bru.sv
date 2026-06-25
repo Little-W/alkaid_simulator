@@ -57,6 +57,9 @@ module exu_bru (
     // 跳转输出
     output wire                        jump_flag_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_addr_o,
+    output wire                        fast_rollback_valid_o,
+    output wire [`INST_ADDR_WIDTH-1:0] fast_rollback_addr_o,
+    output wire [`INST_ADDR_WIDTH-1:0] fast_rollback_next_addr_o,
     output wire                        bp_update_valid_o,
     output wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_o,
     output wire                        bp_update_taken_o,
@@ -94,6 +97,8 @@ module exu_bru (
         bru_op1[`INST_ADDR_WIDTH-1:0] + dec_imm_i[`INST_ADDR_WIDTH-1:0];
     wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc =
         bp_update_pc_i + `INST_ADDR_WIDTH'd4;
+    wire [`INST_ADDR_WIDTH-1:0] bjp_next_next_pc =
+        bp_update_pc_i + `INST_ADDR_WIDTH'd8;
 
     // JALR目标地址需要清除最低位
     assign jalr_target_addr = (jalr_target_sum & ~`INST_ADDR_WIDTH'h1);
@@ -106,6 +111,9 @@ module exu_bru (
     assign jump_addr_o = pred_jalr_miss ? jalr_target_addr :
                          (sys_op_fence_i || pred_rollback) ? bjp_next_pc :
                          (bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i);
+    assign fast_rollback_valid_o = pred_rollback & ~misaligned_fetch_o & ~int_assert_i;
+    assign fast_rollback_addr_o = bjp_next_pc;
+    assign fast_rollback_next_addr_o = bjp_next_next_pc;
 
     wire cond_branch = req_bjp_i & (
         bjp_op_beq_i | bjp_op_bne_i | bjp_op_blt_i |
@@ -124,9 +132,8 @@ module exu_bru (
     assign jalr_update_pc_o = bp_update_pc_i;
     assign jalr_update_target_o = jalr_target_addr;
 
-    // 非对齐跳转判断。JAL/JALR直接看目标地址；条件分支保持与原
-    // jump_flag语义一致，只在未预测且实际跳转时触发。
-    wire branch_target_active = branch_cond & ~is_pred_branch_i & ~bjp_op_jalr_i;
+    // 非对齐跳转是异常，预测分支实际跳转时也必须上报。
+    wire branch_target_active = branch_cond & ~bjp_op_jalr_i;
     assign misaligned_fetch_o =
         req_bjp_i &&
         ((bjp_op_jal_i && bjp_adder_result_i[1]) ||

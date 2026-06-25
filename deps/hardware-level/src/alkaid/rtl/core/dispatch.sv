@@ -269,7 +269,7 @@ module dispatch (
     reg hdu_flush_rollback;
 
     wire [`DECINFO_GRP_WIDTH-1:0] current_grp = dec_info_bus_i[`DECINFO_GRP_BUS];
-    wire current_inst_valid = inst_valid_i && (current_grp != `DECINFO_GRP_NONE);
+    wire current_inst_valid = inst_valid_i && ((current_grp != `DECINFO_GRP_NONE) || illegal_inst_i);
     wire current_is_mem_inst = (current_grp == `DECINFO_GRP_MEM);
     wire current_is_bjp_inst = (current_grp == `DECINFO_GRP_BJP);
     wire current_is_load = current_is_mem_inst && dec_info_bus_i[`DECINFO_MEM_OP_LOAD];

@@ -179,6 +179,9 @@ module exu (
     output wire                        stall_flag_o,
     output wire                        jump_flag_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_addr_o,
+    output wire                        fast_rollback_valid_o,
+    output wire [`INST_ADDR_WIDTH-1:0] fast_rollback_addr_o,
+    output wire [`INST_ADDR_WIDTH-1:0] fast_rollback_next_addr_o,
     output wire                        bp_update_valid_o,
     output wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_o,
     output wire                        bp_update_taken_o,
@@ -251,6 +254,9 @@ module exu (
 
     wire                        bru_jump_flag;
     wire [`INST_ADDR_WIDTH-1:0] bru_jump_addr;
+    wire                        bru_fast_rollback_valid;
+    wire [`INST_ADDR_WIDTH-1:0] bru_fast_rollback_addr;
+    wire [`INST_ADDR_WIDTH-1:0] bru_fast_rollback_next_addr;
     wire                        bru_bp_update_valid;
     wire [`INST_ADDR_WIDTH-1:0] bru_bp_update_pc;
     wire                        bru_bp_update_taken;
@@ -297,7 +303,7 @@ module exu (
     wire alu_pass_allowed = req_alu_i && (!req_bjp_i || bjp_cond_compare);
     wire alu_pass_op1 = alu_pass_allowed && bypass_op1_used;
     wire alu_pass_op2 = alu_pass_allowed && bypass_op2_used;
-    wire bjp_pass_op1 = req_bjp_i && bjp_op_jalr_i && bypass_op1_used;
+    wire bjp_pass_op1 = 1'b0;
     wire mul_pass_op1 = req_mul_i && bypass_op1_used;
     wire mul_pass_op2 = req_mul_i && bypass_op2_used;
     wire mem_pass_op2 = req_mem_i && mem_op_store_i && bypass_op2_used;
@@ -467,6 +473,9 @@ module exu (
         .int_addr_i           (int_addr_i),
         .jump_flag_o          (bru_jump_flag),
         .jump_addr_o          (bru_jump_addr),
+        .fast_rollback_valid_o(bru_fast_rollback_valid),
+        .fast_rollback_addr_o (bru_fast_rollback_addr),
+        .fast_rollback_next_addr_o(bru_fast_rollback_next_addr),
         .bp_update_valid_o    (bru_bp_update_valid),
         .bp_update_pc_o       (bru_bp_update_pc),
         .bp_update_taken_o    (bru_bp_update_taken),
@@ -568,6 +577,9 @@ module exu (
     assign stall_flag_o    = mul_stall_flag | div_stall_flag | alu_stall | csr_stall | mem_stall_o;
     assign jump_flag_o     = bru_jump_flag || int_jump_i;
     assign jump_addr_o     = int_jump_i ? int_addr_i : bru_jump_addr;
+    assign fast_rollback_valid_o = bru_fast_rollback_valid && !int_jump_i;
+    assign fast_rollback_addr_o = bru_fast_rollback_addr;
+    assign fast_rollback_next_addr_o = bru_fast_rollback_next_addr;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             bp_update_valid_r <= 1'b0;

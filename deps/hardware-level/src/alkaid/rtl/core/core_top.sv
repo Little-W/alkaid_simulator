@@ -126,6 +126,9 @@ module core_top (
     wire exu_stall_flag_o;
     wire exu_jump_flag_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_jump_addr_o;
+    wire exu_fast_rollback_valid_o;
+    wire [`INST_ADDR_WIDTH-1:0] exu_fast_rollback_addr_o;
+    wire [`INST_ADDR_WIDTH-1:0] exu_fast_rollback_next_addr_o;
     wire exu_bp_update_valid_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_bp_update_pc_o;
     wire exu_bp_update_taken_o;
@@ -332,7 +335,8 @@ module core_top (
     // even while WBU applies backpressure because the stalled pipe holds this result.
     assign exu_alu_bypass_valid = exu_alu_reg_we_o;
     wire inst_exu_valid = dispatch_inst_valid_o && !dispatch_sys_op_nop;
-    wire inst_clint_valid = !dis_is_pred_branch_o && (dispatch_inst_valid_o);
+    wire inst_clint_valid = dispatch_inst_valid_o &&
+                            (!dis_is_pred_branch_o || misaligned_fetch_o);
     // wire is_muldiv_long_inst = (idu_dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_MULDIV);
     // wire is_mem_long_inst = ((idu_dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_MEM) && idu_dec_info_bus_o[`DECINFO_MEM_OP_LOAD]);
     // wire is_long_inst = is_muldiv_long_inst | is_mem_long_inst;
@@ -344,6 +348,9 @@ module core_top (
         .rst_n            (rst_n),
         .jump_flag_i      (ctrl_jump_flag_o),
         .jump_addr_i      (ctrl_jump_addr_o),
+        .fast_redirect_valid_i(1'b0),
+        .fast_redirect_addr_i(exu_fast_rollback_addr_o),
+        .fast_redirect_next_addr_i(exu_fast_rollback_next_addr_o),
         .stall_flag_i     (ctrl_stall_flag_o),
         .bp_update_valid_i(exu_bp_update_valid_o),
         .bp_update_pc_i   (exu_bp_update_pc_o),
@@ -750,6 +757,9 @@ module core_top (
         .stall_flag_o(exu_stall_flag_o),
         .jump_flag_o (exu_jump_flag_o),
         .jump_addr_o (exu_jump_addr_o),
+        .fast_rollback_valid_o(exu_fast_rollback_valid_o),
+        .fast_rollback_addr_o(exu_fast_rollback_addr_o),
+        .fast_rollback_next_addr_o(exu_fast_rollback_next_addr_o),
         .bp_update_valid_o(exu_bp_update_valid_o),
         .bp_update_pc_o   (exu_bp_update_pc_o),
         .bp_update_taken_o(exu_bp_update_taken_o),

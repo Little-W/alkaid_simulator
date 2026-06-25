@@ -226,6 +226,8 @@ module idu_decode (
     wire inst_wfi = (inst == `INST_WFI);
     wire inst_mret = (inst == `INST_MRET);
     wire inst_dret = (inst == `INST_DRET);
+    wire inst_sret = (inst == 32'h10200073);
+    wire inst_sfence_vma = opcode_1110011 & funct3_000 & (funct7 == 7'b0001001);
 
     // 将指令分类 - 提前计算常用指令类型分组，避免重复判断
     wire inst_type_load = inst_lb | inst_lh | inst_lw | inst_lbu | inst_lhu | inst_lwu | inst_ld;
@@ -246,6 +248,7 @@ module idu_decode (
     wire inst_type_op_imm_zbs = inst_bseti | inst_bexti | inst_bclri | inst_binvi;
     wire inst_type_op_mul_low = 1'b0;
     wire inst_type_csr = inst_csrrw | inst_csrrs | inst_csrrc | inst_csrrwi | inst_csrrsi | inst_csrrci;
+    wire unsupported_csr = inst_type_csr && !`MISA_S_SUPPORT && (inst[29:28] == 2'b01);
 
     // 优化乘除法类型指令判断，避免重复逻辑
     wire inst_type_mul = inst_mul | inst_mulh | inst_mulhsu | inst_mulhu;
@@ -383,7 +386,7 @@ module idu_decode (
                   inst_type_op_imm_zbs;
     wire op_bjp = inst_jal | inst_jalr | inst_type_branch;
     wire op_muldiv = inst_type_muldiv;
-    wire op_csr = inst_type_csr;
+    wire op_csr = inst_type_csr && !unsupported_csr;
     wire op_sys = inst_ebreak | inst_ecall | inst_nop | inst_wfi | inst_mret | inst_fence | inst_fence_i | inst_dret;
     wire op_mem = inst_type_load | inst_type_store;
     wire valid_inst = op_alu | op_bjp | op_muldiv | op_csr | op_sys | op_mem;
@@ -457,6 +460,8 @@ module idu_decode (
         || slli_illegal_shamt
         || sri_illegal_shamt
         || rv64_shift_illegal
+        || unsupported_csr
+        || (!`MISA_S_SUPPORT && (inst_sret || inst_sfence_vma))
     );
 
     // ex_info_bus_o类型编码

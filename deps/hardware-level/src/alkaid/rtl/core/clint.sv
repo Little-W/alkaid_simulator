@@ -119,8 +119,9 @@ module clint (
     reg         [`INST_ADDR_WIDTH-1:0] saved_pc;  // 保存的PC地址
     reg         [`REG_DATA_WIDTH-1:0] cause;  // 中断原因代码
 
-    reg jump_flag_r, inst_valid_r;
-    reg [`REG_DATA_WIDTH-1:0] inst_data_r;  // 保存的指令数据
+    reg jump_flag_r;
+    reg mtval_valid_r;
+    reg [`REG_DATA_WIDTH-1:0] mtval_reg;
 
     // mret_req寄存器
     reg mret_req;
@@ -161,8 +162,6 @@ module clint (
         if (~rst_n) begin
             int_state    <= S_INT_IDLE;
             jump_flag_r  <= 1'b0;
-            inst_valid_r <= 1'b0;
-            inst_data_r  <= {`REG_DATA_WIDTH{1'b0}};
             saved_pc     <= `ZeroWord;
             mret_req     <= 1'b0;
         end else begin
@@ -172,8 +171,6 @@ module clint (
                     if (exception_or_int_valid) begin
                         int_state    <= S_INT_PENDING;
                         jump_flag_r  <= jump_flag_i;
-                        inst_valid_r <= inst_valid_i;
-                        inst_data_r  <= inst_data_i;
                         // 整合保存PC逻辑
                         if (exception_req) begin
                             saved_pc <= inst_addr_i;
@@ -202,7 +199,7 @@ module clint (
                     int_state <= S_INT_MSTATUS;
                 end
                 S_INT_MSTATUS: begin
-                    if (illegal_inst_i) int_state <= S_INT_MTVAL;
+                    if (mtval_valid_r) int_state <= S_INT_MTVAL;
                     else int_state <= S_INT_MCAUSE;
                 end
                 S_INT_MTVAL: begin
@@ -262,26 +259,17 @@ module clint (
         end
     end
 
-    // 删除异常信号打一拍相关内容
-    reg [`REG_DATA_WIDTH-1:0] illegal_inst_val_reg;  // 保存非法指令内容
-    // 保存MTVAL内容
-    reg [`REG_DATA_WIDTH-1:0] mtval_reg;
-
     // 保存异常内容
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
-            illegal_inst_val_reg <= `ZeroWord;
-            mtval_reg            <= `ZeroWord;
-        end else if (int_state == S_INT_MEPC) begin
-            // 非法指令内容
-            if (misaligned_fetch_i) begin
-                mtval_reg <= 0;
-            end else if (misaligned_load_i || misaligned_store_i) begin
-                mtval_reg <= inst_data_r;
-            end else if (jump_flag_r == `JumpEnable) begin
-                mtval_reg <= `ZeroWord;
-            end else if (illegal_inst_i) begin
-                mtval_reg <= inst_data_r;
+            mtval_valid_r <= 1'b0;
+            mtval_reg     <= `ZeroWord;
+        end else if (int_state == S_INT_IDLE) begin
+            mtval_valid_r <= exception_or_int_valid &&
+                             (illegal_inst_i || misaligned_fetch_i ||
+                              misaligned_load_i || misaligned_store_i);
+            if (exception_or_int_valid && illegal_inst_i) begin
+                mtval_reg <= inst_data_i;
             end else begin
                 mtval_reg <= `ZeroWord;
             end

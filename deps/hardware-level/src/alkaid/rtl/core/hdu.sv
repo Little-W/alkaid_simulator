@@ -211,7 +211,9 @@ module hdu (
 
     assign waw_hazard_o = |rd_waw_block_vec;
 
-    wire alu_src_op1 = (is_alu_inst || is_mul_inst || is_bjp_inst) &&
+    // JALR target feeds the fetch address path, so keep its RAW dependency out
+    // of the EXU bypass path. Conditional branches still use ALU compare bypass.
+    wire alu_src_op1 = (is_alu_inst || is_mul_inst || bjp_cond_compare_i) &&
                        rs1_alu_bank_bypass;
     wire alu_src_op2 = (is_alu_inst || is_mul_inst ||
                         bjp_cond_compare_i || is_mem_store_i) &&
@@ -257,7 +259,6 @@ module hdu (
         rs2_mul_live_bypass ? mul_bypass_bank_i :
         rs2_mul_bank_bypass ? fifo_mul_bank_id[rs2_latest_id] :
         1'b0;
-
     assign bypass_src_op1_o = {
         lsu_src_op1 || mul_src_op1,
         !lsu_src_op1 && (mul_src_op1 || alu_src_op1)
@@ -396,6 +397,7 @@ module hdu (
             !(commit_valid_i && (commit_id_i == mul_bypass_id_i))) begin
             fifo_mul_bank_id[mul_bypass_id_i] <= mul_bypass_bank_i;
         end
+
     end
 
     always @(posedge clk) begin

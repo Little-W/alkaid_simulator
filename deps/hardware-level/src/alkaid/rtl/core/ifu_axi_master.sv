@@ -37,6 +37,8 @@ module ifu_axi_master #(
     // 控制信号
     input wire stall_axi_i,  // 无法接受新的指令(Flush或者Stall)
     input wire jump_flag_i,  // 跳转标志信号
+    input wire fast_redirect_valid_i,
+    input wire [`INST_ADDR_WIDTH-1:0] fast_redirect_addr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pc_i,  // PC指针
     output wire read_resp_error_o,  // 读响应错误信号
 
@@ -45,6 +47,7 @@ module ifu_axi_master #(
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,   // 指令地址输出
     output wire                        inst_valid_o,  // 指令有效信号输出
     output wire                        pc_stall_o,    // PC暂停信号输出
+    output wire                        fast_redirect_fire_o,
 
     // AXI-Lite读地址通道
     output wire [C_M_AXI_ADDR_WIDTH-1:0] M_AXI_ARADDR,
@@ -59,9 +62,9 @@ module ifu_axi_master #(
     output wire                          M_AXI_RREADY
 );
 
-    localparam ADDR_FIFO_DEPTH = 4;  // 地址FIFO深度参数化
-    localparam INST_FIFO_DEPTH = 4;  // 指令FIFO深度
-    localparam REQ_ID_FIFO_DEPTH = 4;  // 请求批次FIFO深度
+    localparam ADDR_FIFO_DEPTH = 2;  // 地址FIFO深度参数化
+    localparam INST_FIFO_DEPTH = 2;  // 指令FIFO深度
+    localparam REQ_ID_FIFO_DEPTH = 2;  // 请求批次FIFO深度
     localparam int INSTS_PER_AXI_BEAT = C_M_AXI_DATA_WIDTH / `INST_DATA_WIDTH;
 
     // 内部寄存器
@@ -112,6 +115,12 @@ module ifu_axi_master #(
     wire inst_fifo_push_room;
     wire [C_M_AXI_ADDR_WIDTH-1:0] resp_addr;
     wire [`INST_DATA_WIDTH-1:0] selected_inst_data;
+    wire ar_ready_for_req;
+    wire fast_redirect_req;
+    wire axi_ar_req;
+    wire fast_redirect_fire;
+    wire [ID_WIDTH-1:0] arid_push_value;
+    wire [$clog2(ADDR_FIFO_DEPTH)-1:0] addr_push_ptr;
 
     function automatic [`INST_DATA_WIDTH-1:0] pick_inst_data;
         input [C_M_AXI_DATA_WIDTH-1:0] data;
@@ -153,11 +162,22 @@ module ifu_axi_master #(
     // PC暂停信号输出 - 指令FIFO可边弹边取，只有队列或AR握手真正满时暂停PC
     assign pc_stall_o = (M_AXI_ARVALID && !M_AXI_ARREADY) || addr_fifo_full ||
                         req_id_fifo_full || !inst_fifo_pop_room;
+    assign fast_redirect_fire_o = fast_redirect_fire;
 
-    assign push_addr_fifo = M_AXI_ARVALID && M_AXI_ARREADY && !addr_fifo_full;
+    assign ar_ready_for_req =
+        !stall_axi_i && !addr_fifo_full && !req_id_fifo_full &&
+        inst_fifo_pop_room;
+    assign fast_redirect_req = ar_ready_for_req && fast_redirect_valid_i;
+    assign axi_ar_req = ar_ready_for_req;
+    assign fast_redirect_fire = fast_redirect_req && M_AXI_ARREADY;
+
+    assign push_addr_fifo = axi_ar_req && M_AXI_ARREADY && !addr_fifo_full;
 
     // 响应一旦匹配当前批次就弹出地址；缓存指令地址由inst FIFO保存
     assign pop_addr_fifo = valid_resp && !addr_fifo_empty;
+    assign addr_push_ptr = fast_redirect_fire ?
+                           {$clog2(ADDR_FIFO_DEPTH){1'b0}} :
+                           addr_wr_ptr;
 
     // 地址FIFO操作类型
     assign addr_fifo_op = {push_addr_fifo, pop_addr_fifo};
@@ -173,7 +193,7 @@ module ifu_axi_master #(
     // 指令FIFO操作类型
     assign inst_fifo_op = {push_inst_fifo, pop_inst_fifo};
 
-    assign push_req_id_fifo = M_AXI_ARVALID && M_AXI_ARREADY && !req_id_fifo_full;
+    assign push_req_id_fifo = axi_ar_req && M_AXI_ARREADY && !req_id_fifo_full;
     assign pop_req_id_fifo = resp_accept && !req_id_fifo_empty;
 
     // 请求批次FIFO操作类型
@@ -181,11 +201,13 @@ module ifu_axi_master #(
 
     // I/O连接
     // 读地址通道
-    assign M_AXI_ARADDR = pc_i;
+    assign M_AXI_ARADDR = fast_redirect_req ? fast_redirect_addr_i : pc_i;
     assign M_AXI_ARPROT = 3'h0;
-    assign M_AXI_ARVALID = !stall_axi_i && !addr_fifo_full && !req_id_fifo_full &&
-                           inst_fifo_pop_room;
+    assign M_AXI_ARVALID = axi_ar_req;
     assign M_AXI_RREADY = inst_fifo_push_room;  // RREADY不吃flush/stall组合路径
+    assign arid_push_value =
+        fast_redirect_req ? (arid_reg + {{(ID_WIDTH-1){1'b0}}, 1'b1}) :
+        arid_reg;
 
     // 读响应错误检测
     wire read_resp_error;
@@ -199,11 +221,11 @@ module ifu_axi_master #(
         end
 
         if (push_addr_fifo) begin
-            addr_fifo[addr_wr_ptr] <= M_AXI_ARADDR;
+            addr_fifo[addr_push_ptr] <= M_AXI_ARADDR;
         end
 
         if (push_req_id_fifo) begin
-            req_id_fifo[req_id_wr_ptr] <= arid_reg;
+            req_id_fifo[req_id_wr_ptr] <= arid_push_value;
         end
     end
 
@@ -222,8 +244,17 @@ module ifu_axi_master #(
             error_reg       <= 1'b0;
             arid_reg        <= {ID_WIDTH{1'b0}};  // 初始化ARID
         end else begin
-            // 跳转处理：翻转批次标识，清空已缓存指令和地址FIFO
-            if (jump_flag_i) begin
+            // 跳转处理：翻转批次标识，清空已缓存指令和地址FIFO。
+            // fast redirect 发出的请求属于跳转后的新批次，需要保留。
+            if (fast_redirect_fire) begin
+                arid_reg        <= arid_reg + 1;
+                addr_rd_ptr     <= 0;
+                addr_wr_ptr     <= 1;
+                addr_fifo_count <= 1;
+                inst_rd_ptr     <= 0;
+                inst_wr_ptr     <= 0;
+                inst_fifo_count <= 0;
+            end else if (jump_flag_i) begin
                 arid_reg        <= arid_reg + 1;  // 循环切换ID
                 addr_rd_ptr     <= 0;
                 addr_wr_ptr     <= 0;

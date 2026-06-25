@@ -32,6 +32,8 @@ module ifu_ifetch (
 
     input wire                        jump_flag_i,   // 跳转标志
     input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,   // 跳转地址
+    input wire                        fast_redirect_fire_i,
+    input wire [`INST_ADDR_WIDTH-1:0] fast_redirect_next_addr_i,
     input wire                        stall_pc_i,    // PC暂停信号
     input wire                        axi_arready_i, // AXI读地址通道准备好信号
 
@@ -48,7 +50,9 @@ module ifu_ifetch (
     wire                        stall_pc_actual = stall_pc_i || !axi_arready_i;
 
     // 根据控制信号计算下一个PC值
-    assign pc_nxt = (jump_flag_i == `JumpEnable) ? jump_addr_i :  // 跳转
+    assign pc_nxt = fast_redirect_fire_i ?
+        fast_redirect_next_addr_i :
+        (jump_flag_i == `JumpEnable) ? jump_addr_i :  // 跳转
         (stall_pc_actual) ? pc_o :  // 暂停（包括AXI未就绪的情况）
         pc_o + `INST_ADDR_WIDTH'd4;  // 地址加4
 

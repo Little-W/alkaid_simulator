@@ -149,21 +149,17 @@ module exu_alu (
         op_sh2add ? (alu_op1 << 2) :
         op_sh1add ? (alu_op1 << 1) :
         alu_op1;
-    wire        adder_op = op_add | op_sub | op_compare | op_auipc | op_jump | op_shift_add;
     wire        adder_sub = op_sub | op_compare;
-    wire [`REG_DATA_WIDTH-1:0] adder_in1 = {`REG_DATA_WIDTH{adder_op}} & adder_base_op1;
-    wire [`REG_DATA_WIDTH-1:0] adder_in2 =
-        {`REG_DATA_WIDTH{adder_op}} & (adder_sub ? ~mux_op2 : mux_op2);
-    wire        adder_cin = adder_op & adder_sub;
+    wire [`REG_DATA_WIDTH-1:0] adder_in2 = adder_sub ? ~mux_op2 : mux_op2;
     wire [`REG_DATA_WIDTH:0] adder_res =
-        {1'b0, adder_in1} + {1'b0, adder_in2} + {{`REG_DATA_WIDTH{1'b0}}, adder_cin};
+        {1'b0, adder_base_op1} + {1'b0, adder_in2} + {{`REG_DATA_WIDTH{1'b0}}, adder_sub};
 
     wire        op1_sign = alu_op1[`REG_DATA_WIDTH-1];
     wire        op2_sign = mux_op2[`REG_DATA_WIDTH-1];
     wire        signs_differ = op1_sign ^ op2_sign;
     wire        compare_lt_signed = signs_differ ? op1_sign : adder_res[`REG_DATA_WIDTH-1];
     wire        compare_lt_unsigned = ~adder_res[`REG_DATA_WIDTH];
-    wire        compare_eq = (adder_res[`REG_DATA_WIDTH-1:0] == {`REG_DATA_WIDTH{1'b0}});
+    wire        compare_eq = ~|(alu_op1 ^ mux_op2);
     wire [`REG_DATA_WIDTH-1:0] slt_res =
         {{(`REG_DATA_WIDTH-1){1'b0}}, compare_lt_signed};
     wire [`REG_DATA_WIDTH-1:0] sltu_res =
@@ -227,7 +223,7 @@ module exu_alu (
     wire [`REG_DATA_WIDTH-1:0] word_res = (`REG_DATA_WIDTH == 64) ? {{32{word_res32[31]}}, word_res32} : word_res32;
 
     wire [`REG_DATA_WIDTH-1:0] normal_res =
-        (op_sh1add | op_sh2add | op_sh3add) ? adder_res[`REG_DATA_WIDTH-1:0] :
+        op_shift_add ? adder_res[`REG_DATA_WIDTH-1:0] :
         op_andn ? andn_res :
         op_min ? min_res :
         op_max ? max_res :
