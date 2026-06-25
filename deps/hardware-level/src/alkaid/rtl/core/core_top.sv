@@ -331,7 +331,7 @@ module core_top (
     // ALU bypass release matches the EXU bank write enable. The bank is updated
     // even while WBU applies backpressure because the stalled pipe holds this result.
     assign exu_alu_bypass_valid = exu_alu_reg_we_o;
-    wire inst_exu_valid = dispatch_inst_valid_o && (dispatch_inst_o != `INST_NOP);
+    wire inst_exu_valid = dispatch_inst_valid_o && !dispatch_sys_op_nop;
     wire inst_clint_valid = !dis_is_pred_branch_o && (dispatch_inst_valid_o);
     // wire is_muldiv_long_inst = (idu_dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_MULDIV);
     // wire is_mem_long_inst = ((idu_dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_MEM) && idu_dec_info_bus_o[`DECINFO_MEM_OP_LOAD]);
@@ -634,7 +634,6 @@ module core_top (
         .csr_wb_ready_i(wbu_csr_ready_o),
 
         .reg1_rdata_i(dispatch_rs1_rdata),
-        .reg2_rdata_i(dispatch_rs2_rdata),
         .hazard_stall_i(dispatch_stall_flag_o),
 
         // 从dispatch获取的信号

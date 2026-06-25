@@ -1133,12 +1133,19 @@ module dispatch_perf_probe (
 endmodule
 
 bind dispatch dispatch_perf_probe u_dispatch_perf_probe (
+    .hdu_busy(long_inst_atom_lock_o),
     .hdu_rs1_dep_ex_info(hdu_rs1_dep_valid ?
                           u_hdu.fifo_exu_type[hdu_rs1_dep_id] :
                           `EX_INFO_OTHER),
     .hdu_rs2_dep_ex_info(hdu_rs2_dep_valid ?
                           u_hdu.fifo_exu_type[hdu_rs2_dep_id] :
                           `EX_INFO_OTHER),
+    .wait_barrier_busy(1'b0),
+    .wait_bjp_cond_compare(1'b0),
+    .wait_is_barrier(1'b0),
+    .wait_is_bjp_inst(1'b0),
+    .wait_is_store(1'b0),
+    .wait_requires_full_barrier(1'b0),
     .*
 );
 

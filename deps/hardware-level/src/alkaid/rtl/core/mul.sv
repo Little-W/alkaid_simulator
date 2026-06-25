@@ -147,7 +147,7 @@ module mul (
         ((`REG_DATA_WIDTH == 64) && (op_i == 4'b0011));
     wire input_fire = valid_in && ready_o;
     wire [`REG_DATA_WIDTH-1:0] fast_low_result =
-        sext32(low32_from_operands(multiplicand_abs, multiplier_abs));
+        sext32(low32_from_operands(multiplicand_i, multiplier_i));
 
     assign ready_o = (state_q == ST_IDLE) && ctrl_ready_i;
 

@@ -260,12 +260,7 @@ module dispatch (
     reg [`REG_ADDR_WIDTH-1:0] wait_reg_waddr;
     (* max_fanout = 64 *) reg wait_reg_we;
     reg wait_rs1_re;
-    reg wait_csr_we;
     reg [`EX_INFO_BUS_WIDTH-1:0] wait_ex_info_bus;
-    reg wait_is_pred_branch;
-    reg wait_is_pred_jalr;
-    reg [`INST_ADDR_WIDTH-1:0] wait_pred_target;
-    reg wait_illegal_inst;
     reg wait_rs1_ready;
     reg wait_rs2_ready;
     reg [`COMMIT_ID_WIDTH-1:0] wait_rs1_dep_id;
@@ -293,19 +288,6 @@ module dispatch (
     wire [`DECINFO_GRP_WIDTH-1:0] wait_grp = wait_dec_info_bus[`DECINFO_GRP_BUS];
     wire wait_is_mem_inst = (wait_grp == `DECINFO_GRP_MEM);
     wire wait_is_load = wait_is_mem_inst && wait_dec_info_bus[`DECINFO_MEM_OP_LOAD];
-    wire wait_is_store = wait_is_mem_inst && wait_dec_info_bus[`DECINFO_MEM_OP_STORE];
-    wire wait_is_bjp_inst = (wait_grp == `DECINFO_GRP_BJP);
-    wire wait_is_control_barrier = (wait_grp == `DECINFO_GRP_BJP) ||
-                                   (wait_grp == `DECINFO_GRP_CSR) ||
-                                   (wait_grp == `DECINFO_GRP_SYS) ||
-                                   wait_illegal_inst;
-    wire wait_is_barrier = (wait_grp == `DECINFO_GRP_BJP) ||
-                           (wait_grp == `DECINFO_GRP_CSR) ||
-                           (wait_grp == `DECINFO_GRP_SYS) ||
-                           wait_is_store ||
-                           wait_illegal_inst;
-    wire wait_requires_full_barrier = (wait_grp == `DECINFO_GRP_SYS) ||
-                                      wait_illegal_inst;
 
     wire hdu_waw_blocked;
     wire hdu_fifo_full;
@@ -329,29 +311,23 @@ module dispatch (
 
     wire exu_lsu_bypass_valid_timing = exu_lsu_bypass_valid_i;
     wire exu_mul_bypass_valid_timing = exu_mul_bypass_valid_i;
-    wire hdu_busy = long_inst_atom_lock_o;
-    wire wait_barrier_busy = hdu_non_alu_busy;
-    wire wait_bjp_jalr = wait_is_bjp_inst && wait_dec_info_bus[`DECINFO_BJP_OP1RS1];
     wire wait_is_alu_inst = (wait_grp == `DECINFO_GRP_ALU);
     wire wait_is_mul_inst = (wait_grp == `DECINFO_GRP_MULDIV) &&
                             wait_dec_info_bus[`DECINFO_MULDIV_OP_MUL];
     wire wait_is_div_inst = (wait_grp == `DECINFO_GRP_MULDIV) &&
                             !wait_dec_info_bus[`DECINFO_MULDIV_OP_MUL];
-    wire wait_bjp_cond_compare =
-        wait_is_bjp_inst && !wait_bjp_jalr && !wait_dec_info_bus[`DECINFO_BJP_JUMP];
     wire wait_rs1_alu_bypass_allowed =
-        wait_is_alu_inst || wait_is_bjp_inst || wait_is_mul_inst;
+        wait_is_alu_inst || wait_is_mul_inst;
     wire wait_rs2_alu_bypass_allowed =
-        wait_is_alu_inst || wait_bjp_cond_compare || wait_is_store || wait_is_mul_inst;
+        wait_is_alu_inst || wait_is_mul_inst;
     wire wait_rs1_lsu_bypass_allowed =
-        wait_is_alu_inst || wait_bjp_cond_compare;
+        wait_is_alu_inst;
     wire wait_rs2_lsu_bypass_allowed =
-        wait_is_alu_inst || wait_bjp_cond_compare || wait_is_store;
+        wait_is_alu_inst;
     wire wait_rs1_mul_bypass_allowed =
-        wait_is_alu_inst || wait_bjp_cond_compare || wait_is_mul_inst;
+        wait_is_alu_inst || wait_is_mul_inst;
     wire wait_rs2_mul_bypass_allowed =
-        wait_is_alu_inst || wait_bjp_cond_compare || wait_is_mul_inst ||
-        wait_is_store;
+        wait_is_alu_inst || wait_is_mul_inst;
     wire wait_rs1_alu_bypass_now = wait_valid && !wait_rs1_ready &&
                                     exu_alu_bypass_valid_i &&
                                     (wait_rs1_dep_id == exu_alu_bypass_commit_id_i);
@@ -420,9 +396,7 @@ module dispatch (
     wire [`REG_DATA_WIDTH-1:0] wait_rs2_rdata_fast = wait_rs2_rdata;
     wire [`REG_DATA_WIDTH-1:0] wait_rs2_rdata_exu_fast = wait_rs2_rdata;
 
-    wire wait_ready = wait_valid && wait_rs1_ready_fast && wait_rs2_ready_fast &&
-                      !(wait_requires_full_barrier ? hdu_busy :
-                        (wait_is_barrier && wait_barrier_busy));
+    wire wait_ready = wait_valid && wait_rs1_ready_fast && wait_rs2_ready_fast;
     wire current_rs1_dep_wait_queue = wait_valid && wait_reg_we && rs1_re_i &&
                                       (reg1_raddr_i != `ZeroReg) &&
                                       (reg1_raddr_i == wait_reg_waddr);
@@ -443,12 +417,9 @@ module dispatch (
                                 illegal_inst_i;
     wire current_struct_blocked = hdu_struct_hazard;
     wire current_blocked = hdu_hazard_blocked;
-    wire wait_blocks_current_order =
-        wait_is_control_barrier ||
-        (wait_is_store && (current_is_mem_inst || current_is_barrier));
+    wire wait_blocks_current_order = 1'b0;
     wire current_bjp_can_pass_wait =
         wait_valid && !wait_ready && current_bjp_cond_compare &&
-        !wait_is_control_barrier && !wait_is_store &&
         !current_dep_wait_queue && !current_waw_wait_queue;
     wire current_blocked_by_wait = wait_valid && !wait_ready &&
                                    (wait_blocks_current_order || current_is_barrier ||
@@ -486,7 +457,6 @@ module dispatch (
     wire issue_hdu_accept = issue_valid_pre && !dispatch_wait_update_blocked;
     wire wait_data_capture_pre = wait_slot_available && current_queueable;
     wire wait_data_capture_update = !stall_flag_i[`CU_STALL_DISPATCH] &&
-                                    !stall_flag_i[`CU_FLUSH] &&
                                     wait_data_capture_pre;
     wire issue_accept = issue_valid_pre && !dispatch_blocked;
     wire issue_current_bjp_over_wait =
@@ -596,21 +566,21 @@ module dispatch (
     wire issue_reg_we =
         issue_accept && issue_reg_we_raw;
     wire issue_csr_we =
-        issue_accept && (issue_from_wait ? wait_csr_we : csr_we_i);
+        issue_accept && !issue_from_wait && csr_we_i;
     wire [`EX_INFO_BUS_WIDTH-1:0] issue_ex_info_bus =
         issue_from_wait ? wait_ex_info_bus :
         ex_info_bus_i;
     wire issue_is_pred_branch =
-        issue_from_wait ? wait_is_pred_branch :
+        issue_from_wait ? 1'b0 :
         is_pred_branch_i;
     wire issue_is_pred_jalr =
-        issue_from_wait ? wait_is_pred_jalr :
+        issue_from_wait ? 1'b0 :
         is_pred_jalr_i;
     wire [`INST_ADDR_WIDTH-1:0] issue_pred_target =
-        issue_from_wait ? wait_pred_target :
+        issue_from_wait ? {`INST_ADDR_WIDTH{1'b0}} :
         pred_target_i;
     wire issue_illegal_inst =
-        issue_accept && (issue_from_wait ? wait_illegal_inst : illegal_inst_i);
+        issue_accept && !issue_from_wait && illegal_inst_i;
 
 
 
@@ -781,12 +751,7 @@ module dispatch (
             wait_reg_waddr <= reg_waddr_i;
             wait_reg_we <= reg_we_i;
             wait_rs1_re <= rs1_re_i;
-            wait_csr_we <= csr_we_i;
             wait_ex_info_bus <= ex_info_bus_i;
-            wait_is_pred_branch <= is_pred_branch_i;
-            wait_is_pred_jalr <= is_pred_jalr_i;
-            wait_pred_target <= pred_target_i;
-            wait_illegal_inst <= illegal_inst_i;
         end
     end
 

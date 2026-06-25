@@ -230,7 +230,6 @@ module dispatch_pipe (
         logic [`COMMIT_ID_WIDTH-1:0] commit_id;
         logic                        reg_we;
         logic [`REG_ADDR_WIDTH-1:0]  reg_waddr;
-        logic                        csr_we;
         logic [`REG_DATA_WIDTH-1:0]  rs1_rdata;
         logic [`REG_DATA_WIDTH-1:0]  rs2_rdata;
         logic [`REG_DATA_WIDTH-1:0]  alu_op1;
@@ -273,7 +272,6 @@ module dispatch_pipe (
         payload_d.commit_id = commit_id_i;
         payload_d.reg_we = reg_we_i;
         payload_d.reg_waddr = reg_waddr_i;
-        payload_d.csr_we = csr_we_i;
         payload_d.rs1_rdata = rs1_rdata_i;
         payload_d.rs2_rdata = rs2_rdata_i;
         payload_d.alu_op1 = alu_op1_i;
@@ -342,7 +340,7 @@ module dispatch_pipe (
     assign commit_id_o = payload_q.commit_id;
     assign reg_we_o = payload_q.reg_we;
     assign reg_waddr_o = payload_q.reg_waddr;
-    assign csr_we_o = payload_q.csr_we;
+    assign csr_we_o = req_csr_q;
     assign rs1_rdata_o = payload_q.rs1_rdata;
     assign rs2_rdata_o = payload_q.rs2_rdata;
     assign alu_op1_o = payload_q.alu_op1;

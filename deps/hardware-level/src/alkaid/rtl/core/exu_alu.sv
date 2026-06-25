@@ -54,6 +54,9 @@ module exu_alu (
 
     // 结果输出
     output wire [ `REG_DATA_WIDTH-1:0] result_o,
+    output wire                        compare_eq_o,
+    output wire                        compare_lt_signed_o,
+    output wire                        compare_lt_unsigned_o,
     output wire                        reg_we_o,
     output wire [ `REG_ADDR_WIDTH-1:0] reg_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o   // 输出指令ID
@@ -160,6 +163,7 @@ module exu_alu (
     wire        signs_differ = op1_sign ^ op2_sign;
     wire        compare_lt_signed = signs_differ ? op1_sign : adder_res[`REG_DATA_WIDTH-1];
     wire        compare_lt_unsigned = ~adder_res[`REG_DATA_WIDTH];
+    wire        compare_eq = (adder_res[`REG_DATA_WIDTH-1:0] == {`REG_DATA_WIDTH{1'b0}});
     wire [`REG_DATA_WIDTH-1:0] slt_res =
         {{(`REG_DATA_WIDTH-1){1'b0}}, compare_lt_signed};
     wire [`REG_DATA_WIDTH-1:0] sltu_res =
@@ -263,6 +267,9 @@ module exu_alu (
 
     // 结果直接输出
     assign result_o    = alu_res;
+    assign compare_eq_o = compare_eq;
+    assign compare_lt_signed_o = compare_lt_signed;
+    assign compare_lt_unsigned_o = compare_lt_unsigned;
     assign reg_we_o    = alu_r_we;
     assign reg_waddr_o = alu_r_waddr;
     assign commit_id_o = commit_id_i;

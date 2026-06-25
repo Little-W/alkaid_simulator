@@ -144,7 +144,7 @@ module ifu_axi_master #(
     assign resp_batch_match = !req_id_fifo_empty && req_id_fifo_top == arid_reg;
 
     assign valid_resp = read_hsked && resp_batch_match;
-    assign resp_addr = (!addr_fifo_empty) ? addr_fifo[addr_rd_ptr] : M_AXI_ARADDR;
+    assign resp_addr = addr_fifo[addr_rd_ptr];
     assign selected_inst_data = pick_inst_data(M_AXI_RDATA, resp_addr);
 
     assign inst_fifo_pop_room = !inst_fifo_full || (!stall_axi_i && !inst_fifo_empty);
@@ -181,7 +181,7 @@ module ifu_axi_master #(
 
     // I/O连接
     // 读地址通道
-    assign M_AXI_ARADDR = pc_i;  // 直接使用PC指针作为地址
+    assign M_AXI_ARADDR = pc_i;
     assign M_AXI_ARPROT = 3'h0;
     assign M_AXI_ARVALID = !stall_axi_i && !addr_fifo_full && !req_id_fifo_full &&
                            inst_fifo_pop_room;

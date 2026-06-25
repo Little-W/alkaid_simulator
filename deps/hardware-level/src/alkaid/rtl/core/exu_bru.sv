@@ -44,11 +44,11 @@ module exu_bru (
     input wire [ `REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_i,
     input wire [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,
-    input wire [ `REG_DATA_WIDTH-1:0] reg2_rdata_i,
     input wire                        bjp_pass_op1_i,
-    input wire                        bjp_pass_op2_i,
     input wire [ `REG_DATA_WIDTH-1:0] bjp_bypass_data_op1_i,
-    input wire [ `REG_DATA_WIDTH-1:0] bjp_bypass_data_op2_i,
+    input wire                        alu_compare_eq_i,
+    input wire                        alu_compare_lt_signed_i,
+    input wire                        alu_compare_lt_unsigned_i,
     input wire                        sys_op_fence_i,  // FENCE指令
     // 中断信号
     input wire                        int_assert_i,
@@ -75,20 +75,15 @@ module exu_bru (
 
     wire [ `REG_DATA_WIDTH-1:0] bru_op1 =
         bjp_pass_op1_i ? bjp_bypass_data_op1_i : reg1_rdata_i;
-    wire [ `REG_DATA_WIDTH-1:0] bru_op2 =
-        bjp_pass_op2_i ? bjp_bypass_data_op2_i : reg2_rdata_i;
-    wire                        cmp_eq = (bru_op1 == bru_op2);
-    wire                        cmp_lt_signed = $signed(bru_op1) < $signed(bru_op2);
-    wire                        cmp_lt_unsigned = bru_op1 < bru_op2;
 
     // 预测回退条件：当预测分支但实际不需要跳转
     assign branch_cond = req_bjp_i & (
-        (bjp_op_beq_i  &  cmp_eq) |
-        (bjp_op_bne_i  & ~cmp_eq) |
-        (bjp_op_blt_i  &  cmp_lt_signed) |
-        (bjp_op_bge_i  & ~cmp_lt_signed) |
-        (bjp_op_bltu_i &  cmp_lt_unsigned) |
-        (bjp_op_bgeu_i & ~cmp_lt_unsigned) |
+        (bjp_op_beq_i  &  alu_compare_eq_i) |
+        (bjp_op_bne_i  & ~alu_compare_eq_i) |
+        (bjp_op_blt_i  &  alu_compare_lt_signed_i) |
+        (bjp_op_bge_i  & ~alu_compare_lt_signed_i) |
+        (bjp_op_bltu_i &  alu_compare_lt_unsigned_i) |
+        (bjp_op_bgeu_i & ~alu_compare_lt_unsigned_i) |
         bjp_op_jalr_i
     );
     wire pred_rollback = is_pred_branch_i & req_bjp_i & ~branch_cond;

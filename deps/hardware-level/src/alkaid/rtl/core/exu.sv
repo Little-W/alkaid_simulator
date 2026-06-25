@@ -52,7 +52,6 @@ module exu (
 
     // from regs
     input wire [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,
-    input wire [ `REG_DATA_WIDTH-1:0] reg2_rdata_i,
 
     input wire hazard_stall_i,  // 来自HDU的冒险暂停信号
 
@@ -239,7 +238,9 @@ module exu (
     // 新CSR握手相关信号
     wire                        csr_stall;
 
-    wire [ `REG_DATA_WIDTH-1:0] alu_result;
+    wire                        alu_compare_eq;
+    wire                        alu_compare_lt_signed;
+    wire                        alu_compare_lt_unsigned;
     wire                        alu_reg_we;
     wire [ `REG_ADDR_WIDTH-1:0] alu_reg_waddr;
 
@@ -290,10 +291,13 @@ module exu (
 
     wire bypass_op1_used = |bypass_src_op1_i;
     wire bypass_op2_used = |bypass_src_op2_i;
-    wire alu_pass_op1 = req_alu_i && !req_bjp_i && bypass_op1_used;
-    wire alu_pass_op2 = req_alu_i && !req_bjp_i && bypass_op2_used;
-    wire bjp_pass_op1 = req_bjp_i && bypass_op1_used;
-    wire bjp_pass_op2 = req_bjp_i && bypass_op2_used;
+    wire bjp_cond_compare =
+        req_bjp_i && (bjp_op_beq_i || bjp_op_bne_i || bjp_op_blt_i ||
+                      bjp_op_bltu_i || bjp_op_bge_i || bjp_op_bgeu_i);
+    wire alu_pass_allowed = req_alu_i && (!req_bjp_i || bjp_cond_compare);
+    wire alu_pass_op1 = alu_pass_allowed && bypass_op1_used;
+    wire alu_pass_op2 = alu_pass_allowed && bypass_op2_used;
+    wire bjp_pass_op1 = req_bjp_i && bjp_op_jalr_i && bypass_op1_used;
     wire mul_pass_op1 = req_mul_i && bypass_op1_used;
     wire mul_pass_op2 = req_mul_i && bypass_op2_used;
     wire mem_pass_op2 = req_mem_i && mem_op_store_i && bypass_op2_used;
@@ -425,6 +429,9 @@ module exu (
         // 连接misaligned_fetch信号
         .misaligned_fetch_i     (misaligned_fetch_bru),
         .result_o               (alu_reg_wdata_o),
+        .compare_eq_o           (alu_compare_eq),
+        .compare_lt_signed_o    (alu_compare_lt_signed),
+        .compare_lt_unsigned_o  (alu_compare_lt_unsigned),
         .reg_we_o               (alu_reg_we_o),
         .reg_waddr_o            (alu_reg_waddr_o),
         .commit_id_o            (alu_commit_id)
@@ -450,11 +457,11 @@ module exu (
         .dec_imm_i            (dec_imm_i),
         .bp_update_pc_i       (inst_addr_i),
         .reg1_rdata_i         (reg1_rdata_i),
-        .reg2_rdata_i         (reg2_rdata_i),
         .bjp_pass_op1_i       (bjp_pass_op1),
-        .bjp_pass_op2_i       (bjp_pass_op2),
         .bjp_bypass_data_op1_i(bypass_data_op1),
-        .bjp_bypass_data_op2_i(bypass_data_op2),
+        .alu_compare_eq_i     (alu_compare_eq),
+        .alu_compare_lt_signed_i(alu_compare_lt_signed),
+        .alu_compare_lt_unsigned_i(alu_compare_lt_unsigned),
         .sys_op_fence_i       (sys_op_fence_i),
         .int_assert_i         (int_assert_i),
         .int_addr_i           (int_addr_i),
