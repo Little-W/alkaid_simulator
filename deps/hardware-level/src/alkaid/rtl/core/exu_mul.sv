@@ -84,6 +84,9 @@ module exu_mul (
     reg [`COMMIT_ID_WIDTH-1:0] commit_id_buffer;
     reg [3:0] mul_op_buffer;  // 4位：mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i
     reg buffer_req_valid;
+    (* keep = "true", max_fanout = 32 *) reg buffer_sel_op1;
+    (* keep = "true", max_fanout = 32 *) reg buffer_sel_op2;
+    (* keep = "true", max_fanout = 16 *) reg buffer_sel_meta;
 
     // Buffer数据选择
     wire use_buffer = buffer_req_valid;
@@ -95,15 +98,15 @@ module exu_mul (
     wire current_uses_bypass = is_mul_op && (mul_pass_op1_i || mul_pass_op2_i);
     wire current_direct_send = is_mul_op && !current_uses_bypass;
     wire [`REG_DATA_WIDTH-1:0] reg1_rdata_mux =
-        use_buffer ? multiplicand_buffer : reg1_rdata_i;
+        buffer_sel_op1 ? multiplicand_buffer : reg1_rdata_i;
     wire [`REG_DATA_WIDTH-1:0] reg2_rdata_mux =
-        use_buffer ? multiplier_buffer : reg2_rdata_i;
+        buffer_sel_op2 ? multiplier_buffer : reg2_rdata_i;
     wire [`REG_ADDR_WIDTH-1:0] reg_waddr_mux =
-        use_buffer ? waddr_buffer : reg_waddr_i;
+        buffer_sel_meta ? waddr_buffer : reg_waddr_i;
     wire [`COMMIT_ID_WIDTH-1:0] commit_id_mux =
-        use_buffer ? commit_id_buffer : commit_id_i;
+        buffer_sel_meta ? commit_id_buffer : commit_id_i;
     wire [3:0] mul_op_mux_data =
-        use_buffer ? mul_op_buffer :
+        buffer_sel_meta ? mul_op_buffer :
         {mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i};
 
     // 乘法器输入
@@ -126,10 +129,19 @@ module exu_mul (
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             buffer_req_valid <= 1'b0;
+            buffer_sel_op1   <= 1'b0;
+            buffer_sel_op2   <= 1'b0;
+            buffer_sel_meta  <= 1'b0;
         end else if (buffer_write_en) begin
             buffer_req_valid <= 1'b1;
+            buffer_sel_op1   <= 1'b1;
+            buffer_sel_op2   <= 1'b1;
+            buffer_sel_meta  <= 1'b1;
         end else if (buffer_send) begin
             buffer_req_valid <= 1'b0;
+            buffer_sel_op1   <= 1'b0;
+            buffer_sel_op2   <= 1'b0;
+            buffer_sel_meta  <= 1'b0;
         end
     end
 
