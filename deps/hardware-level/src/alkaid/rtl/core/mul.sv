@@ -50,209 +50,415 @@ module mul (
     output wire                         ready_o       // 输入接收就绪
 );
 
-    localparam int CHUNK_WIDTH = 16;
-    localparam int CHUNK_COUNT = `REG_DATA_WIDTH / CHUNK_WIDTH;
-    localparam int PART_COUNT = CHUNK_COUNT * CHUNK_COUNT;
-    localparam int PRODUCT_WIDTH = 2 * `REG_DATA_WIDTH;
-    localparam int PART_WIDTH = 2 * CHUNK_WIDTH;
+    generate
+        if (`REG_DATA_WIDTH == 64) begin : gen_rv64_iter
+            localparam int CHUNK_WIDTH = 16;
+            localparam int PRODUCT_WIDTH = 128;
+            localparam int PART_WIDTH = 32;
 
-    localparam [1:0] ST_IDLE = 2'd0;
-    localparam [1:0] ST_ROW = 2'd1;
-    localparam [1:0] ST_RESULT = 2'd2;
+            localparam [1:0] ST_IDLE = 2'd0;
+            localparam [1:0] ST_ITER = 2'd1;
+            localparam [1:0] ST_RESULT = 2'd2;
 
-    reg [1:0] state_q;
-    reg [3:0] op_q;
-    reg result_sign_q;
-    reg [`REG_ADDR_WIDTH-1:0] reg_waddr_q;
-    reg [`COMMIT_ID_WIDTH-1:0] commit_id_q;
-    reg [PART_WIDTH-1:0] part_product_q[0:PART_COUNT-1];
-    reg [PRODUCT_WIDTH-1:0] row_sum_q[0:CHUNK_COUNT-1];
+            reg [1:0] state_q;
+            reg [3:0] op_q;
+            reg result_sign_q;
+            reg [`REG_ADDR_WIDTH-1:0] reg_waddr_q;
+            reg [`COMMIT_ID_WIDTH-1:0] commit_id_q;
+            reg [63:0] multiplicand_abs_q;
+            reg [63:0] multiplier_abs_q;
+            reg [PRODUCT_WIDTH-1:0] product_acc_q;
+            reg [1:0] row_q;
+            reg [1:0] col_q;
 
-    wire op_mulh = (op_i == 4'b0010);
-    wire op_mulhsu = (op_i == 4'b0100);
-    wire mcand_signed = op_mulh | op_mulhsu;
-    wire mplier_signed = op_mulh;
-    wire mcand_is_neg = mcand_signed & multiplicand_i[`REG_DATA_WIDTH-1];
-    wire mplier_is_neg = mplier_signed & multiplier_i[`REG_DATA_WIDTH-1];
-    wire [`REG_DATA_WIDTH-1:0] multiplicand_abs =
-        mcand_is_neg ? (~multiplicand_i + {{(`REG_DATA_WIDTH-1){1'b0}}, 1'b1}) : multiplicand_i;
-    wire [`REG_DATA_WIDTH-1:0] multiplier_abs =
-        mplier_is_neg ? (~multiplier_i + {{(`REG_DATA_WIDTH-1){1'b0}}, 1'b1}) : multiplier_i;
+            wire op_mulh = (op_i == 4'b0010);
+            wire op_mulhsu = (op_i == 4'b0100);
+            wire mcand_signed = op_mulh | op_mulhsu;
+            wire mplier_signed = op_mulh;
+            wire mcand_is_neg = mcand_signed & multiplicand_i[63];
+            wire mplier_is_neg = mplier_signed & multiplier_i[63];
+            wire [63:0] multiplicand_abs =
+                mcand_is_neg ? (~multiplicand_i + 64'd1) : multiplicand_i;
+            wire [63:0] multiplier_abs =
+                mplier_is_neg ? (~multiplier_i + 64'd1) : multiplier_i;
 
-    function automatic [`REG_DATA_WIDTH-1:0] sext32;
-        input [31:0] data;
-        begin
-            sext32 = `REG_DATA_WIDTH'($signed(data));
-        end
-    endfunction
-
-    function automatic [PRODUCT_WIDTH-1:0] extend_part;
-        input [PART_WIDTH-1:0] part;
-        input int unsigned shift_chunks;
-        begin
-            extend_part = {{(PRODUCT_WIDTH-PART_WIDTH){1'b0}}, part} << (shift_chunks * CHUNK_WIDTH);
-        end
-    endfunction
-
-    function automatic [PRODUCT_WIDTH-1:0] restore_sign;
-        input logic sign;
-        input logic [PRODUCT_WIDTH-1:0] product_abs;
-        begin
-            restore_sign = sign ?
-                (~product_abs + {{(PRODUCT_WIDTH-1){1'b0}}, 1'b1}) :
-                product_abs;
-        end
-    endfunction
-
-    function automatic [31:0] low32_from_parts;
-        input [PART_WIDTH-1:0] p00;
-        input [PART_WIDTH-1:0] p01;
-        input [PART_WIDTH-1:0] p10;
-        logic [17:0] mid_sum;
-        begin
-            mid_sum          = {2'b0, p00[31:16]} + {2'b0, p01[15:0]} + {2'b0, p10[15:0]};
-            low32_from_parts = {mid_sum[15:0], p00[15:0]};
-        end
-    endfunction
-
-    function automatic [31:0] low32_from_operands;
-        input [`REG_DATA_WIDTH-1:0] multiplicand;
-        input [`REG_DATA_WIDTH-1:0] multiplier;
-        logic [PART_WIDTH-1:0] p00;
-        logic [PART_WIDTH-1:0] p01;
-        logic [PART_WIDTH-1:0] p10;
-        begin
-            p00 = multiplicand[15:0] * multiplier[15:0];
-            p01 = multiplicand[15:0] * multiplier[31:16];
-            p10 = multiplicand[31:16] * multiplier[15:0];
-            low32_from_operands = low32_from_parts(p00, p01, p10);
-        end
-    endfunction
-
-    function automatic [`REG_DATA_WIDTH-1:0] select_result;
-        input logic [3:0] op;
-        input logic [PRODUCT_WIDTH-1:0] product;
-        begin
-            case (op)
-                4'b0001: select_result = product[`REG_DATA_WIDTH-1:0];
-                4'b0011: select_result = sext32(product[31:0]);
-                4'b0010, 4'b0100, 4'b1000: select_result = product[PRODUCT_WIDTH-1:`REG_DATA_WIDTH];
-                default: select_result = `ZeroWord;
-            endcase
-        end
-    endfunction
-
-    wire fast_low_op =
-        ((`REG_DATA_WIDTH == 32) && ((op_i == 4'b0001) || (op_i == 4'b0011))) ||
-        ((`REG_DATA_WIDTH == 64) && (op_i == 4'b0011));
-    wire input_fire = valid_in && ready_o;
-    wire [`REG_DATA_WIDTH-1:0] fast_low_result =
-        sext32(low32_from_operands(multiplicand_i, multiplier_i));
-
-    assign ready_o = (state_q == ST_IDLE) && ctrl_ready_i;
-
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            state_q       <= ST_IDLE;
-            valid_o       <= 1'b0;
-        end else begin
-            if (valid_o && ctrl_ready_i) begin
-                valid_o <= 1'b0;
-            end
-
-            unique case (state_q)
-                ST_IDLE: begin
-                    if (input_fire) begin
-                        if (fast_low_op) begin
-                            valid_o     <= 1'b1;
-                        end else begin
-                            valid_o       <= 1'b0;
-                            state_q <= (`REG_DATA_WIDTH == 64) ? ST_ROW : ST_RESULT;
-                        end
-                    end
+            function automatic [63:0] sext32;
+                input [31:0] data;
+                begin
+                    sext32 = 64'($signed(data));
                 end
+            endfunction
 
-                ST_ROW: begin
-                    state_q <= ST_RESULT;
+            function automatic [31:0] low32_from_parts;
+                input [PART_WIDTH-1:0] p00;
+                input [PART_WIDTH-1:0] p01;
+                input [PART_WIDTH-1:0] p10;
+                logic [17:0] mid_sum;
+                begin
+                    mid_sum          = {2'b0, p00[31:16]} + {2'b0, p01[15:0]} + {2'b0, p10[15:0]};
+                    low32_from_parts = {mid_sum[15:0], p00[15:0]};
                 end
+            endfunction
 
-                ST_RESULT: begin
-                    valid_o     <= 1'b1;
-                    state_q     <= ST_IDLE;
+            function automatic [31:0] low32_from_operands;
+                input [63:0] multiplicand;
+                input [63:0] multiplier;
+                logic [PART_WIDTH-1:0] p00;
+                logic [PART_WIDTH-1:0] p01;
+                logic [PART_WIDTH-1:0] p10;
+                begin
+                    p00 = multiplicand[15:0] * multiplier[15:0];
+                    p01 = multiplicand[15:0] * multiplier[31:16];
+                    p10 = multiplicand[31:16] * multiplier[15:0];
+                    low32_from_operands = low32_from_parts(p00, p01, p10);
                 end
+            endfunction
 
-                default: begin
+            function automatic [15:0] select_chunk64;
+                input [63:0] data;
+                input [1:0] idx;
+                begin
+                    unique case (idx)
+                        2'd0: select_chunk64 = data[15:0];
+                        2'd1: select_chunk64 = data[31:16];
+                        2'd2: select_chunk64 = data[47:32];
+                        default: select_chunk64 = data[63:48];
+                    endcase
+                end
+            endfunction
+
+            function automatic [PRODUCT_WIDTH-1:0] extend_part64;
+                input [PART_WIDTH-1:0] part;
+                input [2:0] shift_chunks;
+                begin
+                    unique case (shift_chunks)
+                        3'd0: extend_part64 = {96'b0, part};
+                        3'd1: extend_part64 = {80'b0, part, 16'b0};
+                        3'd2: extend_part64 = {64'b0, part, 32'b0};
+                        3'd3: extend_part64 = {48'b0, part, 48'b0};
+                        3'd4: extend_part64 = {32'b0, part, 64'b0};
+                        3'd5: extend_part64 = {16'b0, part, 80'b0};
+                        default: extend_part64 = {part, 96'b0};
+                    endcase
+                end
+            endfunction
+
+            function automatic [PRODUCT_WIDTH-1:0] restore_sign64;
+                input logic sign;
+                input logic [PRODUCT_WIDTH-1:0] product_abs;
+                begin
+                    restore_sign64 = sign ? (~product_abs + 128'd1) : product_abs;
+                end
+            endfunction
+
+            function automatic [63:0] select_result64;
+                input logic [3:0] op;
+                input logic [PRODUCT_WIDTH-1:0] product;
+                begin
+                    unique case (op)
+                        4'b0001: select_result64 = product[63:0];
+                        4'b0011: select_result64 = sext32(product[31:0]);
+                        4'b0010, 4'b0100, 4'b1000: select_result64 = product[127:64];
+                        default: select_result64 = `ZeroWord;
+                    endcase
+                end
+            endfunction
+
+            wire fast_low_op = (op_i == 4'b0011);
+            wire input_fire = valid_in && ready_o;
+            wire [63:0] fast_low_result =
+                sext32(low32_from_operands(multiplicand_i, multiplier_i));
+            wire [15:0] iter_multiplicand_chunk = select_chunk64(multiplicand_abs_q, row_q);
+            wire [15:0] iter_multiplier_chunk = select_chunk64(multiplier_abs_q, col_q);
+            wire [PART_WIDTH-1:0] iter_part_product =
+                iter_multiplicand_chunk * iter_multiplier_chunk;
+            wire [PRODUCT_WIDTH-1:0] iter_part_ext =
+                extend_part64(iter_part_product, {1'b0, row_q} + {1'b0, col_q});
+            wire [PRODUCT_WIDTH-1:0] product_acc_next = product_acc_q + iter_part_ext;
+            wire last_iter = (row_q == 2'd3) && (col_q == 2'd3);
+
+            assign ready_o = (state_q == ST_IDLE) && ctrl_ready_i;
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
                     state_q <= ST_IDLE;
                     valid_o <= 1'b0;
-                end
-            endcase
-        end
-    end
+                end else begin
+                    if (valid_o && ctrl_ready_i) begin
+                        valid_o <= 1'b0;
+                    end
 
-    always_ff @(posedge clk) begin
-        unique case (state_q)
-            ST_IDLE: begin
-                if (input_fire) begin
-                    if (fast_low_op) begin
-                        result_o    <= fast_low_result;
-                        reg_waddr_o <= reg_waddr_i;
-                        commit_id_o <= commit_id_i;
-                    end else begin
-                        reg_waddr_q <= reg_waddr_i;
-                        commit_id_q <= commit_id_i;
-                        op_q          <= op_i;
-                        result_sign_q <= mcand_is_neg ^ mplier_is_neg;
-                        for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
-                            for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
-                                part_product_q[(row*CHUNK_COUNT)+col] <=
-                                    multiplicand_abs[(row*CHUNK_WIDTH)+:CHUNK_WIDTH] *
-                                    multiplier_abs[(col*CHUNK_WIDTH)+:CHUNK_WIDTH];
+                    unique case (state_q)
+                        ST_IDLE: begin
+                            if (input_fire) begin
+                                if (fast_low_op) begin
+                                    valid_o <= 1'b1;
+                                end else begin
+                                    valid_o <= 1'b0;
+                                    state_q <= ST_ITER;
+                                end
+                            end
+                        end
+
+                        ST_ITER: begin
+                            if (last_iter) begin
+                                state_q <= ST_RESULT;
+                            end
+                        end
+
+                        ST_RESULT: begin
+                            valid_o <= 1'b1;
+                            state_q <= ST_IDLE;
+                        end
+
+                        default: begin
+                            state_q <= ST_IDLE;
+                            valid_o <= 1'b0;
+                        end
+                    endcase
+                end
+            end
+
+            always_ff @(posedge clk) begin
+                unique case (state_q)
+                    ST_IDLE: begin
+                        if (input_fire) begin
+                            if (fast_low_op) begin
+                                result_o    <= fast_low_result;
+                                reg_waddr_o <= reg_waddr_i;
+                                commit_id_o <= commit_id_i;
+                            end else begin
+                                reg_waddr_q        <= reg_waddr_i;
+                                commit_id_q        <= commit_id_i;
+                                op_q               <= op_i;
+                                result_sign_q      <= mcand_is_neg ^ mplier_is_neg;
+                                multiplicand_abs_q <= multiplicand_abs;
+                                multiplier_abs_q   <= multiplier_abs;
+                                product_acc_q      <= {PRODUCT_WIDTH{1'b0}};
+                                row_q              <= 2'd0;
+                                col_q              <= 2'd0;
                             end
                         end
                     end
-                end
-            end
 
-            ST_ROW: begin
-                for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
-                    logic [PRODUCT_WIDTH-1:0] row_sum;
-
-                    row_sum = {PRODUCT_WIDTH{1'b0}};
-                    for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
-                        row_sum = row_sum +
-                            extend_part(part_product_q[(row*CHUNK_COUNT)+col], row + col);
-                    end
-                    row_sum_q[row] <= row_sum;
-                end
-            end
-
-            ST_RESULT: begin
-                logic [PRODUCT_WIDTH-1:0] product_abs;
-                logic [PRODUCT_WIDTH-1:0] product_signed;
-
-                product_abs = {PRODUCT_WIDTH{1'b0}};
-                if (`REG_DATA_WIDTH == 64) begin
-                    for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
-                        product_abs = product_abs + row_sum_q[row];
-                    end
-                end else begin
-                    for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
-                        for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
-                            product_abs = product_abs +
-                                extend_part(part_product_q[(row*CHUNK_COUNT)+col], row + col);
+                    ST_ITER: begin
+                        product_acc_q <= product_acc_next;
+                        if (col_q == 2'd3) begin
+                            row_q <= row_q + 2'd1;
+                            col_q <= 2'd0;
+                        end else begin
+                            col_q <= col_q + 2'd1;
                         end
                     end
+
+                    ST_RESULT: begin
+                        logic [PRODUCT_WIDTH-1:0] product_signed;
+
+                        product_signed = restore_sign64(result_sign_q, product_acc_q);
+                        result_o    <= select_result64(op_q, product_signed);
+                        reg_waddr_o <= reg_waddr_q;
+                        commit_id_o <= commit_id_q;
+                    end
+
+                    default: begin
+                    end
+                endcase
+            end
+        end else begin : gen_segmented
+            localparam int CHUNK_WIDTH = 16;
+            localparam int CHUNK_COUNT = `REG_DATA_WIDTH / CHUNK_WIDTH;
+            localparam int PART_COUNT = CHUNK_COUNT * CHUNK_COUNT;
+            localparam int PRODUCT_WIDTH = 2 * `REG_DATA_WIDTH;
+            localparam int PART_WIDTH = 2 * CHUNK_WIDTH;
+
+            localparam [1:0] ST_IDLE = 2'd0;
+            localparam [1:0] ST_ROW = 2'd1;
+            localparam [1:0] ST_RESULT = 2'd2;
+
+            reg [1:0] state_q;
+            reg [3:0] op_q;
+            reg result_sign_q;
+            reg [`REG_ADDR_WIDTH-1:0] reg_waddr_q;
+            reg [`COMMIT_ID_WIDTH-1:0] commit_id_q;
+            reg [PART_WIDTH-1:0] part_product_q[0:PART_COUNT-1];
+            reg [PRODUCT_WIDTH-1:0] row_sum_q[0:CHUNK_COUNT-1];
+
+            wire op_mulh = (op_i == 4'b0010);
+            wire op_mulhsu = (op_i == 4'b0100);
+            wire mcand_signed = op_mulh | op_mulhsu;
+            wire mplier_signed = op_mulh;
+            wire mcand_is_neg = mcand_signed & multiplicand_i[`REG_DATA_WIDTH-1];
+            wire mplier_is_neg = mplier_signed & multiplier_i[`REG_DATA_WIDTH-1];
+            wire [`REG_DATA_WIDTH-1:0] multiplicand_abs =
+                mcand_is_neg ? (~multiplicand_i + {{(`REG_DATA_WIDTH-1){1'b0}}, 1'b1}) : multiplicand_i;
+            wire [`REG_DATA_WIDTH-1:0] multiplier_abs =
+                mplier_is_neg ? (~multiplier_i + {{(`REG_DATA_WIDTH-1){1'b0}}, 1'b1}) : multiplier_i;
+
+            function automatic [`REG_DATA_WIDTH-1:0] sext32;
+                input [31:0] data;
+                begin
+                    sext32 = `REG_DATA_WIDTH'($signed(data));
                 end
+            endfunction
 
-                product_signed = restore_sign(result_sign_q, product_abs);
-                result_o    <= select_result(op_q, product_signed);
-                reg_waddr_o <= reg_waddr_q;
-                commit_id_o <= commit_id_q;
+            function automatic [PRODUCT_WIDTH-1:0] extend_part;
+                input [PART_WIDTH-1:0] part;
+                input int unsigned shift_chunks;
+                begin
+                    extend_part = {{(PRODUCT_WIDTH-PART_WIDTH){1'b0}}, part} << (shift_chunks * CHUNK_WIDTH);
+                end
+            endfunction
+
+            function automatic [PRODUCT_WIDTH-1:0] restore_sign;
+                input logic sign;
+                input logic [PRODUCT_WIDTH-1:0] product_abs;
+                begin
+                    restore_sign = sign ?
+                        (~product_abs + {{(PRODUCT_WIDTH-1){1'b0}}, 1'b1}) :
+                        product_abs;
+                end
+            endfunction
+
+            function automatic [`REG_DATA_WIDTH-1:0] select_result;
+                input logic [3:0] op;
+                input logic [PRODUCT_WIDTH-1:0] product;
+                begin
+                    case (op)
+                        4'b0001: select_result = product[`REG_DATA_WIDTH-1:0];
+                        4'b0011: select_result = sext32(product[31:0]);
+                        4'b0010, 4'b0100, 4'b1000: select_result = product[PRODUCT_WIDTH-1:`REG_DATA_WIDTH];
+                        default: select_result = `ZeroWord;
+                    endcase
+                end
+            endfunction
+
+            wire fast_low_op =
+                ((`REG_DATA_WIDTH == 32) && ((op_i == 4'b0001) || (op_i == 4'b0011))) ||
+                ((`REG_DATA_WIDTH == 64) && (op_i == 4'b0011));
+            wire input_fire = valid_in && ready_o;
+            wire [PART_WIDTH-1:0] fast_low_p00 =
+                multiplicand_i[15:0] * multiplier_i[15:0];
+            wire [PART_WIDTH-1:0] fast_low_p01 =
+                multiplicand_i[15:0] * multiplier_i[31:16];
+            wire [PART_WIDTH-1:0] fast_low_p10 =
+                multiplicand_i[31:16] * multiplier_i[15:0];
+            wire [15:0] fast_low_mid_bits =
+                fast_low_p00[31:16] ^ fast_low_p01[15:0] ^ fast_low_p10[15:0];
+            wire [16:0] fast_low_mid_carry =
+                {((fast_low_p00[31:16] & fast_low_p01[15:0]) |
+                  (fast_low_p00[31:16] & fast_low_p10[15:0]) |
+                  (fast_low_p01[15:0] & fast_low_p10[15:0])), 1'b0};
+            wire [17:0] fast_low_mid_sum =
+                {2'b0, fast_low_mid_bits} + {1'b0, fast_low_mid_carry};
+            wire [`REG_DATA_WIDTH-1:0] fast_low_result =
+                {fast_low_mid_sum[15:0], fast_low_p00[15:0]};
+
+            assign ready_o = (state_q == ST_IDLE) && ctrl_ready_i;
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    state_q <= ST_IDLE;
+                    valid_o <= 1'b0;
+                end else begin
+                    if (valid_o && ctrl_ready_i) begin
+                        valid_o <= 1'b0;
+                    end
+
+                    unique case (state_q)
+                        ST_IDLE: begin
+                            if (input_fire) begin
+                                if (fast_low_op) begin
+                                    valid_o <= 1'b1;
+                                end else begin
+                                    valid_o <= 1'b0;
+                                    state_q <= (`REG_DATA_WIDTH == 64) ? ST_ROW : ST_RESULT;
+                                end
+                            end
+                        end
+
+                        ST_ROW: begin
+                            state_q <= ST_RESULT;
+                        end
+
+                        ST_RESULT: begin
+                            valid_o <= 1'b1;
+                            state_q <= ST_IDLE;
+                        end
+
+                        default: begin
+                            state_q <= ST_IDLE;
+                            valid_o <= 1'b0;
+                        end
+                    endcase
+                end
             end
 
-            default: begin
+            always_ff @(posedge clk) begin
+                unique case (state_q)
+                    ST_IDLE: begin
+                        if (input_fire) begin
+                            if (fast_low_op) begin
+                                result_o    <= fast_low_result;
+                                reg_waddr_o <= reg_waddr_i;
+                                commit_id_o <= commit_id_i;
+                            end else begin
+                                reg_waddr_q   <= reg_waddr_i;
+                                commit_id_q   <= commit_id_i;
+                                op_q          <= op_i;
+                                result_sign_q <= mcand_is_neg ^ mplier_is_neg;
+                                for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
+                                    for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
+                                        part_product_q[(row*CHUNK_COUNT)+col] <=
+                                            multiplicand_abs[(row*CHUNK_WIDTH)+:CHUNK_WIDTH] *
+                                            multiplier_abs[(col*CHUNK_WIDTH)+:CHUNK_WIDTH];
+                                    end
+                                end
+                            end
+                        end
+                    end
+
+                    ST_ROW: begin
+                        for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
+                            logic [PRODUCT_WIDTH-1:0] row_sum;
+
+                            row_sum = {PRODUCT_WIDTH{1'b0}};
+                            for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
+                                row_sum = row_sum +
+                                    extend_part(part_product_q[(row*CHUNK_COUNT)+col], row + col);
+                            end
+                            row_sum_q[row] <= row_sum;
+                        end
+                    end
+
+                    ST_RESULT: begin
+                        logic [PRODUCT_WIDTH-1:0] product_abs;
+                        logic [PRODUCT_WIDTH-1:0] product_signed;
+
+                        product_abs = {PRODUCT_WIDTH{1'b0}};
+                        if (`REG_DATA_WIDTH == 64) begin
+                            for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
+                                product_abs = product_abs + row_sum_q[row];
+                            end
+                        end else begin
+                            for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
+                                for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
+                                    product_abs = product_abs +
+                                        extend_part(part_product_q[(row*CHUNK_COUNT)+col], row + col);
+                                end
+                            end
+                        end
+
+                        product_signed = restore_sign(result_sign_q, product_abs);
+                        result_o    <= select_result(op_q, product_signed);
+                        reg_waddr_o <= reg_waddr_q;
+                        commit_id_o <= commit_id_q;
+                    end
+
+                    default: begin
+                    end
+                endcase
             end
-        endcase
-    end
+        end
+    endgenerate
 
 endmodule
