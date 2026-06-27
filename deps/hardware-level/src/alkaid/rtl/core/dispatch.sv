@@ -141,6 +141,7 @@ module dispatch (
 
     // dispatch to CSR
     output wire        req_csr_o,
+    output wire [`BUS_ADDR_WIDTH-1:0] csr_addr_o,
     output wire [`REG_DATA_WIDTH-1:0] csr_op1_o,
     output wire        csr_csrrw_o,
     output wire        csr_csrrs_o,
@@ -1021,6 +1022,7 @@ module dispatch (
 
         // CSR信号输出
         .req_csr_o  (req_csr_o),
+        .csr_addr_o (csr_addr_o),
         .csr_op1_o  (csr_op1_o),
         .csr_csrrw_o(csr_csrrw_o),
         .csr_csrrs_o(csr_csrrs_o),

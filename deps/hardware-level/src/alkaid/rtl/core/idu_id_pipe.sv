@@ -120,8 +120,13 @@ module idu_id_pipe (
     assign reg_waddr_o = reg_waddr;
 
     // 传递寄存器地址而非数据
-    wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_dnxt = reg1_raddr_i;
     wire [`REG_ADDR_WIDTH-1:0] reg1_raddr;
+`ifdef ALKAID_ENABLE_MISALIGNED_DATA
+    wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_dnxt =
+        flush_en ? reg1_raddr : reg1_raddr_i;
+`else
+    wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_dnxt = reg1_raddr_i;
+`endif
     gnrl_dffl #(`REG_ADDR_WIDTH) reg1_raddr_ff (
         clk,
         reg_update_en,
@@ -130,8 +135,13 @@ module idu_id_pipe (
     );
     assign reg1_raddr_o = reg1_raddr;
 
-    wire [`REG_ADDR_WIDTH-1:0] reg2_raddr_dnxt = reg2_raddr_i;
     wire [`REG_ADDR_WIDTH-1:0] reg2_raddr;
+`ifdef ALKAID_ENABLE_MISALIGNED_DATA
+    wire [`REG_ADDR_WIDTH-1:0] reg2_raddr_dnxt =
+        flush_en ? reg2_raddr : reg2_raddr_i;
+`else
+    wire [`REG_ADDR_WIDTH-1:0] reg2_raddr_dnxt = reg2_raddr_i;
+`endif
     gnrl_dffl #(`REG_ADDR_WIDTH) reg2_raddr_ff (
         clk,
         reg_update_en,

@@ -292,8 +292,7 @@ module core_top (
     wire [`INST_ADDR_WIDTH-1:0] dispatch_inst_addr_o;
     wire dispatch_inst_len_2_o;
     wire [`INST_DATA_WIDTH-1:0] dispatch_inst_o;  // 指令内容输出
-    wire [`BUS_ADDR_WIDTH-1:0] dispatch_inst_csr_addr =
-        {{(`BUS_ADDR_WIDTH-`CSR_ADDR_WIDTH){1'b0}}, dispatch_inst_o[31:20]};
+    wire [`BUS_ADDR_WIDTH-1:0] dispatch_inst_csr_addr;
     wire [`REG_DATA_WIDTH-1:0] dispatch_bru_imm =
         {{(`REG_DATA_WIDTH-12){dispatch_inst_o[31]}}, dispatch_inst_o[31:20]};
 
@@ -587,6 +586,7 @@ module core_top (
         .div_commit_id_o(dispatch_div_commit_id),
 
         .req_csr_o     (dispatch_req_csr),
+        .csr_addr_o    (dispatch_inst_csr_addr),
         .csr_op1_o     (dispatch_csr_op1),
         .csr_csrrw_o   (dispatch_csr_csrrw),
         .csr_csrrs_o   (dispatch_csr_csrrs),

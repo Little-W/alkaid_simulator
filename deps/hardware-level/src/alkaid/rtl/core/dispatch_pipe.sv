@@ -186,6 +186,7 @@ module dispatch_pipe (
 
     // CSR输出端口
     output wire        req_csr_o,
+    output wire [`BUS_ADDR_WIDTH-1:0] csr_addr_o,
     output wire [`REG_DATA_WIDTH-1:0] csr_op1_o,
     output wire        csr_csrrw_o,
     output wire        csr_csrrs_o,
@@ -255,6 +256,7 @@ module dispatch_pipe (
         logic                        is_pred_jalr;
         logic [`INST_ADDR_WIDTH-1:0] pred_target;
         logic [`INST_DATA_WIDTH-1:0] inst;
+        logic [`BUS_ADDR_WIDTH-1:0]  csr_addr;
         logic [`ALU_OP_WIDTH-1:0]    alu_op_info;
         logic [7:0]                  bjp_ctrl;
         logic [3:0]                  mul_ctrl;
@@ -311,6 +313,8 @@ module dispatch_pipe (
         payload_d.is_pred_jalr = is_pred_jalr_i;
         payload_d.pred_target = pred_target_i;
         payload_d.inst = inst_i;
+        payload_d.csr_addr =
+            {{(`BUS_ADDR_WIDTH-`CSR_ADDR_WIDTH){1'b0}}, inst_i[31:20]};
         payload_d.alu_op_info = alu_op_info_i;
         payload_d.bjp_ctrl = {bjp_op_jal_i, bjp_op_beq_i, bjp_op_bne_i,
                               bjp_op_blt_i, bjp_op_bltu_i, bjp_op_bge_i,
@@ -393,6 +397,7 @@ module dispatch_pipe (
     assign mul_op2_o = payload_q.rs2_rdata;
     assign div_op1_o = payload_q.rs1_rdata;
     assign div_op2_o = payload_q.rs2_rdata;
+    assign csr_addr_o = payload_q.csr_addr;
     assign csr_op1_o = payload_q.inst[14] ?
                        {{(`REG_DATA_WIDTH-5){1'b0}}, payload_q.inst[19:15]} :
                        payload_q.rs1_rdata;

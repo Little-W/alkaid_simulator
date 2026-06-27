@@ -256,11 +256,9 @@ module ifu_axi_master #(
                 inst_fifo_count <= 0;
             end else if (jump_flag_i) begin
                 arid_reg        <= arid_reg + 1;  // 循环切换ID
-                addr_rd_ptr     <= 0;
-                addr_wr_ptr     <= 0;
+                // Empty queues do not require pointer reset. Keeping the write
+                // pointers out of the prediction flush cone shortens the IFU path.
                 addr_fifo_count <= 0;
-                inst_rd_ptr     <= 0;
-                inst_wr_ptr     <= 0;
                 inst_fifo_count <= 0;
             end else begin
                 // 错误寄存器更新
@@ -271,6 +269,9 @@ module ifu_axi_master #(
                 // 指令FIFO管理 - 使用统一的操作逻辑
                 case (inst_fifo_op)
                     2'b10: begin  // 只推入
+                        if (inst_fifo_count == 0) begin
+                            inst_rd_ptr <= inst_wr_ptr;
+                        end
                         inst_wr_ptr <= inst_wr_ptr + 1'd1;
                         inst_fifo_count <= inst_fifo_count + 1'd1;
                     end
@@ -294,6 +295,9 @@ module ifu_axi_master #(
                 // 处理FIFO推入和弹出
                 case (addr_fifo_op)
                     2'b10: begin  // 只推入
+                        if (addr_fifo_count == 0) begin
+                            addr_rd_ptr <= addr_wr_ptr;
+                        end
                         addr_wr_ptr     <= addr_wr_ptr + 1'd1;
                         addr_fifo_count <= addr_fifo_count + 1'd1;
                     end
