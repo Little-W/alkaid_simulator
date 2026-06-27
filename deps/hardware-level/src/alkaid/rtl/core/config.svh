@@ -42,6 +42,15 @@
 `endif
 `define HAS_A_RV64 (`IS_RV64 && `HAS_A)
 
+`ifndef ENABLE_MISALIGNED_DATA
+`define ENABLE_MISALIGNED_DATA 0
+`endif
+`ifdef ALKAID_ENABLE_MISALIGNED_DATA
+`define HAS_MISALIGNED_DATA 1
+`else
+`define HAS_MISALIGNED_DATA 0
+`endif
+
 // 内存和地址配置
 `define ITCM_ADDR_WIDTH 17  // ITCM地址宽度，16位对应64KB
 `define DTCM_ADDR_WIDTH 16  // DTCM地址宽度，16位对应64KB

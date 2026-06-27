@@ -104,17 +104,25 @@ module agu (
     assign mem_wmask_o = mem_wmask;
 
     // 地址对齐检测逻辑
-    assign misaligned_load_o  = mem_op_load_o  & (
+    wire misaligned_load_raw = mem_op_load_o & (
         (mem_op_lw_o  && (mem_addr_o[1:0] != 2'b00)) ||
         (mem_op_lwu_o && (mem_addr_o[1:0] != 2'b00)) ||
         (mem_op_ld_o  && (mem_addr_o[2:0] != 3'b000)) ||
         ((mem_op_lh_o | mem_op_lhu_o) && (mem_addr_o[0] != 1'b0))
     );
 
-    assign misaligned_store_o = mem_op_store_o & (
+    wire misaligned_store_raw = mem_op_store_o & (
         (mem_op_sw && (mem_addr_o[1:0] != 2'b00)) ||
         (mem_op_sd && (mem_addr_o[2:0] != 3'b000)) ||
         (mem_op_sh && (mem_addr_o[0] != 1'b0))
     );
+
+`ifdef ALKAID_ENABLE_MISALIGNED_DATA
+    assign misaligned_load_o  = `IS_RV32 ? 1'b0 : misaligned_load_raw;
+    assign misaligned_store_o = `IS_RV32 ? 1'b0 : misaligned_store_raw;
+`else
+    assign misaligned_load_o  = misaligned_load_raw;
+    assign misaligned_store_o = misaligned_store_raw;
+`endif
 
 endmodule
