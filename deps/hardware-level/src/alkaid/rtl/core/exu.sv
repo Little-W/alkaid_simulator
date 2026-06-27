@@ -301,7 +301,14 @@ module exu (
     assign mul_bypass_commit_id_o = mul_commit_id;
     wire bypass_op1_used = |bypass_src_op1_i;
     wire bypass_op2_used = |bypass_src_op2_i;
+    wire bjp_cond_compare =
+        req_bjp_i && (bjp_op_beq_i || bjp_op_bne_i || bjp_op_blt_i ||
+                      bjp_op_bltu_i || bjp_op_bge_i || bjp_op_bgeu_i);
+`ifdef ALKAID_ENABLE_MISALIGNED_DATA
     wire alu_pass_allowed = req_alu_i && !(bjp_op_jal_i || bjp_op_jalr_i);
+`else
+    wire alu_pass_allowed = req_alu_i && (!req_bjp_i || bjp_cond_compare);
+`endif
     wire alu_pass_op1 = alu_pass_allowed && bypass_op1_used;
     wire alu_pass_op2 = alu_pass_allowed && bypass_op2_used;
     wire bjp_pass_op1 = 1'b0;
