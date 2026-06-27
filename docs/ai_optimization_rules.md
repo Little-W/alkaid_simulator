@@ -18,22 +18,29 @@
 - 仿真、综合和实现命令必须从本仓工程根目录执行，避免使用旧 build 或旧 RTL 副本。
 - 若需要交付给 `/home/etc/FPGA/jichuangsai/alioth_soc` 工程，修改本仓 RTL 后必须同步更新该 Vivado 工程中的 RTL 副本。
 - 最终目标不是仿真分数单点最高，而是 Vivado 工程时序验证通过。
-- 真实 FPGA 面积、时序和闭合测试必须使用本仓根目录的 `make vivado_alioth_soc`，不能使用 `core_top`、`soc_top` 或本仓 `syn/*` 探索脚本作为验收依据。`syn/core_top`、`syn/soc_top` 旧报告只能作为历史调试材料，禁止写入 checkpoint 指标或用来判断是否满足 `4950 LUT` / timing 目标。
+- 真实 FPGA 面积、时序和闭合测试必须使用本仓根目录的 `make vivado_alioth_soc`，不能使用 `core_top`、`soc_top` 或本仓 `syn/*` 探索脚本作为验收依据。`syn/core_top`、`syn/soc_top` 旧报告只能作为历史调试材料，禁止写入 checkpoint 指标或用来判断是否满足当前 C/A `4750 LUT` / WNS 目标。
 - `make vivado_alioth_soc` 会先同步本仓 RTL 到 `/home/etc/FPGA/jichuangsai/ip_soc/src`，刷新/导出 alioth_soc IP 并同步当前 generated `ipshared/*/src`，再用 Vivado project-mode `launch_runs` 执行 OOC IP synth、wrapper synth 和 implementation。
 - ITCM/DTCM/TCM RAM 必须使用同步读取模型来优化 FPGA 时序和 BRAM 推断；禁止用组合读 RAM、异步读 RAM 或地址握手当拍直通数据作为默认设计。
 - AXI/TCM 读响应必须来自已记录的地址请求或 outstanding 计数；禁止同周期 read response、`FAST_RVALID` 兼容端口、read-through FIFO-empty fast path 等伪延迟优化。
 - IFU/LSU 不能依赖发出 `AR` 当拍就取得对应 `RDATA`。任何 fetch/load 性能优化必须在同步 RAM 延迟真实存在的前提下，通过前递、旁路、队列唤醒、预取或冲突缓解完成。
 - 删除同周期响应、异步 RAM 或 fast path 时，禁止同时收窄 IFU/LSU 的 outstanding/队列深度来“简化”控制。IFU 取指请求、LSU 输入请求、LSU load 跟踪和 store 数据缓冲当前都必须保留 4-entry 能力；若要缩减，必须先给出 CoreMark/Dhrystone、队列 stall、时序和面积的独立证据。
-- 当前面积目标只考核真实 `alioth_soc` Vivado hierarchy 中的 CORE hierarchy LUT，目标为 `4950 LUT` 以内。口径为 alioth_soc custom IP 内的 `u_core` 层级，例如 GUI hierarchy `alioth_soc_t1_wrapper/.../inst/u_core` 或 OOC IP DCP `alioth_soc_t1_alioth_soc_0_0` 内的 `u_core`；SoC wrapper、IP shell、外设层级面积不作为本阶段优化目标。
+- 当前 C/A 面积目标只考核真实 `alioth_soc` Vivado hierarchy 中的 CORE hierarchy LUT，目标为 `4750 LUT` 以内。口径为 alioth_soc custom IP 内的 `u_core` 层级，例如 GUI hierarchy `alioth_soc_t1_wrapper/.../inst/u_core` 或 OOC IP DCP `alioth_soc_t1_alioth_soc_0_0` 内的 `u_core`；SoC wrapper、IP shell、外设层级面积不作为本阶段优化目标。
 - RV32/RV64 性能对比必须使用同一套 CoreMark 源码和可解释的同类编译参数；禁止为了跑分修改 CoreMark 程序本体。若正在定位 RV64 基础性能，必须显式关闭所有 B 扩展，即 `ENABLE_ZBA=0 ENABLE_ZBB=0 ENABLE_ZBS=0`，不得把 Zba/Zbb/Zbs 结果作为 RV32/RV64 基线比较。
+- C/A 优化绝不能让 RV32IM 基线劣化。当前 RV32IM 硬基线为 CoreMark `293.703007`、full alioth_soc impl `u_core=4480 LUT`、post-route physopt WNS `+0.764ns`；任何会影响 C/A 关闭 elaboration 的修改都必须用 `ALKAID_ENABLE_C/A`、`HAS_C/HAS_A` 或 generate 块做结构隔离，并在最终 checkpoint 单独记录 RV32IM CoreMark、真实 alioth_soc 面积和时序。
 - RV64 专属优化必须用宏定义或 generate 块隔离结构本身，保证 RV32 elaboration 中不会出现新增寄存器、mux、控制扇入或探测逻辑；不能只依赖 `IS_RV64 ? value : 0` 让综合器“应该会优化掉”。任何 RV64-only RTL 修改都要单独记录 RV32 CoreMark 与 smoke 结果，证明 RV32 基线未漂移。
 - probe、性能计数器、debug FIFO、PC history 和临时观测信号只能放在 testbench/bind 模块中，禁止插入可综合 RTL。已确认无用的 RTL 观测变量要直接删除，不能用 `ifndef SYNTHESIS` 暂时包住后留在设计里。
 - 时序通过之后再做面积优化。当前版本发现新的 Vivado implementation 控制回路长路径，阶段已切回 timing-first；面积优化和性能补偿只能在不恶化 post-route timing 的前提下继续。
 - 面积优化的首要方向是结构复用和无用逻辑精简，例如 ALU/BRU/AGU 加法器复用、控制路径去冗余、FIFO/表项合理缩减。
+- 优先采用架构级优化和 RTL 写法/QoR 优化，例如减少重复寄存、压缩控制编码、拆分 valid/payload reset、局部化高扇出控制、改善小 FIFO/RAM 推断；不要为了追单点跑分无脑增大 BPU/BTB/BHT/RAS/loop/correlation 表项。预测器参数调整只能作为有 profile 和 PPA 证据的低成本裁剪或补偿手段，且不能掩盖结构性面积/时序问题。
+- 当前阶段禁止新增 `(* max_fanout = ... *)`、`keep` 等属性去硬压时序；必须优先通过 RTL 写法、局部信号复用、组合深度拆分、握手路径裁剪和微架构隔离解决 500-path 报告中的真实长路径。
+- 阅读关键路径报告时不要只盯最差 1 条路径；对 500 条 max timing path 要批量抽样多读几类，按 source/destination hierarchy、公共控制网、公共数据 mux、CE/WE/reset 扇入、IFU/dispatch/IDU/EXU/LSU 边界路径聚类。优先挑改进明显、验证风险低、不会伤 RV32IM 基线的代码写法优化点，例如公共子表达式局部化、默认值/输出 mux 收窄、无效扩展路径宏隔离、valid/payload 控制拆分、减少同一控制信号跨模块扇入；单条最差路径只作为入口，不能替代 500-path 的结构性判断。
+- 时序写法优化要先用真实 alioth_soc synthesis 阶段筛负优化：优先跑 `make vivado_alioth_soc_synth` 或 `make vivado_alioth_soc_ip_synth` 并导出 constrained 500-path/面积报告；若 synth WNS、关键路径形态、u_core LUT 或公共控制扇入明显变差，应立即回退，不必等待完整 implementation。只有 synth 阶段明显正向、接近目标边界或准备写 checkpoint 的候选，才继续跑完整 `make vivado_alioth_soc` post-route physopt；所有 synth-only 结论必须标注为中间筛选，不能当最终验收。
 - 面积优化不是无差别阉割性能路径。优先裁剪命中少、对 CoreMark/Dhrystone/ISA 无收益或与其他前递/旁路重复覆盖的路径；对 LSU load-use、MUL operand、branch compare、MEM/JALR 地址等热点路径，只有在 Vivado 面积收益明确且性能仍有足够余量时才允许收紧。
-- 当前面积优先闭合目标线为 post-route timing 通过、CORE LUT `<= 4950`，并保持 CoreMark `Iterations/Sec >= 290`。同步 RAM 后观察到的 `303.044996` 是当前已知最高点，不是面积收敛阶段必须保持的性能目标；历史 `329+`/`340+` 数据来自不同约束或更重探针，不能覆盖当前面积/时序目标。
+- 当前 C/A CoreMark `289` 级结果已经可接受，优化优先级切换为时序和面积；不要再为了 `289.x -> 290` 增加快速前递、BPU 增强、reserve FIFO 深度或握手复杂度。MEM/store/AMO 相关快速前递若只是提升性能余量、但在 500-path timing 中反复形成跨 dispatch/EXU/BRU/IFU 的长组合路径，应优先裁剪、局部化或用宏隔离，而不是继续为追分保留。
+- 当前 C/A 闭合目标线为 full alioth_soc post-route physopt WNS `>= +0.3ns`、CORE LUT `<= 4750`，并保持 CoreMark `Iterations/Sec >= 289`。同步 RAM 后观察到的 `303.044996` 是当前已知最高点，不是面积收敛阶段必须保持的性能目标；历史 `329+`/`340+` 数据来自不同约束或更重探针，不能覆盖当前面积/时序目标。
+- BPU/PC hash/RAS/loop/correlation 的增强即使能提升 CoreMark，也可能直接落在 IFU/SBPU/PC 关键路径上。当前 AC 面积时序闭合阶段不依赖 BPU 增强换性能；若历史提交混入 BPU 改动，必须独立成性能增强 commit，并在主优化线 revert 后再验证面积和时序。
 - CoreMark 的有效优化手段应优先来自前递、EXU 内部旁路、冒险/记分牌优化、wait-slot 唤醒、多 way/低成本冲突缓解等微结构改进。
-- 默认 BHT 必须保持 `32-entry agree BHT`。当前面积候选允许保留极小 `2-entry loop predictor` 作为热点前向性能补偿，但这不是 BHT 扩容；任何 BHT 扩容都必须同时给出面积、时序和通用性收益证明，并在验证后明确写入规则才可成为默认值。
+- 默认 BHT 必须保持 `32-entry agree BHT`。当前 C/A 面积候选保留 `4-entry C-mode loop predictor` 作为热点前向性能底线；这不是 BHT 扩容。已验证继续缩 loop entries、loop count 或 JALR BTB 会让 CoreMark 跌破 `289`，后续不能再把这类裁剪当作默认低风险面积优化。任何 BHT 扩容都必须同时给出面积、时序和通用性收益证明，并在验证后明确写入规则才可成为默认值。
 
 ## Multiplier Rules
 
@@ -99,7 +106,8 @@
 - 小改动先跑相关 ISA smoke，例如 `rv32um-p-mul`、`rv32ui-p-lw/sw/jalr/beq`。
 - 影响性能路径后必须跑 CoreMark，并记录 `Iterations/Sec`、cycles、IPC、branch/MUL/WBU/dispatch metrics。
 - RV32 达到性能和功能基线后，再检查 RV64 模式不能被破坏。
-- Vivado 验证命令必须从本仓工程根目录发起。真实闭合必须使用 `make vivado_alioth_soc`；若只跑 synthesis，只允许使用 `make vivado_alioth_soc_synth` / `make vivado_alioth_soc_ip_synth` 作为中间检查，并必须明确标注还不是最终 routed timing。
+- Vivado/CoreMark/ISA 验证命令必须从本仓工程根目录发起，默认不要新建临时 worktree 跑验证，以免工具链、generated source、build cache 或 Vivado project 状态不一致。需要和历史 commit 对比时优先用 `git show`/`git diff`/报告归档分析；确需验证历史点时也要回主仓按明确 checkpoint/patch 操作，并先确认工具链和缓存一致。
+- 真实闭合必须使用 `make vivado_alioth_soc`；若只跑 synthesis，只允许使用 `make vivado_alioth_soc_synth` / `make vivado_alioth_soc_ip_synth` 作为中间检查，并必须明确标注还不是最终 routed timing。
 - `make test_all`、CoreMark 和 Dhrystone 只用于功能/性能验证，不能替代 alioth_soc Vivado 面积/时序测试。
 - 使用外部 Vivado 镜像工程前，先同步 RTL 副本并记录同步范围。至少同步 `/home/etc/FPGA/jichuangsai/ip_soc/src`，以及 `rv_test.ip_user_files/.../ipshared/*/src`、`rv_test.gen/.../ipshared/*/src` 中当前生成的 alioth_soc IP RTL；hash 目录会随 IP refresh 改变，不能写死旧路径。
 - 时序未通过前不进入大面积压缩；时序通过后再做加法器复用、表项缩减、控制逻辑精简等面积优化。
@@ -133,6 +141,7 @@
 
 ## Current Reminder
 
+- 2026-06-27 C/A post-route checkpoint: 在 C/A 模式下采用 two-stage C 处理，`ifu_c_stream` 只输出 raw 16/32-bit 指令和 `inst_len_2`，`ifu_pipe` 在 IF/ID 寄存后调用 `rvc_decompressor`；SBPU 仅保留轻量 C predecode，并把预测输出改为按 taken 类型局部化，`branch_addr_o` 非 taken 默认值视作 don't-care 以避免 PC 数据 mux 拖入无关路径。保留 `4-entry` C-mode loop predictor、`4-entry` JALR BTB、`128-entry` correlation PHT 和 full JALR tag；不使用 BPU PC_XOR 增强、BRU fast path、MEM/BRU 快速前递或新增 `max_fanout/keep` 属性。CoreMark `289.137675`、ticks `346075`、CRC `0xe714`；timed metrics: `TIMED_BRANCH_METRIC total=55151 cond=48855 pred=25288 rollback=1830`，`TIMED_LOAD_RAW q_bjp=13806`。`make test_all XLEN=32 ENABLE_C=1 ENABLE_A=1 ENABLE_ZBA=0 ENABLE_ZBB=0 ENABLE_ZBS=0 TESTCASE=ui,uc,ua` 全 PASS。真实 `make vivado_alioth_soc` post-route physopt 报告 `build/alioth_impl_reports/ac_sbpu_addr_dc_postroute`: `u_core=4722 LUT / 2836 FF / 7 DSP`，`u_ifu=730 LUT`，`u_sbpu=196 LUT`，WNS `+0.306ns`、TNS `0.000ns`、WHS `+0.068ns`。500-path 聚类: `imem_to_ifu_pc count=278 worst=0.306`、`imem_to_ifu_axi count=130 worst=0.307`、`imem_to_ifu_predtarget count=20 worst=0.352`、`other_id_dispatch count=72 worst=0.409`。负优化记录: IFU 1-word fetch buffer 使 `u_core=4919 LUT/WNS +0.009ns`，C-stream raw mux 简化使 `u_core=4773 LUT`，loop count 4 或 loop/JALR 2-entry 使 CoreMark 跌破 289，均不得保留。
 - 2026-06-22 current area/timing baseline: 在 `0e96444f` 后将 IDU reserve FIFO depth 从 3 收到 2，并确认 ALU/LSU bypass consumer 都在生产者写入 bank 的同一拍由 HDU/dispatch 放行；ALU release 为 `exu_alu_reg_we_o`，LSU release 为 `exu_lsu_reg_we_o`，均与对应 bank write enable 同义。CoreMark `286.802496`、cycles `411012`、IPC `0.7819`、CRC `0xe714`；alioth_soc OOC synth 10ns: `u_core=4912 LUT / 3850 FF / 4 DSP`，WNS `+0.213ns`、hold WNS `+0.153ns`。该点已满足 `u_core <= 4950` 和 synth WNS 为正，但性能低于 `295`，后续应优先恢复性能且不能扩大 BHT。当前最坏 OOC path 为 `u_axi_interconnect/m0_imem_r_cnt -> u_dispatch/u_dispatch_pipe/mem_addr_ff`，经 LSU/HDU 控制和 `shared_addr_sum`，不是 LSU load data 直接进入 BRU compare。
 - 2026-06-22 JALR/WAW/BJP-over-wait checkpoint: 当前候选在 `11c4af49` 后恢复 8-entry JALR target cache + 4-entry RAS、WAW slot-latest、BJP-over-wait，并保持 LSU/ALU/MUL 只经 EXU-local bypass bank 给 EXU consumer 使用。CoreMark `278.619828`、program cycles `424230`、IPC `0.7577`、CRC `0xe714`；timed 瓶颈仍为 `TIMED_LOAD_RAW q_bjp=13806`，说明 load-dependent conditional branch 仍是性能主缺口。ISA smoke `rv32ui-p-lw/sw/st_ld/ld_st/beq/bne/jalr`、`rv32um-p-mul/div`、`rv32mi-p-csr` PASS。alioth_soc OOC synth 10ns: `u_core=4867 LUT / 3746 FF / 4 DSP`，WNS `-0.189ns`、TNS `-26.043ns`、setup failing endpoints `142`，满足 synth WNS > -1 和 `u_core <= 4950` 的迭代约束，但尚未跑 implementation，且 CoreMark 尚低于 290。当前最差 500 条 max path 均从 `u_dispatch/u_dispatch_pipe/pass_ctrl_ff/qout_r_reg[8]` 出发到 `u_ifu/u_ifu_axi_master` addr FIFO CE，核心形态是 `dispatch_lsu_bypass_op1` 高扇出控制进入 branch/flush/IFU CE 链，不是 LSU data 直接进 BRU。下一步优先尝试受限 speculative pending-branch: 仅对 load RAW 阻塞的条件分支生效，先只允许后续单周期 ALU 指令 speculative issue，HDU/WBU 标记并延迟提交，分支错则 kill，避免恢复 LSU->BRU 组合路径。
 - 2026-06-22 AGU hold checkpoint: 在 `d41f89e` 基线上只恢复 registered dispatch AGU rs1 hold，数据来源为 ALU/LSU bypass 完成数据，作用范围仅限 MEM `shared_addr_sum` 的 rs1；不恢复 BJP compare、JALR 或通用 dispatch operand 的 LSU 组合前递。CoreMark `266.638225`、program cycles `448632`、IPC `0.7148`、CRC `0xe714`；smoke `rv32ui-p-lw/sw/st_ld/ld_st/jalr/beq/bne` PASS；alioth_soc OOC 10ns synth `u_core=4549 LUT / 3368 FF`，WNS `+0.041ns`、TNS `0.000ns`。当前最差 OOC 路径为 `u_dispatch/u_dispatch_pipe/pass_ctrl_ff/qout_r_reg[8] -> u_ifu` CE 控制扇出，不是 LSU data -> dispatch/BRU 路径。该点仍远低于 CoreMark 290，需要继续恢复 EXU-local load-next bypass/prewake 等性能路径，并重新验证 implementation。
