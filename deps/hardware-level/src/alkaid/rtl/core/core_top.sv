@@ -314,17 +314,7 @@ module core_top (
     wire dispatch_mem_op_sw;
     wire dispatch_mem_op_sd;
     wire dispatch_mem_op_amo;
-    wire dispatch_mem_op_lr;
-    wire dispatch_mem_op_sc;
-    wire dispatch_mem_op_amoswap;
-    wire dispatch_mem_op_amoadd;
-    wire dispatch_mem_op_amoxor;
-    wire dispatch_mem_op_amoand;
-    wire dispatch_mem_op_amoor;
-    wire dispatch_mem_op_amomin;
-    wire dispatch_mem_op_amomax;
-    wire dispatch_mem_op_amominu;
-    wire dispatch_mem_op_amomaxu;
+    wire [`AMO_OP_WIDTH-1:0] dispatch_mem_amo_op;
     wire dispatch_mem_op_amo_d;
     wire [`BUS_ADDR_WIDTH-1:0] dispatch_mem_addr;
     wire [`REG_DATA_WIDTH-1:0] dispatch_mem_wdata;
@@ -617,17 +607,7 @@ module core_top (
         .mem_op_sw_o       (dispatch_mem_op_sw),
         .mem_op_sd_o       (dispatch_mem_op_sd),
         .mem_op_amo_o      (dispatch_mem_op_amo),
-        .mem_op_lr_o       (dispatch_mem_op_lr),
-        .mem_op_sc_o       (dispatch_mem_op_sc),
-        .mem_op_amoswap_o  (dispatch_mem_op_amoswap),
-        .mem_op_amoadd_o   (dispatch_mem_op_amoadd),
-        .mem_op_amoxor_o   (dispatch_mem_op_amoxor),
-        .mem_op_amoand_o   (dispatch_mem_op_amoand),
-        .mem_op_amoor_o    (dispatch_mem_op_amoor),
-        .mem_op_amomin_o   (dispatch_mem_op_amomin),
-        .mem_op_amomax_o   (dispatch_mem_op_amomax),
-        .mem_op_amominu_o  (dispatch_mem_op_amominu),
-        .mem_op_amomaxu_o  (dispatch_mem_op_amomaxu),
+        .mem_amo_op_o      (dispatch_mem_amo_op),
         .mem_op_amo_d_o    (dispatch_mem_op_amo_d),
         .mem_addr_o        (dispatch_mem_addr),
         .mem_wdata_o       (dispatch_mem_wdata),
@@ -739,17 +719,7 @@ module core_top (
         .mem_op_sw_i    (dispatch_mem_op_sw),
         .mem_op_sd_i    (dispatch_mem_op_sd),
         .mem_op_amo_i   (dispatch_mem_op_amo),
-        .mem_op_lr_i    (dispatch_mem_op_lr),
-        .mem_op_sc_i    (dispatch_mem_op_sc),
-        .mem_op_amoswap_i(dispatch_mem_op_amoswap),
-        .mem_op_amoadd_i(dispatch_mem_op_amoadd),
-        .mem_op_amoxor_i(dispatch_mem_op_amoxor),
-        .mem_op_amoand_i(dispatch_mem_op_amoand),
-        .mem_op_amoor_i (dispatch_mem_op_amoor),
-        .mem_op_amomin_i(dispatch_mem_op_amomin),
-        .mem_op_amomax_i(dispatch_mem_op_amomax),
-        .mem_op_amominu_i(dispatch_mem_op_amominu),
-        .mem_op_amomaxu_i(dispatch_mem_op_amomaxu),
+        .mem_amo_op_i   (dispatch_mem_amo_op),
         .mem_op_amo_d_i (dispatch_mem_op_amo_d),
         .mem_addr_i     (dispatch_mem_addr),
         .mem_wdata_i    (dispatch_mem_wdata),

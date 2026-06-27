@@ -93,6 +93,17 @@ module exu_bru (
     wire pred_rollback = is_pred_branch_i & req_bjp_i & ~branch_cond;
     wire pred_jalr_miss = is_pred_jalr_i & req_bjp_i & bjp_op_jalr_i &
                           (jalr_target_addr != pred_target_i);
+    wire cond_branch_req = req_bjp_i & (
+        bjp_op_beq_i | bjp_op_bne_i | bjp_op_blt_i |
+        bjp_op_bltu_i | bjp_op_bge_i | bjp_op_bgeu_i
+    );
+`ifdef ALKAID_ENABLE_C
+    wire pred_branch_target_miss =
+        is_pred_branch_i && cond_branch_req && branch_cond &&
+        (bjp_adder_result_i != pred_target_i);
+`else
+    wire pred_branch_target_miss = 1'b0;
+`endif
 
     wire [`INST_ADDR_WIDTH-1:0] jalr_target_sum =
         bru_op1[`INST_ADDR_WIDTH-1:0] + dec_imm_i[`INST_ADDR_WIDTH-1:0];
@@ -115,20 +126,19 @@ module exu_bru (
 
     // 跳转标志判断，增加预测回退条件
     assign jump_flag = (branch_cond & ~is_pred_branch_i & ~is_pred_jalr_i) |
-                       pred_jalr_miss | sys_op_fence_i | pred_rollback;
+                       pred_branch_target_miss | pred_jalr_miss |
+                       sys_op_fence_i | pred_rollback;
 
     // 跳转地址选择逻辑
     assign jump_addr_o = pred_jalr_miss ? jalr_target_addr :
+                         pred_branch_target_miss ? bjp_adder_result_i :
                          (sys_op_fence_i || pred_rollback) ? bjp_next_pc :
                          (bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i);
     assign fast_rollback_valid_o = pred_rollback & ~misaligned_fetch_o & ~int_assert_i;
     assign fast_rollback_addr_o = bjp_next_pc;
     assign fast_rollback_next_addr_o = bjp_next_next_pc;
 
-    wire cond_branch = req_bjp_i & (
-        bjp_op_beq_i | bjp_op_bne_i | bjp_op_blt_i |
-        bjp_op_bltu_i | bjp_op_bge_i | bjp_op_bgeu_i
-    );
+    wire cond_branch = cond_branch_req;
     assign bp_update_valid_o = cond_branch & ~int_assert_i;
     assign bp_update_pc_o    = bp_update_pc_i;
     assign bp_update_taken_o = branch_cond;

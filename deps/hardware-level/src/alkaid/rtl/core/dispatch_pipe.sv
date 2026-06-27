@@ -112,17 +112,7 @@ module dispatch_pipe (
     input wire mem_op_sw_i,
     input wire mem_op_sd_i,
     input wire mem_op_amo_i,
-    input wire mem_op_lr_i,
-    input wire mem_op_sc_i,
-    input wire mem_op_amoswap_i,
-    input wire mem_op_amoadd_i,
-    input wire mem_op_amoxor_i,
-    input wire mem_op_amoand_i,
-    input wire mem_op_amoor_i,
-    input wire mem_op_amomin_i,
-    input wire mem_op_amomax_i,
-    input wire mem_op_amominu_i,
-    input wire mem_op_amomaxu_i,
+    input wire [`AMO_OP_WIDTH-1:0] mem_amo_op_i,
     input wire mem_op_amo_d_i,
     input wire [`BUS_ADDR_WIDTH-1:0] mem_addr_i,
     input wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_i,
@@ -217,17 +207,7 @@ module dispatch_pipe (
     output wire mem_op_sw_o,
     output wire mem_op_sd_o,
     output wire mem_op_amo_o,
-    output wire mem_op_lr_o,
-    output wire mem_op_sc_o,
-    output wire mem_op_amoswap_o,
-    output wire mem_op_amoadd_o,
-    output wire mem_op_amoxor_o,
-    output wire mem_op_amoand_o,
-    output wire mem_op_amoor_o,
-    output wire mem_op_amomin_o,
-    output wire mem_op_amomax_o,
-    output wire mem_op_amominu_o,
-    output wire mem_op_amomaxu_o,
+    output wire [`AMO_OP_WIDTH-1:0] mem_amo_op_o,
     output wire mem_op_amo_d_o,
     output wire [`BUS_ADDR_WIDTH-1:0] mem_addr_o,
     output wire [`REG_DATA_WIDTH-1:0] mem_wdata_o,
@@ -286,7 +266,11 @@ module dispatch_pipe (
         logic [2:0]                  csr_ctrl;
         logic [12:0]                 mem_ctrl;
 `ifdef ALKAID_ENABLE_A
-        logic [12:0]                 amo_ctrl;
+`ifdef ALKAID_RV64
+        logic [`AMO_OP_WIDTH+1:0]    amo_ctrl;
+`else
+        logic [`AMO_OP_WIDTH:0]      amo_ctrl;
+`endif
 `endif
         logic [BYPASS_CTRL_WIDTH-1:0] bypass_ctrl;
     } pipe_payload_t;
@@ -348,12 +332,11 @@ module dispatch_pipe (
                               mem_op_sb_i, mem_op_sh_i, mem_op_sw_i,
                               mem_op_sd_i};
 `ifdef ALKAID_ENABLE_A
-        payload_d.amo_ctrl = {mem_op_amo_i, mem_op_lr_i, mem_op_sc_i,
-                              mem_op_amoswap_i, mem_op_amoadd_i,
-                              mem_op_amoxor_i, mem_op_amoand_i,
-                              mem_op_amoor_i, mem_op_amomin_i,
-                              mem_op_amomax_i, mem_op_amominu_i,
-                              mem_op_amomaxu_i, mem_op_amo_d_i};
+`ifdef ALKAID_RV64
+        payload_d.amo_ctrl = {mem_op_amo_i, mem_amo_op_i, mem_op_amo_d_i};
+`else
+        payload_d.amo_ctrl = {mem_op_amo_i, mem_amo_op_i};
+`endif
 `endif
         payload_d.bypass_ctrl = {alu_result_bank_i, bypass_bank_op2_i,
                                  bypass_bank_op1_i, bypass_src_op2_i,
@@ -452,24 +435,15 @@ module dispatch_pipe (
             mem_op_store_o, mem_op_sb_o, mem_op_sh_o, mem_op_sw_o,
             mem_op_sd_o} = payload_q.mem_ctrl;
 `ifdef ALKAID_ENABLE_A
-    assign {mem_op_amo_o, mem_op_lr_o, mem_op_sc_o,
-            mem_op_amoswap_o, mem_op_amoadd_o, mem_op_amoxor_o,
-            mem_op_amoand_o, mem_op_amoor_o, mem_op_amomin_o,
-            mem_op_amomax_o, mem_op_amominu_o, mem_op_amomaxu_o,
-            mem_op_amo_d_o} = payload_q.amo_ctrl;
+`ifdef ALKAID_RV64
+    assign {mem_op_amo_o, mem_amo_op_o, mem_op_amo_d_o} = payload_q.amo_ctrl;
+`else
+    assign {mem_op_amo_o, mem_amo_op_o} = payload_q.amo_ctrl;
+    assign mem_op_amo_d_o = 1'b0;
+`endif
 `else
     assign mem_op_amo_o = 1'b0;
-    assign mem_op_lr_o = 1'b0;
-    assign mem_op_sc_o = 1'b0;
-    assign mem_op_amoswap_o = 1'b0;
-    assign mem_op_amoadd_o = 1'b0;
-    assign mem_op_amoxor_o = 1'b0;
-    assign mem_op_amoand_o = 1'b0;
-    assign mem_op_amoor_o = 1'b0;
-    assign mem_op_amomin_o = 1'b0;
-    assign mem_op_amomax_o = 1'b0;
-    assign mem_op_amominu_o = 1'b0;
-    assign mem_op_amomaxu_o = 1'b0;
+    assign mem_amo_op_o = `AMO_OP_NONE;
     assign mem_op_amo_d_o = 1'b0;
 `endif
     assign {sys_op_nop_o, sys_op_mret_o, sys_op_ecall_o, sys_op_ebreak_o,

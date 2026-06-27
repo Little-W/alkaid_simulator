@@ -162,17 +162,7 @@ module dispatch (
     output wire                        mem_op_sw_o,
     output wire                        mem_op_sd_o,
     output wire                        mem_op_amo_o,
-    output wire                        mem_op_lr_o,
-    output wire                        mem_op_sc_o,
-    output wire                        mem_op_amoswap_o,
-    output wire                        mem_op_amoadd_o,
-    output wire                        mem_op_amoxor_o,
-    output wire                        mem_op_amoand_o,
-    output wire                        mem_op_amoor_o,
-    output wire                        mem_op_amomin_o,
-    output wire                        mem_op_amomax_o,
-    output wire                        mem_op_amominu_o,
-    output wire                        mem_op_amomaxu_o,
+    output wire [`AMO_OP_WIDTH-1:0]     mem_amo_op_o,
     output wire                        mem_op_amo_d_o,
     output wire [`BUS_ADDR_WIDTH-1:0]   mem_addr_o,
     output wire [`REG_DATA_WIDTH-1:0]   mem_wdata_o,
@@ -253,17 +243,7 @@ module dispatch (
     wire                        logic_mem_op_sw;
     wire                        logic_mem_op_sd;
     wire                        logic_mem_op_amo;
-    wire                        logic_mem_op_lr;
-    wire                        logic_mem_op_sc;
-    wire                        logic_mem_op_amoswap;
-    wire                        logic_mem_op_amoadd;
-    wire                        logic_mem_op_amoxor;
-    wire                        logic_mem_op_amoand;
-    wire                        logic_mem_op_amoor;
-    wire                        logic_mem_op_amomin;
-    wire                        logic_mem_op_amomax;
-    wire                        logic_mem_op_amominu;
-    wire                        logic_mem_op_amomaxu;
+    wire [`AMO_OP_WIDTH-1:0]     logic_mem_amo_op;
     wire                        logic_mem_op_amo_d;
     wire [`BUS_ADDR_WIDTH-1:0]  logic_mem_addr;
     wire [(`BUS_DATA_WIDTH/8)-1:0] logic_mem_wmask;
@@ -865,17 +845,7 @@ module dispatch (
         .mem_op_sw_o   (logic_mem_op_sw),
         .mem_op_sd_o   (logic_mem_op_sd),
         .mem_op_amo_o  (logic_mem_op_amo),
-        .mem_op_lr_o   (logic_mem_op_lr),
-        .mem_op_sc_o   (logic_mem_op_sc),
-        .mem_op_amoswap_o(logic_mem_op_amoswap),
-        .mem_op_amoadd_o(logic_mem_op_amoadd),
-        .mem_op_amoxor_o(logic_mem_op_amoxor),
-        .mem_op_amoand_o(logic_mem_op_amoand),
-        .mem_op_amoor_o(logic_mem_op_amoor),
-        .mem_op_amomin_o(logic_mem_op_amomin),
-        .mem_op_amomax_o(logic_mem_op_amomax),
-        .mem_op_amominu_o(logic_mem_op_amominu),
-        .mem_op_amomaxu_o(logic_mem_op_amomaxu),
+        .mem_amo_op_o  (logic_mem_amo_op),
         .mem_op_amo_d_o(logic_mem_op_amo_d),
         .mem_addr_o    (logic_mem_addr),
         .mem_wmask_o   (logic_mem_wmask),
@@ -978,17 +948,7 @@ module dispatch (
         .mem_op_sw_i   (logic_mem_op_sw),
         .mem_op_sd_i   (logic_mem_op_sd),
         .mem_op_amo_i  (logic_mem_op_amo),
-        .mem_op_lr_i   (logic_mem_op_lr),
-        .mem_op_sc_i   (logic_mem_op_sc),
-        .mem_op_amoswap_i(logic_mem_op_amoswap),
-        .mem_op_amoadd_i(logic_mem_op_amoadd),
-        .mem_op_amoxor_i(logic_mem_op_amoxor),
-        .mem_op_amoand_i(logic_mem_op_amoand),
-        .mem_op_amoor_i(logic_mem_op_amoor),
-        .mem_op_amomin_i(logic_mem_op_amomin),
-        .mem_op_amomax_i(logic_mem_op_amomax),
-        .mem_op_amominu_i(logic_mem_op_amominu),
-        .mem_op_amomaxu_i(logic_mem_op_amomaxu),
+        .mem_amo_op_i  (logic_mem_amo_op),
         .mem_op_amo_d_i(logic_mem_op_amo_d),
 	        .mem_addr_i    (logic_mem_addr),
         .mem_wmask_i   (logic_mem_wmask),
@@ -1082,17 +1042,7 @@ module dispatch (
         .mem_op_sw_o   (mem_op_sw_o),
         .mem_op_sd_o   (mem_op_sd_o),
         .mem_op_amo_o  (mem_op_amo_o),
-        .mem_op_lr_o   (mem_op_lr_o),
-        .mem_op_sc_o   (mem_op_sc_o),
-        .mem_op_amoswap_o(mem_op_amoswap_o),
-        .mem_op_amoadd_o(mem_op_amoadd_o),
-        .mem_op_amoxor_o(mem_op_amoxor_o),
-        .mem_op_amoand_o(mem_op_amoand_o),
-        .mem_op_amoor_o(mem_op_amoor_o),
-        .mem_op_amomin_o(mem_op_amomin_o),
-        .mem_op_amomax_o(mem_op_amomax_o),
-        .mem_op_amominu_o(mem_op_amominu_o),
-        .mem_op_amomaxu_o(mem_op_amomaxu_o),
+        .mem_amo_op_o  (mem_amo_op_o),
         .mem_op_amo_d_o(mem_op_amo_d_o),
         .mem_addr_o    (mem_addr_o),
         .mem_wdata_o   (mem_wdata_o),

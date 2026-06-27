@@ -50,17 +50,7 @@ module exu_lsu #(
     input wire       mem_op_load_i,
     input wire       mem_op_store_i,
     input wire       mem_op_amo_i,
-    input wire       mem_op_lr_i,
-    input wire       mem_op_sc_i,
-    input wire       mem_op_amoswap_i,
-    input wire       mem_op_amoadd_i,
-    input wire       mem_op_amoxor_i,
-    input wire       mem_op_amoand_i,
-    input wire       mem_op_amoor_i,
-    input wire       mem_op_amomin_i,
-    input wire       mem_op_amomax_i,
-    input wire       mem_op_amominu_i,
-    input wire       mem_op_amomaxu_i,
+    input wire [`AMO_OP_WIDTH-1:0] mem_amo_op_i,
     input wire       mem_op_amo_d_i,
     input wire [4:0] rd_addr_i,
 
@@ -634,16 +624,7 @@ module exu_lsu #(
     localparam logic [2:0] AMO_DONE = 3'd5;
 
     reg [2:0] amo_state;
-    reg       amo_lr;
-    reg       amo_amoswap;
-    reg       amo_amoadd;
-    reg       amo_amoxor;
-    reg       amo_amoand;
-    reg       amo_amoor;
-    reg       amo_amomin;
-    reg       amo_amomax;
-    reg       amo_amominu;
-    reg       amo_amomaxu;
+    reg [`AMO_OP_WIDTH-1:0] amo_op;
     reg       amo_reg_we;
     reg       amo_aw_done;
     reg       amo_w_done;
@@ -664,7 +645,8 @@ module exu_lsu #(
         atomic_req && !int_assert_i && normal_path_idle && (amo_state == AMO_IDLE);
     wire amo_sc_success =
         reservation_valid && (reservation_addr == mem_addr_i);
-    wire amo_has_read_phase = mem_op_lr_i || !(mem_op_sc_i);
+    wire amo_req_sc = mem_amo_op_i == `AMO_OP_SC;
+    wire amo_has_read_phase = mem_amo_op_i == `AMO_OP_LR || !amo_req_sc;
     wire amo_read_fire = (amo_state == AMO_AR) && M_AXI_ARREADY;
     wire amo_resp_fire = (amo_state == AMO_R) && M_AXI_RVALID;
     wire amo_aw_fire = (amo_state == AMO_AW) && !amo_aw_done && M_AXI_AWREADY;
@@ -672,6 +654,7 @@ module exu_lsu #(
     wire amo_b_fire = (amo_state == AMO_B) && M_AXI_BVALID;
     wire amo_bus_active = (amo_state != AMO_IDLE) && (amo_state != AMO_DONE);
     wire amo_d;
+    wire amo_lr = amo_op == `AMO_OP_LR;
 
     assign atomic_busy = (amo_state != AMO_IDLE) || atomic_req;
     assign atomic_stall =
@@ -693,55 +676,67 @@ module exu_lsu #(
         end
     endgenerate
 
-    wire [BUS_BYTE_IDX_WIDTH-1:0] amo_addr_index = amo_addr[BUS_BYTE_IDX_WIDTH-1:0];
-    logic [`BUS_DATA_WIDTH-1:0] amo_shifted_read_data;
+    wire [31:0] amo_old_w;
     generate
-        if (`IS_RV64) begin : gen_rv64_amo_read_align
-            always_comb begin
-                unique case (amo_addr_index)
-                    3'd0: amo_shifted_read_data = M_AXI_RDATA;
-                    3'd1: amo_shifted_read_data = M_AXI_RDATA >> 6'd8;
-                    3'd2: amo_shifted_read_data = M_AXI_RDATA >> 6'd16;
-                    3'd3: amo_shifted_read_data = M_AXI_RDATA >> 6'd24;
-                    3'd4: amo_shifted_read_data = M_AXI_RDATA >> 6'd32;
-                    3'd5: amo_shifted_read_data = M_AXI_RDATA >> 6'd40;
-                    3'd6: amo_shifted_read_data = M_AXI_RDATA >> 6'd48;
-                    3'd7: amo_shifted_read_data = M_AXI_RDATA >> 6'd56;
-                    default: amo_shifted_read_data = {`BUS_DATA_WIDTH{1'b0}};
-                endcase
-            end
-        end else begin : gen_rv32_amo_read_align
-            always_comb begin
-                unique case (amo_addr_index)
-                    2'd0: amo_shifted_read_data = M_AXI_RDATA;
-                    2'd1: amo_shifted_read_data = M_AXI_RDATA >> 5'd8;
-                    2'd2: amo_shifted_read_data = M_AXI_RDATA >> 5'd16;
-                    2'd3: amo_shifted_read_data = M_AXI_RDATA >> 5'd24;
-                    default: amo_shifted_read_data = {`BUS_DATA_WIDTH{1'b0}};
-                endcase
-            end
+        if (`IS_RV64) begin : gen_rv64_amo_word_select
+            assign amo_old_w = amo_addr[2] ? M_AXI_RDATA[63:32] : M_AXI_RDATA[31:0];
+        end else begin : gen_rv32_amo_word_select
+            assign amo_old_w = M_AXI_RDATA[31:0];
         end
     endgenerate
 
-    wire [31:0] amo_old_w = amo_shifted_read_data[31:0];
     wire [31:0] amo_rs2_w = amo_rs2_data[31:0];
-    wire signed [31:0] amo_old_w_signed = amo_old_w;
-    wire signed [31:0] amo_rs2_w_signed = amo_rs2_w;
-    wire [31:0] amo_min_w = (amo_old_w_signed < amo_rs2_w_signed) ? amo_old_w : amo_rs2_w;
-    wire [31:0] amo_max_w = (amo_old_w_signed < amo_rs2_w_signed) ? amo_rs2_w : amo_old_w;
-    wire [31:0] amo_minu_w = (amo_old_w < amo_rs2_w) ? amo_old_w : amo_rs2_w;
-    wire [31:0] amo_maxu_w = (amo_old_w < amo_rs2_w) ? amo_rs2_w : amo_old_w;
-    wire [31:0] amo_new_w =
-        amo_amoswap ? amo_rs2_w :
-        amo_amoadd  ? (amo_old_w + amo_rs2_w) :
-        amo_amoxor  ? (amo_old_w ^ amo_rs2_w) :
-        amo_amoand  ? (amo_old_w & amo_rs2_w) :
-        amo_amoor   ? (amo_old_w | amo_rs2_w) :
-        amo_amomin  ? amo_min_w :
-        amo_amomax  ? amo_max_w :
-        amo_amominu ? amo_minu_w :
-        amo_amomaxu ? amo_maxu_w :
-        amo_rs2_w;
+
+    function automatic [31:0] amo_calc32;
+        input [`AMO_OP_WIDTH-1:0] op_i;
+        input [31:0] old_i;
+        input [31:0] rs2_i;
+        logic old_lt_u;
+        logic old_lt_s;
+        begin
+            old_lt_u = old_i < rs2_i;
+            old_lt_s = (old_i[31] ^ rs2_i[31]) ? old_i[31] : old_lt_u;
+            unique case (op_i)
+                `AMO_OP_SWAP: amo_calc32 = rs2_i;
+                `AMO_OP_ADD:  amo_calc32 = old_i + rs2_i;
+                `AMO_OP_XOR:  amo_calc32 = old_i ^ rs2_i;
+                `AMO_OP_AND:  amo_calc32 = old_i & rs2_i;
+                `AMO_OP_OR:   amo_calc32 = old_i | rs2_i;
+                `AMO_OP_MIN:  amo_calc32 = old_lt_s ? old_i : rs2_i;
+                `AMO_OP_MAX:  amo_calc32 = old_lt_s ? rs2_i : old_i;
+                `AMO_OP_MINU: amo_calc32 = old_lt_u ? old_i : rs2_i;
+                `AMO_OP_MAXU: amo_calc32 = old_lt_u ? rs2_i : old_i;
+                default:      amo_calc32 = rs2_i;
+            endcase
+        end
+    endfunction
+
+    function automatic [`REG_DATA_WIDTH-1:0] amo_calc_xlen;
+        input [`AMO_OP_WIDTH-1:0] op_i;
+        input [`REG_DATA_WIDTH-1:0] old_i;
+        input [`REG_DATA_WIDTH-1:0] rs2_i;
+        logic old_lt_u;
+        logic old_lt_s;
+        begin
+            old_lt_u = old_i < rs2_i;
+            old_lt_s = (old_i[`REG_DATA_WIDTH-1] ^ rs2_i[`REG_DATA_WIDTH-1]) ?
+                       old_i[`REG_DATA_WIDTH-1] : old_lt_u;
+            unique case (op_i)
+                `AMO_OP_SWAP: amo_calc_xlen = rs2_i;
+                `AMO_OP_ADD:  amo_calc_xlen = old_i + rs2_i;
+                `AMO_OP_XOR:  amo_calc_xlen = old_i ^ rs2_i;
+                `AMO_OP_AND:  amo_calc_xlen = old_i & rs2_i;
+                `AMO_OP_OR:   amo_calc_xlen = old_i | rs2_i;
+                `AMO_OP_MIN:  amo_calc_xlen = old_lt_s ? old_i : rs2_i;
+                `AMO_OP_MAX:  amo_calc_xlen = old_lt_s ? rs2_i : old_i;
+                `AMO_OP_MINU: amo_calc_xlen = old_lt_u ? old_i : rs2_i;
+                `AMO_OP_MAXU: amo_calc_xlen = old_lt_u ? rs2_i : old_i;
+                default:      amo_calc_xlen = rs2_i;
+            endcase
+        end
+    endfunction
+
+    wire [31:0] amo_new_w = amo_calc32(amo_op, amo_old_w, amo_rs2_w);
 
     wire [`REG_DATA_WIDTH-1:0] amo_old_word_result;
     wire [`REG_DATA_WIDTH-1:0] amo_old_value;
@@ -749,28 +744,10 @@ module exu_lsu #(
     wire [`REG_DATA_WIDTH-1:0] amo_new_store_value;
     generate
         if (`IS_RV64) begin : gen_rv64_amo_values
-            wire [63:0] amo_old_d = amo_shifted_read_data[63:0];
-            wire signed [63:0] amo_old_d_signed = amo_old_d;
-            wire signed [63:0] amo_rs2_d_signed = amo_rs2_data;
-            wire [63:0] amo_min_d =
-                (amo_old_d_signed < amo_rs2_d_signed) ? amo_old_d : amo_rs2_data;
-            wire [63:0] amo_max_d =
-                (amo_old_d_signed < amo_rs2_d_signed) ? amo_rs2_data : amo_old_d;
-            wire [63:0] amo_minu_d = (amo_old_d < amo_rs2_data) ? amo_old_d : amo_rs2_data;
-            wire [63:0] amo_maxu_d = (amo_old_d < amo_rs2_data) ? amo_rs2_data : amo_old_d;
+            wire [63:0] amo_old_d = M_AXI_RDATA[63:0];
             assign amo_old_word_result = {{32{amo_old_w[31]}}, amo_old_w};
             assign amo_old_value = amo_d ? amo_old_d : amo_old_word_result;
-            assign amo_new_xlen =
-                amo_amoswap ? amo_rs2_data :
-                amo_amoadd  ? (amo_old_d + amo_rs2_data) :
-                amo_amoxor  ? (amo_old_d ^ amo_rs2_data) :
-                amo_amoand  ? (amo_old_d & amo_rs2_data) :
-                amo_amoor   ? (amo_old_d | amo_rs2_data) :
-                amo_amomin  ? amo_min_d :
-                amo_amomax  ? amo_max_d :
-                amo_amominu ? amo_minu_d :
-                amo_amomaxu ? amo_maxu_d :
-                amo_rs2_data;
+            assign amo_new_xlen = amo_calc_xlen(amo_op, amo_old_d, amo_rs2_data);
             assign amo_new_store_value = amo_d ? amo_new_xlen : {2{amo_new_w}};
         end else begin : gen_rv32_amo_values
             assign amo_old_word_result = amo_old_w;
@@ -782,16 +759,7 @@ module exu_lsu #(
 
 	    always_ff @(posedge clk) begin
 	        if (amo_idle_accept) begin
-	            amo_lr <= mem_op_lr_i;
-            amo_amoswap <= mem_op_amoswap_i;
-            amo_amoadd <= mem_op_amoadd_i;
-            amo_amoxor <= mem_op_amoxor_i;
-            amo_amoand <= mem_op_amoand_i;
-            amo_amoor <= mem_op_amoor_i;
-            amo_amomin <= mem_op_amomin_i;
-            amo_amomax <= mem_op_amomax_i;
-            amo_amominu <= mem_op_amominu_i;
-            amo_amomaxu <= mem_op_amomaxu_i;
+            amo_op <= mem_amo_op_i;
             amo_reg_we <= (rd_addr_i != `ZeroReg);
             amo_addr <= mem_addr_i;
             amo_rs2_data <= mem_wdata_i;
@@ -799,7 +767,7 @@ module exu_lsu #(
             amo_wmask <= mem_wmask_i;
             amo_rd_addr <= rd_addr_i;
             amo_commit_id <= commit_id_i;
-            if (mem_op_sc_i) begin
+            if (amo_req_sc) begin
                 amo_result_data <= {{(`REG_DATA_WIDTH-1){1'b0}}, !amo_sc_success};
             end
         end else if (amo_resp_fire) begin
@@ -830,7 +798,7 @@ module exu_lsu #(
                     amo_aw_done <= 1'b0;
                     amo_w_done <= 1'b0;
                     if (amo_idle_accept) begin
-                        if (mem_op_sc_i) begin
+                        if (amo_req_sc) begin
                             reservation_valid <= 1'b0;
                             amo_state <= amo_sc_success ? AMO_AW : AMO_DONE;
                         end else begin

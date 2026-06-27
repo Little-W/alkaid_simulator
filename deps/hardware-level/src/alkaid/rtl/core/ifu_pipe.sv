@@ -62,9 +62,6 @@ module ifu_pipe (
         .qout (inst_r)
     );
 
-    // 直接输出寄存器内容
-    assign inst_o = inst_r;
-
     wire [`INST_ADDR_WIDTH-1:0] inst_addr;
     gnrl_dffl #(`INST_ADDR_WIDTH) inst_addr_ff (
         .clk  (clk),
@@ -83,7 +80,15 @@ module ifu_pipe (
         .qout (inst_len_2_r)
     );
     assign inst_len_2_o = inst_len_2_r;
+
+    wire [`INST_DATA_WIDTH-1:0] decomp_inst;
+    rvc_decompressor u_rvc_decompressor (
+        .inst_i(inst_r[15:0]),
+        .inst_o(decomp_inst)
+    );
+    assign inst_o = inst_len_2_r ? decomp_inst : inst_r;
 `else
+    assign inst_o = inst_r;
     assign inst_len_2_o = 1'b0;
 `endif
 

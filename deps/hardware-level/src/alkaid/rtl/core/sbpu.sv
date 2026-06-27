@@ -54,8 +54,13 @@ module sbpu (
     localparam int BHT_ENTRIES = 32;
     localparam int BHT_INDEX_WIDTH = 5;
     localparam bit ENABLE_LOOP_PRED = 1'b1;
+`ifdef ALKAID_ENABLE_C
+    localparam int LOOP_ENTRIES = 4;
+    localparam int LOOP_INDEX_WIDTH = 2;
+`else
     localparam int LOOP_ENTRIES = 8;
     localparam int LOOP_INDEX_WIDTH = 3;
+`endif
     localparam int LOOP_TAG_WIDTH = 10;
     localparam int LOOP_COUNT_WIDTH = 5;
     localparam bit ENABLE_CORR_PRED = 1'b1;
@@ -64,9 +69,17 @@ module sbpu (
     localparam int CORR_HISTORY_BITS = 2;
     localparam int CORR_PHT_ENTRIES = 128;
     localparam int CORR_PHT_INDEX_WIDTH = 7;
+`ifdef ALKAID_ENABLE_C
+    localparam int JALR_ENTRIES = 4;
+    localparam int JALR_INDEX_WIDTH = 2;
+    localparam int JALR_TAG_WIDTH = `INST_ADDR_WIDTH - 2 - JALR_INDEX_WIDTH;
+    localparam int JALR_TARGET_WIDTH = `INST_ADDR_WIDTH;
+`else
     localparam int JALR_ENTRIES = 8;
     localparam int JALR_INDEX_WIDTH = 3;
     localparam int JALR_TAG_WIDTH = `INST_ADDR_WIDTH - 2 - JALR_INDEX_WIDTH;
+    localparam int JALR_TARGET_WIDTH = `INST_ADDR_WIDTH;
+`endif
     localparam int RAS_DEPTH = 2;
     localparam int RAS_INDEX_WIDTH = 1;
     localparam int RAS_PTR_WIDTH = 2;
@@ -82,8 +95,8 @@ module sbpu (
     reg [1:0] corr_sel [0:CORR_HISTORY_ENTRIES-1];
     reg jalr_valid [0:JALR_ENTRIES-1];
     reg [JALR_TAG_WIDTH-1:0] jalr_tag [0:JALR_ENTRIES-1];
-    reg [`INST_ADDR_WIDTH-1:0] jalr_target [0:JALR_ENTRIES-1];
-    reg [`INST_ADDR_WIDTH-1:0] ras_stack [0:RAS_DEPTH-1];
+    reg [JALR_TARGET_WIDTH-1:0] jalr_target [0:JALR_ENTRIES-1];
+    reg [JALR_TARGET_WIDTH-1:0] ras_stack [0:RAS_DEPTH-1];
     reg [RAS_PTR_WIDTH-1:0] ras_sp;
 
     wire [BHT_INDEX_WIDTH-1:0] pred_index =
@@ -142,10 +155,10 @@ module sbpu (
         for (bht_i = 0; bht_i < JALR_ENTRIES; bht_i = bht_i + 1) begin
             jalr_valid[bht_i] = 1'b0;
             jalr_tag[bht_i] = {JALR_TAG_WIDTH{1'b0}};
-            jalr_target[bht_i] = {`INST_ADDR_WIDTH{1'b0}};
+            jalr_target[bht_i] = {JALR_TARGET_WIDTH{1'b0}};
         end
         for (bht_i = 0; bht_i < RAS_DEPTH; bht_i = bht_i + 1) begin
-            ras_stack[bht_i] = {`INST_ADDR_WIDTH{1'b0}};
+            ras_stack[bht_i] = {JALR_TARGET_WIDTH{1'b0}};
         end
         ras_sp = {RAS_PTR_WIDTH{1'b0}};
     end
@@ -156,17 +169,67 @@ module sbpu (
     wire opcode_1101111 = (opcode == 7'b1101111);
     wire opcode_1100111 = (opcode == 7'b1100111);
 
-    wire inst_type_branch = opcode_1100011;
-    wire inst_jal = opcode_1101111;
-    wire inst_jalr = opcode_1100111;
     wire [4:0] rd = inst_i[11:7];
     wire [4:0] rs1 = inst_i[19:15];
     wire [`INST_ADDR_WIDTH-1:0] inst_i_type_imm =
         {{(`INST_ADDR_WIDTH-12){inst_i[31]}}, inst_i[31:20]};
-    wire inst_jal_call = inst_jal && ((rd == 5'd1) || (rd == 5'd5));
-    wire inst_jalr_ret = inst_jalr && (rd == 5'd0) &&
-                         ((rs1 == 5'd1) || (rs1 == 5'd5)) &&
-                         (inst_i_type_imm == {`INST_ADDR_WIDTH{1'b0}});
+    wire rv_inst_type_branch = opcode_1100011;
+    wire rv_inst_jal = opcode_1101111;
+    wire rv_inst_jalr = opcode_1100111;
+    wire rv_inst_jal_call =
+        rv_inst_jal && ((rd == 5'd1) || (rd == 5'd5));
+    wire rv_inst_jalr_ret =
+        rv_inst_jalr && (rd == 5'd0) &&
+        ((rs1 == 5'd1) || (rs1 == 5'd5)) &&
+        (inst_i_type_imm == {`INST_ADDR_WIDTH{1'b0}});
+
+`ifdef ALKAID_ENABLE_C
+    wire use_c_decode = inst_len_2_i;
+    wire [1:0] c_op = inst_i[1:0];
+    wire [2:0] c_funct3 = inst_i[15:13];
+    wire [4:0] c_rs1 = inst_i[11:7];
+    wire [4:0] c_rs2 = inst_i[6:2];
+    wire c_op_01 = (c_op == 2'b01);
+    wire c_op_10 = (c_op == 2'b10);
+    wire c_branch_beqz = c_op_01 && (c_funct3 == 3'b110);
+    wire c_branch_bnez = c_op_01 && (c_funct3 == 3'b111);
+    wire c_inst_type_branch = c_branch_beqz || c_branch_bnez;
+    wire c_inst_jal =
+        c_op_01 &&
+        ((c_funct3 == 3'b101) ||
+         ((c_funct3 == 3'b001) && !`IS_RV64));
+    wire c_inst_jal_call =
+        c_op_01 && (c_funct3 == 3'b001) && !`IS_RV64;
+    wire c_inst_jalr =
+        c_op_10 && (c_funct3 == 3'b100) &&
+        (c_rs2 == 5'd0) && (c_rs1 != 5'd0);
+    wire c_inst_jalr_ret =
+        c_inst_jalr && !inst_i[12] &&
+        ((c_rs1 == 5'd1) || (c_rs1 == 5'd5));
+    wire [12:0] c_b_imm =
+        {{4{inst_i[12]}}, inst_i[12], inst_i[6:5], inst_i[2],
+         inst_i[11:10], inst_i[4:3], 1'b0};
+    wire [20:0] c_j_imm =
+        {{9{inst_i[12]}}, inst_i[12], inst_i[8], inst_i[10:9],
+         inst_i[6], inst_i[7], inst_i[2], inst_i[11], inst_i[5:3], 1'b0};
+    wire [`INST_ADDR_WIDTH-1:0] c_inst_j_type_imm =
+        {{(`INST_ADDR_WIDTH-21){c_j_imm[20]}}, c_j_imm};
+
+    wire inst_type_branch =
+        use_c_decode ? c_inst_type_branch : rv_inst_type_branch;
+    wire inst_jal = use_c_decode ? c_inst_jal : rv_inst_jal;
+    wire inst_jalr = use_c_decode ? c_inst_jalr : rv_inst_jalr;
+    wire inst_jal_call =
+        use_c_decode ? c_inst_jal_call : rv_inst_jal_call;
+    wire inst_jalr_ret =
+        use_c_decode ? c_inst_jalr_ret : rv_inst_jalr_ret;
+`else
+    wire inst_type_branch = rv_inst_type_branch;
+    wire inst_jal = rv_inst_jal;
+    wire inst_jalr = rv_inst_jalr;
+    wire inst_jal_call = rv_inst_jal_call;
+    wire inst_jalr_ret = rv_inst_jalr_ret;
+`endif
     wire ras_nonempty = |ras_sp;
     wire ras_full = ras_sp[1];
     wire [RAS_INDEX_WIDTH-1:0] ras_top_index = ras_sp[1] ? 1'b1 : 1'b0;
@@ -177,25 +240,45 @@ module sbpu (
         jalr_valid[jalr_pred_index] &&
         (jalr_tag[jalr_pred_index] == jalr_pred_tag);
     wire jalr_pred_hit = ras_pred_hit || jalr_btb_hit;
-    wire [`INST_ADDR_WIDTH-1:0] jalr_pred_target =
-        ras_pred_hit ? ras_stack[ras_top_index] :
+    wire [`INST_ADDR_WIDTH-1:0] ras_pred_target =
+        ras_stack[ras_top_index];
+    wire [`INST_ADDR_WIDTH-1:0] jalr_btb_target =
         jalr_target[jalr_pred_index];
+    wire [`INST_ADDR_WIDTH-1:0] jalr_pred_target =
+        ras_pred_hit ? ras_pred_target : jalr_btb_target;
 
-    wire [`INST_ADDR_WIDTH-1:0] inst_b_type_imm = {{(`INST_ADDR_WIDTH-12){inst_i[31]}}, inst_i[7], inst_i[30:25], inst_i[11:8], 1'b0};
-    wire [`INST_ADDR_WIDTH-1:0] inst_j_type_imm = {
+    wire [`INST_ADDR_WIDTH-1:0] rv_inst_b_type_imm = {{(`INST_ADDR_WIDTH-12){inst_i[31]}}, inst_i[7], inst_i[30:25], inst_i[11:8], 1'b0};
+    wire [`INST_ADDR_WIDTH-1:0] rv_inst_j_type_imm = {
         {(`INST_ADDR_WIDTH-20){inst_i[31]}}, inst_i[19:12], inst_i[20], inst_i[30:21], 1'b0
     };
+`ifdef ALKAID_ENABLE_C
+    wire inst_b_type_backward =
+        use_c_decode ? c_b_imm[12] : rv_inst_b_type_imm[`INST_ADDR_WIDTH-1];
+    wire [`INST_ADDR_WIDTH-1:0] inst_j_type_imm =
+        use_c_decode ? c_inst_j_type_imm : rv_inst_j_type_imm;
+`else
+    wire [`INST_ADDR_WIDTH-1:0] inst_b_type_imm = rv_inst_b_type_imm;
+    wire [`INST_ADDR_WIDTH-1:0] inst_j_type_imm = rv_inst_j_type_imm;
+    wire inst_b_type_backward = inst_b_type_imm[`INST_ADDR_WIDTH-1];
+`endif
 
     wire [2:0] branch_funct3 = inst_i[14:12];
-    wire branch_forward_likely =
-        !inst_b_type_imm[31] &&
+    wire rv_branch_forward_likely =
+        !rv_inst_b_type_imm[`INST_ADDR_WIDTH-1] &&
         ((branch_funct3 == 3'b001) || (branch_funct3 == 3'b111));
-    wire static_pred_branch = inst_b_type_imm[31] || branch_forward_likely;
+`ifdef ALKAID_ENABLE_C
+    wire branch_forward_likely =
+        !use_c_decode && rv_branch_forward_likely;
+`else
+    wire branch_forward_likely = rv_branch_forward_likely;
+`endif
+    wire static_pred_branch =
+        inst_b_type_backward || branch_forward_likely;
     wire [1:0] pred_state = bht_ctr[pred_index];
     wire agree_pred_branch = pred_state[1] ? static_pred_branch : !static_pred_branch;
     wire loop_pred_hit =
         ENABLE_LOOP_PRED &&
-        inst_type_branch && inst_b_type_imm[31] &&
+        inst_type_branch && inst_b_type_backward &&
         loop_valid[loop_pred_index] &&
         (loop_tag[loop_pred_index] == loop_pred_tag);
     wire loop_pred_ready =
@@ -249,7 +332,7 @@ module sbpu (
     always @(posedge clk) begin
         if (rst_n && inst_valid_i && !any_stall_i) begin
             if (inst_jal_call) begin
-                ras_stack[ras_push_index] <= link_pc;
+                ras_stack[ras_push_index] <= link_pc[JALR_TARGET_WIDTH-1:0];
                 if (!ras_full) begin
                     ras_sp <= ras_sp + {{(RAS_PTR_WIDTH-1){1'b0}}, 1'b1};
                 end
@@ -323,31 +406,49 @@ module sbpu (
         if (rst_n && jalr_update_valid_i) begin
             jalr_valid[jalr_update_index] <= 1'b1;
             jalr_tag[jalr_update_index] <= jalr_update_tag;
-            jalr_target[jalr_update_index] <= jalr_update_target_i;
+            jalr_target[jalr_update_index] <=
+                jalr_update_target_i[JALR_TARGET_WIDTH-1:0];
         end
     end
 
+`ifdef ALKAID_ENABLE_C
+    localparam int BRANCH_PAGE_LOW_WIDTH = 13;
+    wire [BRANCH_PAGE_LOW_WIDTH-1:0] branch_imm_low =
+        use_c_decode ? c_b_imm[BRANCH_PAGE_LOW_WIDTH-1:0] :
+        rv_inst_b_type_imm[BRANCH_PAGE_LOW_WIDTH-1:0];
+    wire [BRANCH_PAGE_LOW_WIDTH-1:0] branch_target_low =
+        pc_i[BRANCH_PAGE_LOW_WIDTH-1:0] +
+        branch_imm_low;
+    wire [`INST_ADDR_WIDTH-1:0] branch_target_addr =
+        {pc_i[`INST_ADDR_WIDTH-1:BRANCH_PAGE_LOW_WIDTH], branch_target_low};
+`else
     wire [`INST_ADDR_WIDTH-1:0] branch_target_addr = pc_i + inst_b_type_imm;
+`endif
     wire [`INST_ADDR_WIDTH-1:0] jal_target_addr = pc_i + inst_j_type_imm;
 
     // 内部信号
     wire is_pred_branch = inst_valid_i & inst_type_branch & cond_pred_branch;
     wire is_pred_jal = inst_valid_i & inst_jal;
+    wire is_pred_jalr = inst_valid_i & jalr_pred_hit;
 
     // 标识当前指令是否为分支指令（用于传递给EXU）
     // 加回JALR和JAL判断
     assign is_pred_branch_o = is_pred_branch;
-    assign is_pred_jalr_o = inst_valid_i & jalr_pred_hit;
+    assign is_pred_jalr_o = is_pred_jalr;
 
     // wire [31:0] inst_i_type_imm = {{20{inst_i[31]}}, inst_i[31:20]};  // 为JALR添加I-type立即数
 
     // 只预测条件分支指令和JAL
     // 我们不预测JALR，因为我们无法在这个阶段读取寄存器
-    wire        branch_taken = is_pred_branch | is_pred_jal | (inst_valid_i & jalr_pred_hit);
+    wire pred_enable = ~any_stall_i;
+    wire pred_branch_taken = pred_enable & is_pred_branch;
+    wire pred_jal_taken = pred_enable & is_pred_jal;
+    wire pred_jalr_taken = pred_enable & is_pred_jalr;
+    wire branch_taken = pred_branch_taken | pred_jal_taken | pred_jalr_taken;
 
-    assign branch_taken_o = branch_taken & ~any_stall_i;  // 分支预测结果，且不在暂停状态
-    assign branch_addr_o = jalr_pred_hit ? jalr_pred_target :
-                           inst_jal ? jal_target_addr :
+    assign branch_taken_o = branch_taken;  // 分支预测结果，且不在暂停状态
+    assign branch_addr_o = pred_jalr_taken ? jalr_pred_target :
+                           pred_jal_taken  ? jal_target_addr :
                            branch_target_addr;
     assign pred_target_o = branch_addr_o;
 

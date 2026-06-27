@@ -28,15 +28,9 @@ module ifu_c_stream (
     wire [31:0] pending_full_inst = {fetch_low_half, upper_half};
     wire [31:0] direct_full_inst = fetch_inst_i;
 
-    wire [15:0] decomp_half =
-        upper_valid ? upper_half :
-        fetch_starts_upper ? fetch_high_half :
-        fetch_low_half;
-    wire [31:0] decomp_inst;
-    rvc_decompressor u_rvc_decompressor (
-        .inst_i(decomp_half),
-        .inst_o(decomp_inst)
-    );
+    wire [31:0] pending_compressed_inst = {16'b0, upper_half};
+    wire [31:0] fetch_upper_compressed_inst = {16'b0, fetch_high_half};
+    wire [31:0] fetch_low_compressed_inst = {16'b0, fetch_low_half};
 
     wire output_pending_compressed =
         upper_valid && !pending_is_32;
@@ -58,7 +52,9 @@ module ifu_c_stream (
     assign inst_o =
         output_pending_full ? pending_full_inst :
         output_fetch_low_full ? direct_full_inst :
-        decomp_inst;
+        output_pending_compressed ? pending_compressed_inst :
+        output_fetch_upper_compressed ? fetch_upper_compressed_inst :
+        fetch_low_compressed_inst;
 
     assign inst_addr_o =
         upper_valid ? upper_pc :
@@ -104,7 +100,7 @@ module ifu_c_stream (
     end
 
     always_ff @(posedge clk) begin
-        if (!stall_i && !flush_i) begin
+        if (!stall_i) begin
             if (save_upper_from_low_compressed) begin
                 upper_half <= fetch_high_half;
                 upper_pc <= fetch_addr_i + `INST_ADDR_WIDTH'd2;

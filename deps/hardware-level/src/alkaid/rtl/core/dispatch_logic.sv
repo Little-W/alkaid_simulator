@@ -87,17 +87,7 @@ module dispatch_logic (
     output wire mem_op_sw_o,
     output wire mem_op_sd_o,
     output wire mem_op_amo_o,
-    output wire mem_op_lr_o,
-    output wire mem_op_sc_o,
-    output wire mem_op_amoswap_o,
-    output wire mem_op_amoadd_o,
-    output wire mem_op_amoxor_o,
-    output wire mem_op_amoand_o,
-    output wire mem_op_amoor_o,
-    output wire mem_op_amomin_o,
-    output wire mem_op_amomax_o,
-    output wire mem_op_amominu_o,
-    output wire mem_op_amomaxu_o,
+    output wire [`AMO_OP_WIDTH-1:0] mem_amo_op_o,
     output wire mem_op_amo_d_o,
     output wire [`BUS_ADDR_WIDTH-1:0] mem_addr_o,
     output wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_o,
@@ -243,31 +233,15 @@ module dispatch_logic (
     assign mem_op_sd_o = `IS_RV64 ? mem_info[`DECINFO_MEM_SD] : 1'b0;
 `ifdef ALKAID_ENABLE_A
     assign mem_op_amo_o = mem_info[`DECINFO_MEM_AMO];
-    assign mem_op_lr_o = mem_info[`DECINFO_MEM_LR];
-    assign mem_op_sc_o = mem_info[`DECINFO_MEM_SC];
-    assign mem_op_amoswap_o = mem_info[`DECINFO_MEM_AMOSWAP];
-    assign mem_op_amoadd_o = mem_info[`DECINFO_MEM_AMOADD];
-    assign mem_op_amoxor_o = mem_info[`DECINFO_MEM_AMOXOR];
-    assign mem_op_amoand_o = mem_info[`DECINFO_MEM_AMOAND];
-    assign mem_op_amoor_o = mem_info[`DECINFO_MEM_AMOOR];
-    assign mem_op_amomin_o = mem_info[`DECINFO_MEM_AMOMIN];
-    assign mem_op_amomax_o = mem_info[`DECINFO_MEM_AMOMAX];
-    assign mem_op_amominu_o = mem_info[`DECINFO_MEM_AMOMINU];
-    assign mem_op_amomaxu_o = mem_info[`DECINFO_MEM_AMOMAXU];
-    assign mem_op_amo_d_o = `HAS_A_RV64 ? mem_info[`DECINFO_MEM_AMO_D] : 1'b0;
+    assign mem_amo_op_o = mem_info[`DECINFO_MEM_AMO_OP];
+`ifdef ALKAID_RV64
+    assign mem_op_amo_d_o = mem_info[`DECINFO_MEM_AMO_D];
+`else
+    assign mem_op_amo_d_o = 1'b0;
+`endif
 `else
     assign mem_op_amo_o = 1'b0;
-    assign mem_op_lr_o = 1'b0;
-    assign mem_op_sc_o = 1'b0;
-    assign mem_op_amoswap_o = 1'b0;
-    assign mem_op_amoadd_o = 1'b0;
-    assign mem_op_amoxor_o = 1'b0;
-    assign mem_op_amoand_o = 1'b0;
-    assign mem_op_amoor_o = 1'b0;
-    assign mem_op_amomin_o = 1'b0;
-    assign mem_op_amomax_o = 1'b0;
-    assign mem_op_amominu_o = 1'b0;
-    assign mem_op_amomaxu_o = 1'b0;
+    assign mem_amo_op_o = `AMO_OP_NONE;
     assign mem_op_amo_d_o = 1'b0;
 `endif
 

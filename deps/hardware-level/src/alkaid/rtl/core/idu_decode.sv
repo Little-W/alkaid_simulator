@@ -268,47 +268,77 @@ module idu_decode (
     wire amo_width_w = funct3_010;
     wire amo_width_d = `HAS_A_RV64 & funct3_011;
     wire inst_amo_width_valid = amo_width_w | amo_width_d;
-    wire inst_lr = `HAS_A & opcode_0101111 & inst_amo_width_valid &
-                   (funct5 == 5'b00010) & rs2_00000;
-    wire inst_sc = `HAS_A & opcode_0101111 & inst_amo_width_valid &
-                   (funct5 == 5'b00011);
-    wire inst_amoswap = `HAS_A & opcode_0101111 & inst_amo_width_valid &
-                        (funct5 == 5'b00001);
-    wire inst_amoadd = `HAS_A & opcode_0101111 & inst_amo_width_valid &
-                       (funct5 == 5'b00000);
-    wire inst_amoxor = `HAS_A & opcode_0101111 & inst_amo_width_valid &
-                       (funct5 == 5'b00100);
-    wire inst_amoand = `HAS_A & opcode_0101111 & inst_amo_width_valid &
-                       (funct5 == 5'b01100);
-    wire inst_amoor = `HAS_A & opcode_0101111 & inst_amo_width_valid &
-                      (funct5 == 5'b01000);
-    wire inst_amomin = `HAS_A & opcode_0101111 & inst_amo_width_valid &
-                       (funct5 == 5'b10000);
-    wire inst_amomax = `HAS_A & opcode_0101111 & inst_amo_width_valid &
-                       (funct5 == 5'b10100);
-    wire inst_amominu = `HAS_A & opcode_0101111 & inst_amo_width_valid &
-                        (funct5 == 5'b11000);
-    wire inst_amomaxu = `HAS_A & opcode_0101111 & inst_amo_width_valid &
-                        (funct5 == 5'b11100);
-    wire inst_type_amo_rmw = inst_amoswap | inst_amoadd | inst_amoxor |
-                             inst_amoand | inst_amoor | inst_amomin |
-                             inst_amomax | inst_amominu | inst_amomaxu;
-    wire inst_type_atomic = inst_lr | inst_sc | inst_type_amo_rmw;
+    wire inst_amo_base = `HAS_A & opcode_0101111 & inst_amo_width_valid;
+    logic [`AMO_OP_WIDTH-1:0] inst_amo_op;
+    logic inst_amo_known;
+    always_comb begin
+        inst_amo_op = `AMO_OP_NONE;
+        inst_amo_known = 1'b0;
+        if (inst_amo_base) begin
+            unique case (funct5)
+                5'b00010: begin
+                    inst_amo_op = `AMO_OP_LR;
+                    inst_amo_known = rs2_00000;
+                end
+                5'b00011: begin
+                    inst_amo_op = `AMO_OP_SC;
+                    inst_amo_known = 1'b1;
+                end
+                5'b00001: begin
+                    inst_amo_op = `AMO_OP_SWAP;
+                    inst_amo_known = 1'b1;
+                end
+                5'b00000: begin
+                    inst_amo_op = `AMO_OP_ADD;
+                    inst_amo_known = 1'b1;
+                end
+                5'b00100: begin
+                    inst_amo_op = `AMO_OP_XOR;
+                    inst_amo_known = 1'b1;
+                end
+                5'b01100: begin
+                    inst_amo_op = `AMO_OP_AND;
+                    inst_amo_known = 1'b1;
+                end
+                5'b01000: begin
+                    inst_amo_op = `AMO_OP_OR;
+                    inst_amo_known = 1'b1;
+                end
+                5'b10000: begin
+                    inst_amo_op = `AMO_OP_MIN;
+                    inst_amo_known = 1'b1;
+                end
+                5'b10100: begin
+                    inst_amo_op = `AMO_OP_MAX;
+                    inst_amo_known = 1'b1;
+                end
+                5'b11000: begin
+                    inst_amo_op = `AMO_OP_MINU;
+                    inst_amo_known = 1'b1;
+                end
+                5'b11100: begin
+                    inst_amo_op = `AMO_OP_MAXU;
+                    inst_amo_known = 1'b1;
+                end
+                default: begin
+                    inst_amo_op = `AMO_OP_NONE;
+                    inst_amo_known = 1'b0;
+                end
+            endcase
+        end
+    end
+    wire inst_lr = inst_amo_known && (inst_amo_op == `AMO_OP_LR);
+    wire inst_sc = inst_amo_known && (inst_amo_op == `AMO_OP_SC);
+    wire inst_type_amo_rmw = inst_amo_known && !inst_lr && !inst_sc;
+    wire inst_type_atomic = inst_amo_known;
     wire inst_amo_d = inst_type_atomic & amo_width_d;
     wire inst_amo_w = inst_type_atomic & amo_width_w;
 `else
     wire inst_amo_width_valid = 1'b0;
     wire inst_lr = 1'b0;
     wire inst_sc = 1'b0;
-    wire inst_amoswap = 1'b0;
-    wire inst_amoadd = 1'b0;
-    wire inst_amoxor = 1'b0;
-    wire inst_amoand = 1'b0;
-    wire inst_amoor = 1'b0;
-    wire inst_amomin = 1'b0;
-    wire inst_amomax = 1'b0;
-    wire inst_amominu = 1'b0;
-    wire inst_amomaxu = 1'b0;
+    wire [`AMO_OP_WIDTH-1:0] inst_amo_op = `AMO_OP_NONE;
+    wire inst_amo_known = 1'b0;
     wire inst_type_amo_rmw = 1'b0;
     wire inst_type_atomic = 1'b0;
     wire inst_amo_d = 1'b0;
@@ -494,18 +524,10 @@ module idu_decode (
     assign dec_mem_info_bus[`DECINFO_MEM_OP_STORE] = inst_type_store | inst_sc | inst_type_amo_rmw;
     assign dec_mem_info_bus[`DECINFO_MEM_WORD64]   = inst_lwu | inst_ld | inst_sd | inst_amo_d;
     assign dec_mem_info_bus[`DECINFO_MEM_AMO]      = inst_type_atomic;
-    assign dec_mem_info_bus[`DECINFO_MEM_LR]       = inst_lr;
-    assign dec_mem_info_bus[`DECINFO_MEM_SC]       = inst_sc;
-    assign dec_mem_info_bus[`DECINFO_MEM_AMOSWAP]  = inst_amoswap;
-    assign dec_mem_info_bus[`DECINFO_MEM_AMOADD]   = inst_amoadd;
-    assign dec_mem_info_bus[`DECINFO_MEM_AMOXOR]   = inst_amoxor;
-    assign dec_mem_info_bus[`DECINFO_MEM_AMOAND]   = inst_amoand;
-    assign dec_mem_info_bus[`DECINFO_MEM_AMOOR]    = inst_amoor;
-    assign dec_mem_info_bus[`DECINFO_MEM_AMOMIN]   = inst_amomin;
-    assign dec_mem_info_bus[`DECINFO_MEM_AMOMAX]   = inst_amomax;
-    assign dec_mem_info_bus[`DECINFO_MEM_AMOMINU]  = inst_amominu;
-    assign dec_mem_info_bus[`DECINFO_MEM_AMOMAXU]  = inst_amomaxu;
+    assign dec_mem_info_bus[`DECINFO_MEM_AMO_OP]   = inst_amo_op;
+`ifdef ALKAID_RV64
     assign dec_mem_info_bus[`DECINFO_MEM_AMO_D]    = inst_amo_d;
+`endif
 `else
     assign dec_mem_info_bus[`DECINFO_MEM_OP_LOAD]  = inst_type_load;
     assign dec_mem_info_bus[`DECINFO_MEM_OP_STORE] = inst_type_store;
@@ -594,7 +616,7 @@ module idu_decode (
     wire amo_illegal = opcode_0101111 &&
                        (!inst_amo_width_valid ||
                         ((funct5 == 5'b00010) && !rs2_00000) ||
-                        !(inst_lr | inst_sc | inst_type_amo_rmw));
+                        !inst_amo_known);
 `else
     wire amo_illegal = 1'b0;
 `endif
