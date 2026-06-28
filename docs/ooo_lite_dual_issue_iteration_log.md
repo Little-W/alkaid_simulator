@@ -1050,3 +1050,79 @@ branch recovery boundary is missing
 The next meaningful performance step is still the real small IQ/RS integration:
 dispatch must be able to choose a later independent ready uop instead of being
 limited by adjacent lane RAW and wait-slot order.
+
+## 2026-06-28: BPU Reference Correction
+
+The branch predictor reference branch is `bpu_dev`, not `dbpu_dev`.
+
+Checked `bpu_dev` at commit:
+
+```text
+a04e1344 bpu: Optimize dynamic branch predictor
+```
+
+Relevant design points from that branch:
+
+- `sbpu.sv` uses a PC-only predictor interface with a 2-way BTB, GShare BHT,
+  small GHR snapshot, BTFN fallback for weak BHT states, and RAS.
+- Predictor update metadata is registered before writing BTB/BHT state.
+- EXU/BRU carries prediction GHR and classifies branch kind for predictor
+  update.
+
+Porting conclusion:
+
+- Do not replace the current dual-issue `sbpu.sv` wholesale.  The `bpu_dev`
+  frontend is interface-incompatible with the current 2-wide fetch/decode path
+  and removes current compressed/two-slot plumbing.
+- The portable pieces are the timing-aware update staging, small GHR snapshot,
+  and compact BTB/GShare structure.
+- For the immediate CoreMark bottleneck, BPU work is secondary: the latest
+  correct 3.12 checkpoint already eliminates timed LSU `load q_bjp`; the largest
+  remaining visible losses are lane1 adjacent RAW / lane0 dependency rejection.
+
+## 2026-06-28: LSU Hot Cache Pending-Store Forwarding
+
+### RTL Change
+
+The LSU hot cache was tightened into a more explicit hot-data forwarding
+structure:
+
+- External AXI read requests still wait for `read_after_write_clear`.
+- A local LSU hot-cache hit may now return while a store response or write-data
+  FIFO entry is still pending.
+- This is allowed only when the DTCM hot-cache line/tag matches and every
+  requested byte is valid.
+- Stores already update the hot cache on `write_addr_fire` using the store byte
+  mask, so this behaves like a tiny exact store-to-load forwarding buffer for
+  recently written hot pointer/data words.
+
+### Verification
+
+- `git diff --check`: pass.
+- CoreMark RV32IM/Zbs/misaligned-data run: CRCs matched expected values.
+- Focused memory ISA tests passed:
+  `rv32ui-p-lw`, `rv32ui-p-sw`, `rv32ui-p-st_ld`, `rv32ui-p-ld_st`,
+  `rv32ui-p-ma_data`.
+
+CoreMark result remained identical to the 256-entry hot-cache checkpoint:
+
+```text
+CoreMark/MHz       : about 3.12
+Total ticks        : 320378
+Program cycles     : 391106
+Program IPC        : 0.6859
+TIMED load q_bjp   : 0
+TIMED hot_hit      : 53959
+TIMED block_store  : 0
+CRC                : e714 / 1fd7 / 8e3a / e714
+```
+
+### Conclusion
+
+- The change is functionally safe in the tested scope and matches the desired
+  "LSU-local hot pointer cache / store-forward" behavior.
+- It does not move CoreMark because the latest timed region already has no
+  LSU store-block or load-to-branch queue stalls.
+- The current dominant performance bottleneck remains issue efficiency:
+  adjacent lane RAW, lane0-to-lane1 dependency, and lack of a real small IQ/RS
+  that can choose a later independent ready uop.

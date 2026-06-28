@@ -746,7 +746,11 @@ Strict hit constraints:
 - Exact beat/tag match only.
 - Required bytes must all be valid.
 - No hit for split or cross-beat misaligned accesses.
-- No hit while older store/write response state is pending.
+- External read requests still wait while older store/write response state is
+  pending.
+- A hot-cache hit may return while an older store response is pending, but only
+  if the store has already updated the local hot-cache line by exact byte mask
+  and the requested bytes are all valid.
 - No hit while an older read response is pending.
 - No AMO, MMIO, fence, CSR, or exception bypassing.
 
@@ -755,6 +759,8 @@ Design intent:
 - This is a precise hot-data forwarding cache, not a general speculative DCache.
 - It helps repeated pointer/object loads and recent store/load reuse in
   CoreMark list/state code.
+- Recent stores use the same hot-cache storage as a tiny store-to-load
+  forwarding buffer; no separate multi-entry speculative LSQ is implied.
 - It does not create multiple outstanding misses or memory dependence
   prediction.
 - The hit path must stay small enough for timing; if Vivado reports it as
@@ -793,6 +799,20 @@ BHT:
 - 2-bit saturating counters.
 - Index by `pc[IDX]` or simple `pc ^ ghr` if timing allows.
 - Keep GHR small, for example 6 to 8 bits, if used at all.
+
+`bpu_dev` reference:
+
+- Reference branch: `bpu_dev` (`a04e1344 bpu: Optimize dynamic branch predictor`).
+- Useful ideas to borrow:
+  - 2-way set-associative BTB for target/kind caching.
+  - Small GShare BHT with prediction-time GHR snapshot.
+  - BTFN fallback when the BHT counter is weak.
+  - Registered predictor update side to keep EX/IF feedback off the critical
+    path.
+- Do not directly replace the current predictor with the `bpu_dev` files.  That
+  branch uses a PC-only predictor interface and an older frontend contract; the
+  current dual-issue frontend carries two-slot fetch/decode metadata and must
+  preserve that boundary.
 
 RAS:
 

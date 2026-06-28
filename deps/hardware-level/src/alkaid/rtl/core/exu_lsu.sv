@@ -567,18 +567,22 @@ module exu_lsu #(
 
     wire [C_M_AXI_DATA_WIDTH-1:0] lsu_hot_cache_line_data =
         lsu_hot_cache_data[lsu_hot_cache_req_idx];
+    wire lsu_hot_cache_line_match =
+        lsu_hot_cache_valid[lsu_hot_cache_req_idx] &&
+        (lsu_hot_cache_tag[lsu_hot_cache_req_idx] == lsu_hot_cache_req_tag) &&
+        ((lsu_hot_cache_byte_valid[lsu_hot_cache_req_idx] &
+          lsu_hot_cache_load_mask) == lsu_hot_cache_load_mask);
+    wire lsu_hot_cache_write_safe =
+        read_after_write_clear || lsu_hot_cache_line_match;
     assign lsu_hot_cache_hit =
         read_req_valid &&
         lsu_hot_cache_req_cacheable &&
         !effective_from_split_second &&
         !split_req &&
-        read_after_write_clear &&
+        lsu_hot_cache_write_safe &&
         read_fifo_empty &&
         !M_AXI_RVALID &&
-        lsu_hot_cache_valid[lsu_hot_cache_req_idx] &&
-        (lsu_hot_cache_tag[lsu_hot_cache_req_idx] == lsu_hot_cache_req_tag) &&
-        ((lsu_hot_cache_byte_valid[lsu_hot_cache_req_idx] &
-          lsu_hot_cache_load_mask) == lsu_hot_cache_load_mask);
+        lsu_hot_cache_line_match;
     assign lsu_hot_cache_hit_accept = lsu_hot_cache_hit;
 
 		    // 访存阻塞信号 - 简化为32位指令处理
