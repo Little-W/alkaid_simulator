@@ -84,11 +84,9 @@ module dispatch #(
     input wire [ `REG_DATA_WIDTH-1:0] exu_alu_bypass_data_i,
     input wire                        exu_lsu_bypass_valid_i,
     input wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_bypass_commit_id_i,
-    input wire                        exu_lsu_bypass_bank_i,
     input wire [`BUS_ADDR_WIDTH-1:0]  exu_lsu_bypass_data_i,
     input wire                        exu_mul_bypass_valid_i,
     input wire [`COMMIT_ID_WIDTH-1:0] exu_mul_bypass_commit_id_i,
-    input wire                        exu_mul_bypass_bank_i,
     // HDU输出信号
     output wire                        hazard_stall_o,
     output wire                        long_inst_atom_lock_o,
@@ -389,12 +387,10 @@ module dispatch #(
             (wait_rs2_mul_issue_bypass_now || wait_rs2_alu_issue_bypass_now)
     };
     wire wait_bypass_bank_op1 =
-        wait_rs1_lsu_issue_bypass_now ? exu_lsu_bypass_bank_i :
-        wait_rs1_mul_issue_bypass_now ? exu_mul_bypass_bank_i :
+        (wait_rs1_lsu_issue_bypass_now || wait_rs1_mul_issue_bypass_now) ? 1'b0 :
         exu_alu_bypass_bank_i;
     wire wait_bypass_bank_op2 =
-        wait_rs2_lsu_issue_bypass_now ? exu_lsu_bypass_bank_i :
-        wait_rs2_mul_issue_bypass_now ? exu_mul_bypass_bank_i :
+        (wait_rs2_lsu_issue_bypass_now || wait_rs2_mul_issue_bypass_now) ? 1'b0 :
         exu_alu_bypass_bank_i;
     localparam int AGU_FORWARD_DEPTH = (1 << `COMMIT_ID_WIDTH);
     reg [AGU_FORWARD_DEPTH-1:0] agu_forward_valid;
@@ -696,10 +692,8 @@ module dispatch #(
         .agu_forward_valid_i(agu_forward_valid),
         .lsu_load_bypass_i(exu_lsu_bypass_valid_timing),
         .lsu_load_bypass_id_i(exu_lsu_bypass_commit_id_i),
-        .lsu_load_bypass_bank_i(exu_lsu_bypass_bank_i),
         .mul_bypass_i(exu_mul_bypass_valid_timing),
         .mul_bypass_id_i(exu_mul_bypass_commit_id_i),
-        .mul_bypass_bank_i(exu_mul_bypass_bank_i),
         .alloc_rd_addr_i(issue_reg_waddr),
         .alloc_rd_we_i(issue_reg_we_raw),
         .alloc_ex_info_bus_i(issue_ex_info_bus),

@@ -172,10 +172,8 @@ module exu #(
     output wire [ `REG_ADDR_WIDTH-1:0] lsu_reg_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] lsu_commit_id_o,
     output wire                        alu_bypass_bank_o,
-    output wire                        lsu_bypass_bank_o,
     output wire                        mul_bypass_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] mul_bypass_commit_id_o,
-    output wire                        mul_bypass_bank_o,
 
     // CSR寄存器写数据输出
     output wire [ `REG_DATA_WIDTH-1:0] csr_reg_wdata_o,
@@ -336,9 +334,7 @@ module exu #(
         .bypass_bank_op2_i  (bypass_bank_op2_i),
         .bypass_data_op1_o  (bypass_data_op1),
         .bypass_data_op2_o  (bypass_data_op2),
-        .alu_bypass_bank_o  (alu_bypass_bank_o),
-        .lsu_bypass_bank_o  (lsu_bypass_bank_o),
-        .mul_bypass_bank_o  (mul_bypass_bank_o)
+        .alu_bypass_bank_o  (alu_bypass_bank_o)
     );
 
     // misaligned_fetch信号连线

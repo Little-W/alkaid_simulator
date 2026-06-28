@@ -178,7 +178,6 @@ module core_top #(
     wire exu_mul_reg_we_o;
     wire [`REG_ADDR_WIDTH-1:0] exu_mul_reg_waddr_o;
     wire exu_mul_bypass_valid_o;
-    wire exu_mul_bypass_bank_o;
 
     wire [`REG_DATA_WIDTH-1:0] exu_div_reg_wdata_o;
     wire exu_div_reg_we_o;
@@ -253,7 +252,6 @@ module core_top #(
     wire dispatch_bypass_bank_op2;
     wire dispatch_alu_result_bank;
     wire exu_alu_bypass_bank_o;
-    wire exu_lsu_bypass_bank_o;
 
     // dispatch to Bru
     wire dispatch_req_bjp;
@@ -549,11 +547,9 @@ module core_top #(
         .exu_alu_bypass_data_i(exu_alu_reg_wdata_o),
         .exu_lsu_bypass_valid_i(exu_lsu_reg_we_o),
         .exu_lsu_bypass_commit_id_i(exu_lsu_commit_id_o),
-        .exu_lsu_bypass_bank_i(exu_lsu_bypass_bank_o),
         .exu_lsu_bypass_data_i(exu_lsu_reg_wdata_o[`BUS_ADDR_WIDTH-1:0]),
         .exu_mul_bypass_valid_i(exu_mul_bypass_valid_o),
         .exu_mul_bypass_commit_id_i(exu_mul_commit_id_o),
-        .exu_mul_bypass_bank_i(exu_mul_bypass_bank_o),
         // HDU输出信号
         .hazard_stall_o       (dispatch_stall_flag_o),
         .long_inst_atom_lock_o(dispatch_long_inst_atom_lock_o),
@@ -794,10 +790,8 @@ module core_top #(
         .lsu_reg_waddr_o(exu_lsu_reg_waddr_o),
         .lsu_commit_id_o(exu_lsu_commit_id_o),
         .alu_bypass_bank_o(exu_alu_bypass_bank_o),
-        .lsu_bypass_bank_o(exu_lsu_bypass_bank_o),
         .mul_bypass_valid_o(exu_mul_bypass_valid_o),
         .mul_bypass_commit_id_o(),
-        .mul_bypass_bank_o(exu_mul_bypass_bank_o),
 
         // 连接CSR寄存器写数据信号
         .csr_reg_wdata_o(exu_csr_reg_wdata_o),

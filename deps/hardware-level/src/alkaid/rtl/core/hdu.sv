@@ -46,10 +46,8 @@ module hdu (
     input wire [(1 << `COMMIT_ID_WIDTH)-1:0] agu_forward_valid_i,
     input wire                          lsu_load_bypass_i,
     input wire [`COMMIT_ID_WIDTH-1:0]   lsu_load_bypass_id_i,
-    input wire                          lsu_load_bypass_bank_i,
     input wire                          mul_bypass_i,
     input wire [`COMMIT_ID_WIDTH-1:0]   mul_bypass_id_i,
-    input wire                          mul_bypass_bank_i,
 
     // 实际发射/分配指令信息
     input wire [   `REG_ADDR_WIDTH-1:0] alloc_rd_addr_i,
@@ -105,9 +103,7 @@ module hdu (
     reg [FIFO_DEPTH-1:0]        fifo_alu_bank_valid;
     reg [FIFO_DEPTH-1:0]        fifo_alu_bank_id;
     reg [FIFO_DEPTH-1:0]        fifo_lsu_bank_valid;
-    reg [FIFO_DEPTH-1:0]        fifo_lsu_bank_id;
     reg [FIFO_DEPTH-1:0]        fifo_mul_bank_valid;
-    reg [FIFO_DEPTH-1:0]        fifo_mul_bank_id;
 
     wire rollback_last_push = flush_pop_i && prev_fifo_push_valid;
 
@@ -247,22 +243,6 @@ module hdu (
                         fifo_alu_bank_id[rs1_latest_id] : 1'b0;
     wire alu_bank_op2 = rs2_alu_bank_bypass ?
                         fifo_alu_bank_id[rs2_latest_id] : 1'b0;
-    wire lsu_bank_op1 =
-        rs1_lsu_live_bypass ? lsu_load_bypass_bank_i :
-        rs1_lsu_bank_bypass ? fifo_lsu_bank_id[rs1_latest_id] :
-        1'b0;
-    wire lsu_bank_op2 =
-        rs2_lsu_live_bypass ? lsu_load_bypass_bank_i :
-        rs2_lsu_bank_bypass ? fifo_lsu_bank_id[rs2_latest_id] :
-        1'b0;
-    wire mul_bank_op1 =
-        rs1_mul_live_bypass ? mul_bypass_bank_i :
-        rs1_mul_bank_bypass ? fifo_mul_bank_id[rs1_latest_id] :
-        1'b0;
-    wire mul_bank_op2 =
-        rs2_mul_live_bypass ? mul_bypass_bank_i :
-        rs2_mul_bank_bypass ? fifo_mul_bank_id[rs2_latest_id] :
-        1'b0;
     assign bypass_src_op1_o = {
         lsu_src_op1 || mul_src_op1,
         !lsu_src_op1 && (mul_src_op1 || alu_src_op1)
@@ -272,12 +252,10 @@ module hdu (
         !lsu_src_op2 && (mul_src_op2 || alu_src_op2)
     };
     assign bypass_bank_op1_o =
-        lsu_src_op1 ? lsu_bank_op1 :
-        mul_src_op1 ? mul_bank_op1 :
+        (lsu_src_op1 || mul_src_op1) ? 1'b0 :
         alu_bank_op1;
     assign bypass_bank_op2_o =
-        lsu_src_op2 ? lsu_bank_op2 :
-        mul_src_op2 ? mul_bank_op2 :
+        (lsu_src_op2 || mul_src_op2) ? 1'b0 :
         alu_bank_op2;
     assign alu_result_bank_o     = alu_alloc_bank;
 
@@ -366,10 +344,7 @@ module hdu (
             if (lsu_load_bypass_i &&
                 !(commit_valid_i && (commit_id_i == lsu_load_bypass_id_i))) begin
                 for (bank_i = 0; bank_i < FIFO_DEPTH; bank_i = bank_i + 1) begin
-                    if (fifo_lsu_bank_valid[bank_i] &&
-                        (fifo_lsu_bank_id[bank_i] == lsu_load_bypass_bank_i)) begin
-                        fifo_lsu_bank_valid[bank_i] <= 1'b0;
-                    end
+                    fifo_lsu_bank_valid[bank_i] <= 1'b0;
                 end
                 fifo_lsu_bank_valid[lsu_load_bypass_id_i] <= 1'b1;
             end
@@ -377,10 +352,7 @@ module hdu (
             if (mul_bypass_i &&
                 !(commit_valid_i && (commit_id_i == mul_bypass_id_i))) begin
                 for (bank_i = 0; bank_i < FIFO_DEPTH; bank_i = bank_i + 1) begin
-                    if (fifo_mul_bank_valid[bank_i] &&
-                        (fifo_mul_bank_id[bank_i] == mul_bypass_bank_i)) begin
-                        fifo_mul_bank_valid[bank_i] <= 1'b0;
-                    end
+                    fifo_mul_bank_valid[bank_i] <= 1'b0;
                 end
                 fifo_mul_bank_valid[mul_bypass_id_i] <= 1'b1;
             end
@@ -390,16 +362,6 @@ module hdu (
     always @(posedge clk) begin
         if (alloc_alu_raw) begin
             fifo_alu_bank_id[commit_id_o] <= alu_alloc_bank;
-        end
-
-        if (lsu_load_bypass_i &&
-            !(commit_valid_i && (commit_id_i == lsu_load_bypass_id_i))) begin
-            fifo_lsu_bank_id[lsu_load_bypass_id_i] <= lsu_load_bypass_bank_i;
-        end
-
-        if (mul_bypass_i &&
-            !(commit_valid_i && (commit_id_i == mul_bypass_id_i))) begin
-            fifo_mul_bank_id[mul_bypass_id_i] <= mul_bypass_bank_i;
         end
 
     end
