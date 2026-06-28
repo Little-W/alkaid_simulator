@@ -1274,3 +1274,56 @@ not instantiated, so the core cannot reliably skip over a blocked adjacent
 lane and issue a later independent uop.  The next substantial step should be a
 real small IQ/RS boundary with wakeup/select and precise flush handling, rather
 than more ad hoc lane1 capture.
+
+## 2026-06-28: PC-Only BHT Direction Simplification
+
+### RTL Change
+
+The PC-only predictor now uses the 2-bit BHT counter MSB directly for
+conditional branch direction:
+
+- removed the weak-state BTFN fallback from the prediction path;
+- kept the predictor PC-only, with no GHR/RAS added;
+- kept the existing BTB target/kind update path unchanged.
+
+This both improves CoreMark branch behavior and shortens the IF prediction
+logic by removing weak-state compare plus `target < pc` direction selection.
+
+### Verification
+
+- `git diff --check`: pass.
+- CoreMark RV32IM/Zbs/misaligned-data run: CRCs matched expected values
+  `e714 / 1fd7 / 8e3a / e714`.
+- Focused ISA smoke tests passed:
+  `rv32ui-p-beq`, `rv32ui-p-bne`, `rv32ui-p-jal`, `rv32ui-p-jalr`,
+  `rv32ui-p-lw`, `rv32ui-p-sw`.
+
+### CoreMark Result
+
+```text
+CoreMark/MHz       : about 3.22
+Total ticks        : 310388
+Program cycles     : 375594
+Program IPC        : 0.7117
+TIMED branch pred  : 24545
+TIMED rollback     : 1480
+CRC                : e714 / 1fd7 / 8e3a / e714
+```
+
+Compared with the conservative lane1 wait-capture checkpoint:
+
+```text
+Total ticks        : 312335 -> 310388
+Program cycles     : 377609 -> 375594
+Program IPC        : 0.7079 -> 0.7117
+TIMED rollback     : 1561 -> 1480
+Branch false pos   : 1721 -> 1686
+Branch false neg   : 2391 -> 2049
+```
+
+### Conclusion
+
+For this CoreMark mix, BTFN weak fallback was over-biasing forward taken
+branches and backward not-taken branches.  Direct 2-bit BHT direction is both
+faster and simpler.  Remaining performance is still dominated by issue-side
+underutilization, not by the frontend alone.

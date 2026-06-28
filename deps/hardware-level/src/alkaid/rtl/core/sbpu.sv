@@ -96,10 +96,7 @@ module sbpu (
         pred_way ? btb_target[1][pred_btb_index] :
                    btb_target[0][pred_btb_index];
     wire [1:0] pred_bht_ctr = bht_ctr[pred_bht_index];
-    wire pred_bht_weak =
-        (pred_bht_ctr == BHT_WEAK_NT) || (pred_bht_ctr == BHT_WEAK_T);
-    wire pred_btfn_taken = (pred_target < pc_i);
-    wire pred_dir_taken = pred_bht_weak ? pred_btfn_taken : pred_bht_ctr[1];
+    wire pred_dir_taken = pred_bht_ctr[1];
 
     wire pred_is_branch = pred_hit && (pred_kind == `BPKIND_BRANCH);
     wire pred_is_indirect = pred_hit && (pred_kind == `BPKIND_INDIRECT);
