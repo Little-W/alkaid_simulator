@@ -58,8 +58,8 @@ module sbpu (
     localparam int BTB_WAYS = 2;
     localparam int BTB_INDEX_WIDTH = 6;
     localparam int BTB_TAG_WIDTH = `INST_ADDR_WIDTH - 2 - BTB_INDEX_WIDTH;
-    localparam int BHT_ENTRIES = 256;
-    localparam int BHT_INDEX_WIDTH = 8;
+    localparam int BHT_ENTRIES = 1024;
+    localparam int BHT_INDEX_WIDTH = 10;
 
     localparam [1:0] BHT_STRONG_NT = 2'b00;
     localparam [1:0] BHT_WEAK_NT   = 2'b01;

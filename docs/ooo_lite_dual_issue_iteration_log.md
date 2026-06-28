@@ -1327,3 +1327,53 @@ For this CoreMark mix, BTFN weak fallback was over-biasing forward taken
 branches and backward not-taken branches.  Direct 2-bit BHT direction is both
 faster and simpler.  Remaining performance is still dominated by issue-side
 underutilization, not by the frontend alone.
+
+## 2026-06-28: PC-Only BHT Capacity Sweep
+
+### RTL Change
+
+The PC-only BHT was increased from 256 to 1024 entries:
+
+- BTB remains 64-set, 2-way.
+- Direction predictor remains a simple PC-indexed 2-bit counter table.
+- No GHR, RAS, or instruction-decode information was added to prediction.
+
+The added state is small: 1024 x 2-bit counters, about 2 Kbit.  This is still a
+small predictor and keeps the prediction path to BTB tag/kind/target read plus
+one BHT counter bit.
+
+### Verification
+
+- `git diff --check`: pass.
+- CoreMark RV32IM/Zbs/misaligned-data run: CRCs matched expected values
+  `e714 / 1fd7 / 8e3a / e714`.
+- Focused ISA smoke tests passed:
+  `rv32ui-p-beq`, `rv32ui-p-bne`, `rv32ui-p-jal`, `rv32ui-p-jalr`,
+  `rv32ui-p-lw`, `rv32ui-p-sw`.
+
+### CoreMark Result
+
+```text
+CoreMark/MHz       : about 3.23
+Total ticks        : 309184
+Program cycles     : 374228
+Program IPC        : 0.7143
+TIMED branch pred  : 24561
+TIMED rollback     : 1451
+CRC                : e714 / 1fd7 / 8e3a / e714
+```
+
+Capacity sweep:
+
+```text
+256-entry BHT      : ticks 310388, cycles 375594, IPC 0.7117, rollback 1480
+512-entry BHT      : ticks 309281, cycles 374460, IPC 0.7139, rollback 1462
+1024-entry BHT     : ticks 309184, cycles 374228, IPC 0.7143, rollback 1451
+```
+
+### Conclusion
+
+BHT aliasing is present but not the dominant bottleneck.  The 1024-entry table
+is a small, correct win and is cheap enough to keep for now.  If Vivado later
+shows IF timing pressure, 512 entries is the first rollback candidate because
+it preserves most of the gain.
