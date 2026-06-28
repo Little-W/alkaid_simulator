@@ -297,7 +297,7 @@ module dispatch_pipe #(
 
             always_ff @(posedge clk) begin
                 if (reg_update_en) begin
-                    inst_len_2_q <= #1 inst_len_2_i;
+                    inst_len_2_q <= inst_len_2_i;
                 end
             end
 
@@ -380,7 +380,7 @@ module dispatch_pipe #(
 
     always_ff @(posedge clk) begin
         if (reg_update_en) begin
-            payload_q <= #1 payload_d;
+            payload_q <= payload_d;
         end
     end
 
@@ -396,15 +396,15 @@ module dispatch_pipe #(
             req_mem_q     <= 1'b0;
             sys_ctrl_q    <= 6'b0;
         end else if (reg_update_en) begin
-            inst_valid_q  <= #1 (flush_en ? 1'b0 : inst_valid_i);
-            illegal_inst_q <= #1 (flush_en ? 1'b0 : illegal_inst_i);
-            req_alu_q     <= #1 (ctrl_clear ? 1'b0 : req_alu_i);
-            req_bjp_q     <= #1 (ctrl_clear ? 1'b0 : req_bjp_i);
-            req_mul_q     <= #1 (ctrl_clear ? 1'b0 : req_mul_i);
-            req_div_q     <= #1 (ctrl_clear ? 1'b0 : req_div_i);
-            req_csr_q     <= #1 (ctrl_clear ? 1'b0 : req_csr_i);
-            req_mem_q     <= #1 (ctrl_clear ? 1'b0 : req_mem_i);
-            sys_ctrl_q    <= #1 (ctrl_clear ? 6'b0 :
+            inst_valid_q  <= (flush_en ? 1'b0 : inst_valid_i);
+            illegal_inst_q <= (flush_en ? 1'b0 : illegal_inst_i);
+            req_alu_q     <= (ctrl_clear ? 1'b0 : req_alu_i);
+            req_bjp_q     <= (ctrl_clear ? 1'b0 : req_bjp_i);
+            req_mul_q     <= (ctrl_clear ? 1'b0 : req_mul_i);
+            req_div_q     <= (ctrl_clear ? 1'b0 : req_div_i);
+            req_csr_q     <= (ctrl_clear ? 1'b0 : req_csr_i);
+            req_mem_q     <= (ctrl_clear ? 1'b0 : req_mem_i);
+            sys_ctrl_q    <= (ctrl_clear ? 6'b0 :
                                  {sys_op_nop_i, sys_op_mret_i, sys_op_ecall_i,
                                   sys_op_ebreak_i, sys_op_fence_i, sys_op_dret_i});
         end
