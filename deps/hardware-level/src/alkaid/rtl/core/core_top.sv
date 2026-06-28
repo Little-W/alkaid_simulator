@@ -100,7 +100,13 @@ module core_top (
     wire [`INST_DATA_WIDTH-1:0] if_inst_o;
     wire [`INST_ADDR_WIDTH-1:0] if_inst_addr_o;
     wire if_inst_len_2_o;
-    wire [`INST_DATA_WIDTH-1:0] if_int_flag_o;
+	    wire [`INST_DATA_WIDTH-1:0] if_inst1_o;
+	    wire [`INST_ADDR_WIDTH-1:0] if_inst1_addr_o;
+	    wire if_inst1_valid_o;
+	    wire if_inst1_is_pred_branch_o;
+	    wire if_inst1_is_pred_jalr_o;
+	    wire [`INST_ADDR_WIDTH-1:0] if_inst1_pred_target_o;
+	    wire [`INST_DATA_WIDTH-1:0] if_int_flag_o;
     wire if_is_pred_branch_o;  // 添加预测分支信号线
     wire if_is_pred_jalr_o;
     wire [`INST_ADDR_WIDTH-1:0] if_pred_target_o;
@@ -124,6 +130,24 @@ module core_top (
     wire idu_rs2_re_o;
     wire [`EX_INFO_BUS_WIDTH-1:0] idu_ex_info_bus_o;  // IDU ex_info_bus信号
     wire idu_irs_stall_flag_o;
+    wire [`INST_ADDR_WIDTH-1:0] idu_lane1_inst_addr_o;
+    wire idu_lane1_inst_len_2_o;
+    wire idu_lane1_reg_we_o;
+    wire [`REG_ADDR_WIDTH-1:0] idu_lane1_reg_waddr_o;
+    wire [`REG_ADDR_WIDTH-1:0] idu_lane1_reg1_raddr_o;
+    wire [`REG_ADDR_WIDTH-1:0] idu_lane1_reg2_raddr_o;
+    wire idu_lane1_csr_we_o;
+    wire [`REG_DATA_WIDTH-1:0] idu_lane1_dec_imm_o;
+    wire [`DECINFO_WIDTH-1:0] idu_lane1_dec_info_bus_o;
+    wire idu_lane1_is_pred_branch_o;
+    wire idu_lane1_is_pred_jalr_o;
+    wire [`INST_ADDR_WIDTH-1:0] idu_lane1_pred_target_o;
+    wire idu_lane1_inst_valid_o;
+    wire idu_lane1_illegal_inst_o;
+    wire [`INST_DATA_WIDTH-1:0] idu_lane1_inst_o;
+    wire idu_lane1_rs1_re_o;
+    wire idu_lane1_rs2_re_o;
+    wire [`EX_INFO_BUS_WIDTH-1:0] idu_lane1_ex_info_bus_o;
     // exu模块输出信号
     wire exu_stall_flag_o;
     wire exu_jump_flag_o;
@@ -156,6 +180,7 @@ module core_top (
     // EXU的Commit ID信号
     wire [`COMMIT_ID_WIDTH-1:0] exu_csr_commit_id_o;
     wire [`COMMIT_ID_WIDTH-1:0] exu_alu_commit_id_o;
+    wire [`COMMIT_ID_WIDTH-1:0] exu_alu1_commit_id_o;
     wire [`COMMIT_ID_WIDTH-1:0] exu_mul_commit_id_o;
     wire [`COMMIT_ID_WIDTH-1:0] exu_div_commit_id_o;
     wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_commit_id_o;
@@ -165,6 +190,9 @@ module core_top (
     wire exu_alu_reg_we_o;
     wire [`REG_ADDR_WIDTH-1:0] exu_alu_reg_waddr_o;
     wire exu_alu_bypass_valid;
+    wire [`REG_DATA_WIDTH-1:0] exu_alu1_reg_wdata_o;
+    wire exu_alu1_reg_we_o;
+    wire [`REG_ADDR_WIDTH-1:0] exu_alu1_reg_waddr_o;
 
     wire [`REG_DATA_WIDTH-1:0] exu_mul_reg_wdata_o;
     wire exu_mul_reg_we_o;
@@ -184,6 +212,9 @@ module core_top (
     wire [`REG_DATA_WIDTH-1:0] wbu_reg_wdata_o;
     wire wbu_reg_we_o;
     wire [`REG_ADDR_WIDTH-1:0] wbu_reg_waddr_o;
+    wire [`REG_DATA_WIDTH-1:0] wbu_reg2_wdata_o;
+    wire wbu_reg2_we_o;
+    wire [`REG_ADDR_WIDTH-1:0] wbu_reg2_waddr_o;
 
     // WBU CSR输出信号
     wire [`REG_DATA_WIDTH-1:0] wbu_csr_wdata_o;
@@ -193,6 +224,8 @@ module core_top (
     // regs模块输出信号
     wire [`REG_DATA_WIDTH-1:0] regs_rdata1_o;
     wire [`REG_DATA_WIDTH-1:0] regs_rdata2_o;
+    wire [`REG_DATA_WIDTH-1:0] regs_lane1_rdata1_o;
+    wire [`REG_DATA_WIDTH-1:0] regs_lane1_rdata2_o;
 
     // csr_reg模块输出信号
     wire [`REG_DATA_WIDTH-1:0] csr_data_o;
@@ -210,7 +243,9 @@ module core_top (
     wire dispatch_long_inst_atom_lock_o;
     wire [`COMMIT_ID_WIDTH-1:0] hdu_long_inst_id_o;
     wire [`COMMIT_ID_WIDTH-1:0] wbu_commit_id_o;
+    wire [`COMMIT_ID_WIDTH-1:0] wbu_commit2_id_o;
     wire wbu_alu_ready_o;
+    wire wbu_alu1_ready_o;
     wire wbu_mul_ready_o;
     wire wbu_div_ready_o;
     wire wbu_csr_ready_o;
@@ -218,15 +253,20 @@ module core_top (
     wire atom_opt_busy;
     // 添加缺少的信号声明
     wire wbu_commit_valid_o;
+    wire wbu_commit2_valid_o;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_commit_id_o;
     wire dispatch_wb_alloc_valid_o;
     wire [`REG_ADDR_WIDTH-1:0] dispatch_wb_alloc_waddr_o;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_wb_alloc_commit_id_o;
+    wire dispatch_wb_alloc2_valid_o;
+    wire [`REG_ADDR_WIDTH-1:0] dispatch_wb_alloc2_waddr_o;
+    wire [`COMMIT_ID_WIDTH-1:0] dispatch_wb_alloc2_commit_id_o;
 
     // inst_valid相关信号定义
     wire if_inst_valid_o;  // IFU输出指令有效信号
     wire idu_inst_valid_o;  // IDU输出指令有效信号
     wire dispatch_inst_valid_o;  // dispatch输出流水线指令有效信号
+    wire dispatch_lane1_accept_o;
     wire idu_illegal_inst_o;  // IDU输出非法指令信号
     wire [`INST_DATA_WIDTH-1:0] idu_inst_o;  // IDU输出非法指令内容
     wire exu_misaligned_load_o;  // EXU输出misaligned load信号
@@ -244,7 +284,62 @@ module core_top (
     wire dispatch_bypass_bank_op1;
     wire dispatch_bypass_bank_op2;
     wire dispatch_alu_result_bank;
+	    wire dispatch_lane1_req_alu;
+	    wire [`REG_DATA_WIDTH-1:0] dispatch_lane1_alu_op1;
+	    wire [`REG_DATA_WIDTH-1:0] dispatch_lane1_alu_op2;
+	    wire [`ALU_OP_WIDTH-1:0] dispatch_lane1_alu_op_info;
+	    wire dispatch_lane1_req_bjp;
+	    wire dispatch_lane1_bjp_op_jal;
+	    wire dispatch_lane1_bjp_op_beq;
+	    wire dispatch_lane1_bjp_op_bne;
+	    wire dispatch_lane1_bjp_op_blt;
+	    wire dispatch_lane1_bjp_op_bltu;
+	    wire dispatch_lane1_bjp_op_bge;
+	    wire dispatch_lane1_bjp_op_bgeu;
+	    wire dispatch_lane1_bjp_op_jalr;
+	    wire [`INST_ADDR_WIDTH-1:0] dispatch_lane1_bjp_adder_result;
+	    wire dispatch_lane1_is_pred_branch;
+	    wire dispatch_lane1_is_pred_jalr;
+	    wire [`INST_ADDR_WIDTH-1:0] dispatch_lane1_pred_target;
+	    wire [`INST_ADDR_WIDTH-1:0] dispatch_lane1_bjp_pc;
+	    wire [`REG_DATA_WIDTH-1:0] dispatch_lane1_bjp_imm;
+	    wire dispatch_lane1_bjp_inst_len_2;
+	    wire dispatch_lane1_req_mul;
+    wire dispatch_lane1_mul_op_mul;
+    wire dispatch_lane1_mul_op_mulh;
+    wire dispatch_lane1_mul_op_mulhsu;
+    wire dispatch_lane1_mul_op_mulhu;
+    wire [`REG_DATA_WIDTH-1:0] dispatch_lane1_mul_op1;
+    wire [`REG_DATA_WIDTH-1:0] dispatch_lane1_mul_op2;
+    wire dispatch_lane1_req_mem;
+    wire dispatch_lane1_mem_op_lb;
+    wire dispatch_lane1_mem_op_lh;
+    wire dispatch_lane1_mem_op_lw;
+    wire dispatch_lane1_mem_op_lbu;
+    wire dispatch_lane1_mem_op_lhu;
+    wire dispatch_lane1_mem_op_lwu;
+    wire dispatch_lane1_mem_op_ld;
+    wire dispatch_lane1_mem_op_load;
+    wire dispatch_lane1_mem_op_store;
+    wire dispatch_lane1_mem_op_sb;
+    wire dispatch_lane1_mem_op_sh;
+    wire dispatch_lane1_mem_op_sw;
+    wire dispatch_lane1_mem_op_sd;
+    wire [`BUS_ADDR_WIDTH-1:0] dispatch_lane1_mem_addr;
+    wire [`REG_DATA_WIDTH-1:0] dispatch_lane1_mem_wdata;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] dispatch_lane1_mem_wmask;
+    wire dispatch_lane1_mem_misaligned_load;
+    wire dispatch_lane1_mem_misaligned_store;
+    wire dispatch_lane1_reg_we;
+    wire [`REG_ADDR_WIDTH-1:0] dispatch_lane1_reg_waddr;
+    wire [`COMMIT_ID_WIDTH-1:0] dispatch_lane1_commit_id;
+    wire dispatch_lane1_alu_result_bank;
+    wire [`BYPASS_SRC_WIDTH-1:0] dispatch_lane1_bypass_src_op1;
+    wire [`BYPASS_SRC_WIDTH-1:0] dispatch_lane1_bypass_src_op2;
+    wire dispatch_lane1_bypass_bank_op1;
+    wire dispatch_lane1_bypass_bank_op2;
     wire exu_alu_bypass_bank_o;
+    wire exu_alu1_bypass_bank_o;
     wire exu_lsu_bypass_bank_o;
 
     // dispatch to Bru
@@ -368,7 +463,13 @@ module core_top (
         .inst_o           (if_inst_o),
         .inst_addr_o      (if_inst_addr_o),
         .inst_len_2_o     (if_inst_len_2_o),
-        .read_resp_error_o(ifu_read_resp_error_o),
+	        .inst1_o          (if_inst1_o),
+	        .inst1_addr_o     (if_inst1_addr_o),
+	        .inst1_valid_o    (if_inst1_valid_o),
+	        .inst1_is_pred_branch_o(if_inst1_is_pred_branch_o),
+	        .inst1_is_pred_jalr_o  (if_inst1_is_pred_jalr_o),
+	        .inst1_pred_target_o   (if_inst1_pred_target_o),
+	        .read_resp_error_o(ifu_read_resp_error_o),
         .is_pred_branch_o (if_is_pred_branch_o),    // 连接预测分支信号输出
         .is_pred_jalr_o   (if_is_pred_jalr_o),
         .pred_target_o    (if_pred_target_o),
@@ -408,10 +509,17 @@ module core_top (
         .we_i    (wbu_reg_we_o),
         .waddr_i (wbu_reg_waddr_o),
         .wdata_i (wbu_reg_wdata_o),
+        .we2_i   (wbu_reg2_we_o),
+        .waddr2_i(wbu_reg2_waddr_o),
+        .wdata2_i(wbu_reg2_wdata_o),
         .raddr1_i(idu_reg1_raddr_o),
         .rdata1_o(regs_rdata1_o),
         .raddr2_i(idu_reg2_raddr_o),
-        .rdata2_o(regs_rdata2_o)
+        .rdata2_o(regs_rdata2_o),
+        .raddr3_i(idu_lane1_reg1_raddr_o),
+        .rdata3_o(regs_lane1_rdata1_o),
+        .raddr4_i(idu_lane1_reg2_raddr_o),
+        .rdata4_o(regs_lane1_rdata2_o)
     );
 
     // csr模块例化 - CSR读地址复用dispatch pipe的CSR执行地址
@@ -442,11 +550,18 @@ module core_top (
         .inst_i          (if_inst_o),
         .inst_addr_i     (if_inst_addr_o),
         .inst_len_2_i    (if_inst_len_2_o),
+        .inst1_i         (if_inst1_o),
+        .inst1_addr_i    (if_inst1_addr_o),
+        .inst1_valid_i   (if_inst1_valid_o),
         .stall_flag_i    (ctrl_stall_flag_o),
-        .is_pred_branch_i(if_is_pred_branch_o),  // 连接预测分支信号输入
-        .is_pred_jalr_i  (if_is_pred_jalr_o),
-        .pred_target_i   (if_pred_target_o),
-        .inst_valid_i    (if_inst_valid_o),      // 添加指令有效信号输入
+	        .is_pred_branch_i(if_is_pred_branch_o),  // 连接预测分支信号输入
+	        .is_pred_jalr_i  (if_is_pred_jalr_o),
+	        .pred_target_i   (if_pred_target_o),
+	        .inst1_is_pred_branch_i(if_inst1_is_pred_branch_o),
+	        .inst1_is_pred_jalr_i  (if_inst1_is_pred_jalr_o),
+	        .inst1_pred_target_i   (if_inst1_pred_target_o),
+	        .inst_valid_i    (if_inst_valid_o),      // 添加指令有效信号输入
+        .lane1_accept_i  (dispatch_lane1_accept_o),
 
         .inst_addr_o     (idu_inst_addr_o),
         .inst_len_2_o    (idu_inst_len_2_o),
@@ -467,6 +582,24 @@ module core_top (
         .rs1_re_o        (idu_rs1_re_o),
         .rs2_re_o        (idu_rs2_re_o),
         .ex_info_bus_o   (idu_ex_info_bus_o),
+        .lane1_inst_addr_o(idu_lane1_inst_addr_o),
+        .lane1_inst_len_2_o(idu_lane1_inst_len_2_o),
+        .lane1_reg_we_o  (idu_lane1_reg_we_o),
+        .lane1_reg_waddr_o(idu_lane1_reg_waddr_o),
+        .lane1_reg1_raddr_o(idu_lane1_reg1_raddr_o),
+        .lane1_reg2_raddr_o(idu_lane1_reg2_raddr_o),
+        .lane1_csr_we_o  (idu_lane1_csr_we_o),
+        .lane1_dec_imm_o (idu_lane1_dec_imm_o),
+        .lane1_dec_info_bus_o(idu_lane1_dec_info_bus_o),
+        .lane1_is_pred_branch_o(idu_lane1_is_pred_branch_o),
+        .lane1_is_pred_jalr_o(idu_lane1_is_pred_jalr_o),
+        .lane1_pred_target_o(idu_lane1_pred_target_o),
+        .lane1_inst_valid_o(idu_lane1_inst_valid_o),
+        .lane1_illegal_inst_o(idu_lane1_illegal_inst_o),
+        .lane1_inst_o    (idu_lane1_inst_o),
+        .lane1_rs1_re_o  (idu_lane1_rs1_re_o),
+        .lane1_rs2_re_o  (idu_lane1_rs2_re_o),
+        .lane1_ex_info_bus_o(idu_lane1_ex_info_bus_o),
         .irs_stall_flag_o(idu_irs_stall_flag_o)
     );
 
@@ -503,6 +636,25 @@ module core_top (
         .csr_we_i   (idu_csr_we_o),
 
         .ex_info_bus_i(idu_ex_info_bus_o),  // 连接IDU ex_info_bus到dispatch
+        .lane1_inst_valid_i(idu_lane1_inst_valid_o),
+        .lane1_illegal_inst_i(idu_lane1_illegal_inst_o),
+	        .lane1_dec_info_bus_i(idu_lane1_dec_info_bus_o),
+	        .lane1_dec_imm_i(idu_lane1_dec_imm_o),
+	        .lane1_dec_pc_i(idu_lane1_inst_addr_o),
+	        .lane1_inst_len_2_i(idu_lane1_inst_len_2_o),
+	        .lane1_inst_i(idu_lane1_inst_o),
+        .lane1_rs1_rdata_i(regs_lane1_rdata1_o),
+        .lane1_rs2_rdata_i(regs_lane1_rdata2_o),
+        .lane1_reg_waddr_i(idu_lane1_reg_waddr_o),
+        .lane1_reg1_raddr_i(idu_lane1_reg1_raddr_o),
+        .lane1_reg2_raddr_i(idu_lane1_reg2_raddr_o),
+        .lane1_reg_we_i(idu_lane1_reg_we_o),
+        .lane1_rs1_re_i(idu_lane1_rs1_re_o),
+	        .lane1_rs2_re_i(idu_lane1_rs2_re_o),
+	        .lane1_ex_info_bus_i(idu_lane1_ex_info_bus_o),
+	        .lane1_is_pred_branch_i(idu_lane1_is_pred_branch_o),
+	        .lane1_is_pred_jalr_i(idu_lane1_is_pred_jalr_o),
+	        .lane1_pred_target_i(idu_lane1_pred_target_o),
 
         // CLINT中断断言 - 用于HDU回滚弹出
         .int_assert_i(clint_int_assert_i),
@@ -510,15 +662,23 @@ module core_top (
         // 写回阶段提交信号
         .commit_valid_i(wbu_commit_valid_o),
         .commit_id_i   (wbu_commit_id_o),
+        .commit2_valid_i(wbu_commit2_valid_o),
+        .commit2_id_i   (wbu_commit2_id_o),
         .commit_reg_we_i(wbu_reg_we_o),
         .commit_reg_waddr_i(wbu_reg_waddr_o),
         .commit_reg_wdata_i(wbu_reg_wdata_o),
+        .commit2_reg_we_i(wbu_reg2_we_o),
+        .commit2_reg_wdata_i(wbu_reg2_wdata_o),
 
         // EXU-local bypass release tags; operand data stays out of dispatch.
         .exu_alu_bypass_valid_i(exu_alu_bypass_valid),
         .exu_alu_bypass_commit_id_i(exu_alu_commit_id_o),
         .exu_alu_bypass_bank_i(exu_alu_bypass_bank_o),
         .exu_alu_bypass_data_i(exu_alu_reg_wdata_o),
+        .exu_alu1_bypass_valid_i(exu_alu1_reg_we_o),
+        .exu_alu1_bypass_commit_id_i(exu_alu1_commit_id_o),
+        .exu_alu1_bypass_bank_i(exu_alu1_bypass_bank_o),
+        .exu_alu1_bypass_data_i(exu_alu1_reg_wdata_o),
         .exu_lsu_bypass_valid_i(exu_lsu_reg_we_o),
         .exu_lsu_bypass_commit_id_i(exu_lsu_commit_id_o),
         .exu_lsu_bypass_bank_i(exu_lsu_bypass_bank_o),
@@ -533,6 +693,64 @@ module core_top (
         .wb_alloc_valid_o     (dispatch_wb_alloc_valid_o),
         .wb_alloc_waddr_o     (dispatch_wb_alloc_waddr_o),
         .wb_alloc_commit_id_o (dispatch_wb_alloc_commit_id_o),
+        .wb_alloc2_valid_o    (dispatch_wb_alloc2_valid_o),
+        .wb_alloc2_waddr_o    (dispatch_wb_alloc2_waddr_o),
+        .wb_alloc2_commit_id_o(dispatch_wb_alloc2_commit_id_o),
+        .lane1_accept_o       (dispatch_lane1_accept_o),
+	        .lane1_req_alu_o      (dispatch_lane1_req_alu),
+	        .lane1_alu_op1_o      (dispatch_lane1_alu_op1),
+	        .lane1_alu_op2_o      (dispatch_lane1_alu_op2),
+	        .lane1_alu_op_info_o  (dispatch_lane1_alu_op_info),
+	        .lane1_req_bjp_o      (dispatch_lane1_req_bjp),
+	        .lane1_bjp_op_jal_o   (dispatch_lane1_bjp_op_jal),
+	        .lane1_bjp_op_beq_o   (dispatch_lane1_bjp_op_beq),
+	        .lane1_bjp_op_bne_o   (dispatch_lane1_bjp_op_bne),
+	        .lane1_bjp_op_blt_o   (dispatch_lane1_bjp_op_blt),
+	        .lane1_bjp_op_bltu_o  (dispatch_lane1_bjp_op_bltu),
+	        .lane1_bjp_op_bge_o   (dispatch_lane1_bjp_op_bge),
+	        .lane1_bjp_op_bgeu_o  (dispatch_lane1_bjp_op_bgeu),
+	        .lane1_bjp_op_jalr_o  (dispatch_lane1_bjp_op_jalr),
+	        .lane1_bjp_adder_result_o(dispatch_lane1_bjp_adder_result),
+	        .lane1_is_pred_branch_o(dispatch_lane1_is_pred_branch),
+	        .lane1_is_pred_jalr_o (dispatch_lane1_is_pred_jalr),
+	        .lane1_pred_target_o  (dispatch_lane1_pred_target),
+	        .lane1_bjp_pc_o       (dispatch_lane1_bjp_pc),
+	        .lane1_bjp_imm_o      (dispatch_lane1_bjp_imm),
+	        .lane1_bjp_inst_len_2_o(dispatch_lane1_bjp_inst_len_2),
+	        .lane1_req_mul_o      (dispatch_lane1_req_mul),
+        .lane1_mul_op_mul_o   (dispatch_lane1_mul_op_mul),
+        .lane1_mul_op_mulh_o  (dispatch_lane1_mul_op_mulh),
+        .lane1_mul_op_mulhsu_o(dispatch_lane1_mul_op_mulhsu),
+        .lane1_mul_op_mulhu_o (dispatch_lane1_mul_op_mulhu),
+        .lane1_mul_op1_o      (dispatch_lane1_mul_op1),
+        .lane1_mul_op2_o      (dispatch_lane1_mul_op2),
+        .lane1_req_mem_o      (dispatch_lane1_req_mem),
+        .lane1_mem_op_lb_o    (dispatch_lane1_mem_op_lb),
+        .lane1_mem_op_lh_o    (dispatch_lane1_mem_op_lh),
+        .lane1_mem_op_lw_o    (dispatch_lane1_mem_op_lw),
+        .lane1_mem_op_lbu_o   (dispatch_lane1_mem_op_lbu),
+        .lane1_mem_op_lhu_o   (dispatch_lane1_mem_op_lhu),
+        .lane1_mem_op_lwu_o   (dispatch_lane1_mem_op_lwu),
+        .lane1_mem_op_ld_o    (dispatch_lane1_mem_op_ld),
+        .lane1_mem_op_load_o  (dispatch_lane1_mem_op_load),
+        .lane1_mem_op_store_o (dispatch_lane1_mem_op_store),
+        .lane1_mem_op_sb_o    (dispatch_lane1_mem_op_sb),
+        .lane1_mem_op_sh_o    (dispatch_lane1_mem_op_sh),
+        .lane1_mem_op_sw_o    (dispatch_lane1_mem_op_sw),
+        .lane1_mem_op_sd_o    (dispatch_lane1_mem_op_sd),
+        .lane1_mem_addr_o     (dispatch_lane1_mem_addr),
+        .lane1_mem_wdata_o    (dispatch_lane1_mem_wdata),
+        .lane1_mem_wmask_o    (dispatch_lane1_mem_wmask),
+        .lane1_mem_misaligned_load_o(dispatch_lane1_mem_misaligned_load),
+        .lane1_mem_misaligned_store_o(dispatch_lane1_mem_misaligned_store),
+        .lane1_reg_we_o       (dispatch_lane1_reg_we),
+        .lane1_reg_waddr_o    (dispatch_lane1_reg_waddr),
+        .lane1_commit_id_o    (dispatch_lane1_commit_id),
+        .lane1_alu_result_bank_o(dispatch_lane1_alu_result_bank),
+        .lane1_bypass_src_op1_o(dispatch_lane1_bypass_src_op1),
+        .lane1_bypass_src_op2_o(dispatch_lane1_bypass_src_op2),
+        .lane1_bypass_bank_op1_o(dispatch_lane1_bypass_bank_op1),
+        .lane1_bypass_bank_op2_o(dispatch_lane1_bypass_bank_op2),
 
         .pipe_inst_valid_o(dispatch_inst_valid_o),
 
@@ -667,7 +885,62 @@ module core_top (
         .bypass_src_op2_i(dispatch_bypass_src_op2),
         .bypass_bank_op1_i(dispatch_bypass_bank_op1),
         .bypass_bank_op2_i(dispatch_bypass_bank_op2),
+        .lane1_bypass_src_op1_i(dispatch_lane1_bypass_src_op1),
+        .lane1_bypass_src_op2_i(dispatch_lane1_bypass_src_op2),
+        .lane1_bypass_bank_op1_i(dispatch_lane1_bypass_bank_op1),
+        .lane1_bypass_bank_op2_i(dispatch_lane1_bypass_bank_op2),
         .alu_result_bank_i(dispatch_alu_result_bank),
+        .lane1_req_alu_i(dispatch_lane1_req_alu),
+        .lane1_alu_op1_i(dispatch_lane1_alu_op1),
+        .lane1_alu_op2_i(dispatch_lane1_alu_op2),
+	        .lane1_alu_op_info_i(dispatch_lane1_alu_op_info),
+	        .lane1_alu_result_bank_i(dispatch_lane1_alu_result_bank),
+	        .lane1_req_bjp_i(dispatch_lane1_req_bjp),
+	        .lane1_bjp_op_jal_i(dispatch_lane1_bjp_op_jal),
+	        .lane1_bjp_op_beq_i(dispatch_lane1_bjp_op_beq),
+	        .lane1_bjp_op_bne_i(dispatch_lane1_bjp_op_bne),
+	        .lane1_bjp_op_blt_i(dispatch_lane1_bjp_op_blt),
+	        .lane1_bjp_op_bltu_i(dispatch_lane1_bjp_op_bltu),
+	        .lane1_bjp_op_bge_i(dispatch_lane1_bjp_op_bge),
+	        .lane1_bjp_op_bgeu_i(dispatch_lane1_bjp_op_bgeu),
+	        .lane1_bjp_op_jalr_i(dispatch_lane1_bjp_op_jalr),
+	        .lane1_bjp_adder_result_i(dispatch_lane1_bjp_adder_result),
+	        .lane1_is_pred_branch_i(dispatch_lane1_is_pred_branch),
+	        .lane1_is_pred_jalr_i(dispatch_lane1_is_pred_jalr),
+	        .lane1_pred_target_i(dispatch_lane1_pred_target),
+	        .lane1_bjp_pc_i(dispatch_lane1_bjp_pc),
+	        .lane1_bjp_imm_i(dispatch_lane1_bjp_imm),
+	        .lane1_bjp_inst_len_2_i(dispatch_lane1_bjp_inst_len_2),
+	        .lane1_req_mul_i(dispatch_lane1_req_mul),
+        .lane1_mul_op_mul_i(dispatch_lane1_mul_op_mul),
+        .lane1_mul_op_mulh_i(dispatch_lane1_mul_op_mulh),
+        .lane1_mul_op_mulhsu_i(dispatch_lane1_mul_op_mulhsu),
+        .lane1_mul_op_mulhu_i(dispatch_lane1_mul_op_mulhu),
+        .lane1_mul_op1_i(dispatch_lane1_mul_op1),
+        .lane1_mul_op2_i(dispatch_lane1_mul_op2),
+        .lane1_req_mem_i(dispatch_lane1_req_mem),
+        .lane1_mem_op_lb_i(dispatch_lane1_mem_op_lb),
+        .lane1_mem_op_lh_i(dispatch_lane1_mem_op_lh),
+        .lane1_mem_op_lw_i(dispatch_lane1_mem_op_lw),
+        .lane1_mem_op_lbu_i(dispatch_lane1_mem_op_lbu),
+        .lane1_mem_op_lhu_i(dispatch_lane1_mem_op_lhu),
+        .lane1_mem_op_lwu_i(dispatch_lane1_mem_op_lwu),
+        .lane1_mem_op_ld_i(dispatch_lane1_mem_op_ld),
+        .lane1_mem_op_load_i(dispatch_lane1_mem_op_load),
+        .lane1_mem_op_store_i(dispatch_lane1_mem_op_store),
+        .lane1_mem_op_sb_i(dispatch_lane1_mem_op_sb),
+        .lane1_mem_op_sh_i(dispatch_lane1_mem_op_sh),
+        .lane1_mem_op_sw_i(dispatch_lane1_mem_op_sw),
+        .lane1_mem_op_sd_i(dispatch_lane1_mem_op_sd),
+        .lane1_mem_addr_i(dispatch_lane1_mem_addr),
+        .lane1_mem_wdata_i(dispatch_lane1_mem_wdata),
+        .lane1_mem_wmask_i(dispatch_lane1_mem_wmask),
+        .lane1_mem_misaligned_load_i(dispatch_lane1_mem_misaligned_load),
+        .lane1_mem_misaligned_store_i(dispatch_lane1_mem_misaligned_store),
+        .lane1_reg_we_i(dispatch_lane1_reg_we),
+        .lane1_reg_waddr_i(dispatch_lane1_reg_waddr),
+        .lane1_commit_id_i(dispatch_lane1_commit_id),
+        .lane1_alu_wb_ready_i(wbu_alu1_ready_o),
 
         .req_bjp_i            (dispatch_req_bjp),
         .bjp_op_jal_i         (dispatch_bjp_op_jal),
@@ -741,6 +1014,10 @@ module core_top (
         .alu_reg_we_o   (exu_alu_reg_we_o),
         .alu_reg_waddr_o(exu_alu_reg_waddr_o),
         .alu_commit_id_o(exu_alu_commit_id_o),
+        .alu1_reg_wdata_o(exu_alu1_reg_wdata_o),
+        .alu1_reg_we_o   (exu_alu1_reg_we_o),
+        .alu1_reg_waddr_o(exu_alu1_reg_waddr_o),
+        .alu1_commit_id_o(exu_alu1_commit_id_o),
 
         // MUL/DIV结果输出
         .mul_reg_wdata_o(exu_mul_reg_wdata_o),
@@ -758,6 +1035,7 @@ module core_top (
         .lsu_reg_waddr_o(exu_lsu_reg_waddr_o),
         .lsu_commit_id_o(exu_lsu_commit_id_o),
         .alu_bypass_bank_o(exu_alu_bypass_bank_o),
+        .alu1_bypass_bank_o(exu_alu1_bypass_bank_o),
         .lsu_bypass_bank_o(exu_lsu_bypass_bank_o),
         .mul_bypass_valid_o(exu_mul_bypass_valid_o),
         .mul_bypass_commit_id_o(),
@@ -826,12 +1104,20 @@ module core_top (
         .alloc_valid_i    (dispatch_wb_alloc_valid_o),
         .alloc_waddr_i    (dispatch_wb_alloc_waddr_o),
         .alloc_commit_id_i(dispatch_wb_alloc_commit_id_o),
+        .alloc2_valid_i   (dispatch_wb_alloc2_valid_o),
+        .alloc2_waddr_i   (dispatch_wb_alloc2_waddr_o),
+        .alloc2_commit_id_i(dispatch_wb_alloc2_commit_id_o),
 
         .alu_reg_wdata_i(exu_alu_reg_wdata_o),
         .alu_reg_we_i   (exu_alu_reg_we_o),
         .alu_reg_waddr_i(exu_alu_reg_waddr_o),
         .alu_commit_id_i(exu_alu_commit_id_o),  // 连接ALU commit_id
         .alu_ready_o    (wbu_alu_ready_o),
+        .alu1_reg_wdata_i(exu_alu1_reg_wdata_o),
+        .alu1_reg_we_i   (exu_alu1_reg_we_o),
+        .alu1_reg_waddr_i(exu_alu1_reg_waddr_o),
+        .alu1_commit_id_i(exu_alu1_commit_id_o),
+        .alu1_ready_o    (wbu_alu1_ready_o),
 
         // MUL和DIV结果输入
         .mul_reg_wdata_i(exu_mul_reg_wdata_o),
@@ -864,10 +1150,15 @@ module core_top (
         // 长指令完成输出
         .commit_valid_o(wbu_commit_valid_o),
         .commit_id_o   (wbu_commit_id_o),
+        .commit2_valid_o(wbu_commit2_valid_o),
+        .commit2_id_o   (wbu_commit2_id_o),
 
         .reg_wdata_o(wbu_reg_wdata_o),
         .reg_we_o   (wbu_reg_we_o),
         .reg_waddr_o(wbu_reg_waddr_o),
+        .reg2_wdata_o(wbu_reg2_wdata_o),
+        .reg2_we_o   (wbu_reg2_we_o),
+        .reg2_waddr_o(wbu_reg2_waddr_o),
 
         .csr_wdata_o(wbu_csr_wdata_o),
         .csr_we_o   (wbu_csr_we_o),

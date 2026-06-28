@@ -97,19 +97,41 @@
 `define DTCM_INIT_FILE "main_dtcm.mem" // ITCM初始化文件路径
 
 // 总线宽度定义
-`define BUS_DATA_WIDTH `XLEN
+// Keep the datapath XLEN independent from the local SRAM/AXI beat width. The
+// OoO-lite dual-issue path needs one 64-bit instruction beat for two RV32
+// instructions while the integer register datapath remains RV32/RV64.
+`ifndef BUS_DATA_WIDTH
+`define BUS_DATA_WIDTH 64
+`endif
 `define BUS_ADDR_WIDTH `ALKAID_ADDR_WIDTH
 `define BUS_ID_WIDTH 2
 
 `define INST_DATA_WIDTH 32
 `define INST_ADDR_WIDTH `ALKAID_ADDR_WIDTH
+`ifndef FETCH_WIDTH
+`define FETCH_WIDTH 2
+`endif
 
 // 寄存器配置
 `define REG_ADDR_WIDTH 5
 `define REG_DATA_WIDTH `XLEN
 `define DOUBLE_REG_WIDTH 64
 `define REG_NUM 32
-`define COMMIT_ID_WIDTH 2
+`ifndef COMMIT_ID_WIDTH
+`define COMMIT_ID_WIDTH 3
+`endif
+`ifndef OOO_RS_DEPTH
+`define OOO_RS_DEPTH 8
+`endif
+`ifndef OOO_CQ_DEPTH
+`define OOO_CQ_DEPTH 16
+`endif
+`ifndef ENABLE_DISPATCH_WAIT3
+`define ENABLE_DISPATCH_WAIT3 1
+`endif
+`ifndef ENABLE_DISPATCH_WAIT4
+`define ENABLE_DISPATCH_WAIT4 1
+`endif
 
 // APB外设地址空间定义（顺序：Timer, SPI, I2C0, I2C1, UART0, UART1, GPIO0, GPIO1）
 `define APB_DEV7_ADDR_LOW  20'h00000 // Timer

@@ -66,7 +66,8 @@ module ctrl (
     assign jump_flag_o                      = jump_flag_i & ~none_data_hazard_stall;
 
     // 更新暂停标志输出，区分stall和flush
-    assign stall_flag_o[`CU_STALL_IF]       = stall_flag_irs_i;
+    assign stall_flag_o[`CU_STALL_IF]       = stall_flag_irs_i | stall_flag_ex_i |
+                                              (stall_flag_hdu_i & ~jump_flag_i);
     assign stall_flag_o[`CU_STALL_ID]       = stall_flag_ex_i | (stall_flag_hdu_i & ~jump_flag_i);
     assign stall_flag_o[`CU_FLUSH]          = jump_flag_o | flush_flag_clint_i;
     assign stall_flag_o[`CU_STALL_DISPATCH] = stall_flag_ex_i;

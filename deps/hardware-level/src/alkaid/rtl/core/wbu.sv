@@ -33,6 +33,9 @@ module wbu (
     input wire                        alloc_valid_i,
     input wire [ `REG_ADDR_WIDTH-1:0] alloc_waddr_i,
     input wire [`COMMIT_ID_WIDTH-1:0] alloc_commit_id_i,
+    input wire                        alloc2_valid_i,
+    input wire [ `REG_ADDR_WIDTH-1:0] alloc2_waddr_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] alloc2_commit_id_i,
 
     // 来自EXU的ALU数据
     input  wire [ `REG_DATA_WIDTH-1:0] alu_reg_wdata_i,
@@ -40,6 +43,13 @@ module wbu (
     input  wire [ `REG_ADDR_WIDTH-1:0] alu_reg_waddr_i,
     input  wire [`COMMIT_ID_WIDTH-1:0] alu_commit_id_i,  // ALU指令ID
     output wire                        alu_ready_o,      // ALU握手信号
+
+    // 来自第二ALU lane的数据
+    input  wire [ `REG_DATA_WIDTH-1:0] alu1_reg_wdata_i,
+    input  wire                        alu1_reg_we_i,
+    input  wire [ `REG_ADDR_WIDTH-1:0] alu1_reg_waddr_i,
+    input  wire [`COMMIT_ID_WIDTH-1:0] alu1_commit_id_i,
+    output wire                        alu1_ready_o,
 
     // 来自EXU的乘法数据
     input  wire [ `REG_DATA_WIDTH-1:0] mul_reg_wdata_i,
@@ -76,11 +86,16 @@ module wbu (
     // 长指令完成信号（对接hazard_detection）
     output wire                        commit_valid_o,  // 指令完成有效信号
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,     // 完成指令ID
+    output wire                        commit2_valid_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] commit2_id_o,
 
     // 寄存器写回接口
     output wire [`REG_DATA_WIDTH-1:0] reg_wdata_o,
     output wire                       reg_we_o,
     output wire [`REG_ADDR_WIDTH-1:0] reg_waddr_o,
+    output wire [`REG_DATA_WIDTH-1:0] reg2_wdata_o,
+    output wire                       reg2_we_o,
+    output wire [`REG_ADDR_WIDTH-1:0] reg2_waddr_o,
 
     // CSR寄存器写回接口
     output wire [`REG_DATA_WIDTH-1:0] csr_wdata_o,
@@ -91,6 +106,7 @@ module wbu (
     // === 使用FIFO模块实例化各种缓冲区 ===
     localparam int unsigned MUL_FIFO_DEPTH = 1;
     localparam int unsigned ALU_FIFO_DEPTH = 2;
+    localparam int unsigned ALU1_FIFO_DEPTH = 2;
     localparam int unsigned WB_SLOT_COUNT = (1 << `COMMIT_ID_WIDTH);
 
     // MUL FIFO
@@ -139,15 +155,36 @@ module wbu (
         .count()
     );
 
+    wire [`REG_DATA_WIDTH-1:0] alu1_fifo_wdata;
+    wire [`REG_ADDR_WIDTH-1:0] alu1_fifo_waddr;
+    wire [`COMMIT_ID_WIDTH-1:0] alu1_fifo_commit_id;
+    wire alu1_fifo_push, alu1_fifo_pop;
+    wire alu1_fifo_full, alu1_fifo_empty;
+
+    reg_wb_fifo #(.FIFO_DEPTH(ALU1_FIFO_DEPTH)) alu1_fifo_inst (
+        .clk(clk),
+        .rst_n(rst_n),
+        .wdata_i(alu1_reg_wdata_i),
+        .waddr_i(alu1_reg_waddr_i),
+        .commit_id_i(alu1_commit_id_i),
+        .push(alu1_fifo_push),
+        .pop(alu1_fifo_pop),
+        .wdata_o(alu1_fifo_wdata),
+        .waddr_o(alu1_fifo_waddr),
+        .commit_id_o(alu1_fifo_commit_id),
+        .full(alu1_fifo_full),
+        .empty(alu1_fifo_empty),
+        .count()
+    );
+
     // === 冲突判断 ===
-    // 优先级: lsu > FIFO输出(mul > div > csr > alu) > 普通输入(mul > div > csr > alu)
+    // 优先级: lsu > FIFO输出(mul > alu > alu1) > 普通输入(alu > alu1 > mul > div > csr)
     wire lsu_active = lsu_reg_we_i;
     wire mul_active = mul_reg_we_i;
     wire div_active = div_reg_we_i;
     wire csr_reg_active = csr_reg_we_i;
     wire alu_active = alu_reg_we_i;
-
-    wire any_fifo_valid = !mul_fifo_empty || !alu_fifo_empty;
+    wire alu1_active = alu1_reg_we_i;
 
     reg [WB_SLOT_COUNT-1:0] wb_slot_valid;
     reg [WB_SLOT_COUNT-1:0] wb_slot_latest;
@@ -156,29 +193,76 @@ module wbu (
     // === ready信号修改为FIFO未满 ===
     assign mul_ready_o = !mul_fifo_full;
     assign alu_ready_o = !alu_fifo_full;
+    assign alu1_ready_o = !alu1_fifo_full;
 
-    // === 写回仲裁，lsu始终最高优先，FIFO输出仅在lsu无写回时有效 ===
-    wire mul_fifo_en = !mul_fifo_empty && !lsu_active;
-    wire alu_fifo_en = !alu_fifo_empty && !lsu_active && mul_fifo_empty;
+    // === 两路固定优先级写回仲裁 ===
+    wire lsu_sel0 = lsu_active;
+    wire mul_fifo_sel0 = !lsu_sel0 && !mul_fifo_empty;
+    wire alu_fifo_sel0 = !lsu_sel0 && !mul_fifo_sel0 && !alu_fifo_empty;
+    wire alu1_fifo_sel0 = !lsu_sel0 && !mul_fifo_sel0 && !alu_fifo_sel0 &&
+                          !alu1_fifo_empty;
+    wire alu_sel0 = !lsu_sel0 && !mul_fifo_sel0 && !alu_fifo_sel0 &&
+                    !alu1_fifo_sel0 && alu_active;
+    wire alu1_sel0 = !lsu_sel0 && !mul_fifo_sel0 && !alu_fifo_sel0 &&
+                     !alu1_fifo_sel0 && !alu_sel0 && alu1_active;
+    wire mul_sel0 = !lsu_sel0 && !mul_fifo_sel0 && !alu_fifo_sel0 &&
+                    !alu1_fifo_sel0 && !alu_sel0 && !alu1_sel0 && mul_active;
+    wire div_sel0 = !lsu_sel0 && !mul_fifo_sel0 && !alu_fifo_sel0 &&
+                    !alu1_fifo_sel0 && !alu_sel0 && !alu1_sel0 &&
+                    !mul_sel0 && div_active;
+    wire csr_sel0 = !lsu_sel0 && !mul_fifo_sel0 && !alu_fifo_sel0 &&
+                    !alu1_fifo_sel0 && !alu_sel0 && !alu1_sel0 &&
+                    !mul_sel0 && !div_sel0 && csr_reg_active;
 
-    // 普通同周期输入里优先保 ALU。当前只有 MUL/ALU 写回 FIFO，DIV/CSR
-    // 只在本拍仲裁可接收时 ready；LSU 和已有 FIFO 仍保持最高优先级。
-    wire alu_en = alu_active && !lsu_active && !any_fifo_valid;
-    wire mul_en = mul_active && !lsu_active && !any_fifo_valid && !alu_active;
-    wire div_en = div_active && !lsu_active && !any_fifo_valid &&
-                  !alu_active && !mul_active;
-    wire csr_en = csr_reg_active && !lsu_active && !any_fifo_valid &&
-                  !alu_active && !mul_active && !div_active;
+    wire lane0_valid = lsu_sel0 || mul_fifo_sel0 || alu_fifo_sel0 ||
+                       alu1_fifo_sel0 || alu_sel0 || alu1_sel0 ||
+                       mul_sel0 || div_sel0 || csr_sel0;
+
+    wire mul_fifo_sel1 = lane0_valid && !mul_fifo_sel0 && !mul_fifo_empty;
+    wire alu_fifo_sel1 = lane0_valid && !alu_fifo_sel0 && !mul_fifo_sel1 &&
+                         !alu_fifo_empty;
+    wire alu1_fifo_sel1 = lane0_valid && !alu1_fifo_sel0 && !mul_fifo_sel1 &&
+                          !alu_fifo_sel1 && !alu1_fifo_empty;
+    wire alu_sel1 = lane0_valid && !alu_sel0 && !mul_fifo_sel1 &&
+                    !alu_fifo_sel1 && !alu1_fifo_sel1 && alu_active;
+    wire alu1_sel1 = lane0_valid && !alu1_sel0 && !mul_fifo_sel1 &&
+                     !alu_fifo_sel1 && !alu1_fifo_sel1 && !alu_sel1 &&
+                     alu1_active;
+    wire mul_sel1 = lane0_valid && !mul_sel0 && !mul_fifo_sel1 &&
+                    !alu_fifo_sel1 && !alu1_fifo_sel1 && !alu_sel1 &&
+                    !alu1_sel1 && mul_active;
+    wire div_sel1 = lane0_valid && !div_sel0 && !mul_fifo_sel1 &&
+                    !alu_fifo_sel1 && !alu1_fifo_sel1 && !alu_sel1 &&
+                    !alu1_sel1 && !mul_sel1 && div_active;
+    wire csr_sel1 = lane0_valid && !csr_sel0 && !mul_fifo_sel1 &&
+                    !alu_fifo_sel1 && !alu1_fifo_sel1 && !alu_sel1 &&
+                    !alu1_sel1 && !mul_sel1 && !div_sel1 && csr_reg_active;
+
+    wire lane1_valid = mul_fifo_sel1 || alu_fifo_sel1 || alu1_fifo_sel1 ||
+                       alu_sel1 || alu1_sel1 || mul_sel1 || div_sel1 ||
+                       csr_sel1;
+
+    wire mul_fifo_en = mul_fifo_sel0 || mul_fifo_sel1;
+    wire alu_fifo_en = alu_fifo_sel0 || alu_fifo_sel1;
+    wire alu1_fifo_en = alu1_fifo_sel0 || alu1_fifo_sel1;
+    wire alu_en = alu_sel0 || alu_sel1;
+    wire alu1_en = alu1_sel0 || alu1_sel1;
+    wire mul_en = mul_sel0 || mul_sel1;
+    wire div_en = div_sel0 || div_sel1;
+    wire csr_en = csr_sel0 || csr_sel1;
 
     assign div_ready_o = !div_active || div_en;
     assign csr_ready_o = !csr_reg_active || csr_en;
 
     // FIFO操作控制
-    assign mul_fifo_push = mul_active && mul_ready_o && (lsu_active || alu_active || any_fifo_valid);
+    assign mul_fifo_push = mul_active && mul_ready_o && !mul_en;
     assign mul_fifo_pop = mul_fifo_en;
 
-    assign alu_fifo_push = alu_active && alu_ready_o && (lsu_active || any_fifo_valid);
+    assign alu_fifo_push = alu_active && alu_ready_o && !alu_en;
     assign alu_fifo_pop = alu_fifo_en;
+
+    assign alu1_fifo_push = alu1_active && alu1_ready_o && !alu1_en;
+    assign alu1_fifo_pop = alu1_fifo_en;
 
     // === 写数据和地址多路选择器，全部与或逻辑 ===
     logic [`REG_DATA_WIDTH-1:0] reg_wdata_r;
@@ -187,6 +271,12 @@ module wbu (
     logic reg_we_r;
     logic commit_valid_sel;
     wire commit_valid_r;
+    logic [`REG_DATA_WIDTH-1:0] reg2_wdata_r;
+    logic [`REG_ADDR_WIDTH-1:0] reg2_waddr_r;
+    logic [`COMMIT_ID_WIDTH-1:0] commit2_id_r;
+    logic reg2_we_r;
+    logic commit2_valid_sel;
+    wire commit2_valid_r;
 
     always_comb begin
         reg_wdata_r = `ZeroWord;
@@ -195,43 +285,55 @@ module wbu (
         reg_we_r = 1'b0;
         commit_valid_sel = 1'b0;
 
-        if (lsu_active) begin
+        if (lsu_sel0) begin
             reg_wdata_r = lsu_reg_wdata_i;
             reg_waddr_r = lsu_reg_waddr_i;
             commit_id_r = lsu_commit_id_i;
             commit_valid_sel = 1'b1;
             reg_we_r = wb_slot_latest[lsu_commit_id_i];
-        end else if (mul_fifo_en) begin
+        end else if (mul_fifo_sel0) begin
             reg_wdata_r = mul_fifo_wdata;
             reg_waddr_r = mul_fifo_waddr;
             commit_id_r = mul_fifo_commit_id;
             commit_valid_sel = 1'b1;
             reg_we_r = wb_slot_latest[mul_fifo_commit_id];
-        end else if (alu_fifo_en) begin
+        end else if (alu_fifo_sel0) begin
             reg_wdata_r = alu_fifo_wdata;
             reg_waddr_r = alu_fifo_waddr;
             commit_id_r = alu_fifo_commit_id;
             commit_valid_sel = 1'b1;
             reg_we_r = wb_slot_latest[alu_fifo_commit_id];
-        end else if (mul_en) begin
-            reg_wdata_r = mul_reg_wdata_i;
-            reg_waddr_r = mul_reg_waddr_i;
-            commit_id_r = mul_commit_id_i;
+        end else if (alu1_fifo_sel0) begin
+            reg_wdata_r = alu1_fifo_wdata;
+            reg_waddr_r = alu1_fifo_waddr;
+            commit_id_r = alu1_fifo_commit_id;
             commit_valid_sel = 1'b1;
-            reg_we_r = wb_slot_latest[mul_commit_id_i];
-        end else if (div_en) begin
-            reg_wdata_r = div_reg_wdata_i;
-            reg_waddr_r = div_reg_waddr_i;
-            commit_id_r = div_commit_id_i;
-            commit_valid_sel = 1'b1;
-            reg_we_r = wb_slot_latest[div_commit_id_i];
-        end else if (alu_en) begin
+            reg_we_r = wb_slot_latest[alu1_fifo_commit_id];
+        end else if (alu_sel0) begin
             reg_wdata_r = alu_reg_wdata_i;
             reg_waddr_r = alu_reg_waddr_i;
             commit_id_r = alu_commit_id_i;
             commit_valid_sel = 1'b1;
             reg_we_r = wb_slot_latest[alu_commit_id_i];
-        end else if (csr_en) begin
+        end else if (alu1_sel0) begin
+            reg_wdata_r = alu1_reg_wdata_i;
+            reg_waddr_r = alu1_reg_waddr_i;
+            commit_id_r = alu1_commit_id_i;
+            commit_valid_sel = 1'b1;
+            reg_we_r = wb_slot_latest[alu1_commit_id_i];
+        end else if (mul_sel0) begin
+            reg_wdata_r = mul_reg_wdata_i;
+            reg_waddr_r = mul_reg_waddr_i;
+            commit_id_r = mul_commit_id_i;
+            commit_valid_sel = 1'b1;
+            reg_we_r = wb_slot_latest[mul_commit_id_i];
+        end else if (div_sel0) begin
+            reg_wdata_r = div_reg_wdata_i;
+            reg_waddr_r = div_reg_waddr_i;
+            commit_id_r = div_commit_id_i;
+            commit_valid_sel = 1'b1;
+            reg_we_r = wb_slot_latest[div_commit_id_i];
+        end else if (csr_sel0) begin
             reg_wdata_r = csr_reg_wdata_i;
             reg_waddr_r = csr_reg_waddr_i;
             commit_id_r = csr_commit_id_i;
@@ -240,7 +342,66 @@ module wbu (
         end
     end
 
+    always_comb begin
+        reg2_wdata_r = `ZeroWord;
+        reg2_waddr_r = {`REG_ADDR_WIDTH{1'b0}};
+        commit2_id_r = {`COMMIT_ID_WIDTH{1'b0}};
+        reg2_we_r = 1'b0;
+        commit2_valid_sel = 1'b0;
+
+        if (mul_fifo_sel1) begin
+            reg2_wdata_r = mul_fifo_wdata;
+            reg2_waddr_r = mul_fifo_waddr;
+            commit2_id_r = mul_fifo_commit_id;
+            commit2_valid_sel = 1'b1;
+            reg2_we_r = wb_slot_latest[mul_fifo_commit_id];
+        end else if (alu_fifo_sel1) begin
+            reg2_wdata_r = alu_fifo_wdata;
+            reg2_waddr_r = alu_fifo_waddr;
+            commit2_id_r = alu_fifo_commit_id;
+            commit2_valid_sel = 1'b1;
+            reg2_we_r = wb_slot_latest[alu_fifo_commit_id];
+        end else if (alu1_fifo_sel1) begin
+            reg2_wdata_r = alu1_fifo_wdata;
+            reg2_waddr_r = alu1_fifo_waddr;
+            commit2_id_r = alu1_fifo_commit_id;
+            commit2_valid_sel = 1'b1;
+            reg2_we_r = wb_slot_latest[alu1_fifo_commit_id];
+        end else if (alu_sel1) begin
+            reg2_wdata_r = alu_reg_wdata_i;
+            reg2_waddr_r = alu_reg_waddr_i;
+            commit2_id_r = alu_commit_id_i;
+            commit2_valid_sel = 1'b1;
+            reg2_we_r = wb_slot_latest[alu_commit_id_i];
+        end else if (alu1_sel1) begin
+            reg2_wdata_r = alu1_reg_wdata_i;
+            reg2_waddr_r = alu1_reg_waddr_i;
+            commit2_id_r = alu1_commit_id_i;
+            commit2_valid_sel = 1'b1;
+            reg2_we_r = wb_slot_latest[alu1_commit_id_i];
+        end else if (mul_sel1) begin
+            reg2_wdata_r = mul_reg_wdata_i;
+            reg2_waddr_r = mul_reg_waddr_i;
+            commit2_id_r = mul_commit_id_i;
+            commit2_valid_sel = 1'b1;
+            reg2_we_r = wb_slot_latest[mul_commit_id_i];
+        end else if (div_sel1) begin
+            reg2_wdata_r = div_reg_wdata_i;
+            reg2_waddr_r = div_reg_waddr_i;
+            commit2_id_r = div_commit_id_i;
+            commit2_valid_sel = 1'b1;
+            reg2_we_r = wb_slot_latest[div_commit_id_i];
+        end else if (csr_sel1) begin
+            reg2_wdata_r = csr_reg_wdata_i;
+            reg2_waddr_r = csr_reg_waddr_i;
+            commit2_id_r = csr_commit_id_i;
+            commit2_valid_sel = 1'b1;
+            reg2_we_r = wb_slot_latest[csr_commit_id_i];
+        end
+    end
+
     assign commit_valid_r = commit_valid_sel;
+    assign commit2_valid_r = commit2_valid_sel;
 
     integer wb_slot_i;
     always_ff @(posedge clk or negedge rst_n) begin
@@ -251,6 +412,10 @@ module wbu (
             if (commit_valid_r) begin
                 wb_slot_valid[commit_id_r] <= 1'b0;
                 wb_slot_latest[commit_id_r] <= 1'b0;
+            end
+            if (commit2_valid_r) begin
+                wb_slot_valid[commit2_id_r] <= 1'b0;
+                wb_slot_latest[commit2_id_r] <= 1'b0;
             end
 
             if (alloc_valid_i && (alloc_waddr_i != `ZeroReg)) begin
@@ -263,12 +428,26 @@ module wbu (
                 wb_slot_valid[alloc_commit_id_i] <= 1'b1;
                 wb_slot_latest[alloc_commit_id_i] <= 1'b1;
             end
+
+            if (alloc2_valid_i && (alloc2_waddr_i != `ZeroReg)) begin
+                for (wb_slot_i = 0; wb_slot_i < WB_SLOT_COUNT; wb_slot_i = wb_slot_i + 1) begin
+                    if (wb_slot_valid[wb_slot_i] &&
+                        (wb_slot_waddr[wb_slot_i] == alloc2_waddr_i)) begin
+                        wb_slot_latest[wb_slot_i] <= 1'b0;
+                    end
+                end
+                wb_slot_valid[alloc2_commit_id_i] <= 1'b1;
+                wb_slot_latest[alloc2_commit_id_i] <= 1'b1;
+            end
         end
     end
 
     always_ff @(posedge clk) begin
         if (alloc_valid_i && (alloc_waddr_i != `ZeroReg)) begin
             wb_slot_waddr[alloc_commit_id_i] <= alloc_waddr_i;
+        end
+        if (alloc2_valid_i && (alloc2_waddr_i != `ZeroReg)) begin
+            wb_slot_waddr[alloc2_commit_id_i] <= alloc2_waddr_i;
         end
     end
 
@@ -278,6 +457,11 @@ module wbu (
     reg [`COMMIT_ID_WIDTH-1:0] commit_id_ff;
     reg reg_we_ff;
     reg commit_valid_ff;
+    reg [`REG_DATA_WIDTH-1:0] reg2_wdata_ff;
+    reg [`REG_ADDR_WIDTH-1:0] reg2_waddr_ff;
+    reg [`COMMIT_ID_WIDTH-1:0] commit2_id_ff;
+    reg reg2_we_ff;
+    reg commit2_valid_ff;
 
     // csr输出打一拍
     reg csr_we_ff;
@@ -288,10 +472,14 @@ module wbu (
         if (!rst_n) begin
             reg_we_ff       <= 1'b0;
             commit_valid_ff <= 1'b0;
+            reg2_we_ff       <= 1'b0;
+            commit2_valid_ff <= 1'b0;
             csr_we_ff       <= 1'b0;
         end else begin
             reg_we_ff       <= reg_we_r;
             commit_valid_ff <= commit_valid_r;
+            reg2_we_ff       <= reg2_we_r;
+            commit2_valid_ff <= commit2_valid_r;
             csr_we_ff       <= csr_reg_active ? (csr_en && csr_we_i) : csr_we_i;
         end
     end
@@ -300,6 +488,9 @@ module wbu (
         reg_wdata_ff <= reg_wdata_r;
         reg_waddr_ff <= reg_waddr_r;
         commit_id_ff <= commit_id_r;
+        reg2_wdata_ff <= reg2_wdata_r;
+        reg2_waddr_ff <= reg2_waddr_r;
+        commit2_id_ff <= commit2_id_r;
         csr_wdata_ff <= csr_wdata_i;
         csr_waddr_ff <= csr_waddr_i;
     end
@@ -308,6 +499,9 @@ module wbu (
     assign reg_we_o      = reg_we_ff;
     assign reg_wdata_o   = reg_wdata_ff;
     assign reg_waddr_o   = reg_waddr_ff;
+    assign reg2_we_o     = reg2_we_ff;
+    assign reg2_wdata_o  = reg2_wdata_ff;
+    assign reg2_waddr_o  = reg2_waddr_ff;
 
     // CSR寄存器写回信号打一拍输出
     assign csr_we_o      = csr_we_ff;
@@ -317,5 +511,7 @@ module wbu (
     // 长指令完成信号（改为流水寄存器输出）
     assign commit_valid_o = commit_valid_ff;
     assign commit_id_o    = commit_id_ff;
+    assign commit2_valid_o = commit2_valid_ff;
+    assign commit2_id_o    = commit2_id_ff;
 
 endmodule

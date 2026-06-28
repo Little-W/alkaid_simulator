@@ -50,7 +50,13 @@ module ifu (
     output wire [`INST_DATA_WIDTH-1:0] inst_o,             // 指令内容
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,        // 指令地址
     output wire                        inst_len_2_o,
-    output wire                        read_resp_error_o,  // AXI读响应错误信号
+	    output wire [`INST_DATA_WIDTH-1:0] inst1_o,
+	    output wire [`INST_ADDR_WIDTH-1:0] inst1_addr_o,
+	    output wire                        inst1_valid_o,
+	    output wire                        inst1_is_pred_branch_o,
+	    output wire                        inst1_is_pred_jalr_o,
+	    output wire [`INST_ADDR_WIDTH-1:0] inst1_pred_target_o,
+	    output wire                        read_resp_error_o,  // AXI读响应错误信号
     output wire                        is_pred_branch_o,   // 添加预测分支指令标志输出
     output wire                        is_pred_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
@@ -72,26 +78,47 @@ module ifu (
     wire [`INST_ADDR_WIDTH-1:0] pc;  // 内部PC信号
     wire [`INST_DATA_WIDTH-1:0] inst_data;  // 从AXI读取的指令数据
     wire [`INST_ADDR_WIDTH-1:0] inst_addr;  // 从AXI读取的指令地址
+    wire [`INST_DATA_WIDTH-1:0] inst1_data;
+    wire [`INST_ADDR_WIDTH-1:0] inst1_addr;
+    wire inst1_valid;
     wire inst_valid;  // 指令有效信号
     wire [`INST_DATA_WIDTH-1:0] pred_inst_data;
     wire [`INST_ADDR_WIDTH-1:0] pred_inst_addr;
     wire                        pred_inst_len_2;
     wire                        pred_inst_valid;
+    wire [`INST_DATA_WIDTH-1:0] pred_inst1_data;
+    wire [`INST_ADDR_WIDTH-1:0] pred_inst1_addr;
+    wire                        pred_inst1_valid;
     wire                        c_stream_fetch_stall;
 
     // 分支预测相关信号
-    wire branch_taken;  // 分支预测结果：是否跳转
-    wire [`INST_ADDR_WIDTH-1:0] branch_addr;  // 预测的分支目标地址
-    wire is_pred_branch;  // 当前指令是否为预测分支指令
-    wire is_pred_branch_r;  // 预测分支信号寄存后
-    wire is_pred_jalr;
-    wire is_pred_jalr_r;
-    wire [`INST_ADDR_WIDTH-1:0] pred_target;
-    wire [`INST_ADDR_WIDTH-1:0] pred_target_r;
+	    wire branch_taken;  // 分支预测结果：是否跳转
+	    wire [`INST_ADDR_WIDTH-1:0] branch_addr;  // 预测的分支目标地址
+	    wire lane0_branch_taken;
+	    wire [`INST_ADDR_WIDTH-1:0] lane0_branch_addr;
+	    wire lane1_branch_taken;
+	    wire [`INST_ADDR_WIDTH-1:0] lane1_branch_addr;
+	    wire is_pred_branch;  // 当前指令是否为预测分支指令
+	    wire is_pred_branch_r;  // 预测分支信号寄存后
+	    wire is_pred_jalr;
+	    wire is_pred_jalr_r;
+	    wire [`INST_ADDR_WIDTH-1:0] pred_target;
+	    wire [`INST_ADDR_WIDTH-1:0] pred_target_r;
+	    wire inst1_is_pred_branch;
+	    wire inst1_is_pred_branch_r;
+	    wire inst1_is_pred_jalr;
+	    wire inst1_is_pred_jalr_r;
+	    wire [`INST_ADDR_WIDTH-1:0] inst1_pred_target;
+	    wire [`INST_ADDR_WIDTH-1:0] inst1_pred_target_r;
 
-    // 合并跳转信号和地址
-    wire jump_flag = jump_flag_i | branch_taken;  // 跳转标志
-    wire [`INST_ADDR_WIDTH-1:0] jump_addr = jump_flag_i ? jump_addr_i : branch_addr;  // 跳转地址
+	    wire lane1_predict_valid =
+	        pred_inst1_valid && !lane0_branch_taken && !is_pred_jalr;
+	    assign branch_taken = lane0_branch_taken | lane1_branch_taken;
+	    assign branch_addr = lane0_branch_taken ? lane0_branch_addr : lane1_branch_addr;
+
+	    // 合并跳转信号和地址
+	    wire jump_flag = jump_flag_i | branch_taken;  // 跳转标志
+	    wire [`INST_ADDR_WIDTH-1:0] jump_addr = jump_flag_i ? jump_addr_i : branch_addr;  // 跳转地址
 
     wire pc_misaligned;  // PC非对齐信号
 
@@ -102,8 +129,27 @@ module ifu (
     wire stall_predict = stall_if | pc_misaligned;
     wire stall_pc = stall_fetch || axi_pc_stall;  // PC暂停信号
     wire fast_redirect_fire;
-    // 实例化静态分支预测单元
-    sbpu u_sbpu (
+    reg redirect_pending;
+    reg [`INST_ADDR_WIDTH-1:0] redirect_target_q;
+    wire redirect_target_match =
+        pred_inst_valid && (pred_inst_addr == redirect_target_q);
+    wire redirect_squash = redirect_pending && !redirect_target_match;
+    wire pipe_inst_valid = pred_inst_valid && !redirect_squash;
+    wire pipe_inst1_valid = pred_inst1_valid && !redirect_squash;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            redirect_pending <= 1'b0;
+            redirect_target_q <= {`INST_ADDR_WIDTH{1'b0}};
+        end else if (jump_flag_i) begin
+            redirect_pending <= 1'b1;
+            redirect_target_q <= jump_addr_i;
+        end else if (!stall_if && redirect_target_match) begin
+            redirect_pending <= 1'b0;
+        end
+    end
+	    // 实例化静态分支预测单元
+	    sbpu u_sbpu (
         .clk             (clk),
         .rst_n           (rst_n),
         .inst_i          (pred_inst_data),      // 指令内容
@@ -119,12 +165,35 @@ module ifu (
         .jalr_update_valid_i(jalr_update_valid_i),
         .jalr_update_pc_i   (jalr_update_pc_i),
         .jalr_update_target_i(jalr_update_target_i),
-        .branch_taken_o  (branch_taken),   // 预测是否为分支
-        .branch_addr_o   (branch_addr),    // 预测的分支地址
-        .is_pred_branch_o(is_pred_branch), // 当前指令是否为预测分支
-        .is_pred_jalr_o  (is_pred_jalr),
-        .pred_target_o   (pred_target)
-    );
+	        .branch_taken_o  (lane0_branch_taken),   // 预测是否为分支
+	        .branch_addr_o   (lane0_branch_addr),    // 预测的分支地址
+	        .is_pred_branch_o(is_pred_branch), // 当前指令是否为预测分支
+	        .is_pred_jalr_o  (is_pred_jalr),
+	        .pred_target_o   (pred_target)
+	    );
+
+	    sbpu u_sbpu_lane1 (
+	        .clk             (clk),
+	        .rst_n           (rst_n),
+	        .inst_i          (pred_inst1_data),
+	        .inst_valid_i    (lane1_predict_valid),
+	        .inst_len_2_i    (1'b0),
+	        .pc_i            (pred_inst1_addr),
+	        .any_stall_i     (stall_predict),
+	        .bp_update_valid_i(bp_update_valid_i),
+	        .bp_update_pc_i   (bp_update_pc_i),
+	        .bp_update_taken_i(bp_update_taken_i),
+	        .bp_update_static_taken_i(bp_update_static_taken_i),
+	        .bp_update_backward_i(bp_update_backward_i),
+	        .jalr_update_valid_i(jalr_update_valid_i),
+	        .jalr_update_pc_i   (jalr_update_pc_i),
+	        .jalr_update_target_i(jalr_update_target_i),
+	        .branch_taken_o  (lane1_branch_taken),
+	        .branch_addr_o   (lane1_branch_addr),
+	        .is_pred_branch_o(inst1_is_pred_branch),
+	        .is_pred_jalr_o  (inst1_is_pred_jalr),
+	        .pred_target_o   (inst1_pred_target)
+	    );
 
     // 实例化IFetch模块，现不再包含ifu_pipe功能
     ifu_ifetch u_ifu_ifetch (
@@ -147,19 +216,31 @@ module ifu (
         .inst_i          (pred_inst_data),    // 使用解压后的指令流
         .inst_addr_i     (pred_inst_addr),
         .inst_len_2_i    (pred_inst_len_2),
-        .is_pred_branch_i(is_pred_branch),    // 连接预测分支信号
-        .is_pred_jalr_i  (is_pred_jalr),
-        .pred_target_i   (pred_target),
+        .inst1_i         (pred_inst1_data),
+        .inst1_addr_i    (pred_inst1_addr),
+	        .inst1_valid_i   (pipe_inst1_valid && !lane0_branch_taken && !is_pred_jalr),
+	        .is_pred_branch_i(is_pred_branch),    // 连接预测分支信号
+	        .is_pred_jalr_i  (is_pred_jalr),
+	        .pred_target_i   (pred_target),
+	        .inst1_is_pred_branch_i(inst1_is_pred_branch),
+	        .inst1_is_pred_jalr_i  (inst1_is_pred_jalr),
+	        .inst1_pred_target_i   (inst1_pred_target),
         .flush_flag_i    (flush_flag),
-        .inst_valid_i    (pred_inst_valid),    // stream输出的有效信号
+        .inst_valid_i    (pipe_inst_valid),    // stream输出的有效信号
         .stall_i         (stall_if),          // 连接IF阶段暂停信号
         .inst_o          (inst_o),            // 指令输出
         .inst_addr_o     (inst_addr_o),       // 指令地址输出
         .inst_len_2_o    (inst_len_2_o),
-        .is_pred_branch_o(is_pred_branch_r),  // 连接预测分支信号输出
-        .is_pred_jalr_o  (is_pred_jalr_r),
-        .pred_target_o   (pred_target_r),
-        .inst_valid_o    (inst_valid_o)       // 连接指令有效信号输出
+        .inst1_o         (inst1_o),
+        .inst1_addr_o    (inst1_addr_o),
+	        .inst1_valid_o   (inst1_valid_o),
+	        .is_pred_branch_o(is_pred_branch_r),  // 连接预测分支信号输出
+	        .is_pred_jalr_o  (is_pred_jalr_r),
+	        .pred_target_o   (pred_target_r),
+	        .inst1_is_pred_branch_o(inst1_is_pred_branch_r),
+	        .inst1_is_pred_jalr_o  (inst1_is_pred_jalr_r),
+	        .inst1_pred_target_o   (inst1_pred_target_r),
+	        .inst_valid_o    (inst_valid_o)       // 连接指令有效信号输出
     );
 
     generate
@@ -178,19 +259,28 @@ module ifu (
                 .inst_len_2_o   (pred_inst_len_2),
                 .inst_valid_o   (pred_inst_valid)
             );
+            assign pred_inst1_data = {`INST_DATA_WIDTH{1'b0}};
+            assign pred_inst1_addr = {`INST_ADDR_WIDTH{1'b0}};
+            assign pred_inst1_valid = 1'b0;
         end else begin : gen_no_c_stream
             assign pred_inst_data = inst_data;
             assign pred_inst_addr = inst_addr;
             assign pred_inst_len_2 = 1'b0;
             assign pred_inst_valid = inst_valid;
+            assign pred_inst1_data = inst1_data;
+            assign pred_inst1_addr = inst1_addr;
+            assign pred_inst1_valid = inst1_valid;
             assign c_stream_fetch_stall = 1'b0;
         end
     endgenerate
 
     // 将内部信号连接到输出端口
-    assign is_pred_branch_o = is_pred_branch_r;
-    assign is_pred_jalr_o = is_pred_jalr_r;
-    assign pred_target_o = pred_target_r;
+	    assign is_pred_branch_o = is_pred_branch_r;
+	    assign is_pred_jalr_o = is_pred_jalr_r;
+	    assign pred_target_o = pred_target_r;
+	    assign inst1_is_pred_branch_o = inst1_is_pred_branch_r;
+	    assign inst1_is_pred_jalr_o = inst1_is_pred_jalr_r;
+	    assign inst1_pred_target_o = inst1_pred_target_r;
 
     // 实例化AXI主机模块
     ifu_axi_master #(
@@ -209,6 +299,9 @@ module ifu (
         .inst_data_o      (inst_data),          // 连接指令数据输出
         .inst_addr_o      (inst_addr),          // 连接指令地址输出
         .inst_valid_o     (inst_valid),         // 连接指令有效信号输出
+        .inst1_data_o     (inst1_data),
+        .inst1_addr_o     (inst1_addr),
+        .inst1_valid_o    (inst1_valid),
         .pc_stall_o       (axi_pc_stall),       // 连接PC暂停信号输出
         .fast_redirect_fire_o(fast_redirect_fire),
 

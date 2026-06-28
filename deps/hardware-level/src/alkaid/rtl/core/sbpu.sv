@@ -51,8 +51,8 @@ module sbpu (
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o
     // 删除与预测验证相关的接口，因为已移至EXU
 );
-    localparam int BHT_ENTRIES = 32;
-    localparam int BHT_INDEX_WIDTH = 5;
+    localparam int BHT_ENTRIES = 256;
+    localparam int BHT_INDEX_WIDTH = 8;
     localparam bit ENABLE_LOOP_PRED = 1'b1;
 `ifdef ALKAID_ENABLE_C
     localparam int LOOP_ENTRIES = 4;
@@ -64,11 +64,11 @@ module sbpu (
     localparam int LOOP_TAG_WIDTH = 10;
     localparam int LOOP_COUNT_WIDTH = 5;
     localparam bit ENABLE_CORR_PRED = 1'b1;
-    localparam int CORR_HISTORY_ENTRIES = 32;
-    localparam int CORR_HISTORY_INDEX_WIDTH = 5;
+    localparam int CORR_HISTORY_ENTRIES = 64;
+    localparam int CORR_HISTORY_INDEX_WIDTH = 6;
     localparam int CORR_HISTORY_BITS = 2;
-    localparam int CORR_PHT_ENTRIES = 128;
-    localparam int CORR_PHT_INDEX_WIDTH = 7;
+    localparam int CORR_PHT_ENTRIES = 256;
+    localparam int CORR_PHT_INDEX_WIDTH = 8;
 `ifdef ALKAID_ENABLE_C
     localparam int JALR_ENTRIES = 4;
     localparam int JALR_INDEX_WIDTH = 2;
@@ -283,7 +283,7 @@ module sbpu (
         (loop_tag[loop_pred_index] == loop_pred_tag);
     wire loop_pred_ready =
         loop_pred_hit &&
-        loop_conf[loop_pred_index][1] &&
+        (|loop_conf[loop_pred_index]) &&
         (loop_trip[loop_pred_index] != {LOOP_COUNT_WIDTH{1'b0}});
     wire loop_pred_last_iter =
         loop_iter[loop_pred_index] ==
@@ -303,7 +303,7 @@ module sbpu (
         (loop_tag[loop_update_index] == loop_update_tag);
     wire loop_update_ready =
         loop_update_hit &&
-        loop_conf[loop_update_index][1] &&
+        (|loop_conf[loop_update_index]) &&
         (loop_trip[loop_update_index] != {LOOP_COUNT_WIDTH{1'b0}});
     wire loop_update_last_iter =
         loop_iter[loop_update_index] ==

@@ -82,6 +82,7 @@ module exu_bru (
 
     // 预测回退条件：当预测分支但实际不需要跳转
     assign branch_cond = req_bjp_i & (
+        bjp_op_jal_i |
         (bjp_op_beq_i  &  alu_compare_eq_i) |
         (bjp_op_bne_i  & ~alu_compare_eq_i) |
         (bjp_op_blt_i  &  alu_compare_lt_signed_i) |
@@ -127,12 +128,12 @@ module exu_bru (
     // 跳转标志判断，增加预测回退条件
     assign jump_flag = (branch_cond & ~is_pred_branch_i & ~is_pred_jalr_i) |
                        pred_branch_target_miss | pred_jalr_miss |
-                       sys_op_fence_i | pred_rollback;
+                       pred_rollback;
 
     // 跳转地址选择逻辑
     assign jump_addr_o = pred_jalr_miss ? jalr_target_addr :
                          pred_branch_target_miss ? bjp_adder_result_i :
-                         (sys_op_fence_i || pred_rollback) ? bjp_next_pc :
+                         pred_rollback ? bjp_next_pc :
                          (bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i);
     assign fast_rollback_valid_o = pred_rollback & ~misaligned_fetch_o & ~int_assert_i;
     assign fast_rollback_addr_o = bjp_next_pc;

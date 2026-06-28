@@ -115,6 +115,8 @@ module exu_lsu #(
     // 内部信号定义
     localparam int BUS_BYTES = C_M_AXI_DATA_WIDTH / 8;
     localparam int BUS_BYTE_IDX_WIDTH = $clog2(BUS_BYTES);
+    localparam logic [BUS_BYTE_IDX_WIDTH:0] BUS_BYTES_U =
+        BUS_BYTES[BUS_BYTE_IDX_WIDTH:0];
     localparam logic [2:0] LOAD_TYPE_LB  = 3'd0;
     localparam logic [2:0] LOAD_TYPE_LH  = 3'd1;
     localparam logic [2:0] LOAD_TYPE_LW  = 3'd2;
@@ -126,6 +128,14 @@ module exu_lsu #(
     localparam logic [1:0] MEM_SIZE_HALF = 2'd1;
     localparam logic [1:0] MEM_SIZE_WORD = 2'd2;
     localparam logic [1:0] MEM_SIZE_DWORD = 2'd3;
+    localparam int LSU_HOT_CACHE_DEPTH = 32;
+    localparam int LSU_HOT_CACHE_IDX_WIDTH = $clog2(LSU_HOT_CACHE_DEPTH);
+    localparam int LSU_HOT_CACHE_TAG_WIDTH =
+        C_M_AXI_ADDR_WIDTH - BUS_BYTE_IDX_WIDTH - LSU_HOT_CACHE_IDX_WIDTH;
+    localparam logic [C_M_AXI_ADDR_WIDTH-1:0] LSU_HOT_CACHE_DTCM_BASE =
+        `DTCM_BASE_ADDR;
+    localparam logic [C_M_AXI_ADDR_WIDTH-1:0] LSU_HOT_CACHE_DTCM_END =
+        `DTCM_BASE_ADDR + `DTCM_SIZE;
 
     wire [BUS_BYTE_IDX_WIDTH-1:0] mem_addr_index;
     wire       valid_op;  // 有效操作信号（无中断且有内存请求）
@@ -153,6 +163,23 @@ module exu_lsu #(
     wire       read_req_valid;
     wire       write_req_valid;
 
+    function automatic [C_M_AXI_DATA_WIDTH-1:0] align_store_bus(
+        input [`REG_DATA_WIDTH-1:0] data_i,
+        input [BUS_BYTE_IDX_WIDTH-1:0] idx_i
+    );
+        integer store_byte_i;
+        integer bus_byte_i;
+        begin
+            align_store_bus = {C_M_AXI_DATA_WIDTH{1'b0}};
+            for (store_byte_i = 0; store_byte_i < (`REG_DATA_WIDTH / 8); store_byte_i = store_byte_i + 1) begin
+                bus_byte_i = idx_i + store_byte_i;
+                if (bus_byte_i < BUS_BYTES) begin
+                    align_store_bus[bus_byte_i*8+:8] = data_i[store_byte_i*8+:8];
+                end
+            end
+        end
+    endfunction
+
 `ifdef ALKAID_ENABLE_MISALIGNED_DATA
     reg                            split_second_valid;
     reg                            split_second_is_store;
@@ -163,11 +190,11 @@ module exu_lsu #(
     reg [`REG_DATA_WIDTH-1:0]      split_second_mem_wdata;
     reg [C_M_AXI_DATA_WIDTH/8-1:0] split_second_mem_wmask;
     reg [`COMMIT_ID_WIDTH-1:0]     split_second_commit_id;
-    reg [1:0]                      split_second_orig_index;
+    reg [BUS_BYTE_IDX_WIDTH-1:0]   split_second_orig_index;
 
 	    reg                            split_read_hold_valid;
-	    reg [31:0]                     split_read_hold_data;
-	    reg [1:0]                      split_read_hold_index;
+	    reg [C_M_AXI_DATA_WIDTH-1:0]   split_read_hold_data;
+	    reg [BUS_BYTE_IDX_WIDTH-1:0]   split_read_hold_index;
 	`else
 	    wire                           split_second_valid = 1'b0;
 	    wire                           split_second_is_store = 1'b0;
@@ -179,7 +206,7 @@ module exu_lsu #(
     wire [C_M_AXI_DATA_WIDTH/8-1:0] split_second_mem_wmask =
         {(C_M_AXI_DATA_WIDTH/8){1'b0}};
     wire [`COMMIT_ID_WIDTH-1:0]    split_second_commit_id = {`COMMIT_ID_WIDTH{1'b0}};
-    wire [1:0]                     split_second_orig_index = 2'b00;
+    wire [BUS_BYTE_IDX_WIDTH-1:0]  split_second_orig_index = {BUS_BYTE_IDX_WIDTH{1'b0}};
 `endif
 
     // 输入请求FIFO相关参数和信号
@@ -286,9 +313,13 @@ module exu_lsu #(
     wire normal_arvalid;
     wire normal_bready;
     wire normal_rready;
+    wire lsu_hot_cache_hit;
+    wire lsu_hot_cache_hit_accept;
 
     wire effective_request_accepted = effective_req_mem_i && !int_assert_i &&
-                                      ((effective_mem_op_load_i && normal_arvalid && M_AXI_ARREADY) ||
+                                      ((effective_mem_op_load_i &&
+                                        ((normal_arvalid && M_AXI_ARREADY) ||
+                                         lsu_hot_cache_hit_accept)) ||
                                        (effective_mem_op_store_i && normal_awvalid && M_AXI_AWREADY));
     wire input_request_accepted = !effective_from_split_second &&
                                   effective_request_accepted;
@@ -345,17 +376,23 @@ module exu_lsu #(
     reg [BUS_BYTE_IDX_WIDTH-1:0] read_fifo1_mem_addr_index;
     reg [`COMMIT_ID_WIDTH-1:0] read_fifo0_commit_id;
     reg [`COMMIT_ID_WIDTH-1:0] read_fifo1_commit_id;
+    reg read_fifo0_cacheable;
+    reg read_fifo1_cacheable;
+    reg [LSU_HOT_CACHE_IDX_WIDTH-1:0] read_fifo0_cache_idx;
+    reg [LSU_HOT_CACHE_IDX_WIDTH-1:0] read_fifo1_cache_idx;
+    reg [LSU_HOT_CACHE_TAG_WIDTH-1:0] read_fifo0_cache_tag;
+    reg [LSU_HOT_CACHE_TAG_WIDTH-1:0] read_fifo1_cache_tag;
 `ifdef ALKAID_ENABLE_MISALIGNED_DATA
     reg read_fifo0_split_first;
     reg read_fifo1_split_first;
     reg read_fifo0_split_second;
     reg read_fifo1_split_second;
-    reg [1:0] read_fifo0_split_index;
-    reg [1:0] read_fifo1_split_index;
+    reg [BUS_BYTE_IDX_WIDTH-1:0] read_fifo0_split_index;
+    reg [BUS_BYTE_IDX_WIDTH-1:0] read_fifo1_split_index;
 `endif
 
-    reg [`REG_DATA_WIDTH-1:0] write_fifo0_data;
-    reg [`REG_DATA_WIDTH-1:0] write_fifo1_data;
+    reg [C_M_AXI_DATA_WIDTH-1:0] write_fifo0_data;
+    reg [C_M_AXI_DATA_WIDTH-1:0] write_fifo1_data;
     reg [C_M_AXI_DATA_WIDTH/8-1:0] write_fifo0_strb;
     reg [C_M_AXI_DATA_WIDTH/8-1:0] write_fifo1_strb;
 
@@ -382,6 +419,12 @@ module exu_lsu #(
 	    wire read_after_write_clear;
     wire atomic_stall;
     wire atomic_busy;
+    reg [LSU_HOT_CACHE_DEPTH-1:0] lsu_hot_cache_valid;
+    reg [BUS_BYTES-1:0] lsu_hot_cache_byte_valid [0:LSU_HOT_CACHE_DEPTH-1];
+    reg [LSU_HOT_CACHE_TAG_WIDTH-1:0] lsu_hot_cache_tag
+        [0:LSU_HOT_CACHE_DEPTH-1];
+    reg [C_M_AXI_DATA_WIDTH-1:0] lsu_hot_cache_data
+        [0:LSU_HOT_CACHE_DEPTH-1];
 
     // FIFO状态计算 - 使用计数器
     assign read_fifo_empty     = (read_fifo_count == {FIFO_CNT_WIDTH{1'b0}});
@@ -396,35 +439,6 @@ module exu_lsu #(
     assign write_fifo_rd_allow = !write_fifo_empty;
 
 `ifdef ALKAID_ENABLE_MISALIGNED_DATA
-    function automatic [31:0] assemble_split_word32(
-        input [1:0] idx,
-        input [31:0] first_word,
-        input [31:0] second_word
-    );
-        begin
-            unique case (idx)
-                2'd1: assemble_split_word32 = {second_word[7:0], first_word[31:8]};
-                2'd2: assemble_split_word32 = {second_word[15:0], first_word[31:16]};
-                2'd3: assemble_split_word32 = {second_word[23:0], first_word[31:24]};
-                default: assemble_split_word32 = first_word;
-            endcase
-        end
-    endfunction
-
-    function automatic [`REG_DATA_WIDTH-1:0] align_store_rv32(
-        input [`REG_DATA_WIDTH-1:0] data_i,
-        input [1:0] idx_i
-    );
-        begin
-            unique case (idx_i)
-                2'd1: align_store_rv32 = data_i << 5'd8;
-                2'd2: align_store_rv32 = data_i << 5'd16;
-                2'd3: align_store_rv32 = data_i << 5'd24;
-                default: align_store_rv32 = data_i;
-            endcase
-        end
-    endfunction
-
     wire effective_load_half =
         (effective_load_type_i == LOAD_TYPE_LH) ||
         (effective_load_type_i == LOAD_TYPE_LHU);
@@ -436,93 +450,65 @@ module exu_lsu #(
         is_load_op ? effective_load_half : effective_store_half;
     wire effective_access_word =
         is_load_op ? effective_load_word : effective_store_word;
+    wire [3:0] effective_access_bytes =
+        effective_access_word ? 4'd4 :
+        effective_access_half ? 4'd2 :
+        4'd1;
+    wire [BUS_BYTE_IDX_WIDTH:0] split_end_byte =
+        {1'b0, mem_addr_index} + effective_access_bytes[BUS_BYTE_IDX_WIDTH:0];
     wire split_rv32_supported = `IS_RV32;
-    wire split_half_cross =
-        effective_access_half && (mem_addr_index == 2'd3);
-    wire split_word_cross =
-        effective_access_word && (mem_addr_index != 2'd0);
+    wire split_cross = split_end_byte > BUS_BYTES_U;
 
     wire split_req = !effective_from_split_second && split_rv32_supported &&
                      valid_op && (is_load_op || is_store_op) &&
-                     (split_half_cross || split_word_cross);
+                     split_cross;
     wire split_first_accepted = split_req && effective_request_accepted;
+    wire [C_M_AXI_ADDR_WIDTH-BUS_BYTE_IDX_WIDTH-1:0] split_next_addr_hi =
+        effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH] + 1'b1;
     wire [C_M_AXI_ADDR_WIDTH-1:0] split_next_addr =
-        {effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:2] + 1'b1, 2'b00};
-    wire [1:0] split_addr_index2 = mem_addr_index[1:0];
+        {split_next_addr_hi, {BUS_BYTE_IDX_WIDTH{1'b0}}};
     wire [31:0] split_store_word = effective_mem_wdata_i[31:0];
-    logic [31:0] split_store_first_data32;
     logic [31:0] split_store_second_data32;
-    logic [3:0] split_first_wstrb4;
-    logic [3:0] split_second_wstrb4;
+    logic [C_M_AXI_DATA_WIDTH/8-1:0] split_first_wstrb_full;
+    logic [C_M_AXI_DATA_WIDTH/8-1:0] split_second_wstrb_full;
 
     always_comb begin
-        unique case (split_addr_index2)
-            2'd1: begin
-                split_store_first_data32 = {split_store_word[23:0], 8'b0};
-                split_store_second_data32 = {24'b0, split_store_word[31:24]};
-                split_first_wstrb4 = 4'b1110;
-                split_second_wstrb4 = 4'b0001;
-            end
-            2'd2: begin
-                split_store_first_data32 = {split_store_word[15:0], 16'b0};
-                split_store_second_data32 = {16'b0, split_store_word[31:16]};
-                split_first_wstrb4 = 4'b1100;
-                split_second_wstrb4 = 4'b0011;
-            end
-            default: begin
-                split_store_first_data32 = {split_store_word[7:0], 24'b0};
-                split_first_wstrb4 = 4'b1000;
-                if (effective_access_half) begin
-                    split_store_second_data32 = {24'b0, split_store_word[15:8]};
-                    split_second_wstrb4 = 4'b0001;
+        split_store_second_data32 = 32'b0;
+        split_first_wstrb_full = {(C_M_AXI_DATA_WIDTH/8){1'b0}};
+        split_second_wstrb_full = {(C_M_AXI_DATA_WIDTH/8){1'b0}};
+        for (int store_byte_i = 0; store_byte_i < 4; store_byte_i++) begin
+            if (store_byte_i < effective_access_bytes) begin
+                if ((mem_addr_index + store_byte_i) < BUS_BYTES) begin
+                    split_first_wstrb_full[mem_addr_index + store_byte_i] = 1'b1;
                 end else begin
-                    split_store_second_data32 = {8'b0, split_store_word[31:8]};
-                    split_second_wstrb4 = 4'b0111;
+                    split_second_wstrb_full[mem_addr_index + store_byte_i - BUS_BYTES] = 1'b1;
+                    split_store_second_data32[(mem_addr_index + store_byte_i - BUS_BYTES) * 8+:8] =
+                        split_store_word[store_byte_i * 8+:8];
                 end
             end
-        endcase
+        end
     end
 
-    wire [C_M_AXI_DATA_WIDTH/8-1:0] split_first_wstrb_full = split_first_wstrb4;
-    wire [C_M_AXI_DATA_WIDTH/8-1:0] split_second_wstrb_full = split_second_wstrb4;
-    wire [`REG_DATA_WIDTH-1:0] split_store_first_data = split_store_first_data32;
+    wire [`REG_DATA_WIDTH-1:0] split_store_first_data = split_store_word;
     wire [`REG_DATA_WIDTH-1:0] split_store_second_data = split_store_second_data32;
-    wire [`REG_DATA_WIDTH-1:0] normal_store_data_bus =
-        `IS_RV32 ? align_store_rv32(effective_mem_wdata_i, mem_addr_index[1:0]) :
-        effective_mem_wdata_i;
-    wire [`REG_DATA_WIDTH-1:0] effective_mem_wdata_bus =
-        split_req && is_store_op ? split_store_first_data :
+    wire [C_M_AXI_DATA_WIDTH-1:0] normal_store_data_bus =
+        align_store_bus(effective_mem_wdata_i, mem_addr_index);
+    wire [C_M_AXI_DATA_WIDTH-1:0] effective_mem_wdata_bus =
+        split_req && is_store_op ? align_store_bus(split_store_first_data, mem_addr_index) :
         normal_store_data_bus;
     wire [C_M_AXI_DATA_WIDTH/8-1:0] effective_mem_wmask_bus =
         split_req && is_store_op ? split_first_wstrb_full :
         effective_mem_wmask_i;
 
-    wire [31:0] split_word_result32 =
-        assemble_split_word32(split_read_hold_index,
-                              split_read_hold_data,
-                              M_AXI_RDATA[31:0]);
-    wire [15:0] split_half_result16 =
-        {M_AXI_RDATA[7:0], split_read_hold_data[31:24]};
-    wire [`REG_DATA_WIDTH-1:0] split_lh_result =
-        {{(`REG_DATA_WIDTH-16){split_half_result16[15]}}, split_half_result16};
-    wire [`REG_DATA_WIDTH-1:0] split_lhu_result =
-        {{(`REG_DATA_WIDTH-16){1'b0}}, split_half_result16};
-    wire signed [31:0] split_lw_signed = split_word_result32;
-    wire [`REG_DATA_WIDTH-1:0] split_lw_result = $signed(split_lw_signed);
-
-    wire [`REG_DATA_WIDTH-1:0] split_load_result =
-        (curr_load_type == LOAD_TYPE_LH) ? split_lh_result :
-        (curr_load_type == LOAD_TYPE_LHU) ? split_lhu_result :
-        split_lw_result;
-
     wire read_issue_split_first = split_req && is_load_op;
     wire read_issue_split_second = effective_from_split_second && is_load_op;
-    wire [1:0] read_issue_split_index =
-        effective_from_split_second ? split_second_orig_index : mem_addr_index[1:0];
+    wire [BUS_BYTE_IDX_WIDTH-1:0] read_issue_split_index =
+        effective_from_split_second ? split_second_orig_index : mem_addr_index;
     wire split_pending_busy = split_second_valid || split_read_hold_valid;
 `else
     wire split_req = 1'b0;
-    wire [`REG_DATA_WIDTH-1:0] effective_mem_wdata_bus = effective_mem_wdata_i;
+    wire [C_M_AXI_DATA_WIDTH-1:0] effective_mem_wdata_bus =
+        align_store_bus(effective_mem_wdata_i, mem_addr_index);
     wire [C_M_AXI_DATA_WIDTH/8-1:0] effective_mem_wmask_bus = effective_mem_wmask_i;
     wire [`REG_DATA_WIDTH-1:0] split_store_second_data = {`REG_DATA_WIDTH{1'b0}};
     wire [C_M_AXI_DATA_WIDTH/8-1:0] split_second_wstrb_full =
@@ -530,18 +516,72 @@ module exu_lsu #(
     wire [C_M_AXI_ADDR_WIDTH-1:0] split_next_addr = {C_M_AXI_ADDR_WIDTH{1'b0}};
     wire read_issue_split_first = 1'b0;
     wire read_issue_split_second = 1'b0;
-	    wire [1:0] read_issue_split_index = 2'b00;
-	    wire [`REG_DATA_WIDTH-1:0] split_load_result = {`REG_DATA_WIDTH{1'b0}};
+	    wire [BUS_BYTE_IDX_WIDTH-1:0] read_issue_split_index = {BUS_BYTE_IDX_WIDTH{1'b0}};
 	    wire split_pending_busy = 1'b0;
 	`endif
 
 		    // 生成请求有效信号
 		    assign read_req_valid      = valid_op && is_load_op;
-	    assign write_req_valid     = valid_op && is_store_op;
-	    assign write_addr_allow    = !write_fifo_full && !write_resp_full;
-	    assign read_after_write_clear = !write_resp_pending && write_fifo_empty;
+		    assign write_req_valid     = valid_op && is_store_op;
+		    assign write_addr_allow    = !write_fifo_full && !write_resp_full;
+		    assign read_after_write_clear = !write_resp_pending && write_fifo_empty;
 
-	    // 访存阻塞信号 - 简化为32位指令处理
+    wire lsu_hot_cache_req_cacheable =
+        (effective_mem_addr_i >= LSU_HOT_CACHE_DTCM_BASE) &&
+        (effective_mem_addr_i < LSU_HOT_CACHE_DTCM_END);
+    wire [C_M_AXI_ADDR_WIDTH-BUS_BYTE_IDX_WIDTH-1:0] lsu_hot_cache_beat_addr =
+        effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
+    wire [LSU_HOT_CACHE_IDX_WIDTH-1:0] lsu_hot_cache_req_idx =
+        lsu_hot_cache_beat_addr[LSU_HOT_CACHE_IDX_WIDTH-1:0];
+    wire [LSU_HOT_CACHE_TAG_WIDTH-1:0] lsu_hot_cache_req_tag =
+        lsu_hot_cache_beat_addr[
+            C_M_AXI_ADDR_WIDTH-BUS_BYTE_IDX_WIDTH-1:LSU_HOT_CACHE_IDX_WIDTH];
+    wire lsu_hot_cache_load_half =
+        (effective_load_type_i == LOAD_TYPE_LH) ||
+        (effective_load_type_i == LOAD_TYPE_LHU);
+    wire lsu_hot_cache_load_word =
+        (effective_load_type_i == LOAD_TYPE_LW) ||
+        (effective_load_type_i == LOAD_TYPE_LWU);
+    wire lsu_hot_cache_load_dword =
+        effective_load_type_i == LOAD_TYPE_LD;
+    wire [3:0] lsu_hot_cache_load_bytes =
+        (`IS_RV64 && lsu_hot_cache_load_dword) ? 4'd8 :
+        lsu_hot_cache_load_word ? 4'd4 :
+        lsu_hot_cache_load_half ? 4'd2 :
+        4'd1;
+
+    logic [BUS_BYTES-1:0] lsu_hot_cache_load_mask;
+    integer lsu_hot_cache_mask_i;
+    always_comb begin
+        lsu_hot_cache_load_mask = {BUS_BYTES{1'b0}};
+        for (lsu_hot_cache_mask_i = 0;
+             lsu_hot_cache_mask_i < BUS_BYTES;
+             lsu_hot_cache_mask_i = lsu_hot_cache_mask_i + 1) begin
+            if ((lsu_hot_cache_mask_i >= mem_addr_index) &&
+                (lsu_hot_cache_mask_i <
+                 (mem_addr_index + lsu_hot_cache_load_bytes))) begin
+                lsu_hot_cache_load_mask[lsu_hot_cache_mask_i] = 1'b1;
+            end
+        end
+    end
+
+    wire [C_M_AXI_DATA_WIDTH-1:0] lsu_hot_cache_line_data =
+        lsu_hot_cache_data[lsu_hot_cache_req_idx];
+    assign lsu_hot_cache_hit =
+        read_req_valid &&
+        lsu_hot_cache_req_cacheable &&
+        !effective_from_split_second &&
+        !split_req &&
+        read_after_write_clear &&
+        read_fifo_empty &&
+        !M_AXI_RVALID &&
+        lsu_hot_cache_valid[lsu_hot_cache_req_idx] &&
+        (lsu_hot_cache_tag[lsu_hot_cache_req_idx] == lsu_hot_cache_req_tag) &&
+        ((lsu_hot_cache_byte_valid[lsu_hot_cache_req_idx] &
+          lsu_hot_cache_load_mask) == lsu_hot_cache_load_mask);
+    assign lsu_hot_cache_hit_accept = lsu_hot_cache_hit;
+
+		    // 访存阻塞信号 - 简化为32位指令处理
 	    assign mem_stall_o = (normal_req_mem && !int_assert_i && input_fifo_full) ||
                           atomic_stall;
 	    assign mem_busy_o = write_req_valid || !write_fifo_empty ||
@@ -594,16 +634,18 @@ module exu_lsu #(
         read_fifo_rd_ptr ? read_fifo1_split_first : read_fifo0_split_first;
     wire curr_split_second =
         read_fifo_rd_ptr ? read_fifo1_split_second : read_fifo0_split_second;
-    wire [1:0] curr_split_index =
+    wire [BUS_BYTE_IDX_WIDTH-1:0] curr_split_index =
         read_fifo_rd_ptr ? read_fifo1_split_index : read_fifo0_split_index;
 `else
     wire curr_split_first = 1'b0;
     wire curr_split_second = 1'b0;
-    wire [1:0] curr_split_index = 2'b00;
+    wire [BUS_BYTE_IDX_WIDTH-1:0] curr_split_index = {BUS_BYTE_IDX_WIDTH{1'b0}};
     wire split_read_hold_valid = 1'b0;
 `endif
 
-	    assign reg_write_valid_set = normal_read_response && !curr_split_first;
+	    assign reg_write_valid_set =
+	        (normal_read_response && !curr_split_first) ||
+	        lsu_hot_cache_hit_accept;
     assign reg_write_valid_nxt = reg_write_valid_set;
 
     // 直接从AXI读取数据
@@ -618,10 +660,16 @@ module exu_lsu #(
         read_fifo_rd_ptr ? read_fifo1_rd_addr : read_fifo0_rd_addr;
     wire [`COMMIT_ID_WIDTH-1:0] curr_commit_id =
         read_fifo_rd_ptr ? read_fifo1_commit_id : read_fifo0_commit_id;
+    wire curr_read_cacheable =
+        read_fifo_rd_ptr ? read_fifo1_cacheable : read_fifo0_cacheable;
+    wire [LSU_HOT_CACHE_IDX_WIDTH-1:0] curr_cache_idx =
+        read_fifo_rd_ptr ? read_fifo1_cache_idx : read_fifo0_cache_idx;
+    wire [LSU_HOT_CACHE_TAG_WIDTH-1:0] curr_cache_tag =
+        read_fifo_rd_ptr ? read_fifo1_cache_tag : read_fifo0_cache_tag;
 
-    logic [`BUS_DATA_WIDTH-1:0] shifted_read_data;
+    logic [C_M_AXI_DATA_WIDTH-1:0] shifted_read_data;
     generate
-        if (`IS_RV64) begin : gen_rv64_read_align
+        if (BUS_BYTES == 8) begin : gen_bus64_read_align
             always_comb begin
                 unique case (curr_mem_addr_index)
                     3'd0: shifted_read_data = axi_read_data;
@@ -632,21 +680,80 @@ module exu_lsu #(
                     3'd5: shifted_read_data = axi_read_data >> 6'd40;
                     3'd6: shifted_read_data = axi_read_data >> 6'd48;
                     3'd7: shifted_read_data = axi_read_data >> 6'd56;
-                    default: shifted_read_data = {`BUS_DATA_WIDTH{1'b0}};
+                    default: shifted_read_data = {C_M_AXI_DATA_WIDTH{1'b0}};
                 endcase
             end
-        end else begin : gen_rv32_read_align
+        end else begin : gen_bus32_read_align
             always_comb begin
                 unique case (curr_mem_addr_index)
                     2'd0: shifted_read_data = axi_read_data;
                     2'd1: shifted_read_data = axi_read_data >> 5'd8;
                     2'd2: shifted_read_data = axi_read_data >> 5'd16;
                     2'd3: shifted_read_data = axi_read_data >> 5'd24;
-                    default: shifted_read_data = {`BUS_DATA_WIDTH{1'b0}};
+                    default: shifted_read_data = {C_M_AXI_DATA_WIDTH{1'b0}};
                 endcase
             end
         end
     endgenerate
+
+    logic [C_M_AXI_DATA_WIDTH-1:0] lsu_hot_cache_shifted_data;
+    generate
+        if (BUS_BYTES == 8) begin : gen_hot_cache_bus64_read_align
+            always_comb begin
+                unique case (mem_addr_index)
+                    3'd0: lsu_hot_cache_shifted_data = lsu_hot_cache_line_data;
+                    3'd1: lsu_hot_cache_shifted_data = lsu_hot_cache_line_data >> 6'd8;
+                    3'd2: lsu_hot_cache_shifted_data = lsu_hot_cache_line_data >> 6'd16;
+                    3'd3: lsu_hot_cache_shifted_data = lsu_hot_cache_line_data >> 6'd24;
+                    3'd4: lsu_hot_cache_shifted_data = lsu_hot_cache_line_data >> 6'd32;
+                    3'd5: lsu_hot_cache_shifted_data = lsu_hot_cache_line_data >> 6'd40;
+                    3'd6: lsu_hot_cache_shifted_data = lsu_hot_cache_line_data >> 6'd48;
+                    3'd7: lsu_hot_cache_shifted_data = lsu_hot_cache_line_data >> 6'd56;
+                    default: lsu_hot_cache_shifted_data = {C_M_AXI_DATA_WIDTH{1'b0}};
+                endcase
+            end
+        end else begin : gen_hot_cache_bus32_read_align
+            always_comb begin
+                unique case (mem_addr_index)
+                    2'd0: lsu_hot_cache_shifted_data = lsu_hot_cache_line_data;
+                    2'd1: lsu_hot_cache_shifted_data = lsu_hot_cache_line_data >> 5'd8;
+                    2'd2: lsu_hot_cache_shifted_data = lsu_hot_cache_line_data >> 5'd16;
+                    2'd3: lsu_hot_cache_shifted_data = lsu_hot_cache_line_data >> 5'd24;
+                    default: lsu_hot_cache_shifted_data = {C_M_AXI_DATA_WIDTH{1'b0}};
+                endcase
+            end
+        end
+    endgenerate
+
+    wire [`REG_DATA_WIDTH-1:0] lsu_hot_cache_lb_data =
+        {{(`REG_DATA_WIDTH-8){lsu_hot_cache_shifted_data[7]}},
+         lsu_hot_cache_shifted_data[7:0]};
+    wire [`REG_DATA_WIDTH-1:0] lsu_hot_cache_lbu_data =
+        {{(`REG_DATA_WIDTH-8){1'b0}}, lsu_hot_cache_shifted_data[7:0]};
+    wire [`REG_DATA_WIDTH-1:0] lsu_hot_cache_lh_data =
+        {{(`REG_DATA_WIDTH-16){lsu_hot_cache_shifted_data[15]}},
+         lsu_hot_cache_shifted_data[15:0]};
+    wire [`REG_DATA_WIDTH-1:0] lsu_hot_cache_lhu_data =
+        {{(`REG_DATA_WIDTH-16){1'b0}}, lsu_hot_cache_shifted_data[15:0]};
+    wire signed [31:0] lsu_hot_cache_lw_data32 =
+        lsu_hot_cache_shifted_data[31:0];
+    wire [`REG_DATA_WIDTH-1:0] lsu_hot_cache_lw_data =
+        $signed(lsu_hot_cache_lw_data32);
+    wire [`REG_DATA_WIDTH-1:0] lsu_hot_cache_lwu_data =
+        lsu_hot_cache_shifted_data[31:0];
+    wire [`REG_DATA_WIDTH-1:0] lsu_hot_cache_ld_data =
+        lsu_hot_cache_shifted_data[`REG_DATA_WIDTH-1:0];
+    wire [`REG_DATA_WIDTH-1:0] lsu_hot_cache_reg_wdata =
+        (effective_load_type_i == LOAD_TYPE_LB) ? lsu_hot_cache_lb_data :
+        (effective_load_type_i == LOAD_TYPE_LH) ? lsu_hot_cache_lh_data :
+        (effective_load_type_i == LOAD_TYPE_LW) ? lsu_hot_cache_lw_data :
+        (effective_load_type_i == LOAD_TYPE_LBU) ? lsu_hot_cache_lbu_data :
+        (effective_load_type_i == LOAD_TYPE_LHU) ? lsu_hot_cache_lhu_data :
+        (effective_load_type_i == LOAD_TYPE_LWU) ?
+            (`IS_RV64 ? lsu_hot_cache_lwu_data : `ZeroWord) :
+        (effective_load_type_i == LOAD_TYPE_LD) ?
+            (`IS_RV64 ? lsu_hot_cache_ld_data : `ZeroWord) :
+        `ZeroWord;
 
     wire [`REG_DATA_WIDTH-1:0] lb_data  = {{(`REG_DATA_WIDTH-8){shifted_read_data[7]}}, shifted_read_data[7:0]};
     wire [`REG_DATA_WIDTH-1:0] lbu_data = {{(`REG_DATA_WIDTH-8){1'b0}}, shifted_read_data[7:0]};
@@ -656,6 +763,47 @@ module exu_lsu #(
     wire [`REG_DATA_WIDTH-1:0] lw_data  = $signed(lw_data32);
     wire [`REG_DATA_WIDTH-1:0] lwu_data = shifted_read_data[31:0];
     wire [`REG_DATA_WIDTH-1:0] ld_data  = shifted_read_data[`REG_DATA_WIDTH-1:0];
+
+`ifdef ALKAID_ENABLE_MISALIGNED_DATA
+    wire curr_load_half =
+        (curr_load_type == LOAD_TYPE_LH) ||
+        (curr_load_type == LOAD_TYPE_LHU);
+    wire curr_load_word = curr_load_type == LOAD_TYPE_LW;
+    wire [3:0] curr_load_bytes =
+        curr_load_word ? 4'd4 :
+        curr_load_half ? 4'd2 :
+        4'd1;
+
+    logic [31:0] split_load_result32;
+    always_comb begin
+        split_load_result32 = 32'b0;
+        for (int load_byte_i = 0; load_byte_i < 4; load_byte_i++) begin
+            if (load_byte_i < curr_load_bytes) begin
+                if ((split_read_hold_index + load_byte_i) < BUS_BYTES) begin
+                    split_load_result32[load_byte_i * 8+:8] =
+                        split_read_hold_data[(split_read_hold_index + load_byte_i) * 8+:8];
+                end else begin
+                    split_load_result32[load_byte_i * 8+:8] =
+                        M_AXI_RDATA[(split_read_hold_index + load_byte_i - BUS_BYTES) * 8+:8];
+                end
+            end
+        end
+    end
+
+    wire [15:0] split_half_result16 = split_load_result32[15:0];
+    wire [`REG_DATA_WIDTH-1:0] split_lh_result =
+        {{(`REG_DATA_WIDTH-16){split_half_result16[15]}}, split_half_result16};
+    wire [`REG_DATA_WIDTH-1:0] split_lhu_result =
+        {{(`REG_DATA_WIDTH-16){1'b0}}, split_half_result16};
+    wire signed [31:0] split_lw_signed = split_load_result32;
+    wire [`REG_DATA_WIDTH-1:0] split_lw_result = $signed(split_lw_signed);
+    wire [`REG_DATA_WIDTH-1:0] split_load_result =
+        (curr_load_type == LOAD_TYPE_LH) ? split_lh_result :
+        (curr_load_type == LOAD_TYPE_LHU) ? split_lhu_result :
+        split_lw_result;
+`else
+    wire [`REG_DATA_WIDTH-1:0] split_load_result = {`REG_DATA_WIDTH{1'b0}};
+`endif
 
     logic [`REG_DATA_WIDTH-1:0] current_reg_wdata;
 	    always_comb begin
@@ -676,11 +824,11 @@ module exu_lsu #(
 	    end
 
 	    // 从FIFO获取或直接使用的写数据 - 使用effective信号
-	    wire [`REG_DATA_WIDTH-1:0] write_fifo_data_rd =
+		    wire [C_M_AXI_DATA_WIDTH-1:0] write_fifo_data_rd =
         write_fifo_rd_ptr ? write_fifo1_data : write_fifo0_data;
     wire [C_M_AXI_DATA_WIDTH/8-1:0] write_fifo_strb_rd =
         write_fifo_rd_ptr ? write_fifo1_strb : write_fifo0_strb;
-    wire [`REG_DATA_WIDTH-1:0] mem_wdata_out =
+    wire [C_M_AXI_DATA_WIDTH-1:0] mem_wdata_out =
         !write_fifo_empty ? write_fifo_data_rd : effective_mem_wdata_bus;
     wire [C_M_AXI_DATA_WIDTH/8-1:0] mem_wmask_out =
         !write_fifo_empty ? write_fifo_strb_rd : effective_mem_wmask_bus;
@@ -754,20 +902,30 @@ module exu_lsu #(
     always_ff @(posedge clk) begin
         if (read_fifo_wr_en) begin
             if (read_fifo_wr_ptr) begin
-                read_fifo1_load_type      <= effective_load_type_i;
-                read_fifo1_rd_addr        <= effective_rd_addr_i;
-                read_fifo1_mem_addr_index <= mem_addr_index;
-                read_fifo1_commit_id      <= effective_commit_id_i;
+	                read_fifo1_load_type      <= effective_load_type_i;
+	                read_fifo1_rd_addr        <= effective_rd_addr_i;
+	                read_fifo1_mem_addr_index <= mem_addr_index;
+	                read_fifo1_commit_id      <= effective_commit_id_i;
+	                read_fifo1_cacheable      <= lsu_hot_cache_req_cacheable &&
+	                                             !split_req &&
+	                                             !effective_from_split_second;
+	                read_fifo1_cache_idx      <= lsu_hot_cache_req_idx;
+	                read_fifo1_cache_tag      <= lsu_hot_cache_req_tag;
 `ifdef ALKAID_ENABLE_MISALIGNED_DATA
                 read_fifo1_split_first    <= read_issue_split_first;
                 read_fifo1_split_second   <= read_issue_split_second;
                 read_fifo1_split_index    <= read_issue_split_index;
 `endif
             end else begin
-                read_fifo0_load_type      <= effective_load_type_i;
-                read_fifo0_rd_addr        <= effective_rd_addr_i;
-                read_fifo0_mem_addr_index <= mem_addr_index;
-                read_fifo0_commit_id      <= effective_commit_id_i;
+	                read_fifo0_load_type      <= effective_load_type_i;
+	                read_fifo0_rd_addr        <= effective_rd_addr_i;
+	                read_fifo0_mem_addr_index <= mem_addr_index;
+	                read_fifo0_commit_id      <= effective_commit_id_i;
+	                read_fifo0_cacheable      <= lsu_hot_cache_req_cacheable &&
+	                                             !split_req &&
+	                                             !effective_from_split_second;
+	                read_fifo0_cache_idx      <= lsu_hot_cache_req_idx;
+	                read_fifo0_cache_tag      <= lsu_hot_cache_req_tag;
 `ifdef ALKAID_ENABLE_MISALIGNED_DATA
                 read_fifo0_split_first    <= read_issue_split_first;
                 read_fifo0_split_second   <= read_issue_split_second;
@@ -777,8 +935,8 @@ module exu_lsu #(
         end
     end
 
-    // 合并读请求类型FIFO - 更新64位支持
-    always_ff @(posedge clk or negedge rst_n) begin
+	    // 合并读请求类型FIFO - 更新64位支持
+	    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             read_fifo_wr_ptr <= {FIFO_PTR_WIDTH{1'b0}};
             read_fifo_rd_ptr <= {FIFO_PTR_WIDTH{1'b0}};
@@ -891,7 +1049,7 @@ module exu_lsu #(
             split_second_mem_wdata <= split_store_second_data;
             split_second_mem_wmask <= split_second_wstrb_full;
             split_second_commit_id <= effective_commit_id_i;
-            split_second_orig_index <= mem_addr_index[1:0];
+            split_second_orig_index <= mem_addr_index;
         end
     end
 
@@ -900,13 +1058,67 @@ module exu_lsu #(
             split_read_hold_valid <= 1'b0;
         end else if (queued_read_response && curr_split_first) begin
             split_read_hold_valid <= 1'b1;
-            split_read_hold_data <= M_AXI_RDATA[31:0];
+            split_read_hold_data <= M_AXI_RDATA;
             split_read_hold_index <= curr_split_index;
         end else if (queued_read_response && curr_split_second) begin
             split_read_hold_valid <= 1'b0;
         end
     end
 `endif
+
+    integer lsu_hot_cache_i;
+    integer lsu_hot_cache_byte_i;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            lsu_hot_cache_valid <= {LSU_HOT_CACHE_DEPTH{1'b0}};
+            for (lsu_hot_cache_i = 0;
+                 lsu_hot_cache_i < LSU_HOT_CACHE_DEPTH;
+                 lsu_hot_cache_i = lsu_hot_cache_i + 1) begin
+                lsu_hot_cache_byte_valid[lsu_hot_cache_i] <= {BUS_BYTES{1'b0}};
+            end
+        end else begin
+            if (queued_read_response && curr_read_cacheable &&
+                !curr_split_first && !curr_split_second) begin
+                lsu_hot_cache_valid[curr_cache_idx] <= 1'b1;
+                lsu_hot_cache_byte_valid[curr_cache_idx] <= {BUS_BYTES{1'b1}};
+                lsu_hot_cache_tag[curr_cache_idx] <= curr_cache_tag;
+                lsu_hot_cache_data[curr_cache_idx] <= M_AXI_RDATA;
+            end
+
+            if (write_addr_fire && lsu_hot_cache_req_cacheable) begin
+                lsu_hot_cache_valid[lsu_hot_cache_req_idx] <= 1'b1;
+                lsu_hot_cache_tag[lsu_hot_cache_req_idx] <= lsu_hot_cache_req_tag;
+
+                if (lsu_hot_cache_valid[lsu_hot_cache_req_idx] &&
+                    (lsu_hot_cache_tag[lsu_hot_cache_req_idx] ==
+                     lsu_hot_cache_req_tag)) begin
+                    for (lsu_hot_cache_byte_i = 0;
+                         lsu_hot_cache_byte_i < BUS_BYTES;
+                         lsu_hot_cache_byte_i = lsu_hot_cache_byte_i + 1) begin
+                        if (effective_mem_wmask_bus[lsu_hot_cache_byte_i]) begin
+                            lsu_hot_cache_data[lsu_hot_cache_req_idx]
+                                [lsu_hot_cache_byte_i*8+:8] <=
+                                effective_mem_wdata_bus[lsu_hot_cache_byte_i*8+:8];
+                            lsu_hot_cache_byte_valid[lsu_hot_cache_req_idx]
+                                [lsu_hot_cache_byte_i] <= 1'b1;
+                        end
+                    end
+                end else begin
+                    lsu_hot_cache_byte_valid[lsu_hot_cache_req_idx] <=
+                        effective_mem_wmask_bus;
+                    for (lsu_hot_cache_byte_i = 0;
+                         lsu_hot_cache_byte_i < BUS_BYTES;
+                         lsu_hot_cache_byte_i = lsu_hot_cache_byte_i + 1) begin
+                        if (effective_mem_wmask_bus[lsu_hot_cache_byte_i]) begin
+                            lsu_hot_cache_data[lsu_hot_cache_req_idx]
+                                [lsu_hot_cache_byte_i*8+:8] <=
+                                effective_mem_wdata_bus[lsu_hot_cache_byte_i*8+:8];
+                        end
+                    end
+                end
+            end
+        end
+    end
 
 `ifdef ALKAID_ENABLE_A
 	    localparam logic [2:0] AMO_IDLE = 3'd0;
@@ -1152,7 +1364,8 @@ module exu_lsu #(
 	    assign normal_wvalid  = ((write_req_valid && write_addr_allow && M_AXI_AWREADY) ||
 	                             !write_fifo_empty) && !amo_bus_active;
 	    assign normal_arvalid = read_req_valid && !read_fifo_full &&
-                                read_after_write_clear && !amo_bus_active;
+                                read_after_write_clear && !lsu_hot_cache_hit &&
+                                !amo_bus_active;
     assign normal_bready = axi_bready && !amo_bus_active;
     assign normal_rready = axi_rready && !amo_bus_active;
 
@@ -1183,10 +1396,19 @@ module exu_lsu #(
     assign M_AXI_RREADY  = amo_rready || normal_rready;
 
 	    // 寄存器写回信号 - 直接使用组合逻辑连接，支持64位
-		    assign reg_we_o      = (amo_state == AMO_DONE) ? amo_reg_we : reg_write_valid_nxt;
-		    assign reg_wdata_o   = (amo_state == AMO_DONE) ? amo_result_data : current_reg_wdata;
-		    assign reg_waddr_o   = (amo_state == AMO_DONE) ? amo_rd_addr : curr_rd_addr;
-		    assign commit_id_o   = (amo_state == AMO_DONE) ? amo_commit_id : curr_commit_id;
+		    assign reg_we_o = (amo_state == AMO_DONE) ? amo_reg_we : reg_write_valid_nxt;
+		    assign reg_wdata_o =
+                (amo_state == AMO_DONE) ? amo_result_data :
+                lsu_hot_cache_hit_accept ? lsu_hot_cache_reg_wdata :
+                current_reg_wdata;
+		    assign reg_waddr_o =
+                (amo_state == AMO_DONE) ? amo_rd_addr :
+                lsu_hot_cache_hit_accept ? effective_rd_addr_i :
+                curr_rd_addr;
+		    assign commit_id_o =
+                (amo_state == AMO_DONE) ? amo_commit_id :
+                lsu_hot_cache_hit_accept ? effective_commit_id_i :
+                curr_commit_id;
 `else
 	    assign atomic_busy = 1'b0;
 	    assign atomic_stall = 1'b0;
@@ -1199,7 +1421,7 @@ module exu_lsu #(
 	    assign normal_wvalid  = (write_req_valid && write_addr_allow && M_AXI_AWREADY) ||
 	                            !write_fifo_empty;
 	    assign normal_arvalid = read_req_valid && !read_fifo_full &&
-	                            read_after_write_clear;
+	                            read_after_write_clear && !lsu_hot_cache_hit;
 	    assign normal_bready = axi_bready;
 	    assign normal_rready = axi_rready;
 
@@ -1219,10 +1441,16 @@ module exu_lsu #(
 
 	    assign M_AXI_RREADY  = normal_rready;
 
-		    assign reg_we_o      = reg_write_valid_nxt;
-		    assign reg_wdata_o   = current_reg_wdata;
-		    assign reg_waddr_o   = curr_rd_addr;
-		    assign commit_id_o   = curr_commit_id;
+		    assign reg_we_o = reg_write_valid_nxt;
+		    assign reg_wdata_o =
+                lsu_hot_cache_hit_accept ? lsu_hot_cache_reg_wdata :
+                current_reg_wdata;
+		    assign reg_waddr_o =
+                lsu_hot_cache_hit_accept ? effective_rd_addr_i :
+                curr_rd_addr;
+		    assign commit_id_o =
+                lsu_hot_cache_hit_accept ? effective_commit_id_i :
+                curr_commit_id;
 `endif
 
 	endmodule

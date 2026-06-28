@@ -34,10 +34,17 @@ module idu (
     input wire [`INST_DATA_WIDTH-1:0] inst_i,            // 指令内容
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,       // 指令地址
     input wire                        inst_len_2_i,
-    input wire                        is_pred_branch_i,  // 添加预测分支指令标志输入
-    input wire                        is_pred_jalr_i,
-    input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
-    input wire                        inst_valid_i,      // 指令有效输入
+    input wire [`INST_DATA_WIDTH-1:0] inst1_i,
+    input wire [`INST_ADDR_WIDTH-1:0] inst1_addr_i,
+    input wire                        inst1_valid_i,
+	    input wire                        is_pred_branch_i,  // 添加预测分支指令标志输入
+	    input wire                        is_pred_jalr_i,
+	    input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
+	    input wire                        inst1_is_pred_branch_i,
+	    input wire                        inst1_is_pred_jalr_i,
+	    input wire [`INST_ADDR_WIDTH-1:0] inst1_pred_target_i,
+	    input wire                        inst_valid_i,      // 指令有效输入
+    input wire                        lane1_accept_i,
 
     // from ctrl
     input wire [`CU_BUS_WIDTH-1:0] stall_flag_i,  // 流水线暂停标志
@@ -61,6 +68,24 @@ module idu (
     output wire rs1_re_o,  // rs1寄存器是否需要访问
     output wire rs2_re_o,  // rs2寄存器是否需要
     output wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_o,  // ex单元类型输出
+    output wire [`INST_ADDR_WIDTH-1:0] lane1_inst_addr_o,
+    output wire lane1_inst_len_2_o,
+    output wire lane1_reg_we_o,
+    output wire [`REG_ADDR_WIDTH-1:0] lane1_reg_waddr_o,
+    output wire [`REG_ADDR_WIDTH-1:0] lane1_reg1_raddr_o,
+    output wire [`REG_ADDR_WIDTH-1:0] lane1_reg2_raddr_o,
+    output wire lane1_csr_we_o,
+    output wire [`REG_DATA_WIDTH-1:0] lane1_dec_imm_o,
+    output wire [`DECINFO_WIDTH-1:0] lane1_dec_info_bus_o,
+    output wire lane1_is_pred_branch_o,
+    output wire lane1_is_pred_jalr_o,
+    output wire [`INST_ADDR_WIDTH-1:0] lane1_pred_target_o,
+    output wire lane1_inst_valid_o,
+    output wire lane1_illegal_inst_o,
+    output wire [`INST_DATA_WIDTH-1:0] lane1_inst_o,
+    output wire lane1_rs1_re_o,
+    output wire lane1_rs2_re_o,
+    output wire [`EX_INFO_BUS_WIDTH-1:0] lane1_ex_info_bus_o,
     output wire irs_stall_flag_o  // 指令保留栈FIFO暂停信号输出
 );
 
@@ -80,6 +105,21 @@ module idu (
     wire                          id_pipe_rs1_re;
     wire                          id_pipe_rs2_re;
     wire [`EX_INFO_BUS_WIDTH-1:0] id_ex_info_bus;  // 
+    wire [  `INST_ADDR_WIDTH-1:0] lane1_id_inst_addr;
+    wire                          lane1_id_reg_we;
+    wire [   `REG_ADDR_WIDTH-1:0] lane1_id_reg_waddr;
+    wire [   `REG_ADDR_WIDTH-1:0] lane1_id_reg1_raddr;
+    wire [   `REG_ADDR_WIDTH-1:0] lane1_id_reg2_raddr;
+    wire                          lane1_id_csr_we;
+    wire [ `REG_DATA_WIDTH-1:0] lane1_id_dec_imm;
+    wire [    `DECINFO_WIDTH-1:0] lane1_id_dec_info_bus;
+    wire                          lane1_id_illegal_inst;
+    wire                          lane1_id_rs1_re;
+    wire                          lane1_id_rs2_re;
+    wire                          lane1_id_pipe_rs1_re;
+    wire                          lane1_id_pipe_rs2_re;
+    wire                          lane1_inst_valid_pipe;
+    wire [`EX_INFO_BUS_WIDTH-1:0] lane1_id_ex_info_bus;
 
     // FIFO输出信号定义
     wire [  `INST_DATA_WIDTH-1:0] fifo_inst;
@@ -97,10 +137,57 @@ module idu (
     wire                          push_req;
     wire                          fifo_stall;
     wire                          fifo_flush;
+    reg                           pending_valid;
+    reg                           pending_replay_bubble;
+    reg                           pending_needs_bubble;
+    reg [`INST_DATA_WIDTH-1:0]    pending_inst;
+    reg [`INST_ADDR_WIDTH-1:0]    pending_inst_addr;
+    reg                           lane0_from_pending_pipe;
+    reg                           lane0_from_lane1_replay_pipe;
 
-    assign irs_stall_flag_o = fifo_full;  // 指令保留栈FIFO满时暂停IF阶段
+    wire                          pending_replay_active =
+        pending_valid && !lane1_accept_i && !stall_idu_req;
+    wire                          pending_can_capture = !pending_valid;
+    wire [`DECINFO_GRP_WIDTH-1:0] lane1_capture_grp =
+        lane1_dec_info_bus_o[`DECINFO_GRP_BUS];
+    wire                          lane1_pipe_valid_for_capture =
+        lane1_inst_valid_pipe && !lane0_from_pending_pipe &&
+        !lane0_from_lane1_replay_pipe;
+    wire                          bundle_lane1_capture =
+        inst_valid_o && lane1_pipe_valid_for_capture && pending_can_capture &&
+        !lane1_accept_i && !pending_replay_bubble && !stall_idu_req && !fifo_flush;
+    wire                          pending_issue = pending_replay_active;
+    wire                          pending_push_to_fifo = 1'b0;
+    wire                          lane1_direct_replay = bundle_lane1_capture;
+    wire                          lane1_decode_valid =
+        inst_valid_i && inst1_valid_i && pending_can_capture && !pending_replay_active &&
+        !pending_replay_bubble && !stall_idu_req && !fifo_flush;
+    wire                          lane1_capture_needs_bubble =
+        (lane1_capture_grp == `DECINFO_GRP_BJP) ||
+        (lane1_capture_grp == `DECINFO_GRP_SYS) ||
+        lane1_illegal_inst_o;
+
+    wire [`INST_DATA_WIDTH-1:0]   stream_inst =
+        pending_replay_active ? pending_inst : inst_i;
+    wire [`INST_ADDR_WIDTH-1:0]   stream_inst_addr =
+        pending_replay_active ? pending_inst_addr : inst_addr_i;
+    wire                          stream_inst_len_2 =
+        pending_replay_active ? 1'b0 : inst_len_2_i;
+    wire                          stream_is_pred_branch =
+        pending_replay_active ? 1'b0 : is_pred_branch_i;
+    wire                          stream_is_pred_jalr =
+        pending_replay_active ? 1'b0 : is_pred_jalr_i;
+    wire [`INST_ADDR_WIDTH-1:0]   stream_pred_target =
+        pending_replay_active ? {`INST_ADDR_WIDTH{1'b0}} : pred_target_i;
+    wire                          stream_inst_valid =
+        pending_replay_bubble ? 1'b0 :
+        (pending_valid && lane1_accept_i) ? 1'b0 :
+        pending_valid ? pending_replay_active : inst_valid_i;
+
+    assign irs_stall_flag_o = fifo_full || pending_valid || pending_replay_bubble ||
+                              stall_idu_req || lane1_direct_replay;
     assign stall_idu_req = stall_flag_i[`CU_STALL_ID];
-    assign push_req = stall_idu_req;  // 当ID阶段需要暂停时，推入新指令
+    assign push_req = 1'b0;
     assign fifo_stall = stall_idu_req;  // 当ID阶段需要暂停时，FIFO也需要暂停
     assign fifo_flush = stall_flag_i[`CU_FLUSH];  // 当需要flush时，FIFO也需要flush
 
@@ -114,13 +201,13 @@ module idu (
         .fifo_stall_i    (fifo_stall),
         .fifo_flush_i    (fifo_flush),
         .fifo_full_o     (fifo_full),
-        .inst_i          (inst_i),
-        .inst_addr_i     (inst_addr_i),
-        .inst_len_2_i    (inst_len_2_i),
-        .is_pred_branch_i(is_pred_branch_i),
-        .is_pred_jalr_i  (is_pred_jalr_i),
-        .pred_target_i   (pred_target_i),
-        .inst_valid_i    (inst_valid_i),
+        .inst_i          (stream_inst),
+        .inst_addr_i     (stream_inst_addr),
+        .inst_len_2_i    (stream_inst_len_2),
+        .is_pred_branch_i(stream_is_pred_branch),
+        .is_pred_jalr_i  (stream_is_pred_jalr),
+        .pred_target_i   (stream_pred_target),
+        .inst_valid_i    (stream_inst_valid),
         .inst_o          (fifo_inst),
         .inst_addr_o     (fifo_inst_addr),
         .inst_len_2_o    (fifo_inst_len_2),
@@ -129,6 +216,62 @@ module idu (
         .pred_target_o   (fifo_pred_target),
         .inst_valid_o    (fifo_inst_valid)
     );
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            pending_valid <= 1'b0;
+            pending_replay_bubble <= 1'b0;
+            pending_needs_bubble <= 1'b0;
+        end else if (fifo_flush) begin
+            pending_valid <= 1'b0;
+            pending_replay_bubble <= 1'b0;
+            pending_needs_bubble <= 1'b0;
+        end else if (lane1_accept_i || pending_issue || pending_push_to_fifo) begin
+            pending_valid <= 1'b0;
+            pending_replay_bubble <= pending_issue && pending_needs_bubble;
+            if (pending_issue || pending_push_to_fifo) begin
+                pending_needs_bubble <= 1'b0;
+            end
+            if (bundle_lane1_capture && !lane1_direct_replay) begin
+                pending_valid <= 1'b1;
+                pending_replay_bubble <= 1'b0;
+                pending_needs_bubble <= lane1_capture_needs_bubble;
+            end
+        end else if (bundle_lane1_capture && !lane1_direct_replay) begin
+            pending_valid <= 1'b1;
+            pending_replay_bubble <= 1'b0;
+            pending_needs_bubble <= lane1_capture_needs_bubble;
+        end else begin
+            pending_replay_bubble <= 1'b0;
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (bundle_lane1_capture && !lane1_direct_replay) begin
+            pending_inst      <= lane1_inst_o;
+            pending_inst_addr <= lane1_inst_addr_o;
+        end
+    end
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            lane0_from_pending_pipe <= 1'b0;
+        end else if (fifo_flush) begin
+            lane0_from_pending_pipe <= 1'b0;
+        end else if (!stall_idu_req) begin
+            lane0_from_pending_pipe <= stream_inst_valid && pending_replay_active;
+        end
+    end
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            lane0_from_lane1_replay_pipe <= 1'b0;
+        end else if (fifo_flush) begin
+            lane0_from_lane1_replay_pipe <= 1'b0;
+        end else if (!stall_idu_req) begin
+            lane0_from_lane1_replay_pipe <= lane1_direct_replay;
+        end
+    end
 
     // 输出最终rs1_re/rs2_re信号
     assign rs1_re_o = id_pipe_rs1_re;
@@ -167,25 +310,25 @@ module idu (
         .rst_n(rst_n),
 
         // from id
-        .inst_i          (fifo_inst),            // 指令内容输入
-        .inst_addr_i     (id_inst_addr),
-        .inst_len_2_i    (fifo_inst_len_2),
-        .reg_we_i        (id_reg_we),
-        .reg_waddr_i     (id_reg_waddr),
-        .reg1_raddr_i    (id_reg1_raddr),
-        .reg2_raddr_i    (id_reg2_raddr),
+        .inst_i          (lane1_direct_replay ? lane1_inst_o : fifo_inst),
+        .inst_addr_i     (lane1_direct_replay ? lane1_inst_addr_o : id_inst_addr),
+        .inst_len_2_i    (lane1_direct_replay ? lane1_inst_len_2_o : fifo_inst_len_2),
+        .reg_we_i        (lane1_direct_replay ? lane1_reg_we_o : id_reg_we),
+        .reg_waddr_i     (lane1_direct_replay ? lane1_reg_waddr_o : id_reg_waddr),
+        .reg1_raddr_i    (lane1_direct_replay ? lane1_reg1_raddr_o : id_reg1_raddr),
+        .reg2_raddr_i    (lane1_direct_replay ? lane1_reg2_raddr_o : id_reg2_raddr),
         // 
-        .rs1_re          (id_rs1_re),
-        .rs2_re          (id_rs2_re),
-        .csr_we_i        (id_csr_we),
-        .dec_info_bus_i  (id_dec_info_bus),
-        .dec_imm_i       (id_dec_imm),
-        .is_pred_branch_i(fifo_is_pred_branch),  // 改为fifo输出
-        .is_pred_jalr_i  (fifo_is_pred_jalr),
-        .pred_target_i   (fifo_pred_target),
-        .inst_valid_i    (fifo_inst_valid),      // 改为fifo输出
-        .illegal_inst_i  (id_illegal_inst),      // 非法指令输入
-        .ex_info_bus_i   (id_ex_info_bus),       // 
+        .rs1_re          (lane1_direct_replay ? lane1_rs1_re_o : id_rs1_re),
+        .rs2_re          (lane1_direct_replay ? lane1_rs2_re_o : id_rs2_re),
+        .csr_we_i        (lane1_direct_replay ? lane1_csr_we_o : id_csr_we),
+        .dec_info_bus_i  (lane1_direct_replay ? lane1_dec_info_bus_o : id_dec_info_bus),
+        .dec_imm_i       (lane1_direct_replay ? lane1_dec_imm_o : id_dec_imm),
+        .is_pred_branch_i(lane1_direct_replay ? lane1_is_pred_branch_o : fifo_is_pred_branch),
+        .is_pred_jalr_i  (lane1_direct_replay ? lane1_is_pred_jalr_o : fifo_is_pred_jalr),
+        .pred_target_i   (lane1_direct_replay ? lane1_pred_target_o : fifo_pred_target),
+        .inst_valid_i    (lane1_direct_replay ? lane1_inst_valid_pipe : fifo_inst_valid),
+        .illegal_inst_i  (lane1_direct_replay ? lane1_illegal_inst_o : id_illegal_inst),
+        .ex_info_bus_i   (lane1_direct_replay ? lane1_ex_info_bus_o : id_ex_info_bus),
 
         // from ctrl
         .stall_flag_i(stall_flag_i),
@@ -210,5 +353,72 @@ module idu (
         .rs2_re_o        (id_pipe_rs2_re),    // rs2寄存器是否需要访问
         .ex_info_bus_o   (ex_info_bus_o)      // 
     );
+
+    idu_decode u_idu_decode_lane1 (
+        .rst_n(rst_n),
+        .inst_i      (inst1_i),
+        .inst_addr_i (inst1_addr_i),
+        .inst_valid_i(lane1_decode_valid),
+        .reg1_raddr_o(lane1_id_reg1_raddr),
+        .reg2_raddr_o(lane1_id_reg2_raddr),
+        .rs1_re_o    (lane1_id_rs1_re),
+        .rs2_re_o    (lane1_id_rs2_re),
+        .dec_imm_o     (lane1_id_dec_imm),
+        .dec_info_bus_o(lane1_id_dec_info_bus),
+        .inst_addr_o   (lane1_id_inst_addr),
+        .reg_we_o      (lane1_id_reg_we),
+        .reg_waddr_o   (lane1_id_reg_waddr),
+        .csr_we_o      (lane1_id_csr_we),
+        .illegal_inst_o(lane1_id_illegal_inst),
+        .ex_info_bus_o (lane1_id_ex_info_bus)
+    );
+
+    idu_id_pipe u_idu_id_pipe_lane1 (
+        .clk  (clk),
+        .rst_n(rst_n),
+        .inst_i          (inst1_i),
+        .inst_addr_i     (lane1_id_inst_addr),
+        .inst_len_2_i    (1'b0),
+        .reg_we_i        (lane1_id_reg_we),
+        .reg_waddr_i     (lane1_id_reg_waddr),
+        .reg1_raddr_i    (lane1_id_reg1_raddr),
+        .reg2_raddr_i    (lane1_id_reg2_raddr),
+        .rs1_re          (lane1_id_rs1_re),
+        .rs2_re          (lane1_id_rs2_re),
+        .csr_we_i        (lane1_id_csr_we),
+        .dec_info_bus_i  (lane1_id_dec_info_bus),
+        .dec_imm_i       (lane1_id_dec_imm),
+	        .is_pred_branch_i(inst1_is_pred_branch_i),
+	        .is_pred_jalr_i  (inst1_is_pred_jalr_i),
+	        .pred_target_i   (inst1_pred_target_i),
+        .inst_valid_i    (lane1_decode_valid),
+        .illegal_inst_i  (lane1_id_illegal_inst),
+        .ex_info_bus_i   (lane1_id_ex_info_bus),
+        .stall_flag_i    (stall_flag_i),
+        .inst_addr_o     (lane1_inst_addr_o),
+        .inst_len_2_o    (lane1_inst_len_2_o),
+        .reg_we_o        (lane1_reg_we_o),
+        .reg_waddr_o     (lane1_reg_waddr_o),
+        .reg1_raddr_o    (lane1_reg1_raddr_o),
+        .reg2_raddr_o    (lane1_reg2_raddr_o),
+        .csr_we_o        (lane1_csr_we_o),
+        .dec_imm_o       (lane1_dec_imm_o),
+        .dec_info_bus_o  (lane1_dec_info_bus_o),
+        .is_pred_branch_o(lane1_is_pred_branch_o),
+        .is_pred_jalr_o  (lane1_is_pred_jalr_o),
+        .pred_target_o   (lane1_pred_target_o),
+        .inst_valid_o    (lane1_inst_valid_pipe),
+        .illegal_inst_o  (lane1_illegal_inst_o),
+        .inst_o          (lane1_inst_o),
+        .rs1_re_o        (lane1_id_pipe_rs1_re),
+        .rs2_re_o        (lane1_id_pipe_rs2_re),
+        .ex_info_bus_o   (lane1_ex_info_bus_o)
+    );
+
+    assign lane1_rs1_re_o = lane1_id_pipe_rs1_re;
+    assign lane1_rs2_re_o = lane1_id_pipe_rs2_re;
+    assign lane1_inst_valid_o =
+        lane1_inst_valid_pipe && !lane0_from_pending_pipe &&
+        !lane0_from_lane1_replay_pipe;
 
 endmodule

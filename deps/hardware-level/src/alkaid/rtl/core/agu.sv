@@ -81,15 +81,15 @@ module agu (
     wire [(`BUS_DATA_WIDTH/8)-1:0] sd_mask;
 
     generate
-        if (`IS_RV64) begin : gen_rv64_store_masks
+        if (BUS_BYTES == 8) begin : gen_bus64_store_masks
             assign sb_mask = 8'b0000_0001 << mem_addr_index;
             assign sh_mask = 8'b0000_0011 << mem_addr_index;
             assign sw_mask = 8'b0000_1111 << mem_addr_index;
-            assign sd_mask = 8'b1111_1111;
-        end else begin : gen_rv32_store_masks
+            assign sd_mask = `IS_RV64 ? 8'b1111_1111 : 8'b0000_0000;
+        end else begin : gen_bus32_store_masks
             assign sb_mask = 4'b0001 << mem_addr_index;
             assign sh_mask = 4'b0011 << mem_addr_index;
-            assign sw_mask = 4'b1111;
+            assign sw_mask = 4'b1111 << mem_addr_index;
             assign sd_mask = 4'b0000;
         end
     endgenerate

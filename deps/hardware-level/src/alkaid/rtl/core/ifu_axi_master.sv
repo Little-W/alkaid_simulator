@@ -46,6 +46,9 @@ module ifu_axi_master #(
     output wire [`INST_DATA_WIDTH-1:0] inst_data_o,   // 指令数据输出
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,   // 指令地址输出
     output wire                        inst_valid_o,  // 指令有效信号输出
+    output wire [`INST_DATA_WIDTH-1:0] inst1_data_o,
+    output wire [`INST_ADDR_WIDTH-1:0] inst1_addr_o,
+    output wire                        inst1_valid_o,
     output wire                        pc_stall_o,    // PC暂停信号输出
     output wire                        fast_redirect_fire_o,
 
@@ -80,7 +83,7 @@ module ifu_axi_master #(
     wire addr_fifo_full;  // 地址FIFO已满标志
 
     // 指令FIFO实现 - 用于在stall期间缓存收到的指令响应
-    reg [`INST_DATA_WIDTH-1:0] inst_fifo_data[INST_FIFO_DEPTH];  // 指令数据FIFO
+    reg [C_M_AXI_DATA_WIDTH-1:0] inst_fifo_data[INST_FIFO_DEPTH];  // 指令取指beat FIFO
     reg [`INST_ADDR_WIDTH-1:0] inst_fifo_addr[INST_FIFO_DEPTH];  // 指令地址FIFO
     reg [$clog2(INST_FIFO_DEPTH)-1:0] inst_rd_ptr;  // 指令FIFO读指针
     reg [$clog2(INST_FIFO_DEPTH)-1:0] inst_wr_ptr;  // 指令FIFO写指针
@@ -114,7 +117,10 @@ module ifu_axi_master #(
     wire inst_fifo_pop_room;
     wire inst_fifo_push_room;
     wire [C_M_AXI_ADDR_WIDTH-1:0] resp_addr;
+    wire [C_M_AXI_DATA_WIDTH-1:0] output_fetch_data;
     wire [`INST_DATA_WIDTH-1:0] selected_inst_data;
+    wire [`INST_DATA_WIDTH-1:0] selected_inst1_data;
+    wire selected_inst1_valid;
     wire ar_ready_for_req;
     wire fast_redirect_req;
     wire axi_ar_req;
@@ -129,6 +135,30 @@ module ifu_axi_master #(
         begin
             inst_index = (INSTS_PER_AXI_BEAT > 1) ? ((addr / 4) % INSTS_PER_AXI_BEAT) : 0;
             pick_inst_data = data[inst_index*`INST_DATA_WIDTH+:`INST_DATA_WIDTH];
+        end
+    endfunction
+
+    function automatic [`INST_DATA_WIDTH-1:0] pick_next_inst_data;
+        input [C_M_AXI_DATA_WIDTH-1:0] data;
+        input [C_M_AXI_ADDR_WIDTH-1:0] addr;
+        integer inst_index;
+        begin
+            inst_index = (INSTS_PER_AXI_BEAT > 1) ? ((addr / 4) % INSTS_PER_AXI_BEAT) : 0;
+            if ((INSTS_PER_AXI_BEAT > 1) && (inst_index < (INSTS_PER_AXI_BEAT - 1))) begin
+                pick_next_inst_data = data[(inst_index + 1)*`INST_DATA_WIDTH+:`INST_DATA_WIDTH];
+            end else begin
+                pick_next_inst_data = {`INST_DATA_WIDTH{1'b0}};
+            end
+        end
+    endfunction
+
+    function automatic logic has_next_inst;
+        input [C_M_AXI_ADDR_WIDTH-1:0] addr;
+        integer inst_index;
+        begin
+            inst_index = (INSTS_PER_AXI_BEAT > 1) ? ((addr / 4) % INSTS_PER_AXI_BEAT) : 0;
+            has_next_inst = (INSTS_PER_AXI_BEAT > 1) &&
+                            (inst_index < (INSTS_PER_AXI_BEAT - 1));
         end
     endfunction
 
@@ -216,7 +246,7 @@ module ifu_axi_master #(
 
     always_ff @(posedge clk) begin
         if (push_inst_fifo) begin
-            inst_fifo_data[inst_wr_ptr] <= selected_inst_data;
+            inst_fifo_data[inst_wr_ptr] <= M_AXI_RDATA;
             inst_fifo_addr[inst_wr_ptr] <= resp_addr;
         end
 
@@ -343,8 +373,20 @@ module ifu_axi_master #(
     end
 
     // 输出逻辑 - 当指令FIFO不空时从FIFO输出，否则直接输出
-    assign inst_data_o = !inst_fifo_empty ? inst_fifo_data[inst_rd_ptr] : selected_inst_data;
+    assign output_fetch_data = !inst_fifo_empty ? inst_fifo_data[inst_rd_ptr] : M_AXI_RDATA;
+    assign inst_data_o = !inst_fifo_empty ?
+                         pick_inst_data(inst_fifo_data[inst_rd_ptr], inst_fifo_addr[inst_rd_ptr]) :
+                         selected_inst_data;
     assign inst_addr_o = !inst_fifo_empty ? inst_fifo_addr[inst_rd_ptr] : resp_addr;
     assign inst_valid_o = !inst_fifo_empty || valid_resp;
+    assign selected_inst1_data = pick_next_inst_data(output_fetch_data, inst_addr_o);
+    assign selected_inst1_valid = has_next_inst(inst_addr_o);
+    assign inst1_data_o = selected_inst1_data;
+    assign inst1_addr_o = inst_addr_o + `INST_ADDR_WIDTH'd4;
+`ifdef ALKAID_ENABLE_C
+    assign inst1_valid_o = 1'b0;
+`else
+    assign inst1_valid_o = inst_valid_o && selected_inst1_valid;
+`endif
 
 endmodule

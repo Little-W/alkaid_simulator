@@ -66,7 +66,62 @@ module exu (
     input wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op2_i,
     input wire                         bypass_bank_op1_i,
     input wire                         bypass_bank_op2_i,
+    input wire [`BYPASS_SRC_WIDTH-1:0] lane1_bypass_src_op1_i,
+    input wire [`BYPASS_SRC_WIDTH-1:0] lane1_bypass_src_op2_i,
+    input wire                         lane1_bypass_bank_op1_i,
+    input wire                         lane1_bypass_bank_op2_i,
     input wire                         alu_result_bank_i,
+    input wire                         lane1_req_alu_i,
+    input wire [ `REG_DATA_WIDTH-1:0]  lane1_alu_op1_i,
+    input wire [ `REG_DATA_WIDTH-1:0]  lane1_alu_op2_i,
+    input wire [   `ALU_OP_WIDTH-1:0]  lane1_alu_op_info_i,
+	    input wire                         lane1_alu_result_bank_i,
+	    input wire                         lane1_req_bjp_i,
+	    input wire                         lane1_bjp_op_jal_i,
+	    input wire                         lane1_bjp_op_beq_i,
+	    input wire                         lane1_bjp_op_bne_i,
+	    input wire                         lane1_bjp_op_blt_i,
+	    input wire                         lane1_bjp_op_bltu_i,
+	    input wire                         lane1_bjp_op_bge_i,
+	    input wire                         lane1_bjp_op_bgeu_i,
+	    input wire                         lane1_bjp_op_jalr_i,
+	    input wire [`INST_ADDR_WIDTH-1:0]  lane1_bjp_adder_result_i,
+	    input wire                         lane1_is_pred_branch_i,
+	    input wire                         lane1_is_pred_jalr_i,
+	    input wire [`INST_ADDR_WIDTH-1:0]  lane1_pred_target_i,
+	    input wire [`INST_ADDR_WIDTH-1:0]  lane1_bjp_pc_i,
+	    input wire [ `REG_DATA_WIDTH-1:0]  lane1_bjp_imm_i,
+	    input wire                         lane1_bjp_inst_len_2_i,
+	    input wire                         lane1_req_mul_i,
+    input wire                         lane1_mul_op_mul_i,
+    input wire                         lane1_mul_op_mulh_i,
+    input wire                         lane1_mul_op_mulhsu_i,
+    input wire                         lane1_mul_op_mulhu_i,
+    input wire [ `REG_DATA_WIDTH-1:0]  lane1_mul_op1_i,
+    input wire [ `REG_DATA_WIDTH-1:0]  lane1_mul_op2_i,
+    input wire                         lane1_req_mem_i,
+    input wire                         lane1_mem_op_lb_i,
+    input wire                         lane1_mem_op_lh_i,
+    input wire                         lane1_mem_op_lw_i,
+    input wire                         lane1_mem_op_lbu_i,
+    input wire                         lane1_mem_op_lhu_i,
+    input wire                         lane1_mem_op_lwu_i,
+    input wire                         lane1_mem_op_ld_i,
+    input wire                         lane1_mem_op_load_i,
+    input wire                         lane1_mem_op_store_i,
+    input wire                         lane1_mem_op_sb_i,
+    input wire                         lane1_mem_op_sh_i,
+    input wire                         lane1_mem_op_sw_i,
+    input wire                         lane1_mem_op_sd_i,
+    input wire [    `BUS_ADDR_WIDTH-1:0] lane1_mem_addr_i,
+    input wire [    `REG_DATA_WIDTH-1:0] lane1_mem_wdata_i,
+    input wire [(`BUS_DATA_WIDTH/8)-1:0] lane1_mem_wmask_i,
+    input wire                         lane1_mem_misaligned_load_i,
+    input wire                         lane1_mem_misaligned_store_i,
+    input wire                         lane1_reg_we_i,
+    input wire [  `REG_ADDR_WIDTH-1:0] lane1_reg_waddr_i,
+    input wire [`COMMIT_ID_WIDTH-1:0]  lane1_commit_id_i,
+    input wire                         lane1_alu_wb_ready_i,
 
     // dispatch to BJP
     input wire                        req_bjp_i,
@@ -148,6 +203,10 @@ module exu (
     output wire                        alu_reg_we_o,
     output wire [ `REG_ADDR_WIDTH-1:0] alu_reg_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] alu_commit_id_o,
+    output wire [ `REG_DATA_WIDTH-1:0] alu1_reg_wdata_o,
+    output wire                        alu1_reg_we_o,
+    output wire [ `REG_ADDR_WIDTH-1:0] alu1_reg_waddr_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] alu1_commit_id_o,
 
     output wire [ `REG_DATA_WIDTH-1:0] mul_reg_wdata_o,
     output wire                        mul_reg_we_o,
@@ -164,6 +223,7 @@ module exu (
     output wire [ `REG_ADDR_WIDTH-1:0] lsu_reg_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] lsu_commit_id_o,
     output wire                        alu_bypass_bank_o,
+    output wire                        alu1_bypass_bank_o,
     output wire                        lsu_bypass_bank_o,
     output wire                        mul_bypass_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] mul_bypass_commit_id_o,
@@ -238,7 +298,18 @@ module exu (
     // 内部连线定义
     wire [`COMMIT_ID_WIDTH-1:0] alu_commit_id;
 
-    wire [`COMMIT_ID_WIDTH-1:0] mem_commit_id = mem_commit_id_i;
+    wire lane1_mem_active = lane1_req_mem_i && !req_mem_i;
+    wire lane1_mul_active = lane1_req_mul_i && !req_mul_i;
+    wire effective_req_mem = req_mem_i || lane1_mem_active;
+    wire effective_req_mul = req_mul_i || lane1_mul_active;
+    wire [`COMMIT_ID_WIDTH-1:0] mem_commit_id =
+        lane1_mem_active ? lane1_commit_id_i : mem_commit_id_i;
+    wire [`REG_ADDR_WIDTH-1:0] mem_reg_waddr =
+        lane1_mem_active ? lane1_reg_waddr_i : reg_waddr_i;
+    wire [`COMMIT_ID_WIDTH-1:0] effective_mul_commit_id =
+        lane1_mul_active ? lane1_commit_id_i : mul_commit_id_i;
+    wire [`REG_ADDR_WIDTH-1:0] effective_mul_reg_waddr =
+        lane1_mul_active ? lane1_reg_waddr_i : reg_waddr_i;
 
     // ALU握手相关信号
     wire                        alu_stall;
@@ -251,6 +322,10 @@ module exu (
     wire                        alu_compare_lt_unsigned;
     wire                        alu_reg_we;
     wire [ `REG_ADDR_WIDTH-1:0] alu_reg_waddr;
+    wire                        alu1_stall;
+    wire                        alu1_compare_eq;
+    wire                        alu1_compare_lt_signed;
+    wire                        alu1_compare_lt_unsigned;
 
     wire [ `REG_DATA_WIDTH-1:0] lsu_reg_wdata;
     wire                        lsu_reg_we;
@@ -301,9 +376,9 @@ module exu (
     assign mul_bypass_commit_id_o = mul_commit_id;
     wire bypass_op1_used = |bypass_src_op1_i;
     wire bypass_op2_used = |bypass_src_op2_i;
-    wire bjp_cond_compare =
-        req_bjp_i && (bjp_op_beq_i || bjp_op_bne_i || bjp_op_blt_i ||
-                      bjp_op_bltu_i || bjp_op_bge_i || bjp_op_bgeu_i);
+	    wire bjp_cond_compare =
+	        req_bjp_i && (bjp_op_beq_i || bjp_op_bne_i || bjp_op_blt_i ||
+	                      bjp_op_bltu_i || bjp_op_bge_i || bjp_op_bgeu_i);
 `ifdef ALKAID_ENABLE_MISALIGNED_DATA
     wire alu_pass_allowed = req_alu_i && !(bjp_op_jal_i || bjp_op_jalr_i);
 `else
@@ -317,12 +392,51 @@ module exu (
     wire mem_pass_op2 = req_mem_i && mem_op_store_i && bypass_op2_used;
     wire [`REG_DATA_WIDTH-1:0] bypass_data_op1;
     wire [`REG_DATA_WIDTH-1:0] bypass_data_op2;
+    wire lane1_bypass_op1_used = |lane1_bypass_src_op1_i;
+    wire lane1_bypass_op2_used = |lane1_bypass_src_op2_i;
+	    wire [`REG_DATA_WIDTH-1:0] lane1_bypass_data_op1;
+	    wire [`REG_DATA_WIDTH-1:0] lane1_bypass_data_op2;
+	    wire bru_use_lane1 = lane1_req_bjp_i && !req_bjp_i;
+	    wire bru_req_bjp = req_bjp_i || lane1_req_bjp_i;
+	    wire bru_op_jal = bru_use_lane1 ? lane1_bjp_op_jal_i : bjp_op_jal_i;
+	    wire bru_op_beq = bru_use_lane1 ? lane1_bjp_op_beq_i : bjp_op_beq_i;
+	    wire bru_op_bne = bru_use_lane1 ? lane1_bjp_op_bne_i : bjp_op_bne_i;
+	    wire bru_op_blt = bru_use_lane1 ? lane1_bjp_op_blt_i : bjp_op_blt_i;
+	    wire bru_op_bltu = bru_use_lane1 ? lane1_bjp_op_bltu_i : bjp_op_bltu_i;
+	    wire bru_op_bge = bru_use_lane1 ? lane1_bjp_op_bge_i : bjp_op_bge_i;
+	    wire bru_op_bgeu = bru_use_lane1 ? lane1_bjp_op_bgeu_i : bjp_op_bgeu_i;
+	    wire bru_op_jalr = bru_use_lane1 ? lane1_bjp_op_jalr_i : bjp_op_jalr_i;
+	    wire [`INST_ADDR_WIDTH-1:0] bru_bjp_adder_result =
+	        bru_use_lane1 ? lane1_bjp_adder_result_i : bjp_adder_result_i;
+	    wire bru_is_pred_branch =
+	        bru_use_lane1 ? lane1_is_pred_branch_i : is_pred_branch_i;
+	    wire bru_is_pred_jalr =
+	        bru_use_lane1 ? lane1_is_pred_jalr_i : is_pred_jalr_i;
+	    wire [`INST_ADDR_WIDTH-1:0] bru_pred_target =
+	        bru_use_lane1 ? lane1_pred_target_i : pred_target_i;
+	    wire [`INST_ADDR_WIDTH-1:0] bru_pc =
+	        bru_use_lane1 ? lane1_bjp_pc_i : inst_addr_i;
+	    wire [`REG_DATA_WIDTH-1:0] bru_imm =
+	        bru_use_lane1 ? lane1_bjp_imm_i : dec_imm_i;
+	    wire bru_inst_len_2 =
+	        bru_use_lane1 ? lane1_bjp_inst_len_2_i : inst_len_2_i;
+	    wire [`REG_DATA_WIDTH-1:0] bru_rs1_rdata =
+	        bru_use_lane1 ? lane1_alu_op1_i : reg1_rdata_i;
+	    wire bru_compare_eq =
+	        bru_use_lane1 ? alu1_compare_eq : alu_compare_eq;
+	    wire bru_compare_lt_signed =
+	        bru_use_lane1 ? alu1_compare_lt_signed : alu_compare_lt_signed;
+	    wire bru_compare_lt_unsigned =
+	        bru_use_lane1 ? alu1_compare_lt_unsigned : alu_compare_lt_unsigned;
 
     exu_bypass_bank u_bypass_bank (
         .clk                (clk),
         .alu_write_en_i     (alu_reg_we_o),
         .alu_write_bank_i   (alu_result_bank_i),
         .alu_write_data_i   (alu_reg_wdata_o),
+        .alu1_write_en_i    (alu1_reg_we_o),
+        .alu1_write_bank_i  (lane1_alu_result_bank_i),
+        .alu1_write_data_i  (alu1_reg_wdata_o),
         .lsu_write_en_i     (lsu_reg_we),
         .lsu_write_data_i   (lsu_reg_wdata),
         .mul_write_en_i     (mul_bypass_valid_o),
@@ -331,9 +445,16 @@ module exu (
         .bypass_src_op2_i   (bypass_src_op2_i),
         .bypass_bank_op1_i  (bypass_bank_op1_i),
         .bypass_bank_op2_i  (bypass_bank_op2_i),
+        .lane1_bypass_src_op1_i(lane1_bypass_src_op1_i),
+        .lane1_bypass_src_op2_i(lane1_bypass_src_op2_i),
+        .lane1_bypass_bank_op1_i(lane1_bypass_bank_op1_i),
+        .lane1_bypass_bank_op2_i(lane1_bypass_bank_op2_i),
         .bypass_data_op1_o  (bypass_data_op1),
         .bypass_data_op2_o  (bypass_data_op2),
+        .lane1_bypass_data_op1_o(lane1_bypass_data_op1),
+        .lane1_bypass_data_op2_o(lane1_bypass_data_op2),
         .alu_bypass_bank_o  (alu_bypass_bank_o),
+        .alu1_bypass_bank_o (alu1_bypass_bank_o),
         .lsu_bypass_bank_o  (lsu_bypass_bank_o),
         .mul_bypass_bank_o  (mul_bypass_bank_o)
     );
@@ -342,21 +463,50 @@ module exu (
     wire misaligned_fetch_bru;
     // wire misaligned_fetch_alu; // 目前ALU不产生该信号，仅作为输入
 
-    wire agu_mem_op_lb = req_mem_i && mem_op_lb_i;
-    wire agu_mem_op_lh = req_mem_i && mem_op_lh_i;
-    wire agu_mem_op_lw = req_mem_i && mem_op_lw_i;
-    wire agu_mem_op_lbu = req_mem_i && mem_op_lbu_i;
-    wire agu_mem_op_lhu = req_mem_i && mem_op_lhu_i;
-    wire agu_mem_op_lwu = `IS_RV64 ? (req_mem_i && mem_op_lwu_i) : 1'b0;
-    wire agu_mem_op_ld = `IS_RV64 ? (req_mem_i && mem_op_ld_i) : 1'b0;
-    wire agu_mem_op_load = req_mem_i && mem_op_load_i;
-    wire agu_mem_op_store = req_mem_i && mem_op_store_i;
-    wire agu_mem_op_sb = req_mem_i && mem_op_sb_i;
-    wire agu_mem_op_sh = req_mem_i && mem_op_sh_i;
-    wire agu_mem_op_sw = req_mem_i && mem_op_sw_i;
-    wire agu_mem_op_sd = `IS_RV64 ? (req_mem_i && mem_op_sd_i) : 1'b0;
-    wire [`BUS_ADDR_WIDTH-1:0] lsu_mem_addr = mem_addr_i;
+    wire effective_mem_op_lb = lane1_mem_active ? lane1_mem_op_lb_i : mem_op_lb_i;
+    wire effective_mem_op_lh = lane1_mem_active ? lane1_mem_op_lh_i : mem_op_lh_i;
+    wire effective_mem_op_lw = lane1_mem_active ? lane1_mem_op_lw_i : mem_op_lw_i;
+    wire effective_mem_op_lbu = lane1_mem_active ? lane1_mem_op_lbu_i : mem_op_lbu_i;
+    wire effective_mem_op_lhu = lane1_mem_active ? lane1_mem_op_lhu_i : mem_op_lhu_i;
+    wire effective_mem_op_lwu = lane1_mem_active ? lane1_mem_op_lwu_i : mem_op_lwu_i;
+    wire effective_mem_op_ld = lane1_mem_active ? lane1_mem_op_ld_i : mem_op_ld_i;
+    wire effective_mem_op_load = lane1_mem_active ? lane1_mem_op_load_i : mem_op_load_i;
+    wire effective_mem_op_store = lane1_mem_active ? lane1_mem_op_store_i : mem_op_store_i;
+    wire effective_mem_op_sb = lane1_mem_active ? lane1_mem_op_sb_i : mem_op_sb_i;
+    wire effective_mem_op_sh = lane1_mem_active ? lane1_mem_op_sh_i : mem_op_sh_i;
+    wire effective_mem_op_sw = lane1_mem_active ? lane1_mem_op_sw_i : mem_op_sw_i;
+    wire effective_mem_op_sd = lane1_mem_active ? lane1_mem_op_sd_i : mem_op_sd_i;
+    wire effective_mem_op_amo = lane1_mem_active ? 1'b0 : mem_op_amo_i;
+    wire [`AMO_OP_WIDTH-1:0] effective_mem_amo_op =
+        lane1_mem_active ? `AMO_OP_NONE : mem_amo_op_i;
+    wire effective_mem_op_amo_d = lane1_mem_active ? 1'b0 : mem_op_amo_d_i;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] effective_mem_wmask =
+        lane1_mem_active ? lane1_mem_wmask_i : mem_wmask_i;
+    wire effective_mem_misaligned_load =
+        lane1_mem_active ? lane1_mem_misaligned_load_i : mem_misaligned_load_i;
+    wire effective_mem_misaligned_store =
+        lane1_mem_active ? lane1_mem_misaligned_store_i : mem_misaligned_store_i;
+
+    wire agu_mem_op_lb = effective_req_mem && effective_mem_op_lb;
+    wire agu_mem_op_lh = effective_req_mem && effective_mem_op_lh;
+    wire agu_mem_op_lw = effective_req_mem && effective_mem_op_lw;
+    wire agu_mem_op_lbu = effective_req_mem && effective_mem_op_lbu;
+    wire agu_mem_op_lhu = effective_req_mem && effective_mem_op_lhu;
+    wire agu_mem_op_lwu = `IS_RV64 ? (effective_req_mem && effective_mem_op_lwu) : 1'b0;
+    wire agu_mem_op_ld = `IS_RV64 ? (effective_req_mem && effective_mem_op_ld) : 1'b0;
+    wire agu_mem_op_load = effective_req_mem && effective_mem_op_load;
+    wire agu_mem_op_store = effective_req_mem && effective_mem_op_store;
+    wire agu_mem_op_sb = effective_req_mem && effective_mem_op_sb;
+    wire agu_mem_op_sh = effective_req_mem && effective_mem_op_sh;
+    wire agu_mem_op_sw = effective_req_mem && effective_mem_op_sw;
+    wire agu_mem_op_sd = `IS_RV64 ? (effective_req_mem && effective_mem_op_sd) : 1'b0;
+    wire [`BUS_ADDR_WIDTH-1:0] lsu_mem_addr =
+        lane1_mem_active ? lane1_mem_addr_i : mem_addr_i;
+    wire lane1_mem_pass_op2 =
+        lane1_mem_active && lane1_mem_op_store_i && lane1_bypass_op2_used;
     wire [`REG_DATA_WIDTH-1:0] lsu_store_rs2_data =
+        lane1_mem_active ? (lane1_mem_pass_op2 ? lane1_bypass_data_op2 :
+                                                lane1_mem_wdata_i) :
 	        mem_pass_op2 ? bypass_data_op2 : mem_wdata_i;
     wire [`REG_DATA_WIDTH-1:0] lsu_store_sb_data = {BUS_BYTES{lsu_store_rs2_data[7:0]}};
     wire [`REG_DATA_WIDTH-1:0] lsu_store_sh_data = {(BUS_BYTES / 2) {lsu_store_rs2_data[15:0]}};
@@ -377,7 +527,7 @@ module exu (
     ) u_lsu_lsu (
         .clk                         (clk),
         .rst_n                       (rst_n),
-        .req_mem_i                   (req_mem_i),
+        .req_mem_i                   (effective_req_mem),
         .mem_op_lb_i                 (agu_mem_op_lb),
         .mem_op_lh_i                 (agu_mem_op_lh),
         .mem_op_lw_i                 (agu_mem_op_lw),
@@ -391,13 +541,13 @@ module exu (
         .mem_op_sh_i                 (agu_mem_op_sh),
         .mem_op_sw_i                 (agu_mem_op_sw),
         .mem_op_sd_i                 (agu_mem_op_sd),
-        .mem_op_amo_i                (`HAS_A ? (req_mem_i && mem_op_amo_i) : 1'b0),
-        .mem_amo_op_i                (`HAS_A ? ((req_mem_i && mem_op_amo_i) ? mem_amo_op_i : `AMO_OP_NONE) : `AMO_OP_NONE),
-        .mem_op_amo_d_i              (`HAS_A_RV64 ? (req_mem_i && mem_op_amo_d_i) : 1'b0),
-        .rd_addr_i                   (reg_waddr_i),
+        .mem_op_amo_i                (`HAS_A ? (effective_req_mem && effective_mem_op_amo) : 1'b0),
+        .mem_amo_op_i                (`HAS_A ? ((effective_req_mem && effective_mem_op_amo) ? effective_mem_amo_op : `AMO_OP_NONE) : `AMO_OP_NONE),
+        .mem_op_amo_d_i              (`HAS_A_RV64 ? (effective_req_mem && effective_mem_op_amo_d) : 1'b0),
+        .rd_addr_i                   (mem_reg_waddr),
         .mem_addr_i                  (lsu_mem_addr),
         .mem_wdata_i                 (lsu_mem_wdata),
-        .mem_wmask_i                 (mem_wmask_i),
+        .mem_wmask_i                 (effective_mem_wmask),
         .commit_id_i                 (mem_commit_id),
         .int_assert_i                (int_assert_i),
         .mem_stall_o                 (mem_stall_o),
@@ -458,32 +608,59 @@ module exu (
         .commit_id_o            (alu_commit_id)
     );
 
+    exu_alu u_alu1 (
+        .rst_n                  (rst_n),
+        .req_alu_i              (lane1_req_alu_i),
+        .hazard_stall_i         (1'b0),
+        .alu_op1_i              (lane1_alu_op1_i),
+        .alu_op2_i              (lane1_alu_op2_i),
+        .alu_op_info_i          (lane1_alu_op_info_i),
+        .alu_rd_i               (lane1_reg_waddr_i),
+        .commit_id_i            (lane1_commit_id_i),
+        .alu_pass_op1_i         (lane1_bypass_op1_used),
+        .alu_pass_op2_i         (lane1_bypass_op2_used),
+        .alu_result_bypass_op1_i(lane1_bypass_data_op1),
+        .alu_result_bypass_op2_i(lane1_bypass_data_op2),
+        .wb_ready_i             (lane1_alu_wb_ready_i),
+        .reg_we_i               (lane1_reg_we_i),
+        .alu_stall_o            (alu1_stall),
+        .int_assert_i           (int_assert_i),
+        .misaligned_fetch_i     (1'b0),
+        .result_o               (alu1_reg_wdata_o),
+        .compare_eq_o           (alu1_compare_eq),
+        .compare_lt_signed_o    (alu1_compare_lt_signed),
+        .compare_lt_unsigned_o  (alu1_compare_lt_unsigned),
+        .reg_we_o               (alu1_reg_we_o),
+        .reg_waddr_o            (alu1_reg_waddr_o),
+        .commit_id_o            (alu1_commit_id_o)
+    );
+
     // 分支单元模块例化 - 使用从顶层接收的dispatch信号
-    exu_bru u_bru (
-        .rst_n                (rst_n),
-        .req_bjp_i            (req_bjp_i),
-        .bjp_op_jal_i         (bjp_op_jal_i),
-        .bjp_op_beq_i         (bjp_op_beq_i),
-        .bjp_op_bne_i         (bjp_op_bne_i),
-        .bjp_op_blt_i         (bjp_op_blt_i),
-        .bjp_op_bltu_i        (bjp_op_bltu_i),
-        .bjp_op_bge_i         (bjp_op_bge_i),
-        .bjp_op_bgeu_i        (bjp_op_bgeu_i),
-        .bjp_op_jalr_i        (bjp_op_jalr_i),
-        .is_pred_branch_i     (is_pred_branch_i),       // 预测分支指令标志输入
-        .is_pred_jalr_i       (is_pred_jalr_i),
-        .pred_target_i        (pred_target_i),
-        // 信号
-        .bjp_adder_result_i   (bjp_adder_result_i),
-        .inst_len_2_i         (inst_len_2_i),
-        .dec_imm_i            (dec_imm_i),
-        .bp_update_pc_i       (inst_addr_i),
-        .reg1_rdata_i         (reg1_rdata_i),
-        .bjp_pass_op1_i       (bjp_pass_op1),
-        .bjp_bypass_data_op1_i(bypass_data_op1),
-        .alu_compare_eq_i     (alu_compare_eq),
-        .alu_compare_lt_signed_i(alu_compare_lt_signed),
-        .alu_compare_lt_unsigned_i(alu_compare_lt_unsigned),
+	    exu_bru u_bru (
+	        .rst_n                (rst_n),
+	        .req_bjp_i            (bru_req_bjp),
+	        .bjp_op_jal_i         (bru_op_jal),
+	        .bjp_op_beq_i         (bru_op_beq),
+	        .bjp_op_bne_i         (bru_op_bne),
+	        .bjp_op_blt_i         (bru_op_blt),
+	        .bjp_op_bltu_i        (bru_op_bltu),
+	        .bjp_op_bge_i         (bru_op_bge),
+	        .bjp_op_bgeu_i        (bru_op_bgeu),
+	        .bjp_op_jalr_i        (bru_op_jalr),
+	        .is_pred_branch_i     (bru_is_pred_branch),
+	        .is_pred_jalr_i       (bru_is_pred_jalr),
+	        .pred_target_i        (bru_pred_target),
+	        // 信号
+	        .bjp_adder_result_i   (bru_bjp_adder_result),
+	        .inst_len_2_i         (bru_inst_len_2),
+	        .dec_imm_i            (bru_imm),
+	        .bp_update_pc_i       (bru_pc),
+	        .reg1_rdata_i         (bru_rs1_rdata),
+	        .bjp_pass_op1_i       (bru_use_lane1 ? 1'b0 : bjp_pass_op1),
+	        .bjp_bypass_data_op1_i(bypass_data_op1),
+	        .alu_compare_eq_i     (bru_compare_eq),
+	        .alu_compare_lt_signed_i(bru_compare_lt_signed),
+	        .alu_compare_lt_unsigned_i(bru_compare_lt_unsigned),
         .sys_op_fence_i       (sys_op_fence_i),
         .int_assert_i         (int_assert_i),
         .int_addr_i           (int_addr_i),
@@ -531,24 +708,41 @@ module exu (
         .csr_reg_we_o(csr_reg_we_o)
     );
 
+    wire effective_mul_op_mul = lane1_mul_active ? lane1_mul_op_mul_i : mul_op_mul_i;
+    wire effective_mul_op_mulh = lane1_mul_active ? lane1_mul_op_mulh_i : mul_op_mulh_i;
+    wire effective_mul_op_mulhsu = lane1_mul_active ? lane1_mul_op_mulhsu_i : mul_op_mulhsu_i;
+    wire effective_mul_op_mulhu = lane1_mul_active ? lane1_mul_op_mulhu_i : mul_op_mulhu_i;
+    wire [`REG_DATA_WIDTH-1:0] effective_mul_op1 =
+        lane1_mul_active ? lane1_mul_op1_i : mul_op1_i;
+    wire [`REG_DATA_WIDTH-1:0] effective_mul_op2 =
+        lane1_mul_active ? lane1_mul_op2_i : mul_op2_i;
+    wire effective_mul_pass_op1 =
+        lane1_mul_active ? lane1_bypass_op1_used : mul_pass_op1;
+    wire effective_mul_pass_op2 =
+        lane1_mul_active ? lane1_bypass_op2_used : mul_pass_op2;
+    wire [`REG_DATA_WIDTH-1:0] effective_mul_bypass_op1 =
+        lane1_mul_active ? lane1_bypass_data_op1 : bypass_data_op1;
+    wire [`REG_DATA_WIDTH-1:0] effective_mul_bypass_op2 =
+        lane1_mul_active ? lane1_bypass_data_op2 : bypass_data_op2;
+
     // 乘法单元
     exu_mul u_mul (
         .clk                    (clk),
         .rst_n                  (rst_n),
         .wb_ready               (mul_wb_ready_i),
-        .reg_waddr_i            (reg_waddr_i),
-        .reg1_rdata_i           (mul_op1_i),
-        .reg2_rdata_i           (mul_op2_i),
-        .commit_id_i            (mul_commit_id_i),
-        .req_mul_i              (req_mul_i),
-        .mul_op_mul_i           (mul_op_mul_i),
-        .mul_op_mulh_i          (mul_op_mulh_i),
-        .mul_op_mulhsu_i        (mul_op_mulhsu_i),
-        .mul_op_mulhu_i         (mul_op_mulhu_i),
-        .mul_pass_op1_i         (mul_pass_op1),
-        .mul_pass_op2_i         (mul_pass_op2),
-        .alu_result_bypass_op1_i(bypass_data_op1),
-        .alu_result_bypass_op2_i(bypass_data_op2),
+        .reg_waddr_i            (effective_mul_reg_waddr),
+        .reg1_rdata_i           (effective_mul_op1),
+        .reg2_rdata_i           (effective_mul_op2),
+        .commit_id_i            (effective_mul_commit_id),
+        .req_mul_i              (effective_req_mul),
+        .mul_op_mul_i           (effective_mul_op_mul),
+        .mul_op_mulh_i          (effective_mul_op_mulh),
+        .mul_op_mulhsu_i        (effective_mul_op_mulhsu),
+        .mul_op_mulhu_i         (effective_mul_op_mulhu),
+        .mul_pass_op1_i         (effective_mul_pass_op1),
+        .mul_pass_op2_i         (effective_mul_pass_op2),
+        .alu_result_bypass_op1_i(effective_mul_bypass_op1),
+        .alu_result_bypass_op2_i(effective_mul_bypass_op2),
         .int_assert_i           (int_assert_i),
         .mul_stall_flag_o       (mul_stall_flag),
         .reg_wdata_o            (mul_reg_wdata),
@@ -591,7 +785,8 @@ module exu (
     assign div_commit_id_o = div_commit_id;
     assign alu_commit_id_o = alu_commit_id;
 
-    assign stall_flag_o    = mul_stall_flag | div_stall_flag | alu_stall | csr_stall | mem_stall_o;
+    assign stall_flag_o    = mul_stall_flag | div_stall_flag | alu_stall |
+                             alu1_stall | csr_stall | mem_stall_o;
     assign jump_flag_o     = bru_jump_flag || int_jump_i;
     assign jump_addr_o     = int_jump_i ? int_addr_i : bru_jump_addr;
     assign fast_rollback_valid_o = bru_fast_rollback_valid && !int_jump_i;
@@ -630,8 +825,8 @@ module exu (
     assign exu_op_ebreak_o    = sys_op_ebreak_i;
     assign exu_op_mret_o      = sys_op_mret_i;
 
-    assign misaligned_load_o  = req_mem_i && mem_misaligned_load_i;
-    assign misaligned_store_o = req_mem_i && mem_misaligned_store_i;
+    assign misaligned_load_o  = effective_req_mem && effective_mem_misaligned_load;
+    assign misaligned_store_o = effective_req_mem && effective_mem_misaligned_store;
 
     // misaligned_fetch信号输出
     assign misaligned_fetch_o = misaligned_fetch_bru;

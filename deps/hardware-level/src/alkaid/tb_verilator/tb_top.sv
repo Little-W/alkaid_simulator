@@ -40,7 +40,8 @@ module wbu_perf_probe (
     input wire mul_en,
     input wire mul_fifo_en,
     input wire alu_en,
-    input wire alu_fifo_en
+    input wire alu_fifo_en,
+    input wire commit2_valid_o
 );
     reg [31:0] perf_mul_alu_conflict;
     reg [31:0] perf_mul_lsu_conflict;
@@ -48,7 +49,7 @@ module wbu_perf_probe (
     reg [31:0] perf_alu_fifo_push;
     reg [31:0] perf_mul_write;
     reg [31:0] perf_alu_write;
-    wire [31:0] perf_commit2 = 32'd0;
+    reg [31:0] perf_commit2;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -58,6 +59,7 @@ module wbu_perf_probe (
             perf_alu_fifo_push    <= 32'b0;
             perf_mul_write        <= 32'b0;
             perf_alu_write        <= 32'b0;
+            perf_commit2          <= 32'b0;
         end else begin
             if (mul_active && alu_active) begin
                 perf_mul_alu_conflict <= perf_mul_alu_conflict + 1'b1;
@@ -76,6 +78,9 @@ module wbu_perf_probe (
             end
             if (alu_en || alu_fifo_en) begin
                 perf_alu_write <= perf_alu_write + 1'b1;
+            end
+            if (commit2_valid_o) begin
+                perf_commit2 <= perf_commit2 + 1'b1;
             end
         end
     end
@@ -172,7 +177,8 @@ module exu_lsu_perf_probe #(
     input wire M_AXI_ARVALID,
     input wire M_AXI_ARREADY,
     input wire write_resp_fire,
-    input wire write_addr_fire
+    input wire write_addr_fire,
+    input wire lsu_hot_cache_hit_accept
 );
     reg lsu_dbg;
     reg [31:0] perf_cycle;
@@ -190,6 +196,7 @@ module exu_lsu_perf_probe #(
     reg [31:0] perf_read_block_store_same_word;
     reg [31:0] perf_read_block_store_diff_word;
     reg [31:0] perf_store_pending_overflow;
+    reg [31:0] perf_hot_cache_hit;
     reg [31:0] perf_read_issue_cycle[0:FIFO_DEPTH-1];
     reg perf_store_pending_valid[0:15];
     reg [C_M_AXI_ADDR_WIDTH-1:0] perf_store_pending_addr[0:15];
@@ -245,6 +252,7 @@ module exu_lsu_perf_probe #(
             perf_read_block_store_same_word <= 32'd0;
             perf_read_block_store_diff_word <= 32'd0;
             perf_store_pending_overflow <= 32'd0;
+            perf_hot_cache_hit <= 32'd0;
             perf_store_pending_wr_ptr <= 4'd0;
             perf_store_pending_rd_ptr <= 4'd0;
             for (int perf_i = 0; perf_i < FIFO_DEPTH; perf_i++) begin
@@ -289,6 +297,9 @@ module exu_lsu_perf_probe #(
             if (M_AXI_ARVALID && M_AXI_ARREADY) begin
                 perf_read_issue_cycle[read_fifo_wr_ptr] <= perf_cycle;
             end
+            if (lsu_hot_cache_hit_accept) begin
+                perf_hot_cache_hit <= perf_hot_cache_hit + 32'd1;
+            end
             if (queued_read_response) begin
                 unique case (perf_read_latency_now)
                     32'd0, 32'd1: perf_read_latency_1 <= perf_read_latency_1 + 32'd1;
@@ -331,16 +342,27 @@ module dispatch_perf_probe (
     input wire [63:0] current_inst_valid,
     input wire [63:0] current_is_barrier,
     input wire [63:0] current_is_bjp_inst,
+    input wire [63:0] current_is_load,
+    input wire [63:0] current_is_mem_inst,
     input wire [63:0] current_is_store,
+    input wire [63:0] current_dep_any_wait_queue,
     input wire [63:0] current_queueable,
     input wire [63:0] current_raw_blocked,
+    input wire [63:0] current_same_rd_load_chain,
     input wire [63:0] current_rs1_dep_blocked,
+    input wire [63:0] current_rs1_dep_wait_queue,
+    input wire [63:0] current_rs1_dep_wait2_queue,
     input wire [63:0] current_rs1_dep_issue_wait,
     input wire [63:0] current_rs2_dep_blocked,
+    input wire [63:0] current_rs2_dep_wait_queue,
+    input wire [63:0] current_rs2_dep_wait2_queue,
     input wire [63:0] current_rs2_dep_issue_wait,
     input wire [63:0] current_struct_blocked,
+    input wire [63:0] current_store_wait_queueable,
+    input wire [63:0] current_waw_any_wait_queue,
     input wire [63:0] current_waw_blocked,
     input wire [63:0] current_waw_wait_queue,
+    input wire [63:0] current_waw_wait2_queue,
     input wire [63:0] dec_info_bus_i,
     input wire [63:0] dispatch_blocked,
     input wire [63:0] dispatch_wait_update_blocked,
@@ -351,6 +373,10 @@ module dispatch_perf_probe (
     input wire [63:0] hdu_rs1_dep_valid,
     input wire [63:0] hdu_rs2_dep_ex_info,
     input wire [63:0] hdu_rs2_dep_valid,
+    input wire [63:0] hdu_waw_hazard,
+    input wire [63:0] hdu_fifo_two_free,
+    input wire [63:0] hdu_lane1_raw_hazard,
+    input wire [63:0] hdu_lane1_waw_hazard,
     input wire [63:0] illegal_inst_i,
     input wire [63:0] issue_accept,
     input wire [63:0] issue_bypass_src_op1,
@@ -359,6 +385,30 @@ module dispatch_perf_probe (
     input wire [63:0] issue_from_current,
     input wire [63:0] issue_from_wait,
     input wire [63:0] issue_is_mem_fast,
+    input wire [63:0] current_can_issue,
+    input wire [63:0] current_is_alu_inst,
+    input wire [63:0] current_is_mul_inst,
+    input wire [63:0] current_is_plain_mem_inst,
+    input wire [63:0] current_side_no_scoreboard_raw,
+    input wire [63:0] current_side_scoreboard_ready,
+    input wire [63:0] current_side_can_issue,
+    input wire [63:0] current_side_pair_pre,
+    input wire [63:0] current_side_primary_pair_supported,
+    input wire [63:0] current_side_pair_supported,
+    input wire [63:0] lane1_dep_lane0_rs1,
+    input wire [63:0] lane1_dep_lane0_rs2,
+	    input wire [63:0] lane1_illegal_inst_i,
+	    input wire [63:0] lane1_grp,
+	    input wire [63:0] lane1_inst_valid,
+    input wire [63:0] lane1_is_alu_inst,
+    input wire [63:0] lane1_is_mul_inst,
+    input wire [63:0] lane1_is_plain_mem_inst,
+    input wire [63:0] lane1_pair_pre,
+    input wire [63:0] lane1_primary_pair_supported,
+    input wire [63:0] lane1_pair_supported,
+    input wire [63:0] lane1_pair_wait_safe,
+    input wire [63:0] lane1_sequential_pc,
+    input wire [63:0] lane1_waw_lane0,
     input wire [63:0] queue_stall,
     input wire [63:0] reg_we_i,
     input wire [63:0] stall_flag_i,
@@ -370,6 +420,7 @@ module dispatch_perf_probe (
     input wire [63:0] wait_is_alu_inst,
     input wire [63:0] wait_is_barrier,
     input wire [63:0] wait_is_bjp_inst,
+    input wire [63:0] wait_is_pred_branch,
     input wire [63:0] wait_is_div_inst,
     input wire [63:0] wait_is_load,
     input wire [63:0] wait_is_mul_inst,
@@ -380,12 +431,21 @@ module dispatch_perf_probe (
     input wire [63:0] wait_rs2_ready_fast,
     input wire [63:0] wait_slot_available,
     input wire [63:0] wait_valid,
+    input wire [63:0] wait2_blocks_current_order,
+    input wire [63:0] wait2_is_barrier,
+    input wire [63:0] wait2_ready,
+    input wire [63:0] wait2_valid,
     input wire [63:0] issue_dec_pc,
     input wire [63:0] issue_inst,
     input wire [63:0] issue_dec_imm,
     input wire [63:0] issue_mem_rs1_rdata,
     input wire [63:0] issue_rs2_rdata,
-    input wire [63:0] logic_mem_addr
+    input wire [63:0] logic_mem_addr,
+    input wire [63:0] reg_waddr_i,
+    input wire [63:0] reg1_raddr_i,
+    input wire [63:0] reg2_raddr_i,
+    input wire [63:0] rs1_re_i,
+    input wire [63:0] rs2_re_i
 );
     reg [31:0] perf_issue_current;
     reg [31:0] perf_issue_wait;
@@ -508,6 +568,30 @@ module dispatch_perf_probe (
     reg [31:0] perf_load_raw_qstall_nonqueue;
     reg [31:0] perf_load_raw_qstall_waitfull;
     reg [31:0] perf_load_raw_qstall_bywait;
+    reg [31:0] perf_load_raw_nonqueue_mem_load;
+    reg [31:0] perf_load_raw_nonqueue_mem_store;
+    reg [31:0] perf_load_raw_nonqueue_barrier;
+    reg [31:0] perf_load_raw_nonqueue_waw_wait;
+    reg [31:0] perf_load_raw_nonqueue_waw_hdu;
+    reg [31:0] perf_load_raw_nonqueue_struct;
+    reg [31:0] perf_load_raw_nonqueue_store_block;
+    reg [31:0] perf_load_raw_nonqueue_dep_wait;
+    reg [31:0] perf_load_raw_nonqueue_other;
+    reg [31:0] perf_load_raw_nonqueue_chain_hit;
+    reg [31:0] perf_load_raw_nonqueue_rd_eq_rs1;
+    reg [31:0] perf_load_raw_nonqueue_rd_eq_rs2;
+    reg [31:0] perf_load_raw_nonqueue_rs1_dep_wait;
+    reg [31:0] perf_load_raw_nonqueue_rs2_dep_wait;
+    reg [31:0] perf_load_raw_nonqueue_rs1_dep_wait2;
+    reg [31:0] perf_load_raw_nonqueue_rs2_dep_wait2;
+    reg [31:0] perf_load_raw_nonqueue_raw_blocked;
+    reg [31:0] perf_load_raw_nonqueue_dep_any;
+    reg [31:0] perf_load_raw_nonqueue_no_dep_any;
+    reg [31:0] perf_load_raw_nonqueue_waw_wait1;
+    reg [31:0] perf_load_raw_nonqueue_waw_wait2;
+    reg [31:0] perf_load_raw_nonqueue_regwe;
+    reg [31:0] perf_load_raw_nonqueue_rs1_re;
+    reg [31:0] perf_load_raw_nonqueue_rs2_re;
     reg [31:0] perf_capture_load_alu;
     reg [31:0] perf_capture_load_mem;
     reg [31:0] perf_capture_load_mul;
@@ -540,6 +624,96 @@ module dispatch_perf_probe (
     reg [31:0] perf_pending_load_bjp_alu_waw;
     reg [31:0] perf_pending_load_bjp_alu_depwait;
     reg [31:0] perf_pending_load_bjp_alu_struct;
+    reg [31:0] perf_lane1_pair_opp;
+    reg [31:0] perf_lane1_pair_accept;
+    reg [31:0] perf_lane1_pair_opp_alu;
+    reg [31:0] perf_lane1_pair_opp_mem;
+    reg [31:0] perf_lane1_pair_opp_mul;
+    reg [31:0] perf_lane1_pair_rej_lane0_nonalu;
+    reg [31:0] perf_lane1_pair_rej_unsupported;
+    reg [31:0] perf_lane1_pair_rej_nonseq;
+    reg [31:0] perf_lane1_pair_rej_wait_order;
+    reg [31:0] perf_lane1_pair_rej_fifo;
+    reg [31:0] perf_lane1_pair_rej_raw;
+    reg [31:0] perf_lane1_pair_rej_raw_alu;
+    reg [31:0] perf_lane1_pair_rej_raw_mem;
+    reg [31:0] perf_lane1_pair_rej_raw_mul;
+    reg [31:0] perf_lane1_pair_rej_raw_bjp;
+    reg [31:0] perf_lane1_pair_rej_raw_other;
+    reg [31:0] perf_lane1_pair_rej_waw;
+    reg [31:0] perf_lane1_pair_rej_dep_lane0;
+    reg [31:0] perf_lane1_dep_lane0_alu;
+    reg [31:0] perf_lane1_dep_lane0_mem;
+    reg [31:0] perf_lane1_dep_lane0_mul;
+    reg [31:0] perf_lane1_dep_lane0_bjp;
+    reg [31:0] perf_lane1_dep_lane0_other;
+    reg [31:0] perf_lane1_dep_lane0_prod_alu;
+    reg [31:0] perf_lane1_dep_lane0_prod_load;
+    reg [31:0] perf_lane1_dep_lane0_prod_store;
+    reg [31:0] perf_lane1_dep_lane0_prod_mul;
+    reg [31:0] perf_lane1_dep_lane0_prod_bjp;
+    reg [31:0] perf_lane1_dep_lane0_prod_other;
+    reg [31:0] perf_lane1_pair_rej_waw_lane0;
+	    reg [31:0] perf_lane1_pair_rej_mem_busy;
+	    reg [31:0] perf_lane1_pair_rej_other;
+	    reg [31:0] perf_lane1_rej_lane0_bjp;
+	    reg [31:0] perf_lane1_rej_lane0_store;
+	    reg [31:0] perf_lane1_rej_lane0_load;
+	    reg [31:0] perf_lane1_rej_lane0_mul;
+	    reg [31:0] perf_lane1_rej_lane0_div;
+	    reg [31:0] perf_lane1_rej_lane0_csr;
+	    reg [31:0] perf_lane1_rej_lane0_sys;
+	    reg [31:0] perf_lane1_rej_lane0_other;
+	    reg [31:0] perf_lane1_rej_unsupported_bjp;
+	    reg [31:0] perf_lane1_rej_unsupported_div;
+	    reg [31:0] perf_lane1_rej_unsupported_csr;
+	    reg [31:0] perf_lane1_rej_unsupported_sys;
+	    reg [31:0] perf_lane1_rej_unsupported_amo;
+	    reg [31:0] perf_lane1_rej_unsupported_other;
+	    reg [31:0] perf_current_side_pair_opp;
+	    reg [31:0] perf_current_side_pair_accept;
+	    reg [31:0] perf_current_side_pair_rej_unsupported;
+	    reg [31:0] perf_current_side_pair_rej_fifo;
+	    reg [31:0] perf_current_side_pair_rej_cant_issue;
+	    reg [31:0] perf_current_side_pair_rej_scoreboard_raw;
+	    reg [31:0] perf_current_side_pair_rej_mem_busy;
+	    reg [31:0] perf_current_side_pair_rej_other;
+	    reg [31:0] perf_current_side_rej_wait_bjp;
+	    reg [31:0] perf_current_side_rej_wait_load;
+	    reg [31:0] perf_current_side_rej_wait_store;
+	    reg [31:0] perf_current_side_rej_wait_mul;
+	    reg [31:0] perf_current_side_rej_wait_div;
+	    reg [31:0] perf_current_side_rej_wait_csr;
+	    reg [31:0] perf_current_side_rej_wait_sys;
+	    reg [31:0] perf_current_side_rej_wait_other;
+	    reg [31:0] perf_current_side_rej_current_bjp;
+	    reg [31:0] perf_current_side_rej_current_div;
+	    reg [31:0] perf_current_side_rej_current_csr;
+	    reg [31:0] perf_current_side_rej_current_sys;
+	    reg [31:0] perf_current_side_rej_current_amo;
+	    reg [31:0] perf_current_side_rej_current_other;
+	    reg [31:0] perf_wait_bjp_side_opp;
+	    reg [31:0] perf_wait_bjp_side_accept;
+	    reg [31:0] perf_wait_bjp_side_cur_alu;
+	    reg [31:0] perf_wait_bjp_side_alu_safe;
+	    reg [31:0] perf_wait_bjp_side_pred;
+	    reg [31:0] perf_wait_bjp_side_unpred;
+	    reg [31:0] perf_wait_bjp_side_rej_unsupported;
+	    reg [31:0] perf_wait_bjp_side_rej_fifo;
+	    reg [31:0] perf_wait_bjp_side_rej_cant_issue;
+	    reg [31:0] perf_wait_bjp_side_rej_scoreboard;
+	    reg [31:0] perf_wait_bjp_side_rej_mem_busy;
+	    reg [31:0] perf_wait_bjp_side_rej_other;
+	    reg [31:0] perf_wait_load_side_opp;
+	    reg [31:0] perf_wait_load_side_accept;
+	    reg [31:0] perf_wait_load_side_cur_alu;
+	    reg [31:0] perf_wait_load_side_alu_safe;
+	    reg [31:0] perf_wait_load_side_rej_unsupported;
+	    reg [31:0] perf_wait_load_side_rej_fifo;
+	    reg [31:0] perf_wait_load_side_rej_cant_issue;
+	    reg [31:0] perf_wait_load_side_rej_scoreboard;
+	    reg [31:0] perf_wait_load_side_rej_mem_busy;
+	    reg [31:0] perf_wait_load_side_rej_other;
 
     reg [`EX_INFO_BUS_WIDTH-1:0] wait_rs1_dep_ex_info_dbg;
     reg [`EX_INFO_BUS_WIDTH-1:0] wait_rs2_dep_ex_info_dbg;
@@ -558,6 +732,11 @@ module dispatch_perf_probe (
         issue_data_op_muldiv && issue_data_dec_info_bus[`DECINFO_MULDIV_OP_MUL];
     wire issue_data_req_div =
         issue_data_op_muldiv && issue_data_dec_info_bus[`DECINFO_MULDIV_OP_DIV];
+    wire issue_data_is_load =
+        issue_is_mem_fast && issue_data_dec_info_bus[`DECINFO_MEM_OP_LOAD];
+    wire issue_data_is_store =
+        issue_is_mem_fast && issue_data_dec_info_bus[`DECINFO_MEM_OP_STORE];
+    wire lane1_dep_lane0_any = lane1_dep_lane0_rs1 || lane1_dep_lane0_rs2;
     wire issue_bypass_op1_used =
         |issue_bypass_src_op1[`BYPASS_SRC_WIDTH-1:0];
     wire issue_bypass_op2_used =
@@ -628,6 +807,20 @@ module dispatch_perf_probe (
     wire perf_capture_raw_accept = capture_current_pre && !dispatch_blocked &&
                                    current_raw_blocked;
     wire perf_qstall_load_raw = queue_stall && perf_block_raw_load;
+    wire perf_load_raw_nonqueue_known =
+        (current_is_mem_inst && current_is_load) ||
+        (current_is_mem_inst && current_is_store) ||
+        current_is_barrier ||
+        current_waw_any_wait_queue ||
+        hdu_waw_hazard ||
+        current_struct_blocked ||
+        (current_is_store && !current_store_wait_queueable) ||
+        current_dep_any_wait_queue;
+    wire perf_rd_nonzero = |reg_waddr_i[4:0];
+    wire perf_rd_eq_rs1 = reg_we_i && rs1_re_i && perf_rd_nonzero &&
+                          (reg_waddr_i[4:0] == reg1_raddr_i[4:0]);
+    wire perf_rd_eq_rs2 = reg_we_i && rs2_re_i && perf_rd_nonzero &&
+                          (reg_waddr_i[4:0] == reg2_raddr_i[4:0]);
     wire perf_issue_uses_alu_bypass = issue_alu_bypass_op1 || issue_alu_bypass_op2;
     wire perf_issue_uses_lsu_bypass = issue_lsu_bypass_op1 || issue_lsu_bypass_op2;
     wire perf_wait_barrier_block = wait_valid &&
@@ -681,6 +874,35 @@ module dispatch_perf_probe (
         wait_blocks_current_order &&
         !current_dep_wait_queue &&
         !current_waw_wait_queue;
+    wire perf_lane1_pair_opp_now =
+        issue_accept && issue_from_current && lane1_inst_valid &&
+        !lane1_illegal_inst_i;
+	    wire perf_current_side_pair_opp_now =
+	        issue_accept && issue_from_wait && current_inst_valid &&
+	        !illegal_inst_i;
+	    wire perf_wait_bjp_side_opp_now =
+	        perf_current_side_pair_opp_now && wait_bjp_cond_compare;
+	    wire perf_wait_bjp_side_alu_safe_now =
+	        perf_wait_bjp_side_opp_now && current_is_alu_inst &&
+	        !current_raw_blocked && !current_waw_blocked &&
+	        !current_dep_any_wait_queue && !current_waw_any_wait_queue &&
+	        !current_struct_blocked && hdu_fifo_two_free &&
+	        current_side_scoreboard_ready && current_side_can_issue;
+	    wire perf_wait_load_side_opp_now =
+	        perf_current_side_pair_opp_now && wait_is_load;
+	    wire perf_wait_load_side_alu_safe_now =
+	        perf_wait_load_side_opp_now && current_is_alu_inst &&
+	        !current_raw_blocked && !current_waw_blocked &&
+	        !current_dep_any_wait_queue && !current_waw_any_wait_queue &&
+	        !current_struct_blocked && hdu_fifo_two_free &&
+	        current_side_scoreboard_ready && current_side_can_issue;
+	    wire current_is_div_inst_dbg =
+	        (current_grp == `DECINFO_GRP_MULDIV) && !current_is_mul_inst;
+	    wire lane1_is_bjp_inst_dbg = (lane1_grp == `DECINFO_GRP_BJP);
+	    wire lane1_is_div_inst_dbg =
+	        (lane1_grp == `DECINFO_GRP_MULDIV) && !lane1_is_mul_inst;
+	    wire lane1_is_amo_mem_dbg =
+	        (lane1_grp == `DECINFO_GRP_MEM) && !lane1_is_plain_mem_inst;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -805,6 +1027,30 @@ module dispatch_perf_probe (
             perf_load_raw_qstall_nonqueue <= 32'd0;
             perf_load_raw_qstall_waitfull <= 32'd0;
             perf_load_raw_qstall_bywait <= 32'd0;
+            perf_load_raw_nonqueue_mem_load <= 32'd0;
+            perf_load_raw_nonqueue_mem_store <= 32'd0;
+            perf_load_raw_nonqueue_barrier <= 32'd0;
+            perf_load_raw_nonqueue_waw_wait <= 32'd0;
+            perf_load_raw_nonqueue_waw_hdu <= 32'd0;
+            perf_load_raw_nonqueue_struct <= 32'd0;
+            perf_load_raw_nonqueue_store_block <= 32'd0;
+            perf_load_raw_nonqueue_dep_wait <= 32'd0;
+            perf_load_raw_nonqueue_other <= 32'd0;
+            perf_load_raw_nonqueue_chain_hit <= 32'd0;
+            perf_load_raw_nonqueue_rd_eq_rs1 <= 32'd0;
+            perf_load_raw_nonqueue_rd_eq_rs2 <= 32'd0;
+            perf_load_raw_nonqueue_rs1_dep_wait <= 32'd0;
+            perf_load_raw_nonqueue_rs2_dep_wait <= 32'd0;
+            perf_load_raw_nonqueue_rs1_dep_wait2 <= 32'd0;
+            perf_load_raw_nonqueue_rs2_dep_wait2 <= 32'd0;
+            perf_load_raw_nonqueue_raw_blocked <= 32'd0;
+            perf_load_raw_nonqueue_dep_any <= 32'd0;
+            perf_load_raw_nonqueue_no_dep_any <= 32'd0;
+            perf_load_raw_nonqueue_waw_wait1 <= 32'd0;
+            perf_load_raw_nonqueue_waw_wait2 <= 32'd0;
+            perf_load_raw_nonqueue_regwe <= 32'd0;
+            perf_load_raw_nonqueue_rs1_re <= 32'd0;
+            perf_load_raw_nonqueue_rs2_re <= 32'd0;
             perf_capture_load_alu <= 32'd0;
             perf_capture_load_mem <= 32'd0;
             perf_capture_load_mul <= 32'd0;
@@ -837,7 +1083,97 @@ module dispatch_perf_probe (
             perf_pending_load_bjp_alu_waw <= 32'd0;
             perf_pending_load_bjp_alu_depwait <= 32'd0;
             perf_pending_load_bjp_alu_struct <= 32'd0;
-        end else begin
+            perf_lane1_pair_opp <= 32'd0;
+            perf_lane1_pair_accept <= 32'd0;
+            perf_lane1_pair_opp_alu <= 32'd0;
+            perf_lane1_pair_opp_mem <= 32'd0;
+            perf_lane1_pair_opp_mul <= 32'd0;
+            perf_lane1_pair_rej_lane0_nonalu <= 32'd0;
+            perf_lane1_pair_rej_unsupported <= 32'd0;
+            perf_lane1_pair_rej_nonseq <= 32'd0;
+            perf_lane1_pair_rej_wait_order <= 32'd0;
+            perf_lane1_pair_rej_fifo <= 32'd0;
+            perf_lane1_pair_rej_raw <= 32'd0;
+            perf_lane1_pair_rej_raw_alu <= 32'd0;
+            perf_lane1_pair_rej_raw_mem <= 32'd0;
+            perf_lane1_pair_rej_raw_mul <= 32'd0;
+            perf_lane1_pair_rej_raw_bjp <= 32'd0;
+            perf_lane1_pair_rej_raw_other <= 32'd0;
+            perf_lane1_pair_rej_waw <= 32'd0;
+            perf_lane1_pair_rej_dep_lane0 <= 32'd0;
+            perf_lane1_dep_lane0_alu <= 32'd0;
+            perf_lane1_dep_lane0_mem <= 32'd0;
+            perf_lane1_dep_lane0_mul <= 32'd0;
+            perf_lane1_dep_lane0_bjp <= 32'd0;
+            perf_lane1_dep_lane0_other <= 32'd0;
+            perf_lane1_dep_lane0_prod_alu <= 32'd0;
+            perf_lane1_dep_lane0_prod_load <= 32'd0;
+            perf_lane1_dep_lane0_prod_store <= 32'd0;
+            perf_lane1_dep_lane0_prod_mul <= 32'd0;
+            perf_lane1_dep_lane0_prod_bjp <= 32'd0;
+            perf_lane1_dep_lane0_prod_other <= 32'd0;
+	            perf_lane1_pair_rej_waw_lane0 <= 32'd0;
+	            perf_lane1_pair_rej_mem_busy <= 32'd0;
+	            perf_lane1_pair_rej_other <= 32'd0;
+	            perf_lane1_rej_lane0_bjp <= 32'd0;
+	            perf_lane1_rej_lane0_store <= 32'd0;
+	            perf_lane1_rej_lane0_load <= 32'd0;
+	            perf_lane1_rej_lane0_mul <= 32'd0;
+	            perf_lane1_rej_lane0_div <= 32'd0;
+	            perf_lane1_rej_lane0_csr <= 32'd0;
+	            perf_lane1_rej_lane0_sys <= 32'd0;
+	            perf_lane1_rej_lane0_other <= 32'd0;
+	            perf_lane1_rej_unsupported_bjp <= 32'd0;
+	            perf_lane1_rej_unsupported_div <= 32'd0;
+	            perf_lane1_rej_unsupported_csr <= 32'd0;
+	            perf_lane1_rej_unsupported_sys <= 32'd0;
+	            perf_lane1_rej_unsupported_amo <= 32'd0;
+	            perf_lane1_rej_unsupported_other <= 32'd0;
+	            perf_current_side_pair_opp <= 32'd0;
+	            perf_current_side_pair_accept <= 32'd0;
+	            perf_current_side_pair_rej_unsupported <= 32'd0;
+	            perf_current_side_pair_rej_fifo <= 32'd0;
+	            perf_current_side_pair_rej_cant_issue <= 32'd0;
+	            perf_current_side_pair_rej_scoreboard_raw <= 32'd0;
+	            perf_current_side_pair_rej_mem_busy <= 32'd0;
+	            perf_current_side_pair_rej_other <= 32'd0;
+	            perf_current_side_rej_wait_bjp <= 32'd0;
+	            perf_current_side_rej_wait_load <= 32'd0;
+	            perf_current_side_rej_wait_store <= 32'd0;
+	            perf_current_side_rej_wait_mul <= 32'd0;
+	            perf_current_side_rej_wait_div <= 32'd0;
+	            perf_current_side_rej_wait_csr <= 32'd0;
+	            perf_current_side_rej_wait_sys <= 32'd0;
+	            perf_current_side_rej_wait_other <= 32'd0;
+	            perf_current_side_rej_current_bjp <= 32'd0;
+	            perf_current_side_rej_current_div <= 32'd0;
+	            perf_current_side_rej_current_csr <= 32'd0;
+	            perf_current_side_rej_current_sys <= 32'd0;
+	            perf_current_side_rej_current_amo <= 32'd0;
+	            perf_current_side_rej_current_other <= 32'd0;
+	            perf_wait_bjp_side_opp <= 32'd0;
+	            perf_wait_bjp_side_accept <= 32'd0;
+	            perf_wait_bjp_side_cur_alu <= 32'd0;
+	            perf_wait_bjp_side_alu_safe <= 32'd0;
+	            perf_wait_bjp_side_pred <= 32'd0;
+	            perf_wait_bjp_side_unpred <= 32'd0;
+	            perf_wait_bjp_side_rej_unsupported <= 32'd0;
+	            perf_wait_bjp_side_rej_fifo <= 32'd0;
+	            perf_wait_bjp_side_rej_cant_issue <= 32'd0;
+	            perf_wait_bjp_side_rej_scoreboard <= 32'd0;
+	            perf_wait_bjp_side_rej_mem_busy <= 32'd0;
+	            perf_wait_bjp_side_rej_other <= 32'd0;
+	            perf_wait_load_side_opp <= 32'd0;
+	            perf_wait_load_side_accept <= 32'd0;
+	            perf_wait_load_side_cur_alu <= 32'd0;
+	            perf_wait_load_side_alu_safe <= 32'd0;
+	            perf_wait_load_side_rej_unsupported <= 32'd0;
+	            perf_wait_load_side_rej_fifo <= 32'd0;
+	            perf_wait_load_side_rej_cant_issue <= 32'd0;
+	            perf_wait_load_side_rej_scoreboard <= 32'd0;
+	            perf_wait_load_side_rej_mem_busy <= 32'd0;
+	            perf_wait_load_side_rej_other <= 32'd0;
+	        end else begin
             if (issue_accept && issue_from_current) perf_issue_current <= perf_issue_current + 32'd1;
             if (issue_accept && issue_from_wait) perf_issue_wait <= perf_issue_wait + 32'd1;
             if (capture_current_pre && !dispatch_blocked) perf_capture_current <= perf_capture_current + 32'd1;
@@ -850,9 +1186,304 @@ module dispatch_perf_probe (
             if (wait_valid && !wait_ready) perf_wait_not_ready <= perf_wait_not_ready + 32'd1;
             if (hdu_busy) perf_hdu_busy <= perf_hdu_busy + 32'd1;
             if (hdu_non_alu_busy) perf_hdu_non_alu_busy <= perf_hdu_non_alu_busy + 32'd1;
-            if (issue_accept && issue_from_current && wait_valid && !wait_ready) begin
-                perf_issue_current_ooo <= perf_issue_current_ooo + 32'd1;
+            if (perf_lane1_pair_opp_now) begin
+                perf_lane1_pair_opp <= perf_lane1_pair_opp + 32'd1;
+                if (lane1_is_alu_inst) perf_lane1_pair_opp_alu <= perf_lane1_pair_opp_alu + 32'd1;
+                if (lane1_is_plain_mem_inst) perf_lane1_pair_opp_mem <= perf_lane1_pair_opp_mem + 32'd1;
+                if (lane1_is_mul_inst) perf_lane1_pair_opp_mul <= perf_lane1_pair_opp_mul + 32'd1;
+                if (lane1_pair_pre) begin
+                    perf_lane1_pair_accept <= perf_lane1_pair_accept + 32'd1;
+	                end else if (!lane1_primary_pair_supported) begin
+	                    perf_lane1_pair_rej_lane0_nonalu <=
+	                        perf_lane1_pair_rej_lane0_nonalu + 32'd1;
+	                    if (current_is_bjp_inst) begin
+	                        perf_lane1_rej_lane0_bjp <=
+	                            perf_lane1_rej_lane0_bjp + 32'd1;
+	                    end else if (current_is_store) begin
+	                        perf_lane1_rej_lane0_store <=
+	                            perf_lane1_rej_lane0_store + 32'd1;
+	                    end else if (current_is_load) begin
+	                        perf_lane1_rej_lane0_load <=
+	                            perf_lane1_rej_lane0_load + 32'd1;
+	                    end else if (current_is_mul_inst) begin
+	                        perf_lane1_rej_lane0_mul <=
+	                            perf_lane1_rej_lane0_mul + 32'd1;
+	                    end else if (current_is_div_inst_dbg) begin
+	                        perf_lane1_rej_lane0_div <=
+	                            perf_lane1_rej_lane0_div + 32'd1;
+	                    end else if (current_grp == `DECINFO_GRP_CSR) begin
+	                        perf_lane1_rej_lane0_csr <=
+	                            perf_lane1_rej_lane0_csr + 32'd1;
+	                    end else if (current_grp == `DECINFO_GRP_SYS) begin
+	                        perf_lane1_rej_lane0_sys <=
+	                            perf_lane1_rej_lane0_sys + 32'd1;
+	                    end else begin
+	                        perf_lane1_rej_lane0_other <=
+	                            perf_lane1_rej_lane0_other + 32'd1;
+	                    end
+	                end else if (!lane1_pair_supported) begin
+	                    perf_lane1_pair_rej_unsupported <=
+	                        perf_lane1_pair_rej_unsupported + 32'd1;
+	                    if (lane1_is_bjp_inst_dbg) begin
+	                        perf_lane1_rej_unsupported_bjp <=
+	                            perf_lane1_rej_unsupported_bjp + 32'd1;
+	                    end else if (lane1_is_div_inst_dbg) begin
+	                        perf_lane1_rej_unsupported_div <=
+	                            perf_lane1_rej_unsupported_div + 32'd1;
+	                    end else if (lane1_grp == `DECINFO_GRP_CSR) begin
+	                        perf_lane1_rej_unsupported_csr <=
+	                            perf_lane1_rej_unsupported_csr + 32'd1;
+	                    end else if (lane1_grp == `DECINFO_GRP_SYS) begin
+	                        perf_lane1_rej_unsupported_sys <=
+	                            perf_lane1_rej_unsupported_sys + 32'd1;
+	                    end else if (lane1_is_amo_mem_dbg) begin
+	                        perf_lane1_rej_unsupported_amo <=
+	                            perf_lane1_rej_unsupported_amo + 32'd1;
+	                    end else begin
+	                        perf_lane1_rej_unsupported_other <=
+	                            perf_lane1_rej_unsupported_other + 32'd1;
+	                    end
+                end else if (!lane1_sequential_pc) begin
+                    perf_lane1_pair_rej_nonseq <=
+                        perf_lane1_pair_rej_nonseq + 32'd1;
+                end else if (!lane1_pair_wait_safe) begin
+                    perf_lane1_pair_rej_wait_order <=
+                        perf_lane1_pair_rej_wait_order + 32'd1;
+                end else if (!hdu_fifo_two_free) begin
+                    perf_lane1_pair_rej_fifo <=
+                        perf_lane1_pair_rej_fifo + 32'd1;
+                end else if (hdu_lane1_raw_hazard) begin
+                    perf_lane1_pair_rej_raw <=
+                        perf_lane1_pair_rej_raw + 32'd1;
+                    if (lane1_is_alu_inst) begin
+                        perf_lane1_pair_rej_raw_alu <=
+                            perf_lane1_pair_rej_raw_alu + 32'd1;
+                    end else if (lane1_is_plain_mem_inst) begin
+                        perf_lane1_pair_rej_raw_mem <=
+                            perf_lane1_pair_rej_raw_mem + 32'd1;
+                    end else if (lane1_is_mul_inst) begin
+                        perf_lane1_pair_rej_raw_mul <=
+                            perf_lane1_pair_rej_raw_mul + 32'd1;
+                    end else if (lane1_is_bjp_inst_dbg) begin
+                        perf_lane1_pair_rej_raw_bjp <=
+                            perf_lane1_pair_rej_raw_bjp + 32'd1;
+                    end else begin
+                        perf_lane1_pair_rej_raw_other <=
+                            perf_lane1_pair_rej_raw_other + 32'd1;
+                    end
+                end else if (hdu_lane1_waw_hazard) begin
+                    perf_lane1_pair_rej_waw <=
+                        perf_lane1_pair_rej_waw + 32'd1;
+                end else if (lane1_dep_lane0_any) begin
+                    perf_lane1_pair_rej_dep_lane0 <=
+                        perf_lane1_pair_rej_dep_lane0 + 32'd1;
+                    if (lane1_is_alu_inst) begin
+                        perf_lane1_dep_lane0_alu <=
+                            perf_lane1_dep_lane0_alu + 32'd1;
+                    end else if (lane1_is_plain_mem_inst) begin
+                        perf_lane1_dep_lane0_mem <=
+                            perf_lane1_dep_lane0_mem + 32'd1;
+                    end else if (lane1_is_mul_inst) begin
+                        perf_lane1_dep_lane0_mul <=
+                            perf_lane1_dep_lane0_mul + 32'd1;
+                    end else if (lane1_is_bjp_inst_dbg) begin
+                        perf_lane1_dep_lane0_bjp <=
+                            perf_lane1_dep_lane0_bjp + 32'd1;
+                    end else begin
+                        perf_lane1_dep_lane0_other <=
+                            perf_lane1_dep_lane0_other + 32'd1;
+                    end
+                    if (issue_data_op_alu) begin
+                        perf_lane1_dep_lane0_prod_alu <=
+                            perf_lane1_dep_lane0_prod_alu + 32'd1;
+                    end else if (issue_data_is_load) begin
+                        perf_lane1_dep_lane0_prod_load <=
+                            perf_lane1_dep_lane0_prod_load + 32'd1;
+                    end else if (issue_data_is_store) begin
+                        perf_lane1_dep_lane0_prod_store <=
+                            perf_lane1_dep_lane0_prod_store + 32'd1;
+                    end else if (issue_data_req_mul) begin
+                        perf_lane1_dep_lane0_prod_mul <=
+                            perf_lane1_dep_lane0_prod_mul + 32'd1;
+                    end else if (issue_data_op_bjp) begin
+                        perf_lane1_dep_lane0_prod_bjp <=
+                            perf_lane1_dep_lane0_prod_bjp + 32'd1;
+                    end else begin
+                        perf_lane1_dep_lane0_prod_other <=
+                            perf_lane1_dep_lane0_prod_other + 32'd1;
+                    end
+                end else if (lane1_waw_lane0) begin
+                    perf_lane1_pair_rej_waw_lane0 <=
+                        perf_lane1_pair_rej_waw_lane0 + 32'd1;
+                end else if (lane1_is_plain_mem_inst && hdu_non_alu_busy) begin
+                    perf_lane1_pair_rej_mem_busy <=
+                        perf_lane1_pair_rej_mem_busy + 32'd1;
+                end else begin
+                    perf_lane1_pair_rej_other <=
+                        perf_lane1_pair_rej_other + 32'd1;
+                end
             end
+            if (perf_current_side_pair_opp_now) begin
+                perf_current_side_pair_opp <=
+                    perf_current_side_pair_opp + 32'd1;
+                if (current_side_pair_pre) begin
+                    perf_current_side_pair_accept <=
+                        perf_current_side_pair_accept + 32'd1;
+	                end else if (!current_side_primary_pair_supported ||
+	                             !current_side_pair_supported) begin
+	                    perf_current_side_pair_rej_unsupported <=
+	                        perf_current_side_pair_rej_unsupported + 32'd1;
+	                    if (!current_side_primary_pair_supported) begin
+	                        if (wait_is_bjp_inst) begin
+	                            perf_current_side_rej_wait_bjp <=
+	                                perf_current_side_rej_wait_bjp + 32'd1;
+	                        end else if (wait_is_load) begin
+	                            perf_current_side_rej_wait_load <=
+	                                perf_current_side_rej_wait_load + 32'd1;
+	                        end else if (wait_is_store) begin
+	                            perf_current_side_rej_wait_store <=
+	                                perf_current_side_rej_wait_store + 32'd1;
+	                        end else if (wait_is_mul_inst) begin
+	                            perf_current_side_rej_wait_mul <=
+	                                perf_current_side_rej_wait_mul + 32'd1;
+	                        end else if (wait_is_div_inst) begin
+	                            perf_current_side_rej_wait_div <=
+	                                perf_current_side_rej_wait_div + 32'd1;
+	                        end else if (wait_grp == `DECINFO_GRP_CSR) begin
+	                            perf_current_side_rej_wait_csr <=
+	                                perf_current_side_rej_wait_csr + 32'd1;
+	                        end else if (wait_grp == `DECINFO_GRP_SYS) begin
+	                            perf_current_side_rej_wait_sys <=
+	                                perf_current_side_rej_wait_sys + 32'd1;
+	                        end else begin
+	                            perf_current_side_rej_wait_other <=
+	                                perf_current_side_rej_wait_other + 32'd1;
+	                        end
+	                    end
+	                    if (!current_side_pair_supported) begin
+	                        if (current_is_bjp_inst) begin
+	                            perf_current_side_rej_current_bjp <=
+	                                perf_current_side_rej_current_bjp + 32'd1;
+	                        end else if (current_is_div_inst_dbg) begin
+	                            perf_current_side_rej_current_div <=
+	                                perf_current_side_rej_current_div + 32'd1;
+	                        end else if (current_grp == `DECINFO_GRP_CSR) begin
+	                            perf_current_side_rej_current_csr <=
+	                                perf_current_side_rej_current_csr + 32'd1;
+	                        end else if (current_grp == `DECINFO_GRP_SYS) begin
+	                            perf_current_side_rej_current_sys <=
+	                                perf_current_side_rej_current_sys + 32'd1;
+	                        end else if (current_is_mem_inst &&
+	                                 !current_is_plain_mem_inst) begin
+	                            perf_current_side_rej_current_amo <=
+	                                perf_current_side_rej_current_amo + 32'd1;
+	                        end else begin
+	                            perf_current_side_rej_current_other <=
+	                                perf_current_side_rej_current_other + 32'd1;
+	                        end
+	                    end
+                end else if (!hdu_fifo_two_free) begin
+                    perf_current_side_pair_rej_fifo <=
+                        perf_current_side_pair_rej_fifo + 32'd1;
+                end else if (!current_can_issue) begin
+                    perf_current_side_pair_rej_cant_issue <=
+                        perf_current_side_pair_rej_cant_issue + 32'd1;
+                end else if (!current_side_no_scoreboard_raw) begin
+                    perf_current_side_pair_rej_scoreboard_raw <=
+                        perf_current_side_pair_rej_scoreboard_raw + 32'd1;
+                end else if (current_is_plain_mem_inst && hdu_non_alu_busy) begin
+                    perf_current_side_pair_rej_mem_busy <=
+                        perf_current_side_pair_rej_mem_busy + 32'd1;
+	                end else begin
+	                    perf_current_side_pair_rej_other <=
+	                        perf_current_side_pair_rej_other + 32'd1;
+	                end
+	            end
+	        if (perf_wait_bjp_side_opp_now) begin
+	            perf_wait_bjp_side_opp <= perf_wait_bjp_side_opp + 32'd1;
+	                if (current_side_pair_pre) begin
+	                    perf_wait_bjp_side_accept <=
+	                        perf_wait_bjp_side_accept + 32'd1;
+	                end
+	                if (current_is_alu_inst) begin
+	                    perf_wait_bjp_side_cur_alu <=
+	                        perf_wait_bjp_side_cur_alu + 32'd1;
+	                end
+	                if (perf_wait_bjp_side_alu_safe_now) begin
+	                    perf_wait_bjp_side_alu_safe <=
+	                        perf_wait_bjp_side_alu_safe + 32'd1;
+	                end
+	                if (wait_is_pred_branch) begin
+	                    perf_wait_bjp_side_pred <=
+	                        perf_wait_bjp_side_pred + 32'd1;
+	                end else begin
+	                    perf_wait_bjp_side_unpred <=
+	                        perf_wait_bjp_side_unpred + 32'd1;
+	                end
+	                if (!current_side_pair_pre) begin
+	                    if (!current_side_primary_pair_supported ||
+	                        !current_side_pair_supported) begin
+	                        perf_wait_bjp_side_rej_unsupported <=
+	                            perf_wait_bjp_side_rej_unsupported + 32'd1;
+	                    end else if (!hdu_fifo_two_free) begin
+	                        perf_wait_bjp_side_rej_fifo <=
+	                            perf_wait_bjp_side_rej_fifo + 32'd1;
+	                    end else if (!current_side_can_issue) begin
+	                        perf_wait_bjp_side_rej_cant_issue <=
+	                            perf_wait_bjp_side_rej_cant_issue + 32'd1;
+	                    end else if (!current_side_scoreboard_ready) begin
+	                        perf_wait_bjp_side_rej_scoreboard <=
+	                            perf_wait_bjp_side_rej_scoreboard + 32'd1;
+	                    end else if (current_is_plain_mem_inst && hdu_non_alu_busy) begin
+	                        perf_wait_bjp_side_rej_mem_busy <=
+	                            perf_wait_bjp_side_rej_mem_busy + 32'd1;
+	                    end else begin
+	                        perf_wait_bjp_side_rej_other <=
+	                            perf_wait_bjp_side_rej_other + 32'd1;
+	                    end
+	                end
+	            end
+	            if (perf_wait_load_side_opp_now) begin
+	                perf_wait_load_side_opp <=
+	                    perf_wait_load_side_opp + 32'd1;
+	                if (current_side_pair_pre) begin
+	                    perf_wait_load_side_accept <=
+	                        perf_wait_load_side_accept + 32'd1;
+	                end
+	                if (current_is_alu_inst) begin
+	                    perf_wait_load_side_cur_alu <=
+	                        perf_wait_load_side_cur_alu + 32'd1;
+	                end
+	                if (perf_wait_load_side_alu_safe_now) begin
+	                    perf_wait_load_side_alu_safe <=
+	                        perf_wait_load_side_alu_safe + 32'd1;
+	                end
+	                if (!current_side_pair_pre) begin
+	                    if (!current_side_primary_pair_supported ||
+	                        !current_side_pair_supported) begin
+	                        perf_wait_load_side_rej_unsupported <=
+	                            perf_wait_load_side_rej_unsupported + 32'd1;
+	                    end else if (!hdu_fifo_two_free) begin
+	                        perf_wait_load_side_rej_fifo <=
+	                            perf_wait_load_side_rej_fifo + 32'd1;
+	                    end else if (!current_side_can_issue) begin
+	                        perf_wait_load_side_rej_cant_issue <=
+	                            perf_wait_load_side_rej_cant_issue + 32'd1;
+	                    end else if (!current_side_scoreboard_ready) begin
+	                        perf_wait_load_side_rej_scoreboard <=
+	                            perf_wait_load_side_rej_scoreboard + 32'd1;
+	                    end else if (current_is_plain_mem_inst && hdu_non_alu_busy) begin
+	                        perf_wait_load_side_rej_mem_busy <=
+	                            perf_wait_load_side_rej_mem_busy + 32'd1;
+	                    end else begin
+	                        perf_wait_load_side_rej_other <=
+	                            perf_wait_load_side_rej_other + 32'd1;
+	                    end
+	                end
+	            end
+	            if (issue_accept && issue_from_current && wait_valid && !wait_ready) begin
+	                perf_issue_current_ooo <= perf_issue_current_ooo + 32'd1;
+	            end
             if (current_inst_valid && wait_valid && !wait_ready) begin
                 perf_ooo_window <= perf_ooo_window + 32'd1;
                 if (wait_blocks_current_order) perf_ooo_block_order <= perf_ooo_block_order + 32'd1;
@@ -1006,7 +1637,104 @@ module dispatch_perf_probe (
                 else if (current_grp == `DECINFO_GRP_BJP) perf_load_raw_qstall_bjp <= perf_load_raw_qstall_bjp + 32'd1;
                 else if (current_grp == `DECINFO_GRP_CSR) perf_load_raw_qstall_csr <= perf_load_raw_qstall_csr + 32'd1;
                 else perf_load_raw_qstall_other <= perf_load_raw_qstall_other + 32'd1;
-                if (!current_queueable) perf_load_raw_qstall_nonqueue <= perf_load_raw_qstall_nonqueue + 32'd1;
+                if (!current_queueable) begin
+                    perf_load_raw_qstall_nonqueue <= perf_load_raw_qstall_nonqueue + 32'd1;
+                    if (current_is_mem_inst && current_is_load) begin
+                        perf_load_raw_nonqueue_mem_load <=
+                            perf_load_raw_nonqueue_mem_load + 32'd1;
+                    end
+                    if (current_is_mem_inst && current_is_store) begin
+                        perf_load_raw_nonqueue_mem_store <=
+                            perf_load_raw_nonqueue_mem_store + 32'd1;
+                    end
+                    if (current_is_barrier) begin
+                        perf_load_raw_nonqueue_barrier <=
+                            perf_load_raw_nonqueue_barrier + 32'd1;
+                    end
+                    if (current_waw_any_wait_queue) begin
+                        perf_load_raw_nonqueue_waw_wait <=
+                            perf_load_raw_nonqueue_waw_wait + 32'd1;
+                    end
+                    if (hdu_waw_hazard) begin
+                        perf_load_raw_nonqueue_waw_hdu <=
+                            perf_load_raw_nonqueue_waw_hdu + 32'd1;
+                    end
+                    if (current_struct_blocked) begin
+                        perf_load_raw_nonqueue_struct <=
+                            perf_load_raw_nonqueue_struct + 32'd1;
+                    end
+                    if (current_is_store && !current_store_wait_queueable) begin
+                        perf_load_raw_nonqueue_store_block <=
+                            perf_load_raw_nonqueue_store_block + 32'd1;
+                    end
+                    if (current_dep_any_wait_queue) begin
+                        perf_load_raw_nonqueue_dep_wait <=
+                            perf_load_raw_nonqueue_dep_wait + 32'd1;
+                    end
+                    if (!perf_load_raw_nonqueue_known) begin
+                        perf_load_raw_nonqueue_other <=
+                            perf_load_raw_nonqueue_other + 32'd1;
+                    end
+                    if (current_same_rd_load_chain) begin
+                        perf_load_raw_nonqueue_chain_hit <=
+                            perf_load_raw_nonqueue_chain_hit + 32'd1;
+                    end
+                    if (perf_rd_eq_rs1) begin
+                        perf_load_raw_nonqueue_rd_eq_rs1 <=
+                            perf_load_raw_nonqueue_rd_eq_rs1 + 32'd1;
+                    end
+                    if (perf_rd_eq_rs2) begin
+                        perf_load_raw_nonqueue_rd_eq_rs2 <=
+                            perf_load_raw_nonqueue_rd_eq_rs2 + 32'd1;
+                    end
+                    if (current_rs1_dep_wait_queue) begin
+                        perf_load_raw_nonqueue_rs1_dep_wait <=
+                            perf_load_raw_nonqueue_rs1_dep_wait + 32'd1;
+                    end
+                    if (current_rs2_dep_wait_queue) begin
+                        perf_load_raw_nonqueue_rs2_dep_wait <=
+                            perf_load_raw_nonqueue_rs2_dep_wait + 32'd1;
+                    end
+                    if (current_rs1_dep_wait2_queue) begin
+                        perf_load_raw_nonqueue_rs1_dep_wait2 <=
+                            perf_load_raw_nonqueue_rs1_dep_wait2 + 32'd1;
+                    end
+                    if (current_rs2_dep_wait2_queue) begin
+                        perf_load_raw_nonqueue_rs2_dep_wait2 <=
+                            perf_load_raw_nonqueue_rs2_dep_wait2 + 32'd1;
+                    end
+                    if (current_raw_blocked) begin
+                        perf_load_raw_nonqueue_raw_blocked <=
+                            perf_load_raw_nonqueue_raw_blocked + 32'd1;
+                    end
+                    if (current_dep_any_wait_queue) begin
+                        perf_load_raw_nonqueue_dep_any <=
+                            perf_load_raw_nonqueue_dep_any + 32'd1;
+                    end else begin
+                        perf_load_raw_nonqueue_no_dep_any <=
+                            perf_load_raw_nonqueue_no_dep_any + 32'd1;
+                    end
+                    if (current_waw_wait_queue) begin
+                        perf_load_raw_nonqueue_waw_wait1 <=
+                            perf_load_raw_nonqueue_waw_wait1 + 32'd1;
+                    end
+                    if (current_waw_wait2_queue) begin
+                        perf_load_raw_nonqueue_waw_wait2 <=
+                            perf_load_raw_nonqueue_waw_wait2 + 32'd1;
+                    end
+                    if (reg_we_i) begin
+                        perf_load_raw_nonqueue_regwe <=
+                            perf_load_raw_nonqueue_regwe + 32'd1;
+                    end
+                    if (rs1_re_i) begin
+                        perf_load_raw_nonqueue_rs1_re <=
+                            perf_load_raw_nonqueue_rs1_re + 32'd1;
+                    end
+                    if (rs2_re_i) begin
+                        perf_load_raw_nonqueue_rs2_re <=
+                            perf_load_raw_nonqueue_rs2_re + 32'd1;
+                    end
+                end
                 if (current_queueable && !wait_slot_available) perf_load_raw_qstall_waitfull <= perf_load_raw_qstall_waitfull + 32'd1;
                 if (current_blocked_by_wait) perf_load_raw_qstall_bywait <= perf_load_raw_qstall_bywait + 32'd1;
             end
@@ -1140,12 +1868,12 @@ bind dispatch dispatch_perf_probe u_dispatch_perf_probe (
     .hdu_rs2_dep_ex_info(hdu_rs2_dep_valid ?
                           u_hdu.fifo_exu_type[hdu_rs2_dep_id] :
                           `EX_INFO_OTHER),
-    .wait_barrier_busy(1'b0),
-    .wait_bjp_cond_compare(1'b0),
-    .wait_is_barrier(1'b0),
-    .wait_is_bjp_inst(1'b0),
-    .wait_is_store(1'b0),
-    .wait_requires_full_barrier(1'b0),
+    .wait_barrier_busy(wait_barrier_busy),
+    .wait_bjp_cond_compare(wait_bjp_cond_compare),
+    .wait_is_barrier(wait_is_barrier),
+    .wait_is_bjp_inst(wait_is_bjp_inst),
+    .wait_is_store(wait_is_store),
+    .wait_requires_full_barrier(wait_requires_full_barrier),
     .*
 );
 
@@ -1237,6 +1965,14 @@ module tb_top (
         alkaid_soc_top_0.u_core.u_dispatch.issue_dec_pc;
     wire [`INST_DATA_WIDTH-1:0] commit_probe_alloc_inst =
         alkaid_soc_top_0.u_core.u_dispatch.issue_inst;
+    wire commit_probe_alloc2_valid =
+        alkaid_soc_top_0.u_core.u_dispatch.wb_alloc2_valid_o;
+    wire [`COMMIT_ID_WIDTH-1:0] commit_probe_alloc2_id =
+        alkaid_soc_top_0.u_core.u_dispatch.wb_alloc2_commit_id_o;
+    wire [`INST_ADDR_WIDTH-1:0] commit_probe_alloc2_pc =
+        alkaid_soc_top_0.u_core.u_dispatch.lane1_dec_pc_i;
+    wire [`INST_DATA_WIDTH-1:0] commit_probe_alloc2_inst =
+        alkaid_soc_top_0.u_core.u_dispatch.lane1_inst_i;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -1246,9 +1982,15 @@ module tb_top (
                 commit_probe_fifo[commit_probe_i].inst_addr <= {`INST_ADDR_WIDTH{1'b0}};
                 commit_probe_fifo[commit_probe_i].inst <= {`INST_DATA_WIDTH{1'b0}};
             end
-        end else if (commit_probe_alloc_valid) begin
-            commit_probe_fifo[commit_probe_alloc_id].inst_addr <= commit_probe_alloc_pc;
-            commit_probe_fifo[commit_probe_alloc_id].inst <= commit_probe_alloc_inst;
+        end else begin
+            if (commit_probe_alloc_valid) begin
+                commit_probe_fifo[commit_probe_alloc_id].inst_addr <= commit_probe_alloc_pc;
+                commit_probe_fifo[commit_probe_alloc_id].inst <= commit_probe_alloc_inst;
+            end
+            if (commit_probe_alloc2_valid) begin
+                commit_probe_fifo[commit_probe_alloc2_id].inst_addr <= commit_probe_alloc2_pc;
+                commit_probe_fifo[commit_probe_alloc2_id].inst <= commit_probe_alloc2_inst;
+            end
         end
     end
 
@@ -1362,6 +2104,30 @@ module tb_top (
     reg [31:0] timed_load_qstall_alu_start;
     reg [31:0] timed_load_qstall_mem_start;
     reg [31:0] timed_load_qstall_bjp_start;
+    reg [31:0] timed_load_nonqueue_mem_load_start;
+    reg [31:0] timed_load_nonqueue_mem_store_start;
+    reg [31:0] timed_load_nonqueue_barrier_start;
+    reg [31:0] timed_load_nonqueue_waw_wait_start;
+    reg [31:0] timed_load_nonqueue_waw_hdu_start;
+    reg [31:0] timed_load_nonqueue_struct_start;
+    reg [31:0] timed_load_nonqueue_store_block_start;
+    reg [31:0] timed_load_nonqueue_dep_wait_start;
+    reg [31:0] timed_load_nonqueue_other_start;
+    reg [31:0] timed_load_nonqueue_chain_hit_start;
+    reg [31:0] timed_load_nonqueue_rd_eq_rs1_start;
+    reg [31:0] timed_load_nonqueue_rd_eq_rs2_start;
+    reg [31:0] timed_load_nonqueue_rs1_dep_wait_start;
+    reg [31:0] timed_load_nonqueue_rs2_dep_wait_start;
+    reg [31:0] timed_load_nonqueue_rs1_dep_wait2_start;
+    reg [31:0] timed_load_nonqueue_rs2_dep_wait2_start;
+    reg [31:0] timed_load_nonqueue_raw_blocked_start;
+    reg [31:0] timed_load_nonqueue_dep_any_start;
+    reg [31:0] timed_load_nonqueue_no_dep_any_start;
+    reg [31:0] timed_load_nonqueue_waw_wait1_start;
+    reg [31:0] timed_load_nonqueue_waw_wait2_start;
+    reg [31:0] timed_load_nonqueue_regwe_start;
+    reg [31:0] timed_load_nonqueue_rs1_re_start;
+    reg [31:0] timed_load_nonqueue_rs2_re_start;
     reg [31:0] timed_load_capture_alu_start;
     reg [31:0] timed_load_capture_mem_start;
     reg [31:0] timed_lsu_bypass_alu_start;
@@ -1375,6 +2141,7 @@ module tb_top (
     reg [31:0] timed_lsu_latency_3_start;
     reg [31:0] timed_lsu_latency_4_start;
     reg [31:0] timed_lsu_latency_5p_start;
+    reg [31:0] timed_lsu_hot_cache_hit_start;
     reg [31:0] timed_pending_load_bjp_wait_start;
     reg [31:0] timed_pending_load_bjp_cur_alu_start;
     reg [31:0] timed_pending_load_bjp_alu_safe_start;
@@ -1388,6 +2155,96 @@ module tb_top (
     reg [31:0] timed_bjp_cond_start;
     reg [31:0] timed_bjp_pred_start;
     reg [31:0] timed_bjp_rollback_start;
+    reg [31:0] timed_lane1_pair_opp_start;
+    reg [31:0] timed_lane1_pair_accept_start;
+    reg [31:0] timed_lane1_pair_opp_alu_start;
+    reg [31:0] timed_lane1_pair_opp_mem_start;
+    reg [31:0] timed_lane1_pair_opp_mul_start;
+    reg [31:0] timed_lane1_pair_rej_lane0_nonalu_start;
+    reg [31:0] timed_lane1_pair_rej_unsupported_start;
+    reg [31:0] timed_lane1_pair_rej_nonseq_start;
+    reg [31:0] timed_lane1_pair_rej_wait_order_start;
+    reg [31:0] timed_lane1_pair_rej_fifo_start;
+    reg [31:0] timed_lane1_pair_rej_raw_start;
+    reg [31:0] timed_lane1_pair_rej_raw_alu_start;
+    reg [31:0] timed_lane1_pair_rej_raw_mem_start;
+    reg [31:0] timed_lane1_pair_rej_raw_mul_start;
+    reg [31:0] timed_lane1_pair_rej_raw_bjp_start;
+    reg [31:0] timed_lane1_pair_rej_raw_other_start;
+    reg [31:0] timed_lane1_pair_rej_waw_start;
+    reg [31:0] timed_lane1_pair_rej_dep_lane0_start;
+    reg [31:0] timed_lane1_dep_lane0_alu_start;
+    reg [31:0] timed_lane1_dep_lane0_mem_start;
+    reg [31:0] timed_lane1_dep_lane0_mul_start;
+    reg [31:0] timed_lane1_dep_lane0_bjp_start;
+    reg [31:0] timed_lane1_dep_lane0_other_start;
+    reg [31:0] timed_lane1_dep_lane0_prod_alu_start;
+    reg [31:0] timed_lane1_dep_lane0_prod_load_start;
+    reg [31:0] timed_lane1_dep_lane0_prod_store_start;
+    reg [31:0] timed_lane1_dep_lane0_prod_mul_start;
+    reg [31:0] timed_lane1_dep_lane0_prod_bjp_start;
+    reg [31:0] timed_lane1_dep_lane0_prod_other_start;
+	    reg [31:0] timed_lane1_pair_rej_waw_lane0_start;
+	    reg [31:0] timed_lane1_pair_rej_mem_busy_start;
+	    reg [31:0] timed_lane1_pair_rej_other_start;
+	    reg [31:0] timed_lane1_rej_lane0_bjp_start;
+	    reg [31:0] timed_lane1_rej_lane0_store_start;
+	    reg [31:0] timed_lane1_rej_lane0_load_start;
+	    reg [31:0] timed_lane1_rej_lane0_mul_start;
+	    reg [31:0] timed_lane1_rej_lane0_div_start;
+	    reg [31:0] timed_lane1_rej_lane0_csr_start;
+	    reg [31:0] timed_lane1_rej_lane0_sys_start;
+	    reg [31:0] timed_lane1_rej_lane0_other_start;
+	    reg [31:0] timed_lane1_rej_unsupported_bjp_start;
+	    reg [31:0] timed_lane1_rej_unsupported_div_start;
+	    reg [31:0] timed_lane1_rej_unsupported_csr_start;
+	    reg [31:0] timed_lane1_rej_unsupported_sys_start;
+	    reg [31:0] timed_lane1_rej_unsupported_amo_start;
+	    reg [31:0] timed_lane1_rej_unsupported_other_start;
+	    reg [31:0] timed_current_side_pair_opp_start;
+	    reg [31:0] timed_current_side_pair_accept_start;
+	    reg [31:0] timed_current_side_pair_rej_unsupported_start;
+	    reg [31:0] timed_current_side_pair_rej_fifo_start;
+	    reg [31:0] timed_current_side_pair_rej_cant_issue_start;
+	    reg [31:0] timed_current_side_pair_rej_scoreboard_raw_start;
+	    reg [31:0] timed_current_side_pair_rej_mem_busy_start;
+	    reg [31:0] timed_current_side_pair_rej_other_start;
+	    reg [31:0] timed_current_side_rej_wait_bjp_start;
+	    reg [31:0] timed_current_side_rej_wait_load_start;
+	    reg [31:0] timed_current_side_rej_wait_store_start;
+	    reg [31:0] timed_current_side_rej_wait_mul_start;
+	    reg [31:0] timed_current_side_rej_wait_div_start;
+	    reg [31:0] timed_current_side_rej_wait_csr_start;
+	    reg [31:0] timed_current_side_rej_wait_sys_start;
+	    reg [31:0] timed_current_side_rej_wait_other_start;
+	    reg [31:0] timed_current_side_rej_current_bjp_start;
+	    reg [31:0] timed_current_side_rej_current_div_start;
+	    reg [31:0] timed_current_side_rej_current_csr_start;
+	    reg [31:0] timed_current_side_rej_current_sys_start;
+	    reg [31:0] timed_current_side_rej_current_amo_start;
+	    reg [31:0] timed_current_side_rej_current_other_start;
+	    reg [31:0] timed_wait_bjp_side_opp_start;
+	    reg [31:0] timed_wait_bjp_side_accept_start;
+	    reg [31:0] timed_wait_bjp_side_cur_alu_start;
+	    reg [31:0] timed_wait_bjp_side_alu_safe_start;
+	    reg [31:0] timed_wait_bjp_side_pred_start;
+	    reg [31:0] timed_wait_bjp_side_unpred_start;
+	    reg [31:0] timed_wait_bjp_side_rej_unsupported_start;
+	    reg [31:0] timed_wait_bjp_side_rej_fifo_start;
+	    reg [31:0] timed_wait_bjp_side_rej_cant_issue_start;
+	    reg [31:0] timed_wait_bjp_side_rej_scoreboard_start;
+	    reg [31:0] timed_wait_bjp_side_rej_mem_busy_start;
+	    reg [31:0] timed_wait_bjp_side_rej_other_start;
+	    reg [31:0] timed_wait_load_side_opp_start;
+	    reg [31:0] timed_wait_load_side_accept_start;
+	    reg [31:0] timed_wait_load_side_cur_alu_start;
+	    reg [31:0] timed_wait_load_side_alu_safe_start;
+	    reg [31:0] timed_wait_load_side_rej_unsupported_start;
+	    reg [31:0] timed_wait_load_side_rej_fifo_start;
+	    reg [31:0] timed_wait_load_side_rej_cant_issue_start;
+	    reg [31:0] timed_wait_load_side_rej_scoreboard_start;
+	    reg [31:0] timed_wait_load_side_rej_mem_busy_start;
+	    reg [31:0] timed_wait_load_side_rej_other_start;
     reg [31:0] timed_dispatch_issue_cur_stop;
     reg [31:0] timed_dispatch_issue_wait_stop;
     reg [31:0] timed_dispatch_capture_stop;
@@ -1406,6 +2263,30 @@ module tb_top (
     reg [31:0] timed_load_qstall_alu_stop;
     reg [31:0] timed_load_qstall_mem_stop;
     reg [31:0] timed_load_qstall_bjp_stop;
+    reg [31:0] timed_load_nonqueue_mem_load_stop;
+    reg [31:0] timed_load_nonqueue_mem_store_stop;
+    reg [31:0] timed_load_nonqueue_barrier_stop;
+    reg [31:0] timed_load_nonqueue_waw_wait_stop;
+    reg [31:0] timed_load_nonqueue_waw_hdu_stop;
+    reg [31:0] timed_load_nonqueue_struct_stop;
+    reg [31:0] timed_load_nonqueue_store_block_stop;
+    reg [31:0] timed_load_nonqueue_dep_wait_stop;
+    reg [31:0] timed_load_nonqueue_other_stop;
+    reg [31:0] timed_load_nonqueue_chain_hit_stop;
+    reg [31:0] timed_load_nonqueue_rd_eq_rs1_stop;
+    reg [31:0] timed_load_nonqueue_rd_eq_rs2_stop;
+    reg [31:0] timed_load_nonqueue_rs1_dep_wait_stop;
+    reg [31:0] timed_load_nonqueue_rs2_dep_wait_stop;
+    reg [31:0] timed_load_nonqueue_rs1_dep_wait2_stop;
+    reg [31:0] timed_load_nonqueue_rs2_dep_wait2_stop;
+    reg [31:0] timed_load_nonqueue_raw_blocked_stop;
+    reg [31:0] timed_load_nonqueue_dep_any_stop;
+    reg [31:0] timed_load_nonqueue_no_dep_any_stop;
+    reg [31:0] timed_load_nonqueue_waw_wait1_stop;
+    reg [31:0] timed_load_nonqueue_waw_wait2_stop;
+    reg [31:0] timed_load_nonqueue_regwe_stop;
+    reg [31:0] timed_load_nonqueue_rs1_re_stop;
+    reg [31:0] timed_load_nonqueue_rs2_re_stop;
     reg [31:0] timed_load_capture_alu_stop;
     reg [31:0] timed_load_capture_mem_stop;
     reg [31:0] timed_lsu_bypass_alu_stop;
@@ -1419,6 +2300,7 @@ module tb_top (
     reg [31:0] timed_lsu_latency_3_stop;
     reg [31:0] timed_lsu_latency_4_stop;
     reg [31:0] timed_lsu_latency_5p_stop;
+    reg [31:0] timed_lsu_hot_cache_hit_stop;
     reg [31:0] timed_pending_load_bjp_wait_stop;
     reg [31:0] timed_pending_load_bjp_cur_alu_stop;
     reg [31:0] timed_pending_load_bjp_alu_safe_stop;
@@ -1432,16 +2314,182 @@ module tb_top (
     reg [31:0] timed_bjp_cond_stop;
     reg [31:0] timed_bjp_pred_stop;
     reg [31:0] timed_bjp_rollback_stop;
+    reg [31:0] timed_lane1_pair_opp_stop;
+    reg [31:0] timed_lane1_pair_accept_stop;
+    reg [31:0] timed_lane1_pair_opp_alu_stop;
+    reg [31:0] timed_lane1_pair_opp_mem_stop;
+    reg [31:0] timed_lane1_pair_opp_mul_stop;
+    reg [31:0] timed_lane1_pair_rej_lane0_nonalu_stop;
+    reg [31:0] timed_lane1_pair_rej_unsupported_stop;
+    reg [31:0] timed_lane1_pair_rej_nonseq_stop;
+    reg [31:0] timed_lane1_pair_rej_wait_order_stop;
+    reg [31:0] timed_lane1_pair_rej_fifo_stop;
+    reg [31:0] timed_lane1_pair_rej_raw_stop;
+    reg [31:0] timed_lane1_pair_rej_raw_alu_stop;
+    reg [31:0] timed_lane1_pair_rej_raw_mem_stop;
+    reg [31:0] timed_lane1_pair_rej_raw_mul_stop;
+    reg [31:0] timed_lane1_pair_rej_raw_bjp_stop;
+    reg [31:0] timed_lane1_pair_rej_raw_other_stop;
+    reg [31:0] timed_lane1_pair_rej_waw_stop;
+    reg [31:0] timed_lane1_pair_rej_dep_lane0_stop;
+    reg [31:0] timed_lane1_dep_lane0_alu_stop;
+    reg [31:0] timed_lane1_dep_lane0_mem_stop;
+    reg [31:0] timed_lane1_dep_lane0_mul_stop;
+    reg [31:0] timed_lane1_dep_lane0_bjp_stop;
+    reg [31:0] timed_lane1_dep_lane0_other_stop;
+    reg [31:0] timed_lane1_dep_lane0_prod_alu_stop;
+    reg [31:0] timed_lane1_dep_lane0_prod_load_stop;
+    reg [31:0] timed_lane1_dep_lane0_prod_store_stop;
+    reg [31:0] timed_lane1_dep_lane0_prod_mul_stop;
+    reg [31:0] timed_lane1_dep_lane0_prod_bjp_stop;
+    reg [31:0] timed_lane1_dep_lane0_prod_other_stop;
+	    reg [31:0] timed_lane1_pair_rej_waw_lane0_stop;
+	    reg [31:0] timed_lane1_pair_rej_mem_busy_stop;
+	    reg [31:0] timed_lane1_pair_rej_other_stop;
+	    reg [31:0] timed_lane1_rej_lane0_bjp_stop;
+	    reg [31:0] timed_lane1_rej_lane0_store_stop;
+	    reg [31:0] timed_lane1_rej_lane0_load_stop;
+	    reg [31:0] timed_lane1_rej_lane0_mul_stop;
+	    reg [31:0] timed_lane1_rej_lane0_div_stop;
+	    reg [31:0] timed_lane1_rej_lane0_csr_stop;
+	    reg [31:0] timed_lane1_rej_lane0_sys_stop;
+	    reg [31:0] timed_lane1_rej_lane0_other_stop;
+	    reg [31:0] timed_lane1_rej_unsupported_bjp_stop;
+	    reg [31:0] timed_lane1_rej_unsupported_div_stop;
+	    reg [31:0] timed_lane1_rej_unsupported_csr_stop;
+	    reg [31:0] timed_lane1_rej_unsupported_sys_stop;
+	    reg [31:0] timed_lane1_rej_unsupported_amo_stop;
+	    reg [31:0] timed_lane1_rej_unsupported_other_stop;
+	    reg [31:0] timed_current_side_pair_opp_stop;
+	    reg [31:0] timed_current_side_pair_accept_stop;
+	    reg [31:0] timed_current_side_pair_rej_unsupported_stop;
+	    reg [31:0] timed_current_side_pair_rej_fifo_stop;
+	    reg [31:0] timed_current_side_pair_rej_cant_issue_stop;
+	    reg [31:0] timed_current_side_pair_rej_scoreboard_raw_stop;
+	    reg [31:0] timed_current_side_pair_rej_mem_busy_stop;
+	    reg [31:0] timed_current_side_pair_rej_other_stop;
+	    reg [31:0] timed_current_side_rej_wait_bjp_stop;
+	    reg [31:0] timed_current_side_rej_wait_load_stop;
+	    reg [31:0] timed_current_side_rej_wait_store_stop;
+	    reg [31:0] timed_current_side_rej_wait_mul_stop;
+	    reg [31:0] timed_current_side_rej_wait_div_stop;
+	    reg [31:0] timed_current_side_rej_wait_csr_stop;
+	    reg [31:0] timed_current_side_rej_wait_sys_stop;
+	    reg [31:0] timed_current_side_rej_wait_other_stop;
+	    reg [31:0] timed_current_side_rej_current_bjp_stop;
+	    reg [31:0] timed_current_side_rej_current_div_stop;
+	    reg [31:0] timed_current_side_rej_current_csr_stop;
+	    reg [31:0] timed_current_side_rej_current_sys_stop;
+	    reg [31:0] timed_current_side_rej_current_amo_stop;
+	    reg [31:0] timed_current_side_rej_current_other_stop;
+	    reg [31:0] timed_wait_bjp_side_opp_stop;
+	    reg [31:0] timed_wait_bjp_side_accept_stop;
+	    reg [31:0] timed_wait_bjp_side_cur_alu_stop;
+	    reg [31:0] timed_wait_bjp_side_alu_safe_stop;
+	    reg [31:0] timed_wait_bjp_side_pred_stop;
+	    reg [31:0] timed_wait_bjp_side_unpred_stop;
+	    reg [31:0] timed_wait_bjp_side_rej_unsupported_stop;
+	    reg [31:0] timed_wait_bjp_side_rej_fifo_stop;
+	    reg [31:0] timed_wait_bjp_side_rej_cant_issue_stop;
+	    reg [31:0] timed_wait_bjp_side_rej_scoreboard_stop;
+	    reg [31:0] timed_wait_bjp_side_rej_mem_busy_stop;
+	    reg [31:0] timed_wait_bjp_side_rej_other_stop;
+	    reg [31:0] timed_wait_load_side_opp_stop;
+	    reg [31:0] timed_wait_load_side_accept_stop;
+	    reg [31:0] timed_wait_load_side_cur_alu_stop;
+	    reg [31:0] timed_wait_load_side_alu_safe_stop;
+	    reg [31:0] timed_wait_load_side_rej_unsupported_stop;
+	    reg [31:0] timed_wait_load_side_rej_fifo_stop;
+	    reg [31:0] timed_wait_load_side_rej_cant_issue_stop;
+	    reg [31:0] timed_wait_load_side_rej_scoreboard_stop;
+	    reg [31:0] timed_wait_load_side_rej_mem_busy_stop;
+	    reg [31:0] timed_wait_load_side_rej_other_stop;
+	    reg [31:0] timed_lane1_raw_prod_alu;
+	    reg [31:0] timed_lane1_raw_prod_load;
+	    reg [31:0] timed_lane1_raw_prod_mul;
+	    reg [31:0] timed_lane1_raw_prod_div;
+	    reg [31:0] timed_lane1_raw_prod_bjp;
+	    reg [31:0] timed_lane1_raw_prod_other;
 
-    initial begin
-        coremark_timed_start_pc = COREMARK_TIMED_START_PC;
-        coremark_timed_stop_pc  = COREMARK_TIMED_STOP_PC;
-        void'($value$plusargs("coremark_start_pc=%h", coremark_timed_start_pc));
-        void'($value$plusargs("coremark_stop_pc=%h", coremark_timed_stop_pc));
-        branch_dbg = $test$plusargs("branch_dbg");
-    end
+	    wire timed_region_active =
+	        timed_region_seen_start && !timed_region_seen_stop;
+	    wire tb_lane1_raw_rej_now =
+	        timed_region_active &&
+	        alkaid_soc_top_0.u_core.u_dispatch.issue_accept &&
+	        alkaid_soc_top_0.u_core.u_dispatch.issue_from_current &&
+	        alkaid_soc_top_0.u_core.u_dispatch.lane1_inst_valid &&
+	        !alkaid_soc_top_0.u_core.u_dispatch.lane1_illegal_inst_i &&
+	        !alkaid_soc_top_0.u_core.u_dispatch.lane1_pair_pre &&
+	        alkaid_soc_top_0.u_core.u_dispatch.hdu_lane1_raw_hazard;
+	    wire tb_lane1_rs1_raw =
+	        alkaid_soc_top_0.u_core.u_dispatch.u_hdu.lane1_rs1_raw_base;
+	    wire tb_lane1_rs2_raw =
+	        alkaid_soc_top_0.u_core.u_dispatch.u_hdu.lane1_rs2_raw_base;
+	    wire [`EX_INFO_BUS_WIDTH-1:0] tb_lane1_rs1_prod =
+	        alkaid_soc_top_0.u_core.u_dispatch.u_hdu.fifo_exu_type[
+	            alkaid_soc_top_0.u_core.u_dispatch.u_hdu.lane1_rs1_latest_id];
+	    wire [`EX_INFO_BUS_WIDTH-1:0] tb_lane1_rs2_prod =
+	        alkaid_soc_top_0.u_core.u_dispatch.u_hdu.fifo_exu_type[
+	            alkaid_soc_top_0.u_core.u_dispatch.u_hdu.lane1_rs2_latest_id];
+	    wire tb_lane1_raw_prod_alu =
+	        (tb_lane1_rs1_raw && (tb_lane1_rs1_prod == `EX_INFO_ALU)) ||
+	        (tb_lane1_rs2_raw && (tb_lane1_rs2_prod == `EX_INFO_ALU));
+	    wire tb_lane1_raw_prod_load =
+	        (tb_lane1_rs1_raw && (tb_lane1_rs1_prod == `EX_INFO_LOAD)) ||
+	        (tb_lane1_rs2_raw && (tb_lane1_rs2_prod == `EX_INFO_LOAD));
+	    wire tb_lane1_raw_prod_mul =
+	        (tb_lane1_rs1_raw && (tb_lane1_rs1_prod == `EX_INFO_MUL)) ||
+	        (tb_lane1_rs2_raw && (tb_lane1_rs2_prod == `EX_INFO_MUL));
+	    wire tb_lane1_raw_prod_div =
+	        (tb_lane1_rs1_raw && (tb_lane1_rs1_prod == `EX_INFO_DIV)) ||
+	        (tb_lane1_rs2_raw && (tb_lane1_rs2_prod == `EX_INFO_DIV));
+	    wire tb_lane1_raw_prod_bjp =
+	        (tb_lane1_rs1_raw && (tb_lane1_rs1_prod == `EX_INFO_BJP)) ||
+	        (tb_lane1_rs2_raw && (tb_lane1_rs2_prod == `EX_INFO_BJP));
+	    wire tb_lane1_raw_prod_known =
+	        tb_lane1_raw_prod_alu || tb_lane1_raw_prod_load ||
+	        tb_lane1_raw_prod_mul || tb_lane1_raw_prod_div ||
+	        tb_lane1_raw_prod_bjp;
 
-    task automatic capture_timed_region_start;
+	    initial begin
+	        coremark_timed_start_pc = COREMARK_TIMED_START_PC;
+	        coremark_timed_stop_pc  = COREMARK_TIMED_STOP_PC;
+	        void'($value$plusargs("coremark_start_pc=%h", coremark_timed_start_pc));
+	        void'($value$plusargs("coremark_stop_pc=%h", coremark_timed_stop_pc));
+	        branch_dbg = $test$plusargs("branch_dbg");
+	    end
+
+	    always_ff @(posedge clk or negedge rst_n) begin
+	        if (!rst_n) begin
+	            timed_lane1_raw_prod_alu <= 32'd0;
+	            timed_lane1_raw_prod_load <= 32'd0;
+	            timed_lane1_raw_prod_mul <= 32'd0;
+	            timed_lane1_raw_prod_div <= 32'd0;
+	            timed_lane1_raw_prod_bjp <= 32'd0;
+	            timed_lane1_raw_prod_other <= 32'd0;
+	        end else if (tb_lane1_raw_rej_now) begin
+	            if (tb_lane1_raw_prod_alu) begin
+	                timed_lane1_raw_prod_alu <= timed_lane1_raw_prod_alu + 32'd1;
+	            end
+	            if (tb_lane1_raw_prod_load) begin
+	                timed_lane1_raw_prod_load <= timed_lane1_raw_prod_load + 32'd1;
+	            end
+	            if (tb_lane1_raw_prod_mul) begin
+	                timed_lane1_raw_prod_mul <= timed_lane1_raw_prod_mul + 32'd1;
+	            end
+	            if (tb_lane1_raw_prod_div) begin
+	                timed_lane1_raw_prod_div <= timed_lane1_raw_prod_div + 32'd1;
+	            end
+	            if (tb_lane1_raw_prod_bjp) begin
+	                timed_lane1_raw_prod_bjp <= timed_lane1_raw_prod_bjp + 32'd1;
+	            end
+	            if (!tb_lane1_raw_prod_known) begin
+	                timed_lane1_raw_prod_other <= timed_lane1_raw_prod_other + 32'd1;
+	            end
+	        end
+	    end
+
+	    task automatic capture_timed_region_start;
         begin
             timed_cycle_start <= current_cycle;
             timed_dispatch_issue_cur_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_issue_current;
@@ -1462,6 +2510,30 @@ module tb_top (
             timed_load_qstall_alu_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_alu;
             timed_load_qstall_mem_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_mem;
             timed_load_qstall_bjp_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_bjp;
+            timed_load_nonqueue_mem_load_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_mem_load;
+            timed_load_nonqueue_mem_store_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_mem_store;
+            timed_load_nonqueue_barrier_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_barrier;
+            timed_load_nonqueue_waw_wait_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_waw_wait;
+            timed_load_nonqueue_waw_hdu_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_waw_hdu;
+            timed_load_nonqueue_struct_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_struct;
+            timed_load_nonqueue_store_block_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_store_block;
+            timed_load_nonqueue_dep_wait_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_dep_wait;
+            timed_load_nonqueue_other_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_other;
+            timed_load_nonqueue_chain_hit_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_chain_hit;
+            timed_load_nonqueue_rd_eq_rs1_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rd_eq_rs1;
+            timed_load_nonqueue_rd_eq_rs2_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rd_eq_rs2;
+            timed_load_nonqueue_rs1_dep_wait_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs1_dep_wait;
+            timed_load_nonqueue_rs2_dep_wait_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs2_dep_wait;
+            timed_load_nonqueue_rs1_dep_wait2_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs1_dep_wait2;
+            timed_load_nonqueue_rs2_dep_wait2_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs2_dep_wait2;
+            timed_load_nonqueue_raw_blocked_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_raw_blocked;
+            timed_load_nonqueue_dep_any_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_dep_any;
+            timed_load_nonqueue_no_dep_any_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_no_dep_any;
+            timed_load_nonqueue_waw_wait1_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_waw_wait1;
+            timed_load_nonqueue_waw_wait2_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_waw_wait2;
+            timed_load_nonqueue_regwe_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_regwe;
+            timed_load_nonqueue_rs1_re_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs1_re;
+            timed_load_nonqueue_rs2_re_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs2_re;
             timed_load_capture_alu_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_capture_load_alu;
             timed_load_capture_mem_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_capture_load_mem;
             timed_lsu_bypass_alu_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lsu_bypass_consumer_alu;
@@ -1475,6 +2547,7 @@ module tb_top (
             timed_lsu_latency_3_start <= alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_latency_3;
             timed_lsu_latency_4_start <= alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_latency_4;
             timed_lsu_latency_5p_start <= alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_latency_5p;
+            timed_lsu_hot_cache_hit_start <= alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_hot_cache_hit;
             timed_pending_load_bjp_wait_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_pending_load_bjp_wait;
             timed_pending_load_bjp_cur_alu_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_pending_load_bjp_cur_alu;
             timed_pending_load_bjp_alu_safe_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_pending_load_bjp_alu_safe;
@@ -1488,8 +2561,98 @@ module tb_top (
             timed_bjp_cond_start <= perf_bjp_cond;
             timed_bjp_pred_start <= perf_bjp_pred;
             timed_bjp_rollback_start <= perf_bjp_rollback;
-        end
-    endtask
+            timed_lane1_pair_opp_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_opp;
+            timed_lane1_pair_accept_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_accept;
+            timed_lane1_pair_opp_alu_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_opp_alu;
+            timed_lane1_pair_opp_mem_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_opp_mem;
+            timed_lane1_pair_opp_mul_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_opp_mul;
+            timed_lane1_pair_rej_lane0_nonalu_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_lane0_nonalu;
+            timed_lane1_pair_rej_unsupported_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_unsupported;
+            timed_lane1_pair_rej_nonseq_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_nonseq;
+            timed_lane1_pair_rej_wait_order_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_wait_order;
+            timed_lane1_pair_rej_fifo_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_fifo;
+            timed_lane1_pair_rej_raw_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_raw;
+            timed_lane1_pair_rej_raw_alu_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_raw_alu;
+            timed_lane1_pair_rej_raw_mem_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_raw_mem;
+            timed_lane1_pair_rej_raw_mul_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_raw_mul;
+            timed_lane1_pair_rej_raw_bjp_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_raw_bjp;
+            timed_lane1_pair_rej_raw_other_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_raw_other;
+            timed_lane1_pair_rej_waw_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_waw;
+            timed_lane1_pair_rej_dep_lane0_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_dep_lane0;
+            timed_lane1_dep_lane0_alu_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_alu;
+            timed_lane1_dep_lane0_mem_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_mem;
+            timed_lane1_dep_lane0_mul_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_mul;
+            timed_lane1_dep_lane0_bjp_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_bjp;
+            timed_lane1_dep_lane0_other_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_other;
+            timed_lane1_dep_lane0_prod_alu_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_prod_alu;
+            timed_lane1_dep_lane0_prod_load_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_prod_load;
+            timed_lane1_dep_lane0_prod_store_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_prod_store;
+            timed_lane1_dep_lane0_prod_mul_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_prod_mul;
+            timed_lane1_dep_lane0_prod_bjp_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_prod_bjp;
+            timed_lane1_dep_lane0_prod_other_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_prod_other;
+	            timed_lane1_pair_rej_waw_lane0_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_waw_lane0;
+	            timed_lane1_pair_rej_mem_busy_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_mem_busy;
+	            timed_lane1_pair_rej_other_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_other;
+	            timed_lane1_rej_lane0_bjp_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_lane0_bjp;
+	            timed_lane1_rej_lane0_store_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_lane0_store;
+	            timed_lane1_rej_lane0_load_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_lane0_load;
+	            timed_lane1_rej_lane0_mul_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_lane0_mul;
+	            timed_lane1_rej_lane0_div_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_lane0_div;
+	            timed_lane1_rej_lane0_csr_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_lane0_csr;
+	            timed_lane1_rej_lane0_sys_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_lane0_sys;
+	            timed_lane1_rej_lane0_other_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_lane0_other;
+	            timed_lane1_rej_unsupported_bjp_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_unsupported_bjp;
+	            timed_lane1_rej_unsupported_div_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_unsupported_div;
+	            timed_lane1_rej_unsupported_csr_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_unsupported_csr;
+	            timed_lane1_rej_unsupported_sys_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_unsupported_sys;
+	            timed_lane1_rej_unsupported_amo_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_unsupported_amo;
+	            timed_lane1_rej_unsupported_other_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_unsupported_other;
+	            timed_current_side_pair_opp_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_opp;
+	            timed_current_side_pair_accept_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_accept;
+	            timed_current_side_pair_rej_unsupported_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_unsupported;
+	            timed_current_side_pair_rej_fifo_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_fifo;
+	            timed_current_side_pair_rej_cant_issue_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_cant_issue;
+	            timed_current_side_pair_rej_scoreboard_raw_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_scoreboard_raw;
+	            timed_current_side_pair_rej_mem_busy_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_mem_busy;
+	            timed_current_side_pair_rej_other_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_other;
+	            timed_current_side_rej_wait_bjp_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_wait_bjp;
+	            timed_current_side_rej_wait_load_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_wait_load;
+	            timed_current_side_rej_wait_store_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_wait_store;
+	            timed_current_side_rej_wait_mul_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_wait_mul;
+	            timed_current_side_rej_wait_div_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_wait_div;
+	            timed_current_side_rej_wait_csr_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_wait_csr;
+	            timed_current_side_rej_wait_sys_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_wait_sys;
+	            timed_current_side_rej_wait_other_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_wait_other;
+	            timed_current_side_rej_current_bjp_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_current_bjp;
+	            timed_current_side_rej_current_div_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_current_div;
+		            timed_current_side_rej_current_csr_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_current_csr;
+		            timed_current_side_rej_current_sys_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_current_sys;
+		            timed_current_side_rej_current_amo_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_current_amo;
+		            timed_current_side_rej_current_other_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_current_other;
+		            timed_wait_bjp_side_opp_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_opp;
+		            timed_wait_bjp_side_accept_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_accept;
+		            timed_wait_bjp_side_cur_alu_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_cur_alu;
+		            timed_wait_bjp_side_alu_safe_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_alu_safe;
+		            timed_wait_bjp_side_pred_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_pred;
+		            timed_wait_bjp_side_unpred_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_unpred;
+		            timed_wait_bjp_side_rej_unsupported_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_unsupported;
+		            timed_wait_bjp_side_rej_fifo_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_fifo;
+		            timed_wait_bjp_side_rej_cant_issue_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_cant_issue;
+	            timed_wait_bjp_side_rej_scoreboard_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_scoreboard;
+	            timed_wait_bjp_side_rej_mem_busy_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_mem_busy;
+	            timed_wait_bjp_side_rej_other_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_other;
+	            timed_wait_load_side_opp_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_opp;
+	            timed_wait_load_side_accept_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_accept;
+	            timed_wait_load_side_cur_alu_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_cur_alu;
+	            timed_wait_load_side_alu_safe_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_alu_safe;
+	            timed_wait_load_side_rej_unsupported_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_unsupported;
+	            timed_wait_load_side_rej_fifo_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_fifo;
+	            timed_wait_load_side_rej_cant_issue_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_cant_issue;
+	            timed_wait_load_side_rej_scoreboard_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_scoreboard;
+	            timed_wait_load_side_rej_mem_busy_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_mem_busy;
+	            timed_wait_load_side_rej_other_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_other;
+	        end
+	    endtask
 
     task automatic capture_timed_region_stop;
         begin
@@ -1512,6 +2675,30 @@ module tb_top (
             timed_load_qstall_alu_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_alu;
             timed_load_qstall_mem_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_mem;
             timed_load_qstall_bjp_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_bjp;
+            timed_load_nonqueue_mem_load_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_mem_load;
+            timed_load_nonqueue_mem_store_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_mem_store;
+            timed_load_nonqueue_barrier_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_barrier;
+            timed_load_nonqueue_waw_wait_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_waw_wait;
+            timed_load_nonqueue_waw_hdu_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_waw_hdu;
+            timed_load_nonqueue_struct_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_struct;
+            timed_load_nonqueue_store_block_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_store_block;
+            timed_load_nonqueue_dep_wait_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_dep_wait;
+            timed_load_nonqueue_other_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_other;
+            timed_load_nonqueue_chain_hit_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_chain_hit;
+            timed_load_nonqueue_rd_eq_rs1_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rd_eq_rs1;
+            timed_load_nonqueue_rd_eq_rs2_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rd_eq_rs2;
+            timed_load_nonqueue_rs1_dep_wait_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs1_dep_wait;
+            timed_load_nonqueue_rs2_dep_wait_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs2_dep_wait;
+            timed_load_nonqueue_rs1_dep_wait2_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs1_dep_wait2;
+            timed_load_nonqueue_rs2_dep_wait2_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs2_dep_wait2;
+            timed_load_nonqueue_raw_blocked_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_raw_blocked;
+            timed_load_nonqueue_dep_any_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_dep_any;
+            timed_load_nonqueue_no_dep_any_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_no_dep_any;
+            timed_load_nonqueue_waw_wait1_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_waw_wait1;
+            timed_load_nonqueue_waw_wait2_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_waw_wait2;
+            timed_load_nonqueue_regwe_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_regwe;
+            timed_load_nonqueue_rs1_re_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs1_re;
+            timed_load_nonqueue_rs2_re_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs2_re;
             timed_load_capture_alu_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_capture_load_alu;
             timed_load_capture_mem_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_capture_load_mem;
             timed_lsu_bypass_alu_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lsu_bypass_consumer_alu;
@@ -1525,6 +2712,7 @@ module tb_top (
             timed_lsu_latency_3_stop <= alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_latency_3;
             timed_lsu_latency_4_stop <= alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_latency_4;
             timed_lsu_latency_5p_stop <= alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_latency_5p;
+            timed_lsu_hot_cache_hit_stop <= alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_hot_cache_hit;
             timed_pending_load_bjp_wait_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_pending_load_bjp_wait;
             timed_pending_load_bjp_cur_alu_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_pending_load_bjp_cur_alu;
             timed_pending_load_bjp_alu_safe_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_pending_load_bjp_alu_safe;
@@ -1538,8 +2726,98 @@ module tb_top (
             timed_bjp_cond_stop <= perf_bjp_cond;
             timed_bjp_pred_stop <= perf_bjp_pred;
             timed_bjp_rollback_stop <= perf_bjp_rollback;
-        end
-    endtask
+            timed_lane1_pair_opp_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_opp;
+            timed_lane1_pair_accept_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_accept;
+            timed_lane1_pair_opp_alu_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_opp_alu;
+            timed_lane1_pair_opp_mem_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_opp_mem;
+            timed_lane1_pair_opp_mul_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_opp_mul;
+            timed_lane1_pair_rej_lane0_nonalu_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_lane0_nonalu;
+            timed_lane1_pair_rej_unsupported_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_unsupported;
+            timed_lane1_pair_rej_nonseq_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_nonseq;
+            timed_lane1_pair_rej_wait_order_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_wait_order;
+            timed_lane1_pair_rej_fifo_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_fifo;
+            timed_lane1_pair_rej_raw_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_raw;
+            timed_lane1_pair_rej_raw_alu_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_raw_alu;
+            timed_lane1_pair_rej_raw_mem_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_raw_mem;
+            timed_lane1_pair_rej_raw_mul_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_raw_mul;
+            timed_lane1_pair_rej_raw_bjp_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_raw_bjp;
+            timed_lane1_pair_rej_raw_other_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_raw_other;
+            timed_lane1_pair_rej_waw_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_waw;
+            timed_lane1_pair_rej_dep_lane0_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_dep_lane0;
+            timed_lane1_dep_lane0_alu_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_alu;
+            timed_lane1_dep_lane0_mem_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_mem;
+            timed_lane1_dep_lane0_mul_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_mul;
+            timed_lane1_dep_lane0_bjp_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_bjp;
+            timed_lane1_dep_lane0_other_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_other;
+            timed_lane1_dep_lane0_prod_alu_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_prod_alu;
+            timed_lane1_dep_lane0_prod_load_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_prod_load;
+            timed_lane1_dep_lane0_prod_store_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_prod_store;
+            timed_lane1_dep_lane0_prod_mul_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_prod_mul;
+            timed_lane1_dep_lane0_prod_bjp_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_prod_bjp;
+            timed_lane1_dep_lane0_prod_other_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_dep_lane0_prod_other;
+	            timed_lane1_pair_rej_waw_lane0_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_waw_lane0;
+	            timed_lane1_pair_rej_mem_busy_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_mem_busy;
+	            timed_lane1_pair_rej_other_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_pair_rej_other;
+	            timed_lane1_rej_lane0_bjp_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_lane0_bjp;
+	            timed_lane1_rej_lane0_store_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_lane0_store;
+	            timed_lane1_rej_lane0_load_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_lane0_load;
+	            timed_lane1_rej_lane0_mul_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_lane0_mul;
+	            timed_lane1_rej_lane0_div_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_lane0_div;
+	            timed_lane1_rej_lane0_csr_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_lane0_csr;
+	            timed_lane1_rej_lane0_sys_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_lane0_sys;
+	            timed_lane1_rej_lane0_other_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_lane0_other;
+	            timed_lane1_rej_unsupported_bjp_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_unsupported_bjp;
+	            timed_lane1_rej_unsupported_div_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_unsupported_div;
+	            timed_lane1_rej_unsupported_csr_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_unsupported_csr;
+	            timed_lane1_rej_unsupported_sys_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_unsupported_sys;
+	            timed_lane1_rej_unsupported_amo_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_unsupported_amo;
+	            timed_lane1_rej_unsupported_other_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_unsupported_other;
+	            timed_current_side_pair_opp_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_opp;
+	            timed_current_side_pair_accept_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_accept;
+	            timed_current_side_pair_rej_unsupported_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_unsupported;
+	            timed_current_side_pair_rej_fifo_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_fifo;
+	            timed_current_side_pair_rej_cant_issue_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_cant_issue;
+	            timed_current_side_pair_rej_scoreboard_raw_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_scoreboard_raw;
+	            timed_current_side_pair_rej_mem_busy_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_mem_busy;
+	            timed_current_side_pair_rej_other_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_other;
+	            timed_current_side_rej_wait_bjp_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_wait_bjp;
+	            timed_current_side_rej_wait_load_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_wait_load;
+	            timed_current_side_rej_wait_store_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_wait_store;
+	            timed_current_side_rej_wait_mul_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_wait_mul;
+	            timed_current_side_rej_wait_div_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_wait_div;
+	            timed_current_side_rej_wait_csr_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_wait_csr;
+	            timed_current_side_rej_wait_sys_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_wait_sys;
+	            timed_current_side_rej_wait_other_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_wait_other;
+	            timed_current_side_rej_current_bjp_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_current_bjp;
+	            timed_current_side_rej_current_div_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_current_div;
+		            timed_current_side_rej_current_csr_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_current_csr;
+		            timed_current_side_rej_current_sys_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_current_sys;
+		            timed_current_side_rej_current_amo_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_current_amo;
+		            timed_current_side_rej_current_other_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_rej_current_other;
+		            timed_wait_bjp_side_opp_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_opp;
+		            timed_wait_bjp_side_accept_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_accept;
+		            timed_wait_bjp_side_cur_alu_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_cur_alu;
+		            timed_wait_bjp_side_alu_safe_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_alu_safe;
+		            timed_wait_bjp_side_pred_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_pred;
+		            timed_wait_bjp_side_unpred_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_unpred;
+		            timed_wait_bjp_side_rej_unsupported_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_unsupported;
+		            timed_wait_bjp_side_rej_fifo_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_fifo;
+		            timed_wait_bjp_side_rej_cant_issue_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_cant_issue;
+	            timed_wait_bjp_side_rej_scoreboard_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_scoreboard;
+	            timed_wait_bjp_side_rej_mem_busy_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_mem_busy;
+	            timed_wait_bjp_side_rej_other_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_other;
+	            timed_wait_load_side_opp_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_opp;
+	            timed_wait_load_side_accept_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_accept;
+	            timed_wait_load_side_cur_alu_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_cur_alu;
+	            timed_wait_load_side_alu_safe_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_alu_safe;
+	            timed_wait_load_side_rej_unsupported_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_unsupported;
+	            timed_wait_load_side_rej_fifo_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_fifo;
+	            timed_wait_load_side_rej_cant_issue_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_cant_issue;
+	            timed_wait_load_side_rej_scoreboard_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_scoreboard;
+	            timed_wait_load_side_rej_mem_busy_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_mem_busy;
+	            timed_wait_load_side_rej_other_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_other;
+	        end
+	    endtask
 
     task automatic print_timed_region_metrics;
         begin
@@ -1571,7 +2849,34 @@ module tb_top (
                          timed_lsu_bypass_alu_stop - timed_lsu_bypass_alu_start,
                          timed_lsu_bypass_bjp_stop - timed_lsu_bypass_bjp_start,
                          timed_lsu_bypass_store_stop - timed_lsu_bypass_store_start);
-                $display("TIMED_LSU_DETAIL: block_store=%0d same_word=%0d diff_word=%0d lat1=%0d lat2=%0d lat3=%0d lat4=%0d lat5p=%0d",
+                $display("TIMED_LOAD_RAW_NONQUEUE: mem_load=%0d mem_store=%0d barrier=%0d waw_wait=%0d waw_hdu=%0d struct=%0d store_block=%0d dep_wait=%0d other=%0d",
+                         timed_load_nonqueue_mem_load_stop - timed_load_nonqueue_mem_load_start,
+                         timed_load_nonqueue_mem_store_stop - timed_load_nonqueue_mem_store_start,
+                         timed_load_nonqueue_barrier_stop - timed_load_nonqueue_barrier_start,
+                         timed_load_nonqueue_waw_wait_stop - timed_load_nonqueue_waw_wait_start,
+                         timed_load_nonqueue_waw_hdu_stop - timed_load_nonqueue_waw_hdu_start,
+                         timed_load_nonqueue_struct_stop - timed_load_nonqueue_struct_start,
+                         timed_load_nonqueue_store_block_stop - timed_load_nonqueue_store_block_start,
+                         timed_load_nonqueue_dep_wait_stop - timed_load_nonqueue_dep_wait_start,
+                         timed_load_nonqueue_other_stop - timed_load_nonqueue_other_start);
+                $display("TIMED_LOAD_RAW_CHAINCOND: hit=%0d rd_rs1=%0d rd_rs2=%0d raw=%0d dep_any=%0d no_dep=%0d regwe=%0d rs1_re=%0d rs2_re=%0d",
+                         timed_load_nonqueue_chain_hit_stop - timed_load_nonqueue_chain_hit_start,
+                         timed_load_nonqueue_rd_eq_rs1_stop - timed_load_nonqueue_rd_eq_rs1_start,
+                         timed_load_nonqueue_rd_eq_rs2_stop - timed_load_nonqueue_rd_eq_rs2_start,
+                         timed_load_nonqueue_raw_blocked_stop - timed_load_nonqueue_raw_blocked_start,
+                         timed_load_nonqueue_dep_any_stop - timed_load_nonqueue_dep_any_start,
+                         timed_load_nonqueue_no_dep_any_stop - timed_load_nonqueue_no_dep_any_start,
+                         timed_load_nonqueue_regwe_stop - timed_load_nonqueue_regwe_start,
+                         timed_load_nonqueue_rs1_re_stop - timed_load_nonqueue_rs1_re_start,
+                         timed_load_nonqueue_rs2_re_stop - timed_load_nonqueue_rs2_re_start);
+                $display("TIMED_LOAD_RAW_CHAINDEP: rs1_wait=%0d rs2_wait=%0d rs1_wait2=%0d rs2_wait2=%0d waw_wait1=%0d waw_wait2=%0d",
+                         timed_load_nonqueue_rs1_dep_wait_stop - timed_load_nonqueue_rs1_dep_wait_start,
+                         timed_load_nonqueue_rs2_dep_wait_stop - timed_load_nonqueue_rs2_dep_wait_start,
+                         timed_load_nonqueue_rs1_dep_wait2_stop - timed_load_nonqueue_rs1_dep_wait2_start,
+                         timed_load_nonqueue_rs2_dep_wait2_stop - timed_load_nonqueue_rs2_dep_wait2_start,
+                         timed_load_nonqueue_waw_wait1_stop - timed_load_nonqueue_waw_wait1_start,
+                         timed_load_nonqueue_waw_wait2_stop - timed_load_nonqueue_waw_wait2_start);
+                $display("TIMED_LSU_DETAIL: block_store=%0d same_word=%0d diff_word=%0d lat1=%0d lat2=%0d lat3=%0d lat4=%0d lat5p=%0d hot_hit=%0d",
                          timed_lsu_block_store_stop - timed_lsu_block_store_start,
                          timed_lsu_block_store_same_stop - timed_lsu_block_store_same_start,
                          timed_lsu_block_store_diff_stop - timed_lsu_block_store_diff_start,
@@ -1579,7 +2884,8 @@ module tb_top (
                          timed_lsu_latency_2_stop - timed_lsu_latency_2_start,
                          timed_lsu_latency_3_stop - timed_lsu_latency_3_start,
                          timed_lsu_latency_4_stop - timed_lsu_latency_4_start,
-                         timed_lsu_latency_5p_stop - timed_lsu_latency_5p_start);
+                         timed_lsu_latency_5p_stop - timed_lsu_latency_5p_start,
+                         timed_lsu_hot_cache_hit_stop - timed_lsu_hot_cache_hit_start);
                 $display("TIMED_PENDING_LOAD_BJP: wait=%0d cur_alu=%0d alu_safe=%0d alu_regwe=%0d order_only=%0d alu_raw=%0d alu_waw=%0d alu_depwait=%0d alu_struct=%0d",
                          timed_pending_load_bjp_wait_stop - timed_pending_load_bjp_wait_start,
                          timed_pending_load_bjp_cur_alu_stop - timed_pending_load_bjp_cur_alu_start,
@@ -1595,7 +2901,113 @@ module tb_top (
                          timed_bjp_cond_stop - timed_bjp_cond_start,
                          timed_bjp_pred_stop - timed_bjp_pred_start,
                          timed_bjp_rollback_stop - timed_bjp_rollback_start);
-            end else begin
+                $display("TIMED_LANE1_PAIR: opp=%0d accept=%0d opp_alu=%0d opp_mem=%0d opp_mul=%0d",
+                         timed_lane1_pair_opp_stop - timed_lane1_pair_opp_start,
+                         timed_lane1_pair_accept_stop - timed_lane1_pair_accept_start,
+                         timed_lane1_pair_opp_alu_stop - timed_lane1_pair_opp_alu_start,
+                         timed_lane1_pair_opp_mem_stop - timed_lane1_pair_opp_mem_start,
+                         timed_lane1_pair_opp_mul_stop - timed_lane1_pair_opp_mul_start);
+	                $display("TIMED_LANE1_PAIR_REJECT: lane0_nonalu=%0d unsupported=%0d nonseq=%0d wait_order=%0d fifo=%0d raw=%0d waw=%0d dep_lane0=%0d waw_lane0=%0d mem_busy=%0d other=%0d",
+	                         timed_lane1_pair_rej_lane0_nonalu_stop - timed_lane1_pair_rej_lane0_nonalu_start,
+	                         timed_lane1_pair_rej_unsupported_stop - timed_lane1_pair_rej_unsupported_start,
+	                         timed_lane1_pair_rej_nonseq_stop - timed_lane1_pair_rej_nonseq_start,
+	                         timed_lane1_pair_rej_wait_order_stop - timed_lane1_pair_rej_wait_order_start,
+                         timed_lane1_pair_rej_fifo_stop - timed_lane1_pair_rej_fifo_start,
+                         timed_lane1_pair_rej_raw_stop - timed_lane1_pair_rej_raw_start,
+                         timed_lane1_pair_rej_waw_stop - timed_lane1_pair_rej_waw_start,
+	                         timed_lane1_pair_rej_dep_lane0_stop - timed_lane1_pair_rej_dep_lane0_start,
+	                         timed_lane1_pair_rej_waw_lane0_stop - timed_lane1_pair_rej_waw_lane0_start,
+	                         timed_lane1_pair_rej_mem_busy_stop - timed_lane1_pair_rej_mem_busy_start,
+	                         timed_lane1_pair_rej_other_stop - timed_lane1_pair_rej_other_start);
+	                $display("TIMED_LANE1_DEP_LANE0_DETAIL: alu=%0d mem=%0d mul=%0d bjp=%0d other=%0d prod_alu=%0d prod_load=%0d prod_store=%0d prod_mul=%0d prod_bjp=%0d prod_other=%0d",
+	                         timed_lane1_dep_lane0_alu_stop - timed_lane1_dep_lane0_alu_start,
+	                         timed_lane1_dep_lane0_mem_stop - timed_lane1_dep_lane0_mem_start,
+	                         timed_lane1_dep_lane0_mul_stop - timed_lane1_dep_lane0_mul_start,
+	                         timed_lane1_dep_lane0_bjp_stop - timed_lane1_dep_lane0_bjp_start,
+	                         timed_lane1_dep_lane0_other_stop - timed_lane1_dep_lane0_other_start,
+	                         timed_lane1_dep_lane0_prod_alu_stop - timed_lane1_dep_lane0_prod_alu_start,
+	                         timed_lane1_dep_lane0_prod_load_stop - timed_lane1_dep_lane0_prod_load_start,
+	                         timed_lane1_dep_lane0_prod_store_stop - timed_lane1_dep_lane0_prod_store_start,
+	                         timed_lane1_dep_lane0_prod_mul_stop - timed_lane1_dep_lane0_prod_mul_start,
+	                         timed_lane1_dep_lane0_prod_bjp_stop - timed_lane1_dep_lane0_prod_bjp_start,
+	                         timed_lane1_dep_lane0_prod_other_stop - timed_lane1_dep_lane0_prod_other_start);
+		                $display("TIMED_LANE1_RAW_REJECT_DETAIL: alu=%0d mem=%0d mul=%0d bjp=%0d other=%0d",
+		                         timed_lane1_pair_rej_raw_alu_stop - timed_lane1_pair_rej_raw_alu_start,
+		                         timed_lane1_pair_rej_raw_mem_stop - timed_lane1_pair_rej_raw_mem_start,
+		                         timed_lane1_pair_rej_raw_mul_stop - timed_lane1_pair_rej_raw_mul_start,
+		                         timed_lane1_pair_rej_raw_bjp_stop - timed_lane1_pair_rej_raw_bjp_start,
+		                         timed_lane1_pair_rej_raw_other_stop - timed_lane1_pair_rej_raw_other_start);
+		                $display("TIMED_LANE1_RAW_PROD: alu=%0d load=%0d mul=%0d div=%0d bjp=%0d other=%0d",
+		                         timed_lane1_raw_prod_alu,
+		                         timed_lane1_raw_prod_load,
+		                         timed_lane1_raw_prod_mul,
+		                         timed_lane1_raw_prod_div,
+		                         timed_lane1_raw_prod_bjp,
+		                         timed_lane1_raw_prod_other);
+		                $display("TIMED_LANE1_REJECT_DETAIL: lane0_bjp=%0d lane0_store=%0d lane0_load=%0d lane0_mul=%0d lane0_div=%0d lane0_csr=%0d lane0_sys=%0d lane0_other=%0d lane1_bjp=%0d lane1_div=%0d lane1_csr=%0d lane1_sys=%0d lane1_amo=%0d lane1_other=%0d",
+	                         timed_lane1_rej_lane0_bjp_stop - timed_lane1_rej_lane0_bjp_start,
+	                         timed_lane1_rej_lane0_store_stop - timed_lane1_rej_lane0_store_start,
+	                         timed_lane1_rej_lane0_load_stop - timed_lane1_rej_lane0_load_start,
+	                         timed_lane1_rej_lane0_mul_stop - timed_lane1_rej_lane0_mul_start,
+	                         timed_lane1_rej_lane0_div_stop - timed_lane1_rej_lane0_div_start,
+	                         timed_lane1_rej_lane0_csr_stop - timed_lane1_rej_lane0_csr_start,
+	                         timed_lane1_rej_lane0_sys_stop - timed_lane1_rej_lane0_sys_start,
+	                         timed_lane1_rej_lane0_other_stop - timed_lane1_rej_lane0_other_start,
+	                         timed_lane1_rej_unsupported_bjp_stop - timed_lane1_rej_unsupported_bjp_start,
+	                         timed_lane1_rej_unsupported_div_stop - timed_lane1_rej_unsupported_div_start,
+	                         timed_lane1_rej_unsupported_csr_stop - timed_lane1_rej_unsupported_csr_start,
+	                         timed_lane1_rej_unsupported_sys_stop - timed_lane1_rej_unsupported_sys_start,
+	                         timed_lane1_rej_unsupported_amo_stop - timed_lane1_rej_unsupported_amo_start,
+	                         timed_lane1_rej_unsupported_other_stop - timed_lane1_rej_unsupported_other_start);
+	                $display("TIMED_CURRENT_SIDE_PAIR: opp=%0d accept=%0d unsupported=%0d fifo=%0d cant_issue=%0d scoreboard_raw=%0d mem_busy=%0d other=%0d",
+	                         timed_current_side_pair_opp_stop - timed_current_side_pair_opp_start,
+	                         timed_current_side_pair_accept_stop - timed_current_side_pair_accept_start,
+	                         timed_current_side_pair_rej_unsupported_stop - timed_current_side_pair_rej_unsupported_start,
+	                         timed_current_side_pair_rej_fifo_stop - timed_current_side_pair_rej_fifo_start,
+	                         timed_current_side_pair_rej_cant_issue_stop - timed_current_side_pair_rej_cant_issue_start,
+	                         timed_current_side_pair_rej_scoreboard_raw_stop - timed_current_side_pair_rej_scoreboard_raw_start,
+	                         timed_current_side_pair_rej_mem_busy_stop - timed_current_side_pair_rej_mem_busy_start,
+	                         timed_current_side_pair_rej_other_stop - timed_current_side_pair_rej_other_start);
+	                $display("TIMED_CURRENT_SIDE_REJECT_DETAIL: wait_bjp=%0d wait_load=%0d wait_store=%0d wait_mul=%0d wait_div=%0d wait_csr=%0d wait_sys=%0d wait_other=%0d cur_bjp=%0d cur_div=%0d cur_csr=%0d cur_sys=%0d cur_amo=%0d cur_other=%0d",
+	                         timed_current_side_rej_wait_bjp_stop - timed_current_side_rej_wait_bjp_start,
+	                         timed_current_side_rej_wait_load_stop - timed_current_side_rej_wait_load_start,
+	                         timed_current_side_rej_wait_store_stop - timed_current_side_rej_wait_store_start,
+	                         timed_current_side_rej_wait_mul_stop - timed_current_side_rej_wait_mul_start,
+	                         timed_current_side_rej_wait_div_stop - timed_current_side_rej_wait_div_start,
+	                         timed_current_side_rej_wait_csr_stop - timed_current_side_rej_wait_csr_start,
+	                         timed_current_side_rej_wait_sys_stop - timed_current_side_rej_wait_sys_start,
+	                         timed_current_side_rej_wait_other_stop - timed_current_side_rej_wait_other_start,
+	                         timed_current_side_rej_current_bjp_stop - timed_current_side_rej_current_bjp_start,
+	                         timed_current_side_rej_current_div_stop - timed_current_side_rej_current_div_start,
+	                         timed_current_side_rej_current_csr_stop - timed_current_side_rej_current_csr_start,
+		                         timed_current_side_rej_current_sys_stop - timed_current_side_rej_current_sys_start,
+		                         timed_current_side_rej_current_amo_stop - timed_current_side_rej_current_amo_start,
+		                         timed_current_side_rej_current_other_stop - timed_current_side_rej_current_other_start);
+	                $display("TIMED_WAIT_BJP_SIDE_PAIR: opp=%0d accept=%0d cur_alu=%0d alu_safe=%0d pred=%0d unpred=%0d rej_unsupported=%0d rej_fifo=%0d rej_cant_issue=%0d rej_scoreboard=%0d rej_mem_busy=%0d rej_other=%0d",
+	                         timed_wait_bjp_side_opp_stop - timed_wait_bjp_side_opp_start,
+	                         timed_wait_bjp_side_accept_stop - timed_wait_bjp_side_accept_start,
+		                         timed_wait_bjp_side_cur_alu_stop - timed_wait_bjp_side_cur_alu_start,
+		                         timed_wait_bjp_side_alu_safe_stop - timed_wait_bjp_side_alu_safe_start,
+		                         timed_wait_bjp_side_pred_stop - timed_wait_bjp_side_pred_start,
+		                         timed_wait_bjp_side_unpred_stop - timed_wait_bjp_side_unpred_start,
+		                         timed_wait_bjp_side_rej_unsupported_stop - timed_wait_bjp_side_rej_unsupported_start,
+		                         timed_wait_bjp_side_rej_fifo_stop - timed_wait_bjp_side_rej_fifo_start,
+		                         timed_wait_bjp_side_rej_cant_issue_stop - timed_wait_bjp_side_rej_cant_issue_start,
+	                         timed_wait_bjp_side_rej_scoreboard_stop - timed_wait_bjp_side_rej_scoreboard_start,
+	                         timed_wait_bjp_side_rej_mem_busy_stop - timed_wait_bjp_side_rej_mem_busy_start,
+	                         timed_wait_bjp_side_rej_other_stop - timed_wait_bjp_side_rej_other_start);
+	                $display("TIMED_WAIT_LOAD_SIDE_PAIR: opp=%0d accept=%0d cur_alu=%0d alu_safe=%0d rej_unsupported=%0d rej_fifo=%0d rej_cant_issue=%0d rej_scoreboard=%0d rej_mem_busy=%0d rej_other=%0d",
+	                         timed_wait_load_side_opp_stop - timed_wait_load_side_opp_start,
+	                         timed_wait_load_side_accept_stop - timed_wait_load_side_accept_start,
+	                         timed_wait_load_side_cur_alu_stop - timed_wait_load_side_cur_alu_start,
+	                         timed_wait_load_side_alu_safe_stop - timed_wait_load_side_alu_safe_start,
+	                         timed_wait_load_side_rej_unsupported_stop - timed_wait_load_side_rej_unsupported_start,
+	                         timed_wait_load_side_rej_fifo_stop - timed_wait_load_side_rej_fifo_start,
+	                         timed_wait_load_side_rej_cant_issue_stop - timed_wait_load_side_rej_cant_issue_start,
+	                         timed_wait_load_side_rej_scoreboard_stop - timed_wait_load_side_rej_scoreboard_start,
+	                         timed_wait_load_side_rej_mem_busy_stop - timed_wait_load_side_rej_mem_busy_start,
+	                         timed_wait_load_side_rej_other_stop - timed_wait_load_side_rej_other_start);
+	            end else begin
                 $display("TIMED_REGION_METRIC: unavailable start=%0d stop=%0d",
                          timed_region_seen_start, timed_region_seen_stop);
             end
@@ -1855,6 +3267,132 @@ module tb_top (
         end
     end
 
+    reg dual_dbg;
+    initial dual_dbg = $test$plusargs("dual_dbg");
+
+    wire dual_dbg_window =
+        (alkaid_soc_top_0.u_core.u_dispatch.dec_pc_i >= 32'h80000120 &&
+         alkaid_soc_top_0.u_core.u_dispatch.dec_pc_i <= 32'h800001a0) ||
+        (alkaid_soc_top_0.u_core.u_dispatch.issue_dec_pc >= 32'h80000120 &&
+         alkaid_soc_top_0.u_core.u_dispatch.issue_dec_pc <= 32'h800001a0) ||
+        (alkaid_soc_top_0.u_core.u_idu.inst_addr_i >= 32'h80000120 &&
+         alkaid_soc_top_0.u_core.u_idu.inst_addr_i <= 32'h800001a0) ||
+        (alkaid_soc_top_0.u_core.u_idu.pending_inst_addr >= 32'h80000120 &&
+         alkaid_soc_top_0.u_core.u_idu.pending_inst_addr <= 32'h800001a0) ||
+        (alkaid_soc_top_0.u_core.u_dispatch.dec_pc_i >= 32'h80000220 &&
+         alkaid_soc_top_0.u_core.u_dispatch.dec_pc_i <= 32'h80000250) ||
+        (alkaid_soc_top_0.u_core.u_dispatch.issue_dec_pc >= 32'h80000220 &&
+         alkaid_soc_top_0.u_core.u_dispatch.issue_dec_pc <= 32'h80000250) ||
+        (alkaid_soc_top_0.u_core.u_idu.inst_addr_i >= 32'h80000220 &&
+         alkaid_soc_top_0.u_core.u_idu.inst_addr_i <= 32'h80000250) ||
+        (alkaid_soc_top_0.u_core.u_idu.pending_inst_addr >= 32'h80000220 &&
+         alkaid_soc_top_0.u_core.u_idu.pending_inst_addr <= 32'h80000250) ||
+        (alkaid_soc_top_0.u_core.u_dispatch.dec_pc_i >= 32'h800002f0 &&
+         alkaid_soc_top_0.u_core.u_dispatch.dec_pc_i <= 32'h80000320) ||
+        (alkaid_soc_top_0.u_core.u_dispatch.issue_dec_pc >= 32'h800002f0 &&
+         alkaid_soc_top_0.u_core.u_dispatch.issue_dec_pc <= 32'h80000320) ||
+        (alkaid_soc_top_0.u_core.u_idu.inst_addr_i >= 32'h800002f0 &&
+         alkaid_soc_top_0.u_core.u_idu.inst_addr_i <= 32'h80000320) ||
+        (alkaid_soc_top_0.u_core.u_idu.pending_inst_addr >= 32'h800002f0 &&
+         alkaid_soc_top_0.u_core.u_idu.pending_inst_addr <= 32'h80000320) ||
+        (alkaid_soc_top_0.u_core.u_dispatch.dec_pc_i >= 32'h80000420 &&
+         alkaid_soc_top_0.u_core.u_dispatch.dec_pc_i <= 32'h80000460) ||
+        (alkaid_soc_top_0.u_core.u_dispatch.issue_dec_pc >= 32'h80000420 &&
+         alkaid_soc_top_0.u_core.u_dispatch.issue_dec_pc <= 32'h80000460) ||
+        (alkaid_soc_top_0.u_core.u_idu.inst_addr_i >= 32'h80000420 &&
+         alkaid_soc_top_0.u_core.u_idu.inst_addr_i <= 32'h80000460) ||
+        (alkaid_soc_top_0.u_core.u_idu.pending_inst_addr >= 32'h80000420 &&
+         alkaid_soc_top_0.u_core.u_idu.pending_inst_addr <= 32'h80000460);
+
+    always @(posedge clk) begin
+        if (dual_dbg && dual_dbg_window) begin
+            $display("DUAL_DBG cyc=%0d if0=0x%08x if1=0x%08x pvalid=%0d pactive=%0d pissue=%0d pcapt=%0d ppc=0x%08x l1acc=%0d l1dec=%0d idpc=0x%08x l1pc=0x%08x issue=%0d ipc=0x%08x cvalid=%0d grp=%0d can=%0d cblk=%0d qst=%0d dbk=%0d flush=%0d idst=%0d ctrlbar=%0d wait=%0d wready=%0d cap=%0d raw=%0d depwait=%0d bjppass=%0d l1pair=%0d rs1=x%0d r1re=%0d rs2=x%0d r2re=%0d d1v=%0d d1b=%0d d1id=%0d d2v=%0d d2b=%0d d2id=%0d bsrc1=%0d bsrc2=%0d bbank1=%0d bbank2=%0d exav=%0d exaid=%0d exab=%0d exad=0x%08x wbv=%0d wbid=%0d wbwe=%0d wbwa=x%0d wbwd=0x%08x",
+                     current_cycle,
+                     alkaid_soc_top_0.u_core.u_idu.inst_addr_i,
+                     alkaid_soc_top_0.u_core.u_idu.inst1_addr_i,
+                     alkaid_soc_top_0.u_core.u_idu.pending_valid,
+                     alkaid_soc_top_0.u_core.u_idu.pending_replay_active,
+                     alkaid_soc_top_0.u_core.u_idu.pending_issue,
+                     alkaid_soc_top_0.u_core.u_idu.bundle_lane1_capture,
+                     alkaid_soc_top_0.u_core.u_idu.pending_inst_addr,
+                     alkaid_soc_top_0.u_core.u_idu.lane1_accept_i,
+                     alkaid_soc_top_0.u_core.u_idu.lane1_decode_valid,
+	                     alkaid_soc_top_0.u_core.u_dispatch.dec_pc_i,
+	                     alkaid_soc_top_0.u_core.u_dispatch.lane1_dec_pc_i,
+	                     alkaid_soc_top_0.u_core.u_dispatch.issue_accept,
+	                     alkaid_soc_top_0.u_core.u_dispatch.issue_dec_pc,
+	                     alkaid_soc_top_0.u_core.u_dispatch.current_inst_valid,
+	                     alkaid_soc_top_0.u_core.u_dispatch.current_grp,
+	                     alkaid_soc_top_0.u_core.u_dispatch.current_can_issue,
+	                     alkaid_soc_top_0.u_core.u_dispatch.current_blocked,
+	                     alkaid_soc_top_0.u_core.u_dispatch.queue_stall,
+	                     alkaid_soc_top_0.u_core.u_dispatch.dispatch_blocked,
+	                     alkaid_soc_top_0.u_core.u_dispatch.stall_flag_i[`CU_FLUSH],
+	                     alkaid_soc_top_0.u_core.u_dispatch.stall_flag_i[`CU_STALL_ID],
+	                     alkaid_soc_top_0.u_core.u_dispatch.control_barrier_busy_q,
+	                     alkaid_soc_top_0.u_core.u_dispatch.wait_valid,
+	                     alkaid_soc_top_0.u_core.u_dispatch.wait_ready,
+                     alkaid_soc_top_0.u_core.u_dispatch.capture_current_pre,
+                     alkaid_soc_top_0.u_core.u_dispatch.current_raw_blocked,
+                     alkaid_soc_top_0.u_core.u_dispatch.current_dep_wait_queue,
+                     alkaid_soc_top_0.u_core.u_dispatch.current_bjp_can_pass_wait,
+                     alkaid_soc_top_0.u_core.u_dispatch.lane1_accept_o,
+                     alkaid_soc_top_0.u_core.u_dispatch.reg1_raddr_i,
+                     alkaid_soc_top_0.u_core.u_dispatch.rs1_re_i,
+                     alkaid_soc_top_0.u_core.u_dispatch.reg2_raddr_i,
+                     alkaid_soc_top_0.u_core.u_dispatch.rs2_re_i,
+                     alkaid_soc_top_0.u_core.u_dispatch.hdu_rs1_dep_valid,
+                     alkaid_soc_top_0.u_core.u_dispatch.hdu_rs1_dep_blocked,
+                     alkaid_soc_top_0.u_core.u_dispatch.hdu_rs1_dep_id,
+                     alkaid_soc_top_0.u_core.u_dispatch.hdu_rs2_dep_valid,
+                     alkaid_soc_top_0.u_core.u_dispatch.hdu_rs2_dep_blocked,
+                     alkaid_soc_top_0.u_core.u_dispatch.hdu_rs2_dep_id,
+                     alkaid_soc_top_0.u_core.u_dispatch.hdu_bypass_src_op1,
+                     alkaid_soc_top_0.u_core.u_dispatch.hdu_bypass_src_op2,
+                     alkaid_soc_top_0.u_core.u_dispatch.hdu_bypass_bank_op1,
+                     alkaid_soc_top_0.u_core.u_dispatch.hdu_bypass_bank_op2,
+                     alkaid_soc_top_0.u_core.exu_alu_bypass_valid,
+                     alkaid_soc_top_0.u_core.exu_alu_commit_id_o,
+                     alkaid_soc_top_0.u_core.exu_alu_bypass_bank_o,
+                     alkaid_soc_top_0.u_core.exu_alu_reg_wdata_o,
+                     alkaid_soc_top_0.u_core.wbu_commit_valid_o,
+                     alkaid_soc_top_0.u_core.wbu_commit_id_o,
+                     alkaid_soc_top_0.u_core.wbu_reg_we_o,
+                     alkaid_soc_top_0.u_core.wbu_reg_waddr_o,
+                     alkaid_soc_top_0.u_core.wbu_reg_wdata_o);
+        end
+    end
+
+    always @(posedge clk) begin
+        if (dual_dbg && alkaid_soc_top_0.u_core.dispatch_req_bjp) begin
+            $display("BRU_DBG cyc=%0d pc=0x%08x bne=%0d bgeu=%0d op1=0x%08x op2=0x%08x bsrc1=%0d bsrc2=%0d bbank1=%0d bbank2=%0d pass1=%0d pass2=%0d bdata1=0x%08x bdata2=0x%08x mux1=0x%08x mux2=0x%08x ab0=0x%08x ab1=0x%08x eq=%0d lts=%0d ltu=%0d brcond=%0d jump=%0d jaddr=0x%08x",
+                     current_cycle,
+                     alkaid_soc_top_0.u_core.dispatch_inst_addr_o,
+                     alkaid_soc_top_0.u_core.dispatch_bjp_op_bne,
+                     alkaid_soc_top_0.u_core.dispatch_bjp_op_bgeu,
+                     alkaid_soc_top_0.u_core.dispatch_alu_op1,
+                     alkaid_soc_top_0.u_core.dispatch_alu_op2,
+                     alkaid_soc_top_0.u_core.dispatch_bypass_src_op1,
+                     alkaid_soc_top_0.u_core.dispatch_bypass_src_op2,
+                     alkaid_soc_top_0.u_core.dispatch_bypass_bank_op1,
+                     alkaid_soc_top_0.u_core.dispatch_bypass_bank_op2,
+                     alkaid_soc_top_0.u_core.u_exu.alu_pass_op1,
+                     alkaid_soc_top_0.u_core.u_exu.alu_pass_op2,
+                     alkaid_soc_top_0.u_core.u_exu.bypass_data_op1,
+                     alkaid_soc_top_0.u_core.u_exu.bypass_data_op2,
+                     alkaid_soc_top_0.u_core.u_exu.u_alu.mux_op1,
+                     alkaid_soc_top_0.u_core.u_exu.u_alu.mux_op2,
+                     alkaid_soc_top_0.u_core.u_exu.u_bypass_bank.alu_bank0,
+                     alkaid_soc_top_0.u_core.u_exu.u_bypass_bank.alu_bank1,
+                     alkaid_soc_top_0.u_core.u_exu.alu_compare_eq,
+                     alkaid_soc_top_0.u_core.u_exu.alu_compare_lt_signed,
+                     alkaid_soc_top_0.u_core.u_exu.alu_compare_lt_unsigned,
+                     alkaid_soc_top_0.u_core.u_exu.u_bru.branch_cond,
+                     alkaid_soc_top_0.u_core.exu_jump_flag_o,
+                     alkaid_soc_top_0.u_core.exu_jump_addr_o);
+        end
+    end
+
 `ifdef DEBUG_DISPLAY_REGS
     always @(posedge clk) begin
         if (`inst_commit_valid) begin
@@ -2105,12 +3643,39 @@ module tb_top (
                              alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_mul,
                              alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_bjp,
                              alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_csr,
-                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_other,
-                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_nonqueue,
-                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_waitfull,
-                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_bywait);
-                    $display("LOAD_RAW_CAPTURE: alu=%0d mem=%0d mul=%0d bjp=%0d csr=%0d other=%0d",
-                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_capture_load_alu,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_other,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_nonqueue,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_waitfull,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_bywait);
+                    $display("LOAD_RAW_NONQUEUE: mem_load=%0d mem_store=%0d barrier=%0d waw_wait=%0d waw_hdu=%0d struct=%0d store_block=%0d dep_wait=%0d other=%0d",
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_mem_load,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_mem_store,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_barrier,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_waw_wait,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_waw_hdu,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_struct,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_store_block,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_dep_wait,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_other);
+                    $display("LOAD_RAW_CHAINCOND: hit=%0d rd_rs1=%0d rd_rs2=%0d raw=%0d dep_any=%0d no_dep=%0d regwe=%0d rs1_re=%0d rs2_re=%0d",
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_chain_hit,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rd_eq_rs1,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rd_eq_rs2,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_raw_blocked,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_dep_any,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_no_dep_any,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_regwe,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs1_re,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs2_re);
+                    $display("LOAD_RAW_CHAINDEP: rs1_wait=%0d rs2_wait=%0d rs1_wait2=%0d rs2_wait2=%0d waw_wait1=%0d waw_wait2=%0d",
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs1_dep_wait,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs2_dep_wait,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs1_dep_wait2,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs2_dep_wait2,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_waw_wait1,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_waw_wait2);
+	                    $display("LOAD_RAW_CAPTURE: alu=%0d mem=%0d mul=%0d bjp=%0d csr=%0d other=%0d",
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_capture_load_alu,
                              alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_capture_load_mem,
                              alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_capture_load_mul,
                              alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_capture_load_bjp,
@@ -2126,11 +3691,35 @@ module tb_top (
                              alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_pending_load_bjp_alu_safe,
                              alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_pending_load_bjp_alu_regwe,
                              alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_pending_load_bjp_alu_order_only,
-                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_pending_load_bjp_alu_raw,
-                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_pending_load_bjp_alu_waw,
-                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_pending_load_bjp_alu_depwait,
-                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_pending_load_bjp_alu_struct);
-                    $display("MUL_METRIC: req=%0d accept=%0d b2b=%0d result=%0d wb_stall=%0d buffer=%0d",
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_pending_load_bjp_alu_raw,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_pending_load_bjp_alu_waw,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_pending_load_bjp_alu_depwait,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_pending_load_bjp_alu_struct);
+	                    $display("WAIT_BJP_SIDE_PAIR: opp=%0d accept=%0d cur_alu=%0d alu_safe=%0d pred=%0d unpred=%0d rej_unsupported=%0d rej_fifo=%0d rej_cant_issue=%0d rej_scoreboard=%0d rej_mem_busy=%0d rej_other=%0d",
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_opp,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_accept,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_cur_alu,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_alu_safe,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_pred,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_unpred,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_unsupported,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_fifo,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_cant_issue,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_scoreboard,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_mem_busy,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_other);
+	                    $display("WAIT_LOAD_SIDE_PAIR: opp=%0d accept=%0d cur_alu=%0d alu_safe=%0d rej_unsupported=%0d rej_fifo=%0d rej_cant_issue=%0d rej_scoreboard=%0d rej_mem_busy=%0d rej_other=%0d",
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_opp,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_accept,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_cur_alu,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_alu_safe,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_unsupported,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_fifo,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_cant_issue,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_scoreboard,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_mem_busy,
+	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_other);
+	                    $display("MUL_METRIC: req=%0d accept=%0d b2b=%0d result=%0d wb_stall=%0d buffer=%0d",
                              alkaid_soc_top_0.u_core.u_exu.u_mul.u_exu_mul_perf_probe.perf_req_mul,
                              alkaid_soc_top_0.u_core.u_exu.u_mul.u_exu_mul_perf_probe.perf_accept,
                              alkaid_soc_top_0.u_core.u_exu.u_mul.u_exu_mul_perf_probe.perf_back_to_back_accept,
@@ -2158,7 +3747,7 @@ module tb_top (
                              perf_lsu_ar_fire, perf_lsu_r_fire, perf_lsu_aw_fire,
                              perf_lsu_w_fire, perf_lsu_input_full, perf_lsu_read_full,
                              perf_lsu_write_full);
-                    $display("LSU_DETAIL_METRIC: read_req=%0d block_store=%0d block_read_full=%0d wait_ready=%0d same_word=%0d diff_word=%0d lat1=%0d lat2=%0d lat3=%0d lat4=%0d lat5p=%0d wr_resp_cyc=%0d wr_fifo_cyc=%0d store_ovf=%0d",
+                    $display("LSU_DETAIL_METRIC: read_req=%0d block_store=%0d block_read_full=%0d wait_ready=%0d same_word=%0d diff_word=%0d lat1=%0d lat2=%0d lat3=%0d lat4=%0d lat5p=%0d wr_resp_cyc=%0d wr_fifo_cyc=%0d store_ovf=%0d hot_hit=%0d",
                              alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_req_cycle,
                              alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_req_block_store,
                              alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_req_block_read_full,
@@ -2172,7 +3761,8 @@ module tb_top (
                              alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_latency_5p,
                              alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_write_resp_pending_cycle,
                              alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_write_fifo_nonempty_cycle,
-                             alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_store_pending_overflow);
+                             alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_store_pending_overflow,
+                             alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_hot_cache_hit);
                     $display("BRANCH_METRIC: total=%0d cond=%0d taken=%0d pred=%0d rollback=%0d jal=%0d jalr=%0d",
                              perf_bjp_total, perf_bjp_cond, perf_bjp_taken, perf_bjp_pred,
                              perf_bjp_rollback, perf_bjp_jal, perf_bjp_jalr);
@@ -2279,6 +3869,15 @@ module tb_top (
                     $display("IF jump: jump=%b jump_addr=0x%0h branch_taken=%b branch_addr=0x%0h",
                              if_jump_flag, if_jump_addr, if_branch_taken, if_branch_addr);
                     $display("CTRL jump: jump=%b jump_addr=0x%0h", ctrl_jump_flag, ctrl_jump_addr);
+                    $display("HDU: fifo_valid=%b fifo_latest=%b commit0=%b/%0d commit1=%b/%0d full=%b twofree=%b",
+                             alkaid_soc_top_0.u_core.u_dispatch.u_hdu.fifo_valid,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_hdu.fifo_latest,
+                             alkaid_soc_top_0.u_core.wbu_commit_valid_o,
+                             alkaid_soc_top_0.u_core.wbu_commit_id_o,
+                             alkaid_soc_top_0.u_core.wbu_commit2_valid_o,
+                             alkaid_soc_top_0.u_core.wbu_commit2_id_o,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_hdu.fifo_full_o,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_hdu.fifo_two_free_o);
                     for (h = 0; h < 16; h = h + 1) begin
                         $display("Commit hist[%0d]: PC=0x%0h INST=0x%08x",
                                  h, commit_pc_hist[(commit_hist_ptr + h) & 4'hf],
@@ -2443,12 +4042,39 @@ module tb_top (
                      alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_mul,
                      alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_bjp,
                      alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_csr,
-                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_other,
-                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_nonqueue,
-                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_waitfull,
-                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_bywait);
-            $display("LOAD_RAW_CAPTURE: alu=%0d mem=%0d mul=%0d bjp=%0d csr=%0d other=%0d",
-                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_capture_load_alu,
+	                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_other,
+	                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_nonqueue,
+	                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_waitfull,
+	                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_qstall_bywait);
+            $display("LOAD_RAW_NONQUEUE: mem_load=%0d mem_store=%0d barrier=%0d waw_wait=%0d waw_hdu=%0d struct=%0d store_block=%0d dep_wait=%0d other=%0d",
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_mem_load,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_mem_store,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_barrier,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_waw_wait,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_waw_hdu,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_struct,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_store_block,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_dep_wait,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_other);
+            $display("LOAD_RAW_CHAINCOND: hit=%0d rd_rs1=%0d rd_rs2=%0d raw=%0d dep_any=%0d no_dep=%0d regwe=%0d rs1_re=%0d rs2_re=%0d",
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_chain_hit,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rd_eq_rs1,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rd_eq_rs2,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_raw_blocked,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_dep_any,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_no_dep_any,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_regwe,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs1_re,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs2_re);
+            $display("LOAD_RAW_CHAINDEP: rs1_wait=%0d rs2_wait=%0d rs1_wait2=%0d rs2_wait2=%0d waw_wait1=%0d waw_wait2=%0d",
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs1_dep_wait,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs2_dep_wait,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs1_dep_wait2,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_rs2_dep_wait2,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_waw_wait1,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_load_raw_nonqueue_waw_wait2);
+	            $display("LOAD_RAW_CAPTURE: alu=%0d mem=%0d mul=%0d bjp=%0d csr=%0d other=%0d",
+	                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_capture_load_alu,
                      alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_capture_load_mem,
                      alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_capture_load_mul,
                      alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_capture_load_bjp,

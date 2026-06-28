@@ -61,11 +61,14 @@ module ifu_ifetch (
     // C扩展开启时允许半字对齐取指。
     assign pc_misaligned_o = pc_o[0];
 `else
+    wire [`INST_ADDR_WIDTH-1:0] pc_next_sequential =
+        pc_o + (pc_o[2] ? `INST_ADDR_WIDTH'd4 : `INST_ADDR_WIDTH'd8);
+
     assign pc_nxt = fast_redirect_fire_i ?
         fast_redirect_next_addr_i :
         (jump_flag_i == `JumpEnable) ? jump_addr_i :  // 跳转
         (stall_pc_actual) ? pc_o :  // 暂停（包括AXI未就绪的情况）
-        pc_o + `INST_ADDR_WIDTH'd4;  // 地址加4
+        pc_next_sequential;  // RV32 no-C: fetch up to two 32-bit instructions.
 
     // C扩展关闭时仍要求32-bit对齐。
     assign pc_misaligned_o = |pc_o[1:0];

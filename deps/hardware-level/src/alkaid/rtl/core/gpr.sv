@@ -34,6 +34,9 @@ module gpr (
     input wire                       we_i,     // 写寄存器标志
     input wire [`REG_ADDR_WIDTH-1:0] waddr_i,  // 写寄存器地址
     input wire [`REG_DATA_WIDTH-1:0] wdata_i,  // 写寄存器数据
+    input wire                       we2_i,
+    input wire [`REG_ADDR_WIDTH-1:0] waddr2_i,
+    input wire [`REG_DATA_WIDTH-1:0] wdata2_i,
 
     // from id
     input wire [`REG_ADDR_WIDTH-1:0] raddr1_i,  // 读寄存器1地址
@@ -45,30 +48,50 @@ module gpr (
     input wire [`REG_ADDR_WIDTH-1:0] raddr2_i,  // 读寄存器2地址
 
     // to id
-    output wire [`REG_DATA_WIDTH-1:0] rdata2_o  // 读寄存器2数据
+    output wire [`REG_DATA_WIDTH-1:0] rdata2_o,  // 读寄存器2数据
+
+    // second decode lane read ports
+    input wire [`REG_ADDR_WIDTH-1:0] raddr3_i,
+    output wire [`REG_DATA_WIDTH-1:0] rdata3_o,
+    input wire [`REG_ADDR_WIDTH-1:0] raddr4_i,
+    output wire [`REG_DATA_WIDTH-1:0] rdata4_o
 
 );
 
     (* ram_style = "distributed" *) reg [`REG_DATA_WIDTH-1:0] regs_rp1[0:`REG_NUM-1];
     (* ram_style = "distributed" *) reg [`REG_DATA_WIDTH-1:0] regs_rp2[0:`REG_NUM-1];
+    (* ram_style = "distributed" *) reg [`REG_DATA_WIDTH-1:0] regs_rp3[0:`REG_NUM-1];
+    (* ram_style = "distributed" *) reg [`REG_DATA_WIDTH-1:0] regs_rp4[0:`REG_NUM-1];
 
     wire write_en = rst_n && (we_i == `WriteEnable) && (waddr_i != `ZeroReg);
+    wire write2_en = rst_n && (we2_i == `WriteEnable) && (waddr2_i != `ZeroReg);
 
     always_ff @(posedge clk) begin
         if (write_en) begin
             regs_rp1[waddr_i] <= wdata_i;
             regs_rp2[waddr_i] <= wdata_i;
+            regs_rp3[waddr_i] <= wdata_i;
+            regs_rp4[waddr_i] <= wdata_i;
+        end
+        if (write2_en) begin
+            regs_rp1[waddr2_i] <= wdata2_i;
+            regs_rp2[waddr2_i] <= wdata2_i;
+            regs_rp3[waddr2_i] <= wdata2_i;
+            regs_rp4[waddr2_i] <= wdata2_i;
         end
     end
 
     wire [`REG_DATA_WIDTH-1:0] rdata1_ram = regs_rp1[raddr1_i];
     wire [`REG_DATA_WIDTH-1:0] rdata2_ram = regs_rp2[raddr2_i];
+    wire [`REG_DATA_WIDTH-1:0] rdata3_ram = regs_rp3[raddr3_i];
+    wire [`REG_DATA_WIDTH-1:0] rdata4_ram = regs_rp4[raddr4_i];
 
     // 读寄存器1
     // 如果读地址为零寄存器，则返回零
     // 如果读地址等于写地址，并且正在写操作，则直接返回写数据
     // 否则返回寄存器值
     assign rdata1_o = (raddr1_i == `ZeroReg) ? `ZeroWord :
+                      ((raddr1_i == waddr2_i) && (we2_i == `WriteEnable)) ? wdata2_i :
                       ((raddr1_i == waddr_i) && (we_i == `WriteEnable)) ? wdata_i :
                       rdata1_ram;
 
@@ -77,7 +100,18 @@ module gpr (
     // 如果读地址等于写地址，并且正在写操作，则直接返回写数据
     // 否则返回寄存器值
     assign rdata2_o = (raddr2_i == `ZeroReg) ? `ZeroWord :
+                      ((raddr2_i == waddr2_i) && (we2_i == `WriteEnable)) ? wdata2_i :
                       ((raddr2_i == waddr_i) && (we_i == `WriteEnable)) ? wdata_i :
                       rdata2_ram;
+
+    assign rdata3_o = (raddr3_i == `ZeroReg) ? `ZeroWord :
+                      ((raddr3_i == waddr2_i) && (we2_i == `WriteEnable)) ? wdata2_i :
+                      ((raddr3_i == waddr_i) && (we_i == `WriteEnable)) ? wdata_i :
+                      rdata3_ram;
+
+    assign rdata4_o = (raddr4_i == `ZeroReg) ? `ZeroWord :
+                      ((raddr4_i == waddr2_i) && (we2_i == `WriteEnable)) ? wdata2_i :
+                      ((raddr4_i == waddr_i) && (we_i == `WriteEnable)) ? wdata_i :
+                      rdata4_ram;
 
 endmodule
