@@ -63,6 +63,8 @@ module exu_bru (
     output wire [`INST_ADDR_WIDTH-1:0] fast_rollback_next_addr_o,
     output wire                        bp_update_valid_o,
     output wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_o,
+    output wire [`INST_ADDR_WIDTH-1:0] bp_update_target_o,
+    output wire [`BP_KIND_WIDTH-1:0]   bp_update_kind_o,
     output wire                        bp_update_taken_o,
     output wire                        bp_update_static_taken_o,
     output wire                        bp_update_backward_o,
@@ -98,13 +100,9 @@ module exu_bru (
         bjp_op_beq_i | bjp_op_bne_i | bjp_op_blt_i |
         bjp_op_bltu_i | bjp_op_bge_i | bjp_op_bgeu_i
     );
-`ifdef ALKAID_ENABLE_C
     wire pred_branch_target_miss =
-        is_pred_branch_i && cond_branch_req && branch_cond &&
+        is_pred_branch_i && req_bjp_i && !bjp_op_jalr_i && branch_cond &&
         (bjp_adder_result_i != pred_target_i);
-`else
-    wire pred_branch_target_miss = 1'b0;
-`endif
 
     wire [`INST_ADDR_WIDTH-1:0] jalr_target_sum =
         bru_op1[`INST_ADDR_WIDTH-1:0] + dec_imm_i[`INST_ADDR_WIDTH-1:0];
@@ -139,9 +137,17 @@ module exu_bru (
     assign fast_rollback_addr_o = bjp_next_pc;
     assign fast_rollback_next_addr_o = bjp_next_next_pc;
 
-    wire cond_branch = cond_branch_req;
-    assign bp_update_valid_o = cond_branch & ~int_assert_i;
+    wire pc_only_update = req_bjp_i &&
+                          (cond_branch_req || bjp_op_jal_i || bjp_op_jalr_i);
+    assign bp_update_valid_o = pc_only_update & ~int_assert_i;
     assign bp_update_pc_o    = bp_update_pc_i;
+    assign bp_update_target_o = bjp_op_jalr_i ? jalr_target_addr :
+                                bjp_adder_result_i;
+    assign bp_update_kind_o =
+        cond_branch_req ? `BPKIND_BRANCH :
+        bjp_op_jal_i    ? `BPKIND_JAL :
+        bjp_op_jalr_i   ? `BPKIND_INDIRECT :
+                          `BPKIND_INVALID;
     assign bp_update_taken_o = branch_cond;
     wire bp_update_backward = dec_imm_i[`INST_ADDR_WIDTH-1];
     wire bp_update_forward_likely =

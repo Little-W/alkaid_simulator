@@ -249,6 +249,8 @@ module exu (
     output wire [`INST_ADDR_WIDTH-1:0] fast_rollback_next_addr_o,
     output wire                        bp_update_valid_o,
     output wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_o,
+    output wire [`INST_ADDR_WIDTH-1:0] bp_update_target_o,
+    output wire [`BP_KIND_WIDTH-1:0]   bp_update_kind_o,
     output wire                        bp_update_taken_o,
     output wire                        bp_update_static_taken_o,
     output wire                        bp_update_backward_o,
@@ -339,6 +341,8 @@ module exu (
     wire [`INST_ADDR_WIDTH-1:0] bru_fast_rollback_next_addr;
     wire                        bru_bp_update_valid;
     wire [`INST_ADDR_WIDTH-1:0] bru_bp_update_pc;
+    wire [`INST_ADDR_WIDTH-1:0] bru_bp_update_target;
+    wire [`BP_KIND_WIDTH-1:0]   bru_bp_update_kind;
     wire                        bru_bp_update_taken;
     wire                        bru_bp_update_static_taken;
     wire                        bru_bp_update_backward;
@@ -347,6 +351,8 @@ module exu (
     wire [`INST_ADDR_WIDTH-1:0] bru_jalr_update_target;
     reg                         bp_update_valid_r;
     reg  [`INST_ADDR_WIDTH-1:0] bp_update_pc_r;
+    reg  [`INST_ADDR_WIDTH-1:0] bp_update_target_r;
+    reg  [`BP_KIND_WIDTH-1:0]   bp_update_kind_r;
     reg                         bp_update_taken_r;
     reg                         bp_update_static_taken_r;
     reg                         bp_update_backward_r;
@@ -671,6 +677,8 @@ module exu (
         .fast_rollback_next_addr_o(bru_fast_rollback_next_addr),
         .bp_update_valid_o    (bru_bp_update_valid),
         .bp_update_pc_o       (bru_bp_update_pc),
+        .bp_update_target_o   (bru_bp_update_target),
+        .bp_update_kind_o     (bru_bp_update_kind),
         .bp_update_taken_o    (bru_bp_update_taken),
         .bp_update_static_taken_o(bru_bp_update_static_taken),
         .bp_update_backward_o (bru_bp_update_backward),
@@ -804,6 +812,8 @@ module exu (
 
     always @(posedge clk) begin
         bp_update_pc_r    <= bru_bp_update_pc;
+        bp_update_target_r <= bru_bp_update_target;
+        bp_update_kind_r   <= bru_bp_update_kind;
         bp_update_taken_r <= bru_bp_update_taken;
         bp_update_static_taken_r <= bru_bp_update_static_taken;
         bp_update_backward_r <= bru_bp_update_backward;
@@ -813,6 +823,8 @@ module exu (
 
     assign bp_update_valid_o  = bp_update_valid_r;
     assign bp_update_pc_o     = bp_update_pc_r;
+    assign bp_update_target_o = bp_update_target_r;
+    assign bp_update_kind_o   = bp_update_kind_r;
     assign bp_update_taken_o  = bp_update_taken_r;
     assign bp_update_static_taken_o = bp_update_static_taken_r;
     assign bp_update_backward_o = bp_update_backward_r;

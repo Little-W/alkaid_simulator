@@ -157,6 +157,8 @@ module core_top (
     wire [`INST_ADDR_WIDTH-1:0] exu_fast_rollback_next_addr_o;
     wire exu_bp_update_valid_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_bp_update_pc_o;
+    wire [`INST_ADDR_WIDTH-1:0] exu_bp_update_target_o;
+    wire [`BP_KIND_WIDTH-1:0] exu_bp_update_kind_o;
     wire exu_bp_update_taken_o;
     wire exu_bp_update_static_taken_o;
     wire exu_bp_update_backward_o;
@@ -454,6 +456,8 @@ module core_top (
         .stall_flag_i     (ctrl_stall_flag_o),
         .bp_update_valid_i(exu_bp_update_valid_o),
         .bp_update_pc_i   (exu_bp_update_pc_o),
+        .bp_update_target_i(exu_bp_update_target_o),
+        .bp_update_kind_i (exu_bp_update_kind_o),
         .bp_update_taken_i(exu_bp_update_taken_o),
         .bp_update_static_taken_i(exu_bp_update_static_taken_o),
         .bp_update_backward_i(exu_bp_update_backward_o),
@@ -1059,6 +1063,8 @@ module core_top (
         .fast_rollback_next_addr_o(exu_fast_rollback_next_addr_o),
         .bp_update_valid_o(exu_bp_update_valid_o),
         .bp_update_pc_o   (exu_bp_update_pc_o),
+        .bp_update_target_o(exu_bp_update_target_o),
+        .bp_update_kind_o (exu_bp_update_kind_o),
         .bp_update_taken_o(exu_bp_update_taken_o),
         .bp_update_static_taken_o(exu_bp_update_static_taken_o),
         .bp_update_backward_o(exu_bp_update_backward_o),

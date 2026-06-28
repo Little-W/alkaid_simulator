@@ -39,6 +39,8 @@ module ifu (
     input wire [   `CU_BUS_WIDTH-1:0] stall_flag_i, // 流水线暂停标志
     input wire                        bp_update_valid_i,
     input wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_i,
+    input wire [`INST_ADDR_WIDTH-1:0] bp_update_target_i,
+    input wire [`BP_KIND_WIDTH-1:0]   bp_update_kind_i,
     input wire                        bp_update_taken_i,
     input wire                        bp_update_static_taken_i,
     input wire                        bp_update_backward_i,
@@ -159,6 +161,8 @@ module ifu (
         .any_stall_i     (stall_predict),  // 流水线暂停信号
         .bp_update_valid_i(bp_update_valid_i),
         .bp_update_pc_i   (bp_update_pc_i),
+        .bp_update_target_i(bp_update_target_i),
+        .bp_update_kind_i (bp_update_kind_i),
         .bp_update_taken_i(bp_update_taken_i),
         .bp_update_static_taken_i(bp_update_static_taken_i),
         .bp_update_backward_i(bp_update_backward_i),
@@ -182,6 +186,8 @@ module ifu (
 	        .any_stall_i     (stall_predict),
 	        .bp_update_valid_i(bp_update_valid_i),
 	        .bp_update_pc_i   (bp_update_pc_i),
+	        .bp_update_target_i(bp_update_target_i),
+	        .bp_update_kind_i (bp_update_kind_i),
 	        .bp_update_taken_i(bp_update_taken_i),
 	        .bp_update_static_taken_i(bp_update_static_taken_i),
 	        .bp_update_backward_i(bp_update_backward_i),

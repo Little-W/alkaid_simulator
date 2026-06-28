@@ -1126,3 +1126,80 @@ CRC                : e714 / 1fd7 / 8e3a / e714
 - The current dominant performance bottleneck remains issue efficiency:
   adjacent lane RAW, lane0-to-lane1 dependency, and lack of a real small IQ/RS
   that can choose a later independent ready uop.
+
+## 2026-06-28: PC-Only BTB/BHT Checkpoint
+
+### RTL Change
+
+The current `sbpu.sv` was replaced with a PC-only predictor derived from the
+`bpu_dev` direction:
+
+- Prediction uses only PC-indexed state, not instruction decode in the IF path.
+- BTB is 64-set, 2-way, with PC tag, branch kind, target, and one-bit LRU.
+- BHT is 256-entry 2-bit saturating counters.
+- Weak BHT states fall back to BTFN using the BTB target direction.
+- BRU now updates predictor PC, target, and kind for conditional branches,
+  JAL, and JALR.
+- Direct branch/JAL target mismatch is checked in BRU so stale BTB targets are
+  recovered even when the direction prediction is correct.
+
+This is intentionally smaller than the full `bpu_dev` predictor: no GHR
+checkpoint, no large predictor history, and no decode-time frontend kind logic.
+It keeps the IF timing path to BTB tag compare, BHT counter read, and a small
+target/kind mux.
+
+### Verification
+
+- `git diff --check`: pass.
+- CoreMark RV32IM/Zbs/misaligned-data run: CRCs matched expected values
+  `e714 / 1fd7 / 8e3a / e714`.
+- Note: CoreMark still prints `Errors detected` because the single-iteration
+  harness adds an error when runtime is below 10 seconds; the algorithm CRCs
+  are correct.
+- Focused ISA smoke tests passed:
+  `rv32ui-p-beq`, `rv32ui-p-bne`, `rv32ui-p-jal`, `rv32ui-p-jalr`,
+  `rv32ui-p-lw`, `rv32ui-p-sw`.
+
+### CoreMark Result
+
+```text
+CoreMark/MHz       : about 3.19
+Total ticks        : 313249
+Program cycles     : 378578
+Program IPC        : 0.7087
+TIMED branch pred  : 24289
+TIMED rollback     : 1533
+TIMED load q_bjp   : 0
+TIMED hot_hit      : 53959
+```
+
+Compared with the previous correct checkpoint:
+
+```text
+Total ticks        : 320378 -> 313249
+Program cycles     : 391106 -> 378578
+Program IPC        : 0.6859 -> 0.7087
+CoreMark/MHz       : about 3.12 -> about 3.19
+```
+
+### Remaining Bottleneck
+
+The PC-only BTB/BHT helps frontend redirection and clears the requested 300+
+checkpoint, but it does not solve the main dual-issue loss:
+
+```text
+TIMED_LANE1_PAIR_REJECT:
+  lane0_nonalu = 26701
+  raw          = 21320
+  dep_lane0    = 20240
+
+TIMED_CURRENT_SIDE_PAIR:
+  opp          = 18170
+  accept       = 2146
+  unsupported  = 15095
+```
+
+The next performance step must therefore be issue-side: either a real small
+oldest-ready IQ/RS that can pick a later independent uop, or a safer lane1 wait
+capture path with branch/flush recovery fixed.  Pure BPU tuning is unlikely to
+move IPC beyond 1 by itself.
