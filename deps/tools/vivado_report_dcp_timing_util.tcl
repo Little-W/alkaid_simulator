@@ -13,8 +13,29 @@ if {$clk_period eq ""} {
     set clk_period 10.000
 }
 
+set force_clk_name [lindex $argv 3]
+set force_clk_target [lindex $argv 4]
+
 file mkdir $rpt_dir
 open_checkpoint $dcp_path
+
+if {$force_clk_name ne ""} {
+    if {$force_clk_target eq ""} {
+        error "Forced clock target is required when forcing a clock period"
+    }
+
+    set force_clk_targets [get_pins -hierarchical -quiet $force_clk_target]
+    if {[llength $force_clk_targets] == 0} {
+        set force_clk_targets [get_ports -quiet $force_clk_target]
+    }
+    if {[llength $force_clk_targets] == 0} {
+        error "Forced clock target '$force_clk_target' not found"
+    }
+
+    # Vivado has no delete_clocks command. A user clock on the same source
+    # intentionally overrides the auto-generated clock for timing rechecks.
+    create_clock -name $force_clk_name -period $clk_period [lindex $force_clk_targets 0]
+}
 
 if {[llength [get_clocks -quiet]] == 0} {
     set clk_ports [get_ports -quiet clk]

@@ -305,12 +305,14 @@ vivado_alioth_soc_sync_ip: vivado_alioth_soc_sync_rtl
 	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_sync_ip.tcl -tclargs ${ALIOTH_SOC_XPR} ${ALIOTH_IP_SRC_DIR} -nojournal -nolog
 
 vivado_alioth_soc_ip_synth: vivado_alioth_soc_sync_ip
-	@echo "Launching wrapper synth to materialize refreshed alioth_soc OOC IP checkpoint"
-	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} VIVADO_SYN_RESOURCE_SHARING=${VIVADO_SYN_RESOURCE_SHARING} VIVADO_SYN_NO_LC=${VIVADO_SYN_NO_LC} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_launch_run.tcl -tclargs ${ALIOTH_SOC_XPR} synth_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
+	@echo "Launching real alioth_soc core OOC IP synthesis run"
+	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} VIVADO_SYN_RESOURCE_SHARING=${VIVADO_SYN_RESOURCE_SHARING} VIVADO_SYN_NO_LC=${VIVADO_SYN_NO_LC} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_launch_run.tcl -tclargs ${ALIOTH_SOC_XPR} alioth_soc_t1_alioth_soc_0_0_synth_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
 	@test -f ${ALIOTH_SOC_IP_SYNTH_DCP}
 	@echo "OOC IP synthesis DCP: ${ALIOTH_SOC_IP_SYNTH_DCP}"
 
 vivado_alioth_soc_synth: vivado_alioth_soc_ip_synth
+	@echo "Launching alioth_soc wrapper synthesis run"
+	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} VIVADO_SYN_RESOURCE_SHARING=${VIVADO_SYN_RESOURCE_SHARING} VIVADO_SYN_NO_LC=${VIVADO_SYN_NO_LC} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_launch_run.tcl -tclargs ${ALIOTH_SOC_XPR} synth_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
 	@test -f ${ALIOTH_SOC_SYNTH_DCP}
 	@echo "Synthesis DCP: ${ALIOTH_SOC_SYNTH_DCP}"
 	@echo "Synthesis utilization report: ${ALIOTH_SOC_SYNTH_UTIL_RPT}"

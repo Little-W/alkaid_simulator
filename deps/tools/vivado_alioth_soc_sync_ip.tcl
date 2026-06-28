@@ -190,6 +190,31 @@ proc sync_current_ipshared {project_path ip_repo_src} {
     }
 }
 
+proc mirror_ip_user_shared_to_generated {project_path} {
+    set project_dir [file dirname $project_path]
+    set user_base [file join $project_dir rv_test.ip_user_files bd alioth_soc_t1 ipshared]
+    set gen_base [file join $project_dir rv_test.gen sources_1 bd alioth_soc_t1 ipshared]
+    set mirrored_dirs 0
+
+    foreach user_hash_dir [glob -nocomplain -directory $user_base -types d *] {
+        set user_src [file join $user_hash_dir src]
+        if {![file isdirectory $user_src]} {
+            continue
+        }
+
+        set gen_hash_dir [file join $gen_base [file tail $user_hash_dir]]
+        set gen_src [file join $gen_hash_dir src]
+        file mkdir $gen_src
+        copy_tree_force $user_src $gen_src
+        puts "Mirrored IP user src into generated ipshared: $gen_src"
+        incr mirrored_dirs
+    }
+
+    if {$mirrored_dirs == 0} {
+        puts "WARNING: no ip_user_files ipshared src directory found to mirror"
+    }
+}
+
 proc reset_run_if_present {run_name} {
     set runs [get_runs -quiet $run_name]
     if {[llength $runs] == 0} {
@@ -224,6 +249,103 @@ proc configure_verilog_defines {} {
         if {$fileset_type eq "DesignSrcs"} {
             set_property verilog_define [split $defines] $fileset
             puts "Set [get_property NAME $fileset] verilog_define = $defines"
+        }
+    }
+}
+
+proc verilog_define_value {name default_value} {
+    set defines [env_or_default VIVADO_VERILOG_DEFINE ""]
+    if {$defines eq ""} {
+        set defines [env_or_default VIVADO_VERILOG_DEFINES ""]
+    }
+
+    foreach item [split $defines] {
+        if {$item eq ""} {
+            continue
+        }
+        if {$item eq $name} {
+            return 1
+        }
+        if {[regexp "^${name}=(.*)$" $item match value]} {
+            return $value
+        }
+    }
+
+    return $default_value
+}
+
+proc verilog_define_bool {name default_value} {
+    set value [verilog_define_value $name $default_value]
+    set lower [string tolower $value]
+
+    if {$lower eq "true" || $lower eq "yes" || $lower eq "on"} {
+        return 1
+    }
+    if {$lower eq "false" || $lower eq "no" || $lower eq "off"} {
+        return 0
+    }
+    if {[string is integer -strict $value]} {
+        return [expr {$value != 0 ? 1 : 0}]
+    }
+
+    return $value
+}
+
+proc set_bd_config_if_present {cell feature value} {
+    set property_name CONFIG.$feature
+    if {[lsearch -exact [list_property $cell] $property_name] < 0} {
+        puts "WARNING: [get_property NAME $cell] has no $property_name; skipped"
+        return
+    }
+
+    if {[catch {set_property $property_name $value $cell} msg]} {
+        puts "WARNING: could not set [get_property NAME $cell] $property_name = $value: $msg"
+        return
+    }
+
+    puts "Set [get_property NAME $cell] $property_name = $value"
+}
+
+proc configure_alioth_feature_parameters {} {
+    set cells [get_bd_cells -quiet -hier -filter {VLNV =~ "xilinx.com:user:alioth_soc:*"}]
+    if {[llength $cells] == 0} {
+        set cells [get_bd_cells -quiet alioth_soc_0]
+    }
+    if {[llength $cells] == 0} {
+        error "alioth_soc BD cell not found; cannot configure feature parameters"
+    }
+
+    set cell [lindex $cells 0]
+    set xlen [verilog_define_value XLEN 32]
+    set enable_rv64 [expr {$xlen eq "64" ? 1 : 0}]
+
+    set_bd_config_if_present $cell XLEN $xlen
+
+    set feature_values [list \
+        ENABLE_RV64 $enable_rv64 \
+        ENABLE_ZBA [verilog_define_bool ENABLE_ZBA 0] \
+        ENABLE_ZBB [verilog_define_bool ENABLE_ZBB 0] \
+        ENABLE_ZBS [verilog_define_bool ENABLE_ZBS 0] \
+        ENABLE_C [verilog_define_bool ENABLE_C 0] \
+        ENABLE_A [verilog_define_bool ENABLE_A 0] \
+        ENABLE_MISALIGNED_DATA [verilog_define_bool ENABLE_MISALIGNED_DATA 0]]
+
+    foreach {feature value} $feature_values {
+        set_bd_config_if_present $cell $feature $value
+    }
+}
+
+proc upgrade_alioth_bd_cells {} {
+    set cells [get_bd_cells -quiet -hier -filter {VLNV =~ "xilinx.com:user:alioth_soc:*"}]
+    if {[llength $cells] == 0} {
+        set cells [get_bd_cells -quiet alioth_soc_0]
+    }
+
+    foreach cell $cells {
+        if {[catch {upgrade_bd_cells $cell} msg]} {
+            puts "WARNING: upgrade_bd_cells [get_property NAME $cell] skipped or failed: $msg"
+        } else {
+            puts "Upgraded BD cell [get_property NAME $cell]"
         }
     }
 }
@@ -284,7 +406,7 @@ if {[llength $bd_file] == 0} {
 set bd_file [lindex $bd_file 0]
 
 open_bd_design $bd_file
-update_ip_catalog
+update_ip_catalog -rebuild
 
 set alioth_ips [get_ips -quiet alioth_soc_t1_alioth_soc_0_0]
 if {[llength $alioth_ips] > 0} {
@@ -293,6 +415,8 @@ if {[llength $alioth_ips] > 0} {
     }
 }
 
+upgrade_alioth_bd_cells
+configure_alioth_feature_parameters
 validate_bd_design
 save_bd_design
 # Keep the alioth_soc custom IP as an out-of-context checkpoint. CORE area is
@@ -301,6 +425,7 @@ save_bd_design
 set_property synth_checkpoint_mode Hierarchical $bd_file
 generate_target all $bd_file
 export_ip_user_files -of_objects $bd_file -no_script -sync -force -quiet
+mirror_ip_user_shared_to_generated $project_path
 ensure_generated_ip_source_files $project_path "exu_bypass_bank.sv" "exu_bru.sv"
 ensure_generated_ip_source_files $project_path "rvc_decompressor.sv" "ifu.sv"
 ensure_generated_ip_source_files $project_path "ifu_c_stream.sv" "rvc_decompressor.sv"
