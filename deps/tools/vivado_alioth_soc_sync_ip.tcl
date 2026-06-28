@@ -228,24 +228,6 @@ proc configure_verilog_defines {} {
     }
 }
 
-proc ensure_constr_file_registered {fileset_name file_path used_in_impl} {
-    if {![file exists $file_path]} {
-        puts "WARNING: constraint file not found: $file_path"
-        return
-    }
-
-    set existing [get_files -quiet -all $file_path]
-    if {[llength $existing] == 0} {
-        add_files -quiet -fileset $fileset_name $file_path
-        set existing [get_files -quiet -all $file_path]
-        puts "Registered constraint file $file_path in $fileset_name"
-    }
-
-    if {[llength $existing] > 0} {
-        set_property used_in_implementation $used_in_impl $existing
-    }
-}
-
 proc remove_stale_alioth_soc_products {project_path} {
     set project_dir [file dirname $project_path]
     set ooc_run_dir [file join $project_dir rv_test.runs alioth_soc_t1_alioth_soc_0_0_synth_1]
@@ -319,10 +301,6 @@ save_bd_design
 set_property synth_checkpoint_mode Hierarchical $bd_file
 generate_target all $bd_file
 export_ip_user_files -of_objects $bd_file -no_script -sync -force -quiet
-set project_dir [file dirname $project_path]
-ensure_constr_file_registered constrs_1 \
-    [file join $project_dir rv_test.gen sources_1 bd alioth_soc_t1 alioth_soc_t1_ooc.xdc] \
-    false
 ensure_generated_ip_source_files $project_path "exu_bypass_bank.sv" "exu_bru.sv"
 ensure_generated_ip_source_files $project_path "rvc_decompressor.sv" "ifu.sv"
 ensure_generated_ip_source_files $project_path "ifu_c_stream.sv" "rvc_decompressor.sv"
