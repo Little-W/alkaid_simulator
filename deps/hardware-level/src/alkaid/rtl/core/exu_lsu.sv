@@ -186,11 +186,16 @@ module exu_lsu #(
     localparam INPUT_FIFO_DEPTH = 2;
     localparam INPUT_FIFO_PTR_WIDTH = $clog2(INPUT_FIFO_DEPTH);
     localparam INPUT_FIFO_CNT_WIDTH = $clog2(INPUT_FIFO_DEPTH + 1);
+    localparam [INPUT_FIFO_CNT_WIDTH-1:0] INPUT_FIFO_COUNT_ONE = 1;
+    localparam [INPUT_FIFO_CNT_WIDTH-1:0] INPUT_FIFO_COUNT_PRE_FULL =
+        INPUT_FIFO_DEPTH - 1;
 
     // 输入请求FIFO指针、计数器和状态
     reg [INPUT_FIFO_PTR_WIDTH-1:0] input_fifo_wr_ptr;
     reg [INPUT_FIFO_PTR_WIDTH-1:0] input_fifo_rd_ptr;
     reg [INPUT_FIFO_CNT_WIDTH-1:0] input_fifo_count;
+    reg input_fifo_empty;
+    reg input_fifo_full;
 
     // 显式2-entry寄存器队列，避免浅数组被Vivado推成LUTRAM。
     reg [2:0] input_fifo0_load_type;
@@ -211,17 +216,11 @@ module exu_lsu #(
     reg [`COMMIT_ID_WIDTH-1:0] input_fifo1_commit_id;
 
     // 输入FIFO状态信号
-    wire input_fifo_empty;
-    wire input_fifo_full;
     wire input_fifo_wr_en;
     wire input_fifo_rd_en;
     wire input_fifo_wr_allow;  // 允许写入
     wire input_fifo_rd_allow;  // 允许读取
     wire [                     1:0] input_fifo_op;        // FIFO操作码：00-无操作，01-只弹出，10-只推入，11-同时推入弹出
-
-    // 输入FIFO状态计算 - 使用计数器
-    assign input_fifo_empty = (input_fifo_count == {INPUT_FIFO_CNT_WIDTH{1'b0}});
-    assign input_fifo_full = (input_fifo_count == INPUT_FIFO_DEPTH[INPUT_FIFO_CNT_WIDTH-1:0]);
 
     // 输入FIFO保护机制
     assign input_fifo_wr_allow = !input_fifo_full;
@@ -716,6 +715,8 @@ module exu_lsu #(
             input_fifo_wr_ptr <= {INPUT_FIFO_PTR_WIDTH{1'b0}};
             input_fifo_rd_ptr <= {INPUT_FIFO_PTR_WIDTH{1'b0}};
             input_fifo_count  <= {INPUT_FIFO_CNT_WIDTH{1'b0}};
+            input_fifo_empty  <= 1'b1;
+            input_fifo_full   <= 1'b0;
         end else begin
             case (input_fifo_op)
                 2'b10: begin  // 只推入
@@ -723,12 +724,18 @@ module exu_lsu #(
                         // 所有指令，推入一个请求
                         input_fifo_wr_ptr <= input_fifo_wr_ptr + 1'b1;
                         input_fifo_count <= input_fifo_count + 1'b1;
+                        input_fifo_empty <= 1'b0;
+                        input_fifo_full <=
+                            (input_fifo_count == INPUT_FIFO_COUNT_PRE_FULL);
                     end
                 end
                 2'b01: begin  // 只弹出
                     if (input_fifo_rd_allow) begin
                         input_fifo_rd_ptr <= input_fifo_rd_ptr + 1'b1;
                         input_fifo_count  <= input_fifo_count - 1'b1;
+                        input_fifo_empty <=
+                            (input_fifo_count == INPUT_FIFO_COUNT_ONE);
+                        input_fifo_full <= 1'b0;
                     end
                 end
                 2'b11: begin  // 同时推入弹出
