@@ -54,9 +54,9 @@ module sbpu (
     output wire                        is_pred_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o
 );
-    localparam int BTB_SETS = 64;
+    localparam int BTB_SETS = 256;
     localparam int BTB_WAYS = 2;
-    localparam int BTB_INDEX_WIDTH = 6;
+    localparam int BTB_INDEX_WIDTH = 8;
     localparam int BTB_TAG_WIDTH = `INST_ADDR_WIDTH - 2 - BTB_INDEX_WIDTH;
     localparam int BHT_ENTRIES = 1024;
     localparam int BHT_INDEX_WIDTH = 10;
@@ -150,7 +150,7 @@ module sbpu (
     integer init_w;
     initial begin
         for (init_i = 0; init_i < BHT_ENTRIES; init_i = init_i + 1) begin
-            bht_ctr[init_i] = BHT_WEAK_T;
+            bht_ctr[init_i] = BHT_WEAK_NT;
         end
         for (init_i = 0; init_i < BTB_SETS; init_i = init_i + 1) begin
             btb_lru[init_i] = 1'b0;
@@ -166,7 +166,7 @@ module sbpu (
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             for (init_i = 0; init_i < BHT_ENTRIES; init_i = init_i + 1) begin
-                bht_ctr[init_i] <= BHT_WEAK_T;
+                bht_ctr[init_i] <= BHT_WEAK_NT;
             end
             for (init_i = 0; init_i < BTB_SETS; init_i = init_i + 1) begin
                 btb_lru[init_i] <= 1'b0;

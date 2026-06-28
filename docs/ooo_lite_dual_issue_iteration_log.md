@@ -1377,3 +1377,86 @@ BHT aliasing is present but not the dominant bottleneck.  The 1024-entry table
 is a small, correct win and is cheap enough to keep for now.  If Vivado later
 shows IF timing pressure, 512 entries is the first rollback candidate because
 it preserves most of the gain.
+
+## 2026-06-28: PC-Only BTB Capacity and BHT Reset Bias
+
+Checkpoint: this performance log is amended into the BPU tuning checkpoint.
+
+### RTL Change
+
+The PC-only predictor was tuned without adding global history or decode-time
+frontend branch classification:
+
+- BTB increased from 64-set to 256-set, still 2-way set-associative.
+- BHT remains 1024 entries with PC hash index:
+  `pc[2+:10] ^ pc[11+:10]`.
+- BHT reset state changed from weak-taken to weak-not-taken.
+- Direct PC-only BHT direction is preserved; no BTFN fallback, GHR, or RAS was
+  added.
+
+The final kept configuration is a timing-conscious compromise.  A 512-set BTB
+was slightly faster in simulation, but only by about 53 timed cycles versus
+256-set, while doubling BTB storage and increasing frontend table footprint.
+
+### Verification
+
+- `git diff --check`: pass.
+- CoreMark RV32IM/Zbs/misaligned-data run: CRCs matched expected values
+  `e714 / 1fd7 / 8e3a / e714`.
+- Focused ISA smoke tests passed:
+  `rv32ui-p-beq`, `rv32ui-p-bne`, `rv32ui-p-jal`, `rv32ui-p-jalr`,
+  `rv32ui-p-lw`, `rv32ui-p-sw`.
+
+### CoreMark Result
+
+Final kept checkpoint:
+
+```text
+CoreMark/MHz       : about 3.24
+Total ticks        : 308443
+Program cycles     : 373159
+Program insts      : 267320
+Program IPC        : 0.7164
+TIMED branch pred  : 24686
+TIMED rollback     : 1438
+TIMED load q_bjp   : 0
+TIMED hot_hit      : 53959
+CRC                : e714 / 1fd7 / 8e3a / e714
+```
+
+Comparison against the previous BHT-1024 checkpoint:
+
+```text
+Total ticks        : 309184 -> 308443
+Program cycles     : 374228 -> 373159
+Program IPC        : 0.7143 -> 0.7164
+TIMED rollback     : 1451   -> 1438
+```
+
+Capacity and reset-bias sweep:
+
+```text
+64-set BTB,  weak-T  : ticks 309184, cycles 374228, IPC 0.7143, rollback 1451
+128-set BTB, weak-T  : ticks 308894, cycles 373717, IPC 0.7153, rollback 1458
+256-set BTB, weak-T  : ticks 308694, cycles 373366, IPC 0.7160, rollback 1461
+512-set BTB, weak-T  : ticks 308641, cycles 373220, IPC 0.7162, rollback 1461
+512-set BTB, weak-NT : ticks 308390, cycles 373016, IPC 0.7166, rollback 1438
+256-set BTB, weak-NT : ticks 308443, cycles 373159, IPC 0.7164, rollback 1438
+```
+
+Rejected BHT direct-index test:
+
+```text
+PC direct index     : ticks 309553, cycles 374287, IPC 0.7142, rollback 1782
+```
+
+### Conclusion
+
+- Weak-not-taken reset bias is a real CoreMark win for this PC-only BHT.
+- BTB conflict reduction helps, but the gain flattens quickly after 256 sets.
+- The PC hash index must stay; direct PC index causes severe aliasing in this
+  workload.
+- The remaining bottleneck is still issue-side, not frontend-only:
+  `TIMED_LANE1_PAIR_REJECT raw=21292 dep_lane0=19744` and current-side pairing
+  acceptance remains low.  The next performance work should focus on letting a
+  ready later uop pair with a ready wait entry without breaking HDU/WBU recovery.
