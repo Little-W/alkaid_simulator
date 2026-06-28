@@ -334,6 +334,26 @@ bind exu_lsu exu_lsu_perf_probe #(
 module dispatch_perf_probe (
     input wire clk,
     input wire rst_n,
+    input wire [63:0] dp_uop0_valid,
+    input wire [63:0] dp_uop1_valid,
+    input wire [63:0] dp_uop0_enq_fire,
+    input wire [63:0] dp_uop1_enq_fire,
+    input wire [63:0] dp_issue0_valid,
+    input wire [63:0] dp_issue1_valid,
+    input wire [63:0] dp_commit0_valid,
+    input wire [63:0] dp_commit1_valid,
+    input wire [63:0] dp_dispatch_stall,
+    input wire [63:0] dp_pair_blocked,
+    input wire [63:0] dp_rob_used,
+    input wire [63:0] dp_iq_used,
+    input wire [63:0] dp_lq_used,
+    input wire [63:0] dp_sq_used,
+    input wire [63:0] dp_branch_ckpt_used,
+    input wire [63:0] dp_rob_full,
+    input wire [63:0] dp_iq_full,
+    input wire [63:0] dp_lq_full,
+    input wire [63:0] dp_sq_full,
+    input wire [63:0] dp_branch_ckpt_full,
     input wire [63:0] capture_current_pre,
     input wire [63:0] current_blocked_by_wait,
     input wire [63:0] current_dep_wait_queue,
@@ -395,6 +415,7 @@ module dispatch_perf_probe (
     input wire [63:0] current_side_pair_pre,
     input wire [63:0] current_side_primary_pair_supported,
     input wire [63:0] current_side_pair_supported,
+    input wire [63:0] control_barrier_busy_q,
     input wire [63:0] lane1_dep_lane0_rs1,
     input wire [63:0] lane1_dep_lane0_rs2,
 	    input wire [63:0] lane1_illegal_inst_i,
@@ -435,6 +456,8 @@ module dispatch_perf_probe (
     input wire [63:0] wait2_is_barrier,
     input wire [63:0] wait2_ready,
     input wire [63:0] wait2_valid,
+    input wire [63:0] wait3_blocks_current_order,
+    input wire [63:0] wait4_blocks_current_order,
     input wire [63:0] issue_dec_pc,
     input wire [63:0] issue_inst,
     input wire [63:0] issue_dec_imm,
@@ -675,6 +698,16 @@ module dispatch_perf_probe (
 	    reg [31:0] perf_current_side_pair_rej_unsupported;
 	    reg [31:0] perf_current_side_pair_rej_fifo;
 	    reg [31:0] perf_current_side_pair_rej_cant_issue;
+	    reg [31:0] perf_current_side_cant_raw;
+	    reg [31:0] perf_current_side_cant_dep_wait;
+	    reg [31:0] perf_current_side_cant_waw_wait;
+	    reg [31:0] perf_current_side_cant_bywait;
+	    reg [31:0] perf_current_side_cant_struct;
+	    reg [31:0] perf_current_side_cant_wait_order;
+	    reg [31:0] perf_current_side_cant_waw_hdu;
+	    reg [31:0] perf_current_side_cant_barrier_hdu;
+	    reg [31:0] perf_current_side_cant_ctrl_barrier;
+	    reg [31:0] perf_current_side_cant_other;
 	    reg [31:0] perf_current_side_pair_rej_scoreboard_raw;
 	    reg [31:0] perf_current_side_pair_rej_mem_busy;
 	    reg [31:0] perf_current_side_pair_rej_other;
@@ -711,9 +744,31 @@ module dispatch_perf_probe (
 	    reg [31:0] perf_wait_load_side_rej_unsupported;
 	    reg [31:0] perf_wait_load_side_rej_fifo;
 	    reg [31:0] perf_wait_load_side_rej_cant_issue;
-	    reg [31:0] perf_wait_load_side_rej_scoreboard;
-	    reg [31:0] perf_wait_load_side_rej_mem_busy;
-	    reg [31:0] perf_wait_load_side_rej_other;
+		    reg [31:0] perf_wait_load_side_rej_scoreboard;
+		    reg [31:0] perf_wait_load_side_rej_mem_busy;
+		    reg [31:0] perf_wait_load_side_rej_other;
+    reg [31:0] perf_dp_uop0_valid;
+    reg [31:0] perf_dp_uop1_valid;
+    reg [31:0] perf_dp_enq0;
+    reg [31:0] perf_dp_enq1;
+    reg [31:0] perf_dp_drop0;
+    reg [31:0] perf_dp_drop1;
+    reg [31:0] perf_dp_issue0;
+    reg [31:0] perf_dp_issue1;
+    reg [31:0] perf_dp_commit0;
+    reg [31:0] perf_dp_commit1;
+    reg [31:0] perf_dp_stall;
+    reg [31:0] perf_dp_pair_blocked;
+    reg [31:0] perf_dp_rob_full;
+    reg [31:0] perf_dp_iq_full;
+    reg [31:0] perf_dp_lq_full;
+    reg [31:0] perf_dp_sq_full;
+    reg [31:0] perf_dp_br_full;
+    reg [31:0] perf_dp_rob_max;
+    reg [31:0] perf_dp_iq_max;
+    reg [31:0] perf_dp_lq_max;
+    reg [31:0] perf_dp_sq_max;
+    reg [31:0] perf_dp_br_max;
 
     reg [`EX_INFO_BUS_WIDTH-1:0] wait_rs1_dep_ex_info_dbg;
     reg [`EX_INFO_BUS_WIDTH-1:0] wait_rs2_dep_ex_info_dbg;
@@ -896,6 +951,9 @@ module dispatch_perf_probe (
 	        !current_dep_any_wait_queue && !current_waw_any_wait_queue &&
 	        !current_struct_blocked && hdu_fifo_two_free &&
 	        current_side_scoreboard_ready && current_side_can_issue;
+	    wire perf_current_side_wait_order_block =
+	        wait2_blocks_current_order || wait3_blocks_current_order ||
+	        wait4_blocks_current_order;
 	    wire current_is_div_inst_dbg =
 	        (current_grp == `DECINFO_GRP_MULDIV) && !current_is_mul_inst;
 	    wire lane1_is_bjp_inst_dbg = (lane1_grp == `DECINFO_GRP_BJP);
@@ -1134,6 +1192,16 @@ module dispatch_perf_probe (
 	            perf_current_side_pair_rej_unsupported <= 32'd0;
 	            perf_current_side_pair_rej_fifo <= 32'd0;
 	            perf_current_side_pair_rej_cant_issue <= 32'd0;
+	            perf_current_side_cant_raw <= 32'd0;
+	            perf_current_side_cant_dep_wait <= 32'd0;
+	            perf_current_side_cant_waw_wait <= 32'd0;
+	            perf_current_side_cant_bywait <= 32'd0;
+	            perf_current_side_cant_struct <= 32'd0;
+	            perf_current_side_cant_wait_order <= 32'd0;
+	            perf_current_side_cant_waw_hdu <= 32'd0;
+	            perf_current_side_cant_barrier_hdu <= 32'd0;
+	            perf_current_side_cant_ctrl_barrier <= 32'd0;
+	            perf_current_side_cant_other <= 32'd0;
 	            perf_current_side_pair_rej_scoreboard_raw <= 32'd0;
 	            perf_current_side_pair_rej_mem_busy <= 32'd0;
 	            perf_current_side_pair_rej_other <= 32'd0;
@@ -1169,12 +1237,72 @@ module dispatch_perf_probe (
 	            perf_wait_load_side_alu_safe <= 32'd0;
 	            perf_wait_load_side_rej_unsupported <= 32'd0;
 	            perf_wait_load_side_rej_fifo <= 32'd0;
-	            perf_wait_load_side_rej_cant_issue <= 32'd0;
-	            perf_wait_load_side_rej_scoreboard <= 32'd0;
-	            perf_wait_load_side_rej_mem_busy <= 32'd0;
-	            perf_wait_load_side_rej_other <= 32'd0;
-	        end else begin
-            if (issue_accept && issue_from_current) perf_issue_current <= perf_issue_current + 32'd1;
+		            perf_wait_load_side_rej_cant_issue <= 32'd0;
+		            perf_wait_load_side_rej_scoreboard <= 32'd0;
+		            perf_wait_load_side_rej_mem_busy <= 32'd0;
+		            perf_wait_load_side_rej_other <= 32'd0;
+            perf_dp_uop0_valid <= 32'd0;
+            perf_dp_uop1_valid <= 32'd0;
+            perf_dp_enq0 <= 32'd0;
+            perf_dp_enq1 <= 32'd0;
+            perf_dp_drop0 <= 32'd0;
+            perf_dp_drop1 <= 32'd0;
+            perf_dp_issue0 <= 32'd0;
+            perf_dp_issue1 <= 32'd0;
+            perf_dp_commit0 <= 32'd0;
+            perf_dp_commit1 <= 32'd0;
+            perf_dp_stall <= 32'd0;
+            perf_dp_pair_blocked <= 32'd0;
+            perf_dp_rob_full <= 32'd0;
+            perf_dp_iq_full <= 32'd0;
+            perf_dp_lq_full <= 32'd0;
+            perf_dp_sq_full <= 32'd0;
+            perf_dp_br_full <= 32'd0;
+            perf_dp_rob_max <= 32'd0;
+            perf_dp_iq_max <= 32'd0;
+            perf_dp_lq_max <= 32'd0;
+            perf_dp_sq_max <= 32'd0;
+            perf_dp_br_max <= 32'd0;
+		        end else begin
+            if (dp_uop0_valid[0]) perf_dp_uop0_valid <= perf_dp_uop0_valid + 32'd1;
+            if (dp_uop1_valid[0]) perf_dp_uop1_valid <= perf_dp_uop1_valid + 32'd1;
+            if (dp_uop0_enq_fire[0]) perf_dp_enq0 <= perf_dp_enq0 + 32'd1;
+            if (dp_uop1_enq_fire[0]) perf_dp_enq1 <= perf_dp_enq1 + 32'd1;
+            if (dp_uop0_valid[0] && !dp_uop0_enq_fire[0]) begin
+                perf_dp_drop0 <= perf_dp_drop0 + 32'd1;
+            end
+            if (dp_uop1_valid[0] && !dp_uop1_enq_fire[0]) begin
+                perf_dp_drop1 <= perf_dp_drop1 + 32'd1;
+            end
+            if (dp_issue0_valid[0]) perf_dp_issue0 <= perf_dp_issue0 + 32'd1;
+            if (dp_issue1_valid[0]) perf_dp_issue1 <= perf_dp_issue1 + 32'd1;
+            if (dp_commit0_valid[0]) perf_dp_commit0 <= perf_dp_commit0 + 32'd1;
+            if (dp_commit1_valid[0]) perf_dp_commit1 <= perf_dp_commit1 + 32'd1;
+            if (dp_dispatch_stall[0]) perf_dp_stall <= perf_dp_stall + 32'd1;
+            if (dp_pair_blocked[0]) begin
+                perf_dp_pair_blocked <= perf_dp_pair_blocked + 32'd1;
+            end
+            if (dp_rob_full[0]) perf_dp_rob_full <= perf_dp_rob_full + 32'd1;
+            if (dp_iq_full[0]) perf_dp_iq_full <= perf_dp_iq_full + 32'd1;
+            if (dp_lq_full[0]) perf_dp_lq_full <= perf_dp_lq_full + 32'd1;
+            if (dp_sq_full[0]) perf_dp_sq_full <= perf_dp_sq_full + 32'd1;
+            if (dp_branch_ckpt_full[0]) perf_dp_br_full <= perf_dp_br_full + 32'd1;
+            if (dp_rob_used[31:0] > perf_dp_rob_max) begin
+                perf_dp_rob_max <= dp_rob_used[31:0];
+            end
+            if (dp_iq_used[31:0] > perf_dp_iq_max) begin
+                perf_dp_iq_max <= dp_iq_used[31:0];
+            end
+            if (dp_lq_used[31:0] > perf_dp_lq_max) begin
+                perf_dp_lq_max <= dp_lq_used[31:0];
+            end
+            if (dp_sq_used[31:0] > perf_dp_sq_max) begin
+                perf_dp_sq_max <= dp_sq_used[31:0];
+            end
+            if (dp_branch_ckpt_used[31:0] > perf_dp_br_max) begin
+                perf_dp_br_max <= dp_branch_ckpt_used[31:0];
+            end
+	            if (issue_accept && issue_from_current) perf_issue_current <= perf_issue_current + 32'd1;
             if (issue_accept && issue_from_wait) perf_issue_wait <= perf_issue_wait + 32'd1;
             if (capture_current_pre && !dispatch_blocked) perf_capture_current <= perf_capture_current + 32'd1;
             if (queue_stall) perf_queue_stall <= perf_queue_stall + 32'd1;
@@ -1388,6 +1516,51 @@ module dispatch_perf_probe (
                 end else if (!current_can_issue) begin
                     perf_current_side_pair_rej_cant_issue <=
                         perf_current_side_pair_rej_cant_issue + 32'd1;
+                    if (current_raw_blocked) begin
+                        perf_current_side_cant_raw <=
+                            perf_current_side_cant_raw + 32'd1;
+                    end
+                    if (current_dep_any_wait_queue) begin
+                        perf_current_side_cant_dep_wait <=
+                            perf_current_side_cant_dep_wait + 32'd1;
+                    end
+                    if (current_waw_any_wait_queue) begin
+                        perf_current_side_cant_waw_wait <=
+                            perf_current_side_cant_waw_wait + 32'd1;
+                    end
+                    if (current_blocked_by_wait) begin
+                        perf_current_side_cant_bywait <=
+                            perf_current_side_cant_bywait + 32'd1;
+                    end
+                    if (current_struct_blocked) begin
+                        perf_current_side_cant_struct <=
+                            perf_current_side_cant_struct + 32'd1;
+                    end
+                    if (perf_current_side_wait_order_block) begin
+                        perf_current_side_cant_wait_order <=
+                            perf_current_side_cant_wait_order + 32'd1;
+                    end
+                    if (current_waw_blocked) begin
+                        perf_current_side_cant_waw_hdu <=
+                            perf_current_side_cant_waw_hdu + 32'd1;
+                    end
+                    if (current_barrier_blocked) begin
+                        perf_current_side_cant_barrier_hdu <=
+                            perf_current_side_cant_barrier_hdu + 32'd1;
+                    end
+                    if (control_barrier_busy_q) begin
+                        perf_current_side_cant_ctrl_barrier <=
+                            perf_current_side_cant_ctrl_barrier + 32'd1;
+                    end
+                    if (!current_raw_blocked && !current_dep_any_wait_queue &&
+                        !current_waw_any_wait_queue && !current_blocked_by_wait &&
+                        !current_struct_blocked &&
+                        !perf_current_side_wait_order_block &&
+                        !current_waw_blocked && !current_barrier_blocked &&
+                        !control_barrier_busy_q) begin
+                        perf_current_side_cant_other <=
+                            perf_current_side_cant_other + 32'd1;
+                    end
                 end else if (!current_side_no_scoreboard_raw) begin
                     perf_current_side_pair_rej_scoreboard_raw <=
                         perf_current_side_pair_rej_scoreboard_raw + 32'd1;
@@ -2206,6 +2379,16 @@ module tb_top (
 	    reg [31:0] timed_current_side_pair_rej_unsupported_start;
 	    reg [31:0] timed_current_side_pair_rej_fifo_start;
 	    reg [31:0] timed_current_side_pair_rej_cant_issue_start;
+	    reg [31:0] timed_current_side_cant_raw_start;
+	    reg [31:0] timed_current_side_cant_dep_wait_start;
+	    reg [31:0] timed_current_side_cant_waw_wait_start;
+	    reg [31:0] timed_current_side_cant_bywait_start;
+	    reg [31:0] timed_current_side_cant_struct_start;
+	    reg [31:0] timed_current_side_cant_wait_order_start;
+	    reg [31:0] timed_current_side_cant_waw_hdu_start;
+	    reg [31:0] timed_current_side_cant_barrier_hdu_start;
+	    reg [31:0] timed_current_side_cant_ctrl_barrier_start;
+	    reg [31:0] timed_current_side_cant_other_start;
 	    reg [31:0] timed_current_side_pair_rej_scoreboard_raw_start;
 	    reg [31:0] timed_current_side_pair_rej_mem_busy_start;
 	    reg [31:0] timed_current_side_pair_rej_other_start;
@@ -2365,6 +2548,16 @@ module tb_top (
 	    reg [31:0] timed_current_side_pair_rej_unsupported_stop;
 	    reg [31:0] timed_current_side_pair_rej_fifo_stop;
 	    reg [31:0] timed_current_side_pair_rej_cant_issue_stop;
+	    reg [31:0] timed_current_side_cant_raw_stop;
+	    reg [31:0] timed_current_side_cant_dep_wait_stop;
+	    reg [31:0] timed_current_side_cant_waw_wait_stop;
+	    reg [31:0] timed_current_side_cant_bywait_stop;
+	    reg [31:0] timed_current_side_cant_struct_stop;
+	    reg [31:0] timed_current_side_cant_wait_order_stop;
+	    reg [31:0] timed_current_side_cant_waw_hdu_stop;
+	    reg [31:0] timed_current_side_cant_barrier_hdu_stop;
+	    reg [31:0] timed_current_side_cant_ctrl_barrier_stop;
+	    reg [31:0] timed_current_side_cant_other_stop;
 	    reg [31:0] timed_current_side_pair_rej_scoreboard_raw_stop;
 	    reg [31:0] timed_current_side_pair_rej_mem_busy_stop;
 	    reg [31:0] timed_current_side_pair_rej_other_stop;
@@ -2612,6 +2805,16 @@ module tb_top (
 	            timed_current_side_pair_rej_unsupported_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_unsupported;
 	            timed_current_side_pair_rej_fifo_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_fifo;
 	            timed_current_side_pair_rej_cant_issue_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_cant_issue;
+	            timed_current_side_cant_raw_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_raw;
+	            timed_current_side_cant_dep_wait_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_dep_wait;
+	            timed_current_side_cant_waw_wait_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_waw_wait;
+	            timed_current_side_cant_bywait_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_bywait;
+	            timed_current_side_cant_struct_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_struct;
+	            timed_current_side_cant_wait_order_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_wait_order;
+	            timed_current_side_cant_waw_hdu_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_waw_hdu;
+	            timed_current_side_cant_barrier_hdu_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_barrier_hdu;
+	            timed_current_side_cant_ctrl_barrier_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_ctrl_barrier;
+	            timed_current_side_cant_other_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_other;
 	            timed_current_side_pair_rej_scoreboard_raw_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_scoreboard_raw;
 	            timed_current_side_pair_rej_mem_busy_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_mem_busy;
 	            timed_current_side_pair_rej_other_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_other;
@@ -2777,6 +2980,16 @@ module tb_top (
 	            timed_current_side_pair_rej_unsupported_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_unsupported;
 	            timed_current_side_pair_rej_fifo_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_fifo;
 	            timed_current_side_pair_rej_cant_issue_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_cant_issue;
+	            timed_current_side_cant_raw_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_raw;
+	            timed_current_side_cant_dep_wait_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_dep_wait;
+	            timed_current_side_cant_waw_wait_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_waw_wait;
+	            timed_current_side_cant_bywait_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_bywait;
+	            timed_current_side_cant_struct_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_struct;
+	            timed_current_side_cant_wait_order_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_wait_order;
+	            timed_current_side_cant_waw_hdu_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_waw_hdu;
+	            timed_current_side_cant_barrier_hdu_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_barrier_hdu;
+	            timed_current_side_cant_ctrl_barrier_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_ctrl_barrier;
+	            timed_current_side_cant_other_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_cant_other;
 	            timed_current_side_pair_rej_scoreboard_raw_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_scoreboard_raw;
 	            timed_current_side_pair_rej_mem_busy_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_mem_busy;
 	            timed_current_side_pair_rej_other_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_other;
@@ -2968,6 +3181,17 @@ module tb_top (
 	                         timed_current_side_pair_rej_scoreboard_raw_stop - timed_current_side_pair_rej_scoreboard_raw_start,
 	                         timed_current_side_pair_rej_mem_busy_stop - timed_current_side_pair_rej_mem_busy_start,
 	                         timed_current_side_pair_rej_other_stop - timed_current_side_pair_rej_other_start);
+	                $display("TIMED_CURRENT_SIDE_CANT_DETAIL: raw=%0d dep_wait=%0d waw_wait=%0d bywait=%0d struct=%0d wait_order=%0d waw_hdu=%0d barrier_hdu=%0d ctrl_barrier=%0d other=%0d",
+	                         timed_current_side_cant_raw_stop - timed_current_side_cant_raw_start,
+	                         timed_current_side_cant_dep_wait_stop - timed_current_side_cant_dep_wait_start,
+	                         timed_current_side_cant_waw_wait_stop - timed_current_side_cant_waw_wait_start,
+	                         timed_current_side_cant_bywait_stop - timed_current_side_cant_bywait_start,
+	                         timed_current_side_cant_struct_stop - timed_current_side_cant_struct_start,
+	                         timed_current_side_cant_wait_order_stop - timed_current_side_cant_wait_order_start,
+	                         timed_current_side_cant_waw_hdu_stop - timed_current_side_cant_waw_hdu_start,
+	                         timed_current_side_cant_barrier_hdu_stop - timed_current_side_cant_barrier_hdu_start,
+	                         timed_current_side_cant_ctrl_barrier_stop - timed_current_side_cant_ctrl_barrier_start,
+	                         timed_current_side_cant_other_stop - timed_current_side_cant_other_start);
 	                $display("TIMED_CURRENT_SIDE_REJECT_DETAIL: wait_bjp=%0d wait_load=%0d wait_store=%0d wait_mul=%0d wait_div=%0d wait_csr=%0d wait_sys=%0d wait_other=%0d cur_bjp=%0d cur_div=%0d cur_csr=%0d cur_sys=%0d cur_amo=%0d cur_other=%0d",
 	                         timed_current_side_rej_wait_bjp_stop - timed_current_side_rej_wait_bjp_start,
 	                         timed_current_side_rej_wait_load_stop - timed_current_side_rej_wait_load_start,
@@ -3708,19 +3932,42 @@ module tb_top (
 	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_scoreboard,
 	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_mem_busy,
 	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_bjp_side_rej_other);
-	                    $display("WAIT_LOAD_SIDE_PAIR: opp=%0d accept=%0d cur_alu=%0d alu_safe=%0d rej_unsupported=%0d rej_fifo=%0d rej_cant_issue=%0d rej_scoreboard=%0d rej_mem_busy=%0d rej_other=%0d",
-	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_opp,
-	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_accept,
-	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_cur_alu,
-	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_alu_safe,
-	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_unsupported,
-	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_fifo,
-	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_cant_issue,
-	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_scoreboard,
-	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_mem_busy,
-	                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_other);
-	                    $display("MUL_METRIC: req=%0d accept=%0d b2b=%0d result=%0d wb_stall=%0d buffer=%0d",
-                             alkaid_soc_top_0.u_core.u_exu.u_mul.u_exu_mul_perf_probe.perf_req_mul,
+		                    $display("WAIT_LOAD_SIDE_PAIR: opp=%0d accept=%0d cur_alu=%0d alu_safe=%0d rej_unsupported=%0d rej_fifo=%0d rej_cant_issue=%0d rej_scoreboard=%0d rej_mem_busy=%0d rej_other=%0d",
+		                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_opp,
+		                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_accept,
+		                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_cur_alu,
+		                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_alu_safe,
+		                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_unsupported,
+		                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_fifo,
+		                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_cant_issue,
+		                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_scoreboard,
+		                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_mem_busy,
+		                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_other);
+                    $display("DP_MIRROR_METRIC: uop0=%0d enq0=%0d drop0=%0d uop1=%0d enq1=%0d drop1=%0d issue0=%0d issue1=%0d commit0=%0d commit1=%0d stall=%0d pair_block=%0d full_rob=%0d full_iq=%0d full_lq=%0d full_sq=%0d full_br=%0d max_rob=%0d max_iq=%0d max_lq=%0d max_sq=%0d max_br=%0d",
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_uop0_valid,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_enq0,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_drop0,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_uop1_valid,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_enq1,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_drop1,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_issue0,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_issue1,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_commit0,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_commit1,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_stall,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_pair_blocked,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_rob_full,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_iq_full,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_lq_full,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_sq_full,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_br_full,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_rob_max,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_iq_max,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_lq_max,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_sq_max,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_dp_br_max);
+		                    $display("MUL_METRIC: req=%0d accept=%0d b2b=%0d result=%0d wb_stall=%0d buffer=%0d",
+	                             alkaid_soc_top_0.u_core.u_exu.u_mul.u_exu_mul_perf_probe.perf_req_mul,
                              alkaid_soc_top_0.u_core.u_exu.u_mul.u_exu_mul_perf_probe.perf_accept,
                              alkaid_soc_top_0.u_core.u_exu.u_mul.u_exu_mul_perf_probe.perf_back_to_back_accept,
                              alkaid_soc_top_0.u_core.u_exu.u_mul.u_exu_mul_perf_probe.perf_result_valid,

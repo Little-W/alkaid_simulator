@@ -36,6 +36,14 @@ module wbu (
     input wire                        alloc2_valid_i,
     input wire [ `REG_ADDR_WIDTH-1:0] alloc2_waddr_i,
     input wire [`COMMIT_ID_WIDTH-1:0] alloc2_commit_id_i,
+    input wire                        flush_id_valid_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] flush_id_i,
+    input wire                        flush_id2_valid_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] flush_id2_i,
+    input wire                        flush_id3_valid_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] flush_id3_i,
+    input wire                        flush_id4_valid_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] flush_id4_i,
 
     // 来自EXU的ALU数据
     input  wire [ `REG_DATA_WIDTH-1:0] alu_reg_wdata_i,
@@ -416,6 +424,22 @@ module wbu (
             if (commit2_valid_r) begin
                 wb_slot_valid[commit2_id_r] <= 1'b0;
                 wb_slot_latest[commit2_id_r] <= 1'b0;
+            end
+            if (flush_id_valid_i) begin
+                wb_slot_valid[flush_id_i] <= 1'b0;
+                wb_slot_latest[flush_id_i] <= 1'b0;
+            end
+            if (flush_id2_valid_i) begin
+                wb_slot_valid[flush_id2_i] <= 1'b0;
+                wb_slot_latest[flush_id2_i] <= 1'b0;
+            end
+            if (flush_id3_valid_i) begin
+                wb_slot_valid[flush_id3_i] <= 1'b0;
+                wb_slot_latest[flush_id3_i] <= 1'b0;
+            end
+            if (flush_id4_valid_i) begin
+                wb_slot_valid[flush_id4_i] <= 1'b0;
+                wb_slot_latest[flush_id4_i] <= 1'b0;
             end
 
             if (alloc_valid_i && (alloc_waddr_i != `ZeroReg)) begin

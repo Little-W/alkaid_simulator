@@ -1126,6 +1126,38 @@ report_timing -delay_type max -max_paths 500 -nworst 20 \
 
 The expected workflow is: first get the microarchitecture to produce the desired CoreMark/MHz, then use real Vivado reports to close WNS to `+0.1 ns` while protecting the measured hot paths.
 
+## 15.6 Current RTL Migration Status
+
+As of the latest iteration, the runnable performance path is still the legacy
+scoreboard/wait-slot backend.  The new `ooo_dispatch_dp` module is compile-clean
+and instantiated as a non-driving shadow front door that mirrors real accepted
+legacy dispatch and WBU completion traffic, with:
+
+- RAT/RRAT and physical-register free-list state.
+- ROB allocation and in-order commit metadata.
+- Unified IQ enqueue and oldest-ready select outputs.
+- LQ/SQ enqueue state.
+- Enqueue allocation metadata outputs and a legacy commit-id to ROB/physical-tag
+  bridge for mirror-mode completions.
+- A small branch checkpoint/recovery skeleton.
+- Same-cycle RAW pair dispatch into ROB/IQ by tagging lane1 sources with lane0's
+  freshly allocated physical register; select/wakeup, not rename, delays issue.
+- Single-driver IQ ready-bit update with same-cycle completion visibility at
+  enqueue.
+- Operand-holding RS shadow state: source operand data, legacy commit-id, and
+  PRF data shadow are captured at enqueue/wakeup so a later active IQ path can
+  drive EXU without re-reading architectural registers.
+- CoreMark mirror health is clean in shadow mode: zero enqueue drops/full
+  events, with observed max occupancy `ROB=9`, `IQ=4`, `LQ=4`, `SQ=4`,
+  `branch checkpoints=2`.
+
+This shadow mode is intentional.  It lets the RTL converge toward the documented
+`DP : rename map update + ROB/IQ/LSQ enqueue` boundary without perturbing the
+known-good CoreMark checkpoint.  The next migration step is to make WBU
+allocation/recovery match ROB semantics, then enable a small active IQ path for
+ALU-only uops before allowing speculative younger issue past unresolved branches
+or before extending active issue to LSU/MUL.
+
 ## 16. Optimization Roadmap
 
 Priority order:

@@ -1460,3 +1460,297 @@ PC direct index     : ticks 309553, cycles 374287, IPC 0.7142, rollback 1782
   `TIMED_LANE1_PAIR_REJECT raw=21292 dep_lane0=19744` and current-side pairing
   acceptance remains low.  The next performance work should focus on letting a
   ready later uop pair with a ready wait entry without breaking HDU/WBU recovery.
+
+## 2026-06-29: DP Front-Door Scaffold and Branch Checkpoint Skeleton
+
+### Context
+
+The current performance point is above the first `300+` checkpoint but still far
+from the `4.2 CoreMark/MHz` target.  The measured timed-region IPC remains about
+`0.72`.  LSU load-to-branch pressure is no longer the dominant wall
+(`TIMED_LOAD_RAW q_bjp=0`, hot-cache hits about `53959`), and EXU already has a
+second ALU sidecar.  The main blocker is structural: the legacy backend still
+uses architectural-register scoreboard state plus wait slots, so it must keep
+conservative WAW, RAW, and branch-order barriers because WBU writes back before
+there is a ROB kill/commit boundary.
+
+### RTL Changes
+
+- Added `OOO_BRANCH_CKPT_DEPTH`, default `4`.
+- Extended `ooo_dispatch_dp.sv` from a basic RAT/free-list/ROB/IQ/LSQ enqueue
+  scaffold into a more complete DP front door:
+  - enqueue allocation metadata outputs for both uops:
+    ROB id, destination physical register, and destination write enable;
+  - branch recovery input by ROB id;
+  - small branch checkpoint table;
+  - checkpoint snapshots for RAT, free-list, PRF-ready bits, ROB tail/count,
+    IQ valid/count, LQ valid/tail/count, and SQ valid/committed/tail/count;
+  - branch checkpoint allocation backpressure;
+  - checkpoint release at in-order branch commit;
+  - recovery restore of RAT/free/ready and younger-work invalidation.
+- Kept the instance in `dispatch.sv` as an inactive shadow instance.  This is
+  deliberate: the next step needs a commit-id to ROB/phys mapping and result
+  completion bridge before the DP path can safely drive execution.
+- Reverted the weak-state BTFN experiment in `sbpu.sv`.  It was correct but
+  regressed CoreMark by increasing rollback count.
+
+### Verification
+
+- `git diff --check`: pass.
+- `make alkaid_test XLEN=32 ENABLE_C=0 ENABLE_A=0 ENABLE_ZBA=0 ENABLE_ZBB=0 ENABLE_ZBS=1 ENABLE_MISALIGNED_DATA=1`: pass.
+- Focused ISA smoke tests passed:
+  `rv32ui-p-beq`, `rv32ui-p-bne`, `rv32ui-p-jal`, `rv32ui-p-jalr`,
+  `rv32ui-p-lw`, `rv32ui-p-sw`.
+- CoreMark RV32IM/Zbs/misaligned-data run completed with expected CRCs:
+  `e714 / 1fd7 / 8e3a / e714`.
+
+### CoreMark Result
+
+The score is unchanged because the DP path is still shadow-only:
+
+```text
+Total ticks        : 308349
+Program cycles     : 371880
+Program insts      : 268075
+Program IPC        : 0.7209
+TIMED cycles       : 308349
+TIMED branch pred  : 24686
+TIMED rollback     : 1438
+TIMED load q_bjp   : 0
+TIMED hot_hit      : 53959
+CRC                : e714 / 1fd7 / 8e3a / e714
+```
+
+Remaining timed bottlenecks:
+
+```text
+TIMED_LANE1_PAIR_REJECT raw=21292 dep_lane0=19744
+TIMED_CURRENT_SIDE_PAIR accept=9965 / opp=27822
+TIMED_CURRENT_SIDE_CANT_DETAIL wait_order=5942 raw=1333 dep_wait=1333
+TIMED_WAIT_BJP_SIDE_PAIR accept=0 / opp=1751
+TIMED_WAIT_LOAD_SIDE_PAIR accept=1273 / opp=15566
+```
+
+### Conclusion
+
+This is not a performance checkpoint.  It is the structural step needed before
+removing the conservative wait-order barriers.  The old WBU writes results as
+soon as they complete, so issuing younger ALU work past an unresolved branch is
+unsafe until ROB recovery can kill or suppress those writes.  The next useful
+iteration is to connect the DP allocation outputs to a legacy commit-id mapping
+table, feed WBU completions back into ROB/PRF-ready state, and then enable a
+small active IQ path for ALU-only uops before extending it to LSU/MUL.
+
+## 2026-06-29: DP Mirror Completion Bridge
+
+### Context
+
+This iteration moved the DP scaffold from an inactive instance to a real
+non-driving mirror.  The purpose was not to improve IPC yet; it was to make the
+planned `DP : rename map update + ROB/IQ/LSQ enqueue` boundary consume actual
+legacy accepted uops and actual WBU completion events before the IQ starts
+driving EXU.
+
+### RTL Changes
+
+- Connected `ooo_dispatch_dp` to real accepted dispatch traffic:
+  - current lane issue;
+  - current lane wait capture;
+  - current-side sidecar issue behind an older wait entry;
+  - lane1 sidecar issue;
+  - lane1 wait capture.
+- Added a temporary legacy commit-id to DP ROB/physical destination mapping in
+  `dispatch.sv`.
+- Fed WBU `commit_valid_i` / `commit2_valid_i` completions back into DP ROB
+  ready and PRF-ready state through that mapping.
+- Kept DP `dispatch_stall_o` disconnected from legacy `hazard_stall_o`, so the
+  mirror cannot perturb functional behavior or performance.
+- Allowed same-cycle RAW pairs to enqueue into DP ROB/IQ.  Rename now tags the
+  younger source with the producer's freshly allocated physical register and
+  lets wakeup/select delay issue.
+- Folded IQ wakeup into the main DP state block to remove Verilator's
+  multi-driver warning on `iq_src*_ready_q`.
+- Added same-cycle completion visibility when computing source-ready bits for a
+  newly enqueued uop.
+
+### Verification
+
+- `git diff --check`: pass.
+- `make alkaid_test XLEN=32 ENABLE_C=0 ENABLE_A=0 ENABLE_ZBA=0 ENABLE_ZBB=0 ENABLE_ZBS=1 ENABLE_MISALIGNED_DATA=1`: pass, with no DP multi-driver warnings.
+- Focused ISA smoke tests passed:
+  `rv32ui-p-beq`, `rv32ui-p-bne`, `rv32ui-p-jal`, `rv32ui-p-jalr`,
+  `rv32ui-p-lw`, `rv32ui-p-sw`.
+- CoreMark RV32IM/Zbs/misaligned-data run completed with expected CRCs:
+  `e714 / 1fd7 / 8e3a / e714`.
+
+### CoreMark Result
+
+The result is unchanged, as expected for a non-driving mirror:
+
+```text
+Total ticks        : 308349
+Program cycles     : 371880
+Program insts      : 268075
+Program IPC        : 0.7209
+TIMED cycles       : 308349
+TIMED branch pred  : 24686
+TIMED rollback     : 1438
+TIMED load q_bjp   : 0
+TIMED hot_hit      : 53959
+CRC                : e714 / 1fd7 / 8e3a / e714
+CoreMark estimate  : 268.9039 iterations/sec @ 100 MHz
+```
+
+### Next Step
+
+The mirror now has the minimum state flow needed for active backend migration.
+Before driving EXU, add small DP health counters for enqueue drops and occupancy,
+then enable an ALU-only active IQ path.  Keep LSU/MUL and speculative younger
+issue behind unresolved branches disabled until ROB kill/suppress behavior is
+explicitly wired to WBU.
+
+## 2026-06-29: DP Operand-Holding RS Shadow
+
+### Context
+
+The previous DP mirror proved that `ROB=24 / IQ=12 / LQ=6 / SQ=6` is not the
+current CoreMark bottleneck: the mirror followed real legacy traffic with zero
+drops and low occupancy.  The remaining active-migration blocker is data-path
+semantic, not capacity.  Legacy execution consumes operand values from
+`dispatch_logic`/`dispatch_pipe`, while DP only held physical tags and ready
+bits.
+
+### RTL Changes
+
+- Extended `ooo_dispatch_dp.sv` into an operand-holding RS shadow:
+  - added source operand data inputs for both uops;
+  - added completion data inputs from WBU;
+  - added `prf_data_q` shadow storage;
+  - stored `iq_src*_data_q` and `iq_legacy_commit_id_q` per IQ entry;
+  - wakeup now marks sources ready and captures the broadcast writeback data;
+  - issue outputs now expose source data, legacy commit-id, and destination
+    architectural register.
+- Connected `dispatch.sv` DP inputs to the real legacy issue/capture operand
+  values and to WBU writeback data.
+- Kept DP non-driving.  `issue*_ready_i` remains tied high and the DP issue
+  outputs are observed only as migration scaffolding.
+
+### Verification
+
+- `git diff --check`: pass.
+- `make alkaid_test XLEN=32 ENABLE_C=0 ENABLE_A=0 ENABLE_ZBA=0 ENABLE_ZBB=0 ENABLE_ZBS=1 ENABLE_MISALIGNED_DATA=1`: pass.
+- Focused ISA smoke tests passed before the negative experiment:
+  `rv32ui-p-beq`, `rv32ui-p-bne`, `rv32ui-p-jal`, `rv32ui-p-jalr`,
+  `rv32ui-p-lw`, `rv32ui-p-sw`.
+- CoreMark RV32IM/Zbs/misaligned-data run completed with expected CRCs:
+  `e714 / 1fd7 / 8e3a / e714`.
+
+### CoreMark Result
+
+The result is unchanged because DP still does not drive EXU:
+
+```text
+Total ticks        : 308349
+Program cycles     : 371880
+Program insts      : 268075
+Program IPC        : 0.7209
+CoreMark estimate  : 268.9039 iterations/sec @ 100 MHz
+CRC                : e714 / 1fd7 / 8e3a / e714
+DP_MIRROR_METRIC   : drop0=0 drop1=0 stall=0 pair_block=0
+DP max occupancy   : ROB=9 IQ=4 LQ=4 SQ=4 BR=2
+```
+
+### Negative Experiment
+
+Tried removing `!long_inst_atom_lock_o` from `lane1_wait_capture_pre` to let
+more lane1 RAW-on-lane0 uops enter wait slots while other scoreboard entries
+were busy.  This failed ISA smoke (`rv32ui-p-beq`, `rv32ui-p-bne`, and
+`rv32ui-p-sw`) and was reverted.
+
+Conclusion: that guard is not merely a capacity throttle.  In the current
+legacy immediate-writeback backend it also protects control/store ordering and
+WBU latest-slot behavior.  Breaking this stall class safely requires ROB
+recovery plus commit-gated or flush-aware WBU allocation, not another local
+wait-slot relaxation.
+
+### Next Step
+
+The active path should move in this order:
+
+1. Add explicit ROB/WBU allocation semantics for DP enqueue or add a ROB-owned
+   result buffer so captured uops can complete without relying on legacy
+   issue-time WBU allocation.
+2. Drive only ALU-only, non-branch, non-store uops from DP IQ first.
+3. Keep younger issue past unresolved branch disabled until branch recovery can
+   suppress wrong-path writeback.
+4. Extend to LSU/MUL after ALU active issue is ISA-clean and CoreMark-positive.
+
+## 2026-06-29: Checkpoint - WBU Early Allocation Bridge and 4-Slot Wait Select
+
+### Context
+
+The DP shadow already shows enough queue capacity, but legacy dispatch still
+depends on wait slots and immediate WBU allocation.  Captured uops could
+allocate WBU late when issued, which blocks safe migration toward DP enqueue
+semantics.  The fourth wait slot also had payload/wakeup state but was not
+selectable for issue.
+
+### RTL Changes
+
+- Added WBU flush-id inputs and connected dispatch wait-slot flush clears
+  through `core_top.sv` into `wbu.sv`.
+- Allocated WBU entries when a uop is captured into wait slots or accepted as
+  a sidecar uop, and tracked `wait*_wb_allocated` so later issue does not
+  allocate the same commit id again.
+- Extended the wait-slot local issue window from three selectable slots to
+  four selectable slots:
+  - added wait4 ALU/LSU/MUL bypass-ready checks;
+  - allowed wait4 to bypass older not-ready non-barrier slots;
+  - wired wait4 payload, bypass, commit id, WBU state, and HDU wakeup into the
+    issue mux.
+- Kept this as a legacy-backend local change.  DP still mirrors traffic and
+  does not drive EXU.
+
+### Verification
+
+- `git diff --check`: pass.
+- `make alkaid_test XLEN=32 ENABLE_C=0 ENABLE_A=0 ENABLE_ZBA=0 ENABLE_ZBB=0 ENABLE_ZBS=1 ENABLE_MISALIGNED_DATA=1`: pass.
+- Focused ISA smoke passed:
+  `rv32ui-p-beq`, `rv32ui-p-bne`, `rv32ui-p-jal`, `rv32ui-p-jalr`,
+  `rv32ui-p-lw`, `rv32ui-p-sw`, `rv32um-p-mul`.
+- CoreMark RV32IM/Zbs/misaligned-data run completed with expected CRCs:
+  `e714 / 1fd7 / 8e3a / e714`.
+
+### CoreMark Result
+
+This checkpoint is functionally clean but not performance-positive yet:
+
+```text
+Total ticks        : 308349
+Program cycles     : 371880
+Program insts      : 268075
+Program IPC        : 0.7209
+CoreMark estimate  : 268.9039 iterations/sec @ 100 MHz
+CRC                : e714 / 1fd7 / 8e3a / e714
+DP_MIRROR_METRIC   : drop0=0 drop1=0 stall=0 pair_block=0
+DP max occupancy   : ROB=9 IQ=4 LQ=4 SQ=4 BR=2
+```
+
+### Bottleneck Readout
+
+The unchanged score confirms that queue capacity and the fourth wait-slot
+selectability are not the timed-region limiter.  The dominant blockers remain:
+
+- `TIMED_LANE1_PAIR_REJECT`: lane0 non-ALU, lane1 RAW, and lane1 dependency on
+  lane0 dominate second-lane loss.
+- `TIMED_CURRENT_SIDE_PAIR`: `wait_order` and unsupported wait-BJP/load cases
+  still reject many side-pair opportunities.
+- `TIMED_WAIT_BJP_SIDE_PAIR`: branch-primary plus younger ALU remains disabled
+  because the legacy backend cannot yet suppress wrong-path sidecar writeback.
+
+### Next Step
+
+Before opening more `ALU + Branch` pairing, add a kill/commit guard for
+same-cycle younger ALU1 writeback when EX0 redirects.  After that, enable only
+older predicted/conditional branch plus younger ALU first; keep branch+LSU/MUL
+disabled until ROB-backed recovery owns all side effects.

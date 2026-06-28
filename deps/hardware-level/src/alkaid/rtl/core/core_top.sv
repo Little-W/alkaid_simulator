@@ -263,6 +263,14 @@ module core_top (
     wire dispatch_wb_alloc2_valid_o;
     wire [`REG_ADDR_WIDTH-1:0] dispatch_wb_alloc2_waddr_o;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_wb_alloc2_commit_id_o;
+    wire dispatch_wb_flush_id_valid_o;
+    wire [`COMMIT_ID_WIDTH-1:0] dispatch_wb_flush_id_o;
+    wire dispatch_wb_flush_id2_valid_o;
+    wire [`COMMIT_ID_WIDTH-1:0] dispatch_wb_flush_id2_o;
+    wire dispatch_wb_flush_id3_valid_o;
+    wire [`COMMIT_ID_WIDTH-1:0] dispatch_wb_flush_id3_o;
+    wire dispatch_wb_flush_id4_valid_o;
+    wire [`COMMIT_ID_WIDTH-1:0] dispatch_wb_flush_id4_o;
 
     // inst_valid相关信号定义
     wire if_inst_valid_o;  // IFU输出指令有效信号
@@ -700,6 +708,14 @@ module core_top (
         .wb_alloc2_valid_o    (dispatch_wb_alloc2_valid_o),
         .wb_alloc2_waddr_o    (dispatch_wb_alloc2_waddr_o),
         .wb_alloc2_commit_id_o(dispatch_wb_alloc2_commit_id_o),
+        .wb_flush_id_valid_o  (dispatch_wb_flush_id_valid_o),
+        .wb_flush_id_o        (dispatch_wb_flush_id_o),
+        .wb_flush_id2_valid_o (dispatch_wb_flush_id2_valid_o),
+        .wb_flush_id2_o       (dispatch_wb_flush_id2_o),
+        .wb_flush_id3_valid_o (dispatch_wb_flush_id3_valid_o),
+        .wb_flush_id3_o       (dispatch_wb_flush_id3_o),
+        .wb_flush_id4_valid_o (dispatch_wb_flush_id4_valid_o),
+        .wb_flush_id4_o       (dispatch_wb_flush_id4_o),
         .lane1_accept_o       (dispatch_lane1_accept_o),
 	        .lane1_req_alu_o      (dispatch_lane1_req_alu),
 	        .lane1_alu_op1_o      (dispatch_lane1_alu_op1),
@@ -1113,6 +1129,14 @@ module core_top (
         .alloc2_valid_i   (dispatch_wb_alloc2_valid_o),
         .alloc2_waddr_i   (dispatch_wb_alloc2_waddr_o),
         .alloc2_commit_id_i(dispatch_wb_alloc2_commit_id_o),
+        .flush_id_valid_i (dispatch_wb_flush_id_valid_o),
+        .flush_id_i       (dispatch_wb_flush_id_o),
+        .flush_id2_valid_i(dispatch_wb_flush_id2_valid_o),
+        .flush_id2_i      (dispatch_wb_flush_id2_o),
+        .flush_id3_valid_i(dispatch_wb_flush_id3_valid_o),
+        .flush_id3_i      (dispatch_wb_flush_id3_o),
+        .flush_id4_valid_i(dispatch_wb_flush_id4_valid_o),
+        .flush_id4_i      (dispatch_wb_flush_id4_o),
 
         .alu_reg_wdata_i(exu_alu_reg_wdata_o),
         .alu_reg_we_i   (exu_alu_reg_we_o),

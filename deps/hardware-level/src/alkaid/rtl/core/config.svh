@@ -123,8 +123,26 @@
 `ifndef OOO_RS_DEPTH
 `define OOO_RS_DEPTH 8
 `endif
+`ifndef OOO_IQ_DEPTH
+`define OOO_IQ_DEPTH 12
+`endif
 `ifndef OOO_CQ_DEPTH
 `define OOO_CQ_DEPTH 16
+`endif
+`ifndef OOO_ROB_DEPTH
+`define OOO_ROB_DEPTH 24
+`endif
+`ifndef OOO_PHYS_REGS
+`define OOO_PHYS_REGS 48
+`endif
+`ifndef OOO_LQ_DEPTH
+`define OOO_LQ_DEPTH 6
+`endif
+`ifndef OOO_SQ_DEPTH
+`define OOO_SQ_DEPTH 6
+`endif
+`ifndef OOO_BRANCH_CKPT_DEPTH
+`define OOO_BRANCH_CKPT_DEPTH 4
 `endif
 `ifndef ENABLE_DISPATCH_WAIT3
 `define ENABLE_DISPATCH_WAIT3 1
