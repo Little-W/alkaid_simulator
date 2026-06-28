@@ -26,7 +26,8 @@
 
 // 保留栈FIFO模块 - 用于暂存idu输入信号
 module inst_reserve_stack #(
-    parameter FIFO_DEPTH = 4
+    parameter FIFO_DEPTH = 4,
+    parameter bit ENABLE_C = 1'b0
 ) (
     input wire clk,
     input wire rst_n,
@@ -61,9 +62,7 @@ module inst_reserve_stack #(
             typedef struct packed {
                 logic [`INST_DATA_WIDTH-1:0] inst;
                 logic [`INST_ADDR_WIDTH-1:0] inst_addr;
-`ifdef ALKAID_ENABLE_C
                 logic                        inst_len_2;
-`endif
                 logic                        is_pred_branch;
                 logic                        is_pred_jalr;
                 logic [`INST_ADDR_WIDTH-1:0] pred_target;
@@ -86,9 +85,6 @@ module inst_reserve_stack #(
             fifo_data_t input_data;
             assign input_data.inst           = inst_i;
             assign input_data.inst_addr      = inst_addr_i;
-`ifdef ALKAID_ENABLE_C
-            assign input_data.inst_len_2     = inst_len_2_i;
-`endif
             assign input_data.is_pred_branch = is_pred_branch_i;
             assign input_data.is_pred_jalr   = is_pred_jalr_i;
             assign input_data.pred_target    = pred_target_i;
@@ -98,16 +94,19 @@ module inst_reserve_stack #(
 
             assign inst_o           = output_data.inst;
             assign inst_addr_o      = output_data.inst_addr;
-`ifdef ALKAID_ENABLE_C
-            assign inst_len_2_o     = output_data.inst_len_2;
-`else
-            assign inst_len_2_o     = 1'b0;
-`endif
             assign is_pred_branch_o = output_data.is_pred_branch;
             assign is_pred_jalr_o   = output_data.is_pred_jalr;
             assign pred_target_o    = output_data.pred_target;
             assign inst_valid_o     = fifo_empty ? inst_valid_i : 1'b1;
             assign fifo_full_o      = fifo_full;
+
+            if (ENABLE_C) begin : gen_c_len
+                assign input_data.inst_len_2 = inst_len_2_i;
+                assign inst_len_2_o = output_data.inst_len_2;
+            end else begin : gen_no_c_len
+                assign input_data.inst_len_2 = 1'b0;
+                assign inst_len_2_o = 1'b0;
+            end
 
             always_ff @(posedge clk) begin
                 if (push_do) begin
@@ -165,9 +164,7 @@ module inst_reserve_stack #(
             typedef struct packed {
                 logic [`INST_DATA_WIDTH-1:0] inst;
                 logic [`INST_ADDR_WIDTH-1:0] inst_addr;
-`ifdef ALKAID_ENABLE_C
                 logic                        inst_len_2;
-`endif
                 logic                        is_pred_branch;
                 logic                        is_pred_jalr;
                 logic [`INST_ADDR_WIDTH-1:0] pred_target;
@@ -194,9 +191,6 @@ module inst_reserve_stack #(
             fifo_data_t input_data;
             assign input_data.inst           = inst_i;
             assign input_data.inst_addr      = inst_addr_i;
-`ifdef ALKAID_ENABLE_C
-            assign input_data.inst_len_2     = inst_len_2_i;
-`endif
             assign input_data.is_pred_branch = is_pred_branch_i;
             assign input_data.is_pred_jalr   = is_pred_jalr_i;
             assign input_data.pred_target    = pred_target_i;
@@ -210,15 +204,18 @@ module inst_reserve_stack #(
             // 解包输出数据
             assign inst_o           = output_data.inst;
             assign inst_addr_o      = output_data.inst_addr;
-`ifdef ALKAID_ENABLE_C
-            assign inst_len_2_o     = output_data.inst_len_2;
-`else
-            assign inst_len_2_o     = 1'b0;
-`endif
             assign is_pred_branch_o = output_data.is_pred_branch;
             assign is_pred_jalr_o   = output_data.is_pred_jalr;
             assign pred_target_o    = output_data.pred_target;
             assign inst_valid_o     = fifo_empty ? inst_valid_i : 1'b1;
+
+            if (ENABLE_C) begin : gen_c_len
+                assign input_data.inst_len_2 = inst_len_2_i;
+                assign inst_len_2_o = output_data.inst_len_2;
+            end else begin : gen_no_c_len
+                assign input_data.inst_len_2 = 1'b0;
+                assign inst_len_2_o = 1'b0;
+            end
 
             // FIFO满状态输出
             assign fifo_full_o      = fifo_full;

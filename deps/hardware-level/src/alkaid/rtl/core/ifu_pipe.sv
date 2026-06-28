@@ -25,7 +25,10 @@
 `include "defines.svh"
 
 // 将指令向译码模块传递
-module ifu_pipe (
+module ifu_pipe #(
+    parameter bit ENABLE_RV64 = 1'b0,
+    parameter bit ENABLE_C    = 1'b0
+) (
 
     input wire clk,
     input wire rst_n,
@@ -71,26 +74,30 @@ module ifu_pipe (
     );
     assign inst_addr_o = inst_addr;
 
-`ifdef ALKAID_ENABLE_C
-    wire inst_len_2_r;
-    gnrl_dffl #(1) inst_len_2_ff (
-        .clk  (clk),
-        .lden (!stall_i),
-        .dnxt (inst_len_2_i),
-        .qout (inst_len_2_r)
-    );
-    assign inst_len_2_o = inst_len_2_r;
+    generate
+        if (ENABLE_C) begin : gen_c_pipe
+            wire inst_len_2_r;
+            gnrl_dffl #(1) inst_len_2_ff (
+                .clk  (clk),
+                .lden (!stall_i),
+                .dnxt (inst_len_2_i),
+                .qout (inst_len_2_r)
+            );
+            assign inst_len_2_o = inst_len_2_r;
 
-    wire [`INST_DATA_WIDTH-1:0] decomp_inst;
-    rvc_decompressor u_rvc_decompressor (
-        .inst_i(inst_r[15:0]),
-        .inst_o(decomp_inst)
-    );
-    assign inst_o = inst_len_2_r ? decomp_inst : inst_r;
-`else
-    assign inst_o = inst_r;
-    assign inst_len_2_o = 1'b0;
-`endif
+            wire [`INST_DATA_WIDTH-1:0] decomp_inst;
+            rvc_decompressor #(
+                .ENABLE_RV64(ENABLE_RV64)
+            ) u_rvc_decompressor (
+                .inst_i(inst_r[15:0]),
+                .inst_o(decomp_inst)
+            );
+            assign inst_o = inst_len_2_r ? decomp_inst : inst_r;
+        end else begin : gen_no_c_pipe
+            assign inst_o = inst_r;
+            assign inst_len_2_o = 1'b0;
+        end
+    endgenerate
 
     // 寄存预测分支指令标志
     wire is_pred_branch_r;

@@ -25,7 +25,10 @@
 `include "defines.svh"
 
 //静态分支预测模块
-module sbpu (
+module sbpu #(
+    parameter bit ENABLE_RV64 = 1'b0,
+    parameter bit ENABLE_C    = 1'b0
+) (
     input wire clk,
     input wire rst_n,
 
@@ -54,13 +57,8 @@ module sbpu (
     localparam int BHT_ENTRIES = 32;
     localparam int BHT_INDEX_WIDTH = 5;
     localparam bit ENABLE_LOOP_PRED = 1'b1;
-`ifdef ALKAID_ENABLE_C
-    localparam int LOOP_ENTRIES = 4;
-    localparam int LOOP_INDEX_WIDTH = 2;
-`else
-    localparam int LOOP_ENTRIES = 8;
-    localparam int LOOP_INDEX_WIDTH = 3;
-`endif
+    localparam int LOOP_ENTRIES = 8 - (4 * ENABLE_C);
+    localparam int LOOP_INDEX_WIDTH = 3 - ENABLE_C;
     localparam int LOOP_TAG_WIDTH = 10;
     localparam int LOOP_COUNT_WIDTH = 5;
     localparam bit ENABLE_CORR_PRED = 1'b1;
@@ -69,17 +67,10 @@ module sbpu (
     localparam int CORR_HISTORY_BITS = 2;
     localparam int CORR_PHT_ENTRIES = 128;
     localparam int CORR_PHT_INDEX_WIDTH = 7;
-`ifdef ALKAID_ENABLE_C
-    localparam int JALR_ENTRIES = 4;
-    localparam int JALR_INDEX_WIDTH = 2;
+    localparam int JALR_ENTRIES = 8 - (4 * ENABLE_C);
+    localparam int JALR_INDEX_WIDTH = 3 - ENABLE_C;
     localparam int JALR_TAG_WIDTH = `INST_ADDR_WIDTH - 2 - JALR_INDEX_WIDTH;
     localparam int JALR_TARGET_WIDTH = `INST_ADDR_WIDTH;
-`else
-    localparam int JALR_ENTRIES = 8;
-    localparam int JALR_INDEX_WIDTH = 3;
-    localparam int JALR_TAG_WIDTH = `INST_ADDR_WIDTH - 2 - JALR_INDEX_WIDTH;
-    localparam int JALR_TARGET_WIDTH = `INST_ADDR_WIDTH;
-`endif
     localparam int RAS_DEPTH = 2;
     localparam int RAS_INDEX_WIDTH = 1;
     localparam int RAS_PTR_WIDTH = 2;
@@ -183,8 +174,14 @@ module sbpu (
         ((rs1 == 5'd1) || (rs1 == 5'd5)) &&
         (inst_i_type_imm == {`INST_ADDR_WIDTH{1'b0}});
 
-`ifdef ALKAID_ENABLE_C
-    wire use_c_decode = inst_len_2_i;
+    wire use_c_decode;
+    generate
+        if (ENABLE_C) begin : gen_c_decode_enable
+            assign use_c_decode = inst_len_2_i;
+        end else begin : gen_no_c_decode_enable
+            assign use_c_decode = 1'b0;
+        end
+    endgenerate
     wire [1:0] c_op = inst_i[1:0];
     wire [2:0] c_funct3 = inst_i[15:13];
     wire [4:0] c_rs1 = inst_i[11:7];
@@ -197,9 +194,9 @@ module sbpu (
     wire c_inst_jal =
         c_op_01 &&
         ((c_funct3 == 3'b101) ||
-         ((c_funct3 == 3'b001) && !`IS_RV64));
+         ((c_funct3 == 3'b001) && !ENABLE_RV64));
     wire c_inst_jal_call =
-        c_op_01 && (c_funct3 == 3'b001) && !`IS_RV64;
+        c_op_01 && (c_funct3 == 3'b001) && !ENABLE_RV64;
     wire c_inst_jalr =
         c_op_10 && (c_funct3 == 3'b100) &&
         (c_rs2 == 5'd0) && (c_rs1 != 5'd0);
@@ -215,21 +212,27 @@ module sbpu (
     wire [`INST_ADDR_WIDTH-1:0] c_inst_j_type_imm =
         {{(`INST_ADDR_WIDTH-21){c_j_imm[20]}}, c_j_imm};
 
-    wire inst_type_branch =
-        use_c_decode ? c_inst_type_branch : rv_inst_type_branch;
-    wire inst_jal = use_c_decode ? c_inst_jal : rv_inst_jal;
-    wire inst_jalr = use_c_decode ? c_inst_jalr : rv_inst_jalr;
-    wire inst_jal_call =
-        use_c_decode ? c_inst_jal_call : rv_inst_jal_call;
-    wire inst_jalr_ret =
-        use_c_decode ? c_inst_jalr_ret : rv_inst_jalr_ret;
-`else
-    wire inst_type_branch = rv_inst_type_branch;
-    wire inst_jal = rv_inst_jal;
-    wire inst_jalr = rv_inst_jalr;
-    wire inst_jal_call = rv_inst_jal_call;
-    wire inst_jalr_ret = rv_inst_jalr_ret;
-`endif
+    wire inst_type_branch;
+    wire inst_jal;
+    wire inst_jalr;
+    wire inst_jal_call;
+    wire inst_jalr_ret;
+
+    generate
+        if (ENABLE_C) begin : gen_c_inst_class
+            assign inst_type_branch = use_c_decode ? c_inst_type_branch : rv_inst_type_branch;
+            assign inst_jal = use_c_decode ? c_inst_jal : rv_inst_jal;
+            assign inst_jalr = use_c_decode ? c_inst_jalr : rv_inst_jalr;
+            assign inst_jal_call = use_c_decode ? c_inst_jal_call : rv_inst_jal_call;
+            assign inst_jalr_ret = use_c_decode ? c_inst_jalr_ret : rv_inst_jalr_ret;
+        end else begin : gen_rv_inst_class
+            assign inst_type_branch = rv_inst_type_branch;
+            assign inst_jal = rv_inst_jal;
+            assign inst_jalr = rv_inst_jalr;
+            assign inst_jal_call = rv_inst_jal_call;
+            assign inst_jalr_ret = rv_inst_jalr_ret;
+        end
+    endgenerate
     wire ras_nonempty = |ras_sp;
     wire ras_full = ras_sp[1];
     wire [RAS_INDEX_WIDTH-1:0] ras_top_index = ras_sp[1] ? 1'b1 : 1'b0;
@@ -251,27 +254,28 @@ module sbpu (
     wire [`INST_ADDR_WIDTH-1:0] rv_inst_j_type_imm = {
         {(`INST_ADDR_WIDTH-20){inst_i[31]}}, inst_i[19:12], inst_i[20], inst_i[30:21], 1'b0
     };
-`ifdef ALKAID_ENABLE_C
-    wire inst_b_type_backward =
-        use_c_decode ? c_b_imm[12] : rv_inst_b_type_imm[`INST_ADDR_WIDTH-1];
-    wire [`INST_ADDR_WIDTH-1:0] inst_j_type_imm =
-        use_c_decode ? c_inst_j_type_imm : rv_inst_j_type_imm;
-`else
-    wire [`INST_ADDR_WIDTH-1:0] inst_b_type_imm = rv_inst_b_type_imm;
-    wire [`INST_ADDR_WIDTH-1:0] inst_j_type_imm = rv_inst_j_type_imm;
-    wire inst_b_type_backward = inst_b_type_imm[`INST_ADDR_WIDTH-1];
-`endif
+    wire inst_b_type_backward;
+    wire [`INST_ADDR_WIDTH-1:0] inst_j_type_imm;
 
     wire [2:0] branch_funct3 = inst_i[14:12];
     wire rv_branch_forward_likely =
         !rv_inst_b_type_imm[`INST_ADDR_WIDTH-1] &&
         ((branch_funct3 == 3'b001) || (branch_funct3 == 3'b111));
-`ifdef ALKAID_ENABLE_C
-    wire branch_forward_likely =
-        !use_c_decode && rv_branch_forward_likely;
-`else
-    wire branch_forward_likely = rv_branch_forward_likely;
-`endif
+    wire branch_forward_likely;
+
+    generate
+        if (ENABLE_C) begin : gen_c_branch_imm_select
+            assign inst_b_type_backward =
+                use_c_decode ? c_b_imm[12] : rv_inst_b_type_imm[`INST_ADDR_WIDTH-1];
+            assign inst_j_type_imm =
+                use_c_decode ? c_inst_j_type_imm : rv_inst_j_type_imm;
+            assign branch_forward_likely = !use_c_decode && rv_branch_forward_likely;
+        end else begin : gen_rv_branch_imm_select
+            assign inst_b_type_backward = rv_inst_b_type_imm[`INST_ADDR_WIDTH-1];
+            assign inst_j_type_imm = rv_inst_j_type_imm;
+            assign branch_forward_likely = rv_branch_forward_likely;
+        end
+    endgenerate
     wire static_pred_branch =
         inst_b_type_backward || branch_forward_likely;
     wire [1:0] pred_state = bht_ctr[pred_index];
@@ -322,12 +326,16 @@ module sbpu (
         loop_iter_sat ? {LOOP_COUNT_WIDTH{1'b1}} :
                         (loop_iter[loop_update_index] +
                          {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
-`ifdef ALKAID_ENABLE_C
-    wire [`INST_ADDR_WIDTH-1:0] link_pc =
-        pc_i + (inst_len_2_i ? `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4);
-`else
-    wire [`INST_ADDR_WIDTH-1:0] link_pc = pc_i + `INST_ADDR_WIDTH'd4;
-`endif
+    wire [`INST_ADDR_WIDTH-1:0] link_pc_step;
+    generate
+        if (ENABLE_C) begin : gen_c_link_step
+            assign link_pc_step = inst_len_2_i ? `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4;
+        end else begin : gen_rv_link_step
+            assign link_pc_step = `INST_ADDR_WIDTH'd4;
+        end
+    endgenerate
+
+    wire [`INST_ADDR_WIDTH-1:0] link_pc = pc_i + link_pc_step;
 
     always @(posedge clk) begin
         if (rst_n && inst_valid_i && !any_stall_i) begin
@@ -411,19 +419,27 @@ module sbpu (
         end
     end
 
-`ifdef ALKAID_ENABLE_C
     localparam int BRANCH_PAGE_LOW_WIDTH = 13;
-    wire [BRANCH_PAGE_LOW_WIDTH-1:0] branch_imm_low =
-        use_c_decode ? c_b_imm[BRANCH_PAGE_LOW_WIDTH-1:0] :
-        rv_inst_b_type_imm[BRANCH_PAGE_LOW_WIDTH-1:0];
+    wire [BRANCH_PAGE_LOW_WIDTH-1:0] branch_imm_low;
     wire [BRANCH_PAGE_LOW_WIDTH-1:0] branch_target_low =
         pc_i[BRANCH_PAGE_LOW_WIDTH-1:0] +
         branch_imm_low;
-    wire [`INST_ADDR_WIDTH-1:0] branch_target_addr =
-        {pc_i[`INST_ADDR_WIDTH-1:BRANCH_PAGE_LOW_WIDTH], branch_target_low};
-`else
-    wire [`INST_ADDR_WIDTH-1:0] branch_target_addr = pc_i + inst_b_type_imm;
-`endif
+    wire [`INST_ADDR_WIDTH-1:0] branch_target_addr;
+
+    generate
+        if (ENABLE_C) begin : gen_c_branch_target
+            assign branch_imm_low =
+                use_c_decode ? c_b_imm[BRANCH_PAGE_LOW_WIDTH-1:0] :
+                rv_inst_b_type_imm[BRANCH_PAGE_LOW_WIDTH-1:0];
+            assign branch_target_addr =
+                use_c_decode ?
+                    {pc_i[`INST_ADDR_WIDTH-1:BRANCH_PAGE_LOW_WIDTH], branch_target_low} :
+                    (pc_i + rv_inst_b_type_imm);
+        end else begin : gen_rv_branch_target
+            assign branch_imm_low = rv_inst_b_type_imm[BRANCH_PAGE_LOW_WIDTH-1:0];
+            assign branch_target_addr = pc_i + rv_inst_b_type_imm;
+        end
+    endgenerate
     wire [`INST_ADDR_WIDTH-1:0] jal_target_addr = pc_i + inst_j_type_imm;
 
     // 内部信号

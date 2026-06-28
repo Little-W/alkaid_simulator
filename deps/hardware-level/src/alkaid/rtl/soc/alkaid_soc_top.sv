@@ -25,7 +25,15 @@
 `include "defines.svh"
 
 // alkaid soc顶层模块
-module alioth_soc_top (
+module alioth_soc_top #(
+    parameter bit ENABLE_RV64            = `IS_RV64,
+    parameter bit ENABLE_ZBA             = `HAS_ZBA,
+    parameter bit ENABLE_ZBB             = `HAS_ZBB,
+    parameter bit ENABLE_ZBS             = `HAS_ZBS,
+    parameter bit ENABLE_C               = `HAS_C,
+    parameter bit ENABLE_A               = `HAS_A,
+    parameter bit ENABLE_MISALIGNED_DATA = `HAS_MISALIGNED_DATA
+) (
     input wire clk,
     input wire rst_n,
 
@@ -255,7 +263,15 @@ module alioth_soc_top (
     wire                        clint_ext_int_req;
 
     // alkaid处理器核模块例化
-    core_top u_core (
+    core_top #(
+        .ENABLE_RV64           (ENABLE_RV64),
+        .ENABLE_ZBA            (ENABLE_ZBA),
+        .ENABLE_ZBB            (ENABLE_ZBB),
+        .ENABLE_ZBS            (ENABLE_ZBS),
+        .ENABLE_C              (ENABLE_C),
+        .ENABLE_A              (ENABLE_A),
+        .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA)
+    ) u_core (
         .clk        (clk),
         .rst_n      (rst_n),
         .irq_sources(irq_vec[7:0]), // 中断向量输入

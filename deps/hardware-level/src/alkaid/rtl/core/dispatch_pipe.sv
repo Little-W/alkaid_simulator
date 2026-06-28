@@ -25,7 +25,11 @@
 `include "defines.svh"
 
 // 将dispatch分发结果向执行模块传递的流水线寄存器
-module dispatch_pipe (
+module dispatch_pipe #(
+    parameter bit ENABLE_RV64 = 1'b0,
+    parameter bit ENABLE_C    = 1'b0,
+    parameter bit ENABLE_A    = 1'b0
+) (
     input wire                     clk,
     input wire                     rst_n,
     input wire [`CU_BUS_WIDTH-1:0] stall_flag_i, // 流水线暂停标志
@@ -237,9 +241,6 @@ module dispatch_pipe (
     localparam int BYPASS_CTRL_WIDTH = (`BYPASS_SRC_WIDTH * 2) + 3;
     typedef struct packed {
         logic [`INST_ADDR_WIDTH-1:0] inst_addr;
-`ifdef ALKAID_ENABLE_C
-        logic                        inst_len_2;
-`endif
         logic [`COMMIT_ID_WIDTH-1:0] commit_id;
         logic                        reg_we;
         logic [`REG_ADDR_WIDTH-1:0]  reg_waddr;
@@ -260,20 +261,9 @@ module dispatch_pipe (
         logic [`ALU_OP_WIDTH-1:0]    alu_op_info;
         logic [7:0]                  bjp_ctrl;
         logic [3:0]                  mul_ctrl;
-`ifdef ALKAID_RV64
         logic [4:0]                  div_ctrl;
-`else
-        logic [3:0]                  div_ctrl;
-`endif
         logic [2:0]                  csr_ctrl;
         logic [12:0]                 mem_ctrl;
-`ifdef ALKAID_ENABLE_A
-`ifdef ALKAID_RV64
-        logic [`AMO_OP_WIDTH+1:0]    amo_ctrl;
-`else
-        logic [`AMO_OP_WIDTH:0]      amo_ctrl;
-`endif
-`endif
         logic [BYPASS_CTRL_WIDTH-1:0] bypass_ctrl;
     } pipe_payload_t;
 
@@ -291,12 +281,65 @@ module dispatch_pipe (
     logic [5:0] sys_ctrl_q;
 
     wire ctrl_clear = flush_en || !inst_valid_i;
+    wire div_op_word_pipe_i;
+
+    generate
+        if (ENABLE_RV64) begin : gen_rv64_div_ctrl
+            assign div_op_word_pipe_i = div_op_word_i;
+        end else begin : gen_no_rv64_div_ctrl
+            assign div_op_word_pipe_i = 1'b0;
+        end
+    endgenerate
+
+    generate
+        if (ENABLE_C) begin : gen_c_inst_len
+            logic inst_len_2_q;
+
+            always_ff @(posedge clk) begin
+                if (reg_update_en) begin
+                    inst_len_2_q <= #1 inst_len_2_i;
+                end
+            end
+
+            assign inst_len_2_o = inst_len_2_q;
+        end else begin : gen_no_c_inst_len
+            assign inst_len_2_o = 1'b0;
+        end
+    endgenerate
+
+    generate
+        if (ENABLE_A) begin : gen_a_amo_ctrl
+            logic [`AMO_OP_WIDTH+1:0] amo_ctrl_q;
+            wire [`AMO_OP_WIDTH+1:0] amo_ctrl_d;
+
+            if (ENABLE_RV64) begin : gen_rv64_amo_ctrl
+                assign amo_ctrl_d = {mem_op_amo_i, mem_amo_op_i, mem_op_amo_d_i};
+            end else begin : gen_rv32_amo_ctrl
+                assign amo_ctrl_d = {mem_op_amo_i, mem_amo_op_i, 1'b0};
+            end
+
+            always_ff @(posedge clk) begin
+                if (reg_update_en) begin
+                    amo_ctrl_q <= amo_ctrl_d;
+                end
+            end
+
+            assign mem_op_amo_o = amo_ctrl_q[`AMO_OP_WIDTH+1];
+            assign mem_amo_op_o = amo_ctrl_q[`AMO_OP_WIDTH:1];
+            if (ENABLE_RV64) begin : gen_rv64_amo_out
+                assign mem_op_amo_d_o = amo_ctrl_q[0];
+            end else begin : gen_rv32_amo_out
+                assign mem_op_amo_d_o = 1'b0;
+            end
+        end else begin : gen_no_a_amo_ctrl
+            assign mem_op_amo_o = 1'b0;
+            assign mem_amo_op_o = `AMO_OP_NONE;
+            assign mem_op_amo_d_o = 1'b0;
+        end
+    endgenerate
 
     always_comb begin
         payload_d.inst_addr = inst_addr_i;
-`ifdef ALKAID_ENABLE_C
-        payload_d.inst_len_2 = inst_len_2_i;
-`endif
         payload_d.commit_id = commit_id_i;
         payload_d.reg_we = reg_we_i;
         payload_d.reg_waddr = reg_waddr_i;
@@ -321,27 +364,15 @@ module dispatch_pipe (
                               bjp_op_bgeu_i, bjp_op_jalr_i};
         payload_d.mul_ctrl = {mul_op_mul_i, mul_op_mulh_i,
                               mul_op_mulhsu_i, mul_op_mulhu_i};
-`ifdef ALKAID_RV64
         payload_d.div_ctrl = {div_op_div_i, div_op_divu_i,
                               div_op_rem_i, div_op_remu_i,
-                              div_op_word_i};
-`else
-        payload_d.div_ctrl = {div_op_div_i, div_op_divu_i,
-                              div_op_rem_i, div_op_remu_i};
-`endif
+                              div_op_word_pipe_i};
         payload_d.csr_ctrl = {csr_csrrw_i, csr_csrrs_i, csr_csrrc_i};
         payload_d.mem_ctrl = {mem_op_lb_i, mem_op_lh_i, mem_op_lw_i,
                               mem_op_lbu_i, mem_op_lhu_i, mem_op_lwu_i,
                               mem_op_ld_i, mem_op_load_i, mem_op_store_i,
                               mem_op_sb_i, mem_op_sh_i, mem_op_sw_i,
                               mem_op_sd_i};
-`ifdef ALKAID_ENABLE_A
-`ifdef ALKAID_RV64
-        payload_d.amo_ctrl = {mem_op_amo_i, mem_amo_op_i, mem_op_amo_d_i};
-`else
-        payload_d.amo_ctrl = {mem_op_amo_i, mem_amo_op_i};
-`endif
-`endif
         payload_d.bypass_ctrl = {alu_result_bank_i, bypass_bank_op2_i,
                                  bypass_bank_op1_i, bypass_src_op2_i,
                                  bypass_src_op1_i};
@@ -380,11 +411,6 @@ module dispatch_pipe (
     end
 
     assign inst_addr_o = payload_q.inst_addr;
-`ifdef ALKAID_ENABLE_C
-    assign inst_len_2_o = payload_q.inst_len_2;
-`else
-    assign inst_len_2_o = 1'b0;
-`endif
     assign commit_id_o = payload_q.commit_id;
     assign reg_we_o = payload_q.reg_we;
     assign reg_waddr_o = payload_q.reg_waddr;
@@ -426,31 +452,13 @@ module dispatch_pipe (
             bjp_op_jalr_o} = payload_q.bjp_ctrl;
     assign {mul_op_mul_o, mul_op_mulh_o, mul_op_mulhsu_o,
             mul_op_mulhu_o} = payload_q.mul_ctrl;
-`ifdef ALKAID_RV64
     assign {div_op_div_o, div_op_divu_o, div_op_rem_o,
             div_op_remu_o, div_op_word_o} = payload_q.div_ctrl;
-`else
-    assign {div_op_div_o, div_op_divu_o, div_op_rem_o,
-            div_op_remu_o} = payload_q.div_ctrl;
-    assign div_op_word_o = 1'b0;
-`endif
     assign {csr_csrrw_o, csr_csrrs_o, csr_csrrc_o} = payload_q.csr_ctrl;
     assign {mem_op_lb_o, mem_op_lh_o, mem_op_lw_o, mem_op_lbu_o,
             mem_op_lhu_o, mem_op_lwu_o, mem_op_ld_o, mem_op_load_o,
             mem_op_store_o, mem_op_sb_o, mem_op_sh_o, mem_op_sw_o,
             mem_op_sd_o} = payload_q.mem_ctrl;
-`ifdef ALKAID_ENABLE_A
-`ifdef ALKAID_RV64
-    assign {mem_op_amo_o, mem_amo_op_o, mem_op_amo_d_o} = payload_q.amo_ctrl;
-`else
-    assign {mem_op_amo_o, mem_amo_op_o} = payload_q.amo_ctrl;
-    assign mem_op_amo_d_o = 1'b0;
-`endif
-`else
-    assign mem_op_amo_o = 1'b0;
-    assign mem_amo_op_o = `AMO_OP_NONE;
-    assign mem_op_amo_d_o = 1'b0;
-`endif
     assign {sys_op_nop_o, sys_op_mret_o, sys_op_ecall_o, sys_op_ebreak_o,
             sys_op_fence_o, sys_op_dret_o} = sys_ctrl_q;
 

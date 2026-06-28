@@ -25,7 +25,9 @@
 `include "defines.svh"
 
 
-module exu_bru (
+module exu_bru #(
+    parameter bit ENABLE_C = 1'b0
+) (
     input wire rst_n,
     input wire req_bjp_i,
     input wire bjp_op_jal_i,     // JAL指令标志
@@ -97,29 +99,41 @@ module exu_bru (
         bjp_op_beq_i | bjp_op_bne_i | bjp_op_blt_i |
         bjp_op_bltu_i | bjp_op_bge_i | bjp_op_bgeu_i
     );
-`ifdef ALKAID_ENABLE_C
-    wire pred_branch_target_miss =
-        is_pred_branch_i && cond_branch_req && branch_cond &&
-        (bjp_adder_result_i != pred_target_i);
-`else
-    wire pred_branch_target_miss = 1'b0;
-`endif
+    wire pred_branch_target_miss;
+
+    generate
+        if (ENABLE_C) begin : gen_c_branch_target_check
+            assign pred_branch_target_miss =
+                is_pred_branch_i && cond_branch_req && branch_cond &&
+                (bjp_adder_result_i != pred_target_i);
+        end else begin : gen_no_c_branch_target_check
+            assign pred_branch_target_miss = 1'b0;
+        end
+    endgenerate
 
     wire [`INST_ADDR_WIDTH-1:0] jalr_target_sum =
         bru_op1[`INST_ADDR_WIDTH-1:0] + dec_imm_i[`INST_ADDR_WIDTH-1:0];
-`ifdef ALKAID_ENABLE_C
-    wire [`INST_ADDR_WIDTH-1:0] inst_step =
-        inst_len_2_i ? `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4;
+    wire [`INST_ADDR_WIDTH-1:0] inst_step;
+    wire [`INST_ADDR_WIDTH-1:0] bjp_next_next_pc;
+
+    generate
+        if (ENABLE_C) begin : gen_c_pc_step
+            assign inst_step = inst_len_2_i ? `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4;
+        end else begin : gen_no_c_pc_step
+            assign inst_step = `INST_ADDR_WIDTH'd4;
+        end
+    endgenerate
+
     wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc =
         bp_update_pc_i + inst_step;
-    wire [`INST_ADDR_WIDTH-1:0] bjp_next_next_pc =
-        bjp_next_pc + `INST_ADDR_WIDTH'd4;
-`else
-    wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc =
-        bp_update_pc_i + `INST_ADDR_WIDTH'd4;
-    wire [`INST_ADDR_WIDTH-1:0] bjp_next_next_pc =
-        bp_update_pc_i + `INST_ADDR_WIDTH'd8;
-`endif
+
+    generate
+        if (ENABLE_C) begin : gen_c_rollback_next_pc
+            assign bjp_next_next_pc = bjp_next_pc + `INST_ADDR_WIDTH'd4;
+        end else begin : gen_no_c_rollback_next_pc
+            assign bjp_next_next_pc = bp_update_pc_i + `INST_ADDR_WIDTH'd8;
+        end
+    endgenerate
 
     // JALR目标地址需要清除最低位
     assign jalr_target_addr = (jalr_target_sum & ~`INST_ADDR_WIDTH'h1);
@@ -154,13 +168,18 @@ module exu_bru (
 
     // 非对齐跳转是异常，预测分支实际跳转时也必须上报。
     wire branch_target_active = branch_cond & ~bjp_op_jalr_i;
-`ifdef ALKAID_ENABLE_C
-    wire jal_target_misaligned = bjp_adder_result_i[0];
-    wire jalr_target_misaligned = jalr_target_addr[0];
-`else
-    wire jal_target_misaligned = bjp_adder_result_i[1];
-    wire jalr_target_misaligned = jalr_target_addr[1];
-`endif
+    wire jal_target_misaligned;
+    wire jalr_target_misaligned;
+
+    generate
+        if (ENABLE_C) begin : gen_c_target_alignment
+            assign jal_target_misaligned = bjp_adder_result_i[0];
+            assign jalr_target_misaligned = jalr_target_addr[0];
+        end else begin : gen_no_c_target_alignment
+            assign jal_target_misaligned = bjp_adder_result_i[1];
+            assign jalr_target_misaligned = jalr_target_addr[1];
+        end
+    endgenerate
     assign misaligned_fetch_o =
         req_bjp_i &&
         ((bjp_op_jal_i && jal_target_misaligned) ||

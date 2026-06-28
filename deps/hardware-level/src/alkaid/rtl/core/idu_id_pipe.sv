@@ -25,7 +25,9 @@
 `include "defines.svh"
 
 // 将译码结果向执行模块传递
-module idu_id_pipe (
+module idu_id_pipe #(
+    parameter bit ENABLE_C = 1'b0
+) (
 
     input wire clk,
     input wire rst_n,
@@ -86,18 +88,20 @@ module idu_id_pipe (
     );
     assign inst_addr_o = inst_addr;
 
-`ifdef ALKAID_ENABLE_C
-    wire inst_len_2;
-    gnrl_dffl #(1) inst_len_2_ff (
-        clk,
-        payload_update_en,
-        inst_len_2_i,
-        inst_len_2
-    );
-    assign inst_len_2_o = inst_len_2;
-`else
-    assign inst_len_2_o = 1'b0;
-`endif
+    generate
+        if (ENABLE_C) begin : gen_c_inst_len_2
+            wire inst_len_2;
+            gnrl_dffl #(1) inst_len_2_ff (
+                clk,
+                payload_update_en,
+                inst_len_2_i,
+                inst_len_2
+            );
+            assign inst_len_2_o = inst_len_2;
+        end else begin : gen_no_c_inst_len_2
+            assign inst_len_2_o = 1'b0;
+        end
+    endgenerate
 
     wire reg_we_dnxt = flush_en ? `WriteDisable : reg_we_i;
     wire reg_we;

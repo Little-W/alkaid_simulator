@@ -34,7 +34,10 @@ module exu_lsu #(
     parameter C_M_AXI_ARUSER_WIDTH = 1,
     parameter C_M_AXI_WUSER_WIDTH  = 1,
     parameter C_M_AXI_RUSER_WIDTH  = 1,
-    parameter C_M_AXI_BUSER_WIDTH  = 1
+    parameter C_M_AXI_BUSER_WIDTH  = 1,
+    parameter bit ENABLE_RV64            = 1'b0,
+    parameter bit ENABLE_A               = 1'b0,
+    parameter bit ENABLE_MISALIGNED_DATA = 1'b0
 ) (
     input wire clk,   // 时钟输入
     input wire rst_n,
@@ -129,58 +132,66 @@ module exu_lsu #(
 
     wire [BUS_BYTE_IDX_WIDTH-1:0] mem_addr_index;
     wire       valid_op;  // 有效操作信号（无中断且有内存请求）
+    wire       rv64_mem_op_lwu;
+    wire       rv64_mem_op_ld;
+    wire       rv64_mem_op_sd;
+    wire [`REG_DATA_WIDTH-1:0] normal_store_data_bus;
+    wire [`REG_DATA_WIDTH-1:0] lwu_data_selected;
+    wire [`REG_DATA_WIDTH-1:0] ld_data_selected;
+
+    generate
+        if (ENABLE_RV64) begin : gen_rv64_mem_ops
+            assign rv64_mem_op_lwu = mem_op_lwu_i;
+            assign rv64_mem_op_ld = mem_op_ld_i;
+            assign rv64_mem_op_sd = mem_op_sd_i;
+        end else begin : gen_rv32_mem_ops
+            assign rv64_mem_op_lwu = 1'b0;
+            assign rv64_mem_op_ld = 1'b0;
+            assign rv64_mem_op_sd = 1'b0;
+        end
+    endgenerate
+
     wire [2:0] mem_load_type_i =
         mem_op_lb_i ? LOAD_TYPE_LB :
         mem_op_lh_i ? LOAD_TYPE_LH :
         mem_op_lbu_i ? LOAD_TYPE_LBU :
         mem_op_lhu_i ? LOAD_TYPE_LHU :
-        (`IS_RV64 && mem_op_lwu_i) ? LOAD_TYPE_LWU :
-        (`IS_RV64 && mem_op_ld_i) ? LOAD_TYPE_LD :
+        rv64_mem_op_lwu ? LOAD_TYPE_LWU :
+        rv64_mem_op_ld ? LOAD_TYPE_LD :
         LOAD_TYPE_LW;
     wire [1:0] mem_store_size_i =
-        (`IS_RV64 && mem_op_sd_i) ? MEM_SIZE_DWORD :
+        rv64_mem_op_sd ? MEM_SIZE_DWORD :
         mem_op_sw_i ? MEM_SIZE_WORD :
         mem_op_sh_i ? MEM_SIZE_HALF :
         MEM_SIZE_BYTE;
-`ifdef ALKAID_ENABLE_A
-	    wire atomic_req = req_mem_i && mem_op_amo_i;
-`else
-	    wire atomic_req = 1'b0;
-`endif
+    wire atomic_req;
+    generate
+        if (ENABLE_A) begin : gen_a_req_gate
+            assign atomic_req = req_mem_i && mem_op_amo_i;
+        end else begin : gen_no_a_req_gate
+            assign atomic_req = 1'b0;
+        end
+    endgenerate
 	    wire normal_req_mem = req_mem_i && !atomic_req;
 
     // 添加之前隐式声明的信号
     wire       read_req_valid;
     wire       write_req_valid;
 
-`ifdef ALKAID_ENABLE_MISALIGNED_DATA
-    reg                            split_second_valid;
-    reg                            split_second_is_store;
-    reg [2:0]                      split_second_load_type;
-    reg [1:0]                      split_second_store_size;
-    reg [`REG_ADDR_WIDTH-1:0]      split_second_rd_addr;
-    reg [C_M_AXI_ADDR_WIDTH-1:0]   split_second_mem_addr;
-    reg [`REG_DATA_WIDTH-1:0]      split_second_mem_wdata;
-    reg [C_M_AXI_DATA_WIDTH/8-1:0] split_second_mem_wmask;
-    reg [`COMMIT_ID_WIDTH-1:0]     split_second_commit_id;
-    reg [1:0]                      split_second_orig_index;
+    wire                           split_second_valid;
+    wire                           split_second_is_store;
+    wire [2:0]                     split_second_load_type;
+    wire [1:0]                     split_second_store_size;
+    wire [`REG_ADDR_WIDTH-1:0]     split_second_rd_addr;
+    wire [C_M_AXI_ADDR_WIDTH-1:0]  split_second_mem_addr;
+    wire [`REG_DATA_WIDTH-1:0]     split_second_mem_wdata;
+    wire [C_M_AXI_DATA_WIDTH/8-1:0] split_second_mem_wmask;
+    wire [`COMMIT_ID_WIDTH-1:0]    split_second_commit_id;
+    wire [1:0]                     split_second_orig_index;
 
-	    reg                            split_read_hold_valid;
-	    reg [31:0]                     split_read_hold_data;
-	    reg [1:0]                      split_read_hold_index;
-	`else
-	    wire                           split_second_valid = 1'b0;
-	    wire                           split_second_is_store = 1'b0;
-    wire [2:0]                     split_second_load_type = LOAD_TYPE_LW;
-    wire [1:0]                     split_second_store_size = MEM_SIZE_BYTE;
-    wire [`REG_ADDR_WIDTH-1:0]     split_second_rd_addr = {`REG_ADDR_WIDTH{1'b0}};
-    wire [C_M_AXI_ADDR_WIDTH-1:0]  split_second_mem_addr = {C_M_AXI_ADDR_WIDTH{1'b0}};
-    wire [`REG_DATA_WIDTH-1:0]     split_second_mem_wdata = {`REG_DATA_WIDTH{1'b0}};
-    wire [C_M_AXI_DATA_WIDTH/8-1:0] split_second_mem_wmask =
-        {(C_M_AXI_DATA_WIDTH/8){1'b0}};
-    wire [`COMMIT_ID_WIDTH-1:0]    split_second_commit_id = {`COMMIT_ID_WIDTH{1'b0}};
-    wire [1:0]                     split_second_orig_index = 2'b00;
-`endif
+	    wire                           split_read_hold_valid;
+	    wire [31:0]                    split_read_hold_data;
+	    wire [1:0]                     split_read_hold_index;
 
     // 输入请求FIFO相关参数和信号
     localparam INPUT_FIFO_DEPTH = 2;
@@ -227,11 +238,14 @@ module exu_lsu #(
     assign input_fifo_rd_allow = !input_fifo_empty;
 
     // 输入源选择 - 如果FIFO非空则使用FIFO输出，否则使用直接输入
-`ifdef ALKAID_ENABLE_MISALIGNED_DATA
-    wire effective_from_split_second = split_second_valid;
-`else
-    wire effective_from_split_second = 1'b0;
-`endif
+    wire effective_from_split_second;
+    generate
+        if (ENABLE_MISALIGNED_DATA) begin : gen_misaligned_split_second_gate
+            assign effective_from_split_second = split_second_valid;
+        end else begin : gen_no_misaligned_split_second_gate
+            assign effective_from_split_second = 1'b0;
+        end
+    endgenerate
 
     wire effective_req_mem_i =
         effective_from_split_second ? 1'b1 :
@@ -345,14 +359,9 @@ module exu_lsu #(
     reg [BUS_BYTE_IDX_WIDTH-1:0] read_fifo1_mem_addr_index;
     reg [`COMMIT_ID_WIDTH-1:0] read_fifo0_commit_id;
     reg [`COMMIT_ID_WIDTH-1:0] read_fifo1_commit_id;
-`ifdef ALKAID_ENABLE_MISALIGNED_DATA
-    reg read_fifo0_split_first;
-    reg read_fifo1_split_first;
-    reg read_fifo0_split_second;
-    reg read_fifo1_split_second;
-    reg [1:0] read_fifo0_split_index;
-    reg [1:0] read_fifo1_split_index;
-`endif
+    wire curr_split_first;
+    wire curr_split_second;
+    wire [1:0] curr_split_index;
 
     reg [`REG_DATA_WIDTH-1:0] write_fifo0_data;
     reg [`REG_DATA_WIDTH-1:0] write_fifo1_data;
@@ -376,10 +385,12 @@ module exu_lsu #(
 	    wire write_resp_pending = |write_resp_count;
 	    wire write_resp_full =
 	        (write_resp_count == WRITE_RESP_DEPTH[WRITE_RESP_CNT_WIDTH-1:0]);
-	    wire write_addr_fire;
-	    wire write_resp_fire;
-	    wire write_addr_allow;
-	    wire read_after_write_clear;
+    wire write_addr_fire;
+    wire write_resp_fire;
+    wire write_addr_allow;
+    wire read_after_write_clear;
+    wire normal_read_response;
+    wire queued_read_response;
     wire atomic_stall;
     wire atomic_busy;
 
@@ -395,145 +406,255 @@ module exu_lsu #(
     assign write_fifo_wr_allow = !write_fifo_full;
     assign write_fifo_rd_allow = !write_fifo_empty;
 
-`ifdef ALKAID_ENABLE_MISALIGNED_DATA
-    function automatic [31:0] assemble_split_word32(
-        input [1:0] idx,
-        input [31:0] first_word,
-        input [31:0] second_word
-    );
-        begin
-            unique case (idx)
-                2'd1: assemble_split_word32 = {second_word[7:0], first_word[31:8]};
-                2'd2: assemble_split_word32 = {second_word[15:0], first_word[31:16]};
-                2'd3: assemble_split_word32 = {second_word[23:0], first_word[31:24]};
-                default: assemble_split_word32 = first_word;
-            endcase
-        end
-    endfunction
+    // 从FIFO中获取当前处理的请求信息 - 使用effective信号
+    wire [BUS_BYTE_IDX_WIDTH-1:0] curr_mem_addr_index =
+        read_fifo_rd_ptr ? read_fifo1_mem_addr_index : read_fifo0_mem_addr_index;
+    wire [2:0] curr_load_type =
+        read_fifo_rd_ptr ? read_fifo1_load_type : read_fifo0_load_type;
+    wire [`REG_ADDR_WIDTH-1:0] curr_rd_addr =
+        read_fifo_rd_ptr ? read_fifo1_rd_addr : read_fifo0_rd_addr;
+    wire [`COMMIT_ID_WIDTH-1:0] curr_commit_id =
+        read_fifo_rd_ptr ? read_fifo1_commit_id : read_fifo0_commit_id;
 
-    function automatic [`REG_DATA_WIDTH-1:0] align_store_rv32(
-        input [`REG_DATA_WIDTH-1:0] data_i,
-        input [1:0] idx_i
-    );
-        begin
-            unique case (idx_i)
-                2'd1: align_store_rv32 = data_i << 5'd8;
-                2'd2: align_store_rv32 = data_i << 5'd16;
-                2'd3: align_store_rv32 = data_i << 5'd24;
-                default: align_store_rv32 = data_i;
-            endcase
-        end
-    endfunction
+    wire split_req;
+    wire [`REG_DATA_WIDTH-1:0] effective_mem_wdata_bus;
+    wire [C_M_AXI_DATA_WIDTH/8-1:0] effective_mem_wmask_bus;
+    wire [`REG_DATA_WIDTH-1:0] split_store_second_data;
+    wire [C_M_AXI_DATA_WIDTH/8-1:0] split_second_wstrb_full;
+    wire [C_M_AXI_ADDR_WIDTH-1:0] split_next_addr;
+    wire read_issue_split_first;
+    wire read_issue_split_second;
+    wire [1:0] read_issue_split_index;
+    wire [`REG_DATA_WIDTH-1:0] split_load_result;
+    wire split_pending_busy;
 
-    wire effective_load_half =
-        (effective_load_type_i == LOAD_TYPE_LH) ||
-        (effective_load_type_i == LOAD_TYPE_LHU);
-    wire effective_load_word =
-        effective_load_type_i == LOAD_TYPE_LW;
-    wire effective_store_half = effective_store_size_i == MEM_SIZE_HALF;
-    wire effective_store_word = effective_store_size_i == MEM_SIZE_WORD;
-    wire effective_access_half =
-        is_load_op ? effective_load_half : effective_store_half;
-    wire effective_access_word =
-        is_load_op ? effective_load_word : effective_store_word;
-    wire split_rv32_supported = `IS_RV32;
-    wire split_half_cross =
-        effective_access_half && (mem_addr_index == 2'd3);
-    wire split_word_cross =
-        effective_access_word && (mem_addr_index != 2'd0);
+    generate
+        if (ENABLE_MISALIGNED_DATA) begin : gen_misaligned_split_path
+            function automatic [31:0] assemble_split_word32(
+                input [1:0] idx,
+                input [31:0] first_word,
+                input [31:0] second_word
+            );
+                begin
+                    unique case (idx)
+                        2'd1: assemble_split_word32 = {second_word[7:0], first_word[31:8]};
+                        2'd2: assemble_split_word32 = {second_word[15:0], first_word[31:16]};
+                        2'd3: assemble_split_word32 = {second_word[23:0], first_word[31:24]};
+                        default: assemble_split_word32 = first_word;
+                    endcase
+                end
+            endfunction
 
-    wire split_req = !effective_from_split_second && split_rv32_supported &&
-                     valid_op && (is_load_op || is_store_op) &&
-                     (split_half_cross || split_word_cross);
-    wire split_first_accepted = split_req && effective_request_accepted;
-    wire [C_M_AXI_ADDR_WIDTH-1:0] split_next_addr =
-        {effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:2] + 1'b1, 2'b00};
-    wire [1:0] split_addr_index2 = mem_addr_index[1:0];
-    wire [31:0] split_store_word = effective_mem_wdata_i[31:0];
-    logic [31:0] split_store_first_data32;
-    logic [31:0] split_store_second_data32;
-    logic [3:0] split_first_wstrb4;
-    logic [3:0] split_second_wstrb4;
+            function automatic [`REG_DATA_WIDTH-1:0] align_store_rv32(
+                input [`REG_DATA_WIDTH-1:0] data_i,
+                input [1:0] idx_i
+            );
+                begin
+                    unique case (idx_i)
+                        2'd1: align_store_rv32 = data_i << 5'd8;
+                        2'd2: align_store_rv32 = data_i << 5'd16;
+                        2'd3: align_store_rv32 = data_i << 5'd24;
+                        default: align_store_rv32 = data_i;
+                    endcase
+                end
+            endfunction
 
-    always_comb begin
-        unique case (split_addr_index2)
-            2'd1: begin
-                split_store_first_data32 = {split_store_word[23:0], 8'b0};
-                split_store_second_data32 = {24'b0, split_store_word[31:24]};
-                split_first_wstrb4 = 4'b1110;
-                split_second_wstrb4 = 4'b0001;
+            wire effective_load_half =
+                (effective_load_type_i == LOAD_TYPE_LH) ||
+                (effective_load_type_i == LOAD_TYPE_LHU);
+            wire effective_load_word =
+                effective_load_type_i == LOAD_TYPE_LW;
+            wire effective_store_half = effective_store_size_i == MEM_SIZE_HALF;
+            wire effective_store_word = effective_store_size_i == MEM_SIZE_WORD;
+            wire effective_access_half =
+                is_load_op ? effective_load_half : effective_store_half;
+            wire effective_access_word =
+                is_load_op ? effective_load_word : effective_store_word;
+            wire split_rv32_supported = !ENABLE_RV64;
+            wire split_half_cross =
+                effective_access_half && (mem_addr_index == 2'd3);
+            wire split_word_cross =
+                effective_access_word && (mem_addr_index != 2'd0);
+            wire split_first_accepted;
+            wire split_second_accepted =
+                effective_from_split_second && effective_request_accepted;
+            wire [1:0] split_addr_index2 = mem_addr_index[1:0];
+            wire [31:0] split_store_word = effective_mem_wdata_i[31:0];
+            logic [31:0] split_store_first_data32;
+            logic [31:0] split_store_second_data32;
+            logic [3:0] split_first_wstrb4;
+            logic [3:0] split_second_wstrb4;
+            wire [C_M_AXI_DATA_WIDTH/8-1:0] split_first_wstrb_full;
+            wire [`REG_DATA_WIDTH-1:0] split_store_first_data;
+            wire [31:0] split_word_result32;
+            wire [15:0] split_half_result16;
+            wire [`REG_DATA_WIDTH-1:0] split_lh_result;
+            wire [`REG_DATA_WIDTH-1:0] split_lhu_result;
+            wire signed [31:0] split_lw_signed;
+            wire [`REG_DATA_WIDTH-1:0] split_lw_result;
+            reg                            split_second_valid_q;
+            reg                            split_second_is_store_q;
+            reg [2:0]                      split_second_load_type_q;
+            reg [1:0]                      split_second_store_size_q;
+            reg [`REG_ADDR_WIDTH-1:0]      split_second_rd_addr_q;
+            reg [C_M_AXI_ADDR_WIDTH-1:0]   split_second_mem_addr_q;
+            reg [`REG_DATA_WIDTH-1:0]      split_second_mem_wdata_q;
+            reg [C_M_AXI_DATA_WIDTH/8-1:0] split_second_mem_wmask_q;
+            reg [`COMMIT_ID_WIDTH-1:0]     split_second_commit_id_q;
+            reg [1:0]                      split_second_orig_index_q;
+            reg                            split_read_hold_valid_q;
+            reg [31:0]                     split_read_hold_data_q;
+            reg [1:0]                      split_read_hold_index_q;
+
+            assign split_req = !effective_from_split_second && split_rv32_supported &&
+                               valid_op && (is_load_op || is_store_op) &&
+                               (split_half_cross || split_word_cross);
+            assign split_first_accepted = split_req && effective_request_accepted;
+            assign split_next_addr =
+                {effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:2] + 1'b1, 2'b00};
+
+            always_comb begin
+                unique case (split_addr_index2)
+                    2'd1: begin
+                        split_store_first_data32 = {split_store_word[23:0], 8'b0};
+                        split_store_second_data32 = {24'b0, split_store_word[31:24]};
+                        split_first_wstrb4 = 4'b1110;
+                        split_second_wstrb4 = 4'b0001;
+                    end
+                    2'd2: begin
+                        split_store_first_data32 = {split_store_word[15:0], 16'b0};
+                        split_store_second_data32 = {16'b0, split_store_word[31:16]};
+                        split_first_wstrb4 = 4'b1100;
+                        split_second_wstrb4 = 4'b0011;
+                    end
+                    default: begin
+                        split_store_first_data32 = {split_store_word[7:0], 24'b0};
+                        split_first_wstrb4 = 4'b1000;
+                        if (effective_access_half) begin
+                            split_store_second_data32 = {24'b0, split_store_word[15:8]};
+                            split_second_wstrb4 = 4'b0001;
+                        end else begin
+                            split_store_second_data32 = {8'b0, split_store_word[31:8]};
+                            split_second_wstrb4 = 4'b0111;
+                        end
+                    end
+                endcase
             end
-            2'd2: begin
-                split_store_first_data32 = {split_store_word[15:0], 16'b0};
-                split_store_second_data32 = {16'b0, split_store_word[31:16]};
-                split_first_wstrb4 = 4'b1100;
-                split_second_wstrb4 = 4'b0011;
+
+            assign split_first_wstrb_full = split_first_wstrb4;
+            assign split_second_wstrb_full = split_second_wstrb4;
+            assign split_store_first_data = split_store_first_data32;
+            assign split_store_second_data = split_store_second_data32;
+
+            if (ENABLE_RV64) begin : gen_rv64_store_data
+                assign normal_store_data_bus = effective_mem_wdata_i;
+            end else begin : gen_rv32_store_data
+                assign normal_store_data_bus =
+                    align_store_rv32(effective_mem_wdata_i, mem_addr_index[1:0]);
             end
-            default: begin
-                split_store_first_data32 = {split_store_word[7:0], 24'b0};
-                split_first_wstrb4 = 4'b1000;
-                if (effective_access_half) begin
-                    split_store_second_data32 = {24'b0, split_store_word[15:8]};
-                    split_second_wstrb4 = 4'b0001;
-                end else begin
-                    split_store_second_data32 = {8'b0, split_store_word[31:8]};
-                    split_second_wstrb4 = 4'b0111;
+
+            assign effective_mem_wdata_bus =
+                split_req && is_store_op ? split_store_first_data :
+                normal_store_data_bus;
+            assign effective_mem_wmask_bus =
+                split_req && is_store_op ? split_first_wstrb_full :
+                effective_mem_wmask_i;
+
+            assign split_word_result32 =
+                assemble_split_word32(split_read_hold_index,
+                                      split_read_hold_data,
+                                      M_AXI_RDATA[31:0]);
+            assign split_half_result16 =
+                {M_AXI_RDATA[7:0], split_read_hold_data[31:24]};
+            assign split_lh_result =
+                {{(`REG_DATA_WIDTH-16){split_half_result16[15]}}, split_half_result16};
+            assign split_lhu_result =
+                {{(`REG_DATA_WIDTH-16){1'b0}}, split_half_result16};
+            assign split_lw_signed = split_word_result32;
+            assign split_lw_result = $signed(split_lw_signed);
+
+            assign split_load_result =
+                (curr_load_type == LOAD_TYPE_LH) ? split_lh_result :
+                (curr_load_type == LOAD_TYPE_LHU) ? split_lhu_result :
+                split_lw_result;
+
+            assign read_issue_split_first = split_req && is_load_op;
+            assign read_issue_split_second = effective_from_split_second && is_load_op;
+            assign read_issue_split_index =
+                effective_from_split_second ? split_second_orig_index : mem_addr_index[1:0];
+            assign split_pending_busy = split_second_valid || split_read_hold_valid;
+            assign split_second_valid = split_second_valid_q;
+            assign split_second_is_store = split_second_is_store_q;
+            assign split_second_load_type = split_second_load_type_q;
+            assign split_second_store_size = split_second_store_size_q;
+            assign split_second_rd_addr = split_second_rd_addr_q;
+            assign split_second_mem_addr = split_second_mem_addr_q;
+            assign split_second_mem_wdata = split_second_mem_wdata_q;
+            assign split_second_mem_wmask = split_second_mem_wmask_q;
+            assign split_second_commit_id = split_second_commit_id_q;
+            assign split_second_orig_index = split_second_orig_index_q;
+            assign split_read_hold_valid = split_read_hold_valid_q;
+            assign split_read_hold_data = split_read_hold_data_q;
+            assign split_read_hold_index = split_read_hold_index_q;
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    split_second_valid_q <= 1'b0;
+                end else if (split_second_accepted) begin
+                    split_second_valid_q <= 1'b0;
+                end else if (split_first_accepted) begin
+                    split_second_valid_q <= 1'b1;
+                    split_second_is_store_q <= is_store_op;
+                    split_second_load_type_q <= effective_load_type_i;
+                    split_second_store_size_q <= effective_store_size_i;
+                    split_second_rd_addr_q <= effective_rd_addr_i;
+                    split_second_mem_addr_q <= split_next_addr;
+                    split_second_mem_wdata_q <= split_store_second_data;
+                    split_second_mem_wmask_q <= split_second_wstrb_full;
+                    split_second_commit_id_q <= effective_commit_id_i;
+                    split_second_orig_index_q <= mem_addr_index[1:0];
                 end
             end
-        endcase
-    end
 
-    wire [C_M_AXI_DATA_WIDTH/8-1:0] split_first_wstrb_full = split_first_wstrb4;
-    wire [C_M_AXI_DATA_WIDTH/8-1:0] split_second_wstrb_full = split_second_wstrb4;
-    wire [`REG_DATA_WIDTH-1:0] split_store_first_data = split_store_first_data32;
-    wire [`REG_DATA_WIDTH-1:0] split_store_second_data = split_store_second_data32;
-    wire [`REG_DATA_WIDTH-1:0] normal_store_data_bus =
-        `IS_RV32 ? align_store_rv32(effective_mem_wdata_i, mem_addr_index[1:0]) :
-        effective_mem_wdata_i;
-    wire [`REG_DATA_WIDTH-1:0] effective_mem_wdata_bus =
-        split_req && is_store_op ? split_store_first_data :
-        normal_store_data_bus;
-    wire [C_M_AXI_DATA_WIDTH/8-1:0] effective_mem_wmask_bus =
-        split_req && is_store_op ? split_first_wstrb_full :
-        effective_mem_wmask_i;
-
-    wire [31:0] split_word_result32 =
-        assemble_split_word32(split_read_hold_index,
-                              split_read_hold_data,
-                              M_AXI_RDATA[31:0]);
-    wire [15:0] split_half_result16 =
-        {M_AXI_RDATA[7:0], split_read_hold_data[31:24]};
-    wire [`REG_DATA_WIDTH-1:0] split_lh_result =
-        {{(`REG_DATA_WIDTH-16){split_half_result16[15]}}, split_half_result16};
-    wire [`REG_DATA_WIDTH-1:0] split_lhu_result =
-        {{(`REG_DATA_WIDTH-16){1'b0}}, split_half_result16};
-    wire signed [31:0] split_lw_signed = split_word_result32;
-    wire [`REG_DATA_WIDTH-1:0] split_lw_result = $signed(split_lw_signed);
-
-    wire [`REG_DATA_WIDTH-1:0] split_load_result =
-        (curr_load_type == LOAD_TYPE_LH) ? split_lh_result :
-        (curr_load_type == LOAD_TYPE_LHU) ? split_lhu_result :
-        split_lw_result;
-
-    wire read_issue_split_first = split_req && is_load_op;
-    wire read_issue_split_second = effective_from_split_second && is_load_op;
-    wire [1:0] read_issue_split_index =
-        effective_from_split_second ? split_second_orig_index : mem_addr_index[1:0];
-    wire split_pending_busy = split_second_valid || split_read_hold_valid;
-`else
-    wire split_req = 1'b0;
-    wire [`REG_DATA_WIDTH-1:0] effective_mem_wdata_bus = effective_mem_wdata_i;
-    wire [C_M_AXI_DATA_WIDTH/8-1:0] effective_mem_wmask_bus = effective_mem_wmask_i;
-    wire [`REG_DATA_WIDTH-1:0] split_store_second_data = {`REG_DATA_WIDTH{1'b0}};
-    wire [C_M_AXI_DATA_WIDTH/8-1:0] split_second_wstrb_full =
-        {(C_M_AXI_DATA_WIDTH/8){1'b0}};
-    wire [C_M_AXI_ADDR_WIDTH-1:0] split_next_addr = {C_M_AXI_ADDR_WIDTH{1'b0}};
-    wire read_issue_split_first = 1'b0;
-    wire read_issue_split_second = 1'b0;
-	    wire [1:0] read_issue_split_index = 2'b00;
-	    wire [`REG_DATA_WIDTH-1:0] split_load_result = {`REG_DATA_WIDTH{1'b0}};
-	    wire split_pending_busy = 1'b0;
-	`endif
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    split_read_hold_valid_q <= 1'b0;
+                end else if (queued_read_response && curr_split_first) begin
+                    split_read_hold_valid_q <= 1'b1;
+                    split_read_hold_data_q <= M_AXI_RDATA[31:0];
+                    split_read_hold_index_q <= curr_split_index;
+                end else if (queued_read_response && curr_split_second) begin
+                    split_read_hold_valid_q <= 1'b0;
+                end
+            end
+        end else begin : gen_no_misaligned_split_req
+            assign split_req = 1'b0;
+            assign normal_store_data_bus = effective_mem_wdata_i;
+            assign effective_mem_wdata_bus = effective_mem_wdata_i;
+            assign effective_mem_wmask_bus = effective_mem_wmask_i;
+            assign split_store_second_data = {`REG_DATA_WIDTH{1'b0}};
+            assign split_second_wstrb_full = {(C_M_AXI_DATA_WIDTH/8){1'b0}};
+            assign split_next_addr = {C_M_AXI_ADDR_WIDTH{1'b0}};
+            assign read_issue_split_first = 1'b0;
+            assign read_issue_split_second = 1'b0;
+            assign read_issue_split_index = 2'b00;
+            assign split_load_result = {`REG_DATA_WIDTH{1'b0}};
+            assign split_pending_busy = 1'b0;
+            assign split_second_valid = 1'b0;
+            assign split_second_is_store = 1'b0;
+            assign split_second_load_type = LOAD_TYPE_LW;
+            assign split_second_store_size = MEM_SIZE_BYTE;
+            assign split_second_rd_addr = {`REG_ADDR_WIDTH{1'b0}};
+            assign split_second_mem_addr = {C_M_AXI_ADDR_WIDTH{1'b0}};
+            assign split_second_mem_wdata = {`REG_DATA_WIDTH{1'b0}};
+            assign split_second_mem_wmask = {(C_M_AXI_DATA_WIDTH/8){1'b0}};
+            assign split_second_commit_id = {`COMMIT_ID_WIDTH{1'b0}};
+            assign split_second_orig_index = 2'b00;
+            assign split_read_hold_valid = 1'b0;
+            assign split_read_hold_data = 32'b0;
+            assign split_read_hold_index = 2'b00;
+        end
+    endgenerate
 
 		    // 生成请求有效信号
 		    assign read_req_valid      = valid_op && is_load_op;
@@ -560,12 +681,8 @@ module exu_lsu #(
     assign axi_rready = 1'b1;  // 始终保持读数据通道ready
 
 	    // 读FIFO写入使能 - 当地址握手成功但数据未同时到达时，添加保护机制
-`ifdef ALKAID_ENABLE_A
-	    wire normal_read_response = M_AXI_RVALID & normal_rready;
-`else
-	    wire normal_read_response = M_AXI_RVALID;
-`endif
-	    wire queued_read_response = normal_read_response & read_fifo_rd_allow;
+	    assign normal_read_response = M_AXI_RVALID & normal_rready;
+	    assign queued_read_response = normal_read_response & read_fifo_rd_allow;
     assign read_fifo_wr_en = (normal_arvalid & M_AXI_ARREADY) &
                              (~(M_AXI_RVALID | read_fifo_full) | read_fifo_rd_allow) &
                              read_fifo_wr_allow;
@@ -589,39 +706,15 @@ module exu_lsu #(
     wire reg_write_valid_set;
     wire reg_write_valid_nxt;
 
-`ifdef ALKAID_ENABLE_MISALIGNED_DATA
-    wire curr_split_first =
-        read_fifo_rd_ptr ? read_fifo1_split_first : read_fifo0_split_first;
-    wire curr_split_second =
-        read_fifo_rd_ptr ? read_fifo1_split_second : read_fifo0_split_second;
-    wire [1:0] curr_split_index =
-        read_fifo_rd_ptr ? read_fifo1_split_index : read_fifo0_split_index;
-`else
-    wire curr_split_first = 1'b0;
-    wire curr_split_second = 1'b0;
-    wire [1:0] curr_split_index = 2'b00;
-    wire split_read_hold_valid = 1'b0;
-`endif
-
-	    assign reg_write_valid_set = normal_read_response && !curr_split_first;
+    assign reg_write_valid_set = normal_read_response && !curr_split_first;
     assign reg_write_valid_nxt = reg_write_valid_set;
 
     // 直接从AXI读取数据
     assign axi_read_data       = M_AXI_RDATA;
 
-    // 从FIFO中获取当前处理的请求信息 - 使用effective信号
-    wire [BUS_BYTE_IDX_WIDTH-1:0] curr_mem_addr_index =
-        read_fifo_rd_ptr ? read_fifo1_mem_addr_index : read_fifo0_mem_addr_index;
-    wire [2:0] curr_load_type =
-        read_fifo_rd_ptr ? read_fifo1_load_type : read_fifo0_load_type;
-    wire [`REG_ADDR_WIDTH-1:0] curr_rd_addr =
-        read_fifo_rd_ptr ? read_fifo1_rd_addr : read_fifo0_rd_addr;
-    wire [`COMMIT_ID_WIDTH-1:0] curr_commit_id =
-        read_fifo_rd_ptr ? read_fifo1_commit_id : read_fifo0_commit_id;
-
     logic [`BUS_DATA_WIDTH-1:0] shifted_read_data;
     generate
-        if (`IS_RV64) begin : gen_rv64_read_align
+        if ((ENABLE_RV64)) begin : gen_rv64_read_align
             always_comb begin
                 unique case (curr_mem_addr_index)
                     3'd0: shifted_read_data = axi_read_data;
@@ -656,6 +749,15 @@ module exu_lsu #(
     wire [`REG_DATA_WIDTH-1:0] lw_data  = $signed(lw_data32);
     wire [`REG_DATA_WIDTH-1:0] lwu_data = shifted_read_data[31:0];
     wire [`REG_DATA_WIDTH-1:0] ld_data  = shifted_read_data[`REG_DATA_WIDTH-1:0];
+    generate
+        if (ENABLE_RV64) begin : gen_rv64_load_data
+            assign lwu_data_selected = lwu_data;
+            assign ld_data_selected = ld_data;
+        end else begin : gen_rv32_load_data
+            assign lwu_data_selected = `ZeroWord;
+            assign ld_data_selected = `ZeroWord;
+        end
+    endgenerate
 
     logic [`REG_DATA_WIDTH-1:0] current_reg_wdata;
 	    always_comb begin
@@ -668,8 +770,8 @@ module exu_lsu #(
                 LOAD_TYPE_LW:  current_reg_wdata = lw_data;
                 LOAD_TYPE_LBU: current_reg_wdata = lbu_data;
                 LOAD_TYPE_LHU: current_reg_wdata = lhu_data;
-                LOAD_TYPE_LWU: current_reg_wdata = `IS_RV64 ? lwu_data : `ZeroWord;
-                LOAD_TYPE_LD:  current_reg_wdata = `IS_RV64 ? ld_data : `ZeroWord;
+                LOAD_TYPE_LWU: current_reg_wdata = lwu_data_selected;
+                LOAD_TYPE_LD:  current_reg_wdata = ld_data_selected;
                 default:       current_reg_wdata = `ZeroWord;
             endcase
 	        end
@@ -758,24 +860,50 @@ module exu_lsu #(
                 read_fifo1_rd_addr        <= effective_rd_addr_i;
                 read_fifo1_mem_addr_index <= mem_addr_index;
                 read_fifo1_commit_id      <= effective_commit_id_i;
-`ifdef ALKAID_ENABLE_MISALIGNED_DATA
-                read_fifo1_split_first    <= read_issue_split_first;
-                read_fifo1_split_second   <= read_issue_split_second;
-                read_fifo1_split_index    <= read_issue_split_index;
-`endif
             end else begin
                 read_fifo0_load_type      <= effective_load_type_i;
                 read_fifo0_rd_addr        <= effective_rd_addr_i;
                 read_fifo0_mem_addr_index <= mem_addr_index;
                 read_fifo0_commit_id      <= effective_commit_id_i;
-`ifdef ALKAID_ENABLE_MISALIGNED_DATA
-                read_fifo0_split_first    <= read_issue_split_first;
-                read_fifo0_split_second   <= read_issue_split_second;
-                read_fifo0_split_index    <= read_issue_split_index;
-`endif
             end
         end
     end
+
+    generate
+        if (ENABLE_MISALIGNED_DATA) begin : gen_misaligned_read_fifo_split_meta
+            reg read_fifo0_split_first;
+            reg read_fifo1_split_first;
+            reg read_fifo0_split_second;
+            reg read_fifo1_split_second;
+            reg [1:0] read_fifo0_split_index;
+            reg [1:0] read_fifo1_split_index;
+
+            always_ff @(posedge clk) begin
+                if (read_fifo_wr_en) begin
+                    if (read_fifo_wr_ptr) begin
+                        read_fifo1_split_first  <= read_issue_split_first;
+                        read_fifo1_split_second <= read_issue_split_second;
+                        read_fifo1_split_index  <= read_issue_split_index;
+                    end else begin
+                        read_fifo0_split_first  <= read_issue_split_first;
+                        read_fifo0_split_second <= read_issue_split_second;
+                        read_fifo0_split_index  <= read_issue_split_index;
+                    end
+                end
+            end
+
+            assign curr_split_first =
+                read_fifo_rd_ptr ? read_fifo1_split_first : read_fifo0_split_first;
+            assign curr_split_second =
+                read_fifo_rd_ptr ? read_fifo1_split_second : read_fifo0_split_second;
+            assign curr_split_index =
+                read_fifo_rd_ptr ? read_fifo1_split_index : read_fifo0_split_index;
+        end else begin : gen_no_misaligned_read_fifo_split_meta
+            assign curr_split_first = 1'b0;
+            assign curr_split_second = 1'b0;
+            assign curr_split_index = 2'b00;
+        end
+    endgenerate
 
     // 合并读请求类型FIFO - 更新64位支持
     always_ff @(posedge clk or negedge rst_n) begin
@@ -875,354 +1003,315 @@ module exu_lsu #(
 	        end
 	    end
 
-`ifdef ALKAID_ENABLE_MISALIGNED_DATA
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            split_second_valid <= 1'b0;
-        end else if (split_second_accepted) begin
-            split_second_valid <= 1'b0;
-        end else if (split_first_accepted) begin
-            split_second_valid <= 1'b1;
-            split_second_is_store <= is_store_op;
-            split_second_load_type <= effective_load_type_i;
-            split_second_store_size <= effective_store_size_i;
-            split_second_rd_addr <= effective_rd_addr_i;
-            split_second_mem_addr <= split_next_addr;
-            split_second_mem_wdata <= split_store_second_data;
-            split_second_mem_wmask <= split_second_wstrb_full;
-            split_second_commit_id <= effective_commit_id_i;
-            split_second_orig_index <= mem_addr_index[1:0];
-        end
-    end
-
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            split_read_hold_valid <= 1'b0;
-        end else if (queued_read_response && curr_split_first) begin
-            split_read_hold_valid <= 1'b1;
-            split_read_hold_data <= M_AXI_RDATA[31:0];
-            split_read_hold_index <= curr_split_index;
-        end else if (queued_read_response && curr_split_second) begin
-            split_read_hold_valid <= 1'b0;
-        end
-    end
-`endif
-
-`ifdef ALKAID_ENABLE_A
-	    localparam logic [2:0] AMO_IDLE = 3'd0;
-	    localparam logic [2:0] AMO_AR   = 3'd1;
-	    localparam logic [2:0] AMO_R    = 3'd2;
-    localparam logic [2:0] AMO_AW   = 3'd3;
-    localparam logic [2:0] AMO_B    = 3'd4;
-    localparam logic [2:0] AMO_DONE = 3'd5;
-
-    reg [2:0] amo_state;
-    reg [`AMO_OP_WIDTH-1:0] amo_op;
-    reg       amo_reg_we;
-    reg       amo_aw_done;
-    reg       amo_w_done;
-    reg [C_M_AXI_ADDR_WIDTH-1:0] amo_addr;
-    reg [`REG_DATA_WIDTH-1:0]    amo_rs2_data;
-    reg [`REG_DATA_WIDTH-1:0]    amo_store_data;
-    reg [`REG_DATA_WIDTH-1:0]    amo_result_data;
-    reg [C_M_AXI_DATA_WIDTH/8-1:0] amo_wmask;
-    reg [`REG_ADDR_WIDTH-1:0]    amo_rd_addr;
-    reg [`COMMIT_ID_WIDTH-1:0]   amo_commit_id;
-    reg                          reservation_valid;
-    reg [C_M_AXI_ADDR_WIDTH-1:0] reservation_addr;
-
-	    wire normal_path_idle =
-	        input_fifo_empty && read_fifo_empty && write_fifo_empty &&
-	        !write_resp_pending && !split_pending_busy;
-    wire amo_idle_accept =
-        atomic_req && !int_assert_i && normal_path_idle && (amo_state == AMO_IDLE);
-    wire amo_sc_success =
-        reservation_valid && (reservation_addr == mem_addr_i);
-    wire amo_req_sc = mem_amo_op_i == `AMO_OP_SC;
-    wire amo_has_read_phase = mem_amo_op_i == `AMO_OP_LR || !amo_req_sc;
-    wire amo_read_fire = (amo_state == AMO_AR) && M_AXI_ARREADY;
-    wire amo_resp_fire = (amo_state == AMO_R) && M_AXI_RVALID;
-    wire amo_aw_fire = (amo_state == AMO_AW) && !amo_aw_done && M_AXI_AWREADY;
-    wire amo_w_fire = (amo_state == AMO_AW) && !amo_w_done && M_AXI_WREADY;
-    wire amo_b_fire = (amo_state == AMO_B) && M_AXI_BVALID;
-    wire amo_bus_active = (amo_state != AMO_IDLE) && (amo_state != AMO_DONE);
-    wire amo_d;
-    wire amo_lr = amo_op == `AMO_OP_LR;
-
-    assign atomic_busy = (amo_state != AMO_IDLE) || atomic_req;
-    assign atomic_stall =
-        (atomic_req && !int_assert_i && (amo_state == AMO_IDLE)) ||
-        ((amo_state != AMO_IDLE) && (amo_state != AMO_DONE));
-
     generate
-        if (`IS_RV64) begin : gen_amo_d_hold
-            reg amo_d_q;
-            assign amo_d = amo_d_q;
+        if (ENABLE_A) begin : gen_atomic_path
+	        localparam logic [2:0] AMO_IDLE = 3'd0;
+	        localparam logic [2:0] AMO_AR   = 3'd1;
+	        localparam logic [2:0] AMO_R    = 3'd2;
+            localparam logic [2:0] AMO_AW   = 3'd3;
+            localparam logic [2:0] AMO_B    = 3'd4;
+            localparam logic [2:0] AMO_DONE = 3'd5;
 
-            always_ff @(posedge clk) begin
-                if (amo_idle_accept) begin
-                    amo_d_q <= mem_op_amo_d_i;
+            reg [2:0] amo_state;
+            reg [`AMO_OP_WIDTH-1:0] amo_op;
+            reg       amo_reg_we;
+            reg       amo_aw_done;
+            reg       amo_w_done;
+            reg [C_M_AXI_ADDR_WIDTH-1:0] amo_addr;
+            reg [`REG_DATA_WIDTH-1:0]    amo_rs2_data;
+            reg [`REG_DATA_WIDTH-1:0]    amo_store_data;
+            reg [`REG_DATA_WIDTH-1:0]    amo_result_data;
+            reg [C_M_AXI_DATA_WIDTH/8-1:0] amo_wmask;
+            reg [`REG_ADDR_WIDTH-1:0]    amo_rd_addr;
+            reg [`COMMIT_ID_WIDTH-1:0]   amo_commit_id;
+            reg                          reservation_valid;
+            reg [C_M_AXI_ADDR_WIDTH-1:0] reservation_addr;
+
+	        wire normal_path_idle =
+	            input_fifo_empty && read_fifo_empty && write_fifo_empty &&
+	            !write_resp_pending && !split_pending_busy;
+            wire amo_idle_accept =
+                atomic_req && !int_assert_i && normal_path_idle && (amo_state == AMO_IDLE);
+            wire amo_sc_success =
+                reservation_valid && (reservation_addr == mem_addr_i);
+            wire amo_req_sc = mem_amo_op_i == `AMO_OP_SC;
+            wire amo_has_read_phase = mem_amo_op_i == `AMO_OP_LR || !amo_req_sc;
+            wire amo_read_fire = (amo_state == AMO_AR) && M_AXI_ARREADY;
+            wire amo_resp_fire = (amo_state == AMO_R) && M_AXI_RVALID;
+            wire amo_aw_fire = (amo_state == AMO_AW) && !amo_aw_done && M_AXI_AWREADY;
+            wire amo_w_fire = (amo_state == AMO_AW) && !amo_w_done && M_AXI_WREADY;
+            wire amo_b_fire = (amo_state == AMO_B) && M_AXI_BVALID;
+            wire amo_bus_active = (amo_state != AMO_IDLE) && (amo_state != AMO_DONE);
+            wire amo_d;
+            wire amo_lr = amo_op == `AMO_OP_LR;
+
+            assign atomic_busy = (amo_state != AMO_IDLE) || atomic_req;
+            assign atomic_stall =
+                (atomic_req && !int_assert_i && (amo_state == AMO_IDLE)) ||
+                ((amo_state != AMO_IDLE) && (amo_state != AMO_DONE));
+
+            if (ENABLE_RV64) begin : gen_amo_d_hold
+                reg amo_d_q;
+                assign amo_d = amo_d_q;
+
+                always_ff @(posedge clk) begin
+                    if (amo_idle_accept) begin
+                        amo_d_q <= mem_op_amo_d_i;
+                    end
                 end
+            end else begin : gen_no_amo_d_hold
+                assign amo_d = 1'b0;
             end
-        end else begin : gen_no_amo_d_hold
-            assign amo_d = 1'b0;
-        end
-    endgenerate
 
-    wire [31:0] amo_old_w;
-    generate
-        if (`IS_RV64) begin : gen_rv64_amo_word_select
-            assign amo_old_w = amo_addr[2] ? M_AXI_RDATA[63:32] : M_AXI_RDATA[31:0];
-        end else begin : gen_rv32_amo_word_select
-            assign amo_old_w = M_AXI_RDATA[31:0];
-        end
-    endgenerate
-
-    wire [31:0] amo_rs2_w = amo_rs2_data[31:0];
-
-    function automatic [31:0] amo_calc32;
-        input [`AMO_OP_WIDTH-1:0] op_i;
-        input [31:0] old_i;
-        input [31:0] rs2_i;
-        logic old_lt_u;
-        logic old_lt_s;
-        begin
-            old_lt_u = old_i < rs2_i;
-            old_lt_s = (old_i[31] ^ rs2_i[31]) ? old_i[31] : old_lt_u;
-            unique case (op_i)
-                `AMO_OP_SWAP: amo_calc32 = rs2_i;
-                `AMO_OP_ADD:  amo_calc32 = old_i + rs2_i;
-                `AMO_OP_XOR:  amo_calc32 = old_i ^ rs2_i;
-                `AMO_OP_AND:  amo_calc32 = old_i & rs2_i;
-                `AMO_OP_OR:   amo_calc32 = old_i | rs2_i;
-                `AMO_OP_MIN:  amo_calc32 = old_lt_s ? old_i : rs2_i;
-                `AMO_OP_MAX:  amo_calc32 = old_lt_s ? rs2_i : old_i;
-                `AMO_OP_MINU: amo_calc32 = old_lt_u ? old_i : rs2_i;
-                `AMO_OP_MAXU: amo_calc32 = old_lt_u ? rs2_i : old_i;
-                default:      amo_calc32 = rs2_i;
-            endcase
-        end
-    endfunction
-
-    function automatic [`REG_DATA_WIDTH-1:0] amo_calc_xlen;
-        input [`AMO_OP_WIDTH-1:0] op_i;
-        input [`REG_DATA_WIDTH-1:0] old_i;
-        input [`REG_DATA_WIDTH-1:0] rs2_i;
-        logic old_lt_u;
-        logic old_lt_s;
-        begin
-            old_lt_u = old_i < rs2_i;
-            old_lt_s = (old_i[`REG_DATA_WIDTH-1] ^ rs2_i[`REG_DATA_WIDTH-1]) ?
-                       old_i[`REG_DATA_WIDTH-1] : old_lt_u;
-            unique case (op_i)
-                `AMO_OP_SWAP: amo_calc_xlen = rs2_i;
-                `AMO_OP_ADD:  amo_calc_xlen = old_i + rs2_i;
-                `AMO_OP_XOR:  amo_calc_xlen = old_i ^ rs2_i;
-                `AMO_OP_AND:  amo_calc_xlen = old_i & rs2_i;
-                `AMO_OP_OR:   amo_calc_xlen = old_i | rs2_i;
-                `AMO_OP_MIN:  amo_calc_xlen = old_lt_s ? old_i : rs2_i;
-                `AMO_OP_MAX:  amo_calc_xlen = old_lt_s ? rs2_i : old_i;
-                `AMO_OP_MINU: amo_calc_xlen = old_lt_u ? old_i : rs2_i;
-                `AMO_OP_MAXU: amo_calc_xlen = old_lt_u ? rs2_i : old_i;
-                default:      amo_calc_xlen = rs2_i;
-            endcase
-        end
-    endfunction
-
-    wire [31:0] amo_new_w = amo_calc32(amo_op, amo_old_w, amo_rs2_w);
-
-    wire [`REG_DATA_WIDTH-1:0] amo_old_word_result;
-    wire [`REG_DATA_WIDTH-1:0] amo_old_value;
-    wire [`REG_DATA_WIDTH-1:0] amo_new_xlen;
-    wire [`REG_DATA_WIDTH-1:0] amo_new_store_value;
-    generate
-        if (`IS_RV64) begin : gen_rv64_amo_values
-            wire [63:0] amo_old_d = M_AXI_RDATA[63:0];
-            assign amo_old_word_result = {{32{amo_old_w[31]}}, amo_old_w};
-            assign amo_old_value = amo_d ? amo_old_d : amo_old_word_result;
-            assign amo_new_xlen = amo_calc_xlen(amo_op, amo_old_d, amo_rs2_data);
-            assign amo_new_store_value = amo_d ? amo_new_xlen : {2{amo_new_w}};
-        end else begin : gen_rv32_amo_values
-            assign amo_old_word_result = amo_old_w;
-            assign amo_old_value = amo_old_word_result;
-            assign amo_new_xlen = amo_new_w;
-            assign amo_new_store_value = amo_new_w;
-        end
-    endgenerate
-
-	    always_ff @(posedge clk) begin
-	        if (amo_idle_accept) begin
-            amo_op <= mem_amo_op_i;
-            amo_reg_we <= (rd_addr_i != `ZeroReg);
-            amo_addr <= mem_addr_i;
-            amo_rs2_data <= mem_wdata_i;
-            amo_store_data <= mem_wdata_i;
-            amo_wmask <= mem_wmask_i;
-            amo_rd_addr <= rd_addr_i;
-            amo_commit_id <= commit_id_i;
-            if (amo_req_sc) begin
-                amo_result_data <= {{(`REG_DATA_WIDTH-1){1'b0}}, !amo_sc_success};
+            wire [31:0] amo_old_w;
+            if (ENABLE_RV64) begin : gen_rv64_amo_word_select
+                assign amo_old_w = amo_addr[2] ? M_AXI_RDATA[63:32] : M_AXI_RDATA[31:0];
+            end else begin : gen_rv32_amo_word_select
+                assign amo_old_w = M_AXI_RDATA[31:0];
             end
-        end else if (amo_resp_fire) begin
-            amo_result_data <= amo_old_value;
-            if (!amo_lr) begin
-                amo_store_data <= amo_new_store_value;
+
+            wire [31:0] amo_rs2_w = amo_rs2_data[31:0];
+
+            function automatic [31:0] amo_calc32;
+                input [`AMO_OP_WIDTH-1:0] op_i;
+                input [31:0] old_i;
+                input [31:0] rs2_i;
+                logic old_lt_u;
+                logic old_lt_s;
+                begin
+                    old_lt_u = old_i < rs2_i;
+                    old_lt_s = (old_i[31] ^ rs2_i[31]) ? old_i[31] : old_lt_u;
+                    unique case (op_i)
+                        `AMO_OP_SWAP: amo_calc32 = rs2_i;
+                        `AMO_OP_ADD:  amo_calc32 = old_i + rs2_i;
+                        `AMO_OP_XOR:  amo_calc32 = old_i ^ rs2_i;
+                        `AMO_OP_AND:  amo_calc32 = old_i & rs2_i;
+                        `AMO_OP_OR:   amo_calc32 = old_i | rs2_i;
+                        `AMO_OP_MIN:  amo_calc32 = old_lt_s ? old_i : rs2_i;
+                        `AMO_OP_MAX:  amo_calc32 = old_lt_s ? rs2_i : old_i;
+                        `AMO_OP_MINU: amo_calc32 = old_lt_u ? old_i : rs2_i;
+                        `AMO_OP_MAXU: amo_calc32 = old_lt_u ? rs2_i : old_i;
+                        default:      amo_calc32 = rs2_i;
+                    endcase
+                end
+            endfunction
+
+            function automatic [`REG_DATA_WIDTH-1:0] amo_calc_xlen;
+                input [`AMO_OP_WIDTH-1:0] op_i;
+                input [`REG_DATA_WIDTH-1:0] old_i;
+                input [`REG_DATA_WIDTH-1:0] rs2_i;
+                logic old_lt_u;
+                logic old_lt_s;
+                begin
+                    old_lt_u = old_i < rs2_i;
+                    old_lt_s = (old_i[`REG_DATA_WIDTH-1] ^ rs2_i[`REG_DATA_WIDTH-1]) ?
+                               old_i[`REG_DATA_WIDTH-1] : old_lt_u;
+                    unique case (op_i)
+                        `AMO_OP_SWAP: amo_calc_xlen = rs2_i;
+                        `AMO_OP_ADD:  amo_calc_xlen = old_i + rs2_i;
+                        `AMO_OP_XOR:  amo_calc_xlen = old_i ^ rs2_i;
+                        `AMO_OP_AND:  amo_calc_xlen = old_i & rs2_i;
+                        `AMO_OP_OR:   amo_calc_xlen = old_i | rs2_i;
+                        `AMO_OP_MIN:  amo_calc_xlen = old_lt_s ? old_i : rs2_i;
+                        `AMO_OP_MAX:  amo_calc_xlen = old_lt_s ? rs2_i : old_i;
+                        `AMO_OP_MINU: amo_calc_xlen = old_lt_u ? old_i : rs2_i;
+                        `AMO_OP_MAXU: amo_calc_xlen = old_lt_u ? rs2_i : old_i;
+                        default:      amo_calc_xlen = rs2_i;
+                    endcase
+                end
+            endfunction
+
+            wire [31:0] amo_new_w = amo_calc32(amo_op, amo_old_w, amo_rs2_w);
+
+            wire [`REG_DATA_WIDTH-1:0] amo_old_word_result;
+            wire [`REG_DATA_WIDTH-1:0] amo_old_value;
+            wire [`REG_DATA_WIDTH-1:0] amo_new_xlen;
+            wire [`REG_DATA_WIDTH-1:0] amo_new_store_value;
+            if (ENABLE_RV64) begin : gen_rv64_amo_values
+                wire [63:0] amo_old_d = M_AXI_RDATA[63:0];
+                assign amo_old_word_result = {{32{amo_old_w[31]}}, amo_old_w};
+                assign amo_old_value = amo_d ? amo_old_d : amo_old_word_result;
+                assign amo_new_xlen = amo_calc_xlen(amo_op, amo_old_d, amo_rs2_data);
+                assign amo_new_store_value = amo_d ? amo_new_xlen : {2{amo_new_w}};
+            end else begin : gen_rv32_amo_values
+                assign amo_old_word_result = amo_old_w;
+                assign amo_old_value = amo_old_word_result;
+                assign amo_new_xlen = amo_new_w;
+                assign amo_new_store_value = amo_new_w;
             end
+
+	        always_ff @(posedge clk) begin
+	            if (amo_idle_accept) begin
+                    amo_op <= mem_amo_op_i;
+                    amo_reg_we <= (rd_addr_i != `ZeroReg);
+                    amo_addr <= mem_addr_i;
+                    amo_rs2_data <= mem_wdata_i;
+                    amo_store_data <= mem_wdata_i;
+                    amo_wmask <= mem_wmask_i;
+                    amo_rd_addr <= rd_addr_i;
+                    amo_commit_id <= commit_id_i;
+                    if (amo_req_sc) begin
+                        amo_result_data <= {{(`REG_DATA_WIDTH-1){1'b0}}, !amo_sc_success};
+                    end
+                end else if (amo_resp_fire) begin
+                    amo_result_data <= amo_old_value;
+                    if (!amo_lr) begin
+                        amo_store_data <= amo_new_store_value;
+                    end
+	            end
 	        end
-	    end
 
-	    always_ff @(posedge clk) begin
-	        if (amo_resp_fire && amo_lr) begin
-	            reservation_addr <= amo_addr;
+	        always_ff @(posedge clk) begin
+	            if (amo_resp_fire && amo_lr) begin
+	                reservation_addr <= amo_addr;
+	            end
 	        end
-	    end
 
-	    always_ff @(posedge clk or negedge rst_n) begin
-	        if (!rst_n) begin
-            amo_state <= AMO_IDLE;
-            amo_aw_done <= 1'b0;
-            amo_w_done <= 1'b0;
-            reservation_valid <= 1'b0;
-        end else if (int_assert_i && (amo_state == AMO_IDLE)) begin
-            reservation_valid <= 1'b0;
-        end else begin
-            unique case (amo_state)
-                AMO_IDLE: begin
+	        always_ff @(posedge clk or negedge rst_n) begin
+	            if (!rst_n) begin
+                    amo_state <= AMO_IDLE;
                     amo_aw_done <= 1'b0;
                     amo_w_done <= 1'b0;
-                    if (amo_idle_accept) begin
-                        if (amo_req_sc) begin
-                            reservation_valid <= 1'b0;
-                            amo_state <= amo_sc_success ? AMO_AW : AMO_DONE;
-                        end else begin
-                            amo_state <= amo_has_read_phase ? AMO_AR : AMO_DONE;
+                    reservation_valid <= 1'b0;
+                end else if (int_assert_i && (amo_state == AMO_IDLE)) begin
+                    reservation_valid <= 1'b0;
+                end else begin
+                    unique case (amo_state)
+                        AMO_IDLE: begin
+                            amo_aw_done <= 1'b0;
+                            amo_w_done <= 1'b0;
+                            if (amo_idle_accept) begin
+                                if (amo_req_sc) begin
+                                    reservation_valid <= 1'b0;
+                                    amo_state <= amo_sc_success ? AMO_AW : AMO_DONE;
+                                end else begin
+                                    amo_state <= amo_has_read_phase ? AMO_AR : AMO_DONE;
+                                end
+                            end
                         end
-                    end
-                end
-                AMO_AR: begin
-                    if (amo_read_fire) begin
-                        amo_state <= AMO_R;
-                    end
-                end
-	                AMO_R: begin
-	                    if (amo_resp_fire) begin
-	                        if (amo_lr) begin
-	                            reservation_valid <= 1'b1;
-	                            amo_state <= AMO_DONE;
-	                        end else begin
-                            reservation_valid <= 1'b0;
-                            amo_state <= AMO_AW;
+                        AMO_AR: begin
+                            if (amo_read_fire) begin
+                                amo_state <= AMO_R;
+                            end
                         end
-                    end
+	                    AMO_R: begin
+	                        if (amo_resp_fire) begin
+	                            if (amo_lr) begin
+	                                reservation_valid <= 1'b1;
+	                                amo_state <= AMO_DONE;
+	                            end else begin
+                                    reservation_valid <= 1'b0;
+                                    amo_state <= AMO_AW;
+                                end
+                            end
+                        end
+                        AMO_AW: begin
+                            if (amo_aw_fire) begin
+                                amo_aw_done <= 1'b1;
+                            end
+                            if (amo_w_fire) begin
+                                amo_w_done <= 1'b1;
+                            end
+                            if ((amo_aw_done || amo_aw_fire) && (amo_w_done || amo_w_fire)) begin
+                                amo_state <= AMO_B;
+                                amo_aw_done <= 1'b0;
+                                amo_w_done <= 1'b0;
+                            end
+                        end
+                        AMO_B: begin
+                            if (amo_b_fire) begin
+                                amo_state <= AMO_DONE;
+                            end
+                        end
+                        AMO_DONE: begin
+                            amo_state <= AMO_IDLE;
+                        end
+                        default: begin
+                            amo_state <= AMO_IDLE;
+                        end
+                    endcase
                 end
-                AMO_AW: begin
-                    if (amo_aw_fire) begin
-                        amo_aw_done <= 1'b1;
-                    end
-                    if (amo_w_fire) begin
-                        amo_w_done <= 1'b1;
-                    end
-                    if ((amo_aw_done || amo_aw_fire) && (amo_w_done || amo_w_fire)) begin
-                        amo_state <= AMO_B;
-                        amo_aw_done <= 1'b0;
-                        amo_w_done <= 1'b0;
-                    end
-                end
-                AMO_B: begin
-                    if (amo_b_fire) begin
-                        amo_state <= AMO_DONE;
-                    end
-                end
-                AMO_DONE: begin
-                    amo_state <= AMO_IDLE;
-                end
-                default: begin
-                    amo_state <= AMO_IDLE;
-                end
-            endcase
+            end
+
+	        // AXI接口信号赋值
+            // 写控制信号逻辑
+            assign axi_bready    = 1'b1;  // 始终准备接收写响应
+
+	        // 写地址通道 - 使用effective信号，添加write_fifo_full阻塞
+	        assign normal_awvalid = write_req_valid && write_addr_allow && !amo_bus_active;
+	        assign normal_wvalid  = ((write_req_valid && write_addr_allow && M_AXI_AWREADY) ||
+	                                 !write_fifo_empty) && !amo_bus_active;
+	        assign normal_arvalid = read_req_valid && !read_fifo_full &&
+                                    read_after_write_clear && !amo_bus_active;
+            assign normal_bready = axi_bready && !amo_bus_active;
+            assign normal_rready = axi_rready && !amo_bus_active;
+
+            wire amo_arvalid = (amo_state == AMO_AR);
+            wire amo_awvalid = (amo_state == AMO_AW) && !amo_aw_done;
+            wire amo_wvalid = (amo_state == AMO_AW) && !amo_w_done;
+            wire amo_bready = (amo_state == AMO_B);
+            wire amo_rready = (amo_state == AMO_R);
+
+	        assign M_AXI_AWADDR  = amo_bus_active ? amo_addr : effective_mem_addr_i;
+	        assign M_AXI_AWPROT  = 3'h0;
+	        assign M_AXI_AWVALID = amo_awvalid || normal_awvalid;
+
+	        // 写数据通道
+	        assign M_AXI_WDATA   = amo_bus_active ? amo_store_data : mem_wdata_out;
+	        assign M_AXI_WSTRB   = amo_bus_active ? amo_wmask : mem_wmask_out;
+	        assign M_AXI_WVALID  = amo_wvalid || normal_wvalid;
+
+            // 写响应通道
+            assign M_AXI_BREADY  = amo_bready || normal_bready;
+
+	        // 读地址通道 - 使用effective信号，添加read_fifo_full阻塞
+	        assign M_AXI_ARADDR  = amo_bus_active ? amo_addr : effective_mem_addr_i;
+	        assign M_AXI_ARPROT  = 3'h0;
+	        assign M_AXI_ARVALID = amo_arvalid || normal_arvalid;
+
+            // 读数据通道
+            assign M_AXI_RREADY  = amo_rready || normal_rready;
+
+	        // 寄存器写回信号 - 直接使用组合逻辑连接，支持64位
+	        assign reg_we_o      = (amo_state == AMO_DONE) ? amo_reg_we : reg_write_valid_nxt;
+	        assign reg_wdata_o   = (amo_state == AMO_DONE) ? amo_result_data : current_reg_wdata;
+	        assign reg_waddr_o   = (amo_state == AMO_DONE) ? amo_rd_addr : curr_rd_addr;
+	        assign commit_id_o   = (amo_state == AMO_DONE) ? amo_commit_id : curr_commit_id;
+        end else begin : gen_no_atomic_path
+	        assign atomic_busy = 1'b0;
+	        assign atomic_stall = 1'b0;
+
+	        assign axi_bready = 1'b1;
+
+	        assign normal_awvalid = write_req_valid && write_addr_allow;
+	        assign normal_wvalid  = (write_req_valid && write_addr_allow && M_AXI_AWREADY) ||
+	                                !write_fifo_empty;
+	        assign normal_arvalid = read_req_valid && !read_fifo_full &&
+	                                read_after_write_clear;
+	        assign normal_bready = axi_bready;
+	        assign normal_rready = axi_rready;
+
+	        assign M_AXI_AWADDR  = effective_mem_addr_i;
+	        assign M_AXI_AWPROT  = 3'h0;
+	        assign M_AXI_AWVALID = normal_awvalid;
+
+	        assign M_AXI_WDATA   = mem_wdata_out;
+	        assign M_AXI_WSTRB   = mem_wmask_out;
+	        assign M_AXI_WVALID  = normal_wvalid;
+
+	        assign M_AXI_BREADY  = normal_bready;
+
+	        assign M_AXI_ARADDR  = effective_mem_addr_i;
+	        assign M_AXI_ARPROT  = 3'h0;
+	        assign M_AXI_ARVALID = normal_arvalid;
+
+	        assign M_AXI_RREADY  = normal_rready;
+
+	        assign reg_we_o      = reg_write_valid_nxt;
+	        assign reg_wdata_o   = current_reg_wdata;
+	        assign reg_waddr_o   = curr_rd_addr;
+	        assign commit_id_o   = curr_commit_id;
         end
-    end
-
-	    // AXI接口信号赋值
-    // 写控制信号逻辑
-    assign axi_bready    = 1'b1;  // 始终准备接收写响应
-
-	    // 写地址通道 - 使用effective信号，添加write_fifo_full阻塞
-	    assign normal_awvalid = write_req_valid && write_addr_allow && !amo_bus_active;
-	    assign normal_wvalid  = ((write_req_valid && write_addr_allow && M_AXI_AWREADY) ||
-	                             !write_fifo_empty) && !amo_bus_active;
-	    assign normal_arvalid = read_req_valid && !read_fifo_full &&
-                                read_after_write_clear && !amo_bus_active;
-    assign normal_bready = axi_bready && !amo_bus_active;
-    assign normal_rready = axi_rready && !amo_bus_active;
-
-    wire amo_arvalid = (amo_state == AMO_AR);
-    wire amo_awvalid = (amo_state == AMO_AW) && !amo_aw_done;
-    wire amo_wvalid = (amo_state == AMO_AW) && !amo_w_done;
-    wire amo_bready = (amo_state == AMO_B);
-    wire amo_rready = (amo_state == AMO_R);
-
-	    assign M_AXI_AWADDR  = amo_bus_active ? amo_addr : effective_mem_addr_i;
-	    assign M_AXI_AWPROT  = 3'h0;
-	    assign M_AXI_AWVALID = amo_awvalid || normal_awvalid;
-
-	    // 写数据通道
-	    assign M_AXI_WDATA   = amo_bus_active ? amo_store_data : mem_wdata_out;
-	    assign M_AXI_WSTRB   = amo_bus_active ? amo_wmask : mem_wmask_out;
-	    assign M_AXI_WVALID  = amo_wvalid || normal_wvalid;
-
-    // 写响应通道
-    assign M_AXI_BREADY  = amo_bready || normal_bready;
-
-	    // 读地址通道 - 使用effective信号，添加read_fifo_full阻塞
-	    assign M_AXI_ARADDR  = amo_bus_active ? amo_addr : effective_mem_addr_i;
-	    assign M_AXI_ARPROT  = 3'h0;
-	    assign M_AXI_ARVALID = amo_arvalid || normal_arvalid;
-
-    // 读数据通道
-    assign M_AXI_RREADY  = amo_rready || normal_rready;
-
-	    // 寄存器写回信号 - 直接使用组合逻辑连接，支持64位
-		    assign reg_we_o      = (amo_state == AMO_DONE) ? amo_reg_we : reg_write_valid_nxt;
-		    assign reg_wdata_o   = (amo_state == AMO_DONE) ? amo_result_data : current_reg_wdata;
-		    assign reg_waddr_o   = (amo_state == AMO_DONE) ? amo_rd_addr : curr_rd_addr;
-		    assign commit_id_o   = (amo_state == AMO_DONE) ? amo_commit_id : curr_commit_id;
-`else
-	    assign atomic_busy = 1'b0;
-	    assign atomic_stall = 1'b0;
-
-	    // AXI接口信号赋值
-	    assign axi_bready = 1'b1;
-
-	    // 写地址通道 - 使用effective信号，添加write_fifo_full阻塞
-	    assign normal_awvalid = write_req_valid && write_addr_allow;
-	    assign normal_wvalid  = (write_req_valid && write_addr_allow && M_AXI_AWREADY) ||
-	                            !write_fifo_empty;
-	    assign normal_arvalid = read_req_valid && !read_fifo_full &&
-	                            read_after_write_clear;
-	    assign normal_bready = axi_bready;
-	    assign normal_rready = axi_rready;
-
-	    assign M_AXI_AWADDR  = effective_mem_addr_i;
-	    assign M_AXI_AWPROT  = 3'h0;
-	    assign M_AXI_AWVALID = normal_awvalid;
-
-	    assign M_AXI_WDATA   = mem_wdata_out;
-	    assign M_AXI_WSTRB   = mem_wmask_out;
-	    assign M_AXI_WVALID  = normal_wvalid;
-
-	    assign M_AXI_BREADY  = normal_bready;
-
-	    assign M_AXI_ARADDR  = effective_mem_addr_i;
-	    assign M_AXI_ARPROT  = 3'h0;
-	    assign M_AXI_ARVALID = normal_arvalid;
-
-	    assign M_AXI_RREADY  = normal_rready;
-
-		    assign reg_we_o      = reg_write_valid_nxt;
-		    assign reg_wdata_o   = current_reg_wdata;
-		    assign reg_waddr_o   = curr_rd_addr;
-		    assign commit_id_o   = curr_commit_id;
-`endif
+    endgenerate
 
 	endmodule

@@ -25,7 +25,10 @@
 `include "defines.svh"
 
 // 指令获取模块(顶层)
-module ifu (
+module ifu #(
+    parameter bit ENABLE_RV64 = 1'b0,
+    parameter bit ENABLE_C    = 1'b0
+) (
 
     input wire clk,
     input wire rst_n,
@@ -103,7 +106,10 @@ module ifu (
     wire stall_pc = stall_fetch || axi_pc_stall;  // PC暂停信号
     wire fast_redirect_fire;
     // 实例化静态分支预测单元
-    sbpu u_sbpu (
+    sbpu #(
+        .ENABLE_RV64(ENABLE_RV64),
+        .ENABLE_C   (ENABLE_C)
+    ) u_sbpu (
         .clk             (clk),
         .rst_n           (rst_n),
         .inst_i          (pred_inst_data),      // 指令内容
@@ -127,7 +133,9 @@ module ifu (
     );
 
     // 实例化IFetch模块，现不再包含ifu_pipe功能
-    ifu_ifetch u_ifu_ifetch (
+    ifu_ifetch #(
+        .ENABLE_C(ENABLE_C)
+    ) u_ifu_ifetch (
         .clk            (clk),
         .rst_n          (rst_n),
         .jump_flag_i    (jump_flag),      // 使用合并后的跳转标志
@@ -141,7 +149,10 @@ module ifu (
     );
 
     // 实例化ifu_pipe模块
-    ifu_pipe u_ifu_pipe (
+    ifu_pipe #(
+        .ENABLE_RV64(ENABLE_RV64),
+        .ENABLE_C   (ENABLE_C)
+    ) u_ifu_pipe (
         .clk             (clk),
         .rst_n           (rst_n),
         .inst_i          (pred_inst_data),    // 使用解压后的指令流
@@ -163,7 +174,7 @@ module ifu (
     );
 
     generate
-        if (`HAS_C) begin : gen_c_stream
+        if (ENABLE_C) begin : gen_c_stream
             ifu_c_stream u_ifu_c_stream (
                 .clk            (clk),
                 .rst_n          (rst_n),

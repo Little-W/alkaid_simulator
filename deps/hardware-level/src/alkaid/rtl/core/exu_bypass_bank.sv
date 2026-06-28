@@ -24,7 +24,9 @@
 
 `include "defines.svh"
 
-module exu_bypass_bank (
+module exu_bypass_bank #(
+    parameter bit ENABLE_MISALIGNED_DATA = 1'b0
+) (
     input wire clk,
 
     input wire                        alu_write_en_i,
@@ -108,29 +110,31 @@ module exu_bypass_bank (
     wire [`REG_DATA_WIDTH-1:0] mul_data_op2 =
         bypass_bank_op2_i ? mul_bank1 : mul_bank0;
 
-`ifdef ALKAID_ENABLE_MISALIGNED_DATA
-    wire [`REG_DATA_WIDTH-1:0] src0_op1_data =
-        bypass_src_op1_i[1] ? lsu_data_op1 : alu_data_op1;
-    wire [`REG_DATA_WIDTH-1:0] src1_op1_data =
-        bypass_src_op1_i[1] ? mul_data_op1 : alu_data_op1;
-    wire [`REG_DATA_WIDTH-1:0] src0_op2_data =
-        bypass_src_op2_i[1] ? lsu_data_op2 : alu_data_op2;
-    wire [`REG_DATA_WIDTH-1:0] src1_op2_data =
-        bypass_src_op2_i[1] ? mul_data_op2 : alu_data_op2;
+    generate
+        if (ENABLE_MISALIGNED_DATA) begin : gen_assoc_bypass_select
+            wire [`REG_DATA_WIDTH-1:0] src0_op1_data =
+                bypass_src_op1_i[1] ? lsu_data_op1 : alu_data_op1;
+            wire [`REG_DATA_WIDTH-1:0] src1_op1_data =
+                bypass_src_op1_i[1] ? mul_data_op1 : alu_data_op1;
+            wire [`REG_DATA_WIDTH-1:0] src0_op2_data =
+                bypass_src_op2_i[1] ? lsu_data_op2 : alu_data_op2;
+            wire [`REG_DATA_WIDTH-1:0] src1_op2_data =
+                bypass_src_op2_i[1] ? mul_data_op2 : alu_data_op2;
 
-    assign bypass_data_op1_o =
-        bypass_src_op1_i[0] ? src1_op1_data : src0_op1_data;
-    assign bypass_data_op2_o =
-        bypass_src_op2_i[0] ? src1_op2_data : src0_op2_data;
-`else
-    assign bypass_data_op1_o =
-        bypass_src_op1_i[1] ?
-            (bypass_src_op1_i[0] ? mul_data_op1 : lsu_data_op1) :
-            alu_data_op1;
-    assign bypass_data_op2_o =
-        bypass_src_op2_i[1] ?
-            (bypass_src_op2_i[0] ? mul_data_op2 : lsu_data_op2) :
-            alu_data_op2;
-`endif
+            assign bypass_data_op1_o =
+                bypass_src_op1_i[0] ? src1_op1_data : src0_op1_data;
+            assign bypass_data_op2_o =
+                bypass_src_op2_i[0] ? src1_op2_data : src0_op2_data;
+        end else begin : gen_legacy_bypass_select
+            assign bypass_data_op1_o =
+                bypass_src_op1_i[1] ?
+                    (bypass_src_op1_i[0] ? mul_data_op1 : lsu_data_op1) :
+                    alu_data_op1;
+            assign bypass_data_op2_o =
+                bypass_src_op2_i[1] ?
+                    (bypass_src_op2_i[0] ? mul_data_op2 : lsu_data_op2) :
+                    alu_data_op2;
+        end
+    endgenerate
 
 endmodule

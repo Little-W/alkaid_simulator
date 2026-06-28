@@ -25,7 +25,9 @@
 `include "defines.svh"
 
 // PC寄存器模块
-module ifu_ifetch (
+module ifu_ifetch #(
+    parameter bit ENABLE_C = 1'b0
+) (
 
     input wire clk,
     input wire rst_n,
@@ -49,27 +51,26 @@ module ifu_ifetch (
     // 计算实际的PC暂停信号：原有暂停信号或AXI未就绪
     wire                        stall_pc_actual = stall_pc_i || !axi_arready_i;
     // 根据控制信号计算下一个PC值
-`ifdef ALKAID_ENABLE_C
-    wire [`INST_ADDR_WIDTH-1:0] pc_next_word =
-        {pc_o[`INST_ADDR_WIDTH-1:2] + {{(`INST_ADDR_WIDTH-3){1'b0}}, 1'b1}, 2'b00};
+    wire [`INST_ADDR_WIDTH-1:0] pc_next_seq;
+
+    generate
+        if (ENABLE_C) begin : gen_c_pc_step
+            wire [`INST_ADDR_WIDTH-1:0] pc_next_word =
+                {pc_o[`INST_ADDR_WIDTH-1:2] + {{(`INST_ADDR_WIDTH-3){1'b0}}, 1'b1}, 2'b00};
+
+            assign pc_next_seq = pc_next_word;
+            assign pc_misaligned_o = pc_o[0];
+        end else begin : gen_rv32_pc_step
+            assign pc_next_seq = pc_o + `INST_ADDR_WIDTH'd4;
+            assign pc_misaligned_o = |pc_o[1:0];
+        end
+    endgenerate
+
     assign pc_nxt = fast_redirect_fire_i ?
         fast_redirect_next_addr_i :
         (jump_flag_i == `JumpEnable) ? jump_addr_i :  // 跳转
         (stall_pc_actual) ? pc_o :  // 暂停（包括AXI未就绪的情况）
-        pc_next_word;  // 下一取指字
-
-    // C扩展开启时允许半字对齐取指。
-    assign pc_misaligned_o = pc_o[0];
-`else
-    assign pc_nxt = fast_redirect_fire_i ?
-        fast_redirect_next_addr_i :
-        (jump_flag_i == `JumpEnable) ? jump_addr_i :  // 跳转
-        (stall_pc_actual) ? pc_o :  // 暂停（包括AXI未就绪的情况）
-        pc_o + `INST_ADDR_WIDTH'd4;  // 地址加4
-
-    // C扩展关闭时仍要求32-bit对齐。
-    assign pc_misaligned_o = |pc_o[1:0];
-`endif
+        pc_next_seq;  // 下一取指地址
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) pc_r <= `PC_RESET_ADDR;

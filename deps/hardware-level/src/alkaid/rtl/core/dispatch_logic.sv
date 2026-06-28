@@ -25,7 +25,14 @@
 `include "defines.svh"
 
 
-module dispatch_logic (
+module dispatch_logic #(
+    parameter bit ENABLE_RV64            = 1'b0,
+    parameter bit ENABLE_ZBA             = 1'b0,
+    parameter bit ENABLE_ZBB             = 1'b0,
+    parameter bit ENABLE_ZBS             = 1'b0,
+    parameter bit ENABLE_A               = 1'b0,
+    parameter bit ENABLE_MISALIGNED_DATA = 1'b0
+) (
 
     input wire [`DECINFO_WIDTH-1:0] dec_info_bus_i,
     input wire [ `REG_DATA_WIDTH-1:0] dec_imm_i,
@@ -129,55 +136,100 @@ module dispatch_logic (
     wire bjp_unsigned_compare = bjp_cond_req &&
                                 (bjp_info[`DECINFO_BJP_BLTU] |
                                  bjp_info[`DECINFO_BJP_BGEU]);
-    wire bjp_eq_compare_alu = `IS_RV64 ? 1'b0 : bjp_eq_compare;
-    wire bjp_signed_compare_alu = `IS_RV64 ? 1'b0 : bjp_signed_compare;
-    wire bjp_unsigned_compare_alu = `IS_RV64 ? 1'b0 : bjp_unsigned_compare;
+    wire bjp_eq_compare_alu;
+    wire bjp_signed_compare_alu;
+    wire bjp_unsigned_compare_alu;
+    generate
+        if (ENABLE_RV64) begin : gen_rv64_bjp_compare
+            assign bjp_eq_compare_alu = 1'b0;
+            assign bjp_signed_compare_alu = 1'b0;
+            assign bjp_unsigned_compare_alu = 1'b0;
+        end else begin : gen_rv32_bjp_compare
+            assign bjp_eq_compare_alu = bjp_eq_compare;
+            assign bjp_signed_compare_alu = bjp_signed_compare;
+            assign bjp_unsigned_compare_alu = bjp_unsigned_compare;
+        end
+    endgenerate
     wire op_alu = (disp_info_grp == `DECINFO_GRP_ALU);
     wire [`DECINFO_WIDTH-1:0] alu_info = {`DECINFO_WIDTH{op_alu}} & dec_info_bus_i;
 
-    assign alu_op_info_o = {
-`ifdef ALKAID_ENABLE_ZBB
-        alu_info[`DECINFO_ALU_ROR],  // ALU_OP_ROR
-        alu_info[`DECINFO_ALU_ROL],  // ALU_OP_ROL
-        alu_info[`DECINFO_ALU_REV8],  // ALU_OP_REV8
-        alu_info[`DECINFO_ALU_ORC_B],  // ALU_OP_ORC_B
-        alu_info[`DECINFO_ALU_SEXT_B],  // ALU_OP_SEXT_B
-        alu_info[`DECINFO_ALU_CPOP],  // ALU_OP_CPOP
-        alu_info[`DECINFO_ALU_CTZ],  // ALU_OP_CTZ
-        alu_info[`DECINFO_ALU_CLZ],  // ALU_OP_CLZ
-        alu_info[`DECINFO_ALU_XNOR],  // ALU_OP_XNOR
-        alu_info[`DECINFO_ALU_ORN],  // ALU_OP_ORN
-`endif
-        alu_info[`DECINFO_ALU_BINV],  // ALU_OP_BINV
-        alu_info[`DECINFO_ALU_BCLR],  // ALU_OP_BCLR
-        alu_info[`DECINFO_ALU_BEXT],  // ALU_OP_BEXT
-        alu_info[`DECINFO_ALU_BSET],  // ALU_OP_BSET
-        alu_info[`DECINFO_ALU_ZEXT_H],  // ALU_OP_ZEXT_H
-        alu_info[`DECINFO_ALU_SEXT_H],  // ALU_OP_SEXT_H
-        alu_info[`DECINFO_ALU_MAXU],  // ALU_OP_MAXU
-        alu_info[`DECINFO_ALU_MINU],  // ALU_OP_MINU
-        alu_info[`DECINFO_ALU_MAX],  // ALU_OP_MAX
-        alu_info[`DECINFO_ALU_MIN],  // ALU_OP_MIN
-        alu_info[`DECINFO_ALU_ANDN],  // ALU_OP_ANDN
-        alu_info[`DECINFO_ALU_SH3ADD],  // ALU_OP_SH3ADD
-        alu_info[`DECINFO_ALU_SH2ADD],  // ALU_OP_SH2ADD
-        alu_info[`DECINFO_ALU_SH1ADD],  // ALU_OP_SH1ADD
-        alu_info[`DECINFO_ALU_ZEXT32],  // ALU_OP_ZEXT32
-        alu_info[`DECINFO_ALU_WORD],  // ALU_OP_WORD
-        bjp_wb_req,  // ALU_OP_JUMP
-        alu_info[`DECINFO_ALU_AUIPC],  // ALU_OP_AUIPC
-        alu_info[`DECINFO_ALU_LUI],  // ALU_OP_LUI
-        alu_info[`DECINFO_ALU_AND],  // ALU_OP_AND
-        alu_info[`DECINFO_ALU_OR],  // ALU_OP_OR
-        alu_info[`DECINFO_ALU_SRA],  // ALU_OP_SRA
-        alu_info[`DECINFO_ALU_SRL],  // ALU_OP_SRL
-        alu_info[`DECINFO_ALU_XOR],  // ALU_OP_XOR
-        (alu_info[`DECINFO_ALU_SLTU] | bjp_unsigned_compare_alu),  // ALU_OP_SLTU
-        (alu_info[`DECINFO_ALU_SLT] | bjp_signed_compare_alu),  // ALU_OP_SLT
-        alu_info[`DECINFO_ALU_SLL],  // ALU_OP_SLL
-        (alu_info[`DECINFO_ALU_SUB] | bjp_eq_compare_alu),  // ALU_OP_SUB
-        alu_info[`DECINFO_ALU_ADD]  // ALU_OP_ADD
-    };
+    generate
+        if (`HAS_ZBB) begin : gen_zbb_alu_op_info
+            assign alu_op_info_o = {
+                alu_info[`DECINFO_ALU_ROR],  // ALU_OP_ROR
+                alu_info[`DECINFO_ALU_ROL],  // ALU_OP_ROL
+                alu_info[`DECINFO_ALU_REV8],  // ALU_OP_REV8
+                alu_info[`DECINFO_ALU_ORC_B],  // ALU_OP_ORC_B
+                alu_info[`DECINFO_ALU_SEXT_B],  // ALU_OP_SEXT_B
+                alu_info[`DECINFO_ALU_CPOP],  // ALU_OP_CPOP
+                alu_info[`DECINFO_ALU_CTZ],  // ALU_OP_CTZ
+                alu_info[`DECINFO_ALU_CLZ],  // ALU_OP_CLZ
+                alu_info[`DECINFO_ALU_XNOR],  // ALU_OP_XNOR
+                alu_info[`DECINFO_ALU_ORN],  // ALU_OP_ORN
+                alu_info[`DECINFO_ALU_BINV],  // ALU_OP_BINV
+                alu_info[`DECINFO_ALU_BCLR],  // ALU_OP_BCLR
+                alu_info[`DECINFO_ALU_BEXT],  // ALU_OP_BEXT
+                alu_info[`DECINFO_ALU_BSET],  // ALU_OP_BSET
+                alu_info[`DECINFO_ALU_ZEXT_H],  // ALU_OP_ZEXT_H
+                alu_info[`DECINFO_ALU_SEXT_H],  // ALU_OP_SEXT_H
+                alu_info[`DECINFO_ALU_MAXU],  // ALU_OP_MAXU
+                alu_info[`DECINFO_ALU_MINU],  // ALU_OP_MINU
+                alu_info[`DECINFO_ALU_MAX],  // ALU_OP_MAX
+                alu_info[`DECINFO_ALU_MIN],  // ALU_OP_MIN
+                alu_info[`DECINFO_ALU_ANDN],  // ALU_OP_ANDN
+                alu_info[`DECINFO_ALU_SH3ADD],  // ALU_OP_SH3ADD
+                alu_info[`DECINFO_ALU_SH2ADD],  // ALU_OP_SH2ADD
+                alu_info[`DECINFO_ALU_SH1ADD],  // ALU_OP_SH1ADD
+                alu_info[`DECINFO_ALU_ZEXT32],  // ALU_OP_ZEXT32
+                alu_info[`DECINFO_ALU_WORD],  // ALU_OP_WORD
+                bjp_wb_req,  // ALU_OP_JUMP
+                alu_info[`DECINFO_ALU_AUIPC],  // ALU_OP_AUIPC
+                alu_info[`DECINFO_ALU_LUI],  // ALU_OP_LUI
+                alu_info[`DECINFO_ALU_AND],  // ALU_OP_AND
+                alu_info[`DECINFO_ALU_OR],  // ALU_OP_OR
+                alu_info[`DECINFO_ALU_SRA],  // ALU_OP_SRA
+                alu_info[`DECINFO_ALU_SRL],  // ALU_OP_SRL
+                alu_info[`DECINFO_ALU_XOR],  // ALU_OP_XOR
+                (alu_info[`DECINFO_ALU_SLTU] | bjp_unsigned_compare_alu),  // ALU_OP_SLTU
+                (alu_info[`DECINFO_ALU_SLT] | bjp_signed_compare_alu),  // ALU_OP_SLT
+                alu_info[`DECINFO_ALU_SLL],  // ALU_OP_SLL
+                (alu_info[`DECINFO_ALU_SUB] | bjp_eq_compare_alu),  // ALU_OP_SUB
+                alu_info[`DECINFO_ALU_ADD]  // ALU_OP_ADD
+            };
+        end else begin : gen_no_zbb_alu_op_info
+            assign alu_op_info_o = {
+                alu_info[`DECINFO_ALU_BINV],  // ALU_OP_BINV
+                alu_info[`DECINFO_ALU_BCLR],  // ALU_OP_BCLR
+                alu_info[`DECINFO_ALU_BEXT],  // ALU_OP_BEXT
+                alu_info[`DECINFO_ALU_BSET],  // ALU_OP_BSET
+                alu_info[`DECINFO_ALU_ZEXT_H],  // ALU_OP_ZEXT_H
+                alu_info[`DECINFO_ALU_SEXT_H],  // ALU_OP_SEXT_H
+                alu_info[`DECINFO_ALU_MAXU],  // ALU_OP_MAXU
+                alu_info[`DECINFO_ALU_MINU],  // ALU_OP_MINU
+                alu_info[`DECINFO_ALU_MAX],  // ALU_OP_MAX
+                alu_info[`DECINFO_ALU_MIN],  // ALU_OP_MIN
+                alu_info[`DECINFO_ALU_ANDN],  // ALU_OP_ANDN
+                alu_info[`DECINFO_ALU_SH3ADD],  // ALU_OP_SH3ADD
+                alu_info[`DECINFO_ALU_SH2ADD],  // ALU_OP_SH2ADD
+                alu_info[`DECINFO_ALU_SH1ADD],  // ALU_OP_SH1ADD
+                alu_info[`DECINFO_ALU_ZEXT32],  // ALU_OP_ZEXT32
+                alu_info[`DECINFO_ALU_WORD],  // ALU_OP_WORD
+                bjp_wb_req,  // ALU_OP_JUMP
+                alu_info[`DECINFO_ALU_AUIPC],  // ALU_OP_AUIPC
+                alu_info[`DECINFO_ALU_LUI],  // ALU_OP_LUI
+                alu_info[`DECINFO_ALU_AND],  // ALU_OP_AND
+                alu_info[`DECINFO_ALU_OR],  // ALU_OP_OR
+                alu_info[`DECINFO_ALU_SRA],  // ALU_OP_SRA
+                alu_info[`DECINFO_ALU_SRL],  // ALU_OP_SRL
+                alu_info[`DECINFO_ALU_XOR],  // ALU_OP_XOR
+                (alu_info[`DECINFO_ALU_SLTU] | bjp_unsigned_compare_alu),  // ALU_OP_SLTU
+                (alu_info[`DECINFO_ALU_SLT] | bjp_signed_compare_alu),  // ALU_OP_SLT
+                alu_info[`DECINFO_ALU_SLL],  // ALU_OP_SLL
+                (alu_info[`DECINFO_ALU_SUB] | bjp_eq_compare_alu),  // ALU_OP_SUB
+                alu_info[`DECINFO_ALU_ADD]  // ALU_OP_ADD
+            };
+        end
+    endgenerate
 
     assign req_alu_o = op_alu | bjp_wb_req | bjp_cond_req;
 
@@ -197,7 +249,13 @@ module dispatch_logic (
     assign div_op_divu_o   = muldiv_info[`DECINFO_MULDIV_DIVU];  // DIVU指令
     assign div_op_rem_o    = muldiv_info[`DECINFO_MULDIV_REM];  // REM指令
     assign div_op_remu_o   = muldiv_info[`DECINFO_MULDIV_REMU];  // REMU指令
-    assign div_op_word_o   = `IS_RV64 ? muldiv_info[`DECINFO_MULDIV_WORD] : 1'b0;
+    generate
+        if (ENABLE_RV64) begin : gen_rv64_div_word
+            assign div_op_word_o = muldiv_info[`DECINFO_MULDIV_WORD];
+        end else begin : gen_no_rv64_div_word
+            assign div_op_word_o = 1'b0;
+        end
+    endgenerate
 
     // Bru info
 
@@ -230,22 +288,34 @@ module dispatch_logic (
     assign mem_op_sb_o = mem_info[`DECINFO_MEM_SB];
     assign mem_op_sh_o = mem_info[`DECINFO_MEM_SH];
     assign mem_op_sw_o = mem_info[`DECINFO_MEM_SW];
-    assign mem_op_sd_o = `IS_RV64 ? mem_info[`DECINFO_MEM_SD] : 1'b0;
-`ifdef ALKAID_ENABLE_A
-    assign mem_op_amo_o = mem_info[`DECINFO_MEM_AMO];
-    assign mem_amo_op_o = mem_info[`DECINFO_MEM_AMO_OP];
-`ifdef ALKAID_RV64
-    assign mem_op_amo_d_o = mem_info[`DECINFO_MEM_AMO_D];
-`else
-    assign mem_op_amo_d_o = 1'b0;
-`endif
-`else
-    assign mem_op_amo_o = 1'b0;
-    assign mem_amo_op_o = `AMO_OP_NONE;
-    assign mem_op_amo_d_o = 1'b0;
-`endif
+    generate
+        if (ENABLE_RV64) begin : gen_rv64_mem_sd
+            assign mem_op_sd_o = mem_info[`DECINFO_MEM_SD];
+        end else begin : gen_no_rv64_mem_sd
+            assign mem_op_sd_o = 1'b0;
+        end
+    endgenerate
 
-    agu u_dispatch_agu (
+    generate
+        if (ENABLE_A) begin : gen_a_mem
+            assign mem_op_amo_o = mem_info[`DECINFO_MEM_AMO];
+            assign mem_amo_op_o = mem_info[`DECINFO_MEM_AMO_OP];
+            if (ENABLE_RV64) begin : gen_rv64_amo_d
+                assign mem_op_amo_d_o = mem_info[`DECINFO_MEM_AMO_D];
+            end else begin : gen_no_rv64_amo_d
+                assign mem_op_amo_d_o = 1'b0;
+            end
+        end else begin : gen_no_a_mem
+            assign mem_op_amo_o = 1'b0;
+            assign mem_amo_op_o = `AMO_OP_NONE;
+            assign mem_op_amo_d_o = 1'b0;
+        end
+    endgenerate
+
+    agu #(
+        .ENABLE_RV64           (ENABLE_RV64),
+        .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA)
+    ) u_dispatch_agu (
         .op_mem              (op_mem),
         .mem_info            (mem_info),
         .mem_addr_i          (shared_addr_sum),

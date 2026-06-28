@@ -25,7 +25,15 @@
 `include "defines.svh"
 
 // alkaid处理器核顶层模块
-module core_top (
+module core_top #(
+    parameter bit ENABLE_RV64            = 1'b0,
+    parameter bit ENABLE_ZBA             = 1'b0,
+    parameter bit ENABLE_ZBB             = 1'b0,
+    parameter bit ENABLE_ZBS             = 1'b0,
+    parameter bit ENABLE_C               = 1'b0,
+    parameter bit ENABLE_A               = 1'b0,
+    parameter bit ENABLE_MISALIGNED_DATA = 1'b0
+) (
 
     input  wire                             clk,
     input  wire                             rst_n,
@@ -348,7 +356,10 @@ module core_top (
     wire jump_addr_valid = (dispatch_req_bjp && dispatch_bjp_op_jal) || exu_jump_flag_o;
 
     // IFU模块例化
-    ifu u_ifu (
+    ifu #(
+        .ENABLE_RV64(ENABLE_RV64),
+        .ENABLE_C   (ENABLE_C)
+    ) u_ifu (
         .clk              (clk),
         .rst_n            (rst_n),
         .jump_flag_i      (ctrl_jump_flag_o),
@@ -415,7 +426,9 @@ module core_top (
     );
 
     // csr模块例化 - CSR读地址复用dispatch pipe的CSR执行地址
-    csr u_csr (
+    csr #(
+        .ENABLE_RV64(ENABLE_RV64)
+    ) u_csr (
         .clk              (clk),
         .rst_n            (rst_n),
         .we_i             (wbu_csr_we_o),
@@ -436,7 +449,14 @@ module core_top (
     );
 
     // idu模块例化 - 更新接口，移除长指令ID相关接口
-    idu u_idu (
+    idu #(
+        .ENABLE_RV64(ENABLE_RV64),
+        .ENABLE_ZBA (ENABLE_ZBA),
+        .ENABLE_ZBB (ENABLE_ZBB),
+        .ENABLE_ZBS (ENABLE_ZBS),
+        .ENABLE_C   (ENABLE_C),
+        .ENABLE_A   (ENABLE_A)
+    ) u_idu (
         .clk             (clk),
         .rst_n           (rst_n),
         .inst_i          (if_inst_o),
@@ -471,7 +491,15 @@ module core_top (
     );
 
     // 添加dispatch模块例化 - 修改增加新的接口
-    dispatch u_dispatch (
+    dispatch #(
+        .ENABLE_RV64           (ENABLE_RV64),
+        .ENABLE_ZBA            (ENABLE_ZBA),
+        .ENABLE_ZBB            (ENABLE_ZBB),
+        .ENABLE_ZBS            (ENABLE_ZBS),
+        .ENABLE_C              (ENABLE_C),
+        .ENABLE_A              (ENABLE_A),
+        .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA)
+    ) u_dispatch (
         .clk           (clk),
         .rst_n         (rst_n),
         .stall_flag_i  (ctrl_stall_flag_o),
@@ -628,7 +656,15 @@ module core_top (
     );
 
     // exu模块例化 - 修改commit_id相关连接
-    exu u_exu (
+    exu #(
+        .ENABLE_RV64           (ENABLE_RV64),
+        .ENABLE_ZBA            (ENABLE_ZBA),
+        .ENABLE_ZBB            (ENABLE_ZBB),
+        .ENABLE_ZBS            (ENABLE_ZBS),
+        .ENABLE_C              (ENABLE_C),
+        .ENABLE_A              (ENABLE_A),
+        .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA)
+    ) u_exu (
         .clk(clk),
         .rst_n(rst_n),
         .inst_addr_i(dispatch_inst_addr_o),  // 从dispatch pipe获取指令地址

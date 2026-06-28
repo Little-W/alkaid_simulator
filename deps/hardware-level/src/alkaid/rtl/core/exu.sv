@@ -25,7 +25,15 @@
 `include "defines.svh"
 
 // 执行单元顶层模块
-module exu (
+module exu #(
+    parameter bit ENABLE_RV64            = 1'b0,
+    parameter bit ENABLE_ZBA             = 1'b0,
+    parameter bit ENABLE_ZBB             = 1'b0,
+    parameter bit ENABLE_ZBS             = 1'b0,
+    parameter bit ENABLE_C               = 1'b0,
+    parameter bit ENABLE_A               = 1'b0,
+    parameter bit ENABLE_MISALIGNED_DATA = 1'b0
+) (
     input wire clk,
     input wire rst_n,
 
@@ -311,7 +319,9 @@ module exu (
     wire [`REG_DATA_WIDTH-1:0] bypass_data_op1;
     wire [`REG_DATA_WIDTH-1:0] bypass_data_op2;
 
-    exu_bypass_bank u_bypass_bank (
+    exu_bypass_bank #(
+        .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA)
+    ) u_bypass_bank (
         .clk                (clk),
         .alu_write_en_i     (alu_reg_we_o),
         .alu_write_bank_i   (alu_result_bank_i),
@@ -340,22 +350,55 @@ module exu (
     wire agu_mem_op_lw = req_mem_i && mem_op_lw_i;
     wire agu_mem_op_lbu = req_mem_i && mem_op_lbu_i;
     wire agu_mem_op_lhu = req_mem_i && mem_op_lhu_i;
-    wire agu_mem_op_lwu = `IS_RV64 ? (req_mem_i && mem_op_lwu_i) : 1'b0;
-    wire agu_mem_op_ld = `IS_RV64 ? (req_mem_i && mem_op_ld_i) : 1'b0;
+    wire agu_mem_op_lwu;
+    wire agu_mem_op_ld;
     wire agu_mem_op_load = req_mem_i && mem_op_load_i;
     wire agu_mem_op_store = req_mem_i && mem_op_store_i;
     wire agu_mem_op_sb = req_mem_i && mem_op_sb_i;
     wire agu_mem_op_sh = req_mem_i && mem_op_sh_i;
     wire agu_mem_op_sw = req_mem_i && mem_op_sw_i;
-    wire agu_mem_op_sd = `IS_RV64 ? (req_mem_i && mem_op_sd_i) : 1'b0;
+    wire agu_mem_op_sd;
     wire [`BUS_ADDR_WIDTH-1:0] lsu_mem_addr = mem_addr_i;
     wire [`REG_DATA_WIDTH-1:0] lsu_store_rs2_data =
 	        mem_pass_op2 ? bypass_data_op2 : mem_wdata_i;
     wire [`REG_DATA_WIDTH-1:0] lsu_store_sb_data = {BUS_BYTES{lsu_store_rs2_data[7:0]}};
     wire [`REG_DATA_WIDTH-1:0] lsu_store_sh_data = {(BUS_BYTES / 2) {lsu_store_rs2_data[15:0]}};
     wire [`REG_DATA_WIDTH-1:0] lsu_store_sw_data = {(BUS_BYTES / 4) {lsu_store_rs2_data[31:0]}};
-    wire [`REG_DATA_WIDTH-1:0] lsu_store_sd_data =
-	        `IS_RV64 ? lsu_store_rs2_data : {`REG_DATA_WIDTH{1'b0}};
+    wire [`REG_DATA_WIDTH-1:0] lsu_store_sd_data;
+    wire                       lsu_mem_op_amo;
+    wire [`AMO_OP_WIDTH-1:0]   lsu_mem_amo_op;
+    wire                       lsu_mem_op_amo_d;
+
+    generate
+        if (ENABLE_RV64) begin : gen_rv64_mem_ops
+            assign agu_mem_op_lwu = req_mem_i && mem_op_lwu_i;
+            assign agu_mem_op_ld  = req_mem_i && mem_op_ld_i;
+            assign agu_mem_op_sd  = req_mem_i && mem_op_sd_i;
+            assign lsu_store_sd_data = lsu_store_rs2_data;
+        end else begin : gen_rv32_mem_ops
+            assign agu_mem_op_lwu = 1'b0;
+            assign agu_mem_op_ld  = 1'b0;
+            assign agu_mem_op_sd  = 1'b0;
+            assign lsu_store_sd_data = {`REG_DATA_WIDTH{1'b0}};
+        end
+    endgenerate
+
+    generate
+        if (ENABLE_A) begin : gen_a_mem_ops
+            assign lsu_mem_op_amo = req_mem_i && mem_op_amo_i;
+            assign lsu_mem_amo_op = lsu_mem_op_amo ? mem_amo_op_i : `AMO_OP_NONE;
+            if (ENABLE_RV64) begin : gen_rv64_amo_d
+                assign lsu_mem_op_amo_d = req_mem_i && mem_op_amo_d_i;
+            end else begin : gen_no_rv64_amo_d
+                assign lsu_mem_op_amo_d = 1'b0;
+            end
+        end else begin : gen_no_a_mem_ops
+            assign lsu_mem_op_amo = 1'b0;
+            assign lsu_mem_amo_op = `AMO_OP_NONE;
+            assign lsu_mem_op_amo_d = 1'b0;
+        end
+    endgenerate
+
     wire [`REG_DATA_WIDTH-1:0] lsu_mem_wdata =
 	        ({`REG_DATA_WIDTH{agu_mem_op_sb}} & lsu_store_sb_data) |
 	        ({`REG_DATA_WIDTH{agu_mem_op_sh}} & lsu_store_sh_data) |
@@ -366,7 +409,10 @@ module exu (
     exu_lsu #(
         .C_M_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
         .C_M_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
-        .C_M_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH)
+        .C_M_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH),
+        .ENABLE_RV64           (ENABLE_RV64),
+        .ENABLE_A              (ENABLE_A),
+        .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA)
     ) u_lsu_lsu (
         .clk                         (clk),
         .rst_n                       (rst_n),
@@ -384,9 +430,9 @@ module exu (
         .mem_op_sh_i                 (agu_mem_op_sh),
         .mem_op_sw_i                 (agu_mem_op_sw),
         .mem_op_sd_i                 (agu_mem_op_sd),
-        .mem_op_amo_i                (`HAS_A ? (req_mem_i && mem_op_amo_i) : 1'b0),
-        .mem_amo_op_i                (`HAS_A ? ((req_mem_i && mem_op_amo_i) ? mem_amo_op_i : `AMO_OP_NONE) : `AMO_OP_NONE),
-        .mem_op_amo_d_i              (`HAS_A_RV64 ? (req_mem_i && mem_op_amo_d_i) : 1'b0),
+        .mem_op_amo_i                (lsu_mem_op_amo),
+        .mem_amo_op_i                (lsu_mem_amo_op),
+        .mem_op_amo_d_i              (lsu_mem_op_amo_d),
         .rd_addr_i                   (reg_waddr_i),
         .mem_addr_i                  (lsu_mem_addr),
         .mem_wdata_i                 (lsu_mem_wdata),
@@ -423,7 +469,12 @@ module exu (
     );
 
     // 算术逻辑单元模块例化
-    exu_alu u_alu (
+    exu_alu #(
+        .ENABLE_RV64(ENABLE_RV64),
+        .ENABLE_ZBA (ENABLE_ZBA),
+        .ENABLE_ZBB (ENABLE_ZBB),
+        .ENABLE_ZBS (ENABLE_ZBS)
+    ) u_alu (
         .rst_n                  (rst_n),
         .req_alu_i              (req_alu_i),
         .hazard_stall_i         (hazard_stall_i),         // 来自HDU的冒险暂停信号
@@ -452,7 +503,9 @@ module exu (
     );
 
     // 分支单元模块例化 - 使用从顶层接收的dispatch信号
-    exu_bru u_bru (
+    exu_bru #(
+        .ENABLE_C(ENABLE_C)
+    ) u_bru (
         .rst_n                (rst_n),
         .req_bjp_i            (req_bjp_i),
         .bjp_op_jal_i         (bjp_op_jal_i),

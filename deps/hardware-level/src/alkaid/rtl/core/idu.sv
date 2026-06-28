@@ -26,7 +26,14 @@
 
 // 指令解码单元顶层模块
 // 整合id和id_ex模块
-module idu (
+module idu #(
+    parameter bit ENABLE_RV64 = 1'b0,
+    parameter bit ENABLE_ZBA  = 1'b0,
+    parameter bit ENABLE_ZBB  = 1'b0,
+    parameter bit ENABLE_ZBS  = 1'b0,
+    parameter bit ENABLE_C    = 1'b0,
+    parameter bit ENABLE_A    = 1'b0
+) (
     input wire clk,
     input wire rst_n,
 
@@ -106,7 +113,8 @@ module idu (
 
     // 实例化inst_reserve_stack FIFO
     inst_reserve_stack #(
-        .FIFO_DEPTH(3)
+        .FIFO_DEPTH(3),
+        .ENABLE_C  (ENABLE_C)
     ) u_inst_reserve_stack (
         .clk             (clk),
         .rst_n           (rst_n),
@@ -135,7 +143,13 @@ module idu (
     assign rs2_re_o = id_pipe_rs2_re;
 
     // 实例化id模块，输入改为FIFO输出
-    idu_decode u_idu_decode (
+    idu_decode #(
+        .ENABLE_RV64(ENABLE_RV64),
+        .ENABLE_ZBA (ENABLE_ZBA),
+        .ENABLE_ZBB (ENABLE_ZBB),
+        .ENABLE_ZBS (ENABLE_ZBS),
+        .ENABLE_A   (ENABLE_A)
+    ) u_idu_decode (
         .rst_n(rst_n),
 
         // from if_id (改为fifo输出)
@@ -162,7 +176,9 @@ module idu (
     );
 
 
-    idu_id_pipe u_idu_id_pipe (
+    idu_id_pipe #(
+        .ENABLE_C(ENABLE_C)
+    ) u_idu_id_pipe (
         .clk  (clk),
         .rst_n(rst_n),
 

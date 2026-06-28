@@ -25,7 +25,15 @@
 `include "defines.svh"
 
 // 指令分发模块 - 将译码结果分发到各功能单元
-module dispatch (
+module dispatch #(
+    parameter bit ENABLE_RV64            = 1'b0,
+    parameter bit ENABLE_ZBA             = 1'b0,
+    parameter bit ENABLE_ZBB             = 1'b0,
+    parameter bit ENABLE_ZBS             = 1'b0,
+    parameter bit ENABLE_C               = 1'b0,
+    parameter bit ENABLE_A               = 1'b0,
+    parameter bit ENABLE_MISALIGNED_DATA = 1'b0
+) (
     input wire                     clk,
     input wire                     rst_n,
     input wire [`CU_BUS_WIDTH-1:0] stall_flag_i, // 流水线暂停标志
@@ -265,9 +273,6 @@ module dispatch (
     reg [`REG_DATA_WIDTH-1:0] wait_dec_imm;
     reg [`INST_ADDR_WIDTH-1:0] wait_dec_pc;
     reg [`INST_DATA_WIDTH-1:0] wait_inst;
-`ifdef ALKAID_ENABLE_C
-    reg wait_inst_len_2;
-`endif
     reg [`REG_DATA_WIDTH-1:0] wait_rs1_rdata;
     reg [`REG_DATA_WIDTH-1:0] wait_rs2_rdata;
     reg [`REG_ADDR_WIDTH-1:0] wait_reg_waddr;
@@ -468,6 +473,9 @@ module dispatch (
                        !capture_current_pre;
     wire dispatch_wait_update_blocked = stall_flag_i[`CU_STALL_DISPATCH] ||
                                         (queue_stall && !issue_wait_pre);
+    wire wait_capture_update = !dispatch_wait_update_blocked &&
+                               !stall_flag_i[`CU_FLUSH] &&
+                               capture_current_pre;
     wire dispatch_blocked = dispatch_wait_update_blocked ||
                             stall_flag_i[`CU_FLUSH];
     wire issue_hdu_accept = issue_valid_pre && !dispatch_wait_update_blocked;
@@ -527,13 +535,23 @@ module dispatch (
     wire [`INST_DATA_WIDTH-1:0] issue_inst =
         issue_from_wait ? wait_inst :
         inst_i;
-`ifdef ALKAID_ENABLE_C
-    wire issue_inst_len_2 =
-        issue_from_wait ? wait_inst_len_2 :
-        inst_len_2_i;
-`else
-    wire issue_inst_len_2 = 1'b0;
-`endif
+    wire issue_inst_len_2;
+
+    generate
+        if (ENABLE_C) begin : gen_c_issue_len
+            reg wait_inst_len_2;
+
+            assign issue_inst_len_2 = issue_from_wait ? wait_inst_len_2 : inst_len_2_i;
+
+            always_ff @(posedge clk) begin
+                if (wait_capture_update) begin
+                    wait_inst_len_2 <= inst_len_2_i;
+                end
+            end
+        end else begin : gen_no_c_issue_len
+            assign issue_inst_len_2 = 1'b0;
+        end
+    endgenerate
     wire [`DECINFO_WIDTH-1:0] issue_data_dec_info_bus = issue_dec_info_bus;
     wire [`DECINFO_GRP_WIDTH-1:0] issue_data_grp =
         issue_data_dec_info_bus[`DECINFO_GRP_BUS];
@@ -606,8 +624,6 @@ module dispatch (
         pred_target_i;
     wire issue_illegal_inst =
         issue_accept && !issue_from_wait && illegal_inst_i;
-
-
 
     assign mem_commit_id_o = commit_id_o;
     assign mul_commit_id_o = commit_id_o;
@@ -759,8 +775,7 @@ module dispatch (
             end
         end
 
-        if (!dispatch_wait_update_blocked && !stall_flag_i[`CU_FLUSH] &&
-            capture_current_pre) begin
+        if (wait_capture_update) begin
             wait_rs1_ready <= current_rs1_capture_ready;
             wait_rs2_ready <= current_rs2_capture_ready;
             wait_rs1_dep_id <= current_rs1_capture_dep_id;
@@ -769,15 +784,11 @@ module dispatch (
     end
 
     always_ff @(posedge clk) begin
-        if (!dispatch_wait_update_blocked && !stall_flag_i[`CU_FLUSH] &&
-            capture_current_pre) begin
+        if (wait_capture_update) begin
             wait_dec_info_bus <= dec_info_bus_i;
             wait_dec_imm <= dec_imm_i;
             wait_dec_pc <= dec_pc_i;
             wait_inst <= inst_i;
-`ifdef ALKAID_ENABLE_C
-            wait_inst_len_2 <= inst_len_2_i;
-`endif
             wait_reg_waddr <= reg_waddr_i;
             wait_reg_we <= reg_we_i;
             wait_rs1_re <= rs1_re_i;
@@ -786,7 +797,14 @@ module dispatch (
     end
 
     // 实例化dispatch_logic模块
-    dispatch_logic u_dispatch_logic (
+    dispatch_logic #(
+        .ENABLE_RV64(ENABLE_RV64),
+        .ENABLE_ZBA (ENABLE_ZBA),
+        .ENABLE_ZBB (ENABLE_ZBB),
+        .ENABLE_ZBS (ENABLE_ZBS),
+        .ENABLE_A   (ENABLE_A),
+        .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA)
+    ) u_dispatch_logic (
         .dec_info_bus_i(issue_dec_info_bus),
         .dec_imm_i     (issue_dec_imm),
         .dec_pc_i      (issue_dec_pc),
@@ -865,7 +883,11 @@ module dispatch (
 
 
     // 实例化dispatch_pipe模块
-	    dispatch_pipe u_dispatch_pipe (
+	    dispatch_pipe #(
+	        .ENABLE_RV64(ENABLE_RV64),
+	        .ENABLE_C   (ENABLE_C),
+	        .ENABLE_A   (ENABLE_A)
+	    ) u_dispatch_pipe (
 	        .clk         (clk),
 	        .rst_n       (rst_n),
 	        .stall_flag_i(dispatch_pipe_stall_flag),
