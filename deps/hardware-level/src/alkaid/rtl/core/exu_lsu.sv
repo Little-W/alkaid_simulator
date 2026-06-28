@@ -128,7 +128,7 @@ module exu_lsu #(
     localparam logic [1:0] MEM_SIZE_HALF = 2'd1;
     localparam logic [1:0] MEM_SIZE_WORD = 2'd2;
     localparam logic [1:0] MEM_SIZE_DWORD = 2'd3;
-    localparam int LSU_HOT_CACHE_DEPTH = 32;
+    localparam int LSU_HOT_CACHE_DEPTH = 256;
     localparam int LSU_HOT_CACHE_IDX_WIDTH = $clog2(LSU_HOT_CACHE_DEPTH);
     localparam int LSU_HOT_CACHE_TAG_WIDTH =
         C_M_AXI_ADDR_WIDTH - BUS_BYTE_IDX_WIDTH - LSU_HOT_CACHE_IDX_WIDTH;

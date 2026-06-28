@@ -980,3 +980,73 @@ The next large performance step should integrate the small IQ/RS scaffold into
 dispatch so lane1/later independent uops can issue around older waiting RAW
 chains.  More LSU cache depth alone will have diminishing returns and a larger
 timing mux.
+
+## 2026-06-28: Iteration 15 - Increase LSU Hot Cache Depth
+
+### Context
+
+After the 32-entry LSU hot cache checkpoint, the remaining timed load-to-branch
+queue stalls were much smaller but still visible.  Since the user explicitly
+wanted the LSU-local cache to break the CoreMark list/pointer bottleneck, this
+iteration swept hot-cache depth before moving back to issue-queue work.
+
+### Rejected Side Experiment
+
+A conservative `wait branch + current ALU` side-pair experiment was tried first.
+It only allowed a ready predicted conditional branch in the wait slot and a
+younger current ALU with no RAW/WAW/structural block.
+
+Result:
+
+```text
+CoreMark CRC failed:
+crclist   = 0xa988, expected 0xe714
+crcmatrix = 0xffcf, expected 0x1fd7
+crcstate  = 0xb298, expected 0x8e3a
+```
+
+The patch was reverted.  This confirms that branch plus younger sidecar issue
+needs a real branch checkpoint/kill mask boundary rather than another ad hoc
+dispatch pairing rule.
+
+### Hot Cache Sweep
+
+Correct CoreMark CRCs were maintained for all hot-cache depth tests.
+
+```text
+Depth  CoreMark/MHz  Total ticks  Program cycles  IPC     LSU AR  TIMED hot_hit  TIMED load q_bjp
+32     3.04          328783       399700          0.6748  17828   40140          1712
+64     3.11          320905       391718          0.6852   4315   51926          11
+128    3.12          320498       391253          0.6858   2677   53467          5
+256    3.12          320378       391106          0.6859   2115   53959          0
+```
+
+The 256-entry configuration is now the performance-first checkpoint:
+
+- CoreMark timed `load q_bjp` is eliminated in the measured run.
+- LSU read address traffic falls from `17828` at 32 entries to `2115`.
+- IPC improves from `0.6748` to `0.6859`.
+- CoreMark/MHz improves from about `3.04` to about `3.12`.
+
+### Timing Note
+
+The 256-entry direct-mapped hot cache uses a wider combinational tag/data read
+than the 32-entry checkpoint.  If Vivado shows this path as critical, the first
+fallback should be 128 entries, because its measured performance is almost the
+same as 256 entries.  A timing-clean FPGA checkpoint can also register the
+hot-cache hit/result and accept a one-cycle hot-hit latency.
+
+### Remaining Bottleneck
+
+The LSU load-branch bottleneck is no longer the dominant timed issue:
+
+```text
+TIMED_LANE1_PAIR_REJECT: raw=21320 dep_lane0=20240
+TIMED_CURRENT_SIDE_PAIR: opp=18163 accept=2146 unsupported=15088
+TIMED_WAIT_BJP_SIDE_PAIR: accept=0, intentionally not enabled because the safe
+branch recovery boundary is missing
+```
+
+The next meaningful performance step is still the real small IQ/RS integration:
+dispatch must be able to choose a later independent ready uop instead of being
+limited by adjacent lane RAW and wait-slot order.

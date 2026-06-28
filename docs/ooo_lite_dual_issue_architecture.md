@@ -712,9 +712,9 @@ This avoids a memory dependence predictor while still helping common CoreMark lo
 To reduce CoreMark load-to-branch bubbles without adding a full DCache or a
 second LSU, the MVP may include a tiny LSU-local hot cache.
 
-Recommended checkpoint configuration:
+Recommended performance checkpoint configuration:
 
-- 32 direct-mapped entries.
+- 256 direct-mapped entries.
 - One SRAM beat per entry.
 - Valid bit plus byte-valid mask per entry.
 - Tag derived from DTCM beat address.
@@ -722,6 +722,23 @@ Recommended checkpoint configuration:
 - Update on store address/data handshake using the store byte mask.
 - Hit returns through the normal LSU writeback/bypass path and suppresses the
   external read request.
+
+Observed sizing behavior on CoreMark:
+
+- 32 entries crossed the first `3.0 CoreMark/MHz` checkpoint.
+- 64 entries reduced timed load-to-branch queue stalls to almost zero and
+  improved to about `3.11 CoreMark/MHz`.
+- 128 entries kept improving real LSU AR traffic with almost the same score.
+- 256 entries removed timed `load q_bjp` stalls in the measured run and is the
+  current performance-first checkpoint.
+
+Timing fallback:
+
+- If Vivado reports the hot-cache read/tag path as critical, reduce to 128
+  entries first.  The measured performance loss versus 256 entries is tiny.
+- If 128 entries is still critical, register the tag/data read and accept a
+  one-cycle hot-hit latency, or use a small 64-entry version for the first
+  timing-clean FPGA checkpoint.
 
 Strict hit constraints:
 
