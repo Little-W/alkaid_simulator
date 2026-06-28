@@ -72,14 +72,15 @@ module idu_id_pipe (
 );
 
     wire                        flush_en = stall_flag_i[`CU_FLUSH];
-    wire                        stall_en = stall_flag_i[`CU_STALL_ID];
+    wire                        stall_en = stall_flag_i[`CU_STALL_ID] & ~flush_en;
     wire                        reg_update_en = ~stall_en;
+    wire                        payload_update_en = reg_update_en & ~flush_en;
 
     wire [`INST_ADDR_WIDTH-1:0] inst_addr_dnxt = inst_addr_i;
     wire [`INST_ADDR_WIDTH-1:0] inst_addr;
     gnrl_dffl #(`INST_ADDR_WIDTH) inst_addr_ff (
         clk,
-        reg_update_en,
+        payload_update_en,
         inst_addr_dnxt,
         inst_addr
     );
@@ -89,7 +90,7 @@ module idu_id_pipe (
     wire inst_len_2;
     gnrl_dffl #(1) inst_len_2_ff (
         clk,
-        reg_update_en,
+        payload_update_en,
         inst_len_2_i,
         inst_len_2
     );
@@ -113,7 +114,7 @@ module idu_id_pipe (
     wire [`REG_ADDR_WIDTH-1:0] reg_waddr;
     gnrl_dffl #(`REG_ADDR_WIDTH) reg_waddr_ff (
         clk,
-        reg_update_en,
+        payload_update_en,
         reg_waddr_dnxt,
         reg_waddr
     );
@@ -121,30 +122,20 @@ module idu_id_pipe (
 
     // 传递寄存器地址而非数据
     wire [`REG_ADDR_WIDTH-1:0] reg1_raddr;
-`ifdef ALKAID_ENABLE_MISALIGNED_DATA
-    wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_dnxt =
-        flush_en ? reg1_raddr : reg1_raddr_i;
-`else
     wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_dnxt = reg1_raddr_i;
-`endif
     gnrl_dffl #(`REG_ADDR_WIDTH) reg1_raddr_ff (
         clk,
-        reg_update_en,
+        payload_update_en,
         reg1_raddr_dnxt,
         reg1_raddr
     );
     assign reg1_raddr_o = reg1_raddr;
 
     wire [`REG_ADDR_WIDTH-1:0] reg2_raddr;
-`ifdef ALKAID_ENABLE_MISALIGNED_DATA
-    wire [`REG_ADDR_WIDTH-1:0] reg2_raddr_dnxt =
-        flush_en ? reg2_raddr : reg2_raddr_i;
-`else
     wire [`REG_ADDR_WIDTH-1:0] reg2_raddr_dnxt = reg2_raddr_i;
-`endif
     gnrl_dffl #(`REG_ADDR_WIDTH) reg2_raddr_ff (
         clk,
-        reg_update_en,
+        payload_update_en,
         reg2_raddr_dnxt,
         reg2_raddr
     );
@@ -166,7 +157,7 @@ module idu_id_pipe (
     wire [`DECINFO_WIDTH-1:0] dec_info_bus;
     gnrl_dffl #(`DECINFO_WIDTH) dec_info_bus_ff (
         clk,
-        reg_update_en,
+        payload_update_en,
         dec_info_bus_dnxt,
         dec_info_bus
     );
@@ -177,7 +168,7 @@ module idu_id_pipe (
     wire [`REG_DATA_WIDTH-1:0] dec_imm;
     gnrl_dffl #(`REG_DATA_WIDTH) dec_imm_ff (
         clk,
-        reg_update_en,
+        payload_update_en,
         dec_imm_dnxt,
         dec_imm
     );
@@ -210,7 +201,7 @@ module idu_id_pipe (
     wire [`INST_ADDR_WIDTH-1:0] pred_target;
     gnrl_dffl #(`INST_ADDR_WIDTH) pred_target_ff (
         clk,
-        reg_update_en,
+        payload_update_en,
         pred_target_dnxt,
         pred_target
     );
@@ -245,7 +236,7 @@ module idu_id_pipe (
     wire [`INST_DATA_WIDTH-1:0] inst;
     gnrl_dffl #(`INST_DATA_WIDTH) inst_ff (
         clk,
-        reg_update_en,
+        payload_update_en,
         inst_dnxt,
         inst
     );
@@ -280,7 +271,7 @@ module idu_id_pipe (
     wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_q;
     gnrl_dffl #(`EX_INFO_BUS_WIDTH) ex_info_bus_ff (
         clk,
-        reg_update_en,
+        payload_update_en,
         ex_info_bus_dnxt,
         ex_info_bus_q
     );

@@ -134,6 +134,7 @@
   - 依赖并执行 `vivado_alioth_soc_ip_synth`。
   - 检查 wrapper synthesis 已完成。
   - 产物: `rv_test.runs/synth_1/alioth_soc_t1_wrapper.dcp` 和 `alioth_soc_t1_wrapper_utilization_synth.rpt`。
+  - RTL 修改后必须先跑到这一步刷新 alioth_soc custom IP OOC DCP。禁止直接用 `vivado_alioth_soc_launch_run.tcl impl_1 ...` 跑实现来判断新 RTL，因为 project-mode 可能复用旧 `alioth_soc_t1_alioth_soc_0_0.dcp`，导致不同 RTL 得到完全相同的 place/route 指标。
 
 - `make vivado_alioth_soc_impl`:
   - 先依赖并执行 `vivado_alioth_soc_synth`。

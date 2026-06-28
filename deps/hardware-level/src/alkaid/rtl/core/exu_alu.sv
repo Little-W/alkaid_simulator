@@ -456,8 +456,7 @@ module exu_alu (
 
     wire [`REG_DATA_WIDTH-1:0] alu_res_raw = op_word ? word_res : normal_res;
     wire alu_result_write_active =
-        (`REG_DATA_WIDTH == 64) ? ((int_assert_i != `INT_ASSERT) && reg_we_i) :
-                                  ((int_assert_i != `INT_ASSERT) && req_alu_i);
+        (int_assert_i != `INT_ASSERT) && req_alu_i && reg_we_i;
     wire [`REG_DATA_WIDTH-1:0] alu_res =
         alu_result_write_active ? alu_res_raw : `ZeroWord;
 
