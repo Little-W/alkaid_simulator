@@ -462,7 +462,7 @@ module dispatch (
 	    localparam bit ENABLE_DISPATCH_WAIT3 = (`ENABLE_DISPATCH_WAIT3 != 0);
 	    localparam bit ENABLE_DISPATCH_WAIT4 =
 	        ENABLE_DISPATCH_WAIT3 && (`ENABLE_DISPATCH_WAIT4 != 0);
-	    localparam bit ENABLE_LANE1_WAIT_CAPTURE = 1'b0;
+	    localparam bit ENABLE_LANE1_WAIT_CAPTURE = 1'b1;
 
     (* max_fanout = 64 *) reg wait_valid;
     reg [`DECINFO_WIDTH-1:0] wait_dec_info_bus;
@@ -1189,6 +1189,8 @@ module dispatch (
 	        ENABLE_LANE1_WAIT_CAPTURE &&
 	        issue_current_pre &&
 	        lane1_wait_capture_slot &&
+	        !long_inst_atom_lock_o &&
+	        !control_barrier_busy_q &&
 	        current_is_alu_inst && reg_we_i &&
 	        lane1_dep_lane0 &&
 	        lane1_inst_valid &&

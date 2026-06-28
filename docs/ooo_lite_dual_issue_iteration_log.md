@@ -1203,3 +1203,74 @@ The next performance step must therefore be issue-side: either a real small
 oldest-ready IQ/RS that can pick a later independent uop, or a safer lane1 wait
 capture path with branch/flush recovery fixed.  Pure BPU tuning is unlikely to
 move IPC beyond 1 by itself.
+
+## 2026-06-28: Conservative Lane1 RAW Wait Capture
+
+### RTL Change
+
+Enabled the lane1 wait-capture path in `dispatch.sv`, but only for the narrow
+case that is currently safe:
+
+- lane0 is issued from the current pair and writes an ALU result.
+- lane1 is an ALU instruction that depends on lane0's destination.
+- there is no long-instruction atom lock and no control barrier in flight.
+- lane1 is sequential to lane0 and has no WAW conflict.
+- the completion FIFO has room for both the issued lane0 and captured lane1.
+
+This lets the younger adjacent ALU consumer enter the existing wait machinery
+instead of being thrown away by the same-cycle lane RAW pairing rule.  The
+change intentionally does not generalize to arbitrary older producers, because
+the current dispatch path still lacks a fully integrated issue queue / recovery
+boundary.
+
+### Verification
+
+- `git diff --check`: pass.
+- CoreMark RV32IM/Zbs/misaligned-data run: CRCs matched expected values
+  `e714 / 1fd7 / 8e3a / e714`.
+- Focused ISA smoke tests passed:
+  `rv32ui-p-beq`, `rv32ui-p-bne`, `rv32ui-p-jal`, `rv32ui-p-jalr`,
+  `rv32ui-p-lw`, `rv32ui-p-sw`.
+
+### CoreMark Result
+
+```text
+CoreMark/MHz       : about 3.20
+Total ticks        : 312335
+Program cycles     : 377609
+Program IPC        : 0.7079
+TIMED current pair : accept 4357 / opp 21723
+TIMED lane1 reject : raw 21292, dep_lane0 19744
+TIMED waitfull     : 0
+CRC                : e714 / 1fd7 / 8e3a / e714
+```
+
+Compared with the PC-only BPU checkpoint:
+
+```text
+Total ticks        : 313249 -> 312335
+Program cycles     : 378578 -> 377609
+TIMED current pair : accept 2146 -> 4357
+dep_lane0 reject   : 20240 -> 19744
+```
+
+### Failed Broader Capture Experiments
+
+Two broader lane1 capture attempts were tried and rejected:
+
+- capture while older non-lane0 producers may exist;
+- capture with extra HDU lane1 producer-valid checks.
+
+Both improved apparent pairing counters, but CoreMark CRC failed
+(`cfb8 / 1fd7 / 19a2 / cfb8`).  The failure points to recovery/latest-state
+and stale-source hazards rather than a simple wait-slot capacity problem.
+
+### Conclusion
+
+This is a correct but small issue-efficiency win.  The current wait slots are
+not the limiting capacity (`TIMED_QSTALL waitfull=0`).  The remaining large
+stall source is architectural: `dispatch_rs.sv` is still only a scaffold and is
+not instantiated, so the core cannot reliably skip over a blocked adjacent
+lane and issue a later independent uop.  The next substantial step should be a
+real small IQ/RS boundary with wakeup/select and precise flush handling, rather
+than more ad hoc lane1 capture.
