@@ -84,9 +84,9 @@ module exu_mul (
     reg [`COMMIT_ID_WIDTH-1:0] commit_id_buffer;
     reg [3:0] mul_op_buffer;  // 4位：mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i
     reg buffer_req_valid;
-    (* keep = "true", max_fanout = 32 *) reg buffer_sel_op1;
-    (* keep = "true", max_fanout = 32 *) reg buffer_sel_op2;
-    (* keep = "true", max_fanout = 16 *) reg buffer_sel_meta;
+    reg buffer_sel_op1;
+    reg buffer_sel_op2;
+    reg buffer_sel_meta;
 
     // Buffer数据选择
     wire use_buffer = buffer_req_valid;

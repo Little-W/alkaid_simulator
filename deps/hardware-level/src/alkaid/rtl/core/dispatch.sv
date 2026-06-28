@@ -268,7 +268,7 @@ module dispatch #(
 
     wire hdu_inst_we_en;
 
-    (* max_fanout = 64 *) reg wait_valid;
+    reg wait_valid;
     reg [`DECINFO_WIDTH-1:0] wait_dec_info_bus;
     reg [`REG_DATA_WIDTH-1:0] wait_dec_imm;
     reg [`INST_ADDR_WIDTH-1:0] wait_dec_pc;
@@ -276,7 +276,7 @@ module dispatch #(
     reg [`REG_DATA_WIDTH-1:0] wait_rs1_rdata;
     reg [`REG_DATA_WIDTH-1:0] wait_rs2_rdata;
     reg [`REG_ADDR_WIDTH-1:0] wait_reg_waddr;
-    (* max_fanout = 64 *) reg wait_reg_we;
+    reg wait_reg_we;
     reg wait_rs1_re;
     reg [`EX_INFO_BUS_WIDTH-1:0] wait_ex_info_bus;
     reg wait_rs1_ready;
@@ -457,7 +457,7 @@ module dispatch #(
                              !current_blocked_by_wait;
     wire issue_current_pre = !issue_wait_pre && current_can_issue;
     wire issue_valid_pre = issue_wait_pre || issue_current_pre;
-    (* max_fanout = 64 *) wire issue_from_wait = issue_wait_pre;
+    wire issue_from_wait = issue_wait_pre;
     wire issue_from_current = issue_current_pre;
     wire wait_slot_available = !wait_valid || issue_wait_pre;
     wire current_queueable = current_inst_valid &&
