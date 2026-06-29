@@ -111,6 +111,138 @@ proc ensure_component_source_file {component_xml source_name anchor_name} {
     puts "Registered $source_name in $component_xml"
 }
 
+proc insert_text_before_anchor {content anchor insert_text label file_name} {
+    if {[string first $anchor $content] < 0} {
+        error "Could not insert $label into $file_name; anchor not found"
+    }
+
+    return [string map [list $anchor "${insert_text}${anchor}"] $content]
+}
+
+proc insert_text_after_anchor {content anchor insert_text label file_name} {
+    if {[string first $anchor $content] < 0} {
+        error "Could not insert $label into $file_name; anchor not found"
+    }
+
+    return [string map [list $anchor "${anchor}${insert_text}"] $content]
+}
+
+proc ensure_alioth_hot_cache_component_parameters {component_xml} {
+    if {![file exists $component_xml]} {
+        puts "WARNING: IP component.xml not found: $component_xml"
+        return
+    }
+
+    set fp [open $component_xml r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    set min_hot_cache_core_revision 72
+    set model_anchor "    </spirit:modelParameters>\n  </spirit:model>\n"
+    set user_anchor "  </spirit:parameters>\n  <spirit:vendorExtensions>\n"
+
+    if {[string first "MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE" $content] < 0} {
+        set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>ENABLE_LSU_HOT_CACHE</spirit:name>\n        <spirit:displayName>Enable LSU Hot Cache</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.ENABLE_LSU_HOT_CACHE&apos;))\" spirit:order=\"9\" spirit:minimum=\"0\" spirit:maximum=\"1\" spirit:rangeType=\"long\">0</spirit:value>\n      </spirit:modelParameter>\n"
+        set content [insert_text_before_anchor $content $model_anchor $model_param \
+            "ENABLE_LSU_HOT_CACHE model parameter" $component_xml]
+        set changed 1
+    }
+
+    if {[string first "MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH" $content] < 0} {
+        set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>LSU_HOT_CACHE_DEPTH</spirit:name>\n        <spirit:displayName>LSU Hot Cache Depth</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.LSU_HOT_CACHE_DEPTH&apos;))\" spirit:order=\"10\" spirit:minimum=\"1\" spirit:maximum=\"64\" spirit:rangeType=\"long\">2</spirit:value>\n      </spirit:modelParameter>\n"
+        set content [insert_text_before_anchor $content $model_anchor $model_param \
+            "LSU_HOT_CACHE_DEPTH model parameter" $component_xml]
+        set changed 1
+    }
+
+    if {[string first "spirit:id=\"PARAM_VALUE.ENABLE_LSU_HOT_CACHE\"" $content] < 0} {
+        set user_param "    <spirit:parameter>\n      <spirit:name>ENABLE_LSU_HOT_CACHE</spirit:name>\n      <spirit:displayName>LSU热点缓存</spirit:displayName>\n      <spirit:description>Enable the lightweight LSU hot cache for load-dependent branches.</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.ENABLE_LSU_HOT_CACHE\" spirit:choiceRef=\"choice_pairs_alkaid_onoff\" spirit:order=\"9\">0</spirit:value>\n    </spirit:parameter>\n"
+        set content [insert_text_before_anchor $content $user_anchor $user_param \
+            "ENABLE_LSU_HOT_CACHE user parameter" $component_xml]
+        set changed 1
+    }
+
+    if {[string first "spirit:id=\"PARAM_VALUE.LSU_HOT_CACHE_DEPTH\"" $content] < 0} {
+        set user_param "    <spirit:parameter>\n      <spirit:name>LSU_HOT_CACHE_DEPTH</spirit:name>\n      <spirit:displayName>LSU热点缓存深度</spirit:displayName>\n      <spirit:description>Direct-mapped hot-cache entry count. RTL caps values above 64.</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.LSU_HOT_CACHE_DEPTH\" spirit:order=\"10\" spirit:minimum=\"1\" spirit:maximum=\"64\" spirit:rangeType=\"long\">2</spirit:value>\n    </spirit:parameter>\n"
+        set content [insert_text_before_anchor $content $user_anchor $user_param \
+            "LSU_HOT_CACHE_DEPTH user parameter" $component_xml]
+        set changed 1
+    }
+
+    if {[regexp {<xilinx:coreRevision>([0-9]+)</xilinx:coreRevision>} \
+            $content match core_revision]} {
+        if {$core_revision < $min_hot_cache_core_revision} {
+            regsub {<xilinx:coreRevision>[0-9]+</xilinx:coreRevision>} \
+                $content "<xilinx:coreRevision>$min_hot_cache_core_revision</xilinx:coreRevision>" content
+            set changed 1
+        } elseif {$changed} {
+            set next_core_revision [expr {$core_revision + 1}]
+            regsub {<xilinx:coreRevision>[0-9]+</xilinx:coreRevision>} \
+                $content "<xilinx:coreRevision>$next_core_revision</xilinx:coreRevision>" content
+            set changed 1
+        }
+    }
+
+    if {$changed} {
+        set fp [open $component_xml w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Registered LSU hot-cache IP parameters in $component_xml"
+    }
+}
+
+proc ensure_alioth_hot_cache_xgui_parameters {xgui_tcl} {
+    if {![file exists $xgui_tcl]} {
+        puts "WARNING: IP XGUI Tcl not found: $xgui_tcl"
+        return
+    }
+
+    set fp [open $xgui_tcl r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+
+    if {[string first "ipgui::add_param \$IPINST -name \"ENABLE_LSU_HOT_CACHE\"" $content] < 0} {
+        set anchor "  set ENABLE_MISALIGNED_DATA \[ipgui::add_param \$IPINST -name \"ENABLE_MISALIGNED_DATA\" -parent \${feature_page} -widget comboBox\]\n  set_property tooltip {Enable or disable hardware handling for misaligned data loads and stores.} \${ENABLE_MISALIGNED_DATA}\n"
+        set insert_text "  set ENABLE_LSU_HOT_CACHE \[ipgui::add_param \$IPINST -name \"ENABLE_LSU_HOT_CACHE\" -parent \${feature_page} -widget comboBox\]\n  set_property tooltip {Enable or disable the lightweight LSU hot cache for load-dependent branches.} \${ENABLE_LSU_HOT_CACHE}\n\n  set LSU_HOT_CACHE_DEPTH \[ipgui::add_param \$IPINST -name \"LSU_HOT_CACHE_DEPTH\" -parent \${feature_page}\]\n  set_property tooltip {Direct-mapped LSU hot-cache entry count. RTL caps values above 64.} \${LSU_HOT_CACHE_DEPTH}\n"
+        set content [insert_text_after_anchor $content $anchor $insert_text \
+            "LSU hot-cache XGUI widgets" $xgui_tcl]
+        set changed 1
+    }
+
+    if {[string first "proc update_PARAM_VALUE.ENABLE_LSU_HOT_CACHE" $content] < 0} {
+        set anchor "proc update_PARAM_VALUE.ENABLE_MISALIGNED_DATA { PARAM_VALUE.ENABLE_MISALIGNED_DATA } {}\nproc validate_PARAM_VALUE.ENABLE_MISALIGNED_DATA { PARAM_VALUE.ENABLE_MISALIGNED_DATA } {\n  return true\n}\n"
+        set insert_text "\nproc update_PARAM_VALUE.ENABLE_LSU_HOT_CACHE { PARAM_VALUE.ENABLE_LSU_HOT_CACHE } {}\nproc validate_PARAM_VALUE.ENABLE_LSU_HOT_CACHE { PARAM_VALUE.ENABLE_LSU_HOT_CACHE } {\n  return true\n}\n\nproc update_PARAM_VALUE.LSU_HOT_CACHE_DEPTH { PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {}\nproc validate_PARAM_VALUE.LSU_HOT_CACHE_DEPTH { PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {\n  return true\n}\n"
+        set content [insert_text_after_anchor $content $anchor $insert_text \
+            "LSU hot-cache XGUI parameter procs" $xgui_tcl]
+        set changed 1
+    }
+
+    set old_depth_validate "proc validate_PARAM_VALUE.LSU_HOT_CACHE_DEPTH { PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {\n  set depth \[get_property value \${PARAM_VALUE.LSU_HOT_CACHE_DEPTH}\]\n  if {!\[string is integer -strict \$depth\]} {\n    return false\n  }\n  return \[expr {\$depth >= 1 && \$depth <= 64}\]\n}\n"
+    set new_depth_validate "proc validate_PARAM_VALUE.LSU_HOT_CACHE_DEPTH { PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {\n  return true\n}\n"
+    if {[string first $old_depth_validate $content] >= 0} {
+        set content [string map [list $old_depth_validate $new_depth_validate] $content]
+        set changed 1
+    }
+
+    if {[string first "proc update_MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE" $content] < 0} {
+        set anchor "proc update_MODELPARAM_VALUE.ENABLE_MISALIGNED_DATA { MODELPARAM_VALUE.ENABLE_MISALIGNED_DATA PARAM_VALUE.ENABLE_MISALIGNED_DATA } {\n  set_property value \[get_property value \${PARAM_VALUE.ENABLE_MISALIGNED_DATA}\] \${MODELPARAM_VALUE.ENABLE_MISALIGNED_DATA}\n}\n"
+        set insert_text "\nproc update_MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE { MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE PARAM_VALUE.ENABLE_LSU_HOT_CACHE } {\n  set_property value \[get_property value \${PARAM_VALUE.ENABLE_LSU_HOT_CACHE}\] \${MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE}\n}\n\nproc update_MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH { MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {\n  set_property value \[get_property value \${PARAM_VALUE.LSU_HOT_CACHE_DEPTH}\] \${MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH}\n}\n"
+        set content [insert_text_after_anchor $content $anchor $insert_text \
+            "LSU hot-cache XGUI model parameter procs" $xgui_tcl]
+        set changed 1
+    }
+
+    if {$changed} {
+        set fp [open $xgui_tcl w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Registered LSU hot-cache XGUI parameters in $xgui_tcl"
+    }
+}
+
 proc ensure_generated_ip_source_file {ip_xml source_leaf anchor_leaf} {
     if {![file exists $ip_xml]} {
         return
@@ -388,6 +520,8 @@ proc remove_stale_alioth_soc_products {project_path} {
 
 set ip_repo_dir [file dirname $ip_repo_src]
 remove_duplicate_perip_top_sources [file join $ip_repo_dir component.xml]
+ensure_alioth_hot_cache_component_parameters [file join $ip_repo_dir component.xml]
+ensure_alioth_hot_cache_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
 ensure_component_source_file [file join $ip_repo_dir component.xml] \
     "src/exu_bypass_bank.sv" "src/exu_bru.sv"
 ensure_component_source_file [file join $ip_repo_dir component.xml] \
