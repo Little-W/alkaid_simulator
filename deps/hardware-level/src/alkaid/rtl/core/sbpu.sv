@@ -131,6 +131,10 @@ module sbpu (
         update_hit0 ? 1'b0 :
         update_hit1 ? 1'b1 :
         btb_lru[update_btb_index];
+    wire update_btb_entry =
+        (bp_update_kind_i != `BPKIND_INVALID) &&
+        ((bp_update_kind_i != `BPKIND_BRANCH) ||
+         bp_update_taken_i || update_hit0 || update_hit1);
 
     function automatic [1:0] bht_sat_update;
         input [1:0] old_ctr;
@@ -183,7 +187,7 @@ module sbpu (
                     bht_sat_update(bht_ctr[update_bht_index], bp_update_taken_i);
             end
 
-            if (bp_update_kind_i != `BPKIND_INVALID) begin
+            if (update_btb_entry) begin
                 btb_valid[update_way][update_btb_index] <= 1'b1;
                 btb_tag[update_way][update_btb_index] <= update_btb_tag;
                 btb_kind[update_way][update_btb_index] <= bp_update_kind_i;
