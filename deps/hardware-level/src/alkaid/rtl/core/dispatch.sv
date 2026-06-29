@@ -1389,6 +1389,10 @@ module dispatch (
                                       current_waw_wait2_queue ||
                                       current_waw_wait3_queue ||
                                       current_waw_wait4_queue;
+    wire wait2_waw_wait_queue = wait2_valid && wait2_reg_we &&
+                                wait_valid && wait_reg_we &&
+                                (wait2_reg_waddr != `ZeroReg) &&
+                                (wait2_reg_waddr == wait_reg_waddr);
     wire wait3_waw_wait_queue = wait3_valid && wait3_reg_we &&
                                 wait_valid && wait_reg_we &&
                                 (wait3_reg_waddr != `ZeroReg) &&

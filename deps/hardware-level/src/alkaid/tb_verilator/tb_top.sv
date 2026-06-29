@@ -445,6 +445,8 @@ module dispatch_perf_probe (
     input wire [63:0] wait_is_div_inst,
     input wire [63:0] wait_is_load,
     input wire [63:0] wait_is_mul_inst,
+    input wire [63:0] wait_is_pair_load,
+    input wire [63:0] wait_is_pair_store,
     input wire [63:0] wait_is_store,
     input wire [63:0] wait_ready,
     input wire [63:0] wait_requires_full_barrier,
@@ -453,9 +455,17 @@ module dispatch_perf_probe (
     input wire [63:0] wait_slot_available,
     input wire [63:0] wait_valid,
     input wire [63:0] wait2_blocks_current_order,
+    input wire [63:0] wait2_grp,
+    input wire [63:0] wait2_is_alu_inst,
     input wire [63:0] wait2_is_barrier,
+    input wire [63:0] wait2_is_bjp_inst,
+    input wire [63:0] wait2_is_div_inst,
+    input wire [63:0] wait2_is_load,
+    input wire [63:0] wait2_is_mul_inst,
+    input wire [63:0] wait2_is_store,
     input wire [63:0] wait2_ready,
     input wire [63:0] wait2_valid,
+    input wire [63:0] wait2_waw_wait_queue,
     input wire [63:0] wait3_blocks_current_order,
     input wire [63:0] wait4_blocks_current_order,
     input wire [63:0] issue_dec_pc,
@@ -755,6 +765,20 @@ module dispatch_perf_probe (
 		    reg [31:0] perf_wait_load_side_rej_scoreboard;
 		    reg [31:0] perf_wait_load_side_rej_mem_busy;
 		    reg [31:0] perf_wait_load_side_rej_other;
+    reg [31:0] perf_wait2_alu_side_opp;
+    reg [31:0] perf_wait2_alu_side_ready;
+    reg [31:0] perf_wait2_alu_side_safe;
+    reg [31:0] perf_wait2_alu_side_rej_not_alu;
+    reg [31:0] perf_wait2_alu_side_rej_not_ready;
+    reg [31:0] perf_wait2_alu_side_rej_waw;
+    reg [31:0] perf_wait2_alu_side_type_bjp;
+    reg [31:0] perf_wait2_alu_side_type_store;
+    reg [31:0] perf_wait2_alu_side_type_load;
+    reg [31:0] perf_wait2_alu_side_type_mul;
+    reg [31:0] perf_wait2_alu_side_type_div;
+    reg [31:0] perf_wait2_alu_side_type_csr;
+    reg [31:0] perf_wait2_alu_side_type_sys;
+    reg [31:0] perf_wait2_alu_side_type_other;
     reg [31:0] perf_dp_uop0_valid;
     reg [31:0] perf_dp_uop1_valid;
     reg [31:0] perf_dp_enq0;
@@ -959,6 +983,17 @@ module dispatch_perf_probe (
 	        !current_dep_any_wait_queue && !current_waw_any_wait_queue &&
 	        !current_struct_blocked && hdu_fifo_two_free &&
 	        current_side_scoreboard_ready && current_side_can_issue;
+    wire perf_wait2_alu_side_primary_ex1_now =
+        issue_accept && issue_from_wait &&
+        (wait_is_pair_load[0] || wait_is_pair_store[0] ||
+         wait_is_mul_inst[0]);
+    wire perf_wait2_alu_side_opp_now =
+        perf_wait2_alu_side_primary_ex1_now && wait2_valid[0];
+    wire perf_wait2_alu_side_ready_now =
+        perf_wait2_alu_side_opp_now && wait2_is_alu_inst[0] &&
+        wait2_ready[0];
+    wire perf_wait2_alu_side_safe_now =
+        perf_wait2_alu_side_ready_now && !wait2_waw_wait_queue[0];
 	    wire perf_current_side_wait_order_block =
 	        wait2_blocks_current_order || wait3_blocks_current_order ||
 	        wait4_blocks_current_order;
@@ -1257,6 +1292,20 @@ module dispatch_perf_probe (
 		            perf_wait_load_side_rej_scoreboard <= 32'd0;
 		            perf_wait_load_side_rej_mem_busy <= 32'd0;
 		            perf_wait_load_side_rej_other <= 32'd0;
+            perf_wait2_alu_side_opp <= 32'd0;
+            perf_wait2_alu_side_ready <= 32'd0;
+            perf_wait2_alu_side_safe <= 32'd0;
+            perf_wait2_alu_side_rej_not_alu <= 32'd0;
+            perf_wait2_alu_side_rej_not_ready <= 32'd0;
+            perf_wait2_alu_side_rej_waw <= 32'd0;
+            perf_wait2_alu_side_type_bjp <= 32'd0;
+            perf_wait2_alu_side_type_store <= 32'd0;
+            perf_wait2_alu_side_type_load <= 32'd0;
+            perf_wait2_alu_side_type_mul <= 32'd0;
+            perf_wait2_alu_side_type_div <= 32'd0;
+            perf_wait2_alu_side_type_csr <= 32'd0;
+            perf_wait2_alu_side_type_sys <= 32'd0;
+            perf_wait2_alu_side_type_other <= 32'd0;
             perf_dp_uop0_valid <= 32'd0;
             perf_dp_uop1_valid <= 32'd0;
             perf_dp_enq0 <= 32'd0;
@@ -1670,6 +1719,52 @@ module dispatch_perf_probe (
 	                    end
 	                end
 	            end
+            if (perf_wait2_alu_side_opp_now) begin
+                perf_wait2_alu_side_opp <=
+                    perf_wait2_alu_side_opp + 32'd1;
+                if (wait2_is_bjp_inst[0]) begin
+                    perf_wait2_alu_side_type_bjp <=
+                        perf_wait2_alu_side_type_bjp + 32'd1;
+                end else if (wait2_is_store[0]) begin
+                    perf_wait2_alu_side_type_store <=
+                        perf_wait2_alu_side_type_store + 32'd1;
+                end else if (wait2_is_load[0]) begin
+                    perf_wait2_alu_side_type_load <=
+                        perf_wait2_alu_side_type_load + 32'd1;
+                end else if (wait2_is_mul_inst[0]) begin
+                    perf_wait2_alu_side_type_mul <=
+                        perf_wait2_alu_side_type_mul + 32'd1;
+                end else if (wait2_is_div_inst[0]) begin
+                    perf_wait2_alu_side_type_div <=
+                        perf_wait2_alu_side_type_div + 32'd1;
+                end else if (wait2_grp == `DECINFO_GRP_CSR) begin
+                    perf_wait2_alu_side_type_csr <=
+                        perf_wait2_alu_side_type_csr + 32'd1;
+                end else if (wait2_grp == `DECINFO_GRP_SYS) begin
+                    perf_wait2_alu_side_type_sys <=
+                        perf_wait2_alu_side_type_sys + 32'd1;
+                end else begin
+                    perf_wait2_alu_side_type_other <=
+                        perf_wait2_alu_side_type_other + 32'd1;
+                end
+                if (perf_wait2_alu_side_ready_now) begin
+                    perf_wait2_alu_side_ready <=
+                        perf_wait2_alu_side_ready + 32'd1;
+                end
+                if (perf_wait2_alu_side_safe_now) begin
+                    perf_wait2_alu_side_safe <=
+                        perf_wait2_alu_side_safe + 32'd1;
+                end else if (!wait2_is_alu_inst[0]) begin
+                    perf_wait2_alu_side_rej_not_alu <=
+                        perf_wait2_alu_side_rej_not_alu + 32'd1;
+                end else if (!wait2_ready[0]) begin
+                    perf_wait2_alu_side_rej_not_ready <=
+                        perf_wait2_alu_side_rej_not_ready + 32'd1;
+                end else if (wait2_waw_wait_queue[0]) begin
+                    perf_wait2_alu_side_rej_waw <=
+                        perf_wait2_alu_side_rej_waw + 32'd1;
+                end
+            end
 	            if (issue_accept && issue_from_current && wait_valid && !wait_ready) begin
 	                perf_issue_current_ooo <= perf_issue_current_ooo + 32'd1;
 	            end
@@ -2480,6 +2575,20 @@ module tb_top (
 	    reg [31:0] timed_wait_load_side_rej_scoreboard_start;
 	    reg [31:0] timed_wait_load_side_rej_mem_busy_start;
 	    reg [31:0] timed_wait_load_side_rej_other_start;
+    reg [31:0] timed_wait2_alu_side_opp_start;
+    reg [31:0] timed_wait2_alu_side_ready_start;
+    reg [31:0] timed_wait2_alu_side_safe_start;
+    reg [31:0] timed_wait2_alu_side_rej_not_alu_start;
+    reg [31:0] timed_wait2_alu_side_rej_not_ready_start;
+    reg [31:0] timed_wait2_alu_side_rej_waw_start;
+    reg [31:0] timed_wait2_alu_side_type_bjp_start;
+    reg [31:0] timed_wait2_alu_side_type_store_start;
+    reg [31:0] timed_wait2_alu_side_type_load_start;
+    reg [31:0] timed_wait2_alu_side_type_mul_start;
+    reg [31:0] timed_wait2_alu_side_type_div_start;
+    reg [31:0] timed_wait2_alu_side_type_csr_start;
+    reg [31:0] timed_wait2_alu_side_type_sys_start;
+    reg [31:0] timed_wait2_alu_side_type_other_start;
     reg [31:0] timed_dispatch_issue_cur_stop;
     reg [31:0] timed_dispatch_issue_wait_stop;
     reg [31:0] timed_dispatch_capture_stop;
@@ -2649,6 +2758,20 @@ module tb_top (
 	    reg [31:0] timed_wait_load_side_rej_scoreboard_stop;
 	    reg [31:0] timed_wait_load_side_rej_mem_busy_stop;
 	    reg [31:0] timed_wait_load_side_rej_other_stop;
+    reg [31:0] timed_wait2_alu_side_opp_stop;
+    reg [31:0] timed_wait2_alu_side_ready_stop;
+    reg [31:0] timed_wait2_alu_side_safe_stop;
+    reg [31:0] timed_wait2_alu_side_rej_not_alu_stop;
+    reg [31:0] timed_wait2_alu_side_rej_not_ready_stop;
+    reg [31:0] timed_wait2_alu_side_rej_waw_stop;
+    reg [31:0] timed_wait2_alu_side_type_bjp_stop;
+    reg [31:0] timed_wait2_alu_side_type_store_stop;
+    reg [31:0] timed_wait2_alu_side_type_load_stop;
+    reg [31:0] timed_wait2_alu_side_type_mul_stop;
+    reg [31:0] timed_wait2_alu_side_type_div_stop;
+    reg [31:0] timed_wait2_alu_side_type_csr_stop;
+    reg [31:0] timed_wait2_alu_side_type_sys_stop;
+    reg [31:0] timed_wait2_alu_side_type_other_stop;
 	    reg [31:0] timed_lane1_raw_prod_alu;
 	    reg [31:0] timed_lane1_raw_prod_load;
 	    reg [31:0] timed_lane1_raw_prod_mul;
@@ -2906,6 +3029,20 @@ module tb_top (
 	            timed_wait_load_side_rej_scoreboard_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_scoreboard;
 	            timed_wait_load_side_rej_mem_busy_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_mem_busy;
 	            timed_wait_load_side_rej_other_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_other;
+            timed_wait2_alu_side_opp_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_opp;
+            timed_wait2_alu_side_ready_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_ready;
+            timed_wait2_alu_side_safe_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_safe;
+            timed_wait2_alu_side_rej_not_alu_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_rej_not_alu;
+            timed_wait2_alu_side_rej_not_ready_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_rej_not_ready;
+            timed_wait2_alu_side_rej_waw_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_rej_waw;
+            timed_wait2_alu_side_type_bjp_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_type_bjp;
+            timed_wait2_alu_side_type_store_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_type_store;
+            timed_wait2_alu_side_type_load_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_type_load;
+            timed_wait2_alu_side_type_mul_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_type_mul;
+            timed_wait2_alu_side_type_div_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_type_div;
+            timed_wait2_alu_side_type_csr_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_type_csr;
+            timed_wait2_alu_side_type_sys_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_type_sys;
+            timed_wait2_alu_side_type_other_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_type_other;
 	        end
 	    endtask
 
@@ -3081,6 +3218,20 @@ module tb_top (
 	            timed_wait_load_side_rej_scoreboard_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_scoreboard;
 	            timed_wait_load_side_rej_mem_busy_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_mem_busy;
 	            timed_wait_load_side_rej_other_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_load_side_rej_other;
+            timed_wait2_alu_side_opp_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_opp;
+            timed_wait2_alu_side_ready_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_ready;
+            timed_wait2_alu_side_safe_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_safe;
+            timed_wait2_alu_side_rej_not_alu_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_rej_not_alu;
+            timed_wait2_alu_side_rej_not_ready_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_rej_not_ready;
+            timed_wait2_alu_side_rej_waw_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_rej_waw;
+            timed_wait2_alu_side_type_bjp_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_type_bjp;
+            timed_wait2_alu_side_type_store_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_type_store;
+            timed_wait2_alu_side_type_load_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_type_load;
+            timed_wait2_alu_side_type_mul_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_type_mul;
+            timed_wait2_alu_side_type_div_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_type_div;
+            timed_wait2_alu_side_type_csr_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_type_csr;
+            timed_wait2_alu_side_type_sys_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_type_sys;
+            timed_wait2_alu_side_type_other_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait2_alu_side_type_other;
 	        end
 	    endtask
 
@@ -3283,6 +3434,22 @@ module tb_top (
 	                         timed_wait_load_side_rej_scoreboard_stop - timed_wait_load_side_rej_scoreboard_start,
 	                         timed_wait_load_side_rej_mem_busy_stop - timed_wait_load_side_rej_mem_busy_start,
 	                         timed_wait_load_side_rej_other_stop - timed_wait_load_side_rej_other_start);
+                $display("TIMED_WAIT2_ALU_SIDE: opp=%0d ready=%0d safe=%0d rej_not_alu=%0d rej_not_ready=%0d rej_waw=%0d",
+                         timed_wait2_alu_side_opp_stop - timed_wait2_alu_side_opp_start,
+                         timed_wait2_alu_side_ready_stop - timed_wait2_alu_side_ready_start,
+                         timed_wait2_alu_side_safe_stop - timed_wait2_alu_side_safe_start,
+                         timed_wait2_alu_side_rej_not_alu_stop - timed_wait2_alu_side_rej_not_alu_start,
+                         timed_wait2_alu_side_rej_not_ready_stop - timed_wait2_alu_side_rej_not_ready_start,
+                         timed_wait2_alu_side_rej_waw_stop - timed_wait2_alu_side_rej_waw_start);
+                $display("TIMED_WAIT2_ALU_SIDE_TYPE: bjp=%0d store=%0d load=%0d mul=%0d div=%0d csr=%0d sys=%0d other=%0d",
+                         timed_wait2_alu_side_type_bjp_stop - timed_wait2_alu_side_type_bjp_start,
+                         timed_wait2_alu_side_type_store_stop - timed_wait2_alu_side_type_store_start,
+                         timed_wait2_alu_side_type_load_stop - timed_wait2_alu_side_type_load_start,
+                         timed_wait2_alu_side_type_mul_stop - timed_wait2_alu_side_type_mul_start,
+                         timed_wait2_alu_side_type_div_stop - timed_wait2_alu_side_type_div_start,
+                         timed_wait2_alu_side_type_csr_stop - timed_wait2_alu_side_type_csr_start,
+                         timed_wait2_alu_side_type_sys_stop - timed_wait2_alu_side_type_sys_start,
+                         timed_wait2_alu_side_type_other_stop - timed_wait2_alu_side_type_other_start);
 	            end else begin
                 $display("TIMED_REGION_METRIC: unavailable start=%0d stop=%0d",
                          timed_region_seen_start, timed_region_seen_stop);
