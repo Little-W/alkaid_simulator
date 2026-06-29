@@ -399,6 +399,15 @@
 `define EX_INFO_LOAD 3'b101
 `define EX_INFO_OTHER 3'b110
 
+`define BP_KIND_WIDTH 3
+`define BPKIND_BRANCH   `BP_KIND_WIDTH'd0
+`define BPKIND_JAL      `BP_KIND_WIDTH'd1
+`define BPKIND_CALL     `BP_KIND_WIDTH'd2
+`define BPKIND_RET      `BP_KIND_WIDTH'd3
+`define BPKIND_INDIRECT `BP_KIND_WIDTH'd4
+`define BPKIND_ICALL    `BP_KIND_WIDTH'd5
+`define BPKIND_INVALID  `BP_KIND_WIDTH'd7
+
 // CPU字长和指令集扩展定义
 // CPU字长定义
 `define MISA_MXL_32 2'b01      // 32位CPU

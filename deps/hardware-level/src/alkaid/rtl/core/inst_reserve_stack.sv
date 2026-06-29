@@ -27,7 +27,9 @@
 // 保留栈FIFO模块 - 用于暂存idu输入信号
 module inst_reserve_stack #(
     parameter FIFO_DEPTH = 4,
-    parameter bit ENABLE_C = 1'b0
+    parameter bit ENABLE_C = 1'b0,
+    parameter bit ENABLE_BPU_ENHANCED = 1'b0,
+    parameter int BPU_GHR_BITS = 2
 ) (
     input wire clk,
     input wire rst_n,
@@ -42,18 +44,22 @@ module inst_reserve_stack #(
     input wire [`INST_DATA_WIDTH-1:0] inst_i,            // 指令内容
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,       // 指令地址
     input wire                        inst_len_2_i,
+    input wire                        pred_taken_i,
     input wire                        is_pred_branch_i,  // 预测分支指令标志
     input wire                        is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
+    input wire [BPU_GHR_BITS-1:0]     pred_ghr_i,
     input wire                        inst_valid_i,      // 指令有效
 
     // 输出信号组
     output wire [`INST_DATA_WIDTH-1:0] inst_o,
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,
     output wire                        inst_len_2_o,
+    output wire                        pred_taken_o,
     output wire                        is_pred_branch_o,
     output wire                        is_pred_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
+    output wire [BPU_GHR_BITS-1:0]     pred_ghr_o,
     output wire                        inst_valid_o
 );
 
@@ -99,6 +105,26 @@ module inst_reserve_stack #(
             assign pred_target_o    = output_data.pred_target;
             assign inst_valid_o     = fifo_empty ? inst_valid_i : 1'b1;
             assign fifo_full_o      = fifo_full;
+
+            if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta
+                reg meta_pred_taken [0:1];
+                reg [BPU_GHR_BITS-1:0] meta_pred_ghr [0:1];
+
+                always_ff @(posedge clk) begin
+                    if (push_do) begin
+                        meta_pred_taken[wr_ptr] <= pred_taken_i;
+                        meta_pred_ghr[wr_ptr] <= pred_ghr_i;
+                    end
+                end
+
+                assign pred_taken_o =
+                    fifo_empty ? pred_taken_i : meta_pred_taken[rd_ptr];
+                assign pred_ghr_o =
+                    fifo_empty ? pred_ghr_i : meta_pred_ghr[rd_ptr];
+            end else begin : gen_no_enhanced_meta
+                assign pred_taken_o = 1'b0;
+                assign pred_ghr_o = {BPU_GHR_BITS{1'b0}};
+            end
 
             if (ENABLE_C) begin : gen_c_len
                 assign input_data.inst_len_2 = inst_len_2_i;
@@ -208,6 +234,26 @@ module inst_reserve_stack #(
             assign is_pred_jalr_o   = output_data.is_pred_jalr;
             assign pred_target_o    = output_data.pred_target;
             assign inst_valid_o     = fifo_empty ? inst_valid_i : 1'b1;
+
+            if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta
+                reg meta_pred_taken [0:FIFO_DEPTH-1];
+                reg [BPU_GHR_BITS-1:0] meta_pred_ghr [0:FIFO_DEPTH-1];
+
+                always_ff @(posedge clk) begin
+                    if (fifo_op[1]) begin
+                        meta_pred_taken[wr_ptr] <= pred_taken_i;
+                        meta_pred_ghr[wr_ptr] <= pred_ghr_i;
+                    end
+                end
+
+                assign pred_taken_o =
+                    fifo_empty ? pred_taken_i : meta_pred_taken[rd_ptr];
+                assign pred_ghr_o =
+                    fifo_empty ? pred_ghr_i : meta_pred_ghr[rd_ptr];
+            end else begin : gen_no_enhanced_meta
+                assign pred_taken_o = 1'b0;
+                assign pred_ghr_o = {BPU_GHR_BITS{1'b0}};
+            end
 
             if (ENABLE_C) begin : gen_c_len
                 assign input_data.inst_len_2 = inst_len_2_i;

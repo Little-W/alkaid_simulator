@@ -27,7 +27,9 @@
 // 将指令向译码模块传递
 module ifu_pipe #(
     parameter bit ENABLE_RV64 = 1'b0,
-    parameter bit ENABLE_C    = 1'b0
+    parameter bit ENABLE_C    = 1'b0,
+    parameter bit ENABLE_BPU_ENHANCED = 1'b0,
+    parameter int BPU_GHR_BITS = 2
 ) (
 
     input wire clk,
@@ -36,9 +38,11 @@ module ifu_pipe #(
     input wire [`INST_DATA_WIDTH-1:0] inst_i,      // 指令内容
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i, // 指令地址
     input wire                        inst_len_2_i,
+    input wire                        pred_taken_i,
     input wire                        is_pred_branch_i, // 是否为预测分支指令
     input wire                        is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
+    input wire [BPU_GHR_BITS-1:0]     pred_ghr_i,
 
     input wire flush_flag_i,  // 流水线冲刷标志
     input wire inst_valid_i,  // 指令有效信号
@@ -47,9 +51,11 @@ module ifu_pipe #(
     output wire [`INST_DATA_WIDTH-1:0] inst_o,      // 指令内容
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o, // 指令地址
     output wire                        inst_len_2_o,
+    output wire                        pred_taken_o,
     output wire                        is_pred_branch_o,  // 输出到ID/EXU的预测分支标志
     output wire                        is_pred_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
+    output wire [BPU_GHR_BITS-1:0]     pred_ghr_o,
     output wire                        inst_valid_o       // 输出指令有效信号
 );
 
@@ -99,7 +105,6 @@ module ifu_pipe #(
         end
     endgenerate
 
-    // 寄存预测分支指令标志
     wire is_pred_branch_r;
     gnrl_dfflr #(1) is_pred_branch_ff (
         .clk  (clk),
@@ -128,6 +133,32 @@ module ifu_pipe #(
         .qout (pred_target_r)
     );
     assign pred_target_o = pred_target_r;
+
+    generate
+        if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta
+            wire pred_taken_r;
+            gnrl_dfflr #(1) pred_taken_ff (
+                .clk  (clk),
+                .rst_n(rst_n),
+                .lden (!stall_i),
+                .dnxt (flush_en ? 1'b0 : pred_taken_i),
+                .qout (pred_taken_r)
+            );
+            assign pred_taken_o = pred_taken_r;
+
+            wire [BPU_GHR_BITS-1:0] pred_ghr_r;
+            gnrl_dffl #(BPU_GHR_BITS) pred_ghr_ff (
+                .clk  (clk),
+                .lden (!stall_i),
+                .dnxt (pred_ghr_i),
+                .qout (pred_ghr_r)
+            );
+            assign pred_ghr_o = pred_ghr_r;
+        end else begin : gen_no_enhanced_meta
+            assign pred_taken_o = 1'b0;
+            assign pred_ghr_o = {BPU_GHR_BITS{1'b0}};
+        end
+    endgenerate
 
     // 寄存指令有效信号
     wire inst_valid_r;

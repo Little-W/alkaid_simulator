@@ -26,7 +26,9 @@
 
 // 将译码结果向执行模块传递
 module idu_id_pipe #(
-    parameter bit ENABLE_C = 1'b0
+    parameter bit ENABLE_C = 1'b0,
+    parameter bit ENABLE_BPU_ENHANCED = 1'b0,
+    parameter int BPU_GHR_BITS = 2
 ) (
 
     input wire clk,
@@ -41,9 +43,11 @@ module idu_id_pipe #(
     input wire csr_we_i,  // 写CSR寄存器标志
     input wire [`DECINFO_WIDTH-1:0] dec_info_bus_i,
     input wire [`REG_DATA_WIDTH-1:0] dec_imm_i,
+    input wire pred_taken_i,
     input wire is_pred_branch_i,  // 添加预测分支指令标志输入
     input wire is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
+    input wire [BPU_GHR_BITS-1:0] pred_ghr_i,
     input wire inst_valid_i,  // 指令有效输入
     input wire illegal_inst_i,  // 非法指令输入
     input wire [`INST_DATA_WIDTH-1:0] inst_i,  // 指令内容输入
@@ -62,9 +66,11 @@ module idu_id_pipe #(
     output wire                          csr_we_o,          // 写CSR寄存器标志
     output wire [ `REG_DATA_WIDTH-1:0] dec_imm_o,         // 立即数
     output wire [    `DECINFO_WIDTH-1:0] dec_info_bus_o,    // 译码信息总线
+    output wire                          pred_taken_o,
     output wire                          is_pred_branch_o,  // 添加预测分支指令标志输出
     output wire                          is_pred_jalr_o,
     output wire [  `INST_ADDR_WIDTH-1:0] pred_target_o,
+    output wire [BPU_GHR_BITS-1:0]       pred_ghr_o,
     output wire                          inst_valid_o,      // 指令有效输出
     output wire                          illegal_inst_o,    // 非法指令输出
     output wire [  `INST_DATA_WIDTH-1:0] inst_o,            // 指令内容输出
@@ -74,9 +80,9 @@ module idu_id_pipe #(
 );
 
     wire                        flush_en = stall_flag_i[`CU_FLUSH];
-    wire                        stall_en = stall_flag_i[`CU_STALL_ID] & ~flush_en;
-    wire                        reg_update_en = ~stall_en;
-    wire                        payload_update_en = reg_update_en & ~flush_en;
+    wire                        stall_en = stall_flag_i[`CU_STALL_ID];
+    wire                        reg_update_en = ~stall_en | flush_en;
+    wire                        payload_update_en = ~stall_en;
 
     wire [`INST_ADDR_WIDTH-1:0] inst_addr_dnxt = inst_addr_i;
     wire [`INST_ADDR_WIDTH-1:0] inst_addr;
@@ -210,6 +216,34 @@ module idu_id_pipe #(
         pred_target
     );
     assign pred_target_o = pred_target;
+
+    generate
+        if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta
+            wire pred_taken_dnxt = flush_en ? 1'b0 : pred_taken_i;
+            wire pred_taken;
+            gnrl_dfflr #(1) pred_taken_ff (
+                clk,
+                rst_n,
+                reg_update_en,
+                pred_taken_dnxt,
+                pred_taken
+            );
+            assign pred_taken_o = pred_taken;
+
+            wire [BPU_GHR_BITS-1:0] pred_ghr_dnxt = pred_ghr_i;
+            wire [BPU_GHR_BITS-1:0] pred_ghr;
+            gnrl_dffl #(BPU_GHR_BITS) pred_ghr_ff (
+                clk,
+                payload_update_en,
+                pred_ghr_dnxt,
+                pred_ghr
+            );
+            assign pred_ghr_o = pred_ghr;
+        end else begin : gen_no_enhanced_meta
+            assign pred_taken_o = 1'b0;
+            assign pred_ghr_o = {BPU_GHR_BITS{1'b0}};
+        end
+    endgenerate
 
     // 指令有效信号传递
     wire inst_valid_dnxt = flush_en ? 1'b0 : inst_valid_i;

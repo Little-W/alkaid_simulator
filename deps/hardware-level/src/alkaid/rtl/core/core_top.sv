@@ -45,7 +45,19 @@ module core_top #(
     parameter int BPU_CORR_HISTORY_BITS  = 2,
     parameter int BPU_CORR_PHT_ENTRIES   = 128,
     parameter int BPU_JALR_ENTRIES       = 8,
-    parameter int BPU_RAS_DEPTH          = 2
+    parameter int BPU_RAS_DEPTH          = 2,
+    parameter bit ENABLE_BPU_ENHANCED    = 1'b0,
+    parameter bit ENABLE_BPU_TAGE        = 1'b0,
+    parameter int BPU_BTB_SETS           = 128,
+    parameter int BPU_GSHARE_ENTRIES     = 256,
+    parameter int BPU_GHR_BITS           = 2,
+    parameter int BPU_ENH_RAS_DEPTH      = 2,
+    parameter int BPU_TAGE_ENTRIES       = 128,
+    parameter int BPU_TAGE_TAG_WIDTH     = 7,
+    parameter int BPU_TAGE_HIST0         = 4,
+    parameter int BPU_TAGE_HIST1         = 8,
+    parameter int BPU_TAGE_HIST2         = 12,
+    parameter int BPU_TAGE_HIST3         = 16
 ) (
 
     input  wire                             clk,
@@ -125,6 +137,8 @@ module core_top #(
     wire if_is_pred_branch_o;  // 添加预测分支信号线
     wire if_is_pred_jalr_o;
     wire [`INST_ADDR_WIDTH-1:0] if_pred_target_o;
+    wire if_pred_taken_o;
+    wire [BPU_GHR_BITS-1:0] if_pred_ghr_o;
 
     // id模块输出信号
     wire [`INST_ADDR_WIDTH-1:0] idu_inst_addr_o;
@@ -140,6 +154,8 @@ module core_top #(
     wire idu_is_pred_branch_o;  // 添加预测分支指令标志输出
     wire idu_is_pred_jalr_o;
     wire [`INST_ADDR_WIDTH-1:0] idu_pred_target_o;
+    wire idu_pred_taken_o;
+    wire [BPU_GHR_BITS-1:0] idu_pred_ghr_o;
     // rs1/rs2读使能信号
     wire idu_rs1_re_o;
     wire idu_rs2_re_o;
@@ -160,6 +176,13 @@ module core_top #(
     wire exu_jalr_update_valid_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_jalr_update_pc_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_jalr_update_target_o;
+    wire exu_bp_enh_update_valid_o;
+    wire [`INST_ADDR_WIDTH-1:0] exu_bp_enh_update_pc_o;
+    wire [`INST_ADDR_WIDTH-1:0] exu_bp_enh_update_target_o;
+    wire [`INST_ADDR_WIDTH-1:0] exu_bp_enh_update_next_o;
+    wire [`BP_KIND_WIDTH-1:0] exu_bp_enh_update_kind_o;
+    wire exu_bp_enh_update_taken_o;
+    wire [BPU_GHR_BITS-1:0] exu_bp_enh_update_ghr_o;
     wire [`REG_DATA_WIDTH-1:0] exu_csr_wdata_o;
     wire exu_csr_we_o;
     wire [`BUS_ADDR_WIDTH-1:0] exu_csr_waddr_o;
@@ -359,6 +382,8 @@ module core_top #(
     wire dis_is_pred_branch_o;
     wire dis_is_pred_jalr_o;
     wire [`INST_ADDR_WIDTH-1:0] dis_pred_target_o;
+    wire dis_pred_taken_o;
+    wire [BPU_GHR_BITS-1:0] dis_pred_ghr_o;
     wire inst_valid = (ctrl_stall_flag_o == 0);
     // ALU bypass release matches the EXU bank write enable. The bank is updated
     // even while WBU applies backpressure because the stalled pipe holds this result.
@@ -384,7 +409,19 @@ module core_top #(
         .BPU_CORR_HISTORY_BITS    (BPU_CORR_HISTORY_BITS),
         .BPU_CORR_PHT_ENTRIES     (BPU_CORR_PHT_ENTRIES),
         .BPU_JALR_ENTRIES         (BPU_JALR_ENTRIES),
-        .BPU_RAS_DEPTH            (BPU_RAS_DEPTH)
+        .BPU_RAS_DEPTH            (BPU_RAS_DEPTH),
+        .ENABLE_BPU_ENHANCED      (ENABLE_BPU_ENHANCED),
+        .ENABLE_BPU_TAGE          (ENABLE_BPU_TAGE),
+        .BPU_BTB_SETS             (BPU_BTB_SETS),
+        .BPU_GSHARE_ENTRIES       (BPU_GSHARE_ENTRIES),
+        .BPU_GHR_BITS             (BPU_GHR_BITS),
+        .BPU_ENH_RAS_DEPTH        (BPU_ENH_RAS_DEPTH),
+        .BPU_TAGE_ENTRIES         (BPU_TAGE_ENTRIES),
+        .BPU_TAGE_TAG_WIDTH       (BPU_TAGE_TAG_WIDTH),
+        .BPU_TAGE_HIST0           (BPU_TAGE_HIST0),
+        .BPU_TAGE_HIST1           (BPU_TAGE_HIST1),
+        .BPU_TAGE_HIST2           (BPU_TAGE_HIST2),
+        .BPU_TAGE_HIST3           (BPU_TAGE_HIST3)
     ) u_ifu (
         .clk              (clk),
         .rst_n            (rst_n),
@@ -402,6 +439,13 @@ module core_top #(
         .jalr_update_valid_i(exu_jalr_update_valid_o),
         .jalr_update_pc_i   (exu_jalr_update_pc_o),
         .jalr_update_target_i(exu_jalr_update_target_o),
+        .bp_enh_update_valid_i(exu_bp_enh_update_valid_o),
+        .bp_enh_update_pc_i(exu_bp_enh_update_pc_o),
+        .bp_enh_update_target_i(exu_bp_enh_update_target_o),
+        .bp_enh_update_next_i(exu_bp_enh_update_next_o),
+        .bp_enh_update_kind_i(exu_bp_enh_update_kind_o),
+        .bp_enh_update_taken_i(exu_bp_enh_update_taken_o),
+        .bp_enh_update_ghr_i(exu_bp_enh_update_ghr_o),
         .inst_o           (if_inst_o),
         .inst_addr_o      (if_inst_addr_o),
         .inst_len_2_o     (if_inst_len_2_o),
@@ -409,6 +453,8 @@ module core_top #(
         .is_pred_branch_o (if_is_pred_branch_o),    // 连接预测分支信号输出
         .is_pred_jalr_o   (if_is_pred_jalr_o),
         .pred_target_o    (if_pred_target_o),
+        .pred_taken_o     (if_pred_taken_o),
+        .pred_ghr_o       (if_pred_ghr_o),
         .inst_valid_o     (if_inst_valid_o),        // 添加指令有效信号输出
 
         // AXI-Lite接口
@@ -481,7 +527,9 @@ module core_top #(
         .ENABLE_ZBB (ENABLE_ZBB),
         .ENABLE_ZBS (ENABLE_ZBS),
         .ENABLE_C   (ENABLE_C),
-        .ENABLE_A   (ENABLE_A)
+        .ENABLE_A   (ENABLE_A),
+        .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
+        .BPU_GHR_BITS(BPU_GHR_BITS)
     ) u_idu (
         .clk             (clk),
         .rst_n           (rst_n),
@@ -492,6 +540,8 @@ module core_top #(
         .is_pred_branch_i(if_is_pred_branch_o),  // 连接预测分支信号输入
         .is_pred_jalr_i  (if_is_pred_jalr_o),
         .pred_target_i   (if_pred_target_o),
+        .pred_taken_i    (if_pred_taken_o),
+        .pred_ghr_i      (if_pred_ghr_o),
         .inst_valid_i    (if_inst_valid_o),      // 添加指令有效信号输入
 
         .inst_addr_o     (idu_inst_addr_o),
@@ -506,6 +556,8 @@ module core_top #(
         .is_pred_branch_o(idu_is_pred_branch_o),  // 连接预测分支信号输出
         .is_pred_jalr_o  (idu_is_pred_jalr_o),
         .pred_target_o   (idu_pred_target_o),
+        .pred_taken_o    (idu_pred_taken_o),
+        .pred_ghr_o      (idu_pred_ghr_o),
         .inst_valid_o    (idu_inst_valid_o),      // 添加指令有效信号输出
         .illegal_inst_o  (idu_illegal_inst_o),
         .inst_o          (idu_inst_o),            // 添加非法指令值输出
@@ -526,7 +578,9 @@ module core_top #(
         .ENABLE_A              (ENABLE_A),
         .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
         .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
-        .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH)
+        .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH),
+        .ENABLE_BPU_ENHANCED   (ENABLE_BPU_ENHANCED),
+        .BPU_GHR_BITS          (BPU_GHR_BITS)
     ) u_dispatch (
         .clk           (clk),
         .rst_n         (rst_n),
@@ -545,6 +599,8 @@ module core_top #(
         .is_pred_branch_i(idu_is_pred_branch_o), // 连接预测分支信号输入
         .is_pred_jalr_i  (idu_is_pred_jalr_o),
         .pred_target_i   (idu_pred_target_o),
+        .pred_taken_i    (idu_pred_taken_o),
+        .pred_ghr_i      (idu_pred_ghr_o),
 
         // 寄存器访问信息 - 用于HDU冒险检测
         .reg_waddr_i (idu_reg_waddr_o),
@@ -682,6 +738,8 @@ module core_top #(
         .is_pred_branch_o  (dis_is_pred_branch_o),         // 连接预测分支信号输出
         .is_pred_jalr_o    (dis_is_pred_jalr_o),
         .pred_target_o     (dis_pred_target_o),
+        .pred_taken_o      (dis_pred_taken_o),
+        .pred_ghr_o        (dis_pred_ghr_o),
         .illegal_inst_o    (dispatch_illegal_inst_o)       // 连接IDU的非法指令输出
 
     );
@@ -696,7 +754,9 @@ module core_top #(
         .ENABLE_A              (ENABLE_A),
         .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
         .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
-        .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH)
+        .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH),
+        .ENABLE_BPU_ENHANCED   (ENABLE_BPU_ENHANCED),
+        .BPU_GHR_BITS          (BPU_GHR_BITS)
     ) u_exu (
         .clk(clk),
         .rst_n(rst_n),
@@ -714,6 +774,9 @@ module core_top #(
         .is_pred_branch_i(dis_is_pred_branch_o),  // 连接预测分支信号输入
         .is_pred_jalr_i(dis_is_pred_jalr_o),
         .pred_target_i(dis_pred_target_o),
+        .pred_taken_i(dis_pred_taken_o),
+        .pred_ghr_i(dis_pred_ghr_o),
+        .inst_i(dispatch_inst_o),
 
         // 从dispatch获取长指令ID
         .commit_id_i(dispatch_commit_id_o),
@@ -859,6 +922,13 @@ module core_top #(
         .jalr_update_valid_o(exu_jalr_update_valid_o),
         .jalr_update_pc_o   (exu_jalr_update_pc_o),
         .jalr_update_target_o(exu_jalr_update_target_o),
+        .bp_enh_update_valid_o(exu_bp_enh_update_valid_o),
+        .bp_enh_update_pc_o(exu_bp_enh_update_pc_o),
+        .bp_enh_update_target_o(exu_bp_enh_update_target_o),
+        .bp_enh_update_next_o(exu_bp_enh_update_next_o),
+        .bp_enh_update_kind_o(exu_bp_enh_update_kind_o),
+        .bp_enh_update_taken_o(exu_bp_enh_update_taken_o),
+        .bp_enh_update_ghr_o(exu_bp_enh_update_ghr_o),
 
         // 系统操作信号输出
         .exu_op_ecall_o (exu_ecall_o),

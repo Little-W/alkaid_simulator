@@ -34,7 +34,9 @@ module exu #(
     parameter bit ENABLE_A               = 1'b0,
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
     parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
-    parameter int LSU_HOT_CACHE_DEPTH    = 2
+    parameter int LSU_HOT_CACHE_DEPTH    = 2,
+    parameter bit ENABLE_BPU_ENHANCED    = 1'b0,
+    parameter int BPU_GHR_BITS           = 2
 ) (
     input wire clk,
     input wire rst_n,
@@ -60,6 +62,9 @@ module exu #(
     input wire is_pred_branch_i, // 添加预测分支指令标志输入
     input wire is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
+    input wire pred_taken_i,
+    input wire [BPU_GHR_BITS-1:0] pred_ghr_i,
+    input wire [`INST_DATA_WIDTH-1:0] inst_i,
 
     // from regs
     input wire [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,
@@ -204,6 +209,13 @@ module exu #(
     output wire                        jalr_update_valid_o,
     output wire [`INST_ADDR_WIDTH-1:0] jalr_update_pc_o,
     output wire [`INST_ADDR_WIDTH-1:0] jalr_update_target_o,
+    output wire                        bp_enh_update_valid_o,
+    output wire [`INST_ADDR_WIDTH-1:0] bp_enh_update_pc_o,
+    output wire [`INST_ADDR_WIDTH-1:0] bp_enh_update_target_o,
+    output wire [`INST_ADDR_WIDTH-1:0] bp_enh_update_next_o,
+    output wire [`BP_KIND_WIDTH-1:0]   bp_enh_update_kind_o,
+    output wire                        bp_enh_update_taken_o,
+    output wire [BPU_GHR_BITS-1:0]     bp_enh_update_ghr_o,
 
     // 输出LSU未完成传输事务信号
     output wire mem_store_busy_o,
@@ -283,6 +295,13 @@ module exu #(
     wire                        bru_jalr_update_valid;
     wire [`INST_ADDR_WIDTH-1:0] bru_jalr_update_pc;
     wire [`INST_ADDR_WIDTH-1:0] bru_jalr_update_target;
+    wire                        bru_bp_enh_update_valid;
+    wire [`INST_ADDR_WIDTH-1:0] bru_bp_enh_update_pc;
+    wire [`INST_ADDR_WIDTH-1:0] bru_bp_enh_update_target;
+    wire [`INST_ADDR_WIDTH-1:0] bru_bp_enh_update_next;
+    wire [`BP_KIND_WIDTH-1:0]   bru_bp_enh_update_kind;
+    wire                        bru_bp_enh_update_taken;
+    wire [BPU_GHR_BITS-1:0]     bru_bp_enh_update_ghr;
     reg                         bp_update_valid_r;
     reg  [`INST_ADDR_WIDTH-1:0] bp_update_pc_r;
     reg                         bp_update_taken_r;
@@ -325,7 +344,8 @@ module exu #(
     wire [`REG_DATA_WIDTH-1:0] bypass_data_op2;
 
     exu_bypass_bank #(
-        .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA)
+        .ENABLE_MISALIGNED_DATA (ENABLE_MISALIGNED_DATA),
+        .USE_ASSOC_BYPASS_SELECT(ENABLE_MISALIGNED_DATA || ENABLE_BPU_ENHANCED)
     ) u_bypass_bank (
         .clk                (clk),
         .alu_write_en_i     (alu_reg_we_o),
@@ -514,7 +534,9 @@ module exu #(
 
     // 分支单元模块例化 - 使用从顶层接收的dispatch信号
     exu_bru #(
-        .ENABLE_C(ENABLE_C)
+        .ENABLE_C           (ENABLE_C),
+        .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
+        .BPU_GHR_BITS       (BPU_GHR_BITS)
     ) u_bru (
         .rst_n                (rst_n),
         .req_bjp_i            (req_bjp_i),
@@ -529,8 +551,11 @@ module exu #(
         .is_pred_branch_i     (is_pred_branch_i),       // 预测分支指令标志输入
         .is_pred_jalr_i       (is_pred_jalr_i),
         .pred_target_i        (pred_target_i),
+        .pred_taken_i         (pred_taken_i),
+        .pred_ghr_i           (pred_ghr_i),
         // 信号
         .bjp_adder_result_i   (bjp_adder_result_i),
+        .inst_i               (inst_i),
         .inst_len_2_i         (inst_len_2_i),
         .dec_imm_i            (dec_imm_i),
         .bp_update_pc_i       (inst_addr_i),
@@ -556,6 +581,13 @@ module exu #(
         .jalr_update_valid_o  (bru_jalr_update_valid),
         .jalr_update_pc_o     (bru_jalr_update_pc),
         .jalr_update_target_o (bru_jalr_update_target),
+        .bp_enh_update_valid_o(bru_bp_enh_update_valid),
+        .bp_enh_update_pc_o   (bru_bp_enh_update_pc),
+        .bp_enh_update_target_o(bru_bp_enh_update_target),
+        .bp_enh_update_next_o (bru_bp_enh_update_next),
+        .bp_enh_update_kind_o (bru_bp_enh_update_kind),
+        .bp_enh_update_taken_o(bru_bp_enh_update_taken),
+        .bp_enh_update_ghr_o  (bru_bp_enh_update_ghr),
         // 连接misaligned_fetch信号
         .misaligned_fetch_o   (misaligned_fetch_bru)
     );
@@ -680,6 +712,51 @@ module exu #(
     assign jalr_update_valid_o = jalr_update_valid_r;
     assign jalr_update_pc_o = jalr_update_pc_r;
     assign jalr_update_target_o = jalr_update_target_r;
+
+    generate
+        if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_bp_update_pipe
+            reg                         bp_enh_update_valid_r;
+            reg  [`INST_ADDR_WIDTH-1:0] bp_enh_update_pc_r;
+            reg  [`INST_ADDR_WIDTH-1:0] bp_enh_update_target_r;
+            reg  [`INST_ADDR_WIDTH-1:0] bp_enh_update_next_r;
+            reg  [`BP_KIND_WIDTH-1:0]   bp_enh_update_kind_r;
+            reg                         bp_enh_update_taken_r;
+            reg  [BPU_GHR_BITS-1:0]     bp_enh_update_ghr_r;
+
+            always @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    bp_enh_update_valid_r <= 1'b0;
+                end else begin
+                    bp_enh_update_valid_r <= bru_bp_enh_update_valid;
+                end
+            end
+
+            always @(posedge clk) begin
+                bp_enh_update_pc_r <= bru_bp_enh_update_pc;
+                bp_enh_update_target_r <= bru_bp_enh_update_target;
+                bp_enh_update_next_r <= bru_bp_enh_update_next;
+                bp_enh_update_kind_r <= bru_bp_enh_update_kind;
+                bp_enh_update_taken_r <= bru_bp_enh_update_taken;
+                bp_enh_update_ghr_r <= bru_bp_enh_update_ghr;
+            end
+
+            assign bp_enh_update_valid_o = bp_enh_update_valid_r;
+            assign bp_enh_update_pc_o = bp_enh_update_pc_r;
+            assign bp_enh_update_target_o = bp_enh_update_target_r;
+            assign bp_enh_update_next_o = bp_enh_update_next_r;
+            assign bp_enh_update_kind_o = bp_enh_update_kind_r;
+            assign bp_enh_update_taken_o = bp_enh_update_taken_r;
+            assign bp_enh_update_ghr_o = bp_enh_update_ghr_r;
+        end else begin : gen_no_enhanced_bp_update_pipe
+            assign bp_enh_update_valid_o = 1'b0;
+            assign bp_enh_update_pc_o = {`INST_ADDR_WIDTH{1'b0}};
+            assign bp_enh_update_target_o = {`INST_ADDR_WIDTH{1'b0}};
+            assign bp_enh_update_next_o = {`INST_ADDR_WIDTH{1'b0}};
+            assign bp_enh_update_kind_o = `BPKIND_INVALID;
+            assign bp_enh_update_taken_o = 1'b0;
+            assign bp_enh_update_ghr_o = {BPU_GHR_BITS{1'b0}};
+        end
+    endgenerate
 
     // 将SYS操作信号连接到输出
     assign exu_op_ecall_o     = sys_op_ecall_i;

@@ -31,7 +31,8 @@ module dispatch_logic #(
     parameter bit ENABLE_ZBB             = 1'b0,
     parameter bit ENABLE_ZBS             = 1'b0,
     parameter bit ENABLE_A               = 1'b0,
-    parameter bit ENABLE_MISALIGNED_DATA = 1'b0
+    parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
+    parameter bit ENABLE_BPU_ENHANCED    = 1'b0
 ) (
 
     input wire [`DECINFO_WIDTH-1:0] dec_info_bus_i,
@@ -117,12 +118,27 @@ module dispatch_logic #(
     wire [`DECINFO_WIDTH-1:0] bjp_info;
     wire [`REG_DATA_WIDTH-1:0] rs1_rdata = rs1_rdata_i;
     wire bjp_op1_rs1 = bjp_info[`DECINFO_BJP_OP1RS1];
-    wire [`BUS_ADDR_WIDTH-1:0] shared_addr_op1 =
-        op_mem ? mem_rs1_rdata_i :
-        dec_pc_i[`BUS_ADDR_WIDTH-1:0];
-    wire [`BUS_ADDR_WIDTH-1:0] shared_addr_sum =
-        shared_addr_op1 +
-        dec_imm_i[`BUS_ADDR_WIDTH-1:0];
+    wire [`BUS_ADDR_WIDTH-1:0] mem_addr_sum;
+    wire [`INST_ADDR_WIDTH-1:0] bjp_addr_sum;
+
+    generate
+        if (ENABLE_BPU_ENHANCED) begin : gen_split_addr_adders
+            assign mem_addr_sum =
+                mem_rs1_rdata_i + dec_imm_i[`BUS_ADDR_WIDTH-1:0];
+            assign bjp_addr_sum =
+                dec_pc_i + dec_imm_i[`INST_ADDR_WIDTH-1:0];
+        end else begin : gen_shared_addr_adder
+            wire [`BUS_ADDR_WIDTH-1:0] shared_addr_op1 =
+                op_mem ? mem_rs1_rdata_i :
+                dec_pc_i[`BUS_ADDR_WIDTH-1:0];
+            wire [`BUS_ADDR_WIDTH-1:0] shared_addr_sum =
+                shared_addr_op1 +
+                dec_imm_i[`BUS_ADDR_WIDTH-1:0];
+
+            assign mem_addr_sum = shared_addr_sum;
+            assign bjp_addr_sum = shared_addr_sum[`INST_ADDR_WIDTH-1:0];
+        end
+    endgenerate
 
     // ALU info
     wire bjp_wb_req = bjp_info[`DECINFO_BJP_JUMP];
@@ -272,7 +288,7 @@ module dispatch_logic #(
     assign bjp_op_jalr_o = bjp_op1_rs1;  // JALR指令标志
 
     assign bjp_adder_result_o =
-        op_bjp ? shared_addr_sum[`INST_ADDR_WIDTH-1:0] :
+        op_bjp ? bjp_addr_sum :
                  {`INST_ADDR_WIDTH{1'b0}};  // JAL/branch目标
 
     // CSR info
@@ -320,7 +336,7 @@ module dispatch_logic #(
     ) u_dispatch_agu (
         .op_mem              (op_mem),
         .mem_info            (mem_info),
-        .mem_addr_i          (shared_addr_sum),
+        .mem_addr_i          (mem_addr_sum),
         .mem_op_lb_o         (mem_op_lb_o),
         .mem_op_lh_o         (mem_op_lh_o),
         .mem_op_lw_o         (mem_op_lw_o),

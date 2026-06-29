@@ -93,16 +93,13 @@ proc ensure_component_source_file {component_xml source_name anchor_name} {
     set content [read $fp]
     close $fp
 
-    if {[string first "<spirit:name>$source_name</spirit:name>" $content] >= 0} {
-        return
-    }
-
     set anchor_entry "      <spirit:file>\n        <spirit:name>$anchor_name</spirit:name>\n        <spirit:fileType>systemVerilogSource</spirit:fileType>\n        <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>\n      </spirit:file>\n"
     if {[string first $anchor_entry $content] < 0} {
         error "Could not insert $source_name into $component_xml; anchor $anchor_name not found"
     }
 
     set source_entry "      <spirit:file>\n        <spirit:name>$source_name</spirit:name>\n        <spirit:fileType>systemVerilogSource</spirit:fileType>\n        <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>\n      </spirit:file>\n"
+    set content [string map [list $source_entry ""] $content]
     set content [string map [list $anchor_entry "${anchor_entry}${source_entry}"] $content]
 
     set fp [open $component_xml w]
@@ -161,7 +158,7 @@ proc ensure_alioth_hot_cache_component_parameters {component_xml} {
     set user_anchor "  </spirit:parameters>\n  <spirit:vendorExtensions>\n"
 
     if {[string first "MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE" $content] < 0} {
-        set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>ENABLE_LSU_HOT_CACHE</spirit:name>\n        <spirit:displayName>Enable LSU Hot Cache</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.ENABLE_LSU_HOT_CACHE&apos;))\" spirit:order=\"9\" spirit:minimum=\"0\" spirit:maximum=\"1\" spirit:rangeType=\"long\">1</spirit:value>\n      </spirit:modelParameter>\n"
+        set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>ENABLE_LSU_HOT_CACHE</spirit:name>\n        <spirit:displayName>Enable LSU Hot Cache</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.ENABLE_LSU_HOT_CACHE&apos;))\" spirit:order=\"9\" spirit:minimum=\"0\" spirit:maximum=\"1\" spirit:rangeType=\"long\">0</spirit:value>\n      </spirit:modelParameter>\n"
         set content [insert_text_before_anchor $content $model_anchor $model_param \
             "ENABLE_LSU_HOT_CACHE model parameter" $component_xml]
         set changed 1
@@ -175,7 +172,7 @@ proc ensure_alioth_hot_cache_component_parameters {component_xml} {
     }
 
     if {[string first "spirit:id=\"PARAM_VALUE.ENABLE_LSU_HOT_CACHE\"" $content] < 0} {
-        set user_param "    <spirit:parameter>\n      <spirit:name>ENABLE_LSU_HOT_CACHE</spirit:name>\n      <spirit:displayName>LSU热点缓存</spirit:displayName>\n      <spirit:description>Enable the lightweight LSU hot cache for load-dependent branches.</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.ENABLE_LSU_HOT_CACHE\" spirit:choiceRef=\"choice_pairs_alkaid_onoff\" spirit:order=\"9\">1</spirit:value>\n    </spirit:parameter>\n"
+        set user_param "    <spirit:parameter>\n      <spirit:name>ENABLE_LSU_HOT_CACHE</spirit:name>\n      <spirit:displayName>LSU热点缓存</spirit:displayName>\n      <spirit:description>Enable the lightweight LSU hot cache for load-dependent branches.</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.ENABLE_LSU_HOT_CACHE\" spirit:choiceRef=\"choice_pairs_alkaid_onoff\" spirit:order=\"9\">0</spirit:value>\n    </spirit:parameter>\n"
         set content [insert_text_before_anchor $content $user_anchor $user_param \
             "ENABLE_LSU_HOT_CACHE user parameter" $component_xml]
         set changed 1
@@ -188,10 +185,10 @@ proc ensure_alioth_hot_cache_component_parameters {component_xml} {
         set changed 1
     }
 
-    set content [set_xml_value_by_id $content "PARAM_VALUE.ENABLE_MISALIGNED_DATA" 1 changed]
-    set content [set_xml_value_by_id $content "MODELPARAM_VALUE.ENABLE_MISALIGNED_DATA" 1 changed]
-    set content [set_xml_value_by_id $content "PARAM_VALUE.ENABLE_LSU_HOT_CACHE" 1 changed]
-    set content [set_xml_value_by_id $content "MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE" 1 changed]
+    set content [set_xml_value_by_id $content "PARAM_VALUE.ENABLE_MISALIGNED_DATA" 0 changed]
+    set content [set_xml_value_by_id $content "MODELPARAM_VALUE.ENABLE_MISALIGNED_DATA" 0 changed]
+    set content [set_xml_value_by_id $content "PARAM_VALUE.ENABLE_LSU_HOT_CACHE" 0 changed]
+    set content [set_xml_value_by_id $content "MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE" 0 changed]
 
     if {[regexp {<xilinx:coreRevision>([0-9]+)</xilinx:coreRevision>} \
             $content match core_revision]} {
@@ -388,6 +385,30 @@ proc ensure_alioth_mem_init_xgui_parameters {xgui_tcl} {
 
 proc alioth_bpu_parameter_specs {} {
     return [list \
+        [list ENABLE_BPU_ENHANCED "Enable Enhanced Branch Prediction" "启用增强版分支预测" \
+            "Enable the PC-indexed BTB plus GShare predictor. The query PC is the instruction PC, so compressed instructions remain compatible." 0 0 1 26 1] \
+        [list ENABLE_BPU_TAGE "Enable BPU TAGE Predictor" "启用BPU TAGE预测" \
+            "Enable the optional TAGE direction predictor. This improves difficult branches but costs noticeably more LUTs." 0 0 1 27 1] \
+        [list BPU_BTB_SETS "BPU BTB Sets" "BPU BTB组数" \
+            "Enhanced predictor BTB set count. Larger values reduce aliases but add LUT/register pressure." 128 2 512 28 0] \
+        [list BPU_GSHARE_ENTRIES "BPU GShare Entries" "BPU GShare表项数" \
+            "Enhanced predictor GShare counter table entry count." 256 2 1024 29 0] \
+        [list BPU_GHR_BITS "BPU GHR Bits" "BPU全局历史位数" \
+            "Global branch history width used by GShare and TAGE." 2 1 32 30 0] \
+        [list BPU_ENH_RAS_DEPTH "Enhanced BPU RAS Depth" "增强BPU RAS深度" \
+            "Return-address stack depth used by the enhanced predictor." 2 0 16 31 0] \
+        [list BPU_TAGE_ENTRIES "BPU TAGE Entries" "BPU TAGE表项数" \
+            "Entry count per TAGE tagged table." 64 2 1024 32 0] \
+        [list BPU_TAGE_TAG_WIDTH "BPU TAGE Tag Width" "BPU TAGE Tag位宽" \
+            "Tag width for each TAGE table entry." 7 1 16 33 0] \
+        [list BPU_TAGE_HIST0 "BPU TAGE History 0" "BPU TAGE历史0" \
+            "Shortest TAGE history length." 4 1 64 34 0] \
+        [list BPU_TAGE_HIST1 "BPU TAGE History 1" "BPU TAGE历史1" \
+            "Second TAGE history length." 8 1 64 35 0] \
+        [list BPU_TAGE_HIST2 "BPU TAGE History 2" "BPU TAGE历史2" \
+            "Third TAGE history length." 12 1 64 36 0] \
+        [list BPU_TAGE_HIST3 "BPU TAGE History 3" "BPU TAGE历史3" \
+            "Longest TAGE history length." 16 1 64 37 0] \
         [list BPU_BHT_ENTRIES "BPU BHT Entries" "BPU BHT表项数" \
             "Agree BHT entry count. RTL rounds non-power-of-two values up to the next power of two." 32 2 1024 11 0] \
         [list ENABLE_BPU_LOOP_PRED "Enable BPU Loop Predictor" "启用BPU循环预测" \
@@ -423,7 +444,7 @@ proc ensure_alioth_bpu_component_parameters {component_xml} {
     close $fp
 
     set changed 0
-    set min_bpu_core_revision 73
+    set min_bpu_core_revision 77
     set model_anchor "    </spirit:modelParameters>\n  </spirit:model>\n"
     set user_anchor "  </spirit:parameters>\n  <spirit:vendorExtensions>\n"
     set bpu_metadata [list \
@@ -662,26 +683,36 @@ proc ensure_generated_ip_source_file {ip_xml source_leaf anchor_leaf} {
     set content [read $fp]
     close $fp
 
-    if {[string first "/$source_leaf</spirit:name>" $content] >= 0} {
-        return
-    }
-
-    set anchor_pattern "<spirit:name>(\[^<\]*/$anchor_leaf)</spirit:name>"
-    if {![regexp $anchor_pattern $content match anchor_path]} {
+    set anchor_pattern "      <spirit:file>\n        <spirit:name>(\[^<\]*/$anchor_leaf)</spirit:name>\n        <spirit:fileType>systemVerilogSource</spirit:fileType>\n      </spirit:file>\n"
+    set matches [regexp -all -inline $anchor_pattern $content]
+    if {[llength $matches] == 0} {
         puts "WARNING: anchor $anchor_leaf not found in generated IP XML $ip_xml"
         return
     }
 
-    set source_path "[file dirname $anchor_path]/$source_leaf"
-    set anchor_entry "      <spirit:file>\n        <spirit:name>$anchor_path</spirit:name>\n        <spirit:fileType>systemVerilogSource</spirit:fileType>\n      </spirit:file>\n"
-    set source_entry "      <spirit:file>\n        <spirit:name>$source_path</spirit:name>\n        <spirit:fileType>systemVerilogSource</spirit:fileType>\n      </spirit:file>\n"
+    set removals [list]
+    set replacements [list]
+    array unset seen_source
+    array unset seen_anchor
 
-    if {[string first $anchor_entry $content] < 0} {
-        puts "WARNING: generated IP XML anchor entry not matched in $ip_xml"
-        return
+    for {set idx 0} {$idx < [llength $matches]} {incr idx 2} {
+        set anchor_entry [lindex $matches $idx]
+        set anchor_path [lindex $matches [expr {$idx + 1}]]
+        set source_path "[file dirname $anchor_path]/$source_leaf"
+        set source_entry "      <spirit:file>\n        <spirit:name>$source_path</spirit:name>\n        <spirit:fileType>systemVerilogSource</spirit:fileType>\n      </spirit:file>\n"
+
+        if {![info exists seen_source($source_entry)]} {
+            lappend removals $source_entry ""
+            set seen_source($source_entry) 1
+        }
+        if {![info exists seen_anchor($anchor_entry)]} {
+            lappend replacements $anchor_entry "${anchor_entry}${source_entry}"
+            set seen_anchor($anchor_entry) 1
+        }
     }
 
-    set content [string map [list $anchor_entry "${anchor_entry}${source_entry}"] $content]
+    set content [string map $removals $content]
+    set content [string map $replacements $content]
 
     set fp [open $ip_xml w]
     puts -nonewline $fp $content
@@ -879,8 +910,8 @@ proc configure_alioth_feature_parameters {} {
         ENABLE_ZBS [verilog_define_bool ENABLE_ZBS 0] \
         ENABLE_C [verilog_define_bool ENABLE_C 0] \
         ENABLE_A [verilog_define_bool ENABLE_A 0] \
-        ENABLE_MISALIGNED_DATA [verilog_define_bool ENABLE_MISALIGNED_DATA 1] \
-        ENABLE_LSU_HOT_CACHE [verilog_define_bool ENABLE_LSU_HOT_CACHE 1] \
+        ENABLE_MISALIGNED_DATA [verilog_define_bool ENABLE_MISALIGNED_DATA 0] \
+        ENABLE_LSU_HOT_CACHE [verilog_define_bool ENABLE_LSU_HOT_CACHE 0] \
         LSU_HOT_CACHE_DEPTH [verilog_define_value LSU_HOT_CACHE_DEPTH 2] \
         INIT_ITCM [verilog_define_bool INIT_ITCM 0] \
         ITCM_INIT_FILE [verilog_define_string ITCM_INIT_FILE main_itcm.mem] \
@@ -896,7 +927,19 @@ proc configure_alioth_feature_parameters {} {
         BPU_CORR_HISTORY_BITS [verilog_define_value BPU_CORR_HISTORY_BITS 2] \
         BPU_CORR_PHT_ENTRIES [verilog_define_value BPU_CORR_PHT_ENTRIES 128] \
         BPU_JALR_ENTRIES [verilog_define_value BPU_JALR_ENTRIES 8] \
-        BPU_RAS_DEPTH [verilog_define_value BPU_RAS_DEPTH 2]]
+        BPU_RAS_DEPTH [verilog_define_value BPU_RAS_DEPTH 2] \
+        ENABLE_BPU_ENHANCED [verilog_define_bool ENABLE_BPU_ENHANCED 0] \
+        ENABLE_BPU_TAGE [verilog_define_bool ENABLE_BPU_TAGE 0] \
+        BPU_BTB_SETS [verilog_define_value BPU_BTB_SETS 128] \
+        BPU_GSHARE_ENTRIES [verilog_define_value BPU_GSHARE_ENTRIES 256] \
+        BPU_GHR_BITS [verilog_define_value BPU_GHR_BITS 2] \
+        BPU_ENH_RAS_DEPTH [verilog_define_value BPU_ENH_RAS_DEPTH 2] \
+        BPU_TAGE_ENTRIES [verilog_define_value BPU_TAGE_ENTRIES 128] \
+        BPU_TAGE_TAG_WIDTH [verilog_define_value BPU_TAGE_TAG_WIDTH 7] \
+        BPU_TAGE_HIST0 [verilog_define_value BPU_TAGE_HIST0 4] \
+        BPU_TAGE_HIST1 [verilog_define_value BPU_TAGE_HIST1 8] \
+        BPU_TAGE_HIST2 [verilog_define_value BPU_TAGE_HIST2 12] \
+        BPU_TAGE_HIST3 [verilog_define_value BPU_TAGE_HIST3 16]]
 
     foreach {feature value} $feature_values {
         set_bd_config_if_present $cell $feature $value
@@ -922,8 +965,10 @@ proc remove_stale_alioth_soc_products {project_path} {
     set project_dir [file dirname $project_path]
     set ooc_run_dir [file join $project_dir rv_test.runs alioth_soc_t1_alioth_soc_0_0_synth_1]
     set wrapper_run_dir [file join $project_dir rv_test.runs synth_1]
-    set gen_ip_dir [file join $project_dir rv_test.gen sources_1 bd alioth_soc_t1 ip alioth_soc_t1_alioth_soc_0_0_1]
-    set user_ip_dir [file join $project_dir rv_test.ip_user_files bd alioth_soc_t1 ip alioth_soc_t1_alioth_soc_0_0_1]
+    set gen_ip_dir [file join $project_dir rv_test.gen sources_1 bd alioth_soc_t1 ip alioth_soc_t1_alioth_soc_0_0]
+    set gen_ip_dir_alt [file join $project_dir rv_test.gen sources_1 bd alioth_soc_t1 ip alioth_soc_t1_alioth_soc_0_0_1]
+    set user_ip_dir [file join $project_dir rv_test.ip_user_files bd alioth_soc_t1 ip alioth_soc_t1_alioth_soc_0_0]
+    set user_ip_dir_alt [file join $project_dir rv_test.ip_user_files bd alioth_soc_t1 ip alioth_soc_t1_alioth_soc_0_0_1]
 
     set product_patterns [list \
         [file join $ooc_run_dir alioth_soc_t1_alioth_soc_0_0.dcp] \
@@ -941,8 +986,15 @@ proc remove_stale_alioth_soc_products {project_path} {
         [file join $gen_ip_dir alioth_soc_t1_alioth_soc_0_0_stub.vhdl] \
         [file join $gen_ip_dir alioth_soc_t1_alioth_soc_0_0_sim_netlist.v] \
         [file join $gen_ip_dir alioth_soc_t1_alioth_soc_0_0_sim_netlist.vhdl] \
+        [file join $gen_ip_dir_alt alioth_soc_t1_alioth_soc_0_0.dcp] \
+        [file join $gen_ip_dir_alt alioth_soc_t1_alioth_soc_0_0_stub.v] \
+        [file join $gen_ip_dir_alt alioth_soc_t1_alioth_soc_0_0_stub.vhdl] \
+        [file join $gen_ip_dir_alt alioth_soc_t1_alioth_soc_0_0_sim_netlist.v] \
+        [file join $gen_ip_dir_alt alioth_soc_t1_alioth_soc_0_0_sim_netlist.vhdl] \
         [file join $user_ip_dir alioth_soc_t1_alioth_soc_0_0_sim_netlist.v] \
-        [file join $user_ip_dir alioth_soc_t1_alioth_soc_0_0_sim_netlist.vhdl]]
+        [file join $user_ip_dir alioth_soc_t1_alioth_soc_0_0_sim_netlist.vhdl] \
+        [file join $user_ip_dir_alt alioth_soc_t1_alioth_soc_0_0_sim_netlist.v] \
+        [file join $user_ip_dir_alt alioth_soc_t1_alioth_soc_0_0_sim_netlist.vhdl]]
 
     foreach pattern $product_patterns {
         foreach item [glob -nocomplain $pattern] {
@@ -967,6 +1019,8 @@ ensure_component_source_file [file join $ip_repo_dir component.xml] \
     "src/rvc_decompressor.sv" "src/ifu.sv"
 ensure_component_source_file [file join $ip_repo_dir component.xml] \
     "src/ifu_c_stream.sv" "src/rvc_decompressor.sv"
+ensure_component_source_file [file join $ip_repo_dir component.xml] \
+    "src/enhanced_bpu.sv" "src/sbpu.sv"
 
 open_project $project_path
 configure_verilog_defines
@@ -1004,6 +1058,7 @@ mirror_ip_user_shared_to_generated $project_path
 ensure_generated_ip_source_files $project_path "exu_bypass_bank.sv" "exu_bru.sv"
 ensure_generated_ip_source_files $project_path "rvc_decompressor.sv" "ifu.sv"
 ensure_generated_ip_source_files $project_path "ifu_c_stream.sv" "rvc_decompressor.sv"
+ensure_generated_ip_source_files $project_path "enhanced_bpu.sv" "sbpu.sv"
 remove_generated_duplicate_perip_top_sources $project_path
 sync_current_ipshared $project_path $ip_repo_src
 remove_stale_alioth_soc_products $project_path

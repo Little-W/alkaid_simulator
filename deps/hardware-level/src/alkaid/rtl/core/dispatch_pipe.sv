@@ -28,7 +28,9 @@
 module dispatch_pipe #(
     parameter bit ENABLE_RV64 = 1'b0,
     parameter bit ENABLE_C    = 1'b0,
-    parameter bit ENABLE_A    = 1'b0
+    parameter bit ENABLE_A    = 1'b0,
+    parameter bit ENABLE_BPU_ENHANCED = 1'b0,
+    parameter int BPU_GHR_BITS = 2
 ) (
     input wire                     clk,
     input wire                     rst_n,
@@ -50,9 +52,11 @@ module dispatch_pipe #(
     // 寄存rs1/rs2数据
     input wire [ `REG_DATA_WIDTH-1:0] rs1_rdata_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs2_rdata_i,
+    input wire                       pred_taken_i,
     input wire                       is_pred_branch_i,  // 预测分支信号输入
     input wire                       is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
+    input wire [BPU_GHR_BITS-1:0]    pred_ghr_i,
     // 非法指令信号输入
     input wire                       illegal_inst_i,
 
@@ -146,6 +150,8 @@ module dispatch_pipe #(
     output wire                       csr_we_o,
     // 寄存rs1/rs2数据
     output wire [ `REG_DATA_WIDTH-1:0] rs1_rdata_o,
+    output wire                       pred_taken_o,
+    output wire [BPU_GHR_BITS-1:0]    pred_ghr_o,
 
     // ALU输出端口
     output wire                     req_alu_o,
@@ -444,6 +450,25 @@ module dispatch_pipe #(
     assign is_pred_branch_o = payload_q.is_pred_branch;
     assign is_pred_jalr_o = payload_q.is_pred_jalr;
     assign pred_target_o = payload_q.pred_target;
+    generate
+        if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta_out
+            logic pred_taken_q;
+            logic [BPU_GHR_BITS-1:0] pred_ghr_q;
+
+            always_ff @(posedge clk) begin
+                if (reg_update_en) begin
+                    pred_taken_q <= ctrl_clear ? 1'b0 : pred_taken_i;
+                    pred_ghr_q <= ctrl_clear ? {BPU_GHR_BITS{1'b0}} : pred_ghr_i;
+                end
+            end
+
+            assign pred_taken_o = pred_taken_q;
+            assign pred_ghr_o = pred_ghr_q;
+        end else begin : gen_no_enhanced_meta_out
+            assign pred_taken_o = 1'b0;
+            assign pred_ghr_o = {BPU_GHR_BITS{1'b0}};
+        end
+    endgenerate
     assign inst_o = payload_q.inst;
     assign alu_op_info_o = payload_q.alu_op_info;
 

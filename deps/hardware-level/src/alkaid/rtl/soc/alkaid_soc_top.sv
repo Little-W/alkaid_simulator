@@ -49,7 +49,19 @@ module alioth_soc_top #(
     parameter int BPU_CORR_HISTORY_BITS  = `BPU_CORR_HISTORY_BITS,
     parameter int BPU_CORR_PHT_ENTRIES   = `BPU_CORR_PHT_ENTRIES,
     parameter int BPU_JALR_ENTRIES       = `BPU_JALR_ENTRIES,
-    parameter int BPU_RAS_DEPTH          = `BPU_RAS_DEPTH
+    parameter int BPU_RAS_DEPTH          = `BPU_RAS_DEPTH,
+    parameter bit ENABLE_BPU_ENHANCED    = `ENABLE_BPU_ENHANCED,
+    parameter bit ENABLE_BPU_TAGE        = `ENABLE_BPU_TAGE,
+    parameter int BPU_BTB_SETS           = `BPU_BTB_SETS,
+    parameter int BPU_GSHARE_ENTRIES     = `BPU_GSHARE_ENTRIES,
+    parameter int BPU_GHR_BITS           = `BPU_GHR_BITS,
+    parameter int BPU_ENH_RAS_DEPTH      = `BPU_ENH_RAS_DEPTH,
+    parameter int BPU_TAGE_ENTRIES       = `BPU_TAGE_ENTRIES,
+    parameter int BPU_TAGE_TAG_WIDTH     = `BPU_TAGE_TAG_WIDTH,
+    parameter int BPU_TAGE_HIST0         = `BPU_TAGE_HIST0,
+    parameter int BPU_TAGE_HIST1         = `BPU_TAGE_HIST1,
+    parameter int BPU_TAGE_HIST2         = `BPU_TAGE_HIST2,
+    parameter int BPU_TAGE_HIST3         = `BPU_TAGE_HIST3
 ) (
     input wire clk,
     input wire rst_n,
@@ -300,7 +312,19 @@ module alioth_soc_top #(
         .BPU_CORR_HISTORY_BITS (BPU_CORR_HISTORY_BITS),
         .BPU_CORR_PHT_ENTRIES  (BPU_CORR_PHT_ENTRIES),
         .BPU_JALR_ENTRIES      (BPU_JALR_ENTRIES),
-        .BPU_RAS_DEPTH         (BPU_RAS_DEPTH)
+        .BPU_RAS_DEPTH         (BPU_RAS_DEPTH),
+        .ENABLE_BPU_ENHANCED   (ENABLE_BPU_ENHANCED),
+        .ENABLE_BPU_TAGE       (ENABLE_BPU_TAGE),
+        .BPU_BTB_SETS          (BPU_BTB_SETS),
+        .BPU_GSHARE_ENTRIES    (BPU_GSHARE_ENTRIES),
+        .BPU_GHR_BITS          (BPU_GHR_BITS),
+        .BPU_ENH_RAS_DEPTH     (BPU_ENH_RAS_DEPTH),
+        .BPU_TAGE_ENTRIES      (BPU_TAGE_ENTRIES),
+        .BPU_TAGE_TAG_WIDTH    (BPU_TAGE_TAG_WIDTH),
+        .BPU_TAGE_HIST0        (BPU_TAGE_HIST0),
+        .BPU_TAGE_HIST1        (BPU_TAGE_HIST1),
+        .BPU_TAGE_HIST2        (BPU_TAGE_HIST2),
+        .BPU_TAGE_HIST3        (BPU_TAGE_HIST3)
     ) u_core (
         .clk        (clk),
         .rst_n      (rst_n),

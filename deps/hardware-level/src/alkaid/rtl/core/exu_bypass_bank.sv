@@ -25,7 +25,8 @@
 `include "defines.svh"
 
 module exu_bypass_bank #(
-    parameter bit ENABLE_MISALIGNED_DATA = 1'b0
+    parameter bit ENABLE_MISALIGNED_DATA     = 1'b0,
+    parameter bit USE_ASSOC_BYPASS_SELECT    = ENABLE_MISALIGNED_DATA
 ) (
     input wire clk,
 
@@ -82,7 +83,7 @@ module exu_bypass_bank #(
     wire [`REG_DATA_WIDTH-1:0] mul_data_op2 = mul_bank0;
 
     generate
-        if (ENABLE_MISALIGNED_DATA) begin : gen_assoc_bypass_select
+        if (USE_ASSOC_BYPASS_SELECT) begin : gen_assoc_bypass_select
             wire [`REG_DATA_WIDTH-1:0] src0_op1_data =
                 bypass_src_op1_i[1] ? lsu_data_op1 : alu_data_op1;
             wire [`REG_DATA_WIDTH-1:0] src1_op1_data =

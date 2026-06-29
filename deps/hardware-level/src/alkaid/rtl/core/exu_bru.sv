@@ -26,7 +26,9 @@
 
 
 module exu_bru #(
-    parameter bit ENABLE_C = 1'b0
+    parameter bit ENABLE_C = 1'b0,
+    parameter bit ENABLE_BPU_ENHANCED = 1'b0,
+    parameter int BPU_GHR_BITS = 2
 ) (
     input wire rst_n,
     input wire req_bjp_i,
@@ -38,11 +40,14 @@ module exu_bru #(
     input wire bjp_op_bge_i,
     input wire bjp_op_bgeu_i,
     input wire bjp_op_jalr_i,    // JALR指令标志
+    input wire pred_taken_i,
     input wire is_pred_branch_i, // 前级是否进行了分支预测
     input wire is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
+    input wire [BPU_GHR_BITS-1:0] pred_ghr_i,
 
     input wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_i,
+    input wire [`INST_DATA_WIDTH-1:0] inst_i,
     input wire                        inst_len_2_i,
     input wire [ `REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_i,
@@ -68,6 +73,13 @@ module exu_bru #(
     output wire                        bp_update_taken_o,
     output wire                        bp_update_static_taken_o,
     output wire                        bp_update_backward_o,
+    output wire                        bp_enh_update_valid_o,
+    output wire [`INST_ADDR_WIDTH-1:0] bp_enh_update_pc_o,
+    output wire [`INST_ADDR_WIDTH-1:0] bp_enh_update_target_o,
+    output wire [`INST_ADDR_WIDTH-1:0] bp_enh_update_next_o,
+    output wire [`BP_KIND_WIDTH-1:0]   bp_enh_update_kind_o,
+    output wire                        bp_enh_update_taken_o,
+    output wire [BPU_GHR_BITS-1:0]     bp_enh_update_ghr_o,
     output wire                        jalr_update_valid_o,
     output wire [`INST_ADDR_WIDTH-1:0] jalr_update_pc_o,
     output wire [`INST_ADDR_WIDTH-1:0] jalr_update_target_o,
@@ -100,7 +112,6 @@ module exu_bru #(
         bjp_op_bltu_i | bjp_op_bge_i | bjp_op_bgeu_i
     );
     wire pred_branch_target_miss;
-
     generate
         if (ENABLE_C) begin : gen_c_branch_target_check
             assign pred_branch_target_miss =
@@ -137,17 +148,79 @@ module exu_bru #(
 
     // JALR目标地址需要清除最低位
     assign jalr_target_addr = (jalr_target_sum & ~`INST_ADDR_WIDTH'h1);
+    generate
+        if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_bpu_controls
+            wire actual_taken =
+                req_bjp_i &&
+                (bjp_op_jal_i || bjp_op_jalr_i ||
+                 (cond_branch_req && branch_cond));
+            wire [`INST_ADDR_WIDTH-1:0] actual_target =
+                bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i;
+            wire generic_pred_rollback = pred_taken_i != actual_taken;
+            wire generic_target_miss =
+                pred_taken_i && actual_taken &&
+                (pred_target_i != actual_target);
 
-    // 跳转标志判断，增加预测回退条件
-    assign jump_flag = (branch_cond & ~is_pred_branch_i & ~is_pred_jalr_i) |
-                       pred_branch_target_miss | pred_jalr_miss |
-                       sys_op_fence_i | pred_rollback;
+            assign jump_flag =
+                generic_pred_rollback | generic_target_miss |
+                pred_branch_target_miss | pred_jalr_miss |
+                sys_op_fence_i | pred_rollback;
+            assign jump_addr_o =
+                generic_pred_rollback && !actual_taken ? bjp_next_pc :
+                generic_target_miss ? actual_target :
+                pred_jalr_miss ? jalr_target_addr :
+                pred_branch_target_miss ? bjp_adder_result_i :
+                (sys_op_fence_i || pred_rollback) ? bjp_next_pc :
+                (bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i);
 
-    // 跳转地址选择逻辑
-    assign jump_addr_o = pred_jalr_miss ? jalr_target_addr :
-                         pred_branch_target_miss ? bjp_adder_result_i :
-                         (sys_op_fence_i || pred_rollback) ? bjp_next_pc :
-                         (bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i);
+            wire [`REG_ADDR_WIDTH-1:0] bpu_inst_rd = inst_i[11:7];
+            wire [`REG_ADDR_WIDTH-1:0] bpu_inst_rs1 = inst_i[19:15];
+            wire bpu_link_rd =
+                (bpu_inst_rd == 5'd1) || (bpu_inst_rd == 5'd5);
+            wire bpu_ret_rs1 =
+                (bpu_inst_rs1 == 5'd1) || (bpu_inst_rs1 == 5'd5);
+            wire bpu_jalr_ret =
+                bjp_op_jalr_i && (bpu_inst_rd == 5'd0) && bpu_ret_rs1 &&
+                (dec_imm_i[`INST_ADDR_WIDTH-1:0] ==
+                 {`INST_ADDR_WIDTH{1'b0}});
+            wire [`BP_KIND_WIDTH-1:0] bpu_update_kind =
+                !req_bjp_i ? `BPKIND_INVALID :
+                cond_branch_req ? `BPKIND_BRANCH :
+                bjp_op_jal_i ?
+                    (bpu_link_rd ? `BPKIND_CALL : `BPKIND_JAL) :
+                bjp_op_jalr_i ?
+                    (bpu_jalr_ret ? `BPKIND_RET :
+                     (bpu_link_rd ? `BPKIND_ICALL : `BPKIND_INDIRECT)) :
+                `BPKIND_INVALID;
+
+            assign bp_enh_update_valid_o =
+                (req_bjp_i || pred_taken_i) && ~int_assert_i;
+            assign bp_enh_update_pc_o = bp_update_pc_i;
+            assign bp_enh_update_target_o = actual_target;
+            assign bp_enh_update_next_o = bjp_next_pc;
+            assign bp_enh_update_kind_o = bpu_update_kind;
+            assign bp_enh_update_taken_o = actual_taken;
+            assign bp_enh_update_ghr_o = pred_ghr_i;
+        end else begin : gen_legacy_bpu_controls
+            assign jump_flag =
+                (branch_cond & ~is_pred_branch_i & ~is_pred_jalr_i) |
+                pred_branch_target_miss | pred_jalr_miss |
+                sys_op_fence_i | pred_rollback;
+            assign jump_addr_o =
+                pred_jalr_miss ? jalr_target_addr :
+                pred_branch_target_miss ? bjp_adder_result_i :
+                (sys_op_fence_i || pred_rollback) ? bjp_next_pc :
+                (bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i);
+
+            assign bp_enh_update_valid_o = 1'b0;
+            assign bp_enh_update_pc_o = {`INST_ADDR_WIDTH{1'b0}};
+            assign bp_enh_update_target_o = {`INST_ADDR_WIDTH{1'b0}};
+            assign bp_enh_update_next_o = {`INST_ADDR_WIDTH{1'b0}};
+            assign bp_enh_update_kind_o = `BPKIND_INVALID;
+            assign bp_enh_update_taken_o = 1'b0;
+            assign bp_enh_update_ghr_o = {BPU_GHR_BITS{1'b0}};
+        end
+    endgenerate
     assign fast_rollback_valid_o = pred_rollback & ~misaligned_fetch_o & ~int_assert_i;
     assign fast_rollback_addr_o = bjp_next_pc;
     assign fast_rollback_next_addr_o = bjp_next_next_pc;
@@ -162,6 +235,7 @@ module exu_bru #(
     assign bp_update_static_taken_o =
         bp_update_backward || bp_update_forward_likely;
     assign bp_update_backward_o = bp_update_backward;
+
     assign jalr_update_valid_o = req_bjp_i & bjp_op_jalr_i & ~int_assert_i;
     assign jalr_update_pc_o = bp_update_pc_i;
     assign jalr_update_target_o = jalr_target_addr;

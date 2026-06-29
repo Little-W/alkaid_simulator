@@ -87,7 +87,7 @@
 `define HAS_A_RV64 (`IS_RV64 && `HAS_A)
 
 `ifndef ENABLE_MISALIGNED_DATA
-`define ENABLE_MISALIGNED_DATA 1
+`define ENABLE_MISALIGNED_DATA 0
 `endif
 `ifdef ALKAID_ENABLE_MISALIGNED_DATA
 `define HAS_MISALIGNED_DATA 1
@@ -96,7 +96,7 @@
 `endif
 
 `ifndef ENABLE_LSU_HOT_CACHE
-`define ENABLE_LSU_HOT_CACHE 1
+`define ENABLE_LSU_HOT_CACHE 0
 `endif
 `ifndef LSU_HOT_CACHE_DEPTH
 `define LSU_HOT_CACHE_DEPTH 2
@@ -134,6 +134,42 @@
 `endif
 `ifndef BPU_RAS_DEPTH
 `define BPU_RAS_DEPTH 2
+`endif
+`ifndef ENABLE_BPU_ENHANCED
+`define ENABLE_BPU_ENHANCED 0
+`endif
+`ifndef ENABLE_BPU_TAGE
+`define ENABLE_BPU_TAGE 0
+`endif
+`ifndef BPU_BTB_SETS
+`define BPU_BTB_SETS 128
+`endif
+`ifndef BPU_GSHARE_ENTRIES
+`define BPU_GSHARE_ENTRIES 256
+`endif
+`ifndef BPU_GHR_BITS
+`define BPU_GHR_BITS 2
+`endif
+`ifndef BPU_ENH_RAS_DEPTH
+`define BPU_ENH_RAS_DEPTH 2
+`endif
+`ifndef BPU_TAGE_ENTRIES
+`define BPU_TAGE_ENTRIES 128
+`endif
+`ifndef BPU_TAGE_TAG_WIDTH
+`define BPU_TAGE_TAG_WIDTH 7
+`endif
+`ifndef BPU_TAGE_HIST0
+`define BPU_TAGE_HIST0 4
+`endif
+`ifndef BPU_TAGE_HIST1
+`define BPU_TAGE_HIST1 8
+`endif
+`ifndef BPU_TAGE_HIST2
+`define BPU_TAGE_HIST2 12
+`endif
+`ifndef BPU_TAGE_HIST3
+`define BPU_TAGE_HIST3 16
 `endif
 
 // 内存和地址配置

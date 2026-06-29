@@ -128,7 +128,18 @@ configure_verilog_defines
 
 set runs [get_runs -quiet $run_name]
 if {[llength $runs] == 0} {
-    error "Vivado run '$run_name' not found"
+    if {$run_name eq "alioth_soc_t1_alioth_soc_0_0_synth_1"} {
+        set fallback_runs [get_runs -quiet synth_1]
+        if {[llength $fallback_runs] > 0} {
+            puts "Vivado run '$run_name' not found; launching synth_1 to materialize alioth_soc IP products"
+            set run_name synth_1
+            set runs $fallback_runs
+        } else {
+            error "Vivado run '$run_name' not found and fallback synth_1 is unavailable"
+        }
+    } else {
+        error "Vivado run '$run_name' not found"
+    }
 }
 
 if {$run_name eq "synth_1"} {

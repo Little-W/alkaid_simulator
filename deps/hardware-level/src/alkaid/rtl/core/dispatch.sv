@@ -34,7 +34,9 @@ module dispatch #(
     parameter bit ENABLE_A               = 1'b0,
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
     parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
-    parameter int LSU_HOT_CACHE_DEPTH    = 2
+    parameter int LSU_HOT_CACHE_DEPTH    = 2,
+    parameter bit ENABLE_BPU_ENHANCED    = 1'b0,
+    parameter int BPU_GHR_BITS           = 2
 ) (
     input wire                     clk,
     input wire                     rst_n,
@@ -53,9 +55,11 @@ module dispatch #(
     input wire                        inst_len_2_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs1_rdata_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs2_rdata_i,
+    input wire                        pred_taken_i,
     input wire                        is_pred_branch_i,
     input wire                        is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
+    input wire [BPU_GHR_BITS-1:0]     pred_ghr_i,
 
     // 寄存器写入信息 - 用于HDU检测冒险
     input wire [   `REG_ADDR_WIDTH-1:0] reg_waddr_i,
@@ -191,9 +195,11 @@ module dispatch #(
     output wire sys_op_ebreak_o,
     output wire sys_op_fence_o,
     output wire sys_op_dret_o,
+    output wire pred_taken_o,
     output wire is_pred_branch_o, // 预测分支信号输出
     output wire is_pred_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
+    output wire [BPU_GHR_BITS-1:0] pred_ghr_o,
 
     // 非法指令信号输出
     output wire illegal_inst_o,
@@ -838,9 +844,15 @@ module dispatch #(
     wire issue_is_pred_jalr =
         issue_from_wait ? 1'b0 :
         is_pred_jalr_i;
+    wire issue_pred_taken =
+        (issue_from_wait || !ENABLE_BPU_ENHANCED) ? 1'b0 :
+        pred_taken_i;
     wire [`INST_ADDR_WIDTH-1:0] issue_pred_target =
         issue_from_wait ? {`INST_ADDR_WIDTH{1'b0}} :
         pred_target_i;
+    wire [BPU_GHR_BITS-1:0] issue_pred_ghr =
+        (issue_from_wait || !ENABLE_BPU_ENHANCED) ? {BPU_GHR_BITS{1'b0}} :
+        pred_ghr_i;
     wire issue_illegal_inst =
         issue_accept && !issue_from_wait && illegal_inst_i;
 
@@ -1020,7 +1032,8 @@ module dispatch #(
         .ENABLE_ZBB (ENABLE_ZBB),
         .ENABLE_ZBS (ENABLE_ZBS),
         .ENABLE_A   (ENABLE_A),
-        .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA)
+        .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
+        .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED)
     ) u_dispatch_logic (
         .dec_info_bus_i(issue_dec_info_bus),
         .dec_imm_i     (issue_dec_imm),
@@ -1103,7 +1116,9 @@ module dispatch #(
 	    dispatch_pipe #(
 	        .ENABLE_RV64(ENABLE_RV64),
 	        .ENABLE_C   (ENABLE_C),
-	        .ENABLE_A   (ENABLE_A)
+	        .ENABLE_A   (ENABLE_A),
+	        .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
+	        .BPU_GHR_BITS(BPU_GHR_BITS)
 	    ) u_dispatch_pipe (
 	        .clk         (clk),
 	        .rst_n       (rst_n),
@@ -1122,9 +1137,11 @@ module dispatch #(
         // 寄存rs1/rs2数据
         .rs1_rdata_i     (issue_pipe_rs1_rdata),
         .rs2_rdata_i     (issue_pipe_rs2_rdata),
+        .pred_taken_i    (issue_pred_taken),
         .is_pred_branch_i(issue_is_pred_branch),  // 连接预测分支信号输入
         .is_pred_jalr_i  (issue_is_pred_jalr),
         .pred_target_i   (issue_pred_target),
+        .pred_ghr_i      (issue_pred_ghr),
         // 非法指令信号输入
         .illegal_inst_i  (issue_illegal_inst),
 
@@ -1300,9 +1317,11 @@ module dispatch #(
         .sys_op_ebreak_o   (sys_op_ebreak_o),
         .sys_op_fence_o    (sys_op_fence_o),
         .sys_op_dret_o     (sys_op_dret_o),
+        .pred_taken_o      (pred_taken_o),
         .is_pred_branch_o  (is_pred_branch_o),    // 连接预测分支信号输出
         .is_pred_jalr_o    (is_pred_jalr_o),
         .pred_target_o     (pred_target_o),
+        .pred_ghr_o        (pred_ghr_o),
         .illegal_inst_o    (illegal_inst_o)       // 非法指令信号输出
     );
 
