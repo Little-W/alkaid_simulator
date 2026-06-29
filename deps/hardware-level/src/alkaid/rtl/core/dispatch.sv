@@ -109,6 +109,7 @@ module dispatch (
     input wire                        exu_mul_bypass_valid_i,
     input wire [`COMMIT_ID_WIDTH-1:0] exu_mul_bypass_commit_id_i,
     input wire                        exu_mul_bypass_bank_i,
+    input wire [ `REG_DATA_WIDTH-1:0] exu_mul_bypass_data_i,
     // HDU输出信号
     output wire                        hazard_stall_o,
     output wire                        long_inst_atom_lock_o,
@@ -1748,8 +1749,54 @@ module dispatch (
           (wait4_rs2_dep_id == commit_id_i)) ||
          (commit2_valid_i && commit2_reg_we_i &&
           (wait4_rs2_dep_id == commit2_id_i)));
+    wire [`REG_DATA_WIDTH-1:0] exu_alu_bypass_data_reg =
+        exu_alu_bypass_data_i;
+    wire [`REG_DATA_WIDTH-1:0] exu_alu1_bypass_data_reg =
+        exu_alu1_bypass_data_i;
     wire [`REG_DATA_WIDTH-1:0] exu_lsu_bypass_data_reg =
         exu_lsu_bypass_data_i;
+    wire [`REG_DATA_WIDTH-1:0] exu_mul_bypass_data_reg =
+        exu_mul_bypass_data_i;
+    wire wait_rs1_alu_wake_hit = wait_rs1_alu_issue_bypass_now;
+    wire wait_rs2_alu_wake_hit = wait_rs2_alu_issue_bypass_now;
+    wire wait2_rs1_alu_wake_hit = wait2_rs1_alu_issue_bypass_now;
+    wire wait2_rs2_alu_wake_hit = wait2_rs2_alu_issue_bypass_now;
+    wire wait3_rs1_alu_wake_hit = wait3_rs1_alu_issue_bypass_now;
+    wire wait3_rs2_alu_wake_hit = wait3_rs2_alu_issue_bypass_now;
+    wire wait4_rs1_alu_wake_hit = wait4_rs1_alu_issue_bypass_now;
+    wire wait4_rs2_alu_wake_hit = wait4_rs2_alu_issue_bypass_now;
+    wire [`REG_DATA_WIDTH-1:0] wait_rs1_alu_wake_data =
+        wait_rs1_alu1_bypass_now ? exu_alu1_bypass_data_reg :
+                                   exu_alu_bypass_data_reg;
+    wire [`REG_DATA_WIDTH-1:0] wait_rs2_alu_wake_data =
+        wait_rs2_alu1_bypass_now ? exu_alu1_bypass_data_reg :
+                                   exu_alu_bypass_data_reg;
+    wire [`REG_DATA_WIDTH-1:0] wait2_rs1_alu_wake_data =
+        wait2_rs1_alu1_bypass_now ? exu_alu1_bypass_data_reg :
+                                    exu_alu_bypass_data_reg;
+    wire [`REG_DATA_WIDTH-1:0] wait2_rs2_alu_wake_data =
+        wait2_rs2_alu1_bypass_now ? exu_alu1_bypass_data_reg :
+                                    exu_alu_bypass_data_reg;
+    wire [`REG_DATA_WIDTH-1:0] wait3_rs1_alu_wake_data =
+        wait3_rs1_alu1_bypass_now ? exu_alu1_bypass_data_reg :
+                                    exu_alu_bypass_data_reg;
+    wire [`REG_DATA_WIDTH-1:0] wait3_rs2_alu_wake_data =
+        wait3_rs2_alu1_bypass_now ? exu_alu1_bypass_data_reg :
+                                    exu_alu_bypass_data_reg;
+    wire [`REG_DATA_WIDTH-1:0] wait4_rs1_alu_wake_data =
+        wait4_rs1_alu1_bypass_now ? exu_alu1_bypass_data_reg :
+                                    exu_alu_bypass_data_reg;
+    wire [`REG_DATA_WIDTH-1:0] wait4_rs2_alu_wake_data =
+        wait4_rs2_alu1_bypass_now ? exu_alu1_bypass_data_reg :
+                                    exu_alu_bypass_data_reg;
+    wire wait_rs1_mul_wake_hit = wait_rs1_mul_issue_bypass_now;
+    wire wait_rs2_mul_wake_hit = wait_rs2_mul_issue_bypass_now;
+    wire wait2_rs1_mul_wake_hit = wait2_rs1_mul_issue_bypass_now;
+    wire wait2_rs2_mul_wake_hit = wait2_rs2_mul_issue_bypass_now;
+    wire wait3_rs1_mul_wake_hit = wait3_rs1_mul_issue_bypass_now;
+    wire wait3_rs2_mul_wake_hit = wait3_rs2_mul_issue_bypass_now;
+    wire wait4_rs1_mul_wake_hit = wait4_rs1_mul_issue_bypass_now;
+    wire wait4_rs2_mul_wake_hit = wait4_rs2_mul_issue_bypass_now;
     wire wait_rs1_lsu_wake_hit =
         wait_valid && !wait_rs1_ready && exu_lsu_bypass_valid_timing &&
         (wait_rs1_dep_id == exu_lsu_bypass_commit_id_i);
@@ -1776,6 +1823,8 @@ module dispatch (
         (wait4_rs2_dep_id == exu_lsu_bypass_commit_id_i);
     wire [`REG_DATA_WIDTH-1:0] wait2_rs1_rdata_after_wb =
         wait2_rs1_lsu_wake_hit ? exu_lsu_bypass_data_reg :
+        wait2_rs1_mul_wake_hit ? exu_mul_bypass_data_reg :
+        wait2_rs1_alu_wake_hit ? wait2_rs1_alu_wake_data :
         (commit2_valid_i && commit2_reg_we_i &&
          !wait2_rs1_ready && (wait2_rs1_dep_id == commit2_id_i)) ?
             commit2_reg_wdata_i :
@@ -1785,6 +1834,8 @@ module dispatch (
         wait2_rs1_rdata;
     wire [`REG_DATA_WIDTH-1:0] wait2_rs2_rdata_after_wb =
         wait2_rs2_lsu_wake_hit ? exu_lsu_bypass_data_reg :
+        wait2_rs2_mul_wake_hit ? exu_mul_bypass_data_reg :
+        wait2_rs2_alu_wake_hit ? wait2_rs2_alu_wake_data :
         (commit2_valid_i && commit2_reg_we_i &&
          !wait2_rs2_ready && (wait2_rs2_dep_id == commit2_id_i)) ?
             commit2_reg_wdata_i :
@@ -1793,11 +1844,17 @@ module dispatch (
             commit_reg_wdata_i :
         wait2_rs2_rdata;
     wire wait2_rs1_ready_after_wb =
-        wait2_rs1_ready || wait2_rs1_commit_hit || wait2_rs1_lsu_wake_hit;
+        wait2_rs1_ready || wait2_rs1_commit_hit ||
+        wait2_rs1_alu_wake_hit || wait2_rs1_mul_wake_hit ||
+        wait2_rs1_lsu_wake_hit;
     wire wait2_rs2_ready_after_wb =
-        wait2_rs2_ready || wait2_rs2_commit_hit || wait2_rs2_lsu_wake_hit;
+        wait2_rs2_ready || wait2_rs2_commit_hit ||
+        wait2_rs2_alu_wake_hit || wait2_rs2_mul_wake_hit ||
+        wait2_rs2_lsu_wake_hit;
     wire [`REG_DATA_WIDTH-1:0] wait3_rs1_rdata_after_wb =
         wait3_rs1_lsu_wake_hit ? exu_lsu_bypass_data_reg :
+        wait3_rs1_mul_wake_hit ? exu_mul_bypass_data_reg :
+        wait3_rs1_alu_wake_hit ? wait3_rs1_alu_wake_data :
         (commit2_valid_i && commit2_reg_we_i &&
          !wait3_rs1_ready && (wait3_rs1_dep_id == commit2_id_i)) ?
             commit2_reg_wdata_i :
@@ -1807,6 +1864,8 @@ module dispatch (
         wait3_rs1_rdata;
     wire [`REG_DATA_WIDTH-1:0] wait3_rs2_rdata_after_wb =
         wait3_rs2_lsu_wake_hit ? exu_lsu_bypass_data_reg :
+        wait3_rs2_mul_wake_hit ? exu_mul_bypass_data_reg :
+        wait3_rs2_alu_wake_hit ? wait3_rs2_alu_wake_data :
         (commit2_valid_i && commit2_reg_we_i &&
          !wait3_rs2_ready && (wait3_rs2_dep_id == commit2_id_i)) ?
             commit2_reg_wdata_i :
@@ -1815,11 +1874,17 @@ module dispatch (
             commit_reg_wdata_i :
         wait3_rs2_rdata;
     wire wait3_rs1_ready_after_wb =
-        wait3_rs1_ready || wait3_rs1_commit_hit || wait3_rs1_lsu_wake_hit;
+        wait3_rs1_ready || wait3_rs1_commit_hit ||
+        wait3_rs1_alu_wake_hit || wait3_rs1_mul_wake_hit ||
+        wait3_rs1_lsu_wake_hit;
     wire wait3_rs2_ready_after_wb =
-        wait3_rs2_ready || wait3_rs2_commit_hit || wait3_rs2_lsu_wake_hit;
+        wait3_rs2_ready || wait3_rs2_commit_hit ||
+        wait3_rs2_alu_wake_hit || wait3_rs2_mul_wake_hit ||
+        wait3_rs2_lsu_wake_hit;
     wire [`REG_DATA_WIDTH-1:0] wait4_rs1_rdata_after_wb =
         wait4_rs1_lsu_wake_hit ? exu_lsu_bypass_data_reg :
+        wait4_rs1_mul_wake_hit ? exu_mul_bypass_data_reg :
+        wait4_rs1_alu_wake_hit ? wait4_rs1_alu_wake_data :
         (commit2_valid_i && commit2_reg_we_i &&
          !wait4_rs1_ready && (wait4_rs1_dep_id == commit2_id_i)) ?
             commit2_reg_wdata_i :
@@ -1829,6 +1894,8 @@ module dispatch (
         wait4_rs1_rdata;
     wire [`REG_DATA_WIDTH-1:0] wait4_rs2_rdata_after_wb =
         wait4_rs2_lsu_wake_hit ? exu_lsu_bypass_data_reg :
+        wait4_rs2_mul_wake_hit ? exu_mul_bypass_data_reg :
+        wait4_rs2_alu_wake_hit ? wait4_rs2_alu_wake_data :
         (commit2_valid_i && commit2_reg_we_i &&
          !wait4_rs2_ready && (wait4_rs2_dep_id == commit2_id_i)) ?
             commit2_reg_wdata_i :
@@ -1837,9 +1904,13 @@ module dispatch (
             commit_reg_wdata_i :
         wait4_rs2_rdata;
     wire wait4_rs1_ready_after_wb =
-        wait4_rs1_ready || wait4_rs1_commit_hit || wait4_rs1_lsu_wake_hit;
+        wait4_rs1_ready || wait4_rs1_commit_hit ||
+        wait4_rs1_alu_wake_hit || wait4_rs1_mul_wake_hit ||
+        wait4_rs1_lsu_wake_hit;
     wire wait4_rs2_ready_after_wb =
-        wait4_rs2_ready || wait4_rs2_commit_hit || wait4_rs2_lsu_wake_hit;
+        wait4_rs2_ready || wait4_rs2_commit_hit ||
+        wait4_rs2_alu_wake_hit || wait4_rs2_mul_wake_hit ||
+        wait4_rs2_lsu_wake_hit;
 
     wire issue_inst_valid = issue_accept;
     wire [`DECINFO_WIDTH-1:0] issue_dec_info_bus =
@@ -2776,6 +2847,18 @@ module dispatch (
                     wait_rs2_rdata <= commit2_reg_wdata_i;
                 end
             end
+            if (wait_rs1_alu_wake_hit) begin
+                wait_rs1_rdata <= wait_rs1_alu_wake_data;
+            end
+            if (wait_rs2_alu_wake_hit) begin
+                wait_rs2_rdata <= wait_rs2_alu_wake_data;
+            end
+            if (wait_rs1_mul_wake_hit) begin
+                wait_rs1_rdata <= exu_mul_bypass_data_reg;
+            end
+            if (wait_rs2_mul_wake_hit) begin
+                wait_rs2_rdata <= exu_mul_bypass_data_reg;
+            end
             if (wait_rs1_lsu_wake_hit) begin
                 wait_rs1_rdata <= exu_lsu_bypass_data_reg;
             end
@@ -2806,6 +2889,18 @@ module dispatch (
                 if (!wait2_rs2_ready && (wait2_rs2_dep_id == commit2_id_i)) begin
                     wait2_rs2_rdata <= commit2_reg_wdata_i;
                 end
+            end
+            if (wait2_rs1_alu_wake_hit) begin
+                wait2_rs1_rdata <= wait2_rs1_alu_wake_data;
+            end
+            if (wait2_rs2_alu_wake_hit) begin
+                wait2_rs2_rdata <= wait2_rs2_alu_wake_data;
+            end
+            if (wait2_rs1_mul_wake_hit) begin
+                wait2_rs1_rdata <= exu_mul_bypass_data_reg;
+            end
+            if (wait2_rs2_mul_wake_hit) begin
+                wait2_rs2_rdata <= exu_mul_bypass_data_reg;
             end
             if (wait2_rs1_lsu_wake_hit) begin
                 wait2_rs1_rdata <= exu_lsu_bypass_data_reg;
@@ -2838,6 +2933,18 @@ module dispatch (
                     wait3_rs2_rdata <= commit2_reg_wdata_i;
                 end
             end
+            if (wait3_rs1_alu_wake_hit) begin
+                wait3_rs1_rdata <= wait3_rs1_alu_wake_data;
+            end
+            if (wait3_rs2_alu_wake_hit) begin
+                wait3_rs2_rdata <= wait3_rs2_alu_wake_data;
+            end
+            if (wait3_rs1_mul_wake_hit) begin
+                wait3_rs1_rdata <= exu_mul_bypass_data_reg;
+            end
+            if (wait3_rs2_mul_wake_hit) begin
+                wait3_rs2_rdata <= exu_mul_bypass_data_reg;
+            end
             if (wait3_rs1_lsu_wake_hit) begin
                 wait3_rs1_rdata <= exu_lsu_bypass_data_reg;
             end
@@ -2865,6 +2972,18 @@ module dispatch (
                 if (!wait4_rs2_ready && (wait4_rs2_dep_id == commit2_id_i)) begin
                     wait4_rs2_rdata <= commit2_reg_wdata_i;
                 end
+            end
+            if (wait4_rs1_alu_wake_hit) begin
+                wait4_rs1_rdata <= wait4_rs1_alu_wake_data;
+            end
+            if (wait4_rs2_alu_wake_hit) begin
+                wait4_rs2_rdata <= wait4_rs2_alu_wake_data;
+            end
+            if (wait4_rs1_mul_wake_hit) begin
+                wait4_rs1_rdata <= exu_mul_bypass_data_reg;
+            end
+            if (wait4_rs2_mul_wake_hit) begin
+                wait4_rs2_rdata <= exu_mul_bypass_data_reg;
             end
             if (wait4_rs1_lsu_wake_hit) begin
                 wait4_rs1_rdata <= exu_lsu_bypass_data_reg;
@@ -3042,6 +3161,12 @@ module dispatch (
                     wait_rs2_ready <= 1'b1;
                 end
             end
+            if (wait_rs1_alu_wake_hit || wait_rs1_mul_wake_hit) begin
+                wait_rs1_ready <= 1'b1;
+            end
+            if (wait_rs2_alu_wake_hit || wait_rs2_mul_wake_hit) begin
+                wait_rs2_ready <= 1'b1;
+            end
             if (wait_rs1_lsu_wake_hit) begin
                 wait_rs1_ready <= 1'b1;
             end
@@ -3076,6 +3201,12 @@ module dispatch (
                 if (!wait2_rs2_ready && (wait2_rs2_dep_id == commit2_id_i)) begin
                     wait2_rs2_ready <= 1'b1;
                 end
+            end
+            if (wait2_rs1_alu_wake_hit || wait2_rs1_mul_wake_hit) begin
+                wait2_rs1_ready <= 1'b1;
+            end
+            if (wait2_rs2_alu_wake_hit || wait2_rs2_mul_wake_hit) begin
+                wait2_rs2_ready <= 1'b1;
             end
             if (wait2_rs1_lsu_wake_hit) begin
                 wait2_rs1_ready <= 1'b1;
@@ -3112,6 +3243,12 @@ module dispatch (
                     wait3_rs2_ready <= 1'b1;
                 end
             end
+            if (wait3_rs1_alu_wake_hit || wait3_rs1_mul_wake_hit) begin
+                wait3_rs1_ready <= 1'b1;
+            end
+            if (wait3_rs2_alu_wake_hit || wait3_rs2_mul_wake_hit) begin
+                wait3_rs2_ready <= 1'b1;
+            end
             if (wait3_rs1_lsu_wake_hit) begin
                 wait3_rs1_ready <= 1'b1;
             end
@@ -3141,6 +3278,12 @@ module dispatch (
                 if (!wait4_rs2_ready && (wait4_rs2_dep_id == commit2_id_i)) begin
                     wait4_rs2_ready <= 1'b1;
                 end
+            end
+            if (wait4_rs1_alu_wake_hit || wait4_rs1_mul_wake_hit) begin
+                wait4_rs1_ready <= 1'b1;
+            end
+            if (wait4_rs2_alu_wake_hit || wait4_rs2_mul_wake_hit) begin
+                wait4_rs2_ready <= 1'b1;
             end
             if (wait4_rs1_lsu_wake_hit) begin
                 wait4_rs1_ready <= 1'b1;

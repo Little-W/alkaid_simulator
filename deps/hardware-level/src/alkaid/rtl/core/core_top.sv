@@ -700,6 +700,7 @@ module core_top (
         .exu_mul_bypass_valid_i(exu_mul_bypass_valid_o),
         .exu_mul_bypass_commit_id_i(exu_mul_commit_id_o),
         .exu_mul_bypass_bank_i(exu_mul_bypass_bank_o),
+        .exu_mul_bypass_data_i(exu_mul_reg_wdata_o),
         // HDU输出信号
         .hazard_stall_o       (dispatch_stall_flag_o),
         .long_inst_atom_lock_o(dispatch_long_inst_atom_lock_o),
