@@ -32,7 +32,9 @@ module dispatch #(
     parameter bit ENABLE_ZBS             = 1'b0,
     parameter bit ENABLE_C               = 1'b0,
     parameter bit ENABLE_A               = 1'b0,
-    parameter bit ENABLE_MISALIGNED_DATA = 1'b0
+    parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
+    parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
+    parameter int LSU_HOT_CACHE_DEPTH    = 2
 ) (
     input wire                     clk,
     input wire                     rst_n,
@@ -85,6 +87,10 @@ module dispatch #(
     input wire                        exu_lsu_bypass_valid_i,
     input wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_bypass_commit_id_i,
     input wire [`BUS_ADDR_WIDTH-1:0]  exu_lsu_bypass_data_i,
+    input wire                        lsu_hot_cache_ready_i,
+    input wire                        lsu_hot_cache_meta_valid_i,
+    input wire [`BUS_ADDR_WIDTH-1:0]  lsu_hot_cache_meta_addr_i,
+    input wire                        lsu_hot_cache_meta_clear_i,
     input wire                        exu_mul_bypass_valid_i,
     input wire [`COMMIT_ID_WIDTH-1:0] exu_mul_bypass_commit_id_i,
     // HDU输出信号
@@ -176,6 +182,7 @@ module dispatch #(
     output wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_o,
     output wire                        mem_misaligned_load_o,
     output wire                        mem_misaligned_store_o,
+    output wire                        lsu_hot_cache_hit_o,
 
     // dispatch to SYS
     output wire sys_op_nop_o,
@@ -327,6 +334,7 @@ module dispatch #(
     wire hdu_bypass_bank_op2;
     wire hdu_alu_result_bank;
 
+    wire issue_lsu_hot_hit;
     wire exu_lsu_bypass_valid_timing = exu_lsu_bypass_valid_i;
     wire exu_mul_bypass_valid_timing = exu_mul_bypass_valid_i;
     wire wait_is_alu_inst = (wait_grp == `DECINFO_GRP_ALU);
@@ -486,8 +494,6 @@ module dispatch #(
     wire [`CU_BUS_WIDTH-1:0] dispatch_pipe_stall_flag =
         issue_accept ? (stall_flag_i & ~CU_STALL_ID_MASK) : stall_flag_i;
 
-    assign hazard_stall_o = queue_stall;
-
     wire [`BUS_ADDR_WIDTH-1:0] current_rs1_mem_addr_data =
         current_rs1_agu_forward_hold ? agu_forward_data[hdu_rs1_dep_id] :
         rs1_rdata_i[`BUS_ADDR_WIDTH-1:0];
@@ -518,6 +524,223 @@ module dispatch #(
     wire current_rs2_capture_ready = !current_rs2_capture_dep_valid;
     wire [`REG_DATA_WIDTH-1:0] current_rs1_wait_capture_data = current_rs1_capture_data;
     wire [`REG_DATA_WIDTH-1:0] current_rs2_wait_capture_data = current_rs2_capture_data;
+
+    generate
+        if (ENABLE_LSU_HOT_CACHE) begin : gen_dispatch_lsu_hot_cache
+            localparam int HOT_CACHE_DEPTH_REQ =
+                (LSU_HOT_CACHE_DEPTH < 1) ? 1 : LSU_HOT_CACHE_DEPTH;
+            localparam int HOT_CACHE_DEPTH =
+                (HOT_CACHE_DEPTH_REQ <= 1)  ? 1  :
+                (HOT_CACHE_DEPTH_REQ <= 2)  ? 2  :
+                (HOT_CACHE_DEPTH_REQ <= 4)  ? 4  :
+                (HOT_CACHE_DEPTH_REQ <= 8)  ? 8  :
+                (HOT_CACHE_DEPTH_REQ <= 16) ? 16 :
+                (HOT_CACHE_DEPTH_REQ <= 32) ? 32 : 64;
+            localparam int HOT_CACHE_INDEX_BITS =
+                (HOT_CACHE_DEPTH <= 1) ? 0 : $clog2(HOT_CACHE_DEPTH);
+            localparam int HOT_CACHE_IDX_WIDTH =
+                (HOT_CACHE_INDEX_BITS == 0) ? 1 : HOT_CACHE_INDEX_BITS;
+            localparam int HOT_CACHE_BYTE_BITS = $clog2(`BUS_DATA_WIDTH / 8);
+            localparam int HOT_CACHE_BEAT_ADDR_WIDTH =
+                `BUS_ADDR_WIDTH - HOT_CACHE_BYTE_BITS;
+            localparam int HOT_CACHE_OFFSET_BEAT_WIDTH =
+                `DTCM_ADDR_WIDTH - HOT_CACHE_BYTE_BITS;
+            localparam int HOT_CACHE_TAG_WIDTH =
+                HOT_CACHE_OFFSET_BEAT_WIDTH - HOT_CACHE_INDEX_BITS;
+            localparam int HOT_CACHE_DTCM_TAG_WIDTH =
+                `BUS_ADDR_WIDTH - `DTCM_ADDR_WIDTH;
+            localparam int HOT_CACHE_IMM_GUARD_BITS = 11;
+            localparam int HOT_CACHE_BOUNDARY_WIDTH =
+                `DTCM_ADDR_WIDTH - HOT_CACHE_IMM_GUARD_BITS;
+            localparam logic [`BUS_ADDR_WIDTH-1:0] HOT_CACHE_DTCM_BASE =
+                `DTCM_BASE_ADDR;
+            localparam logic [HOT_CACHE_DTCM_TAG_WIDTH-1:0] HOT_CACHE_DTCM_TAG =
+                HOT_CACHE_DTCM_BASE[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH];
+
+            reg [HOT_CACHE_DEPTH-1:0] hot_valid;
+            (* ram_style = "distributed" *)
+            reg [HOT_CACHE_TAG_WIDTH-1:0] hot_tag [0:HOT_CACHE_DEPTH-1];
+
+            wire [`DTCM_ADDR_WIDTH-1:0] current_hot_offset_addr =
+                rs1_rdata_i[`DTCM_ADDR_WIDTH-1:0] +
+                dec_imm_i[`DTCM_ADDR_WIDTH-1:0];
+            wire [HOT_CACHE_BOUNDARY_WIDTH-1:0] current_hot_base_boundary =
+                rs1_rdata_i[`DTCM_ADDR_WIDTH-1:HOT_CACHE_IMM_GUARD_BITS];
+            wire current_hot_boundary_safe =
+                dec_imm_i[HOT_CACHE_IMM_GUARD_BITS] ?
+                    (current_hot_base_boundary !=
+                     {HOT_CACHE_BOUNDARY_WIDTH{1'b0}}) :
+                    (current_hot_base_boundary !=
+                     {HOT_CACHE_BOUNDARY_WIDTH{1'b1}});
+            wire current_hot_load_misaligned =
+                current_is_load && (
+                    (dec_info_bus_i[`DECINFO_MEM_LW] &&
+                     (current_hot_offset_addr[1:0] != 2'b00)) ||
+                    ((dec_info_bus_i[`DECINFO_MEM_LH] ||
+                      dec_info_bus_i[`DECINFO_MEM_LHU]) &&
+                     current_hot_offset_addr[0]) ||
+                    (ENABLE_RV64 && dec_info_bus_i[`DECINFO_MEM_LWU] &&
+                     (current_hot_offset_addr[1:0] != 2'b00)) ||
+                    (ENABLE_RV64 && dec_info_bus_i[`DECINFO_MEM_LD] &&
+                     (current_hot_offset_addr[2:0] != 3'b000))
+                );
+            wire current_hot_store_misaligned =
+                current_is_store && (
+                    (dec_info_bus_i[`DECINFO_MEM_SW] &&
+                     (current_hot_offset_addr[1:0] != 2'b00)) ||
+                    (dec_info_bus_i[`DECINFO_MEM_SH] &&
+                     current_hot_offset_addr[0]) ||
+                    (ENABLE_RV64 && dec_info_bus_i[`DECINFO_MEM_SD] &&
+                     (current_hot_offset_addr[2:0] != 3'b000))
+                );
+            wire current_hot_misaligned =
+                current_hot_load_misaligned ||
+                current_hot_store_misaligned;
+            wire current_hot_op_amo = ENABLE_A && dec_info_bus_i[`DECINFO_MEM_AMO];
+            wire current_hot_base_ready = !current_rs1_agu_forward_hold;
+            wire current_hot_load =
+                issue_accept &&
+                issue_from_current &&
+                current_is_load &&
+                current_hot_base_ready &&
+                !current_hot_misaligned &&
+                !current_hot_op_amo;
+            wire current_hot_store =
+                issue_accept &&
+                issue_from_current &&
+                current_is_store &&
+                current_hot_base_ready &&
+                !current_hot_misaligned &&
+                !current_hot_op_amo;
+            wire current_hot_cacheable =
+                (rs1_rdata_i[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
+                 HOT_CACHE_DTCM_TAG) &&
+                current_hot_boundary_safe;
+            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] current_hot_beat =
+                current_hot_offset_addr[`DTCM_ADDR_WIDTH-1:HOT_CACHE_BYTE_BITS];
+            wire [HOT_CACHE_IDX_WIDTH-1:0] current_hot_idx;
+            wire [HOT_CACHE_TAG_WIDTH-1:0] current_hot_tag;
+
+            if (HOT_CACHE_INDEX_BITS == 0) begin : gen_hot_single_entry_index
+                assign current_hot_idx = {HOT_CACHE_IDX_WIDTH{1'b0}};
+                assign current_hot_tag = current_hot_beat;
+            end else begin : gen_hot_multi_entry_index
+                assign current_hot_idx = current_hot_beat[HOT_CACHE_INDEX_BITS-1:0];
+                assign current_hot_tag =
+                    current_hot_beat[HOT_CACHE_OFFSET_BEAT_WIDTH-1:HOT_CACHE_INDEX_BITS];
+            end
+
+            wire [`DTCM_ADDR_WIDTH-1:0] wait_hot_issue_offset_addr =
+                wait_rs1_rdata_mem_fast[`DTCM_ADDR_WIDTH-1:0] +
+                wait_dec_imm[`DTCM_ADDR_WIDTH-1:0];
+            wire [HOT_CACHE_BOUNDARY_WIDTH-1:0] wait_hot_issue_base_boundary =
+                wait_rs1_rdata_mem_fast[`DTCM_ADDR_WIDTH-1:HOT_CACHE_IMM_GUARD_BITS];
+            wire wait_hot_issue_boundary_safe =
+                wait_dec_imm[HOT_CACHE_IMM_GUARD_BITS] ?
+                    (wait_hot_issue_base_boundary !=
+                     {HOT_CACHE_BOUNDARY_WIDTH{1'b0}}) :
+                    (wait_hot_issue_base_boundary !=
+                     {HOT_CACHE_BOUNDARY_WIDTH{1'b1}});
+            wire wait_hot_issue_misaligned =
+                wait_is_load && (
+                    (wait_dec_info_bus[`DECINFO_MEM_LW] &&
+                     (wait_hot_issue_offset_addr[1:0] != 2'b00)) ||
+                    ((wait_dec_info_bus[`DECINFO_MEM_LH] ||
+                      wait_dec_info_bus[`DECINFO_MEM_LHU]) &&
+                     wait_hot_issue_offset_addr[0]) ||
+                    (ENABLE_RV64 && wait_dec_info_bus[`DECINFO_MEM_LWU] &&
+                     (wait_hot_issue_offset_addr[1:0] != 2'b00)) ||
+                    (ENABLE_RV64 && wait_dec_info_bus[`DECINFO_MEM_LD] &&
+                     (wait_hot_issue_offset_addr[2:0] != 3'b000))
+                );
+            wire wait_hot_issue_op_amo =
+                ENABLE_A && wait_dec_info_bus[`DECINFO_MEM_AMO];
+            wire wait_hot_load =
+                issue_accept &&
+                issue_from_wait &&
+                wait_is_load &&
+                wait_rs1_ready_fast &&
+                !wait_hot_issue_misaligned &&
+                !wait_hot_issue_op_amo;
+            wire wait_hot_cacheable =
+                wait_hot_load &&
+                (wait_rs1_rdata_mem_fast[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
+                 HOT_CACHE_DTCM_TAG) &&
+                wait_hot_issue_boundary_safe;
+            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] wait_hot_issue_beat =
+                wait_hot_issue_offset_addr[`DTCM_ADDR_WIDTH-1:HOT_CACHE_BYTE_BITS];
+            wire [HOT_CACHE_IDX_WIDTH-1:0] wait_hot_idx;
+            wire [HOT_CACHE_TAG_WIDTH-1:0] wait_hot_tag;
+
+            if (HOT_CACHE_INDEX_BITS == 0) begin : gen_wait_hot_single_entry_index
+                assign wait_hot_idx = {HOT_CACHE_IDX_WIDTH{1'b0}};
+                assign wait_hot_tag = wait_hot_issue_beat;
+            end else begin : gen_wait_hot_multi_entry_index
+                assign wait_hot_idx =
+                    wait_hot_issue_beat[HOT_CACHE_INDEX_BITS-1:0];
+                assign wait_hot_tag =
+                    wait_hot_issue_beat[HOT_CACHE_OFFSET_BEAT_WIDTH-1:HOT_CACHE_INDEX_BITS];
+            end
+
+            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] meta_hot_beat =
+                lsu_hot_cache_meta_addr_i[`DTCM_ADDR_WIDTH-1:HOT_CACHE_BYTE_BITS];
+            wire [HOT_CACHE_IDX_WIDTH-1:0] meta_hot_idx;
+            wire [HOT_CACHE_TAG_WIDTH-1:0] meta_hot_tag;
+
+            if (HOT_CACHE_INDEX_BITS == 0) begin : gen_meta_hot_single_entry_index
+                assign meta_hot_idx = {HOT_CACHE_IDX_WIDTH{1'b0}};
+                assign meta_hot_tag = meta_hot_beat;
+            end else begin : gen_meta_hot_multi_entry_index
+                assign meta_hot_idx = meta_hot_beat[HOT_CACHE_INDEX_BITS-1:0];
+                assign meta_hot_tag =
+                    meta_hot_beat[HOT_CACHE_OFFSET_BEAT_WIDTH-1:HOT_CACHE_INDEX_BITS];
+            end
+
+            wire issue_hot_load =
+                issue_from_wait ? wait_hot_load :
+                                  current_hot_load;
+            wire issue_hot_cacheable =
+                issue_from_wait ? wait_hot_cacheable :
+                                  current_hot_cacheable;
+            wire [HOT_CACHE_IDX_WIDTH-1:0] issue_hot_idx =
+                issue_from_wait ? wait_hot_idx : current_hot_idx;
+            wire [HOT_CACHE_TAG_WIDTH-1:0] issue_hot_tag =
+                issue_from_wait ? wait_hot_tag : current_hot_tag;
+            wire issue_hot_store =
+                issue_from_wait ? 1'b0 : current_hot_store;
+            wire issue_hot_match =
+                issue_hot_cacheable &&
+                hot_valid[issue_hot_idx] &&
+                (hot_tag[issue_hot_idx] == issue_hot_tag);
+            assign issue_lsu_hot_hit =
+                issue_hot_match &&
+                (issue_hot_store ||
+                 (issue_hot_load && lsu_hot_cache_ready_i));
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    hot_valid <= {HOT_CACHE_DEPTH{1'b0}};
+                end else begin
+                    if (lsu_hot_cache_meta_clear_i) begin
+                        hot_valid <= {HOT_CACHE_DEPTH{1'b0}};
+                    end else if (lsu_hot_cache_meta_valid_i) begin
+                        hot_valid[meta_hot_idx] <= 1'b1;
+                    end
+                end
+            end
+
+            always_ff @(posedge clk) begin
+                if (lsu_hot_cache_meta_valid_i) begin
+                    hot_tag[meta_hot_idx] <= meta_hot_tag;
+                end
+            end
+
+        end else begin : gen_no_dispatch_lsu_hot_cache
+            assign issue_lsu_hot_hit = 1'b0;
+        end
+    endgenerate
+
+    assign hazard_stall_o = queue_stall;
 
     wire issue_inst_valid = issue_accept;
     wire [`DECINFO_WIDTH-1:0] issue_dec_info_bus =
@@ -971,6 +1194,7 @@ module dispatch #(
         .mem_wmask_i   (logic_mem_wmask),
         .mem_misaligned_load_i(logic_mem_misaligned_load),
         .mem_misaligned_store_i(logic_mem_misaligned_store),
+        .lsu_hot_cache_hit_i(issue_lsu_hot_hit),
 
         // SYS信号输入
         .sys_op_nop_i   (logic_sys_op_nop),
@@ -1067,6 +1291,7 @@ module dispatch #(
         .mem_wmask_o   (mem_wmask_o),
         .mem_misaligned_load_o(mem_misaligned_load_o),
         .mem_misaligned_store_o(mem_misaligned_store_o),
+        .lsu_hot_cache_hit_o(lsu_hot_cache_hit_o),
 
         // SYS信号输出
         .sys_op_nop_o      (sys_op_nop_o),

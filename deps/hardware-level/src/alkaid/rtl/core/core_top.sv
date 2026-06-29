@@ -32,7 +32,9 @@ module core_top #(
     parameter bit ENABLE_ZBS             = 1'b0,
     parameter bit ENABLE_C               = 1'b0,
     parameter bit ENABLE_A               = 1'b0,
-    parameter bit ENABLE_MISALIGNED_DATA = 1'b0
+    parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
+    parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
+    parameter int LSU_HOT_CACHE_DEPTH    = 2
 ) (
 
     input  wire                             clk,
@@ -186,6 +188,10 @@ module core_top #(
     wire [`REG_DATA_WIDTH-1:0] exu_lsu_reg_wdata_o;
     wire exu_lsu_reg_we_o;
     wire [`REG_ADDR_WIDTH-1:0] exu_lsu_reg_waddr_o;
+    wire exu_lsu_hot_cache_ready_o;
+    wire exu_lsu_hot_cache_meta_valid_o;
+    wire [`BUS_ADDR_WIDTH-1:0] exu_lsu_hot_cache_meta_addr_o;
+    wire exu_lsu_hot_cache_meta_clear_o;
 
     // wbu输出信号
     wire [`REG_DATA_WIDTH-1:0] wbu_reg_wdata_o;
@@ -326,6 +332,7 @@ module core_top #(
     wire [(`BUS_DATA_WIDTH/8)-1:0] dispatch_mem_wmask;
     wire dispatch_mem_misaligned_load;
     wire dispatch_mem_misaligned_store;
+    wire dispatch_lsu_hot_cache_hit;
 
     // dispatch to SYS
     wire dispatch_sys_op_nop;
@@ -346,8 +353,7 @@ module core_top #(
     // even while WBU applies backpressure because the stalled pipe holds this result.
     assign exu_alu_bypass_valid = exu_alu_reg_we_o;
     wire inst_exu_valid = dispatch_inst_valid_o && !dispatch_sys_op_nop;
-    wire inst_clint_valid = dispatch_inst_valid_o &&
-                            (!dis_is_pred_branch_o || misaligned_fetch_o);
+    wire inst_clint_valid = dispatch_inst_valid_o && !dis_is_pred_branch_o;
     // wire is_muldiv_long_inst = (idu_dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_MULDIV);
     // wire is_mem_long_inst = ((idu_dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_MEM) && idu_dec_info_bus_o[`DECINFO_MEM_OP_LOAD]);
     // wire is_long_inst = is_muldiv_long_inst | is_mem_long_inst;
@@ -496,7 +502,9 @@ module core_top #(
         .ENABLE_ZBS            (ENABLE_ZBS),
         .ENABLE_C              (ENABLE_C),
         .ENABLE_A              (ENABLE_A),
-        .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA)
+        .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
+        .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
+        .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH)
     ) u_dispatch (
         .clk           (clk),
         .rst_n         (rst_n),
@@ -548,6 +556,10 @@ module core_top #(
         .exu_lsu_bypass_valid_i(exu_lsu_reg_we_o),
         .exu_lsu_bypass_commit_id_i(exu_lsu_commit_id_o),
         .exu_lsu_bypass_data_i(exu_lsu_reg_wdata_o[`BUS_ADDR_WIDTH-1:0]),
+        .lsu_hot_cache_ready_i(exu_lsu_hot_cache_ready_o),
+        .lsu_hot_cache_meta_valid_i(exu_lsu_hot_cache_meta_valid_o),
+        .lsu_hot_cache_meta_addr_i(exu_lsu_hot_cache_meta_addr_o),
+        .lsu_hot_cache_meta_clear_i(exu_lsu_hot_cache_meta_clear_o),
         .exu_mul_bypass_valid_i(exu_mul_bypass_valid_o),
         .exu_mul_bypass_commit_id_i(exu_mul_commit_id_o),
         // HDU输出信号
@@ -638,6 +650,7 @@ module core_top #(
         .mem_wmask_o       (dispatch_mem_wmask),
         .mem_misaligned_load_o(dispatch_mem_misaligned_load),
         .mem_misaligned_store_o(dispatch_mem_misaligned_store),
+        .lsu_hot_cache_hit_o(dispatch_lsu_hot_cache_hit),
         .sys_op_nop_o      (dispatch_sys_op_nop),
         .sys_op_mret_o     (dispatch_sys_op_mret),
         .sys_op_ecall_o    (dispatch_sys_op_ecall),
@@ -659,7 +672,9 @@ module core_top #(
         .ENABLE_ZBS            (ENABLE_ZBS),
         .ENABLE_C              (ENABLE_C),
         .ENABLE_A              (ENABLE_A),
-        .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA)
+        .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
+        .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
+        .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH)
     ) u_exu (
         .clk(clk),
         .rst_n(rst_n),
@@ -758,6 +773,7 @@ module core_top #(
         .mem_wmask_i    (dispatch_mem_wmask),
         .mem_misaligned_load_i(dispatch_mem_misaligned_load),
         .mem_misaligned_store_i(dispatch_mem_misaligned_store),
+        .lsu_hot_cache_hit_i(dispatch_lsu_hot_cache_hit),
 
         .sys_op_nop_i   (dispatch_sys_op_nop),
         .sys_op_mret_i  (dispatch_sys_op_mret),
@@ -789,6 +805,10 @@ module core_top #(
         .lsu_reg_we_o   (exu_lsu_reg_we_o),
         .lsu_reg_waddr_o(exu_lsu_reg_waddr_o),
         .lsu_commit_id_o(exu_lsu_commit_id_o),
+        .lsu_hot_cache_ready_o(exu_lsu_hot_cache_ready_o),
+        .lsu_hot_cache_meta_valid_o(exu_lsu_hot_cache_meta_valid_o),
+        .lsu_hot_cache_meta_addr_o(exu_lsu_hot_cache_meta_addr_o),
+        .lsu_hot_cache_meta_clear_o(exu_lsu_hot_cache_meta_clear_o),
         .alu_bypass_bank_o(exu_alu_bypass_bank_o),
         .mul_bypass_valid_o(exu_mul_bypass_valid_o),
         .mul_bypass_commit_id_o(),

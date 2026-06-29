@@ -271,7 +271,9 @@ module dispatch_logic #(
     assign bjp_op_jal_o  = bjp_info[`DECINFO_BJP_JUMP] && !bjp_op1_rs1;  // JAL指令标志
     assign bjp_op_jalr_o = bjp_op1_rs1;  // JALR指令标志
 
-    assign bjp_adder_result_o = shared_addr_sum[`INST_ADDR_WIDTH-1:0];  // JAL/branch目标
+    assign bjp_adder_result_o =
+        op_bjp ? shared_addr_sum[`INST_ADDR_WIDTH-1:0] :
+                 {`INST_ADDR_WIDTH{1'b0}};  // JAL/branch目标
 
     // CSR info
 

@@ -95,6 +95,13 @@
 `define HAS_MISALIGNED_DATA (`ENABLE_MISALIGNED_DATA)
 `endif
 
+`ifndef ENABLE_LSU_HOT_CACHE
+`define ENABLE_LSU_HOT_CACHE 0
+`endif
+`ifndef LSU_HOT_CACHE_DEPTH
+`define LSU_HOT_CACHE_DEPTH 2
+`endif
+
 // 内存和地址配置
 `define ITCM_ADDR_WIDTH 17  // ITCM地址宽度，16位对应64KB
 `define DTCM_ADDR_WIDTH 16  // DTCM地址宽度，16位对应64KB

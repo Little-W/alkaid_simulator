@@ -115,7 +115,7 @@ module agu #(
                        ({BUS_BYTES{valid_op & mem_op_sw}} & sw_mask) |
                        ({BUS_BYTES{valid_op & mem_op_sd}} & sd_mask);
 
-    assign mem_addr_o = mem_addr;
+    assign mem_addr_o = valid_op ? mem_addr : {`BUS_ADDR_WIDTH{1'b0}};
     assign mem_wmask_o = mem_wmask;
 
     // 地址对齐检测逻辑

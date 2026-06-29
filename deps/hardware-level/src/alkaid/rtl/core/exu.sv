@@ -32,7 +32,9 @@ module exu #(
     parameter bit ENABLE_ZBS             = 1'b0,
     parameter bit ENABLE_C               = 1'b0,
     parameter bit ENABLE_A               = 1'b0,
-    parameter bit ENABLE_MISALIGNED_DATA = 1'b0
+    parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
+    parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
+    parameter int LSU_HOT_CACHE_DEPTH    = 2
 ) (
     input wire clk,
     input wire rst_n,
@@ -139,6 +141,7 @@ module exu #(
     input wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_i,
     input wire                           mem_misaligned_load_i,
     input wire                           mem_misaligned_store_i,
+    input wire                           lsu_hot_cache_hit_i,
 
     // dispatch to SYS
     input wire sys_op_nop_i,
@@ -204,6 +207,10 @@ module exu #(
 
     // 输出LSU未完成传输事务信号
     output wire mem_store_busy_o,
+    output wire lsu_hot_cache_ready_o,
+    output wire lsu_hot_cache_meta_valid_o,
+    output wire [`BUS_ADDR_WIDTH-1:0] lsu_hot_cache_meta_addr_o,
+    output wire lsu_hot_cache_meta_clear_o,
 
     // 添加系统操作信号输出到顶层
     output wire exu_op_ecall_o,
@@ -408,7 +415,9 @@ module exu #(
         .C_M_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH),
         .ENABLE_RV64           (ENABLE_RV64),
         .ENABLE_A              (ENABLE_A),
-        .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA)
+        .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
+        .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
+        .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH)
     ) u_lsu_lsu (
         .clk                         (clk),
         .rst_n                       (rst_n),
@@ -437,6 +446,11 @@ module exu #(
         .int_assert_i                (int_assert_i),
         .mem_stall_o                 (mem_stall_o),
         .mem_busy_o                  (mem_store_busy_o),
+        .lsu_hot_cache_hit_i         (lsu_hot_cache_hit_i),
+        .lsu_hot_cache_ready_o       (lsu_hot_cache_ready_o),
+        .lsu_hot_cache_meta_valid_o  (lsu_hot_cache_meta_valid_o),
+        .lsu_hot_cache_meta_addr_o   (lsu_hot_cache_meta_addr_o),
+        .lsu_hot_cache_meta_clear_o  (lsu_hot_cache_meta_clear_o),
         .reg_wdata_o                 (lsu_reg_wdata),
         .reg_we_o                    (lsu_reg_we),
         .reg_waddr_o                 (lsu_reg_waddr),

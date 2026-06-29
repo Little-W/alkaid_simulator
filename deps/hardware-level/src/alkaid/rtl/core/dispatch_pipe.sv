@@ -122,6 +122,7 @@ module dispatch_pipe #(
     input wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_i,
     input wire mem_misaligned_load_i,
     input wire mem_misaligned_store_i,
+    input wire lsu_hot_cache_hit_i,
 
     // SYS输入端口
     input wire sys_op_nop_i,
@@ -219,6 +220,7 @@ module dispatch_pipe #(
     output wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_o,
     output wire mem_misaligned_load_o,
     output wire mem_misaligned_store_o,
+    output wire lsu_hot_cache_hit_o,
     // SYS输出端口
     output wire sys_op_nop_o,
     output wire sys_op_mret_o,
@@ -253,6 +255,7 @@ module dispatch_pipe #(
         logic [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask;
         logic                        mem_misaligned_load;
         logic                        mem_misaligned_store;
+        logic                        lsu_hot_cache_hit;
         logic                        is_pred_branch;
         logic                        is_pred_jalr;
         logic [`INST_ADDR_WIDTH-1:0] pred_target;
@@ -347,11 +350,16 @@ module dispatch_pipe #(
         payload_d.rs2_rdata = rs2_rdata_i;
         payload_d.alu_op1 = alu_op1_i;
         payload_d.alu_op2 = alu_op2_i;
-        payload_d.bjp_adder_result = bjp_adder_result_i;
-        payload_d.mem_addr = mem_addr_i;
-        payload_d.mem_wmask = mem_wmask_i;
-        payload_d.mem_misaligned_load = mem_misaligned_load_i;
-        payload_d.mem_misaligned_store = mem_misaligned_store_i;
+        payload_d.bjp_adder_result =
+            req_bjp_i ? bjp_adder_result_i : {`INST_ADDR_WIDTH{1'b0}};
+        payload_d.mem_addr = req_mem_i ? mem_addr_i : {`BUS_ADDR_WIDTH{1'b0}};
+        payload_d.mem_wmask =
+            req_mem_i ? mem_wmask_i : {(`BUS_DATA_WIDTH/8){1'b0}};
+        payload_d.mem_misaligned_load = req_mem_i && mem_misaligned_load_i;
+        payload_d.mem_misaligned_store = req_mem_i && mem_misaligned_store_i;
+        payload_d.lsu_hot_cache_hit =
+            req_mem_i && (mem_op_load_i || mem_op_store_i) &&
+            lsu_hot_cache_hit_i;
         payload_d.is_pred_branch = is_pred_branch_i;
         payload_d.is_pred_jalr = is_pred_jalr_i;
         payload_d.pred_target = pred_target_i;
@@ -432,6 +440,7 @@ module dispatch_pipe #(
     assign mem_wmask_o = payload_q.mem_wmask;
     assign mem_misaligned_load_o = payload_q.mem_misaligned_load;
     assign mem_misaligned_store_o = payload_q.mem_misaligned_store;
+    assign lsu_hot_cache_hit_o = payload_q.lsu_hot_cache_hit;
     assign is_pred_branch_o = payload_q.is_pred_branch;
     assign is_pred_jalr_o = payload_q.is_pred_jalr;
     assign pred_target_o = payload_q.pred_target;

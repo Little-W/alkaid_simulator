@@ -32,7 +32,9 @@ module alioth_soc_top #(
     parameter bit ENABLE_ZBS             = `HAS_ZBS,
     parameter bit ENABLE_C               = `HAS_C,
     parameter bit ENABLE_A               = `HAS_A,
-    parameter bit ENABLE_MISALIGNED_DATA = `HAS_MISALIGNED_DATA
+    parameter bit ENABLE_MISALIGNED_DATA = `HAS_MISALIGNED_DATA,
+    parameter bit ENABLE_LSU_HOT_CACHE   = `ENABLE_LSU_HOT_CACHE,
+    parameter int LSU_HOT_CACHE_DEPTH    = `LSU_HOT_CACHE_DEPTH
 ) (
     input wire clk,
     input wire rst_n,
@@ -270,7 +272,9 @@ module alioth_soc_top #(
         .ENABLE_ZBS            (ENABLE_ZBS),
         .ENABLE_C              (ENABLE_C),
         .ENABLE_A              (ENABLE_A),
-        .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA)
+        .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
+        .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
+        .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH)
     ) u_core (
         .clk        (clk),
         .rst_n      (rst_n),

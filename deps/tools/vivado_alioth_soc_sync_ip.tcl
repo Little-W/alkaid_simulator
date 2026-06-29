@@ -328,7 +328,9 @@ proc configure_alioth_feature_parameters {} {
         ENABLE_ZBS [verilog_define_bool ENABLE_ZBS 0] \
         ENABLE_C [verilog_define_bool ENABLE_C 0] \
         ENABLE_A [verilog_define_bool ENABLE_A 0] \
-        ENABLE_MISALIGNED_DATA [verilog_define_bool ENABLE_MISALIGNED_DATA 0]]
+        ENABLE_MISALIGNED_DATA [verilog_define_bool ENABLE_MISALIGNED_DATA 0] \
+        ENABLE_LSU_HOT_CACHE [verilog_define_bool ENABLE_LSU_HOT_CACHE 0] \
+        LSU_HOT_CACHE_DEPTH [verilog_define_value LSU_HOT_CACHE_DEPTH 2]]
 
     foreach {feature value} $feature_values {
         set_bd_config_if_present $cell $feature $value
