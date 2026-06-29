@@ -1,207 +1,192 @@
-// Generated register defines for pinmux
-
-// Copyright information found in source file:
-// Copyright lowRISC contributors.
-
-// Licensing information found in source file:
-// Licensed under the Apache License, Version 2.0, see LICENSE for details.
-// SPDX-License-Identifier: Apache-2.0
-
-#ifndef _PINMUX_REG_DEFS_
-#define _PINMUX_REG_DEFS_
+// See LICENSE for license details.
+#ifndef _PINMUX_H
+#define _PINMUX_H
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-// Register width
-#define PINMUX_PARAM_REG_WIDTH 32
 
-#define PINMUX_BASE_ADDR      (0x08000000)
-#define PINMUX_REG(offset)    (*((volatile uint32_t *)(PINMUX_BASE_ADDR + offset)))
+#include "sys_defs.h"
 
-typedef enum {
-    IO0_GPIO0 = 0x0,
-    IO0_UART0_TX,
-    IO0_UART0_RX,
-} pinmux_io0_e;
+/*
+ * Alkaid does not have a standalone pinmux register block.  The external
+ * GPIO0 pins are shared with several peripherals through GPIO0.IOFCFG:
+ *
+ *   IOFCFG bit = 0: the pin is driven/read as a normal GPIO0 pin.
+ *   IOFCFG bit = 1: the pin is connected to the peripheral function listed
+ *                   below.  Direction is then controlled by the peripheral
+ *                   mux logic in hardware.
+ *
+ * GPIO0 pin map:
+ *
+ *   GPIO0[0]   PWM timer channel 0 output bit 0
+ *   GPIO0[1]   PWM timer channel 0 output bit 1
+ *   GPIO0[2]   PWM timer channel 0 output bit 2
+ *   GPIO0[3]   PWM timer channel 0 output bit 3
+ *
+ *   GPIO0[4]   PWM timer channel 1 output bit 0
+ *   GPIO0[5]   PWM timer channel 1 output bit 1
+ *   GPIO0[6]   PWM timer channel 1 output bit 2
+ *   GPIO0[7]   PWM timer channel 1 output bit 3
+ *
+ *   GPIO0[8]   PWM timer channel 2 output bit 0
+ *   GPIO0[9]   PWM timer channel 2 output bit 1
+ *   GPIO0[10]  PWM timer channel 2 output bit 2
+ *   GPIO0[11]  PWM timer channel 2 output bit 3
+ *
+ *   GPIO0[12]  PWM timer channel 3 output bit 0
+ *   GPIO0[13]  PWM timer channel 3 output bit 1
+ *   GPIO0[14]  PWM timer channel 3 output bit 2
+ *   GPIO0[15]  PWM timer channel 3 output bit 3
+ *
+ *   GPIO0[16]  UART1 RX input
+ *   GPIO0[17]  UART1 TX output
+ *
+ *   GPIO0[18]  I2C0 SCL bidirectional open-drain line
+ *   GPIO0[19]  I2C0 SDA bidirectional open-drain line
+ *
+ *   GPIO0[20]  I2C1 SCL bidirectional open-drain line
+ *   GPIO0[21]  I2C1 SDA bidirectional open-drain line
+ *
+ *   GPIO0[22]  SPI0 SCK output
+ *   GPIO0[23]  SPI0 CSN0 output
+ *   GPIO0[24]  SPI0 CSN1 output
+ *   GPIO0[25]  SPI0 CSN2 output
+ *   GPIO0[26]  SPI0 CSN3 output
+ *   GPIO0[27]  SPI0 DQ0, output-enable controlled by SPI0
+ *   GPIO0[28]  SPI0 DQ1, output-enable controlled by SPI0
+ *   GPIO0[29]  SPI0 DQ2, output-enable controlled by SPI0
+ *   GPIO0[30]  SPI0 DQ3, output-enable controlled by SPI0
+ *
+ *   GPIO0[31]  Normal GPIO0 only.  There is no alternate function.
+ */
 
-typedef enum {
-    IO1_GPIO1 = 0x0,
-    IO1_UART1_TX,
-    IO1_UART1_RX,
-    IO1_SPI_DQ0,
-} pinmux_io1_e;
+#define PINMUX_GPIO0_PIN(n)       (1UL << (n))
 
-typedef enum {
-    IO2_GPIO2 = 0x0,
-    IO2_UART2_TX,
-    IO2_UART2_RX,
-    IO2_SPI_DQ1,
-} pinmux_io2_e;
+#define PINMUX_GPIO0_PWM_CH0_MASK (PINMUX_GPIO0_PIN(0)  | PINMUX_GPIO0_PIN(1)  | \
+                                   PINMUX_GPIO0_PIN(2)  | PINMUX_GPIO0_PIN(3))
+#define PINMUX_GPIO0_PWM_CH1_MASK (PINMUX_GPIO0_PIN(4)  | PINMUX_GPIO0_PIN(5)  | \
+                                   PINMUX_GPIO0_PIN(6)  | PINMUX_GPIO0_PIN(7))
+#define PINMUX_GPIO0_PWM_CH2_MASK (PINMUX_GPIO0_PIN(8)  | PINMUX_GPIO0_PIN(9)  | \
+                                   PINMUX_GPIO0_PIN(10) | PINMUX_GPIO0_PIN(11))
+#define PINMUX_GPIO0_PWM_CH3_MASK (PINMUX_GPIO0_PIN(12) | PINMUX_GPIO0_PIN(13) | \
+                                   PINMUX_GPIO0_PIN(14) | PINMUX_GPIO0_PIN(15))
+#define PINMUX_GPIO0_PWM_MASK     (PINMUX_GPIO0_PWM_CH0_MASK | PINMUX_GPIO0_PWM_CH1_MASK | \
+                                   PINMUX_GPIO0_PWM_CH2_MASK | PINMUX_GPIO0_PWM_CH3_MASK)
 
-typedef enum {
-    IO3_GPIO3 = 0x0,
-    IO3_UART0_TX,
-    IO3_UART0_RX,
-} pinmux_io3_e;
+#define PINMUX_GPIO0_UART1_RX     PINMUX_GPIO0_PIN(16)
+#define PINMUX_GPIO0_UART1_TX     PINMUX_GPIO0_PIN(17)
+#define PINMUX_GPIO0_UART1_MASK   (PINMUX_GPIO0_UART1_RX | PINMUX_GPIO0_UART1_TX)
 
-typedef enum {
-    IO4_GPIO4 = 0x0,
-    IO4_UART1_TX,
-    IO4_UART1_RX,
-    IO4_SPI_DQ2,
-} pinmux_io4_e;
+#define PINMUX_GPIO0_I2C0_SCL     PINMUX_GPIO0_PIN(18)
+#define PINMUX_GPIO0_I2C0_SDA     PINMUX_GPIO0_PIN(19)
+#define PINMUX_GPIO0_I2C0_MASK    (PINMUX_GPIO0_I2C0_SCL | PINMUX_GPIO0_I2C0_SDA)
 
-typedef enum {
-    IO5_GPIO5 = 0x0,
-    IO5_UART2_TX,
-    IO5_UART2_RX,
-    IO5_SPI_DQ3,
-} pinmux_io5_e;
+#define PINMUX_GPIO0_I2C1_SCL     PINMUX_GPIO0_PIN(20)
+#define PINMUX_GPIO0_I2C1_SDA     PINMUX_GPIO0_PIN(21)
+#define PINMUX_GPIO0_I2C1_MASK    (PINMUX_GPIO0_I2C1_SCL | PINMUX_GPIO0_I2C1_SDA)
 
-typedef enum {
-    IO6_GPIO6 = 0x0,
-    IO6_I2C0_SCL,
-    IO6_I2C0_SDA,
-    IO6_SPI_CLK,
-} pinmux_io6_e;
+#define PINMUX_GPIO0_SPI0_SCK     PINMUX_GPIO0_PIN(22)
+#define PINMUX_GPIO0_SPI0_CSN0    PINMUX_GPIO0_PIN(23)
+#define PINMUX_GPIO0_SPI0_CSN1    PINMUX_GPIO0_PIN(24)
+#define PINMUX_GPIO0_SPI0_CSN2    PINMUX_GPIO0_PIN(25)
+#define PINMUX_GPIO0_SPI0_CSN3    PINMUX_GPIO0_PIN(26)
+#define PINMUX_GPIO0_SPI0_DQ0     PINMUX_GPIO0_PIN(27)
+#define PINMUX_GPIO0_SPI0_DQ1     PINMUX_GPIO0_PIN(28)
+#define PINMUX_GPIO0_SPI0_DQ2     PINMUX_GPIO0_PIN(29)
+#define PINMUX_GPIO0_SPI0_DQ3     PINMUX_GPIO0_PIN(30)
+#define PINMUX_GPIO0_SPI0_MASK    (PINMUX_GPIO0_SPI0_SCK  | PINMUX_GPIO0_SPI0_CSN0 | \
+                                   PINMUX_GPIO0_SPI0_CSN1 | PINMUX_GPIO0_SPI0_CSN2 | \
+                                   PINMUX_GPIO0_SPI0_CSN3 | PINMUX_GPIO0_SPI0_DQ0  | \
+                                   PINMUX_GPIO0_SPI0_DQ1  | PINMUX_GPIO0_SPI0_DQ2  | \
+                                   PINMUX_GPIO0_SPI0_DQ3)
 
-typedef enum {
-    IO7_GPIO7 = 0x0,
-    IO7_I2C1_SCL,
-    IO7_I2C1_SDA,
-} pinmux_io7_e;
+#define PINMUX_GPIO0_IOF_MASK     (PINMUX_GPIO0_PWM_MASK  | PINMUX_GPIO0_UART1_MASK | \
+                                   PINMUX_GPIO0_I2C0_MASK | PINMUX_GPIO0_I2C1_MASK  | \
+                                   PINMUX_GPIO0_SPI0_MASK)
 
-typedef enum {
-    IO8_GPIO8 = 0x0,
-    IO8_I2C0_SCL,
-    IO8_I2C0_SDA,
-    IO8_SPI_SS,
-} pinmux_io8_e;
+/*
+ * Return selected GPIO0 pins to normal GPIO mode.
+ *
+ * Example:
+ *   pinmux_select_gpio0(PINMUX_GPIO0_UART1_MASK);
+ *
+ * This clears the corresponding GPIO0.IOFCFG bits.  The pins then use the
+ * normal GPIO0 PADOUT/PADDIR/PADIN registers.
+ */
+int32_t pinmux_select_gpio0(uint32_t mask);
 
-typedef enum {
-    IO9_GPIO9 = 0x0,
-    IO9_I2C1_SCL,
-    IO9_I2C1_SDA,
-} pinmux_io9_e;
+/*
+ * Route selected GPIO0 pins to their alternate peripheral function.
+ *
+ * The mask must be built from PINMUX_GPIO0_* masks above.  For user code,
+ * prefer the peripheral helpers below unless partial pin selection is needed.
+ */
+int32_t pinmux_select_gpio0_iof(uint32_t mask);
 
-typedef enum {
-    IO10_GPIO10 = 0x0,
-    IO10_SPI_CLK,
-} pinmux_io10_e;
+/* Read the raw GPIO0.IOFCFG register value.  A set bit means IOF mode. */
+uint32_t pinmux_get_gpio0_iof(void);
 
-typedef enum {
-    IO11_GPIO11 = 0x0,
-    IO11_SPI_SS,
-} pinmux_io11_e;
+/*
+ * Route GPIO0[0:15] to the advanced timer PWM outputs:
+ *
+ *   GPIO0[0:3]    PWM channel 0 bits [3:0]
+ *   GPIO0[4:7]    PWM channel 1 bits [3:0]
+ *   GPIO0[8:11]   PWM channel 2 bits [3:0]
+ *   GPIO0[12:15]  PWM channel 3 bits [3:0]
+ */
+int32_t pinmux_select_pwm(void);
 
-typedef enum {
-    IO12_GPIO12 = 0x0,
-    IO12_SPI_DQ0,
-} pinmux_io12_e;
+/*
+ * Route UART1 to GPIO0:
+ *
+ *   GPIO0[16]  UART1 RX
+ *   GPIO0[17]  UART1 TX
+ *
+ * UART0 is not configured here because UART0 has its own dedicated top-level
+ * pins and does not use the GPIO0 IOF mux.
+ */
+int32_t pinmux_select_uart1(void);
 
-typedef enum {
-    IO13_GPIO13 = 0x0,
-    IO13_SPI_DQ1,
-} pinmux_io13_e;
+/*
+ * Route I2C0 to GPIO0:
+ *
+ *   GPIO0[18]  I2C0 SCL
+ *   GPIO0[19]  I2C0 SDA
+ */
+int32_t pinmux_select_i2c0(void);
 
-typedef enum {
-    IO14_GPIO14 = 0x0,
-    IO14_SPI_DQ2,
-} pinmux_io14_e;
+/*
+ * Route I2C1 to GPIO0:
+ *
+ *   GPIO0[20]  I2C1 SCL
+ *   GPIO0[21]  I2C1 SDA
+ */
+int32_t pinmux_select_i2c1(void);
 
-typedef enum {
-    IO15_GPIO15 = 0x0,
-    IO15_SPI_DQ3,
-} pinmux_io15_e;
+/*
+ * Route SPI0 to GPIO0:
+ *
+ *   GPIO0[22]  SPI0 SCK
+ *   GPIO0[23]  SPI0 CSN0
+ *   GPIO0[24]  SPI0 CSN1
+ *   GPIO0[25]  SPI0 CSN2
+ *   GPIO0[26]  SPI0 CSN3
+ *   GPIO0[27]  SPI0 DQ0
+ *   GPIO0[28]  SPI0 DQ1
+ *   GPIO0[29]  SPI0 DQ2
+ *   GPIO0[30]  SPI0 DQ3
+ */
+int32_t pinmux_select_spi0(void);
 
-void pinmux_set_io0_func(pinmux_io0_e func);
-void pinmux_set_io1_func(pinmux_io1_e func);
-void pinmux_set_io2_func(pinmux_io2_e func);
-void pinmux_set_io3_func(pinmux_io3_e func);
-void pinmux_set_io4_func(pinmux_io4_e func);
-void pinmux_set_io5_func(pinmux_io5_e func);
-void pinmux_set_io6_func(pinmux_io6_e func);
-void pinmux_set_io7_func(pinmux_io7_e func);
-void pinmux_set_io8_func(pinmux_io8_e func);
-void pinmux_set_io9_func(pinmux_io9_e func);
-void pinmux_set_io10_func(pinmux_io10_e func);
-void pinmux_set_io11_func(pinmux_io11_e func);
-void pinmux_set_io12_func(pinmux_io12_e func);
-void pinmux_set_io13_func(pinmux_io13_e func);
-void pinmux_set_io14_func(pinmux_io14_e func);
-void pinmux_set_io15_func(pinmux_io15_e func);
-
-// Pinmux control register
-#define PINMUX_CTRL_REG_OFFSET 0x0
-#define PINMUX_CTRL_REG_RESVAL 0x0
-#define PINMUX_CTRL_IO0_MUX_MASK 0x3
-#define PINMUX_CTRL_IO0_MUX_OFFSET 0
-#define PINMUX_CTRL_IO0_MUX_FIELD \
-  ((bitfield_field32_t) { .mask = PINMUX_CTRL_IO0_MUX_MASK, .index = PINMUX_CTRL_IO0_MUX_OFFSET })
-#define PINMUX_CTRL_IO1_MUX_MASK 0x3
-#define PINMUX_CTRL_IO1_MUX_OFFSET 2
-#define PINMUX_CTRL_IO1_MUX_FIELD \
-  ((bitfield_field32_t) { .mask = PINMUX_CTRL_IO1_MUX_MASK, .index = PINMUX_CTRL_IO1_MUX_OFFSET })
-#define PINMUX_CTRL_IO2_MUX_MASK 0x3
-#define PINMUX_CTRL_IO2_MUX_OFFSET 4
-#define PINMUX_CTRL_IO2_MUX_FIELD \
-  ((bitfield_field32_t) { .mask = PINMUX_CTRL_IO2_MUX_MASK, .index = PINMUX_CTRL_IO2_MUX_OFFSET })
-#define PINMUX_CTRL_IO3_MUX_MASK 0x3
-#define PINMUX_CTRL_IO3_MUX_OFFSET 6
-#define PINMUX_CTRL_IO3_MUX_FIELD \
-  ((bitfield_field32_t) { .mask = PINMUX_CTRL_IO3_MUX_MASK, .index = PINMUX_CTRL_IO3_MUX_OFFSET })
-#define PINMUX_CTRL_IO4_MUX_MASK 0x3
-#define PINMUX_CTRL_IO4_MUX_OFFSET 8
-#define PINMUX_CTRL_IO4_MUX_FIELD \
-  ((bitfield_field32_t) { .mask = PINMUX_CTRL_IO4_MUX_MASK, .index = PINMUX_CTRL_IO4_MUX_OFFSET })
-#define PINMUX_CTRL_IO5_MUX_MASK 0x3
-#define PINMUX_CTRL_IO5_MUX_OFFSET 10
-#define PINMUX_CTRL_IO5_MUX_FIELD \
-  ((bitfield_field32_t) { .mask = PINMUX_CTRL_IO5_MUX_MASK, .index = PINMUX_CTRL_IO5_MUX_OFFSET })
-#define PINMUX_CTRL_IO6_MUX_MASK 0x3
-#define PINMUX_CTRL_IO6_MUX_OFFSET 12
-#define PINMUX_CTRL_IO6_MUX_FIELD \
-  ((bitfield_field32_t) { .mask = PINMUX_CTRL_IO6_MUX_MASK, .index = PINMUX_CTRL_IO6_MUX_OFFSET })
-#define PINMUX_CTRL_IO7_MUX_MASK 0x3
-#define PINMUX_CTRL_IO7_MUX_OFFSET 14
-#define PINMUX_CTRL_IO7_MUX_FIELD \
-  ((bitfield_field32_t) { .mask = PINMUX_CTRL_IO7_MUX_MASK, .index = PINMUX_CTRL_IO7_MUX_OFFSET })
-#define PINMUX_CTRL_IO8_MUX_MASK 0x3
-#define PINMUX_CTRL_IO8_MUX_OFFSET 16
-#define PINMUX_CTRL_IO8_MUX_FIELD \
-  ((bitfield_field32_t) { .mask = PINMUX_CTRL_IO8_MUX_MASK, .index = PINMUX_CTRL_IO8_MUX_OFFSET })
-#define PINMUX_CTRL_IO9_MUX_MASK 0x3
-#define PINMUX_CTRL_IO9_MUX_OFFSET 18
-#define PINMUX_CTRL_IO9_MUX_FIELD \
-  ((bitfield_field32_t) { .mask = PINMUX_CTRL_IO9_MUX_MASK, .index = PINMUX_CTRL_IO9_MUX_OFFSET })
-#define PINMUX_CTRL_IO10_MUX_MASK 0x3
-#define PINMUX_CTRL_IO10_MUX_OFFSET 20
-#define PINMUX_CTRL_IO10_MUX_FIELD \
-  ((bitfield_field32_t) { .mask = PINMUX_CTRL_IO10_MUX_MASK, .index = PINMUX_CTRL_IO10_MUX_OFFSET })
-#define PINMUX_CTRL_IO11_MUX_MASK 0x3
-#define PINMUX_CTRL_IO11_MUX_OFFSET 22
-#define PINMUX_CTRL_IO11_MUX_FIELD \
-  ((bitfield_field32_t) { .mask = PINMUX_CTRL_IO11_MUX_MASK, .index = PINMUX_CTRL_IO11_MUX_OFFSET })
-#define PINMUX_CTRL_IO12_MUX_MASK 0x3
-#define PINMUX_CTRL_IO12_MUX_OFFSET 24
-#define PINMUX_CTRL_IO12_MUX_FIELD \
-  ((bitfield_field32_t) { .mask = PINMUX_CTRL_IO12_MUX_MASK, .index = PINMUX_CTRL_IO12_MUX_OFFSET })
-#define PINMUX_CTRL_IO13_MUX_MASK 0x3
-#define PINMUX_CTRL_IO13_MUX_OFFSET 26
-#define PINMUX_CTRL_IO13_MUX_FIELD \
-  ((bitfield_field32_t) { .mask = PINMUX_CTRL_IO13_MUX_MASK, .index = PINMUX_CTRL_IO13_MUX_OFFSET })
-#define PINMUX_CTRL_IO14_MUX_MASK 0x3
-#define PINMUX_CTRL_IO14_MUX_OFFSET 28
-#define PINMUX_CTRL_IO14_MUX_FIELD \
-  ((bitfield_field32_t) { .mask = PINMUX_CTRL_IO14_MUX_MASK, .index = PINMUX_CTRL_IO14_MUX_OFFSET })
-#define PINMUX_CTRL_IO15_MUX_MASK 0x3
-#define PINMUX_CTRL_IO15_MUX_OFFSET 30
-#define PINMUX_CTRL_IO15_MUX_FIELD \
-  ((bitfield_field32_t) { .mask = PINMUX_CTRL_IO15_MUX_MASK, .index = PINMUX_CTRL_IO15_MUX_OFFSET })
+/*
+ * Return every GPIO0 pin that has an alternate function back to GPIO mode.
+ * GPIO0[31] is unaffected because it has no alternate function.
+ */
+int32_t pinmux_select_all_gpio0(void);
 
 #ifdef __cplusplus
-}  // extern "C"
+}
 #endif
-#endif  // _PINMUX_REG_DEFS_
-// End generated register defines for pinmux
+
+#endif /* _PINMUX_H */

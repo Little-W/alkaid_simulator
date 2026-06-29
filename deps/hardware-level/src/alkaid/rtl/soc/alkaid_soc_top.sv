@@ -62,7 +62,15 @@ module alioth_soc_top #(
     parameter int BPU_TAGE_HIST0         = `BPU_TAGE_HIST0,
     parameter int BPU_TAGE_HIST1         = `BPU_TAGE_HIST1,
     parameter int BPU_TAGE_HIST2         = `BPU_TAGE_HIST2,
-    parameter int BPU_TAGE_HIST3         = `BPU_TAGE_HIST3
+    parameter int BPU_TAGE_HIST3         = `BPU_TAGE_HIST3,
+    parameter bit ENABLE_PERIP_TIMER     = `ENABLE_PERIP_TIMER,
+    parameter bit ENABLE_PERIP_SPI       = `ENABLE_PERIP_SPI,
+    parameter bit ENABLE_PERIP_I2C0      = `ENABLE_PERIP_I2C0,
+    parameter bit ENABLE_PERIP_I2C1      = `ENABLE_PERIP_I2C1,
+    parameter bit ENABLE_PERIP_UART0     = `ENABLE_PERIP_UART0,
+    parameter bit ENABLE_PERIP_UART1     = `ENABLE_PERIP_UART1,
+    parameter bit ENABLE_PERIP_GPIO0     = `ENABLE_PERIP_GPIO0,
+    parameter bit ENABLE_PERIP_GPIO1     = `ENABLE_PERIP_GPIO1
 ) (
     input wire clk,
     input wire rst_n,
@@ -519,7 +527,15 @@ module alioth_soc_top #(
     perip_top #(
         .APB_DEV_COUNT       (`APB_DEV_COUNT),
         .APB_SLAVE_ADDR_WIDTH(`APB_SLAVE_ADDR_WIDTH),
-        .BUS_DATA_WIDTH      (`BUS_DATA_WIDTH)
+        .BUS_DATA_WIDTH      (`BUS_DATA_WIDTH),
+        .ENABLE_PERIP_TIMER  (ENABLE_PERIP_TIMER),
+        .ENABLE_PERIP_SPI    (ENABLE_PERIP_SPI),
+        .ENABLE_PERIP_I2C0   (ENABLE_PERIP_I2C0),
+        .ENABLE_PERIP_I2C1   (ENABLE_PERIP_I2C1),
+        .ENABLE_PERIP_UART0  (ENABLE_PERIP_UART0),
+        .ENABLE_PERIP_UART1  (ENABLE_PERIP_UART1),
+        .ENABLE_PERIP_GPIO0  (ENABLE_PERIP_GPIO0),
+        .ENABLE_PERIP_GPIO1  (ENABLE_PERIP_GPIO1)
     ) u_perip_top (
         .HCLK             (PCLK),
         .HRESETn          (PRESETn),

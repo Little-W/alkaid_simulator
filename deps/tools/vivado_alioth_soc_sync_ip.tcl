@@ -297,6 +297,363 @@ proc alioth_mem_init_parameter_specs {} {
             "DTCM memory initialization file used when INIT_DTCM is enabled." main_dtcm.mem 25 0]]
 }
 
+proc alioth_perip_parameter_specs {} {
+    return [list \
+        [list ENABLE_PERIP_TIMER "Enable Timer Peripheral" "启用Timer外设" \
+            "Instantiate the APB advanced timer. PWM pins are multiplexed through GPIO0 IOF; keep GPIO0 enabled to drive PWM pins externally." 0 39] \
+        [list ENABLE_PERIP_SPI "Enable SPI Peripheral" "启用SPI外设" \
+            "Instantiate the APB SPI master. Its pins are multiplexed through GPIO0 IOF and require GPIO0 external pins." 0 40] \
+        [list ENABLE_PERIP_I2C0 "Enable I2C0 Peripheral" "启用I2C0外设" \
+            "Instantiate APB I2C0. Its pins are multiplexed through GPIO0 IOF and require GPIO0 external pins." 0 41] \
+        [list ENABLE_PERIP_I2C1 "Enable I2C1 Peripheral" "启用I2C1外设" \
+            "Instantiate APB I2C1. Its pins are multiplexed through GPIO0 IOF and require GPIO0 external pins." 0 42] \
+        [list ENABLE_PERIP_UART0 "Enable UART0 Peripheral" "启用UART0外设" \
+            "Instantiate APB UART0 and expose the dedicated UART0 external port." 1 43] \
+        [list ENABLE_PERIP_UART1 "Enable UART1 Peripheral" "启用UART1外设" \
+            "Instantiate APB UART1. Its pins are multiplexed through GPIO0 IOF and require GPIO0 external pins." 0 44] \
+        [list ENABLE_PERIP_GPIO0 "Enable GPIO0 Peripheral" "启用GPIO0外设" \
+            "Instantiate APB GPIO0 and expose the GPIO0 external port." 1 45] \
+        [list ENABLE_PERIP_GPIO1 "Enable GPIO1 Peripheral" "启用GPIO1外设" \
+            "Instantiate APB GPIO1 and expose the GPIO1 external port." 0 46]]
+}
+
+proc alioth_perip_port_enablement_specs {} {
+    return [list \
+        [list uart0_rxd_i ENABLE_PERIP_UART0] \
+        [list uart0_txd_o ENABLE_PERIP_UART0] \
+        [list gpio0_in_i ENABLE_PERIP_GPIO0] \
+        [list gpio0_out_o ENABLE_PERIP_GPIO0] \
+        [list gpio0_dir_o ENABLE_PERIP_GPIO0] \
+        [list gpio1_in_i ENABLE_PERIP_GPIO1] \
+        [list gpio1_out_o ENABLE_PERIP_GPIO1] \
+        [list gpio1_dir_o ENABLE_PERIP_GPIO1] \
+        [list low_speed_clk_i ENABLE_PERIP_TIMER]]
+}
+
+proc alioth_perip_bus_enablement_specs {} {
+    return [list \
+        [list UART ENABLE_PERIP_UART0] \
+        [list GPIO0 ENABLE_PERIP_GPIO0] \
+        [list GPIO1 ENABLE_PERIP_GPIO1]]
+}
+
+proc alioth_perip_gpio0_dependent_params {} {
+    return [list \
+        ENABLE_PERIP_TIMER \
+        ENABLE_PERIP_SPI \
+        ENABLE_PERIP_I2C0 \
+        ENABLE_PERIP_I2C1 \
+        ENABLE_PERIP_UART1]
+}
+
+proc alioth_perip_enablement_default {feature} {
+    if {$feature in {ENABLE_PERIP_UART0 ENABLE_PERIP_GPIO0}} {
+        return true
+    }
+    return false
+}
+
+proc alioth_xml_set_named_block_enablement {content tag name info_tag id_prefix dependency default_enabled changed_var} {
+    upvar $changed_var changed
+
+    set out_lines [list]
+    set block_lines [list]
+    set in_block 0
+    set found 0
+    set start_tag "<spirit:${tag}>"
+    set end_tag "</spirit:${tag}>"
+
+    foreach line [split $content "\n"] {
+        if {!$in_block && [string first $start_tag $line] >= 0} {
+            set in_block 1
+            set block_lines [list $line]
+            continue
+        }
+
+        if {$in_block} {
+            lappend block_lines $line
+            if {[string first $end_tag $line] >= 0} {
+                set block_text [join $block_lines "\n"]
+                if {[string first "<spirit:name>${name}</spirit:name>" $block_text] >= 0} {
+                    set found 1
+                    set clean_lines [list]
+                    set vendor_lines [list]
+                    set in_vendor 0
+
+                    foreach block_line $block_lines {
+                        if {!$in_vendor && [string first "<spirit:vendorExtensions>" $block_line] >= 0} {
+                            set in_vendor 1
+                            set vendor_lines [list $block_line]
+                            continue
+                        }
+
+                        if {$in_vendor} {
+                            lappend vendor_lines $block_line
+                            if {[string first "</spirit:vendorExtensions>" $block_line] >= 0} {
+                                set vendor_text [join $vendor_lines "\n"]
+                                if {[string first "<xilinx:${info_tag}>" $vendor_text] < 0} {
+                                    foreach vendor_line $vendor_lines {
+                                        lappend clean_lines $vendor_line
+                                    }
+                                }
+                                set in_vendor 0
+                                set vendor_lines [list]
+                            }
+                            continue
+                        }
+
+                        if {[string first $end_tag $block_line] >= 0} {
+                            lappend clean_lines "      <spirit:vendorExtensions>"
+                            lappend clean_lines "        <xilinx:${info_tag}>"
+                            lappend clean_lines "          <xilinx:enablement>"
+                            lappend clean_lines "            <xilinx:isEnabled xilinx:resolve=\"dependent\" xilinx:id=\"${id_prefix}.${name}\" xilinx:dependency=\"${dependency}\">${default_enabled}</xilinx:isEnabled>"
+                            lappend clean_lines "          </xilinx:enablement>"
+                            lappend clean_lines "        </xilinx:${info_tag}>"
+                            lappend clean_lines "      </spirit:vendorExtensions>"
+                        }
+                        lappend clean_lines $block_line
+                    }
+
+                    set new_block_text [join $clean_lines "\n"]
+                    if {$new_block_text ne $block_text} {
+                        set changed 1
+                    }
+                    foreach clean_line $clean_lines {
+                        lappend out_lines $clean_line
+                    }
+                } else {
+                    foreach block_line $block_lines {
+                        lappend out_lines $block_line
+                    }
+                }
+                set in_block 0
+                set block_lines [list]
+            }
+            continue
+        }
+
+        lappend out_lines $line
+    }
+
+    if {$in_block} {
+        foreach block_line $block_lines {
+            lappend out_lines $block_line
+        }
+    }
+
+    if {!$found} {
+        puts "WARNING: ${tag} $name not found while adding enablement"
+    }
+
+    return [join $out_lines "\n"]
+}
+
+proc alioth_xml_remove_named_block_info {content tag name info_tag changed_var} {
+    upvar $changed_var changed
+
+    set out_lines [list]
+    set block_lines [list]
+    set in_block 0
+    set found 0
+    set start_tag "<spirit:${tag}>"
+    set end_tag "</spirit:${tag}>"
+
+    foreach line [split $content "\n"] {
+        if {!$in_block && [string first $start_tag $line] >= 0} {
+            set in_block 1
+            set block_lines [list $line]
+            continue
+        }
+
+        if {$in_block} {
+            lappend block_lines $line
+            if {[string first $end_tag $line] >= 0} {
+                set block_text [join $block_lines "\n"]
+                if {[string first "<spirit:name>${name}</spirit:name>" $block_text] >= 0} {
+                    set found 1
+                    set clean_lines [list]
+                    set vendor_lines [list]
+                    set in_vendor 0
+
+                    foreach block_line $block_lines {
+                        if {!$in_vendor && [string first "<spirit:vendorExtensions>" $block_line] >= 0} {
+                            set in_vendor 1
+                            set vendor_lines [list $block_line]
+                            continue
+                        }
+
+                        if {$in_vendor} {
+                            lappend vendor_lines $block_line
+                            if {[string first "</spirit:vendorExtensions>" $block_line] >= 0} {
+                                set vendor_text [join $vendor_lines "\n"]
+                                if {[string first "<xilinx:${info_tag}>" $vendor_text] < 0} {
+                                    foreach vendor_line $vendor_lines {
+                                        lappend clean_lines $vendor_line
+                                    }
+                                } else {
+                                    set changed 1
+                                }
+                                set in_vendor 0
+                                set vendor_lines [list]
+                            }
+                            continue
+                        }
+
+                        lappend clean_lines $block_line
+                    }
+
+                    foreach clean_line $clean_lines {
+                        lappend out_lines $clean_line
+                    }
+                } else {
+                    foreach block_line $block_lines {
+                        lappend out_lines $block_line
+                    }
+                }
+                set in_block 0
+                set block_lines [list]
+            }
+            continue
+        }
+
+        lappend out_lines $line
+    }
+
+    if {$in_block} {
+        foreach block_line $block_lines {
+            lappend out_lines $block_line
+        }
+    }
+
+    if {!$found} {
+        puts "WARNING: ${tag} $name not found while removing $info_tag"
+    }
+
+    return [join $out_lines "\n"]
+}
+
+proc alioth_xml_modelparam_dep {name} {
+    return "spirit:decode(id(&apos;MODELPARAM_VALUE.${name}&apos;))"
+}
+
+proc alioth_xml_param_dep {name} {
+    return "spirit:decode(id(&apos;PARAM_VALUE.${name}&apos;))"
+}
+
+proc alioth_xml_set_value_dependency_by_id {content value_id dependency changed_var} {
+    upvar $changed_var changed
+    set out_lines [list]
+
+    foreach line [split $content "\n"] {
+        if {[string first "spirit:id=\"$value_id\"" $line] >= 0} {
+            set old_line $line
+            set indent ""
+            regexp {^([[:space:]]*)} $line -> indent
+
+            set order 0
+            regexp {spirit:order="([^"]+)"} $line -> order
+
+            set minimum 0
+            regexp {spirit:minimum="([^"]+)"} $line -> minimum
+
+            set maximum 1
+            regexp {spirit:maximum="([^"]+)"} $line -> maximum
+
+            set value 0
+            regexp {>([^<]*)</spirit:value>} $line -> value
+
+            set line "${indent}<spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"$value_id\" spirit:dependency=\"$dependency\" spirit:order=\"$order\" spirit:minimum=\"$minimum\" spirit:maximum=\"$maximum\" spirit:rangeType=\"long\">$value</spirit:value>"
+            if {$line ne $old_line} {
+                set changed 1
+            }
+        }
+        lappend out_lines $line
+    }
+
+    return [join $out_lines "\n"]
+}
+
+proc ensure_alioth_perip_component_parameters {component_xml} {
+    if {![file exists $component_xml]} {
+        puts "WARNING: IP component.xml not found: $component_xml"
+        return
+    }
+
+    set fp [open $component_xml r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    set min_perip_core_revision 96
+    set model_anchor "    </spirit:modelParameters>\n  </spirit:model>\n"
+    set user_anchor "  </spirit:parameters>\n  <spirit:vendorExtensions>\n"
+
+    foreach spec [alioth_perip_parameter_specs] {
+        lassign $spec name model_display user_display description default_value order
+
+        if {[string first "MODELPARAM_VALUE.$name" $content] < 0} {
+            set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>$name</spirit:name>\n        <spirit:displayName>$model_display</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.$name\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.$name&apos;))\" spirit:order=\"$order\" spirit:minimum=\"0\" spirit:maximum=\"1\" spirit:rangeType=\"long\">$default_value</spirit:value>\n      </spirit:modelParameter>\n"
+            set content [insert_text_before_anchor $content $model_anchor $model_param \
+                "$name model parameter" $component_xml]
+            set changed 1
+        }
+
+        if {[string first "spirit:id=\"PARAM_VALUE.$name\"" $content] < 0} {
+            set user_param "    <spirit:parameter>\n      <spirit:name>$name</spirit:name>\n      <spirit:displayName>$user_display</spirit:displayName>\n      <spirit:description>$description</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.$name\" spirit:choiceRef=\"choice_pairs_alkaid_onoff\" spirit:order=\"$order\">$default_value</spirit:value>\n    </spirit:parameter>\n"
+            set content [insert_text_before_anchor $content $user_anchor $user_param \
+                "$name user parameter" $component_xml]
+            set changed 1
+        }
+    }
+
+    foreach name [alioth_perip_gpio0_dependent_params] {
+        set model_dependency "(([alioth_xml_param_dep $name] = 1) and ([alioth_xml_param_dep ENABLE_PERIP_GPIO0] = 1))"
+        set content [alioth_xml_set_value_dependency_by_id \
+            $content "MODELPARAM_VALUE.$name" $model_dependency changed]
+
+        set param_dependency "([alioth_xml_param_dep ENABLE_PERIP_GPIO0] = 1)"
+        set content [alioth_xml_set_named_block_enablement \
+            $content parameter $name parameterInfo PARAM_ENABLEMENT $param_dependency true changed]
+    }
+
+    foreach spec [alioth_perip_port_enablement_specs] {
+        lassign $spec port feature
+        set dependency "([alioth_xml_modelparam_dep $feature] = 1)"
+        set default_enabled [alioth_perip_enablement_default $feature]
+        set content [alioth_xml_set_named_block_enablement \
+            $content port $port portInfo PORT_ENABLEMENT $dependency $default_enabled changed]
+    }
+
+    foreach spec [alioth_perip_bus_enablement_specs] {
+        lassign $spec bus_if feature
+        set dependency "([alioth_xml_modelparam_dep $feature] = 1)"
+        set default_enabled [alioth_perip_enablement_default $feature]
+        set content [alioth_xml_set_named_block_enablement \
+            $content busInterface $bus_if busInterfaceInfo BUSIF_ENABLEMENT $dependency $default_enabled changed]
+    }
+
+    if {[regexp {<xilinx:coreRevision>([0-9]+)</xilinx:coreRevision>} \
+            $content match core_revision]} {
+        if {$core_revision < $min_perip_core_revision} {
+            regsub {<xilinx:coreRevision>[0-9]+</xilinx:coreRevision>} \
+                $content "<xilinx:coreRevision>$min_perip_core_revision</xilinx:coreRevision>" content
+            set changed 1
+        } elseif {$changed} {
+            set next_core_revision [expr {$core_revision + 1}]
+            regsub {<xilinx:coreRevision>[0-9]+</xilinx:coreRevision>} \
+                $content "<xilinx:coreRevision>$next_core_revision</xilinx:coreRevision>" content
+            set changed 1
+        }
+    }
+
+    if {$changed} {
+        set fp [open $component_xml w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Registered peripheral IP parameters and dynamic external ports in $component_xml"
+    }
+}
+
 proc ensure_alioth_mem_init_component_parameters {component_xml} {
     if {![file exists $component_xml]} {
         puts "WARNING: IP component.xml not found: $component_xml"
@@ -402,6 +759,148 @@ proc ensure_alioth_mem_init_xgui_parameters {xgui_tcl} {
         puts -nonewline $fp $content
         close $fp
         puts "Registered memory init XGUI parameters in $xgui_tcl"
+    }
+}
+
+proc alioth_perip_xgui_bool_proc {} {
+    return {proc alioth_xgui_bool_to_enable {value} {
+  set lower [string tolower $value]
+  if {$lower eq "1" || $lower eq "true" || $lower eq "yes" || $lower eq "on"} {
+    return true
+  }
+  return false
+}
+}
+}
+
+proc alioth_perip_xgui_update_param_proc {name} {
+    return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s } {}
+} $name $name]
+}
+
+proc alioth_perip_xgui_model_param_proc {name} {
+    if {$name in [alioth_perip_gpio0_dependent_params]} {
+        return [format {proc update_MODELPARAM_VALUE.%s { MODELPARAM_VALUE.%s PARAM_VALUE.%s PARAM_VALUE.ENABLE_PERIP_GPIO0 } {
+  set local_enabled [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.%s}]]
+  set gpio0_enabled [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_PERIP_GPIO0}]]
+  set_property value [expr {$local_enabled && $gpio0_enabled ? 1 : 0}] ${MODELPARAM_VALUE.%s}
+}
+} $name $name $name $name $name]
+    }
+
+    return [format {proc update_MODELPARAM_VALUE.%s { MODELPARAM_VALUE.%s PARAM_VALUE.%s } {
+  set_property value [get_property value ${PARAM_VALUE.%s}] ${MODELPARAM_VALUE.%s}
+}
+} $name $name $name $name $name]
+}
+
+proc alioth_perip_xgui_param_enable_proc {name} {
+    return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_PERIP_GPIO0 } {
+  set enabled [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_PERIP_GPIO0}]]
+  set_property enabled $enabled ${PARAM_ENABLEMENT.%s}
+}
+} $name $name $name]
+}
+
+proc alioth_perip_xgui_port_enable_proc {port feature} {
+    return [format {proc update_PORT_ENABLEMENT.%s { MODELPARAM_VALUE.%s PORT_ENABLEMENT.%s } {
+  set enabled [alioth_xgui_bool_to_enable [get_property value ${MODELPARAM_VALUE.%s}]]
+  set_property value $enabled ${PORT_ENABLEMENT.%s}
+}
+} $port $feature $port $feature $port]
+}
+
+proc alioth_perip_xgui_bus_enable_proc {bus_if feature} {
+    return [format {proc update_BUSIF_ENABLEMENT.%s { MODELPARAM_VALUE.%s BUSIF_ENABLEMENT.%s } {
+  set enabled [alioth_xgui_bool_to_enable [get_property value ${MODELPARAM_VALUE.%s}]]
+  set_property value $enabled ${BUSIF_ENABLEMENT.%s}
+}
+} $bus_if $feature $bus_if $feature $bus_if]
+}
+
+proc ensure_alioth_perip_xgui_parameters {xgui_tcl} {
+    if {![file exists $xgui_tcl]} {
+        puts "WARNING: IP XGUI Tcl not found: $xgui_tcl"
+        return
+    }
+
+    set fp [open $xgui_tcl r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    set param_proc_anchor "proc update_MODELPARAM_VALUE.ENABLE_RV64"
+    set bool_proc [alioth_perip_xgui_bool_proc]
+    if {[string first "proc alioth_xgui_bool_to_enable" $content] < 0} {
+        set content [insert_text_before_anchor $content $param_proc_anchor "\n$bool_proc\n" \
+            "peripheral XGUI bool helper proc" $xgui_tcl]
+        set changed 1
+    } else {
+        set content [replace_tcl_proc $content "alioth_xgui_bool_to_enable" $bool_proc changed]
+    }
+
+    foreach spec [alioth_perip_parameter_specs] {
+        lassign $spec name model_display user_display description default_value order
+        if {[string first "proc update_PARAM_VALUE.$name " $content] < 0} {
+            set insert_text "\nproc update_PARAM_VALUE.$name { PARAM_VALUE.$name } {}\nproc validate_PARAM_VALUE.$name { PARAM_VALUE.$name } {\n  return true\n}\n"
+            set content [insert_text_before_anchor $content $param_proc_anchor $insert_text \
+                "$name XGUI parameter proc" $xgui_tcl]
+            set changed 1
+        }
+        if {[string first "proc update_MODELPARAM_VALUE.$name " $content] < 0} {
+            set insert_text "\nproc update_MODELPARAM_VALUE.$name { MODELPARAM_VALUE.$name PARAM_VALUE.$name } {\n  set_property value \[get_property value \${PARAM_VALUE.$name}\] \${MODELPARAM_VALUE.$name}\n}\n"
+            set content [insert_text_before_anchor $content $param_proc_anchor $insert_text \
+                "$name XGUI model parameter proc" $xgui_tcl]
+            set changed 1
+        }
+
+        set update_proc [alioth_perip_xgui_update_param_proc $name]
+        set content [replace_tcl_proc $content "update_PARAM_VALUE.$name" $update_proc changed]
+
+        set update_proc [alioth_perip_xgui_model_param_proc $name]
+        set content [replace_tcl_proc $content "update_MODELPARAM_VALUE.$name" $update_proc changed]
+    }
+
+    foreach name [alioth_perip_gpio0_dependent_params] {
+        set update_proc [alioth_perip_xgui_param_enable_proc $name]
+        if {[string first "proc update_PARAM_ENABLEMENT.$name " $content] < 0} {
+            set content [insert_text_before_anchor $content $param_proc_anchor "\n$update_proc" \
+                "$name XGUI parameter enablement proc" $xgui_tcl]
+            set changed 1
+        } else {
+            set content [replace_tcl_proc $content "update_PARAM_ENABLEMENT.$name" $update_proc changed]
+        }
+    }
+
+    foreach spec [alioth_perip_port_enablement_specs] {
+        lassign $spec port feature
+        set update_proc [alioth_perip_xgui_port_enable_proc $port $feature]
+        if {[string first "proc update_PORT_ENABLEMENT.$port " $content] < 0} {
+            set content [insert_text_before_anchor $content $param_proc_anchor "\n$update_proc" \
+                "$port XGUI port enablement proc" $xgui_tcl]
+            set changed 1
+        } else {
+            set content [replace_tcl_proc $content "update_PORT_ENABLEMENT.$port" $update_proc changed]
+        }
+    }
+
+    foreach spec [alioth_perip_bus_enablement_specs] {
+        lassign $spec bus_if feature
+        set update_proc [alioth_perip_xgui_bus_enable_proc $bus_if $feature]
+        if {[string first "proc update_BUSIF_ENABLEMENT.$bus_if " $content] < 0} {
+            set content [insert_text_before_anchor $content $param_proc_anchor "\n$update_proc" \
+                "$bus_if XGUI bus enablement proc" $xgui_tcl]
+            set changed 1
+        } else {
+            set content [replace_tcl_proc $content "update_BUSIF_ENABLEMENT.$bus_if" $update_proc changed]
+        }
+    }
+
+    if {$changed} {
+        set fp [open $xgui_tcl w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Registered peripheral XGUI parameters in $xgui_tcl"
     }
 }
 
@@ -981,6 +1480,24 @@ proc alioth_xgui_init_gui_block {} {
         lappend lines {}
     }
 
+    lappend lines {  set perip_page [ipgui::add_page $IPINST -name "Peripherals" -layout vertical]}
+    lappend lines {  set perip_columns [ipgui::add_panel $IPINST -name perip_columns -parent ${perip_page} -layout horizontal]}
+    lappend lines {  set perip_external_group [ipgui::add_group $IPINST -name External_Peripherals -parent ${perip_columns} -display_name {External Ports} -layout vertical]}
+    lappend lines {  set perip_mux_group [ipgui::add_group $IPINST -name Muxed_Peripherals -parent ${perip_columns} -display_name {GPIO0-Muxed Devices} -layout vertical]}
+    lappend lines {}
+
+    foreach spec [alioth_perip_parameter_specs] {
+        lassign $spec name model_display user_display description default_value order
+        if {$name in {ENABLE_PERIP_TIMER ENABLE_PERIP_SPI ENABLE_PERIP_I2C0 ENABLE_PERIP_I2C1 ENABLE_PERIP_UART1}} {
+            set parent "perip_mux_group"
+        } else {
+            set parent "perip_external_group"
+        }
+        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${$parent} -widget comboBox\]"
+        lappend lines "  set_property tooltip {$description} \${$name}"
+        lappend lines {}
+    }
+
     lappend lines {  set bpu_page [ipgui::add_page $IPINST -name "Branch Prediction" -layout vertical]}
     lappend lines {  set bpu_columns [ipgui::add_panel $IPINST -name bpu_columns -parent ${bpu_page} -layout horizontal]}
     lappend lines {  set base_bpu_group [ipgui::add_group $IPINST -name Base_BPU -parent ${bpu_columns} -display_name {Base Predictor} -layout vertical]}
@@ -1312,6 +1829,20 @@ proc configure_alioth_feature_parameters {} {
     set cell [lindex $cells 0]
     set xlen [verilog_define_value XLEN 32]
     set enable_rv64 [expr {$xlen eq "64" ? 1 : 0}]
+    set enable_perip_gpio0 [verilog_define_bool ENABLE_PERIP_GPIO0 1]
+    set enable_perip_timer [verilog_define_bool ENABLE_PERIP_TIMER 0]
+    set enable_perip_spi [verilog_define_bool ENABLE_PERIP_SPI 0]
+    set enable_perip_i2c0 [verilog_define_bool ENABLE_PERIP_I2C0 0]
+    set enable_perip_i2c1 [verilog_define_bool ENABLE_PERIP_I2C1 0]
+    set enable_perip_uart1 [verilog_define_bool ENABLE_PERIP_UART1 0]
+
+    if {!$enable_perip_gpio0} {
+        set enable_perip_timer 0
+        set enable_perip_spi 0
+        set enable_perip_i2c0 0
+        set enable_perip_i2c1 0
+        set enable_perip_uart1 0
+    }
 
     set_bd_config_if_present $cell XLEN $xlen
 
@@ -1352,10 +1883,125 @@ proc configure_alioth_feature_parameters {} {
         BPU_TAGE_HIST0 [verilog_define_value BPU_TAGE_HIST0 4] \
         BPU_TAGE_HIST1 [verilog_define_value BPU_TAGE_HIST1 8] \
         BPU_TAGE_HIST2 [verilog_define_value BPU_TAGE_HIST2 12] \
-        BPU_TAGE_HIST3 [verilog_define_value BPU_TAGE_HIST3 16]]
+        BPU_TAGE_HIST3 [verilog_define_value BPU_TAGE_HIST3 16] \
+        ENABLE_PERIP_TIMER $enable_perip_timer \
+        ENABLE_PERIP_SPI $enable_perip_spi \
+        ENABLE_PERIP_I2C0 $enable_perip_i2c0 \
+        ENABLE_PERIP_I2C1 $enable_perip_i2c1 \
+        ENABLE_PERIP_UART0 [verilog_define_bool ENABLE_PERIP_UART0 1] \
+        ENABLE_PERIP_UART1 $enable_perip_uart1 \
+        ENABLE_PERIP_GPIO0 $enable_perip_gpio0 \
+        ENABLE_PERIP_GPIO1 [verilog_define_bool ENABLE_PERIP_GPIO1 0]]
 
     foreach {feature value} $feature_values {
         set_bd_config_if_present $cell $feature $value
+    }
+}
+
+proc bd_config_bool {cell feature default_value} {
+    set property_name CONFIG.$feature
+    if {[lsearch -exact [list_property $cell] $property_name] < 0} {
+        return $default_value
+    }
+
+    set value [get_property $property_name $cell]
+    if {[string is integer -strict $value]} {
+        return [expr {$value != 0}]
+    }
+
+    set lower [string tolower $value]
+    return [expr {$lower in {true yes on}}]
+}
+
+proc alioth_soc_cell_needs_port_refresh {cell} {
+    set cell_path [get_property PATH $cell]
+    if {$cell_path eq ""} {
+        set cell_path /[get_property NAME $cell]
+    }
+
+    set needs_refresh 0
+    set enable_uart0 [bd_config_bool $cell ENABLE_PERIP_UART0 1]
+    set enable_gpio0 [bd_config_bool $cell ENABLE_PERIP_GPIO0 1]
+    set enable_gpio1 [bd_config_bool $cell ENABLE_PERIP_GPIO1 0]
+    set enable_timer [bd_config_bool $cell ENABLE_PERIP_TIMER 0]
+
+    if {$enable_uart0 && (
+        [llength [get_bd_intf_pins -quiet ${cell_path}/UART]] == 0 ||
+        [llength [get_bd_pins -quiet ${cell_path}/uart0_rxd_i]] == 0 ||
+        [llength [get_bd_pins -quiet ${cell_path}/uart0_txd_o]] == 0)} {
+        set needs_refresh 1
+    }
+
+    if {$enable_gpio0 && (
+        [llength [get_bd_intf_pins -quiet ${cell_path}/GPIO0]] == 0 ||
+        [llength [get_bd_pins -quiet ${cell_path}/gpio0_in_i]] == 0 ||
+        [llength [get_bd_pins -quiet ${cell_path}/gpio0_out_o]] == 0 ||
+        [llength [get_bd_pins -quiet ${cell_path}/gpio0_dir_o]] == 0)} {
+        set needs_refresh 1
+    }
+
+    if {$enable_gpio1 && (
+        [llength [get_bd_intf_pins -quiet ${cell_path}/GPIO1]] == 0 ||
+        [llength [get_bd_pins -quiet ${cell_path}/gpio1_in_i]] == 0 ||
+        [llength [get_bd_pins -quiet ${cell_path}/gpio1_out_o]] == 0 ||
+        [llength [get_bd_pins -quiet ${cell_path}/gpio1_dir_o]] == 0)} {
+        set needs_refresh 1
+    }
+
+    if {$enable_timer &&
+        [llength [get_bd_pins -quiet ${cell_path}/low_speed_clk_i]] == 0} {
+        set needs_refresh 1
+    }
+
+    return $needs_refresh
+}
+
+proc refresh_alioth_soc_cell_ports_if_needed {} {
+    set cell [lindex [get_bd_cells -quiet /alioth_soc_0] 0]
+    if {$cell eq ""} {
+        set cells [get_bd_cells -quiet -hier -filter {VLNV =~ "xilinx.com:user:alioth_soc:*"}]
+        if {[llength $cells] == 0} {
+            return
+        }
+        set cell [lindex $cells 0]
+    }
+
+    if {![alioth_soc_cell_needs_port_refresh $cell]} {
+        return
+    }
+
+    set vlnv [get_property VLNV $cell]
+    set temp_name [get_property NAME $cell]_port_refresh
+    set old_pattern /[get_property NAME $cell]_old*
+    puts "Refreshing [get_property NAME $cell] BD ports for conditional peripheral interfaces"
+    set temp_cell [create_bd_cell -type ip -vlnv $vlnv $temp_name]
+
+    if {[catch {replace_bd_cell -preserve_name -preserve_configuration $cell $temp_cell} msg]} {
+        puts "WARNING: alioth_soc BD port refresh failed: $msg"
+        catch {delete_bd_objs $temp_cell}
+        return
+    }
+
+    set old_cells [get_bd_cells -quiet $old_pattern]
+    if {[llength $old_cells] > 0} {
+        delete_bd_objs $old_cells
+    }
+}
+
+proc remove_stale_alioth_soc_refresh_ips {} {
+    set refresh_cells [get_bd_cells -quiet -hier *refresh*]
+    if {[llength $refresh_cells] > 0} {
+        puts "Removing stale alioth_soc refresh BD cells: $refresh_cells"
+        delete_bd_objs $refresh_cells
+    }
+
+    set refresh_ips [get_ips -quiet *refresh*]
+    foreach ip $refresh_ips {
+        set files [get_files -quiet -of_objects $ip]
+        if {[llength $files] > 0} {
+            puts "Removing stale alioth_soc refresh IP files: $files"
+            remove_files -quiet $files
+        }
     }
 }
 
@@ -1421,9 +2067,11 @@ set ip_repo_dir [file dirname $ip_repo_src]
 remove_duplicate_perip_top_sources [file join $ip_repo_dir component.xml]
 ensure_alioth_hot_cache_component_parameters [file join $ip_repo_dir component.xml]
 ensure_alioth_mem_init_component_parameters [file join $ip_repo_dir component.xml]
+ensure_alioth_perip_component_parameters [file join $ip_repo_dir component.xml]
 ensure_alioth_bpu_component_parameters [file join $ip_repo_dir component.xml]
 ensure_alioth_hot_cache_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
 ensure_alioth_mem_init_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
+ensure_alioth_perip_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
 ensure_alioth_bpu_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
 ensure_alioth_xgui_layout [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
 ensure_component_source_file [file join $ip_repo_dir component.xml] \
@@ -1449,6 +2097,7 @@ set bd_file [lindex $bd_file 0]
 
 open_bd_design $bd_file
 update_ip_catalog -rebuild
+remove_stale_alioth_soc_refresh_ips
 
 set alioth_ips [get_ips -quiet alioth_soc_t1_alioth_soc_0_0]
 if {[llength $alioth_ips] > 0} {
@@ -1458,6 +2107,8 @@ if {[llength $alioth_ips] > 0} {
 }
 
 upgrade_alioth_bd_cells
+configure_alioth_feature_parameters
+refresh_alioth_soc_cell_ports_if_needed
 configure_alioth_feature_parameters
 validate_bd_design
 save_bd_design

@@ -175,6 +175,31 @@
 `define BPU_TAGE_HIST3 16
 `endif
 
+`ifndef ENABLE_PERIP_TIMER
+`define ENABLE_PERIP_TIMER 0
+`endif
+`ifndef ENABLE_PERIP_SPI
+`define ENABLE_PERIP_SPI 0
+`endif
+`ifndef ENABLE_PERIP_I2C0
+`define ENABLE_PERIP_I2C0 0
+`endif
+`ifndef ENABLE_PERIP_I2C1
+`define ENABLE_PERIP_I2C1 0
+`endif
+`ifndef ENABLE_PERIP_UART0
+`define ENABLE_PERIP_UART0 1
+`endif
+`ifndef ENABLE_PERIP_UART1
+`define ENABLE_PERIP_UART1 0
+`endif
+`ifndef ENABLE_PERIP_GPIO0
+`define ENABLE_PERIP_GPIO0 1
+`endif
+`ifndef ENABLE_PERIP_GPIO1
+`define ENABLE_PERIP_GPIO1 0
+`endif
+
 // 内存和地址配置
 `define ITCM_ADDR_WIDTH 17  // ITCM地址宽度，16位对应64KB
 `define DTCM_ADDR_WIDTH 16  // DTCM地址宽度，16位对应64KB
