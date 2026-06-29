@@ -93,19 +93,65 @@ proc ensure_component_source_file {component_xml source_name anchor_name} {
     set content [read $fp]
     close $fp
 
-    set anchor_entry "      <spirit:file>\n        <spirit:name>$anchor_name</spirit:name>\n        <spirit:fileType>systemVerilogSource</spirit:fileType>\n        <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>\n      </spirit:file>\n"
-    if {[string first $anchor_entry $content] < 0} {
+    set source_entry "      <spirit:file>\n        <spirit:name>$source_name</spirit:name>\n        <spirit:fileType>systemVerilogSource</spirit:fileType>\n        <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>\n      </spirit:file>\n"
+
+    set out_lines [list]
+    set block_lines [list]
+    set in_file 0
+    set anchors 0
+
+    foreach line [split $content "\n"] {
+        if {!$in_file && [string first "<spirit:file>" $line] >= 0} {
+            set in_file 1
+            set block_lines [list $line]
+            continue
+        }
+
+        if {$in_file} {
+            lappend block_lines $line
+            if {[string first "</spirit:file>" $line] >= 0} {
+                set block_text [join $block_lines "\n"]
+                set file_name ""
+                regexp {<spirit:name>([^<]+)</spirit:name>} $block_text match file_name
+
+                if {$file_name ne $source_name} {
+                    foreach block_line $block_lines {
+                        lappend out_lines $block_line
+                    }
+                    if {$file_name eq $anchor_name} {
+                        incr anchors
+                        foreach source_line [split [string trimright $source_entry "\n"] "\n"] {
+                            lappend out_lines $source_line
+                        }
+                    }
+                }
+
+                set in_file 0
+                set block_lines [list]
+            }
+            continue
+        }
+
+        lappend out_lines $line
+    }
+
+    if {$in_file} {
+        foreach block_line $block_lines {
+            lappend out_lines $block_line
+        }
+    }
+
+    if {$anchors == 0} {
         error "Could not insert $source_name into $component_xml; anchor $anchor_name not found"
     }
 
-    set source_entry "      <spirit:file>\n        <spirit:name>$source_name</spirit:name>\n        <spirit:fileType>systemVerilogSource</spirit:fileType>\n        <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>\n      </spirit:file>\n"
-    set content [string map [list $source_entry ""] $content]
-    set content [string map [list $anchor_entry "${anchor_entry}${source_entry}"] $content]
-
-    set fp [open $component_xml w]
-    puts -nonewline $fp $content
-    close $fp
-    puts "Registered $source_name in $component_xml"
+    set new_content [join $out_lines "\n"]
+    if {$new_content ne $content} {
+        set fp [open $component_xml w]
+        puts -nonewline $fp $new_content
+        close $fp
+        puts "Registered $source_name in $component_xml"
+    }
 }
 
 proc insert_text_before_anchor {content anchor insert_text label file_name} {
@@ -1747,41 +1793,66 @@ proc ensure_generated_ip_source_file {ip_xml source_leaf anchor_leaf} {
     set content [read $fp]
     close $fp
 
-    set anchor_pattern "      <spirit:file>\n        <spirit:name>(\[^<\]*/$anchor_leaf)</spirit:name>\n        <spirit:fileType>systemVerilogSource</spirit:fileType>\n      </spirit:file>\n"
-    set matches [regexp -all -inline $anchor_pattern $content]
-    if {[llength $matches] == 0} {
+    set out_lines [list]
+    set block_lines [list]
+    set in_file 0
+    set anchors 0
+
+    foreach line [split $content "\n"] {
+        if {!$in_file && [string first "<spirit:file>" $line] >= 0} {
+            set in_file 1
+            set block_lines [list $line]
+            continue
+        }
+
+        if {$in_file} {
+            lappend block_lines $line
+            if {[string first "</spirit:file>" $line] >= 0} {
+                set block_text [join $block_lines "\n"]
+                set file_name ""
+                regexp {<spirit:name>([^<]+)</spirit:name>} $block_text match file_name
+
+                if {[file tail $file_name] ne $source_leaf} {
+                    foreach block_line $block_lines {
+                        lappend out_lines $block_line
+                    }
+                    if {[file tail $file_name] eq $anchor_leaf} {
+                        set source_path "[file dirname $file_name]/$source_leaf"
+                        set source_entry "      <spirit:file>\n        <spirit:name>$source_path</spirit:name>\n        <spirit:fileType>systemVerilogSource</spirit:fileType>\n      </spirit:file>\n"
+                        incr anchors
+                        foreach source_line [split [string trimright $source_entry "\n"] "\n"] {
+                            lappend out_lines $source_line
+                        }
+                    }
+                }
+
+                set in_file 0
+                set block_lines [list]
+            }
+            continue
+        }
+
+        lappend out_lines $line
+    }
+
+    if {$in_file} {
+        foreach block_line $block_lines {
+            lappend out_lines $block_line
+        }
+    }
+
+    if {$anchors == 0} {
         puts "WARNING: anchor $anchor_leaf not found in generated IP XML $ip_xml"
         return
     }
 
-    set removals [list]
-    set replacements [list]
-    array unset seen_source
-    array unset seen_anchor
-
-    for {set idx 0} {$idx < [llength $matches]} {incr idx 2} {
-        set anchor_entry [lindex $matches $idx]
-        set anchor_path [lindex $matches [expr {$idx + 1}]]
-        set source_path "[file dirname $anchor_path]/$source_leaf"
-        set source_entry "      <spirit:file>\n        <spirit:name>$source_path</spirit:name>\n        <spirit:fileType>systemVerilogSource</spirit:fileType>\n      </spirit:file>\n"
-
-        if {![info exists seen_source($source_entry)]} {
-            lappend removals $source_entry ""
-            set seen_source($source_entry) 1
-        }
-        if {![info exists seen_anchor($anchor_entry)]} {
-            lappend replacements $anchor_entry "${anchor_entry}${source_entry}"
-            set seen_anchor($anchor_entry) 1
-        }
+    set new_content [join $out_lines "\n"]
+    if {$new_content ne $content} {
+        set fp [open $ip_xml w]
+        puts -nonewline $fp $new_content
+        close $fp
+        puts "Registered $source_leaf in generated IP XML $ip_xml"
     }
-
-    set content [string map $removals $content]
-    set content [string map $replacements $content]
-
-    set fp [open $ip_xml w]
-    puts -nonewline $fp $content
-    close $fp
-    puts "Registered $source_leaf in generated IP XML $ip_xml"
 }
 
 proc ensure_generated_ip_source_files {project_path source_leaf anchor_leaf} {

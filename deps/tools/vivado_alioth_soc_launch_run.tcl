@@ -123,9 +123,24 @@ proc configure_impl_run {run_name} {
     }
 }
 
+proc alioth_soc_ip_synth_run_complete {project_path} {
+    set project_dir [file dirname $project_path]
+    set run_dir [file join $project_dir rv_test.runs alioth_soc_t1_alioth_soc_0_0_synth_1]
+    set dcp_path [file join $run_dir alioth_soc_t1_alioth_soc_0_0.dcp]
+    set end_marker [file join $run_dir .vivado.end.rst]
+    set error_marker [file join $run_dir .vivado.error.rst]
+
+    if {[file exists $error_marker]} {
+        return 0
+    }
+    return [expr {[file exists $dcp_path] && [file exists $end_marker]}]
+}
+
 open_project $project_path
 configure_verilog_defines
 
+set requested_run_name $run_name
+set fallback_materializes_ip 0
 set runs [get_runs -quiet $run_name]
 if {[llength $runs] == 0} {
     if {$run_name eq "alioth_soc_t1_alioth_soc_0_0_synth_1"} {
@@ -134,6 +149,7 @@ if {[llength $runs] == 0} {
             puts "Vivado run '$run_name' not found; launching synth_1 to materialize alioth_soc IP products"
             set run_name synth_1
             set runs $fallback_runs
+            set fallback_materializes_ip 1
         } else {
             error "Vivado run '$run_name' not found and fallback synth_1 is unavailable"
         }
@@ -179,10 +195,13 @@ puts "Run $run_name status: $status"
 puts "Run $run_name progress: $progress"
 
 if {$to_step eq ""} {
-    if {[string first "Complete" $status] < 0} {
+    if {$fallback_materializes_ip &&
+        $requested_run_name eq "alioth_soc_t1_alioth_soc_0_0_synth_1" &&
+        [alioth_soc_ip_synth_run_complete $project_path]} {
+        puts "Hidden alioth_soc OOC IP synthesis completed; accepting fallback synth_1 status: $status"
+    } elseif {[string first "Complete" $status] < 0} {
         error "Run $run_name did not complete successfully: $status"
-    }
-    if {$progress ne "100%"} {
+    } elseif {$progress ne "100%"} {
         error "Run $run_name did not complete: progress=$progress status=$status"
     }
 } else {
