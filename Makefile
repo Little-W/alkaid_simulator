@@ -55,6 +55,8 @@ ALIOTH_SOC_IP_SYNTH_DCP ?= ${ALIOTH_SOC_IP_SYNTH_RUN_DIR}/alioth_soc_t1_alioth_s
 ALIOTH_SOC_SYNTH_UTIL_RPT ?= ${ALIOTH_SOC_SYNTH_RUN_DIR}/alioth_soc_t1_wrapper_utilization_synth.rpt
 ALIOTH_SOC_IMPL_TIMING_RPT ?= ${ALIOTH_SOC_IMPL_RUN_DIR}/alioth_soc_t1_wrapper_timing_summary_postroute_physopted.rpt
 ALIOTH_SOC_IMPL_ROUTED_DCP ?= ${ALIOTH_SOC_IMPL_RUN_DIR}/alioth_soc_t1_wrapper_postroute_physopt.dcp
+ALIOTH_SOC_OOC_REPORT_DIR ?= ${BUILD_DIR}/alioth_ooc_reports/current_constrained
+ALIOTH_SOC_IMPL_REPORT_DIR ?= ${BUILD_DIR}/alioth_impl_reports/current
 
 alkaid:
 	@mkdir -p ${BUILD_DIR}
@@ -327,6 +329,14 @@ vivado_alioth_soc_synth: vivado_alioth_soc_ip_synth
 	@test -f ${ALIOTH_SOC_SYNTH_DCP}
 	@echo "Synthesis DCP: ${ALIOTH_SOC_SYNTH_DCP}"
 	@echo "Synthesis utilization report: ${ALIOTH_SOC_SYNTH_UTIL_RPT}"
+	@if [ -f ${ALIOTH_SOC_IP_SYNTH_DCP} ]; then \
+		mkdir -p ${ALIOTH_SOC_OOC_REPORT_DIR}; \
+		HOME=/tmp ${VIVADO_CMD} -mode batch -nojournal -nolog -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_ooc_report_constrained.tcl -tclargs ${ALIOTH_SOC_IP_SYNTH_DCP} ${ALIOTH_SOC_OOC_REPORT_DIR} 10.000; \
+		echo "OOC timing paths: ${ALIOTH_SOC_OOC_REPORT_DIR}/timing_paths_max_2000_ooc_synth_10ns.rpt"; \
+		echo "OOC dedup timing paths: ${ALIOTH_SOC_OOC_REPORT_DIR}/timing_paths_max_2000_ooc_synth_10ns_dedup.rpt"; \
+	else \
+		echo "Skipping OOC timing path report; OOC IP DCP not found: ${ALIOTH_SOC_IP_SYNTH_DCP}"; \
+	fi
 
 vivado_alioth_soc_impl: vivado_alioth_soc_synth
 	@test -f ${ALIOTH_SOC_SYNTH_DCP}
@@ -336,6 +346,10 @@ vivado_alioth_soc_impl: vivado_alioth_soc_synth
 	@test -f ${ALIOTH_SOC_IMPL_TIMING_RPT}
 	@echo "Post-route physopt DCP: ${ALIOTH_SOC_IMPL_ROUTED_DCP}"
 	@echo "Post-route physopt timing report: ${ALIOTH_SOC_IMPL_TIMING_RPT}"
+	@mkdir -p ${ALIOTH_SOC_IMPL_REPORT_DIR}
+	@HOME=/tmp ${VIVADO_CMD} -mode batch -nojournal -nolog -source ${SIM_ROOT_DIR}/deps/tools/vivado_report_dcp_timing_util.tcl -tclargs ${ALIOTH_SOC_IMPL_ROUTED_DCP} ${ALIOTH_SOC_IMPL_REPORT_DIR} 10.000
+	@echo "Post-route full timing paths: ${ALIOTH_SOC_IMPL_REPORT_DIR}/timing_paths_max_2000.rpt"
+	@echo "Post-route dedup timing paths: ${ALIOTH_SOC_IMPL_REPORT_DIR}/timing_paths_max_2000_dedup.rpt"
 
 vivado_alioth_soc: vivado_alioth_soc_impl
 	@echo "Real alioth_soc synth+impl flow completed."
