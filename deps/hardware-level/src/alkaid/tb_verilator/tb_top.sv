@@ -429,6 +429,11 @@ module dispatch_perf_probe (
     input wire [63:0] lane1_pair_supported,
     input wire [63:0] lane1_pair_wait_safe,
     input wire [63:0] lane1_sequential_pc,
+    input wire [63:0] lane1_wait_capture_accept,
+    input wire [63:0] lane1_wait_capture_current_safe,
+    input wire [63:0] lane1_wait_capture_has_dep,
+    input wire [63:0] lane1_wait_capture_slot,
+    input wire [63:0] lane1_wait_capture_supported,
     input wire [63:0] lane1_waw_lane0,
     input wire [63:0] queue_stall,
     input wire [63:0] reg_we_i,
@@ -708,10 +713,20 @@ module dispatch_perf_probe (
 	    reg [31:0] perf_lane1_rej_unsupported_bjp;
 	    reg [31:0] perf_lane1_rej_unsupported_div;
 	    reg [31:0] perf_lane1_rej_unsupported_csr;
-	    reg [31:0] perf_lane1_rej_unsupported_sys;
-	    reg [31:0] perf_lane1_rej_unsupported_amo;
-	    reg [31:0] perf_lane1_rej_unsupported_other;
-	    reg [31:0] perf_current_side_pair_opp;
+    reg [31:0] perf_lane1_rej_unsupported_sys;
+    reg [31:0] perf_lane1_rej_unsupported_amo;
+    reg [31:0] perf_lane1_rej_unsupported_other;
+    reg [31:0] perf_lane1_waitcap_no_lock_opp;
+    reg [31:0] perf_lane1_waitcap_block_lock;
+    reg [31:0] perf_lane1_waitcap_accept;
+    reg [31:0] perf_lane1_waitcap_lock_alu;
+    reg [31:0] perf_lane1_waitcap_lock_mem;
+    reg [31:0] perf_lane1_waitcap_lock_mul;
+    reg [31:0] perf_lane1_waitcap_lock_bjp;
+    reg [31:0] perf_lane1_waitcap_lock_other;
+    reg [31:0] perf_lane1_waitcap_lock_dep_lane0;
+    reg [31:0] perf_lane1_waitcap_lock_dep_hdu;
+    reg [31:0] perf_current_side_pair_opp;
 	    reg [31:0] perf_current_side_pair_accept;
 	    reg [31:0] perf_current_side_pair_rej_unsupported;
 	    reg [31:0] perf_current_side_pair_rej_fifo;
@@ -1002,8 +1017,24 @@ module dispatch_perf_probe (
 	    wire lane1_is_bjp_inst_dbg = (lane1_grp == `DECINFO_GRP_BJP);
 	    wire lane1_is_div_inst_dbg =
 	        (lane1_grp == `DECINFO_GRP_MULDIV) && !lane1_is_mul_inst;
-	    wire lane1_is_amo_mem_dbg =
-	        (lane1_grp == `DECINFO_GRP_MEM) && !lane1_is_plain_mem_inst;
+    wire lane1_is_amo_mem_dbg =
+        (lane1_grp == `DECINFO_GRP_MEM) && !lane1_is_plain_mem_inst;
+    wire perf_lane1_waitcap_no_lock_now =
+        issue_from_current[0] &&
+        lane1_wait_capture_slot[0] &&
+        !control_barrier_busy_q[0] &&
+        lane1_wait_capture_current_safe[0] &&
+        lane1_wait_capture_has_dep[0] &&
+        lane1_inst_valid[0] &&
+        lane1_wait_capture_supported[0] &&
+        !lane1_illegal_inst_i[0] &&
+        lane1_sequential_pc[0] &&
+        !hdu_lane1_waw_hazard[0] &&
+        !(lane1_is_plain_mem_inst[0] && hdu_non_alu_busy[0]) &&
+        !lane1_waw_lane0[0] &&
+        hdu_fifo_two_free[0];
+    wire perf_lane1_waitcap_block_lock_now =
+        perf_lane1_waitcap_no_lock_now && hdu_busy[0];
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -1235,10 +1266,20 @@ module dispatch_perf_probe (
 	            perf_lane1_rej_unsupported_bjp <= 32'd0;
 	            perf_lane1_rej_unsupported_div <= 32'd0;
 	            perf_lane1_rej_unsupported_csr <= 32'd0;
-	            perf_lane1_rej_unsupported_sys <= 32'd0;
-	            perf_lane1_rej_unsupported_amo <= 32'd0;
-	            perf_lane1_rej_unsupported_other <= 32'd0;
-	            perf_current_side_pair_opp <= 32'd0;
+            perf_lane1_rej_unsupported_sys <= 32'd0;
+            perf_lane1_rej_unsupported_amo <= 32'd0;
+            perf_lane1_rej_unsupported_other <= 32'd0;
+            perf_lane1_waitcap_no_lock_opp <= 32'd0;
+            perf_lane1_waitcap_block_lock <= 32'd0;
+            perf_lane1_waitcap_accept <= 32'd0;
+            perf_lane1_waitcap_lock_alu <= 32'd0;
+            perf_lane1_waitcap_lock_mem <= 32'd0;
+            perf_lane1_waitcap_lock_mul <= 32'd0;
+            perf_lane1_waitcap_lock_bjp <= 32'd0;
+            perf_lane1_waitcap_lock_other <= 32'd0;
+            perf_lane1_waitcap_lock_dep_lane0 <= 32'd0;
+            perf_lane1_waitcap_lock_dep_hdu <= 32'd0;
+            perf_current_side_pair_opp <= 32'd0;
 	            perf_current_side_pair_accept <= 32'd0;
 	            perf_current_side_pair_rej_unsupported <= 32'd0;
 	            perf_current_side_pair_rej_fifo <= 32'd0;
@@ -1379,6 +1420,42 @@ module dispatch_perf_probe (
             if (wait_valid && !wait_ready) perf_wait_not_ready <= perf_wait_not_ready + 32'd1;
             if (hdu_busy) perf_hdu_busy <= perf_hdu_busy + 32'd1;
             if (hdu_non_alu_busy) perf_hdu_non_alu_busy <= perf_hdu_non_alu_busy + 32'd1;
+            if (perf_lane1_waitcap_no_lock_now) begin
+                perf_lane1_waitcap_no_lock_opp <=
+                    perf_lane1_waitcap_no_lock_opp + 32'd1;
+            end
+            if (lane1_wait_capture_accept[0]) begin
+                perf_lane1_waitcap_accept <=
+                    perf_lane1_waitcap_accept + 32'd1;
+            end
+            if (perf_lane1_waitcap_block_lock_now) begin
+                perf_lane1_waitcap_block_lock <=
+                    perf_lane1_waitcap_block_lock + 32'd1;
+                if (lane1_is_alu_inst[0]) begin
+                    perf_lane1_waitcap_lock_alu <=
+                        perf_lane1_waitcap_lock_alu + 32'd1;
+                end else if (lane1_is_plain_mem_inst[0]) begin
+                    perf_lane1_waitcap_lock_mem <=
+                        perf_lane1_waitcap_lock_mem + 32'd1;
+                end else if (lane1_is_mul_inst[0]) begin
+                    perf_lane1_waitcap_lock_mul <=
+                        perf_lane1_waitcap_lock_mul + 32'd1;
+                end else if (lane1_is_bjp_inst_dbg) begin
+                    perf_lane1_waitcap_lock_bjp <=
+                        perf_lane1_waitcap_lock_bjp + 32'd1;
+                end else begin
+                    perf_lane1_waitcap_lock_other <=
+                        perf_lane1_waitcap_lock_other + 32'd1;
+                end
+                if (lane1_dep_lane0_any) begin
+                    perf_lane1_waitcap_lock_dep_lane0 <=
+                        perf_lane1_waitcap_lock_dep_lane0 + 32'd1;
+                end
+                if (hdu_lane1_raw_hazard[0]) begin
+                    perf_lane1_waitcap_lock_dep_hdu <=
+                        perf_lane1_waitcap_lock_dep_hdu + 32'd1;
+                end
+            end
             if (perf_lane1_pair_opp_now) begin
                 perf_lane1_pair_opp <= perf_lane1_pair_opp + 32'd1;
                 if (lane1_is_alu_inst) perf_lane1_pair_opp_alu <= perf_lane1_pair_opp_alu + 32'd1;
@@ -2521,6 +2598,16 @@ module tb_top (
 	    reg [31:0] timed_lane1_rej_unsupported_sys_start;
 	    reg [31:0] timed_lane1_rej_unsupported_amo_start;
 	    reg [31:0] timed_lane1_rej_unsupported_other_start;
+    reg [31:0] timed_lane1_waitcap_no_lock_opp_start;
+    reg [31:0] timed_lane1_waitcap_block_lock_start;
+    reg [31:0] timed_lane1_waitcap_accept_start;
+    reg [31:0] timed_lane1_waitcap_lock_alu_start;
+    reg [31:0] timed_lane1_waitcap_lock_mem_start;
+    reg [31:0] timed_lane1_waitcap_lock_mul_start;
+    reg [31:0] timed_lane1_waitcap_lock_bjp_start;
+    reg [31:0] timed_lane1_waitcap_lock_other_start;
+    reg [31:0] timed_lane1_waitcap_lock_dep_lane0_start;
+    reg [31:0] timed_lane1_waitcap_lock_dep_hdu_start;
 	    reg [31:0] timed_current_side_pair_opp_start;
 	    reg [31:0] timed_current_side_pair_accept_start;
 	    reg [31:0] timed_current_side_pair_rej_unsupported_start;
@@ -2704,6 +2791,16 @@ module tb_top (
 	    reg [31:0] timed_lane1_rej_unsupported_sys_stop;
 	    reg [31:0] timed_lane1_rej_unsupported_amo_stop;
 	    reg [31:0] timed_lane1_rej_unsupported_other_stop;
+    reg [31:0] timed_lane1_waitcap_no_lock_opp_stop;
+    reg [31:0] timed_lane1_waitcap_block_lock_stop;
+    reg [31:0] timed_lane1_waitcap_accept_stop;
+    reg [31:0] timed_lane1_waitcap_lock_alu_stop;
+    reg [31:0] timed_lane1_waitcap_lock_mem_stop;
+    reg [31:0] timed_lane1_waitcap_lock_mul_stop;
+    reg [31:0] timed_lane1_waitcap_lock_bjp_stop;
+    reg [31:0] timed_lane1_waitcap_lock_other_stop;
+    reg [31:0] timed_lane1_waitcap_lock_dep_lane0_stop;
+    reg [31:0] timed_lane1_waitcap_lock_dep_hdu_stop;
 	    reg [31:0] timed_current_side_pair_opp_stop;
 	    reg [31:0] timed_current_side_pair_accept_stop;
 	    reg [31:0] timed_current_side_pair_rej_unsupported_stop;
@@ -2975,6 +3072,16 @@ module tb_top (
 	            timed_lane1_rej_unsupported_sys_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_unsupported_sys;
 	            timed_lane1_rej_unsupported_amo_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_unsupported_amo;
 	            timed_lane1_rej_unsupported_other_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_unsupported_other;
+            timed_lane1_waitcap_no_lock_opp_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_no_lock_opp;
+            timed_lane1_waitcap_block_lock_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_block_lock;
+            timed_lane1_waitcap_accept_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_accept;
+            timed_lane1_waitcap_lock_alu_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_lock_alu;
+            timed_lane1_waitcap_lock_mem_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_lock_mem;
+            timed_lane1_waitcap_lock_mul_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_lock_mul;
+            timed_lane1_waitcap_lock_bjp_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_lock_bjp;
+            timed_lane1_waitcap_lock_other_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_lock_other;
+            timed_lane1_waitcap_lock_dep_lane0_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_lock_dep_lane0;
+            timed_lane1_waitcap_lock_dep_hdu_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_lock_dep_hdu;
 	            timed_current_side_pair_opp_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_opp;
 	            timed_current_side_pair_accept_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_accept;
 	            timed_current_side_pair_rej_unsupported_start <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_unsupported;
@@ -3164,6 +3271,16 @@ module tb_top (
 	            timed_lane1_rej_unsupported_sys_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_unsupported_sys;
 	            timed_lane1_rej_unsupported_amo_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_unsupported_amo;
 	            timed_lane1_rej_unsupported_other_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_rej_unsupported_other;
+            timed_lane1_waitcap_no_lock_opp_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_no_lock_opp;
+            timed_lane1_waitcap_block_lock_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_block_lock;
+            timed_lane1_waitcap_accept_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_accept;
+            timed_lane1_waitcap_lock_alu_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_lock_alu;
+            timed_lane1_waitcap_lock_mem_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_lock_mem;
+            timed_lane1_waitcap_lock_mul_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_lock_mul;
+            timed_lane1_waitcap_lock_bjp_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_lock_bjp;
+            timed_lane1_waitcap_lock_other_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_lock_other;
+            timed_lane1_waitcap_lock_dep_lane0_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_lock_dep_lane0;
+            timed_lane1_waitcap_lock_dep_hdu_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_lane1_waitcap_lock_dep_hdu;
 	            timed_current_side_pair_opp_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_opp;
 	            timed_current_side_pair_accept_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_accept;
 	            timed_current_side_pair_rej_unsupported_stop <= alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_current_side_pair_rej_unsupported;
@@ -3375,6 +3492,17 @@ module tb_top (
 	                         timed_lane1_rej_unsupported_sys_stop - timed_lane1_rej_unsupported_sys_start,
 	                         timed_lane1_rej_unsupported_amo_stop - timed_lane1_rej_unsupported_amo_start,
 	                         timed_lane1_rej_unsupported_other_stop - timed_lane1_rej_unsupported_other_start);
+                $display("TIMED_LANE1_WAITCAP_LOCK: no_lock_opp=%0d block_lock=%0d accept=%0d lock_alu=%0d lock_mem=%0d lock_mul=%0d lock_bjp=%0d lock_other=%0d dep_lane0=%0d dep_hdu=%0d",
+                         timed_lane1_waitcap_no_lock_opp_stop - timed_lane1_waitcap_no_lock_opp_start,
+                         timed_lane1_waitcap_block_lock_stop - timed_lane1_waitcap_block_lock_start,
+                         timed_lane1_waitcap_accept_stop - timed_lane1_waitcap_accept_start,
+                         timed_lane1_waitcap_lock_alu_stop - timed_lane1_waitcap_lock_alu_start,
+                         timed_lane1_waitcap_lock_mem_stop - timed_lane1_waitcap_lock_mem_start,
+                         timed_lane1_waitcap_lock_mul_stop - timed_lane1_waitcap_lock_mul_start,
+                         timed_lane1_waitcap_lock_bjp_stop - timed_lane1_waitcap_lock_bjp_start,
+                         timed_lane1_waitcap_lock_other_stop - timed_lane1_waitcap_lock_other_start,
+                         timed_lane1_waitcap_lock_dep_lane0_stop - timed_lane1_waitcap_lock_dep_lane0_start,
+                         timed_lane1_waitcap_lock_dep_hdu_stop - timed_lane1_waitcap_lock_dep_hdu_start);
 	                $display("TIMED_CURRENT_SIDE_PAIR: opp=%0d accept=%0d unsupported=%0d fifo=%0d cant_issue=%0d scoreboard_raw=%0d mem_busy=%0d other=%0d",
 	                         timed_current_side_pair_opp_stop - timed_current_side_pair_opp_start,
 	                         timed_current_side_pair_accept_stop - timed_current_side_pair_accept_start,
