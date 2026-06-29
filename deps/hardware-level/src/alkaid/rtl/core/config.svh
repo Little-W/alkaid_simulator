@@ -175,11 +175,19 @@
 `define DM_HALT_ADDR `DM_BASE_ADDR + 32'h0000_0800 // DM HALT寄存器地址
 
 // 内存初始化控制
+`ifndef INIT_ITCM
 `define INIT_ITCM 0       // 控制ITCM是否初始化，1表示初始化，0表示不初始化
+`endif
+`ifndef ITCM_INIT_FILE
 `define ITCM_INIT_FILE "main_itcm.mem" // ITCM初始化文件路径
+`endif
 
+`ifndef INIT_DTCM
 `define INIT_DTCM 0       // 控制DTCM是否初始化，1表示初始化，0表示不初始化
+`endif
+`ifndef DTCM_INIT_FILE
 `define DTCM_INIT_FILE "main_dtcm.mem" // ITCM初始化文件路径
+`endif
 
 // 总线宽度定义
 `define BUS_DATA_WIDTH `XLEN

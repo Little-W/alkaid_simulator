@@ -266,6 +266,126 @@ proc ensure_alioth_hot_cache_xgui_parameters {xgui_tcl} {
     }
 }
 
+proc alioth_mem_init_parameter_specs {} {
+    return [list \
+        [list INIT_ITCM "Enable ITCM Init" "初始化ITCM" \
+            "Initialize ITCM contents from the configured memory file." 0 22 1] \
+        [list ITCM_INIT_FILE "ITCM Init File" "ITCM初始化文件" \
+            "ITCM memory initialization file used when INIT_ITCM is enabled." main_itcm.mem 23 0] \
+        [list INIT_DTCM "Enable DTCM Init" "初始化DTCM" \
+            "Initialize DTCM contents from the configured memory file." 0 24 1] \
+        [list DTCM_INIT_FILE "DTCM Init File" "DTCM初始化文件" \
+            "DTCM memory initialization file used when INIT_DTCM is enabled." main_dtcm.mem 25 0]]
+}
+
+proc ensure_alioth_mem_init_component_parameters {component_xml} {
+    if {![file exists $component_xml]} {
+        puts "WARNING: IP component.xml not found: $component_xml"
+        return
+    }
+
+    set fp [open $component_xml r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    set min_mem_init_core_revision 76
+    set model_anchor "    </spirit:modelParameters>\n  </spirit:model>\n"
+    set user_anchor "  </spirit:parameters>\n  <spirit:vendorExtensions>\n"
+
+    foreach spec [alioth_mem_init_parameter_specs] {
+        lassign $spec name model_display user_display description default_value order is_bool
+
+        if {[string first "MODELPARAM_VALUE.$name" $content] < 0} {
+            if {$is_bool} {
+                set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>$name</spirit:name>\n        <spirit:displayName>$model_display</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.$name\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.$name&apos;))\" spirit:order=\"$order\" spirit:minimum=\"0\" spirit:maximum=\"1\" spirit:rangeType=\"long\">$default_value</spirit:value>\n      </spirit:modelParameter>\n"
+            } else {
+                set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"string\">\n        <spirit:name>$name</spirit:name>\n        <spirit:displayName>$model_display</spirit:displayName>\n        <spirit:value spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.$name\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.$name&apos;))\" spirit:order=\"$order\">$default_value</spirit:value>\n      </spirit:modelParameter>\n"
+            }
+            set content [insert_text_before_anchor $content $model_anchor $model_param \
+                "$name model parameter" $component_xml]
+            set changed 1
+        }
+
+        if {[string first "spirit:id=\"PARAM_VALUE.$name\"" $content] < 0} {
+            if {$is_bool} {
+                set value_attrs "spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.$name\" spirit:choiceRef=\"choice_pairs_alkaid_onoff\" spirit:order=\"$order\""
+            } else {
+                set value_attrs "spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.$name\" spirit:order=\"$order\""
+            }
+            set user_param "    <spirit:parameter>\n      <spirit:name>$name</spirit:name>\n      <spirit:displayName>$user_display</spirit:displayName>\n      <spirit:description>$description</spirit:description>\n      <spirit:value $value_attrs>$default_value</spirit:value>\n    </spirit:parameter>\n"
+            set content [insert_text_before_anchor $content $user_anchor $user_param \
+                "$name user parameter" $component_xml]
+            set changed 1
+        }
+    }
+
+    if {[regexp {<xilinx:coreRevision>([0-9]+)</xilinx:coreRevision>} \
+            $content match core_revision]} {
+        if {$core_revision < $min_mem_init_core_revision} {
+            regsub {<xilinx:coreRevision>[0-9]+</xilinx:coreRevision>} \
+                $content "<xilinx:coreRevision>$min_mem_init_core_revision</xilinx:coreRevision>" content
+            set changed 1
+        } elseif {$changed} {
+            set next_core_revision [expr {$core_revision + 1}]
+            regsub {<xilinx:coreRevision>[0-9]+</xilinx:coreRevision>} \
+                $content "<xilinx:coreRevision>$next_core_revision</xilinx:coreRevision>" content
+            set changed 1
+        }
+    }
+
+    if {$changed} {
+        set fp [open $component_xml w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Registered memory init IP parameters in $component_xml"
+    }
+}
+
+proc ensure_alioth_mem_init_xgui_parameters {xgui_tcl} {
+    if {![file exists $xgui_tcl]} {
+        puts "WARNING: IP XGUI Tcl not found: $xgui_tcl"
+        return
+    }
+
+    set fp [open $xgui_tcl r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+
+    if {[string first "proc update_PARAM_VALUE.INIT_ITCM" $content] < 0} {
+        set anchor "proc update_PARAM_VALUE.LSU_HOT_CACHE_DEPTH { PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {}\nproc validate_PARAM_VALUE.LSU_HOT_CACHE_DEPTH { PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {\n  return true\n}\n"
+        set insert_text ""
+        foreach spec [alioth_mem_init_parameter_specs] {
+            lassign $spec name model_display user_display description default_value order is_bool
+            append insert_text "\nproc update_PARAM_VALUE.$name { PARAM_VALUE.$name } {}\nproc validate_PARAM_VALUE.$name { PARAM_VALUE.$name } {\n  return true\n}\n"
+        }
+        set content [insert_text_after_anchor $content $anchor $insert_text \
+            "memory init XGUI parameter procs" $xgui_tcl]
+        set changed 1
+    }
+
+    if {[string first "proc update_MODELPARAM_VALUE.INIT_ITCM" $content] < 0} {
+        set anchor "proc update_MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH { MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {\n  set_property value \[get_property value \${PARAM_VALUE.LSU_HOT_CACHE_DEPTH}\] \${MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH}\n}\n"
+        set insert_text ""
+        foreach spec [alioth_mem_init_parameter_specs] {
+            lassign $spec name model_display user_display description default_value order is_bool
+            append insert_text "\nproc update_MODELPARAM_VALUE.$name { MODELPARAM_VALUE.$name PARAM_VALUE.$name } {\n  set_property value \[get_property value \${PARAM_VALUE.$name}\] \${MODELPARAM_VALUE.$name}\n}\n"
+        }
+        set content [insert_text_after_anchor $content $anchor $insert_text \
+            "memory init XGUI model parameter procs" $xgui_tcl]
+        set changed 1
+    }
+
+    if {$changed} {
+        set fp [open $xgui_tcl w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Registered memory init XGUI parameters in $xgui_tcl"
+    }
+}
+
 proc alioth_bpu_parameter_specs {} {
     return [list \
         [list BPU_BHT_ENTRIES "BPU BHT Entries" "BPU BHT表项数" \
@@ -471,6 +591,15 @@ proc alioth_xgui_init_gui_block {} {
     lappend lines {  set LSU_HOT_CACHE_DEPTH [ipgui::add_param $IPINST -name "LSU_HOT_CACHE_DEPTH" -parent ${memory_page}]}
     lappend lines {  set_property tooltip {Direct-mapped LSU hot-cache entry count. RTL caps values above 64.} ${LSU_HOT_CACHE_DEPTH}}
     lappend lines {}
+
+    foreach spec [alioth_mem_init_parameter_specs] {
+        lassign $spec name model_display user_display description default_value order is_bool
+        set widget [expr {$is_bool ? " -widget comboBox" : ""}]
+        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${memory_page}$widget\]"
+        lappend lines "  set_property tooltip {$description} \${$name}"
+        lappend lines {}
+    }
+
     lappend lines {  set bpu_page [ipgui::add_page $IPINST -name "Branch Prediction"]}
     lappend lines {}
 
@@ -687,6 +816,15 @@ proc verilog_define_value {name default_value} {
     return $default_value
 }
 
+proc verilog_define_string {name default_value} {
+    set value [env_or_default "VIVADO_$name" ""]
+    if {$value eq ""} {
+        set value [verilog_define_value $name $default_value]
+    }
+
+    return [string trim $value "\""]
+}
+
 proc verilog_define_bool {name default_value} {
     set value [verilog_define_value $name $default_value]
     set lower [string tolower $value]
@@ -744,6 +882,10 @@ proc configure_alioth_feature_parameters {} {
         ENABLE_MISALIGNED_DATA [verilog_define_bool ENABLE_MISALIGNED_DATA 1] \
         ENABLE_LSU_HOT_CACHE [verilog_define_bool ENABLE_LSU_HOT_CACHE 1] \
         LSU_HOT_CACHE_DEPTH [verilog_define_value LSU_HOT_CACHE_DEPTH 2] \
+        INIT_ITCM [verilog_define_bool INIT_ITCM 0] \
+        ITCM_INIT_FILE [verilog_define_string ITCM_INIT_FILE main_itcm.mem] \
+        INIT_DTCM [verilog_define_bool INIT_DTCM 0] \
+        DTCM_INIT_FILE [verilog_define_string DTCM_INIT_FILE main_dtcm.mem] \
         BPU_BHT_ENTRIES [verilog_define_value BPU_BHT_ENTRIES 32] \
         ENABLE_BPU_LOOP_PRED [verilog_define_bool ENABLE_BPU_LOOP_PRED 1] \
         BPU_LOOP_ENTRIES [verilog_define_value BPU_LOOP_ENTRIES 8] \
@@ -813,8 +955,10 @@ proc remove_stale_alioth_soc_products {project_path} {
 set ip_repo_dir [file dirname $ip_repo_src]
 remove_duplicate_perip_top_sources [file join $ip_repo_dir component.xml]
 ensure_alioth_hot_cache_component_parameters [file join $ip_repo_dir component.xml]
+ensure_alioth_mem_init_component_parameters [file join $ip_repo_dir component.xml]
 ensure_alioth_bpu_component_parameters [file join $ip_repo_dir component.xml]
 ensure_alioth_hot_cache_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
+ensure_alioth_mem_init_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
 ensure_alioth_bpu_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
 ensure_alioth_xgui_layout [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
 ensure_component_source_file [file join $ip_repo_dir component.xml] \

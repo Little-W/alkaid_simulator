@@ -35,6 +35,10 @@ module alioth_soc_top #(
     parameter bit ENABLE_MISALIGNED_DATA = `HAS_MISALIGNED_DATA,
     parameter bit ENABLE_LSU_HOT_CACHE   = `ENABLE_LSU_HOT_CACHE,
     parameter int LSU_HOT_CACHE_DEPTH    = `LSU_HOT_CACHE_DEPTH,
+    parameter bit INIT_ITCM              = `INIT_ITCM,
+    parameter string ITCM_INIT_FILE      = `ITCM_INIT_FILE,
+    parameter bit INIT_DTCM              = `INIT_DTCM,
+    parameter string DTCM_INIT_FILE      = `DTCM_INIT_FILE,
     parameter int BPU_BHT_ENTRIES        = `BPU_BHT_ENTRIES,
     parameter bit ENABLE_BPU_LOOP_PRED   = `ENABLE_BPU_LOOP_PRED,
     parameter int BPU_LOOP_ENTRIES       = `BPU_LOOP_ENTRIES,
@@ -712,8 +716,8 @@ module alioth_soc_top #(
     gnrl_ram_pseudo_dual_axi #(
         .ADDR_WIDTH        (`ITCM_ADDR_WIDTH),
         .DATA_WIDTH        (`BUS_DATA_WIDTH),
-        .INIT_MEM          (`INIT_ITCM),
-        .INIT_FILE         (`ITCM_INIT_FILE),
+        .INIT_MEM          (INIT_ITCM),
+        .INIT_FILE         (ITCM_INIT_FILE),
         .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
         .C_S_AXI_ADDR_WIDTH(`ITCM_ADDR_WIDTH)
     ) u_imem (
@@ -744,8 +748,8 @@ module alioth_soc_top #(
     gnrl_ram_pseudo_dual_axi #(
         .ADDR_WIDTH        (`DTCM_ADDR_WIDTH),
         .DATA_WIDTH        (`BUS_DATA_WIDTH),
-        .INIT_MEM          (`INIT_DTCM),
-        .INIT_FILE         (`DTCM_INIT_FILE),
+        .INIT_MEM          (INIT_DTCM),
+        .INIT_FILE         (DTCM_INIT_FILE),
         .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
         .C_S_AXI_ADDR_WIDTH(`DTCM_ADDR_WIDTH)
     ) u_dmem (
