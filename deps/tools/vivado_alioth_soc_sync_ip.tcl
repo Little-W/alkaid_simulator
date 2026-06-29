@@ -696,6 +696,15 @@ proc ensure_alioth_mem_init_component_parameters {component_xml} {
         }
     }
 
+    foreach spec [alioth_bpu_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        set param_dependency [alioth_bpu_param_enable_dependency $name]
+        if {$param_dependency ne ""} {
+            set content [alioth_xml_set_named_block_enablement \
+                $content parameter $name parameterInfo PARAM_ENABLEMENT $param_dependency true changed]
+        }
+    }
+
     if {[regexp {<xilinx:coreRevision>([0-9]+)</xilinx:coreRevision>} \
             $content match core_revision]} {
         if {$core_revision < $min_mem_init_core_revision} {
@@ -935,7 +944,7 @@ proc alioth_bpu_parameter_specs {} {
         [list BPU_BHT_ENTRIES "BHT Entries" "BHT表项数" \
             "Agree BHT entry count. RTL rounds non-power-of-two values up to the next power of two." 32 2 1024 11 0] \
         [list ENABLE_BPU_LOOP_PRED "Enable Loop Predictor" "启用循环预测器" \
-            "Enable the lightweight loop predictor over the base agree BHT." 1 0 1 12 1] \
+            "Enable the lightweight loop counter predictor. It is shared by the base and enhanced predictors." 1 0 1 12 1] \
         [list BPU_LOOP_ENTRIES "Loop Predictor Entries" "循环预测器表项数" \
             "Loop predictor entry count. Default is 8 without C and 4 with C." 8 2 64 13 0] \
         [list BPU_LOOP_TAG_WIDTH "Loop Predictor Tag Bits" "循环预测器Tag位数" \
@@ -965,25 +974,136 @@ proc alioth_collapse_repeated_text {content text} {
 }
 
 proc alioth_bpu_parameter_visibility {name} {
-    set enhanced_params [list \
-        ENABLE_BPU_TAGE BPU_BTB_SETS BPU_GSHARE_ENTRIES BPU_GHR_BITS BPU_ENH_RAS_DEPTH]
-    set tage_params [list \
-        BPU_TAGE_TABLES BPU_TAGE_ENTRIES BPU_TAGE_TAG_WIDTH \
-        BPU_TAGE_HIST0 BPU_TAGE_HIST1 BPU_TAGE_HIST2 BPU_TAGE_HIST3]
-
-    if {[lsearch -exact $tage_params $name] >= 0} {
+    if {$name in [alioth_bpu_tage_param_names]} {
         return "tage"
     }
-    if {[lsearch -exact $enhanced_params $name] >= 0} {
+    if {$name in [alioth_bpu_enhanced_param_names]} {
         return "enhanced"
     }
+    if {$name in [alioth_bpu_loop_param_names]} {
+        return "loop"
+    }
+    if {$name in [alioth_bpu_corr_param_names]} {
+        return "corr"
+    }
+    if {$name in [alioth_bpu_base_param_names]} {
+        return "base"
+    }
 
-    return "always"
+    return "common"
+}
+
+proc alioth_bpu_base_param_names {} {
+    return [list \
+        BPU_BHT_ENTRIES \
+        ENABLE_BPU_CORR_PRED \
+        BPU_JALR_ENTRIES \
+        BPU_RAS_DEPTH]
+}
+
+proc alioth_bpu_loop_param_names {} {
+    return [list \
+        BPU_LOOP_ENTRIES \
+        BPU_LOOP_TAG_WIDTH \
+        BPU_LOOP_COUNT_WIDTH]
+}
+
+proc alioth_bpu_corr_param_names {} {
+    return [list \
+        BPU_CORR_HISTORY_ENTRIES \
+        BPU_CORR_HISTORY_BITS \
+        BPU_CORR_PHT_ENTRIES]
+}
+
+proc alioth_bpu_enhanced_param_names {} {
+    return [list \
+        ENABLE_BPU_TAGE \
+        BPU_BTB_SETS \
+        BPU_GSHARE_ENTRIES \
+        BPU_GHR_BITS \
+        BPU_ENH_RAS_DEPTH]
+}
+
+proc alioth_bpu_tage_param_names {} {
+    return [list \
+        BPU_TAGE_TABLES \
+        BPU_TAGE_ENTRIES \
+        BPU_TAGE_TAG_WIDTH \
+        BPU_TAGE_HIST0 \
+        BPU_TAGE_HIST1 \
+        BPU_TAGE_HIST2 \
+        BPU_TAGE_HIST3]
+}
+
+proc alioth_bpu_param_enable_dependency {name} {
+    if {$name in [alioth_bpu_loop_param_names]} {
+        return "([alioth_xml_param_dep ENABLE_BPU_LOOP_PRED] = 1)"
+    }
+    if {$name in [alioth_bpu_corr_param_names]} {
+        return "(([alioth_xml_param_dep ENABLE_BPU_ENHANCED] = 0) and ([alioth_xml_param_dep ENABLE_BPU_CORR_PRED] = 1))"
+    }
+    if {$name in [alioth_bpu_base_param_names]} {
+        return "([alioth_xml_param_dep ENABLE_BPU_ENHANCED] = 0)"
+    }
+    if {$name in [alioth_bpu_tage_param_names]} {
+        return "(([alioth_xml_param_dep ENABLE_BPU_ENHANCED] = 1) and ([alioth_xml_param_dep ENABLE_BPU_TAGE] = 1))"
+    }
+    if {$name in [alioth_bpu_enhanced_param_names]} {
+        return "([alioth_xml_param_dep ENABLE_BPU_ENHANCED] = 1)"
+    }
+
+    return ""
 }
 
 proc alioth_bpu_xgui_update_param_proc {name} {
     return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s } {}
 } $name $name]
+}
+
+proc alioth_bpu_xgui_param_enable_proc {name} {
+    if {$name in [alioth_bpu_loop_param_names]} {
+        return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_BPU_LOOP_PRED } {
+  set loop_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_LOOP_PRED}]]
+  set_property enabled $loop_on ${PARAM_ENABLEMENT.%s}
+}
+} $name $name $name]
+    }
+
+    if {$name in [alioth_bpu_corr_param_names]} {
+        return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_BPU_ENHANCED PARAM_VALUE.ENABLE_BPU_CORR_PRED } {
+  set enhanced_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
+  set corr_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_CORR_PRED}]]
+  set_property enabled [expr {!$enhanced_on && $corr_on}] ${PARAM_ENABLEMENT.%s}
+}
+} $name $name $name]
+    }
+
+    if {$name in [alioth_bpu_base_param_names]} {
+        return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_BPU_ENHANCED } {
+  set enhanced_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
+  set_property enabled [expr {!$enhanced_on}] ${PARAM_ENABLEMENT.%s}
+}
+} $name $name $name]
+    }
+
+    if {$name in [alioth_bpu_tage_param_names]} {
+        return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_BPU_ENHANCED PARAM_VALUE.ENABLE_BPU_TAGE } {
+  set enhanced_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
+  set tage_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_TAGE}]]
+  set_property enabled [expr {$enhanced_on && $tage_on}] ${PARAM_ENABLEMENT.%s}
+}
+} $name $name $name]
+    }
+
+    if {$name in [alioth_bpu_enhanced_param_names]} {
+        return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_BPU_ENHANCED } {
+  set enhanced_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
+  set_property enabled $enhanced_on ${PARAM_ENABLEMENT.%s}
+}
+} $name $name $name]
+    }
+
+    return ""
 }
 
 proc alioth_bpu_xgui_helper_proc_specs {} {
@@ -1010,78 +1130,8 @@ proc alioth_bpu_xgui_helper_procs {} {
 
 proc alioth_bpu_xgui_update_gui_proc {name} {
     set visibility [alioth_bpu_parameter_visibility $name]
-    if {$name eq "ENABLE_BPU_ENHANCED"} {
-        return {proc update_gui_for_PARAM_VALUE.ENABLE_BPU_ENHANCED { IPINST PARAM_VALUE.ENABLE_BPU_ENHANCED PARAM_VALUE.ENABLE_BPU_TAGE } {
-  set enhanced_value [string tolower [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
-  set tage_value [string tolower [get_property value ${PARAM_VALUE.ENABLE_BPU_TAGE}]]
-  set enhanced_on [expr {$enhanced_value eq "1" || $enhanced_value eq "true" || $enhanced_value eq "yes" || $enhanced_value eq "on"}]
-  set tage_on [expr {$tage_value eq "1" || $tage_value eq "true" || $tage_value eq "yes" || $tage_value eq "on"}]
-  set enhanced_visible [expr {$enhanced_on ? "true" : "false"}]
-  set tage_visible [expr {$enhanced_on && $tage_on ? "true" : "false"}]
-
-  if {![catch {ipgui::get_groupspec -name Enhanced_BPU_Parameters -of $IPINST} spec] && $spec ne ""} {
-    set_property visible $enhanced_visible $spec
-  } elseif {![catch {ipgui::get_groupspec Enhanced_BPU_Parameters -of $IPINST} spec] && $spec ne ""} {
-    set_property visible $enhanced_visible $spec
-  }
-  if {![catch {ipgui::get_groupspec -name TAGE_BPU -of $IPINST} spec] && $spec ne ""} {
-    set_property visible $enhanced_visible $spec
-  } elseif {![catch {ipgui::get_groupspec TAGE_BPU -of $IPINST} spec] && $spec ne ""} {
-    set_property visible $enhanced_visible $spec
-  }
-  foreach gui_name {ENABLE_BPU_TAGE BPU_BTB_SETS BPU_GSHARE_ENTRIES BPU_GHR_BITS BPU_ENH_RAS_DEPTH} {
-    if {![catch {ipgui::get_guiparamspec -name $gui_name -of $IPINST} spec] && $spec ne ""} {
-      set_property visible $enhanced_visible $spec
-      set_property enabled $enhanced_visible $spec
-    } elseif {![catch {ipgui::get_guiparamspec $gui_name -of $IPINST} spec] && $spec ne ""} {
-      set_property visible $enhanced_visible $spec
-      set_property enabled $enhanced_visible $spec
-    }
-  }
-
-  if {![catch {ipgui::get_groupspec -name TAGE_BPU_Parameters -of $IPINST} spec] && $spec ne ""} {
-    set_property visible $tage_visible $spec
-  } elseif {![catch {ipgui::get_groupspec TAGE_BPU_Parameters -of $IPINST} spec] && $spec ne ""} {
-    set_property visible $tage_visible $spec
-  }
-  foreach gui_name {BPU_TAGE_TABLES BPU_TAGE_ENTRIES BPU_TAGE_TAG_WIDTH BPU_TAGE_HIST0 BPU_TAGE_HIST1 BPU_TAGE_HIST2 BPU_TAGE_HIST3} {
-    if {![catch {ipgui::get_guiparamspec -name $gui_name -of $IPINST} spec] && $spec ne ""} {
-      set_property visible $tage_visible $spec
-      set_property enabled $tage_visible $spec
-    } elseif {![catch {ipgui::get_guiparamspec $gui_name -of $IPINST} spec] && $spec ne ""} {
-      set_property visible $tage_visible $spec
-      set_property enabled $tage_visible $spec
-    }
-  }
-}
-}
-    }
-    if {$name eq "ENABLE_BPU_TAGE"} {
-        return {proc update_gui_for_PARAM_VALUE.ENABLE_BPU_TAGE { IPINST PARAM_VALUE.ENABLE_BPU_TAGE PARAM_VALUE.ENABLE_BPU_ENHANCED } {
-  set enhanced_value [string tolower [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
-  set tage_value [string tolower [get_property value ${PARAM_VALUE.ENABLE_BPU_TAGE}]]
-  set enhanced_on [expr {$enhanced_value eq "1" || $enhanced_value eq "true" || $enhanced_value eq "yes" || $enhanced_value eq "on"}]
-  set tage_on [expr {$tage_value eq "1" || $tage_value eq "true" || $tage_value eq "yes" || $tage_value eq "on"}]
-  set tage_visible [expr {$enhanced_on && $tage_on ? "true" : "false"}]
-
-  if {![catch {ipgui::get_groupspec -name TAGE_BPU_Parameters -of $IPINST} spec] && $spec ne ""} {
-    set_property visible $tage_visible $spec
-  } elseif {![catch {ipgui::get_groupspec TAGE_BPU_Parameters -of $IPINST} spec] && $spec ne ""} {
-    set_property visible $tage_visible $spec
-  }
-  foreach gui_name {BPU_TAGE_TABLES BPU_TAGE_ENTRIES BPU_TAGE_TAG_WIDTH BPU_TAGE_HIST0 BPU_TAGE_HIST1 BPU_TAGE_HIST2 BPU_TAGE_HIST3} {
-    if {![catch {ipgui::get_guiparamspec -name $gui_name -of $IPINST} spec] && $spec ne ""} {
-      set_property visible $tage_visible $spec
-      set_property enabled $tage_visible $spec
-    } elseif {![catch {ipgui::get_guiparamspec $gui_name -of $IPINST} spec] && $spec ne ""} {
-      set_property visible $tage_visible $spec
-      set_property enabled $tage_visible $spec
-    }
-  }
-}
-}
-    }
-    if {$visibility eq "enhanced" || $visibility eq "tage"} {
+    if {$name in {ENABLE_BPU_ENHANCED ENABLE_BPU_TAGE} ||
+        $visibility in {base enhanced loop corr tage}} {
         return [format {proc update_gui_for_PARAM_VALUE.%s { IPINST PARAM_VALUE.%s } {}
 } $name $name]
     }
@@ -1396,6 +1446,21 @@ proc ensure_alioth_bpu_xgui_parameters {xgui_tcl} {
         }
     }
 
+    foreach spec [alioth_bpu_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        set update_proc [string trimright [alioth_bpu_xgui_param_enable_proc $name]]
+        if {$update_proc eq ""} {
+            continue
+        }
+        if {[string first "proc update_PARAM_ENABLEMENT.$name " $content] < 0} {
+            set content [insert_text_before_anchor $content $gui_proc_anchor \
+                "\n${update_proc}\n" "$name XGUI parameter enablement proc" $xgui_tcl]
+            set changed 1
+        } else {
+            set content [replace_tcl_proc $content "update_PARAM_ENABLEMENT.$name" $update_proc changed]
+        }
+    }
+
     if {[string first "proc update_MODELPARAM_VALUE.BPU_BHT_ENTRIES" $content] < 0} {
         set anchor "proc update_MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH { MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {\n  set_property value \[get_property value \${PARAM_VALUE.LSU_HOT_CACHE_DEPTH}\] \${MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH}\n}\n"
         set insert_text ""
@@ -1506,6 +1571,78 @@ proc alioth_xgui_init_gui_block {} {
 
     foreach spec [alioth_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        if {$name ne "BPU_BHT_ENTRIES"} {
+            continue
+        }
+        set widget [expr {$is_bool ? " -widget comboBox" : ""}]
+        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${base_bpu_group}$widget\]"
+        lappend lines "  set_property tooltip {$description} \${$name}"
+        lappend lines {}
+    }
+
+    foreach spec [alioth_bpu_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        if {$name ne "ENABLE_BPU_LOOP_PRED"} {
+            continue
+        }
+        set widget [expr {$is_bool ? " -widget comboBox" : ""}]
+        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${base_bpu_group}$widget\]"
+        lappend lines "  set_property tooltip {$description} \${$name}"
+        lappend lines {}
+    }
+
+    lappend lines {  set loop_bpu_param_group [ipgui::add_group $IPINST -name Loop_BPU_Parameters -parent ${base_bpu_group} -display_name {Loop Counter Parameters} -layout vertical]}
+    lappend lines {}
+
+    foreach spec [alioth_bpu_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        if {$name ni [alioth_bpu_loop_param_names]} {
+            continue
+        }
+        set widget [expr {$is_bool ? " -widget comboBox" : ""}]
+        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${loop_bpu_param_group}$widget\]"
+        lappend lines "  set_property tooltip {$description} \${$name}"
+        lappend lines {}
+    }
+
+    foreach spec [alioth_bpu_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        if {$name ne "ENABLE_BPU_CORR_PRED"} {
+            continue
+        }
+        set widget [expr {$is_bool ? " -widget comboBox" : ""}]
+        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${base_bpu_group}$widget\]"
+        lappend lines "  set_property tooltip {$description} \${$name}"
+        lappend lines {}
+    }
+
+    lappend lines {  set corr_bpu_param_group [ipgui::add_group $IPINST -name Base_Correlation_Parameters -parent ${base_bpu_group} -display_name {Two-Level History Parameters} -layout vertical]}
+    lappend lines {}
+
+    foreach spec [alioth_bpu_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        if {$name ni [alioth_bpu_corr_param_names]} {
+            continue
+        }
+        set widget [expr {$is_bool ? " -widget comboBox" : ""}]
+        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${corr_bpu_param_group}$widget\]"
+        lappend lines "  set_property tooltip {$description} \${$name}"
+        lappend lines {}
+    }
+
+    foreach spec [alioth_bpu_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        if {$name ni {BPU_JALR_ENTRIES BPU_RAS_DEPTH}} {
+            continue
+        }
+        set widget [expr {$is_bool ? " -widget comboBox" : ""}]
+        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${base_bpu_group}$widget\]"
+        lappend lines "  set_property tooltip {$description} \${$name}"
+        lappend lines {}
+    }
+
+    foreach spec [alioth_bpu_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
         if {$name ne "ENABLE_BPU_ENHANCED"} {
             continue
         }
@@ -1517,9 +1654,20 @@ proc alioth_xgui_init_gui_block {} {
 
     lappend lines {  set enhanced_bpu_param_group [ipgui::add_group $IPINST -name Enhanced_BPU_Parameters -parent ${enhanced_bpu_group} -display_name {BTB / GShare Parameters} -layout vertical]}
     lappend lines {  set tage_bpu_group [ipgui::add_group $IPINST -name TAGE_BPU -parent ${enhanced_bpu_group} -display_name {TAGE Predictor} -layout vertical]}
-    lappend lines {  set_property visible false ${enhanced_bpu_param_group}}
-    lappend lines {  set_property visible false ${tage_bpu_group}}
     lappend lines {}
+
+    foreach spec [alioth_bpu_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        set visibility [alioth_bpu_parameter_visibility $name]
+        if {$visibility ne "enhanced" || $name eq "ENABLE_BPU_TAGE"} {
+            continue
+        }
+        set widget [expr {$is_bool ? " -widget comboBox" : ""}]
+        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${enhanced_bpu_param_group}$widget\]"
+        lappend lines "  set_property tooltip {$description} \${$name}"
+        lappend lines "  set_property enabled false \${$name}"
+        lappend lines {}
+    }
 
     foreach spec [alioth_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
@@ -1529,35 +1677,22 @@ proc alioth_xgui_init_gui_block {} {
         set widget [expr {$is_bool ? " -widget comboBox" : ""}]
         lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${tage_bpu_group}$widget\]"
         lappend lines "  set_property tooltip {$description} \${$name}"
-        lappend lines "  set_property visible false \${$name}"
         lappend lines "  set_property enabled false \${$name}"
         lappend lines {}
     }
 
     lappend lines {  set tage_bpu_param_group [ipgui::add_group $IPINST -name TAGE_BPU_Parameters -parent ${tage_bpu_group} -display_name {TAGE Parameters} -layout vertical]}
-    lappend lines {  set_property visible false ${tage_bpu_param_group}}
     lappend lines {}
 
     foreach spec [alioth_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
-        if {$name eq "ENABLE_BPU_ENHANCED" || $name eq "ENABLE_BPU_TAGE"} {
+        if {$name ni [alioth_bpu_tage_param_names]} {
             continue
         }
         set widget [expr {$is_bool ? " -widget comboBox" : ""}]
-        set visibility [alioth_bpu_parameter_visibility $name]
-        if {$visibility eq "enhanced"} {
-            set parent "enhanced_bpu_param_group"
-        } elseif {$visibility eq "tage"} {
-            set parent "tage_bpu_param_group"
-        } else {
-            set parent "base_bpu_group"
-        }
-        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${$parent}$widget\]"
+        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${tage_bpu_param_group}$widget\]"
         lappend lines "  set_property tooltip {$description} \${$name}"
-        if {$visibility eq "enhanced" || $visibility eq "tage"} {
-            lappend lines "  set_property visible false \${$name}"
-            lappend lines "  set_property enabled false \${$name}"
-        }
+        lappend lines "  set_property enabled false \${$name}"
         lappend lines {}
     }
 
@@ -1860,19 +1995,19 @@ proc configure_alioth_feature_parameters {} {
         ITCM_INIT_FILE [verilog_define_string ITCM_INIT_FILE main_itcm.mem] \
         INIT_DTCM [verilog_define_bool INIT_DTCM 0] \
         DTCM_INIT_FILE [verilog_define_string DTCM_INIT_FILE main_dtcm.mem] \
-        BPU_BHT_ENTRIES [verilog_define_value BPU_BHT_ENTRIES 32] \
+        ENABLE_BPU_ENHANCED [verilog_define_bool ENABLE_BPU_ENHANCED 0] \
         ENABLE_BPU_LOOP_PRED [verilog_define_bool ENABLE_BPU_LOOP_PRED 1] \
+        ENABLE_BPU_CORR_PRED [verilog_define_bool ENABLE_BPU_CORR_PRED 1] \
+        ENABLE_BPU_TAGE [verilog_define_bool ENABLE_BPU_TAGE 0] \
+        BPU_BHT_ENTRIES [verilog_define_value BPU_BHT_ENTRIES 32] \
         BPU_LOOP_ENTRIES [verilog_define_value BPU_LOOP_ENTRIES 8] \
         BPU_LOOP_TAG_WIDTH [verilog_define_value BPU_LOOP_TAG_WIDTH 10] \
         BPU_LOOP_COUNT_WIDTH [verilog_define_value BPU_LOOP_COUNT_WIDTH 5] \
-        ENABLE_BPU_CORR_PRED [verilog_define_bool ENABLE_BPU_CORR_PRED 1] \
         BPU_CORR_HISTORY_ENTRIES [verilog_define_value BPU_CORR_HISTORY_ENTRIES 32] \
         BPU_CORR_HISTORY_BITS [verilog_define_value BPU_CORR_HISTORY_BITS 2] \
         BPU_CORR_PHT_ENTRIES [verilog_define_value BPU_CORR_PHT_ENTRIES 128] \
         BPU_JALR_ENTRIES [verilog_define_value BPU_JALR_ENTRIES 8] \
         BPU_RAS_DEPTH [verilog_define_value BPU_RAS_DEPTH 2] \
-        ENABLE_BPU_ENHANCED [verilog_define_bool ENABLE_BPU_ENHANCED 0] \
-        ENABLE_BPU_TAGE [verilog_define_bool ENABLE_BPU_TAGE 0] \
         BPU_BTB_SETS [verilog_define_value BPU_BTB_SETS 128] \
         BPU_GSHARE_ENTRIES [verilog_define_value BPU_GSHARE_ENTRIES 256] \
         BPU_GHR_BITS [verilog_define_value BPU_GHR_BITS 2] \
