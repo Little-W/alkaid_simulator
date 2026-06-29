@@ -345,7 +345,7 @@ module exu #(
 
     exu_bypass_bank #(
         .ENABLE_MISALIGNED_DATA (ENABLE_MISALIGNED_DATA),
-        .USE_ASSOC_BYPASS_SELECT(ENABLE_MISALIGNED_DATA || ENABLE_BPU_ENHANCED)
+        .USE_ASSOC_BYPASS_SELECT(ENABLE_MISALIGNED_DATA)
     ) u_bypass_bank (
         .clk                (clk),
         .alu_write_en_i     (alu_reg_we_o),

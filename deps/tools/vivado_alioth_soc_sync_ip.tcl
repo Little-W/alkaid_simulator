@@ -124,6 +124,28 @@ proc insert_text_after_anchor {content anchor insert_text label file_name} {
     return [string map [list $anchor "${anchor}${insert_text}"] $content]
 }
 
+proc replace_tcl_proc {content proc_name replacement changed_var} {
+    upvar $changed_var changed
+
+    set start [string first "proc $proc_name " $content]
+    if {$start < 0} {
+        return $content
+    }
+
+    set next_proc [string first "\nproc " $content [expr {$start + 1}]]
+    if {$next_proc < 0} {
+        set next_proc [string length $content]
+    }
+
+    set old_proc [string range $content $start [expr {$next_proc - 1}]]
+    if {$old_proc ne $replacement} {
+        set content [string replace $content $start [expr {$next_proc - 1}] $replacement]
+        set changed 1
+    }
+
+    return $content
+}
+
 proc set_xml_value_by_id {content value_id value changed_var} {
     upvar $changed_var changed
     set out_lines [list]
@@ -387,50 +409,185 @@ proc alioth_bpu_parameter_specs {} {
     return [list \
         [list ENABLE_BPU_ENHANCED "Enable Enhanced Branch Prediction" "启用增强版分支预测" \
             "Enable the PC-indexed BTB plus GShare predictor. The query PC is the instruction PC, so compressed instructions remain compatible." 0 0 1 26 1] \
-        [list ENABLE_BPU_TAGE "Enable BPU TAGE Predictor" "启用BPU TAGE预测" \
+        [list ENABLE_BPU_TAGE "Enable TAGE Direction Predictor" "启用TAGE方向预测" \
             "Enable the optional TAGE direction predictor. This improves difficult branches but costs noticeably more LUTs." 0 0 1 27 1] \
-        [list BPU_BTB_SETS "BPU BTB Sets" "BPU BTB组数" \
+        [list BPU_BTB_SETS "BTB Sets" "BTB组数" \
             "Enhanced predictor BTB set count. Larger values reduce aliases but add LUT/register pressure." 128 2 512 28 0] \
-        [list BPU_GSHARE_ENTRIES "BPU GShare Entries" "BPU GShare表项数" \
+        [list BPU_GSHARE_ENTRIES "GShare Counter Entries" "GShare计数器表项数" \
             "Enhanced predictor GShare counter table entry count." 256 2 1024 29 0] \
-        [list BPU_GHR_BITS "BPU GHR Bits" "BPU全局历史位数" \
-            "Global branch history width used by GShare and TAGE." 2 1 32 30 0] \
-        [list BPU_ENH_RAS_DEPTH "Enhanced BPU RAS Depth" "增强BPU RAS深度" \
+        [list BPU_GHR_BITS "Global History Register Bits" "全局历史寄存器位数" \
+            "Global history register width used by GShare. TAGE uses the explicit TAGE history length parameters." 2 1 32 30 0] \
+        [list BPU_ENH_RAS_DEPTH "Return Stack Depth" "返回地址栈深度" \
             "Return-address stack depth used by the enhanced predictor." 2 0 16 31 0] \
-        [list BPU_TAGE_ENTRIES "BPU TAGE Entries" "BPU TAGE表项数" \
-            "Entry count per TAGE tagged table." 64 2 1024 32 0] \
-        [list BPU_TAGE_TAG_WIDTH "BPU TAGE Tag Width" "BPU TAGE Tag位宽" \
-            "Tag width for each TAGE table entry." 7 1 16 33 0] \
-        [list BPU_TAGE_HIST0 "BPU TAGE History 0" "BPU TAGE历史0" \
-            "Shortest TAGE history length." 4 1 64 34 0] \
-        [list BPU_TAGE_HIST1 "BPU TAGE History 1" "BPU TAGE历史1" \
-            "Second TAGE history length." 8 1 64 35 0] \
-        [list BPU_TAGE_HIST2 "BPU TAGE History 2" "BPU TAGE历史2" \
-            "Third TAGE history length." 12 1 64 36 0] \
-        [list BPU_TAGE_HIST3 "BPU TAGE History 3" "BPU TAGE历史3" \
-            "Longest TAGE history length." 16 1 64 37 0] \
-        [list BPU_BHT_ENTRIES "BPU BHT Entries" "BPU BHT表项数" \
+        [list BPU_TAGE_TABLES "TAGE Tagged Table Count" "TAGE标记表数量" \
+            "Number of tagged TAGE tables. Valid RTL range is 2 to 4; higher values cost more LUTs and timing margin." 4 2 4 32 0] \
+        [list BPU_TAGE_ENTRIES "TAGE Entries Per Tagged Table" "TAGE每张标记表项数" \
+            "Entry count per TAGE tagged table. RTL rounds non-power-of-two values up to the next power of two." 128 2 1024 33 0] \
+        [list BPU_TAGE_TAG_WIDTH "TAGE Tag Bits" "TAGE标记位数" \
+            "Tag bit width for each TAGE table entry." 7 1 16 34 0] \
+        [list BPU_TAGE_HIST0 "TAGE History Length 0" "TAGE历史长度0" \
+            "Shortest TAGE history length." 4 1 64 35 0] \
+        [list BPU_TAGE_HIST1 "TAGE History Length 1" "TAGE历史长度1" \
+            "Second TAGE history length." 8 1 64 36 0] \
+        [list BPU_TAGE_HIST2 "TAGE History Length 2" "TAGE历史长度2" \
+            "Third TAGE history length. Ignored when BPU_TAGE_TABLES is 2." 12 1 64 37 0] \
+        [list BPU_TAGE_HIST3 "TAGE History Length 3" "TAGE历史长度3" \
+            "Longest TAGE history length. Ignored when BPU_TAGE_TABLES is below 4." 16 1 64 38 0] \
+        [list BPU_BHT_ENTRIES "BHT Entries" "BHT表项数" \
             "Agree BHT entry count. RTL rounds non-power-of-two values up to the next power of two." 32 2 1024 11 0] \
-        [list ENABLE_BPU_LOOP_PRED "Enable BPU Loop Predictor" "启用BPU循环预测" \
+        [list ENABLE_BPU_LOOP_PRED "Enable Loop Predictor" "启用循环预测器" \
             "Enable the lightweight loop predictor over the base agree BHT." 1 0 1 12 1] \
-        [list BPU_LOOP_ENTRIES "BPU Loop Entries" "BPU循环表项数" \
+        [list BPU_LOOP_ENTRIES "Loop Predictor Entries" "循环预测器表项数" \
             "Loop predictor entry count. Default is 8 without C and 4 with C." 8 2 64 13 0] \
-        [list BPU_LOOP_TAG_WIDTH "BPU Loop Tag Width" "BPU循环Tag位宽" \
-            "Loop predictor tag width in bits." 10 1 24 14 0] \
-        [list BPU_LOOP_COUNT_WIDTH "BPU Loop Count Width" "BPU循环计数位宽" \
-            "Loop trip and iteration counter width in bits." 5 1 16 15 0] \
-        [list ENABLE_BPU_CORR_PRED "Enable BPU Two-Level History Predictor" "启用BPU二级历史预测" \
+        [list BPU_LOOP_TAG_WIDTH "Loop Predictor Tag Bits" "循环预测器Tag位数" \
+            "Tag bit width used by each loop predictor entry." 10 1 24 14 0] \
+        [list BPU_LOOP_COUNT_WIDTH "Loop Trip Counter Bits" "循环次数计数器位数" \
+            "Bit width of the loop trip-count and current-iteration counters." 5 1 16 15 0] \
+        [list ENABLE_BPU_CORR_PRED "Enable Two-Level History Predictor" "启用二级历史预测器" \
             "Enable the two-level history predictor that can override the base BHT/loop decision." 1 0 1 16 1] \
-        [list BPU_CORR_HISTORY_ENTRIES "BPU History Table Entries" "BPU历史表项数" \
-            "Per-PC history table entry count for the two-level predictor." 32 2 256 17 0] \
-        [list BPU_CORR_HISTORY_BITS "BPU History Bits" "BPU历史位数" \
-            "History bits used to index the two-level predictor PHT." 2 1 16 18 0] \
-        [list BPU_CORR_PHT_ENTRIES "BPU History PHT Entries" "BPU历史PHT表项数" \
+        [list BPU_CORR_HISTORY_ENTRIES "Two-Level Local History Entries" "二级历史本地历史表项数" \
+            "Per-PC local-history table entry count for the two-level predictor." 32 2 256 17 0] \
+        [list BPU_CORR_HISTORY_BITS "Two-Level Local History Bits" "二级历史寄存器位数" \
+            "Per-entry local history width used to index the two-level predictor PHT." 2 1 16 18 0] \
+        [list BPU_CORR_PHT_ENTRIES "Two-Level PHT Entries" "二级历史PHT表项数" \
             "Two-level predictor counter table entry count." 128 2 1024 19 0] \
-        [list BPU_JALR_ENTRIES "BPU JALR Entries" "BPU JALR表项数" \
+        [list BPU_JALR_ENTRIES "JALR Target Cache Entries" "JALR目标缓存表项数" \
             "JALR target cache entry count. Default is 8 without C and 4 with C." 8 2 64 20 0] \
-        [list BPU_RAS_DEPTH "BPU RAS Depth" "BPU RAS深度" \
+        [list BPU_RAS_DEPTH "Return Stack Depth" "返回地址栈深度" \
             "Return-address stack depth for call/return prediction." 2 1 16 21 0]]
+}
+
+proc alioth_collapse_repeated_text {content text} {
+    set doubled "$text $text"
+    while {[string first $doubled $content] >= 0} {
+        set content [string map [list $doubled $text] $content]
+    }
+    return $content
+}
+
+proc alioth_bpu_parameter_visibility {name} {
+    set enhanced_params [list \
+        ENABLE_BPU_TAGE BPU_BTB_SETS BPU_GSHARE_ENTRIES BPU_GHR_BITS BPU_ENH_RAS_DEPTH]
+    set tage_params [list \
+        BPU_TAGE_TABLES BPU_TAGE_ENTRIES BPU_TAGE_TAG_WIDTH \
+        BPU_TAGE_HIST0 BPU_TAGE_HIST1 BPU_TAGE_HIST2 BPU_TAGE_HIST3]
+
+    if {[lsearch -exact $tage_params $name] >= 0} {
+        return "tage"
+    }
+    if {[lsearch -exact $enhanced_params $name] >= 0} {
+        return "enhanced"
+    }
+
+    return "always"
+}
+
+proc alioth_bpu_xgui_update_param_proc {name} {
+    return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s } {}
+} $name $name]
+}
+
+proc alioth_bpu_xgui_helper_proc_specs {} {
+    return [list \
+        [list alioth_set_bpu_guiparam_visible {proc alioth_set_bpu_guiparam_visible {IPINST name visible} {
+}}] \
+        [list alioth_set_bpu_group_visible {proc alioth_set_bpu_group_visible {IPINST name visible} {
+}}] \
+        [list alioth_update_bpu_enhanced_gui_visibility {proc alioth_update_bpu_enhanced_gui_visibility {IPINST enhanced_param} {
+}}] \
+        [list alioth_update_bpu_tage_gui_visibility {proc alioth_update_bpu_tage_gui_visibility {IPINST enhanced_param tage_param} {
+}}] \
+        [list alioth_update_bpu_gui_visibility {proc alioth_update_bpu_gui_visibility {IPINST enhanced_param tage_param} {
+}}]]
+}
+
+proc alioth_bpu_xgui_helper_procs {} {
+    set chunks [list]
+    foreach spec [alioth_bpu_xgui_helper_proc_specs] {
+        lappend chunks [lindex $spec 1]
+    }
+    return [join $chunks "\n\n"]
+}
+
+proc alioth_bpu_xgui_update_gui_proc {name} {
+    set visibility [alioth_bpu_parameter_visibility $name]
+    if {$name eq "ENABLE_BPU_ENHANCED"} {
+        return {proc update_gui_for_PARAM_VALUE.ENABLE_BPU_ENHANCED { IPINST PARAM_VALUE.ENABLE_BPU_ENHANCED PARAM_VALUE.ENABLE_BPU_TAGE } {
+  set enhanced_value [string tolower [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
+  set tage_value [string tolower [get_property value ${PARAM_VALUE.ENABLE_BPU_TAGE}]]
+  set enhanced_on [expr {$enhanced_value eq "1" || $enhanced_value eq "true" || $enhanced_value eq "yes" || $enhanced_value eq "on"}]
+  set tage_on [expr {$tage_value eq "1" || $tage_value eq "true" || $tage_value eq "yes" || $tage_value eq "on"}]
+  set enhanced_visible [expr {$enhanced_on ? "true" : "false"}]
+  set tage_visible [expr {$enhanced_on && $tage_on ? "true" : "false"}]
+
+  if {![catch {ipgui::get_groupspec -name Enhanced_BPU_Parameters -of $IPINST} spec] && $spec ne ""} {
+    set_property visible $enhanced_visible $spec
+  } elseif {![catch {ipgui::get_groupspec Enhanced_BPU_Parameters -of $IPINST} spec] && $spec ne ""} {
+    set_property visible $enhanced_visible $spec
+  }
+  if {![catch {ipgui::get_groupspec -name TAGE_BPU -of $IPINST} spec] && $spec ne ""} {
+    set_property visible $enhanced_visible $spec
+  } elseif {![catch {ipgui::get_groupspec TAGE_BPU -of $IPINST} spec] && $spec ne ""} {
+    set_property visible $enhanced_visible $spec
+  }
+  foreach gui_name {ENABLE_BPU_TAGE BPU_BTB_SETS BPU_GSHARE_ENTRIES BPU_GHR_BITS BPU_ENH_RAS_DEPTH} {
+    if {![catch {ipgui::get_guiparamspec -name $gui_name -of $IPINST} spec] && $spec ne ""} {
+      set_property visible $enhanced_visible $spec
+      set_property enabled $enhanced_visible $spec
+    } elseif {![catch {ipgui::get_guiparamspec $gui_name -of $IPINST} spec] && $spec ne ""} {
+      set_property visible $enhanced_visible $spec
+      set_property enabled $enhanced_visible $spec
+    }
+  }
+
+  if {![catch {ipgui::get_groupspec -name TAGE_BPU_Parameters -of $IPINST} spec] && $spec ne ""} {
+    set_property visible $tage_visible $spec
+  } elseif {![catch {ipgui::get_groupspec TAGE_BPU_Parameters -of $IPINST} spec] && $spec ne ""} {
+    set_property visible $tage_visible $spec
+  }
+  foreach gui_name {BPU_TAGE_TABLES BPU_TAGE_ENTRIES BPU_TAGE_TAG_WIDTH BPU_TAGE_HIST0 BPU_TAGE_HIST1 BPU_TAGE_HIST2 BPU_TAGE_HIST3} {
+    if {![catch {ipgui::get_guiparamspec -name $gui_name -of $IPINST} spec] && $spec ne ""} {
+      set_property visible $tage_visible $spec
+      set_property enabled $tage_visible $spec
+    } elseif {![catch {ipgui::get_guiparamspec $gui_name -of $IPINST} spec] && $spec ne ""} {
+      set_property visible $tage_visible $spec
+      set_property enabled $tage_visible $spec
+    }
+  }
+}
+}
+    }
+    if {$name eq "ENABLE_BPU_TAGE"} {
+        return {proc update_gui_for_PARAM_VALUE.ENABLE_BPU_TAGE { IPINST PARAM_VALUE.ENABLE_BPU_TAGE PARAM_VALUE.ENABLE_BPU_ENHANCED } {
+  set enhanced_value [string tolower [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
+  set tage_value [string tolower [get_property value ${PARAM_VALUE.ENABLE_BPU_TAGE}]]
+  set enhanced_on [expr {$enhanced_value eq "1" || $enhanced_value eq "true" || $enhanced_value eq "yes" || $enhanced_value eq "on"}]
+  set tage_on [expr {$tage_value eq "1" || $tage_value eq "true" || $tage_value eq "yes" || $tage_value eq "on"}]
+  set tage_visible [expr {$enhanced_on && $tage_on ? "true" : "false"}]
+
+  if {![catch {ipgui::get_groupspec -name TAGE_BPU_Parameters -of $IPINST} spec] && $spec ne ""} {
+    set_property visible $tage_visible $spec
+  } elseif {![catch {ipgui::get_groupspec TAGE_BPU_Parameters -of $IPINST} spec] && $spec ne ""} {
+    set_property visible $tage_visible $spec
+  }
+  foreach gui_name {BPU_TAGE_TABLES BPU_TAGE_ENTRIES BPU_TAGE_TAG_WIDTH BPU_TAGE_HIST0 BPU_TAGE_HIST1 BPU_TAGE_HIST2 BPU_TAGE_HIST3} {
+    if {![catch {ipgui::get_guiparamspec -name $gui_name -of $IPINST} spec] && $spec ne ""} {
+      set_property visible $tage_visible $spec
+      set_property enabled $tage_visible $spec
+    } elseif {![catch {ipgui::get_guiparamspec $gui_name -of $IPINST} spec] && $spec ne ""} {
+      set_property visible $tage_visible $spec
+      set_property enabled $tage_visible $spec
+    }
+  }
+}
+}
+    }
+    if {$visibility eq "enhanced" || $visibility eq "tage"} {
+        return [format {proc update_gui_for_PARAM_VALUE.%s { IPINST PARAM_VALUE.%s } {}
+} $name $name]
+    }
+
+    return ""
 }
 
 proc ensure_alioth_bpu_component_parameters {component_xml} {
@@ -444,30 +601,169 @@ proc ensure_alioth_bpu_component_parameters {component_xml} {
     close $fp
 
     set changed 0
-    set min_bpu_core_revision 77
+    set min_bpu_core_revision 80
     set model_anchor "    </spirit:modelParameters>\n  </spirit:model>\n"
     set user_anchor "  </spirit:parameters>\n  <spirit:vendorExtensions>\n"
     set bpu_metadata [list \
-        "Enable BPU Correlation Predictor" "Enable BPU Two-Level History Predictor" \
-        "BPU Correlation History Entries" "BPU History Table Entries" \
-        "BPU Correlation History Bits" "BPU History Bits" \
-        "BPU Correlation PHT Entries" "BPU History PHT Entries" \
-        "启用BPU相关预测" "启用BPU二级历史预测" \
-        "BPU相关历史表项数" "BPU历史表项数" \
-        "BPU相关历史位数" "BPU历史位数" \
-        "BPU相关PHT表项数" "BPU历史PHT表项数" \
+        "Enable BPU Correlation Predictor" "Enable Two-Level History Predictor" \
+        "Enable BPU Two-Level History Predictor" "Enable Two-Level History Predictor" \
+        "BPU Correlation History Entries" "Two-Level Local History Entries" \
+        "BPU Two-Level Local History Entries" "Two-Level Local History Entries" \
+        "BPU Correlation History Bits" "Two-Level Local History Bits" \
+        "BPU Two-Level Local History Bits" "Two-Level Local History Bits" \
+        "BPU Correlation PHT Entries" "Two-Level PHT Entries" \
+        "BPU Two-Level PHT Entries" "Two-Level PHT Entries" \
+        "Enable BPU TAGE Predictor" "Enable TAGE Direction Predictor" \
+        "Enable BPU TAGE Direction Predictor" "Enable TAGE Direction Predictor" \
+        "BPU BTB Sets" "BTB Sets" \
+        "Enhanced BPU BTB Sets" "BTB Sets" \
+        "BPU GShare Entries" "GShare Counter Entries" \
+        "Enhanced BPU GShare Counter Entries" "GShare Counter Entries" \
+        "BPU GHR Bits" "Global History Register Bits" \
+        "Enhanced BPU Global History Register Bits" "Global History Register Bits" \
+        "Enhanced BPU RAS Depth" "Return Stack Depth" \
+        "Enhanced BPU Return Stack Depth" "Return Stack Depth" \
+        "BPU TAGE Tables" "TAGE Tagged Table Count" \
+        "BPU TAGE Tagged Table Count" "TAGE Tagged Table Count" \
+        "BPU TAGE Entries Per Table" "TAGE Entries Per Tagged Table" \
+        "BPU TAGE Entries Per Tagged Table" "TAGE Entries Per Tagged Table" \
+        "BPU TAGE Entries" "TAGE Entries Per Tagged Table" \
+        "BPU TAGE Tag Width" "TAGE Tag Bits" \
+        "BPU TAGE Tag Bits" "TAGE Tag Bits" \
+        "BPU TAGE History 0" "TAGE History Length 0" \
+        "BPU TAGE History Length 0" "TAGE History Length 0" \
+        "BPU TAGE History 1" "TAGE History Length 1" \
+        "BPU TAGE History Length 1" "TAGE History Length 1" \
+        "BPU TAGE History 2" "TAGE History Length 2" \
+        "BPU TAGE History Length 2" "TAGE History Length 2" \
+        "BPU TAGE History 3" "TAGE History Length 3" \
+        "BPU TAGE History Length 3" "TAGE History Length 3" \
+        "BPU BHT Entries" "BHT Entries" \
+        "Base BPU BHT Entries" "BHT Entries" \
+        "Enable BPU Loop Predictor" "Enable Loop Predictor" \
+        "BPU Loop Entries" "Loop Predictor Entries" \
+        "BPU Loop Predictor Entries" "Loop Predictor Entries" \
+        "BPU Loop Tag Width" "Loop Predictor Tag Bits" \
+        "BPU Loop Predictor Tag Bits" "Loop Predictor Tag Bits" \
+        "BPU Loop Count Width" "Loop Trip Counter Bits" \
+        "BPU Loop Trip Counter Bits" "Loop Trip Counter Bits" \
+        "BPU History Table Entries" "Two-Level Local History Entries" \
+        "BPU Two-Level Local History Entries" "Two-Level Local History Entries" \
+        "BPU History Bits" "Two-Level Local History Bits" \
+        "BPU Two-Level Local History Bits" "Two-Level Local History Bits" \
+        "BPU History PHT Entries" "Two-Level PHT Entries" \
+        "BPU Two-Level PHT Entries" "Two-Level PHT Entries" \
+        "BPU JALR Entries" "JALR Target Cache Entries" \
+        "BPU JALR Target Cache Entries" "JALR Target Cache Entries" \
+        "BPU RAS Depth" "Return Stack Depth" \
+        "BPU Return Stack Depth" "Return Stack Depth" \
+        "启用BPU相关预测" "启用二级历史预测器" \
+        "启用BPU二级历史预测" "启用二级历史预测器" \
+        "启用BPU二级历史预测器" "启用二级历史预测器" \
+        "BPU相关历史表项数" "二级历史本地历史表项数" \
+        "BPU二级历史本地历史表项数" "二级历史本地历史表项数" \
+        "BPU相关历史位数" "二级历史寄存器位数" \
+        "BPU二级历史寄存器位数" "二级历史寄存器位数" \
+        "BPU相关PHT表项数" "二级历史PHT表项数" \
+        "BPU二级历史PHT表项数" "二级历史PHT表项数" \
+        "启用BPU TAGE预测" "启用TAGE方向预测" \
+        "启用BPU TAGE方向预测" "启用TAGE方向预测" \
+        "BPU BTB组数" "BTB组数" \
+        "增强BPU BTB组数" "BTB组数" \
+        "BPU GShare表项数" "GShare计数器表项数" \
+        "增强BPU GShare计数器表项数" "GShare计数器表项数" \
+        "BPU全局历史位数" "全局历史寄存器位数" \
+        "增强BPU全局历史寄存器位数" "全局历史寄存器位数" \
+        "增强BPU RAS深度" "返回地址栈深度" \
+        "增强BPU返回地址栈深度" "返回地址栈深度" \
+        "BPU TAGE表数量" "TAGE标记表数量" \
+        "BPU TAGE标记表数量" "TAGE标记表数量" \
+        "BPU TAGE每表表项数" "TAGE每张标记表项数" \
+        "BPU TAGE每张标记表项数" "TAGE每张标记表项数" \
+        "BPU TAGE表项数" "TAGE每张标记表项数" \
+        "BPU TAGE Tag位宽" "TAGE标记位数" \
+        "BPU TAGE标记位数" "TAGE标记位数" \
+        "BPU TAGE历史0" "TAGE历史长度0" \
+        "BPU TAGE历史长度0" "TAGE历史长度0" \
+        "BPU TAGE历史1" "TAGE历史长度1" \
+        "BPU TAGE历史长度1" "TAGE历史长度1" \
+        "BPU TAGE历史2" "TAGE历史长度2" \
+        "BPU TAGE历史长度2" "TAGE历史长度2" \
+        "BPU TAGE历史3" "TAGE历史长度3" \
+        "BPU TAGE历史长度3" "TAGE历史长度3" \
+        "BPU BHT表项数" "BHT表项数" \
+        "基础BPU BHT表项数" "BHT表项数" \
+        "启用BPU循环预测器" "启用循环预测器" \
+        "启用BPU循环预测" "启用循环预测器" \
+        "BPU循环表项数" "循环预测器表项数" \
+        "BPU循环预测器表项数" "循环预测器表项数" \
+        "BPU循环Tag位宽" "循环预测器Tag位数" \
+        "BPU循环预测器Tag位数" "循环预测器Tag位数" \
+        "BPU循环计数位宽" "循环次数计数器位数" \
+        "BPU循环次数计数器位数" "循环次数计数器位数" \
+        "BPU历史表项数" "二级历史本地历史表项数" \
+        "BPU历史位数" "二级历史寄存器位数" \
+        "BPU历史PHT表项数" "二级历史PHT表项数" \
+        "BPU JALR表项数" "JALR目标缓存表项数" \
+        "BPU JALR目标缓存表项数" "JALR目标缓存表项数" \
+        "BPU RAS深度" "返回地址栈深度" \
+        "BPU返回地址栈深度" "返回地址栈深度" \
         "Enable the correlation predictor that can override the base BHT/loop decision." \
         "Enable the two-level history predictor that can override the base BHT/loop decision." \
         "Per-PC correlation history entry count." \
-        "Per-PC history table entry count for the two-level predictor." \
+        "Per-PC local-history table entry count for the two-level predictor." \
         "History bits used to index the correlation PHT." \
-        "History bits used to index the two-level predictor PHT." \
+        "Per-entry local history width used to index the two-level predictor PHT." \
         "Correlation predictor counter table entry count." \
-        "Two-level predictor counter table entry count."]
+        "Two-level predictor counter table entry count." \
+        "Global branch history width used by GShare and TAGE." \
+        "Global history register width used by GShare. TAGE uses the explicit TAGE history length parameters." \
+        "Entry count per TAGE tagged table." \
+        "Entry count per TAGE tagged table. RTL rounds non-power-of-two values up to the next power of two." \
+        "Tag width for each TAGE table entry." \
+        "Tag bit width for each TAGE table entry." \
+        "Third TAGE history length." \
+        "Third TAGE history length. Ignored when BPU_TAGE_TABLES is 2." \
+        "Longest TAGE history length." \
+        "Longest TAGE history length. Ignored when BPU_TAGE_TABLES is below 4." \
+        "Loop predictor tag width in bits." \
+        "Tag bit width used by each loop predictor entry." \
+        "Loop trip and iteration counter width in bits." \
+        "Bit width of the loop trip-count and current-iteration counters." \
+        "Per-PC history table entry count for the two-level predictor." \
+        "Per-PC local-history table entry count for the two-level predictor." \
+        "History bits used to index the two-level predictor PHT." \
+        "Per-entry local history width used to index the two-level predictor PHT." \
+        "启用循环预测器器" "启用循环预测器" \
+        "启用二级历史预测器器" "启用二级历史预测器" \
+        "Entry count per TAGE tagged table. RTL rounds non-power-of-two values up to the next power of two. RTL rounds non-power-of-two values up to the next power of two. RTL rounds non-power-of-two values up to the next power of two." \
+        "Entry count per TAGE tagged table. RTL rounds non-power-of-two values up to the next power of two." \
+        "Entry count per TAGE tagged table. RTL rounds non-power-of-two values up to the next power of two. RTL rounds non-power-of-two values up to the next power of two." \
+        "Entry count per TAGE tagged table. RTL rounds non-power-of-two values up to the next power of two." \
+        "Third TAGE history length. Ignored when BPU_TAGE_TABLES is 2. Ignored when BPU_TAGE_TABLES is 2. Ignored when BPU_TAGE_TABLES is 2." \
+        "Third TAGE history length. Ignored when BPU_TAGE_TABLES is 2." \
+        "Third TAGE history length. Ignored when BPU_TAGE_TABLES is 2. Ignored when BPU_TAGE_TABLES is 2." \
+        "Third TAGE history length. Ignored when BPU_TAGE_TABLES is 2." \
+        "Longest TAGE history length. Ignored when BPU_TAGE_TABLES is below 4. Ignored when BPU_TAGE_TABLES is below 4. Ignored when BPU_TAGE_TABLES is below 4." \
+        "Longest TAGE history length. Ignored when BPU_TAGE_TABLES is below 4." \
+        "Longest TAGE history length. Ignored when BPU_TAGE_TABLES is below 4. Ignored when BPU_TAGE_TABLES is below 4." \
+        "Longest TAGE history length. Ignored when BPU_TAGE_TABLES is below 4."]
 
     set mapped_content [string map $bpu_metadata $content]
     if {$mapped_content ne $content} {
         set content $mapped_content
+        set changed 1
+    }
+
+    set collapsed_content $content
+    foreach repeated_text [list \
+            "RTL rounds non-power-of-two values up to the next power of two." \
+            "Ignored when BPU_TAGE_TABLES is 2." \
+            "Ignored when BPU_TAGE_TABLES is below 4."] {
+        set collapsed_content [alioth_collapse_repeated_text $collapsed_content $repeated_text]
+    }
+    if {$collapsed_content ne $content} {
+        set content $collapsed_content
         set changed 1
     }
 
@@ -527,6 +823,19 @@ proc ensure_alioth_bpu_xgui_parameters {xgui_tcl} {
     close $fp
 
     set changed 0
+    set gui_proc_anchor "proc update_MODELPARAM_VALUE.ENABLE_RV64"
+
+    foreach helper_spec [alioth_bpu_xgui_helper_proc_specs] {
+        lassign $helper_spec helper_name helper_proc
+        set helper_proc [string trimright $helper_proc]
+        if {[string first "proc $helper_name " $content] < 0} {
+            set content [insert_text_before_anchor $content $gui_proc_anchor \
+                "\n${helper_proc}\n" "$helper_name XGUI helper" $xgui_tcl]
+            set changed 1
+        } else {
+            set content [replace_tcl_proc $content $helper_name $helper_proc changed]
+        }
+    }
 
     if {[string first "ipgui::add_param \$IPINST -name \"BPU_BHT_ENTRIES\"" $content] < 0} {
         set anchor "  set LSU_HOT_CACHE_DEPTH \[ipgui::add_param \$IPINST -name \"LSU_HOT_CACHE_DEPTH\" -parent \${feature_page}\]\n  set_property tooltip {Direct-mapped LSU hot-cache entry count. RTL caps values above 64.} \${LSU_HOT_CACHE_DEPTH}\n"
@@ -547,11 +856,45 @@ proc ensure_alioth_bpu_xgui_parameters {xgui_tcl} {
         set insert_text ""
         foreach spec [alioth_bpu_parameter_specs] {
             lassign $spec name model_display user_display description default_value minimum maximum order is_bool
-            append insert_text "\nproc update_PARAM_VALUE.$name { PARAM_VALUE.$name } {}\nproc validate_PARAM_VALUE.$name { PARAM_VALUE.$name } {\n  return true\n}\n"
+            set update_proc [string trimright [alioth_bpu_xgui_update_param_proc $name]]
+            append insert_text "\n${update_proc}\nproc validate_PARAM_VALUE.$name { PARAM_VALUE.$name } {\n  return true\n}\n"
         }
         set content [insert_text_after_anchor $content $anchor $insert_text \
             "BPU XGUI parameter procs" $xgui_tcl]
         set changed 1
+    }
+
+    set param_proc_anchor "proc update_MODELPARAM_VALUE.ENABLE_RV64"
+    foreach spec [alioth_bpu_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        if {[string first "proc update_PARAM_VALUE.$name " $content] < 0} {
+            set update_proc [string trimright [alioth_bpu_xgui_update_param_proc $name]]
+            set insert_text "\n${update_proc}\nproc validate_PARAM_VALUE.$name { PARAM_VALUE.$name } {\n  return true\n}\n"
+            set content [insert_text_before_anchor $content $param_proc_anchor $insert_text \
+                "$name XGUI parameter procs" $xgui_tcl]
+            set changed 1
+        }
+    }
+
+    foreach spec [alioth_bpu_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        set update_proc [string trimright [alioth_bpu_xgui_update_param_proc $name]]
+        set content [replace_tcl_proc $content "update_PARAM_VALUE.$name" $update_proc changed]
+    }
+
+    foreach spec [alioth_bpu_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        set gui_proc [string trimright [alioth_bpu_xgui_update_gui_proc $name]]
+        if {$gui_proc eq ""} {
+            continue
+        }
+        if {[string first "proc update_gui_for_PARAM_VALUE.$name " $content] < 0} {
+            set content [insert_text_before_anchor $content $gui_proc_anchor \
+                "\n${gui_proc}\n" "$name XGUI visibility proc" $xgui_tcl]
+            set changed 1
+        } else {
+            set content [replace_tcl_proc $content "update_gui_for_PARAM_VALUE.$name" $gui_proc changed]
+        }
     }
 
     if {[string first "proc update_MODELPARAM_VALUE.BPU_BHT_ENTRIES" $content] < 0} {
@@ -564,6 +907,16 @@ proc ensure_alioth_bpu_xgui_parameters {xgui_tcl} {
         set content [insert_text_after_anchor $content $anchor $insert_text \
             "BPU XGUI model parameter procs" $xgui_tcl]
         set changed 1
+    }
+
+    foreach spec [alioth_bpu_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        if {[string first "proc update_MODELPARAM_VALUE.$name " $content] < 0} {
+            set insert_text "\nproc update_MODELPARAM_VALUE.$name { MODELPARAM_VALUE.$name PARAM_VALUE.$name } {\n  set_property value \[get_property value \${PARAM_VALUE.$name}\] \${MODELPARAM_VALUE.$name}\n}\n"
+            set content [insert_text_before_anchor $content $param_proc_anchor $insert_text \
+                "$name XGUI model parameter proc" $xgui_tcl]
+            set changed 1
+        }
     }
 
     if {$changed} {
@@ -581,54 +934,113 @@ proc alioth_xgui_init_gui_block {} {
     lappend lines "proc init_gui ${lbrace} IPINST ${rbrace} ${lbrace}"
     lappend lines {  ipgui::add_param $IPINST -name "Component_Name"}
     lappend lines {}
-    lappend lines {  set isa_page [ipgui::add_page $IPINST -name "ISA Features"]}
+    lappend lines {  set isa_page [ipgui::add_page $IPINST -name "ISA Features" -layout vertical]}
+    lappend lines {  set isa_columns [ipgui::add_panel $IPINST -name isa_columns -parent ${isa_page} -layout horizontal]}
+    lappend lines {  set isa_core_group [ipgui::add_group $IPINST -name ISA_Core -parent ${isa_columns} -display_name {Core ISA} -layout vertical]}
+    lappend lines {  set isa_ext_group [ipgui::add_group $IPINST -name ISA_Bitmanip -parent ${isa_columns} -display_name {Bit-Manip Extensions} -layout vertical]}
     lappend lines {}
-    lappend lines {  set XLEN [ipgui::add_param $IPINST -name "XLEN" -parent ${isa_page} -widget comboBox]}
+    lappend lines {  set XLEN [ipgui::add_param $IPINST -name "XLEN" -parent ${isa_core_group} -widget comboBox]}
     lappend lines {  set_property tooltip {Select 32-bit or 64-bit core word length.} ${XLEN}}
     lappend lines {}
-    lappend lines {  set ENABLE_ZBA [ipgui::add_param $IPINST -name "ENABLE_ZBA" -parent ${isa_page} -widget comboBox]}
-    lappend lines {  set_property tooltip {Enable or disable the Zba address-generation bit-manipulation extension.} ${ENABLE_ZBA}}
-    lappend lines {}
-    lappend lines {  set ENABLE_ZBB [ipgui::add_param $IPINST -name "ENABLE_ZBB" -parent ${isa_page} -widget comboBox]}
-    lappend lines {  set_property tooltip {Enable or disable the Zbb basic bit-manipulation extension.} ${ENABLE_ZBB}}
-    lappend lines {}
-    lappend lines {  set ENABLE_ZBS [ipgui::add_param $IPINST -name "ENABLE_ZBS" -parent ${isa_page} -widget comboBox]}
-    lappend lines {  set_property tooltip {Enable or disable the Zbs single-bit bit-manipulation extension.} ${ENABLE_ZBS}}
-    lappend lines {}
-    lappend lines {  set ENABLE_C [ipgui::add_param $IPINST -name "ENABLE_C" -parent ${isa_page} -widget comboBox]}
+    lappend lines {  set ENABLE_C [ipgui::add_param $IPINST -name "ENABLE_C" -parent ${isa_core_group} -widget comboBox]}
     lappend lines {  set_property tooltip {Enable or disable the RISC-V C compressed-instruction extension.} ${ENABLE_C}}
     lappend lines {}
-    lappend lines {  set ENABLE_A [ipgui::add_param $IPINST -name "ENABLE_A" -parent ${isa_page} -widget comboBox]}
+    lappend lines {  set ENABLE_A [ipgui::add_param $IPINST -name "ENABLE_A" -parent ${isa_core_group} -widget comboBox]}
     lappend lines {  set_property tooltip {Enable or disable the RISC-V A atomic extension.} ${ENABLE_A}}
     lappend lines {}
-    lappend lines {  set memory_page [ipgui::add_page $IPINST -name "Memory / LSU"]}
+    lappend lines {  set ENABLE_ZBA [ipgui::add_param $IPINST -name "ENABLE_ZBA" -parent ${isa_ext_group} -widget comboBox]}
+    lappend lines {  set_property tooltip {Enable or disable the Zba address-generation bit-manipulation extension.} ${ENABLE_ZBA}}
     lappend lines {}
-    lappend lines {  set ENABLE_MISALIGNED_DATA [ipgui::add_param $IPINST -name "ENABLE_MISALIGNED_DATA" -parent ${memory_page} -widget comboBox]}
+    lappend lines {  set ENABLE_ZBB [ipgui::add_param $IPINST -name "ENABLE_ZBB" -parent ${isa_ext_group} -widget comboBox]}
+    lappend lines {  set_property tooltip {Enable or disable the Zbb basic bit-manipulation extension.} ${ENABLE_ZBB}}
+    lappend lines {}
+    lappend lines {  set ENABLE_ZBS [ipgui::add_param $IPINST -name "ENABLE_ZBS" -parent ${isa_ext_group} -widget comboBox]}
+    lappend lines {  set_property tooltip {Enable or disable the Zbs single-bit bit-manipulation extension.} ${ENABLE_ZBS}}
+    lappend lines {}
+
+    lappend lines {  set memory_page [ipgui::add_page $IPINST -name "Memory / LSU" -layout vertical]}
+    lappend lines {  set memory_columns [ipgui::add_panel $IPINST -name memory_columns -parent ${memory_page} -layout horizontal]}
+    lappend lines {  set lsu_group [ipgui::add_group $IPINST -name LSU_Features -parent ${memory_columns} -display_name {LSU Features} -layout vertical]}
+    lappend lines {  set mem_init_group [ipgui::add_group $IPINST -name Memory_Init -parent ${memory_columns} -display_name {Memory Init} -layout vertical]}
+    lappend lines {}
+    lappend lines {  set ENABLE_MISALIGNED_DATA [ipgui::add_param $IPINST -name "ENABLE_MISALIGNED_DATA" -parent ${lsu_group} -widget comboBox]}
     lappend lines {  set_property tooltip {Enable or disable hardware handling for misaligned data loads and stores.} ${ENABLE_MISALIGNED_DATA}}
     lappend lines {}
-    lappend lines {  set ENABLE_LSU_HOT_CACHE [ipgui::add_param $IPINST -name "ENABLE_LSU_HOT_CACHE" -parent ${memory_page} -widget comboBox]}
+    lappend lines {  set ENABLE_LSU_HOT_CACHE [ipgui::add_param $IPINST -name "ENABLE_LSU_HOT_CACHE" -parent ${lsu_group} -widget comboBox]}
     lappend lines {  set_property tooltip {Enable or disable the lightweight LSU hot cache for load-dependent branches.} ${ENABLE_LSU_HOT_CACHE}}
     lappend lines {}
-    lappend lines {  set LSU_HOT_CACHE_DEPTH [ipgui::add_param $IPINST -name "LSU_HOT_CACHE_DEPTH" -parent ${memory_page}]}
+    lappend lines {  set LSU_HOT_CACHE_DEPTH [ipgui::add_param $IPINST -name "LSU_HOT_CACHE_DEPTH" -parent ${lsu_group}]}
     lappend lines {  set_property tooltip {Direct-mapped LSU hot-cache entry count. RTL caps values above 64.} ${LSU_HOT_CACHE_DEPTH}}
     lappend lines {}
 
     foreach spec [alioth_mem_init_parameter_specs] {
         lassign $spec name model_display user_display description default_value order is_bool
         set widget [expr {$is_bool ? " -widget comboBox" : ""}]
-        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${memory_page}$widget\]"
+        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${mem_init_group}$widget\]"
         lappend lines "  set_property tooltip {$description} \${$name}"
         lappend lines {}
     }
 
-    lappend lines {  set bpu_page [ipgui::add_page $IPINST -name "Branch Prediction"]}
+    lappend lines {  set bpu_page [ipgui::add_page $IPINST -name "Branch Prediction" -layout vertical]}
+    lappend lines {  set bpu_columns [ipgui::add_panel $IPINST -name bpu_columns -parent ${bpu_page} -layout horizontal]}
+    lappend lines {  set base_bpu_group [ipgui::add_group $IPINST -name Base_BPU -parent ${bpu_columns} -display_name {Base Predictor} -layout vertical]}
+    lappend lines {  set enhanced_bpu_group [ipgui::add_group $IPINST -name Enhanced_BPU -parent ${bpu_columns} -display_name {Enhanced Predictor} -layout vertical]}
     lappend lines {}
 
     foreach spec [alioth_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        if {$name ne "ENABLE_BPU_ENHANCED"} {
+            continue
+        }
         set widget [expr {$is_bool ? " -widget comboBox" : ""}]
-        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${bpu_page}$widget\]"
+        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${enhanced_bpu_group}$widget\]"
         lappend lines "  set_property tooltip {$description} \${$name}"
+        lappend lines {}
+    }
+
+    lappend lines {  set enhanced_bpu_param_group [ipgui::add_group $IPINST -name Enhanced_BPU_Parameters -parent ${enhanced_bpu_group} -display_name {BTB / GShare Parameters} -layout vertical]}
+    lappend lines {  set tage_bpu_group [ipgui::add_group $IPINST -name TAGE_BPU -parent ${enhanced_bpu_group} -display_name {TAGE Predictor} -layout vertical]}
+    lappend lines {  set_property visible false ${enhanced_bpu_param_group}}
+    lappend lines {  set_property visible false ${tage_bpu_group}}
+    lappend lines {}
+
+    foreach spec [alioth_bpu_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        if {$name ne "ENABLE_BPU_TAGE"} {
+            continue
+        }
+        set widget [expr {$is_bool ? " -widget comboBox" : ""}]
+        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${tage_bpu_group}$widget\]"
+        lappend lines "  set_property tooltip {$description} \${$name}"
+        lappend lines "  set_property visible false \${$name}"
+        lappend lines "  set_property enabled false \${$name}"
+        lappend lines {}
+    }
+
+    lappend lines {  set tage_bpu_param_group [ipgui::add_group $IPINST -name TAGE_BPU_Parameters -parent ${tage_bpu_group} -display_name {TAGE Parameters} -layout vertical]}
+    lappend lines {  set_property visible false ${tage_bpu_param_group}}
+    lappend lines {}
+
+    foreach spec [alioth_bpu_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        if {$name eq "ENABLE_BPU_ENHANCED" || $name eq "ENABLE_BPU_TAGE"} {
+            continue
+        }
+        set widget [expr {$is_bool ? " -widget comboBox" : ""}]
+        set visibility [alioth_bpu_parameter_visibility $name]
+        if {$visibility eq "enhanced"} {
+            set parent "enhanced_bpu_param_group"
+        } elseif {$visibility eq "tage"} {
+            set parent "tage_bpu_param_group"
+        } else {
+            set parent "base_bpu_group"
+        }
+        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${$parent}$widget\]"
+        lappend lines "  set_property tooltip {$description} \${$name}"
+        if {$visibility eq "enhanced" || $visibility eq "tage"} {
+            lappend lines "  set_property visible false \${$name}"
+            lappend lines "  set_property enabled false \${$name}"
+        }
         lappend lines {}
     }
 
@@ -934,6 +1346,7 @@ proc configure_alioth_feature_parameters {} {
         BPU_GSHARE_ENTRIES [verilog_define_value BPU_GSHARE_ENTRIES 256] \
         BPU_GHR_BITS [verilog_define_value BPU_GHR_BITS 2] \
         BPU_ENH_RAS_DEPTH [verilog_define_value BPU_ENH_RAS_DEPTH 2] \
+        BPU_TAGE_TABLES [verilog_define_value BPU_TAGE_TABLES 4] \
         BPU_TAGE_ENTRIES [verilog_define_value BPU_TAGE_ENTRIES 128] \
         BPU_TAGE_TAG_WIDTH [verilog_define_value BPU_TAGE_TAG_WIDTH 7] \
         BPU_TAGE_HIST0 [verilog_define_value BPU_TAGE_HIST0 4] \

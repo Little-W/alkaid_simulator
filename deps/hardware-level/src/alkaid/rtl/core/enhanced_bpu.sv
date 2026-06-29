@@ -31,6 +31,7 @@ module enhanced_bpu #(
     parameter int BPU_GHR_BITS          = 2,
     parameter int BPU_ENH_RAS_DEPTH     = 2,
     parameter bit ENABLE_BPU_TAGE       = 1'b0,
+    parameter int BPU_TAGE_TABLES       = 4,
     parameter int BPU_TAGE_ENTRIES      = 128,
     parameter int BPU_TAGE_TAG_WIDTH    = 7,
     parameter int BPU_TAGE_HIST0        = 4,
@@ -190,15 +191,13 @@ module enhanced_bpu #(
             localparam int TAGE_USEFUL_LSB = TAGE_CTR_LSB + 2;
             localparam int TAGE_TAG_LSB = TAGE_USEFUL_LSB + 2;
             localparam int TAGE_ENTRY_WIDTH = TAGE_TAG_WIDTH + 4;
+            localparam int TAGE_TABLE_COUNT =
+                (BPU_TAGE_TABLES < 2) ? 2 :
+                ((BPU_TAGE_TABLES > 4) ? 4 : BPU_TAGE_TABLES);
 
-            reg tage_valid0 [0:TAGE_ENTRIES-1];
-            reg tage_valid1 [0:TAGE_ENTRIES-1];
-            reg tage_valid2 [0:TAGE_ENTRIES-1];
-            reg tage_valid3 [0:TAGE_ENTRIES-1];
-            (* ram_style = "distributed" *) reg [TAGE_ENTRY_WIDTH-1:0] tage_entry0 [0:TAGE_ENTRIES-1];
-            (* ram_style = "distributed" *) reg [TAGE_ENTRY_WIDTH-1:0] tage_entry1 [0:TAGE_ENTRIES-1];
-            (* ram_style = "distributed" *) reg [TAGE_ENTRY_WIDTH-1:0] tage_entry2 [0:TAGE_ENTRIES-1];
-            (* ram_style = "distributed" *) reg [TAGE_ENTRY_WIDTH-1:0] tage_entry3 [0:TAGE_ENTRIES-1];
+            reg tage_valid [0:TAGE_TABLE_COUNT-1][0:TAGE_ENTRIES-1];
+            (* ram_style = "distributed" *)
+            reg [TAGE_ENTRY_WIDTH-1:0] tage_entry [0:TAGE_TABLE_COUNT-1][0:TAGE_ENTRIES-1];
 
             function automatic [TAGE_ENTRY_WIDTH-1:0] pack_tage_entry;
                 input [TAGE_TAG_WIDTH-1:0] tag;
@@ -237,6 +236,18 @@ module enhanced_bpu #(
                 end
             endfunction
 
+            function automatic integer tage_hist_len;
+                input integer table_id;
+                begin
+                    case (table_id)
+                        0: tage_hist_len = BPU_TAGE_HIST0;
+                        1: tage_hist_len = BPU_TAGE_HIST1;
+                        2: tage_hist_len = BPU_TAGE_HIST2;
+                        default: tage_hist_len = BPU_TAGE_HIST3;
+                    endcase
+                end
+            endfunction
+
             function automatic [TAGE_INDEX_WIDTH-1:0] fold_tage_idx;
                 input [GHR_WIDTH-1:0] hist;
                 input integer hist_len;
@@ -272,70 +283,55 @@ module enhanced_bpu #(
             wire [TAGE_TAG_WIDTH-1:0] pc_tage_tag =
                 pc_i[TAGE_INDEX_WIDTH+TAGE_TAG_WIDTH+PC_ALIGN_BITS-1:
                      TAGE_INDEX_WIDTH+PC_ALIGN_BITS];
-            wire [TAGE_INDEX_WIDTH-1:0] tage_idx0 =
-                pc_tage_idx ^ fold_tage_idx(ghr, BPU_TAGE_HIST0);
-            wire [TAGE_INDEX_WIDTH-1:0] tage_idx1 =
-                pc_tage_idx ^ fold_tage_idx(ghr, BPU_TAGE_HIST1);
-            wire [TAGE_INDEX_WIDTH-1:0] tage_idx2 =
-                pc_tage_idx ^ fold_tage_idx(ghr, BPU_TAGE_HIST2);
-            wire [TAGE_INDEX_WIDTH-1:0] tage_idx3 =
-                pc_tage_idx ^ fold_tage_idx(ghr, BPU_TAGE_HIST3);
-            wire [TAGE_TAG_WIDTH-1:0] tage_tag0 =
-                pc_tage_tag ^ fold_tage_tag(ghr, BPU_TAGE_HIST0);
-            wire [TAGE_TAG_WIDTH-1:0] tage_tag1 =
-                pc_tage_tag ^ fold_tage_tag(ghr, BPU_TAGE_HIST1);
-            wire [TAGE_TAG_WIDTH-1:0] tage_tag2 =
-                pc_tage_tag ^ fold_tage_tag(ghr, BPU_TAGE_HIST2);
-            wire [TAGE_TAG_WIDTH-1:0] tage_tag3 =
-                pc_tage_tag ^ fold_tage_tag(ghr, BPU_TAGE_HIST3);
-            wire [TAGE_ENTRY_WIDTH-1:0] tage_pred_entry0 = tage_entry0[tage_idx0];
-            wire [TAGE_ENTRY_WIDTH-1:0] tage_pred_entry1 = tage_entry1[tage_idx1];
-            wire [TAGE_ENTRY_WIDTH-1:0] tage_pred_entry2 = tage_entry2[tage_idx2];
-            wire [TAGE_ENTRY_WIDTH-1:0] tage_pred_entry3 = tage_entry3[tage_idx3];
-            wire [TAGE_TAG_WIDTH-1:0] tage_pred_tag0 = tage_entry_tag(tage_pred_entry0);
-            wire [TAGE_TAG_WIDTH-1:0] tage_pred_tag1 = tage_entry_tag(tage_pred_entry1);
-            wire [TAGE_TAG_WIDTH-1:0] tage_pred_tag2 = tage_entry_tag(tage_pred_entry2);
-            wire [TAGE_TAG_WIDTH-1:0] tage_pred_tag3 = tage_entry_tag(tage_pred_entry3);
-            wire [1:0] tage_pred_ctr0 = tage_entry_ctr(tage_pred_entry0);
-            wire [1:0] tage_pred_ctr1 = tage_entry_ctr(tage_pred_entry1);
-            wire [1:0] tage_pred_ctr2 = tage_entry_ctr(tage_pred_entry2);
-            wire [1:0] tage_pred_ctr3 = tage_entry_ctr(tage_pred_entry3);
-            wire [1:0] tage_pred_useful0 = tage_entry_useful(tage_pred_entry0);
-            wire [1:0] tage_pred_useful1 = tage_entry_useful(tage_pred_entry1);
-            wire [1:0] tage_pred_useful2 = tage_entry_useful(tage_pred_entry2);
-            wire [1:0] tage_pred_useful3 = tage_entry_useful(tage_pred_entry3);
-            wire hit0 = tage_valid0[tage_idx0] && (tage_pred_tag0 == tage_tag0);
-            wire hit1 = tage_valid1[tage_idx1] && (tage_pred_tag1 == tage_tag1);
-            wire hit2 = tage_valid2[tage_idx2] && (tage_pred_tag2 == tage_tag2);
-            wire hit3 = tage_valid3[tage_idx3] && (tage_pred_tag3 == tage_tag3);
-            wire provider_hit = hit0 || hit1 || hit2 || hit3;
-            wire provider_pred =
-                hit3 ? tage_pred_ctr3[1] :
-                hit2 ? tage_pred_ctr2[1] :
-                hit1 ? tage_pred_ctr1[1] :
-                       tage_pred_ctr0[1];
-            wire alt_pred =
-                hit3 ? (hit2 ? tage_pred_ctr2[1] :
-                        hit1 ? tage_pred_ctr1[1] :
-                        hit0 ? tage_pred_ctr0[1] : bht_pred_taken) :
-                hit2 ? (hit1 ? tage_pred_ctr1[1] :
-                        hit0 ? tage_pred_ctr0[1] : bht_pred_taken) :
-                hit1 ? (hit0 ? tage_pred_ctr0[1] : bht_pred_taken) :
-                       bht_pred_taken;
-            wire provider_weak =
-                hit3 ? ((tage_pred_ctr3 == WEAK_NOT_TAKEN) ||
-                        (tage_pred_ctr3 == WEAK_TAKEN)) :
-                hit2 ? ((tage_pred_ctr2 == WEAK_NOT_TAKEN) ||
-                        (tage_pred_ctr2 == WEAK_TAKEN)) :
-                hit1 ? ((tage_pred_ctr1 == WEAK_NOT_TAKEN) ||
-                        (tage_pred_ctr1 == WEAK_TAKEN)) :
-                       ((tage_pred_ctr0 == WEAK_NOT_TAKEN) ||
-                        (tage_pred_ctr0 == WEAK_TAKEN));
-            wire provider_useful_zero =
-                hit3 ? (tage_pred_useful3 == 2'b00) :
-                hit2 ? (tage_pred_useful2 == 2'b00) :
-                hit1 ? (tage_pred_useful1 == 2'b00) :
-                       (tage_pred_useful0 == 2'b00);
+            wire [TAGE_INDEX_WIDTH-1:0] tage_idx [0:TAGE_TABLE_COUNT-1];
+            wire [TAGE_TAG_WIDTH-1:0] tage_tag [0:TAGE_TABLE_COUNT-1];
+            wire [TAGE_ENTRY_WIDTH-1:0] tage_pred_entry [0:TAGE_TABLE_COUNT-1];
+            wire [TAGE_TAG_WIDTH-1:0] tage_pred_tag [0:TAGE_TABLE_COUNT-1];
+            wire [1:0] tage_pred_ctr [0:TAGE_TABLE_COUNT-1];
+            wire [1:0] tage_pred_useful [0:TAGE_TABLE_COUNT-1];
+            wire hit [0:TAGE_TABLE_COUNT-1];
+
+            genvar pred_t;
+            for (pred_t = 0; pred_t < TAGE_TABLE_COUNT; pred_t = pred_t + 1) begin : gen_tage_pred_read
+                assign tage_idx[pred_t] =
+                    pc_tage_idx ^ fold_tage_idx(ghr, tage_hist_len(pred_t));
+                assign tage_tag[pred_t] =
+                    pc_tage_tag ^ fold_tage_tag(ghr, tage_hist_len(pred_t));
+                assign tage_pred_entry[pred_t] = tage_entry[pred_t][tage_idx[pred_t]];
+                assign tage_pred_tag[pred_t] = tage_entry_tag(tage_pred_entry[pred_t]);
+                assign tage_pred_ctr[pred_t] = tage_entry_ctr(tage_pred_entry[pred_t]);
+                assign tage_pred_useful[pred_t] = tage_entry_useful(tage_pred_entry[pred_t]);
+                assign hit[pred_t] =
+                    tage_valid[pred_t][tage_idx[pred_t]] &&
+                    (tage_pred_tag[pred_t] == tage_tag[pred_t]);
+            end
+
+            reg provider_hit;
+            reg provider_pred;
+            reg alt_pred;
+            reg provider_weak;
+            reg provider_useful_zero;
+            integer pred_i;
+
+            always_comb begin
+                provider_hit = 1'b0;
+                provider_pred = bht_pred_taken;
+                alt_pred = bht_pred_taken;
+                provider_weak = 1'b0;
+                provider_useful_zero = 1'b0;
+
+                for (pred_i = 0; pred_i < TAGE_TABLE_COUNT; pred_i = pred_i + 1) begin
+                    if (hit[pred_i]) begin
+                        alt_pred = provider_hit ? provider_pred : bht_pred_taken;
+                        provider_hit = 1'b1;
+                        provider_pred = tage_pred_ctr[pred_i][1];
+                        provider_weak =
+                            (tage_pred_ctr[pred_i] == WEAK_NOT_TAKEN) ||
+                            (tage_pred_ctr[pred_i] == WEAK_TAKEN);
+                        provider_useful_zero = (tage_pred_useful[pred_i] == 2'b00);
+                    end
+                end
+            end
 
             assign tage_pred_taken =
                 provider_hit ?
@@ -347,181 +343,133 @@ module enhanced_bpu #(
             wire [TAGE_TAG_WIDTH-1:0] upd_tag_base =
                 update_pc_i[TAGE_INDEX_WIDTH+TAGE_TAG_WIDTH+PC_ALIGN_BITS-1:
                             TAGE_INDEX_WIDTH+PC_ALIGN_BITS];
-            wire [TAGE_INDEX_WIDTH-1:0] upd_idx0 =
-                upd_base ^ fold_tage_idx(update_ghr_i, BPU_TAGE_HIST0);
-            wire [TAGE_INDEX_WIDTH-1:0] upd_idx1 =
-                upd_base ^ fold_tage_idx(update_ghr_i, BPU_TAGE_HIST1);
-            wire [TAGE_INDEX_WIDTH-1:0] upd_idx2 =
-                upd_base ^ fold_tage_idx(update_ghr_i, BPU_TAGE_HIST2);
-            wire [TAGE_INDEX_WIDTH-1:0] upd_idx3 =
-                upd_base ^ fold_tage_idx(update_ghr_i, BPU_TAGE_HIST3);
-            wire [TAGE_TAG_WIDTH-1:0] upd_tag0 =
-                upd_tag_base ^ fold_tage_tag(update_ghr_i, BPU_TAGE_HIST0);
-            wire [TAGE_TAG_WIDTH-1:0] upd_tag1 =
-                upd_tag_base ^ fold_tage_tag(update_ghr_i, BPU_TAGE_HIST1);
-            wire [TAGE_TAG_WIDTH-1:0] upd_tag2 =
-                upd_tag_base ^ fold_tage_tag(update_ghr_i, BPU_TAGE_HIST2);
-            wire [TAGE_TAG_WIDTH-1:0] upd_tag3 =
-                upd_tag_base ^ fold_tage_tag(update_ghr_i, BPU_TAGE_HIST3);
-            wire [TAGE_ENTRY_WIDTH-1:0] tage_upd_entry0 = tage_entry0[upd_idx0];
-            wire [TAGE_ENTRY_WIDTH-1:0] tage_upd_entry1 = tage_entry1[upd_idx1];
-            wire [TAGE_ENTRY_WIDTH-1:0] tage_upd_entry2 = tage_entry2[upd_idx2];
-            wire [TAGE_ENTRY_WIDTH-1:0] tage_upd_entry3 = tage_entry3[upd_idx3];
-            wire [TAGE_TAG_WIDTH-1:0] tage_upd_tag0 = tage_entry_tag(tage_upd_entry0);
-            wire [TAGE_TAG_WIDTH-1:0] tage_upd_tag1 = tage_entry_tag(tage_upd_entry1);
-            wire [TAGE_TAG_WIDTH-1:0] tage_upd_tag2 = tage_entry_tag(tage_upd_entry2);
-            wire [TAGE_TAG_WIDTH-1:0] tage_upd_tag3 = tage_entry_tag(tage_upd_entry3);
-            wire [1:0] tage_upd_ctr0 = tage_entry_ctr(tage_upd_entry0);
-            wire [1:0] tage_upd_ctr1 = tage_entry_ctr(tage_upd_entry1);
-            wire [1:0] tage_upd_ctr2 = tage_entry_ctr(tage_upd_entry2);
-            wire [1:0] tage_upd_ctr3 = tage_entry_ctr(tage_upd_entry3);
-            wire [1:0] tage_upd_useful0 = tage_entry_useful(tage_upd_entry0);
-            wire [1:0] tage_upd_useful1 = tage_entry_useful(tage_upd_entry1);
-            wire [1:0] tage_upd_useful2 = tage_entry_useful(tage_upd_entry2);
-            wire [1:0] tage_upd_useful3 = tage_entry_useful(tage_upd_entry3);
-            wire upd_hit0 = tage_valid0[upd_idx0] && (tage_upd_tag0 == upd_tag0);
-            wire upd_hit1 = tage_valid1[upd_idx1] && (tage_upd_tag1 == upd_tag1);
-            wire upd_hit2 = tage_valid2[upd_idx2] && (tage_upd_tag2 == upd_tag2);
-            wire upd_hit3 = tage_valid3[upd_idx3] && (tage_upd_tag3 == upd_tag3);
-            wire upd_pred =
-                upd_hit3 ? tage_upd_ctr3[1] :
-                upd_hit2 ? tage_upd_ctr2[1] :
-                upd_hit1 ? tage_upd_ctr1[1] :
-                upd_hit0 ? tage_upd_ctr0[1] : bht[make_bht_index(update_pc_i, update_ghr_i)][1];
-            wire tage_update = update_valid_i && (update_kind_i == `BPKIND_BRANCH);
-            wire tage_miss = tage_update && (upd_pred != real_taken_i);
-            wire alloc3 = tage_miss && !upd_hit3 &&
-                          (!tage_valid3[upd_idx3] || (tage_upd_useful3 == 2'b00));
-            wire alloc2 = tage_miss && !alloc3 && !upd_hit2 &&
-                          (!tage_valid2[upd_idx2] || (tage_upd_useful2 == 2'b00));
-            wire alloc1 = tage_miss && !alloc3 && !alloc2 && !upd_hit1 &&
-                          (!tage_valid1[upd_idx1] || (tage_upd_useful1 == 2'b00));
-            wire alloc0 = tage_miss && !alloc3 && !alloc2 && !alloc1 && !upd_hit0 &&
-                          (!tage_valid0[upd_idx0] || (tage_upd_useful0 == 2'b00));
+            wire [TAGE_INDEX_WIDTH-1:0] upd_idx [0:TAGE_TABLE_COUNT-1];
+            wire [TAGE_TAG_WIDTH-1:0] upd_tag [0:TAGE_TABLE_COUNT-1];
+            wire [TAGE_ENTRY_WIDTH-1:0] tage_upd_entry [0:TAGE_TABLE_COUNT-1];
+            wire [TAGE_TAG_WIDTH-1:0] tage_upd_tag [0:TAGE_TABLE_COUNT-1];
+            wire [1:0] tage_upd_ctr [0:TAGE_TABLE_COUNT-1];
+            wire [1:0] tage_upd_useful [0:TAGE_TABLE_COUNT-1];
+            wire upd_hit [0:TAGE_TABLE_COUNT-1];
 
-            initial begin : init_tage_tables
-                integer init_tage_entry;
-
-                for (init_tage_entry = 0; init_tage_entry < TAGE_ENTRIES; init_tage_entry = init_tage_entry + 1) begin
-                    tage_valid0[init_tage_entry] = 1'b0;
-                    tage_valid1[init_tage_entry] = 1'b0;
-                    tage_valid2[init_tage_entry] = 1'b0;
-                    tage_valid3[init_tage_entry] = 1'b0;
-                    tage_entry0[init_tage_entry] =
-                        pack_tage_entry({TAGE_TAG_WIDTH{1'b0}}, 2'b00, WEAK_NOT_TAKEN);
-                    tage_entry1[init_tage_entry] =
-                        pack_tage_entry({TAGE_TAG_WIDTH{1'b0}}, 2'b00, WEAK_NOT_TAKEN);
-                    tage_entry2[init_tage_entry] =
-                        pack_tage_entry({TAGE_TAG_WIDTH{1'b0}}, 2'b00, WEAK_NOT_TAKEN);
-                    tage_entry3[init_tage_entry] =
-                        pack_tage_entry({TAGE_TAG_WIDTH{1'b0}}, 2'b00, WEAK_NOT_TAKEN);
-                end
+            genvar upd_t;
+            for (upd_t = 0; upd_t < TAGE_TABLE_COUNT; upd_t = upd_t + 1) begin : gen_tage_update_read
+                assign upd_idx[upd_t] =
+                    upd_base ^ fold_tage_idx(update_ghr_i, tage_hist_len(upd_t));
+                assign upd_tag[upd_t] =
+                    upd_tag_base ^ fold_tage_tag(update_ghr_i, tage_hist_len(upd_t));
+                assign tage_upd_entry[upd_t] = tage_entry[upd_t][upd_idx[upd_t]];
+                assign tage_upd_tag[upd_t] = tage_entry_tag(tage_upd_entry[upd_t]);
+                assign tage_upd_ctr[upd_t] = tage_entry_ctr(tage_upd_entry[upd_t]);
+                assign tage_upd_useful[upd_t] = tage_entry_useful(tage_upd_entry[upd_t]);
+                assign upd_hit[upd_t] =
+                    tage_valid[upd_t][upd_idx[upd_t]] &&
+                    (tage_upd_tag[upd_t] == upd_tag[upd_t]);
             end
 
-            integer tj;
-            always_ff @(posedge clk or negedge rst_n) begin
-                if (!rst_n) begin
-                    for (tj = 0; tj < TAGE_ENTRIES; tj = tj + 1) begin
-                        tage_valid0[tj] <= 1'b0;
-                        tage_valid1[tj] <= 1'b0;
-                        tage_valid2[tj] <= 1'b0;
-                        tage_valid3[tj] <= 1'b0;
-                    end
-                end else begin
-                    if (alloc3) begin
-                        tage_valid3[upd_idx3] <= 1'b1;
-                    end else if (alloc2) begin
-                        tage_valid2[upd_idx2] <= 1'b1;
-                    end else if (alloc1) begin
-                        tage_valid1[upd_idx1] <= 1'b1;
-                    end else if (alloc0) begin
-                        tage_valid0[upd_idx0] <= 1'b1;
-                    end
-                end
-            end
-
-            reg tage_wr0;
-            reg tage_wr1;
-            reg tage_wr2;
-            reg tage_wr3;
-            reg [TAGE_ENTRY_WIDTH-1:0] tage_wr_entry0;
-            reg [TAGE_ENTRY_WIDTH-1:0] tage_wr_entry1;
-            reg [TAGE_ENTRY_WIDTH-1:0] tage_wr_entry2;
-            reg [TAGE_ENTRY_WIDTH-1:0] tage_wr_entry3;
+            reg upd_pred;
+            integer upd_i;
 
             always_comb begin
-                tage_wr0 = 1'b0;
-                tage_wr1 = 1'b0;
-                tage_wr2 = 1'b0;
-                tage_wr3 = 1'b0;
-                tage_wr_entry0 = tage_upd_entry0;
-                tage_wr_entry1 = tage_upd_entry1;
-                tage_wr_entry2 = tage_upd_entry2;
-                tage_wr_entry3 = tage_upd_entry3;
-
-                if (tage_update) begin
-                    if (upd_hit3) begin
-                        tage_wr3 = 1'b1;
-                        tage_wr_entry3 = pack_tage_entry(
-                            tage_upd_tag3,
-                            (!tage_miss && (upd_pred == real_taken_i)) ?
-                                useful_inc(tage_upd_useful3) : tage_upd_useful3,
-                            sat_update(tage_upd_ctr3, real_taken_i));
-                    end else if (upd_hit2) begin
-                        tage_wr2 = 1'b1;
-                        tage_wr_entry2 = pack_tage_entry(
-                            tage_upd_tag2,
-                            (!tage_miss && (upd_pred == real_taken_i)) ?
-                                useful_inc(tage_upd_useful2) : tage_upd_useful2,
-                            sat_update(tage_upd_ctr2, real_taken_i));
-                    end else if (upd_hit1) begin
-                        tage_wr1 = 1'b1;
-                        tage_wr_entry1 = pack_tage_entry(
-                            tage_upd_tag1,
-                            (!tage_miss && (upd_pred == real_taken_i)) ?
-                                useful_inc(tage_upd_useful1) : tage_upd_useful1,
-                            sat_update(tage_upd_ctr1, real_taken_i));
-                    end else if (upd_hit0) begin
-                        tage_wr0 = 1'b1;
-                        tage_wr_entry0 = pack_tage_entry(
-                            tage_upd_tag0,
-                            (!tage_miss && (upd_pred == real_taken_i)) ?
-                                useful_inc(tage_upd_useful0) : tage_upd_useful0,
-                            sat_update(tage_upd_ctr0, real_taken_i));
-                    end
-
-                    if (alloc3) begin
-                        tage_wr3 = 1'b1;
-                        tage_wr_entry3 = pack_tage_entry(
-                            upd_tag3, 2'b00, real_taken_i ? WEAK_TAKEN : WEAK_NOT_TAKEN);
-                    end else if (alloc2) begin
-                        tage_wr2 = 1'b1;
-                        tage_wr_entry2 = pack_tage_entry(
-                            upd_tag2, 2'b00, real_taken_i ? WEAK_TAKEN : WEAK_NOT_TAKEN);
-                    end else if (alloc1) begin
-                        tage_wr1 = 1'b1;
-                        tage_wr_entry1 = pack_tage_entry(
-                            upd_tag1, 2'b00, real_taken_i ? WEAK_TAKEN : WEAK_NOT_TAKEN);
-                    end else if (alloc0) begin
-                        tage_wr0 = 1'b1;
-                        tage_wr_entry0 = pack_tage_entry(
-                            upd_tag0, 2'b00, real_taken_i ? WEAK_TAKEN : WEAK_NOT_TAKEN);
+                upd_pred = bht[make_bht_index(update_pc_i, update_ghr_i)][1];
+                for (upd_i = 0; upd_i < TAGE_TABLE_COUNT; upd_i = upd_i + 1) begin
+                    if (upd_hit[upd_i]) begin
+                        upd_pred = tage_upd_ctr[upd_i][1];
                     end
                 end
             end
 
-            always_ff @(posedge clk) begin
-                if (tage_wr0) begin
-                    tage_entry0[upd_idx0] <= tage_wr_entry0;
+            wire tage_update = update_valid_i && (update_kind_i == `BPKIND_BRANCH);
+            wire tage_miss = tage_update && (upd_pred != real_taken_i);
+            reg alloc [0:TAGE_TABLE_COUNT-1];
+            reg tage_wr [0:TAGE_TABLE_COUNT-1];
+            reg [TAGE_ENTRY_WIDTH-1:0] tage_wr_entry [0:TAGE_TABLE_COUNT-1];
+            reg alloc_done;
+            integer alloc_i;
+            integer alloc_idx;
+
+            always_comb begin
+                alloc_done = 1'b0;
+                alloc_idx = 0;
+                for (alloc_i = 0; alloc_i < TAGE_TABLE_COUNT; alloc_i = alloc_i + 1) begin
+                    alloc[alloc_i] = 1'b0;
                 end
-                if (tage_wr1) begin
-                    tage_entry1[upd_idx1] <= tage_wr_entry1;
+
+                for (alloc_i = TAGE_TABLE_COUNT; alloc_i > 0; alloc_i = alloc_i - 1) begin
+                    alloc_idx = alloc_i - 1;
+                    if (!alloc_done && tage_miss && !upd_hit[alloc_idx] &&
+                        (!tage_valid[alloc_idx][upd_idx[alloc_idx]] ||
+                         (tage_upd_useful[alloc_idx] == 2'b00))) begin
+                        alloc[alloc_idx] = 1'b1;
+                        alloc_done = 1'b1;
+                    end
                 end
-                if (tage_wr2) begin
-                    tage_entry2[upd_idx2] <= tage_wr_entry2;
+            end
+
+            reg wr_done;
+            integer wr_i;
+            integer wr_idx;
+
+            always_comb begin
+                wr_done = 1'b0;
+                wr_idx = 0;
+                for (wr_i = 0; wr_i < TAGE_TABLE_COUNT; wr_i = wr_i + 1) begin
+                    tage_wr[wr_i] = 1'b0;
+                    tage_wr_entry[wr_i] = tage_upd_entry[wr_i];
                 end
-                if (tage_wr3) begin
-                    tage_entry3[upd_idx3] <= tage_wr_entry3;
+
+                if (tage_update) begin
+                    for (wr_i = TAGE_TABLE_COUNT; wr_i > 0; wr_i = wr_i - 1) begin
+                        wr_idx = wr_i - 1;
+                        if (!wr_done && upd_hit[wr_idx]) begin
+                            tage_wr[wr_idx] = 1'b1;
+                            tage_wr_entry[wr_idx] = pack_tage_entry(
+                                tage_upd_tag[wr_idx],
+                                (!tage_miss && (upd_pred == real_taken_i)) ?
+                                    useful_inc(tage_upd_useful[wr_idx]) :
+                                    tage_upd_useful[wr_idx],
+                                sat_update(tage_upd_ctr[wr_idx], real_taken_i));
+                            wr_done = 1'b1;
+                        end
+                    end
+
+                    for (wr_i = 0; wr_i < TAGE_TABLE_COUNT; wr_i = wr_i + 1) begin
+                        if (alloc[wr_i]) begin
+                            tage_wr[wr_i] = 1'b1;
+                            tage_wr_entry[wr_i] = pack_tage_entry(
+                                upd_tag[wr_i], 2'b00,
+                                real_taken_i ? WEAK_TAKEN : WEAK_NOT_TAKEN);
+                        end
+                    end
+                end
+            end
+
+            genvar table_t;
+            for (table_t = 0; table_t < TAGE_TABLE_COUNT; table_t = table_t + 1) begin : gen_tage_table
+                integer init_tage_entry;
+                integer valid_i;
+
+                initial begin
+                    for (init_tage_entry = 0; init_tage_entry < TAGE_ENTRIES; init_tage_entry = init_tage_entry + 1) begin
+                        tage_valid[table_t][init_tage_entry] = 1'b0;
+                        tage_entry[table_t][init_tage_entry] =
+                            pack_tage_entry({TAGE_TAG_WIDTH{1'b0}}, 2'b00, WEAK_NOT_TAKEN);
+                    end
+                end
+
+                always_ff @(posedge clk or negedge rst_n) begin
+                    if (!rst_n) begin
+                        for (valid_i = 0; valid_i < TAGE_ENTRIES; valid_i = valid_i + 1) begin
+                            tage_valid[table_t][valid_i] <= 1'b0;
+                        end
+                    end else if (alloc[table_t]) begin
+                        tage_valid[table_t][upd_idx[table_t]] <= 1'b1;
+                    end
+                end
+
+                always_ff @(posedge clk) begin
+                    if (tage_wr[table_t]) begin
+                        tage_entry[table_t][upd_idx[table_t]] <= tage_wr_entry[table_t];
+                    end
                 end
             end
         end else begin : gen_no_tage

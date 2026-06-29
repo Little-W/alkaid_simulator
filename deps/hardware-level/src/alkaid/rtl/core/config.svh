@@ -153,6 +153,9 @@
 `ifndef BPU_ENH_RAS_DEPTH
 `define BPU_ENH_RAS_DEPTH 2
 `endif
+`ifndef BPU_TAGE_TABLES
+`define BPU_TAGE_TABLES 4
+`endif
 `ifndef BPU_TAGE_ENTRIES
 `define BPU_TAGE_ENTRIES 128
 `endif
