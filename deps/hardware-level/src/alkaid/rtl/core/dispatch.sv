@@ -1562,23 +1562,11 @@ module dispatch (
         lane1_dep_lane0 || hdu_lane1_raw_hazard;
     wire lane1_wait_capture_current_safe =
         current_is_alu_inst && (!lane1_dep_lane0 || reg_we_i);
-    wire lane1_wait_capture_scoreboard_clean =
-        !hdu_lane1_raw_hazard &&
-        !(|hdu_lane1_bypass_src_op1) &&
-        !(|hdu_lane1_bypass_src_op2);
-    wire lane1_wait_capture_lock_bypass_safe =
-        long_inst_atom_lock_o &&
-        lane1_dep_lane0 &&
-        lane1_wait_capture_scoreboard_clean &&
-        current_is_alu_inst &&
-        reg_we_i &&
-        (lane1_is_alu_inst || lane1_is_mul_inst);
 	    wire lane1_wait_capture_pre =
 			        ENABLE_LANE1_WAIT_CAPTURE &&
 			        issue_current_pre &&
 			        lane1_wait_capture_slot &&
-			        (!long_inst_atom_lock_o ||
-			         lane1_wait_capture_lock_bypass_safe) &&
+			        !long_inst_atom_lock_o &&
 			        !control_barrier_busy_q &&
 			        lane1_wait_capture_current_safe &&
 		        lane1_wait_capture_has_dep &&
