@@ -26,8 +26,19 @@
 
 //静态分支预测模块
 module sbpu #(
-    parameter bit ENABLE_RV64 = 1'b0,
-    parameter bit ENABLE_C    = 1'b0
+    parameter bit ENABLE_RV64           = 1'b0,
+    parameter bit ENABLE_C              = 1'b0,
+    parameter int BPU_BHT_ENTRIES       = 32,
+    parameter bit ENABLE_BPU_LOOP_PRED  = 1'b1,
+    parameter int BPU_LOOP_ENTRIES      = 8,
+    parameter int BPU_LOOP_TAG_WIDTH    = 10,
+    parameter int BPU_LOOP_COUNT_WIDTH  = 5,
+    parameter bit ENABLE_BPU_CORR_PRED  = 1'b1,
+    parameter int BPU_CORR_HISTORY_ENTRIES = 32,
+    parameter int BPU_CORR_HISTORY_BITS = 2,
+    parameter int BPU_CORR_PHT_ENTRIES  = 128,
+    parameter int BPU_JALR_ENTRIES      = 8,
+    parameter int BPU_RAS_DEPTH         = 2
 ) (
     input wire clk,
     input wire rst_n,
@@ -54,26 +65,46 @@ module sbpu #(
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o
     // 删除与预测验证相关的接口，因为已移至EXU
 );
-    localparam int BHT_ENTRIES = 32;
-    localparam int BHT_INDEX_WIDTH = 5;
-    localparam bit ENABLE_LOOP_PRED = 1'b1;
-    localparam int LOOP_ENTRIES = 8 - (4 * ENABLE_C);
-    localparam int LOOP_INDEX_WIDTH = 3 - ENABLE_C;
-    localparam int LOOP_TAG_WIDTH = 10;
-    localparam int LOOP_COUNT_WIDTH = 5;
-    localparam bit ENABLE_CORR_PRED = 1'b1;
-    localparam int CORR_HISTORY_ENTRIES = 32;
-    localparam int CORR_HISTORY_INDEX_WIDTH = 5;
-    localparam int CORR_HISTORY_BITS = 2;
-    localparam int CORR_PHT_ENTRIES = 128;
-    localparam int CORR_PHT_INDEX_WIDTH = 7;
-    localparam int JALR_ENTRIES = 8 - (4 * ENABLE_C);
-    localparam int JALR_INDEX_WIDTH = 3 - ENABLE_C;
+    localparam int BHT_REQUESTED_ENTRIES =
+        (BPU_BHT_ENTRIES < 2) ? 2 : BPU_BHT_ENTRIES;
+    localparam int BHT_INDEX_WIDTH = $clog2(BHT_REQUESTED_ENTRIES);
+    localparam int BHT_ENTRIES = (1 << BHT_INDEX_WIDTH);
+    localparam bit ENABLE_LOOP_PRED = ENABLE_BPU_LOOP_PRED;
+    localparam int LOOP_REQUESTED_ENTRIES =
+        (BPU_LOOP_ENTRIES < 2) ? 2 : BPU_LOOP_ENTRIES;
+    localparam int LOOP_INDEX_WIDTH =
+        (LOOP_REQUESTED_ENTRIES <= 1) ? 1 : $clog2(LOOP_REQUESTED_ENTRIES);
+    localparam int LOOP_ENTRIES = (1 << LOOP_INDEX_WIDTH);
+    localparam int LOOP_TAG_WIDTH =
+        (BPU_LOOP_TAG_WIDTH < 1) ? 1 : BPU_LOOP_TAG_WIDTH;
+    localparam int LOOP_COUNT_WIDTH =
+        (BPU_LOOP_COUNT_WIDTH < 1) ? 1 : BPU_LOOP_COUNT_WIDTH;
+    localparam bit ENABLE_CORR_PRED = ENABLE_BPU_CORR_PRED;
+    localparam int CORR_HISTORY_REQUESTED_ENTRIES =
+        (BPU_CORR_HISTORY_ENTRIES < 2) ? 2 : BPU_CORR_HISTORY_ENTRIES;
+    localparam int CORR_HISTORY_INDEX_WIDTH =
+        $clog2(CORR_HISTORY_REQUESTED_ENTRIES);
+    localparam int CORR_HISTORY_ENTRIES = (1 << CORR_HISTORY_INDEX_WIDTH);
+    localparam int CORR_PHT_REQUESTED_ENTRIES =
+        (BPU_CORR_PHT_ENTRIES < 2) ? 2 : BPU_CORR_PHT_ENTRIES;
+    localparam int CORR_PHT_INDEX_WIDTH = $clog2(CORR_PHT_REQUESTED_ENTRIES);
+    localparam int CORR_PHT_ENTRIES = (1 << CORR_PHT_INDEX_WIDTH);
+    localparam int CORR_HISTORY_REQUESTED_BITS =
+        (BPU_CORR_HISTORY_BITS < 1) ? 1 : BPU_CORR_HISTORY_BITS;
+    localparam int CORR_HISTORY_BITS =
+        (CORR_HISTORY_REQUESTED_BITS > CORR_PHT_INDEX_WIDTH) ?
+        CORR_PHT_INDEX_WIDTH : CORR_HISTORY_REQUESTED_BITS;
+    localparam int JALR_REQUESTED_ENTRIES =
+        (BPU_JALR_ENTRIES < 2) ? 2 : BPU_JALR_ENTRIES;
+    localparam int JALR_INDEX_WIDTH = $clog2(JALR_REQUESTED_ENTRIES);
+    localparam int JALR_ENTRIES = (1 << JALR_INDEX_WIDTH);
     localparam int JALR_TAG_WIDTH = `INST_ADDR_WIDTH - 2 - JALR_INDEX_WIDTH;
     localparam int JALR_TARGET_WIDTH = `INST_ADDR_WIDTH;
-    localparam int RAS_DEPTH = 2;
-    localparam int RAS_INDEX_WIDTH = 1;
-    localparam int RAS_PTR_WIDTH = 2;
+    localparam int RAS_DEPTH = (BPU_RAS_DEPTH < 1) ? 1 : BPU_RAS_DEPTH;
+    localparam int RAS_INDEX_WIDTH = (RAS_DEPTH <= 1) ? 1 : $clog2(RAS_DEPTH);
+    localparam int RAS_PTR_WIDTH = RAS_INDEX_WIDTH + 1;
+    localparam [RAS_PTR_WIDTH-1:0] RAS_DEPTH_VALUE = RAS_DEPTH;
+    localparam [RAS_INDEX_WIDTH-1:0] RAS_LAST_INDEX = RAS_DEPTH - 1;
 
     (* ram_style = "distributed" *) reg [1:0] bht_ctr [0:BHT_ENTRIES-1];
     reg loop_valid [0:LOOP_ENTRIES-1];
@@ -108,14 +139,25 @@ module sbpu #(
     wire [CORR_PHT_INDEX_WIDTH-1:0] corr_update_pc_index =
         bp_update_pc_i[2+:CORR_PHT_INDEX_WIDTH] ^
         bp_update_pc_i[11+:CORR_PHT_INDEX_WIDTH];
+    wire [CORR_PHT_INDEX_WIDTH-1:0] corr_pred_hist_fold;
+    wire [CORR_PHT_INDEX_WIDTH-1:0] corr_update_hist_fold;
+    generate
+        if (CORR_HISTORY_BITS == CORR_PHT_INDEX_WIDTH) begin : gen_corr_hist_full_width
+            assign corr_pred_hist_fold = corr_hist[corr_pred_hist_index];
+            assign corr_update_hist_fold = corr_hist[corr_update_hist_index];
+        end else begin : gen_corr_hist_zero_extend
+            assign corr_pred_hist_fold =
+                {{(CORR_PHT_INDEX_WIDTH-CORR_HISTORY_BITS){1'b0}},
+                 corr_hist[corr_pred_hist_index]};
+            assign corr_update_hist_fold =
+                {{(CORR_PHT_INDEX_WIDTH-CORR_HISTORY_BITS){1'b0}},
+                 corr_hist[corr_update_hist_index]};
+        end
+    endgenerate
     wire [CORR_PHT_INDEX_WIDTH-1:0] corr_pred_index =
-        corr_pred_pc_index ^
-        {{(CORR_PHT_INDEX_WIDTH-CORR_HISTORY_BITS){1'b0}},
-         corr_hist[corr_pred_hist_index]};
+        corr_pred_pc_index ^ corr_pred_hist_fold;
     wire [CORR_PHT_INDEX_WIDTH-1:0] corr_update_index =
-        corr_update_pc_index ^
-        {{(CORR_PHT_INDEX_WIDTH-CORR_HISTORY_BITS){1'b0}},
-         corr_hist[corr_update_hist_index]};
+        corr_update_pc_index ^ corr_update_hist_fold;
     wire [JALR_INDEX_WIDTH-1:0] jalr_pred_index = pc_i[2+:JALR_INDEX_WIDTH];
     wire [JALR_INDEX_WIDTH-1:0] jalr_update_index =
         jalr_update_pc_i[2+:JALR_INDEX_WIDTH];
@@ -234,9 +276,14 @@ module sbpu #(
         end
     endgenerate
     wire ras_nonempty = |ras_sp;
-    wire ras_full = ras_sp[1];
-    wire [RAS_INDEX_WIDTH-1:0] ras_top_index = ras_sp[1] ? 1'b1 : 1'b0;
-    wire [RAS_INDEX_WIDTH-1:0] ras_push_index = ras_full ? 1'b1 : ras_sp[0];
+    wire ras_full = (ras_sp == RAS_DEPTH_VALUE);
+    wire [RAS_PTR_WIDTH-1:0] ras_sp_top =
+        ras_sp - {{(RAS_PTR_WIDTH-1){1'b0}}, 1'b1};
+    wire [RAS_INDEX_WIDTH-1:0] ras_top_index =
+        ras_nonempty ? ras_sp_top[RAS_INDEX_WIDTH-1:0] :
+                       {RAS_INDEX_WIDTH{1'b0}};
+    wire [RAS_INDEX_WIDTH-1:0] ras_push_index =
+        ras_full ? RAS_LAST_INDEX : ras_sp[RAS_INDEX_WIDTH-1:0];
     wire ras_pred_hit = inst_jalr_ret && ras_nonempty;
     wire jalr_btb_hit =
         inst_jalr &&
@@ -303,6 +350,7 @@ module sbpu #(
     wire update_agree = (bp_update_taken_i == bp_update_static_taken_i);
     wire update_backward = bp_update_backward_i;
     wire loop_update_hit =
+        ENABLE_LOOP_PRED &&
         loop_valid[loop_update_index] &&
         (loop_tag[loop_update_index] == loop_update_tag);
     wire loop_update_ready =
@@ -326,6 +374,16 @@ module sbpu #(
         loop_iter_sat ? {LOOP_COUNT_WIDTH{1'b1}} :
                         (loop_iter[loop_update_index] +
                          {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
+    wire [CORR_HISTORY_BITS-1:0] corr_update_hist_next;
+    generate
+        if (CORR_HISTORY_BITS == 1) begin : gen_corr_hist_shift_single
+            assign corr_update_hist_next = bp_update_taken_i;
+        end else begin : gen_corr_hist_shift_multi
+            assign corr_update_hist_next =
+                {corr_hist[corr_update_hist_index][CORR_HISTORY_BITS-2:0],
+                 bp_update_taken_i};
+        end
+    endgenerate
     wire [`INST_ADDR_WIDTH-1:0] link_pc_step;
     generate
         if (ENABLE_C) begin : gen_c_link_step
@@ -370,9 +428,7 @@ module sbpu #(
                     2'b10: corr_ctr[corr_update_index] <= update_agree ? 2'b11 : 2'b01;
                     default: corr_ctr[corr_update_index] <= update_agree ? 2'b11 : 2'b10;
                 endcase
-                corr_hist[corr_update_hist_index] <=
-                    {corr_hist[corr_update_hist_index][CORR_HISTORY_BITS-2:0],
-                     bp_update_taken_i};
+                corr_hist[corr_update_hist_index] <= corr_update_hist_next;
             end
 
             case (bht_ctr[update_index])

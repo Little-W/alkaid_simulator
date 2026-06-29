@@ -87,7 +87,7 @@
 `define HAS_A_RV64 (`IS_RV64 && `HAS_A)
 
 `ifndef ENABLE_MISALIGNED_DATA
-`define ENABLE_MISALIGNED_DATA 0
+`define ENABLE_MISALIGNED_DATA 1
 `endif
 `ifdef ALKAID_ENABLE_MISALIGNED_DATA
 `define HAS_MISALIGNED_DATA 1
@@ -96,10 +96,44 @@
 `endif
 
 `ifndef ENABLE_LSU_HOT_CACHE
-`define ENABLE_LSU_HOT_CACHE 0
+`define ENABLE_LSU_HOT_CACHE 1
 `endif
 `ifndef LSU_HOT_CACHE_DEPTH
 `define LSU_HOT_CACHE_DEPTH 2
+`endif
+
+`ifndef BPU_BHT_ENTRIES
+`define BPU_BHT_ENTRIES 32
+`endif
+`ifndef ENABLE_BPU_LOOP_PRED
+`define ENABLE_BPU_LOOP_PRED 1
+`endif
+`ifndef BPU_LOOP_ENTRIES
+`define BPU_LOOP_ENTRIES (`HAS_C ? 4 : 8)
+`endif
+`ifndef BPU_LOOP_TAG_WIDTH
+`define BPU_LOOP_TAG_WIDTH 10
+`endif
+`ifndef BPU_LOOP_COUNT_WIDTH
+`define BPU_LOOP_COUNT_WIDTH 5
+`endif
+`ifndef ENABLE_BPU_CORR_PRED
+`define ENABLE_BPU_CORR_PRED 1
+`endif
+`ifndef BPU_CORR_HISTORY_ENTRIES
+`define BPU_CORR_HISTORY_ENTRIES 32
+`endif
+`ifndef BPU_CORR_HISTORY_BITS
+`define BPU_CORR_HISTORY_BITS 2
+`endif
+`ifndef BPU_CORR_PHT_ENTRIES
+`define BPU_CORR_PHT_ENTRIES 128
+`endif
+`ifndef BPU_JALR_ENTRIES
+`define BPU_JALR_ENTRIES (`HAS_C ? 4 : 8)
+`endif
+`ifndef BPU_RAS_DEPTH
+`define BPU_RAS_DEPTH 2
 `endif
 
 // 内存和地址配置

@@ -34,7 +34,18 @@ module alioth_soc_top #(
     parameter bit ENABLE_A               = `HAS_A,
     parameter bit ENABLE_MISALIGNED_DATA = `HAS_MISALIGNED_DATA,
     parameter bit ENABLE_LSU_HOT_CACHE   = `ENABLE_LSU_HOT_CACHE,
-    parameter int LSU_HOT_CACHE_DEPTH    = `LSU_HOT_CACHE_DEPTH
+    parameter int LSU_HOT_CACHE_DEPTH    = `LSU_HOT_CACHE_DEPTH,
+    parameter int BPU_BHT_ENTRIES        = `BPU_BHT_ENTRIES,
+    parameter bit ENABLE_BPU_LOOP_PRED   = `ENABLE_BPU_LOOP_PRED,
+    parameter int BPU_LOOP_ENTRIES       = `BPU_LOOP_ENTRIES,
+    parameter int BPU_LOOP_TAG_WIDTH     = `BPU_LOOP_TAG_WIDTH,
+    parameter int BPU_LOOP_COUNT_WIDTH   = `BPU_LOOP_COUNT_WIDTH,
+    parameter bit ENABLE_BPU_CORR_PRED   = `ENABLE_BPU_CORR_PRED,
+    parameter int BPU_CORR_HISTORY_ENTRIES = `BPU_CORR_HISTORY_ENTRIES,
+    parameter int BPU_CORR_HISTORY_BITS  = `BPU_CORR_HISTORY_BITS,
+    parameter int BPU_CORR_PHT_ENTRIES   = `BPU_CORR_PHT_ENTRIES,
+    parameter int BPU_JALR_ENTRIES       = `BPU_JALR_ENTRIES,
+    parameter int BPU_RAS_DEPTH          = `BPU_RAS_DEPTH
 ) (
     input wire clk,
     input wire rst_n,
@@ -274,7 +285,18 @@ module alioth_soc_top #(
         .ENABLE_A              (ENABLE_A),
         .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
         .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
-        .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH)
+        .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH),
+        .BPU_BHT_ENTRIES       (BPU_BHT_ENTRIES),
+        .ENABLE_BPU_LOOP_PRED  (ENABLE_BPU_LOOP_PRED),
+        .BPU_LOOP_ENTRIES      (BPU_LOOP_ENTRIES),
+        .BPU_LOOP_TAG_WIDTH    (BPU_LOOP_TAG_WIDTH),
+        .BPU_LOOP_COUNT_WIDTH  (BPU_LOOP_COUNT_WIDTH),
+        .ENABLE_BPU_CORR_PRED  (ENABLE_BPU_CORR_PRED),
+        .BPU_CORR_HISTORY_ENTRIES(BPU_CORR_HISTORY_ENTRIES),
+        .BPU_CORR_HISTORY_BITS (BPU_CORR_HISTORY_BITS),
+        .BPU_CORR_PHT_ENTRIES  (BPU_CORR_PHT_ENTRIES),
+        .BPU_JALR_ENTRIES      (BPU_JALR_ENTRIES),
+        .BPU_RAS_DEPTH         (BPU_RAS_DEPTH)
     ) u_core (
         .clk        (clk),
         .rst_n      (rst_n),

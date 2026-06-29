@@ -26,8 +26,19 @@
 
 // 指令获取模块(顶层)
 module ifu #(
-    parameter bit ENABLE_RV64 = 1'b0,
-    parameter bit ENABLE_C    = 1'b0
+    parameter bit ENABLE_RV64           = 1'b0,
+    parameter bit ENABLE_C              = 1'b0,
+    parameter int BPU_BHT_ENTRIES       = 32,
+    parameter bit ENABLE_BPU_LOOP_PRED  = 1'b1,
+    parameter int BPU_LOOP_ENTRIES      = 8,
+    parameter int BPU_LOOP_TAG_WIDTH    = 10,
+    parameter int BPU_LOOP_COUNT_WIDTH  = 5,
+    parameter bit ENABLE_BPU_CORR_PRED  = 1'b1,
+    parameter int BPU_CORR_HISTORY_ENTRIES = 32,
+    parameter int BPU_CORR_HISTORY_BITS = 2,
+    parameter int BPU_CORR_PHT_ENTRIES  = 128,
+    parameter int BPU_JALR_ENTRIES      = 8,
+    parameter int BPU_RAS_DEPTH         = 2
 ) (
 
     input wire clk,
@@ -107,8 +118,19 @@ module ifu #(
     wire fast_redirect_fire;
     // 实例化静态分支预测单元
     sbpu #(
-        .ENABLE_RV64(ENABLE_RV64),
-        .ENABLE_C   (ENABLE_C)
+        .ENABLE_RV64              (ENABLE_RV64),
+        .ENABLE_C                 (ENABLE_C),
+        .BPU_BHT_ENTRIES          (BPU_BHT_ENTRIES),
+        .ENABLE_BPU_LOOP_PRED     (ENABLE_BPU_LOOP_PRED),
+        .BPU_LOOP_ENTRIES         (BPU_LOOP_ENTRIES),
+        .BPU_LOOP_TAG_WIDTH       (BPU_LOOP_TAG_WIDTH),
+        .BPU_LOOP_COUNT_WIDTH     (BPU_LOOP_COUNT_WIDTH),
+        .ENABLE_BPU_CORR_PRED     (ENABLE_BPU_CORR_PRED),
+        .BPU_CORR_HISTORY_ENTRIES (BPU_CORR_HISTORY_ENTRIES),
+        .BPU_CORR_HISTORY_BITS    (BPU_CORR_HISTORY_BITS),
+        .BPU_CORR_PHT_ENTRIES     (BPU_CORR_PHT_ENTRIES),
+        .BPU_JALR_ENTRIES         (BPU_JALR_ENTRIES),
+        .BPU_RAS_DEPTH            (BPU_RAS_DEPTH)
     ) u_sbpu (
         .clk             (clk),
         .rst_n           (rst_n),

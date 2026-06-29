@@ -127,6 +127,24 @@ proc insert_text_after_anchor {content anchor insert_text label file_name} {
     return [string map [list $anchor "${anchor}${insert_text}"] $content]
 }
 
+proc set_xml_value_by_id {content value_id value changed_var} {
+    upvar $changed_var changed
+    set out_lines [list]
+
+    foreach line [split $content "\n"] {
+        if {[string first "spirit:id=\"$value_id\"" $line] >= 0} {
+            set old_line $line
+            regsub {>[^<]*</spirit:value>} $line ">$value</spirit:value>" line
+            if {$line ne $old_line} {
+                set changed 1
+            }
+        }
+        lappend out_lines $line
+    }
+
+    return [join $out_lines "\n"]
+}
+
 proc ensure_alioth_hot_cache_component_parameters {component_xml} {
     if {![file exists $component_xml]} {
         puts "WARNING: IP component.xml not found: $component_xml"
@@ -143,7 +161,7 @@ proc ensure_alioth_hot_cache_component_parameters {component_xml} {
     set user_anchor "  </spirit:parameters>\n  <spirit:vendorExtensions>\n"
 
     if {[string first "MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE" $content] < 0} {
-        set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>ENABLE_LSU_HOT_CACHE</spirit:name>\n        <spirit:displayName>Enable LSU Hot Cache</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.ENABLE_LSU_HOT_CACHE&apos;))\" spirit:order=\"9\" spirit:minimum=\"0\" spirit:maximum=\"1\" spirit:rangeType=\"long\">0</spirit:value>\n      </spirit:modelParameter>\n"
+        set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>ENABLE_LSU_HOT_CACHE</spirit:name>\n        <spirit:displayName>Enable LSU Hot Cache</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.ENABLE_LSU_HOT_CACHE&apos;))\" spirit:order=\"9\" spirit:minimum=\"0\" spirit:maximum=\"1\" spirit:rangeType=\"long\">1</spirit:value>\n      </spirit:modelParameter>\n"
         set content [insert_text_before_anchor $content $model_anchor $model_param \
             "ENABLE_LSU_HOT_CACHE model parameter" $component_xml]
         set changed 1
@@ -157,7 +175,7 @@ proc ensure_alioth_hot_cache_component_parameters {component_xml} {
     }
 
     if {[string first "spirit:id=\"PARAM_VALUE.ENABLE_LSU_HOT_CACHE\"" $content] < 0} {
-        set user_param "    <spirit:parameter>\n      <spirit:name>ENABLE_LSU_HOT_CACHE</spirit:name>\n      <spirit:displayName>LSU热点缓存</spirit:displayName>\n      <spirit:description>Enable the lightweight LSU hot cache for load-dependent branches.</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.ENABLE_LSU_HOT_CACHE\" spirit:choiceRef=\"choice_pairs_alkaid_onoff\" spirit:order=\"9\">0</spirit:value>\n    </spirit:parameter>\n"
+        set user_param "    <spirit:parameter>\n      <spirit:name>ENABLE_LSU_HOT_CACHE</spirit:name>\n      <spirit:displayName>LSU热点缓存</spirit:displayName>\n      <spirit:description>Enable the lightweight LSU hot cache for load-dependent branches.</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.ENABLE_LSU_HOT_CACHE\" spirit:choiceRef=\"choice_pairs_alkaid_onoff\" spirit:order=\"9\">1</spirit:value>\n    </spirit:parameter>\n"
         set content [insert_text_before_anchor $content $user_anchor $user_param \
             "ENABLE_LSU_HOT_CACHE user parameter" $component_xml]
         set changed 1
@@ -169,6 +187,11 @@ proc ensure_alioth_hot_cache_component_parameters {component_xml} {
             "LSU_HOT_CACHE_DEPTH user parameter" $component_xml]
         set changed 1
     }
+
+    set content [set_xml_value_by_id $content "PARAM_VALUE.ENABLE_MISALIGNED_DATA" 1 changed]
+    set content [set_xml_value_by_id $content "MODELPARAM_VALUE.ENABLE_MISALIGNED_DATA" 1 changed]
+    set content [set_xml_value_by_id $content "PARAM_VALUE.ENABLE_LSU_HOT_CACHE" 1 changed]
+    set content [set_xml_value_by_id $content "MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE" 1 changed]
 
     if {[regexp {<xilinx:coreRevision>([0-9]+)</xilinx:coreRevision>} \
             $content match core_revision]} {
@@ -240,6 +263,264 @@ proc ensure_alioth_hot_cache_xgui_parameters {xgui_tcl} {
         puts -nonewline $fp $content
         close $fp
         puts "Registered LSU hot-cache XGUI parameters in $xgui_tcl"
+    }
+}
+
+proc alioth_bpu_parameter_specs {} {
+    return [list \
+        [list BPU_BHT_ENTRIES "BPU BHT Entries" "BPU BHT表项数" \
+            "Agree BHT entry count. RTL rounds non-power-of-two values up to the next power of two." 32 2 1024 11 0] \
+        [list ENABLE_BPU_LOOP_PRED "Enable BPU Loop Predictor" "启用BPU循环预测" \
+            "Enable the lightweight loop predictor over the base agree BHT." 1 0 1 12 1] \
+        [list BPU_LOOP_ENTRIES "BPU Loop Entries" "BPU循环表项数" \
+            "Loop predictor entry count. Default is 8 without C and 4 with C." 8 2 64 13 0] \
+        [list BPU_LOOP_TAG_WIDTH "BPU Loop Tag Width" "BPU循环Tag位宽" \
+            "Loop predictor tag width in bits." 10 1 24 14 0] \
+        [list BPU_LOOP_COUNT_WIDTH "BPU Loop Count Width" "BPU循环计数位宽" \
+            "Loop trip and iteration counter width in bits." 5 1 16 15 0] \
+        [list ENABLE_BPU_CORR_PRED "Enable BPU Two-Level History Predictor" "启用BPU二级历史预测" \
+            "Enable the two-level history predictor that can override the base BHT/loop decision." 1 0 1 16 1] \
+        [list BPU_CORR_HISTORY_ENTRIES "BPU History Table Entries" "BPU历史表项数" \
+            "Per-PC history table entry count for the two-level predictor." 32 2 256 17 0] \
+        [list BPU_CORR_HISTORY_BITS "BPU History Bits" "BPU历史位数" \
+            "History bits used to index the two-level predictor PHT." 2 1 16 18 0] \
+        [list BPU_CORR_PHT_ENTRIES "BPU History PHT Entries" "BPU历史PHT表项数" \
+            "Two-level predictor counter table entry count." 128 2 1024 19 0] \
+        [list BPU_JALR_ENTRIES "BPU JALR Entries" "BPU JALR表项数" \
+            "JALR target cache entry count. Default is 8 without C and 4 with C." 8 2 64 20 0] \
+        [list BPU_RAS_DEPTH "BPU RAS Depth" "BPU RAS深度" \
+            "Return-address stack depth for call/return prediction." 2 1 16 21 0]]
+}
+
+proc ensure_alioth_bpu_component_parameters {component_xml} {
+    if {![file exists $component_xml]} {
+        puts "WARNING: IP component.xml not found: $component_xml"
+        return
+    }
+
+    set fp [open $component_xml r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    set min_bpu_core_revision 73
+    set model_anchor "    </spirit:modelParameters>\n  </spirit:model>\n"
+    set user_anchor "  </spirit:parameters>\n  <spirit:vendorExtensions>\n"
+    set bpu_metadata [list \
+        "Enable BPU Correlation Predictor" "Enable BPU Two-Level History Predictor" \
+        "BPU Correlation History Entries" "BPU History Table Entries" \
+        "BPU Correlation History Bits" "BPU History Bits" \
+        "BPU Correlation PHT Entries" "BPU History PHT Entries" \
+        "启用BPU相关预测" "启用BPU二级历史预测" \
+        "BPU相关历史表项数" "BPU历史表项数" \
+        "BPU相关历史位数" "BPU历史位数" \
+        "BPU相关PHT表项数" "BPU历史PHT表项数" \
+        "Enable the correlation predictor that can override the base BHT/loop decision." \
+        "Enable the two-level history predictor that can override the base BHT/loop decision." \
+        "Per-PC correlation history entry count." \
+        "Per-PC history table entry count for the two-level predictor." \
+        "History bits used to index the correlation PHT." \
+        "History bits used to index the two-level predictor PHT." \
+        "Correlation predictor counter table entry count." \
+        "Two-level predictor counter table entry count."]
+
+    set mapped_content [string map $bpu_metadata $content]
+    if {$mapped_content ne $content} {
+        set content $mapped_content
+        set changed 1
+    }
+
+    foreach spec [alioth_bpu_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+
+        if {[string first "MODELPARAM_VALUE.$name" $content] < 0} {
+            set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>$name</spirit:name>\n        <spirit:displayName>$model_display</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.$name\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.$name&apos;))\" spirit:order=\"$order\" spirit:minimum=\"$minimum\" spirit:maximum=\"$maximum\" spirit:rangeType=\"long\">$default_value</spirit:value>\n      </spirit:modelParameter>\n"
+            set content [insert_text_before_anchor $content $model_anchor $model_param \
+                "$name model parameter" $component_xml]
+            set changed 1
+        }
+
+        if {[string first "spirit:id=\"PARAM_VALUE.$name\"" $content] < 0} {
+            if {$is_bool} {
+                set value_attrs "spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.$name\" spirit:choiceRef=\"choice_pairs_alkaid_onoff\" spirit:order=\"$order\""
+            } else {
+                set value_attrs "spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.$name\" spirit:order=\"$order\" spirit:minimum=\"$minimum\" spirit:maximum=\"$maximum\" spirit:rangeType=\"long\""
+            }
+            set user_param "    <spirit:parameter>\n      <spirit:name>$name</spirit:name>\n      <spirit:displayName>$user_display</spirit:displayName>\n      <spirit:description>$description</spirit:description>\n      <spirit:value $value_attrs>$default_value</spirit:value>\n    </spirit:parameter>\n"
+            set content [insert_text_before_anchor $content $user_anchor $user_param \
+                "$name user parameter" $component_xml]
+            set changed 1
+        }
+    }
+
+    if {[regexp {<xilinx:coreRevision>([0-9]+)</xilinx:coreRevision>} \
+            $content match core_revision]} {
+        if {$core_revision < $min_bpu_core_revision} {
+            regsub {<xilinx:coreRevision>[0-9]+</xilinx:coreRevision>} \
+                $content "<xilinx:coreRevision>$min_bpu_core_revision</xilinx:coreRevision>" content
+            set changed 1
+        } elseif {$changed} {
+            set next_core_revision [expr {$core_revision + 1}]
+            regsub {<xilinx:coreRevision>[0-9]+</xilinx:coreRevision>} \
+                $content "<xilinx:coreRevision>$next_core_revision</xilinx:coreRevision>" content
+            set changed 1
+        }
+    }
+
+    if {$changed} {
+        set fp [open $component_xml w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Registered BPU tuning IP parameters in $component_xml"
+    }
+}
+
+proc ensure_alioth_bpu_xgui_parameters {xgui_tcl} {
+    if {![file exists $xgui_tcl]} {
+        puts "WARNING: IP XGUI Tcl not found: $xgui_tcl"
+        return
+    }
+
+    set fp [open $xgui_tcl r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+
+    if {[string first "ipgui::add_param \$IPINST -name \"BPU_BHT_ENTRIES\"" $content] < 0} {
+        set anchor "  set LSU_HOT_CACHE_DEPTH \[ipgui::add_param \$IPINST -name \"LSU_HOT_CACHE_DEPTH\" -parent \${feature_page}\]\n  set_property tooltip {Direct-mapped LSU hot-cache entry count. RTL caps values above 64.} \${LSU_HOT_CACHE_DEPTH}\n"
+        set insert_text "\n  set bpu_page \[ipgui::add_page \$IPINST -name \"Branch Prediction\"\]\n"
+        foreach spec [alioth_bpu_parameter_specs] {
+            lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+            set widget [expr {$is_bool ? " -widget comboBox" : ""}]
+            append insert_text "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${bpu_page}$widget\]\n"
+            append insert_text "  set_property tooltip {$description} \${$name}\n\n"
+        }
+        set content [insert_text_after_anchor $content $anchor $insert_text \
+            "BPU XGUI widgets" $xgui_tcl]
+        set changed 1
+    }
+
+    if {[string first "proc update_PARAM_VALUE.BPU_BHT_ENTRIES" $content] < 0} {
+        set anchor "proc update_PARAM_VALUE.LSU_HOT_CACHE_DEPTH { PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {}\nproc validate_PARAM_VALUE.LSU_HOT_CACHE_DEPTH { PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {\n  return true\n}\n"
+        set insert_text ""
+        foreach spec [alioth_bpu_parameter_specs] {
+            lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+            append insert_text "\nproc update_PARAM_VALUE.$name { PARAM_VALUE.$name } {}\nproc validate_PARAM_VALUE.$name { PARAM_VALUE.$name } {\n  return true\n}\n"
+        }
+        set content [insert_text_after_anchor $content $anchor $insert_text \
+            "BPU XGUI parameter procs" $xgui_tcl]
+        set changed 1
+    }
+
+    if {[string first "proc update_MODELPARAM_VALUE.BPU_BHT_ENTRIES" $content] < 0} {
+        set anchor "proc update_MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH { MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {\n  set_property value \[get_property value \${PARAM_VALUE.LSU_HOT_CACHE_DEPTH}\] \${MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH}\n}\n"
+        set insert_text ""
+        foreach spec [alioth_bpu_parameter_specs] {
+            lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+            append insert_text "\nproc update_MODELPARAM_VALUE.$name { MODELPARAM_VALUE.$name PARAM_VALUE.$name } {\n  set_property value \[get_property value \${PARAM_VALUE.$name}\] \${MODELPARAM_VALUE.$name}\n}\n"
+        }
+        set content [insert_text_after_anchor $content $anchor $insert_text \
+            "BPU XGUI model parameter procs" $xgui_tcl]
+        set changed 1
+    }
+
+    if {$changed} {
+        set fp [open $xgui_tcl w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Registered BPU tuning XGUI parameters in $xgui_tcl"
+    }
+}
+
+proc alioth_xgui_init_gui_block {} {
+    set lbrace [format %c 123]
+    set rbrace [format %c 125]
+    set lines [list]
+    lappend lines "proc init_gui ${lbrace} IPINST ${rbrace} ${lbrace}"
+    lappend lines {  ipgui::add_param $IPINST -name "Component_Name"}
+    lappend lines {}
+    lappend lines {  set isa_page [ipgui::add_page $IPINST -name "ISA Features"]}
+    lappend lines {}
+    lappend lines {  set XLEN [ipgui::add_param $IPINST -name "XLEN" -parent ${isa_page} -widget comboBox]}
+    lappend lines {  set_property tooltip {Select 32-bit or 64-bit core word length.} ${XLEN}}
+    lappend lines {}
+    lappend lines {  set ENABLE_ZBA [ipgui::add_param $IPINST -name "ENABLE_ZBA" -parent ${isa_page} -widget comboBox]}
+    lappend lines {  set_property tooltip {Enable or disable the Zba address-generation bit-manipulation extension.} ${ENABLE_ZBA}}
+    lappend lines {}
+    lappend lines {  set ENABLE_ZBB [ipgui::add_param $IPINST -name "ENABLE_ZBB" -parent ${isa_page} -widget comboBox]}
+    lappend lines {  set_property tooltip {Enable or disable the Zbb basic bit-manipulation extension.} ${ENABLE_ZBB}}
+    lappend lines {}
+    lappend lines {  set ENABLE_ZBS [ipgui::add_param $IPINST -name "ENABLE_ZBS" -parent ${isa_page} -widget comboBox]}
+    lappend lines {  set_property tooltip {Enable or disable the Zbs single-bit bit-manipulation extension.} ${ENABLE_ZBS}}
+    lappend lines {}
+    lappend lines {  set ENABLE_C [ipgui::add_param $IPINST -name "ENABLE_C" -parent ${isa_page} -widget comboBox]}
+    lappend lines {  set_property tooltip {Enable or disable the RISC-V C compressed-instruction extension.} ${ENABLE_C}}
+    lappend lines {}
+    lappend lines {  set ENABLE_A [ipgui::add_param $IPINST -name "ENABLE_A" -parent ${isa_page} -widget comboBox]}
+    lappend lines {  set_property tooltip {Enable or disable the RISC-V A atomic extension.} ${ENABLE_A}}
+    lappend lines {}
+    lappend lines {  set memory_page [ipgui::add_page $IPINST -name "Memory / LSU"]}
+    lappend lines {}
+    lappend lines {  set ENABLE_MISALIGNED_DATA [ipgui::add_param $IPINST -name "ENABLE_MISALIGNED_DATA" -parent ${memory_page} -widget comboBox]}
+    lappend lines {  set_property tooltip {Enable or disable hardware handling for misaligned data loads and stores.} ${ENABLE_MISALIGNED_DATA}}
+    lappend lines {}
+    lappend lines {  set ENABLE_LSU_HOT_CACHE [ipgui::add_param $IPINST -name "ENABLE_LSU_HOT_CACHE" -parent ${memory_page} -widget comboBox]}
+    lappend lines {  set_property tooltip {Enable or disable the lightweight LSU hot cache for load-dependent branches.} ${ENABLE_LSU_HOT_CACHE}}
+    lappend lines {}
+    lappend lines {  set LSU_HOT_CACHE_DEPTH [ipgui::add_param $IPINST -name "LSU_HOT_CACHE_DEPTH" -parent ${memory_page}]}
+    lappend lines {  set_property tooltip {Direct-mapped LSU hot-cache entry count. RTL caps values above 64.} ${LSU_HOT_CACHE_DEPTH}}
+    lappend lines {}
+    lappend lines {  set bpu_page [ipgui::add_page $IPINST -name "Branch Prediction"]}
+    lappend lines {}
+
+    foreach spec [alioth_bpu_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        set widget [expr {$is_bool ? " -widget comboBox" : ""}]
+        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${bpu_page}$widget\]"
+        lappend lines "  set_property tooltip {$description} \${$name}"
+        lappend lines {}
+    }
+
+    lappend lines $rbrace
+    return "[join $lines "\n"]\n"
+}
+
+proc ensure_alioth_xgui_layout {xgui_tcl} {
+    if {![file exists $xgui_tcl]} {
+        puts "WARNING: IP XGUI Tcl not found: $xgui_tcl"
+        return
+    }
+
+    set fp [open $xgui_tcl r]
+    set content [read $fp]
+    close $fp
+
+    set lbrace [format %c 123]
+    set rbrace [format %c 125]
+    set init_anchor "proc init_gui ${lbrace} IPINST ${rbrace} ${lbrace}"
+    set start [string first $init_anchor $content]
+    if {$start < 0} {
+        puts "WARNING: init_gui proc not found in $xgui_tcl; skipped layout update"
+        return
+    }
+
+    set anchor "\nproc update_PARAM_VALUE.XLEN"
+    set anchor_index [string first $anchor $content]
+    if {$anchor_index < 0 || $anchor_index <= $start} {
+        puts "WARNING: update_PARAM_VALUE.XLEN anchor not found in $xgui_tcl; skipped layout update"
+        return
+    }
+
+    set prefix [string range $content 0 [expr {$start - 1}]]
+    set suffix [string range $content [expr {$anchor_index + 1}] end]
+    set new_content "${prefix}[alioth_xgui_init_gui_block]${suffix}"
+
+    if {$new_content ne $content} {
+        set fp [open $xgui_tcl w]
+        puts -nonewline $fp $new_content
+        close $fp
+        puts "Updated alioth_soc XGUI parameter layout in $xgui_tcl"
     }
 }
 
@@ -460,9 +741,20 @@ proc configure_alioth_feature_parameters {} {
         ENABLE_ZBS [verilog_define_bool ENABLE_ZBS 0] \
         ENABLE_C [verilog_define_bool ENABLE_C 0] \
         ENABLE_A [verilog_define_bool ENABLE_A 0] \
-        ENABLE_MISALIGNED_DATA [verilog_define_bool ENABLE_MISALIGNED_DATA 0] \
-        ENABLE_LSU_HOT_CACHE [verilog_define_bool ENABLE_LSU_HOT_CACHE 0] \
-        LSU_HOT_CACHE_DEPTH [verilog_define_value LSU_HOT_CACHE_DEPTH 2]]
+        ENABLE_MISALIGNED_DATA [verilog_define_bool ENABLE_MISALIGNED_DATA 1] \
+        ENABLE_LSU_HOT_CACHE [verilog_define_bool ENABLE_LSU_HOT_CACHE 1] \
+        LSU_HOT_CACHE_DEPTH [verilog_define_value LSU_HOT_CACHE_DEPTH 2] \
+        BPU_BHT_ENTRIES [verilog_define_value BPU_BHT_ENTRIES 32] \
+        ENABLE_BPU_LOOP_PRED [verilog_define_bool ENABLE_BPU_LOOP_PRED 1] \
+        BPU_LOOP_ENTRIES [verilog_define_value BPU_LOOP_ENTRIES 8] \
+        BPU_LOOP_TAG_WIDTH [verilog_define_value BPU_LOOP_TAG_WIDTH 10] \
+        BPU_LOOP_COUNT_WIDTH [verilog_define_value BPU_LOOP_COUNT_WIDTH 5] \
+        ENABLE_BPU_CORR_PRED [verilog_define_bool ENABLE_BPU_CORR_PRED 1] \
+        BPU_CORR_HISTORY_ENTRIES [verilog_define_value BPU_CORR_HISTORY_ENTRIES 32] \
+        BPU_CORR_HISTORY_BITS [verilog_define_value BPU_CORR_HISTORY_BITS 2] \
+        BPU_CORR_PHT_ENTRIES [verilog_define_value BPU_CORR_PHT_ENTRIES 128] \
+        BPU_JALR_ENTRIES [verilog_define_value BPU_JALR_ENTRIES 8] \
+        BPU_RAS_DEPTH [verilog_define_value BPU_RAS_DEPTH 2]]
 
     foreach {feature value} $feature_values {
         set_bd_config_if_present $cell $feature $value
@@ -521,7 +813,10 @@ proc remove_stale_alioth_soc_products {project_path} {
 set ip_repo_dir [file dirname $ip_repo_src]
 remove_duplicate_perip_top_sources [file join $ip_repo_dir component.xml]
 ensure_alioth_hot_cache_component_parameters [file join $ip_repo_dir component.xml]
+ensure_alioth_bpu_component_parameters [file join $ip_repo_dir component.xml]
 ensure_alioth_hot_cache_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
+ensure_alioth_bpu_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
+ensure_alioth_xgui_layout [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
 ensure_component_source_file [file join $ip_repo_dir component.xml] \
     "src/exu_bypass_bank.sv" "src/exu_bru.sv"
 ensure_component_source_file [file join $ip_repo_dir component.xml] \
