@@ -1754,3 +1754,68 @@ Before opening more `ALU + Branch` pairing, add a kill/commit guard for
 same-cycle younger ALU1 writeback when EX0 redirects.  After that, enable only
 older predicted/conditional branch plus younger ALU first; keep branch+LSU/MUL
 disabled until ROB-backed recovery owns all side effects.
+
+## 2026-06-29: Checkpoint - Lane1 RAW Wait-Capture WIP
+
+### Context
+
+The previous checkpoint still lost many second-lane opportunities to lane1 RAW
+and lane0-to-lane1 dependencies.  Direct same-cycle lane1 ALU/MUL RAW bypass had
+already proven unsafe, so this checkpoint keeps the timing-friendly approach:
+accept selected lane1 consumers into existing wait slots and let the normal
+wait-slot wakeup/select path issue them later.
+
+### RTL Changes
+
+- Exported lane1 source dependency blocked/id information from `hdu.sv`.
+- Let lane1 RAW or lane0-dependent uops allocate a wait slot when the lane0
+  instruction issues safely.
+- Reused the existing wait-slot wakeup path instead of adding a new wide CAM.
+- Kept direct lane1 issue conservative: no broad lane1 ALU/MUL same-cycle RAW
+  bypass was enabled.
+
+### Verification
+
+- `git diff --check`: pass.
+- Focused ISA smoke passed:
+  `rv32ui-p-beq`, `rv32ui-p-bne`, `rv32ui-p-jal`, `rv32ui-p-jalr`,
+  `rv32ui-p-lw`, `rv32ui-p-sw`, `rv32um-p-mul`.
+- CoreMark RV32IM/Zbs/misaligned-data completed with expected CRCs:
+  `e714 / 1fd7 / 8e3a / e714`.
+
+### CoreMark Result
+
+This is a valid 300+ CoreMark checkpoint by the benchmark tick counter, but it
+is not yet a major dual-issue efficiency win.  The program-cycle estimate is
+recorded separately because the current testbench also prints that stricter
+full-program-cycle-derived number.
+
+```text
+CoreMark Iterations/Sec @100 MHz : 328.000000
+Total ticks                      : 304839
+Program cycles                   : 368073
+Program insts                    : 264205
+Program IPC                      : 0.7178
+Program-cycle estimate @100 MHz  : 271.6852
+CRC                              : e714 / 1fd7 / 8e3a / e714
+```
+
+### Bottleneck Readout
+
+The lane1 wait-capture path is functionally safe, but the measured timed-region
+issue loss is still dominated by direct pairing and wait/select limits:
+
+```text
+TIMED_REGION_METRIC: cycles=304839 issue_cur=190630 issue_wait=34168 capture=25111 qstall=43612 raw=25213 bywait=6052 wait_not_ready=6767
+TIMED_LANE1_PAIR: opp=106559 accept=41739 opp_alu=55617 opp_mem=25692 opp_mul=4860
+TIMED_LANE1_PAIR_REJECT: lane0_nonalu=23536 raw=21228 dep_lane0=19826
+TIMED_CURRENT_SIDE_PAIR: opp=27855 accept=11757 unsupported=8823 cant_issue=7275
+TIMED_CURRENT_SIDE_CANT_DETAIL: raw=1333 dep_wait=1333 wait_order=5942
+```
+
+### Negative Experiment
+
+Opening predicted `lane0 branch + lane1 ALU` by removing the
+`!is_pred_branch_i` gate hung `rv32ui-p-beq`; the experiment was immediately
+reverted.  Current branch recovery is still not strong enough to freely issue
+younger same-cycle ALU work beside every predicted branch.
