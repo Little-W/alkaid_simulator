@@ -127,6 +127,10 @@ module hdu (
     output wire rs2_dep_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] rs2_dep_id_o,
     output wire rs2_dep_has_older_o,
+    output wire lane1_rs1_dep_blocked_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] lane1_rs1_dep_id_o,
+    output wire lane1_rs2_dep_blocked_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] lane1_rs2_dep_id_o,
     output wire lane1_raw_hazard_o,
     output wire lane1_waw_hazard_o
 );
@@ -339,6 +343,8 @@ module hdu (
     assign rs2_dep_valid_o = rs2_raw_base;
     assign rs1_dep_id_o    = rs1_latest_id;
     assign rs2_dep_id_o    = rs2_latest_id;
+    assign lane1_rs1_dep_id_o = lane1_rs1_latest_id;
+    assign lane1_rs2_dep_id_o = lane1_rs2_latest_id;
 
     // Dispatch disables BJP early ALU bypass, so this legacy scan is not behaviorally consumed.
     assign rs1_dep_has_older_o = 1'b0;
@@ -402,6 +408,10 @@ module hdu (
     assign lane1_raw_hazard_o =
         (lane1_rs1_raw_base && !lane1_rs1_dep_ready) ||
         (lane1_rs2_raw_base && !lane1_rs2_dep_ready);
+    assign lane1_rs1_dep_blocked_o =
+        lane1_rs1_raw_base && !lane1_rs1_dep_ready;
+    assign lane1_rs2_dep_blocked_o =
+        lane1_rs2_raw_base && !lane1_rs2_dep_ready;
     assign agu_forward_op1_o = rs1_agu_forward;
 
     wire alu_bank_op1 = rs1_alu_bank_bypass ?

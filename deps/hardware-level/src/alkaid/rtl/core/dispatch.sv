@@ -947,8 +947,12 @@ module dispatch (
     wire hdu_rs2_dep_valid;
     wire hdu_lane1_raw_hazard;
     wire hdu_lane1_waw_hazard;
+    wire hdu_lane1_rs1_dep_blocked;
+    wire hdu_lane1_rs2_dep_blocked;
     wire [`COMMIT_ID_WIDTH-1:0] hdu_rs1_dep_id;
     wire [`COMMIT_ID_WIDTH-1:0] hdu_rs2_dep_id;
+    wire [`COMMIT_ID_WIDTH-1:0] hdu_lane1_rs1_dep_id;
+    wire [`COMMIT_ID_WIDTH-1:0] hdu_lane1_rs2_dep_id;
     wire [`BYPASS_SRC_WIDTH-1:0] hdu_bypass_src_op1;
     wire [`BYPASS_SRC_WIDTH-1:0] hdu_bypass_src_op2;
     wire hdu_bypass_bank_op1;
@@ -1549,22 +1553,26 @@ module dispatch (
     wire lane1_wait_capture_supported =
         lane1_is_alu_inst || lane1_bjp_cond_compare || lane1_is_pair_load ||
         lane1_is_pair_store || lane1_is_mul_inst;
+    wire lane1_wait_capture_has_dep =
+        lane1_dep_lane0 || hdu_lane1_raw_hazard;
+    wire lane1_wait_capture_current_safe =
+        current_is_alu_inst && (!lane1_dep_lane0 || reg_we_i);
 	    wire lane1_wait_capture_pre =
-		        ENABLE_LANE1_WAIT_CAPTURE &&
-		        issue_current_pre &&
-		        lane1_wait_capture_slot &&
-		        !long_inst_atom_lock_o &&
-		        !control_barrier_busy_q &&
-		        current_is_alu_inst && reg_we_i &&
-	        lane1_dep_lane0 &&
-	        lane1_inst_valid &&
-	        lane1_wait_capture_supported &&
-	        !lane1_illegal_inst_i &&
-	        lane1_sequential_pc &&
-	        !hdu_lane1_raw_hazard && !hdu_lane1_waw_hazard &&
-	        !(lane1_is_plain_mem_inst && hdu_non_alu_busy) &&
-	        !lane1_waw_lane0 &&
-	        hdu_fifo_two_free;
+			        ENABLE_LANE1_WAIT_CAPTURE &&
+			        issue_current_pre &&
+			        lane1_wait_capture_slot &&
+			        !long_inst_atom_lock_o &&
+			        !control_barrier_busy_q &&
+			        lane1_wait_capture_current_safe &&
+		        lane1_wait_capture_has_dep &&
+		        lane1_inst_valid &&
+		        lane1_wait_capture_supported &&
+		        !lane1_illegal_inst_i &&
+		        lane1_sequential_pc &&
+		        !hdu_lane1_waw_hazard &&
+		        !(lane1_is_plain_mem_inst && hdu_non_alu_busy) &&
+		        !lane1_waw_lane0 &&
+		        hdu_fifo_two_free;
     wire lane1_wait_capture_accept =
         lane1_wait_capture_pre &&
         !dispatch_blocked &&
@@ -1641,10 +1649,18 @@ module dispatch (
     wire current_rs2_capture_ready = !current_rs2_capture_dep_valid;
     wire [`REG_DATA_WIDTH-1:0] current_rs1_wait_capture_data = current_rs1_capture_data;
     wire [`REG_DATA_WIDTH-1:0] current_rs2_wait_capture_data = current_rs2_capture_data;
+    wire lane1_wait_capture_rs1_blocked =
+        lane1_dep_lane0_rs1 || hdu_lane1_rs1_dep_blocked;
+    wire lane1_wait_capture_rs2_blocked =
+        lane1_dep_lane0_rs2 || hdu_lane1_rs2_dep_blocked;
     wire [`COMMIT_ID_WIDTH-1:0] lane1_wait_capture_rs1_dep_id =
-        lane1_dep_lane0_rs1 ? hdu_long_inst_id : {`COMMIT_ID_WIDTH{1'b0}};
+        lane1_dep_lane0_rs1 ? hdu_long_inst_id :
+        hdu_lane1_rs1_dep_blocked ? hdu_lane1_rs1_dep_id :
+        {`COMMIT_ID_WIDTH{1'b0}};
     wire [`COMMIT_ID_WIDTH-1:0] lane1_wait_capture_rs2_dep_id =
-        lane1_dep_lane0_rs2 ? hdu_long_inst_id : {`COMMIT_ID_WIDTH{1'b0}};
+        lane1_dep_lane0_rs2 ? hdu_long_inst_id :
+        hdu_lane1_rs2_dep_blocked ? hdu_lane1_rs2_dep_id :
+        {`COMMIT_ID_WIDTH{1'b0}};
     wire [`REG_DATA_WIDTH-1:0] wait_capture_rs1_data =
         wait_capture_from_lane1 ? lane1_rs1_rdata_i :
                                   current_rs1_wait_capture_data;
@@ -1652,10 +1668,10 @@ module dispatch (
         wait_capture_from_lane1 ? lane1_rs2_rdata_i :
                                   current_rs2_wait_capture_data;
     wire wait_capture_rs1_ready =
-        wait_capture_from_lane1 ? !lane1_dep_lane0_rs1 :
+        wait_capture_from_lane1 ? !lane1_wait_capture_rs1_blocked :
                                   current_rs1_capture_ready;
     wire wait_capture_rs2_ready =
-        wait_capture_from_lane1 ? !lane1_dep_lane0_rs2 :
+        wait_capture_from_lane1 ? !lane1_wait_capture_rs2_blocked :
                                   current_rs2_capture_ready;
     wire [`COMMIT_ID_WIDTH-1:0] wait_capture_rs1_dep_id =
         wait_capture_from_lane1 ? lane1_wait_capture_rs1_dep_id :
@@ -1977,13 +1993,9 @@ module dispatch (
 	        !hdu_lane1_raw_hazard && !hdu_lane1_waw_hazard &&
 	        !(lane1_is_plain_mem_inst && hdu_non_alu_busy) &&
 	        !lane1_dep_lane0_rs1 && !lane1_dep_lane0_rs2 && !lane1_waw_lane0;
-	    wire current_side_no_scoreboard_raw =
-	        !hdu_rs1_dep_valid && !hdu_rs2_dep_valid;
-	    wire current_side_bjp_bypass_ready =
-	        current_bjp_cond_compare && !current_raw_blocked;
-    wire current_side_scoreboard_ready =
-        current_side_no_scoreboard_raw ||
-        current_side_bjp_bypass_ready;
+    wire current_side_no_scoreboard_raw =
+        !hdu_rs1_dep_valid && !hdu_rs2_dep_valid;
+    wire current_side_scoreboard_ready = !current_raw_blocked;
     wire current_side_issue_from_wait = issue_from_any_wait;
     wire current_side_primary_is_alu_inst =
         issue_from_wait ? wait_is_alu_inst :
@@ -2142,22 +2154,16 @@ module dispatch (
 	        sidecar_alu_info[`DECINFO_ALU_OP2IMM] ? sidecar_dec_imm :
 	        sidecar_rs2_rdata;
     wire [`BYPASS_SRC_WIDTH-1:0] sidecar_bypass_src_op1_pre =
-        sidecar_from_current ?
-            (sidecar_is_bjp_cond ? hdu_bypass_src_op1 :
-                                   {`BYPASS_SRC_WIDTH{1'b0}}) :
+        sidecar_from_current ? hdu_bypass_src_op1 :
         hdu_lane1_bypass_src_op1;
     wire [`BYPASS_SRC_WIDTH-1:0] sidecar_bypass_src_op2_pre =
-        sidecar_from_current ?
-            (sidecar_is_bjp_cond ? hdu_bypass_src_op2 :
-                                   {`BYPASS_SRC_WIDTH{1'b0}}) :
+        sidecar_from_current ? hdu_bypass_src_op2 :
         hdu_lane1_bypass_src_op2;
     wire sidecar_bypass_bank_op1_pre =
-        sidecar_from_current ?
-            (sidecar_is_bjp_cond ? hdu_bypass_bank_op1 : 1'b0) :
+        sidecar_from_current ? hdu_bypass_bank_op1 :
         hdu_lane1_bypass_bank_op1;
     wire sidecar_bypass_bank_op2_pre =
-        sidecar_from_current ?
-            (sidecar_is_bjp_cond ? hdu_bypass_bank_op2 : 1'b0) :
+        sidecar_from_current ? hdu_bypass_bank_op2 :
         hdu_lane1_bypass_bank_op2;
 	    wire [6:0] sidecar_bjp_ctrl_pre =
 	        sidecar_from_current ?
@@ -2736,8 +2742,12 @@ module dispatch (
         .rs1_dep_id_o(hdu_rs1_dep_id),
         .rs1_dep_has_older_o(),
         .rs2_dep_valid_o(hdu_rs2_dep_valid),
-        .rs2_dep_id_o(hdu_rs2_dep_id),
-        .rs2_dep_has_older_o(),
+	        .rs2_dep_id_o(hdu_rs2_dep_id),
+	        .rs2_dep_has_older_o(),
+	        .lane1_rs1_dep_blocked_o(hdu_lane1_rs1_dep_blocked),
+	        .lane1_rs1_dep_id_o(hdu_lane1_rs1_dep_id),
+	        .lane1_rs2_dep_blocked_o(hdu_lane1_rs2_dep_blocked),
+	        .lane1_rs2_dep_id_o(hdu_lane1_rs2_dep_id),
         .lane1_raw_hazard_o(hdu_lane1_raw_hazard),
         .lane1_waw_hazard_o(hdu_lane1_waw_hazard)
     );
@@ -3414,7 +3424,7 @@ module dispatch (
 	        .dec_imm_i     (dec_imm_i),
 	        .dec_pc_i      (dec_pc_i),
 	        .rs1_rdata_i   (rs1_rdata_i),
-	        .mem_rs1_rdata_i(rs1_rdata_i[`BUS_ADDR_WIDTH-1:0]),
+		        .mem_rs1_rdata_i(current_rs1_mem_addr_data),
 
 	        .req_alu_o     (current_side_logic_req_alu),
 	        .alu_op_info_o (current_side_logic_alu_op_info),
