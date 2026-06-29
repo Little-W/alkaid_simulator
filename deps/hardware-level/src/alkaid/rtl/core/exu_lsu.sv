@@ -711,6 +711,7 @@ module exu_lsu #(
 
     // 写请求FIFO操作
     wire write_fifo_wr_en;
+    wire write_fifo_data_wr_en;
     wire write_fifo_rd_en;
 
     // 读控制信号逻辑
@@ -726,8 +727,12 @@ module exu_lsu #(
     // 读FIFO读取使能 - 当等待数据且数据到达时，添加保护机制
     assign read_fifo_rd_en = queued_read_response;
 
-    // 写FIFO写入使能 - 当地址握手成功但数据握手失败时，添加保护机制
-	    assign write_fifo_wr_en = write_addr_fire & ~M_AXI_WREADY & write_fifo_wr_allow;
+	    // FIFO 为空且 W 同拍握手时仍走直通；否则地址握手后缓存写数据。
+	    // 数据寄存器 CE 不依赖跨 interconnect 返回的 WREADY，降低 store 写通道长路径。
+	    assign write_fifo_wr_en = write_addr_fire &
+	                              (!write_fifo_empty || !M_AXI_WREADY) &
+	                              write_fifo_wr_allow;
+	    assign write_fifo_data_wr_en = write_addr_fire & write_fifo_wr_allow;
 
     // 写FIFO读取使能 - 当FIFO非空且数据握手成功时，添加保护机制
     assign write_fifo_rd_en = write_fifo_rd_allow & normal_wvalid & M_AXI_WREADY;
@@ -1136,7 +1141,7 @@ module exu_lsu #(
     end
 
     always_ff @(posedge clk) begin
-        if (write_fifo_wr_en) begin
+        if (write_fifo_data_wr_en) begin
             if (write_fifo_wr_ptr) begin
                 write_fifo1_data <= effective_mem_wdata_bus;
                 write_fifo1_strb <= effective_mem_wmask_bus;
@@ -1437,8 +1442,9 @@ module exu_lsu #(
 
 	        // 写地址通道 - 使用effective信号，添加write_fifo_full阻塞
 	        assign normal_awvalid = write_req_valid && write_addr_allow && !amo_bus_active;
-	        assign normal_wvalid  = ((write_req_valid && write_addr_allow && M_AXI_AWREADY) ||
-	                                 !write_fifo_empty) && !amo_bus_active;
+	        assign normal_wvalid  = (((write_req_valid && write_addr_allow &&
+	                                   M_AXI_AWREADY && write_fifo_empty) ||
+	                                  !write_fifo_empty) && !amo_bus_active);
 	        assign normal_arvalid = read_req_valid && !read_fifo_full &&
 	                                    read_after_write_clear && !lsu_hot_cache_hit &&
 	                                    !amo_bus_active;
@@ -1483,7 +1489,8 @@ module exu_lsu #(
 	        assign axi_bready = 1'b1;
 
 	        assign normal_awvalid = write_req_valid && write_addr_allow;
-	        assign normal_wvalid  = (write_req_valid && write_addr_allow && M_AXI_AWREADY) ||
+	        assign normal_wvalid  = (write_req_valid && write_addr_allow &&
+	                                 M_AXI_AWREADY && write_fifo_empty) ||
 	                                !write_fifo_empty;
 		        assign normal_arvalid = read_req_valid && !read_fifo_full &&
 		                                read_after_write_clear && !lsu_hot_cache_hit;
