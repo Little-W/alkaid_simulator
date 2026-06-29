@@ -496,6 +496,14 @@ module dispatch_perf_probe (
     reg [31:0] perf_qstall_nonqueueable;
     reg [31:0] perf_qstall_wait_full;
     reg [31:0] perf_qstall_struct;
+    reg [31:0] perf_qstall_nonqueue_bjp;
+    reg [31:0] perf_qstall_nonqueue_store;
+    reg [31:0] perf_qstall_nonqueue_barrier;
+    reg [31:0] perf_qstall_nonqueue_waw_wait;
+    reg [31:0] perf_qstall_nonqueue_waw_hdu;
+    reg [31:0] perf_qstall_nonqueue_dep_wait;
+    reg [31:0] perf_qstall_nonqueue_struct;
+    reg [31:0] perf_qstall_nonqueue_other;
     reg [31:0] perf_bywait_order;
     reg [31:0] perf_bywait_current_barrier;
     reg [31:0] perf_bywait_dep;
@@ -990,6 +998,14 @@ module dispatch_perf_probe (
             perf_qstall_nonqueueable <= 32'd0;
             perf_qstall_wait_full <= 32'd0;
             perf_qstall_struct <= 32'd0;
+            perf_qstall_nonqueue_bjp <= 32'd0;
+            perf_qstall_nonqueue_store <= 32'd0;
+            perf_qstall_nonqueue_barrier <= 32'd0;
+            perf_qstall_nonqueue_waw_wait <= 32'd0;
+            perf_qstall_nonqueue_waw_hdu <= 32'd0;
+            perf_qstall_nonqueue_dep_wait <= 32'd0;
+            perf_qstall_nonqueue_struct <= 32'd0;
+            perf_qstall_nonqueue_other <= 32'd0;
             perf_bywait_order <= 32'd0;
             perf_bywait_current_barrier <= 32'd0;
             perf_bywait_dep <= 32'd0;
@@ -1673,6 +1689,42 @@ module dispatch_perf_probe (
                 if (!current_queueable) perf_qstall_nonqueueable <= perf_qstall_nonqueueable + 32'd1;
                 if (current_queueable && !wait_slot_available) perf_qstall_wait_full <= perf_qstall_wait_full + 32'd1;
                 if (current_struct_blocked) perf_qstall_struct <= perf_qstall_struct + 32'd1;
+                if (!current_queueable) begin
+                    if (current_is_bjp_inst) begin
+                        perf_qstall_nonqueue_bjp <=
+                            perf_qstall_nonqueue_bjp + 32'd1;
+                    end
+                    if (current_is_store) begin
+                        perf_qstall_nonqueue_store <=
+                            perf_qstall_nonqueue_store + 32'd1;
+                    end
+                    if (current_is_barrier) begin
+                        perf_qstall_nonqueue_barrier <=
+                            perf_qstall_nonqueue_barrier + 32'd1;
+                    end
+                    if (current_waw_any_wait_queue) begin
+                        perf_qstall_nonqueue_waw_wait <=
+                            perf_qstall_nonqueue_waw_wait + 32'd1;
+                    end
+                    if (hdu_waw_hazard) begin
+                        perf_qstall_nonqueue_waw_hdu <=
+                            perf_qstall_nonqueue_waw_hdu + 32'd1;
+                    end
+                    if (current_dep_any_wait_queue) begin
+                        perf_qstall_nonqueue_dep_wait <=
+                            perf_qstall_nonqueue_dep_wait + 32'd1;
+                    end
+                    if (current_struct_blocked) begin
+                        perf_qstall_nonqueue_struct <=
+                            perf_qstall_nonqueue_struct + 32'd1;
+                    end
+                    if (!current_is_barrier && !current_waw_any_wait_queue &&
+                        !hdu_waw_hazard && !current_dep_any_wait_queue &&
+                        !current_struct_blocked) begin
+                        perf_qstall_nonqueue_other <=
+                            perf_qstall_nonqueue_other + 32'd1;
+                    end
+                end
             end
             if (current_blocked_by_wait) begin
                 if (wait_blocks_current_order) perf_bywait_order <= perf_bywait_order + 32'd1;
@@ -3765,6 +3817,15 @@ module tb_top (
                              alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_nonqueueable,
                              alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_wait_full,
                              alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_struct);
+                    $display("DISPATCH_QSTALL_NONQUEUE_DETAIL: bjp=%0d store=%0d barrier=%0d waw_wait=%0d waw_hdu=%0d dep_wait=%0d struct=%0d other=%0d",
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_nonqueue_bjp,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_nonqueue_store,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_nonqueue_barrier,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_nonqueue_waw_wait,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_nonqueue_waw_hdu,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_nonqueue_dep_wait,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_nonqueue_struct,
+                             alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_nonqueue_other);
                     $display("DISPATCH_BYWAIT_METRIC: order=%0d cur_barrier=%0d dep=%0d waw=%0d barrier_bjp=%0d barrier_full=%0d barrier_non_bjp=%0d",
                              alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_bywait_order,
                              alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_bywait_current_barrier,
