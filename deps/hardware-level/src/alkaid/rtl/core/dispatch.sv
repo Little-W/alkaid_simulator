@@ -127,6 +127,8 @@ module dispatch (
     output wire [`COMMIT_ID_WIDTH-1:0] wb_flush_id3_o,
     output wire                        wb_flush_id4_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] wb_flush_id4_o,
+    output wire                        wb_flush_id5_valid_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] wb_flush_id5_o,
     output wire                        lane1_accept_o,
 	    output wire                        lane1_req_alu_o,
 	    output wire [ `REG_DATA_WIDTH-1:0] lane1_alu_op1_o,
@@ -824,8 +826,15 @@ module dispatch (
     wire lane1_alu_side_pair_supported =
         lane1_is_alu_inst &&
         (current_is_pair_load || current_is_pair_store || current_is_mul_inst);
+    wire [`INST_ADDR_WIDTH-1:0] lane1_expected_pc =
+        dec_pc_i + (inst_len_2_i ? `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4);
+    wire lane1_sequential_pc = (lane1_dec_pc_i == lane1_expected_pc);
+    wire lane1_branch_alu_pair_supported =
+        current_bjp_cond_compare && !is_pred_branch_i && lane1_is_alu_inst;
     wire lane1_primary_pair_supported =
-        lane1_alu_primary_pair_supported || lane1_alu_side_pair_supported;
+        lane1_alu_primary_pair_supported ||
+        lane1_alu_side_pair_supported ||
+        lane1_branch_alu_pair_supported;
     wire lane1_dep_lane0_rs1 =
         reg_we_i && lane1_rs1_re_i && (reg_waddr_i != `ZeroReg) &&
         (lane1_reg1_raddr_i == reg_waddr_i);
@@ -836,9 +845,6 @@ module dispatch (
     wire lane1_waw_lane0 =
         reg_we_i && lane1_reg_we_i && (reg_waddr_i != `ZeroReg) &&
         (lane1_reg_waddr_i == reg_waddr_i);
-    wire [`INST_ADDR_WIDTH-1:0] lane1_expected_pc =
-        dec_pc_i + (inst_len_2_i ? `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4);
-    wire lane1_sequential_pc = (lane1_dec_pc_i == lane1_expected_pc);
 
     wire [`DECINFO_GRP_WIDTH-1:0] wait_grp = wait_dec_info_bus[`DECINFO_GRP_BUS];
 	    wire wait_is_mem_inst = (wait_grp == `DECINFO_GRP_MEM);
@@ -878,6 +884,9 @@ module dispatch (
     wire wait2_is_pair_load = wait2_is_plain_mem_inst && wait2_is_load;
     wire wait2_is_pair_store = wait2_is_plain_mem_inst && wait2_is_store;
     wire wait2_is_bjp_inst = (wait2_grp == `DECINFO_GRP_BJP);
+    wire wait2_bjp_jalr = wait2_is_bjp_inst && wait2_dec_info_bus[`DECINFO_BJP_OP1RS1];
+    wire wait2_bjp_cond_compare =
+        wait2_is_bjp_inst && !wait2_bjp_jalr && !wait2_dec_info_bus[`DECINFO_BJP_JUMP];
     wire wait2_is_barrier = wait2_is_bjp_inst ||
                             (wait2_grp == `DECINFO_GRP_CSR) ||
                             (wait2_grp == `DECINFO_GRP_SYS) ||
@@ -895,6 +904,9 @@ module dispatch (
     wire wait3_is_pair_load = wait3_is_plain_mem_inst && wait3_is_load;
     wire wait3_is_pair_store = wait3_is_plain_mem_inst && wait3_is_store;
     wire wait3_is_bjp_inst = (wait3_grp == `DECINFO_GRP_BJP);
+    wire wait3_bjp_jalr = wait3_is_bjp_inst && wait3_dec_info_bus[`DECINFO_BJP_OP1RS1];
+    wire wait3_bjp_cond_compare =
+        wait3_is_bjp_inst && !wait3_bjp_jalr && !wait3_dec_info_bus[`DECINFO_BJP_JUMP];
     wire wait3_is_barrier = wait3_is_bjp_inst ||
                             (wait3_grp == `DECINFO_GRP_CSR) ||
                             (wait3_grp == `DECINFO_GRP_SYS) ||
@@ -912,6 +924,9 @@ module dispatch (
     wire wait4_is_pair_load = wait4_is_plain_mem_inst && wait4_is_load;
     wire wait4_is_pair_store = wait4_is_plain_mem_inst && wait4_is_store;
     wire wait4_is_bjp_inst = (wait4_grp == `DECINFO_GRP_BJP);
+    wire wait4_bjp_jalr = wait4_is_bjp_inst && wait4_dec_info_bus[`DECINFO_BJP_OP1RS1];
+    wire wait4_bjp_cond_compare =
+        wait4_is_bjp_inst && !wait4_bjp_jalr && !wait4_dec_info_bus[`DECINFO_BJP_JUMP];
     wire wait4_is_barrier = wait4_is_bjp_inst ||
                             (wait4_grp == `DECINFO_GRP_CSR) ||
                             (wait4_grp == `DECINFO_GRP_SYS) ||
@@ -1990,6 +2005,11 @@ module dispatch (
         issue_from_wait2 ? wait2_is_mul_inst :
         issue_from_wait3 ? wait3_is_mul_inst :
         wait4_is_mul_inst;
+    wire current_side_primary_is_bjp_cond =
+        issue_from_wait ? wait_bjp_cond_compare :
+        issue_from_wait2 ? wait2_bjp_cond_compare :
+        issue_from_wait3 ? wait3_bjp_cond_compare :
+        wait4_bjp_cond_compare;
     wire current_side_wait_alu_pair_supported =
         current_side_primary_is_alu_inst &&
         (current_is_alu_inst || current_is_pair_load || current_is_pair_store ||
@@ -1999,9 +2019,12 @@ module dispatch (
         (current_side_primary_is_pair_load ||
          current_side_primary_is_pair_store ||
          current_side_primary_is_mul_inst);
+    wire current_side_branch_alu_pair_supported =
+        current_side_primary_is_bjp_cond && current_is_alu_inst;
     wire current_side_primary_pair_supported =
         current_side_wait_alu_pair_supported ||
-        current_side_current_alu_pair_supported;
+        current_side_current_alu_pair_supported ||
+        current_side_branch_alu_pair_supported;
     wire current_side_alu_store_pair_can_issue =
         wait_valid && wait_ready && wait_is_alu_inst &&
         !wait2_valid && !wait3_valid && !wait4_valid &&
@@ -2021,11 +2044,20 @@ module dispatch (
 	        !wait2_valid && !wait3_valid && !wait4_valid &&
 	        current_bjp_cond_compare && !current_blocked &&
 	        !current_dep_any_wait_queue && !current_waw_any_wait_queue;
+    wire current_side_branch_alu_pair_can_issue =
+        current_side_issue_from_wait &&
+        current_side_primary_is_bjp_cond &&
+        current_is_alu_inst &&
+        !current_raw_blocked && !current_waw_blocked &&
+        !current_struct_blocked &&
+        !current_dep_any_wait_queue && !current_waw_any_wait_queue &&
+        !control_barrier_busy_q;
 	    wire current_side_can_issue =
 	        current_can_issue ||
 	        current_side_alu_store_pair_can_issue ||
 	        current_side_store_alu_pair_can_issue ||
-	        current_side_bjp_pair_can_issue;
+	        current_side_bjp_pair_can_issue ||
+        current_side_branch_alu_pair_can_issue;
     wire current_side_pair_pre =
         issue_accept && current_side_issue_from_wait &&
         current_side_primary_pair_supported &&
@@ -2165,6 +2197,8 @@ module dispatch (
     reg [`BYPASS_SRC_WIDTH-1:0] lane1_bypass_src_op2_q;
     reg lane1_bypass_bank_op1_q;
     reg lane1_bypass_bank_op2_q;
+    reg branch_sidecar_flush_valid_q;
+    reg [`COMMIT_ID_WIDTH-1:0] branch_sidecar_flush_id_q;
     reg [`REG_ADDR_WIDTH-1:0] lane1_reg_waddr_q;
     reg [`COMMIT_ID_WIDTH-1:0] lane1_commit_id_q;
     reg [`REG_DATA_WIDTH-1:0] lane1_alu_op1_q;
@@ -2259,6 +2293,13 @@ module dispatch (
         !int_assert_i;
     wire wb_sidecar_alloc_valid =
         hdu_sidecar_alloc_valid && !int_assert_i;
+    wire branch_alu_sidecar_alloc_valid =
+        ((current_side_pair_pre &&
+         current_side_primary_is_bjp_cond &&
+         current_is_alu_inst) ||
+         (lane1_pair_pre &&
+          lane1_branch_alu_pair_supported)) &&
+        sidecar_reg_we_raw && (sidecar_reg_waddr != `ZeroReg);
     wire wb_wait_capture_alloc_valid =
         capture_any_accept && wait_capture_reg_we && !int_assert_i;
     wire wb_extra_alloc_valid =
@@ -2378,6 +2419,8 @@ module dispatch (
             lane1_bypass_src_op2_q <= {`BYPASS_SRC_WIDTH{1'b0}};
             lane1_bypass_bank_op1_q <= 1'b0;
             lane1_bypass_bank_op2_q <= 1'b0;
+            branch_sidecar_flush_valid_q <= 1'b0;
+            branch_sidecar_flush_id_q <= {`COMMIT_ID_WIDTH{1'b0}};
 	        end else if (!lane1_pipe_hold) begin
 		            lane1_req_alu_q <= lane1_pipe_flush ? 1'b0 :
 		                               (sidecar_accept_pre &&
@@ -2401,6 +2444,9 @@ module dispatch (
                                         sidecar_bypass_bank_op1_pre;
             lane1_bypass_bank_op2_q <= lane1_pipe_flush ? 1'b0 :
                                         sidecar_bypass_bank_op2_pre;
+            branch_sidecar_flush_valid_q <= lane1_pipe_flush ? 1'b0 :
+                                            branch_alu_sidecar_alloc_valid;
+            branch_sidecar_flush_id_q <= hdu_long_inst_id2;
         end
     end
 
@@ -2546,6 +2592,10 @@ module dispatch (
     assign wb_flush_id3_o = wait3_commit_id;
     assign wb_flush_id4_valid_o = wait4_flush_clear_valid;
     assign wb_flush_id4_o = wait4_commit_id;
+    assign wb_flush_id5_valid_o =
+        (int_assert_i || stall_flag_i[`CU_FLUSH]) &&
+        branch_sidecar_flush_valid_q;
+    assign wb_flush_id5_o = branch_sidecar_flush_id_q;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -2610,6 +2660,8 @@ module dispatch (
         .flush_id3_i         (wait3_commit_id),
         .flush_id4_valid_i   (wait4_flush_clear_valid),
         .flush_id4_i         (wait4_commit_id),
+        .flush_id5_valid_i   (wb_flush_id5_valid_o),
+        .flush_id5_i         (wb_flush_id5_o),
         .rd_addr(reg_waddr_i),
         .rs1_addr(reg1_raddr_i),
         .rs2_addr(reg2_raddr_i),

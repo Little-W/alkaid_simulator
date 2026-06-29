@@ -271,6 +271,8 @@ module core_top (
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_wb_flush_id3_o;
     wire dispatch_wb_flush_id4_valid_o;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_wb_flush_id4_o;
+    wire dispatch_wb_flush_id5_valid_o;
+    wire [`COMMIT_ID_WIDTH-1:0] dispatch_wb_flush_id5_o;
 
     // inst_valid相关信号定义
     wire if_inst_valid_o;  // IFU输出指令有效信号
@@ -716,6 +718,8 @@ module core_top (
         .wb_flush_id3_o       (dispatch_wb_flush_id3_o),
         .wb_flush_id4_valid_o (dispatch_wb_flush_id4_valid_o),
         .wb_flush_id4_o       (dispatch_wb_flush_id4_o),
+        .wb_flush_id5_valid_o (dispatch_wb_flush_id5_valid_o),
+        .wb_flush_id5_o       (dispatch_wb_flush_id5_o),
         .lane1_accept_o       (dispatch_lane1_accept_o),
 	        .lane1_req_alu_o      (dispatch_lane1_req_alu),
 	        .lane1_alu_op1_o      (dispatch_lane1_alu_op1),
@@ -1137,6 +1141,8 @@ module core_top (
         .flush_id3_i      (dispatch_wb_flush_id3_o),
         .flush_id4_valid_i(dispatch_wb_flush_id4_valid_o),
         .flush_id4_i      (dispatch_wb_flush_id4_o),
+        .flush_id5_valid_i(dispatch_wb_flush_id5_valid_o),
+        .flush_id5_i      (dispatch_wb_flush_id5_o),
 
         .alu_reg_wdata_i(exu_alu_reg_wdata_o),
         .alu_reg_we_i   (exu_alu_reg_we_o),

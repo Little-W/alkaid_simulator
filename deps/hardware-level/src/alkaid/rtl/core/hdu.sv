@@ -91,6 +91,8 @@ module hdu (
     input wire [`COMMIT_ID_WIDTH-1:0] flush_id3_i,
     input wire flush_id4_valid_i,
     input wire [`COMMIT_ID_WIDTH-1:0] flush_id4_i,
+    input wire flush_id5_valid_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] flush_id5_i,
 
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id2_o,
@@ -155,6 +157,7 @@ module hdu (
     wire flush_id2_active = flush_id2_valid_i && fifo_valid[flush_id2_i];
     wire flush_id3_active = flush_id3_valid_i && fifo_valid[flush_id3_i];
     wire flush_id4_active = flush_id4_valid_i && fifo_valid[flush_id4_i];
+    wire flush_id5_active = flush_id5_valid_i && fifo_valid[flush_id5_i];
 
     wire [FIFO_DEPTH-1:0] slot_free;
     genvar slot_i;
@@ -615,6 +618,19 @@ module hdu (
                     prev_fifo_push_valid <= 1'b0;
                 end
                 if (prev_fifo_push2_valid && (prev_fifo_push2_id == flush_id4_i)) begin
+                    prev_fifo_push2_valid <= 1'b0;
+                end
+            end
+            if (flush_id5_active) begin
+                fifo_valid[flush_id5_i] <= 1'b0;
+                fifo_latest[flush_id5_i] <= 1'b0;
+                fifo_alu_bank_valid[flush_id5_i] <= 1'b0;
+                fifo_lsu_bank_valid[flush_id5_i] <= 1'b0;
+                fifo_mul_bank_valid[flush_id5_i] <= 1'b0;
+                if (prev_fifo_push_valid && (prev_fifo_push_id == flush_id5_i)) begin
+                    prev_fifo_push_valid <= 1'b0;
+                end
+                if (prev_fifo_push2_valid && (prev_fifo_push2_id == flush_id5_i)) begin
                     prev_fifo_push2_valid <= 1'b0;
                 end
             end

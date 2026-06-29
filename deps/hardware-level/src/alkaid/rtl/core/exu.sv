@@ -328,6 +328,10 @@ module exu (
     wire                        alu1_compare_eq;
     wire                        alu1_compare_lt_signed;
     wire                        alu1_compare_lt_unsigned;
+    wire [ `REG_DATA_WIDTH-1:0] alu1_reg_wdata_raw;
+    wire                        alu1_reg_we_raw;
+    wire [ `REG_ADDR_WIDTH-1:0] alu1_reg_waddr_raw;
+    wire [`COMMIT_ID_WIDTH-1:0] alu1_commit_id_raw;
 
     wire [ `REG_DATA_WIDTH-1:0] lsu_reg_wdata;
     wire                        lsu_reg_we;
@@ -434,6 +438,13 @@ module exu (
 	        bru_use_lane1 ? alu1_compare_lt_signed : alu_compare_lt_signed;
 	    wire bru_compare_lt_unsigned =
 	        bru_use_lane1 ? alu1_compare_lt_unsigned : alu_compare_lt_unsigned;
+    wire primary_branch_redirect_kill_alu1 =
+        req_bjp_i && !bru_use_lane1 && bru_jump_flag && lane1_req_alu_i;
+
+    assign alu1_reg_wdata_o = alu1_reg_wdata_raw;
+    assign alu1_reg_we_o = alu1_reg_we_raw && !primary_branch_redirect_kill_alu1;
+    assign alu1_reg_waddr_o = alu1_reg_waddr_raw;
+    assign alu1_commit_id_o = alu1_commit_id_raw;
 
     exu_bypass_bank u_bypass_bank (
         .clk                (clk),
@@ -632,13 +643,13 @@ module exu (
         .alu_stall_o            (alu1_stall),
         .int_assert_i           (int_assert_i),
         .misaligned_fetch_i     (1'b0),
-        .result_o               (alu1_reg_wdata_o),
+        .result_o               (alu1_reg_wdata_raw),
         .compare_eq_o           (alu1_compare_eq),
         .compare_lt_signed_o    (alu1_compare_lt_signed),
         .compare_lt_unsigned_o  (alu1_compare_lt_unsigned),
-        .reg_we_o               (alu1_reg_we_o),
-        .reg_waddr_o            (alu1_reg_waddr_o),
-        .commit_id_o            (alu1_commit_id_o)
+        .reg_we_o               (alu1_reg_we_raw),
+        .reg_waddr_o            (alu1_reg_waddr_raw),
+        .commit_id_o            (alu1_commit_id_raw)
     );
 
     // 分支单元模块例化 - 使用从顶层接收的dispatch信号
