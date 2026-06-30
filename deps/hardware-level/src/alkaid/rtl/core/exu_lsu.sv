@@ -39,7 +39,8 @@ module exu_lsu #(
     parameter bit ENABLE_A               = 1'b0,
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
     parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
-    parameter int LSU_HOT_CACHE_DEPTH    = 2
+    parameter int LSU_HOT_CACHE_DEPTH    = 2,
+    parameter int LSU_HOT_CACHE_WAYS     = 1
 ) (
     input wire clk,   // 时钟输入
     input wire rst_n,
@@ -81,9 +82,11 @@ module exu_lsu #(
     output wire mem_busy_o,
 
     input wire lsu_hot_cache_hit_i,
+    input wire lsu_hot_cache_way_i,
     output wire lsu_hot_cache_ready_o,
     output wire lsu_hot_cache_meta_valid_o,
     output wire [C_M_AXI_ADDR_WIDTH-1:0] lsu_hot_cache_meta_addr_o,
+    output wire lsu_hot_cache_meta_way_o,
     output wire lsu_hot_cache_meta_clear_o,
 
     // 寄存器写回接口
@@ -146,10 +149,20 @@ module exu_lsu #(
         (HOT_CACHE_DEPTH_REQ <= 8)  ? 8  :
         (HOT_CACHE_DEPTH_REQ <= 16) ? 16 :
         (HOT_CACHE_DEPTH_REQ <= 32) ? 32 : 64;
+    localparam int HOT_CACHE_WAYS_REQ =
+        (LSU_HOT_CACHE_WAYS < 2) ? 1 : 2;
+    localparam int HOT_CACHE_WAYS =
+        (HOT_CACHE_DEPTH <= 1) ? 1 : HOT_CACHE_WAYS_REQ;
+    localparam int HOT_CACHE_SETS =
+        HOT_CACHE_DEPTH / HOT_CACHE_WAYS;
     localparam int HOT_CACHE_INDEX_BITS =
-        (HOT_CACHE_DEPTH <= 1) ? 0 : $clog2(HOT_CACHE_DEPTH);
+        (HOT_CACHE_SETS <= 1) ? 0 : $clog2(HOT_CACHE_SETS);
     localparam int HOT_CACHE_IDX_WIDTH =
         (HOT_CACHE_INDEX_BITS == 0) ? 1 : HOT_CACHE_INDEX_BITS;
+    localparam int HOT_CACHE_ENTRY_BITS =
+        (HOT_CACHE_DEPTH <= 1) ? 0 : $clog2(HOT_CACHE_DEPTH);
+    localparam int HOT_CACHE_ENTRY_WIDTH =
+        (HOT_CACHE_ENTRY_BITS == 0) ? 1 : HOT_CACHE_ENTRY_BITS;
     localparam int HOT_CACHE_BEAT_ADDR_WIDTH =
         C_M_AXI_ADDR_WIDTH - BUS_BYTE_IDX_WIDTH;
     localparam int HOT_CACHE_TAG_WIDTH =
@@ -751,6 +764,9 @@ module exu_lsu #(
             reg [HOT_CACHE_IDX_WIDTH-1:0] read_fifo1_hot_idx;
             reg [HOT_CACHE_TAG_WIDTH-1:0] read_fifo0_hot_tag;
             reg [HOT_CACHE_TAG_WIDTH-1:0] read_fifo1_hot_tag;
+            reg read_fifo0_hot_way;
+            reg read_fifo1_hot_way;
+            reg [HOT_CACHE_SETS-1:0] hot_victim_way;
             wire [C_M_AXI_DATA_WIDTH-1:0] hot_data_rdata;
 
             wire hot_req_cacheable =
@@ -760,6 +776,10 @@ module exu_lsu #(
                 effective_mem_addr_i[`DTCM_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
             wire [HOT_CACHE_IDX_WIDTH-1:0] hot_req_idx;
             wire [HOT_CACHE_TAG_WIDTH-1:0] hot_req_tag;
+            wire hot_req_way = (HOT_CACHE_WAYS == 2) ? lsu_hot_cache_way_i : 1'b0;
+            wire hot_req_alloc_way =
+                (HOT_CACHE_WAYS == 2) ? hot_victim_way[hot_req_idx] : 1'b0;
+            wire [HOT_CACHE_ENTRY_WIDTH-1:0] hot_req_entry;
 
             if (HOT_CACHE_INDEX_BITS == 0) begin : gen_hot_single_entry_index
                 assign hot_req_idx = {HOT_CACHE_IDX_WIDTH{1'b0}};
@@ -770,65 +790,75 @@ module exu_lsu #(
                     hot_req_beat[HOT_CACHE_OFFSET_BEAT_WIDTH-1:HOT_CACHE_INDEX_BITS];
             end
 
+            if (HOT_CACHE_WAYS == 1) begin : gen_hot_direct_entry
+                assign hot_req_entry = hot_req_idx;
+            end else if (HOT_CACHE_INDEX_BITS == 0) begin : gen_hot_two_way_single_set_entry
+                assign hot_req_entry = hot_req_way;
+            end else begin : gen_hot_two_way_multi_set_entry
+                assign hot_req_entry = {hot_req_way, hot_req_idx};
+            end
+
+            wire hot_cache_can_serve =
+                input_fifo_empty &&
+                read_fifo_empty &&
+                read_after_write_clear &&
+                !M_AXI_RVALID &&
+                !atomic_busy &&
+                !split_pending_busy;
             wire hot_load_dispatch_hit =
                 valid_op &&
                 effective_mem_op_load_i &&
-                input_fifo_empty &&
                 !effective_from_split_second &&
-                lsu_hot_cache_hit_i;
+                lsu_hot_cache_hit_i &&
+                hot_cache_can_serve;
             wire curr_hot_cacheable =
                 read_fifo_rd_ptr ? read_fifo1_hot_cacheable : read_fifo0_hot_cacheable;
             wire [HOT_CACHE_IDX_WIDTH-1:0] curr_hot_idx =
                 read_fifo_rd_ptr ? read_fifo1_hot_idx : read_fifo0_hot_idx;
             wire [HOT_CACHE_TAG_WIDTH-1:0] curr_hot_tag =
                 read_fifo_rd_ptr ? read_fifo1_hot_tag : read_fifo0_hot_tag;
+            wire curr_hot_way =
+                read_fifo_rd_ptr ? read_fifo1_hot_way : read_fifo0_hot_way;
             wire hot_store_full = &effective_mem_wmask_bus;
             wire hot_store_any = |effective_mem_wmask_bus;
-            wire hot_store_dispatch_match =
-                input_fifo_empty && lsu_hot_cache_hit_i;
-            wire hot_store_conflicts_fill =
+            wire hot_store_clear_req =
                 write_addr_fire &&
                 hot_req_cacheable &&
-                curr_hot_cacheable &&
-                (hot_req_idx == curr_hot_idx) &&
-                (hot_req_tag == curr_hot_tag);
+                hot_store_any &&
+                !hot_store_full &&
+                !(atomic_req || atomic_busy);
+            wire hot_store_alloc_req =
+                write_addr_fire &&
+                hot_req_cacheable &&
+                hot_store_full &&
+                !(atomic_req || atomic_busy);
             wire hot_fill_req =
                 queued_read_response &&
                 curr_hot_cacheable &&
                 !curr_split_first &&
-                !curr_split_second &&
-                !hot_store_conflicts_fill;
-            wire hot_store_update_req =
-                write_addr_fire &&
-                hot_req_cacheable &&
-                hot_store_any &&
-                !hot_store_full &&
-                hot_store_dispatch_match;
-            wire hot_store_alloc_req =
-                write_addr_fire &&
-                hot_req_cacheable &&
-                hot_store_full;
-            wire hot_store_partial_clear =
-                write_addr_fire &&
-                hot_req_cacheable &&
-                hot_store_any &&
-                !hot_store_full &&
-                !hot_store_dispatch_match;
-            wire hot_wr_fill = hot_fill_req && !hot_store_update_req;
-            wire hot_wr_store =
-                hot_store_update_req || (hot_store_alloc_req && !hot_fill_req);
+                !curr_split_second;
+            wire hot_wr_store = hot_store_alloc_req;
+            wire hot_wr_fill = hot_fill_req && !hot_store_clear_req && !hot_wr_store;
             wire hot_wr_en = hot_wr_fill || hot_wr_store;
             wire [HOT_CACHE_IDX_WIDTH-1:0] hot_wr_idx =
-                hot_wr_fill ? curr_hot_idx : hot_req_idx;
+                hot_wr_store ? hot_req_idx : curr_hot_idx;
             wire [HOT_CACHE_TAG_WIDTH-1:0] hot_wr_tag =
-                hot_wr_fill ? curr_hot_tag : hot_req_tag;
-            wire [BUS_BYTES-1:0] hot_wr_mask =
-                (hot_wr_fill || hot_store_full) ? {BUS_BYTES{1'b1}} :
-                                                   effective_mem_wmask_bus;
+                hot_wr_store ? hot_req_tag : curr_hot_tag;
+            wire hot_wr_way =
+                hot_wr_store ? hot_req_alloc_way : curr_hot_way;
+            wire [HOT_CACHE_ENTRY_WIDTH-1:0] hot_wr_entry;
             wire [C_M_AXI_DATA_WIDTH-1:0] hot_wr_data =
-                hot_wr_fill ? M_AXI_RDATA : effective_mem_wdata_bus;
+                hot_wr_store ? effective_mem_wdata_bus : M_AXI_RDATA;
             wire hot_mem_wr_en = hot_wr_en && !(atomic_req || atomic_busy);
             wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_wr_beat;
+
+            if (HOT_CACHE_WAYS == 1) begin : gen_hot_wr_direct_entry
+                assign hot_wr_entry = hot_wr_idx;
+            end else if (HOT_CACHE_INDEX_BITS == 0) begin : gen_hot_wr_two_way_single_set_entry
+                assign hot_wr_entry = hot_wr_way;
+            end else begin : gen_hot_wr_two_way_multi_set_entry
+                assign hot_wr_entry = {hot_wr_way, hot_wr_idx};
+            end
 
             if (HOT_CACHE_INDEX_BITS == 0) begin : gen_hot_wr_single_beat
                 assign hot_wr_beat = hot_wr_tag;
@@ -839,18 +869,17 @@ module exu_lsu #(
             assign lsu_hot_cache_hit = hot_load_dispatch_hit;
             assign lsu_hot_cache_rdata = hot_data_rdata;
             assign lsu_hot_cache_ready_o =
-                input_fifo_empty &&
-                read_fifo_empty &&
-                read_after_write_clear &&
-                !M_AXI_RVALID &&
-                !atomic_busy &&
-                !split_pending_busy &&
+                hot_cache_can_serve &&
                 (!valid_op || hot_load_dispatch_hit);
-            assign lsu_hot_cache_meta_valid_o = hot_mem_wr_en;
+            assign lsu_hot_cache_meta_valid_o = hot_mem_wr_en || hot_store_clear_req;
             assign lsu_hot_cache_meta_addr_o =
+                hot_store_clear_req ?
+                {HOT_CACHE_DTCM_TAG, hot_req_beat, {BUS_BYTE_IDX_WIDTH{1'b0}}} :
                 {HOT_CACHE_DTCM_TAG, hot_wr_beat, {BUS_BYTE_IDX_WIDTH{1'b0}}};
+            assign lsu_hot_cache_meta_way_o =
+                hot_store_clear_req ? 1'b0 : hot_wr_way;
             assign lsu_hot_cache_meta_clear_o =
-                atomic_req || atomic_busy || hot_store_partial_clear;
+                atomic_req || atomic_busy || hot_store_clear_req;
 
             always_ff @(posedge clk) begin
                 if (read_fifo_wr_en) begin
@@ -860,12 +889,26 @@ module exu_lsu #(
                                                     !effective_from_split_second;
                         read_fifo1_hot_idx <= hot_req_idx;
                         read_fifo1_hot_tag <= hot_req_tag;
+                        read_fifo1_hot_way <= hot_req_alloc_way;
                     end else begin
                         read_fifo0_hot_cacheable <= hot_req_cacheable &&
                                                     !split_req &&
                                                     !effective_from_split_second;
                         read_fifo0_hot_idx <= hot_req_idx;
                         read_fifo0_hot_tag <= hot_req_tag;
+                        read_fifo0_hot_way <= hot_req_alloc_way;
+                    end
+                end
+            end
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    hot_victim_way <= {HOT_CACHE_SETS{1'b0}};
+                end else if (HOT_CACHE_WAYS == 2) begin
+                    if (hot_mem_wr_en) begin
+                        hot_victim_way[hot_wr_idx] <= ~hot_wr_way;
+                    end else if (hot_load_dispatch_hit) begin
+                        hot_victim_way[hot_req_idx] <= ~hot_req_way;
                     end
                 end
             end
@@ -875,11 +918,11 @@ module exu_lsu #(
                 (* ram_style = "distributed" *)
                 reg [7:0] hot_data_byte [0:HOT_CACHE_DEPTH-1];
 
-                assign hot_data_rdata[hot_byte_g*8+:8] = hot_data_byte[hot_req_idx];
+                assign hot_data_rdata[hot_byte_g*8+:8] = hot_data_byte[hot_req_entry];
 
                 always_ff @(posedge clk) begin
-                    if (hot_mem_wr_en && hot_wr_mask[hot_byte_g]) begin
-                        hot_data_byte[hot_wr_idx] <= hot_wr_data[hot_byte_g*8+:8];
+                    if (hot_mem_wr_en) begin
+                        hot_data_byte[hot_wr_entry] <= hot_wr_data[hot_byte_g*8+:8];
                     end
                 end
             end
@@ -889,6 +932,7 @@ module exu_lsu #(
             assign lsu_hot_cache_ready_o = 1'b0;
             assign lsu_hot_cache_meta_valid_o = 1'b0;
             assign lsu_hot_cache_meta_addr_o = {C_M_AXI_ADDR_WIDTH{1'b0}};
+            assign lsu_hot_cache_meta_way_o = 1'b0;
             assign lsu_hot_cache_meta_clear_o = 1'b0;
         end
     endgenerate

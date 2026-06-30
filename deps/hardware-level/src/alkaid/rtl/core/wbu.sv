@@ -180,6 +180,22 @@ module wbu (
     assign alu_fifo_push = alu_active && alu_ready_o && (lsu_active || any_fifo_valid);
     assign alu_fifo_pop = alu_fifo_en;
 
+    wire [WB_SLOT_COUNT-1:0] commit_clear_mask;
+    generate
+        genvar wb_slot_g;
+        for (wb_slot_g = 0; wb_slot_g < WB_SLOT_COUNT; wb_slot_g = wb_slot_g + 1) begin : gen_commit_clear_mask
+            localparam int unsigned WB_SLOT_ID = wb_slot_g;
+            assign commit_clear_mask[wb_slot_g] =
+                (lsu_active && (lsu_commit_id_i == WB_SLOT_ID)) ||
+                (mul_fifo_en && (mul_fifo_commit_id == WB_SLOT_ID)) ||
+                (alu_fifo_en && (alu_fifo_commit_id == WB_SLOT_ID)) ||
+                (mul_en && (mul_commit_id_i == WB_SLOT_ID)) ||
+                (div_en && (div_commit_id_i == WB_SLOT_ID)) ||
+                (alu_en && (alu_commit_id_i == WB_SLOT_ID)) ||
+                (csr_en && (csr_commit_id_i == WB_SLOT_ID));
+        end
+    endgenerate
+
     // === 写数据和地址多路选择器，全部与或逻辑 ===
     logic [`REG_DATA_WIDTH-1:0] reg_wdata_r;
     logic [`REG_ADDR_WIDTH-1:0] reg_waddr_r;
@@ -248,9 +264,11 @@ module wbu (
             wb_slot_valid <= {WB_SLOT_COUNT{1'b0}};
             wb_slot_latest <= {WB_SLOT_COUNT{1'b0}};
         end else begin
-            if (commit_valid_r) begin
-                wb_slot_valid[commit_id_r] <= 1'b0;
-                wb_slot_latest[commit_id_r] <= 1'b0;
+            for (wb_slot_i = 0; wb_slot_i < WB_SLOT_COUNT; wb_slot_i = wb_slot_i + 1) begin
+                if (commit_clear_mask[wb_slot_i]) begin
+                    wb_slot_valid[wb_slot_i] <= 1'b0;
+                    wb_slot_latest[wb_slot_i] <= 1'b0;
+                end
             end
 
             if (alloc_valid_i && (alloc_waddr_i != `ZeroReg)) begin

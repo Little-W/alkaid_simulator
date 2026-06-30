@@ -35,6 +35,7 @@ module core_top #(
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
     parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
     parameter int LSU_HOT_CACHE_DEPTH    = 2,
+    parameter int LSU_HOT_CACHE_WAYS     = 1,
     parameter int BPU_BHT_ENTRIES        = 32,
     parameter bit ENABLE_BPU_LOOP_PRED   = 1'b1,
     parameter int BPU_LOOP_ENTRIES       = 8,
@@ -226,6 +227,7 @@ module core_top #(
     wire exu_lsu_hot_cache_ready_o;
     wire exu_lsu_hot_cache_meta_valid_o;
     wire [`BUS_ADDR_WIDTH-1:0] exu_lsu_hot_cache_meta_addr_o;
+    wire exu_lsu_hot_cache_meta_way_o;
     wire exu_lsu_hot_cache_meta_clear_o;
 
     // wbu输出信号
@@ -368,6 +370,7 @@ module core_top #(
     wire dispatch_mem_misaligned_load;
     wire dispatch_mem_misaligned_store;
     wire dispatch_lsu_hot_cache_hit;
+    wire dispatch_lsu_hot_cache_way;
 
     // dispatch to SYS
     wire dispatch_sys_op_nop;
@@ -581,6 +584,7 @@ module core_top #(
         .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
         .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
         .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH),
+        .LSU_HOT_CACHE_WAYS    (LSU_HOT_CACHE_WAYS),
         .ENABLE_BPU_ENHANCED   (ENABLE_BPU_ENHANCED),
         .BPU_GHR_BITS          (BPU_GHR_BITS)
     ) u_dispatch (
@@ -639,6 +643,7 @@ module core_top #(
         .lsu_hot_cache_ready_i(exu_lsu_hot_cache_ready_o),
         .lsu_hot_cache_meta_valid_i(exu_lsu_hot_cache_meta_valid_o),
         .lsu_hot_cache_meta_addr_i(exu_lsu_hot_cache_meta_addr_o),
+        .lsu_hot_cache_meta_way_i(exu_lsu_hot_cache_meta_way_o),
         .lsu_hot_cache_meta_clear_i(exu_lsu_hot_cache_meta_clear_o),
         .exu_mul_bypass_valid_i(exu_mul_bypass_valid_o),
         .exu_mul_bypass_commit_id_i(exu_mul_commit_id_o),
@@ -731,6 +736,7 @@ module core_top #(
         .mem_misaligned_load_o(dispatch_mem_misaligned_load),
         .mem_misaligned_store_o(dispatch_mem_misaligned_store),
         .lsu_hot_cache_hit_o(dispatch_lsu_hot_cache_hit),
+        .lsu_hot_cache_way_o(dispatch_lsu_hot_cache_way),
         .sys_op_nop_o      (dispatch_sys_op_nop),
         .sys_op_mret_o     (dispatch_sys_op_mret),
         .sys_op_ecall_o    (dispatch_sys_op_ecall),
@@ -757,6 +763,7 @@ module core_top #(
         .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
         .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
         .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH),
+        .LSU_HOT_CACHE_WAYS    (LSU_HOT_CACHE_WAYS),
         .ENABLE_BPU_ENHANCED   (ENABLE_BPU_ENHANCED),
         .BPU_GHR_BITS          (BPU_GHR_BITS)
     ) u_exu (
@@ -861,6 +868,7 @@ module core_top #(
         .mem_misaligned_load_i(dispatch_mem_misaligned_load),
         .mem_misaligned_store_i(dispatch_mem_misaligned_store),
         .lsu_hot_cache_hit_i(dispatch_lsu_hot_cache_hit),
+        .lsu_hot_cache_way_i(dispatch_lsu_hot_cache_way),
 
         .sys_op_nop_i   (dispatch_sys_op_nop),
         .sys_op_mret_i  (dispatch_sys_op_mret),
@@ -895,6 +903,7 @@ module core_top #(
         .lsu_hot_cache_ready_o(exu_lsu_hot_cache_ready_o),
         .lsu_hot_cache_meta_valid_o(exu_lsu_hot_cache_meta_valid_o),
         .lsu_hot_cache_meta_addr_o(exu_lsu_hot_cache_meta_addr_o),
+        .lsu_hot_cache_meta_way_o(exu_lsu_hot_cache_meta_way_o),
         .lsu_hot_cache_meta_clear_o(exu_lsu_hot_cache_meta_clear_o),
         .alu_bypass_bank_o(exu_alu_bypass_bank_o),
         .mul_bypass_valid_o(exu_mul_bypass_valid_o),

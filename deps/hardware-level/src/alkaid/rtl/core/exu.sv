@@ -35,6 +35,7 @@ module exu #(
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
     parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
     parameter int LSU_HOT_CACHE_DEPTH    = 2,
+    parameter int LSU_HOT_CACHE_WAYS     = 1,
     parameter bit ENABLE_BPU_ENHANCED    = 1'b0,
     parameter int BPU_GHR_BITS           = 2
 ) (
@@ -147,6 +148,7 @@ module exu #(
     input wire                           mem_misaligned_load_i,
     input wire                           mem_misaligned_store_i,
     input wire                           lsu_hot_cache_hit_i,
+    input wire                           lsu_hot_cache_way_i,
 
     // dispatch to SYS
     input wire sys_op_nop_i,
@@ -222,6 +224,7 @@ module exu #(
     output wire lsu_hot_cache_ready_o,
     output wire lsu_hot_cache_meta_valid_o,
     output wire [`BUS_ADDR_WIDTH-1:0] lsu_hot_cache_meta_addr_o,
+    output wire lsu_hot_cache_meta_way_o,
     output wire lsu_hot_cache_meta_clear_o,
 
     // 添加系统操作信号输出到顶层
@@ -437,7 +440,8 @@ module exu #(
         .ENABLE_A              (ENABLE_A),
         .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
         .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
-        .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH)
+        .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH),
+        .LSU_HOT_CACHE_WAYS    (LSU_HOT_CACHE_WAYS)
     ) u_lsu_lsu (
         .clk                         (clk),
         .rst_n                       (rst_n),
@@ -467,9 +471,11 @@ module exu #(
         .mem_stall_o                 (mem_stall_o),
         .mem_busy_o                  (mem_store_busy_o),
         .lsu_hot_cache_hit_i         (lsu_hot_cache_hit_i),
+        .lsu_hot_cache_way_i         (lsu_hot_cache_way_i),
         .lsu_hot_cache_ready_o       (lsu_hot_cache_ready_o),
         .lsu_hot_cache_meta_valid_o  (lsu_hot_cache_meta_valid_o),
         .lsu_hot_cache_meta_addr_o   (lsu_hot_cache_meta_addr_o),
+        .lsu_hot_cache_meta_way_o    (lsu_hot_cache_meta_way_o),
         .lsu_hot_cache_meta_clear_o  (lsu_hot_cache_meta_clear_o),
         .reg_wdata_o                 (lsu_reg_wdata),
         .reg_we_o                    (lsu_reg_we),

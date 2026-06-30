@@ -101,6 +101,9 @@
 `ifndef LSU_HOT_CACHE_DEPTH
 `define LSU_HOT_CACHE_DEPTH 2
 `endif
+`ifndef LSU_HOT_CACHE_WAYS
+`define LSU_HOT_CACHE_WAYS 1
+`endif
 
 `ifndef BPU_BHT_ENTRIES
 `define BPU_BHT_ENTRIES 32
