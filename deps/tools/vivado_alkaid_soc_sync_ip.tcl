@@ -1,6 +1,6 @@
 set project_path [lindex $argv 0]
 if {$project_path eq ""} {
-    set project_path "/home/etc/FPGA/jichuangsai/alioth_soc/rv_test.xpr"
+    set project_path "/home/etc/FPGA/jichuangsai/alkaid_soc/rv_test.xpr"
 }
 
 set ip_repo_src [lindex $argv 1]
@@ -170,6 +170,32 @@ proc insert_text_after_anchor {content anchor insert_text label file_name} {
     return [string map [list $anchor "${anchor}${insert_text}"] $content]
 }
 
+proc ensure_alkaid_component_identity {component_xml} {
+    if {![file exists $component_xml]} {
+        puts "WARNING: IP component.xml not found: $component_xml"
+        return
+    }
+
+    set fp [open $component_xml r]
+    set content [read $fp]
+    close $fp
+
+    foreach required {
+        "<spirit:name>alkaid_soc</spirit:name>"
+        "<spirit:modelName>alkaid_soc_top</spirit:modelName>"
+        "src/alkaid_soc_top.sv"
+        "xgui/alkaid_soc_v1_0.tcl"
+    } {
+        if {[string first $required $content] < 0} {
+            puts "WARNING: Alkaid SoC IP identity entry missing from $component_xml: $required"
+        }
+    }
+}
+
+proc alkaid_xgui_tcl_path {ip_repo_dir} {
+    return [file join $ip_repo_dir xgui alkaid_soc_v1_0.tcl]
+}
+
 proc replace_tcl_proc {content proc_name replacement changed_var} {
     upvar $changed_var changed
 
@@ -310,7 +336,7 @@ proc set_xml_value_by_id {content value_id value changed_var} {
     return [join $out_lines "\n"]
 }
 
-proc ensure_alioth_hot_cache_component_parameters {component_xml} {
+proc ensure_alkaid_hot_cache_component_parameters {component_xml} {
     if {![file exists $component_xml]} {
         puts "WARNING: IP component.xml not found: $component_xml"
         return
@@ -358,8 +384,8 @@ proc ensure_alioth_hot_cache_component_parameters {component_xml} {
     set content [set_xml_value_by_id $content "PARAM_VALUE.ENABLE_LSU_HOT_CACHE" 0 changed]
     set content [set_xml_value_by_id $content "MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE" 0 changed]
 
-    set hot_cache_depth_dependency "([alioth_xml_param_dep ENABLE_LSU_HOT_CACHE] = 1)"
-    set content [alioth_xml_set_named_block_enablement \
+    set hot_cache_depth_dependency "([alkaid_xml_param_dep ENABLE_LSU_HOT_CACHE] = 1)"
+    set content [alkaid_xml_set_named_block_enablement \
         $content parameter LSU_HOT_CACHE_DEPTH parameterInfo PARAM_ENABLEMENT \
         $hot_cache_depth_dependency false changed]
 
@@ -385,7 +411,7 @@ proc ensure_alioth_hot_cache_component_parameters {component_xml} {
     }
 }
 
-proc ensure_alioth_hot_cache_xgui_parameters {xgui_tcl} {
+proc ensure_alkaid_hot_cache_xgui_parameters {xgui_tcl} {
     if {![file exists $xgui_tcl]} {
         puts "WARNING: IP XGUI Tcl not found: $xgui_tcl"
         return
@@ -413,7 +439,7 @@ proc ensure_alioth_hot_cache_xgui_parameters {xgui_tcl} {
         set changed 1
     }
 
-    set depth_enable_proc [string trimright [alioth_lsu_xgui_param_enable_proc LSU_HOT_CACHE_DEPTH]]
+    set depth_enable_proc [string trimright [alkaid_lsu_xgui_param_enable_proc LSU_HOT_CACHE_DEPTH]]
     set param_proc_anchor "proc update_MODELPARAM_VALUE.ENABLE_RV64"
     if {[string first "proc update_PARAM_ENABLEMENT.LSU_HOT_CACHE_DEPTH " $content] < 0} {
         set content [insert_text_before_anchor $content $param_proc_anchor \
@@ -447,10 +473,10 @@ proc ensure_alioth_hot_cache_xgui_parameters {xgui_tcl} {
     }
 }
 
-proc alioth_lsu_xgui_param_enable_proc {name} {
+proc alkaid_lsu_xgui_param_enable_proc {name} {
     if {$name eq "LSU_HOT_CACHE_DEPTH"} {
         return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_LSU_HOT_CACHE } {
-  set hot_cache_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_LSU_HOT_CACHE}]]
+  set hot_cache_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_LSU_HOT_CACHE}]]
   set_property enabled $hot_cache_on ${PARAM_ENABLEMENT.%s}
 }
 } $name $name $name]
@@ -459,7 +485,7 @@ proc alioth_lsu_xgui_param_enable_proc {name} {
     return ""
 }
 
-proc alioth_mem_init_parameter_specs {} {
+proc alkaid_mem_init_parameter_specs {} {
     return [list \
         [list INIT_ITCM "Enable ITCM Init" "初始化ITCM" \
             "Initialize ITCM contents from the configured memory file." 0 22 1] \
@@ -471,28 +497,28 @@ proc alioth_mem_init_parameter_specs {} {
             "DTCM memory initialization file used when INIT_DTCM is enabled." main_dtcm.mem 25 0]]
 }
 
-proc alioth_mem_init_param_enable_dependency {name} {
+proc alkaid_mem_init_param_enable_dependency {name} {
     if {$name eq "ITCM_INIT_FILE"} {
-        return "([alioth_xml_param_dep INIT_ITCM] = 1)"
+        return "([alkaid_xml_param_dep INIT_ITCM] = 1)"
     }
     if {$name eq "DTCM_INIT_FILE"} {
-        return "([alioth_xml_param_dep INIT_DTCM] = 1)"
+        return "([alkaid_xml_param_dep INIT_DTCM] = 1)"
     }
 
     return ""
 }
 
-proc alioth_mem_init_xgui_param_enable_proc {name} {
+proc alkaid_mem_init_xgui_param_enable_proc {name} {
     if {$name eq "ITCM_INIT_FILE"} {
         return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.INIT_ITCM } {
-  set init_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.INIT_ITCM}]]
+  set init_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.INIT_ITCM}]]
   set_property enabled $init_on ${PARAM_ENABLEMENT.%s}
 }
 } $name $name $name]
     }
     if {$name eq "DTCM_INIT_FILE"} {
         return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.INIT_DTCM } {
-  set init_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.INIT_DTCM}]]
+  set init_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.INIT_DTCM}]]
   set_property enabled $init_on ${PARAM_ENABLEMENT.%s}
 }
 } $name $name $name]
@@ -501,11 +527,11 @@ proc alioth_mem_init_xgui_param_enable_proc {name} {
     return ""
 }
 
-proc alioth_synth_strategy_default {} {
+proc alkaid_synth_strategy_default {} {
     return "AreaOptimized_high"
 }
 
-proc alioth_synth_run_strategy_from_directive {directive} {
+proc alkaid_synth_run_strategy_from_directive {directive} {
     if {$directive eq ""} {
         return ""
     }
@@ -517,7 +543,7 @@ proc alioth_synth_run_strategy_from_directive {directive} {
     return "Flow_$directive"
 }
 
-proc alioth_synth_control_set_threshold_from_directive {directive} {
+proc alkaid_synth_control_set_threshold_from_directive {directive} {
     set lower [string tolower $directive]
     if {[string match "areaoptimized*" $lower]} {
         return 1
@@ -525,7 +551,7 @@ proc alioth_synth_control_set_threshold_from_directive {directive} {
     return ""
 }
 
-proc ensure_alioth_build_component_parameters {component_xml} {
+proc ensure_alkaid_build_component_parameters {component_xml} {
     if {![file exists $component_xml]} {
         puts "WARNING: IP component.xml not found: $component_xml"
         return
@@ -565,7 +591,7 @@ proc ensure_alioth_build_component_parameters {component_xml} {
     }
 }
 
-proc ensure_alioth_build_xgui_parameters {xgui_tcl} {
+proc ensure_alkaid_build_xgui_parameters {xgui_tcl} {
     if {![file exists $xgui_tcl]} {
         puts "WARNING: IP XGUI Tcl not found: $xgui_tcl"
         return
@@ -587,7 +613,7 @@ proc ensure_alioth_build_xgui_parameters {xgui_tcl} {
     }
 }
 
-proc alioth_perip_parameter_specs {} {
+proc alkaid_perip_parameter_specs {} {
     return [list \
         [list ENABLE_PERIP_TIMER "Enable Timer Peripheral" "启用Timer外设" \
             "Instantiate the APB advanced timer. PWM pins are multiplexed through GPIO0 IOF; keep GPIO0 enabled to drive PWM pins externally." 0 39] \
@@ -607,7 +633,7 @@ proc alioth_perip_parameter_specs {} {
             "Instantiate APB GPIO1 and expose the GPIO1 external port." 0 46]]
 }
 
-proc alioth_perip_port_enablement_specs {} {
+proc alkaid_perip_port_enablement_specs {} {
     return [list \
         [list uart0_rxd_i ENABLE_PERIP_UART0] \
         [list uart0_txd_o ENABLE_PERIP_UART0] \
@@ -620,14 +646,14 @@ proc alioth_perip_port_enablement_specs {} {
         [list low_speed_clk_i ENABLE_PERIP_TIMER]]
 }
 
-proc alioth_perip_bus_enablement_specs {} {
+proc alkaid_perip_bus_enablement_specs {} {
     return [list \
         [list UART ENABLE_PERIP_UART0] \
         [list GPIO0 ENABLE_PERIP_GPIO0] \
         [list GPIO1 ENABLE_PERIP_GPIO1]]
 }
 
-proc alioth_perip_gpio0_dependent_params {} {
+proc alkaid_perip_gpio0_dependent_params {} {
     return [list \
         ENABLE_PERIP_TIMER \
         ENABLE_PERIP_SPI \
@@ -636,14 +662,14 @@ proc alioth_perip_gpio0_dependent_params {} {
         ENABLE_PERIP_UART1]
 }
 
-proc alioth_perip_enablement_default {feature} {
+proc alkaid_perip_enablement_default {feature} {
     if {$feature in {ENABLE_PERIP_UART0 ENABLE_PERIP_GPIO0}} {
         return true
     }
     return false
 }
 
-proc alioth_xml_set_named_block_enablement {content tag name info_tag id_prefix dependency default_enabled changed_var} {
+proc alkaid_xml_set_named_block_enablement {content tag name info_tag id_prefix dependency default_enabled changed_var} {
     upvar $changed_var changed
 
     set out_lines [list]
@@ -738,7 +764,7 @@ proc alioth_xml_set_named_block_enablement {content tag name info_tag id_prefix 
     return [join $out_lines "\n"]
 }
 
-proc alioth_xml_remove_named_block_info {content tag name info_tag changed_var} {
+proc alkaid_xml_remove_named_block_info {content tag name info_tag changed_var} {
     upvar $changed_var changed
 
     set out_lines [list]
@@ -822,15 +848,15 @@ proc alioth_xml_remove_named_block_info {content tag name info_tag changed_var} 
     return [join $out_lines "\n"]
 }
 
-proc alioth_xml_modelparam_dep {name} {
+proc alkaid_xml_modelparam_dep {name} {
     return "spirit:decode(id(&apos;MODELPARAM_VALUE.${name}&apos;))"
 }
 
-proc alioth_xml_param_dep {name} {
+proc alkaid_xml_param_dep {name} {
     return "spirit:decode(id(&apos;PARAM_VALUE.${name}&apos;))"
 }
 
-proc alioth_xml_set_value_dependency_by_id {content value_id dependency changed_var} {
+proc alkaid_xml_set_value_dependency_by_id {content value_id dependency changed_var} {
     upvar $changed_var changed
     set out_lines [list]
 
@@ -863,7 +889,7 @@ proc alioth_xml_set_value_dependency_by_id {content value_id dependency changed_
     return [join $out_lines "\n"]
 }
 
-proc ensure_alioth_perip_component_parameters {component_xml} {
+proc ensure_alkaid_perip_component_parameters {component_xml} {
     if {![file exists $component_xml]} {
         puts "WARNING: IP component.xml not found: $component_xml"
         return
@@ -878,7 +904,7 @@ proc ensure_alioth_perip_component_parameters {component_xml} {
     set model_anchor "    </spirit:modelParameters>\n  </spirit:model>\n"
     set user_anchor "  </spirit:parameters>\n  <spirit:vendorExtensions>\n"
 
-    foreach spec [alioth_perip_parameter_specs] {
+    foreach spec [alkaid_perip_parameter_specs] {
         lassign $spec name model_display user_display description default_value order
 
         if {[string first "MODELPARAM_VALUE.$name" $content] < 0} {
@@ -896,29 +922,29 @@ proc ensure_alioth_perip_component_parameters {component_xml} {
         }
     }
 
-    foreach name [alioth_perip_gpio0_dependent_params] {
-        set model_dependency "(([alioth_xml_param_dep $name] = 1) and ([alioth_xml_param_dep ENABLE_PERIP_GPIO0] = 1))"
-        set content [alioth_xml_set_value_dependency_by_id \
+    foreach name [alkaid_perip_gpio0_dependent_params] {
+        set model_dependency "(([alkaid_xml_param_dep $name] = 1) and ([alkaid_xml_param_dep ENABLE_PERIP_GPIO0] = 1))"
+        set content [alkaid_xml_set_value_dependency_by_id \
             $content "MODELPARAM_VALUE.$name" $model_dependency changed]
 
-        set param_dependency "([alioth_xml_param_dep ENABLE_PERIP_GPIO0] = 1)"
-        set content [alioth_xml_set_named_block_enablement \
+        set param_dependency "([alkaid_xml_param_dep ENABLE_PERIP_GPIO0] = 1)"
+        set content [alkaid_xml_set_named_block_enablement \
             $content parameter $name parameterInfo PARAM_ENABLEMENT $param_dependency true changed]
     }
 
-    foreach spec [alioth_perip_port_enablement_specs] {
+    foreach spec [alkaid_perip_port_enablement_specs] {
         lassign $spec port feature
-        set dependency "([alioth_xml_modelparam_dep $feature] = 1)"
-        set default_enabled [alioth_perip_enablement_default $feature]
-        set content [alioth_xml_set_named_block_enablement \
+        set dependency "([alkaid_xml_modelparam_dep $feature] = 1)"
+        set default_enabled [alkaid_perip_enablement_default $feature]
+        set content [alkaid_xml_set_named_block_enablement \
             $content port $port portInfo PORT_ENABLEMENT $dependency $default_enabled changed]
     }
 
-    foreach spec [alioth_perip_bus_enablement_specs] {
+    foreach spec [alkaid_perip_bus_enablement_specs] {
         lassign $spec bus_if feature
-        set dependency "([alioth_xml_modelparam_dep $feature] = 1)"
-        set default_enabled [alioth_perip_enablement_default $feature]
-        set content [alioth_xml_set_named_block_enablement \
+        set dependency "([alkaid_xml_modelparam_dep $feature] = 1)"
+        set default_enabled [alkaid_perip_enablement_default $feature]
+        set content [alkaid_xml_set_named_block_enablement \
             $content busInterface $bus_if busInterfaceInfo BUSIF_ENABLEMENT $dependency $default_enabled changed]
     }
 
@@ -944,7 +970,7 @@ proc ensure_alioth_perip_component_parameters {component_xml} {
     }
 }
 
-proc ensure_alioth_mem_init_component_parameters {component_xml} {
+proc ensure_alkaid_mem_init_component_parameters {component_xml} {
     if {![file exists $component_xml]} {
         puts "WARNING: IP component.xml not found: $component_xml"
         return
@@ -959,7 +985,7 @@ proc ensure_alioth_mem_init_component_parameters {component_xml} {
     set model_anchor "    </spirit:modelParameters>\n  </spirit:model>\n"
     set user_anchor "  </spirit:parameters>\n  <spirit:vendorExtensions>\n"
 
-    foreach spec [alioth_mem_init_parameter_specs] {
+    foreach spec [alkaid_mem_init_parameter_specs] {
         lassign $spec name model_display user_display description default_value order is_bool
 
         if {[string first "MODELPARAM_VALUE.$name" $content] < 0} {
@@ -986,11 +1012,11 @@ proc ensure_alioth_mem_init_component_parameters {component_xml} {
         }
     }
 
-    foreach spec [alioth_mem_init_parameter_specs] {
+    foreach spec [alkaid_mem_init_parameter_specs] {
         lassign $spec name model_display user_display description default_value order is_bool
-        set param_dependency [alioth_mem_init_param_enable_dependency $name]
+        set param_dependency [alkaid_mem_init_param_enable_dependency $name]
         if {$param_dependency ne ""} {
-            set content [alioth_xml_set_named_block_enablement \
+            set content [alkaid_xml_set_named_block_enablement \
                 $content parameter $name parameterInfo PARAM_ENABLEMENT $param_dependency false changed]
         }
     }
@@ -1017,7 +1043,7 @@ proc ensure_alioth_mem_init_component_parameters {component_xml} {
     }
 }
 
-proc ensure_alioth_mem_init_xgui_parameters {xgui_tcl} {
+proc ensure_alkaid_mem_init_xgui_parameters {xgui_tcl} {
     if {![file exists $xgui_tcl]} {
         puts "WARNING: IP XGUI Tcl not found: $xgui_tcl"
         return
@@ -1032,7 +1058,7 @@ proc ensure_alioth_mem_init_xgui_parameters {xgui_tcl} {
     if {[string first "proc update_PARAM_VALUE.INIT_ITCM" $content] < 0} {
         set anchor "proc update_PARAM_VALUE.LSU_HOT_CACHE_DEPTH { PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {}\nproc validate_PARAM_VALUE.LSU_HOT_CACHE_DEPTH { PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {\n  return true\n}\n"
         set insert_text ""
-        foreach spec [alioth_mem_init_parameter_specs] {
+        foreach spec [alkaid_mem_init_parameter_specs] {
             lassign $spec name model_display user_display description default_value order is_bool
             append insert_text "\nproc update_PARAM_VALUE.$name { PARAM_VALUE.$name } {}\nproc validate_PARAM_VALUE.$name { PARAM_VALUE.$name } {\n  return true\n}\n"
         }
@@ -1043,7 +1069,7 @@ proc ensure_alioth_mem_init_xgui_parameters {xgui_tcl} {
 
     set param_proc_anchor "proc update_MODELPARAM_VALUE.ENABLE_RV64"
     foreach name {ITCM_INIT_FILE DTCM_INIT_FILE} {
-        set update_proc [string trimright [alioth_mem_init_xgui_param_enable_proc $name]]
+        set update_proc [string trimright [alkaid_mem_init_xgui_param_enable_proc $name]]
         if {[string first "proc update_PARAM_ENABLEMENT.$name " $content] < 0} {
             set content [insert_text_before_anchor $content $param_proc_anchor \
                 "\n${update_proc}\n" "$name XGUI parameter enablement proc" $xgui_tcl]
@@ -1056,7 +1082,7 @@ proc ensure_alioth_mem_init_xgui_parameters {xgui_tcl} {
     if {[string first "proc update_MODELPARAM_VALUE.INIT_ITCM" $content] < 0} {
         set anchor "proc update_MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH { MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {\n  set_property value \[get_property value \${PARAM_VALUE.LSU_HOT_CACHE_DEPTH}\] \${MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH}\n}\n"
         set insert_text ""
-        foreach spec [alioth_mem_init_parameter_specs] {
+        foreach spec [alkaid_mem_init_parameter_specs] {
             lassign $spec name model_display user_display description default_value order is_bool
             append insert_text "\nproc update_MODELPARAM_VALUE.$name { MODELPARAM_VALUE.$name PARAM_VALUE.$name } {\n  set_property value \[get_property value \${PARAM_VALUE.$name}\] \${MODELPARAM_VALUE.$name}\n}\n"
         }
@@ -1073,8 +1099,8 @@ proc ensure_alioth_mem_init_xgui_parameters {xgui_tcl} {
     }
 }
 
-proc alioth_perip_xgui_bool_proc {} {
-    return {proc alioth_xgui_bool_to_enable {value} {
+proc alkaid_perip_xgui_bool_proc {} {
+    return {proc alkaid_xgui_bool_to_enable {value} {
   set lower [string tolower $value]
   if {$lower eq "1" || $lower eq "true" || $lower eq "yes" || $lower eq "on"} {
     return true
@@ -1084,16 +1110,16 @@ proc alioth_perip_xgui_bool_proc {} {
 }
 }
 
-proc alioth_perip_xgui_update_param_proc {name} {
+proc alkaid_perip_xgui_update_param_proc {name} {
     return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s } {}
 } $name $name]
 }
 
-proc alioth_perip_xgui_model_param_proc {name} {
-    if {$name in [alioth_perip_gpio0_dependent_params]} {
+proc alkaid_perip_xgui_model_param_proc {name} {
+    if {$name in [alkaid_perip_gpio0_dependent_params]} {
         return [format {proc update_MODELPARAM_VALUE.%s { MODELPARAM_VALUE.%s PARAM_VALUE.%s PARAM_VALUE.ENABLE_PERIP_GPIO0 } {
-  set local_enabled [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.%s}]]
-  set gpio0_enabled [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_PERIP_GPIO0}]]
+  set local_enabled [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.%s}]]
+  set gpio0_enabled [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_PERIP_GPIO0}]]
   set_property value [expr {$local_enabled && $gpio0_enabled ? 1 : 0}] ${MODELPARAM_VALUE.%s}
 }
 } $name $name $name $name $name]
@@ -1105,31 +1131,31 @@ proc alioth_perip_xgui_model_param_proc {name} {
 } $name $name $name $name $name]
 }
 
-proc alioth_perip_xgui_param_enable_proc {name} {
+proc alkaid_perip_xgui_param_enable_proc {name} {
     return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_PERIP_GPIO0 } {
-  set enabled [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_PERIP_GPIO0}]]
+  set enabled [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_PERIP_GPIO0}]]
   set_property enabled $enabled ${PARAM_ENABLEMENT.%s}
 }
 } $name $name $name]
 }
 
-proc alioth_perip_xgui_port_enable_proc {port feature} {
+proc alkaid_perip_xgui_port_enable_proc {port feature} {
     return [format {proc update_PORT_ENABLEMENT.%s { MODELPARAM_VALUE.%s PORT_ENABLEMENT.%s } {
-  set enabled [alioth_xgui_bool_to_enable [get_property value ${MODELPARAM_VALUE.%s}]]
+  set enabled [alkaid_xgui_bool_to_enable [get_property value ${MODELPARAM_VALUE.%s}]]
   set_property value $enabled ${PORT_ENABLEMENT.%s}
 }
 } $port $feature $port $feature $port]
 }
 
-proc alioth_perip_xgui_bus_enable_proc {bus_if feature} {
+proc alkaid_perip_xgui_bus_enable_proc {bus_if feature} {
     return [format {proc update_BUSIF_ENABLEMENT.%s { MODELPARAM_VALUE.%s BUSIF_ENABLEMENT.%s } {
-  set enabled [alioth_xgui_bool_to_enable [get_property value ${MODELPARAM_VALUE.%s}]]
+  set enabled [alkaid_xgui_bool_to_enable [get_property value ${MODELPARAM_VALUE.%s}]]
   set_property value $enabled ${BUSIF_ENABLEMENT.%s}
 }
 } $bus_if $feature $bus_if $feature $bus_if]
 }
 
-proc ensure_alioth_perip_xgui_parameters {xgui_tcl} {
+proc ensure_alkaid_perip_xgui_parameters {xgui_tcl} {
     if {![file exists $xgui_tcl]} {
         puts "WARNING: IP XGUI Tcl not found: $xgui_tcl"
         return
@@ -1141,16 +1167,16 @@ proc ensure_alioth_perip_xgui_parameters {xgui_tcl} {
 
     set changed 0
     set param_proc_anchor "proc update_MODELPARAM_VALUE.ENABLE_RV64"
-    set bool_proc [alioth_perip_xgui_bool_proc]
-    if {[string first "proc alioth_xgui_bool_to_enable" $content] < 0} {
+    set bool_proc [alkaid_perip_xgui_bool_proc]
+    if {[string first "proc alkaid_xgui_bool_to_enable" $content] < 0} {
         set content [insert_text_before_anchor $content $param_proc_anchor "\n$bool_proc\n" \
             "peripheral XGUI bool helper proc" $xgui_tcl]
         set changed 1
     } else {
-        set content [replace_tcl_proc $content "alioth_xgui_bool_to_enable" $bool_proc changed]
+        set content [replace_tcl_proc $content "alkaid_xgui_bool_to_enable" $bool_proc changed]
     }
 
-    foreach spec [alioth_perip_parameter_specs] {
+    foreach spec [alkaid_perip_parameter_specs] {
         lassign $spec name model_display user_display description default_value order
         if {[string first "proc update_PARAM_VALUE.$name " $content] < 0} {
             set insert_text "\nproc update_PARAM_VALUE.$name { PARAM_VALUE.$name } {}\nproc validate_PARAM_VALUE.$name { PARAM_VALUE.$name } {\n  return true\n}\n"
@@ -1165,15 +1191,15 @@ proc ensure_alioth_perip_xgui_parameters {xgui_tcl} {
             set changed 1
         }
 
-        set update_proc [alioth_perip_xgui_update_param_proc $name]
+        set update_proc [alkaid_perip_xgui_update_param_proc $name]
         set content [replace_tcl_proc $content "update_PARAM_VALUE.$name" $update_proc changed]
 
-        set update_proc [alioth_perip_xgui_model_param_proc $name]
+        set update_proc [alkaid_perip_xgui_model_param_proc $name]
         set content [replace_tcl_proc $content "update_MODELPARAM_VALUE.$name" $update_proc changed]
     }
 
-    foreach name [alioth_perip_gpio0_dependent_params] {
-        set update_proc [alioth_perip_xgui_param_enable_proc $name]
+    foreach name [alkaid_perip_gpio0_dependent_params] {
+        set update_proc [alkaid_perip_xgui_param_enable_proc $name]
         if {[string first "proc update_PARAM_ENABLEMENT.$name " $content] < 0} {
             set content [insert_text_before_anchor $content $param_proc_anchor "\n$update_proc" \
                 "$name XGUI parameter enablement proc" $xgui_tcl]
@@ -1183,9 +1209,9 @@ proc ensure_alioth_perip_xgui_parameters {xgui_tcl} {
         }
     }
 
-    foreach spec [alioth_perip_port_enablement_specs] {
+    foreach spec [alkaid_perip_port_enablement_specs] {
         lassign $spec port feature
-        set update_proc [alioth_perip_xgui_port_enable_proc $port $feature]
+        set update_proc [alkaid_perip_xgui_port_enable_proc $port $feature]
         if {[string first "proc update_PORT_ENABLEMENT.$port " $content] < 0} {
             set content [insert_text_before_anchor $content $param_proc_anchor "\n$update_proc" \
                 "$port XGUI port enablement proc" $xgui_tcl]
@@ -1195,9 +1221,9 @@ proc ensure_alioth_perip_xgui_parameters {xgui_tcl} {
         }
     }
 
-    foreach spec [alioth_perip_bus_enablement_specs] {
+    foreach spec [alkaid_perip_bus_enablement_specs] {
         lassign $spec bus_if feature
-        set update_proc [alioth_perip_xgui_bus_enable_proc $bus_if $feature]
+        set update_proc [alkaid_perip_xgui_bus_enable_proc $bus_if $feature]
         if {[string first "proc update_BUSIF_ENABLEMENT.$bus_if " $content] < 0} {
             set content [insert_text_before_anchor $content $param_proc_anchor "\n$update_proc" \
                 "$bus_if XGUI bus enablement proc" $xgui_tcl]
@@ -1215,7 +1241,7 @@ proc ensure_alioth_perip_xgui_parameters {xgui_tcl} {
     }
 }
 
-proc alioth_bpu_parameter_specs {} {
+proc alkaid_bpu_parameter_specs {} {
     return [list \
         [list ENABLE_BPU_ENHANCED "Enable Enhanced Branch Prediction" "启用增强版分支预测" \
             "Enable the PC-indexed BTB plus GShare predictor. The query PC is the instruction PC, so compressed instructions remain compatible." 0 0 1 26 1] \
@@ -1267,7 +1293,7 @@ proc alioth_bpu_parameter_specs {} {
             "Return-address stack depth for call/return prediction." 2 1 16 21 0]]
 }
 
-proc alioth_collapse_repeated_text {content text} {
+proc alkaid_collapse_repeated_text {content text} {
     set doubled "$text $text"
     while {[string first $doubled $content] >= 0} {
         set content [string map [list $doubled $text] $content]
@@ -1275,27 +1301,27 @@ proc alioth_collapse_repeated_text {content text} {
     return $content
 }
 
-proc alioth_bpu_parameter_visibility {name} {
-    if {$name in [alioth_bpu_tage_param_names]} {
+proc alkaid_bpu_parameter_visibility {name} {
+    if {$name in [alkaid_bpu_tage_param_names]} {
         return "tage"
     }
-    if {$name in [alioth_bpu_enhanced_param_names]} {
+    if {$name in [alkaid_bpu_enhanced_param_names]} {
         return "enhanced"
     }
-    if {$name in [alioth_bpu_loop_param_names]} {
+    if {$name in [alkaid_bpu_loop_param_names]} {
         return "loop"
     }
-    if {$name in [alioth_bpu_corr_param_names]} {
+    if {$name in [alkaid_bpu_corr_param_names]} {
         return "corr"
     }
-    if {$name in [alioth_bpu_base_param_names]} {
+    if {$name in [alkaid_bpu_base_param_names]} {
         return "base"
     }
 
     return "common"
 }
 
-proc alioth_bpu_base_param_names {} {
+proc alkaid_bpu_base_param_names {} {
     return [list \
         BPU_BHT_ENTRIES \
         ENABLE_BPU_CORR_PRED \
@@ -1303,21 +1329,21 @@ proc alioth_bpu_base_param_names {} {
         BPU_RAS_DEPTH]
 }
 
-proc alioth_bpu_loop_param_names {} {
+proc alkaid_bpu_loop_param_names {} {
     return [list \
         BPU_LOOP_ENTRIES \
         BPU_LOOP_TAG_WIDTH \
         BPU_LOOP_COUNT_WIDTH]
 }
 
-proc alioth_bpu_corr_param_names {} {
+proc alkaid_bpu_corr_param_names {} {
     return [list \
         BPU_CORR_HISTORY_ENTRIES \
         BPU_CORR_HISTORY_BITS \
         BPU_CORR_PHT_ENTRIES]
 }
 
-proc alioth_bpu_enhanced_param_names {} {
+proc alkaid_bpu_enhanced_param_names {} {
     return [list \
         ENABLE_BPU_TAGE \
         BPU_BTB_SETS \
@@ -1326,7 +1352,7 @@ proc alioth_bpu_enhanced_param_names {} {
         BPU_ENH_RAS_DEPTH]
 }
 
-proc alioth_bpu_tage_param_names {} {
+proc alkaid_bpu_tage_param_names {} {
     return [list \
         BPU_TAGE_TABLES \
         BPU_TAGE_ENTRIES \
@@ -1337,28 +1363,28 @@ proc alioth_bpu_tage_param_names {} {
         BPU_TAGE_HIST3]
 }
 
-proc alioth_bpu_param_enable_dependency {name} {
-    if {$name in [alioth_bpu_loop_param_names]} {
-        return "([alioth_xml_param_dep ENABLE_BPU_LOOP_PRED] = 1)"
+proc alkaid_bpu_param_enable_dependency {name} {
+    if {$name in [alkaid_bpu_loop_param_names]} {
+        return "([alkaid_xml_param_dep ENABLE_BPU_LOOP_PRED] = 1)"
     }
-    if {$name in [alioth_bpu_corr_param_names]} {
-        return "(([alioth_xml_param_dep ENABLE_BPU_ENHANCED] = 0) and ([alioth_xml_param_dep ENABLE_BPU_CORR_PRED] = 1))"
+    if {$name in [alkaid_bpu_corr_param_names]} {
+        return "(([alkaid_xml_param_dep ENABLE_BPU_ENHANCED] = 0) and ([alkaid_xml_param_dep ENABLE_BPU_CORR_PRED] = 1))"
     }
-    if {$name in [alioth_bpu_base_param_names]} {
-        return "([alioth_xml_param_dep ENABLE_BPU_ENHANCED] = 0)"
+    if {$name in [alkaid_bpu_base_param_names]} {
+        return "([alkaid_xml_param_dep ENABLE_BPU_ENHANCED] = 0)"
     }
-    if {$name in [alioth_bpu_tage_param_names]} {
-        return "(([alioth_xml_param_dep ENABLE_BPU_ENHANCED] = 1) and ([alioth_xml_param_dep ENABLE_BPU_TAGE] = 1))"
+    if {$name in [alkaid_bpu_tage_param_names]} {
+        return "(([alkaid_xml_param_dep ENABLE_BPU_ENHANCED] = 1) and ([alkaid_xml_param_dep ENABLE_BPU_TAGE] = 1))"
     }
-    if {$name in [alioth_bpu_enhanced_param_names]} {
-        return "([alioth_xml_param_dep ENABLE_BPU_ENHANCED] = 1)"
+    if {$name in [alkaid_bpu_enhanced_param_names]} {
+        return "([alkaid_xml_param_dep ENABLE_BPU_ENHANCED] = 1)"
     }
 
     return ""
 }
 
-proc alioth_bpu_param_enablement_default {name} {
-    set visibility [alioth_bpu_parameter_visibility $name]
+proc alkaid_bpu_param_enablement_default {name} {
+    set visibility [alkaid_bpu_parameter_visibility $name]
     if {$visibility in {enhanced tage}} {
         return false
     }
@@ -1366,44 +1392,44 @@ proc alioth_bpu_param_enablement_default {name} {
     return true
 }
 
-proc alioth_bpu_xgui_update_param_proc {name} {
-    if {$name in [alioth_bpu_loop_param_names]} {
+proc alkaid_bpu_xgui_update_param_proc {name} {
+    if {$name in [alkaid_bpu_loop_param_names]} {
         return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s PARAM_VALUE.ENABLE_BPU_LOOP_PRED } {
-  set loop_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_LOOP_PRED}]]
+  set loop_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_LOOP_PRED}]]
   set_property enabled $loop_on ${PARAM_VALUE.%s}
 }
 } $name $name $name]
     }
 
-    if {$name in [alioth_bpu_corr_param_names]} {
+    if {$name in [alkaid_bpu_corr_param_names]} {
         return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s PARAM_VALUE.ENABLE_BPU_ENHANCED PARAM_VALUE.ENABLE_BPU_CORR_PRED } {
-  set enhanced_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
-  set corr_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_CORR_PRED}]]
+  set enhanced_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
+  set corr_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_CORR_PRED}]]
   set_property enabled [expr {!$enhanced_on && $corr_on}] ${PARAM_VALUE.%s}
 }
 } $name $name $name]
     }
 
-    if {$name in [alioth_bpu_base_param_names]} {
+    if {$name in [alkaid_bpu_base_param_names]} {
         return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s PARAM_VALUE.ENABLE_BPU_ENHANCED } {
-  set enhanced_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
+  set enhanced_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
   set_property enabled [expr {!$enhanced_on}] ${PARAM_VALUE.%s}
 }
 } $name $name $name]
     }
 
-    if {$name in [alioth_bpu_tage_param_names]} {
+    if {$name in [alkaid_bpu_tage_param_names]} {
         return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s PARAM_VALUE.ENABLE_BPU_ENHANCED PARAM_VALUE.ENABLE_BPU_TAGE } {
-  set enhanced_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
-  set tage_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_TAGE}]]
+  set enhanced_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
+  set tage_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_TAGE}]]
   set_property enabled [expr {$enhanced_on && $tage_on}] ${PARAM_VALUE.%s}
 }
 } $name $name $name]
     }
 
-    if {$name in [alioth_bpu_enhanced_param_names]} {
+    if {$name in [alkaid_bpu_enhanced_param_names]} {
         return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s PARAM_VALUE.ENABLE_BPU_ENHANCED } {
-  set enhanced_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
+  set enhanced_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
   set_property enabled $enhanced_on ${PARAM_VALUE.%s}
 }
 } $name $name $name]
@@ -1413,44 +1439,44 @@ proc alioth_bpu_xgui_update_param_proc {name} {
 } $name $name]
 }
 
-proc alioth_bpu_xgui_param_enable_proc {name} {
-    if {$name in [alioth_bpu_loop_param_names]} {
+proc alkaid_bpu_xgui_param_enable_proc {name} {
+    if {$name in [alkaid_bpu_loop_param_names]} {
         return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_BPU_LOOP_PRED } {
-  set loop_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_LOOP_PRED}]]
+  set loop_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_LOOP_PRED}]]
   set_property enabled $loop_on ${PARAM_ENABLEMENT.%s}
 }
 } $name $name $name]
     }
 
-    if {$name in [alioth_bpu_corr_param_names]} {
+    if {$name in [alkaid_bpu_corr_param_names]} {
         return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_BPU_ENHANCED PARAM_VALUE.ENABLE_BPU_CORR_PRED } {
-  set enhanced_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
-  set corr_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_CORR_PRED}]]
+  set enhanced_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
+  set corr_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_CORR_PRED}]]
   set_property enabled [expr {!$enhanced_on && $corr_on}] ${PARAM_ENABLEMENT.%s}
 }
 } $name $name $name]
     }
 
-    if {$name in [alioth_bpu_base_param_names]} {
+    if {$name in [alkaid_bpu_base_param_names]} {
         return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_BPU_ENHANCED } {
-  set enhanced_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
+  set enhanced_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
   set_property enabled [expr {!$enhanced_on}] ${PARAM_ENABLEMENT.%s}
 }
 } $name $name $name]
     }
 
-    if {$name in [alioth_bpu_tage_param_names]} {
+    if {$name in [alkaid_bpu_tage_param_names]} {
         return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_BPU_ENHANCED PARAM_VALUE.ENABLE_BPU_TAGE } {
-  set enhanced_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
-  set tage_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_TAGE}]]
+  set enhanced_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
+  set tage_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_TAGE}]]
   set_property enabled [expr {$enhanced_on && $tage_on}] ${PARAM_ENABLEMENT.%s}
 }
 } $name $name $name]
     }
 
-    if {$name in [alioth_bpu_enhanced_param_names]} {
+    if {$name in [alkaid_bpu_enhanced_param_names]} {
         return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_BPU_ENHANCED } {
-  set enhanced_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
+  set enhanced_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
   set_property enabled $enhanced_on ${PARAM_ENABLEMENT.%s}
 }
 } $name $name $name]
@@ -1459,30 +1485,30 @@ proc alioth_bpu_xgui_param_enable_proc {name} {
     return ""
 }
 
-proc alioth_bpu_xgui_helper_proc_specs {} {
+proc alkaid_bpu_xgui_helper_proc_specs {} {
     return [list \
-        [list alioth_set_bpu_guiparam_visible {proc alioth_set_bpu_guiparam_visible {IPINST name visible} {
+        [list alkaid_set_bpu_guiparam_visible {proc alkaid_set_bpu_guiparam_visible {IPINST name visible} {
 }}] \
-        [list alioth_set_bpu_group_visible {proc alioth_set_bpu_group_visible {IPINST name visible} {
+        [list alkaid_set_bpu_group_visible {proc alkaid_set_bpu_group_visible {IPINST name visible} {
 }}] \
-        [list alioth_update_bpu_enhanced_gui_visibility {proc alioth_update_bpu_enhanced_gui_visibility {IPINST enhanced_param} {
+        [list alkaid_update_bpu_enhanced_gui_visibility {proc alkaid_update_bpu_enhanced_gui_visibility {IPINST enhanced_param} {
 }}] \
-        [list alioth_update_bpu_tage_gui_visibility {proc alioth_update_bpu_tage_gui_visibility {IPINST enhanced_param tage_param} {
+        [list alkaid_update_bpu_tage_gui_visibility {proc alkaid_update_bpu_tage_gui_visibility {IPINST enhanced_param tage_param} {
 }}] \
-        [list alioth_update_bpu_gui_visibility {proc alioth_update_bpu_gui_visibility {IPINST enhanced_param tage_param} {
+        [list alkaid_update_bpu_gui_visibility {proc alkaid_update_bpu_gui_visibility {IPINST enhanced_param tage_param} {
 }}]]
 }
 
-proc alioth_bpu_xgui_helper_procs {} {
+proc alkaid_bpu_xgui_helper_procs {} {
     set chunks [list]
-    foreach spec [alioth_bpu_xgui_helper_proc_specs] {
+    foreach spec [alkaid_bpu_xgui_helper_proc_specs] {
         lappend chunks [lindex $spec 1]
     }
     return [join $chunks "\n\n"]
 }
 
-proc alioth_bpu_xgui_update_gui_proc {name} {
-    set visibility [alioth_bpu_parameter_visibility $name]
+proc alkaid_bpu_xgui_update_gui_proc {name} {
+    set visibility [alkaid_bpu_parameter_visibility $name]
     if {$name in {ENABLE_BPU_ENHANCED ENABLE_BPU_TAGE} ||
         $visibility in {base enhanced loop corr tage}} {
         return [format {proc update_gui_for_PARAM_VALUE.%s { IPINST PARAM_VALUE.%s } {}
@@ -1492,7 +1518,7 @@ proc alioth_bpu_xgui_update_gui_proc {name} {
     return ""
 }
 
-proc ensure_alioth_bpu_component_parameters {component_xml} {
+proc ensure_alkaid_bpu_component_parameters {component_xml} {
     if {![file exists $component_xml]} {
         puts "WARNING: IP component.xml not found: $component_xml"
         return
@@ -1662,14 +1688,14 @@ proc ensure_alioth_bpu_component_parameters {component_xml} {
             "RTL rounds non-power-of-two values up to the next power of two." \
             "Ignored when BPU_TAGE_TABLES is 2." \
             "Ignored when BPU_TAGE_TABLES is below 4."] {
-        set collapsed_content [alioth_collapse_repeated_text $collapsed_content $repeated_text]
+        set collapsed_content [alkaid_collapse_repeated_text $collapsed_content $repeated_text]
     }
     if {$collapsed_content ne $content} {
         set content $collapsed_content
         set changed 1
     }
 
-    foreach spec [alioth_bpu_parameter_specs] {
+    foreach spec [alkaid_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
 
         if {[string first "MODELPARAM_VALUE.$name" $content] < 0} {
@@ -1692,12 +1718,12 @@ proc ensure_alioth_bpu_component_parameters {component_xml} {
         }
     }
 
-    foreach spec [alioth_bpu_parameter_specs] {
+    foreach spec [alkaid_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
-        set param_dependency [alioth_bpu_param_enable_dependency $name]
+        set param_dependency [alkaid_bpu_param_enable_dependency $name]
         if {$param_dependency ne ""} {
-            set default_enabled [alioth_bpu_param_enablement_default $name]
-            set content [alioth_xml_set_named_block_enablement \
+            set default_enabled [alkaid_bpu_param_enablement_default $name]
+            set content [alkaid_xml_set_named_block_enablement \
                 $content parameter $name parameterInfo PARAM_ENABLEMENT $param_dependency $default_enabled changed]
         }
     }
@@ -1724,7 +1750,7 @@ proc ensure_alioth_bpu_component_parameters {component_xml} {
     }
 }
 
-proc ensure_alioth_bpu_xgui_parameters {xgui_tcl} {
+proc ensure_alkaid_bpu_xgui_parameters {xgui_tcl} {
     if {![file exists $xgui_tcl]} {
         puts "WARNING: IP XGUI Tcl not found: $xgui_tcl"
         return
@@ -1737,7 +1763,7 @@ proc ensure_alioth_bpu_xgui_parameters {xgui_tcl} {
     set changed 0
     set gui_proc_anchor "proc update_MODELPARAM_VALUE.ENABLE_RV64"
 
-    foreach helper_spec [alioth_bpu_xgui_helper_proc_specs] {
+    foreach helper_spec [alkaid_bpu_xgui_helper_proc_specs] {
         lassign $helper_spec helper_name helper_proc
         set helper_proc [string trimright $helper_proc]
         if {[string first "proc $helper_name " $content] < 0} {
@@ -1752,7 +1778,7 @@ proc ensure_alioth_bpu_xgui_parameters {xgui_tcl} {
     if {[string first "ipgui::add_param \$IPINST -name \"BPU_BHT_ENTRIES\"" $content] < 0} {
         set anchor "  set LSU_HOT_CACHE_DEPTH \[ipgui::add_param \$IPINST -name \"LSU_HOT_CACHE_DEPTH\" -parent \${feature_page}\]\n  set_property tooltip {Direct-mapped LSU hot-cache entry count. RTL caps values above 64.} \${LSU_HOT_CACHE_DEPTH}\n"
         set insert_text "\n  set bpu_page \[ipgui::add_page \$IPINST -name \"Branch Prediction\"\]\n"
-        foreach spec [alioth_bpu_parameter_specs] {
+        foreach spec [alkaid_bpu_parameter_specs] {
             lassign $spec name model_display user_display description default_value minimum maximum order is_bool
             set widget [expr {$is_bool ? " -widget comboBox" : ""}]
             append insert_text "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${bpu_page}$widget\]\n"
@@ -1766,9 +1792,9 @@ proc ensure_alioth_bpu_xgui_parameters {xgui_tcl} {
     if {[string first "proc update_PARAM_VALUE.BPU_BHT_ENTRIES" $content] < 0} {
         set anchor "proc update_PARAM_VALUE.LSU_HOT_CACHE_DEPTH { PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {}\nproc validate_PARAM_VALUE.LSU_HOT_CACHE_DEPTH { PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {\n  return true\n}\n"
         set insert_text ""
-        foreach spec [alioth_bpu_parameter_specs] {
+        foreach spec [alkaid_bpu_parameter_specs] {
             lassign $spec name model_display user_display description default_value minimum maximum order is_bool
-            set update_proc [string trimright [alioth_bpu_xgui_update_param_proc $name]]
+            set update_proc [string trimright [alkaid_bpu_xgui_update_param_proc $name]]
             append insert_text "\n${update_proc}\nproc validate_PARAM_VALUE.$name { PARAM_VALUE.$name } {\n  return true\n}\n"
         }
         set content [insert_text_after_anchor $content $anchor $insert_text \
@@ -1777,10 +1803,10 @@ proc ensure_alioth_bpu_xgui_parameters {xgui_tcl} {
     }
 
     set param_proc_anchor "proc update_MODELPARAM_VALUE.ENABLE_RV64"
-    foreach spec [alioth_bpu_parameter_specs] {
+    foreach spec [alkaid_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
         if {[string first "proc update_PARAM_VALUE.$name " $content] < 0} {
-            set update_proc [string trimright [alioth_bpu_xgui_update_param_proc $name]]
+            set update_proc [string trimright [alkaid_bpu_xgui_update_param_proc $name]]
             set insert_text "\n${update_proc}\nproc validate_PARAM_VALUE.$name { PARAM_VALUE.$name } {\n  return true\n}\n"
             set content [insert_text_before_anchor $content $param_proc_anchor $insert_text \
                 "$name XGUI parameter procs" $xgui_tcl]
@@ -1788,15 +1814,15 @@ proc ensure_alioth_bpu_xgui_parameters {xgui_tcl} {
         }
     }
 
-    foreach spec [alioth_bpu_parameter_specs] {
+    foreach spec [alkaid_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
-        set update_proc [string trimright [alioth_bpu_xgui_update_param_proc $name]]
+        set update_proc [string trimright [alkaid_bpu_xgui_update_param_proc $name]]
         set content [replace_tcl_proc $content "update_PARAM_VALUE.$name" $update_proc changed]
     }
 
-    foreach spec [alioth_bpu_parameter_specs] {
+    foreach spec [alkaid_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
-        set gui_proc [string trimright [alioth_bpu_xgui_update_gui_proc $name]]
+        set gui_proc [string trimright [alkaid_bpu_xgui_update_gui_proc $name]]
         if {$gui_proc eq ""} {
             continue
         }
@@ -1809,9 +1835,9 @@ proc ensure_alioth_bpu_xgui_parameters {xgui_tcl} {
         }
     }
 
-    foreach spec [alioth_bpu_parameter_specs] {
+    foreach spec [alkaid_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
-        set update_proc [string trimright [alioth_bpu_xgui_param_enable_proc $name]]
+        set update_proc [string trimright [alkaid_bpu_xgui_param_enable_proc $name]]
         if {$update_proc eq ""} {
             continue
         }
@@ -1827,7 +1853,7 @@ proc ensure_alioth_bpu_xgui_parameters {xgui_tcl} {
     if {[string first "proc update_MODELPARAM_VALUE.BPU_BHT_ENTRIES" $content] < 0} {
         set anchor "proc update_MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH { MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {\n  set_property value \[get_property value \${PARAM_VALUE.LSU_HOT_CACHE_DEPTH}\] \${MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH}\n}\n"
         set insert_text ""
-        foreach spec [alioth_bpu_parameter_specs] {
+        foreach spec [alkaid_bpu_parameter_specs] {
             lassign $spec name model_display user_display description default_value minimum maximum order is_bool
             append insert_text "\nproc update_MODELPARAM_VALUE.$name { MODELPARAM_VALUE.$name PARAM_VALUE.$name } {\n  set_property value \[get_property value \${PARAM_VALUE.$name}\] \${MODELPARAM_VALUE.$name}\n}\n"
         }
@@ -1836,7 +1862,7 @@ proc ensure_alioth_bpu_xgui_parameters {xgui_tcl} {
         set changed 1
     }
 
-    foreach spec [alioth_bpu_parameter_specs] {
+    foreach spec [alkaid_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
         if {[string first "proc update_MODELPARAM_VALUE.$name " $content] < 0} {
             set insert_text "\nproc update_MODELPARAM_VALUE.$name { MODELPARAM_VALUE.$name PARAM_VALUE.$name } {\n  set_property value \[get_property value \${PARAM_VALUE.$name}\] \${MODELPARAM_VALUE.$name}\n}\n"
@@ -1854,7 +1880,7 @@ proc ensure_alioth_bpu_xgui_parameters {xgui_tcl} {
     }
 }
 
-proc alioth_xgui_init_gui_block {} {
+proc alkaid_xgui_init_gui_block {} {
     set lbrace [format %c 123]
     set rbrace [format %c 125]
     set lines [list]
@@ -1901,7 +1927,7 @@ proc alioth_xgui_init_gui_block {} {
     lappend lines {  set_property enabled false ${LSU_HOT_CACHE_DEPTH}}
     lappend lines {}
 
-    foreach spec [alioth_mem_init_parameter_specs] {
+    foreach spec [alkaid_mem_init_parameter_specs] {
         lassign $spec name model_display user_display description default_value order is_bool
         set widget [expr {$is_bool ? " -widget comboBox" : ""}]
         lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${mem_init_group}$widget\]"
@@ -1918,7 +1944,7 @@ proc alioth_xgui_init_gui_block {} {
     lappend lines {  set perip_mux_group [ipgui::add_group $IPINST -name Muxed_Peripherals -parent ${perip_columns} -display_name {GPIO0-Muxed Devices} -layout vertical]}
     lappend lines {}
 
-    foreach spec [alioth_perip_parameter_specs] {
+    foreach spec [alkaid_perip_parameter_specs] {
         lassign $spec name model_display user_display description default_value order
         if {$name in {ENABLE_PERIP_TIMER ENABLE_PERIP_SPI ENABLE_PERIP_I2C0 ENABLE_PERIP_I2C1 ENABLE_PERIP_UART1}} {
             set parent "perip_mux_group"
@@ -1936,7 +1962,7 @@ proc alioth_xgui_init_gui_block {} {
     lappend lines {  set enhanced_bpu_group [ipgui::add_group $IPINST -name Enhanced_BPU -parent ${bpu_columns} -display_name {Enhanced Predictor} -layout vertical]}
     lappend lines {}
 
-    foreach spec [alioth_bpu_parameter_specs] {
+    foreach spec [alkaid_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
         if {$name ne "BPU_BHT_ENTRIES"} {
             continue
@@ -1947,7 +1973,7 @@ proc alioth_xgui_init_gui_block {} {
         lappend lines {}
     }
 
-    foreach spec [alioth_bpu_parameter_specs] {
+    foreach spec [alkaid_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
         if {$name ne "ENABLE_BPU_LOOP_PRED"} {
             continue
@@ -1961,9 +1987,9 @@ proc alioth_xgui_init_gui_block {} {
     lappend lines {  set loop_bpu_param_group [ipgui::add_group $IPINST -name Loop_BPU_Parameters -parent ${base_bpu_group} -display_name {Loop Counter Parameters} -layout vertical]}
     lappend lines {}
 
-    foreach spec [alioth_bpu_parameter_specs] {
+    foreach spec [alkaid_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
-        if {$name ni [alioth_bpu_loop_param_names]} {
+        if {$name ni [alkaid_bpu_loop_param_names]} {
             continue
         }
         set widget [expr {$is_bool ? " -widget comboBox" : ""}]
@@ -1972,7 +1998,7 @@ proc alioth_xgui_init_gui_block {} {
         lappend lines {}
     }
 
-    foreach spec [alioth_bpu_parameter_specs] {
+    foreach spec [alkaid_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
         if {$name ne "ENABLE_BPU_CORR_PRED"} {
             continue
@@ -1986,9 +2012,9 @@ proc alioth_xgui_init_gui_block {} {
     lappend lines {  set corr_bpu_param_group [ipgui::add_group $IPINST -name Base_Correlation_Parameters -parent ${base_bpu_group} -display_name {Two-Level History Parameters} -layout vertical]}
     lappend lines {}
 
-    foreach spec [alioth_bpu_parameter_specs] {
+    foreach spec [alkaid_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
-        if {$name ni [alioth_bpu_corr_param_names]} {
+        if {$name ni [alkaid_bpu_corr_param_names]} {
             continue
         }
         set widget [expr {$is_bool ? " -widget comboBox" : ""}]
@@ -1997,7 +2023,7 @@ proc alioth_xgui_init_gui_block {} {
         lappend lines {}
     }
 
-    foreach spec [alioth_bpu_parameter_specs] {
+    foreach spec [alkaid_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
         if {$name ni {BPU_JALR_ENTRIES BPU_RAS_DEPTH}} {
             continue
@@ -2008,7 +2034,7 @@ proc alioth_xgui_init_gui_block {} {
         lappend lines {}
     }
 
-    foreach spec [alioth_bpu_parameter_specs] {
+    foreach spec [alkaid_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
         if {$name ne "ENABLE_BPU_ENHANCED"} {
             continue
@@ -2023,9 +2049,9 @@ proc alioth_xgui_init_gui_block {} {
     lappend lines {  set tage_bpu_group [ipgui::add_group $IPINST -name TAGE_BPU -parent ${enhanced_bpu_group} -display_name {TAGE Predictor} -layout vertical]}
     lappend lines {}
 
-    foreach spec [alioth_bpu_parameter_specs] {
+    foreach spec [alkaid_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
-        set visibility [alioth_bpu_parameter_visibility $name]
+        set visibility [alkaid_bpu_parameter_visibility $name]
         if {$visibility ne "enhanced" || $name eq "ENABLE_BPU_TAGE"} {
             continue
         }
@@ -2036,7 +2062,7 @@ proc alioth_xgui_init_gui_block {} {
         lappend lines {}
     }
 
-    foreach spec [alioth_bpu_parameter_specs] {
+    foreach spec [alkaid_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
         if {$name ne "ENABLE_BPU_TAGE"} {
             continue
@@ -2051,9 +2077,9 @@ proc alioth_xgui_init_gui_block {} {
     lappend lines {  set tage_bpu_param_group [ipgui::add_group $IPINST -name TAGE_BPU_Parameters -parent ${tage_bpu_group} -display_name {TAGE Parameters} -layout vertical]}
     lappend lines {}
 
-    foreach spec [alioth_bpu_parameter_specs] {
+    foreach spec [alkaid_bpu_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
-        if {$name ni [alioth_bpu_tage_param_names]} {
+        if {$name ni [alkaid_bpu_tage_param_names]} {
             continue
         }
         set widget [expr {$is_bool ? " -widget comboBox" : ""}]
@@ -2067,7 +2093,7 @@ proc alioth_xgui_init_gui_block {} {
     return "[join $lines "\n"]\n"
 }
 
-proc ensure_alioth_xgui_layout {xgui_tcl} {
+proc ensure_alkaid_xgui_layout {xgui_tcl} {
     if {![file exists $xgui_tcl]} {
         puts "WARNING: IP XGUI Tcl not found: $xgui_tcl"
         return
@@ -2095,13 +2121,13 @@ proc ensure_alioth_xgui_layout {xgui_tcl} {
 
     set prefix [string range $content 0 [expr {$start - 1}]]
     set suffix [string range $content [expr {$anchor_index + 1}] end]
-    set new_content "${prefix}[alioth_xgui_init_gui_block]${suffix}"
+    set new_content "${prefix}[alkaid_xgui_init_gui_block]${suffix}"
 
     if {$new_content ne $content} {
         set fp [open $xgui_tcl w]
         puts -nonewline $fp $new_content
         close $fp
-        puts "Updated alioth_soc XGUI parameter layout in $xgui_tcl"
+        puts "Updated Alkaid SoC XGUI parameter layout in $xgui_tcl"
     }
 }
 
@@ -2178,21 +2204,27 @@ proc ensure_generated_ip_source_file {ip_xml source_leaf anchor_leaf} {
 
 proc ensure_generated_ip_source_files {project_path source_leaf anchor_leaf} {
     set project_dir [file dirname $project_path]
-    set ip_xml_pattern [file join $project_dir rv_test.gen sources_1 bd alioth_soc_t1 ip \
-        "alioth_soc_t1_alioth_soc_0_0*" "alioth_soc_t1_alioth_soc_0_0.xml"]
+    set ip_xml_patterns [list \
+        [file join $project_dir rv_test.gen sources_1 bd alkaid_soc_t1 ip \
+            "alkaid_soc_t1_alkaid_soc_0_0*" "alkaid_soc_t1_alkaid_soc_0_0.xml"]]
 
-    foreach ip_xml [glob -nocomplain $ip_xml_pattern] {
-        ensure_generated_ip_source_file $ip_xml $source_leaf $anchor_leaf
+    foreach ip_xml_pattern $ip_xml_patterns {
+        foreach ip_xml [glob -nocomplain $ip_xml_pattern] {
+            ensure_generated_ip_source_file $ip_xml $source_leaf $anchor_leaf
+        }
     }
 }
 
 proc remove_generated_duplicate_perip_top_sources {project_path} {
     set project_dir [file dirname $project_path]
-    set ip_xml_pattern [file join $project_dir rv_test.gen sources_1 bd alioth_soc_t1 ip \
-        "alioth_soc_t1_alioth_soc_0_0*" "alioth_soc_t1_alioth_soc_0_0.xml"]
+    set ip_xml_patterns [list \
+        [file join $project_dir rv_test.gen sources_1 bd alkaid_soc_t1 ip \
+            "alkaid_soc_t1_alkaid_soc_0_0*" "alkaid_soc_t1_alkaid_soc_0_0.xml"]]
 
-    foreach ip_xml [glob -nocomplain $ip_xml_pattern] {
-        remove_duplicate_perip_top_sources $ip_xml
+    foreach ip_xml_pattern $ip_xml_patterns {
+        foreach ip_xml [glob -nocomplain $ip_xml_pattern] {
+            remove_duplicate_perip_top_sources $ip_xml
+        }
     }
 }
 
@@ -2200,8 +2232,8 @@ proc sync_current_ipshared {project_path ip_repo_src} {
     set copied_dirs 0
     set project_dir [file dirname $project_path]
     set bases [list \
-        [file join $project_dir rv_test.ip_user_files bd alioth_soc_t1 ipshared] \
-        [file join $project_dir rv_test.gen sources_1 bd alioth_soc_t1 ipshared]]
+        [file join $project_dir rv_test.ip_user_files bd alkaid_soc_t1 ipshared] \
+        [file join $project_dir rv_test.gen sources_1 bd alkaid_soc_t1 ipshared]]
 
     foreach base $bases {
         foreach hash_dir [glob -nocomplain -directory $base -types d *] {
@@ -2221,8 +2253,8 @@ proc sync_current_ipshared {project_path ip_repo_src} {
 
 proc mirror_ip_user_shared_to_generated {project_path} {
     set project_dir [file dirname $project_path]
-    set user_base [file join $project_dir rv_test.ip_user_files bd alioth_soc_t1 ipshared]
-    set gen_base [file join $project_dir rv_test.gen sources_1 bd alioth_soc_t1 ipshared]
+    set user_base [file join $project_dir rv_test.ip_user_files bd alkaid_soc_t1 ipshared]
+    set gen_base [file join $project_dir rv_test.gen sources_1 bd alkaid_soc_t1 ipshared]
     set mirrored_dirs 0
 
     foreach user_hash_dir [glob -nocomplain -directory $user_base -types d *] {
@@ -2369,31 +2401,45 @@ proc bd_config_value {cell feature default_value} {
     return $value
 }
 
-proc alioth_soc_bd_cell {} {
-    set cells [get_bd_cells -quiet -hier -filter {VLNV =~ "xilinx.com:user:alioth_soc:*"}]
-    if {[llength $cells] == 0} {
-        set cells [get_bd_cells -quiet alioth_soc_0]
+proc alkaid_soc_bd_cells {} {
+    set cells [list]
+    set searches [list \
+        [get_bd_cells -quiet -hier -filter {VLNV =~ "xilinx.com:user:alkaid_soc:*"}] \
+        [get_bd_cells -quiet alkaid_soc_0]]
+
+    foreach group $searches {
+        foreach cell $group {
+            if {$cell ne "" && [lsearch -exact $cells $cell] < 0} {
+                lappend cells $cell
+            }
+        }
     }
+
+    return $cells
+}
+
+proc alkaid_soc_bd_cell {} {
+    set cells [alkaid_soc_bd_cells]
     if {[llength $cells] == 0} {
         return ""
     }
     return [lindex $cells 0]
 }
 
-proc alioth_selected_synth_directive {} {
+proc alkaid_selected_synth_directive {} {
     set env_directive [env_or_default VIVADO_SYN_DIRECTIVE ""]
     if {$env_directive ne ""} {
         return $env_directive
     }
-    return [alioth_synth_strategy_default]
+    return [alkaid_synth_strategy_default]
 }
 
-proc configure_alioth_synth_runs {} {
-    set directive [alioth_selected_synth_directive]
-    set strategy [alioth_synth_run_strategy_from_directive $directive]
-    set control_set_threshold [alioth_synth_control_set_threshold_from_directive $directive]
+proc configure_alkaid_synth_runs {} {
+    set directive [alkaid_selected_synth_directive]
+    set strategy [alkaid_synth_run_strategy_from_directive $directive]
+    set control_set_threshold [alkaid_synth_control_set_threshold_from_directive $directive]
 
-    foreach run_name {synth_1 alioth_soc_t1_alioth_soc_0_0_synth_1} {
+    foreach run_name {synth_1 alkaid_soc_t1_alkaid_soc_0_0_synth_1} {
         set run_obj [get_runs -quiet $run_name]
         if {[llength $run_obj] == 0} {
             continue
@@ -2405,10 +2451,10 @@ proc configure_alioth_synth_runs {} {
     }
 }
 
-proc configure_alioth_feature_parameters {} {
-    set cell [alioth_soc_bd_cell]
+proc configure_alkaid_feature_parameters {} {
+    set cell [alkaid_soc_bd_cell]
     if {$cell eq ""} {
-        error "alioth_soc BD cell not found; cannot configure feature parameters"
+        error "Alkaid SoC BD cell not found; cannot configure feature parameters"
     }
 
     set xlen [verilog_define_value XLEN 32]
@@ -2497,24 +2543,24 @@ proc configure_alioth_feature_parameters {} {
             puts "Skip [get_property NAME $cell] CONFIG.$feature; INIT_DTCM is disabled"
             continue
         }
-        if {$feature in [alioth_bpu_base_param_names] && $enable_bpu_enhanced} {
+        if {$feature in [alkaid_bpu_base_param_names] && $enable_bpu_enhanced} {
             puts "Skip [get_property NAME $cell] CONFIG.$feature; ENABLE_BPU_ENHANCED is enabled"
             continue
         }
-        if {$feature in [alioth_bpu_loop_param_names] && !$enable_bpu_loop_pred} {
+        if {$feature in [alkaid_bpu_loop_param_names] && !$enable_bpu_loop_pred} {
             puts "Skip [get_property NAME $cell] CONFIG.$feature; ENABLE_BPU_LOOP_PRED is disabled"
             continue
         }
-        if {$feature in [alioth_bpu_corr_param_names] &&
+        if {$feature in [alkaid_bpu_corr_param_names] &&
                 ($enable_bpu_enhanced || !$enable_bpu_corr_pred)} {
             puts "Skip [get_property NAME $cell] CONFIG.$feature; two-level history predictor is disabled"
             continue
         }
-        if {$feature in [alioth_bpu_enhanced_param_names] && !$enable_bpu_enhanced} {
+        if {$feature in [alkaid_bpu_enhanced_param_names] && !$enable_bpu_enhanced} {
             puts "Skip [get_property NAME $cell] CONFIG.$feature; ENABLE_BPU_ENHANCED is disabled"
             continue
         }
-        if {$feature in [alioth_bpu_tage_param_names] &&
+        if {$feature in [alkaid_bpu_tage_param_names] &&
                 (!$enable_bpu_enhanced || !$enable_bpu_tage)} {
             puts "Skip [get_property NAME $cell] CONFIG.$feature; TAGE predictor is disabled"
             continue
@@ -2539,7 +2585,7 @@ proc bd_config_bool {cell feature default_value} {
     return [expr {$lower in {true yes on}}]
 }
 
-proc alioth_soc_cell_needs_port_refresh {cell} {
+proc alkaid_soc_cell_needs_port_refresh {cell} {
     set cell_path [get_property PATH $cell]
     if {$cell_path eq ""} {
         set cell_path /[get_property NAME $cell]
@@ -2582,17 +2628,14 @@ proc alioth_soc_cell_needs_port_refresh {cell} {
     return $needs_refresh
 }
 
-proc refresh_alioth_soc_cell_ports_if_needed {} {
-    set cell [lindex [get_bd_cells -quiet /alioth_soc_0] 0]
-    if {$cell eq ""} {
-        set cells [get_bd_cells -quiet -hier -filter {VLNV =~ "xilinx.com:user:alioth_soc:*"}]
-        if {[llength $cells] == 0} {
-            return
-        }
-        set cell [lindex $cells 0]
+proc refresh_alkaid_soc_cell_ports_if_needed {} {
+    set cells [alkaid_soc_bd_cells]
+    if {[llength $cells] == 0} {
+        return
     }
+    set cell [lindex $cells 0]
 
-    if {![alioth_soc_cell_needs_port_refresh $cell]} {
+    if {![alkaid_soc_cell_needs_port_refresh $cell]} {
         return
     }
 
@@ -2603,7 +2646,7 @@ proc refresh_alioth_soc_cell_ports_if_needed {} {
     set temp_cell [create_bd_cell -type ip -vlnv $vlnv $temp_name]
 
     if {[catch {replace_bd_cell -preserve_name -preserve_configuration $cell $temp_cell} msg]} {
-        puts "WARNING: alioth_soc BD port refresh failed: $msg"
+        puts "WARNING: Alkaid SoC BD port refresh failed: $msg"
         catch {delete_bd_objs $temp_cell}
         return
     }
@@ -2614,10 +2657,10 @@ proc refresh_alioth_soc_cell_ports_if_needed {} {
     }
 }
 
-proc remove_stale_alioth_soc_refresh_ips {} {
+proc remove_stale_alkaid_soc_refresh_ips {} {
     set refresh_cells [get_bd_cells -quiet -hier *refresh*]
     if {[llength $refresh_cells] > 0} {
-        puts "Removing stale alioth_soc refresh BD cells: $refresh_cells"
+        puts "Removing stale Alkaid SoC refresh BD cells: $refresh_cells"
         delete_bd_objs $refresh_cells
     }
 
@@ -2625,17 +2668,14 @@ proc remove_stale_alioth_soc_refresh_ips {} {
     foreach ip $refresh_ips {
         set files [get_files -quiet -of_objects $ip]
         if {[llength $files] > 0} {
-            puts "Removing stale alioth_soc refresh IP files: $files"
+            puts "Removing stale Alkaid SoC refresh IP files: $files"
             remove_files -quiet $files
         }
     }
 }
 
-proc upgrade_alioth_bd_cells {} {
-    set cells [get_bd_cells -quiet -hier -filter {VLNV =~ "xilinx.com:user:alioth_soc:*"}]
-    if {[llength $cells] == 0} {
-        set cells [get_bd_cells -quiet alioth_soc_0]
-    }
+proc upgrade_alkaid_bd_cells {} {
+    set cells [alkaid_soc_bd_cells]
 
     foreach cell $cells {
         if {[catch {upgrade_bd_cells $cell} msg]} {
@@ -2646,101 +2686,105 @@ proc upgrade_alioth_bd_cells {} {
     }
 }
 
-proc remove_stale_alioth_soc_products {project_path} {
+proc remove_stale_alkaid_soc_products {project_path} {
     set project_dir [file dirname $project_path]
-    set ooc_run_dir [file join $project_dir rv_test.runs alioth_soc_t1_alioth_soc_0_0_synth_1]
+    set ooc_run_dir [file join $project_dir rv_test.runs alkaid_soc_t1_alkaid_soc_0_0_synth_1]
     set wrapper_run_dir [file join $project_dir rv_test.runs synth_1]
-    set gen_ip_dir [file join $project_dir rv_test.gen sources_1 bd alioth_soc_t1 ip alioth_soc_t1_alioth_soc_0_0]
-    set gen_ip_dir_alt [file join $project_dir rv_test.gen sources_1 bd alioth_soc_t1 ip alioth_soc_t1_alioth_soc_0_0_1]
-    set user_ip_dir [file join $project_dir rv_test.ip_user_files bd alioth_soc_t1 ip alioth_soc_t1_alioth_soc_0_0]
-    set user_ip_dir_alt [file join $project_dir rv_test.ip_user_files bd alioth_soc_t1 ip alioth_soc_t1_alioth_soc_0_0_1]
+    set gen_ip_dir [file join $project_dir rv_test.gen sources_1 bd alkaid_soc_t1 ip alkaid_soc_t1_alkaid_soc_0_0]
+    set gen_ip_dir_alt [file join $project_dir rv_test.gen sources_1 bd alkaid_soc_t1 ip alkaid_soc_t1_alkaid_soc_0_0_1]
+    set user_ip_dir [file join $project_dir rv_test.ip_user_files bd alkaid_soc_t1 ip alkaid_soc_t1_alkaid_soc_0_0]
+    set user_ip_dir_alt [file join $project_dir rv_test.ip_user_files bd alkaid_soc_t1 ip alkaid_soc_t1_alkaid_soc_0_0_1]
 
     set product_patterns [list \
-        [file join $ooc_run_dir alioth_soc_t1_alioth_soc_0_0.dcp] \
-        [file join $ooc_run_dir alioth_soc_t1_alioth_soc_0_0_utilization_synth.rpt] \
-        [file join $ooc_run_dir alioth_soc_t1_alioth_soc_0_0_utilization_synth.pb] \
-        [file join $ooc_run_dir alioth_soc_t1_alioth_soc_0_0.vds] \
+        [file join $ooc_run_dir alkaid_soc_t1_alkaid_soc_0_0.dcp] \
+        [file join $ooc_run_dir alkaid_soc_t1_alkaid_soc_0_0_utilization_synth.rpt] \
+        [file join $ooc_run_dir alkaid_soc_t1_alkaid_soc_0_0_utilization_synth.pb] \
+        [file join $ooc_run_dir alkaid_soc_t1_alkaid_soc_0_0.vds] \
         [file join $ooc_run_dir __synthesis_is_complete__] \
         [file join $ooc_run_dir .vivado.begin.rst] \
         [file join $ooc_run_dir .vivado.end.rst] \
-        [file join $wrapper_run_dir alioth_soc_t1_wrapper.dcp] \
-        [file join $wrapper_run_dir alioth_soc_t1_wrapper_utilization_synth.rpt] \
-        [file join $wrapper_run_dir alioth_soc_t1_wrapper_utilization_synth.pb] \
-        [file join $gen_ip_dir alioth_soc_t1_alioth_soc_0_0.dcp] \
-        [file join $gen_ip_dir alioth_soc_t1_alioth_soc_0_0_stub.v] \
-        [file join $gen_ip_dir alioth_soc_t1_alioth_soc_0_0_stub.vhdl] \
-        [file join $gen_ip_dir alioth_soc_t1_alioth_soc_0_0_sim_netlist.v] \
-        [file join $gen_ip_dir alioth_soc_t1_alioth_soc_0_0_sim_netlist.vhdl] \
-        [file join $gen_ip_dir_alt alioth_soc_t1_alioth_soc_0_0.dcp] \
-        [file join $gen_ip_dir_alt alioth_soc_t1_alioth_soc_0_0_stub.v] \
-        [file join $gen_ip_dir_alt alioth_soc_t1_alioth_soc_0_0_stub.vhdl] \
-        [file join $gen_ip_dir_alt alioth_soc_t1_alioth_soc_0_0_sim_netlist.v] \
-        [file join $gen_ip_dir_alt alioth_soc_t1_alioth_soc_0_0_sim_netlist.vhdl] \
-        [file join $user_ip_dir alioth_soc_t1_alioth_soc_0_0_sim_netlist.v] \
-        [file join $user_ip_dir alioth_soc_t1_alioth_soc_0_0_sim_netlist.vhdl] \
-        [file join $user_ip_dir_alt alioth_soc_t1_alioth_soc_0_0_sim_netlist.v] \
-        [file join $user_ip_dir_alt alioth_soc_t1_alioth_soc_0_0_sim_netlist.vhdl]]
+        [file join $wrapper_run_dir alkaid_soc_t1_wrapper.dcp] \
+        [file join $wrapper_run_dir alkaid_soc_t1_wrapper_utilization_synth.rpt] \
+        [file join $wrapper_run_dir alkaid_soc_t1_wrapper_utilization_synth.pb] \
+        [file join $gen_ip_dir alkaid_soc_t1_alkaid_soc_0_0.dcp] \
+        [file join $gen_ip_dir alkaid_soc_t1_alkaid_soc_0_0_stub.v] \
+        [file join $gen_ip_dir alkaid_soc_t1_alkaid_soc_0_0_stub.vhdl] \
+        [file join $gen_ip_dir alkaid_soc_t1_alkaid_soc_0_0_sim_netlist.v] \
+        [file join $gen_ip_dir alkaid_soc_t1_alkaid_soc_0_0_sim_netlist.vhdl] \
+        [file join $gen_ip_dir_alt alkaid_soc_t1_alkaid_soc_0_0.dcp] \
+        [file join $gen_ip_dir_alt alkaid_soc_t1_alkaid_soc_0_0_stub.v] \
+        [file join $gen_ip_dir_alt alkaid_soc_t1_alkaid_soc_0_0_stub.vhdl] \
+        [file join $gen_ip_dir_alt alkaid_soc_t1_alkaid_soc_0_0_sim_netlist.v] \
+        [file join $gen_ip_dir_alt alkaid_soc_t1_alkaid_soc_0_0_sim_netlist.vhdl] \
+        [file join $user_ip_dir alkaid_soc_t1_alkaid_soc_0_0_sim_netlist.v] \
+        [file join $user_ip_dir alkaid_soc_t1_alkaid_soc_0_0_sim_netlist.vhdl] \
+        [file join $user_ip_dir_alt alkaid_soc_t1_alkaid_soc_0_0_sim_netlist.v] \
+        [file join $user_ip_dir_alt alkaid_soc_t1_alkaid_soc_0_0_sim_netlist.vhdl]]
 
     foreach pattern $product_patterns {
         foreach item [glob -nocomplain $pattern] {
-            puts "Removing stale generated alioth_soc product $item"
+            puts "Removing stale generated Alkaid SoC product $item"
             file delete -force $item
         }
     }
 }
 
 set ip_repo_dir [file dirname $ip_repo_src]
-remove_duplicate_perip_top_sources [file join $ip_repo_dir component.xml]
-ensure_alioth_hot_cache_component_parameters [file join $ip_repo_dir component.xml]
-ensure_alioth_mem_init_component_parameters [file join $ip_repo_dir component.xml]
-ensure_alioth_perip_component_parameters [file join $ip_repo_dir component.xml]
-ensure_alioth_bpu_component_parameters [file join $ip_repo_dir component.xml]
-ensure_alioth_build_component_parameters [file join $ip_repo_dir component.xml]
-ensure_alioth_hot_cache_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
-ensure_alioth_mem_init_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
-ensure_alioth_perip_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
-ensure_alioth_bpu_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
-ensure_alioth_build_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
-ensure_alioth_xgui_layout [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
-ensure_component_source_file [file join $ip_repo_dir component.xml] \
+set ip_component_xml [file join $ip_repo_dir component.xml]
+set ip_xgui_tcl [alkaid_xgui_tcl_path $ip_repo_dir]
+ensure_alkaid_component_identity $ip_component_xml
+remove_duplicate_perip_top_sources $ip_component_xml
+ensure_alkaid_hot_cache_component_parameters $ip_component_xml
+ensure_alkaid_mem_init_component_parameters $ip_component_xml
+ensure_alkaid_perip_component_parameters $ip_component_xml
+ensure_alkaid_bpu_component_parameters $ip_component_xml
+ensure_alkaid_build_component_parameters $ip_component_xml
+ensure_alkaid_hot_cache_xgui_parameters $ip_xgui_tcl
+ensure_alkaid_mem_init_xgui_parameters $ip_xgui_tcl
+ensure_alkaid_perip_xgui_parameters $ip_xgui_tcl
+ensure_alkaid_bpu_xgui_parameters $ip_xgui_tcl
+ensure_alkaid_build_xgui_parameters $ip_xgui_tcl
+ensure_alkaid_xgui_layout $ip_xgui_tcl
+ensure_component_source_file $ip_component_xml \
     "src/exu_bypass_bank.sv" "src/exu_bru.sv"
-ensure_component_source_file [file join $ip_repo_dir component.xml] \
+ensure_component_source_file $ip_component_xml \
     "src/rvc_decompressor.sv" "src/ifu.sv"
-ensure_component_source_file [file join $ip_repo_dir component.xml] \
+ensure_component_source_file $ip_component_xml \
     "src/ifu_c_stream.sv" "src/rvc_decompressor.sv"
-ensure_component_source_file [file join $ip_repo_dir component.xml] \
+ensure_component_source_file $ip_component_xml \
     "src/enhanced_bpu.sv" "src/sbpu.sv"
 
 open_project $project_path
 configure_verilog_defines
 
-set bd_file [get_files -quiet */alioth_soc_t1.bd]
+set bd_file [get_files -quiet */alkaid_soc_t1.bd]
 if {[llength $bd_file] == 0} {
-    set bd_file [get_files -quiet *alioth_soc_t1.bd]
+    set bd_file [get_files -quiet *alkaid_soc_t1.bd]
 }
 if {[llength $bd_file] == 0} {
-    error "alioth_soc_t1.bd not found in project"
+    error "alkaid_soc_t1.bd not found in project"
 }
 set bd_file [lindex $bd_file 0]
 
 open_bd_design $bd_file
 update_ip_catalog -rebuild
-remove_stale_alioth_soc_refresh_ips
+remove_stale_alkaid_soc_refresh_ips
 
-set alioth_ips [get_ips -quiet alioth_soc_t1_alioth_soc_0_0]
-if {[llength $alioth_ips] > 0} {
-    if {[catch {upgrade_ip -quiet $alioth_ips} msg]} {
+set alkaid_ips [concat \
+    [get_ips -quiet alkaid_soc_t1_alkaid_soc_0_0]]
+if {[llength $alkaid_ips] > 0} {
+    if {[catch {upgrade_ip -quiet $alkaid_ips} msg]} {
         puts "WARNING: upgrade_ip skipped or failed: $msg"
     }
 }
 
-upgrade_alioth_bd_cells
-configure_alioth_feature_parameters
-refresh_alioth_soc_cell_ports_if_needed
-configure_alioth_feature_parameters
+upgrade_alkaid_bd_cells
+configure_alkaid_feature_parameters
+refresh_alkaid_soc_cell_ports_if_needed
+configure_alkaid_feature_parameters
 validate_bd_design
 save_bd_design
-# Keep the alioth_soc custom IP as an out-of-context checkpoint. CORE area is
+# Keep the Alkaid SoC custom IP as an out-of-context checkpoint. CORE area is
 # measured from this DCP; Singular BD synthesis drops the per-IP synth run and
 # can leave stale generated IP DCPs in place.
 set_property synth_checkpoint_mode Hierarchical $bd_file
@@ -2753,11 +2797,11 @@ ensure_generated_ip_source_files $project_path "ifu_c_stream.sv" "rvc_decompress
 ensure_generated_ip_source_files $project_path "enhanced_bpu.sv" "sbpu.sv"
 remove_generated_duplicate_perip_top_sources $project_path
 sync_current_ipshared $project_path $ip_repo_src
-remove_stale_alioth_soc_products $project_path
+remove_stale_alkaid_soc_products $project_path
 
-reset_run_if_present alioth_soc_t1_alioth_soc_0_0_synth_1
+reset_run_if_present alkaid_soc_t1_alkaid_soc_0_0_synth_1
 reset_run_if_present synth_1
 reset_run_if_present impl_1
-configure_alioth_synth_runs
+configure_alkaid_synth_runs
 
 close_project

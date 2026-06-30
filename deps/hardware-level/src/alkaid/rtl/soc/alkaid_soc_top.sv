@@ -25,7 +25,7 @@
 `include "defines.svh"
 
 // alkaid soc顶层模块
-module alioth_soc_top #(
+module alkaid_soc_top #(
     parameter bit ENABLE_RV64            = `IS_RV64,
     parameter bit ENABLE_ZBA             = `HAS_ZBA,
     parameter bit ENABLE_ZBB             = `HAS_ZBB,

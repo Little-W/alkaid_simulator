@@ -1,11 +1,11 @@
 set dcp_path [lindex $argv 0]
 if {$dcp_path eq ""} {
-    set dcp_path "/home/etc/FPGA/jichuangsai/alioth_soc/rv_test.runs/alioth_soc_t1_alioth_soc_0_0_synth_1/alioth_soc_t1_alioth_soc_0_0.dcp"
+    set dcp_path "/home/etc/FPGA/jichuangsai/alkaid_soc/rv_test.runs/alkaid_soc_t1_alkaid_soc_0_0_synth_1/alkaid_soc_t1_alkaid_soc_0_0.dcp"
 }
 
 set rpt_dir [lindex $argv 1]
 if {$rpt_dir eq ""} {
-    set rpt_dir "/media/proj_tmp/alkaid_simulator/build/alioth_ooc_reports/current_constrained"
+    set rpt_dir "/media/proj_tmp/alkaid_simulator/build/alkaid_ooc_reports/current_constrained"
 }
 
 set clk_period [lindex $argv 2]

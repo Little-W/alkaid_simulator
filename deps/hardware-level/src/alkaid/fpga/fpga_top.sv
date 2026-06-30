@@ -68,7 +68,7 @@ module fpga_top (
     end
 
     // 实例化顶层模块
-    alioth_soc_top alkaid_soc_top_0 (
+    alkaid_soc_top alkaid_soc_top_0 (
         .clk           (clk),
         .rst_n           (rst_n)
     );

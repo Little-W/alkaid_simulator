@@ -1,6 +1,6 @@
 set project_path [lindex $argv 0]
 if {$project_path eq ""} {
-    set project_path "/home/etc/FPGA/jichuangsai/alioth_soc/rv_test.xpr"
+    set project_path "/home/etc/FPGA/jichuangsai/alkaid_soc/rv_test.xpr"
 }
 
 set run_name [lindex $argv 1]
@@ -33,11 +33,11 @@ proc set_run_property_if_present {run_obj prop_name prop_value} {
     }
 }
 
-proc alioth_synth_strategy_default {} {
+proc alkaid_synth_strategy_default {} {
     return "AreaOptimized_high"
 }
 
-proc alioth_synth_run_strategy_from_directive {directive} {
+proc alkaid_synth_run_strategy_from_directive {directive} {
     if {$directive eq ""} {
         return ""
     }
@@ -49,7 +49,7 @@ proc alioth_synth_run_strategy_from_directive {directive} {
     return "Flow_$directive"
 }
 
-proc alioth_synth_control_set_threshold_from_directive {directive} {
+proc alkaid_synth_control_set_threshold_from_directive {directive} {
     set lower [string tolower $directive]
     if {[string match "areaoptimized*" $lower]} {
         return 1
@@ -63,7 +63,7 @@ proc selected_synth_directive {} {
         return $env_directive
     }
 
-    return [alioth_synth_strategy_default]
+    return [alkaid_synth_strategy_default]
 }
 
 proc configure_verilog_defines {} {
@@ -109,8 +109,8 @@ proc configure_synth_run {run_name} {
     }
 
     set directive [selected_synth_directive]
-    set strategy [alioth_synth_run_strategy_from_directive $directive]
-    set control_set_threshold [alioth_synth_control_set_threshold_from_directive $directive]
+    set strategy [alkaid_synth_run_strategy_from_directive $directive]
+    set control_set_threshold [alkaid_synth_control_set_threshold_from_directive $directive]
     set resource_sharing [env_or_default VIVADO_SYN_RESOURCE_SHARING ""]
     set no_lc [env_or_default VIVADO_SYN_NO_LC ""]
 
@@ -160,10 +160,10 @@ proc configure_impl_run {run_name} {
     }
 }
 
-proc alioth_soc_ip_synth_run_complete {project_path} {
+proc alkaid_soc_ip_synth_run_complete {project_path} {
     set project_dir [file dirname $project_path]
-    set run_dir [file join $project_dir rv_test.runs alioth_soc_t1_alioth_soc_0_0_synth_1]
-    set dcp_path [file join $run_dir alioth_soc_t1_alioth_soc_0_0.dcp]
+    set run_dir [file join $project_dir rv_test.runs alkaid_soc_t1_alkaid_soc_0_0_synth_1]
+    set dcp_path [file join $run_dir alkaid_soc_t1_alkaid_soc_0_0.dcp]
     set end_marker [file join $run_dir .vivado.end.rst]
     set error_marker [file join $run_dir .vivado.error.rst]
 
@@ -217,7 +217,7 @@ proc reset_run_if_present {run_name} {
     }
 }
 
-proc materialize_alioth_ooc_run {run_name} {
+proc materialize_alkaid_ooc_run {run_name} {
     if {[llength [get_runs -quiet $run_name]] > 0} {
         return
     }
@@ -226,7 +226,7 @@ proc materialize_alioth_ooc_run {run_name} {
         error "Vivado run '$run_name' requires bootstrap synth_1, but synth_1 is unavailable"
     }
 
-    puts "Vivado run '$run_name' not found; generating synth_1 scripts to materialize alioth_soc OOC run"
+    puts "Vivado run '$run_name' not found; generating synth_1 scripts to materialize Alkaid SoC OOC run"
     configure_synth_run synth_1
     reset_run_if_present synth_1
     generate_run_scripts synth_1
@@ -242,35 +242,35 @@ configure_verilog_defines
 set requested_run_name $run_name
 set fallback_materializes_ip 0
 
-set alioth_ooc_run_name alioth_soc_t1_alioth_soc_0_0_synth_1
-if {$run_name eq $alioth_ooc_run_name} {
-    materialize_alioth_ooc_run $alioth_ooc_run_name
+set alkaid_ooc_run_name alkaid_soc_t1_alkaid_soc_0_0_synth_1
+if {$run_name eq $alkaid_ooc_run_name} {
+    materialize_alkaid_ooc_run $alkaid_ooc_run_name
     puts "Configuring Vivado IP OOC run '$run_name' with the selected synthesis strategy"
-    configure_synth_run $alioth_ooc_run_name
-    reset_run_if_present $alioth_ooc_run_name
-    configure_synth_run $alioth_ooc_run_name
-    launch_selected_run $alioth_ooc_run_name "" $jobs
-    wait_on_run $alioth_ooc_run_name
-    require_run_complete $alioth_ooc_run_name ""
+    configure_synth_run $alkaid_ooc_run_name
+    reset_run_if_present $alkaid_ooc_run_name
+    configure_synth_run $alkaid_ooc_run_name
+    launch_selected_run $alkaid_ooc_run_name "" $jobs
+    wait_on_run $alkaid_ooc_run_name
+    require_run_complete $alkaid_ooc_run_name ""
 
-    if {![alioth_soc_ip_synth_run_complete $project_path]} {
-        error "alioth_soc OOC IP synthesis completed but expected products were not generated"
+    if {![alkaid_soc_ip_synth_run_complete $project_path]} {
+        error "Alkaid SoC OOC IP synthesis completed but expected products were not generated"
     }
 
-    puts "Hidden alioth_soc OOC IP synthesis completed"
+    puts "Hidden Alkaid SoC OOC IP synthesis completed"
     close_project
     exit
 }
 
 set runs [get_runs -quiet $run_name]
 if {[llength $runs] == 0} {
-    if {$run_name eq $alioth_ooc_run_name} {
+    if {$run_name eq $alkaid_ooc_run_name} {
         set fallback_runs [get_runs -quiet synth_1]
         if {[llength $fallback_runs] == 0} {
             error "Vivado run '$run_name' not found and bootstrap synth_1 is unavailable"
         }
 
-        puts "Vivado run '$run_name' not found; launching synth_1 once to create alioth_soc OOC run"
+        puts "Vivado run '$run_name' not found; launching synth_1 once to create Alkaid SoC OOC run"
         configure_synth_run synth_1
         launch_selected_run synth_1 "" $jobs
         wait_on_run synth_1
@@ -278,7 +278,7 @@ if {[llength $runs] == 0} {
 
         set runs [get_runs -quiet $run_name]
         if {[llength $runs] == 0} {
-            puts "Vivado run '$run_name' still not found; accepting synth_1 fallback if it materialized alioth_soc IP products"
+            puts "Vivado run '$run_name' still not found; accepting synth_1 fallback if it materialized Alkaid SoC IP products"
             set run_name synth_1
             set runs $fallback_runs
             set fallback_materializes_ip 1
@@ -293,7 +293,7 @@ if {[llength $runs] == 0} {
 
 if {$run_name eq "synth_1"} {
     configure_synth_run synth_1
-    configure_synth_run alioth_soc_t1_alioth_soc_0_0_synth_1
+    configure_synth_run alkaid_soc_t1_alkaid_soc_0_0_synth_1
 } elseif {[string first "_synth_" $run_name] >= 0} {
     configure_synth_run $run_name
 }
@@ -321,9 +321,9 @@ puts "Run $run_name progress: $progress"
 
 if {$to_step eq ""} {
     if {$fallback_materializes_ip &&
-        $requested_run_name eq "alioth_soc_t1_alioth_soc_0_0_synth_1" &&
-        [alioth_soc_ip_synth_run_complete $project_path]} {
-        puts "Hidden alioth_soc OOC IP synthesis completed; accepting fallback synth_1 status: $status"
+        $requested_run_name eq "alkaid_soc_t1_alkaid_soc_0_0_synth_1" &&
+        [alkaid_soc_ip_synth_run_complete $project_path]} {
+        puts "Hidden Alkaid SoC OOC IP synthesis completed; accepting fallback synth_1 status: $status"
     } elseif {[string first "Complete" $status] < 0} {
         error "Run $run_name did not complete successfully: $status"
     } elseif {$progress ne "100%"} {

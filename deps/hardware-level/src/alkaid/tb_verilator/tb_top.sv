@@ -2563,7 +2563,7 @@ module tb_top (
     assign lfextclk = cnt[5];
 
     // 实例化顶层模块
-    alioth_soc_top alkaid_soc_top_0 (
+    alkaid_soc_top alkaid_soc_top_0 (
         .clk            (clk),
         .rst_n          (rst_n),
         .low_speed_clk_i(lfextclk),
