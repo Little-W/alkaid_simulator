@@ -574,7 +574,6 @@ module ooo_dispatch_dp #(
 
     logic [PHYS_IDX_WIDTH-1:0] rat_q [0:`REG_NUM-1];
     logic [PHYS_IDX_WIDTH-1:0] rrat_q [0:`REG_NUM-1];
-    logic [PHYS_REGS-1:0] free_valid_q;
     logic [PHYS_IDX_WIDTH-1:0] free_list_q [0:PHYS_REGS-1];
     logic [PHYS_IDX_WIDTH-1:0] free_head_q;
     logic [PHYS_IDX_WIDTH-1:0] free_tail_q;
@@ -588,8 +587,10 @@ module ooo_dispatch_dp #(
     logic [`REG_ADDR_WIDTH-1:0] rob_rd_arch_q [0:ROB_DEPTH-1];
     logic [PHYS_IDX_WIDTH-1:0] rob_rd_phys_q [0:ROB_DEPTH-1];
     logic [PHYS_IDX_WIDTH-1:0] rob_old_rd_phys_q [0:ROB_DEPTH-1];
+`ifndef SYNTHESIS
     logic [`INST_ADDR_WIDTH-1:0] rob_pc_q [0:ROB_DEPTH-1];
     logic [`INST_DATA_WIDTH-1:0] rob_inst_q [0:ROB_DEPTH-1];
+`endif
     logic [2:0] rob_kind_q [0:ROB_DEPTH-1];
     logic rob_is_store_q [0:ROB_DEPTH-1];
     logic rob_exception_q [0:ROB_DEPTH-1];
@@ -633,7 +634,6 @@ module ooo_dispatch_dp #(
 
     logic sq_valid_q [0:SQ_DEPTH-1];
     logic [ROB_IDX_WIDTH-1:0] sq_rob_id_q [0:SQ_DEPTH-1];
-    logic sq_committed_q [0:SQ_DEPTH-1];
     logic sq_payload_valid_q [0:SQ_DEPTH-1];
     logic sq_addr_valid_q [0:SQ_DEPTH-1];
     logic [`BUS_ADDR_WIDTH-1:0] sq_addr_q [0:SQ_DEPTH-1];
@@ -653,26 +653,11 @@ module ooo_dispatch_dp #(
     logic br_ckpt_valid_q [0:BR_CKPT_DEPTH-1];
     logic [ROB_IDX_WIDTH-1:0] br_ckpt_rob_id_q [0:BR_CKPT_DEPTH-1];
     logic [PHYS_IDX_WIDTH-1:0] br_ckpt_rat_q [0:BR_CKPT_DEPTH-1][0:`REG_NUM-1];
-    logic [PHYS_REGS-1:0] br_ckpt_free_valid_q [0:BR_CKPT_DEPTH-1];
-    logic [PHYS_IDX_WIDTH-1:0] br_ckpt_free_list_q [0:BR_CKPT_DEPTH-1][0:PHYS_REGS-1];
-    logic [PHYS_IDX_WIDTH-1:0] br_ckpt_free_head_q [0:BR_CKPT_DEPTH-1];
-    logic [PHYS_IDX_WIDTH-1:0] br_ckpt_free_tail_q [0:BR_CKPT_DEPTH-1];
-    logic [PHYS_COUNT_WIDTH-1:0] br_ckpt_free_count_q [0:BR_CKPT_DEPTH-1];
     logic [PHYS_REGS-1:0] br_ckpt_prf_ready_q [0:BR_CKPT_DEPTH-1];
-    logic [ROB_IDX_WIDTH-1:0] br_ckpt_rob_tail_q [0:BR_CKPT_DEPTH-1];
-    logic [ROB_COUNT_WIDTH-1:0] br_ckpt_rob_count_q [0:BR_CKPT_DEPTH-1];
-    logic [IQ_DEPTH-1:0] br_ckpt_iq_valid_q [0:BR_CKPT_DEPTH-1];
-    logic [IQ_COUNT_WIDTH-1:0] br_ckpt_iq_count_q [0:BR_CKPT_DEPTH-1];
-    logic [LQ_DEPTH-1:0] br_ckpt_lq_valid_q [0:BR_CKPT_DEPTH-1];
     logic [LQ_IDX_WIDTH-1:0] br_ckpt_lq_tail_q [0:BR_CKPT_DEPTH-1];
-    logic [LQ_COUNT_WIDTH-1:0] br_ckpt_lq_count_q [0:BR_CKPT_DEPTH-1];
-    logic [SQ_DEPTH-1:0] br_ckpt_sq_valid_q [0:BR_CKPT_DEPTH-1];
-    logic [SQ_DEPTH-1:0] br_ckpt_sq_committed_q [0:BR_CKPT_DEPTH-1];
     logic [SQ_IDX_WIDTH-1:0] br_ckpt_sq_tail_q [0:BR_CKPT_DEPTH-1];
-    logic [SQ_COUNT_WIDTH-1:0] br_ckpt_sq_count_q [0:BR_CKPT_DEPTH-1];
     logic [`ALKAID_RAS_IDX_BITS-1:0] br_ckpt_ras_sp_q [0:BR_CKPT_DEPTH-1];
     logic [`ALKAID_RAS_COUNT_BITS-1:0] br_ckpt_ras_count_q [0:BR_CKPT_DEPTH-1];
-    logic [BR_CKPT_COUNT_WIDTH-1:0] br_ckpt_count_q;
     logic nodst_complete0_valid_q;
     logic nodst_complete1_valid_q;
     logic nodst_complete0_valid_qq;
@@ -982,37 +967,6 @@ module ooo_dispatch_dp #(
 
     wire branch_recover_fire = branch_recover_valid_i && br_recover_hit;
     wire recover_store_pending_keep = branch_recover_fire && store_pending_q;
-    logic br_recover_iq_has_branch;
-    logic [BR_CKPT_COUNT_WIDTH-1:0] br_ckpt_recover_keep_count;
-    integer br_keep_i;
-    integer br_iq_i;
-
-    always_comb begin
-        br_recover_iq_has_branch = 1'b0;
-        br_ckpt_recover_keep_count = {BR_CKPT_COUNT_WIDTH{1'b0}};
-
-        for (br_keep_i = 0; br_keep_i < BR_CKPT_DEPTH; br_keep_i = br_keep_i + 1) begin
-            if (br_ckpt_valid_q[br_keep_i] &&
-                (rob_age_distance(br_ckpt_rob_id_q[br_keep_i], rob_head_q) <
-                 rob_age_distance(branch_recover_rob_id_i, rob_head_q))) begin
-                br_ckpt_recover_keep_count =
-                    br_ckpt_recover_keep_count + BR_CKPT_COUNT_WIDTH'(1);
-            end
-        end
-
-        for (br_iq_i = 0; br_iq_i < IQ_DEPTH; br_iq_i = br_iq_i + 1) begin
-            if (br_ckpt_iq_valid_q[br_recover_idx][br_iq_i] &&
-                (iq_rob_id_q[br_iq_i] == branch_recover_rob_id_i)) begin
-                br_recover_iq_has_branch = 1'b1;
-            end
-        end
-    end
-
-    wire [IQ_COUNT_WIDTH-1:0] br_recover_iq_count =
-        br_recover_iq_has_branch &&
-        (br_ckpt_iq_count_q[br_recover_idx] != {IQ_COUNT_WIDTH{1'b0}}) ?
-        (br_ckpt_iq_count_q[br_recover_idx] - IQ_COUNT_WIDTH'(1)) :
-        br_ckpt_iq_count_q[br_recover_idx];
 
     wire uop0_needs_phys = uop0_live && uop0_rd_real;
     wire uop1_needs_phys = uop1_live && uop1_rd_real;
@@ -1292,28 +1246,10 @@ module ooo_dispatch_dp #(
     wire enq_branch_is_uop1 = enq1_fire && uop1_is_branch;
     wire [ROB_IDX_WIDTH-1:0] enq_branch_rob_id =
         enq_branch_is_uop1 ? rob_tail_plus1 : rob_tail_q;
-    wire [ROB_IDX_WIDTH-1:0] enq_branch_rob_tail =
-        enq_branch_is_uop1 ? rob_inc(rob_tail_plus1) : rob_tail_plus1;
     wire [`ALKAID_RAS_IDX_BITS-1:0] enq_branch_ras_sp =
         enq_branch_is_uop1 ? uop1_ras_sp_i : uop0_ras_sp_i;
     wire [`ALKAID_RAS_COUNT_BITS-1:0] enq_branch_ras_count =
         enq_branch_is_uop1 ? uop1_ras_count_i : uop0_ras_count_i;
-    wire [1:0] enq_branch_count =
-        enq_branch_is_uop1 ? 2'd2 : 2'd1;
-    wire [1:0] enq_branch_phys_alloc_count =
-        enq_branch_is_uop1 ? phys_alloc_count :
-        {1'b0, alloc0_phys_fire};
-    wire [PHYS_IDX_WIDTH-1:0] free_head_after_branch_alloc =
-        (enq_branch_phys_alloc_count == 2'd2) ? free_head_plus2 :
-        (enq_branch_phys_alloc_count == 2'd1) ? free_head_plus1 :
-        free_head_q;
-    wire [PHYS_COUNT_WIDTH-1:0] enq_branch_free_count =
-        free_count_q +
-        PHYS_COUNT_WIDTH'(phys_free_push_count) -
-        PHYS_COUNT_WIDTH'(enq_branch_phys_alloc_count);
-    wire [ROB_COUNT_WIDTH-1:0] enq_branch_rob_count =
-        rob_count_q + ROB_COUNT_WIDTH'(enq_branch_count) -
-        ROB_COUNT_WIDTH'(commit_count);
     wire [1:0] lq_pop_count = {1'b0, commit0_load_pre} +
                               {1'b0, commit1_load_pre};
     wire [1:0] sq_pop_count = {1'b0, commit0_store_pre} +
@@ -1807,15 +1743,6 @@ module ooo_dispatch_dp #(
         end
     end
 
-    wire [BR_CKPT_COUNT_WIDTH:0] br_ckpt_count_after_enq =
-        {1'b0, br_ckpt_valid_count} +
-        {{BR_CKPT_COUNT_WIDTH{1'b0}}, enq_branch_ckpt_fire};
-    wire [BR_CKPT_COUNT_WIDTH:0] br_ckpt_clear_count_ext =
-        (BR_CKPT_COUNT_WIDTH + 1)'(br_ckpt_clear_count);
-    wire [BR_CKPT_COUNT_WIDTH:0] br_ckpt_count_next_sat =
-        (br_ckpt_count_after_enq > br_ckpt_clear_count_ext) ?
-        (br_ckpt_count_after_enq - br_ckpt_clear_count_ext) :
-        {(BR_CKPT_COUNT_WIDTH + 1){1'b0}};
     wire control_pending_complete =
         control_pending_q &&
         ((complete0_valid_i && (complete0_rob_id_i == control_pending_rob_q)) ||
@@ -1855,24 +1782,10 @@ module ooo_dispatch_dp #(
         mem_access_mask(iq_dec_info_q[issue_store_idx],
                         issue_store_addr);
     wire [1:0] issue_count = {1'b0, issue0_fire} + {1'b0, issue1_fire};
-    wire [IQ_COUNT_WIDTH-1:0] enq_branch_iq_count =
-        iq_count_q + IQ_COUNT_WIDTH'(enq_branch_count) -
-        IQ_COUNT_WIDTH'(issue_count);
-    wire [LQ_COUNT_WIDTH-1:0] enq_branch_lq_count =
-        lq_count_q +
-        LQ_COUNT_WIDTH'({1'b0, (uop0_lq_need && enq0_fire)} +
-                        {1'b0, (enq_branch_is_uop1 &&
-                                 uop1_lq_need && enq1_fire)}) -
-        LQ_COUNT_WIDTH'(lq_pop_count);
-    wire [SQ_COUNT_WIDTH-1:0] enq_branch_sq_count =
-        sq_count_q +
-        SQ_COUNT_WIDTH'({1'b0, (uop0_sq_need && enq0_fire)} +
-                        {1'b0, (enq_branch_is_uop1 &&
-                                 uop1_sq_need && enq1_fire)}) -
-        SQ_COUNT_WIDTH'(sq_pop_count);
 
-    integer reset_i;
-    integer state_i;
+	    integer reset_i;
+	    integer state_i;
+	    integer br_ckpt_payload_i;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -1886,7 +1799,6 @@ module ooo_dispatch_dp #(
             sq_head_q <= {SQ_IDX_WIDTH{1'b0}};
             sq_tail_q <= {SQ_IDX_WIDTH{1'b0}};
             sq_count_q <= {SQ_COUNT_WIDTH{1'b0}};
-            br_ckpt_count_q <= {BR_CKPT_COUNT_WIDTH{1'b0}};
             nodst_complete0_valid_q <= 1'b0;
             nodst_complete1_valid_q <= 1'b0;
             nodst_complete0_valid_qq <= 1'b0;
@@ -1904,7 +1816,6 @@ module ooo_dispatch_dp #(
                 rrat_q[reset_i] <= reset_i[PHYS_IDX_WIDTH-1:0];
             end
             for (reset_i = 0; reset_i < PHYS_REGS; reset_i = reset_i + 1) begin
-                free_valid_q[reset_i] <= (reset_i >= `REG_NUM);
                 free_list_q[reset_i] <=
                     (reset_i < (PHYS_REGS - `REG_NUM)) ?
                     PHYS_IDX_WIDTH'(`REG_NUM + reset_i) :
@@ -1925,7 +1836,6 @@ module ooo_dispatch_dp #(
             end
             for (reset_i = 0; reset_i < SQ_DEPTH; reset_i = reset_i + 1) begin
                 sq_valid_q[reset_i] <= 1'b0;
-                sq_committed_q[reset_i] <= 1'b0;
                 sq_payload_valid_q[reset_i] <= 1'b0;
                 sq_addr_valid_q[reset_i] <= 1'b0;
                 sq_addr_q[reset_i] <= {`BUS_ADDR_WIDTH{1'b0}};
@@ -1945,7 +1855,6 @@ module ooo_dispatch_dp #(
             sq_head_q <= {SQ_IDX_WIDTH{1'b0}};
             sq_tail_q <= {SQ_IDX_WIDTH{1'b0}};
             sq_count_q <= {SQ_COUNT_WIDTH{1'b0}};
-            br_ckpt_count_q <= {BR_CKPT_COUNT_WIDTH{1'b0}};
             nodst_complete0_valid_q <= 1'b0;
             nodst_complete1_valid_q <= 1'b0;
             nodst_complete0_valid_qq <= 1'b0;
@@ -1962,14 +1871,9 @@ module ooo_dispatch_dp #(
                 rat_q[state_i] <= rrat_q[state_i];
             end
             for (state_i = 0; state_i < PHYS_REGS; state_i = state_i + 1) begin
-                free_valid_q[state_i] <= 1'b1;
                 free_list_q[state_i] <= flush_free_list[state_i];
                 prf_ready_q[state_i] <= 1'b1;
             end
-            for (state_i = 0; state_i < `REG_NUM; state_i = state_i + 1) begin
-                free_valid_q[rrat_q[state_i]] <= 1'b0;
-            end
-            free_valid_q[ZERO_PHYS] <= 1'b0;
 
             for (state_i = 0; state_i < ROB_DEPTH; state_i = state_i + 1) begin
                 rob_valid_q[state_i] <= 1'b0;
@@ -1984,7 +1888,6 @@ module ooo_dispatch_dp #(
             end
             for (state_i = 0; state_i < SQ_DEPTH; state_i = state_i + 1) begin
                 sq_valid_q[state_i] <= 1'b0;
-                sq_committed_q[state_i] <= 1'b0;
                 sq_payload_valid_q[state_i] <= 1'b0;
                 sq_addr_valid_q[state_i] <= 1'b0;
                 sq_addr_q[state_i] <= {`BUS_ADDR_WIDTH{1'b0}};
@@ -2015,7 +1918,6 @@ module ooo_dispatch_dp #(
             free_tail_q <= recover_free_count[PHYS_IDX_WIDTH-1:0];
             free_count_q <= recover_free_count;
             for (state_i = 0; state_i < PHYS_REGS; state_i = state_i + 1) begin
-                free_valid_q[state_i] <= !recover_owned_vec[state_i];
                 free_list_q[state_i] <= recover_free_list[state_i];
             end
             prf_ready_q <= prf_ready_q | br_ckpt_prf_ready_q[br_recover_idx];
@@ -2199,7 +2101,6 @@ module ooo_dispatch_dp #(
             for (state_i = 0; state_i < SQ_DEPTH; state_i = state_i + 1) begin
                 sq_valid_q[state_i] <= recover_sq_keep_vec[state_i];
                 if (!recover_sq_keep_vec[state_i]) begin
-                    sq_committed_q[state_i] <= 1'b0;
                     sq_payload_valid_q[state_i] <= 1'b0;
                     sq_addr_valid_q[state_i] <= 1'b0;
                     sq_addr_q[state_i] <= {`BUS_ADDR_WIDTH{1'b0}};
@@ -2215,7 +2116,6 @@ module ooo_dispatch_dp #(
                     br_ckpt_valid_q[state_i] <= 1'b0;
                 end
             end
-            br_ckpt_count_q <= br_ckpt_recover_keep_count;
         end else begin
             nodst_complete0_valid_qq <= nodst_complete0_valid_q;
             nodst_complete1_valid_qq <= nodst_complete1_valid_q;
@@ -2239,7 +2139,6 @@ module ooo_dispatch_dp #(
                     (rob_rd_arch_q[rob_head_q] != `ZeroReg)) begin
                     rrat_q[rob_rd_arch_q[rob_head_q]] <=
                         rob_rd_phys_q[rob_head_q];
-                    free_valid_q[rob_old_rd_phys_q[rob_head_q]] <= 1'b1;
                 end
             end
             if (commit1_pre) begin
@@ -2249,7 +2148,6 @@ module ooo_dispatch_dp #(
                     (rob_rd_arch_q[rob_head_plus1] != `ZeroReg)) begin
                     rrat_q[rob_rd_arch_q[rob_head_plus1]] <=
                         rob_rd_phys_q[rob_head_plus1];
-                    free_valid_q[rob_old_rd_phys_q[rob_head_plus1]] <= 1'b1;
                 end
             end
 
@@ -2479,157 +2377,9 @@ module ooo_dispatch_dp #(
                 end
             end
 
-            if (enq_branch_ckpt_fire) begin
-                br_ckpt_valid_q[br_ckpt_free_idx] <= 1'b1;
-                br_ckpt_rob_id_q[br_ckpt_free_idx] <= enq_branch_rob_id;
-                br_ckpt_rob_tail_q[br_ckpt_free_idx] <= enq_branch_rob_tail;
-                br_ckpt_ras_sp_q[br_ckpt_free_idx] <= enq_branch_ras_sp;
-                br_ckpt_ras_count_q[br_ckpt_free_idx] <= enq_branch_ras_count;
-                br_ckpt_rob_count_q[br_ckpt_free_idx] <= enq_branch_rob_count;
-                br_ckpt_iq_count_q[br_ckpt_free_idx] <= enq_branch_iq_count;
-                br_ckpt_lq_tail_q[br_ckpt_free_idx] <= enq_branch_lq_tail;
-                br_ckpt_lq_count_q[br_ckpt_free_idx] <= enq_branch_lq_count;
-                br_ckpt_sq_tail_q[br_ckpt_free_idx] <= enq_branch_sq_tail;
-                br_ckpt_sq_count_q[br_ckpt_free_idx] <= enq_branch_sq_count;
-
-                br_ckpt_free_valid_q[br_ckpt_free_idx] <= free_valid_q;
-                for (state_i = 0; state_i < PHYS_REGS; state_i = state_i + 1) begin
-                    br_ckpt_free_list_q[br_ckpt_free_idx][state_i] <=
-                        free_list_q[state_i];
-                end
-                br_ckpt_free_head_q[br_ckpt_free_idx] <=
-                    free_head_after_branch_alloc;
-                br_ckpt_free_tail_q[br_ckpt_free_idx] <=
-                    free_tail_after_push;
-                br_ckpt_free_count_q[br_ckpt_free_idx] <=
-                    enq_branch_free_count;
-                if (commit_push0_valid) begin
-                    br_ckpt_free_list_q[br_ckpt_free_idx][free_tail_q] <=
-                        commit_push0_phys;
-                end
-                if (commit_push1_valid) begin
-                    br_ckpt_free_list_q[br_ckpt_free_idx][free_tail_plus1] <=
-                        commit_push1_phys;
-                end
-                if (commit0_pre && rob_rd_we_q[rob_head_q] &&
-                    (rob_rd_arch_q[rob_head_q] != `ZeroReg)) begin
-                    br_ckpt_free_valid_q[br_ckpt_free_idx]
-                                        [rob_old_rd_phys_q[rob_head_q]] <= 1'b1;
-                end
-                if (commit1_pre && rob_rd_we_q[rob_head_plus1] &&
-                    (rob_rd_arch_q[rob_head_plus1] != `ZeroReg)) begin
-                    br_ckpt_free_valid_q[br_ckpt_free_idx]
-                                        [rob_old_rd_phys_q[rob_head_plus1]] <= 1'b1;
-                end
-                if (uop0_rd_real) begin
-                    br_ckpt_free_valid_q[br_ckpt_free_idx][uop0_new_phys] <= 1'b0;
-                end
-                if (enq_branch_is_uop1 && uop1_rd_real) begin
-                    br_ckpt_free_valid_q[br_ckpt_free_idx][uop1_new_phys] <= 1'b0;
-                end
-
-                br_ckpt_prf_ready_q[br_ckpt_free_idx] <= prf_ready_q;
-                if (complete0_valid_i && complete0_rd_we_i) begin
-                    br_ckpt_prf_ready_q[br_ckpt_free_idx]
-                                       [complete0_rd_phys_i] <= 1'b1;
-                end
-                if (complete1_valid_i && complete1_rd_we_i) begin
-                    br_ckpt_prf_ready_q[br_ckpt_free_idx]
-                                       [complete1_rd_phys_i] <= 1'b1;
-                end
-                if (complete2_valid_i && complete2_rd_we_i) begin
-                    br_ckpt_prf_ready_q[br_ckpt_free_idx]
-                                       [complete2_rd_phys_i] <= 1'b1;
-                end
-                if (complete3_valid_i && complete3_rd_we_i) begin
-                    br_ckpt_prf_ready_q[br_ckpt_free_idx]
-                                       [complete3_rd_phys_i] <= 1'b1;
-                end
-                if (uop0_rd_real) begin
-                    br_ckpt_prf_ready_q[br_ckpt_free_idx][uop0_new_phys] <= 1'b0;
-                end
-                if (enq_branch_is_uop1 && uop1_rd_real) begin
-                    br_ckpt_prf_ready_q[br_ckpt_free_idx][uop1_new_phys] <= 1'b0;
-                end
-
-                for (state_i = 0; state_i < `REG_NUM; state_i = state_i + 1) begin
-                    if (enq_branch_is_uop1 && uop1_rd_real &&
-                        (`REG_ADDR_WIDTH'(state_i) == uop1_rd_i)) begin
-                        br_ckpt_rat_q[br_ckpt_free_idx][state_i] <= uop1_new_phys;
-                    end else if (uop0_rd_real &&
-                                 (`REG_ADDR_WIDTH'(state_i) == uop0_rd_i)) begin
-                        br_ckpt_rat_q[br_ckpt_free_idx][state_i] <= uop0_new_phys;
-                    end else begin
-                        br_ckpt_rat_q[br_ckpt_free_idx][state_i] <= rat_q[state_i];
-                    end
-                end
-
-                for (state_i = 0; state_i < IQ_DEPTH; state_i = state_i + 1) begin
-                    br_ckpt_iq_valid_q[br_ckpt_free_idx][state_i] <=
-                        iq_valid_q[state_i];
-                end
-                if (issue0_fire) begin
-                    br_ckpt_iq_valid_q[br_ckpt_free_idx][issue0_idx] <= 1'b0;
-                end
-                if (issue1_fire) begin
-                    br_ckpt_iq_valid_q[br_ckpt_free_idx][issue1_idx] <= 1'b0;
-                end
-                if (enq0_fire) begin
-                    br_ckpt_iq_valid_q[br_ckpt_free_idx][iq_free0_idx] <= 1'b1;
-                end
-                if (enq_branch_is_uop1 && enq1_fire) begin
-                    br_ckpt_iq_valid_q[br_ckpt_free_idx][iq_free1_idx] <= 1'b1;
-                end
-
-                for (state_i = 0; state_i < LQ_DEPTH; state_i = state_i + 1) begin
-                    br_ckpt_lq_valid_q[br_ckpt_free_idx][state_i] <=
-                        lq_valid_q[state_i];
-                end
-                if (lq_pop_count != 2'd0) begin
-                    br_ckpt_lq_valid_q[br_ckpt_free_idx][lq_head_q] <= 1'b0;
-                    if (lq_pop_count == 2'd2) begin
-                        br_ckpt_lq_valid_q[br_ckpt_free_idx][lq_inc(lq_head_q)] <= 1'b0;
-                    end
-                end
-                if (lq_enq0_fire) begin
-                    br_ckpt_lq_valid_q[br_ckpt_free_idx][lq_tail_q] <= 1'b1;
-                end
-                if (enq_branch_is_uop1 && lq_enq1_fire) begin
-                    br_ckpt_lq_valid_q[br_ckpt_free_idx]
-                                       [lq_enq0_fire ? lq_tail_plus1 : lq_tail_q] <= 1'b1;
-                end
-
-                for (state_i = 0; state_i < SQ_DEPTH; state_i = state_i + 1) begin
-                    br_ckpt_sq_valid_q[br_ckpt_free_idx][state_i] <=
-                        sq_valid_q[state_i];
-                    br_ckpt_sq_committed_q[br_ckpt_free_idx][state_i] <=
-                        sq_committed_q[state_i];
-                end
-                if (sq_pop_count != 2'd0) begin
-                    br_ckpt_sq_valid_q[br_ckpt_free_idx][sq_head_q] <= 1'b0;
-                    if (sq_pop_count == 2'd2) begin
-                        br_ckpt_sq_valid_q[br_ckpt_free_idx][sq_inc(sq_head_q)] <= 1'b0;
-                    end
-                end
-                if (commit0_store_pre) begin
-                    br_ckpt_sq_committed_q[br_ckpt_free_idx][sq_head_q] <= 1'b1;
-                end
-                if (sq_enq0_fire) begin
-                    br_ckpt_sq_valid_q[br_ckpt_free_idx][sq_tail_q] <= 1'b1;
-                    br_ckpt_sq_committed_q[br_ckpt_free_idx][sq_tail_q] <= 1'b0;
-                end
-                if (enq_branch_is_uop1 && sq_enq1_fire) begin
-                    br_ckpt_sq_valid_q[br_ckpt_free_idx]
-                                       [sq_enq0_fire ? sq_tail_plus1 : sq_tail_q] <= 1'b1;
-                    br_ckpt_sq_committed_q[br_ckpt_free_idx]
-                                           [sq_enq0_fire ? sq_tail_plus1 : sq_tail_q] <= 1'b0;
-                end
-            end
-
-            if (enq_branch_ckpt_fire || (br_ckpt_clear_count != 3'd0)) begin
-                br_ckpt_count_q <=
-                    br_ckpt_count_next_sat[BR_CKPT_COUNT_WIDTH-1:0];
-            end
+	        if (enq_branch_ckpt_fire) begin
+	            br_ckpt_valid_q[br_ckpt_free_idx] <= 1'b1;
+	        end
 
             if (commit_push0_valid) begin
                 free_list_q[free_tail_q] <= commit_push0_phys;
@@ -2649,8 +2399,10 @@ module ooo_dispatch_dp #(
                 rob_ready_q[rob_tail_q] <= 1'b0;
                 rob_exception_q[rob_tail_q] <= uop0_illegal_i;
                 rob_kind_q[rob_tail_q] <= uop0_kind;
+`ifndef SYNTHESIS
                 rob_pc_q[rob_tail_q] <= uop0_pc_i;
                 rob_inst_q[rob_tail_q] <= uop0_inst_i;
+`endif
                 rob_rd_we_q[rob_tail_q] <= uop0_rd_real;
                 rob_rd_arch_q[rob_tail_q] <= uop0_rd_i;
                 rob_rd_phys_q[rob_tail_q] <= uop0_new_phys;
@@ -2692,7 +2444,6 @@ module ooo_dispatch_dp #(
 
                 if (uop0_rd_real) begin
                     rat_q[uop0_rd_i] <= uop0_new_phys;
-                    free_valid_q[uop0_new_phys] <= 1'b0;
                     prf_ready_q[uop0_new_phys] <= 1'b0;
                 end
             end
@@ -2702,8 +2453,10 @@ module ooo_dispatch_dp #(
                 rob_ready_q[rob_tail_plus1] <= 1'b0;
                 rob_exception_q[rob_tail_plus1] <= uop1_illegal_i;
                 rob_kind_q[rob_tail_plus1] <= uop1_kind;
+`ifndef SYNTHESIS
                 rob_pc_q[rob_tail_plus1] <= uop1_pc_i;
                 rob_inst_q[rob_tail_plus1] <= uop1_inst_i;
+`endif
                 rob_rd_we_q[rob_tail_plus1] <= uop1_rd_real;
                 rob_rd_arch_q[rob_tail_plus1] <= uop1_rd_i;
                 rob_rd_phys_q[rob_tail_plus1] <= uop1_new_phys;
@@ -2745,7 +2498,6 @@ module ooo_dispatch_dp #(
 
                 if (uop1_rd_real) begin
                     rat_q[uop1_rd_i] <= uop1_new_phys;
-                    free_valid_q[uop1_new_phys] <= 1'b0;
                     prf_ready_q[uop1_new_phys] <= 1'b0;
                 end
             end
@@ -2802,7 +2554,6 @@ module ooo_dispatch_dp #(
 
             if (sq_enq0_fire) begin
                 sq_valid_q[sq_tail_q] <= 1'b1;
-                sq_committed_q[sq_tail_q] <= 1'b0;
                 sq_payload_valid_q[sq_tail_q] <= 1'b0;
                 sq_addr_valid_q[sq_tail_q] <= uop0_src1_ready;
                 sq_addr_q[sq_tail_q] <=
@@ -2822,7 +2573,6 @@ module ooo_dispatch_dp #(
             end
             if (sq_enq1_fire) begin
                 sq_valid_q[sq_enq0_fire ? sq_tail_plus1 : sq_tail_q] <= 1'b1;
-                sq_committed_q[sq_enq0_fire ? sq_tail_plus1 : sq_tail_q] <= 1'b0;
                 sq_payload_valid_q[sq_enq0_fire ? sq_tail_plus1 : sq_tail_q] <=
                     1'b0;
                 sq_addr_valid_q[sq_enq0_fire ? sq_tail_plus1 : sq_tail_q] <=
@@ -2856,9 +2606,6 @@ module ooo_dispatch_dp #(
                              (sq_enq0_fire ? sq_tail_plus2 : sq_tail_plus1) :
                              sq_tail_plus1;
             end
-            if (commit0_store_pre) begin
-                sq_committed_q[sq_head_q] <= 1'b1;
-            end
             if (sq_pop_count != 2'd0) begin
                 sq_valid_q[sq_head_q] <= 1'b0;
                 sq_payload_valid_q[sq_head_q] <= 1'b0;
@@ -2881,9 +2628,62 @@ module ooo_dispatch_dp #(
                                           {1'b0, (uop1_sq_need && enq1_fire)}) -
                           SQ_COUNT_WIDTH'(sq_pop_count);
         end
-    end
+	    end
 
-    assign store_drain_valid_o = store_drain_valid_pre;
+	    always_ff @(posedge clk) begin
+	        if (rst_n && !flush_i && !branch_recover_fire &&
+	            enq_branch_ckpt_fire) begin
+	            br_ckpt_rob_id_q[br_ckpt_free_idx] <= enq_branch_rob_id;
+	            br_ckpt_ras_sp_q[br_ckpt_free_idx] <= enq_branch_ras_sp;
+	            br_ckpt_ras_count_q[br_ckpt_free_idx] <= enq_branch_ras_count;
+	            br_ckpt_lq_tail_q[br_ckpt_free_idx] <= enq_branch_lq_tail;
+	            br_ckpt_sq_tail_q[br_ckpt_free_idx] <= enq_branch_sq_tail;
+
+	            br_ckpt_prf_ready_q[br_ckpt_free_idx] <= prf_ready_q;
+	            if (complete0_valid_i && complete0_rd_we_i) begin
+	                br_ckpt_prf_ready_q[br_ckpt_free_idx]
+	                                   [complete0_rd_phys_i] <= 1'b1;
+	            end
+	            if (complete1_valid_i && complete1_rd_we_i) begin
+	                br_ckpt_prf_ready_q[br_ckpt_free_idx]
+	                                   [complete1_rd_phys_i] <= 1'b1;
+	            end
+	            if (complete2_valid_i && complete2_rd_we_i) begin
+	                br_ckpt_prf_ready_q[br_ckpt_free_idx]
+	                                   [complete2_rd_phys_i] <= 1'b1;
+	            end
+	            if (complete3_valid_i && complete3_rd_we_i) begin
+	                br_ckpt_prf_ready_q[br_ckpt_free_idx]
+	                                   [complete3_rd_phys_i] <= 1'b1;
+	            end
+	            if (uop0_rd_real) begin
+	                br_ckpt_prf_ready_q[br_ckpt_free_idx][uop0_new_phys] <= 1'b0;
+	            end
+	            if (enq_branch_is_uop1 && uop1_rd_real) begin
+	                br_ckpt_prf_ready_q[br_ckpt_free_idx][uop1_new_phys] <= 1'b0;
+	            end
+
+	            for (br_ckpt_payload_i = 0;
+	                 br_ckpt_payload_i < `REG_NUM;
+	                 br_ckpt_payload_i = br_ckpt_payload_i + 1) begin
+	                if (enq_branch_is_uop1 && uop1_rd_real &&
+	                    (`REG_ADDR_WIDTH'(br_ckpt_payload_i) == uop1_rd_i)) begin
+	                    br_ckpt_rat_q[br_ckpt_free_idx][br_ckpt_payload_i] <=
+	                        uop1_new_phys;
+	                end else if (uop0_rd_real &&
+	                             (`REG_ADDR_WIDTH'(br_ckpt_payload_i) ==
+	                              uop0_rd_i)) begin
+	                    br_ckpt_rat_q[br_ckpt_free_idx][br_ckpt_payload_i] <=
+	                        uop0_new_phys;
+	                end else begin
+	                    br_ckpt_rat_q[br_ckpt_free_idx][br_ckpt_payload_i] <=
+	                        rat_q[br_ckpt_payload_i];
+	                end
+	            end
+	        end
+	    end
+
+	    assign store_drain_valid_o = store_drain_valid_pre;
     assign store_drain_dec_info_bus_o = sq_dec_info_q[sq_head_q];
     assign store_drain_dec_imm_o = sq_dec_imm_q[sq_head_q];
     assign store_drain_pc_o = sq_pc_q[sq_head_q];
@@ -3031,7 +2831,7 @@ module ooo_dispatch_dp #(
                          branch_recover_rob_id_i, rob_head_q,
                          recover_branch_age, recover_rob_keep_count,
                          recover_iq_keep_count, recover_lq_keep_count,
-                         recover_sq_keep_count, br_ckpt_recover_keep_count,
+                         recover_sq_keep_count, br_ckpt_valid_count,
                          store_pending_q, store_pending_rob_q,
                          recover_store_pending_keep, store_complete_valid_i);
             end
