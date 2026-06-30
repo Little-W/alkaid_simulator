@@ -14,6 +14,12 @@ if {$jobs eq ""} {
     set jobs 2
 }
 
+if {[catch {set_param general.maxThreads $jobs} msg]} {
+    puts "WARNING: failed to limit Vivado max threads to $jobs: $msg"
+} else {
+    puts "Set Vivado general.maxThreads = $jobs"
+}
+
 proc env_or_default {name default_value} {
     if {[info exists ::env($name)] && $::env($name) ne ""} {
         return $::env($name)
@@ -34,7 +40,7 @@ proc set_run_property_if_present {run_obj prop_name prop_value} {
 }
 
 proc alkaid_synth_strategy_default {} {
-    return "AreaOptimized_high"
+    return "Default"
 }
 
 proc alkaid_synth_run_strategy_from_directive {directive} {

@@ -292,7 +292,8 @@ module ifu #(
 	    assign lane0_history_push_taken = lane0_history_push_taken_raw;
 
 	    wire lane1_predict_valid =
-	        pred_inst1_valid && !lane0_branch_taken && !is_pred_jalr;
+	        ifu_lane1_enable && pred_inst1_valid &&
+	        !lane0_branch_taken && !is_pred_jalr;
 	    wire lane1_pred_enable = lane1_predict_valid && !stall_predict;
 	    wire lane1_ras_push = inst_ras_push(pred_inst1_data);
 	    wire lane1_ras_pop = inst_ras_pop(pred_inst1_data);
@@ -320,7 +321,7 @@ module ifu #(
 		    wire lane0_ras_update_valid =
 		        pipe_inst_valid && !stall_predict && (lane0_ras_push || lane0_ras_pop);
 		    wire lane1_ras_update_valid =
-		        pipe_inst1_valid && !stall_predict &&
+		        ifu_lane1_enable && pipe_inst1_valid && !stall_predict &&
 		        !lane0_ras_update_valid &&
 		        (lane1_ras_push || lane1_ras_pop);
 		    wire lane0_ras_pop_allowed = lane0_ras_pop && ras_nonempty;
@@ -474,37 +475,51 @@ module ifu #(
 	        .history_push_taken_o(lane0_history_push_taken_raw)
 	    );
 
-	    sbpu u_sbpu_lane1 (
-	        .clk             (clk),
-	        .rst_n           (rst_n),
-	        .inst_i          (pred_inst1_data),
-	        .inst_valid_i    (lane1_predict_valid),
-	        .inst_len_2_i    (1'b0),
-	        .pc_i            (pred_inst1_addr),
-	        .history_i       (fetch_history_after_lane0),
-	        .any_stall_i     (stall_predict),
-	        .bp_update_valid_i(bp_learn_valid_i),
-	        .bp_update_pc_i   (bp_learn_pc_i),
+	    generate
+	        if (ENABLE_SUPERSCALAR) begin : gen_lane1_sbpu
+	            sbpu u_sbpu_lane1 (
+	                .clk             (clk),
+	                .rst_n           (rst_n),
+	                .inst_i          (pred_inst1_data),
+	                .inst_valid_i    (lane1_predict_valid),
+	                .inst_len_2_i    (1'b0),
+	                .pc_i            (pred_inst1_addr),
+	                .history_i       (fetch_history_after_lane0),
+	                .any_stall_i     (stall_predict),
+	                .bp_update_valid_i(bp_learn_valid_i),
+	                .bp_update_pc_i   (bp_learn_pc_i),
 		        .bp_update_target_i(bp_learn_target_i),
 		        .bp_update_history_i(bp_learn_history_i),
 		        .bp_update_counter_i(bp_learn_counter_i),
 		        .bp_update_kind_i (bp_learn_kind_i),
-	        .bp_update_taken_i(bp_learn_taken_i),
-	        .bp_update_static_taken_i(bp_learn_static_taken_i),
-	        .bp_update_backward_i(bp_learn_backward_i),
-	        .jalr_update_valid_i(jalr_update_valid_i),
-	        .jalr_update_pc_i   (jalr_update_pc_i),
-	        .jalr_update_target_i(jalr_update_target_i),
-	        .branch_taken_o  (lane1_branch_taken_raw),
-	        .branch_addr_o   (lane1_branch_addr_raw),
-	        .is_pred_branch_o(inst1_is_pred_branch_raw),
-	        .is_pred_jalr_o  (inst1_is_pred_jalr_raw),
+	                .bp_update_taken_i(bp_learn_taken_i),
+	                .bp_update_static_taken_i(bp_learn_static_taken_i),
+	                .bp_update_backward_i(bp_learn_backward_i),
+	                .jalr_update_valid_i(jalr_update_valid_i),
+	                .jalr_update_pc_i   (jalr_update_pc_i),
+	                .jalr_update_target_i(jalr_update_target_i),
+	                .branch_taken_o  (lane1_branch_taken_raw),
+	                .branch_addr_o   (lane1_branch_addr_raw),
+	                .is_pred_branch_o(inst1_is_pred_branch_raw),
+	                .is_pred_jalr_o  (inst1_is_pred_jalr_raw),
 		        .pred_target_o   (inst1_pred_target_raw),
 		        .pred_history_o  (inst1_pred_history_raw),
 		        .pred_counter_o  (inst1_pred_counter_raw),
 		        .history_push_valid_o(lane1_history_push_valid_raw),
-	        .history_push_taken_o(lane1_history_push_taken_raw)
-	    );
+	                .history_push_taken_o(lane1_history_push_taken_raw)
+	            );
+	        end else begin : gen_no_lane1_sbpu
+	            assign lane1_branch_taken_raw = 1'b0;
+	            assign lane1_branch_addr_raw = {`INST_ADDR_WIDTH{1'b0}};
+	            assign inst1_is_pred_branch_raw = 1'b0;
+	            assign inst1_is_pred_jalr_raw = 1'b0;
+	            assign inst1_pred_target_raw = {`INST_ADDR_WIDTH{1'b0}};
+	            assign inst1_pred_history_raw = {`ALKAID_BPU_GHR_BITS{1'b0}};
+	            assign inst1_pred_counter_raw = {`ALKAID_BPU_CTR_BITS{1'b0}};
+	            assign lane1_history_push_valid_raw = 1'b0;
+	            assign lane1_history_push_taken_raw = 1'b0;
+	        end
+	    endgenerate
 
     // 实例化IFetch模块，现不再包含ifu_pipe功能
     ifu_ifetch u_ifu_ifetch (
@@ -521,7 +536,9 @@ module ifu #(
     );
 
     // 实例化ifu_pipe模块
-    ifu_pipe u_ifu_pipe (
+    ifu_pipe #(
+        .ENABLE_SUPERSCALAR(ENABLE_SUPERSCALAR)
+    ) u_ifu_pipe (
         .clk             (clk),
         .rst_n           (rst_n),
         .inst_i          (pred_inst_data),    // 使用解压后的指令流

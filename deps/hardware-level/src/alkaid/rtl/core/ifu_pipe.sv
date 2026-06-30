@@ -25,7 +25,9 @@
 `include "defines.svh"
 
 // 将指令向译码模块传递
-module ifu_pipe (
+module ifu_pipe #(
+    parameter bit ENABLE_SUPERSCALAR = 1'b1
+) (
 
     input wire clk,
     input wire rst_n,
@@ -100,20 +102,28 @@ module ifu_pipe (
     assign inst_addr_o = inst_addr;
 
     wire [`INST_DATA_WIDTH-1:0] inst1_r;
-    gnrl_dffl #(`INST_DATA_WIDTH) inst1_ff (
-        .clk  (clk),
-        .lden (!stall_i),
-        .dnxt (inst1_i),
-        .qout (inst1_r)
-    );
-
     wire [`INST_ADDR_WIDTH-1:0] inst1_addr;
-    gnrl_dffl #(`INST_ADDR_WIDTH) inst1_addr_ff (
-        .clk  (clk),
-        .lden (!stall_i),
-        .dnxt (inst1_addr_i),
-        .qout (inst1_addr)
-    );
+
+    generate
+        if (ENABLE_SUPERSCALAR) begin : gen_lane1_inst_pipe
+            gnrl_dffl #(`INST_DATA_WIDTH) inst1_ff (
+                .clk  (clk),
+                .lden (!stall_i),
+                .dnxt (inst1_i),
+                .qout (inst1_r)
+            );
+
+            gnrl_dffl #(`INST_ADDR_WIDTH) inst1_addr_ff (
+                .clk  (clk),
+                .lden (!stall_i),
+                .dnxt (inst1_addr_i),
+                .qout (inst1_addr)
+            );
+        end else begin : gen_no_lane1_inst_pipe
+            assign inst1_r = {`INST_DATA_WIDTH{1'b0}};
+            assign inst1_addr = {`INST_ADDR_WIDTH{1'b0}};
+        end
+    endgenerate
     assign inst1_addr_o = inst1_addr;
 
 `ifdef ALKAID_ENABLE_C
@@ -205,70 +215,82 @@ module ifu_pipe (
 		    );
 		    assign ras_count_o = ras_count_r;
 
-	    wire inst1_is_pred_branch_r;
-	    gnrl_dfflr #(1) inst1_is_pred_branch_ff (
-	        .clk  (clk),
-	        .rst_n(rst_n),
-	        .lden (!stall_i),
-	        .dnxt (flush_en ? 1'b0 : inst1_is_pred_branch_i),
-	        .qout (inst1_is_pred_branch_r)
-	    );
-	    assign inst1_is_pred_branch_o = inst1_is_pred_branch_r;
+    generate
+        if (ENABLE_SUPERSCALAR) begin : gen_lane1_pred_pipe
+            wire inst1_is_pred_branch_r;
+            gnrl_dfflr #(1) inst1_is_pred_branch_ff (
+                .clk  (clk),
+                .rst_n(rst_n),
+                .lden (!stall_i),
+                .dnxt (flush_en ? 1'b0 : inst1_is_pred_branch_i),
+                .qout (inst1_is_pred_branch_r)
+            );
+            assign inst1_is_pred_branch_o = inst1_is_pred_branch_r;
 
-	    wire inst1_is_pred_jalr_r;
-	    gnrl_dfflr #(1) inst1_is_pred_jalr_ff (
-	        .clk  (clk),
-	        .rst_n(rst_n),
-	        .lden (!stall_i),
-	        .dnxt (flush_en ? 1'b0 : inst1_is_pred_jalr_i),
-	        .qout (inst1_is_pred_jalr_r)
-	    );
-	    assign inst1_is_pred_jalr_o = inst1_is_pred_jalr_r;
+            wire inst1_is_pred_jalr_r;
+            gnrl_dfflr #(1) inst1_is_pred_jalr_ff (
+                .clk  (clk),
+                .rst_n(rst_n),
+                .lden (!stall_i),
+                .dnxt (flush_en ? 1'b0 : inst1_is_pred_jalr_i),
+                .qout (inst1_is_pred_jalr_r)
+            );
+            assign inst1_is_pred_jalr_o = inst1_is_pred_jalr_r;
 
-	    wire [`INST_ADDR_WIDTH-1:0] inst1_pred_target_r;
-	    gnrl_dffl #(`INST_ADDR_WIDTH) inst1_pred_target_ff (
-	        .clk  (clk),
-	        .lden (!stall_i),
-	        .dnxt (inst1_pred_target_i),
-	        .qout (inst1_pred_target_r)
-	    );
-	    assign inst1_pred_target_o = inst1_pred_target_r;
+            wire [`INST_ADDR_WIDTH-1:0] inst1_pred_target_r;
+            gnrl_dffl #(`INST_ADDR_WIDTH) inst1_pred_target_ff (
+                .clk  (clk),
+                .lden (!stall_i),
+                .dnxt (inst1_pred_target_i),
+                .qout (inst1_pred_target_r)
+            );
+            assign inst1_pred_target_o = inst1_pred_target_r;
 
-	    wire [`ALKAID_BPU_GHR_BITS-1:0] inst1_pred_history_r;
-	    gnrl_dffl #(`ALKAID_BPU_GHR_BITS) inst1_pred_history_ff (
-	        .clk  (clk),
-	        .lden (!stall_i),
-	        .dnxt (inst1_pred_history_i),
-	        .qout (inst1_pred_history_r)
-		    );
-			    assign inst1_pred_history_o = inst1_pred_history_r;
+            wire [`ALKAID_BPU_GHR_BITS-1:0] inst1_pred_history_r;
+            gnrl_dffl #(`ALKAID_BPU_GHR_BITS) inst1_pred_history_ff (
+                .clk  (clk),
+                .lden (!stall_i),
+                .dnxt (inst1_pred_history_i),
+                .qout (inst1_pred_history_r)
+            );
+            assign inst1_pred_history_o = inst1_pred_history_r;
 
-			    wire [`ALKAID_BPU_CTR_BITS-1:0] inst1_pred_counter_r;
-			    gnrl_dffl #(`ALKAID_BPU_CTR_BITS) inst1_pred_counter_ff (
-			        .clk  (clk),
-			        .lden (!stall_i),
-			        .dnxt (inst1_pred_counter_i),
-			        .qout (inst1_pred_counter_r)
-			    );
-			    assign inst1_pred_counter_o = inst1_pred_counter_r;
+            wire [`ALKAID_BPU_CTR_BITS-1:0] inst1_pred_counter_r;
+            gnrl_dffl #(`ALKAID_BPU_CTR_BITS) inst1_pred_counter_ff (
+                .clk  (clk),
+                .lden (!stall_i),
+                .dnxt (inst1_pred_counter_i),
+                .qout (inst1_pred_counter_r)
+            );
+            assign inst1_pred_counter_o = inst1_pred_counter_r;
 
-		    wire [`ALKAID_RAS_IDX_BITS-1:0] inst1_ras_sp_r;
-		    gnrl_dffl #(`ALKAID_RAS_IDX_BITS) inst1_ras_sp_ff (
-		        .clk  (clk),
-		        .lden (!stall_i),
-		        .dnxt (inst1_ras_sp_i),
-		        .qout (inst1_ras_sp_r)
-		    );
-		    assign inst1_ras_sp_o = inst1_ras_sp_r;
+            wire [`ALKAID_RAS_IDX_BITS-1:0] inst1_ras_sp_r;
+            gnrl_dffl #(`ALKAID_RAS_IDX_BITS) inst1_ras_sp_ff (
+                .clk  (clk),
+                .lden (!stall_i),
+                .dnxt (inst1_ras_sp_i),
+                .qout (inst1_ras_sp_r)
+            );
+            assign inst1_ras_sp_o = inst1_ras_sp_r;
 
-		    wire [`ALKAID_RAS_COUNT_BITS-1:0] inst1_ras_count_r;
-		    gnrl_dffl #(`ALKAID_RAS_COUNT_BITS) inst1_ras_count_ff (
-		        .clk  (clk),
-		        .lden (!stall_i),
-		        .dnxt (inst1_ras_count_i),
-		        .qout (inst1_ras_count_r)
-		    );
-		    assign inst1_ras_count_o = inst1_ras_count_r;
+            wire [`ALKAID_RAS_COUNT_BITS-1:0] inst1_ras_count_r;
+            gnrl_dffl #(`ALKAID_RAS_COUNT_BITS) inst1_ras_count_ff (
+                .clk  (clk),
+                .lden (!stall_i),
+                .dnxt (inst1_ras_count_i),
+                .qout (inst1_ras_count_r)
+            );
+            assign inst1_ras_count_o = inst1_ras_count_r;
+        end else begin : gen_no_lane1_pred_pipe
+            assign inst1_is_pred_branch_o = 1'b0;
+            assign inst1_is_pred_jalr_o = 1'b0;
+            assign inst1_pred_target_o = {`INST_ADDR_WIDTH{1'b0}};
+            assign inst1_pred_history_o = {`ALKAID_BPU_GHR_BITS{1'b0}};
+            assign inst1_pred_counter_o = {`ALKAID_BPU_CTR_BITS{1'b0}};
+            assign inst1_ras_sp_o = {`ALKAID_RAS_IDX_BITS{1'b0}};
+            assign inst1_ras_count_o = {`ALKAID_RAS_COUNT_BITS{1'b0}};
+        end
+    endgenerate
 
 	    // 寄存指令有效信号
     wire inst_valid_r;
@@ -282,13 +304,19 @@ module ifu_pipe (
     assign inst_valid_o = inst_valid_r;
 
     wire inst1_valid_r;
-    gnrl_dfflr #(1) inst1_valid_ff (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .lden (!stall_i),
-        .dnxt (flush_en ? 1'b0 : inst1_valid_i),
-        .qout (inst1_valid_r)
-    );
+    generate
+        if (ENABLE_SUPERSCALAR) begin : gen_lane1_valid_pipe
+            gnrl_dfflr #(1) inst1_valid_ff (
+                .clk  (clk),
+                .rst_n(rst_n),
+                .lden (!stall_i),
+                .dnxt (flush_en ? 1'b0 : inst1_valid_i),
+                .qout (inst1_valid_r)
+            );
+        end else begin : gen_no_lane1_valid_pipe
+            assign inst1_valid_r = 1'b0;
+        end
+    endgenerate
 `ifdef ALKAID_ENABLE_C
     assign inst1_valid_o = 1'b0;
 `else

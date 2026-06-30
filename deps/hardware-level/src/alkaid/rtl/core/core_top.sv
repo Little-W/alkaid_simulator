@@ -679,7 +679,9 @@ module core_top #(
     );
 
     // gpr模块例化 - 注意：从dispatch pipe获取写地址
-    gpr u_gpr (
+    gpr #(
+        .ENABLE_SUPERSCALAR(ENABLE_SUPERSCALAR)
+    ) u_gpr (
         .clk     (clk),
         .rst_n   (rst_n),
         .we_i    (dispatch_dp_commit0_reg_we),
@@ -720,7 +722,9 @@ module core_top #(
     );
 
     // idu模块例化 - 更新接口，移除长指令ID相关接口
-    idu u_idu (
+    idu #(
+        .ENABLE_SUPERSCALAR(ENABLE_SUPERSCALAR)
+    ) u_idu (
         .clk             (clk),
         .rst_n           (rst_n),
         .inst_i          (if_inst_o),
@@ -1082,7 +1086,9 @@ module core_top #(
     );
 
     // exu模块例化 - 修改commit_id相关连接
-    exu u_exu (
+    exu #(
+        .ENABLE_SUPERSCALAR(ENABLE_SUPERSCALAR)
+    ) u_exu (
         .clk(clk),
         .rst_n(rst_n),
         .inst_addr_i(dispatch_inst_addr_o),  // 从dispatch pipe获取指令地址
@@ -1348,7 +1354,9 @@ module core_top #(
     );
 
     // wbu模块例化
-    wbu u_wbu (
+    wbu #(
+        .ENABLE_SUPERSCALAR(ENABLE_SUPERSCALAR)
+    ) u_wbu (
         .clk  (clk),
         .rst_n(rst_n),
 

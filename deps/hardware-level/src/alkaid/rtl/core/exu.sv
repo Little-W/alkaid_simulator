@@ -25,7 +25,9 @@
 `include "defines.svh"
 
 // 执行单元顶层模块
-module exu (
+module exu #(
+    parameter bit ENABLE_SUPERSCALAR = 1'b1
+) (
     input wire clk,
     input wire rst_n,
 
@@ -311,8 +313,8 @@ module exu (
     // 内部连线定义
     wire [`COMMIT_ID_WIDTH-1:0] alu_commit_id;
 
-    wire lane1_mem_active = lane1_req_mem_i && !req_mem_i;
-    wire lane1_mul_active = lane1_req_mul_i && !req_mul_i;
+    wire lane1_mem_active = ENABLE_SUPERSCALAR && lane1_req_mem_i && !req_mem_i;
+    wire lane1_mul_active = ENABLE_SUPERSCALAR && lane1_req_mul_i && !req_mul_i;
     wire effective_req_mem = req_mem_i || lane1_mem_active;
     wire effective_req_mul = req_mul_i || lane1_mul_active;
     wire [`COMMIT_ID_WIDTH-1:0] mem_commit_id =
@@ -419,12 +421,12 @@ module exu (
     wire mem_pass_op2 = req_mem_i && mem_op_store_i && bypass_op2_used;
     wire [`REG_DATA_WIDTH-1:0] bypass_data_op1;
     wire [`REG_DATA_WIDTH-1:0] bypass_data_op2;
-    wire lane1_bypass_op1_used = |lane1_bypass_src_op1_i;
-    wire lane1_bypass_op2_used = |lane1_bypass_src_op2_i;
+    wire lane1_bypass_op1_used = ENABLE_SUPERSCALAR && (|lane1_bypass_src_op1_i);
+    wire lane1_bypass_op2_used = ENABLE_SUPERSCALAR && (|lane1_bypass_src_op2_i);
 	    wire [`REG_DATA_WIDTH-1:0] lane1_bypass_data_op1;
 	    wire [`REG_DATA_WIDTH-1:0] lane1_bypass_data_op2;
-	    wire bru_use_lane1 = lane1_req_bjp_i && !req_bjp_i;
-	    wire bru_req_bjp = req_bjp_i || lane1_req_bjp_i;
+	    wire bru_use_lane1 = ENABLE_SUPERSCALAR && lane1_req_bjp_i && !req_bjp_i;
+	    wire bru_req_bjp = req_bjp_i || (ENABLE_SUPERSCALAR && lane1_req_bjp_i);
 	    wire bru_op_jal = bru_use_lane1 ? lane1_bjp_op_jal_i : bjp_op_jal_i;
 	    wire bru_op_beq = bru_use_lane1 ? lane1_bjp_op_beq_i : bjp_op_beq_i;
 	    wire bru_op_bne = bru_use_lane1 ? lane1_bjp_op_bne_i : bjp_op_bne_i;
@@ -462,7 +464,8 @@ module exu (
 	    wire bru_compare_lt_unsigned =
 	        bru_use_lane1 ? alu1_compare_lt_unsigned : alu_compare_lt_unsigned;
     wire primary_branch_redirect_kill_alu1 =
-        req_bjp_i && !bru_use_lane1 && bru_jump_flag && lane1_req_alu_i;
+        ENABLE_SUPERSCALAR && req_bjp_i && !bru_use_lane1 &&
+        bru_jump_flag && lane1_req_alu_i;
 
     assign alu1_reg_wdata_o = alu1_reg_wdata_raw;
     assign alu1_reg_we_o = alu1_reg_we_raw && !primary_branch_redirect_kill_alu1;
@@ -663,32 +666,45 @@ module exu (
         .commit_id_o            (alu_commit_id)
     );
 
-    exu_alu u_alu1 (
-        .rst_n                  (rst_n),
-        .req_alu_i              (lane1_req_alu_i),
-        .hazard_stall_i         (1'b0),
-        .alu_op1_i              (lane1_alu_op1_i),
-        .alu_op2_i              (lane1_alu_op2_i),
-        .alu_op_info_i          (lane1_alu_op_info_i),
-        .alu_rd_i               (lane1_reg_waddr_i),
-        .commit_id_i            (lane1_commit_id_i),
-        .alu_pass_op1_i         (lane1_bypass_op1_used),
-        .alu_pass_op2_i         (lane1_bypass_op2_used),
-        .alu_result_bypass_op1_i(lane1_bypass_data_op1),
-        .alu_result_bypass_op2_i(lane1_bypass_data_op2),
-        .wb_ready_i             (lane1_alu_wb_ready_i),
-        .reg_we_i               (lane1_reg_we_i),
-        .alu_stall_o            (alu1_stall),
-        .int_assert_i           (int_assert_i),
-        .misaligned_fetch_i     (1'b0),
-        .result_o               (alu1_reg_wdata_raw),
-        .compare_eq_o           (alu1_compare_eq),
-        .compare_lt_signed_o    (alu1_compare_lt_signed),
-        .compare_lt_unsigned_o  (alu1_compare_lt_unsigned),
-        .reg_we_o               (alu1_reg_we_raw),
-        .reg_waddr_o            (alu1_reg_waddr_raw),
-        .commit_id_o            (alu1_commit_id_raw)
-    );
+    generate
+        if (ENABLE_SUPERSCALAR) begin : gen_lane1_alu
+            exu_alu u_alu1 (
+                .rst_n                  (rst_n),
+                .req_alu_i              (lane1_req_alu_i),
+                .hazard_stall_i         (1'b0),
+                .alu_op1_i              (lane1_alu_op1_i),
+                .alu_op2_i              (lane1_alu_op2_i),
+                .alu_op_info_i          (lane1_alu_op_info_i),
+                .alu_rd_i               (lane1_reg_waddr_i),
+                .commit_id_i            (lane1_commit_id_i),
+                .alu_pass_op1_i         (lane1_bypass_op1_used),
+                .alu_pass_op2_i         (lane1_bypass_op2_used),
+                .alu_result_bypass_op1_i(lane1_bypass_data_op1),
+                .alu_result_bypass_op2_i(lane1_bypass_data_op2),
+                .wb_ready_i             (lane1_alu_wb_ready_i),
+                .reg_we_i               (lane1_reg_we_i),
+                .alu_stall_o            (alu1_stall),
+                .int_assert_i           (int_assert_i),
+                .misaligned_fetch_i     (1'b0),
+                .result_o               (alu1_reg_wdata_raw),
+                .compare_eq_o           (alu1_compare_eq),
+                .compare_lt_signed_o    (alu1_compare_lt_signed),
+                .compare_lt_unsigned_o  (alu1_compare_lt_unsigned),
+                .reg_we_o               (alu1_reg_we_raw),
+                .reg_waddr_o            (alu1_reg_waddr_raw),
+                .commit_id_o            (alu1_commit_id_raw)
+            );
+        end else begin : gen_no_lane1_alu
+            assign alu1_stall = 1'b0;
+            assign alu1_compare_eq = 1'b0;
+            assign alu1_compare_lt_signed = 1'b0;
+            assign alu1_compare_lt_unsigned = 1'b0;
+            assign alu1_reg_wdata_raw = {`REG_DATA_WIDTH{1'b0}};
+            assign alu1_reg_we_raw = 1'b0;
+            assign alu1_reg_waddr_raw = {`REG_ADDR_WIDTH{1'b0}};
+            assign alu1_commit_id_raw = {`COMMIT_ID_WIDTH{1'b0}};
+        end
+    endgenerate
 
     // 分支单元模块例化 - 使用从顶层接收的dispatch信号
 	    exu_bru u_bru (

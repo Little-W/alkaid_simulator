@@ -54,7 +54,8 @@ module ooo_dispatch_dp #(
     parameter int unsigned LQ_COUNT_WIDTH = $clog2(LQ_DEPTH + 1),
     parameter int unsigned SQ_COUNT_WIDTH = $clog2(SQ_DEPTH + 1),
     parameter int unsigned BR_CKPT_COUNT_WIDTH = $clog2(BR_CKPT_DEPTH + 1),
-    parameter int unsigned PHYS_COUNT_WIDTH = $clog2(PHYS_REGS + 1)
+    parameter int unsigned PHYS_COUNT_WIDTH = $clog2(PHYS_REGS + 1),
+    parameter bit ENABLE_SUPERSCALAR = 1'b1
 ) (
     input wire clk,
     input wire rst_n,
@@ -829,7 +830,7 @@ module ooo_dispatch_dp #(
         uop1_dec_info_bus_i[`DECINFO_GRP_BUS];
     wire uop0_live = uop0_valid_i &&
                      ((uop0_grp != `DECINFO_GRP_NONE) || uop0_illegal_i);
-    wire uop1_live = uop1_valid_i &&
+    wire uop1_live = ENABLE_SUPERSCALAR && uop1_valid_i &&
                      ((uop1_grp != `DECINFO_GRP_NONE) || uop1_illegal_i);
     wire [2:0] uop0_kind = uop_kind(uop0_dec_info_bus_i);
     wire [2:0] uop1_kind = uop_kind(uop1_dec_info_bus_i);
@@ -1185,6 +1186,7 @@ module ooo_dispatch_dp #(
     wire commit0_pre =
         commit0_base_pre;
     wire commit1_pre =
+        ENABLE_SUPERSCALAR &&
         commit0_pre &&
         (rob_count_q > ROB_COUNT_WIDTH'(1)) &&
         rob_valid_q[rob_head_plus1] && rob_ready_q[rob_head_plus1] &&
@@ -1491,12 +1493,16 @@ module ooo_dispatch_dp #(
     genvar iq_ready_i;
     generate
         for (iq_ready_i = 0; iq_ready_i < IQ_DEPTH; iq_ready_i = iq_ready_i + 1) begin : iq_ready_gen
+            wire store_waits_registered_sources =
+                (iq_kind_q[iq_ready_i] == UOP_KIND_STORE);
             wire src1_ready_for_issue =
                 iq_src1_ready_q[iq_ready_i] ||
-                preg_wakeup_now(iq_src1_preg_q[iq_ready_i]);
+                (!store_waits_registered_sources &&
+                 preg_wakeup_now(iq_src1_preg_q[iq_ready_i]));
             wire src2_ready_for_issue =
                 iq_src2_ready_q[iq_ready_i] ||
-                preg_wakeup_now(iq_src2_preg_q[iq_ready_i]);
+                (!store_waits_registered_sources &&
+                 preg_wakeup_now(iq_src2_preg_q[iq_ready_i]));
             assign iq_ready_vec[iq_ready_i] =
                 iq_valid_q[iq_ready_i] &&
                 (!control_pending_q ||
@@ -1565,7 +1571,7 @@ module ooo_dispatch_dp #(
     wire issue0_reserves_issue_slot =
         issue0_found && issue0_ready_i;
     wire issue1_pipe0_only =
-        !issue0_ready_i && issue1_ready_i;
+        ENABLE_SUPERSCALAR && !issue0_ready_i && issue1_ready_i;
 
     logic issue1_found;
     logic [IQ_IDX_WIDTH-1:0] issue1_idx;
@@ -1583,65 +1589,67 @@ module ooo_dispatch_dp #(
         issue1_age = {ROB_COUNT_WIDTH{1'b1}};
         issue1_use_ex1 = 1'b0;
 
-        for (issue1_i = 0; issue1_i < IQ_DEPTH; issue1_i = issue1_i + 1) begin
-            issue1_candidate_use_ex1 = 1'b0;
-            issue1_resource_ok = 1'b0;
-            issue1_candidate_age = iq_age_distance_vec[issue1_i];
+        if (ENABLE_SUPERSCALAR) begin
+            for (issue1_i = 0; issue1_i < IQ_DEPTH; issue1_i = issue1_i + 1) begin
+                issue1_candidate_use_ex1 = 1'b0;
+                issue1_resource_ok = 1'b0;
+                issue1_candidate_age = iq_age_distance_vec[issue1_i];
                 issue1_candidate_lane_supported =
-	                (iq_kind_q[issue1_i] == UOP_KIND_ALU) ||
-	                (iq_kind_q[issue1_i] == UOP_KIND_LOAD) ||
-	                (iq_kind_q[issue1_i] == UOP_KIND_STORE) ||
-	                (iq_kind_q[issue1_i] == UOP_KIND_MUL) ||
-	                ((iq_kind_q[issue1_i] == UOP_KIND_BRANCH) &&
-	                 branch_lane1_supported(iq_dec_info_q[issue1_i]));
+                    (iq_kind_q[issue1_i] == UOP_KIND_ALU) ||
+                    (iq_kind_q[issue1_i] == UOP_KIND_LOAD) ||
+                    (iq_kind_q[issue1_i] == UOP_KIND_STORE) ||
+                    (iq_kind_q[issue1_i] == UOP_KIND_MUL) ||
+                    ((iq_kind_q[issue1_i] == UOP_KIND_BRANCH) &&
+                     branch_lane1_supported(iq_dec_info_q[issue1_i]));
 
-            if (iq_ready_vec[issue1_i] &&
-                issue1_candidate_lane_supported &&
-                (!issue0_control_barrier ||
-                 (issue0_branch_barrier &&
-	                  ((iq_kind_q[issue1_i] == UOP_KIND_ALU) ||
-	                   (iq_kind_q[issue1_i] == UOP_KIND_STORE) ||
-	                   (iq_kind_q[issue1_i] == UOP_KIND_MUL) ||
-	                   ((iq_kind_q[issue1_i] == UOP_KIND_LOAD) &&
-	                    iq_load_dtcM_safe_q[issue1_i])))) &&
-                (!issue0_reserves_issue_slot ||
-                 (issue1_i[IQ_IDX_WIDTH-1:0] != issue0_idx))) begin
-                if (issue1_pipe0_only) begin
-                    issue1_resource_ok = iq_pipe_mask_q[issue1_i][0];
-                    issue1_candidate_use_ex1 = 1'b0;
-                end else if (issue0_reserves_issue_slot &&
-                             issue0_use_ex1) begin
-                    issue1_resource_ok = iq_pipe_mask_q[issue1_i][0];
-                    issue1_candidate_use_ex1 = 1'b0;
-                end else begin
-                    issue1_resource_ok = iq_pipe_mask_q[issue1_i][1];
-                    issue1_candidate_use_ex1 = 1'b1;
+                if (iq_ready_vec[issue1_i] &&
+                    issue1_candidate_lane_supported &&
+                    (!issue0_control_barrier ||
+                     (issue0_branch_barrier &&
+                      ((iq_kind_q[issue1_i] == UOP_KIND_ALU) ||
+                       (iq_kind_q[issue1_i] == UOP_KIND_STORE) ||
+                       (iq_kind_q[issue1_i] == UOP_KIND_MUL) ||
+                       ((iq_kind_q[issue1_i] == UOP_KIND_LOAD) &&
+                        iq_load_dtcM_safe_q[issue1_i])))) &&
+                    (!issue0_reserves_issue_slot ||
+                     (issue1_i[IQ_IDX_WIDTH-1:0] != issue0_idx))) begin
+                    if (issue1_pipe0_only) begin
+                        issue1_resource_ok = iq_pipe_mask_q[issue1_i][0];
+                        issue1_candidate_use_ex1 = 1'b0;
+                    end else if (issue0_reserves_issue_slot &&
+                                 issue0_use_ex1) begin
+                        issue1_resource_ok = iq_pipe_mask_q[issue1_i][0];
+                        issue1_candidate_use_ex1 = 1'b0;
+                    end else begin
+                        issue1_resource_ok = iq_pipe_mask_q[issue1_i][1];
+                        issue1_candidate_use_ex1 = 1'b1;
+                    end
                 end
-            end
 
-            if (iq_ready_vec[issue1_i] &&
-                issue1_candidate_lane_supported &&
-                (!issue0_control_barrier ||
-                 (issue0_branch_barrier &&
-	                  ((iq_kind_q[issue1_i] == UOP_KIND_ALU) ||
-	                   (iq_kind_q[issue1_i] == UOP_KIND_STORE) ||
-	                   (iq_kind_q[issue1_i] == UOP_KIND_MUL) ||
-	                   ((iq_kind_q[issue1_i] == UOP_KIND_LOAD) &&
-	                    iq_load_dtcM_safe_q[issue1_i])))) &&
-                issue1_resource_ok &&
-                (!issue0_reserves_issue_slot ||
-                 (issue1_i[IQ_IDX_WIDTH-1:0] != issue0_idx)) &&
-                (!issue1_found || (issue1_candidate_age < issue1_age))) begin
-                issue1_found = 1'b1;
-                issue1_idx = issue1_i[IQ_IDX_WIDTH-1:0];
-                issue1_age = issue1_candidate_age;
-                issue1_use_ex1 = issue1_candidate_use_ex1;
+                if (iq_ready_vec[issue1_i] &&
+                    issue1_candidate_lane_supported &&
+                    (!issue0_control_barrier ||
+                     (issue0_branch_barrier &&
+                      ((iq_kind_q[issue1_i] == UOP_KIND_ALU) ||
+                       (iq_kind_q[issue1_i] == UOP_KIND_STORE) ||
+                       (iq_kind_q[issue1_i] == UOP_KIND_MUL) ||
+                       ((iq_kind_q[issue1_i] == UOP_KIND_LOAD) &&
+                        iq_load_dtcM_safe_q[issue1_i])))) &&
+                    issue1_resource_ok &&
+                    (!issue0_reserves_issue_slot ||
+                     (issue1_i[IQ_IDX_WIDTH-1:0] != issue0_idx)) &&
+                    (!issue1_found || (issue1_candidate_age < issue1_age))) begin
+                    issue1_found = 1'b1;
+                    issue1_idx = issue1_i[IQ_IDX_WIDTH-1:0];
+                    issue1_age = issue1_candidate_age;
+                    issue1_use_ex1 = issue1_candidate_use_ex1;
+                end
             end
         end
     end
 
     wire issue0_fire = issue0_valid_o && issue0_ready_i;
-    wire issue1_fire = issue1_valid_o && issue1_ready_i;
+    wire issue1_fire = ENABLE_SUPERSCALAR && issue1_valid_o && issue1_ready_i;
     wire issue0_no_dst = issue0_fire && !iq_dst_we_q[issue0_idx];
     wire issue1_no_dst = issue1_fire && !iq_dst_we_q[issue1_idx];
     wire issue0_control_fire =
@@ -1770,11 +1778,9 @@ module ooo_dispatch_dp #(
     wire [SQ_IDX_WIDTH-1:0] issue_store_sq_idx =
         iq_sq_idx_q[issue_store_idx];
     wire [`REG_DATA_WIDTH-1:0] issue_store_src1_data =
-        preg_wakeup_data(iq_src1_preg_q[issue_store_idx],
-                         iq_src1_data_q[issue_store_idx]);
+        iq_src1_data_q[issue_store_idx];
     wire [`REG_DATA_WIDTH-1:0] issue_store_src2_data =
-        preg_wakeup_data(iq_src2_preg_q[issue_store_idx],
-                         iq_src2_data_q[issue_store_idx]);
+        iq_src2_data_q[issue_store_idx];
     wire [`BUS_ADDR_WIDTH-1:0] issue_store_addr =
         mem_eff_addr(issue_store_src1_data,
                      iq_dec_imm_q[issue_store_idx]);
@@ -1986,17 +1992,6 @@ module ooo_dispatch_dp #(
                                 load_dtcM_safe(iq_dec_info_q[state_i],
                                                complete0_data_i,
                                                iq_dec_imm_q[state_i]);
-                            if (iq_kind_q[state_i] == UOP_KIND_STORE) begin
-                                sq_addr_valid_q[iq_sq_idx_q[state_i]] <= 1'b1;
-                                sq_addr_q[iq_sq_idx_q[state_i]] <=
-                                    mem_eff_addr(complete0_data_i,
-                                                 iq_dec_imm_q[state_i]);
-                                sq_mask_q[iq_sq_idx_q[state_i]] <=
-                                    mem_access_mask(
-                                        iq_dec_info_q[state_i],
-                                        mem_eff_addr(complete0_data_i,
-                                                     iq_dec_imm_q[state_i]));
-                            end
                         end
                         if (!iq_src2_ready_q[state_i] &&
                             (iq_src2_preg_q[state_i] == complete0_rd_phys_i)) begin
@@ -2013,17 +2008,6 @@ module ooo_dispatch_dp #(
                                 load_dtcM_safe(iq_dec_info_q[state_i],
                                                complete1_data_i,
                                                iq_dec_imm_q[state_i]);
-                            if (iq_kind_q[state_i] == UOP_KIND_STORE) begin
-                                sq_addr_valid_q[iq_sq_idx_q[state_i]] <= 1'b1;
-                                sq_addr_q[iq_sq_idx_q[state_i]] <=
-                                    mem_eff_addr(complete1_data_i,
-                                                 iq_dec_imm_q[state_i]);
-                                sq_mask_q[iq_sq_idx_q[state_i]] <=
-                                    mem_access_mask(
-                                        iq_dec_info_q[state_i],
-                                        mem_eff_addr(complete1_data_i,
-                                                     iq_dec_imm_q[state_i]));
-                            end
                         end
                         if (!iq_src2_ready_q[state_i] &&
                             (iq_src2_preg_q[state_i] == complete1_rd_phys_i)) begin
@@ -2040,17 +2024,6 @@ module ooo_dispatch_dp #(
                                 load_dtcM_safe(iq_dec_info_q[state_i],
                                                complete2_data_i,
                                                iq_dec_imm_q[state_i]);
-                            if (iq_kind_q[state_i] == UOP_KIND_STORE) begin
-                                sq_addr_valid_q[iq_sq_idx_q[state_i]] <= 1'b1;
-                                sq_addr_q[iq_sq_idx_q[state_i]] <=
-                                    mem_eff_addr(complete2_data_i,
-                                                 iq_dec_imm_q[state_i]);
-                                sq_mask_q[iq_sq_idx_q[state_i]] <=
-                                    mem_access_mask(
-                                        iq_dec_info_q[state_i],
-                                        mem_eff_addr(complete2_data_i,
-                                                     iq_dec_imm_q[state_i]));
-                            end
                         end
                         if (!iq_src2_ready_q[state_i] &&
                             (iq_src2_preg_q[state_i] == complete2_rd_phys_i)) begin
@@ -2067,17 +2040,6 @@ module ooo_dispatch_dp #(
                                 load_dtcM_safe(iq_dec_info_q[state_i],
                                                complete3_data_i,
                                                iq_dec_imm_q[state_i]);
-                            if (iq_kind_q[state_i] == UOP_KIND_STORE) begin
-                                sq_addr_valid_q[iq_sq_idx_q[state_i]] <= 1'b1;
-                                sq_addr_q[iq_sq_idx_q[state_i]] <=
-                                    mem_eff_addr(complete3_data_i,
-                                                 iq_dec_imm_q[state_i]);
-                                sq_mask_q[iq_sq_idx_q[state_i]] <=
-                                    mem_access_mask(
-                                        iq_dec_info_q[state_i],
-                                        mem_eff_addr(complete3_data_i,
-                                                     iq_dec_imm_q[state_i]));
-                            end
                         end
                         if (!iq_src2_ready_q[state_i] &&
                             (iq_src2_preg_q[state_i] == complete3_rd_phys_i)) begin
@@ -2238,17 +2200,6 @@ module ooo_dispatch_dp #(
                                 load_dtcM_safe(iq_dec_info_q[state_i],
                                                complete0_data_i,
                                                iq_dec_imm_q[state_i]);
-                            if (iq_kind_q[state_i] == UOP_KIND_STORE) begin
-                                sq_addr_valid_q[iq_sq_idx_q[state_i]] <= 1'b1;
-                                sq_addr_q[iq_sq_idx_q[state_i]] <=
-                                    mem_eff_addr(complete0_data_i,
-                                                 iq_dec_imm_q[state_i]);
-                                sq_mask_q[iq_sq_idx_q[state_i]] <=
-                                    mem_access_mask(
-                                        iq_dec_info_q[state_i],
-                                        mem_eff_addr(complete0_data_i,
-                                                     iq_dec_imm_q[state_i]));
-                            end
                         end
                         if (!iq_src2_ready_q[state_i] &&
                             (iq_src2_preg_q[state_i] == complete0_rd_phys_i)) begin
@@ -2265,17 +2216,6 @@ module ooo_dispatch_dp #(
                                 load_dtcM_safe(iq_dec_info_q[state_i],
                                                complete1_data_i,
                                                iq_dec_imm_q[state_i]);
-                            if (iq_kind_q[state_i] == UOP_KIND_STORE) begin
-                                sq_addr_valid_q[iq_sq_idx_q[state_i]] <= 1'b1;
-                                sq_addr_q[iq_sq_idx_q[state_i]] <=
-                                    mem_eff_addr(complete1_data_i,
-                                                 iq_dec_imm_q[state_i]);
-                                sq_mask_q[iq_sq_idx_q[state_i]] <=
-                                    mem_access_mask(
-                                        iq_dec_info_q[state_i],
-                                        mem_eff_addr(complete1_data_i,
-                                                     iq_dec_imm_q[state_i]));
-                            end
                         end
                         if (!iq_src2_ready_q[state_i] &&
                             (iq_src2_preg_q[state_i] == complete1_rd_phys_i)) begin
@@ -2292,17 +2232,6 @@ module ooo_dispatch_dp #(
                                 load_dtcM_safe(iq_dec_info_q[state_i],
                                                complete2_data_i,
                                                iq_dec_imm_q[state_i]);
-                            if (iq_kind_q[state_i] == UOP_KIND_STORE) begin
-                                sq_addr_valid_q[iq_sq_idx_q[state_i]] <= 1'b1;
-                                sq_addr_q[iq_sq_idx_q[state_i]] <=
-                                    mem_eff_addr(complete2_data_i,
-                                                 iq_dec_imm_q[state_i]);
-                                sq_mask_q[iq_sq_idx_q[state_i]] <=
-                                    mem_access_mask(
-                                        iq_dec_info_q[state_i],
-                                        mem_eff_addr(complete2_data_i,
-                                                     iq_dec_imm_q[state_i]));
-                            end
                         end
                         if (!iq_src2_ready_q[state_i] &&
                             (iq_src2_preg_q[state_i] == complete2_rd_phys_i)) begin
@@ -2319,17 +2248,6 @@ module ooo_dispatch_dp #(
                                 load_dtcM_safe(iq_dec_info_q[state_i],
                                                complete3_data_i,
                                                iq_dec_imm_q[state_i]);
-                            if (iq_kind_q[state_i] == UOP_KIND_STORE) begin
-                                sq_addr_valid_q[iq_sq_idx_q[state_i]] <= 1'b1;
-                                sq_addr_q[iq_sq_idx_q[state_i]] <=
-                                    mem_eff_addr(complete3_data_i,
-                                                 iq_dec_imm_q[state_i]);
-                                sq_mask_q[iq_sq_idx_q[state_i]] <=
-                                    mem_access_mask(
-                                        iq_dec_info_q[state_i],
-                                        mem_eff_addr(complete3_data_i,
-                                                     iq_dec_imm_q[state_i]));
-                            end
                         end
                         if (!iq_src2_ready_q[state_i] &&
                             (iq_src2_preg_q[state_i] == complete3_rd_phys_i)) begin
@@ -2725,7 +2643,7 @@ module ooo_dispatch_dp #(
         iq_load_forward_data_vec[issue0_idx];
     assign issue0_illegal_o = iq_illegal_q[issue0_idx];
 
-    assign issue1_valid_o = issue1_found;
+    assign issue1_valid_o = ENABLE_SUPERSCALAR && issue1_found;
     assign issue1_pipe_ex1_o = issue1_use_ex1;
     assign issue1_rob_id_o = iq_rob_id_q[issue1_idx];
     assign issue1_kind_o = iq_kind_q[issue1_idx];

@@ -719,7 +719,9 @@ module dispatch #(
 
     // Heavy OoO resource domain. It owns rename/ROB/free-list/IQ and now
     // feeds the Alkaid execution pipes through a thin adapter below.
-    ooo_dispatch_dp u_ooo_dispatch_dp_shadow (
+    ooo_dispatch_dp #(
+        .ENABLE_SUPERSCALAR(ENABLE_SUPERSCALAR)
+    ) u_ooo_dispatch_dp_shadow (
         .clk(clk),
         .rst_n(rst_n),
         .flush_i(dp_full_flush),
@@ -1929,7 +1931,7 @@ module dispatch #(
     assign dp_issue0_ready =
         dp_pipe_available && !dp_store_drain_valid;
     assign dp_issue1_ready =
-        dp_pipe_available;
+        dispatch_lane1_enable && dp_pipe_available;
 
 	    assign hazard_stall_o = dp_dispatch_stall ||
 	                            dp_backend_resource_stall ||
@@ -2938,6 +2940,7 @@ module dispatch #(
         capture_current_accept ||
         current_side_pair_pre;
     wire dp_lane1_accept =
+        dispatch_lane1_enable &&
         (lane1_pair_pre || lane1_wait_capture_accept) && dp_current_accept;
     assign dp_uop0_valid = dp_current_accept;
     assign dp_uop1_valid = dp_lane1_accept;

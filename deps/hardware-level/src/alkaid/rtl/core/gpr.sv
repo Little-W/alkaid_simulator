@@ -25,7 +25,9 @@
 `include "defines.svh"
 
 // 通用寄存器模块
-module gpr (
+module gpr #(
+    parameter bit ENABLE_SUPERSCALAR = 1'b1
+) (
 
     input wire clk,
     input wire rst_n,
@@ -60,8 +62,6 @@ module gpr (
 
     (* ram_style = "distributed" *) reg [`REG_DATA_WIDTH-1:0] regs_rp1[0:`REG_NUM-1];
     (* ram_style = "distributed" *) reg [`REG_DATA_WIDTH-1:0] regs_rp2[0:`REG_NUM-1];
-    (* ram_style = "distributed" *) reg [`REG_DATA_WIDTH-1:0] regs_rp3[0:`REG_NUM-1];
-    (* ram_style = "distributed" *) reg [`REG_DATA_WIDTH-1:0] regs_rp4[0:`REG_NUM-1];
 
     wire write_en = rst_n && (we_i == `WriteEnable) && (waddr_i != `ZeroReg);
     wire write2_en = rst_n && (we2_i == `WriteEnable) && (waddr2_i != `ZeroReg);
@@ -70,21 +70,15 @@ module gpr (
         if (write_en) begin
             regs_rp1[waddr_i] <= wdata_i;
             regs_rp2[waddr_i] <= wdata_i;
-            regs_rp3[waddr_i] <= wdata_i;
-            regs_rp4[waddr_i] <= wdata_i;
         end
         if (write2_en) begin
             regs_rp1[waddr2_i] <= wdata2_i;
             regs_rp2[waddr2_i] <= wdata2_i;
-            regs_rp3[waddr2_i] <= wdata2_i;
-            regs_rp4[waddr2_i] <= wdata2_i;
         end
     end
 
     wire [`REG_DATA_WIDTH-1:0] rdata1_ram = regs_rp1[raddr1_i];
     wire [`REG_DATA_WIDTH-1:0] rdata2_ram = regs_rp2[raddr2_i];
-    wire [`REG_DATA_WIDTH-1:0] rdata3_ram = regs_rp3[raddr3_i];
-    wire [`REG_DATA_WIDTH-1:0] rdata4_ram = regs_rp4[raddr4_i];
 
     // 读寄存器1
     // 如果读地址为零寄存器，则返回零
@@ -104,14 +98,38 @@ module gpr (
                       ((raddr2_i == waddr_i) && (we_i == `WriteEnable)) ? wdata_i :
                       rdata2_ram;
 
-    assign rdata3_o = (raddr3_i == `ZeroReg) ? `ZeroWord :
-                      ((raddr3_i == waddr2_i) && (we2_i == `WriteEnable)) ? wdata2_i :
-                      ((raddr3_i == waddr_i) && (we_i == `WriteEnable)) ? wdata_i :
-                      rdata3_ram;
+    generate
+        if (ENABLE_SUPERSCALAR) begin : gen_lane1_read_ports
+            (* ram_style = "distributed" *) reg [`REG_DATA_WIDTH-1:0] regs_rp3[0:`REG_NUM-1];
+            (* ram_style = "distributed" *) reg [`REG_DATA_WIDTH-1:0] regs_rp4[0:`REG_NUM-1];
 
-    assign rdata4_o = (raddr4_i == `ZeroReg) ? `ZeroWord :
-                      ((raddr4_i == waddr2_i) && (we2_i == `WriteEnable)) ? wdata2_i :
-                      ((raddr4_i == waddr_i) && (we_i == `WriteEnable)) ? wdata_i :
-                      rdata4_ram;
+            always_ff @(posedge clk) begin
+                if (write_en) begin
+                    regs_rp3[waddr_i] <= wdata_i;
+                    regs_rp4[waddr_i] <= wdata_i;
+                end
+                if (write2_en) begin
+                    regs_rp3[waddr2_i] <= wdata2_i;
+                    regs_rp4[waddr2_i] <= wdata2_i;
+                end
+            end
+
+            wire [`REG_DATA_WIDTH-1:0] rdata3_ram = regs_rp3[raddr3_i];
+            wire [`REG_DATA_WIDTH-1:0] rdata4_ram = regs_rp4[raddr4_i];
+
+            assign rdata3_o = (raddr3_i == `ZeroReg) ? `ZeroWord :
+                              ((raddr3_i == waddr2_i) && (we2_i == `WriteEnable)) ? wdata2_i :
+                              ((raddr3_i == waddr_i) && (we_i == `WriteEnable)) ? wdata_i :
+                              rdata3_ram;
+
+            assign rdata4_o = (raddr4_i == `ZeroReg) ? `ZeroWord :
+                              ((raddr4_i == waddr2_i) && (we2_i == `WriteEnable)) ? wdata2_i :
+                              ((raddr4_i == waddr_i) && (we_i == `WriteEnable)) ? wdata_i :
+                              rdata4_ram;
+        end else begin : gen_scalar_read_ports
+            assign rdata3_o = `ZeroWord;
+            assign rdata4_o = `ZeroWord;
+        end
+    endgenerate
 
 endmodule

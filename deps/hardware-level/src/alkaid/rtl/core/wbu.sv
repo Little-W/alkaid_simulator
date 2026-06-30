@@ -25,7 +25,9 @@
 `include "defines.svh"
 
 // 写回单元 - 负责寄存器写回逻辑和仲裁优先级
-module wbu (
+module wbu #(
+    parameter bit ENABLE_SUPERSCALAR = 1'b1
+) (
     input wire clk,
     input wire rst_n,
 
@@ -172,21 +174,31 @@ module wbu (
     wire alu1_fifo_push, alu1_fifo_pop;
     wire alu1_fifo_full, alu1_fifo_empty;
 
-    reg_wb_fifo #(.FIFO_DEPTH(ALU1_FIFO_DEPTH)) alu1_fifo_inst (
-        .clk(clk),
-        .rst_n(rst_n),
-        .wdata_i(alu1_reg_wdata_i),
-        .waddr_i(alu1_reg_waddr_i),
-        .commit_id_i(alu1_commit_id_i),
-        .push(alu1_fifo_push),
-        .pop(alu1_fifo_pop),
-        .wdata_o(alu1_fifo_wdata),
-        .waddr_o(alu1_fifo_waddr),
-        .commit_id_o(alu1_fifo_commit_id),
-        .full(alu1_fifo_full),
-        .empty(alu1_fifo_empty),
-        .count()
-    );
+    generate
+        if (ENABLE_SUPERSCALAR) begin : gen_alu1_fifo
+            reg_wb_fifo #(.FIFO_DEPTH(ALU1_FIFO_DEPTH)) alu1_fifo_inst (
+                .clk(clk),
+                .rst_n(rst_n),
+                .wdata_i(alu1_reg_wdata_i),
+                .waddr_i(alu1_reg_waddr_i),
+                .commit_id_i(alu1_commit_id_i),
+                .push(alu1_fifo_push),
+                .pop(alu1_fifo_pop),
+                .wdata_o(alu1_fifo_wdata),
+                .waddr_o(alu1_fifo_waddr),
+                .commit_id_o(alu1_fifo_commit_id),
+                .full(alu1_fifo_full),
+                .empty(alu1_fifo_empty),
+                .count()
+            );
+        end else begin : gen_no_alu1_fifo
+            assign alu1_fifo_wdata = {`REG_DATA_WIDTH{1'b0}};
+            assign alu1_fifo_waddr = {`REG_ADDR_WIDTH{1'b0}};
+            assign alu1_fifo_commit_id = {`COMMIT_ID_WIDTH{1'b0}};
+            assign alu1_fifo_full = 1'b0;
+            assign alu1_fifo_empty = 1'b1;
+        end
+    endgenerate
 
     // === 冲突判断 ===
     // 优先级: lsu > FIFO输出(mul > alu > alu1) > 普通输入(alu > alu1 > mul > div > csr)
@@ -195,7 +207,7 @@ module wbu (
     wire div_active = div_reg_we_i;
     wire csr_reg_active = csr_reg_we_i;
     wire alu_active = alu_reg_we_i;
-    wire alu1_active = alu1_reg_we_i;
+    wire alu1_active = ENABLE_SUPERSCALAR && alu1_reg_we_i;
 
     reg [WB_SLOT_COUNT-1:0] wb_slot_valid;
     reg [WB_SLOT_COUNT-1:0] wb_slot_latest;

@@ -26,7 +26,9 @@
 
 // 指令解码单元顶层模块
 // 整合id和id_ex模块
-module idu (
+module idu #(
+    parameter bit ENABLE_SUPERSCALAR = 1'b1
+) (
     input wire clk,
     input wire rst_n,
 
@@ -104,6 +106,16 @@ module idu (
     output wire [`EX_INFO_BUS_WIDTH-1:0] lane1_ex_info_bus_o,
     output wire irs_stall_flag_o  // 指令保留栈FIFO暂停信号输出
 );
+
+    wire idu_lane1_enable;
+
+    generate
+        if (ENABLE_SUPERSCALAR) begin : gen_dual_issue_mode
+            assign idu_lane1_enable = 1'b1;
+        end else begin : gen_scalar_issue_mode
+            assign idu_lane1_enable = 1'b0;
+        end
+    endgenerate
 
     // 内部连线，连接id和id_pipe
     wire [  `INST_ADDR_WIDTH-1:0] id_inst_addr;
@@ -184,7 +196,8 @@ module idu (
     wire                          pending_push_to_fifo = 1'b0;
     wire                          lane1_direct_replay = bundle_lane1_capture;
     wire                          lane1_decode_valid =
-        inst_valid_i && inst1_valid_i && pending_can_capture && !pending_replay_active &&
+        idu_lane1_enable && inst_valid_i && inst1_valid_i &&
+        pending_can_capture && !pending_replay_active &&
         !pending_replay_bubble && !stall_idu_req && !fifo_flush;
     wire                          lane1_capture_needs_bubble =
         (lane1_capture_grp == `DECINFO_GRP_BJP) ||
@@ -402,82 +415,112 @@ module idu (
         .ex_info_bus_o   (ex_info_bus_o)      // 
     );
 
-    idu_decode u_idu_decode_lane1 (
-        .rst_n(rst_n),
-        .inst_i      (inst1_i),
-        .inst_addr_i (inst1_addr_i),
-        .inst_valid_i(lane1_decode_valid),
-        .reg1_raddr_o(lane1_id_reg1_raddr),
-        .reg2_raddr_o(lane1_id_reg2_raddr),
-        .rs1_re_o    (lane1_id_rs1_re),
-        .rs2_re_o    (lane1_id_rs2_re),
-        .dec_imm_o     (lane1_id_dec_imm),
-        .dec_info_bus_o(lane1_id_dec_info_bus),
-        .inst_addr_o   (lane1_id_inst_addr),
-        .reg_we_o      (lane1_id_reg_we),
-        .reg_waddr_o   (lane1_id_reg_waddr),
-        .csr_we_o      (lane1_id_csr_we),
-        .illegal_inst_o(lane1_id_illegal_inst),
-        .ex_info_bus_o (lane1_id_ex_info_bus)
-    );
+    generate
+        if (ENABLE_SUPERSCALAR) begin : gen_lane1_decode_pipe
+            idu_decode u_idu_decode_lane1 (
+                .rst_n(rst_n),
+                .inst_i      (inst1_i),
+                .inst_addr_i (inst1_addr_i),
+                .inst_valid_i(lane1_decode_valid),
+                .reg1_raddr_o(lane1_id_reg1_raddr),
+                .reg2_raddr_o(lane1_id_reg2_raddr),
+                .rs1_re_o    (lane1_id_rs1_re),
+                .rs2_re_o    (lane1_id_rs2_re),
+                .dec_imm_o     (lane1_id_dec_imm),
+                .dec_info_bus_o(lane1_id_dec_info_bus),
+                .inst_addr_o   (lane1_id_inst_addr),
+                .reg_we_o      (lane1_id_reg_we),
+                .reg_waddr_o   (lane1_id_reg_waddr),
+                .csr_we_o      (lane1_id_csr_we),
+                .illegal_inst_o(lane1_id_illegal_inst),
+                .ex_info_bus_o (lane1_id_ex_info_bus)
+            );
 
-    idu_id_pipe u_idu_id_pipe_lane1 (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .inst_i          (inst1_i),
-        .inst_addr_i     (lane1_id_inst_addr),
-        .inst_len_2_i    (1'b0),
-        .reg_we_i        (lane1_id_reg_we),
-        .reg_waddr_i     (lane1_id_reg_waddr),
-        .reg1_raddr_i    (lane1_id_reg1_raddr),
-        .reg2_raddr_i    (lane1_id_reg2_raddr),
-        .rs1_re          (lane1_id_rs1_re),
-        .rs2_re          (lane1_id_rs2_re),
-        .csr_we_i        (lane1_id_csr_we),
-        .dec_info_bus_i  (lane1_id_dec_info_bus),
-        .dec_imm_i       (lane1_id_dec_imm),
-	        .is_pred_branch_i(inst1_is_pred_branch_i),
-	        .is_pred_jalr_i  (inst1_is_pred_jalr_i),
+            idu_id_pipe u_idu_id_pipe_lane1 (
+                .clk  (clk),
+                .rst_n(rst_n),
+                .inst_i          (inst1_i),
+                .inst_addr_i     (lane1_id_inst_addr),
+                .inst_len_2_i    (1'b0),
+                .reg_we_i        (lane1_id_reg_we),
+                .reg_waddr_i     (lane1_id_reg_waddr),
+                .reg1_raddr_i    (lane1_id_reg1_raddr),
+                .reg2_raddr_i    (lane1_id_reg2_raddr),
+                .rs1_re          (lane1_id_rs1_re),
+                .rs2_re          (lane1_id_rs2_re),
+                .csr_we_i        (lane1_id_csr_we),
+                .dec_info_bus_i  (lane1_id_dec_info_bus),
+                .dec_imm_i       (lane1_id_dec_imm),
+	                .is_pred_branch_i(inst1_is_pred_branch_i),
+	                .is_pred_jalr_i  (inst1_is_pred_jalr_i),
 			        .pred_target_i   (inst1_pred_target_i),
 			        .pred_history_i  (inst1_pred_history_i),
 			        .pred_counter_i  (inst1_pred_counter_i),
 			        .ras_sp_i        (inst1_ras_sp_i),
 		        .ras_count_i     (inst1_ras_count_i),
-	        .inst_valid_i    (lane1_decode_valid),
-        .illegal_inst_i  (lane1_id_illegal_inst),
-        .ex_info_bus_i   (lane1_id_ex_info_bus),
-        .stall_flag_i    (stall_flag_i),
-        .inst_addr_o     (lane1_inst_addr_o),
-        .inst_len_2_o    (lane1_inst_len_2_o),
-        .reg_we_o        (lane1_reg_we_o),
-        .reg_waddr_o     (lane1_reg_waddr_o),
-        .reg1_raddr_o    (lane1_reg1_raddr_o),
-        .reg2_raddr_o    (lane1_reg2_raddr_o),
-        .csr_we_o        (lane1_csr_we_o),
-        .dec_imm_o       (lane1_dec_imm_o),
-        .dec_info_bus_o  (lane1_dec_info_bus_o),
-        .is_pred_branch_o(lane1_is_pred_branch_o),
-        .is_pred_jalr_o  (lane1_is_pred_jalr_o),
+	                .inst_valid_i    (lane1_decode_valid),
+                .illegal_inst_i  (lane1_id_illegal_inst),
+                .ex_info_bus_i   (lane1_id_ex_info_bus),
+                .stall_flag_i    (stall_flag_i),
+                .inst_addr_o     (lane1_inst_addr_o),
+                .inst_len_2_o    (lane1_inst_len_2_o),
+                .reg_we_o        (lane1_reg_we_o),
+                .reg_waddr_o     (lane1_reg_waddr_o),
+                .reg1_raddr_o    (lane1_reg1_raddr_o),
+                .reg2_raddr_o    (lane1_reg2_raddr_o),
+                .csr_we_o        (lane1_csr_we_o),
+                .dec_imm_o       (lane1_dec_imm_o),
+                .dec_info_bus_o  (lane1_dec_info_bus_o),
+                .is_pred_branch_o(lane1_is_pred_branch_o),
+                .is_pred_jalr_o  (lane1_is_pred_jalr_o),
 		        .pred_target_o   (lane1_pred_target_o),
 		        .pred_history_o  (lane1_pred_history_o),
 		        .pred_counter_o  (lane1_pred_counter_o),
 		        .ras_sp_o        (lane1_ras_sp_o),
-	        .ras_count_o     (lane1_ras_count_o),
-	        .inst_valid_o    (lane1_inst_valid_pipe),
-        .illegal_inst_o  (lane1_illegal_inst_o),
-        .inst_o          (lane1_inst_o),
-        .rs1_re_o        (lane1_id_pipe_rs1_re),
-        .rs2_re_o        (lane1_id_pipe_rs2_re),
-        .ex_info_bus_o   (lane1_ex_info_bus_o)
-    );
+	                .ras_count_o     (lane1_ras_count_o),
+	                .inst_valid_o    (lane1_inst_valid_pipe),
+                .illegal_inst_o  (lane1_illegal_inst_o),
+                .inst_o          (lane1_inst_o),
+                .rs1_re_o        (lane1_id_pipe_rs1_re),
+                .rs2_re_o        (lane1_id_pipe_rs2_re),
+                .ex_info_bus_o   (lane1_ex_info_bus_o)
+            );
 
-    assign lane1_rs1_re_o = lane1_id_pipe_rs1_re;
-    assign lane1_rs2_re_o = lane1_id_pipe_rs2_re;
+            assign lane1_rs1_re_o = lane1_id_pipe_rs1_re;
+            assign lane1_rs2_re_o = lane1_id_pipe_rs2_re;
+            assign lane1_inst_valid_o =
+                lane1_inst_valid_pipe && !lane0_from_pending_pipe &&
+                !lane0_from_lane1_replay_pipe;
+        end else begin : gen_no_lane1_decode_pipe
+            assign lane1_inst_addr_o = {`INST_ADDR_WIDTH{1'b0}};
+            assign lane1_inst_len_2_o = 1'b0;
+            assign lane1_reg_we_o = 1'b0;
+            assign lane1_reg_waddr_o = {`REG_ADDR_WIDTH{1'b0}};
+            assign lane1_reg1_raddr_o = {`REG_ADDR_WIDTH{1'b0}};
+            assign lane1_reg2_raddr_o = {`REG_ADDR_WIDTH{1'b0}};
+            assign lane1_csr_we_o = 1'b0;
+            assign lane1_dec_imm_o = {`REG_DATA_WIDTH{1'b0}};
+            assign lane1_dec_info_bus_o = {`DECINFO_WIDTH{1'b0}};
+            assign lane1_is_pred_branch_o = 1'b0;
+            assign lane1_is_pred_jalr_o = 1'b0;
+            assign lane1_pred_target_o = {`INST_ADDR_WIDTH{1'b0}};
+            assign lane1_pred_history_o = {`ALKAID_BPU_GHR_BITS{1'b0}};
+            assign lane1_pred_counter_o = {`ALKAID_BPU_CTR_BITS{1'b0}};
+            assign lane1_ras_sp_o = {`ALKAID_RAS_IDX_BITS{1'b0}};
+            assign lane1_ras_count_o = {`ALKAID_RAS_COUNT_BITS{1'b0}};
+            assign lane1_inst_valid_pipe = 1'b0;
+            assign lane1_inst_valid_o = 1'b0;
+            assign lane1_illegal_inst_o = 1'b0;
+            assign lane1_inst_o = {`INST_DATA_WIDTH{1'b0}};
+            assign lane1_id_pipe_rs1_re = 1'b0;
+            assign lane1_id_pipe_rs2_re = 1'b0;
+            assign lane1_rs1_re_o = 1'b0;
+            assign lane1_rs2_re_o = 1'b0;
+            assign lane1_ex_info_bus_o = {`EX_INFO_BUS_WIDTH{1'b0}};
+        end
+    endgenerate
+
     assign rs1_re_o = id_pipe_rs1_re;
     assign rs2_re_o = id_pipe_rs2_re;
-
-    assign lane1_inst_valid_o =
-        lane1_inst_valid_pipe && !lane0_from_pending_pipe &&
-        !lane0_from_lane1_replay_pipe;
 
 endmodule
