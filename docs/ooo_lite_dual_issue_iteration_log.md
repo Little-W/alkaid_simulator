@@ -1,5 +1,107 @@
 # OoO-lite Dual-Issue Iteration Log
 
+## 2026-06-30: 自研重窗口 OoO 双发射快照
+
+### 背景
+
+优化方向已经从早期小步 OoO-lite 调优，推进到 Alkaid 自研重窗口乱序双发射架构。阶段目标仍然是约 `4.5 CoreMark/MHz`。本检查点用于记录暂停性能优化前的已验证 RTL 状态，并作为后续文档化和 git 分类提交的依据。
+
+### 已实现架构
+
+- 2-wide RV32 fetch/decode/dispatch 路径。
+- 64-bit fetch beat，可覆盖两条 RV32 指令。
+- 自研前端预测结构：
+  - 512 set、2-way BTB。
+  - 4096 项 2-bit BHT。
+  - speculative fetch history 与 RAS 元数据。
+  - commit 顺序分支上下文学习。
+- `branch_context.sv` 按 ROB id 保存 execute 阶段写入的最终分支上下文，并按 commit 顺序 drain learn event。
+- 重窗口后端配置：
+  - `COMMIT_ID_WIDTH=7`.
+  - 128 个 commit-id scoreboard 槽。
+  - 128-entry ROB。
+  - 128 个物理/重命名寄存器项。
+  - 64-entry IQ。
+  - 64-entry LQ。
+  - 64-entry SQ。
+  - 32 个 branch checkpoint。
+- 双整数 ALU，单 LSU，单 MUL，单 DIV。
+- Store queue 通过顺序 ROB commit 授权后 drain。
+- Load 不再全局等待 `store_pending_q`，只在存在真实 older-store hazard 时等待。
+- 早期 Alkaid LSU hot-cache 实验不属于当前架构方向，当前保持关闭；timed run 中 `hot_hit=0`。
+
+### 已验证 CoreMark 结果
+
+命令：
+
+```text
+make coremark DUMPWAVE=0
+```
+
+CRC：
+
+```text
+crclist   = e714
+crcmatrix = 1fd7
+crcstate  = 8e3a
+crcfinal  = e714
+```
+
+指标：
+
+```text
+Total ticks      : 234469
+Iterations/Sec   : 426.912568
+Total cycles     : 287028
+Instructions     : 220206
+IPC              : 0.7672
+Estimate @100MHz : 348.3981 CoreMark
+```
+
+计时区间细节：
+
+```text
+TIMED_REGION_METRIC: cycles=234468 issue_cur=164412 qstall=24614 raw=78258
+TIMED_QSTALL_METRIC: raw=12677 waw=0 barrier=6 nonqueue=2340
+TIMED_LOAD_RAW: q_alu=421 q_mem=5863 q_bjp=3845 lsu_byp_alu=1240 lsu_byp_bjp=3364
+TIMED_BRANCH_METRIC: total=49448 cond=43127 pred=27167 rollback=1364
+DP_MIRROR_METRIC: full_rob=906 full_iq=5 full_lq=0 full_sq=0 max_rob=128 max_iq=64 max_lq=34 max_sq=47 max_br=18
+```
+
+短 CoreMark 回归仍会打印官方 10 秒有效性提示；这是 `ITERATIONS=1` 的预期现象。当前架构回归以 CRC 一致作为正确性判断。
+
+### 与前序检查点对比
+
+- 96/96/SQ48 已验证快照：
+  `ITERATIONS_PER_SEC_AT_100MHZ=347.5613`.
+- 移除全局 store-pending load 阻塞后：
+  `ITERATIONS_PER_SEC_AT_100MHZ=348.1943`.
+- 当前 128/128/SQ64 重窗口快照：
+  `ITERATIONS_PER_SEC_AT_100MHZ=348.3981`.
+
+重窗口降低了 ROB-full 压力，但分数提升很小。这说明剩余性能差距不能靠单纯扩大窗口解决。
+
+### 当前瓶颈
+
+- load 依赖消费者：
+  `TIMED_LOAD_RAW q_mem=5863 q_bjp=3845`.
+- 分支恢复：
+  `TIMED_BRANCH_METRIC rollback=1364`.
+- legacy commit-id scoreboard 和 WBU latest-write scan 已扩大到 128 entry，后续可能成为 Vivado 时序压力。
+- LSU 已具备 LQ/SQ 顺序约束，但还缺少完整 load replay、hazard prediction 和 dedicated DCache 路径。
+
+### 已停止实验
+
+曾启动过 24-bit fetch-history 实验。用户要求暂停性能优化后，该实验已中断，未纳入验证快照。当前检查点保留最近完成 CoreMark 验证的 12-bit history 状态。
+
+### 文档化之后的后续工作
+
+1. 将宽 legacy dependency scoreboard 拆成更窄的物理寄存器依赖表。
+2. 为 load-use 链条加入 load replay 或 reschedule 支持。
+3. 从干净工作区重新验证 24-bit GHR。
+4. 评估 dedicated DCache 或 SRAM-hit speculation，不恢复旧 hot-cache 实验。
+5. 在继续增加宽 CAM 或大 fanout 结构前先跑 Vivado timing。
+
 ## 2026-06-28: Iteration 1 - Expand Producer Tags and Add RS Scaffold
 
 Branch: `ooo_lite_dual_issue_4p2`
