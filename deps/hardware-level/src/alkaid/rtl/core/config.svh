@@ -122,10 +122,10 @@
 `define ENABLE_BPU_TAGE 0
 `endif
 `ifndef BPU_BTB_SETS
-`define BPU_BTB_SETS 128
+`define BPU_BTB_SETS 256
 `endif
 `ifndef BPU_GSHARE_ENTRIES
-`define BPU_GSHARE_ENTRIES 256
+`define BPU_GSHARE_ENTRIES 2048
 `endif
 `ifndef BPU_GHR_BITS
 `define BPU_GHR_BITS 2
@@ -258,28 +258,28 @@
 `define COMMIT_ID_WIDTH 7
 `endif
 `ifndef OOO_RS_DEPTH
-`define OOO_RS_DEPTH 16
+`define OOO_RS_DEPTH 8
 `endif
 `ifndef OOO_IQ_DEPTH
-`define OOO_IQ_DEPTH 64
+`define OOO_IQ_DEPTH 32
 `endif
 `ifndef OOO_CQ_DEPTH
-`define OOO_CQ_DEPTH 64
+`define OOO_CQ_DEPTH 32
 `endif
 `ifndef OOO_ROB_DEPTH
-`define OOO_ROB_DEPTH 128
+`define OOO_ROB_DEPTH 64
 `endif
 `ifndef OOO_PHYS_REGS
 `define OOO_PHYS_REGS 128
 `endif
 `ifndef OOO_LQ_DEPTH
-`define OOO_LQ_DEPTH 64
+`define OOO_LQ_DEPTH 32
 `endif
 `ifndef OOO_SQ_DEPTH
-`define OOO_SQ_DEPTH 64
+`define OOO_SQ_DEPTH 32
 `endif
 `ifndef OOO_BRANCH_CKPT_DEPTH
-`define OOO_BRANCH_CKPT_DEPTH 32
+`define OOO_BRANCH_CKPT_DEPTH 16
 `endif
 `ifndef ENABLE_DISPATCH_WAIT3
 `define ENABLE_DISPATCH_WAIT3 1

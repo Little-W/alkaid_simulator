@@ -2608,8 +2608,8 @@ proc configure_alkaid_feature_parameters {} {
         BPU_CORR_PHT_ENTRIES [verilog_define_value BPU_CORR_PHT_ENTRIES 128] \
         BPU_JALR_ENTRIES [verilog_define_value BPU_JALR_ENTRIES 8] \
         BPU_RAS_DEPTH [verilog_define_value BPU_RAS_DEPTH 2] \
-        BPU_BTB_SETS [verilog_define_value BPU_BTB_SETS 128] \
-        BPU_GSHARE_ENTRIES [verilog_define_value BPU_GSHARE_ENTRIES 256] \
+        BPU_BTB_SETS [verilog_define_value BPU_BTB_SETS 256] \
+        BPU_GSHARE_ENTRIES [verilog_define_value BPU_GSHARE_ENTRIES 2048] \
         BPU_GHR_BITS [verilog_define_value BPU_GHR_BITS 2] \
         BPU_ENH_RAS_DEPTH [verilog_define_value BPU_ENH_RAS_DEPTH 2] \
         BPU_TAGE_TABLES [verilog_define_value BPU_TAGE_TABLES 4] \
@@ -2848,6 +2848,10 @@ ensure_alkaid_xgui_layout $ip_xgui_tcl
 ensure_component_source_file $ip_component_xml \
     "src/exu_bypass_bank.sv" "src/exu_bru.sv"
 ensure_component_source_file $ip_component_xml \
+    "src/branch_context.sv" "src/core_top.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/ooo_dispatch_dp.sv" "src/dispatch.sv"
+ensure_component_source_file $ip_component_xml \
     "src/rvc_decompressor.sv" "src/ifu.sv"
 ensure_component_source_file $ip_component_xml \
     "src/ifu_c_stream.sv" "src/rvc_decompressor.sv"
@@ -2892,6 +2896,8 @@ generate_target all $bd_file
 export_ip_user_files -of_objects $bd_file -no_script -sync -force -quiet
 mirror_ip_user_shared_to_generated $project_path
 ensure_generated_ip_source_files $project_path "exu_bypass_bank.sv" "exu_bru.sv"
+ensure_generated_ip_source_files $project_path "branch_context.sv" "alkaid_soc_top.sv"
+ensure_generated_ip_source_files $project_path "ooo_dispatch_dp.sv" "dispatch.sv"
 ensure_generated_ip_source_files $project_path "rvc_decompressor.sv" "ifu.sv"
 ensure_generated_ip_source_files $project_path "ifu_c_stream.sv" "rvc_decompressor.sv"
 ensure_generated_ip_source_files $project_path "enhanced_bpu.sv" "sbpu.sv"
