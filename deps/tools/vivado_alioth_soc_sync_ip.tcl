@@ -258,6 +258,11 @@ proc ensure_alioth_hot_cache_component_parameters {component_xml} {
     set content [set_xml_value_by_id $content "PARAM_VALUE.ENABLE_LSU_HOT_CACHE" 0 changed]
     set content [set_xml_value_by_id $content "MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE" 0 changed]
 
+    set hot_cache_depth_dependency "([alioth_xml_param_dep ENABLE_LSU_HOT_CACHE] = 1)"
+    set content [alioth_xml_set_named_block_enablement \
+        $content parameter LSU_HOT_CACHE_DEPTH parameterInfo PARAM_ENABLEMENT \
+        $hot_cache_depth_dependency false changed]
+
     if {[regexp {<xilinx:coreRevision>([0-9]+)</xilinx:coreRevision>} \
             $content match core_revision]} {
         if {$core_revision < $min_hot_cache_core_revision} {
@@ -308,6 +313,17 @@ proc ensure_alioth_hot_cache_xgui_parameters {xgui_tcl} {
         set changed 1
     }
 
+    set depth_enable_proc [string trimright [alioth_lsu_xgui_param_enable_proc LSU_HOT_CACHE_DEPTH]]
+    set param_proc_anchor "proc update_MODELPARAM_VALUE.ENABLE_RV64"
+    if {[string first "proc update_PARAM_ENABLEMENT.LSU_HOT_CACHE_DEPTH " $content] < 0} {
+        set content [insert_text_before_anchor $content $param_proc_anchor \
+            "\n${depth_enable_proc}\n" "LSU hot-cache depth enablement proc" $xgui_tcl]
+        set changed 1
+    } else {
+        set content [replace_tcl_proc $content "update_PARAM_ENABLEMENT.LSU_HOT_CACHE_DEPTH" \
+            $depth_enable_proc changed]
+    }
+
     set old_depth_validate "proc validate_PARAM_VALUE.LSU_HOT_CACHE_DEPTH { PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {\n  set depth \[get_property value \${PARAM_VALUE.LSU_HOT_CACHE_DEPTH}\]\n  if {!\[string is integer -strict \$depth\]} {\n    return false\n  }\n  return \[expr {\$depth >= 1 && \$depth <= 64}\]\n}\n"
     set new_depth_validate "proc validate_PARAM_VALUE.LSU_HOT_CACHE_DEPTH { PARAM_VALUE.LSU_HOT_CACHE_DEPTH } {\n  return true\n}\n"
     if {[string first $old_depth_validate $content] >= 0} {
@@ -331,6 +347,18 @@ proc ensure_alioth_hot_cache_xgui_parameters {xgui_tcl} {
     }
 }
 
+proc alioth_lsu_xgui_param_enable_proc {name} {
+    if {$name eq "LSU_HOT_CACHE_DEPTH"} {
+        return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_LSU_HOT_CACHE } {
+  set hot_cache_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_LSU_HOT_CACHE}]]
+  set_property enabled $hot_cache_on ${PARAM_ENABLEMENT.%s}
+}
+} $name $name $name]
+    }
+
+    return ""
+}
+
 proc alioth_mem_init_parameter_specs {} {
     return [list \
         [list INIT_ITCM "Enable ITCM Init" "初始化ITCM" \
@@ -341,6 +369,36 @@ proc alioth_mem_init_parameter_specs {} {
             "Initialize DTCM contents from the configured memory file." 0 24 1] \
         [list DTCM_INIT_FILE "DTCM Init File" "DTCM初始化文件" \
             "DTCM memory initialization file used when INIT_DTCM is enabled." main_dtcm.mem 25 0]]
+}
+
+proc alioth_mem_init_param_enable_dependency {name} {
+    if {$name eq "ITCM_INIT_FILE"} {
+        return "([alioth_xml_param_dep INIT_ITCM] = 1)"
+    }
+    if {$name eq "DTCM_INIT_FILE"} {
+        return "([alioth_xml_param_dep INIT_DTCM] = 1)"
+    }
+
+    return ""
+}
+
+proc alioth_mem_init_xgui_param_enable_proc {name} {
+    if {$name eq "ITCM_INIT_FILE"} {
+        return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.INIT_ITCM } {
+  set init_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.INIT_ITCM}]]
+  set_property enabled $init_on ${PARAM_ENABLEMENT.%s}
+}
+} $name $name $name]
+    }
+    if {$name eq "DTCM_INIT_FILE"} {
+        return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.INIT_DTCM } {
+  set init_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.INIT_DTCM}]]
+  set_property enabled $init_on ${PARAM_ENABLEMENT.%s}
+}
+} $name $name $name]
+    }
+
+    return ""
 }
 
 proc alioth_perip_parameter_specs {} {
@@ -742,12 +800,12 @@ proc ensure_alioth_mem_init_component_parameters {component_xml} {
         }
     }
 
-    foreach spec [alioth_bpu_parameter_specs] {
-        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
-        set param_dependency [alioth_bpu_param_enable_dependency $name]
+    foreach spec [alioth_mem_init_parameter_specs] {
+        lassign $spec name model_display user_display description default_value order is_bool
+        set param_dependency [alioth_mem_init_param_enable_dependency $name]
         if {$param_dependency ne ""} {
             set content [alioth_xml_set_named_block_enablement \
-                $content parameter $name parameterInfo PARAM_ENABLEMENT $param_dependency true changed]
+                $content parameter $name parameterInfo PARAM_ENABLEMENT $param_dependency false changed]
         }
     }
 
@@ -795,6 +853,18 @@ proc ensure_alioth_mem_init_xgui_parameters {xgui_tcl} {
         set content [insert_text_after_anchor $content $anchor $insert_text \
             "memory init XGUI parameter procs" $xgui_tcl]
         set changed 1
+    }
+
+    set param_proc_anchor "proc update_MODELPARAM_VALUE.ENABLE_RV64"
+    foreach name {ITCM_INIT_FILE DTCM_INIT_FILE} {
+        set update_proc [string trimright [alioth_mem_init_xgui_param_enable_proc $name]]
+        if {[string first "proc update_PARAM_ENABLEMENT.$name " $content] < 0} {
+            set content [insert_text_before_anchor $content $param_proc_anchor \
+                "\n${update_proc}\n" "$name XGUI parameter enablement proc" $xgui_tcl]
+            set changed 1
+        } else {
+            set content [replace_tcl_proc $content "update_PARAM_ENABLEMENT.$name" $update_proc changed]
+        }
     }
 
     if {[string first "proc update_MODELPARAM_VALUE.INIT_ITCM" $content] < 0} {
@@ -1101,7 +1171,58 @@ proc alioth_bpu_param_enable_dependency {name} {
     return ""
 }
 
+proc alioth_bpu_param_enablement_default {name} {
+    set visibility [alioth_bpu_parameter_visibility $name]
+    if {$visibility in {enhanced tage}} {
+        return false
+    }
+
+    return true
+}
+
 proc alioth_bpu_xgui_update_param_proc {name} {
+    if {$name in [alioth_bpu_loop_param_names]} {
+        return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s PARAM_VALUE.ENABLE_BPU_LOOP_PRED } {
+  set loop_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_LOOP_PRED}]]
+  set_property enabled $loop_on ${PARAM_VALUE.%s}
+}
+} $name $name $name]
+    }
+
+    if {$name in [alioth_bpu_corr_param_names]} {
+        return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s PARAM_VALUE.ENABLE_BPU_ENHANCED PARAM_VALUE.ENABLE_BPU_CORR_PRED } {
+  set enhanced_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
+  set corr_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_CORR_PRED}]]
+  set_property enabled [expr {!$enhanced_on && $corr_on}] ${PARAM_VALUE.%s}
+}
+} $name $name $name]
+    }
+
+    if {$name in [alioth_bpu_base_param_names]} {
+        return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s PARAM_VALUE.ENABLE_BPU_ENHANCED } {
+  set enhanced_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
+  set_property enabled [expr {!$enhanced_on}] ${PARAM_VALUE.%s}
+}
+} $name $name $name]
+    }
+
+    if {$name in [alioth_bpu_tage_param_names]} {
+        return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s PARAM_VALUE.ENABLE_BPU_ENHANCED PARAM_VALUE.ENABLE_BPU_TAGE } {
+  set enhanced_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
+  set tage_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_TAGE}]]
+  set_property enabled [expr {$enhanced_on && $tage_on}] ${PARAM_VALUE.%s}
+}
+} $name $name $name]
+    }
+
+    if {$name in [alioth_bpu_enhanced_param_names]} {
+        return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s PARAM_VALUE.ENABLE_BPU_ENHANCED } {
+  set enhanced_on [alioth_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
+  set_property enabled $enhanced_on ${PARAM_VALUE.%s}
+}
+} $name $name $name]
+    }
+
     return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s } {}
 } $name $name]
 }
@@ -1385,6 +1506,16 @@ proc ensure_alioth_bpu_component_parameters {component_xml} {
         }
     }
 
+    foreach spec [alioth_bpu_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        set param_dependency [alioth_bpu_param_enable_dependency $name]
+        if {$param_dependency ne ""} {
+            set default_enabled [alioth_bpu_param_enablement_default $name]
+            set content [alioth_xml_set_named_block_enablement \
+                $content parameter $name parameterInfo PARAM_ENABLEMENT $param_dependency $default_enabled changed]
+        }
+    }
+
     if {[regexp {<xilinx:coreRevision>([0-9]+)</xilinx:coreRevision>} \
             $content match core_revision]} {
         if {$core_revision < $min_bpu_core_revision} {
@@ -1581,6 +1712,7 @@ proc alioth_xgui_init_gui_block {} {
     lappend lines {}
     lappend lines {  set LSU_HOT_CACHE_DEPTH [ipgui::add_param $IPINST -name "LSU_HOT_CACHE_DEPTH" -parent ${lsu_group}]}
     lappend lines {  set_property tooltip {Direct-mapped LSU hot-cache entry count. RTL caps values above 64.} ${LSU_HOT_CACHE_DEPTH}}
+    lappend lines {  set_property enabled false ${LSU_HOT_CACHE_DEPTH}}
     lappend lines {}
 
     foreach spec [alioth_mem_init_parameter_specs] {
@@ -1588,6 +1720,9 @@ proc alioth_xgui_init_gui_block {} {
         set widget [expr {$is_bool ? " -widget comboBox" : ""}]
         lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${mem_init_group}$widget\]"
         lappend lines "  set_property tooltip {$description} \${$name}"
+        if {$name in {ITCM_INIT_FILE DTCM_INIT_FILE}} {
+            lappend lines "  set_property enabled false \${$name}"
+        }
         lappend lines {}
     }
 
@@ -2041,6 +2176,13 @@ proc configure_alioth_feature_parameters {} {
     set enable_perip_i2c0 [verilog_define_bool ENABLE_PERIP_I2C0 0]
     set enable_perip_i2c1 [verilog_define_bool ENABLE_PERIP_I2C1 0]
     set enable_perip_uart1 [verilog_define_bool ENABLE_PERIP_UART1 0]
+    set enable_lsu_hot_cache [verilog_define_bool ENABLE_LSU_HOT_CACHE 0]
+    set init_itcm [verilog_define_bool INIT_ITCM 0]
+    set init_dtcm [verilog_define_bool INIT_DTCM 0]
+    set enable_bpu_enhanced [verilog_define_bool ENABLE_BPU_ENHANCED 0]
+    set enable_bpu_loop_pred [verilog_define_bool ENABLE_BPU_LOOP_PRED 1]
+    set enable_bpu_corr_pred [verilog_define_bool ENABLE_BPU_CORR_PRED 1]
+    set enable_bpu_tage [verilog_define_bool ENABLE_BPU_TAGE 0]
 
     if {!$enable_perip_gpio0} {
         set enable_perip_timer 0
@@ -2060,16 +2202,16 @@ proc configure_alioth_feature_parameters {} {
         ENABLE_C [verilog_define_bool ENABLE_C 0] \
         ENABLE_A [verilog_define_bool ENABLE_A 0] \
         ENABLE_MISALIGNED_DATA [verilog_define_bool ENABLE_MISALIGNED_DATA 0] \
-        ENABLE_LSU_HOT_CACHE [verilog_define_bool ENABLE_LSU_HOT_CACHE 0] \
+        ENABLE_LSU_HOT_CACHE $enable_lsu_hot_cache \
         LSU_HOT_CACHE_DEPTH [verilog_define_value LSU_HOT_CACHE_DEPTH 2] \
-        INIT_ITCM [verilog_define_bool INIT_ITCM 0] \
+        INIT_ITCM $init_itcm \
         ITCM_INIT_FILE [verilog_define_string ITCM_INIT_FILE main_itcm.mem] \
-        INIT_DTCM [verilog_define_bool INIT_DTCM 0] \
+        INIT_DTCM $init_dtcm \
         DTCM_INIT_FILE [verilog_define_string DTCM_INIT_FILE main_dtcm.mem] \
-        ENABLE_BPU_ENHANCED [verilog_define_bool ENABLE_BPU_ENHANCED 0] \
-        ENABLE_BPU_LOOP_PRED [verilog_define_bool ENABLE_BPU_LOOP_PRED 1] \
-        ENABLE_BPU_CORR_PRED [verilog_define_bool ENABLE_BPU_CORR_PRED 1] \
-        ENABLE_BPU_TAGE [verilog_define_bool ENABLE_BPU_TAGE 0] \
+        ENABLE_BPU_ENHANCED $enable_bpu_enhanced \
+        ENABLE_BPU_LOOP_PRED $enable_bpu_loop_pred \
+        ENABLE_BPU_CORR_PRED $enable_bpu_corr_pred \
+        ENABLE_BPU_TAGE $enable_bpu_tage \
         BPU_BHT_ENTRIES [verilog_define_value BPU_BHT_ENTRIES 32] \
         BPU_LOOP_ENTRIES [verilog_define_value BPU_LOOP_ENTRIES 8] \
         BPU_LOOP_TAG_WIDTH [verilog_define_value BPU_LOOP_TAG_WIDTH 10] \
@@ -2100,6 +2242,40 @@ proc configure_alioth_feature_parameters {} {
         ENABLE_PERIP_GPIO1 [verilog_define_bool ENABLE_PERIP_GPIO1 0]]
 
     foreach {feature value} $feature_values {
+        if {$feature eq "LSU_HOT_CACHE_DEPTH" && !$enable_lsu_hot_cache} {
+            puts "Skip [get_property NAME $cell] CONFIG.$feature; ENABLE_LSU_HOT_CACHE is disabled"
+            continue
+        }
+        if {$feature eq "ITCM_INIT_FILE" && !$init_itcm} {
+            puts "Skip [get_property NAME $cell] CONFIG.$feature; INIT_ITCM is disabled"
+            continue
+        }
+        if {$feature eq "DTCM_INIT_FILE" && !$init_dtcm} {
+            puts "Skip [get_property NAME $cell] CONFIG.$feature; INIT_DTCM is disabled"
+            continue
+        }
+        if {$feature in [alioth_bpu_base_param_names] && $enable_bpu_enhanced} {
+            puts "Skip [get_property NAME $cell] CONFIG.$feature; ENABLE_BPU_ENHANCED is enabled"
+            continue
+        }
+        if {$feature in [alioth_bpu_loop_param_names] && !$enable_bpu_loop_pred} {
+            puts "Skip [get_property NAME $cell] CONFIG.$feature; ENABLE_BPU_LOOP_PRED is disabled"
+            continue
+        }
+        if {$feature in [alioth_bpu_corr_param_names] &&
+                ($enable_bpu_enhanced || !$enable_bpu_corr_pred)} {
+            puts "Skip [get_property NAME $cell] CONFIG.$feature; two-level history predictor is disabled"
+            continue
+        }
+        if {$feature in [alioth_bpu_enhanced_param_names] && !$enable_bpu_enhanced} {
+            puts "Skip [get_property NAME $cell] CONFIG.$feature; ENABLE_BPU_ENHANCED is disabled"
+            continue
+        }
+        if {$feature in [alioth_bpu_tage_param_names] &&
+                (!$enable_bpu_enhanced || !$enable_bpu_tage)} {
+            puts "Skip [get_property NAME $cell] CONFIG.$feature; TAGE predictor is disabled"
+            continue
+        }
         set_bd_config_if_present $cell $feature $value
     }
 }
