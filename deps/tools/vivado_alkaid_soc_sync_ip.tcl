@@ -336,6 +336,95 @@ proc set_xml_value_by_id {content value_id value changed_var} {
     return [join $out_lines "\n"]
 }
 
+proc ensure_alkaid_core_component_parameters {component_xml} {
+    if {![file exists $component_xml]} {
+        puts "WARNING: IP component.xml not found: $component_xml"
+        return
+    }
+
+    set fp [open $component_xml r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    set min_core_arch_revision 100
+    set model_anchor "    </spirit:modelParameters>\n  </spirit:model>\n"
+    set user_anchor "  </spirit:parameters>\n  <spirit:vendorExtensions>\n"
+
+    if {[string first "MODELPARAM_VALUE.ENABLE_SUPERSCALAR" $content] < 0} {
+        set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>ENABLE_SUPERSCALAR</spirit:name>\n        <spirit:displayName>Enable Dual Issue</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.ENABLE_SUPERSCALAR\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.ENABLE_SUPERSCALAR&apos;))\" spirit:order=\"11\" spirit:minimum=\"0\" spirit:maximum=\"1\" spirit:rangeType=\"long\">1</spirit:value>\n      </spirit:modelParameter>\n"
+        set content [insert_text_before_anchor $content $model_anchor $model_param \
+            "ENABLE_SUPERSCALAR model parameter" $component_xml]
+        set changed 1
+    }
+
+    if {[string first "spirit:id=\"PARAM_VALUE.ENABLE_SUPERSCALAR\"" $content] < 0} {
+        set user_param "    <spirit:parameter>\n      <spirit:name>ENABLE_SUPERSCALAR</spirit:name>\n      <spirit:displayName>双发射模式</spirit:displayName>\n      <spirit:description>Enable the dual-issue front-end, dispatch, and execution steering mode.</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.ENABLE_SUPERSCALAR\" spirit:choiceRef=\"choice_pairs_alkaid_onoff\" spirit:order=\"11\">1</spirit:value>\n    </spirit:parameter>\n"
+        set content [insert_text_before_anchor $content $user_anchor $user_param \
+            "ENABLE_SUPERSCALAR user parameter" $component_xml]
+        set changed 1
+    }
+
+    set content [set_xml_value_by_id $content "PARAM_VALUE.ENABLE_SUPERSCALAR" 1 changed]
+    set content [set_xml_value_by_id $content "MODELPARAM_VALUE.ENABLE_SUPERSCALAR" 1 changed]
+
+    if {[regexp {<xilinx:coreRevision>([0-9]+)</xilinx:coreRevision>} \
+            $content match core_revision]} {
+        if {$core_revision < $min_core_arch_revision} {
+            regsub {<xilinx:coreRevision>[0-9]+</xilinx:coreRevision>} \
+                $content "<xilinx:coreRevision>$min_core_arch_revision</xilinx:coreRevision>" content
+            set changed 1
+        } elseif {$changed} {
+            set next_core_revision [expr {$core_revision + 1}]
+            regsub {<xilinx:coreRevision>[0-9]+</xilinx:coreRevision>} \
+                $content "<xilinx:coreRevision>$next_core_revision</xilinx:coreRevision>" content
+            set changed 1
+        }
+    }
+
+    if {$changed} {
+        set fp [open $component_xml w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Registered core architecture IP parameters in $component_xml"
+    }
+}
+
+proc ensure_alkaid_core_xgui_parameters {xgui_tcl} {
+    if {![file exists $xgui_tcl]} {
+        puts "WARNING: IP XGUI Tcl not found: $xgui_tcl"
+        return
+    }
+
+    set fp [open $xgui_tcl r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    set param_proc_anchor "proc update_MODELPARAM_VALUE.ENABLE_RV64"
+
+    if {[string first "proc update_PARAM_VALUE.ENABLE_SUPERSCALAR " $content] < 0} {
+        set insert_text "\nproc update_PARAM_VALUE.ENABLE_SUPERSCALAR { PARAM_VALUE.ENABLE_SUPERSCALAR } {}\nproc validate_PARAM_VALUE.ENABLE_SUPERSCALAR { PARAM_VALUE.ENABLE_SUPERSCALAR } {\n  return true\n}\n"
+        set content [insert_text_before_anchor $content $param_proc_anchor $insert_text \
+            "ENABLE_SUPERSCALAR XGUI parameter proc" $xgui_tcl]
+        set changed 1
+    }
+
+    if {[string first "proc update_MODELPARAM_VALUE.ENABLE_SUPERSCALAR " $content] < 0} {
+        set insert_text "\nproc update_MODELPARAM_VALUE.ENABLE_SUPERSCALAR { MODELPARAM_VALUE.ENABLE_SUPERSCALAR PARAM_VALUE.ENABLE_SUPERSCALAR } {\n  set_property value \[get_property value \${PARAM_VALUE.ENABLE_SUPERSCALAR}\] \${MODELPARAM_VALUE.ENABLE_SUPERSCALAR}\n}\n"
+        set content [insert_text_before_anchor $content $param_proc_anchor $insert_text \
+            "ENABLE_SUPERSCALAR XGUI model parameter proc" $xgui_tcl]
+        set changed 1
+    }
+
+    if {$changed} {
+        set fp [open $xgui_tcl w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Registered core architecture XGUI parameters in $xgui_tcl"
+    }
+}
+
 proc ensure_alkaid_hot_cache_component_parameters {component_xml} {
     if {![file exists $component_xml]} {
         puts "WARNING: IP component.xml not found: $component_xml"
@@ -1911,6 +2000,13 @@ proc alkaid_xgui_init_gui_block {} {
     lappend lines {  set_property tooltip {Enable or disable the Zbs single-bit bit-manipulation extension.} ${ENABLE_ZBS}}
     lappend lines {}
 
+    lappend lines {  set core_page [ipgui::add_page $IPINST -name "Core Pipeline" -layout vertical]}
+    lappend lines {  set core_group [ipgui::add_group $IPINST -name Core_Architecture -parent ${core_page} -display_name {Core Architecture} -layout vertical]}
+    lappend lines {}
+    lappend lines {  set ENABLE_SUPERSCALAR [ipgui::add_param $IPINST -name "ENABLE_SUPERSCALAR" -parent ${core_group} -widget comboBox]}
+    lappend lines {  set_property tooltip {Enable or disable the dual-issue front-end, dispatch, and execution steering mode.} ${ENABLE_SUPERSCALAR}}
+    lappend lines {}
+
     lappend lines {  set memory_page [ipgui::add_page $IPINST -name "Memory / LSU" -layout vertical]}
     lappend lines {  set memory_columns [ipgui::add_panel $IPINST -name memory_columns -parent ${memory_page} -layout horizontal]}
     lappend lines {  set lsu_group [ipgui::add_group $IPINST -name LSU_Features -parent ${memory_columns} -display_name {LSU Features} -layout vertical]}
@@ -2465,6 +2561,7 @@ proc configure_alkaid_feature_parameters {} {
     set enable_perip_i2c0 [verilog_define_bool ENABLE_PERIP_I2C0 0]
     set enable_perip_i2c1 [verilog_define_bool ENABLE_PERIP_I2C1 0]
     set enable_perip_uart1 [verilog_define_bool ENABLE_PERIP_UART1 0]
+    set enable_superscalar [verilog_define_bool ENABLE_SUPERSCALAR 1]
     set enable_lsu_hot_cache [verilog_define_bool ENABLE_LSU_HOT_CACHE 0]
     set init_itcm [verilog_define_bool INIT_ITCM 0]
     set init_dtcm [verilog_define_bool INIT_DTCM 0]
@@ -2490,6 +2587,7 @@ proc configure_alkaid_feature_parameters {} {
         ENABLE_ZBS [verilog_define_bool ENABLE_ZBS 0] \
         ENABLE_C [verilog_define_bool ENABLE_C 0] \
         ENABLE_A [verilog_define_bool ENABLE_A 0] \
+        ENABLE_SUPERSCALAR $enable_superscalar \
         ENABLE_MISALIGNED_DATA [verilog_define_bool ENABLE_MISALIGNED_DATA 0] \
         ENABLE_LSU_HOT_CACHE $enable_lsu_hot_cache \
         LSU_HOT_CACHE_DEPTH [verilog_define_value LSU_HOT_CACHE_DEPTH 2] \
@@ -2734,11 +2832,13 @@ set ip_component_xml [file join $ip_repo_dir component.xml]
 set ip_xgui_tcl [alkaid_xgui_tcl_path $ip_repo_dir]
 ensure_alkaid_component_identity $ip_component_xml
 remove_duplicate_perip_top_sources $ip_component_xml
+ensure_alkaid_core_component_parameters $ip_component_xml
 ensure_alkaid_hot_cache_component_parameters $ip_component_xml
 ensure_alkaid_mem_init_component_parameters $ip_component_xml
 ensure_alkaid_perip_component_parameters $ip_component_xml
 ensure_alkaid_bpu_component_parameters $ip_component_xml
 ensure_alkaid_build_component_parameters $ip_component_xml
+ensure_alkaid_core_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_hot_cache_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_mem_init_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_perip_xgui_parameters $ip_xgui_tcl
