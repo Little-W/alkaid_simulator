@@ -6,40 +6,8 @@
 `define IS_RV64 (`XLEN == 64)
 `define IS_RV32 (`XLEN == 32)
 
-`ifndef RV32_ENABLE_ZBA
-`define RV32_ENABLE_ZBA 0
-`endif
-`ifndef RV32_ENABLE_ZBB
-`define RV32_ENABLE_ZBB 0
-`endif
-`ifndef RV32_ENABLE_ZBS
-`define RV32_ENABLE_ZBS 0
-`endif
-`ifndef RV32_ENABLE_C
-`define RV32_ENABLE_C 0
-`endif
-`ifndef RV32_ENABLE_A
-`define RV32_ENABLE_A 0
-`endif
-
-`ifndef RV64_ENABLE_ZBA
-`define RV64_ENABLE_ZBA 0
-`endif
-`ifndef RV64_ENABLE_ZBB
-`define RV64_ENABLE_ZBB 0
-`endif
-`ifndef RV64_ENABLE_ZBS
-`define RV64_ENABLE_ZBS 0
-`endif
-`ifndef RV64_ENABLE_C
-`define RV64_ENABLE_C 0
-`endif
-`ifndef RV64_ENABLE_A
-`define RV64_ENABLE_A 0
-`endif
-
 `ifndef ENABLE_ZBA
-`define ENABLE_ZBA (`IS_RV64 ? `RV64_ENABLE_ZBA : `RV32_ENABLE_ZBA)
+`define ENABLE_ZBA 0
 `endif
 `ifdef ALKAID_ENABLE_ZBA
 `define HAS_ZBA 1
@@ -49,7 +17,7 @@
 `define HAS_ZBA_RV64 (`IS_RV64 && `HAS_ZBA)
 
 `ifndef ENABLE_ZBB
-`define ENABLE_ZBB (`IS_RV64 ? `RV64_ENABLE_ZBB : `RV32_ENABLE_ZBB)
+`define ENABLE_ZBB 0
 `endif
 `ifdef ALKAID_ENABLE_ZBB
 `define HAS_ZBB 1
@@ -59,7 +27,7 @@
 `define HAS_ZBB_RV64 (`IS_RV64 && `HAS_ZBB)
 
 `ifndef ENABLE_ZBS
-`define ENABLE_ZBS (`IS_RV64 ? `RV64_ENABLE_ZBS : `RV32_ENABLE_ZBS)
+`define ENABLE_ZBS 0
 `endif
 `ifdef ALKAID_ENABLE_ZBS
 `define HAS_ZBS 1
@@ -68,7 +36,7 @@
 `endif
 
 `ifndef ENABLE_C
-`define ENABLE_C (`IS_RV64 ? `RV64_ENABLE_C : `RV32_ENABLE_C)
+`define ENABLE_C 0
 `endif
 `ifdef ALKAID_ENABLE_C
 `define HAS_C 1
@@ -77,7 +45,7 @@
 `endif
 
 `ifndef ENABLE_A
-`define ENABLE_A (`IS_RV64 ? `RV64_ENABLE_A : `RV32_ENABLE_A)
+`define ENABLE_A 0
 `endif
 `ifdef ALKAID_ENABLE_A
 `define HAS_A 1
