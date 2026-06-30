@@ -24,7 +24,10 @@
 
 `include "defines.svh"
 
-module agu (
+module agu #(
+    parameter bit ENABLE_RV64            = 1'b0,
+    parameter bit ENABLE_MISALIGNED_DATA = 1'b0
+) (
     input  wire        op_mem,
     input  wire [`DECINFO_WIDTH-1:0] mem_info,
     input  wire [`BUS_ADDR_WIDTH-1:0] mem_addr_i,
@@ -52,12 +55,24 @@ module agu (
     wire mem_op_lw = mem_info[`DECINFO_MEM_LW];
     wire mem_op_lbu = mem_info[`DECINFO_MEM_LBU];
     wire mem_op_lhu = mem_info[`DECINFO_MEM_LHU];
-    wire mem_op_lwu = `IS_RV64 ? mem_info[`DECINFO_MEM_LWU] : 1'b0;
-    wire mem_op_ld = `IS_RV64 ? mem_info[`DECINFO_MEM_LD] : 1'b0;
+    wire mem_op_lwu;
+    wire mem_op_ld;
     wire mem_op_sb = mem_info[`DECINFO_MEM_SB];
     wire mem_op_sh = mem_info[`DECINFO_MEM_SH];
     wire mem_op_sw = mem_info[`DECINFO_MEM_SW];
-    wire mem_op_sd = `IS_RV64 ? mem_info[`DECINFO_MEM_SD] : 1'b0;
+    wire mem_op_sd;
+
+    generate
+        if (ENABLE_RV64) begin : gen_rv64_mem_ops
+            assign mem_op_lwu = mem_info[`DECINFO_MEM_LWU];
+            assign mem_op_ld  = mem_info[`DECINFO_MEM_LD];
+            assign mem_op_sd  = mem_info[`DECINFO_MEM_SD];
+        end else begin : gen_rv32_mem_ops
+            assign mem_op_lwu = 1'b0;
+            assign mem_op_ld  = 1'b0;
+            assign mem_op_sd  = 1'b0;
+        end
+    endgenerate
 
     assign mem_op_lb_o    = mem_op_lb;
     assign mem_op_lh_o    = mem_op_lh;
@@ -117,12 +132,14 @@ module agu (
         (mem_op_sh && (mem_addr_o[0] != 1'b0))
     );
 
-`ifdef ALKAID_ENABLE_MISALIGNED_DATA
-    assign misaligned_load_o  = `IS_RV32 ? 1'b0 : misaligned_load_raw;
-    assign misaligned_store_o = `IS_RV32 ? 1'b0 : misaligned_store_raw;
-`else
-    assign misaligned_load_o  = misaligned_load_raw;
-    assign misaligned_store_o = misaligned_store_raw;
-`endif
+    generate
+        if (ENABLE_MISALIGNED_DATA && !ENABLE_RV64) begin : gen_rv32_misaligned_data
+            assign misaligned_load_o  = 1'b0;
+            assign misaligned_store_o = 1'b0;
+        end else begin : gen_aligned_exception
+            assign misaligned_load_o  = misaligned_load_raw;
+            assign misaligned_store_o = misaligned_store_raw;
+        end
+    endgenerate
 
 endmodule

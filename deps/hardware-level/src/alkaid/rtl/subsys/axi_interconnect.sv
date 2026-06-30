@@ -680,7 +680,7 @@ module axi_interconnect #(
     gnrl_dfflr #(.DW(4)) m1_clint_b_cnt_dfflr (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_clint_b_outstanding_cnt_nxt), .qout(m1_clint_b_outstanding_cnt));
     gnrl_dfflr #(.DW(4)) m1_plic_b_cnt_dfflr  (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_plic_b_outstanding_cnt_nxt),  .qout(m1_plic_b_outstanding_cnt));
 
-    // ==================== M0读响应FIFO，照搬mems中的缓存思想 ====================
+    // ==================== M0读响应FIFO，复用片上存储侧缓存思路 ====================
     localparam int RDATA_FIFO_DEPTH = 4;
     localparam int RDATA_FIFO_ADDR_WIDTH = $clog2(RDATA_FIFO_DEPTH);
 

@@ -25,7 +25,12 @@
 `include "defines.svh"
 
 // 算术逻辑单元 - 采用复用设计
-module exu_alu (
+module exu_alu #(
+    parameter bit ENABLE_RV64 = 1'b0,
+    parameter bit ENABLE_ZBA  = 1'b0,
+    parameter bit ENABLE_ZBB  = 1'b0,
+    parameter bit ENABLE_ZBS  = 1'b0
+) (
     input wire rst_n,
 
     // ALU
@@ -89,7 +94,6 @@ module exu_alu (
         end
     endfunction
 
-`ifdef ALKAID_ENABLE_ZBB
     function automatic [`REG_DATA_WIDTH-1:0] reverse_bytes;
         input [`REG_DATA_WIDTH-1:0] data;
         integer i;
@@ -207,7 +211,6 @@ module exu_alu (
             end
         end
     endfunction
-`endif
 
     // ALU运算类型选择(包括R与I类型)
     wire        op_add = alu_op_info_i[`ALU_OP_ADD];
@@ -223,59 +226,108 @@ module exu_alu (
     wire        op_lui = alu_op_info_i[`ALU_OP_LUI];
     wire        op_auipc = alu_op_info_i[`ALU_OP_AUIPC];
     wire        op_jump = alu_op_info_i[`ALU_OP_JUMP];
-    wire        op_word = (`REG_DATA_WIDTH == 64) ? alu_op_info_i[`ALU_OP_WORD] : 1'b0;
-    wire        op_zext32 = (`REG_DATA_WIDTH == 64) ? alu_op_info_i[`ALU_OP_ZEXT32] : 1'b0;
-    wire        op_sh1add = `HAS_ZBA ? alu_op_info_i[`ALU_OP_SH1ADD] : 1'b0;
-    wire        op_sh2add = `HAS_ZBA ? alu_op_info_i[`ALU_OP_SH2ADD] : 1'b0;
-    wire        op_sh3add = `HAS_ZBA ? alu_op_info_i[`ALU_OP_SH3ADD] : 1'b0;
-    wire        op_andn = `HAS_ZBB ? alu_op_info_i[`ALU_OP_ANDN] : 1'b0;
-`ifdef ALKAID_ENABLE_ZBB
-    wire        op_orn = `HAS_ZBB ? alu_op_info_i[`ALU_OP_ORN] : 1'b0;
-    wire        op_xnor = `HAS_ZBB ? alu_op_info_i[`ALU_OP_XNOR] : 1'b0;
-    wire        op_clz = `HAS_ZBB ? alu_op_info_i[`ALU_OP_CLZ] : 1'b0;
-    wire        op_ctz = `HAS_ZBB ? alu_op_info_i[`ALU_OP_CTZ] : 1'b0;
-    wire        op_cpop = `HAS_ZBB ? alu_op_info_i[`ALU_OP_CPOP] : 1'b0;
-`else
-    wire        op_orn = 1'b0;
-    wire        op_xnor = 1'b0;
-    wire        op_clz = 1'b0;
-    wire        op_ctz = 1'b0;
-    wire        op_cpop = 1'b0;
-`endif
-    wire        op_min = `HAS_ZBB ? alu_op_info_i[`ALU_OP_MIN] : 1'b0;
-    wire        op_max = `HAS_ZBB ? alu_op_info_i[`ALU_OP_MAX] : 1'b0;
-    wire        op_minu = `HAS_ZBB ? alu_op_info_i[`ALU_OP_MINU] : 1'b0;
-    wire        op_maxu = `HAS_ZBB ? alu_op_info_i[`ALU_OP_MAXU] : 1'b0;
-`ifdef ALKAID_ENABLE_ZBB
-    wire        op_sext_b = `HAS_ZBB ? alu_op_info_i[`ALU_OP_SEXT_B] : 1'b0;
-`else
-    wire        op_sext_b = 1'b0;
-`endif
-    wire        op_sext_h = `HAS_ZBB ? alu_op_info_i[`ALU_OP_SEXT_H] : 1'b0;
-    wire        op_zext_h = `HAS_ZBB ? alu_op_info_i[`ALU_OP_ZEXT_H] : 1'b0;
-`ifdef ALKAID_ENABLE_ZBB
-    wire        op_orc_b = `HAS_ZBB ? alu_op_info_i[`ALU_OP_ORC_B] : 1'b0;
-    wire        op_rev8 = `HAS_ZBB ? alu_op_info_i[`ALU_OP_REV8] : 1'b0;
-    wire        op_rol = `HAS_ZBB ? alu_op_info_i[`ALU_OP_ROL] : 1'b0;
-    wire        op_ror = `HAS_ZBB ? alu_op_info_i[`ALU_OP_ROR] : 1'b0;
-`else
-    wire        op_orc_b = 1'b0;
-    wire        op_rev8 = 1'b0;
-    wire        op_rol = 1'b0;
-    wire        op_ror = 1'b0;
-`endif
-    wire        op_bset = `HAS_ZBS ? alu_op_info_i[`ALU_OP_BSET] : 1'b0;
-    wire        op_bext = `HAS_ZBS ? alu_op_info_i[`ALU_OP_BEXT] : 1'b0;
-`ifdef ALU_OP_BCLR
-    wire        op_bclr = `HAS_ZBS ? alu_op_info_i[`ALU_OP_BCLR] : 1'b0;
-`else
-    wire        op_bclr = 1'b0;
-`endif
-`ifdef ALU_OP_BINV
-    wire        op_binv = `HAS_ZBS ? alu_op_info_i[`ALU_OP_BINV] : 1'b0;
-`else
-    wire        op_binv = 1'b0;
-`endif
+    wire        op_word;
+    wire        op_zext32;
+    wire        op_sh1add;
+    wire        op_sh2add;
+    wire        op_sh3add;
+    wire        op_andn;
+    wire        op_orn;
+    wire        op_xnor;
+    wire        op_clz;
+    wire        op_ctz;
+    wire        op_cpop;
+    wire        op_min;
+    wire        op_max;
+    wire        op_minu;
+    wire        op_maxu;
+    wire        op_sext_b;
+    wire        op_sext_h;
+    wire        op_zext_h;
+    wire        op_orc_b;
+    wire        op_rev8;
+    wire        op_rol;
+    wire        op_ror;
+    wire        op_bset;
+    wire        op_bext;
+    wire        op_bclr;
+    wire        op_binv;
+
+    generate
+        if (`REG_DATA_WIDTH == 64) begin : gen_rv64_word_ops
+            assign op_word = alu_op_info_i[`ALU_OP_WORD];
+            assign op_zext32 = alu_op_info_i[`ALU_OP_ZEXT32];
+        end else begin : gen_rv32_word_ops
+            assign op_word = 1'b0;
+            assign op_zext32 = 1'b0;
+        end
+    endgenerate
+
+    generate
+        if (ENABLE_ZBA) begin : gen_zba_ops
+            assign op_sh1add = alu_op_info_i[`ALU_OP_SH1ADD];
+            assign op_sh2add = alu_op_info_i[`ALU_OP_SH2ADD];
+            assign op_sh3add = alu_op_info_i[`ALU_OP_SH3ADD];
+        end else begin : gen_no_zba_ops
+            assign op_sh1add = 1'b0;
+            assign op_sh2add = 1'b0;
+            assign op_sh3add = 1'b0;
+        end
+    endgenerate
+
+    generate
+        if (ENABLE_ZBB) begin : gen_zbb_ops
+            assign op_andn = alu_op_info_i[`ALU_OP_ANDN];
+            assign op_orn = alu_op_info_i[`ALU_OP_ORN];
+            assign op_xnor = alu_op_info_i[`ALU_OP_XNOR];
+            assign op_clz = alu_op_info_i[`ALU_OP_CLZ];
+            assign op_ctz = alu_op_info_i[`ALU_OP_CTZ];
+            assign op_cpop = alu_op_info_i[`ALU_OP_CPOP];
+            assign op_min = alu_op_info_i[`ALU_OP_MIN];
+            assign op_max = alu_op_info_i[`ALU_OP_MAX];
+            assign op_minu = alu_op_info_i[`ALU_OP_MINU];
+            assign op_maxu = alu_op_info_i[`ALU_OP_MAXU];
+            assign op_sext_b = alu_op_info_i[`ALU_OP_SEXT_B];
+            assign op_sext_h = alu_op_info_i[`ALU_OP_SEXT_H];
+            assign op_zext_h = alu_op_info_i[`ALU_OP_ZEXT_H];
+            assign op_orc_b = alu_op_info_i[`ALU_OP_ORC_B];
+            assign op_rev8 = alu_op_info_i[`ALU_OP_REV8];
+            assign op_rol = alu_op_info_i[`ALU_OP_ROL];
+            assign op_ror = alu_op_info_i[`ALU_OP_ROR];
+        end else begin : gen_no_zbb_ops
+            assign op_andn = 1'b0;
+            assign op_orn = 1'b0;
+            assign op_xnor = 1'b0;
+            assign op_clz = 1'b0;
+            assign op_ctz = 1'b0;
+            assign op_cpop = 1'b0;
+            assign op_min = 1'b0;
+            assign op_max = 1'b0;
+            assign op_minu = 1'b0;
+            assign op_maxu = 1'b0;
+            assign op_sext_b = 1'b0;
+            assign op_sext_h = 1'b0;
+            assign op_zext_h = 1'b0;
+            assign op_orc_b = 1'b0;
+            assign op_rev8 = 1'b0;
+            assign op_rol = 1'b0;
+            assign op_ror = 1'b0;
+        end
+    endgenerate
+
+    generate
+        if (ENABLE_ZBS) begin : gen_zbs_ops
+            assign op_bset = alu_op_info_i[`ALU_OP_BSET];
+            assign op_bext = alu_op_info_i[`ALU_OP_BEXT];
+            assign op_bclr = alu_op_info_i[`ALU_OP_BCLR];
+            assign op_binv = alu_op_info_i[`ALU_OP_BINV];
+        end else begin : gen_no_zbs_ops
+            assign op_bset = 1'b0;
+            assign op_bext = 1'b0;
+            assign op_bclr = 1'b0;
+            assign op_binv = 1'b0;
+        end
+    endgenerate
 
     wire [`REG_DATA_WIDTH-1:0] zext32_op1;
     generate
@@ -354,7 +406,6 @@ module exu_alu (
     wire [`REG_DATA_WIDTH-1:0] or_res = alu_op1 | mux_op2;
     wire [`REG_DATA_WIDTH-1:0] and_res = alu_op1 & mux_op2;
     wire [`REG_DATA_WIDTH-1:0] andn_res = alu_op1 & ~mux_op2;
-`ifdef ALKAID_ENABLE_ZBB
     wire [`REG_DATA_WIDTH-1:0] orn_res = alu_op1 | ~mux_op2;
     wire [`REG_DATA_WIDTH-1:0] xnor_res = ~(alu_op1 ^ mux_op2);
     wire [SHAMT_WIDTH-1:0] neg_shamt = ~shamt + {{(SHAMT_WIDTH-1){1'b0}}, 1'b1};
@@ -369,7 +420,6 @@ module exu_alu (
     wire [`REG_DATA_WIDTH-1:0] sext_b_res = {{(`REG_DATA_WIDTH-8){alu_op1[7]}}, alu_op1[7:0]};
     wire [`REG_DATA_WIDTH-1:0] orc_b_res = or_combine_bytes(alu_op1);
     wire [`REG_DATA_WIDTH-1:0] rev8_res = reverse_bytes(alu_op1);
-`endif
     wire [`REG_DATA_WIDTH-1:0] sext_h_res = {{(`REG_DATA_WIDTH-16){alu_op1[15]}}, alu_op1[15:0]};
     wire [`REG_DATA_WIDTH-1:0] zext_h_res = {{(`REG_DATA_WIDTH-16){1'b0}}, alu_op1[15:0]};
     wire [`REG_DATA_WIDTH-1:0] bit_one = {{(`REG_DATA_WIDTH-1){1'b0}}, 1'b1};
@@ -391,22 +441,18 @@ module exu_alu (
     wire [31:0] word_shift_mask = ~(32'hffff_ffff >> word_shifter_in2);
     wire [31:0] word_sra_res =
         (word_srl_res & ~word_shift_mask) | ({32{word_op1[31]}} & word_shift_mask);
-`ifdef ALKAID_ENABLE_ZBB
     wire [4:0]  word_neg_shamt = ~word_shamt + 5'd1;
     wire [31:0] word_rol_res = (word_op1 << word_shamt) | (word_op1 >> word_neg_shamt);
     wire [31:0] word_ror_res = (word_op1 >> word_shamt) | (word_op1 << word_neg_shamt);
     wire [31:0] word_clz_res = {26'b0, count_leading_zeros32(word_op1)};
     wire [31:0] word_ctz_res = {26'b0, count_trailing_zeros32(word_op1)};
     wire [31:0] word_cpop_res = {26'b0, count_ones32(word_op1)};
-`endif
     wire [31:0] word_res32 =
-`ifdef ALKAID_ENABLE_ZBB
         op_rol ? word_rol_res :
         op_ror ? word_ror_res :
         op_clz ? word_clz_res :
         op_ctz ? word_ctz_res :
         op_cpop ? word_cpop_res :
-`endif
         op_sll ? word_sll_res :
         op_srl ? word_srl_res :
         op_sra ? word_sra_res :
@@ -416,28 +462,22 @@ module exu_alu (
     wire [`REG_DATA_WIDTH-1:0] normal_res =
         op_shift_add ? adder_res[`REG_DATA_WIDTH-1:0] :
         op_andn ? andn_res :
-`ifdef ALKAID_ENABLE_ZBB
         op_orn ? orn_res :
         op_xnor ? xnor_res :
         op_clz ? clz_res :
         op_ctz ? ctz_res :
         op_cpop ? cpop_res :
-`endif
         op_min ? min_res :
         op_max ? max_res :
         op_minu ? minu_res :
         op_maxu ? maxu_res :
-`ifdef ALKAID_ENABLE_ZBB
         op_sext_b ? sext_b_res :
-`endif
         op_sext_h ? sext_h_res :
         op_zext_h ? zext_h_res :
-`ifdef ALKAID_ENABLE_ZBB
         op_orc_b ? orc_b_res :
         op_rev8 ? rev8_res :
         op_rol ? rol_res :
         op_ror ? ror_res :
-`endif
         op_bset ? bset_res :
         op_bclr ? bclr_res :
         op_binv ? binv_res :
@@ -456,8 +496,7 @@ module exu_alu (
 
     wire [`REG_DATA_WIDTH-1:0] alu_res_raw = op_word ? word_res : normal_res;
     wire alu_result_write_active =
-        (`REG_DATA_WIDTH == 64) ? ((int_assert_i != `INT_ASSERT) && reg_we_i) :
-                                  ((int_assert_i != `INT_ASSERT) && req_alu_i);
+        (int_assert_i != `INT_ASSERT) && req_alu_i && reg_we_i;
     wire [`REG_DATA_WIDTH-1:0] alu_res =
         alu_result_write_active ? alu_res_raw : `ZeroWord;
 

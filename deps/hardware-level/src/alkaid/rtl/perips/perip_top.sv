@@ -3,7 +3,15 @@
 module perip_top #(
     parameter APB_DEV_COUNT        = 8,
     parameter APB_SLAVE_ADDR_WIDTH = 12,
-    parameter BUS_DATA_WIDTH       = 32
+    parameter BUS_DATA_WIDTH       = 32,
+    parameter bit ENABLE_PERIP_TIMER = `ENABLE_PERIP_TIMER,
+    parameter bit ENABLE_PERIP_SPI   = `ENABLE_PERIP_SPI,
+    parameter bit ENABLE_PERIP_I2C0  = `ENABLE_PERIP_I2C0,
+    parameter bit ENABLE_PERIP_I2C1  = `ENABLE_PERIP_I2C1,
+    parameter bit ENABLE_PERIP_UART0 = `ENABLE_PERIP_UART0,
+    parameter bit ENABLE_PERIP_UART1 = `ENABLE_PERIP_UART1,
+    parameter bit ENABLE_PERIP_GPIO0 = `ENABLE_PERIP_GPIO0,
+    parameter bit ENABLE_PERIP_GPIO1 = `ENABLE_PERIP_GPIO1
 ) (
     input  wire                            HCLK,
     input  wire                            HRESETn,
@@ -94,208 +102,299 @@ module perip_top #(
     wire        i2c1_sda;
 
     // Timer instance (PSEL[0])
-`ifdef ENABLE_TIMER
-    apb_adv_timer #(
-        .APB_ADDR_WIDTH(APB_SLAVE_ADDR_WIDTH)
-    ) timer_inst (
-        .HCLK           (HCLK),
-        .HRESETn        (HRESETn),
-        .PADDR          (PADDR),
-        .PWDATA         (PWDATA),
-        .PWRITE         (PWRITE),
-        .PSEL           (PSEL[0]),
-        .PENABLE        (PENABLE),
-        .PRDATA         (PRDATA[0]),
-        .PREADY         (PREADY[0]),
-        .PSLVERR        (PSLVERR[0]),
-        .dft_cg_enable_i(dft_cg_enable_i),
-        .low_speed_clk_i(low_speed_clk_i),
-        .ext_sig_i      (gpio0_in_sync),
-        .events_o       (timer_events_o),
-        .pwm_ch0        (pwm_ch0),
-        .pwm_ch1        (pwm_ch1),
-        .pwm_ch2        (pwm_ch2),
-        .pwm_ch3        (pwm_ch3)
-    );
-`endif
+    generate
+        if (ENABLE_PERIP_TIMER) begin : gen_timer
+            apb_adv_timer #(
+                .APB_ADDR_WIDTH(APB_SLAVE_ADDR_WIDTH)
+            ) timer_inst (
+                .HCLK           (HCLK),
+                .HRESETn        (HRESETn),
+                .PADDR          (PADDR),
+                .PWDATA         (PWDATA),
+                .PWRITE         (PWRITE),
+                .PSEL           (PSEL[0]),
+                .PENABLE        (PENABLE),
+                .PRDATA         (PRDATA[0]),
+                .PREADY         (PREADY[0]),
+                .PSLVERR        (PSLVERR[0]),
+                .dft_cg_enable_i(dft_cg_enable_i),
+                .low_speed_clk_i(low_speed_clk_i),
+                .ext_sig_i      (gpio0_in_sync),
+                .events_o       (timer_events_o),
+                .ch_0_o         (pwm_ch0),
+                .ch_1_o         (pwm_ch1),
+                .ch_2_o         (pwm_ch2),
+                .ch_3_o         (pwm_ch3)
+            );
+        end else begin : gen_no_timer
+            assign PRDATA[0]       = 32'h0;
+            assign PREADY[0]       = 1'b1;
+            assign PSLVERR[0]      = 1'b0;
+            assign timer_events_o  = 4'h0;
+            assign pwm_ch0         = 4'h0;
+            assign pwm_ch1         = 4'h0;
+            assign pwm_ch2         = 4'h0;
+            assign pwm_ch3         = 4'h0;
+        end
+    endgenerate
 
     // SPI instance (PSEL[1])
-`ifdef ENABLE_SPI
-    apb_spi_master #(
-        .APB_ADDR_WIDTH(APB_SLAVE_ADDR_WIDTH)
-    ) spi_inst (
-        .HCLK    (HCLK),
-        .HRESETn (HRESETn),
-        .PADDR   (PADDR),
-        .PWDATA  (PWDATA),
-        .PWRITE  (PWRITE),
-        .PSEL    (PSEL[1]),
-        .PENABLE (PENABLE),
-        .PRDATA  (PRDATA[1]),
-        .PREADY  (PREADY[1]),
-        .PSLVERR (PSLVERR[1]),
-        .events_o(spi_events_o),
-        .spi_clk (spi_clk),
-        .spi_csn0(spi_csn0),
-        .spi_csn1(spi_csn1),
-        .spi_csn2(spi_csn2),
-        .spi_csn3(spi_csn3),
-        .spi_sdo0(spi_sdo0),
-        .spi_sdo1(spi_sdo1),
-        .spi_sdo2(spi_sdo2),
-        .spi_sdo3(spi_sdo3),
-        .spi_oe0 (spi_oe0),
-        .spi_oe1 (spi_oe1),
-        .spi_oe2 (spi_oe2),
-        .spi_oe3 (spi_oe3),
-        .spi_sdi0(spi_sdi0),
-        .spi_sdi1(spi_sdi1),
-        .spi_sdi2(spi_sdi2),
-        .spi_sdi3(spi_sdi3)
-    );
-`endif
+    generate
+        if (ENABLE_PERIP_SPI) begin : gen_spi
+            apb_spi_master #(
+                .APB_ADDR_WIDTH(APB_SLAVE_ADDR_WIDTH)
+            ) spi_inst (
+                .HCLK    (HCLK),
+                .HRESETn (HRESETn),
+                .PADDR   (PADDR),
+                .PWDATA  (PWDATA),
+                .PWRITE  (PWRITE),
+                .PSEL    (PSEL[1]),
+                .PENABLE (PENABLE),
+                .PRDATA  (PRDATA[1]),
+                .PREADY  (PREADY[1]),
+                .PSLVERR (PSLVERR[1]),
+                .events_o(spi_events_o),
+                .spi_clk (spi_clk),
+                .spi_csn0(spi_csn0),
+                .spi_csn1(spi_csn1),
+                .spi_csn2(spi_csn2),
+                .spi_csn3(spi_csn3),
+                .spi_sdo0(spi_sdo0),
+                .spi_sdo1(spi_sdo1),
+                .spi_sdo2(spi_sdo2),
+                .spi_sdo3(spi_sdo3),
+                .spi_oe0 (spi_oe0),
+                .spi_oe1 (spi_oe1),
+                .spi_oe2 (spi_oe2),
+                .spi_oe3 (spi_oe3),
+                .spi_sdi0(spi_sdi0),
+                .spi_sdi1(spi_sdi1),
+                .spi_sdi2(spi_sdi2),
+                .spi_sdi3(spi_sdi3)
+            );
+        end else begin : gen_no_spi
+            assign PRDATA[1]    = 32'h0;
+            assign PREADY[1]    = 1'b1;
+            assign PSLVERR[1]   = 1'b0;
+            assign spi_events_o = 1'b0;
+            assign spi_clk      = 1'b0;
+            assign spi_csn0     = 1'b1;
+            assign spi_csn1     = 1'b1;
+            assign spi_csn2     = 1'b1;
+            assign spi_csn3     = 1'b1;
+            assign spi_sdo0     = 1'b0;
+            assign spi_sdo1     = 1'b0;
+            assign spi_sdo2     = 1'b0;
+            assign spi_sdo3     = 1'b0;
+            assign spi_oe0      = 1'b0;
+            assign spi_oe1      = 1'b0;
+            assign spi_oe2      = 1'b0;
+            assign spi_oe3      = 1'b0;
+        end
+    endgenerate
 
     // I2C0 instance (PSEL[2])
-`ifdef ENABLE_I2C0
-    apb_i2c #(
-        .APB_ADDR_WIDTH(APB_SLAVE_ADDR_WIDTH)
-    ) i2c0_inst (
-        .HCLK        (HCLK),
-        .HRESETn     (HRESETn),
-        .PADDR       (PADDR),
-        .PWDATA      (PWDATA),
-        .PWRITE      (PWRITE),
-        .PSEL        (PSEL[2]),
-        .PENABLE     (PENABLE),
-        .PRDATA      (PRDATA[2]),
-        .PREADY      (PREADY[2]),
-        .PSLVERR     (PSLVERR[2]),
-        .interrupt_o (i2c0_interrupt_o),
-        .scl_pad_i   (i2c0_scl),
-        .scl_pad_o   (scl0_pad_o),
-        .scl_padoen_o(scl0_padoen_o),
-        .sda_pad_i   (i2c0_sda),
-        .sda_pad_o   (sda0_pad_o),
-        .sda_padoen_o(sda0_padoen_o)
-    );
-`endif
+    generate
+        if (ENABLE_PERIP_I2C0) begin : gen_i2c0
+            apb_i2c #(
+                .APB_ADDR_WIDTH(APB_SLAVE_ADDR_WIDTH)
+            ) i2c0_inst (
+                .HCLK        (HCLK),
+                .HRESETn     (HRESETn),
+                .PADDR       (PADDR),
+                .PWDATA      (PWDATA),
+                .PWRITE      (PWRITE),
+                .PSEL        (PSEL[2]),
+                .PENABLE     (PENABLE),
+                .PRDATA      (PRDATA[2]),
+                .PREADY      (PREADY[2]),
+                .PSLVERR     (PSLVERR[2]),
+                .interrupt_o (i2c0_interrupt_o),
+                .scl_pad_i   (i2c0_scl),
+                .scl_pad_o   (scl0_pad_o),
+                .scl_padoen_o(scl0_padoen_o),
+                .sda_pad_i   (i2c0_sda),
+                .sda_pad_o   (sda0_pad_o),
+                .sda_padoen_o(sda0_padoen_o)
+            );
+        end else begin : gen_no_i2c0
+            assign PRDATA[2]        = 32'h0;
+            assign PREADY[2]        = 1'b1;
+            assign PSLVERR[2]       = 1'b0;
+            assign i2c0_interrupt_o = 1'b0;
+            assign scl0_pad_o       = 1'b1;
+            assign sda0_pad_o       = 1'b1;
+            assign scl0_padoen_o    = 1'b1;
+            assign sda0_padoen_o    = 1'b1;
+        end
+    endgenerate
 
     // I2C1 instance (PSEL[3])
-`ifdef ENABLE_I2C1
-    apb_i2c #(
-        .APB_ADDR_WIDTH(APB_SLAVE_ADDR_WIDTH)
-    ) i2c1_inst (
-        .HCLK        (HCLK),
-        .HRESETn     (HRESETn),
-        .PADDR       (PADDR),
-        .PWDATA      (PWDATA),
-        .PWRITE      (PWRITE),
-        .PSEL        (PSEL[3]),
-        .PENABLE     (PENABLE),
-        .PRDATA      (PRDATA[3]),
-        .PREADY      (PREADY[3]),
-        .PSLVERR     (PSLVERR[3]),
-        .interrupt_o (i2c1_interrupt_o),
-        .scl_pad_i   (i2c1_scl),
-        .scl_pad_o   (scl1_pad_o),
-        .scl_padoen_o(scl1_padoen_o),
-        .sda_pad_i   (i2c1_sda),
-        .sda_pad_o   (sda1_pad_o),
-        .sda_padoen_o(sda1_padoen_o)
-    );
-`endif
+    generate
+        if (ENABLE_PERIP_I2C1) begin : gen_i2c1
+            apb_i2c #(
+                .APB_ADDR_WIDTH(APB_SLAVE_ADDR_WIDTH)
+            ) i2c1_inst (
+                .HCLK        (HCLK),
+                .HRESETn     (HRESETn),
+                .PADDR       (PADDR),
+                .PWDATA      (PWDATA),
+                .PWRITE      (PWRITE),
+                .PSEL        (PSEL[3]),
+                .PENABLE     (PENABLE),
+                .PRDATA      (PRDATA[3]),
+                .PREADY      (PREADY[3]),
+                .PSLVERR     (PSLVERR[3]),
+                .interrupt_o (i2c1_interrupt_o),
+                .scl_pad_i   (i2c1_scl),
+                .scl_pad_o   (scl1_pad_o),
+                .scl_padoen_o(scl1_padoen_o),
+                .sda_pad_i   (i2c1_sda),
+                .sda_pad_o   (sda1_pad_o),
+                .sda_padoen_o(sda1_padoen_o)
+            );
+        end else begin : gen_no_i2c1
+            assign PRDATA[3]        = 32'h0;
+            assign PREADY[3]        = 1'b1;
+            assign PSLVERR[3]       = 1'b0;
+            assign i2c1_interrupt_o = 1'b0;
+            assign scl1_pad_o       = 1'b1;
+            assign sda1_pad_o       = 1'b1;
+            assign scl1_padoen_o    = 1'b1;
+            assign sda1_padoen_o    = 1'b1;
+        end
+    endgenerate
 
     // UART0 instance (PSEL[4])
-`ifdef ENABLE_UART0
-    apb_uart_sv #(
-        .APB_ADDR_WIDTH(APB_SLAVE_ADDR_WIDTH)
-    ) uart0_inst (
-        .CLK    (HCLK),
-        .RSTN   (HRESETn),
-        .PADDR  (PADDR),
-        .PWDATA (PWDATA),
-        .PWRITE (PWRITE),
-        .PSEL   (PSEL[4]),
-        .PENABLE(PENABLE),
-        .PRDATA (PRDATA[4]),
-        .PREADY (PREADY[4]),
-        .PSLVERR(PSLVERR[4]),
-        .rx_i   (uart0_rxd_i),
-        .tx_o   (uart0_txd_o),
-        .event_o(uart0_event_o)
-    );
-`endif
+    generate
+        if (ENABLE_PERIP_UART0) begin : gen_uart0
+            apb_uart_sv #(
+                .APB_ADDR_WIDTH(APB_SLAVE_ADDR_WIDTH)
+            ) uart0_inst (
+                .CLK    (HCLK),
+                .RSTN   (HRESETn),
+                .PADDR  (PADDR),
+                .PWDATA (PWDATA),
+                .PWRITE (PWRITE),
+                .PSEL   (PSEL[4]),
+                .PENABLE(PENABLE),
+                .PRDATA (PRDATA[4]),
+                .PREADY (PREADY[4]),
+                .PSLVERR(PSLVERR[4]),
+                .rx_i   (uart0_rxd_i),
+                .tx_o   (uart0_txd_o),
+                .event_o(uart0_event_o)
+            );
+        end else begin : gen_no_uart0
+            assign PRDATA[4]      = 32'h0;
+            assign PREADY[4]      = 1'b1;
+            assign PSLVERR[4]     = 1'b0;
+            assign uart0_txd_o    = 1'b1;
+            assign uart0_event_o  = 1'b0;
+        end
+    endgenerate
 
     // UART1 instance (PSEL[5])
-`ifdef ENABLE_UART1
-    apb_uart_sv #(
-        .APB_ADDR_WIDTH(APB_SLAVE_ADDR_WIDTH)
-    ) uart1_inst (
-        .CLK    (HCLK),
-        .RSTN   (HRESETn),
-        .PADDR  (PADDR),
-        .PWDATA (PWDATA),
-        .PWRITE (PWRITE),
-        .PSEL   (PSEL[5]),
-        .PENABLE(PENABLE),
-        .PRDATA (PRDATA[5]),
-        .PREADY (PREADY[5]),
-        .PSLVERR(PSLVERR[5]),
-        .rx_i   (uart1_rxd),
-        .tx_o   (uart1_txd),
-        .event_o(uart1_event_o)
-    );
-`endif
+    generate
+        if (ENABLE_PERIP_UART1) begin : gen_uart1
+            apb_uart_sv #(
+                .APB_ADDR_WIDTH(APB_SLAVE_ADDR_WIDTH)
+            ) uart1_inst (
+                .CLK    (HCLK),
+                .RSTN   (HRESETn),
+                .PADDR  (PADDR),
+                .PWDATA (PWDATA),
+                .PWRITE (PWRITE),
+                .PSEL   (PSEL[5]),
+                .PENABLE(PENABLE),
+                .PRDATA (PRDATA[5]),
+                .PREADY (PREADY[5]),
+                .PSLVERR(PSLVERR[5]),
+                .rx_i   (uart1_rxd),
+                .tx_o   (uart1_txd),
+                .event_o(uart1_event_o)
+            );
+        end else begin : gen_no_uart1
+            assign PRDATA[5]      = 32'h0;
+            assign PREADY[5]      = 1'b1;
+            assign PSLVERR[5]     = 1'b0;
+            assign uart1_txd      = 1'b1;
+            assign uart1_event_o  = 1'b0;
+        end
+    endgenerate
 
     // GPIO0 instance (PSEL[6])
-`ifdef ENABLE_GPIO0
-    apb_gpio #(
-        .APB_ADDR_WIDTH(APB_SLAVE_ADDR_WIDTH)
-    ) gpio0_inst (
-        .HCLK        (HCLK),
-        .HRESETn     (HRESETn),
-        .PADDR       (PADDR),
-        .PWDATA      (PWDATA),
-        .PWRITE      (PWRITE),
-        .PSEL        (PSEL[6]),
-        .PENABLE     (PENABLE),
-        .PRDATA      (PRDATA[6]),
-        .PREADY      (PREADY[6]),
-        .PSLVERR     (PSLVERR[6]),
-        .gpio_in     (gpio0_in_i),
-        .gpio_in_sync(gpio0_in_sync),
-        .gpio_out    (gpio0_out),
-        .gpio_dir    (gpio0_dir),
-        .gpio_padcfg (),
-        .gpio_iof    (gpio0_iof),
-        .interrupt   (gpio0_interrupt_o)
-    );
-`endif
+    generate
+        if (ENABLE_PERIP_GPIO0) begin : gen_gpio0
+            apb_gpio #(
+                .APB_ADDR_WIDTH(APB_SLAVE_ADDR_WIDTH)
+            ) gpio0_inst (
+                .HCLK        (HCLK),
+                .HRESETn     (HRESETn),
+                .PADDR       (PADDR),
+                .PWDATA      (PWDATA),
+                .PWRITE      (PWRITE),
+                .PSEL        (PSEL[6]),
+                .PENABLE     (PENABLE),
+                .PRDATA      (PRDATA[6]),
+                .PREADY      (PREADY[6]),
+                .PSLVERR     (PSLVERR[6]),
+                .gpio_in     (gpio0_in_i),
+                .gpio_in_sync(gpio0_in_sync),
+                .gpio_out    (gpio0_out),
+                .gpio_dir    (gpio0_dir),
+                .gpio_padcfg (),
+                .gpio_iof    (gpio0_iof),
+                .interrupt   (gpio0_interrupt_o)
+            );
+        end else begin : gen_no_gpio0
+            assign PRDATA[6]         = 32'h0;
+            assign PREADY[6]         = 1'b1;
+            assign PSLVERR[6]        = 1'b0;
+            assign gpio0_in_sync     = gpio0_in_i;
+            assign gpio0_iof         = 32'h0;
+            assign gpio0_out         = 32'h0;
+            assign gpio0_dir         = 32'h0;
+            assign gpio0_interrupt_o = 1'b0;
+        end
+    endgenerate
 
     // GPIO1 instance (PSEL[7])
-`ifdef ENABLE_GPIO1
-    apb_gpio #(
-        .APB_ADDR_WIDTH(APB_SLAVE_ADDR_WIDTH)
-    ) gpio1_inst (
-        .HCLK        (HCLK),
-        .HRESETn     (HRESETn),
-        .PADDR       (PADDR),
-        .PWDATA      (PWDATA),
-        .PWRITE      (PWRITE),
-        .PSEL        (PSEL[7]),
-        .PENABLE     (PENABLE),
-        .PRDATA      (PRDATA[7]),
-        .PREADY      (PREADY[7]),
-        .PSLVERR     (PSLVERR[7]),
-        .gpio_in     (gpio1_in_i),
-        .gpio_in_sync(gpio1_in_sync),
-        .gpio_out    (gpio1_out),
-        .gpio_dir    (gpio1_dir),
-        .gpio_padcfg (),
-        .gpio_iof    (gpio1_iof),
-        .interrupt   (gpio1_interrupt_o)
-    );
-`endif
+    generate
+        if (ENABLE_PERIP_GPIO1) begin : gen_gpio1
+            apb_gpio #(
+                .APB_ADDR_WIDTH(APB_SLAVE_ADDR_WIDTH)
+            ) gpio1_inst (
+                .HCLK        (HCLK),
+                .HRESETn     (HRESETn),
+                .PADDR       (PADDR),
+                .PWDATA      (PWDATA),
+                .PWRITE      (PWRITE),
+                .PSEL        (PSEL[7]),
+                .PENABLE     (PENABLE),
+                .PRDATA      (PRDATA[7]),
+                .PREADY      (PREADY[7]),
+                .PSLVERR     (PSLVERR[7]),
+                .gpio_in     (gpio1_in_i),
+                .gpio_in_sync(gpio1_in_sync),
+                .gpio_out    (gpio1_out),
+                .gpio_dir    (gpio1_dir),
+                .gpio_padcfg (),
+                .gpio_iof    (gpio1_iof),
+                .interrupt   (gpio1_interrupt_o)
+            );
+        end else begin : gen_no_gpio1
+            assign PRDATA[7]         = 32'h0;
+            assign PREADY[7]         = 1'b1;
+            assign PSLVERR[7]        = 1'b0;
+            assign gpio1_in_sync     = gpio1_in_i;
+            assign gpio1_iof         = 32'h0;
+            assign gpio1_out         = 32'h0;
+            assign gpio1_dir         = 32'h0;
+            assign gpio1_interrupt_o = 1'b0;
+        end
+    endgenerate
 
     // 引脚复用逻辑
     // GPIO0引脚复用

@@ -9,19 +9,31 @@
 `ifndef ENABLE_ZBA
 `define ENABLE_ZBA 0
 `endif
+`ifdef ALKAID_ENABLE_ZBA
+`define HAS_ZBA 1
+`else
 `define HAS_ZBA (`ENABLE_ZBA)
-`define HAS_ZBA_RV64 (`IS_RV64 && `ENABLE_ZBA)
+`endif
+`define HAS_ZBA_RV64 (`IS_RV64 && `HAS_ZBA)
 
 `ifndef ENABLE_ZBB
 `define ENABLE_ZBB 0
 `endif
+`ifdef ALKAID_ENABLE_ZBB
+`define HAS_ZBB 1
+`else
 `define HAS_ZBB (`ENABLE_ZBB)
-`define HAS_ZBB_RV64 (`IS_RV64 && `ENABLE_ZBB)
+`endif
+`define HAS_ZBB_RV64 (`IS_RV64 && `HAS_ZBB)
 
 `ifndef ENABLE_ZBS
 `define ENABLE_ZBS 0
 `endif
+`ifdef ALKAID_ENABLE_ZBS
+`define HAS_ZBS 1
+`else
 `define HAS_ZBS (`ENABLE_ZBS)
+`endif
 
 `ifndef ENABLE_C
 `define ENABLE_C 0
@@ -29,7 +41,7 @@
 `ifdef ALKAID_ENABLE_C
 `define HAS_C 1
 `else
-`define HAS_C 0
+`define HAS_C (`ENABLE_C)
 `endif
 
 `ifndef ENABLE_A
@@ -38,7 +50,7 @@
 `ifdef ALKAID_ENABLE_A
 `define HAS_A 1
 `else
-`define HAS_A 0
+`define HAS_A (`ENABLE_A)
 `endif
 `define HAS_A_RV64 (`IS_RV64 && `HAS_A)
 
@@ -48,7 +60,124 @@
 `ifdef ALKAID_ENABLE_MISALIGNED_DATA
 `define HAS_MISALIGNED_DATA 1
 `else
-`define HAS_MISALIGNED_DATA 0
+`define HAS_MISALIGNED_DATA (`ENABLE_MISALIGNED_DATA)
+`endif
+
+`ifndef ENABLE_SUPERSCALAR
+`define ENABLE_SUPERSCALAR 1
+`endif
+`ifdef ALKAID_ENABLE_SUPERSCALAR
+`define HAS_SUPERSCALAR 1
+`else
+`define HAS_SUPERSCALAR (`ENABLE_SUPERSCALAR)
+`endif
+
+`ifndef ENABLE_LSU_HOT_CACHE
+`define ENABLE_LSU_HOT_CACHE 0
+`endif
+`ifndef LSU_HOT_CACHE_DEPTH
+`define LSU_HOT_CACHE_DEPTH 2
+`endif
+`ifndef LSU_HOT_CACHE_WAYS
+`define LSU_HOT_CACHE_WAYS 1
+`endif
+
+`ifndef BPU_BHT_ENTRIES
+`define BPU_BHT_ENTRIES 32
+`endif
+`ifndef ENABLE_BPU_LOOP_PRED
+`define ENABLE_BPU_LOOP_PRED 1
+`endif
+`ifndef BPU_LOOP_ENTRIES
+`define BPU_LOOP_ENTRIES (`HAS_C ? 4 : 8)
+`endif
+`ifndef BPU_LOOP_TAG_WIDTH
+`define BPU_LOOP_TAG_WIDTH 10
+`endif
+`ifndef BPU_LOOP_COUNT_WIDTH
+`define BPU_LOOP_COUNT_WIDTH 5
+`endif
+`ifndef ENABLE_BPU_CORR_PRED
+`define ENABLE_BPU_CORR_PRED 1
+`endif
+`ifndef BPU_CORR_HISTORY_ENTRIES
+`define BPU_CORR_HISTORY_ENTRIES 32
+`endif
+`ifndef BPU_CORR_HISTORY_BITS
+`define BPU_CORR_HISTORY_BITS 2
+`endif
+`ifndef BPU_CORR_PHT_ENTRIES
+`define BPU_CORR_PHT_ENTRIES 128
+`endif
+`ifndef BPU_JALR_ENTRIES
+`define BPU_JALR_ENTRIES (`HAS_C ? 4 : 8)
+`endif
+`ifndef BPU_RAS_DEPTH
+`define BPU_RAS_DEPTH 2
+`endif
+`ifndef ENABLE_BPU_ENHANCED
+`define ENABLE_BPU_ENHANCED 0
+`endif
+`ifndef ENABLE_BPU_TAGE
+`define ENABLE_BPU_TAGE 0
+`endif
+`ifndef BPU_BTB_SETS
+`define BPU_BTB_SETS 128
+`endif
+`ifndef BPU_GSHARE_ENTRIES
+`define BPU_GSHARE_ENTRIES 256
+`endif
+`ifndef BPU_GHR_BITS
+`define BPU_GHR_BITS 2
+`endif
+`ifndef BPU_ENH_RAS_DEPTH
+`define BPU_ENH_RAS_DEPTH 2
+`endif
+`ifndef BPU_TAGE_TABLES
+`define BPU_TAGE_TABLES 4
+`endif
+`ifndef BPU_TAGE_ENTRIES
+`define BPU_TAGE_ENTRIES 128
+`endif
+`ifndef BPU_TAGE_TAG_WIDTH
+`define BPU_TAGE_TAG_WIDTH 7
+`endif
+`ifndef BPU_TAGE_HIST0
+`define BPU_TAGE_HIST0 4
+`endif
+`ifndef BPU_TAGE_HIST1
+`define BPU_TAGE_HIST1 8
+`endif
+`ifndef BPU_TAGE_HIST2
+`define BPU_TAGE_HIST2 12
+`endif
+`ifndef BPU_TAGE_HIST3
+`define BPU_TAGE_HIST3 16
+`endif
+
+`ifndef ENABLE_PERIP_TIMER
+`define ENABLE_PERIP_TIMER 0
+`endif
+`ifndef ENABLE_PERIP_SPI
+`define ENABLE_PERIP_SPI 0
+`endif
+`ifndef ENABLE_PERIP_I2C0
+`define ENABLE_PERIP_I2C0 0
+`endif
+`ifndef ENABLE_PERIP_I2C1
+`define ENABLE_PERIP_I2C1 0
+`endif
+`ifndef ENABLE_PERIP_UART0
+`define ENABLE_PERIP_UART0 1
+`endif
+`ifndef ENABLE_PERIP_UART1
+`define ENABLE_PERIP_UART1 0
+`endif
+`ifndef ENABLE_PERIP_GPIO0
+`define ENABLE_PERIP_GPIO0 1
+`endif
+`ifndef ENABLE_PERIP_GPIO1
+`define ENABLE_PERIP_GPIO1 0
 `endif
 
 // 内存和地址配置
@@ -90,11 +219,19 @@
 `define DM_HALT_ADDR `DM_BASE_ADDR + 32'h0000_0800 // DM HALT寄存器地址
 
 // 内存初始化控制
+`ifndef INIT_ITCM
 `define INIT_ITCM 0       // 控制ITCM是否初始化，1表示初始化，0表示不初始化
+`endif
+`ifndef ITCM_INIT_FILE
 `define ITCM_INIT_FILE "main_itcm.mem" // ITCM初始化文件路径
+`endif
 
+`ifndef INIT_DTCM
 `define INIT_DTCM 0       // 控制DTCM是否初始化，1表示初始化，0表示不初始化
+`endif
+`ifndef DTCM_INIT_FILE
 `define DTCM_INIT_FILE "main_dtcm.mem" // ITCM初始化文件路径
+`endif
 
 // 总线宽度定义
 // Keep the datapath XLEN independent from the local SRAM/AXI beat width. The

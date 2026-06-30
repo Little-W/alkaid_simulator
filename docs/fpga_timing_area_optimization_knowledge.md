@@ -1,8 +1,8 @@
-# FPGA PPA Optimization Skill
+# FPGA PPA Timing/Area Optimization Knowledge
 
-## 1. Skill 目标
+## 1. 目标
 
-本 Skill 用于指导 AI 在 FPGA RTL 项目中进行 timing、area、performance 三重约束优化。它总结自 Alkaid soft-core 的 Vivado 优化过程，但目标是形成通用方法：AI 应从真实工程报告理解硬件结构，判断 RTL 会被综合成什么，再做可验证、可回退、边界清晰的优化。
+本文总结 FPGA RTL 项目中的 timing、area、performance 三重约束优化经验。核心目标是从真实综合/实现报告理解硬件结构，判断 RTL 会被综合成什么，再做可验证、可回退、边界清晰的优化。
 
 适用场景：
 
@@ -11,11 +11,11 @@
 * 前仿通过但综合后仿真失败。
 * 性能优化、面积优化和时序优化互相冲突。
 * RTL 内存在 debug/probe/counter，影响综合面积或语义。
-* 需要整理 PPA checkpoint、commit message 或 AI handoff 文档。
+* 需要总结可复用的 RTL 写法和 PPA checkpoint。
 
 不适用场景：
 
-* 没有真实 top/run/report 时断言已经满足 PPA。
+* 没有真实综合/实现报告时断言已经满足 PPA。
 * 只靠仿真分数判断 FPGA 可实现性。
 * 为了短期性能随意恢复长组合 forward path。
 * 用 `ifndef SYNTHESIS` 掩盖无用信号或仿真/综合差异。
@@ -24,24 +24,23 @@
 
 ## 2. 核心原则
 
-### 2.1 真实工程流优先
+### 2.1 验收口径必须固定
 
-PPA 数据必须来自最终交付使用的工程流。探索脚本、旧 OOC top、局部 synth 可以辅助定位，但不能作为验收依据。
+PPA 数据必须来自同一个目标配置、目标频率、目标 hierarchy 和目标实现阶段。局部综合、OOC 结果或早期 place 结果可以辅助定位，但不能替代最终验收。
 
-AI 必须先确认：
+必须先确认：
 
-* 最终 top 是什么。
 * 面积统计哪个 hierarchy。
+* 频率约束是多少。
 * 使用 synthesis、placement、route 还是 post-route physopt 数据。
-* 脚本是否与 GUI/project strategy 一致。
-* IP/generated source 是否同步到真实工程。
-* 是否存在 stale DCP、complete marker、旧 ipshared 副本。
+* LUT/FF/BRAM/DSP 是否来自同一层级、同一配置。
+* WNS/TNS/WHS/THS 是否来自同一实现阶段。
 
 Alkaid 经验：
 
-* 旧轻量 synth 与真实 `alioth_soc_t1_wrapper` BD 工程 LUT 差异明显。
-* 最终口径固定为真实 Vivado project-mode wrapper synth/impl/post-route physopt。
-* 面积统计固定到 `inst/u_core` hierarchy，禁止用旧 `core_top` 或 `syn/*` 报告替代。
+* 面积统计固定到 `inst/u_core` hierarchy，禁止用非目标层级或非目标配置报告替代。
+* 最终口径固定为 full implementation 或 post-route physopt；synth/place 只能说明趋势。
+* OOC synth 是筛选工具，不是最终结论。多个 Alkaid 实验在 OOC WNS/LUT 看似正向，但 full alioth_soc route 后明显回退。
 
 ---
 
@@ -53,7 +52,7 @@ Alkaid 经验：
 
 1. 功能正确。
 2. 前仿/综合/后仿语义一致。
-3. 真实工程流可复现。
+3. PPA 报告口径一致且可复查。
 4. 时序收敛。
 5. 面积下降。
 6. 性能达标。
@@ -62,7 +61,7 @@ Alkaid 经验：
 
 ### 2.3 从硬件结构理解 RTL
 
-AI 不能只把 RTL 当软件代码看。必须判断代码会变成什么硬件：
+优化 RTL 时不能只把它当软件代码看。必须判断代码会变成什么硬件：
 
 | RTL/结构 | 常见硬件结果 | PPA 风险 |
 | --- | --- | --- |
@@ -90,21 +89,11 @@ AI 不能只把 RTL 当软件代码看。必须判断代码会变成什么硬件
 * worst path 形态，而不只是路径名。
 * 保留理由、风险和回退条件。
 
-推荐 commit message 形式：
-
-```text
-area: reduce <module> LUT by <strategy>
-
-- Replace ...
-- Remove ...
-- Keep ...
-- PPA checkpoint: CoreMark <score>, cycles <N>, IPC <N>, CRC <crc>.
-- PPA checkpoint: full <top> post-route physopt <cell> <N> LUT, WNS <N> ns, WHS <N> ns.
-```
+checkpoint 只记录 PPA 事实和保留理由。
 
 ---
 
-## 3. AI 标准流程
+## 3. 标准流程
 
 ### Step 1：识别目标和约束
 
@@ -131,8 +120,6 @@ area: reduce <module> LUT by <strategy>
 
 收集：
 
-* 当前 commit。
-* `git status --short`。
 * 功能 smoke/test_all 状态。
 * benchmark 和 metrics。
 * utilization hierarchy。
@@ -140,16 +127,7 @@ area: reduce <module> LUT by <strategy>
 * max 100/500 timing paths。
 * synthesis warnings。
 
-推荐 Vivado 报告：
-
-```tcl
-report_utilization -hierarchical -hierarchical_depth 8
-report_utilization -cells [get_cells -hierarchical *u_core*]
-report_timing_summary -delay_type min_max -report_unconstrained \
-    -check_timing_verbose -max_paths 100 -input_pins -routable_nets
-report_timing -delay_type max -max_paths 500 -nworst 20 \
-    -sort_by slack -path_type full -input_pins -routable_nets
-```
+基线要同时覆盖 area、timing、performance。只看单个分数或单条 timing path，容易把问题从一个 cone 移到另一个 cone。
 
 ---
 
@@ -167,7 +145,7 @@ report_timing -delay_type max -max_paths 500 -nworst 20 \
 6. Memory/address path：RAM index、FIFO pointer、AXI address。
 7. Physical path：跨层级、跨区域、高 fanout net。
 
-AI 应把路径翻译成结构语言：
+应把路径翻译成结构语言：
 
 ```text
 dispatch bypass control -> EXU/BRU compare/update -> ctrl jump/flush
@@ -175,6 +153,12 @@ dispatch bypass control -> EXU/BRU compare/update -> ctrl jump/flush
 ```
 
 这种描述比单纯列 source/destination 更有用。
+
+注意 OOC 与 full-route 的分歧：
+
+* OOC 可用于快速排除明显负优化，例如把 branch equality 复用到 carry-chain 后 OOC WNS 直接从 `+0.886 ns` 掉到 `+0.315 ns`。
+* OOC 不能用于接受最终改动。bypass select 高/低半拆分、`dispatch_pipe` bypass control 解包、CLINT jump fanout localize 都曾在 OOC 中性或正向，但 full-route WNS 分别退到 `+0.403 ns`、`+0.390 ns`、`+0.162 ns`。
+* 若 route 后路径簇从原问题转移到 IFU PC CE、reserve stack WE、dispatch shared_addr_sum 或 WBU/IDU 控制，说明 RTL 只是移动压力，不是闭合问题。
 
 ---
 
@@ -188,7 +172,6 @@ dispatch bypass control -> EXU/BRU compare/update -> ctrl jump/flush
 * reset/control set 是否复杂。
 * 是否有 debug/probe 被综合。
 * 小 FIFO/RAM 是否推断异常。
-* 是否有重复 source 或 stale IP。
 
 面积优化应优先处理：
 
@@ -198,7 +181,7 @@ dispatch bypass control -> EXU/BRU compare/update -> ctrl jump/flush
 4. 多组 one-hot 控制。
 5. 低收益 bypass/forwarding。
 6. 过大的预测表/cache/table。
-7. Vivado 推断不佳的小 RAM/FIFO。
+7. 综合器推断不佳的小 RAM/FIFO。
 
 ---
 
@@ -369,6 +352,138 @@ branch/JAL target = pc + imm
 
 ---
 
+### 4.7 宏隔离必须隔离结构，而不只是隔离值
+
+当优化只面向某个配置，例如 RV64、C/A、misaligned-data 或 hot cache，必须让无关配置在 elaboration 中不出现新增结构。
+
+推荐：
+
+```systemverilog
+generate
+    if (ENABLE_FEATURE) begin : gen_feature
+        // 新 mux、新寄存器、新控制、新表项
+    end else begin : gen_no_feature
+        assign feature_o = 1'b0;
+    end
+endgenerate
+```
+
+不推荐：
+
+```systemverilog
+assign new_control = ENABLE_FEATURE ? complex_expr : 1'b0;
+```
+
+后一种写法经常假设综合器会完全优化掉结构，但在真实工程中可能仍改变公共表达式、控制 fanout 或 mux 形态。
+
+Alkaid 经验：
+
+* `ALKAID_ENABLE_MISALIGNED_DATA` 下的 bypass mux 关联改写，macro-on full-route WNS 从 `+0.518 ns` 提升到 `+0.610 ns`。
+* 同一写法若无条件作用到 macro-off RV32IM，CoreMark 虽保持 `293.703007`，full implementation WNS 却退到 `+0.239 ns`。
+* C/A 优化必须保持 RV32IM baseline 不漂移。C/A 可接受 `289/290` 级性能地板，RV32IM 仍必须保持 `293.703007`。
+
+---
+
+### 4.8 FIFO status flag 不一定总是正向
+
+把 `empty/full = count == 0/depth` 改成随 push/pop 同步维护的 flag，可能截断 count compare 到远端控制的组合路径，但它不是通用银弹。
+
+正向条件：
+
+* count compare 确实在 500-path 顶部。
+* flag 更新逻辑局部，不进入更关键的 PC/AXI/flush cone。
+* 不改变 FIFO depth、outstanding 能力和 response ordering。
+
+负向信号：
+
+* 新 flag 成为 IFU PC CE、AXI addr FIFO 或 branch redirect 的控制输入。
+* route 后 failing endpoint 数增加，TNS 大幅恶化。
+* 性能保持但 WNS 迁移到更全局的控制路径。
+
+Alkaid 经验：
+
+* LSU input FIFO status flag 清除了 `input_fifo_count` 顶部路径簇，full post-route physopt 为 `u_core=4041 LUT`、WNS `+0.481 ns`，小幅好于上一 `+0.465 ns` checkpoint。
+* IFU addr/inst FIFO flag 实验在 150 MHz route 下回退到 `u_core=4835 LUT`、WNS `-0.974 ns`、TNS `-349.739 ns`，虽然 CoreMark 保持 baseline。该类修改必须 full-route 判定。
+
+---
+
+### 4.9 Bypass mux 的关联形态会影响布线
+
+同一逻辑功能，不同 mux 关联顺序可能改变 LUT packing、局部连线和控制 fanout。尤其是三源或多源 bypass mux:
+
+```text
+old: select among ALU / LSU / MUL with one flat priority tree
+new: first form two local candidates, then select by low-bit control
+```
+
+这类改写要遵守：
+
+* 只在目标配置中 generate 出来。
+* 不新增计算单元。
+* 不增加 branch compare 输入复杂度。
+* 用 full-route 验证，而不是只看 OOC。
+
+Alkaid 经验：
+
+* macro-on misaligned-data 下重关联 ALU/LSU/MUL 三源 bypass mux，full WNS `+0.518 ns -> +0.610 ns`，面积增加 `+31 LUT` 但仍低于预算。
+* 试图把 bypass select 拆成高/低半控制，在 OOC 看似提升到 `+1.380 ns`，full implementation 却回退到 `+0.403 ns`。
+
+---
+
+### 4.10 性能优化也要做时序友好的结构分割
+
+高性能不一定等于恢复长组合 fast path。更稳的模式是把“早判定”和“宽数据”分开:
+
+```text
+early narrow control:
+    tag / ready / source / bank / hit bit
+
+late local data:
+    local RAM / bypass bank / FU-local mux
+```
+
+Alkaid LSU hot cache 是这个模式的正向例子：
+
+* dispatch 保存 DTCM tag/valid shadow，提前判定 hot hit。
+* `dispatch_pipe` 只携带 `lsu_hot_cache_hit` 一个 bit。
+* EXU LSU 只保存 data byte RAM，hit 后在 LSU 内部选择数据并沿原 load writeback/bypass 路径释放 consumer。
+* 不恢复 LSU data -> dispatch/HDU/BRU 的组合路径，不使用 LSU AR handshake 或 TCM read 预判。
+
+结果：
+
+```text
+CoreMark        293.703007 -> 304.699687
+TIMED_LOAD_RAW  q_bjp 13806 -> 6673
+full impl       u_core=4314 LUT, WNS=+0.532 ns, WHS=+0.072 ns
+```
+
+通用经验：
+
+* 如果 profile 指向 `load->BJP`，优先减少该类真实等待，不要扩大无关 bypass 或预测表。
+* 小型 hot structure 可以比完整 D-cache 更适合 FPGA PPA，因为它只覆盖热点模式，不引入 miss FSM、dirty/writeback、replacement 和一致性控制。
+* tag/control 和 data body 分阶段，可以同时保性能和时序。
+
+---
+
+### 4.11 150 MHz 目标必须单独验收
+
+100 MHz 或默认约束正向，不代表 150 MHz 可用。150 MHz 检查必须确认:
+
+```text
+clk_out1 period = 6.667 ns
+frequency       = 150.000 MHz
+routed/post-route WNS > 0
+```
+
+place checkpoint 可以记录趋势，但最终仍要 route 或 post-route physopt。
+
+Alkaid 经验：
+
+* 一个 150 MHz place checkpoint 达到 WNS `-0.459 ns`，比前一 place 点改善 `+0.137 ns`，但仍不能作为达标。
+* IFU FIFO flag 实验在 routed 阶段退到 WNS `-0.974 ns`，后续收敛趋势仍不足，因此不能保留为 checkpoint。
+
+---
+
 ## 5. 面积优化规则
 
 ### 5.1 Probe 不应留在 RTL
@@ -396,7 +511,7 @@ Alkaid 移出的内容：
 
 * 降低综合面积和 fanout。
 * 避免前仿/综合语义不一致。
-* 避免 AI 把 probe 状态误当硬件状态。
+* 避免把 probe 状态误当硬件状态。
 
 ---
 
@@ -546,6 +661,40 @@ HDU 选择 source/bank，EXU 本地 mux。
 
 ---
 
+### 5.7 参数化要裁掉总线和结构宽度
+
+功能开关的目标不只是让行为关闭，还要让无关配置的 RTL 不携带多余总线位、decode field、mux 输入和寄存器。
+
+推荐：
+
+* 在 `config.svh` 中派生 `HAS_*`、bus width 和 op width。
+* disabled extension 的 decode/control field 不进入 packed payload。
+* A/C/Zb/RV64 专属逻辑用 generate-if 包起来。
+* RV32IM 默认路径保持窄 decode bus 和窄 ALU op。
+
+Alkaid 经验：
+
+* RV32/RV64、Zba/Zbb/Zbs、C、A 和 misaligned-data 等功能开关要在 elaboration 阶段裁剪结构。
+* 对 RV32IM baseline，disabled extension 不应只变成常量 0，而要裁掉字段、寄存器、mux 输入和控制锥。
+
+---
+
+### 5.8 合并 bank/缓存前要验证消费者语义
+
+多份 bypass bank、cache bank 或 forwarding hold 可能有重复覆盖窗口，是面积裁剪候选。但合并或删除前必须确认:
+
+* 哪些 consumer 真正命中。
+* release valid 是否和 bank write enable 同义。
+* WBU backpressure 时数据是否仍稳定。
+* ISA smoke 是否覆盖相关 RAW。
+
+Alkaid 经验：
+
+* LSU/MUL bypass bank collapse 是面积方向上的有效整理，但必须保留 MUL producer bypass 的正确性路径。直接关闭 MUL producer bypass 曾导致 `rv32um-p-mul` fail testnum 23，即使 `rv32ui-p-ma_data` 仍 PASS。
+* 因此面积裁剪不能只跑一个 memory smoke；对 MUL/LSU/BRU/CSR 等消费者要选对应 ISA smoke。
+
+---
+
 ## 6. 综合语义修复规则
 
 ### 6.1 消除前仿/综合 mismatch
@@ -593,20 +742,6 @@ assign dec_info_bus_o = ({`DECINFO_WIDTH{op_alu}} & dec_alu_info_ext);
 
 ---
 
-### 6.3 修 IP/generated source
-
-若工程使用 IP packager 或 BD，AI 必须检查：
-
-* source 是否同步到 IP repo。
-* generated `ipshared/*/src` 是否更新。
-* component XML 是否缺新文件。
-* duplicate source entry 是否存在。
-* stale DCP 是否会被复用。
-
-否则 RTL 改对了，真实 Vivado 仍可能综合旧代码。
-
----
-
 ## 7. 性能保护规则
 
 ### 7.1 用 stall metrics 定位性能
@@ -649,17 +784,44 @@ BHT/BTB/RAS/loop predictor 扩容可能涨 benchmark，但会增加：
 
 ---
 
+### 7.4 用高 ROI 指标选择性能补偿
+
+性能补偿要优先打最大 stall 簇，而不是“看起来高级”的结构。
+
+例子：
+
+```text
+TIMED_LOAD_RAW q_bjp = 13806
+```
+
+这说明 CoreMark 的主缺口是 load-dependent conditional branch。对这个指标最直接的补偿，是减少热点 load 的真实等待，或让条件分支在 load 数据可用时零额外等待。扩大 MUL bypass、恢复 CSR direct forwarding、增加 BPU 表项，都很可能不是第一优先级。
+
+接受性能补偿前要回答：
+
+* 目标 stall 簇下降了吗？
+* 总 cycles/ticks 是否随之下降？
+* IPC 是否合理改善，而不是靠减少 instruction count 或 benchmark hack？
+* full-route WNS/LUT 是否仍在预算内？
+* 相关 ISA smoke 是否覆盖正确性？
+
+---
+
 ## 8. 典型案例
 
 | 问题 | 策略 | 通用经验 |
 | --- | --- | --- |
-| 脚本面积与 GUI 面积不一致 | 改用真实 BD wrapper project flow，刷新 IP/generated source，post-route DCP 报告 | 工程流一致性是 PPA 前提 |
 | LSU forward 到 BRU/control 长路径 | 删除组合 forward，改用 LSU bypass bank 和 registered release | late data 不能组合进全局 redirect |
 | dispatch_pipe 面积大 | payload packed register + valid/control reset 分离，删除重复 operand | 只保存不可再派生的信息 |
 | RTL 内 perf counters 多 | TB probe + bind，删除 debug-only regs/ports | 观测逻辑不要污染硬件 |
 | 小 FIFO 推断不佳 | 比较 circular FIFO、explicit slot、payload RAM 分离 | 真实 hierarchy 决定写法 |
 | 旁路控制太宽 | HDU 产出 compact source/bank，EXU 本地 mux | 控制编码压缩能同时降面积和 fanout |
 | 综合后仿真失败 | 删除 `ifndef SYNTHESIS` 假状态，修 width/reset/valid 语义 | 先修语义再谈 QoR |
+| C/A front-end timing 差 | IFU 输出 raw 16/32-bit，IF/ID 后再 decompress，SBPU non-taken target 当 don't-care | 把 decode/预测复杂度推过 pipeline register |
+| macro-on 优化污染 macro-off | generate-if 隔离 bypass mux 关联写法 | 目标配置正向不代表 baseline 正向 |
+| LSU input FIFO count 在路径顶部 | 同步维护 empty/full flag，保留 depth/outstanding | flag 可切 count compare，但必须 full-route 验证 |
+| IFU FIFO count 路径 | 同步 flag 实验被 route 拒绝 | 同一技巧换模块可能变负优化 |
+| load->BJP stall 高 | dispatch tag-shadow + EXU data-only hot cache | 用窄早判定加局部数据路径替代长组合 fast path |
+| OOC 正向 full-route 负向 | 保留负优化记录，按 500-path 聚类解释迁移 | OOC 只筛选，不验收 |
 
 ---
 
@@ -667,29 +829,32 @@ BHT/BTB/RAS/loop predictor 扩容可能涨 benchmark，但会增加：
 
 避免以下行为：
 
-* 用错误 top、旧 synth 脚本或旧 DCP 宣称达标。
+* 用局部报告或过期报告宣称达标。
 * 只看最差 1 条 timing path。
+* 用 OOC synth 正向结果直接接受 RTL。
 * 用 `ifndef SYNTHESIS` 包住无用信号。
 * TB 依赖 RTL debug alias。
 * 把 LSU 变延迟结果当固定延时 release。
+* 用 LSU AR handshake、TCM read 预判或 cache tag late hit 提前释放 branch consumer。
 * 恢复所有 bypass 追性能。
 * EXU 重复 HDU 的 commit-id/rd hit 判断。
 * reset 所有 payload/FIFO data/bypass bank。
 * 用组合乘法/除法塞入主关键路径换 benchmark。
 * 缩小 IFU/LSU outstanding 来省控制，却不看性能。
-* 面积优化只看代码行数，不看 Vivado hierarchy。
-* 把已知 legacy testcase failure 误判为新回归或全绿。
+* 把 macro-on timing 写法无条件应用到 RV32IM baseline。
+* 看到 FIFO count compare 就机械改同步 flag。
+* 为了 WNS 使用 `max_fanout/keep` 等属性掩盖真实结构问题。
+* 面积优化只看代码行数，不看 utilization hierarchy。
 
 ---
 
-## 10. AI 执行清单
+## 10. PPA 执行清单
 
 开始前：
 
-* 读 README、docs、Makefile、Vivado TCL。
-* 找真实 top、run、hierarchy、constraint。
-* 记录 baseline commit 和 dirty status。
-* 明确 benchmark、smoke、已知失败项。
+* 明确目标配置、频率、hierarchy 和面积预算。
+* 明确 benchmark、smoke、已知失败项和性能底线。
+* 固定 area/timing/performance 的 baseline 口径。
 
 分析：
 
@@ -711,24 +876,16 @@ BHT/BTB/RAS/loop predictor 扩容可能涨 benchmark，但会增加：
 
 验证：
 
-* `git diff --check`。
 * 相关 ISA/smoke。
 * benchmark + metrics。
-* 真实 Vivado synth/impl。
+* synthesis/implementation timing。
 * 对比 hierarchy LUT 和 WNS/WHS。
-
-提交：
-
-* 标题对应主题。
-* bullet 写清修改点。
-* 写 PPA checkpoint。
-* 不提交日志、波形、压缩包、scratch 文件。
 
 ---
 
 ## 11. 最短记忆版
 
-* 真实工程流优先，否则 PPA 数据无效。
+* 验收口径固定，否则 PPA 数据无效。
 * 500 条 path 聚类，比盯一条 path 有用。
 * late data 不要组合进 branch/flush/global CE。
 * forwarding、bypass、writeback 三者边界必须清楚。
@@ -737,7 +894,10 @@ BHT/BTB/RAS/loop predictor 扩容可能涨 benchmark，但会增加：
 * reset valid，不 reset 无效 payload。
 * probe 放 TB，不放 RTL。
 * 只存不可再派生的信息。
-* 小 FIFO/RAM 写法用真实 Vivado hierarchy 选择。
+* 小 FIFO/RAM 写法用真实 utilization hierarchy 选择。
 * 裁低 ROI 功能，不裁热点路径。
 * 性能补偿基于 metrics，不靠猜。
+* 宏隔离要隔离结构，不只隔离值。
+* OOC 可筛选，full-route 才验收。
+* 早判定走窄控制，宽数据留在局部路径。
 * 有效实验 checkpoint，无效实验回退。

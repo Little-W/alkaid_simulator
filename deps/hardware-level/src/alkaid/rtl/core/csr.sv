@@ -25,7 +25,9 @@
 `include "defines.svh"
 
 // CSR寄存器模块
-module csr (
+module csr #(
+    parameter bit ENABLE_RV64 = 1'b0
+) (
 
     input wire clk,
     input wire rst_n,
@@ -186,7 +188,7 @@ module csr (
     // 复位撤销后就一直计数，但现在还要考虑写操作
     assign mcycle_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCYCLE) || 
                       (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MCYCLE);
-    assign mcycleh_we = !`IS_RV64 && (
+    assign mcycleh_we = !ENABLE_RV64 && (
                         (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCYCLEH) ||
                         (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MCYCLEH));
 
@@ -210,7 +212,7 @@ module csr (
     // 指令完成计数器，可写入
     assign minstret_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MINSTRET) || 
                          (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MINSTRET);
-    assign minstreth_we = !`IS_RV64 && (
+    assign minstreth_we = !ENABLE_RV64 && (
                           (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MINSTRETH) ||
                           (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MINSTRETH));
 
@@ -257,7 +259,7 @@ module csr (
     );
 
     generate
-        if (`IS_RV64) begin : gen_rv64_counter_alias
+        if (ENABLE_RV64) begin : gen_rv64_counter_alias
             assign mcycleh = `ZeroWord;
             assign minstreth = `ZeroWord;
             assign time_val = mcycle;
@@ -490,15 +492,34 @@ module csr (
         .qout (mcountinhibit_bits)
     );
 
+    wire [`REG_DATA_WIDTH-1:0] csr_mcycleh_rdata;
+    wire [`REG_DATA_WIDTH-1:0] csr_cycleh_rdata;
+    wire [`REG_DATA_WIDTH-1:0] csr_minstreth_rdata;
+    wire [`REG_DATA_WIDTH-1:0] csr_timeh_rdata;
+
+    generate
+        if (ENABLE_RV64) begin : gen_rv64_high_counter_reads
+            assign csr_mcycleh_rdata = `ZeroWord;
+            assign csr_cycleh_rdata = `ZeroWord;
+            assign csr_minstreth_rdata = `ZeroWord;
+            assign csr_timeh_rdata = `ZeroWord;
+        end else begin : gen_rv32_high_counter_reads
+            assign csr_mcycleh_rdata = mcycleh;
+            assign csr_cycleh_rdata = cycleh;
+            assign csr_minstreth_rdata = minstreth;
+            assign csr_timeh_rdata = timeh_val;
+        end
+    endgenerate
+
     // ex模块读CSR寄存器
     assign data_o = ((waddr_i[11:0] == raddr_i[11:0]) && (we_i == `WriteEnable)) ? data_i :
         // 更新读取寄存器逻辑，使用单独的32位寄存器
         (raddr_i[11:0] == `CSR_MCYCLE) ? mcycle :
-        (raddr_i[11:0] == `CSR_MCYCLEH) ? (`IS_RV64 ? `ZeroWord : mcycleh) :
+        (raddr_i[11:0] == `CSR_MCYCLEH) ? csr_mcycleh_rdata :
         (raddr_i[11:0] == `CSR_CYCLE) ? cycle :
-        (raddr_i[11:0] == `CSR_CYCLEH) ? (`IS_RV64 ? `ZeroWord : cycleh) :
+        (raddr_i[11:0] == `CSR_CYCLEH) ? csr_cycleh_rdata :
         (raddr_i[11:0] == `CSR_MINSTRET) ? minstret :
-        (raddr_i[11:0] == `CSR_MINSTRETH) ? (`IS_RV64 ? `ZeroWord : minstreth) :
+        (raddr_i[11:0] == `CSR_MINSTRETH) ? csr_minstreth_rdata :
         (raddr_i[11:0] == `CSR_MTVEC) ? mtvec :
         (raddr_i[11:0] == `CSR_MCAUSE) ? mcause :
         (raddr_i[11:0] == `CSR_MEPC) ? mepc :
@@ -519,18 +540,18 @@ module csr (
         (raddr_i[11:0] == `CSR_MCOUNTINHIBIT) ? mcountinhibit :
         // 性能计数器
         (raddr_i[11:0] == `CSR_TIME) ? time_val :
-        (raddr_i[11:0] == `CSR_TIMEH) ? (`IS_RV64 ? `ZeroWord : timeh_val) :
+        (raddr_i[11:0] == `CSR_TIMEH) ? csr_timeh_rdata :
         `ZeroWord;
 
     // clint模块读CSR寄存器
     assign clint_data_o = ((clint_waddr_i[11:0] == clint_raddr_i[11:0]) && (clint_we_i == `WriteEnable)) ? clint_data_i :
         // 更新读取寄存器逻辑，使用单独的32位寄存器
         (clint_raddr_i[11:0] == `CSR_MCYCLE) ? mcycle :
-        (clint_raddr_i[11:0] == `CSR_MCYCLEH) ? (`IS_RV64 ? `ZeroWord : mcycleh) :
+        (clint_raddr_i[11:0] == `CSR_MCYCLEH) ? csr_mcycleh_rdata :
         (clint_raddr_i[11:0] == `CSR_CYCLE) ? cycle :
-        (clint_raddr_i[11:0] == `CSR_CYCLEH) ? (`IS_RV64 ? `ZeroWord : cycleh) :
+        (clint_raddr_i[11:0] == `CSR_CYCLEH) ? csr_cycleh_rdata :
         (clint_raddr_i[11:0] == `CSR_MINSTRET) ? minstret :
-        (clint_raddr_i[11:0] == `CSR_MINSTRETH) ? (`IS_RV64 ? `ZeroWord : minstreth) :
+        (clint_raddr_i[11:0] == `CSR_MINSTRETH) ? csr_minstreth_rdata :
         (clint_raddr_i[11:0] == `CSR_MTVEC) ? mtvec :
         (clint_raddr_i[11:0] == `CSR_MCAUSE) ? mcause :
         (clint_raddr_i[11:0] == `CSR_MEPC) ? mepc :
@@ -550,7 +571,7 @@ module csr (
         (clint_raddr_i[11:0] == `CSR_MCOUNTEREN) ? mcounteren :
         // 性能计数器
         (clint_raddr_i[11:0] == `CSR_TIME) ? time_val :
-        (clint_raddr_i[11:0] == `CSR_TIMEH) ? (`IS_RV64 ? `ZeroWord : timeh_val) :
+        (clint_raddr_i[11:0] == `CSR_TIMEH) ? csr_timeh_rdata :
         (clint_raddr_i[11:0] == `CSR_MCOUNTINHIBIT) ? mcountinhibit :
         `ZeroWord;
 

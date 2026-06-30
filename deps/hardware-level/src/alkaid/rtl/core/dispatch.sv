@@ -25,7 +25,9 @@
 `include "defines.svh"
 
 // 指令分发模块 - 将译码结果分发到各功能单元
-module dispatch (
+module dispatch #(
+    parameter bit ENABLE_SUPERSCALAR = 1'b1
+) (
     input wire                     clk,
     input wire                     rst_n,
     input wire [`CU_BUS_WIDTH-1:0] stall_flag_i, // 流水线暂停标志
@@ -318,6 +320,16 @@ module dispatch (
     output wire                         bypass_bank_op2_o,
     output wire alu_result_bank_o
 );
+
+    wire dispatch_lane1_enable;
+
+    generate
+        if (ENABLE_SUPERSCALAR) begin : gen_dual_issue_mode
+            assign dispatch_lane1_enable = 1'b1;
+        end else begin : gen_scalar_issue_mode
+            assign dispatch_lane1_enable = 1'b0;
+        end
+    endgenerate
 
     // 内部连线，用于连接dispatch_logic和dispatch_pipe
 
@@ -1071,7 +1083,7 @@ module dispatch (
 		        lane1_is_alu_inst || lane1_is_pair_load || lane1_is_pair_store ||
             lane1_is_mul_inst ||
 		        lane1_bjp_cond_compare;
-		    wire lane1_inst_valid = lane1_inst_valid_i &&
+		    wire lane1_inst_valid = dispatch_lane1_enable && lane1_inst_valid_i &&
 		                            ((lane1_grp != `DECINFO_GRP_NONE) || lane1_illegal_inst_i);
 		    wire current_side_pair_supported =
 		        current_is_alu_inst || current_is_pair_load || current_is_pair_store ||

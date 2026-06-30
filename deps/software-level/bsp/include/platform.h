@@ -13,6 +13,7 @@ extern "C" {
 #include "int_handler.h"
 #include "i2c.h"
 #include "gpio.h"
+#include "pinmux.h"
 #include "spi.h"
 #include "pwm.h"
 #include "plic.h"

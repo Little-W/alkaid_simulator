@@ -36,20 +36,28 @@ VIVADO_PLACE_DIRECTIVE ?= ExtraTimingOpt
 VIVADO_PHYS_OPT_DIRECTIVE ?= AggressiveExplore
 VIVADO_ROUTE_DIRECTIVE ?= Explore
 VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE ?= AggressiveExplore
-VIVADO_VERILOG_DEFINE ?= XLEN=${XLEN} ENABLE_ZBA=${ENABLE_ZBA} ENABLE_ZBB=${ENABLE_ZBB} ENABLE_ZBS=${ENABLE_ZBS} ENABLE_C=${ENABLE_C} ENABLE_A=${ENABLE_A} ENABLE_MISALIGNED_DATA=${ENABLE_MISALIGNED_DATA} ${EXT_RTL_DEFINE_RV64} ${EXT_RTL_DEFINE_ZBA} ${EXT_RTL_DEFINE_ZBB} ${EXT_RTL_DEFINE_ZBS} ${EXT_RTL_DEFINE_C} ${EXT_RTL_DEFINE_A} ${EXT_RTL_DEFINE_MISALIGNED_DATA}
-ALIOTH_SOC_DIR ?= /home/etc/FPGA/jichuangsai/alioth_soc
-ALIOTH_SOC_XPR ?= ${ALIOTH_SOC_DIR}/rv_test.xpr
-ALIOTH_IP_REPO_DIR ?= /home/etc/FPGA/jichuangsai/ip_soc
-ALIOTH_IP_SRC_DIR ?= ${ALIOTH_IP_REPO_DIR}/src
-ALIOTH_RTL_SRC_DIR ?= ${HARDWARE_SRC_DIR}/${CORE}/rtl
-ALIOTH_SOC_SYNTH_RUN_DIR ?= ${ALIOTH_SOC_DIR}/rv_test.runs/synth_1
-ALIOTH_SOC_IMPL_RUN_DIR ?= ${ALIOTH_SOC_DIR}/rv_test.runs/impl_1
-ALIOTH_SOC_IP_SYNTH_RUN_DIR ?= ${ALIOTH_SOC_DIR}/rv_test.runs/alioth_soc_t1_alioth_soc_0_0_synth_1
-ALIOTH_SOC_SYNTH_DCP ?= ${ALIOTH_SOC_SYNTH_RUN_DIR}/alioth_soc_t1_wrapper.dcp
-ALIOTH_SOC_IP_SYNTH_DCP ?= ${ALIOTH_SOC_IP_SYNTH_RUN_DIR}/alioth_soc_t1_alioth_soc_0_0.dcp
-ALIOTH_SOC_SYNTH_UTIL_RPT ?= ${ALIOTH_SOC_SYNTH_RUN_DIR}/alioth_soc_t1_wrapper_utilization_synth.rpt
-ALIOTH_SOC_IMPL_TIMING_RPT ?= ${ALIOTH_SOC_IMPL_RUN_DIR}/alioth_soc_t1_wrapper_timing_summary_postroute_physopted.rpt
-ALIOTH_SOC_IMPL_ROUTED_DCP ?= ${ALIOTH_SOC_IMPL_RUN_DIR}/alioth_soc_t1_wrapper_postroute_physopt.dcp
+BPU_LEGACY_RTL_DEFINES := BPU_BHT_ENTRIES=${BPU_BHT_ENTRIES} ENABLE_BPU_LOOP_PRED=${ENABLE_BPU_LOOP_PRED} BPU_LOOP_ENTRIES=${BPU_LOOP_ENTRIES} BPU_LOOP_TAG_WIDTH=${BPU_LOOP_TAG_WIDTH} BPU_LOOP_COUNT_WIDTH=${BPU_LOOP_COUNT_WIDTH} ENABLE_BPU_CORR_PRED=${ENABLE_BPU_CORR_PRED} BPU_CORR_HISTORY_ENTRIES=${BPU_CORR_HISTORY_ENTRIES} BPU_CORR_HISTORY_BITS=${BPU_CORR_HISTORY_BITS} BPU_CORR_PHT_ENTRIES=${BPU_CORR_PHT_ENTRIES} BPU_JALR_ENTRIES=${BPU_JALR_ENTRIES} BPU_RAS_DEPTH=${BPU_RAS_DEPTH}
+BPU_ENH_RTL_DEFINES := ENABLE_BPU_ENHANCED=${ENABLE_BPU_ENHANCED} ENABLE_BPU_TAGE=${ENABLE_BPU_TAGE} BPU_BTB_SETS=${BPU_BTB_SETS} BPU_GSHARE_ENTRIES=${BPU_GSHARE_ENTRIES} BPU_GHR_BITS=${BPU_GHR_BITS} BPU_ENH_RAS_DEPTH=${BPU_ENH_RAS_DEPTH} BPU_TAGE_TABLES=${BPU_TAGE_TABLES} BPU_TAGE_ENTRIES=${BPU_TAGE_ENTRIES} BPU_TAGE_TAG_WIDTH=${BPU_TAGE_TAG_WIDTH} BPU_TAGE_HIST0=${BPU_TAGE_HIST0} BPU_TAGE_HIST1=${BPU_TAGE_HIST1} BPU_TAGE_HIST2=${BPU_TAGE_HIST2} BPU_TAGE_HIST3=${BPU_TAGE_HIST3}
+BPU_RTL_DEFINES := ${BPU_LEGACY_RTL_DEFINES} ${BPU_ENH_RTL_DEFINES}
+MEM_INIT_RTL_DEFINES := INIT_ITCM=${INIT_ITCM} INIT_DTCM=${INIT_DTCM}
+PERIP_RTL_DEFINES := ENABLE_PERIP_TIMER=${ENABLE_PERIP_TIMER} ENABLE_PERIP_SPI=${ENABLE_PERIP_SPI} ENABLE_PERIP_I2C0=${ENABLE_PERIP_I2C0} ENABLE_PERIP_I2C1=${ENABLE_PERIP_I2C1} ENABLE_PERIP_UART0=${ENABLE_PERIP_UART0} ENABLE_PERIP_UART1=${ENABLE_PERIP_UART1} ENABLE_PERIP_GPIO0=${ENABLE_PERIP_GPIO0} ENABLE_PERIP_GPIO1=${ENABLE_PERIP_GPIO1}
+VIVADO_MEM_INIT_ENV := VIVADO_ITCM_INIT_FILE="${ITCM_INIT_FILE}" VIVADO_DTCM_INIT_FILE="${DTCM_INIT_FILE}"
+VIVADO_VERILOG_DEFINE ?= XLEN=${XLEN} ENABLE_ZBA=${ENABLE_ZBA} ENABLE_ZBB=${ENABLE_ZBB} ENABLE_ZBS=${ENABLE_ZBS} ENABLE_C=${ENABLE_C} ENABLE_A=${ENABLE_A} ENABLE_MISALIGNED_DATA=${ENABLE_MISALIGNED_DATA} ENABLE_LSU_HOT_CACHE=${ENABLE_LSU_HOT_CACHE} LSU_HOT_CACHE_DEPTH=${LSU_HOT_CACHE_DEPTH} LSU_HOT_CACHE_WAYS=${LSU_HOT_CACHE_WAYS} ${MEM_INIT_RTL_DEFINES} ${BPU_RTL_DEFINES} ${PERIP_RTL_DEFINES} ${EXT_RTL_DEFINE_RV64} ${EXT_RTL_DEFINE_ZBA} ${EXT_RTL_DEFINE_ZBB} ${EXT_RTL_DEFINE_ZBS} ${EXT_RTL_DEFINE_C} ${EXT_RTL_DEFINE_A} ${EXT_RTL_DEFINE_MISALIGNED_DATA}
+ALKAID_SOC_DIR ?= /home/etc/FPGA/jichuangsai/alkaid_soc
+ALKAID_SOC_XPR ?= ${ALKAID_SOC_DIR}/rv_test.xpr
+ALKAID_IP_REPO_DIR ?= /home/etc/FPGA/jichuangsai/ip_soc
+ALKAID_IP_SRC_DIR ?= ${ALKAID_IP_REPO_DIR}/src
+ALKAID_RTL_SRC_DIR ?= ${HARDWARE_SRC_DIR}/${CORE}/rtl
+ALKAID_SOC_SYNTH_RUN_DIR ?= ${ALKAID_SOC_DIR}/rv_test.runs/synth_1
+ALKAID_SOC_IMPL_RUN_DIR ?= ${ALKAID_SOC_DIR}/rv_test.runs/impl_1
+ALKAID_SOC_IP_SYNTH_RUN_DIR ?= ${ALKAID_SOC_DIR}/rv_test.runs/alkaid_soc_t1_alkaid_soc_0_0_synth_1
+ALKAID_SOC_SYNTH_DCP ?= ${ALKAID_SOC_SYNTH_RUN_DIR}/alkaid_soc_t1_wrapper.dcp
+ALKAID_SOC_IP_SYNTH_DCP ?= ${ALKAID_SOC_IP_SYNTH_RUN_DIR}/alkaid_soc_t1_alkaid_soc_0_0.dcp
+ALKAID_SOC_SYNTH_UTIL_RPT ?= ${ALKAID_SOC_SYNTH_RUN_DIR}/alkaid_soc_t1_wrapper_utilization_synth.rpt
+ALKAID_SOC_IMPL_TIMING_RPT ?= ${ALKAID_SOC_IMPL_RUN_DIR}/alkaid_soc_t1_wrapper_timing_summary_postroute_physopted.rpt
+ALKAID_SOC_IMPL_ROUTED_DCP ?= ${ALKAID_SOC_IMPL_RUN_DIR}/alkaid_soc_t1_wrapper_postroute_physopt.dcp
+ALKAID_SOC_OOC_REPORT_DIR ?= ${BUILD_DIR}/alkaid_ooc_reports/current_constrained
+ALKAID_SOC_IMPL_REPORT_DIR ?= ${BUILD_DIR}/alkaid_impl_reports/current
 
 alkaid:
 	@mkdir -p ${BUILD_DIR}
@@ -126,7 +134,7 @@ test: alkaid_test compile_test_src
 	fi
 
 compile_test_src:
-	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} USE_OPEN_GNU_GCC=${USE_OPEN_GNU_GCC} RV32_ENABLE_ZBA=${RV32_ENABLE_ZBA} RV32_ENABLE_ZBB=${RV32_ENABLE_ZBB} RV32_ENABLE_ZBS=${RV32_ENABLE_ZBS} RV32_ENABLE_C=${RV32_ENABLE_C} RV32_ENABLE_A=${RV32_ENABLE_A} RV64_ENABLE_ZBA=${RV64_ENABLE_ZBA} RV64_ENABLE_ZBB=${RV64_ENABLE_ZBB} RV64_ENABLE_ZBS=${RV64_ENABLE_ZBS} RV64_ENABLE_C=${RV64_ENABLE_C} RV64_ENABLE_A=${RV64_ENABLE_A} ENABLE_ZBA=${ENABLE_ZBA} ENABLE_ZBB=${ENABLE_ZBB} ENABLE_ZBS=${ENABLE_ZBS} ENABLE_C=${ENABLE_C} ENABLE_A=${ENABLE_A} ENABLE_MISALIGNED_DATA=${ENABLE_MISALIGNED_DATA} -j$(nproc) -C ${ISA_TEST_DIR}/test_src/
+	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} USE_OPEN_GNU_GCC=${USE_OPEN_GNU_GCC} ENABLE_ZBA=${ENABLE_ZBA} ENABLE_ZBB=${ENABLE_ZBB} ENABLE_ZBS=${ENABLE_ZBS} ENABLE_C=${ENABLE_C} ENABLE_A=${ENABLE_A} ENABLE_MISALIGNED_DATA=${ENABLE_MISALIGNED_DATA} -j$(nproc) -C ${ISA_TEST_DIR}/test_src/
 	@echo "Processing .verilog files for dual memory layout..."
 	@if [ -d ${BUILD_DIR}/test_compiled ]; then \
 		find ${BUILD_DIR}/test_compiled/ -maxdepth 1 -name "rv${XLEN}*.verilog" \
@@ -292,40 +300,60 @@ clean:
 	@rm -rf "${RT_THREAD_ROOT}/bsp/build"
 	@echo "Clean done."
 
-vivado_alioth_soc_sync_rtl:
-	@test -d ${ALIOTH_RTL_SRC_DIR}
-	@test -d ${ALIOTH_IP_SRC_DIR}
-	@echo "Syncing repo RTL from ${ALIOTH_RTL_SRC_DIR} to ${ALIOTH_IP_SRC_DIR}"
-	@find ${ALIOTH_RTL_SRC_DIR} -type f \( -name '*.sv' -o -name '*.svh' -o -name '*.v' \) -exec cp -f {} ${ALIOTH_IP_SRC_DIR}/ \;
-	@cd ${ALIOTH_RTL_SRC_DIR}/perips && find . -type f \( -name '*.sv' -o -name '*.svh' -o -name '*.v' \) -exec cp -f --parents {} ${ALIOTH_IP_SRC_DIR}/ \;
+vivado_alkaid_soc_sync_rtl:
+	@test -d ${ALKAID_RTL_SRC_DIR}
+	@test -d ${ALKAID_IP_SRC_DIR}
+	@echo "Syncing repo RTL from ${ALKAID_RTL_SRC_DIR} to ${ALKAID_IP_SRC_DIR}"
+	@find ${ALKAID_RTL_SRC_DIR} -type f \( -name '*.sv' -o -name '*.svh' -o -name '*.v' \) -exec cp -f {} ${ALKAID_IP_SRC_DIR}/ \;
+	@cd ${ALKAID_RTL_SRC_DIR}/perips && find . -type f \( -name '*.sv' -o -name '*.svh' -o -name '*.v' \) -exec cp -f --parents {} ${ALKAID_IP_SRC_DIR}/ \;
 
-vivado_alioth_soc_sync_ip: vivado_alioth_soc_sync_rtl
-	@test -f ${ALIOTH_SOC_XPR}
-	@echo "Refreshing alioth_soc IP metadata and generated ipshared RTL"
-	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_sync_ip.tcl -tclargs ${ALIOTH_SOC_XPR} ${ALIOTH_IP_SRC_DIR} -nojournal -nolog
+vivado_alkaid_soc_sync_ip: vivado_alkaid_soc_sync_rtl
+	@test -f ${ALKAID_SOC_XPR}
+	@echo "Refreshing Alkaid SoC IP metadata and generated ipshared RTL"
+	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_sync_ip.tcl -tclargs ${ALKAID_SOC_XPR} ${ALKAID_IP_SRC_DIR} -nojournal -nolog
 
-vivado_alioth_soc_ip_synth: vivado_alioth_soc_sync_ip
-	@echo "Launching wrapper synth to materialize refreshed alioth_soc OOC IP checkpoint"
-	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} VIVADO_SYN_RESOURCE_SHARING=${VIVADO_SYN_RESOURCE_SHARING} VIVADO_SYN_NO_LC=${VIVADO_SYN_NO_LC} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_launch_run.tcl -tclargs ${ALIOTH_SOC_XPR} synth_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
-	@test -f ${ALIOTH_SOC_IP_SYNTH_DCP}
-	@echo "OOC IP synthesis DCP: ${ALIOTH_SOC_IP_SYNTH_DCP}"
+vivado_alkaid_soc_ip_synth: vivado_alkaid_soc_sync_ip
+	@echo "Launching real Alkaid SoC core OOC IP synthesis run"
+	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} VIVADO_SYN_RESOURCE_SHARING=${VIVADO_SYN_RESOURCE_SHARING} VIVADO_SYN_NO_LC=${VIVADO_SYN_NO_LC} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_launch_run.tcl -tclargs ${ALKAID_SOC_XPR} alkaid_soc_t1_alkaid_soc_0_0_synth_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
+	@if [ -f ${ALKAID_SOC_IP_SYNTH_DCP} ]; then \
+		echo "OOC IP synthesis DCP: ${ALKAID_SOC_IP_SYNTH_DCP}"; \
+	elif [ -f ${ALKAID_SOC_SYNTH_DCP} ]; then \
+		echo "OOC IP run unavailable; wrapper synthesis materialized: ${ALKAID_SOC_SYNTH_DCP}"; \
+	else \
+		echo "ERROR: neither OOC IP nor wrapper synthesis DCP was generated"; \
+		exit 1; \
+	fi
 
-vivado_alioth_soc_synth: vivado_alioth_soc_ip_synth
-	@test -f ${ALIOTH_SOC_SYNTH_DCP}
-	@echo "Synthesis DCP: ${ALIOTH_SOC_SYNTH_DCP}"
-	@echo "Synthesis utilization report: ${ALIOTH_SOC_SYNTH_UTIL_RPT}"
+vivado_alkaid_soc_synth: vivado_alkaid_soc_ip_synth
+	@echo "Launching Alkaid SoC wrapper synthesis run"
+	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} VIVADO_SYN_RESOURCE_SHARING=${VIVADO_SYN_RESOURCE_SHARING} VIVADO_SYN_NO_LC=${VIVADO_SYN_NO_LC} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_launch_run.tcl -tclargs ${ALKAID_SOC_XPR} synth_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
+	@test -f ${ALKAID_SOC_SYNTH_DCP}
+	@echo "Synthesis DCP: ${ALKAID_SOC_SYNTH_DCP}"
+	@echo "Synthesis utilization report: ${ALKAID_SOC_SYNTH_UTIL_RPT}"
+	@if [ -f ${ALKAID_SOC_IP_SYNTH_DCP} ]; then \
+		mkdir -p ${ALKAID_SOC_OOC_REPORT_DIR}; \
+		HOME=/tmp ${VIVADO_CMD} -mode batch -nojournal -nolog -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_ooc_report_constrained.tcl -tclargs ${ALKAID_SOC_IP_SYNTH_DCP} ${ALKAID_SOC_OOC_REPORT_DIR} 10.000; \
+		echo "OOC timing paths: ${ALKAID_SOC_OOC_REPORT_DIR}/timing_paths_max_2000_ooc_synth_10ns.rpt"; \
+		echo "OOC dedup timing paths: ${ALKAID_SOC_OOC_REPORT_DIR}/timing_paths_max_2000_ooc_synth_10ns_dedup.rpt"; \
+	else \
+		echo "Skipping OOC timing path report; OOC IP DCP not found: ${ALKAID_SOC_IP_SYNTH_DCP}"; \
+	fi
 
-vivado_alioth_soc_impl: vivado_alioth_soc_synth
-	@test -f ${ALIOTH_SOC_SYNTH_DCP}
-	@echo "Running real alioth_soc Vivado implementation run"
-	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" VIVADO_OPT_DIRECTIVE=${VIVADO_OPT_DIRECTIVE} VIVADO_PLACE_DIRECTIVE=${VIVADO_PLACE_DIRECTIVE} VIVADO_PHYS_OPT_DIRECTIVE=${VIVADO_PHYS_OPT_DIRECTIVE} VIVADO_ROUTE_DIRECTIVE=${VIVADO_ROUTE_DIRECTIVE} VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE=${VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_launch_run.tcl -tclargs ${ALIOTH_SOC_XPR} impl_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
-	@test -f ${ALIOTH_SOC_IMPL_ROUTED_DCP}
-	@test -f ${ALIOTH_SOC_IMPL_TIMING_RPT}
-	@echo "Post-route physopt DCP: ${ALIOTH_SOC_IMPL_ROUTED_DCP}"
-	@echo "Post-route physopt timing report: ${ALIOTH_SOC_IMPL_TIMING_RPT}"
+vivado_alkaid_soc_impl: vivado_alkaid_soc_synth
+	@test -f ${ALKAID_SOC_SYNTH_DCP}
+	@echo "Running real Alkaid SoC Vivado implementation run"
+	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} VIVADO_OPT_DIRECTIVE=${VIVADO_OPT_DIRECTIVE} VIVADO_PLACE_DIRECTIVE=${VIVADO_PLACE_DIRECTIVE} VIVADO_PHYS_OPT_DIRECTIVE=${VIVADO_PHYS_OPT_DIRECTIVE} VIVADO_ROUTE_DIRECTIVE=${VIVADO_ROUTE_DIRECTIVE} VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE=${VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_launch_run.tcl -tclargs ${ALKAID_SOC_XPR} impl_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
+	@test -f ${ALKAID_SOC_IMPL_ROUTED_DCP}
+	@test -f ${ALKAID_SOC_IMPL_TIMING_RPT}
+	@echo "Post-route physopt DCP: ${ALKAID_SOC_IMPL_ROUTED_DCP}"
+	@echo "Post-route physopt timing report: ${ALKAID_SOC_IMPL_TIMING_RPT}"
+	@mkdir -p ${ALKAID_SOC_IMPL_REPORT_DIR}
+	@HOME=/tmp ${VIVADO_CMD} -mode batch -nojournal -nolog -source ${SIM_ROOT_DIR}/deps/tools/vivado_report_dcp_timing_util.tcl -tclargs ${ALKAID_SOC_IMPL_ROUTED_DCP} ${ALKAID_SOC_IMPL_REPORT_DIR} 10.000
+	@echo "Post-route full timing paths: ${ALKAID_SOC_IMPL_REPORT_DIR}/timing_paths_max_2000.rpt"
+	@echo "Post-route dedup timing paths: ${ALKAID_SOC_IMPL_REPORT_DIR}/timing_paths_max_2000_dedup.rpt"
 
-vivado_alioth_soc: vivado_alioth_soc_impl
-	@echo "Real alioth_soc synth+impl flow completed."
+vivado_alkaid_soc: vivado_alkaid_soc_impl
+	@echo "Real Alkaid SoC synth+impl flow completed."
 
 c_src:
 	@mkdir -p ${BUILD_DIR}/bsp_tmp
@@ -535,4 +563,4 @@ rt_thread_nano: alkaid_no_timeout
 	@echo "Simulating with DTCM: ${BUILD_DIR}/rt_thread_nano_tmp/main_dtcm.verilog"
 	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/rt_thread_nano_tmp/main" SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
 
-.PHONY: compile install clean all alkaid test test_all compile_test_src debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update vivado_alioth_soc_sync_rtl vivado_alioth_soc_sync_ip vivado_alioth_soc_ip_synth vivado_alioth_soc_synth vivado_alioth_soc_impl vivado_alioth_soc
+.PHONY: compile install clean all alkaid test test_all compile_test_src debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update vivado_alkaid_soc_sync_rtl vivado_alkaid_soc_sync_ip vivado_alkaid_soc_ip_synth vivado_alkaid_soc_synth vivado_alkaid_soc_impl vivado_alkaid_soc

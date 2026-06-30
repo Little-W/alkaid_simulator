@@ -385,7 +385,7 @@ module tb_top ();
     */
 
     // 实例化顶层模块
-    alioth_soc_top alkaid_soc_top_0 (
+    alkaid_soc_top alkaid_soc_top_0 (
         .clk            (clk),
         .rst_n          (rst_n),
         .uart0_rxd_i    (uart0_rxd_i),

@@ -25,7 +25,55 @@
 `include "defines.svh"
 
 // alkaid soc顶层模块
-module alioth_soc_top (
+module alkaid_soc_top #(
+    parameter bit ENABLE_RV64            = `IS_RV64,
+    parameter bit ENABLE_ZBA             = `HAS_ZBA,
+    parameter bit ENABLE_ZBB             = `HAS_ZBB,
+    parameter bit ENABLE_ZBS             = `HAS_ZBS,
+    parameter bit ENABLE_C               = `HAS_C,
+    parameter bit ENABLE_A               = `HAS_A,
+    parameter bit ENABLE_MISALIGNED_DATA = `HAS_MISALIGNED_DATA,
+    parameter bit ENABLE_SUPERSCALAR     = `HAS_SUPERSCALAR,
+    parameter bit ENABLE_LSU_HOT_CACHE   = `ENABLE_LSU_HOT_CACHE,
+    parameter int LSU_HOT_CACHE_DEPTH    = `LSU_HOT_CACHE_DEPTH,
+    parameter int LSU_HOT_CACHE_WAYS     = `LSU_HOT_CACHE_WAYS,
+    parameter bit INIT_ITCM              = `INIT_ITCM,
+    parameter string ITCM_INIT_FILE      = `ITCM_INIT_FILE,
+    parameter bit INIT_DTCM              = `INIT_DTCM,
+    parameter string DTCM_INIT_FILE      = `DTCM_INIT_FILE,
+    parameter int BPU_BHT_ENTRIES        = `BPU_BHT_ENTRIES,
+    parameter bit ENABLE_BPU_LOOP_PRED   = `ENABLE_BPU_LOOP_PRED,
+    parameter int BPU_LOOP_ENTRIES       = `BPU_LOOP_ENTRIES,
+    parameter int BPU_LOOP_TAG_WIDTH     = `BPU_LOOP_TAG_WIDTH,
+    parameter int BPU_LOOP_COUNT_WIDTH   = `BPU_LOOP_COUNT_WIDTH,
+    parameter bit ENABLE_BPU_CORR_PRED   = `ENABLE_BPU_CORR_PRED,
+    parameter int BPU_CORR_HISTORY_ENTRIES = `BPU_CORR_HISTORY_ENTRIES,
+    parameter int BPU_CORR_HISTORY_BITS  = `BPU_CORR_HISTORY_BITS,
+    parameter int BPU_CORR_PHT_ENTRIES   = `BPU_CORR_PHT_ENTRIES,
+    parameter int BPU_JALR_ENTRIES       = `BPU_JALR_ENTRIES,
+    parameter int BPU_RAS_DEPTH          = `BPU_RAS_DEPTH,
+    parameter bit ENABLE_BPU_ENHANCED    = `ENABLE_BPU_ENHANCED,
+    parameter bit ENABLE_BPU_TAGE        = `ENABLE_BPU_TAGE,
+    parameter int BPU_BTB_SETS           = `BPU_BTB_SETS,
+    parameter int BPU_GSHARE_ENTRIES     = `BPU_GSHARE_ENTRIES,
+    parameter int BPU_GHR_BITS           = `BPU_GHR_BITS,
+    parameter int BPU_ENH_RAS_DEPTH      = `BPU_ENH_RAS_DEPTH,
+    parameter int BPU_TAGE_TABLES        = `BPU_TAGE_TABLES,
+    parameter int BPU_TAGE_ENTRIES       = `BPU_TAGE_ENTRIES,
+    parameter int BPU_TAGE_TAG_WIDTH     = `BPU_TAGE_TAG_WIDTH,
+    parameter int BPU_TAGE_HIST0         = `BPU_TAGE_HIST0,
+    parameter int BPU_TAGE_HIST1         = `BPU_TAGE_HIST1,
+    parameter int BPU_TAGE_HIST2         = `BPU_TAGE_HIST2,
+    parameter int BPU_TAGE_HIST3         = `BPU_TAGE_HIST3,
+    parameter bit ENABLE_PERIP_TIMER     = `ENABLE_PERIP_TIMER,
+    parameter bit ENABLE_PERIP_SPI       = `ENABLE_PERIP_SPI,
+    parameter bit ENABLE_PERIP_I2C0      = `ENABLE_PERIP_I2C0,
+    parameter bit ENABLE_PERIP_I2C1      = `ENABLE_PERIP_I2C1,
+    parameter bit ENABLE_PERIP_UART0     = `ENABLE_PERIP_UART0,
+    parameter bit ENABLE_PERIP_UART1     = `ENABLE_PERIP_UART1,
+    parameter bit ENABLE_PERIP_GPIO0     = `ENABLE_PERIP_GPIO0,
+    parameter bit ENABLE_PERIP_GPIO1     = `ENABLE_PERIP_GPIO1
+) (
     input wire clk,
     input wire rst_n,
 
@@ -255,7 +303,43 @@ module alioth_soc_top (
     wire                        clint_ext_int_req;
 
     // alkaid处理器核模块例化
-    core_top u_core (
+    core_top #(
+        .ENABLE_RV64           (ENABLE_RV64),
+        .ENABLE_ZBA            (ENABLE_ZBA),
+        .ENABLE_ZBB            (ENABLE_ZBB),
+        .ENABLE_ZBS            (ENABLE_ZBS),
+        .ENABLE_C              (ENABLE_C),
+        .ENABLE_A              (ENABLE_A),
+        .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
+        .ENABLE_SUPERSCALAR    (ENABLE_SUPERSCALAR),
+        .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
+        .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH),
+        .LSU_HOT_CACHE_WAYS    (LSU_HOT_CACHE_WAYS),
+        .BPU_BHT_ENTRIES       (BPU_BHT_ENTRIES),
+        .ENABLE_BPU_LOOP_PRED  (ENABLE_BPU_LOOP_PRED),
+        .BPU_LOOP_ENTRIES      (BPU_LOOP_ENTRIES),
+        .BPU_LOOP_TAG_WIDTH    (BPU_LOOP_TAG_WIDTH),
+        .BPU_LOOP_COUNT_WIDTH  (BPU_LOOP_COUNT_WIDTH),
+        .ENABLE_BPU_CORR_PRED  (ENABLE_BPU_CORR_PRED),
+        .BPU_CORR_HISTORY_ENTRIES(BPU_CORR_HISTORY_ENTRIES),
+        .BPU_CORR_HISTORY_BITS (BPU_CORR_HISTORY_BITS),
+        .BPU_CORR_PHT_ENTRIES  (BPU_CORR_PHT_ENTRIES),
+        .BPU_JALR_ENTRIES      (BPU_JALR_ENTRIES),
+        .BPU_RAS_DEPTH         (BPU_RAS_DEPTH),
+        .ENABLE_BPU_ENHANCED   (ENABLE_BPU_ENHANCED),
+        .ENABLE_BPU_TAGE       (ENABLE_BPU_TAGE),
+        .BPU_BTB_SETS          (BPU_BTB_SETS),
+        .BPU_GSHARE_ENTRIES    (BPU_GSHARE_ENTRIES),
+        .BPU_GHR_BITS          (BPU_GHR_BITS),
+        .BPU_ENH_RAS_DEPTH     (BPU_ENH_RAS_DEPTH),
+        .BPU_TAGE_TABLES       (BPU_TAGE_TABLES),
+        .BPU_TAGE_ENTRIES      (BPU_TAGE_ENTRIES),
+        .BPU_TAGE_TAG_WIDTH    (BPU_TAGE_TAG_WIDTH),
+        .BPU_TAGE_HIST0        (BPU_TAGE_HIST0),
+        .BPU_TAGE_HIST1        (BPU_TAGE_HIST1),
+        .BPU_TAGE_HIST2        (BPU_TAGE_HIST2),
+        .BPU_TAGE_HIST3        (BPU_TAGE_HIST3)
+    ) u_core (
         .clk        (clk),
         .rst_n      (rst_n),
         .irq_sources(irq_vec[7:0]), // 中断向量输入
@@ -447,7 +531,15 @@ module alioth_soc_top (
     perip_top #(
         .APB_DEV_COUNT       (`APB_DEV_COUNT),
         .APB_SLAVE_ADDR_WIDTH(`APB_SLAVE_ADDR_WIDTH),
-        .BUS_DATA_WIDTH      (`BUS_DATA_WIDTH)
+        .BUS_DATA_WIDTH      (`BUS_DATA_WIDTH),
+        .ENABLE_PERIP_TIMER  (ENABLE_PERIP_TIMER),
+        .ENABLE_PERIP_SPI    (ENABLE_PERIP_SPI),
+        .ENABLE_PERIP_I2C0   (ENABLE_PERIP_I2C0),
+        .ENABLE_PERIP_I2C1   (ENABLE_PERIP_I2C1),
+        .ENABLE_PERIP_UART0  (ENABLE_PERIP_UART0),
+        .ENABLE_PERIP_UART1  (ENABLE_PERIP_UART1),
+        .ENABLE_PERIP_GPIO0  (ENABLE_PERIP_GPIO0),
+        .ENABLE_PERIP_GPIO1  (ENABLE_PERIP_GPIO1)
     ) u_perip_top (
         .HCLK             (PCLK),
         .HRESETn          (PRESETn),
@@ -670,8 +762,8 @@ module alioth_soc_top (
     gnrl_ram_pseudo_dual_axi #(
         .ADDR_WIDTH        (`ITCM_ADDR_WIDTH),
         .DATA_WIDTH        (`BUS_DATA_WIDTH),
-        .INIT_MEM          (`INIT_ITCM),
-        .INIT_FILE         (`ITCM_INIT_FILE),
+        .INIT_MEM          (INIT_ITCM),
+        .INIT_FILE         (ITCM_INIT_FILE),
         .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
         .C_S_AXI_ADDR_WIDTH(`ITCM_ADDR_WIDTH)
     ) u_imem (
@@ -702,8 +794,8 @@ module alioth_soc_top (
     gnrl_ram_pseudo_dual_axi #(
         .ADDR_WIDTH        (`DTCM_ADDR_WIDTH),
         .DATA_WIDTH        (`BUS_DATA_WIDTH),
-        .INIT_MEM          (`INIT_DTCM),
-        .INIT_FILE         (`DTCM_INIT_FILE),
+        .INIT_MEM          (INIT_DTCM),
+        .INIT_FILE         (DTCM_INIT_FILE),
         .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
         .C_S_AXI_ADDR_WIDTH(`DTCM_ADDR_WIDTH)
     ) u_dmem (

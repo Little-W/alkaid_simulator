@@ -25,7 +25,43 @@
 `include "defines.svh"
 
 // alkaid处理器核顶层模块
-module core_top (
+module core_top #(
+    parameter bit ENABLE_RV64              = 1'b0,
+    parameter bit ENABLE_ZBA               = 1'b0,
+    parameter bit ENABLE_ZBB               = 1'b0,
+    parameter bit ENABLE_ZBS               = 1'b0,
+    parameter bit ENABLE_C                 = 1'b0,
+    parameter bit ENABLE_A                 = 1'b0,
+    parameter bit ENABLE_MISALIGNED_DATA   = 1'b0,
+    parameter bit ENABLE_SUPERSCALAR       = 1'b1,
+    parameter bit ENABLE_LSU_HOT_CACHE     = 1'b0,
+    parameter int LSU_HOT_CACHE_DEPTH      = 2,
+    parameter int LSU_HOT_CACHE_WAYS       = 1,
+    parameter int BPU_BHT_ENTRIES          = 32,
+    parameter bit ENABLE_BPU_LOOP_PRED     = 1'b1,
+    parameter int BPU_LOOP_ENTRIES         = 8,
+    parameter int BPU_LOOP_TAG_WIDTH       = 10,
+    parameter int BPU_LOOP_COUNT_WIDTH     = 5,
+    parameter bit ENABLE_BPU_CORR_PRED     = 1'b1,
+    parameter int BPU_CORR_HISTORY_ENTRIES = 32,
+    parameter int BPU_CORR_HISTORY_BITS    = 2,
+    parameter int BPU_CORR_PHT_ENTRIES     = 128,
+    parameter int BPU_JALR_ENTRIES         = 8,
+    parameter int BPU_RAS_DEPTH            = 2,
+    parameter bit ENABLE_BPU_ENHANCED      = 1'b0,
+    parameter bit ENABLE_BPU_TAGE          = 1'b0,
+    parameter int BPU_BTB_SETS             = 128,
+    parameter int BPU_GSHARE_ENTRIES       = 256,
+    parameter int BPU_GHR_BITS             = 2,
+    parameter int BPU_ENH_RAS_DEPTH        = 2,
+    parameter int BPU_TAGE_TABLES          = 4,
+    parameter int BPU_TAGE_ENTRIES         = 128,
+    parameter int BPU_TAGE_TAG_WIDTH       = 7,
+    parameter int BPU_TAGE_HIST0           = 4,
+    parameter int BPU_TAGE_HIST1           = 8,
+    parameter int BPU_TAGE_HIST2           = 12,
+    parameter int BPU_TAGE_HIST3           = 16
+) (
 
     input  wire                             clk,
     input  wire                             rst_n,
@@ -92,6 +128,16 @@ module core_top (
     input  wire                             M1_AXI_RVALID,
     output wire                             M1_AXI_RREADY
 );
+
+    wire core_lane1_enable;
+
+    generate
+        if (ENABLE_SUPERSCALAR) begin : gen_dual_issue_mode
+            assign core_lane1_enable = 1'b1;
+        end else begin : gen_scalar_issue_mode
+            assign core_lane1_enable = 1'b0;
+        end
+    endgenerate
 
     // pc_reg模块输出信号
     wire [`INST_ADDR_WIDTH-1:0] pc_pc_o;
@@ -547,7 +593,9 @@ module core_top (
     );
 
     // IFU模块例化
-    ifu u_ifu (
+    ifu #(
+        .ENABLE_SUPERSCALAR(ENABLE_SUPERSCALAR)
+    ) u_ifu (
         .clk              (clk),
         .rst_n            (rst_n),
         .jump_flag_i      (ctrl_jump_flag_o),
@@ -680,7 +728,7 @@ module core_top (
         .inst_len_2_i    (if_inst_len_2_o),
         .inst1_i         (if_inst1_o),
         .inst1_addr_i    (if_inst1_addr_o),
-        .inst1_valid_i   (if_inst1_valid_o),
+        .inst1_valid_i   (if_inst1_valid_o && core_lane1_enable),
         .stall_flag_i    (ctrl_stall_flag_o),
 	        .is_pred_branch_i(if_is_pred_branch_o),  // 连接预测分支信号输入
 			        .is_pred_jalr_i  (if_is_pred_jalr_o),
@@ -748,7 +796,9 @@ module core_top (
     );
 
     // 添加dispatch模块例化 - 修改增加新的接口
-    dispatch u_dispatch (
+    dispatch #(
+        .ENABLE_SUPERSCALAR(ENABLE_SUPERSCALAR)
+    ) u_dispatch (
         .clk           (clk),
         .rst_n         (rst_n),
         .stall_flag_i  (ctrl_stall_flag_o),
@@ -784,7 +834,7 @@ module core_top (
         .csr_we_i   (idu_csr_we_o),
 
         .ex_info_bus_i(idu_ex_info_bus_o),  // 连接IDU ex_info_bus到dispatch
-        .lane1_inst_valid_i(idu_lane1_inst_valid_o),
+        .lane1_inst_valid_i(idu_lane1_inst_valid_o && core_lane1_enable),
         .lane1_illegal_inst_i(idu_lane1_illegal_inst_o),
 	        .lane1_dec_info_bus_i(idu_lane1_dec_info_bus_o),
 	        .lane1_dec_imm_i(idu_lane1_dec_imm_o),

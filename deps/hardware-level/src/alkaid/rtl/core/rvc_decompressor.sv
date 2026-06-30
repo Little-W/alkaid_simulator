@@ -1,6 +1,8 @@
 `include "defines.svh"
 
-module rvc_decompressor (
+module rvc_decompressor #(
+    parameter bit ENABLE_RV64 = 1'b0
+) (
     input  wire [15:0] inst_i,
     output logic [31:0] inst_o
 );
@@ -114,13 +116,13 @@ module rvc_decompressor (
                     end
                     3'b010: inst_o = enc_i(imm_lw, rs1_p, 3'b010, rd_p, 7'b0000011);
                     3'b011: begin
-                        if (`IS_RV64) begin
+                        if (ENABLE_RV64) begin
                             inst_o = enc_i(imm_ld, rs1_p, 3'b011, rd_p, 7'b0000011);
                         end
                     end
                     3'b110: inst_o = enc_s(imm_lw, rs2_p, rs1_p, 3'b010);
                     3'b111: begin
-                        if (`IS_RV64) begin
+                        if (ENABLE_RV64) begin
                             inst_o = enc_s(imm_ld, rs2_p, rs1_p, 3'b011);
                         end
                     end
@@ -131,7 +133,7 @@ module rvc_decompressor (
                 unique case (funct3)
                     3'b000: inst_o = enc_i(imm_addi, rs1, 3'b000, rd, 7'b0010011);
                     3'b001: begin
-                        if (`IS_RV64) begin
+                        if (ENABLE_RV64) begin
                             inst_o = enc_i(imm_addi, rs1, 3'b000, rd, 7'b0011011);
                         end else begin
                             inst_o = enc_j(imm_j, 5'd1);
@@ -159,12 +161,12 @@ module rvc_decompressor (
                                     3'b010: inst_o = enc_r(7'b0000000, rs2_p, rs1_p, 3'b110, rs1_p, 7'b0110011);
                                     3'b011: inst_o = enc_r(7'b0000000, rs2_p, rs1_p, 3'b111, rs1_p, 7'b0110011);
                                     3'b100: begin
-                                        if (`IS_RV64) begin
+                                        if (ENABLE_RV64) begin
                                             inst_o = enc_r(7'b0100000, rs2_p, rs1_p, 3'b000, rs1_p, 7'b0111011);
                                         end
                                     end
                                     3'b101: begin
-                                        if (`IS_RV64) begin
+                                        if (ENABLE_RV64) begin
                                             inst_o = enc_r(7'b0000000, rs2_p, rs1_p, 3'b000, rs1_p, 7'b0111011);
                                         end
                                     end
@@ -188,7 +190,7 @@ module rvc_decompressor (
                         end
                     end
                     3'b011: begin
-                        if (`IS_RV64 && (rd != 5'd0)) begin
+                        if (ENABLE_RV64 && (rd != 5'd0)) begin
                             inst_o = enc_i(imm_ldsp, 5'd2, 3'b011, rd, 7'b0000011);
                         end
                     end
@@ -207,7 +209,7 @@ module rvc_decompressor (
                     end
                     3'b110: inst_o = enc_s(imm_swsp, rs2, 5'd2, 3'b010);
                     3'b111: begin
-                        if (`IS_RV64) begin
+                        if (ENABLE_RV64) begin
                             inst_o = enc_s(imm_sdsp, rs2, 5'd2, 3'b011);
                         end
                     end
