@@ -39,11 +39,19 @@ module idu (
     input wire                        inst1_valid_i,
 	    input wire                        is_pred_branch_i,  // 添加预测分支指令标志输入
 	    input wire                        is_pred_jalr_i,
-	    input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
-	    input wire                        inst1_is_pred_branch_i,
-	    input wire                        inst1_is_pred_jalr_i,
-	    input wire [`INST_ADDR_WIDTH-1:0] inst1_pred_target_i,
-	    input wire                        inst_valid_i,      // 指令有效输入
+			    input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
+			    input wire [`ALKAID_BPU_GHR_BITS-1:0] pred_history_i,
+			    input wire [`ALKAID_BPU_CTR_BITS-1:0] pred_counter_i,
+			    input wire [`ALKAID_RAS_IDX_BITS-1:0] ras_sp_i,
+		    input wire [`ALKAID_RAS_COUNT_BITS-1:0] ras_count_i,
+		    input wire                        inst1_is_pred_branch_i,
+		    input wire                        inst1_is_pred_jalr_i,
+			    input wire [`INST_ADDR_WIDTH-1:0] inst1_pred_target_i,
+			    input wire [`ALKAID_BPU_GHR_BITS-1:0] inst1_pred_history_i,
+			    input wire [`ALKAID_BPU_CTR_BITS-1:0] inst1_pred_counter_i,
+			    input wire [`ALKAID_RAS_IDX_BITS-1:0] inst1_ras_sp_i,
+		    input wire [`ALKAID_RAS_COUNT_BITS-1:0] inst1_ras_count_i,
+		    input wire                        inst_valid_i,      // 指令有效输入
     input wire                        lane1_accept_i,
 
     // from ctrl
@@ -62,6 +70,10 @@ module idu (
     output wire is_pred_branch_o,  // 添加预测分支指令标志输出
     output wire is_pred_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
+    output wire [`ALKAID_BPU_GHR_BITS-1:0] pred_history_o,
+    output wire [`ALKAID_BPU_CTR_BITS-1:0] pred_counter_o,
+    output wire [`ALKAID_RAS_IDX_BITS-1:0] ras_sp_o,
+    output wire [`ALKAID_RAS_COUNT_BITS-1:0] ras_count_o,
     output wire inst_valid_o,  // 指令有效输出
     output wire illegal_inst_o,  // 非法指令输出
     output wire [`INST_DATA_WIDTH-1:0] inst_o,  // 指令内容输出
@@ -80,6 +92,10 @@ module idu (
     output wire lane1_is_pred_branch_o,
     output wire lane1_is_pred_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] lane1_pred_target_o,
+    output wire [`ALKAID_BPU_GHR_BITS-1:0] lane1_pred_history_o,
+    output wire [`ALKAID_BPU_CTR_BITS-1:0] lane1_pred_counter_o,
+    output wire [`ALKAID_RAS_IDX_BITS-1:0] lane1_ras_sp_o,
+    output wire [`ALKAID_RAS_COUNT_BITS-1:0] lane1_ras_count_o,
     output wire lane1_inst_valid_o,
     output wire lane1_illegal_inst_o,
     output wire [`INST_DATA_WIDTH-1:0] lane1_inst_o,
@@ -127,8 +143,12 @@ module idu (
     wire                          fifo_inst_len_2;
     wire                          fifo_is_pred_branch;
     wire                          fifo_is_pred_jalr;
-    wire [  `INST_ADDR_WIDTH-1:0] fifo_pred_target;
-    wire                          fifo_inst_valid;
+		    wire [  `INST_ADDR_WIDTH-1:0] fifo_pred_target;
+		    wire [`ALKAID_BPU_GHR_BITS-1:0] fifo_pred_history;
+		    wire [`ALKAID_BPU_CTR_BITS-1:0] fifo_pred_counter;
+		    wire [`ALKAID_RAS_IDX_BITS-1:0] fifo_ras_sp;
+	    wire [`ALKAID_RAS_COUNT_BITS-1:0] fifo_ras_count;
+	    wire                          fifo_inst_valid;
     wire                          fifo_full;
 
     wire                          stall_idu_req;
@@ -140,9 +160,13 @@ module idu (
     reg                           pending_valid;
     reg                           pending_replay_bubble;
     reg                           pending_needs_bubble;
-    reg [`INST_DATA_WIDTH-1:0]    pending_inst;
-    reg [`INST_ADDR_WIDTH-1:0]    pending_inst_addr;
-    reg                           lane0_from_pending_pipe;
+	    reg [`INST_DATA_WIDTH-1:0]    pending_inst;
+		    reg [`INST_ADDR_WIDTH-1:0]    pending_inst_addr;
+		    reg [`ALKAID_BPU_GHR_BITS-1:0] pending_pred_history;
+		    reg [`ALKAID_BPU_CTR_BITS-1:0] pending_pred_counter;
+		    reg [`ALKAID_RAS_IDX_BITS-1:0] pending_ras_sp;
+	    reg [`ALKAID_RAS_COUNT_BITS-1:0] pending_ras_count;
+	    reg                           lane0_from_pending_pipe;
     reg                           lane0_from_lane1_replay_pipe;
 
     wire                          pending_replay_active =
@@ -179,7 +203,15 @@ module idu (
         pending_replay_active ? 1'b0 : is_pred_jalr_i;
     wire [`INST_ADDR_WIDTH-1:0]   stream_pred_target =
         pending_replay_active ? {`INST_ADDR_WIDTH{1'b0}} : pred_target_i;
-    wire                          stream_inst_valid =
+		    wire [`ALKAID_BPU_GHR_BITS-1:0] stream_pred_history =
+		        pending_replay_active ? pending_pred_history : pred_history_i;
+		    wire [`ALKAID_BPU_CTR_BITS-1:0] stream_pred_counter =
+		        pending_replay_active ? pending_pred_counter : pred_counter_i;
+		    wire [`ALKAID_RAS_IDX_BITS-1:0] stream_ras_sp =
+	        pending_replay_active ? pending_ras_sp : ras_sp_i;
+	    wire [`ALKAID_RAS_COUNT_BITS-1:0] stream_ras_count =
+	        pending_replay_active ? pending_ras_count : ras_count_i;
+	    wire                          stream_inst_valid =
         pending_replay_bubble ? 1'b0 :
         (pending_valid && lane1_accept_i) ? 1'b0 :
         pending_valid ? pending_replay_active : inst_valid_i;
@@ -206,15 +238,23 @@ module idu (
         .inst_len_2_i    (stream_inst_len_2),
         .is_pred_branch_i(stream_is_pred_branch),
         .is_pred_jalr_i  (stream_is_pred_jalr),
-        .pred_target_i   (stream_pred_target),
-        .inst_valid_i    (stream_inst_valid),
+		        .pred_target_i   (stream_pred_target),
+		        .pred_history_i  (stream_pred_history),
+		        .pred_counter_i  (stream_pred_counter),
+		        .ras_sp_i        (stream_ras_sp),
+	        .ras_count_i     (stream_ras_count),
+	        .inst_valid_i    (stream_inst_valid),
         .inst_o          (fifo_inst),
         .inst_addr_o     (fifo_inst_addr),
         .inst_len_2_o    (fifo_inst_len_2),
         .is_pred_branch_o(fifo_is_pred_branch),
         .is_pred_jalr_o  (fifo_is_pred_jalr),
-        .pred_target_o   (fifo_pred_target),
-        .inst_valid_o    (fifo_inst_valid)
+		        .pred_target_o   (fifo_pred_target),
+		        .pred_history_o  (fifo_pred_history),
+		        .pred_counter_o  (fifo_pred_counter),
+		        .ras_sp_o        (fifo_ras_sp),
+	        .ras_count_o     (fifo_ras_count),
+	        .inst_valid_o    (fifo_inst_valid)
     );
 
     always_ff @(posedge clk or negedge rst_n) begin
@@ -247,10 +287,14 @@ module idu (
     end
 
     always_ff @(posedge clk) begin
-        if (bundle_lane1_capture && !lane1_direct_replay) begin
-            pending_inst      <= lane1_inst_o;
-            pending_inst_addr <= lane1_inst_addr_o;
-        end
+	        if (bundle_lane1_capture && !lane1_direct_replay) begin
+		            pending_inst      <= lane1_inst_o;
+		            pending_inst_addr <= lane1_inst_addr_o;
+		            pending_pred_history <= lane1_pred_history_o;
+		            pending_pred_counter <= lane1_pred_counter_o;
+		            pending_ras_sp <= lane1_ras_sp_o;
+	            pending_ras_count <= lane1_ras_count_o;
+	        end
     end
 
     always_ff @(posedge clk or negedge rst_n) begin
@@ -272,10 +316,6 @@ module idu (
             lane0_from_lane1_replay_pipe <= lane1_direct_replay;
         end
     end
-
-    // 输出最终rs1_re/rs2_re信号
-    assign rs1_re_o = id_pipe_rs1_re;
-    assign rs2_re_o = id_pipe_rs2_re;
 
     // 实例化id模块，输入改为FIFO输出
     idu_decode u_idu_decode (
@@ -325,8 +365,12 @@ module idu (
         .dec_imm_i       (lane1_direct_replay ? lane1_dec_imm_o : id_dec_imm),
         .is_pred_branch_i(lane1_direct_replay ? lane1_is_pred_branch_o : fifo_is_pred_branch),
         .is_pred_jalr_i  (lane1_direct_replay ? lane1_is_pred_jalr_o : fifo_is_pred_jalr),
-        .pred_target_i   (lane1_direct_replay ? lane1_pred_target_o : fifo_pred_target),
-        .inst_valid_i    (lane1_direct_replay ? lane1_inst_valid_pipe : fifo_inst_valid),
+		        .pred_target_i   (lane1_direct_replay ? lane1_pred_target_o : fifo_pred_target),
+		        .pred_history_i  (lane1_direct_replay ? lane1_pred_history_o : fifo_pred_history),
+		        .pred_counter_i  (lane1_direct_replay ? lane1_pred_counter_o : fifo_pred_counter),
+		        .ras_sp_i        (lane1_direct_replay ? lane1_ras_sp_o : fifo_ras_sp),
+	        .ras_count_i     (lane1_direct_replay ? lane1_ras_count_o : fifo_ras_count),
+	        .inst_valid_i    (lane1_direct_replay ? lane1_inst_valid_pipe : fifo_inst_valid),
         .illegal_inst_i  (lane1_direct_replay ? lane1_illegal_inst_o : id_illegal_inst),
         .ex_info_bus_i   (lane1_direct_replay ? lane1_ex_info_bus_o : id_ex_info_bus),
 
@@ -345,8 +389,12 @@ module idu (
         .dec_info_bus_o  (dec_info_bus_o),
         .is_pred_branch_o(is_pred_branch_o),  // 添加预测分支信号输出
         .is_pred_jalr_o  (is_pred_jalr_o),
-        .pred_target_o   (pred_target_o),
-        .inst_valid_o    (inst_valid_o),      // 指令有效输出
+		        .pred_target_o   (pred_target_o),
+		        .pred_history_o  (pred_history_o),
+		        .pred_counter_o  (pred_counter_o),
+		        .ras_sp_o        (ras_sp_o),
+	        .ras_count_o     (ras_count_o),
+	        .inst_valid_o    (inst_valid_o),      // 指令有效输出
         .illegal_inst_o  (illegal_inst_o),    // 非法指令输出
         .inst_o          (inst_o),            // 指令内容输出
         .rs1_re_o        (id_pipe_rs1_re),    // rs1寄存器是否需要访问
@@ -390,8 +438,12 @@ module idu (
         .dec_imm_i       (lane1_id_dec_imm),
 	        .is_pred_branch_i(inst1_is_pred_branch_i),
 	        .is_pred_jalr_i  (inst1_is_pred_jalr_i),
-	        .pred_target_i   (inst1_pred_target_i),
-        .inst_valid_i    (lane1_decode_valid),
+			        .pred_target_i   (inst1_pred_target_i),
+			        .pred_history_i  (inst1_pred_history_i),
+			        .pred_counter_i  (inst1_pred_counter_i),
+			        .ras_sp_i        (inst1_ras_sp_i),
+		        .ras_count_i     (inst1_ras_count_i),
+	        .inst_valid_i    (lane1_decode_valid),
         .illegal_inst_i  (lane1_id_illegal_inst),
         .ex_info_bus_i   (lane1_id_ex_info_bus),
         .stall_flag_i    (stall_flag_i),
@@ -406,8 +458,12 @@ module idu (
         .dec_info_bus_o  (lane1_dec_info_bus_o),
         .is_pred_branch_o(lane1_is_pred_branch_o),
         .is_pred_jalr_o  (lane1_is_pred_jalr_o),
-        .pred_target_o   (lane1_pred_target_o),
-        .inst_valid_o    (lane1_inst_valid_pipe),
+		        .pred_target_o   (lane1_pred_target_o),
+		        .pred_history_o  (lane1_pred_history_o),
+		        .pred_counter_o  (lane1_pred_counter_o),
+		        .ras_sp_o        (lane1_ras_sp_o),
+	        .ras_count_o     (lane1_ras_count_o),
+	        .inst_valid_o    (lane1_inst_valid_pipe),
         .illegal_inst_o  (lane1_illegal_inst_o),
         .inst_o          (lane1_inst_o),
         .rs1_re_o        (lane1_id_pipe_rs1_re),
@@ -417,6 +473,9 @@ module idu (
 
     assign lane1_rs1_re_o = lane1_id_pipe_rs1_re;
     assign lane1_rs2_re_o = lane1_id_pipe_rs2_re;
+    assign rs1_re_o = id_pipe_rs1_re;
+    assign rs2_re_o = id_pipe_rs2_re;
+
     assign lane1_inst_valid_o =
         lane1_inst_valid_pipe && !lane0_from_pending_pipe &&
         !lane0_from_lane1_replay_pipe;

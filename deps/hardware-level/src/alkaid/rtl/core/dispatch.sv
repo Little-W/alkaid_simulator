@@ -46,6 +46,10 @@ module dispatch (
     input wire                        is_pred_branch_i,
     input wire                        is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
+    input wire [`ALKAID_BPU_GHR_BITS-1:0] pred_history_i,
+    input wire [`ALKAID_BPU_CTR_BITS-1:0] pred_counter_i,
+    input wire [`ALKAID_RAS_IDX_BITS-1:0] ras_sp_i,
+    input wire [`ALKAID_RAS_COUNT_BITS-1:0] ras_count_i,
 
     // 寄存器写入信息 - 用于HDU检测冒险
     input wire [   `REG_ADDR_WIDTH-1:0] reg_waddr_i,
@@ -76,11 +80,18 @@ module dispatch (
 	    input wire                          lane1_rs2_re_i,
 	    input wire [`EX_INFO_BUS_WIDTH-1:0] lane1_ex_info_bus_i,
 	    input wire                          lane1_is_pred_branch_i,
-	    input wire                          lane1_is_pred_jalr_i,
-	    input wire [`INST_ADDR_WIDTH-1:0]   lane1_pred_target_i,
+		    input wire                          lane1_is_pred_jalr_i,
+			    input wire [`INST_ADDR_WIDTH-1:0]   lane1_pred_target_i,
+			    input wire [`ALKAID_BPU_GHR_BITS-1:0] lane1_pred_history_i,
+			    input wire [`ALKAID_BPU_CTR_BITS-1:0] lane1_pred_counter_i,
+			    input wire [`ALKAID_RAS_IDX_BITS-1:0] lane1_ras_sp_i,
+		    input wire [`ALKAID_RAS_COUNT_BITS-1:0] lane1_ras_count_i,
 
     // CLINT中断断言 - 用于HDU回滚弹出
     input wire int_assert_i,
+    input wire branch_recover_valid_i,
+    input wire [$clog2(`OOO_ROB_DEPTH)-1:0] branch_recover_rob_id_i,
+    input wire mem_store_busy_i,
 
     // 写回阶段提交信号 - 用于HDU
     input wire                        commit_valid_i,
@@ -130,6 +141,20 @@ module dispatch (
     output wire [`COMMIT_ID_WIDTH-1:0] wb_flush_id4_o,
     output wire                        wb_flush_id5_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] wb_flush_id5_o,
+    output wire [(1 << `COMMIT_ID_WIDTH)-1:0] wb_flush_mask_o,
+    output wire                        dp_commit0_reg_we_o,
+    output wire [ `REG_ADDR_WIDTH-1:0] dp_commit0_reg_waddr_o,
+    output wire [ `REG_DATA_WIDTH-1:0] dp_commit0_reg_wdata_o,
+    output wire                        dp_commit1_reg_we_o,
+    output wire [ `REG_ADDR_WIDTH-1:0] dp_commit1_reg_waddr_o,
+    output wire [ `REG_DATA_WIDTH-1:0] dp_commit1_reg_wdata_o,
+    output wire                        branch_recover_ras_valid_o,
+    output wire [`ALKAID_RAS_IDX_BITS-1:0] branch_recover_ras_sp_o,
+    output wire [`ALKAID_RAS_COUNT_BITS-1:0] branch_recover_ras_count_o,
+    output wire                        branch_commit0_valid_o,
+    output wire [$clog2(`OOO_ROB_DEPTH)-1:0] branch_commit0_rob_id_o,
+    output wire                        branch_commit1_valid_o,
+    output wire [$clog2(`OOO_ROB_DEPTH)-1:0] branch_commit1_rob_id_o,
     output wire                        lane1_accept_o,
 	    output wire                        lane1_req_alu_o,
 	    output wire [ `REG_DATA_WIDTH-1:0] lane1_alu_op1_o,
@@ -145,10 +170,14 @@ module dispatch (
 	    output wire                        lane1_bjp_op_bgeu_o,
 	    output wire                        lane1_bjp_op_jalr_o,
 	    output wire [`INST_ADDR_WIDTH-1:0] lane1_bjp_adder_result_o,
+	    output wire [$clog2(`OOO_ROB_DEPTH)-1:0] branch_rob_id_o,
+	    output wire [$clog2(`OOO_ROB_DEPTH)-1:0] lane1_branch_rob_id_o,
 	    output wire                        lane1_is_pred_branch_o,
 	    output wire                        lane1_is_pred_jalr_o,
-	    output wire [`INST_ADDR_WIDTH-1:0] lane1_pred_target_o,
-	    output wire [`INST_ADDR_WIDTH-1:0] lane1_bjp_pc_o,
+		    output wire [`INST_ADDR_WIDTH-1:0] lane1_pred_target_o,
+		    output wire [`ALKAID_BPU_GHR_BITS-1:0] lane1_pred_history_o,
+		    output wire [`ALKAID_BPU_CTR_BITS-1:0] lane1_pred_counter_o,
+		    output wire [`INST_ADDR_WIDTH-1:0] lane1_bjp_pc_o,
 	    output wire [ `REG_DATA_WIDTH-1:0] lane1_bjp_imm_o,
 	    output wire                        lane1_bjp_inst_len_2_o,
     output wire                        lane1_req_mul_o,
@@ -278,6 +307,8 @@ module dispatch (
     output wire is_pred_branch_o, // 预测分支信号输出
     output wire is_pred_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
+    output wire [`ALKAID_BPU_GHR_BITS-1:0] pred_history_o,
+    output wire [`ALKAID_BPU_CTR_BITS-1:0] pred_counter_o,
 
     // 非法指令信号输出
     output wire illegal_inst_o,
@@ -481,7 +512,25 @@ module dispatch (
     localparam int OOO_DP_LQ_COUNT_WIDTH = $clog2(`OOO_LQ_DEPTH + 1);
     localparam int OOO_DP_SQ_COUNT_WIDTH = $clog2(`OOO_SQ_DEPTH + 1);
     localparam int OOO_DP_BR_COUNT_WIDTH = $clog2(`OOO_BRANCH_CKPT_DEPTH + 1);
+    localparam int OOO_DP_PHYS_COUNT_WIDTH = $clog2(`OOO_PHYS_REGS + 1);
     localparam int OOO_DP_MAP_DEPTH = (1 << `COMMIT_ID_WIDTH);
+
+    function automatic [OOO_DP_ROB_COUNT_WIDTH-1:0] dp_rob_age_distance(
+        input [OOO_DP_ROB_IDX_WIDTH-1:0] idx,
+        input [OOO_DP_ROB_IDX_WIDTH-1:0] head
+    );
+        begin
+            if (idx >= head) begin
+                dp_rob_age_distance =
+                    OOO_DP_ROB_COUNT_WIDTH'(idx - head);
+            end else begin
+                dp_rob_age_distance =
+                    OOO_DP_ROB_COUNT_WIDTH'(`OOO_ROB_DEPTH) -
+                    OOO_DP_ROB_COUNT_WIDTH'(head) +
+                    OOO_DP_ROB_COUNT_WIDTH'(idx);
+            end
+        end
+    endfunction
 
     wire dp_uop0_valid;
     wire dp_uop1_valid;
@@ -493,14 +542,87 @@ module dispatch (
     wire [`COMMIT_ID_WIDTH-1:0] dp_uop1_legacy_commit_id;
     wire dp_issue0_valid;
     wire dp_issue1_valid;
+    wire dp_issue0_ready;
+    wire dp_issue1_ready;
+    wire dp_issue0_pipe_ex1;
+    wire dp_issue1_pipe_ex1;
+    wire [OOO_DP_ROB_IDX_WIDTH-1:0] dp_issue0_rob_id;
+    wire [OOO_DP_ROB_IDX_WIDTH-1:0] dp_issue1_rob_id;
+    wire [2:0] dp_issue0_kind;
+    wire [2:0] dp_issue1_kind;
+    wire [`DECINFO_WIDTH-1:0] dp_issue0_dec_info_bus;
+    wire [`DECINFO_WIDTH-1:0] dp_issue1_dec_info_bus;
+    wire [`REG_DATA_WIDTH-1:0] dp_issue0_dec_imm;
+    wire [`REG_DATA_WIDTH-1:0] dp_issue1_dec_imm;
+    wire [`INST_ADDR_WIDTH-1:0] dp_issue0_pc;
+    wire [`INST_ADDR_WIDTH-1:0] dp_issue1_pc;
+    wire [`INST_DATA_WIDTH-1:0] dp_issue0_inst;
+    wire [`INST_DATA_WIDTH-1:0] dp_issue1_inst;
+    wire dp_issue0_inst_len_2;
+    wire dp_issue1_inst_len_2;
+    wire [OOO_DP_PHYS_IDX_WIDTH-1:0] dp_issue0_src1_phys;
+    wire [OOO_DP_PHYS_IDX_WIDTH-1:0] dp_issue0_src2_phys;
+    wire [OOO_DP_PHYS_IDX_WIDTH-1:0] dp_issue1_src1_phys;
+    wire [OOO_DP_PHYS_IDX_WIDTH-1:0] dp_issue1_src2_phys;
+    wire [`REG_DATA_WIDTH-1:0] dp_issue0_src1_data;
+    wire [`REG_DATA_WIDTH-1:0] dp_issue0_src2_data;
+    wire [`REG_DATA_WIDTH-1:0] dp_issue1_src1_data;
+    wire [`REG_DATA_WIDTH-1:0] dp_issue1_src2_data;
+    wire [`COMMIT_ID_WIDTH-1:0] dp_issue0_legacy_commit_id;
+    wire [`COMMIT_ID_WIDTH-1:0] dp_issue1_legacy_commit_id;
+    wire [`REG_ADDR_WIDTH-1:0] dp_issue0_rd_arch;
+    wire [`REG_ADDR_WIDTH-1:0] dp_issue1_rd_arch;
+    wire [OOO_DP_PHYS_IDX_WIDTH-1:0] dp_issue0_dst_phys;
+    wire [OOO_DP_PHYS_IDX_WIDTH-1:0] dp_issue1_dst_phys;
+    wire dp_issue0_dst_we;
+    wire dp_issue1_dst_we;
+    wire dp_issue0_pred_branch;
+    wire dp_issue1_pred_branch;
+    wire dp_issue0_pred_jalr;
+    wire dp_issue1_pred_jalr;
+    wire [`INST_ADDR_WIDTH-1:0] dp_issue0_pred_target;
+    wire [`INST_ADDR_WIDTH-1:0] dp_issue1_pred_target;
+    wire [`ALKAID_BPU_GHR_BITS-1:0] dp_issue0_pred_history;
+    wire [`ALKAID_BPU_GHR_BITS-1:0] dp_issue1_pred_history;
+    wire [`ALKAID_BPU_CTR_BITS-1:0] dp_issue0_pred_counter;
+    wire [`ALKAID_BPU_CTR_BITS-1:0] dp_issue1_pred_counter;
+    wire dp_issue0_load_forward;
+    wire dp_issue1_load_forward;
+    wire [`REG_DATA_WIDTH-1:0] dp_issue0_load_forward_data;
+    wire [`REG_DATA_WIDTH-1:0] dp_issue1_load_forward_data;
+    wire dp_issue0_illegal;
+    wire dp_issue1_illegal;
+    wire dp_store_drain_valid;
+    wire dp_store_drain_ready;
+    wire dp_store_drain_fire;
+    wire [`DECINFO_WIDTH-1:0] dp_store_drain_dec_info_bus;
+    wire [`REG_DATA_WIDTH-1:0] dp_store_drain_dec_imm;
+    wire [`INST_ADDR_WIDTH-1:0] dp_store_drain_pc;
+    wire [`INST_DATA_WIDTH-1:0] dp_store_drain_inst;
+    wire dp_store_drain_inst_len_2;
+    wire [`REG_DATA_WIDTH-1:0] dp_store_drain_src1_data;
+    wire [`REG_DATA_WIDTH-1:0] dp_store_drain_src2_data;
+    wire [`COMMIT_ID_WIDTH-1:0] dp_store_drain_legacy_commit_id;
     wire dp_complete0_valid;
     wire dp_complete1_valid;
+    wire dp_complete2_valid;
+    wire dp_complete3_valid;
     wire [OOO_DP_ROB_IDX_WIDTH-1:0] dp_complete0_rob_id;
     wire [OOO_DP_ROB_IDX_WIDTH-1:0] dp_complete1_rob_id;
+    wire [OOO_DP_ROB_IDX_WIDTH-1:0] dp_complete2_rob_id;
+    wire [OOO_DP_ROB_IDX_WIDTH-1:0] dp_complete3_rob_id;
     wire dp_complete0_rd_we;
     wire dp_complete1_rd_we;
+    wire dp_complete2_rd_we;
+    wire dp_complete3_rd_we;
     wire [OOO_DP_PHYS_IDX_WIDTH-1:0] dp_complete0_rd_phys;
     wire [OOO_DP_PHYS_IDX_WIDTH-1:0] dp_complete1_rd_phys;
+    wire [OOO_DP_PHYS_IDX_WIDTH-1:0] dp_complete2_rd_phys;
+    wire [OOO_DP_PHYS_IDX_WIDTH-1:0] dp_complete3_rd_phys;
+    wire [`REG_DATA_WIDTH-1:0] dp_complete2_data;
+    wire [`REG_DATA_WIDTH-1:0] dp_complete3_data;
+    wire [`COMMIT_ID_WIDTH-1:0] dp_complete2_commit_id;
+    wire [`COMMIT_ID_WIDTH-1:0] dp_complete3_commit_id;
     wire dp_uop0_enq_fire;
     wire dp_uop1_enq_fire;
     wire [OOO_DP_ROB_IDX_WIDTH-1:0] dp_uop0_enq_rob_id;
@@ -516,33 +638,88 @@ module dispatch (
     wire [OOO_DP_LQ_COUNT_WIDTH-1:0] dp_lq_used;
     wire [OOO_DP_SQ_COUNT_WIDTH-1:0] dp_sq_used;
     wire [OOO_DP_BR_COUNT_WIDTH-1:0] dp_branch_ckpt_used;
+    wire [OOO_DP_PHYS_COUNT_WIDTH-1:0] dp_phys_free;
+    wire [OOO_DP_ROB_IDX_WIDTH-1:0] dp_rob_head;
     wire dp_rob_full;
     wire dp_iq_full;
     wire dp_lq_full;
     wire dp_sq_full;
     wire dp_branch_ckpt_full;
+    wire dp_branch_recover_ras_valid;
+    wire [`ALKAID_RAS_IDX_BITS-1:0] dp_branch_recover_ras_sp;
+    wire [`ALKAID_RAS_COUNT_BITS-1:0] dp_branch_recover_ras_count;
+    wire dp_branch_commit0_valid;
+    wire [OOO_DP_ROB_IDX_WIDTH-1:0] dp_branch_commit0_rob_id;
+    wire dp_branch_commit1_valid;
+    wire [OOO_DP_ROB_IDX_WIDTH-1:0] dp_branch_commit1_rob_id;
     wire dp_commit0_valid;
     wire dp_commit1_valid;
+    wire [`REG_ADDR_WIDTH-1:0] dp_commit0_rd_arch;
+    wire [`REG_ADDR_WIDTH-1:0] dp_commit1_rd_arch;
+    wire dp_commit0_rd_we;
+    wire dp_commit1_rd_we;
+    wire [`REG_DATA_WIDTH-1:0] dp_commit0_data;
+    wire [`REG_DATA_WIDTH-1:0] dp_commit1_data;
 
     reg dp_map_valid [0:OOO_DP_MAP_DEPTH-1];
     reg [OOO_DP_ROB_IDX_WIDTH-1:0] dp_map_rob_id [0:OOO_DP_MAP_DEPTH-1];
     reg [OOO_DP_PHYS_IDX_WIDTH-1:0] dp_map_dst_phys [0:OOO_DP_MAP_DEPTH-1];
     reg dp_map_dst_we [0:OOO_DP_MAP_DEPTH-1];
+    logic [OOO_DP_MAP_DEPTH-1:0] dp_branch_wb_flush_mask;
+    reg dp_store_drain_pending_q;
+    reg dp_store_drain_seen_busy_q;
 
-    // Shadow DP instance for the planned OoO backend. It mirrors accepted
-    // legacy dispatch/WBU traffic but does not stall or drive execution yet.
+    wire dp_branch_recover_valid =
+        branch_recover_valid_i && !int_assert_i;
+    wire [OOO_DP_ROB_COUNT_WIDTH-1:0] dp_branch_recover_age =
+        dp_rob_age_distance(branch_recover_rob_id_i, dp_rob_head);
+    wire dp_full_flush =
+        int_assert_i ||
+        (stall_flag_i[`CU_FLUSH] && !dp_branch_recover_valid);
+    assign dp_store_drain_fire =
+        dp_store_drain_valid && dp_store_drain_ready;
+    wire dp_store_issue_fire = dp_store_drain_fire;
+    wire dp_store_drain_complete =
+        dp_store_drain_pending_q &&
+        dp_store_drain_seen_busy_q &&
+        !mem_store_busy_i;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            dp_store_drain_pending_q <= 1'b0;
+            dp_store_drain_seen_busy_q <= 1'b0;
+        end else if (dp_full_flush) begin
+            dp_store_drain_pending_q <= 1'b0;
+            dp_store_drain_seen_busy_q <= 1'b0;
+        end else begin
+            if (dp_store_drain_complete) begin
+                dp_store_drain_pending_q <= 1'b0;
+                dp_store_drain_seen_busy_q <= 1'b0;
+            end
+            if (dp_store_issue_fire) begin
+                dp_store_drain_pending_q <= 1'b1;
+                dp_store_drain_seen_busy_q <= 1'b0;
+            end else if (dp_store_drain_pending_q && mem_store_busy_i) begin
+                dp_store_drain_seen_busy_q <= 1'b1;
+            end
+        end
+    end
+
+    // Heavy OoO resource domain. It owns rename/ROB/free-list/IQ and now
+    // feeds the Alkaid execution pipes through a thin adapter below.
     ooo_dispatch_dp u_ooo_dispatch_dp_shadow (
         .clk(clk),
         .rst_n(rst_n),
-        .flush_i(stall_flag_i[`CU_FLUSH] || int_assert_i),
-        .branch_recover_valid_i(1'b0),
-        .branch_recover_rob_id_i({OOO_DP_ROB_IDX_WIDTH{1'b0}}),
+        .flush_i(dp_full_flush),
+        .branch_recover_valid_i(dp_branch_recover_valid),
+        .branch_recover_rob_id_i(branch_recover_rob_id_i),
 
         .uop0_valid_i(dp_uop0_valid),
         .uop0_dec_info_bus_i(dec_info_bus_i),
         .uop0_dec_imm_i(dec_imm_i),
         .uop0_pc_i(dec_pc_i),
         .uop0_inst_i(inst_i),
+        .uop0_inst_len_2_i(inst_len_2_i),
         .uop0_rd_we_i(reg_we_i),
         .uop0_rd_i(reg_waddr_i),
         .uop0_rs1_re_i(rs1_re_i),
@@ -553,15 +730,20 @@ module dispatch (
         .uop0_rs2_data_i(dp_uop0_rs2_data),
         .uop0_legacy_commit_id_i(dp_uop0_legacy_commit_id),
         .uop0_pred_branch_i(is_pred_branch_i),
-        .uop0_pred_jalr_i(is_pred_jalr_i),
-        .uop0_pred_target_i(pred_target_i),
-        .uop0_illegal_i(illegal_inst_i),
+		        .uop0_pred_jalr_i(is_pred_jalr_i),
+		        .uop0_pred_target_i(pred_target_i),
+		        .uop0_pred_history_i(pred_history_i),
+		        .uop0_pred_counter_i(pred_counter_i),
+		        .uop0_ras_sp_i(ras_sp_i),
+	        .uop0_ras_count_i(ras_count_i),
+	        .uop0_illegal_i(illegal_inst_i),
 
         .uop1_valid_i(dp_uop1_valid),
         .uop1_dec_info_bus_i(lane1_dec_info_bus_i),
         .uop1_dec_imm_i(lane1_dec_imm_i),
         .uop1_pc_i(lane1_dec_pc_i),
         .uop1_inst_i(lane1_inst_i),
+        .uop1_inst_len_2_i(lane1_inst_len_2_i),
         .uop1_rd_we_i(lane1_reg_we_i),
         .uop1_rd_i(lane1_reg_waddr_i),
         .uop1_rs1_re_i(lane1_rs1_re_i),
@@ -572,9 +754,13 @@ module dispatch (
         .uop1_rs2_data_i(dp_uop1_rs2_data),
         .uop1_legacy_commit_id_i(dp_uop1_legacy_commit_id),
         .uop1_pred_branch_i(lane1_is_pred_branch_i),
-        .uop1_pred_jalr_i(lane1_is_pred_jalr_i),
-        .uop1_pred_target_i(lane1_pred_target_i),
-        .uop1_illegal_i(lane1_illegal_inst_i),
+		        .uop1_pred_jalr_i(lane1_is_pred_jalr_i),
+		        .uop1_pred_target_i(lane1_pred_target_i),
+		        .uop1_pred_history_i(lane1_pred_history_i),
+		        .uop1_pred_counter_i(lane1_pred_counter_i),
+		        .uop1_ras_sp_i(lane1_ras_sp_i),
+	        .uop1_ras_count_i(lane1_ras_count_i),
+	        .uop1_illegal_i(lane1_illegal_inst_i),
 
         .complete0_valid_i(dp_complete0_valid),
         .complete0_rob_id_i(dp_complete0_rob_id),
@@ -586,48 +772,81 @@ module dispatch (
         .complete1_rd_we_i(dp_complete1_rd_we),
         .complete1_rd_phys_i(dp_complete1_rd_phys),
         .complete1_data_i(commit2_reg_wdata_i),
+        .complete2_valid_i(dp_complete2_valid),
+        .complete2_rob_id_i(dp_complete2_rob_id),
+        .complete2_rd_we_i(dp_complete2_rd_we),
+        .complete2_rd_phys_i(dp_complete2_rd_phys),
+        .complete2_data_i(dp_complete2_data),
+        .complete3_valid_i(dp_complete3_valid),
+        .complete3_rob_id_i(dp_complete3_rob_id),
+        .complete3_rd_we_i(dp_complete3_rd_we),
+        .complete3_rd_phys_i(dp_complete3_rd_phys),
+        .complete3_data_i(dp_complete3_data),
+        .store_complete_valid_i(dp_store_drain_complete),
+        .store_drain_ready_i(dp_store_drain_ready),
+        .store_drain_valid_o(dp_store_drain_valid),
+        .store_drain_dec_info_bus_o(dp_store_drain_dec_info_bus),
+        .store_drain_dec_imm_o(dp_store_drain_dec_imm),
+        .store_drain_pc_o(dp_store_drain_pc),
+        .store_drain_inst_o(dp_store_drain_inst),
+        .store_drain_inst_len_2_o(dp_store_drain_inst_len_2),
+        .store_drain_src1_data_o(dp_store_drain_src1_data),
+        .store_drain_src2_data_o(dp_store_drain_src2_data),
+        .store_drain_legacy_commit_id_o(dp_store_drain_legacy_commit_id),
 
         .issue0_valid_o(dp_issue0_valid),
-        .issue0_ready_i(1'b1),
-        .issue0_pipe_ex1_o(),
-        .issue0_rob_id_o(),
-        .issue0_kind_o(),
-        .issue0_dec_info_bus_o(),
-        .issue0_dec_imm_o(),
-        .issue0_pc_o(),
-        .issue0_inst_o(),
-        .issue0_src1_phys_o(),
-        .issue0_src2_phys_o(),
-        .issue0_src1_data_o(),
-        .issue0_src2_data_o(),
-        .issue0_legacy_commit_id_o(),
-        .issue0_rd_arch_o(),
-        .issue0_dst_phys_o(),
-        .issue0_dst_we_o(),
-        .issue0_pred_branch_o(),
-        .issue0_pred_jalr_o(),
-        .issue0_pred_target_o(),
+        .issue0_ready_i(dp_issue0_ready),
+        .issue0_pipe_ex1_o(dp_issue0_pipe_ex1),
+        .issue0_rob_id_o(dp_issue0_rob_id),
+        .issue0_kind_o(dp_issue0_kind),
+        .issue0_dec_info_bus_o(dp_issue0_dec_info_bus),
+        .issue0_dec_imm_o(dp_issue0_dec_imm),
+        .issue0_pc_o(dp_issue0_pc),
+        .issue0_inst_o(dp_issue0_inst),
+        .issue0_inst_len_2_o(dp_issue0_inst_len_2),
+        .issue0_src1_phys_o(dp_issue0_src1_phys),
+        .issue0_src2_phys_o(dp_issue0_src2_phys),
+        .issue0_src1_data_o(dp_issue0_src1_data),
+        .issue0_src2_data_o(dp_issue0_src2_data),
+        .issue0_legacy_commit_id_o(dp_issue0_legacy_commit_id),
+        .issue0_rd_arch_o(dp_issue0_rd_arch),
+        .issue0_dst_phys_o(dp_issue0_dst_phys),
+        .issue0_dst_we_o(dp_issue0_dst_we),
+        .issue0_pred_branch_o(dp_issue0_pred_branch),
+	        .issue0_pred_jalr_o(dp_issue0_pred_jalr),
+	        .issue0_pred_target_o(dp_issue0_pred_target),
+	        .issue0_pred_history_o(dp_issue0_pred_history),
+	        .issue0_pred_counter_o(dp_issue0_pred_counter),
+	        .issue0_load_forward_o(dp_issue0_load_forward),
+	        .issue0_load_forward_data_o(dp_issue0_load_forward_data),
+	        .issue0_illegal_o(dp_issue0_illegal),
 
         .issue1_valid_o(dp_issue1_valid),
-        .issue1_ready_i(1'b1),
-        .issue1_pipe_ex1_o(),
-        .issue1_rob_id_o(),
-        .issue1_kind_o(),
-        .issue1_dec_info_bus_o(),
-        .issue1_dec_imm_o(),
-        .issue1_pc_o(),
-        .issue1_inst_o(),
-        .issue1_src1_phys_o(),
-        .issue1_src2_phys_o(),
-        .issue1_src1_data_o(),
-        .issue1_src2_data_o(),
-        .issue1_legacy_commit_id_o(),
-        .issue1_rd_arch_o(),
-        .issue1_dst_phys_o(),
-        .issue1_dst_we_o(),
-        .issue1_pred_branch_o(),
-        .issue1_pred_jalr_o(),
-        .issue1_pred_target_o(),
+        .issue1_ready_i(dp_issue1_ready),
+        .issue1_pipe_ex1_o(dp_issue1_pipe_ex1),
+        .issue1_rob_id_o(dp_issue1_rob_id),
+        .issue1_kind_o(dp_issue1_kind),
+        .issue1_dec_info_bus_o(dp_issue1_dec_info_bus),
+        .issue1_dec_imm_o(dp_issue1_dec_imm),
+        .issue1_pc_o(dp_issue1_pc),
+        .issue1_inst_o(dp_issue1_inst),
+        .issue1_inst_len_2_o(dp_issue1_inst_len_2),
+        .issue1_src1_phys_o(dp_issue1_src1_phys),
+        .issue1_src2_phys_o(dp_issue1_src2_phys),
+        .issue1_src1_data_o(dp_issue1_src1_data),
+        .issue1_src2_data_o(dp_issue1_src2_data),
+        .issue1_legacy_commit_id_o(dp_issue1_legacy_commit_id),
+        .issue1_rd_arch_o(dp_issue1_rd_arch),
+        .issue1_dst_phys_o(dp_issue1_dst_phys),
+        .issue1_dst_we_o(dp_issue1_dst_we),
+        .issue1_pred_branch_o(dp_issue1_pred_branch),
+	        .issue1_pred_jalr_o(dp_issue1_pred_jalr),
+	        .issue1_pred_target_o(dp_issue1_pred_target),
+	        .issue1_pred_history_o(dp_issue1_pred_history),
+	        .issue1_pred_counter_o(dp_issue1_pred_counter),
+	        .issue1_load_forward_o(dp_issue1_load_forward),
+	        .issue1_load_forward_data_o(dp_issue1_load_forward_data),
+	        .issue1_illegal_o(dp_issue1_illegal),
 
         .uop0_accept_o(),
         .uop1_accept_o(),
@@ -646,26 +865,55 @@ module dispatch (
         .lq_used_o(dp_lq_used),
         .sq_used_o(dp_sq_used),
         .branch_ckpt_used_o(dp_branch_ckpt_used),
-        .rob_full_o(dp_rob_full),
-        .iq_full_o(dp_iq_full),
-        .lq_full_o(dp_lq_full),
-        .sq_full_o(dp_sq_full),
-        .branch_ckpt_full_o(dp_branch_ckpt_full),
-        .commit0_valid_o(dp_commit0_valid),
+        .phys_free_o(dp_phys_free),
+        .rob_head_o(dp_rob_head),
+	        .rob_full_o(dp_rob_full),
+	        .iq_full_o(dp_iq_full),
+	        .lq_full_o(dp_lq_full),
+	        .sq_full_o(dp_sq_full),
+	        .branch_ckpt_full_o(dp_branch_ckpt_full),
+	        .branch_recover_ras_valid_o(dp_branch_recover_ras_valid),
+	        .branch_recover_ras_sp_o(dp_branch_recover_ras_sp),
+	        .branch_recover_ras_count_o(dp_branch_recover_ras_count),
+	        .commit0_valid_o(dp_commit0_valid),
         .commit0_rob_id_o(),
-        .commit0_rd_arch_o(),
-        .commit0_rd_we_o(),
+        .commit0_rd_arch_o(dp_commit0_rd_arch),
+        .commit0_rd_we_o(dp_commit0_rd_we),
         .commit0_rd_phys_o(),
+        .commit0_data_o(dp_commit0_data),
         .commit0_old_rd_phys_o(),
         .commit0_is_store_o(),
         .commit1_valid_o(dp_commit1_valid),
         .commit1_rob_id_o(),
-        .commit1_rd_arch_o(),
-        .commit1_rd_we_o(),
+        .commit1_rd_arch_o(dp_commit1_rd_arch),
+        .commit1_rd_we_o(dp_commit1_rd_we),
         .commit1_rd_phys_o(),
+        .commit1_data_o(dp_commit1_data),
         .commit1_old_rd_phys_o(),
-        .commit1_is_store_o()
+        .commit1_is_store_o(),
+        .commit0_branch_valid_o(dp_branch_commit0_valid),
+        .commit0_branch_rob_id_o(dp_branch_commit0_rob_id),
+        .commit1_branch_valid_o(dp_branch_commit1_valid),
+        .commit1_branch_rob_id_o(dp_branch_commit1_rob_id)
     );
+
+    assign dp_commit0_reg_we_o =
+        dp_commit0_valid && dp_commit0_rd_we &&
+        (dp_commit0_rd_arch != `ZeroReg);
+    assign dp_commit0_reg_waddr_o = dp_commit0_rd_arch;
+    assign dp_commit0_reg_wdata_o = dp_commit0_data;
+    assign dp_commit1_reg_we_o =
+        dp_commit1_valid && dp_commit1_rd_we &&
+        (dp_commit1_rd_arch != `ZeroReg);
+    assign dp_commit1_reg_waddr_o = dp_commit1_rd_arch;
+    assign dp_commit1_reg_wdata_o = dp_commit1_data;
+    assign branch_recover_ras_valid_o = dp_branch_recover_ras_valid;
+    assign branch_recover_ras_sp_o = dp_branch_recover_ras_sp;
+    assign branch_recover_ras_count_o = dp_branch_recover_ras_count;
+    assign branch_commit0_valid_o = dp_branch_commit0_valid;
+    assign branch_commit0_rob_id_o = dp_branch_commit0_rob_id;
+    assign branch_commit1_valid_o = dp_branch_commit1_valid;
+    assign branch_commit1_rob_id_o = dp_branch_commit1_rob_id;
 
 	    (* max_fanout = 64 *) reg wait_valid;
     reg [`DECINFO_WIDTH-1:0] wait_dec_info_bus;
@@ -686,6 +934,8 @@ module dispatch (
     reg wait_is_pred_branch;
     reg wait_is_pred_jalr;
     reg [`INST_ADDR_WIDTH-1:0] wait_pred_target;
+    reg [`ALKAID_BPU_GHR_BITS-1:0] wait_pred_history;
+    reg [`ALKAID_BPU_CTR_BITS-1:0] wait_pred_counter;
     reg wait_rs1_ready;
     reg wait_rs2_ready;
     reg [`COMMIT_ID_WIDTH-1:0] wait_rs1_dep_id;
@@ -709,6 +959,8 @@ module dispatch (
     reg wait2_is_pred_branch;
     reg wait2_is_pred_jalr;
     reg [`INST_ADDR_WIDTH-1:0] wait2_pred_target;
+    reg [`ALKAID_BPU_GHR_BITS-1:0] wait2_pred_history;
+    reg [`ALKAID_BPU_CTR_BITS-1:0] wait2_pred_counter;
     reg wait2_rs1_ready;
     reg wait2_rs2_ready;
     reg [`COMMIT_ID_WIDTH-1:0] wait2_rs1_dep_id;
@@ -732,6 +984,8 @@ module dispatch (
     reg wait3_is_pred_branch;
     reg wait3_is_pred_jalr;
     reg [`INST_ADDR_WIDTH-1:0] wait3_pred_target;
+    reg [`ALKAID_BPU_GHR_BITS-1:0] wait3_pred_history;
+    reg [`ALKAID_BPU_CTR_BITS-1:0] wait3_pred_counter;
     reg wait3_rs1_ready;
     reg wait3_rs2_ready;
     reg [`COMMIT_ID_WIDTH-1:0] wait3_rs1_dep_id;
@@ -755,6 +1009,8 @@ module dispatch (
     reg wait4_is_pred_branch;
     reg wait4_is_pred_jalr;
     reg [`INST_ADDR_WIDTH-1:0] wait4_pred_target;
+    reg [`ALKAID_BPU_GHR_BITS-1:0] wait4_pred_history;
+    reg [`ALKAID_BPU_CTR_BITS-1:0] wait4_pred_counter;
     reg wait4_rs1_ready;
     reg wait4_rs2_ready;
     reg [`COMMIT_ID_WIDTH-1:0] wait4_rs1_dep_id;
@@ -820,22 +1076,17 @@ module dispatch (
 		    wire current_side_pair_supported =
 		        current_is_alu_inst || current_is_pair_load || current_is_pair_store ||
 		        current_is_mul_inst || current_bjp_cond_compare;
-    wire lane1_alu_primary_pair_supported =
-        current_is_alu_inst &&
-        (lane1_is_alu_inst || lane1_is_pair_load || lane1_is_pair_store ||
-         lane1_is_mul_inst || lane1_bjp_cond_compare);
-    wire lane1_alu_side_pair_supported =
-        lane1_is_alu_inst &&
-        (current_is_pair_load || current_is_pair_store || current_is_mul_inst);
     wire [`INST_ADDR_WIDTH-1:0] lane1_expected_pc =
         dec_pc_i + (inst_len_2_i ? `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4);
     wire lane1_sequential_pc = (lane1_dec_pc_i == lane1_expected_pc);
     wire lane1_branch_alu_pair_supported =
-        current_bjp_cond_compare && !is_pred_branch_i && lane1_is_alu_inst;
+        current_bjp_cond_compare &&
+        (lane1_is_alu_inst || lane1_is_pair_load || lane1_is_pair_store ||
+         lane1_is_mul_inst);
     wire lane1_primary_pair_supported =
-        lane1_alu_primary_pair_supported ||
-        lane1_alu_side_pair_supported ||
-        lane1_branch_alu_pair_supported;
+        current_side_pair_supported &&
+        lane1_pair_supported &&
+        !(current_bjp_cond_compare && lane1_bjp_cond_compare);
     wire lane1_dep_lane0_rs1 =
         reg_we_i && lane1_rs1_re_i && (reg_waddr_i != `ZeroReg) &&
         (lane1_reg1_raddr_i == reg_waddr_i);
@@ -846,6 +1097,42 @@ module dispatch (
     wire lane1_waw_lane0 =
         reg_we_i && lane1_reg_we_i && (reg_waddr_i != `ZeroReg) &&
         (lane1_reg_waddr_i == reg_waddr_i);
+
+    wire dp_lane1_frontend_live =
+        lane1_inst_valid && lane1_sequential_pc && lane1_pair_supported;
+    wire [1:0] dp_frontend_uop_need =
+        {1'b0, current_inst_valid} + {1'b0, dp_lane1_frontend_live};
+    wire [1:0] dp_frontend_phys_need =
+        {1'b0, (current_inst_valid && reg_we_i &&
+                (reg_waddr_i != `ZeroReg))} +
+        {1'b0, (dp_lane1_frontend_live && lane1_reg_we_i &&
+                (lane1_reg_waddr_i != `ZeroReg))};
+    wire [1:0] dp_frontend_lq_need =
+        {1'b0, (current_inst_valid && current_is_pair_load)} +
+        {1'b0, (dp_lane1_frontend_live && lane1_is_pair_load)};
+    wire [1:0] dp_frontend_sq_need =
+        {1'b0, (current_inst_valid && current_is_pair_store)} +
+        {1'b0, (dp_lane1_frontend_live && lane1_is_pair_store)};
+    wire [1:0] dp_frontend_branch_need =
+        {1'b0, (current_inst_valid && current_is_bjp_inst)} +
+        {1'b0, (dp_lane1_frontend_live && lane1_is_bjp_inst)};
+    wire [OOO_DP_ROB_COUNT_WIDTH-1:0] dp_rob_free =
+        OOO_DP_ROB_COUNT_WIDTH'(`OOO_ROB_DEPTH) - dp_rob_used;
+    wire [OOO_DP_IQ_COUNT_WIDTH-1:0] dp_iq_free =
+        OOO_DP_IQ_COUNT_WIDTH'(`OOO_IQ_DEPTH) - dp_iq_used;
+    wire [OOO_DP_LQ_COUNT_WIDTH-1:0] dp_lq_free =
+        OOO_DP_LQ_COUNT_WIDTH'(`OOO_LQ_DEPTH) - dp_lq_used;
+    wire [OOO_DP_SQ_COUNT_WIDTH-1:0] dp_sq_free =
+        OOO_DP_SQ_COUNT_WIDTH'(`OOO_SQ_DEPTH) - dp_sq_used;
+    wire dp_backend_resource_stall =
+        current_inst_valid &&
+        ((dp_rob_free < OOO_DP_ROB_COUNT_WIDTH'(dp_frontend_uop_need)) ||
+         (dp_iq_free < OOO_DP_IQ_COUNT_WIDTH'(dp_frontend_uop_need)) ||
+         (dp_lq_free < OOO_DP_LQ_COUNT_WIDTH'(dp_frontend_lq_need)) ||
+         (dp_sq_free < OOO_DP_SQ_COUNT_WIDTH'(dp_frontend_sq_need)) ||
+         ((dp_frontend_branch_need != 2'd0) && dp_branch_ckpt_full) ||
+         (dp_phys_free <
+          OOO_DP_PHYS_COUNT_WIDTH'(dp_frontend_phys_need)));
 
     wire [`DECINFO_GRP_WIDTH-1:0] wait_grp = wait_dec_info_bus[`DECINFO_GRP_BUS];
 	    wire wait_is_mem_inst = (wait_grp == `DECINFO_GRP_MEM);
@@ -948,6 +1235,8 @@ module dispatch (
     wire hdu_rs2_dep_valid;
     wire hdu_lane1_raw_hazard;
     wire hdu_lane1_waw_hazard;
+    wire hdu_lane1_rs1_dep_valid;
+    wire hdu_lane1_rs2_dep_valid;
     wire hdu_lane1_rs1_dep_blocked;
     wire hdu_lane1_rs2_dep_blocked;
     wire [`COMMIT_ID_WIDTH-1:0] hdu_rs1_dep_id;
@@ -1428,8 +1717,7 @@ module dispatch (
         current_waw_any_wait_queue &&
         !hdu_waw_hazard && !current_struct_blocked;
     wire wait_struct_blocked = wait_is_store && hdu_non_alu_busy;
-    wire issue_wait_pre = wait_ready && !wait_struct_blocked &&
-                          !control_barrier_busy_q;
+    wire issue_wait_pre = 1'b0;
     wire current_rs1_dep_blocked = hdu_rs1_dep_blocked;
     wire current_rs2_dep_blocked = hdu_rs2_dep_blocked;
     wire current_raw_blocked = hdu_raw_hazard;
@@ -1437,7 +1725,20 @@ module dispatch (
     wire current_full_barrier = (current_grp == `DECINFO_GRP_SYS) ||
                                 illegal_inst_i;
     wire current_struct_blocked = hdu_struct_hazard;
-    wire current_blocked = hdu_hazard_blocked || control_barrier_busy_q;
+    wire current_needs_legacy_commit =
+        current_inst_valid && reg_we_i && (reg_waddr_i != `ZeroReg);
+    wire lane1_needs_legacy_commit =
+        lane1_inst_valid && lane1_reg_we_i &&
+        (lane1_reg_waddr_i != `ZeroReg);
+    wire current_legacy_commit_stall =
+        current_needs_legacy_commit && hdu_fifo_full;
+    wire lane1_pair_legacy_commit_ok =
+        !(current_needs_legacy_commit && lane1_needs_legacy_commit) ?
+            !hdu_fifo_full :
+            hdu_fifo_two_free;
+    wire current_blocked = control_barrier_busy_q ||
+                           dp_backend_resource_stall ||
+                           current_legacy_commit_stall;
     wire current_bjp_wait_queueable =
         current_bjp_cond_compare && current_raw_blocked &&
         !hdu_waw_hazard && !current_struct_blocked;
@@ -1452,16 +1753,14 @@ module dispatch (
         wait2_ready && !control_barrier_busy_q &&
         !wait2_is_barrier &&
         (!wait_valid || (!wait_ready && !wait_blocks_current_order));
-    wire issue_wait2_pre = !issue_wait_pre && wait2_can_pass_wait;
+    wire issue_wait2_pre = 1'b0;
     wire wait3_can_pass_wait =
         wait3_ready && !control_barrier_busy_q &&
         !wait3_is_barrier &&
         !wait3_waw_older_queue &&
         (!wait_valid || (!wait_ready && !wait_blocks_current_order)) &&
         (!wait2_valid || (!wait2_ready && !wait2_blocks_current_order));
-    wire issue_wait3_pre = ENABLE_DISPATCH_WAIT3 &&
-                           !issue_wait_pre && !issue_wait2_pre &&
-                           wait3_can_pass_wait;
+    wire issue_wait3_pre = 1'b0;
     wire wait4_can_pass_wait =
         wait4_ready && !control_barrier_busy_q &&
         !wait4_is_barrier &&
@@ -1469,9 +1768,7 @@ module dispatch (
         (!wait_valid || (!wait_ready && !wait_blocks_current_order)) &&
         (!wait2_valid || (!wait2_ready && !wait2_blocks_current_order)) &&
         (!wait3_valid || (!wait3_ready && !wait3_blocks_current_order));
-    wire issue_wait4_pre = ENABLE_DISPATCH_WAIT4 &&
-                           !issue_wait_pre && !issue_wait2_pre &&
-                           !issue_wait3_pre && wait4_can_pass_wait;
+    wire issue_wait4_pre = 1'b0;
     wire current_bjp_can_pass_wait =
         wait_valid && !wait_ready && current_bjp_cond_compare &&
         !wait2_valid && !current_bjp_backward &&
@@ -1488,10 +1785,7 @@ module dispatch (
 	         current_bjp_can_pass_wait) &&
         !current_dep_any_wait_queue &&
         !current_waw_any_wait_queue;
-    wire current_can_issue = current_inst_valid &&
-                             !current_blocked &&
-                             (!wait_valid || current_can_ooo_issue) &&
-                             !current_blocked_by_wait;
+    wire current_can_issue = current_inst_valid && !current_blocked;
     wire issue_current_pre = !issue_wait_pre && !issue_wait2_pre &&
                              !issue_wait3_pre && !issue_wait4_pre &&
                              current_can_issue;
@@ -1534,14 +1828,12 @@ module dispatch (
                               current_load_waw_wait_queueable) &&
                              !hdu_waw_hazard &&
                              !current_struct_blocked;
-    wire capture_current_pre = wait_slot_available &&
-                               current_queueable &&
-                               (current_raw_blocked ||
-                                (issue_wait_pre && current_dep_wait_queue));
+    wire capture_current_pre = 1'b0;
     wire queue_stall = current_inst_valid &&
                        !issue_current_pre &&
                        !capture_current_pre;
     wire dispatch_wait_update_blocked = stall_flag_i[`CU_STALL_DISPATCH] ||
+                                        dp_backend_resource_stall ||
                                         (queue_stall && !issue_wait_pre &&
                                          !issue_wait2_pre &&
                                          !issue_wait3_pre &&
@@ -1562,22 +1854,15 @@ module dispatch (
         lane1_dep_lane0 || hdu_lane1_raw_hazard;
     wire lane1_wait_capture_current_safe =
         current_is_alu_inst && (!lane1_dep_lane0 || reg_we_i);
-	    wire lane1_wait_capture_pre =
-			        ENABLE_LANE1_WAIT_CAPTURE &&
-			        issue_current_pre &&
-			        lane1_wait_capture_slot &&
-			        !long_inst_atom_lock_o &&
-			        !control_barrier_busy_q &&
-			        lane1_wait_capture_current_safe &&
-		        lane1_wait_capture_has_dep &&
-		        lane1_inst_valid &&
-		        lane1_wait_capture_supported &&
-		        !lane1_illegal_inst_i &&
-		        lane1_sequential_pc &&
-		        !hdu_lane1_waw_hazard &&
-		        !(lane1_is_plain_mem_inst && hdu_non_alu_busy) &&
-		        !lane1_waw_lane0 &&
-		        hdu_fifo_two_free;
+    wire lane1_wait_capture_older_rs1_dep =
+        hdu_lane1_rs1_dep_valid && !lane1_dep_lane0_rs1;
+    wire lane1_wait_capture_older_rs2_dep =
+        hdu_lane1_rs2_dep_valid && !lane1_dep_lane0_rs2;
+    wire lane1_wait_capture_lock_bypass =
+        lane1_dep_lane0 &&
+        !lane1_wait_capture_older_rs1_dep &&
+        !lane1_wait_capture_older_rs2_dep;
+    wire lane1_wait_capture_pre = 1'b0;
     wire lane1_wait_capture_accept =
         lane1_wait_capture_pre &&
         !dispatch_blocked &&
@@ -1618,10 +1903,26 @@ module dispatch (
         issue_accept && issue_from_current && current_bjp_can_pass_wait;
     localparam [`CU_BUS_WIDTH-1:0] CU_STALL_ID_MASK =
         ({{(`CU_BUS_WIDTH-1){1'b0}}, 1'b1} << `CU_STALL_ID);
+    wire dispatch_pipe_has_issue =
+        dp_uop0_enq_fire || dp_issue0_valid || dp_store_drain_valid;
     wire [`CU_BUS_WIDTH-1:0] dispatch_pipe_stall_flag =
-        issue_accept ? (stall_flag_i & ~CU_STALL_ID_MASK) : stall_flag_i;
+        dispatch_pipe_has_issue ? (stall_flag_i & ~CU_STALL_ID_MASK) :
+        stall_flag_i;
+    wire dp_pipe_available =
+        !dispatch_pipe_stall_flag[`CU_STALL_DISPATCH] &&
+        !dispatch_pipe_stall_flag[`CU_FLUSH] &&
+        !int_assert_i;
+    assign dp_store_drain_ready =
+        dp_pipe_available;
+    assign dp_issue0_ready =
+        dp_pipe_available && !dp_store_drain_valid;
+    assign dp_issue1_ready =
+        dp_pipe_available;
 
-	    assign hazard_stall_o = (queue_stall && !current_side_pair_pre) ||
+	    assign hazard_stall_o = dp_dispatch_stall ||
+	                            dp_backend_resource_stall ||
+	                            current_legacy_commit_stall ||
+	                            (queue_stall && !current_side_pair_pre) ||
 	                            control_barrier_busy_q;
 
     wire [`BUS_ADDR_WIDTH-1:0] current_rs1_mem_addr_data =
@@ -1716,6 +2017,10 @@ module dispatch (
         wait_capture_from_lane1 ? lane1_is_pred_jalr_i : is_pred_jalr_i;
     wire [`INST_ADDR_WIDTH-1:0] wait_capture_pred_target =
         wait_capture_from_lane1 ? lane1_pred_target_i : pred_target_i;
+    wire [`ALKAID_BPU_GHR_BITS-1:0] wait_capture_pred_history =
+        wait_capture_from_lane1 ? lane1_pred_history_i : pred_history_i;
+    wire [`ALKAID_BPU_CTR_BITS-1:0] wait_capture_pred_counter =
+        wait_capture_from_lane1 ? lane1_pred_counter_i : pred_counter_i;
 
     wire wait2_rs1_commit_hit =
         wait2_valid && !wait2_rs1_ready &&
@@ -2064,10 +2369,8 @@ module dispatch (
 	        lane1_primary_pair_supported &&
 	        lane1_inst_valid && lane1_pair_supported && !lane1_illegal_inst_i &&
         lane1_sequential_pc &&
-        hdu_fifo_two_free &&
-	        !hdu_lane1_raw_hazard && !hdu_lane1_waw_hazard &&
-	        !(lane1_is_plain_mem_inst && hdu_non_alu_busy) &&
-	        !lane1_dep_lane0_rs1 && !lane1_dep_lane0_rs2 && !lane1_waw_lane0;
+        lane1_pair_legacy_commit_ok &&
+	        !lane1_waw_lane0;
     wire current_side_no_scoreboard_raw =
         !hdu_rs1_dep_valid && !hdu_rs2_dep_valid;
     wire current_side_scoreboard_ready = !current_raw_blocked;
@@ -2145,16 +2448,10 @@ module dispatch (
 	        current_side_store_alu_pair_can_issue ||
 	        current_side_bjp_pair_can_issue ||
         current_side_branch_alu_pair_can_issue;
-    wire current_side_pair_pre =
-        issue_accept && current_side_issue_from_wait &&
-        current_side_primary_pair_supported &&
-        current_inst_valid && current_side_pair_supported && !illegal_inst_i &&
-        hdu_fifo_two_free && current_side_can_issue &&
-        current_side_scoreboard_ready &&
-        !(current_is_plain_mem_inst && hdu_non_alu_busy);
+	    wire current_side_pair_pre = 1'b0;
 	    wire sidecar_accept_pre = lane1_pair_pre || current_side_pair_pre;
 	    wire sidecar_from_current = current_side_pair_pre;
-	    assign lane1_accept_o = lane1_pair_pre || lane1_wait_capture_accept;
+    assign lane1_accept_o = dp_uop1_enq_fire || lane1_wait_capture_accept;
 
     wire issue_pred_branch_for_barrier =
         issue_from_wait ? wait_is_pred_branch :
@@ -2185,7 +2482,8 @@ module dispatch (
         end else if (stall_flag_i[`CU_FLUSH] || int_assert_i) begin
             control_barrier_busy_q <= 1'b0;
         end else if (!stall_flag_i[`CU_STALL_DISPATCH]) begin
-            control_barrier_busy_q <= issue_control_barrier;
+            control_barrier_busy_q <= issue_control_barrier &&
+                                      (dp_uop0_enq_fire || dp_uop1_enq_fire);
         end
     end
 
@@ -2272,6 +2570,8 @@ module dispatch (
 	    reg lane1_req_bjp_q;
 	    reg lane1_req_mul_q;
 	    reg lane1_req_mem_q;
+    reg [OOO_DP_ROB_IDX_WIDTH-1:0] pipe_rob_id_q;
+    reg [OOO_DP_ROB_IDX_WIDTH-1:0] lane1_rob_id_q;
     reg lane1_reg_we_q;
     reg lane1_alu_result_bank_q;
     reg [`BYPASS_SRC_WIDTH-1:0] lane1_bypass_src_op1_q;
@@ -2285,12 +2585,14 @@ module dispatch (
     reg [`REG_DATA_WIDTH-1:0] lane1_alu_op1_q;
     reg [`REG_DATA_WIDTH-1:0] lane1_alu_op2_q;
 	    reg [`ALU_OP_WIDTH-1:0] lane1_alu_op_info_q;
-	    reg [6:0] lane1_bjp_ctrl_q;
+		    reg [7:0] lane1_bjp_ctrl_q;
 	    reg [`INST_ADDR_WIDTH-1:0] lane1_bjp_adder_result_q;
 	    reg lane1_is_pred_branch_q;
-	    reg lane1_is_pred_jalr_q;
-	    reg [`INST_ADDR_WIDTH-1:0] lane1_pred_target_q;
-	    reg [`INST_ADDR_WIDTH-1:0] lane1_bjp_pc_q;
+		    reg lane1_is_pred_jalr_q;
+		    reg [`INST_ADDR_WIDTH-1:0] lane1_pred_target_q;
+		    reg [`ALKAID_BPU_GHR_BITS-1:0] lane1_pred_history_q;
+		    reg [`ALKAID_BPU_CTR_BITS-1:0] lane1_pred_counter_q;
+		    reg [`INST_ADDR_WIDTH-1:0] lane1_bjp_pc_q;
 	    reg [`REG_DATA_WIDTH-1:0] lane1_bjp_imm_q;
 	    reg lane1_bjp_inst_len_2_q;
     reg [`REG_DATA_WIDTH-1:0] lane1_mul_op1_q;
@@ -2322,44 +2624,256 @@ module dispatch (
         issue_from_wait3 ? wait3_pred_target :
         issue_from_wait4 ? wait4_pred_target :
         pred_target_i;
+    wire [`ALKAID_BPU_GHR_BITS-1:0] issue_pred_history =
+        issue_from_wait ? wait_pred_history :
+        issue_from_wait2 ? wait2_pred_history :
+        issue_from_wait3 ? wait3_pred_history :
+        issue_from_wait4 ? wait4_pred_history :
+        pred_history_i;
+    wire [`ALKAID_BPU_CTR_BITS-1:0] issue_pred_counter =
+        issue_from_wait ? wait_pred_counter :
+        issue_from_wait2 ? wait2_pred_counter :
+        issue_from_wait3 ? wait3_pred_counter :
+        issue_from_wait4 ? wait4_pred_counter :
+        pred_counter_i;
     wire issue_illegal_inst =
         issue_accept && issue_from_current && illegal_inst_i;
 
+    wire dp_issue0_is_store_exec =
+        dp_issue0_valid && (dp_issue0_kind == 3'd3);
+    wire dp_issue1_is_store_exec =
+        dp_issue1_valid && (dp_issue1_kind == 3'd3);
+    wire exec_issue_from_store_drain = dp_store_drain_fire;
+    wire exec_issue_from_dp_issue0 =
+        dp_issue0_ready && dp_issue0_valid && !dp_issue0_is_store_exec;
 
+    wire exec_issue_inst_valid =
+        exec_issue_from_store_drain || exec_issue_from_dp_issue0;
+    wire [`DECINFO_WIDTH-1:0] exec_issue_dec_info_bus =
+        exec_issue_from_store_drain ? dp_store_drain_dec_info_bus :
+        dp_issue0_dec_info_bus;
+    wire [`REG_DATA_WIDTH-1:0] exec_issue_dec_imm =
+        exec_issue_from_store_drain ? dp_store_drain_dec_imm :
+        dp_issue0_dec_imm;
+    wire [`INST_ADDR_WIDTH-1:0] exec_issue_dec_pc =
+        exec_issue_from_store_drain ? dp_store_drain_pc :
+        dp_issue0_pc;
+    wire [`INST_DATA_WIDTH-1:0] exec_issue_inst =
+        exec_issue_from_store_drain ? dp_store_drain_inst :
+        dp_issue0_inst;
+    wire exec_issue_inst_len_2 =
+        exec_issue_from_store_drain ? dp_store_drain_inst_len_2 :
+        dp_issue0_inst_len_2;
+    wire [`REG_DATA_WIDTH-1:0] exec_issue_rs1_rdata =
+        exec_issue_from_store_drain ? dp_store_drain_src1_data :
+        dp_issue0_src1_data;
+    wire [`REG_DATA_WIDTH-1:0] exec_issue_rs2_rdata =
+        exec_issue_from_store_drain ? dp_store_drain_src2_data :
+        dp_issue0_src2_data;
+    wire [`BUS_ADDR_WIDTH-1:0] exec_issue_mem_rs1_rdata =
+        exec_issue_rs1_rdata[`BUS_ADDR_WIDTH-1:0];
+    wire [`REG_ADDR_WIDTH-1:0] exec_issue_reg_waddr =
+        exec_issue_from_store_drain ? {`REG_ADDR_WIDTH{1'b0}} :
+        dp_issue0_rd_arch;
+    wire exec_issue_reg_we =
+        exec_issue_from_dp_issue0 && dp_issue0_dst_we;
+    wire [`COMMIT_ID_WIDTH-1:0] exec_issue_commit_id =
+        exec_issue_from_store_drain ? dp_store_drain_legacy_commit_id :
+        dp_issue0_legacy_commit_id;
+    wire [`DECINFO_GRP_WIDTH-1:0] exec_issue_data_grp =
+        exec_issue_dec_info_bus[`DECINFO_GRP_BUS];
+    wire exec_issue_op_alu = (exec_issue_data_grp == `DECINFO_GRP_ALU);
+    wire exec_issue_op_bjp = (exec_issue_data_grp == `DECINFO_GRP_BJP);
+    wire exec_issue_load_forward =
+        exec_issue_from_dp_issue0 && dp_issue0_load_forward;
+    wire [`DECINFO_WIDTH-1:0] exec_issue_alu_info =
+        {`DECINFO_WIDTH{exec_issue_op_alu}} & exec_issue_dec_info_bus;
+    wire [`DECINFO_WIDTH-1:0] exec_issue_bjp_info =
+        {`DECINFO_WIDTH{exec_issue_op_bjp}} & exec_issue_dec_info_bus;
+    wire exec_issue_bjp_wb_req = exec_issue_bjp_info[`DECINFO_BJP_JUMP];
+    wire exec_issue_bjp_cond_req =
+        exec_issue_op_bjp && !exec_issue_bjp_wb_req;
+    wire [`REG_DATA_WIDTH-1:0] exec_issue_link_offset =
+        exec_issue_inst_len_2 ? `REG_DATA_WIDTH'd2 : `REG_DATA_WIDTH'd4;
+    wire [`REG_DATA_WIDTH-1:0] exec_issue_alu_op1_fast =
+        (exec_issue_alu_info[`DECINFO_ALU_OP1PC] ||
+         exec_issue_bjp_wb_req) ? exec_issue_dec_pc :
+        exec_issue_alu_info[`DECINFO_ALU_LUI] ? `ZeroWord :
+        exec_issue_rs1_rdata;
+    wire [`REG_DATA_WIDTH-1:0] exec_issue_alu_op2_fast =
+        exec_issue_bjp_wb_req ? exec_issue_link_offset :
+        exec_issue_bjp_cond_req ? exec_issue_rs2_rdata :
+        exec_issue_op_alu ?
+            (exec_issue_alu_info[`DECINFO_ALU_OP2IMM] ?
+             exec_issue_dec_imm : exec_issue_rs2_rdata) :
+        `ZeroWord;
+    wire [`BYPASS_SRC_WIDTH-1:0] exec_issue_bypass_src_op1 =
+        `BYPASS_SRC_NONE;
+    wire [`BYPASS_SRC_WIDTH-1:0] exec_issue_bypass_src_op2 =
+        `BYPASS_SRC_NONE;
+    wire exec_issue_bypass_bank_op1 =
+        1'b0;
+    wire exec_issue_bypass_bank_op2 =
+        1'b0;
+    wire exec_issue_alu_result_bank =
+        exec_issue_from_dp_issue0 && dp_issue0_pipe_ex1;
+    logic [`ALU_OP_WIDTH-1:0] load_forward_alu_op_info;
+    always_comb begin
+        load_forward_alu_op_info = {`ALU_OP_WIDTH{1'b0}};
+        load_forward_alu_op_info[`ALU_OP_ADD] = 1'b1;
+    end
+    wire exec_issue_csr_we =
+        exec_issue_from_dp_issue0 &&
+        (exec_issue_data_grp == `DECINFO_GRP_CSR);
+    wire exec_issue_illegal_inst =
+        exec_issue_from_dp_issue0 && dp_issue0_illegal;
+    wire exec_issue_pred_branch =
+        exec_issue_from_dp_issue0 && exec_issue_op_bjp &&
+        dp_issue0_pred_branch;
+    wire exec_issue_pred_jalr =
+        exec_issue_from_dp_issue0 && exec_issue_op_bjp &&
+        dp_issue0_pred_jalr;
+    wire [`INST_ADDR_WIDTH-1:0] exec_issue_pred_target =
+        (exec_issue_from_dp_issue0 && exec_issue_op_bjp) ?
+        dp_issue0_pred_target :
+        {`INST_ADDR_WIDTH{1'b0}};
+    wire [`ALKAID_BPU_GHR_BITS-1:0] exec_issue_pred_history =
+        (exec_issue_from_dp_issue0 && exec_issue_op_bjp) ?
+        dp_issue0_pred_history :
+        {`ALKAID_BPU_GHR_BITS{1'b0}};
+    wire [`ALKAID_BPU_CTR_BITS-1:0] exec_issue_pred_counter =
+        (exec_issue_from_dp_issue0 && exec_issue_op_bjp) ?
+        dp_issue0_pred_counter :
+        {`ALKAID_BPU_CTR_BITS{1'b0}};
+
+    wire dp_lane1_logic_req_alu;
+    wire [`ALU_OP_WIDTH-1:0] dp_lane1_logic_alu_op_info;
+    wire dp_lane1_logic_req_bjp;
+    wire dp_lane1_logic_bjp_op_jal;
+    wire dp_lane1_logic_bjp_op_beq;
+    wire dp_lane1_logic_bjp_op_bne;
+    wire dp_lane1_logic_bjp_op_blt;
+    wire dp_lane1_logic_bjp_op_bltu;
+    wire dp_lane1_logic_bjp_op_bge;
+    wire dp_lane1_logic_bjp_op_bgeu;
+    wire dp_lane1_logic_bjp_op_jalr;
+    wire [`INST_ADDR_WIDTH-1:0] dp_lane1_logic_bjp_adder_result;
+    wire dp_lane1_logic_req_mul;
+    wire dp_lane1_logic_mul_op_mul;
+    wire dp_lane1_logic_mul_op_mulh;
+    wire dp_lane1_logic_mul_op_mulhsu;
+    wire dp_lane1_logic_mul_op_mulhu;
+    wire dp_lane1_logic_req_div;
+    wire dp_lane1_logic_div_op_div;
+    wire dp_lane1_logic_div_op_divu;
+    wire dp_lane1_logic_div_op_rem;
+    wire dp_lane1_logic_div_op_remu;
+    wire dp_lane1_logic_div_op_word;
+    wire dp_lane1_logic_req_csr;
+    wire dp_lane1_logic_csr_csrrw;
+    wire dp_lane1_logic_csr_csrrs;
+    wire dp_lane1_logic_csr_csrrc;
+    wire dp_lane1_logic_req_mem;
+    wire dp_lane1_logic_mem_op_lb;
+    wire dp_lane1_logic_mem_op_lh;
+    wire dp_lane1_logic_mem_op_lw;
+    wire dp_lane1_logic_mem_op_lbu;
+    wire dp_lane1_logic_mem_op_lhu;
+    wire dp_lane1_logic_mem_op_lwu;
+    wire dp_lane1_logic_mem_op_ld;
+    wire dp_lane1_logic_mem_op_load;
+    wire dp_lane1_logic_mem_op_store;
+    wire dp_lane1_logic_mem_op_sb;
+    wire dp_lane1_logic_mem_op_sh;
+    wire dp_lane1_logic_mem_op_sw;
+    wire dp_lane1_logic_mem_op_sd;
+    wire dp_lane1_logic_mem_op_amo;
+    wire [`AMO_OP_WIDTH-1:0] dp_lane1_logic_mem_amo_op;
+    wire dp_lane1_logic_mem_op_amo_d;
+    wire [`BUS_ADDR_WIDTH-1:0] dp_lane1_logic_mem_addr;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] dp_lane1_logic_mem_wmask;
+    wire dp_lane1_logic_mem_misaligned_load;
+    wire dp_lane1_logic_mem_misaligned_store;
+    wire dp_lane1_logic_sys_op_nop;
+    wire dp_lane1_logic_sys_op_mret;
+    wire dp_lane1_logic_sys_op_ecall;
+    wire dp_lane1_logic_sys_op_ebreak;
+    wire dp_lane1_logic_sys_op_fence;
+    wire dp_lane1_logic_sys_op_dret;
+
+    wire [`DECINFO_GRP_WIDTH-1:0] dp_lane1_grp =
+        dp_issue1_dec_info_bus[`DECINFO_GRP_BUS];
+    wire dp_lane1_is_alu_inst = (dp_lane1_grp == `DECINFO_GRP_ALU);
+    wire dp_lane1_is_mul_inst =
+        (dp_lane1_grp == `DECINFO_GRP_MULDIV) &&
+        dp_issue1_dec_info_bus[`DECINFO_MULDIV_OP_MUL];
+    wire dp_lane1_is_mem_inst = (dp_lane1_grp == `DECINFO_GRP_MEM);
+    wire dp_lane1_is_bjp_inst = (dp_lane1_grp == `DECINFO_GRP_BJP);
+    wire dp_lane1_bjp_wb_req =
+        dp_lane1_is_bjp_inst && dp_issue1_dec_info_bus[`DECINFO_BJP_JUMP];
+    wire dp_lane1_bjp_cond_req =
+        dp_lane1_is_bjp_inst && !dp_lane1_bjp_wb_req;
+    wire [`DECINFO_WIDTH-1:0] dp_lane1_alu_info =
+        {`DECINFO_WIDTH{dp_lane1_is_alu_inst}} & dp_issue1_dec_info_bus;
+    wire [`REG_DATA_WIDTH-1:0] dp_lane1_link_offset =
+        dp_issue1_inst_len_2 ? `REG_DATA_WIDTH'd2 : `REG_DATA_WIDTH'd4;
+    wire [`REG_DATA_WIDTH-1:0] dp_lane1_alu_op1_pre =
+        dp_issue1_load_forward ? dp_issue1_load_forward_data :
+        (dp_lane1_alu_info[`DECINFO_ALU_OP1PC] ||
+         dp_lane1_bjp_wb_req) ? dp_issue1_pc :
+        dp_lane1_alu_info[`DECINFO_ALU_LUI] ? `ZeroWord :
+        dp_issue1_src1_data;
+    wire [`REG_DATA_WIDTH-1:0] dp_lane1_alu_op2_pre =
+        dp_issue1_load_forward ? `ZeroWord :
+        dp_lane1_bjp_wb_req ? dp_lane1_link_offset :
+        dp_lane1_bjp_cond_req ? dp_issue1_src2_data :
+        dp_lane1_is_alu_inst ?
+            (dp_lane1_alu_info[`DECINFO_ALU_OP2IMM] ?
+             dp_issue1_dec_imm : dp_issue1_src2_data) :
+        `ZeroWord;
+    wire dp_lane1_exec_valid =
+        dp_issue1_ready && dp_issue1_valid && !dp_issue1_is_store_exec;
+    wire dp_lane1_load_forward =
+        dp_lane1_exec_valid && dp_issue1_load_forward;
+    wire dp_lane1_reg_we_pre =
+        dp_lane1_exec_valid && dp_issue1_dst_we;
 
     assign mem_commit_id_o = commit_id_o;
     assign mul_commit_id_o = commit_id_o;
     assign div_commit_id_o = commit_id_o;
 
+    wire hdu_alloc0_from_lane1 =
+        dp_uop1_enq_fire && lane1_needs_legacy_commit &&
+        !(dp_uop0_enq_fire && current_needs_legacy_commit);
     wire hdu_current_alloc_valid =
-        issue_hdu_accept && issue_from_current && issue_reg_we_raw &&
-        !stall_flag_i[`CU_FLUSH] && !int_assert_i;
-    wire hdu_wait_capture_alloc_valid =
-        capture_current_accept && reg_we_i;
+        (dp_uop0_enq_fire && current_needs_legacy_commit) ||
+        hdu_alloc0_from_lane1;
+    wire hdu_wait_capture_alloc_valid = 1'b0;
+    wire [`REG_ADDR_WIDTH-1:0] hdu_alloc_rd_addr =
+        hdu_alloc0_from_lane1 ? lane1_reg_waddr_i : reg_waddr_i;
+    wire hdu_alloc_rd_we =
+        hdu_alloc0_from_lane1 ? lane1_reg_we_i : reg_we_i;
+    wire [`EX_INFO_BUS_WIDTH-1:0] hdu_alloc_ex_info_bus =
+        hdu_alloc0_from_lane1 ? lane1_ex_info_bus_i : ex_info_bus_i;
+    wire hdu_alloc_is_alu_inst =
+        hdu_alloc0_from_lane1 ? lane1_is_alu_inst : current_is_alu_inst;
     wire hdu_alloc_alu_bank_valid =
-        hdu_current_alloc_valid && current_is_alu_inst;
-    wire hdu_wait_alu_bank_wakeup =
-        issue_accept &&
-        ((issue_from_wait && wait_reg_we && wait_is_alu_inst) ||
-         (issue_from_wait2 && wait2_reg_we && wait2_is_alu_inst) ||
-         (issue_from_wait3 && wait3_reg_we && wait3_is_alu_inst) ||
-         (issue_from_wait4 && wait4_reg_we && wait4_is_alu_inst));
+        hdu_current_alloc_valid && hdu_alloc_is_alu_inst;
+    wire hdu_wait_alu_bank_wakeup = 1'b0;
     assign hdu_inst_we_en = hdu_current_alloc_valid ||
                             hdu_wait_capture_alloc_valid;
-    wire hdu_sidecar_alloc_valid = sidecar_accept_pre && sidecar_reg_we_raw;
-    wire hdu_lane1_wait_capture_alloc_valid =
-        lane1_wait_capture_accept && lane1_reg_we_i;
+    wire hdu_sidecar_alloc_valid =
+        dp_uop1_enq_fire && lane1_needs_legacy_commit &&
+        (dp_uop0_enq_fire && current_needs_legacy_commit);
+    wire hdu_lane1_wait_capture_alloc_valid = 1'b0;
     wire [`REG_ADDR_WIDTH-1:0] hdu_alloc2_rd_addr =
-        hdu_lane1_wait_capture_alloc_valid ? lane1_reg_waddr_i :
-                                             sidecar_reg_waddr;
+        lane1_reg_waddr_i;
     wire hdu_alloc2_rd_we =
-        hdu_lane1_wait_capture_alloc_valid ? lane1_reg_we_i :
-                                             sidecar_reg_we_raw;
+        lane1_reg_we_i;
     wire [`EX_INFO_BUS_WIDTH-1:0] hdu_alloc2_ex_info_bus =
-        hdu_lane1_wait_capture_alloc_valid ? lane1_ex_info_bus_i :
-                                             sidecar_ex_info_bus;
+        lane1_ex_info_bus_i;
     wire hdu_alloc2_alu_bank_valid =
-        hdu_sidecar_alloc_valid && sidecar_is_alu_inst;
+        hdu_sidecar_alloc_valid && lane1_is_alu_inst;
 	    assign hdu_inst2_we_en = hdu_sidecar_alloc_valid ||
 	                             hdu_lane1_wait_capture_alloc_valid;
 
@@ -2369,9 +2883,9 @@ module dispatch (
         issue_from_wait3 ? wait3_wb_allocated :
         issue_from_wait4 ? wait4_wb_allocated :
         1'b0;
+    wire wb_alloc0_from_lane1 = hdu_alloc0_from_lane1;
     wire wb_issue_alloc_valid =
-        issue_accept && issue_reg_we_raw && !issue_wait_wb_allocated &&
-        !int_assert_i;
+        hdu_current_alloc_valid && !int_assert_i;
     wire wb_sidecar_alloc_valid =
         hdu_sidecar_alloc_valid && !int_assert_i;
     wire branch_alu_sidecar_alloc_valid =
@@ -2381,22 +2895,22 @@ module dispatch (
          (lane1_pair_pre &&
           lane1_branch_alu_pair_supported)) &&
         sidecar_reg_we_raw && (sidecar_reg_waddr != `ZeroReg);
-    wire wb_wait_capture_alloc_valid =
-        capture_any_accept && wait_capture_reg_we && !int_assert_i;
+    wire wb_wait_capture_alloc_valid = 1'b0;
     wire wb_extra_alloc_valid =
         wb_sidecar_alloc_valid || wb_wait_capture_alloc_valid;
     wire [`REG_ADDR_WIDTH-1:0] wb_extra_alloc_waddr =
-        wb_sidecar_alloc_valid ? sidecar_reg_waddr : wait_capture_reg_waddr;
+        wb_sidecar_alloc_valid ? lane1_reg_waddr_i : wait_capture_reg_waddr;
     wire [`COMMIT_ID_WIDTH-1:0] wb_extra_alloc_commit_id =
         wb_sidecar_alloc_valid ? hdu_long_inst_id2 : wait_capture_commit_id;
 
     assign wb_alloc_valid_o = wb_issue_alloc_valid || wb_extra_alloc_valid;
     assign wb_alloc_waddr_o =
-        wb_issue_alloc_valid ? issue_reg_waddr :
+        wb_issue_alloc_valid ?
+            (wb_alloc0_from_lane1 ? lane1_reg_waddr_i : reg_waddr_i) :
         wb_extra_alloc_valid ? wb_extra_alloc_waddr :
         {`REG_ADDR_WIDTH{1'b0}};
     assign wb_alloc_commit_id_o =
-        wb_issue_alloc_valid ? issue_commit_id :
+        wb_issue_alloc_valid ? hdu_long_inst_id :
         wb_extra_alloc_valid ? wb_extra_alloc_commit_id :
         {`COMMIT_ID_WIDTH{1'b0}};
     assign wb_alloc2_valid_o = wb_issue_alloc_valid && wb_extra_alloc_valid;
@@ -2433,20 +2947,158 @@ module dispatch (
         current_side_pair_pre ? hdu_long_inst_id2 :
         capture_current_accept ? wait_capture_commit_id :
         hdu_long_inst_id;
-    assign dp_uop1_legacy_commit_id = hdu_long_inst_id2;
+    assign dp_uop1_legacy_commit_id =
+        (dp_uop0_valid && current_needs_legacy_commit) ?
+            hdu_long_inst_id2 : hdu_long_inst_id;
     wire dp_uop0_has_legacy_commit =
         dp_uop0_valid && reg_we_i && (reg_waddr_i != `ZeroReg);
     wire dp_uop1_has_legacy_commit =
         dp_uop1_valid && lane1_reg_we_i && (lane1_reg_waddr_i != `ZeroReg);
 
-    assign dp_complete0_valid = commit_valid_i && dp_map_valid[commit_id_i];
+`ifndef SYNTHESIS
+    always_ff @(posedge clk) begin
+        if ($test$plusargs("dual_dbg")) begin
+            if (dp_uop0_enq_fire && dp_uop0_has_legacy_commit) begin
+                $display("DISP_MAP_ENQ0 t=%0t cid=%0d rob=%0d pc=0x%08h rdphys=%0d",
+                         $time, dp_uop0_legacy_commit_id, dp_uop0_enq_rob_id,
+                         dec_pc_i, dp_uop0_enq_dst_phys);
+            end
+            if (dp_uop1_enq_fire && dp_uop1_has_legacy_commit) begin
+                $display("DISP_MAP_ENQ1 t=%0t cid=%0d rob=%0d pc=0x%08h rdphys=%0d",
+                         $time, dp_uop1_legacy_commit_id, dp_uop1_enq_rob_id,
+                         lane1_dec_pc_i, dp_uop1_enq_dst_phys);
+            end
+            if (commit_valid_i || commit2_valid_i) begin
+                $display("DISP_COMPLETE t=%0t c0=%0b id0=%0d map0=%0b rob0=%0d c1=%0b id1=%0d map1=%0b rob1=%0d",
+                         $time, commit_valid_i, commit_id_i,
+                         dp_map_valid[commit_id_i], dp_map_rob_id[commit_id_i],
+                         commit2_valid_i, commit2_id_i,
+                         dp_map_valid[commit2_id_i], dp_map_rob_id[commit2_id_i]);
+            end
+        end
+        if ($test$plusargs("front_dbg") &&
+            (((dec_pc_i >= 32'h80003500) && (dec_pc_i <= 32'h800036f0)) ||
+             ((lane1_dec_pc_i >= 32'h80003500) && (lane1_dec_pc_i <= 32'h800036f0)))) begin
+            $display("DISP_DBG t=%0t pc0=0x%08h inst0=0x%08h v0=%0b acc0=%0b enq0=%0b blk=%0b res=%0b cb=%0b stall=%b pc1=0x%08h inst1=0x%08h v1i=%0b v1=%0b pair=%0b dp1=%0b enq1=%0b acc1=%0b l1bjp=%0b l1pred=%0b brused=%0d brfull=%0b brneed=%0d",
+                     $time, dec_pc_i, inst_i, current_inst_valid,
+                     dp_current_accept, dp_uop0_enq_fire, current_blocked,
+                     dp_backend_resource_stall, control_barrier_busy_q,
+                     stall_flag_i, lane1_dec_pc_i, lane1_inst_i,
+                     lane1_inst_valid_i, lane1_inst_valid, lane1_pair_pre,
+                     dp_lane1_accept, dp_uop1_enq_fire, lane1_accept_o,
+                     lane1_is_bjp_inst, lane1_is_pred_branch_i,
+                     dp_branch_ckpt_used, dp_branch_ckpt_full,
+                     dp_frontend_branch_need);
+        end
+    end
+`endif
+
+    wire dp_wbu_complete0_valid =
+        commit_valid_i && dp_map_valid[commit_id_i];
+    wire dp_wbu_complete1_valid =
+        commit2_valid_i && dp_map_valid[commit2_id_i];
+
+    assign dp_complete0_valid = dp_wbu_complete0_valid;
     assign dp_complete0_rob_id = dp_map_rob_id[commit_id_i];
     assign dp_complete0_rd_we = dp_map_dst_we[commit_id_i];
     assign dp_complete0_rd_phys = dp_map_dst_phys[commit_id_i];
-    assign dp_complete1_valid = commit2_valid_i && dp_map_valid[commit2_id_i];
+    assign dp_complete1_valid = dp_wbu_complete1_valid;
     assign dp_complete1_rob_id = dp_map_rob_id[commit2_id_i];
     assign dp_complete1_rd_we = dp_map_dst_we[commit2_id_i];
     assign dp_complete1_rd_phys = dp_map_dst_phys[commit2_id_i];
+
+    wire dp_direct_lsu_wbu_dup =
+        (dp_wbu_complete0_valid &&
+         (commit_id_i == exu_lsu_bypass_commit_id_i)) ||
+        (dp_wbu_complete1_valid &&
+         (commit2_id_i == exu_lsu_bypass_commit_id_i));
+    wire dp_direct_alu_wbu_dup =
+        (dp_wbu_complete0_valid &&
+         (commit_id_i == exu_alu_bypass_commit_id_i)) ||
+        (dp_wbu_complete1_valid &&
+         (commit2_id_i == exu_alu_bypass_commit_id_i));
+    wire dp_direct_alu1_wbu_dup =
+        (dp_wbu_complete0_valid &&
+         (commit_id_i == exu_alu1_bypass_commit_id_i)) ||
+        (dp_wbu_complete1_valid &&
+         (commit2_id_i == exu_alu1_bypass_commit_id_i));
+    wire dp_direct_mul_wbu_dup =
+        (dp_wbu_complete0_valid &&
+         (commit_id_i == exu_mul_bypass_commit_id_i)) ||
+        (dp_wbu_complete1_valid &&
+         (commit2_id_i == exu_mul_bypass_commit_id_i));
+
+    wire dp_direct_lsu_valid =
+        exu_lsu_bypass_valid_i &&
+        dp_map_valid[exu_lsu_bypass_commit_id_i] &&
+        !dp_direct_lsu_wbu_dup;
+    wire dp_direct_alu_valid =
+        exu_alu_bypass_valid_i &&
+        dp_map_valid[exu_alu_bypass_commit_id_i] &&
+        !dp_direct_alu_wbu_dup;
+    wire dp_direct_alu1_valid =
+        exu_alu1_bypass_valid_i &&
+        dp_map_valid[exu_alu1_bypass_commit_id_i] &&
+        !dp_direct_alu1_wbu_dup;
+    wire dp_direct_mul_valid =
+        exu_mul_bypass_valid_i &&
+        dp_map_valid[exu_mul_bypass_commit_id_i] &&
+        !dp_direct_mul_wbu_dup;
+
+    assign dp_complete2_valid =
+        dp_direct_lsu_valid || dp_direct_alu_valid ||
+        dp_direct_alu1_valid || dp_direct_mul_valid;
+    assign dp_complete2_commit_id =
+        dp_direct_lsu_valid ? exu_lsu_bypass_commit_id_i :
+        dp_direct_alu_valid ? exu_alu_bypass_commit_id_i :
+        dp_direct_alu1_valid ? exu_alu1_bypass_commit_id_i :
+        exu_mul_bypass_commit_id_i;
+    assign dp_complete2_rob_id = dp_map_rob_id[dp_complete2_commit_id];
+    assign dp_complete2_rd_we = dp_map_dst_we[dp_complete2_commit_id];
+    assign dp_complete2_rd_phys = dp_map_dst_phys[dp_complete2_commit_id];
+    assign dp_complete2_data =
+        dp_direct_lsu_valid ? `REG_DATA_WIDTH'(exu_lsu_bypass_data_i) :
+        dp_direct_alu_valid ? exu_alu_bypass_data_i :
+        dp_direct_alu1_valid ? exu_alu1_bypass_data_i :
+        exu_mul_bypass_data_i;
+
+    wire dp_complete2_used_lsu = dp_direct_lsu_valid;
+    wire dp_complete2_used_alu = !dp_direct_lsu_valid && dp_direct_alu_valid;
+    wire dp_complete2_used_alu1 =
+        !dp_direct_lsu_valid && !dp_direct_alu_valid && dp_direct_alu1_valid;
+    wire dp_complete2_used_mul =
+        !dp_direct_lsu_valid && !dp_direct_alu_valid &&
+        !dp_direct_alu1_valid && dp_direct_mul_valid;
+
+    wire dp_complete3_pick_lsu =
+        dp_direct_lsu_valid && !dp_complete2_used_lsu;
+    wire dp_complete3_pick_alu =
+        dp_direct_alu_valid && !dp_complete2_used_alu &&
+        !dp_complete3_pick_lsu;
+    wire dp_complete3_pick_alu1 =
+        dp_direct_alu1_valid && !dp_complete2_used_alu1 &&
+        !dp_complete3_pick_lsu && !dp_complete3_pick_alu;
+    wire dp_complete3_pick_mul =
+        dp_direct_mul_valid && !dp_complete2_used_mul &&
+        !dp_complete3_pick_lsu && !dp_complete3_pick_alu &&
+        !dp_complete3_pick_alu1;
+
+    assign dp_complete3_valid =
+        dp_complete3_pick_lsu || dp_complete3_pick_alu ||
+        dp_complete3_pick_alu1 || dp_complete3_pick_mul;
+    assign dp_complete3_commit_id =
+        dp_complete3_pick_lsu ? exu_lsu_bypass_commit_id_i :
+        dp_complete3_pick_alu ? exu_alu_bypass_commit_id_i :
+        dp_complete3_pick_alu1 ? exu_alu1_bypass_commit_id_i :
+        exu_mul_bypass_commit_id_i;
+    assign dp_complete3_rob_id = dp_map_rob_id[dp_complete3_commit_id];
+    assign dp_complete3_rd_we = dp_map_dst_we[dp_complete3_commit_id];
+    assign dp_complete3_rd_phys = dp_map_dst_phys[dp_complete3_commit_id];
+    assign dp_complete3_data =
+        dp_complete3_pick_lsu ? `REG_DATA_WIDTH'(exu_lsu_bypass_data_i) :
+        dp_complete3_pick_alu ? exu_alu_bypass_data_i :
+        dp_complete3_pick_alu1 ? exu_alu1_bypass_data_i :
+        exu_mul_bypass_data_i;
 
     integer dp_map_i;
 
@@ -2456,10 +3108,26 @@ module dispatch (
                  dp_map_i = dp_map_i + 1) begin
                 dp_map_valid[dp_map_i] <= 1'b0;
             end
-        end else if (stall_flag_i[`CU_FLUSH] || int_assert_i) begin
+        end else if (dp_full_flush) begin
             for (dp_map_i = 0; dp_map_i < OOO_DP_MAP_DEPTH;
                  dp_map_i = dp_map_i + 1) begin
                 dp_map_valid[dp_map_i] <= 1'b0;
+            end
+        end else if (dp_branch_recover_valid) begin
+            for (dp_map_i = 0; dp_map_i < OOO_DP_MAP_DEPTH;
+                 dp_map_i = dp_map_i + 1) begin
+                if (dp_map_valid[dp_map_i] &&
+                    (dp_rob_age_distance(dp_map_rob_id[dp_map_i],
+                                         dp_rob_head) >
+                     dp_branch_recover_age)) begin
+                    dp_map_valid[dp_map_i] <= 1'b0;
+                end
+            end
+            if (dp_complete2_valid) begin
+                dp_map_valid[dp_complete2_commit_id] <= 1'b0;
+            end
+            if (dp_complete3_valid) begin
+                dp_map_valid[dp_complete3_commit_id] <= 1'b0;
             end
         end else begin
             if (commit_valid_i) begin
@@ -2467,6 +3135,12 @@ module dispatch (
             end
             if (commit2_valid_i) begin
                 dp_map_valid[commit2_id_i] <= 1'b0;
+            end
+            if (dp_complete2_valid) begin
+                dp_map_valid[dp_complete2_commit_id] <= 1'b0;
+            end
+            if (dp_complete3_valid) begin
+                dp_map_valid[dp_complete3_commit_id] <= 1'b0;
             end
 
             if (dp_uop0_enq_fire && dp_uop0_has_legacy_commit) begin
@@ -2494,6 +3168,8 @@ module dispatch (
 	            lane1_req_bjp_q <= 1'b0;
 	            lane1_req_mul_q <= 1'b0;
 	            lane1_req_mem_q <= 1'b0;
+            pipe_rob_id_q <= {OOO_DP_ROB_IDX_WIDTH{1'b0}};
+            lane1_rob_id_q <= {OOO_DP_ROB_IDX_WIDTH{1'b0}};
             lane1_reg_we_q  <= 1'b0;
             lane1_alu_result_bank_q <= 1'b0;
             lane1_bypass_src_op1_q <= {`BYPASS_SRC_WIDTH{1'b0}};
@@ -2502,119 +3178,115 @@ module dispatch (
             lane1_bypass_bank_op2_q <= 1'b0;
             branch_sidecar_flush_valid_q <= 1'b0;
             branch_sidecar_flush_id_q <= {`COMMIT_ID_WIDTH{1'b0}};
-	        end else if (!lane1_pipe_hold) begin
-		            lane1_req_alu_q <= lane1_pipe_flush ? 1'b0 :
-		                               (sidecar_accept_pre &&
-		                                (sidecar_is_alu_inst || sidecar_is_bjp_cond));
-	            lane1_req_bjp_q <= lane1_pipe_flush ? 1'b0 :
-	                               (sidecar_accept_pre && sidecar_is_bjp_cond);
-		            lane1_req_mul_q <= lane1_pipe_flush ? 1'b0 :
-		                               (sidecar_accept_pre && sidecar_is_mul_inst);
-	            lane1_req_mem_q <= lane1_pipe_flush ? 1'b0 :
-	                               (sidecar_accept_pre && sidecar_is_plain_mem_inst);
-	            lane1_reg_we_q  <= lane1_pipe_flush ? 1'b0 :
-	                               (sidecar_accept_pre && sidecar_reg_we_raw);
-            lane1_alu_result_bank_q <= hdu_alu_result_bank2;
-            lane1_bypass_src_op1_q <= lane1_pipe_flush ?
-                                       {`BYPASS_SRC_WIDTH{1'b0}} :
-                                       sidecar_bypass_src_op1_pre;
-            lane1_bypass_src_op2_q <= lane1_pipe_flush ?
-                                       {`BYPASS_SRC_WIDTH{1'b0}} :
-                                       sidecar_bypass_src_op2_pre;
-            lane1_bypass_bank_op1_q <= lane1_pipe_flush ? 1'b0 :
-                                        sidecar_bypass_bank_op1_pre;
-            lane1_bypass_bank_op2_q <= lane1_pipe_flush ? 1'b0 :
-                                        sidecar_bypass_bank_op2_pre;
-            branch_sidecar_flush_valid_q <= lane1_pipe_flush ? 1'b0 :
-                                            branch_alu_sidecar_alloc_valid;
-            branch_sidecar_flush_id_q <= hdu_long_inst_id2;
-        end
-    end
+		        end else if (!lane1_pipe_hold) begin
+			            lane1_req_alu_q <= lane1_pipe_flush ? 1'b0 :
+			                               (dp_lane1_exec_valid &&
+			                                (dp_lane1_logic_req_alu ||
+			                                 dp_issue1_load_forward));
+		            lane1_req_bjp_q <= lane1_pipe_flush ? 1'b0 :
+		                               (dp_lane1_exec_valid &&
+		                                dp_lane1_logic_req_bjp);
+			            lane1_req_mul_q <= lane1_pipe_flush ? 1'b0 :
+			                               (dp_lane1_exec_valid &&
+			                                dp_lane1_logic_req_mul);
+		            lane1_req_mem_q <= lane1_pipe_flush ? 1'b0 :
+		                               (dp_lane1_exec_valid &&
+		                                dp_lane1_logic_req_mem &&
+		                                !dp_issue1_load_forward);
+            pipe_rob_id_q <= lane1_pipe_flush ?
+                              {OOO_DP_ROB_IDX_WIDTH{1'b0}} :
+                              dp_issue0_rob_id;
+            lane1_rob_id_q <= lane1_pipe_flush ?
+                               {OOO_DP_ROB_IDX_WIDTH{1'b0}} :
+                               dp_issue1_rob_id;
+		            lane1_reg_we_q  <= lane1_pipe_flush ? 1'b0 :
+		                               dp_lane1_reg_we_pre;
+	            lane1_alu_result_bank_q <= dp_issue1_pipe_ex1;
+	            lane1_bypass_src_op1_q <= {`BYPASS_SRC_WIDTH{1'b0}};
+	            lane1_bypass_src_op2_q <= {`BYPASS_SRC_WIDTH{1'b0}};
+	            lane1_bypass_bank_op1_q <= 1'b0;
+	            lane1_bypass_bank_op2_q <= 1'b0;
+	            branch_sidecar_flush_valid_q <= lane1_pipe_flush ? 1'b0 :
+	                                            (dp_lane1_reg_we_pre &&
+	                                             (dp_issue1_rd_arch != `ZeroReg));
+	            branch_sidecar_flush_id_q <= dp_issue1_legacy_commit_id;
+	        end
+	    end
 
-    always_ff @(posedge clk) begin
-        if (!lane1_pipe_hold) begin
-	            lane1_reg_waddr_q   <= sidecar_reg_waddr;
-	            lane1_commit_id_q   <= hdu_long_inst_id2;
-		            lane1_alu_op1_q     <= sidecar_alu_op1_pre;
-		            lane1_alu_op2_q     <= sidecar_alu_op2_pre;
-		            lane1_alu_op_info_q <= sidecar_alu_op_info_pre;
-	            lane1_bjp_ctrl_q <= sidecar_bjp_ctrl_pre;
-	            lane1_bjp_adder_result_q <= sidecar_bjp_adder_result_pre;
-	            lane1_is_pred_branch_q <= sidecar_is_pred_branch_pre;
-	            lane1_is_pred_jalr_q <= sidecar_is_pred_jalr_pre;
-	            lane1_pred_target_q <= sidecar_pred_target_pre;
-	            lane1_bjp_pc_q <= sidecar_dec_pc;
-	            lane1_bjp_imm_q <= sidecar_dec_imm;
-	            lane1_bjp_inst_len_2_q <= sidecar_inst_len_2_pre;
-		            lane1_mul_op1_q     <= sidecar_rs1_rdata;
-	            lane1_mul_op2_q     <= sidecar_rs2_rdata;
-	            lane1_mul_ctrl_q    <= sidecar_from_current ?
-	                                    {current_side_logic_mul_op_mul,
-	                                     current_side_logic_mul_op_mulh,
-	                                     current_side_logic_mul_op_mulhsu,
-	                                     current_side_logic_mul_op_mulhu} :
-	                                    {lane1_logic_mul_op_mul,
-	                                     lane1_logic_mul_op_mulh,
-	                                     lane1_logic_mul_op_mulhsu,
-	                                     lane1_logic_mul_op_mulhu};
-	            lane1_mem_addr_q    <= sidecar_from_current ?
-	                                    current_side_logic_mem_addr :
-	                                    lane1_logic_mem_addr;
-	            lane1_mem_wdata_q   <= sidecar_rs2_rdata;
-	            lane1_mem_wmask_q   <= sidecar_from_current ?
-	                                    current_side_logic_mem_wmask :
-	                                    lane1_logic_mem_wmask;
-	            lane1_mem_ctrl_q    <= sidecar_from_current ?
-	                                    {current_side_logic_mem_op_lb,
-	                                     current_side_logic_mem_op_lh,
-	                                     current_side_logic_mem_op_lw,
-	                                     current_side_logic_mem_op_lbu,
-	                                     current_side_logic_mem_op_lhu,
-	                                     current_side_logic_mem_op_lwu,
-	                                     current_side_logic_mem_op_ld,
-	                                     current_side_logic_mem_op_load,
-	                                     current_side_logic_mem_op_store,
-	                                     current_side_logic_mem_op_sb,
-	                                     current_side_logic_mem_op_sh,
-	                                     current_side_logic_mem_op_sw,
-	                                     current_side_logic_mem_op_sd} :
-	                                    {lane1_logic_mem_op_lb,
-	                                     lane1_logic_mem_op_lh,
-	                                     lane1_logic_mem_op_lw,
-	                                     lane1_logic_mem_op_lbu,
-	                                     lane1_logic_mem_op_lhu,
-	                                     lane1_logic_mem_op_lwu,
-	                                     lane1_logic_mem_op_ld,
-	                                     lane1_logic_mem_op_load,
-	                                     lane1_logic_mem_op_store,
-	                                     lane1_logic_mem_op_sb,
-	                                     lane1_logic_mem_op_sh,
-	                                     lane1_logic_mem_op_sw,
-	                                     lane1_logic_mem_op_sd};
-	            lane1_mem_misaligned_load_q <= sidecar_from_current ?
-	                                            current_side_logic_mem_misaligned_load :
-	                                            lane1_logic_mem_misaligned_load;
-	            lane1_mem_misaligned_store_q <= sidecar_from_current ?
-	                                             current_side_logic_mem_misaligned_store :
-	                                             lane1_logic_mem_misaligned_store;
-        end
-    end
+	    always_ff @(posedge clk) begin
+	        if (!lane1_pipe_hold) begin
+		            lane1_reg_waddr_q   <= dp_issue1_rd_arch;
+		            lane1_commit_id_q   <= dp_issue1_legacy_commit_id;
+			            lane1_alu_op1_q     <= dp_lane1_alu_op1_pre;
+			            lane1_alu_op2_q     <= dp_lane1_alu_op2_pre;
+			            lane1_alu_op_info_q <= dp_issue1_load_forward ?
+			                                   load_forward_alu_op_info :
+			                                   dp_lane1_logic_alu_op_info;
+		            lane1_bjp_ctrl_q <= {dp_lane1_logic_bjp_op_jal,
+		                                 dp_lane1_logic_bjp_op_beq,
+		                                 dp_lane1_logic_bjp_op_bne,
+		                                 dp_lane1_logic_bjp_op_blt,
+		                                 dp_lane1_logic_bjp_op_bltu,
+		                                 dp_lane1_logic_bjp_op_bge,
+		                                 dp_lane1_logic_bjp_op_bgeu,
+		                                 dp_lane1_logic_bjp_op_jalr};
+		            lane1_bjp_adder_result_q <= dp_lane1_logic_bjp_adder_result;
+		            lane1_is_pred_branch_q <= dp_issue1_pred_branch;
+			            lane1_is_pred_jalr_q <= dp_issue1_pred_jalr;
+			            lane1_pred_target_q <= dp_issue1_pred_target;
+			            lane1_pred_history_q <= dp_issue1_pred_history;
+			            lane1_pred_counter_q <= dp_issue1_pred_counter;
+			            lane1_bjp_pc_q <= dp_issue1_pc;
+		            lane1_bjp_imm_q <= dp_issue1_dec_imm;
+		            lane1_bjp_inst_len_2_q <= dp_issue1_inst_len_2;
+			            lane1_mul_op1_q     <= dp_issue1_src1_data;
+		            lane1_mul_op2_q     <= dp_issue1_src2_data;
+		            lane1_mul_ctrl_q    <= {dp_lane1_logic_mul_op_mul,
+		                                    dp_lane1_logic_mul_op_mulh,
+		                                    dp_lane1_logic_mul_op_mulhsu,
+		                                    dp_lane1_logic_mul_op_mulhu};
+		            lane1_mem_addr_q    <= dp_lane1_logic_mem_addr;
+		            lane1_mem_wdata_q   <= dp_issue1_src2_data;
+		            lane1_mem_wmask_q   <= dp_lane1_logic_mem_wmask;
+		            lane1_mem_ctrl_q    <= {dp_lane1_logic_mem_op_lb,
+		                                    dp_lane1_logic_mem_op_lh,
+		                                    dp_lane1_logic_mem_op_lw,
+		                                    dp_lane1_logic_mem_op_lbu,
+		                                    dp_lane1_logic_mem_op_lhu,
+		                                    dp_lane1_logic_mem_op_lwu,
+		                                    dp_lane1_logic_mem_op_ld,
+		                                    dp_lane1_logic_mem_op_load,
+		                                    dp_lane1_logic_mem_op_store,
+		                                    dp_lane1_logic_mem_op_sb,
+		                                    dp_lane1_logic_mem_op_sh,
+		                                    dp_lane1_logic_mem_op_sw,
+		                                    dp_lane1_logic_mem_op_sd};
+		            lane1_mem_misaligned_load_q <=
+		                dp_lane1_logic_mem_misaligned_load;
+		            lane1_mem_misaligned_store_q <=
+		                dp_lane1_logic_mem_misaligned_store;
+	        end
+	    end
 
 	    assign lane1_req_alu_o = lane1_req_alu_q;
 	    assign lane1_alu_op1_o = lane1_alu_op1_q;
 	    assign lane1_alu_op2_o = lane1_alu_op2_q;
 	    assign lane1_alu_op_info_o = lane1_alu_op_info_q;
 	    assign lane1_req_bjp_o = lane1_req_bjp_q;
-	    assign {lane1_bjp_op_jal_o, lane1_bjp_op_beq_o,
-	            lane1_bjp_op_bne_o, lane1_bjp_op_blt_o,
-	            lane1_bjp_op_bltu_o, lane1_bjp_op_bge_o,
-	            lane1_bjp_op_bgeu_o} = lane1_bjp_ctrl_q;
-	    assign lane1_bjp_op_jalr_o = 1'b0;
+		    assign {lane1_bjp_op_jal_o, lane1_bjp_op_beq_o,
+		            lane1_bjp_op_bne_o, lane1_bjp_op_blt_o,
+		            lane1_bjp_op_bltu_o, lane1_bjp_op_bge_o,
+		            lane1_bjp_op_bgeu_o, lane1_bjp_op_jalr_o} =
+		        lane1_bjp_ctrl_q;
+    assign branch_rob_id_o = pipe_rob_id_q;
+    assign lane1_branch_rob_id_o = lane1_rob_id_q;
 	    assign lane1_bjp_adder_result_o = lane1_bjp_adder_result_q;
 	    assign lane1_is_pred_branch_o = lane1_is_pred_branch_q;
-	    assign lane1_is_pred_jalr_o = lane1_is_pred_jalr_q;
-	    assign lane1_pred_target_o = lane1_pred_target_q;
-	    assign lane1_bjp_pc_o = lane1_bjp_pc_q;
+		    assign lane1_is_pred_jalr_o = lane1_is_pred_jalr_q;
+		    assign lane1_pred_target_o = lane1_pred_target_q;
+		    assign lane1_pred_history_o = lane1_pred_history_q;
+		    assign lane1_pred_counter_o = lane1_pred_counter_q;
+		    assign lane1_bjp_pc_o = lane1_bjp_pc_q;
 	    assign lane1_bjp_imm_o = lane1_bjp_imm_q;
 	    assign lane1_bjp_inst_len_2_o = lane1_bjp_inst_len_2_q;
 	    assign lane1_req_mul_o = lane1_req_mul_q;
@@ -2677,6 +3349,22 @@ module dispatch (
         (int_assert_i || stall_flag_i[`CU_FLUSH]) &&
         branch_sidecar_flush_valid_q;
     assign wb_flush_id5_o = branch_sidecar_flush_id_q;
+    assign wb_flush_mask_o = dp_branch_wb_flush_mask;
+
+    integer dp_mask_i;
+    always_comb begin
+        dp_branch_wb_flush_mask = {OOO_DP_MAP_DEPTH{1'b0}};
+        if (dp_branch_recover_valid) begin
+            for (dp_mask_i = 0; dp_mask_i < OOO_DP_MAP_DEPTH;
+                 dp_mask_i = dp_mask_i + 1) begin
+                dp_branch_wb_flush_mask[dp_mask_i] =
+                    dp_map_valid[dp_mask_i] &&
+                    (dp_rob_age_distance(dp_map_rob_id[dp_mask_i],
+                                         dp_rob_head) >
+                     dp_branch_recover_age);
+            end
+        end
+    end
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -2732,7 +3420,7 @@ module dispatch (
         .clk(clk),
         .rst_n(rst_n),
         .rd_we_valid(hdu_inst_we_en),
-        .flush_pop_i         (int_assert_i || hdu_flush_rollback),
+        .flush_pop_i         (dp_full_flush),
         .flush_id_valid_i    (wait_flush_clear_valid),
         .flush_id_i          (wait_commit_id),
         .flush_id2_valid_i   (wait2_flush_clear_valid),
@@ -2743,6 +3431,7 @@ module dispatch (
         .flush_id4_i         (wait4_commit_id),
         .flush_id5_valid_i   (wb_flush_id5_valid_o),
         .flush_id5_i         (wb_flush_id5_o),
+        .flush_mask_i        (dp_branch_wb_flush_mask),
         .rd_addr(reg_waddr_i),
         .rs1_addr(reg1_raddr_i),
         .rs2_addr(reg2_raddr_i),
@@ -2762,9 +3451,9 @@ module dispatch (
         .mul_bypass_i(exu_mul_bypass_valid_timing),
         .mul_bypass_id_i(exu_mul_bypass_commit_id_i),
         .mul_bypass_bank_i(exu_mul_bypass_bank_i),
-        .alloc_rd_addr_i(reg_waddr_i),
-        .alloc_rd_we_i(reg_we_i),
-	        .alloc_ex_info_bus_i(ex_info_bus_i),
+        .alloc_rd_addr_i(hdu_alloc_rd_addr),
+        .alloc_rd_we_i(hdu_alloc_rd_we),
+	        .alloc_ex_info_bus_i(hdu_alloc_ex_info_bus),
 	        .alloc_alu_bank_valid_i(hdu_alloc_alu_bank_valid),
 	        .wake_alu_bank_valid_i(hdu_wait_alu_bank_wakeup),
 	        .wake_alu_bank_id_i(issue_from_wait4 ? wait4_commit_id :
@@ -2819,8 +3508,10 @@ module dispatch (
         .rs2_dep_valid_o(hdu_rs2_dep_valid),
 	        .rs2_dep_id_o(hdu_rs2_dep_id),
 	        .rs2_dep_has_older_o(),
+	        .lane1_rs1_dep_valid_o(hdu_lane1_rs1_dep_valid),
 	        .lane1_rs1_dep_blocked_o(hdu_lane1_rs1_dep_blocked),
 	        .lane1_rs1_dep_id_o(hdu_lane1_rs1_dep_id),
+	        .lane1_rs2_dep_valid_o(hdu_lane1_rs2_dep_valid),
 	        .lane1_rs2_dep_blocked_o(hdu_lane1_rs2_dep_blocked),
 	        .lane1_rs2_dep_id_o(hdu_lane1_rs2_dep_id),
         .lane1_raw_hazard_o(hdu_lane1_raw_hazard),
@@ -3315,6 +4006,8 @@ module dispatch (
             wait_is_pred_branch <= wait2_is_pred_branch;
             wait_is_pred_jalr <= wait2_is_pred_jalr;
             wait_pred_target <= wait2_pred_target;
+            wait_pred_history <= wait2_pred_history;
+            wait_pred_counter <= wait2_pred_counter;
         end else if (capture_to_wait) begin
             wait_dec_info_bus <= wait_capture_dec_info_bus;
             wait_dec_imm <= wait_capture_dec_imm;
@@ -3331,6 +4024,8 @@ module dispatch (
             wait_is_pred_branch <= wait_capture_is_pred_branch;
             wait_is_pred_jalr <= wait_capture_is_pred_jalr;
             wait_pred_target <= wait_capture_pred_target;
+            wait_pred_history <= wait_capture_pred_history;
+            wait_pred_counter <= wait_capture_pred_counter;
         end
 
         if (shift_wait3_to_wait2) begin
@@ -3349,6 +4044,8 @@ module dispatch (
             wait2_is_pred_branch <= wait3_is_pred_branch;
             wait2_is_pred_jalr <= wait3_is_pred_jalr;
             wait2_pred_target <= wait3_pred_target;
+            wait2_pred_history <= wait3_pred_history;
+            wait2_pred_counter <= wait3_pred_counter;
         end else if (capture_to_wait2) begin
             wait2_dec_info_bus <= wait_capture_dec_info_bus;
             wait2_dec_imm <= wait_capture_dec_imm;
@@ -3365,6 +4062,8 @@ module dispatch (
             wait2_is_pred_branch <= wait_capture_is_pred_branch;
             wait2_is_pred_jalr <= wait_capture_is_pred_jalr;
             wait2_pred_target <= wait_capture_pred_target;
+            wait2_pred_history <= wait_capture_pred_history;
+            wait2_pred_counter <= wait_capture_pred_counter;
         end
 
         if (shift_wait4_to_wait3) begin
@@ -3383,6 +4082,8 @@ module dispatch (
             wait3_is_pred_branch <= wait4_is_pred_branch;
             wait3_is_pred_jalr <= wait4_is_pred_jalr;
             wait3_pred_target <= wait4_pred_target;
+            wait3_pred_history <= wait4_pred_history;
+            wait3_pred_counter <= wait4_pred_counter;
         end else if (capture_to_wait3) begin
             wait3_dec_info_bus <= wait_capture_dec_info_bus;
             wait3_dec_imm <= wait_capture_dec_imm;
@@ -3399,6 +4100,8 @@ module dispatch (
             wait3_is_pred_branch <= wait_capture_is_pred_branch;
             wait3_is_pred_jalr <= wait_capture_is_pred_jalr;
             wait3_pred_target <= wait_capture_pred_target;
+            wait3_pred_history <= wait_capture_pred_history;
+            wait3_pred_counter <= wait_capture_pred_counter;
         end
 
         if (capture_to_wait4) begin
@@ -3417,16 +4120,18 @@ module dispatch (
             wait4_is_pred_branch <= wait_capture_is_pred_branch;
             wait4_is_pred_jalr <= wait_capture_is_pred_jalr;
             wait4_pred_target <= wait_capture_pred_target;
+            wait4_pred_history <= wait_capture_pred_history;
+            wait4_pred_counter <= wait_capture_pred_counter;
         end
     end
 
-    // 实例化dispatch_logic模块
-    dispatch_logic u_dispatch_logic (
-        .dec_info_bus_i(issue_dec_info_bus),
-        .dec_imm_i     (issue_dec_imm),
-        .dec_pc_i      (issue_dec_pc),
-        .rs1_rdata_i   (issue_rs1_rdata),
-        .mem_rs1_rdata_i(issue_mem_rs1_rdata),
+	    // 实例化dispatch_logic模块
+	    dispatch_logic u_dispatch_logic (
+	        .dec_info_bus_i(exec_issue_dec_info_bus),
+	        .dec_imm_i     (exec_issue_dec_imm),
+	        .dec_pc_i      (exec_issue_dec_pc),
+	        .rs1_rdata_i   (exec_issue_rs1_rdata),
+	        .mem_rs1_rdata_i(exec_issue_mem_rs1_rdata),
 
         // ALU信号
         .req_alu_o    (logic_req_alu),
@@ -3494,8 +4199,77 @@ module dispatch (
         .sys_op_ecall_o (logic_sys_op_ecall),
         .sys_op_ebreak_o(logic_sys_op_ebreak),
         .sys_op_fence_o (logic_sys_op_fence),
-        .sys_op_dret_o  (logic_sys_op_dret)
-    );
+	        .sys_op_dret_o  (logic_sys_op_dret)
+	    );
+
+	    dispatch_logic u_dp_lane1_dispatch_logic (
+	        .dec_info_bus_i(dp_issue1_dec_info_bus),
+	        .dec_imm_i     (dp_issue1_dec_imm),
+	        .dec_pc_i      (dp_issue1_pc),
+	        .rs1_rdata_i   (dp_issue1_src1_data),
+	        .mem_rs1_rdata_i(dp_issue1_src1_data[`BUS_ADDR_WIDTH-1:0]),
+
+	        .req_alu_o     (dp_lane1_logic_req_alu),
+	        .alu_op_info_o (dp_lane1_logic_alu_op_info),
+
+	        .req_bjp_o            (dp_lane1_logic_req_bjp),
+	        .bjp_op_jal_o         (dp_lane1_logic_bjp_op_jal),
+	        .bjp_op_beq_o         (dp_lane1_logic_bjp_op_beq),
+	        .bjp_op_bne_o         (dp_lane1_logic_bjp_op_bne),
+	        .bjp_op_blt_o         (dp_lane1_logic_bjp_op_blt),
+	        .bjp_op_bltu_o        (dp_lane1_logic_bjp_op_bltu),
+	        .bjp_op_bge_o         (dp_lane1_logic_bjp_op_bge),
+	        .bjp_op_bgeu_o        (dp_lane1_logic_bjp_op_bgeu),
+	        .bjp_op_jalr_o        (dp_lane1_logic_bjp_op_jalr),
+	        .bjp_adder_result_o   (dp_lane1_logic_bjp_adder_result),
+
+	        .req_mul_o      (dp_lane1_logic_req_mul),
+	        .mul_op_mul_o   (dp_lane1_logic_mul_op_mul),
+	        .mul_op_mulh_o  (dp_lane1_logic_mul_op_mulh),
+	        .mul_op_mulhsu_o(dp_lane1_logic_mul_op_mulhsu),
+	        .mul_op_mulhu_o (dp_lane1_logic_mul_op_mulhu),
+
+	        .req_div_o    (dp_lane1_logic_req_div),
+	        .div_op_div_o (dp_lane1_logic_div_op_div),
+	        .div_op_divu_o(dp_lane1_logic_div_op_divu),
+	        .div_op_rem_o (dp_lane1_logic_div_op_rem),
+	        .div_op_remu_o(dp_lane1_logic_div_op_remu),
+	        .div_op_word_o(dp_lane1_logic_div_op_word),
+
+	        .req_csr_o  (dp_lane1_logic_req_csr),
+	        .csr_csrrw_o(dp_lane1_logic_csr_csrrw),
+	        .csr_csrrs_o(dp_lane1_logic_csr_csrrs),
+	        .csr_csrrc_o(dp_lane1_logic_csr_csrrc),
+
+	        .req_mem_o     (dp_lane1_logic_req_mem),
+	        .mem_op_lb_o   (dp_lane1_logic_mem_op_lb),
+	        .mem_op_lh_o   (dp_lane1_logic_mem_op_lh),
+	        .mem_op_lw_o   (dp_lane1_logic_mem_op_lw),
+	        .mem_op_lbu_o  (dp_lane1_logic_mem_op_lbu),
+	        .mem_op_lhu_o  (dp_lane1_logic_mem_op_lhu),
+	        .mem_op_lwu_o  (dp_lane1_logic_mem_op_lwu),
+	        .mem_op_ld_o   (dp_lane1_logic_mem_op_ld),
+	        .mem_op_load_o (dp_lane1_logic_mem_op_load),
+	        .mem_op_store_o(dp_lane1_logic_mem_op_store),
+	        .mem_op_sb_o   (dp_lane1_logic_mem_op_sb),
+	        .mem_op_sh_o   (dp_lane1_logic_mem_op_sh),
+	        .mem_op_sw_o   (dp_lane1_logic_mem_op_sw),
+	        .mem_op_sd_o   (dp_lane1_logic_mem_op_sd),
+	        .mem_op_amo_o  (dp_lane1_logic_mem_op_amo),
+	        .mem_amo_op_o  (dp_lane1_logic_mem_amo_op),
+	        .mem_op_amo_d_o(dp_lane1_logic_mem_op_amo_d),
+	        .mem_addr_o    (dp_lane1_logic_mem_addr),
+	        .mem_wmask_o   (dp_lane1_logic_mem_wmask),
+	        .misaligned_load_o(dp_lane1_logic_mem_misaligned_load),
+	        .misaligned_store_o(dp_lane1_logic_mem_misaligned_store),
+
+	        .sys_op_nop_o   (dp_lane1_logic_sys_op_nop),
+	        .sys_op_mret_o  (dp_lane1_logic_sys_op_mret),
+	        .sys_op_ecall_o (dp_lane1_logic_sys_op_ecall),
+	        .sys_op_ebreak_o(dp_lane1_logic_sys_op_ebreak),
+	        .sys_op_fence_o (dp_lane1_logic_sys_op_fence),
+	        .sys_op_dret_o  (dp_lane1_logic_sys_op_dret)
+	    );
 
 	    dispatch_logic u_lane1_dispatch_logic (
 	        .dec_info_bus_i(lane1_dec_info_bus_i),
@@ -3643,35 +4417,42 @@ module dispatch (
 	        .rst_n       (rst_n),
 	        .stall_flag_i(dispatch_pipe_stall_flag),
 
-        .inst_valid_i(issue_inst_valid),
-        .inst_addr_i (issue_dec_pc),
-        .inst_i      (issue_inst),
-        .inst_len_2_i(issue_inst_len_2),
-        .commit_id_i (issue_commit_id),
+	        .inst_valid_i(exec_issue_inst_valid),
+	        .inst_addr_i (exec_issue_dec_pc),
+	        .inst_i      (exec_issue_inst),
+	        .inst_len_2_i(exec_issue_inst_len_2),
+	        .commit_id_i (exec_issue_commit_id),
 
         // 额外的IDU信号输入
-        .reg_we_i        (issue_reg_we),
-        .reg_waddr_i     (issue_reg_waddr),
-        .csr_we_i        (issue_csr_we),
+	        .reg_we_i        (exec_issue_reg_we),
+	        .reg_waddr_i     (exec_issue_reg_waddr),
+	        .csr_we_i        (exec_issue_csr_we),
         // 寄存rs1/rs2数据
-        .rs1_rdata_i     (issue_pipe_rs1_rdata),
-        .rs2_rdata_i     (issue_pipe_rs2_rdata),
-        .is_pred_branch_i(issue_is_pred_branch),  // 连接预测分支信号输入
-        .is_pred_jalr_i  (issue_is_pred_jalr),
-        .pred_target_i   (issue_pred_target),
-        // 非法指令信号输入
-        .illegal_inst_i  (issue_illegal_inst),
+	        .rs1_rdata_i     (exec_issue_rs1_rdata),
+	        .rs2_rdata_i     (exec_issue_rs2_rdata),
+	        .is_pred_branch_i(exec_issue_pred_branch),
+		        .is_pred_jalr_i  (exec_issue_pred_jalr),
+		        .pred_target_i   (exec_issue_pred_target),
+		        .pred_history_i  (exec_issue_pred_history),
+		        .pred_counter_i  (exec_issue_pred_counter),
+	        // 非法指令信号输入
+	        .illegal_inst_i  (exec_issue_illegal_inst),
 
         // ALU信号输入
-        .req_alu_i     (logic_req_alu),
-        .alu_op1_i     (issue_alu_op1_fast),
-        .alu_op2_i     (issue_alu_op2_fast),
-        .alu_op_info_i (logic_alu_op_info),
-        .bypass_src_op1_i(issue_bypass_src_op1),
-        .bypass_src_op2_i(issue_bypass_src_op2),
-        .bypass_bank_op1_i(issue_bypass_bank_op1),
-        .bypass_bank_op2_i(issue_bypass_bank_op2),
-        .alu_result_bank_i(issue_alu_result_bank),
+	        .req_alu_i     (logic_req_alu || exec_issue_load_forward),
+		        .alu_op1_i     (exec_issue_load_forward ?
+		                         dp_issue0_load_forward_data :
+		                         exec_issue_alu_op1_fast),
+		        .alu_op2_i     (exec_issue_load_forward ?
+		                         `ZeroWord : exec_issue_alu_op2_fast),
+		        .alu_op_info_i (exec_issue_load_forward ?
+		                         load_forward_alu_op_info :
+		                         logic_alu_op_info),
+	        .bypass_src_op1_i(exec_issue_bypass_src_op1),
+	        .bypass_src_op2_i(exec_issue_bypass_src_op2),
+	        .bypass_bank_op1_i(exec_issue_bypass_bank_op1),
+	        .bypass_bank_op2_i(exec_issue_bypass_bank_op2),
+	        .alu_result_bank_i(exec_issue_alu_result_bank),
 
         // BJP信号输入
         .req_bjp_i            (logic_req_bjp),
@@ -3707,7 +4488,7 @@ module dispatch (
         .csr_csrrc_i(logic_csr_csrrc),
 
 	        // MEM信号输入
-        .req_mem_i     (logic_req_mem),
+	        .req_mem_i     (logic_req_mem && !exec_issue_load_forward),
         .mem_op_lb_i   (logic_mem_op_lb),
         .mem_op_lh_i   (logic_mem_op_lh),
         .mem_op_lw_i   (logic_mem_op_lw),
@@ -3834,8 +4615,10 @@ module dispatch (
         .sys_op_dret_o     (sys_op_dret_o),
         .is_pred_branch_o  (is_pred_branch_o),    // 连接预测分支信号输出
         .is_pred_jalr_o    (is_pred_jalr_o),
-        .pred_target_o     (pred_target_o),
-        .illegal_inst_o    (illegal_inst_o)       // 非法指令信号输出
+	        .pred_target_o     (pred_target_o),
+	        .pred_history_o    (pred_history_o),
+	        .pred_counter_o    (pred_counter_o),
+	        .illegal_inst_o    (illegal_inst_o)       // 非法指令信号输出
     );
 
 endmodule

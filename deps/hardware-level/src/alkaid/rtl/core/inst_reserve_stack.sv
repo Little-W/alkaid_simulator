@@ -42,9 +42,13 @@ module inst_reserve_stack #(
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,       // 指令地址
     input wire                        inst_len_2_i,
     input wire                        is_pred_branch_i,  // 预测分支指令标志
-    input wire                        is_pred_jalr_i,
-    input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
-    input wire                        inst_valid_i,      // 指令有效
+	    input wire                        is_pred_jalr_i,
+		    input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
+		    input wire [`ALKAID_BPU_GHR_BITS-1:0] pred_history_i,
+		    input wire [`ALKAID_BPU_CTR_BITS-1:0] pred_counter_i,
+		    input wire [`ALKAID_RAS_IDX_BITS-1:0] ras_sp_i,
+	    input wire [`ALKAID_RAS_COUNT_BITS-1:0] ras_count_i,
+	    input wire                        inst_valid_i,      // 指令有效
 
     // 输出信号组
     output wire [`INST_DATA_WIDTH-1:0] inst_o,
@@ -52,8 +56,12 @@ module inst_reserve_stack #(
     output wire                        inst_len_2_o,
     output wire                        is_pred_branch_o,
     output wire                        is_pred_jalr_o,
-    output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
-    output wire                        inst_valid_o
+		    output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
+		    output wire [`ALKAID_BPU_GHR_BITS-1:0] pred_history_o,
+		    output wire [`ALKAID_BPU_CTR_BITS-1:0] pred_counter_o,
+		    output wire [`ALKAID_RAS_IDX_BITS-1:0] ras_sp_o,
+	    output wire [`ALKAID_RAS_COUNT_BITS-1:0] ras_count_o,
+	    output wire                        inst_valid_o
 );
 
     generate
@@ -65,9 +73,13 @@ module inst_reserve_stack #(
                 logic                        inst_len_2;
 `endif
                 logic                        is_pred_branch;
-                logic                        is_pred_jalr;
-                logic [`INST_ADDR_WIDTH-1:0] pred_target;
-            } fifo_data_t;
+	                logic                        is_pred_jalr;
+		                logic [`INST_ADDR_WIDTH-1:0] pred_target;
+		                logic [`ALKAID_BPU_GHR_BITS-1:0] pred_history;
+		                logic [`ALKAID_BPU_CTR_BITS-1:0] pred_counter;
+		                logic [`ALKAID_RAS_IDX_BITS-1:0] ras_sp;
+	                logic [`ALKAID_RAS_COUNT_BITS-1:0] ras_count;
+	            } fifo_data_t;
 
             localparam int FIFO_DATA_WIDTH = $bits(fifo_data_t);
 
@@ -90,8 +102,12 @@ module inst_reserve_stack #(
             assign input_data.inst_len_2     = inst_len_2_i;
 `endif
             assign input_data.is_pred_branch = is_pred_branch_i;
-            assign input_data.is_pred_jalr   = is_pred_jalr_i;
-            assign input_data.pred_target    = pred_target_i;
+	            assign input_data.is_pred_jalr   = is_pred_jalr_i;
+		            assign input_data.pred_target    = pred_target_i;
+		            assign input_data.pred_history   = pred_history_i;
+		            assign input_data.pred_counter   = pred_counter_i;
+		            assign input_data.ras_sp         = ras_sp_i;
+	            assign input_data.ras_count      = ras_count_i;
 
             fifo_data_t output_data;
             assign output_data = fifo_empty ? input_data : fifo_data_t'(fifo_mem[rd_ptr]);
@@ -104,9 +120,13 @@ module inst_reserve_stack #(
             assign inst_len_2_o     = 1'b0;
 `endif
             assign is_pred_branch_o = output_data.is_pred_branch;
-            assign is_pred_jalr_o   = output_data.is_pred_jalr;
-            assign pred_target_o    = output_data.pred_target;
-            assign inst_valid_o     = fifo_empty ? inst_valid_i : 1'b1;
+	            assign is_pred_jalr_o   = output_data.is_pred_jalr;
+		            assign pred_target_o    = output_data.pred_target;
+		            assign pred_history_o   = output_data.pred_history;
+		            assign pred_counter_o   = output_data.pred_counter;
+		            assign ras_sp_o         = output_data.ras_sp;
+	            assign ras_count_o      = output_data.ras_count;
+	            assign inst_valid_o     = fifo_empty ? inst_valid_i : 1'b1;
             assign fifo_full_o      = fifo_full;
 
             always_ff @(posedge clk) begin
@@ -169,9 +189,13 @@ module inst_reserve_stack #(
                 logic                        inst_len_2;
 `endif
                 logic                        is_pred_branch;
-                logic                        is_pred_jalr;
-                logic [`INST_ADDR_WIDTH-1:0] pred_target;
-            } fifo_data_t;
+	                logic                        is_pred_jalr;
+		                logic [`INST_ADDR_WIDTH-1:0] pred_target;
+		                logic [`ALKAID_BPU_GHR_BITS-1:0] pred_history;
+		                logic [`ALKAID_BPU_CTR_BITS-1:0] pred_counter;
+		                logic [`ALKAID_RAS_IDX_BITS-1:0] ras_sp;
+	                logic [`ALKAID_RAS_COUNT_BITS-1:0] ras_count;
+	            } fifo_data_t;
 
             // FIFO存储器
             localparam int FIFO_DATA_WIDTH = $bits(fifo_data_t);
@@ -198,8 +222,12 @@ module inst_reserve_stack #(
             assign input_data.inst_len_2     = inst_len_2_i;
 `endif
             assign input_data.is_pred_branch = is_pred_branch_i;
-            assign input_data.is_pred_jalr   = is_pred_jalr_i;
-            assign input_data.pred_target    = pred_target_i;
+	            assign input_data.is_pred_jalr   = is_pred_jalr_i;
+		            assign input_data.pred_target    = pred_target_i;
+		            assign input_data.pred_history   = pred_history_i;
+		            assign input_data.pred_counter   = pred_counter_i;
+		            assign input_data.ras_sp         = ras_sp_i;
+	            assign input_data.ras_count      = ras_count_i;
 
             // FIFO输出数据
             fifo_data_t output_data;
@@ -216,9 +244,13 @@ module inst_reserve_stack #(
             assign inst_len_2_o     = 1'b0;
 `endif
             assign is_pred_branch_o = output_data.is_pred_branch;
-            assign is_pred_jalr_o   = output_data.is_pred_jalr;
-            assign pred_target_o    = output_data.pred_target;
-            assign inst_valid_o     = fifo_empty ? inst_valid_i : 1'b1;
+	            assign is_pred_jalr_o   = output_data.is_pred_jalr;
+		            assign pred_target_o    = output_data.pred_target;
+		            assign pred_history_o   = output_data.pred_history;
+		            assign pred_counter_o   = output_data.pred_counter;
+		            assign ras_sp_o         = output_data.ras_sp;
+	            assign ras_count_o      = output_data.ras_count;
+	            assign inst_valid_o     = fifo_empty ? inst_valid_i : 1'b1;
 
             // FIFO满状态输出
             assign fifo_full_o      = fifo_full;

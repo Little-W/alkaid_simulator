@@ -39,6 +39,7 @@ module exu_bru (
     input wire is_pred_branch_i, // 前级是否进行了分支预测
     input wire is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
+    input wire [`ALKAID_BPU_GHR_BITS-1:0] pred_history_i,
 
     input wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_i,
     input wire                        inst_len_2_i,
@@ -66,6 +67,8 @@ module exu_bru (
     output wire [`INST_ADDR_WIDTH-1:0] bp_update_target_o,
     output wire [`BP_KIND_WIDTH-1:0]   bp_update_kind_o,
     output wire                        bp_update_taken_o,
+    output wire                        bp_update_redirect_o,
+    output wire [`ALKAID_BPU_GHR_BITS-1:0] bp_update_history_o,
     output wire                        bp_update_static_taken_o,
     output wire                        bp_update_backward_o,
     output wire                        jalr_update_valid_o,
@@ -149,6 +152,8 @@ module exu_bru (
         bjp_op_jalr_i   ? `BPKIND_INDIRECT :
                           `BPKIND_INVALID;
     assign bp_update_taken_o = branch_cond;
+    assign bp_update_redirect_o = jump_flag & ~misaligned_fetch_o & ~int_assert_i;
+    assign bp_update_history_o = pred_history_i;
     wire bp_update_backward = dec_imm_i[`INST_ADDR_WIDTH-1];
     wire bp_update_forward_likely =
         !bp_update_backward && (bjp_op_bne_i || bjp_op_bgeu_i);

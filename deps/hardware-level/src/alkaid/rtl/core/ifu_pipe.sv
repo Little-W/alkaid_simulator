@@ -38,10 +38,18 @@ module ifu_pipe (
 	    input wire                        inst1_valid_i,
 	    input wire                        is_pred_branch_i, // 是否为预测分支指令
 	    input wire                        is_pred_jalr_i,
-	    input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
-	    input wire                        inst1_is_pred_branch_i,
-	    input wire                        inst1_is_pred_jalr_i,
-	    input wire [`INST_ADDR_WIDTH-1:0] inst1_pred_target_i,
+			    input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
+			    input wire [`ALKAID_BPU_GHR_BITS-1:0] pred_history_i,
+			    input wire [`ALKAID_BPU_CTR_BITS-1:0] pred_counter_i,
+			    input wire [`ALKAID_RAS_IDX_BITS-1:0] ras_sp_i,
+		    input wire [`ALKAID_RAS_COUNT_BITS-1:0] ras_count_i,
+		    input wire                        inst1_is_pred_branch_i,
+		    input wire                        inst1_is_pred_jalr_i,
+			    input wire [`INST_ADDR_WIDTH-1:0] inst1_pred_target_i,
+			    input wire [`ALKAID_BPU_GHR_BITS-1:0] inst1_pred_history_i,
+			    input wire [`ALKAID_BPU_CTR_BITS-1:0] inst1_pred_counter_i,
+			    input wire [`ALKAID_RAS_IDX_BITS-1:0] inst1_ras_sp_i,
+		    input wire [`ALKAID_RAS_COUNT_BITS-1:0] inst1_ras_count_i,
 
     input wire flush_flag_i,  // 流水线冲刷标志
     input wire inst_valid_i,  // 指令有效信号
@@ -55,11 +63,19 @@ module ifu_pipe (
 	    output wire                        inst1_valid_o,
 	    output wire                        is_pred_branch_o,  // 输出到ID/EXU的预测分支标志
 	    output wire                        is_pred_jalr_o,
-	    output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
-	    output wire                        inst1_is_pred_branch_o,
-	    output wire                        inst1_is_pred_jalr_o,
-	    output wire [`INST_ADDR_WIDTH-1:0] inst1_pred_target_o,
-	    output wire                        inst_valid_o       // 输出指令有效信号
+			    output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
+			    output wire [`ALKAID_BPU_GHR_BITS-1:0] pred_history_o,
+			    output wire [`ALKAID_BPU_CTR_BITS-1:0] pred_counter_o,
+			    output wire [`ALKAID_RAS_IDX_BITS-1:0] ras_sp_o,
+		    output wire [`ALKAID_RAS_COUNT_BITS-1:0] ras_count_o,
+		    output wire                        inst1_is_pred_branch_o,
+		    output wire                        inst1_is_pred_jalr_o,
+			    output wire [`INST_ADDR_WIDTH-1:0] inst1_pred_target_o,
+			    output wire [`ALKAID_BPU_GHR_BITS-1:0] inst1_pred_history_o,
+			    output wire [`ALKAID_BPU_CTR_BITS-1:0] inst1_pred_counter_o,
+			    output wire [`ALKAID_RAS_IDX_BITS-1:0] inst1_ras_sp_o,
+		    output wire [`ALKAID_RAS_COUNT_BITS-1:0] inst1_ras_count_o,
+		    output wire                        inst_valid_o       // 输出指令有效信号
 );
 
     // 直接使用flush_flag_i，不再寄存
@@ -153,6 +169,42 @@ module ifu_pipe (
     );
 	    assign pred_target_o = pred_target_r;
 
+	    wire [`ALKAID_BPU_GHR_BITS-1:0] pred_history_r;
+	    gnrl_dffl #(`ALKAID_BPU_GHR_BITS) pred_history_ff (
+	        .clk  (clk),
+	        .lden (!stall_i),
+	        .dnxt (pred_history_i),
+	        .qout (pred_history_r)
+		    );
+			    assign pred_history_o = pred_history_r;
+
+			    wire [`ALKAID_BPU_CTR_BITS-1:0] pred_counter_r;
+			    gnrl_dffl #(`ALKAID_BPU_CTR_BITS) pred_counter_ff (
+			        .clk  (clk),
+			        .lden (!stall_i),
+			        .dnxt (pred_counter_i),
+			        .qout (pred_counter_r)
+			    );
+			    assign pred_counter_o = pred_counter_r;
+
+		    wire [`ALKAID_RAS_IDX_BITS-1:0] ras_sp_r;
+		    gnrl_dffl #(`ALKAID_RAS_IDX_BITS) ras_sp_ff (
+		        .clk  (clk),
+		        .lden (!stall_i),
+		        .dnxt (ras_sp_i),
+		        .qout (ras_sp_r)
+		    );
+		    assign ras_sp_o = ras_sp_r;
+
+		    wire [`ALKAID_RAS_COUNT_BITS-1:0] ras_count_r;
+		    gnrl_dffl #(`ALKAID_RAS_COUNT_BITS) ras_count_ff (
+		        .clk  (clk),
+		        .lden (!stall_i),
+		        .dnxt (ras_count_i),
+		        .qout (ras_count_r)
+		    );
+		    assign ras_count_o = ras_count_r;
+
 	    wire inst1_is_pred_branch_r;
 	    gnrl_dfflr #(1) inst1_is_pred_branch_ff (
 	        .clk  (clk),
@@ -182,7 +234,43 @@ module ifu_pipe (
 	    );
 	    assign inst1_pred_target_o = inst1_pred_target_r;
 
-    // 寄存指令有效信号
+	    wire [`ALKAID_BPU_GHR_BITS-1:0] inst1_pred_history_r;
+	    gnrl_dffl #(`ALKAID_BPU_GHR_BITS) inst1_pred_history_ff (
+	        .clk  (clk),
+	        .lden (!stall_i),
+	        .dnxt (inst1_pred_history_i),
+	        .qout (inst1_pred_history_r)
+		    );
+			    assign inst1_pred_history_o = inst1_pred_history_r;
+
+			    wire [`ALKAID_BPU_CTR_BITS-1:0] inst1_pred_counter_r;
+			    gnrl_dffl #(`ALKAID_BPU_CTR_BITS) inst1_pred_counter_ff (
+			        .clk  (clk),
+			        .lden (!stall_i),
+			        .dnxt (inst1_pred_counter_i),
+			        .qout (inst1_pred_counter_r)
+			    );
+			    assign inst1_pred_counter_o = inst1_pred_counter_r;
+
+		    wire [`ALKAID_RAS_IDX_BITS-1:0] inst1_ras_sp_r;
+		    gnrl_dffl #(`ALKAID_RAS_IDX_BITS) inst1_ras_sp_ff (
+		        .clk  (clk),
+		        .lden (!stall_i),
+		        .dnxt (inst1_ras_sp_i),
+		        .qout (inst1_ras_sp_r)
+		    );
+		    assign inst1_ras_sp_o = inst1_ras_sp_r;
+
+		    wire [`ALKAID_RAS_COUNT_BITS-1:0] inst1_ras_count_r;
+		    gnrl_dffl #(`ALKAID_RAS_COUNT_BITS) inst1_ras_count_ff (
+		        .clk  (clk),
+		        .lden (!stall_i),
+		        .dnxt (inst1_ras_count_i),
+		        .qout (inst1_ras_count_r)
+		    );
+		    assign inst1_ras_count_o = inst1_ras_count_r;
+
+	    // 寄存指令有效信号
     wire inst_valid_r;
     gnrl_dfflr #(1) inst_valid_ff (
         .clk  (clk),

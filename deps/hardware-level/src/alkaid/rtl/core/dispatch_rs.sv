@@ -226,21 +226,43 @@ module dispatch_rs #(
 
     logic [RS_DEPTH-1:0] older_valid_vec;
     logic [RS_DEPTH-1:0] older_barrier_vec;
+    logic oldest_valid_found;
+    logic oldest_barrier_found;
+    logic [RS_AGE_WIDTH-1:0] oldest_valid_age;
+    logic [RS_AGE_WIDTH-1:0] oldest_barrier_age;
     integer age_i;
-    integer age_j;
 
     always_comb begin
         older_valid_vec = {RS_DEPTH{1'b0}};
         older_barrier_vec = {RS_DEPTH{1'b0}};
+        oldest_valid_found = 1'b0;
+        oldest_barrier_found = 1'b0;
+        oldest_valid_age = {RS_AGE_WIDTH{1'b1}};
+        oldest_barrier_age = {RS_AGE_WIDTH{1'b1}};
 
         for (age_i = 0; age_i < RS_DEPTH; age_i = age_i + 1) begin
-            for (age_j = 0; age_j < RS_DEPTH; age_j = age_j + 1) begin
-                if (valid_q[age_i] && valid_q[age_j] &&
-                    (age_q[age_j] < age_q[age_i])) begin
-                    older_valid_vec[age_i] = 1'b1;
-                    older_barrier_vec[age_i] =
-                        older_barrier_vec[age_i] || is_barrier_q[age_j];
+            if (valid_q[age_i]) begin
+                if (!oldest_valid_found ||
+                    (age_q[age_i] < oldest_valid_age)) begin
+                    oldest_valid_found = 1'b1;
+                    oldest_valid_age = age_q[age_i];
                 end
+
+                if (is_barrier_q[age_i] &&
+                    (!oldest_barrier_found ||
+                     (age_q[age_i] < oldest_barrier_age))) begin
+                    oldest_barrier_found = 1'b1;
+                    oldest_barrier_age = age_q[age_i];
+                end
+            end
+        end
+
+        for (age_i = 0; age_i < RS_DEPTH; age_i = age_i + 1) begin
+            if (valid_q[age_i]) begin
+                older_valid_vec[age_i] =
+                    oldest_valid_found && (oldest_valid_age < age_q[age_i]);
+                older_barrier_vec[age_i] =
+                    oldest_barrier_found && (oldest_barrier_age < age_q[age_i]);
             end
         end
     end

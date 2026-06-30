@@ -93,6 +93,7 @@ module hdu (
     input wire [`COMMIT_ID_WIDTH-1:0] flush_id4_i,
     input wire flush_id5_valid_i,
     input wire [`COMMIT_ID_WIDTH-1:0] flush_id5_i,
+    input wire [(1 << `COMMIT_ID_WIDTH)-1:0] flush_mask_i,
 
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id2_o,
@@ -127,8 +128,10 @@ module hdu (
     output wire rs2_dep_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] rs2_dep_id_o,
     output wire rs2_dep_has_older_o,
+    output wire lane1_rs1_dep_valid_o,
     output wire lane1_rs1_dep_blocked_o,
     output wire [`COMMIT_ID_WIDTH-1:0] lane1_rs1_dep_id_o,
+    output wire lane1_rs2_dep_valid_o,
     output wire lane1_rs2_dep_blocked_o,
     output wire [`COMMIT_ID_WIDTH-1:0] lane1_rs2_dep_id_o,
     output wire lane1_raw_hazard_o,
@@ -168,6 +171,12 @@ module hdu (
     generate
         for (slot_i = 0; slot_i < FIFO_DEPTH; slot_i = slot_i + 1) begin : free_slot_gen
             assign slot_free[slot_i] = !fifo_valid[slot_i] ||
+                                       flush_mask_i[slot_i] ||
+                                       (flush_id_valid_i && (flush_id_i == slot_i)) ||
+                                       (flush_id2_valid_i && (flush_id2_i == slot_i)) ||
+                                       (flush_id3_valid_i && (flush_id3_i == slot_i)) ||
+                                       (flush_id4_valid_i && (flush_id4_i == slot_i)) ||
+                                       (flush_id5_valid_i && (flush_id5_i == slot_i)) ||
                                        (commit_valid_i && (commit_id_i == slot_i)) ||
                                        (commit2_valid_i && (commit2_id_i == slot_i));
         end
@@ -343,6 +352,8 @@ module hdu (
     assign rs2_dep_valid_o = rs2_raw_base;
     assign rs1_dep_id_o    = rs1_latest_id;
     assign rs2_dep_id_o    = rs2_latest_id;
+    assign lane1_rs1_dep_valid_o = lane1_rs1_raw_base;
+    assign lane1_rs2_dep_valid_o = lane1_rs2_raw_base;
     assign lane1_rs1_dep_id_o = lane1_rs1_latest_id;
     assign lane1_rs2_dep_id_o = lane1_rs2_latest_id;
 
@@ -534,6 +545,14 @@ module hdu (
             fifo_lsu_bank_valid <= {FIFO_DEPTH{1'b0}};
             fifo_mul_bank_valid <= {FIFO_DEPTH{1'b0}};
             alu_alloc_bank <= 1'b0;
+        end else if (flush_pop_i) begin
+            fifo_valid <= {FIFO_DEPTH{1'b0}};
+            fifo_latest <= {FIFO_DEPTH{1'b0}};
+            prev_fifo_push_valid <= 1'b0;
+            prev_fifo_push2_valid <= 1'b0;
+            fifo_alu_bank_valid <= {FIFO_DEPTH{1'b0}};
+            fifo_lsu_bank_valid <= {FIFO_DEPTH{1'b0}};
+            fifo_mul_bank_valid <= {FIFO_DEPTH{1'b0}};
         end else begin
             if (commit_valid_i) begin
                 fifo_valid[commit_id_i] <= 1'b0;
@@ -642,6 +661,23 @@ module hdu (
                 end
                 if (prev_fifo_push2_valid && (prev_fifo_push2_id == flush_id5_i)) begin
                     prev_fifo_push2_valid <= 1'b0;
+                end
+            end
+            for (bank_i = 0; bank_i < FIFO_DEPTH; bank_i = bank_i + 1) begin
+                if (flush_mask_i[bank_i]) begin
+                    fifo_valid[bank_i] <= 1'b0;
+                    fifo_latest[bank_i] <= 1'b0;
+                    fifo_alu_bank_valid[bank_i] <= 1'b0;
+                    fifo_lsu_bank_valid[bank_i] <= 1'b0;
+                    fifo_mul_bank_valid[bank_i] <= 1'b0;
+                    if (prev_fifo_push_valid &&
+                        (prev_fifo_push_id == bank_i[`COMMIT_ID_WIDTH-1:0])) begin
+                        prev_fifo_push_valid <= 1'b0;
+                    end
+                    if (prev_fifo_push2_valid &&
+                        (prev_fifo_push2_id == bank_i[`COMMIT_ID_WIDTH-1:0])) begin
+                        prev_fifo_push2_valid <= 1'b0;
+                    end
                 end
             end
 
@@ -779,7 +815,7 @@ module hdu (
         end
     end
 
-    wire scoreboard_busy = |fifo_valid;
+    wire scoreboard_busy = (|fifo_latest) || ordered_busy;
     wire ordered_busy = |ordered_busy_vec;
 
     assign long_inst_atom_lock_o = scoreboard_busy;

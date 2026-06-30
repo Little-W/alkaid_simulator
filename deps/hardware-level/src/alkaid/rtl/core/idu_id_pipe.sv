@@ -42,6 +42,10 @@ module idu_id_pipe (
     input wire is_pred_branch_i,  // 添加预测分支指令标志输入
     input wire is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
+    input wire [`ALKAID_BPU_GHR_BITS-1:0] pred_history_i,
+    input wire [`ALKAID_BPU_CTR_BITS-1:0] pred_counter_i,
+    input wire [`ALKAID_RAS_IDX_BITS-1:0] ras_sp_i,
+    input wire [`ALKAID_RAS_COUNT_BITS-1:0] ras_count_i,
     input wire inst_valid_i,  // 指令有效输入
     input wire illegal_inst_i,  // 非法指令输入
     input wire [`INST_DATA_WIDTH-1:0] inst_i,  // 指令内容输入
@@ -63,6 +67,10 @@ module idu_id_pipe (
     output wire                          is_pred_branch_o,  // 添加预测分支指令标志输出
     output wire                          is_pred_jalr_o,
     output wire [  `INST_ADDR_WIDTH-1:0] pred_target_o,
+    output wire [`ALKAID_BPU_GHR_BITS-1:0] pred_history_o,
+    output wire [`ALKAID_BPU_CTR_BITS-1:0] pred_counter_o,
+    output wire [`ALKAID_RAS_IDX_BITS-1:0] ras_sp_o,
+    output wire [`ALKAID_RAS_COUNT_BITS-1:0] ras_count_o,
     output wire                          inst_valid_o,      // 指令有效输出
     output wire                          illegal_inst_o,    // 非法指令输出
     output wire [  `INST_DATA_WIDTH-1:0] inst_o,            // 指令内容输出
@@ -215,6 +223,46 @@ module idu_id_pipe (
         pred_target
     );
     assign pred_target_o = pred_target;
+
+    wire [`ALKAID_BPU_GHR_BITS-1:0] pred_history_dnxt = pred_history_i;
+    wire [`ALKAID_BPU_GHR_BITS-1:0] pred_history;
+    gnrl_dffl #(`ALKAID_BPU_GHR_BITS) pred_history_ff (
+        clk,
+        reg_update_en,
+        pred_history_dnxt,
+        pred_history
+    );
+    assign pred_history_o = pred_history;
+
+    wire [`ALKAID_BPU_CTR_BITS-1:0] pred_counter_dnxt = pred_counter_i;
+    wire [`ALKAID_BPU_CTR_BITS-1:0] pred_counter;
+    gnrl_dffl #(`ALKAID_BPU_CTR_BITS) pred_counter_ff (
+        clk,
+        reg_update_en,
+        pred_counter_dnxt,
+        pred_counter
+    );
+    assign pred_counter_o = pred_counter;
+
+    wire [`ALKAID_RAS_IDX_BITS-1:0] ras_sp_dnxt = ras_sp_i;
+    wire [`ALKAID_RAS_IDX_BITS-1:0] ras_sp;
+    gnrl_dffl #(`ALKAID_RAS_IDX_BITS) ras_sp_ff (
+        clk,
+        reg_update_en,
+        ras_sp_dnxt,
+        ras_sp
+    );
+    assign ras_sp_o = ras_sp;
+
+    wire [`ALKAID_RAS_COUNT_BITS-1:0] ras_count_dnxt = ras_count_i;
+    wire [`ALKAID_RAS_COUNT_BITS-1:0] ras_count;
+    gnrl_dffl #(`ALKAID_RAS_COUNT_BITS) ras_count_ff (
+        clk,
+        reg_update_en,
+        ras_count_dnxt,
+        ras_count
+    );
+    assign ras_count_o = ras_count;
 
     // 指令有效信号传递
     wire inst_valid_dnxt = flush_en ? 1'b0 : inst_valid_i;

@@ -428,6 +428,11 @@
 `define BPKIND_JAL      3'd1
 `define BPKIND_INDIRECT 3'd2
 `define BPKIND_INVALID  3'd7
+`define ALKAID_BPU_CTR_BITS 2
+`define ALKAID_BPU_GHR_BITS 12
+`define ALKAID_RAS_DEPTH 16
+`define ALKAID_RAS_IDX_BITS 4
+`define ALKAID_RAS_COUNT_BITS 5
 
 // CPU字长和指令集扩展定义
 // CPU字长定义

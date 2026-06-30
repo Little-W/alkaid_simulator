@@ -49,6 +49,8 @@ module dispatch_pipe (
     input wire                       is_pred_branch_i,  // 预测分支信号输入
     input wire                       is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
+    input wire [`ALKAID_BPU_GHR_BITS-1:0] pred_history_i,
+    input wire [`ALKAID_BPU_CTR_BITS-1:0] pred_counter_i,
     // 非法指令信号输入
     input wire                       illegal_inst_i,
 
@@ -225,6 +227,8 @@ module dispatch_pipe (
     output wire is_pred_branch_o,  // 预测分支信号输出
     output wire is_pred_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
+    output wire [`ALKAID_BPU_GHR_BITS-1:0] pred_history_o,
+    output wire [`ALKAID_BPU_CTR_BITS-1:0] pred_counter_o,
     // 非法指令信号输出
     output wire illegal_inst_o
 );
@@ -255,6 +259,8 @@ module dispatch_pipe (
         logic                        is_pred_branch;
         logic                        is_pred_jalr;
         logic [`INST_ADDR_WIDTH-1:0] pred_target;
+        logic [`ALKAID_BPU_GHR_BITS-1:0] pred_history;
+        logic [`ALKAID_BPU_CTR_BITS-1:0] pred_counter;
         logic [`INST_DATA_WIDTH-1:0] inst;
         logic [`BUS_ADDR_WIDTH-1:0]  csr_addr;
         logic [`ALU_OP_WIDTH-1:0]    alu_op_info;
@@ -312,6 +318,8 @@ module dispatch_pipe (
         payload_d.is_pred_branch = is_pred_branch_i;
         payload_d.is_pred_jalr = is_pred_jalr_i;
         payload_d.pred_target = pred_target_i;
+        payload_d.pred_history = pred_history_i;
+        payload_d.pred_counter = pred_counter_i;
         payload_d.inst = inst_i;
         payload_d.csr_addr =
             {{(`BUS_ADDR_WIDTH-`CSR_ADDR_WIDTH){1'b0}}, inst_i[31:20]};
@@ -409,6 +417,8 @@ module dispatch_pipe (
     assign is_pred_branch_o = payload_q.is_pred_branch;
     assign is_pred_jalr_o = payload_q.is_pred_jalr;
     assign pred_target_o = payload_q.pred_target;
+    assign pred_history_o = payload_q.pred_history;
+    assign pred_counter_o = payload_q.pred_counter;
     assign inst_o = payload_q.inst;
     assign alu_op_info_o = payload_q.alu_op_info;
 

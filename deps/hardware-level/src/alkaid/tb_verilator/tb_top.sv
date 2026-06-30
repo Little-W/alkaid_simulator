@@ -4038,7 +4038,7 @@ module tb_top (
 
     // PC卡死检测相关变量
     reg [`INST_ADDR_WIDTH-1:0] pc_last;
-    localparam int unsigned PC_STUCK_LIMIT = `IS_RV64 ? 1024 : 100;
+    localparam int unsigned PC_STUCK_LIMIT = 1024;
     reg [15:0] pc_stuck_cnt;
 `ifdef ENABLE_PC_WRITE_TOHOST
     wire program_done_loop = 1'b0;

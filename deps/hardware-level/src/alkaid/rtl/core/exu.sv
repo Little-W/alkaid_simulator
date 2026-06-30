@@ -40,6 +40,7 @@ module exu (
     input wire                        int_assert_i,
     input wire                        int_jump_i,
     input wire [`INST_ADDR_WIDTH-1:0] int_addr_i,
+    input wire                        mem_flush_i,
     input wire [ `REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
 
@@ -50,6 +51,8 @@ module exu (
     input wire is_pred_branch_i, // 添加预测分支指令标志输入
     input wire is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
+    input wire [`ALKAID_BPU_GHR_BITS-1:0] pred_history_i,
+    input wire [`ALKAID_BPU_CTR_BITS-1:0] pred_counter_i,
 
     // from regs
     input wire [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,
@@ -88,8 +91,10 @@ module exu (
 	    input wire [`INST_ADDR_WIDTH-1:0]  lane1_bjp_adder_result_i,
 	    input wire                         lane1_is_pred_branch_i,
 	    input wire                         lane1_is_pred_jalr_i,
-	    input wire [`INST_ADDR_WIDTH-1:0]  lane1_pred_target_i,
-	    input wire [`INST_ADDR_WIDTH-1:0]  lane1_bjp_pc_i,
+		    input wire [`INST_ADDR_WIDTH-1:0]  lane1_pred_target_i,
+		    input wire [`ALKAID_BPU_GHR_BITS-1:0] lane1_pred_history_i,
+		    input wire [`ALKAID_BPU_CTR_BITS-1:0] lane1_pred_counter_i,
+		    input wire [`INST_ADDR_WIDTH-1:0]  lane1_bjp_pc_i,
 	    input wire [ `REG_DATA_WIDTH-1:0]  lane1_bjp_imm_i,
 	    input wire                         lane1_bjp_inst_len_2_i,
 	    input wire                         lane1_req_mul_i,
@@ -134,6 +139,8 @@ module exu (
     input wire                        bjp_op_bgeu_i,
     input wire                        bjp_op_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_i,
+    input wire [$clog2(`OOO_ROB_DEPTH)-1:0] branch_rob_id_i,
+    input wire [$clog2(`OOO_ROB_DEPTH)-1:0] lane1_branch_rob_id_i,
     // dispatch to MUL
     input wire [ `REG_DATA_WIDTH-1:0] mul_op1_i,
     input wire [ `REG_DATA_WIDTH-1:0] mul_op2_i,
@@ -248,10 +255,14 @@ module exu (
     output wire [`INST_ADDR_WIDTH-1:0] fast_rollback_addr_o,
     output wire [`INST_ADDR_WIDTH-1:0] fast_rollback_next_addr_o,
     output wire                        bp_update_valid_o,
+    output wire [$clog2(`OOO_ROB_DEPTH)-1:0] bp_update_rob_id_o,
     output wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_o,
     output wire [`INST_ADDR_WIDTH-1:0] bp_update_target_o,
     output wire [`BP_KIND_WIDTH-1:0]   bp_update_kind_o,
     output wire                        bp_update_taken_o,
+    output wire                        bp_update_redirect_o,
+    output wire [`ALKAID_BPU_GHR_BITS-1:0] bp_update_history_o,
+    output wire [`ALKAID_BPU_CTR_BITS-1:0] bp_update_counter_o,
     output wire                        bp_update_static_taken_o,
     output wire                        bp_update_backward_o,
     output wire                        jalr_update_valid_o,
@@ -348,16 +359,22 @@ module exu (
     wire [`INST_ADDR_WIDTH-1:0] bru_bp_update_target;
     wire [`BP_KIND_WIDTH-1:0]   bru_bp_update_kind;
     wire                        bru_bp_update_taken;
+    wire                        bru_bp_update_redirect;
+    wire [`ALKAID_BPU_GHR_BITS-1:0] bru_bp_update_history;
     wire                        bru_bp_update_static_taken;
     wire                        bru_bp_update_backward;
     wire                        bru_jalr_update_valid;
     wire [`INST_ADDR_WIDTH-1:0] bru_jalr_update_pc;
     wire [`INST_ADDR_WIDTH-1:0] bru_jalr_update_target;
     reg                         bp_update_valid_r;
+    reg  [$clog2(`OOO_ROB_DEPTH)-1:0] bp_update_rob_id_r;
     reg  [`INST_ADDR_WIDTH-1:0] bp_update_pc_r;
     reg  [`INST_ADDR_WIDTH-1:0] bp_update_target_r;
     reg  [`BP_KIND_WIDTH-1:0]   bp_update_kind_r;
     reg                         bp_update_taken_r;
+    reg                         bp_update_redirect_r;
+    reg  [`ALKAID_BPU_GHR_BITS-1:0] bp_update_history_r;
+    reg  [`ALKAID_BPU_CTR_BITS-1:0] bp_update_counter_r;
     reg                         bp_update_static_taken_r;
     reg                         bp_update_backward_r;
     reg                         jalr_update_valid_r;
@@ -424,8 +441,14 @@ module exu (
 	        bru_use_lane1 ? lane1_is_pred_jalr_i : is_pred_jalr_i;
 	    wire [`INST_ADDR_WIDTH-1:0] bru_pred_target =
 	        bru_use_lane1 ? lane1_pred_target_i : pred_target_i;
-	    wire [`INST_ADDR_WIDTH-1:0] bru_pc =
+		    wire [`ALKAID_BPU_GHR_BITS-1:0] bru_pred_history =
+		        bru_use_lane1 ? lane1_pred_history_i : pred_history_i;
+		    wire [`ALKAID_BPU_CTR_BITS-1:0] bru_pred_counter =
+		        bru_use_lane1 ? lane1_pred_counter_i : pred_counter_i;
+		    wire [`INST_ADDR_WIDTH-1:0] bru_pc =
 	        bru_use_lane1 ? lane1_bjp_pc_i : inst_addr_i;
+	    wire [$clog2(`OOO_ROB_DEPTH)-1:0] bru_rob_id =
+	        bru_use_lane1 ? lane1_branch_rob_id_i : branch_rob_id_i;
 	    wire [`REG_DATA_WIDTH-1:0] bru_imm =
 	        bru_use_lane1 ? lane1_bjp_imm_i : dec_imm_i;
 	    wire bru_inst_len_2 =
@@ -445,6 +468,20 @@ module exu (
     assign alu1_reg_we_o = alu1_reg_we_raw && !primary_branch_redirect_kill_alu1;
     assign alu1_reg_waddr_o = alu1_reg_waddr_raw;
     assign alu1_commit_id_o = alu1_commit_id_raw;
+
+`ifndef SYNTHESIS
+    always_ff @(posedge clk) begin
+        if ($test$plusargs("dual_dbg") &&
+            (lane1_req_alu_i || alu1_reg_we_raw || alu1_reg_we_o ||
+             primary_branch_redirect_kill_alu1)) begin
+            $display("EXU_ALU1 t=%0t req=%0b raw_we=%0b we=%0b kill=%0b cid=%0d rd=%0d op1=0x%08h op2=0x%08h data=0x%08h",
+                     $time, lane1_req_alu_i, alu1_reg_we_raw,
+                     alu1_reg_we_o, primary_branch_redirect_kill_alu1,
+                     alu1_commit_id_raw, alu1_reg_waddr_raw,
+                     lane1_alu_op1_i, lane1_alu_op2_i, alu1_reg_wdata_raw);
+        end
+    end
+`endif
 
     exu_bypass_bank u_bypass_bank (
         .clk                (clk),
@@ -567,6 +604,7 @@ module exu (
         .mem_wmask_i                 (effective_mem_wmask),
         .commit_id_i                 (mem_commit_id),
         .int_assert_i                (int_assert_i),
+        .flush_i                     (mem_flush_i),
         .mem_stall_o                 (mem_stall_o),
         .mem_busy_o                  (mem_store_busy_o),
         .reg_wdata_o                 (lsu_reg_wdata),
@@ -667,6 +705,7 @@ module exu (
 	        .is_pred_branch_i     (bru_is_pred_branch),
 	        .is_pred_jalr_i       (bru_is_pred_jalr),
 	        .pred_target_i        (bru_pred_target),
+	        .pred_history_i       (bru_pred_history),
 	        // 信号
 	        .bjp_adder_result_i   (bru_bjp_adder_result),
 	        .inst_len_2_i         (bru_inst_len_2),
@@ -691,6 +730,8 @@ module exu (
         .bp_update_target_o   (bru_bp_update_target),
         .bp_update_kind_o     (bru_bp_update_kind),
         .bp_update_taken_o    (bru_bp_update_taken),
+        .bp_update_redirect_o (bru_bp_update_redirect),
+        .bp_update_history_o  (bru_bp_update_history),
         .bp_update_static_taken_o(bru_bp_update_static_taken),
         .bp_update_backward_o (bru_bp_update_backward),
         .jalr_update_valid_o  (bru_jalr_update_valid),
@@ -822,21 +863,29 @@ module exu (
     end
 
     always @(posedge clk) begin
+        bp_update_rob_id_r <= bru_rob_id;
         bp_update_pc_r    <= bru_bp_update_pc;
         bp_update_target_r <= bru_bp_update_target;
         bp_update_kind_r   <= bru_bp_update_kind;
         bp_update_taken_r <= bru_bp_update_taken;
-        bp_update_static_taken_r <= bru_bp_update_static_taken;
+	        bp_update_redirect_r <= bru_bp_update_redirect;
+	        bp_update_history_r <= bru_bp_update_history;
+	        bp_update_counter_r <= bru_pred_counter;
+	        bp_update_static_taken_r <= bru_bp_update_static_taken;
         bp_update_backward_r <= bru_bp_update_backward;
         jalr_update_pc_r <= bru_jalr_update_pc;
         jalr_update_target_r <= bru_jalr_update_target;
     end
 
     assign bp_update_valid_o  = bp_update_valid_r;
+    assign bp_update_rob_id_o = bp_update_rob_id_r;
     assign bp_update_pc_o     = bp_update_pc_r;
     assign bp_update_target_o = bp_update_target_r;
     assign bp_update_kind_o   = bp_update_kind_r;
     assign bp_update_taken_o  = bp_update_taken_r;
+    assign bp_update_redirect_o = bp_update_redirect_r;
+    assign bp_update_history_o = bp_update_history_r;
+    assign bp_update_counter_o = bp_update_counter_r;
     assign bp_update_static_taken_o = bp_update_static_taken_r;
     assign bp_update_backward_o = bp_update_backward_r;
     assign jalr_update_valid_o = jalr_update_valid_r;

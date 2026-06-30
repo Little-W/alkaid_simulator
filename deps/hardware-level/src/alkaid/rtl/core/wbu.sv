@@ -46,6 +46,7 @@ module wbu (
     input wire [`COMMIT_ID_WIDTH-1:0] flush_id4_i,
     input wire                        flush_id5_valid_i,
     input wire [`COMMIT_ID_WIDTH-1:0] flush_id5_i,
+    input wire [(1 << `COMMIT_ID_WIDTH)-1:0] flush_mask_i,
 
     // 来自EXU的ALU数据
     input  wire [ `REG_DATA_WIDTH-1:0] alu_reg_wdata_i,
@@ -410,8 +411,57 @@ module wbu (
         end
     end
 
-    assign commit_valid_r = commit_valid_sel;
-    assign commit2_valid_r = commit2_valid_sel;
+    wire commit_flush_hit =
+        flush_mask_i[commit_id_r] ||
+        (flush_id_valid_i && (commit_id_r == flush_id_i)) ||
+        (flush_id2_valid_i && (commit_id_r == flush_id2_i)) ||
+        (flush_id3_valid_i && (commit_id_r == flush_id3_i)) ||
+        (flush_id4_valid_i && (commit_id_r == flush_id4_i)) ||
+        (flush_id5_valid_i && (commit_id_r == flush_id5_i));
+    wire commit2_flush_hit =
+        flush_mask_i[commit2_id_r] ||
+        (flush_id_valid_i && (commit2_id_r == flush_id_i)) ||
+        (flush_id2_valid_i && (commit2_id_r == flush_id2_i)) ||
+        (flush_id3_valid_i && (commit2_id_r == flush_id3_i)) ||
+        (flush_id4_valid_i && (commit2_id_r == flush_id4_i)) ||
+        (flush_id5_valid_i && (commit2_id_r == flush_id5_i));
+
+    assign commit_valid_r = commit_valid_sel && !commit_flush_hit;
+    assign commit2_valid_r = commit2_valid_sel && !commit2_flush_hit;
+
+`ifndef SYNTHESIS
+    always_ff @(posedge clk) begin
+        if ($test$plusargs("dual_dbg") &&
+            (lsu_active || div_active ||
+             (commit_valid_sel &&
+              ((commit_id_r == lsu_commit_id_i) ||
+               (commit_id_r == div_commit_id_i))) ||
+             (commit2_valid_sel &&
+              ((commit2_id_r == lsu_commit_id_i) ||
+               (commit2_id_r == div_commit_id_i))))) begin
+            $display("WBU_LD_DIV t=%0t lsu=%0b lcid=%0d lrd=%0d ldata=0x%08h div=%0b dcid=%0d drd=%0d ddata=0x%08h sel0_l/d=%0b/%0b sel1_l/d=%0b/%0b c0=%0b/%0d fl0=%0b c1=%0b/%0d fl1=%0b latest_l=%0b latest_d=%0b",
+                     $time, lsu_active, lsu_commit_id_i, lsu_reg_waddr_i,
+                     lsu_reg_wdata_i, div_active, div_commit_id_i,
+                     div_reg_waddr_i, div_reg_wdata_i, lsu_sel0, div_sel0,
+                     1'b0, div_sel1, commit_valid_sel, commit_id_r,
+                     commit_flush_hit, commit2_valid_sel, commit2_id_r,
+                     commit2_flush_hit, wb_slot_latest[lsu_commit_id_i],
+                     wb_slot_latest[div_commit_id_i]);
+        end
+        if ($test$plusargs("dual_dbg") &&
+            (alu1_active || alu1_fifo_push || alu1_fifo_en ||
+             (commit_valid_sel && (commit_id_r == alu1_commit_id_i)) ||
+             (commit2_valid_sel && (commit2_id_r == alu1_commit_id_i)))) begin
+            $display("WBU_ALU1 t=%0t active=%0b cid_in=%0d rd_in=%0d data_in=0x%08h en=%0b fifo_push=%0b fifo_en=%0b sel0=%0b sel1=%0b c0=%0b/%0d fl0=%0b c1=%0b/%0d fl1=%0b latest=%0b",
+                     $time, alu1_active, alu1_commit_id_i, alu1_reg_waddr_i,
+                     alu1_reg_wdata_i, alu1_en, alu1_fifo_push, alu1_fifo_en,
+                     alu1_sel0 || alu1_fifo_sel0, alu1_sel1 || alu1_fifo_sel1,
+                     commit_valid_sel, commit_id_r, commit_flush_hit,
+                     commit2_valid_sel, commit2_id_r, commit2_flush_hit,
+                     wb_slot_latest[alu1_commit_id_i]);
+        end
+    end
+`endif
 
     integer wb_slot_i;
     always_ff @(posedge clk or negedge rst_n) begin
@@ -446,6 +496,13 @@ module wbu (
             if (flush_id5_valid_i) begin
                 wb_slot_valid[flush_id5_i] <= 1'b0;
                 wb_slot_latest[flush_id5_i] <= 1'b0;
+            end
+            for (wb_slot_i = 0; wb_slot_i < WB_SLOT_COUNT;
+                 wb_slot_i = wb_slot_i + 1) begin
+                if (flush_mask_i[wb_slot_i]) begin
+                    wb_slot_valid[wb_slot_i] <= 1'b0;
+                    wb_slot_latest[wb_slot_i] <= 1'b0;
+                end
             end
 
             if (alloc_valid_i && (alloc_waddr_i != `ZeroReg)) begin
@@ -506,9 +563,9 @@ module wbu (
             commit2_valid_ff <= 1'b0;
             csr_we_ff       <= 1'b0;
         end else begin
-            reg_we_ff       <= reg_we_r;
+            reg_we_ff       <= reg_we_r && !commit_flush_hit;
             commit_valid_ff <= commit_valid_r;
-            reg2_we_ff       <= reg2_we_r;
+            reg2_we_ff       <= reg2_we_r && !commit2_flush_hit;
             commit2_valid_ff <= commit2_valid_r;
             csr_we_ff       <= csr_reg_active ? (csr_en && csr_we_i) : csr_we_i;
         end

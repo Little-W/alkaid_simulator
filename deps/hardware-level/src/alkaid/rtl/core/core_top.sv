@@ -105,11 +105,19 @@ module core_top (
 	    wire if_inst1_valid_o;
 	    wire if_inst1_is_pred_branch_o;
 	    wire if_inst1_is_pred_jalr_o;
-	    wire [`INST_ADDR_WIDTH-1:0] if_inst1_pred_target_o;
-	    wire [`INST_DATA_WIDTH-1:0] if_int_flag_o;
+		    wire [`INST_ADDR_WIDTH-1:0] if_inst1_pred_target_o;
+		    wire [`ALKAID_BPU_GHR_BITS-1:0] if_inst1_pred_history_o;
+		    wire [`ALKAID_BPU_CTR_BITS-1:0] if_inst1_pred_counter_o;
+		    wire [`ALKAID_RAS_IDX_BITS-1:0] if_inst1_ras_sp_o;
+	    wire [`ALKAID_RAS_COUNT_BITS-1:0] if_inst1_ras_count_o;
+		    wire [`INST_DATA_WIDTH-1:0] if_int_flag_o;
     wire if_is_pred_branch_o;  // 添加预测分支信号线
     wire if_is_pred_jalr_o;
     wire [`INST_ADDR_WIDTH-1:0] if_pred_target_o;
+    wire [`ALKAID_BPU_GHR_BITS-1:0] if_pred_history_o;
+    wire [`ALKAID_BPU_CTR_BITS-1:0] if_pred_counter_o;
+    wire [`ALKAID_RAS_IDX_BITS-1:0] if_ras_sp_o;
+    wire [`ALKAID_RAS_COUNT_BITS-1:0] if_ras_count_o;
 
     // id模块输出信号
     wire [`INST_ADDR_WIDTH-1:0] idu_inst_addr_o;
@@ -125,6 +133,10 @@ module core_top (
     wire idu_is_pred_branch_o;  // 添加预测分支指令标志输出
     wire idu_is_pred_jalr_o;
     wire [`INST_ADDR_WIDTH-1:0] idu_pred_target_o;
+    wire [`ALKAID_BPU_GHR_BITS-1:0] idu_pred_history_o;
+    wire [`ALKAID_BPU_CTR_BITS-1:0] idu_pred_counter_o;
+    wire [`ALKAID_RAS_IDX_BITS-1:0] idu_ras_sp_o;
+    wire [`ALKAID_RAS_COUNT_BITS-1:0] idu_ras_count_o;
     // rs1/rs2读使能信号
     wire idu_rs1_re_o;
     wire idu_rs2_re_o;
@@ -142,6 +154,10 @@ module core_top (
     wire idu_lane1_is_pred_branch_o;
     wire idu_lane1_is_pred_jalr_o;
     wire [`INST_ADDR_WIDTH-1:0] idu_lane1_pred_target_o;
+    wire [`ALKAID_BPU_GHR_BITS-1:0] idu_lane1_pred_history_o;
+    wire [`ALKAID_BPU_CTR_BITS-1:0] idu_lane1_pred_counter_o;
+    wire [`ALKAID_RAS_IDX_BITS-1:0] idu_lane1_ras_sp_o;
+    wire [`ALKAID_RAS_COUNT_BITS-1:0] idu_lane1_ras_count_o;
     wire idu_lane1_inst_valid_o;
     wire idu_lane1_illegal_inst_o;
     wire [`INST_DATA_WIDTH-1:0] idu_lane1_inst_o;
@@ -156,10 +172,14 @@ module core_top (
     wire [`INST_ADDR_WIDTH-1:0] exu_fast_rollback_addr_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_fast_rollback_next_addr_o;
     wire exu_bp_update_valid_o;
+    wire [$clog2(`OOO_ROB_DEPTH)-1:0] exu_bp_update_rob_id_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_bp_update_pc_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_bp_update_target_o;
     wire [`BP_KIND_WIDTH-1:0] exu_bp_update_kind_o;
     wire exu_bp_update_taken_o;
+    wire exu_bp_update_redirect_o;
+    wire [`ALKAID_BPU_GHR_BITS-1:0] exu_bp_update_history_o;
+    wire [`ALKAID_BPU_CTR_BITS-1:0] exu_bp_update_counter_o;
     wire exu_bp_update_static_taken_o;
     wire exu_bp_update_backward_o;
     wire exu_jalr_update_valid_o;
@@ -300,6 +320,35 @@ module core_top (
 	    wire [`REG_DATA_WIDTH-1:0] dispatch_lane1_alu_op1;
 	    wire [`REG_DATA_WIDTH-1:0] dispatch_lane1_alu_op2;
 	    wire [`ALU_OP_WIDTH-1:0] dispatch_lane1_alu_op_info;
+    localparam int OOO_DP_ROB_IDX_WIDTH = $clog2(`OOO_ROB_DEPTH);
+    wire [OOO_DP_ROB_IDX_WIDTH-1:0] dispatch_branch_rob_id;
+    wire [OOO_DP_ROB_IDX_WIDTH-1:0] dispatch_lane1_branch_rob_id;
+    wire dispatch_branch_recover_valid;
+    wire [OOO_DP_ROB_IDX_WIDTH-1:0] dispatch_branch_recover_rob_id;
+    wire dispatch_branch_recover_ras_valid;
+    wire [`ALKAID_RAS_IDX_BITS-1:0] dispatch_branch_recover_ras_sp;
+    wire [`ALKAID_RAS_COUNT_BITS-1:0] dispatch_branch_recover_ras_count;
+    wire dispatch_branch_commit0_valid;
+    wire [OOO_DP_ROB_IDX_WIDTH-1:0] dispatch_branch_commit0_rob_id;
+    wire dispatch_branch_commit1_valid;
+    wire [OOO_DP_ROB_IDX_WIDTH-1:0] dispatch_branch_commit1_rob_id;
+    wire bc_learn_valid;
+    wire [`INST_ADDR_WIDTH-1:0] bc_learn_pc;
+    wire [`INST_ADDR_WIDTH-1:0] bc_learn_target;
+    wire [`ALKAID_BPU_GHR_BITS-1:0] bc_learn_history;
+    wire [`ALKAID_BPU_CTR_BITS-1:0] bc_learn_counter;
+    wire [`BP_KIND_WIDTH-1:0] bc_learn_kind;
+    wire bc_learn_taken;
+    wire bc_learn_redirect;
+    wire bc_learn_static_taken;
+    wire bc_learn_backward;
+    wire [(1 << `COMMIT_ID_WIDTH)-1:0] dispatch_wb_flush_mask;
+    wire dispatch_dp_commit0_reg_we;
+    wire [`REG_ADDR_WIDTH-1:0] dispatch_dp_commit0_reg_waddr;
+    wire [`REG_DATA_WIDTH-1:0] dispatch_dp_commit0_reg_wdata;
+    wire dispatch_dp_commit1_reg_we;
+    wire [`REG_ADDR_WIDTH-1:0] dispatch_dp_commit1_reg_waddr;
+    wire [`REG_DATA_WIDTH-1:0] dispatch_dp_commit1_reg_wdata;
 	    wire dispatch_lane1_req_bjp;
 	    wire dispatch_lane1_bjp_op_jal;
 	    wire dispatch_lane1_bjp_op_beq;
@@ -312,8 +361,10 @@ module core_top (
 	    wire [`INST_ADDR_WIDTH-1:0] dispatch_lane1_bjp_adder_result;
 	    wire dispatch_lane1_is_pred_branch;
 	    wire dispatch_lane1_is_pred_jalr;
-	    wire [`INST_ADDR_WIDTH-1:0] dispatch_lane1_pred_target;
-	    wire [`INST_ADDR_WIDTH-1:0] dispatch_lane1_bjp_pc;
+		    wire [`INST_ADDR_WIDTH-1:0] dispatch_lane1_pred_target;
+		    wire [`ALKAID_BPU_GHR_BITS-1:0] dispatch_lane1_pred_history;
+		    wire [`ALKAID_BPU_CTR_BITS-1:0] dispatch_lane1_pred_counter;
+		    wire [`INST_ADDR_WIDTH-1:0] dispatch_lane1_bjp_pc;
 	    wire [`REG_DATA_WIDTH-1:0] dispatch_lane1_bjp_imm;
 	    wire dispatch_lane1_bjp_inst_len_2;
 	    wire dispatch_lane1_req_mul;
@@ -442,6 +493,8 @@ module core_top (
     wire dis_is_pred_branch_o;
     wire dis_is_pred_jalr_o;
     wire [`INST_ADDR_WIDTH-1:0] dis_pred_target_o;
+    wire [`ALKAID_BPU_GHR_BITS-1:0] dis_pred_history_o;
+    wire [`ALKAID_BPU_CTR_BITS-1:0] dis_pred_counter_o;
     wire inst_valid = (ctrl_stall_flag_o == 0);
     // ALU bypass release matches the EXU bank write enable. The bank is updated
     // even while WBU applies backpressure because the stalled pipe holds this result.
@@ -453,6 +506,45 @@ module core_top (
     // wire is_mem_long_inst = ((idu_dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_MEM) && idu_dec_info_bus_o[`DECINFO_MEM_OP_LOAD]);
     // wire is_long_inst = is_muldiv_long_inst | is_mem_long_inst;
     wire jump_addr_valid = (dispatch_req_bjp && dispatch_bjp_op_jal) || exu_jump_flag_o;
+    assign dispatch_branch_recover_valid =
+        exu_jump_flag_o && !clint_int_jump_i &&
+        (dispatch_req_bjp || dispatch_lane1_req_bjp);
+    assign dispatch_branch_recover_rob_id =
+        (dispatch_lane1_req_bjp && !dispatch_req_bjp) ?
+        dispatch_lane1_branch_rob_id : dispatch_branch_rob_id;
+
+    branch_context #(
+        .ROB_DEPTH(`OOO_ROB_DEPTH),
+        .ROB_IDX_WIDTH($clog2(`OOO_ROB_DEPTH))
+    ) u_branch_context (
+        .clk(clk),
+        .rst_n(rst_n),
+        .final_valid_i(exu_bp_update_valid_o),
+        .final_rob_id_i(exu_bp_update_rob_id_o),
+        .final_pc_i(exu_bp_update_pc_o),
+        .final_target_i(exu_bp_update_target_o),
+        .final_history_i(exu_bp_update_history_o),
+        .final_counter_i(exu_bp_update_counter_o),
+        .final_kind_i(exu_bp_update_kind_o),
+        .final_taken_i(exu_bp_update_taken_o),
+        .final_redirect_i(exu_bp_update_redirect_o),
+        .final_static_taken_i(exu_bp_update_static_taken_o),
+        .final_backward_i(exu_bp_update_backward_o),
+        .commit0_branch_valid_i(dispatch_branch_commit0_valid),
+        .commit0_rob_id_i(dispatch_branch_commit0_rob_id),
+        .commit1_branch_valid_i(dispatch_branch_commit1_valid),
+        .commit1_rob_id_i(dispatch_branch_commit1_rob_id),
+        .learn_valid_o(bc_learn_valid),
+        .learn_pc_o(bc_learn_pc),
+        .learn_target_o(bc_learn_target),
+        .learn_history_o(bc_learn_history),
+        .learn_counter_o(bc_learn_counter),
+        .learn_kind_o(bc_learn_kind),
+        .learn_taken_o(bc_learn_taken),
+        .learn_redirect_o(bc_learn_redirect),
+        .learn_static_taken_o(bc_learn_static_taken),
+        .learn_backward_o(bc_learn_backward)
+    );
 
     // IFU模块例化
     ifu u_ifu (
@@ -469,9 +561,23 @@ module core_top (
         .bp_update_target_i(exu_bp_update_target_o),
         .bp_update_kind_i (exu_bp_update_kind_o),
         .bp_update_taken_i(exu_bp_update_taken_o),
-        .bp_update_static_taken_i(exu_bp_update_static_taken_o),
-        .bp_update_backward_i(exu_bp_update_backward_o),
-        .jalr_update_valid_i(exu_jalr_update_valid_o),
+        .bp_update_redirect_i(exu_bp_update_redirect_o),
+	        .bp_update_history_i(exu_bp_update_history_o),
+	        .bp_update_static_taken_i(exu_bp_update_static_taken_o),
+	        .bp_update_backward_i(exu_bp_update_backward_o),
+	        .bp_learn_valid_i(bc_learn_valid),
+	        .bp_learn_pc_i(bc_learn_pc),
+	        .bp_learn_target_i(bc_learn_target),
+		        .bp_learn_kind_i(bc_learn_kind),
+		        .bp_learn_taken_i(bc_learn_taken),
+		        .bp_learn_history_i(bc_learn_history),
+		        .bp_learn_counter_i(bc_learn_counter),
+		        .bp_learn_static_taken_i(bc_learn_static_taken),
+	        .bp_learn_backward_i(bc_learn_backward),
+	        .ras_restore_valid_i(dispatch_branch_recover_ras_valid),
+	        .ras_restore_sp_i(dispatch_branch_recover_ras_sp),
+	        .ras_restore_count_i(dispatch_branch_recover_ras_count),
+	        .jalr_update_valid_i(exu_jalr_update_valid_o),
         .jalr_update_pc_i   (exu_jalr_update_pc_o),
         .jalr_update_target_i(exu_jalr_update_target_o),
         .inst_o           (if_inst_o),
@@ -482,11 +588,19 @@ module core_top (
 	        .inst1_valid_o    (if_inst1_valid_o),
 	        .inst1_is_pred_branch_o(if_inst1_is_pred_branch_o),
 	        .inst1_is_pred_jalr_o  (if_inst1_is_pred_jalr_o),
-	        .inst1_pred_target_o   (if_inst1_pred_target_o),
-	        .read_resp_error_o(ifu_read_resp_error_o),
+			        .inst1_pred_target_o   (if_inst1_pred_target_o),
+			        .inst1_pred_history_o  (if_inst1_pred_history_o),
+			        .inst1_pred_counter_o  (if_inst1_pred_counter_o),
+			        .inst1_ras_sp_o        (if_inst1_ras_sp_o),
+		        .inst1_ras_count_o     (if_inst1_ras_count_o),
+		        .read_resp_error_o(ifu_read_resp_error_o),
         .is_pred_branch_o (if_is_pred_branch_o),    // 连接预测分支信号输出
-        .is_pred_jalr_o   (if_is_pred_jalr_o),
-        .pred_target_o    (if_pred_target_o),
+	        .is_pred_jalr_o   (if_is_pred_jalr_o),
+	        .pred_target_o    (if_pred_target_o),
+	        .pred_history_o   (if_pred_history_o),
+	        .pred_counter_o   (if_pred_counter_o),
+	        .ras_sp_o         (if_ras_sp_o),
+        .ras_count_o      (if_ras_count_o),
         .inst_valid_o     (if_inst_valid_o),        // 添加指令有效信号输出
 
         // AXI-Lite接口
@@ -520,12 +634,12 @@ module core_top (
     gpr u_gpr (
         .clk     (clk),
         .rst_n   (rst_n),
-        .we_i    (wbu_reg_we_o),
-        .waddr_i (wbu_reg_waddr_o),
-        .wdata_i (wbu_reg_wdata_o),
-        .we2_i   (wbu_reg2_we_o),
-        .waddr2_i(wbu_reg2_waddr_o),
-        .wdata2_i(wbu_reg2_wdata_o),
+        .we_i    (dispatch_dp_commit0_reg_we),
+        .waddr_i (dispatch_dp_commit0_reg_waddr),
+        .wdata_i (dispatch_dp_commit0_reg_wdata),
+        .we2_i   (dispatch_dp_commit1_reg_we),
+        .waddr2_i(dispatch_dp_commit1_reg_waddr),
+        .wdata2_i(dispatch_dp_commit1_reg_wdata),
         .raddr1_i(idu_reg1_raddr_o),
         .rdata1_o(regs_rdata1_o),
         .raddr2_i(idu_reg2_raddr_o),
@@ -569,12 +683,20 @@ module core_top (
         .inst1_valid_i   (if_inst1_valid_o),
         .stall_flag_i    (ctrl_stall_flag_o),
 	        .is_pred_branch_i(if_is_pred_branch_o),  // 连接预测分支信号输入
-	        .is_pred_jalr_i  (if_is_pred_jalr_o),
-	        .pred_target_i   (if_pred_target_o),
-	        .inst1_is_pred_branch_i(if_inst1_is_pred_branch_o),
-	        .inst1_is_pred_jalr_i  (if_inst1_is_pred_jalr_o),
-	        .inst1_pred_target_i   (if_inst1_pred_target_o),
-	        .inst_valid_i    (if_inst_valid_o),      // 添加指令有效信号输入
+			        .is_pred_jalr_i  (if_is_pred_jalr_o),
+			        .pred_target_i   (if_pred_target_o),
+			        .pred_history_i  (if_pred_history_o),
+			        .pred_counter_i  (if_pred_counter_o),
+			        .ras_sp_i        (if_ras_sp_o),
+		        .ras_count_i     (if_ras_count_o),
+		        .inst1_is_pred_branch_i(if_inst1_is_pred_branch_o),
+			        .inst1_is_pred_jalr_i  (if_inst1_is_pred_jalr_o),
+			        .inst1_pred_target_i   (if_inst1_pred_target_o),
+			        .inst1_pred_history_i  (if_inst1_pred_history_o),
+			        .inst1_pred_counter_i  (if_inst1_pred_counter_o),
+			        .inst1_ras_sp_i         (if_inst1_ras_sp_o),
+		        .inst1_ras_count_i      (if_inst1_ras_count_o),
+		        .inst_valid_i    (if_inst_valid_o),      // 添加指令有效信号输入
         .lane1_accept_i  (dispatch_lane1_accept_o),
 
         .inst_addr_o     (idu_inst_addr_o),
@@ -587,9 +709,13 @@ module core_top (
         .dec_imm_o       (idu_dec_imm_o),
         .dec_info_bus_o  (idu_dec_info_bus_o),
         .is_pred_branch_o(idu_is_pred_branch_o),  // 连接预测分支信号输出
-        .is_pred_jalr_o  (idu_is_pred_jalr_o),
-        .pred_target_o   (idu_pred_target_o),
-        .inst_valid_o    (idu_inst_valid_o),      // 添加指令有效信号输出
+		        .is_pred_jalr_o  (idu_is_pred_jalr_o),
+		        .pred_target_o   (idu_pred_target_o),
+		        .pred_history_o  (idu_pred_history_o),
+		        .pred_counter_o  (idu_pred_counter_o),
+		        .ras_sp_o        (idu_ras_sp_o),
+	        .ras_count_o     (idu_ras_count_o),
+	        .inst_valid_o    (idu_inst_valid_o),      // 添加指令有效信号输出
         .illegal_inst_o  (idu_illegal_inst_o),
         .inst_o          (idu_inst_o),            // 添加非法指令值输出
         // rs1/rs2读使能信号输出
@@ -606,9 +732,13 @@ module core_top (
         .lane1_dec_imm_o (idu_lane1_dec_imm_o),
         .lane1_dec_info_bus_o(idu_lane1_dec_info_bus_o),
         .lane1_is_pred_branch_o(idu_lane1_is_pred_branch_o),
-        .lane1_is_pred_jalr_o(idu_lane1_is_pred_jalr_o),
-        .lane1_pred_target_o(idu_lane1_pred_target_o),
-        .lane1_inst_valid_o(idu_lane1_inst_valid_o),
+		        .lane1_is_pred_jalr_o(idu_lane1_is_pred_jalr_o),
+		        .lane1_pred_target_o(idu_lane1_pred_target_o),
+		        .lane1_pred_history_o(idu_lane1_pred_history_o),
+		        .lane1_pred_counter_o(idu_lane1_pred_counter_o),
+		        .lane1_ras_sp_o(idu_lane1_ras_sp_o),
+	        .lane1_ras_count_o(idu_lane1_ras_count_o),
+	        .lane1_inst_valid_o(idu_lane1_inst_valid_o),
         .lane1_illegal_inst_o(idu_lane1_illegal_inst_o),
         .lane1_inst_o    (idu_lane1_inst_o),
         .lane1_rs1_re_o  (idu_lane1_rs1_re_o),
@@ -634,10 +764,14 @@ module core_top (
         .rs1_rdata_i     (regs_rdata1_o),
         .rs2_rdata_i     (regs_rdata2_o),
         .is_pred_branch_i(idu_is_pred_branch_o), // 连接预测分支信号输入
-        .is_pred_jalr_i  (idu_is_pred_jalr_o),
-        .pred_target_i   (idu_pred_target_o),
+		        .is_pred_jalr_i  (idu_is_pred_jalr_o),
+		        .pred_target_i   (idu_pred_target_o),
+		        .pred_history_i  (idu_pred_history_o),
+		        .pred_counter_i  (idu_pred_counter_o),
+		        .ras_sp_i        (idu_ras_sp_o),
+	        .ras_count_i     (idu_ras_count_o),
 
-        // 寄存器访问信息 - 用于HDU冒险检测
+	        // 寄存器访问信息 - 用于HDU冒险检测
         .reg_waddr_i (idu_reg_waddr_o),
         .reg1_raddr_i(idu_reg1_raddr_o),
         .reg2_raddr_i(idu_reg2_raddr_o),
@@ -667,11 +801,18 @@ module core_top (
 	        .lane1_rs2_re_i(idu_lane1_rs2_re_o),
 	        .lane1_ex_info_bus_i(idu_lane1_ex_info_bus_o),
 	        .lane1_is_pred_branch_i(idu_lane1_is_pred_branch_o),
-	        .lane1_is_pred_jalr_i(idu_lane1_is_pred_jalr_o),
-	        .lane1_pred_target_i(idu_lane1_pred_target_o),
+			        .lane1_is_pred_jalr_i(idu_lane1_is_pred_jalr_o),
+			        .lane1_pred_target_i(idu_lane1_pred_target_o),
+			        .lane1_pred_history_i(idu_lane1_pred_history_o),
+			        .lane1_pred_counter_i(idu_lane1_pred_counter_o),
+			        .lane1_ras_sp_i(idu_lane1_ras_sp_o),
+		        .lane1_ras_count_i(idu_lane1_ras_count_o),
 
-        // CLINT中断断言 - 用于HDU回滚弹出
+	        // CLINT中断断言 - 用于HDU回滚弹出
         .int_assert_i(clint_int_assert_i),
+        .branch_recover_valid_i(dispatch_branch_recover_valid),
+        .branch_recover_rob_id_i(dispatch_branch_recover_rob_id),
+        .mem_store_busy_i(exu_mem_store_busy_o),
 
         // 写回阶段提交信号
         .commit_valid_i(wbu_commit_valid_o),
@@ -721,7 +862,21 @@ module core_top (
         .wb_flush_id4_o       (dispatch_wb_flush_id4_o),
         .wb_flush_id5_valid_o (dispatch_wb_flush_id5_valid_o),
         .wb_flush_id5_o       (dispatch_wb_flush_id5_o),
-        .lane1_accept_o       (dispatch_lane1_accept_o),
+        .wb_flush_mask_o      (dispatch_wb_flush_mask),
+        .dp_commit0_reg_we_o  (dispatch_dp_commit0_reg_we),
+        .dp_commit0_reg_waddr_o(dispatch_dp_commit0_reg_waddr),
+        .dp_commit0_reg_wdata_o(dispatch_dp_commit0_reg_wdata),
+	        .dp_commit1_reg_we_o  (dispatch_dp_commit1_reg_we),
+	        .dp_commit1_reg_waddr_o(dispatch_dp_commit1_reg_waddr),
+	        .dp_commit1_reg_wdata_o(dispatch_dp_commit1_reg_wdata),
+	        .branch_recover_ras_valid_o(dispatch_branch_recover_ras_valid),
+	        .branch_recover_ras_sp_o(dispatch_branch_recover_ras_sp),
+	        .branch_recover_ras_count_o(dispatch_branch_recover_ras_count),
+	        .branch_commit0_valid_o(dispatch_branch_commit0_valid),
+	        .branch_commit0_rob_id_o(dispatch_branch_commit0_rob_id),
+	        .branch_commit1_valid_o(dispatch_branch_commit1_valid),
+	        .branch_commit1_rob_id_o(dispatch_branch_commit1_rob_id),
+	        .lane1_accept_o       (dispatch_lane1_accept_o),
 	        .lane1_req_alu_o      (dispatch_lane1_req_alu),
 	        .lane1_alu_op1_o      (dispatch_lane1_alu_op1),
 	        .lane1_alu_op2_o      (dispatch_lane1_alu_op2),
@@ -736,10 +891,14 @@ module core_top (
 	        .lane1_bjp_op_bgeu_o  (dispatch_lane1_bjp_op_bgeu),
 	        .lane1_bjp_op_jalr_o  (dispatch_lane1_bjp_op_jalr),
 	        .lane1_bjp_adder_result_o(dispatch_lane1_bjp_adder_result),
+	        .branch_rob_id_o      (dispatch_branch_rob_id),
+	        .lane1_branch_rob_id_o(dispatch_lane1_branch_rob_id),
 	        .lane1_is_pred_branch_o(dispatch_lane1_is_pred_branch),
-	        .lane1_is_pred_jalr_o (dispatch_lane1_is_pred_jalr),
-	        .lane1_pred_target_o  (dispatch_lane1_pred_target),
-	        .lane1_bjp_pc_o       (dispatch_lane1_bjp_pc),
+		        .lane1_is_pred_jalr_o (dispatch_lane1_is_pred_jalr),
+		        .lane1_pred_target_o  (dispatch_lane1_pred_target),
+		        .lane1_pred_history_o (dispatch_lane1_pred_history),
+		        .lane1_pred_counter_o (dispatch_lane1_pred_counter),
+		        .lane1_bjp_pc_o       (dispatch_lane1_bjp_pc),
 	        .lane1_bjp_imm_o      (dispatch_lane1_bjp_imm),
 	        .lane1_bjp_inst_len_2_o(dispatch_lane1_bjp_inst_len_2),
 	        .lane1_req_mul_o      (dispatch_lane1_req_mul),
@@ -864,9 +1023,11 @@ module core_top (
         .sys_op_fence_o    (dispatch_sys_op_fence),
         .sys_op_dret_o     (dispatch_sys_op_dret),
         .is_pred_branch_o  (dis_is_pred_branch_o),         // 连接预测分支信号输出
-        .is_pred_jalr_o    (dis_is_pred_jalr_o),
-        .pred_target_o     (dis_pred_target_o),
-        .illegal_inst_o    (dispatch_illegal_inst_o)       // 连接IDU的非法指令输出
+	        .is_pred_jalr_o    (dis_is_pred_jalr_o),
+	        .pred_target_o     (dis_pred_target_o),
+	        .pred_history_o    (dis_pred_history_o),
+	        .pred_counter_o    (dis_pred_counter_o),
+	        .illegal_inst_o    (dispatch_illegal_inst_o)       // 连接IDU的非法指令输出
 
     );
 
@@ -885,9 +1046,14 @@ module core_top (
         .int_assert_i(clint_int_assert_i),
         .int_jump_i(clint_int_jump_i),  // 添加中断跳转信号输入
         .int_addr_i(clint_int_addr_i),
+        // Branch recovery is handled by OoO age masks; keep older in-flight
+        // LSU requests alive while younger completions are filtered by WBU IDs.
+        .mem_flush_i(1'b0),
         .is_pred_branch_i(dis_is_pred_branch_o),  // 连接预测分支信号输入
-        .is_pred_jalr_i(dis_is_pred_jalr_o),
-        .pred_target_i(dis_pred_target_o),
+	        .is_pred_jalr_i(dis_is_pred_jalr_o),
+	        .pred_target_i(dis_pred_target_o),
+	        .pred_history_i(dis_pred_history_o),
+	        .pred_counter_i(dis_pred_counter_o),
 
         // 从dispatch获取长指令ID
         .commit_id_i(dispatch_commit_id_o),
@@ -931,9 +1097,11 @@ module core_top (
 	        .lane1_bjp_op_jalr_i(dispatch_lane1_bjp_op_jalr),
 	        .lane1_bjp_adder_result_i(dispatch_lane1_bjp_adder_result),
 	        .lane1_is_pred_branch_i(dispatch_lane1_is_pred_branch),
-	        .lane1_is_pred_jalr_i(dispatch_lane1_is_pred_jalr),
-	        .lane1_pred_target_i(dispatch_lane1_pred_target),
-	        .lane1_bjp_pc_i(dispatch_lane1_bjp_pc),
+		        .lane1_is_pred_jalr_i(dispatch_lane1_is_pred_jalr),
+		        .lane1_pred_target_i(dispatch_lane1_pred_target),
+		        .lane1_pred_history_i(dispatch_lane1_pred_history),
+		        .lane1_pred_counter_i(dispatch_lane1_pred_counter),
+		        .lane1_bjp_pc_i(dispatch_lane1_bjp_pc),
 	        .lane1_bjp_imm_i(dispatch_lane1_bjp_imm),
 	        .lane1_bjp_inst_len_2_i(dispatch_lane1_bjp_inst_len_2),
 	        .lane1_req_mul_i(dispatch_lane1_req_mul),
@@ -977,6 +1145,8 @@ module core_top (
         .bjp_op_bgeu_i        (dispatch_bjp_op_bgeu),
         .bjp_op_jalr_i        (dispatch_bjp_op_jalr),
         .bjp_adder_result_i   (dispatch_bjp_adder_result),
+        .branch_rob_id_i      (dispatch_branch_rob_id),
+        .lane1_branch_rob_id_i(dispatch_lane1_branch_rob_id),
 
         .req_mul_i      (dispatch_req_mul),
         .mul_op1_i      (dispatch_mul_op1),
@@ -1083,11 +1253,15 @@ module core_top (
         .fast_rollback_addr_o(exu_fast_rollback_addr_o),
         .fast_rollback_next_addr_o(exu_fast_rollback_next_addr_o),
         .bp_update_valid_o(exu_bp_update_valid_o),
+        .bp_update_rob_id_o(exu_bp_update_rob_id_o),
         .bp_update_pc_o   (exu_bp_update_pc_o),
         .bp_update_target_o(exu_bp_update_target_o),
         .bp_update_kind_o (exu_bp_update_kind_o),
         .bp_update_taken_o(exu_bp_update_taken_o),
-        .bp_update_static_taken_o(exu_bp_update_static_taken_o),
+	        .bp_update_redirect_o(exu_bp_update_redirect_o),
+	        .bp_update_history_o(exu_bp_update_history_o),
+	        .bp_update_counter_o(exu_bp_update_counter_o),
+	        .bp_update_static_taken_o(exu_bp_update_static_taken_o),
         .bp_update_backward_o(exu_bp_update_backward_o),
         .jalr_update_valid_o(exu_jalr_update_valid_o),
         .jalr_update_pc_o   (exu_jalr_update_pc_o),
@@ -1144,6 +1318,7 @@ module core_top (
         .flush_id4_i      (dispatch_wb_flush_id4_o),
         .flush_id5_valid_i(dispatch_wb_flush_id5_valid_o),
         .flush_id5_i      (dispatch_wb_flush_id5_o),
+        .flush_mask_i     (dispatch_wb_flush_mask),
 
         .alu_reg_wdata_i(exu_alu_reg_wdata_o),
         .alu_reg_we_i   (exu_alu_reg_we_o),
