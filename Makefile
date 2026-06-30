@@ -27,7 +27,7 @@ ASM_SRC_DIR := ${SIM_ROOT_DIR}/c_src
 C_SRC_DIR := ${SIM_ROOT_DIR}/c_src
 RT_THREAD_ROOT := ${SIM_ROOT_DIR}/deps/software-level/rt-thread
 VIVADO_CMD ?= /home/yusen/opt/Xilinx/Vivado/2024.2/bin/vivado
-VIVADO_SYN_DIRECTIVE ?= AreaOptimized_high
+VIVADO_SYN_DIRECTIVE ?=
 VIVADO_SYN_RESOURCE_SHARING ?=
 VIVADO_SYN_NO_LC ?=
 VIVADO_MAX_THREADS ?= 2
@@ -310,7 +310,7 @@ vivado_alioth_soc_sync_rtl:
 vivado_alioth_soc_sync_ip: vivado_alioth_soc_sync_rtl
 	@test -f ${ALIOTH_SOC_XPR}
 	@echo "Refreshing alioth_soc IP metadata and generated ipshared RTL"
-	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_sync_ip.tcl -tclargs ${ALIOTH_SOC_XPR} ${ALIOTH_IP_SRC_DIR} -nojournal -nolog
+	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alioth_soc_sync_ip.tcl -tclargs ${ALIOTH_SOC_XPR} ${ALIOTH_IP_SRC_DIR} -nojournal -nolog
 
 vivado_alioth_soc_ip_synth: vivado_alioth_soc_sync_ip
 	@echo "Launching real alioth_soc core OOC IP synthesis run"

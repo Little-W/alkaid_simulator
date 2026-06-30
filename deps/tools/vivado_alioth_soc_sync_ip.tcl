@@ -192,6 +192,106 @@ proc replace_tcl_proc {content proc_name replacement changed_var} {
     return $content
 }
 
+proc remove_extra_tcl_procs {content proc_name changed_var} {
+    upvar $changed_var changed
+
+    set first_start [string first "proc $proc_name " $content]
+    if {$first_start < 0} {
+        return $content
+    }
+
+    set search_start [expr {$first_start + 1}]
+    while 1 {
+        set start [string first "\nproc $proc_name " $content $search_start]
+        if {$start < 0} {
+            break
+        }
+
+        set next_proc [string first "\nproc " $content [expr {$start + 1}]]
+        if {$next_proc < 0} {
+            set next_proc [string length $content]
+        }
+
+        set content [string replace $content $start [expr {$next_proc - 1}] ""]
+        set changed 1
+    }
+
+    return $content
+}
+
+proc remove_tcl_proc {content proc_name changed_var} {
+    upvar $changed_var changed
+
+    set search_start 0
+    while 1 {
+        set start [string first "proc $proc_name " $content $search_start]
+        if {$start < 0} {
+            break
+        }
+
+        if {$start > 0 && [string index $content [expr {$start - 1}]] ne "\n"} {
+            set search_start [expr {$start + 1}]
+            continue
+        }
+
+        set next_proc [string first "\nproc " $content [expr {$start + 1}]]
+        if {$next_proc < 0} {
+            set next_proc [string length $content]
+        }
+
+        set content [string replace $content $start [expr {$next_proc - 1}] ""]
+        set changed 1
+    }
+
+    return $content
+}
+
+proc remove_xml_named_block {content tag_name object_name changed_var} {
+    upvar $changed_var changed
+
+    set start_tag "<spirit:${tag_name}>"
+    set end_tag "</spirit:${tag_name}>"
+    set name_tag "<spirit:name>${object_name}</spirit:name>"
+    set out_lines [list]
+    set block_lines [list]
+    set in_block 0
+
+    foreach line [split $content "\n"] {
+        if {!$in_block && [string first $start_tag $line] >= 0} {
+            set in_block 1
+            set block_lines [list $line]
+            continue
+        }
+
+        if {$in_block} {
+            lappend block_lines $line
+            if {[string first $end_tag $line] >= 0} {
+                set block_text [join $block_lines "\n"]
+                if {[string first $name_tag $block_text] >= 0} {
+                    set changed 1
+                } else {
+                    foreach block_line $block_lines {
+                        lappend out_lines $block_line
+                    }
+                }
+                set in_block 0
+                set block_lines [list]
+            }
+            continue
+        }
+
+        lappend out_lines $line
+    }
+
+    if {$in_block} {
+        foreach block_line $block_lines {
+            lappend out_lines $block_line
+        }
+    }
+
+    return [join $out_lines "\n"]
+}
+
 proc set_xml_value_by_id {content value_id value changed_var} {
     upvar $changed_var changed
     set out_lines [list]
@@ -399,6 +499,92 @@ proc alioth_mem_init_xgui_param_enable_proc {name} {
     }
 
     return ""
+}
+
+proc alioth_synth_strategy_default {} {
+    return "AreaOptimized_high"
+}
+
+proc alioth_synth_run_strategy_from_directive {directive} {
+    if {$directive eq ""} {
+        return ""
+    }
+
+    set lower [string tolower $directive]
+    if {$lower eq "default"} {
+        return "Vivado Synthesis Defaults"
+    }
+    return "Flow_$directive"
+}
+
+proc alioth_synth_control_set_threshold_from_directive {directive} {
+    set lower [string tolower $directive]
+    if {[string match "areaoptimized*" $lower]} {
+        return 1
+    }
+    return ""
+}
+
+proc ensure_alioth_build_component_parameters {component_xml} {
+    if {![file exists $component_xml]} {
+        puts "WARNING: IP component.xml not found: $component_xml"
+        return
+    }
+
+    set fp [open $component_xml r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    set min_build_core_revision 98
+
+    set content [remove_xml_named_block $content choice \
+        choice_list_alkaid_synth_strategy changed]
+    set content [remove_xml_named_block $content parameter \
+        SYNTH_STRATEGY changed]
+
+    if {[regexp {<xilinx:coreRevision>([0-9]+)</xilinx:coreRevision>} \
+            $content match core_revision]} {
+        if {$core_revision < $min_build_core_revision} {
+            regsub {<xilinx:coreRevision>[0-9]+</xilinx:coreRevision>} \
+                $content "<xilinx:coreRevision>$min_build_core_revision</xilinx:coreRevision>" content
+            set changed 1
+        } elseif {$changed} {
+            set next_core_revision [expr {$core_revision + 1}]
+            regsub {<xilinx:coreRevision>[0-9]+</xilinx:coreRevision>} \
+                $content "<xilinx:coreRevision>$next_core_revision</xilinx:coreRevision>" content
+            set changed 1
+        }
+    }
+
+    if {$changed} {
+        set fp [open $component_xml w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Removed build-tool-only IP parameters from $component_xml"
+    }
+}
+
+proc ensure_alioth_build_xgui_parameters {xgui_tcl} {
+    if {![file exists $xgui_tcl]} {
+        puts "WARNING: IP XGUI Tcl not found: $xgui_tcl"
+        return
+    }
+
+    set fp [open $xgui_tcl r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    set content [remove_tcl_proc $content "update_PARAM_VALUE.SYNTH_STRATEGY" changed]
+    set content [remove_tcl_proc $content "validate_PARAM_VALUE.SYNTH_STRATEGY" changed]
+
+    if {$changed} {
+        set fp [open $xgui_tcl w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Removed build-tool-only XGUI parameters from $xgui_tcl"
+    }
 }
 
 proc alioth_perip_parameter_specs {} {
@@ -2158,16 +2344,73 @@ proc set_bd_config_if_present {cell feature value} {
     puts "Set [get_property NAME $cell] $property_name = $value"
 }
 
-proc configure_alioth_feature_parameters {} {
+proc set_run_property_if_present {run_obj prop_name prop_value} {
+    if {[llength $run_obj] == 0 || $prop_value eq ""} {
+        return
+    }
+
+    if {[catch {set_property -dict [list $prop_name $prop_value] $run_obj} msg]} {
+        puts "WARNING: failed to set $prop_name on [get_property NAME $run_obj]: $msg"
+    } else {
+        puts "Set [get_property NAME $run_obj] $prop_name = $prop_value"
+    }
+}
+
+proc bd_config_value {cell feature default_value} {
+    set property_name CONFIG.$feature
+    if {[lsearch -exact [list_property $cell] $property_name] < 0} {
+        return $default_value
+    }
+
+    set value [get_property $property_name $cell]
+    if {$value eq ""} {
+        return $default_value
+    }
+    return $value
+}
+
+proc alioth_soc_bd_cell {} {
     set cells [get_bd_cells -quiet -hier -filter {VLNV =~ "xilinx.com:user:alioth_soc:*"}]
     if {[llength $cells] == 0} {
         set cells [get_bd_cells -quiet alioth_soc_0]
     }
     if {[llength $cells] == 0} {
+        return ""
+    }
+    return [lindex $cells 0]
+}
+
+proc alioth_selected_synth_directive {} {
+    set env_directive [env_or_default VIVADO_SYN_DIRECTIVE ""]
+    if {$env_directive ne ""} {
+        return $env_directive
+    }
+    return [alioth_synth_strategy_default]
+}
+
+proc configure_alioth_synth_runs {} {
+    set directive [alioth_selected_synth_directive]
+    set strategy [alioth_synth_run_strategy_from_directive $directive]
+    set control_set_threshold [alioth_synth_control_set_threshold_from_directive $directive]
+
+    foreach run_name {synth_1 alioth_soc_t1_alioth_soc_0_0_synth_1} {
+        set run_obj [get_runs -quiet $run_name]
+        if {[llength $run_obj] == 0} {
+            continue
+        }
+        set_run_property_if_present $run_obj strategy $strategy
+        set_run_property_if_present $run_obj STEPS.SYNTH_DESIGN.ARGS.DIRECTIVE $directive
+        set_run_property_if_present $run_obj \
+            STEPS.SYNTH_DESIGN.ARGS.CONTROL_SET_OPT_THRESHOLD $control_set_threshold
+    }
+}
+
+proc configure_alioth_feature_parameters {} {
+    set cell [alioth_soc_bd_cell]
+    if {$cell eq ""} {
         error "alioth_soc BD cell not found; cannot configure feature parameters"
     }
 
-    set cell [lindex $cells 0]
     set xlen [verilog_define_value XLEN 32]
     set enable_rv64 [expr {$xlen eq "64" ? 1 : 0}]
     set enable_perip_gpio0 [verilog_define_bool ENABLE_PERIP_GPIO0 1]
@@ -2278,6 +2521,7 @@ proc configure_alioth_feature_parameters {} {
         }
         set_bd_config_if_present $cell $feature $value
     }
+
 }
 
 proc bd_config_bool {cell feature default_value} {
@@ -2451,10 +2695,12 @@ ensure_alioth_hot_cache_component_parameters [file join $ip_repo_dir component.x
 ensure_alioth_mem_init_component_parameters [file join $ip_repo_dir component.xml]
 ensure_alioth_perip_component_parameters [file join $ip_repo_dir component.xml]
 ensure_alioth_bpu_component_parameters [file join $ip_repo_dir component.xml]
+ensure_alioth_build_component_parameters [file join $ip_repo_dir component.xml]
 ensure_alioth_hot_cache_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
 ensure_alioth_mem_init_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
 ensure_alioth_perip_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
 ensure_alioth_bpu_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
+ensure_alioth_build_xgui_parameters [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
 ensure_alioth_xgui_layout [file join $ip_repo_dir xgui alioth_soc_v1_0.tcl]
 ensure_component_source_file [file join $ip_repo_dir component.xml] \
     "src/exu_bypass_bank.sv" "src/exu_bru.sv"
@@ -2512,5 +2758,6 @@ remove_stale_alioth_soc_products $project_path
 reset_run_if_present alioth_soc_t1_alioth_soc_0_0_synth_1
 reset_run_if_present synth_1
 reset_run_if_present impl_1
+configure_alioth_synth_runs
 
 close_project

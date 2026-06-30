@@ -22,8 +22,7 @@ proc env_or_default {name default_value} {
 }
 
 proc set_run_property_if_present {run_obj prop_name prop_value} {
-    set props [list_property $run_obj]
-    if {[lsearch -exact $props $prop_name] < 0} {
+    if {$prop_value eq ""} {
         return
     }
 
@@ -32,6 +31,39 @@ proc set_run_property_if_present {run_obj prop_name prop_value} {
     } else {
         puts "Set [get_property NAME $run_obj] $prop_name = $prop_value"
     }
+}
+
+proc alioth_synth_strategy_default {} {
+    return "AreaOptimized_high"
+}
+
+proc alioth_synth_run_strategy_from_directive {directive} {
+    if {$directive eq ""} {
+        return ""
+    }
+
+    set lower [string tolower $directive]
+    if {$lower eq "default"} {
+        return "Vivado Synthesis Defaults"
+    }
+    return "Flow_$directive"
+}
+
+proc alioth_synth_control_set_threshold_from_directive {directive} {
+    set lower [string tolower $directive]
+    if {[string match "areaoptimized*" $lower]} {
+        return 1
+    }
+    return ""
+}
+
+proc selected_synth_directive {} {
+    set env_directive [env_or_default VIVADO_SYN_DIRECTIVE ""]
+    if {$env_directive ne ""} {
+        return $env_directive
+    }
+
+    return [alioth_synth_strategy_default]
 }
 
 proc configure_verilog_defines {} {
@@ -76,13 +108,18 @@ proc configure_synth_run {run_name} {
         return
     }
 
-    set directive [env_or_default VIVADO_SYN_DIRECTIVE ""]
+    set directive [selected_synth_directive]
+    set strategy [alioth_synth_run_strategy_from_directive $directive]
+    set control_set_threshold [alioth_synth_control_set_threshold_from_directive $directive]
     set resource_sharing [env_or_default VIVADO_SYN_RESOURCE_SHARING ""]
     set no_lc [env_or_default VIVADO_SYN_NO_LC ""]
 
+    set_run_property_if_present $run_obj strategy $strategy
     if {$directive ne ""} {
         set_run_property_if_present $run_obj STEPS.SYNTH_DESIGN.ARGS.DIRECTIVE $directive
     }
+    set_run_property_if_present $run_obj \
+        STEPS.SYNTH_DESIGN.ARGS.CONTROL_SET_OPT_THRESHOLD $control_set_threshold
     if {$resource_sharing ne ""} {
         set_run_property_if_present $run_obj STEPS.SYNTH_DESIGN.ARGS.RESOURCE_SHARING $resource_sharing
     }
@@ -136,22 +173,118 @@ proc alioth_soc_ip_synth_run_complete {project_path} {
     return [expr {[file exists $dcp_path] && [file exists $end_marker]}]
 }
 
+proc launch_selected_run {run_name to_step jobs} {
+    if {$to_step eq ""} {
+        launch_runs $run_name -jobs $jobs
+    } else {
+        launch_runs $run_name -to_step $to_step -jobs $jobs
+    }
+}
+
+proc generate_run_scripts {run_name} {
+    launch_runs $run_name -scripts_only
+}
+
+proc require_run_complete {run_name to_step} {
+    set run_obj [get_runs $run_name]
+    set status [get_property STATUS $run_obj]
+    set progress [get_property PROGRESS $run_obj]
+    puts "Run $run_name status: $status"
+    puts "Run $run_name progress: $progress"
+
+    if {$to_step eq ""} {
+        if {[string first "Complete" $status] < 0} {
+            error "Run $run_name did not complete successfully: $status"
+        }
+        if {$progress ne "100%"} {
+            error "Run $run_name did not complete: progress=$progress status=$status"
+        }
+    }
+
+    return [list $status $progress]
+}
+
+proc reset_run_if_present {run_name} {
+    set runs [get_runs -quiet $run_name]
+    if {[llength $runs] == 0} {
+        return
+    }
+
+    if {[catch {reset_runs $run_name} msg]} {
+        puts "WARNING: reset_runs $run_name failed: $msg"
+    } else {
+        puts "Reset Vivado run $run_name"
+    }
+}
+
+proc materialize_alioth_ooc_run {run_name} {
+    if {[llength [get_runs -quiet $run_name]] > 0} {
+        return
+    }
+
+    if {[llength [get_runs -quiet synth_1]] == 0} {
+        error "Vivado run '$run_name' requires bootstrap synth_1, but synth_1 is unavailable"
+    }
+
+    puts "Vivado run '$run_name' not found; generating synth_1 scripts to materialize alioth_soc OOC run"
+    configure_synth_run synth_1
+    reset_run_if_present synth_1
+    generate_run_scripts synth_1
+
+    if {[llength [get_runs -quiet $run_name]] == 0} {
+        error "Vivado run '$run_name' was not created by synth_1 script generation"
+    }
+}
+
 open_project $project_path
 configure_verilog_defines
 
 set requested_run_name $run_name
 set fallback_materializes_ip 0
+
+set alioth_ooc_run_name alioth_soc_t1_alioth_soc_0_0_synth_1
+if {$run_name eq $alioth_ooc_run_name} {
+    materialize_alioth_ooc_run $alioth_ooc_run_name
+    puts "Configuring Vivado IP OOC run '$run_name' with the selected synthesis strategy"
+    configure_synth_run $alioth_ooc_run_name
+    reset_run_if_present $alioth_ooc_run_name
+    configure_synth_run $alioth_ooc_run_name
+    launch_selected_run $alioth_ooc_run_name "" $jobs
+    wait_on_run $alioth_ooc_run_name
+    require_run_complete $alioth_ooc_run_name ""
+
+    if {![alioth_soc_ip_synth_run_complete $project_path]} {
+        error "alioth_soc OOC IP synthesis completed but expected products were not generated"
+    }
+
+    puts "Hidden alioth_soc OOC IP synthesis completed"
+    close_project
+    exit
+}
+
 set runs [get_runs -quiet $run_name]
 if {[llength $runs] == 0} {
-    if {$run_name eq "alioth_soc_t1_alioth_soc_0_0_synth_1"} {
+    if {$run_name eq $alioth_ooc_run_name} {
         set fallback_runs [get_runs -quiet synth_1]
-        if {[llength $fallback_runs] > 0} {
-            puts "Vivado run '$run_name' not found; launching synth_1 to materialize alioth_soc IP products"
+        if {[llength $fallback_runs] == 0} {
+            error "Vivado run '$run_name' not found and bootstrap synth_1 is unavailable"
+        }
+
+        puts "Vivado run '$run_name' not found; launching synth_1 once to create alioth_soc OOC run"
+        configure_synth_run synth_1
+        launch_selected_run synth_1 "" $jobs
+        wait_on_run synth_1
+        require_run_complete synth_1 ""
+
+        set runs [get_runs -quiet $run_name]
+        if {[llength $runs] == 0} {
+            puts "Vivado run '$run_name' still not found; accepting synth_1 fallback if it materialized alioth_soc IP products"
             set run_name synth_1
             set runs $fallback_runs
             set fallback_materializes_ip 1
         } else {
-            error "Vivado run '$run_name' not found and fallback synth_1 is unavailable"
+            puts "Vivado run '$run_name' created; resetting and launching it with selected synthesis strategy"
+            reset_runs $run_name
         }
     } else {
         error "Vivado run '$run_name' not found"
@@ -161,7 +294,7 @@ if {[llength $runs] == 0} {
 if {$run_name eq "synth_1"} {
     configure_synth_run synth_1
     configure_synth_run alioth_soc_t1_alioth_soc_0_0_synth_1
-} else {
+} elseif {[string first "_synth_" $run_name] >= 0} {
     configure_synth_run $run_name
 }
 
@@ -169,18 +302,10 @@ if {$run_name eq "impl_1"} {
     configure_impl_run impl_1
 }
 
-proc launch_selected_run {run_name to_step jobs} {
-    if {$to_step eq ""} {
-        launch_runs $run_name -jobs $jobs
-    } else {
-        launch_runs $run_name -to_step $to_step -jobs $jobs
-    }
-}
-
 if {[catch {launch_selected_run $run_name $to_step $jobs} launch_msg]} {
     if {[string first "needs to be reset" $launch_msg] >= 0} {
         puts "Run $run_name needs reset before launch; resetting and retrying"
-        reset_run $run_name
+        reset_runs $run_name
         launch_selected_run $run_name $to_step $jobs
     } else {
         error $launch_msg
