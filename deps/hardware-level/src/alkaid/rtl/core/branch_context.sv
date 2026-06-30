@@ -1,9 +1,9 @@
 `include "defines.svh"
 
-// Branch final-context learner adapted to Alkaid's ROB indexing.
-// Execute writes the resolved branch/jump context by ROB id.  Commit enqueues
-// branch ROB ids in program order, and this block drains one predictor learn
-// per cycle.  Fetch-history repair remains on the immediate EXU redirect path.
+// Branch final-context learner for the reorder-buffer based predictor update.
+// Execute writes resolved control-flow context by ROB id. Commit enqueues branch
+// ROB ids in program order, and this block drains one predictor learn per cycle.
+// Fetch-history repair remains on the immediate EXU redirect path.
 module branch_context #(
     parameter int unsigned ROB_DEPTH = `OOO_ROB_DEPTH,
     parameter int unsigned ROB_IDX_WIDTH = $clog2(ROB_DEPTH),
@@ -90,53 +90,27 @@ module branch_context #(
                                           enqueue0}));
     wire [1:0] enqueue_count = {1'b0, enqueue0} + {1'b0, enqueue1};
 
-    integer reset_i;
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            learn_head_q <= {LEARN_QUEUE_IDX_WIDTH{1'b0}};
-            learn_tail_q <= {LEARN_QUEUE_IDX_WIDTH{1'b0}};
-            learn_count_q <= {LEARN_QUEUE_COUNT_WIDTH{1'b0}};
-            for (reset_i = 0; reset_i < ROB_DEPTH; reset_i = reset_i + 1) begin
-                ctx_valid_q[reset_i] <= 1'b0;
-                ctx_pc_q[reset_i] <= {`INST_ADDR_WIDTH{1'b0}};
-                ctx_target_q[reset_i] <= {`INST_ADDR_WIDTH{1'b0}};
-                ctx_history_q[reset_i] <= {`ALKAID_BPU_GHR_BITS{1'b0}};
-                ctx_counter_q[reset_i] <= {`ALKAID_BPU_CTR_BITS{1'b0}};
-                ctx_kind_q[reset_i] <= `BPKIND_INVALID;
-                ctx_taken_q[reset_i] <= 1'b0;
-                ctx_redirect_q[reset_i] <= 1'b0;
-                ctx_static_taken_q[reset_i] <= 1'b0;
-                ctx_backward_q[reset_i] <= 1'b0;
-            end
-        end else begin
-            if (final_valid_i) begin
-                ctx_valid_q[final_rob_id_i] <= 1'b1;
-                ctx_pc_q[final_rob_id_i] <= final_pc_i;
-                ctx_target_q[final_rob_id_i] <= final_target_i;
-                ctx_history_q[final_rob_id_i] <= final_history_i;
-                ctx_counter_q[final_rob_id_i] <= final_counter_i;
-                ctx_kind_q[final_rob_id_i] <= final_kind_i;
-                ctx_taken_q[final_rob_id_i] <= final_taken_i;
-                ctx_redirect_q[final_rob_id_i] <= final_redirect_i;
-                ctx_static_taken_q[final_rob_id_i] <= final_static_taken_i;
-                ctx_backward_q[final_rob_id_i] <= final_backward_i;
-            end
+	integer reset_i;
+	always_ff @(posedge clk or negedge rst_n) begin
+	    if (!rst_n) begin
+	        learn_head_q <= {LEARN_QUEUE_IDX_WIDTH{1'b0}};
+	        learn_tail_q <= {LEARN_QUEUE_IDX_WIDTH{1'b0}};
+	        learn_count_q <= {LEARN_QUEUE_COUNT_WIDTH{1'b0}};
+	        for (reset_i = 0; reset_i < ROB_DEPTH; reset_i = reset_i + 1) begin
+	            ctx_valid_q[reset_i] <= 1'b0;
+	        end
+	    end else begin
+	        if (final_valid_i) begin
+	            ctx_valid_q[final_rob_id_i] <= 1'b1;
+	        end
 
-            if (queue_pop && ctx_valid_q[learn_rob_id]) begin
-                ctx_valid_q[learn_rob_id] <= 1'b0;
-            end
+	        if (queue_pop && ctx_valid_q[learn_rob_id]) begin
+	            ctx_valid_q[learn_rob_id] <= 1'b0;
+	        end
 
-            if (enqueue0) begin
-                learn_queue_q[learn_tail_q] <= commit0_rob_id_i;
-            end
-            if (enqueue1) begin
-                learn_queue_q[enqueue0 ? learn_tail_plus1 : learn_tail_q] <=
-                    commit1_rob_id_i;
-            end
-
-            if (queue_pop) begin
-                learn_head_q <= queue_inc(learn_head_q);
-            end
+	        if (queue_pop) begin
+	            learn_head_q <= queue_inc(learn_head_q);
+	        end
             if (enqueue0 || enqueue1) begin
                 learn_tail_q <=
                     (enqueue_count == 2'd2) ? queue_inc(learn_tail_plus1) :
@@ -146,11 +120,35 @@ module branch_context #(
 
             learn_count_q <= learn_count_q +
                              LEARN_QUEUE_COUNT_WIDTH'(enqueue_count) -
-                             LEARN_QUEUE_COUNT_WIDTH'(queue_pop);
-        end
-    end
+	                             LEARN_QUEUE_COUNT_WIDTH'(queue_pop);
+	    end
+	end
 
-    assign learn_valid_o = queue_pop && ctx_valid_q[learn_rob_id];
+	always_ff @(posedge clk) begin
+	    if (rst_n) begin
+	        if (final_valid_i) begin
+	            ctx_pc_q[final_rob_id_i] <= final_pc_i;
+	            ctx_target_q[final_rob_id_i] <= final_target_i;
+	            ctx_history_q[final_rob_id_i] <= final_history_i;
+	            ctx_counter_q[final_rob_id_i] <= final_counter_i;
+	            ctx_kind_q[final_rob_id_i] <= final_kind_i;
+	            ctx_taken_q[final_rob_id_i] <= final_taken_i;
+	            ctx_redirect_q[final_rob_id_i] <= final_redirect_i;
+	            ctx_static_taken_q[final_rob_id_i] <= final_static_taken_i;
+	            ctx_backward_q[final_rob_id_i] <= final_backward_i;
+	        end
+
+	        if (enqueue0) begin
+	            learn_queue_q[learn_tail_q] <= commit0_rob_id_i;
+	        end
+	        if (enqueue1) begin
+	            learn_queue_q[enqueue0 ? learn_tail_plus1 : learn_tail_q] <=
+	                commit1_rob_id_i;
+	        end
+	    end
+	end
+
+	assign learn_valid_o = queue_pop && ctx_valid_q[learn_rob_id];
     assign learn_pc_o = ctx_pc_q[learn_rob_id];
     assign learn_target_o = ctx_target_q[learn_rob_id];
     assign learn_history_o = ctx_history_q[learn_rob_id];

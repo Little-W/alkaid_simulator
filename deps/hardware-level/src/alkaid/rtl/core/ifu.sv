@@ -354,6 +354,16 @@ module ifu #(
 		                       lane1_ras_pop) :
 		        lane0_ras_count_after;
 
+		    always_ff @(posedge clk) begin
+		        if (rst_n && !ras_restore_valid_i) begin
+		            if (lane0_ras_update_valid && lane0_ras_push) begin
+		                ras_stack_q[lane0_ras_write_idx] <= lane0_ras_ret_addr;
+		            end else if (lane1_ras_update_valid && lane1_ras_push) begin
+		                ras_stack_q[lane1_ras_write_idx] <= lane1_ras_ret_addr;
+		            end
+		        end
+		    end
+
 		    always_ff @(posedge clk or negedge rst_n) begin
 		        if (!rst_n) begin
 		            ras_sp_q <= {RAS_IDX_WIDTH{1'b0}};
@@ -363,15 +373,9 @@ module ifu #(
 		            ras_count_q <= ras_restore_count_i;
 		        end else begin
 		            if (lane0_ras_update_valid) begin
-		                if (lane0_ras_push) begin
-		                    ras_stack_q[lane0_ras_write_idx] <= lane0_ras_ret_addr;
-		                end
 		                ras_sp_q <= lane0_ras_sp_after;
 		                ras_count_q <= lane0_ras_count_after;
 		            end else if (lane1_ras_update_valid) begin
-		                if (lane1_ras_push) begin
-		                    ras_stack_q[lane1_ras_write_idx] <= lane1_ras_ret_addr;
-		                end
 		                ras_sp_q <= lane1_ras_sp_after;
 		                ras_count_q <= lane1_ras_count_after;
 		            end

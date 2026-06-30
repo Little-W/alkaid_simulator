@@ -62,22 +62,34 @@ module sbpu (
     output wire                        history_push_valid_o,
     output wire                        history_push_taken_o
 );
-    localparam int BTB_SETS = 512;
-    localparam int BTB_WAYS = 2;
-    localparam int BTB_INDEX_WIDTH = 9;
+    localparam int BTB_SETS_REQ = (`BPU_BTB_SETS < 2) ? 2 : `BPU_BTB_SETS;
+    localparam int BTB_INDEX_WIDTH = $clog2(BTB_SETS_REQ);
+    localparam int BTB_SETS = (1 << BTB_INDEX_WIDTH);
     localparam int BTB_TAG_WIDTH = `INST_ADDR_WIDTH - 2 - BTB_INDEX_WIDTH;
-    localparam int BHT_ENTRIES = 4096;
-    localparam int BHT_INDEX_WIDTH = 12;
+    localparam int BHT_ENTRIES_REQ =
+        (`BPU_GSHARE_ENTRIES < 2) ? 2 : `BPU_GSHARE_ENTRIES;
+    localparam int BHT_INDEX_WIDTH = $clog2(BHT_ENTRIES_REQ);
+    localparam int BHT_ENTRIES = (1 << BHT_INDEX_WIDTH);
 
     localparam [1:0] BHT_STRONG_NT = 2'b00;
     localparam [1:0] BHT_WEAK_NT   = 2'b01;
     localparam [1:0] BHT_WEAK_T    = 2'b10;
     localparam [1:0] BHT_STRONG_T  = 2'b11;
 
-    (* ram_style = "distributed" *) reg btb_valid [0:BTB_WAYS-1][0:BTB_SETS-1];
-    reg [BTB_TAG_WIDTH-1:0] btb_tag [0:BTB_WAYS-1][0:BTB_SETS-1];
-    reg [`BP_KIND_WIDTH-1:0] btb_kind [0:BTB_WAYS-1][0:BTB_SETS-1];
-    reg [`INST_ADDR_WIDTH-1:0] btb_target [0:BTB_WAYS-1][0:BTB_SETS-1];
+    reg btb_valid0 [0:BTB_SETS-1];
+    reg btb_valid1 [0:BTB_SETS-1];
+    (* ram_style = "distributed" *)
+    reg [BTB_TAG_WIDTH-1:0] btb_tag0 [0:BTB_SETS-1];
+    (* ram_style = "distributed" *)
+    reg [BTB_TAG_WIDTH-1:0] btb_tag1 [0:BTB_SETS-1];
+    (* ram_style = "distributed" *)
+    reg [`BP_KIND_WIDTH-1:0] btb_kind0 [0:BTB_SETS-1];
+    (* ram_style = "distributed" *)
+    reg [`BP_KIND_WIDTH-1:0] btb_kind1 [0:BTB_SETS-1];
+    (* ram_style = "distributed" *)
+    reg [`INST_ADDR_WIDTH-1:0] btb_target0 [0:BTB_SETS-1];
+    (* ram_style = "distributed" *)
+    reg [`INST_ADDR_WIDTH-1:0] btb_target1 [0:BTB_SETS-1];
     reg btb_lru [0:BTB_SETS-1];
 
     (* ram_style = "distributed" *) reg [1:0] bht_ctr [0:BHT_ENTRIES-1];
@@ -102,20 +114,20 @@ module sbpu (
         pc_i[2+:BHT_INDEX_WIDTH] ^ fold_history(history_i);
 
     wire pred_hit0 =
-        btb_valid[0][pred_btb_index] &&
-        (btb_tag[0][pred_btb_index] == pred_btb_tag);
+        btb_valid0[pred_btb_index] &&
+        (btb_tag0[pred_btb_index] == pred_btb_tag);
     wire pred_hit1 =
-        btb_valid[1][pred_btb_index] &&
-        (btb_tag[1][pred_btb_index] == pred_btb_tag);
+        btb_valid1[pred_btb_index] &&
+        (btb_tag1[pred_btb_index] == pred_btb_tag);
     wire pred_hit = pred_hit0 || pred_hit1;
     wire pred_way = pred_hit0 ? 1'b0 : 1'b1;
 
     wire [`BP_KIND_WIDTH-1:0] pred_kind =
-        pred_way ? btb_kind[1][pred_btb_index] :
-                   btb_kind[0][pred_btb_index];
+        pred_way ? btb_kind1[pred_btb_index] :
+                   btb_kind0[pred_btb_index];
     wire [`INST_ADDR_WIDTH-1:0] pred_target =
-        pred_way ? btb_target[1][pred_btb_index] :
-                   btb_target[0][pred_btb_index];
+        pred_way ? btb_target1[pred_btb_index] :
+                   btb_target0[pred_btb_index];
     wire [1:0] pred_bht_ctr = bht_ctr[pred_bht_index];
     wire pred_dir_taken = pred_bht_ctr[1];
     wire inst_is_jal = inst_valid_i && (inst_i[6:0] == `INST_JAL);
@@ -159,11 +171,11 @@ module sbpu (
         fold_history(bp_update_history_i);
 
     wire update_hit0 =
-        btb_valid[0][update_btb_index] &&
-        (btb_tag[0][update_btb_index] == update_btb_tag);
+        btb_valid0[update_btb_index] &&
+        (btb_tag0[update_btb_index] == update_btb_tag);
     wire update_hit1 =
-        btb_valid[1][update_btb_index] &&
-        (btb_tag[1][update_btb_index] == update_btb_tag);
+        btb_valid1[update_btb_index] &&
+        (btb_tag1[update_btb_index] == update_btb_tag);
     wire update_way =
         update_hit0 ? 1'b0 :
         update_hit1 ? 1'b1 :
@@ -188,48 +200,59 @@ module sbpu (
     endfunction
 
     integer init_i;
-    integer init_w;
     initial begin
         for (init_i = 0; init_i < BHT_ENTRIES; init_i = init_i + 1) begin
             bht_ctr[init_i] = BHT_WEAK_T;
         end
         for (init_i = 0; init_i < BTB_SETS; init_i = init_i + 1) begin
             btb_lru[init_i] = 1'b0;
-            for (init_w = 0; init_w < BTB_WAYS; init_w = init_w + 1) begin
-                btb_valid[init_w][init_i] = 1'b0;
-                btb_tag[init_w][init_i] = {BTB_TAG_WIDTH{1'b0}};
-                btb_kind[init_w][init_i] = `BPKIND_INVALID;
-                btb_target[init_w][init_i] = {`INST_ADDR_WIDTH{1'b0}};
-            end
+            btb_valid0[init_i] = 1'b0;
+            btb_valid1[init_i] = 1'b0;
+            btb_tag0[init_i] = {BTB_TAG_WIDTH{1'b0}};
+            btb_tag1[init_i] = {BTB_TAG_WIDTH{1'b0}};
+            btb_kind0[init_i] = `BPKIND_INVALID;
+            btb_kind1[init_i] = `BPKIND_INVALID;
+            btb_target0[init_i] = {`INST_ADDR_WIDTH{1'b0}};
+            btb_target1[init_i] = {`INST_ADDR_WIDTH{1'b0}};
         end
     end
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            for (init_i = 0; init_i < BHT_ENTRIES; init_i = init_i + 1) begin
-                bht_ctr[init_i] <= BHT_WEAK_T;
-            end
             for (init_i = 0; init_i < BTB_SETS; init_i = init_i + 1) begin
                 btb_lru[init_i] <= 1'b0;
-                for (init_w = 0; init_w < BTB_WAYS; init_w = init_w + 1) begin
-                    btb_valid[init_w][init_i] <= 1'b0;
-                    btb_tag[init_w][init_i] <= {BTB_TAG_WIDTH{1'b0}};
-                    btb_kind[init_w][init_i] <= `BPKIND_INVALID;
-                    btb_target[init_w][init_i] <= {`INST_ADDR_WIDTH{1'b0}};
-                end
+                btb_valid0[init_i] <= 1'b0;
+                btb_valid1[init_i] <= 1'b0;
             end
         end else if (bp_update_valid_i) begin
+            if (update_btb_entry) begin
+                if (update_way) begin
+                    btb_valid1[update_btb_index] <= 1'b1;
+                end else begin
+                    btb_valid0[update_btb_index] <= 1'b1;
+                end
+                btb_lru[update_btb_index] <= ~update_way;
+            end
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (rst_n && bp_update_valid_i) begin
             if (bp_update_kind_i == `BPKIND_BRANCH) begin
                 bht_ctr[update_bht_index] <=
                     bht_sat_update(bp_update_counter_i, bp_update_taken_i);
             end
 
             if (update_btb_entry) begin
-                btb_valid[update_way][update_btb_index] <= 1'b1;
-                btb_tag[update_way][update_btb_index] <= update_btb_tag;
-                btb_kind[update_way][update_btb_index] <= bp_update_kind_i;
-                btb_target[update_way][update_btb_index] <= bp_update_target_i;
-                btb_lru[update_btb_index] <= ~update_way;
+                if (update_way) begin
+                    btb_tag1[update_btb_index] <= update_btb_tag;
+                    btb_kind1[update_btb_index] <= bp_update_kind_i;
+                    btb_target1[update_btb_index] <= bp_update_target_i;
+                end else begin
+                    btb_tag0[update_btb_index] <= update_btb_tag;
+                    btb_kind0[update_btb_index] <= bp_update_kind_i;
+                    btb_target0[update_btb_index] <= bp_update_target_i;
+                end
             end
         end
     end
