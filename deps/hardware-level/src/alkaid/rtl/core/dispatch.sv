@@ -4217,6 +4217,8 @@ module dispatch #(
 	        .sys_op_dret_o  (logic_sys_op_dret)
 	    );
 
+    generate
+        if (ENABLE_SUPERSCALAR) begin : gen_lane1_dispatch_decoders
 	    dispatch_logic u_dp_lane1_dispatch_logic (
 	        .dec_info_bus_i(dp_issue1_dec_info_bus),
 	        .dec_imm_i     (dp_issue1_dec_imm),
@@ -4354,6 +4356,118 @@ module dispatch #(
         .sys_op_fence_o (lane1_logic_sys_op_fence),
 	        .sys_op_dret_o  (lane1_logic_sys_op_dret)
 	    );
+        end else begin : gen_no_lane1_dispatch_decoders
+            assign dp_lane1_logic_req_alu = 1'b0;
+            assign dp_lane1_logic_alu_op_info = '0;
+            assign dp_lane1_logic_req_bjp = 1'b0;
+            assign dp_lane1_logic_bjp_op_jal = 1'b0;
+            assign dp_lane1_logic_bjp_op_beq = 1'b0;
+            assign dp_lane1_logic_bjp_op_bne = 1'b0;
+            assign dp_lane1_logic_bjp_op_blt = 1'b0;
+            assign dp_lane1_logic_bjp_op_bltu = 1'b0;
+            assign dp_lane1_logic_bjp_op_bge = 1'b0;
+            assign dp_lane1_logic_bjp_op_bgeu = 1'b0;
+            assign dp_lane1_logic_bjp_op_jalr = 1'b0;
+            assign dp_lane1_logic_bjp_adder_result = '0;
+            assign dp_lane1_logic_req_mul = 1'b0;
+            assign dp_lane1_logic_mul_op_mul = 1'b0;
+            assign dp_lane1_logic_mul_op_mulh = 1'b0;
+            assign dp_lane1_logic_mul_op_mulhsu = 1'b0;
+            assign dp_lane1_logic_mul_op_mulhu = 1'b0;
+            assign dp_lane1_logic_req_div = 1'b0;
+            assign dp_lane1_logic_div_op_div = 1'b0;
+            assign dp_lane1_logic_div_op_divu = 1'b0;
+            assign dp_lane1_logic_div_op_rem = 1'b0;
+            assign dp_lane1_logic_div_op_remu = 1'b0;
+            assign dp_lane1_logic_div_op_word = 1'b0;
+            assign dp_lane1_logic_req_csr = 1'b0;
+            assign dp_lane1_logic_csr_csrrw = 1'b0;
+            assign dp_lane1_logic_csr_csrrs = 1'b0;
+            assign dp_lane1_logic_csr_csrrc = 1'b0;
+            assign dp_lane1_logic_req_mem = 1'b0;
+            assign dp_lane1_logic_mem_op_lb = 1'b0;
+            assign dp_lane1_logic_mem_op_lh = 1'b0;
+            assign dp_lane1_logic_mem_op_lw = 1'b0;
+            assign dp_lane1_logic_mem_op_lbu = 1'b0;
+            assign dp_lane1_logic_mem_op_lhu = 1'b0;
+            assign dp_lane1_logic_mem_op_lwu = 1'b0;
+            assign dp_lane1_logic_mem_op_ld = 1'b0;
+            assign dp_lane1_logic_mem_op_load = 1'b0;
+            assign dp_lane1_logic_mem_op_store = 1'b0;
+            assign dp_lane1_logic_mem_op_sb = 1'b0;
+            assign dp_lane1_logic_mem_op_sh = 1'b0;
+            assign dp_lane1_logic_mem_op_sw = 1'b0;
+            assign dp_lane1_logic_mem_op_sd = 1'b0;
+            assign dp_lane1_logic_mem_op_amo = 1'b0;
+            assign dp_lane1_logic_mem_amo_op = '0;
+            assign dp_lane1_logic_mem_op_amo_d = 1'b0;
+            assign dp_lane1_logic_mem_addr = '0;
+            assign dp_lane1_logic_mem_wmask = '0;
+            assign dp_lane1_logic_mem_misaligned_load = 1'b0;
+            assign dp_lane1_logic_mem_misaligned_store = 1'b0;
+            assign dp_lane1_logic_sys_op_nop = 1'b0;
+            assign dp_lane1_logic_sys_op_mret = 1'b0;
+            assign dp_lane1_logic_sys_op_ecall = 1'b0;
+            assign dp_lane1_logic_sys_op_ebreak = 1'b0;
+            assign dp_lane1_logic_sys_op_fence = 1'b0;
+            assign dp_lane1_logic_sys_op_dret = 1'b0;
+
+            assign lane1_logic_req_alu = 1'b0;
+            assign lane1_logic_alu_op_info = '0;
+            assign lane1_logic_req_bjp = 1'b0;
+            assign lane1_logic_bjp_op_jal = 1'b0;
+            assign lane1_logic_bjp_op_beq = 1'b0;
+            assign lane1_logic_bjp_op_bne = 1'b0;
+            assign lane1_logic_bjp_op_blt = 1'b0;
+            assign lane1_logic_bjp_op_bltu = 1'b0;
+            assign lane1_logic_bjp_op_bge = 1'b0;
+            assign lane1_logic_bjp_op_bgeu = 1'b0;
+            assign lane1_logic_bjp_op_jalr = 1'b0;
+            assign lane1_logic_bjp_adder_result = '0;
+            assign lane1_logic_req_mul = 1'b0;
+            assign lane1_logic_mul_op_mul = 1'b0;
+            assign lane1_logic_mul_op_mulh = 1'b0;
+            assign lane1_logic_mul_op_mulhsu = 1'b0;
+            assign lane1_logic_mul_op_mulhu = 1'b0;
+            assign lane1_logic_req_div = 1'b0;
+            assign lane1_logic_div_op_div = 1'b0;
+            assign lane1_logic_div_op_divu = 1'b0;
+            assign lane1_logic_div_op_rem = 1'b0;
+            assign lane1_logic_div_op_remu = 1'b0;
+            assign lane1_logic_div_op_word = 1'b0;
+            assign lane1_logic_req_csr = 1'b0;
+            assign lane1_logic_csr_csrrw = 1'b0;
+            assign lane1_logic_csr_csrrs = 1'b0;
+            assign lane1_logic_csr_csrrc = 1'b0;
+            assign lane1_logic_req_mem = 1'b0;
+            assign lane1_logic_mem_op_lb = 1'b0;
+            assign lane1_logic_mem_op_lh = 1'b0;
+            assign lane1_logic_mem_op_lw = 1'b0;
+            assign lane1_logic_mem_op_lbu = 1'b0;
+            assign lane1_logic_mem_op_lhu = 1'b0;
+            assign lane1_logic_mem_op_lwu = 1'b0;
+            assign lane1_logic_mem_op_ld = 1'b0;
+            assign lane1_logic_mem_op_load = 1'b0;
+            assign lane1_logic_mem_op_store = 1'b0;
+            assign lane1_logic_mem_op_sb = 1'b0;
+            assign lane1_logic_mem_op_sh = 1'b0;
+            assign lane1_logic_mem_op_sw = 1'b0;
+            assign lane1_logic_mem_op_sd = 1'b0;
+            assign lane1_logic_mem_op_amo = 1'b0;
+            assign lane1_logic_mem_amo_op = '0;
+            assign lane1_logic_mem_op_amo_d = 1'b0;
+            assign lane1_logic_mem_addr = '0;
+            assign lane1_logic_mem_wmask = '0;
+            assign lane1_logic_mem_misaligned_load = 1'b0;
+            assign lane1_logic_mem_misaligned_store = 1'b0;
+            assign lane1_logic_sys_op_nop = 1'b0;
+            assign lane1_logic_sys_op_mret = 1'b0;
+            assign lane1_logic_sys_op_ecall = 1'b0;
+            assign lane1_logic_sys_op_ebreak = 1'b0;
+            assign lane1_logic_sys_op_fence = 1'b0;
+            assign lane1_logic_sys_op_dret = 1'b0;
+        end
+    endgenerate
 
 	    dispatch_logic u_current_side_dispatch_logic (
 	        .dec_info_bus_i(dec_info_bus_i),
