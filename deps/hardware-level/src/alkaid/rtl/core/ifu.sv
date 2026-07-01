@@ -144,6 +144,8 @@ module ifu #(
     wire axi_is_pred_jalr;
     wire [`INST_ADDR_WIDTH-1:0] axi_pred_target;
     wire [BPU_GHR_BITS-1:0] axi_pred_ghr;
+    wire [`INST_ADDR_WIDTH-1:0] enhanced_predict_pc;
+    wire enhanced_pc_valid;
 
     // 合并跳转信号和地址
     wire jump_flag = jump_flag_i | branch_taken;  // 跳转标志
@@ -158,6 +160,12 @@ module ifu #(
     wire stall_predict = stall_if | pc_misaligned;
     wire stall_pc = stall_fetch || axi_pc_stall;  // PC暂停信号
     wire fast_redirect_fire;
+    // C 扩展下指令起点需要经过 c_stream 确认；增强 BPU 在该模式下使用
+    // 拆分后的指令 PC，避免对 32 位指令的后半字发起目标预测。
+    assign enhanced_predict_pc = ENABLE_C ? pred_inst_addr : pc;
+    assign enhanced_pc_valid = ENABLE_C ?
+        (pred_inst_valid && !jump_flag_i && !flush_flag) :
+        (!stall_pc && !jump_flag_i);
     generate
         if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_bpu
             enhanced_bpu #(
@@ -181,8 +189,8 @@ module ifu #(
             ) u_enhanced_bpu (
                 .clk              (clk),
                 .rst_n            (rst_n),
-                .pc_i             (pc),
-                .pc_valid_i       (!stall_pc && !jump_flag_i),
+                .pc_i             (enhanced_predict_pc),
+                .pc_valid_i       (enhanced_pc_valid),
                 .branch_taken_o   (branch_taken),
                 .branch_addr_o    (branch_addr),
                 .pred_taken_o     (pred_taken),
@@ -241,7 +249,22 @@ module ifu #(
     endgenerate
 
     generate
-        if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_fetch_meta_select
+        if (ENABLE_BPU_ENHANCED && ENABLE_C) begin : gen_enhanced_c_fetch_meta_select
+            assign pipe_pred_taken = pred_taken;
+            assign pipe_is_pred_branch = is_pred_branch;
+            assign pipe_is_pred_jalr = is_pred_jalr;
+            assign pipe_pred_target = pred_target;
+            assign pipe_pred_ghr = pred_ghr;
+
+            // 预测点后移到 c_stream 后，顺序预取可能已经进入 AXI FIFO；
+            // 预测跳转需要和普通冲刷一样清空这些请求。
+            assign axi_jump_flag = jump_flag;
+            assign axi_pred_taken = 1'b0;
+            assign axi_is_pred_branch = 1'b0;
+            assign axi_is_pred_jalr = 1'b0;
+            assign axi_pred_target = {`INST_ADDR_WIDTH{1'b0}};
+            assign axi_pred_ghr = {BPU_GHR_BITS{1'b0}};
+        end else if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_fetch_meta_select
             assign pipe_pred_taken = pred_taken_axi;
             assign pipe_is_pred_branch = is_pred_branch_axi;
             assign pipe_is_pred_jalr = is_pred_jalr_axi;
