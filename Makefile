@@ -2,6 +2,7 @@ SIM_ROOT_DIR     := ${PWD}
 include $(SIM_ROOT_DIR)/make.conf
 
 DUMMY_TEST_PROGRAM     := ${BUILD_DIR}/dummy_test/dummy_test
+DHRY_ITERS ?= 2000
 CORE_NAME = $(shell echo $(CORE) | tr a-z A-Z)
 core_name = $(shell echo $(CORE) | tr A-Z a-z)
 
