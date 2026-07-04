@@ -1,166 +1,216 @@
-# Alkaid RISC-V CPU 仿真测试环境
+# Alkaid RISC-V CPU 仿真与 FPGA 工程环境
 
-## 项目概述
+## 项目简介
 
-这是一个用于测试和验证代号为Alkaid的RISC-V处理器的仿真项目。本项目提供了完整的编译、仿真和测试环境，可用于验证处理器功能和性能。
+Alkaid 是一个面向 FPGA 实现的可配置 RISC-V 处理器项目。本仓库提供 RTL、裸机软件、RT-Thread/RT-Thread Nano 软件环境、RISC-V ISA 测试、CoreMark/Dhrystone 性能测试，以及 Vivado IP 同步、综合和实现脚本。
 
-**CPU源代码位置**: 本项目的RISC-V CPU（Alkaid）源代码存储在 `deps/hardware-level/src/alkaid/` 目录中。
+处理器 RTL 位于 `deps/hardware-level/src/alkaid/`。Vivado IP 工程同步脚本会将 RTL 和参数配置同步到外部 IP 仓库，用于 block design 集成。
 
-## 功能特性
+## 主要功能
 
-- RISC-V Alkaid处理器的Verilator仿真
-- RISC-V汇编和C代码的编译与执行
-- 标准RISC-V指令集测试套件的运行与验证
-- 支持RT-Thread/RT-Thread Nano实时操作系统仿真
-- 支持CoreMark跑分测试
-- 支持C语言裸机程序仿真
-- 波形查看和调试支持
-- 自动化测试与批量回归
-- 支持多种调试方式（波形/日志）
+- Verilator 仿真模型编译与运行。
+- RV32/RV64 可配置数据宽度。
+- 支持 RV32IM/RV64IM 基础配置。
+- 可选指令集扩展：A、C、Zba、Zbb、Zbs。
+- 可选非对齐数据访问、LSU hot cache、基础分支预测、增强分支预测、TAGE 预测器。
+- 裸机 C 程序、汇编程序、CoreMark、Dhrystone、RT-Thread、RT-Thread Nano 仿真。
+- RISC-V ISA 测试批量编译和回归运行。
+- Vivado SoC IP 同步、OOC 综合、顶层综合、实现和时序/资源报告生成。
+- 可参数化外设开关、存储初始化文件和 Vivado IP GUI 设置。
 
 ## 目录结构
 
-```
+```text
 .
-├── .gitignore              # Git忽略文件配置
-├── make.conf               # 构建配置文件
-├── Makefile                # 项目主Makefile
-├── README.md               # 项目说明文档
-├── build/                  # 构建输出目录
-├── c_src/                  # C源代码及汇编代码目录（裸机程序/测试用例）
-├── deps/                   # 依赖项目目录
-│   ├── hardware-level/     # 硬件级模拟器相关
-│   │   └── src/alkaid/     # CPU源代码存储位置
-│   ├── software-level/     # 软件级工具链和测试
-│   │   ├── bsp/                # C语言裸机BSP支持包
-│   │   ├── test/               # 测试相关源代码
-│   │   │   ├── coremark/       # CoreMark源代码
-│   │   │   └── isa/            # RISC-V指令集测试源代码
-│   │   ├── rt-thread/          # RT-Thread操作系统源代码
-│   │   └── rt-thread-nano/     # RT-Thread Nano操作系统源代码
-│   └── tools/              # 辅助脚本和工具
+├── Makefile
+├── make.conf
+├── README.md
+├── build/
+├── c_src/
+├── deps/
+│   ├── hardware-level/
+│   │   └── src/alkaid/
+│   ├── software-level/
+│   │   ├── bsp/
+│   │   ├── test/
+│   │   │   ├── coremark/
+│   │   │   ├── dhrystone/
+│   │   │   └── isa_test/
+│   │   ├── rt-thread/
+│   │   └── rt-thread-nano/
+│   └── tools/
+└── docs/
 ```
 
-## 系统要求
+## 环境要求
 
-**⚠️ 重要提示：本项目仅支持在Linux系统环境下运行**
+本项目只面向 Linux 环境。建议使用 Ubuntu 22.04 或 openSUSE Tumbleweed。
 
-- 必须使用Linux操作系统
-- 推荐使用Ubuntu 22.04等较新的Linux发行版
-- 不支持Windows或macOS系统
-- 系统需具备基础C++编译套件（如GCC、G++）
-- 依赖`libelf`开发库（如`libelf-dev`，可通过`sudo apt install libelf-dev`安装）
+基础依赖包括：
 
-## 命令指南
+- GNU make
+- GCC/G++
+- Verilator
+- libelf 开发库，例如 Ubuntu 下安装 `libelf-dev`
+- gtkwave，可选，用于查看波形
+- Vivado 2024.2，可选，用于 FPGA IP、综合和实现
 
-### 核心命令
+RISC-V GCC 工具链默认从 `deps/software-level/bin/` 下使用。首次运行相关构建目标时，项目脚本会按本地配置准备依赖工具。
 
-| 命令 | 说明 |
-|------|------|
-| `make alkaid` | 编译Alkaid处理器的Verilator仿真模型 |
-| `make test_all TESTCASE=xxx` | **一键编译CPU仿真模型并执行所有指令集测试，可选参数TESTCASE指定测试类型(支持um,ui,mi)** |
-| `make clean` | 清理所有构建产物 |
+## 常用命令
 
-### 代码编译指令
+### 仿真模型
 
 | 命令 | 说明 |
-|------|------|
-| `make asm` | 编译汇编源代码 |
-| `make compile_test_src` | 编译RISC-V指令集测试源代码 |
-| `make c_src` | 编译C语言裸机程序 |
-| `make coremark` | 编译并仿真CoreMark跑分程序 |
-| `make build_rt_thread` | 编译RT-Thread实时操作系统 |
-| `make rt_thread_nano` | 编译并仿真RT-Thread Nano |
-| `make pkgs_update` | 更新RT-Thread依赖包 |
-| `make menuconfig` | 配置RT-Thread内核和组件 |
+| --- | --- |
+| `make alkaid` | 编译默认仿真模型 |
+| `make alkaid_no_timeout` | 编译关闭测试超时的仿真模型，常用于性能测试或 RTOS 仿真 |
+| `make clean` | 删除构建产物 |
 
-### 执行与测试指令
+### ISA 测试
 
-| 命令 | 说明 |
-|------|------|
-| `make run PROGRAM_NAME=xxx` | 运行指定程序(需先用`make asm`编译) |
-| `make test TESTCASE=xxx` | 编译并运行测试用例，可选参数TESTCASE指定特定的RISC-V指令测试程序 |
-| `make run_csrc` | 仿真C语言裸机程序 |
-| `make sim_rt_thread` | 仿真RT-Thread操作系统 |
-| `make sim_rt_thread` | 仿真RT-Thread |
-| `make sim_rt_thread_nano` | 仿真RT-Thread Nano |
-
-## 使用教程
-
-### 快速开始
-
-编译CPU仿真器并运行测试程序:
+运行当前配置支持的全部 ISA 测试：
 
 ```bash
-# 编译Alkaid处理器仿真器
-make alkaid
-
-# 编译测试程序
-make asm
-
-# 运行测试程序,默认名称为test
-make run
-```
-
-### 全面测试
-
-验证CPU对RISC-V指令集的支持:
-
-```bash
-# 运行所有指令集测试
 make test_all
+```
 
-# 只运行整数乘除法(um)和基本整数(ui)指令集测试
-make test_all TESTCASE=um,ui
+运行 RV32 全扩展 ISA 测试：
 
-# 运行特定的测试程序
+```bash
+make test_all XLEN=32 ENABLE_C=1 ENABLE_A=1 ENABLE_ZBA=1 ENABLE_ZBB=1 ENABLE_ZBS=1 ENABLE_MISALIGNED_DATA=1
+```
+
+运行 RV64 全扩展 ISA 测试：
+
+```bash
+make test_all XLEN=64 ENABLE_C=1 ENABLE_A=1 ENABLE_ZBA=1 ENABLE_ZBB=1 ENABLE_ZBS=1 ENABLE_MISALIGNED_DATA=1
+```
+
+按类别运行：
+
+```bash
+make test_all TESTCASE=ui
+make test_all TESTCASE=um
+make test_all TESTCASE=mi
+make test_all TESTCASE=uc ENABLE_C=1
+make test_all TESTCASE=ua ENABLE_A=1
+make test_all TESTCASE=uz ENABLE_ZBA=1 ENABLE_ZBB=1 ENABLE_ZBS=1
+```
+
+运行单个测试：
+
+```bash
+make test TESTCASE=rv32ui-p-add
 make test TESTCASE=rv32um-p-div
 ```
 
-#### 测试集分类说明
+测试类别说明：
 
-- `ui`: 基本整数指令测试 (如add, sub, and, or等)
-- `um`: 整数乘除法指令测试 (如mul, div, rem等)
-- `mi`: 机器模式指令测试 (如csr访问等)
+| 类别 | 说明 |
+| --- | --- |
+| `ui` | 基本整数指令测试 |
+| `um` | M 扩展乘除法指令测试 |
+| `mi` | 机器模式和 CSR 相关测试 |
+| `uc` | C 压缩指令测试，需要 `ENABLE_C=1` |
+| `ua` | A 原子指令测试，需要 `ENABLE_A=1` |
+| `uz` | Zba/Zbb/Zbs 位操作扩展测试 |
 
-### C语言/RT-Thread/CoreMark仿真
+测试日志输出到 `build/test_out/`。
+
+### 裸机程序与性能测试
+
+| 命令 | 说明 |
+| --- | --- |
+| `make asm` | 编译 `c_src/` 下的汇编测试程序 |
+| `make run PROGRAM_NAME=test` | 运行已编译的汇编程序 |
+| `make c_src` | 编译裸机 C 程序 |
+| `make run_csrc` | 编译并仿真裸机 C 程序 |
+| `make coremark` | 编译并仿真 CoreMark |
+| `make dhrystone` | 编译并仿真 Dhrystone |
+
+常用性能配置可以直接通过命令行参数传入：
 
 ```bash
-# 编译并仿真C语言裸机程序
-make run_csrc
-
-# 编译并仿真CoreMark
-make coremark
-
-# 编译并仿真RT-Thread
-make sim_rt_thread
-
-# 编译并仿真RT-Thread Nano
-make rt_thread_nano
+make coremark ENABLE_LSU_HOT_CACHE=1 ENABLE_BPU_ENHANCED=1 ENABLE_BPU_TAGE=1 ENABLE_ZBA=1 ENABLE_ZBB=1 ENABLE_ZBS=1
 ```
 
-## 环境兼容性
+### RT-Thread
 
-项目会自动下载所需的工具链和依赖项。**仅在以下Linux发行版**上进行了测试:
+| 命令 | 说明 |
+| --- | --- |
+| `make build_rt_thread` | 编译 RT-Thread |
+| `make sim_rt_thread` | 编译并仿真 RT-Thread |
+| `make rt_thread_nano` | 编译并仿真 RT-Thread Nano |
+| `make menuconfig` | 进入 RT-Thread 配置界面 |
+| `make pkgs_update` | 更新 RT-Thread 软件包 |
 
-- Ubuntu 22.04 LTS
-- openSUSE Tumbleweed 20250531
+### Vivado FPGA 工程
 
-本项目依赖于多个Linux特有的工具和库，**需要安装libelf开发库**（如`libelf-dev`），无法在Windows或macOS上运行。
+Vivado 相关路径默认在 `make.conf` 和 `Makefile` 中配置。常用目标如下：
 
-## 调试功能
+| 命令 | 说明 |
+| --- | --- |
+| `make vivado_alkaid_soc_sync_rtl` | 将 RTL 同步到 Vivado IP 源码目录 |
+| `make vivado_alkaid_soc_sync_ip` | 刷新 IP 参数、XGUI 和 block design 生成文件 |
+| `make vivado_alkaid_soc_ip_synth` | 运行 Alkaid SoC IP OOC 综合 |
+| `make vivado_alkaid_soc_synth` | 运行 SoC wrapper 综合 |
+| `make vivado_alkaid_soc_impl` | 运行实现并生成时序/资源报告 |
+| `make vivado_alkaid_soc` | 顺序执行 IP 同步、综合和实现 |
 
-本项目支持多种调试方式:
+示例：
 
-- 通过`make run`、`make run_csrc`、`make coremark`等命令会自动打开波形查看器(如果安装了gtkwave)
-- 支持汇编/反汇编/内存dump文件查看(通过vim/gvim)
-- 支持RT-Thread/RT-Thread Nano仿真调试
-- 支持批量自动化测试与回归分析
+```bash
+make vivado_alkaid_soc VIVADO_MAX_THREADS=2
+```
+
+## 配置参数
+
+主要参数可在 `make.conf` 中修改，也可以在命令行覆盖。
+
+| 参数 | 说明 | 默认值 |
+| --- | --- | --- |
+| `XLEN` | 数据宽度，支持 `32` 或 `64` | `32` |
+| `ENABLE_C` | 启用 C 压缩指令扩展 | `0` |
+| `ENABLE_A` | 启用 A 原子指令扩展 | `0` |
+| `ENABLE_ZBA` | 启用 Zba 位操作扩展 | `0` |
+| `ENABLE_ZBB` | 启用 Zbb 位操作扩展 | `0` |
+| `ENABLE_ZBS` | 启用 Zbs 位操作扩展 | `0` |
+| `ENABLE_MISALIGNED_DATA` | 启用非对齐数据访问 | `0` |
+| `ENABLE_LSU_HOT_CACHE` | 启用 LSU hot cache | `0` |
+| `LSU_HOT_CACHE_DEPTH` | LSU hot cache 表项数 | `2` |
+| `ENABLE_BPU_LOOP_PRED` | 启用循环计数预测器 | `1` |
+| `ENABLE_BPU_CORR_PRED` | 启用二级历史预测器 | `1` |
+| `ENABLE_BPU_ENHANCED` | 启用增强分支预测器 | `0` |
+| `ENABLE_BPU_TAGE` | 在增强分支预测器中启用 TAGE | `0` |
+| `INIT_ITCM` | 启用指令存储初始化文件 | `0` |
+| `INIT_DTCM` | 启用数据存储初始化文件 | `0` |
+
+示例：
+
+```bash
+make test_all XLEN=32 ENABLE_ZBA=1 ENABLE_ZBB=1 ENABLE_ZBS=1
+make coremark ENABLE_LSU_HOT_CACHE=1 ENABLE_BPU_ENHANCED=1
+```
+
+## 输出文件
+
+常见输出目录：
+
+| 路径 | 内容 |
+| --- | --- |
+| `build/test_compiled/` | ISA 测试 ELF、dump、bin、mem 和 verilog 文件 |
+| `build/test_out/` | ISA 测试运行日志 |
+| `build/sim_out/` | 仿真输出、波形和运行日志 |
+| `build/coremark_tmp/` | CoreMark 编译产物 |
+| `build/dhrystone_tmp/` | Dhrystone 编译产物 |
+| `build/alkaid_ooc_reports/` | Vivado OOC 综合报告 |
+| `build/alkaid_impl_reports/` | Vivado 实现报告 |
 
 ## 注意事项
 
-- 本项目**只能在Linux系统上运行**，不支持Windows或macOS
-- 首次运行需要下载工具链，请确保网络连接正常
-- 波形查看需要安装gtkwave工具
-- 需要安装libelf开发库（如`sudo apt install libelf-dev`）
-- 项目使用了Linux特有的工具和系统调用，无法移植至其他操作系统
+- 指令集扩展测试只会在对应开关启用后编译和运行。
+- `ENABLE_MISALIGNED_DATA=0` 时，非对齐数据访问相关测试会被过滤。
+- `ENABLE_BPU_TAGE=1` 需要同时设置 `ENABLE_BPU_ENHANCED=1` 才会生效。
+- `make test_all` 会重新编译仿真模型和 ISA 测试，运行时间较长。
+- Vivado GUI 已打开时，IP XGUI Tcl 可能被缓存；更新 IP GUI 后需要刷新 IP Catalog 或重新打开 Customize IP 窗口。
