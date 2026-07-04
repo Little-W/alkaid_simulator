@@ -83,6 +83,65 @@ proc remove_duplicate_perip_top_sources {xml_file} {
     remove_xml_file_entry_by_suffix $xml_file "src/apb_uart/apb_uart.v"
 }
 
+proc remove_stale_ooo_component_sources {xml_file ip_repo_src} {
+    remove_xml_file_entry_by_suffix $xml_file "src/ooo_dispatch_dp.sv"
+    remove_xml_file_entry_by_suffix $xml_file "src/branch_context.sv"
+
+    foreach stale_file {
+        ooo_dispatch_dp.sv
+        branch_context.sv
+    } {
+        set path [file join $ip_repo_src $stale_file]
+        if {[file exists $path]} {
+            puts "Removing stale Alkaid SoC source $path"
+            file delete -force $path
+        }
+    }
+}
+
+proc remove_stale_ooo_component_parameters {component_xml} {
+    if {![file exists $component_xml]} {
+        return
+    }
+
+    set fp [open $component_xml r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    set content [remove_xml_named_block $content modelParameter ENABLE_SUPERSCALAR changed]
+    set content [remove_xml_named_block $content parameter ENABLE_SUPERSCALAR changed]
+
+    if {$changed} {
+        set fp [open $component_xml w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Removed stale OoO IP parameters from $component_xml"
+    }
+}
+
+proc remove_stale_ooo_xgui_parameters {xgui_tcl} {
+    if {![file exists $xgui_tcl]} {
+        return
+    }
+
+    set fp [open $xgui_tcl r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    set content [remove_tcl_proc $content "update_PARAM_VALUE.ENABLE_SUPERSCALAR" changed]
+    set content [remove_tcl_proc $content "validate_PARAM_VALUE.ENABLE_SUPERSCALAR" changed]
+    set content [remove_tcl_proc $content "update_MODELPARAM_VALUE.ENABLE_SUPERSCALAR" changed]
+
+    if {$changed} {
+        set fp [open $xgui_tcl w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Removed stale OoO XGUI procs from $xgui_tcl"
+    }
+}
+
 proc ensure_component_source_file {component_xml source_name anchor_name} {
     if {![file exists $component_xml]} {
         puts "WARNING: IP component.xml not found: $component_xml"
@@ -275,7 +334,7 @@ proc remove_tcl_proc {content proc_name changed_var} {
 proc remove_xml_named_block {content tag_name object_name changed_var} {
     upvar $changed_var changed
 
-    set start_tag "<spirit:${tag_name}>"
+    set start_re "<spirit:${tag_name}(>| )"
     set end_tag "</spirit:${tag_name}>"
     set name_tag "<spirit:name>${object_name}</spirit:name>"
     set out_lines [list]
@@ -283,7 +342,7 @@ proc remove_xml_named_block {content tag_name object_name changed_var} {
     set in_block 0
 
     foreach line [split $content "\n"] {
-        if {!$in_block && [string first $start_tag $line] >= 0} {
+        if {!$in_block && [regexp $start_re $line]} {
             set in_block 1
             set block_lines [list $line]
             continue
@@ -1393,48 +1452,6 @@ proc alkaid_bpu_param_enablement_default {name} {
 }
 
 proc alkaid_bpu_xgui_update_param_proc {name} {
-    if {$name in [alkaid_bpu_loop_param_names]} {
-        return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s PARAM_VALUE.ENABLE_BPU_LOOP_PRED } {
-  set loop_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_LOOP_PRED}]]
-  set_property enabled $loop_on ${PARAM_VALUE.%s}
-}
-} $name $name $name]
-    }
-
-    if {$name in [alkaid_bpu_corr_param_names]} {
-        return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s PARAM_VALUE.ENABLE_BPU_ENHANCED PARAM_VALUE.ENABLE_BPU_CORR_PRED } {
-  set enhanced_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
-  set corr_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_CORR_PRED}]]
-  set_property enabled [expr {!$enhanced_on && $corr_on}] ${PARAM_VALUE.%s}
-}
-} $name $name $name]
-    }
-
-    if {$name in [alkaid_bpu_base_param_names]} {
-        return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s PARAM_VALUE.ENABLE_BPU_ENHANCED } {
-  set enhanced_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
-  set_property enabled [expr {!$enhanced_on}] ${PARAM_VALUE.%s}
-}
-} $name $name $name]
-    }
-
-    if {$name in [alkaid_bpu_tage_param_names]} {
-        return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s PARAM_VALUE.ENABLE_BPU_ENHANCED PARAM_VALUE.ENABLE_BPU_TAGE } {
-  set enhanced_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
-  set tage_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_TAGE}]]
-  set_property enabled [expr {$enhanced_on && $tage_on}] ${PARAM_VALUE.%s}
-}
-} $name $name $name]
-    }
-
-    if {$name in [alkaid_bpu_enhanced_param_names]} {
-        return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s PARAM_VALUE.ENABLE_BPU_ENHANCED } {
-  set enhanced_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
-  set_property enabled $enhanced_on ${PARAM_VALUE.%s}
-}
-} $name $name $name]
-    }
-
     return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s } {}
 } $name $name]
 }
@@ -1443,7 +1460,7 @@ proc alkaid_bpu_xgui_param_enable_proc {name} {
     if {$name in [alkaid_bpu_loop_param_names]} {
         return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_BPU_LOOP_PRED } {
   set loop_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_LOOP_PRED}]]
-  set_property enabled $loop_on ${PARAM_ENABLEMENT.%s}
+  alkaid_xgui_set_enabled ${PARAM_ENABLEMENT.%s} $loop_on
 }
 } $name $name $name]
     }
@@ -1452,7 +1469,7 @@ proc alkaid_bpu_xgui_param_enable_proc {name} {
         return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_BPU_ENHANCED PARAM_VALUE.ENABLE_BPU_CORR_PRED } {
   set enhanced_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
   set corr_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_CORR_PRED}]]
-  set_property enabled [expr {!$enhanced_on && $corr_on}] ${PARAM_ENABLEMENT.%s}
+  alkaid_xgui_set_enabled ${PARAM_ENABLEMENT.%s} [expr {!$enhanced_on && $corr_on}]
 }
 } $name $name $name]
     }
@@ -1460,7 +1477,7 @@ proc alkaid_bpu_xgui_param_enable_proc {name} {
     if {$name in [alkaid_bpu_base_param_names]} {
         return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_BPU_ENHANCED } {
   set enhanced_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
-  set_property enabled [expr {!$enhanced_on}] ${PARAM_ENABLEMENT.%s}
+  alkaid_xgui_set_enabled ${PARAM_ENABLEMENT.%s} [expr {!$enhanced_on}]
 }
 } $name $name $name]
     }
@@ -1469,7 +1486,7 @@ proc alkaid_bpu_xgui_param_enable_proc {name} {
         return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_BPU_ENHANCED PARAM_VALUE.ENABLE_BPU_TAGE } {
   set enhanced_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
   set tage_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_TAGE}]]
-  set_property enabled [expr {$enhanced_on && $tage_on}] ${PARAM_ENABLEMENT.%s}
+  alkaid_xgui_set_enabled ${PARAM_ENABLEMENT.%s} [expr {$enhanced_on && $tage_on}]
 }
 } $name $name $name]
     }
@@ -1477,7 +1494,7 @@ proc alkaid_bpu_xgui_param_enable_proc {name} {
     if {$name in [alkaid_bpu_enhanced_param_names]} {
         return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_BPU_ENHANCED } {
   set enhanced_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_BPU_ENHANCED}]]
-  set_property enabled $enhanced_on ${PARAM_ENABLEMENT.%s}
+  alkaid_xgui_set_enabled ${PARAM_ENABLEMENT.%s} $enhanced_on
 }
 } $name $name $name]
     }
@@ -1487,6 +1504,13 @@ proc alkaid_bpu_xgui_param_enable_proc {name} {
 
 proc alkaid_bpu_xgui_helper_proc_specs {} {
     return [list \
+        [list alkaid_xgui_set_enabled {proc alkaid_xgui_set_enabled {param enabled} {
+  if {$enabled} {
+    set_property enabled true $param
+  } else {
+    set_property enabled false $param
+  }
+}}] \
         [list alkaid_set_bpu_guiparam_visible {proc alkaid_set_bpu_guiparam_visible {IPINST name visible} {
 }}] \
         [list alkaid_set_bpu_group_visible {proc alkaid_set_bpu_group_visible {IPINST name visible} {
@@ -1494,6 +1518,8 @@ proc alkaid_bpu_xgui_helper_proc_specs {} {
         [list alkaid_update_bpu_enhanced_gui_visibility {proc alkaid_update_bpu_enhanced_gui_visibility {IPINST enhanced_param} {
 }}] \
         [list alkaid_update_bpu_tage_gui_visibility {proc alkaid_update_bpu_tage_gui_visibility {IPINST enhanced_param tage_param} {
+}}] \
+        [list alkaid_update_bpu_loop_gui_visibility {proc alkaid_update_bpu_loop_gui_visibility {IPINST loop_param} {
 }}] \
         [list alkaid_update_bpu_gui_visibility {proc alkaid_update_bpu_gui_visibility {IPINST enhanced_param tage_param} {
 }}]]
@@ -1725,6 +1751,9 @@ proc ensure_alkaid_bpu_component_parameters {component_xml} {
             set default_enabled [alkaid_bpu_param_enablement_default $name]
             set content [alkaid_xml_set_named_block_enablement \
                 $content parameter $name parameterInfo PARAM_ENABLEMENT $param_dependency $default_enabled changed]
+        } else {
+            set content [alkaid_xml_remove_named_block_info \
+                $content parameter $name parameterInfo changed]
         }
     }
 
@@ -1773,6 +1802,9 @@ proc ensure_alkaid_bpu_xgui_parameters {xgui_tcl} {
         } else {
             set content [replace_tcl_proc $content $helper_name $helper_proc changed]
         }
+    }
+    foreach obsolete_helper {alkaid_set_bpu_guiparam_enabled alkaid_bpu_gui_param_bool} {
+        set content [remove_tcl_proc $content $obsolete_helper changed]
     }
 
     if {[string first "ipgui::add_param \$IPINST -name \"BPU_BHT_ENTRIES\"" $content] < 0} {
@@ -1839,6 +1871,7 @@ proc ensure_alkaid_bpu_xgui_parameters {xgui_tcl} {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
         set update_proc [string trimright [alkaid_bpu_xgui_param_enable_proc $name]]
         if {$update_proc eq ""} {
+            set content [remove_tcl_proc $content "update_PARAM_ENABLEMENT.$name" changed]
             continue
         }
         if {[string first "proc update_PARAM_ENABLEMENT.$name " $content] < 0} {
@@ -2058,7 +2091,6 @@ proc alkaid_xgui_init_gui_block {} {
         set widget [expr {$is_bool ? " -widget comboBox" : ""}]
         lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${enhanced_bpu_param_group}$widget\]"
         lappend lines "  set_property tooltip {$description} \${$name}"
-        lappend lines "  set_property enabled false \${$name}"
         lappend lines {}
     }
 
@@ -2070,7 +2102,6 @@ proc alkaid_xgui_init_gui_block {} {
         set widget [expr {$is_bool ? " -widget comboBox" : ""}]
         lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${tage_bpu_group}$widget\]"
         lappend lines "  set_property tooltip {$description} \${$name}"
-        lappend lines "  set_property enabled false \${$name}"
         lappend lines {}
     }
 
@@ -2085,7 +2116,6 @@ proc alkaid_xgui_init_gui_block {} {
         set widget [expr {$is_bool ? " -widget comboBox" : ""}]
         lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${tage_bpu_param_group}$widget\]"
         lappend lines "  set_property tooltip {$description} \${$name}"
-        lappend lines "  set_property enabled false \${$name}"
         lappend lines {}
     }
 
@@ -2273,6 +2303,38 @@ proc mirror_ip_user_shared_to_generated {project_path} {
 
     if {$mirrored_dirs == 0} {
         puts "WARNING: no ip_user_files ipshared src directory found to mirror"
+    }
+}
+
+proc remove_stale_alkaid_soc_ip_cache_dirs {project_path} {
+    set project_dir [file dirname $project_path]
+
+    set generated_dir_patterns [list \
+        [file join $project_dir rv_test.gen sources_1 bd alkaid_soc_t1 ip \
+            "alkaid_soc_t1_alkaid_soc_0_0*"] \
+        [file join $project_dir rv_test.ip_user_files bd alkaid_soc_t1 ip \
+            "alkaid_soc_t1_alkaid_soc_0_0*"] \
+        [file join $project_dir rv_test.runs \
+            alkaid_soc_t1_alkaid_soc_0_0_synth_1]]
+
+    foreach pattern $generated_dir_patterns {
+        foreach item [glob -nocomplain -types d $pattern] {
+            puts "Removing stale generated Alkaid SoC IP cache $item"
+            file delete -force $item
+        }
+    }
+
+    set ipshared_bases [list \
+        [file join $project_dir rv_test.gen sources_1 bd alkaid_soc_t1 ipshared] \
+        [file join $project_dir rv_test.ip_user_files bd alkaid_soc_t1 ipshared]]
+
+    foreach base $ipshared_bases {
+        foreach hash_dir [glob -nocomplain -directory $base -types d *] {
+            if {[file exists [file join $hash_dir src alkaid_soc_top.sv]]} {
+                puts "Removing stale generated Alkaid SoC ipshared cache $hash_dir"
+                file delete -force $hash_dir
+            }
+        }
     }
 }
 
@@ -2734,6 +2796,9 @@ set ip_component_xml [file join $ip_repo_dir component.xml]
 set ip_xgui_tcl [alkaid_xgui_tcl_path $ip_repo_dir]
 ensure_alkaid_component_identity $ip_component_xml
 remove_duplicate_perip_top_sources $ip_component_xml
+remove_stale_ooo_component_sources $ip_component_xml $ip_repo_src
+remove_stale_ooo_component_parameters $ip_component_xml
+remove_stale_ooo_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_hot_cache_component_parameters $ip_component_xml
 ensure_alkaid_mem_init_component_parameters $ip_component_xml
 ensure_alkaid_perip_component_parameters $ip_component_xml
@@ -2753,6 +2818,7 @@ ensure_component_source_file $ip_component_xml \
     "src/ifu_c_stream.sv" "src/rvc_decompressor.sv"
 ensure_component_source_file $ip_component_xml \
     "src/enhanced_bpu.sv" "src/sbpu.sv"
+remove_stale_alkaid_soc_ip_cache_dirs $project_path
 
 open_project $project_path
 configure_verilog_defines
@@ -2789,6 +2855,22 @@ save_bd_design
 # can leave stale generated IP DCPs in place.
 set_property synth_checkpoint_mode Hierarchical $bd_file
 generate_target all $bd_file
+
+set project_dir [file dirname $project_path]
+set wrapper_file [file join $project_dir rv_test.gen sources_1 bd alkaid_soc_t1 hdl alkaid_soc_t1_wrapper.v]
+if {[file exists $wrapper_file]} {
+    if {[llength [get_files -quiet $wrapper_file]] == 0} {
+        add_files -norecurse -fileset sources_1 $wrapper_file
+        puts "Registered generated BD wrapper in sources_1: $wrapper_file"
+    }
+    set_property used_in_synthesis true [get_files $wrapper_file]
+    set_property used_in_implementation true [get_files $wrapper_file]
+    set_property top alkaid_soc_t1_wrapper [get_filesets sources_1]
+    update_compile_order -fileset sources_1
+} else {
+    puts "WARNING: generated BD wrapper not found after generate_target: $wrapper_file"
+}
+
 export_ip_user_files -of_objects $bd_file -no_script -sync -force -quiet
 mirror_ip_user_shared_to_generated $project_path
 ensure_generated_ip_source_files $project_path "exu_bypass_bank.sv" "exu_bru.sv"
