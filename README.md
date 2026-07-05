@@ -145,6 +145,41 @@ make coremark ENABLE_LSU_HOT_CACHE=1 ENABLE_BPU_ENHANCED=1 ENABLE_BPU_TAGE=1 ENA
 | `make menuconfig` | 进入 RT-Thread 配置界面 |
 | `make pkgs_update` | 更新 RT-Thread 软件包 |
 
+RT-Thread Nano CoreMark 分支预测实时统计：
+
+```bash
+stdbuf -oL -eL make rt_thread_nano DUMPWAVE=0 XLEN=32 \
+  ENABLE_ZBA=1 ENABLE_ZBB=1 ENABLE_ZBS=1 \
+  ENABLE_MISALIGNED_DATA=1 \
+  ENABLE_LSU_HOT_CACHE=1 LSU_HOT_CACHE_DEPTH=64 \
+  ENABLE_BPU_ENHANCED=1 ENABLE_BPU_TAGE=1 \
+  BRANCH_STATS=1 2>&1 | tee build/rtt_branch_stats.log
+```
+
+`BRANCH_STATS=1` 会自动从 `build/rt_thread_nano_tmp/main.dump` 提取 CoreMark 计时区的 `start_time`/`stop_time` PC，并向仿真传入 `+coremark_start_pc`、`+coremark_stop_pc` 和 `+branch_stats_live`。当 log 出现 `TIMED_BRANCH_SNAPSHOT` 后，分支预测统计已经按 CoreMark timed region 固化并 flush 到输出，此时即使手动结束仿真，log 中的结果也是有效的。
+
+示例输出：
+
+```text
+TIMED_BRANCH_SNAPSHOT: total=50868726 cond=47422740 pred=19236558 rollback=1504453 false_pos=1504453 false_neg=2714368 miss=4218821 correct=43203919 accuracy=91.1038%
+Iterations/Sec   : 359.358226
+[0]crcfinal      : 0xd340
+```
+
+字段含义：
+
+| 字段 | 说明 |
+| --- | --- |
+| `cond` | CoreMark 计时区内条件分支数 |
+| `pred` | 预测为跳转的分支数 |
+| `false_pos` | 预测跳转但实际不跳转 |
+| `false_neg` | 未预测跳转但实际跳转 |
+| `miss` | `false_pos + false_neg` |
+| `correct` | `cond - miss` |
+| `accuracy` | `correct / cond` |
+
+若需要逐条打印分支误判调试信息，可额外加入 `BRANCH_DBG=1`，但输出会明显增多。
+
 ### Vivado FPGA 工程
 
 Vivado 相关路径默认在 `make.conf` 和 `Makefile` 中配置。常用目标如下：
@@ -183,6 +218,8 @@ make vivado_alkaid_soc VIVADO_MAX_THREADS=2
 | `ENABLE_BPU_CORR_PRED` | 启用二级历史预测器 | `1` |
 | `ENABLE_BPU_ENHANCED` | 启用增强分支预测器 | `0` |
 | `ENABLE_BPU_TAGE` | 在增强分支预测器中启用 TAGE | `0` |
+| `BRANCH_STATS` | 为 CoreMark/RT-Thread Nano CoreMark 打开 timed region 分支预测快照 | `0` |
+| `BRANCH_DBG` | 打印逐条分支误判调试信息，并隐式启用 timed region PC 提取 | `0` |
 | `INIT_ITCM` | 启用指令存储初始化文件 | `0` |
 | `INIT_DTCM` | 启用数据存储初始化文件 | `0` |
 
