@@ -1321,6 +1321,7 @@ module tb_top (
     reg [31:0] perf_fwd_bgeu;
     reg [31:0] perf_fwd_bgeu_taken;
     reg branch_dbg;
+    reg branch_stats_live;
     reg [31:0] perf_ifu_ar_fire;
     reg [31:0] perf_ifu_r_fire;
     reg [31:0] perf_ifu_inst_valid;
@@ -1388,6 +1389,8 @@ module tb_top (
     reg [31:0] timed_bjp_cond_start;
     reg [31:0] timed_bjp_pred_start;
     reg [31:0] timed_bjp_rollback_start;
+    reg [31:0] timed_bjp_false_pos_start;
+    reg [31:0] timed_bjp_false_neg_start;
     reg [31:0] timed_dispatch_issue_cur_stop;
     reg [31:0] timed_dispatch_issue_wait_stop;
     reg [31:0] timed_dispatch_capture_stop;
@@ -1432,6 +1435,8 @@ module tb_top (
     reg [31:0] timed_bjp_cond_stop;
     reg [31:0] timed_bjp_pred_stop;
     reg [31:0] timed_bjp_rollback_stop;
+    reg [31:0] timed_bjp_false_pos_stop;
+    reg [31:0] timed_bjp_false_neg_stop;
 
     initial begin
         coremark_timed_start_pc = COREMARK_TIMED_START_PC;
@@ -1439,6 +1444,7 @@ module tb_top (
         void'($value$plusargs("coremark_start_pc=%h", coremark_timed_start_pc));
         void'($value$plusargs("coremark_stop_pc=%h", coremark_timed_stop_pc));
         branch_dbg = $test$plusargs("branch_dbg");
+        branch_stats_live = $test$plusargs("branch_stats_live");
     end
 
     task automatic capture_timed_region_start;
@@ -1488,6 +1494,8 @@ module tb_top (
             timed_bjp_cond_start <= perf_bjp_cond;
             timed_bjp_pred_start <= perf_bjp_pred;
             timed_bjp_rollback_start <= perf_bjp_rollback;
+            timed_bjp_false_pos_start <= perf_bjp_false_pos;
+            timed_bjp_false_neg_start <= perf_bjp_false_neg;
         end
     endtask
 
@@ -1538,6 +1546,36 @@ module tb_top (
             timed_bjp_cond_stop <= perf_bjp_cond;
             timed_bjp_pred_stop <= perf_bjp_pred;
             timed_bjp_rollback_stop <= perf_bjp_rollback;
+            timed_bjp_false_pos_stop <= perf_bjp_false_pos;
+            timed_bjp_false_neg_stop <= perf_bjp_false_neg;
+        end
+    endtask
+
+    task automatic print_timed_branch_snapshot;
+        reg [31:0] snap_total;
+        reg [31:0] snap_cond;
+        reg [31:0] snap_pred;
+        reg [31:0] snap_rollback;
+        reg [31:0] snap_false_pos;
+        reg [31:0] snap_false_neg;
+        reg [31:0] snap_miss;
+        reg [31:0] snap_correct;
+        reg [63:0] snap_accuracy_x10000;
+        begin
+            snap_total = perf_bjp_total - timed_bjp_total_start;
+            snap_cond = perf_bjp_cond - timed_bjp_cond_start;
+            snap_pred = perf_bjp_pred - timed_bjp_pred_start;
+            snap_rollback = perf_bjp_rollback - timed_bjp_rollback_start;
+            snap_false_pos = perf_bjp_false_pos - timed_bjp_false_pos_start;
+            snap_false_neg = perf_bjp_false_neg - timed_bjp_false_neg_start;
+            snap_miss = snap_false_pos + snap_false_neg;
+            snap_correct = (snap_cond >= snap_miss) ? (snap_cond - snap_miss) : 32'd0;
+            snap_accuracy_x10000 = (snap_cond != 0) ? ((64'd1000000 * snap_correct) / snap_cond) : 64'd0;
+            $display("TIMED_BRANCH_SNAPSHOT: total=%0d cond=%0d pred=%0d rollback=%0d false_pos=%0d false_neg=%0d miss=%0d correct=%0d accuracy=%0d.%04d%%",
+                     snap_total, snap_cond, snap_pred, snap_rollback,
+                     snap_false_pos, snap_false_neg, snap_miss, snap_correct,
+                     snap_accuracy_x10000 / 10000, snap_accuracy_x10000 % 10000);
+            $fflush();
         end
     endtask
 
@@ -1595,6 +1633,9 @@ module tb_top (
                          timed_bjp_cond_stop - timed_bjp_cond_start,
                          timed_bjp_pred_stop - timed_bjp_pred_start,
                          timed_bjp_rollback_stop - timed_bjp_rollback_start);
+                $display("TIMED_BRANCH_MISPRED_METRIC: false_pos=%0d false_neg=%0d",
+                         timed_bjp_false_pos_stop - timed_bjp_false_pos_start,
+                         timed_bjp_false_neg_stop - timed_bjp_false_neg_start);
             end else begin
                 $display("TIMED_REGION_METRIC: unavailable start=%0d stop=%0d",
                          timed_region_seen_start, timed_region_seen_stop);
@@ -1619,6 +1660,9 @@ module tb_top (
                 !timed_region_seen_stop && (timed_commit_pc == coremark_timed_stop_pc)) begin
                 timed_region_seen_stop <= 1'b1;
                 capture_timed_region_stop();
+                if (branch_stats_live) begin
+                    print_timed_branch_snapshot();
+                end
             end
         end
     end
