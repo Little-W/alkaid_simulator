@@ -12,7 +12,6 @@
 
 ## A.1 图 1：Alkaid SoC 总体架构图
 
-用途：替换或更新正文项目概述中的系统架构图，展示 SoC 顶层、CPU 核心、AXI 互连、IMEM/DMEM 存储器从设备、CLINT/PLIC、APB 外设和 Vivado/IP 参数化配置范围。
 
 生成提示词：
 

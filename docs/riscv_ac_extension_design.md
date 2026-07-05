@@ -13,7 +13,6 @@
 
 ### 1.2 PPA 与工程约束
 
-- 真实 FPGA 验收必须使用根目录 `make vivado_alioth_soc`，不能使用单独 core/soc 综合脚本代替。
 - `ENABLE_C=0 ENABLE_A=0` 时:
   - CoreMark 应保持基线 `293.703007`。
   - full `alioth_soc` implementation 的 `u_core` 面积应保持约 4.5k LUT 量级。
@@ -34,7 +33,6 @@ ENABLE_C=0/1
 ENABLE_A=0/1
 ```
 
-这些参数会传入仿真、riscv-tests 编译和 Vivado project flow。
 
 当 `ENABLE_C=1` 时，构建系统额外传入:
 
@@ -403,7 +401,6 @@ A extension 关闭时:
 - `exu_lsu` 的 AMO FSM、reservation registers、AMO data registers、AMO mux 和 RMW datapath 均不综合。
 - AXI path 直接使用普通 load/store valid/ready 和 writeback mux。
 
-这个隔离是必要的。早期如果只让 `atomic_req=0`，Vivado 会删除 AMO 寄存器并产生 unused sequential element warning；虽然功能上可能被优化掉，但会污染综合日志，也不符合“宏关闭不影响基线”的要求。
 
 ## 8. Test And Verification
 
@@ -464,12 +461,10 @@ IPC: 0.7979
 
 该结果与 RV32 baseline 一致。
 
-### 8.3 Vivado Timing And Area
 
 宏关闭 full alioth_soc:
 
 ```bash
-make vivado_alioth_soc XLEN=32 ENABLE_C=0 ENABLE_A=0 \
   ENABLE_ZBA=0 ENABLE_ZBB=0 ENABLE_ZBS=0
 ```
 
@@ -486,7 +481,6 @@ Timing constraints are met.
 C/A 开启 full alioth_soc:
 
 ```bash
-make vivado_alioth_soc XLEN=32 ENABLE_C=1 ENABLE_A=1 \
   ENABLE_ZBA=0 ENABLE_ZBB=0 ENABLE_ZBS=0
 ```
 
@@ -532,7 +526,6 @@ rg -n "Synth 8-7137|reservation|amo_|ifu_c_stream|rvc_decompressor" \
 
 - `mul.sv` segmented unused sequential element。
 - CLINT/PLIC unused sequential element。
-- Vivado 工程 IP repository / legacy FPU source missing warning。
 
 这些不是本次 C/A 扩展新增语义风险，但后续综合前仍应继续清理工程 warning。
 
@@ -549,4 +542,3 @@ rg -n "Synth 8-7137|reservation|amo_|ifu_c_stream|rvc_decompressor" \
   - 一个 `.W` AMO test
   - RV64 下一个 `.D` AMO test
   - 宏关闭 RV32 smoke
-  - 影响面积/时序时跑完整 `make vivado_alioth_soc`

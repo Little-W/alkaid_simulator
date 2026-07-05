@@ -105,7 +105,6 @@ LSU_HOT_CACHE_DEPTH
 参数路径:
 
 ```text
-make.conf / VIVADO_VERILOG_DEFINE
   -> config.svh
   -> alkaid_soc_top
   -> core_top
@@ -114,7 +113,6 @@ make.conf / VIVADO_VERILOG_DEFINE
 
 `LSU_HOT_CACHE_DEPTH` 在 RTL 内部规整到 `1/2/4/8/16/32/64`。深度超过 64 时按 64 处理。当前验证重点使用 `LSU_HOT_CACHE_DEPTH=64`。
 
-Vivado IP 侧在 `tools(vivado): expose LSU hot cache IP controls` 中加入了 GUI/BD 配置项，使 `ENABLE_LSU_HOT_CACHE` 和 `LSU_HOT_CACHE_DEPTH` 可以作为 alioth_soc custom IP 参数配置，并写入 BD/XCI/generated XML。
 
 ## 6. Dispatch 侧设计
 
@@ -353,9 +351,7 @@ CRC = 0xe714
 
 CoreMark 单 iteration 下看到的 `Errors detected` 是运行时间不足 10 秒的 benchmark 有效性提示，不是 CRC 错误。
 
-## 13. Vivado PPA 结果
 
-完整 alioth_soc `make vivado_alioth_soc` post-route physopt 结果:
 
 ```text
 u_core = 4314 LUT
@@ -380,13 +376,10 @@ make coremark ENABLE_LSU_HOT_CACHE=1 LSU_HOT_CACHE_DEPTH=64
 make test TEST_PROGRAM_NAME=rv32ui-p-st_ld ENABLE_LSU_HOT_CACHE=1 LSU_HOT_CACHE_DEPTH=64 DUMPWAVE=0
 ```
 
-Vivado IP 同步:
 
 ```sh
-make vivado_alioth_soc_sync_ip ENABLE_LSU_HOT_CACHE=1 LSU_HOT_CACHE_DEPTH=64
 ```
 
-Vivado GUI/BD:
 
 - `ENABLE_LSU_HOT_CACHE`: hot cache 开关。
 - `LSU_HOT_CACHE_DEPTH`: entry 数，RTL 内部上限为 64。

@@ -2,7 +2,6 @@
 
 本文总结 Alkaid core 在 FPGA 实现中的三个关键工程问题:
 
-1. 时序收敛难题: 复杂旁路网络、分支预测器、LSU/BRU/IFU 控制链容易形成 Verilog/SystemVerilog/VHDL 设计中的关键路径，必须通过微结构拆分、寄存器重定时、资源复用和关键路径裁剪保证 Vivado post-route 时序收敛。
 2. 流水线冒险解决的高效性: RAW/WAW/控制/访存冒险既影响性能，又会放大面积和时序压力，必须通过仿真统计、旁路路径分级、预测器参数调优和保守的正确性边界来降低停顿率。
 3. 模块接口兼容性: 分层建模中，dispatch、HDU、EXU、LSU、IFU/SBPU、WBU 之间的接口必须同时满足功能语义和时序语义，避免集成后出现跨模块组合环、flush/stall 误配或参数不一致。
 
@@ -25,9 +24,7 @@ alkaid_soc_top
   -> optional UART/GPIO/Timer/SPI/I2C ports
 ```
 
-`alkaid_soc_top` 是 Vivado IP 和仿真工程看到的 SoC 顶层。它负责把 CPU core、指令/数据 AXI-Lite 主端口、片上存储、中断控制器和外设端口连接起来。`core_top` 是处理器核顶层，内部把前端取指、译码、dispatch、执行、访存和写回连接成一条可控的流水线。
 
-对外接口上，IFU 通过 M0 AXI-Lite 取指，LSU/EXU 通过 M1 AXI-Lite 访问数据侧存储或外设。CLINT/PLIC 和外设是否出现在 SoC 端口上由参数决定，Vivado IP GUI 中的外设开关必须和顶层端口、BD wrapper、BSP pinmux 驱动保持一致。
 
 ### 0.2 指令集和配置边界
 
@@ -55,7 +52,6 @@ ISA  = RV32IM + Zicsr
 配置链路必须保持一致:
 
 ```text
-make.conf / Vivado IP GUI
   -> config.svh / verilog_define
   -> alkaid_soc_top parameters
   -> core_top parameters
@@ -148,7 +144,6 @@ Alkaid core 的优化目标不是单点仿真跑分最高，而是在真实 FPGA
 - ITCM/DTCM/TCM 统一使用真实同步读 RAM 模型。
 - IFU/LSU 不能依赖发出 read address 当拍取得 read data。
 - 禁止恢复组合读 RAM、同周期 read response、`FAST_RVALID` fast path 等伪延迟优化。
-- 真实验收以 alkaid_soc 完整 Vivado implementation 的 core hierarchy LUT、post-route WNS/WHS 和功能性能结果为准。
 - RV32IM 基线不能为了新功能被破坏。
 - BPU、旁路、LSU hot cache 等性能增强必须用参数和 generate 隔离，保证不同配置下结构可控。
 
@@ -181,7 +176,6 @@ EXU/LSU/MUL result
   -> IFU PC CE / reserve stack WE / pipeline stall CE
 ```
 
-这条路径的问题不只是逻辑级数多。更麻烦的是它会跨越多个层级和多个高扇出控制网，布线延迟在 FPGA 上经常比 LUT 延迟更致命。Vivado OOC synthesis 可能显示 WNS 正数，但完整 alkaid_soc place/route 后，路径可能转移到 IFU PC 更新、IDU reserve stack 写使能、dispatch_pipe payload CE 或 WBU/HDU 控制。
 
 因此当前项目明确区分三类数据传递:
 
@@ -826,7 +820,6 @@ two-level history predictor 则用于方向相关模式，但必须参数化:
 - PHT entries。
 - selector。
 
-参数化的意义不是让默认配置尽可能大，而是允许在 CoreMark、Dhrystone、ISA smoke 和 Vivado PPA 之间寻找合适点。如果某个参数扩大只提升单点 CoreMark，却把 IFU/SBPU 路径推到 WNS 边缘，就不应作为默认。
 
 控制冒险的处理链路可以看成:
 
@@ -901,7 +894,6 @@ flush 时还必须清理错误路径状态:
 
 1. 目标指标改善。例如某个 hot cache 检查点使 `q_bjp` 明显下降。
 2. 总体指标改善。例如 CoreMark 提升且 IPC 上升。
-3. 功能和 PPA 不破坏。例如 CRC 正确，ISA smoke PASS，Vivado WNS/LUT 达标。
 
 反过来，如果某个路径命中统计很低，就不应该为了它保留宽旁路。例如 LSU 写入 `forward_hold` 的实验命中为 0 或无收益，就应删除；DIV/CSR direct bypass 若没有明显性能收益，也应保持关闭。
 
@@ -1127,10 +1119,8 @@ EXU -> dispatch:
 
 ### 4.5 参数从 config 到 SoC/IP 的一致性
 
-性能调参参数必须从配置层贯通到顶层和 Vivado IP GUI:
 
 ```text
-make.conf / Vivado parameter
   -> config.svh
   -> alkaid_soc_top
   -> core_top
@@ -1149,7 +1139,6 @@ make.conf / Vivado parameter
 
 接口兼容性的要求是:
 
-- RTL 默认值、`make.conf` 默认值、Vivado IP 默认值一致。
 - RV32/RV64、C/A/Zb 等配置通过 generate 隔离。
 - 关闭某功能时，不应留下宽 mux、无用寄存器或伪常量控制影响另一配置。
 - GUI 名称要准确，避免“相关预测”这类容易和数据相关/RAW 相关混淆的表述。
@@ -1278,7 +1267,6 @@ u_div/exu_div roughly 542 -> 387 LUT
 
 ### 5.5 AGU 和 MEM 地址路径: 资源复用不是盲目复制
 
-AGU/MEM 地址路径经历过多次试探。早期试图把更多 AGU 逻辑留在 EXU，或者保留 load-use late MEM address correction。这样看起来可以让 dispatch 简单一些，但 Vivado 路径显示 DTCM/LSU 数据和地址控制会绕回 dispatch/HDU CE，route 后路径变得很差。
 
 这里的 `load-use late MEM address correction` 指一个历史过渡设计，不是当前推荐结构。它出现的背景是: 我们把普通 MEM 地址生成前移到 dispatch 的 `shared_addr_sum` 后，大多数 load/store 地址都会在发射时算好并随 `dispatch_pipe.mem_addr` 寄存进入 EXU。但有一种特殊 load-use 场景比较尴尬:
 
@@ -1684,41 +1672,32 @@ SBPU `branch_addr_o` non-taken 置零、target gating、恢复 e84c 式 target m
 
 这里的经验是: BPU/IFU 处在 PC 更新路径上，哪怕是“默认值 don't-care”或“低位 target 简化”，也必须用 full-route 验证。预测器增强应作为独立性能 commit，不应混入时序/面积收敛主线。
 
-### 5.12 Vivado 流程和指标口径本身也是设计的一部分
 
-有一段时间，Vivado GUI 里看不到真正的综合执行迹象，只显示 `clk_wiz` 和 `proc_sys_reset` 等 IP synth。根因不是 RTL，而是 project-mode 下 alkaid_soc custom IP、wrapper synth、generated ipshared RTL 和 DCP 缓存之间的流程不稳定。
 
 工具流修复后，规则固定为:
 
 ```text
-make vivado_alkaid_soc_sync_rtl
-  -> 同步本仓 RTL 到外部 Vivado 工程 src
 
-make vivado_alkaid_soc_sync_ip
   -> validate BD
   -> generate_target all
   -> export_ip_user_files
   -> 同步 ip_user_files 与 rv_test.gen 下当前 ipshared RTL
   -> 清理 stale DCP / done 标记 / wrapper synth DCP
 
-make vivado_alkaid_soc_synth
   -> wrapper synth 物化 alkaid_soc OOC IP checkpoint
 
-make vivado_alkaid_soc
   -> 完整 implementation / post-route physopt
 ```
 
 参数也必须走完整链路:
 
 ```text
-make.conf / VIVADO_VERILOG_DEFINE / Vivado IP GUI
   -> config.svh
   -> alkaid_soc_top
   -> core_top
   -> IFU/SBPU/dispatch/EXU/LSU
 ```
 
-这不仅是工具问题，也影响设计可靠性。如果 GUI 参数、make 参数和 RTL 默认值不一致，Vivado 里看到的面积/时序可能根本不是正在仿真的配置。后来 BPU tuning、LSU hot cache、memory init 都通过 IP metadata、XGUI、BD CONFIG、generated wrapper 同步，目的就是让配置可见、可复现。
 
 ### 5.13 我们最终形成的优化经验
 
@@ -1794,7 +1773,6 @@ CoreMark >= 289
 - 把 tag/data、control/data 解耦。
 - 只在语义允许的位置加寄存器边界。
 
-属性可能暂时缓解某条网，但会掩盖真正的架构问题，也会让不同 Vivado 版本和不同布局下结果更不可控。
 
 #### 经验 6: checkpoint 要记录“为什么保留”和“为什么回退”
 
@@ -1867,7 +1845,6 @@ LSU hot cache 的启发就在于先确认 `TIMED_LOAD_RAW q_bjp` 高，再设计
 - 预期改善哪个 metric。
 - CoreMark/cycles/IPC/CRC。
 - 相关 ISA smoke。
-- Vivado core LUT。
 - post-route WNS/WHS。
 - 若未跑完整 implementation，必须明确说明只是中间筛选。
 
@@ -1879,7 +1856,6 @@ LSU hot cache 的启发就在于先确认 `TIMED_LOAD_RAW q_bjp` 高，再设计
 
 #### 6.5.1 先把 path 翻译成硬件语言
 
-Vivado 报告里的 source/destination 往往只告诉我们寄存器名。真正有用的是把路径翻译成结构:
 
 ```text
 u_dispatch/u_dispatch_pipe/bypass_ctrl
@@ -2221,7 +2197,6 @@ assign amo_ctrl = ENABLE_A ? real_amo_ctrl : '0;
 - stall 时后级是否不会看到半更新数据?
 - flush 是否只清语义有效性，不制造宽控制网?
 - commit-id、rd、data、bank id 是否跨模块一致?
-- 参数默认值是否在 `make.conf`、`config.svh`、SoC top、Vivado IP GUI 中一致?
 - 关闭功能后是否真正消除结构，而不是留下无用 mux?
 
 ## 8. 结论
@@ -2236,5 +2211,3 @@ Alkaid core 的优化经验可以概括为一句话: 性能路径必须精确，
 - 用小型可调 BPU 处理控制冒险。
 - 将 dispatch-tagged LSU hot cache 作为可选实验路径，评估高占比 load-dependent branch 是否值得用额外面积换性能。
 - 用 commit-id 记分牌和 wait-slot 保持有限乱序发射的正确性。
-
-这套方法的核心不是某一个模块，而是完整闭环: profile 找瓶颈，微结构切路径，接口约束保证正确性，Vivado post-route 验证 PPA。只有这样，才能在 Verilog/SystemVerilog/VHDL 的复杂 CPU RTL 中同时做到流水线效率、面积克制和 FPGA 时序收敛。

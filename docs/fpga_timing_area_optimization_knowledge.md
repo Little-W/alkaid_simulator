@@ -6,7 +6,6 @@
 
 适用场景：
 
-* Vivado/Quartus 综合或实现后 WNS/TNS 不满足。
 * 目标 hierarchy 的 LUT/FF/BRAM/DSP 超预算。
 * 前仿通过但综合后仿真失败。
 * 性能优化、面积优化和时序优化互相冲突。
@@ -631,7 +630,6 @@ HDU 选择 source/bank，EXU 本地 mux。
 | read/write port | 影响 LUTRAM 或 mux |
 | data 是否 reset | 影响能否推 RAM/SRL |
 | read 是否异步 | 影响 LUT 和 timing |
-| target FPGA | Vivado/Quartus 推断不同 |
 
 推荐：
 

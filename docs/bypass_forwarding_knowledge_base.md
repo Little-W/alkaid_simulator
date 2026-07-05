@@ -26,7 +26,6 @@
   - `forward_hold` 是 dispatch 内对已完成但尚未 commit 的 ALU/MUL 结果做保持，用于补上“完成脉冲已过、WBU commit 未到”的窗口；它是 forwarding 的保持结构，不是 bypass。
   - 这种路径会影响 dispatch 的发射、等待队列填数和 HDU 记分牌释放，但不是 EXU 内部旁路。
   - 如果只把数据送回 dispatch 再随下一条指令送入 EXU，本质仍是前递；它可能恢复性能，但也可能拉长 dispatch 组合路径。
-  - 当前先不对 dispatch 内的前递/旁路输入控制打一拍；若后续 Vivado 显示时序问题，再只对 forward 控制做定向延迟，bypass 控制仍要求收到可旁路信息即可放行。
 
 - 写回 writeback:
   - WBU 仲裁后写 GPR/CSR，并产生 `commit_valid_o/commit_id_o` 来释放 HDU 记分牌。
@@ -212,7 +211,6 @@ IDU/GPR -> dispatch -> dispatch_pipe -> EXU FU -> WBU -> GPR
 
 - `forward_hold` 不改变 ALU direct forwarding 的要求。MEM 地址、JALR 地址、条件分支比较和 MUL operand 仍依赖 dispatch 侧快速前递。
 - `forward_hold` 不是 EXU-local bypass；普通 ALU 和 MEM-store-data 消费 ALU 结果时，优先通过 EXU 内部 ALU result-register bypass 覆盖。
-- 如果 Vivado 显示 dispatch 侧时序超限，优先拆分 ALU direct forward 与 `forward_hold`/wait-slot 唤醒路径，而不是把二者重新混成同一套控制。
 
 ## HDU 记分牌机制
 
@@ -271,7 +269,6 @@ JALR 和 MEM 地址是例外: 它们依赖 dispatch 内的 `shared_addr_sum`，�
 - 闭合候选: `32-entry agree BHT + 16-entry loop predictor + FORWARD_HOLD_DEPTH=2 + ALU_BYPASS_DEPTH=3`。
 - CoreMark 结果: `Iterations/Sec 329.919763`、`cycles 362981`、`IPC 0.8807`，CRC `0xe714` 正确，超过前一可用基线 `329.085930`。
 - Dhrystone `DHRY_ITERS=2000` 结果: `DHRYSTONE_METRIC RUNS=2000 CYCLES=656113 DPS=304825`，整体程序 cycles `735412`，branch rollback `179`。
-- Vivado 实现结果: post-route phys-opt WNS `+0.024ns`、TNS `0.000ns`、WHS `+0.054ns`、core LUT `4999 / 5000`。
 - BHT 当前默认选择 `32-entry`，不是靠扩大 BHT 逼近分数；更大的 BHT 只保留为受控探针，必须同时证明面积、时序和通用性。
 - CoreMark 当前 RAW relay 消费者统计:
   - `RAW_RELAY_CONSUMER_METRIC: alu=28149 bjp=0 mul=0 div=0 csr=0 mem_store=3923`
@@ -308,7 +305,6 @@ JALR 和 MEM 地址是例外: 它们依赖 dispatch 内的 `shared_addr_sum`，�
 - 当前 pass bundle: `alu_pass_op*`、`mul_pass_op*`、`mem_pass_op*` 随 pipe 传递；`div_pass_op*` 和 `csr_pass_op1` 在 HDU/dispatch_pipe/EXU 侧常量为 0，供综合删除。
 - 当前 CoreMark: `Iterations/Sec 291.293810`、program cycles `413911`、IPC `0.7722`、CRC `0xe714`。`Errors detected` 仍来自单次 CoreMark 时间不足 10 秒，不是 CRC 错误。
 - `make test_all DUMPWAVE=0` 返回成功；历史已知项仍为 `rv32ui-p-ma_data`、`rv32mi-p-breakpoint`、`rv32mi-p-illegal`、`rv32mi-p-instret_overflow`、`rv32mi-p-shamt` 失败，`rv32mi-p-ma_fetch` 未完成。
-- 该候选还未写入 Vivado 面积结论；下一步必须用真实 alioth_soc OOC/wrapper synthesis 报告 CORE hierarchy LUT。
 
 ## WBU 与 GPR
 

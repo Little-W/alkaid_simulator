@@ -136,4 +136,3 @@ Conclusion: keep ALU-first ordinary writeback priority. MUL already has FIFO buf
 - Use this checkpoint as the MUL baseline before trying BHT capacity, lightweight dynamic branch, or wait-slot changes.
 - If optimizing MUL further, prefer measured high-op fast paths using `16x16` partials and avoid broadening the accept-to-result timing path blindly.
 - If optimizing beyond MUL, inspect dispatch wait-slot and WBU/scoreboard interaction; the easy MUL latency win is mostly consumed.
-- Run Vivado on `/home/etc/FPGA/jichuangsai/alioth_soc` after selecting a final RTL candidate.

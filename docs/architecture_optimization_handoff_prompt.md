@@ -34,11 +34,9 @@ Report artifacts:
 
 - `build/coremark_bjp_over_wait_probe.log`
 - `build/isa_smoke_jalr_waw_bywait.log`
-- `build/vivado_alioth_soc_synth_jalr_waw_bywait.log`
 - `build/alioth_ooc_reports/jalr_waw_bywait/u_core_util_ooc_synth_10ns.rpt`
 - `build/alioth_ooc_reports/jalr_waw_bywait/timing_summary_ooc_synth_10ns.rpt`
 - `build/alioth_ooc_reports/jalr_waw_bywait/timing_paths_max_500_ooc_synth_10ns.rpt`
-- Helper: `deps/tools/vivado_alioth_soc_ooc_report_constrained.tcl`
 
 Current implemented performance recovery:
 
