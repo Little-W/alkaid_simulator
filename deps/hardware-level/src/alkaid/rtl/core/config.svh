@@ -80,7 +80,7 @@
 `define ENABLE_BPU_LOOP_PRED 1
 `endif
 `ifndef BPU_LOOP_ENTRIES
-`define BPU_LOOP_ENTRIES (`HAS_C ? 4 : 8)
+`define BPU_LOOP_ENTRIES 8
 `endif
 `ifndef BPU_LOOP_TAG_WIDTH
 `define BPU_LOOP_TAG_WIDTH 10
@@ -101,7 +101,7 @@
 `define BPU_CORR_PHT_ENTRIES 128
 `endif
 `ifndef BPU_JALR_ENTRIES
-`define BPU_JALR_ENTRIES (`HAS_C ? 4 : 8)
+`define BPU_JALR_ENTRIES 8
 `endif
 `ifndef BPU_RAS_DEPTH
 `define BPU_RAS_DEPTH 2
