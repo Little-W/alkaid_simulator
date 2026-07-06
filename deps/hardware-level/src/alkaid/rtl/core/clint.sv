@@ -156,7 +156,11 @@ module clint (
     wire int_pending = (int_state == S_INT_PENDING);
     wire exception_valid = exception_req && !exu_stall_i &&
                            (inst_valid_i || misaligned_fetch_i);
-    wire int_valid = int_req && !exu_stall_i && inst_valid_i;
+    // Async interrupts are precise only when the dependency scoreboard and
+    // outstanding store path are idle.  Entering S_INT_PENDING before that
+    // point asserts int_assert_o for multiple cycles and can flush/rollback a
+    // dispatch allocation that does not belong to the interrupted instruction.
+    wire int_valid = int_req && int_env_valid && !exu_stall_i && inst_valid_i;
     wire exception_or_int_valid = exception_valid || int_valid;
 
     assign int_assert_o      = int_pending;
