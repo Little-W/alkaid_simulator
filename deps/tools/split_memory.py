@@ -198,7 +198,7 @@ class MemorySplitter:
                     f.write("// No data found\n")
                     continue
                 addr = region['min_addr']
-                step = 8 if region_name == 'itcm' else 4
+                step = 4
                 while addr <= region['max_addr']:
                     bytes_vals = [region['bytes'].get(addr + i, '00') for i in range(step)]
                     word = "".join(reversed(bytes_vals)) + "\n"
