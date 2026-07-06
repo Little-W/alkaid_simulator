@@ -441,4 +441,73 @@ for (i = 0; i < MULTITHREAD; i++)
     return MAIN_RETURN_VAL;
 }
 
-MSH_CMD_EXPORT(core_mark, "Coremark benchmark")
+#if (SEED_METHOD == SEED_VOLATILE)
+extern volatile ee_s32 seed4_volatile;
+#endif
+
+static int coremark_parse_iterations(const char *arg, ee_s32 *iterations)
+{
+    ee_u32 value = 0;
+
+    if ((arg == (const char *)0) || (*arg == '\0'))
+        return -1;
+
+    while (*arg != '\0')
+    {
+        ee_u32 digit;
+
+        if ((*arg < '0') || (*arg > '9'))
+            return -1;
+
+        digit = (ee_u32)(*arg - '0');
+        if (value > ((((ee_u32)0x7fffffff) - digit) / 10U))
+            return -1;
+
+        value = value * 10U + digit;
+        arg++;
+    }
+
+    *iterations = (ee_s32)value;
+    return 0;
+}
+
+static void coremark_print_usage(void)
+{
+    ee_printf("usage: coremark [iterations]\n");
+    ee_printf("       default iterations: %d\n", ITERATIONS);
+    ee_printf("       iterations=0 enables CoreMark auto calibration\n");
+}
+
+int coremark(int argc, char *argv[])
+{
+    ee_s32 iterations = ITERATIONS;
+
+    if (argc > 2)
+    {
+        coremark_print_usage();
+        return -1;
+    }
+
+    if ((argc == 2) &&
+        (coremark_parse_iterations(argv[1], &iterations) != 0))
+    {
+        coremark_print_usage();
+        return -1;
+    }
+
+#if (SEED_METHOD == SEED_VOLATILE)
+    seed4_volatile = iterations;
+#else
+    (void)iterations;
+#endif
+
+#if MAIN_HAS_NOARGC
+    core_mark();
+#else
+    core_mark(0, (char **)0);
+#endif
+
+    return 0;
+}
+
+MSH_CMD_EXPORT(coremark, run CoreMark benchmark optional iterations: coremark [iterations]);
