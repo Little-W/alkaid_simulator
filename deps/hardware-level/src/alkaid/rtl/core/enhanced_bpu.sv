@@ -73,6 +73,7 @@ module enhanced_bpu #(
     localparam int BHT_REQ = (BPU_GSHARE_ENTRIES < 2) ? 2 : BPU_GSHARE_ENTRIES;
     localparam int BHT_INDEX_WIDTH = $clog2(BHT_REQ);
     localparam int BHT_ENTRIES = (1 << BHT_INDEX_WIDTH);
+    localparam [BHT_INDEX_WIDTH-1:0] BHT_LAST_INDEX = BHT_ENTRIES - 1;
     localparam int GHR_WIDTH = (BPU_GHR_BITS < 1) ? 1 : BPU_GHR_BITS;
     localparam bit ENABLE_LOOP_PRED = ENABLE_BPU_LOOP_PRED;
     localparam int LOOP_REQUESTED_ENTRIES =
@@ -108,6 +109,8 @@ module enhanced_bpu #(
     (* ram_style = "distributed" *) reg [BTB_ENTRY_WIDTH-1:0] btb_entry [0:BTB_SETS-1];
 
     (* ram_style = "distributed" *) reg [1:0] bht [0:BHT_ENTRIES-1];
+    reg bht_init_done;
+    reg [BHT_INDEX_WIDTH-1:0] bht_init_idx;
     reg [GHR_WIDTH-1:0] ghr;
     reg loop_valid [0:LOOP_ENTRIES-1];
     reg [LOOP_TAG_WIDTH-1:0] loop_tag [0:LOOP_ENTRIES-1];
@@ -117,32 +120,6 @@ module enhanced_bpu #(
 
     reg [`INST_ADDR_WIDTH-1:0] ras_stack [0:RAS_DEPTH-1];
     reg [RAS_PTR_WIDTH-1:0] ras_sp;
-
-    initial begin : init_predictor_tables
-        integer init_bht_i;
-        integer init_btb_i;
-        integer init_loop_i;
-        integer init_ras_i;
-
-        ghr = {GHR_WIDTH{1'b0}};
-        ras_sp = {RAS_PTR_WIDTH{1'b0}};
-        for (init_bht_i = 0; init_bht_i < BHT_ENTRIES; init_bht_i = init_bht_i + 1) begin
-            bht[init_bht_i] = WEAK_NOT_TAKEN;
-        end
-        for (init_btb_i = 0; init_btb_i < BTB_SETS; init_btb_i = init_btb_i + 1) begin
-            btb_valid[init_btb_i] = 1'b0;
-        end
-        for (init_loop_i = 0; init_loop_i < LOOP_ENTRIES; init_loop_i = init_loop_i + 1) begin
-            loop_valid[init_loop_i] = 1'b0;
-            loop_tag[init_loop_i] = {LOOP_TAG_WIDTH{1'b0}};
-            loop_trip[init_loop_i] = {LOOP_COUNT_WIDTH{1'b0}};
-            loop_iter[init_loop_i] = {LOOP_COUNT_WIDTH{1'b0}};
-            loop_conf[init_loop_i] = 2'b00;
-        end
-        for (init_ras_i = 0; init_ras_i < RAS_DEPTH; init_ras_i = init_ras_i + 1) begin
-            ras_stack[init_ras_i] = {`INST_ADDR_WIDTH{1'b0}};
-        end
-    end
 
     wire [BTB_INDEX_WIDTH-1:0] btb_idx =
         pc_i[BTB_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS];
@@ -205,7 +182,8 @@ module enhanced_bpu #(
     endfunction
 
     wire [BHT_INDEX_WIDTH-1:0] bht_idx = make_bht_index(pc_i, ghr);
-    wire [1:0] bht_ctr = bht[bht_idx];
+    wire [1:0] bht_ctr_raw = bht[bht_idx];
+    wire [1:0] bht_ctr = bht_init_done ? bht_ctr_raw : WEAK_NOT_TAKEN;
     wire bht_pred_taken = bht_ctr[1];
     wire bht_weak = (bht_ctr == WEAK_NOT_TAKEN) || (bht_ctr == WEAK_TAKEN);
     wire btfn_pred_taken = btb_hit_target < pc_i;
@@ -416,7 +394,10 @@ module enhanced_bpu #(
             integer upd_i;
 
             always_comb begin
-                upd_pred = bht[make_bht_index(update_pc_i, update_ghr_i)][1];
+                upd_pred =
+                    bht_init_done ?
+                    bht[make_bht_index(update_pc_i, update_ghr_i)][1] :
+                    1'b0;
                 for (upd_i = 0; upd_i < TAGE_TABLE_COUNT; upd_i = upd_i + 1) begin
                     if (upd_hit[upd_i]) begin
                         upd_pred = tage_upd_ctr[upd_i][1];
@@ -491,16 +472,7 @@ module enhanced_bpu #(
 
             genvar table_t;
             for (table_t = 0; table_t < TAGE_TABLE_COUNT; table_t = table_t + 1) begin : gen_tage_table
-                integer init_tage_entry;
                 integer valid_i;
-
-                initial begin
-                    for (init_tage_entry = 0; init_tage_entry < TAGE_ENTRIES; init_tage_entry = init_tage_entry + 1) begin
-                        tage_valid[table_t][init_tage_entry] = 1'b0;
-                        tage_entry[table_t][init_tage_entry] =
-                            pack_tage_entry({TAGE_TAG_WIDTH{1'b0}}, 2'b00, WEAK_NOT_TAKEN);
-                    end
-                end
 
                 always_ff @(posedge clk or negedge rst_n) begin
                     if (!rst_n) begin
@@ -610,54 +582,74 @@ module enhanced_bpu #(
                         (loop_iter[loop_update_index] +
                          {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
 
-    always_ff @(posedge clk) begin
-        if (update_is_branch) begin
-            bht[update_bht_idx] <= sat_update(bht[update_bht_idx], real_taken_i);
-        end
-
-        if (ENABLE_LOOP_PRED && update_is_branch && update_backward) begin
-            if (!loop_update_hit) begin
-                loop_valid[loop_update_index] <= 1'b1;
-                loop_tag[loop_update_index] <= loop_update_tag;
-                loop_trip[loop_update_index] <= {LOOP_COUNT_WIDTH{1'b0}};
-                loop_iter[loop_update_index] <=
-                    real_taken_i ? {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1} :
-                                   {LOOP_COUNT_WIDTH{1'b0}};
-                loop_conf[loop_update_index] <= 2'b00;
-            end else if (real_taken_i) begin
-                if (!loop_iter_sat) begin
+    integer loop_i;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            for (loop_i = 0; loop_i < LOOP_ENTRIES; loop_i = loop_i + 1) begin
+                loop_valid[loop_i] <= 1'b0;
+                loop_tag[loop_i] <= {LOOP_TAG_WIDTH{1'b0}};
+                loop_trip[loop_i] <= {LOOP_COUNT_WIDTH{1'b0}};
+                loop_iter[loop_i] <= {LOOP_COUNT_WIDTH{1'b0}};
+                loop_conf[loop_i] <= 2'b00;
+            end
+        end else begin
+            if (ENABLE_LOOP_PRED && update_is_branch && update_backward) begin
+                if (!loop_update_hit) begin
+                    loop_valid[loop_update_index] <= 1'b1;
+                    loop_tag[loop_update_index] <= loop_update_tag;
+                    loop_trip[loop_update_index] <= {LOOP_COUNT_WIDTH{1'b0}};
                     loop_iter[loop_update_index] <=
-                        loop_iter[loop_update_index] +
-                        {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1};
-                end
-            end else begin
-                if ((loop_trip[loop_update_index] == loop_observed_trip) &&
-                    (loop_trip[loop_update_index] != {LOOP_COUNT_WIDTH{1'b0}})) begin
-                    if (loop_conf[loop_update_index] != 2'b11) begin
-                        loop_conf[loop_update_index] <= loop_conf[loop_update_index] + 2'b01;
+                        real_taken_i ? {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1} :
+                                       {LOOP_COUNT_WIDTH{1'b0}};
+                    loop_conf[loop_update_index] <= 2'b00;
+                end else if (real_taken_i) begin
+                    if (!loop_iter_sat) begin
+                        loop_iter[loop_update_index] <=
+                            loop_iter[loop_update_index] +
+                            {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1};
                     end
                 end else begin
-                    loop_trip[loop_update_index] <= loop_observed_trip;
-                    loop_conf[loop_update_index] <= 2'b00;
+                    if ((loop_trip[loop_update_index] == loop_observed_trip) &&
+                        (loop_trip[loop_update_index] != {LOOP_COUNT_WIDTH{1'b0}})) begin
+                        if (loop_conf[loop_update_index] != 2'b11) begin
+                            loop_conf[loop_update_index] <= loop_conf[loop_update_index] + 2'b01;
+                        end
+                    end else begin
+                        loop_trip[loop_update_index] <= loop_observed_trip;
+                        loop_conf[loop_update_index] <= 2'b00;
+                    end
+                    loop_iter[loop_update_index] <= {LOOP_COUNT_WIDTH{1'b0}};
                 end
-                loop_iter[loop_update_index] <= {LOOP_COUNT_WIDTH{1'b0}};
             end
         end
+    end
 
-        if (update_valid_i && (update_kind_i != `BPKIND_INVALID)) begin
-            btb_entry[update_btb_idx] <= update_btb_entry;
+    always_ff @(posedge clk) begin
+        if (!bht_init_done) begin
+            bht[bht_init_idx] <= WEAK_NOT_TAKEN;
+        end else if (update_is_branch) begin
+            bht[update_bht_idx] <= sat_update(bht[update_bht_idx], real_taken_i);
         end
     end
 
     integer btb_i;
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
+            bht_init_done <= 1'b0;
+            bht_init_idx <= {BHT_INDEX_WIDTH{1'b0}};
             ghr <= {GHR_WIDTH{1'b0}};
             ras_sp <= {RAS_PTR_WIDTH{1'b0}};
             for (btb_i = 0; btb_i < BTB_SETS; btb_i = btb_i + 1) begin
                 btb_valid[btb_i] <= 1'b0;
             end
         end else begin
+            if (!bht_init_done) begin
+                if (bht_init_idx == BHT_LAST_INDEX) begin
+                    bht_init_done <= 1'b1;
+                end
+                bht_init_idx <= bht_init_idx + 1'b1;
+            end
+
             if (update_is_control) begin
                 ghr <= shift_ghr(ghr, real_taken_i);
             end
@@ -673,8 +665,6 @@ module enhanced_bpu #(
             if (RAS_ENABLED && update_valid_i &&
                 ((update_kind_i == `BPKIND_CALL) ||
                  (update_kind_i == `BPKIND_ICALL))) begin
-                ras_stack[ras_sp[RAS_INDEX_WIDTH-1:0]] <=
-                    update_next_i;
                 if (ras_sp < RAS_DEPTH_VALUE) begin
                     ras_sp <= ras_sp + {{(RAS_PTR_WIDTH-1){1'b0}}, 1'b1};
                 end
@@ -683,6 +673,18 @@ module enhanced_bpu #(
                     ras_sp <= ras_sp - {{(RAS_PTR_WIDTH-1){1'b0}}, 1'b1};
                 end
             end
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (update_valid_i && (update_kind_i != `BPKIND_INVALID)) begin
+            btb_entry[update_btb_idx] <= update_btb_entry;
+        end
+
+        if (RAS_ENABLED && update_valid_i &&
+            ((update_kind_i == `BPKIND_CALL) ||
+             (update_kind_i == `BPKIND_ICALL))) begin
+            ras_stack[ras_sp[RAS_INDEX_WIDTH-1:0]] <= update_next_i;
         end
     end
 endmodule

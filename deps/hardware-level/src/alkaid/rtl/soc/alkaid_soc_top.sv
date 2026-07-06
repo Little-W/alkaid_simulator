@@ -574,14 +574,10 @@ module alkaid_soc_top #(
         .timer_events_o   (timer_events)
     );
 
-    // === GPIO方向信号处理 ===
-`ifdef FPGA_SOURCE
+    // GPIO top-level direction ports connect to Xilinx TRI_T:
+    // 1 means input/high-Z, while the APB GPIO PADDIR register uses 1 as output.
     assign gpio0_dir_o = ~gpio0_dir;
     assign gpio1_dir_o = ~gpio1_dir;
-`else
-    assign gpio0_dir_o = gpio0_dir;
-    assign gpio1_dir_o = gpio1_dir;
-`endif
 
     // AXI 互连模块例化
     axi_interconnect #(
