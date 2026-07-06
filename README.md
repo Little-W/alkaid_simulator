@@ -145,6 +145,28 @@ make coremark ENABLE_LSU_HOT_CACHE=1 ENABLE_BPU_ENHANCED=1 ENABLE_BPU_TAGE=1 ENA
 | `make menuconfig` | 进入 RT-Thread 配置界面 |
 | `make pkgs_update` | 更新 RT-Thread 软件包 |
 
+RT-Thread Nano 温湿度气压/OLED MSH 应用：
+
+- 应用位于 `deps/software-level/rt-thread-nano/applications/thp/`。
+- 默认使用 GPIO0[18] 作为 I2C SCL，GPIO0[19] 作为 I2C SDA。
+- OLED 默认地址为 `0x3c`，按 SSD1306 128x64 页面模式刷新，整页连续写入以减少 I2C 开销。
+- 传感器驱动按旧工程当前使用的 4 款移植：AHT30(`0x38`)、HDC3020(`0x44`)、BME280(`0x76/0x77`，旧工程默认 `0x77`)、BME680(`0x76/0x77`，旧工程默认 `0x76`)。
+- `thp` 会读取所有已探测到的上述传感器，终端逐行打印，OLED 以紧凑格式刷新一次。
+
+进入 MSH 后可使用：
+
+```text
+thp                 # 读取一次温湿度气压数据，打印到终端，并刷新一次 OLED
+thp read            # 同上
+thp <seconds>       # 按指定秒数间隔后台刷新 OLED
+thp auto <seconds>  # 同上
+thp off             # 关闭后台 OLED 刷新
+thp status          # 查看后台刷新状态和最近一次读数
+thp reset           # 清除传感器在线状态，下次读取时重新初始化
+```
+
+若只调试 MSH 外设应用、不想先跑 CoreMark，可在原有 `make rt_thread_nano ...` 参数后追加 `RT_NANO_AUTORUN_COREMARK=0`。
+
 RT-Thread Nano CoreMark 分支预测实时统计：
 
 ```bash
