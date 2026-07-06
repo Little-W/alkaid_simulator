@@ -3,10 +3,12 @@
 RT-Thread 上的 MCU/CPU 性能测试小工具，在 menuconfig 里选中软件包后，在 msh 中输入：
 
 ```
-msh> core_mark
+msh> coremark
 ```
 
-就可以看到跑分结果了，例如：
+就可以看到跑分结果。也可以通过 `coremark [iterations]` 指定迭代次数，例如 `coremark 2000`。
+
+例如：
 
 ### STM32F103RC (72MHZ) Cortex-M3 ARMCC -O3 -Otime 跑分 135:
 
@@ -16,7 +18,7 @@ msh> core_mark
  / | \     4.0.2 build Oct 13 2019
  2006 - 2019 Copyright by rt-thread team
 msh >
-msh >core_mark
+msh >coremark
 Benchmark started, please make sure it runs for at least 10s.
 
 2K performance run parameters for coremark.
@@ -45,7 +47,7 @@ CoreMark 1.0 : 135.013501 / Please put compiler version here (e.g. gcc 4.1)  / S
  / | \     4.0.2 build Oct 13 2019
  2006 - 2019 Copyright by rt-thread team
 msh >
-msh >core_mark
+msh >coremark
 Benchmark started, please make sure it runs for at least 10s.
 
 2K performance run parameters for coremark.
@@ -73,7 +75,7 @@ CoreMark 1.0 : 327 / GCC8.2.0  / STACK
 - RT -     Thread Operating System
  / | \     4.0.3 build Nov 23 2020
  2006 - 2020 Copyright by rt-thread team
-msh />core_mark
+msh />coremark
 Benchmark started, please make sure it runs for at least 10s.
 
 2K performance run parameters for coremark.
@@ -101,7 +103,7 @@ CoreMark 1.0 : 2571 / GCC5.4.1 20160919 (release) [ARM/embedded-5-branch revisio
 - RT -     Thread Operating System
  / | \     4.0.3 build Nov 23 2020
  2006 - 2020 Copyright by rt-thread team
-msh />core_mark
+msh />coremark
 Benchmark started, please make sure it runs for at least 10s.
 
 2K performance run parameters for coremark.
@@ -530,4 +532,3 @@ Please refer to LICENSE.md in this reposity for a description of your rights to 
 # Copyright
 Copyright © 2009 EEMBC All rights reserved. 
 CoreMark is a trademark of EEMBC and EEMBC is a registered trademark of the Embedded Microprocessor Benchmark Consortium.
-
