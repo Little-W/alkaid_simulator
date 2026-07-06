@@ -10,6 +10,10 @@ BSP_DIR := $(SIM_ROOT_DIR)/deps/software-level/bsp
 BUILD_DIR ?= .
 BIN_TO_MEM := $(BSP_DIR)/../../tools/BinToMem.py
 
+RT_NANO_AUTORUN_COREMARK ?= 1
+RT_NANO_AUTORUN_DHRYSTONE ?= 0
+RT_NANO_DHRY_ITERS ?= 2000
+
 # 自动搜索汇编和C源文件
 ASM_SRCS := $(wildcard $(BSP_DIR)/*.S)
 C_SRCS := $(wildcard $(BSP_DIR)/lib/*.c)
@@ -96,13 +100,20 @@ RTT_COREMARK_LDFLAGS ?=
 RTT_COREMARK_FLAGS_TEXT ?= $(if $(strip $(RTT_COREMARK_CFLAGS)),$(RTT_COREMARK_CFLAGS),$(RTT_COREMARK_DEFAULT_FLAGS))
 COREMARK_CFLAGS := "\"$(RTT_COREMARK_FLAGS_TEXT)\""
 
+RTT_DHRYSTONE_DEFAULT_FLAGS := -O3 $(RISCV_TUNE_CFLAG) -std=gnu99 -DALKAID_DHRY -DNOENUM -DDHRY_ITERS=$(RT_NANO_DHRY_ITERS) -Wno-implicit-int -Wno-implicit-function-declaration -Wno-return-type -Wno-builtin-declaration-mismatch -Wno-pointer-to-int-cast
+RTT_DHRYSTONE_CFLAGS ?= $(RTT_DHRYSTONE_DEFAULT_FLAGS)
+
 CFLAGS += -DRTOS_RTTHREAD=1
 CFLAGS += -DFLAGS_STR=$(COREMARK_CFLAGS)
 CFLAGS += $(EXTRA_CFLAGS)
 
-
+ifeq ($(RT_NANO_AUTORUN_COREMARK),1)
 CFLAGS += -DRT_NANO_AUTORUN_COREMARK
+endif
 
+ifeq ($(RT_NANO_AUTORUN_DHRYSTONE),1)
+CFLAGS += -DRT_NANO_AUTORUN_DHRYSTONE
+endif
 
 LDFLAGS += -nostartfiles -nostdlib -T $(LINKER_SCRIPT)
 LDFLAGS += -Wl,--gc-sections
@@ -133,6 +144,10 @@ $(TARGET): $(LINK_OBJS) $(LINK_DEPS) Makefile
 ${BUILD_DIR}/components/CoreMark/%.o: $(RT_THREAD_ROOT)/components/CoreMark/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(RTT_COREMARK_CFLAGS) $(INCLUDES) -c -o $@ $<
+
+${BUILD_DIR}/components/Dhrystone/%.o: $(RT_THREAD_ROOT)/components/Dhrystone/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(RTT_DHRYSTONE_CFLAGS) $(INCLUDES) -c -o $@ $<
 
 ${BUILD_DIR}/%.o: $(RT_THREAD_ROOT)/%.c
 	@mkdir -p $(dir $@)

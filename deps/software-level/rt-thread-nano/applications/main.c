@@ -17,5 +17,11 @@ int main(void)
     core_mark(0, (char **)0);
 #endif
 
+#ifdef RT_NANO_AUTORUN_DHRYSTONE
+    extern int dhrystone_cmd(int argc, char **argv);
+
+    dhrystone_cmd(0, (char **)0);
+#endif
+
     return 0;
 }
