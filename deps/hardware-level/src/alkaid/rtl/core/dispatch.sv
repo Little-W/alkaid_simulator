@@ -511,6 +511,10 @@ module dispatch #(
         rs1_rdata_i[`BUS_ADDR_WIDTH-1:0];
     wire [`REG_DATA_WIDTH-1:0] current_rs1_capture_data = rs1_rdata_i;
     wire [`REG_DATA_WIDTH-1:0] current_rs2_capture_data = rs2_rdata_i;
+    // WAW filtering may suppress the register-file write of an older producer,
+    // but a wait-slot consumer still needs that producer's completion data.
+    wire commit_wait_wakeup =
+        commit_valid_i && (commit_reg_we_i || (commit_reg_waddr_i != `ZeroReg));
 
     wire current_rs1_dep_issue_wait = issue_wait_pre && current_rs1_dep_wait_queue;
     wire current_rs2_dep_issue_wait = issue_wait_pre && current_rs2_dep_wait_queue;
@@ -958,7 +962,7 @@ module dispatch #(
     );
 
     always_ff @(posedge clk) begin
-        if (wait_valid && commit_valid_i && commit_reg_we_i) begin
+        if (wait_valid && commit_wait_wakeup) begin
             if (!wait_rs1_ready && (wait_rs1_dep_id == commit_id_i)) begin
                 wait_rs1_rdata <= commit_reg_wdata_i;
             end
@@ -992,7 +996,7 @@ module dispatch #(
     end
 
     always_ff @(posedge clk) begin
-        if (wait_valid && commit_valid_i && commit_reg_we_i) begin
+        if (wait_valid && commit_wait_wakeup) begin
             if (!wait_rs1_ready && (wait_rs1_dep_id == commit_id_i)) begin
                 wait_rs1_ready <= 1'b1;
             end
