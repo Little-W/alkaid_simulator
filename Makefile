@@ -2,6 +2,9 @@ SIM_ROOT_DIR     := ${PWD}
 include $(SIM_ROOT_DIR)/make.conf
 
 DUMMY_TEST_PROGRAM     := ${BUILD_DIR}/dummy_test/dummy_test
+DHRY_ITERS ?= 2000
+BRANCH_STATS ?= 0
+BRANCH_DBG ?= 0
 CORE_NAME = $(shell echo $(CORE) | tr a-z A-Z)
 core_name = $(shell echo $(CORE) | tr A-Z a-z)
 
@@ -396,8 +399,17 @@ coremark: alkaid_no_timeout
 	if [ -n "$$COREMARK_START_PC" ] && [ -n "$$COREMARK_STOP_PC" ]; then \
 		COREMARK_PLUSARGS="+coremark_start_pc=$$COREMARK_START_PC +coremark_stop_pc=$$COREMARK_STOP_PC"; \
 		echo "CoreMark timed probe PCs: start=$$COREMARK_START_PC stop=$$COREMARK_STOP_PC"; \
+	elif [ "${BRANCH_STATS}" = "1" ] || [ "${BRANCH_DBG}" = "1" ]; then \
+		echo "Error: failed to find CoreMark timed probe PCs"; \
+		exit 1; \
 	fi; \
-	make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/coremark_tmp/main" SIM_TOOL=${SIM_TOOL} TEST_PLUSARGS="$$COREMARK_PLUSARGS" -C ${BUILD_DIR}
+	if [ "${BRANCH_STATS}" = "1" ]; then \
+		COREMARK_PLUSARGS="$$COREMARK_PLUSARGS +branch_stats_live"; \
+	fi; \
+	if [ "${BRANCH_DBG}" = "1" ]; then \
+		COREMARK_PLUSARGS="$$COREMARK_PLUSARGS +branch_dbg"; \
+	fi; \
+	make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/coremark_tmp/main" SIM_TOOL=${SIM_TOOL} TEST_PLUSARGS="$$COREMARK_PLUSARGS ${TEST_PLUSARGS}" -C ${BUILD_DIR}
 	@if [ "${SIM_DEBUG}" = "1" ]; then \
 		if [ -e "${BUILD_DIR}/sim_out/tb_top.vcd" ] ; then \
 			if command -v gtkwave > /dev/null 2>&1; then \
@@ -548,6 +560,7 @@ pkgs_update:
 	@export SIM_ROOT_DIR=$(SIM_ROOT_DIR) && cd $(RT_THREAD_ROOT)/bsp && source $(abspath ${SIM_ROOT_DIR}/deps/tools/env_tools/env.sh) && pkgs --update
 
 rt_thread_nano: alkaid_no_timeout
+	@rm -rf ${BUILD_DIR}/rt_thread_nano_tmp
 	@mkdir -p ${BUILD_DIR}/rt_thread_nano_tmp
 	@cp -f ${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano/rtthread_nano.mk ${BUILD_DIR}/rt_thread_nano_tmp/Makefile
 	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano BUILD_DIR=${BUILD_DIR}/rt_thread_nano_tmp RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano -C ${BUILD_DIR}/rt_thread_nano_tmp
@@ -561,6 +574,23 @@ rt_thread_nano: alkaid_no_timeout
 	fi
 	@echo "Simulating with ITCM: ${BUILD_DIR}/rt_thread_nano_tmp/main_itcm.verilog"
 	@echo "Simulating with DTCM: ${BUILD_DIR}/rt_thread_nano_tmp/main_dtcm.verilog"
-	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/rt_thread_nano_tmp/main" SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
+	@RTT_COREMARK_PLUSARGS="${TEST_PLUSARGS}"; \
+	if [ "${BRANCH_STATS}" = "1" ] || [ "${BRANCH_DBG}" = "1" ]; then \
+		RTT_COREMARK_START_PC=$$(awk '/^[[:xdigit:]]+ <core_mark>:/ {in_core=1} in_core && /<start_time>/ {addr=$$1; sub(/:/, "", addr); print addr; exit}' ${BUILD_DIR}/rt_thread_nano_tmp/main.dump); \
+		RTT_COREMARK_STOP_PC=$$(awk '/^[[:xdigit:]]+ <core_mark>:/ {in_core=1} in_core && /<stop_time>/ {addr=$$1; sub(/:/, "", addr); print addr; exit}' ${BUILD_DIR}/rt_thread_nano_tmp/main.dump); \
+		if [ -z "$$RTT_COREMARK_START_PC" ] || [ -z "$$RTT_COREMARK_STOP_PC" ]; then \
+			echo "Error: failed to find RT-Thread Nano CoreMark timed probe PCs"; \
+			exit 1; \
+		fi; \
+		RTT_COREMARK_PLUSARGS="+coremark_start_pc=$$RTT_COREMARK_START_PC +coremark_stop_pc=$$RTT_COREMARK_STOP_PC $$RTT_COREMARK_PLUSARGS"; \
+		echo "RT-Thread Nano CoreMark timed probe PCs: start=$$RTT_COREMARK_START_PC stop=$$RTT_COREMARK_STOP_PC"; \
+	fi; \
+	if [ "${BRANCH_STATS}" = "1" ]; then \
+		RTT_COREMARK_PLUSARGS="$$RTT_COREMARK_PLUSARGS +branch_stats_live"; \
+	fi; \
+	if [ "${BRANCH_DBG}" = "1" ]; then \
+		RTT_COREMARK_PLUSARGS="$$RTT_COREMARK_PLUSARGS +branch_dbg"; \
+	fi; \
+	make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/rt_thread_nano_tmp/main" SIM_TOOL=${SIM_TOOL} TEST_PLUSARGS="$$RTT_COREMARK_PLUSARGS" -C ${BUILD_DIR}
 
 .PHONY: compile install clean all alkaid test test_all compile_test_src debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update vivado_alkaid_soc_sync_rtl vivado_alkaid_soc_sync_ip vivado_alkaid_soc_ip_synth vivado_alkaid_soc_synth vivado_alkaid_soc_impl vivado_alkaid_soc

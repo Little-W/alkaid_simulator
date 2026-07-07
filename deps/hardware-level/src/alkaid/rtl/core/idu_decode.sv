@@ -512,6 +512,17 @@ module idu_decode #(
             assign dec_alu_info_bus[`DECINFO_ALU_REV8]   = inst_rev8;
             assign dec_alu_info_bus[`DECINFO_ALU_ROL]    = inst_rol | inst_rolw;
             assign dec_alu_info_bus[`DECINFO_ALU_ROR]    = inst_ror | inst_rorw | inst_rori | inst_roriw;
+        end else begin : gen_no_zbb_dec_alu_info_ext
+            assign dec_alu_info_bus[`DECINFO_ALU_ORN]    = 1'b0;
+            assign dec_alu_info_bus[`DECINFO_ALU_XNOR]   = 1'b0;
+            assign dec_alu_info_bus[`DECINFO_ALU_CLZ]    = 1'b0;
+            assign dec_alu_info_bus[`DECINFO_ALU_CTZ]    = 1'b0;
+            assign dec_alu_info_bus[`DECINFO_ALU_CPOP]   = 1'b0;
+            assign dec_alu_info_bus[`DECINFO_ALU_SEXT_B] = 1'b0;
+            assign dec_alu_info_bus[`DECINFO_ALU_ORC_B]  = 1'b0;
+            assign dec_alu_info_bus[`DECINFO_ALU_REV8]   = 1'b0;
+            assign dec_alu_info_bus[`DECINFO_ALU_ROL]    = 1'b0;
+            assign dec_alu_info_bus[`DECINFO_ALU_ROR]    = 1'b0;
         end
     endgenerate
 
@@ -572,6 +583,8 @@ module idu_decode #(
             assign dec_mem_info_bus[`DECINFO_MEM_AMO_OP] = inst_amo_op;
             if (ENABLE_RV64) begin : gen_rv64_dec_mem_info_ext
                 assign dec_mem_info_bus[`DECINFO_MEM_AMO_D] = inst_amo_d;
+            end else begin : gen_no_rv64_dec_mem_info_ext
+                assign dec_mem_info_bus[`DECINFO_MEM_AMO_D] = 1'b0;
             end
         end else begin : gen_no_a_dec_mem_info_ext
             assign dec_mem_info_bus[`DECINFO_MEM_LW]       = inst_lw;
@@ -581,6 +594,9 @@ module idu_decode #(
             assign dec_mem_info_bus[`DECINFO_MEM_OP_LOAD]  = inst_type_load;
             assign dec_mem_info_bus[`DECINFO_MEM_OP_STORE] = inst_type_store;
             assign dec_mem_info_bus[`DECINFO_MEM_WORD64]   = inst_lwu | inst_ld | inst_sd;
+            assign dec_mem_info_bus[`DECINFO_MEM_AMO]      = 1'b0;
+            assign dec_mem_info_bus[`DECINFO_MEM_AMO_OP]   = `AMO_OP_NONE;
+            assign dec_mem_info_bus[`DECINFO_MEM_AMO_D]    = 1'b0;
         end
     endgenerate
 

@@ -20,7 +20,6 @@ TAGE 被保留为可选结构，而不是默认性能方案。本轮把 `enhance
 - `ENABLE_BPU_ENHANCED=1, ENABLE_BPU_TAGE=1, BPU_TAGE_TABLES=2`：CoreMark `298.642966`，cycles `394211`，CRC `0xe714`。
 - `ENABLE_BPU_ENHANCED=1, ENABLE_BPU_TAGE=1, BPU_TAGE_TABLES=4`：CoreMark `300.712086`，cycles `391948`，CRC `0xe714`。
 
-结论是：TAGE 可以作为研究复杂分支相关性的实验开关，也可以在面积/时序预算宽松的配置里换取少量分数，但默认架构不应为了这点收益承担大表、tag 比较和多表更新链带来的实现压力。若需要启用增强预测，推荐先使用轻量 BTB + GShare；是否进一步打开 TAGE 必须由目标 workload 和 Vivado PPA 共同决定。
 
 ## 1. 设计目标
 

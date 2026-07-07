@@ -2,11 +2,140 @@
 
 本文总结 Alkaid core 在 FPGA 实现中的三个关键工程问题:
 
-1. 时序收敛难题: 复杂旁路网络、分支预测器、LSU/BRU/IFU 控制链容易形成 Verilog/SystemVerilog/VHDL 设计中的关键路径，必须通过微结构拆分、寄存器重定时、资源复用和关键路径裁剪保证 Vivado post-route 时序收敛。
 2. 流水线冒险解决的高效性: RAW/WAW/控制/访存冒险既影响性能，又会放大面积和时序压力，必须通过仿真统计、旁路路径分级、预测器参数调优和保守的正确性边界来降低停顿率。
 3. 模块接口兼容性: 分层建模中，dispatch、HDU、EXU、LSU、IFU/SBPU、WBU 之间的接口必须同时满足功能语义和时序语义，避免集成后出现跨模块组合环、flush/stall 误配或参数不一致。
 
-报告重点讨论前两点，并结合当前项目中的 `dispatch-tagged LSU hot cache`、`shared_addr_sum`、`EXU-local bypass`、`forward_hold`、`sbpu` 小型分支预测器、HDU commit-id 记分牌等实际实现举例。
+报告重点讨论前两点，并结合当前项目中的 `shared_addr_sum`、`EXU-local bypass`、`forward_hold`、`sbpu` 小型分支预测器、HDU commit-id 记分牌，以及可选的 `ENABLE_LSU_HOT_CACHE` 实验路径等实际实现举例。
+
+## 0. 当前设计和实现概览
+
+Alkaid 当前是一套面向 FPGA PPA 约束设计的轻量 RISC-V SoC。它的工程目标不是把每个性能增强都默认打开，而是在干净 RV32IM 基线下保持面积、时序和功能稳定，再把 C/A/Zb/RV64、非对齐访存、hot cache、增强 BPU、TAGE、外设等功能做成可参数化开关。
+
+### 0.1 SoC 层级和顶层功能
+
+当前主要层级如下:
+
+```text
+alkaid_soc_top
+  -> core_top
+       -> ifu / idu / dispatch / exu / wbu / csr / hdu
+  -> TCM/AXI interconnect
+  -> CLINT / PLIC / peripheral subsystem
+  -> optional UART/GPIO/Timer/SPI/I2C ports
+```
+
+
+
+### 0.2 指令集和配置边界
+
+当前干净基线是:
+
+```text
+XLEN = 32
+ISA  = RV32IM + Zicsr
+```
+
+主要可选功能包括:
+
+| 功能 | 参数 | 默认策略 |
+| --- | --- | --- |
+| XLEN | `XLEN=32/64` | 默认 RV32，RV64 通过同一套参数切换 |
+| C 扩展 | `ENABLE_C` | 默认关闭，开启后 IFU/IDU/BRU 处理 `inst_len_2` |
+| A 扩展 | `ENABLE_A` | 默认关闭，开启后 LSU/dispatch_pipe 增加 AMO/LR/SC 控制 |
+| Zba/Zbb/Zbs | `ENABLE_ZBA/ZBB/ZBS` | 默认关闭，通过 decode/ALU generate 隔离 |
+| 非对齐数据访存 | `ENABLE_MISALIGNED_DATA` | 默认关闭，开启后 LSU split path 生效 |
+| LSU hot cache | `ENABLE_LSU_HOT_CACHE` | 默认关闭，作为 load-dependent branch 实验路径 |
+| 旧版轻量 BPU | `BPU_BHT_ENTRIES` 等 | 默认小表，保护面积和 IFU 时序 |
+| 增强 BPU | `ENABLE_BPU_ENHANCED` | 默认关闭，打开后使用 BTB/GShare 等结构 |
+| TAGE | `ENABLE_BPU_TAGE` | 默认关闭，只在增强 BPU 打开后可选 |
+
+配置链路必须保持一致:
+
+```text
+  -> config.svh / verilog_define
+  -> alkaid_soc_top parameters
+  -> core_top parameters
+  -> ifu / dispatch / exu / exu_lsu / sbpu / enhanced_bpu
+```
+
+关闭某个功能时，目标不是“输出常量为 0”，而是相关寄存器、mux 输入、payload bit 和预测表不被 elaboration 出来。因此 RTL 中大量可选功能应使用 `generate if` 包裹，避免 RV32IM macro-off 基线承担额外面积和时序代价。
+
+### 0.3 主流水线结构
+
+当前主线可以按下面的语义理解:
+
+```text
+IFU/SBPU
+  -> IF/ID pipe
+  -> IDU
+  -> dispatch + HDU + wait-slot
+  -> dispatch_pipe
+  -> EXU: ALU / BRU / LSU / MUL / DIV / CSR
+  -> WBU
+  -> GPR/CSR architectural state
+```
+
+这不是完整乱序处理器，也不是最朴素的五级顺序流水。它更接近“单发射执行通路 + commit-id 记分牌 + 一项 wait-slot + 局部 bypass/forwarding”的结构。前端顺序取指和预测，dispatch 决定当前指令或 wait-slot 指令能否发射，EXU 在执行级做 ALU/BRU/LSU/MUL/DIV/CSR，WBU 统一仲裁写回并释放 HDU 中的 commit-id。
+
+几个关键边界如下:
+
+- IFU/SBPU 负责 PC、预测和取指，不直接接收迟到的执行级 load data。
+- IDU 负责 decode、寄存器读地址、控制总线和立即数，不承担长延迟结果前递。
+- dispatch 负责 RAW/WAW/结构/顺序冒险判断，并只为必须提前确定的地址类 operand 做 forwarding。
+- `dispatch_pipe` 是发射和执行之间的时序边界，携带 operand、地址、控制、预测 metadata、commit-id 和少量 bypass sideband。
+- EXU-local bypass 只在 EXU 内部选择稳定结果，不把所有 FU 数据组合送回 dispatch。
+- WBU 是架构状态可见点，同时用 latest filtering 防止旧 writer 覆盖新 writer。
+
+### 0.4 分支预测和控制冒险
+
+默认 BPU 是面积优先的小型预测器，核心思想是用静态偏置、小型 BHT、loop predictor、JALR target cache 和 RAS 覆盖常见控制流，而不是默认堆大表。增强 BPU 作为独立参数打开，主要引入 BTB/GShare；TAGE 再作为增强 BPU 下的二级可选项。
+
+这种分层设计有两个原因:
+
+- 控制冒险确实是性能瓶颈，特别是循环和 load-dependent branch 后的 redirect。
+- IFU/SBPU 位于 PC 更新关键路径，预测器越复杂，越容易把表读、tag compare、target mux、history update 接进时序热点。
+
+因此默认设计强调“高收益小结构”，而不是“最高准确率结构”。TAGE 可以作为研究和高资源配置的选项，但不能在没有 PPA 证明时成为默认性能修复方案。
+
+### 0.5 访存、hot cache 和真实同步 RAM 约束
+
+当前规则要求 IFU/LSU 面对真实同步读 RAM/AXI 响应，不能依赖发出 read address 当拍拿到 read data。这个约束直接影响 load-use、load-branch 和 IFU fetch 性能。
+
+LSU hot cache 的设计初衷是用一个很小的热点保持结构缓解 load-dependent branch:
+
+```text
+dispatch:
+  - 维护 tag/valid shadow
+  - 判断 hot hit
+  - 只传 lsu_hot_cache_hit/way 窄控制位
+
+EXU LSU:
+  - 保存 data body
+  - hit 时从本地 data body 取数
+  - miss/fill/store/atomic 通过 metadata 更新或清空 shadow
+```
+
+需要强调的是，hot cache 当前应被视为可选实验路径。历史检查点中它曾显著降低 `TIMED_LOAD_RAW q_bjp`，但在更严格的面积和 WNS 约束下，收益会受容量、workload、时序写法和综合布局影响，不能把某一次高收益结果当成默认承诺。干净基线仍应保持 `ENABLE_LSU_HOT_CACHE=0`。
+
+### 0.6 当前 RTL 阅读索引
+
+本报告不是抽象方法论，而是对应当前 RTL 结构的设计说明。后续维护时可以按下面的索引核对文档和代码是否一致:
+
+| RTL 文件 | 关键职责 | 本报告关注点 |
+| --- | --- | --- |
+| `deps/hardware-level/src/alkaid/rtl/core/ifu.sv` | PC 更新、取指、基础/增强 BPU generate 选择、预测 metadata 输出 | IFU PC 路径、预测器面积时序边界、C 扩展取指对齐 |
+| `deps/hardware-level/src/alkaid/rtl/core/sbpu.sv` | 面积优先基础 BPU，静态偏置、BHT、loop、JALR cache、RAS | 小表预测器如何用较低硬件代价降低控制冒险 |
+| `deps/hardware-level/src/alkaid/rtl/core/enhanced_bpu.sv` | 可选增强 BPU，BTB、GShare、loop、RAS、可选 TAGE | 关闭时必须不影响基线，开启时必须独立评估 PPA |
+| `deps/hardware-level/src/alkaid/rtl/core/dispatch.sv` | wait-slot、HDU 接入、AGU forward hold、hot-cache dispatch shadow、发射选择 | RAW/WAW/结构冒险解除、发射顺序、控制/数据分离 |
+| `deps/hardware-level/src/alkaid/rtl/core/dispatch_logic.sv` | 解码后的 FU request、MEM/JALR/branch 地址生成、AGU packet 形成 | `shared_addr_sum` 与增强 BPU split adder 的面积/时序取舍 |
+| `deps/hardware-level/src/alkaid/rtl/core/dispatch_pipe.sv` | dispatch 到 EXU 的寄存边界，payload 和 bypass sideband 打拍 | 切断 dispatch 组合选择和 EXU 执行路径 |
+| `deps/hardware-level/src/alkaid/rtl/core/hdu.sv` | 4 槽 commit-id 记分牌、latest 过滤、bank ready 判定 | 冒险判断的接口不变量和 release 语义 |
+| `deps/hardware-level/src/alkaid/rtl/core/exu.sv` | ALU/BRU/LSU/MUL/DIV/CSR 组合和 EXU-local bypass bank | 执行级局部旁路，不把宽数据拉回 dispatch |
+| `deps/hardware-level/src/alkaid/rtl/core/exu_lsu.sv` | AXI-Lite LSU、同步 read tracking、非对齐 split、可选 hot-cache data body | load latency、read/write ordering、hot-cache 数据一致性 |
+| `deps/hardware-level/src/alkaid/rtl/core/wbu.sv` | 多 FU 写回仲裁、latest filtering、commit-id release | WAW 正确性和架构状态可见点 |
+| `deps/hardware-level/src/alkaid/rtl/soc/alkaid_soc_top.sv` | SoC 参数透传、TCM/CLINT/PLIC/外设端口集成 | 配置链路、IP GUI、外设端口兼容性 |
+
+文档中出现的性能数字用于解释设计取舍。最终验收仍以当前配置重新运行的 CoreMark/ISA smoke/full implementation 报告为准。
 
 ## 1. 项目背景和约束
 
@@ -15,7 +144,6 @@ Alkaid core 的优化目标不是单点仿真跑分最高，而是在真实 FPGA
 - ITCM/DTCM/TCM 统一使用真实同步读 RAM 模型。
 - IFU/LSU 不能依赖发出 read address 当拍取得 read data。
 - 禁止恢复组合读 RAM、同周期 read response、`FAST_RVALID` fast path 等伪延迟优化。
-- 真实验收以 alioth_soc 完整 Vivado implementation 的 core hierarchy LUT、post-route WNS/WHS 和功能性能结果为准。
 - RV32IM 基线不能为了新功能被破坏。
 - BPU、旁路、LSU hot cache 等性能增强必须用参数和 generate 隔离，保证不同配置下结构可控。
 
@@ -48,7 +176,6 @@ EXU/LSU/MUL result
   -> IFU PC CE / reserve stack WE / pipeline stall CE
 ```
 
-这条路径的问题不只是逻辑级数多。更麻烦的是它会跨越多个层级和多个高扇出控制网，布线延迟在 FPGA 上经常比 LUT 延迟更致命。Vivado OOC synthesis 可能显示 WNS 正数，但完整 alioth_soc place/route 后，路径可能转移到 IFU PC 更新、IDU reserve stack 写使能、dispatch_pipe payload CE 或 WBU/HDU 控制。
 
 因此当前项目明确区分三类数据传递:
 
@@ -139,7 +266,7 @@ dispatch rs1 forwarding/hold
 - JAL/branch: `PC + imm`
 - JALR/MEM: `rs1 + imm`
 
-这样可以避免 EXU 内 AGU/BRU 重复实现地址加法器，也避免 JALR/MEM 地址在 EXU 内再绕一圈。但它的代价是，MEM/JALR 地址相关 RAW 必须在 dispatch 阶段解决，不能靠 EXU-local bypass 事后修正。因此这个加法器的输入必须非常克制，只接必要 forwarding/hold 数据，不接所有可能完成端的宽组合输出。
+基础 BPU 配置下，`dispatch_logic.sv` 默认复用一条地址加法器，避免 EXU 内 AGU/BRU 重复实现地址加法，也避免 JALR/MEM 地址在 EXU 内再绕一圈。增强 BPU 配置下，代码会生成 MEM 地址和 BJP target 的 split adder，用面积换前端预测/目标路径的隔离。两种写法的共同边界是: MEM/JALR 地址相关 RAW 必须在 dispatch 阶段解决，不能靠 EXU-local bypass 事后修正。因此地址加法器的输入必须非常克制，只接必要 forwarding/hold 数据，不接所有可能完成端的宽组合输出。
 
 第四类是高扇出 CE/WE/reset 控制:
 
@@ -170,7 +297,7 @@ FPGA 上 CE/WE 控制经常是被低估的关键路径。一个很宽的 `if (st
 
 #### 2.4.2 LSU hot cache 的拆分案例
 
-LSU hot cache 是当前项目中最典型的“性能和时序同时处理”的案例。
+LSU hot cache 是当前项目中最典型的“性能和时序同时处理”的实验案例。它说明了当 load-dependent branch 成为瓶颈时，应该优先设计局部、窄控制、可关闭的结构，而不是恢复 LSU->BRU 的长组合快路径。当前默认配置仍关闭 hot cache，本节主要讨论它的接口和时序拆分方法。
 
 最直接但不可取的方案是:
 
@@ -183,7 +310,7 @@ LSU tag/data hit
 
 这会把 LSU tag compare、data path、HDU RAW ready、dispatch issue、branch compare 和 IFU PC 控制连起来，时序风险非常大。
 
-最终设计把 hot cache 拆成两半:
+较优设计把 hot cache 拆成两半:
 
 ```text
 dispatch:
@@ -204,7 +331,7 @@ EXU LSU:
 
 1. dispatch 只做窄控制，不保存宽数据。
 2. EXU LSU 只做数据，不再把 tag hit 反向送回 dispatch 组合控制。
-3. `dispatch_pipe` 只新增一个 `lsu_hot_cache_hit` bit，hit 信息和普通指令 payload 一起流动。
+3. dispatch 到 EXU 只传 `lsu_hot_cache_hit/way` 这类窄 sideband，hit 信息跟随同一条发射边界流动，不把 data 放进 dispatch payload。
 
 因此 hot hit 的执行方式更像 EXU-local load bypass:
 
@@ -215,7 +342,7 @@ axi_read_data  = lsu_hot_cache_hit ? lsu_hot_cache_rdata : M_AXI_RDATA
 
 这不是“给 dispatch 一个组合 load data”，而是“让 LSU 当前这条 load 不再等待普通 AXI read response”。后续 sign/zero extend、writeback、HDU release、EXU-local bypass 仍走 LSU 原有路径。
 
-最终效果是:
+历史高收益检查点效果是:
 
 ```text
 baseline RV32IM CoreMark = 293.703007
@@ -226,7 +353,7 @@ TIMED_LOAD_RAW q_bjp     = 6673
 CoreMark 提升约          = +10.99668
 ```
 
-这个结果说明，轻量热点缓存没有解决所有 load latency，但它精准击中了 CoreMark 中反复出现的 load-dependent branch 气泡。
+这个结果说明，轻量热点缓存没有解决所有 load latency，但在该检查点中精准击中了 CoreMark 中反复出现的 load-dependent branch 气泡。后续若约束提高到更小面积或更高 WNS，需要重新评估具体参数和收益，不能把该数据当作默认配置承诺。
 
 #### 2.4.3 资源复用而不是复制逻辑
 
@@ -237,7 +364,7 @@ CoreMark 提升约          = +10.99668
 - DIV 状态机使用紧凑编码和比较/试减逻辑复用，避免一套大面积 one-hot 和重复比较。
 - BPU 默认保持小表，通过静态偏置、agree 语义和 loop 小表提高收益密度。
 
-资源复用要注意边界。`shared_addr_sum` 复用有效，是因为 MEM/JALR/branch 地址都可以在 dispatch 阶段随 pipe 固化；但如果把 branch compare 也强行复用 ALU carry-chain，就可能把 bypass operand mux 和 IFU redirect 串成坏路径。也就是说，能复用的是“语义阶段一致、输出只进入寄存 payload”的逻辑，不是所有看起来相似的算术逻辑都应该复用。
+资源复用要注意边界。`shared_addr_sum` 复用有效，是因为 MEM/JALR/branch 地址都可以在 dispatch 阶段随发射边界固化；增强 BPU split adder 也是同一边界内的替代实现，只是把目标地址和访存地址的组合锥拆开。但如果把 branch compare 也强行复用 ALU carry-chain，就可能把 bypass operand mux 和 IFU redirect 串成坏路径。也就是说，能复用的是“语义阶段一致、输出只进入寄存 payload”的逻辑，不是所有看起来相似的算术逻辑都应该复用。
 
 #### 2.4.4 控制和数据分离
 
@@ -259,7 +386,7 @@ end
 
 #### 2.4.5 不把 OOC synth 当最终闭合
 
-许多负优化有一个共同特点: OOC synthesis 指标看起来中性或略好，但完整 alioth_soc implementation 变差。原因是完整工程中会出现:
+许多负优化有一个共同特点: OOC synthesis 指标看起来中性或略好，但完整 alkaid_soc implementation 变差。原因是完整工程中会出现:
 
 - 与 AXI/TCM/IFU 的真实布线距离。
 - wrapper 和 IP 层级导致的布局约束。
@@ -332,7 +459,7 @@ WBU
 高收益加速体现在:
 
 - ALU->ALU、ALU->MUL、ALU->store-data 等短距离 RAW 使用 EXU-local bypass 或 dispatch forwarding。
-- load->BRU/store-data/ALU 等热点通过 LSU release/bypass 和 hot cache 缓解。
+- load->BRU/store-data/ALU 等热点通过 LSU release/bypass 缓解，必要时再用可选 hot cache 探索收益。
 - MEM/JALR 地址 RAW 通过 dispatch forwarding / AGU hold 在发射前解决。
 - `forward_hold` 覆盖 ALU/MUL 结果完成后、WBU commit 前的短窗口。
 - WBU 用 latest filtering 处理 WAW，避免 issue 阶段因为同 rd writer 过度停顿。
@@ -354,7 +481,7 @@ dispatch allocate commit-id
 | --- | --- | --- |
 | 仅分配 commit-id，结果未产生 | 不可用 | wait-slot 或 stall |
 | ALU 固定延时、bank 已预登记 | 下一拍 EXU consumer 可用 | EXU-local ALU bypass |
-| LSU load 数据真实返回 | 下一拍或当前合适 consumer 可用 | LSU bank/release、hot cache |
+| LSU load 数据真实返回 | 下一拍或当前合适 consumer 可用 | LSU bank/release、可选 hot cache |
 | ALU/MUL 完成但尚未 WBU commit | dispatch consumer 可用 | `forward_hold` |
 | WBU commit 同拍 | dispatch/wait consumer 可用 | commit forwarding |
 | GPR 已写回 | 后续普通读可用 | register file |
@@ -369,7 +496,7 @@ Alkaid core 中主要冒险可以分成五类。
 | --- | --- | --- |
 | RAW 数据冒险 | `add x3,...` 后 `add x4,x3,...` | HDU 检测 + EXU-local bypass / forwarding / wait-slot |
 | RAW 地址冒险 | `lw x3,...` 后 `lw x4,0(x3)` 或 `jalr x3` | dispatch forwarding/AGU hold，不能靠 EXU bypass 修正 |
-| load-dependent branch | `lw x3,...` 后 `beq x3,x0,...` | LSU direct/EXU bypass + hot cache 降低同步 RAM 等待 |
+| load-dependent branch | `lw x3,...` 后 `beq x3,x0,...` | LSU direct/EXU bypass；hot cache 作为参数化补偿选项 |
 | WAW 冒险 | 多条未提交指令写同一 rd | commit-id + latest 过滤/WBU 仲裁 |
 | 控制冒险 | branch/JAL/JALR 预测错误 | SBPU 预测 + EXU BRU 校验 + flush/rollback |
 | 结构冒险 | WBU/FIFO/LSU outstanding 满 | ready/stall、wait-slot、FIFO backpressure |
@@ -431,7 +558,7 @@ JALR : rs1 + imm
 - 条件分支比较可以消费已稳定的 dispatch operand 或受控 EXU-local load bypass。
 - 不把 LSU data 组合送回 dispatch 再立即做 branch compare。
 - 不把 ALU carry-chain 比较结果直接串到 IFU 控制锥。
-- 对 load-dependent branch，优先用 hot cache 减少 load 等待，而不是恢复长组合快路径。
+- 对 load-dependent branch，优先评估 LSU release/bypass 和 wait-slot 行为；若 profile 证明热点局部性足够，再用可选 hot cache 减少 load 等待，而不是恢复长组合快路径。
 
 #### MUL/DIV/CSR
 
@@ -484,7 +611,7 @@ fifo_exu_type[id]   = ALU/LSU/MUL/DIV/CSR/...
 
 同拍 WBU commit 的 slot 可以被视作 free，flush rollback 也可以撤销上一拍错误路径 push。这样 commit-id 空间虽然有限，但不会因为已完成或被 flush 的旧项长时间占住。
 
-WBU 完成某个 commit-id 后，HDU 清除对应 `fifo_valid`，并清掉相关 bypass-bank valid。这个释放是后续 RAW 检测从“busy”变成“可读 GPR/commit”的关键。
+WBU 完成某个 commit-id 后，HDU 清除对应 `fifo_valid`，并清掉相关 bypass-bank valid。这个释放是后续 RAW 检测从“生产者未完成”变成“可读 GPR 或提交前递”的关键。
 
 #### 3.5.2 RAW 检测和 ready 判定
 
@@ -513,7 +640,7 @@ MEM address rs1:
   agu_forward_valid[latest_id]
 ```
 
-如果 source 命中 busy producer 且没有任何 ready 路径，则 `rs*_dep_blocked` 置位，当前指令不能直接发射。dispatch 可以把它捕获到 wait-slot，或者因为结构/顺序限制直接 stall。
+如果源寄存器命中未完成生产者，且没有任何可用前递路径，则 `rs*_dep_blocked` 置位，当前指令不能直接发射。Dispatch 可以把它捕获到 wait-slot，或者因为结构冒险或顺序约束直接暂停。
 
 #### 3.5.3 wait-slot 的捕获和发射优先级
 
@@ -609,7 +736,7 @@ WBU:
 当前 `forward_hold` 保存 ALU/MUL 结果，不保存 LSU/CSR 结果。原因不是 LSU/CSR 不能保存，而是统计和 PPA 表明:
 
 - LSU 写入 `forward_hold` 的命中收益很低或无收益。
-- LSU load-use 的关键收益应通过 LSU direct forwarding、EXU-local load bypass、hot cache 和 wait-slot 唤醒解决。
+- LSU load-use 的关键收益应通过 LSU direct forwarding、EXU-local load bypass 和 wait-slot 唤醒解决；hot cache 只在 profile/PPA 同时支持时开启。
 - CSR 相关 RAW 低频，走 commit 慢路径更划算。
 
 这个边界非常重要。`forward_hold` 属于 dispatch forwarding，不是 EXU-local bypass。它不能被拿来命名或替代 EXU 内部的 `*_pass_op*` 控制。
@@ -635,7 +762,7 @@ beq  x10, x0, .Lexit
 
 如果 `beq` 等待 load 返回，前端无法及时知道是否 redirect，流水线容易出现一串气泡。旧 fast-response 模型中，同周期读响应掩盖了这个问题；同步 RAM 恢复后，真实 latency 暴露出来。
 
-直接恢复 LSU->BRU 快路径会带来严重时序风险。因此项目采用 hot cache:
+直接恢复 LSU->BRU 快路径会带来严重时序风险。因此项目尝试了可选 hot cache:
 
 - 首次 load 仍走正常同步 RAM/AXI read。
 - 返回数据填入 EXU LSU data RAM。
@@ -693,7 +820,6 @@ two-level history predictor 则用于方向相关模式，但必须参数化:
 - PHT entries。
 - selector。
 
-参数化的意义不是让默认配置尽可能大，而是允许在 CoreMark、Dhrystone、ISA smoke 和 Vivado PPA 之间寻找合适点。如果某个参数扩大只提升单点 CoreMark，却把 IFU/SBPU 路径推到 WNS 边缘，就不应作为默认。
 
 控制冒险的处理链路可以看成:
 
@@ -727,18 +853,18 @@ flush 时还必须清理错误路径状态:
 
 这也是为什么 branch/CSR/SYS/store 被当作 barrier 或 ordered instruction 处理。没有 ROB 的情况下，控制流和全局状态相关指令必须更保守。
 
-### 3.10 结构冒险和 backpressure
+### 3.10 结构冒险和反压
 
 结构冒险不是寄存器相关，而是某个硬件资源暂时不能接收新工作。Alkaid 中常见结构冒险包括:
 
-| 资源 | 结构压力 | 处理方式 |
+| 资源 | 结构冒险来源 | 处理方式 |
 | --- | --- | --- |
-| HDU commit-id slots | in-flight writer 太多 | `fifo_full` 阻止新 writer 发射 |
+| HDU commit-id slots | 未完成写者过多 | `fifo_full` 阻止新写者发射 |
 | WBU write port | 多 FU 同拍完成 | WBU 仲裁 + ALU/MUL 小 FIFO |
-| LSU input/read/write FIFO | load/store outstanding 满 | LSU ready/stall 反压 dispatch/EXU |
-| MUL/DIV | 多周期 FU busy | `mul_stall_flag` / `div_stall_flag` 保持 pipe |
-| IFU request/inst FIFO | fetch outstanding 或下游 stall | IFU PC stall / buffer hold |
-| dispatch wait-slot | 已有等待项未 ready | current 不能再捕获，必要时 stall |
+| LSU input/read/write FIFO | 未完成加载/存储请求占满队列 | LSU ready/stall 反压 Dispatch/EXU |
+| MUL/DIV | 多周期功能单元尚未接收新请求 | `mul_stall_flag` / `div_stall_flag` 保持流水载荷 |
+| IFU request/inst FIFO | 未完成取指请求过多或下游暂停 | IFU PC 暂停 / buffer hold |
+| dispatch wait-slot | 已有等待项尚未就绪 | 当前指令不能再捕获，必要时暂停 |
 
 结构冒险要和 RAW 冒险分开分析。例如 `lw` 后的 `beq` 可能因为 RAW 等 load data，也可能因为 LSU FIFO 满无法发出 load，还可能因为 IFU redirect 造成前端气泡。性能计数里要分别看 `raw`、`waitfull`、`struct`、`bywait`、`qstall`，不能只看总 stall。
 
@@ -766,9 +892,8 @@ flush 时还必须清理错误路径状态:
 
 一个有效优化通常要满足三点:
 
-1. 目标指标改善。例如 hot cache 使 `q_bjp` 明显下降。
+1. 目标指标改善。例如某个 hot cache 检查点使 `q_bjp` 明显下降。
 2. 总体指标改善。例如 CoreMark 提升且 IPC 上升。
-3. 功能和 PPA 不破坏。例如 CRC 正确，ISA smoke PASS，Vivado WNS/LUT 达标。
 
 反过来，如果某个路径命中统计很低，就不应该为了它保留宽旁路。例如 LSU 写入 `forward_hold` 的实验命中为 0 或无收益，就应删除；DIV/CSR direct bypass 若没有明显性能收益，也应保持关闭。
 
@@ -807,7 +932,7 @@ beq x5, x0, target
 - branch operand 在 EXU/BRU 本地通过 LSU bypass data 参与 compare。
 - compare 结果只在 EXU/BRU 产生 redirect，不把 LSU data 送回 dispatch 形成组合快路径。
 
-这个例子解释了 hot cache 的价值: 它不是提前猜 load，而是让重复热点 load 在 EXU LSU 内部真实命中，从而让 branch 的 RAW 更早变成 ready。
+这个例子解释了 hot cache 的合理价值边界: 它不是提前猜 load，而是让重复热点 load 在 EXU LSU 内部真实命中，从而让 branch 的 RAW 更早变成 ready。若 workload 热点不稳定或 PPA 约束更紧，则应保持关闭。
 
 #### 3.12.3 load->MEM address RAW
 
@@ -994,10 +1119,8 @@ EXU -> dispatch:
 
 ### 4.5 参数从 config 到 SoC/IP 的一致性
 
-性能调参参数必须从配置层贯通到顶层和 Vivado IP GUI:
 
 ```text
-make.conf / Vivado parameter
   -> config.svh
   -> alkaid_soc_top
   -> core_top
@@ -1016,7 +1139,6 @@ make.conf / Vivado parameter
 
 接口兼容性的要求是:
 
-- RTL 默认值、`make.conf` 默认值、Vivado IP 默认值一致。
 - RV32/RV64、C/A/Zb 等配置通过 generate 隔离。
 - 关闭某功能时，不应留下宽 mux、无用寄存器或伪常量控制影响另一配置。
 - GUI 名称要准确，避免“相关预测”这类容易和数据相关/RAW 相关混淆的表述。
@@ -1036,13 +1158,13 @@ Alkaid 这轮优化大致经历了六个阶段。
 | 面积优先阶段 | 在真实同步 RAM 下压回 CORE LUT | 裁剪低收益 bypass/forwarding、压缩 WBU/DIV、保持小 BPU | DIV/CSR 裁剪后 OOC `5073 -> 4919 LUT` |
 | C/A 扩展收敛阶段 | 新增 C/A 功能同时不破坏 RV32IM | generate 隔离、two-stage C decode、裁剪 BPU/BRU 快路径 | C/A full impl `4722 LUT`，WNS `+0.306ns`，CoreMark `289.137675` |
 | RV32IM/非对齐 timing-first 阶段 | 宏开启功能仍保持 baseline 性能和 route WNS | 读 500-path 聚类，做 bypass mux 关联写法优化 | misaligned macro-on `4180 LUT`，WNS `+0.610ns`，CoreMark `293.703007` |
-| hot-cache 性能补偿阶段 | 在不恢复长快路径的前提下提升 load->branch | dispatch tag shadow + EXU data-only hot cache | CoreMark `304.699687`，`q_bjp 13806 -> 6673`，full impl `4314 LUT/WNS +0.532ns` |
+| hot-cache 实验阶段 | 在不恢复长快路径的前提下探索 load->branch 补偿 | dispatch tag shadow + EXU data-only hot cache | 历史检查点 CoreMark `304.699687`，`q_bjp 13806 -> 6673`；当前默认关闭，严格 PPA 下需重新证明收益 |
 
 这条路线里有一个贯穿始终的取舍: 不能再用不真实的 read-through RAM 或 LSU->BRU 组合快路径换性能。性能必须来自真实同步延迟下仍成立的结构，例如局部 bypass、wait-slot、前置地址生成、小表预测和热点数据保持。
 
 ### 5.2 旧 fast-response 候选给我们的启发
 
-旧 fast-response 候选只能作为性能和冒险结构参考，不能作为有效 PPA checkpoint。它当时只同步了 core 侧部分设计，没有建立完整同步 RAM 读模型，IFU/LSU 仍然借用了同周期响应或等价快路径。因此旧流程里看到的实现时序结果不代表真实 FPGA 约束下的表现；在后来恢复完整同步 RAM 和 alioth_soc 真实工程口径后，这类设计的实际时序表现非常差。
+旧 fast-response 候选只能作为性能和冒险结构参考，不能作为有效 PPA checkpoint。它当时只同步了 core 侧部分设计，没有建立完整同步 RAM 读模型，IFU/LSU 仍然借用了同周期响应或等价快路径。因此旧流程里看到的实现时序结果不代表真实 FPGA 约束下的表现；在后来恢复完整同步 RAM 和 alkaid_soc 真实工程口径后，这类设计的实际时序表现非常差。
 
 旧候选在性能上曾经达到:
 
@@ -1145,7 +1267,6 @@ u_div/exu_div roughly 542 -> 387 LUT
 
 ### 5.5 AGU 和 MEM 地址路径: 资源复用不是盲目复制
 
-AGU/MEM 地址路径经历过多次试探。早期试图把更多 AGU 逻辑留在 EXU，或者保留 load-use late MEM address correction。这样看起来可以让 dispatch 简单一些，但 Vivado 路径显示 DTCM/LSU 数据和地址控制会绕回 dispatch/HDU CE，route 后路径变得很差。
 
 这里的 `load-use late MEM address correction` 指一个历史过渡设计，不是当前推荐结构。它出现的背景是: 我们把普通 MEM 地址生成前移到 dispatch 的 `shared_addr_sum` 后，大多数 load/store 地址都会在发射时算好并随 `dispatch_pipe.mem_addr` 寄存进入 EXU。但有一种特殊 load-use 场景比较尴尬:
 
@@ -1435,9 +1556,9 @@ setup failing endpoints = 1192
 
 路径中出现新增 `inst_fifo_empty_reg_*` 和 IFU AXI master 组合节点，说明这个写法把 IFU PC/update cone 变复杂了。经验是: 同样叫 FIFO flag 打拍，在 LSU 输入 FIFO 是正向，在 IFU fetch FIFO 可能是负向；必须结合路径所在模块、控制依赖和 route 结果判断。
 
-### 5.10 hot cache 案例: 用窄判定和局部数据路径解决性能瓶颈
+### 5.10 hot cache 案例: 用窄判定和局部数据路径探索性能补偿
 
-hot cache 是本轮最典型的“性能、面积、时序同时满足”的正向案例。
+hot cache 是本轮最典型的“先定位性能瓶颈，再尝试局部结构补偿”的案例。需要注意的是，本节记录的是历史高收益检查点和设计方法，不代表当前默认配置应打开 hot cache。后续在更严格的面积和 WNS 约束下，hot cache 的收益会被容量、访问局部性、tag shadow 写法和布局时序共同限制，因此当前干净 RV32IM 基线仍默认关闭 `ENABLE_LSU_HOT_CACHE`。
 
 问题来自 CoreMark timed 区间:
 
@@ -1462,7 +1583,7 @@ LSU read/tag/data
 
 这条路我们已经知道危险。它把 LSU、HDU、dispatch、BRU、IFU 串在一起，性能可能涨，但 WNS 很容易崩。
 
-最终 hot cache 改成:
+hot cache 的较优微结构改成:
 
 ```text
 dispatch:
@@ -1486,7 +1607,7 @@ axi_read_data  = lsu_hot_cache_hit ? lsu_hot_cache_rdata : M_AXI_RDATA
 
 注意这里没有把 data 送回 dispatch，也没有用 tag compare 反向控制 HDU。dispatch 只做窄 hit 判定，EXU 只做数据 body，二者通过 pipe bit 和 metadata 解耦。
 
-最终结果:
+历史检查点结果:
 
 ```text
 CoreMark        = 304.699687
@@ -1502,7 +1623,7 @@ WNS    = +0.532ns
 WHS    = +0.072ns
 ```
 
-`q_bjp` 从 `13806` 降到 `6673`，减少约 `51.7%`。CoreMark 增加 `+10.996680`，同时面积低于 `4600 LUT`、WNS 高于 `+0.3ns`。这个结果说明: 性能补偿不一定要恢复长组合快路径；如果能找到热点，可以用很小的局部结构把等待变成命中。
+`q_bjp` 从 `13806` 降到 `6673`，减少约 `51.7%`。CoreMark 增加 `+10.996680`，同时面积低于 `4600 LUT`、WNS 高于 `+0.3ns`。这个结果说明: 性能补偿不一定要恢复长组合快路径；如果能找到热点，可以用很小的局部结构把等待变成命中。但它也暴露了另一个工程事实: hot cache 对 workload 局部性和实现参数非常敏感，满足更高 WNS/更小 LUT 约束时，性能提升可能明显收窄。因此它应保留为可参数化实验/产品配置选项，而不是污染 RV32IM 基线的默认结构。
 
 ### 5.11 负优化案例: 为什么“看起来更省”反而更慢
 
@@ -1551,41 +1672,32 @@ SBPU `branch_addr_o` non-taken 置零、target gating、恢复 e84c 式 target m
 
 这里的经验是: BPU/IFU 处在 PC 更新路径上，哪怕是“默认值 don't-care”或“低位 target 简化”，也必须用 full-route 验证。预测器增强应作为独立性能 commit，不应混入时序/面积收敛主线。
 
-### 5.12 Vivado 流程和指标口径本身也是设计的一部分
 
-有一段时间，Vivado GUI 里看不到真正的综合执行迹象，只显示 `clk_wiz` 和 `proc_sys_reset` 等 IP synth。根因不是 RTL，而是 project-mode 下 alioth_soc custom IP、wrapper synth、generated ipshared RTL 和 DCP 缓存之间的流程不稳定。
 
 工具流修复后，规则固定为:
 
 ```text
-make vivado_alioth_soc_sync_rtl
-  -> 同步本仓 RTL 到外部 Vivado 工程 src
 
-make vivado_alioth_soc_sync_ip
   -> validate BD
   -> generate_target all
   -> export_ip_user_files
   -> 同步 ip_user_files 与 rv_test.gen 下当前 ipshared RTL
   -> 清理 stale DCP / done 标记 / wrapper synth DCP
 
-make vivado_alioth_soc_synth
-  -> wrapper synth 物化 alioth_soc OOC IP checkpoint
+  -> wrapper synth 物化 alkaid_soc OOC IP checkpoint
 
-make vivado_alioth_soc
   -> 完整 implementation / post-route physopt
 ```
 
 参数也必须走完整链路:
 
 ```text
-make.conf / VIVADO_VERILOG_DEFINE / Vivado IP GUI
   -> config.svh
   -> alkaid_soc_top
   -> core_top
   -> IFU/SBPU/dispatch/EXU/LSU
 ```
 
-这不仅是工具问题，也影响设计可靠性。如果 GUI 参数、make 参数和 RTL 默认值不一致，Vivado 里看到的面积/时序可能根本不是正在仿真的配置。后来 BPU tuning、LSU hot cache、memory init 都通过 IP metadata、XGUI、BD CONFIG、generated wrapper 同步，目的就是让配置可见、可复现。
 
 ### 5.13 我们最终形成的优化经验
 
@@ -1611,7 +1723,7 @@ OOC 可以快速筛负优化。例如 ALU equality 复用 carry-chain 在 OOC �
 - `dispatch_pipe` bypass control 解包: OOC 类似正向，full impl `+0.390ns`。
 - CLINT jump fanout localize: OOC 中性，full impl `+0.162ns`。
 
-最终验收必须看完整 `alioth_soc_t1` routed/post-route physopt 报告。
+最终验收必须看完整 `alkaid_soc_t1` routed/post-route physopt 报告。
 
 #### 经验 3: 性能底线要按配置区分
 
@@ -1661,7 +1773,6 @@ CoreMark >= 289
 - 把 tag/data、control/data 解耦。
 - 只在语义允许的位置加寄存器边界。
 
-属性可能暂时缓解某条网，但会掩盖真正的架构问题，也会让不同 Vivado 版本和不同布局下结果更不可控。
 
 #### 经验 6: checkpoint 要记录“为什么保留”和“为什么回退”
 
@@ -1690,7 +1801,7 @@ CoreMark >= 289
 - 它能否通过局部路径解决?
 - 解决它会不会接入 IFU PC、dispatch issue 或全局 stall/flush 长路径?
 
-LSU hot cache 的成功就在于先确认 `TIMED_LOAD_RAW q_bjp` 高，再设计只针对 DTCM 热点 load 的轻量结构。
+LSU hot cache 的启发就在于先确认 `TIMED_LOAD_RAW q_bjp` 高，再设计只针对 DTCM 热点 load 的轻量结构，并通过参数保持默认基线干净。
 
 ### 6.2 把路径分成“必须提前”和“可以局部旁路”
 
@@ -1722,7 +1833,7 @@ LSU hot cache 的成功就在于先确认 `TIMED_LOAD_RAW q_bjp` 高，再设计
 
 - 小型 agree BHT + 静态偏置，比无脑扩 BHT 更适合面积时序受限场景。
 - 小型 loop predictor 能修正稳定循环退出。
-- LSU hot cache 只存少量 DTCM beat，却能砍掉大量 load->branch stall。
+- LSU hot cache 只存少量 DTCM beat；在热点稳定的检查点中可以砍掉大量 load->branch stall，但默认关闭，必须按目标 workload 和 PPA 重新证明。
 - `forward_hold` 只保存 ALU/MUL，避免 LSU/CSR 无收益保持结构。
 
 ### 6.4 每个优化都要有 PPA 闭环
@@ -1734,7 +1845,6 @@ LSU hot cache 的成功就在于先确认 `TIMED_LOAD_RAW q_bjp` 高，再设计
 - 预期改善哪个 metric。
 - CoreMark/cycles/IPC/CRC。
 - 相关 ISA smoke。
-- Vivado core LUT。
 - post-route WNS/WHS。
 - 若未跑完整 implementation，必须明确说明只是中间筛选。
 
@@ -1746,7 +1856,6 @@ LSU hot cache 的成功就在于先确认 `TIMED_LOAD_RAW q_bjp` 高，再设计
 
 #### 6.5.1 先把 path 翻译成硬件语言
 
-Vivado 报告里的 source/destination 往往只告诉我们寄存器名。真正有用的是把路径翻译成结构:
 
 ```text
 u_dispatch/u_dispatch_pipe/bypass_ctrl
@@ -2060,7 +2169,7 @@ assign amo_ctrl = ENABLE_A ? real_amo_ctrl : '0;
 - 是否把 load data/tag hit 反向送回 dispatch 组合控制?
 - 是否复用了 carry-chain 但把控制流路径拉长?
 - 是否只 reset valid，而不是 reset 大量 payload?
-- 是否用真实 alioth_soc post-route 结果确认，而不是只看 OOC?
+- 是否用真实 alkaid_soc post-route 结果确认，而不是只看 OOC?
 
 ### 7.2 冒险检查
 
@@ -2088,7 +2197,6 @@ assign amo_ctrl = ENABLE_A ? real_amo_ctrl : '0;
 - stall 时后级是否不会看到半更新数据?
 - flush 是否只清语义有效性，不制造宽控制网?
 - commit-id、rd、data、bank id 是否跨模块一致?
-- 参数默认值是否在 `make.conf`、`config.svh`、SoC top、Vivado IP GUI 中一致?
 - 关闭功能后是否真正消除结构，而不是留下无用 mux?
 
 ## 8. 结论
@@ -2101,7 +2209,5 @@ Alkaid core 的优化经验可以概括为一句话: 性能路径必须精确，
 - 用 `EXU-local bypass` 处理执行级 operand。
 - 用 `forward_hold` 覆盖 ALU/MUL 完成到 commit 的短窗口。
 - 用小型可调 BPU 处理控制冒险。
-- 用 dispatch-tagged LSU hot cache 解决高占比 load-dependent branch。
+- 将 dispatch-tagged LSU hot cache 作为可选实验路径，评估高占比 load-dependent branch 是否值得用额外面积换性能。
 - 用 commit-id 记分牌和 wait-slot 保持有限乱序发射的正确性。
-
-这套方法的核心不是某一个模块，而是完整闭环: profile 找瓶颈，微结构切路径，接口约束保证正确性，Vivado post-route 验证 PPA。只有这样，才能在 Verilog/SystemVerilog/VHDL 的复杂 CPU RTL 中同时做到流水线效率、面积克制和 FPGA 时序收敛。

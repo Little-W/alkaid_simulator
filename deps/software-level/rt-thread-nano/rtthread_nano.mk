@@ -10,6 +10,10 @@ BSP_DIR := $(SIM_ROOT_DIR)/deps/software-level/bsp
 BUILD_DIR ?= .
 BIN_TO_MEM := $(BSP_DIR)/../../tools/BinToMem.py
 
+RT_NANO_AUTORUN_COREMARK ?= 0
+RT_NANO_AUTORUN_DHRYSTONE ?= 0
+RT_NANO_DHRY_ITERS ?= 2000
+
 # 自动搜索汇编和C源文件
 ASM_SRCS := $(wildcard $(BSP_DIR)/*.S)
 C_SRCS := $(wildcard $(BSP_DIR)/lib/*.c)
@@ -90,19 +94,41 @@ endif
 
 # CFLAGS += -flto
 
-RTT_COREMARK_DEFAULT_FLAGS := -O3 $(RISCV_TUNE_CFLAG) -ffunction-sections -fdata-sections -fno-common -funroll-loops -finline-functions --param max-inline-insns-auto=20 -falign-functions=4 -falign-jumps=4 -falign-loops=4 -fno-strict-aliasing -frename-registers
-RTT_COREMARK_CFLAGS ?=
+RTT_COREMARK_DEFAULT_FLAGS := -O2 -fno-common -funroll-loops -finline-functions --param max-inline-insns-auto=20 -falign-functions=4 -falign-jumps=4 -falign-loops=4
+RTT_COREMARK_CFLAGS ?= $(RTT_COREMARK_DEFAULT_FLAGS)
 RTT_COREMARK_LDFLAGS ?=
 RTT_COREMARK_FLAGS_TEXT ?= $(if $(strip $(RTT_COREMARK_CFLAGS)),$(RTT_COREMARK_CFLAGS),$(RTT_COREMARK_DEFAULT_FLAGS))
 COREMARK_CFLAGS := "\"$(RTT_COREMARK_FLAGS_TEXT)\""
+
+RTT_DHRYSTONE_DEFAULT_FLAGS := -O3 $(RISCV_TUNE_CFLAG) -std=gnu99 -DALKAID_DHRY -DNOENUM -DDHRY_ITERS=$(RT_NANO_DHRY_ITERS) -Wno-implicit-int -Wno-implicit-function-declaration -Wno-return-type -Wno-builtin-declaration-mismatch -Wno-pointer-to-int-cast
+RTT_DHRYSTONE_CFLAGS ?= $(RTT_DHRYSTONE_DEFAULT_FLAGS)
 
 CFLAGS += -DRTOS_RTTHREAD=1
 CFLAGS += -DFLAGS_STR=$(COREMARK_CFLAGS)
 CFLAGS += $(EXTRA_CFLAGS)
 
+RTT_COREMARK_FILTER_OUT := -O3 $(RISCV_TUNE_CFLAG)
+RTT_COREMARK_FILTER_OUT += -funroll-loops -funroll-all-loops
+RTT_COREMARK_FILTER_OUT += -finline-functions -finline-small-functions
+RTT_COREMARK_FILTER_OUT += -findirect-inlining -finline-functions-called-once
+RTT_COREMARK_FILTER_OUT += --param max-inline-insns-auto=4000 large-function-insns=4000
+RTT_COREMARK_FILTER_OUT += large-function-growth=4000 inline-unit-growth=4000
+RTT_COREMARK_FILTER_OUT += -finline-limit=4000 -frename-registers -fweb -fomit-frame-pointer
+RTT_COREMARK_FILTER_OUT += -falign-functions=4 -falign-jumps=4 -falign-loops=4
+RTT_COREMARK_FILTER_OUT += -fno-tree-loop-distribute-patterns -fno-tree-loop-vectorize -fno-tree-slp-vectorize
+RTT_COREMARK_FILTER_OUT += -fno-caller-saves -fno-branch-count-reg -fno-crossjumping
+RTT_COREMARK_FILTER_OUT += -fno-if-conversion -fno-if-conversion2 -fno-peel-loops -fno-split-loops
+RTT_COREMARK_FILTER_OUT += -fno-code-hoisting -fno-tree-dse -fno-section-anchors
+RTT_COREMARK_FILTER_OUT += -fno-tree-forwprop -fno-tree-partial-pre
+RTT_COREMARK_BASE_CFLAGS = $(filter-out $(RTT_COREMARK_FILTER_OUT),$(CFLAGS))
 
-# CFLAGS += -DSIMULATION_XLSPIKE
+ifeq ($(RT_NANO_AUTORUN_COREMARK),1)
+CFLAGS += -DRT_NANO_AUTORUN_COREMARK
+endif
 
+ifeq ($(RT_NANO_AUTORUN_DHRYSTONE),1)
+CFLAGS += -DRT_NANO_AUTORUN_DHRYSTONE
+endif
 
 LDFLAGS += -nostartfiles -nostdlib -T $(LINKER_SCRIPT)
 LDFLAGS += -Wl,--gc-sections
@@ -132,7 +158,11 @@ $(TARGET): $(LINK_OBJS) $(LINK_DEPS) Makefile
 # 编译规则，自动创建目录
 ${BUILD_DIR}/components/CoreMark/%.o: $(RT_THREAD_ROOT)/components/CoreMark/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(RTT_COREMARK_CFLAGS) $(INCLUDES) -c -o $@ $<
+	$(CC) $(RTT_COREMARK_BASE_CFLAGS) $(RTT_COREMARK_CFLAGS) $(INCLUDES) -c -o $@ $<
+
+${BUILD_DIR}/components/Dhrystone/%.o: $(RT_THREAD_ROOT)/components/Dhrystone/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(RTT_DHRYSTONE_CFLAGS) $(INCLUDES) -c -o $@ $<
 
 ${BUILD_DIR}/%.o: $(RT_THREAD_ROOT)/%.c
 	@mkdir -p $(dir $@)

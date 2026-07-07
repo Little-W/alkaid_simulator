@@ -12,9 +12,15 @@ int main(void)
 {
     /* user app entry */
 #ifdef RT_NANO_AUTORUN_COREMARK
-    extern int core_mark(int argc, char *argv[]);
+    extern int coremark(int argc, char *argv[]);
 
-    core_mark(0, (char **)0);
+    coremark(0, (char **)0);
+#endif
+
+#ifdef RT_NANO_AUTORUN_DHRYSTONE
+    extern int dhrystone_cmd(int argc, char **argv);
+
+    dhrystone_cmd(0, (char **)0);
 #endif
 
     return 0;

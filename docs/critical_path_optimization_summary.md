@@ -13,7 +13,6 @@
 - 历史第二阶段目标: 在 no-DBPU 面积约束下强化旁路/冒险和分支性能，CoreMark `Iterations/Sec > 325`
 - 第二阶段 CoreMark: `326.064273`
 - 2026-06-20 旧 fast-response 闭合候选: CoreMark `329.919763`，Dhrystone `304825 DPS`
-- 2026-06-20 Vivado 实现: post-route phys-opt WNS `+0.024ns`、TNS `0.000ns`、WHS `+0.054ns`，core LUT `4999 <= 5000`
 
 ## 2026-06-20 Synchronous RAM Restoration Addendum
 
@@ -31,7 +30,6 @@
 
 ## 2026-06-20 Area-First Target Update
 
-最新 Vivado implementation 暴露出 DTCM/LSU 数据经地址/控制路径回到 dispatch/HDU CE 的长路径，优化重点临时从面积收敛切回 timing-first；面积优化只能在 routed timing 重新通过后继续。
 
 - 面积目标只考核 CORE hierarchy LUT，目标为 `<= 4950`。
 - 性能底线下调为 CoreMark `Iterations/Sec >= 290`，CRC 仍必须正确。
@@ -48,7 +46,6 @@
 - 当前 checkpoint: `31500c9`。
 - 当前 CoreMark: `Iterations/Sec 291.076751`、program cycles `415602`、IPC `0.7708`、CRC `0xe714`。
 - `make test_all DUMPWAVE=0` 返回成功；已知旧项仍为 `rv32ui-p-ma_data`、`rv32mi-p-breakpoint`、`rv32mi-p-illegal`、`rv32mi-p-instret_overflow`、`rv32mi-p-shamt` 失败，`rv32mi-p-ma_fetch` 未完成。
-- 当前 Vivado 仍需用 `make vivado_alioth_soc` 或 `make vivado_alioth_soc_impl` 重新确认 CORE hierarchy LUT 和 routed timing。
 
 ## 2026-06-20 Historical Fast-Response Closed Candidate
 
@@ -68,9 +65,7 @@
 - CoreMark: `Iterations/Sec 329.919763`、`Total ticks 303233`、`cycles 362981`、`insts 319664`、`IPC 0.8807`、CRC `0xe714`。
 - Dhrystone `DHRY_ITERS=2000`: `DHRYSTONE_METRIC RUNS=2000 CYCLES=656113 DPS=304825`，整体程序 `735412 cycles`、`583908 insts`、`IPC 0.7940`。
 
-最终 Vivado implementation:
 
-- 命令: `make vivado_soc_top XLEN=32 VIVADO_CORE_LUT_LIMIT=5000 VIVADO_RUN_IMPL=1 VIVADO_OPT_DIRECTIVE=ExploreArea`
 - Core budget: `CORE_LUTS=4999`、`CORE_LUT_LIMIT=5000`、`RESULT=PASS`
 - Post-route phys-opt timing: WNS `+0.024ns`、TNS `0.000ns`、WHS `+0.054ns`、THS `0.000ns`
 - Core hierarchy LUT: `u_dispatch=1996`、`u_hdu=330`、`u_exu=1535`、`u_ifu=294`、`u_wbu=634`
@@ -191,13 +186,10 @@ done
 - `rv32um-p-mul`: PASS, `CYCLES=609`, `INSTS=472`, `IPC=0.7750`
 - `rv32um-p-div`: PASS, `CYCLES=403`, `INSTS=147`, `IPC=0.3648`
 
-### Vivado Synthesis
 
 命令:
 
 ```sh
-make vivado_soc_top_clean
-make vivado_soc_top VIVADO_RUN_IMPL=0
 ```
 
 结果:
@@ -264,7 +256,6 @@ make dhrystone DUMPWAVE=0 DHRY_ITERS=10000
 - Dhrystone 前向 `BNE` taken 率只有 `62/130103 = 0.05%`，前向 `BGEU` taken 率只有 `94/10144 = 0.93%`。
 - 结论是 `BNE/BGEU` 前向 taken 是 CoreMark profile 特化，不是通用静态分支预测规律；若目标转为通用 benchmark 集，BTFNT baseline 更稳。
 
-Vivado 综合结果:
 
 - `synth_design` completed successfully
 - Errors: `0`
@@ -290,14 +281,12 @@ Vivado 综合结果:
 - 简化 BRU `misaligned_fetch` 后，WNS 改善到 `-1.229ns`。
 - 当前 top path 已经不是 WBU/GPR，也不是 dispatch AGU，而是 BRU/CLINT/HDU/wait-slot 反馈到 MULDIV operand 的控制数据链。
 - no-DBPU 静态分支增强后，CoreMark 从 `315.020161` 提升到 `326.064273`，core LUT 仍在 `5000` 预算内。
-- 第二阶段 Vivado top path 仍是 dispatch 内部 `rs2_rdata_ff -> div_op2_ff`，说明分支预测增强没有重新引入 IFU/SBPU 关键路径。
 
 ## Experiments Not Kept
 
 - 尝试将 LSU forward 在 `core_top` 侧寄存一拍，CoreMark 下降到约 `281.633020`，性能损失过大，未保留。
 - pre-sync 历史探针中尝试关闭 HDU 的 LSU load bypass 输入，CoreMark 曾下降到约 `295.928030`，低于当时目标，未保留；该数字不要和当前同步 RAM 恢复基线混为同一实验。
 - 尝试让无 issue 拍的 `issue_dec_info_bus` 不清零，CoreMark 仿真卡住，说明该清零仍参与正确性，已撤回。
-- 尝试在 dispatch 侧保留更完整的 AGU 计算，Vivado WNS 变差，未保留。
 - 尝试加入 128-entry BHT 动态方向预测，CoreMark 可到约 `336.75`，但 core LUT 增至约 `5397 > 5000`，不符合 no-DBPU 面积约束，未保留。
 - 尝试给 MULDIV operand 加更激进的快速路径，对 CoreMark 基本无收益，且会碰到剩余 timing/面积压力，未保留。
 
@@ -314,7 +303,6 @@ Vivado 综合结果:
 - Dhrystone 里前向 `BNE/BGEU` 几乎全不跳，说明该静态特例不具备跨 benchmark 通用性。
 - 不要只看 WNS。TNS、failing endpoints、LUT budget、CoreMark 和 ISA smoke 要一起看，否则很容易换来一个 timing 好但性能或正确性差的版本。
 - 小改动也要快速跑 CoreMark。几行组合 gating 的变化可能导致 LSU 请求卡死，仿真比肉眼推理可靠。
-- Vivado 综合路径里 route 占比长期超过 70%，说明除了逻辑层数，扇出和跨层级反馈也需要继续收敛。
 
 ## 2026-06-22 MUL Bank Bypass Checkpoint
 
@@ -336,4 +324,3 @@ Vivado 综合结果:
 - no-DBPU 分支后续继续保持无状态预测；如果要引入 BHT/BTB/TAGE，应放到动态分支预测分支中评估。
 - 可以继续用 testbench 的 `BRANCH_*` profile 输出观察新 workload，再决定是否加入其他 branch-type 静态特例。
 - 若 no-DBPU 默认目标切到通用 benchmark 集，建议给静态预测策略增加 profile 开关，或者回到更保守的 BTFNT。
-- 后续若要真正闭合 100MHz，应跑实现阶段 `VIVADO_RUN_IMPL=1`，结合 post-place/post-route 报告判断 route 是否能由布局优化吸收。

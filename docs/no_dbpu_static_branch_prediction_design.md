@@ -6,15 +6,12 @@ Last updated: 2026-06-20
 
 ## 2026-06-20 当前闭合状态
 
-本文第 1 到第 10 节主要记录 2026-06-19 的纯静态 no-DBPU 方案。当前面积/时序候选已经进入“小型方向状态 + 低成本 loop predictor”阶段，不再是纯静态预测；历史闭合结果和当前待 Vivado 复验结果需要分开看。
 
 - 方向预测: `32-entry agree BHT`。计数器学习“是否同意静态偏置”，而不是直接扩大普通 taken/not-taken BHT。
 - 静态偏置: 后向分支 taken，前向 `BNE/BGEU` taken，其余前向条件分支 not-taken。
 - 当前面积/时序候选 loop predictor: `2 entry`，2-bit trip counter，仅用于补回 `290+` CoreMark 底线。
-- 当前面积/时序候选 CoreMark: `291.076751`，cycles `415602`，IPC `0.7708`，CRC `0xe714`；Vivado routed timing 待复验。
 - 历史 fast-response 闭合候选曾使用更大的 loop predictor，CoreMark `329.919763`，cycles `362981`，IPC `0.8807`，CRC `0xe714`。
 - Dhrystone `DHRY_ITERS=2000`: `DHRYSTONE_METRIC RUNS=2000 CYCLES=656113 DPS=304825`，branch rollback `179`。
-- Vivado implementation: post-route phys-opt WNS `+0.024ns`、TNS `0.000ns`、WHS `+0.054ns`、core LUT `4999 / 5000`。
 - BHT 容量探针历史上显示 `128-entry`/`512-entry` 可带来 CoreMark 增益，但当前最终候选没有采用扩容。默认保留 `32-entry`，优先满足面积、时序和通用性约束。
 - 禁止把 `512/1024-entry` 作为默认容量；任何扩容必须同时给出 CoreMark 之外的通用性收益、LUT/FF/时序结果和替代方案比较。
 
@@ -35,7 +32,6 @@ Last updated: 2026-06-20
 | 最终策略 | 后向分支 + 前向 `BNE/BGEU` 预测 taken |
 | 最终 CoreMark | `326.064273` |
 | Core LUT | `4894 / 5000`，PASS |
-| Vivado 综合 | `synth_design` 通过 |
 | setup timing | WNS `-1.225ns`，尚未闭合 |
 
 本分支明确不引入动态预测状态表:
@@ -68,7 +64,6 @@ Backward Taken, Forward Not Taken
 
 ## 3. 统计方法
 
-为了避免凭感觉添加静态特例，本轮先在 testbench 中加入分支 profile 统计。统计只存在于 `tb_top.sv`，不参与 Vivado 综合。
 
 统计入口位于 EXU/BRU 可见的真实分支信息:
 
@@ -323,7 +318,6 @@ wire is_pred_branch =
 - 多端口读写路径。
 - 预测训练反馈路径。
 
-Vivado 综合结果:
 
 | 项目 | 结果 |
 | --- | --- |

@@ -170,7 +170,7 @@ module dispatch_logic #(
     wire [`DECINFO_WIDTH-1:0] alu_info = {`DECINFO_WIDTH{op_alu}} & dec_info_bus_i;
 
     generate
-        if (`HAS_ZBB) begin : gen_zbb_alu_op_info
+        if (ENABLE_ZBB) begin : gen_zbb_alu_op_info
             assign alu_op_info_o = {
                 alu_info[`DECINFO_ALU_ROR],  // ALU_OP_ROR
                 alu_info[`DECINFO_ALU_ROL],  // ALU_OP_ROL

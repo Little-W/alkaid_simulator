@@ -217,7 +217,7 @@ module exu_lsu #(
     reg input_fifo_empty;
     reg input_fifo_full;
 
-    // 显式2-entry寄存器队列，避免浅数组被Vivado推成LUTRAM。
+    // 显式2-entry寄存器队列，避免浅数组被综合工具推成分布式存储。
     reg [2:0] input_fifo0_load_type;
     reg [2:0] input_fifo1_load_type;
     reg [1:0] input_fifo0_store_size;

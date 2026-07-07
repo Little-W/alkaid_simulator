@@ -82,7 +82,7 @@ endif
 ifeq ($(ENABLE_ZBS),1)
 SIM_OPTIONS   += +define+ALKAID_ENABLE_ZBS
 endif
-SIM_OPTIONS   += -CFLAGS "-Wall -DTOPLEVEL_NAME=tb_top -g -O0" -LDFLAGS "-pthread -lutil -lelf"
+SIM_OPTIONS   += -CFLAGS "-Wall -DTOPLEVEL_NAME=tb_top -g -O3" -LDFLAGS "-pthread -lutil -lelf"
 SIM_OPTIONS   += -Wno-WIDTH -Wno-CASEINCOMPLETE -Wno-UNOPTFLAT -Wno-TIMESCALEMOD -Wno-fatal
 
 # 仅当 ENABLE_UART_SIM=1 时追加
