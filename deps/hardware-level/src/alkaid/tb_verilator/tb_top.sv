@@ -1214,6 +1214,12 @@ module tb_top (
     wire [10:0] irq_sources = alkaid_soc_top_0.u_plic.irq_sources;  // 修改为11位
     wire irq_valid = alkaid_soc_top_0.u_plic.irq_valid;
 
+    reg  [31:0] jyd_gpio0_in;
+    reg  [31:0] jyd_gpio1_in;
+    wire [31:0] jyd_gpio0_out;
+    wire [31:0] jyd_gpio0_dir;
+    wire [31:0] jyd_gpio1_out;
+    wire [31:0] jyd_gpio1_dir;
 
     integer r;
     integer h;
@@ -1973,7 +1979,11 @@ module tb_top (
 
     // PC卡死检测相关变量
     reg [`INST_ADDR_WIDTH-1:0] pc_last;
+`ifdef JYD_PLATFORM
+    localparam int unsigned PC_STUCK_LIMIT = 4096;
+`else
     localparam int unsigned PC_STUCK_LIMIT = `IS_RV64 ? 1024 : 100;
+`endif
     reg [15:0] pc_stuck_cnt;
 `ifdef ENABLE_PC_WRITE_TOHOST
     wire program_done_loop = 1'b0;
@@ -2254,8 +2264,9 @@ module tb_top (
                     $display("Dispatch PC value when stuck: 0x%0h", pc_last);
                     $display("IF PC: 0x%0h, IF inst_valid=%b, IF inst_addr=0x%0h, IF inst=0x%08x",
                              if_pc, if_inst_valid, if_inst_addr, if_inst);
-                    $display("IF AXI: ARVALID=%b ARREADY=%b RVALID=%b RREADY=%b",
-                             if_arvalid, if_arready, if_rvalid, if_rready);
+                    $display("IF AXI: ARVALID=%b ARREADY=%b ARADDR=0x%08x RVALID=%b RREADY=%b",
+                             if_arvalid, if_arready, alkaid_soc_top_0.u_core.M0_AXI_ARADDR,
+                             if_rvalid, if_rready);
                     $display("LSU AXI: ARVALID=%b ARREADY=%b ARADDR=0x%08x RVALID=%b RREADY=%b RDATA=0x%08x",
                              alkaid_soc_top_0.u_core.M1_AXI_ARVALID,
                              alkaid_soc_top_0.u_core.M1_AXI_ARREADY,
@@ -2273,6 +2284,11 @@ module tb_top (
                              alkaid_soc_top_0.u_core.M1_AXI_WSTRB,
                              alkaid_soc_top_0.u_core.M1_AXI_BVALID,
                              alkaid_soc_top_0.u_core.M1_AXI_BREADY);
+`ifdef JYD_PLATFORM
+                    $display("JYD GPIO: led=0x%08x seg_raw=0x%08x seg_pins=0x%010x counter_ms=%0d pass=%b fail=%b",
+                             jyd_gpio0_out, jyd_seg_raw, jyd_seg_pins,
+                             jyd_counter_ms, jyd_pass_led, jyd_fail_led);
+`endif
                     $display("LSU FIFO: in_count=%0d read_count=%0d wr=%b rd=%b same=0 rd_ptr=%0d wr_ptr=%0d",
                              alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.input_fifo_count,
                              alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.read_fifo_count,
@@ -2289,6 +2305,23 @@ module tb_top (
                              alkaid_soc_top_0.u_axi_interconnect.m1_dmem_r_trans,
                              alkaid_soc_top_0.u_axi_interconnect.DMEM_AXI_ARVALID,
                              alkaid_soc_top_0.u_axi_interconnect.DMEM_AXI_ARREADY);
+                    $display("BUS IMEM R: m0_cnt=%0d m0_cnt_nxt=%0d m0_sel=%b m0_req=%b m0_grant=%b m0_cached=%b m0_fifo=%0d m1_cnt=%0d m1_cnt_nxt=%0d m1_sel=%b m1_req=%b m1_grant=%b IM_ARVALID=%b IM_ARREADY=%b IM_RVALID=%b IM_RREADY=%b",
+                             alkaid_soc_top_0.u_axi_interconnect.m0_imem_r_outstanding_cnt,
+                             alkaid_soc_top_0.u_axi_interconnect.m0_imem_r_outstanding_cnt_nxt,
+                             alkaid_soc_top_0.u_axi_interconnect.m0_select_imem_r,
+                             alkaid_soc_top_0.u_axi_interconnect.m0_has_imem_ar_req,
+                             alkaid_soc_top_0.u_axi_interconnect.m0_imem_ar_grant,
+                             alkaid_soc_top_0.u_axi_interconnect.m0_rdata_all_cached,
+                             alkaid_soc_top_0.u_axi_interconnect.m0_rdata_count,
+                             alkaid_soc_top_0.u_axi_interconnect.m1_imem_r_outstanding_cnt,
+                             alkaid_soc_top_0.u_axi_interconnect.m1_imem_r_outstanding_cnt_nxt,
+                             alkaid_soc_top_0.u_axi_interconnect.m1_select_imem_r,
+                             alkaid_soc_top_0.u_axi_interconnect.m1_has_imem_ar_req,
+                             alkaid_soc_top_0.u_axi_interconnect.m1_imem_ar_grant,
+                             alkaid_soc_top_0.u_axi_interconnect.IMEM_AXI_ARVALID,
+                             alkaid_soc_top_0.u_axi_interconnect.IMEM_AXI_ARREADY,
+                             alkaid_soc_top_0.u_axi_interconnect.IMEM_AXI_RVALID,
+                             alkaid_soc_top_0.u_axi_interconnect.IMEM_AXI_RREADY);
                     $display("BUS APB W: is_apb=%b has_req=%b grant=%b sel_w=%b sel_b=%b aw_cnt=%0d w_cnt=%0d b_cnt=%0d OM_AWV=%b OM_AWR=%b OM_WV=%b OM_WR=%b OM_BV=%b OM_BR=%b",
                              alkaid_soc_top_0.u_axi_interconnect.is_m1_apb_w,
                              alkaid_soc_top_0.u_axi_interconnect.m1_has_apb_aw_req,
@@ -2334,6 +2367,237 @@ module tb_top (
             end
         end
     end
+
+`ifdef JYD_PLATFORM
+    reg jyd_result_seen;
+    integer jyd_is_m_test;
+    reg jyd_perf_summary_en;
+    reg jyd_pc_profile_en;
+    wire [31:0] jyd_seg_raw = alkaid_soc_top_0.jyd_seg_raw;
+    wire [31:0] jyd_counter_ms = alkaid_soc_top_0.jyd_counter_ms;
+    wire [39:0] jyd_seg_pins = alkaid_soc_top_0.jyd_virtual_seg;
+    localparam logic [31:0] JYD_PASS_MAGIC = 32'h0488_7020;
+    localparam logic [31:0] JYD_FAIL_MAGIC = 32'h9060_6090;
+    localparam int JYD_PC_HIST_ENTRIES = 1 << (`ITCM_ADDR_WIDTH - 2);
+    localparam int JYD_PC_INDEX_WIDTH = `ITCM_ADDR_WIDTH - 2;
+    localparam logic [`INST_ADDR_WIDTH-1:0] JYD_ITCM_BASE = `ITCM_BASE_ADDR;
+    localparam logic [`INST_ADDR_WIDTH-1:0] JYD_ITCM_LIMIT =
+        `ITCM_BASE_ADDR + `ITCM_SIZE;
+    reg [31:0] jyd_pc_hist [0:JYD_PC_HIST_ENTRIES-1];
+    reg        jyd_pc_hist_printed [0:JYD_PC_HIST_ENTRIES-1];
+    integer jyd_profile_i;
+    wire jyd_pass_led = !jyd_gpio0_out[31] &&
+                        ((jyd_gpio0_out & JYD_PASS_MAGIC) == JYD_PASS_MAGIC);
+    wire jyd_fail_led = jyd_gpio0_out[31] &&
+                        ((jyd_gpio0_out & JYD_FAIL_MAGIC) == JYD_FAIL_MAGIC);
+    wire jyd_commit_in_itcm =
+        timed_commit_valid &&
+        (timed_commit_pc >= JYD_ITCM_BASE) &&
+        (timed_commit_pc < JYD_ITCM_LIMIT);
+    wire [JYD_PC_INDEX_WIDTH-1:0] jyd_commit_pc_index =
+        timed_commit_pc[JYD_PC_INDEX_WIDTH+1:2];
+
+    function automatic [31:0] jyd_bcd_to_uint;
+        input logic [31:0] raw_digits;
+        input integer high_nibble;
+        input integer low_nibble;
+        integer nibble_idx;
+        reg [3:0] digit;
+        begin
+            jyd_bcd_to_uint = 32'd0;
+            for (nibble_idx = high_nibble; nibble_idx >= low_nibble;
+                 nibble_idx = nibble_idx - 1) begin
+                digit = raw_digits[nibble_idx*4 +: 4];
+                jyd_bcd_to_uint = (jyd_bcd_to_uint * 32'd10) + {28'b0, digit};
+            end
+        end
+    endfunction
+
+    task automatic print_jyd_display_stats;
+        begin
+            $display("JYD_DISPLAY: seg_raw=0x%08x seg_digits=%x%x%x%x%x%x%x%x seg_pins=0x%010x counter_ms=%0d",
+                     jyd_seg_raw,
+                     jyd_seg_raw[31:28], jyd_seg_raw[27:24],
+                     jyd_seg_raw[23:20], jyd_seg_raw[19:16],
+                     jyd_seg_raw[15:12], jyd_seg_raw[11:8],
+                     jyd_seg_raw[7:4], jyd_seg_raw[3:0],
+                     jyd_seg_pins, jyd_counter_ms);
+            if (jyd_is_m_test != 0) begin
+                $display("JYD_STATS: mode=M i_supported_digits=%02x i_supported_count=%0d m_supported_digits=%x m_supported_count=%0d runtime_ms_digits=%05x runtime_ms=%0d",
+                         jyd_seg_raw[31:24],
+                         jyd_bcd_to_uint(jyd_seg_raw, 7, 6),
+                         jyd_seg_raw[23:20],
+                         jyd_bcd_to_uint(jyd_seg_raw, 5, 5),
+                         jyd_seg_raw[19:0],
+                         jyd_bcd_to_uint(jyd_seg_raw, 4, 0));
+            end else begin
+                $display("JYD_STATS: mode=I i_supported_digits=%02x i_supported_count=%0d runtime_ms_digits=%06x runtime_ms=%0d",
+                         jyd_seg_raw[31:24],
+                         jyd_bcd_to_uint(jyd_seg_raw, 7, 6),
+                         jyd_seg_raw[23:0],
+                         jyd_bcd_to_uint(jyd_seg_raw, 5, 0));
+            end
+        end
+    endtask
+
+    task automatic print_jyd_perf_summary;
+        reg [63:0] ipc_x1000;
+        begin
+            ipc_x1000 = (current_cycle != 0) ?
+                ((64'd1000 * current_instructions) / current_cycle) : 64'd0;
+            $display("JYD_PERF_CORE: cycles=%0d inst=%0d ipc_x1000=%0d if_ar=%0d if_r=%0d if_valid=%0d if_pc_stall=%0d if_addr_full=%0d if_req_full=%0d lsu_ar=%0d lsu_r=%0d lsu_aw=%0d lsu_w=%0d",
+                     current_cycle, current_instructions, ipc_x1000,
+                     perf_ifu_ar_fire, perf_ifu_r_fire, perf_ifu_inst_valid,
+                     perf_ifu_pc_stall, perf_ifu_addr_full, perf_ifu_req_full,
+                     perf_lsu_ar_fire, perf_lsu_r_fire,
+                     perf_lsu_aw_fire, perf_lsu_w_fire);
+            $display("JYD_PERF_BRANCH: total=%0d cond=%0d taken=%0d pred=%0d rollback=%0d false_pos=%0d false_neg=%0d back=%0d back_taken=%0d fwd=%0d fwd_taken=%0d jal=%0d jalr=%0d",
+                     perf_bjp_total, perf_bjp_cond, perf_bjp_taken,
+                     perf_bjp_pred, perf_bjp_rollback,
+                     perf_bjp_false_pos, perf_bjp_false_neg,
+                     perf_bjp_back, perf_bjp_back_taken,
+                     perf_bjp_fwd, perf_bjp_fwd_taken,
+                     perf_bjp_jal, perf_bjp_jalr);
+            $display("JYD_PERF_DISPATCH: issue_cur=%0d issue_wait=%0d capture=%0d qstall=%0d raw=%0d waw=%0d barrier=%0d bywait=%0d wait_not_ready=%0d",
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_issue_current,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_issue_wait,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_capture_current,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_queue_stall,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_raw_blocked,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_waw_blocked,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_barrier_blocked,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_blocked_by_wait,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_wait_not_ready);
+            $display("JYD_PERF_QSTALL: raw=%0d raw_alu=%0d raw_mul=%0d raw_div=%0d raw_load=%0d raw_csr=%0d waw=%0d barrier=%0d bywait=%0d nonqueue=%0d waitfull=%0d struct=%0d",
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_raw,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_raw_alu,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_raw_mul,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_raw_div,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_raw_load,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_raw_csr,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_waw,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_barrier,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_bywait,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_nonqueueable,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_wait_full,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_qstall_struct);
+            $display("JYD_PERF_MUL: req=%0d accept=%0d b2b_accept=%0d result=%0d wb_stall=%0d buffer_write=%0d issue_mul_alu_bypass=%0d capture_mul_alu_bypass=%0d issue_mul_wait_bypass=%0d",
+                     alkaid_soc_top_0.u_core.u_exu.u_mul.u_exu_mul_perf_probe.perf_req_mul,
+                     alkaid_soc_top_0.u_core.u_exu.u_mul.u_exu_mul_perf_probe.perf_accept,
+                     alkaid_soc_top_0.u_core.u_exu.u_mul.u_exu_mul_perf_probe.perf_back_to_back_accept,
+                     alkaid_soc_top_0.u_core.u_exu.u_mul.u_exu_mul_perf_probe.perf_result_valid,
+                     alkaid_soc_top_0.u_core.u_exu.u_mul.u_exu_mul_perf_probe.perf_wb_stall,
+                     alkaid_soc_top_0.u_core.u_exu.u_mul.u_exu_mul_perf_probe.perf_buffer_write,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_issue_mul_alu_bypass,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_capture_mul_alu_bypass,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_dispatch_perf_probe.perf_issue_mul_wait_bypass);
+            $display("JYD_PERF_LSU: read_req_cycle=%0d block_store=%0d same_word=%0d diff_word=%0d block_read_full=%0d wait_ready=%0d lat1=%0d lat2=%0d lat3=%0d lat4=%0d lat5p=%0d write_resp_pending=%0d write_fifo_nonempty=%0d input_full=%0d read_full=%0d write_full=%0d",
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_req_cycle,
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_req_block_store,
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_block_store_same_word,
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_block_store_diff_word,
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_req_block_read_full,
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_req_wait_ready,
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_latency_1,
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_latency_2,
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_latency_3,
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_latency_4,
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_latency_5p,
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_write_resp_pending_cycle,
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_write_fifo_nonempty_cycle,
+                     perf_lsu_input_full, perf_lsu_read_full, perf_lsu_write_full);
+        end
+    endtask
+
+    task automatic print_jyd_pc_profile;
+        integer rank;
+        integer idx;
+        integer best_idx;
+        reg [31:0] best_count;
+        begin
+            for (idx = 0; idx < JYD_PC_HIST_ENTRIES; idx = idx + 1) begin
+                jyd_pc_hist_printed[idx] = 1'b0;
+            end
+            for (rank = 0; rank < 32; rank = rank + 1) begin
+                best_idx = 0;
+                best_count = 32'd0;
+                for (idx = 0; idx < JYD_PC_HIST_ENTRIES; idx = idx + 1) begin
+                    if (!jyd_pc_hist_printed[idx] &&
+                        (jyd_pc_hist[idx] > best_count)) begin
+                        best_idx = idx;
+                        best_count = jyd_pc_hist[idx];
+                    end
+                end
+                if (best_count != 32'd0) begin
+                    jyd_pc_hist_printed[best_idx] = 1'b1;
+                    $display("JYD_PC_PROFILE: rank=%0d pc=0x%08x count=%0d",
+                             rank + 1,
+                             JYD_ITCM_BASE + (`INST_ADDR_WIDTH'(best_idx) << 2),
+                             best_count);
+                end
+            end
+        end
+    endtask
+
+    initial begin
+        jyd_is_m_test = 0;
+        jyd_perf_summary_en = $test$plusargs("jyd_perf_summary");
+        jyd_pc_profile_en = $test$plusargs("jyd_pc_profile");
+        void'($value$plusargs("jyd_is_m_test=%d", jyd_is_m_test));
+        for (jyd_profile_i = 0; jyd_profile_i < JYD_PC_HIST_ENTRIES;
+             jyd_profile_i = jyd_profile_i + 1) begin
+            jyd_pc_hist[jyd_profile_i] = 32'd0;
+            jyd_pc_hist_printed[jyd_profile_i] = 1'b0;
+        end
+    end
+
+    always @(posedge clk) begin
+        if (jyd_pc_profile_en && jyd_commit_in_itcm) begin
+            jyd_pc_hist[jyd_commit_pc_index] <=
+                jyd_pc_hist[jyd_commit_pc_index] + 32'd1;
+        end
+    end
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            jyd_result_seen <= 1'b0;
+        end else if (!jyd_result_seen) begin
+            if (jyd_pass_led) begin
+                jyd_result_seen <= 1'b1;
+                $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
+                $display("~~~~~~~~~~~~~~ JYD TEST_PASS ~~~~~~~~~~~~~~~~~~~~~~~~~~~");
+                print_jyd_display_stats();
+                if (jyd_perf_summary_en) begin
+                    print_jyd_perf_summary();
+                end
+                if (jyd_pc_profile_en) begin
+                    print_jyd_pc_profile();
+                end
+                $display("JYD_RESULT: PASS led=0x%08x seg_raw=0x%08x seg_pins=0x%010x counter_ms=%0d cycle=%0d inst=%0d",
+                         jyd_gpio0_out, jyd_seg_raw, jyd_seg_pins,
+                         jyd_counter_ms, current_cycle, current_instructions);
+                $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
+                $finish;
+            end else if (jyd_fail_led) begin
+                jyd_result_seen <= 1'b1;
+                $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
+                $display("~~~~~~~~~~~~~~ JYD TEST_FAIL ~~~~~~~~~~~~~~~~~~~~~~~~~~~");
+                print_jyd_display_stats();
+                if (jyd_perf_summary_en) begin
+                    print_jyd_perf_summary();
+                end
+                if (jyd_pc_profile_en) begin
+                    print_jyd_pc_profile();
+                end
+                $display("JYD_RESULT: FAIL led=0x%08x seg_raw=0x%08x seg_pins=0x%010x counter_ms=%0d cycle=%0d inst=%0d",
+                         jyd_gpio0_out, jyd_seg_raw, jyd_seg_pins,
+                         jyd_counter_ms, current_cycle, current_instructions);
+                $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
+                $finish;
+            end
+        end
+    end
+`endif
 
     // 测试用例解析
     initial begin
@@ -2606,17 +2870,24 @@ module tb_top (
     end
     assign lfextclk = cnt[5];
 
+    initial begin
+        jyd_gpio0_in = 32'b0;
+        jyd_gpio1_in = 32'b0;
+        void'($value$plusargs("jyd_sw0=%h", jyd_gpio0_in));
+        void'($value$plusargs("jyd_sw1=%h", jyd_gpio1_in));
+    end
+
     // 实例化顶层模块
     alkaid_soc_top alkaid_soc_top_0 (
         .clk            (clk),
         .rst_n          (rst_n),
         .low_speed_clk_i(lfextclk),
-        .gpio0_in_i     (32'b0),
-        .gpio0_out_o    (),
-        .gpio0_dir_o    (),
-        .gpio1_in_i     (32'b0),
-        .gpio1_out_o    (),
-        .gpio1_dir_o    (),
+        .gpio0_in_i     (jyd_gpio0_in),
+        .gpio0_out_o    (jyd_gpio0_out),
+        .gpio0_dir_o    (jyd_gpio0_dir),
+        .gpio1_in_i     (jyd_gpio1_in),
+        .gpio1_out_o    (jyd_gpio1_out),
+        .gpio1_dir_o    (jyd_gpio1_dir),
         // UART端口连接
         .uart0_txd_o    (uart_tx),
         .uart0_rxd_i    (uart_rx)

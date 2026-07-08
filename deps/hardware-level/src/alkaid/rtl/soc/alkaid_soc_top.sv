@@ -525,6 +525,45 @@ module alkaid_soc_top #(
         .PRESETn      (PRESETn)         // APB复位
     );
 
+`ifdef JYD_PLATFORM
+    wire [39:0] jyd_virtual_seg;
+    wire [31:0] jyd_seg_raw;
+    wire [31:0] jyd_counter_ms;
+
+    // JYD competition MMIO peripheral map at 0x8020_0000.
+    jyd_perip_apb u_jyd_perip (
+        .HCLK              (PCLK),
+        .HRESETn           (PRESETn),
+        .CNTCLK            (PCLK),
+        .PADDR             (PADDR),
+        .PWDATA            (PWDATA),
+        .PWRITE            (PWRITE),
+        .PSEL              (PSEL),
+        .PENABLE           (PENABLE),
+        .PRDATA            (PRDATA),
+        .PREADY            (PREADY),
+        .PSLVERR           (PSLVERR),
+        .virtual_sw_input  ({gpio1_in_i, gpio0_in_i}),
+        .virtual_key_input (gpio0_in_i[7:0]),
+        .virtual_seg_output(jyd_virtual_seg),
+        .virtual_seg_raw_output(jyd_seg_raw),
+        .virtual_counter_ms_output(jyd_counter_ms),
+        .virtual_led_output(gpio0_out_o)
+    );
+
+    assign gpio1_out_o = jyd_virtual_seg[31:0];
+    assign gpio0_dir = 32'hffff_ffff;
+    assign gpio1_dir = 32'hffff_ffff;
+    assign uart0_txd_o = 1'b1;
+    assign uart0_event = 1'b0;
+    assign uart1_event = 1'b0;
+    assign spi_events = 1'b0;
+    assign i2c0_interrupt = 1'b0;
+    assign i2c1_interrupt = 1'b0;
+    assign gpio0_interrupt = 1'b0;
+    assign gpio1_interrupt = 1'b0;
+    assign timer_events = 4'b0;
+`else
     // 外设顶层模块例化
     perip_top #(
         .APB_DEV_COUNT       (`APB_DEV_COUNT),
@@ -573,6 +612,7 @@ module alkaid_soc_top #(
         .low_speed_clk_i  (low_speed_clk_i),
         .timer_events_o   (timer_events)
     );
+`endif
 
     // GPIO top-level direction ports connect to Xilinx TRI_T:
     // 1 means input/high-Z, while the APB GPIO PADDIR register uses 1 as output.

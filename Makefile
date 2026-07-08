@@ -61,6 +61,15 @@ ALKAID_SOC_IMPL_TIMING_RPT ?= ${ALKAID_SOC_IMPL_RUN_DIR}/alkaid_soc_t1_wrapper_t
 ALKAID_SOC_IMPL_ROUTED_DCP ?= ${ALKAID_SOC_IMPL_RUN_DIR}/alkaid_soc_t1_wrapper_postroute_physopt.dcp
 ALKAID_SOC_OOC_REPORT_DIR ?= ${BUILD_DIR}/alkaid_ooc_reports/current_constrained
 ALKAID_SOC_IMPL_REPORT_DIR ?= ${BUILD_DIR}/alkaid_impl_reports/current
+JYD_TEST ?= I
+JYD_TESTS ?= I I2 I3 M M2 M3
+JYD_LOOP_LIMIT ?= 8
+JYD_BUILD_DIR := ${BUILD_DIR}/jyd_compiled
+JYD_PROGRAM := ${JYD_BUILD_DIR}/jyd_${JYD_TEST}
+JYD_DRAM_KIND := $(if $(filter M M2 M3,$(JYD_TEST)),M,I)
+JYD_IS_M_TEST := $(if $(filter M M2 M3,$(JYD_TEST)),1,0)
+JYD_IROM_COE := ${SIM_ROOT_DIR}/jyd/irom_M2/irom_${JYD_TEST}.coe
+JYD_DRAM_COE := ${SIM_ROOT_DIR}/jyd/irom_M2/dram_${JYD_DRAM_KIND}.coe
 
 alkaid:
 	@mkdir -p ${BUILD_DIR}
@@ -89,6 +98,21 @@ alkaid_no_timeout:
 	@echo "Inserting DISABLE_TIMEOUT macro into tb_top.sv"
 	@sed -i '1i`define DISABLE_TIMEOUT' ${BUILD_DIR}/${CORE}_tb/tb_verilator/tb_top.sv
 	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON=${SIM_OPTIONS_COMMON} PC_WRITE_TOHOST=0 ENABLE_UART_SIM=1 -C ${BUILD_DIR}
+
+alkaid_jyd:
+	@mkdir -p ${BUILD_DIR}
+	@if [ ! -h ${BUILD_DIR}/Makefile ] ; \
+	then \
+	rm -f ${BUILD_DIR}/Makefile; \
+	ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile; \
+	fi
+	@mkdir -p ${BUILD_DIR}/${CORE}_tb/
+	@rm -rf ${BUILD_DIR}/${CORE}_tb/tb ${BUILD_DIR}/${CORE}_tb/tb_verilator
+	@cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb
+	@cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator
+	@echo "Inserting DISABLE_TIMEOUT macro into tb_top.sv"
+	@sed -i '1i`define DISABLE_TIMEOUT' ${BUILD_DIR}/${CORE}_tb/tb_verilator/tb_top.sv
+	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON=${SIM_OPTIONS_COMMON} PC_WRITE_TOHOST=0 ENABLE_UART_SIM=0 JYD_PLATFORM=1 -C ${BUILD_DIR}
 
 alkaid_test:
 	@mkdir -p ${BUILD_DIR}
@@ -197,6 +221,45 @@ run: alkaid
 			echo "vim/gvim not found, skipping asm view"; \
 		fi \
 	fi
+
+jyd_image:
+	@mkdir -p ${JYD_BUILD_DIR}
+	@if [ ! -e "${JYD_IROM_COE}" ]; then \
+		echo "Error: JYD IROM image not found: ${JYD_IROM_COE}"; \
+		exit 1; \
+	fi
+	@if [ ! -e "${JYD_DRAM_COE}" ]; then \
+		echo "Error: JYD DRAM image not found: ${JYD_DRAM_COE}"; \
+		exit 1; \
+	fi
+	@python3 ${SIM_ROOT_DIR}/deps/tools/coe_to_alkaid_mem.py \
+		--irom ${JYD_IROM_COE} \
+		--dram ${JYD_DRAM_COE} \
+		--out-prefix ${JYD_PROGRAM} \
+		--loop-limit ${JYD_LOOP_LIMIT}
+
+jyd_run: jyd_image
+	@echo "Running JYD test ${JYD_TEST}"
+	@log="${JYD_PROGRAM}.log"; \
+	rm -f $$log; \
+	make run SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${JYD_PROGRAM}" SIM_TOOL=${SIM_TOOL} JYD_PLATFORM=1 TEST_PLUSARGS="+jyd_is_m_test=${JYD_IS_M_TEST}" -C ${BUILD_DIR} > $$log 2>&1; \
+	status=$$?; \
+	cat $$log; \
+	if [ $$status -ne 0 ]; then \
+		exit $$status; \
+	fi; \
+	if ! grep -q "JYD_RESULT: PASS" $$log; then \
+		echo "Error: JYD test ${JYD_TEST} did not report PASS"; \
+		exit 1; \
+	fi
+
+jyd_test: alkaid_jyd jyd_run
+
+jyd_test_all: alkaid_jyd
+	@set -e; \
+	for tst in ${JYD_TESTS}; do \
+		$(MAKE) jyd_run JYD_TEST=$$tst DUMPWAVE=0; \
+	done
 
 test_all: alkaid_test compile_test_src
 	@if [ ! -e ${BUILD_DIR}/test_compiled ] ; then \
@@ -593,4 +656,4 @@ rt_thread_nano: alkaid_no_timeout
 	fi; \
 	make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/rt_thread_nano_tmp/main" SIM_TOOL=${SIM_TOOL} TEST_PLUSARGS="$$RTT_COREMARK_PLUSARGS" -C ${BUILD_DIR}
 
-.PHONY: compile install clean all alkaid test test_all compile_test_src debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update vivado_alkaid_soc_sync_rtl vivado_alkaid_soc_sync_ip vivado_alkaid_soc_ip_synth vivado_alkaid_soc_synth vivado_alkaid_soc_impl vivado_alkaid_soc
+.PHONY: compile install clean all alkaid alkaid_jyd test test_all compile_test_src jyd_image jyd_run jyd_test jyd_test_all debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update vivado_alkaid_soc_sync_rtl vivado_alkaid_soc_sync_ip vivado_alkaid_soc_ip_synth vivado_alkaid_soc_synth vivado_alkaid_soc_impl vivado_alkaid_soc

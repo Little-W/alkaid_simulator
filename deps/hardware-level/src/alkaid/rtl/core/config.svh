@@ -172,8 +172,16 @@
 `endif
 
 // 内存和地址配置
-`define ITCM_ADDR_WIDTH 17  // ITCM地址宽度，16位对应64KB
+`ifndef ITCM_ADDR_WIDTH
+`define ITCM_ADDR_WIDTH 17  // ITCM地址宽度，17位对应128KB
+`endif
+`ifndef DTCM_ADDR_WIDTH
+`ifdef JYD_PLATFORM
+`define DTCM_ADDR_WIDTH 18  // JYD DRAM映射为0x8010_0000--0x8013_FFFF
+`else
 `define DTCM_ADDR_WIDTH 16  // DTCM地址宽度，16位对应64KB
+`endif
+`endif
 
 `ifndef ALKAID_ADDR_WIDTH
 `define ALKAID_ADDR_WIDTH 32
@@ -183,13 +191,19 @@
 
 // 内存映射地址
 `define ITCM_BASE_ADDR 32'h8000_0000         // ITCM基地址
-`define ITCM_SIZE (1 << `ITCM_ADDR_WIDTH)     // ITCM大小：64KB
+`define ITCM_SIZE (1 << `ITCM_ADDR_WIDTH)
 `define DTCM_BASE_ADDR 32'h8010_0000 // DTCM基地址
-`define DTCM_SIZE (1 << `DTCM_ADDR_WIDTH)     // DTCM大小：64KB
+`define DTCM_SIZE (1 << `DTCM_ADDR_WIDTH)
 
 // APB地址配置
 `define APB_ADDR_WIDTH 20  // APB地址宽度，20位
+`ifndef APB_BASE_ADDR
+`ifdef JYD_PLATFORM
+`define APB_BASE_ADDR 32'h8020_0000          // JYD平台外设基地址
+`else
 `define APB_BASE_ADDR 32'h8400_0000          // APB基地址
+`endif
+`endif
 `define APB_SIZE (1 << `APB_ADDR_WIDTH)      // APB大小
 `define APB_SLAVE_ADDR_WIDTH 20 // APB从设备地址宽度
 
