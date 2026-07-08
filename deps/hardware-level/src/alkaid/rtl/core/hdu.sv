@@ -218,10 +218,11 @@ module hdu (
     wire alu_src_op2 = (is_alu_inst || is_mul_inst ||
                         bjp_cond_compare_i || is_mem_store_i) &&
                        rs2_alu_bank_bypass;
-    wire lsu_src_op1 = (is_alu_inst || bjp_cond_compare_i) &&
+    wire lsu_src_op1 = (is_alu_inst || is_mul_inst || bjp_cond_compare_i) &&
                        rs1_lsu_bank_bypass;
     wire lsu_src_op2 = (is_alu_inst || bjp_cond_compare_i ||
-                        is_mem_store_i) && rs2_lsu_bank_bypass;
+                        is_mul_inst || is_mem_store_i) &&
+                       rs2_lsu_bank_bypass;
     wire mul_src_op1 = (is_alu_inst || bjp_cond_compare_i ||
                         is_mul_inst) && rs1_mul_bank_bypass;
     wire mul_src_op2 = (is_alu_inst || bjp_cond_compare_i ||
@@ -276,7 +277,8 @@ module hdu (
     endgenerate
 
     wire alloc_alu_raw = rd_we_valid && !fifo_full_o &&
-                         (alloc_ex_info_bus_i == `EX_INFO_ALU) &&
+                         ((alloc_ex_info_bus_i == `EX_INFO_ALU) ||
+                          (alloc_ex_info_bus_i == `EX_INFO_BJP)) &&
                          alloc_rd_we_i;
 
     integer payload_i;

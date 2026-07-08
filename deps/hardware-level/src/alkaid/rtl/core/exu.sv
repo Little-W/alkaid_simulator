@@ -266,8 +266,6 @@ module exu #(
     // 内部连线定义
     wire [`COMMIT_ID_WIDTH-1:0] alu_commit_id;
 
-    wire [`COMMIT_ID_WIDTH-1:0] mem_commit_id = mem_commit_id_i;
-
     // ALU握手相关信号
     wire                        alu_stall;
 
@@ -284,6 +282,8 @@ module exu #(
     wire                        lsu_reg_we;
     wire [ `REG_ADDR_WIDTH-1:0] lsu_reg_waddr;
     wire [`COMMIT_ID_WIDTH-1:0] lsu_commit_id;
+    wire                        lsu_mem_stall;
+    wire                        lsu_mem_busy;
 
     wire                        bru_jump_flag;
     wire [`INST_ADDR_WIDTH-1:0] bru_jump_addr;
@@ -336,13 +336,21 @@ module exu #(
     assign mul_bypass_commit_id_o = mul_commit_id;
     wire bypass_op1_used = |bypass_src_op1_i;
     wire bypass_op2_used = |bypass_src_op2_i;
-    wire alu_pass_allowed = req_alu_i && !(bjp_op_jal_i || bjp_op_jalr_i);
+    wire req_alu_exec = req_alu_i;
+    wire alu_pass_allowed = req_alu_exec && !(bjp_op_jal_i || bjp_op_jalr_i);
     wire alu_pass_op1 = alu_pass_allowed && bypass_op1_used;
     wire alu_pass_op2 = alu_pass_allowed && bypass_op2_used;
     wire bjp_pass_op1 = 1'b0;
     wire mul_pass_op1 = req_mul_i && bypass_op1_used;
     wire mul_pass_op2 = req_mul_i && bypass_op2_used;
-    wire mem_pass_op2 = req_mem_i && mem_op_store_i && bypass_op2_used;
+    wire fused_alu_store_req =
+        req_alu_i && req_mem_i && mem_op_store_i;
+    wire fused_alu_store_addsub =
+        fused_alu_store_req &&
+        (alu_op_info_i[`ALU_OP_ADD] || alu_op_info_i[`ALU_OP_SUB]);
+    wire mem_pass_op2 =
+        req_mem_i && mem_op_store_i && !fused_alu_store_addsub &&
+        bypass_op2_used;
     wire [`REG_DATA_WIDTH-1:0] bypass_data_op1;
     wire [`REG_DATA_WIDTH-1:0] bypass_data_op2;
 
@@ -371,6 +379,24 @@ module exu #(
     wire misaligned_fetch_bru;
     // wire misaligned_fetch_alu; // 目前ALU不产生该信号，仅作为输入
 
+    wire [`REG_DATA_WIDTH-1:0] fused_store_op1 =
+        alu_pass_op1 ? bypass_data_op1 : alu_op1_i;
+    wire [`REG_DATA_WIDTH-1:0] fused_store_op2 =
+        alu_pass_op2 ? bypass_data_op2 : alu_op2_i;
+    wire fused_store_sub = alu_op_info_i[`ALU_OP_SUB];
+    wire [`REG_DATA_WIDTH-1:0] fused_store_adder_in2 =
+        fused_store_sub ? ~fused_store_op2 : fused_store_op2;
+    wire [`REG_DATA_WIDTH:0] fused_store_adder_res =
+        {1'b0, fused_store_op1} + {1'b0, fused_store_adder_in2} +
+        {{`REG_DATA_WIDTH{1'b0}}, fused_store_sub};
+    wire [`REG_DATA_WIDTH-1:0] fused_store_result =
+        fused_store_adder_res[`REG_DATA_WIDTH-1:0];
+
+    wire lsu_req_mem = req_mem_i;
+    wire [`BUS_ADDR_WIDTH-1:0] lsu_mem_addr = mem_addr_i;
+    wire [`REG_DATA_WIDTH-1:0] lsu_store_rs2_raw =
+        fused_alu_store_addsub ? fused_store_result :
+        mem_pass_op2 ? bypass_data_op2 : mem_wdata_i;
     wire agu_mem_op_lb = req_mem_i && mem_op_lb_i;
     wire agu_mem_op_lh = req_mem_i && mem_op_lh_i;
     wire agu_mem_op_lw = req_mem_i && mem_op_lw_i;
@@ -384,9 +410,8 @@ module exu #(
     wire agu_mem_op_sh = req_mem_i && mem_op_sh_i;
     wire agu_mem_op_sw = req_mem_i && mem_op_sw_i;
     wire agu_mem_op_sd;
-    wire [`BUS_ADDR_WIDTH-1:0] lsu_mem_addr = mem_addr_i;
     wire [`REG_DATA_WIDTH-1:0] lsu_store_rs2_data =
-	        mem_pass_op2 ? bypass_data_op2 : mem_wdata_i;
+        lsu_store_rs2_raw;
     wire [`REG_DATA_WIDTH-1:0] lsu_store_sb_data = {BUS_BYTES{lsu_store_rs2_data[7:0]}};
     wire [`REG_DATA_WIDTH-1:0] lsu_store_sh_data = {(BUS_BYTES / 2) {lsu_store_rs2_data[15:0]}};
     wire [`REG_DATA_WIDTH-1:0] lsu_store_sw_data = {(BUS_BYTES / 4) {lsu_store_rs2_data[31:0]}};
@@ -445,7 +470,7 @@ module exu #(
     ) u_lsu_lsu (
         .clk                         (clk),
         .rst_n                       (rst_n),
-        .req_mem_i                   (req_mem_i),
+        .req_mem_i                   (lsu_req_mem),
         .mem_op_lb_i                 (agu_mem_op_lb),
         .mem_op_lh_i                 (agu_mem_op_lh),
         .mem_op_lw_i                 (agu_mem_op_lw),
@@ -466,10 +491,10 @@ module exu #(
         .mem_addr_i                  (lsu_mem_addr),
         .mem_wdata_i                 (lsu_mem_wdata),
         .mem_wmask_i                 (mem_wmask_i),
-        .commit_id_i                 (mem_commit_id),
+        .commit_id_i                 (mem_commit_id_i),
         .int_assert_i                (int_assert_i),
-        .mem_stall_o                 (mem_stall_o),
-        .mem_busy_o                  (mem_store_busy_o),
+        .mem_stall_o                 (lsu_mem_stall),
+        .mem_busy_o                  (lsu_mem_busy),
         .lsu_hot_cache_hit_i         (lsu_hot_cache_hit_i),
         .lsu_hot_cache_way_i         (lsu_hot_cache_way_i),
         .lsu_hot_cache_ready_o       (lsu_hot_cache_ready_o),
@@ -512,7 +537,7 @@ module exu #(
         .ENABLE_ZBS (ENABLE_ZBS)
     ) u_alu (
         .rst_n                  (rst_n),
-        .req_alu_i              (req_alu_i),
+        .req_alu_i              (req_alu_exec),
         .hazard_stall_i         (hazard_stall_i),         // 来自HDU的冒险暂停信号
         .alu_op1_i              (alu_op1_i),
         .alu_op2_i              (alu_op2_i),
@@ -685,7 +710,10 @@ module exu #(
     assign div_commit_id_o = div_commit_id;
     assign alu_commit_id_o = alu_commit_id;
 
-    assign stall_flag_o    = mul_stall_flag | div_stall_flag | alu_stall | csr_stall | mem_stall_o;
+    assign mem_stall_o = lsu_mem_stall;
+    assign mem_store_busy_o = lsu_mem_busy;
+    assign stall_flag_o    = mul_stall_flag | div_stall_flag | alu_stall |
+                             csr_stall | lsu_mem_stall;
     assign jump_flag_o     = bru_jump_flag || int_jump_i;
     assign jump_addr_o     = int_jump_i ? int_addr_i : bru_jump_addr;
     assign fast_rollback_valid_o = bru_fast_rollback_valid && !int_jump_i;

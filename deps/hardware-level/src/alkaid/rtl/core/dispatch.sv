@@ -359,9 +359,9 @@ module dispatch #(
     wire wait_rs2_alu_bypass_allowed =
         wait_is_alu_inst || wait_is_mul_inst;
     wire wait_rs1_lsu_bypass_allowed =
-        wait_is_alu_inst;
+        wait_is_alu_inst || wait_is_mul_inst;
     wire wait_rs2_lsu_bypass_allowed =
-        wait_is_alu_inst;
+        wait_is_alu_inst || wait_is_mul_inst;
     wire wait_rs1_mul_bypass_allowed =
         wait_is_alu_inst || wait_is_mul_inst;
     wire wait_rs2_mul_bypass_allowed =
@@ -550,8 +550,9 @@ module dispatch #(
                 (HOT_CACHE_DEPTH_REQ <= 2)  ? 2  :
                 (HOT_CACHE_DEPTH_REQ <= 4)  ? 4  :
                 (HOT_CACHE_DEPTH_REQ <= 8)  ? 8  :
-                (HOT_CACHE_DEPTH_REQ <= 16) ? 16 :
-                (HOT_CACHE_DEPTH_REQ <= 32) ? 32 : 64;
+                (HOT_CACHE_DEPTH_REQ <= 16)  ? 16  :
+                (HOT_CACHE_DEPTH_REQ <= 32)  ? 32  :
+                (HOT_CACHE_DEPTH_REQ <= 64)  ? 64  : 128;
             localparam int HOT_CACHE_WAYS_REQ =
                 (LSU_HOT_CACHE_WAYS < 2) ? 1 : 2;
             localparam int HOT_CACHE_WAYS =

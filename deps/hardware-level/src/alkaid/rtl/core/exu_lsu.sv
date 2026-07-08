@@ -147,8 +147,9 @@ module exu_lsu #(
         (HOT_CACHE_DEPTH_REQ <= 2)  ? 2  :
         (HOT_CACHE_DEPTH_REQ <= 4)  ? 4  :
         (HOT_CACHE_DEPTH_REQ <= 8)  ? 8  :
-        (HOT_CACHE_DEPTH_REQ <= 16) ? 16 :
-        (HOT_CACHE_DEPTH_REQ <= 32) ? 32 : 64;
+        (HOT_CACHE_DEPTH_REQ <= 16)  ? 16  :
+        (HOT_CACHE_DEPTH_REQ <= 32)  ? 32  :
+        (HOT_CACHE_DEPTH_REQ <= 64)  ? 64  : 128;
     localparam int HOT_CACHE_WAYS_REQ =
         (LSU_HOT_CACHE_WAYS < 2) ? 1 : 2;
     localparam int HOT_CACHE_WAYS =
@@ -436,6 +437,7 @@ module exu_lsu #(
 	    wire write_resp_full =
 	        (write_resp_count == WRITE_RESP_DEPTH[WRITE_RESP_CNT_WIDTH-1:0]);
     wire write_addr_fire;
+    wire write_data_fire;
     wire write_resp_fire;
     wire write_addr_allow;
     wire read_after_write_clear;
@@ -741,9 +743,10 @@ module exu_lsu #(
     assign read_fifo_rd_en = queued_read_response;
 
 	    // FIFO 为空且 W 同拍握手时仍走直通；否则地址握手后缓存写数据。
-	    // 数据寄存器 CE 不依赖跨 interconnect 返回的 WREADY，降低 store 写通道长路径。
+	    // WVALID 不能等待 AWREADY，否则部分 AXI 从设备的 AW FIFO 满后会形成
+	    // AWVALID=1/WVALID=0/AWREADY=0 的死锁。
 	    assign write_fifo_wr_en = write_addr_fire &
-	                              (!write_fifo_empty || !M_AXI_WREADY) &
+	                              (!write_fifo_empty || !write_data_fire) &
 	                              write_fifo_wr_allow;
 	    assign write_fifo_data_wr_en = write_addr_fire & write_fifo_wr_allow;
 
@@ -754,6 +757,7 @@ module exu_lsu #(
     assign read_fifo_op = {read_fifo_wr_en, read_fifo_rd_en};
 	    assign write_fifo_op = {write_fifo_wr_en, write_fifo_rd_en};
 	    assign write_addr_fire = normal_awvalid && M_AXI_AWREADY;
+	    assign write_data_fire = normal_wvalid && M_AXI_WREADY;
 	    assign write_resp_fire = M_AXI_BVALID && normal_bready;
 
     generate
@@ -801,7 +805,7 @@ module exu_lsu #(
             wire hot_cache_can_serve =
                 input_fifo_empty &&
                 read_fifo_empty &&
-                read_after_write_clear &&
+                write_fifo_empty &&
                 !M_AXI_RVALID &&
                 !atomic_busy &&
                 !split_pending_busy;
@@ -1487,7 +1491,7 @@ module exu_lsu #(
 	        // 写地址通道 - 使用effective信号，添加write_fifo_full阻塞
 	        assign normal_awvalid = write_req_valid && write_addr_allow && !amo_bus_active;
 	        assign normal_wvalid  = (((write_req_valid && write_addr_allow &&
-	                                   M_AXI_AWREADY && write_fifo_empty) ||
+	                                   write_fifo_empty) ||
 	                                  !write_fifo_empty) && !amo_bus_active);
 	        assign normal_arvalid = read_req_valid && !read_fifo_full &&
 	                                    read_after_write_clear && !lsu_hot_cache_hit &&
@@ -1534,7 +1538,7 @@ module exu_lsu #(
 
 	        assign normal_awvalid = write_req_valid && write_addr_allow;
 	        assign normal_wvalid  = (write_req_valid && write_addr_allow &&
-	                                 M_AXI_AWREADY && write_fifo_empty) ||
+	                                 write_fifo_empty) ||
 	                                !write_fifo_empty;
 		        assign normal_arvalid = read_req_valid && !read_fifo_full &&
 		                                read_after_write_clear && !lsu_hot_cache_hit;
