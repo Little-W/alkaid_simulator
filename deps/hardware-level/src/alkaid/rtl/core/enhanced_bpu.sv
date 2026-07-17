@@ -254,7 +254,16 @@ module enhanced_bpu #(
         begin
             linear_idx =
                 pc[BTB_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS];
-            make_btb_index = linear_idx;
+            if (!ENABLE_C && (BTB_INDEX_WIDTH == 7)) begin
+                // Fold two retained tag bits into the low index bits.  The
+                // unchanged tag still contains pc[10:9], so tag+index remains
+                // a unique aligned-PC encoding while separating the common
+                // 1 KiB aliases in the 128-entry direct-mapped BTB.
+                make_btb_index =
+                    linear_idx ^ {5'b0, pc[9], pc[10]};
+            end else begin
+                make_btb_index = linear_idx;
+            end
         end
     endfunction
 
@@ -1756,6 +1765,7 @@ module enhanced_bpu #(
                 end
             end
 
+
             assign branch_taken_o = use_lookup && selected_lookup_taken;
             assign branch_addr_o = selected_lookup_match ?
                                    selected_lookup_target :
@@ -1849,6 +1859,7 @@ module enhanced_bpu #(
                         fetch_addr_meta[fetch_meta_addr_rd_ptr_i];
                 end
             end
+
 
             assign {
                 fetch_pred_taken_o,
