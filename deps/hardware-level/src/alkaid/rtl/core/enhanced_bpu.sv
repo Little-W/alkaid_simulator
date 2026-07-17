@@ -248,6 +248,16 @@ module enhanced_bpu #(
     reg [`INST_ADDR_WIDTH-1:0] ras_stack [0:RAS_DEPTH-1];
     reg [RAS_PTR_WIDTH-1:0] ras_sp;
 
+    function automatic [BTB_INDEX_WIDTH-1:0] make_btb_index;
+        input [`INST_ADDR_WIDTH-1:0] pc;
+        reg [BTB_INDEX_WIDTH-1:0] linear_idx;
+        begin
+            linear_idx =
+                pc[BTB_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS];
+            make_btb_index = linear_idx;
+        end
+    endfunction
+
     // In the non-compressed timing target, predictor_pc is the already
     // selected next fetch address.  Its prediction is registered before it
     // can steer the architectural fetch PC.  C mode keeps its existing
@@ -263,14 +273,15 @@ module enhanced_bpu #(
     wire [`INST_ADDR_WIDTH-1:0] successor_predictor_lookup_pc;
 
     wire [BTB_INDEX_WIDTH-1:0] btb_idx =
-        predictor_pc[BTB_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS];
+        make_btb_index(predictor_pc);
     wire [BTB_TAG_WIDTH-1:0] btb_pc_tag =
         predictor_pc[`INST_ADDR_WIDTH-1:BTB_INDEX_WIDTH+PC_ALIGN_BITS];
     wire [BTB_ENTRY_WIDTH-1:0] btb_hit_entry = btb_entry[btb_idx];
     wire [BTB_TAG_WIDTH-1:0] btb_hit_tag =
         btb_hit_entry[BTB_TAG_LSB +: BTB_TAG_WIDTH];
     wire btb_hit_valid = btb_hit_entry[BTB_VALID_LSB];
-    wire btb_hit = btb_init_done && btb_hit_valid && (btb_hit_tag == btb_pc_tag);
+    wire btb_tag_match = btb_hit_tag == btb_pc_tag;
+    wire btb_hit = btb_init_done && btb_hit_valid && btb_tag_match;
     wire [`BP_KIND_WIDTH-1:0] btb_hit_kind =
         btb_hit_entry[BTB_KIND_LSB +: `BP_KIND_WIDTH];
     wire [`INST_ADDR_WIDTH-1:0] btb_hit_target =
@@ -278,7 +289,7 @@ module enhanced_bpu #(
     wire btb_hit_backward = btb_hit_entry[BTB_BACKWARD_LSB];
 
     wire [BTB_INDEX_WIDTH-1:0] alt_btb_idx =
-        alternate_predictor_pc[BTB_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS];
+        make_btb_index(alternate_predictor_pc);
     wire [BTB_TAG_WIDTH-1:0] alt_btb_pc_tag =
         alternate_predictor_pc[`INST_ADDR_WIDTH-1:
                                BTB_INDEX_WIDTH+PC_ALIGN_BITS];
@@ -287,17 +298,20 @@ module enhanced_bpu #(
     wire [BTB_TAG_WIDTH-1:0] alt_btb_hit_tag =
         alt_btb_hit_entry[BTB_TAG_LSB +: BTB_TAG_WIDTH];
     wire alt_btb_hit_valid = alt_btb_hit_entry[BTB_VALID_LSB];
+    wire alt_btb_tag_match = alt_btb_hit_tag == alt_btb_pc_tag;
     wire alt_btb_hit = btb_init_done && alt_btb_hit_valid &&
-                       (alt_btb_hit_tag == alt_btb_pc_tag);
+                       alt_btb_tag_match;
     wire [`BP_KIND_WIDTH-1:0] alt_btb_hit_kind =
         alt_btb_hit_entry[BTB_KIND_LSB +: `BP_KIND_WIDTH];
     wire [`INST_ADDR_WIDTH-1:0] alt_btb_hit_target =
         alt_btb_hit_entry[BTB_TARGET_LSB +: `INST_ADDR_WIDTH];
     wire alt_btb_hit_backward = alt_btb_hit_entry[BTB_BACKWARD_LSB];
 
-    wire [BTB_INDEX_WIDTH-1:0] successor_btb_idx =
-        successor_predictor_lookup_pc[
-            BTB_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS];
+    // The non-compressed lookahead path carries a registered, lane-local
+    // hashed index beside each successor target.  Keeping the final lane
+    // token as an index mux prevents it from feeding mux -> hash -> LUTRAM.
+    // C mode assigns the direct combinational index in its generate branch.
+    wire [BTB_INDEX_WIDTH-1:0] successor_btb_idx;
     wire [BTB_TAG_WIDTH-1:0] successor_btb_pc_tag =
         successor_predictor_lookup_pc[`INST_ADDR_WIDTH-1:
                                       BTB_INDEX_WIDTH+PC_ALIGN_BITS];
@@ -307,8 +321,10 @@ module enhanced_bpu #(
         successor_btb_hit_entry[BTB_TAG_LSB +: BTB_TAG_WIDTH];
     wire successor_btb_hit_valid =
         successor_btb_hit_entry[BTB_VALID_LSB];
+    wire successor_btb_tag_match =
+        successor_btb_hit_tag == successor_btb_pc_tag;
     wire successor_btb_hit = btb_init_done && successor_btb_hit_valid &&
-        (successor_btb_hit_tag == successor_btb_pc_tag);
+        successor_btb_tag_match;
     wire [`BP_KIND_WIDTH-1:0] successor_btb_hit_kind =
         successor_btb_hit_entry[BTB_KIND_LSB +: `BP_KIND_WIDTH];
     wire [`INST_ADDR_WIDTH-1:0] successor_btb_hit_target =
@@ -1315,7 +1331,13 @@ module enhanced_bpu #(
             // registered Q-side reconstruction is exactly the former taken
             // and branch payload, while neither D input contains both the
             // TAGE provider network and the final BTB kind/hit decode.
-            reg                        lookup_pred_unconditional_r;
+            // Capture the init-qualified BTB valid plus raw tag-match/class
+            // outputs in parallel.  The Q-side qualifier reconstructs the
+            // exact hit-qualified class in one LUT, while no D endpoint
+            // contains both the tag comparator and class/selected-lane decode.
+            reg                        lookup_pred_btb_valid_r;
+            reg                        lookup_pred_btb_tag_match_r;
+            reg                        lookup_pred_unconditional_kind_r;
             reg                        lookup_pred_branch_kind_r;
             reg                        lookup_pred_direction_r;
             reg [TAGE_LOOKUP_CONTEXT_WIDTH-1:0]
@@ -1323,14 +1345,22 @@ module enhanced_bpu #(
             reg [TAGE_LOOKUP_CONTEXT_WIDTH-1:0]
                                        lookup_tage_successor_context_r;
             reg                        lookup_tage_successor_selected_r;
-            reg                        lookup_pred_jalr_r;
+            // Store the raw indirect class beside the hit-qualified
+            // unconditional token.  Qualifying the two registered Q bits is
+            // equivalent to the former D-side tag-hit/class decode, but keeps
+            // the BTB tag comparator out of this endpoint.
+            reg                        lookup_pred_jalr_kind_r;
             reg [`INST_ADDR_WIDTH-1:0] lookup_pred_target_r;
             // Return targets are banked separately from the BTB target.  The
             // one-bit selector is meaningful only with lookup_pred_taken_r;
             // keeping the RAS/BTB choice out of the wide target D cone avoids
             // putting the successor tag compare in front of 32 endpoints.
             reg [`INST_ADDR_WIDTH-1:0] lookup_pred_return_target_r;
-            reg                        lookup_pred_return_selected_r;
+            reg                        lookup_pred_return_kind_r;
+            reg [BTB_INDEX_WIDTH-1:0]
+                                       lookup_pred_target_btb_idx_r;
+            reg [BTB_INDEX_WIDTH-1:0]
+                                       lookup_pred_return_btb_idx_r;
             reg [GHR_WIDTH-1:0]        lookup_pred_ghr_r;
             reg                        alt_lookup_pred_valid_r;
             reg [`INST_ADDR_WIDTH-1:0] alt_lookup_pred_pc_r;
@@ -1341,12 +1371,14 @@ module enhanced_bpu #(
             // bits.  Capture the raw direction context and BTB class in
             // parallel, just like the normal lookahead lane, then reconstruct
             // taken/branch from their Q outputs without adding a visible stage.
-            reg                        alt_lookup_pred_unconditional_r;
+            reg                        alt_lookup_pred_btb_valid_r;
+            reg                        alt_lookup_pred_btb_tag_match_r;
+            reg                        alt_lookup_pred_unconditional_kind_r;
             reg                        alt_lookup_pred_branch_kind_r;
             reg                        alt_lookup_pred_direction_r;
             reg [TAGE_LOOKUP_CONTEXT_WIDTH-1:0]
                                        alt_lookup_tage_context_r;
-            reg                        alt_lookup_pred_jalr_r;
+            reg                        alt_lookup_pred_jalr_kind_r;
             reg [`INST_ADDR_WIDTH-1:0] alt_lookup_pred_target_r;
             reg [GHR_WIDTH-1:0]        alt_lookup_pred_ghr_r;
             reg                        alt_lookup_selected_r;
@@ -1355,6 +1387,8 @@ module enhanced_bpu #(
             // the RAM-facing copy distinct from the resettable architectural
             // prediction payload without implementation-only attributes.
             reg [`INST_ADDR_WIDTH-1:0] alt_successor_lookup_pc_r;
+            reg [BTB_INDEX_WIDTH-1:0]
+                                       alt_successor_lookup_btb_idx_r;
 
             // A normal recovery is visible here only after the IFU PC
             // boundary has registered both its control token and destination
@@ -1383,8 +1417,12 @@ module enhanced_bpu #(
                 (lookup_loop_ready_context ? lookup_loop_taken_context :
                                              lookup_tage_context_direction) :
                 lookup_pred_direction_r;
+            wire lookup_pred_hit_r = lookup_pred_btb_valid_r &&
+                lookup_pred_btb_tag_match_r;
+            wire lookup_pred_unconditional_r = lookup_pred_hit_r &&
+                lookup_pred_unconditional_kind_r;
             wire lookup_pred_branch_r =
-                lookup_pred_branch_kind_r &&
+                lookup_pred_hit_r && lookup_pred_branch_kind_r &&
                 lookup_pred_retimed_direction;
             wire lookup_pred_taken_r =
                 lookup_pred_unconditional_r || lookup_pred_branch_r;
@@ -1393,8 +1431,12 @@ module enhanced_bpu #(
                     alt_lookup_loop_taken_context :
                     alt_lookup_tage_context_direction) :
                 alt_lookup_pred_direction_r;
+            wire alt_lookup_pred_hit_r = alt_lookup_pred_btb_valid_r &&
+                alt_lookup_pred_btb_tag_match_r;
+            wire alt_lookup_pred_unconditional_r = alt_lookup_pred_hit_r &&
+                alt_lookup_pred_unconditional_kind_r;
             wire alt_lookup_pred_branch_r =
-                alt_lookup_pred_branch_kind_r &&
+                alt_lookup_pred_hit_r && alt_lookup_pred_branch_kind_r &&
                 alt_lookup_pred_retimed_direction;
             wire alt_lookup_pred_taken_r =
                 alt_lookup_pred_unconditional_r ||
@@ -1403,8 +1445,16 @@ module enhanced_bpu #(
                 alt_lookup_pred_taken_r : lookup_pred_taken_r;
             wire selected_lookup_branch = use_alt_lookup ?
                 alt_lookup_pred_branch_r : lookup_pred_branch_r;
+            wire lookup_pred_jalr_r = lookup_pred_unconditional_r &&
+                lookup_pred_jalr_kind_r;
+            wire alt_lookup_pred_jalr_r =
+                alt_lookup_pred_unconditional_r &&
+                alt_lookup_pred_jalr_kind_r;
             wire selected_lookup_jalr = use_alt_lookup ?
                 alt_lookup_pred_jalr_r : lookup_pred_jalr_r;
+            wire lookup_pred_return_selected_r =
+                lookup_pred_unconditional_r &&
+                lookup_pred_return_kind_r;
             wire [`INST_ADDR_WIDTH-1:0] normal_lookup_target =
                 lookup_pred_return_selected_r ?
                     lookup_pred_return_target_r : lookup_pred_target_r;
@@ -1428,8 +1478,20 @@ module enhanced_bpu #(
             // edge; it no longer selects a RAM address and traverses TAGE.
             assign predictor_pc = selected_lookup_sequential;
             assign successor_predictor_pc = selected_lookup_target;
+            // The return target is banked separately from the raw BTB target.
+            // Select the already-registered Q-side target for the successor
+            // RAM address so the captured prediction payload follows the same
+            // PC as capture_predictor_pc.  This does not restore the live
+            // RAS/tag/kind mux to the wide prediction payload D cone.
             assign successor_predictor_lookup_pc = use_alt_lookup ?
-                alt_successor_lookup_pc_r : lookup_pred_target_r;
+                alt_successor_lookup_pc_r : normal_lookup_target;
+            wire [BTB_INDEX_WIDTH-1:0] normal_successor_btb_idx =
+                lookup_pred_return_selected_r ?
+                    lookup_pred_return_btb_idx_r :
+                    lookup_pred_target_btb_idx_r;
+            assign successor_btb_idx = use_alt_lookup ?
+                alt_successor_lookup_btb_idx_r :
+                normal_successor_btb_idx;
             wire capture_successor_lane =
                 selected_lookup_match && selected_lookup_taken;
             wire [`INST_ADDR_WIDTH-1:0] capture_predictor_pc =
@@ -1441,15 +1503,41 @@ module enhanced_bpu #(
             wire [`INST_ADDR_WIDTH-1:0] capture_predictor_sequential_pc =
                 capture_successor_lane ? successor_predictor_sequential_pc :
                                          predictor_sequential_pc;
-            wire capture_predict_unconditional = capture_successor_lane ?
-                (successor_is_jal || successor_is_ret ||
-                 successor_is_indirect) : predict_is_unconditional;
+            wire capture_predict_btb_valid = btb_init_done &&
+                (capture_successor_lane ? successor_btb_hit_valid :
+                                          btb_hit_valid);
+            wire capture_predict_btb_tag_match = capture_successor_lane ?
+                successor_btb_tag_match : btb_tag_match;
+            wire capture_predict_hit = capture_predict_btb_valid &&
+                capture_predict_btb_tag_match;
+            wire capture_predict_unconditional_kind =
+                capture_successor_lane ?
+                    ((successor_btb_hit_kind == `BPKIND_JAL) ||
+                     (successor_btb_hit_kind == `BPKIND_CALL) ||
+                     (successor_btb_hit_kind == `BPKIND_RET) ||
+                     (successor_btb_hit_kind == `BPKIND_INDIRECT) ||
+                     (successor_btb_hit_kind == `BPKIND_ICALL)) :
+                    ((btb_hit_kind == `BPKIND_JAL) ||
+                     (btb_hit_kind == `BPKIND_CALL) ||
+                     (btb_hit_kind == `BPKIND_RET) ||
+                     (btb_hit_kind == `BPKIND_INDIRECT) ||
+                     (btb_hit_kind == `BPKIND_ICALL));
             wire capture_predict_branch_kind = capture_successor_lane ?
-                successor_is_branch : predict_is_branch;
+                (successor_btb_hit_kind == `BPKIND_BRANCH) :
+                (btb_hit_kind == `BPKIND_BRANCH);
             wire capture_predict_direction = capture_successor_lane ?
                 successor_branch_dir_pred : branch_dir_pred;
-            wire capture_predict_jalr = capture_successor_lane ?
-                successor_predict_jalr : predict_jalr;
+            wire capture_predict_unconditional = capture_predict_hit &&
+                capture_predict_unconditional_kind;
+            wire capture_predict_branch = capture_predict_hit &&
+                capture_predict_branch_kind && capture_predict_direction;
+            wire capture_predict_jalr_kind = capture_successor_lane ?
+                ((successor_btb_hit_kind == `BPKIND_RET) ||
+                 (successor_btb_hit_kind == `BPKIND_INDIRECT) ||
+                 (successor_btb_hit_kind == `BPKIND_ICALL)) :
+                ((btb_hit_kind == `BPKIND_RET) ||
+                 (btb_hit_kind == `BPKIND_INDIRECT) ||
+                 (btb_hit_kind == `BPKIND_ICALL));
             // Capture the raw BTB target in the wide bank for both lookup
             // lanes.  A RET selects the parallel registered RAS bank on the
             // following cycle.  This keeps the normal tag/kind/return decode
@@ -1460,10 +1548,12 @@ module enhanced_bpu #(
             wire [`INST_ADDR_WIDTH-1:0] capture_predict_target =
                 capture_successor_lane ? successor_btb_hit_target :
                                          btb_hit_target;
-            wire capture_predict_return = ras_nonempty &&
+            wire capture_predict_return_kind = ras_nonempty &&
                 (capture_successor_lane ?
                     (successor_btb_hit_kind == `BPKIND_RET) :
-                    (btb_hit && (btb_hit_kind == `BPKIND_RET)));
+                    (btb_hit_kind == `BPKIND_RET));
+            wire capture_predict_return = capture_predict_unconditional &&
+                capture_predict_return_kind;
 
             // Capture the alternate target beside the successor memories as
             // soon as dispatch presents its registered alternate lane.  The
@@ -1472,6 +1562,8 @@ module enhanced_bpu #(
             always_ff @(posedge clk) begin
                 if (lookahead_alt_valid_i) begin
                     alt_successor_lookup_pc_r <= alt_predict_target;
+                    alt_successor_lookup_btb_idx_r <=
+                        make_btb_index(alt_predict_target);
                 end
             end
 
@@ -1488,7 +1580,9 @@ module enhanced_bpu #(
                     lookup_pred_pc_r <= `PC_RESET_ADDR;
                     lookup_pred_sequential_r <=
                         `PC_RESET_ADDR + `INST_ADDR_WIDTH'd4;
-                    lookup_pred_unconditional_r <= 1'b0;
+                    lookup_pred_btb_valid_r <= 1'b0;
+                    lookup_pred_btb_tag_match_r <= 1'b0;
+                    lookup_pred_unconditional_kind_r <= 1'b0;
                     lookup_pred_branch_kind_r <= 1'b0;
                     lookup_pred_direction_r <= 1'b0;
                     lookup_tage_normal_context_r <=
@@ -1496,21 +1590,27 @@ module enhanced_bpu #(
                     lookup_tage_successor_context_r <=
                         {TAGE_LOOKUP_CONTEXT_WIDTH{1'b0}};
                     lookup_tage_successor_selected_r <= 1'b0;
-                    lookup_pred_jalr_r <= 1'b0;
+                    lookup_pred_jalr_kind_r <= 1'b0;
                     lookup_pred_target_r <=
                         `PC_RESET_ADDR + `INST_ADDR_WIDTH'd4;
-                    lookup_pred_return_selected_r <= 1'b0;
+                    lookup_pred_return_kind_r <= 1'b0;
+                    lookup_pred_target_btb_idx_r <= make_btb_index(
+                        `PC_RESET_ADDR + `INST_ADDR_WIDTH'd4);
+                    lookup_pred_return_btb_idx_r <= make_btb_index(
+                        `PC_RESET_ADDR + `INST_ADDR_WIDTH'd4);
                     lookup_pred_ghr_r <= {GHR_WIDTH{1'b0}};
                     alt_lookup_pred_valid_r <= 1'b0;
                     alt_lookup_pred_pc_r <= {`INST_ADDR_WIDTH{1'b0}};
                     alt_lookup_pred_sequential_r <=
                         `PC_RESET_ADDR + `INST_ADDR_WIDTH'd4;
-                    alt_lookup_pred_unconditional_r <= 1'b0;
+                    alt_lookup_pred_btb_valid_r <= 1'b0;
+                    alt_lookup_pred_btb_tag_match_r <= 1'b0;
+                    alt_lookup_pred_unconditional_kind_r <= 1'b0;
                     alt_lookup_pred_branch_kind_r <= 1'b0;
                     alt_lookup_pred_direction_r <= 1'b0;
                     alt_lookup_tage_context_r <=
                         {TAGE_LOOKUP_CONTEXT_WIDTH{1'b0}};
-                    alt_lookup_pred_jalr_r <= 1'b0;
+                    alt_lookup_pred_jalr_kind_r <= 1'b0;
                     alt_lookup_pred_target_r <=
                         `PC_RESET_ADDR + `INST_ADDR_WIDTH'd4;
                     alt_lookup_pred_ghr_r <= {GHR_WIDTH{1'b0}};
@@ -1538,8 +1638,12 @@ module enhanced_bpu #(
                     if (lookup_advance_i) begin
                         lookup_pred_sequential_r <=
                             capture_predictor_sequential_pc;
-                        lookup_pred_unconditional_r <=
-                            capture_predict_unconditional;
+                        lookup_pred_btb_valid_r <=
+                            capture_predict_btb_valid;
+                        lookup_pred_btb_tag_match_r <=
+                            capture_predict_btb_tag_match;
+                        lookup_pred_unconditional_kind_r <=
+                            capture_predict_unconditional_kind;
                         lookup_pred_branch_kind_r <=
                             capture_predict_branch_kind;
                         lookup_pred_direction_r <=
@@ -1566,17 +1670,24 @@ module enhanced_bpu #(
                         };
                         lookup_tage_successor_selected_r <=
                             capture_successor_lane;
-                        lookup_pred_jalr_r <= capture_predict_jalr;
+                        lookup_pred_jalr_kind_r <=
+                            capture_predict_jalr_kind;
                         lookup_pred_target_r <= capture_predict_target;
+                        lookup_pred_target_btb_idx_r <=
+                            make_btb_index(capture_predict_target);
                         lookup_pred_return_target_r <=
                             ras_stack[ras_top_index];
-                        lookup_pred_return_selected_r <=
-                            capture_predict_return;
+                        lookup_pred_return_btb_idx_r <=
+                            make_btb_index(ras_stack[ras_top_index]);
+                        lookup_pred_return_kind_r <=
+                            capture_predict_return_kind;
                         lookup_pred_ghr_r <= predictor_ghr;
                     end else if (lookup_recovery_valid_i) begin
                         lookup_pred_sequential_r <=
                             lookup_recovery_sequential_i;
-                        lookup_pred_unconditional_r <= 1'b0;
+                        lookup_pred_btb_valid_r <= 1'b0;
+                        lookup_pred_btb_tag_match_r <= 1'b0;
+                        lookup_pred_unconditional_kind_r <= 1'b0;
                         lookup_pred_branch_kind_r <= 1'b0;
                         lookup_pred_direction_r <= 1'b0;
                         lookup_tage_normal_context_r <=
@@ -1584,10 +1695,14 @@ module enhanced_bpu #(
                         lookup_tage_successor_context_r <=
                             {TAGE_LOOKUP_CONTEXT_WIDTH{1'b0}};
                         lookup_tage_successor_selected_r <= 1'b0;
-                        lookup_pred_jalr_r <= 1'b0;
+                        lookup_pred_jalr_kind_r <= 1'b0;
                         lookup_pred_target_r <=
                             lookup_recovery_sequential_i;
-                        lookup_pred_return_selected_r <= 1'b0;
+                        lookup_pred_target_btb_idx_r <= make_btb_index(
+                            lookup_recovery_sequential_i);
+                        lookup_pred_return_btb_idx_r <= make_btb_index(
+                            lookup_recovery_sequential_i);
+                        lookup_pred_return_kind_r <= 1'b0;
                         lookup_pred_ghr_r <= ghr;
                     end
                     if (lookahead_alt_select_i) begin
@@ -1605,10 +1720,18 @@ module enhanced_bpu #(
                         alt_lookup_pred_pc_r <= alternate_predictor_pc;
                         alt_lookup_pred_sequential_r <=
                             alternate_predictor_pc + `INST_ADDR_WIDTH'd4;
-                        alt_lookup_pred_unconditional_r <=
-                            alt_predict_is_unconditional;
+                        alt_lookup_pred_btb_valid_r <=
+                            btb_init_done && alt_btb_hit_valid;
+                        alt_lookup_pred_btb_tag_match_r <=
+                            alt_btb_tag_match;
+                        alt_lookup_pred_unconditional_kind_r <=
+                            (alt_btb_hit_kind == `BPKIND_JAL) ||
+                            (alt_btb_hit_kind == `BPKIND_CALL) ||
+                            (alt_btb_hit_kind == `BPKIND_RET) ||
+                            (alt_btb_hit_kind == `BPKIND_INDIRECT) ||
+                            (alt_btb_hit_kind == `BPKIND_ICALL);
                         alt_lookup_pred_branch_kind_r <=
-                            alt_predict_is_branch;
+                            (alt_btb_hit_kind == `BPKIND_BRANCH);
                         alt_lookup_pred_direction_r <=
                             alt_branch_dir_pred;
                         alt_lookup_tage_context_r <= {
@@ -1621,7 +1744,10 @@ module enhanced_bpu #(
                             alt_loop_pred_ready,
                             alt_loop_pred_taken
                         };
-                        alt_lookup_pred_jalr_r <= alt_predict_jalr;
+                        alt_lookup_pred_jalr_kind_r <=
+                            (alt_btb_hit_kind == `BPKIND_RET) ||
+                            (alt_btb_hit_kind == `BPKIND_INDIRECT) ||
+                            (alt_btb_hit_kind == `BPKIND_ICALL);
                         alt_lookup_pred_target_r <= alt_predict_target;
                         alt_lookup_pred_ghr_r <= alternate_predictor_ghr;
                     end else if (lookup_advance_i) begin
@@ -1629,7 +1755,6 @@ module enhanced_bpu #(
                     end
                 end
             end
-
 
             assign branch_taken_o = use_lookup && selected_lookup_taken;
             assign branch_addr_o = selected_lookup_match ?
@@ -1673,6 +1798,7 @@ module enhanced_bpu #(
             assign lookup_tage_successor_selected_bank = 1'b0;
             assign successor_predictor_pc = pc_i;
             assign successor_predictor_lookup_pc = pc_i;
+            assign successor_btb_idx = make_btb_index(pc_i);
             assign branch_taken_o = pc_valid_i && predict_taken;
             assign branch_addr_o = predict_target;
             assign lookahead_taken_o = predict_taken;
@@ -1724,7 +1850,6 @@ module enhanced_bpu #(
                 end
             end
 
-
             assign {
                 fetch_pred_taken_o,
                 fetch_is_pred_branch_o,
@@ -1742,7 +1867,7 @@ module enhanced_bpu #(
     endgenerate
 
     wire [BTB_INDEX_WIDTH-1:0] update_btb_idx =
-        update_pc_i[BTB_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS];
+        make_btb_index(update_pc_i);
     wire [BTB_TAG_WIDTH-1:0] update_btb_tag =
         update_pc_i[`INST_ADDR_WIDTH-1:BTB_INDEX_WIDTH+PC_ALIGN_BITS];
     wire [BTB_ENTRY_WIDTH-1:0] update_btb_entry =
