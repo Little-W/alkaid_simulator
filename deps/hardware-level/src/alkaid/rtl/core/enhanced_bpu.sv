@@ -1096,7 +1096,7 @@ module enhanced_bpu #(
                 wire [TAGE_ENTRY_WIDTH-1:0] alloc_wr_entry =
                     pack_tage_entry(
                         1'b1, upd_tag[table_t], 2'b00,
-                        tage_real_taken_q ? WEAK_TAKEN : WEAK_NOT_TAKEN);
+                        tage_real_taken_q ? STRONG_TAKEN : STRONG_NOT_TAKEN);
 
                 assign tage_wr_entry[table_t] =
                     alloc_sel[table_t] ? alloc_wr_entry :
