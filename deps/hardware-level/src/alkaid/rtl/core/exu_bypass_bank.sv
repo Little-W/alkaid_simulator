@@ -111,22 +111,81 @@ module exu_bypass_bank #(
     wire [`REG_DATA_WIDTH-1:0] branch_compare_op2 =
         (|bypass_src_op2_i) ? branch_bypass_data_op2 : branch_raw_op2_i;
 
-    // Keep equality independent of the ordered-compare subtract carry chain.
-    // Direct XOR reduction avoids making BEQ/BNE wait for carry propagation
-    // before the zero detect, while the subtract still supplies both LT forms.
-    wire [`REG_DATA_WIDTH:0] branch_compare_sub =
-        {1'b0, branch_compare_op1} - {1'b0, branch_compare_op2};
-    wire branch_compare_signs_differ =
-        branch_compare_op1[`REG_DATA_WIDTH-1] ^
-        branch_compare_op2[`REG_DATA_WIDTH-1];
-    assign branch_compare_eq_o =
-        ~|(branch_compare_op1 ^ branch_compare_op2);
-    assign branch_compare_lt_signed_o =
-        branch_compare_signs_differ ?
-            branch_compare_op1[`REG_DATA_WIDTH-1] :
-            branch_compare_sub[`REG_DATA_WIDTH-1];
-    assign branch_compare_lt_unsigned_o =
-        branch_compare_sub[`REG_DATA_WIDTH];
+    // Resolve RV32 branches with four independent byte comparators followed by
+    // a two-level, most-significant-group-first reduction.  This bounds the
+    // ordered-compare carry propagation to eight bits; the lower-byte results
+    // are produced in parallel and only cross the balanced group-selection
+    // tree.  Equality shares the same four byte groups and never waits for an
+    // ordered comparison.  The signed result differs only in the ordering of
+    // the most-significant byte, so the three lower groups are shared.
+    generate
+        if (`REG_DATA_WIDTH == 32) begin : gen_balanced_branch_compare_rv32
+            wire [3:0] branch_byte_eq;
+            wire [3:0] branch_byte_lt_unsigned;
+
+            assign branch_byte_eq[3] =
+                branch_compare_op1[31:24] == branch_compare_op2[31:24];
+            assign branch_byte_eq[2] =
+                branch_compare_op1[23:16] == branch_compare_op2[23:16];
+            assign branch_byte_eq[1] =
+                branch_compare_op1[15:8] == branch_compare_op2[15:8];
+            assign branch_byte_eq[0] =
+                branch_compare_op1[7:0] == branch_compare_op2[7:0];
+
+            assign branch_byte_lt_unsigned[3] =
+                branch_compare_op1[31:24] < branch_compare_op2[31:24];
+            assign branch_byte_lt_unsigned[2] =
+                branch_compare_op1[23:16] < branch_compare_op2[23:16];
+            assign branch_byte_lt_unsigned[1] =
+                branch_compare_op1[15:8] < branch_compare_op2[15:8];
+            assign branch_byte_lt_unsigned[0] =
+                branch_compare_op1[7:0] < branch_compare_op2[7:0];
+
+            wire branch_hi_eq = branch_byte_eq[3] & branch_byte_eq[2];
+            wire branch_lo_eq = branch_byte_eq[1] & branch_byte_eq[0];
+            wire branch_hi_lt_unsigned =
+                branch_byte_lt_unsigned[3] |
+                (branch_byte_eq[3] & branch_byte_lt_unsigned[2]);
+            wire branch_lo_lt_unsigned =
+                branch_byte_lt_unsigned[1] |
+                (branch_byte_eq[1] & branch_byte_lt_unsigned[0]);
+
+            wire branch_signs_differ =
+                branch_compare_op1[31] ^ branch_compare_op2[31];
+            wire branch_msb_byte_lt_signed =
+                branch_signs_differ ? branch_compare_op1[31] :
+                                      branch_byte_lt_unsigned[3];
+            wire branch_hi_lt_signed =
+                branch_msb_byte_lt_signed |
+                (branch_byte_eq[3] & branch_byte_lt_unsigned[2]);
+
+            assign branch_compare_eq_o = branch_hi_eq & branch_lo_eq;
+            assign branch_compare_lt_unsigned_o =
+                branch_hi_lt_unsigned |
+                (branch_hi_eq & branch_lo_lt_unsigned);
+            assign branch_compare_lt_signed_o =
+                branch_hi_lt_signed |
+                (branch_hi_eq & branch_lo_lt_unsigned);
+        end else begin : gen_legacy_branch_compare_other_width
+            // Preserve the existing non-RV32 implementation.  The timing
+            // target for this design is RV32; RV64 remains functionally
+            // supported without introducing fixed-width slices.
+            wire [`REG_DATA_WIDTH:0] branch_compare_sub =
+                {1'b0, branch_compare_op1} - {1'b0, branch_compare_op2};
+            wire branch_compare_signs_differ =
+                branch_compare_op1[`REG_DATA_WIDTH-1] ^
+                branch_compare_op2[`REG_DATA_WIDTH-1];
+
+            assign branch_compare_eq_o =
+                ~|(branch_compare_op1 ^ branch_compare_op2);
+            assign branch_compare_lt_signed_o =
+                branch_compare_signs_differ ?
+                    branch_compare_op1[`REG_DATA_WIDTH-1] :
+                    branch_compare_sub[`REG_DATA_WIDTH-1];
+            assign branch_compare_lt_unsigned_o =
+                branch_compare_sub[`REG_DATA_WIDTH];
+        end
+    endgenerate
 
     generate
         if (USE_ASSOC_BYPASS_SELECT) begin : gen_assoc_bypass_select

@@ -211,8 +211,6 @@ module exu_lsu #(
     wire       rv64_mem_op_ld;
     wire       rv64_mem_op_sd;
     wire [`REG_DATA_WIDTH-1:0] normal_store_data_bus;
-    wire [`REG_DATA_WIDTH-1:0] lwu_data_selected;
-    wire [`REG_DATA_WIDTH-1:0] ld_data_selected;
 
     generate
         if (ENABLE_RV64) begin : gen_rv64_mem_ops
@@ -423,9 +421,6 @@ module exu_lsu #(
     wire                       is_load_op = effective_mem_op_load_i;
     wire                       is_store_op = effective_mem_op_store_i;
 
-    // AXI请求相关寄存器
-    wire [`BUS_DATA_WIDTH-1:0] axi_read_data;
-
     // FIFO相关参数定义
     localparam FIFO_DEPTH = 2;
     localparam FIFO_PTR_WIDTH = $clog2(FIFO_DEPTH);
@@ -523,6 +518,16 @@ module exu_lsu #(
     wire [1:0] read_issue_split_index;
     wire [`REG_DATA_WIDTH-1:0] split_load_result;
     wire split_pending_busy;
+    // Only a split-second response crosses a register boundary.  Normal
+    // non-split loads retain their original response-cycle completion.
+    reg split_load_valid_q;
+    reg [31:0] split_load_first_data_q;
+    reg [31:0] split_load_second_data_q;
+    reg [1:0] split_load_index_q;
+    reg [2:0] split_load_type_q;
+    reg [`REG_ADDR_WIDTH-1:0] split_load_rd_addr_q;
+    reg [`COMMIT_ID_WIDTH-1:0] split_load_commit_id_q;
+    wire split_load_capture;
 
     generate
         if (ENABLE_MISALIGNED_DATA) begin : gen_misaligned_split_path
@@ -664,11 +669,12 @@ module exu_lsu #(
                 split_store_req ? split_first_wstrb_full : effective_mem_wmask_i;
 
             assign split_word_result32 =
-                assemble_split_word32(split_read_hold_index,
-                                      split_read_hold_data,
-                                      M_AXI_RDATA[31:0]);
+                assemble_split_word32(split_load_index_q,
+                                      split_load_first_data_q,
+                                      split_load_second_data_q);
             assign split_half_result16 =
-                {M_AXI_RDATA[7:0], split_read_hold_data[31:24]};
+                {split_load_second_data_q[7:0],
+                 split_load_first_data_q[31:24]};
             assign split_lh_result =
                 {{(`REG_DATA_WIDTH-16){split_half_result16[15]}}, split_half_result16};
             assign split_lhu_result =
@@ -677,8 +683,8 @@ module exu_lsu #(
             assign split_lw_result = $signed(split_lw_signed);
 
             assign split_load_result =
-                (curr_load_type == LOAD_TYPE_LH) ? split_lh_result :
-                (curr_load_type == LOAD_TYPE_LHU) ? split_lhu_result :
+                (split_load_type_q == LOAD_TYPE_LH) ? split_lh_result :
+                (split_load_type_q == LOAD_TYPE_LHU) ? split_lhu_result :
                 split_lw_result;
 
             assign read_issue_split_first = split_load_req;
@@ -773,6 +779,30 @@ module exu_lsu #(
         end
     endgenerate
 
+    assign split_load_capture =
+        normal_read_response && read_fifo_rd_allow && curr_split_second;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            split_load_valid_q <= 1'b0;
+        end else begin
+            // RREADY and new AR issuance are both blocked while this token is
+            // live, so it exclusively owns the normal LSU writeback port.
+            split_load_valid_q <= split_load_capture;
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (split_load_capture) begin
+            split_load_first_data_q <= split_read_hold_data;
+            split_load_second_data_q <= M_AXI_RDATA[31:0];
+            split_load_index_q <= curr_split_index;
+            split_load_type_q <= curr_load_type;
+            split_load_rd_addr_q <= curr_rd_addr;
+            split_load_commit_id_q <= curr_commit_id;
+        end
+    end
+
 		    // 生成请求有效信号
 		    assign read_req_valid      = valid_op && is_load_op;
 	    assign write_req_valid     = valid_op && is_store_op;
@@ -783,7 +813,8 @@ module exu_lsu #(
                           atomic_stall;
 	    assign mem_busy_o = write_req_valid || !write_fifo_empty ||
 	                         write_resp_pending || atomic_busy ||
-	                         split_req || split_pending_busy;
+	                         split_req || split_pending_busy ||
+                             split_load_valid_q;
 
     // Declare the read FIFO controls before the DTCM lookahead logic that
     // qualifies its fixed-latency completion token.
@@ -799,6 +830,7 @@ module exu_lsu #(
         (effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
          HOT_CACHE_DTCM_TAG) &&
         !read_issue_split_first &&
+        !read_issue_split_second &&
         (read_fifo_empty ||
          ((read_fifo_count == {{(FIFO_CNT_WIDTH-1){1'b0}}, 1'b1}) &&
           normal_read_response));
@@ -807,7 +839,6 @@ module exu_lsu #(
     // to HDU/issue control instead of in the LSU/interconnect region.
     assign reg_dtcm_bypass_lookahead_valid_o = dtcm_read_issue;
     assign reg_dtcm_bypass_lookahead_commit_id_o = effective_commit_id_i;
-
 
     // 写请求FIFO操作
     wire write_fifo_wr_en;
@@ -938,7 +969,8 @@ module exu_lsu #(
                 read_fifo_empty &&
                 write_fifo_empty &&
                 !atomic_busy &&
-                !split_pending_busy;
+                !split_pending_busy &&
+                !split_load_valid_q;
             // Dispatch supplies a registered, self-qualified load-hit token.
             // Do not rebuild its validity from the live request controls: that
             // creates a hot completion -> dispatch wakeup -> next AGU feedback
@@ -1175,97 +1207,153 @@ module exu_lsu #(
         end
     endgenerate
 
-    // 寄存器写回逻辑 - 修改ldl判断条件
-    wire reg_write_valid_set;
-    wire reg_write_valid_nxt;
+    // Each call is inlined on its own source: normal AXI data never passes
+    // through a hot-data mux (or vice versa) before the lane selection.
+    function automatic [`REG_DATA_WIDTH-1:0] format_rv32_shallow_load(
+        input logic [31:0] data_i,
+        input logic [1:0] index_i,
+        input logic [2:0] load_type_i
+    );
+        logic [7:0] byte_lane;
+        logic [15:0] half_lane;
+        logic [31:0] word_lane;
+        begin
+            unique case (index_i)
+                2'd0: byte_lane = data_i[7:0];
+                2'd1: byte_lane = data_i[15:8];
+                2'd2: byte_lane = data_i[23:16];
+                default: byte_lane = data_i[31:24];
+            endcase
+            unique case (index_i)
+                2'd0: half_lane = data_i[15:0];
+                2'd1: half_lane = data_i[23:8];
+                2'd2: half_lane = data_i[31:16];
+                default: half_lane = {8'b0, data_i[31:24]};
+            endcase
+            unique case (index_i)
+                2'd0: word_lane = data_i;
+                2'd1: word_lane = {8'b0, data_i[31:8]};
+                2'd2: word_lane = {16'b0, data_i[31:16]};
+                default: word_lane = {24'b0, data_i[31:24]};
+            endcase
+            unique case (load_type_i)
+                LOAD_TYPE_LB:
+                    format_rv32_shallow_load =
+                        {{(`REG_DATA_WIDTH-8){byte_lane[7]}}, byte_lane};
+                LOAD_TYPE_LH:
+                    format_rv32_shallow_load =
+                        {{(`REG_DATA_WIDTH-16){half_lane[15]}}, half_lane};
+                LOAD_TYPE_LW:
+                    format_rv32_shallow_load =
+                        {{(`REG_DATA_WIDTH-32){word_lane[31]}}, word_lane};
+                LOAD_TYPE_LBU:
+                    format_rv32_shallow_load =
+                        {{(`REG_DATA_WIDTH-8){1'b0}}, byte_lane};
+                LOAD_TYPE_LHU:
+                    format_rv32_shallow_load =
+                        {{(`REG_DATA_WIDTH-16){1'b0}}, half_lane};
+                default: format_rv32_shallow_load = `ZeroWord;
+            endcase
+        end
+    endfunction
 
-    assign reg_write_valid_set =
-        (normal_read_response && !curr_split_first) ||
+    function automatic [63:0] format_rv64_shallow_load(
+        input logic [63:0] data_i,
+        input logic [2:0] index_i,
+        input logic [2:0] load_type_i
+    );
+        logic [63:0] lane_data;
+        begin
+            // Constant shifts selected by a small case infer the same shallow
+            // mux structure as explicit slices without a variable shifter.
+            unique case (index_i)
+                3'd0: lane_data = data_i;
+                3'd1: lane_data = data_i >> 6'd8;
+                3'd2: lane_data = data_i >> 6'd16;
+                3'd3: lane_data = data_i >> 6'd24;
+                3'd4: lane_data = data_i >> 6'd32;
+                3'd5: lane_data = data_i >> 6'd40;
+                3'd6: lane_data = data_i >> 6'd48;
+                default: lane_data = data_i >> 6'd56;
+            endcase
+            unique case (load_type_i)
+                LOAD_TYPE_LB:
+                    format_rv64_shallow_load =
+                        {{56{lane_data[7]}}, lane_data[7:0]};
+                LOAD_TYPE_LH:
+                    format_rv64_shallow_load =
+                        {{48{lane_data[15]}}, lane_data[15:0]};
+                LOAD_TYPE_LW:
+                    format_rv64_shallow_load =
+                        {{32{lane_data[31]}}, lane_data[31:0]};
+                LOAD_TYPE_LBU:
+                    format_rv64_shallow_load = {56'b0, lane_data[7:0]};
+                LOAD_TYPE_LHU:
+                    format_rv64_shallow_load = {48'b0, lane_data[15:0]};
+                LOAD_TYPE_LWU:
+                    format_rv64_shallow_load = {32'b0, lane_data[31:0]};
+                LOAD_TYPE_LD:
+                    format_rv64_shallow_load = lane_data;
+                default: format_rv64_shallow_load = 64'b0;
+            endcase
+        end
+    endfunction
+
+    wire [`REG_DATA_WIDTH-1:0] normal_load_data;
+    wire [`REG_DATA_WIDTH-1:0] hot_load_data;
+    generate
+        if (ENABLE_RV64) begin : gen_rv64_shallow_load_data
+            assign normal_load_data =
+                format_rv64_shallow_load(M_AXI_RDATA[63:0],
+                                          curr_mem_addr_index,
+                                          curr_load_type);
+            assign hot_load_data =
+                format_rv64_shallow_load(lsu_hot_cache_rdata[63:0],
+                                          mem_addr_index,
+                                          effective_load_type_i);
+        end else begin : gen_rv32_shallow_load_data
+            assign normal_load_data =
+                format_rv32_shallow_load(M_AXI_RDATA[31:0],
+                                          curr_mem_addr_index[1:0],
+                                          curr_load_type);
+            assign hot_load_data =
+                format_rv32_shallow_load(lsu_hot_cache_rdata[31:0],
+                                          mem_addr_index[1:0],
+                                          effective_load_type_i);
+        end
+    endgenerate
+
+    wire normal_nonsplit_load_response =
+        normal_read_response && !curr_split_first && !curr_split_second;
+    wire reg_write_valid_set =
+        normal_nonsplit_load_response || split_load_valid_q ||
         lsu_hot_cache_hit;
-    assign reg_write_valid_nxt = reg_write_valid_set;
+    wire reg_write_valid_nxt = reg_write_valid_set;
     // Qualify a zero-latency hot result at its source so downstream timing
     // isolation can keep its metadata path separate from AXI-backed results.
     assign reg_hot_we_o = lsu_hot_cache_hit;
     assign reg_hot_waddr_o = effective_rd_addr_i;
     assign hot_commit_id_o = effective_commit_id_i;
 
-    // 直接从AXI读取数据
-    assign axi_read_data = lsu_hot_cache_hit ? lsu_hot_cache_rdata : M_AXI_RDATA;
-    wire [BUS_BYTE_IDX_WIDTH-1:0] wb_mem_addr_index =
-        lsu_hot_cache_hit ? mem_addr_index : curr_mem_addr_index;
-    wire [2:0] wb_load_type =
-        lsu_hot_cache_hit ? effective_load_type_i : curr_load_type;
-    wire wb_split_second =
-        lsu_hot_cache_hit ? 1'b0 : curr_split_second;
+    wire [`REG_ADDR_WIDTH-1:0] pending_wb_rd_addr =
+        split_load_valid_q ? split_load_rd_addr_q : curr_rd_addr;
+    wire [`COMMIT_ID_WIDTH-1:0] pending_wb_commit_id =
+        split_load_valid_q ? split_load_commit_id_q : curr_commit_id;
     wire [`REG_ADDR_WIDTH-1:0] wb_rd_addr =
-        lsu_hot_cache_hit ? effective_rd_addr_i : curr_rd_addr;
+        lsu_hot_cache_hit ? effective_rd_addr_i : pending_wb_rd_addr;
     wire [`COMMIT_ID_WIDTH-1:0] wb_commit_id =
-        lsu_hot_cache_hit ? effective_commit_id_i : curr_commit_id;
-
-    logic [`BUS_DATA_WIDTH-1:0] shifted_read_data;
-    generate
-        if ((ENABLE_RV64)) begin : gen_rv64_read_align
-            always_comb begin
-                unique case (wb_mem_addr_index)
-                    3'd0: shifted_read_data = axi_read_data;
-                    3'd1: shifted_read_data = axi_read_data >> 6'd8;
-                    3'd2: shifted_read_data = axi_read_data >> 6'd16;
-                    3'd3: shifted_read_data = axi_read_data >> 6'd24;
-                    3'd4: shifted_read_data = axi_read_data >> 6'd32;
-                    3'd5: shifted_read_data = axi_read_data >> 6'd40;
-                    3'd6: shifted_read_data = axi_read_data >> 6'd48;
-                    3'd7: shifted_read_data = axi_read_data >> 6'd56;
-                    default: shifted_read_data = {`BUS_DATA_WIDTH{1'b0}};
-                endcase
-            end
-        end else begin : gen_rv32_read_align
-            always_comb begin
-                unique case (wb_mem_addr_index)
-                    2'd0: shifted_read_data = axi_read_data;
-                    2'd1: shifted_read_data = axi_read_data >> 5'd8;
-                    2'd2: shifted_read_data = axi_read_data >> 5'd16;
-                    2'd3: shifted_read_data = axi_read_data >> 5'd24;
-                    default: shifted_read_data = {`BUS_DATA_WIDTH{1'b0}};
-                endcase
-            end
-        end
-    endgenerate
-
-    wire [`REG_DATA_WIDTH-1:0] lb_data  = {{(`REG_DATA_WIDTH-8){shifted_read_data[7]}}, shifted_read_data[7:0]};
-    wire [`REG_DATA_WIDTH-1:0] lbu_data = {{(`REG_DATA_WIDTH-8){1'b0}}, shifted_read_data[7:0]};
-    wire [`REG_DATA_WIDTH-1:0] lh_data  = {{(`REG_DATA_WIDTH-16){shifted_read_data[15]}}, shifted_read_data[15:0]};
-    wire [`REG_DATA_WIDTH-1:0] lhu_data = {{(`REG_DATA_WIDTH-16){1'b0}}, shifted_read_data[15:0]};
-    wire signed [31:0] lw_data32 = shifted_read_data[31:0];
-    wire [`REG_DATA_WIDTH-1:0] lw_data  = $signed(lw_data32);
-    wire [`REG_DATA_WIDTH-1:0] lwu_data = shifted_read_data[31:0];
-    wire [`REG_DATA_WIDTH-1:0] ld_data  = shifted_read_data[`REG_DATA_WIDTH-1:0];
-    generate
-        if (ENABLE_RV64) begin : gen_rv64_load_data
-            assign lwu_data_selected = lwu_data;
-            assign ld_data_selected = ld_data;
-        end else begin : gen_rv32_load_data
-            assign lwu_data_selected = `ZeroWord;
-            assign ld_data_selected = `ZeroWord;
-        end
-    endgenerate
+        lsu_hot_cache_hit ? effective_commit_id_i : pending_wb_commit_id;
 
     logic [`REG_DATA_WIDTH-1:0] current_reg_wdata;
-	    always_comb begin
-	        if (wb_split_second) begin
-	            current_reg_wdata = split_load_result;
+    always_comb begin
+        if (lsu_hot_cache_hit) begin
+            current_reg_wdata = hot_load_data;
+        end else if (split_load_valid_q) begin
+            current_reg_wdata = split_load_result;
         end else begin
-            unique case (wb_load_type)
-                LOAD_TYPE_LB:  current_reg_wdata = lb_data;
-                LOAD_TYPE_LH:  current_reg_wdata = lh_data;
-                LOAD_TYPE_LW:  current_reg_wdata = lw_data;
-                LOAD_TYPE_LBU: current_reg_wdata = lbu_data;
-                LOAD_TYPE_LHU: current_reg_wdata = lhu_data;
-                LOAD_TYPE_LWU: current_reg_wdata = lwu_data_selected;
-                LOAD_TYPE_LD:  current_reg_wdata = ld_data_selected;
-                default:       current_reg_wdata = `ZeroWord;
-            endcase
-	        end
-	    end
+            current_reg_wdata = normal_load_data;
+        end
+    end
 
 	    // 从FIFO获取或直接使用的写数据 - 使用effective信号
 	    wire [`REG_DATA_WIDTH-1:0] write_fifo_data_rd =
@@ -1539,7 +1627,8 @@ module exu_lsu #(
 
 	        wire normal_path_idle =
 	            input_fifo_empty && read_fifo_empty && write_fifo_empty &&
-	            !write_resp_pending && !split_pending_busy;
+	            !write_resp_pending && !split_pending_busy &&
+                !split_load_valid_q;
             wire amo_idle_accept =
                 atomic_req && !int_assert_i && normal_path_idle && (amo_state == AMO_IDLE);
             wire amo_sc_success =
@@ -1754,9 +1843,12 @@ module exu_lsu #(
 	                                  !write_fifo_empty) && !amo_bus_active);
 	        assign normal_arvalid = read_req_valid && !read_fifo_full &&
 	                                    read_after_write_clear && !lsu_hot_cache_hit &&
-	                                    !amo_bus_active;
+	                                    !amo_bus_active && !split_load_valid_q &&
+                                        (effective_from_split_second ||
+                                         !split_pending_busy);
             assign normal_bready = axi_bready && !amo_bus_active;
-            assign normal_rready = axi_rready && !amo_bus_active;
+            assign normal_rready = axi_rready && !amo_bus_active &&
+                                   !split_load_valid_q;
 
             wire amo_arvalid = (amo_state == AMO_AR);
             wire amo_awvalid = (amo_state == AMO_AW) && !amo_aw_done;
@@ -1788,9 +1880,9 @@ module exu_lsu #(
 	        assign reg_we_o      = (amo_state == AMO_DONE) ? amo_reg_we : reg_write_valid_nxt;
 	        assign reg_wdata_o   = (amo_state == AMO_DONE) ? amo_result_data : current_reg_wdata;
 		    assign reg_pending_waddr_o =
-		        (amo_state == AMO_DONE) ? amo_rd_addr : curr_rd_addr;
+		        (amo_state == AMO_DONE) ? amo_rd_addr : pending_wb_rd_addr;
 		    assign pending_commit_id_o =
-		        (amo_state == AMO_DONE) ? amo_commit_id : curr_commit_id;
+		        (amo_state == AMO_DONE) ? amo_commit_id : pending_wb_commit_id;
 		    assign reg_waddr_o   = (amo_state == AMO_DONE) ? amo_rd_addr : wb_rd_addr;
 		    assign commit_id_o   = (amo_state == AMO_DONE) ? amo_commit_id : wb_commit_id;
         end else begin : gen_no_atomic_path
@@ -1803,10 +1895,13 @@ module exu_lsu #(
 	        assign normal_wvalid  = (write_req_valid && write_addr_allow &&
 	                                 write_fifo_empty) ||
 	                                !write_fifo_empty;
-		        assign normal_arvalid = read_req_valid && !read_fifo_full &&
-		                                read_after_write_clear && !lsu_hot_cache_hit;
+	        assign normal_arvalid = read_req_valid && !read_fifo_full &&
+	                                read_after_write_clear && !lsu_hot_cache_hit &&
+                                    !split_load_valid_q &&
+                                    (effective_from_split_second ||
+                                     !split_pending_busy);
 	        assign normal_bready = axi_bready;
-	        assign normal_rready = axi_rready;
+	        assign normal_rready = axi_rready && !split_load_valid_q;
 
 	        assign M_AXI_AWADDR  = effective_mem_addr_i;
 	        assign M_AXI_AWPROT  = 3'h0;
@@ -1826,8 +1921,8 @@ module exu_lsu #(
 
 	        assign reg_we_o      = reg_write_valid_nxt;
 	        assign reg_wdata_o   = current_reg_wdata;
-		    assign reg_pending_waddr_o = curr_rd_addr;
-		    assign pending_commit_id_o = curr_commit_id;
+		    assign reg_pending_waddr_o = pending_wb_rd_addr;
+		    assign pending_commit_id_o = pending_wb_commit_id;
 		    assign reg_waddr_o   = wb_rd_addr;
 		    assign commit_id_o   = wb_commit_id;
         end
