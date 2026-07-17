@@ -96,11 +96,38 @@ module exu_mul (
     wire [`REG_DATA_WIDTH-1:0] current_reg2_rdata_mux =
         mul_pass_op2_i ? alu_result_bypass_op2_i : reg2_rdata_i;
     wire current_uses_bypass = is_mul_op && (mul_pass_op1_i || mul_pass_op2_i);
-    wire current_direct_send = is_mul_op && !current_uses_bypass;
+    wire [3:0] current_mul_op_data =
+        {mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i};
+    wire current_low_result_op =
+        ((`REG_DATA_WIDTH == 32) &&
+         ((current_mul_op_data == 4'b0001) || (current_mul_op_data == 4'b0011))) ||
+        ((`REG_DATA_WIDTH == 64) && (current_mul_op_data == 4'b0011));
+    wire current_multiplicand_sext16 =
+        (current_reg1_rdata_mux[`REG_DATA_WIDTH-1:16] ==
+         {(`REG_DATA_WIDTH-16){current_reg1_rdata_mux[15]}});
+    wire current_multiplier_sext16 =
+        (current_reg2_rdata_mux[`REG_DATA_WIDTH-1:16] ==
+         {(`REG_DATA_WIDTH-16){current_reg2_rdata_mux[15]}});
+    wire current_multiplicand_zext16 =
+        (current_reg1_rdata_mux[`REG_DATA_WIDTH-1:16] ==
+         {(`REG_DATA_WIDTH-16){1'b0}});
+    wire current_multiplier_zext16 =
+        (current_reg2_rdata_mux[`REG_DATA_WIDTH-1:16] ==
+         {(`REG_DATA_WIDTH-16){1'b0}});
+    wire current_fast_low_op =
+        current_low_result_op &&
+        (current_multiplicand_sext16 || current_multiplicand_zext16) &&
+        (current_multiplier_sext16 || current_multiplier_zext16);
+    // A bypass-fed fast17 request now terminates at the multiplier's local
+    // operand registers, so it no longer needs the extra EXU buffer cycle.
+    // Keep buffering wide/high-half bypass requests to avoid recreating a
+    // bypass -> segmented partial-product timing path.
+    wire current_requires_buffer = current_uses_bypass && !current_fast_low_op;
+    wire current_direct_send = is_mul_op && !current_requires_buffer;
     wire [`REG_DATA_WIDTH-1:0] reg1_rdata_mux =
-        buffer_sel_op1 ? multiplicand_buffer : reg1_rdata_i;
+        buffer_sel_op1 ? multiplicand_buffer : current_reg1_rdata_mux;
     wire [`REG_DATA_WIDTH-1:0] reg2_rdata_mux =
-        buffer_sel_op2 ? multiplier_buffer : reg2_rdata_i;
+        buffer_sel_op2 ? multiplier_buffer : current_reg2_rdata_mux;
     wire [`REG_ADDR_WIDTH-1:0] reg_waddr_mux =
         buffer_sel_meta ? waddr_buffer : reg_waddr_i;
     wire [`COMMIT_ID_WIDTH-1:0] commit_id_mux =
@@ -123,7 +150,7 @@ module exu_mul (
     wire buffer_write_en =
         is_mul_op &&
         ((!buffer_req_valid && !mul_input_ready) ||
-         (!buffer_req_valid && current_uses_bypass) ||
+         (!buffer_req_valid && current_requires_buffer) ||
          (buffer_req_valid && buffer_send));
 
     always @(posedge clk or negedge rst_n) begin
