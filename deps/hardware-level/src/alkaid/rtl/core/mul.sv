@@ -29,7 +29,12 @@
  RV32 使用 4 个 partial product 并在 s2 后寄存归约输出；RV64 使用 16 个 partial
  product，并增加一级 row-sum 寄存器，避免单个 64x64 乘法器和过长累加链。
 */
-module mul (
+module mul #(
+    // The default area profile reuses one DSP across the four RV32 16x16
+    // partial products.  Throughput-oriented configurations retain the
+    // existing parallel/fast-low implementation below.
+    parameter bit AREA_OPT = 1'b0
+) (
     input wire clk,
     input wire rst_n,
 
@@ -276,6 +281,130 @@ module mul (
                     end
                 endcase
             end
+        end else if (AREA_OPT) begin : gen_rv32_area_iter
+            localparam [2:0] ST_IDLE = 3'd0;
+            localparam [2:0] ST_P00  = 3'd1;
+            localparam [2:0] ST_P01  = 3'd2;
+            localparam [2:0] ST_P10  = 3'd3;
+            localparam [2:0] ST_P11  = 3'd4;
+            localparam [2:0] ST_HOLD = 3'd5;
+
+            reg [2:0] state_q;
+            reg high_result_q;
+            reg [31:0] multiplicand_q;
+            reg [31:0] multiplier_q;
+            reg mcand_signed_q;
+            reg mplier_signed_q;
+            reg signed [33:0] carry_q;
+
+            wire op_mulh = (op_i == 4'b0010);
+            wire op_mulhsu = (op_i == 4'b0100);
+            wire input_fire = valid_in && ready_o;
+            wire iter_high_multiplicand =
+                (state_q == ST_P10) || (state_q == ST_P11);
+            wire iter_high_multiplier =
+                (state_q == ST_P01) || (state_q == ST_P11);
+            wire [15:0] iter_multiplicand_chunk =
+                iter_high_multiplicand ? multiplicand_q[31:16] :
+                                             multiplicand_q[15:0];
+            wire [15:0] iter_multiplier_chunk =
+                iter_high_multiplier ? multiplier_q[31:16] :
+                                           multiplier_q[15:0];
+            wire signed [16:0] iter_multiplicand = $signed({
+                iter_high_multiplicand && mcand_signed_q &&
+                    iter_multiplicand_chunk[15],
+                iter_multiplicand_chunk
+            });
+            wire signed [16:0] iter_multiplier = $signed({
+                iter_high_multiplier && mplier_signed_q &&
+                    iter_multiplier_chunk[15],
+                iter_multiplier_chunk
+            });
+            wire signed [33:0] iter_part_product =
+                iter_multiplicand * iter_multiplier;
+            // Keep carry_q normalized to the current radix-2^16 column.  The
+            // DSP C input is therefore the same register in every phase:
+            // P00 starts from the zero captured with the request, P01 keeps
+            // the full cross-column sum, and P00/P10 retain only the signed
+            // carry for the following column.  Besides needing only 34 bits,
+            // this removes the wide 0/full/shifted C-input mux.
+            wire signed [33:0] column_sum_next =
+                iter_part_product + carry_q;
+
+            assign ready_o = (state_q == ST_IDLE);
+            assign fast_ready_o = ready_o;
+            assign slow_ready_o = ready_o;
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    state_q <= ST_IDLE;
+                    valid_o <= 1'b0;
+                end else begin
+                    case (state_q)
+                        ST_IDLE: begin
+                            valid_o <= 1'b0;
+                            if (input_fire) begin
+                                high_result_q <=
+                                    (op_i == 4'b0010) ||
+                                    (op_i == 4'b0100) ||
+                                    (op_i == 4'b1000);
+                                // Output metadata is architecturally visible
+                                // only with valid_o.  Capture it directly here
+                                // and hold it through the four DSP phases.
+                                reg_waddr_o <= reg_waddr_i;
+                                commit_id_o <= commit_id_i;
+                                multiplicand_q <= multiplicand_i;
+                                multiplier_q <= multiplier_i;
+                                mcand_signed_q <= op_mulh || op_mulhsu;
+                                mplier_signed_q <= op_mulh;
+                                carry_q <= 34'sd0;
+                                state_q <= ST_P00;
+                            end
+                        end
+
+                        ST_P00: begin
+                            carry_q <= column_sum_next >>> 16;
+                            result_o[15:0] <= column_sum_next[15:0];
+                            state_q <= ST_P01;
+                        end
+
+                        ST_P01: begin
+                            carry_q <= column_sum_next;
+                            state_q <= ST_P10;
+                        end
+
+                        ST_P10: begin
+                            carry_q <= column_sum_next >>> 16;
+                            result_o[31:16] <= column_sum_next[15:0];
+                            state_q <= ST_P11;
+                        end
+
+                        ST_P11: begin
+                            if (high_result_q) begin
+                                result_o <= column_sum_next[31:0];
+                            end
+                            valid_o <= 1'b1;
+                            state_q <= ST_HOLD;
+                        end
+
+                        ST_HOLD: begin
+                            if (ctrl_ready_i) begin
+                                valid_o <= 1'b0;
+                                state_q <= ST_IDLE;
+                            end
+                        end
+
+                        default: begin
+                            state_q <= ST_IDLE;
+                            valid_o <= 1'b0;
+                        end
+                    endcase
+                end
+            end
+
+            // Kept in the interface for the throughput-oriented fast lane.
+            // The iterative area engine captures operands only on input_fire.
+            wire unused_operand_capture = operand_capture_i;
         end else begin : gen_segmented
             localparam int CHUNK_WIDTH = 16;
             localparam int CHUNK_COUNT = `REG_DATA_WIDTH / CHUNK_WIDTH;

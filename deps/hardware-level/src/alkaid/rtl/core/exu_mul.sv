@@ -25,7 +25,9 @@
 `include "defines.svh"
 
 // 乘法控制单元 - 管理流水线乘法器
-module exu_mul (
+module exu_mul #(
+    parameter bit AREA_OPT = 1'b0
+) (
     input wire clk,
     input wire rst_n,
     input wire wb_ready,
@@ -117,7 +119,7 @@ module exu_mul (
     wire current_multiplier_zext16 =
         (current_reg2_rdata_mux[`REG_DATA_WIDTH-1:16] ==
          {(`REG_DATA_WIDTH-16){1'b0}});
-    wire current_fast_low_op =
+    wire current_fast_low_op = !AREA_OPT &&
         current_low_result_op &&
         (current_multiplicand_sext16 || current_multiplicand_zext16) &&
         (current_multiplier_sext16 || current_multiplier_zext16);
@@ -125,19 +127,28 @@ module exu_mul (
     // operand registers, so it no longer needs the extra EXU buffer cycle.
     // Keep buffering wide/high-half bypass requests to avoid recreating a
     // bypass -> segmented partial-product timing path.
-    wire current_requires_buffer = current_uses_bypass && !current_fast_low_op;
+    // The iterative area engine exposes state-only readiness and captures all
+    // operands at its input boundary.  Its caller can therefore hold a busy
+    // request in the dispatch register instead of duplicating the complete
+    // request in this local throughput buffer.
+    wire current_requires_buffer = !AREA_OPT &&
+        current_uses_bypass && !current_fast_low_op;
     wire current_direct_send = is_mul_op && !current_requires_buffer;
     wire [`REG_DATA_WIDTH-1:0] reg1_rdata_mux =
-        buffer_sel_op1 ? multiplicand_buffer : current_reg1_rdata_mux;
+        AREA_OPT ? current_reg1_rdata_mux :
+        (buffer_sel_op1 ? multiplicand_buffer : current_reg1_rdata_mux);
     wire [`REG_DATA_WIDTH-1:0] reg2_rdata_mux =
-        buffer_sel_op2 ? multiplier_buffer : current_reg2_rdata_mux;
+        AREA_OPT ? current_reg2_rdata_mux :
+        (buffer_sel_op2 ? multiplier_buffer : current_reg2_rdata_mux);
     wire [`REG_ADDR_WIDTH-1:0] reg_waddr_mux =
-        buffer_sel_meta ? waddr_buffer : reg_waddr_i;
+        AREA_OPT ? reg_waddr_i :
+        (buffer_sel_meta ? waddr_buffer : reg_waddr_i);
     wire [`COMMIT_ID_WIDTH-1:0] commit_id_mux =
-        buffer_sel_meta ? commit_id_buffer : commit_id_i;
+        AREA_OPT ? commit_id_i :
+        (buffer_sel_meta ? commit_id_buffer : commit_id_i);
     wire [3:0] mul_op_mux_data =
-        buffer_sel_meta ? mul_op_buffer :
-        {mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i};
+        AREA_OPT ? current_mul_op_data :
+        (buffer_sel_meta ? mul_op_buffer : current_mul_op_data);
 
     // 乘法器输入
     assign mul_op_mux       = mul_op_mux_data;
@@ -155,8 +166,9 @@ module exu_mul (
     wire buffer_input_ready = buffer_fast_low ?
         mul_fast_input_ready : mul_slow_input_ready;
     wire buffer_send = buffer_req_valid && buffer_input_ready;
-    assign mul_valid_in = buffer_req_valid ? buffer_send :
-                          (current_direct_send && mul_input_ready);
+    assign mul_valid_in = AREA_OPT ? (is_mul_op && mul_input_ready) :
+        (buffer_req_valid ? buffer_send :
+         (current_direct_send && mul_input_ready));
 
     // This broad token clocks only the multiplier's local DSP operands. A
     // real fast request is always either the current MUL request or the
@@ -164,9 +176,10 @@ module exu_mul (
     // architectural effect. Keeping operand-dependent fast/slow
     // classification out of this token removes wide bypass data from the DSP
     // clock-enable cone.
-    wire mul_operand_capture = req_mul_i || buffer_req_valid;
+    wire mul_operand_capture = AREA_OPT ? is_mul_op :
+        (req_mul_i || buffer_req_valid);
     wire buffer_write_en =
-        is_mul_op &&
+        !AREA_OPT && is_mul_op &&
         ((!buffer_req_valid && !mul_input_ready) ||
          (!buffer_req_valid && current_requires_buffer) ||
          (buffer_req_valid && buffer_send));
@@ -201,8 +214,11 @@ module exu_mul (
         end
     end
 
-    // Buffer满且乘法器还不能接收时，暂停当前MUL请求。
-    assign mul_stall_flag_o = is_mul_op && buffer_req_valid && !buffer_send;
+    // The area profile holds the current dispatch payload until the iterative
+    // engine is ready.  The throughput profile retains its one-entry queue.
+    assign mul_stall_flag_o = AREA_OPT ?
+        (is_mul_op && !mul_input_ready) :
+        (is_mul_op && buffer_req_valid && !buffer_send);
 
     // 结果写回
     assign reg_wdata_o = mul_result;
@@ -210,7 +226,9 @@ module exu_mul (
     assign commit_id_o = mul_commit_id;
     assign reg_we_o = mul_valid;
 
-    mul u_mul (
+    mul #(
+        .AREA_OPT(AREA_OPT)
+    ) u_mul (
         .clk           (clk),
         .rst_n         (rst_n),
         .multiplicand_i(mul_multiplicand),

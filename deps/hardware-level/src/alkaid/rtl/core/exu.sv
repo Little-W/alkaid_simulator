@@ -712,7 +712,12 @@ module exu #(
     );
 
     // 乘法单元
-    exu_mul u_mul (
+    exu_mul #(
+        // The hot-cache profile is the repository's throughput build used by
+        // CoreMark.  Keep its parallel fast-low multiplier unchanged while
+        // allowing the default area profile to reuse one DSP.
+        .AREA_OPT(!ENABLE_LSU_HOT_CACHE)
+    ) u_mul (
         .clk                    (clk),
         .rst_n                  (rst_n),
         .wb_ready               (mul_wb_ready_i),
