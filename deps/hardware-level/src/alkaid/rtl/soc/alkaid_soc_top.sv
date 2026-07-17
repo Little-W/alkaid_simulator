@@ -799,7 +799,8 @@ module alkaid_soc_top #(
         .INIT_MEM          (INIT_ITCM),
         .INIT_FILE         (ITCM_INIT_FILE),
         .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
-        .C_S_AXI_ADDR_WIDTH(`ITCM_ADDR_WIDTH)
+        .C_S_AXI_ADDR_WIDTH(`ITCM_ADDR_WIDTH),
+        .REGISTER_RDATA    (!ENABLE_LSU_HOT_CACHE)
     ) u_imem (
         .S_AXI_ACLK   (clk),
         .S_AXI_ARESETN(rst_n),

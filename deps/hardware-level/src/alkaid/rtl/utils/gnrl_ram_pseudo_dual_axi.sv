@@ -33,7 +33,8 @@ module gnrl_ram_pseudo_dual_axi #(
 
     // AXI-Lite接口参数
     parameter integer C_S_AXI_DATA_WIDTH = 32,  // AXI数据宽度
-    parameter integer C_S_AXI_ADDR_WIDTH = 16   // AXI地址宽度
+    parameter integer C_S_AXI_ADDR_WIDTH = 16,  // AXI地址宽度
+    parameter bit REGISTER_RDATA = 1'b0
 ) (
     // 全局时钟和复位信号
     input wire S_AXI_ACLK,
@@ -82,7 +83,8 @@ module gnrl_ram_pseudo_dual_axi #(
         .ADDR_WIDTH        (ADDR_WIDTH),
         .DATA_WIDTH        (DATA_WIDTH),
         .C_S_AXI_DATA_WIDTH(C_S_AXI_DATA_WIDTH),
-        .C_S_AXI_ADDR_WIDTH(C_S_AXI_ADDR_WIDTH)
+        .C_S_AXI_ADDR_WIDTH(C_S_AXI_ADDR_WIDTH),
+        .REGISTER_RDATA    (REGISTER_RDATA)
     ) axi_controller_inst (
         .S_AXI_ACLK   (S_AXI_ACLK),
         .S_AXI_ARESETN(S_AXI_ARESETN),

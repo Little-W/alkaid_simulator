@@ -27,6 +27,7 @@
 
 module exu_bru #(
     parameter bit ENABLE_C = 1'b0,
+    parameter bit ENABLE_BPU_LEGACY = 1'b1,
     parameter bit ENABLE_BPU_ENHANCED = 1'b0,
     parameter int BPU_GHR_BITS = 2
 ) (
@@ -225,7 +226,7 @@ module exu_bru #(
             assign bp_enh_update_kind_o = bpu_update_kind;
             assign bp_enh_update_taken_o = update_actual_taken;
             assign bp_enh_update_ghr_o = pred_ghr_i;
-        end else begin : gen_legacy_bpu_controls
+        end else if (ENABLE_BPU_LEGACY) begin : gen_legacy_bpu_controls
             assign jump_flag =
                 (branch_cond & ~is_pred_branch_i & ~is_pred_jalr_i) |
                 pred_branch_target_miss | pred_jalr_miss |
@@ -240,6 +241,29 @@ module exu_bru #(
 
             assign bpu_alt_recovery_valid_o = 1'b0;
 
+            assign bp_enh_update_valid_o = 1'b0;
+            assign bp_enh_update_pc_o = {`INST_ADDR_WIDTH{1'b0}};
+            assign bp_enh_update_target_o = {`INST_ADDR_WIDTH{1'b0}};
+            assign bp_enh_update_next_o = {`INST_ADDR_WIDTH{1'b0}};
+            assign bp_enh_update_kind_o = `BPKIND_INVALID;
+            assign bp_enh_update_taken_o = 1'b0;
+            assign bp_enh_update_ghr_o = {BPU_GHR_BITS{1'b0}};
+        end else begin : gen_no_bpu_controls
+            // With no predictor, every architecturally taken control transfer
+            // redirects fetch here.  In particular JAL must be included: the
+            // legacy mode normally consumes it speculatively in IFU.
+            wire actual_taken =
+                req_bjp_i &&
+                (bjp_op_jal_i || bjp_op_jalr_i || cond_branch_taken);
+
+            assign jump_flag = actual_taken || sys_op_fence_i;
+            assign jump_addr_o =
+                sys_op_fence_i ? bjp_next_pc :
+                bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i;
+            assign jump_sequential_addr_o =
+                jump_addr_o + `INST_ADDR_WIDTH'd4;
+
+            assign bpu_alt_recovery_valid_o = 1'b0;
             assign bp_enh_update_valid_o = 1'b0;
             assign bp_enh_update_pc_o = {`INST_ADDR_WIDTH{1'b0}};
             assign bp_enh_update_target_o = {`INST_ADDR_WIDTH{1'b0}};

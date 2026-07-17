@@ -483,8 +483,10 @@ module dispatch #(
                                     exu_alu_bypass_valid_i &&
                                     (wait_rs2_dep_id == exu_alu_bypass_commit_id_i);
     wire wait_rs1_alu_issue_bypass_now =
+        ENABLE_LSU_HOT_CACHE &&
         wait_rs1_alu_bypass_allowed && wait_rs1_alu_bypass_now;
     wire wait_rs2_alu_issue_bypass_now =
+        ENABLE_LSU_HOT_CACHE &&
         wait_rs2_alu_bypass_allowed && wait_rs2_alu_bypass_now;
     wire wait_rs1_lsu_bypass_now = wait_valid_live && !wait_rs1_ready &&
                                     exu_lsu_bypass_valid_timing &&
@@ -493,8 +495,10 @@ module dispatch #(
                                     exu_lsu_bypass_valid_timing &&
                                     (wait_rs2_dep_id == exu_lsu_bypass_commit_id_timing);
     wire wait_rs1_lsu_issue_bypass_now =
+        ENABLE_LSU_HOT_CACHE &&
         wait_rs1_lsu_bypass_allowed && wait_rs1_lsu_bypass_now;
     wire wait_rs2_lsu_issue_bypass_now =
+        ENABLE_LSU_HOT_CACHE &&
         wait_rs2_lsu_bypass_allowed && wait_rs2_lsu_bypass_now;
     wire wait_rs1_mul_bypass_now = wait_valid_live && !wait_rs1_ready &&
                                     exu_mul_bypass_valid_timing &&
@@ -503,8 +507,10 @@ module dispatch #(
                                     exu_mul_bypass_valid_timing &&
                                     (wait_rs2_dep_id == exu_mul_bypass_commit_id_i);
     wire wait_rs1_mul_issue_bypass_now =
+        ENABLE_LSU_HOT_CACHE &&
         wait_rs1_mul_bypass_allowed && wait_rs1_mul_bypass_now;
     wire wait_rs2_mul_issue_bypass_now =
+        ENABLE_LSU_HOT_CACHE &&
         wait_rs2_mul_bypass_allowed && wait_rs2_mul_bypass_now;
     wire [`BYPASS_SRC_WIDTH-1:0] wait_bypass_src_op1 = {
         wait_rs1_lsu_issue_bypass_now || wait_rs1_mul_issue_bypass_now,
@@ -569,6 +575,7 @@ module dispatch #(
             current_fwd_mem_addr_sum[hdu_rs1_dep_id] :
             current_gpr_mem_addr_sum;
     wire wait_rs1_agu_bypass_hold_now =
+        ENABLE_LSU_HOT_CACHE &&
         wait_valid_live && wait_is_mem_inst && wait_rs1_re && !wait_rs1_ready &&
         agu_forward_valid[wait_rs1_dep_id];
     wire wait_rs1_ready_fast = wait_rs1_ready ||
@@ -615,8 +622,13 @@ module dispatch #(
     wire current_nonraw_blocked = current_waw_blocked ||
                                   current_struct_blocked ||
                                   hdu_barrier_hazard;
-    wire wait_blocks_current_order = 1'b0;
+    // The compact/default profile is strictly ordered around its single wait
+    // slot.  Besides reducing area, this keeps the wait payload and branch
+    // recovery cones local.  The performance profile retains the original
+    // out-of-order-around-wait behavior and same-cycle producer bypasses.
+    wire wait_blocks_current_order = !ENABLE_LSU_HOT_CACHE;
     wire current_bjp_can_pass_wait =
+        ENABLE_LSU_HOT_CACHE &&
         wait_valid_live && !wait_ready && current_bjp_cond_compare &&
         !current_bjp_backward &&
         !current_dep_wait_queue && !current_waw_wait_queue;

@@ -31,7 +31,8 @@ module pdram_axi_controller #(
 
     // AXI-Lite接口参数
     parameter integer C_S_AXI_DATA_WIDTH = 32,  // AXI数据宽度
-    parameter integer C_S_AXI_ADDR_WIDTH = 16   // AXI地址宽度
+    parameter integer C_S_AXI_ADDR_WIDTH = 16,  // AXI地址宽度
+    parameter bit REGISTER_RDATA = 1'b0
 ) (
     // 全局时钟和复位信号
     input wire S_AXI_ACLK,
@@ -82,6 +83,8 @@ module pdram_axi_controller #(
     wire ar_fire;
 
     reg read_pipe_valid_q;
+    wire response_pipe_valid;
+    wire [C_S_AXI_DATA_WIDTH-1:0] response_pipe_data;
     reg [PTR_WIDTH:0] read_outstanding_count;
     reg [PTR_WIDTH-1:0] rdata_fifo_rd_ptr;
     reg [PTR_WIDTH-1:0] rdata_fifo_wr_ptr;
@@ -94,6 +97,34 @@ module pdram_axi_controller #(
     wire read_response_fire;
     wire rdata_fifo_pop;
     wire pipe_response_push;
+
+    generate
+        if (REGISTER_RDATA) begin : gen_registered_read_response
+            reg response_valid_q;
+            reg [C_S_AXI_DATA_WIDTH-1:0] response_data_q;
+
+            always @(posedge S_AXI_ACLK) begin
+                if (!S_AXI_ARESETN) begin
+                    response_valid_q <= 1'b0;
+                end else begin
+                    response_valid_q <= read_pipe_valid_q;
+                end
+            end
+
+            // Data is meaningful only when response_valid_q is asserted.  A
+            // free-running data register avoids placing reset/enable control
+            // on the BRAM-to-response timing cut.
+            always @(posedge S_AXI_ACLK) begin
+                response_data_q <= ram_rdata;
+            end
+
+            assign response_pipe_valid = response_valid_q;
+            assign response_pipe_data = response_data_q;
+        end else begin : gen_direct_read_response
+            assign response_pipe_valid = read_pipe_valid_q;
+            assign response_pipe_data = ram_rdata;
+        end
+    endgenerate
 
     // 写FIFO相关信号定义
     reg [PTR_WIDTH-1:0] wfifo_rd_ptr;
@@ -132,10 +163,10 @@ module pdram_axi_controller #(
 
     assign rdata_fifo_empty = (rdata_fifo_count == {PTR_WIDTH+1{1'b0}});
     assign read_outstanding_full = (read_outstanding_count == FIFO_DEPTH[PTR_WIDTH:0]);
-    assign read_response_valid = !rdata_fifo_empty || read_pipe_valid_q;
+    assign read_response_valid = !rdata_fifo_empty || response_pipe_valid;
     assign read_response_fire = read_response_valid && S_AXI_RREADY;
     assign rdata_fifo_pop = !rdata_fifo_empty && S_AXI_RREADY;
-    assign pipe_response_push = read_pipe_valid_q && (!rdata_fifo_empty || !S_AXI_RREADY);
+    assign pipe_response_push = response_pipe_valid && (!rdata_fifo_empty || !S_AXI_RREADY);
     assign rdata_fifo_op = {pipe_response_push, rdata_fifo_pop};
 
     always @(posedge S_AXI_ACLK) begin
@@ -156,7 +187,7 @@ module pdram_axi_controller #(
 
             case (rdata_fifo_op)
                 2'b10: begin
-                    rdata_fifo[rdata_fifo_wr_ptr] <= ram_rdata;
+                    rdata_fifo[rdata_fifo_wr_ptr] <= response_pipe_data;
                     rdata_fifo_wr_ptr <= rdata_fifo_wr_ptr + 1'b1;
                     rdata_fifo_count <= rdata_fifo_count + {{PTR_WIDTH{1'b0}}, 1'b1};
                 end
@@ -165,7 +196,7 @@ module pdram_axi_controller #(
                     rdata_fifo_count <= rdata_fifo_count - {{PTR_WIDTH{1'b0}}, 1'b1};
                 end
                 2'b11: begin
-                    rdata_fifo[rdata_fifo_wr_ptr] <= ram_rdata;
+                    rdata_fifo[rdata_fifo_wr_ptr] <= response_pipe_data;
                     rdata_fifo_wr_ptr <= rdata_fifo_wr_ptr + 1'b1;
                     rdata_fifo_rd_ptr <= rdata_fifo_rd_ptr + 1'b1;
                 end
@@ -177,7 +208,7 @@ module pdram_axi_controller #(
 
     assign S_AXI_RVALID = read_response_valid;
     assign S_AXI_RRESP = 2'b00;
-    assign S_AXI_RDATA = !rdata_fifo_empty ? rdata_fifo[rdata_fifo_rd_ptr] : ram_rdata;
+    assign S_AXI_RDATA = !rdata_fifo_empty ? rdata_fifo[rdata_fifo_rd_ptr] : response_pipe_data;
     assign S_AXI_ARREADY = !read_outstanding_full || read_response_fire;
 
     // 修改S_AXI_AWREADY的赋值逻辑，支持outstanding写入

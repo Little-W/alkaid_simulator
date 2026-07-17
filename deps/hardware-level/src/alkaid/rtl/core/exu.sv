@@ -36,6 +36,7 @@ module exu #(
     parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
     parameter int LSU_HOT_CACHE_DEPTH    = 2,
     parameter int LSU_HOT_CACHE_WAYS     = 1,
+    parameter bit ENABLE_BPU_LEGACY      = 1'b1,
     parameter bit ENABLE_BPU_ENHANCED    = 1'b0,
     parameter int BPU_GHR_BITS           = 2
 ) (
@@ -624,6 +625,7 @@ module exu #(
     // 分支单元模块例化 - 使用从顶层接收的dispatch信号
     exu_bru #(
         .ENABLE_C           (ENABLE_C),
+        .ENABLE_BPU_LEGACY  (ENABLE_BPU_LEGACY),
         .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
         .BPU_GHR_BITS       (BPU_GHR_BITS)
     ) u_bru (

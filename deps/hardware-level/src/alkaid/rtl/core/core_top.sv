@@ -34,6 +34,10 @@ module core_top #(
     parameter bit ENABLE_A               = 1'b0,
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
     parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
+    // The compact/default profile resolves branches in EXU and omits the
+    // legacy speculative predictor.  Configurations that need the legacy BPU
+    // can still override this parameter explicitly.
+    parameter bit ENABLE_BPU_LEGACY      = ENABLE_LSU_HOT_CACHE,
     parameter int LSU_HOT_CACHE_DEPTH    = 2,
     parameter int LSU_HOT_CACHE_WAYS     = 1,
     parameter int BPU_BHT_ENTRIES        = 32,
@@ -457,6 +461,7 @@ module core_top #(
         .BPU_CORR_PHT_ENTRIES     (BPU_CORR_PHT_ENTRIES),
         .BPU_JALR_ENTRIES         (BPU_JALR_ENTRIES),
         .BPU_RAS_DEPTH            (BPU_RAS_DEPTH),
+        .ENABLE_BPU_LEGACY        (ENABLE_BPU_LEGACY),
         .ENABLE_BPU_ENHANCED      (ENABLE_BPU_ENHANCED),
         .ENABLE_BPU_TAGE          (ENABLE_BPU_TAGE),
         .BPU_BTB_SETS             (BPU_BTB_SETS),
@@ -842,6 +847,7 @@ module core_top #(
         .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
         .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH),
         .LSU_HOT_CACHE_WAYS    (LSU_HOT_CACHE_WAYS),
+        .ENABLE_BPU_LEGACY     (ENABLE_BPU_LEGACY),
         .ENABLE_BPU_ENHANCED   (ENABLE_BPU_ENHANCED),
         .BPU_GHR_BITS          (BPU_GHR_BITS)
     ) u_exu (

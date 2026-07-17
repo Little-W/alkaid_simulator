@@ -39,6 +39,7 @@ module ifu #(
     parameter int BPU_CORR_PHT_ENTRIES  = 128,
     parameter int BPU_JALR_ENTRIES      = 8,
     parameter int BPU_RAS_DEPTH         = 2,
+    parameter bit ENABLE_BPU_LEGACY     = 1'b1,
     parameter bit ENABLE_BPU_ENHANCED   = 1'b0,
     parameter bit ENABLE_BPU_TAGE       = 1'b0,
     parameter int BPU_BTB_SETS          = 128,
@@ -273,7 +274,7 @@ module ifu #(
                 .update_backward_i(bp_update_backward_i),
                 .update_ghr_i     (bp_enh_update_ghr_i)
             );
-        end else begin : gen_legacy_bpu
+        end else if (ENABLE_BPU_LEGACY) begin : gen_legacy_bpu
             sbpu #(
                 .ENABLE_RV64              (ENABLE_RV64),
                 .ENABLE_C                 (ENABLE_C),
@@ -316,6 +317,25 @@ module ifu #(
             assign lookahead_branch_target = branch_addr;
             assign lookahead_branch_sequential =
                 pc + `INST_ADDR_WIDTH'd4;
+            assign fetch_pred_taken = 1'b0;
+            assign fetch_is_pred_branch = 1'b0;
+            assign fetch_is_pred_jalr = 1'b0;
+            assign fetch_pred_target = {`INST_ADDR_WIDTH{1'b0}};
+            assign fetch_pred_ghr = {BPU_GHR_BITS{1'b0}};
+        end else begin : gen_no_bpu
+            // AREA/default mode is fully architectural: every branch and jump
+            // is resolved by EXU.  Keep all prediction metadata constant so
+            // the predictor RAMs and their cross-core recovery cones disappear.
+            assign branch_taken = 1'b0;
+            assign branch_addr = {`INST_ADDR_WIDTH{1'b0}};
+            assign is_pred_branch = 1'b0;
+            assign is_pred_jalr = 1'b0;
+            assign pred_taken = 1'b0;
+            assign pred_ghr = {BPU_GHR_BITS{1'b0}};
+            assign pred_target = {`INST_ADDR_WIDTH{1'b0}};
+            assign lookahead_branch_taken = 1'b0;
+            assign lookahead_branch_target = {`INST_ADDR_WIDTH{1'b0}};
+            assign lookahead_branch_sequential = {`INST_ADDR_WIDTH{1'b0}};
             assign fetch_pred_taken = 1'b0;
             assign fetch_is_pred_branch = 1'b0;
             assign fetch_is_pred_jalr = 1'b0;
