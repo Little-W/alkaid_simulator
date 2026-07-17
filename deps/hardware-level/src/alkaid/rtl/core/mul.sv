@@ -280,6 +280,14 @@ module mul (
             reg result_sign_q;
             reg [`REG_ADDR_WIDTH-1:0] reg_waddr_q;
             reg [`COMMIT_ID_WIDTH-1:0] commit_id_q;
+            // Fast low multiplies use a one-entry elastic input stage.  Keeping
+            // the 17-bit operands here breaks the dispatch payload -> DSP ->
+            // result register path while still allowing one request per cycle.
+            reg fast_valid_q;
+            reg signed [16:0] fast_multiplicand_q;
+            reg signed [16:0] fast_multiplier_q;
+            reg [`REG_ADDR_WIDTH-1:0] fast_reg_waddr_q;
+            reg [`COMMIT_ID_WIDTH-1:0] fast_commit_id_q;
             reg [PART_WIDTH-1:0] part_product_q[0:PART_COUNT-1];
             reg [PRODUCT_WIDTH-1:0] row_sum_q[0:CHUNK_COUNT-1];
 
@@ -332,47 +340,71 @@ module mul (
                 end
             endfunction
 
-            wire fast_low_op =
+            wire low_result_op =
                 ((`REG_DATA_WIDTH == 32) && ((op_i == 4'b0001) || (op_i == 4'b0011))) ||
                 ((`REG_DATA_WIDTH == 64) && (op_i == 4'b0011));
+            wire multiplicand_sext16 =
+                (multiplicand_i[`REG_DATA_WIDTH-1:16] ==
+                 {(`REG_DATA_WIDTH-16){multiplicand_i[15]}});
+            wire multiplier_sext16 =
+                (multiplier_i[`REG_DATA_WIDTH-1:16] ==
+                 {(`REG_DATA_WIDTH-16){multiplier_i[15]}});
+            wire multiplicand_zext16 =
+                (multiplicand_i[`REG_DATA_WIDTH-1:16] ==
+                 {(`REG_DATA_WIDTH-16){1'b0}});
+            wire multiplier_zext16 =
+                (multiplier_i[`REG_DATA_WIDTH-1:16] ==
+                 {(`REG_DATA_WIDTH-16){1'b0}});
+            wire fast_low_op =
+                low_result_op &&
+                (multiplicand_sext16 || multiplicand_zext16) &&
+                (multiplier_sext16 || multiplier_zext16);
             wire input_fire = valid_in && ready_o;
-            wire [PART_WIDTH-1:0] fast_low_p00 =
-                multiplicand_i[15:0] * multiplier_i[15:0];
-            wire [PART_WIDTH-1:0] fast_low_p01 =
-                multiplicand_i[15:0] * multiplier_i[31:16];
-            wire [PART_WIDTH-1:0] fast_low_p10 =
-                multiplicand_i[31:16] * multiplier_i[15:0];
-            wire [15:0] fast_low_mid_bits =
-                fast_low_p00[31:16] ^ fast_low_p01[15:0] ^ fast_low_p10[15:0];
-            wire [16:0] fast_low_mid_carry =
-                {((fast_low_p00[31:16] & fast_low_p01[15:0]) |
-                  (fast_low_p00[31:16] & fast_low_p10[15:0]) |
-                  (fast_low_p01[15:0] & fast_low_p10[15:0])), 1'b0};
-            wire [17:0] fast_low_mid_sum =
-                {2'b0, fast_low_mid_bits} + {1'b0, fast_low_mid_carry};
-            wire [`REG_DATA_WIDTH-1:0] fast_low_result =
-                {fast_low_mid_sum[15:0], fast_low_p00[15:0]};
+            wire signed [16:0] fast_low_multiplicand =
+                multiplicand_sext16 ?
+                    {multiplicand_i[15], multiplicand_i[15:0]} :
+                    {1'b0, multiplicand_i[15:0]};
+            wire signed [16:0] fast_low_multiplier =
+                multiplier_sext16 ?
+                    {multiplier_i[15], multiplier_i[15:0]} :
+                    {1'b0, multiplier_i[15:0]};
+            wire signed [33:0] fast_product =
+                fast_multiplicand_q * fast_multiplier_q;
 
-            assign ready_o = (state_q == ST_IDLE) && ctrl_ready_i;
+            // ctrl_ready_i means that the output register is empty or is being
+            // consumed this cycle.  The input stage can be refilled on the same
+            // edge on which its previous request advances to the output.
+            wire fast_stage_ready = !fast_valid_q || ctrl_ready_i;
+            assign ready_o =
+                (state_q == ST_IDLE) &&
+                (fast_low_op ? fast_stage_ready :
+                               (!fast_valid_q && ctrl_ready_i));
+            wire fast_input_fire = input_fire && fast_low_op;
+            wire slow_input_fire = input_fire && !fast_low_op;
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     state_q <= ST_IDLE;
                     valid_o <= 1'b0;
+                    fast_valid_q <= 1'b0;
                 end else begin
-                    if (valid_o && ctrl_ready_i) begin
+                    // Elastic fast stage: advance and refill on the same edge.
+                    if (fast_stage_ready) begin
+                        fast_valid_q <= fast_input_fire;
+                    end
+
+                    // Retire or replace the output slot whenever it is ready.
+                    if (ctrl_ready_i) begin
                         valid_o <= 1'b0;
+                        if ((state_q == ST_IDLE) && fast_valid_q) begin
+                            valid_o <= 1'b1;
+                        end
                     end
 
                     unique case (state_q)
                         ST_IDLE: begin
-                            if (input_fire) begin
-                                if (fast_low_op) begin
-                                    valid_o <= 1'b1;
-                                end else begin
-                                    valid_o <= 1'b0;
-                                    state_q <= (`REG_DATA_WIDTH == 64) ? ST_ROW : ST_RESULT;
-                                end
+                            if (slow_input_fire) begin
+                                state_q <= (`REG_DATA_WIDTH == 64) ? ST_ROW : ST_RESULT;
                             end
                         end
 
@@ -394,24 +426,31 @@ module mul (
             end
 
             always_ff @(posedge clk) begin
+                if (fast_input_fire) begin
+                    fast_multiplicand_q <= fast_low_multiplicand;
+                    fast_multiplier_q   <= fast_low_multiplier;
+                    fast_reg_waddr_q    <= reg_waddr_i;
+                    fast_commit_id_q    <= commit_id_i;
+                end
+
                 unique case (state_q)
                     ST_IDLE: begin
-                        if (input_fire) begin
-                            if (fast_low_op) begin
-                                result_o    <= fast_low_result;
-                                reg_waddr_o <= reg_waddr_i;
-                                commit_id_o <= commit_id_i;
-                            end else begin
-                                reg_waddr_q   <= reg_waddr_i;
-                                commit_id_q   <= commit_id_i;
-                                op_q          <= op_i;
-                                result_sign_q <= mcand_is_neg ^ mplier_is_neg;
-                                for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
-                                    for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
-                                        part_product_q[(row*CHUNK_COUNT)+col] <=
-                                            multiplicand_abs[(row*CHUNK_WIDTH)+:CHUNK_WIDTH] *
-                                            multiplier_abs[(col*CHUNK_WIDTH)+:CHUNK_WIDTH];
-                                    end
+                        if (ctrl_ready_i && fast_valid_q) begin
+                            result_o    <= fast_product[`REG_DATA_WIDTH-1:0];
+                            reg_waddr_o <= fast_reg_waddr_q;
+                            commit_id_o <= fast_commit_id_q;
+                        end
+
+                        if (slow_input_fire) begin
+                            reg_waddr_q   <= reg_waddr_i;
+                            commit_id_q   <= commit_id_i;
+                            op_q          <= op_i;
+                            result_sign_q <= mcand_is_neg ^ mplier_is_neg;
+                            for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
+                                for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
+                                    part_product_q[(row*CHUNK_COUNT)+col] <=
+                                        multiplicand_abs[(row*CHUNK_WIDTH)+:CHUNK_WIDTH] *
+                                        multiplier_abs[(col*CHUNK_WIDTH)+:CHUNK_WIDTH];
                                 end
                             end
                         end

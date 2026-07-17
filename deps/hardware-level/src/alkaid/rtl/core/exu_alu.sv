@@ -59,6 +59,8 @@ module exu_alu #(
 
     // 结果输出
     output wire [ `REG_DATA_WIDTH-1:0] result_o,
+    output wire [ `REG_DATA_WIDTH-1:0] agu_forward_result_o,
+    output wire                        agu_forward_valid_o,
     output wire                        compare_eq_o,
     output wire                        compare_lt_signed_o,
     output wire                        compare_lt_unsigned_o,
@@ -499,6 +501,9 @@ module exu_alu #(
         (int_assert_i != `INT_ASSERT) && req_alu_i && reg_we_i;
     wire [`REG_DATA_WIDTH-1:0] alu_res =
         alu_result_write_active ? alu_res_raw : `ZeroWord;
+    wire agu_forward_op = op_add | op_sub | op_lui | op_auipc | op_shift_add;
+    wire [`REG_DATA_WIDTH-1:0] agu_forward_res =
+        op_lui ? mux_op2 : adder_res[`REG_DATA_WIDTH-1:0];
 
     // 所有算术逻辑操作都需要写回寄存器
     // 如果misaligned_fetch_i为1，则忽略op_jump
@@ -512,6 +517,8 @@ module exu_alu #(
 
     // 结果直接输出
     assign result_o    = alu_res;
+    assign agu_forward_result_o = agu_forward_res;
+    assign agu_forward_valid_o = alu_result_write_active && agu_forward_op;
     assign compare_eq_o = compare_eq;
     assign compare_lt_signed_o = compare_lt_signed;
     assign compare_lt_unsigned_o = compare_lt_unsigned;

@@ -92,6 +92,9 @@ module exu_lsu #(
     // 寄存器写回接口
     output wire [`REG_DATA_WIDTH-1:0] reg_wdata_o,
     output wire                       reg_we_o,
+    output wire                       reg_hot_we_o,
+    output wire                       reg_dtcm_bypass_lookahead_valid_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] reg_dtcm_bypass_lookahead_commit_id_o,
     output wire [`REG_ADDR_WIDTH-1:0] reg_waddr_o,
 
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,
@@ -720,9 +723,29 @@ module exu_lsu #(
 	                         write_resp_pending || atomic_busy ||
 	                         split_req || split_pending_busy;
 
-    // 读请求FIFO操作
+    // Read request FIFO operations are declared before the lookahead monitor
+    // so simulators that require declaration-before-use can bind them.
     wire read_fifo_wr_en;
     wire read_fifo_rd_en;
+
+    // The in-tree DTCM controller returns a read exactly one cycle after an
+    // accepted AR.  When no older read remains, publish that completion token
+    // one cycle early from the AR handshake.  This preserves the live bypass
+    // latency without putting the late RVALID on global dispatch control.
+    wire dtcm_read_issue =
+        normal_arvalid && M_AXI_ARREADY &&
+        (effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
+         HOT_CACHE_DTCM_TAG) &&
+        !read_issue_split_first &&
+        (read_fifo_empty ||
+         ((read_fifo_count == {{(FIFO_CNT_WIDTH-1){1'b0}}, 1'b1}) &&
+          normal_read_response));
+    // This is intentionally a narrow lookahead interface.  Its only consumer
+    // registers it inside dispatch, placing the high-fanout timing source next
+    // to HDU/issue control instead of in the LSU/interconnect region.
+    assign reg_dtcm_bypass_lookahead_valid_o = dtcm_read_issue;
+    assign reg_dtcm_bypass_lookahead_commit_id_o = effective_commit_id_i;
+
 
     // 写请求FIFO操作
     wire write_fifo_wr_en;
@@ -872,9 +895,7 @@ module exu_lsu #(
 
             assign lsu_hot_cache_hit = hot_load_dispatch_hit;
             assign lsu_hot_cache_rdata = hot_data_rdata;
-            assign lsu_hot_cache_ready_o =
-                hot_cache_can_serve &&
-                (!valid_op || hot_load_dispatch_hit);
+            assign lsu_hot_cache_ready_o = hot_cache_can_serve;
             assign lsu_hot_cache_meta_valid_o = hot_mem_wr_en || hot_store_clear_req;
             assign lsu_hot_cache_meta_addr_o =
                 hot_store_clear_req ?
@@ -949,6 +970,10 @@ module exu_lsu #(
         (normal_read_response && !curr_split_first) ||
         lsu_hot_cache_hit;
     assign reg_write_valid_nxt = reg_write_valid_set;
+    // Qualify a zero-latency hot result at its source.  Downstream timing
+    // isolation can then register AXI-backed completions without adding a
+    // cycle to the dominant hot-cache path.
+    assign reg_hot_we_o = lsu_hot_cache_hit;
 
     // 直接从AXI读取数据
     assign axi_read_data = lsu_hot_cache_hit ? lsu_hot_cache_rdata : M_AXI_RDATA;

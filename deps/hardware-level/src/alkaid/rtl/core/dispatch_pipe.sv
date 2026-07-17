@@ -30,7 +30,8 @@ module dispatch_pipe #(
     parameter bit ENABLE_C    = 1'b0,
     parameter bit ENABLE_A    = 1'b0,
     parameter bit ENABLE_BPU_ENHANCED = 1'b0,
-    parameter int BPU_GHR_BITS = 2
+    parameter int BPU_GHR_BITS = 2,
+    parameter int LSU_HOT_CACHE_EPOCH_WIDTH = 1
 ) (
     input wire                     clk,
     input wire                     rst_n,
@@ -128,6 +129,8 @@ module dispatch_pipe #(
     input wire mem_misaligned_store_i,
     input wire lsu_hot_cache_hit_i,
     input wire lsu_hot_cache_way_i,
+    input wire [LSU_HOT_CACHE_EPOCH_WIDTH-1:0] lsu_hot_cache_epoch_i,
+    input wire lsu_hot_cache_meta_update_i,
 
     // SYS输入端口
     input wire sys_op_nop_i,
@@ -229,6 +232,7 @@ module dispatch_pipe #(
     output wire mem_misaligned_store_o,
     output wire lsu_hot_cache_hit_o,
     output wire lsu_hot_cache_way_o,
+    output wire [LSU_HOT_CACHE_EPOCH_WIDTH-1:0] lsu_hot_cache_epoch_o,
     // SYS输出端口
     output wire sys_op_nop_o,
     output wire sys_op_mret_o,
@@ -265,6 +269,7 @@ module dispatch_pipe #(
         logic                        mem_misaligned_store;
         logic                        lsu_hot_cache_hit;
         logic                        lsu_hot_cache_way;
+        logic [LSU_HOT_CACHE_EPOCH_WIDTH-1:0] lsu_hot_cache_epoch;
         logic                        is_pred_branch;
         logic                        is_pred_jalr;
         logic [`INST_ADDR_WIDTH-1:0] pred_target;
@@ -366,12 +371,13 @@ module dispatch_pipe #(
             req_mem_i ? mem_wmask_i : {(`BUS_DATA_WIDTH/8){1'b0}};
         payload_d.mem_misaligned_load = req_mem_i && mem_misaligned_load_i;
         payload_d.mem_misaligned_store = req_mem_i && mem_misaligned_store_i;
-        payload_d.lsu_hot_cache_hit =
-            req_mem_i && (mem_op_load_i || mem_op_store_i) &&
-            lsu_hot_cache_hit_i;
+        // Data token validity is carried by req_mem_q/inst_valid_q.  Keeping
+        // issue_accept and late LSU completion out of the token D cone avoids
+        // rebuilding the response -> issue -> AGU -> hot lookup feedback path.
+        payload_d.lsu_hot_cache_hit = lsu_hot_cache_hit_i;
         payload_d.lsu_hot_cache_way =
-            req_mem_i && (mem_op_load_i || mem_op_store_i) &&
             lsu_hot_cache_hit_i && lsu_hot_cache_way_i;
+        payload_d.lsu_hot_cache_epoch = lsu_hot_cache_epoch_i;
         payload_d.is_pred_branch = is_pred_branch_i;
         payload_d.is_pred_jalr = is_pred_jalr_i;
         payload_d.pred_target = pred_target_i;
@@ -401,6 +407,11 @@ module dispatch_pipe #(
     always_ff @(posedge clk) begin
         if (reg_update_en) begin
             payload_q <= payload_d;
+        end else if (lsu_hot_cache_meta_update_i) begin
+            // Directory/data may change while the pipe is held.  Kill the
+            // token in place so an epoch wrap can never revive a stale hit.
+            payload_q.lsu_hot_cache_hit <= 1'b0;
+            payload_q.lsu_hot_cache_way <= 1'b0;
         end
     end
 
@@ -454,6 +465,7 @@ module dispatch_pipe #(
     assign mem_misaligned_store_o = payload_q.mem_misaligned_store;
     assign lsu_hot_cache_hit_o = payload_q.lsu_hot_cache_hit;
     assign lsu_hot_cache_way_o = payload_q.lsu_hot_cache_way;
+    assign lsu_hot_cache_epoch_o = payload_q.lsu_hot_cache_epoch;
     assign is_pred_branch_o = payload_q.is_pred_branch;
     assign is_pred_jalr_o = payload_q.is_pred_jalr;
     assign pred_target_o = payload_q.pred_target;

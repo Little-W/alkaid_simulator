@@ -46,6 +46,33 @@ module gnrl_dfflr #(
 
 endmodule
 
+// Resettable state with an explicit D-input hold mux.  Use this for narrow
+// control state whose late hold decision would otherwise be wired directly to
+// many FPGA CE pins.  Keeping the mux in ordinary logic allows synthesis and
+// placement to duplicate the final hold cone next to each consumer.
+module gnrl_dfflr_dmux #(
+    parameter DW = 32
+) (
+
+    input clk,
+    input rst_n,
+
+    input           lden,
+    input  [DW-1:0] dnxt,
+    output [DW-1:0] qout
+);
+
+    (* extract_enable = "no" *) reg [DW-1:0] qout_r;
+
+    always_ff @(posedge clk or negedge rst_n) begin : DFFLR_DMUX_PROC
+        if (!rst_n) qout_r <= {DW{1'b0}};
+        else qout_r <= #1 (lden ? dnxt : qout_r);
+    end
+
+    assign qout = qout_r;
+
+endmodule
+
 // 带使能、无复位的D触发器，适合由valid位保护的流水线payload
 module gnrl_dffl #(
     parameter DW = 32

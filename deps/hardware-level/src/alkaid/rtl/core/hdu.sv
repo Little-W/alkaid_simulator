@@ -90,20 +90,61 @@ module hdu (
 );
 
     localparam int FIFO_DEPTH = 4;
+    localparam int REG_COUNT = (1 << `REG_ADDR_WIDTH);
 
     reg [FIFO_DEPTH-1:0] fifo_valid;
-    reg [FIFO_DEPTH-1:0] fifo_latest;
     reg [`REG_ADDR_WIDTH-1:0] fifo_rd_addr [0:FIFO_DEPTH-1];
     reg [`EX_INFO_BUS_WIDTH-1:0] fifo_exu_type [0:FIFO_DEPTH-1];
+
+    // The old scoreboard found the newest producer with a four-entry CAM and
+    // updated one "latest" bit in every slot on each allocation.  Besides the
+    // duplicated compare logic, that made the current hazard decision drive
+    // the CE pins of state spread throughout the HDU.  Keep the same mapping
+    // directly: one tiny asynchronous LUTRAM copy per query port.  A map entry
+    // never needs to be cleared.  fifo_valid plus the address check below make
+    // a stale owner harmless after completion or rollback.
+    (* ram_style = "distributed" *)
+    reg [`COMMIT_ID_WIDTH-1:0] latest_owner_rs1 [0:REG_COUNT-1];
+    (* ram_style = "distributed" *)
+    reg [`COMMIT_ID_WIDTH-1:0] latest_owner_rs2 [0:REG_COUNT-1];
+    (* ram_style = "distributed" *)
+    reg [`COMMIT_ID_WIDTH-1:0] latest_owner_rd [0:REG_COUNT-1];
 
     reg       prev_fifo_push_valid;
     reg [`COMMIT_ID_WIDTH-1:0] prev_fifo_push_id;
 
-    reg                         alu_alloc_bank;
-    reg [FIFO_DEPTH-1:0]        fifo_alu_bank_valid;
-    reg [FIFO_DEPTH-1:0]        fifo_alu_bank_id;
-    reg [FIFO_DEPTH-1:0]        fifo_lsu_bank_valid;
-    reg [FIFO_DEPTH-1:0]        fifo_mul_bank_valid;
+    reg                          alu_alloc_bank;
+    reg [1:0]                    alu_bank_owner_valid;
+    reg [`COMMIT_ID_WIDTH-1:0]   alu_bank_owner [0:1];
+    reg                          lsu_bank_owner_valid;
+    reg [`COMMIT_ID_WIDTH-1:0]   lsu_bank_owner;
+    reg                          mul_bank_owner_valid;
+    reg [`COMMIT_ID_WIDTH-1:0]   mul_bank_owner;
+    reg                          fifo_full_r;
+
+    reg [FIFO_DEPTH-1:0] fifo_valid_n;
+    reg [`REG_ADDR_WIDTH-1:0] fifo_rd_addr_n [0:FIFO_DEPTH-1];
+    reg [`EX_INFO_BUS_WIDTH-1:0] fifo_exu_type_n [0:FIFO_DEPTH-1];
+    reg prev_fifo_push_valid_n;
+    reg [`COMMIT_ID_WIDTH-1:0] prev_fifo_push_id_n;
+    reg alu_alloc_bank_n;
+    reg [1:0] alu_bank_owner_valid_n;
+    reg [`COMMIT_ID_WIDTH-1:0] alu_bank_owner_n [0:1];
+    reg lsu_bank_owner_valid_n;
+    reg [`COMMIT_ID_WIDTH-1:0] lsu_bank_owner_n;
+    reg mul_bank_owner_valid_n;
+    reg [`COMMIT_ID_WIDTH-1:0] mul_bank_owner_n;
+    reg fifo_full_n;
+
+    integer owner_init_i;
+    initial begin
+        for (owner_init_i = 0; owner_init_i < REG_COUNT;
+             owner_init_i = owner_init_i + 1) begin
+            latest_owner_rs1[owner_init_i] = {`COMMIT_ID_WIDTH{1'b0}};
+            latest_owner_rs2[owner_init_i] = {`COMMIT_ID_WIDTH{1'b0}};
+            latest_owner_rd[owner_init_i] = {`COMMIT_ID_WIDTH{1'b0}};
+        end
+    end
 
     wire rollback_last_push = flush_pop_i && prev_fifo_push_valid;
 
@@ -111,12 +152,12 @@ module hdu (
     genvar slot_i;
     generate
         for (slot_i = 0; slot_i < FIFO_DEPTH; slot_i = slot_i + 1) begin : free_slot_gen
-            assign slot_free[slot_i] = !fifo_valid[slot_i] ||
-                                       (commit_valid_i && (commit_id_i == slot_i));
+            assign slot_free[slot_i] = !fifo_valid[slot_i];
         end
     endgenerate
 
-    assign fifo_full_o = ~(|slot_free);
+    wire fifo_full_now = ~(|slot_free);
+    assign fifo_full_o = fifo_full_r;
     assign commit_id_o =
         slot_free[0] ? `COMMIT_ID_WIDTH'd0 :
         slot_free[1] ? `COMMIT_ID_WIDTH'd1 :
@@ -128,88 +169,74 @@ module hdu (
     wire is_csr_inst = (ex_info_bus == `EX_INFO_CSR);
     wire is_bjp_inst = (ex_info_bus == `EX_INFO_BJP);
 
-    wire [FIFO_DEPTH-1:0] slot_raw_live;
-    wire [FIFO_DEPTH-1:0] slot_waw_live;
-    wire [FIFO_DEPTH-1:0] rs1_match_vec;
-    wire [FIFO_DEPTH-1:0] rs2_match_vec;
-    wire [FIFO_DEPTH-1:0] rd_match_vec;
-    generate
-        for (slot_i = 0; slot_i < FIFO_DEPTH; slot_i = slot_i + 1) begin : match_slot_gen
-            assign slot_raw_live[slot_i] =
-                fifo_valid[slot_i] &&
-                !(commit_valid_i && (commit_id_i == slot_i));
-            assign slot_waw_live[slot_i] =
-                fifo_valid[slot_i] &&
-                !(commit_valid_i && (commit_id_i == slot_i));
-            assign rs1_match_vec[slot_i] = rs1_re && (rs1_addr != `ZeroReg) &&
-                                           slot_raw_live[slot_i] && fifo_latest[slot_i] &&
-                                           (fifo_rd_addr[slot_i] == rs1_addr);
-            assign rs2_match_vec[slot_i] = rs2_re && (rs2_addr != `ZeroReg) &&
-                                           slot_raw_live[slot_i] && fifo_latest[slot_i] &&
-                                           (fifo_rd_addr[slot_i] == rs2_addr);
-            assign rd_match_vec[slot_i] = rd_we && (rd_addr != `ZeroReg) &&
-                                          slot_waw_live[slot_i] &&
-                                          (fifo_rd_addr[slot_i] == rd_addr);
-        end
-    endgenerate
+    wire [`COMMIT_ID_WIDTH-1:0] rs1_latest_id = latest_owner_rs1[rs1_addr];
+    wire [`COMMIT_ID_WIDTH-1:0] rs2_latest_id = latest_owner_rs2[rs2_addr];
+    wire [`COMMIT_ID_WIDTH-1:0] rd_latest_id = latest_owner_rd[rd_addr];
 
-    wire [`COMMIT_ID_WIDTH-1:0] rs1_latest_id =
-        rs1_match_vec[0] ? `COMMIT_ID_WIDTH'd0 :
-        rs1_match_vec[1] ? `COMMIT_ID_WIDTH'd1 :
-        rs1_match_vec[2] ? `COMMIT_ID_WIDTH'd2 :
-        rs1_match_vec[3] ? `COMMIT_ID_WIDTH'd3 : `COMMIT_ID_WIDTH'd0;
-    wire [`COMMIT_ID_WIDTH-1:0] rs2_latest_id =
-        rs2_match_vec[0] ? `COMMIT_ID_WIDTH'd0 :
-        rs2_match_vec[1] ? `COMMIT_ID_WIDTH'd1 :
-        rs2_match_vec[2] ? `COMMIT_ID_WIDTH'd2 :
-        rs2_match_vec[3] ? `COMMIT_ID_WIDTH'd3 : `COMMIT_ID_WIDTH'd0;
+    wire rs1_latest_live = fifo_valid[rs1_latest_id] &&
+                           !(commit_valid_i && (commit_id_i == rs1_latest_id)) &&
+                           (fifo_rd_addr[rs1_latest_id] == rs1_addr);
+    wire rs2_latest_live = fifo_valid[rs2_latest_id] &&
+                           !(commit_valid_i && (commit_id_i == rs2_latest_id)) &&
+                           (fifo_rd_addr[rs2_latest_id] == rs2_addr);
+    wire rd_latest_live = fifo_valid[rd_latest_id] &&
+                          !(commit_valid_i && (commit_id_i == rd_latest_id)) &&
+                          (fifo_rd_addr[rd_latest_id] == rd_addr);
 
-    wire rs1_raw_base = |rs1_match_vec;
-    wire rs2_raw_base = |rs2_match_vec;
+    wire rs1_raw_base = rs1_re && (rs1_addr != `ZeroReg) && rs1_latest_live;
+    wire rs2_raw_base = rs2_re && (rs2_addr != `ZeroReg) && rs2_latest_live;
+    wire rd_waw_base = rd_we && (rd_addr != `ZeroReg) && rd_latest_live;
 
     wire rs1_alu_bank_bypass = rs1_raw_base &&
-                                fifo_alu_bank_valid[rs1_latest_id];
+                                ((alu_bank_owner_valid[0] &&
+                                  (alu_bank_owner[0] == rs1_latest_id)) ||
+                                 (alu_bank_owner_valid[1] &&
+                                  (alu_bank_owner[1] == rs1_latest_id)));
     wire rs2_alu_bank_bypass = rs2_raw_base &&
-                                fifo_alu_bank_valid[rs2_latest_id];
+                                ((alu_bank_owner_valid[0] &&
+                                  (alu_bank_owner[0] == rs2_latest_id)) ||
+                                 (alu_bank_owner_valid[1] &&
+                                  (alu_bank_owner[1] == rs2_latest_id)));
     wire rs1_lsu_live_bypass = rs1_raw_base && lsu_load_bypass_i &&
                                (rs1_latest_id == lsu_load_bypass_id_i);
     wire rs2_lsu_live_bypass = rs2_raw_base && lsu_load_bypass_i &&
                                (rs2_latest_id == lsu_load_bypass_id_i);
     wire rs1_lsu_bank_bypass = rs1_lsu_live_bypass ||
-                               (rs1_raw_base && fifo_lsu_bank_valid[rs1_latest_id]);
+                               (rs1_raw_base && lsu_bank_owner_valid &&
+                                (lsu_bank_owner == rs1_latest_id));
     wire rs2_lsu_bank_bypass = rs2_lsu_live_bypass ||
-                               (rs2_raw_base && fifo_lsu_bank_valid[rs2_latest_id]);
+                               (rs2_raw_base && lsu_bank_owner_valid &&
+                                (lsu_bank_owner == rs2_latest_id));
     wire rs1_mul_live_bypass = rs1_raw_base && mul_bypass_i &&
                                (rs1_latest_id == mul_bypass_id_i);
     wire rs2_mul_live_bypass = rs2_raw_base && mul_bypass_i &&
                                (rs2_latest_id == mul_bypass_id_i);
     wire rs1_mul_bank_bypass = rs1_mul_live_bypass ||
-                               (rs1_raw_base && fifo_mul_bank_valid[rs1_latest_id]);
+                               (rs1_raw_base && mul_bank_owner_valid &&
+                                (mul_bank_owner == rs1_latest_id));
     wire rs2_mul_bank_bypass = rs2_mul_live_bypass ||
-                               (rs2_raw_base && fifo_mul_bank_valid[rs2_latest_id]);
+                               (rs2_raw_base && mul_bank_owner_valid &&
+                                (mul_bank_owner == rs2_latest_id));
+    // Keep current-cycle AGU release for fixed-latency ALU producers only.
+    // LSU address chains use the wait-slot registered AGU forward path.
     wire rs1_agu_forward = is_mem_inst_i && rs1_re && rs1_raw_base &&
+                           (fifo_exu_type[rs1_latest_id] == `EX_INFO_ALU) &&
                            agu_forward_valid_i[rs1_latest_id];
 
     assign rs1_dep_valid_o = rs1_raw_base;
     assign rs2_dep_valid_o = rs2_raw_base;
-    assign rs1_dep_id_o    = rs1_latest_id;
-    assign rs2_dep_id_o    = rs2_latest_id;
+    assign rs1_dep_id_o    = rs1_raw_base ? rs1_latest_id :
+                             {`COMMIT_ID_WIDTH{1'b0}};
+    assign rs2_dep_id_o    = rs2_raw_base ? rs2_latest_id :
+                             {`COMMIT_ID_WIDTH{1'b0}};
 
     // Dispatch disables BJP early ALU bypass, so this legacy scan is not behaviorally consumed.
     assign rs1_dep_has_older_o = 1'b0;
     assign rs2_dep_has_older_o = 1'b0;
 
-    wire [FIFO_DEPTH-1:0] rd_waw_block_vec;
-    generate
-        for (slot_i = 0; slot_i < FIFO_DEPTH; slot_i = slot_i + 1) begin : waw_block_gen
-            assign rd_waw_block_vec[slot_i] =
-                rd_match_vec[slot_i] && fifo_latest[slot_i] &&
-                (fifo_exu_type[slot_i][1] ||
-                 (fifo_exu_type[slot_i] == `EX_INFO_BJP));
-        end
-    endgenerate
-
-    assign waw_hazard_o = |rd_waw_block_vec;
+    assign waw_hazard_o = rd_waw_base &&
+                          (fifo_exu_type[rd_latest_id][1] ||
+                           (fifo_exu_type[rd_latest_id] == `EX_INFO_BJP));
 
     // JALR target feeds the fetch address path, so keep its RAW dependency out
     // of the EXU bypass path. Conditional branches still use ALU compare bypass.
@@ -223,10 +250,10 @@ module hdu (
     wire lsu_src_op2 = (is_alu_inst || bjp_cond_compare_i ||
                         is_mul_inst || is_mem_store_i) &&
                        rs2_lsu_bank_bypass;
-    wire mul_src_op1 = (is_alu_inst || bjp_cond_compare_i ||
-                        is_mul_inst) && rs1_mul_bank_bypass;
-    wire mul_src_op2 = (is_alu_inst || bjp_cond_compare_i ||
-                        is_mul_inst || is_mem_store_i) &&
+    // MUL-to-branch is low value for CoreMark and puts MUL bank data on the
+    // branch redirect control path; keep MUL bypass local to ALU/MUL/store.
+    wire mul_src_op1 = (is_alu_inst || is_mul_inst) && rs1_mul_bank_bypass;
+    wire mul_src_op2 = (is_alu_inst || is_mul_inst || is_mem_store_i) &&
                        rs2_mul_bank_bypass;
 
     wire rs1_exu_bypass_ready = alu_src_op1 || lsu_src_op1 || mul_src_op1;
@@ -240,10 +267,12 @@ module hdu (
                                            rs2_dep_blocked_o);
     assign agu_forward_op1_o = rs1_agu_forward;
 
-    wire alu_bank_op1 = rs1_alu_bank_bypass ?
-                        fifo_alu_bank_id[rs1_latest_id] : 1'b0;
-    wire alu_bank_op2 = rs2_alu_bank_bypass ?
-                        fifo_alu_bank_id[rs2_latest_id] : 1'b0;
+    wire alu_bank_op1 = rs1_alu_bank_bypass &&
+                        alu_bank_owner_valid[1] &&
+                        (alu_bank_owner[1] == rs1_latest_id);
+    wire alu_bank_op2 = rs2_alu_bank_bypass &&
+                        alu_bank_owner_valid[1] &&
+                        (alu_bank_owner[1] == rs2_latest_id);
     assign bypass_src_op1_o = {
         lsu_src_op1 || mul_src_op1,
         !lsu_src_op1 && (mul_src_op1 || alu_src_op1)
@@ -258,7 +287,7 @@ module hdu (
     assign bypass_bank_op2_o =
         (lsu_src_op2 || mul_src_op2) ? 1'b0 :
         alu_bank_op2;
-    assign alu_result_bank_o     = alu_alloc_bank;
+    assign alu_result_bank_o = alu_alloc_bank;
 
     wire [FIFO_DEPTH-1:0] ordered_busy_vec;
     wire [FIFO_DEPTH-1:0] busy_valid_vec;
@@ -271,111 +300,170 @@ module hdu (
             assign ordered_busy_vec[busy_i] =
                 busy_valid_vec[busy_i] &&
                 ((fifo_exu_type[busy_i][2] && !fifo_exu_type[busy_i][0]) ||
-                 (!fifo_exu_type[busy_i][2] && fifo_exu_type[busy_i][1] &&
+                 (!fifo_exu_type[busy_i][2] &&
+                  fifo_exu_type[busy_i][1] &&
                   fifo_exu_type[busy_i][0]));
         end
     endgenerate
 
-    wire alloc_alu_raw = rd_we_valid && !fifo_full_o &&
+    wire alloc_alu_raw = rd_we_valid &&
+                         !fifo_full_now &&
                          ((alloc_ex_info_bus_i == `EX_INFO_ALU) ||
                           (alloc_ex_info_bus_i == `EX_INFO_BJP)) &&
                          alloc_rd_we_i;
 
-    integer payload_i;
-    integer bank_i;
+    integer state_i;
+    integer seq_i;
 
-    always @(posedge clk or negedge rst_n) begin
+    always_comb begin
+        fifo_valid_n = fifo_valid;
+        prev_fifo_push_valid_n = prev_fifo_push_valid;
+        prev_fifo_push_id_n = prev_fifo_push_id;
+        alu_alloc_bank_n = alu_alloc_bank;
+        alu_bank_owner_valid_n = alu_bank_owner_valid;
+        alu_bank_owner_n[0] = alu_bank_owner[0];
+        alu_bank_owner_n[1] = alu_bank_owner[1];
+        lsu_bank_owner_valid_n = lsu_bank_owner_valid;
+        lsu_bank_owner_n = lsu_bank_owner;
+        mul_bank_owner_valid_n = mul_bank_owner_valid;
+        mul_bank_owner_n = mul_bank_owner;
+        fifo_full_n = fifo_full_r;
+
+        for (state_i = 0; state_i < FIFO_DEPTH; state_i = state_i + 1) begin
+            fifo_rd_addr_n[state_i] = fifo_rd_addr[state_i];
+            fifo_exu_type_n[state_i] = fifo_exu_type[state_i];
+        end
+
+        if (commit_valid_i) begin
+            fifo_valid_n[commit_id_i] = 1'b0;
+            if (alu_bank_owner_valid[0] &&
+                (alu_bank_owner[0] == commit_id_i)) begin
+                alu_bank_owner_valid_n[0] = 1'b0;
+            end
+            if (alu_bank_owner_valid[1] &&
+                (alu_bank_owner[1] == commit_id_i)) begin
+                alu_bank_owner_valid_n[1] = 1'b0;
+            end
+            if (lsu_bank_owner_valid && (lsu_bank_owner == commit_id_i)) begin
+                lsu_bank_owner_valid_n = 1'b0;
+            end
+            if (mul_bank_owner_valid && (mul_bank_owner == commit_id_i)) begin
+                mul_bank_owner_valid_n = 1'b0;
+            end
+            if (prev_fifo_push_valid && (prev_fifo_push_id == commit_id_i)) begin
+                prev_fifo_push_valid_n = 1'b0;
+            end
+        end
+
+        if (rollback_last_push) begin
+            fifo_valid_n[prev_fifo_push_id] = 1'b0;
+            if (alu_bank_owner_valid[0] &&
+                (alu_bank_owner[0] == prev_fifo_push_id)) begin
+                alu_bank_owner_valid_n[0] = 1'b0;
+            end
+            if (alu_bank_owner_valid[1] &&
+                (alu_bank_owner[1] == prev_fifo_push_id)) begin
+                alu_bank_owner_valid_n[1] = 1'b0;
+            end
+            if (lsu_bank_owner_valid &&
+                (lsu_bank_owner == prev_fifo_push_id)) begin
+                lsu_bank_owner_valid_n = 1'b0;
+            end
+            if (mul_bank_owner_valid &&
+                (mul_bank_owner == prev_fifo_push_id)) begin
+                mul_bank_owner_valid_n = 1'b0;
+            end
+            prev_fifo_push_valid_n = 1'b0;
+        end
+
+        if (rd_we_valid) begin
+            fifo_valid_n[commit_id_o] = 1'b1;
+            if (alu_bank_owner_valid_n[0] &&
+                (alu_bank_owner_n[0] == commit_id_o)) begin
+                alu_bank_owner_valid_n[0] = 1'b0;
+            end
+            if (alu_bank_owner_valid_n[1] &&
+                (alu_bank_owner_n[1] == commit_id_o)) begin
+                alu_bank_owner_valid_n[1] = 1'b0;
+            end
+            if (lsu_bank_owner_valid_n &&
+                (lsu_bank_owner_n == commit_id_o)) begin
+                lsu_bank_owner_valid_n = 1'b0;
+            end
+            if (mul_bank_owner_valid_n &&
+                (mul_bank_owner_n == commit_id_o)) begin
+                mul_bank_owner_valid_n = 1'b0;
+            end
+            // A non-writing instruction may still carry arbitrary bits in its
+            // decoded rd field.  Canonicalize those slots to x0 so that a
+            // stale owner-table entry cannot alias a reused commit ID.
+            fifo_rd_addr_n[commit_id_o] =
+                (alloc_rd_we_i && (alloc_rd_addr_i != `ZeroReg)) ?
+                    alloc_rd_addr_i : `ZeroReg;
+            fifo_exu_type_n[commit_id_o] = alloc_ex_info_bus_i;
+            prev_fifo_push_valid_n = 1'b1;
+            prev_fifo_push_id_n = commit_id_o;
+        end
+
+        if (alloc_alu_raw) begin
+            alu_bank_owner_valid_n[alu_alloc_bank] = 1'b1;
+            alu_bank_owner_n[alu_alloc_bank] = commit_id_o;
+            alu_alloc_bank_n = ~alu_alloc_bank;
+        end
+
+        if (lsu_load_bypass_i &&
+            !(commit_valid_i && (commit_id_i == lsu_load_bypass_id_i))) begin
+            lsu_bank_owner_valid_n = 1'b1;
+            lsu_bank_owner_n = lsu_load_bypass_id_i;
+        end
+
+        if (mul_bypass_i &&
+            !(commit_valid_i && (commit_id_i == mul_bypass_id_i))) begin
+            mul_bank_owner_valid_n = 1'b1;
+            mul_bank_owner_n = mul_bypass_id_i;
+        end
+
+        fifo_full_n = &fifo_valid_n;
+    end
+
+    always_ff @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             fifo_valid <= {FIFO_DEPTH{1'b0}};
-            fifo_latest <= {FIFO_DEPTH{1'b0}};
             prev_fifo_push_valid <= 1'b0;
-            fifo_alu_bank_valid <= {FIFO_DEPTH{1'b0}};
-            fifo_lsu_bank_valid <= {FIFO_DEPTH{1'b0}};
-            fifo_mul_bank_valid <= {FIFO_DEPTH{1'b0}};
+            alu_bank_owner_valid <= 2'b00;
+            lsu_bank_owner_valid <= 1'b0;
+            mul_bank_owner_valid <= 1'b0;
             alu_alloc_bank <= 1'b0;
+            fifo_full_r <= 1'b0;
         end else begin
-            if (commit_valid_i) begin
-                fifo_valid[commit_id_i] <= 1'b0;
-                fifo_latest[commit_id_i] <= 1'b0;
-                fifo_alu_bank_valid[commit_id_i] <= 1'b0;
-                fifo_lsu_bank_valid[commit_id_i] <= 1'b0;
-                fifo_mul_bank_valid[commit_id_i] <= 1'b0;
-                if (prev_fifo_push_valid && (prev_fifo_push_id == commit_id_i)) begin
-                    prev_fifo_push_valid <= 1'b0;
-                end
-            end
-
-            if (rollback_last_push) begin
-                fifo_valid[prev_fifo_push_id] <= 1'b0;
-                fifo_latest[prev_fifo_push_id] <= 1'b0;
-                fifo_alu_bank_valid[prev_fifo_push_id] <= 1'b0;
-                fifo_lsu_bank_valid[prev_fifo_push_id] <= 1'b0;
-                fifo_mul_bank_valid[prev_fifo_push_id] <= 1'b0;
-                prev_fifo_push_valid <= 1'b0;
-            end
-
-            if (rd_we_valid && !fifo_full_o) begin
-                if (alloc_rd_we_i && (alloc_rd_addr_i != `ZeroReg)) begin
-                    for (bank_i = 0; bank_i < FIFO_DEPTH; bank_i = bank_i + 1) begin
-                        if (fifo_valid[bank_i] &&
-                            (fifo_rd_addr[bank_i] == alloc_rd_addr_i)) begin
-                            fifo_latest[bank_i] <= 1'b0;
-                        end
-                    end
-                end
-                fifo_valid[commit_id_o] <= 1'b1;
-                fifo_latest[commit_id_o] <= alloc_rd_we_i &&
-                                             (alloc_rd_addr_i != `ZeroReg);
-                fifo_alu_bank_valid[commit_id_o] <= 1'b0;
-                fifo_lsu_bank_valid[commit_id_o] <= 1'b0;
-                fifo_mul_bank_valid[commit_id_o] <= 1'b0;
-                prev_fifo_push_valid <= 1'b1;
-            end
-
-            if (alloc_alu_raw) begin
-                for (bank_i = 0; bank_i < FIFO_DEPTH; bank_i = bank_i + 1) begin
-                    if (fifo_alu_bank_valid[bank_i] &&
-                        (fifo_alu_bank_id[bank_i] == alu_alloc_bank)) begin
-                        fifo_alu_bank_valid[bank_i] <= 1'b0;
-                    end
-                end
-                fifo_alu_bank_valid[commit_id_o] <= 1'b1;
-                alu_alloc_bank <= ~alu_alloc_bank;
-            end
-
-            if (lsu_load_bypass_i &&
-                !(commit_valid_i && (commit_id_i == lsu_load_bypass_id_i))) begin
-                for (bank_i = 0; bank_i < FIFO_DEPTH; bank_i = bank_i + 1) begin
-                    fifo_lsu_bank_valid[bank_i] <= 1'b0;
-                end
-                fifo_lsu_bank_valid[lsu_load_bypass_id_i] <= 1'b1;
-            end
-
-            if (mul_bypass_i &&
-                !(commit_valid_i && (commit_id_i == mul_bypass_id_i))) begin
-                for (bank_i = 0; bank_i < FIFO_DEPTH; bank_i = bank_i + 1) begin
-                    fifo_mul_bank_valid[bank_i] <= 1'b0;
-                end
-                fifo_mul_bank_valid[mul_bypass_id_i] <= 1'b1;
-            end
+            fifo_valid <= fifo_valid_n;
+            prev_fifo_push_valid <= prev_fifo_push_valid_n;
+            alu_bank_owner_valid <= alu_bank_owner_valid_n;
+            lsu_bank_owner_valid <= lsu_bank_owner_valid_n;
+            mul_bank_owner_valid <= mul_bank_owner_valid_n;
+            alu_alloc_bank <= alu_alloc_bank_n;
+            fifo_full_r <= fifo_full_n;
         end
     end
 
-    always @(posedge clk) begin
-        if (alloc_alu_raw) begin
-            fifo_alu_bank_id[commit_id_o] <= alu_alloc_bank;
+    always_ff @(posedge clk) begin
+        prev_fifo_push_id <= prev_fifo_push_id_n;
+        alu_bank_owner[0] <= alu_bank_owner_n[0];
+        alu_bank_owner[1] <= alu_bank_owner_n[1];
+        lsu_bank_owner <= lsu_bank_owner_n;
+        mul_bank_owner <= mul_bank_owner_n;
+        for (seq_i = 0; seq_i < FIFO_DEPTH; seq_i = seq_i + 1) begin
+            fifo_rd_addr[seq_i] <= fifo_rd_addr_n[seq_i];
+            fifo_exu_type[seq_i] <= fifo_exu_type_n[seq_i];
         end
-
     end
 
-    always @(posedge clk) begin
-        if (rd_we_valid && !fifo_full_o) begin
-            prev_fifo_push_id <= commit_id_o;
-        end
-
-        if (rd_we_valid && !fifo_full_o) begin
-            fifo_rd_addr[commit_id_o] <= alloc_rd_addr_i;
-            fifo_exu_type[commit_id_o] <= alloc_ex_info_bus_i;
+    always_ff @(posedge clk) begin
+        if (rd_we_valid && alloc_rd_we_i &&
+            (alloc_rd_addr_i != `ZeroReg)) begin
+            latest_owner_rs1[alloc_rd_addr_i] <= commit_id_o;
+            latest_owner_rs2[alloc_rd_addr_i] <= commit_id_o;
+            latest_owner_rd[alloc_rd_addr_i] <= commit_id_o;
         end
     end
 

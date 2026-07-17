@@ -111,7 +111,7 @@ module idu_id_pipe #(
 
     wire reg_we_dnxt = flush_en ? `WriteDisable : reg_we_i;
     wire reg_we;
-    gnrl_dfflr #(1) reg_we_ff (
+    gnrl_dfflr_dmux #(1) reg_we_ff (
         clk,
         rst_n,
         reg_update_en,
@@ -153,7 +153,7 @@ module idu_id_pipe #(
 
     wire csr_we_dnxt = flush_en ? `WriteDisable : csr_we_i;
     wire csr_we;
-    gnrl_dfflr #(1) csr_we_ff (
+    gnrl_dfflr_dmux #(1) csr_we_ff (
         clk,
         rst_n,
         reg_update_en,
@@ -187,7 +187,7 @@ module idu_id_pipe #(
     // 预测分支信号传递
     wire is_pred_branch_dnxt = flush_en ? 1'b0 : is_pred_branch_i;
     wire is_pred_branch;
-    gnrl_dfflr #(1) is_pred_branch_ff (
+    gnrl_dfflr_dmux #(1) is_pred_branch_ff (
         clk,
         rst_n,
         reg_update_en,
@@ -198,7 +198,7 @@ module idu_id_pipe #(
 
     wire is_pred_jalr_dnxt = flush_en ? 1'b0 : is_pred_jalr_i;
     wire is_pred_jalr;
-    gnrl_dfflr #(1) is_pred_jalr_ff (
+    gnrl_dfflr_dmux #(1) is_pred_jalr_ff (
         clk,
         rst_n,
         reg_update_en,
@@ -221,7 +221,7 @@ module idu_id_pipe #(
         if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta
             wire pred_taken_dnxt = flush_en ? 1'b0 : pred_taken_i;
             wire pred_taken;
-            gnrl_dfflr #(1) pred_taken_ff (
+            gnrl_dfflr_dmux #(1) pred_taken_ff (
                 clk,
                 rst_n,
                 reg_update_en,
@@ -248,7 +248,7 @@ module idu_id_pipe #(
     // 指令有效信号传递
     wire inst_valid_dnxt = flush_en ? 1'b0 : inst_valid_i;
     wire inst_valid;
-    gnrl_dfflr #(1) inst_valid_ff (
+    gnrl_dfflr_dmux #(1) inst_valid_ff (
         clk,
         rst_n,
         reg_update_en,
@@ -260,7 +260,7 @@ module idu_id_pipe #(
     // 非法指令信号传递
     wire illegal_inst_dnxt = flush_en ? 1'b0 : illegal_inst_i;
     wire illegal_inst;
-    gnrl_dfflr #(1) illegal_inst_ff (
+    gnrl_dfflr_dmux #(1) illegal_inst_ff (
         clk,
         rst_n,
         reg_update_en,
@@ -283,7 +283,7 @@ module idu_id_pipe #(
     // 传递rs1_re
     wire rs1_re_dnxt = flush_en ? 1'b0 : rs1_re;
     wire rs1_re_q;
-    gnrl_dfflr #(1) rs1_re_ff (
+    gnrl_dfflr_dmux #(1) rs1_re_ff (
         clk,
         rst_n,
         reg_update_en,
@@ -295,7 +295,7 @@ module idu_id_pipe #(
     // 传递rs2_re
     wire rs2_re_dnxt = flush_en ? 1'b0 : rs2_re;
     wire rs2_re_q;
-    gnrl_dfflr #(1) rs2_re_ff (
+    gnrl_dfflr_dmux #(1) rs2_re_ff (
         clk,
         rst_n,
         reg_update_en,

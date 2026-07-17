@@ -91,7 +91,7 @@ module wbu (
     // === 使用FIFO模块实例化各种缓冲区 ===
     localparam int unsigned MUL_FIFO_DEPTH = 1;
     localparam int unsigned ALU_FIFO_DEPTH = 2;
-    localparam int unsigned WB_SLOT_COUNT = (1 << `COMMIT_ID_WIDTH);
+    localparam int unsigned WB_REG_COUNT = (1 << `REG_ADDR_WIDTH);
 
     // MUL FIFO
     wire [`REG_DATA_WIDTH-1:0] mul_fifo_wdata;
@@ -149,9 +149,21 @@ module wbu (
 
     wire any_fifo_valid = !mul_fifo_empty || !alu_fifo_empty;
 
-    reg [WB_SLOT_COUNT-1:0] wb_slot_valid;
-    reg [WB_SLOT_COUNT-1:0] wb_slot_latest;
-    reg [`REG_ADDR_WIDTH-1:0] wb_slot_waddr [0:WB_SLOT_COUNT-1];
+    // The old WAW filter mirrored the four outstanding scoreboard slots and
+    // compared every saved destination on each allocation.  Besides storing
+    // redundant state, that made the late dispatch issue decision drive the
+    // CE of every slot-valid/latest flop.
+    //
+    // Keep the inverse mapping instead: every architectural register records
+    // the commit ID of its youngest allocated writer.  A completing result is
+    // architecturally live exactly when its ID still owns its destination.
+    // Commit IDs are not reused while outstanding, so stale entries need no
+    // explicit clear/valid bit; every result presented here has previously
+    // passed through the allocation write below.  No reset lets this infer as
+    // a small 32xCOMMIT_ID_WIDTH distributed RAM instead of a global-CE flop
+    // bank.
+    (* ram_style = "distributed" *)
+    reg [`COMMIT_ID_WIDTH-1:0] wb_reg_owner [0:WB_REG_COUNT-1];
 
     // === ready信号修改为FIFO未满 ===
     assign mul_ready_o = !mul_fifo_full;
@@ -180,122 +192,98 @@ module wbu (
     assign alu_fifo_push = alu_active && alu_ready_o && (lsu_active || any_fifo_valid);
     assign alu_fifo_pop = alu_fifo_en;
 
-    wire [WB_SLOT_COUNT-1:0] commit_clear_mask;
-    generate
-        genvar wb_slot_g;
-        for (wb_slot_g = 0; wb_slot_g < WB_SLOT_COUNT; wb_slot_g = wb_slot_g + 1) begin : gen_commit_clear_mask
-            localparam int unsigned WB_SLOT_ID = wb_slot_g;
-            assign commit_clear_mask[wb_slot_g] =
-                (lsu_active && (lsu_commit_id_i == WB_SLOT_ID)) ||
-                (mul_fifo_en && (mul_fifo_commit_id == WB_SLOT_ID)) ||
-                (alu_fifo_en && (alu_fifo_commit_id == WB_SLOT_ID)) ||
-                (mul_en && (mul_commit_id_i == WB_SLOT_ID)) ||
-                (div_en && (div_commit_id_i == WB_SLOT_ID)) ||
-                (alu_en && (alu_commit_id_i == WB_SLOT_ID)) ||
-                (csr_en && (csr_commit_id_i == WB_SLOT_ID));
-        end
-    endgenerate
+    localparam logic [2:0] WB_SRC_NONE     = 3'd0;
+    localparam logic [2:0] WB_SRC_LSU      = 3'd1;
+    localparam logic [2:0] WB_SRC_MUL_FIFO = 3'd2;
+    localparam logic [2:0] WB_SRC_ALU_FIFO = 3'd3;
+    localparam logic [2:0] WB_SRC_MUL      = 3'd4;
+    localparam logic [2:0] WB_SRC_DIV      = 3'd5;
+    localparam logic [2:0] WB_SRC_ALU      = 3'd6;
+    localparam logic [2:0] WB_SRC_CSR      = 3'd7;
 
-    // === 写数据和地址多路选择器，全部与或逻辑 ===
-    logic [`REG_DATA_WIDTH-1:0] reg_wdata_r;
+    // === 写地址/提交号/来源选择 ===
     logic [`REG_ADDR_WIDTH-1:0] reg_waddr_r;
     logic [`COMMIT_ID_WIDTH-1:0] commit_id_r;
     logic reg_we_r;
     logic commit_valid_sel;
+    logic [2:0] wb_src_sel_r;
     wire commit_valid_r;
 
     always_comb begin
-        reg_wdata_r = `ZeroWord;
         reg_waddr_r = {`REG_ADDR_WIDTH{1'b0}};
         commit_id_r = {`COMMIT_ID_WIDTH{1'b0}};
         reg_we_r = 1'b0;
         commit_valid_sel = 1'b0;
+        wb_src_sel_r = WB_SRC_NONE;
 
         if (lsu_active) begin
-            reg_wdata_r = lsu_reg_wdata_i;
             reg_waddr_r = lsu_reg_waddr_i;
             commit_id_r = lsu_commit_id_i;
             commit_valid_sel = 1'b1;
-            reg_we_r = wb_slot_latest[lsu_commit_id_i];
+            wb_src_sel_r = WB_SRC_LSU;
         end else if (mul_fifo_en) begin
-            reg_wdata_r = mul_fifo_wdata;
             reg_waddr_r = mul_fifo_waddr;
             commit_id_r = mul_fifo_commit_id;
             commit_valid_sel = 1'b1;
-            reg_we_r = wb_slot_latest[mul_fifo_commit_id];
+            wb_src_sel_r = WB_SRC_MUL_FIFO;
         end else if (alu_fifo_en) begin
-            reg_wdata_r = alu_fifo_wdata;
             reg_waddr_r = alu_fifo_waddr;
             commit_id_r = alu_fifo_commit_id;
             commit_valid_sel = 1'b1;
-            reg_we_r = wb_slot_latest[alu_fifo_commit_id];
+            wb_src_sel_r = WB_SRC_ALU_FIFO;
         end else if (mul_en) begin
-            reg_wdata_r = mul_reg_wdata_i;
             reg_waddr_r = mul_reg_waddr_i;
             commit_id_r = mul_commit_id_i;
             commit_valid_sel = 1'b1;
-            reg_we_r = wb_slot_latest[mul_commit_id_i];
+            wb_src_sel_r = WB_SRC_MUL;
         end else if (div_en) begin
-            reg_wdata_r = div_reg_wdata_i;
             reg_waddr_r = div_reg_waddr_i;
             commit_id_r = div_commit_id_i;
             commit_valid_sel = 1'b1;
-            reg_we_r = wb_slot_latest[div_commit_id_i];
+            wb_src_sel_r = WB_SRC_DIV;
         end else if (alu_en) begin
-            reg_wdata_r = alu_reg_wdata_i;
             reg_waddr_r = alu_reg_waddr_i;
             commit_id_r = alu_commit_id_i;
             commit_valid_sel = 1'b1;
-            reg_we_r = wb_slot_latest[alu_commit_id_i];
+            wb_src_sel_r = WB_SRC_ALU;
         end else if (csr_en) begin
-            reg_wdata_r = csr_reg_wdata_i;
             reg_waddr_r = csr_reg_waddr_i;
             commit_id_r = csr_commit_id_i;
             commit_valid_sel = 1'b1;
-            reg_we_r = wb_slot_latest[csr_commit_id_i];
+            wb_src_sel_r = WB_SRC_CSR;
+        end
+
+        // One asynchronous owner lookup is shared by every arbitration source.
+        // This is intentionally outside the priority chain so synthesis only
+        // needs one read port (and therefore one tiny RAM copy).
+        if (commit_valid_sel) begin
+            reg_we_r = (reg_waddr_r != `ZeroReg) &&
+                       (wb_reg_owner[reg_waddr_r] == commit_id_r);
         end
     end
 
     assign commit_valid_r = commit_valid_sel;
 
-    integer wb_slot_i;
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            wb_slot_valid <= {WB_SLOT_COUNT{1'b0}};
-            wb_slot_latest <= {WB_SLOT_COUNT{1'b0}};
-        end else begin
-            for (wb_slot_i = 0; wb_slot_i < WB_SLOT_COUNT; wb_slot_i = wb_slot_i + 1) begin
-                if (commit_clear_mask[wb_slot_i]) begin
-                    wb_slot_valid[wb_slot_i] <= 1'b0;
-                    wb_slot_latest[wb_slot_i] <= 1'b0;
-                end
-            end
-
-            if (alloc_valid_i && (alloc_waddr_i != `ZeroReg)) begin
-                for (wb_slot_i = 0; wb_slot_i < WB_SLOT_COUNT; wb_slot_i = wb_slot_i + 1) begin
-                    if (wb_slot_valid[wb_slot_i] &&
-                        (wb_slot_waddr[wb_slot_i] == alloc_waddr_i)) begin
-                        wb_slot_latest[wb_slot_i] <= 1'b0;
-                    end
-                end
-                wb_slot_valid[alloc_commit_id_i] <= 1'b1;
-                wb_slot_latest[alloc_commit_id_i] <= 1'b1;
-            end
-        end
-    end
-
     always_ff @(posedge clk) begin
         if (alloc_valid_i && (alloc_waddr_i != `ZeroReg)) begin
-            wb_slot_waddr[alloc_commit_id_i] <= alloc_waddr_i;
+            wb_reg_owner[alloc_waddr_i] <= alloc_commit_id_i;
         end
     end
 
     // === 写回输出一级流水寄存器 ===
-    reg [`REG_DATA_WIDTH-1:0] reg_wdata_ff;
+    reg [2:0] wb_src_sel_ff;
+    reg [`REG_DATA_WIDTH-1:0] lsu_wdata_ff;
+    reg [`REG_DATA_WIDTH-1:0] mul_fifo_wdata_ff;
+    reg [`REG_DATA_WIDTH-1:0] alu_fifo_wdata_ff;
+    reg [`REG_DATA_WIDTH-1:0] mul_wdata_ff;
+    reg [`REG_DATA_WIDTH-1:0] div_wdata_ff;
+    reg [`REG_DATA_WIDTH-1:0] alu_wdata_ff;
+    reg [`REG_DATA_WIDTH-1:0] csr_reg_wdata_ff;
     reg [`REG_ADDR_WIDTH-1:0] reg_waddr_ff;
     reg [`COMMIT_ID_WIDTH-1:0] commit_id_ff;
     reg reg_we_ff;
     reg commit_valid_ff;
+    logic [`REG_DATA_WIDTH-1:0] reg_wdata_mux;
 
     // csr输出打一拍
     reg csr_we_ff;
@@ -307,24 +295,45 @@ module wbu (
             reg_we_ff       <= 1'b0;
             commit_valid_ff <= 1'b0;
             csr_we_ff       <= 1'b0;
+            wb_src_sel_ff   <= WB_SRC_NONE;
         end else begin
             reg_we_ff       <= reg_we_r;
             commit_valid_ff <= commit_valid_r;
             csr_we_ff       <= csr_reg_active ? (csr_en && csr_we_i) : csr_we_i;
+            wb_src_sel_ff   <= wb_src_sel_r;
         end
     end
 
     always_ff @(posedge clk) begin
-        reg_wdata_ff <= reg_wdata_r;
-        reg_waddr_ff <= reg_waddr_r;
-        commit_id_ff <= commit_id_r;
-        csr_wdata_ff <= csr_wdata_i;
-        csr_waddr_ff <= csr_waddr_i;
+        lsu_wdata_ff      <= lsu_reg_wdata_i;
+        mul_fifo_wdata_ff <= mul_fifo_wdata;
+        alu_fifo_wdata_ff <= alu_fifo_wdata;
+        mul_wdata_ff      <= mul_reg_wdata_i;
+        div_wdata_ff      <= div_reg_wdata_i;
+        alu_wdata_ff      <= alu_reg_wdata_i;
+        csr_reg_wdata_ff  <= csr_reg_wdata_i;
+        reg_waddr_ff      <= reg_waddr_r;
+        commit_id_ff      <= commit_id_r;
+        csr_wdata_ff      <= csr_wdata_i;
+        csr_waddr_ff      <= csr_waddr_i;
+    end
+
+    always_comb begin
+        unique case (wb_src_sel_ff)
+            WB_SRC_LSU:      reg_wdata_mux = lsu_wdata_ff;
+            WB_SRC_MUL_FIFO: reg_wdata_mux = mul_fifo_wdata_ff;
+            WB_SRC_ALU_FIFO: reg_wdata_mux = alu_fifo_wdata_ff;
+            WB_SRC_MUL:      reg_wdata_mux = mul_wdata_ff;
+            WB_SRC_DIV:      reg_wdata_mux = div_wdata_ff;
+            WB_SRC_ALU:      reg_wdata_mux = alu_wdata_ff;
+            WB_SRC_CSR:      reg_wdata_mux = csr_reg_wdata_ff;
+            default:         reg_wdata_mux = `ZeroWord;
+        endcase
     end
 
     // 输出到寄存器文件的信号（改为流水寄存器输出）
     assign reg_we_o      = reg_we_ff;
-    assign reg_wdata_o   = reg_wdata_ff;
+    assign reg_wdata_o   = reg_wdata_mux;
     assign reg_waddr_o   = reg_waddr_ff;
 
     // CSR寄存器写回信号打一拍输出

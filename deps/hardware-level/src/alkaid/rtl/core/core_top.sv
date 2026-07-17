@@ -210,6 +210,8 @@ module core_top #(
     wire [`REG_DATA_WIDTH-1:0] exu_alu_reg_wdata_o;
     wire exu_alu_reg_we_o;
     wire [`REG_ADDR_WIDTH-1:0] exu_alu_reg_waddr_o;
+    wire exu_alu_agu_forward_valid_o;
+    wire [`BUS_ADDR_WIDTH-1:0] exu_alu_agu_forward_data_o;
     wire exu_alu_bypass_valid;
 
     wire [`REG_DATA_WIDTH-1:0] exu_mul_reg_wdata_o;
@@ -223,6 +225,9 @@ module core_top #(
 
     wire [`REG_DATA_WIDTH-1:0] exu_lsu_reg_wdata_o;
     wire exu_lsu_reg_we_o;
+    wire exu_lsu_bypass_hot_valid_o;
+    wire exu_lsu_dtcm_bypass_lookahead_valid_o;
+    wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_dtcm_bypass_lookahead_commit_id_o;
     wire [`REG_ADDR_WIDTH-1:0] exu_lsu_reg_waddr_o;
     wire exu_lsu_hot_cache_ready_o;
     wire exu_lsu_hot_cache_meta_valid_o;
@@ -637,7 +642,14 @@ module core_top #(
         .exu_alu_bypass_commit_id_i(exu_alu_commit_id_o),
         .exu_alu_bypass_bank_i(exu_alu_bypass_bank_o),
         .exu_alu_bypass_data_i(exu_alu_reg_wdata_o),
+        .exu_alu_agu_forward_valid_i(exu_alu_agu_forward_valid_o),
+        .exu_alu_agu_forward_data_i(exu_alu_agu_forward_data_o),
         .exu_lsu_bypass_valid_i(exu_lsu_reg_we_o),
+        .exu_lsu_bypass_hot_valid_i(exu_lsu_bypass_hot_valid_o),
+        .exu_lsu_dtcm_bypass_lookahead_valid_i
+            (exu_lsu_dtcm_bypass_lookahead_valid_o),
+        .exu_lsu_dtcm_bypass_lookahead_commit_id_i
+            (exu_lsu_dtcm_bypass_lookahead_commit_id_o),
         .exu_lsu_bypass_commit_id_i(exu_lsu_commit_id_o),
         .exu_lsu_bypass_data_i(exu_lsu_reg_wdata_o[`BUS_ADDR_WIDTH-1:0]),
         .lsu_hot_cache_ready_i(exu_lsu_hot_cache_ready_o),
@@ -884,6 +896,8 @@ module core_top #(
         .alu_reg_we_o   (exu_alu_reg_we_o),
         .alu_reg_waddr_o(exu_alu_reg_waddr_o),
         .alu_commit_id_o(exu_alu_commit_id_o),
+        .alu_agu_forward_valid_o(exu_alu_agu_forward_valid_o),
+        .alu_agu_forward_data_o(exu_alu_agu_forward_data_o),
 
         // MUL/DIV结果输出
         .mul_reg_wdata_o(exu_mul_reg_wdata_o),
@@ -898,6 +912,11 @@ module core_top #(
 
         .lsu_reg_wdata_o(exu_lsu_reg_wdata_o),
         .lsu_reg_we_o   (exu_lsu_reg_we_o),
+        .lsu_bypass_hot_valid_o(exu_lsu_bypass_hot_valid_o),
+        .lsu_dtcm_bypass_lookahead_valid_o
+            (exu_lsu_dtcm_bypass_lookahead_valid_o),
+        .lsu_dtcm_bypass_lookahead_commit_id_o
+            (exu_lsu_dtcm_bypass_lookahead_commit_id_o),
         .lsu_reg_waddr_o(exu_lsu_reg_waddr_o),
         .lsu_commit_id_o(exu_lsu_commit_id_o),
         .lsu_hot_cache_ready_o(exu_lsu_hot_cache_ready_o),

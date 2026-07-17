@@ -79,6 +79,7 @@ module inst_reserve_stack #(
             reg [1:0] fifo_count;
             reg       wr_ptr;
             reg       rd_ptr;
+            reg       fifo_full_r;
             (* ram_style = "distributed" *) reg [FIFO_DATA_WIDTH-1:0] fifo_mem [0:1];
 
             wire fifo_empty = (fifo_count == 2'd0);
@@ -104,7 +105,7 @@ module inst_reserve_stack #(
             assign is_pred_jalr_o   = output_data.is_pred_jalr;
             assign pred_target_o    = output_data.pred_target;
             assign inst_valid_o     = fifo_empty ? inst_valid_i : 1'b1;
-            assign fifo_full_o      = fifo_full;
+            assign fifo_full_o      = fifo_full_r;
 
             if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta
                 reg meta_pred_taken [0:1];
@@ -145,25 +146,138 @@ module inst_reserve_stack #(
                     fifo_count <= 2'd0;
                     wr_ptr <= 1'b0;
                     rd_ptr <= 1'b0;
+                    fifo_full_r <= 1'b0;
                 end else if (fifo_flush_i) begin
                     fifo_count <= 2'd0;
                     wr_ptr <= 1'b0;
                     rd_ptr <= 1'b0;
+                    fifo_full_r <= 1'b0;
                 end else begin
                     case (fifo_op)
                         2'b10: begin
                             wr_ptr <= ~wr_ptr;
                             fifo_count <= fifo_count + 2'd1;
+                            fifo_full_r <= ((fifo_count + 2'd1) == 2'd2);
                         end
                         2'b01: begin
                             rd_ptr <= ~rd_ptr;
                             fifo_count <= fifo_count - 2'd1;
+                            fifo_full_r <= 1'b0;
                         end
                         2'b11: begin
                             wr_ptr <= ~wr_ptr;
                             rd_ptr <= ~rd_ptr;
+                            fifo_full_r <= fifo_full;
                         end
                         default: begin
+                            fifo_full_r <= fifo_full;
+                        end
+                    endcase
+                end
+            end
+        end else if (FIFO_DEPTH == 3) begin : gen_depth3_ring
+            typedef struct packed {
+                logic [`INST_DATA_WIDTH-1:0] inst;
+                logic [`INST_ADDR_WIDTH-1:0] inst_addr;
+                logic                        inst_len_2;
+                logic                        pred_taken;
+                logic                        is_pred_branch;
+                logic                        is_pred_jalr;
+                logic [`INST_ADDR_WIDTH-1:0] pred_target;
+                logic [BPU_GHR_BITS-1:0]     pred_ghr;
+            } fifo_data_t;
+
+            localparam int FIFO_DATA_WIDTH = $bits(fifo_data_t);
+            // The hazard decision arrives late.  Force the four local ring
+            // state registers to use D-input hold muxes, rather than making
+            // that decision a shared dedicated-CE endpoint.
+            (* extract_enable = "no" *) reg [1:0] fifo_count;
+            (* extract_enable = "no" *) reg [1:0] wr_ptr;
+            (* extract_enable = "no" *) reg [1:0] rd_ptr;
+            (* extract_enable = "no" *) reg       fifo_full_r;
+            (* ram_style = "distributed" *)
+            reg [FIFO_DATA_WIDTH-1:0] fifo_mem [0:2];
+
+            function automatic [1:0] ptr_inc3;
+                input [1:0] ptr;
+                begin
+                    ptr_inc3 = (ptr == 2'd2) ? 2'd0 : (ptr + 2'd1);
+                end
+            endfunction
+
+            wire fifo_empty = (fifo_count == 2'd0);
+            wire fifo_full = (fifo_count == 2'd3);
+            wire push_en = inst_valid_i && (push_req_i || !fifo_empty);
+            wire pop_en = !fifo_empty && !fifo_stall_i;
+            wire push_do = push_en && !fifo_full;
+            wire [1:0] fifo_op = {push_do, pop_en};
+
+            fifo_data_t input_data;
+            assign input_data.inst           = inst_i;
+            assign input_data.inst_addr      = inst_addr_i;
+            assign input_data.inst_len_2     = ENABLE_C ? inst_len_2_i : 1'b0;
+            assign input_data.pred_taken     =
+                ENABLE_BPU_ENHANCED ? pred_taken_i : 1'b0;
+            assign input_data.is_pred_branch = is_pred_branch_i;
+            assign input_data.is_pred_jalr   = is_pred_jalr_i;
+            assign input_data.pred_target    = pred_target_i;
+            assign input_data.pred_ghr       =
+                ENABLE_BPU_ENHANCED ? pred_ghr_i : {BPU_GHR_BITS{1'b0}};
+
+            fifo_data_t output_data;
+            assign output_data = fifo_empty ? input_data :
+                                 fifo_data_t'(fifo_mem[rd_ptr]);
+
+            assign inst_o           = output_data.inst;
+            assign inst_addr_o      = output_data.inst_addr;
+            assign inst_len_2_o     = ENABLE_C ? output_data.inst_len_2 : 1'b0;
+            assign pred_taken_o     =
+                ENABLE_BPU_ENHANCED ? output_data.pred_taken : 1'b0;
+            assign is_pred_branch_o = output_data.is_pred_branch;
+            assign is_pred_jalr_o   = output_data.is_pred_jalr;
+            assign pred_target_o    = output_data.pred_target;
+            assign pred_ghr_o       =
+                ENABLE_BPU_ENHANCED ? output_data.pred_ghr :
+                                      {BPU_GHR_BITS{1'b0}};
+            assign inst_valid_o     = fifo_empty ? inst_valid_i : 1'b1;
+            assign fifo_full_o      = fifo_full_r;
+
+            always_ff @(posedge clk) begin
+                if (push_do) begin
+                    fifo_mem[wr_ptr] <= input_data;
+                end
+            end
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    fifo_count <= 2'd0;
+                    wr_ptr <= 2'd0;
+                    rd_ptr <= 2'd0;
+                    fifo_full_r <= 1'b0;
+                end else if (fifo_flush_i) begin
+                    fifo_count <= 2'd0;
+                    wr_ptr <= 2'd0;
+                    rd_ptr <= 2'd0;
+                    fifo_full_r <= 1'b0;
+                end else begin
+                    unique case (fifo_op)
+                        2'b10: begin
+                            wr_ptr <= ptr_inc3(wr_ptr);
+                            fifo_count <= fifo_count + 2'd1;
+                            fifo_full_r <= ((fifo_count + 2'd1) == 2'd3);
+                        end
+                        2'b01: begin
+                            rd_ptr <= ptr_inc3(rd_ptr);
+                            fifo_count <= fifo_count - 2'd1;
+                            fifo_full_r <= 1'b0;
+                        end
+                        2'b11: begin
+                            wr_ptr <= ptr_inc3(wr_ptr);
+                            rd_ptr <= ptr_inc3(rd_ptr);
+                            fifo_full_r <= fifo_full;
+                        end
+                        default: begin
+                            fifo_full_r <= fifo_full;
                         end
                     endcase
                 end
@@ -171,10 +285,12 @@ module inst_reserve_stack #(
         end else begin : gen_generic
             // FIFO状态信号
             localparam PTR_WIDTH = (FIFO_DEPTH <= 1) ? 1 : $clog2(FIFO_DEPTH);
+            localparam COUNT_WIDTH = $clog2(FIFO_DEPTH) + 1;
 
-            reg  [  $clog2(FIFO_DEPTH):0] fifo_count;
+            reg  [       COUNT_WIDTH-1:0] fifo_count;
             reg  [         PTR_WIDTH-1:0] wr_ptr;
             reg  [         PTR_WIDTH-1:0] rd_ptr;
+            reg                           fifo_full_r;
 
             // FIFO满和空状态
             wire                          fifo_empty = (fifo_count == 0);
@@ -183,8 +299,9 @@ module inst_reserve_stack #(
             // 推入和弹出条件
             wire                          push_en = inst_valid_i && (push_req_i || !fifo_empty);
             wire                          pop_en = !fifo_empty && !fifo_stall_i;
+            wire                          push_do = push_en && !fifo_full;
             // FIFO操作控制
-            wire [                   1:0] fifo_op = {push_en && !fifo_full, pop_en};
+            wire [                   1:0] fifo_op = {push_do, pop_en};
 
             // 打包输入数据结构
             typedef struct packed {
@@ -198,7 +315,7 @@ module inst_reserve_stack #(
 
             // FIFO存储器
             localparam int FIFO_DATA_WIDTH = $bits(fifo_data_t);
-            (* ram_style = "distributed" *) reg [FIFO_DATA_WIDTH-1:0] fifo_mem [0:FIFO_DEPTH-1];
+            fifo_data_t fifo_mem [0:FIFO_DEPTH-1];
 
             function automatic [PTR_WIDTH-1:0] ptr_inc;
                 input [PTR_WIDTH-1:0] ptr;
@@ -264,11 +381,16 @@ module inst_reserve_stack #(
             end
 
             // FIFO满状态输出
-            assign fifo_full_o      = fifo_full;
+            assign fifo_full_o      = fifo_full_r;
 
-            always_ff @(posedge clk) begin
-                if (fifo_op[1]) begin
-                    fifo_mem[wr_ptr] <= input_data;
+            genvar fifo_mem_i;
+            for (fifo_mem_i = 0; fifo_mem_i < FIFO_DEPTH; fifo_mem_i = fifo_mem_i + 1) begin : gen_fifo_mem_regs
+                localparam logic [PTR_WIDTH-1:0] FIFO_MEM_IDX = fifo_mem_i;
+
+                always_ff @(posedge clk) begin
+                    if (fifo_op[1] && (wr_ptr == FIFO_MEM_IDX)) begin
+                        fifo_mem[fifo_mem_i] <= input_data;
+                    end
                 end
             end
 
@@ -278,28 +400,34 @@ module inst_reserve_stack #(
                     fifo_count <= 0;
                     wr_ptr     <= 0;
                     rd_ptr     <= 0;
+                    fifo_full_r <= 1'b0;
                 end else if (fifo_flush_i) begin
                     fifo_count <= 0;
                     wr_ptr     <= 0;
                     rd_ptr     <= 0;
+                    fifo_full_r <= 1'b0;
                 end else begin
                     // 处理FIFO推入和弹出
                     case (fifo_op)
                         2'b10: begin  // 只推入
                             wr_ptr           <= ptr_inc(wr_ptr);
                             fifo_count <= fifo_count + 1'd1;
+                            fifo_full_r <= ((fifo_count + 1'd1) == FIFO_DEPTH);
                         end
                         2'b01: begin  // 只弹出
                             rd_ptr <= ptr_inc(rd_ptr);
                             fifo_count <= fifo_count - 1'd1;
+                            fifo_full_r <= 1'b0;
                         end
                         2'b11: begin  // 同时推入和弹出
                             wr_ptr           <= ptr_inc(wr_ptr);
                             rd_ptr           <= ptr_inc(rd_ptr);
                             // fifo_count保持不变
+                            fifo_full_r <= fifo_full;
                         end
                         default: begin  // 2'b00: 无操作
                             // 保持当前状态
+                            fifo_full_r <= fifo_full;
                         end
                     endcase
                 end

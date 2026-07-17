@@ -28,9 +28,7 @@
 module ifu_axi_master #(
     parameter ID_WIDTH   = 2,   // AXI ID宽度
     parameter C_M_AXI_ADDR_WIDTH = 32,  // AXI地址宽度
-    parameter C_M_AXI_DATA_WIDTH = 32,  // AXI数据宽度
-    parameter bit ENABLE_BPU_ENHANCED = 1'b0,
-    parameter int BPU_GHR_BITS = 2
+    parameter C_M_AXI_DATA_WIDTH = 32  // AXI数据宽度
 ) (
     // 基本信号
     input wire clk,
@@ -42,24 +40,23 @@ module ifu_axi_master #(
     input wire fast_redirect_valid_i,
     input wire [`INST_ADDR_WIDTH-1:0] fast_redirect_addr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pc_i,  // PC指针
-    input wire                        pred_taken_i,
-    input wire                        is_pred_branch_i,
-    input wire                        is_pred_jalr_i,
-    input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
-    input wire [BPU_GHR_BITS-1:0]     pred_ghr_i,
     output wire read_resp_error_o,  // 读响应错误信号
 
     // 输出
     output wire [`INST_DATA_WIDTH-1:0] inst_data_o,   // 指令数据输出
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,   // 指令地址输出
-    output wire                        pred_taken_o,
-    output wire                        is_pred_branch_o,
-    output wire                        is_pred_jalr_o,
-    output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
-    output wire [BPU_GHR_BITS-1:0]     pred_ghr_o,
     output wire                        inst_valid_o,  // 指令有效信号输出
     output wire                        pc_stall_o,    // PC暂停信号输出
     output wire                        fast_redirect_fire_o,
+
+    // Narrow controls for the predictor-local request metadata store.
+    output wire                        meta_addr_push_o,
+    output wire                        meta_addr_push_ptr_o,
+    output wire                        meta_addr_rd_ptr_o,
+    output wire                        meta_inst_push_o,
+    output wire                        meta_inst_wr_ptr_o,
+    output wire                        meta_inst_rd_ptr_o,
+    output wire                        meta_inst_fifo_empty_o,
 
     // AXI-Lite读地址通道
     output wire [C_M_AXI_ADDR_WIDTH-1:0] M_AXI_ARADDR,
@@ -175,6 +172,13 @@ module ifu_axi_master #(
     assign pc_stall_o = (M_AXI_ARVALID && !M_AXI_ARREADY) || addr_fifo_full ||
                         req_id_fifo_full || !inst_fifo_pop_room;
     assign fast_redirect_fire_o = fast_redirect_fire;
+    assign meta_addr_push_o = push_addr_fifo;
+    assign meta_addr_push_ptr_o = addr_push_ptr;
+    assign meta_addr_rd_ptr_o = addr_rd_ptr;
+    assign meta_inst_push_o = push_inst_fifo;
+    assign meta_inst_wr_ptr_o = inst_wr_ptr;
+    assign meta_inst_rd_ptr_o = inst_rd_ptr;
+    assign meta_inst_fifo_empty_o = inst_fifo_empty;
 
     assign ar_ready_for_req =
         !stall_axi_i && !addr_fifo_full && !req_id_fifo_full &&
@@ -358,66 +362,5 @@ module ifu_axi_master #(
     assign inst_data_o = !inst_fifo_empty ? inst_fifo_data[inst_rd_ptr] : selected_inst_data;
     assign inst_addr_o = !inst_fifo_empty ? inst_fifo_addr[inst_rd_ptr] : resp_addr;
     assign inst_valid_o = !inst_fifo_empty || valid_resp;
-
-    generate
-        if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_bpu_meta_fifo
-            reg addr_fifo_pred_taken [ADDR_FIFO_DEPTH];
-            reg addr_fifo_is_pred_branch [ADDR_FIFO_DEPTH];
-            reg addr_fifo_is_pred_jalr [ADDR_FIFO_DEPTH];
-            reg [`INST_ADDR_WIDTH-1:0] addr_fifo_pred_target [ADDR_FIFO_DEPTH];
-            reg [BPU_GHR_BITS-1:0] addr_fifo_pred_ghr [ADDR_FIFO_DEPTH];
-
-            reg inst_fifo_pred_taken [INST_FIFO_DEPTH];
-            reg inst_fifo_is_pred_branch [INST_FIFO_DEPTH];
-            reg inst_fifo_is_pred_jalr [INST_FIFO_DEPTH];
-            reg [`INST_ADDR_WIDTH-1:0] inst_fifo_pred_target [INST_FIFO_DEPTH];
-            reg [BPU_GHR_BITS-1:0] inst_fifo_pred_ghr [INST_FIFO_DEPTH];
-
-            always_ff @(posedge clk) begin
-                if (push_addr_fifo) begin
-                    addr_fifo_pred_taken[addr_push_ptr] <= pred_taken_i;
-                    addr_fifo_is_pred_branch[addr_push_ptr] <= is_pred_branch_i;
-                    addr_fifo_is_pred_jalr[addr_push_ptr] <= is_pred_jalr_i;
-                    addr_fifo_pred_target[addr_push_ptr] <= pred_target_i;
-                    addr_fifo_pred_ghr[addr_push_ptr] <= pred_ghr_i;
-                end
-
-                if (push_inst_fifo) begin
-                    inst_fifo_pred_taken[inst_wr_ptr] <=
-                        addr_fifo_pred_taken[addr_rd_ptr];
-                    inst_fifo_is_pred_branch[inst_wr_ptr] <=
-                        addr_fifo_is_pred_branch[addr_rd_ptr];
-                    inst_fifo_is_pred_jalr[inst_wr_ptr] <=
-                        addr_fifo_is_pred_jalr[addr_rd_ptr];
-                    inst_fifo_pred_target[inst_wr_ptr] <=
-                        addr_fifo_pred_target[addr_rd_ptr];
-                    inst_fifo_pred_ghr[inst_wr_ptr] <=
-                        addr_fifo_pred_ghr[addr_rd_ptr];
-                end
-            end
-
-            assign pred_taken_o =
-                !inst_fifo_empty ? inst_fifo_pred_taken[inst_rd_ptr] :
-                                   addr_fifo_pred_taken[addr_rd_ptr];
-            assign is_pred_branch_o =
-                !inst_fifo_empty ? inst_fifo_is_pred_branch[inst_rd_ptr] :
-                                   addr_fifo_is_pred_branch[addr_rd_ptr];
-            assign is_pred_jalr_o =
-                !inst_fifo_empty ? inst_fifo_is_pred_jalr[inst_rd_ptr] :
-                                   addr_fifo_is_pred_jalr[addr_rd_ptr];
-            assign pred_target_o =
-                !inst_fifo_empty ? inst_fifo_pred_target[inst_rd_ptr] :
-                                   addr_fifo_pred_target[addr_rd_ptr];
-            assign pred_ghr_o =
-                !inst_fifo_empty ? inst_fifo_pred_ghr[inst_rd_ptr] :
-                                   addr_fifo_pred_ghr[addr_rd_ptr];
-        end else begin : gen_no_enhanced_bpu_meta_fifo
-            assign pred_taken_o = 1'b0;
-            assign is_pred_branch_o = 1'b0;
-            assign is_pred_jalr_o = 1'b0;
-            assign pred_target_o = {`INST_ADDR_WIDTH{1'b0}};
-            assign pred_ghr_o = {BPU_GHR_BITS{1'b0}};
-        end
-    endgenerate
 
 endmodule

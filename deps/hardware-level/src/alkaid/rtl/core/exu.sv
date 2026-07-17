@@ -166,6 +166,8 @@ module exu #(
     output wire                        alu_reg_we_o,
     output wire [ `REG_ADDR_WIDTH-1:0] alu_reg_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] alu_commit_id_o,
+    output wire                        alu_agu_forward_valid_o,
+    output wire [`BUS_ADDR_WIDTH-1:0]  alu_agu_forward_data_o,
 
     output wire [ `REG_DATA_WIDTH-1:0] mul_reg_wdata_o,
     output wire                        mul_reg_we_o,
@@ -179,6 +181,9 @@ module exu #(
 
     output wire [ `REG_DATA_WIDTH-1:0] lsu_reg_wdata_o,
     output wire                        lsu_reg_we_o,
+    output wire                        lsu_bypass_hot_valid_o,
+    output wire                        lsu_dtcm_bypass_lookahead_valid_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] lsu_dtcm_bypass_lookahead_commit_id_o,
     output wire [ `REG_ADDR_WIDTH-1:0] lsu_reg_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] lsu_commit_id_o,
     output wire                        alu_bypass_bank_o,
@@ -272,11 +277,9 @@ module exu #(
     // 新CSR握手相关信号
     wire                        csr_stall;
 
-    wire                        alu_compare_eq;
-    wire                        alu_compare_lt_signed;
-    wire                        alu_compare_lt_unsigned;
     wire                        alu_reg_we;
     wire [ `REG_ADDR_WIDTH-1:0] alu_reg_waddr;
+    wire [ `REG_DATA_WIDTH-1:0] alu_agu_forward_data;
 
     wire [ `REG_DATA_WIDTH-1:0] lsu_reg_wdata;
     wire                        lsu_reg_we;
@@ -332,6 +335,8 @@ module exu #(
     assign lsu_reg_we_o    = lsu_reg_we;
     assign lsu_reg_waddr_o = lsu_reg_waddr;
     assign lsu_commit_id_o = lsu_commit_id;
+    assign alu_agu_forward_data_o =
+        alu_agu_forward_data[`BUS_ADDR_WIDTH-1:0];
     assign mul_bypass_valid_o = mul_reg_we && mul_wb_ready_i;
     assign mul_bypass_commit_id_o = mul_commit_id;
     wire bypass_op1_used = |bypass_src_op1_i;
@@ -343,14 +348,8 @@ module exu #(
     wire bjp_pass_op1 = 1'b0;
     wire mul_pass_op1 = req_mul_i && bypass_op1_used;
     wire mul_pass_op2 = req_mul_i && bypass_op2_used;
-    wire fused_alu_store_req =
-        req_alu_i && req_mem_i && mem_op_store_i;
-    wire fused_alu_store_addsub =
-        fused_alu_store_req &&
-        (alu_op_info_i[`ALU_OP_ADD] || alu_op_info_i[`ALU_OP_SUB]);
     wire mem_pass_op2 =
-        req_mem_i && mem_op_store_i && !fused_alu_store_addsub &&
-        bypass_op2_used;
+        req_mem_i && mem_op_store_i && bypass_op2_used;
     wire [`REG_DATA_WIDTH-1:0] bypass_data_op1;
     wire [`REG_DATA_WIDTH-1:0] bypass_data_op2;
 
@@ -375,27 +374,20 @@ module exu #(
         .alu_bypass_bank_o  (alu_bypass_bank_o)
     );
 
+    // Conditional branches use the same forwarded operands as the ALU, but
+    // resolve them in the BRU instead of traversing the shared ALU datapath.
+    wire [`REG_DATA_WIDTH-1:0] branch_compare_op1 =
+        alu_pass_op1 ? bypass_data_op1 : alu_op1_i;
+    wire [`REG_DATA_WIDTH-1:0] branch_compare_op2 =
+        alu_pass_op2 ? bypass_data_op2 : alu_op2_i;
+
     // misaligned_fetch信号连线
     wire misaligned_fetch_bru;
     // wire misaligned_fetch_alu; // 目前ALU不产生该信号，仅作为输入
 
-    wire [`REG_DATA_WIDTH-1:0] fused_store_op1 =
-        alu_pass_op1 ? bypass_data_op1 : alu_op1_i;
-    wire [`REG_DATA_WIDTH-1:0] fused_store_op2 =
-        alu_pass_op2 ? bypass_data_op2 : alu_op2_i;
-    wire fused_store_sub = alu_op_info_i[`ALU_OP_SUB];
-    wire [`REG_DATA_WIDTH-1:0] fused_store_adder_in2 =
-        fused_store_sub ? ~fused_store_op2 : fused_store_op2;
-    wire [`REG_DATA_WIDTH:0] fused_store_adder_res =
-        {1'b0, fused_store_op1} + {1'b0, fused_store_adder_in2} +
-        {{`REG_DATA_WIDTH{1'b0}}, fused_store_sub};
-    wire [`REG_DATA_WIDTH-1:0] fused_store_result =
-        fused_store_adder_res[`REG_DATA_WIDTH-1:0];
-
     wire lsu_req_mem = req_mem_i;
     wire [`BUS_ADDR_WIDTH-1:0] lsu_mem_addr = mem_addr_i;
     wire [`REG_DATA_WIDTH-1:0] lsu_store_rs2_raw =
-        fused_alu_store_addsub ? fused_store_result :
         mem_pass_op2 ? bypass_data_op2 : mem_wdata_i;
     wire agu_mem_op_lb = req_mem_i && mem_op_lb_i;
     wire agu_mem_op_lh = req_mem_i && mem_op_lh_i;
@@ -504,6 +496,11 @@ module exu #(
         .lsu_hot_cache_meta_clear_o  (lsu_hot_cache_meta_clear_o),
         .reg_wdata_o                 (lsu_reg_wdata),
         .reg_we_o                    (lsu_reg_we),
+        .reg_hot_we_o                (lsu_bypass_hot_valid_o),
+        .reg_dtcm_bypass_lookahead_valid_o
+                                      (lsu_dtcm_bypass_lookahead_valid_o),
+        .reg_dtcm_bypass_lookahead_commit_id_o
+                                      (lsu_dtcm_bypass_lookahead_commit_id_o),
         .reg_waddr_o                 (lsu_reg_waddr),
         .commit_id_o                 (lsu_commit_id),
 
@@ -555,9 +552,11 @@ module exu #(
         // 连接misaligned_fetch信号
         .misaligned_fetch_i     (misaligned_fetch_bru),
         .result_o               (alu_reg_wdata_o),
-        .compare_eq_o           (alu_compare_eq),
-        .compare_lt_signed_o    (alu_compare_lt_signed),
-        .compare_lt_unsigned_o  (alu_compare_lt_unsigned),
+        .agu_forward_result_o   (alu_agu_forward_data),
+        .agu_forward_valid_o    (alu_agu_forward_valid_o),
+        .compare_eq_o           (),
+        .compare_lt_signed_o    (),
+        .compare_lt_unsigned_o  (),
         .reg_we_o               (alu_reg_we_o),
         .reg_waddr_o            (alu_reg_waddr_o),
         .commit_id_o            (alu_commit_id)
@@ -593,9 +592,8 @@ module exu #(
         .reg1_rdata_i         (reg1_rdata_i),
         .bjp_pass_op1_i       (bjp_pass_op1),
         .bjp_bypass_data_op1_i(bypass_data_op1),
-        .alu_compare_eq_i     (alu_compare_eq),
-        .alu_compare_lt_signed_i(alu_compare_lt_signed),
-        .alu_compare_lt_unsigned_i(alu_compare_lt_unsigned),
+        .branch_compare_op1_i (branch_compare_op1),
+        .branch_compare_op2_i (branch_compare_op2),
         .sys_op_fence_i       (sys_op_fence_i),
         .int_assert_i         (int_assert_i),
         .int_addr_i           (int_addr_i),

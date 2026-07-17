@@ -24,6 +24,46 @@
 
 `include "defines.svh"
 
+// One TAGE table maps to a simple dual-port distributed RAM.  The primary
+// asynchronous read shares its address with the sole synchronous write port;
+// the independent prediction address uses the second asynchronous read port.
+module enhanced_bpu_tage_lutram #(
+    parameter int ENTRY_WIDTH = 12,
+    parameter int INDEX_WIDTH = 7,
+    parameter int ENTRY_COUNT = 128
+) (
+    input wire clk,
+    input wire init_done_i,
+    input wire [INDEX_WIDTH-1:0] init_idx_i,
+    input wire [INDEX_WIDTH-1:0] pred_idx_i,
+    input wire [INDEX_WIDTH-1:0] update_idx_i,
+    input wire write_enable_i,
+    input wire [ENTRY_WIDTH-1:0] write_entry_i,
+    output wire [ENTRY_WIDTH-1:0] pred_entry_o,
+    output wire [ENTRY_WIDTH-1:0] update_entry_o
+);
+    // During the initialization sweep, update processing is disabled by the
+    // parent.  Reusing that read/write address for init keeps this block at
+    // exactly two addresses, matching the RAM128X1D SPO/DPO port template.
+    wire [INDEX_WIDTH-1:0] write_idx =
+        init_done_i ? update_idx_i : init_idx_i;
+    wire write_enable = !init_done_i || write_enable_i;
+    wire [ENTRY_WIDTH-1:0] write_entry =
+        init_done_i ? write_entry_i : {ENTRY_WIDTH{1'b0}};
+
+    (* ram_style = "distributed" *)
+    reg [ENTRY_WIDTH-1:0] entry_mem [0:ENTRY_COUNT-1];
+
+    assign update_entry_o = entry_mem[write_idx];
+    assign pred_entry_o = entry_mem[pred_idx_i];
+
+    always_ff @(posedge clk) begin
+        if (write_enable) begin
+            entry_mem[write_idx] <= write_entry;
+        end
+    end
+endmodule
+
 module enhanced_bpu #(
     parameter bit ENABLE_C              = 1'b0,
     parameter int BPU_BTB_SETS          = 128,
@@ -57,6 +97,24 @@ module enhanced_bpu #(
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
     output wire [BPU_GHR_BITS-1:0]     pred_ghr_o,
 
+    // The non-compressed IFU predicts at AXI request time.  Keep the wide
+    // prediction payload beside the predictor and let the AXI request/data
+    // FIFOs communicate only their two-entry slot indices and handshakes.
+    // This preserves the original request/response association without a
+    // pc -> predictor -> AXI metadata-RAM write path across the IFU.
+    input wire                         fetch_meta_addr_push_i,
+    input wire                         fetch_meta_addr_push_ptr_i,
+    input wire                         fetch_meta_addr_rd_ptr_i,
+    input wire                         fetch_meta_inst_push_i,
+    input wire                         fetch_meta_inst_wr_ptr_i,
+    input wire                         fetch_meta_inst_rd_ptr_i,
+    input wire                         fetch_meta_inst_empty_i,
+    output wire                        fetch_pred_taken_o,
+    output wire                        fetch_is_pred_branch_o,
+    output wire                        fetch_is_pred_jalr_o,
+    output wire [`INST_ADDR_WIDTH-1:0] fetch_pred_target_o,
+    output wire [BPU_GHR_BITS-1:0]     fetch_pred_ghr_o,
+
     input wire                        update_valid_i,
     input wire [`INST_ADDR_WIDTH-1:0] update_pc_i,
     input wire [`INST_ADDR_WIDTH-1:0] update_target_i,
@@ -68,6 +126,7 @@ module enhanced_bpu #(
     localparam int BTB_SETS_REQ = (BPU_BTB_SETS < 2) ? 2 : BPU_BTB_SETS;
     localparam int BTB_INDEX_WIDTH = $clog2(BTB_SETS_REQ);
     localparam int BTB_SETS = (1 << BTB_INDEX_WIDTH);
+    localparam [BTB_INDEX_WIDTH-1:0] BTB_LAST_INDEX = BTB_SETS - 1;
     localparam int PC_ALIGN_BITS = ENABLE_C ? 1 : 2;
     localparam int BTB_TAG_WIDTH = `INST_ADDR_WIDTH - BTB_INDEX_WIDTH - PC_ALIGN_BITS;
     localparam int BHT_REQ = (BPU_GSHARE_ENTRIES < 2) ? 2 : BPU_GSHARE_ENTRIES;
@@ -98,15 +157,20 @@ module enhanced_bpu #(
     localparam int BTB_TARGET_LSB = 0;
     localparam int BTB_KIND_LSB = BTB_TARGET_LSB + `INST_ADDR_WIDTH;
     localparam int BTB_TAG_LSB = BTB_KIND_LSB + `BP_KIND_WIDTH;
-    localparam int BTB_ENTRY_WIDTH = BTB_TAG_WIDTH + `BP_KIND_WIDTH + `INST_ADDR_WIDTH;
+    localparam int BTB_VALID_LSB = BTB_TAG_LSB + BTB_TAG_WIDTH;
+    localparam int BTB_ENTRY_WIDTH = BTB_VALID_LSB + 1;
 
     localparam logic [1:0] STRONG_NOT_TAKEN = 2'b00;
     localparam logic [1:0] WEAK_NOT_TAKEN   = 2'b01;
     localparam logic [1:0] WEAK_TAKEN       = 2'b10;
     localparam logic [1:0] STRONG_TAKEN     = 2'b11;
 
-    reg btb_valid [0:BTB_SETS-1];
+    // Keep valid in the same asynchronous-read memory as the payload.  A
+    // separate resettable valid vector turns a variable-index read into a
+    // wide FF mux tree instead of a distributed-RAM output.
     (* ram_style = "distributed" *) reg [BTB_ENTRY_WIDTH-1:0] btb_entry [0:BTB_SETS-1];
+    reg btb_init_done;
+    reg [BTB_INDEX_WIDTH-1:0] btb_init_idx;
 
     (* ram_style = "distributed" *) reg [1:0] bht [0:BHT_ENTRIES-1];
     reg bht_init_done;
@@ -128,7 +192,8 @@ module enhanced_bpu #(
     wire [BTB_ENTRY_WIDTH-1:0] btb_hit_entry = btb_entry[btb_idx];
     wire [BTB_TAG_WIDTH-1:0] btb_hit_tag =
         btb_hit_entry[BTB_TAG_LSB +: BTB_TAG_WIDTH];
-    wire btb_hit = btb_valid[btb_idx] && (btb_hit_tag == btb_pc_tag);
+    wire btb_hit_valid = btb_hit_entry[BTB_VALID_LSB];
+    wire btb_hit = btb_init_done && btb_hit_valid && (btb_hit_tag == btb_pc_tag);
     wire [`BP_KIND_WIDTH-1:0] btb_hit_kind =
         btb_hit_entry[BTB_KIND_LSB +: `BP_KIND_WIDTH];
     wire [`INST_ADDR_WIDTH-1:0] btb_hit_target =
@@ -214,21 +279,30 @@ module enhanced_bpu #(
             localparam int TAGE_CTR_LSB = 0;
             localparam int TAGE_USEFUL_LSB = TAGE_CTR_LSB + 2;
             localparam int TAGE_TAG_LSB = TAGE_USEFUL_LSB + 2;
-            localparam int TAGE_ENTRY_WIDTH = TAGE_TAG_WIDTH + 4;
+            localparam int TAGE_VALID_LSB = TAGE_TAG_LSB + TAGE_TAG_WIDTH;
+            localparam int TAGE_ENTRY_WIDTH = TAGE_VALID_LSB + 1;
             localparam int TAGE_TABLE_COUNT =
                 (BPU_TAGE_TABLES < 2) ? 2 :
                 ((BPU_TAGE_TABLES > 4) ? 4 : BPU_TAGE_TABLES);
+            localparam [TAGE_INDEX_WIDTH-1:0] TAGE_LAST_INDEX = TAGE_ENTRIES - 1;
 
-            reg tage_valid [0:TAGE_TABLE_COUNT-1][0:TAGE_ENTRIES-1];
-            (* ram_style = "distributed" *)
-            reg [TAGE_ENTRY_WIDTH-1:0] tage_entry [0:TAGE_TABLE_COUNT-1][0:TAGE_ENTRIES-1];
+            reg tage_init_done;
+            reg [TAGE_INDEX_WIDTH-1:0] tage_init_idx;
 
             function automatic [TAGE_ENTRY_WIDTH-1:0] pack_tage_entry;
+                input valid;
                 input [TAGE_TAG_WIDTH-1:0] tag;
                 input [1:0] useful;
                 input [1:0] ctr;
                 begin
-                    pack_tage_entry = {tag, useful, ctr};
+                    pack_tage_entry = {valid, tag, useful, ctr};
+                end
+            endfunction
+
+            function automatic tage_entry_valid;
+                input [TAGE_ENTRY_WIDTH-1:0] entry;
+                begin
+                    tage_entry_valid = entry[TAGE_VALID_LSB];
                 end
             endfunction
 
@@ -313,6 +387,7 @@ module enhanced_bpu #(
             wire [TAGE_TAG_WIDTH-1:0] tage_pred_tag [0:TAGE_TABLE_COUNT-1];
             wire [1:0] tage_pred_ctr [0:TAGE_TABLE_COUNT-1];
             wire [1:0] tage_pred_useful [0:TAGE_TABLE_COUNT-1];
+            wire tage_pred_valid [0:TAGE_TABLE_COUNT-1];
             wire hit [0:TAGE_TABLE_COUNT-1];
 
             genvar pred_t;
@@ -321,12 +396,12 @@ module enhanced_bpu #(
                     pc_tage_idx ^ fold_tage_idx(ghr, tage_hist_len(pred_t));
                 assign tage_tag[pred_t] =
                     pc_tage_tag ^ fold_tage_tag(ghr, tage_hist_len(pred_t));
-                assign tage_pred_entry[pred_t] = tage_entry[pred_t][tage_idx[pred_t]];
                 assign tage_pred_tag[pred_t] = tage_entry_tag(tage_pred_entry[pred_t]);
                 assign tage_pred_ctr[pred_t] = tage_entry_ctr(tage_pred_entry[pred_t]);
                 assign tage_pred_useful[pred_t] = tage_entry_useful(tage_pred_entry[pred_t]);
+                assign tage_pred_valid[pred_t] = tage_entry_valid(tage_pred_entry[pred_t]);
                 assign hit[pred_t] =
-                    tage_valid[pred_t][tage_idx[pred_t]] &&
+                    tage_init_done && tage_pred_valid[pred_t] &&
                     (tage_pred_tag[pred_t] == tage_tag[pred_t]);
             end
 
@@ -373,6 +448,7 @@ module enhanced_bpu #(
             wire [TAGE_TAG_WIDTH-1:0] tage_upd_tag [0:TAGE_TABLE_COUNT-1];
             wire [1:0] tage_upd_ctr [0:TAGE_TABLE_COUNT-1];
             wire [1:0] tage_upd_useful [0:TAGE_TABLE_COUNT-1];
+            wire tage_upd_valid [0:TAGE_TABLE_COUNT-1];
             wire upd_hit [0:TAGE_TABLE_COUNT-1];
 
             genvar upd_t;
@@ -381,12 +457,12 @@ module enhanced_bpu #(
                     upd_base ^ fold_tage_idx(update_ghr_i, tage_hist_len(upd_t));
                 assign upd_tag[upd_t] =
                     upd_tag_base ^ fold_tage_tag(update_ghr_i, tage_hist_len(upd_t));
-                assign tage_upd_entry[upd_t] = tage_entry[upd_t][upd_idx[upd_t]];
                 assign tage_upd_tag[upd_t] = tage_entry_tag(tage_upd_entry[upd_t]);
                 assign tage_upd_ctr[upd_t] = tage_entry_ctr(tage_upd_entry[upd_t]);
                 assign tage_upd_useful[upd_t] = tage_entry_useful(tage_upd_entry[upd_t]);
+                assign tage_upd_valid[upd_t] = tage_entry_valid(tage_upd_entry[upd_t]);
                 assign upd_hit[upd_t] =
-                    tage_valid[upd_t][upd_idx[upd_t]] &&
+                    tage_init_done && tage_upd_valid[upd_t] &&
                     (tage_upd_tag[upd_t] == upd_tag[upd_t]);
             end
 
@@ -405,7 +481,8 @@ module enhanced_bpu #(
                 end
             end
 
-            wire tage_update = update_valid_i && (update_kind_i == `BPKIND_BRANCH);
+            wire tage_update =
+                tage_init_done && update_valid_i && (update_kind_i == `BPKIND_BRANCH);
             wire tage_miss = tage_update && (upd_pred != real_taken_i);
             reg alloc [0:TAGE_TABLE_COUNT-1];
             reg tage_wr [0:TAGE_TABLE_COUNT-1];
@@ -413,6 +490,25 @@ module enhanced_bpu #(
             reg alloc_done;
             integer alloc_i;
             integer alloc_idx;
+
+            genvar table_t;
+            for (table_t = 0; table_t < TAGE_TABLE_COUNT; table_t = table_t + 1) begin : gen_tage_table
+                enhanced_bpu_tage_lutram #(
+                    .ENTRY_WIDTH (TAGE_ENTRY_WIDTH),
+                    .INDEX_WIDTH (TAGE_INDEX_WIDTH),
+                    .ENTRY_COUNT (TAGE_ENTRIES)
+                ) u_tage_lutram (
+                    .clk           (clk),
+                    .init_done_i   (tage_init_done),
+                    .init_idx_i    (tage_init_idx),
+                    .pred_idx_i    (tage_idx[table_t]),
+                    .update_idx_i  (upd_idx[table_t]),
+                    .write_enable_i(tage_wr[table_t]),
+                    .write_entry_i (tage_wr_entry[table_t]),
+                    .pred_entry_o  (tage_pred_entry[table_t]),
+                    .update_entry_o(tage_upd_entry[table_t])
+                );
+            end
 
             always_comb begin
                 alloc_done = 1'b0;
@@ -424,7 +520,7 @@ module enhanced_bpu #(
                 for (alloc_i = TAGE_TABLE_COUNT; alloc_i > 0; alloc_i = alloc_i - 1) begin
                     alloc_idx = alloc_i - 1;
                     if (!alloc_done && tage_miss && !upd_hit[alloc_idx] &&
-                        (!tage_valid[alloc_idx][upd_idx[alloc_idx]] ||
+                        (!tage_upd_valid[alloc_idx] ||
                          (tage_upd_useful[alloc_idx] == 2'b00))) begin
                         alloc[alloc_idx] = 1'b1;
                         alloc_done = 1'b1;
@@ -450,6 +546,7 @@ module enhanced_bpu #(
                         if (!wr_done && upd_hit[wr_idx]) begin
                             tage_wr[wr_idx] = 1'b1;
                             tage_wr_entry[wr_idx] = pack_tage_entry(
+                                1'b1,
                                 tage_upd_tag[wr_idx],
                                 (!tage_miss && (upd_pred == real_taken_i)) ?
                                     useful_inc(tage_upd_useful[wr_idx]) :
@@ -463,6 +560,7 @@ module enhanced_bpu #(
                         if (alloc[wr_i]) begin
                             tage_wr[wr_i] = 1'b1;
                             tage_wr_entry[wr_i] = pack_tage_entry(
+                                1'b1,
                                 upd_tag[wr_i], 2'b00,
                                 real_taken_i ? WEAK_TAKEN : WEAK_NOT_TAKEN);
                         end
@@ -470,26 +568,19 @@ module enhanced_bpu #(
                 end
             end
 
-            genvar table_t;
-            for (table_t = 0; table_t < TAGE_TABLE_COUNT; table_t = table_t + 1) begin : gen_tage_table
-                integer valid_i;
-
-                always_ff @(posedge clk or negedge rst_n) begin
-                    if (!rst_n) begin
-                        for (valid_i = 0; valid_i < TAGE_ENTRIES; valid_i = valid_i + 1) begin
-                            tage_valid[table_t][valid_i] <= 1'b0;
-                        end
-                    end else if (alloc[table_t]) begin
-                        tage_valid[table_t][upd_idx[table_t]] <= 1'b1;
-                    end
-                end
-
-                always_ff @(posedge clk) begin
-                    if (tage_wr[table_t]) begin
-                        tage_entry[table_t][upd_idx[table_t]] <= tage_wr_entry[table_t];
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    tage_init_done <= 1'b0;
+                    tage_init_idx <= {TAGE_INDEX_WIDTH{1'b0}};
+                end else if (!tage_init_done) begin
+                    if (tage_init_idx == TAGE_LAST_INDEX) begin
+                        tage_init_done <= 1'b1;
+                    end else begin
+                        tage_init_idx <= tage_init_idx + 1'b1;
                     end
                 end
             end
+
         end else begin : gen_no_tage
             assign tage_pred_taken = bht_weak ? btfn_pred_taken : bht_pred_taken;
         end
@@ -557,17 +648,69 @@ module enhanced_bpu #(
     assign pred_target_o = predict_target;
     assign pred_ghr_o = ghr;
 
+    // The address metadata lives until its matching AXI response.  If that
+    // response must wait behind an older instruction, copy the registered
+    // payload to the instruction-FIFO slot exactly as the former AXI-local
+    // metadata arrays did.  Concurrent address writes and response copies use
+    // nonblocking semantics, so a response always observes the old slot value.
+    generate
+        if (!ENABLE_C) begin : gen_fetch_meta_fifo
+            localparam int FETCH_META_WIDTH =
+                3 + `INST_ADDR_WIDTH + BPU_GHR_BITS;
+            wire [FETCH_META_WIDTH-1:0] live_fetch_meta = {
+                pc_valid_i && predict_taken,
+                pc_valid_i && predict_branch,
+                pc_valid_i && predict_jalr,
+                predict_target,
+                ghr
+            };
+            reg [FETCH_META_WIDTH-1:0] fetch_addr_meta [0:1];
+            reg [FETCH_META_WIDTH-1:0] fetch_inst_meta [0:1];
+            wire [FETCH_META_WIDTH-1:0] selected_fetch_meta =
+                fetch_meta_inst_empty_i ?
+                    fetch_addr_meta[fetch_meta_addr_rd_ptr_i] :
+                    fetch_inst_meta[fetch_meta_inst_rd_ptr_i];
+
+            always_ff @(posedge clk) begin
+                if (fetch_meta_addr_push_i) begin
+                    fetch_addr_meta[fetch_meta_addr_push_ptr_i] <= live_fetch_meta;
+                end
+
+                if (fetch_meta_inst_push_i) begin
+                    fetch_inst_meta[fetch_meta_inst_wr_ptr_i] <=
+                        fetch_addr_meta[fetch_meta_addr_rd_ptr_i];
+                end
+            end
+
+            assign {
+                fetch_pred_taken_o,
+                fetch_is_pred_branch_o,
+                fetch_is_pred_jalr_o,
+                fetch_pred_target_o,
+                fetch_pred_ghr_o
+            } = selected_fetch_meta;
+        end else begin : gen_no_fetch_meta_fifo
+            assign fetch_pred_taken_o = 1'b0;
+            assign fetch_is_pred_branch_o = 1'b0;
+            assign fetch_is_pred_jalr_o = 1'b0;
+            assign fetch_pred_target_o = {`INST_ADDR_WIDTH{1'b0}};
+            assign fetch_pred_ghr_o = {BPU_GHR_BITS{1'b0}};
+        end
+    endgenerate
+
     wire [BTB_INDEX_WIDTH-1:0] update_btb_idx =
         update_pc_i[BTB_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS];
     wire [BTB_TAG_WIDTH-1:0] update_btb_tag =
         update_pc_i[`INST_ADDR_WIDTH-1:BTB_INDEX_WIDTH+PC_ALIGN_BITS];
     wire [BTB_ENTRY_WIDTH-1:0] update_btb_entry =
-        {update_btb_tag, update_kind_i, update_target_i};
+        {(update_kind_i != `BPKIND_INVALID),
+         update_btb_tag, update_kind_i, update_target_i};
     wire [BHT_INDEX_WIDTH-1:0] update_bht_idx =
         make_bht_index(update_pc_i, update_ghr_i);
     wire update_is_branch = update_valid_i && (update_kind_i == `BPKIND_BRANCH);
     wire update_is_control = update_valid_i && (update_kind_i != `BPKIND_INVALID);
     wire update_backward = update_target_i < update_pc_i;
+
     wire [LOOP_INDEX_WIDTH-1:0] loop_update_index =
         update_pc_i[PC_ALIGN_BITS+:LOOP_INDEX_WIDTH];
     wire [LOOP_TAG_WIDTH-1:0] loop_update_tag =
@@ -632,16 +775,12 @@ module enhanced_bpu #(
         end
     end
 
-    integer btb_i;
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             bht_init_done <= 1'b0;
             bht_init_idx <= {BHT_INDEX_WIDTH{1'b0}};
             ghr <= {GHR_WIDTH{1'b0}};
             ras_sp <= {RAS_PTR_WIDTH{1'b0}};
-            for (btb_i = 0; btb_i < BTB_SETS; btb_i = btb_i + 1) begin
-                btb_valid[btb_i] <= 1'b0;
-            end
         end else begin
             if (!bht_init_done) begin
                 if (bht_init_idx == BHT_LAST_INDEX) begin
@@ -652,14 +791,6 @@ module enhanced_bpu #(
 
             if (update_is_control) begin
                 ghr <= shift_ghr(ghr, real_taken_i);
-            end
-
-            if (update_valid_i) begin
-                if (update_kind_i == `BPKIND_INVALID) begin
-                    btb_valid[update_btb_idx] <= 1'b0;
-                end else begin
-                    btb_valid[update_btb_idx] <= 1'b1;
-                end
             end
 
             if (RAS_ENABLED && update_valid_i &&
@@ -676,8 +807,25 @@ module enhanced_bpu #(
         end
     end
 
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            btb_init_done <= 1'b0;
+            btb_init_idx <= {BTB_INDEX_WIDTH{1'b0}};
+        end else if (!btb_init_done) begin
+            if (btb_init_idx == BTB_LAST_INDEX) begin
+                btb_init_done <= 1'b1;
+            end else begin
+                btb_init_idx <= btb_init_idx + 1'b1;
+            end
+        end
+    end
+
     always_ff @(posedge clk) begin
-        if (update_valid_i && (update_kind_i != `BPKIND_INVALID)) begin
+        // See the TAGE initialization above.  The sweep has write priority,
+        // making reset/update collisions deterministic on the single port.
+        if (!btb_init_done) begin
+            btb_entry[btb_init_idx] <= {BTB_ENTRY_WIDTH{1'b0}};
+        end else if (update_valid_i) begin
             btb_entry[update_btb_idx] <= update_btb_entry;
         end
 

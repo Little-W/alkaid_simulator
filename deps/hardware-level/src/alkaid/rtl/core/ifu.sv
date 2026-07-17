@@ -128,24 +128,26 @@ module ifu #(
     wire [BPU_GHR_BITS-1:0] pred_ghr_r;
     wire [`INST_ADDR_WIDTH-1:0] pred_target;
     wire [`INST_ADDR_WIDTH-1:0] pred_target_r;
-    wire pred_taken_axi;
-    wire is_pred_branch_axi;
-    wire is_pred_jalr_axi;
-    wire [`INST_ADDR_WIDTH-1:0] pred_target_axi;
-    wire [BPU_GHR_BITS-1:0] pred_ghr_axi;
+    wire fetch_pred_taken;
+    wire fetch_is_pred_branch;
+    wire fetch_is_pred_jalr;
+    wire [`INST_ADDR_WIDTH-1:0] fetch_pred_target;
+    wire [BPU_GHR_BITS-1:0] fetch_pred_ghr;
     wire pipe_pred_taken;
     wire pipe_is_pred_branch;
     wire pipe_is_pred_jalr;
     wire [`INST_ADDR_WIDTH-1:0] pipe_pred_target;
     wire [BPU_GHR_BITS-1:0] pipe_pred_ghr;
     wire axi_jump_flag;
-    wire axi_pred_taken;
-    wire axi_is_pred_branch;
-    wire axi_is_pred_jalr;
-    wire [`INST_ADDR_WIDTH-1:0] axi_pred_target;
-    wire [BPU_GHR_BITS-1:0] axi_pred_ghr;
     wire [`INST_ADDR_WIDTH-1:0] enhanced_predict_pc;
     wire enhanced_pc_valid;
+    wire fetch_meta_addr_push;
+    wire fetch_meta_addr_push_ptr;
+    wire fetch_meta_addr_rd_ptr;
+    wire fetch_meta_inst_push;
+    wire fetch_meta_inst_wr_ptr;
+    wire fetch_meta_inst_rd_ptr;
+    wire fetch_meta_inst_fifo_empty;
 
     // 合并跳转信号和地址
     wire jump_flag = jump_flag_i | branch_taken;  // 跳转标志
@@ -198,6 +200,18 @@ module ifu #(
                 .is_pred_jalr_o   (is_pred_jalr),
                 .pred_target_o    (pred_target),
                 .pred_ghr_o       (pred_ghr),
+                .fetch_meta_addr_push_i(fetch_meta_addr_push),
+                .fetch_meta_addr_push_ptr_i(fetch_meta_addr_push_ptr),
+                .fetch_meta_addr_rd_ptr_i(fetch_meta_addr_rd_ptr),
+                .fetch_meta_inst_push_i(fetch_meta_inst_push),
+                .fetch_meta_inst_wr_ptr_i(fetch_meta_inst_wr_ptr),
+                .fetch_meta_inst_rd_ptr_i(fetch_meta_inst_rd_ptr),
+                .fetch_meta_inst_empty_i(fetch_meta_inst_fifo_empty),
+                .fetch_pred_taken_o(fetch_pred_taken),
+                .fetch_is_pred_branch_o(fetch_is_pred_branch),
+                .fetch_is_pred_jalr_o(fetch_is_pred_jalr),
+                .fetch_pred_target_o(fetch_pred_target),
+                .fetch_pred_ghr_o(fetch_pred_ghr),
                 .update_valid_i   (bp_enh_update_valid_i),
                 .update_pc_i      (bp_enh_update_pc_i),
                 .update_target_i  (bp_enh_update_target_i),
@@ -245,6 +259,11 @@ module ifu #(
             );
             assign pred_taken = branch_taken;
             assign pred_ghr = {BPU_GHR_BITS{1'b0}};
+            assign fetch_pred_taken = 1'b0;
+            assign fetch_is_pred_branch = 1'b0;
+            assign fetch_is_pred_jalr = 1'b0;
+            assign fetch_pred_target = {`INST_ADDR_WIDTH{1'b0}};
+            assign fetch_pred_ghr = {BPU_GHR_BITS{1'b0}};
         end
     endgenerate
 
@@ -259,24 +278,14 @@ module ifu #(
             // 预测点后移到 c_stream 后，顺序预取可能已经进入 AXI FIFO；
             // 预测跳转需要和普通冲刷一样清空这些请求。
             assign axi_jump_flag = jump_flag;
-            assign axi_pred_taken = 1'b0;
-            assign axi_is_pred_branch = 1'b0;
-            assign axi_is_pred_jalr = 1'b0;
-            assign axi_pred_target = {`INST_ADDR_WIDTH{1'b0}};
-            assign axi_pred_ghr = {BPU_GHR_BITS{1'b0}};
         end else if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_fetch_meta_select
-            assign pipe_pred_taken = pred_taken_axi;
-            assign pipe_is_pred_branch = is_pred_branch_axi;
-            assign pipe_is_pred_jalr = is_pred_jalr_axi;
-            assign pipe_pred_target = pred_target_axi;
-            assign pipe_pred_ghr = pred_ghr_axi;
+            assign pipe_pred_taken = fetch_pred_taken;
+            assign pipe_is_pred_branch = fetch_is_pred_branch;
+            assign pipe_is_pred_jalr = fetch_is_pred_jalr;
+            assign pipe_pred_target = fetch_pred_target;
+            assign pipe_pred_ghr = fetch_pred_ghr;
 
             assign axi_jump_flag = jump_flag_i;
-            assign axi_pred_taken = pred_taken;
-            assign axi_is_pred_branch = is_pred_branch;
-            assign axi_is_pred_jalr = is_pred_jalr;
-            assign axi_pred_target = pred_target;
-            assign axi_pred_ghr = pred_ghr;
         end else begin : gen_legacy_fetch_meta_select
             assign pipe_pred_taken = pred_taken;
             assign pipe_is_pred_branch = is_pred_branch;
@@ -285,11 +294,6 @@ module ifu #(
             assign pipe_pred_ghr = pred_ghr;
 
             assign axi_jump_flag = jump_flag;
-            assign axi_pred_taken = 1'b0;
-            assign axi_is_pred_branch = 1'b0;
-            assign axi_is_pred_jalr = 1'b0;
-            assign axi_pred_target = {`INST_ADDR_WIDTH{1'b0}};
-            assign axi_pred_ghr = {BPU_GHR_BITS{1'b0}};
         end
     endgenerate
 
@@ -376,9 +380,7 @@ module ifu #(
     ifu_axi_master #(
         .ID_WIDTH(`BUS_ID_WIDTH),
         .C_M_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
-        .C_M_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH),
-        .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
-        .BPU_GHR_BITS(BPU_GHR_BITS)
+        .C_M_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH)
     ) u_ifu_axi_master (
         .clk              (clk),
         .rst_n            (rst_n),
@@ -387,22 +389,19 @@ module ifu #(
         .fast_redirect_valid_i(fast_redirect_valid_i),
         .fast_redirect_addr_i (fast_redirect_addr_i),
         .pc_i             (pc),
-        .pred_taken_i     (axi_pred_taken),
-        .is_pred_branch_i (axi_is_pred_branch),
-        .is_pred_jalr_i   (axi_is_pred_jalr),
-        .pred_target_i    (axi_pred_target),
-        .pred_ghr_i       (axi_pred_ghr),
         .read_resp_error_o(read_resp_error_o),
         .inst_data_o      (inst_data),          // 连接指令数据输出
         .inst_addr_o      (inst_addr),          // 连接指令地址输出
-        .pred_taken_o     (pred_taken_axi),
-        .is_pred_branch_o (is_pred_branch_axi),
-        .is_pred_jalr_o   (is_pred_jalr_axi),
-        .pred_target_o    (pred_target_axi),
-        .pred_ghr_o       (pred_ghr_axi),
         .inst_valid_o     (inst_valid),         // 连接指令有效信号输出
         .pc_stall_o       (axi_pc_stall),       // 连接PC暂停信号输出
         .fast_redirect_fire_o(fast_redirect_fire),
+        .meta_addr_push_o(fetch_meta_addr_push),
+        .meta_addr_push_ptr_o(fetch_meta_addr_push_ptr),
+        .meta_addr_rd_ptr_o(fetch_meta_addr_rd_ptr),
+        .meta_inst_push_o(fetch_meta_inst_push),
+        .meta_inst_wr_ptr_o(fetch_meta_inst_wr_ptr),
+        .meta_inst_rd_ptr_o(fetch_meta_inst_rd_ptr),
+        .meta_inst_fifo_empty_o(fetch_meta_inst_fifo_empty),
 
         // AXI-Lite读地址通道
         .M_AXI_ARADDR (M_AXI_ARADDR),

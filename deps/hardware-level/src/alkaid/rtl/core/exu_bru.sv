@@ -54,9 +54,8 @@ module exu_bru #(
     input wire [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,
     input wire                        bjp_pass_op1_i,
     input wire [ `REG_DATA_WIDTH-1:0] bjp_bypass_data_op1_i,
-    input wire                        alu_compare_eq_i,
-    input wire                        alu_compare_lt_signed_i,
-    input wire                        alu_compare_lt_unsigned_i,
+    input wire [ `REG_DATA_WIDTH-1:0] branch_compare_op1_i,
+    input wire [ `REG_DATA_WIDTH-1:0] branch_compare_op2_i,
     input wire                        sys_op_fence_i,  // FENCE指令
     // 中断信号
     input wire                        int_assert_i,
@@ -91,20 +90,38 @@ module exu_bru #(
     wire [`INST_ADDR_WIDTH-1:0] jalr_target_addr;
     wire                        branch_cond;
 
+    // One subtract chain supplies all conditional-branch predicates.  In the
+    // RV32 timing target this is a single 33-bit subtract, with equality from
+    // the low-word zero detect and unsigned less-than from the borrow bit.
+    wire [`REG_DATA_WIDTH:0] branch_compare_sub =
+        {1'b0, branch_compare_op1_i} -
+        {1'b0, branch_compare_op2_i};
+    wire branch_compare_eq =
+        ~|branch_compare_sub[`REG_DATA_WIDTH-1:0];
+    wire branch_compare_signs_differ =
+        branch_compare_op1_i[`REG_DATA_WIDTH-1] ^
+        branch_compare_op2_i[`REG_DATA_WIDTH-1];
+    wire branch_compare_lt_signed =
+        branch_compare_signs_differ ?
+            branch_compare_op1_i[`REG_DATA_WIDTH-1] :
+            branch_compare_sub[`REG_DATA_WIDTH-1];
+    wire branch_compare_lt_unsigned =
+        branch_compare_sub[`REG_DATA_WIDTH];
+
     wire [ `REG_DATA_WIDTH-1:0] bru_op1 =
         bjp_pass_op1_i ? bjp_bypass_data_op1_i : reg1_rdata_i;
 
     // 预测回退条件：当预测分支但实际不需要跳转
-    assign branch_cond = req_bjp_i & (
-        (bjp_op_beq_i  &  alu_compare_eq_i) |
-        (bjp_op_bne_i  & ~alu_compare_eq_i) |
-        (bjp_op_blt_i  &  alu_compare_lt_signed_i) |
-        (bjp_op_bge_i  & ~alu_compare_lt_signed_i) |
-        (bjp_op_bltu_i &  alu_compare_lt_unsigned_i) |
-        (bjp_op_bgeu_i & ~alu_compare_lt_unsigned_i) |
-        bjp_op_jalr_i
+    wire cond_branch_taken = req_bjp_i & (
+        (bjp_op_beq_i  &  branch_compare_eq) |
+        (bjp_op_bne_i  & ~branch_compare_eq) |
+        (bjp_op_blt_i  &  branch_compare_lt_signed) |
+        (bjp_op_bge_i  & ~branch_compare_lt_signed) |
+        (bjp_op_bltu_i &  branch_compare_lt_unsigned) |
+        (bjp_op_bgeu_i & ~branch_compare_lt_unsigned)
     );
-    wire pred_rollback = is_pred_branch_i & req_bjp_i & ~branch_cond;
+    assign branch_cond = cond_branch_taken | (req_bjp_i & bjp_op_jalr_i);
+    wire pred_rollback = is_pred_branch_i & req_bjp_i & ~cond_branch_taken;
     wire pred_jalr_miss = is_pred_jalr_i & req_bjp_i & bjp_op_jalr_i &
                           (jalr_target_addr != pred_target_i);
     wire cond_branch_req = req_bjp_i & (
@@ -115,7 +132,7 @@ module exu_bru #(
     generate
         if (ENABLE_C) begin : gen_c_branch_target_check
             assign pred_branch_target_miss =
-                is_pred_branch_i && cond_branch_req && branch_cond &&
+                is_pred_branch_i && cond_branch_req && cond_branch_taken &&
                 (bjp_adder_result_i != pred_target_i);
         end else begin : gen_no_c_branch_target_check
             assign pred_branch_target_miss = 1'b0;
@@ -150,28 +167,31 @@ module exu_bru #(
     assign jalr_target_addr = (jalr_target_sum & ~`INST_ADDR_WIDTH'h1);
     generate
         if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_bpu_controls
-            wire actual_taken =
+            wire redirect_actual_taken =
                 req_bjp_i &&
                 (bjp_op_jal_i || bjp_op_jalr_i ||
-                 (cond_branch_req && branch_cond));
-            wire [`INST_ADDR_WIDTH-1:0] actual_target =
+                 (cond_branch_req && cond_branch_taken));
+            wire [`INST_ADDR_WIDTH-1:0] redirect_target =
                 bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i;
-            wire generic_pred_rollback = pred_taken_i != actual_taken;
-            wire generic_target_miss =
-                pred_taken_i && actual_taken &&
-                (pred_target_i != actual_target);
+            wire redirect_not_taken = pred_taken_i && !redirect_actual_taken;
+            wire redirect_new_taken = !pred_taken_i && redirect_actual_taken;
+            wire redirect_target_miss =
+                pred_taken_i && redirect_actual_taken &&
+                (pred_target_i != redirect_target);
+
+            wire update_actual_taken =
+                req_bjp_i &&
+                (bjp_op_jal_i || bjp_op_jalr_i ||
+                 (cond_branch_req && cond_branch_taken));
+            wire [`INST_ADDR_WIDTH-1:0] update_actual_target =
+                bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i;
 
             assign jump_flag =
-                generic_pred_rollback | generic_target_miss |
-                pred_branch_target_miss | pred_jalr_miss |
-                sys_op_fence_i | pred_rollback;
+                redirect_not_taken | redirect_new_taken |
+                redirect_target_miss | sys_op_fence_i;
             assign jump_addr_o =
-                generic_pred_rollback && !actual_taken ? bjp_next_pc :
-                generic_target_miss ? actual_target :
-                pred_jalr_miss ? jalr_target_addr :
-                pred_branch_target_miss ? bjp_adder_result_i :
-                (sys_op_fence_i || pred_rollback) ? bjp_next_pc :
-                (bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i);
+                (redirect_not_taken || sys_op_fence_i) ? bjp_next_pc :
+                redirect_target;
 
             wire [`REG_ADDR_WIDTH-1:0] bpu_inst_rd = inst_i[11:7];
             wire [`REG_ADDR_WIDTH-1:0] bpu_inst_rs1 = inst_i[19:15];
@@ -196,10 +216,10 @@ module exu_bru #(
             assign bp_enh_update_valid_o =
                 (req_bjp_i || pred_taken_i) && ~int_assert_i;
             assign bp_enh_update_pc_o = bp_update_pc_i;
-            assign bp_enh_update_target_o = actual_target;
+            assign bp_enh_update_target_o = update_actual_target;
             assign bp_enh_update_next_o = bjp_next_pc;
             assign bp_enh_update_kind_o = bpu_update_kind;
-            assign bp_enh_update_taken_o = actual_taken;
+            assign bp_enh_update_taken_o = update_actual_taken;
             assign bp_enh_update_ghr_o = pred_ghr_i;
         end else begin : gen_legacy_bpu_controls
             assign jump_flag =
@@ -241,7 +261,7 @@ module exu_bru #(
     assign jalr_update_target_o = jalr_target_addr;
 
     // 非对齐跳转是异常，预测分支实际跳转时也必须上报。
-    wire branch_target_active = branch_cond & ~bjp_op_jalr_i;
+    wire branch_target_active = cond_branch_taken;
     wire jal_target_misaligned;
     wire jalr_target_misaligned;
 
