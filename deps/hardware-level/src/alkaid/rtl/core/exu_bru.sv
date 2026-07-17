@@ -54,8 +54,9 @@ module exu_bru #(
     input wire [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,
     input wire                        bjp_pass_op1_i,
     input wire [ `REG_DATA_WIDTH-1:0] bjp_bypass_data_op1_i,
-    input wire [ `REG_DATA_WIDTH-1:0] branch_compare_op1_i,
-    input wire [ `REG_DATA_WIDTH-1:0] branch_compare_op2_i,
+    input wire                        branch_compare_eq_i,
+    input wire                        branch_compare_lt_signed_i,
+    input wire                        branch_compare_lt_unsigned_i,
     input wire                        sys_op_fence_i,  // FENCE指令
     // 中断信号
     input wire                        int_assert_i,
@@ -64,6 +65,7 @@ module exu_bru #(
     // 跳转输出
     output wire                        jump_flag_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_addr_o,
+    output wire [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_o,
     output wire                        fast_rollback_valid_o,
     output wire [`INST_ADDR_WIDTH-1:0] fast_rollback_addr_o,
     output wire [`INST_ADDR_WIDTH-1:0] fast_rollback_next_addr_o,
@@ -83,42 +85,25 @@ module exu_bru #(
     output wire [`INST_ADDR_WIDTH-1:0] jalr_update_pc_o,
     output wire [`INST_ADDR_WIDTH-1:0] jalr_update_target_o,
     // 非对齐跳转信号
-    output wire                        misaligned_fetch_o
+    output wire                        misaligned_fetch_o,
+    output wire                        link_misaligned_o
 );
     // 内部信号
     wire                        jump_flag;
     wire [`INST_ADDR_WIDTH-1:0] jalr_target_addr;
     wire                        branch_cond;
 
-    // One subtract chain supplies all conditional-branch predicates.  In the
-    // RV32 timing target this is a single 33-bit subtract, with equality from
-    // the low-word zero detect and unsigned less-than from the borrow bit.
-    wire [`REG_DATA_WIDTH:0] branch_compare_sub =
-        {1'b0, branch_compare_op1_i} -
-        {1'b0, branch_compare_op2_i};
-    wire branch_compare_eq =
-        ~|branch_compare_sub[`REG_DATA_WIDTH-1:0];
-    wire branch_compare_signs_differ =
-        branch_compare_op1_i[`REG_DATA_WIDTH-1] ^
-        branch_compare_op2_i[`REG_DATA_WIDTH-1];
-    wire branch_compare_lt_signed =
-        branch_compare_signs_differ ?
-            branch_compare_op1_i[`REG_DATA_WIDTH-1] :
-            branch_compare_sub[`REG_DATA_WIDTH-1];
-    wire branch_compare_lt_unsigned =
-        branch_compare_sub[`REG_DATA_WIDTH];
-
     wire [ `REG_DATA_WIDTH-1:0] bru_op1 =
         bjp_pass_op1_i ? bjp_bypass_data_op1_i : reg1_rdata_i;
 
     // 预测回退条件：当预测分支但实际不需要跳转
     wire cond_branch_taken = req_bjp_i & (
-        (bjp_op_beq_i  &  branch_compare_eq) |
-        (bjp_op_bne_i  & ~branch_compare_eq) |
-        (bjp_op_blt_i  &  branch_compare_lt_signed) |
-        (bjp_op_bge_i  & ~branch_compare_lt_signed) |
-        (bjp_op_bltu_i &  branch_compare_lt_unsigned) |
-        (bjp_op_bgeu_i & ~branch_compare_lt_unsigned)
+        (bjp_op_beq_i  &  branch_compare_eq_i) |
+        (bjp_op_bne_i  & ~branch_compare_eq_i) |
+        (bjp_op_blt_i  &  branch_compare_lt_signed_i) |
+        (bjp_op_bge_i  & ~branch_compare_lt_signed_i) |
+        (bjp_op_bltu_i &  branch_compare_lt_unsigned_i) |
+        (bjp_op_bgeu_i & ~branch_compare_lt_unsigned_i)
     );
     assign branch_cond = cond_branch_taken | (req_bjp_i & bjp_op_jalr_i);
     wire pred_rollback = is_pred_branch_i & req_bjp_i & ~cond_branch_taken;
@@ -154,6 +139,15 @@ module exu_bru #(
 
     wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc =
         bp_update_pc_i + inst_step;
+
+    // Form each possible recovery successor before the late direction
+    // decision.  In particular, the conditional-branch compare is allowed to
+    // select one of these buses, but it no longer sits in front of another
+    // 32-bit +4 carry chain on the BPU recovery-register input.
+    wire [`INST_ADDR_WIDTH-1:0] branch_target_next_pc =
+        bjp_adder_result_i + `INST_ADDR_WIDTH'd4;
+    wire [`INST_ADDR_WIDTH-1:0] jalr_target_next_pc =
+        jalr_target_addr + `INST_ADDR_WIDTH'd4;
 
     generate
         if (ENABLE_C) begin : gen_c_rollback_next_pc
@@ -192,6 +186,10 @@ module exu_bru #(
             assign jump_addr_o =
                 (redirect_not_taken || sys_op_fence_i) ? bjp_next_pc :
                 redirect_target;
+            assign jump_sequential_addr_o =
+                (redirect_not_taken || sys_op_fence_i) ? bjp_next_next_pc :
+                bjp_op_jalr_i ? jalr_target_next_pc :
+                branch_target_next_pc;
 
             wire [`REG_ADDR_WIDTH-1:0] bpu_inst_rd = inst_i[11:7];
             wire [`REG_ADDR_WIDTH-1:0] bpu_inst_rs1 = inst_i[19:15];
@@ -231,6 +229,8 @@ module exu_bru #(
                 pred_branch_target_miss ? bjp_adder_result_i :
                 (sys_op_fence_i || pred_rollback) ? bjp_next_pc :
                 (bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i);
+            assign jump_sequential_addr_o =
+                jump_addr_o + `INST_ADDR_WIDTH'd4;
 
             assign bp_enh_update_valid_o = 1'b0;
             assign bp_enh_update_pc_o = {`INST_ADDR_WIDTH{1'b0}};
@@ -274,11 +274,13 @@ module exu_bru #(
             assign jalr_target_misaligned = jalr_target_addr[1];
         end
     endgenerate
-    assign misaligned_fetch_o =
+    assign link_misaligned_o =
         req_bjp_i &&
         ((bjp_op_jal_i && jal_target_misaligned) ||
-         (bjp_op_jalr_i && jalr_target_misaligned) ||
-         (branch_target_active && jal_target_misaligned));
+         (bjp_op_jalr_i && jalr_target_misaligned));
+    assign misaligned_fetch_o =
+        link_misaligned_o ||
+        (req_bjp_i && branch_target_active && jal_target_misaligned);
 
     assign jump_flag_o = jump_flag & ~misaligned_fetch_o & ~int_assert_i;  // 跳转标志输出，排除预测回退情况，并屏蔽中断
 

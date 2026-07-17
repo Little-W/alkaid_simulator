@@ -88,11 +88,36 @@ module exu_lsu #(
     output wire [C_M_AXI_ADDR_WIDTH-1:0] lsu_hot_cache_meta_addr_o,
     output wire lsu_hot_cache_meta_way_o,
     output wire lsu_hot_cache_meta_clear_o,
+    // Keep every mutually exclusive metadata owner separate for the
+    // dispatch-pipe collision check.  Publishing their compact beat
+    // addresses avoids selecting live/queued/split/fill payloads and
+    // rebuilding a full AXI address before a set comparison at the opposite
+    // side of the core.
+    output wire lsu_hot_cache_meta_live_store_valid_o,
+    output wire [`DTCM_ADDR_WIDTH-$clog2(C_M_AXI_DATA_WIDTH/8)-1:0]
+                lsu_hot_cache_meta_live_store_beat_o,
+    output wire lsu_hot_cache_meta_queued_store_valid_o,
+    output wire [`DTCM_ADDR_WIDTH-$clog2(C_M_AXI_DATA_WIDTH/8)-1:0]
+                lsu_hot_cache_meta_queued_store_beat_o,
+    output wire lsu_hot_cache_meta_split_store_valid_o,
+    output wire [`DTCM_ADDR_WIDTH-$clog2(C_M_AXI_DATA_WIDTH/8)-1:0]
+                lsu_hot_cache_meta_split_store_beat_o,
+    output wire lsu_hot_cache_meta_fill_valid_o,
+    output wire [`DTCM_ADDR_WIDTH-$clog2(C_M_AXI_DATA_WIDTH/8)-1:0]
+                lsu_hot_cache_meta_fill_beat_o,
 
     // 寄存器写回接口
     output wire [`REG_DATA_WIDTH-1:0] reg_wdata_o,
     output wire                       reg_we_o,
     output wire                       reg_hot_we_o,
+    // Metadata for the two mutually exclusive LSU completion classes.  The
+    // pending metadata comes from registered response/AMO state and is stable
+    // before a normal response arrives; the hot metadata comes directly from
+    // the current, self-qualified hot-load payload.
+    output wire [`REG_ADDR_WIDTH-1:0] reg_pending_waddr_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] pending_commit_id_o,
+    output wire [`REG_ADDR_WIDTH-1:0] reg_hot_waddr_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] hot_commit_id_o,
     output wire                       reg_dtcm_bypass_lookahead_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] reg_dtcm_bypass_lookahead_commit_id_o,
     output wire [`REG_ADDR_WIDTH-1:0] reg_waddr_o,
@@ -269,6 +294,20 @@ module exu_lsu #(
     reg [4:0] input_fifo1_rd_addr;
     reg [C_M_AXI_ADDR_WIDTH-1:0] input_fifo0_mem_addr;
     reg [C_M_AXI_ADDR_WIDTH-1:0] input_fifo1_mem_addr;
+    // The hot-cache metadata event is consumed back in dispatch.  Preserve
+    // the compact address classification at the same boundary as the input
+    // request so a queued store does not have to rebuild it from the wide AXI
+    // address payload on its dequeue cycle.
+    reg input_fifo0_hot_cacheable;
+    reg input_fifo1_hot_cacheable;
+    reg [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] input_fifo0_hot_beat;
+    reg [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] input_fifo1_hot_beat;
+    reg input_fifo0_hot_mask_full;
+    reg input_fifo1_hot_mask_full;
+    reg input_fifo0_hot_mask_any;
+    reg input_fifo1_hot_mask_any;
+    reg input_fifo0_hot_split_word_first;
+    reg input_fifo1_hot_split_word_first;
     reg [`REG_DATA_WIDTH-1:0] input_fifo0_mem_wdata;
     reg [`REG_DATA_WIDTH-1:0] input_fifo1_mem_wdata;
     reg [C_M_AXI_DATA_WIDTH/8-1:0] input_fifo0_mem_wmask;
@@ -472,6 +511,8 @@ module exu_lsu #(
         read_fifo_rd_ptr ? read_fifo1_commit_id : read_fifo0_commit_id;
 
     wire split_req;
+    wire split_load_req;
+    wire split_store_req;
     wire [`REG_DATA_WIDTH-1:0] effective_mem_wdata_bus;
     wire [C_M_AXI_DATA_WIDTH/8-1:0] effective_mem_wmask_bus;
     wire [`REG_DATA_WIDTH-1:0] split_store_second_data;
@@ -521,15 +562,15 @@ module exu_lsu #(
                 effective_load_type_i == LOAD_TYPE_LW;
             wire effective_store_half = effective_store_size_i == MEM_SIZE_HALF;
             wire effective_store_word = effective_store_size_i == MEM_SIZE_WORD;
-            wire effective_access_half =
-                is_load_op ? effective_load_half : effective_store_half;
-            wire effective_access_word =
-                is_load_op ? effective_load_word : effective_store_word;
             wire split_rv32_supported = !ENABLE_RV64;
-            wire split_half_cross =
-                effective_access_half && (mem_addr_index == 2'd3);
-            wire split_word_cross =
-                effective_access_word && (mem_addr_index != 2'd0);
+            wire split_load_half_cross =
+                effective_load_half && (mem_addr_index == 2'd3);
+            wire split_load_word_cross =
+                effective_load_word && (mem_addr_index != 2'd0);
+            wire split_store_half_cross =
+                effective_store_half && (mem_addr_index == 2'd3);
+            wire split_store_word_cross =
+                effective_store_word && (mem_addr_index != 2'd0);
             wire split_first_accepted;
             wire split_second_accepted =
                 effective_from_split_second && effective_request_accepted;
@@ -561,9 +602,18 @@ module exu_lsu #(
             reg [31:0]                     split_read_hold_data_q;
             reg [1:0]                      split_read_hold_index_q;
 
-            assign split_req = !effective_from_split_second && split_rv32_supported &&
-                               valid_op && (is_load_op || is_store_op) &&
-                               (split_half_cross || split_word_cross);
+            // Keep load and store split classification independent.  The old
+            // effective_access_* mux let load_type drive store-data masks and
+            // the hot-cache metadata event before the final is_store gate.
+            assign split_load_req =
+                !effective_from_split_second && split_rv32_supported &&
+                valid_op && is_load_op &&
+                (split_load_half_cross || split_load_word_cross);
+            assign split_store_req =
+                !effective_from_split_second && split_rv32_supported &&
+                valid_op && is_store_op &&
+                (split_store_half_cross || split_store_word_cross);
+            assign split_req = split_load_req || split_store_req;
             assign split_first_accepted = split_req && effective_request_accepted;
             assign split_next_addr =
                 {effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:2] + 1'b1, 2'b00};
@@ -585,7 +635,7 @@ module exu_lsu #(
                     default: begin
                         split_store_first_data32 = {split_store_word[7:0], 24'b0};
                         split_first_wstrb4 = 4'b1000;
-                        if (effective_access_half) begin
+                        if (effective_store_half) begin
                             split_store_second_data32 = {24'b0, split_store_word[15:8]};
                             split_second_wstrb4 = 4'b0001;
                         end else begin
@@ -609,11 +659,9 @@ module exu_lsu #(
             end
 
             assign effective_mem_wdata_bus =
-                split_req && is_store_op ? split_store_first_data :
-                normal_store_data_bus;
+                split_store_req ? split_store_first_data : normal_store_data_bus;
             assign effective_mem_wmask_bus =
-                split_req && is_store_op ? split_first_wstrb_full :
-                effective_mem_wmask_i;
+                split_store_req ? split_first_wstrb_full : effective_mem_wmask_i;
 
             assign split_word_result32 =
                 assemble_split_word32(split_read_hold_index,
@@ -633,7 +681,7 @@ module exu_lsu #(
                 (curr_load_type == LOAD_TYPE_LHU) ? split_lhu_result :
                 split_lw_result;
 
-            assign read_issue_split_first = split_req && is_load_op;
+            assign read_issue_split_first = split_load_req;
             assign read_issue_split_second = effective_from_split_second && is_load_op;
             assign read_issue_split_index =
                 effective_from_split_second ? split_second_orig_index : mem_addr_index[1:0];
@@ -659,6 +707,18 @@ module exu_lsu #(
                     split_second_valid_q <= 1'b0;
                 end else if (split_first_accepted) begin
                     split_second_valid_q <= 1'b1;
+                end
+            end
+
+            // While no split request is pending, keep the next split payload
+            // warm from the current effective request.  At the acceptance edge
+            // split_second_valid_q is still low, so this captures exactly the
+            // same payload as the old split_first_accepted-qualified write.
+            // Once valid goes high the payload holds locally until the second
+            // transfer is accepted.  This keeps the late AXI acceptance cone
+            // on the one-bit valid state instead of every wide payload CE/R.
+            always_ff @(posedge clk) begin
+                if (!split_second_valid_q) begin
                     split_second_is_store_q <= is_store_op;
                     split_second_load_type_q <= effective_load_type_i;
                     split_second_store_size_q <= effective_store_size_i;
@@ -684,6 +744,8 @@ module exu_lsu #(
             end
         end else begin : gen_no_misaligned_split_req
             assign split_req = 1'b0;
+            assign split_load_req = 1'b0;
+            assign split_store_req = 1'b0;
             assign normal_store_data_bus = effective_mem_wdata_i;
             assign effective_mem_wdata_bus = effective_mem_wdata_i;
             assign effective_mem_wmask_bus = effective_mem_wmask_i;
@@ -723,8 +785,8 @@ module exu_lsu #(
 	                         write_resp_pending || atomic_busy ||
 	                         split_req || split_pending_busy;
 
-    // Read request FIFO operations are declared before the lookahead monitor
-    // so simulators that require declaration-before-use can bind them.
+    // Declare the read FIFO controls before the DTCM lookahead logic that
+    // qualifies its fixed-latency completion token.
     wire read_fifo_wr_en;
     wire read_fifo_rd_en;
 
@@ -801,20 +863,66 @@ module exu_lsu #(
                 HOT_CACHE_DTCM_TAG;
             wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_req_beat =
                 effective_mem_addr_i[`DTCM_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
+            // Build the metadata address from the compact live/queued/split
+            // lanes directly.  The general effective-address mux also feeds
+            // AXI and split payload generation; reusing it here made the
+            // high-fanout input_fifo_empty state traverse that wide cone and
+            // then return to dispatch conflict control.  input_fifo_count is
+            // the equivalent local owner state, while queued/split addresses
+            // are already registered payloads.
+            wire store_meta_live_owner =
+                input_fifo_count == {INPUT_FIFO_CNT_WIDTH{1'b0}};
+            wire live_store_hot_cacheable =
+                mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
+                HOT_CACHE_DTCM_TAG;
+            wire queued_store_hot_cacheable =
+                input_fifo_rd_ptr ? input_fifo1_hot_cacheable :
+                                    input_fifo0_hot_cacheable;
+            wire split_store_hot_cacheable =
+                split_second_mem_addr[
+                    C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
+                HOT_CACHE_DTCM_TAG;
+            wire store_meta_cacheable =
+                effective_from_split_second ? split_store_hot_cacheable :
+                (store_meta_live_owner ? live_store_hot_cacheable :
+                                         queued_store_hot_cacheable);
+            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] live_store_meta_beat =
+                mem_addr_i[`DTCM_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
+            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] queued_store_meta_beat =
+                input_fifo_rd_ptr ? input_fifo1_hot_beat :
+                                    input_fifo0_hot_beat;
+            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] split_store_meta_beat =
+                split_second_mem_addr[
+                    `DTCM_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
+            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] store_meta_beat =
+                effective_from_split_second ? split_store_meta_beat :
+                (store_meta_live_owner ? live_store_meta_beat :
+                                         queued_store_meta_beat);
             wire [HOT_CACHE_IDX_WIDTH-1:0] hot_req_idx;
             wire [HOT_CACHE_TAG_WIDTH-1:0] hot_req_tag;
+            wire [HOT_CACHE_IDX_WIDTH-1:0] store_meta_idx;
+            wire [HOT_CACHE_TAG_WIDTH-1:0] store_meta_tag;
             wire hot_req_way = (HOT_CACHE_WAYS == 2) ? lsu_hot_cache_way_i : 1'b0;
             wire hot_req_alloc_way =
                 (HOT_CACHE_WAYS == 2) ? hot_victim_way[hot_req_idx] : 1'b0;
+            wire store_meta_alloc_way =
+                (HOT_CACHE_WAYS == 2) ? hot_victim_way[store_meta_idx] : 1'b0;
             wire [HOT_CACHE_ENTRY_WIDTH-1:0] hot_req_entry;
 
             if (HOT_CACHE_INDEX_BITS == 0) begin : gen_hot_single_entry_index
                 assign hot_req_idx = {HOT_CACHE_IDX_WIDTH{1'b0}};
                 assign hot_req_tag = hot_req_beat;
+                assign store_meta_idx = {HOT_CACHE_IDX_WIDTH{1'b0}};
+                assign store_meta_tag = store_meta_beat;
             end else begin : gen_hot_multi_entry_index
                 assign hot_req_idx = hot_req_beat[HOT_CACHE_INDEX_BITS-1:0];
                 assign hot_req_tag =
                     hot_req_beat[HOT_CACHE_OFFSET_BEAT_WIDTH-1:HOT_CACHE_INDEX_BITS];
+                assign store_meta_idx =
+                    store_meta_beat[HOT_CACHE_INDEX_BITS-1:0];
+                assign store_meta_tag =
+                    store_meta_beat[
+                        HOT_CACHE_OFFSET_BEAT_WIDTH-1:HOT_CACHE_INDEX_BITS];
             end
 
             if (HOT_CACHE_WAYS == 1) begin : gen_hot_direct_entry
@@ -829,15 +937,17 @@ module exu_lsu #(
                 input_fifo_empty &&
                 read_fifo_empty &&
                 write_fifo_empty &&
-                !M_AXI_RVALID &&
                 !atomic_busy &&
                 !split_pending_busy;
+            // Dispatch supplies a registered, self-qualified load-hit token.
+            // Do not rebuild its validity from the live request controls: that
+            // creates a hot completion -> dispatch wakeup -> next AGU feedback
+            // cone.  The architectural interrupt kill remains independent of
+            // request qualification.  LSU-local queue/atomic/split state still
+            // decides whether the token can complete now or must fall back to
+            // the normal read.
             wire hot_load_dispatch_hit =
-                valid_op &&
-                effective_mem_op_load_i &&
-                !effective_from_split_second &&
-                lsu_hot_cache_hit_i &&
-                hot_cache_can_serve;
+                lsu_hot_cache_hit_i && !int_assert_i && hot_cache_can_serve;
             wire curr_hot_cacheable =
                 read_fifo_rd_ptr ? read_fifo1_hot_cacheable : read_fifo0_hot_cacheable;
             wire [HOT_CACHE_IDX_WIDTH-1:0] curr_hot_idx =
@@ -846,38 +956,89 @@ module exu_lsu #(
                 read_fifo_rd_ptr ? read_fifo1_hot_tag : read_fifo0_hot_tag;
             wire curr_hot_way =
                 read_fifo_rd_ptr ? read_fifo1_hot_way : read_fifo0_hot_way;
-            wire hot_store_full = &effective_mem_wmask_bus;
-            wire hot_store_any = |effective_mem_wmask_bus;
+            // Every valid store has a non-empty raw mask.  For RV32 only a
+            // word store has a full raw mask, and only its misaligned first
+            // half must be downgraded from allocate to clear.  Capture that
+            // one-bit exception with the input request instead of rebuilding
+            // generic split_req from the load-type/store-size mux on dequeue.
+            // This keeps load split classification out of the store metadata
+            // event returned to dispatch.
+            wire hot_store_split_second =
+                effective_from_split_second && split_second_is_store;
+            wire live_store_mask_full = &mem_wmask_i;
+            wire live_store_mask_any = |mem_wmask_i;
+            wire queued_store_mask_full =
+                input_fifo_rd_ptr ? input_fifo1_hot_mask_full :
+                                    input_fifo0_hot_mask_full;
+            wire queued_store_mask_any =
+                input_fifo_rd_ptr ? input_fifo1_hot_mask_any :
+                                    input_fifo0_hot_mask_any;
+            wire live_store_split_word_first =
+                ENABLE_MISALIGNED_DATA && !ENABLE_RV64 &&
+                live_store_mask_full && (|mem_addr_i[1:0]);
+            wire queued_store_split_word_first =
+                input_fifo_rd_ptr ? input_fifo1_hot_split_word_first :
+                                    input_fifo0_hot_split_word_first;
+            wire store_split_word_first =
+                store_meta_live_owner ? live_store_split_word_first :
+                                        queued_store_split_word_first;
+            wire nonsplit_store_mask_full =
+                store_meta_live_owner ? live_store_mask_full :
+                                        queued_store_mask_full;
+            wire nonsplit_store_mask_any =
+                store_meta_live_owner ? live_store_mask_any :
+                                        queued_store_mask_any;
+            wire hot_store_nonsplit_full =
+                !store_split_word_first && nonsplit_store_mask_full;
+            wire hot_store_nonsplit_any = nonsplit_store_mask_any;
+
+            // Form the split-second lane explicitly from its registered
+            // address/class token.  The normal lane covers live, queued and
+            // split-first stores, whose owner and mask reductions are also
+            // evaluated before this narrow selection.
+            wire hot_store_split_second_req =
+                write_addr_fire &&
+                hot_store_split_second &&
+                split_store_hot_cacheable &&
+                !(atomic_req || atomic_busy);
+            wire hot_store_nonsplit_req =
+                write_addr_fire &&
+                !effective_from_split_second &&
+                (store_meta_live_owner ? live_store_hot_cacheable :
+                                         queued_store_hot_cacheable) &&
+                !(atomic_req || atomic_busy);
             wire hot_store_clear_req =
-                write_addr_fire &&
-                hot_req_cacheable &&
-                hot_store_any &&
-                !hot_store_full &&
-                !(atomic_req || atomic_busy);
+                hot_store_split_second_req ||
+                (hot_store_nonsplit_req &&
+                 hot_store_nonsplit_any &&
+                 !hot_store_nonsplit_full);
             wire hot_store_alloc_req =
-                write_addr_fire &&
-                hot_req_cacheable &&
-                hot_store_full &&
-                !(atomic_req || atomic_busy);
+                hot_store_nonsplit_req && hot_store_nonsplit_full;
+            wire hot_store_meta_req =
+                hot_store_split_second_req ||
+                (hot_store_nonsplit_req && hot_store_nonsplit_any);
+            // read_fifo*_hot_cacheable is written only for a non-split read.
+            // Keep that compact eligibility bit as the sole fill classifier
+            // at response time; rechecking the split payload here lets the
+            // load-type/split-decode cone feed the metadata event returned to
+            // dispatch even though those terms are implied by the token.
             wire hot_fill_req =
-                queued_read_response &&
-                curr_hot_cacheable &&
-                !curr_split_first &&
-                !curr_split_second;
+                queued_read_response && curr_hot_cacheable;
             wire hot_wr_store = hot_store_alloc_req;
             wire hot_wr_fill = hot_fill_req && !hot_store_clear_req && !hot_wr_store;
             wire hot_wr_en = hot_wr_fill || hot_wr_store;
             wire [HOT_CACHE_IDX_WIDTH-1:0] hot_wr_idx =
-                hot_wr_store ? hot_req_idx : curr_hot_idx;
+                hot_wr_store ? store_meta_idx : curr_hot_idx;
             wire [HOT_CACHE_TAG_WIDTH-1:0] hot_wr_tag =
-                hot_wr_store ? hot_req_tag : curr_hot_tag;
+                hot_wr_store ? store_meta_tag : curr_hot_tag;
             wire hot_wr_way =
-                hot_wr_store ? hot_req_alloc_way : curr_hot_way;
+                hot_wr_store ? store_meta_alloc_way : curr_hot_way;
             wire [HOT_CACHE_ENTRY_WIDTH-1:0] hot_wr_entry;
             wire [C_M_AXI_DATA_WIDTH-1:0] hot_wr_data =
                 hot_wr_store ? effective_mem_wdata_bus : M_AXI_RDATA;
             wire hot_mem_wr_en = hot_wr_en && !(atomic_req || atomic_busy);
             wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_wr_beat;
+
 
             if (HOT_CACHE_WAYS == 1) begin : gen_hot_wr_direct_entry
                 assign hot_wr_entry = hot_wr_idx;
@@ -896,15 +1057,54 @@ module exu_lsu #(
             assign lsu_hot_cache_hit = hot_load_dispatch_hit;
             assign lsu_hot_cache_rdata = hot_data_rdata;
             assign lsu_hot_cache_ready_o = hot_cache_can_serve;
-            assign lsu_hot_cache_meta_valid_o = hot_mem_wr_en || hot_store_clear_req;
+            // Publish the metadata event from the compact store/fill classes,
+            // independently of the replicated byte-RAM write enables.  This
+            // is algebraically identical to hot_mem_wr_en || clear: stores
+            // are represented by hot_store_meta_req, while an eligible fill
+            // is the only remaining data-RAM write class.
+            assign lsu_hot_cache_meta_valid_o =
+                hot_store_meta_req ||
+                (hot_fill_req && !(atomic_req || atomic_busy));
             assign lsu_hot_cache_meta_addr_o =
-                hot_store_clear_req ?
-                {HOT_CACHE_DTCM_TAG, hot_req_beat, {BUS_BYTE_IDX_WIDTH{1'b0}}} :
+                hot_store_meta_req ?
+                {HOT_CACHE_DTCM_TAG, store_meta_beat,
+                 {BUS_BYTE_IDX_WIDTH{1'b0}}} :
                 {HOT_CACHE_DTCM_TAG, hot_wr_beat, {BUS_BYTE_IDX_WIDTH{1'b0}}};
             assign lsu_hot_cache_meta_way_o =
                 hot_store_clear_req ? 1'b0 : hot_wr_way;
             assign lsu_hot_cache_meta_clear_o =
                 atomic_req || atomic_busy || hot_store_clear_req;
+            // A simultaneous store mutation owns the single architectural
+            // metadata event and suppresses a fill data write.  Preserve that
+            // priority explicitly while keeping all four beat payloads out of
+            // the owner mux used by lsu_hot_cache_meta_addr_o.
+            assign lsu_hot_cache_meta_live_store_valid_o =
+                hot_store_nonsplit_req && store_meta_live_owner &&
+                hot_store_nonsplit_any;
+            assign lsu_hot_cache_meta_live_store_beat_o =
+                live_store_meta_beat;
+            assign lsu_hot_cache_meta_queued_store_valid_o =
+                hot_store_nonsplit_req && !store_meta_live_owner &&
+                hot_store_nonsplit_any;
+            assign lsu_hot_cache_meta_queued_store_beat_o =
+                queued_store_meta_beat;
+            assign lsu_hot_cache_meta_split_store_valid_o =
+                hot_store_split_second_req;
+            assign lsu_hot_cache_meta_split_store_beat_o =
+                split_store_meta_beat;
+            assign lsu_hot_cache_meta_fill_valid_o =
+                !hot_store_meta_req && hot_fill_req &&
+                !(atomic_req || atomic_busy);
+            // Do not use hot_wr_beat here: that data-RAM write address still
+            // carries the store/fill priority mux.  A fill always owns the
+            // already-registered response FIFO tag and index directly.
+            if (HOT_CACHE_INDEX_BITS == 0) begin : gen_meta_fill_single_beat
+                assign lsu_hot_cache_meta_fill_beat_o = curr_hot_tag;
+            end else begin : gen_meta_fill_multi_beat
+                assign lsu_hot_cache_meta_fill_beat_o =
+                    {curr_hot_tag,
+                     curr_hot_idx[HOT_CACHE_INDEX_BITS-1:0]};
+            end
 
             always_ff @(posedge clk) begin
                 if (read_fifo_wr_en) begin
@@ -925,6 +1125,7 @@ module exu_lsu #(
                     end
                 end
             end
+
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
@@ -959,6 +1160,18 @@ module exu_lsu #(
             assign lsu_hot_cache_meta_addr_o = {C_M_AXI_ADDR_WIDTH{1'b0}};
             assign lsu_hot_cache_meta_way_o = 1'b0;
             assign lsu_hot_cache_meta_clear_o = 1'b0;
+            assign lsu_hot_cache_meta_live_store_valid_o = 1'b0;
+            assign lsu_hot_cache_meta_live_store_beat_o =
+                {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
+            assign lsu_hot_cache_meta_queued_store_valid_o = 1'b0;
+            assign lsu_hot_cache_meta_queued_store_beat_o =
+                {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
+            assign lsu_hot_cache_meta_split_store_valid_o = 1'b0;
+            assign lsu_hot_cache_meta_split_store_beat_o =
+                {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
+            assign lsu_hot_cache_meta_fill_valid_o = 1'b0;
+            assign lsu_hot_cache_meta_fill_beat_o =
+                {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
         end
     endgenerate
 
@@ -970,10 +1183,11 @@ module exu_lsu #(
         (normal_read_response && !curr_split_first) ||
         lsu_hot_cache_hit;
     assign reg_write_valid_nxt = reg_write_valid_set;
-    // Qualify a zero-latency hot result at its source.  Downstream timing
-    // isolation can then register AXI-backed completions without adding a
-    // cycle to the dominant hot-cache path.
+    // Qualify a zero-latency hot result at its source so downstream timing
+    // isolation can keep its metadata path separate from AXI-backed results.
     assign reg_hot_we_o = lsu_hot_cache_hit;
+    assign reg_hot_waddr_o = effective_rd_addr_i;
+    assign hot_commit_id_o = effective_commit_id_i;
 
     // 直接从AXI读取数据
     assign axi_read_data = lsu_hot_cache_hit ? lsu_hot_cache_rdata : M_AXI_RDATA;
@@ -1071,6 +1285,16 @@ module exu_lsu #(
                 input_fifo1_is_store  <= mem_op_store_i;
                 input_fifo1_rd_addr   <= rd_addr_i;
                 input_fifo1_mem_addr  <= mem_addr_i;
+                input_fifo1_hot_cacheable <=
+                    mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
+                    HOT_CACHE_DTCM_TAG;
+                input_fifo1_hot_beat <=
+                    mem_addr_i[`DTCM_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
+                input_fifo1_hot_mask_full <= &mem_wmask_i;
+                input_fifo1_hot_mask_any <= |mem_wmask_i;
+                input_fifo1_hot_split_word_first <=
+                    ENABLE_MISALIGNED_DATA && !ENABLE_RV64 &&
+                    (&mem_wmask_i) && (|mem_addr_i[1:0]);
                 input_fifo1_mem_wdata <= mem_wdata_i;
                 input_fifo1_mem_wmask <= mem_wmask_i;
                 input_fifo1_commit_id <= commit_id_i;
@@ -1080,6 +1304,16 @@ module exu_lsu #(
                 input_fifo0_is_store  <= mem_op_store_i;
                 input_fifo0_rd_addr   <= rd_addr_i;
                 input_fifo0_mem_addr  <= mem_addr_i;
+                input_fifo0_hot_cacheable <=
+                    mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
+                    HOT_CACHE_DTCM_TAG;
+                input_fifo0_hot_beat <=
+                    mem_addr_i[`DTCM_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
+                input_fifo0_hot_mask_full <= &mem_wmask_i;
+                input_fifo0_hot_mask_any <= |mem_wmask_i;
+                input_fifo0_hot_split_word_first <=
+                    ENABLE_MISALIGNED_DATA && !ENABLE_RV64 &&
+                    (&mem_wmask_i) && (|mem_addr_i[1:0]);
                 input_fifo0_mem_wdata <= mem_wdata_i;
                 input_fifo0_mem_wmask <= mem_wmask_i;
                 input_fifo0_commit_id <= commit_id_i;
@@ -1553,8 +1787,12 @@ module exu_lsu #(
 	        // 寄存器写回信号 - 直接使用组合逻辑连接，支持64位
 	        assign reg_we_o      = (amo_state == AMO_DONE) ? amo_reg_we : reg_write_valid_nxt;
 	        assign reg_wdata_o   = (amo_state == AMO_DONE) ? amo_result_data : current_reg_wdata;
-		        assign reg_waddr_o   = (amo_state == AMO_DONE) ? amo_rd_addr : wb_rd_addr;
-		        assign commit_id_o   = (amo_state == AMO_DONE) ? amo_commit_id : wb_commit_id;
+		    assign reg_pending_waddr_o =
+		        (amo_state == AMO_DONE) ? amo_rd_addr : curr_rd_addr;
+		    assign pending_commit_id_o =
+		        (amo_state == AMO_DONE) ? amo_commit_id : curr_commit_id;
+		    assign reg_waddr_o   = (amo_state == AMO_DONE) ? amo_rd_addr : wb_rd_addr;
+		    assign commit_id_o   = (amo_state == AMO_DONE) ? amo_commit_id : wb_commit_id;
         end else begin : gen_no_atomic_path
 	        assign atomic_busy = 1'b0;
 	        assign atomic_stall = 1'b0;
@@ -1588,9 +1826,12 @@ module exu_lsu #(
 
 	        assign reg_we_o      = reg_write_valid_nxt;
 	        assign reg_wdata_o   = current_reg_wdata;
-		        assign reg_waddr_o   = wb_rd_addr;
-		        assign commit_id_o   = wb_commit_id;
+		    assign reg_pending_waddr_o = curr_rd_addr;
+		    assign pending_commit_id_o = curr_commit_id;
+		    assign reg_waddr_o   = wb_rd_addr;
+		    assign commit_id_o   = wb_commit_id;
         end
     endgenerate
+
 
 	endmodule

@@ -95,6 +95,32 @@ module gnrl_dffl #(
 
 endmodule
 
+// Unreset payload state with an explicit D-input hold mux.  This is the
+// payload counterpart of gnrl_dfflr_dmux: a late backpressure decision stays
+// in ordinary, locally duplicable data logic instead of being broadcast to a
+// bank of dedicated CE/set/reset pins.  The value is protected by a separate
+// resettable valid bit, just like gnrl_dffl.
+module gnrl_dffl_dmux #(
+    parameter DW = 32
+) (
+
+    input clk,
+
+    input           lden,
+    input  [DW-1:0] dnxt,
+    output [DW-1:0] qout
+);
+
+    (* extract_enable = "no" *) reg [DW-1:0] qout_r;
+
+    always_ff @(posedge clk) begin : DFFL_DMUX_PROC
+        qout_r <= #1 (lden ? dnxt : qout_r);
+    end
+
+    assign qout = qout_r;
+
+endmodule
+
 // 无使能信号的D触发器
 module gnrl_dff #(
     parameter DW = 32

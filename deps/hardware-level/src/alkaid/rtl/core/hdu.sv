@@ -81,6 +81,7 @@ module hdu (
     output wire rs1_dep_blocked_o,
     output wire rs2_dep_blocked_o,
     output wire agu_forward_op1_o,
+    output wire agu_forward_candidate_op1_o,
     output wire rs1_dep_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] rs1_dep_id_o,
     output wire rs1_dep_has_older_o,
@@ -110,6 +111,17 @@ module hdu (
     (* ram_style = "distributed" *)
     reg [`COMMIT_ID_WIDTH-1:0] latest_owner_rd [0:REG_COUNT-1];
 
+    // The accepted allocation decision is late because it includes the
+    // current instruction's RAW/WAW checks.  Terminate that decision at one
+    // narrow local token instead of driving the write-enable pins of all
+    // three owner LUTRAM copies.  During the one cycle before the deferred RAM
+    // write, the token is the youngest-owner forwarding entry for every read
+    // port.  This preserves the original edge semantics and also permits a
+    // new allocation on every cycle.
+    reg                        owner_alloc_valid_q;
+    reg [ `REG_ADDR_WIDTH-1:0] owner_alloc_addr_q;
+    reg [`COMMIT_ID_WIDTH-1:0] owner_alloc_id_q;
+
     reg       prev_fifo_push_valid;
     reg [`COMMIT_ID_WIDTH-1:0] prev_fifo_push_id;
 
@@ -120,7 +132,6 @@ module hdu (
     reg [`COMMIT_ID_WIDTH-1:0]   lsu_bank_owner;
     reg                          mul_bank_owner_valid;
     reg [`COMMIT_ID_WIDTH-1:0]   mul_bank_owner;
-    reg                          fifo_full_r;
 
     reg [FIFO_DEPTH-1:0] fifo_valid_n;
     reg [`REG_ADDR_WIDTH-1:0] fifo_rd_addr_n [0:FIFO_DEPTH-1];
@@ -134,7 +145,6 @@ module hdu (
     reg [`COMMIT_ID_WIDTH-1:0] lsu_bank_owner_n;
     reg mul_bank_owner_valid_n;
     reg [`COMMIT_ID_WIDTH-1:0] mul_bank_owner_n;
-    reg fifo_full_n;
 
     integer owner_init_i;
     initial begin
@@ -157,7 +167,12 @@ module hdu (
     endgenerate
 
     wire fifo_full_now = ~(|slot_free);
-    assign fifo_full_o = fifo_full_r;
+    // fifo_valid is installed on the same edge on which the former
+    // fifo_full_r captured &fifo_valid_n, so that register was an exact copy
+    // of this four-bit reduction after every edge.  Use the local occupancy
+    // state directly and keep the late current-instruction hazard decision
+    // away from another sequential endpoint.
+    assign fifo_full_o = fifo_full_now;
     assign commit_id_o =
         slot_free[0] ? `COMMIT_ID_WIDTH'd0 :
         slot_free[1] ? `COMMIT_ID_WIDTH'd1 :
@@ -169,9 +184,18 @@ module hdu (
     wire is_csr_inst = (ex_info_bus == `EX_INFO_CSR);
     wire is_bjp_inst = (ex_info_bus == `EX_INFO_BJP);
 
-    wire [`COMMIT_ID_WIDTH-1:0] rs1_latest_id = latest_owner_rs1[rs1_addr];
-    wire [`COMMIT_ID_WIDTH-1:0] rs2_latest_id = latest_owner_rs2[rs2_addr];
-    wire [`COMMIT_ID_WIDTH-1:0] rd_latest_id = latest_owner_rd[rd_addr];
+    wire rs1_owner_forward =
+        owner_alloc_valid_q && (owner_alloc_addr_q == rs1_addr);
+    wire rs2_owner_forward =
+        owner_alloc_valid_q && (owner_alloc_addr_q == rs2_addr);
+    wire rd_owner_forward =
+        owner_alloc_valid_q && (owner_alloc_addr_q == rd_addr);
+    wire [`COMMIT_ID_WIDTH-1:0] rs1_latest_id =
+        rs1_owner_forward ? owner_alloc_id_q : latest_owner_rs1[rs1_addr];
+    wire [`COMMIT_ID_WIDTH-1:0] rs2_latest_id =
+        rs2_owner_forward ? owner_alloc_id_q : latest_owner_rs2[rs2_addr];
+    wire [`COMMIT_ID_WIDTH-1:0] rd_latest_id =
+        rd_owner_forward ? owner_alloc_id_q : latest_owner_rd[rd_addr];
 
     wire rs1_latest_live = fifo_valid[rs1_latest_id] &&
                            !(commit_valid_i && (commit_id_i == rs1_latest_id)) &&
@@ -219,8 +243,14 @@ module hdu (
                                 (mul_bank_owner == rs2_latest_id));
     // Keep current-cycle AGU release for fixed-latency ALU producers only.
     // LSU address chains use the wait-slot registered AGU forward path.
-    wire rs1_agu_forward = is_mem_inst_i && rs1_re && rs1_raw_base &&
-                           (fifo_exu_type[rs1_latest_id] == `EX_INFO_ALU) &&
+    // The producer class and dependency id are stable before its forwarded
+    // address becomes valid.  Export that early selection separately so
+    // dispatch can speculatively select the matching parallel hot-cache
+    // lookup; actual issue readiness remains qualified by the valid bit.
+    wire rs1_agu_forward_candidate =
+        is_mem_inst_i && rs1_re && rs1_raw_base &&
+        (fifo_exu_type[rs1_latest_id] == `EX_INFO_ALU);
+    wire rs1_agu_forward = rs1_agu_forward_candidate &&
                            agu_forward_valid_i[rs1_latest_id];
 
     assign rs1_dep_valid_o = rs1_raw_base;
@@ -266,6 +296,7 @@ module hdu (
     assign raw_hazard_o = inst_valid_i && (rs1_dep_blocked_o ||
                                            rs2_dep_blocked_o);
     assign agu_forward_op1_o = rs1_agu_forward;
+    assign agu_forward_candidate_op1_o = rs1_agu_forward_candidate;
 
     wire alu_bank_op1 = rs1_alu_bank_bypass &&
                         alu_bank_owner_valid[1] &&
@@ -327,7 +358,6 @@ module hdu (
         lsu_bank_owner_n = lsu_bank_owner;
         mul_bank_owner_valid_n = mul_bank_owner_valid;
         mul_bank_owner_n = mul_bank_owner;
-        fifo_full_n = fifo_full_r;
 
         for (state_i = 0; state_i < FIFO_DEPTH; state_i = state_i + 1) begin
             fifo_rd_addr_n[state_i] = fifo_rd_addr[state_i];
@@ -376,6 +406,20 @@ module hdu (
             prev_fifo_push_valid_n = 1'b0;
         end
 
+        // Keep payload writes off the late current-instruction acceptance
+        // cone. commit_id_o names a free slot whenever the FIFO is not full,
+        // so prewriting it is safe: an accepted allocation exposes these bits
+        // through fifo_valid, otherwise they remain invisible.
+        if (!fifo_full_now) begin
+            // Store the raw destination unconditionally.  Non-writing and x0
+            // allocations never update latest_owner, while every dependency
+            // query is independently qualified against x0, so canonicalizing
+            // this otherwise invisible payload only adds late write-enable and
+            // flush selection in front of all FIFO address bits.
+            fifo_rd_addr_n[commit_id_o] = alloc_rd_addr_i;
+            fifo_exu_type_n[commit_id_o] = alloc_ex_info_bus_i;
+        end
+
         if (rd_we_valid) begin
             fifo_valid_n[commit_id_o] = 1'b1;
             if (alu_bank_owner_valid_n[0] &&
@@ -394,13 +438,6 @@ module hdu (
                 (mul_bank_owner_n == commit_id_o)) begin
                 mul_bank_owner_valid_n = 1'b0;
             end
-            // A non-writing instruction may still carry arbitrary bits in its
-            // decoded rd field.  Canonicalize those slots to x0 so that a
-            // stale owner-table entry cannot alias a reused commit ID.
-            fifo_rd_addr_n[commit_id_o] =
-                (alloc_rd_we_i && (alloc_rd_addr_i != `ZeroReg)) ?
-                    alloc_rd_addr_i : `ZeroReg;
-            fifo_exu_type_n[commit_id_o] = alloc_ex_info_bus_i;
             prev_fifo_push_valid_n = 1'b1;
             prev_fifo_push_id_n = commit_id_o;
         end
@@ -423,7 +460,6 @@ module hdu (
             mul_bank_owner_n = mul_bypass_id_i;
         end
 
-        fifo_full_n = &fifo_valid_n;
     end
 
     always_ff @(posedge clk or negedge rst_n) begin
@@ -434,7 +470,6 @@ module hdu (
             lsu_bank_owner_valid <= 1'b0;
             mul_bank_owner_valid <= 1'b0;
             alu_alloc_bank <= 1'b0;
-            fifo_full_r <= 1'b0;
         end else begin
             fifo_valid <= fifo_valid_n;
             prev_fifo_push_valid <= prev_fifo_push_valid_n;
@@ -442,7 +477,20 @@ module hdu (
             lsu_bank_owner_valid <= lsu_bank_owner_valid_n;
             mul_bank_owner_valid <= mul_bank_owner_valid_n;
             alu_alloc_bank <= alu_alloc_bank_n;
-            fifo_full_r <= fifo_full_n;
+        end
+    end
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            owner_alloc_valid_q <= 1'b0;
+        end else begin
+            // x0 writes are architecturally invisible because all dependency
+            // checks qualify their query address against ZeroReg.  Capturing
+            // raw valid here keeps the address-zero comparator off this
+            // timing endpoint; an eventual owner[0] write is harmless.
+            owner_alloc_valid_q <= rd_we_valid && alloc_rd_we_i;
+            owner_alloc_addr_q <= alloc_rd_addr_i;
+            owner_alloc_id_q <= commit_id_o;
         end
     end
 
@@ -459,11 +507,10 @@ module hdu (
     end
 
     always_ff @(posedge clk) begin
-        if (rd_we_valid && alloc_rd_we_i &&
-            (alloc_rd_addr_i != `ZeroReg)) begin
-            latest_owner_rs1[alloc_rd_addr_i] <= commit_id_o;
-            latest_owner_rs2[alloc_rd_addr_i] <= commit_id_o;
-            latest_owner_rd[alloc_rd_addr_i] <= commit_id_o;
+        if (owner_alloc_valid_q) begin
+            latest_owner_rs1[owner_alloc_addr_q] <= owner_alloc_id_q;
+            latest_owner_rs2[owner_alloc_addr_q] <= owner_alloc_id_q;
+            latest_owner_rd[owner_alloc_addr_q] <= owner_alloc_id_q;
         end
     end
 

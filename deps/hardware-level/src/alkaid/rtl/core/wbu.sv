@@ -70,8 +70,11 @@ module wbu (
     // 来自EXU的lsu/LSU数据
     input wire [ `REG_DATA_WIDTH-1:0] lsu_reg_wdata_i,
     input wire                        lsu_reg_we_i,
-    input wire [ `REG_ADDR_WIDTH-1:0] lsu_reg_waddr_i,
-    input wire [`COMMIT_ID_WIDTH-1:0] lsu_commit_id_i,  // LSU指令ID
+    input wire                        lsu_reg_hot_we_i,
+    input wire [ `REG_ADDR_WIDTH-1:0] lsu_pending_reg_waddr_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] lsu_pending_commit_id_i,
+    input wire [ `REG_ADDR_WIDTH-1:0] lsu_hot_reg_waddr_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] lsu_hot_commit_id_i,
 
     // 长指令完成信号（对接hazard_detection）
     output wire                        commit_valid_o,  // 指令完成有效信号
@@ -81,6 +84,11 @@ module wbu (
     output wire [`REG_DATA_WIDTH-1:0] reg_wdata_o,
     output wire                       reg_we_o,
     output wire [`REG_ADDR_WIDTH-1:0] reg_waddr_o,
+    // Registered writeback source and its already-registered data banks.
+    // Dispatch evaluates hot-cache tokens for every bank in parallel, then
+    // uses this selector only after the address/tag lookups are complete.
+    output wire [2:0]                 reg_wdata_src_sel_o,
+    output wire [7:0][`REG_DATA_WIDTH-1:0] reg_wdata_candidates_o,
 
     // CSR寄存器写回接口
     output wire [`REG_DATA_WIDTH-1:0] csr_wdata_o,
@@ -140,7 +148,7 @@ module wbu (
     );
 
     // === 冲突判断 ===
-    // 优先级: lsu > FIFO输出(mul > div > csr > alu) > 普通输入(mul > div > csr > alu)
+    // 优先级: LSU > MUL FIFO > ALU FIFO > ALU > MUL > DIV > CSR
     wire lsu_active = lsu_reg_we_i;
     wire mul_active = mul_reg_we_i;
     wire div_active = div_reg_we_i;
@@ -158,29 +166,89 @@ module wbu (
     // the commit ID of its youngest allocated writer.  A completing result is
     // architecturally live exactly when its ID still owns its destination.
     // Commit IDs are not reused while outstanding, so stale entries need no
-    // explicit clear/valid bit; every result presented here has previously
-    // passed through the allocation write below.  No reset lets this infer as
-    // a small 32xCOMMIT_ID_WIDTH distributed RAM instead of a global-CE flop
-    // bank.
+    // explicit clear/valid bit.  No reset lets this infer as a small
+    // 32xCOMMIT_ID_WIDTH distributed RAM instead of a global-CE flop bank.
     (* ram_style = "distributed" *)
     reg [`COMMIT_ID_WIDTH-1:0] wb_reg_owner [0:WB_REG_COUNT-1];
+
+    // AXI RVALID is deliberately kept out of the addresses of both LSU owner
+    // lookups.  A normal/AMO completion uses registered pending metadata that
+    // is available before the response, while a zero-latency hot completion
+    // has its own current-payload metadata.  Look both up continuously, then
+    // let the late result valid/classification select only between the two
+    // one-bit matches.  Physically separate tiny tables prevent RAM-port
+    // sharing from recreating RVALID -> metadata mux -> LUTRAM -> compare.
+    (* ram_style = "distributed" *)
+    reg [`COMMIT_ID_WIDTH-1:0] wb_reg_owner_lsu_pending [0:WB_REG_COUNT-1];
+    (* ram_style = "distributed" *)
+    reg [`COMMIT_ID_WIDTH-1:0] wb_reg_owner_lsu_hot [0:WB_REG_COUNT-1];
+
+    // Allocation acceptance is a late dispatch decision.  Terminate it at a
+    // narrow WBU-local token instead of driving the WE pins of three owner
+    // LUTRAM copies across the core.  The tables consume the token one cycle
+    // later.  Until that write edge, the same token is the youngest-owner
+    // forwarding entry for its address, so completion filtering changes on
+    // exactly the same clock edge as before:
+    //
+    //   * an old-owner completion coincident with allocation still sees the
+    //     pre-edge owner;
+    //   * from the following cycle onward, the new owner wins, even before
+    //     its deferred LUTRAM write has occurred.
+    //
+    // Consecutive allocations are safe because this token always represents
+    // the most recently sampled allocation while the RAM contains all older
+    // allocations.
+    reg                        wb_alloc_valid_q;
+    reg [ `REG_ADDR_WIDTH-1:0] wb_alloc_waddr_q;
+    reg [`COMMIT_ID_WIDTH-1:0] wb_alloc_commit_id_q;
+
+    wire lsu_pending_owner_forward =
+        wb_alloc_valid_q &&
+        (wb_alloc_waddr_q == lsu_pending_reg_waddr_i);
+    wire lsu_pending_owner_match =
+        (lsu_pending_reg_waddr_i != `ZeroReg) &&
+        (lsu_pending_owner_forward ?
+            (wb_alloc_commit_id_q == lsu_pending_commit_id_i) :
+            (wb_reg_owner_lsu_pending[lsu_pending_reg_waddr_i] ==
+             lsu_pending_commit_id_i));
+    wire lsu_hot_owner_forward =
+        wb_alloc_valid_q &&
+        (wb_alloc_waddr_q == lsu_hot_reg_waddr_i);
+    wire lsu_hot_owner_match =
+        (lsu_hot_reg_waddr_i != `ZeroReg) &&
+        (lsu_hot_owner_forward ?
+            (wb_alloc_commit_id_q == lsu_hot_commit_id_i) :
+            (wb_reg_owner_lsu_hot[lsu_hot_reg_waddr_i] ==
+             lsu_hot_commit_id_i));
+    wire lsu_owner_match =
+        lsu_reg_hot_we_i ? lsu_hot_owner_match : lsu_pending_owner_match;
 
     // === ready信号修改为FIFO未满 ===
     assign mul_ready_o = !mul_fifo_full;
     assign alu_ready_o = !alu_fifo_full;
 
-    // === 写回仲裁，lsu始终最高优先，FIFO输出仅在lsu无写回时有效 ===
-    wire mul_fifo_en = !mul_fifo_empty && !lsu_active;
-    wire alu_fifo_en = !alu_fifo_empty && !lsu_active && mul_fifo_empty;
+    // Form the complete non-LSU arbitration candidate without looking at the
+    // late LSU valid.  The actual accepts/pops below still honor LSU priority,
+    // but the candidate metadata and its owner lookup settle in parallel with
+    // the LSU path.  This avoids replacing the old LSU-address RAM mux with an
+    // equally long RVALID -> non-LSU-select -> shared-owner-RAM path.
+    wire non_lsu_mul_fifo_sel = !mul_fifo_empty;
+    wire non_lsu_alu_fifo_sel = mul_fifo_empty && !alu_fifo_empty;
+    wire non_lsu_alu_sel = !any_fifo_valid && alu_active;
+    wire non_lsu_mul_sel = !any_fifo_valid && !alu_active && mul_active;
+    wire non_lsu_div_sel = !any_fifo_valid && !alu_active && !mul_active &&
+                           div_active;
+    wire non_lsu_csr_sel = !any_fifo_valid && !alu_active && !mul_active &&
+                           !div_active && csr_reg_active;
 
-    // 普通同周期输入里优先保 ALU。当前只有 MUL/ALU 写回 FIFO，DIV/CSR
-    // 只在本拍仲裁可接收时 ready；LSU 和已有 FIFO 仍保持最高优先级。
-    wire alu_en = alu_active && !lsu_active && !any_fifo_valid;
-    wire mul_en = mul_active && !lsu_active && !any_fifo_valid && !alu_active;
-    wire div_en = div_active && !lsu_active && !any_fifo_valid &&
-                  !alu_active && !mul_active;
-    wire csr_en = csr_reg_active && !lsu_active && !any_fifo_valid &&
-                  !alu_active && !mul_active && !div_active;
+    // LSU remains the final arbiter priority.  These qualified enables retain
+    // the existing FIFO pop and producer-ready behavior exactly.
+    wire mul_fifo_en = non_lsu_mul_fifo_sel && !lsu_active;
+    wire alu_fifo_en = non_lsu_alu_fifo_sel && !lsu_active;
+    wire alu_en = non_lsu_alu_sel && !lsu_active;
+    wire mul_en = non_lsu_mul_sel && !lsu_active;
+    wire div_en = non_lsu_div_sel && !lsu_active;
+    wire csr_en = non_lsu_csr_sel && !lsu_active;
 
     assign div_ready_o = !div_active || div_en;
     assign csr_ready_o = !csr_reg_active || csr_en;
@@ -207,68 +275,105 @@ module wbu (
     logic reg_we_r;
     logic commit_valid_sel;
     logic [2:0] wb_src_sel_r;
+    logic [`REG_ADDR_WIDTH-1:0] non_lsu_reg_waddr;
+    logic [`COMMIT_ID_WIDTH-1:0] non_lsu_commit_id;
+    logic non_lsu_valid;
+    logic [2:0] non_lsu_src_sel;
     wire commit_valid_r;
 
     always_comb begin
-        reg_waddr_r = {`REG_ADDR_WIDTH{1'b0}};
-        commit_id_r = {`COMMIT_ID_WIDTH{1'b0}};
-        reg_we_r = 1'b0;
-        commit_valid_sel = 1'b0;
-        wb_src_sel_r = WB_SRC_NONE;
+        non_lsu_reg_waddr = {`REG_ADDR_WIDTH{1'b0}};
+        non_lsu_commit_id = {`COMMIT_ID_WIDTH{1'b0}};
+        non_lsu_valid = 1'b0;
+        non_lsu_src_sel = WB_SRC_NONE;
+
+        if (non_lsu_mul_fifo_sel) begin
+            non_lsu_reg_waddr = mul_fifo_waddr;
+            non_lsu_commit_id = mul_fifo_commit_id;
+            non_lsu_valid = 1'b1;
+            non_lsu_src_sel = WB_SRC_MUL_FIFO;
+        end else if (non_lsu_alu_fifo_sel) begin
+            non_lsu_reg_waddr = alu_fifo_waddr;
+            non_lsu_commit_id = alu_fifo_commit_id;
+            non_lsu_valid = 1'b1;
+            non_lsu_src_sel = WB_SRC_ALU_FIFO;
+        end else if (non_lsu_alu_sel) begin
+            non_lsu_reg_waddr = alu_reg_waddr_i;
+            non_lsu_commit_id = alu_commit_id_i;
+            non_lsu_valid = 1'b1;
+            non_lsu_src_sel = WB_SRC_ALU;
+        end else if (non_lsu_mul_sel) begin
+            non_lsu_reg_waddr = mul_reg_waddr_i;
+            non_lsu_commit_id = mul_commit_id_i;
+            non_lsu_valid = 1'b1;
+            non_lsu_src_sel = WB_SRC_MUL;
+        end else if (non_lsu_div_sel) begin
+            non_lsu_reg_waddr = div_reg_waddr_i;
+            non_lsu_commit_id = div_commit_id_i;
+            non_lsu_valid = 1'b1;
+            non_lsu_src_sel = WB_SRC_DIV;
+        end else if (non_lsu_csr_sel) begin
+            non_lsu_reg_waddr = csr_reg_waddr_i;
+            non_lsu_commit_id = csr_commit_id_i;
+            non_lsu_valid = 1'b1;
+            non_lsu_src_sel = WB_SRC_CSR;
+        end
+    end
+
+    wire non_lsu_owner_forward =
+        wb_alloc_valid_q && (wb_alloc_waddr_q == non_lsu_reg_waddr);
+    wire non_lsu_owner_match =
+        non_lsu_valid && (non_lsu_reg_waddr != `ZeroReg) &&
+        (non_lsu_owner_forward ?
+            (wb_alloc_commit_id_q == non_lsu_commit_id) :
+            (wb_reg_owner[non_lsu_reg_waddr] == non_lsu_commit_id));
+
+    always_comb begin
+        // This is intentionally the only LSU-vs-non-LSU control point.  Both
+        // owner RAM reads and compares are complete on either side of it.
+        reg_waddr_r = non_lsu_reg_waddr;
+        commit_id_r = non_lsu_commit_id;
+        reg_we_r = non_lsu_owner_match;
+        commit_valid_sel = non_lsu_valid;
+        wb_src_sel_r = non_lsu_src_sel;
 
         if (lsu_active) begin
-            reg_waddr_r = lsu_reg_waddr_i;
-            commit_id_r = lsu_commit_id_i;
+            reg_waddr_r = lsu_reg_hot_we_i ?
+                          lsu_hot_reg_waddr_i : lsu_pending_reg_waddr_i;
+            commit_id_r = lsu_reg_hot_we_i ?
+                          lsu_hot_commit_id_i : lsu_pending_commit_id_i;
+            reg_we_r = lsu_owner_match;
             commit_valid_sel = 1'b1;
             wb_src_sel_r = WB_SRC_LSU;
-        end else if (mul_fifo_en) begin
-            reg_waddr_r = mul_fifo_waddr;
-            commit_id_r = mul_fifo_commit_id;
-            commit_valid_sel = 1'b1;
-            wb_src_sel_r = WB_SRC_MUL_FIFO;
-        end else if (alu_fifo_en) begin
-            reg_waddr_r = alu_fifo_waddr;
-            commit_id_r = alu_fifo_commit_id;
-            commit_valid_sel = 1'b1;
-            wb_src_sel_r = WB_SRC_ALU_FIFO;
-        end else if (mul_en) begin
-            reg_waddr_r = mul_reg_waddr_i;
-            commit_id_r = mul_commit_id_i;
-            commit_valid_sel = 1'b1;
-            wb_src_sel_r = WB_SRC_MUL;
-        end else if (div_en) begin
-            reg_waddr_r = div_reg_waddr_i;
-            commit_id_r = div_commit_id_i;
-            commit_valid_sel = 1'b1;
-            wb_src_sel_r = WB_SRC_DIV;
-        end else if (alu_en) begin
-            reg_waddr_r = alu_reg_waddr_i;
-            commit_id_r = alu_commit_id_i;
-            commit_valid_sel = 1'b1;
-            wb_src_sel_r = WB_SRC_ALU;
-        end else if (csr_en) begin
-            reg_waddr_r = csr_reg_waddr_i;
-            commit_id_r = csr_commit_id_i;
-            commit_valid_sel = 1'b1;
-            wb_src_sel_r = WB_SRC_CSR;
-        end
-
-        // One asynchronous owner lookup is shared by every arbitration source.
-        // This is intentionally outside the priority chain so synthesis only
-        // needs one read port (and therefore one tiny RAM copy).
-        if (commit_valid_sel) begin
-            reg_we_r = (reg_waddr_r != `ZeroReg) &&
-                       (wb_reg_owner[reg_waddr_r] == commit_id_r);
         end
     end
 
     assign commit_valid_r = commit_valid_sel;
 
-    always_ff @(posedge clk) begin
-        if (alloc_valid_i && (alloc_waddr_i != `ZeroReg)) begin
-            wb_reg_owner[alloc_waddr_i] <= alloc_commit_id_i;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            wb_alloc_valid_q <= 1'b0;
+        end else begin
+            // Capture the raw token and payload.  In particular, do not put
+            // the x0 compare on this timing boundary: owner[0] is architecturally
+            // unobservable because every completion match is already gated by
+            // a nonzero destination.
+            wb_alloc_valid_q <= alloc_valid_i;
+            wb_alloc_waddr_q <= alloc_waddr_i;
+            wb_alloc_commit_id_q <= alloc_commit_id_i;
         end
     end
+
+    always_ff @(posedge clk) begin
+        if (wb_alloc_valid_q) begin
+            wb_reg_owner[wb_alloc_waddr_q] <= wb_alloc_commit_id_q;
+            wb_reg_owner_lsu_pending[wb_alloc_waddr_q] <=
+                wb_alloc_commit_id_q;
+            wb_reg_owner_lsu_hot[wb_alloc_waddr_q] <=
+                wb_alloc_commit_id_q;
+        end
+    end
+
 
     // === 写回输出一级流水寄存器 ===
     reg [2:0] wb_src_sel_ff;
@@ -335,6 +440,15 @@ module wbu (
     assign reg_we_o      = reg_we_ff;
     assign reg_wdata_o   = reg_wdata_mux;
     assign reg_waddr_o   = reg_waddr_ff;
+    assign reg_wdata_src_sel_o = wb_src_sel_ff;
+    assign reg_wdata_candidates_o[WB_SRC_NONE] = `ZeroWord;
+    assign reg_wdata_candidates_o[WB_SRC_LSU] = lsu_wdata_ff;
+    assign reg_wdata_candidates_o[WB_SRC_MUL_FIFO] = mul_fifo_wdata_ff;
+    assign reg_wdata_candidates_o[WB_SRC_ALU_FIFO] = alu_fifo_wdata_ff;
+    assign reg_wdata_candidates_o[WB_SRC_MUL] = mul_wdata_ff;
+    assign reg_wdata_candidates_o[WB_SRC_DIV] = div_wdata_ff;
+    assign reg_wdata_candidates_o[WB_SRC_ALU] = alu_wdata_ff;
+    assign reg_wdata_candidates_o[WB_SRC_CSR] = csr_reg_wdata_ff;
 
     // CSR寄存器写回信号打一拍输出
     assign csr_we_o      = csr_we_ff;

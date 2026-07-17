@@ -40,8 +40,18 @@ module clint_swi #(
     reg  [                   1 : 0] axi_rresp;
     reg                             axi_rvalid;
 
-    wire [C_S_AXI_ADDR_WIDTH-1 : 0] mem_waddr;
     wire [C_S_AXI_DATA_WIDTH-1 : 0] mem_raddr;
+
+    // Finish the AXI write handshake at this local register boundary before
+    // decoding the command into the wide CLINT register bank.  In particular,
+    // the W channel may contain LSU/interconnect control with a long route;
+    // only write_cmd_valid sees that live control, while the timer register
+    // enables are driven from its local, registered copy one cycle later.
+    // The payload registers free-run so the write handshake is not replicated
+    // onto their clock enables.
+    reg                             write_cmd_valid;
+    reg [C_S_AXI_DATA_WIDTH-1 : 0] write_cmd_data;
+    reg [(C_S_AXI_DATA_WIDTH/8)-1 : 0] write_cmd_strb;
 
 
     // CLINT寄存器
@@ -60,31 +70,43 @@ module clint_swi #(
     assign S_AXI_ARREADY = axi_arready;
     assign S_AXI_RRESP   = axi_rresp;
     assign S_AXI_RVALID  = axi_rvalid;
-    assign mem_waddr     = (S_AXI_AWVALID) ? S_AXI_AWADDR : axi_awaddr;
     assign mem_raddr     = (S_AXI_ARVALID) ? S_AXI_ARADDR : axi_araddr;
 
     reg [1:0] state_write;
     reg [1:0] state_read;
-    localparam Idle = 2'b00, Raddr = 2'b10, Rdata = 2'b11, Waddr = 2'b10, Wdata = 2'b11;
+    localparam Idle = 2'b00, Wresp = 2'b01, Raddr = 2'b10,
+               Rdata = 2'b11, Waddr = 2'b10, Wdata = 2'b11;
 
-    wire [31:0] bus_wdata_low = S_AXI_WDATA[31:0];
-    wire [ 3:0] bus_wstrb_low = S_AXI_WSTRB[3:0];
+    wire [31:0] bus_wdata_low = write_cmd_data[31:0];
+    wire [ 3:0] bus_wstrb_low = write_cmd_strb[3:0];
     wire [31:0] bus_wdata_high;
     wire [ 3:0] bus_wstrb_high;
 
     generate
         if (C_S_AXI_DATA_WIDTH >= 64) begin : gen_bus64_lane
-            assign bus_wdata_high = S_AXI_WDATA[63:32];
-            assign bus_wstrb_high = S_AXI_WSTRB[7:4];
+            assign bus_wdata_high = write_cmd_data[63:32];
+            assign bus_wstrb_high = write_cmd_strb[7:4];
         end else begin : gen_bus32_lane
             assign bus_wdata_high = 32'b0;
             assign bus_wstrb_high = 4'b0;
         end
     endgenerate
 
-    wire        word_hi_lane     = (C_S_AXI_DATA_WIDTH >= 64) && mem_waddr[2];
+    wire        word_hi_lane     = (C_S_AXI_DATA_WIDTH >= 64) && axi_awaddr[2];
     wire [31:0] clint_wdata_word = word_hi_lane ? bus_wdata_high : bus_wdata_low;
     wire [ 3:0] clint_wstrb_word = word_hi_lane ? bus_wstrb_high : bus_wstrb_low;
+
+    always @(posedge S_AXI_ACLK) begin
+        if (S_AXI_ARESETN == 1'b0) begin
+            write_cmd_valid <= 1'b0;
+            write_cmd_data  <= {C_S_AXI_DATA_WIDTH{1'b0}};
+            write_cmd_strb  <= {(C_S_AXI_DATA_WIDTH/8){1'b0}};
+        end else begin
+            write_cmd_valid <= S_AXI_WVALID && S_AXI_WREADY;
+            write_cmd_data  <= S_AXI_WDATA;
+            write_cmd_strb  <= S_AXI_WSTRB;
+        end
+    end
 
     always @(posedge S_AXI_ACLK) begin
         if (S_AXI_ARESETN == 1'b0) begin
@@ -99,35 +121,34 @@ module clint_swi #(
                 Idle: begin
                     if (S_AXI_ARESETN == 1'b1) begin
                         axi_awready <= 1'b1;
-                        axi_wready  <= 1'b1;
+                        axi_wready  <= 1'b0;
                         state_write <= Waddr;
                     end else state_write <= state_write;
                 end
                 Waddr: begin
                     if (S_AXI_AWVALID && S_AXI_AWREADY) begin
                         axi_awaddr <= S_AXI_AWADDR;
-                        if (S_AXI_WVALID) begin
-                            axi_awready <= 1'b1;
-                            state_write <= Waddr;
-                            axi_bvalid  <= 1'b1;
-                        end else begin
-                            axi_awready <= 1'b0;
-                            state_write <= Wdata;
-                            if (S_AXI_BREADY && axi_bvalid) axi_bvalid <= 1'b0;
-                        end
-                    end else begin
-                        state_write <= state_write;
-                        if (S_AXI_BREADY && axi_bvalid) axi_bvalid <= 1'b0;
+                        axi_awready <= 1'b0;
+                        axi_wready  <= 1'b1;
+                        state_write <= Wdata;
                     end
                 end
                 Wdata: begin
-                    if (S_AXI_WVALID) begin
-                        state_write <= Waddr;
-                        axi_bvalid  <= 1'b1;
+                    if (S_AXI_WVALID && S_AXI_WREADY) begin
+                        axi_wready  <= 1'b0;
+                        state_write <= Wresp;
+                    end
+                end
+                Wresp: begin
+                    if (write_cmd_valid) begin
+                        // The command is applied on this edge as well, so the
+                        // response cannot be observed before the register write.
+                        axi_bvalid <= 1'b1;
+                        axi_bresp  <= 2'b00;
+                    end else if (S_AXI_BREADY && axi_bvalid) begin
+                        axi_bvalid  <= 1'b0;
                         axi_awready <= 1'b1;
-                    end else begin
-                        state_write <= state_write;
-                        if (S_AXI_BREADY && axi_bvalid) axi_bvalid <= 1'b0;
+                        state_write <= Waddr;
                     end
                 end
                 default: begin
@@ -186,8 +207,8 @@ module clint_swi #(
             // mtime自增
             {mtime_hi, mtime_lo} <= {mtime_hi, mtime_lo} + 64'd1;
 
-            if (S_AXI_WVALID) begin
-                case (mem_waddr)
+            if (write_cmd_valid) begin
+                case (axi_awaddr)
                     `CLINT_MSIP_ADDR: begin
                         if (clint_wstrb_word[0]) msip <= clint_wdata_word[0];
                     end

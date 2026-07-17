@@ -167,6 +167,7 @@ module core_top #(
     wire exu_stall_flag_o;
     wire exu_jump_flag_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_jump_addr_o;
+    wire [`INST_ADDR_WIDTH-1:0] exu_jump_sequential_addr_o;
     wire exu_fast_rollback_valid_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_fast_rollback_addr_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_fast_rollback_next_addr_o;
@@ -226,6 +227,10 @@ module core_top #(
     wire [`REG_DATA_WIDTH-1:0] exu_lsu_reg_wdata_o;
     wire exu_lsu_reg_we_o;
     wire exu_lsu_bypass_hot_valid_o;
+    wire [`REG_ADDR_WIDTH-1:0] exu_lsu_pending_reg_waddr_o;
+    wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_pending_commit_id_o;
+    wire [`REG_ADDR_WIDTH-1:0] exu_lsu_hot_reg_waddr_o;
+    wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_hot_commit_id_o;
     wire exu_lsu_dtcm_bypass_lookahead_valid_o;
     wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_dtcm_bypass_lookahead_commit_id_o;
     wire [`REG_ADDR_WIDTH-1:0] exu_lsu_reg_waddr_o;
@@ -234,11 +239,25 @@ module core_top #(
     wire [`BUS_ADDR_WIDTH-1:0] exu_lsu_hot_cache_meta_addr_o;
     wire exu_lsu_hot_cache_meta_way_o;
     wire exu_lsu_hot_cache_meta_clear_o;
+    wire exu_lsu_hot_cache_meta_live_store_valid_o;
+    wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+        exu_lsu_hot_cache_meta_live_store_beat_o;
+    wire exu_lsu_hot_cache_meta_queued_store_valid_o;
+    wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+        exu_lsu_hot_cache_meta_queued_store_beat_o;
+    wire exu_lsu_hot_cache_meta_split_store_valid_o;
+    wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+        exu_lsu_hot_cache_meta_split_store_beat_o;
+    wire exu_lsu_hot_cache_meta_fill_valid_o;
+    wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+        exu_lsu_hot_cache_meta_fill_beat_o;
 
     // wbu输出信号
     wire [`REG_DATA_WIDTH-1:0] wbu_reg_wdata_o;
     wire wbu_reg_we_o;
     wire [`REG_ADDR_WIDTH-1:0] wbu_reg_waddr_o;
+    wire [2:0] wbu_reg_wdata_src_sel_o;
+    wire [7:0][`REG_DATA_WIDTH-1:0] wbu_reg_wdata_candidates_o;
 
     // WBU CSR输出信号
     wire [`REG_DATA_WIDTH-1:0] wbu_csr_wdata_o;
@@ -247,6 +266,7 @@ module core_top #(
 
     // regs模块输出信号
     wire [`REG_DATA_WIDTH-1:0] regs_rdata1_o;
+    wire [`REG_DATA_WIDTH-1:0] regs_rdata1_raw_o;
     wire [`REG_DATA_WIDTH-1:0] regs_rdata2_o;
 
     // csr_reg模块输出信号
@@ -294,6 +314,7 @@ module core_top #(
     wire [`REG_DATA_WIDTH-1:0] dispatch_alu_op2;
     wire dispatch_req_alu;
     wire [`ALU_OP_WIDTH-1:0] dispatch_alu_op_info;
+    wire [`ALU_RESULT_SEL_WIDTH-1:0] dispatch_alu_result_sel;
     wire [`BYPASS_SRC_WIDTH-1:0] dispatch_bypass_src_op1;
     wire [`BYPASS_SRC_WIDTH-1:0] dispatch_bypass_src_op2;
     wire dispatch_bypass_bank_op1;
@@ -312,6 +333,8 @@ module core_top #(
     wire dispatch_bjp_op_bgeu;
     wire dispatch_bjp_op_jalr;
     wire [`INST_ADDR_WIDTH-1:0] dispatch_bjp_adder_result;
+    wire [`INST_ADDR_WIDTH-1:0] dispatch_bpu_lookahead_alt_pc;
+    wire [BPU_GHR_BITS-1:0] dispatch_bpu_lookahead_alt_ghr;
 
     // dispatch to MUL
     wire dispatch_req_mul;
@@ -393,6 +416,15 @@ module core_top #(
     wire [`INST_ADDR_WIDTH-1:0] dis_pred_target_o;
     wire dis_pred_taken_o;
     wire [BPU_GHR_BITS-1:0] dis_pred_ghr_o;
+    // Pre-read both outcomes of a direct conditional branch.  Every signal in
+    // this cone comes from dispatch_pipe registers; the resolved comparison
+    // and redirect control are intentionally absent from BPU RAM addressing.
+    wire dispatch_direct_cond = dispatch_req_bjp &&
+                                (dispatch_bjp_op_beq  || dispatch_bjp_op_bne ||
+                                 dispatch_bjp_op_blt  || dispatch_bjp_op_bltu ||
+                                 dispatch_bjp_op_bge  || dispatch_bjp_op_bgeu);
+    wire bpu_lookahead_alt_valid = ENABLE_BPU_ENHANCED && !ENABLE_C &&
+                                   dispatch_direct_cond;
     wire inst_valid = (ctrl_stall_flag_o == 0);
     // ALU bypass release matches the EXU bank write enable. The bank is updated
     // even while WBU applies backpressure because the stalled pipe holds this result.
@@ -437,6 +469,10 @@ module core_top #(
         .rst_n            (rst_n),
         .jump_flag_i      (ctrl_jump_flag_o),
         .jump_addr_i      (ctrl_jump_addr_o),
+        .jump_sequential_addr_i(exu_jump_sequential_addr_o),
+        .lookahead_alt_valid_i(bpu_lookahead_alt_valid),
+        .lookahead_alt_pc_i(dispatch_bpu_lookahead_alt_pc),
+        .lookahead_alt_ghr_i(dispatch_bpu_lookahead_alt_ghr),
         .fast_redirect_valid_i(1'b0),
         .fast_redirect_addr_i(exu_fast_rollback_addr_o),
         .fast_redirect_next_addr_i(exu_fast_rollback_next_addr_o),
@@ -503,6 +539,7 @@ module core_top #(
         .wdata_i (wbu_reg_wdata_o),
         .raddr1_i(idu_reg1_raddr_o),
         .rdata1_o(regs_rdata1_o),
+        .rdata1_raw_o(regs_rdata1_raw_o),
         .raddr2_i(idu_reg2_raddr_o),
         .rdata2_o(regs_rdata2_o)
     );
@@ -606,6 +643,7 @@ module core_top #(
         .inst_i          (idu_inst_o),
         .inst_len_2_i    (idu_inst_len_2_o),
         .rs1_rdata_i     (regs_rdata1_o),
+        .rs1_raw_rdata_i (regs_rdata1_raw_o),
         .rs2_rdata_i     (regs_rdata2_o),
         .is_pred_branch_i(idu_is_pred_branch_o), // 连接预测分支信号输入
         .is_pred_jalr_i  (idu_is_pred_jalr_o),
@@ -636,6 +674,8 @@ module core_top #(
         .commit_reg_we_i(wbu_reg_we_o),
         .commit_reg_waddr_i(wbu_reg_waddr_o),
         .commit_reg_wdata_i(wbu_reg_wdata_o),
+        .commit_reg_wdata_src_sel_i(wbu_reg_wdata_src_sel_o),
+        .commit_reg_wdata_candidates_i(wbu_reg_wdata_candidates_o),
 
         // EXU-local bypass release tags; operand data stays out of dispatch.
         .exu_alu_bypass_valid_i(exu_alu_bypass_valid),
@@ -657,6 +697,22 @@ module core_top #(
         .lsu_hot_cache_meta_addr_i(exu_lsu_hot_cache_meta_addr_o),
         .lsu_hot_cache_meta_way_i(exu_lsu_hot_cache_meta_way_o),
         .lsu_hot_cache_meta_clear_i(exu_lsu_hot_cache_meta_clear_o),
+        .lsu_hot_cache_meta_live_store_valid_i
+            (exu_lsu_hot_cache_meta_live_store_valid_o),
+        .lsu_hot_cache_meta_live_store_beat_i
+            (exu_lsu_hot_cache_meta_live_store_beat_o),
+        .lsu_hot_cache_meta_queued_store_valid_i
+            (exu_lsu_hot_cache_meta_queued_store_valid_o),
+        .lsu_hot_cache_meta_queued_store_beat_i
+            (exu_lsu_hot_cache_meta_queued_store_beat_o),
+        .lsu_hot_cache_meta_split_store_valid_i
+            (exu_lsu_hot_cache_meta_split_store_valid_o),
+        .lsu_hot_cache_meta_split_store_beat_i
+            (exu_lsu_hot_cache_meta_split_store_beat_o),
+        .lsu_hot_cache_meta_fill_valid_i
+            (exu_lsu_hot_cache_meta_fill_valid_o),
+        .lsu_hot_cache_meta_fill_beat_i
+            (exu_lsu_hot_cache_meta_fill_beat_o),
         .exu_mul_bypass_valid_i(exu_mul_bypass_valid_o),
         .exu_mul_bypass_commit_id_i(exu_mul_commit_id_o),
         // HDU输出信号
@@ -683,6 +739,7 @@ module core_top #(
         .alu_op1_o     (dispatch_alu_op1),
         .alu_op2_o     (dispatch_alu_op2),
         .alu_op_info_o (dispatch_alu_op_info),
+        .alu_result_sel_o(dispatch_alu_result_sel),
         .bypass_src_op1_o(dispatch_bypass_src_op1),
         .bypass_src_op2_o(dispatch_bypass_src_op2),
         .bypass_bank_op1_o(dispatch_bypass_bank_op1),
@@ -699,6 +756,8 @@ module core_top #(
         .bjp_op_bgeu_o        (dispatch_bjp_op_bgeu),
         .bjp_op_jalr_o        (dispatch_bjp_op_jalr),
         .bjp_adder_result_o   (dispatch_bjp_adder_result),
+        .bpu_lookahead_alt_pc_o(dispatch_bpu_lookahead_alt_pc),
+        .bpu_lookahead_alt_ghr_o(dispatch_bpu_lookahead_alt_ghr),
 
         .req_mul_o      (dispatch_req_mul),
         .mul_op1_o      (dispatch_mul_op1),
@@ -816,6 +875,7 @@ module core_top #(
         .alu_op1_i     (dispatch_alu_op1),
         .alu_op2_i     (dispatch_alu_op2),
         .alu_op_info_i (dispatch_alu_op_info),
+        .alu_result_sel_i(dispatch_alu_result_sel),
         .bypass_src_op1_i(dispatch_bypass_src_op1),
         .bypass_src_op2_i(dispatch_bypass_src_op2),
         .bypass_bank_op1_i(dispatch_bypass_bank_op1),
@@ -913,6 +973,10 @@ module core_top #(
         .lsu_reg_wdata_o(exu_lsu_reg_wdata_o),
         .lsu_reg_we_o   (exu_lsu_reg_we_o),
         .lsu_bypass_hot_valid_o(exu_lsu_bypass_hot_valid_o),
+        .lsu_pending_reg_waddr_o(exu_lsu_pending_reg_waddr_o),
+        .lsu_pending_commit_id_o(exu_lsu_pending_commit_id_o),
+        .lsu_hot_reg_waddr_o(exu_lsu_hot_reg_waddr_o),
+        .lsu_hot_commit_id_o(exu_lsu_hot_commit_id_o),
         .lsu_dtcm_bypass_lookahead_valid_o
             (exu_lsu_dtcm_bypass_lookahead_valid_o),
         .lsu_dtcm_bypass_lookahead_commit_id_o
@@ -924,6 +988,22 @@ module core_top #(
         .lsu_hot_cache_meta_addr_o(exu_lsu_hot_cache_meta_addr_o),
         .lsu_hot_cache_meta_way_o(exu_lsu_hot_cache_meta_way_o),
         .lsu_hot_cache_meta_clear_o(exu_lsu_hot_cache_meta_clear_o),
+        .lsu_hot_cache_meta_live_store_valid_o
+            (exu_lsu_hot_cache_meta_live_store_valid_o),
+        .lsu_hot_cache_meta_live_store_beat_o
+            (exu_lsu_hot_cache_meta_live_store_beat_o),
+        .lsu_hot_cache_meta_queued_store_valid_o
+            (exu_lsu_hot_cache_meta_queued_store_valid_o),
+        .lsu_hot_cache_meta_queued_store_beat_o
+            (exu_lsu_hot_cache_meta_queued_store_beat_o),
+        .lsu_hot_cache_meta_split_store_valid_o
+            (exu_lsu_hot_cache_meta_split_store_valid_o),
+        .lsu_hot_cache_meta_split_store_beat_o
+            (exu_lsu_hot_cache_meta_split_store_beat_o),
+        .lsu_hot_cache_meta_fill_valid_o
+            (exu_lsu_hot_cache_meta_fill_valid_o),
+        .lsu_hot_cache_meta_fill_beat_o
+            (exu_lsu_hot_cache_meta_fill_beat_o),
         .alu_bypass_bank_o(exu_alu_bypass_bank_o),
         .mul_bypass_valid_o(exu_mul_bypass_valid_o),
         .mul_bypass_commit_id_o(),
@@ -941,6 +1021,7 @@ module core_top #(
         .stall_flag_o(exu_stall_flag_o),
         .jump_flag_o (exu_jump_flag_o),
         .jump_addr_o (exu_jump_addr_o),
+        .jump_sequential_addr_o(exu_jump_sequential_addr_o),
         .fast_rollback_valid_o(exu_fast_rollback_valid_o),
         .fast_rollback_addr_o(exu_fast_rollback_addr_o),
         .fast_rollback_next_addr_o(exu_fast_rollback_next_addr_o),
@@ -1030,8 +1111,11 @@ module core_top #(
 
         .lsu_reg_wdata_i(exu_lsu_reg_wdata_o),
         .lsu_reg_we_i   (exu_lsu_reg_we_o),
-        .lsu_reg_waddr_i(exu_lsu_reg_waddr_o),
-        .lsu_commit_id_i(exu_lsu_commit_id_o),  // 直接使用全宽度
+        .lsu_reg_hot_we_i(exu_lsu_bypass_hot_valid_o),
+        .lsu_pending_reg_waddr_i(exu_lsu_pending_reg_waddr_o),
+        .lsu_pending_commit_id_i(exu_lsu_pending_commit_id_o),
+        .lsu_hot_reg_waddr_i(exu_lsu_hot_reg_waddr_o),
+        .lsu_hot_commit_id_i(exu_lsu_hot_commit_id_o),
 
         // 长指令完成输出
         .commit_valid_o(wbu_commit_valid_o),
@@ -1040,6 +1124,8 @@ module core_top #(
         .reg_wdata_o(wbu_reg_wdata_o),
         .reg_we_o   (wbu_reg_we_o),
         .reg_waddr_o(wbu_reg_waddr_o),
+        .reg_wdata_src_sel_o(wbu_reg_wdata_src_sel_o),
+        .reg_wdata_candidates_o(wbu_reg_wdata_candidates_o),
 
         .csr_wdata_o(wbu_csr_wdata_o),
         .csr_we_o   (wbu_csr_we_o),

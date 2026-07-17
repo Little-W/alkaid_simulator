@@ -36,6 +36,11 @@ module mul (
     // 来自执行单元的输入
     input wire [ `REG_DATA_WIDTH-1:0] multiplicand_i,  // 被乘数
     input wire [ `REG_DATA_WIDTH-1:0] multiplier_i,    // 乘数
+    // Compact request token used only to clock the fast DSP operand
+    // registers. It may also cover a request which takes the slow lane;
+    // writing unused operands is harmless and keeps the DSP clock enables
+    // independent of the wide fast-lane classification.
+    input wire                        operand_capture_i,
     input wire                        valid_in,        // 输入有效信号
     input wire                        ctrl_ready_i,    // 控制器准备好信号
     input wire [                 3:0] op_i,            // 操作类型（指令编码）
@@ -47,7 +52,12 @@ module mul (
     output logic                        valid_o,      // 结果有效信号
     output logic [ `REG_ADDR_WIDTH-1:0] reg_waddr_o,  // 写回地址输出
     output logic [`COMMIT_ID_WIDTH-1:0] commit_id_o,  // 提交ID输出
-    output wire                         ready_o       // 输入接收就绪
+    output wire                         ready_o,      // 输入接收就绪
+    // The RV32 fast and slow lanes have different availability conditions.
+    // Publish both compact state-only tokens so a buffered request can test
+    // readiness without feeding its wide operand data back into global stall.
+    output wire                         fast_ready_o,
+    output wire                         slow_ready_o
 );
 
     generate
@@ -177,7 +187,9 @@ module mul (
             wire [PRODUCT_WIDTH-1:0] product_acc_next = product_acc_q + iter_part_ext;
             wire last_iter = (row_q == 2'd3) && (col_q == 2'd3);
 
-            assign ready_o = (state_q == ST_IDLE) && ctrl_ready_i;
+            assign fast_ready_o = (state_q == ST_IDLE) && ctrl_ready_i;
+            assign slow_ready_o = fast_ready_o;
+            assign ready_o = fast_ready_o;
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
@@ -269,15 +281,18 @@ module mul (
             localparam int CHUNK_COUNT = `REG_DATA_WIDTH / CHUNK_WIDTH;
             localparam int PART_COUNT = CHUNK_COUNT * CHUNK_COUNT;
             localparam int PRODUCT_WIDTH = 2 * `REG_DATA_WIDTH;
-            localparam int PART_WIDTH = 2 * CHUNK_WIDTH;
+            // Every chunk carries an explicit sign-extension bit.  This lets
+            // signed high-half operations use a direct radix-2^16 expansion
+            // instead of taking a full-width absolute value before the DSPs.
+            localparam int PART_WIDTH = 2 * (CHUNK_WIDTH + 1);
 
             localparam [1:0] ST_IDLE = 2'd0;
-            localparam [1:0] ST_ROW = 2'd1;
-            localparam [1:0] ST_RESULT = 2'd2;
+            localparam [1:0] ST_MUL = 2'd1;
+            localparam [1:0] ST_ROW = 2'd2;
+            localparam [1:0] ST_RESULT = 2'd3;
 
             reg [1:0] state_q;
             reg [3:0] op_q;
-            reg result_sign_q;
             reg [`REG_ADDR_WIDTH-1:0] reg_waddr_q;
             reg [`COMMIT_ID_WIDTH-1:0] commit_id_q;
             // Fast low multiplies use a one-entry elastic input stage.  Keeping
@@ -288,20 +303,22 @@ module mul (
             reg signed [16:0] fast_multiplier_q;
             reg [`REG_ADDR_WIDTH-1:0] fast_reg_waddr_q;
             reg [`COMMIT_ID_WIDTH-1:0] fast_commit_id_q;
-            reg [PART_WIDTH-1:0] part_product_q[0:PART_COUNT-1];
+            // Slow/high-half operations first terminate the raw operands in
+            // local chunk registers.  Signedness is applied independently to
+            // the most-significant chunk on the following cycle.  Besides
+            // preserving the existing pipeline, this avoids a bypass-fed
+            // 32-bit absolute-value carry chain on the DSP input register.
+            reg slow_mcand_signed_q;
+            reg slow_mplier_signed_q;
+            reg [CHUNK_WIDTH-1:0] slow_multiplicand_chunk_q[0:CHUNK_COUNT-1];
+            reg [CHUNK_WIDTH-1:0] slow_multiplier_chunk_q[0:CHUNK_COUNT-1];
+            reg signed [PART_WIDTH-1:0] part_product_q[0:PART_COUNT-1];
             reg [PRODUCT_WIDTH-1:0] row_sum_q[0:CHUNK_COUNT-1];
 
             wire op_mulh = (op_i == 4'b0010);
             wire op_mulhsu = (op_i == 4'b0100);
             wire mcand_signed = op_mulh | op_mulhsu;
             wire mplier_signed = op_mulh;
-            wire mcand_is_neg = mcand_signed & multiplicand_i[`REG_DATA_WIDTH-1];
-            wire mplier_is_neg = mplier_signed & multiplier_i[`REG_DATA_WIDTH-1];
-            wire [`REG_DATA_WIDTH-1:0] multiplicand_abs =
-                mcand_is_neg ? (~multiplicand_i + {{(`REG_DATA_WIDTH-1){1'b0}}, 1'b1}) : multiplicand_i;
-            wire [`REG_DATA_WIDTH-1:0] multiplier_abs =
-                mplier_is_neg ? (~multiplier_i + {{(`REG_DATA_WIDTH-1){1'b0}}, 1'b1}) : multiplier_i;
-
             function automatic [`REG_DATA_WIDTH-1:0] sext32;
                 input [31:0] data;
                 begin
@@ -309,21 +326,44 @@ module mul (
                 end
             endfunction
 
-            function automatic [PRODUCT_WIDTH-1:0] extend_part;
-                input [PART_WIDTH-1:0] part;
-                input int unsigned shift_chunks;
+            function automatic signed [CHUNK_WIDTH:0] extend_operand_chunk;
+                input [CHUNK_WIDTH-1:0] chunk;
+                input logic is_high_chunk;
+                input logic operand_signed;
+                logic sign_bit;
                 begin
-                    extend_part = {{(PRODUCT_WIDTH-PART_WIDTH){1'b0}}, part} << (shift_chunks * CHUNK_WIDTH);
+                    sign_bit = is_high_chunk && operand_signed &&
+                               chunk[CHUNK_WIDTH-1];
+                    extend_operand_chunk = $signed({sign_bit, chunk});
                 end
             endfunction
 
-            function automatic [PRODUCT_WIDTH-1:0] restore_sign;
-                input logic sign;
-                input logic [PRODUCT_WIDTH-1:0] product_abs;
+            function automatic signed [PART_WIDTH-1:0] multiply_chunks;
+                input [CHUNK_WIDTH-1:0] left_chunk;
+                input logic left_is_high;
+                input logic left_signed;
+                input [CHUNK_WIDTH-1:0] right_chunk;
+                input logic right_is_high;
+                input logic right_signed;
+                logic signed [CHUNK_WIDTH:0] left_operand;
+                logic signed [CHUNK_WIDTH:0] right_operand;
                 begin
-                    restore_sign = sign ?
-                        (~product_abs + {{(PRODUCT_WIDTH-1){1'b0}}, 1'b1}) :
-                        product_abs;
+                    left_operand = extend_operand_chunk(
+                        left_chunk, left_is_high, left_signed);
+                    right_operand = extend_operand_chunk(
+                        right_chunk, right_is_high, right_signed);
+                    multiply_chunks = left_operand * right_operand;
+                end
+            endfunction
+
+            function automatic [PRODUCT_WIDTH-1:0] extend_part;
+                input logic signed [PART_WIDTH-1:0] part;
+                input int unsigned shift_chunks;
+                logic signed [PRODUCT_WIDTH-1:0] part_ext;
+                begin
+                    part_ext = {{(PRODUCT_WIDTH-PART_WIDTH){part[PART_WIDTH-1]}},
+                                part};
+                    extend_part = part_ext <<< (shift_chunks * CHUNK_WIDTH);
                 end
             endfunction
 
@@ -375,10 +415,10 @@ module mul (
             // consumed this cycle.  The input stage can be refilled on the same
             // edge on which its previous request advances to the output.
             wire fast_stage_ready = !fast_valid_q || ctrl_ready_i;
-            assign ready_o =
-                (state_q == ST_IDLE) &&
-                (fast_low_op ? fast_stage_ready :
-                               (!fast_valid_q && ctrl_ready_i));
+            assign fast_ready_o = (state_q == ST_IDLE) && fast_stage_ready;
+            assign slow_ready_o =
+                (state_q == ST_IDLE) && !fast_valid_q && ctrl_ready_i;
+            assign ready_o = fast_low_op ? fast_ready_o : slow_ready_o;
             wire fast_input_fire = input_fire && fast_low_op;
             wire slow_input_fire = input_fire && !fast_low_op;
 
@@ -404,8 +444,12 @@ module mul (
                     unique case (state_q)
                         ST_IDLE: begin
                             if (slow_input_fire) begin
-                                state_q <= (`REG_DATA_WIDTH == 64) ? ST_ROW : ST_RESULT;
+                                state_q <= ST_MUL;
                             end
+                        end
+
+                        ST_MUL: begin
+                            state_q <= (`REG_DATA_WIDTH == 64) ? ST_ROW : ST_RESULT;
                         end
 
                         ST_ROW: begin
@@ -426,9 +470,17 @@ module mul (
             end
 
             always_ff @(posedge clk) begin
-                if (fast_input_fire) begin
+                // fast_input_fire includes sext/zext checks over both wide
+                // operands. Do not put that data classification on the
+                // inferred DSP CEs. Every accepted fast request is covered by
+                // operand_capture_i, while an extra capture remains invisible
+                // unless fast_valid_q is set.
+                if (operand_capture_i && fast_stage_ready) begin
                     fast_multiplicand_q <= fast_low_multiplicand;
                     fast_multiplier_q   <= fast_low_multiplier;
+                end
+
+                if (fast_input_fire) begin
                     fast_reg_waddr_q    <= reg_waddr_i;
                     fast_commit_id_q    <= commit_id_i;
                 end
@@ -445,13 +497,28 @@ module mul (
                             reg_waddr_q   <= reg_waddr_i;
                             commit_id_q   <= commit_id_i;
                             op_q          <= op_i;
-                            result_sign_q <= mcand_is_neg ^ mplier_is_neg;
-                            for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
-                                for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
-                                    part_product_q[(row*CHUNK_COUNT)+col] <=
-                                        multiplicand_abs[(row*CHUNK_WIDTH)+:CHUNK_WIDTH] *
-                                        multiplier_abs[(col*CHUNK_WIDTH)+:CHUNK_WIDTH];
-                                end
+                            slow_mcand_signed_q <= mcand_signed;
+                            slow_mplier_signed_q <= mplier_signed;
+                            for (int unsigned chunk = 0; chunk < CHUNK_COUNT; chunk++) begin
+                                slow_multiplicand_chunk_q[chunk] <=
+                                    multiplicand_i[(chunk*CHUNK_WIDTH)+:CHUNK_WIDTH];
+                                slow_multiplier_chunk_q[chunk] <=
+                                    multiplier_i[(chunk*CHUNK_WIDTH)+:CHUNK_WIDTH];
+                            end
+                        end
+                    end
+
+                    ST_MUL: begin
+                        for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
+                            for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
+                                part_product_q[(row*CHUNK_COUNT)+col] <=
+                                    multiply_chunks(
+                                        slow_multiplicand_chunk_q[row],
+                                        row == (CHUNK_COUNT-1),
+                                        slow_mcand_signed_q,
+                                        slow_multiplier_chunk_q[col],
+                                        col == (CHUNK_COUNT-1),
+                                        slow_mplier_signed_q);
                             end
                         end
                     end
@@ -470,25 +537,23 @@ module mul (
                     end
 
                     ST_RESULT: begin
-                        logic [PRODUCT_WIDTH-1:0] product_abs;
-                        logic [PRODUCT_WIDTH-1:0] product_signed;
+                        logic [PRODUCT_WIDTH-1:0] product;
 
-                        product_abs = {PRODUCT_WIDTH{1'b0}};
+                        product = {PRODUCT_WIDTH{1'b0}};
                         if (`REG_DATA_WIDTH == 64) begin
                             for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
-                                product_abs = product_abs + row_sum_q[row];
+                                product = product + row_sum_q[row];
                             end
                         end else begin
                             for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
                                 for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
-                                    product_abs = product_abs +
+                                    product = product +
                                         extend_part(part_product_q[(row*CHUNK_COUNT)+col], row + col);
                                 end
                             end
                         end
 
-                        product_signed = restore_sign(result_sign_q, product_abs);
-                        result_o    <= select_result(op_q, product_signed);
+                        result_o    <= select_result(op_q, product);
                         reg_waddr_o <= reg_waddr_q;
                         commit_id_o <= commit_id_q;
                     end

@@ -39,6 +39,7 @@ module exu_alu #(
     input  wire [ `REG_DATA_WIDTH-1:0] alu_op1_i,
     input  wire [ `REG_DATA_WIDTH-1:0] alu_op2_i,
     input  wire [   `ALU_OP_WIDTH-1:0] alu_op_info_i,   // 统一的ALU操作信息信号
+    input  wire [`ALU_RESULT_SEL_WIDTH-1:0] alu_result_sel_i,
     input  wire [                 4:0] alu_rd_i,
     input  wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,     // ALU指令ID
     // 前递控制信号
@@ -75,16 +76,6 @@ module exu_alu #(
         alu_pass_op1_i ? alu_result_bypass_op1_i : alu_op1_i;
     wire [`REG_DATA_WIDTH-1:0] mux_op2 =
         alu_pass_op2_i ? alu_result_bypass_op2_i : alu_op2_i;
-
-    function automatic [`REG_DATA_WIDTH-1:0] reverse_bits;
-        input [`REG_DATA_WIDTH-1:0] data;
-        integer i;
-        begin
-            for (i = 0; i < `REG_DATA_WIDTH; i = i + 1) begin
-                reverse_bits[i] = data[`REG_DATA_WIDTH-1-i];
-            end
-        end
-    endfunction
 
     function automatic [31:0] reverse_bits32;
         input [31:0] data;
@@ -374,35 +365,112 @@ module exu_alu #(
             assign compare_lt_unsigned = ~adder_res[`REG_DATA_WIDTH];
         end
     endgenerate
-    wire [`REG_DATA_WIDTH-1:0] slt_res =
-        {{(`REG_DATA_WIDTH-1){1'b0}}, compare_lt_signed};
-    wire [`REG_DATA_WIDTH-1:0] sltu_res =
-        {{(`REG_DATA_WIDTH-1){1'b0}}, compare_lt_unsigned};
-    wire [`REG_DATA_WIDTH-1:0] min_res =
-        compare_lt_signed ? alu_op1 : mux_op2;
-    wire [`REG_DATA_WIDTH-1:0] max_res =
-        compare_lt_signed ? mux_op2 : alu_op1;
-    wire [`REG_DATA_WIDTH-1:0] minu_res =
-        compare_lt_unsigned ? alu_op1 : mux_op2;
-    wire [`REG_DATA_WIDTH-1:0] maxu_res =
-        compare_lt_unsigned ? mux_op2 : alu_op1;
+    // Map the variable shifts as two radix-4 mux stages followed by one
+    // radix-2/radix-4 stage.  A native ``<<``/``>>`` expression is commonly
+    // implemented as five/six serial 2:1 mux levels on 7-series devices.
+    // Each radix-4 stage below needs four data inputs and two select inputs,
+    // so one result bit fits exactly in a LUT6.  This keeps bypassed ALU data
+    // to three LUT levels without changing the combinational interface.
+    logic [`REG_DATA_WIDTH-1:0] sll_radix4_lo;
+    logic [`REG_DATA_WIDTH-1:0] sll_radix4_hi;
+    logic [`REG_DATA_WIDTH-1:0] srl_radix4_lo;
+    logic [`REG_DATA_WIDTH-1:0] srl_radix4_hi;
+    logic signed [`REG_DATA_WIDTH-1:0] sra_radix4_lo;
+    logic signed [`REG_DATA_WIDTH-1:0] sra_radix4_hi;
 
-    // 复用左移器实现 SLL/SRL/SRA，右移通过位反转进入同一个 barrel shifter。
-    wire        op_shift = (op_sll | op_srl | op_sra) & ~op_word;
-    wire [`REG_DATA_WIDTH-1:0] shifter_src =
-        (op_srl | op_sra) ? reverse_bits(alu_op1) : alu_op1;
-    wire [`REG_DATA_WIDTH-1:0] shifter_in1 =
-        {`REG_DATA_WIDTH{op_shift}} & shifter_src;
-    wire [SHAMT_WIDTH-1:0] shifter_in2 =
-        {SHAMT_WIDTH{op_shift}} & shamt;
-    wire [`REG_DATA_WIDTH-1:0] shifter_res = shifter_in1 << shifter_in2;
-    wire [`REG_DATA_WIDTH-1:0] sll_res = shifter_res;
-    wire [`REG_DATA_WIDTH-1:0] srl_res = reverse_bits(shifter_res);
-    wire [`REG_DATA_WIDTH-1:0] shift_mask =
-        ~({`REG_DATA_WIDTH{1'b1}} >> shifter_in2);
-    wire [`REG_DATA_WIDTH-1:0] sra_res =
-        (srl_res & ~shift_mask) |
-        ({`REG_DATA_WIDTH{alu_op1[`REG_DATA_WIDTH-1]}} & shift_mask);
+    always_comb begin
+        unique case (shamt[1:0])
+            2'd0: begin
+                sll_radix4_lo = alu_op1;
+                srl_radix4_lo = alu_op1;
+                sra_radix4_lo = $signed(alu_op1);
+            end
+            2'd1: begin
+                sll_radix4_lo = alu_op1 << 1;
+                srl_radix4_lo = alu_op1 >> 1;
+                sra_radix4_lo = $signed(alu_op1) >>> 1;
+            end
+            2'd2: begin
+                sll_radix4_lo = alu_op1 << 2;
+                srl_radix4_lo = alu_op1 >> 2;
+                sra_radix4_lo = $signed(alu_op1) >>> 2;
+            end
+            default: begin
+                sll_radix4_lo = alu_op1 << 3;
+                srl_radix4_lo = alu_op1 >> 3;
+                sra_radix4_lo = $signed(alu_op1) >>> 3;
+            end
+        endcase
+    end
+
+    always_comb begin
+        unique case (shamt[3:2])
+            2'd0: begin
+                sll_radix4_hi = sll_radix4_lo;
+                srl_radix4_hi = srl_radix4_lo;
+                sra_radix4_hi = sra_radix4_lo;
+            end
+            2'd1: begin
+                sll_radix4_hi = sll_radix4_lo << 4;
+                srl_radix4_hi = srl_radix4_lo >> 4;
+                sra_radix4_hi = sra_radix4_lo >>> 4;
+            end
+            2'd2: begin
+                sll_radix4_hi = sll_radix4_lo << 8;
+                srl_radix4_hi = srl_radix4_lo >> 8;
+                sra_radix4_hi = sra_radix4_lo >>> 8;
+            end
+            default: begin
+                sll_radix4_hi = sll_radix4_lo << 12;
+                srl_radix4_hi = srl_radix4_lo >> 12;
+                sra_radix4_hi = sra_radix4_lo >>> 12;
+            end
+        endcase
+    end
+
+    logic [`REG_DATA_WIDTH-1:0] sll_res;
+    logic [`REG_DATA_WIDTH-1:0] srl_res;
+    logic signed [`REG_DATA_WIDTH-1:0] sra_res;
+    generate
+        if (`REG_DATA_WIDTH == 64) begin : gen_radix4_shift64
+            always_comb begin
+                unique case (shamt[5:4])
+                    2'd0: begin
+                        sll_res = sll_radix4_hi;
+                        srl_res = srl_radix4_hi;
+                        sra_res = sra_radix4_hi;
+                    end
+                    2'd1: begin
+                        sll_res = sll_radix4_hi << 16;
+                        srl_res = srl_radix4_hi >> 16;
+                        sra_res = sra_radix4_hi >>> 16;
+                    end
+                    2'd2: begin
+                        sll_res = sll_radix4_hi << 32;
+                        srl_res = srl_radix4_hi >> 32;
+                        sra_res = sra_radix4_hi >>> 32;
+                    end
+                    default: begin
+                        sll_res = sll_radix4_hi << 48;
+                        srl_res = srl_radix4_hi >> 48;
+                        sra_res = sra_radix4_hi >>> 48;
+                    end
+                endcase
+            end
+        end else begin : gen_radix4_shift32
+            always_comb begin
+                if (shamt[4]) begin
+                    sll_res = sll_radix4_hi << 16;
+                    srl_res = srl_radix4_hi >> 16;
+                    sra_res = sra_radix4_hi >>> 16;
+                end else begin
+                    sll_res = sll_radix4_hi;
+                    srl_res = srl_radix4_hi;
+                    sra_res = sra_radix4_hi;
+                end
+            end
+        end
+    endgenerate
 
     wire [`REG_DATA_WIDTH-1:0] xor_res = alu_op1 ^ mux_op2;
     wire [`REG_DATA_WIDTH-1:0] or_res = alu_op1 | mux_op2;
@@ -410,15 +478,135 @@ module exu_alu #(
     wire [`REG_DATA_WIDTH-1:0] andn_res = alu_op1 & ~mux_op2;
     wire [`REG_DATA_WIDTH-1:0] orn_res = alu_op1 | ~mux_op2;
     wire [`REG_DATA_WIDTH-1:0] xnor_res = ~(alu_op1 ^ mux_op2);
-    wire [SHAMT_WIDTH-1:0] neg_shamt = ~shamt + {{(SHAMT_WIDTH-1){1'b0}}, 1'b1};
-    wire [`REG_DATA_WIDTH-1:0] rol_res = (alu_op1 << shamt) | (alu_op1 >> neg_shamt);
-    wire [`REG_DATA_WIDTH-1:0] ror_res = (alu_op1 >> shamt) | (alu_op1 << neg_shamt);
+    // Rotate with the same radix-4 topology.  This avoids the old pair of
+    // full barrel shifters, negate-shamt carry chain and final OR tree.
+    logic [`REG_DATA_WIDTH-1:0] rol_radix4_lo;
+    logic [`REG_DATA_WIDTH-1:0] rol_radix4_hi;
+    logic [`REG_DATA_WIDTH-1:0] ror_radix4_lo;
+    logic [`REG_DATA_WIDTH-1:0] ror_radix4_hi;
+    always_comb begin
+        unique case (shamt[1:0])
+            2'd0: begin
+                rol_radix4_lo = alu_op1;
+                ror_radix4_lo = alu_op1;
+            end
+            2'd1: begin
+                rol_radix4_lo = {alu_op1[`REG_DATA_WIDTH-2:0], alu_op1[`REG_DATA_WIDTH-1]};
+                ror_radix4_lo = {alu_op1[0], alu_op1[`REG_DATA_WIDTH-1:1]};
+            end
+            2'd2: begin
+                rol_radix4_lo = {alu_op1[`REG_DATA_WIDTH-3:0], alu_op1[`REG_DATA_WIDTH-1:`REG_DATA_WIDTH-2]};
+                ror_radix4_lo = {alu_op1[1:0], alu_op1[`REG_DATA_WIDTH-1:2]};
+            end
+            default: begin
+                rol_radix4_lo = {alu_op1[`REG_DATA_WIDTH-4:0], alu_op1[`REG_DATA_WIDTH-1:`REG_DATA_WIDTH-3]};
+                ror_radix4_lo = {alu_op1[2:0], alu_op1[`REG_DATA_WIDTH-1:3]};
+            end
+        endcase
+    end
+    always_comb begin
+        unique case (shamt[3:2])
+            2'd0: begin
+                rol_radix4_hi = rol_radix4_lo;
+                ror_radix4_hi = ror_radix4_lo;
+            end
+            2'd1: begin
+                rol_radix4_hi = {rol_radix4_lo[`REG_DATA_WIDTH-5:0], rol_radix4_lo[`REG_DATA_WIDTH-1:`REG_DATA_WIDTH-4]};
+                ror_radix4_hi = {ror_radix4_lo[3:0], ror_radix4_lo[`REG_DATA_WIDTH-1:4]};
+            end
+            2'd2: begin
+                rol_radix4_hi = {rol_radix4_lo[`REG_DATA_WIDTH-9:0], rol_radix4_lo[`REG_DATA_WIDTH-1:`REG_DATA_WIDTH-8]};
+                ror_radix4_hi = {ror_radix4_lo[7:0], ror_radix4_lo[`REG_DATA_WIDTH-1:8]};
+            end
+            default: begin
+                rol_radix4_hi = {rol_radix4_lo[`REG_DATA_WIDTH-13:0], rol_radix4_lo[`REG_DATA_WIDTH-1:`REG_DATA_WIDTH-12]};
+                ror_radix4_hi = {ror_radix4_lo[11:0], ror_radix4_lo[`REG_DATA_WIDTH-1:12]};
+            end
+        endcase
+    end
+    logic [`REG_DATA_WIDTH-1:0] rol_res;
+    logic [`REG_DATA_WIDTH-1:0] ror_res;
+    generate
+        if (`REG_DATA_WIDTH == 64) begin : gen_radix4_rotate64
+            always_comb begin
+                unique case (shamt[5:4])
+                    2'd0: begin
+                        rol_res = rol_radix4_hi;
+                        ror_res = ror_radix4_hi;
+                    end
+                    2'd1: begin
+                        rol_res = {rol_radix4_hi[47:0], rol_radix4_hi[63:48]};
+                        ror_res = {ror_radix4_hi[15:0], ror_radix4_hi[63:16]};
+                    end
+                    2'd2: begin
+                        rol_res = {rol_radix4_hi[31:0], rol_radix4_hi[63:32]};
+                        ror_res = {ror_radix4_hi[31:0], ror_radix4_hi[63:32]};
+                    end
+                    default: begin
+                        rol_res = {rol_radix4_hi[15:0], rol_radix4_hi[63:16]};
+                        ror_res = {ror_radix4_hi[47:0], ror_radix4_hi[63:48]};
+                    end
+                endcase
+            end
+        end else begin : gen_radix4_rotate32
+            always_comb begin
+                if (shamt[4]) begin
+                    rol_res = {rol_radix4_hi[15:0], rol_radix4_hi[31:16]};
+                    ror_res = {ror_radix4_hi[15:0], ror_radix4_hi[31:16]};
+                end else begin
+                    rol_res = rol_radix4_hi;
+                    ror_res = ror_radix4_hi;
+                end
+            end
+        end
+    endgenerate
+
+    wire [5:0] clz32_lo;
+    wire [5:0] ctz32_lo;
+    wire [5:0] cpop32_lo;
+    wire [5:0] clz32_hi;
+    wire [5:0] ctz32_hi;
+    wire [5:0] cpop32_hi;
+    wire [6:0] clz_count;
+    wire [6:0] ctz_count;
+    wire [6:0] cpop_count;
+    exu_alu_bitcount32 u_bitcount_lo (
+        .data_i(alu_op1[31:0]),
+        .clz_o(clz32_lo),
+        .ctz_o(ctz32_lo),
+        .cpop_o(cpop32_lo)
+    );
+    generate
+        if (`REG_DATA_WIDTH == 64) begin : gen_bitcount64
+            exu_alu_bitcount32 u_bitcount_hi (
+                .data_i(alu_op1[63:32]),
+                .clz_o(clz32_hi),
+                .ctz_o(ctz32_hi),
+                .cpop_o(cpop32_hi)
+            );
+            assign clz_count = (|alu_op1[63:32]) ?
+                {1'b0, clz32_hi} :
+                (7'd32 + {1'b0, clz32_lo});
+            assign ctz_count = (|alu_op1[31:0]) ?
+                {1'b0, ctz32_lo} :
+                (7'd32 + {1'b0, ctz32_hi});
+            assign cpop_count =
+                {1'b0, cpop32_lo} + {1'b0, cpop32_hi};
+        end else begin : gen_bitcount32_tieoff
+            assign clz32_hi = 6'd32;
+            assign ctz32_hi = 6'd32;
+            assign cpop32_hi = 6'd0;
+            assign clz_count = {1'b0, clz32_lo};
+            assign ctz_count = {1'b0, ctz32_lo};
+            assign cpop_count = {1'b0, cpop32_lo};
+        end
+    endgenerate
     wire [`REG_DATA_WIDTH-1:0] clz_res =
-        {{(`REG_DATA_WIDTH-7){1'b0}}, count_leading_zeros(alu_op1)};
+        {{(`REG_DATA_WIDTH-7){1'b0}}, clz_count};
     wire [`REG_DATA_WIDTH-1:0] ctz_res =
-        {{(`REG_DATA_WIDTH-7){1'b0}}, count_trailing_zeros(alu_op1)};
+        {{(`REG_DATA_WIDTH-7){1'b0}}, ctz_count};
     wire [`REG_DATA_WIDTH-1:0] cpop_res =
-        {{(`REG_DATA_WIDTH-7){1'b0}}, count_ones(alu_op1)};
+        {{(`REG_DATA_WIDTH-7){1'b0}}, cpop_count};
     wire [`REG_DATA_WIDTH-1:0] sext_b_res = {{(`REG_DATA_WIDTH-8){alu_op1[7]}}, alu_op1[7:0]};
     wire [`REG_DATA_WIDTH-1:0] orc_b_res = or_combine_bytes(alu_op1);
     wire [`REG_DATA_WIDTH-1:0] rev8_res = reverse_bytes(alu_op1);
@@ -449,58 +637,173 @@ module exu_alu #(
     wire [31:0] word_clz_res = {26'b0, count_leading_zeros32(word_op1)};
     wire [31:0] word_ctz_res = {26'b0, count_trailing_zeros32(word_op1)};
     wire [31:0] word_cpop_res = {26'b0, count_ones32(word_op1)};
-    wire [31:0] word_res32 =
-        op_rol ? word_rol_res :
-        op_ror ? word_ror_res :
-        op_clz ? word_clz_res :
-        op_ctz ? word_ctz_res :
-        op_cpop ? word_cpop_res :
-        op_sll ? word_sll_res :
-        op_srl ? word_srl_res :
-        op_sra ? word_sra_res :
-        adder_res[31:0];
+    // The result function is encoded and registered at the dispatch boundary.
+    // A binary mux maps to a shallow LUT tree; the previous one-hot mask/OR
+    // network put up to ten LUT/net stages after the shared carry chain.
+    logic [31:0] word_res32;
+    always_comb begin
+        unique case (alu_result_sel_i)
+            `ALU_RESULT_ADDER: word_res32 = adder_res[31:0];
+            `ALU_RESULT_SLL:   word_res32 = word_sll_res;
+            `ALU_RESULT_SRL:   word_res32 = word_srl_res;
+            `ALU_RESULT_SRA:   word_res32 = word_sra_res;
+            `ALU_RESULT_CLZ:   word_res32 = word_clz_res;
+            `ALU_RESULT_CTZ:   word_res32 = word_ctz_res;
+            `ALU_RESULT_CPOP:  word_res32 = word_cpop_res;
+            `ALU_RESULT_ROL:   word_res32 = word_rol_res;
+            `ALU_RESULT_ROR:   word_res32 = word_ror_res;
+            default:           word_res32 = 32'b0;
+        endcase
+    end
     wire [`REG_DATA_WIDTH-1:0] word_res = (`REG_DATA_WIDTH == 64) ? {{32{word_res32[31]}}, word_res32} : word_res32;
 
-    wire [`REG_DATA_WIDTH-1:0] normal_res =
-        op_shift_add ? adder_res[`REG_DATA_WIDTH-1:0] :
-        op_andn ? andn_res :
-        op_orn ? orn_res :
-        op_xnor ? xnor_res :
-        op_clz ? clz_res :
-        op_ctz ? ctz_res :
-        op_cpop ? cpop_res :
-        op_min ? min_res :
-        op_max ? max_res :
-        op_minu ? minu_res :
-        op_maxu ? maxu_res :
-        op_sext_b ? sext_b_res :
-        op_sext_h ? sext_h_res :
-        op_zext_h ? zext_h_res :
-        op_orc_b ? orc_b_res :
-        op_rev8 ? rev8_res :
-        op_rol ? rol_res :
-        op_ror ? ror_res :
-        op_bset ? bset_res :
-        op_bclr ? bclr_res :
-        op_binv ? binv_res :
-        op_bext ? bext_res :
-        (op_add | op_sub | op_auipc | op_jump) ? adder_res[`REG_DATA_WIDTH-1:0] :
-        op_xor  ? xor_res :
-        op_or   ? or_res :
-        op_and  ? and_res :
-        op_sll  ? sll_res :
-        op_srl  ? srl_res :
-        op_sra  ? sra_res :
-        op_slt  ? slt_res :
-        op_sltu ? sltu_res :
-        op_lui  ? mux_op2 :
-        `ZeroWord;
+    // ADD/SUB/AUIPC/JAL and Zba shift-adds all use the registered ADDER
+    // selector.  They dominate dependent-ALU traffic, so keep the carry-chain
+    // result out of the large rare-operation mux.  Otherwise a bypassed
+    // operand traverses the carry chain and then several levels of the full
+    // Zb result selector before it can be captured by the bypass bank.
+    //
+    // The explicit final select is behaviorally identical to the two case
+    // arms it replaces and does not add state or execution latency.
+    wire normal_fast_adder =
+        alu_result_sel_i == `ALU_RESULT_ADDER;
+    wire normal_fast_lui =
+        alu_result_sel_i == `ALU_RESULT_LUI;
+    wire normal_fast_shift =
+        (alu_result_sel_i == `ALU_RESULT_SLL) ||
+        (alu_result_sel_i == `ALU_RESULT_SRL) ||
+        (alu_result_sel_i == `ALU_RESULT_SRA);
+    wire normal_fast_compare =
+        (alu_result_sel_i == `ALU_RESULT_SLT) ||
+        (alu_result_sel_i == `ALU_RESULT_SLTU) ||
+        (alu_result_sel_i == `ALU_RESULT_MIN) ||
+        (alu_result_sel_i == `ALU_RESULT_MAX) ||
+        (alu_result_sel_i == `ALU_RESULT_MINU) ||
+        (alu_result_sel_i == `ALU_RESULT_MAXU);
+    wire normal_fast_bitcount =
+        (alu_result_sel_i == `ALU_RESULT_CLZ) ||
+        (alu_result_sel_i == `ALU_RESULT_CTZ) ||
+        (alu_result_sel_i == `ALU_RESULT_CPOP);
+
+    // A dependent shift already crosses the bypass mux and every barrel-
+    // shifter stage.  Selecting it inside the full Zb result table added the
+    // depth of a roughly 30-way mux before the next bypass-bank register.
+    // Keep the three base shifts in a small final lane; the registered result
+    // selector still defines the result, so this is an exact combinational
+    // refactor and does not change execution latency.
+    logic [`REG_DATA_WIDTH-1:0] normal_shift_res;
+    always_comb begin
+        unique case (alu_result_sel_i)
+            `ALU_RESULT_SLL: normal_shift_res = sll_res;
+            `ALU_RESULT_SRL: normal_shift_res = srl_res;
+            default:         normal_shift_res = sra_res;
+        endcase
+    end
+
+    // Factor the six compare operations around their three real decisions
+    // instead of selecting six complete result words.  For every result bit,
+    // the signed/unsigned choice settles independently of operand data and
+    // the remaining set/min/max function fits in one LUT after the shared
+    // subtract result.  This removes one post-carry result-mux level without
+    // changing the combinational interface or execution latency.
+    wire normal_compare_unsigned =
+        (alu_result_sel_i == `ALU_RESULT_SLTU) ||
+        (alu_result_sel_i == `ALU_RESULT_MINU) ||
+        (alu_result_sel_i == `ALU_RESULT_MAXU);
+    wire normal_compare_set =
+        (alu_result_sel_i == `ALU_RESULT_SLT) ||
+        (alu_result_sel_i == `ALU_RESULT_SLTU);
+    wire normal_compare_max =
+        (alu_result_sel_i == `ALU_RESULT_MAX) ||
+        (alu_result_sel_i == `ALU_RESULT_MAXU);
+    wire normal_compare_lt = normal_compare_unsigned ?
+        compare_lt_unsigned : compare_lt_signed;
+    wire normal_compare_select_op1 =
+        normal_compare_lt ^ normal_compare_max;
+    wire [`REG_DATA_WIDTH-1:0] normal_compare_operand =
+        normal_compare_select_op1 ? alu_op1 : mux_op2;
+    wire [`REG_DATA_WIDTH-1:0] normal_compare_res =
+        normal_compare_set ?
+            {{(`REG_DATA_WIDTH-1){1'b0}}, normal_compare_lt} :
+            normal_compare_operand;
+
+    // CLZ/CTZ/CPOP are the deepest non-carry operations in the synthesized
+    // feedback cone.  Select the three balanced-tree outputs locally instead
+    // of sending them through the much larger rare-operation table.
+    logic [`REG_DATA_WIDTH-1:0] normal_bitcount_res;
+    always_comb begin
+        unique case (alu_result_sel_i)
+            `ALU_RESULT_CLZ:  normal_bitcount_res = clz_res;
+            `ALU_RESULT_CTZ:  normal_bitcount_res = ctz_res;
+            default:          normal_bitcount_res = cpop_res;
+        endcase
+    end
+
+    logic [`REG_DATA_WIDTH-1:0] normal_rare_res;
+    always_comb begin
+        unique case (alu_result_sel_i)
+            `ALU_RESULT_XOR:    normal_rare_res = xor_res;
+            `ALU_RESULT_OR:     normal_rare_res = or_res;
+            `ALU_RESULT_AND:    normal_rare_res = and_res;
+            `ALU_RESULT_ANDN:   normal_rare_res = andn_res;
+            `ALU_RESULT_SEXT_H: normal_rare_res = sext_h_res;
+            `ALU_RESULT_ZEXT_H: normal_rare_res = zext_h_res;
+            `ALU_RESULT_BSET:   normal_rare_res = bset_res;
+            `ALU_RESULT_BEXT:   normal_rare_res = bext_res;
+            `ALU_RESULT_BCLR:   normal_rare_res = bclr_res;
+            `ALU_RESULT_BINV:   normal_rare_res = binv_res;
+            `ALU_RESULT_ORN:    normal_rare_res = orn_res;
+            `ALU_RESULT_XNOR:   normal_rare_res = xnor_res;
+            `ALU_RESULT_SEXT_B: normal_rare_res = sext_b_res;
+            `ALU_RESULT_ORC_B:  normal_rare_res = orc_b_res;
+            `ALU_RESULT_REV8:   normal_rare_res = rev8_res;
+            `ALU_RESULT_ROL:    normal_rare_res = rol_res;
+            `ALU_RESULT_ROR:    normal_rare_res = ror_res;
+            default:            normal_rare_res = `ZeroWord;
+        endcase
+    end
+
+    // Collapse the three timing-sensitive families to a compact two-bit lane
+    // token before selecting their wide results.  For each result bit this is
+    // a four-data/two-select mux, which fits in one LUT6.  In particular, the
+    // dependent ADD/SUB/shift-add carry result no longer passes through a
+    // masked three-lane OR and then a second group OR before the bypass/WBU
+    // registers.  Compare and bitcount retain the same one-LUT final select,
+    // while the less timing-sensitive LUI/shift/rare operations share the
+    // fourth candidate.  This is a purely combinational refactor of the
+    // registered result selector and adds neither state nor execution latency.
+    localparam logic [1:0] NORMAL_FAMILY_ADDER   = 2'd0;
+    localparam logic [1:0] NORMAL_FAMILY_COMPARE = 2'd1;
+    localparam logic [1:0] NORMAL_FAMILY_COUNT   = 2'd2;
+    localparam logic [1:0] NORMAL_FAMILY_MISC    = 2'd3;
+
+    wire [1:0] normal_result_family =
+        normal_fast_adder ? NORMAL_FAMILY_ADDER :
+        normal_fast_compare ? NORMAL_FAMILY_COMPARE :
+        normal_fast_bitcount ? NORMAL_FAMILY_COUNT :
+        NORMAL_FAMILY_MISC;
+    wire [`REG_DATA_WIDTH-1:0] normal_misc_res =
+        ({`REG_DATA_WIDTH{normal_fast_lui}} & mux_op2) |
+        ({`REG_DATA_WIDTH{normal_fast_shift}} & normal_shift_res) |
+        normal_rare_res;
+
+    logic [`REG_DATA_WIDTH-1:0] normal_res;
+    always_comb begin
+        unique case (normal_result_family)
+            NORMAL_FAMILY_ADDER:
+                normal_res = adder_res[`REG_DATA_WIDTH-1:0];
+            NORMAL_FAMILY_COMPARE:
+                normal_res = normal_compare_res;
+            NORMAL_FAMILY_COUNT:
+                normal_res = normal_bitcount_res;
+            default:
+                normal_res = normal_misc_res;
+        endcase
+    end
 
     wire [`REG_DATA_WIDTH-1:0] alu_res_raw = op_word ? word_res : normal_res;
     wire alu_result_write_active =
         (int_assert_i != `INT_ASSERT) && req_alu_i && reg_we_i;
-    wire [`REG_DATA_WIDTH-1:0] alu_res =
-        alu_result_write_active ? alu_res_raw : `ZeroWord;
     wire agu_forward_op = op_add | op_sub | op_lui | op_auipc | op_shift_add;
     wire [`REG_DATA_WIDTH-1:0] agu_forward_res =
         op_lui ? mux_op2 : adder_res[`REG_DATA_WIDTH-1:0];
@@ -515,8 +818,10 @@ module exu_alu #(
     // 握手失败时输出stall信号
     assign alu_stall_o = reg_we_o & ~wb_ready_i;
 
-    // 结果直接输出
-    assign result_o    = alu_res;
+    // Payload consumers are qualified by reg_we_o.  Keep that valid bit off
+    // the wide result bus so dependent ALU feedback does not traverse a final
+    // zeroing mux before reaching the bypass bank.
+    assign result_o    = alu_res_raw;
     assign agu_forward_result_o = agu_forward_res;
     assign agu_forward_valid_o = alu_result_write_active && agu_forward_op;
     assign compare_eq_o = compare_eq;
@@ -525,5 +830,102 @@ module exu_alu #(
     assign reg_we_o    = alu_r_we;
     assign reg_waddr_o = alu_r_waddr;
     assign commit_id_o = commit_id_i;
+
+endmodule
+
+// Balanced 32-bit leading/trailing-zero and population counters.  Each
+// leading/trailing-zero level combines two equal-size groups, so operand data
+// crosses five LUT-sized decisions instead of the linear priority chain
+// inferred from an imperative found-one loop.  Population count uses the same
+// balanced reduction shape.
+module exu_alu_bitcount32 (
+    input  wire [31:0] data_i,
+    output wire [5:0]  clz_o,
+    output wire [5:0]  ctz_o,
+    output wire [5:0]  cpop_o
+);
+
+    wire [15:0] clz_v2;
+    wire [15:0] ctz_v2;
+    wire         clz_c2 [0:15];
+    wire         ctz_c2 [0:15];
+    wire [1:0]   pop2   [0:15];
+
+    genvar i;
+    generate
+        for (i = 0; i < 16; i = i + 1) begin : gen_pair_count
+            assign clz_v2[i] = |data_i[(i*2) +: 2];
+            assign ctz_v2[i] = clz_v2[i];
+            assign clz_c2[i] = !data_i[(i*2)+1];
+            assign ctz_c2[i] = !data_i[i*2];
+            assign pop2[i] = {1'b0, data_i[i*2]} +
+                             {1'b0, data_i[(i*2)+1]};
+        end
+    endgenerate
+
+    wire [7:0] clz_v4;
+    wire [7:0] ctz_v4;
+    wire [1:0] clz_c4 [0:7];
+    wire [1:0] ctz_c4 [0:7];
+    wire [2:0] pop4   [0:7];
+    generate
+        for (i = 0; i < 8; i = i + 1) begin : gen_quad_count
+            assign clz_v4[i] = clz_v2[(i*2)+1] | clz_v2[i*2];
+            assign ctz_v4[i] = ctz_v2[i*2] | ctz_v2[(i*2)+1];
+            assign clz_c4[i] = clz_v2[(i*2)+1] ?
+                {1'b0, clz_c2[(i*2)+1]} : {1'b1, clz_c2[i*2]};
+            assign ctz_c4[i] = ctz_v2[i*2] ?
+                {1'b0, ctz_c2[i*2]} : {1'b1, ctz_c2[(i*2)+1]};
+            assign pop4[i] = {1'b0, pop2[i*2]} +
+                             {1'b0, pop2[(i*2)+1]};
+        end
+    endgenerate
+
+    wire [3:0] clz_v8;
+    wire [3:0] ctz_v8;
+    wire [2:0] clz_c8 [0:3];
+    wire [2:0] ctz_c8 [0:3];
+    wire [3:0] pop8   [0:3];
+    generate
+        for (i = 0; i < 4; i = i + 1) begin : gen_oct_count
+            assign clz_v8[i] = clz_v4[(i*2)+1] | clz_v4[i*2];
+            assign ctz_v8[i] = ctz_v4[i*2] | ctz_v4[(i*2)+1];
+            assign clz_c8[i] = clz_v4[(i*2)+1] ?
+                {1'b0, clz_c4[(i*2)+1]} : {1'b1, clz_c4[i*2]};
+            assign ctz_c8[i] = ctz_v4[i*2] ?
+                {1'b0, ctz_c4[i*2]} : {1'b1, ctz_c4[(i*2)+1]};
+            assign pop8[i] = {1'b0, pop4[i*2]} +
+                             {1'b0, pop4[(i*2)+1]};
+        end
+    endgenerate
+
+    wire [1:0] clz_v16;
+    wire [1:0] ctz_v16;
+    wire [3:0] clz_c16 [0:1];
+    wire [3:0] ctz_c16 [0:1];
+    wire [4:0] pop16   [0:1];
+    generate
+        for (i = 0; i < 2; i = i + 1) begin : gen_half_count
+            assign clz_v16[i] = clz_v8[(i*2)+1] | clz_v8[i*2];
+            assign ctz_v16[i] = ctz_v8[i*2] | ctz_v8[(i*2)+1];
+            assign clz_c16[i] = clz_v8[(i*2)+1] ?
+                {1'b0, clz_c8[(i*2)+1]} : {1'b1, clz_c8[i*2]};
+            assign ctz_c16[i] = ctz_v8[i*2] ?
+                {1'b0, ctz_c8[i*2]} : {1'b1, ctz_c8[(i*2)+1]};
+            assign pop16[i] = {1'b0, pop8[i*2]} +
+                              {1'b0, pop8[(i*2)+1]};
+        end
+    endgenerate
+
+    wire clz_v32 = clz_v16[1] | clz_v16[0];
+    wire ctz_v32 = ctz_v16[0] | ctz_v16[1];
+    wire [4:0] clz_c32 = clz_v16[1] ?
+        {1'b0, clz_c16[1]} : {1'b1, clz_c16[0]};
+    wire [4:0] ctz_c32 = ctz_v16[0] ?
+        {1'b0, ctz_c16[0]} : {1'b1, ctz_c16[1]};
+
+    assign clz_o = clz_v32 ? {1'b0, clz_c32} : 6'd32;
+    assign ctz_o = ctz_v32 ? {1'b0, ctz_c32} : 6'd32;
+    assign cpop_o = {1'b0, pop16[0]} + {1'b0, pop16[1]};
 
 endmodule

@@ -81,12 +81,21 @@ module idu_id_pipe #(
 
     wire                        flush_en = stall_flag_i[`CU_FLUSH];
     wire                        stall_en = stall_flag_i[`CU_STALL_ID];
-    wire                        reg_update_en = ~stall_en | flush_en;
     wire                        payload_update_en = ~stall_en;
+    // Flush is a validity operation.  Keep it off the D/enable cones of the
+    // action payload and clear only the local valid flop, including while the
+    // pipe is held by a stall.
+    wire                        valid_update_en = payload_update_en | flush_en;
+    wire                        inst_valid;
 
     wire [`INST_ADDR_WIDTH-1:0] inst_addr_dnxt = inst_addr_i;
     wire [`INST_ADDR_WIDTH-1:0] inst_addr;
-    gnrl_dffl #(`INST_ADDR_WIDTH) inst_addr_ff (
+    // Use explicit D-input holds for payload groups on the late CU_STALL_ID
+    // cone so the hold mux can be duplicated next to each register.  The
+    // csr_we, is_pred_jalr and optional C inst_len fields retain their native
+    // CE implementation.  inst_valid_ff remains the
+    // separate resettable validity boundary and preserves flush priority.
+    gnrl_dffl_dmux #(`INST_ADDR_WIDTH) inst_addr_ff (
         clk,
         payload_update_en,
         inst_addr_dnxt,
@@ -109,20 +118,18 @@ module idu_id_pipe #(
         end
     endgenerate
 
-    wire reg_we_dnxt = flush_en ? `WriteDisable : reg_we_i;
     wire reg_we;
-    gnrl_dfflr_dmux #(1) reg_we_ff (
+    gnrl_dffl_dmux #(1) reg_we_ff (
         clk,
-        rst_n,
-        reg_update_en,
-        reg_we_dnxt,
+        payload_update_en,
+        reg_we_i,
         reg_we
     );
-    assign reg_we_o = reg_we;
+    assign reg_we_o = inst_valid && reg_we;
 
     wire [`REG_ADDR_WIDTH-1:0] reg_waddr_dnxt = reg_waddr_i;
     wire [`REG_ADDR_WIDTH-1:0] reg_waddr;
-    gnrl_dffl #(`REG_ADDR_WIDTH) reg_waddr_ff (
+    gnrl_dffl_dmux #(`REG_ADDR_WIDTH) reg_waddr_ff (
         clk,
         payload_update_en,
         reg_waddr_dnxt,
@@ -133,7 +140,7 @@ module idu_id_pipe #(
     // 传递寄存器地址而非数据
     wire [`REG_ADDR_WIDTH-1:0] reg1_raddr;
     wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_dnxt = reg1_raddr_i;
-    gnrl_dffl #(`REG_ADDR_WIDTH) reg1_raddr_ff (
+    gnrl_dffl_dmux #(`REG_ADDR_WIDTH) reg1_raddr_ff (
         clk,
         payload_update_en,
         reg1_raddr_dnxt,
@@ -143,7 +150,7 @@ module idu_id_pipe #(
 
     wire [`REG_ADDR_WIDTH-1:0] reg2_raddr;
     wire [`REG_ADDR_WIDTH-1:0] reg2_raddr_dnxt = reg2_raddr_i;
-    gnrl_dffl #(`REG_ADDR_WIDTH) reg2_raddr_ff (
+    gnrl_dffl_dmux #(`REG_ADDR_WIDTH) reg2_raddr_ff (
         clk,
         payload_update_en,
         reg2_raddr_dnxt,
@@ -151,21 +158,19 @@ module idu_id_pipe #(
     );
     assign reg2_raddr_o = reg2_raddr;
 
-    wire csr_we_dnxt = flush_en ? `WriteDisable : csr_we_i;
     wire csr_we;
-    gnrl_dfflr_dmux #(1) csr_we_ff (
+    gnrl_dffl #(1) csr_we_ff (
         clk,
-        rst_n,
-        reg_update_en,
-        csr_we_dnxt,
+        payload_update_en,
+        csr_we_i,
         csr_we
     );
-    assign csr_we_o = csr_we;
+    assign csr_we_o = inst_valid && csr_we;
 
     // 译码信息总线传递
     wire [`DECINFO_WIDTH-1:0] dec_info_bus_dnxt = dec_info_bus_i;
     wire [`DECINFO_WIDTH-1:0] dec_info_bus;
-    gnrl_dffl #(`DECINFO_WIDTH) dec_info_bus_ff (
+    gnrl_dffl_dmux #(`DECINFO_WIDTH) dec_info_bus_ff (
         clk,
         payload_update_en,
         dec_info_bus_dnxt,
@@ -176,7 +181,7 @@ module idu_id_pipe #(
     // 立即数传递
     wire [`REG_DATA_WIDTH-1:0] dec_imm_dnxt = dec_imm_i;
     wire [`REG_DATA_WIDTH-1:0] dec_imm;
-    gnrl_dffl #(`REG_DATA_WIDTH) dec_imm_ff (
+    gnrl_dffl_dmux #(`REG_DATA_WIDTH) dec_imm_ff (
         clk,
         payload_update_en,
         dec_imm_dnxt,
@@ -185,31 +190,27 @@ module idu_id_pipe #(
     assign dec_imm_o = dec_imm;
 
     // 预测分支信号传递
-    wire is_pred_branch_dnxt = flush_en ? 1'b0 : is_pred_branch_i;
     wire is_pred_branch;
-    gnrl_dfflr_dmux #(1) is_pred_branch_ff (
+    gnrl_dffl_dmux #(1) is_pred_branch_ff (
         clk,
-        rst_n,
-        reg_update_en,
-        is_pred_branch_dnxt,
+        payload_update_en,
+        is_pred_branch_i,
         is_pred_branch
     );
-    assign is_pred_branch_o = is_pred_branch;
+    assign is_pred_branch_o = inst_valid && is_pred_branch;
 
-    wire is_pred_jalr_dnxt = flush_en ? 1'b0 : is_pred_jalr_i;
     wire is_pred_jalr;
-    gnrl_dfflr_dmux #(1) is_pred_jalr_ff (
+    gnrl_dffl #(1) is_pred_jalr_ff (
         clk,
-        rst_n,
-        reg_update_en,
-        is_pred_jalr_dnxt,
+        payload_update_en,
+        is_pred_jalr_i,
         is_pred_jalr
     );
-    assign is_pred_jalr_o = is_pred_jalr;
+    assign is_pred_jalr_o = inst_valid && is_pred_jalr;
 
     wire [`INST_ADDR_WIDTH-1:0] pred_target_dnxt = pred_target_i;
     wire [`INST_ADDR_WIDTH-1:0] pred_target;
-    gnrl_dffl #(`INST_ADDR_WIDTH) pred_target_ff (
+    gnrl_dffl_dmux #(`INST_ADDR_WIDTH) pred_target_ff (
         clk,
         payload_update_en,
         pred_target_dnxt,
@@ -219,20 +220,18 @@ module idu_id_pipe #(
 
     generate
         if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta
-            wire pred_taken_dnxt = flush_en ? 1'b0 : pred_taken_i;
             wire pred_taken;
-            gnrl_dfflr_dmux #(1) pred_taken_ff (
+            gnrl_dffl_dmux #(1) pred_taken_ff (
                 clk,
-                rst_n,
-                reg_update_en,
-                pred_taken_dnxt,
+                payload_update_en,
+                pred_taken_i,
                 pred_taken
             );
-            assign pred_taken_o = pred_taken;
+            assign pred_taken_o = inst_valid && pred_taken;
 
             wire [BPU_GHR_BITS-1:0] pred_ghr_dnxt = pred_ghr_i;
             wire [BPU_GHR_BITS-1:0] pred_ghr;
-            gnrl_dffl #(BPU_GHR_BITS) pred_ghr_ff (
+            gnrl_dffl_dmux #(BPU_GHR_BITS) pred_ghr_ff (
                 clk,
                 payload_update_en,
                 pred_ghr_dnxt,
@@ -247,32 +246,29 @@ module idu_id_pipe #(
 
     // 指令有效信号传递
     wire inst_valid_dnxt = flush_en ? 1'b0 : inst_valid_i;
-    wire inst_valid;
     gnrl_dfflr_dmux #(1) inst_valid_ff (
         clk,
         rst_n,
-        reg_update_en,
+        valid_update_en,
         inst_valid_dnxt,
         inst_valid
     );
     assign inst_valid_o = inst_valid;
 
     // 非法指令信号传递
-    wire illegal_inst_dnxt = flush_en ? 1'b0 : illegal_inst_i;
     wire illegal_inst;
-    gnrl_dfflr_dmux #(1) illegal_inst_ff (
+    gnrl_dffl_dmux #(1) illegal_inst_ff (
         clk,
-        rst_n,
-        reg_update_en,
-        illegal_inst_dnxt,
+        payload_update_en,
+        illegal_inst_i,
         illegal_inst
     );
-    assign illegal_inst_o = illegal_inst;
+    assign illegal_inst_o = inst_valid && illegal_inst;
 
     // 指令内容传递
     wire [`INST_DATA_WIDTH-1:0] inst_dnxt = inst_i;
     wire [`INST_DATA_WIDTH-1:0] inst;
-    gnrl_dffl #(`INST_DATA_WIDTH) inst_ff (
+    gnrl_dffl_dmux #(`INST_DATA_WIDTH) inst_ff (
         clk,
         payload_update_en,
         inst_dnxt,
@@ -281,33 +277,29 @@ module idu_id_pipe #(
     assign inst_o = inst;
 
     // 传递rs1_re
-    wire rs1_re_dnxt = flush_en ? 1'b0 : rs1_re;
     wire rs1_re_q;
-    gnrl_dfflr_dmux #(1) rs1_re_ff (
+    gnrl_dffl_dmux #(1) rs1_re_ff (
         clk,
-        rst_n,
-        reg_update_en,
-        rs1_re_dnxt,
+        payload_update_en,
+        rs1_re,
         rs1_re_q
     );
-    assign rs1_re_o = rs1_re_q;
+    assign rs1_re_o = inst_valid && rs1_re_q;
 
     // 传递rs2_re
-    wire rs2_re_dnxt = flush_en ? 1'b0 : rs2_re;
     wire rs2_re_q;
-    gnrl_dfflr_dmux #(1) rs2_re_ff (
+    gnrl_dffl_dmux #(1) rs2_re_ff (
         clk,
-        rst_n,
-        reg_update_en,
-        rs2_re_dnxt,
+        payload_update_en,
+        rs2_re,
         rs2_re_q
     );
-    assign rs2_re_o = rs2_re_q;
+    assign rs2_re_o = inst_valid && rs2_re_q;
 
     // ex_info_bus流水传递
     wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_dnxt = ex_info_bus_i;
     wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_q;
-    gnrl_dffl #(`EX_INFO_BUS_WIDTH) ex_info_bus_ff (
+    gnrl_dffl_dmux #(`EX_INFO_BUS_WIDTH) ex_info_bus_ff (
         clk,
         payload_update_en,
         ex_info_bus_dnxt,

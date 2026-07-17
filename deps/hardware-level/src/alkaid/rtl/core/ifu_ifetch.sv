@@ -36,16 +36,24 @@ module ifu_ifetch #(
     input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,   // 跳转地址
     input wire                        fast_redirect_fire_i,
     input wire [`INST_ADDR_WIDTH-1:0] fast_redirect_next_addr_i,
+    // Non-alternate recovery indication.  This is captured beside pc_r so
+    // late redirect control cannot reach the predictor payload registers in
+    // the same cycle in which the architectural PC is repaired.
+    input wire                        normal_recovery_fire_i,
     input wire                        stall_pc_i,    // PC暂停信号
     input wire                        axi_arready_i, // AXI读地址通道准备好信号
 
     output wire [`INST_ADDR_WIDTH-1:0] pc_o,  // PC指针
+    output wire [`INST_ADDR_WIDTH-1:0] pc_next_o,
+    output wire [`INST_ADDR_WIDTH-1:0] pc_sequential_o,
+    output wire                        normal_recovery_valid_o,
     // 输出：非对齐取指信号
     output wire pc_misaligned_o
 );
 
     // PC寄存器和下一个PC值
     reg  [`INST_ADDR_WIDTH-1:0] pc_r;
+    reg                         normal_recovery_valid_r;
     wire [`INST_ADDR_WIDTH-1:0] pc_nxt;
 
     // 计算实际的PC暂停信号：原有暂停信号或AXI未就绪
@@ -73,10 +81,21 @@ module ifu_ifetch #(
         pc_next_seq;  // 下一取指地址
 
     always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) pc_r <= `PC_RESET_ADDR;
-        else pc_r <= pc_nxt;
+        if (!rst_n) begin
+            pc_r <= `PC_RESET_ADDR;
+            normal_recovery_valid_r <= 1'b0;
+        end else begin
+            pc_r <= pc_nxt;
+            normal_recovery_valid_r <= normal_recovery_fire_i;
+        end
     end
 
     assign pc_o = pc_r;
+    assign pc_next_o = pc_nxt;
+    // pc_r is the only wide predictor-recovery state written by the raw
+    // redirect.  Its shallow sequential successor is therefore sourced
+    // entirely by the registered IFU PC boundary in the following cycle.
+    assign pc_sequential_o = pc_next_seq;
+    assign normal_recovery_valid_o = normal_recovery_valid_r;
 
 endmodule

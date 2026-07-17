@@ -194,7 +194,13 @@ module inst_reserve_stack #(
             (* extract_enable = "no" *) reg [1:0] fifo_count;
             (* extract_enable = "no" *) reg [1:0] wr_ptr;
             (* extract_enable = "no" *) reg [1:0] rd_ptr;
-            (* extract_enable = "no" *) reg       fifo_full_r;
+            // The instruction read fans out through a full decoder, while the
+            // remaining prediction/address payload feeds independent ID-pipe
+            // lanes.  Give the instruction LUTRAM bits their own local read
+            // pointer copy so one two-bit address does not drive every bit of
+            // the wide FIFO.  This copy needs no reset: an empty ring ignores
+            // its RAM output and the first retained push re-bases it to wr_ptr.
+            reg [1:0] inst_rd_ptr;
             (* ram_style = "distributed" *)
             reg [FIFO_DATA_WIDTH-1:0] fifo_mem [0:2];
 
@@ -210,6 +216,12 @@ module inst_reserve_stack #(
             wire push_en = inst_valid_i && (push_req_i || !fifo_empty);
             wire pop_en = !fifo_empty && !fifo_stall_i;
             wire push_do = push_en && !fifo_full;
+            // While the ring is empty, the input is already available through
+            // the pass-through mux.  Writing that same input speculatively is
+            // harmless: occupancy and pointers remain unchanged, and the first
+            // retained push overwrites this slot before it can be read.  This
+            // keeps the physical RAM WE off the late push_req_i/fifo_empty cone.
+            wire fifo_mem_wr_en = inst_valid_i && !fifo_full;
             wire [1:0] fifo_op = {push_do, pop_en};
 
             fifo_data_t input_data;
@@ -225,8 +237,28 @@ module inst_reserve_stack #(
                 ENABLE_BPU_ENHANCED ? pred_ghr_i : {BPU_GHR_BITS{1'b0}};
 
             fifo_data_t output_data;
-            assign output_data = fifo_empty ? input_data :
-                                 fifo_data_t'(fifo_mem[rd_ptr]);
+            fifo_data_t fifo_sideband_data;
+            fifo_data_t fifo_inst_data;
+            assign fifo_sideband_data = fifo_data_t'(fifo_mem[rd_ptr]);
+            assign fifo_inst_data = fifo_data_t'(fifo_mem[inst_rd_ptr]);
+            assign output_data.inst =
+                fifo_empty ? input_data.inst : fifo_inst_data.inst;
+            assign output_data.inst_addr =
+                fifo_empty ? input_data.inst_addr : fifo_sideband_data.inst_addr;
+            assign output_data.inst_len_2 =
+                fifo_empty ? input_data.inst_len_2 : fifo_sideband_data.inst_len_2;
+            assign output_data.pred_taken =
+                fifo_empty ? input_data.pred_taken : fifo_sideband_data.pred_taken;
+            assign output_data.is_pred_branch =
+                fifo_empty ? input_data.is_pred_branch :
+                             fifo_sideband_data.is_pred_branch;
+            assign output_data.is_pred_jalr =
+                fifo_empty ? input_data.is_pred_jalr :
+                             fifo_sideband_data.is_pred_jalr;
+            assign output_data.pred_target =
+                fifo_empty ? input_data.pred_target : fifo_sideband_data.pred_target;
+            assign output_data.pred_ghr =
+                fifo_empty ? input_data.pred_ghr : fifo_sideband_data.pred_ghr;
 
             assign inst_o           = output_data.inst;
             assign inst_addr_o      = output_data.inst_addr;
@@ -240,45 +272,68 @@ module inst_reserve_stack #(
                 ENABLE_BPU_ENHANCED ? output_data.pred_ghr :
                                       {BPU_GHR_BITS{1'b0}};
             assign inst_valid_o     = fifo_empty ? inst_valid_i : 1'b1;
-            assign fifo_full_o      = fifo_full_r;
+            assign fifo_full_o      = fifo_full;
 
             always_ff @(posedge clk) begin
-                if (push_do) begin
+                if (fifo_mem_wr_en) begin
                     fifo_mem[wr_ptr] <= input_data;
                 end
             end
 
+
+            // Flush only invalidates the logical occupancy.  Ring pointers are
+            // don't-care while empty, so keeping them out of the late redirect
+            // cone avoids broadcasting flush to their D/hold muxes.  The first
+            // push into an empty ring re-bases rd_ptr onto the write slot.
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    fifo_count <= 2'd0;
                     wr_ptr <= 2'd0;
                     rd_ptr <= 2'd0;
-                    fifo_full_r <= 1'b0;
-                end else if (fifo_flush_i) begin
-                    fifo_count <= 2'd0;
-                    wr_ptr <= 2'd0;
-                    rd_ptr <= 2'd0;
-                    fifo_full_r <= 1'b0;
                 end else begin
                     unique case (fifo_op)
                         2'b10: begin
+                            if (fifo_empty) begin
+                                rd_ptr <= wr_ptr;
+                            end
                             wr_ptr <= ptr_inc3(wr_ptr);
-                            fifo_count <= fifo_count + 2'd1;
-                            fifo_full_r <= ((fifo_count + 2'd1) == 2'd3);
                         end
                         2'b01: begin
                             rd_ptr <= ptr_inc3(rd_ptr);
-                            fifo_count <= fifo_count - 2'd1;
-                            fifo_full_r <= 1'b0;
                         end
                         2'b11: begin
                             wr_ptr <= ptr_inc3(wr_ptr);
                             rd_ptr <= ptr_inc3(rd_ptr);
-                            fifo_full_r <= fifo_full;
                         end
-                        default: begin
-                            fifo_full_r <= fifo_full;
+                        default: begin end
+                    endcase
+                end
+            end
+
+            always_ff @(posedge clk) begin
+                unique case (fifo_op)
+                    2'b10: begin
+                        if (fifo_empty) begin
+                            inst_rd_ptr <= wr_ptr;
                         end
+                    end
+                    2'b01, 2'b11: begin
+                        inst_rd_ptr <= ptr_inc3(inst_rd_ptr);
+                    end
+                    default: begin end
+                endcase
+            end
+
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    fifo_count <= 2'd0;
+                end else if (fifo_flush_i) begin
+                    fifo_count <= 2'd0;
+                end else begin
+                    unique case (fifo_op)
+                        2'b10: fifo_count <= fifo_count + 2'd1;
+                        2'b01: fifo_count <= fifo_count - 2'd1;
+                        default: fifo_count <= fifo_count;
                     endcase
                 end
             end

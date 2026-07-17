@@ -2827,6 +2827,8 @@ ensure_component_source_file $ip_component_xml \
     "src/ifu_c_stream.sv" "src/rvc_decompressor.sv"
 ensure_component_source_file $ip_component_xml \
     "src/enhanced_bpu.sv" "src/sbpu.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/hot_cache_pending_match.sv" "src/dispatch.sv"
 remove_stale_alkaid_soc_ip_cache_dirs $project_path
 
 open_project $project_path

@@ -43,8 +43,14 @@ module exu_bypass_bank #(
     input wire                         bypass_bank_op1_i,
     input wire                         bypass_bank_op2_i,
 
+    input wire [ `REG_DATA_WIDTH-1:0] branch_raw_op1_i,
+    input wire [ `REG_DATA_WIDTH-1:0] branch_raw_op2_i,
+
     output wire [ `REG_DATA_WIDTH-1:0] bypass_data_op1_o,
     output wire [ `REG_DATA_WIDTH-1:0] bypass_data_op2_o,
+    output wire                        branch_compare_eq_o,
+    output wire                        branch_compare_lt_signed_o,
+    output wire                        branch_compare_lt_unsigned_o,
     output wire                        alu_bypass_bank_o
 );
 
@@ -81,6 +87,46 @@ module exu_bypass_bank #(
     wire [`REG_DATA_WIDTH-1:0] lsu_data_op2 = lsu_bank0;
     wire [`REG_DATA_WIDTH-1:0] mul_data_op1 = mul_bank0;
     wire [`REG_DATA_WIDTH-1:0] mul_data_op2 = mul_bank0;
+
+    // Keep the conditional-branch compare cone at the bank boundary.  The
+    // shared bypass outputs below also feed ALU, MUL and store data paths; using
+    // those buses for branch resolution makes their mux nodes both physically
+    // remote and high fanout.  These branch-only selects read the same bank Qs
+    // and fall back to the dispatch payload whenever no bypass source is
+    // selected.  No state or extra branch latency is introduced.
+    wire [`REG_DATA_WIDTH-1:0] branch_alu_data_op1 =
+        bypass_bank_op1_i ? alu_bank1 : alu_bank0;
+    wire [`REG_DATA_WIDTH-1:0] branch_alu_data_op2 =
+        bypass_bank_op2_i ? alu_bank1 : alu_bank0;
+    // HDU deliberately stalls MUL-to-branch dependencies until writeback, so
+    // valid branch sources are NONE, ALU or LSU.  Keep mul_bank0 off this
+    // redirect cone while leaving the shared ALU/MUL/store bypass protocol
+    // below unchanged.
+    wire [`REG_DATA_WIDTH-1:0] branch_bypass_data_op1 =
+        bypass_src_op1_i[1] ? lsu_bank0 : branch_alu_data_op1;
+    wire [`REG_DATA_WIDTH-1:0] branch_bypass_data_op2 =
+        bypass_src_op2_i[1] ? lsu_bank0 : branch_alu_data_op2;
+    wire [`REG_DATA_WIDTH-1:0] branch_compare_op1 =
+        (|bypass_src_op1_i) ? branch_bypass_data_op1 : branch_raw_op1_i;
+    wire [`REG_DATA_WIDTH-1:0] branch_compare_op2 =
+        (|bypass_src_op2_i) ? branch_bypass_data_op2 : branch_raw_op2_i;
+
+    // Keep equality independent of the ordered-compare subtract carry chain.
+    // Direct XOR reduction avoids making BEQ/BNE wait for carry propagation
+    // before the zero detect, while the subtract still supplies both LT forms.
+    wire [`REG_DATA_WIDTH:0] branch_compare_sub =
+        {1'b0, branch_compare_op1} - {1'b0, branch_compare_op2};
+    wire branch_compare_signs_differ =
+        branch_compare_op1[`REG_DATA_WIDTH-1] ^
+        branch_compare_op2[`REG_DATA_WIDTH-1];
+    assign branch_compare_eq_o =
+        ~|(branch_compare_op1 ^ branch_compare_op2);
+    assign branch_compare_lt_signed_o =
+        branch_compare_signs_differ ?
+            branch_compare_op1[`REG_DATA_WIDTH-1] :
+            branch_compare_sub[`REG_DATA_WIDTH-1];
+    assign branch_compare_lt_unsigned_o =
+        branch_compare_sub[`REG_DATA_WIDTH];
 
     generate
         if (USE_ASSOC_BYPASS_SELECT) begin : gen_assoc_bypass_select

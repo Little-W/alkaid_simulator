@@ -61,6 +61,12 @@ module ifu_pipe #(
 
     // 直接使用flush_flag_i，不再寄存
     wire                        flush_en = flush_flag_i;
+    wire                        payload_update_en = !stall_i;
+    // A flush must invalidate a held IF/ID entry even when the downstream
+    // stage is stalled.  Keep this late control on the single validity flop;
+    // prediction metadata is don't-care whenever the entry is invalid.
+    wire                        valid_update_en = payload_update_en | flush_en;
+    wire                        inst_valid_r;
 
     // 储存指令内容
     wire [`INST_DATA_WIDTH-1:0] inst_r;
@@ -106,24 +112,22 @@ module ifu_pipe #(
     endgenerate
 
     wire is_pred_branch_r;
-    gnrl_dfflr #(1) is_pred_branch_ff (
+    gnrl_dffl #(1) is_pred_branch_ff (
         .clk  (clk),
-        .rst_n(rst_n),
-        .lden (!stall_i),       // 当stall_i为1时不更新
-        .dnxt (flush_en ? 1'b0 : is_pred_branch_i),
+        .lden (payload_update_en),
+        .dnxt (is_pred_branch_i),
         .qout (is_pred_branch_r)
     );
-    assign is_pred_branch_o = is_pred_branch_r;
+    assign is_pred_branch_o = inst_valid_r && is_pred_branch_r;
 
     wire is_pred_jalr_r;
-    gnrl_dfflr #(1) is_pred_jalr_ff (
+    gnrl_dffl #(1) is_pred_jalr_ff (
         .clk  (clk),
-        .rst_n(rst_n),
-        .lden (!stall_i),
-        .dnxt (flush_en ? 1'b0 : is_pred_jalr_i),
+        .lden (payload_update_en),
+        .dnxt (is_pred_jalr_i),
         .qout (is_pred_jalr_r)
     );
-    assign is_pred_jalr_o = is_pred_jalr_r;
+    assign is_pred_jalr_o = inst_valid_r && is_pred_jalr_r;
 
     wire [`INST_ADDR_WIDTH-1:0] pred_target_r;
     gnrl_dffl #(`INST_ADDR_WIDTH) pred_target_ff (
@@ -137,14 +141,13 @@ module ifu_pipe #(
     generate
         if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta
             wire pred_taken_r;
-            gnrl_dfflr #(1) pred_taken_ff (
+            gnrl_dffl #(1) pred_taken_ff (
                 .clk  (clk),
-                .rst_n(rst_n),
-                .lden (!stall_i),
-                .dnxt (flush_en ? 1'b0 : pred_taken_i),
+                .lden (payload_update_en),
+                .dnxt (pred_taken_i),
                 .qout (pred_taken_r)
             );
-            assign pred_taken_o = pred_taken_r;
+            assign pred_taken_o = inst_valid_r && pred_taken_r;
 
             wire [BPU_GHR_BITS-1:0] pred_ghr_r;
             gnrl_dffl #(BPU_GHR_BITS) pred_ghr_ff (
@@ -161,11 +164,10 @@ module ifu_pipe #(
     endgenerate
 
     // 寄存指令有效信号
-    wire inst_valid_r;
     gnrl_dfflr #(1) inst_valid_ff (
         .clk  (clk),
         .rst_n(rst_n),
-        .lden (!stall_i),       // 当stall_i为1时不更新
+        .lden (valid_update_en),
         .dnxt (flush_en ? 1'b0 : inst_valid_i),
         .qout (inst_valid_r)
     );

@@ -78,6 +78,7 @@ module exu #(
     input wire [`REG_DATA_WIDTH-1:0] alu_op1_i,
     input wire [`REG_DATA_WIDTH-1:0] alu_op2_i,
     input wire [  `ALU_OP_WIDTH-1:0] alu_op_info_i,
+    input wire [`ALU_RESULT_SEL_WIDTH-1:0] alu_result_sel_i,
     input wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op1_i,
     input wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op2_i,
     input wire                         bypass_bank_op1_i,
@@ -182,6 +183,10 @@ module exu #(
     output wire [ `REG_DATA_WIDTH-1:0] lsu_reg_wdata_o,
     output wire                        lsu_reg_we_o,
     output wire                        lsu_bypass_hot_valid_o,
+    output wire [ `REG_ADDR_WIDTH-1:0] lsu_pending_reg_waddr_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] lsu_pending_commit_id_o,
+    output wire [ `REG_ADDR_WIDTH-1:0] lsu_hot_reg_waddr_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] lsu_hot_commit_id_o,
     output wire                        lsu_dtcm_bypass_lookahead_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] lsu_dtcm_bypass_lookahead_commit_id_o,
     output wire [ `REG_ADDR_WIDTH-1:0] lsu_reg_waddr_o,
@@ -205,6 +210,7 @@ module exu #(
     output wire                        stall_flag_o,
     output wire                        jump_flag_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_addr_o,
+    output wire [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_o,
     output wire                        fast_rollback_valid_o,
     output wire [`INST_ADDR_WIDTH-1:0] fast_rollback_addr_o,
     output wire [`INST_ADDR_WIDTH-1:0] fast_rollback_next_addr_o,
@@ -231,6 +237,18 @@ module exu #(
     output wire [`BUS_ADDR_WIDTH-1:0] lsu_hot_cache_meta_addr_o,
     output wire lsu_hot_cache_meta_way_o,
     output wire lsu_hot_cache_meta_clear_o,
+    output wire lsu_hot_cache_meta_live_store_valid_o,
+    output wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+                lsu_hot_cache_meta_live_store_beat_o,
+    output wire lsu_hot_cache_meta_queued_store_valid_o,
+    output wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+                lsu_hot_cache_meta_queued_store_beat_o,
+    output wire lsu_hot_cache_meta_split_store_valid_o,
+    output wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+                lsu_hot_cache_meta_split_store_beat_o,
+    output wire lsu_hot_cache_meta_fill_valid_o,
+    output wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+                lsu_hot_cache_meta_fill_beat_o,
 
     // 添加系统操作信号输出到顶层
     output wire exu_op_ecall_o,
@@ -290,6 +308,7 @@ module exu #(
 
     wire                        bru_jump_flag;
     wire [`INST_ADDR_WIDTH-1:0] bru_jump_addr;
+    wire [`INST_ADDR_WIDTH-1:0] bru_jump_sequential_addr;
     wire                        bru_fast_rollback_valid;
     wire [`INST_ADDR_WIDTH-1:0] bru_fast_rollback_addr;
     wire [`INST_ADDR_WIDTH-1:0] bru_fast_rollback_next_addr;
@@ -342,9 +361,16 @@ module exu #(
     wire bypass_op1_used = |bypass_src_op1_i;
     wire bypass_op2_used = |bypass_src_op2_i;
     wire req_alu_exec = req_alu_i;
-    wire alu_pass_allowed = req_alu_exec && !(bjp_op_jal_i || bjp_op_jalr_i);
-    wire alu_pass_op1 = alu_pass_allowed && bypass_op1_used;
-    wire alu_pass_op2 = alu_pass_allowed && bypass_op2_used;
+    // Dispatch already removes both bypass tokens for JAL/JALR link writes.
+    // Do not re-qualify them here with the branch opcode: that late control
+    // otherwise sits ahead of the operand mux, adder and result selector.
+    // The bypass tokens are payload, while req_alu_exec is the action-valid
+    // qualifier.  Consumers already use alu_reg_we_o/agu_forward_valid_o to
+    // qualify the result, so an invalid or non-ALU payload may produce a
+    // don't-care ALU value without making it architecturally visible.  Keep
+    // the late dispatch-valid bit off the two wide operand/result cones.
+    wire alu_pass_op1 = bypass_op1_used;
+    wire alu_pass_op2 = bypass_op2_used;
     wire bjp_pass_op1 = 1'b0;
     wire mul_pass_op1 = req_mul_i && bypass_op1_used;
     wire mul_pass_op2 = req_mul_i && bypass_op2_used;
@@ -352,6 +378,10 @@ module exu #(
         req_mem_i && mem_op_store_i && bypass_op2_used;
     wire [`REG_DATA_WIDTH-1:0] bypass_data_op1;
     wire [`REG_DATA_WIDTH-1:0] bypass_data_op2;
+    wire branch_compare_eq;
+    wire branch_compare_lt_signed;
+    wire branch_compare_lt_unsigned;
+
 
     exu_bypass_bank #(
         .ENABLE_MISALIGNED_DATA (ENABLE_MISALIGNED_DATA),
@@ -369,38 +399,44 @@ module exu #(
         .bypass_src_op2_i   (bypass_src_op2_i),
         .bypass_bank_op1_i  (bypass_bank_op1_i),
         .bypass_bank_op2_i  (bypass_bank_op2_i),
+        .branch_raw_op1_i   (alu_op1_i),
+        .branch_raw_op2_i   (alu_op2_i),
         .bypass_data_op1_o  (bypass_data_op1),
         .bypass_data_op2_o  (bypass_data_op2),
+        .branch_compare_eq_o(branch_compare_eq),
+        .branch_compare_lt_signed_o(branch_compare_lt_signed),
+        .branch_compare_lt_unsigned_o(branch_compare_lt_unsigned),
         .alu_bypass_bank_o  (alu_bypass_bank_o)
     );
 
-    // Conditional branches use the same forwarded operands as the ALU, but
-    // resolve them in the BRU instead of traversing the shared ALU datapath.
-    wire [`REG_DATA_WIDTH-1:0] branch_compare_op1 =
-        alu_pass_op1 ? bypass_data_op1 : alu_op1_i;
-    wire [`REG_DATA_WIDTH-1:0] branch_compare_op2 =
-        alu_pass_op2 ? bypass_data_op2 : alu_op2_i;
-
     // misaligned_fetch信号连线
     wire misaligned_fetch_bru;
+    wire link_misaligned_bru;
     // wire misaligned_fetch_alu; // 目前ALU不产生该信号，仅作为输入
 
     wire lsu_req_mem = req_mem_i;
     wire [`BUS_ADDR_WIDTH-1:0] lsu_mem_addr = mem_addr_i;
     wire [`REG_DATA_WIDTH-1:0] lsu_store_rs2_raw =
         mem_pass_op2 ? bypass_data_op2 : mem_wdata_i;
-    wire agu_mem_op_lb = req_mem_i && mem_op_lb_i;
-    wire agu_mem_op_lh = req_mem_i && mem_op_lh_i;
-    wire agu_mem_op_lw = req_mem_i && mem_op_lw_i;
-    wire agu_mem_op_lbu = req_mem_i && mem_op_lbu_i;
-    wire agu_mem_op_lhu = req_mem_i && mem_op_lhu_i;
+    // The operation bits and req_mem_i are fields of the same registered
+    // dispatch payload.  Pass the type fields to LSU unchanged and keep the
+    // request as the sole action qualifier there.  Re-gating every type bit
+    // with req_mem_i made the request token feed store-size/split-mask decode,
+    // then return through hot-cache metadata conflict control.  LSU already
+    // gates all FIFO, split and AXI state with req_mem_i/valid_op, so this does
+    // not expose an operation when the payload is invalid.
+    wire agu_mem_op_lb = mem_op_lb_i;
+    wire agu_mem_op_lh = mem_op_lh_i;
+    wire agu_mem_op_lw = mem_op_lw_i;
+    wire agu_mem_op_lbu = mem_op_lbu_i;
+    wire agu_mem_op_lhu = mem_op_lhu_i;
     wire agu_mem_op_lwu;
     wire agu_mem_op_ld;
-    wire agu_mem_op_load = req_mem_i && mem_op_load_i;
-    wire agu_mem_op_store = req_mem_i && mem_op_store_i;
-    wire agu_mem_op_sb = req_mem_i && mem_op_sb_i;
-    wire agu_mem_op_sh = req_mem_i && mem_op_sh_i;
-    wire agu_mem_op_sw = req_mem_i && mem_op_sw_i;
+    wire agu_mem_op_load = mem_op_load_i;
+    wire agu_mem_op_store = mem_op_store_i;
+    wire agu_mem_op_sb = mem_op_sb_i;
+    wire agu_mem_op_sh = mem_op_sh_i;
+    wire agu_mem_op_sw = mem_op_sw_i;
     wire agu_mem_op_sd;
     wire [`REG_DATA_WIDTH-1:0] lsu_store_rs2_data =
         lsu_store_rs2_raw;
@@ -414,9 +450,9 @@ module exu #(
 
     generate
         if (ENABLE_RV64) begin : gen_rv64_mem_ops
-            assign agu_mem_op_lwu = req_mem_i && mem_op_lwu_i;
-            assign agu_mem_op_ld  = req_mem_i && mem_op_ld_i;
-            assign agu_mem_op_sd  = req_mem_i && mem_op_sd_i;
+            assign agu_mem_op_lwu = mem_op_lwu_i;
+            assign agu_mem_op_ld  = mem_op_ld_i;
+            assign agu_mem_op_sd  = mem_op_sd_i;
             assign lsu_store_sd_data = lsu_store_rs2_data;
         end else begin : gen_rv32_mem_ops
             assign agu_mem_op_lwu = 1'b0;
@@ -494,9 +530,29 @@ module exu #(
         .lsu_hot_cache_meta_addr_o   (lsu_hot_cache_meta_addr_o),
         .lsu_hot_cache_meta_way_o    (lsu_hot_cache_meta_way_o),
         .lsu_hot_cache_meta_clear_o  (lsu_hot_cache_meta_clear_o),
+        .lsu_hot_cache_meta_live_store_valid_o
+                                      (lsu_hot_cache_meta_live_store_valid_o),
+        .lsu_hot_cache_meta_live_store_beat_o
+                                      (lsu_hot_cache_meta_live_store_beat_o),
+        .lsu_hot_cache_meta_queued_store_valid_o
+                                      (lsu_hot_cache_meta_queued_store_valid_o),
+        .lsu_hot_cache_meta_queued_store_beat_o
+                                      (lsu_hot_cache_meta_queued_store_beat_o),
+        .lsu_hot_cache_meta_split_store_valid_o
+                                      (lsu_hot_cache_meta_split_store_valid_o),
+        .lsu_hot_cache_meta_split_store_beat_o
+                                      (lsu_hot_cache_meta_split_store_beat_o),
+        .lsu_hot_cache_meta_fill_valid_o
+                                      (lsu_hot_cache_meta_fill_valid_o),
+        .lsu_hot_cache_meta_fill_beat_o
+                                      (lsu_hot_cache_meta_fill_beat_o),
         .reg_wdata_o                 (lsu_reg_wdata),
         .reg_we_o                    (lsu_reg_we),
         .reg_hot_we_o                (lsu_bypass_hot_valid_o),
+        .reg_pending_waddr_o         (lsu_pending_reg_waddr_o),
+        .pending_commit_id_o         (lsu_pending_commit_id_o),
+        .reg_hot_waddr_o             (lsu_hot_reg_waddr_o),
+        .hot_commit_id_o             (lsu_hot_commit_id_o),
         .reg_dtcm_bypass_lookahead_valid_o
                                       (lsu_dtcm_bypass_lookahead_valid_o),
         .reg_dtcm_bypass_lookahead_commit_id_o
@@ -539,6 +595,7 @@ module exu #(
         .alu_op1_i              (alu_op1_i),
         .alu_op2_i              (alu_op2_i),
         .alu_op_info_i          (alu_op_info_i),
+        .alu_result_sel_i       (alu_result_sel_i),
         .alu_rd_i               (reg_waddr_i),
         .commit_id_i            (commit_id_i),
         .alu_pass_op1_i         (alu_pass_op1),
@@ -550,7 +607,7 @@ module exu #(
         .alu_stall_o            (alu_stall),
         .int_assert_i           (int_assert_i),
         // 连接misaligned_fetch信号
-        .misaligned_fetch_i     (misaligned_fetch_bru),
+        .misaligned_fetch_i     (link_misaligned_bru),
         .result_o               (alu_reg_wdata_o),
         .agu_forward_result_o   (alu_agu_forward_data),
         .agu_forward_valid_o    (alu_agu_forward_valid_o),
@@ -592,13 +649,15 @@ module exu #(
         .reg1_rdata_i         (reg1_rdata_i),
         .bjp_pass_op1_i       (bjp_pass_op1),
         .bjp_bypass_data_op1_i(bypass_data_op1),
-        .branch_compare_op1_i (branch_compare_op1),
-        .branch_compare_op2_i (branch_compare_op2),
+        .branch_compare_eq_i  (branch_compare_eq),
+        .branch_compare_lt_signed_i(branch_compare_lt_signed),
+        .branch_compare_lt_unsigned_i(branch_compare_lt_unsigned),
         .sys_op_fence_i       (sys_op_fence_i),
         .int_assert_i         (int_assert_i),
         .int_addr_i           (int_addr_i),
         .jump_flag_o          (bru_jump_flag),
         .jump_addr_o          (bru_jump_addr),
+        .jump_sequential_addr_o(bru_jump_sequential_addr),
         .fast_rollback_valid_o(bru_fast_rollback_valid),
         .fast_rollback_addr_o (bru_fast_rollback_addr),
         .fast_rollback_next_addr_o(bru_fast_rollback_next_addr),
@@ -618,7 +677,8 @@ module exu #(
         .bp_enh_update_taken_o(bru_bp_enh_update_taken),
         .bp_enh_update_ghr_o  (bru_bp_enh_update_ghr),
         // 连接misaligned_fetch信号
-        .misaligned_fetch_o   (misaligned_fetch_bru)
+        .misaligned_fetch_o   (misaligned_fetch_bru),
+        .link_misaligned_o    (link_misaligned_bru)
     );
 
     // CSR处理单元模块例化
@@ -714,6 +774,8 @@ module exu #(
                              csr_stall | lsu_mem_stall;
     assign jump_flag_o     = bru_jump_flag || int_jump_i;
     assign jump_addr_o     = int_jump_i ? int_addr_i : bru_jump_addr;
+    assign jump_sequential_addr_o = int_jump_i ?
+        (int_addr_i + `INST_ADDR_WIDTH'd4) : bru_jump_sequential_addr;
     assign fast_rollback_valid_o = bru_fast_rollback_valid && !int_jump_i;
     assign fast_rollback_addr_o = bru_fast_rollback_addr;
     assign fast_rollback_next_addr_o = bru_fast_rollback_next_addr;

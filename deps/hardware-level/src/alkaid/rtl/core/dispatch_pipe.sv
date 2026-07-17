@@ -129,6 +129,8 @@ module dispatch_pipe #(
     input wire mem_misaligned_store_i,
     input wire lsu_hot_cache_hit_i,
     input wire lsu_hot_cache_way_i,
+    input wire lsu_hot_cache_raw_hit_i,
+    input wire lsu_hot_cache_raw_way_i,
     input wire [LSU_HOT_CACHE_EPOCH_WIDTH-1:0] lsu_hot_cache_epoch_i,
     input wire lsu_hot_cache_meta_update_i,
 
@@ -162,6 +164,7 @@ module dispatch_pipe #(
     output wire [ `REG_DATA_WIDTH-1:0] alu_op1_o,
     output wire [ `REG_DATA_WIDTH-1:0] alu_op2_o,
     output wire [`ALU_OP_WIDTH-1:0] alu_op_info_o,
+    output wire [`ALU_RESULT_SEL_WIDTH-1:0] alu_result_sel_o,
     output wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op1_o,
     output wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op2_o,
     output wire                         bypass_bank_op1_o,
@@ -180,6 +183,12 @@ module dispatch_pipe #(
     output wire        bjp_op_jalr_o,
     // 端口
     output wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_o,
+    // Opposite direct-branch successor, formed before this register boundary.
+    // This keeps the PC+4/target select out of the BPU RAM read cycle.
+    output wire [`INST_ADDR_WIDTH-1:0] bpu_lookahead_alt_pc_o,
+    // Post-branch history for the opposite prediction.  This is recovery
+    // metadata for the resolving branch, not the live global BPU history.
+    output wire [BPU_GHR_BITS-1:0]     bpu_lookahead_alt_ghr_o,
     // MUL输出端口
     output wire        req_mul_o,
     output wire [`REG_DATA_WIDTH-1:0] mul_op1_o,
@@ -263,12 +272,16 @@ module dispatch_pipe #(
         logic [`REG_DATA_WIDTH-1:0]  alu_op1;
         logic [`REG_DATA_WIDTH-1:0]  alu_op2;
         logic [`INST_ADDR_WIDTH-1:0] bjp_adder_result;
+        logic [`INST_ADDR_WIDTH-1:0] bpu_lookahead_alt_pc;
+        logic [BPU_GHR_BITS-1:0]     bpu_lookahead_alt_ghr;
         logic [`BUS_ADDR_WIDTH-1:0]  mem_addr;
         logic [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask;
         logic                        mem_misaligned_load;
         logic                        mem_misaligned_store;
         logic                        lsu_hot_cache_hit;
         logic                        lsu_hot_cache_way;
+        logic                        lsu_hot_cache_raw_hit;
+        logic                        lsu_hot_cache_raw_way;
         logic [LSU_HOT_CACHE_EPOCH_WIDTH-1:0] lsu_hot_cache_epoch;
         logic                        is_pred_branch;
         logic                        is_pred_jalr;
@@ -276,6 +289,7 @@ module dispatch_pipe #(
         logic [`INST_DATA_WIDTH-1:0] inst;
         logic [`BUS_ADDR_WIDTH-1:0]  csr_addr;
         logic [`ALU_OP_WIDTH-1:0]    alu_op_info;
+        logic [`ALU_RESULT_SEL_WIDTH-1:0] alu_result_sel;
         logic [7:0]                  bjp_ctrl;
         logic [3:0]                  mul_ctrl;
         logic [4:0]                  div_ctrl;
@@ -287,6 +301,19 @@ module dispatch_pipe #(
     pipe_payload_t payload_q;
     pipe_payload_t payload_d;
 
+    function automatic [BPU_GHR_BITS-1:0] advance_bpu_ghr;
+        input [BPU_GHR_BITS-1:0] hist;
+        input taken;
+        integer i;
+        begin
+            advance_bpu_ghr = {BPU_GHR_BITS{1'b0}};
+            advance_bpu_ghr[0] = taken;
+            for (i = 1; i < BPU_GHR_BITS; i = i + 1) begin
+                advance_bpu_ghr[i] = hist[i-1];
+            end
+        end
+    endfunction
+
     logic inst_valid_q;
     logic illegal_inst_q;
     logic req_alu_q;
@@ -296,9 +323,60 @@ module dispatch_pipe #(
     logic req_csr_q;
     logic req_mem_q;
     logic [5:0] sys_ctrl_q;
+    logic lsu_hot_cache_stale_q;
 
-    wire ctrl_clear = flush_en || !inst_valid_i;
+    wire pipe_action_valid = inst_valid_q;
     wire div_op_word_pipe_i;
+
+    function automatic [`ALU_RESULT_SEL_WIDTH-1:0]
+        encode_alu_result_sel(input [`ALU_OP_WIDTH-1:0] op_info);
+        begin
+            // Legal ALU instructions have one base operation plus optional
+            // WORD/ZEXT32 modifiers. ORing constant codes keeps this encoder
+            // parallel; its result is registered before the ALU result mux.
+            // No base operation maps to ZERO, matching the old unqualified
+            // payload value for an invalid dispatch entry.
+            encode_alu_result_sel =
+                ({`ALU_RESULT_SEL_WIDTH{
+                    op_info[`ALU_OP_ADD] |
+                    op_info[`ALU_OP_SUB] |
+                    op_info[`ALU_OP_AUIPC] |
+                    op_info[`ALU_OP_JUMP] |
+                    op_info[`ALU_OP_SH1ADD] |
+                    op_info[`ALU_OP_SH2ADD] |
+                    op_info[`ALU_OP_SH3ADD]}} & `ALU_RESULT_ADDER) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_SLL]}} & `ALU_RESULT_SLL) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_SLT]}} & `ALU_RESULT_SLT) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_SLTU]}} & `ALU_RESULT_SLTU) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_XOR]}} & `ALU_RESULT_XOR) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_SRL]}} & `ALU_RESULT_SRL) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_SRA]}} & `ALU_RESULT_SRA) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_OR]}} & `ALU_RESULT_OR) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_AND]}} & `ALU_RESULT_AND) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_LUI]}} & `ALU_RESULT_LUI) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_ANDN]}} & `ALU_RESULT_ANDN) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_MIN]}} & `ALU_RESULT_MIN) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_MAX]}} & `ALU_RESULT_MAX) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_MINU]}} & `ALU_RESULT_MINU) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_MAXU]}} & `ALU_RESULT_MAXU) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_SEXT_H]}} & `ALU_RESULT_SEXT_H) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_ZEXT_H]}} & `ALU_RESULT_ZEXT_H) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_BSET]}} & `ALU_RESULT_BSET) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_BEXT]}} & `ALU_RESULT_BEXT) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_BCLR]}} & `ALU_RESULT_BCLR) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_BINV]}} & `ALU_RESULT_BINV) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_ORN]}} & `ALU_RESULT_ORN) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_XNOR]}} & `ALU_RESULT_XNOR) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_CLZ]}} & `ALU_RESULT_CLZ) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_CTZ]}} & `ALU_RESULT_CTZ) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_CPOP]}} & `ALU_RESULT_CPOP) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_SEXT_B]}} & `ALU_RESULT_SEXT_B) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_ORC_B]}} & `ALU_RESULT_ORC_B) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_REV8]}} & `ALU_RESULT_REV8) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_ROL]}} & `ALU_RESULT_ROL) |
+                ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_ROR]}} & `ALU_RESULT_ROR);
+        end
+    endfunction
 
     generate
         if (ENABLE_RV64) begin : gen_rv64_div_ctrl
@@ -366,17 +444,36 @@ module dispatch_pipe #(
         payload_d.alu_op2 = alu_op2_i;
         payload_d.bjp_adder_result =
             req_bjp_i ? bjp_adder_result_i : {`INST_ADDR_WIDTH{1'b0}};
+        // bjp_adder_result_i is already the decoded PC-relative target.  Store
+        // the opposite successor beside the dispatch payload so the late
+        // dispatch cycle drives the predictor with a final registered PC,
+        // rather than PC -> adder/mux -> predictor RAM -> result register.
+        payload_d.bpu_lookahead_alt_pc = pred_taken_i ?
+            (inst_addr_i + (ENABLE_C && inst_len_2_i ?
+                `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4)) :
+            bjp_adder_result_i;
+        // A branch's alternate lane is consumed only when its prediction was
+        // wrong, so its history is the branch-carried snapshot advanced with
+        // the opposite outcome.  Form it before the dispatch register rather
+        // than from the live update/ghr cone in the BPU read cycle.
+        payload_d.bpu_lookahead_alt_ghr =
+            advance_bpu_ghr(pred_ghr_i, !pred_taken_i);
         payload_d.mem_addr = req_mem_i ? mem_addr_i : {`BUS_ADDR_WIDTH{1'b0}};
         payload_d.mem_wmask =
             req_mem_i ? mem_wmask_i : {(`BUS_DATA_WIDTH/8){1'b0}};
         payload_d.mem_misaligned_load = req_mem_i && mem_misaligned_load_i;
         payload_d.mem_misaligned_store = req_mem_i && mem_misaligned_store_i;
-        // Data token validity is carried by req_mem_q/inst_valid_q.  Keeping
-        // issue_accept and late LSU completion out of the token D cone avoids
-        // rebuilding the response -> issue -> AGU -> hot lookup feedback path.
+        // The lookup inputs are already self-qualified, issue-source-selected
+        // load-hit payload.  Capture that payload directly: issue acceptance,
+        // flush and the preceding MEM token otherwise form a late feedback
+        // cone into these D pins.  The local registered validity/MEM tokens
+        // qualify the outputs below, at the point where the payload becomes
+        // an action, so bubbles and redirects remain harmless without adding
+        // a visible pipeline stage.
         payload_d.lsu_hot_cache_hit = lsu_hot_cache_hit_i;
-        payload_d.lsu_hot_cache_way =
-            lsu_hot_cache_hit_i && lsu_hot_cache_way_i;
+        payload_d.lsu_hot_cache_way = lsu_hot_cache_way_i;
+        payload_d.lsu_hot_cache_raw_hit = lsu_hot_cache_raw_hit_i;
+        payload_d.lsu_hot_cache_raw_way = lsu_hot_cache_raw_way_i;
         payload_d.lsu_hot_cache_epoch = lsu_hot_cache_epoch_i;
         payload_d.is_pred_branch = is_pred_branch_i;
         payload_d.is_pred_jalr = is_pred_jalr_i;
@@ -385,6 +482,7 @@ module dispatch_pipe #(
         payload_d.csr_addr =
             {{(`BUS_ADDR_WIDTH-`CSR_ADDR_WIDTH){1'b0}}, inst_i[31:20]};
         payload_d.alu_op_info = alu_op_info_i;
+        payload_d.alu_result_sel = encode_alu_result_sel(alu_op_info_i);
         payload_d.bjp_ctrl = {bjp_op_jal_i, bjp_op_beq_i, bjp_op_bne_i,
                               bjp_op_blt_i, bjp_op_bltu_i, bjp_op_bge_i,
                               bjp_op_bgeu_i, bjp_op_jalr_i};
@@ -407,11 +505,21 @@ module dispatch_pipe #(
     always_ff @(posedge clk) begin
         if (reg_update_en) begin
             payload_q <= payload_d;
+        end
+    end
+
+    // lsu_hot_cache_meta_update_i is a conflict formed from locally
+    // registered metadata.  It masks the token in its first visible cycle;
+    // remember it only when the payload is held so the raw hit cannot revive
+    // after the one-cycle conflict indication drains.  A payload update owns
+    // a newly looked-up token and clears the stale state.
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            lsu_hot_cache_stale_q <= 1'b0;
+        end else if (reg_update_en) begin
+            lsu_hot_cache_stale_q <= 1'b0;
         end else if (lsu_hot_cache_meta_update_i) begin
-            // Directory/data may change while the pipe is held.  Kill the
-            // token in place so an epoch wrap can never revive a stale hit.
-            payload_q.lsu_hot_cache_hit <= 1'b0;
-            payload_q.lsu_hot_cache_way <= 1'b0;
+            lsu_hot_cache_stale_q <= 1'b1;
         end
     end
 
@@ -428,28 +536,36 @@ module dispatch_pipe #(
             sys_ctrl_q    <= 6'b0;
         end else if (reg_update_en) begin
             inst_valid_q  <= (flush_en ? 1'b0 : inst_valid_i);
-            illegal_inst_q <= (flush_en ? 1'b0 : illegal_inst_i);
-            req_alu_q     <= (ctrl_clear ? 1'b0 : req_alu_i);
-            req_bjp_q     <= (ctrl_clear ? 1'b0 : req_bjp_i);
-            req_mul_q     <= (ctrl_clear ? 1'b0 : req_mul_i);
-            req_div_q     <= (ctrl_clear ? 1'b0 : req_div_i);
-            req_csr_q     <= (ctrl_clear ? 1'b0 : req_csr_i);
-            req_mem_q     <= (ctrl_clear ? 1'b0 : req_mem_i);
-            sys_ctrl_q    <= (ctrl_clear ? 6'b0 :
-                                 {sys_op_nop_i, sys_op_mret_i, sys_op_ecall_i,
-                                  sys_op_ebreak_i, sys_op_fence_i, sys_op_dret_i});
+            // Illegal is payload too.  The registered validity below masks it
+            // at the CLINT boundary, so the late redirect need only clear the
+            // single inst_valid_q token rather than both D inputs.
+            illegal_inst_q <= illegal_inst_i;
+            // These are payload bits.  Only inst_valid_q is killed by a
+            // redirect; the local output masks below prevent a wrong-path
+            // payload from starting any execution or SYS action.  Sampling
+            // the inputs directly keeps the late flush cone off their D pins.
+            req_alu_q     <= req_alu_i;
+            req_bjp_q     <= req_bjp_i;
+            req_mul_q     <= req_mul_i;
+            req_div_q     <= req_div_i;
+            req_csr_q     <= req_csr_i;
+            req_mem_q     <= req_mem_i;
+            sys_ctrl_q    <= {sys_op_nop_i, sys_op_mret_i, sys_op_ecall_i,
+                              sys_op_ebreak_i, sys_op_fence_i, sys_op_dret_i};
         end
     end
 
     assign inst_addr_o = payload_q.inst_addr;
     assign commit_id_o = payload_q.commit_id;
-    assign reg_we_o = payload_q.reg_we;
+    assign reg_we_o = pipe_action_valid && payload_q.reg_we;
     assign reg_waddr_o = payload_q.reg_waddr;
-    assign csr_we_o = req_csr_q;
+    assign csr_we_o = pipe_action_valid && req_csr_q;
     assign rs1_rdata_o = payload_q.rs1_rdata;
     assign alu_op1_o = payload_q.alu_op1;
     assign alu_op2_o = payload_q.alu_op2;
     assign bjp_adder_result_o = payload_q.bjp_adder_result;
+    assign bpu_lookahead_alt_pc_o = payload_q.bpu_lookahead_alt_pc;
+    assign bpu_lookahead_alt_ghr_o = payload_q.bpu_lookahead_alt_ghr;
     assign mul_op1_o = payload_q.rs1_rdata;
     assign mul_op2_o = payload_q.rs2_rdata;
     assign div_op1_o = payload_q.rs1_rdata;
@@ -463,8 +579,27 @@ module dispatch_pipe #(
     assign mem_wmask_o = payload_q.mem_wmask;
     assign mem_misaligned_load_o = payload_q.mem_misaligned_load;
     assign mem_misaligned_store_o = payload_q.mem_misaligned_store;
-    assign lsu_hot_cache_hit_o = payload_q.lsu_hot_cache_hit;
-    assign lsu_hot_cache_way_o = payload_q.lsu_hot_cache_way;
+    // Hot hit/way are action tokens, unlike the raw registered lookup
+    // payload.  Qualify them only with state captured at this same boundary.
+    // Keeping this mask after the flops removes issue/flush feedback from the
+    // lookup payload D pins while preserving the original cycle of service.
+    wire lsu_hot_cache_payload_hit =
+        payload_q.lsu_hot_cache_hit ||
+        payload_q.lsu_hot_cache_raw_hit;
+    wire lsu_hot_cache_payload_way =
+        payload_q.lsu_hot_cache_way ||
+        payload_q.lsu_hot_cache_raw_way;
+    // Both way lanes are self-qualified by their corresponding hit before
+    // this boundary.  Mask hit and way in parallel instead of feeding way
+    // through the recombined hit, keeping each output a six-input function.
+    assign lsu_hot_cache_hit_o =
+        pipe_action_valid && req_mem_q &&
+        !lsu_hot_cache_meta_update_i && !lsu_hot_cache_stale_q &&
+        lsu_hot_cache_payload_hit;
+    assign lsu_hot_cache_way_o =
+        pipe_action_valid && req_mem_q &&
+        !lsu_hot_cache_meta_update_i && !lsu_hot_cache_stale_q &&
+        lsu_hot_cache_payload_way;
     assign lsu_hot_cache_epoch_o = payload_q.lsu_hot_cache_epoch;
     assign is_pred_branch_o = payload_q.is_pred_branch;
     assign is_pred_jalr_o = payload_q.is_pred_jalr;
@@ -476,13 +611,21 @@ module dispatch_pipe #(
 
             always_ff @(posedge clk) begin
                 if (reg_update_en) begin
-                    pred_taken_q <= ctrl_clear ? 1'b0 : pred_taken_i;
-                    pred_ghr_q <= ctrl_clear ? {BPU_GHR_BITS{1'b0}} : pred_ghr_i;
+                    // Prediction metadata is payload, not a validity token.
+                    // On a flush inst_valid_q/req_bjp_q are cleared, so forcing
+                    // these payload flops to zero only broadcasts the late
+                    // redirect cone onto their synchronous reset inputs.
+                    pred_taken_q <= pred_taken_i;
+                    pred_ghr_q <= pred_ghr_i;
                 end
             end
 
-            assign pred_taken_o = pred_taken_q;
+            // exu_bru treats pred_taken_i as an update request even when
+            // req_bjp_i is low.  Mask it with the local registered validity so
+            // stale payload can never be observed after a flush.
+            assign pred_taken_o = inst_valid_q && pred_taken_q;
             assign pred_ghr_o = pred_ghr_q;
+
         end else begin : gen_no_enhanced_meta_out
             assign pred_taken_o = 1'b0;
             assign pred_ghr_o = {BPU_GHR_BITS{1'b0}};
@@ -490,15 +633,18 @@ module dispatch_pipe #(
     endgenerate
     assign inst_o = payload_q.inst;
     assign alu_op_info_o = payload_q.alu_op_info;
+    assign alu_result_sel_o = payload_q.alu_result_sel;
 
     assign inst_valid_o = inst_valid_q;
-    assign illegal_inst_o = illegal_inst_q;
-    assign req_alu_o = req_alu_q;
-    assign req_bjp_o = req_bjp_q;
-    assign req_mul_o = req_mul_q;
-    assign req_div_o = req_div_q;
-    assign req_csr_o = req_csr_q;
-    assign req_mem_o = req_mem_q;
+    assign illegal_inst_o = pipe_action_valid && illegal_inst_q;
+    // Every FU request is an action token.  The register payload may be stale
+    // after a flush, but a single local validity flop dominates all requests.
+    assign req_alu_o = pipe_action_valid && req_alu_q;
+    assign req_bjp_o = pipe_action_valid && req_bjp_q;
+    assign req_mul_o = pipe_action_valid && req_mul_q;
+    assign req_div_o = pipe_action_valid && req_div_q;
+    assign req_csr_o = pipe_action_valid && req_csr_q;
+    assign req_mem_o = pipe_action_valid && req_mem_q;
 
     assign {bjp_op_jal_o, bjp_op_beq_o, bjp_op_bne_o,
             bjp_op_blt_o, bjp_op_bltu_o, bjp_op_bge_o, bjp_op_bgeu_o,
@@ -512,8 +658,13 @@ module dispatch_pipe #(
             mem_op_lhu_o, mem_op_lwu_o, mem_op_ld_o, mem_op_load_o,
             mem_op_store_o, mem_op_sb_o, mem_op_sh_o, mem_op_sw_o,
             mem_op_sd_o} = payload_q.mem_ctrl;
+    // SYS controls have consumers that are not protected by a FU request:
+    // FENCE drives BRU redirect directly, and ECALL/EBREAK/MRET feed CLINT.
+    // Therefore they need the same explicit local validity mask.
     assign {sys_op_nop_o, sys_op_mret_o, sys_op_ecall_o, sys_op_ebreak_o,
-            sys_op_fence_o, sys_op_dret_o} = sys_ctrl_q;
+            sys_op_fence_o, sys_op_dret_o} =
+        sys_ctrl_q & {6{pipe_action_valid}};
+
 
     assign bypass_src_op1_o = payload_q.bypass_ctrl[`BYPASS_SRC_WIDTH-1:0];
     assign bypass_src_op2_o = payload_q.bypass_ctrl[(`BYPASS_SRC_WIDTH*2)-1:`BYPASS_SRC_WIDTH];

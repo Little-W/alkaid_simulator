@@ -40,6 +40,7 @@ module dispatch_logic #(
     input wire [`INST_ADDR_WIDTH-1:0] dec_pc_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs1_rdata_i,
     input wire [ `BUS_ADDR_WIDTH-1:0] mem_rs1_rdata_i,
+    input wire [ `BUS_ADDR_WIDTH-1:0] mem_addr_precomputed_i,
     // dispatch to ALU
     output wire                     req_alu_o,
     output wire [`ALU_OP_WIDTH-1:0] alu_op_info_o,
@@ -123,8 +124,7 @@ module dispatch_logic #(
 
     generate
         if (ENABLE_BPU_ENHANCED) begin : gen_split_addr_adders
-            assign mem_addr_sum =
-                mem_rs1_rdata_i + dec_imm_i[`BUS_ADDR_WIDTH-1:0];
+            assign mem_addr_sum = mem_addr_precomputed_i;
             assign bjp_addr_sum =
                 dec_pc_i + dec_imm_i[`INST_ADDR_WIDTH-1:0];
         end else begin : gen_shared_addr_adder

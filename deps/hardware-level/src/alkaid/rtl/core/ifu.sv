@@ -60,6 +60,14 @@ module ifu #(
     // 来自控制模块
     input wire                        jump_flag_i,  // 跳转标志
     input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,  // 跳转地址
+    // Kept for interface compatibility only.  Enhanced recovery is derived
+    // from the repaired, registered IFU PC and this late EXU bus has no BPU
+    // state or RAM-address fanout.
+    input wire [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_i,
+    // Enhanced-BPU alternate address sourced only from dispatch payload flops.
+    input wire                        lookahead_alt_valid_i,
+    input wire [`INST_ADDR_WIDTH-1:0] lookahead_alt_pc_i,
+    input wire [BPU_GHR_BITS-1:0]     lookahead_alt_ghr_i,
     input wire                        fast_redirect_valid_i,
     input wire [`INST_ADDR_WIDTH-1:0] fast_redirect_addr_i,
     input wire [`INST_ADDR_WIDTH-1:0] fast_redirect_next_addr_i,
@@ -106,6 +114,7 @@ module ifu #(
 );
     // 内部信号定义
     wire [`INST_ADDR_WIDTH-1:0] pc;  // 内部PC信号
+    wire [`INST_ADDR_WIDTH-1:0] pc_next;
     wire [`INST_DATA_WIDTH-1:0] inst_data;  // 从AXI读取的指令数据
     wire [`INST_ADDR_WIDTH-1:0] inst_addr;  // 从AXI读取的指令地址
     wire inst_valid;  // 指令有效信号
@@ -162,12 +171,40 @@ module ifu #(
     wire stall_predict = stall_if | pc_misaligned;
     wire stall_pc = stall_fetch || axi_pc_stall;  // PC暂停信号
     wire fast_redirect_fire;
+    wire [`INST_ADDR_WIDTH-1:0] normal_predict_pc;
+    wire normal_lookup_advance;
+    wire normal_recovery_fire;
+    wire normal_recovery_valid;
+    wire lookahead_alt_select;
+    wire lookahead_branch_taken;
+    wire [`INST_ADDR_WIDTH-1:0] lookahead_branch_target;
+    wire [`INST_ADDR_WIDTH-1:0] lookahead_branch_sequential;
+    wire [`INST_ADDR_WIDTH-1:0] registered_pc_sequential;
     // C 扩展下指令起点需要经过 c_stream 确认；增强 BPU 在该模式下使用
     // 拆分后的指令 PC，避免对 32 位指令的后半字发起目标预测。
     assign enhanced_predict_pc = ENABLE_C ? pred_inst_addr : pc;
     assign enhanced_pc_valid = ENABLE_C ?
-        (pred_inst_valid && !jump_flag_i && !flush_flag) :
-        (!stall_pc && !jump_flag_i);
+        (pred_inst_valid && !jump_flag_i && !fast_redirect_fire &&
+         !flush_flag) :
+        (!stall_pc && !jump_flag_i && !fast_redirect_fire);
+    // This is the next PC implied by registered predictor state alone.
+    // Architectural redirects and backpressure still drive ifu_ifetch, but
+    // neither selects an enhanced-BPU RAM address.
+    // Always read the speculative successor.  Backpressure is applied only
+    // as a shallow enable on the already-registered prediction payload below;
+    // it must never select a predictor RAM address and then traverse the BTB,
+    // BHT or TAGE network into that payload's D input.
+    assign normal_predict_pc = lookahead_branch_taken ?
+        lookahead_branch_target : lookahead_branch_sequential;
+    assign normal_lookup_advance = !stall_pc && M_AXI_ARREADY;
+    // A resolving direct conditional owns the alternate lane carried beside
+    // the same dispatch payload.  A redirect from that instruction is, by
+    // construction, to the opposite successor, so no second 32-bit target
+    // comparison is needed in the late branch-recovery cone.
+    assign lookahead_alt_select = !fast_redirect_fire && jump_flag_i &&
+        lookahead_alt_valid_i;
+    assign normal_recovery_fire = fast_redirect_fire ||
+        (jump_flag_i && !lookahead_alt_select);
     generate
         if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_bpu
             enhanced_bpu #(
@@ -192,9 +229,20 @@ module ifu #(
                 .clk              (clk),
                 .rst_n            (rst_n),
                 .pc_i             (enhanced_predict_pc),
+                .pc_next_i        (normal_predict_pc),
                 .pc_valid_i       (enhanced_pc_valid),
+                .lookup_advance_i (normal_lookup_advance),
+                .lookup_recovery_valid_i(normal_recovery_valid),
+                .lookup_recovery_sequential_i(registered_pc_sequential),
+                .lookahead_alt_valid_i(lookahead_alt_valid_i),
+                .lookahead_alt_pc_i(lookahead_alt_pc_i),
+                .lookahead_alt_ghr_i(lookahead_alt_ghr_i),
+                .lookahead_alt_select_i(lookahead_alt_select),
                 .branch_taken_o   (branch_taken),
                 .branch_addr_o    (branch_addr),
+                .lookahead_taken_o(lookahead_branch_taken),
+                .lookahead_target_o(lookahead_branch_target),
+                .lookahead_sequential_o(lookahead_branch_sequential),
                 .pred_taken_o     (pred_taken),
                 .is_pred_branch_o (is_pred_branch),
                 .is_pred_jalr_o   (is_pred_jalr),
@@ -218,6 +266,7 @@ module ifu #(
                 .update_next_i    (bp_enh_update_next_i),
                 .update_kind_i    (bp_enh_update_kind_i),
                 .real_taken_i     (bp_enh_update_taken_i),
+                .update_backward_i(bp_update_backward_i),
                 .update_ghr_i     (bp_enh_update_ghr_i)
             );
         end else begin : gen_legacy_bpu
@@ -259,6 +308,10 @@ module ifu #(
             );
             assign pred_taken = branch_taken;
             assign pred_ghr = {BPU_GHR_BITS{1'b0}};
+            assign lookahead_branch_taken = branch_taken;
+            assign lookahead_branch_target = branch_addr;
+            assign lookahead_branch_sequential =
+                pc + `INST_ADDR_WIDTH'd4;
             assign fetch_pred_taken = 1'b0;
             assign fetch_is_pred_branch = 1'b0;
             assign fetch_is_pred_jalr = 1'b0;
@@ -307,9 +360,13 @@ module ifu #(
         .jump_addr_i    (jump_addr),      // 使用合并后的跳转地址
         .fast_redirect_fire_i(fast_redirect_fire),
         .fast_redirect_next_addr_i(fast_redirect_next_addr_i),
+        .normal_recovery_fire_i(normal_recovery_fire),
         .stall_pc_i     (stall_pc),
         .axi_arready_i  (M_AXI_ARREADY),  // 连接AXI读地址通道准备好信号
         .pc_o           (pc),             // PC输出
+        .pc_next_o      (pc_next),
+        .pc_sequential_o(registered_pc_sequential),
+        .normal_recovery_valid_o(normal_recovery_valid),
         .pc_misaligned_o(pc_misaligned)   // 连接PC非对齐信号
     );
 

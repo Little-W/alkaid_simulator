@@ -41,6 +41,11 @@ module gpr (
     // to id
     output wire [`REG_DATA_WIDTH-1:0] rdata1_o,  // 读寄存器1数据
 
+    // Raw RAM data before the architectural x0/write-through mux.  Timing-
+    // critical consumers may evaluate the RAM and same-cycle write data in
+    // parallel, then select a narrow result with the address match.
+    output wire [`REG_DATA_WIDTH-1:0] rdata1_raw_o,
+
     // from id
     input wire [`REG_ADDR_WIDTH-1:0] raddr2_i,  // 读寄存器2地址
 
@@ -63,6 +68,8 @@ module gpr (
 
     wire [`REG_DATA_WIDTH-1:0] rdata1_ram = regs_rp1[raddr1_i];
     wire [`REG_DATA_WIDTH-1:0] rdata2_ram = regs_rp2[raddr2_i];
+
+    assign rdata1_raw_o = rdata1_ram;
 
     // 读寄存器1
     // 如果读地址为零寄存器，则返回零

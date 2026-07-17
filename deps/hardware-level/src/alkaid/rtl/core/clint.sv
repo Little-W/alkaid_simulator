@@ -116,7 +116,13 @@ module clint (
 
     int_state_e                        int_state;  // 合并后的状态机
 
-    reg         [`INST_ADDR_WIDTH-1:0] saved_pc;  // 保存的PC地址
+    // Capture the three possible resume-PC payloads while the interrupt state
+    // machine is idle.  The late exception/branch decision is retained only
+    // as registered metadata (cause/jump_flag_r); it must not drive the CE or
+    // D input of one wide saved-PC register on the event edge.
+    reg         [`INST_ADDR_WIDTH-1:0] saved_inst_pc;
+    reg         [`INST_ADDR_WIDTH-1:0] saved_next_pc;
+    reg         [`INST_ADDR_WIDTH-1:0] saved_jump_pc;
     reg         [`REG_DATA_WIDTH-1:0] cause;  // 中断原因代码
 
     reg jump_flag_r;
@@ -162,14 +168,34 @@ module clint (
     // dispatch allocation that does not belong to the interrupted instruction.
     wire int_valid = int_req && int_env_valid && !exu_stall_i && inst_valid_i;
     wire exception_or_int_valid = exception_valid || int_valid;
+    wire [`INST_ADDR_WIDTH-1:0] saved_pc =
+        cause[`REG_DATA_WIDTH-1] ?
+            (jump_flag_r ? saved_jump_pc : saved_next_pc) :
+            saved_inst_pc;
 
     assign int_assert_o      = int_pending;
+
+    // All payload enables depend only on local state.  On the event edge the
+    // old state is still IDLE, so these banks capture the same current-cycle
+    // values as the former saved_pc assignment.  The cause MSB distinguishes
+    // interrupts from synchronous exceptions, and jump_flag_r records which
+    // interrupt resume candidate to select several cycles later at MEPC write.
+    always @(posedge clk or negedge rst_n) begin
+        if (~rst_n) begin
+            saved_inst_pc <= `ZeroWord;
+            saved_next_pc <= `ZeroWord;
+            saved_jump_pc <= `ZeroWord;
+        end else if (int_state == S_INT_IDLE) begin
+            saved_inst_pc <= inst_addr_i;
+            saved_next_pc <= inst_addr_i + `INST_ADDR_WIDTH'd4;
+            saved_jump_pc <= jump_addr_i;
+        end
+    end
 
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             int_state    <= S_INT_IDLE;
             jump_flag_r  <= 1'b0;
-            saved_pc     <= `ZeroWord;
             mret_req     <= 1'b0;
         end else begin
             case (int_state)
@@ -178,16 +204,6 @@ module clint (
                     if (exception_or_int_valid) begin
                         int_state    <= S_INT_PENDING;
                         jump_flag_r  <= jump_flag_i;
-                        // 整合保存PC逻辑
-                        if (exception_req) begin
-                            saved_pc <= inst_addr_i;
-                        end else if (int_req) begin
-                            if (jump_flag_i) begin
-                                saved_pc <= jump_addr_i;
-                            end else begin
-                                saved_pc <= inst_addr_i + `INST_ADDR_WIDTH'd4;
-                            end
-                        end
                     end else if (sys_op_mret_i) begin
                         mret_req  <= 1'b1;  // 设置mret_req标志
                         int_state <= S_INT_PENDING;

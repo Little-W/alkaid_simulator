@@ -389,6 +389,43 @@
 `define ALU_OP_ROL 37
 `define ALU_OP_ROR 38
 
+// Compact, registered selector for the ALU result multiplexer. Operations
+// that use the shared add/sub/shift-add carry chain intentionally share one
+// code. ALU_OP_WORD and ALU_OP_ZEXT32 remain orthogonal modifiers.
+`define ALU_RESULT_SEL_WIDTH 5
+`define ALU_RESULT_ZERO   5'd0
+`define ALU_RESULT_ADDER  5'd1
+`define ALU_RESULT_SLL    5'd2
+`define ALU_RESULT_SLT    5'd3
+`define ALU_RESULT_SLTU   5'd4
+`define ALU_RESULT_XOR    5'd5
+`define ALU_RESULT_SRL    5'd6
+`define ALU_RESULT_SRA    5'd7
+`define ALU_RESULT_OR     5'd8
+`define ALU_RESULT_AND    5'd9
+`define ALU_RESULT_LUI    5'd10
+`define ALU_RESULT_ANDN   5'd11
+`define ALU_RESULT_MIN    5'd12
+`define ALU_RESULT_MAX    5'd13
+`define ALU_RESULT_MINU   5'd14
+`define ALU_RESULT_MAXU   5'd15
+`define ALU_RESULT_SEXT_H 5'd16
+`define ALU_RESULT_ZEXT_H 5'd17
+`define ALU_RESULT_BSET   5'd18
+`define ALU_RESULT_BEXT   5'd19
+`define ALU_RESULT_BCLR   5'd20
+`define ALU_RESULT_BINV   5'd21
+`define ALU_RESULT_ORN    5'd22
+`define ALU_RESULT_XNOR   5'd23
+`define ALU_RESULT_CLZ    5'd24
+`define ALU_RESULT_CTZ    5'd25
+`define ALU_RESULT_CPOP   5'd26
+`define ALU_RESULT_SEXT_B 5'd27
+`define ALU_RESULT_ORC_B  5'd28
+`define ALU_RESULT_REV8   5'd29
+`define ALU_RESULT_ROL    5'd30
+`define ALU_RESULT_ROR    5'd31
+
 `define EX_INFO_BUS_WIDTH 3
 `define EX_INFO_BYPASS_BIT 2
 `define EX_INFO_ALU 3'b000

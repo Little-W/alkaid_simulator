@@ -55,6 +55,9 @@ module dispatch #(
     input wire [`INST_DATA_WIDTH-1:0] inst_i,
     input wire                        inst_len_2_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs1_rdata_i,
+    // GPR RAM value before its x0/write-through mux.  The hot-cache lookup
+    // evaluates this and every registered WBU data bank in parallel.
+    input wire [ `REG_DATA_WIDTH-1:0] rs1_raw_rdata_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs2_rdata_i,
     input wire                        pred_taken_i,
     input wire                        is_pred_branch_i,
@@ -83,6 +86,9 @@ module dispatch #(
     input wire                        commit_reg_we_i,
     input wire [   `REG_ADDR_WIDTH-1:0] commit_reg_waddr_i,
     input wire [   `REG_DATA_WIDTH-1:0] commit_reg_wdata_i,
+    input wire [2:0]                  commit_reg_wdata_src_sel_i,
+    input wire [7:0][`REG_DATA_WIDTH-1:0]
+                                      commit_reg_wdata_candidates_i,
 
     // EXU-local bypass release tags. Operand data stays inside EXU bypass banks.
     input wire                        exu_alu_bypass_valid_i,
@@ -102,6 +108,18 @@ module dispatch #(
     input wire [`BUS_ADDR_WIDTH-1:0]  lsu_hot_cache_meta_addr_i,
     input wire                        lsu_hot_cache_meta_way_i,
     input wire                        lsu_hot_cache_meta_clear_i,
+    input wire                        lsu_hot_cache_meta_live_store_valid_i,
+    input wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+                                      lsu_hot_cache_meta_live_store_beat_i,
+    input wire                        lsu_hot_cache_meta_queued_store_valid_i,
+    input wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+                                      lsu_hot_cache_meta_queued_store_beat_i,
+    input wire                        lsu_hot_cache_meta_split_store_valid_i,
+    input wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+                                      lsu_hot_cache_meta_split_store_beat_i,
+    input wire                        lsu_hot_cache_meta_fill_valid_i,
+    input wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+                                      lsu_hot_cache_meta_fill_beat_i,
     input wire                        exu_mul_bypass_valid_i,
     input wire [`COMMIT_ID_WIDTH-1:0] exu_mul_bypass_commit_id_i,
     // HDU输出信号
@@ -128,6 +146,7 @@ module dispatch #(
     output wire [ `REG_DATA_WIDTH-1:0] alu_op1_o,
     output wire [ `REG_DATA_WIDTH-1:0] alu_op2_o,
     output wire [`ALU_OP_WIDTH-1:0] alu_op_info_o,
+    output wire [`ALU_RESULT_SEL_WIDTH-1:0] alu_result_sel_o,
 
     // dispatch to Bru
     output wire        req_bjp_o,
@@ -140,6 +159,8 @@ module dispatch #(
     output wire        bjp_op_bgeu_o,
     output wire        bjp_op_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_o,
+    output wire [`INST_ADDR_WIDTH-1:0] bpu_lookahead_alt_pc_o,
+    output wire [BPU_GHR_BITS-1:0]     bpu_lookahead_alt_ghr_o,
 
     // dispatch to MUL
     output wire                        req_mul_o,
@@ -289,7 +310,16 @@ module dispatch #(
 
     wire hdu_inst_we_en;
 
+    // wait_valid owns the physical payload slot.  Redirect/retire events are
+    // sampled into the narrow tokens below and mask that slot immediately in
+    // the following cycle; the physical bit is then repaired locally.  This
+    // keeps the late EXU redirect off the wait-state next-state cone.
     reg wait_valid;
+    reg dispatch_flush_event_q;
+    reg dispatch_int_event_q;
+    reg dispatch_flush_preserve_q;
+    reg wait_retire_event_q;
+    reg hdu_alloc_event_q;
     reg [`DECINFO_WIDTH-1:0] wait_dec_info_bus;
     reg [`REG_DATA_WIDTH-1:0] wait_dec_imm;
     reg [`INST_ADDR_WIDTH-1:0] wait_dec_pc;
@@ -305,7 +335,14 @@ module dispatch #(
     reg [`COMMIT_ID_WIDTH-1:0] wait_rs1_dep_id;
     reg [`COMMIT_ID_WIDTH-1:0] wait_rs2_dep_id;
     reg preserve_wait_on_flush;
-    reg hdu_flush_rollback;
+    wire hdu_flush_rollback =
+        dispatch_flush_event_q && hdu_alloc_event_q;
+
+    wire wait_invalidate_event =
+        dispatch_int_event_q ||
+        (dispatch_flush_event_q && !dispatch_flush_preserve_q) ||
+        (wait_retire_event_q && !dispatch_flush_event_q);
+    wire wait_valid_live = wait_valid && !wait_invalidate_event;
 
     wire [`DECINFO_GRP_WIDTH-1:0] current_grp = dec_info_bus_i[`DECINFO_GRP_BUS];
     wire current_inst_valid = inst_valid_i && ((current_grp != `DECINFO_GRP_NONE) || illegal_inst_i);
@@ -334,11 +371,10 @@ module dispatch #(
     wire hdu_fifo_full;
     wire hdu_struct_hazard;
     wire hdu_barrier_hazard;
-    wire hdu_raw_hazard;
-    wire hdu_hazard_blocked;
     wire hdu_rs1_dep_blocked;
     wire hdu_rs2_dep_blocked;
     wire hdu_agu_forward_op1;
+    wire hdu_agu_forward_candidate_op1;
     wire hdu_non_alu_busy;
     wire hdu_rs1_dep_valid;
     wire hdu_rs2_dep_valid;
@@ -352,6 +388,10 @@ module dispatch #(
 
     wire issue_lsu_hot_hit;
     wire issue_lsu_hot_way;
+    wire issue_lsu_hot_nonraw_hit;
+    wire issue_lsu_hot_nonraw_way;
+    wire issue_lsu_hot_raw_hit;
+    wire issue_lsu_hot_raw_way;
     wire pipe_lsu_hot_cache_hit;
     wire pipe_lsu_hot_cache_way;
     wire [LSU_HOT_CACHE_EPOCH_WIDTH-1:0] issue_lsu_hot_cache_epoch;
@@ -391,6 +431,16 @@ module dispatch #(
         end
     end
 
+    // A hot token and its commit ID are already registered in this dispatch
+    // pipe.  The LSU's hot completion is exactly this token qualified by its
+    // local queue readiness and the architectural interrupt kill.  Recreate
+    // that one-bit completion locally instead of sending it through LSU and
+    // back into the high-fanout HDU wakeup cone.  LSU still produces the data
+    // and the independent WBU completion.
+    wire lsu_hot_bypass_valid_local =
+        ENABLE_LSU_HOT_CACHE && lsu_hot_cache_hit_o &&
+        lsu_hot_cache_ready_i && !int_assert_i;
+
     // A DTCM token is registered from the preceding AR handshake, so it is
     // already stable during the response cycle.  The fallback delayed token
     // covers variable-latency/non-DTCM AXI reads.  Either wins over a
@@ -399,13 +449,13 @@ module dispatch #(
         exu_lsu_dtcm_bypass_valid_q ||
         exu_lsu_normal_bypass_valid_q ||
         (!(exu_lsu_dtcm_bypass_valid_q || exu_lsu_normal_bypass_valid_q) &&
-         exu_lsu_bypass_hot_valid_i);
+         lsu_hot_bypass_valid_local);
     wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_bypass_commit_id_timing =
         exu_lsu_dtcm_bypass_valid_q ?
         exu_lsu_dtcm_bypass_commit_id_q :
         exu_lsu_normal_bypass_valid_q ?
         exu_lsu_normal_bypass_commit_id_q :
-        exu_lsu_bypass_commit_id_i;
+        commit_id_o;
 
 
     wire exu_mul_bypass_valid_timing = exu_mul_bypass_valid_i;
@@ -426,30 +476,30 @@ module dispatch #(
         wait_is_alu_inst || wait_is_mul_inst;
     wire wait_rs2_mul_bypass_allowed =
         wait_is_alu_inst || wait_is_mul_inst;
-    wire wait_rs1_alu_bypass_now = wait_valid && !wait_rs1_ready &&
+    wire wait_rs1_alu_bypass_now = wait_valid_live && !wait_rs1_ready &&
                                     exu_alu_bypass_valid_i &&
                                     (wait_rs1_dep_id == exu_alu_bypass_commit_id_i);
-    wire wait_rs2_alu_bypass_now = wait_valid && !wait_rs2_ready &&
+    wire wait_rs2_alu_bypass_now = wait_valid_live && !wait_rs2_ready &&
                                     exu_alu_bypass_valid_i &&
                                     (wait_rs2_dep_id == exu_alu_bypass_commit_id_i);
     wire wait_rs1_alu_issue_bypass_now =
         wait_rs1_alu_bypass_allowed && wait_rs1_alu_bypass_now;
     wire wait_rs2_alu_issue_bypass_now =
         wait_rs2_alu_bypass_allowed && wait_rs2_alu_bypass_now;
-    wire wait_rs1_lsu_bypass_now = wait_valid && !wait_rs1_ready &&
+    wire wait_rs1_lsu_bypass_now = wait_valid_live && !wait_rs1_ready &&
                                     exu_lsu_bypass_valid_timing &&
                                     (wait_rs1_dep_id == exu_lsu_bypass_commit_id_timing);
-    wire wait_rs2_lsu_bypass_now = wait_valid && !wait_rs2_ready &&
+    wire wait_rs2_lsu_bypass_now = wait_valid_live && !wait_rs2_ready &&
                                     exu_lsu_bypass_valid_timing &&
                                     (wait_rs2_dep_id == exu_lsu_bypass_commit_id_timing);
     wire wait_rs1_lsu_issue_bypass_now =
         wait_rs1_lsu_bypass_allowed && wait_rs1_lsu_bypass_now;
     wire wait_rs2_lsu_issue_bypass_now =
         wait_rs2_lsu_bypass_allowed && wait_rs2_lsu_bypass_now;
-    wire wait_rs1_mul_bypass_now = wait_valid && !wait_rs1_ready &&
+    wire wait_rs1_mul_bypass_now = wait_valid_live && !wait_rs1_ready &&
                                     exu_mul_bypass_valid_timing &&
                                     (wait_rs1_dep_id == exu_mul_bypass_commit_id_i);
-    wire wait_rs2_mul_bypass_now = wait_valid && !wait_rs2_ready &&
+    wire wait_rs2_mul_bypass_now = wait_valid_live && !wait_rs2_ready &&
                                     exu_mul_bypass_valid_timing &&
                                     (wait_rs2_dep_id == exu_mul_bypass_commit_id_i);
     wire wait_rs1_mul_issue_bypass_now =
@@ -476,8 +526,50 @@ module dispatch #(
     reg [AGU_FORWARD_DEPTH-1:0] agu_forward_valid;
     reg [AGU_FORWARD_DEPTH-1:0][`BUS_ADDR_WIDTH-1:0] agu_forward_data;
     wire current_rs1_agu_forward_hold = hdu_agu_forward_op1;
+    // Select the producer-indexed address and its replicated hot lookup from
+    // stable scoreboard state.  agu_forward_valid still controls whether the
+    // instruction may issue, but no longer sits in front of the address/tag
+    // data path captured on that issue edge.
+    wire current_rs1_agu_forward_candidate =
+        hdu_agu_forward_candidate_op1;
+    // Form every possible current memory address beside its operand source.
+    // HDU dependency selection and the GPR x0/write-through priority then mux
+    // completed sums instead of sitting in front of the 32-bit carry chain.
+    // The low slices of these same sums feed the parallel hot-cache lookups,
+    // so the existing offset adders grow upward rather than being duplicated.
+    wire current_gpr_write_through =
+        commit_reg_we_i &&
+        (reg1_raddr_i != `ZeroReg) &&
+        (reg1_raddr_i == commit_reg_waddr_i);
+    wire current_gpr_raw_selected =
+        (reg1_raddr_i != `ZeroReg) &&
+        !current_gpr_write_through;
+    wire [`BUS_ADDR_WIDTH-1:0] current_raw_mem_addr_sum =
+        rs1_raw_rdata_i[`BUS_ADDR_WIDTH-1:0] +
+        dec_imm_i[`BUS_ADDR_WIDTH-1:0];
+    wire [`BUS_ADDR_WIDTH-1:0] current_commit_mem_addr_sum =
+        commit_reg_wdata_i[`BUS_ADDR_WIDTH-1:0] +
+        dec_imm_i[`BUS_ADDR_WIDTH-1:0];
+    wire [AGU_FORWARD_DEPTH-1:0][`BUS_ADDR_WIDTH-1:0]
+        current_fwd_mem_addr_sum;
+    for (genvar mem_fwd_id = 0;
+         mem_fwd_id < AGU_FORWARD_DEPTH;
+         mem_fwd_id = mem_fwd_id + 1) begin : gen_current_fwd_mem_addr
+        assign current_fwd_mem_addr_sum[mem_fwd_id] =
+            agu_forward_data[mem_fwd_id] +
+            dec_imm_i[`BUS_ADDR_WIDTH-1:0];
+    end
+    wire [`BUS_ADDR_WIDTH-1:0] current_gpr_mem_addr_sum =
+        (reg1_raddr_i == `ZeroReg) ?
+            dec_imm_i[`BUS_ADDR_WIDTH-1:0] :
+        current_gpr_write_through ? current_commit_mem_addr_sum :
+                                    current_raw_mem_addr_sum;
+    wire [`BUS_ADDR_WIDTH-1:0] current_mem_addr_sum =
+        current_rs1_agu_forward_candidate ?
+            current_fwd_mem_addr_sum[hdu_rs1_dep_id] :
+            current_gpr_mem_addr_sum;
     wire wait_rs1_agu_bypass_hold_now =
-        wait_valid && wait_is_mem_inst && wait_rs1_re && !wait_rs1_ready &&
+        wait_valid_live && wait_is_mem_inst && wait_rs1_re && !wait_rs1_ready &&
         agu_forward_valid[wait_rs1_dep_id];
     wire wait_rs1_ready_fast = wait_rs1_ready ||
                                (|wait_bypass_src_op1) ||
@@ -488,37 +580,47 @@ module dispatch #(
     wire [`BUS_ADDR_WIDTH-1:0] wait_rs1_rdata_mem_fast =
         wait_rs1_agu_bypass_hold_now ? agu_forward_data[wait_rs1_dep_id] :
         wait_rs1_rdata[`BUS_ADDR_WIDTH-1:0];
+    wire [`BUS_ADDR_WIDTH-1:0] wait_mem_addr_sum =
+        wait_rs1_rdata_mem_fast +
+        wait_dec_imm[`BUS_ADDR_WIDTH-1:0];
     wire [`REG_DATA_WIDTH-1:0] wait_rs1_rdata_exu_fast = wait_rs1_rdata;
     wire [`REG_DATA_WIDTH-1:0] wait_rs2_rdata_fast = wait_rs2_rdata;
     wire [`REG_DATA_WIDTH-1:0] wait_rs2_rdata_exu_fast = wait_rs2_rdata;
 
-    wire wait_ready = wait_valid && wait_rs1_ready_fast && wait_rs2_ready_fast;
-    wire current_rs1_dep_wait_queue = wait_valid && wait_reg_we && rs1_re_i &&
+    wire wait_ready = wait_valid_live && wait_rs1_ready_fast && wait_rs2_ready_fast;
+    wire current_rs1_dep_wait_queue = wait_valid_live && wait_reg_we && rs1_re_i &&
                                       (reg1_raddr_i != `ZeroReg) &&
                                       (reg1_raddr_i == wait_reg_waddr);
-    wire current_rs2_dep_wait_queue = wait_valid && wait_reg_we && rs2_re_i &&
+    wire current_rs2_dep_wait_queue = wait_valid_live && wait_reg_we && rs2_re_i &&
                                       (reg2_raddr_i != `ZeroReg) &&
                                       (reg2_raddr_i == wait_reg_waddr);
     wire current_dep_wait_queue = current_rs1_dep_wait_queue || current_rs2_dep_wait_queue;
-    wire current_waw_wait_queue = wait_valid && wait_reg_we && reg_we_i &&
+    wire current_waw_wait_queue = wait_valid_live && wait_reg_we && reg_we_i &&
                                   (reg_waddr_i != `ZeroReg) &&
                                   (reg_waddr_i == wait_reg_waddr);
     wire wait_struct_blocked = wait_ready && wait_reg_we && hdu_fifo_full;
     wire issue_wait_pre = wait_ready && !wait_struct_blocked;
     wire current_rs1_dep_blocked = hdu_rs1_dep_blocked;
     wire current_rs2_dep_blocked = hdu_rs2_dep_blocked;
-    wire current_raw_blocked = hdu_raw_hazard;
+    // The HDU's aggregate RAW output adds current_inst_valid to these two
+    // operand predicates.  Every consumer below is already dominated by
+    // current_inst_valid/current_queueable, so retain the earlier operand
+    // result and avoid sending it through the redundant validity level.
+    wire current_raw_blocked = current_rs1_dep_blocked ||
+                               current_rs2_dep_blocked;
     wire current_waw_blocked = hdu_waw_blocked;
     wire current_full_barrier = (current_grp == `DECINFO_GRP_SYS) ||
                                 illegal_inst_i;
     wire current_struct_blocked = hdu_struct_hazard;
-    wire current_blocked = hdu_hazard_blocked;
+    wire current_nonraw_blocked = current_waw_blocked ||
+                                  current_struct_blocked ||
+                                  hdu_barrier_hazard;
     wire wait_blocks_current_order = 1'b0;
     wire current_bjp_can_pass_wait =
-        wait_valid && !wait_ready && current_bjp_cond_compare &&
+        wait_valid_live && !wait_ready && current_bjp_cond_compare &&
         !current_bjp_backward &&
         !current_dep_wait_queue && !current_waw_wait_queue;
-    wire current_blocked_by_wait = wait_valid && !wait_ready &&
+    wire current_blocked_by_wait = wait_valid_live && !wait_ready &&
                                    (wait_blocks_current_order || current_is_barrier ||
                                     current_dep_wait_queue || current_waw_wait_queue) &&
                                    !current_bjp_can_pass_wait;
@@ -527,47 +629,97 @@ module dispatch #(
          current_bjp_can_pass_wait) &&
         !current_dep_wait_queue &&
         !current_waw_wait_queue;
-    wire current_can_issue = current_inst_valid &&
-                             !current_blocked &&
-                             (!wait_valid || current_can_ooo_issue) &&
-                             !current_blocked_by_wait;
-    wire issue_current_pre = !issue_wait_pre && current_can_issue;
+    wire current_issue_window =
+        (!wait_valid_live || current_can_ooo_issue) &&
+        !current_blocked_by_wait;
+    wire current_can_issue_if_raw_ready =
+        current_inst_valid && !current_nonraw_blocked &&
+        current_issue_window;
+    wire issue_current_if_raw_ready =
+        !issue_wait_pre && current_can_issue_if_raw_ready;
+    wire issue_current_pre = !current_raw_blocked &&
+                             issue_current_if_raw_ready;
     wire issue_valid_pre = issue_wait_pre || issue_current_pre;
     wire issue_from_wait = issue_wait_pre;
     wire issue_from_current = issue_current_pre;
-    wire wait_slot_available = !wait_valid || issue_wait_pre;
+    wire wait_slot_available = !wait_valid_live || issue_wait_pre;
+    // A branch may issue around an older blocked wait-slot instruction.  The
+    // registered preserve token protects that older payload during the branch
+    // resolution cycle without putting the late redirect/flush signal on all
+    // wait payload enables.
+    // issue_current_bjp_over_wait_early intentionally ignores the current
+    // late redirect.  Pair its registered token with the independently
+    // sampled redirect event so a branch-shaped wrong-path input on a flush
+    // edge cannot preserve anything on the following cycle.
+    wire preserve_wait_payload =
+        preserve_wait_on_flush && !dispatch_flush_event_q && wait_valid_live;
     wire current_queueable = current_inst_valid &&
                              !current_is_barrier &&
                              !current_waw_blocked &&
                              !current_struct_blocked;
-    wire capture_current_pre = wait_slot_available &&
-                               current_queueable &&
+    wire current_capture_window = wait_slot_available &&
+                                  !preserve_wait_payload &&
+                                  current_queueable;
+    wire capture_current_if_raw_ready =
+        current_capture_window && issue_wait_pre &&
+        current_dep_wait_queue;
+    wire capture_current_pre = current_capture_window &&
                                (current_raw_blocked ||
                                 (issue_wait_pre && current_dep_wait_queue));
-    wire queue_stall = current_inst_valid &&
-                       !issue_current_pre &&
-                       !capture_current_pre;
+    // RAW readiness previously reconverged through both the issue and capture
+    // cones before forming the high-fanout ID hold.  Shannon-decompose that
+    // exact decision on the late RAW predicate: a blocked instruction can
+    // only be accepted by the capture window, while a RAW-ready instruction
+    // uses the independently computed issue/capture alternatives.  This is a
+    // combinational refactor only; issue/capture tokens and cycle boundaries
+    // are unchanged.
+    wire queue_stall_if_raw_blocked =
+        current_inst_valid && !current_capture_window;
+    wire queue_stall_if_raw_ready =
+        current_inst_valid && !issue_current_if_raw_ready &&
+        !capture_current_if_raw_ready;
+    wire queue_stall = current_raw_blocked ?
+                       queue_stall_if_raw_blocked :
+                       queue_stall_if_raw_ready;
     wire dispatch_wait_update_blocked = stall_flag_i[`CU_STALL_DISPATCH] ||
                                         (queue_stall && !issue_wait_pre);
     wire wait_capture_update = !dispatch_wait_update_blocked &&
-                               !stall_flag_i[`CU_FLUSH] &&
                                capture_current_pre;
+    // The payload is architecturally relevant only while wait_valid is set.
+    // Speculatively refresh it whenever the slot is empty, or when the old
+    // wait instruction is issuing and therefore releases the slot.  Every
+    // real capture is contained in this window, but its late HDU decision no
+    // longer drives the clock enable of the wide wait payload registers.
+    wire wait_payload_local_update =
+        !wait_valid_live ||
+        (issue_wait_pre &&
+         !stall_flag_i[`CU_STALL_DISPATCH] &&
+         !preserve_wait_payload);
     wire dispatch_blocked = dispatch_wait_update_blocked ||
                             stall_flag_i[`CU_FLUSH];
     wire issue_hdu_accept = issue_valid_pre && !dispatch_wait_update_blocked;
-    wire wait_data_capture_pre = wait_slot_available && current_queueable;
+    wire wait_data_capture_pre = wait_slot_available &&
+                                 !preserve_wait_payload &&
+                                 current_queueable;
     wire wait_data_capture_update = !stall_flag_i[`CU_STALL_DISPATCH] &&
                                     wait_data_capture_pre;
     wire issue_accept = issue_valid_pre && !dispatch_blocked;
-    wire issue_current_bjp_over_wait =
-        issue_accept && issue_from_current && current_bjp_can_pass_wait;
+    // This token is consumed only on the following cycle.  Form it from the
+    // early dispatch acceptance; a coincident redirect is recorded separately
+    // with the pre-edge preserve snapshot below, so it cannot create a false
+    // preserve decision.
+    wire issue_current_bjp_over_wait_early =
+        issue_hdu_accept && issue_from_current && current_bjp_can_pass_wait;
+
+
     localparam [`CU_BUS_WIDTH-1:0] CU_STALL_ID_MASK =
         ({{(`CU_BUS_WIDTH-1){1'b0}}, 1'b1} << `CU_STALL_ID);
     wire [`CU_BUS_WIDTH-1:0] dispatch_pipe_stall_flag =
         issue_accept ? (stall_flag_i & ~CU_STALL_ID_MASK) : stall_flag_i;
 
     wire [`BUS_ADDR_WIDTH-1:0] current_rs1_mem_addr_data =
-        current_rs1_agu_forward_hold ? agu_forward_data[hdu_rs1_dep_id] :
+        current_rs1_agu_forward_candidate ?
+            agu_forward_data[hdu_rs1_dep_id] :
         rs1_rdata_i[`BUS_ADDR_WIDTH-1:0];
     wire [`REG_DATA_WIDTH-1:0] current_rs1_capture_data = rs1_rdata_i;
     wire [`REG_DATA_WIDTH-1:0] current_rs2_capture_data = rs2_rdata_i;
@@ -642,22 +794,107 @@ module dispatch #(
             (* ram_style = "distributed" *)
             reg [HOT_CACHE_TAG_WIDTH-1:0] hot_tag1 [0:HOT_CACHE_SETS-1];
 
-            // Register-file data and every retained AGU-forward value have
-            // independent offset adders/read ports.  Dependency selection is
-            // delayed until each lookup has produced its one-bit token, so no
-            // late HDU selection sits in front of the directory RAM.
+            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] meta_hot_beat =
+                lsu_hot_cache_meta_addr_i[
+                    `DTCM_ADDR_WIDTH-1:HOT_CACHE_BYTE_BITS];
+            wire [HOT_CACHE_IDX_WIDTH-1:0] meta_hot_idx;
+            wire [HOT_CACHE_TAG_WIDTH-1:0] meta_hot_tag;
+            localparam int HOT_META_LANES = 4;
+            localparam int HOT_META_LIVE_STORE_LANE = 0;
+            localparam int HOT_META_QUEUED_STORE_LANE = 1;
+            localparam int HOT_META_SPLIT_STORE_LANE = 2;
+            localparam int HOT_META_FILL_LANE = 3;
+            wire [HOT_META_LANES-1:0][HOT_CACHE_IDX_WIDTH-1:0]
+                meta_collision_idx;
+            wire [HOT_META_LANES-1:0] meta_collision_valid = {
+                lsu_hot_cache_meta_fill_valid_i,
+                lsu_hot_cache_meta_split_store_valid_i,
+                lsu_hot_cache_meta_queued_store_valid_i,
+                lsu_hot_cache_meta_live_store_valid_i
+            };
+
+            if (HOT_CACHE_INDEX_BITS == 0) begin : gen_meta_hot_single_entry_index
+                assign meta_hot_idx = {HOT_CACHE_IDX_WIDTH{1'b0}};
+                assign meta_hot_tag = meta_hot_beat;
+                for (genvar meta_lane = 0;
+                     meta_lane < HOT_META_LANES;
+                     meta_lane++) begin : gen_meta_collision_single_entry_index
+                    assign meta_collision_idx[meta_lane] =
+                        {HOT_CACHE_IDX_WIDTH{1'b0}};
+                end
+            end else begin : gen_meta_hot_multi_entry_index
+                assign meta_hot_idx =
+                    meta_hot_beat[HOT_CACHE_INDEX_BITS-1:0];
+                assign meta_hot_tag =
+                    meta_hot_beat[
+                        HOT_CACHE_OFFSET_BEAT_WIDTH-1:HOT_CACHE_INDEX_BITS];
+                assign meta_collision_idx[HOT_META_LIVE_STORE_LANE] =
+                    lsu_hot_cache_meta_live_store_beat_i[
+                        HOT_CACHE_INDEX_BITS-1:0];
+                assign meta_collision_idx[HOT_META_QUEUED_STORE_LANE] =
+                    lsu_hot_cache_meta_queued_store_beat_i[
+                        HOT_CACHE_INDEX_BITS-1:0];
+                assign meta_collision_idx[HOT_META_SPLIT_STORE_LANE] =
+                    lsu_hot_cache_meta_split_store_beat_i[
+                        HOT_CACHE_INDEX_BITS-1:0];
+                assign meta_collision_idx[HOT_META_FILL_LANE] =
+                    lsu_hot_cache_meta_fill_beat_i[
+                        HOT_CACHE_INDEX_BITS-1:0];
+            end
+
+            // The LSU metadata event used to drive every replicated tag-RAM
+            // write enable directly.  Queue it locally for one cycle so those
+            // global writes start at dispatch registers.  Each lookup overlays
+            // this pending event on the stored directory, preserving the exact
+            // post-edge directory view (including fill visibility and clears)
+            // while the physical RAM catches up on the following edge.
+            reg hot_meta_event_valid_q;
+            reg hot_meta_event_clear_q;
+            reg hot_meta_event_full_q;
+            reg [HOT_CACHE_IDX_WIDTH-1:0] hot_meta_event_idx_q;
+            reg [HOT_CACHE_TAG_WIDTH-1:0] hot_meta_event_tag_q;
+            reg hot_meta_event_way_q;
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    hot_meta_event_valid_q <= 1'b0;
+                    hot_meta_event_clear_q <= 1'b0;
+                    hot_meta_event_full_q <= 1'b0;
+                    hot_meta_event_idx_q <= {HOT_CACHE_IDX_WIDTH{1'b0}};
+                    hot_meta_event_tag_q <= {HOT_CACHE_TAG_WIDTH{1'b0}};
+                    hot_meta_event_way_q <= 1'b0;
+                end else begin
+                    hot_meta_event_valid_q <=
+                        lsu_hot_cache_meta_clear_i ||
+                        lsu_hot_cache_meta_valid_i;
+                    hot_meta_event_clear_q <= lsu_hot_cache_meta_clear_i;
+                    hot_meta_event_full_q <=
+                        lsu_hot_cache_meta_clear_i &&
+                        !lsu_hot_cache_meta_valid_i;
+                    if (lsu_hot_cache_meta_valid_i) begin
+                        hot_meta_event_idx_q <= meta_hot_idx;
+                        hot_meta_event_tag_q <= meta_hot_tag;
+                        hot_meta_event_way_q <= lsu_hot_cache_meta_way_i;
+                    end
+                end
+            end
+
+            // The raw register-file RAM value, same-cycle architectural write
+            // data and every retained AGU-forward value have independent
+            // offset adders/read ports.  Their selection is delayed until each
+            // lookup has produced its one-bit token.  In particular, the GPR
+            // address-match/write-through mux no longer precedes this adder and
+            // directory RAM read.
             wire [`DTCM_ADDR_WIDTH-1:0] current_hot_base_offset =
-                rs1_rdata_i[`DTCM_ADDR_WIDTH-1:0];
+                rs1_raw_rdata_i[`DTCM_ADDR_WIDTH-1:0];
             wire [`DTCM_ADDR_WIDTH-1:0] current_hot_offset =
-                current_hot_base_offset +
-                dec_imm_i[`DTCM_ADDR_WIDTH-1:0];
+                current_raw_mem_addr_sum[`DTCM_ADDR_WIDTH-1:0];
             wire current_hot_offset_wrap =
                 dec_imm_i[`REG_DATA_WIDTH-1] ?
                     (current_hot_offset > current_hot_base_offset) :
                     (current_hot_offset < current_hot_base_offset);
             wire current_hot_cacheable =
                 !current_hot_offset_wrap &&
-                (rs1_rdata_i[
+                (rs1_raw_rdata_i[
                     `BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
                  HOT_CACHE_DTCM_TAG);
             wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] current_hot_beat =
@@ -675,15 +912,29 @@ module dispatch #(
                     current_hot_beat[HOT_CACHE_OFFSET_BEAT_WIDTH-1:HOT_CACHE_INDEX_BITS];
             end
 
-            wire current_hot_match0 =
-                current_hot_cacheable &&
-                hot_valid0[current_hot_idx] &&
-                (hot_tag0[current_hot_idx] == current_hot_tag);
-            wire current_hot_match1 =
-                (HOT_CACHE_WAYS == 2) &&
-                current_hot_cacheable &&
-                hot_valid1[current_hot_idx] &&
-                (hot_tag1[current_hot_idx] == current_hot_tag);
+            wire current_hot_match0;
+            wire current_hot_match1;
+            hot_cache_pending_match #(
+                .TAG_WIDTH(HOT_CACHE_TAG_WIDTH),
+                .IDX_WIDTH(HOT_CACHE_IDX_WIDTH),
+                .WAYS(HOT_CACHE_WAYS)
+            ) u_current_hot_pending_match (
+                .lookup_cacheable_i(current_hot_cacheable),
+                .lookup_idx_i(current_hot_idx),
+                .lookup_tag_i(current_hot_tag),
+                .stored_valid0_i(hot_valid0[current_hot_idx]),
+                .stored_tag0_i(hot_tag0[current_hot_idx]),
+                .stored_valid1_i(hot_valid1[current_hot_idx]),
+                .stored_tag1_i(hot_tag1[current_hot_idx]),
+                .pending_valid_i(hot_meta_event_valid_q),
+                .pending_clear_i(hot_meta_event_clear_q),
+                .pending_full_i(hot_meta_event_full_q),
+                .pending_idx_i(hot_meta_event_idx_q),
+                .pending_tag_i(hot_meta_event_tag_q),
+                .pending_way_i(hot_meta_event_way_q),
+                .match0_o(current_hot_match0),
+                .match1_o(current_hot_match1)
+            );
             wire current_hot_match = current_hot_match0 || current_hot_match1;
             wire current_hot_way = current_hot_match1 && !current_hot_match0;
 
@@ -697,34 +948,134 @@ module dispatch #(
                  (current_hot_offset[1:0] != 2'b00)) ||
                 (ENABLE_RV64 && dec_info_bus_i[`DECINFO_MEM_LD] &&
                  (current_hot_offset[2:0] != 3'b000));
-            wire current_hot_misaligned_store =
-                (dec_info_bus_i[`DECINFO_MEM_SW] &&
-                 (current_hot_offset[1:0] != 2'b00)) ||
-                (dec_info_bus_i[`DECINFO_MEM_SH] &&
-                 current_hot_offset[0]) ||
-                (ENABLE_RV64 && dec_info_bus_i[`DECINFO_MEM_SD] &&
-                 (current_hot_offset[2:0] != 3'b000));
             wire current_hot_load_candidate =
                 current_is_load &&
                 !current_hot_misaligned_load &&
                 !(ENABLE_A && dec_info_bus_i[`DECINFO_MEM_AMO]);
-            wire current_hot_store_candidate =
-                current_is_store &&
-                !current_hot_misaligned_store &&
-                !(ENABLE_A && dec_info_bus_i[`DECINFO_MEM_AMO]);
 
-            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] meta_hot_beat =
-                lsu_hot_cache_meta_addr_i[`DTCM_ADDR_WIDTH-1:HOT_CACHE_BYTE_BITS];
-            wire [HOT_CACHE_IDX_WIDTH-1:0] meta_hot_idx;
-            wire [HOT_CACHE_TAG_WIDTH-1:0] meta_hot_tag;
+            // The GPR's architectural read value gives x0 priority, then
+            // forwards a coincident WBU write, then returns the raw RAM word.
+            // WBU's output data used to put its late source mux in front of
+            // this address adder and directory lookup.  Evaluate every one of
+            // WBU's already-registered data banks independently and defer the
+            // source choice to three vectors of one-bit lookup results.
+            wire [7:0] commit_src_hot_load_candidate;
+            wire [7:0] commit_src_hot_hit_candidate;
+            wire [7:0] commit_src_hot_way_candidate;
+            wire [HOT_META_LANES-1:0][7:0]
+                commit_src_hot_idx_match;
+            assign commit_src_hot_load_candidate[0] = 1'b0;
+            assign commit_src_hot_hit_candidate[0] = 1'b0;
+            assign commit_src_hot_way_candidate[0] = 1'b0;
+            for (genvar meta_lane = 0;
+                 meta_lane < HOT_META_LANES;
+                 meta_lane++) begin : gen_commit_meta_collision_zero
+                assign commit_src_hot_idx_match[meta_lane][0] = 1'b0;
+            end
 
-            if (HOT_CACHE_INDEX_BITS == 0) begin : gen_meta_hot_single_entry_index
-                assign meta_hot_idx = {HOT_CACHE_IDX_WIDTH{1'b0}};
-                assign meta_hot_tag = meta_hot_beat;
-            end else begin : gen_meta_hot_multi_entry_index
-                assign meta_hot_idx = meta_hot_beat[HOT_CACHE_INDEX_BITS-1:0];
-                assign meta_hot_tag =
-                    meta_hot_beat[HOT_CACHE_OFFSET_BEAT_WIDTH-1:HOT_CACHE_INDEX_BITS];
+            for (genvar commit_hot_src = 1;
+                 commit_hot_src < 8;
+                 commit_hot_src = commit_hot_src + 1) begin : gen_commit_hot_lookup
+                wire [`REG_DATA_WIDTH-1:0] commit_src_wdata =
+                    commit_reg_wdata_candidates_i[commit_hot_src];
+                wire [`DTCM_ADDR_WIDTH-1:0] commit_hot_base_offset =
+                    commit_src_wdata[`DTCM_ADDR_WIDTH-1:0];
+                wire [`DTCM_ADDR_WIDTH-1:0] commit_hot_offset =
+                    commit_hot_base_offset +
+                    dec_imm_i[`DTCM_ADDR_WIDTH-1:0];
+                wire commit_hot_offset_wrap =
+                    dec_imm_i[`REG_DATA_WIDTH-1] ?
+                        (commit_hot_offset > commit_hot_base_offset) :
+                        (commit_hot_offset < commit_hot_base_offset);
+                wire commit_hot_cacheable =
+                    !commit_hot_offset_wrap &&
+                    (commit_src_wdata[
+                        `BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
+                     HOT_CACHE_DTCM_TAG);
+                wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] commit_hot_beat =
+                    commit_hot_offset[
+                        `DTCM_ADDR_WIDTH-1:HOT_CACHE_BYTE_BITS];
+                wire [HOT_CACHE_IDX_WIDTH-1:0] commit_hot_idx;
+                wire [HOT_CACHE_TAG_WIDTH-1:0] commit_hot_tag;
+
+                if (HOT_CACHE_INDEX_BITS == 0) begin : gen_single_entry_index
+                    assign commit_hot_idx = {HOT_CACHE_IDX_WIDTH{1'b0}};
+                    assign commit_hot_tag = commit_hot_beat;
+                end else begin : gen_multi_entry_index
+                    assign commit_hot_idx =
+                        commit_hot_beat[HOT_CACHE_INDEX_BITS-1:0];
+                    assign commit_hot_tag =
+                        commit_hot_beat[
+                            HOT_CACHE_OFFSET_BEAT_WIDTH-1:
+                            HOT_CACHE_INDEX_BITS];
+                end
+
+                wire commit_hot_match0;
+                wire commit_hot_match1;
+                hot_cache_pending_match #(
+                    .TAG_WIDTH(HOT_CACHE_TAG_WIDTH),
+                    .IDX_WIDTH(HOT_CACHE_IDX_WIDTH),
+                    .WAYS(HOT_CACHE_WAYS)
+                ) u_commit_hot_pending_match (
+                    .lookup_cacheable_i(commit_hot_cacheable),
+                    .lookup_idx_i(commit_hot_idx),
+                    .lookup_tag_i(commit_hot_tag),
+                    .stored_valid0_i(hot_valid0[commit_hot_idx]),
+                    .stored_tag0_i(hot_tag0[commit_hot_idx]),
+                    .stored_valid1_i(hot_valid1[commit_hot_idx]),
+                    .stored_tag1_i(hot_tag1[commit_hot_idx]),
+                    .pending_valid_i(hot_meta_event_valid_q),
+                    .pending_clear_i(hot_meta_event_clear_q),
+                    .pending_full_i(hot_meta_event_full_q),
+                    .pending_idx_i(hot_meta_event_idx_q),
+                    .pending_tag_i(hot_meta_event_tag_q),
+                    .pending_way_i(hot_meta_event_way_q),
+                    .match0_o(commit_hot_match0),
+                    .match1_o(commit_hot_match1)
+                );
+                wire commit_hot_match =
+                    commit_hot_match0 || commit_hot_match1;
+                wire commit_hot_misaligned_load =
+                    (dec_info_bus_i[`DECINFO_MEM_LW] &&
+                     (commit_hot_offset[1:0] != 2'b00)) ||
+                    ((dec_info_bus_i[`DECINFO_MEM_LH] ||
+                      dec_info_bus_i[`DECINFO_MEM_LHU]) &&
+                     commit_hot_offset[0]) ||
+                    (ENABLE_RV64 && dec_info_bus_i[`DECINFO_MEM_LWU] &&
+                     (commit_hot_offset[1:0] != 2'b00)) ||
+                    (ENABLE_RV64 && dec_info_bus_i[`DECINFO_MEM_LD] &&
+                     (commit_hot_offset[2:0] != 3'b000));
+                assign commit_src_hot_load_candidate[commit_hot_src] =
+                    current_is_load &&
+                    !commit_hot_misaligned_load &&
+                    !(ENABLE_A && dec_info_bus_i[`DECINFO_MEM_AMO]);
+                assign commit_src_hot_hit_candidate[commit_hot_src] =
+                    commit_src_hot_load_candidate[commit_hot_src] &&
+                    commit_hot_match;
+                assign commit_src_hot_way_candidate[commit_hot_src] =
+                    commit_hot_match1 && !commit_hot_match0;
+                for (genvar meta_lane = 0;
+                     meta_lane < HOT_META_LANES;
+                     meta_lane++) begin : gen_meta_collision_match
+                    assign commit_src_hot_idx_match
+                        [meta_lane][commit_hot_src] =
+                        meta_collision_idx[meta_lane] == commit_hot_idx;
+                end
+            end
+
+            wire commit_hot_load_candidate =
+                commit_src_hot_load_candidate[commit_reg_wdata_src_sel_i];
+            wire commit_hot_load_hit_candidate =
+                commit_src_hot_hit_candidate[commit_reg_wdata_src_sel_i];
+            wire commit_hot_way =
+                commit_src_hot_way_candidate[commit_reg_wdata_src_sel_i];
+            wire [HOT_META_LANES-1:0] commit_hot_idx_match;
+            for (genvar meta_lane = 0;
+                 meta_lane < HOT_META_LANES;
+                 meta_lane++) begin : gen_commit_meta_collision_select
+                assign commit_hot_idx_match[meta_lane] =
+                    commit_src_hot_idx_match[meta_lane]
+                        [commit_reg_wdata_src_sel_i];
             end
 
             // There are only 2**COMMIT_ID_WIDTH retained AGU values (four in the
@@ -733,17 +1084,24 @@ module dispatch #(
             // late HDU dependency-id mux in front of an offset adder and RAM read.
             // The valid vectors remain shared; their independent indexed reads
             // contain no HDU/dependency-id signal.
-            wire [AGU_FORWARD_DEPTH-1:0] current_fwd_hot_eligible_candidate;
+            wire [AGU_FORWARD_DEPTH-1:0] current_fwd_hot_load_candidate;
             wire [AGU_FORWARD_DEPTH-1:0] current_fwd_hot_hit_candidate;
             wire [AGU_FORWARD_DEPTH-1:0] current_fwd_hot_way_candidate;
+            wire [HOT_META_LANES-1:0][AGU_FORWARD_DEPTH-1:0]
+                current_fwd_hot_idx_match;
+            wire [AGU_FORWARD_DEPTH-1:0] wait_fwd_hot_load_candidate;
+            wire [AGU_FORWARD_DEPTH-1:0] wait_fwd_hot_hit_candidate;
+            wire [AGU_FORWARD_DEPTH-1:0] wait_fwd_hot_way_candidate;
+            wire [HOT_META_LANES-1:0][AGU_FORWARD_DEPTH-1:0]
+                wait_fwd_hot_idx_match;
             for (genvar hot_fwd_id = 0;
                  hot_fwd_id < AGU_FORWARD_DEPTH;
                  hot_fwd_id = hot_fwd_id + 1) begin : gen_current_fwd_hot_lookup
                 wire [`DTCM_ADDR_WIDTH-1:0] fwd_hot_base_offset =
                     agu_forward_data[hot_fwd_id][`DTCM_ADDR_WIDTH-1:0];
                 wire [`DTCM_ADDR_WIDTH-1:0] fwd_hot_offset =
-                    fwd_hot_base_offset +
-                    dec_imm_i[`DTCM_ADDR_WIDTH-1:0];
+                    current_fwd_mem_addr_sum[hot_fwd_id]
+                        [`DTCM_ADDR_WIDTH-1:0];
                 wire fwd_hot_offset_wrap =
                     dec_imm_i[`REG_DATA_WIDTH-1] ?
                         (fwd_hot_offset > fwd_hot_base_offset) :
@@ -777,15 +1135,29 @@ module dispatch #(
                 reg [HOT_CACHE_TAG_WIDTH-1:0]
                     fwd_hot_tag1 [0:HOT_CACHE_SETS-1];
 
-                wire fwd_hot_match0 =
-                    fwd_hot_cacheable &&
-                    hot_valid0[fwd_hot_idx] &&
-                    (fwd_hot_tag0[fwd_hot_idx] == fwd_hot_tag);
-                wire fwd_hot_match1 =
-                    (HOT_CACHE_WAYS == 2) &&
-                    fwd_hot_cacheable &&
-                    hot_valid1[fwd_hot_idx] &&
-                    (fwd_hot_tag1[fwd_hot_idx] == fwd_hot_tag);
+                wire fwd_hot_match0;
+                wire fwd_hot_match1;
+                hot_cache_pending_match #(
+                    .TAG_WIDTH(HOT_CACHE_TAG_WIDTH),
+                    .IDX_WIDTH(HOT_CACHE_IDX_WIDTH),
+                    .WAYS(HOT_CACHE_WAYS)
+                ) u_fwd_hot_pending_match (
+                    .lookup_cacheable_i(fwd_hot_cacheable),
+                    .lookup_idx_i(fwd_hot_idx),
+                    .lookup_tag_i(fwd_hot_tag),
+                    .stored_valid0_i(hot_valid0[fwd_hot_idx]),
+                    .stored_tag0_i(fwd_hot_tag0[fwd_hot_idx]),
+                    .stored_valid1_i(hot_valid1[fwd_hot_idx]),
+                    .stored_tag1_i(fwd_hot_tag1[fwd_hot_idx]),
+                    .pending_valid_i(hot_meta_event_valid_q),
+                    .pending_clear_i(hot_meta_event_clear_q),
+                    .pending_full_i(hot_meta_event_full_q),
+                    .pending_idx_i(hot_meta_event_idx_q),
+                    .pending_tag_i(hot_meta_event_tag_q),
+                    .pending_way_i(hot_meta_event_way_q),
+                    .match0_o(fwd_hot_match0),
+                    .match1_o(fwd_hot_match1)
+                );
                 wire fwd_hot_match = fwd_hot_match0 || fwd_hot_match1;
                 wire fwd_hot_misaligned_load =
                     (dec_info_bus_i[`DECINFO_MEM_LW] &&
@@ -797,52 +1169,138 @@ module dispatch #(
                      (fwd_hot_offset[1:0] != 2'b00)) ||
                     (ENABLE_RV64 && dec_info_bus_i[`DECINFO_MEM_LD] &&
                      (fwd_hot_offset[2:0] != 3'b000));
-                wire fwd_hot_misaligned_store =
-                    (dec_info_bus_i[`DECINFO_MEM_SW] &&
-                     (fwd_hot_offset[1:0] != 2'b00)) ||
-                    (dec_info_bus_i[`DECINFO_MEM_SH] &&
-                     fwd_hot_offset[0]) ||
-                    (ENABLE_RV64 && dec_info_bus_i[`DECINFO_MEM_SD] &&
-                     (fwd_hot_offset[2:0] != 3'b000));
                 wire fwd_hot_load_candidate =
                     current_is_load &&
                     !fwd_hot_misaligned_load &&
                     !(ENABLE_A && dec_info_bus_i[`DECINFO_MEM_AMO]);
-                wire fwd_hot_store_candidate =
-                    current_is_store &&
-                    !fwd_hot_misaligned_store &&
-                    !(ENABLE_A && dec_info_bus_i[`DECINFO_MEM_AMO]);
 
-                assign current_fwd_hot_eligible_candidate[hot_fwd_id] =
-                    fwd_hot_load_candidate || fwd_hot_store_candidate;
+                assign current_fwd_hot_load_candidate[hot_fwd_id] =
+                    fwd_hot_load_candidate;
                 assign current_fwd_hot_hit_candidate[hot_fwd_id] =
-                    current_fwd_hot_eligible_candidate[hot_fwd_id] &&
+                    current_fwd_hot_load_candidate[hot_fwd_id] &&
                     fwd_hot_match;
                 assign current_fwd_hot_way_candidate[hot_fwd_id] =
                     fwd_hot_match1 && !fwd_hot_match0;
+                for (genvar meta_lane = 0;
+                     meta_lane < HOT_META_LANES;
+                     meta_lane++) begin : gen_current_meta_collision_match
+                    assign current_fwd_hot_idx_match
+                        [meta_lane][hot_fwd_id] =
+                        meta_collision_idx[meta_lane] == fwd_hot_idx;
+                end
+
+                // A held load may wake from any retained AGU producer.  Its
+                // dependency-valid bit used to select agu_forward_data before
+                // the offset adder and directory read.  Evaluate every small
+                // producer bank with the held immediate in parallel instead;
+                // the late valid/id pair selects only the resulting hit token.
+                wire [`DTCM_ADDR_WIDTH-1:0] wait_fwd_hot_base_offset =
+                    agu_forward_data[hot_fwd_id][`DTCM_ADDR_WIDTH-1:0];
+                wire [`DTCM_ADDR_WIDTH-1:0] wait_fwd_hot_offset =
+                    wait_fwd_hot_base_offset +
+                    wait_dec_imm[`DTCM_ADDR_WIDTH-1:0];
+                wire wait_fwd_hot_offset_wrap =
+                    wait_dec_imm[`REG_DATA_WIDTH-1] ?
+                        (wait_fwd_hot_offset > wait_fwd_hot_base_offset) :
+                        (wait_fwd_hot_offset < wait_fwd_hot_base_offset);
+                wire wait_fwd_hot_cacheable =
+                    !wait_fwd_hot_offset_wrap &&
+                    (agu_forward_data[hot_fwd_id][
+                        `BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
+                     HOT_CACHE_DTCM_TAG);
+                wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] wait_fwd_hot_beat =
+                    wait_fwd_hot_offset[
+                        `DTCM_ADDR_WIDTH-1:HOT_CACHE_BYTE_BITS];
+                wire [HOT_CACHE_IDX_WIDTH-1:0] wait_fwd_hot_idx;
+                wire [HOT_CACHE_TAG_WIDTH-1:0] wait_fwd_hot_tag;
+
+                if (HOT_CACHE_INDEX_BITS == 0) begin : gen_wait_single_entry_index
+                    assign wait_fwd_hot_idx = {HOT_CACHE_IDX_WIDTH{1'b0}};
+                    assign wait_fwd_hot_tag = wait_fwd_hot_beat;
+                end else begin : gen_wait_multi_entry_index
+                    assign wait_fwd_hot_idx =
+                        wait_fwd_hot_beat[HOT_CACHE_INDEX_BITS-1:0];
+                    assign wait_fwd_hot_tag =
+                        wait_fwd_hot_beat[
+                            HOT_CACHE_OFFSET_BEAT_WIDTH-1:HOT_CACHE_INDEX_BITS];
+                end
+
+                wire wait_fwd_hot_match0;
+                wire wait_fwd_hot_match1;
+                hot_cache_pending_match #(
+                    .TAG_WIDTH(HOT_CACHE_TAG_WIDTH),
+                    .IDX_WIDTH(HOT_CACHE_IDX_WIDTH),
+                    .WAYS(HOT_CACHE_WAYS)
+                ) u_wait_fwd_hot_pending_match (
+                    .lookup_cacheable_i(wait_fwd_hot_cacheable),
+                    .lookup_idx_i(wait_fwd_hot_idx),
+                    .lookup_tag_i(wait_fwd_hot_tag),
+                    .stored_valid0_i(hot_valid0[wait_fwd_hot_idx]),
+                    .stored_tag0_i(fwd_hot_tag0[wait_fwd_hot_idx]),
+                    .stored_valid1_i(hot_valid1[wait_fwd_hot_idx]),
+                    .stored_tag1_i(fwd_hot_tag1[wait_fwd_hot_idx]),
+                    .pending_valid_i(hot_meta_event_valid_q),
+                    .pending_clear_i(hot_meta_event_clear_q),
+                    .pending_full_i(hot_meta_event_full_q),
+                    .pending_idx_i(hot_meta_event_idx_q),
+                    .pending_tag_i(hot_meta_event_tag_q),
+                    .pending_way_i(hot_meta_event_way_q),
+                    .match0_o(wait_fwd_hot_match0),
+                    .match1_o(wait_fwd_hot_match1)
+                );
+                wire wait_fwd_hot_match =
+                    wait_fwd_hot_match0 || wait_fwd_hot_match1;
+                wire wait_fwd_hot_misaligned_load =
+                    (wait_dec_info_bus[`DECINFO_MEM_LW] &&
+                     (wait_fwd_hot_offset[1:0] != 2'b00)) ||
+                    ((wait_dec_info_bus[`DECINFO_MEM_LH] ||
+                      wait_dec_info_bus[`DECINFO_MEM_LHU]) &&
+                     wait_fwd_hot_offset[0]) ||
+                    (ENABLE_RV64 && wait_dec_info_bus[`DECINFO_MEM_LWU] &&
+                     (wait_fwd_hot_offset[1:0] != 2'b00)) ||
+                    (ENABLE_RV64 && wait_dec_info_bus[`DECINFO_MEM_LD] &&
+                     (wait_fwd_hot_offset[2:0] != 3'b000));
+                wire wait_fwd_hot_load_eligible =
+                    wait_is_load &&
+                    !wait_fwd_hot_misaligned_load &&
+                    !(ENABLE_A && wait_dec_info_bus[`DECINFO_MEM_AMO]);
+
+                assign wait_fwd_hot_load_candidate[hot_fwd_id] =
+                    wait_fwd_hot_load_eligible;
+                assign wait_fwd_hot_hit_candidate[hot_fwd_id] =
+                    wait_fwd_hot_load_eligible && wait_fwd_hot_match;
+                assign wait_fwd_hot_way_candidate[hot_fwd_id] =
+                    wait_fwd_hot_match1 && !wait_fwd_hot_match0;
+                for (genvar meta_lane = 0;
+                     meta_lane < HOT_META_LANES;
+                     meta_lane++) begin : gen_wait_meta_collision_match
+                    assign wait_fwd_hot_idx_match
+                        [meta_lane][hot_fwd_id] =
+                        meta_collision_idx[meta_lane] == wait_fwd_hot_idx;
+                end
 
                 always_ff @(posedge clk) begin
-                    if (lsu_hot_cache_meta_valid_i &&
-                        !lsu_hot_cache_meta_clear_i) begin
+                    if (hot_meta_event_valid_q &&
+                        !hot_meta_event_clear_q) begin
                         if ((HOT_CACHE_WAYS == 2) &&
-                            lsu_hot_cache_meta_way_i) begin
-                            fwd_hot_tag1[meta_hot_idx] <= meta_hot_tag;
+                            hot_meta_event_way_q) begin
+                            fwd_hot_tag1[hot_meta_event_idx_q] <=
+                                hot_meta_event_tag_q;
                         end else begin
-                            fwd_hot_tag0[meta_hot_idx] <= meta_hot_tag;
+                            fwd_hot_tag0[hot_meta_event_idx_q] <=
+                                hot_meta_event_tag_q;
                         end
                     end
                 end
             end
 
-            // The wait entry already keeps its immediate and either the resolved
-            // operand or the producer-indexed AGU-forward value.  Rebuild only
-            // the DTCM-local offset here instead of registering a full effective
-            // address on every wakeup.  Both sources are state from the previous
-            // edge, so a live completion cannot feed back through this lookup.
+            // Keep the resolved operand lookup independent from the retained
+            // AGU banks above.  A wakeup-valid bit therefore cannot select the
+            // address feeding this adder or directory RAM.
             wire wait_hot_base_ready =
-                wait_rs1_ready || wait_rs1_agu_bypass_hold_now;
+                wait_rs1_ready;
             wire [`BUS_ADDR_WIDTH-1:0] wait_hot_base =
-                wait_rs1_rdata_mem_fast;
+                wait_rs1_rdata[`BUS_ADDR_WIDTH-1:0];
             wire [`DTCM_ADDR_WIDTH-1:0] wait_hot_base_offset =
                 wait_hot_base[`DTCM_ADDR_WIDTH-1:0];
             wire [`DTCM_ADDR_WIDTH-1:0] wait_hot_offset =
@@ -870,15 +1328,29 @@ module dispatch #(
                     wait_hot_beat[HOT_CACHE_OFFSET_BEAT_WIDTH-1:HOT_CACHE_INDEX_BITS];
             end
 
-            wire wait_hot_match0 =
-                wait_hot_cacheable &&
-                hot_valid0[wait_hot_idx] &&
-                (hot_tag0[wait_hot_idx] == wait_hot_tag);
-            wire wait_hot_match1 =
-                (HOT_CACHE_WAYS == 2) &&
-                wait_hot_cacheable &&
-                hot_valid1[wait_hot_idx] &&
-                (hot_tag1[wait_hot_idx] == wait_hot_tag);
+            wire wait_hot_match0;
+            wire wait_hot_match1;
+            hot_cache_pending_match #(
+                .TAG_WIDTH(HOT_CACHE_TAG_WIDTH),
+                .IDX_WIDTH(HOT_CACHE_IDX_WIDTH),
+                .WAYS(HOT_CACHE_WAYS)
+            ) u_wait_hot_pending_match (
+                .lookup_cacheable_i(wait_hot_cacheable),
+                .lookup_idx_i(wait_hot_idx),
+                .lookup_tag_i(wait_hot_tag),
+                .stored_valid0_i(hot_valid0[wait_hot_idx]),
+                .stored_tag0_i(hot_tag0[wait_hot_idx]),
+                .stored_valid1_i(hot_valid1[wait_hot_idx]),
+                .stored_tag1_i(hot_tag1[wait_hot_idx]),
+                .pending_valid_i(hot_meta_event_valid_q),
+                .pending_clear_i(hot_meta_event_clear_q),
+                .pending_full_i(hot_meta_event_full_q),
+                .pending_idx_i(hot_meta_event_idx_q),
+                .pending_tag_i(hot_meta_event_tag_q),
+                .pending_way_i(hot_meta_event_way_q),
+                .match0_o(wait_hot_match0),
+                .match1_o(wait_hot_match1)
+            );
             wire wait_hot_match = wait_hot_match0 || wait_hot_match1;
             wire wait_hot_way = wait_hot_match1 && !wait_hot_match0;
             wire wait_hot_misaligned =
@@ -895,27 +1367,66 @@ module dispatch #(
                 wait_is_load &&
                 !wait_hot_misaligned &&
                 !(ENABLE_A && wait_dec_info_bus[`DECINFO_MEM_AMO]);
+            wire wait_hot_fwd_selected = wait_rs1_agu_bypass_hold_now;
+            wire wait_hot_load_candidate_selected =
+                wait_hot_fwd_selected ?
+                    wait_fwd_hot_load_candidate[wait_rs1_dep_id] :
+                    wait_hot_load_candidate;
             wire wait_hot_hit_candidate =
-                wait_hot_load_candidate &&
-                wait_hot_match;
-            wire wait_hot_way_candidate = wait_hot_way;
-            wire current_rf_hot_eligible_candidate =
-                current_hot_load_candidate || current_hot_store_candidate;
-            wire current_rf_hot_hit_candidate =
-                current_rf_hot_eligible_candidate &&
+                wait_hot_fwd_selected ?
+                    wait_fwd_hot_hit_candidate[wait_rs1_dep_id] :
+                    (wait_hot_load_candidate && wait_hot_match);
+            wire wait_hot_way_candidate =
+                wait_hot_fwd_selected ?
+                    wait_fwd_hot_way_candidate[wait_rs1_dep_id] :
+                    wait_hot_way;
+            wire current_rf_hot_load_hit_candidate =
+                current_hot_load_candidate &&
                 current_hot_match;
-            wire current_hot_eligible_candidate =
-                current_rs1_agu_forward_hold ?
-                    current_fwd_hot_eligible_candidate[hdu_rs1_dep_id] :
-                    current_rf_hot_eligible_candidate;
-            wire current_hot_hit_candidate =
-                current_rs1_agu_forward_hold ?
+            wire current_gpr_hot_load_candidate =
+                current_gpr_write_through ?
+                    commit_hot_load_candidate :
+                    (current_gpr_raw_selected && current_hot_load_candidate);
+            wire current_gpr_hot_load_hit_candidate =
+                current_gpr_write_through ?
+                    commit_hot_load_hit_candidate :
+                    (current_gpr_raw_selected &&
+                     current_rf_hot_load_hit_candidate);
+            wire current_gpr_hot_way_candidate =
+                current_gpr_write_through ?
+                    commit_hot_way : current_hot_way;
+            wire [HOT_META_LANES-1:0] current_gpr_hot_idx_match;
+            for (genvar meta_lane = 0;
+                 meta_lane < HOT_META_LANES;
+                 meta_lane++) begin : gen_current_gpr_meta_collision_match
+                assign current_gpr_hot_idx_match[meta_lane] =
+                    current_gpr_write_through ?
+                        commit_hot_idx_match[meta_lane] :
+                        (meta_collision_idx[meta_lane] == current_hot_idx);
+            end
+            wire current_hot_load_candidate_selected =
+                current_rs1_agu_forward_candidate ?
+                    current_fwd_hot_load_candidate[hdu_rs1_dep_id] :
+                    current_gpr_hot_load_candidate;
+            wire current_hot_load_hit_candidate =
+                current_rs1_agu_forward_candidate ?
                     current_fwd_hot_hit_candidate[hdu_rs1_dep_id] :
-                    current_rf_hot_hit_candidate;
+                    current_gpr_hot_load_hit_candidate;
             wire current_hot_way_candidate =
-                current_rs1_agu_forward_hold ?
+                current_rs1_agu_forward_candidate ?
                     current_fwd_hot_way_candidate[hdu_rs1_dep_id] :
-                    current_hot_way;
+                    current_gpr_hot_way_candidate;
+            wire [HOT_META_LANES-1:0]
+                current_hot_idx_match_selected;
+            for (genvar meta_lane = 0;
+                 meta_lane < HOT_META_LANES;
+                 meta_lane++) begin : gen_current_meta_collision_select
+                assign current_hot_idx_match_selected[meta_lane] =
+                    current_rs1_agu_forward_candidate ?
+                        current_fwd_hot_idx_match[meta_lane]
+                            [hdu_rs1_dep_id] :
+                        current_gpr_hot_idx_match[meta_lane];
+            end
             wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] pipe_hot_beat =
                 mem_addr_o[`DTCM_ADDR_WIDTH-1:HOT_CACHE_BYTE_BITS];
             wire [HOT_CACHE_IDX_WIDTH-1:0] pipe_hot_idx;
@@ -925,69 +1436,118 @@ module dispatch #(
                 assign pipe_hot_idx = pipe_hot_beat[HOT_CACHE_INDEX_BITS-1:0];
             end
 
-            // Remember only the directory mutation that can race the token
-            // captured on the same edge.  Comparing its registered set number
-            // is much smaller than routing every fill through a global epoch,
-            // and unrelated sets retain their hit token.
-            reg hot_meta_event_valid_q;
-            reg hot_meta_event_full_q;
-            reg [HOT_CACHE_IDX_WIDTH-1:0] hot_meta_event_idx_q;
-            always_ff @(posedge clk or negedge rst_n) begin
-                if (!rst_n) begin
-                    hot_meta_event_valid_q <= 1'b0;
-                    hot_meta_event_full_q <= 1'b0;
-                    hot_meta_event_idx_q <= {HOT_CACHE_IDX_WIDTH{1'b0}};
-                end else begin
-                    hot_meta_event_valid_q <=
-                        lsu_hot_cache_meta_clear_i ||
-                        lsu_hot_cache_meta_valid_i;
-                    hot_meta_event_full_q <=
-                        lsu_hot_cache_meta_clear_i &&
-                        !lsu_hot_cache_meta_valid_i;
-                    if (lsu_hot_cache_meta_valid_i) begin
-                        hot_meta_event_idx_q <= meta_hot_idx;
-                    end
-                end
-            end
-
+            // This is a self-qualified load-hit token, not a generic directory
+            // match.  Stores allocate or clear their data entry from LSU-local
+            // victim state and never consume this token or its way.  Keep the
+            // already-existing issue-source choice after the parallel lookups;
+            // no accept/completion signal is routed in front of either adder or
+            // tag RAM.  dispatch_pipe adds issue validity only at the final
+            // one-bit token register.
             assign issue_lsu_hot_hit =
                 issue_from_wait ? wait_hot_hit_candidate :
-                                  current_hot_hit_candidate;
+                                  current_hot_load_hit_candidate;
             assign issue_lsu_hot_way =
-                issue_from_wait ? wait_hot_way_candidate :
-                                  current_hot_way_candidate;
+                issue_from_wait ?
+                    (wait_hot_hit_candidate && wait_hot_way_candidate) :
+                    (current_hot_load_hit_candidate &&
+                     current_hot_way_candidate);
+
+            // The raw GPR lookup begins at the asynchronous register-file
+            // read and is the only current-issue source on that long path.
+            // Give it an independent dispatch-boundary token so it does not
+            // first cross the wait/AGU-forward/WBU source mux.  The two lanes
+            // remain mutually exclusive and are recombined after the flops.
+            wire current_raw_hot_selected =
+                !issue_from_wait &&
+                !current_rs1_agu_forward_candidate &&
+                current_gpr_raw_selected;
+            assign issue_lsu_hot_raw_hit =
+                current_raw_hot_selected &&
+                current_hot_load_candidate && current_hot_match;
+            assign issue_lsu_hot_raw_way =
+                issue_lsu_hot_raw_hit && current_hot_way;
+
+            wire current_nonraw_gpr_hot_hit =
+                current_gpr_write_through &&
+                commit_hot_load_hit_candidate;
+            wire current_nonraw_gpr_hot_way =
+                current_nonraw_gpr_hot_hit && commit_hot_way;
+            wire current_nonraw_hot_hit =
+                current_rs1_agu_forward_candidate ?
+                    current_fwd_hot_hit_candidate[hdu_rs1_dep_id] :
+                    current_nonraw_gpr_hot_hit;
+            wire current_nonraw_hot_way =
+                current_rs1_agu_forward_candidate ?
+                    (current_fwd_hot_hit_candidate[hdu_rs1_dep_id] &&
+                     current_fwd_hot_way_candidate[hdu_rs1_dep_id]) :
+                    current_nonraw_gpr_hot_way;
+            assign issue_lsu_hot_nonraw_hit =
+                issue_from_wait ? wait_hot_hit_candidate :
+                                  current_nonraw_hot_hit;
+            assign issue_lsu_hot_nonraw_way =
+                issue_from_wait ?
+                    (wait_hot_hit_candidate && wait_hot_way_candidate) :
+                    current_nonraw_hot_way;
             assign issue_lsu_hot_cache_epoch =
                 {LSU_HOT_CACHE_EPOCH_WIDTH{1'b0}};
 
-            wire pipe_hot_registered_meta_conflict =
-                hot_meta_event_valid_q &&
-                (hot_meta_event_full_q ||
-                 (hot_meta_event_idx_q == pipe_hot_idx));
-            wire pipe_hot_current_meta_conflict =
-                (lsu_hot_cache_meta_clear_i &&
-                 !lsu_hot_cache_meta_valid_i) ||
-                (lsu_hot_cache_meta_valid_i &&
-                 (meta_hot_idx == pipe_hot_idx));
-            wire pipe_hot_token_current =
-                !pipe_hot_registered_meta_conflict;
-            // The registered conflict suppresses a freshly captured token and
-            // also hard-kills it if the pipe becomes held in that cycle.  The
-            // live conflict kills an already-held token on its update edge.
+            // Terminate a metadata mutation at the dispatch-pipe boundary.
+            // The directory overlay still uses hot_meta_event_*_q so a token
+            // looked up after that event sees the exact post-event contents.
+            // A token already entering or held in the pipe, however, must be
+            // invalidated on the edge that samples the raw LSU mutation.
+            // Compare each independent LSU owner lane against the address the
+            // pipe will own after that edge, then register only the OR of the
+            // one-bit collisions.  Consequently owner/address selection and
+            // hot_meta_event_idx_q can no longer pass through hot-hit wakeup,
+            // HDU stall/flush and the wide dispatch/IFU control endpoints.
+            wire pipe_payload_update =
+                !dispatch_pipe_stall_flag[`CU_STALL_DISPATCH];
+            wire [HOT_META_LANES-1:0]
+                wait_hot_idx_match_selected;
+            wire [HOT_META_LANES-1:0] incoming_hot_idx_match;
+            wire [HOT_META_LANES-1:0] pipe_hot_idx_match;
+            for (genvar meta_lane = 0;
+                 meta_lane < HOT_META_LANES;
+                 meta_lane++) begin : gen_pipe_meta_collision_select
+                assign wait_hot_idx_match_selected[meta_lane] =
+                    wait_hot_fwd_selected ?
+                        wait_fwd_hot_idx_match[meta_lane]
+                            [wait_rs1_dep_id] :
+                        (meta_collision_idx[meta_lane] == wait_hot_idx);
+                assign incoming_hot_idx_match[meta_lane] =
+                    issue_from_wait ?
+                        wait_hot_idx_match_selected[meta_lane] :
+                        current_hot_idx_match_selected[meta_lane];
+                assign pipe_hot_idx_match[meta_lane] =
+                    pipe_payload_update ?
+                        incoming_hot_idx_match[meta_lane] :
+                        (meta_collision_idx[meta_lane] == pipe_hot_idx);
+            end
+            wire raw_hot_meta_full_clear =
+                lsu_hot_cache_meta_clear_i &&
+                !lsu_hot_cache_meta_valid_i;
+            reg pipe_hot_meta_conflict_q;
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    pipe_hot_meta_conflict_q <= 1'b0;
+                end else begin
+                    pipe_hot_meta_conflict_q <=
+                        raw_hot_meta_full_clear ||
+                        (|(meta_collision_valid & pipe_hot_idx_match));
+                end
+            end
+
             assign pipe_lsu_hot_cache_meta_conflict =
-                pipe_hot_registered_meta_conflict ||
-                pipe_hot_current_meta_conflict;
-            wire pipe_hot_load_candidate =
-                pipe_inst_valid_o && req_mem_o && mem_op_load_o &&
-                !mem_misaligned_load_o && !mem_op_amo_o;
-            wire pipe_hot_store_candidate =
-                pipe_inst_valid_o && req_mem_o && mem_op_store_o &&
-                !mem_misaligned_store_o && !mem_op_amo_o;
-            wire pipe_lsu_hot_cache_hit_valid =
-                pipe_lsu_hot_cache_hit && pipe_hot_token_current &&
-                (pipe_hot_load_candidate || pipe_hot_store_candidate);
+                pipe_hot_meta_conflict_q;
+            // dispatch_pipe owns all local validity/MEM/conflict qualification;
+            // this level only forwards the resulting stable action token.
+            wire pipe_lsu_hot_cache_load_hit =
+                pipe_lsu_hot_cache_hit;
             assign lsu_hot_cache_way_o =
-                pipe_lsu_hot_cache_hit_valid && pipe_lsu_hot_cache_way;
-            assign lsu_hot_cache_hit_o = pipe_lsu_hot_cache_hit_valid;
+                pipe_lsu_hot_cache_load_hit && pipe_lsu_hot_cache_way;
+            assign lsu_hot_cache_hit_o = pipe_lsu_hot_cache_load_hit;
 
 
             always_ff @(posedge clk or negedge rst_n) begin
@@ -995,28 +1555,34 @@ module dispatch #(
                     hot_valid0 <= {HOT_CACHE_SETS{1'b0}};
                     hot_valid1 <= {HOT_CACHE_SETS{1'b0}};
                 end else begin
-                    if (lsu_hot_cache_meta_clear_i && !lsu_hot_cache_meta_valid_i) begin
+                    if (hot_meta_event_full_q) begin
                         hot_valid0 <= {HOT_CACHE_SETS{1'b0}};
                         hot_valid1 <= {HOT_CACHE_SETS{1'b0}};
-                    end else if (lsu_hot_cache_meta_clear_i) begin
-                        hot_valid0[meta_hot_idx] <= 1'b0;
-                        hot_valid1[meta_hot_idx] <= 1'b0;
-                    end else if (lsu_hot_cache_meta_valid_i) begin
-                        if ((HOT_CACHE_WAYS == 2) && lsu_hot_cache_meta_way_i) begin
-                            hot_valid1[meta_hot_idx] <= 1'b1;
+                    end else if (hot_meta_event_valid_q &&
+                                 hot_meta_event_clear_q) begin
+                        hot_valid0[hot_meta_event_idx_q] <= 1'b0;
+                        hot_valid1[hot_meta_event_idx_q] <= 1'b0;
+                    end else if (hot_meta_event_valid_q) begin
+                        if ((HOT_CACHE_WAYS == 2) &&
+                            hot_meta_event_way_q) begin
+                            hot_valid1[hot_meta_event_idx_q] <= 1'b1;
                         end else begin
-                            hot_valid0[meta_hot_idx] <= 1'b1;
+                            hot_valid0[hot_meta_event_idx_q] <= 1'b1;
                         end
                     end
                 end
             end
 
             always_ff @(posedge clk) begin
-                if (lsu_hot_cache_meta_valid_i && !lsu_hot_cache_meta_clear_i) begin
-                    if ((HOT_CACHE_WAYS == 2) && lsu_hot_cache_meta_way_i) begin
-                        hot_tag1[meta_hot_idx] <= meta_hot_tag;
+                if (hot_meta_event_valid_q &&
+                    !hot_meta_event_clear_q) begin
+                    if ((HOT_CACHE_WAYS == 2) &&
+                        hot_meta_event_way_q) begin
+                        hot_tag1[hot_meta_event_idx_q] <=
+                            hot_meta_event_tag_q;
                     end else begin
-                        hot_tag0[meta_hot_idx] <= meta_hot_tag;
+                        hot_tag0[hot_meta_event_idx_q] <=
+                            hot_meta_event_tag_q;
                     end
                 end
             end
@@ -1024,6 +1590,10 @@ module dispatch #(
         end else begin : gen_no_dispatch_lsu_hot_cache
             assign issue_lsu_hot_hit = 1'b0;
             assign issue_lsu_hot_way = 1'b0;
+            assign issue_lsu_hot_nonraw_hit = 1'b0;
+            assign issue_lsu_hot_nonraw_way = 1'b0;
+            assign issue_lsu_hot_raw_hit = 1'b0;
+            assign issue_lsu_hot_raw_way = 1'b0;
             assign issue_lsu_hot_cache_epoch =
                 {LSU_HOT_CACHE_EPOCH_WIDTH{1'b0}};
             assign pipe_lsu_hot_cache_meta_conflict = 1'b0;
@@ -1034,7 +1604,10 @@ module dispatch #(
 
     assign hazard_stall_o = queue_stall;
 
-    wire issue_inst_valid = issue_accept;
+    // The dispatch pipe owns the final redirect kill.  Feed it the early
+    // accepted token so the late flush does not first pass through a second
+    // validity gate before reaching that one-bit boundary.
+    wire issue_inst_valid = issue_hdu_accept;
     wire [`DECINFO_WIDTH-1:0] issue_dec_info_bus =
         issue_from_wait ? wait_dec_info_bus : dec_info_bus_i;
     wire [`REG_DATA_WIDTH-1:0] issue_dec_imm =
@@ -1055,7 +1628,7 @@ module dispatch #(
             assign issue_inst_len_2 = issue_from_wait ? wait_inst_len_2 : inst_len_2_i;
 
             always_ff @(posedge clk) begin
-                if (wait_capture_update) begin
+                if (wait_payload_local_update) begin
                     wait_inst_len_2 <= inst_len_2_i;
                 end
             end
@@ -1099,12 +1672,16 @@ module dispatch #(
     wire [`REG_DATA_WIDTH-1:0] issue_rs1_rdata =
         issue_rs1_lsu_normal_bypass ? exu_lsu_normal_bypass_data_q :
         issue_rs1_rdata_base;
+    // Memory-address dependencies are held until the GPR/wait-slot value is
+    // available; LSU result bypass is deliberately limited to ALU, MUL and
+    // conditional-branch consumers.  Keeping that impossible bypass mux here
+    // lets a load-completion token feed back through the AGU carry chain.
     wire [`BUS_ADDR_WIDTH-1:0] issue_mem_rs1_rdata =
         !issue_is_mem_fast ? {`BUS_ADDR_WIDTH{1'b0}} :
-        issue_rs1_lsu_normal_bypass ?
-        exu_lsu_normal_bypass_data_q[`BUS_ADDR_WIDTH-1:0] :
         issue_from_wait ? wait_rs1_rdata_mem_fast :
         current_rs1_mem_addr_data;
+    wire [`BUS_ADDR_WIDTH-1:0] issue_mem_addr_precomputed =
+        issue_from_wait ? wait_mem_addr_sum : current_mem_addr_sum;
     wire [`REG_DATA_WIDTH-1:0] issue_rs2_rdata_base =
         issue_from_wait ? (issue_data_exu_local_op_pre ? wait_rs2_rdata_exu_fast :
                            wait_rs2_rdata_fast) :
@@ -1166,8 +1743,10 @@ module dispatch #(
         reg_waddr_i;
     wire issue_reg_we_raw =
         issue_from_wait ? wait_reg_we : reg_we_i;
-    wire issue_reg_we =
-        issue_accept && issue_reg_we_raw;
+    // reg_we is payload and is qualified beside the registered pipe validity.
+    // Keeping issue_accept out of this D path avoids broadcasting redirect
+    // feedback into the payload register.
+    wire issue_reg_we = issue_reg_we_raw;
     wire issue_csr_we =
         issue_accept && !issue_from_wait && csr_we_i;
     wire [`EX_INFO_BUS_WIDTH-1:0] issue_ex_info_bus =
@@ -1189,7 +1768,7 @@ module dispatch #(
         (issue_from_wait || !ENABLE_BPU_ENHANCED) ? {BPU_GHR_BITS{1'b0}} :
         pred_ghr_i;
     wire issue_illegal_inst =
-        issue_accept && !issue_from_wait && illegal_inst_i;
+        issue_hdu_accept && !issue_from_wait && illegal_inst_i;
 
     assign mem_commit_id_o = commit_id_o;
     assign mul_commit_id_o = commit_id_o;
@@ -1202,11 +1781,24 @@ module dispatch #(
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            hdu_flush_rollback <= 1'b0;
+            dispatch_flush_event_q <= 1'b0;
+            dispatch_int_event_q <= 1'b0;
+            dispatch_flush_preserve_q <= 1'b0;
+            wait_retire_event_q <= 1'b0;
+            hdu_alloc_event_q <= 1'b0;
             preserve_wait_on_flush <= 1'b0;
         end else begin
-            hdu_flush_rollback <= stall_flag_i[`CU_FLUSH] && hdu_inst_we_en;
-            preserve_wait_on_flush <= issue_current_bjp_over_wait;
+            // The EXU redirect now terminates at this raw one-bit event flop.
+            // All wait-slot decisions in the next cycle use registered local
+            // state.  Snapshotting preserve and allocation in parallel keeps
+            // branch-over-wait and HDU rollback behavior cycle-equivalent.
+            dispatch_flush_event_q <= stall_flag_i[`CU_FLUSH];
+            dispatch_int_event_q <= int_assert_i;
+            dispatch_flush_preserve_q <= preserve_wait_payload;
+            wait_retire_event_q <=
+                issue_hdu_accept && issue_from_wait && !capture_current_pre;
+            hdu_alloc_event_q <= hdu_inst_we_en;
+            preserve_wait_on_flush <= issue_current_bjp_over_wait_early;
         end
     end
 
@@ -1282,11 +1874,12 @@ module dispatch #(
         .fifo_full_o(hdu_fifo_full),
         .struct_hazard_o(hdu_struct_hazard),
         .barrier_hazard_o(hdu_barrier_hazard),
-        .raw_hazard_o(hdu_raw_hazard),
-        .hazard_blocked_o(hdu_hazard_blocked),
+        .raw_hazard_o(),
+        .hazard_blocked_o(),
         .rs1_dep_blocked_o(hdu_rs1_dep_blocked),
         .rs2_dep_blocked_o(hdu_rs2_dep_blocked),
         .agu_forward_op1_o(hdu_agu_forward_op1),
+        .agu_forward_candidate_op1_o(hdu_agu_forward_candidate_op1),
         .rs1_dep_valid_o(hdu_rs1_dep_valid),
         .rs1_dep_id_o(hdu_rs1_dep_id),
         .rs1_dep_has_older_o(),
@@ -1296,7 +1889,7 @@ module dispatch #(
     );
 
     always_ff @(posedge clk) begin
-        if (wait_valid && commit_wait_wakeup) begin
+        if (wait_valid_live && commit_wait_wakeup) begin
             if (!wait_rs1_ready && (wait_rs1_dep_id == commit_id_i)) begin
                 wait_rs1_rdata <= commit_reg_wdata_i;
             end
@@ -1314,23 +1907,22 @@ module dispatch #(
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             wait_valid <= 1'b0;
-        end else if (stall_flag_i[`CU_FLUSH] || int_assert_i) begin
-            if (int_assert_i || !preserve_wait_on_flush) begin
+        end else begin
+            // The registered event mask already makes an invalidated/retired
+            // slot unobservable in this cycle.  Repair its physical bit here,
+            // while allowing a blocked instruction to refill the slot on this
+            // same edge with no extra dispatch bubble.
+            if (wait_invalidate_event) begin
                 wait_valid <= 1'b0;
             end
-        end else if (!dispatch_wait_update_blocked) begin
-            if (issue_accept && issue_from_wait) begin
-                wait_valid <= 1'b0;
-            end
-
-            if (capture_current_pre) begin
+            if (wait_capture_update) begin
                 wait_valid <= 1'b1;
             end
         end
     end
 
     always_ff @(posedge clk) begin
-        if (wait_valid && commit_wait_wakeup) begin
+        if (wait_valid_live && commit_wait_wakeup) begin
             if (!wait_rs1_ready && (wait_rs1_dep_id == commit_id_i)) begin
                 wait_rs1_ready <= 1'b1;
             end
@@ -1342,13 +1934,16 @@ module dispatch #(
         if (wait_capture_update) begin
             wait_rs1_ready <= current_rs1_capture_ready;
             wait_rs2_ready <= current_rs2_capture_ready;
+        end
+
+        if (wait_payload_local_update) begin
             wait_rs1_dep_id <= current_rs1_capture_dep_id;
             wait_rs2_dep_id <= current_rs2_capture_dep_id;
         end
     end
 
     always_ff @(posedge clk) begin
-        if (wait_capture_update) begin
+        if (wait_payload_local_update) begin
             wait_dec_info_bus <= dec_info_bus_i;
             wait_dec_imm <= dec_imm_i;
             wait_dec_pc <= dec_pc_i;
@@ -1375,6 +1970,7 @@ module dispatch #(
         .dec_pc_i      (issue_dec_pc),
         .rs1_rdata_i   (issue_rs1_rdata),
         .mem_rs1_rdata_i(issue_mem_rs1_rdata),
+        .mem_addr_precomputed_i(issue_mem_addr_precomputed),
 
         // ALU信号
         .req_alu_o    (logic_req_alu),
@@ -1547,8 +2143,10 @@ module dispatch #(
         .mem_wmask_i   (logic_mem_wmask),
         .mem_misaligned_load_i(logic_mem_misaligned_load),
         .mem_misaligned_store_i(logic_mem_misaligned_store),
-        .lsu_hot_cache_hit_i(issue_lsu_hot_hit),
-        .lsu_hot_cache_way_i(issue_lsu_hot_way),
+        .lsu_hot_cache_hit_i(issue_lsu_hot_nonraw_hit),
+        .lsu_hot_cache_way_i(issue_lsu_hot_nonraw_way),
+        .lsu_hot_cache_raw_hit_i(issue_lsu_hot_raw_hit),
+        .lsu_hot_cache_raw_way_i(issue_lsu_hot_raw_way),
         .lsu_hot_cache_epoch_i(issue_lsu_hot_cache_epoch),
         .lsu_hot_cache_meta_update_i(pipe_lsu_hot_cache_meta_conflict),
 
@@ -1578,6 +2176,7 @@ module dispatch #(
         .alu_op1_o     (alu_op1_o),
         .alu_op2_o     (alu_op2_o),
         .alu_op_info_o (alu_op_info_o),
+        .alu_result_sel_o(alu_result_sel_o),
         .bypass_src_op1_o(bypass_src_op1_o),
         .bypass_src_op2_o(bypass_src_op2_o),
         .bypass_bank_op1_o(bypass_bank_op1_o),
@@ -1594,6 +2193,8 @@ module dispatch #(
         .bjp_op_bgeu_o        (bjp_op_bgeu_o),
         .bjp_op_jalr_o        (bjp_op_jalr_o),
         .bjp_adder_result_o   (bjp_adder_result_o),
+        .bpu_lookahead_alt_pc_o(bpu_lookahead_alt_pc_o),
+        .bpu_lookahead_alt_ghr_o(bpu_lookahead_alt_ghr_o),
 
         // MUL信号输出
         .req_mul_o      (req_mul_o),

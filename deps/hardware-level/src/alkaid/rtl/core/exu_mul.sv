@@ -67,6 +67,8 @@ module exu_mul (
     wire [`REG_ADDR_WIDTH-1:0] mul_waddr;
     wire [`COMMIT_ID_WIDTH-1:0] mul_commit_id;
     wire mul_input_ready;
+    wire mul_fast_input_ready;
+    wire mul_slow_input_ready;
 
     wire [3:0] mul_op_mux;
     wire ctrl_ready;
@@ -83,6 +85,7 @@ module exu_mul (
     reg [`REG_DATA_WIDTH-1:0] multiplier_buffer;
     reg [`COMMIT_ID_WIDTH-1:0] commit_id_buffer;
     reg [3:0] mul_op_buffer;  // 4位：mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i
+    reg buffer_fast_low;
     reg buffer_req_valid;
     reg buffer_sel_op1;
     reg buffer_sel_op2;
@@ -144,9 +147,24 @@ module exu_mul (
     // 状态式乘法器控制逻辑
     wire ctrl_stall = mul_valid & ~wb_ready;
     assign ctrl_ready = !ctrl_stall;
-    assign mul_valid_in = (current_direct_send || buffer_req_valid) && mul_input_ready;
+    // Once a request is buffered, its fast/slow classification is registered
+    // beside the operands.  Select readiness from that one-bit token instead
+    // of re-decoding the wide buffered/current operand mux.  This preserves
+    // the multiplier handshake while terminating the bypass-data -> MUL-ready
+    // -> EXU-stall feedback at a local register boundary.
+    wire buffer_input_ready = buffer_fast_low ?
+        mul_fast_input_ready : mul_slow_input_ready;
+    wire buffer_send = buffer_req_valid && buffer_input_ready;
+    assign mul_valid_in = buffer_req_valid ? buffer_send :
+                          (current_direct_send && mul_input_ready);
 
-    wire buffer_send = buffer_req_valid && mul_input_ready;
+    // This broad token clocks only the multiplier's local DSP operands. A
+    // real fast request is always either the current MUL request or the
+    // buffered request; extra captures for waiting/slow requests have no
+    // architectural effect. Keeping operand-dependent fast/slow
+    // classification out of this token removes wide bypass data from the DSP
+    // clock-enable cone.
+    wire mul_operand_capture = req_mul_i || buffer_req_valid;
     wire buffer_write_en =
         is_mul_op &&
         ((!buffer_req_valid && !mul_input_ready) ||
@@ -179,6 +197,7 @@ module exu_mul (
             multiplier_buffer   <= current_reg2_rdata_mux;
             commit_id_buffer    <= commit_id_i;
             mul_op_buffer       <= {mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i};
+            buffer_fast_low     <= current_fast_low_op;
         end
     end
 
@@ -196,6 +215,7 @@ module exu_mul (
         .rst_n         (rst_n),
         .multiplicand_i(mul_multiplicand),
         .multiplier_i  (mul_multiplier),
+        .operand_capture_i(mul_operand_capture),
         .valid_in      (mul_valid_in),
         .ctrl_ready_i  (ctrl_ready),
         .op_i          (mul_op_mux),
@@ -205,7 +225,10 @@ module exu_mul (
         .valid_o       (mul_valid),
         .reg_waddr_o   (mul_waddr),
         .commit_id_o   (mul_commit_id),
-        .ready_o       (mul_input_ready)
+        .ready_o       (mul_input_ready),
+        .fast_ready_o  (mul_fast_input_ready),
+        .slow_ready_o  (mul_slow_input_ready)
     );
+
 
 endmodule

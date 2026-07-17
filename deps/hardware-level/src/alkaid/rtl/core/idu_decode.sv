@@ -628,12 +628,72 @@ module idu_decode #(
     wire [`DECINFO_WIDTH-1:0] dec_mem_info_ext    = dec_mem_info_bus;
     wire [`DECINFO_WIDTH-1:0] dec_sys_info_ext    = dec_sys_info_bus;
 
-    assign dec_info_bus_o = ({`DECINFO_WIDTH{op_alu}} & dec_alu_info_ext) |
+    // These operation bits are already driven only by fully qualified legal
+    // ALU predicates, and therefore each one logically implies op_alu.  Let
+    // them bypass the late shared group selector while every broad/category
+    // bit retains the original qualification.  This removes the common
+    // op_alu reduction from the reserve-ring read -> ID payload path without
+    // changing decode behavior for illegal funct encodings.
+    function automatic [`DECINFO_WIDTH-1:0]
+        make_alu_self_qualified_mask;
+        reg [`DECINFO_WIDTH-1:0] mask;
+        begin
+            mask = {`DECINFO_WIDTH{1'b0}};
+            mask[`DECINFO_ALU_LUI] = 1'b1;
+            mask[`DECINFO_ALU_AUIPC] = 1'b1;
+            mask[`DECINFO_ALU_ADD] = 1'b1;
+            mask[`DECINFO_ALU_SLL] = 1'b1;
+            mask[`DECINFO_ALU_SLT] = 1'b1;
+            mask[`DECINFO_ALU_SLTU] = 1'b1;
+            mask[`DECINFO_ALU_XOR] = 1'b1;
+            mask[`DECINFO_ALU_SRL] = 1'b1;
+            mask[`DECINFO_ALU_SRA] = 1'b1;
+            mask[`DECINFO_ALU_MIN] = 1'b1;
+            mask[`DECINFO_ALU_MAX] = 1'b1;
+            mask[`DECINFO_ALU_MINU] = 1'b1;
+            mask[`DECINFO_ALU_MAXU] = 1'b1;
+            make_alu_self_qualified_mask = mask;
+        end
+    endfunction
+
+    localparam logic [`DECINFO_WIDTH-1:0] ALU_SELF_QUALIFIED_MASK =
+        make_alu_self_qualified_mask();
+    wire [`DECINFO_WIDTH-1:0] qualified_dec_alu_info =
+        dec_alu_info_ext &
+        ({`DECINFO_WIDTH{op_alu}} | ALU_SELF_QUALIFIED_MASK);
+
+    // Each SYS operation bit is likewise built from the same fully decoded
+    // predicates that form op_sys.  Only the shared group field needs the
+    // aggregate selector; allowing the operation bits through directly keeps
+    // unrelated exact SYS decodes (for example DRET) out of the NOP/EBREAK
+    // payload cones.
+    function automatic [`DECINFO_WIDTH-1:0]
+        make_sys_self_qualified_mask;
+        reg [`DECINFO_WIDTH-1:0] mask;
+        begin
+            mask = {`DECINFO_WIDTH{1'b0}};
+            mask[`DECINFO_SYS_ECALL] = 1'b1;
+            mask[`DECINFO_SYS_EBREAK] = 1'b1;
+            mask[`DECINFO_SYS_NOP] = 1'b1;
+            mask[`DECINFO_SYS_MRET] = 1'b1;
+            mask[`DECINFO_SYS_FENCE] = 1'b1;
+            mask[`DECINFO_SYS_DRET] = 1'b1;
+            make_sys_self_qualified_mask = mask;
+        end
+    endfunction
+
+    localparam logic [`DECINFO_WIDTH-1:0] SYS_SELF_QUALIFIED_MASK =
+        make_sys_self_qualified_mask();
+    wire [`DECINFO_WIDTH-1:0] qualified_dec_sys_info =
+        dec_sys_info_ext &
+        ({`DECINFO_WIDTH{op_sys}} | SYS_SELF_QUALIFIED_MASK);
+
+    assign dec_info_bus_o = qualified_dec_alu_info |
                             ({`DECINFO_WIDTH{op_bjp}} & dec_bjp_info_ext) |
                             ({`DECINFO_WIDTH{op_muldiv}} & dec_muldiv_info_ext) |
                             ({`DECINFO_WIDTH{op_csr}} & dec_csr_info_ext) |
                             ({`DECINFO_WIDTH{op_mem}} & dec_mem_info_ext) |
-                            ({`DECINFO_WIDTH{op_sys}} & dec_sys_info_ext);
+                            qualified_dec_sys_info;
 
 
     // 是否需要访问rs1寄存器 - 优化为使用指令类型判断
@@ -665,7 +725,7 @@ module idu_decode #(
                      inst_type_muldiv | inst_type_atomic |
                      op_csr) & rd_not_zero;
 
-    assign reg_waddr_o = access_rd ? rd : 5'h0;
+    assign reg_waddr_o = rd;
     assign reg_we_o    = access_rd;
 
     assign csr_we_o    = op_csr;
@@ -701,17 +761,13 @@ module idu_decode #(
                               ((funct3_001 & ~funct6_000000) |
                                (funct3_101 & ~(funct6_000000 | funct6_010000)));
 
-    // 增加非法指令检测输出
-    assign illegal_inst_o = (
-        (inst_valid_i && !valid_inst)
-        || rv32_illegal_64_opcode
-        || slli_illegal_shamt
-        || sri_illegal_shamt
-        || rv64_shift_illegal
-        || amo_illegal
-        || unsupported_csr
-        || (!`MISA_S_SUPPORT && (inst_sret || inst_sfence_vma))
-    );
+    // Every explicitly rejected encoding above is already absent from all of
+    // the legal operation groups.  The ID pipe carries this bit as payload and
+    // qualifies it with its aligned valid flop, so the payload value while the
+    // input is invalid is intentionally don't-care.  Drive the payload from
+    // the common legality reduction directly; this removes the residual
+    // special-case OR tree from the asynchronous reserve-RAM read path.
+    assign illegal_inst_o = !valid_inst;
 
     // ex_info_bus_o类型编码
     assign ex_info_bus_o =
