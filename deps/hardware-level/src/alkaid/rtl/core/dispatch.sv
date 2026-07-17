@@ -356,6 +356,7 @@ module dispatch #(
     wire pipe_lsu_hot_cache_way;
     wire [LSU_HOT_CACHE_EPOCH_WIDTH-1:0] issue_lsu_hot_cache_epoch;
     wire [LSU_HOT_CACHE_EPOCH_WIDTH-1:0] pipe_lsu_hot_cache_epoch;
+    wire pipe_lsu_hot_cache_meta_conflict;
     // AXI RVALID arrives too late to fan out through HDU/dispatch/IRS/WBU
     // control.  Capture a normal-load completion as a local result token and
     // data word.  Hot-cache hits retain their same-cycle bypass.
@@ -726,9 +727,6 @@ module dispatch #(
                     meta_hot_beat[HOT_CACHE_OFFSET_BEAT_WIDTH-1:HOT_CACHE_INDEX_BITS];
             end
 
-            wire meta_dir_event =
-                lsu_hot_cache_meta_clear_i || lsu_hot_cache_meta_valid_i;
-
             // There are only 2**COMMIT_ID_WIDTH retained AGU values (four in the
             // KC705 configuration).  Replicating this small distributed tag RAM
             // once per retained value is deliberately cheaper than putting the
@@ -841,8 +839,6 @@ module dispatch #(
             // the DTCM-local offset here instead of registering a full effective
             // address on every wakeup.  Both sources are state from the previous
             // edge, so a live completion cannot feed back through this lookup.
-            reg [LSU_HOT_CACHE_EPOCH_WIDTH-1:0] hot_dir_epoch_q;
-
             wire wait_hot_base_ready =
                 wait_rs1_ready || wait_rs1_agu_bypass_hold_now;
             wire [`BUS_ADDR_WIDTH-1:0] wait_hot_base =
@@ -920,14 +916,36 @@ module dispatch #(
                 current_rs1_agu_forward_hold ?
                     current_fwd_hot_way_candidate[hdu_rs1_dep_id] :
                     current_hot_way;
+            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] pipe_hot_beat =
+                mem_addr_o[`DTCM_ADDR_WIDTH-1:HOT_CACHE_BYTE_BITS];
+            wire [HOT_CACHE_IDX_WIDTH-1:0] pipe_hot_idx;
+            if (HOT_CACHE_INDEX_BITS == 0) begin : gen_token_pipe_hot_single_entry_index
+                assign pipe_hot_idx = {HOT_CACHE_IDX_WIDTH{1'b0}};
+            end else begin : gen_token_pipe_hot_multi_entry_index
+                assign pipe_hot_idx = pipe_hot_beat[HOT_CACHE_INDEX_BITS-1:0];
+            end
 
+            // Remember only the directory mutation that can race the token
+            // captured on the same edge.  Comparing its registered set number
+            // is much smaller than routing every fill through a global epoch,
+            // and unrelated sets retain their hit token.
+            reg hot_meta_event_valid_q;
+            reg hot_meta_event_full_q;
+            reg [HOT_CACHE_IDX_WIDTH-1:0] hot_meta_event_idx_q;
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    hot_dir_epoch_q <=
-                        {LSU_HOT_CACHE_EPOCH_WIDTH{1'b0}};
+                    hot_meta_event_valid_q <= 1'b0;
+                    hot_meta_event_full_q <= 1'b0;
+                    hot_meta_event_idx_q <= {HOT_CACHE_IDX_WIDTH{1'b0}};
                 end else begin
-                    if (meta_dir_event) begin
-                        hot_dir_epoch_q <= ~hot_dir_epoch_q;
+                    hot_meta_event_valid_q <=
+                        lsu_hot_cache_meta_clear_i ||
+                        lsu_hot_cache_meta_valid_i;
+                    hot_meta_event_full_q <=
+                        lsu_hot_cache_meta_clear_i &&
+                        !lsu_hot_cache_meta_valid_i;
+                    if (lsu_hot_cache_meta_valid_i) begin
+                        hot_meta_event_idx_q <= meta_hot_idx;
                     end
                 end
             end
@@ -938,13 +956,26 @@ module dispatch #(
             assign issue_lsu_hot_way =
                 issue_from_wait ? wait_hot_way_candidate :
                                   current_hot_way_candidate;
-            assign issue_lsu_hot_cache_epoch = hot_dir_epoch_q;
+            assign issue_lsu_hot_cache_epoch =
+                {LSU_HOT_CACHE_EPOCH_WIDTH{1'b0}};
 
-            // An epoch mismatch invalidates a token if the directory changes
-            // between issue and LSU use.  dispatch_pipe also hard-kills a hit
-            // on any update while held, preventing wraparound resurrection.
+            wire pipe_hot_registered_meta_conflict =
+                hot_meta_event_valid_q &&
+                (hot_meta_event_full_q ||
+                 (hot_meta_event_idx_q == pipe_hot_idx));
+            wire pipe_hot_current_meta_conflict =
+                (lsu_hot_cache_meta_clear_i &&
+                 !lsu_hot_cache_meta_valid_i) ||
+                (lsu_hot_cache_meta_valid_i &&
+                 (meta_hot_idx == pipe_hot_idx));
             wire pipe_hot_token_current =
-                (pipe_lsu_hot_cache_epoch == hot_dir_epoch_q);
+                !pipe_hot_registered_meta_conflict;
+            // The registered conflict suppresses a freshly captured token and
+            // also hard-kills it if the pipe becomes held in that cycle.  The
+            // live conflict kills an already-held token on its update edge.
+            assign pipe_lsu_hot_cache_meta_conflict =
+                pipe_hot_registered_meta_conflict ||
+                pipe_hot_current_meta_conflict;
             wire pipe_hot_load_candidate =
                 pipe_inst_valid_o && req_mem_o && mem_op_load_o &&
                 !mem_misaligned_load_o && !mem_op_amo_o;
@@ -995,6 +1026,7 @@ module dispatch #(
             assign issue_lsu_hot_way = 1'b0;
             assign issue_lsu_hot_cache_epoch =
                 {LSU_HOT_CACHE_EPOCH_WIDTH{1'b0}};
+            assign pipe_lsu_hot_cache_meta_conflict = 1'b0;
             assign lsu_hot_cache_hit_o = 1'b0;
             assign lsu_hot_cache_way_o = 1'b0;
         end
@@ -1518,8 +1550,7 @@ module dispatch #(
         .lsu_hot_cache_hit_i(issue_lsu_hot_hit),
         .lsu_hot_cache_way_i(issue_lsu_hot_way),
         .lsu_hot_cache_epoch_i(issue_lsu_hot_cache_epoch),
-        .lsu_hot_cache_meta_update_i(
-            lsu_hot_cache_meta_clear_i || lsu_hot_cache_meta_valid_i),
+        .lsu_hot_cache_meta_update_i(pipe_lsu_hot_cache_meta_conflict),
 
         // SYS信号输入
         .sys_op_nop_i   (logic_sys_op_nop),
