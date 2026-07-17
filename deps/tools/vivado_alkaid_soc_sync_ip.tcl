@@ -2336,6 +2336,12 @@ proc remove_stale_alkaid_soc_ip_cache_dirs {project_path} {
             }
         }
     }
+
+    set project_ip_cache [file join $project_dir rv_test.cache ip]
+    if {[file isdirectory $project_ip_cache]} {
+        puts "Removing stale project IP synthesis cache $project_ip_cache"
+        file delete -force $project_ip_cache
+    }
 }
 
 proc reset_run_if_present {run_name} {
@@ -2498,7 +2504,10 @@ proc alkaid_selected_synth_directive {} {
 
 proc configure_alkaid_synth_runs {} {
     set directive [alkaid_selected_synth_directive]
-    set strategy [alkaid_synth_run_strategy_from_directive $directive]
+    set strategy [env_or_default VIVADO_SYN_STRATEGY ""]
+    if {$strategy eq ""} {
+        set strategy [alkaid_synth_run_strategy_from_directive $directive]
+    }
     set control_set_threshold [alkaid_synth_control_set_threshold_from_directive $directive]
 
     foreach run_name {synth_1 alkaid_soc_t1_alkaid_soc_0_0_synth_1} {
@@ -2822,6 +2831,9 @@ remove_stale_alkaid_soc_ip_cache_dirs $project_path
 
 open_project $project_path
 configure_verilog_defines
+set_property ip_repo_paths [list $ip_repo_dir] [current_project]
+puts "Set project IP repository path to $ip_repo_dir"
+update_ip_catalog -rebuild
 
 set bd_file [get_files -quiet */alkaid_soc_t1.bd]
 if {[llength $bd_file] == 0} {

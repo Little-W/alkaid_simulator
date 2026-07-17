@@ -30,9 +30,11 @@ ASM_SRC_DIR := ${SIM_ROOT_DIR}/c_src
 C_SRC_DIR := ${SIM_ROOT_DIR}/c_src
 RT_THREAD_ROOT := ${SIM_ROOT_DIR}/deps/software-level/rt-thread
 VIVADO_CMD ?= /home/yusen/opt/Xilinx/Vivado/2024.2/bin/vivado
+VIVADO_SYN_STRATEGY ?=
 VIVADO_SYN_DIRECTIVE ?=
 VIVADO_SYN_RESOURCE_SHARING ?=
 VIVADO_SYN_NO_LC ?=
+VIVADO_OOC_CLK_PERIOD ?=
 VIVADO_MAX_THREADS ?= 2
 VIVADO_OPT_DIRECTIVE ?= ExploreArea
 VIVADO_PLACE_DIRECTIVE ?= ExtraTimingOpt
@@ -376,11 +378,11 @@ vivado_alkaid_soc_sync_rtl:
 vivado_alkaid_soc_sync_ip: vivado_alkaid_soc_sync_rtl
 	@test -f ${ALKAID_SOC_XPR}
 	@echo "Refreshing Alkaid SoC IP metadata and generated ipshared RTL"
-	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_sync_ip.tcl -tclargs ${ALKAID_SOC_XPR} ${ALKAID_IP_SRC_DIR} -nojournal -nolog
+	@HOME=/tmp VIVADO_ALKAID_IP_REPO_DIR=${ALKAID_IP_REPO_DIR} VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} VIVADO_SYN_STRATEGY=${VIVADO_SYN_STRATEGY} VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_sync_ip.tcl -tclargs ${ALKAID_SOC_XPR} ${ALKAID_IP_SRC_DIR} -nojournal -nolog
 
 vivado_alkaid_soc_ip_synth: vivado_alkaid_soc_sync_ip
 	@echo "Launching real Alkaid SoC core OOC IP synthesis run"
-	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} VIVADO_SYN_RESOURCE_SHARING=${VIVADO_SYN_RESOURCE_SHARING} VIVADO_SYN_NO_LC=${VIVADO_SYN_NO_LC} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_launch_run.tcl -tclargs ${ALKAID_SOC_XPR} alkaid_soc_t1_alkaid_soc_0_0_synth_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
+	@HOME=/tmp VIVADO_ALKAID_IP_REPO_DIR=${ALKAID_IP_REPO_DIR} VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} VIVADO_SYN_STRATEGY=${VIVADO_SYN_STRATEGY} VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} VIVADO_SYN_RESOURCE_SHARING=${VIVADO_SYN_RESOURCE_SHARING} VIVADO_SYN_NO_LC=${VIVADO_SYN_NO_LC} VIVADO_OOC_CLK_PERIOD=${VIVADO_OOC_CLK_PERIOD} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_launch_run.tcl -tclargs ${ALKAID_SOC_XPR} alkaid_soc_t1_alkaid_soc_0_0_synth_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
 	@if [ -f ${ALKAID_SOC_IP_SYNTH_DCP} ]; then \
 		echo "OOC IP synthesis DCP: ${ALKAID_SOC_IP_SYNTH_DCP}"; \
 	elif [ -f ${ALKAID_SOC_SYNTH_DCP} ]; then \
@@ -392,7 +394,7 @@ vivado_alkaid_soc_ip_synth: vivado_alkaid_soc_sync_ip
 
 vivado_alkaid_soc_synth: vivado_alkaid_soc_ip_synth
 	@echo "Launching Alkaid SoC wrapper synthesis run"
-	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} VIVADO_SYN_RESOURCE_SHARING=${VIVADO_SYN_RESOURCE_SHARING} VIVADO_SYN_NO_LC=${VIVADO_SYN_NO_LC} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_launch_run.tcl -tclargs ${ALKAID_SOC_XPR} synth_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
+	@HOME=/tmp VIVADO_ALKAID_IP_REPO_DIR=${ALKAID_IP_REPO_DIR} VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} VIVADO_SYN_STRATEGY=${VIVADO_SYN_STRATEGY} VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} VIVADO_SYN_RESOURCE_SHARING=${VIVADO_SYN_RESOURCE_SHARING} VIVADO_SYN_NO_LC=${VIVADO_SYN_NO_LC} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_launch_run.tcl -tclargs ${ALKAID_SOC_XPR} synth_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
 	@test -f ${ALKAID_SOC_SYNTH_DCP}
 	@echo "Synthesis DCP: ${ALKAID_SOC_SYNTH_DCP}"
 	@echo "Synthesis utilization report: ${ALKAID_SOC_SYNTH_UTIL_RPT}"
@@ -408,7 +410,7 @@ vivado_alkaid_soc_synth: vivado_alkaid_soc_ip_synth
 vivado_alkaid_soc_impl: vivado_alkaid_soc_synth
 	@test -f ${ALKAID_SOC_SYNTH_DCP}
 	@echo "Running real Alkaid SoC Vivado implementation run"
-	@HOME=/tmp VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} VIVADO_OPT_DIRECTIVE=${VIVADO_OPT_DIRECTIVE} VIVADO_PLACE_DIRECTIVE=${VIVADO_PLACE_DIRECTIVE} VIVADO_PHYS_OPT_DIRECTIVE=${VIVADO_PHYS_OPT_DIRECTIVE} VIVADO_ROUTE_DIRECTIVE=${VIVADO_ROUTE_DIRECTIVE} VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE=${VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_launch_run.tcl -tclargs ${ALKAID_SOC_XPR} impl_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
+	@HOME=/tmp VIVADO_ALKAID_IP_REPO_DIR=${ALKAID_IP_REPO_DIR} VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} VIVADO_OPT_DIRECTIVE=${VIVADO_OPT_DIRECTIVE} VIVADO_PLACE_DIRECTIVE=${VIVADO_PLACE_DIRECTIVE} VIVADO_PHYS_OPT_DIRECTIVE=${VIVADO_PHYS_OPT_DIRECTIVE} VIVADO_ROUTE_DIRECTIVE=${VIVADO_ROUTE_DIRECTIVE} VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE=${VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_launch_run.tcl -tclargs ${ALKAID_SOC_XPR} impl_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
 	@test -f ${ALKAID_SOC_IMPL_ROUTED_DCP}
 	@test -f ${ALKAID_SOC_IMPL_TIMING_RPT}
 	@echo "Post-route physopt DCP: ${ALKAID_SOC_IMPL_ROUTED_DCP}"

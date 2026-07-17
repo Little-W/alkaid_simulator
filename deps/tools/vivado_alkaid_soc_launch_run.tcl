@@ -109,7 +109,10 @@ proc configure_synth_run {run_name} {
     }
 
     set directive [selected_synth_directive]
-    set strategy [alkaid_synth_run_strategy_from_directive $directive]
+    set strategy [env_or_default VIVADO_SYN_STRATEGY ""]
+    if {$strategy eq ""} {
+        set strategy [alkaid_synth_run_strategy_from_directive $directive]
+    }
     set control_set_threshold [alkaid_synth_control_set_threshold_from_directive $directive]
     set resource_sharing [env_or_default VIVADO_SYN_RESOURCE_SHARING ""]
     set no_lc [env_or_default VIVADO_SYN_NO_LC ""]
@@ -157,6 +160,8 @@ proc configure_impl_run {run_name} {
     }
     if {$post_route_phys_opt_directive ne ""} {
         set_run_property_if_present $run_obj STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE $post_route_phys_opt_directive
+    } else {
+        set_run_property_if_present $run_obj STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED false
     }
 }
 
@@ -217,6 +222,56 @@ proc reset_run_if_present {run_name} {
     }
 }
 
+proc configure_ooc_clock_constraint {run_name project_path} {
+    set clk_period [env_or_default VIVADO_OOC_CLK_PERIOD ""]
+    if {$clk_period eq ""} {
+        return
+    }
+    if {![string is double -strict $clk_period] || $clk_period <= 0.0} {
+        error "VIVADO_OOC_CLK_PERIOD must be a positive number, got '$clk_period'"
+    }
+
+    set clk_period [format "%.3f" $clk_period]
+    set project_dir [file dirname [file normalize $project_path]]
+    set constrset_name alkaid_core_ooc_timing
+    set constrsets [get_filesets -quiet $constrset_name]
+    if {[llength $constrsets] == 0} {
+        create_fileset -constrset $constrset_name
+        set constrsets [get_filesets $constrset_name]
+    }
+    set constrset [lindex $constrsets 0]
+
+    set xdc_dir [file join $project_dir ooc_constraints]
+    file mkdir $xdc_dir
+    set xdc_path [file join $xdc_dir alkaid_core_ooc_timing.xdc]
+    set fp [open $xdc_path w]
+    puts $fp "# Timing constraint for the Alkaid core out-of-context synthesis run."
+    puts $fp "create_clock -name core_clk -period $clk_period \[get_ports clk\]"
+    close $fp
+
+    set xdc_files [get_files -quiet -of_objects $constrset $xdc_path]
+    if {[llength $xdc_files] == 0} {
+        add_files -fileset $constrset_name -norecurse $xdc_path
+        set xdc_files [get_files -quiet -of_objects $constrset $xdc_path]
+    }
+    if {[llength $xdc_files] == 0} {
+        error "Failed to add OOC timing constraint: $xdc_path"
+    }
+    set xdc_file [lindex $xdc_files 0]
+    set_property USED_IN_SYNTHESIS true $xdc_file
+    set_property USED_IN_IMPLEMENTATION false $xdc_file
+
+    set run_obj [get_runs -quiet $run_name]
+    if {[llength $run_obj] == 0} {
+        error "Cannot bind OOC timing constraint: run '$run_name' does not exist"
+    }
+    if {[lsearch -exact [list_property $run_obj] CONSTRSET] < 0} {
+        error "Vivado run '$run_name' has no CONSTRSET property"
+    }
+    set_property CONSTRSET $constrset_name $run_obj
+    puts "Bound $run_name to $xdc_path with core_clk period ${clk_period}ns"
+}
+
 proc materialize_alkaid_ooc_run {run_name} {
     if {[llength [get_runs -quiet $run_name]] > 0} {
         return
@@ -237,6 +292,12 @@ proc materialize_alkaid_ooc_run {run_name} {
 }
 
 open_project $project_path
+set alkaid_ip_repo_dir [env_or_default VIVADO_ALKAID_IP_REPO_DIR ""]
+if {$alkaid_ip_repo_dir ne ""} {
+    set_property ip_repo_paths [list $alkaid_ip_repo_dir] [current_project]
+    puts "Set project IP repository path to $alkaid_ip_repo_dir"
+    update_ip_catalog -rebuild
+}
 configure_verilog_defines
 
 set requested_run_name $run_name
@@ -247,6 +308,7 @@ if {$run_name eq $alkaid_ooc_run_name} {
     materialize_alkaid_ooc_run $alkaid_ooc_run_name
     puts "Configuring Vivado IP OOC run '$run_name' with the selected synthesis strategy"
     configure_synth_run $alkaid_ooc_run_name
+    configure_ooc_clock_constraint $alkaid_ooc_run_name $project_path
     reset_run_if_present $alkaid_ooc_run_name
     configure_synth_run $alkaid_ooc_run_name
     launch_selected_run $alkaid_ooc_run_name "" $jobs
