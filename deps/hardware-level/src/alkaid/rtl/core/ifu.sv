@@ -66,6 +66,10 @@ module ifu #(
     input wire [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_i,
     // Enhanced-BPU alternate address sourced only from dispatch payload flops.
     input wire                        lookahead_alt_valid_i,
+    // Late one-bit recovery token.  Unlike lookahead_alt_valid_i, this signal
+    // selects an already-captured alternate payload and never enables a BPU
+    // RAM read or any wide prediction register.
+    input wire                        lookahead_alt_select_i,
     input wire [`INST_ADDR_WIDTH-1:0] lookahead_alt_pc_i,
     input wire [BPU_GHR_BITS-1:0]     lookahead_alt_ghr_i,
     input wire                        fast_redirect_valid_i,
@@ -202,7 +206,7 @@ module ifu #(
     // construction, to the opposite successor, so no second 32-bit target
     // comparison is needed in the late branch-recovery cone.
     assign lookahead_alt_select = !fast_redirect_fire && jump_flag_i &&
-        lookahead_alt_valid_i;
+        lookahead_alt_valid_i && lookahead_alt_select_i;
     assign normal_recovery_fire = fast_redirect_fire ||
         (jump_flag_i && !lookahead_alt_select);
     generate

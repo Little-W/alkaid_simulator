@@ -67,6 +67,7 @@ module exu_bru #(
     output wire [`INST_ADDR_WIDTH-1:0] jump_addr_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_o,
     output wire                        fast_rollback_valid_o,
+    output wire                        bpu_alt_recovery_valid_o,
     output wire [`INST_ADDR_WIDTH-1:0] fast_rollback_addr_o,
     output wire [`INST_ADDR_WIDTH-1:0] fast_rollback_next_addr_o,
     output wire                        bp_update_valid_o,
@@ -190,6 +191,11 @@ module exu_bru #(
                 (redirect_not_taken || sys_op_fence_i) ? bjp_next_next_pc :
                 bjp_op_jalr_i ? jalr_target_next_pc :
                 branch_target_next_pc;
+            // Only a direction miss consumes the pre-read opposite successor.
+            // A predicted-taken branch can still redirect because its BTB target
+            // was stale; that recovery must use the normal lane instead.
+            assign bpu_alt_recovery_valid_o = cond_branch_req &&
+                (redirect_not_taken || redirect_new_taken) && ~int_assert_i;
 
             wire [`REG_ADDR_WIDTH-1:0] bpu_inst_rd = inst_i[11:7];
             wire [`REG_ADDR_WIDTH-1:0] bpu_inst_rs1 = inst_i[19:15];
@@ -231,6 +237,8 @@ module exu_bru #(
                 (bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i);
             assign jump_sequential_addr_o =
                 jump_addr_o + `INST_ADDR_WIDTH'd4;
+
+            assign bpu_alt_recovery_valid_o = 1'b0;
 
             assign bp_enh_update_valid_o = 1'b0;
             assign bp_enh_update_pc_o = {`INST_ADDR_WIDTH{1'b0}};

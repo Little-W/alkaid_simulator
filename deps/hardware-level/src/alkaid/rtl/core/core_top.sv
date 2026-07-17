@@ -169,6 +169,7 @@ module core_top #(
     wire [`INST_ADDR_WIDTH-1:0] exu_jump_addr_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_jump_sequential_addr_o;
     wire exu_fast_rollback_valid_o;
+    wire exu_bpu_alt_recovery_valid_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_fast_rollback_addr_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_fast_rollback_next_addr_o;
     wire exu_bp_update_valid_o;
@@ -425,6 +426,11 @@ module core_top #(
                                  dispatch_bjp_op_bge  || dispatch_bjp_op_bgeu);
     wire bpu_lookahead_alt_valid = ENABLE_BPU_ENHANCED && !ENABLE_C &&
                                    dispatch_direct_cond;
+    // Capture the alternate BPU lane for every direct conditional, but select
+    // it only for a direction miss.  Target-only misses keep the normal
+    // recovery lane, so a stale predicted BTB target cannot consume fallthrough.
+    wire bpu_lookahead_alt_select = bpu_lookahead_alt_valid &&
+                                     exu_bpu_alt_recovery_valid_o;
     wire inst_valid = (ctrl_stall_flag_o == 0);
     // ALU bypass release matches the EXU bank write enable. The bank is updated
     // even while WBU applies backpressure because the stalled pipe holds this result.
@@ -471,6 +477,7 @@ module core_top #(
         .jump_addr_i      (ctrl_jump_addr_o),
         .jump_sequential_addr_i(exu_jump_sequential_addr_o),
         .lookahead_alt_valid_i(bpu_lookahead_alt_valid),
+        .lookahead_alt_select_i(bpu_lookahead_alt_select),
         .lookahead_alt_pc_i(dispatch_bpu_lookahead_alt_pc),
         .lookahead_alt_ghr_i(dispatch_bpu_lookahead_alt_ghr),
         .fast_redirect_valid_i(1'b0),
@@ -1023,6 +1030,7 @@ module core_top #(
         .jump_addr_o (exu_jump_addr_o),
         .jump_sequential_addr_o(exu_jump_sequential_addr_o),
         .fast_rollback_valid_o(exu_fast_rollback_valid_o),
+        .bpu_alt_recovery_valid_o(exu_bpu_alt_recovery_valid_o),
         .fast_rollback_addr_o(exu_fast_rollback_addr_o),
         .fast_rollback_next_addr_o(exu_fast_rollback_next_addr_o),
         .bp_update_valid_o(exu_bp_update_valid_o),

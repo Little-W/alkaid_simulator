@@ -212,6 +212,7 @@ module exu #(
     output wire [`INST_ADDR_WIDTH-1:0] jump_addr_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_o,
     output wire                        fast_rollback_valid_o,
+    output wire                        bpu_alt_recovery_valid_o,
     output wire [`INST_ADDR_WIDTH-1:0] fast_rollback_addr_o,
     output wire [`INST_ADDR_WIDTH-1:0] fast_rollback_next_addr_o,
     output wire                        bp_update_valid_o,
@@ -310,6 +311,7 @@ module exu #(
     wire [`INST_ADDR_WIDTH-1:0] bru_jump_addr;
     wire [`INST_ADDR_WIDTH-1:0] bru_jump_sequential_addr;
     wire                        bru_fast_rollback_valid;
+    wire                        bru_bpu_alt_recovery_valid;
     wire [`INST_ADDR_WIDTH-1:0] bru_fast_rollback_addr;
     wire [`INST_ADDR_WIDTH-1:0] bru_fast_rollback_next_addr;
     wire                        bru_bp_update_valid;
@@ -659,6 +661,7 @@ module exu #(
         .jump_addr_o          (bru_jump_addr),
         .jump_sequential_addr_o(bru_jump_sequential_addr),
         .fast_rollback_valid_o(bru_fast_rollback_valid),
+        .bpu_alt_recovery_valid_o(bru_bpu_alt_recovery_valid),
         .fast_rollback_addr_o (bru_fast_rollback_addr),
         .fast_rollback_next_addr_o(bru_fast_rollback_next_addr),
         .bp_update_valid_o    (bru_bp_update_valid),
@@ -777,6 +780,7 @@ module exu #(
     assign jump_sequential_addr_o = int_jump_i ?
         (int_addr_i + `INST_ADDR_WIDTH'd4) : bru_jump_sequential_addr;
     assign fast_rollback_valid_o = bru_fast_rollback_valid && !int_jump_i;
+    assign bpu_alt_recovery_valid_o = bru_bpu_alt_recovery_valid && !int_jump_i;
     assign fast_rollback_addr_o = bru_fast_rollback_addr;
     assign fast_rollback_next_addr_o = bru_fast_rollback_next_addr;
     always @(posedge clk or negedge rst_n) begin
