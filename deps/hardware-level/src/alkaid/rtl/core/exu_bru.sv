@@ -55,9 +55,7 @@ module exu_bru #(
     input wire [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,
     input wire                        bjp_pass_op1_i,
     input wire [ `REG_DATA_WIDTH-1:0] bjp_bypass_data_op1_i,
-    input wire                        branch_compare_eq_i,
-    input wire                        branch_compare_lt_signed_i,
-    input wire                        branch_compare_lt_unsigned_i,
+    input wire                        cond_branch_taken_i,
     input wire                        sys_op_fence_i,  // FENCE指令
     // 中断信号
     input wire                        int_assert_i,
@@ -99,14 +97,10 @@ module exu_bru #(
         bjp_pass_op1_i ? bjp_bypass_data_op1_i : reg1_rdata_i;
 
     // 预测回退条件：当预测分支但实际不需要跳转
-    wire cond_branch_taken = req_bjp_i & (
-        (bjp_op_beq_i  &  branch_compare_eq_i) |
-        (bjp_op_bne_i  & ~branch_compare_eq_i) |
-        (bjp_op_blt_i  &  branch_compare_lt_signed_i) |
-        (bjp_op_bge_i  & ~branch_compare_lt_signed_i) |
-        (bjp_op_bltu_i &  branch_compare_lt_unsigned_i) |
-        (bjp_op_bgeu_i & ~branch_compare_lt_unsigned_i)
-    );
+    // The bypass bank resolves the request-qualified conditional branch next
+    // to its local operand selectors and comparator.  Keep the operation bits
+    // here for branch classification and static predictor policy only.
+    wire cond_branch_taken = cond_branch_taken_i;
     assign branch_cond = cond_branch_taken | (req_bjp_i & bjp_op_jalr_i);
     wire pred_rollback = is_pred_branch_i & req_bjp_i & ~cond_branch_taken;
     wire pred_jalr_miss = is_pred_jalr_i & req_bjp_i & bjp_op_jalr_i &

@@ -60,6 +60,12 @@ module idu #(
     output wire [`REG_ADDR_WIDTH-1:0] reg_waddr_o,  // 写通用寄存器地址
     output wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_o,  // 读通用寄存器1地址(传给EX)
     output wire [`REG_ADDR_WIDTH-1:0] reg2_raddr_o,  // 读通用寄存器2地址(传给EX)
+    // Combinational decode addresses for the instruction that will enter the
+    // ID payload on the next non-stalled edge.  These narrow look-ahead ports
+    // feed only the registered HDU dependency sidecar.
+    output wire [`REG_ADDR_WIDTH-1:0] next_reg_waddr_o,
+    output wire [`REG_ADDR_WIDTH-1:0] next_reg1_raddr_o,
+    output wire [`REG_ADDR_WIDTH-1:0] next_reg2_raddr_o,
     output wire csr_we_o,  // 写CSR寄存器标志
     output wire [`REG_DATA_WIDTH-1:0] dec_imm_o,  // 立即数
     output wire [`DECINFO_WIDTH-1:0] dec_info_bus_o,  // 译码信息总线
@@ -93,6 +99,10 @@ module idu #(
     wire                          id_pipe_rs1_re;
     wire                          id_pipe_rs2_re;
     wire [`EX_INFO_BUS_WIDTH-1:0] id_ex_info_bus;  // 
+
+    assign next_reg_waddr_o  = id_reg_waddr;
+    assign next_reg1_raddr_o = id_reg1_raddr;
+    assign next_reg2_raddr_o = id_reg2_raddr;
 
     // FIFO输出信号定义
     wire [  `INST_DATA_WIDTH-1:0] fifo_inst;

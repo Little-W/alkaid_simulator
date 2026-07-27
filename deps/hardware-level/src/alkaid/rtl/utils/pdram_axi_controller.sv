@@ -67,6 +67,14 @@ module pdram_axi_controller #(
     output wire                          S_AXI_RVALID,
     input  wire                          S_AXI_RREADY,
 
+    // Internal read-data sideband.  These expose the two sources of the AXI
+    // response mux without changing its valid/ready protocol, allowing a
+    // parent interconnect to combine this priority with its own response FIFO
+    // in one LUT layer.
+    output wire [C_S_AXI_DATA_WIDTH-1:0] S_AXI_RDATA_RAW,
+    output wire [C_S_AXI_DATA_WIDTH-1:0] S_AXI_RDATA_FIFO_HEAD,
+    output wire                          S_AXI_RDATA_FIFO_NONEMPTY,
+
     // RAM接口信号
     output wire [ADDR_WIDTH-1:0] ram_waddr,
     output wire [ADDR_WIDTH-1:0] ram_raddr,
@@ -209,6 +217,9 @@ module pdram_axi_controller #(
     assign S_AXI_RVALID = read_response_valid;
     assign S_AXI_RRESP = 2'b00;
     assign S_AXI_RDATA = !rdata_fifo_empty ? rdata_fifo[rdata_fifo_rd_ptr] : response_pipe_data;
+    assign S_AXI_RDATA_RAW = response_pipe_data;
+    assign S_AXI_RDATA_FIFO_HEAD = rdata_fifo[rdata_fifo_rd_ptr];
+    assign S_AXI_RDATA_FIFO_NONEMPTY = !rdata_fifo_empty;
     assign S_AXI_ARREADY = !read_outstanding_full || read_response_fire;
 
     // 修改S_AXI_AWREADY的赋值逻辑，支持outstanding写入

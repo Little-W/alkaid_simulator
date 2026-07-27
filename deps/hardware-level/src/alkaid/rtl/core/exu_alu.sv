@@ -801,7 +801,83 @@ module exu_alu #(
         endcase
     end
 
-    wire [`REG_DATA_WIDTH-1:0] alu_res_raw = op_word ? word_res : normal_res;
+    // In the compact RV32/base-ISA profile, the registered result selector
+    // can only carry the base ALU encodings while an ALU action is valid.
+    // Keep a parameter-specialized result fabric for that profile so the
+    // unreachable Zb/word result trees (rotates, bit counts, bit mask/extract
+    // and their large rare-operation mux) are physically removed.  The
+    // extension/performance profiles retain the original fabric unchanged.
+    wire [`REG_DATA_WIDTH-1:0] alu_res_raw;
+    generate
+        if (!ENABLE_RV64 && !ENABLE_ZBA && !ENABLE_ZBB && !ENABLE_ZBS) begin : gen_rv32_base_result
+            wire base_fast_adder =
+                alu_result_sel_i == `ALU_RESULT_ADDER;
+            wire base_fast_lui =
+                alu_result_sel_i == `ALU_RESULT_LUI;
+            wire base_fast_shift =
+                (alu_result_sel_i == `ALU_RESULT_SLL) ||
+                (alu_result_sel_i == `ALU_RESULT_SRL) ||
+                (alu_result_sel_i == `ALU_RESULT_SRA);
+            wire base_fast_compare =
+                (alu_result_sel_i == `ALU_RESULT_SLT) ||
+                (alu_result_sel_i == `ALU_RESULT_SLTU);
+
+            logic [`REG_DATA_WIDTH-1:0] base_shift_res;
+            always_comb begin
+                unique case (alu_result_sel_i)
+                    `ALU_RESULT_SLL: base_shift_res = sll_res;
+                    `ALU_RESULT_SRL: base_shift_res = srl_res;
+                    default:         base_shift_res = sra_res;
+                endcase
+            end
+
+            wire base_compare_unsigned =
+                alu_result_sel_i == `ALU_RESULT_SLTU;
+            wire base_compare_lt = base_compare_unsigned ?
+                compare_lt_unsigned : compare_lt_signed;
+            wire [`REG_DATA_WIDTH-1:0] base_compare_res =
+                {{(`REG_DATA_WIDTH-1){1'b0}}, base_compare_lt};
+
+            logic [`REG_DATA_WIDTH-1:0] base_rare_res;
+            always_comb begin
+                unique case (alu_result_sel_i)
+                    `ALU_RESULT_XOR: base_rare_res = xor_res;
+                    `ALU_RESULT_OR:  base_rare_res = or_res;
+                    `ALU_RESULT_AND: base_rare_res = and_res;
+                    default:         base_rare_res = `ZeroWord;
+                endcase
+            end
+
+            wire [`REG_DATA_WIDTH-1:0] base_misc_res =
+                ({`REG_DATA_WIDTH{base_fast_lui}} & mux_op2) |
+                ({`REG_DATA_WIDTH{base_fast_shift}} & base_shift_res) |
+                base_rare_res;
+
+            localparam logic [1:0] BASE_FAMILY_ADDER   = 2'd0;
+            localparam logic [1:0] BASE_FAMILY_COMPARE = 2'd1;
+            localparam logic [1:0] BASE_FAMILY_MISC    = 2'd2;
+            wire [1:0] base_result_family =
+                base_fast_adder ? BASE_FAMILY_ADDER :
+                base_fast_compare ? BASE_FAMILY_COMPARE :
+                BASE_FAMILY_MISC;
+
+            logic [`REG_DATA_WIDTH-1:0] base_res;
+            always_comb begin
+                unique case (base_result_family)
+                    BASE_FAMILY_ADDER:
+                        base_res = adder_res[`REG_DATA_WIDTH-1:0];
+                    BASE_FAMILY_COMPARE:
+                        base_res = base_compare_res;
+                    default:
+                        base_res = base_misc_res;
+                endcase
+            end
+
+            assign alu_res_raw = base_res;
+        end else begin : gen_full_result
+            assign alu_res_raw = op_word ? word_res : normal_res;
+        end
+    endgenerate
     wire alu_result_write_active =
         (int_assert_i != `INT_ASSERT) && req_alu_i && reg_we_i;
     wire agu_forward_op = op_add | op_sub | op_lui | op_auipc | op_shift_add;

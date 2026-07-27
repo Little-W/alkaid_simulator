@@ -701,7 +701,10 @@ module idu_decode #(
                       (~inst_ecall) & (~inst_ebreak) & (~inst_csr_i_type) & 
                       (~inst_nop) & (~inst_wfi) & (~inst_fence) & (~inst_fence_i) & (~inst_mret);
 
-    assign reg1_raddr_o = access_rs1 ? rs1 : 5'h0;
+    // The read-enable carries the architectural qualification.  Preserve the
+    // raw instruction address on this sideband so the ID register does not
+    // need a redundant five-bit clear mux when the operand is unused.
+    assign reg1_raddr_o = rs1;
     assign rs1_re_o     = access_rs1 && (rs1 != 0);
 
     // 是否需要访问rs2寄存器
@@ -710,7 +713,7 @@ module idu_decode #(
                       inst_type_muldiv | inst_type_store | inst_type_branch |
                       inst_sc | inst_type_amo_rmw;
 
-    assign reg2_raddr_o = access_rs2 ? rs2 : 5'h0;
+    assign reg2_raddr_o = rs2;
     assign rs2_re_o     = access_rs2 && (rs2 != 0);
 
     // 是否需要访问rd寄存器，优化逻辑：

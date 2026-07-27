@@ -31,8 +31,8 @@
 */
 module mul #(
     // The default area profile reuses one DSP across the four RV32 16x16
-    // partial products.  Throughput-oriented configurations retain the
-    // existing parallel/fast-low implementation below.
+    // partial products and adds one elastic 17x17 fast-low DSP.  The full
+    // throughput profile retains its parallel implementation below.
     parameter bit AREA_OPT = 1'b0
 ) (
     input wire clk,
@@ -282,46 +282,97 @@ module mul #(
                 endcase
             end
         end else if (AREA_OPT) begin : gen_rv32_area_iter
-            localparam [2:0] ST_IDLE = 3'd0;
-            localparam [2:0] ST_P00  = 3'd1;
-            localparam [2:0] ST_P01  = 3'd2;
-            localparam [2:0] ST_P10  = 3'd3;
-            localparam [2:0] ST_P11  = 3'd4;
-            localparam [2:0] ST_HOLD = 3'd5;
+            // Keep all four iterative phases in one encoded state region.
+            // The phase bits now directly select the two radix-2^16 chunks,
+            // removing the four equality terms that used to feed each DSP
+            // operand mux.  IDLE/HOLD/WAIT remain outside that region.
+            localparam [2:0] ST_IDLE = 3'b000;
+            localparam [2:0] ST_HOLD = 3'b001;
+            localparam [2:0] ST_WAIT = 3'b010;
+            localparam [2:0] ST_P00  = 3'b100;
+            localparam [2:0] ST_P01  = 3'b101;
+            localparam [2:0] ST_P10  = 3'b110;
+            localparam [2:0] ST_P11  = 3'b111;
 
             reg [2:0] state_q;
             reg high_result_q;
-            reg [31:0] multiplicand_q;
+            // Preselect the multiplicand at the phase boundary instead of
+            // putting state_q[1] on the iterative DSP A input.  P00/P01 use
+            // the registered low chunk; the P01 edge loads the already
+            // registered signed high chunk for P10/P11.  This keeps the
+            // original four-cycle schedule while allowing the current chunk
+            // register to sit next to (or map into) the DSP input register.
+            reg signed [16:0] iter_multiplicand_q;
+            reg signed [16:0] high_multiplicand_q;
             reg [31:0] multiplier_q;
-            reg mcand_signed_q;
             reg mplier_signed_q;
             reg signed [33:0] carry_q;
+            // A second DSP handles the common low-half case when both
+            // operands fit a signed or unsigned 16-bit value.  This elastic
+            // stage is kept separate from the iterative DSP so wide MUL and
+            // all high-half operations still share the original engine.
+            reg fast_valid_q;
+            reg signed [16:0] fast_multiplicand_q;
+            reg signed [16:0] fast_multiplier_q;
+            // The metadata slot is shared by the fast stage and the one
+            // iterative request.  Only one of them can be accepted on an
+            // edge, and the iterative engine blocks all following inputs
+            // until its result has retired.
+            reg [`REG_ADDR_WIDTH-1:0] input_reg_waddr_q;
+            reg [`COMMIT_ID_WIDTH-1:0] input_commit_id_q;
 
             wire op_mulh = (op_i == 4'b0010);
             wire op_mulhsu = (op_i == 4'b0100);
+            wire low_result_op =
+                (op_i == 4'b0001) || (op_i == 4'b0011);
+            wire multiplicand_sext16 =
+                (multiplicand_i[31:16] == {16{multiplicand_i[15]}});
+            wire multiplier_sext16 =
+                (multiplier_i[31:16] == {16{multiplier_i[15]}});
+            wire multiplicand_zext16 =
+                (multiplicand_i[31:16] == 16'b0);
+            wire multiplier_zext16 =
+                (multiplier_i[31:16] == 16'b0);
+            wire fast_low_op =
+                low_result_op &&
+                (multiplicand_sext16 || multiplicand_zext16) &&
+                (multiplier_sext16 || multiplier_zext16);
+            wire signed [16:0] fast_low_multiplicand =
+                multiplicand_sext16 ?
+                    {multiplicand_i[15], multiplicand_i[15:0]} :
+                    {1'b0, multiplicand_i[15:0]};
+            wire signed [16:0] fast_low_multiplier =
+                multiplier_sext16 ?
+                    {multiplier_i[15], multiplier_i[15:0]} :
+                    {1'b0, multiplier_i[15:0]};
+            wire signed [33:0] fast_product =
+                fast_multiplicand_q * fast_multiplier_q;
+            wire fast_stage_ready = !fast_valid_q || ctrl_ready_i;
+
+            assign fast_ready_o =
+                (state_q == ST_IDLE) && fast_stage_ready;
+            // Publish the same state-only acceptance token for both lanes.
+            // A slow request which arrives while the shared output is busy is
+            // retained in the existing iterative operand registers and waits
+            // in ST_WAIT.  Consequently the wide fast/slow classification no
+            // longer feeds MUL ready, EXU stall, or the global ID hold cone.
+            assign slow_ready_o = fast_ready_o;
+            assign ready_o = fast_ready_o;
+
             wire input_fire = valid_in && ready_o;
-            wire iter_high_multiplicand =
-                (state_q == ST_P10) || (state_q == ST_P11);
-            wire iter_high_multiplier =
-                (state_q == ST_P01) || (state_q == ST_P11);
-            wire [15:0] iter_multiplicand_chunk =
-                iter_high_multiplicand ? multiplicand_q[31:16] :
-                                             multiplicand_q[15:0];
+            wire fast_input_fire = input_fire && fast_low_op;
+            wire slow_input_fire = input_fire && !fast_low_op;
+            wire iter_high_multiplier = state_q[0];
             wire [15:0] iter_multiplier_chunk =
                 iter_high_multiplier ? multiplier_q[31:16] :
                                            multiplier_q[15:0];
-            wire signed [16:0] iter_multiplicand = $signed({
-                iter_high_multiplicand && mcand_signed_q &&
-                    iter_multiplicand_chunk[15],
-                iter_multiplicand_chunk
-            });
             wire signed [16:0] iter_multiplier = $signed({
                 iter_high_multiplier && mplier_signed_q &&
                     iter_multiplier_chunk[15],
                 iter_multiplier_chunk
             });
             wire signed [33:0] iter_part_product =
-                iter_multiplicand * iter_multiplier;
+                iter_multiplicand_q * iter_multiplier;
             // Keep carry_q normalized to the current radix-2^16 column.  The
             // DSP C input is therefore the same register in every phase:
             // P00 starts from the zero captured with the request, P01 keeps
@@ -331,33 +382,64 @@ module mul #(
             wire signed [33:0] column_sum_next =
                 iter_part_product + carry_q;
 
-            assign ready_o = (state_q == ST_IDLE);
-            assign fast_ready_o = ready_o;
-            assign slow_ready_o = ready_o;
-
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     state_q <= ST_IDLE;
                     valid_o <= 1'b0;
+                    fast_valid_q <= 1'b0;
                 end else begin
+                    // Advance and refill the fast lane on the same edge.  A
+                    // free fast stage may also absorb one request while the
+                    // writeback slot is stalled.
+                    if (fast_stage_ready) begin
+                        fast_valid_q <= fast_input_fire;
+                    end
+
+                    // Fast results use the shared output register.  Slow
+                    // requests are accepted only after older fast results
+                    // have retired, preserving issue order across lanes.
+                    if (ctrl_ready_i) begin
+                        valid_o <= 1'b0;
+                        if ((state_q == ST_IDLE) && fast_valid_q) begin
+                            valid_o <= 1'b1;
+                        end
+                    end
+
                     case (state_q)
                         ST_IDLE: begin
-                            valid_o <= 1'b0;
-                            if (input_fire) begin
+                            if (ctrl_ready_i && fast_valid_q) begin
+                                result_o <= fast_product[31:0];
+                                reg_waddr_o <= input_reg_waddr_q;
+                                commit_id_o <= input_commit_id_q;
+                            end
+
+                            if (slow_input_fire) begin
                                 high_result_q <=
                                     (op_i == 4'b0010) ||
                                     (op_i == 4'b0100) ||
                                     (op_i == 4'b1000);
-                                // Output metadata is architecturally visible
-                                // only with valid_o.  Capture it directly here
-                                // and hold it through the four DSP phases.
-                                reg_waddr_o <= reg_waddr_i;
-                                commit_id_o <= commit_id_i;
-                                multiplicand_q <= multiplicand_i;
+                                iter_multiplicand_q <= $signed({
+                                    1'b0, multiplicand_i[15:0]
+                                });
+                                high_multiplicand_q <= $signed({
+                                    (op_mulh || op_mulhsu) &&
+                                        multiplicand_i[31],
+                                    multiplicand_i[31:16]
+                                });
                                 multiplier_q <= multiplier_i;
-                                mcand_signed_q <= op_mulh || op_mulhsu;
                                 mplier_signed_q <= op_mulh;
                                 carry_q <= 34'sd0;
+                                // Starting the DSP phases is safe only after
+                                // every older output has left the shared result
+                                // register.  The request itself is already
+                                // accepted and captured on this edge.
+                                state_q <= (!fast_valid_q && ctrl_ready_i) ?
+                                           ST_P00 : ST_WAIT;
+                            end
+                        end
+
+                        ST_WAIT: begin
+                            if (ctrl_ready_i) begin
                                 state_q <= ST_P00;
                             end
                         end
@@ -370,6 +452,7 @@ module mul #(
 
                         ST_P01: begin
                             carry_q <= column_sum_next;
+                            iter_multiplicand_q <= high_multiplicand_q;
                             state_q <= ST_P10;
                         end
 
@@ -383,6 +466,8 @@ module mul #(
                             if (high_result_q) begin
                                 result_o <= column_sum_next[31:0];
                             end
+                            reg_waddr_o <= input_reg_waddr_q;
+                            commit_id_o <= input_commit_id_q;
                             valid_o <= 1'b1;
                             state_q <= ST_HOLD;
                         end
@@ -397,14 +482,25 @@ module mul #(
                         default: begin
                             state_q <= ST_IDLE;
                             valid_o <= 1'b0;
+                            fast_valid_q <= 1'b0;
                         end
                     endcase
                 end
             end
 
-            // Kept in the interface for the throughput-oriented fast lane.
-            // The iterative area engine captures operands only on input_fire.
-            wire unused_operand_capture = operand_capture_i;
+            always_ff @(posedge clk) begin
+                // Keep wide fast/slow classification off the inferred DSP
+                // clock enable, matching the throughput implementation.
+                if (operand_capture_i && fast_stage_ready) begin
+                    fast_multiplicand_q <= fast_low_multiplicand;
+                    fast_multiplier_q <= fast_low_multiplier;
+                end
+
+                if (input_fire) begin
+                    input_reg_waddr_q <= reg_waddr_i;
+                    input_commit_id_q <= commit_id_i;
+                end
+            end
         end else begin : gen_segmented
             localparam int CHUNK_WIDTH = 16;
             localparam int CHUNK_COUNT = `REG_DATA_WIDTH / CHUNK_WIDTH;

@@ -168,6 +168,9 @@ module axi_interconnect #(
     input  wire [                 1:0]     IMEM_AXI_RRESP,
     input  wire                           IMEM_AXI_RVALID,
     output wire                           IMEM_AXI_RREADY,
+    input  wire [C_AXI_DATA_WIDTH-1:0]     IMEM_AXI_RDATA_RAW,
+    input  wire [C_AXI_DATA_WIDTH-1:0]     IMEM_AXI_RDATA_FIFO_HEAD,
+    input  wire                           IMEM_AXI_RDATA_FIFO_NONEMPTY,
 
     // DMEM/DTCM AXI-Lite 接口
     output wire [C_AXI_ADDR_WIDTH-1:0]     DMEM_AXI_AWADDR,
@@ -837,7 +840,16 @@ module axi_interconnect #(
                             (is_m1_plic_r  && OM2_AXI_ARREADY);
 
     // 读响应通道
-    assign M0_AXI_RDATA  = !m0_rdata_empty ? m0_rdata_rdata[m0_rdata_rd_ptr] : IMEM_AXI_RDATA;
+    // Algebraically flatten the original pair of priority muxes:
+    //   m0_fifo ? m0_head : (imem_fifo ? imem_head : raw_response)
+    // All selectors and protocol state are unchanged.  Expressing the three
+    // sources together lets each data bit fit in one LUT6 instead of crossing
+    // the pdram response mux and then this interconnect mux serially.
+    assign M0_AXI_RDATA  = !m0_rdata_empty ?
+                              m0_rdata_rdata[m0_rdata_rd_ptr] :
+                           IMEM_AXI_RDATA_FIFO_NONEMPTY ?
+                              IMEM_AXI_RDATA_FIFO_HEAD :
+                              IMEM_AXI_RDATA_RAW;
     assign M0_AXI_RRESP  = !m0_rdata_empty ? m0_rdata_rresp[m0_rdata_rd_ptr] : IMEM_AXI_RRESP;
     assign M0_AXI_RVALID = !m0_rdata_empty || (IMEM_AXI_RVALID && m0_select_imem_r);
 

@@ -47,6 +47,22 @@ module sbpu #(
     input wire                        inst_valid_i,  // 指令有效信号
     input wire                        inst_len_2_i,
     input wire [`INST_ADDR_WIDTH-1:0] pc_i,          // PC指针
+    // For non-compressed fetches, conditional direction state is sampled at
+    // the AXI address handshake and carried beside the existing two-entry
+    // address/instruction FIFO slots.  pc_i remains the response-side PC for
+    // instruction decode, direct targets and indirect prediction.
+    input wire [`INST_ADDR_WIDTH-1:0] request_pc_i,
+    input wire [`INST_ADDR_WIDTH-1:0] direct_target_i,
+    // For fixed-width fetches, the request-time JALR tag hit is carried in
+    // the otherwise constant-zero bit 0 of the matching fetch address slot.
+    input wire                        jalr_hit_meta_i,
+    input wire                        fetch_meta_addr_push_i,
+    input wire                        fetch_meta_addr_push_ptr_i,
+    input wire                        fetch_meta_addr_rd_ptr_i,
+    input wire                        fetch_meta_inst_push_i,
+    input wire                        fetch_meta_inst_wr_ptr_i,
+    input wire                        fetch_meta_inst_rd_ptr_i,
+    input wire                        fetch_meta_inst_empty_i,
     input wire                        any_stall_i,   // 流水线暂停信号
     input wire                        bp_update_valid_i,
     input wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_i,
@@ -62,7 +78,8 @@ module sbpu #(
     // 添加新的输出信号传递给EXU
     output wire is_pred_branch_o, // 当前指令是经过预测的有条件分支指令
     output wire is_pred_jalr_o,
-    output wire [`INST_ADDR_WIDTH-1:0] pred_target_o
+    output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
+    output wire                        jalr_request_hit_o
     // 删除与预测验证相关的接口，因为已移至EXU
 );
     localparam int BHT_REQUESTED_ENTRIES =
@@ -100,6 +117,8 @@ module sbpu #(
     localparam int JALR_ENTRIES = (1 << JALR_INDEX_WIDTH);
     localparam int JALR_TAG_WIDTH = `INST_ADDR_WIDTH - 2 - JALR_INDEX_WIDTH;
     localparam int JALR_TARGET_WIDTH = `INST_ADDR_WIDTH;
+    localparam int JALR_TAG_VALID_WIDTH = 1 + JALR_TAG_WIDTH;
+    localparam int JALR_VALID_BIT = JALR_TAG_WIDTH;
     localparam int RAS_DEPTH = (BPU_RAS_DEPTH < 1) ? 1 : BPU_RAS_DEPTH;
     localparam int RAS_INDEX_WIDTH = (RAS_DEPTH <= 1) ? 1 : $clog2(RAS_DEPTH);
     localparam int RAS_PTR_WIDTH = RAS_INDEX_WIDTH + 1;
@@ -115,27 +134,37 @@ module sbpu #(
     reg [CORR_HISTORY_BITS-1:0] corr_hist [0:CORR_HISTORY_ENTRIES-1];
     (* ram_style = "distributed" *) reg [1:0] corr_ctr [0:CORR_PHT_ENTRIES-1];
     reg [1:0] corr_sel [0:CORR_HISTORY_ENTRIES-1];
-    reg jalr_valid [0:JALR_ENTRIES-1];
-    reg [JALR_TAG_WIDTH-1:0] jalr_tag [0:JALR_ENTRIES-1];
+    // Fixed-width prediction reads tag/valid at request time and target at
+    // response time.  Splitting the fields keeps each memory single-read;
+    // Vivado would otherwise duplicate the whole combined LUTRAM to implement
+    // the two asynchronous read addresses.
+    (* ram_style = "distributed" *)
+    reg [JALR_TAG_VALID_WIDTH-1:0] jalr_tag_valid [0:JALR_ENTRIES-1];
+    (* ram_style = "distributed" *)
     reg [JALR_TARGET_WIDTH-1:0] jalr_target [0:JALR_ENTRIES-1];
-    reg [JALR_TARGET_WIDTH-1:0] ras_stack [0:RAS_DEPTH-1];
-    reg [RAS_PTR_WIDTH-1:0] ras_sp;
 
+    wire [`INST_ADDR_WIDTH-1:0] cond_lookup_pc =
+        ENABLE_C ? pc_i : request_pc_i;
     wire [BHT_INDEX_WIDTH-1:0] pred_index =
-        pc_i[2+:BHT_INDEX_WIDTH] ^ pc_i[11+:BHT_INDEX_WIDTH];
+        cond_lookup_pc[2+:BHT_INDEX_WIDTH] ^
+        cond_lookup_pc[6+:BHT_INDEX_WIDTH];
     wire [BHT_INDEX_WIDTH-1:0] update_index =
-        bp_update_pc_i[2+:BHT_INDEX_WIDTH] ^ bp_update_pc_i[11+:BHT_INDEX_WIDTH];
-    wire [LOOP_INDEX_WIDTH-1:0] loop_pred_index = pc_i[2+:LOOP_INDEX_WIDTH];
+        bp_update_pc_i[2+:BHT_INDEX_WIDTH] ^ bp_update_pc_i[6+:BHT_INDEX_WIDTH];
+    wire [LOOP_INDEX_WIDTH-1:0] loop_pred_index =
+        cond_lookup_pc[2+:LOOP_INDEX_WIDTH];
     wire [LOOP_INDEX_WIDTH-1:0] loop_update_index = bp_update_pc_i[2+:LOOP_INDEX_WIDTH];
-    wire [LOOP_TAG_WIDTH-1:0] loop_pred_tag = pc_i[6+:LOOP_TAG_WIDTH];
+    wire [LOOP_TAG_WIDTH-1:0] loop_pred_tag =
+        cond_lookup_pc[6+:LOOP_TAG_WIDTH];
     wire [LOOP_TAG_WIDTH-1:0] loop_update_tag = bp_update_pc_i[6+:LOOP_TAG_WIDTH];
     wire [CORR_HISTORY_INDEX_WIDTH-1:0] corr_pred_hist_index =
-        pc_i[2+:CORR_HISTORY_INDEX_WIDTH] ^ pc_i[11+:CORR_HISTORY_INDEX_WIDTH];
+        cond_lookup_pc[2+:CORR_HISTORY_INDEX_WIDTH] ^
+        cond_lookup_pc[11+:CORR_HISTORY_INDEX_WIDTH];
     wire [CORR_HISTORY_INDEX_WIDTH-1:0] corr_update_hist_index =
         bp_update_pc_i[2+:CORR_HISTORY_INDEX_WIDTH] ^
         bp_update_pc_i[11+:CORR_HISTORY_INDEX_WIDTH];
     wire [CORR_PHT_INDEX_WIDTH-1:0] corr_pred_pc_index =
-        pc_i[2+:CORR_PHT_INDEX_WIDTH] ^ pc_i[11+:CORR_PHT_INDEX_WIDTH];
+        cond_lookup_pc[2+:CORR_PHT_INDEX_WIDTH] ^
+        cond_lookup_pc[11+:CORR_PHT_INDEX_WIDTH];
     wire [CORR_PHT_INDEX_WIDTH-1:0] corr_update_pc_index =
         bp_update_pc_i[2+:CORR_PHT_INDEX_WIDTH] ^
         bp_update_pc_i[11+:CORR_PHT_INDEX_WIDTH];
@@ -165,6 +194,24 @@ module sbpu #(
         pc_i[2+JALR_INDEX_WIDTH+:JALR_TAG_WIDTH];
     wire [JALR_TAG_WIDTH-1:0] jalr_update_tag =
         jalr_update_pc_i[2+JALR_INDEX_WIDTH+:JALR_TAG_WIDTH];
+    wire [JALR_TAG_VALID_WIDTH-1:0] jalr_pred_entry =
+        jalr_tag_valid[jalr_pred_index];
+    wire jalr_pred_valid = jalr_pred_entry[JALR_VALID_BIT];
+    wire [JALR_TAG_WIDTH-1:0] jalr_table_pred_tag =
+        jalr_pred_entry[JALR_TAG_WIDTH-1:0];
+    wire [JALR_TARGET_WIDTH-1:0] jalr_table_pred_target =
+        jalr_target[jalr_pred_index];
+
+    wire [JALR_INDEX_WIDTH-1:0] jalr_request_index =
+        request_pc_i[2+:JALR_INDEX_WIDTH];
+    wire [JALR_TAG_WIDTH-1:0] jalr_request_tag =
+        request_pc_i[2+JALR_INDEX_WIDTH+:JALR_TAG_WIDTH];
+    wire [JALR_TAG_VALID_WIDTH-1:0] jalr_request_entry =
+        jalr_tag_valid[jalr_request_index];
+    wire jalr_request_btb_hit =
+        jalr_request_entry[JALR_VALID_BIT] &&
+        (jalr_request_entry[JALR_TAG_WIDTH-1:0] == jalr_request_tag);
+    assign jalr_request_hit_o = ENABLE_C ? 1'b0 : jalr_request_btb_hit;
 
     integer bht_i;
     initial begin
@@ -186,14 +233,9 @@ module sbpu #(
             corr_ctr[bht_i] = 2'b10;
         end
         for (bht_i = 0; bht_i < JALR_ENTRIES; bht_i = bht_i + 1) begin
-            jalr_valid[bht_i] = 1'b0;
-            jalr_tag[bht_i] = {JALR_TAG_WIDTH{1'b0}};
+            jalr_tag_valid[bht_i] = {JALR_TAG_VALID_WIDTH{1'b0}};
             jalr_target[bht_i] = {JALR_TARGET_WIDTH{1'b0}};
         end
-        for (bht_i = 0; bht_i < RAS_DEPTH; bht_i = bht_i + 1) begin
-            ras_stack[bht_i] = {JALR_TARGET_WIDTH{1'b0}};
-        end
-        ras_sp = {RAS_PTR_WIDTH{1'b0}};
     end
 
     wire [6:0] opcode = inst_i[6:0];
@@ -204,17 +246,21 @@ module sbpu #(
 
     wire [4:0] rd = inst_i[11:7];
     wire [4:0] rs1 = inst_i[19:15];
-    wire [`INST_ADDR_WIDTH-1:0] inst_i_type_imm =
-        {{(`INST_ADDR_WIDTH-12){inst_i[31]}}, inst_i[31:20]};
     wire rv_inst_type_branch = opcode_1100011;
     wire rv_inst_jal = opcode_1101111;
     wire rv_inst_jalr = opcode_1100111;
     wire rv_inst_jal_call =
         rv_inst_jal && ((rd == 5'd1) || (rd == 5'd5));
+    // The architectural RAS hint is defined by rd/rs1, not by the JALR
+    // immediate.  In particular, JALR x0, imm(x1/x5) pops the RAS for every
+    // immediate value.  Decode that hint directly and in parallel with the
+    // opcode class.  Besides covering the full hint semantics, this keeps the
+    // twelve late IMEM immediate bits out of the RAS-hit -> fetch-PC cone.
+    wire rv_jalr_return_fields =
+        (rd == 5'd0) &&
+        (rs1[4:3] == 2'b00) && (rs1[1:0] == 2'b01);
     wire rv_inst_jalr_ret =
-        rv_inst_jalr && (rd == 5'd0) &&
-        ((rs1 == 5'd1) || (rs1 == 5'd5)) &&
-        (inst_i_type_imm == {`INST_ADDR_WIDTH{1'b0}});
+        rv_inst_jalr && rv_jalr_return_fields;
 
     wire use_c_decode;
     generate
@@ -275,27 +321,33 @@ module sbpu #(
             assign inst_jalr_ret = rv_inst_jalr_ret;
         end
     endgenerate
-    wire ras_nonempty = |ras_sp;
-    wire ras_full = (ras_sp == RAS_DEPTH_VALUE);
-    wire [RAS_PTR_WIDTH-1:0] ras_sp_top =
-        ras_sp - {{(RAS_PTR_WIDTH-1){1'b0}}, 1'b1};
-    wire [RAS_INDEX_WIDTH-1:0] ras_top_index =
-        ras_nonempty ? ras_sp_top[RAS_INDEX_WIDTH-1:0] :
-                       {RAS_INDEX_WIDTH{1'b0}};
-    wire [RAS_INDEX_WIDTH-1:0] ras_push_index =
-        ras_full ? RAS_LAST_INDEX : ras_sp[RAS_INDEX_WIDTH-1:0];
+    // RAS storage is selected below.  The default fixed-width/depth-two
+    // specialization exposes its top register directly; other configurations
+    // retain the original pointer-indexed stack.
+    wire ras_nonempty;
+    wire [`INST_ADDR_WIDTH-1:0] ras_pred_target;
+    // These raw hits deliberately exclude the opcode.  The no-C fast output
+    // path combines them with the compact opcode class only at its final
+    // shared gate, cutting the IMEM opcode-bit -> RAS-hit -> PC chain.
+    wire rv_raw_ras_pred_hit = rv_jalr_return_fields && ras_nonempty;
+    // The wide tag match was completed at request acceptance.  Its one-bit
+    // result travels with the fetch address, while the saved PC index still
+    // selects the target memory here.
+    wire rv_raw_jalr_btb_hit = jalr_hit_meta_i;
+    wire rv_raw_jalr_pred_hit =
+        rv_raw_ras_pred_hit || rv_raw_jalr_btb_hit;
     wire ras_pred_hit = inst_jalr_ret && ras_nonempty;
     wire jalr_btb_hit =
         inst_jalr &&
-        jalr_valid[jalr_pred_index] &&
-        (jalr_tag[jalr_pred_index] == jalr_pred_tag);
+        jalr_pred_valid &&
+        (jalr_table_pred_tag == jalr_pred_tag);
     wire jalr_pred_hit = ras_pred_hit || jalr_btb_hit;
-    wire [`INST_ADDR_WIDTH-1:0] ras_pred_target =
-        ras_stack[ras_top_index];
     wire [`INST_ADDR_WIDTH-1:0] jalr_btb_target =
-        jalr_target[jalr_pred_index];
+        jalr_table_pred_target;
     wire [`INST_ADDR_WIDTH-1:0] jalr_pred_target =
         ras_pred_hit ? ras_pred_target : jalr_btb_target;
+    wire [`INST_ADDR_WIDTH-1:0] rv_raw_jalr_pred_target =
+        rv_raw_ras_pred_hit ? ras_pred_target : jalr_btb_target;
 
     wire [`INST_ADDR_WIDTH-1:0] rv_inst_b_type_imm = {{(`INST_ADDR_WIDTH-12){inst_i[31]}}, inst_i[7], inst_i[30:25], inst_i[11:8], 1'b0};
     wire [`INST_ADDR_WIDTH-1:0] rv_inst_j_type_imm = {
@@ -326,41 +378,73 @@ module sbpu #(
     wire static_pred_branch =
         inst_b_type_backward || branch_forward_likely;
     wire [1:0] pred_state = bht_ctr[pred_index];
-    wire agree_pred_branch = pred_state[1] ? static_pred_branch : !static_pred_branch;
     wire loop_pred_hit =
         ENABLE_LOOP_PRED &&
-        inst_type_branch && inst_b_type_backward &&
+        (!ENABLE_C || inst_type_branch) &&
         loop_valid[loop_pred_index] &&
         (loop_tag[loop_pred_index] == loop_pred_tag);
     wire loop_pred_ready =
         loop_pred_hit &&
-        loop_conf[loop_pred_index][1] &&
+        (|loop_conf[loop_pred_index]) &&
         (loop_trip[loop_pred_index] != {LOOP_COUNT_WIDTH{1'b0}});
     wire loop_pred_last_iter =
         loop_iter[loop_pred_index] ==
         (loop_trip[loop_pred_index] - {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
-    wire loop_pred_branch = !loop_pred_last_iter;
-    wire base_pred_branch = loop_pred_ready ? loop_pred_branch : agree_pred_branch;
-    wire corr_agree_pred_branch =
-        corr_ctr[corr_pred_index][1] ? static_pred_branch : !static_pred_branch;
+    wire loop_pred_agree = !loop_pred_last_iter;
     wire corr_pred_select =
         ENABLE_CORR_PRED && corr_sel[corr_pred_hist_index][1];
-    wire cond_pred_branch =
-        corr_pred_select ? corr_agree_pred_branch : base_pred_branch;
+    wire live_cond_pred_agree =
+        loop_pred_ready ? loop_pred_agree :
+        (corr_pred_select ? corr_ctr[corr_pred_index][1] : pred_state[1]);
+    wire selected_cond_pred_agree;
+
+    // The address metadata lives until its matching response.  If an older
+    // instruction occupies the response FIFO, copy the bit into the matching
+    // instruction slot.  Concurrent writes retain normal nonblocking
+    // semantics, so a response always observes the old address-slot value.
+    generate
+        if (!ENABLE_C) begin : gen_cond_pred_meta_fifo
+            reg cond_pred_addr_meta [0:1];
+            reg cond_pred_inst_meta [0:1];
+
+            always_ff @(posedge clk) begin
+                if (fetch_meta_addr_push_i) begin
+                    cond_pred_addr_meta[fetch_meta_addr_push_ptr_i] <=
+                        live_cond_pred_agree;
+                end
+
+                if (fetch_meta_inst_push_i) begin
+                    cond_pred_inst_meta[fetch_meta_inst_wr_ptr_i] <=
+                        cond_pred_addr_meta[fetch_meta_addr_rd_ptr_i];
+                end
+            end
+
+            assign selected_cond_pred_agree = fetch_meta_inst_empty_i ?
+                cond_pred_addr_meta[fetch_meta_addr_rd_ptr_i] :
+                cond_pred_inst_meta[fetch_meta_inst_rd_ptr_i];
+        end else begin : gen_direct_cond_prediction
+            assign selected_cond_pred_agree = live_cond_pred_agree;
+        end
+    endgenerate
+
+    wire cond_pred_branch = selected_cond_pred_agree ?
+        static_pred_branch : !static_pred_branch;
     wire update_agree = (bp_update_taken_i == bp_update_static_taken_i);
-    wire update_backward = bp_update_backward_i;
     wire loop_update_hit =
         ENABLE_LOOP_PRED &&
         loop_valid[loop_update_index] &&
         (loop_tag[loop_update_index] == loop_update_tag);
     wire loop_update_ready =
         loop_update_hit &&
-        loop_conf[loop_update_index][1] &&
+        (|loop_conf[loop_update_index]) &&
         (loop_trip[loop_update_index] != {LOOP_COUNT_WIDTH{1'b0}});
     wire loop_update_last_iter =
         loop_iter[loop_update_index] ==
         (loop_trip[loop_update_index] - {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
-    wire loop_update_pred_branch = !loop_update_last_iter;
+    wire loop_update_pred_agree = !loop_update_last_iter;
+    wire loop_update_pred_branch =
+        loop_update_pred_agree ? bp_update_static_taken_i :
+                                 !bp_update_static_taken_i;
     wire bht_update_pred_branch =
         bht_ctr[update_index][1] ? bp_update_static_taken_i :
         !bp_update_static_taken_i;
@@ -395,17 +479,97 @@ module sbpu #(
 
     wire [`INST_ADDR_WIDTH-1:0] link_pc = pc_i + link_pc_step;
 
-    always @(posedge clk) begin
-        if (rst_n && inst_valid_i && !any_stall_i) begin
-            if (inst_jal_call) begin
-                ras_stack[ras_push_index] <= link_pc[JALR_TARGET_WIDTH-1:0];
-                if (!ras_full) begin
-                    ras_sp <= ras_sp + {{(RAS_PTR_WIDTH-1){1'b0}}, 1'b1};
+    generate
+        if (!ENABLE_C && (RAS_DEPTH == 2)) begin : gen_rv_ras_depth2_shift
+            // Depth two has only three reachable occupancy states.  Keep the
+            // newest return address in a dedicated top register and the
+            // preceding address in an older register.  This is the exact
+            // pointer-stack behavior, including full-stack replacement of
+            // only the top entry, without a response-time top-index mux.
+            reg ras_nonempty_q;
+            reg ras_full_q;
+            reg [JALR_TARGET_WIDTH-1:0] ras_top;
+            reg [JALR_TARGET_WIDTH-1:0] ras_older;
+
+            initial begin
+                ras_nonempty_q = 1'b0;
+                ras_full_q = 1'b0;
+                ras_top = {JALR_TARGET_WIDTH{1'b0}};
+                ras_older = {JALR_TARGET_WIDTH{1'b0}};
+            end
+
+            assign ras_nonempty = ras_nonempty_q;
+            assign ras_pred_target = ras_top;
+
+            always @(posedge clk) begin
+                if (rst_n && inst_valid_i && !any_stall_i) begin
+                    if (inst_jal_call) begin
+                        if (!ras_nonempty_q) begin
+                            ras_top <= link_pc[JALR_TARGET_WIDTH-1:0];
+                            ras_nonempty_q <= 1'b1;
+                        end else if (!ras_full_q) begin
+                            ras_older <= ras_top;
+                            ras_top <= link_pc[JALR_TARGET_WIDTH-1:0];
+                            ras_full_q <= 1'b1;
+                        end else begin
+                            // The original full stack writes LAST_INDEX and
+                            // leaves its saturated stack pointer at 2.
+                            ras_top <= link_pc[JALR_TARGET_WIDTH-1:0];
+                        end
+                    end else if (ras_pred_hit) begin
+                        if (ras_full_q) begin
+                            ras_top <= ras_older;
+                            ras_full_q <= 1'b0;
+                        end else begin
+                            ras_nonempty_q <= 1'b0;
+                        end
+                    end
                 end
-            end else if (ras_pred_hit) begin
-                ras_sp <= ras_sp - {{(RAS_PTR_WIDTH-1){1'b0}}, 1'b1};
+            end
+        end else begin : gen_pointer_ras
+            reg [JALR_TARGET_WIDTH-1:0] ras_stack [0:RAS_DEPTH-1];
+            reg [RAS_PTR_WIDTH-1:0] ras_sp;
+            integer ras_i;
+
+            wire ras_full = (ras_sp == RAS_DEPTH_VALUE);
+            wire [RAS_PTR_WIDTH-1:0] ras_sp_top =
+                ras_sp - {{(RAS_PTR_WIDTH-1){1'b0}}, 1'b1};
+            wire [RAS_INDEX_WIDTH-1:0] ras_top_index =
+                (|ras_sp) ? ras_sp_top[RAS_INDEX_WIDTH-1:0] :
+                            {RAS_INDEX_WIDTH{1'b0}};
+            wire [RAS_INDEX_WIDTH-1:0] ras_push_index =
+                ras_full ? RAS_LAST_INDEX :
+                           ras_sp[RAS_INDEX_WIDTH-1:0];
+
+            initial begin
+                for (ras_i = 0; ras_i < RAS_DEPTH; ras_i = ras_i + 1) begin
+                    ras_stack[ras_i] = {JALR_TARGET_WIDTH{1'b0}};
+                end
+                ras_sp = {RAS_PTR_WIDTH{1'b0}};
+            end
+
+            assign ras_nonempty = |ras_sp;
+            assign ras_pred_target = ras_stack[ras_top_index];
+
+            always @(posedge clk) begin
+                if (rst_n && inst_valid_i && !any_stall_i) begin
+                    if (inst_jal_call) begin
+                        ras_stack[ras_push_index] <=
+                            link_pc[JALR_TARGET_WIDTH-1:0];
+                        if (!ras_full) begin
+                            ras_sp <= ras_sp +
+                                {{(RAS_PTR_WIDTH-1){1'b0}}, 1'b1};
+                        end
+                    end else if (ras_pred_hit) begin
+                        ras_sp <= ras_sp -
+                            {{(RAS_PTR_WIDTH-1){1'b0}}, 1'b1};
+                    end
+                end
             end
         end
+    endgenerate
+
+    always @(posedge clk) begin
         if (rst_n && bp_update_valid_i) begin
             if (ENABLE_CORR_PRED) begin
                 if (corr_update_pred_branch != base_update_pred_branch) begin
@@ -438,16 +602,16 @@ module sbpu #(
                 default: bht_ctr[update_index] <= update_agree ? 2'b11 : 2'b10;
             endcase
 
-            if (ENABLE_LOOP_PRED && update_backward) begin
+            if (ENABLE_LOOP_PRED) begin
                 if (!loop_update_hit) begin
                     loop_valid[loop_update_index] <= 1'b1;
                     loop_tag[loop_update_index] <= loop_update_tag;
                     loop_trip[loop_update_index] <= {LOOP_COUNT_WIDTH{1'b0}};
                     loop_iter[loop_update_index] <=
-                        bp_update_taken_i ? {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1} :
-                                            {LOOP_COUNT_WIDTH{1'b0}};
+                        update_agree ? {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1} :
+                                       {LOOP_COUNT_WIDTH{1'b0}};
                     loop_conf[loop_update_index] <= 2'b00;
-                end else if (bp_update_taken_i) begin
+                end else if (update_agree) begin
                     if (!loop_iter_sat) begin
                         loop_iter[loop_update_index] <=
                             loop_iter[loop_update_index] +
@@ -468,8 +632,7 @@ module sbpu #(
             end
         end
         if (rst_n && jalr_update_valid_i) begin
-            jalr_valid[jalr_update_index] <= 1'b1;
-            jalr_tag[jalr_update_index] <= jalr_update_tag;
+            jalr_tag_valid[jalr_update_index] <= {1'b1, jalr_update_tag};
             jalr_target[jalr_update_index] <=
                 jalr_update_target_i[JALR_TARGET_WIDTH-1:0];
         end
@@ -493,35 +656,89 @@ module sbpu #(
                     (pc_i + rv_inst_b_type_imm);
         end else begin : gen_rv_branch_target
             assign branch_imm_low = rv_inst_b_type_imm[BRANCH_PAGE_LOW_WIDTH-1:0];
-            assign branch_target_addr = pc_i + rv_inst_b_type_imm;
+            // AXI response and buffered FIFO entries carry their target in
+            // parallel with the selected instruction.  This removes the
+            // response/FIFO data mux and validity cone from the target adder.
+            assign branch_target_addr = direct_target_i;
         end
     endgenerate
-    wire [`INST_ADDR_WIDTH-1:0] jal_target_addr = pc_i + inst_j_type_imm;
+    wire [`INST_ADDR_WIDTH-1:0] jal_target_addr = ENABLE_C ?
+        (pc_i + inst_j_type_imm) : direct_target_i;
 
     // 内部信号
-    wire is_pred_branch = inst_valid_i & inst_type_branch & cond_pred_branch;
-    wire is_pred_jal = inst_valid_i & inst_jal;
-    wire is_pred_jalr = inst_valid_i & jalr_pred_hit;
+    wire is_pred_branch;
+    wire is_pred_jal;
+    wire is_pred_jalr;
+    wire branch_taken;
+    wire pred_enable = ~any_stall_i;
+
+    generate
+        if (!ENABLE_C) begin : gen_rv_fast_prediction_output
+            // BRANCH, JALR and JAL share opcode[6:5]=11 and opcode[1:0]=11.
+            // Decode that common portion once at the final validity gate;
+            // the three class terms and raw RAS/BTB hit are evaluated in
+            // parallel without either low opcode bit in their cones.
+            wire rv_control_opcode_common =
+                (opcode[6:5] == 2'b11) && (opcode[1:0] == 2'b11);
+            wire rv_branch_class = opcode[4:2] == 3'b000;
+            wire rv_jalr_class = opcode[4:2] == 3'b001;
+            wire rv_jal_class = opcode[4:2] == 3'b011;
+            wire rv_raw_branch_taken = rv_branch_class && cond_pred_branch;
+            wire rv_raw_jal_taken = rv_jal_class;
+            wire rv_raw_jalr_taken =
+                rv_jalr_class && rv_raw_jalr_pred_hit;
+            wire rv_raw_prediction_taken =
+                rv_raw_branch_taken || rv_raw_jal_taken ||
+                rv_raw_jalr_taken;
+            wire rv_metadata_enable =
+                inst_valid_i && rv_control_opcode_common;
+            wire rv_prediction_enable =
+                pred_enable && rv_metadata_enable;
+            wire [`INST_ADDR_WIDTH-1:0] rv_raw_prediction_target =
+                rv_raw_jalr_taken ? rv_raw_jalr_pred_target :
+                rv_raw_jal_taken  ? jal_target_addr :
+                                    branch_target_addr;
+
+            assign is_pred_branch =
+                rv_metadata_enable && rv_raw_branch_taken;
+            assign is_pred_jal =
+                rv_metadata_enable && rv_raw_jal_taken;
+            assign is_pred_jalr =
+                rv_metadata_enable && rv_raw_jalr_taken;
+            assign branch_taken =
+                rv_prediction_enable && rv_raw_prediction_taken;
+            // Keep pred_target_o bit-for-bit equivalent while moving the
+            // common opcode/valid/stall qualification outside the class mux.
+            assign branch_addr_o = rv_prediction_enable ?
+                rv_raw_prediction_target : branch_target_addr;
+        end else begin : gen_c_prediction_output
+            // Compressed legacy mode retains its original decode and output
+            // network unchanged.
+            wire c_path_pred_branch =
+                inst_valid_i && inst_type_branch && cond_pred_branch;
+            wire c_path_pred_jal = inst_valid_i && inst_jal;
+            wire c_path_pred_jalr = inst_valid_i && jalr_pred_hit;
+            wire c_path_branch_taken =
+                pred_enable &&
+                (c_path_pred_branch || c_path_pred_jal || c_path_pred_jalr);
+
+            assign is_pred_branch = c_path_pred_branch;
+            assign is_pred_jal = c_path_pred_jal;
+            assign is_pred_jalr = c_path_pred_jalr;
+            assign branch_taken = c_path_branch_taken;
+            assign branch_addr_o =
+                (pred_enable && c_path_pred_jalr) ? jalr_pred_target :
+                (pred_enable && c_path_pred_jal)  ? jal_target_addr :
+                                                   branch_target_addr;
+        end
+    endgenerate
 
     // 标识当前指令是否为分支指令（用于传递给EXU）
     // 加回JALR和JAL判断
     assign is_pred_branch_o = is_pred_branch;
     assign is_pred_jalr_o = is_pred_jalr;
 
-    // wire [31:0] inst_i_type_imm = {{20{inst_i[31]}}, inst_i[31:20]};  // 为JALR添加I-type立即数
-
-    // 只预测条件分支指令和JAL
-    // 我们不预测JALR，因为我们无法在这个阶段读取寄存器
-    wire pred_enable = ~any_stall_i;
-    wire pred_branch_taken = pred_enable & is_pred_branch;
-    wire pred_jal_taken = pred_enable & is_pred_jal;
-    wire pred_jalr_taken = pred_enable & is_pred_jalr;
-    wire branch_taken = pred_branch_taken | pred_jal_taken | pred_jalr_taken;
-
     assign branch_taken_o = branch_taken;  // 分支预测结果，且不在暂停状态
-    assign branch_addr_o = pred_jalr_taken ? jalr_pred_target :
-                           pred_jal_taken  ? jal_target_addr :
-                           branch_target_addr;
     assign pred_target_o = branch_addr_o;
 
     // 预测跳但实际没跳的情况的处理逻辑在EXU

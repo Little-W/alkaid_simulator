@@ -200,6 +200,9 @@ module alkaid_soc_top #(
     wire [                 1:0] IMEM_AXI_RRESP;
     wire                        IMEM_AXI_RVALID;
     wire                        IMEM_AXI_RREADY;
+    wire [    `BUS_DATA_WIDTH-1:0] IMEM_AXI_RDATA_RAW;
+    wire [    `BUS_DATA_WIDTH-1:0] IMEM_AXI_RDATA_FIFO_HEAD;
+    wire                        IMEM_AXI_RDATA_FIFO_NONEMPTY;
 
     wire [    `BUS_ADDR_WIDTH-1:0] DMEM_AXI_AWADDR;
     wire [                 2:0] DMEM_AXI_AWPROT;
@@ -301,6 +304,11 @@ module alkaid_soc_top #(
     wire [`REG_DATA_WIDTH-1:0]  clint_csr_mie_o;
     wire                        clint_ext_int_req;
 
+    // Preserve all public/default configuration values.  Select the existing
+    // legacy predictor inside the compact SoC implementation only.
+    localparam bit USE_LEGACY_BPU =
+        ENABLE_LSU_HOT_CACHE || !ENABLE_BPU_ENHANCED;
+
     // alkaid处理器核模块例化
     core_top #(
         .ENABLE_RV64           (ENABLE_RV64),
@@ -311,6 +319,7 @@ module alkaid_soc_top #(
         .ENABLE_A              (ENABLE_A),
         .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
         .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
+        .ENABLE_BPU_LEGACY     (USE_LEGACY_BPU),
         .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH),
         .LSU_HOT_CACHE_WAYS    (LSU_HOT_CACHE_WAYS),
         .BPU_BHT_ENTRIES       (BPU_BHT_ENTRIES),
@@ -679,6 +688,9 @@ module alkaid_soc_top #(
         .IMEM_AXI_RRESP  (IMEM_AXI_RRESP),
         .IMEM_AXI_RVALID (IMEM_AXI_RVALID),
         .IMEM_AXI_RREADY (IMEM_AXI_RREADY),
+        .IMEM_AXI_RDATA_RAW          (IMEM_AXI_RDATA_RAW),
+        .IMEM_AXI_RDATA_FIFO_HEAD    (IMEM_AXI_RDATA_FIFO_HEAD),
+        .IMEM_AXI_RDATA_FIFO_NONEMPTY(IMEM_AXI_RDATA_FIFO_NONEMPTY),
 
         // DMEM AXI-Lite接口
         .DMEM_AXI_AWADDR (DMEM_AXI_AWADDR),
@@ -800,7 +812,7 @@ module alkaid_soc_top #(
         .INIT_FILE         (ITCM_INIT_FILE),
         .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
         .C_S_AXI_ADDR_WIDTH(`ITCM_ADDR_WIDTH),
-        .REGISTER_RDATA    (!ENABLE_LSU_HOT_CACHE)
+        .REGISTER_RDATA    (1'b0)
     ) u_imem (
         .S_AXI_ACLK   (clk),
         .S_AXI_ARESETN(rst_n),
@@ -822,7 +834,10 @@ module alkaid_soc_top #(
         .S_AXI_RDATA  (IMEM_AXI_RDATA),
         .S_AXI_RRESP  (IMEM_AXI_RRESP),
         .S_AXI_RVALID (IMEM_AXI_RVALID),
-        .S_AXI_RREADY (IMEM_AXI_RREADY)
+        .S_AXI_RREADY (IMEM_AXI_RREADY),
+        .S_AXI_RDATA_RAW          (IMEM_AXI_RDATA_RAW),
+        .S_AXI_RDATA_FIFO_HEAD    (IMEM_AXI_RDATA_FIFO_HEAD),
+        .S_AXI_RDATA_FIFO_NONEMPTY(IMEM_AXI_RDATA_FIFO_NONEMPTY)
     );
 
     // DMEM (数据存储器) 实例化

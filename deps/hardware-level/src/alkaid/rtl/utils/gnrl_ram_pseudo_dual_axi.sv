@@ -67,7 +67,13 @@ module gnrl_ram_pseudo_dual_axi #(
     output wire [C_S_AXI_DATA_WIDTH-1:0] S_AXI_RDATA,
     output wire [                   1:0] S_AXI_RRESP,
     output wire                          S_AXI_RVALID,
-    input  wire                          S_AXI_RREADY
+    input  wire                          S_AXI_RREADY,
+
+    // Internal read-data source sideband; AXI behavior remains on the ports
+    // above.  Consumers that do not need mux flattening may leave these open.
+    output wire [C_S_AXI_DATA_WIDTH-1:0] S_AXI_RDATA_RAW,
+    output wire [C_S_AXI_DATA_WIDTH-1:0] S_AXI_RDATA_FIFO_HEAD,
+    output wire                          S_AXI_RDATA_FIFO_NONEMPTY
 );
 
     // RAM接口信号
@@ -117,6 +123,9 @@ module gnrl_ram_pseudo_dual_axi #(
         .S_AXI_RRESP (S_AXI_RRESP),
         .S_AXI_RVALID(S_AXI_RVALID),
         .S_AXI_RREADY(S_AXI_RREADY),
+        .S_AXI_RDATA_RAW          (S_AXI_RDATA_RAW),
+        .S_AXI_RDATA_FIFO_HEAD    (S_AXI_RDATA_FIFO_HEAD),
+        .S_AXI_RDATA_FIFO_NONEMPTY(S_AXI_RDATA_FIFO_NONEMPTY),
 
         // RAM接口
         .ram_waddr  (ram_waddr),

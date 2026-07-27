@@ -192,6 +192,7 @@ module exu #(
     output wire [`COMMIT_ID_WIDTH-1:0] lsu_dtcm_bypass_lookahead_commit_id_o,
     output wire [ `REG_ADDR_WIDTH-1:0] lsu_reg_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] lsu_commit_id_o,
+    output wire [ `REG_DATA_WIDTH-1:0] lsu_bypass_bank_data_o,
     output wire                        alu_bypass_bank_o,
     output wire                        mul_bypass_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] mul_bypass_commit_id_o,
@@ -211,6 +212,12 @@ module exu #(
     output wire                        stall_flag_o,
     output wire                        jump_flag_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_addr_o,
+    // Expose the resolved BRU lane before the interrupt-address merge.  The
+    // merged outputs above remain the architectural control interface; these
+    // two sideband signals let the IFU PC mux preserve the same interrupt
+    // priority without placing that wide merge on the late branch path.
+    output wire                        bru_jump_flag_o,
+    output wire [`INST_ADDR_WIDTH-1:0] bru_jump_addr_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_o,
     output wire                        fast_rollback_valid_o,
     output wire                        bpu_alt_recovery_valid_o,
@@ -381,9 +388,20 @@ module exu #(
         req_mem_i && mem_op_store_i && bypass_op2_used;
     wire [`REG_DATA_WIDTH-1:0] bypass_data_op1;
     wire [`REG_DATA_WIDTH-1:0] bypass_data_op2;
-    wire branch_compare_eq;
-    wire branch_compare_lt_signed;
-    wire branch_compare_lt_unsigned;
+    // Encode the six mutually-exclusive conditional branch operations before
+    // the late bypass-data compare cone.  Mode 00 is also used for bubbles and
+    // JAL/JALR, so stale unqualified dispatch payload cannot assert taken.
+    // Modes 01/10/11 select EQ/signed-LT/unsigned-LT respectively; invert
+    // distinguishes BEQ/BLT/BLTU from BNE/BGE/BGEU.
+    wire [1:0] branch_compare_mode = {
+        req_bjp_i & (bjp_op_blt_i | bjp_op_bge_i |
+                     bjp_op_bltu_i | bjp_op_bgeu_i),
+        req_bjp_i & (bjp_op_beq_i | bjp_op_bne_i |
+                     bjp_op_bltu_i | bjp_op_bgeu_i)
+    };
+    wire branch_compare_invert =
+        req_bjp_i & (bjp_op_bne_i | bjp_op_bge_i | bjp_op_bgeu_i);
+    wire cond_branch_taken;
 
 
     exu_bypass_bank #(
@@ -391,6 +409,7 @@ module exu #(
         .USE_ASSOC_BYPASS_SELECT(ENABLE_MISALIGNED_DATA)
     ) u_bypass_bank (
         .clk                (clk),
+        .rst_n              (rst_n),
         .alu_write_en_i     (alu_reg_we_o),
         .alu_write_bank_i   (alu_result_bank_i),
         .alu_write_data_i   (alu_reg_wdata_o),
@@ -404,11 +423,12 @@ module exu #(
         .bypass_bank_op2_i  (bypass_bank_op2_i),
         .branch_raw_op1_i   (alu_op1_i),
         .branch_raw_op2_i   (alu_op2_i),
+        .branch_compare_mode_i(branch_compare_mode),
+        .branch_compare_invert_i(branch_compare_invert),
         .bypass_data_op1_o  (bypass_data_op1),
         .bypass_data_op2_o  (bypass_data_op2),
-        .branch_compare_eq_o(branch_compare_eq),
-        .branch_compare_lt_signed_o(branch_compare_lt_signed),
-        .branch_compare_lt_unsigned_o(branch_compare_lt_unsigned),
+        .lsu_bypass_data_o  (lsu_bypass_bank_data_o),
+        .cond_branch_taken_o(cond_branch_taken),
         .alu_bypass_bank_o  (alu_bypass_bank_o)
     );
 
@@ -653,9 +673,7 @@ module exu #(
         .reg1_rdata_i         (reg1_rdata_i),
         .bjp_pass_op1_i       (bjp_pass_op1),
         .bjp_bypass_data_op1_i(bypass_data_op1),
-        .branch_compare_eq_i  (branch_compare_eq),
-        .branch_compare_lt_signed_i(branch_compare_lt_signed),
-        .branch_compare_lt_unsigned_i(branch_compare_lt_unsigned),
+        .cond_branch_taken_i  (cond_branch_taken),
         .sys_op_fence_i       (sys_op_fence_i),
         .int_assert_i         (int_assert_i),
         .int_addr_i           (int_addr_i),
@@ -784,6 +802,8 @@ module exu #(
                              csr_stall | lsu_mem_stall;
     assign jump_flag_o     = bru_jump_flag || int_jump_i;
     assign jump_addr_o     = int_jump_i ? int_addr_i : bru_jump_addr;
+    assign bru_jump_flag_o = bru_jump_flag;
+    assign bru_jump_addr_o = bru_jump_addr;
     assign jump_sequential_addr_o = int_jump_i ?
         (int_addr_i + `INST_ADDR_WIDTH'd4) : bru_jump_sequential_addr;
     assign fast_rollback_valid_o = bru_fast_rollback_valid && !int_jump_i;

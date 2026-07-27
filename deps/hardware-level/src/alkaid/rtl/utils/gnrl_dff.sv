@@ -62,7 +62,7 @@ module gnrl_dfflr_dmux #(
     output [DW-1:0] qout
 );
 
-    (* extract_enable = "no" *) reg [DW-1:0] qout_r;
+    reg [DW-1:0] qout_r;
 
     always_ff @(posedge clk or negedge rst_n) begin : DFFLR_DMUX_PROC
         if (!rst_n) qout_r <= {DW{1'b0}};
@@ -111,7 +111,7 @@ module gnrl_dffl_dmux #(
     output [DW-1:0] qout
 );
 
-    (* extract_enable = "no" *) reg [DW-1:0] qout_r;
+    reg [DW-1:0] qout_r;
 
     always_ff @(posedge clk) begin : DFFL_DMUX_PROC
         qout_r <= #1 (lden ? dnxt : qout_r);

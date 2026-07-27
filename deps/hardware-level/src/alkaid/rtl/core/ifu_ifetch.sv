@@ -32,8 +32,12 @@ module ifu_ifetch #(
     input wire clk,
     input wire rst_n,
 
-    input wire                        jump_flag_i,   // 跳转标志
-    input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,   // 跳转地址
+    input wire                        resolved_jump_flag_i,
+    input wire [`INST_ADDR_WIDTH-1:0] resolved_jump_addr_i,
+    input wire                        interrupt_jump_flag_i,
+    input wire [`INST_ADDR_WIDTH-1:0] interrupt_jump_addr_i,
+    input wire                        predict_jump_flag_i,
+    input wire [`INST_ADDR_WIDTH-1:0] predict_jump_addr_i,
     input wire                        fast_redirect_fire_i,
     input wire [`INST_ADDR_WIDTH-1:0] fast_redirect_next_addr_i,
     // Non-alternate recovery indication.  This is captured beside pc_r so
@@ -76,7 +80,9 @@ module ifu_ifetch #(
 
     assign pc_nxt = fast_redirect_fire_i ?
         fast_redirect_next_addr_i :
-        (jump_flag_i == `JumpEnable) ? jump_addr_i :  // 跳转
+        interrupt_jump_flag_i ? interrupt_jump_addr_i :
+        resolved_jump_flag_i ? resolved_jump_addr_i :
+        predict_jump_flag_i ? predict_jump_addr_i :
         (stall_pc_actual) ? pc_o :  // 暂停（包括AXI未就绪的情况）
         pc_next_seq;  // 下一取指地址
 

@@ -29,6 +29,7 @@ module exu_bypass_bank #(
     parameter bit USE_ASSOC_BYPASS_SELECT    = ENABLE_MISALIGNED_DATA
 ) (
     input wire clk,
+    input wire rst_n,
 
     input wire                        alu_write_en_i,
     input wire                        alu_write_bank_i,
@@ -45,18 +46,22 @@ module exu_bypass_bank #(
 
     input wire [ `REG_DATA_WIDTH-1:0] branch_raw_op1_i,
     input wire [ `REG_DATA_WIDTH-1:0] branch_raw_op2_i,
+    input wire [                    1:0] branch_compare_mode_i,
+    input wire                          branch_compare_invert_i,
 
     output wire [ `REG_DATA_WIDTH-1:0] bypass_data_op1_o,
     output wire [ `REG_DATA_WIDTH-1:0] bypass_data_op2_o,
-    output wire                        branch_compare_eq_o,
-    output wire                        branch_compare_lt_signed_o,
-    output wire                        branch_compare_lt_unsigned_o,
+    output wire [ `REG_DATA_WIDTH-1:0] lsu_bypass_data_o,
+    output wire                        cond_branch_taken_o,
     output wire                        alu_bypass_bank_o
 );
 
     reg [`REG_DATA_WIDTH-1:0] alu_bank0;
     reg [`REG_DATA_WIDTH-1:0] alu_bank1;
-    reg [`REG_DATA_WIDTH-1:0] lsu_bank0;
+    wire [`REG_DATA_WIDTH-1:0] lsu_bank0;
+    reg [7:0] lsu_bank0_lo;
+    reg [7:0] lsu_bank0_byte1;
+    reg [`REG_DATA_WIDTH-17:0] lsu_bank0_hi;
     reg [`REG_DATA_WIDTH-1:0] mul_bank0;
 
     assign alu_bypass_bank_o = alu_write_bank_i;
@@ -71,13 +76,32 @@ module exu_bypass_bank #(
         end
 
         if (lsu_write_en_i) begin
-            lsu_bank0 <= lsu_write_data_i;
+            lsu_bank0_lo <= lsu_write_data_i[7:0];
+            lsu_bank0_hi <=
+                lsu_write_data_i[`REG_DATA_WIDTH-1:16];
         end
 
         if (mul_write_en_i) begin
             mul_bank0 <= mul_write_data_i;
         end
     end
+
+    // Only byte 1 is placed on the synchronous-set pin by AERA for the
+    // shallow RV32 load formatter (the signed-byte fill is shared by all
+    // eight bits).  Reserve clear on exactly those eight otherwise-invalid
+    // payload flops, rather than resetting the whole bank.  The owning LSU
+    // token is reset independently, so this inactive value is unobservable.
+    // Keeping the other 24 payload bits unreset preserves their area mapping.
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            lsu_bank0_byte1 <= 8'b0;
+        end else if (lsu_write_en_i) begin
+            lsu_bank0_byte1 <= lsu_write_data_i[15:8];
+        end
+    end
+
+    assign lsu_bank0 = {lsu_bank0_hi, lsu_bank0_byte1, lsu_bank0_lo};
+    assign lsu_bypass_data_o = lsu_bank0;
 
     wire [`REG_DATA_WIDTH-1:0] alu_data_op1 =
         bypass_bank_op1_i ? alu_bank1 : alu_bank0;
@@ -110,6 +134,9 @@ module exu_bypass_bank #(
         (|bypass_src_op1_i) ? branch_bypass_data_op1 : branch_raw_op1_i;
     wire [`REG_DATA_WIDTH-1:0] branch_compare_op2 =
         (|bypass_src_op2_i) ? branch_bypass_data_op2 : branch_raw_op2_i;
+    wire branch_compare_eq;
+    wire branch_compare_lt_signed;
+    wire branch_compare_lt_unsigned;
 
     // Resolve RV32 branches with four independent byte comparators followed by
     // a two-level, most-significant-group-first reduction.  This bounds the
@@ -159,11 +186,11 @@ module exu_bypass_bank #(
                 branch_msb_byte_lt_signed |
                 (branch_byte_eq[3] & branch_byte_lt_unsigned[2]);
 
-            assign branch_compare_eq_o = branch_hi_eq & branch_lo_eq;
-            assign branch_compare_lt_unsigned_o =
+            assign branch_compare_eq = branch_hi_eq & branch_lo_eq;
+            assign branch_compare_lt_unsigned =
                 branch_hi_lt_unsigned |
                 (branch_hi_eq & branch_lo_lt_unsigned);
-            assign branch_compare_lt_signed_o =
+            assign branch_compare_lt_signed =
                 branch_hi_lt_signed |
                 (branch_hi_eq & branch_lo_lt_unsigned);
         end else begin : gen_legacy_branch_compare_other_width
@@ -176,16 +203,36 @@ module exu_bypass_bank #(
                 branch_compare_op1[`REG_DATA_WIDTH-1] ^
                 branch_compare_op2[`REG_DATA_WIDTH-1];
 
-            assign branch_compare_eq_o =
+            assign branch_compare_eq =
                 ~|(branch_compare_op1 ^ branch_compare_op2);
-            assign branch_compare_lt_signed_o =
+            assign branch_compare_lt_signed =
                 branch_compare_signs_differ ?
                     branch_compare_op1[`REG_DATA_WIDTH-1] :
                     branch_compare_sub[`REG_DATA_WIDTH-1];
-            assign branch_compare_lt_unsigned_o =
+            assign branch_compare_lt_unsigned =
                 branch_compare_sub[`REG_DATA_WIDTH];
         end
     endgenerate
+
+    // The request-qualified branch mode is encoded before this late data
+    // cone: 00=none, 01=equal, 10=signed-less-than and 11=unsigned-less-than.
+    // Selecting and optionally inverting the three comparator results here
+    // depends on exactly six inputs, so an RV32 LUT6 can absorb the whole
+    // operation beside the bypass-bank comparator.  The sole output is the
+    // fully qualified architectural conditional-branch decision.
+    reg cond_branch_taken;
+    always_comb begin
+        case (branch_compare_mode_i)
+            2'b01: cond_branch_taken =
+                branch_compare_eq ^ branch_compare_invert_i;
+            2'b10: cond_branch_taken =
+                branch_compare_lt_signed ^ branch_compare_invert_i;
+            2'b11: cond_branch_taken =
+                branch_compare_lt_unsigned ^ branch_compare_invert_i;
+            default: cond_branch_taken = 1'b0;
+        endcase
+    end
+    assign cond_branch_taken_o = cond_branch_taken;
 
     generate
         if (USE_ASSOC_BYPASS_SELECT) begin : gen_assoc_bypass_select
