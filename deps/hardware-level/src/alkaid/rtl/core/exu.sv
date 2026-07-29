@@ -38,6 +38,7 @@ module exu #(
     parameter int LSU_HOT_CACHE_WAYS     = 1,
     parameter bit ENABLE_BPU_LEGACY      = 1'b1,
     parameter bit ENABLE_BPU_ENHANCED    = 1'b0,
+    parameter bit ENABLE_PROFILE4_ALU_BRANCH_COMPARE = 1'b0,
     parameter int BPU_GHR_BITS           = 2
 ) (
     input wire clk,
@@ -401,7 +402,39 @@ module exu #(
     };
     wire branch_compare_invert =
         req_bjp_i & (bjp_op_bne_i | bjp_op_bge_i | bjp_op_bgeu_i);
-    wire cond_branch_taken;
+    wire cond_branch_taken_local;
+    wire alu_compare_eq;
+    wire alu_compare_lt_signed;
+    wire alu_compare_lt_unsigned;
+
+    // The base RV32 area profile already evaluates every conditional branch in
+    // the ALU: dispatch maps BEQ/BNE to SUB and the ordered branches to
+    // SLT/SLTU.  Reuse those compare flags instead of building a second pair of
+    // operand selects and a second 32-bit comparator beside the bypass banks.
+    //
+    // Keep the branch-local comparator for extension/performance profiles.  It
+    // was introduced to shorten the 200 MHz redirect path and remains valuable
+    // there; the base profile has a looser 125 MHz target and is constrained by
+    // the LUT budget instead.
+    localparam bit USE_ALU_BRANCH_COMPARE =
+        ENABLE_PROFILE4_ALU_BRANCH_COMPARE &&
+        !ENABLE_RV64 && !ENABLE_ZBA && !ENABLE_ZBB && !ENABLE_ZBS &&
+        !ENABLE_MISALIGNED_DATA && !ENABLE_LSU_HOT_CACHE &&
+        !ENABLE_BPU_ENHANCED;
+    reg cond_branch_taken_from_alu;
+    always_comb begin
+        case (branch_compare_mode)
+            2'b01: cond_branch_taken_from_alu =
+                alu_compare_eq ^ branch_compare_invert;
+            2'b10: cond_branch_taken_from_alu =
+                alu_compare_lt_signed ^ branch_compare_invert;
+            2'b11: cond_branch_taken_from_alu =
+                alu_compare_lt_unsigned ^ branch_compare_invert;
+            default: cond_branch_taken_from_alu = 1'b0;
+        endcase
+    end
+    wire cond_branch_taken = USE_ALU_BRANCH_COMPARE ?
+        cond_branch_taken_from_alu : cond_branch_taken_local;
 
 
     exu_bypass_bank #(
@@ -428,7 +461,7 @@ module exu #(
         .bypass_data_op1_o  (bypass_data_op1),
         .bypass_data_op2_o  (bypass_data_op2),
         .lsu_bypass_data_o  (lsu_bypass_bank_data_o),
-        .cond_branch_taken_o(cond_branch_taken),
+        .cond_branch_taken_o(cond_branch_taken_local),
         .alu_bypass_bank_o  (alu_bypass_bank_o)
     );
 
@@ -634,9 +667,9 @@ module exu #(
         .result_o               (alu_reg_wdata_o),
         .agu_forward_result_o   (alu_agu_forward_data),
         .agu_forward_valid_o    (alu_agu_forward_valid_o),
-        .compare_eq_o           (),
-        .compare_lt_signed_o    (),
-        .compare_lt_unsigned_o  (),
+        .compare_eq_o           (alu_compare_eq),
+        .compare_lt_signed_o    (alu_compare_lt_signed),
+        .compare_lt_unsigned_o  (alu_compare_lt_unsigned),
         .reg_we_o               (alu_reg_we_o),
         .reg_waddr_o            (alu_reg_waddr_o),
         .commit_id_o            (alu_commit_id)

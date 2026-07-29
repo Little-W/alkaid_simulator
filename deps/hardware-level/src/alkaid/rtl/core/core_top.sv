@@ -947,6 +947,7 @@ module core_top #(
         .LSU_HOT_CACHE_WAYS    (LSU_HOT_CACHE_WAYS),
         .ENABLE_BPU_LEGACY     (ENABLE_BPU_LEGACY),
         .ENABLE_BPU_ENHANCED   (ENABLE_BPU_ENHANCED),
+        .ENABLE_PROFILE4_ALU_BRANCH_COMPARE(PIPELINE_STAGES == 4),
         .BPU_GHR_BITS          (BPU_GHR_BITS)
     ) u_exu (
         .clk(clk),
