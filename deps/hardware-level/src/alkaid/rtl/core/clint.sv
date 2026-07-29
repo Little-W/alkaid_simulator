@@ -105,8 +105,6 @@ module clint (
     // 合并后的中断状态机类型定义
     typedef enum logic [6:0] {
         S_INT_IDLE         = 7'b0000001,
-        S_INT_PENDING      = 7'b0000010,
-        // S_INT_MRET        = 7'b0000100, // 删除
         S_INT_MEPC         = 7'b0001000,
         S_INT_MSTATUS      = 7'b0010000,
         S_INT_MTVAL        = 7'b0100000,
@@ -123,14 +121,61 @@ module clint (
     reg         [`INST_ADDR_WIDTH-1:0] saved_inst_pc;
     reg         [`INST_ADDR_WIDTH-1:0] saved_next_pc;
     reg         [`INST_ADDR_WIDTH-1:0] saved_jump_pc;
-    reg         [`REG_DATA_WIDTH-1:0] cause;  // 中断原因代码
+    // Sample each raw cause class at the IDLE boundary.  The late exception
+    // sources now terminate independently at one local bit; priority encoding
+    // and architectural cause expansion happen entirely after this register
+    // boundary.  The sampled values are speculative while IDLE and become
+    // observable only after a real trap advances the state machine.
+    reg cause_ecall_r;
+    reg cause_ebreak_r;
+    reg cause_misaligned_load_r;
+    reg cause_misaligned_store_r;
+    reg cause_illegal_inst_r;
+    reg cause_ext_irq_r;
+    reg cause_timer_irq_r;
+    reg cause_soft_irq_r;
+
+    // The resolved branch/fetch-misalignment cone is the latest trap input.
+    // Terminate it at one local token instead of feeding the shared pending
+    // register, the MRET token, MTVAL-valid and all 32 MTVAL data bits.  The
+    // token also retains the architectural cause until the CSR sequence ends.
+    reg misaligned_fetch_pending_q;
+    reg other_trap_pending_q;
+    reg mret_pending_q;
+
+    wire cause_misaligned_fetch_r = misaligned_fetch_pending_q;
+
+    wire cause_exception_r = cause_ecall_r || cause_ebreak_r ||
+                             cause_misaligned_fetch_r ||
+                             cause_misaligned_load_r ||
+                             cause_misaligned_store_r ||
+                             cause_illegal_inst_r;
+    wire cause_interrupt_r = !cause_exception_r &&
+                             (cause_ext_irq_r || cause_timer_irq_r ||
+                              cause_soft_irq_r);
+    wire [3:0] cause_code_r =
+        cause_ecall_r            ? 4'd11 :
+        cause_ebreak_r           ? 4'd3  :
+        cause_misaligned_fetch_r ? 4'd0  :
+        cause_misaligned_load_r  ? 4'd4  :
+        cause_misaligned_store_r ? 4'd6  :
+        cause_illegal_inst_r     ? 4'd2  :
+        cause_ext_irq_r          ? 4'd11 :
+        cause_timer_irq_r        ? 4'd7  :
+        cause_soft_irq_r         ? 4'd3  :
+                                   4'd0;
+    wire        [`REG_DATA_WIDTH-1:0] cause = {
+        cause_interrupt_r,
+        {(`REG_DATA_WIDTH-5){1'b0}},
+        cause_code_r
+    };
 
     reg jump_flag_r;
-    reg mtval_valid_r;
     reg [`REG_DATA_WIDTH-1:0] mtval_reg;
-
-    // mret_req寄存器
-    reg mret_req;
+    wire mtval_valid_r = cause_illegal_inst_r ||
+                         cause_misaligned_fetch_r ||
+                         cause_misaligned_load_r ||
+                         cause_misaligned_store_r;
 
     wire global_int_en = (csr_mstatus[3] == 1'b1);  // 全局中断使能标志
 
@@ -149,31 +194,39 @@ module clint (
     wire soft_irq_en = soft_irq & MSIE;
 
     // === exception_req/int_req/jump_flag_i/inst_valid_i/inst_addr_i/inst_data_i打一拍 ===
-    wire exception_req = (sys_op_ecall_i || sys_op_ebreak_i || illegal_inst_i
-                            || misaligned_load_i || misaligned_store_i
-                            || misaligned_fetch_i);
+    wire other_exception_req = sys_op_ecall_i || sys_op_ebreak_i ||
+                               illegal_inst_i || misaligned_load_i ||
+                               misaligned_store_i;
 
     wire int_env_valid = (atom_opt_busy_i == 1'b0);
 
     wire int_req = (ext_irq_en | timer_irq_en | soft_irq_en) & global_int_en;
 
-    // wire exception_or_int = exception_req_r | int_req_r;
-    wire exception_or_int = exception_req | int_req;
-    wire int_pending = (int_state == S_INT_PENDING);
-    wire exception_valid = exception_req && !exu_stall_i &&
-                           (inst_valid_i || misaligned_fetch_i);
+    // Boolean-equivalent decomposition of the former exception_valid:
+    //   ((other_exception_req || misaligned_fetch_i) && !exu_stall_i &&
+    //    (inst_valid_i || misaligned_fetch_i))
+    // A fetch-misalignment validates independently of inst_valid_i, while all
+    // remaining synchronous exceptions still require a valid instruction.
+    wire misaligned_fetch_valid = misaligned_fetch_i && !exu_stall_i;
+    wire other_exception_valid = other_exception_req && !exu_stall_i &&
+                                 inst_valid_i;
     // Async interrupts are precise only when the dependency scoreboard and
-    // outstanding store path are idle.  Entering S_INT_PENDING before that
+    // outstanding store path are idle.  Asserting the pending token before that
     // point asserts int_assert_o for multiple cycles and can flush/rollback a
     // dispatch allocation that does not belong to the interrupted instruction.
     wire int_valid = int_req && int_env_valid && !exu_stall_i && inst_valid_i;
-    wire exception_or_int_valid = exception_valid || int_valid;
     wire [`INST_ADDR_WIDTH-1:0] saved_pc =
         cause[`REG_DATA_WIDTH-1] ?
             (jump_flag_r ? saved_jump_pc : saved_next_pc) :
             saved_inst_pc;
 
-    assign int_assert_o      = int_pending;
+    wire trap_pending_q = misaligned_fetch_pending_q || other_trap_pending_q;
+    wire pending_any_q = trap_pending_q || mret_pending_q;
+    wire clint_state_idle = (int_state == S_INT_IDLE);
+    wire clint_idle = clint_state_idle && !pending_any_q;
+    wire pending_release = clint_state_idle && pending_any_q && int_env_valid;
+
+    assign int_assert_o = clint_state_idle && pending_any_q;
 
     // All payload enables depend only on local state.  On the event edge the
     // old state is still IDLE, so these banks capture the same current-cycle
@@ -185,38 +238,64 @@ module clint (
             saved_inst_pc <= `ZeroWord;
             saved_next_pc <= `ZeroWord;
             saved_jump_pc <= `ZeroWord;
-        end else if (int_state == S_INT_IDLE) begin
+        end else if (clint_idle) begin
             saved_inst_pc <= inst_addr_i;
             saved_next_pc <= inst_addr_i + `INST_ADDR_WIDTH'd4;
             saved_jump_pc <= jump_addr_i;
         end
     end
 
+    // Keep the late branch decision on a data input, not on the event/FSM
+    // enable cone.  While IDLE this metadata is speculative and unobservable;
+    // on an exception/interrupt edge it captures the same jump_flag_i value
+    // as the former event-qualified assignment.  It then holds throughout the
+    // pending/CSR-write sequence, where saved_pc consumes it.
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
-            int_state    <= S_INT_IDLE;
-            jump_flag_r  <= 1'b0;
-            mret_req     <= 1'b0;
+            jump_flag_r <= 1'b0;
+        end else if (clint_idle) begin
+            jump_flag_r <= jump_flag_i;
+        end
+    end
+
+    always @(posedge clk or negedge rst_n) begin
+        if (~rst_n) begin
+            misaligned_fetch_pending_q <= 1'b0;
+            other_trap_pending_q       <= 1'b0;
+        end else if (clint_idle) begin
+            misaligned_fetch_pending_q <= misaligned_fetch_valid;
+            other_trap_pending_q       <= other_exception_valid || int_valid;
+        end else if ((int_state == S_INT_MCAUSE) ||
+                     (int_state == S_INT_MSTATUS_MRET)) begin
+            misaligned_fetch_pending_q <= 1'b0;
+            other_trap_pending_q       <= 1'b0;
+        end
+    end
+
+    // Capture MRET independently.  A registered trap token wins when both
+    // arrive together, exactly matching the former event-qualified MRET bit.
+    always @(posedge clk or negedge rst_n) begin
+        if (~rst_n) begin
+            mret_pending_q <= 1'b0;
+        end else if (clint_idle) begin
+            mret_pending_q <= sys_op_mret_i;
+        end else if (pending_release) begin
+            mret_pending_q <= 1'b0;
+        end
+    end
+
+    always @(posedge clk or negedge rst_n) begin
+        if (~rst_n) begin
+            int_state <= S_INT_IDLE;
         end else begin
             case (int_state)
                 S_INT_IDLE: begin
-                    mret_req <= 1'b0;  // 清除mret_req标志
-                    if (exception_or_int_valid) begin
-                        int_state    <= S_INT_PENDING;
-                        jump_flag_r  <= jump_flag_i;
-                    end else if (sys_op_mret_i) begin
-                        mret_req  <= 1'b1;  // 设置mret_req标志
-                        int_state <= S_INT_PENDING;
+                    if (pending_release) begin
+                        if (trap_pending_q) int_state <= S_INT_MEPC;
+                        else int_state <= S_INT_MSTATUS_MRET;
                     end else begin
                         int_state <= S_INT_IDLE;
                     end
-                end
-                S_INT_PENDING: begin
-                    if (int_env_valid) begin
-                        // 判断mret_req分支
-                        if (mret_req) int_state <= S_INT_MSTATUS_MRET;
-                        else int_state <= S_INT_MEPC;
-                    end else int_state <= S_INT_PENDING;
                 end
                 S_INT_MEPC: begin
                     int_state <= S_INT_MSTATUS;
@@ -242,56 +321,41 @@ module clint (
         end
     end
 
-    // cause更新逻辑
+    // Cause-class sampling.  The enable depends only on the local state, and
+    // there is no priority encoder before these one-bit registers.  On a real
+    // trap-entry edge the old state is IDLE, so the registered classes feed
+    // the cause consumed after the pending phase and all later CSR writes.
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
-            cause <= `ZeroWord;
-        end else if (int_state == S_INT_IDLE) begin
-            // if (exception_req_r) begin
-            if (exception_req) begin
-                if (sys_op_ecall_i) begin
-                    cause <= `REG_DATA_WIDTH'd11;
-                end else if (sys_op_ebreak_i) begin
-                    cause <= `REG_DATA_WIDTH'd3;
-                end else if (misaligned_fetch_i) begin
-                    cause <= `REG_DATA_WIDTH'd0;  // 指令地址非对齐异常
-                end else if (misaligned_load_i) begin
-                    cause <= `REG_DATA_WIDTH'd4;  // Misaligned Load
-                end else if (misaligned_store_i) begin
-                    cause <= `REG_DATA_WIDTH'd6;  // Misaligned Store
-                end else if (illegal_inst_i) begin
-                    cause <= `REG_DATA_WIDTH'd2;  // 非法指令
-                end else begin
-                    cause <= `REG_DATA_WIDTH'd10;
-                end
-                // end else if (int_req_r) begin
-            end else if (int_req) begin
-                // === 按优先级选择 cause ===
-                // 优先级：外部最高 > 定时器 > 软件
-                if (ext_irq_en) begin
-                    // 外部中断
-                    cause <= ({1'b1, {(`REG_DATA_WIDTH-1){1'b0}}} | `REG_DATA_WIDTH'd11);
-                end else if (timer_irq_en) begin
-                    // 定时器中断 cause = 7 | XLEN最高位
-                    cause <= ({1'b1, {(`REG_DATA_WIDTH-1){1'b0}}} | `REG_DATA_WIDTH'd7);
-                end else if (soft_irq_en) begin
-                    // 软件中断 cause = 3 | XLEN最高位
-                    cause <= ({1'b1, {(`REG_DATA_WIDTH-1){1'b0}}} | `REG_DATA_WIDTH'd3);
-                end
-            end
+            cause_ecall_r            <= 1'b0;
+            cause_ebreak_r           <= 1'b0;
+            cause_misaligned_load_r  <= 1'b0;
+            cause_misaligned_store_r <= 1'b0;
+            cause_illegal_inst_r     <= 1'b0;
+            cause_ext_irq_r          <= 1'b0;
+            cause_timer_irq_r        <= 1'b0;
+            cause_soft_irq_r         <= 1'b0;
+        end else if (clint_idle) begin
+            cause_ecall_r            <= sys_op_ecall_i;
+            cause_ebreak_r           <= sys_op_ebreak_i;
+            cause_misaligned_load_r  <= misaligned_load_i;
+            cause_misaligned_store_r <= misaligned_store_i;
+            cause_illegal_inst_r     <= illegal_inst_i;
+            cause_ext_irq_r          <= ext_irq_en && global_int_en;
+            cause_timer_irq_r        <= timer_irq_en && global_int_en;
+            cause_soft_irq_r         <= soft_irq_en && global_int_en;
         end
     end
 
     // 保存异常内容
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
-            mtval_valid_r <= 1'b0;
             mtval_reg     <= `ZeroWord;
-        end else if (int_state == S_INT_IDLE) begin
-            mtval_valid_r <= exception_or_int_valid &&
-                             (illegal_inst_i || misaligned_fetch_i ||
-                              misaligned_load_i || misaligned_store_i);
-            if (exception_or_int_valid && illegal_inst_i) begin
+        end else if (clint_idle) begin
+            // Speculative IDLE sampling is unobservable until a registered
+            // trap token advances the state machine.  This also preserves the
+            // illegal+misaligned-fetch overlap where inst_data_i owns MTVAL.
+            if (illegal_inst_i) begin
                 mtval_reg <= inst_data_i;
             end else begin
                 mtval_reg <= `ZeroWord;
@@ -349,21 +413,20 @@ module clint (
             int_jump_o <= `INT_DEASSERT;
             int_addr_o <= `ZeroWord;
         end else begin
-            if (int_state == S_INT_IDLE) begin
+            if (clint_idle) begin
                 int_jump_o <= 1'b0;
                 int_addr_o <= `ZeroWord;
-            end else if ((int_state == S_INT_PENDING) && (int_env_valid)) begin
-                // 判断mret_req分支
-                if (mret_req) begin
-                    int_jump_o <= 1'b1;
-                    int_addr_o <= csr_mepc;
-                end else begin
+            end else if (pending_release) begin
+                if (trap_pending_q) begin
                     int_jump_o <= 1'b1;
                     if (int_req && csr_mtvec[0]) begin
                         int_addr_o <= {csr_mtvec[`INST_ADDR_WIDTH-1:2], 2'b00} + ((cause[3:0]) << 2);
                     end else begin
                         int_addr_o <= csr_mtvec;
                     end
+                end else begin
+                    int_jump_o <= 1'b1;
+                    int_addr_o <= csr_mepc;
                 end
             end else begin
                 int_jump_o <= `INT_DEASSERT;

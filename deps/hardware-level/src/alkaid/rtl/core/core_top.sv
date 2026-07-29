@@ -153,6 +153,9 @@ module core_top #(
     wire [`REG_ADDR_WIDTH-1:0] idu_reg_waddr_o;
     wire [`REG_ADDR_WIDTH-1:0] idu_reg1_raddr_o;
     wire [`REG_ADDR_WIDTH-1:0] idu_reg2_raddr_o;
+    wire [`REG_ADDR_WIDTH-1:0] idu_next_reg_waddr_o;
+    wire [`REG_ADDR_WIDTH-1:0] idu_next_reg1_raddr_o;
+    wire [`REG_ADDR_WIDTH-1:0] idu_next_reg2_raddr_o;
     wire idu_csr_we_o;
     wire [`REG_DATA_WIDTH-1:0] idu_csr_rdata_o;
     wire [`REG_DATA_WIDTH-1:0] idu_dec_imm_o;
@@ -171,6 +174,8 @@ module core_top #(
     wire exu_stall_flag_o;
     wire exu_jump_flag_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_jump_addr_o;
+    wire exu_bru_jump_flag_o;
+    wire [`INST_ADDR_WIDTH-1:0] exu_bru_jump_addr_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_jump_sequential_addr_o;
     wire exu_fast_rollback_valid_o;
     wire exu_bpu_alt_recovery_valid_o;
@@ -230,6 +235,7 @@ module core_top #(
     wire [`REG_ADDR_WIDTH-1:0] exu_div_reg_waddr_o;
 
     wire [`REG_DATA_WIDTH-1:0] exu_lsu_reg_wdata_o;
+    wire [`REG_DATA_WIDTH-1:0] exu_lsu_bypass_bank_data_o;
     wire exu_lsu_reg_we_o;
     wire exu_lsu_bypass_hot_valid_o;
     wire [`REG_ADDR_WIDTH-1:0] exu_lsu_pending_reg_waddr_o;
@@ -445,6 +451,11 @@ module core_top #(
     // wire is_mem_long_inst = ((idu_dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_MEM) && idu_dec_info_bus_o[`DECINFO_MEM_OP_LOAD]);
     // wire is_long_inst = is_muldiv_long_inst | is_mem_long_inst;
     wire jump_addr_valid = (dispatch_req_bjp && dispatch_bjp_op_jal) || exu_jump_flag_o;
+    // ctrl gates every architectural redirect with the same EXU-stall term.
+    // Keep that exact qualification on each source independently so the IFU
+    // PC can select BRU data before the wide interrupt-address merge.
+    wire ifu_bru_jump_flag = exu_bru_jump_flag_o && !exu_stall_flag_o;
+    wire ifu_int_jump_flag = clint_int_jump_i && !exu_stall_flag_o;
 
     // IFU模块例化
     ifu #(
@@ -480,6 +491,10 @@ module core_top #(
         .rst_n            (rst_n),
         .jump_flag_i      (ctrl_jump_flag_o),
         .jump_addr_i      (ctrl_jump_addr_o),
+        .resolved_jump_flag_i(ifu_bru_jump_flag),
+        .resolved_jump_addr_i(exu_bru_jump_addr_o),
+        .interrupt_jump_flag_i(ifu_int_jump_flag),
+        .interrupt_jump_addr_i(clint_int_addr_i),
         .jump_sequential_addr_i(exu_jump_sequential_addr_o),
         .lookahead_alt_valid_i(bpu_lookahead_alt_valid),
         .lookahead_alt_select_i(bpu_lookahead_alt_select),
@@ -549,10 +564,14 @@ module core_top #(
         .we_i    (wbu_reg_we_o),
         .waddr_i (wbu_reg_waddr_o),
         .wdata_i (wbu_reg_wdata_o),
-        .raddr1_i(idu_reg1_raddr_o),
+        // The decoded addresses and the canonical instruction fields are
+        // cycle-aligned at this boundary.  Let the GPR read ports use the
+        // already-registered instruction bits so the HDU address lane does
+        // not also drive every LUTRAM read-data cone.
+        .raddr1_i(idu_inst_o[19:15]),
         .rdata1_o(regs_rdata1_o),
         .rdata1_raw_o(regs_rdata1_raw_o),
-        .raddr2_i(idu_reg2_raddr_o),
+        .raddr2_i(idu_inst_o[24:20]),
         .rdata2_o(regs_rdata2_o)
     );
 
@@ -609,6 +628,9 @@ module core_top #(
         .reg_waddr_o     (idu_reg_waddr_o),
         .reg1_raddr_o    (idu_reg1_raddr_o),
         .reg2_raddr_o    (idu_reg2_raddr_o),
+        .next_reg_waddr_o (idu_next_reg_waddr_o),
+        .next_reg1_raddr_o(idu_next_reg1_raddr_o),
+        .next_reg2_raddr_o(idu_next_reg2_raddr_o),
         .csr_we_o        (idu_csr_we_o),
         .dec_imm_o       (idu_dec_imm_o),
         .dec_info_bus_o  (idu_dec_info_bus_o),
@@ -667,6 +689,9 @@ module core_top #(
         .reg_waddr_i (idu_reg_waddr_o),
         .reg1_raddr_i(idu_reg1_raddr_o),
         .reg2_raddr_i(idu_reg2_raddr_o),
+        .next_reg_waddr_i (idu_next_reg_waddr_o),
+        .next_reg1_raddr_i(idu_next_reg1_raddr_o),
+        .next_reg2_raddr_i(idu_next_reg2_raddr_o),
         .reg_we_i    (idu_reg_we_o),
         // rs1/rs2读使能信号输入
         .rs1_re_i    (idu_rs1_re_o),
@@ -704,6 +729,7 @@ module core_top #(
             (exu_lsu_dtcm_bypass_lookahead_commit_id_o),
         .exu_lsu_bypass_commit_id_i(exu_lsu_commit_id_o),
         .exu_lsu_bypass_data_i(exu_lsu_reg_wdata_o[`BUS_ADDR_WIDTH-1:0]),
+        .exu_lsu_bypass_bank_data_i(exu_lsu_bypass_bank_data_o),
         .lsu_hot_cache_ready_i(exu_lsu_hot_cache_ready_o),
         .lsu_hot_cache_meta_valid_i(exu_lsu_hot_cache_meta_valid_o),
         .lsu_hot_cache_meta_addr_i(exu_lsu_hot_cache_meta_addr_o),
@@ -996,6 +1022,7 @@ module core_top #(
             (exu_lsu_dtcm_bypass_lookahead_commit_id_o),
         .lsu_reg_waddr_o(exu_lsu_reg_waddr_o),
         .lsu_commit_id_o(exu_lsu_commit_id_o),
+        .lsu_bypass_bank_data_o(exu_lsu_bypass_bank_data_o),
         .lsu_hot_cache_ready_o(exu_lsu_hot_cache_ready_o),
         .lsu_hot_cache_meta_valid_o(exu_lsu_hot_cache_meta_valid_o),
         .lsu_hot_cache_meta_addr_o(exu_lsu_hot_cache_meta_addr_o),
@@ -1034,6 +1061,8 @@ module core_top #(
         .stall_flag_o(exu_stall_flag_o),
         .jump_flag_o (exu_jump_flag_o),
         .jump_addr_o (exu_jump_addr_o),
+        .bru_jump_flag_o(exu_bru_jump_flag_o),
+        .bru_jump_addr_o(exu_bru_jump_addr_o),
         .jump_sequential_addr_o(exu_jump_sequential_addr_o),
         .fast_rollback_valid_o(exu_fast_rollback_valid_o),
         .bpu_alt_recovery_valid_o(exu_bpu_alt_recovery_valid_o),
@@ -1150,7 +1179,10 @@ module core_top #(
     assign clint_inst_data_o     = dispatch_inst_o;
     assign clint_inst_valid_o    = inst_clint_valid;
     assign clint_jump_flag_o     = jump_addr_valid;
-    assign clint_jump_addr_o     = exu_jump_addr_o;
+    // CLINT only samples this address in its idle state.  Its own interrupt
+    // redirect is emitted from the mutually-exclusive pending state, so the
+    // interrupt/BRU address mux is never observable on a capture edge.
+    assign clint_jump_addr_o     = exu_bru_jump_addr_o;
     assign clint_stall_flag_o    = ctrl_stall_flag_o;
     assign clint_atom_opt_busy_o = dispatch_long_inst_atom_lock_o | exu_mem_store_busy_o;
     assign clint_sys_op_ecall_o  = exu_ecall_o;

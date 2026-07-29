@@ -114,101 +114,60 @@ module reg_wb_fifo #(
             assign waddr_o = fifo0_waddr;
             assign commit_id_o = fifo0_commit_id;
         end else begin : gen_depth2
-            reg [`REG_DATA_WIDTH-1:0] fifo0_wdata;
-            reg [`REG_DATA_WIDTH-1:0] fifo1_wdata;
-            reg [`REG_ADDR_WIDTH-1:0] fifo0_waddr;
-            reg [`REG_ADDR_WIDTH-1:0] fifo1_waddr;
-            reg [`COMMIT_ID_WIDTH-1:0] fifo0_commit_id;
-            reg [`COMMIT_ID_WIDTH-1:0] fifo1_commit_id;
-            reg fifo0_valid;
-            reg fifo1_valid;
+            // The only multi-entry use is the two-entry ALU writeback queue.
+            // Store the payload as one shallow memory instead of shifting a
+            // 39-bit head register whenever an entry is popped.  The old
+            // shift implementation needed a data mux in front of every head
+            // bit; this ring representation folds that selection into the
+            // memory read while retaining the same queue ordering.
+            localparam int unsigned FIFO_DATA_WIDTH =
+                `REG_DATA_WIDTH + `REG_ADDR_WIDTH + `COMMIT_ID_WIDTH;
 
-            wire [1:0] fifo_op = {push, pop};
+            // Match the existing two-entry instruction-reserve FIFO coding
+            // style so Vivado implements payload storage in LUTRAM rather
+            // than rebuilding the old bank of individually muxed flops.
+            (* ram_style = "distributed" *)
+            reg [FIFO_DATA_WIDTH-1:0] fifo_mem [0:1];
+            reg                        read_ptr_q;
+            reg                        write_ptr_q;
+            reg [1:0]                  count_q;
+
+            wire accept_push = push && ((!pop && !full) || (pop && !empty));
+            wire accept_pop  = pop && !empty;
 
             always_ff @(posedge clk) begin
-                case (fifo_op)
-                    2'b10: begin
-                        if (!full) begin
-                            if (fifo0_valid) begin
-                                fifo1_wdata <= wdata_i;
-                                fifo1_waddr <= waddr_i;
-                                fifo1_commit_id <= commit_id_i;
-                            end else begin
-                                fifo0_wdata <= wdata_i;
-                                fifo0_waddr <= waddr_i;
-                                fifo0_commit_id <= commit_id_i;
-                            end
-                        end
-                    end
-                    2'b01: begin
-                        if (!empty && fifo1_valid) begin
-                            fifo0_wdata <= fifo1_wdata;
-                            fifo0_waddr <= fifo1_waddr;
-                            fifo0_commit_id <= fifo1_commit_id;
-                        end
-                    end
-                    2'b11: begin
-                        if (!empty) begin
-                            if (fifo1_valid) begin
-                                fifo0_wdata <= fifo1_wdata;
-                                fifo0_waddr <= fifo1_waddr;
-                                fifo0_commit_id <= fifo1_commit_id;
-                                fifo1_wdata <= wdata_i;
-                                fifo1_waddr <= waddr_i;
-                                fifo1_commit_id <= commit_id_i;
-                            end else begin
-                                fifo0_wdata <= wdata_i;
-                                fifo0_waddr <= waddr_i;
-                                fifo0_commit_id <= commit_id_i;
-                            end
-                        end
-                    end
-                    default: begin
-                    end
-                endcase
+                if (accept_push) begin
+                    fifo_mem[write_ptr_q] <= {commit_id_i, waddr_i, wdata_i};
+                end
             end
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    fifo0_valid <= 1'b0;
-                    fifo1_valid <= 1'b0;
+                    read_ptr_q  <= 1'b0;
+                    write_ptr_q <= 1'b0;
+                    count_q     <= 2'd0;
                 end else begin
-                    case (fifo_op)
-                        2'b10: begin  // 只推入
-                            if (!full) begin
-                                if (fifo0_valid) begin
-                                    fifo1_valid <= 1'b1;
-                                end else begin
-                                    fifo0_valid <= 1'b1;
-                                end
-                            end
-                        end
-                        2'b01: begin  // 只弹出
-                            if (!empty) begin
-                                if (fifo1_valid) begin
-                                    fifo1_valid <= 1'b0;
-                                end else begin
-                                    fifo0_valid <= 1'b0;
-                                end
-                            end
-                        end
-                        2'b11: begin  // 同时推入和弹出
-                            if (!empty) begin
-                            end
-                        end
-                        default: begin  // 2'b00: 无操作
+                    if (accept_pop) begin
+                        read_ptr_q <= ~read_ptr_q;
+                    end
+                    if (accept_push) begin
+                        write_ptr_q <= ~write_ptr_q;
+                    end
+
+                    case ({accept_push, accept_pop})
+                        2'b10: count_q <= count_q + 2'd1;
+                        2'b01: count_q <= count_q - 2'd1;
+                        default: begin
                         end
                     endcase
                 end
             end
 
-            assign full = fifo0_valid && fifo1_valid;
-            assign empty = !fifo0_valid;
-            assign count = {fifo1_valid, fifo0_valid & !fifo1_valid};
+            assign full  = (count_q == 2'd2);
+            assign empty = (count_q == 2'd0);
+            assign count = count_q;
 
-            assign wdata_o = fifo0_wdata;
-            assign waddr_o = fifo0_waddr;
-            assign commit_id_o = fifo0_commit_id;
+            assign {commit_id_o, waddr_o, wdata_o} = fifo_mem[read_ptr_q];
         end
     endgenerate
 

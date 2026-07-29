@@ -176,24 +176,39 @@ module inst_reserve_stack #(
                 end
             end
         end else if (FIFO_DEPTH == 3) begin : gen_depth3_ring
-            typedef struct packed {
-                logic [`INST_DATA_WIDTH-1:0] inst;
-                logic [`INST_ADDR_WIDTH-1:0] inst_addr;
-                logic                        inst_len_2;
-                logic                        pred_taken;
-                logic                        is_pred_branch;
-                logic                        is_pred_jalr;
-                logic [`INST_ADDR_WIDTH-1:0] pred_target;
-                logic [BPU_GHR_BITS-1:0]     pred_ghr;
-            } fifo_data_t;
-
-            localparam int FIFO_DATA_WIDTH = $bits(fifo_data_t);
+            // The decoder and ID sideband use independent asynchronous read
+            // pointers.  Keeping both reads on one packed memory duplicates
+            // every stored bit in distributed RAM.  Split the instruction
+            // and sideband so each bit has only the read port it needs.
+            localparam int SIDEBAND_BASE_WIDTH =
+                `INST_ADDR_WIDTH + 2 + `INST_ADDR_WIDTH;
+            localparam int SIDEBAND_LEN_WIDTH = ENABLE_C ? 1 : 0;
+            localparam int SIDEBAND_ENH_WIDTH =
+                ENABLE_BPU_ENHANCED ? (1 + BPU_GHR_BITS) : 0;
+            localparam int SIDEBAND_WIDTH =
+                SIDEBAND_BASE_WIDTH + SIDEBAND_LEN_WIDTH +
+                SIDEBAND_ENH_WIDTH;
+            localparam int SIDEBAND_PRED_TARGET_LSB = 0;
+            localparam int SIDEBAND_IS_PRED_JALR_BIT = `INST_ADDR_WIDTH;
+            localparam int SIDEBAND_IS_PRED_BRANCH_BIT =
+                SIDEBAND_IS_PRED_JALR_BIT + 1;
+            localparam int SIDEBAND_INST_ADDR_LSB =
+                SIDEBAND_IS_PRED_BRANCH_BIT + 1;
+            localparam int SIDEBAND_INST_LEN_2_BIT = SIDEBAND_BASE_WIDTH;
+            localparam int SIDEBAND_ENH_LSB =
+                SIDEBAND_BASE_WIDTH + SIDEBAND_LEN_WIDTH;
             // The hazard decision arrives late.  Force the four local ring
             // state registers to use D-input hold muxes, rather than making
             // that decision a shared dedicated-CE endpoint.
-            (* extract_enable = "no" *) reg [1:0] fifo_count;
-            (* extract_enable = "no" *) reg [1:0] wr_ptr;
-            (* extract_enable = "no" *) reg [1:0] rd_ptr;
+            reg [1:0] fifo_count;
+            reg [1:0] wr_ptr;
+            reg [1:0] rd_ptr;
+            // A raw redirect is late in the cycle.  Terminate it at this
+            // narrow token and make the stored ring state unobservable for
+            // the following cycle.  The token cycle then materializes the
+            // same state that an empty ring would produce from that cycle's
+            // push/pop traffic, keeping redirect off count and pointer cones.
+            reg flush_pending_q;
             // The instruction read fans out through a full decoder, while the
             // remaining prediction/address payload feeds independent ID-pipe
             // lanes.  Give the instruction LUTRAM bits their own local read
@@ -202,7 +217,9 @@ module inst_reserve_stack #(
             // its RAM output and the first retained push re-bases it to wr_ptr.
             reg [1:0] inst_rd_ptr;
             (* ram_style = "distributed" *)
-            reg [FIFO_DATA_WIDTH-1:0] fifo_mem [0:2];
+            reg [`INST_DATA_WIDTH-1:0] fifo_inst_mem [0:2];
+            (* ram_style = "distributed" *)
+            reg [SIDEBAND_WIDTH-1:0] fifo_sideband_mem [0:2];
 
             function automatic [1:0] ptr_inc3;
                 input [1:0] ptr;
@@ -211,8 +228,8 @@ module inst_reserve_stack #(
                 end
             endfunction
 
-            wire fifo_empty = (fifo_count == 2'd0);
-            wire fifo_full = (fifo_count == 2'd3);
+            wire fifo_empty = flush_pending_q || (fifo_count == 2'd0);
+            wire fifo_full = !flush_pending_q && (fifo_count == 2'd3);
             wire push_en = inst_valid_i && (push_req_i || !fifo_empty);
             wire pop_en = !fifo_empty && !fifo_stall_i;
             wire push_do = push_en && !fifo_full;
@@ -224,67 +241,66 @@ module inst_reserve_stack #(
             wire fifo_mem_wr_en = inst_valid_i && !fifo_full;
             wire [1:0] fifo_op = {push_do, pop_en};
 
-            fifo_data_t input_data;
-            assign input_data.inst           = inst_i;
-            assign input_data.inst_addr      = inst_addr_i;
-            assign input_data.inst_len_2     = ENABLE_C ? inst_len_2_i : 1'b0;
-            assign input_data.pred_taken     =
-                ENABLE_BPU_ENHANCED ? pred_taken_i : 1'b0;
-            assign input_data.is_pred_branch = is_pred_branch_i;
-            assign input_data.is_pred_jalr   = is_pred_jalr_i;
-            assign input_data.pred_target    = pred_target_i;
-            assign input_data.pred_ghr       =
-                ENABLE_BPU_ENHANCED ? pred_ghr_i : {BPU_GHR_BITS{1'b0}};
+            wire [SIDEBAND_WIDTH-1:0] input_sideband;
+            assign input_sideband[
+                SIDEBAND_PRED_TARGET_LSB +: `INST_ADDR_WIDTH] = pred_target_i;
+            assign input_sideband[SIDEBAND_IS_PRED_JALR_BIT] = is_pred_jalr_i;
+            assign input_sideband[SIDEBAND_IS_PRED_BRANCH_BIT] =
+                is_pred_branch_i;
+            assign input_sideband[
+                SIDEBAND_INST_ADDR_LSB +: `INST_ADDR_WIDTH] = inst_addr_i;
 
-            fifo_data_t output_data;
-            fifo_data_t fifo_sideband_data;
-            fifo_data_t fifo_inst_data;
-            assign fifo_sideband_data = fifo_data_t'(fifo_mem[rd_ptr]);
-            assign fifo_inst_data = fifo_data_t'(fifo_mem[inst_rd_ptr]);
-            assign output_data.inst =
-                fifo_empty ? input_data.inst : fifo_inst_data.inst;
-            assign output_data.inst_addr =
-                fifo_empty ? input_data.inst_addr : fifo_sideband_data.inst_addr;
-            assign output_data.inst_len_2 =
-                fifo_empty ? input_data.inst_len_2 : fifo_sideband_data.inst_len_2;
-            assign output_data.pred_taken =
-                fifo_empty ? input_data.pred_taken : fifo_sideband_data.pred_taken;
-            assign output_data.is_pred_branch =
-                fifo_empty ? input_data.is_pred_branch :
-                             fifo_sideband_data.is_pred_branch;
-            assign output_data.is_pred_jalr =
-                fifo_empty ? input_data.is_pred_jalr :
-                             fifo_sideband_data.is_pred_jalr;
-            assign output_data.pred_target =
-                fifo_empty ? input_data.pred_target : fifo_sideband_data.pred_target;
-            assign output_data.pred_ghr =
-                fifo_empty ? input_data.pred_ghr : fifo_sideband_data.pred_ghr;
+            wire [SIDEBAND_WIDTH-1:0] fifo_sideband_data =
+                fifo_sideband_mem[rd_ptr];
 
-            assign inst_o           = output_data.inst;
-            assign inst_addr_o      = output_data.inst_addr;
-            assign inst_len_2_o     = ENABLE_C ? output_data.inst_len_2 : 1'b0;
-            assign pred_taken_o     =
-                ENABLE_BPU_ENHANCED ? output_data.pred_taken : 1'b0;
-            assign is_pred_branch_o = output_data.is_pred_branch;
-            assign is_pred_jalr_o   = output_data.is_pred_jalr;
-            assign pred_target_o    = output_data.pred_target;
-            assign pred_ghr_o       =
-                ENABLE_BPU_ENHANCED ? output_data.pred_ghr :
-                                      {BPU_GHR_BITS{1'b0}};
+            assign inst_o = fifo_empty ? inst_i : fifo_inst_mem[inst_rd_ptr];
+            assign inst_addr_o = fifo_empty ? inst_addr_i :
+                fifo_sideband_data[
+                    SIDEBAND_INST_ADDR_LSB +: `INST_ADDR_WIDTH];
+            assign is_pred_branch_o = fifo_empty ? is_pred_branch_i :
+                fifo_sideband_data[SIDEBAND_IS_PRED_BRANCH_BIT];
+            assign is_pred_jalr_o = fifo_empty ? is_pred_jalr_i :
+                fifo_sideband_data[SIDEBAND_IS_PRED_JALR_BIT];
+            assign pred_target_o = fifo_empty ? pred_target_i :
+                fifo_sideband_data[
+                    SIDEBAND_PRED_TARGET_LSB +: `INST_ADDR_WIDTH];
+
+            if (ENABLE_C) begin : gen_depth3_c_meta
+                assign input_sideband[SIDEBAND_INST_LEN_2_BIT] = inst_len_2_i;
+                assign inst_len_2_o = fifo_empty ? inst_len_2_i :
+                    fifo_sideband_data[SIDEBAND_INST_LEN_2_BIT];
+            end else begin : gen_depth3_no_c_meta
+                assign inst_len_2_o = 1'b0;
+            end
+
+            if (ENABLE_BPU_ENHANCED) begin : gen_depth3_enhanced_meta
+                assign input_sideband[SIDEBAND_ENH_LSB] = pred_taken_i;
+                assign input_sideband[
+                    SIDEBAND_ENH_LSB + 1 +: BPU_GHR_BITS] = pred_ghr_i;
+                assign pred_taken_o = fifo_empty ? pred_taken_i :
+                    fifo_sideband_data[SIDEBAND_ENH_LSB];
+                assign pred_ghr_o = fifo_empty ? pred_ghr_i :
+                    fifo_sideband_data[
+                        SIDEBAND_ENH_LSB + 1 +: BPU_GHR_BITS];
+            end else begin : gen_depth3_no_enhanced_meta
+                assign pred_taken_o = 1'b0;
+                assign pred_ghr_o = {BPU_GHR_BITS{1'b0}};
+            end
             assign inst_valid_o     = fifo_empty ? inst_valid_i : 1'b1;
             assign fifo_full_o      = fifo_full;
 
             always_ff @(posedge clk) begin
                 if (fifo_mem_wr_en) begin
-                    fifo_mem[wr_ptr] <= input_data;
+                    fifo_inst_mem[wr_ptr] <= inst_i;
+                    fifo_sideband_mem[wr_ptr] <= input_sideband;
                 end
             end
 
 
-            // Flush only invalidates the logical occupancy.  Ring pointers are
-            // don't-care while empty, so keeping them out of the late redirect
-            // cone avoids broadcasting flush to their D/hold muxes.  The first
-            // push into an empty ring re-bases rd_ptr onto the write slot.
+            // flush_pending_q makes the ring logically empty.  Ring pointers
+            // are don't-care in that state, so a retained push re-bases both
+            // read pointers onto the current write slot before exposing the
+            // newly materialized entry.  No pointer consumes the raw flush.
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     wr_ptr <= 2'd0;
@@ -323,17 +339,31 @@ module inst_reserve_stack #(
                 endcase
             end
 
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    flush_pending_q <= 1'b0;
+                end else begin
+                    flush_pending_q <= fifo_flush_i;
+                end
+            end
+
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     fifo_count <= 2'd0;
-                end else if (fifo_flush_i) begin
-                    fifo_count <= 2'd0;
                 end else begin
+                    // During the token cycle fifo_empty is true, so pop_do is
+                    // impossible.  Materialize occupancy from an empty base:
+                    // a stalled valid input becomes the sole queued entry;
+                    // an unstalled input remains the existing pass-through.
+                    // Consecutive raw flushes keep this state masked until the
+                    // final token cycle performs the same repair again.
                     unique case (fifo_op)
-                        2'b10: fifo_count <= fifo_count + 2'd1;
+                        2'b10: fifo_count <= flush_pending_q ? 2'd1 :
+                                                             fifo_count + 2'd1;
                         2'b01: fifo_count <= fifo_count - 2'd1;
-                        default: fifo_count <= fifo_count;
+                        default: fifo_count <= flush_pending_q ? 2'd0 :
+                                                               fifo_count;
                     endcase
                 end
             end

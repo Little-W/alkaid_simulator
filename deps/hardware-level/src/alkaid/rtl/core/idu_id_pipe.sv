@@ -82,11 +82,25 @@ module idu_id_pipe #(
     wire                        flush_en = stall_flag_i[`CU_FLUSH];
     wire                        stall_en = stall_flag_i[`CU_STALL_ID];
     wire                        payload_update_en = ~stall_en;
-    // Flush is a validity operation.  Keep it off the D/enable cones of the
-    // action payload and clear only the local valid flop, including while the
-    // pipe is held by a stall.
-    wire                        valid_update_en = payload_update_en | flush_en;
+    // Capture the late resolved redirect once at this local boundary.  The
+    // token masks the entry immediately after the same edge, then lets the
+    // validity flop materialize the bubble on the following edge if the pipe
+    // remains stalled.  If the stall releases, that following edge may accept
+    // the new redirected instruction exactly as before.
+    wire                        flush_pending;
+    gnrl_dff #(1) flush_pending_ff (
+        .clk  (clk),
+        .rst_n(rst_n),
+        .dnxt (flush_en),
+        .qout (flush_pending)
+    );
+    // Current flush no longer drives the validity register CE/D.  Only the
+    // nearby registered token can force a held stale valid to zero.
+    wire                        valid_update_en =
+        payload_update_en | flush_pending;
     wire                        inst_valid;
+    wire                        visible_inst_valid =
+        inst_valid && !flush_pending;
 
     wire [`INST_ADDR_WIDTH-1:0] inst_addr_dnxt = inst_addr_i;
     wire [`INST_ADDR_WIDTH-1:0] inst_addr;
@@ -125,7 +139,7 @@ module idu_id_pipe #(
         reg_we_i,
         reg_we
     );
-    assign reg_we_o = inst_valid && reg_we;
+    assign reg_we_o = visible_inst_valid && reg_we;
 
     wire [`REG_ADDR_WIDTH-1:0] reg_waddr_dnxt = reg_waddr_i;
     wire [`REG_ADDR_WIDTH-1:0] reg_waddr;
@@ -165,7 +179,7 @@ module idu_id_pipe #(
         csr_we_i,
         csr_we
     );
-    assign csr_we_o = inst_valid && csr_we;
+    assign csr_we_o = visible_inst_valid && csr_we;
 
     // 译码信息总线传递
     wire [`DECINFO_WIDTH-1:0] dec_info_bus_dnxt = dec_info_bus_i;
@@ -197,7 +211,7 @@ module idu_id_pipe #(
         is_pred_branch_i,
         is_pred_branch
     );
-    assign is_pred_branch_o = inst_valid && is_pred_branch;
+    assign is_pred_branch_o = visible_inst_valid && is_pred_branch;
 
     wire is_pred_jalr;
     gnrl_dffl #(1) is_pred_jalr_ff (
@@ -206,7 +220,7 @@ module idu_id_pipe #(
         is_pred_jalr_i,
         is_pred_jalr
     );
-    assign is_pred_jalr_o = inst_valid && is_pred_jalr;
+    assign is_pred_jalr_o = visible_inst_valid && is_pred_jalr;
 
     wire [`INST_ADDR_WIDTH-1:0] pred_target_dnxt = pred_target_i;
     wire [`INST_ADDR_WIDTH-1:0] pred_target;
@@ -227,7 +241,7 @@ module idu_id_pipe #(
                 pred_taken_i,
                 pred_taken
             );
-            assign pred_taken_o = inst_valid && pred_taken;
+            assign pred_taken_o = visible_inst_valid && pred_taken;
 
             wire [BPU_GHR_BITS-1:0] pred_ghr_dnxt = pred_ghr_i;
             wire [BPU_GHR_BITS-1:0] pred_ghr;
@@ -245,7 +259,7 @@ module idu_id_pipe #(
     endgenerate
 
     // 指令有效信号传递
-    wire inst_valid_dnxt = flush_en ? 1'b0 : inst_valid_i;
+    wire inst_valid_dnxt = payload_update_en ? inst_valid_i : 1'b0;
     gnrl_dfflr_dmux #(1) inst_valid_ff (
         clk,
         rst_n,
@@ -253,7 +267,7 @@ module idu_id_pipe #(
         inst_valid_dnxt,
         inst_valid
     );
-    assign inst_valid_o = inst_valid;
+    assign inst_valid_o = visible_inst_valid;
 
     // 非法指令信号传递
     wire illegal_inst;
@@ -263,7 +277,7 @@ module idu_id_pipe #(
         illegal_inst_i,
         illegal_inst
     );
-    assign illegal_inst_o = inst_valid && illegal_inst;
+    assign illegal_inst_o = visible_inst_valid && illegal_inst;
 
     // 指令内容传递
     wire [`INST_DATA_WIDTH-1:0] inst_dnxt = inst_i;
@@ -284,7 +298,7 @@ module idu_id_pipe #(
         rs1_re,
         rs1_re_q
     );
-    assign rs1_re_o = inst_valid && rs1_re_q;
+    assign rs1_re_o = visible_inst_valid && rs1_re_q;
 
     // 传递rs2_re
     wire rs2_re_q;
@@ -294,7 +308,7 @@ module idu_id_pipe #(
         rs2_re,
         rs2_re_q
     );
-    assign rs2_re_o = inst_valid && rs2_re_q;
+    assign rs2_re_o = visible_inst_valid && rs2_re_q;
 
     // ex_info_bus流水传递
     wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_dnxt = ex_info_bus_i;

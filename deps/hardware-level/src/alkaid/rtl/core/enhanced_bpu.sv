@@ -2013,7 +2013,8 @@ module enhanced_bpu #(
             btb_alt_entry[btb_init_idx] <= {BTB_ENTRY_WIDTH{1'b0}};
             btb_successor_entry[btb_init_idx] <=
                 {BTB_ENTRY_WIDTH{1'b0}};
-        end else if (update_valid_i) begin
+        end else if (update_valid_i &&
+                     ((update_kind_i != `BPKIND_BRANCH) || real_taken_i)) begin
             btb_entry[update_btb_idx] <= update_btb_entry;
             btb_alt_entry[update_btb_idx] <= update_btb_entry;
             btb_successor_entry[update_btb_idx] <= update_btb_entry;

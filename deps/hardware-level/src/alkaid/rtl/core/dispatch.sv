@@ -69,6 +69,9 @@ module dispatch #(
     input wire [   `REG_ADDR_WIDTH-1:0] reg_waddr_i,
     input wire [   `REG_ADDR_WIDTH-1:0] reg1_raddr_i,
     input wire [   `REG_ADDR_WIDTH-1:0] reg2_raddr_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] next_reg_waddr_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] next_reg1_raddr_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] next_reg2_raddr_i,
     input wire                          reg_we_i,
     // rs1和rs2寄存器是否需要访问
     input wire                          rs1_re_i,
@@ -103,6 +106,7 @@ module dispatch #(
     input wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_dtcm_bypass_lookahead_commit_id_i,
     input wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_bypass_commit_id_i,
     input wire [`BUS_ADDR_WIDTH-1:0]  exu_lsu_bypass_data_i,
+    input wire [ `REG_DATA_WIDTH-1:0] exu_lsu_bypass_bank_data_i,
     input wire                        lsu_hot_cache_ready_i,
     input wire                        lsu_hot_cache_meta_valid_i,
     input wire [`BUS_ADDR_WIDTH-1:0]  lsu_hot_cache_meta_addr_i,
@@ -334,6 +338,29 @@ module dispatch #(
     reg wait_rs2_ready;
     reg [`COMMIT_ID_WIDTH-1:0] wait_rs1_dep_id;
     reg [`COMMIT_ID_WIDTH-1:0] wait_rs2_dep_id;
+    // Capture a compact redundant decode beside the wait payload.  Re-decoding
+    // wait_dec_info_bus while a producer wakes the slot otherwise sends its
+    // group bits through wait-ready, issue arbitration and the dispatch/ID
+    // hold cone in one cycle.  Every real capture is a subset of the local
+    // payload-update window, and wait_valid protects speculative contents.
+    localparam int WAIT_CTRL_GRP_ALU = 0;
+    localparam int WAIT_CTRL_GRP_BJP = 1;
+    localparam int WAIT_CTRL_GRP_MULDIV = 2;
+    localparam int WAIT_CTRL_GRP_CSR = 3;
+    localparam int WAIT_CTRL_GRP_MEM = 4;
+    localparam int WAIT_CTRL_GRP_SYS = 5;
+    localparam int WAIT_CTRL_EXU_BYPASS = 6;
+    localparam int WAIT_CTRL_BYPASS_OP1 = 7;
+    localparam int WAIT_CTRL_BYPASS_OP2 = 8;
+    localparam int WAIT_CTRL_WIDTH = 9;
+    reg [WAIT_CTRL_WIDTH-1:0] wait_class_ctrl_q;
+    // Equality with the live wait destination is state belonging to the ID
+    // payload, just like the decoded addresses themselves.  Registering it
+    // at the same advance boundary keeps address decode and the wait payload
+    // out of the current-cycle queue-stall cone.
+    reg current_wait_rs1_match_q;
+    reg current_wait_rs2_match_q;
+    reg current_wait_rd_match_q;
     reg preserve_wait_on_flush;
     wire hdu_flush_rollback =
         dispatch_flush_event_q && hdu_alloc_event_q;
@@ -345,13 +372,37 @@ module dispatch #(
     wire wait_valid_live = wait_valid && !wait_invalidate_event;
 
     wire [`DECINFO_GRP_WIDTH-1:0] current_grp = dec_info_bus_i[`DECINFO_GRP_BUS];
+    wire current_group_alu = (current_grp == `DECINFO_GRP_ALU);
+    wire current_group_bjp = (current_grp == `DECINFO_GRP_BJP);
+    wire current_group_muldiv = (current_grp == `DECINFO_GRP_MULDIV);
+    wire current_group_csr = (current_grp == `DECINFO_GRP_CSR);
+    wire current_group_mem = (current_grp == `DECINFO_GRP_MEM);
+    wire current_group_sys = (current_grp == `DECINFO_GRP_SYS);
+    wire current_mul_op = current_group_muldiv &&
+                          dec_info_bus_i[`DECINFO_MULDIV_OP_MUL];
+    wire current_bjp_jump = current_group_bjp &&
+                            dec_info_bus_i[`DECINFO_BJP_JUMP];
+    wire current_bjp_cond = current_group_bjp && !current_bjp_jump;
+    wire current_mem_store = current_group_mem &&
+                             dec_info_bus_i[`DECINFO_MEM_OP_STORE];
+    wire [WAIT_CTRL_WIDTH-1:0] current_class_ctrl = {
+        current_group_alu || current_bjp_cond || current_mul_op ||
+            current_mem_store,
+        current_group_alu || current_bjp_cond || current_mul_op,
+        current_group_alu || current_mul_op,
+        current_group_sys,
+        current_group_mem,
+        current_group_csr,
+        current_group_muldiv,
+        current_group_bjp,
+        current_group_alu
+    };
     wire current_inst_valid = inst_valid_i && ((current_grp != `DECINFO_GRP_NONE) || illegal_inst_i);
-    wire current_is_mem_inst = (current_grp == `DECINFO_GRP_MEM);
-    wire current_is_bjp_inst = (current_grp == `DECINFO_GRP_BJP);
+    wire current_is_mem_inst = current_group_mem;
+    wire current_is_bjp_inst = current_group_bjp;
     wire current_is_load = current_is_mem_inst && dec_info_bus_i[`DECINFO_MEM_OP_LOAD];
     wire current_is_store = current_is_mem_inst && dec_info_bus_i[`DECINFO_MEM_OP_STORE];
-    wire current_is_mul_inst = (current_grp == `DECINFO_GRP_MULDIV) &&
-                               dec_info_bus_i[`DECINFO_MULDIV_OP_MUL];
+    wire current_is_mul_inst = current_mul_op;
     wire current_bjp_jalr = current_is_bjp_inst && dec_info_bus_i[`DECINFO_BJP_OP1RS1];
     wire current_bjp_cond_compare =
         current_is_bjp_inst && !current_bjp_jalr && !dec_info_bus_i[`DECINFO_BJP_JUMP];
@@ -363,8 +414,7 @@ module dispatch #(
                               current_is_store ||
                               illegal_inst_i;
 
-    wire [`DECINFO_GRP_WIDTH-1:0] wait_grp = wait_dec_info_bus[`DECINFO_GRP_BUS];
-    wire wait_is_mem_inst = (wait_grp == `DECINFO_GRP_MEM);
+    wire wait_is_mem_inst = wait_class_ctrl_q[WAIT_CTRL_GRP_MEM];
     wire wait_is_load = wait_is_mem_inst && wait_dec_info_bus[`DECINFO_MEM_OP_LOAD];
 
     wire hdu_waw_blocked;
@@ -398,11 +448,12 @@ module dispatch #(
     wire [LSU_HOT_CACHE_EPOCH_WIDTH-1:0] pipe_lsu_hot_cache_epoch;
     wire pipe_lsu_hot_cache_meta_conflict;
     // AXI RVALID arrives too late to fan out through HDU/dispatch/IRS/WBU
-    // control.  Capture a normal-load completion as a local result token and
-    // data word.  Hot-cache hits retain their same-cycle bypass.
+    // control.  Capture a normal-load completion as a local result token.
+    // Its data is already captured on the same edge by the EXU LSU bypass
+    // bank, so sharing that bank avoids a second 32-bit response register.
+    // Hot-cache hits retain their same-cycle bypass.
     reg exu_lsu_normal_bypass_valid_q;
     reg [`COMMIT_ID_WIDTH-1:0] exu_lsu_normal_bypass_commit_id_q;
-    reg [`REG_DATA_WIDTH-1:0] exu_lsu_normal_bypass_data_q;
     reg exu_lsu_dtcm_bypass_valid_q;
     reg [`COMMIT_ID_WIDTH-1:0] exu_lsu_dtcm_bypass_commit_id_q;
     wire exu_lsu_normal_bypass_raw =
@@ -423,7 +474,6 @@ module dispatch #(
     always_ff @(posedge clk) begin
         if (exu_lsu_normal_bypass_raw) begin
             exu_lsu_normal_bypass_commit_id_q <= exu_lsu_bypass_commit_id_i;
-            exu_lsu_normal_bypass_data_q <= exu_lsu_bypass_data_i;
         end
         if (exu_lsu_dtcm_bypass_lookahead_valid_i) begin
             exu_lsu_dtcm_bypass_commit_id_q <=
@@ -459,23 +509,8 @@ module dispatch #(
 
 
     wire exu_mul_bypass_valid_timing = exu_mul_bypass_valid_i;
-    wire wait_is_alu_inst = (wait_grp == `DECINFO_GRP_ALU);
-    wire wait_is_mul_inst = (wait_grp == `DECINFO_GRP_MULDIV) &&
-                            wait_dec_info_bus[`DECINFO_MULDIV_OP_MUL];
-    wire wait_is_div_inst = (wait_grp == `DECINFO_GRP_MULDIV) &&
-                            !wait_dec_info_bus[`DECINFO_MULDIV_OP_MUL];
-    wire wait_rs1_alu_bypass_allowed =
-        wait_is_alu_inst || wait_is_mul_inst;
-    wire wait_rs2_alu_bypass_allowed =
-        wait_is_alu_inst || wait_is_mul_inst;
-    wire wait_rs1_lsu_bypass_allowed =
-        wait_is_alu_inst || wait_is_mul_inst;
-    wire wait_rs2_lsu_bypass_allowed =
-        wait_is_alu_inst || wait_is_mul_inst;
-    wire wait_rs1_mul_bypass_allowed =
-        wait_is_alu_inst || wait_is_mul_inst;
-    wire wait_rs2_mul_bypass_allowed =
-        wait_is_alu_inst || wait_is_mul_inst;
+    wire wait_exu_bypass_allowed =
+        wait_class_ctrl_q[WAIT_CTRL_EXU_BYPASS];
     wire wait_rs1_alu_bypass_now = wait_valid_live && !wait_rs1_ready &&
                                     exu_alu_bypass_valid_i &&
                                     (wait_rs1_dep_id == exu_alu_bypass_commit_id_i);
@@ -483,11 +518,9 @@ module dispatch #(
                                     exu_alu_bypass_valid_i &&
                                     (wait_rs2_dep_id == exu_alu_bypass_commit_id_i);
     wire wait_rs1_alu_issue_bypass_now =
-        ENABLE_LSU_HOT_CACHE &&
-        wait_rs1_alu_bypass_allowed && wait_rs1_alu_bypass_now;
+        wait_exu_bypass_allowed && wait_rs1_alu_bypass_now;
     wire wait_rs2_alu_issue_bypass_now =
-        ENABLE_LSU_HOT_CACHE &&
-        wait_rs2_alu_bypass_allowed && wait_rs2_alu_bypass_now;
+        wait_exu_bypass_allowed && wait_rs2_alu_bypass_now;
     wire wait_rs1_lsu_bypass_now = wait_valid_live && !wait_rs1_ready &&
                                     exu_lsu_bypass_valid_timing &&
                                     (wait_rs1_dep_id == exu_lsu_bypass_commit_id_timing);
@@ -495,11 +528,9 @@ module dispatch #(
                                     exu_lsu_bypass_valid_timing &&
                                     (wait_rs2_dep_id == exu_lsu_bypass_commit_id_timing);
     wire wait_rs1_lsu_issue_bypass_now =
-        ENABLE_LSU_HOT_CACHE &&
-        wait_rs1_lsu_bypass_allowed && wait_rs1_lsu_bypass_now;
+        wait_exu_bypass_allowed && wait_rs1_lsu_bypass_now;
     wire wait_rs2_lsu_issue_bypass_now =
-        ENABLE_LSU_HOT_CACHE &&
-        wait_rs2_lsu_bypass_allowed && wait_rs2_lsu_bypass_now;
+        wait_exu_bypass_allowed && wait_rs2_lsu_bypass_now;
     wire wait_rs1_mul_bypass_now = wait_valid_live && !wait_rs1_ready &&
                                     exu_mul_bypass_valid_timing &&
                                     (wait_rs1_dep_id == exu_mul_bypass_commit_id_i);
@@ -507,11 +538,9 @@ module dispatch #(
                                     exu_mul_bypass_valid_timing &&
                                     (wait_rs2_dep_id == exu_mul_bypass_commit_id_i);
     wire wait_rs1_mul_issue_bypass_now =
-        ENABLE_LSU_HOT_CACHE &&
-        wait_rs1_mul_bypass_allowed && wait_rs1_mul_bypass_now;
+        wait_exu_bypass_allowed && wait_rs1_mul_bypass_now;
     wire wait_rs2_mul_issue_bypass_now =
-        ENABLE_LSU_HOT_CACHE &&
-        wait_rs2_mul_bypass_allowed && wait_rs2_mul_bypass_now;
+        wait_exu_bypass_allowed && wait_rs2_mul_bypass_now;
     wire [`BYPASS_SRC_WIDTH-1:0] wait_bypass_src_op1 = {
         wait_rs1_lsu_issue_bypass_now || wait_rs1_mul_issue_bypass_now,
         !wait_rs1_lsu_issue_bypass_now &&
@@ -575,7 +604,6 @@ module dispatch #(
             current_fwd_mem_addr_sum[hdu_rs1_dep_id] :
             current_gpr_mem_addr_sum;
     wire wait_rs1_agu_bypass_hold_now =
-        ENABLE_LSU_HOT_CACHE &&
         wait_valid_live && wait_is_mem_inst && wait_rs1_re && !wait_rs1_ready &&
         agu_forward_valid[wait_rs1_dep_id];
     wire wait_rs1_ready_fast = wait_rs1_ready ||
@@ -595,16 +623,15 @@ module dispatch #(
     wire [`REG_DATA_WIDTH-1:0] wait_rs2_rdata_exu_fast = wait_rs2_rdata;
 
     wire wait_ready = wait_valid_live && wait_rs1_ready_fast && wait_rs2_ready_fast;
+    // Decode qualifies x0 beside rs*_re/reg_we on both payloads, so the
+    // registered equalities need no duplicate five-bit nonzero reduction.
     wire current_rs1_dep_wait_queue = wait_valid_live && wait_reg_we && rs1_re_i &&
-                                      (reg1_raddr_i != `ZeroReg) &&
-                                      (reg1_raddr_i == wait_reg_waddr);
+                                      current_wait_rs1_match_q;
     wire current_rs2_dep_wait_queue = wait_valid_live && wait_reg_we && rs2_re_i &&
-                                      (reg2_raddr_i != `ZeroReg) &&
-                                      (reg2_raddr_i == wait_reg_waddr);
+                                      current_wait_rs2_match_q;
     wire current_dep_wait_queue = current_rs1_dep_wait_queue || current_rs2_dep_wait_queue;
     wire current_waw_wait_queue = wait_valid_live && wait_reg_we && reg_we_i &&
-                                  (reg_waddr_i != `ZeroReg) &&
-                                  (reg_waddr_i == wait_reg_waddr);
+                                  current_wait_rd_match_q;
     wire wait_struct_blocked = wait_ready && wait_reg_we && hdu_fifo_full;
     wire issue_wait_pre = wait_ready && !wait_struct_blocked;
     wire current_rs1_dep_blocked = hdu_rs1_dep_blocked;
@@ -626,9 +653,8 @@ module dispatch #(
     // slot.  Besides reducing area, this keeps the wait payload and branch
     // recovery cones local.  The performance profile retains the original
     // out-of-order-around-wait behavior and same-cycle producer bypasses.
-    wire wait_blocks_current_order = !ENABLE_LSU_HOT_CACHE;
+    wire wait_blocks_current_order = 1'b0;
     wire current_bjp_can_pass_wait =
-        ENABLE_LSU_HOT_CACHE &&
         wait_valid_live && !wait_ready && current_bjp_cond_compare &&
         !current_bjp_backward &&
         !current_dep_wait_queue && !current_waw_wait_queue;
@@ -697,6 +723,12 @@ module dispatch #(
                                         (queue_stall && !issue_wait_pre);
     wire wait_capture_update = !dispatch_wait_update_blocked &&
                                capture_current_pre;
+    // A real capture either fills an empty slot or replaces a wait instruction
+    // that issues on this edge.  Therefore this is the destination that will
+    // be visible beside the next ID payload after the edge.
+    wire [`REG_ADDR_WIDTH-1:0] post_edge_wait_waddr =
+        wait_capture_update ? reg_waddr_i : wait_reg_waddr;
+    wire id_payload_advance = !stall_flag_i[`CU_STALL_ID];
     // The payload is architecturally relevant only while wait_valid is set.
     // Speculatively refresh it whenever the slot is empty, or when the old
     // wait instruction is issuing and therefore releases the slot.  Every
@@ -707,15 +739,24 @@ module dispatch #(
         (issue_wait_pre &&
          !stall_flag_i[`CU_STALL_DISPATCH] &&
          !preserve_wait_payload);
+    // Kept as a named observation point for the existing simulation probe.
+    // Functional acceptance below uses the minimized equivalent predicates.
     wire dispatch_blocked = dispatch_wait_update_blocked ||
                             stall_flag_i[`CU_FLUSH];
-    wire issue_hdu_accept = issue_valid_pre && !dispatch_wait_update_blocked;
+    // issue_valid_pre makes the queue-stall term above provably redundant:
+    // a wait-slot issue masks it through !issue_wait_pre, while a current
+    // issue already requires both RAW readiness and
+    // issue_current_if_raw_ready.  Keep only the independent global dispatch
+    // hold on this late, high-fanout acceptance boundary.  This is a Boolean
+    // refactor; issue/capture priority and cycle visibility are unchanged.
+    wire issue_hdu_accept =
+        issue_valid_pre && !stall_flag_i[`CU_STALL_DISPATCH];
     wire wait_data_capture_pre = wait_slot_available &&
                                  !preserve_wait_payload &&
                                  current_queueable;
     wire wait_data_capture_update = !stall_flag_i[`CU_STALL_DISPATCH] &&
                                     wait_data_capture_pre;
-    wire issue_accept = issue_valid_pre && !dispatch_blocked;
+    wire issue_accept = issue_hdu_accept && !stall_flag_i[`CU_FLUSH];
     // This token is consumed only on the following cycle.  Form it from the
     // early dispatch acceptance; a coincident redirect is recorded separately
     // with the pre-edge preserve snapshot below, so it cannot create a false
@@ -760,8 +801,14 @@ module dispatch #(
         current_rs1_dep_issue_wait ? hdu_long_inst_id : hdu_rs1_dep_id;
     wire [`COMMIT_ID_WIDTH-1:0] current_rs2_capture_dep_id =
         current_rs2_dep_issue_wait ? hdu_long_inst_id : hdu_rs2_dep_id;
-    wire current_rs1_capture_ready = !current_rs1_capture_dep_valid;
-    wire current_rs2_capture_ready = !current_rs2_capture_dep_valid;
+    // On every real capture, blocked and bypassable are a partition of a
+    // valid HDU dependency.  Readiness therefore reduces to "no dependency"
+    // (plus the dependency on the older wait instruction), avoiding the late
+    // capture/blocked reconvergence on the speculative prewrite endpoints.
+    wire current_rs1_capture_ready =
+        !(current_rs1_dep_issue_wait || hdu_rs1_dep_valid);
+    wire current_rs2_capture_ready =
+        !(current_rs2_dep_issue_wait || hdu_rs2_dep_valid);
     wire [`REG_DATA_WIDTH-1:0] current_rs1_wait_capture_data = current_rs1_capture_data;
     wire [`REG_DATA_WIDTH-1:0] current_rs2_wait_capture_data = current_rs2_capture_data;
 
@@ -1649,12 +1696,21 @@ module dispatch #(
         end
     endgenerate
     wire [`DECINFO_WIDTH-1:0] issue_data_dec_info_bus = issue_dec_info_bus;
-    wire [`DECINFO_GRP_WIDTH-1:0] issue_data_grp =
-        issue_data_dec_info_bus[`DECINFO_GRP_BUS];
-    wire issue_is_mem_fast = (issue_data_grp == `DECINFO_GRP_MEM);
+    wire issue_group_alu = issue_from_wait ?
+        wait_class_ctrl_q[WAIT_CTRL_GRP_ALU] : current_group_alu;
+    wire issue_group_bjp = issue_from_wait ?
+        wait_class_ctrl_q[WAIT_CTRL_GRP_BJP] : current_group_bjp;
+    wire issue_group_muldiv = issue_from_wait ?
+        wait_class_ctrl_q[WAIT_CTRL_GRP_MULDIV] : current_group_muldiv;
+    wire issue_group_csr = issue_from_wait ?
+        wait_class_ctrl_q[WAIT_CTRL_GRP_CSR] : current_group_csr;
+    wire issue_group_mem = issue_from_wait ?
+        wait_class_ctrl_q[WAIT_CTRL_GRP_MEM] : current_group_mem;
+    wire issue_group_sys = issue_from_wait ?
+        wait_class_ctrl_q[WAIT_CTRL_GRP_SYS] : current_group_sys;
+    wire issue_is_mem_fast = issue_group_mem;
     wire issue_data_exu_local_op_pre =
-        (issue_data_grp == `DECINFO_GRP_ALU) ||
-        (issue_data_grp == `DECINFO_GRP_BJP);
+        issue_group_alu || issue_group_bjp;
     wire current_rs1_lsu_normal_bypass_now =
         !issue_from_wait && exu_lsu_normal_bypass_valid_q &&
         hdu_rs1_dep_valid &&
@@ -1682,7 +1738,7 @@ module dispatch #(
                            wait_rs1_rdata_fast) :
         current_rs1_capture_data;
     wire [`REG_DATA_WIDTH-1:0] issue_rs1_rdata =
-        issue_rs1_lsu_normal_bypass ? exu_lsu_normal_bypass_data_q :
+        issue_rs1_lsu_normal_bypass ? exu_lsu_bypass_bank_data_i :
         issue_rs1_rdata_base;
     // Memory-address dependencies are held until the GPR/wait-slot value is
     // available; LSU result bypass is deliberately limited to ALU, MUL and
@@ -1699,10 +1755,10 @@ module dispatch #(
                            wait_rs2_rdata_fast) :
         current_rs2_capture_data;
     wire [`REG_DATA_WIDTH-1:0] issue_rs2_rdata =
-        issue_rs2_lsu_normal_bypass ? exu_lsu_normal_bypass_data_q :
+        issue_rs2_lsu_normal_bypass ? exu_lsu_bypass_bank_data_i :
         issue_rs2_rdata_base;
-    wire issue_data_op_alu = (issue_data_grp == `DECINFO_GRP_ALU);
-    wire issue_data_op_bjp = (issue_data_grp == `DECINFO_GRP_BJP);
+    wire issue_data_op_alu = issue_group_alu;
+    wire issue_data_op_bjp = issue_group_bjp;
     wire [`DECINFO_WIDTH-1:0] issue_data_alu_info =
         {`DECINFO_WIDTH{issue_data_op_alu}} & issue_data_dec_info_bus;
     wire [`DECINFO_WIDTH-1:0] issue_data_bjp_info =
@@ -1721,11 +1777,15 @@ module dispatch #(
         issue_from_wait ? wait_bypass_bank_op1 : hdu_bypass_bank_op1;
     wire issue_bypass_bank_op2_raw =
         issue_from_wait ? wait_bypass_bank_op2 : hdu_bypass_bank_op2;
-    wire issue_bypass_op1_used =
-        issue_data_op_alu || issue_data_bjp_cond_req || logic_req_mul;
-    wire issue_bypass_op2_used =
-        issue_data_op_alu || issue_data_bjp_cond_req || logic_req_mul ||
-        (logic_req_mem && logic_mem_op_store);
+    // For a held instruction these masks were captured beside the wait
+    // payload, avoiding a second class/detail reconvergence before the
+    // dispatch-pipe bypass registers.
+    wire issue_bypass_op1_used = issue_from_wait ?
+        wait_class_ctrl_q[WAIT_CTRL_BYPASS_OP1] :
+        current_class_ctrl[WAIT_CTRL_BYPASS_OP1];
+    wire issue_bypass_op2_used = issue_from_wait ?
+        wait_class_ctrl_q[WAIT_CTRL_BYPASS_OP2] :
+        current_class_ctrl[WAIT_CTRL_BYPASS_OP2];
     wire [`BYPASS_SRC_WIDTH-1:0] issue_bypass_src_op1 =
         issue_bypass_op1_used ? issue_bypass_src_op1_raw : `BYPASS_SRC_NONE;
     wire [`BYPASS_SRC_WIDTH-1:0] issue_bypass_src_op2 =
@@ -1851,9 +1911,12 @@ module dispatch #(
         .rst_n(rst_n),
         .rd_we_valid(hdu_inst_we_en),
         .flush_pop_i         (int_assert_i || hdu_flush_rollback),
+        .id_payload_advance_i(id_payload_advance),
+        .next_rs1_addr_i(next_reg1_raddr_i),
+        .next_rs2_addr_i(next_reg2_raddr_i),
+        .held_rs1_alloc_match_i(current_rs1_dep_wait_queue),
+        .held_rs2_alloc_match_i(current_rs2_dep_wait_queue),
         .rd_addr(reg_waddr_i),
-        .rs1_addr(reg1_raddr_i),
-        .rs2_addr(reg2_raddr_i),
         .rs1_re(rs1_re_i),
         .rs2_re(rs2_re_i),
         .rd_we(reg_we_i),
@@ -1933,19 +1996,36 @@ module dispatch #(
         end
     end
 
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            current_wait_rs1_match_q <= 1'b0;
+            current_wait_rs2_match_q <= 1'b0;
+            current_wait_rd_match_q <= 1'b0;
+        end else if (id_payload_advance) begin
+            current_wait_rs1_match_q <=
+                (next_reg1_raddr_i == post_edge_wait_waddr);
+            current_wait_rs2_match_q <=
+                (next_reg2_raddr_i == post_edge_wait_waddr);
+            current_wait_rd_match_q <=
+                (next_reg_waddr_i == post_edge_wait_waddr);
+        end
+    end
+
     always_ff @(posedge clk) begin
-        if (wait_valid_live && commit_wait_wakeup) begin
+        // Every real wait_capture_update is a subset of this early payload
+        // window.  Speculatively refreshing readiness here is therefore
+        // equivalent when the slot becomes valid and unobservable otherwise,
+        // while removing the late RAW/capture cone from these endpoints.
+        if (wait_payload_local_update) begin
+            wait_rs1_ready <= current_rs1_capture_ready;
+            wait_rs2_ready <= current_rs2_capture_ready;
+        end else if (wait_valid_live && commit_wait_wakeup) begin
             if (!wait_rs1_ready && (wait_rs1_dep_id == commit_id_i)) begin
                 wait_rs1_ready <= 1'b1;
             end
             if (!wait_rs2_ready && (wait_rs2_dep_id == commit_id_i)) begin
                 wait_rs2_ready <= 1'b1;
             end
-        end
-
-        if (wait_capture_update) begin
-            wait_rs1_ready <= current_rs1_capture_ready;
-            wait_rs2_ready <= current_rs2_capture_ready;
         end
 
         if (wait_payload_local_update) begin
@@ -1957,6 +2037,7 @@ module dispatch #(
     always_ff @(posedge clk) begin
         if (wait_payload_local_update) begin
             wait_dec_info_bus <= dec_info_bus_i;
+            wait_class_ctrl_q <= current_class_ctrl;
             wait_dec_imm <= dec_imm_i;
             wait_dec_pc <= dec_pc_i;
             wait_inst <= inst_i;
@@ -1978,6 +2059,12 @@ module dispatch #(
         .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED)
     ) u_dispatch_logic (
         .dec_info_bus_i(issue_dec_info_bus),
+        .op_alu_i      (issue_group_alu),
+        .op_bjp_i      (issue_group_bjp),
+        .op_muldiv_i   (issue_group_muldiv),
+        .op_csr_i      (issue_group_csr),
+        .op_mem_i      (issue_group_mem),
+        .op_sys_i      (issue_group_sys),
         .dec_imm_i     (issue_dec_imm),
         .dec_pc_i      (issue_dec_pc),
         .rs1_rdata_i   (issue_rs1_rdata),

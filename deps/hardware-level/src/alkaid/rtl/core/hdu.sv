@@ -31,9 +31,16 @@ module hdu (
 
     // 查询指令信息
     input wire                          rd_we_valid,  // 实际发射/分配有效
-    input wire [   `REG_ADDR_WIDTH-1:0] rd_addr,     // 查询指令写寄存器地址
-    input wire [   `REG_ADDR_WIDTH-1:0] rs1_addr,
-    input wire [   `REG_ADDR_WIDTH-1:0] rs2_addr,
+    // The next decoded addresses are sampled only when the ID payload advances.
+    // Current-cycle hazards consume the registered dependency identities below.
+    input wire                          id_payload_advance_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] next_rs1_addr_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] next_rs2_addr_i,
+    // If ID is held while the older wait instruction allocates, these aligned
+    // equality bits transfer ownership to that newly allocated commit ID.
+    input wire                          held_rs1_alloc_match_i,
+    input wire                          held_rs2_alloc_match_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] rd_addr,
     input wire                          rd_we,
     input wire                          rs1_re,
     input wire                          rs2_re,
@@ -95,7 +102,12 @@ module hdu (
 
     reg [FIFO_DEPTH-1:0] fifo_valid;
     reg [`REG_ADDR_WIDTH-1:0] fifo_rd_addr [0:FIFO_DEPTH-1];
-    reg [`EX_INFO_BUS_WIDTH-1:0] fifo_exu_type [0:FIFO_DEPTH-1];
+    // Only three class predicates survive after allocation.  Store those
+    // predicates directly instead of retaining the three-bit EXU encoding
+    // and decoding it independently on the RAW, WAW and ordered-busy cones.
+    reg [FIFO_DEPTH-1:0] fifo_is_alu;
+    reg [FIFO_DEPTH-1:0] fifo_waw_block;
+    reg [FIFO_DEPTH-1:0] fifo_ordered;
 
     // The old scoreboard found the newest producer with a four-entry CAM and
     // updated one "latest" bit in every slot on each allocation.  Besides the
@@ -108,8 +120,6 @@ module hdu (
     reg [`COMMIT_ID_WIDTH-1:0] latest_owner_rs1 [0:REG_COUNT-1];
     (* ram_style = "distributed" *)
     reg [`COMMIT_ID_WIDTH-1:0] latest_owner_rs2 [0:REG_COUNT-1];
-    (* ram_style = "distributed" *)
-    reg [`COMMIT_ID_WIDTH-1:0] latest_owner_rd [0:REG_COUNT-1];
 
     // The accepted allocation decision is late because it includes the
     // current instruction's RAW/WAW checks.  Terminate that decision at one
@@ -122,37 +132,61 @@ module hdu (
     reg [ `REG_ADDR_WIDTH-1:0] owner_alloc_addr_q;
     reg [`COMMIT_ID_WIDTH-1:0] owner_alloc_id_q;
 
+    // Dependency identity sidecar aligned with the visible ID payload.  Once
+    // loaded, identity rather than a register address follows completion,
+    // bypass and rollback state.  This cuts all three asynchronous owner-map
+    // reads out of the current address-to-stall feedback loop.
+    reg [FIFO_DEPTH-1:0]       rs1_dep_oh_q;
+    reg [FIFO_DEPTH-1:0]       rs2_dep_oh_q;
+
     reg       prev_fifo_push_valid;
     reg [`COMMIT_ID_WIDTH-1:0] prev_fifo_push_id;
 
     reg                          alu_alloc_bank;
-    reg [1:0]                    alu_bank_owner_valid;
-    reg [`COMMIT_ID_WIDTH-1:0]   alu_bank_owner [0:1];
-    reg                          lsu_bank_owner_valid;
-    reg [`COMMIT_ID_WIDTH-1:0]   lsu_bank_owner;
-    reg                          mul_bank_owner_valid;
-    reg [`COMMIT_ID_WIDTH-1:0]   mul_bank_owner;
+    reg [FIFO_DEPTH-1:0]         alu_bank_owner_oh [0:1];
+    reg [FIFO_DEPTH-1:0]         lsu_bank_owner_oh;
+    reg [FIFO_DEPTH-1:0]         mul_bank_owner_oh;
 
     reg [FIFO_DEPTH-1:0] fifo_valid_n;
     reg [`REG_ADDR_WIDTH-1:0] fifo_rd_addr_n [0:FIFO_DEPTH-1];
-    reg [`EX_INFO_BUS_WIDTH-1:0] fifo_exu_type_n [0:FIFO_DEPTH-1];
+    reg [FIFO_DEPTH-1:0] fifo_is_alu_n;
+    reg [FIFO_DEPTH-1:0] fifo_waw_block_n;
+    reg [FIFO_DEPTH-1:0] fifo_ordered_n;
     reg prev_fifo_push_valid_n;
     reg [`COMMIT_ID_WIDTH-1:0] prev_fifo_push_id_n;
     reg alu_alloc_bank_n;
-    reg [1:0] alu_bank_owner_valid_n;
-    reg [`COMMIT_ID_WIDTH-1:0] alu_bank_owner_n [0:1];
-    reg lsu_bank_owner_valid_n;
-    reg [`COMMIT_ID_WIDTH-1:0] lsu_bank_owner_n;
-    reg mul_bank_owner_valid_n;
-    reg [`COMMIT_ID_WIDTH-1:0] mul_bank_owner_n;
+    reg [FIFO_DEPTH-1:0] alu_bank_owner_oh_n [0:1];
+    reg [FIFO_DEPTH-1:0] lsu_bank_owner_oh_n;
+    reg [FIFO_DEPTH-1:0] mul_bank_owner_oh_n;
 
     integer owner_init_i;
+
+    function automatic [FIFO_DEPTH-1:0] id_to_onehot(
+        input [`COMMIT_ID_WIDTH-1:0] id
+    );
+        begin
+            id_to_onehot = {{(FIFO_DEPTH-1){1'b0}}, 1'b1} << id;
+        end
+    endfunction
+
+    function automatic [`COMMIT_ID_WIDTH-1:0] onehot_to_id(
+        input [FIFO_DEPTH-1:0] value
+    );
+        begin
+            // rs*_dep_oh_q is reset to zero and every update is either a
+            // one-hot allocation or a bit clear.  Encode that invariant with
+            // two ORs instead of preserving priority behavior for unreachable
+            // multi-hot values.  The zero value is always qualified away by
+            // rs*_raw_base and public dependency IDs explicitly return zero.
+            onehot_to_id = {value[2] | value[3],
+                            value[1] | value[3]};
+        end
+    endfunction
     initial begin
         for (owner_init_i = 0; owner_init_i < REG_COUNT;
              owner_init_i = owner_init_i + 1) begin
             latest_owner_rs1[owner_init_i] = {`COMMIT_ID_WIDTH{1'b0}};
             latest_owner_rs2[owner_init_i] = {`COMMIT_ID_WIDTH{1'b0}};
-            latest_owner_rd[owner_init_i] = {`COMMIT_ID_WIDTH{1'b0}};
         end
     end
 
@@ -184,63 +218,99 @@ module hdu (
     wire is_csr_inst = (ex_info_bus == `EX_INFO_CSR);
     wire is_bjp_inst = (ex_info_bus == `EX_INFO_BJP);
 
-    wire rs1_owner_forward =
-        owner_alloc_valid_q && (owner_alloc_addr_q == rs1_addr);
-    wire rs2_owner_forward =
-        owner_alloc_valid_q && (owner_alloc_addr_q == rs2_addr);
-    wire rd_owner_forward =
-        owner_alloc_valid_q && (owner_alloc_addr_q == rd_addr);
+    // owner_alloc_q is the one-cycle forwarding entry for an accepted owner
+    // that has not reached the three persistent LUTRAM copies yet.  Reuse it
+    // on the look-ahead sidecar load; no current-address owner-match shadow is
+    // added.  The allocation accepted on this edge is overlaid separately so
+    // it is already visible to the next ID payload.
+    wire next_rs1_owner_forward = owner_alloc_valid_q &&
+        (owner_alloc_addr_q == next_rs1_addr_i);
+    wire next_rs2_owner_forward = owner_alloc_valid_q &&
+        (owner_alloc_addr_q == next_rs2_addr_i);
+    wire [`COMMIT_ID_WIDTH-1:0] next_rs1_base_id =
+        next_rs1_owner_forward ? owner_alloc_id_q :
+        latest_owner_rs1[next_rs1_addr_i];
+    wire [`COMMIT_ID_WIDTH-1:0] next_rs2_base_id =
+        next_rs2_owner_forward ? owner_alloc_id_q :
+        latest_owner_rs2[next_rs2_addr_i];
+
+    wire next_rs1_base_live = fifo_valid[next_rs1_base_id] &&
+        !(commit_valid_i && (commit_id_i == next_rs1_base_id)) &&
+        !(rollback_last_push && (prev_fifo_push_id == next_rs1_base_id)) &&
+        (fifo_rd_addr[next_rs1_base_id] == next_rs1_addr_i);
+    wire next_rs2_base_live = fifo_valid[next_rs2_base_id] &&
+        !(commit_valid_i && (commit_id_i == next_rs2_base_id)) &&
+        !(rollback_last_push && (prev_fifo_push_id == next_rs2_base_id)) &&
+        (fifo_rd_addr[next_rs2_base_id] == next_rs2_addr_i);
+
+    wire sidecar_alloc_valid = rd_we_valid && alloc_rd_we_i;
+    wire next_rs1_alloc_match = sidecar_alloc_valid &&
+        (alloc_rd_addr_i == next_rs1_addr_i);
+    wire next_rs2_alloc_match = sidecar_alloc_valid &&
+        (alloc_rd_addr_i == next_rs2_addr_i);
+    wire [`COMMIT_ID_WIDTH-1:0] next_rs1_dep_id =
+        next_rs1_alloc_match ? commit_id_o : next_rs1_base_id;
+    wire [`COMMIT_ID_WIDTH-1:0] next_rs2_dep_id =
+        next_rs2_alloc_match ? commit_id_o : next_rs2_base_id;
+    wire next_rs1_dep_valid = next_rs1_alloc_match || next_rs1_base_live;
+    wire next_rs2_dep_valid = next_rs2_alloc_match || next_rs2_base_live;
+    wire [FIFO_DEPTH-1:0] next_rs1_dep_oh = next_rs1_dep_valid ?
+        id_to_onehot(next_rs1_dep_id) : {FIFO_DEPTH{1'b0}};
+    wire [FIFO_DEPTH-1:0] next_rs2_dep_oh = next_rs2_dep_valid ?
+        id_to_onehot(next_rs2_dep_id) : {FIFO_DEPTH{1'b0}};
+
+    wire [FIFO_DEPTH-1:0] commit_oh = commit_valid_i ?
+        id_to_onehot(commit_id_i) : {FIFO_DEPTH{1'b0}};
+    wire [FIFO_DEPTH-1:0] rollback_oh = rollback_last_push ?
+        id_to_onehot(prev_fifo_push_id) : {FIFO_DEPTH{1'b0}};
+    wire [FIFO_DEPTH-1:0] rs1_live_oh = rs1_dep_oh_q & ~commit_oh;
+    wire [FIFO_DEPTH-1:0] rs2_live_oh = rs2_dep_oh_q & ~commit_oh;
     wire [`COMMIT_ID_WIDTH-1:0] rs1_latest_id =
-        rs1_owner_forward ? owner_alloc_id_q : latest_owner_rs1[rs1_addr];
+        onehot_to_id(rs1_dep_oh_q);
     wire [`COMMIT_ID_WIDTH-1:0] rs2_latest_id =
-        rs2_owner_forward ? owner_alloc_id_q : latest_owner_rs2[rs2_addr];
-    wire [`COMMIT_ID_WIDTH-1:0] rd_latest_id =
-        rd_owner_forward ? owner_alloc_id_q : latest_owner_rd[rd_addr];
+        onehot_to_id(rs2_dep_oh_q);
+    // Same-cycle commit remains immediately visible, exactly as in the old
+    // asynchronous query.  Rollback state changes only at the edge and is
+    // reflected by the sidecar update below.
+    wire rs1_latest_live = |rs1_live_oh;
+    wire rs2_latest_live = |rs2_live_oh;
 
-    wire rs1_latest_live = fifo_valid[rs1_latest_id] &&
-                           !(commit_valid_i && (commit_id_i == rs1_latest_id)) &&
-                           (fifo_rd_addr[rs1_latest_id] == rs1_addr);
-    wire rs2_latest_live = fifo_valid[rs2_latest_id] &&
-                           !(commit_valid_i && (commit_id_i == rs2_latest_id)) &&
-                           (fifo_rd_addr[rs2_latest_id] == rs2_addr);
-    wire rd_latest_live = fifo_valid[rd_latest_id] &&
-                          !(commit_valid_i && (commit_id_i == rd_latest_id)) &&
-                          (fifo_rd_addr[rd_latest_id] == rd_addr);
+    // Decode guarantees that read/write enables are low for x0.  Avoid
+    // rebuilding the same five-bit nonzero comparisons on the hazard cone.
+    wire rs1_raw_base = rs1_re && rs1_latest_live;
+    wire rs2_raw_base = rs2_re && rs2_latest_live;
 
-    wire rs1_raw_base = rs1_re && (rs1_addr != `ZeroReg) && rs1_latest_live;
-    wire rs2_raw_base = rs2_re && (rs2_addr != `ZeroReg) && rs2_latest_live;
-    wire rd_waw_base = rd_we && (rd_addr != `ZeroReg) && rd_latest_live;
-
+    wire [FIFO_DEPTH-1:0] alu_owner_oh =
+        alu_bank_owner_oh[0] | alu_bank_owner_oh[1];
     wire rs1_alu_bank_bypass = rs1_raw_base &&
-                                ((alu_bank_owner_valid[0] &&
-                                  (alu_bank_owner[0] == rs1_latest_id)) ||
-                                 (alu_bank_owner_valid[1] &&
-                                  (alu_bank_owner[1] == rs1_latest_id)));
+                               (|(rs1_live_oh & alu_owner_oh));
     wire rs2_alu_bank_bypass = rs2_raw_base &&
-                                ((alu_bank_owner_valid[0] &&
-                                  (alu_bank_owner[0] == rs2_latest_id)) ||
-                                 (alu_bank_owner_valid[1] &&
-                                  (alu_bank_owner[1] == rs2_latest_id)));
+                               (|(rs2_live_oh & alu_owner_oh));
+    // The dependency IDs are already encoded for the public sidecar outputs
+    // and FIFO payload selection.  Reuse them for the two transient external
+    // bypass IDs instead of decoding each external ID to four bits and then
+    // rebuilding two four-way intersections.  Keep one-hot state for the
+    // persistent bank owners, where it removes repeated owner-ID compares.
     wire rs1_lsu_live_bypass = rs1_raw_base && lsu_load_bypass_i &&
                                (rs1_latest_id == lsu_load_bypass_id_i);
     wire rs2_lsu_live_bypass = rs2_raw_base && lsu_load_bypass_i &&
                                (rs2_latest_id == lsu_load_bypass_id_i);
     wire rs1_lsu_bank_bypass = rs1_lsu_live_bypass ||
-                               (rs1_raw_base && lsu_bank_owner_valid &&
-                                (lsu_bank_owner == rs1_latest_id));
+                               (rs1_raw_base &&
+                                (|(rs1_live_oh & lsu_bank_owner_oh)));
     wire rs2_lsu_bank_bypass = rs2_lsu_live_bypass ||
-                               (rs2_raw_base && lsu_bank_owner_valid &&
-                                (lsu_bank_owner == rs2_latest_id));
+                               (rs2_raw_base &&
+                                (|(rs2_live_oh & lsu_bank_owner_oh)));
     wire rs1_mul_live_bypass = rs1_raw_base && mul_bypass_i &&
                                (rs1_latest_id == mul_bypass_id_i);
     wire rs2_mul_live_bypass = rs2_raw_base && mul_bypass_i &&
                                (rs2_latest_id == mul_bypass_id_i);
     wire rs1_mul_bank_bypass = rs1_mul_live_bypass ||
-                               (rs1_raw_base && mul_bank_owner_valid &&
-                                (mul_bank_owner == rs1_latest_id));
+                               (rs1_raw_base &&
+                                (|(rs1_live_oh & mul_bank_owner_oh)));
     wire rs2_mul_bank_bypass = rs2_mul_live_bypass ||
-                               (rs2_raw_base && mul_bank_owner_valid &&
-                                (mul_bank_owner == rs2_latest_id));
+                               (rs2_raw_base &&
+                                (|(rs2_live_oh & mul_bank_owner_oh)));
     // Keep current-cycle AGU release for fixed-latency ALU producers only.
     // LSU address chains use the wait-slot registered AGU forward path.
     // The producer class and dependency id are stable before its forwarded
@@ -249,7 +319,7 @@ module hdu (
     // lookup; actual issue readiness remains qualified by the valid bit.
     wire rs1_agu_forward_candidate =
         is_mem_inst_i && rs1_re && rs1_raw_base &&
-        (fifo_exu_type[rs1_latest_id] == `EX_INFO_ALU);
+        fifo_is_alu[rs1_latest_id];
     wire rs1_agu_forward = rs1_agu_forward_candidate &&
                            agu_forward_valid_i[rs1_latest_id];
 
@@ -264,9 +334,25 @@ module hdu (
     assign rs1_dep_has_older_o = 1'b0;
     assign rs2_dep_has_older_o = 1'b0;
 
-    assign waw_hazard_o = rd_waw_base &&
-                          (fifo_exu_type[rd_latest_id][1] ||
-                           (fifo_exu_type[rd_latest_id] == `EX_INFO_BJP));
+    // WAW only blocks a destination behind DIV/CSR or BJP.  Such an owner
+    // cannot be superseded while live: the same predicate blocks every later
+    // writer before it can allocate.  Therefore a four-slot parallel scan is
+    // equivalent to the latest-owner lookup for all reachable states.  Keep
+    // RAW on its registered sidecars, but avoid a third owner LUTRAM and the
+    // rd dependency sidecar solely for this sparse WAW query.
+    wire [FIFO_DEPTH-1:0] rd_waw_block_vec;
+    genvar waw_i;
+    generate
+        for (waw_i = 0; waw_i < FIFO_DEPTH; waw_i = waw_i + 1) begin : waw_scan_gen
+            assign rd_waw_block_vec[waw_i] =
+                rd_we &&
+                fifo_valid[waw_i] &&
+                !(commit_valid_i && (commit_id_i == waw_i)) &&
+                (fifo_rd_addr[waw_i] == rd_addr) &&
+                fifo_waw_block[waw_i];
+        end
+    endgenerate
+    assign waw_hazard_o = |rd_waw_block_vec;
 
     // JALR target feeds the fetch address path, so keep its RAW dependency out
     // of the EXU bypass path. Conditional branches still use ALU compare bypass.
@@ -299,11 +385,9 @@ module hdu (
     assign agu_forward_candidate_op1_o = rs1_agu_forward_candidate;
 
     wire alu_bank_op1 = rs1_alu_bank_bypass &&
-                        alu_bank_owner_valid[1] &&
-                        (alu_bank_owner[1] == rs1_latest_id);
+                        (|(rs1_live_oh & alu_bank_owner_oh[1]));
     wire alu_bank_op2 = rs2_alu_bank_bypass &&
-                        alu_bank_owner_valid[1] &&
-                        (alu_bank_owner[1] == rs2_latest_id);
+                        (|(rs2_live_oh & alu_bank_owner_oh[1]));
     assign bypass_src_op1_o = {
         lsu_src_op1 || mul_src_op1,
         !lsu_src_op1 && (mul_src_op1 || alu_src_op1)
@@ -329,57 +413,51 @@ module hdu (
                 fifo_valid[busy_i] &&
                 !(commit_valid_i && (commit_id_i == busy_i));
             assign ordered_busy_vec[busy_i] =
-                busy_valid_vec[busy_i] &&
-                ((fifo_exu_type[busy_i][2] && !fifo_exu_type[busy_i][0]) ||
-                 (!fifo_exu_type[busy_i][2] &&
-                  fifo_exu_type[busy_i][1] &&
-                  fifo_exu_type[busy_i][0]));
+                busy_valid_vec[busy_i] && fifo_ordered[busy_i];
         end
     endgenerate
+
+    wire alloc_is_alu = (alloc_ex_info_bus_i == `EX_INFO_ALU);
+    wire alloc_waw_block = alloc_ex_info_bus_i[1] ||
+                           (alloc_ex_info_bus_i == `EX_INFO_BJP);
+    wire alloc_ordered =
+        (alloc_ex_info_bus_i[2] && !alloc_ex_info_bus_i[0]) ||
+        (!alloc_ex_info_bus_i[2] && alloc_ex_info_bus_i[1] &&
+         alloc_ex_info_bus_i[0]);
 
     wire alloc_alu_raw = rd_we_valid &&
                          !fifo_full_now &&
                          ((alloc_ex_info_bus_i == `EX_INFO_ALU) ||
-                          (alloc_ex_info_bus_i == `EX_INFO_BJP)) &&
+                         (alloc_ex_info_bus_i == `EX_INFO_BJP)) &&
                          alloc_rd_we_i;
+    wire [FIFO_DEPTH-1:0] alloc_slot_oh = id_to_onehot(commit_id_o);
 
     integer state_i;
     integer seq_i;
 
     always_comb begin
         fifo_valid_n = fifo_valid;
+        fifo_is_alu_n = fifo_is_alu;
+        fifo_waw_block_n = fifo_waw_block;
+        fifo_ordered_n = fifo_ordered;
         prev_fifo_push_valid_n = prev_fifo_push_valid;
         prev_fifo_push_id_n = prev_fifo_push_id;
         alu_alloc_bank_n = alu_alloc_bank;
-        alu_bank_owner_valid_n = alu_bank_owner_valid;
-        alu_bank_owner_n[0] = alu_bank_owner[0];
-        alu_bank_owner_n[1] = alu_bank_owner[1];
-        lsu_bank_owner_valid_n = lsu_bank_owner_valid;
-        lsu_bank_owner_n = lsu_bank_owner;
-        mul_bank_owner_valid_n = mul_bank_owner_valid;
-        mul_bank_owner_n = mul_bank_owner;
+        alu_bank_owner_oh_n[0] = alu_bank_owner_oh[0];
+        alu_bank_owner_oh_n[1] = alu_bank_owner_oh[1];
+        lsu_bank_owner_oh_n = lsu_bank_owner_oh;
+        mul_bank_owner_oh_n = mul_bank_owner_oh;
 
         for (state_i = 0; state_i < FIFO_DEPTH; state_i = state_i + 1) begin
             fifo_rd_addr_n[state_i] = fifo_rd_addr[state_i];
-            fifo_exu_type_n[state_i] = fifo_exu_type[state_i];
         end
 
         if (commit_valid_i) begin
             fifo_valid_n[commit_id_i] = 1'b0;
-            if (alu_bank_owner_valid[0] &&
-                (alu_bank_owner[0] == commit_id_i)) begin
-                alu_bank_owner_valid_n[0] = 1'b0;
-            end
-            if (alu_bank_owner_valid[1] &&
-                (alu_bank_owner[1] == commit_id_i)) begin
-                alu_bank_owner_valid_n[1] = 1'b0;
-            end
-            if (lsu_bank_owner_valid && (lsu_bank_owner == commit_id_i)) begin
-                lsu_bank_owner_valid_n = 1'b0;
-            end
-            if (mul_bank_owner_valid && (mul_bank_owner == commit_id_i)) begin
-                mul_bank_owner_valid_n = 1'b0;
-            end
+            alu_bank_owner_oh_n[0] = alu_bank_owner_oh_n[0] & ~commit_oh;
+            alu_bank_owner_oh_n[1] = alu_bank_owner_oh_n[1] & ~commit_oh;
+            lsu_bank_owner_oh_n = lsu_bank_owner_oh_n & ~commit_oh;
+            mul_bank_owner_oh_n = mul_bank_owner_oh_n & ~commit_oh;
             if (prev_fifo_push_valid && (prev_fifo_push_id == commit_id_i)) begin
                 prev_fifo_push_valid_n = 1'b0;
             end
@@ -387,22 +465,10 @@ module hdu (
 
         if (rollback_last_push) begin
             fifo_valid_n[prev_fifo_push_id] = 1'b0;
-            if (alu_bank_owner_valid[0] &&
-                (alu_bank_owner[0] == prev_fifo_push_id)) begin
-                alu_bank_owner_valid_n[0] = 1'b0;
-            end
-            if (alu_bank_owner_valid[1] &&
-                (alu_bank_owner[1] == prev_fifo_push_id)) begin
-                alu_bank_owner_valid_n[1] = 1'b0;
-            end
-            if (lsu_bank_owner_valid &&
-                (lsu_bank_owner == prev_fifo_push_id)) begin
-                lsu_bank_owner_valid_n = 1'b0;
-            end
-            if (mul_bank_owner_valid &&
-                (mul_bank_owner == prev_fifo_push_id)) begin
-                mul_bank_owner_valid_n = 1'b0;
-            end
+            alu_bank_owner_oh_n[0] = alu_bank_owner_oh_n[0] & ~rollback_oh;
+            alu_bank_owner_oh_n[1] = alu_bank_owner_oh_n[1] & ~rollback_oh;
+            lsu_bank_owner_oh_n = lsu_bank_owner_oh_n & ~rollback_oh;
+            mul_bank_owner_oh_n = mul_bank_owner_oh_n & ~rollback_oh;
             prev_fifo_push_valid_n = 1'b0;
         end
 
@@ -417,47 +483,39 @@ module hdu (
             // this otherwise invisible payload only adds late write-enable and
             // flush selection in front of all FIFO address bits.
             fifo_rd_addr_n[commit_id_o] = alloc_rd_addr_i;
-            fifo_exu_type_n[commit_id_o] = alloc_ex_info_bus_i;
+            fifo_is_alu_n[commit_id_o] = alloc_is_alu;
+            // WAW is the sole consumer of the old fifo_rd_we sidecar.  Fold
+            // writer qualification into its stored class bit so the four
+            // writer FFs and one scan input disappear without touching the
+            // RAW owner/address semantics.
+            fifo_waw_block_n[commit_id_o] =
+                alloc_rd_we_i && alloc_waw_block;
+            fifo_ordered_n[commit_id_o] = alloc_ordered;
         end
 
         if (rd_we_valid) begin
             fifo_valid_n[commit_id_o] = 1'b1;
-            if (alu_bank_owner_valid_n[0] &&
-                (alu_bank_owner_n[0] == commit_id_o)) begin
-                alu_bank_owner_valid_n[0] = 1'b0;
-            end
-            if (alu_bank_owner_valid_n[1] &&
-                (alu_bank_owner_n[1] == commit_id_o)) begin
-                alu_bank_owner_valid_n[1] = 1'b0;
-            end
-            if (lsu_bank_owner_valid_n &&
-                (lsu_bank_owner_n == commit_id_o)) begin
-                lsu_bank_owner_valid_n = 1'b0;
-            end
-            if (mul_bank_owner_valid_n &&
-                (mul_bank_owner_n == commit_id_o)) begin
-                mul_bank_owner_valid_n = 1'b0;
-            end
+            alu_bank_owner_oh_n[0] = alu_bank_owner_oh_n[0] & ~alloc_slot_oh;
+            alu_bank_owner_oh_n[1] = alu_bank_owner_oh_n[1] & ~alloc_slot_oh;
+            lsu_bank_owner_oh_n = lsu_bank_owner_oh_n & ~alloc_slot_oh;
+            mul_bank_owner_oh_n = mul_bank_owner_oh_n & ~alloc_slot_oh;
             prev_fifo_push_valid_n = 1'b1;
             prev_fifo_push_id_n = commit_id_o;
         end
 
         if (alloc_alu_raw) begin
-            alu_bank_owner_valid_n[alu_alloc_bank] = 1'b1;
-            alu_bank_owner_n[alu_alloc_bank] = commit_id_o;
+            alu_bank_owner_oh_n[alu_alloc_bank] = alloc_slot_oh;
             alu_alloc_bank_n = ~alu_alloc_bank;
         end
 
         if (lsu_load_bypass_i &&
             !(commit_valid_i && (commit_id_i == lsu_load_bypass_id_i))) begin
-            lsu_bank_owner_valid_n = 1'b1;
-            lsu_bank_owner_n = lsu_load_bypass_id_i;
+            lsu_bank_owner_oh_n = id_to_onehot(lsu_load_bypass_id_i);
         end
 
         if (mul_bypass_i &&
             !(commit_valid_i && (commit_id_i == mul_bypass_id_i))) begin
-            mul_bank_owner_valid_n = 1'b1;
-            mul_bank_owner_n = mul_bypass_id_i;
+            mul_bank_owner_oh_n = id_to_onehot(mul_bypass_id_i);
         end
 
     end
@@ -466,16 +524,18 @@ module hdu (
         if (~rst_n) begin
             fifo_valid <= {FIFO_DEPTH{1'b0}};
             prev_fifo_push_valid <= 1'b0;
-            alu_bank_owner_valid <= 2'b00;
-            lsu_bank_owner_valid <= 1'b0;
-            mul_bank_owner_valid <= 1'b0;
+            alu_bank_owner_oh[0] <= {FIFO_DEPTH{1'b0}};
+            alu_bank_owner_oh[1] <= {FIFO_DEPTH{1'b0}};
+            lsu_bank_owner_oh <= {FIFO_DEPTH{1'b0}};
+            mul_bank_owner_oh <= {FIFO_DEPTH{1'b0}};
             alu_alloc_bank <= 1'b0;
         end else begin
             fifo_valid <= fifo_valid_n;
             prev_fifo_push_valid <= prev_fifo_push_valid_n;
-            alu_bank_owner_valid <= alu_bank_owner_valid_n;
-            lsu_bank_owner_valid <= lsu_bank_owner_valid_n;
-            mul_bank_owner_valid <= mul_bank_owner_valid_n;
+            alu_bank_owner_oh[0] <= alu_bank_owner_oh_n[0];
+            alu_bank_owner_oh[1] <= alu_bank_owner_oh_n[1];
+            lsu_bank_owner_oh <= lsu_bank_owner_oh_n;
+            mul_bank_owner_oh <= mul_bank_owner_oh_n;
             alu_alloc_bank <= alu_alloc_bank_n;
         end
     end
@@ -494,15 +554,42 @@ module hdu (
         end
     end
 
+    // Invariant: for each visible ID register field, a valid sidecar names
+    // the unique youngest allocated producer older than that instruction.
+    // An advance reloads from post-edge owner state.  While ID is held, only
+    // commit/rollback or allocation of the older wait instruction can change
+    // that relation, so identity-local updates are sufficient and avoid ABA
+    // aliasing when a two-bit commit ID is later recycled.
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            rs1_dep_oh_q <= {FIFO_DEPTH{1'b0}};
+            rs2_dep_oh_q <= {FIFO_DEPTH{1'b0}};
+        end else if (id_payload_advance_i) begin
+            rs1_dep_oh_q <= next_rs1_dep_oh;
+            rs2_dep_oh_q <= next_rs2_dep_oh;
+        end else begin
+            rs1_dep_oh_q <= rs1_dep_oh_q & ~commit_oh & ~rollback_oh;
+            rs2_dep_oh_q <= rs2_dep_oh_q & ~commit_oh & ~rollback_oh;
+
+            // An accepted current instruction always releases ID.  Therefore
+            // an allocation while ID remains held can only be the older wait
+            // instruction, whose registered equality bits arrive here.
+            if (sidecar_alloc_valid && held_rs1_alloc_match_i) begin
+                rs1_dep_oh_q <= alloc_slot_oh;
+            end
+            if (sidecar_alloc_valid && held_rs2_alloc_match_i) begin
+                rs2_dep_oh_q <= alloc_slot_oh;
+            end
+        end
+    end
+
     always_ff @(posedge clk) begin
         prev_fifo_push_id <= prev_fifo_push_id_n;
-        alu_bank_owner[0] <= alu_bank_owner_n[0];
-        alu_bank_owner[1] <= alu_bank_owner_n[1];
-        lsu_bank_owner <= lsu_bank_owner_n;
-        mul_bank_owner <= mul_bank_owner_n;
+        fifo_is_alu <= fifo_is_alu_n;
+        fifo_waw_block <= fifo_waw_block_n;
+        fifo_ordered <= fifo_ordered_n;
         for (seq_i = 0; seq_i < FIFO_DEPTH; seq_i = seq_i + 1) begin
             fifo_rd_addr[seq_i] <= fifo_rd_addr_n[seq_i];
-            fifo_exu_type[seq_i] <= fifo_exu_type_n[seq_i];
         end
     end
 
@@ -514,7 +601,6 @@ module hdu (
         if (owner_alloc_valid_q) begin
             latest_owner_rs1[owner_alloc_addr_q] <= owner_alloc_id_q;
             latest_owner_rs2[owner_alloc_addr_q] <= owner_alloc_id_q;
-            latest_owner_rd[owner_alloc_addr_q] <= owner_alloc_id_q;
         end
     end
 

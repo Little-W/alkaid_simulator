@@ -388,7 +388,14 @@ module wbu (
     reg [`COMMIT_ID_WIDTH-1:0] commit_id_ff;
     reg reg_we_ff;
     reg commit_valid_ff;
-    logic [`REG_DATA_WIDTH-1:0] reg_wdata_mux;
+    // The selected write value is ultimately consumed by the two distributed
+    // GPR copies.  A conventional eight-way mux costs two LUTs and one MUXF7
+    // per data bit.  Use one LUT for sources 0..3, then let the slice carry
+    // mux choose among sources 4..7.  This keeps the same registered selector
+    // boundary while freeing one LUT per architectural data bit.
+    logic [`REG_DATA_WIDTH-1:0] reg_wdata_low_mux;
+    wire  [`REG_DATA_WIDTH-1:0] reg_wdata_mux;
+    reg [3:0] wb_high_propagate_ff;
 
     // csr输出打一拍
     reg csr_we_ff;
@@ -401,11 +408,22 @@ module wbu (
             commit_valid_ff <= 1'b0;
             csr_we_ff       <= 1'b0;
             wb_src_sel_ff   <= WB_SRC_NONE;
+            wb_high_propagate_ff <= 4'b1111;
         end else begin
             reg_we_ff       <= reg_we_r;
             commit_valid_ff <= commit_valid_r;
             csr_we_ff       <= csr_reg_active ? (csr_en && csr_we_i) : csr_we_i;
             wb_src_sel_ff   <= wb_src_sel_r;
+            // CARRY4 CO propagates CI when S is one and selects DI when S is
+            // zero.  Exactly one high-bank stage is therefore non-propagating
+            // for sources 4..7; all stages propagate for sources 0..3.
+            unique case (wb_src_sel_r)
+                WB_SRC_MUL: wb_high_propagate_ff <= 4'b1110;
+                WB_SRC_DIV: wb_high_propagate_ff <= 4'b1101;
+                WB_SRC_ALU: wb_high_propagate_ff <= 4'b1011;
+                WB_SRC_CSR: wb_high_propagate_ff <= 4'b0111;
+                default:    wb_high_propagate_ff <= 4'b1111;
+            endcase
         end
     end
 
@@ -424,16 +442,31 @@ module wbu (
     end
 
     always_comb begin
-        unique case (wb_src_sel_ff)
-            WB_SRC_LSU:      reg_wdata_mux = lsu_wdata_ff;
-            WB_SRC_MUL_FIFO: reg_wdata_mux = mul_fifo_wdata_ff;
-            WB_SRC_ALU_FIFO: reg_wdata_mux = alu_fifo_wdata_ff;
-            WB_SRC_MUL:      reg_wdata_mux = mul_wdata_ff;
-            WB_SRC_DIV:      reg_wdata_mux = div_wdata_ff;
-            WB_SRC_ALU:      reg_wdata_mux = alu_wdata_ff;
-            WB_SRC_CSR:      reg_wdata_mux = csr_reg_wdata_ff;
-            default:         reg_wdata_mux = `ZeroWord;
+        unique case (wb_src_sel_ff[1:0])
+            2'd1:    reg_wdata_low_mux = lsu_wdata_ff;
+            2'd2:    reg_wdata_low_mux = mul_fifo_wdata_ff;
+            2'd3:    reg_wdata_low_mux = alu_fifo_wdata_ff;
+            default: reg_wdata_low_mux = `ZeroWord;
         endcase
+    end
+
+    for (genvar wb_data_bit = 0; wb_data_bit < `REG_DATA_WIDTH;
+         wb_data_bit = wb_data_bit + 1) begin : gen_wb_data_carry_mux
+        wire [3:0] carry_co;
+
+        wbu_data_carry4 wb_data_carry (
+            .CI     (reg_wdata_low_mux[wb_data_bit]),
+            .CYINIT (1'b0),
+            .DI     ({csr_reg_wdata_ff[wb_data_bit],
+                      alu_wdata_ff[wb_data_bit],
+                      div_wdata_ff[wb_data_bit],
+                      mul_wdata_ff[wb_data_bit]}),
+            .S      (wb_high_propagate_ff),
+            .CO     (carry_co),
+            .O      ()
+        );
+
+        assign reg_wdata_mux[wb_data_bit] = carry_co[3];
     end
 
     // 输出到寄存器文件的信号（改为流水寄存器输出）
@@ -459,4 +492,31 @@ module wbu (
     assign commit_valid_o = commit_valid_ff;
     assign commit_id_o    = commit_id_ff;
 
+endmodule
+
+// Keep the FPGA primitive behind a small wrapper so ordinary RTL simulators
+// remain vendor-library independent.  Vivado defines SYNTHESIS while building
+// the IP and therefore retains the physical CARRY4 implementation.
+module wbu_data_carry4 (
+    output wire [3:0] CO,
+    output wire [3:0] O,
+    input  wire       CI,
+    input  wire       CYINIT,
+    input  wire [3:0] DI,
+    input  wire [3:0] S
+);
+`ifdef SYNTHESIS
+    CARRY4 carry_primitive (
+        .CO     (CO),
+        .O      (O),
+        .CI     (CI),
+        .CYINIT (CYINIT),
+        .DI     (DI),
+        .S      (S)
+    );
+`else
+    wire [3:0] carry_in = {CO[2:0], CI | CYINIT};
+    assign O  = S ^ carry_in;
+    assign CO = (S & carry_in) | (~S & DI);
+`endif
 endmodule

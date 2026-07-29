@@ -61,6 +61,10 @@ module ifu #(
     // 来自控制模块
     input wire                        jump_flag_i,  // 跳转标志
     input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,  // 跳转地址
+    input wire                        resolved_jump_flag_i,
+    input wire [`INST_ADDR_WIDTH-1:0] resolved_jump_addr_i,
+    input wire                        interrupt_jump_flag_i,
+    input wire [`INST_ADDR_WIDTH-1:0] interrupt_jump_addr_i,
     // Kept for interface compatibility only.  Enhanced recovery is derived
     // from the repaired, registered IFU PC and this late EXU bus has no BPU
     // state or RAM-address fanout.
@@ -122,6 +126,9 @@ module ifu #(
     wire [`INST_ADDR_WIDTH-1:0] pc_next;
     wire [`INST_DATA_WIDTH-1:0] inst_data;  // 从AXI读取的指令数据
     wire [`INST_ADDR_WIDTH-1:0] inst_addr;  // 从AXI读取的指令地址
+    wire [`INST_ADDR_WIDTH-1:0] inst_direct_target;
+    wire inst_jalr_hit_meta;
+    wire jalr_request_hit;
     wire inst_valid;  // 指令有效信号
     wire [`INST_DATA_WIDTH-1:0] pred_inst_data;
     wire [`INST_ADDR_WIDTH-1:0] pred_inst_addr;
@@ -274,6 +281,7 @@ module ifu #(
                 .update_backward_i(bp_update_backward_i),
                 .update_ghr_i     (bp_enh_update_ghr_i)
             );
+            assign jalr_request_hit = 1'b0;
         end else if (ENABLE_BPU_LEGACY) begin : gen_legacy_bpu
             sbpu #(
                 .ENABLE_RV64              (ENABLE_RV64),
@@ -296,6 +304,16 @@ module ifu #(
                 .inst_valid_i    (pred_inst_valid),
                 .inst_len_2_i    (pred_inst_len_2),
                 .pc_i            (pred_inst_addr),
+                .request_pc_i    (M_AXI_ARADDR),
+                .direct_target_i (inst_direct_target),
+                .jalr_hit_meta_i (inst_jalr_hit_meta),
+                .fetch_meta_addr_push_i(fetch_meta_addr_push),
+                .fetch_meta_addr_push_ptr_i(fetch_meta_addr_push_ptr),
+                .fetch_meta_addr_rd_ptr_i(fetch_meta_addr_rd_ptr),
+                .fetch_meta_inst_push_i(fetch_meta_inst_push),
+                .fetch_meta_inst_wr_ptr_i(fetch_meta_inst_wr_ptr),
+                .fetch_meta_inst_rd_ptr_i(fetch_meta_inst_rd_ptr),
+                .fetch_meta_inst_empty_i(fetch_meta_inst_fifo_empty),
                 .any_stall_i     (stall_predict),
                 .bp_update_valid_i(bp_update_valid_i),
                 .bp_update_pc_i   (bp_update_pc_i),
@@ -309,7 +327,8 @@ module ifu #(
                 .branch_addr_o   (branch_addr),
                 .is_pred_branch_o(is_pred_branch),
                 .is_pred_jalr_o  (is_pred_jalr),
-                .pred_target_o   (pred_target)
+                .pred_target_o   (pred_target),
+                .jalr_request_hit_o(jalr_request_hit)
             );
             assign pred_taken = branch_taken;
             assign pred_ghr = {BPU_GHR_BITS{1'b0}};
@@ -341,6 +360,7 @@ module ifu #(
             assign fetch_is_pred_jalr = 1'b0;
             assign fetch_pred_target = {`INST_ADDR_WIDTH{1'b0}};
             assign fetch_pred_ghr = {BPU_GHR_BITS{1'b0}};
+            assign jalr_request_hit = 1'b0;
         end
     endgenerate
 
@@ -380,8 +400,12 @@ module ifu #(
     ) u_ifu_ifetch (
         .clk            (clk),
         .rst_n          (rst_n),
-        .jump_flag_i    (jump_flag),      // 使用合并后的跳转标志
-        .jump_addr_i    (jump_addr),      // 使用合并后的跳转地址
+        .resolved_jump_flag_i(resolved_jump_flag_i),
+        .resolved_jump_addr_i(resolved_jump_addr_i),
+        .interrupt_jump_flag_i(interrupt_jump_flag_i),
+        .interrupt_jump_addr_i(interrupt_jump_addr_i),
+        .predict_jump_flag_i(branch_taken),
+        .predict_jump_addr_i(branch_addr),
         .fast_redirect_fire_i(fast_redirect_fire),
         .fast_redirect_next_addr_i(fast_redirect_next_addr_i),
         .normal_recovery_fire_i(normal_recovery_fire),
@@ -473,6 +497,9 @@ module ifu #(
         .read_resp_error_o(read_resp_error_o),
         .inst_data_o      (inst_data),          // 连接指令数据输出
         .inst_addr_o      (inst_addr),          // 连接指令地址输出
+        .direct_target_o  (inst_direct_target),
+        .jalr_request_hit_i(jalr_request_hit),
+        .jalr_hit_meta_o  (inst_jalr_hit_meta),
         .inst_valid_o     (inst_valid),         // 连接指令有效信号输出
         .pc_stall_o       (axi_pc_stall),       // 连接PC暂停信号输出
         .fast_redirect_fire_o(fast_redirect_fire),

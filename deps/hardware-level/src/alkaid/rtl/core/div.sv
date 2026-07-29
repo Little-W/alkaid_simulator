@@ -244,16 +244,15 @@ module div (
                 endcase
             end
         end else begin : gen_rv32_div
-            typedef enum logic [1:0] {
-                STATE_IDLE  = 2'd0,
-                STATE_START = 2'd1,
-                STATE_CALC  = 2'd2,
-                STATE_END   = 2'd3
-            } state_t;
+            localparam logic [2:0] STATE_IDLE         = 3'd0;
+            localparam logic [2:0] STATE_ABS_DIVIDEND = 3'd1;
+            localparam logic [2:0] STATE_ABS_DIVISOR  = 3'd2;
+            localparam logic [2:0] STATE_CALC         = 3'd3;
+            localparam logic [2:0] STATE_SIGN         = 3'd4;
 
             localparam int DIV_WIDTH = `REG_DATA_WIDTH;
             localparam int DIV_COUNT_WIDTH = $clog2(DIV_WIDTH + 1);
-            state_t state;
+            reg [2:0] state;
             reg [`REG_DATA_WIDTH-1:0] dividend_r;
             reg [`REG_DATA_WIDTH-1:0] divisor_r;
             reg [2:0] op_r;
@@ -262,55 +261,70 @@ module div (
             reg [`REG_DATA_WIDTH-1:0] div_remain;
             reg invert_result;
 
+            // Keep all wide arithmetic on one time-multiplexed carry chain.
+            // Serializing the two operand absolute values adds one prep cycle;
+            // the existing terminal cycle now performs result sign recovery.
+            reg  [32:0] shared_lhs;
+            reg  [32:0] shared_rhs;
+            wire [32:0] shared_sub_result = shared_lhs - shared_rhs;
+
             wire op_div = op_r[0];
             wire op_divu = op_r[1];
             wire op_rem = op_r[2];
             wire op_signed = op_div | op_rem;
             wire op_quotient = op_div | op_divu;
 
-            function automatic [`REG_DATA_WIDTH-1:0] zext32;
-                input [31:0] data;
-                begin
-                    zext32 = `REG_DATA_WIDTH'(data);
-                end
-            endfunction
-
-            function automatic [`REG_DATA_WIDTH-1:0] sext32;
-                input [31:0] data;
-                begin
-                    sext32 = `REG_DATA_WIDTH'($signed(data));
-                end
-            endfunction
-
             wire dividend_sign = dividend_r[DIV_WIDTH-1];
             wire divisor_sign  = divisor_r[DIV_WIDTH-1];
-            wire [`REG_DATA_WIDTH-1:0] dividend_full_abs =
-                dividend_r[DIV_WIDTH-1] ? (~dividend_r + {{(DIV_WIDTH-1){1'b0}}, 1'b1}) : dividend_r;
-            wire [`REG_DATA_WIDTH-1:0] divisor_full_abs =
-                divisor_r[DIV_WIDTH-1] ? (~divisor_r + {{(DIV_WIDTH-1){1'b0}}, 1'b1}) : divisor_r;
-
-            wire [`REG_DATA_WIDTH-1:0] dividend_abs =
-                op_signed ? dividend_full_abs : dividend_r;
-            wire [`REG_DATA_WIDTH-1:0] divisor_abs =
-                op_signed ? divisor_full_abs : divisor_r;
-            wire [`REG_DATA_WIDTH-1:0] dividend_abs_aligned = dividend_abs;
             wire divisor_is_zero = (divisor_r == `ZeroWord);
 
             wire [`REG_DATA_WIDTH:0] trial_remainder = {div_remain, dividend_r[DIV_WIDTH-1]};
-            wire [`REG_DATA_WIDTH:0] divisor_ext = {1'b0, divisor_r};
-            wire [`REG_DATA_WIDTH:0] trial_remainder_sub = trial_remainder - divisor_ext;
-            wire trial_ge_divisor = ~trial_remainder_sub[DIV_WIDTH];
+            wire trial_ge_divisor = ~shared_sub_result[DIV_WIDTH];
             wire [`REG_DATA_WIDTH-1:0] div_remain_tmp =
-                trial_ge_divisor ? trial_remainder_sub[DIV_WIDTH-1:0] : trial_remainder[DIV_WIDTH-1:0];
+                trial_ge_divisor ? shared_sub_result[DIV_WIDTH-1:0] :
+                                   trial_remainder[DIV_WIDTH-1:0];
             wire [`REG_DATA_WIDTH-1:0] div_result_tmp = {div_result[DIV_WIDTH-2:0], trial_ge_divisor};
             wire [`REG_DATA_WIDTH-1:0] dividend_shift_tmp = {dividend_r[DIV_WIDTH-2:0], 1'b0};
+            wire [`REG_DATA_WIDTH-1:0] unsigned_result =
+                op_quotient ? div_result : div_remain;
 
-            wire [`REG_DATA_WIDTH-1:0] div_result_signed =
-                invert_result ? (~div_result + {{(DIV_WIDTH-1){1'b0}}, 1'b1}) : div_result;
-            wire [`REG_DATA_WIDTH-1:0] div_remain_signed =
-                invert_result ? (~div_remain + {{(DIV_WIDTH-1){1'b0}}, 1'b1}) : div_remain;
-            wire [`REG_DATA_WIDTH-1:0] quotient_result = div_result_signed;
-            wire [`REG_DATA_WIDTH-1:0] remainder_result = div_remain_signed;
+            always_comb begin
+                shared_lhs = 33'b0;
+                shared_rhs = 33'b0;
+                case (state)
+                    STATE_ABS_DIVIDEND: begin
+                        if (op_signed && dividend_sign) begin
+                            shared_rhs = {1'b0, dividend_r};
+                        end else begin
+                            shared_lhs = {1'b0, dividend_r};
+                        end
+                    end
+
+                    STATE_ABS_DIVISOR: begin
+                        if (op_signed && divisor_sign) begin
+                            shared_rhs = {1'b0, divisor_r};
+                        end else begin
+                            shared_lhs = {1'b0, divisor_r};
+                        end
+                    end
+
+                    STATE_CALC: begin
+                        shared_lhs = trial_remainder;
+                        shared_rhs = {1'b0, divisor_r};
+                    end
+
+                    STATE_SIGN: begin
+                        if (invert_result) begin
+                            shared_rhs = {1'b0, unsigned_result};
+                        end else begin
+                            shared_lhs = {1'b0, unsigned_result};
+                        end
+                    end
+
+                    default: begin
+                    end
+                endcase
+            end
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
@@ -322,35 +336,40 @@ module div (
                         STATE_IDLE: begin
                             if (ctrl_ready_i) begin
                                 valid_o <= 1'b0;
-                                if (start_i == 1'b1) begin
-                                    state      <= STATE_START;
-                                    busy_o     <= 1'b1;
+                                if (start_i) begin
+                                    state  <= STATE_ABS_DIVIDEND;
+                                    busy_o <= 1'b1;
                                 end else begin
                                     busy_o     <= 1'b0;
                                 end
                             end
                         end
 
-                        STATE_START: begin
+                        STATE_ABS_DIVIDEND: begin
                             valid_o <= 1'b0;
                             if (divisor_is_zero) begin
                                 state   <= STATE_IDLE;
                                 busy_o  <= 1'b0;
                                 valid_o <= 1'b1;
                             end else begin
-                                busy_o     <= 1'b1;
-                                state      <= STATE_CALC;
+                                state  <= STATE_ABS_DIVISOR;
+                                busy_o <= 1'b1;
                             end
+                        end
+
+                        STATE_ABS_DIVISOR: begin
+                            state  <= STATE_CALC;
+                            busy_o <= 1'b1;
                         end
 
                         STATE_CALC: begin
-                            busy_o     <= 1'b1;
+                            busy_o <= 1'b1;
                             if (count == {{(DIV_COUNT_WIDTH-1){1'b0}}, 1'b1}) begin
-                                state <= STATE_END;
+                                state <= STATE_SIGN;
                             end
                         end
 
-                        STATE_END: begin
+                        STATE_SIGN: begin
                             state   <= STATE_IDLE;
                             busy_o  <= 1'b0;
                             valid_o <= 1'b1;
@@ -372,7 +391,7 @@ module div (
                         end
                     end
 
-                    STATE_START: begin
+                    STATE_ABS_DIVIDEND: begin
                         if (divisor_is_zero) begin
                             if (op_quotient) begin
                                 result_o <= {`REG_DATA_WIDTH{1'b1}};
@@ -380,12 +399,7 @@ module div (
                                 result_o <= dividend_r;
                             end
                         end else begin
-                            count      <= DIV_COUNT_WIDTH'(DIV_WIDTH);
-                            div_result <= `ZeroWord;
-                            div_remain <= `ZeroWord;
-                            dividend_r <= dividend_abs_aligned;
-                            divisor_r  <= divisor_abs;
-
+                            dividend_r <= shared_sub_result[DIV_WIDTH-1:0];
                             if ((op_div && (dividend_sign ^ divisor_sign)) ||
                                 (op_rem && dividend_sign)) begin
                                 invert_result <= 1'b1;
@@ -395,6 +409,13 @@ module div (
                         end
                     end
 
+                    STATE_ABS_DIVISOR: begin
+                        count      <= DIV_COUNT_WIDTH'(DIV_WIDTH);
+                        div_result <= `ZeroWord;
+                        div_remain <= `ZeroWord;
+                        divisor_r  <= shared_sub_result[DIV_WIDTH-1:0];
+                    end
+
                     STATE_CALC: begin
                         dividend_r <= dividend_shift_tmp;
                         div_result <= div_result_tmp;
@@ -402,12 +423,8 @@ module div (
                         count      <= count - {{(DIV_COUNT_WIDTH-1){1'b0}}, 1'b1};
                     end
 
-                    STATE_END: begin
-                        if (op_quotient) begin
-                            result_o <= quotient_result;
-                        end else begin
-                            result_o <= remainder_result;
-                        end
+                    STATE_SIGN: begin
+                        result_o <= shared_sub_result[DIV_WIDTH-1:0];
                     end
 
                     default: begin

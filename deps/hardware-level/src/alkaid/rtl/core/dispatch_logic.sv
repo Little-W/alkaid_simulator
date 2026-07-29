@@ -36,6 +36,12 @@ module dispatch_logic #(
 ) (
 
     input wire [`DECINFO_WIDTH-1:0] dec_info_bus_i,
+    input wire op_alu_i,
+    input wire op_bjp_i,
+    input wire op_muldiv_i,
+    input wire op_csr_i,
+    input wire op_mem_i,
+    input wire op_sys_i,
     input wire [ `REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire [`INST_ADDR_WIDTH-1:0] dec_pc_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs1_rdata_i,
@@ -112,10 +118,8 @@ module dispatch_logic #(
     output wire sys_op_dret_o
 );
 
-    wire [`DECINFO_GRP_WIDTH-1:0] disp_info_grp = dec_info_bus_i[`DECINFO_GRP_BUS];
-
-    wire op_bjp = (disp_info_grp == `DECINFO_GRP_BJP);
-    wire op_mem = (disp_info_grp == `DECINFO_GRP_MEM);
+    wire op_bjp = op_bjp_i;
+    wire op_mem = op_mem_i;
     wire [`DECINFO_WIDTH-1:0] bjp_info;
     wire [`REG_DATA_WIDTH-1:0] rs1_rdata = rs1_rdata_i;
     wire bjp_op1_rs1 = bjp_info[`DECINFO_BJP_OP1RS1];
@@ -166,7 +170,7 @@ module dispatch_logic #(
             assign bjp_unsigned_compare_alu = bjp_unsigned_compare;
         end
     endgenerate
-    wire op_alu = (disp_info_grp == `DECINFO_GRP_ALU);
+    wire op_alu = op_alu_i;
     wire [`DECINFO_WIDTH-1:0] alu_info = {`DECINFO_WIDTH{op_alu}} & dec_info_bus_i;
 
     generate
@@ -250,7 +254,7 @@ module dispatch_logic #(
     assign req_alu_o = op_alu | bjp_wb_req | bjp_cond_req;
 
     // MULDIV info
-    wire                      op_muldiv = (disp_info_grp == `DECINFO_GRP_MULDIV);
+    wire                      op_muldiv = op_muldiv_i;
     wire [`DECINFO_WIDTH-1:0] muldiv_info = {`DECINFO_WIDTH{op_muldiv}} & dec_info_bus_i;
     // MUL signals
     assign req_mul_o       = muldiv_info[`DECINFO_MULDIV_OP_MUL];  // 所有乘法指令
@@ -293,7 +297,7 @@ module dispatch_logic #(
 
     // CSR info
 
-    wire op_csr = (disp_info_grp == `DECINFO_GRP_CSR);
+    wire op_csr = op_csr_i;
     wire [`DECINFO_WIDTH-1:0] csr_info = {`DECINFO_WIDTH{op_csr}} & dec_info_bus_i;
     assign csr_csrrw_o = csr_info[`DECINFO_CSR_CSRRW];  // CSRRW/CSRRWI指令
     assign csr_csrrs_o = csr_info[`DECINFO_CSR_CSRRS];  // CSRRS/CSRRSI指令
@@ -356,7 +360,7 @@ module dispatch_logic #(
 
     // SYS info
 
-    wire                      op_sys = (disp_info_grp == `DECINFO_GRP_SYS);
+    wire                      op_sys = op_sys_i;
     wire [`DECINFO_WIDTH-1:0] sys_info = {`DECINFO_WIDTH{op_sys}} & dec_info_bus_i;
     assign sys_op_nop_o    = sys_info[`DECINFO_SYS_NOP];  // NOP指令
     assign sys_op_mret_o   = sys_info[`DECINFO_SYS_MRET];  // MRET指令：从机器模式返回
