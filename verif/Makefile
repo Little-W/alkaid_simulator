@@ -48,7 +48,7 @@ RTL_INCLUDES := \
 	+incdir+$(RTL_ROOT)/perips/apb_i2c
 
 VCS_COMMON := -full64 -sverilog -ntb_opts uvm-1.2 -timescale=1ns/1ps \
-	-debug_access+all -cm $(COVERAGE_METRICS)
+	-debug_access+all -cm $(COVERAGE_METRICS) -cm_instr strict_check
 
 UNIT_BUILD := $(BUILD)/uvm/unit
 UNIT_SIMV := $(UNIT_BUILD)/simv
@@ -59,6 +59,14 @@ UNIT_TESTS := \
 
 EXU_BUILD := $(BUILD)/exu_feature
 EXU_SIMV := $(EXU_BUILD)/simv
+EXU_FEATURE_DEFINES := \
+	+define+XLEN=32 \
+	+define+ENABLE_C=1 +define+ENABLE_A=1 \
+	+define+ENABLE_ZBA=1 +define+ENABLE_ZBB=1 +define+ENABLE_ZBS=1 \
+	+define+ENABLE_MISALIGNED_DATA=1 \
+	+define+ENABLE_LSU_HOT_CACHE=1 \
+	+define+LSU_HOT_CACHE_DEPTH=4 +define+LSU_HOT_CACHE_WAYS=2 \
+	+define+ENABLE_BPU_ENHANCED=1 +define+ENABLE_BPU_TAGE=1
 EXU_SOURCES := \
 	$(RTL_ROOT)/utils/gnrl_dff.sv \
 	$(CORE_RTL)/mul.sv \
@@ -80,7 +88,8 @@ URG_SMOKE_SIMV := $(URG_SMOKE_BUILD)/simv
 
 .PHONY: all module-coverage unit-compile unit-regress unit-coverage \
 	exu-compile exu-regress exu-coverage \
-	system-compile system-run urg-smoke clean-generated
+	system-compile system-run module-system-coverage \
+	urg-smoke clean-generated
 
 all: module-coverage system-compile
 
@@ -145,11 +154,9 @@ exu-compile: $(EXU_SIMV)
 $(EXU_SIMV): $(VERIF_DIR)/Makefile $(EXU_SOURCES) $(EXU_TB)
 	mkdir -p $(EXU_BUILD)
 	vcs -full64 -sverilog -timescale=1ns/1ps \
-		-cm $(COVERAGE_METRICS) -cm_dir $(EXU_BUILD)/compile.vdb \
-		+define+XLEN=32 +define+ENABLE_C=0 +define+ENABLE_A=0 \
-		+define+ENABLE_ZBA=0 +define+ENABLE_ZBB=0 +define+ENABLE_ZBS=0 \
-		+define+ENABLE_MISALIGNED_DATA=0 \
-		+define+ENABLE_LSU_HOT_CACHE=0 \
+		-cm $(COVERAGE_METRICS) -cm_instr strict_check \
+		-cm_dir $(EXU_BUILD)/compile.vdb \
+		$(EXU_FEATURE_DEFINES) \
 		+incdir+$(CORE_RTL) \
 		$(EXU_SOURCES) $(EXU_TB) \
 		-top exu_feature_tb -o $@ -l $(EXU_BUILD)/compile.log
@@ -212,6 +219,9 @@ system-run: $(SYSTEM_SIMV)
 		-cm $(COVERAGE_METRICS) -cm_name $(RUN_NAME) \
 		-cm_dir "$$run_dir/test.vdb" \
 		-l "$$run_dir/run.log" -no_save
+
+module-system-coverage: module-coverage
+	python3 $(VERIF_DIR)/scripts/merge_module_system_coverage.py
 
 $(URG_SMOKE_SIMV): $(VERIF_DIR)/Makefile $(VERIF_DIR)/smoke/urg_smoke.sv
 	mkdir -p $(URG_SMOKE_BUILD)

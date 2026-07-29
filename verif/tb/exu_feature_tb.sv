@@ -155,6 +155,7 @@ module exu_feature_tb;
     wire [`INST_ADDR_WIDTH-1:0] jump_addr_o;
     wire [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_o;
     wire fast_rollback_valid_o;
+    wire bpu_alt_recovery_valid_o;
     wire [`INST_ADDR_WIDTH-1:0] fast_rollback_addr_o;
     wire [`INST_ADDR_WIDTH-1:0] fast_rollback_next_addr_o;
     wire bp_update_valid_o;
@@ -165,7 +166,31 @@ module exu_feature_tb;
     wire jalr_update_valid_o;
     wire [`INST_ADDR_WIDTH-1:0] jalr_update_pc_o;
     wire [`INST_ADDR_WIDTH-1:0] jalr_update_target_o;
+    wire bp_enh_update_valid_o;
+    wire [`INST_ADDR_WIDTH-1:0] bp_enh_update_pc_o;
+    wire [`INST_ADDR_WIDTH-1:0] bp_enh_update_target_o;
+    wire [`INST_ADDR_WIDTH-1:0] bp_enh_update_next_o;
+    wire [`BP_KIND_WIDTH-1:0] bp_enh_update_kind_o;
+    wire bp_enh_update_taken_o;
+    wire [1:0] bp_enh_update_ghr_o;
     wire mem_store_busy_o;
+    wire lsu_hot_cache_ready_o;
+    wire lsu_hot_cache_meta_valid_o;
+    wire [`BUS_ADDR_WIDTH-1:0] lsu_hot_cache_meta_addr_o;
+    wire lsu_hot_cache_meta_way_o;
+    wire lsu_hot_cache_meta_clear_o;
+    wire lsu_hot_cache_meta_live_store_valid_o;
+    wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+        lsu_hot_cache_meta_live_store_beat_o;
+    wire lsu_hot_cache_meta_queued_store_valid_o;
+    wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+        lsu_hot_cache_meta_queued_store_beat_o;
+    wire lsu_hot_cache_meta_split_store_valid_o;
+    wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+        lsu_hot_cache_meta_split_store_beat_o;
+    wire lsu_hot_cache_meta_fill_valid_o;
+    wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+        lsu_hot_cache_meta_fill_beat_o;
     wire exu_op_ecall_o;
     wire exu_op_ebreak_o;
     wire exu_op_mret_o;
@@ -192,6 +217,7 @@ module exu_feature_tb;
     logic [1:0] M_AXI_RRESP;
     logic M_AXI_RVALID;
     wire M_AXI_RREADY;
+    assign M_AXI_ARREADY = !M_AXI_RVALID;
 
     logic [`BUS_DATA_WIDTH-1:0] axi_read_word;
     logic [`BUS_ADDR_WIDTH-1:0] captured_awaddr;
@@ -199,6 +225,13 @@ module exu_feature_tb;
     logic [(`BUS_DATA_WIDTH/8)-1:0] captured_wstrb;
     logic captured_aw;
     logic captured_w;
+    logic [`BUS_ADDR_WIDTH-1:0] captured_awaddr_log [0:7];
+    logic [`BUS_ADDR_WIDTH-1:0] captured_araddr_log [0:7];
+    logic [`BUS_DATA_WIDTH-1:0] captured_wdata_log [0:7];
+    logic [(`BUS_DATA_WIDTH/8)-1:0] captured_wstrb_log [0:7];
+    int captured_aw_count;
+    int captured_ar_count;
+    int captured_w_count;
 
     int pass_count;
     int fail_count;
@@ -211,19 +244,27 @@ module exu_feature_tb;
         cp_unit: coverpoint unit_id { bins units[] = {[0:7]}; }
         cp_alu: coverpoint alu_kind iff (unit_id == UNIT_ALU) {
             bins base_ops[] = {[0:12]};
+            bins zba_ops[] = {[13:15]};
+            bins zbb_ops[] = {[16:32]};
+            bins zbs_ops[] = {[33:36]};
         }
         cp_branch: coverpoint branch_kind iff (unit_id == UNIT_BRU) {
-            bins branch_ops[] = {[0:10]};
+            bins branch_ops[] = {[0:11]};
         }
         cp_mul: coverpoint mul_kind iff (unit_id == UNIT_MUL) {
-            bins mul_ops[] = {[0:3]};
+            bins architectural_ops[] = {[0:3]};
+            bins pipeline_features[] = {[4:7]};
         }
         cp_div: coverpoint div_kind iff (unit_id == UNIT_DIV) {
             bins div_ops[] = {[0:3]};
         }
         cp_divzero: coverpoint divzero iff (unit_id == UNIT_DIV);
         cp_lsu: coverpoint lsu_kind iff (unit_id == UNIT_LSU) {
-            bins memory_ops[] = {[0:7]};
+            bins aligned_load_store[] = {[0:7]};
+            bins split_access[] = {[8:9]};
+            bins hot_cache[] = {[10:11]};
+            bins lr_sc[] = {[12:14]};
+            bins amo_rmw[] = {[15:23]};
         }
         cp_csr: coverpoint csr_kind iff (unit_id == UNIT_CSR) {
             bins csr_ops[] = {[0:2]};
@@ -234,16 +275,18 @@ module exu_feature_tb;
     exu_cg coverage = new;
 
     exu #(
-        .ENABLE_RV64(1'b0),
-        .ENABLE_ZBA(1'b0),
-        .ENABLE_ZBB(1'b0),
-        .ENABLE_ZBS(1'b0),
-        .ENABLE_C(1'b0),
-        .ENABLE_A(1'b0),
-        .ENABLE_MISALIGNED_DATA(1'b0),
-        .ENABLE_LSU_HOT_CACHE(1'b0),
-        .ENABLE_BPU_LEGACY(1'b1),
-        .ENABLE_BPU_ENHANCED(1'b0),
+        .ENABLE_RV64(`IS_RV64),
+        .ENABLE_ZBA(1'b1),
+        .ENABLE_ZBB(1'b1),
+        .ENABLE_ZBS(1'b1),
+        .ENABLE_C(1'b1),
+        .ENABLE_A(1'b1),
+        .ENABLE_MISALIGNED_DATA(1'b1),
+        .ENABLE_LSU_HOT_CACHE(1'b1),
+        .LSU_HOT_CACHE_DEPTH(4),
+        .LSU_HOT_CACHE_WAYS(2),
+        .ENABLE_BPU_LEGACY(1'b0),
+        .ENABLE_BPU_ENHANCED(1'b1),
         .BPU_GHR_BITS(2)
     ) dut (
         .clk,
@@ -386,7 +429,7 @@ module exu_feature_tb;
         .jump_addr_o,
         .jump_sequential_addr_o,
         .fast_rollback_valid_o,
-        .bpu_alt_recovery_valid_o(),
+        .bpu_alt_recovery_valid_o,
         .fast_rollback_addr_o,
         .fast_rollback_next_addr_o,
         .bp_update_valid_o,
@@ -397,27 +440,27 @@ module exu_feature_tb;
         .jalr_update_valid_o,
         .jalr_update_pc_o,
         .jalr_update_target_o,
-        .bp_enh_update_valid_o(),
-        .bp_enh_update_pc_o(),
-        .bp_enh_update_target_o(),
-        .bp_enh_update_next_o(),
-        .bp_enh_update_kind_o(),
-        .bp_enh_update_taken_o(),
-        .bp_enh_update_ghr_o(),
+        .bp_enh_update_valid_o,
+        .bp_enh_update_pc_o,
+        .bp_enh_update_target_o,
+        .bp_enh_update_next_o,
+        .bp_enh_update_kind_o,
+        .bp_enh_update_taken_o,
+        .bp_enh_update_ghr_o,
         .mem_store_busy_o,
-        .lsu_hot_cache_ready_o(),
-        .lsu_hot_cache_meta_valid_o(),
-        .lsu_hot_cache_meta_addr_o(),
-        .lsu_hot_cache_meta_way_o(),
-        .lsu_hot_cache_meta_clear_o(),
-        .lsu_hot_cache_meta_live_store_valid_o(),
-        .lsu_hot_cache_meta_live_store_beat_o(),
-        .lsu_hot_cache_meta_queued_store_valid_o(),
-        .lsu_hot_cache_meta_queued_store_beat_o(),
-        .lsu_hot_cache_meta_split_store_valid_o(),
-        .lsu_hot_cache_meta_split_store_beat_o(),
-        .lsu_hot_cache_meta_fill_valid_o(),
-        .lsu_hot_cache_meta_fill_beat_o(),
+        .lsu_hot_cache_ready_o,
+        .lsu_hot_cache_meta_valid_o,
+        .lsu_hot_cache_meta_addr_o,
+        .lsu_hot_cache_meta_way_o,
+        .lsu_hot_cache_meta_clear_o,
+        .lsu_hot_cache_meta_live_store_valid_o,
+        .lsu_hot_cache_meta_live_store_beat_o,
+        .lsu_hot_cache_meta_queued_store_valid_o,
+        .lsu_hot_cache_meta_queued_store_beat_o,
+        .lsu_hot_cache_meta_split_store_valid_o,
+        .lsu_hot_cache_meta_split_store_beat_o,
+        .lsu_hot_cache_meta_fill_valid_o,
+        .lsu_hot_cache_meta_fill_beat_o,
         .exu_op_ecall_o,
         .exu_op_ebreak_o,
         .exu_op_mret_o,
@@ -480,14 +523,27 @@ module exu_feature_tb;
         mem_op_lw_i = 0;
         mem_op_lbu_i = 0;
         mem_op_lhu_i = 0;
+        mem_op_lwu_i = 0;
+        mem_op_ld_i = 0;
         mem_op_load_i = 0;
         mem_op_store_i = 0;
         mem_op_sb_i = 0;
         mem_op_sh_i = 0;
         mem_op_sw_i = 0;
+        mem_op_sd_i = 0;
+        mem_op_amo_i = 0;
+        mem_amo_op_i = `AMO_OP_NONE;
+        mem_op_amo_d_i = 0;
+        mem_misaligned_load_i = 0;
+        mem_misaligned_store_i = 0;
+        lsu_hot_cache_hit_i = 0;
+        lsu_hot_cache_way_i = 0;
         sys_op_fence_i = 0;
         is_pred_branch_i = 0;
         is_pred_jalr_i = 0;
+        pred_taken_i = 0;
+        pred_target_i = 0;
+        pred_ghr_i = 0;
     endtask
 
     task automatic check32(
@@ -539,10 +595,14 @@ module exu_feature_tb;
         check_bit(
             {name, " AGU-forward valid"},
             (op_bit == `ALU_OP_ADD) || (op_bit == `ALU_OP_SUB) ||
-            (op_bit == `ALU_OP_LUI) || (op_bit == `ALU_OP_AUIPC),
+            (op_bit == `ALU_OP_LUI) || (op_bit == `ALU_OP_AUIPC) ||
+            (op_bit == `ALU_OP_SH1ADD) || (op_bit == `ALU_OP_SH2ADD) ||
+            (op_bit == `ALU_OP_SH3ADD),
             alu_agu_forward_valid_o);
         if ((op_bit == `ALU_OP_ADD) || (op_bit == `ALU_OP_SUB) ||
-            (op_bit == `ALU_OP_LUI) || (op_bit == `ALU_OP_AUIPC)) begin
+            (op_bit == `ALU_OP_LUI) || (op_bit == `ALU_OP_AUIPC) ||
+            (op_bit == `ALU_OP_SH1ADD) || (op_bit == `ALU_OP_SH2ADD) ||
+            (op_bit == `ALU_OP_SH3ADD)) begin
             check32({name, " AGU-forward data"}, expected,
                     alu_agu_forward_data_o);
         end
@@ -574,6 +634,8 @@ module exu_feature_tb;
             default: begin
                 bjp_op_beq_i = 1;
                 is_pred_branch_i = 1;
+                pred_taken_i = 1;
+                pred_target_i = 32'h0000_1800;
             end
         endcase
         if (kind == 6) begin
@@ -612,6 +674,18 @@ module exu_feature_tb;
                       bp_update_static_taken_o);
             check_bit({name, " predictor backward"}, 0,
                       bp_update_backward_o);
+            check_bit({name, " enhanced update valid"}, 1,
+                      bp_enh_update_valid_o);
+            check32({name, " enhanced update PC"}, 32'h0000_1000,
+                    bp_enh_update_pc_o);
+            check32({name, " enhanced update target"}, 32'h0000_1800,
+                    bp_enh_update_target_o);
+            check32({name, " enhanced update next"}, 32'h0000_1004,
+                    bp_enh_update_next_o);
+            check32({name, " enhanced update kind"}, `BPKIND_BRANCH,
+                    bp_enh_update_kind_o);
+            check_bit({name, " enhanced update taken"},
+                      actual_branch_taken, bp_enh_update_taken_o);
         end
         if (kind == 6) begin
             check_bit("JALR update valid", 1, jalr_update_valid_o);
@@ -619,6 +693,10 @@ module exu_feature_tb;
                     jalr_update_pc_o);
             check32("JALR update target", (a + b) & 32'hffff_fffe,
                     jalr_update_target_o);
+            check_bit("JALR enhanced update valid", 1,
+                      bp_enh_update_valid_o);
+            check32("JALR enhanced update kind", `BPKIND_INDIRECT,
+                    bp_enh_update_kind_o);
         end
         clear_requests();
     endtask
@@ -658,7 +736,7 @@ module exu_feature_tb;
 
         clear_requests();
         inst_addr_i = 32'h0000_7000;
-        bjp_adder_result_i = 32'h0000_7802;
+        bjp_adder_result_i = 32'h0000_7801;
         alu_op1_i = 32'd11;
         alu_op2_i = 32'd11;
         req_bjp_i = 1;
@@ -668,6 +746,25 @@ module exu_feature_tb;
         check_bit("misaligned branch redirect suppressed", 0, jump_flag_o);
         coverage.sample(UNIT_BRU, 0, 10, 0, 0, 0, 0, 0, 0);
         @(negedge clk);
+        clear_requests();
+
+        inst_addr_i = 32'h0000_7100;
+        inst_len_2_i = 1;
+        bjp_adder_result_i = 32'h0000_7802;
+        alu_op1_i = 32'd11;
+        alu_op2_i = 32'd11;
+        req_bjp_i = 1;
+        bjp_op_beq_i = 1;
+        pred_taken_i = 0;
+        #1;
+        check_bit("compressed-aligned branch accepted", 1, jump_flag_o);
+        check_bit("compressed-aligned branch exception", 0,
+                  misaligned_fetch_o);
+        check32("compressed branch sequential target", 32'h0000_7806,
+                jump_sequential_addr_o);
+        coverage.sample(UNIT_BRU, 0, 11, 0, 0, 0, 0, 0, 0);
+        @(negedge clk);
+        inst_len_2_i = 0;
         clear_requests();
     endtask
 
@@ -713,6 +810,207 @@ module exu_feature_tb;
                     mul_bypass_commit_id_o);
         end
         coverage.sample(UNIT_MUL, 0, 0, kind, 0, 0, 0, 0, 0);
+        @(negedge clk);
+    endtask
+
+    task automatic run_mul_fast_pipeline();
+        // The throughput profile has a one-entry fast input stage.  Submit two
+        // narrow MUL requests on consecutive clocks and require one completion
+        // per clock once the stage is primed.
+        @(negedge clk);
+        clear_requests();
+        mul_wb_ready_i = 1;
+        reg_waddr_i = 5'd14;
+        mul_commit_id_i = 3'd4;
+        mul_op1_i = 32'd7;
+        mul_op2_i = 32'd9;
+        mul_op_mul_i = 1;
+        req_mul_i = 1;
+
+        @(negedge clk);
+        reg_waddr_i = 5'd15;
+        mul_commit_id_i = 3'd5;
+        mul_op1_i = 32'd11;
+        mul_op2_i = 32'd13;
+        #1;
+
+        @(posedge clk);
+        #1;
+        check_bit("MUL fast pipeline first valid", 1, mul_reg_we_o);
+        check32("MUL fast pipeline first result", 32'd63,
+                mul_reg_wdata_o);
+        check32("MUL fast pipeline first rd/cid",
+                ((4 & ((1 << `COMMIT_ID_WIDTH) - 1)) << 5) | 14,
+                {24'd0, mul_commit_id_o, mul_reg_waddr_o});
+
+        @(negedge clk);
+        clear_requests();
+        @(posedge clk);
+        #1;
+        check_bit("MUL fast pipeline second valid", 1, mul_reg_we_o);
+        check32("MUL fast pipeline second result", 32'd143,
+                mul_reg_wdata_o);
+        check32("MUL fast pipeline second rd/cid",
+                ((5 & ((1 << `COMMIT_ID_WIDTH) - 1)) << 5) | 15,
+                {24'd0, mul_commit_id_o, mul_reg_waddr_o});
+        coverage.sample(UNIT_MUL, 0, 0, 4, 0, 0, 0, 0, 0);
+        @(negedge clk);
+    endtask
+
+    task automatic run_mul_backpressure();
+        // Fill the fast lane, then remove writeback ready before its completion.
+        // The result and metadata must remain stable until ready is restored.
+        @(negedge clk);
+        clear_requests();
+        mul_wb_ready_i = 1;
+        reg_waddr_i = 5'd16;
+        mul_commit_id_i = 3'd6;
+        mul_op1_i = 32'd17;
+        mul_op2_i = 32'd19;
+        mul_op_mul_i = 1;
+        req_mul_i = 1;
+
+        @(negedge clk);
+        clear_requests();
+        mul_wb_ready_i = 0;
+        @(posedge clk);
+        #1;
+        check_bit("MUL backpressure result valid", 1, mul_reg_we_o);
+        check_bit("MUL backpressure no dispatch stall", 0, stall_flag_o);
+        check_bit("MUL backpressure bypass suppressed", 0,
+                  mul_bypass_valid_o);
+        check32("MUL backpressure held result", 32'd323,
+                mul_reg_wdata_o);
+        check32("MUL backpressure held rd/cid",
+                ((6 & ((1 << `COMMIT_ID_WIDTH) - 1)) << 5) | 16,
+                {24'd0, mul_commit_id_o, mul_reg_waddr_o});
+
+        @(posedge clk);
+        #1;
+        check_bit("MUL backpressure remains valid", 1, mul_reg_we_o);
+        check32("MUL backpressure result stable", 32'd323,
+                mul_reg_wdata_o);
+        @(negedge clk);
+        mul_wb_ready_i = 1;
+        #1;
+        check_bit("MUL backpressure release bypass", 1,
+                  mul_bypass_valid_o);
+        coverage.sample(UNIT_MUL, 0, 0, 5, 0, 0, 0, 0, 1);
+        @(posedge clk);
+        #1;
+        check_bit("MUL backpressure completion consumed", 0,
+                  mul_reg_we_o);
+        @(negedge clk);
+    endtask
+
+    task automatic run_mul_bypass_buffer();
+        int timeout;
+
+        // Put -4 into ALU bank 0 through the EXU public ALU interface.
+        @(negedge clk);
+        clear_requests();
+        alu_result_bank_i = 0;
+        reg_we_i = 1;
+        reg_waddr_i = 5'd1;
+        commit_id_i = 3'd1;
+        alu_op1_i = 32'hffff_fffc;
+        alu_op2_i = 0;
+        alu_op_info_i[`ALU_OP_ADD] = 1;
+        alu_result_sel_i = `ALU_RESULT_ADDER;
+        req_alu_i = 1;
+        @(posedge clk);
+        #1;
+
+        // A high-half multiply fed by bypass is registered in exu_mul's local
+        // buffer.  Replace the buffer on the cycle the first request is sent so
+        // both the capture and send/refill paths are checked.
+        @(negedge clk);
+        clear_requests();
+        bypass_src_op1_i = `BYPASS_SRC_ALU;
+        bypass_bank_op1_i = 0;
+        reg_waddr_i = 5'd17;
+        mul_commit_id_i = 3'd1;
+        mul_op1_i = 32'hdead_beef;
+        mul_op2_i = 32'd3;
+        mul_op_mulh_i = 1;
+        req_mul_i = 1;
+
+        @(negedge clk);
+        bypass_src_op1_i = `BYPASS_SRC_ALU;
+        bypass_bank_op1_i = 0;
+        reg_waddr_i = 5'd18;
+        mul_commit_id_i = 3'd2;
+        mul_op1_i = 32'hdead_beef;
+        mul_op2_i = 32'd5;
+        mul_op_mulh_i = 0;
+        mul_op_mulhu_i = 1;
+        req_mul_i = 1;
+
+        @(negedge clk);
+        clear_requests();
+        timeout = 0;
+        while (!mul_reg_we_o && timeout < 20) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        if (!mul_reg_we_o) begin
+            fail_count++;
+            $error("EXU_FAIL buffered MULH timed out");
+        end else begin
+            check32("buffered bypass MULH result", 32'hffff_ffff,
+                    mul_reg_wdata_o);
+            check32("buffered bypass MULH rd/cid",
+                    {24'd0, 3'd1, 5'd17},
+                    {24'd0, mul_commit_id_o, mul_reg_waddr_o});
+        end
+
+        // Let the first output retire and the queued request enter the slow
+        // lane, then wait for its independent completion.
+        @(posedge clk);
+        #1;
+        timeout = 0;
+        while (!mul_reg_we_o && timeout < 20) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        if (!mul_reg_we_o) begin
+            fail_count++;
+            $error("EXU_FAIL buffered MULHU timed out");
+        end else begin
+            check32("buffered bypass MULHU result", 32'h0000_0004,
+                    mul_reg_wdata_o);
+            check32("buffered bypass MULHU rd/cid",
+                    {24'd0, 3'd2, 5'd18},
+                    {24'd0, mul_commit_id_o, mul_reg_waddr_o});
+        end
+        coverage.sample(UNIT_MUL, 0, 0, 6, 0, 0, 0, 0, 0);
+        @(negedge clk);
+    endtask
+
+    task automatic run_mul_zero_destination();
+        // rd=x0 still occupies and releases the multiplier pipeline, but it must
+        // never create an architectural write or a bypass completion.
+        @(negedge clk);
+        clear_requests();
+        mul_wb_ready_i = 1;
+        reg_waddr_i = `ZeroReg;
+        mul_commit_id_i = 3'd7;
+        mul_op1_i = 32'd23;
+        mul_op2_i = 32'd29;
+        mul_op_mul_i = 1;
+        req_mul_i = 1;
+        @(negedge clk);
+        clear_requests();
+        repeat (4) begin
+            @(posedge clk);
+            #1;
+            check_bit("MUL rd=x0 write suppressed", 0, mul_reg_we_o);
+            check_bit("MUL rd=x0 bypass suppressed", 0,
+                      mul_bypass_valid_o);
+        end
+        coverage.sample(UNIT_MUL, 0, 0, 7, 0, 0, 0, 0, 0);
         @(negedge clk);
     endtask
 
@@ -847,6 +1145,8 @@ module exu_feature_tb;
         clear_requests();
         captured_aw = 0;
         captured_w = 0;
+        captured_aw_count = 0;
+        captured_w_count = 0;
         mem_addr_i = address;
         mem_wdata_i = data;
         mem_wmask_i = mask;
@@ -873,6 +1173,348 @@ module exu_feature_tb;
         end
         coverage.sample(UNIT_LSU, 0, 0, 0, 0, 0, kind, 0, 0);
         repeat (3) @(posedge clk);
+    endtask
+
+    task automatic run_split_load(
+        input logic [1:0] byte_index,
+        input logic [31:0] expected);
+        int timeout;
+        logic [31:0] address;
+        string prefix;
+        address = 32'h0000_2000 + byte_index;
+        prefix = $sformatf("LSU split load index%0d", byte_index);
+        @(negedge clk);
+        clear_requests();
+        captured_ar_count = 0;
+        axi_read_word = 32'h4433_2211;
+        reg_waddr_i = 5'd18;
+        mem_commit_id_i = 2'd2;
+        mem_addr_i = address;
+        mem_op_load_i = 1;
+        mem_op_lw_i = 1;
+        req_mem_i = 1;
+        @(negedge clk);
+        clear_requests();
+        timeout = 0;
+        while (!lsu_reg_we_o && timeout < 80) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        if (!lsu_reg_we_o) begin
+            fail_count++;
+            $error("EXU_FAIL %s timed out", prefix);
+        end else begin
+            check32({prefix, " data"}, expected,
+                    lsu_reg_wdata_o);
+            check32({prefix, " rd/cid"}, {25'd0, 2'd2, 5'd18},
+                    {25'd0, lsu_commit_id_o, lsu_reg_waddr_o});
+            check32({prefix, " AR count"}, 32'd2,
+                    captured_ar_count);
+            check32({prefix, " first address"}, address,
+                    captured_araddr_log[0]);
+            check32({prefix, " second address"}, 32'h0000_2004,
+                    captured_araddr_log[1]);
+        end
+        coverage.sample(UNIT_LSU, 0, 0, 0, 0, 0, 8, 0, 0);
+        @(negedge clk);
+        clear_requests();
+    endtask
+
+    task automatic run_split_store();
+        int timeout;
+        @(negedge clk);
+        clear_requests();
+        captured_aw = 0;
+        captured_w = 0;
+        captured_aw_count = 0;
+        captured_w_count = 0;
+        mem_addr_i = 32'h8010_0041;
+        mem_wdata_i = 32'h1122_3344;
+        mem_wmask_i = 4'b1111;
+        mem_op_store_i = 1;
+        mem_op_sw_i = 1;
+        req_mem_i = 1;
+        @(negedge clk);
+        clear_requests();
+        timeout = 0;
+        while ((captured_aw_count < 2 || captured_w_count < 2) &&
+               timeout < 80) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        if (captured_aw_count < 2 || captured_w_count < 2) begin
+            fail_count++;
+            $error("EXU_FAIL LSU split store timed out");
+        end else begin
+            check32("LSU split store first address", 32'h8010_0041,
+                    captured_awaddr_log[0]);
+            check32("LSU split store first data", 32'h2233_4400,
+                    captured_wdata_log[0]);
+            check32("LSU split store first strobe", 32'h0000_000e,
+                    captured_wstrb_log[0]);
+            check32("LSU split store second address", 32'h8010_0044,
+                    captured_awaddr_log[1]);
+            check32("LSU split store second data", 32'h0000_0011,
+                    captured_wdata_log[1]);
+            check32("LSU split store second strobe", 32'h0000_0001,
+                    captured_wstrb_log[1]);
+        end
+        coverage.sample(UNIT_LSU, 0, 0, 0, 0, 0, 9, 0, 0);
+        repeat (3) @(posedge clk);
+    endtask
+
+    task automatic run_split_half_store();
+        int timeout;
+        @(negedge clk);
+        clear_requests();
+        captured_aw = 0;
+        captured_w = 0;
+        captured_aw_count = 0;
+        captured_w_count = 0;
+        mem_addr_i = 32'h8010_0043;
+        mem_wdata_i = 32'h0000_beef;
+        mem_wmask_i = 4'b1000;
+        mem_op_store_i = 1;
+        mem_op_sh_i = 1;
+        req_mem_i = 1;
+        @(negedge clk);
+        clear_requests();
+        timeout = 0;
+        while ((captured_aw_count < 2 || captured_w_count < 2) &&
+               timeout < 80) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        if (captured_aw_count < 2 || captured_w_count < 2) begin
+            fail_count++;
+            $error("EXU_FAIL LSU split half store timed out");
+        end else begin
+            check32("LSU split half first address", 32'h8010_0043,
+                    captured_awaddr_log[0]);
+            check32("LSU split half first data", 32'hef00_0000,
+                    captured_wdata_log[0]);
+            check32("LSU split half first strobe", 32'h0000_0008,
+                    captured_wstrb_log[0]);
+            check32("LSU split half second address", 32'h8010_0044,
+                    captured_awaddr_log[1]);
+            check32("LSU split half second data", 32'h0000_00be,
+                    captured_wdata_log[1]);
+            check32("LSU split half second strobe", 32'h0000_0001,
+                    captured_wstrb_log[1]);
+        end
+        coverage.sample(UNIT_LSU, 0, 0, 0, 0, 0, 9, 0, 0);
+        repeat (3) @(posedge clk);
+    endtask
+
+    task automatic run_hot_cache();
+        int timeout;
+        int ar_before_hit;
+        @(negedge clk);
+        clear_requests();
+        captured_ar_count = 0;
+        axi_read_word = 32'h89ab_cdef;
+        reg_waddr_i = 5'd19;
+        mem_commit_id_i = 2'd3;
+        mem_addr_i = 32'h8010_0020;
+        mem_op_load_i = 1;
+        mem_op_lw_i = 1;
+        req_mem_i = 1;
+        @(negedge clk);
+        clear_requests();
+        timeout = 0;
+        while (!lsu_reg_we_o && timeout < 50) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        if (!lsu_reg_we_o) begin
+            fail_count++;
+            $error("EXU_FAIL LSU hot-cache fill timed out");
+        end else begin
+            check32("LSU hot-cache fill data", 32'h89ab_cdef,
+                    lsu_reg_wdata_o);
+            check_bit("LSU hot-cache fill metadata", 1,
+                      lsu_hot_cache_meta_fill_valid_o);
+            check_bit("LSU hot-cache fill metadata valid", 1,
+                      lsu_hot_cache_meta_valid_o);
+            check32("LSU hot-cache fill metadata address",
+                    32'h8010_0020, lsu_hot_cache_meta_addr_o);
+        end
+        coverage.sample(UNIT_LSU, 0, 0, 0, 0, 0, 10, 0, 0);
+
+        @(negedge clk);
+        clear_requests();
+        ar_before_hit = captured_ar_count;
+        reg_waddr_i = 5'd20;
+        mem_commit_id_i = 2'd0;
+        mem_addr_i = 32'h8010_0020;
+        mem_op_load_i = 1;
+        mem_op_lw_i = 1;
+        lsu_hot_cache_hit_i = 1;
+        lsu_hot_cache_way_i = 0;
+        req_mem_i = 1;
+        #1;
+        check_bit("LSU hot-cache ready", 1, lsu_hot_cache_ready_o);
+        check_bit("LSU hot-cache hit write valid", 1, lsu_reg_we_o);
+        check32("LSU hot-cache hit data", 32'h89ab_cdef,
+                lsu_reg_wdata_o);
+        check32("LSU hot-cache hit rd/cid", {25'd0, 2'd0, 5'd20},
+                {25'd0, lsu_commit_id_o, lsu_reg_waddr_o});
+        check_bit("LSU hot-cache hit suppresses AXI read", 0,
+                  M_AXI_ARVALID);
+        check32("LSU hot-cache hit AR count unchanged", ar_before_hit,
+                captured_ar_count);
+        coverage.sample(UNIT_LSU, 0, 0, 0, 0, 0, 11, 0, 0);
+        @(negedge clk);
+        clear_requests();
+    endtask
+
+    task automatic run_amo_rmw(
+        input int coverage_kind,
+        input logic [`AMO_OP_WIDTH-1:0] amo_op,
+        input logic [31:0] old_value,
+        input logic [31:0] rs2_value,
+        input logic [31:0] expected_store,
+        input string name);
+        int timeout;
+        @(negedge clk);
+        clear_requests();
+        captured_aw = 0;
+        captured_w = 0;
+        captured_aw_count = 0;
+        captured_w_count = 0;
+        axi_read_word = old_value;
+        reg_waddr_i = 5'd21;
+        mem_commit_id_i = 2'd1;
+        mem_addr_i = 32'h0000_3000;
+        mem_wdata_i = rs2_value;
+        mem_wmask_i = 4'b1111;
+        mem_op_sw_i = 1;
+        mem_op_amo_i = 1;
+        mem_amo_op_i = amo_op;
+        req_mem_i = 1;
+        @(negedge clk);
+        clear_requests();
+        timeout = 0;
+        while (!lsu_reg_we_o && timeout < 80) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        if (!lsu_reg_we_o) begin
+            fail_count++;
+            $error("EXU_FAIL %s timed out", name);
+        end else begin
+            check32({name, " old value"}, old_value, lsu_reg_wdata_o);
+            check32({name, " rd/cid"}, {25'd0, 2'd1, 5'd21},
+                    {25'd0, lsu_commit_id_o, lsu_reg_waddr_o});
+            check32({name, " write address"}, 32'h0000_3000,
+                    captured_awaddr);
+            check32({name, " write data"}, expected_store,
+                    captured_wdata);
+            check32({name, " write strobe"}, 32'h0000_000f,
+                    captured_wstrb);
+        end
+        coverage.sample(UNIT_LSU, 0, 0, 0, 0, 0,
+                        coverage_kind, 0, 0);
+        repeat (2) @(posedge clk);
+    endtask
+
+    task automatic run_lr_sc();
+        int timeout;
+        @(negedge clk);
+        clear_requests();
+        captured_aw_count = 0;
+        captured_w_count = 0;
+        axi_read_word = 32'h1357_9bdf;
+        reg_waddr_i = 5'd22;
+        mem_commit_id_i = 2'd2;
+        mem_addr_i = 32'h0000_4000;
+        mem_wdata_i = 0;
+        mem_wmask_i = 4'b1111;
+        mem_op_sw_i = 1;
+        mem_op_amo_i = 1;
+        mem_amo_op_i = `AMO_OP_LR;
+        req_mem_i = 1;
+        @(negedge clk);
+        clear_requests();
+        timeout = 0;
+        while (!lsu_reg_we_o && timeout < 80) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        check_bit("LR completion", 1, lsu_reg_we_o);
+        if (lsu_reg_we_o) begin
+            check32("LR old value", 32'h1357_9bdf, lsu_reg_wdata_o);
+            check32("LR has no write address", 32'd0,
+                    captured_aw_count);
+        end
+        coverage.sample(UNIT_LSU, 0, 0, 0, 0, 0, 12, 0, 0);
+        repeat (2) @(posedge clk);
+
+        @(negedge clk);
+        clear_requests();
+        captured_aw_count = 0;
+        captured_w_count = 0;
+        reg_waddr_i = 5'd23;
+        mem_commit_id_i = 2'd3;
+        mem_addr_i = 32'h0000_4000;
+        mem_wdata_i = 32'h2468_ace0;
+        mem_wmask_i = 4'b1111;
+        mem_op_sw_i = 1;
+        mem_op_amo_i = 1;
+        mem_amo_op_i = `AMO_OP_SC;
+        req_mem_i = 1;
+        @(negedge clk);
+        clear_requests();
+        timeout = 0;
+        while (!lsu_reg_we_o && timeout < 80) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        check_bit("SC success completion", 1, lsu_reg_we_o);
+        if (lsu_reg_we_o) begin
+            check32("SC success result", 32'd0, lsu_reg_wdata_o);
+            check32("SC success write data", 32'h2468_ace0,
+                    captured_wdata);
+        end
+        coverage.sample(UNIT_LSU, 0, 0, 0, 0, 0, 13, 0, 0);
+        repeat (2) @(posedge clk);
+
+        @(negedge clk);
+        clear_requests();
+        captured_aw_count = 0;
+        captured_w_count = 0;
+        reg_waddr_i = 5'd24;
+        mem_commit_id_i = 2'd0;
+        mem_addr_i = 32'h0000_4004;
+        mem_wdata_i = 32'hffff_ffff;
+        mem_wmask_i = 4'b1111;
+        mem_op_sw_i = 1;
+        mem_op_amo_i = 1;
+        mem_amo_op_i = `AMO_OP_SC;
+        req_mem_i = 1;
+        @(negedge clk);
+        clear_requests();
+        timeout = 0;
+        while (!lsu_reg_we_o && timeout < 40) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        check_bit("SC failure completion", 1, lsu_reg_we_o);
+        if (lsu_reg_we_o) begin
+            check32("SC failure result", 32'd1, lsu_reg_wdata_o);
+            check32("SC failure has no write address", 32'd0,
+                    captured_aw_count);
+        end
+        coverage.sample(UNIT_LSU, 0, 0, 0, 0, 0, 14, 0, 0);
+        repeat (2) @(posedge clk);
     endtask
 
     task automatic run_bypass();
@@ -946,9 +1588,16 @@ module exu_feature_tb;
             M_AXI_BVALID <= 0;
             captured_aw <= 0;
             captured_w <= 0;
+            captured_aw_count <= 0;
+            captured_ar_count <= 0;
+            captured_w_count <= 0;
         end else begin
             if (M_AXI_RVALID && M_AXI_RREADY) M_AXI_RVALID <= 0;
             if (M_AXI_ARVALID && M_AXI_ARREADY && !M_AXI_RVALID) begin
+                if (captured_ar_count < 8) begin
+                    captured_araddr_log[captured_ar_count] <= M_AXI_ARADDR;
+                end
+                captured_ar_count <= captured_ar_count + 1;
                 M_AXI_RDATA <= axi_read_word;
                 M_AXI_RRESP <= 2'b00;
                 M_AXI_RVALID <= 1;
@@ -957,11 +1606,20 @@ module exu_feature_tb;
             if (M_AXI_AWVALID && M_AXI_AWREADY) begin
                 captured_awaddr <= M_AXI_AWADDR;
                 captured_aw <= 1;
+                if (captured_aw_count < 8) begin
+                    captured_awaddr_log[captured_aw_count] <= M_AXI_AWADDR;
+                end
+                captured_aw_count <= captured_aw_count + 1;
             end
             if (M_AXI_WVALID && M_AXI_WREADY) begin
                 captured_wdata <= M_AXI_WDATA;
                 captured_wstrb <= M_AXI_WSTRB;
                 captured_w <= 1;
+                if (captured_w_count < 8) begin
+                    captured_wdata_log[captured_w_count] <= M_AXI_WDATA;
+                    captured_wstrb_log[captured_w_count] <= M_AXI_WSTRB;
+                end
+                captured_w_count <= captured_w_count + 1;
                 M_AXI_BRESP <= 2'b00;
                 M_AXI_BVALID <= 1;
             end
@@ -1038,7 +1696,6 @@ module exu_feature_tb;
         M_AXI_WREADY = 1;
         M_AXI_BRESP = 0;
         M_AXI_BVALID = 0;
-        M_AXI_ARREADY = 1;
         M_AXI_RDATA = 0;
         M_AXI_RRESP = 0;
         M_AXI_RVALID = 0;
@@ -1048,6 +1705,9 @@ module exu_feature_tb;
         captured_wstrb = 0;
         captured_aw = 0;
         captured_w = 0;
+        captured_aw_count = 0;
+        captured_ar_count = 0;
+        captured_w_count = 0;
         clear_requests();
 
         repeat (5) @(posedge clk);
@@ -1080,6 +1740,54 @@ module exu_feature_tb;
                 32'h0000_1000, 32'h0000_0234, 32'h0000_1234, "AUIPC");
         run_alu(12, `ALU_OP_JUMP, `ALU_RESULT_ADDER,
                 32'h0000_2000, 32'd4, 32'h0000_2004, "JUMP link");
+        run_alu(13, `ALU_OP_SH1ADD, `ALU_RESULT_ADDER,
+                32'd3, 32'd10, 32'd16, "SH1ADD");
+        run_alu(14, `ALU_OP_SH2ADD, `ALU_RESULT_ADDER,
+                32'd3, 32'd10, 32'd22, "SH2ADD");
+        run_alu(15, `ALU_OP_SH3ADD, `ALU_RESULT_ADDER,
+                32'd3, 32'd10, 32'd34, "SH3ADD");
+        run_alu(16, `ALU_OP_ANDN, `ALU_RESULT_ANDN,
+                32'hffff_00ff, 32'h0f0f_0f0f, 32'hf0f0_00f0, "ANDN");
+        run_alu(17, `ALU_OP_ORN, `ALU_RESULT_ORN,
+                32'h0000_00ff, 32'h0f0f_0f0f, 32'hf0f0_f0ff, "ORN");
+        run_alu(18, `ALU_OP_XNOR, `ALU_RESULT_XNOR,
+                32'h55aa_00ff, 32'h0f0f_f0f0, 32'ha55a_0ff0, "XNOR");
+        run_alu(19, `ALU_OP_CLZ, `ALU_RESULT_CLZ,
+                32'h0010_0000, 32'd0, 32'd11, "CLZ");
+        run_alu(20, `ALU_OP_CTZ, `ALU_RESULT_CTZ,
+                32'h0010_0000, 32'd0, 32'd20, "CTZ");
+        run_alu(21, `ALU_OP_CPOP, `ALU_RESULT_CPOP,
+                32'hf0f0_0f0f, 32'd0, 32'd16, "CPOP");
+        run_alu(22, `ALU_OP_MIN, `ALU_RESULT_MIN,
+                32'hffff_fffe, 32'd1, 32'hffff_fffe, "MIN");
+        run_alu(23, `ALU_OP_MAX, `ALU_RESULT_MAX,
+                32'hffff_fffe, 32'd1, 32'd1, "MAX");
+        run_alu(24, `ALU_OP_MINU, `ALU_RESULT_MINU,
+                32'hffff_fffe, 32'd1, 32'd1, "MINU");
+        run_alu(25, `ALU_OP_MAXU, `ALU_RESULT_MAXU,
+                32'hffff_fffe, 32'd1, 32'hffff_fffe, "MAXU");
+        run_alu(26, `ALU_OP_SEXT_B, `ALU_RESULT_SEXT_B,
+                32'h0000_0080, 32'd0, 32'hffff_ff80, "SEXT.B");
+        run_alu(27, `ALU_OP_SEXT_H, `ALU_RESULT_SEXT_H,
+                32'h0000_8001, 32'd0, 32'hffff_8001, "SEXT.H");
+        run_alu(28, `ALU_OP_ZEXT_H, `ALU_RESULT_ZEXT_H,
+                32'hffff_8001, 32'd0, 32'h0000_8001, "ZEXT.H");
+        run_alu(29, `ALU_OP_ORC_B, `ALU_RESULT_ORC_B,
+                32'h1200_0080, 32'd0, 32'hff00_00ff, "ORC.B");
+        run_alu(30, `ALU_OP_REV8, `ALU_RESULT_REV8,
+                32'h1122_3344, 32'd0, 32'h4433_2211, "REV8");
+        run_alu(31, `ALU_OP_ROL, `ALU_RESULT_ROL,
+                32'h1234_5678, 32'd8, 32'h3456_7812, "ROL");
+        run_alu(32, `ALU_OP_ROR, `ALU_RESULT_ROR,
+                32'h1234_5678, 32'd8, 32'h7812_3456, "ROR");
+        run_alu(33, `ALU_OP_BSET, `ALU_RESULT_BSET,
+                32'd0, 32'd5, 32'h0000_0020, "BSET");
+        run_alu(34, `ALU_OP_BEXT, `ALU_RESULT_BEXT,
+                32'h0000_0020, 32'd5, 32'd1, "BEXT");
+        run_alu(35, `ALU_OP_BCLR, `ALU_RESULT_BCLR,
+                32'hffff_ffff, 32'd5, 32'hffff_ffdf, "BCLR");
+        run_alu(36, `ALU_OP_BINV, `ALU_RESULT_BINV,
+                32'd0, 32'd5, 32'h0000_0020, "BINV");
 
         @(negedge clk);
         clear_requests();
@@ -1141,13 +1849,43 @@ module exu_feature_tb;
         run_load(3, 32'h0000_0002, 32'h80ff_7f01, 32'h0000_80ff);
         run_load(4, 32'h0000_0000, 32'h80ff_7f01, 32'h80ff_7f01);
         run_store(5, 32'h0000_0101, 32'h0000_00aa, 4'b0010,
-                  32'haaaa_aaaa);
+                  32'haaaa_aa00);
         run_store(6, 32'h0000_0102, 32'h0000_beef, 4'b1100,
-                  32'hbeef_beef);
+                  32'hbeef_0000);
         run_store(7, 32'h0000_0104, 32'h1122_3344, 4'b1111,
                   32'h1122_3344);
 
         run_bypass();
+        run_mul_fast_pipeline();
+        run_mul_backpressure();
+        run_mul_bypass_buffer();
+        run_mul_zero_destination();
+
+        run_split_load(2'd1, 32'h1144_3322);
+        run_split_load(2'd2, 32'h2211_4433);
+        run_split_load(2'd3, 32'h3322_1144);
+        run_split_store();
+        run_split_half_store();
+        run_hot_cache();
+        run_lr_sc();
+        run_amo_rmw(15, `AMO_OP_SWAP, 32'h0000_0010, 32'h0000_0003,
+                    32'h0000_0003, "AMOSWAP.W");
+        run_amo_rmw(16, `AMO_OP_ADD, 32'h0000_0010, 32'h0000_0003,
+                    32'h0000_0013, "AMOADD.W");
+        run_amo_rmw(17, `AMO_OP_XOR, 32'h0000_0010, 32'h0000_0003,
+                    32'h0000_0013, "AMOXOR.W");
+        run_amo_rmw(18, `AMO_OP_AND, 32'h0000_0010, 32'h0000_0003,
+                    32'h0000_0000, "AMOAND.W");
+        run_amo_rmw(19, `AMO_OP_OR, 32'h0000_0010, 32'h0000_0003,
+                    32'h0000_0013, "AMOOR.W");
+        run_amo_rmw(20, `AMO_OP_MIN, 32'hffff_fffe, 32'h0000_0003,
+                    32'hffff_fffe, "AMOMIN.W");
+        run_amo_rmw(21, `AMO_OP_MAX, 32'hffff_fffe, 32'h0000_0003,
+                    32'h0000_0003, "AMOMAX.W");
+        run_amo_rmw(22, `AMO_OP_MINU, 32'hffff_fffe, 32'h0000_0003,
+                    32'h0000_0003, "AMOMINU.W");
+        run_amo_rmw(23, `AMO_OP_MAXU, 32'hffff_fffe, 32'h0000_0003,
+                    32'hffff_fffe, "AMOMAXU.W");
 
         @(negedge clk);
         clear_requests();
@@ -1174,6 +1912,8 @@ module exu_feature_tb;
         check_bit("interrupt suppresses CSR register write", 0,
                   csr_reg_we_o);
         check_bit("interrupt suppresses CSR state write", 0, csr_we_o);
+        @(posedge clk);
+        #1;
         int_assert_i = 0;
         clear_requests();
 

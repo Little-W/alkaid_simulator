@@ -29,14 +29,25 @@ def read_summary(text: str) -> dict[str, str]:
         if not names or names[0] != "score":
             continue
         values = lines[index + 1]
-        if len(values) != len(names):
+        summary: dict[str, str] = {}
+        value_index = 0
+        for name in names:
+            if value_index >= len(values):
+                return {}
+            value = values[value_index]
+            if not re.fullmatch(r"(?:[0-9]+(?:\.[0-9]+)?|--)", value):
+                return {}
+            summary[name] = value
+            value_index += 1
+            if (
+                value_index < len(values)
+                and re.fullmatch(r"[0-9]+/[0-9]+", values[value_index])
+            ):
+                summary[f"{name}_ratio"] = values[value_index]
+                value_index += 1
+        if value_index != len(values):
             return {}
-        if any(
-            not re.fullmatch(r"(?:[0-9]+(?:\.[0-9]+)?|--)", value)
-            for value in values
-        ):
-            return {}
-        return dict(zip(names, values, strict=True))
+        return summary
     return {}
 
 
@@ -62,9 +73,11 @@ def main() -> int:
         return 1
     value = float(raw)
     passed = value >= args.minimum
+    ratio = summary.get(f"{args.metric}_ratio")
+    ratio_text = f", {ratio}" if ratio else ""
     print(
         f"{'PASS' if passed else 'FAIL'}: {args.metric} coverage "
-        f"{value:.2f}% (minimum {args.minimum:.2f}%)"
+        f"{value:.2f}%{ratio_text} (minimum {args.minimum:.2f}%)"
     )
     return 0 if passed else 1
 

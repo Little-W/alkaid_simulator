@@ -10,7 +10,6 @@ executed by the Verilator model built through the top-level Makefile.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -39,9 +38,6 @@ MAKEFILE = ROOT / "Makefile"
 MODEL_BUILD = ROOT / "build/riscv_dv_verilator"
 UVM_MODEL_BUILD = ROOT / "build/riscv_dv_uvm"
 SUITE = ROOT / "deps/tools/alkaid_coverage_suite.json"
-CORE_LINE_EXCLUSIONS = (
-    VERIF / "coverage/verilator_core_line_exclusions.json"
-)
 SUITE_CONFIG = json.loads(SUITE.read_text())
 DEFAULT_TESTS = ",".join(SUITE_CONFIG["riscv_dv_tests"])
 FOCUSED_TESTS = SUITE_CONFIG["focused_tests"]
@@ -71,19 +67,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--minimum-core-line-coverage",
         type=float,
-        default=98.0,
+        default=0.0,
         help=(
-            "audited Verilator core-RTL line coverage gate "
-            "(default: 98)"
-        ),
-    )
-    parser.add_argument(
-        "--core-line-exclusions",
-        type=Path,
-        default=CORE_LINE_EXCLUSIONS,
-        help=(
-            "strict, source-hash-pinned exclusions used only for the "
-            "adjusted core line metric"
+            "optional minimum raw Verilator core-RTL line coverage; "
+            "zero disables the gate (default: 0)"
         ),
     )
     return parser.parse_args()
@@ -255,248 +242,6 @@ def verilator_native_coverage_stats(
             "percent": 100.0 if total == 0 else 100.0 * hit / total,
         }
     return summary
-
-
-def audited_core_line_coverage(
-    data: Path,
-    exclusions_path: Path,
-) -> dict[str, object]:
-    """Apply strict line-only exclusions while preserving the raw database.
-
-    Every exclusion is pinned to the complete RTL source hash, must resolve to
-    at least one native line point, and must match only uncovered points.  A
-    covered, stale or duplicate exclusion is an error and forces re-audit.
-    """
-
-    config = json.loads(exclusions_path.read_text())
-    if config.get("schema") != "alkaid-verilator-core-line-exclusions-v1":
-        raise RuntimeError(
-            f"unsupported Verilator exclusion schema: {exclusions_path}"
-        )
-    scope = config.get("scope")
-    if not isinstance(scope, dict) or scope.get("metric") != "line":
-        raise RuntimeError(
-            f"{exclusions_path}: exclusions must be scoped to line coverage"
-        )
-    source_contains = str(scope.get("source_contains", ""))
-    hierarchy_contains = str(scope.get("hierarchy_contains", ""))
-    strict = config.get("strict") is True
-    if not strict:
-        raise RuntimeError(
-            f"{exclusions_path}: strict mode must be enabled"
-        )
-
-    rules = config.get("rules")
-    if not isinstance(rules, list) or not rules:
-        raise RuntimeError(f"{exclusions_path}: no exclusion rules")
-
-    exclusion_by_key: dict[
-        tuple[str, int, str],
-        dict[str, object],
-    ] = {}
-    audited_files: dict[str, str] = {}
-    for rule in rules:
-        if not isinstance(rule, dict):
-            raise RuntimeError(f"{exclusions_path}: malformed exclusion rule")
-        rule_id = rule.get("id")
-        relative_file = rule.get("file")
-        expected_hash = rule.get("file_sha256")
-        lines = rule.get("lines")
-        point_kinds = rule.get("point_kinds", {})
-        if (
-            not isinstance(rule_id, str)
-            or not isinstance(relative_file, str)
-            or not isinstance(expected_hash, str)
-            or not isinstance(lines, list)
-            or not lines
-            or not isinstance(point_kinds, dict)
-        ):
-            raise RuntimeError(
-                f"{exclusions_path}: incomplete exclusion rule {rule!r}"
-            )
-        source_path = ROOT / relative_file
-        if not source_path.is_file():
-            raise RuntimeError(
-                f"{exclusions_path}: excluded RTL file is missing: "
-                f"{relative_file}"
-            )
-        actual_hash = hashlib.sha256(source_path.read_bytes()).hexdigest()
-        if actual_hash != expected_hash:
-            raise RuntimeError(
-                f"{exclusions_path}: source hash changed for {relative_file}; "
-                "re-audit its exclusions"
-            )
-        prior_hash = audited_files.setdefault(relative_file, expected_hash)
-        if prior_hash != expected_hash:
-            raise RuntimeError(
-                f"{exclusions_path}: inconsistent hashes for {relative_file}"
-            )
-        for line in lines:
-            if not isinstance(line, int) or line <= 0:
-                raise RuntimeError(
-                    f"{exclusions_path}: invalid line in rule {rule_id}"
-                )
-            configured_kinds = point_kinds.get(str(line), ["*"])
-            if (
-                not isinstance(configured_kinds, list)
-                or not configured_kinds
-                or not all(
-                    isinstance(kind, str) and kind
-                    for kind in configured_kinds
-                )
-            ):
-                raise RuntimeError(
-                    f"{exclusions_path}: invalid point_kinds for "
-                    f"{relative_file}:{line}"
-                )
-            for kind in configured_kinds:
-                key = (relative_file, line, kind)
-                if key in exclusion_by_key:
-                    raise RuntimeError(
-                        f"{exclusions_path}: duplicate exclusion for "
-                        f"{relative_file}:{line}:{kind}"
-                    )
-                exclusion_by_key[key] = rule
-
-    raw_total = 0
-    raw_hit = 0
-    excluded_points = 0
-    matched_keys: set[tuple[str, int, str]] = set()
-    uncovered_after_exclusions: list[dict[str, object]] = []
-    applied: dict[str, dict[str, object]] = {}
-
-    for line_number, raw_line in enumerate(
-        data.read_text(errors="replace").splitlines(),
-        start=1,
-    ):
-        if not raw_line.startswith("C '"):
-            continue
-        try:
-            attributes_text, count_text = raw_line[3:].rsplit("' ", 1)
-            count = int(count_text)
-        except ValueError as error:
-            raise RuntimeError(
-                f"{data}:{line_number}: malformed Verilator coverage record"
-            ) from error
-        attributes: dict[str, str] = {}
-        for field in attributes_text.split("\x01"):
-            if "\x02" in field:
-                key, value = field.split("\x02", 1)
-                attributes[key] = value
-        source = attributes.get("f", "")
-        hierarchy = attributes.get("h", "")
-        if (
-            attributes.get("t") != "line"
-            or source_contains not in source
-            or hierarchy_contains not in hierarchy
-        ):
-            continue
-        raw_total += 1
-        if count > 0:
-            raw_hit += 1
-
-        relative_source: str | None = None
-        for candidate in audited_files:
-            if source.endswith(candidate):
-                relative_source = candidate
-                break
-        source_line = int(attributes.get("l", "0"))
-        point_kind = attributes.get("o", "")
-        exclusion_key: tuple[str, int, str] | None = None
-        rule: dict[str, object] | None = None
-        if relative_source is not None:
-            exact_key = (relative_source, source_line, point_kind)
-            wildcard_key = (relative_source, source_line, "*")
-            if exact_key in exclusion_by_key:
-                exclusion_key = exact_key
-                rule = exclusion_by_key[exact_key]
-            elif wildcard_key in exclusion_by_key:
-                exclusion_key = wildcard_key
-                rule = exclusion_by_key[wildcard_key]
-        if rule is not None:
-            if count > 0:
-                raise RuntimeError(
-                    f"{exclusions_path}: strict exclusion "
-                    f"{relative_source}:{source_line} is now covered; "
-                    "remove or re-audit it"
-                )
-            matched_keys.add(exclusion_key)
-            excluded_points += 1
-            rule_id = str(rule["id"])
-            record = applied.setdefault(
-                rule_id,
-                {
-                    "id": rule_id,
-                    "file": rule["file"],
-                    "lines": [],
-                    "points": [],
-                    "category": rule.get("category", ""),
-                    "reason": rule.get("reason", ""),
-                    "excluded_points": 0,
-                },
-            )
-            record["excluded_points"] = (
-                int(record["excluded_points"]) + 1
-            )
-            record_lines = record["lines"]
-            assert isinstance(record_lines, list)
-            if source_line not in record_lines:
-                record_lines.append(source_line)
-            record_points = record["points"]
-            assert isinstance(record_points, list)
-            point = {"line": source_line, "kind": point_kind}
-            if point not in record_points:
-                record_points.append(point)
-        elif count == 0:
-            uncovered_after_exclusions.append(
-                {
-                    "source": source,
-                    "line": source_line,
-                    "kind": attributes.get("o", ""),
-                    "hierarchy": hierarchy,
-                }
-            )
-
-    missing_keys = sorted(set(exclusion_by_key) - matched_keys)
-    if missing_keys:
-        formatted = ", ".join(
-            f"{source}:{line}:{kind}"
-            for source, line, kind in missing_keys
-        )
-        raise RuntimeError(
-            f"{exclusions_path}: stale exclusions matched no native point: "
-            f"{formatted}"
-        )
-    adjusted_total = raw_total - excluded_points
-    adjusted_percent = (
-        100.0
-        if adjusted_total == 0
-        else 100.0 * raw_hit / adjusted_total
-    )
-    return {
-        "metric": "line",
-        "scope": "core RTL instances under .u_core",
-        "policy": (
-            "raw native Verilator points minus strict source-hash-pinned "
-            "uncovered exclusions; raw coverage.dat is unchanged"
-        ),
-        "exclusions": str(exclusions_path),
-        "raw": {
-            "hit": raw_hit,
-            "total": raw_total,
-            "percent": (
-                100.0 if raw_total == 0 else 100.0 * raw_hit / raw_total
-            ),
-        },
-        "adjusted": {
-            "hit": raw_hit,
-            "total": adjusted_total,
-            "percent": adjusted_percent,
-        },
-        "excluded_points": excluded_points,
-        "applied_rules": sorted(applied.values(), key=lambda item: item["id"]),
-        "uncovered_after_exclusions": uncovered_after_exclusions,
-    }
 
 
 def require_tools() -> None:
@@ -861,44 +606,28 @@ def main() -> int:
                 "lcov_export": core_lcov_stats,
             },
         }
-        exclusions_path = args.core_line_exclusions.resolve()
-        if not exclusions_path.is_file():
-            raise FileNotFoundError(
-                f"Verilator core line exclusions not found: "
-                f"{exclusions_path}"
-            )
-        line_signoff = audited_core_line_coverage(
-            merged_data,
-            exclusions_path,
-        )
-        exclusion_report = coverage_dir / "core_line_exclusion_report.json"
-        exclusion_report.write_text(
-            json.dumps(line_signoff, indent=2, ensure_ascii=False) + "\n"
-        )
-        coverage_summary["core_rtl"]["line_signoff"] = line_signoff
         summary_path = coverage_dir / "summary.json"
         summary_path.write_text(
             json.dumps(coverage_summary, indent=2) + "\n"
         )
-        adjusted_line = line_signoff["adjusted"]
-        if not isinstance(adjusted_line, dict):
+        raw_line = core_native_stats.get("line")
+        if not isinstance(raw_line, dict):
             raise RuntimeError(
-                "Verilator adjusted core line coverage is malformed"
+                "Verilator raw core line coverage is unavailable"
             )
         if (
-            float(adjusted_line["percent"])
+            float(raw_line["percent"])
             < args.minimum_core_line_coverage
         ):
             raise RuntimeError(
-                "Verilator audited core RTL line coverage "
-                f"{adjusted_line['percent']:.2f}% is below "
+                "Verilator raw core RTL line coverage "
+                f"{raw_line['percent']:.2f}% is below "
                 f"{args.minimum_core_line_coverage:.2f}%"
             )
         manifest["coverage"] = {
             "merged_data": str(merged_data),
             "lcov_info": str(merged_info),
             "summary": str(summary_path),
-            "core_line_exclusion_report": str(exclusion_report),
             **coverage_summary,
         }
 

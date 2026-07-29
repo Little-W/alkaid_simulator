@@ -1,21 +1,22 @@
 # Alkaid UVM、riscv-dv 与 Spike 回归
 
-本目录提供三层验证：
+本目录提供四层验证：
 
-1. 以 `exu` 为唯一 DUT 边界的模块级自检，通过 EXU 公开接口覆盖
+1. 以 `exu` 为唯一 DUT 范围的模块级自检，通过 EXU 公开接口覆盖
    ALU、BRU、MUL、DIV、LSU、CSR、旁路和顶层控制；非 EXU 的 `gpr`、
    `rvc_decompressor`、`plic_priority_arbiter` 保留隔离 UVM 测试。
-2. IFU、IDU、Dispatch、ALU、Mul/Div、LSU、CSR/CLINT、WBU 以及整核的
+2. IFU、IDU、Dispatch、ALU、Mul/Div、LSU、CSR/CLINT 和 WBU 的
    系统级聚焦 UVM 测试。
-3. riscv-dv 随机程序、Spike 参考执行和 RTL 的 32 个 GPR 最终架构签名
+3. CPU 核心的完整流水、双 AXI 接口、控制转移、依赖处理和执行结果测试。
+4. riscv-dv 随机程序、Spike 参考执行和 RTL 的 32 个 GPR 最终架构签名
    逐字比较。
 
-完整的 RTL 文件到测试映射见
+完整的 RTL 文件到测试对应见
 [`uvm/module_manifest.yaml`](uvm/module_manifest.yaml)。
-模块 feature list、test case list、覆盖率口径和当前签核结果见
+模块 feature list、test case list、覆盖率统计方法和当前结果见
 [`VALIDATION_REPORT.md`](VALIDATION_REPORT.md)。
 
-## 主机与容器边界
+## 主机与容器范围
 
 回归编排、Python、riscv-dv、GCC/binutils、Spike、Make 和结果检查均在
 主机执行。主机上的 `vcs` 是编译穿透入口；VCS 编译产生的 `simv` 只通过
@@ -25,7 +26,7 @@
 
 ## 常用命令
 
-完整模块级签核（EXU 顶层及三个非 EXU 隔离测试）：
+完整模块级验收（EXU 顶层及三个非 EXU 隔离测试）：
 
 ```bash
 make -f verif/Makefile module-coverage
@@ -78,11 +79,11 @@ Spike 可重建到 `verif/tools/spike`：
 verif/scripts/build_spike.sh
 ```
 
-## 相同用例与覆盖率口径
+## 相同用例与覆盖率统计方法
 
 三个系统级后端统一从
 [`deps/tools/alkaid_coverage_suite.json`](../deps/tools/alkaid_coverage_suite.json)
-读取五个 riscv-dv 基础用例以及八个聚焦测试映射。它们使用相同的
+读取五个 riscv-dv 基础用例以及八个聚焦测试对应。它们使用相同的
 测试定义，但每个后端独立生成、执行并保存结果，不能把不同工具生成的
 原始覆盖率数据库混在一起。
 
@@ -103,18 +104,17 @@ Verilator 数据格式，`--write-info` 导出 LCOV。
 - 不向 `verilator_coverage` 传入 VDB；
 - 不生成跨工具的“合并覆盖率百分比”；
 - 只在 RTL 文件范围、宏配置和指标名称一致时并排比较最终统计值，并注明
-  line、branch、FSM、toggle 的插桩语义仍可能不同。
+  line、branch、FSM、toggle 的插桩行为仍可能不同。
 
-2026-07-29 签核回归中，普通 Verilator 与 UVM+Verilator 的五个基础
+2026-07-29 回归中，普通 Verilator 与 UVM+Verilator 的五个基础
 用例均与 Spike 32/32 GPR 签名一致；UVM+Verilator 的八个聚焦测试也
 全部通过。两者的 core native line 原始覆盖率均为 235/301=78.07%，
-经源码哈希绑定的不可达项严格审计后为 235/235=100.00%。
+当前不应用覆盖率调整，也不设置 line 门禁。
 
 Synopsys 流程的 5 个基础差分用例和 8 个聚焦测试全部通过，功能核原始
-line coverage 为 88.58%，使用 `-excl_strict` 应用审计规则后为
-99.16%，group coverage 为 100%。branch、condition/expression、
-toggle、FSM 指标仍保留原始值，不宣称达到 98%。详细分子、分母和排除
-原则见验证报告。
+line coverage 在新增 CSR 定向写后为 833/937=88.90%，group coverage
+为 100%。当前没有 `.el` 或 JSON 覆盖率调整文件。全部 104 个未命中
+point 的检查结果见 `coverage/LINE_COVERAGE_AUDIT.md`。
 
 若 URG 报告阶段异常，可先运行完全不含 UVM、riscv-dv 和 Verilator 的
 单模块自检：
@@ -165,5 +165,5 @@ M 指令由 arithmetic 回归以及 EXU 顶层的 MUL/DIV 路径测试覆盖。
   系统原始覆盖率；
 - `build/verif/riscv_dv/regression/coverage/core_functional_raw/dashboard.txt`：
   功能核原始覆盖率；
-- `build/verif/riscv_dv/regression/coverage/core_functional_adjusted/dashboard.txt`：
-  功能核审计后覆盖率和 98% line 门禁来源。
+- `verif/coverage/LINE_COVERAGE_AUDIT.md`：全部 raw line 未命中 point
+  的分类和检查结果。

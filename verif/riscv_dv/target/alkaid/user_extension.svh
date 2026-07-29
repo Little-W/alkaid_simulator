@@ -23,3 +23,36 @@ class alkaid_instr_gen_config extends riscv_instr_gen_config;
     kernel_stack_len = 1024;
   endfunction
 endclass
+
+// Exercise writable machine CSRs whose storage-enable paths are otherwise
+// difficult to hit with a stable Spike/RTL differential test.  Writing zero
+// through x0 avoids introducing counter or interrupt side effects while still
+// proving that the architectural CSR instruction reaches each implemented
+// register's write-enable path.
+class alkaid_csr_line_coverage_stream extends riscv_directed_instr_stream;
+  `uvm_object_utils(alkaid_csr_line_coverage_stream)
+  `uvm_object_new
+
+  function automatic riscv_csr_instr make_csr_write(
+      string name, privileged_reg_t csr);
+    riscv_csr_instr instr;
+    instr = riscv_csr_instr::type_id::create(name);
+    instr.instr_name = CSRRW;
+    instr.category = CSR;
+    instr.group = RV32I;
+    instr.format = R_FORMAT;
+    instr.csr = csr;
+    instr.rd = ZERO;
+    instr.rs1 = ZERO;
+    instr.write_csr = 1'b1;
+    return instr;
+  endfunction
+
+  function void post_randomize();
+    instr_list.push_back(make_csr_write(
+        "write_mcountinhibit", MCOUNTINHIBIT));
+    instr_list.push_back(make_csr_write("write_mtval", MTVAL));
+    instr_list.push_back(make_csr_write("write_mip", MIP));
+    super.post_randomize();
+  endfunction
+endclass

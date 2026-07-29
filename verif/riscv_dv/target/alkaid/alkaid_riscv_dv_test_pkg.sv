@@ -72,6 +72,8 @@ package alkaid_riscv_dv_test_pkg;
           riscv_csr_instr::include_reg.delete(i);
         end
       end
+      asm_gen.add_directed_instr_stream(
+          "alkaid_csr_line_coverage_stream", 1);
     endfunction
   endclass
 endpackage

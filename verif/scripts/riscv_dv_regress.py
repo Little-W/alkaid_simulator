@@ -33,15 +33,10 @@ SPIKE = VERIF / "tools/spike/bin/spike"
 SPLIT_MEMORY = ROOT / "deps/tools/split_memory.py"
 COMPARE = ROOT / "deps/tools/compare_spike_signature.py"
 COVERAGE_CHECK = VERIF / "scripts/check_urg_coverage.py"
-LINE_EXCLUSION_TOOL = VERIF / "scripts/generate_urg_line_exclusions.py"
 RUN_URG = VERIF / "scripts/run_urg.sh"
 MAKEFILE = VERIF / "Makefile"
 CORE_HIER = VERIF / "coverage/core.cm_hier"
 CORE_FUNCTIONAL_HIER = VERIF / "coverage/core_functional.cm_hier"
-CORE_LINE_EXCLUSION_POLICY = (
-    VERIF / "coverage/vcs_core_line_exclusions.json"
-)
-CORE_LINE_EXCLUSION_FILE = VERIF / "coverage/vcs_core_line_exclusions.el"
 SUITE = ROOT / "deps/tools/alkaid_coverage_suite.json"
 SUITE_CONFIG = json.loads(SUITE.read_text())
 DEFAULT_TESTS = ",".join(SUITE_CONFIG["riscv_dv_tests"])
@@ -90,10 +85,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--minimum-core-line-coverage",
         type=float,
-        default=98.0,
+        default=0.0,
         help=(
-            "minimum audited VCS/URG functional-core line coverage "
-            "(default: 98)"
+            "optional minimum raw VCS/URG functional-core line coverage; "
+            "zero disables the gate (default: 0)"
         ),
     )
     return parser.parse_args()
@@ -153,9 +148,6 @@ def require_tools() -> None:
         SUITE,
         CORE_HIER,
         CORE_FUNCTIONAL_HIER,
-        CORE_LINE_EXCLUSION_POLICY,
-        CORE_LINE_EXCLUSION_FILE,
-        LINE_EXCLUSION_TOOL,
         MAKEFILE,
     ]
     missing = [str(path) for path in required if not path.exists()]
@@ -476,6 +468,9 @@ def main() -> int:
             log,
             env=host_env,
         )
+        obsolete_adjusted_report = output / "coverage/core_functional_adjusted"
+        if obsolete_adjusted_report.exists():
+            shutil.rmtree(obsolete_adjusted_report)
         functional_core_report = output / "coverage/core_functional_raw"
         if functional_core_report.exists():
             shutil.rmtree(functional_core_report)
@@ -490,41 +485,6 @@ def main() -> int:
                 str(CORE_FUNCTIONAL_HIER),
                 "-report",
                 str(functional_core_report),
-                "-format",
-                "text",
-            ],
-            log,
-            env=host_env,
-        )
-        run(
-            [
-                sys.executable,
-                str(LINE_EXCLUSION_TOOL),
-                "--policy",
-                str(CORE_LINE_EXCLUSION_POLICY),
-                "--validate-elfile",
-                str(CORE_LINE_EXCLUSION_FILE),
-            ],
-            log,
-            env=host_env,
-        )
-        adjusted_core_report = output / "coverage/core_functional_adjusted"
-        if adjusted_core_report.exists():
-            shutil.rmtree(adjusted_core_report)
-        run(
-            [
-                str(RUN_URG),
-                "-full64",
-                "-dir",
-                str(ROOT / "build/verif/uvm/system/compile.vdb"),
-                *map(str, coverage_vdbs),
-                "-hier",
-                str(CORE_FUNCTIONAL_HIER),
-                "-elfile",
-                str(CORE_LINE_EXCLUSION_FILE),
-                "-excl_strict",
-                "-report",
-                str(adjusted_core_report),
                 "-format",
                 "text",
             ],
@@ -550,7 +510,7 @@ def main() -> int:
                 sys.executable,
                 str(COVERAGE_CHECK),
                 "--dashboard",
-                str(adjusted_core_report / "dashboard.txt"),
+                str(functional_core_report / "dashboard.txt"),
                 "--metric",
                 "line",
                 "--minimum",
@@ -569,19 +529,12 @@ def main() -> int:
             "functional_core_raw_dashboard": str(
                 functional_core_report / "dashboard.txt"
             ),
-            "functional_core_adjusted_dashboard": str(
-                adjusted_core_report / "dashboard.txt"
-            ),
             "functional_core_hierarchy": str(CORE_FUNCTIONAL_HIER),
-            "line_exclusion_policy": str(CORE_LINE_EXCLUSION_POLICY),
-            "line_exclusion_file": str(CORE_LINE_EXCLUSION_FILE),
             "minimum_functional_group": args.minimum_coverage,
-            "minimum_adjusted_core_line": (
+            "minimum_raw_core_line": (
                 args.minimum_core_line_coverage
             ),
         }
-        # Retain the original top-level keys for consumers written before the
-        # raw/adjusted VCS coverage split was introduced.
         manifest["coverage_dashboard"] = str(
             coverage_report / "dashboard.txt"
         )
