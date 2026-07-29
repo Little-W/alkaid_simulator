@@ -1,16 +1,18 @@
 # Alkaid UVM、riscv-dv 与 Spike 回归
 
-本目录提供五类验证：
+本目录提供六类验证：
 
 1. 以 `exu` 为唯一 DUT 范围的模块级自检，通过 EXU 公开接口覆盖
    ALU、BRU、MUL、DIV、LSU、CSR、旁路和顶层控制；非 EXU 的 `gpr`、
    `rvc_decompressor`、`plic_priority_arbiter` 保留隔离 UVM 测试。
-2. `reg_wb_fifo`、`ifu_axi_master`、`dispatch_pipe`、`dispatch`、
+2. RV64 MUL 独立配置，覆盖 MUL、MULW、MULH、MULHSU、MULHU、
+   写回暂停和迭代期间复位。
+3. `reg_wb_fifo`、`ifu_axi_master`、`dispatch_pipe`、`dispatch`、
    `hdu` 分别使用独立 coverage testbench、日志和 VDB。
-3. IFU、IDU、Dispatch、ALU、Mul/Div、LSU、CSR/CLINT 和 WBU 的
+4. IFU、IDU、Dispatch、ALU、Mul/Div、LSU、CSR/CLINT 和 WBU 的
    系统级聚焦 UVM 测试。
-4. CPU 核心的完整流水、双 AXI 接口、控制转移、依赖处理和执行结果测试。
-5. riscv-dv 随机程序、Spike 参考执行和 RTL 的 32 个 GPR 最终架构签名
+5. CPU 核心的完整流水、双 AXI 接口、控制转移、依赖处理和执行结果测试。
+6. riscv-dv 随机程序、Spike 参考执行和 RTL 的 32 个 GPR 最终架构签名
    逐字比较。
 
 完整的 RTL 文件到测试对应见
@@ -38,6 +40,18 @@ make -f verif/Makefile module-coverage
 
 ```bash
 make -f verif/Makefile exu-coverage
+```
+
+只运行 EXU LSU 上电状态恢复补充用例：
+
+```bash
+make -f verif/Makefile exu-lsu-state-recovery-coverage
+```
+
+只运行 RV64 MUL 独立配置：
+
+```bash
+make -f verif/Makefile mul-rv64-coverage
 ```
 
 只运行三个非 EXU 隔离 UVM 测试：
@@ -68,6 +82,12 @@ make -f verif/Makefile non-dead-line-coverage
 
 ```bash
 python3 verif/scripts/riscv_dv_regress.py
+```
+
+合并模块级与系统级 VDB，并检查所有非 `mul` 模块定义的 line 均已命中：
+
+```bash
+make -f verif/Makefile module-system-coverage
 ```
 
 主仓库中的普通 Verilator 回归和移植 UVM 包后的 Verilator 回归：
@@ -132,11 +152,18 @@ Verilator 数据格式，`--write-info` 导出 LCOV。
 当前不应用覆盖率调整，也不设置 line 门禁。
 
 Synopsys 流程的 5 个基础差分用例和 8 个聚焦测试全部通过，功能核原始
-line coverage 为833/937=88.90%，group coverage为100%。EXU和五个独立
-模块用例加入二级合并后，模块定义 raw line 为1068/1084=98.52%。
-当前没有`.el`或JSON覆盖率调整文件；经审核可执行的补充项为103/103，
-剩余16项均为已审核不可达代码。完整检查结果见
+line coverage 为833/937=88.90%，group coverage为100%。EXU、LSU
+上电状态恢复和五个独立模块用例加入二级合并后，模块定义 raw line 为
+1074/1084=99.08%。其中除`mul`外的模块定义为982/982=100.00%，所有
+剩余未命中项均在保持原样的`mul`实现中。当前没有`.el`或JSON覆盖率调整
+文件；经审核的补充项为107/107。完整检查结果见
 `coverage/LINE_COVERAGE_AUDIT.md`。
+
+RV64 MUL 使用单独的`XLEN=64`编译结果，不与RV32模块及系统VDB合并。
+55/55项端口级检查全部通过；`mul`模块raw line为64/67=95.52%，
+condition与FSM均为100%。剩余3个line point包括1个MULW重复结果选择项和
+2个未声明状态编码的恢复赋值，均保留且不使用`force`制造命中。本轮未改动
+`mul.sv`设计。
 
 若 URG 报告阶段异常，可先运行完全不含 UVM、riscv-dv 和 Verilator 的
 单模块自检：
@@ -181,12 +208,19 @@ M 指令由 arithmetic 回归以及 EXU 顶层的 MUL/DIV 路径测试覆盖。
 - `build/verif/logs/riscv_dv_seed_1.txt`：主机编排日志；
 - `build/verif/coverage/exu/report/dashboard.txt`：EXU 顶层功能与代码
   覆盖率；
+- `build/verif/coverage_directed/exu_lsu_state_recovery/run.log`：
+  LSU 上电状态恢复补充用例的489项自检结果；
+- `build/verif/coverage/coverage_directed/exu_lsu_state_recovery/report/`：
+  LSU 上电状态恢复补充用例的URG报告；
+- `build/verif/mul_rv64/run.log`：RV64 MUL 55项自检结果；
+- `build/verif/coverage/mul_rv64/report/dashboard.txt`：RV64 MUL
+  独立配置覆盖率；
 - `build/verif/coverage/unit/report/dashboard.txt`：三个非 EXU 隔离
   UVM 测试覆盖率；
 - `build/verif/coverage_directed/<module>/run.log`：五个独立模块日志；
 - `build/verif/coverage/coverage_directed/<module>/report/`：五个独立
   模块 URG 报告；
-- `build/verif/coverage/non_dead_line/manifest.json`：103项可执行源码行
+- `build/verif/coverage/non_dead_line/manifest.json`：107项审核源码行
   的逐项检查结果；
 - `build/verif/riscv_dv/regression/coverage/system/dashboard.txt`：
   系统原始覆盖率；

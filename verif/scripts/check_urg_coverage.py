@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read a URG text dashboard and enforce one named aggregate metric."""
+"""读取 URG 文本摘要，并检查指定范围的一项覆盖率。"""
 
 from __future__ import annotations
 
@@ -8,11 +8,11 @@ from pathlib import Path
 import re
 
 
-def read_summary(text: str) -> dict[str, str]:
-    """Return the aggregate URG row without assuming optional columns exist."""
+def read_summary(text: str, title: str) -> dict[str, str]:
+    """读取指定摘要行，不假定可选覆盖率列一定存在。"""
 
     summary_match = re.search(
-        r"^Total Coverage Summary\s*$([\s\S]*?)(?:^-{3,}\s*$|\Z)",
+        rf"^{re.escape(title)}\s*$([\s\S]*?)(?:^-{{3,}}\s*$|\Z)",
         text,
         re.MULTILINE,
     )
@@ -55,6 +55,11 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dashboard", type=Path, required=True)
     parser.add_argument(
+        "--scope",
+        choices=["total", "module-definition"],
+        default="total",
+    )
+    parser.add_argument(
         "--metric",
         choices=["score", "line", "cond", "toggle", "fsm", "branch", "assert", "group"],
         required=True,
@@ -63,9 +68,17 @@ def main() -> int:
     args = parser.parse_args()
 
     text = args.dashboard.read_text(errors="replace")
-    summary = read_summary(text)
+    title = (
+        "Total Coverage Summary"
+        if args.scope == "total"
+        else "Total Module Definition Coverage Summary"
+    )
+    summary = read_summary(text, title)
     if not summary:
-        print(f"FAIL: coverage summary not found in {args.dashboard}")
+        print(
+            f"FAIL: {args.scope} coverage summary not found in "
+            f"{args.dashboard}"
+        )
         return 1
     raw = summary.get(args.metric, "--")
     if raw == "--":
@@ -76,7 +89,8 @@ def main() -> int:
     ratio = summary.get(f"{args.metric}_ratio")
     ratio_text = f", {ratio}" if ratio else ""
     print(
-        f"{'PASS' if passed else 'FAIL'}: {args.metric} coverage "
+        f"{'PASS' if passed else 'FAIL'}: {args.scope} "
+        f"{args.metric} coverage "
         f"{value:.2f}%{ratio_text} (minimum {args.minimum:.2f}%)"
     )
     return 0 if passed else 1

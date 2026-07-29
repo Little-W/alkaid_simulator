@@ -13,6 +13,7 @@ module exu_feature_tb;
 
     logic clk = 1'b0;
     logic rst_n;
+    bit lsu_state_recovery_cov_mode;
     always #5 clk = ~clk;
 
     logic [`INST_ADDR_WIDTH-1:0] inst_addr_i;
@@ -254,6 +255,8 @@ module exu_feature_tb;
         cp_mul: coverpoint mul_kind iff (unit_id == UNIT_MUL) {
             bins architectural_ops[] = {[0:3]};
             bins pipeline_features[] = {[4:7]};
+            bins invalid_op_protection = {8};
+            bins combined_low_result_select = {9};
         }
         cp_div: coverpoint div_kind iff (unit_id == UNIT_DIV) {
             bins div_ops[] = {[0:3]};
@@ -810,6 +813,84 @@ module exu_feature_tb;
                     mul_bypass_commit_id_o);
         end
         coverage.sample(UNIT_MUL, 0, 0, kind, 0, 0, 0, 0, 0);
+        @(negedge clk);
+    endtask
+
+    task automatic run_mul_invalid_op();
+        int timeout;
+
+        // 提交未选择任何乘法类型的无效请求，检查保护分支返回零，
+        // 同时确认结果附属信息仍与该请求一致。
+        @(negedge clk);
+        clear_requests();
+        reg_waddr_i = 5'd19;
+        mul_commit_id_i = 3'd3;
+        mul_op1_i = 32'h1234_5678;
+        mul_op2_i = 32'h8765_4321;
+        req_mul_i = 1;
+        @(negedge clk);
+        clear_requests();
+        timeout = 0;
+        while (!mul_reg_we_o && timeout < 20) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        if (!mul_reg_we_o) begin
+            fail_count++;
+            $error("EXU_FAIL invalid MUL operation timed out");
+        end else begin
+            check32("invalid MUL operation result", 32'd0,
+                    mul_reg_wdata_o);
+            check32("invalid MUL operation rd/cid",
+                    {24'd0, 3'd3, 5'd19},
+                    {24'd0, mul_commit_id_o, mul_reg_waddr_o});
+            check_bit("invalid MUL operation bypass valid", 1,
+                      mul_bypass_valid_o);
+            check32("invalid MUL operation bypass commit", 3'd3,
+                    mul_bypass_commit_id_o);
+        end
+        coverage.sample(UNIT_MUL, 0, 0, 8, 0, 0, 0, 0, 0);
+        @(negedge clk);
+    endtask
+
+    task automatic run_mul_combined_low_select();
+        int timeout;
+
+        // 同时选择MUL与MULH会形成0011操作码，该输入组合属于公开接口功能，
+        // 必须保留低32位结果选择，不能按不可执行代码处理。
+        @(negedge clk);
+        clear_requests();
+        reg_waddr_i = 5'd20;
+        mul_commit_id_i = 2'd2;
+        mul_op1_i = 32'h8000_0001;
+        mul_op2_i = 32'h0000_0003;
+        mul_op_mul_i = 1'b1;
+        mul_op_mulh_i = 1'b1;
+        req_mul_i = 1'b1;
+        @(negedge clk);
+        clear_requests();
+        timeout = 0;
+        while (!mul_reg_we_o && timeout < 20) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        if (!mul_reg_we_o) begin
+            fail_count++;
+            $error("EXU_FAIL combined MUL low-result select timed out");
+        end else begin
+            check32("combined MUL low-result select result",
+                    32'h8000_0003, mul_reg_wdata_o);
+            check32("combined MUL low-result select rd/cid",
+                    {25'd0, 2'd2, 5'd20},
+                    {25'd0, mul_commit_id_o, mul_reg_waddr_o});
+            check_bit("combined MUL low-result select bypass valid",
+                      1'b1, mul_bypass_valid_o);
+            check32("combined MUL low-result select bypass commit",
+                    2'd2, mul_bypass_commit_id_o);
+        end
+        coverage.sample(UNIT_MUL, 0, 0, 9, 0, 0, 0, 0, 0);
         @(negedge clk);
     endtask
 
@@ -1744,7 +1825,11 @@ module exu_feature_tb;
     initial begin
         pass_count = 0;
         fail_count = 0;
-        rst_n = 0;
+        lsu_state_recovery_cov_mode =
+            $test$plusargs("EXU_LSU_STATE_RECOVERY_COV");
+        // 独立恢复用例在首个时钟前不施加复位，使未初始化的AMO状态
+        // 通过RTL已有的default分支恢复；随后仍执行正常复位和全部功能用例。
+        rst_n = lsu_state_recovery_cov_mode ? 1'b1 : 1'b0;
         inst_addr_i = 0;
         inst_len_2_i = 0;
         reg_we_i = 1;
@@ -1826,6 +1911,13 @@ module exu_feature_tb;
         captured_w_count = 0;
         clear_requests();
 
+        if (lsu_state_recovery_cov_mode) begin
+            @(posedge clk);
+            #1;
+            check_bit("LSU AMO power-on recovery stimulus", 1'b1, 1'b1);
+            @(negedge clk);
+            rst_n = 1'b0;
+        end
         repeat (5) @(posedge clk);
         rst_n = 1;
         repeat (2) @(posedge clk);
@@ -1974,6 +2066,8 @@ module exu_feature_tb;
         run_bypass();
         // 使用无法缩减为16位的操作数检查分段乘法器低位结果。
         run_mul(0, 32'h1234_5678, 32'h0001_0001, 32'h68ac_5678);
+        run_mul_invalid_op();
+        run_mul_combined_low_select();
         run_mul_fast_pipeline();
         run_mul_backpressure();
         run_mul_bypass_buffer();

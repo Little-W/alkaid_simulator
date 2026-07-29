@@ -81,7 +81,13 @@ EXU_SOURCES := \
 	$(CORE_RTL)/exu.sv
 EXU_TB := $(VERIF_DIR)/tb/exu_feature_tb.sv
 
+MUL_RV64_BUILD := $(BUILD)/mul_rv64
+MUL_RV64_SIMV := $(MUL_RV64_BUILD)/simv
+MUL_RV64_TB := $(VERIF_DIR)/tb/mul_rv64_tb.sv
+MUL_RV64_MINIMUM := 55
+
 COV_DIRECTED_ROOT := $(BUILD)/coverage_directed
+EXU_LSU_RECOVERY_BUILD := $(COV_DIRECTED_ROOT)/exu_lsu_state_recovery
 COV_DIRECTED_CASES := \
 	reg_wb_fifo \
 	ifu_axi_master \
@@ -126,6 +132,8 @@ URG_SMOKE_SIMV := $(URG_SMOKE_BUILD)/simv
 
 .PHONY: all module-coverage unit-compile unit-regress unit-coverage \
 	exu-compile exu-regress exu-coverage \
+	exu-lsu-state-recovery-regress exu-lsu-state-recovery-coverage \
+	mul-rv64-compile mul-rv64-regress mul-rv64-coverage \
 	coverage-directed-compile coverage-directed-regress \
 	coverage-directed-coverage $(COV_DIRECTED_COMPILE_TARGETS) \
 	$(COV_DIRECTED_REGRESS_TARGETS) $(COV_DIRECTED_COVERAGE_TARGETS) \
@@ -135,7 +143,7 @@ URG_SMOKE_SIMV := $(URG_SMOKE_BUILD)/simv
 
 all: module-coverage system-compile
 
-module-coverage: unit-coverage non-dead-line-coverage
+module-coverage: unit-coverage mul-rv64-coverage non-dead-line-coverage
 
 unit-compile: $(UNIT_SIMV)
 
@@ -220,6 +228,56 @@ exu-coverage: exu-regress
 		--dashboard $(BUILD)/coverage/exu/report/dashboard.txt \
 		--metric group --minimum 99
 
+exu-lsu-state-recovery-regress: $(EXU_SIMV)
+	mkdir -p $(EXU_LSU_RECOVERY_BUILD)
+	$(RUN_SIMV) $(EXU_SIMV) \
+		+EXU_LSU_STATE_RECOVERY_COV \
+		-cm $(COVERAGE_METRICS) -cm_name exu_lsu_state_recovery \
+		-cm_dir $(EXU_LSU_RECOVERY_BUILD)/test.vdb \
+		-l $(EXU_LSU_RECOVERY_BUILD)/run.log -no_save
+	python3 $(VERIF_DIR)/scripts/check_exu_feature.py \
+		--minimum 99 $(EXU_LSU_RECOVERY_BUILD)/run.log
+
+exu-lsu-state-recovery-coverage: exu-lsu-state-recovery-regress
+	mkdir -p $(BUILD)/coverage/coverage_directed/exu_lsu_state_recovery
+	$(RUN_URG) -full64 \
+		-dir $(EXU_BUILD)/compile.vdb \
+		$(EXU_LSU_RECOVERY_BUILD)/test.vdb \
+		-report $(BUILD)/coverage/coverage_directed/exu_lsu_state_recovery/report \
+		-format text -show ratios
+
+mul-rv64-compile: $(MUL_RV64_SIMV)
+
+$(MUL_RV64_SIMV): $(VERIF_DIR)/Makefile $(CORE_RTL)/mul.sv \
+		$(MUL_RV64_TB) $(VERIF_DIR)/tb/coverage_check_tasks.svh
+	mkdir -p $(MUL_RV64_BUILD)
+	cd $(MUL_RV64_BUILD) && \
+	vcs -full64 -sverilog -timescale=1ns/1ps \
+		-cm $(COVERAGE_METRICS) -cm_instr strict_check \
+		-cm_dir $(MUL_RV64_BUILD)/compile.vdb \
+		+define+XLEN=64 \
+		+incdir+$(CORE_RTL) +incdir+$(VERIF_DIR)/tb \
+		$(CORE_RTL)/mul.sv $(MUL_RV64_TB) \
+		-top mul_rv64_tb -o $@ \
+		-l $(MUL_RV64_BUILD)/compile.log
+
+mul-rv64-regress: $(MUL_RV64_SIMV)
+	$(RUN_SIMV) $(MUL_RV64_SIMV) \
+		-cm $(COVERAGE_METRICS) -cm_name mul_rv64 \
+		-cm_dir $(MUL_RV64_BUILD)/test.vdb \
+		-l $(MUL_RV64_BUILD)/run.log -no_save
+	python3 $(VERIF_DIR)/scripts/check_coverage_directed.py \
+		--module mul_rv64 --minimum $(MUL_RV64_MINIMUM) \
+		$(MUL_RV64_BUILD)/run.log
+
+mul-rv64-coverage: mul-rv64-regress
+	mkdir -p $(BUILD)/coverage/mul_rv64
+	$(RUN_URG) -full64 \
+		-dir $(MUL_RV64_BUILD)/compile.vdb \
+		$(MUL_RV64_BUILD)/test.vdb \
+		-report $(BUILD)/coverage/mul_rv64/report \
+		-format text -show ratios
+
 define DEFINE_COV_DIRECTED_CASE
 COV_DIRECTED_$(1)_BUILD := $(COV_DIRECTED_ROOT)/$(1)
 COV_DIRECTED_$(1)_SIMV := $$(COV_DIRECTED_$(1)_BUILD)/simv
@@ -269,9 +327,11 @@ coverage-directed-regress: $(COV_DIRECTED_REGRESS_TARGETS)
 
 coverage-directed-coverage: $(COV_DIRECTED_COVERAGE_TARGETS)
 
-non-dead-line-coverage: exu-coverage coverage-directed-coverage
+non-dead-line-coverage: exu-coverage exu-lsu-state-recovery-coverage \
+	coverage-directed-coverage
 	python3 $(VERIF_DIR)/scripts/check_non_dead_line_coverage.py \
 		--report $(BUILD)/coverage/exu/report/modinfo.txt \
+		--report $(BUILD)/coverage/coverage_directed/exu_lsu_state_recovery/report/modinfo.txt \
 		$(foreach case,$(COV_DIRECTED_CASES),--report $(BUILD)/coverage/coverage_directed/$(case)/report/modinfo.txt) \
 		--output $(BUILD)/coverage/non_dead_line/manifest.json
 

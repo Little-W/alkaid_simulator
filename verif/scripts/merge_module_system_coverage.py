@@ -3,8 +3,8 @@
 
 第一级按各自的编译配置合并数据库，避免混淆不同的设计展开结果。第二级
 使用URG code_union模式，将EXU全功能配置、叶子模块、定向用例和系统配置
-保存在同一VDB中。line分母仍取产品默认系统配置的功能核；其他配置用于
-证明相应源码行已经执行，不改变该原始分母。自动任务可显式给出最低值。
+保存在同一VDB中。产品默认实例和合并模块定义分别检查；前者保留原始
+分母，后者默认执行99.5%的最低值检查。
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ DIRECTED_CASE_MINIMUMS = {
     "dispatch": 2,
     "hdu": 6,
 }
+MUL_RV64_MINIMUM = 55
 
 
 def parse_args() -> argparse.Namespace:
@@ -54,7 +55,13 @@ def parse_args() -> argparse.Namespace:
         "--minimum-line",
         type=float,
         default=0.0,
-        help="optional raw line minimum; zero records coverage without a gate",
+        help="产品默认实例的可选最低值；零表示只记录",
+    )
+    parser.add_argument(
+        "--minimum-module-line",
+        type=float,
+        default=0.0,
+        help="合并模块定义的可选最低值；零表示只记录",
     )
     return parser.parse_args()
 
@@ -152,6 +159,12 @@ def main() -> int:
             DIRECTED_CHECK,
             NON_DEAD_LINE_CHECK,
             CORE_HIER,
+            BUILD / "mul_rv64/run.log",
+            BUILD / "coverage/mul_rv64/report/dashboard.txt",
+            BUILD / "coverage_directed/exu_lsu_state_recovery/run.log",
+            BUILD
+            / "coverage/coverage_directed/exu_lsu_state_recovery"
+            / "report/dashboard.txt",
         ]
     )
     manifest = json.loads(manifest_path.read_text())
@@ -167,6 +180,7 @@ def main() -> int:
     exu_inputs = [
         BUILD / "exu_feature/compile.vdb",
         BUILD / "exu_feature/test.vdb",
+        BUILD / "coverage_directed/exu_lsu_state_recovery/test.vdb",
     ]
     unit_inputs = [
         BUILD / "uvm/unit/compile.vdb",
@@ -209,6 +223,18 @@ def main() -> int:
     run(
         [
             sys.executable,
+            str(EXU_CHECK),
+            "--minimum",
+            "99",
+            str(
+                BUILD
+                / "coverage_directed/exu_lsu_state_recovery/run.log"
+            ),
+        ]
+    )
+    run(
+        [
+            sys.executable,
             str(UVM_CHECK),
             "--minimum",
             "99",
@@ -234,6 +260,17 @@ def main() -> int:
                 str(BUILD / f"coverage_directed/{name}/run.log"),
             ]
         )
+    run(
+        [
+            sys.executable,
+            str(DIRECTED_CHECK),
+            "--module",
+            "mul_rv64",
+            "--minimum",
+            str(MUL_RV64_MINIMUM),
+            str(BUILD / "mul_rv64/run.log"),
+        ]
+    )
 
     output.mkdir(parents=True, exist_ok=True)
     system_merged = merge_database(system_inputs, output / "system_merged")
@@ -282,10 +319,26 @@ def main() -> int:
             str(COVERAGE_CHECK),
             "--dashboard",
             str(report / "dashboard.txt"),
+            "--scope",
+            "total",
             "--metric",
             "line",
             "--minimum",
             str(args.minimum_line),
+        ]
+    )
+    run(
+        [
+            sys.executable,
+            str(COVERAGE_CHECK),
+            "--dashboard",
+            str(report / "dashboard.txt"),
+            "--scope",
+            "module-definition",
+            "--metric",
+            "line",
+            "--minimum",
+            str(args.minimum_module_line),
         ]
     )
     non_dead_manifest = output / "non_dead_line_manifest.json"
@@ -295,6 +348,12 @@ def main() -> int:
             str(NON_DEAD_LINE_CHECK),
             "--report",
             str(BUILD / "coverage/exu/report/modinfo.txt"),
+            "--report",
+            str(
+                BUILD
+                / "coverage/coverage_directed/exu_lsu_state_recovery"
+                / "report/modinfo.txt"
+            ),
             *(
                 item
                 for name in DIRECTED_CASE_MINIMUMS
@@ -331,9 +390,29 @@ def main() -> int:
         "report": str(report / "dashboard.txt"),
         "line_scope": str(CORE_HIER),
         "coverage_adjustments": "none",
-        "audited_non_dead_source_lines": "103/103",
+        "audited_non_dead_source_lines": "107/107",
         "non_dead_line_manifest": str(non_dead_manifest),
-        "minimum_line_coverage": args.minimum_line,
+        "rv64_multiplier_evidence": {
+            "run_log": str(BUILD / "mul_rv64/run.log"),
+            "coverage_report": str(
+                BUILD / "coverage/mul_rv64/report/dashboard.txt"
+            ),
+            "merged_with_rv32_module_system": False,
+        },
+        "exu_lsu_state_recovery_evidence": {
+            "run_log": str(
+                BUILD / "coverage_directed/exu_lsu_state_recovery/run.log"
+            ),
+            "coverage_report": str(
+                BUILD
+                / "coverage/coverage_directed/exu_lsu_state_recovery"
+                / "report/dashboard.txt"
+            ),
+        },
+        "minimum_product_instance_line_coverage": args.minimum_line,
+        "minimum_module_definition_line_coverage": (
+            args.minimum_module_line
+        ),
         "system_input_count": len(system_inputs),
         "exu_input_count": len(exu_inputs),
         "leaf_module_input_count": len(unit_inputs),

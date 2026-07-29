@@ -48,6 +48,11 @@ TARGET_GROUPS = (
         + line_range(1593, 1594),
     ),
     TargetGroup(
+        "exu_lsu_power_on_state_recovery",
+        re.compile(r"^exu_lsu$"),
+        (1829,),
+    ),
+    TargetGroup(
         "dispatch_pipe_hot_cache_stale",
         re.compile(r"^dispatch_pipe$"),
         (522,),
@@ -89,9 +94,9 @@ TARGET_GROUPS = (
         + line_range(208, 213),
     ),
     TargetGroup(
-        "mul_segmented_slow_low_result",
+        "mul_segmented_low_result_selects_and_invalid_op",
         re.compile(r"^mul$"),
-        (504,),
+        (454, 504, 505, 507),
     ),
     TargetGroup(
         "hdu_owner_recovery",
@@ -101,15 +106,9 @@ TARGET_GROUPS = (
 )
 
 REVIEWED_UNREACHABLE_LINES = {
-    ("exu_lsu", 1829),
     ("mul", 398),
     ("mul", 399),
-    ("mul", 454),
-    ("mul", 505),
-    ("mul", 507),
     ("mul", 585),
-    ("mul", 594),
-    ("mul", 595),
     ("mul", 656),
     ("mul", 659),
     ("mul", 660),
