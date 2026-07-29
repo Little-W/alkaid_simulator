@@ -1995,7 +1995,7 @@ module dispatch #(
     end
 
     // 实例化HDU模块
-    hdu #(
+    hdu_select #(
         .PIPELINE_STAGES(PIPELINE_STAGES)
     ) u_hdu (
         .clk(clk),
@@ -2029,6 +2029,8 @@ module dispatch #(
         .alloc_ex_info_bus_i(issue_ex_info_bus),
         .commit_valid_i(commit_valid_i),
         .commit_id_i(commit_id_i),
+        .commit_reg_we_i(commit_reg_we_i),
+        .commit_reg_waddr_i(commit_reg_waddr_i),
         .commit_id_o(hdu_long_inst_id),
         .long_inst_atom_lock_o(long_inst_atom_lock_o),
         .non_alu_busy_o(hdu_non_alu_busy),
