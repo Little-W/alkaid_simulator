@@ -25,7 +25,9 @@
 `include "defines.svh"
 
 // 冒险检测单元 - 乱序发射记分牌
-module hdu (
+module hdu #(
+    parameter int PIPELINE_STAGES = 5
+) (
     input wire clk,
     input wire rst_n,
 
@@ -41,6 +43,8 @@ module hdu (
     input wire                          held_rs1_alloc_match_i,
     input wire                          held_rs2_alloc_match_i,
     input wire [   `REG_ADDR_WIDTH-1:0] rd_addr,
+    input wire [   `REG_ADDR_WIDTH-1:0] rs1_addr_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] rs2_addr_i,
     input wire                          rd_we,
     input wire                          rs1_re,
     input wire                          rs2_re,
@@ -263,12 +267,27 @@ module hdu (
         id_to_onehot(commit_id_i) : {FIFO_DEPTH{1'b0}};
     wire [FIFO_DEPTH-1:0] rollback_oh = rollback_last_push ?
         id_to_onehot(prev_fifo_push_id) : {FIFO_DEPTH{1'b0}};
-    wire [FIFO_DEPTH-1:0] rs1_live_oh = rs1_dep_oh_q & ~commit_oh;
-    wire [FIFO_DEPTH-1:0] rs2_live_oh = rs2_dep_oh_q & ~commit_oh;
+    // With the decoded ID payload register removed, next_rs*_addr_i is the
+    // live instruction's address rather than a one-cycle look-ahead. Query
+    // the owner map directly in that profile; owner_alloc_q supplies the
+    // producer accepted on the preceding edge while deliberately avoiding
+    // the current instruction's allocation (which would be a self-hazard).
+    wire [FIFO_DEPTH-1:0] direct_rs1_dep_oh =
+        next_rs1_base_live ? id_to_onehot(next_rs1_base_id) :
+        {FIFO_DEPTH{1'b0}};
+    wire [FIFO_DEPTH-1:0] direct_rs2_dep_oh =
+        next_rs2_base_live ? id_to_onehot(next_rs2_base_id) :
+        {FIFO_DEPTH{1'b0}};
+    wire [FIFO_DEPTH-1:0] rs1_query_oh =
+        (PIPELINE_STAGES == 4) ? direct_rs1_dep_oh : rs1_dep_oh_q;
+    wire [FIFO_DEPTH-1:0] rs2_query_oh =
+        (PIPELINE_STAGES == 4) ? direct_rs2_dep_oh : rs2_dep_oh_q;
+    wire [FIFO_DEPTH-1:0] rs1_live_oh = rs1_query_oh & ~commit_oh;
+    wire [FIFO_DEPTH-1:0] rs2_live_oh = rs2_query_oh & ~commit_oh;
     wire [`COMMIT_ID_WIDTH-1:0] rs1_latest_id =
-        onehot_to_id(rs1_dep_oh_q);
+        onehot_to_id(rs1_query_oh);
     wire [`COMMIT_ID_WIDTH-1:0] rs2_latest_id =
-        onehot_to_id(rs2_dep_oh_q);
+        onehot_to_id(rs2_query_oh);
     // Same-cycle commit remains immediately visible, exactly as in the old
     // asynchronous query.  Rollback state changes only at the edge and is
     // reflected by the sidecar update below.
@@ -374,6 +393,8 @@ module hdu (
 
     wire rs1_exu_bypass_ready = alu_src_op1 || lsu_src_op1 || mul_src_op1;
     wire rs2_exu_bypass_ready = alu_src_op2 || lsu_src_op2 || mul_src_op2;
+    // PIPELINE_STAGES=3 selects hdu_stage3_compact in hdu_select, so this
+    // registered-profile implementation serves only profiles 4 and above.
     wire rs1_dep_ready = rs1_exu_bypass_ready || rs1_agu_forward;
     wire rs2_dep_ready = rs2_exu_bypass_ready;
 
@@ -619,5 +640,340 @@ module hdu (
          (is_csr_inst && ordered_busy));
     assign hazard_blocked_o = raw_hazard_o || waw_blocked_o ||
                               struct_hazard_o || barrier_hazard_o;
+
+endmodule
+
+// Profile selector kept in this source file so packaged-IP file lists do not
+// need another RTL member.  Registered profiles retain the full bypass-aware
+// scoreboard above; the direct three-stage profile uses the compact owner
+// scoreboard below.
+module hdu_select #(
+    parameter int PIPELINE_STAGES = 5
+) (
+    input wire clk,
+    input wire rst_n,
+    input wire rd_we_valid,
+    input wire id_payload_advance_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] next_rs1_addr_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] next_rs2_addr_i,
+    input wire held_rs1_alloc_match_i,
+    input wire held_rs2_alloc_match_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] rd_addr,
+    input wire [   `REG_ADDR_WIDTH-1:0] rs1_addr_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] rs2_addr_i,
+    input wire rd_we,
+    input wire rs1_re,
+    input wire rs2_re,
+    input wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus,
+    input wire inst_valid_i,
+    input wire is_mem_inst_i,
+    input wire is_mem_store_i,
+    input wire bjp_cond_compare_i,
+    input wire full_barrier_i,
+    input wire [(1 << `COMMIT_ID_WIDTH)-1:0] agu_forward_valid_i,
+    input wire lsu_load_bypass_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] lsu_load_bypass_id_i,
+    input wire mul_bypass_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] mul_bypass_id_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] alloc_rd_addr_i,
+    input wire alloc_rd_we_i,
+    input wire [`EX_INFO_BUS_WIDTH-1:0] alloc_ex_info_bus_i,
+    input wire commit_valid_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
+    input wire commit_reg_we_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] commit_reg_waddr_i,
+    input wire flush_pop_i,
+    output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,
+    output wire long_inst_atom_lock_o,
+    output wire non_alu_busy_o,
+    output wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op1_o,
+    output wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op2_o,
+    output wire bypass_bank_op1_o,
+    output wire bypass_bank_op2_o,
+    output wire alu_result_bank_o,
+    output wire waw_hazard_o,
+    output wire waw_blocked_o,
+    output wire fifo_full_o,
+    output wire struct_hazard_o,
+    output wire barrier_hazard_o,
+    output wire raw_hazard_o,
+    output wire hazard_blocked_o,
+    output wire rs1_dep_blocked_o,
+    output wire rs2_dep_blocked_o,
+    output wire agu_forward_op1_o,
+    output wire agu_forward_candidate_op1_o,
+    output wire rs1_dep_valid_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] rs1_dep_id_o,
+    output wire rs1_dep_has_older_o,
+    output wire rs2_dep_valid_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] rs2_dep_id_o,
+    output wire rs2_dep_has_older_o
+);
+    generate
+        if (PIPELINE_STAGES == 3) begin : gen_three_stage
+            hdu_stage3_compact u_hdu (.*);
+        end else begin : gen_registered
+            hdu #(
+                .PIPELINE_STAGES(PIPELINE_STAGES)
+            ) u_hdu (.*);
+        end
+    endgenerate
+endmodule
+
+// Compact scoreboard for the direct IF/EX/WB profile.
+//
+// The registered profiles need producer-class bypass banks and dependency
+// sidecars.  Stage 3 deliberately holds every dependent current instruction
+// in the wait slot until registered WBU completion, so retaining those tables
+// builds a large general-purpose mux network that has no behavioral consumer.
+// Keep only:
+//   * four live commit tokens for independent/multi-cycle producers;
+//   * a youngest-owner RAM per source query port;
+//   * architectural busy/WAW-block bitmaps; and
+//   * the producer class bits required by the registered AGU-forward capture.
+module hdu_stage3_compact (
+    input wire clk,
+    input wire rst_n,
+    input wire rd_we_valid,
+    input wire id_payload_advance_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] next_rs1_addr_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] next_rs2_addr_i,
+    input wire held_rs1_alloc_match_i,
+    input wire held_rs2_alloc_match_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] rd_addr,
+    input wire [   `REG_ADDR_WIDTH-1:0] rs1_addr_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] rs2_addr_i,
+    input wire rd_we,
+    input wire rs1_re,
+    input wire rs2_re,
+    input wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus,
+    input wire inst_valid_i,
+    input wire is_mem_inst_i,
+    input wire is_mem_store_i,
+    input wire bjp_cond_compare_i,
+    input wire full_barrier_i,
+    input wire [(1 << `COMMIT_ID_WIDTH)-1:0] agu_forward_valid_i,
+    input wire lsu_load_bypass_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] lsu_load_bypass_id_i,
+    input wire mul_bypass_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] mul_bypass_id_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] alloc_rd_addr_i,
+    input wire alloc_rd_we_i,
+    input wire [`EX_INFO_BUS_WIDTH-1:0] alloc_ex_info_bus_i,
+    input wire commit_valid_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
+    input wire commit_reg_we_i,
+    input wire [   `REG_ADDR_WIDTH-1:0] commit_reg_waddr_i,
+    input wire flush_pop_i,
+    output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,
+    output wire long_inst_atom_lock_o,
+    output wire non_alu_busy_o,
+    output wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op1_o,
+    output wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op2_o,
+    output wire bypass_bank_op1_o,
+    output wire bypass_bank_op2_o,
+    output wire alu_result_bank_o,
+    output wire waw_hazard_o,
+    output wire waw_blocked_o,
+    output wire fifo_full_o,
+    output wire struct_hazard_o,
+    output wire barrier_hazard_o,
+    output wire raw_hazard_o,
+    output wire hazard_blocked_o,
+    output wire rs1_dep_blocked_o,
+    output wire rs2_dep_blocked_o,
+    output wire agu_forward_op1_o,
+    output wire agu_forward_candidate_op1_o,
+    output wire rs1_dep_valid_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] rs1_dep_id_o,
+    output wire rs1_dep_has_older_o,
+    output wire rs2_dep_valid_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] rs2_dep_id_o,
+    output wire rs2_dep_has_older_o
+);
+    localparam int FIFO_DEPTH = (1 << `COMMIT_ID_WIDTH);
+    localparam int REG_COUNT = (1 << `REG_ADDR_WIDTH);
+
+    reg [FIFO_DEPTH-1:0] slot_valid;
+    reg [`REG_ADDR_WIDTH-1:0] slot_rd_addr [0:FIFO_DEPTH-1];
+    reg [FIFO_DEPTH-1:0] slot_is_alu;
+    reg [FIFO_DEPTH-1:0] slot_ordered;
+    reg [FIFO_DEPTH-1:0] slot_waw_blocked;
+
+    // Two asynchronous read ports require two tiny distributed-RAM copies.
+    // They are written only on an accepted allocation. Slot validity and the
+    // retained destination qualify stale contents after completion/rollback,
+    // avoiding a resettable per-register bitmap with two indexed writes.
+    (* ram_style = "distributed" *)
+    reg [`COMMIT_ID_WIDTH-1:0] owner_rs1 [0:REG_COUNT-1];
+    (* ram_style = "distributed" *)
+    reg [`COMMIT_ID_WIDTH-1:0] owner_rs2 [0:REG_COUNT-1];
+
+    reg prev_alloc_valid;
+    reg [`COMMIT_ID_WIDTH-1:0] prev_alloc_id;
+    reg alu_alloc_bank;
+    integer owner_init_i;
+
+    initial begin
+        for (owner_init_i = 0; owner_init_i < REG_COUNT;
+             owner_init_i = owner_init_i + 1) begin
+            owner_rs1[owner_init_i] = {`COMMIT_ID_WIDTH{1'b0}};
+            owner_rs2[owner_init_i] = {`COMMIT_ID_WIDTH{1'b0}};
+        end
+    end
+
+    wire [FIFO_DEPTH-1:0] free_slots = ~slot_valid;
+    assign fifo_full_o = ~(|free_slots);
+    assign commit_id_o =
+        free_slots[0] ? `COMMIT_ID_WIDTH'd0 :
+        free_slots[1] ? `COMMIT_ID_WIDTH'd1 :
+        free_slots[2] ? `COMMIT_ID_WIDTH'd2 :
+        free_slots[3] ? `COMMIT_ID_WIDTH'd3 :
+                        `COMMIT_ID_WIDTH'd0;
+
+    wire rollback_last_alloc = flush_pop_i && prev_alloc_valid;
+    wire [`REG_ADDR_WIDTH-1:0] rollback_rd_addr =
+        slot_rd_addr[prev_alloc_id];
+    wire commit_slot_match =
+        commit_valid_i && slot_valid[commit_id_i] &&
+        (slot_rd_addr[commit_id_i] == commit_reg_waddr_i);
+
+    wire [`COMMIT_ID_WIDTH-1:0] rs1_owner_id = owner_rs1[rs1_addr_i];
+    wire [`COMMIT_ID_WIDTH-1:0] rs2_owner_id = owner_rs2[rs2_addr_i];
+    wire rs1_owner_live =
+        slot_valid[rs1_owner_id] &&
+        !(commit_valid_i && (commit_id_i == rs1_owner_id)) &&
+        !(rollback_last_alloc && (prev_alloc_id == rs1_owner_id)) &&
+        (slot_rd_addr[rs1_owner_id] == rs1_addr_i);
+    wire rs2_owner_live =
+        slot_valid[rs2_owner_id] &&
+        !(commit_valid_i && (commit_id_i == rs2_owner_id)) &&
+        !(rollback_last_alloc && (prev_alloc_id == rs2_owner_id)) &&
+        (slot_rd_addr[rs2_owner_id] == rs2_addr_i);
+    wire rs1_raw = rs1_re && rs1_owner_live;
+    wire rs2_raw = rs2_re && rs2_owner_live;
+
+    assign rs1_dep_valid_o = rs1_raw;
+    assign rs2_dep_valid_o = rs2_raw;
+    assign rs1_dep_id_o =
+        rs1_raw ? rs1_owner_id : {`COMMIT_ID_WIDTH{1'b0}};
+    assign rs2_dep_id_o =
+        rs2_raw ? rs2_owner_id : {`COMMIT_ID_WIDTH{1'b0}};
+    assign rs1_dep_blocked_o = rs1_raw;
+    assign rs2_dep_blocked_o = rs2_raw;
+    assign rs1_dep_has_older_o = 1'b0;
+    assign rs2_dep_has_older_o = 1'b0;
+    assign raw_hazard_o =
+        inst_valid_i && (rs1_dep_blocked_o || rs2_dep_blocked_o);
+
+    // Stage 3 does not feed a current dependency directly back into EXU.  The
+    // wait slot wakes from registered writeback or the producer's explicit
+    // bypass pulse, so all current EXU bypass selectors are constants.
+    assign bypass_src_op1_o = {`BYPASS_SRC_WIDTH{1'b0}};
+    assign bypass_src_op2_o = {`BYPASS_SRC_WIDTH{1'b0}};
+    assign bypass_bank_op1_o = 1'b0;
+    assign bypass_bank_op2_o = 1'b0;
+
+    wire rs1_agu_candidate =
+        is_mem_inst_i && rs1_raw && slot_is_alu[rs1_owner_id];
+    assign agu_forward_candidate_op1_o = rs1_agu_candidate;
+    assign agu_forward_op1_o =
+        rs1_agu_candidate && agu_forward_valid_i[rs1_owner_id];
+
+    wire [FIFO_DEPTH-1:0] rd_waw_blocked_vec;
+    genvar waw_slot;
+    generate
+        for (waw_slot = 0; waw_slot < FIFO_DEPTH;
+             waw_slot = waw_slot + 1) begin : gen_waw_scan
+            assign rd_waw_blocked_vec[waw_slot] =
+                rd_we && slot_valid[waw_slot] &&
+                !(commit_valid_i && (commit_id_i == waw_slot)) &&
+                (slot_rd_addr[waw_slot] == rd_addr) &&
+                slot_waw_blocked[waw_slot];
+        end
+    endgenerate
+    assign waw_hazard_o = |rd_waw_blocked_vec;
+    assign waw_blocked_o = inst_valid_i && waw_hazard_o;
+
+    wire [FIFO_DEPTH-1:0] ordered_live_slots =
+        slot_valid &
+        ~(commit_valid_i ?
+            ({{(FIFO_DEPTH-1){1'b0}}, 1'b1} << commit_id_i) :
+            {FIFO_DEPTH{1'b0}});
+    wire scoreboard_busy = |slot_valid;
+    wire ordered_busy = |(ordered_live_slots & slot_ordered);
+    wire is_bjp_inst = (ex_info_bus == `EX_INFO_BJP);
+    wire is_csr_inst = (ex_info_bus == `EX_INFO_CSR);
+
+    assign long_inst_atom_lock_o = scoreboard_busy;
+    assign non_alu_busy_o = ordered_busy;
+    assign struct_hazard_o = inst_valid_i && rd_we && fifo_full_o;
+    assign barrier_hazard_o =
+        inst_valid_i &&
+        ((is_bjp_inst && ordered_busy) ||
+         (full_barrier_i && scoreboard_busy) ||
+         (is_mem_store_i && ordered_busy) ||
+         (is_csr_inst && ordered_busy));
+    assign hazard_blocked_o =
+        raw_hazard_o || waw_blocked_o ||
+        struct_hazard_o || barrier_hazard_o;
+
+    wire alloc_is_alu = (alloc_ex_info_bus_i == `EX_INFO_ALU);
+    wire alloc_waw_block =
+        alloc_ex_info_bus_i[1] ||
+        (alloc_ex_info_bus_i == `EX_INFO_BJP);
+    wire alloc_ordered =
+        (alloc_ex_info_bus_i[2] && !alloc_ex_info_bus_i[0]) ||
+        (!alloc_ex_info_bus_i[2] && alloc_ex_info_bus_i[1] &&
+         alloc_ex_info_bus_i[0]);
+    wire alloc_alu_result =
+        rd_we_valid && alloc_rd_we_i &&
+        ((alloc_ex_info_bus_i == `EX_INFO_ALU) ||
+         (alloc_ex_info_bus_i == `EX_INFO_BJP));
+
+    assign alu_result_bank_o = alu_alloc_bank;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            slot_valid <= {FIFO_DEPTH{1'b0}};
+            prev_alloc_valid <= 1'b0;
+            alu_alloc_bank <= 1'b0;
+        end else begin
+            if (commit_slot_match) begin
+                slot_valid[commit_id_i] <= 1'b0;
+                if (prev_alloc_valid && (prev_alloc_id == commit_id_i))
+                    prev_alloc_valid <= 1'b0;
+            end
+
+            if (rollback_last_alloc) begin
+                slot_valid[prev_alloc_id] <= 1'b0;
+                prev_alloc_valid <= 1'b0;
+            end
+
+            if (rd_we_valid) begin
+                slot_valid[commit_id_o] <= 1'b1;
+                slot_rd_addr[commit_id_o] <= alloc_rd_addr_i;
+                slot_is_alu[commit_id_o] <= alloc_is_alu;
+                slot_ordered[commit_id_o] <= alloc_ordered;
+                slot_waw_blocked[commit_id_o] <=
+                    alloc_rd_we_i && alloc_waw_block;
+                prev_alloc_valid <= 1'b1;
+                prev_alloc_id <= commit_id_o;
+            end
+
+            if (alloc_alu_result)
+                alu_alloc_bank <= ~alu_alloc_bank;
+        end
+    end
+
+    // Owner payloads never need reset: slot validity and the destination
+    // equality make their power-up and post-completion values unobservable.
+    always @(posedge clk) begin
+        if (rd_we_valid && alloc_rd_we_i &&
+            (alloc_rd_addr_i != `ZeroReg)) begin
+            owner_rs1[alloc_rd_addr_i] <= commit_id_o;
+            owner_rs2[alloc_rd_addr_i] <= commit_id_o;
+        end
+    end
 
 endmodule

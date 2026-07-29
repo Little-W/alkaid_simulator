@@ -27,6 +27,7 @@
 // alkaid soc顶层模块
 module alkaid_soc_top #(
     parameter bit ENABLE_RV64            = `IS_RV64,
+    parameter int PIPELINE_STAGES        = `PIPELINE_STAGES,
     parameter bit ENABLE_ZBA             = `HAS_ZBA,
     parameter bit ENABLE_ZBB             = `HAS_ZBB,
     parameter bit ENABLE_ZBS             = `HAS_ZBS,
@@ -304,13 +305,17 @@ module alkaid_soc_top #(
     wire [`REG_DATA_WIDTH-1:0]  clint_csr_mie_o;
     wire                        clint_ext_int_req;
 
-    // Preserve all public/default configuration values.  Select the existing
-    // legacy predictor inside the compact SoC implementation only.
+    // Preserve all public/default configuration values.  The shortened pipe
+    // still needs the legacy predictor in the default profile: resolving every
+    // loop branch in EX removes more throughput than the shallower recovery
+    // path can recover.  Enhanced prediction remains selected explicitly by
+    // the performance profile.
     localparam bit USE_LEGACY_BPU =
-        ENABLE_LSU_HOT_CACHE || !ENABLE_BPU_ENHANCED;
+        (ENABLE_LSU_HOT_CACHE || !ENABLE_BPU_ENHANCED);
 
     // alkaid处理器核模块例化
     core_top #(
+        .PIPELINE_STAGES       (PIPELINE_STAGES),
         .ENABLE_RV64           (ENABLE_RV64),
         .ENABLE_ZBA            (ENABLE_ZBA),
         .ENABLE_ZBB            (ENABLE_ZBB),
@@ -411,7 +416,9 @@ module alkaid_soc_top #(
     );
 
     // 外部CLINT模块例化
-    clint u_clint (
+    clint #(
+        .PIPELINE_STAGES(PIPELINE_STAGES)
+    ) u_clint (
         .clk               (clk),
         .rst_n             (rst_n),
         .inst_addr_i       (clint_inst_addr_o),

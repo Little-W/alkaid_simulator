@@ -25,7 +25,9 @@
 `include "defines.svh"
 
 // 写回单元 - 负责寄存器写回逻辑和仲裁优先级
-module wbu (
+module wbu #(
+    parameter int PIPELINE_STAGES = 5
+) (
     input wire clk,
     input wire rst_n,
 
@@ -95,6 +97,189 @@ module wbu (
     output wire                       csr_we_o,
     output wire [`BUS_ADDR_WIDTH-1:0] csr_waddr_o
 );
+
+    generate
+        if (PIPELINE_STAGES == 3) begin : gen_three_stage_wbu
+            wire lsu_active = lsu_reg_we_i;
+            wire mul_active = mul_reg_we_i;
+            wire div_active = div_reg_we_i;
+            wire csr_reg_active = csr_reg_we_i;
+            wire alu_active = alu_reg_we_i;
+
+            // The direct execute path can produce an ALU result in the same
+            // cycle that an older LSU/MUL result returns.  Stalling execute in
+            // every such cycle serializes otherwise-independent arithmetic.
+            // Retain a two-entry ALU skid queue so those results can drain
+            // behind the long producer without feeding writeback pressure back
+            // into fetch/decode.
+            wire [`REG_DATA_WIDTH-1:0] alu_fifo_wdata;
+            wire [ `REG_ADDR_WIDTH-1:0] alu_fifo_waddr;
+            wire [`COMMIT_ID_WIDTH-1:0] alu_fifo_commit_id;
+            wire alu_fifo_full;
+            wire alu_fifo_empty;
+            wire alu_fifo_push;
+            wire alu_fifo_pop;
+
+            reg_wb_fifo #(
+                .FIFO_DEPTH(2)
+            ) stage3_alu_fifo (
+                .clk        (clk),
+                .rst_n      (rst_n),
+                .wdata_i    (alu_reg_wdata_i),
+                .waddr_i    (alu_reg_waddr_i),
+                .commit_id_i(alu_commit_id_i),
+                .push       (alu_fifo_push),
+                .pop        (alu_fifo_pop),
+                .wdata_o    (alu_fifo_wdata),
+                .waddr_o    (alu_fifo_waddr),
+                .commit_id_o(alu_fifo_commit_id),
+                .full       (alu_fifo_full),
+                .empty      (alu_fifo_empty),
+                .count      ()
+            );
+
+            wire non_alu_active =
+                lsu_active || mul_active || div_active || csr_reg_active;
+            assign alu_fifo_pop = !non_alu_active && !alu_fifo_empty;
+            wire alu_direct_select =
+                alu_active && !non_alu_active && alu_fifo_empty;
+            assign alu_fifo_push =
+                alu_active && !alu_direct_select &&
+                (!alu_fifo_full || alu_fifo_pop);
+
+            // A simultaneous pop frees a full queue on the same edge, allowing
+            // one independent ALU result to be accepted every cycle.
+            assign mul_ready_o = !lsu_active;
+            assign div_ready_o = !lsu_active && !mul_active;
+            assign csr_ready_o =
+                !lsu_active && !mul_active && !div_active;
+            assign alu_ready_o = !alu_fifo_full || alu_fifo_pop;
+
+            // Filter stale WAW completions with one tiny inverse owner map.
+            // This lets a buffered old ALU result retire its scoreboard token
+            // without overwriting a younger value for the same architectural
+            // register.
+            localparam int STAGE3_WB_REG_COUNT = (1 << `REG_ADDR_WIDTH);
+            (* ram_style = "distributed" *)
+            reg [`COMMIT_ID_WIDTH-1:0]
+                stage3_wb_owner [0:STAGE3_WB_REG_COUNT-1];
+
+            logic [`REG_DATA_WIDTH-1:0] selected_wdata;
+            logic [`REG_ADDR_WIDTH-1:0] selected_waddr;
+            logic [`COMMIT_ID_WIDTH-1:0] selected_commit_id;
+            logic selected_valid;
+
+            always_comb begin
+                selected_wdata = `ZeroWord;
+                selected_waddr = `ZeroReg;
+                selected_commit_id = {`COMMIT_ID_WIDTH{1'b0}};
+                selected_valid = 1'b0;
+
+                if (lsu_active) begin
+                    selected_wdata = lsu_reg_wdata_i;
+                    selected_waddr = lsu_reg_hot_we_i ?
+                        lsu_hot_reg_waddr_i : lsu_pending_reg_waddr_i;
+                    selected_commit_id = lsu_reg_hot_we_i ?
+                        lsu_hot_commit_id_i : lsu_pending_commit_id_i;
+                    selected_valid = 1'b1;
+                end else if (mul_active) begin
+                    selected_wdata = mul_reg_wdata_i;
+                    selected_waddr = mul_reg_waddr_i;
+                    selected_commit_id = mul_commit_id_i;
+                    selected_valid = 1'b1;
+                end else if (div_active) begin
+                    selected_wdata = div_reg_wdata_i;
+                    selected_waddr = div_reg_waddr_i;
+                    selected_commit_id = div_commit_id_i;
+                    selected_valid = 1'b1;
+                end else if (csr_reg_active) begin
+                    selected_wdata = csr_reg_wdata_i;
+                    selected_waddr = csr_reg_waddr_i;
+                    selected_commit_id = csr_commit_id_i;
+                    selected_valid = 1'b1;
+                end else if (!alu_fifo_empty) begin
+                    selected_wdata = alu_fifo_wdata;
+                    selected_waddr = alu_fifo_waddr;
+                    selected_commit_id = alu_fifo_commit_id;
+                    selected_valid = 1'b1;
+                end else if (alu_active) begin
+                    selected_wdata = alu_reg_wdata_i;
+                    selected_waddr = alu_reg_waddr_i;
+                    selected_commit_id = alu_commit_id_i;
+                    selected_valid = 1'b1;
+                end
+            end
+
+            wire selected_owner_forward =
+                alloc_valid_i && (alloc_waddr_i == selected_waddr);
+            wire selected_owner_match =
+                selected_valid && (selected_waddr != `ZeroReg) &&
+                (selected_owner_forward ?
+                    (alloc_commit_id_i == selected_commit_id) :
+                    (stage3_wb_owner[selected_waddr] ==
+                     selected_commit_id));
+
+            always_ff @(posedge clk) begin
+                if (alloc_valid_i) begin
+                    stage3_wb_owner[alloc_waddr_i] <= alloc_commit_id_i;
+                end
+            end
+
+            logic [`REG_DATA_WIDTH-1:0] reg_wdata_q;
+            logic [`REG_ADDR_WIDTH-1:0] reg_waddr_q;
+            logic [`COMMIT_ID_WIDTH-1:0] commit_id_q;
+            logic reg_we_q;
+            logic commit_valid_q;
+            logic csr_we_q;
+            logic [`REG_DATA_WIDTH-1:0] csr_wdata_q;
+            logic [`BUS_ADDR_WIDTH-1:0] csr_waddr_q;
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    reg_we_q <= 1'b0;
+                    commit_valid_q <= 1'b0;
+                    csr_we_q <= 1'b0;
+                end else begin
+                    reg_we_q <= selected_owner_match;
+                    // The three-stage dispatch scoreboard does not allocate
+                    // architectural x0.  Suppress the matching completion as
+                    // well so a jump's delayed x0 result cannot clear a slot
+                    // that has already been recycled for the redirect target.
+                    commit_valid_q <=
+                        selected_valid && (selected_waddr != `ZeroReg);
+                    // CSR state has its own architectural write port and can
+                    // update in parallel with a completing long instruction.
+                    csr_we_q <= csr_we_i;
+                end
+            end
+
+            always_ff @(posedge clk) begin
+                reg_wdata_q <= selected_wdata;
+                reg_waddr_q <= selected_waddr;
+                commit_id_q <= selected_commit_id;
+                csr_wdata_q <= csr_wdata_i;
+                csr_waddr_q <= csr_waddr_i;
+            end
+
+            assign reg_wdata_o = reg_wdata_q;
+            assign reg_we_o = reg_we_q;
+            assign reg_waddr_o = reg_waddr_q;
+            assign commit_valid_o = commit_valid_q;
+            assign commit_id_o = commit_id_q;
+            assign reg_wdata_src_sel_o = 3'd1;
+            assign reg_wdata_candidates_o[0] = `ZeroWord;
+            assign reg_wdata_candidates_o[1] = reg_wdata_q;
+            assign reg_wdata_candidates_o[2] = `ZeroWord;
+            assign reg_wdata_candidates_o[3] = `ZeroWord;
+            assign reg_wdata_candidates_o[4] = `ZeroWord;
+            assign reg_wdata_candidates_o[5] = `ZeroWord;
+            assign reg_wdata_candidates_o[6] = `ZeroWord;
+            assign reg_wdata_candidates_o[7] = `ZeroWord;
+            assign csr_wdata_o = csr_wdata_q;
+            assign csr_we_o = csr_we_q;
+            assign csr_waddr_o = csr_waddr_q;
+
+        end else begin : gen_registered_wbu
 
     // === 使用FIFO模块实例化各种缓冲区 ===
     localparam int unsigned MUL_FIFO_DEPTH = 1;
@@ -202,21 +387,31 @@ module wbu (
     reg [ `REG_ADDR_WIDTH-1:0] wb_alloc_waddr_q;
     reg [`COMMIT_ID_WIDTH-1:0] wb_alloc_commit_id_q;
 
+    wire lsu_pending_owner_forward_now =
+        (PIPELINE_STAGES == 3) && alloc_valid_i &&
+        (alloc_waddr_i == lsu_pending_reg_waddr_i);
     wire lsu_pending_owner_forward =
         wb_alloc_valid_q &&
         (wb_alloc_waddr_q == lsu_pending_reg_waddr_i);
     wire lsu_pending_owner_match =
         (lsu_pending_reg_waddr_i != `ZeroReg) &&
-        (lsu_pending_owner_forward ?
+        (lsu_pending_owner_forward_now ?
+            (alloc_commit_id_i == lsu_pending_commit_id_i) :
+         lsu_pending_owner_forward ?
             (wb_alloc_commit_id_q == lsu_pending_commit_id_i) :
             (wb_reg_owner_lsu_pending[lsu_pending_reg_waddr_i] ==
              lsu_pending_commit_id_i));
+    wire lsu_hot_owner_forward_now =
+        (PIPELINE_STAGES == 3) && alloc_valid_i &&
+        (alloc_waddr_i == lsu_hot_reg_waddr_i);
     wire lsu_hot_owner_forward =
         wb_alloc_valid_q &&
         (wb_alloc_waddr_q == lsu_hot_reg_waddr_i);
     wire lsu_hot_owner_match =
         (lsu_hot_reg_waddr_i != `ZeroReg) &&
-        (lsu_hot_owner_forward ?
+        (lsu_hot_owner_forward_now ?
+            (alloc_commit_id_i == lsu_hot_commit_id_i) :
+         lsu_hot_owner_forward ?
             (wb_alloc_commit_id_q == lsu_hot_commit_id_i) :
             (wb_reg_owner_lsu_hot[lsu_hot_reg_waddr_i] ==
              lsu_hot_commit_id_i));
@@ -320,11 +515,16 @@ module wbu (
         end
     end
 
+    wire non_lsu_owner_forward_now =
+        (PIPELINE_STAGES == 3) && alloc_valid_i &&
+        (alloc_waddr_i == non_lsu_reg_waddr);
     wire non_lsu_owner_forward =
         wb_alloc_valid_q && (wb_alloc_waddr_q == non_lsu_reg_waddr);
     wire non_lsu_owner_match =
         non_lsu_valid && (non_lsu_reg_waddr != `ZeroReg) &&
-        (non_lsu_owner_forward ?
+        (non_lsu_owner_forward_now ?
+            (alloc_commit_id_i == non_lsu_commit_id) :
+         non_lsu_owner_forward ?
             (wb_alloc_commit_id_q == non_lsu_commit_id) :
             (wb_reg_owner[non_lsu_reg_waddr] == non_lsu_commit_id));
 
@@ -491,6 +691,9 @@ module wbu (
     // 长指令完成信号（改为流水寄存器输出）
     assign commit_valid_o = commit_valid_ff;
     assign commit_id_o    = commit_id_ff;
+
+        end
+    endgenerate
 
 endmodule
 

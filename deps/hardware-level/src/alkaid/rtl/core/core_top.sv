@@ -27,6 +27,7 @@
 // alkaid处理器核顶层模块
 module core_top #(
     parameter bit ENABLE_RV64            = 1'b0,
+    parameter int PIPELINE_STAGES        = 5,
     parameter bit ENABLE_ZBA             = 1'b0,
     parameter bit ENABLE_ZBB             = 1'b0,
     parameter bit ENABLE_ZBS             = 1'b0,
@@ -131,6 +132,14 @@ module core_top #(
     input  wire                             M1_AXI_RVALID,
     output wire                             M1_AXI_RREADY
 );
+
+    generate
+        if ((PIPELINE_STAGES < 3) || (PIPELINE_STAGES > 6)) begin : gen_invalid_pipeline_stages
+            initial begin
+                $fatal(1, "PIPELINE_STAGES must be one of 3, 4, 5 or 6");
+            end
+        end
+    endgenerate
 
     // pc_reg模块输出信号
     wire [`INST_ADDR_WIDTH-1:0] pc_pc_o;
@@ -457,8 +466,57 @@ module core_top #(
     wire ifu_bru_jump_flag = exu_bru_jump_flag_o && !exu_stall_flag_o;
     wire ifu_int_jump_flag = clint_int_jump_i && !exu_stall_flag_o;
 
+    // The five-stage pipe cannot reach the trap handler before CLINT has
+    // completed its architectural CSR updates.  Removing both middle
+    // boundaries makes that latency assumption false: a handler can read the
+    // old mcause while CLINT is still sequencing MEPC/MSTATUS/MCAUSE.
+    //
+    // Retain only a narrow trap token in the three-stage profile.  A
+    // synchronous trap request holds the live IF response immediately; the
+    // registered token then keeps the redirected handler out of execute until
+    // the final CLINT CSR write has committed.  MRET has a shorter sequence
+    // and therefore releases on its MSTATUS update.
+    wire stage3_sync_trap_request =
+        (PIPELINE_STAGES == 3) &&
+        (dispatch_sys_op_ecall || dispatch_sys_op_ebreak ||
+         dispatch_sys_op_mret || dispatch_illegal_inst_o ||
+         exu_misaligned_load_o || exu_misaligned_store_o ||
+         misaligned_fetch_o);
+    wire stage3_sync_trap_mret =
+        (PIPELINE_STAGES == 3) && dispatch_sys_op_mret;
+    reg stage3_trap_hold_q;
+    reg stage3_trap_mret_q;
+    wire stage3_trap_csr_done =
+        (PIPELINE_STAGES == 3) && stage3_trap_hold_q && clint_we_i &&
+        (stage3_trap_mret_q ?
+            (clint_waddr_i[11:0] == `CSR_MSTATUS) :
+            (clint_waddr_i[11:0] == `CSR_MCAUSE));
+    wire stage3_trap_hold =
+        (PIPELINE_STAGES == 3) &&
+        (stage3_sync_trap_request || clint_int_assert_i ||
+         stage3_trap_hold_q);
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            stage3_trap_hold_q <= 1'b0;
+            stage3_trap_mret_q <= 1'b0;
+        end else if (PIPELINE_STAGES != 3) begin
+            stage3_trap_hold_q <= 1'b0;
+            stage3_trap_mret_q <= 1'b0;
+        end else if (stage3_trap_csr_done) begin
+            stage3_trap_hold_q <= 1'b0;
+            stage3_trap_mret_q <= 1'b0;
+        end else if (stage3_sync_trap_request || clint_int_assert_i) begin
+            stage3_trap_hold_q <= 1'b1;
+            if (!stage3_trap_hold_q) begin
+                stage3_trap_mret_q <= stage3_sync_trap_mret;
+            end
+        end
+    end
+
     // IFU模块例化
     ifu #(
+        .PIPELINE_STAGES           (PIPELINE_STAGES),
         .ENABLE_RV64              (ENABLE_RV64),
         .ENABLE_C                 (ENABLE_C),
         .BPU_BHT_ENTRIES          (BPU_BHT_ENTRIES),
@@ -542,7 +600,9 @@ module core_top #(
     );
 
     // ctrl模块例化 - 修改使用来自dispatch的HDU暂停信号
-    ctrl u_ctrl (
+    ctrl #(
+        .PIPELINE_STAGES(PIPELINE_STAGES)
+    ) u_ctrl (
         .clk               (clk),
         .rst_n             (rst_n),
         .jump_flag_i       (exu_jump_flag_o),
@@ -550,7 +610,8 @@ module core_top #(
         .atom_opt_busy_i   (atom_opt_busy),
         .stall_flag_ex_i   (exu_stall_flag_o),
         .flush_flag_clint_i(clint_int_assert_i),     // 添加连接到clint的flush信号
-        .stall_flag_hdu_i  (dispatch_stall_flag_o),  // 修改为从dispatch获取HDU暂停信号
+        .stall_flag_hdu_i  (dispatch_stall_flag_o |
+                            stage3_trap_hold),
         .stall_flag_irs_i  (idu_irs_stall_flag_o),   // 添加连接到IDU的IRS暂停信号
         .stall_flag_o      (ctrl_stall_flag_o),
         .jump_flag_o       (ctrl_jump_flag_o),
@@ -600,6 +661,7 @@ module core_top #(
 
     // idu模块例化 - 更新接口，移除长指令ID相关接口
     idu #(
+        .PIPELINE_STAGES(PIPELINE_STAGES),
         .ENABLE_RV64(ENABLE_RV64),
         .ENABLE_ZBA (ENABLE_ZBA),
         .ENABLE_ZBB (ENABLE_ZBB),
@@ -651,6 +713,7 @@ module core_top #(
 
     // 添加dispatch模块例化 - 修改增加新的接口
     dispatch #(
+        .PIPELINE_STAGES       (PIPELINE_STAGES),
         .ENABLE_RV64           (ENABLE_RV64),
         .ENABLE_ZBA            (ENABLE_ZBA),
         .ENABLE_ZBB            (ENABLE_ZBB),
@@ -715,16 +778,23 @@ module core_top #(
         .commit_reg_wdata_candidates_i(wbu_reg_wdata_candidates_o),
 
         // EXU-local bypass release tags; operand data stays out of dispatch.
-        .exu_alu_bypass_valid_i(exu_alu_bypass_valid),
+        .exu_alu_bypass_valid_i(
+            (PIPELINE_STAGES == 3) ? 1'b0 : exu_alu_bypass_valid),
         .exu_alu_bypass_commit_id_i(exu_alu_commit_id_o),
         .exu_alu_bypass_bank_i(exu_alu_bypass_bank_o),
         .exu_alu_bypass_data_i(exu_alu_reg_wdata_o),
-        .exu_alu_agu_forward_valid_i(exu_alu_agu_forward_valid_o),
+        .exu_alu_agu_forward_valid_i(
+            (PIPELINE_STAGES == 3) ? 1'b0 :
+            exu_alu_agu_forward_valid_o),
         .exu_alu_agu_forward_data_i(exu_alu_agu_forward_data_o),
-        .exu_lsu_bypass_valid_i(exu_lsu_reg_we_o),
-        .exu_lsu_bypass_hot_valid_i(exu_lsu_bypass_hot_valid_o),
+        .exu_lsu_bypass_valid_i(
+            (PIPELINE_STAGES == 3) ? 1'b0 : exu_lsu_reg_we_o),
+        .exu_lsu_bypass_hot_valid_i(
+            (PIPELINE_STAGES == 3) ? 1'b0 :
+            exu_lsu_bypass_hot_valid_o),
         .exu_lsu_dtcm_bypass_lookahead_valid_i
-            (exu_lsu_dtcm_bypass_lookahead_valid_o),
+            ((PIPELINE_STAGES == 3) ? 1'b0 :
+             exu_lsu_dtcm_bypass_lookahead_valid_o),
         .exu_lsu_dtcm_bypass_lookahead_commit_id_i
             (exu_lsu_dtcm_bypass_lookahead_commit_id_o),
         .exu_lsu_bypass_commit_id_i(exu_lsu_commit_id_o),
@@ -751,7 +821,9 @@ module core_top #(
             (exu_lsu_hot_cache_meta_fill_valid_o),
         .lsu_hot_cache_meta_fill_beat_i
             (exu_lsu_hot_cache_meta_fill_beat_o),
-        .exu_mul_bypass_valid_i(exu_mul_bypass_valid_o),
+        .exu_mul_bypass_valid_i(
+            (PIPELINE_STAGES == 3) ? 1'b0 :
+            exu_mul_bypass_valid_o),
         .exu_mul_bypass_commit_id_i(exu_mul_commit_id_o),
         // HDU输出信号
         .hazard_stall_o       (dispatch_stall_flag_o),
@@ -875,6 +947,7 @@ module core_top #(
         .LSU_HOT_CACHE_WAYS    (LSU_HOT_CACHE_WAYS),
         .ENABLE_BPU_LEGACY     (ENABLE_BPU_LEGACY),
         .ENABLE_BPU_ENHANCED   (ENABLE_BPU_ENHANCED),
+        .ENABLE_PROFILE4_ALU_BRANCH_COMPARE(PIPELINE_STAGES == 4),
         .BPU_GHR_BITS          (BPU_GHR_BITS)
     ) u_exu (
         .clk(clk),
@@ -1115,7 +1188,9 @@ module core_top #(
     );
 
     // wbu模块例化
-    wbu u_wbu (
+    wbu #(
+        .PIPELINE_STAGES(PIPELINE_STAGES)
+    ) u_wbu (
         .clk  (clk),
         .rst_n(rst_n),
 
