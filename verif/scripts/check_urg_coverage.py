@@ -8,6 +8,38 @@ from pathlib import Path
 import re
 
 
+def read_summary(text: str) -> dict[str, str]:
+    """Return the aggregate URG row without assuming optional columns exist."""
+
+    summary_match = re.search(
+        r"^Total Coverage Summary\s*$([\s\S]*?)(?:^-{3,}\s*$|\Z)",
+        text,
+        re.MULTILINE,
+    )
+    if not summary_match:
+        return {}
+
+    lines = [
+        line.split()
+        for line in summary_match.group(1).splitlines()
+        if line.strip()
+    ]
+    for index, columns in enumerate(lines[:-1]):
+        names = [column.lower() for column in columns]
+        if not names or names[0] != "score":
+            continue
+        values = lines[index + 1]
+        if len(values) != len(names):
+            return {}
+        if any(
+            not re.fullmatch(r"(?:[0-9]+(?:\.[0-9]+)?|--)", value)
+            for value in values
+        ):
+            return {}
+        return dict(zip(names, values, strict=True))
+    return {}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dashboard", type=Path, required=True)
@@ -20,20 +52,11 @@ def main() -> int:
     args = parser.parse_args()
 
     text = args.dashboard.read_text(errors="replace")
-    match = re.search(
-        r"Total Coverage Summary\s+"
-        r"SCORE\s+LINE\s+COND\s+TOGGLE\s+FSM\s+BRANCH\s+ASSERT\s+GROUP\s+"
-        r"([0-9.]+|--)\s+([0-9.]+|--)\s+([0-9.]+|--)\s+"
-        r"([0-9.]+|--)\s+([0-9.]+|--)\s+([0-9.]+|--)\s+"
-        r"([0-9.]+|--)\s+([0-9.]+|--)",
-        text,
-        re.DOTALL,
-    )
-    if not match:
+    summary = read_summary(text)
+    if not summary:
         print(f"FAIL: coverage summary not found in {args.dashboard}")
         return 1
-    names = ["score", "line", "cond", "toggle", "fsm", "branch", "assert", "group"]
-    raw = dict(zip(names, match.groups(), strict=True))[args.metric]
+    raw = summary.get(args.metric, "--")
     if raw == "--":
         print(f"FAIL: {args.metric} coverage is unavailable")
         return 1

@@ -10,6 +10,7 @@
 `define PLIC_INT_OBJS_ADDR 16'h3000
 `define PLIC_NUM_SOURCES 11
 
+// Legacy PLIC register-interface testbench, kept outside synthesizable RTL.
 module plic_tb;
 
     reg clk, rst_n;

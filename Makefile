@@ -21,7 +21,7 @@ ALKAID_UVM_COMPILE_JOBS ?= 4
 ALKAID_UVM_VERILATOR ?= /usr/local/share/verilator5/bin/verilator
 ALKAID_UVM_RTL_ROOT := ${HARDWARE_SRC_DIR}/${CORE}/rtl
 ALKAID_UVM_RTL_FILES := $(shell find ${ALKAID_UVM_RTL_ROOT} -type f \
-	\( -name '*.v' -o -name '*.sv' \) ! -name plic_tb.sv | sort)
+	\( -name '*.v' -o -name '*.sv' \) | sort)
 ALKAID_UVM_RTL_DEFINES := \
 	+define+XLEN=32 \
 	+define+ENABLE_C=0 +define+ENABLE_A=0 \

@@ -2,9 +2,9 @@
 
 本目录提供三层验证：
 
-1. 七个叶子模块隔离 UVM 测试：`mul`、`div`、`gpr`、`agu`、
-   `rvc_decompressor`、`hot_cache_pending_match` 和
-   `plic_priority_arbiter`。
+1. 以 `exu` 为唯一 DUT 边界的模块级自检，通过 EXU 公开接口覆盖
+   ALU、BRU、MUL、DIV、LSU、CSR、旁路和顶层控制；非 EXU 的 `gpr`、
+   `rvc_decompressor`、`plic_priority_arbiter` 保留隔离 UVM 测试。
 2. IFU、IDU、Dispatch、ALU、Mul/Div、LSU、CSR/CLINT、WBU 以及整核的
    系统级聚焦 UVM 测试。
 3. riscv-dv 随机程序、Spike 参考执行和 RTL 的 32 个 GPR 最终架构签名
@@ -12,6 +12,8 @@
 
 完整的 RTL 文件到测试映射见
 [`uvm/module_manifest.yaml`](uvm/module_manifest.yaml)。
+模块 feature list、test case list、覆盖率口径和当前签核结果见
+[`VALIDATION_REPORT.md`](VALIDATION_REPORT.md)。
 
 ## 主机与容器边界
 
@@ -23,7 +25,19 @@
 
 ## 常用命令
 
-叶子模块隔离回归与覆盖率门禁：
+完整模块级签核（EXU 顶层及三个非 EXU 隔离测试）：
+
+```bash
+make -f verif/Makefile module-coverage
+```
+
+只运行 EXU 顶层功能与覆盖率门禁：
+
+```bash
+make -f verif/Makefile exu-coverage
+```
+
+只运行三个非 EXU 隔离 UVM 测试：
 
 ```bash
 make -f verif/Makefile unit-coverage
@@ -91,17 +105,16 @@ Verilator 数据格式，`--write-info` 导出 LCOV。
 - 只在 RTL 文件范围、宏配置和指标名称一致时并排比较最终统计值，并注明
   line、branch、FSM、toggle 的插桩语义仍可能不同。
 
-当前已验证的普通 Verilator 与 UVM+Verilator 回归均为五个基础用例
-32/32 GPR 签名与 Spike 完全一致；UVM+Verilator 的八个聚焦测试也全部
-`tohost PASS`、`UVM_ERROR=0`、`UVM_FATAL=0`。UVM+Verilator 的 RTL
-覆盖率为：全 RTL line 69.48%、branch 58.50%，core RTL line 76.89%、
-branch 63.77%。这些是未做不可达点豁免的原始数据，尚未达到 98%。
+2026-07-29 签核回归中，普通 Verilator 与 UVM+Verilator 的五个基础
+用例均与 Spike 32/32 GPR 签名一致；UVM+Verilator 的八个聚焦测试也
+全部通过。两者的 core native line 原始覆盖率均为 235/301=78.07%，
+经源码哈希绑定的不可达项严格审计后为 235/235=100.00%。
 
-Verilator 当前运行中的 SystemVerilog covergroup 汇总为 0%，所以不把
-它作为功能覆盖率签核来源。功能覆盖率由 Synopsys 流程及 UVM 日志负责；
-最后一次可用报告中，隔离 UVM 和系统 UVM 合并 group coverage 均为
-100%。全 SoC 代码覆盖率当时为 line 67.74%、condition 69.26%、
-toggle 43.33%、FSM 26.83%、branch 62.25%、assertion 66.67%。
+Synopsys 流程的 5 个基础差分用例和 8 个聚焦测试全部通过，功能核原始
+line coverage 为 88.58%，使用 `-excl_strict` 应用审计规则后为
+99.16%，group coverage 为 100%。branch、condition/expression、
+toggle、FSM 指标仍保留原始值，不宣称达到 98%。详细分子、分母和排除
+原则见验证报告。
 
 若 URG 报告阶段异常，可先运行完全不含 UVM、riscv-dv 和 Verilator 的
 单模块自检：
@@ -127,14 +140,14 @@ UVM、riscv-dv 和 Verilator 的 VCS-only 自检可以正常生成 URG 报告。
 - `alkaid_csr`
 
 `alkaid_random` 和 `alkaid_load_store` 是长度受控的可重复回归，长延迟
-M 指令仍由 arithmetic 回归以及 mul/div 隔离测试覆盖。
+M 指令由 arithmetic 回归以及 EXU 顶层的 MUL/DIV 路径测试覆盖。
 
 `testlist.yaml` 还保留了非默认压力项
 `alkaid_random_stress`、`alkaid_load_store_stress` 和
-`alkaid_illegal_ebreak`。它们目前能暴露已有 RTL 问题：长 WAW/依赖流
-中，紧邻的 `AUIPC rd; ADDI rd, rd` 可能丢失高位，随后产生非映射访存并
-触发 PC stuck。运行 `--test all` 会包含这些预期暴露问题的压力项，因此
-不属于通过门禁的默认集合。
+`alkaid_illegal_ebreak`。前两项曾发现 `rd=x0` 的长延迟 MUL/DIV 完成
+事件未释放 dispatch 记账的问题；RTL 修复后，load/store stress
+（seed 20260730）和 random stress（seed 20260731）均已通过 Spike
+32/32 GPR 差分。它们因运行时间较长仍不进入默认快速门禁。
 
 ## 可追溯结果
 
@@ -144,6 +157,13 @@ M 指令仍由 arithmetic 回归以及 mul/div 隔离测试覆盖。
   tohost、Spike/RTL 日志和差分报告；
 - `build/verif/riscv_dv/regression/diff/*.txt`：逐程序 Spike 差分结论；
 - `build/verif/logs/riscv_dv_seed_1.txt`：主机编排日志；
-- `build/verif/coverage/unit/report/dashboard.txt`：隔离测试覆盖率；
+- `build/verif/coverage/exu/report/dashboard.txt`：EXU 顶层功能与代码
+  覆盖率；
+- `build/verif/coverage/unit/report/dashboard.txt`：三个非 EXU 隔离
+  UVM 测试覆盖率；
 - `build/verif/riscv_dv/regression/coverage/system/dashboard.txt`：
-  系统覆盖率。
+  系统原始覆盖率；
+- `build/verif/riscv_dv/regression/coverage/core_functional_raw/dashboard.txt`：
+  功能核原始覆盖率；
+- `build/verif/riscv_dv/regression/coverage/core_functional_adjusted/dashboard.txt`：
+  功能核审计后覆盖率和 98% line 门禁来源。

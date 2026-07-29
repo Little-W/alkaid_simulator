@@ -2,20 +2,23 @@ schema: alkaid-verification-module-map-v1
 
 coverage_contract:
   functional_group_minimum_percent: 99
-  code_coverage: informational
+  exu_top_functional_group_minimum_percent: 99
+  audited_core_line_minimum_percent: 98
+  code_coverage_note: branch, condition/expression, toggle and FSM remain raw informational metrics
   mandatory_checks:
     - UVM_ERROR == 0
     - UVM_FATAL == 0
     - RISCV_DV_TOHOST PASS
     - Spike architectural signature match
 
-# Every core RTL source is assigned either a directly isolated leaf test or a
-# named system-level focus test.  A focus test executes the module in the real
-# core hierarchy and checks that the corresponding traffic is observed.
+# EXU and all of its children are signed off only through exu_feature_tb with
+# exu as the DUT boundary.  Legacy child tests remain optional debug assets.
+# Other core sources use either a directly isolated leaf test or a named
+# system-level focus test.
 modules:
   - rtl: agu.sv
     module: agu
-    isolated_test: alkaid_agu_test
+    debug_test: alkaid_agu_test
     system_focus_test: alkaid_lsu_test
   - rtl: clint.sv
     module: clint
@@ -43,7 +46,8 @@ modules:
     system_focus_test: alkaid_dispatch_test
   - rtl: div.sv
     module: div
-    isolated_test: alkaid_div_test
+    exu_top_test: exu_feature_tb
+    debug_test: alkaid_div_test
     system_focus_test: alkaid_muldiv_test
   - rtl: enhanced_bpu.sv
     module:
@@ -52,29 +56,37 @@ modules:
     system_focus_test: alkaid_ifu_test
   - rtl: exu.sv
     module: exu
+    exu_top_test: exu_feature_tb
     system_focus_test: alkaid_alu_test
   - rtl: exu_alu.sv
     module:
       - exu_alu
       - exu_alu_bitcount32
+    exu_top_test: exu_feature_tb
     system_focus_test: alkaid_alu_test
   - rtl: exu_bru.sv
     module: exu_bru
+    exu_top_test: exu_feature_tb
     system_focus_test: alkaid_ifu_test
   - rtl: exu_bypass_bank.sv
     module: exu_bypass_bank
+    exu_top_test: exu_feature_tb
     system_focus_test: alkaid_dispatch_test
   - rtl: exu_csr_unit.sv
     module: exu_csr_unit
+    exu_top_test: exu_feature_tb
     system_focus_test: alkaid_csr_clint_test
   - rtl: exu_div.sv
     module: exu_div
+    exu_top_test: exu_feature_tb
     system_focus_test: alkaid_muldiv_test
   - rtl: exu_lsu.sv
     module: exu_lsu
+    exu_top_test: exu_feature_tb
     system_focus_test: alkaid_lsu_test
   - rtl: exu_mul.sv
     module: exu_mul
+    exu_top_test: exu_feature_tb
     system_focus_test: alkaid_muldiv_test
   - rtl: gpr.sv
     module: gpr
@@ -85,7 +97,7 @@ modules:
     system_focus_test: alkaid_dispatch_test
   - rtl: hot_cache_pending_match.sv
     module: hot_cache_pending_match
-    isolated_test: alkaid_hot_cache_test
+    debug_test: alkaid_hot_cache_test
     system_focus_test: alkaid_lsu_test
   - rtl: idu.sv
     module: idu
@@ -116,7 +128,8 @@ modules:
     system_focus_test: alkaid_dispatch_test
   - rtl: mul.sv
     module: mul
-    isolated_test: alkaid_mul_test
+    exu_top_test: exu_feature_tb
+    debug_test: alkaid_mul_test
     system_focus_test: alkaid_muldiv_test
   - rtl: plic.sv
     module: plic
@@ -139,6 +152,8 @@ modules:
     module: wbu
     system_focus_test: alkaid_wbu_test
 
-excluded:
-  - rtl: plic_tb.sv
-    reason: legacy testbench, not synthesizable core RTL
+testbench_placement:
+  exu_top_feature_tb: verif/tb/exu_feature_tb.sv
+  plic_register_interface_tb: verif/tb/plic_tb.sv
+  plic_priority_arbiter_parameter_tb: verif/tb/plic_priority_arbiter_parameter_tb.sv
+  rule: files ending in _tb.sv are verification sources and must not be placed in RTL directories

@@ -11,7 +11,7 @@ RUN_SIMV := $(VERIF_DIR)/scripts/run_simv.sh
 RUN_URG := $(VERIF_DIR)/scripts/run_urg.sh
 
 COVERAGE_METRICS := line+cond+branch+fsm+tgl+assert
-RTL_FILES := $(shell find $(RTL_ROOT) -type f \( -name '*.v' -o -name '*.sv' \) ! -name plic_tb.sv | sort)
+RTL_FILES := $(shell find $(RTL_ROOT) -type f \( -name '*.v' -o -name '*.sv' \) | sort)
 
 RTL_DEFINES := \
 	+define+XLEN=32 \
@@ -53,23 +53,38 @@ VCS_COMMON := -full64 -sverilog -ntb_opts uvm-1.2 -timescale=1ns/1ps \
 UNIT_BUILD := $(BUILD)/uvm/unit
 UNIT_SIMV := $(UNIT_BUILD)/simv
 UNIT_TESTS := \
-	alkaid_mul_test \
-	alkaid_div_test \
 	alkaid_gpr_test \
-	alkaid_agu_test \
 	alkaid_rvc_test \
-	alkaid_hot_cache_test \
 	alkaid_plic_arbiter_test
+
+EXU_BUILD := $(BUILD)/exu_feature
+EXU_SIMV := $(EXU_BUILD)/simv
+EXU_SOURCES := \
+	$(RTL_ROOT)/utils/gnrl_dff.sv \
+	$(CORE_RTL)/mul.sv \
+	$(CORE_RTL)/div.sv \
+	$(CORE_RTL)/exu_bypass_bank.sv \
+	$(CORE_RTL)/exu_alu.sv \
+	$(CORE_RTL)/exu_bru.sv \
+	$(CORE_RTL)/exu_csr_unit.sv \
+	$(CORE_RTL)/exu_lsu.sv \
+	$(CORE_RTL)/exu_mul.sv \
+	$(CORE_RTL)/exu_div.sv \
+	$(CORE_RTL)/exu.sv
+EXU_TB := $(VERIF_DIR)/tb/exu_feature_tb.sv
 
 SYSTEM_BUILD := $(BUILD)/uvm/system
 SYSTEM_SIMV := $(SYSTEM_BUILD)/simv
 URG_SMOKE_BUILD := $(BUILD)/urg_smoke
 URG_SMOKE_SIMV := $(URG_SMOKE_BUILD)/simv
 
-.PHONY: all unit-compile unit-regress unit-coverage \
+.PHONY: all module-coverage unit-compile unit-regress unit-coverage \
+	exu-compile exu-regress exu-coverage \
 	system-compile system-run urg-smoke clean-generated
 
-all: unit-regress unit-coverage system-compile
+all: module-coverage system-compile
+
+module-coverage: unit-coverage exu-coverage
 
 unit-compile: $(UNIT_SIMV)
 
@@ -123,6 +138,37 @@ unit-coverage: unit-regress
 		-report $(BUILD)/coverage/unit/report -format text
 	python3 $(VERIF_DIR)/scripts/check_urg_coverage.py \
 		--dashboard $(BUILD)/coverage/unit/report/dashboard.txt \
+		--metric group --minimum 99
+
+exu-compile: $(EXU_SIMV)
+
+$(EXU_SIMV): $(VERIF_DIR)/Makefile $(EXU_SOURCES) $(EXU_TB)
+	mkdir -p $(EXU_BUILD)
+	vcs -full64 -sverilog -timescale=1ns/1ps \
+		-cm $(COVERAGE_METRICS) -cm_dir $(EXU_BUILD)/compile.vdb \
+		+define+XLEN=32 +define+ENABLE_C=0 +define+ENABLE_A=0 \
+		+define+ENABLE_ZBA=0 +define+ENABLE_ZBB=0 +define+ENABLE_ZBS=0 \
+		+define+ENABLE_MISALIGNED_DATA=0 \
+		+define+ENABLE_LSU_HOT_CACHE=0 \
+		+incdir+$(CORE_RTL) \
+		$(EXU_SOURCES) $(EXU_TB) \
+		-top exu_feature_tb -o $@ -l $(EXU_BUILD)/compile.log
+
+exu-regress: $(EXU_SIMV)
+	$(RUN_SIMV) $(EXU_SIMV) \
+		-cm $(COVERAGE_METRICS) -cm_name exu_feature \
+		-cm_dir $(EXU_BUILD)/test.vdb \
+		-l $(EXU_BUILD)/run.log -no_save
+	python3 $(VERIF_DIR)/scripts/check_exu_feature.py \
+		--minimum 99 $(EXU_BUILD)/run.log
+
+exu-coverage: exu-regress
+	mkdir -p $(BUILD)/coverage/exu
+	$(RUN_URG) -full64 -dir $(EXU_BUILD)/compile.vdb \
+		$(EXU_BUILD)/test.vdb \
+		-report $(BUILD)/coverage/exu/report -format text
+	python3 $(VERIF_DIR)/scripts/check_urg_coverage.py \
+		--dashboard $(BUILD)/coverage/exu/report/dashboard.txt \
 		--metric group --minimum 99
 
 system-compile: $(SYSTEM_SIMV)

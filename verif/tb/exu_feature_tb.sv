@@ -1,0 +1,1212 @@
+`include "defines.svh"
+
+// EXU-level verification boundary.  The sub-units are exercised only through
+// exu's public dispatch, writeback, control and AXI interfaces.
+module exu_feature_tb;
+    localparam int UNIT_ALU    = 0;
+    localparam int UNIT_BRU    = 1;
+    localparam int UNIT_MUL    = 2;
+    localparam int UNIT_DIV    = 3;
+    localparam int UNIT_LSU    = 4;
+    localparam int UNIT_CSR    = 5;
+    localparam int UNIT_BYPASS = 6;
+    localparam int UNIT_TOP    = 7;
+
+    logic clk = 1'b0;
+    logic rst_n;
+    always #5 clk = ~clk;
+
+    logic [`INST_ADDR_WIDTH-1:0] inst_addr_i;
+    logic inst_len_2_i;
+    logic reg_we_i;
+    logic [`REG_ADDR_WIDTH-1:0] reg_waddr_i;
+    logic csr_we_i;
+    logic [`BUS_ADDR_WIDTH-1:0] csr_waddr_i;
+    logic [`REG_DATA_WIDTH-1:0] csr_rdata_i;
+    logic int_assert_i;
+    logic int_jump_i;
+    logic [`INST_ADDR_WIDTH-1:0] int_addr_i;
+    logic [`REG_DATA_WIDTH-1:0] dec_imm_i;
+    logic [`COMMIT_ID_WIDTH-1:0] commit_id_i;
+    logic alu_wb_ready_i;
+    logic mul_wb_ready_i;
+    logic div_wb_ready_i;
+    logic csr_wb_ready_i;
+    logic is_pred_branch_i;
+    logic is_pred_jalr_i;
+    logic [`INST_ADDR_WIDTH-1:0] pred_target_i;
+    logic pred_taken_i;
+    logic [1:0] pred_ghr_i;
+    logic [`INST_DATA_WIDTH-1:0] inst_i;
+    logic [`REG_DATA_WIDTH-1:0] reg1_rdata_i;
+    logic hazard_stall_i;
+
+    logic req_alu_i;
+    logic [`REG_DATA_WIDTH-1:0] alu_op1_i;
+    logic [`REG_DATA_WIDTH-1:0] alu_op2_i;
+    logic [`ALU_OP_WIDTH-1:0] alu_op_info_i;
+    logic [`ALU_RESULT_SEL_WIDTH-1:0] alu_result_sel_i;
+    logic [`BYPASS_SRC_WIDTH-1:0] bypass_src_op1_i;
+    logic [`BYPASS_SRC_WIDTH-1:0] bypass_src_op2_i;
+    logic bypass_bank_op1_i;
+    logic bypass_bank_op2_i;
+    logic alu_result_bank_i;
+
+    logic req_bjp_i;
+    logic bjp_op_jal_i;
+    logic bjp_op_beq_i;
+    logic bjp_op_bne_i;
+    logic bjp_op_blt_i;
+    logic bjp_op_bltu_i;
+    logic bjp_op_bge_i;
+    logic bjp_op_bgeu_i;
+    logic bjp_op_jalr_i;
+    logic [`INST_ADDR_WIDTH-1:0] bjp_adder_result_i;
+
+    logic [`REG_DATA_WIDTH-1:0] mul_op1_i;
+    logic [`REG_DATA_WIDTH-1:0] mul_op2_i;
+    logic mul_op_mul_i;
+    logic mul_op_mulh_i;
+    logic mul_op_mulhsu_i;
+    logic mul_op_mulhu_i;
+    logic req_mul_i;
+    logic [`COMMIT_ID_WIDTH-1:0] mul_commit_id_i;
+
+    logic [`REG_DATA_WIDTH-1:0] div_op1_i;
+    logic [`REG_DATA_WIDTH-1:0] div_op2_i;
+    logic div_op_div_i;
+    logic div_op_divu_i;
+    logic div_op_rem_i;
+    logic div_op_remu_i;
+    logic div_op_word_i;
+    logic req_div_i;
+    logic [`COMMIT_ID_WIDTH-1:0] div_commit_id_i;
+
+    logic req_csr_i;
+    logic [`REG_DATA_WIDTH-1:0] csr_op1_i;
+    logic csr_csrrw_i;
+    logic csr_csrrs_i;
+    logic csr_csrrc_i;
+
+    logic req_mem_i;
+    logic [`COMMIT_ID_WIDTH-1:0] mem_commit_id_i;
+    logic mem_op_lb_i;
+    logic mem_op_lh_i;
+    logic mem_op_lw_i;
+    logic mem_op_lbu_i;
+    logic mem_op_lhu_i;
+    logic mem_op_lwu_i;
+    logic mem_op_ld_i;
+    logic mem_op_load_i;
+    logic mem_op_store_i;
+    logic mem_op_sb_i;
+    logic mem_op_sh_i;
+    logic mem_op_sw_i;
+    logic mem_op_sd_i;
+    logic mem_op_amo_i;
+    logic [`AMO_OP_WIDTH-1:0] mem_amo_op_i;
+    logic mem_op_amo_d_i;
+    logic [`BUS_ADDR_WIDTH-1:0] mem_addr_i;
+    logic [`REG_DATA_WIDTH-1:0] mem_wdata_i;
+    logic [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_i;
+    logic mem_misaligned_load_i;
+    logic mem_misaligned_store_i;
+    logic lsu_hot_cache_hit_i;
+    logic lsu_hot_cache_way_i;
+
+    logic sys_op_nop_i;
+    logic sys_op_mret_i;
+    logic sys_op_ecall_i;
+    logic sys_op_ebreak_i;
+    logic sys_op_fence_i;
+    logic sys_op_dret_i;
+
+    wire mem_stall_o;
+    wire [`REG_DATA_WIDTH-1:0] alu_reg_wdata_o;
+    wire alu_reg_we_o;
+    wire [`REG_ADDR_WIDTH-1:0] alu_reg_waddr_o;
+    wire [`COMMIT_ID_WIDTH-1:0] alu_commit_id_o;
+    wire alu_agu_forward_valid_o;
+    wire [`BUS_ADDR_WIDTH-1:0] alu_agu_forward_data_o;
+    wire [`REG_DATA_WIDTH-1:0] mul_reg_wdata_o;
+    wire mul_reg_we_o;
+    wire [`REG_ADDR_WIDTH-1:0] mul_reg_waddr_o;
+    wire [`COMMIT_ID_WIDTH-1:0] mul_commit_id_o;
+    wire [`REG_DATA_WIDTH-1:0] div_reg_wdata_o;
+    wire div_reg_we_o;
+    wire [`REG_ADDR_WIDTH-1:0] div_reg_waddr_o;
+    wire [`COMMIT_ID_WIDTH-1:0] div_commit_id_o;
+    wire [`REG_DATA_WIDTH-1:0] lsu_reg_wdata_o;
+    wire lsu_reg_we_o;
+    wire [`REG_ADDR_WIDTH-1:0] lsu_reg_waddr_o;
+    wire [`COMMIT_ID_WIDTH-1:0] lsu_commit_id_o;
+    wire alu_bypass_bank_o;
+    wire mul_bypass_valid_o;
+    wire [`COMMIT_ID_WIDTH-1:0] mul_bypass_commit_id_o;
+    wire [`REG_DATA_WIDTH-1:0] csr_reg_wdata_o;
+    wire [`REG_ADDR_WIDTH-1:0] csr_reg_waddr_o;
+    wire [`COMMIT_ID_WIDTH-1:0] csr_commit_id_o;
+    wire csr_reg_we_o;
+    wire [`REG_DATA_WIDTH-1:0] csr_wdata_o;
+    wire csr_we_o;
+    wire [`BUS_ADDR_WIDTH-1:0] csr_waddr_o;
+    wire stall_flag_o;
+    wire jump_flag_o;
+    wire [`INST_ADDR_WIDTH-1:0] jump_addr_o;
+    wire [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_o;
+    wire fast_rollback_valid_o;
+    wire [`INST_ADDR_WIDTH-1:0] fast_rollback_addr_o;
+    wire [`INST_ADDR_WIDTH-1:0] fast_rollback_next_addr_o;
+    wire bp_update_valid_o;
+    wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_o;
+    wire bp_update_taken_o;
+    wire bp_update_static_taken_o;
+    wire bp_update_backward_o;
+    wire jalr_update_valid_o;
+    wire [`INST_ADDR_WIDTH-1:0] jalr_update_pc_o;
+    wire [`INST_ADDR_WIDTH-1:0] jalr_update_target_o;
+    wire mem_store_busy_o;
+    wire exu_op_ecall_o;
+    wire exu_op_ebreak_o;
+    wire exu_op_mret_o;
+    wire misaligned_load_o;
+    wire misaligned_store_o;
+    wire misaligned_fetch_o;
+
+    wire [`BUS_ADDR_WIDTH-1:0] M_AXI_AWADDR;
+    wire [2:0] M_AXI_AWPROT;
+    wire M_AXI_AWVALID;
+    logic M_AXI_AWREADY;
+    wire [`BUS_DATA_WIDTH-1:0] M_AXI_WDATA;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] M_AXI_WSTRB;
+    wire M_AXI_WVALID;
+    logic M_AXI_WREADY;
+    logic [1:0] M_AXI_BRESP;
+    logic M_AXI_BVALID;
+    wire M_AXI_BREADY;
+    wire [`BUS_ADDR_WIDTH-1:0] M_AXI_ARADDR;
+    wire [2:0] M_AXI_ARPROT;
+    wire M_AXI_ARVALID;
+    logic M_AXI_ARREADY;
+    logic [`BUS_DATA_WIDTH-1:0] M_AXI_RDATA;
+    logic [1:0] M_AXI_RRESP;
+    logic M_AXI_RVALID;
+    wire M_AXI_RREADY;
+
+    logic [`BUS_DATA_WIDTH-1:0] axi_read_word;
+    logic [`BUS_ADDR_WIDTH-1:0] captured_awaddr;
+    logic [`BUS_DATA_WIDTH-1:0] captured_wdata;
+    logic [(`BUS_DATA_WIDTH/8)-1:0] captured_wstrb;
+    logic captured_aw;
+    logic captured_w;
+
+    int pass_count;
+    int fail_count;
+
+    covergroup exu_cg with function sample(
+        int unit_id, int alu_kind, int branch_kind, int mul_kind,
+        int div_kind, bit divzero, int lsu_kind, int csr_kind,
+        bit backpressure);
+        option.per_instance = 1;
+        cp_unit: coverpoint unit_id { bins units[] = {[0:7]}; }
+        cp_alu: coverpoint alu_kind iff (unit_id == UNIT_ALU) {
+            bins base_ops[] = {[0:12]};
+        }
+        cp_branch: coverpoint branch_kind iff (unit_id == UNIT_BRU) {
+            bins branch_ops[] = {[0:10]};
+        }
+        cp_mul: coverpoint mul_kind iff (unit_id == UNIT_MUL) {
+            bins mul_ops[] = {[0:3]};
+        }
+        cp_div: coverpoint div_kind iff (unit_id == UNIT_DIV) {
+            bins div_ops[] = {[0:3]};
+        }
+        cp_divzero: coverpoint divzero iff (unit_id == UNIT_DIV);
+        cp_lsu: coverpoint lsu_kind iff (unit_id == UNIT_LSU) {
+            bins memory_ops[] = {[0:7]};
+        }
+        cp_csr: coverpoint csr_kind iff (unit_id == UNIT_CSR) {
+            bins csr_ops[] = {[0:2]};
+        }
+        cp_backpressure: coverpoint backpressure;
+    endgroup
+
+    exu_cg coverage = new;
+
+    exu #(
+        .ENABLE_RV64(1'b0),
+        .ENABLE_ZBA(1'b0),
+        .ENABLE_ZBB(1'b0),
+        .ENABLE_ZBS(1'b0),
+        .ENABLE_C(1'b0),
+        .ENABLE_A(1'b0),
+        .ENABLE_MISALIGNED_DATA(1'b0),
+        .ENABLE_LSU_HOT_CACHE(1'b0),
+        .ENABLE_BPU_LEGACY(1'b1),
+        .ENABLE_BPU_ENHANCED(1'b0),
+        .BPU_GHR_BITS(2)
+    ) dut (
+        .clk,
+        .rst_n,
+        .inst_addr_i,
+        .inst_len_2_i,
+        .reg_we_i,
+        .reg_waddr_i,
+        .csr_we_i,
+        .csr_waddr_i,
+        .csr_rdata_i,
+        .int_assert_i,
+        .int_jump_i,
+        .int_addr_i,
+        .dec_imm_i,
+        .commit_id_i,
+        .alu_wb_ready_i,
+        .mul_wb_ready_i,
+        .div_wb_ready_i,
+        .csr_wb_ready_i,
+        .is_pred_branch_i,
+        .is_pred_jalr_i,
+        .pred_target_i,
+        .pred_taken_i,
+        .pred_ghr_i,
+        .inst_i,
+        .reg1_rdata_i,
+        .hazard_stall_i,
+        .req_alu_i,
+        .alu_op1_i,
+        .alu_op2_i,
+        .alu_op_info_i,
+        .alu_result_sel_i,
+        .bypass_src_op1_i,
+        .bypass_src_op2_i,
+        .bypass_bank_op1_i,
+        .bypass_bank_op2_i,
+        .alu_result_bank_i,
+        .req_bjp_i,
+        .bjp_op_jal_i,
+        .bjp_op_beq_i,
+        .bjp_op_bne_i,
+        .bjp_op_blt_i,
+        .bjp_op_bltu_i,
+        .bjp_op_bge_i,
+        .bjp_op_bgeu_i,
+        .bjp_op_jalr_i,
+        .bjp_adder_result_i,
+        .mul_op1_i,
+        .mul_op2_i,
+        .mul_op_mul_i,
+        .mul_op_mulh_i,
+        .mul_op_mulhsu_i,
+        .mul_op_mulhu_i,
+        .req_mul_i,
+        .mul_commit_id_i,
+        .div_op1_i,
+        .div_op2_i,
+        .div_op_div_i,
+        .div_op_divu_i,
+        .div_op_rem_i,
+        .div_op_remu_i,
+        .div_op_word_i,
+        .req_div_i,
+        .div_commit_id_i,
+        .req_csr_i,
+        .csr_op1_i,
+        .csr_csrrw_i,
+        .csr_csrrs_i,
+        .csr_csrrc_i,
+        .req_mem_i,
+        .mem_commit_id_i,
+        .mem_op_lb_i,
+        .mem_op_lh_i,
+        .mem_op_lw_i,
+        .mem_op_lbu_i,
+        .mem_op_lhu_i,
+        .mem_op_lwu_i,
+        .mem_op_ld_i,
+        .mem_op_load_i,
+        .mem_op_store_i,
+        .mem_op_sb_i,
+        .mem_op_sh_i,
+        .mem_op_sw_i,
+        .mem_op_sd_i,
+        .mem_op_amo_i,
+        .mem_amo_op_i,
+        .mem_op_amo_d_i,
+        .mem_addr_i,
+        .mem_wdata_i,
+        .mem_wmask_i,
+        .mem_misaligned_load_i,
+        .mem_misaligned_store_i,
+        .lsu_hot_cache_hit_i,
+        .lsu_hot_cache_way_i,
+        .sys_op_nop_i,
+        .sys_op_mret_i,
+        .sys_op_ecall_i,
+        .sys_op_ebreak_i,
+        .sys_op_fence_i,
+        .sys_op_dret_i,
+        .mem_stall_o,
+        .alu_reg_wdata_o,
+        .alu_reg_we_o,
+        .alu_reg_waddr_o,
+        .alu_commit_id_o,
+        .alu_agu_forward_valid_o,
+        .alu_agu_forward_data_o,
+        .mul_reg_wdata_o,
+        .mul_reg_we_o,
+        .mul_reg_waddr_o,
+        .mul_commit_id_o,
+        .div_reg_wdata_o,
+        .div_reg_we_o,
+        .div_reg_waddr_o,
+        .div_commit_id_o,
+        .lsu_reg_wdata_o,
+        .lsu_reg_we_o,
+        .lsu_bypass_hot_valid_o(),
+        .lsu_pending_reg_waddr_o(),
+        .lsu_pending_commit_id_o(),
+        .lsu_hot_reg_waddr_o(),
+        .lsu_hot_commit_id_o(),
+        .lsu_dtcm_bypass_lookahead_valid_o(),
+        .lsu_dtcm_bypass_lookahead_commit_id_o(),
+        .lsu_reg_waddr_o,
+        .lsu_commit_id_o,
+        .alu_bypass_bank_o,
+        .mul_bypass_valid_o,
+        .mul_bypass_commit_id_o,
+        .csr_reg_wdata_o,
+        .csr_reg_waddr_o,
+        .csr_commit_id_o,
+        .csr_reg_we_o,
+        .csr_wdata_o,
+        .csr_we_o,
+        .csr_waddr_o,
+        .stall_flag_o,
+        .jump_flag_o,
+        .jump_addr_o,
+        .jump_sequential_addr_o,
+        .fast_rollback_valid_o,
+        .bpu_alt_recovery_valid_o(),
+        .fast_rollback_addr_o,
+        .fast_rollback_next_addr_o,
+        .bp_update_valid_o,
+        .bp_update_pc_o,
+        .bp_update_taken_o,
+        .bp_update_static_taken_o,
+        .bp_update_backward_o,
+        .jalr_update_valid_o,
+        .jalr_update_pc_o,
+        .jalr_update_target_o,
+        .bp_enh_update_valid_o(),
+        .bp_enh_update_pc_o(),
+        .bp_enh_update_target_o(),
+        .bp_enh_update_next_o(),
+        .bp_enh_update_kind_o(),
+        .bp_enh_update_taken_o(),
+        .bp_enh_update_ghr_o(),
+        .mem_store_busy_o,
+        .lsu_hot_cache_ready_o(),
+        .lsu_hot_cache_meta_valid_o(),
+        .lsu_hot_cache_meta_addr_o(),
+        .lsu_hot_cache_meta_way_o(),
+        .lsu_hot_cache_meta_clear_o(),
+        .lsu_hot_cache_meta_live_store_valid_o(),
+        .lsu_hot_cache_meta_live_store_beat_o(),
+        .lsu_hot_cache_meta_queued_store_valid_o(),
+        .lsu_hot_cache_meta_queued_store_beat_o(),
+        .lsu_hot_cache_meta_split_store_valid_o(),
+        .lsu_hot_cache_meta_split_store_beat_o(),
+        .lsu_hot_cache_meta_fill_valid_o(),
+        .lsu_hot_cache_meta_fill_beat_o(),
+        .exu_op_ecall_o,
+        .exu_op_ebreak_o,
+        .exu_op_mret_o,
+        .misaligned_load_o,
+        .misaligned_store_o,
+        .misaligned_fetch_o,
+        .M_AXI_AWADDR,
+        .M_AXI_AWPROT,
+        .M_AXI_AWVALID,
+        .M_AXI_AWREADY,
+        .M_AXI_WDATA,
+        .M_AXI_WSTRB,
+        .M_AXI_WVALID,
+        .M_AXI_WREADY,
+        .M_AXI_BRESP,
+        .M_AXI_BVALID,
+        .M_AXI_BREADY,
+        .M_AXI_ARADDR,
+        .M_AXI_ARPROT,
+        .M_AXI_ARVALID,
+        .M_AXI_ARREADY,
+        .M_AXI_RDATA,
+        .M_AXI_RRESP,
+        .M_AXI_RVALID,
+        .M_AXI_RREADY
+    );
+
+    task automatic clear_requests();
+        req_alu_i = 0;
+        alu_op_info_i = '0;
+        alu_result_sel_i = `ALU_RESULT_ZERO;
+        bypass_src_op1_i = `BYPASS_SRC_NONE;
+        bypass_src_op2_i = `BYPASS_SRC_NONE;
+        req_bjp_i = 0;
+        bjp_op_jal_i = 0;
+        bjp_op_beq_i = 0;
+        bjp_op_bne_i = 0;
+        bjp_op_blt_i = 0;
+        bjp_op_bltu_i = 0;
+        bjp_op_bge_i = 0;
+        bjp_op_bgeu_i = 0;
+        bjp_op_jalr_i = 0;
+        req_mul_i = 0;
+        mul_op_mul_i = 0;
+        mul_op_mulh_i = 0;
+        mul_op_mulhsu_i = 0;
+        mul_op_mulhu_i = 0;
+        req_div_i = 0;
+        div_op_div_i = 0;
+        div_op_divu_i = 0;
+        div_op_rem_i = 0;
+        div_op_remu_i = 0;
+        req_csr_i = 0;
+        csr_csrrw_i = 0;
+        csr_csrrs_i = 0;
+        csr_csrrc_i = 0;
+        req_mem_i = 0;
+        mem_op_lb_i = 0;
+        mem_op_lh_i = 0;
+        mem_op_lw_i = 0;
+        mem_op_lbu_i = 0;
+        mem_op_lhu_i = 0;
+        mem_op_load_i = 0;
+        mem_op_store_i = 0;
+        mem_op_sb_i = 0;
+        mem_op_sh_i = 0;
+        mem_op_sw_i = 0;
+        sys_op_fence_i = 0;
+        is_pred_branch_i = 0;
+        is_pred_jalr_i = 0;
+    endtask
+
+    task automatic check32(
+        input string name, input logic [31:0] expected,
+        input logic [31:0] actual);
+        if (actual === expected) begin
+            pass_count++;
+            $display("EXU_PASS %s expected=%08x actual=%08x",
+                     name, expected, actual);
+        end else begin
+            fail_count++;
+            $error("EXU_FAIL %s expected=%08x actual=%08x",
+                   name, expected, actual);
+        end
+    endtask
+
+    task automatic check_bit(
+        input string name, input logic expected, input logic actual);
+        if (actual === expected) begin
+            pass_count++;
+            $display("EXU_PASS %s expected=%0b actual=%0b",
+                     name, expected, actual);
+        end else begin
+            fail_count++;
+            $error("EXU_FAIL %s expected=%0b actual=%0b",
+                   name, expected, actual);
+        end
+    endtask
+
+    task automatic run_alu(
+        input int kind, input int op_bit, input logic [4:0] result_sel,
+        input logic [31:0] a, input logic [31:0] b,
+        input logic [31:0] expected, input string name);
+        @(negedge clk);
+        clear_requests();
+        reg_we_i = 1;
+        reg_waddr_i = 5'd9;
+        commit_id_i = 3'd3;
+        alu_op1_i = a;
+        alu_op2_i = b;
+        alu_op_info_i[op_bit] = 1'b1;
+        alu_result_sel_i = result_sel;
+        req_alu_i = 1;
+        #1;
+        check_bit({name, " valid"}, 1'b1, alu_reg_we_o);
+        check32({name, " result"}, expected, alu_reg_wdata_o);
+        check32({name, " rd/cid"}, {24'd0, 3'd3, 5'd9},
+                {24'd0, alu_commit_id_o, alu_reg_waddr_o});
+        check_bit(
+            {name, " AGU-forward valid"},
+            (op_bit == `ALU_OP_ADD) || (op_bit == `ALU_OP_SUB) ||
+            (op_bit == `ALU_OP_LUI) || (op_bit == `ALU_OP_AUIPC),
+            alu_agu_forward_valid_o);
+        if ((op_bit == `ALU_OP_ADD) || (op_bit == `ALU_OP_SUB) ||
+            (op_bit == `ALU_OP_LUI) || (op_bit == `ALU_OP_AUIPC)) begin
+            check32({name, " AGU-forward data"}, expected,
+                    alu_agu_forward_data_o);
+        end
+        coverage.sample(UNIT_ALU, kind, 0, 0, 0, 0, 0, 0, 0);
+        @(negedge clk);
+        clear_requests();
+    endtask
+
+    task automatic run_branch(
+        input int kind, input logic [31:0] a, input logic [31:0] b,
+        input logic expected_taken, input string name);
+        logic actual_branch_taken;
+        @(negedge clk);
+        clear_requests();
+        inst_addr_i = 32'h0000_1000;
+        bjp_adder_result_i = 32'h0000_1800;
+        dec_imm_i = 0;
+        alu_op1_i = a;
+        alu_op2_i = b;
+        req_bjp_i = 1;
+        case (kind)
+            0: bjp_op_beq_i = 1;
+            1: bjp_op_bne_i = 1;
+            2: bjp_op_blt_i = 1;
+            3: bjp_op_bge_i = 1;
+            4: bjp_op_bltu_i = 1;
+            5: bjp_op_bgeu_i = 1;
+            6: bjp_op_jalr_i = 1;
+            default: begin
+                bjp_op_beq_i = 1;
+                is_pred_branch_i = 1;
+            end
+        endcase
+        if (kind == 6) begin
+            reg1_rdata_i = a;
+            dec_imm_i = b;
+        end
+        #1;
+        check_bit({name, " redirect"}, expected_taken, jump_flag_o);
+        if (expected_taken) begin
+            check32({name, " target"},
+                    (kind == 6) ? ((a + b) & 32'hffff_fffe) :
+                                  ((kind == 7) ? 32'h0000_1004 :
+                                                 32'h0000_1800),
+                    jump_addr_o);
+        end
+        if (kind == 7) begin
+            check_bit("predicted rollback fast-valid", 1,
+                      fast_rollback_valid_o);
+            check32("predicted rollback fast-address", 32'h0000_1004,
+                    fast_rollback_addr_o);
+            check32("predicted rollback fast-next", 32'h0000_1008,
+                    fast_rollback_next_addr_o);
+        end
+        coverage.sample(UNIT_BRU, 0, kind, 0, 0, 0, 0, 0, 0);
+        @(negedge clk);
+        actual_branch_taken = (kind == 7) ? 1'b0 : expected_taken;
+        if ((kind <= 5) || (kind == 7)) begin
+            check_bit({name, " predictor update valid"}, 1,
+                      bp_update_valid_o);
+            check32({name, " predictor update PC"}, 32'h0000_1000,
+                    bp_update_pc_o);
+            check_bit({name, " predictor update taken"},
+                      actual_branch_taken, bp_update_taken_o);
+            check_bit({name, " predictor static-taken"},
+                      (kind == 1) || (kind == 5),
+                      bp_update_static_taken_o);
+            check_bit({name, " predictor backward"}, 0,
+                      bp_update_backward_o);
+        end
+        if (kind == 6) begin
+            check_bit("JALR update valid", 1, jalr_update_valid_o);
+            check32("JALR update PC", 32'h0000_1000,
+                    jalr_update_pc_o);
+            check32("JALR update target", (a + b) & 32'hffff_fffe,
+                    jalr_update_target_o);
+        end
+        clear_requests();
+    endtask
+
+    task automatic run_bru_controls();
+        @(negedge clk);
+        clear_requests();
+        inst_addr_i = 32'h0000_3000;
+        sys_op_fence_i = 1;
+        #1;
+        check_bit("FENCE redirect valid", 1, jump_flag_o);
+        check32("FENCE redirect address", 32'h0000_3004, jump_addr_o);
+        check32("FENCE sequential address", 32'h0000_3008,
+                jump_sequential_addr_o);
+        coverage.sample(UNIT_BRU, 0, 8, 0, 0, 0, 0, 0, 0);
+
+        @(negedge clk);
+        clear_requests();
+        inst_addr_i = 32'h0000_4000;
+        req_bjp_i = 1;
+        bjp_op_jalr_i = 1;
+        reg1_rdata_i = 32'h0000_5001;
+        dec_imm_i = 32'd4;
+        is_pred_jalr_i = 1;
+        pred_target_i = 32'h0000_6000;
+        #1;
+        check_bit("predicted JALR target-miss redirect", 1, jump_flag_o);
+        check32("predicted JALR corrected target", 32'h0000_5004,
+                jump_addr_o);
+        check32("predicted JALR sequential target", 32'h0000_5008,
+                jump_sequential_addr_o);
+        coverage.sample(UNIT_BRU, 0, 9, 0, 0, 0, 0, 0, 0);
+        @(negedge clk);
+        check_bit("predicted JALR update valid", 1, jalr_update_valid_o);
+        check32("predicted JALR update target", 32'h0000_5004,
+                jalr_update_target_o);
+
+        clear_requests();
+        inst_addr_i = 32'h0000_7000;
+        bjp_adder_result_i = 32'h0000_7802;
+        alu_op1_i = 32'd11;
+        alu_op2_i = 32'd11;
+        req_bjp_i = 1;
+        bjp_op_beq_i = 1;
+        #1;
+        check_bit("misaligned branch exception", 1, misaligned_fetch_o);
+        check_bit("misaligned branch redirect suppressed", 0, jump_flag_o);
+        coverage.sample(UNIT_BRU, 0, 10, 0, 0, 0, 0, 0, 0);
+        @(negedge clk);
+        clear_requests();
+    endtask
+
+    task automatic run_mul(
+        input int kind, input logic [31:0] a, input logic [31:0] b,
+        input logic [31:0] expected);
+        int timeout;
+        @(negedge clk);
+        clear_requests();
+        reg_waddr_i = 5'd10 + kind;
+        mul_commit_id_i = kind[2:0];
+        mul_op1_i = a;
+        mul_op2_i = b;
+        case (kind)
+            0: mul_op_mul_i = 1;
+            1: mul_op_mulh_i = 1;
+            2: mul_op_mulhsu_i = 1;
+            default: mul_op_mulhu_i = 1;
+        endcase
+        req_mul_i = 1;
+        @(negedge clk);
+        clear_requests();
+        timeout = 0;
+        while (!mul_reg_we_o && timeout < 100) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        if (!mul_reg_we_o) begin
+            fail_count++;
+            $error("EXU_FAIL MUL%0d timed out", kind);
+        end else begin
+            check32($sformatf("MUL%0d result", kind),
+                    expected, mul_reg_wdata_o);
+            check32($sformatf("MUL%0d rd/cid", kind),
+                    ((kind & ((1 << `COMMIT_ID_WIDTH) - 1)) << 5) |
+                    (10 + kind),
+                    {24'd0, mul_commit_id_o, mul_reg_waddr_o});
+            check_bit($sformatf("MUL%0d bypass valid", kind), 1,
+                      mul_bypass_valid_o);
+            check32($sformatf("MUL%0d bypass commit", kind),
+                    kind & ((1 << `COMMIT_ID_WIDTH) - 1),
+                    mul_bypass_commit_id_o);
+        end
+        coverage.sample(UNIT_MUL, 0, 0, kind, 0, 0, 0, 0, 0);
+        @(negedge clk);
+    endtask
+
+    task automatic run_div(
+        input int kind, input logic [31:0] a, input logic [31:0] b,
+        input logic [31:0] expected);
+        int timeout;
+        @(negedge clk);
+        clear_requests();
+        reg_waddr_i = 5'd20 + kind;
+        div_commit_id_i = kind[2:0];
+        div_op1_i = a;
+        div_op2_i = b;
+        case (kind)
+            0: div_op_div_i = 1;
+            1: div_op_divu_i = 1;
+            2: div_op_rem_i = 1;
+            default: div_op_remu_i = 1;
+        endcase
+        req_div_i = 1;
+        @(negedge clk);
+        clear_requests();
+        timeout = 0;
+        while (!div_reg_we_o && timeout < 100) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        if (!div_reg_we_o) begin
+            fail_count++;
+            $error("EXU_FAIL DIV%0d timed out", kind);
+        end else begin
+            check32($sformatf("DIV%0d result", kind),
+                    expected, div_reg_wdata_o);
+            check32($sformatf("DIV%0d rd/cid", kind),
+                    ((kind & ((1 << `COMMIT_ID_WIDTH) - 1)) << 5) |
+                    (20 + kind),
+                    {24'd0, div_commit_id_o, div_reg_waddr_o});
+        end
+        coverage.sample(UNIT_DIV, 0, 0, 0, kind, b == 0, 0, 0, 0);
+        @(negedge clk);
+    endtask
+
+    task automatic run_csr(
+        input int kind, input logic [31:0] old_value,
+        input logic [31:0] operand, input logic [31:0] expected_write);
+        @(negedge clk);
+        clear_requests();
+        req_csr_i = 1;
+        csr_we_i = 1;
+        reg_we_i = 1;
+        csr_rdata_i = old_value;
+        csr_op1_i = operand;
+        csr_waddr_i = 32'h0000_0305;
+        reg_waddr_i = 5'd7;
+        commit_id_i = 3'd5;
+        case (kind)
+            0: csr_csrrw_i = 1;
+            1: csr_csrrs_i = 1;
+            default: csr_csrrc_i = 1;
+        endcase
+        #1;
+        check_bit($sformatf("CSR%0d reg valid", kind), 1, csr_reg_we_o);
+        check_bit($sformatf("CSR%0d csr valid", kind), 1, csr_we_o);
+        check32($sformatf("CSR%0d old value", kind),
+                old_value, csr_reg_wdata_o);
+        check32($sformatf("CSR%0d new value", kind),
+                expected_write, csr_wdata_o);
+        check32($sformatf("CSR%0d address", kind),
+                32'h0000_0305, csr_waddr_o);
+        coverage.sample(UNIT_CSR, 0, 0, 0, 0, 0, 0, kind, 0);
+        @(negedge clk);
+        clear_requests();
+    endtask
+
+    task automatic set_mem_kind(input int kind);
+        mem_op_load_i = kind < 5;
+        mem_op_store_i = kind >= 5;
+        case (kind)
+            0: mem_op_lb_i = 1;
+            1: mem_op_lbu_i = 1;
+            2: mem_op_lh_i = 1;
+            3: mem_op_lhu_i = 1;
+            4: mem_op_lw_i = 1;
+            5: mem_op_sb_i = 1;
+            6: mem_op_sh_i = 1;
+            default: mem_op_sw_i = 1;
+        endcase
+    endtask
+
+    task automatic run_load(
+        input int kind, input logic [31:0] address,
+        input logic [31:0] response, input logic [31:0] expected);
+        int timeout;
+        @(negedge clk);
+        clear_requests();
+        axi_read_word = response;
+        reg_waddr_i = 5'd12 + kind;
+        mem_commit_id_i = kind[2:0];
+        mem_addr_i = address;
+        set_mem_kind(kind);
+        req_mem_i = 1;
+        @(negedge clk);
+        clear_requests();
+        timeout = 0;
+        while (!lsu_reg_we_o && timeout < 50) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        if (!lsu_reg_we_o) begin
+            fail_count++;
+            $error("EXU_FAIL LSU load%0d timed out", kind);
+        end else begin
+            check32($sformatf("LSU load%0d data", kind),
+                    expected, lsu_reg_wdata_o);
+            check32($sformatf("LSU load%0d rd/cid", kind),
+                    ((kind & ((1 << `COMMIT_ID_WIDTH) - 1)) << 5) |
+                    (12 + kind),
+                    {24'd0, lsu_commit_id_o, lsu_reg_waddr_o});
+        end
+        coverage.sample(UNIT_LSU, 0, 0, 0, 0, 0, kind, 0, 0);
+        @(negedge clk);
+    endtask
+
+    task automatic run_store(
+        input int kind, input logic [31:0] address,
+        input logic [31:0] data, input logic [3:0] mask,
+        input logic [31:0] expected_bus_data);
+        int timeout;
+        @(negedge clk);
+        clear_requests();
+        captured_aw = 0;
+        captured_w = 0;
+        mem_addr_i = address;
+        mem_wdata_i = data;
+        mem_wmask_i = mask;
+        set_mem_kind(kind);
+        req_mem_i = 1;
+        @(negedge clk);
+        clear_requests();
+        timeout = 0;
+        while ((!captured_aw || !captured_w) && timeout < 50) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        if (!captured_aw || !captured_w) begin
+            fail_count++;
+            $error("EXU_FAIL LSU store%0d timed out", kind);
+        end else begin
+            check32($sformatf("LSU store%0d address", kind),
+                    address, captured_awaddr);
+            check32($sformatf("LSU store%0d data", kind),
+                    expected_bus_data, captured_wdata);
+            check32($sformatf("LSU store%0d strobe", kind),
+                    {28'd0, mask}, {28'd0, captured_wstrb});
+        end
+        coverage.sample(UNIT_LSU, 0, 0, 0, 0, 0, kind, 0, 0);
+        repeat (3) @(posedge clk);
+    endtask
+
+    task automatic run_bypass();
+        @(negedge clk);
+        clear_requests();
+        reg_we_i = 1;
+        reg_waddr_i = 5'd8;
+        commit_id_i = 3'd1;
+        alu_result_bank_i = 1'b1;
+        alu_op1_i = 32'd40;
+        alu_op2_i = 32'd2;
+        alu_op_info_i[`ALU_OP_ADD] = 1;
+        alu_result_sel_i = `ALU_RESULT_ADDER;
+        req_alu_i = 1;
+        @(posedge clk);
+        #1;
+        check_bit("EXU bypass ALU bank select", 1, alu_bypass_bank_o);
+        @(negedge clk);
+        alu_result_bank_i = 1'b0;
+        alu_op1_i = 32'hdead_beef;
+        alu_op2_i = 32'd8;
+        bypass_src_op1_i = `BYPASS_SRC_ALU;
+        bypass_bank_op1_i = 1'b1;
+        alu_op_info_i = '0;
+        alu_op_info_i[`ALU_OP_ADD] = 1;
+        alu_result_sel_i = `ALU_RESULT_ADDER;
+        req_alu_i = 1;
+        #1;
+        check32("EXU bypass ALU-bank", 32'd50, alu_reg_wdata_o);
+
+        @(negedge clk);
+        clear_requests();
+        reg_we_i = 1;
+        reg_waddr_i = 5'd8;
+        commit_id_i = 3'd2;
+        alu_op1_i = 32'hdead_beef;
+        alu_op2_i = 32'hdead_beef;
+        bypass_src_op1_i = `BYPASS_SRC_LSU;
+        bypass_src_op2_i = `BYPASS_SRC_MUL;
+        alu_op_info_i[`ALU_OP_ADD] = 1;
+        alu_result_sel_i = `ALU_RESULT_ADDER;
+        req_alu_i = 1;
+        #1;
+        check32("EXU bypass LSU+MUL sources", 32'h80ff_7f02,
+                alu_reg_wdata_o);
+
+        @(negedge clk);
+        clear_requests();
+        inst_addr_i = 32'h0000_9000;
+        bjp_adder_result_i = 32'h0000_9800;
+        alu_op1_i = 32'h1111_1111;
+        alu_op2_i = 32'h2222_2222;
+        bypass_src_op1_i = `BYPASS_SRC_LSU;
+        bypass_src_op2_i = `BYPASS_SRC_LSU;
+        req_bjp_i = 1;
+        bjp_op_beq_i = 1;
+        #1;
+        check_bit("EXU bypass branch compare", 1, jump_flag_o);
+        check32("EXU bypass branch target", 32'h0000_9800,
+                jump_addr_o);
+        coverage.sample(UNIT_BYPASS, 0, 0, 0, 0, 0, 0, 0, 0);
+        @(negedge clk);
+        clear_requests();
+    endtask
+
+    // Minimal AXI memory responder.  Responses are generated only through the
+    // EXU public AXI interface; no LSU internal signal is forced or observed.
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            M_AXI_RVALID <= 0;
+            M_AXI_BVALID <= 0;
+            captured_aw <= 0;
+            captured_w <= 0;
+        end else begin
+            if (M_AXI_RVALID && M_AXI_RREADY) M_AXI_RVALID <= 0;
+            if (M_AXI_ARVALID && M_AXI_ARREADY && !M_AXI_RVALID) begin
+                M_AXI_RDATA <= axi_read_word;
+                M_AXI_RRESP <= 2'b00;
+                M_AXI_RVALID <= 1;
+            end
+            if (M_AXI_BVALID && M_AXI_BREADY) M_AXI_BVALID <= 0;
+            if (M_AXI_AWVALID && M_AXI_AWREADY) begin
+                captured_awaddr <= M_AXI_AWADDR;
+                captured_aw <= 1;
+            end
+            if (M_AXI_WVALID && M_AXI_WREADY) begin
+                captured_wdata <= M_AXI_WDATA;
+                captured_wstrb <= M_AXI_WSTRB;
+                captured_w <= 1;
+                M_AXI_BRESP <= 2'b00;
+                M_AXI_BVALID <= 1;
+            end
+        end
+    end
+
+    initial begin
+        pass_count = 0;
+        fail_count = 0;
+        rst_n = 0;
+        inst_addr_i = 0;
+        inst_len_2_i = 0;
+        reg_we_i = 1;
+        reg_waddr_i = 0;
+        csr_we_i = 0;
+        csr_waddr_i = 0;
+        csr_rdata_i = 0;
+        int_assert_i = 0;
+        int_jump_i = 0;
+        int_addr_i = 0;
+        dec_imm_i = 0;
+        commit_id_i = 0;
+        alu_wb_ready_i = 1;
+        mul_wb_ready_i = 1;
+        div_wb_ready_i = 1;
+        csr_wb_ready_i = 1;
+        is_pred_branch_i = 0;
+        is_pred_jalr_i = 0;
+        pred_target_i = 0;
+        pred_taken_i = 0;
+        pred_ghr_i = 0;
+        inst_i = 0;
+        reg1_rdata_i = 0;
+        hazard_stall_i = 0;
+        alu_op1_i = 0;
+        alu_op2_i = 0;
+        alu_op_info_i = 0;
+        alu_result_sel_i = 0;
+        bypass_src_op1_i = 0;
+        bypass_src_op2_i = 0;
+        bypass_bank_op1_i = 0;
+        bypass_bank_op2_i = 0;
+        alu_result_bank_i = 0;
+        bjp_adder_result_i = 0;
+        mul_op1_i = 0;
+        mul_op2_i = 0;
+        mul_commit_id_i = 0;
+        div_op1_i = 0;
+        div_op2_i = 0;
+        div_op_word_i = 0;
+        div_commit_id_i = 0;
+        csr_op1_i = 0;
+        mem_commit_id_i = 0;
+        mem_op_lwu_i = 0;
+        mem_op_ld_i = 0;
+        mem_op_sd_i = 0;
+        mem_op_amo_i = 0;
+        mem_amo_op_i = '0;
+        mem_op_amo_d_i = 0;
+        mem_addr_i = 0;
+        mem_wdata_i = 0;
+        mem_wmask_i = 0;
+        mem_misaligned_load_i = 0;
+        mem_misaligned_store_i = 0;
+        lsu_hot_cache_hit_i = 0;
+        lsu_hot_cache_way_i = 0;
+        sys_op_nop_i = 0;
+        sys_op_mret_i = 0;
+        sys_op_ecall_i = 0;
+        sys_op_ebreak_i = 0;
+        sys_op_fence_i = 0;
+        sys_op_dret_i = 0;
+        M_AXI_AWREADY = 1;
+        M_AXI_WREADY = 1;
+        M_AXI_BRESP = 0;
+        M_AXI_BVALID = 0;
+        M_AXI_ARREADY = 1;
+        M_AXI_RDATA = 0;
+        M_AXI_RRESP = 0;
+        M_AXI_RVALID = 0;
+        axi_read_word = 0;
+        captured_awaddr = 0;
+        captured_wdata = 0;
+        captured_wstrb = 0;
+        captured_aw = 0;
+        captured_w = 0;
+        clear_requests();
+
+        repeat (5) @(posedge clk);
+        rst_n = 1;
+        repeat (2) @(posedge clk);
+
+        run_alu(0, `ALU_OP_ADD, `ALU_RESULT_ADDER,
+                32'd10, 32'd20, 32'd30, "ADD");
+        run_alu(1, `ALU_OP_SUB, `ALU_RESULT_ADDER,
+                32'd10, 32'd20, 32'hffff_fff6, "SUB");
+        run_alu(2, `ALU_OP_SLL, `ALU_RESULT_SLL,
+                32'h1, 32'd7, 32'h80, "SLL");
+        run_alu(3, `ALU_OP_SLT, `ALU_RESULT_SLT,
+                32'hffff_ffff, 32'd1, 32'd1, "SLT");
+        run_alu(4, `ALU_OP_SLTU, `ALU_RESULT_SLTU,
+                32'hffff_ffff, 32'd1, 32'd0, "SLTU");
+        run_alu(5, `ALU_OP_XOR, `ALU_RESULT_XOR,
+                32'h55aa_00ff, 32'h0f0f_f0f0, 32'h5aa5_f00f, "XOR");
+        run_alu(6, `ALU_OP_SRL, `ALU_RESULT_SRL,
+                32'h8000_0000, 32'd4, 32'h0800_0000, "SRL");
+        run_alu(7, `ALU_OP_SRA, `ALU_RESULT_SRA,
+                32'h8000_0000, 32'd4, 32'hf800_0000, "SRA");
+        run_alu(8, `ALU_OP_OR, `ALU_RESULT_OR,
+                32'h5500_00ff, 32'h00aa_ff00, 32'h55aa_ffff, "OR");
+        run_alu(9, `ALU_OP_AND, `ALU_RESULT_AND,
+                32'h55aa_00ff, 32'h0f0f_f0f0, 32'h050a_00f0, "AND");
+        run_alu(10, `ALU_OP_LUI, `ALU_RESULT_LUI,
+                32'hdead_beef, 32'h1234_5000, 32'h1234_5000, "LUI");
+        run_alu(11, `ALU_OP_AUIPC, `ALU_RESULT_ADDER,
+                32'h0000_1000, 32'h0000_0234, 32'h0000_1234, "AUIPC");
+        run_alu(12, `ALU_OP_JUMP, `ALU_RESULT_ADDER,
+                32'h0000_2000, 32'd4, 32'h0000_2004, "JUMP link");
+
+        @(negedge clk);
+        clear_requests();
+        req_alu_i = 1;
+        reg_we_i = 1;
+        alu_op_info_i[`ALU_OP_ADD] = 1;
+        alu_result_sel_i = `ALU_RESULT_ADDER;
+        alu_wb_ready_i = 0;
+        #1;
+        check_bit("ALU backpressure stall", 1, stall_flag_o);
+        coverage.sample(UNIT_TOP, 0, 0, 0, 0, 0, 0, 0, 1);
+        alu_wb_ready_i = 1;
+        clear_requests();
+
+        run_branch(0, 32'd9, 32'd9, 1, "BEQ");
+        run_branch(1, 32'd9, 32'd8, 1, "BNE");
+        run_branch(2, 32'hffff_ffff, 32'd1, 1, "BLT");
+        run_branch(3, 32'd2, 32'd1, 1, "BGE");
+        run_branch(4, 32'd1, 32'hffff_ffff, 1, "BLTU");
+        run_branch(5, 32'hffff_ffff, 32'd1, 1, "BGEU");
+        run_branch(6, 32'h0000_2001, 32'd8, 1, "JALR");
+        run_branch(7, 32'd1, 32'd2, 1, "predicted rollback");
+        run_bru_controls();
+
+        run_mul(0, 32'hffff_fffe, 32'd3, 32'hffff_fffa);
+        run_mul(1, 32'hffff_fffe, 32'd3, 32'hffff_ffff);
+        run_mul(2, 32'hffff_fffe, 32'd3, 32'hffff_ffff);
+        run_mul(3, 32'hffff_ffff, 32'd2, 32'h0000_0001);
+
+        run_div(0, -32'sd7, 32'd3, 32'hffff_fffe);
+        run_div(1, 32'd7, 32'd3, 32'd2);
+        run_div(2, -32'sd7, 32'd3, 32'hffff_ffff);
+        run_div(3, 32'd7, 32'd3, 32'd1);
+        // Hit the div-by-zero coverage bin through the EXU boundary.
+        run_div(1, 32'd7, 32'd0, 32'hffff_ffff);
+        // RISC-V defines signed overflow without trapping.
+        run_div(0, 32'h8000_0000, 32'hffff_ffff, 32'h8000_0000);
+        run_div(2, 32'h8000_0000, 32'hffff_ffff, 32'h0000_0000);
+
+        run_csr(0, 32'ha5a5_5a5a, 32'h1234_5678, 32'h1234_5678);
+        run_csr(1, 32'ha5a5_5a5a, 32'h0000_00f0, 32'ha5a5_5afa);
+        run_csr(2, 32'ha5a5_5a5a, 32'h0000_00f0, 32'ha5a5_5a0a);
+
+        @(negedge clk);
+        clear_requests();
+        req_csr_i = 1;
+        csr_we_i = 1;
+        reg_we_i = 1;
+        csr_csrrw_i = 1;
+        csr_wb_ready_i = 0;
+        #1;
+        check_bit("CSR backpressure stall", 1, stall_flag_o);
+        csr_wb_ready_i = 1;
+        clear_requests();
+
+        run_load(0, 32'h0000_0002, 32'h80ff_7f01, 32'hffff_ffff);
+        run_load(1, 32'h0000_0003, 32'h80ff_7f01, 32'h0000_0080);
+        run_load(2, 32'h0000_0002, 32'h80ff_7f01, 32'hffff_80ff);
+        run_load(3, 32'h0000_0002, 32'h80ff_7f01, 32'h0000_80ff);
+        run_load(4, 32'h0000_0000, 32'h80ff_7f01, 32'h80ff_7f01);
+        run_store(5, 32'h0000_0101, 32'h0000_00aa, 4'b0010,
+                  32'haaaa_aaaa);
+        run_store(6, 32'h0000_0102, 32'h0000_beef, 4'b1100,
+                  32'hbeef_beef);
+        run_store(7, 32'h0000_0104, 32'h1122_3344, 4'b1111,
+                  32'h1122_3344);
+
+        run_bypass();
+
+        @(negedge clk);
+        clear_requests();
+        req_mem_i = 1;
+        mem_misaligned_load_i = 1;
+        mem_misaligned_store_i = 1;
+        #1;
+        check_bit("misaligned load export", 1, misaligned_load_o);
+        check_bit("misaligned store export", 1, misaligned_store_o);
+        req_mem_i = 0;
+        mem_misaligned_load_i = 0;
+        mem_misaligned_store_i = 0;
+
+        req_alu_i = 1;
+        req_csr_i = 1;
+        reg_we_i = 1;
+        csr_we_i = 1;
+        alu_op_info_i[`ALU_OP_ADD] = 1;
+        alu_result_sel_i = `ALU_RESULT_ADDER;
+        csr_csrrw_i = 1;
+        int_assert_i = 1;
+        #1;
+        check_bit("interrupt suppresses ALU write", 0, alu_reg_we_o);
+        check_bit("interrupt suppresses CSR register write", 0,
+                  csr_reg_we_o);
+        check_bit("interrupt suppresses CSR state write", 0, csr_we_o);
+        int_assert_i = 0;
+        clear_requests();
+
+        int_jump_i = 1;
+        int_addr_i = 32'h8000_0100;
+        #1;
+        check_bit("interrupt redirect valid", 1, jump_flag_o);
+        check32("interrupt redirect address", 32'h8000_0100, jump_addr_o);
+        sys_op_ecall_i = 1;
+        sys_op_ebreak_i = 1;
+        sys_op_mret_i = 1;
+        check_bit("ECALL export", 1, exu_op_ecall_o);
+        check_bit("EBREAK export", 1, exu_op_ebreak_o);
+        check_bit("MRET export", 1, exu_op_mret_o);
+        coverage.sample(UNIT_TOP, 0, 0, 0, 0, 0, 0, 0, 0);
+
+        $display("EXU_FUNCTIONAL_COVERAGE %.2f%%",
+                 coverage.get_inst_coverage());
+        if (coverage.get_inst_coverage() < 99.0) begin
+            fail_count++;
+            $error("EXU functional coverage below 99%%");
+        end
+        if (fail_count != 0) begin
+            $fatal(1, "EXU_FEATURE_TEST_FAIL pass=%0d fail=%0d",
+                   pass_count, fail_count);
+        end
+        $display("EXU_FEATURE_TEST_PASS pass=%0d fail=%0d",
+                 pass_count, fail_count);
+        $finish;
+    end
+
+    initial begin
+        #2ms;
+        $fatal(1, "EXU_FEATURE_TEST_TIMEOUT");
+    end
+endmodule

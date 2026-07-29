@@ -36,7 +36,7 @@
     +no_csr_instr=1
 
 - test: alkaid_random_stress
-  description: Extended mixed dependency stress (currently exposes a known RTL WAW hang)
+  description: Extended mixed dependency stress; retained as a passing long-running regression
   iterations: 2
   gen_test: alkaid_riscv_instr_base_test
   rtl_test: alkaid_system_test
@@ -91,7 +91,7 @@
     +no_csr_instr=1
 
 - test: alkaid_load_store_stress
-  description: Extended LSU dependency/WAW stress (currently exposes a known RTL hang)
+  description: Extended passing LSU dependency/WAW stress
   iterations: 2
   gen_test: alkaid_riscv_load_store_test
   rtl_test: alkaid_system_test
