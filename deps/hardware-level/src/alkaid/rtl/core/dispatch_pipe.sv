@@ -26,6 +26,7 @@
 
 // 将dispatch分发结果向执行模块传递的流水线寄存器
 module dispatch_pipe #(
+    parameter int PIPELINE_STAGES = 5,
     parameter bit ENABLE_RV64 = 1'b0,
     parameter bit ENABLE_C    = 1'b0,
     parameter bit ENABLE_A    = 1'b0,
@@ -256,6 +257,190 @@ module dispatch_pipe #(
     output wire illegal_inst_o
 );
 
+    generate
+        if (PIPELINE_STAGES == 3) begin : gen_three_stage_bypass
+            // A branch request creates CU_FLUSH combinationally in this
+            // profile.  Masking the request with that same flush would form
+            // request -> redirect -> !request feedback.  The registered IF
+            // validity owns wrong-path killing on the following edge.
+            wire action_valid = inst_valid_i;
+
+            function automatic [`ALU_RESULT_SEL_WIDTH-1:0]
+                encode_direct_alu_result_sel(
+                    input [`ALU_OP_WIDTH-1:0] op_info);
+                begin
+                    encode_direct_alu_result_sel =
+                        ({`ALU_RESULT_SEL_WIDTH{
+                            op_info[`ALU_OP_ADD] |
+                            op_info[`ALU_OP_SUB] |
+                            op_info[`ALU_OP_AUIPC] |
+                            op_info[`ALU_OP_JUMP] |
+                            op_info[`ALU_OP_SH1ADD] |
+                            op_info[`ALU_OP_SH2ADD] |
+                            op_info[`ALU_OP_SH3ADD]}} & `ALU_RESULT_ADDER) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_SLL]}} & `ALU_RESULT_SLL) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_SLT]}} & `ALU_RESULT_SLT) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_SLTU]}} & `ALU_RESULT_SLTU) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_XOR]}} & `ALU_RESULT_XOR) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_SRL]}} & `ALU_RESULT_SRL) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_SRA]}} & `ALU_RESULT_SRA) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_OR]}} & `ALU_RESULT_OR) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_AND]}} & `ALU_RESULT_AND) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_LUI]}} & `ALU_RESULT_LUI) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_ANDN]}} & `ALU_RESULT_ANDN) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_MIN]}} & `ALU_RESULT_MIN) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_MAX]}} & `ALU_RESULT_MAX) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_MINU]}} & `ALU_RESULT_MINU) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_MAXU]}} & `ALU_RESULT_MAXU) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_SEXT_H]}} & `ALU_RESULT_SEXT_H) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_ZEXT_H]}} & `ALU_RESULT_ZEXT_H) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_BSET]}} & `ALU_RESULT_BSET) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_BEXT]}} & `ALU_RESULT_BEXT) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_BCLR]}} & `ALU_RESULT_BCLR) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_BINV]}} & `ALU_RESULT_BINV) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_ORN]}} & `ALU_RESULT_ORN) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_XNOR]}} & `ALU_RESULT_XNOR) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_CLZ]}} & `ALU_RESULT_CLZ) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_CTZ]}} & `ALU_RESULT_CTZ) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_CPOP]}} & `ALU_RESULT_CPOP) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_SEXT_B]}} & `ALU_RESULT_SEXT_B) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_ORC_B]}} & `ALU_RESULT_ORC_B) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_REV8]}} & `ALU_RESULT_REV8) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_ROL]}} & `ALU_RESULT_ROL) |
+                        ({`ALU_RESULT_SEL_WIDTH{op_info[`ALU_OP_ROR]}} & `ALU_RESULT_ROR);
+                end
+            endfunction
+
+            function automatic [BPU_GHR_BITS-1:0] advance_direct_bpu_ghr;
+                input [BPU_GHR_BITS-1:0] hist;
+                input taken;
+                integer i;
+                begin
+                    advance_direct_bpu_ghr = {BPU_GHR_BITS{1'b0}};
+                    advance_direct_bpu_ghr[0] = taken;
+                    for (i = 1; i < BPU_GHR_BITS; i = i + 1) begin
+                        advance_direct_bpu_ghr[i] = hist[i-1];
+                    end
+                end
+            endfunction
+
+            assign inst_addr_o = inst_addr_i;
+            assign commit_id_o = commit_id_i;
+            assign inst_valid_o = action_valid;
+            assign inst_o = inst_i;
+            assign inst_len_2_o = ENABLE_C ? inst_len_2_i : 1'b0;
+            assign reg_we_o = action_valid && reg_we_i;
+            assign reg_waddr_o = reg_waddr_i;
+            assign csr_we_o = action_valid && req_csr_i;
+            assign rs1_rdata_o = rs1_rdata_i;
+            assign pred_taken_o = ENABLE_BPU_ENHANCED ?
+                (action_valid && pred_taken_i) : 1'b0;
+            assign pred_ghr_o = ENABLE_BPU_ENHANCED ?
+                pred_ghr_i : {BPU_GHR_BITS{1'b0}};
+
+            assign req_alu_o = action_valid && req_alu_i;
+            assign alu_op1_o = alu_op1_i;
+            assign alu_op2_o = alu_op2_i;
+            assign alu_op_info_o = alu_op_info_i;
+            assign alu_result_sel_o =
+                encode_direct_alu_result_sel(alu_op_info_i);
+            assign bypass_src_op1_o = bypass_src_op1_i;
+            assign bypass_src_op2_o = bypass_src_op2_i;
+            assign bypass_bank_op1_o = bypass_bank_op1_i;
+            assign bypass_bank_op2_o = bypass_bank_op2_i;
+            assign alu_result_bank_o = alu_result_bank_i;
+
+            assign req_bjp_o = action_valid && req_bjp_i;
+            assign bjp_op_jal_o = bjp_op_jal_i;
+            assign bjp_op_beq_o = bjp_op_beq_i;
+            assign bjp_op_bne_o = bjp_op_bne_i;
+            assign bjp_op_blt_o = bjp_op_blt_i;
+            assign bjp_op_bltu_o = bjp_op_bltu_i;
+            assign bjp_op_bge_o = bjp_op_bge_i;
+            assign bjp_op_bgeu_o = bjp_op_bgeu_i;
+            assign bjp_op_jalr_o = bjp_op_jalr_i;
+            assign bjp_adder_result_o = bjp_adder_result_i;
+            assign bpu_lookahead_alt_pc_o = pred_taken_i ?
+                (inst_addr_i + (ENABLE_C && inst_len_2_i ?
+                    `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4)) :
+                bjp_adder_result_i;
+            assign bpu_lookahead_alt_ghr_o =
+                advance_direct_bpu_ghr(pred_ghr_i, !pred_taken_i);
+
+            assign req_mul_o = action_valid && req_mul_i;
+            assign mul_op1_o = rs1_rdata_i;
+            assign mul_op2_o = rs2_rdata_i;
+            assign mul_op_mul_o = mul_op_mul_i;
+            assign mul_op_mulh_o = mul_op_mulh_i;
+            assign mul_op_mulhsu_o = mul_op_mulhsu_i;
+            assign mul_op_mulhu_o = mul_op_mulhu_i;
+
+            assign req_div_o = action_valid && req_div_i;
+            assign div_op1_o = rs1_rdata_i;
+            assign div_op2_o = rs2_rdata_i;
+            assign div_op_div_o = div_op_div_i;
+            assign div_op_divu_o = div_op_divu_i;
+            assign div_op_rem_o = div_op_rem_i;
+            assign div_op_remu_o = div_op_remu_i;
+            assign div_op_word_o = ENABLE_RV64 && div_op_word_i;
+
+            assign req_csr_o = action_valid && req_csr_i;
+            assign csr_addr_o =
+                {{(`BUS_ADDR_WIDTH-`CSR_ADDR_WIDTH){1'b0}}, inst_i[31:20]};
+            assign csr_op1_o = inst_i[14] ?
+                {{(`REG_DATA_WIDTH-5){1'b0}}, inst_i[19:15]} :
+                rs1_rdata_i;
+            assign csr_csrrw_o = csr_csrrw_i;
+            assign csr_csrrs_o = csr_csrrs_i;
+            assign csr_csrrc_o = csr_csrrc_i;
+
+            assign req_mem_o = action_valid && req_mem_i;
+            assign mem_op_lb_o = mem_op_lb_i;
+            assign mem_op_lh_o = mem_op_lh_i;
+            assign mem_op_lw_o = mem_op_lw_i;
+            assign mem_op_lbu_o = mem_op_lbu_i;
+            assign mem_op_lhu_o = mem_op_lhu_i;
+            assign mem_op_lwu_o = mem_op_lwu_i;
+            assign mem_op_ld_o = mem_op_ld_i;
+            assign mem_op_load_o = mem_op_load_i;
+            assign mem_op_store_o = mem_op_store_i;
+            assign mem_op_sb_o = mem_op_sb_i;
+            assign mem_op_sh_o = mem_op_sh_i;
+            assign mem_op_sw_o = mem_op_sw_i;
+            assign mem_op_sd_o = ENABLE_RV64 && mem_op_sd_i;
+            assign mem_op_amo_o = ENABLE_A && mem_op_amo_i;
+            assign mem_amo_op_o = ENABLE_A ? mem_amo_op_i : `AMO_OP_NONE;
+            assign mem_op_amo_d_o =
+                ENABLE_A && ENABLE_RV64 && mem_op_amo_d_i;
+            assign mem_addr_o = mem_addr_i;
+            assign mem_wdata_o = rs2_rdata_i;
+            assign mem_wmask_o = mem_wmask_i;
+            assign mem_misaligned_load_o =
+                action_valid && mem_misaligned_load_i;
+            assign mem_misaligned_store_o =
+                action_valid && mem_misaligned_store_i;
+            assign lsu_hot_cache_hit_o =
+                action_valid && req_mem_i &&
+                !lsu_hot_cache_meta_update_i &&
+                (lsu_hot_cache_hit_i || lsu_hot_cache_raw_hit_i);
+            assign lsu_hot_cache_way_o =
+                action_valid && req_mem_i &&
+                !lsu_hot_cache_meta_update_i &&
+                (lsu_hot_cache_way_i || lsu_hot_cache_raw_way_i);
+            assign lsu_hot_cache_epoch_o = lsu_hot_cache_epoch_i;
+
+            assign {sys_op_nop_o, sys_op_mret_o, sys_op_ecall_o,
+                    sys_op_ebreak_o, sys_op_fence_o, sys_op_dret_o} =
+                {sys_op_nop_i, sys_op_mret_i, sys_op_ecall_i,
+                 sys_op_ebreak_i, sys_op_fence_i, sys_op_dret_i} &
+                {6{action_valid}};
+            assign is_pred_branch_o =
+                action_valid && is_pred_branch_i;
+            assign is_pred_jalr_o = action_valid && is_pred_jalr_i;
+            assign pred_target_o = pred_target_i;
+            assign illegal_inst_o = action_valid && illegal_inst_i;
+        end else begin : gen_registered_profiles
+
     wire                        flush_en = stall_flag_i[`CU_STALL_ID] |
                                            stall_flag_i[`CU_FLUSH];
     wire stall_en = stall_flag_i[`CU_STALL_DISPATCH];
@@ -378,15 +563,12 @@ module dispatch_pipe #(
         end
     endfunction
 
-    generate
         if (ENABLE_RV64) begin : gen_rv64_div_ctrl
             assign div_op_word_pipe_i = div_op_word_i;
         end else begin : gen_no_rv64_div_ctrl
             assign div_op_word_pipe_i = 1'b0;
         end
-    endgenerate
 
-    generate
         if (ENABLE_C) begin : gen_c_inst_len
             logic inst_len_2_q;
 
@@ -400,9 +582,7 @@ module dispatch_pipe #(
         end else begin : gen_no_c_inst_len
             assign inst_len_2_o = 1'b0;
         end
-    endgenerate
 
-    generate
         if (ENABLE_A) begin : gen_a_amo_ctrl
             logic [`AMO_OP_WIDTH+1:0] amo_ctrl_q;
             wire [`AMO_OP_WIDTH+1:0] amo_ctrl_d;
@@ -431,7 +611,6 @@ module dispatch_pipe #(
             assign mem_amo_op_o = `AMO_OP_NONE;
             assign mem_op_amo_d_o = 1'b0;
         end
-    endgenerate
 
     always_comb begin
         payload_d.inst_addr = inst_addr_i;
@@ -604,7 +783,6 @@ module dispatch_pipe #(
     assign is_pred_branch_o = payload_q.is_pred_branch;
     assign is_pred_jalr_o = payload_q.is_pred_jalr;
     assign pred_target_o = payload_q.pred_target;
-    generate
         if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta_out
             logic pred_taken_q;
             logic [BPU_GHR_BITS-1:0] pred_ghr_q;
@@ -630,7 +808,6 @@ module dispatch_pipe #(
             assign pred_taken_o = 1'b0;
             assign pred_ghr_o = {BPU_GHR_BITS{1'b0}};
         end
-    endgenerate
     assign inst_o = payload_q.inst;
     assign alu_op_info_o = payload_q.alu_op_info;
     assign alu_result_sel_o = payload_q.alu_result_sel;
@@ -671,5 +848,8 @@ module dispatch_pipe #(
     assign bypass_bank_op1_o = payload_q.bypass_ctrl[`BYPASS_SRC_WIDTH*2];
     assign bypass_bank_op2_o = payload_q.bypass_ctrl[`BYPASS_SRC_WIDTH*2+1];
     assign alu_result_bank_o = payload_q.bypass_ctrl[BYPASS_CTRL_WIDTH-1];
+
+        end
+    endgenerate
 
 endmodule

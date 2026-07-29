@@ -26,6 +26,7 @@
 
 // 指令获取模块(顶层)
 module ifu #(
+    parameter int PIPELINE_STAGES        = 5,
     parameter bit ENABLE_RV64           = 1'b0,
     parameter bit ENABLE_C              = 1'b0,
     parameter int BPU_BHT_ENTRIES       = 32,
@@ -420,6 +421,7 @@ module ifu #(
 
     // 实例化ifu_pipe模块
     ifu_pipe #(
+        .PIPELINE_STAGES(PIPELINE_STAGES),
         .ENABLE_RV64(ENABLE_RV64),
         .ENABLE_C   (ENABLE_C),
         .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),

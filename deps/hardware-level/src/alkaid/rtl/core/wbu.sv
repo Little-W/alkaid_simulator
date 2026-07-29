@@ -25,7 +25,9 @@
 `include "defines.svh"
 
 // 写回单元 - 负责寄存器写回逻辑和仲裁优先级
-module wbu (
+module wbu #(
+    parameter int PIPELINE_STAGES = 5
+) (
     input wire clk,
     input wire rst_n,
 
@@ -95,6 +97,118 @@ module wbu (
     output wire                       csr_we_o,
     output wire [`BUS_ADDR_WIDTH-1:0] csr_waddr_o
 );
+
+    generate
+        if (PIPELINE_STAGES == 3) begin : gen_three_stage_wbu
+            wire lsu_active = lsu_reg_we_i;
+            wire mul_active = mul_reg_we_i;
+            wire div_active = div_reg_we_i;
+            wire csr_reg_active = csr_reg_we_i;
+            wire alu_active = alu_reg_we_i;
+
+            // A short in-order pipe needs no owner tables or writeback FIFOs.
+            // Producers already retain their result while ready is low, so a
+            // fixed priority arbiter provides lossless single-port writeback.
+            assign mul_ready_o = !lsu_active;
+            assign div_ready_o = !lsu_active && !mul_active;
+            assign csr_ready_o =
+                !lsu_active && !mul_active && !div_active;
+            assign alu_ready_o =
+                !lsu_active && !mul_active && !div_active &&
+                !csr_reg_active;
+
+            logic [`REG_DATA_WIDTH-1:0] selected_wdata;
+            logic [`REG_ADDR_WIDTH-1:0] selected_waddr;
+            logic [`COMMIT_ID_WIDTH-1:0] selected_commit_id;
+            logic selected_valid;
+
+            always_comb begin
+                selected_wdata = `ZeroWord;
+                selected_waddr = `ZeroReg;
+                selected_commit_id = {`COMMIT_ID_WIDTH{1'b0}};
+                selected_valid = 1'b0;
+
+                if (lsu_active) begin
+                    selected_wdata = lsu_reg_wdata_i;
+                    selected_waddr = lsu_reg_hot_we_i ?
+                        lsu_hot_reg_waddr_i : lsu_pending_reg_waddr_i;
+                    selected_commit_id = lsu_reg_hot_we_i ?
+                        lsu_hot_commit_id_i : lsu_pending_commit_id_i;
+                    selected_valid = 1'b1;
+                end else if (mul_active) begin
+                    selected_wdata = mul_reg_wdata_i;
+                    selected_waddr = mul_reg_waddr_i;
+                    selected_commit_id = mul_commit_id_i;
+                    selected_valid = 1'b1;
+                end else if (div_active) begin
+                    selected_wdata = div_reg_wdata_i;
+                    selected_waddr = div_reg_waddr_i;
+                    selected_commit_id = div_commit_id_i;
+                    selected_valid = 1'b1;
+                end else if (csr_reg_active) begin
+                    selected_wdata = csr_reg_wdata_i;
+                    selected_waddr = csr_reg_waddr_i;
+                    selected_commit_id = csr_commit_id_i;
+                    selected_valid = 1'b1;
+                end else if (alu_active) begin
+                    selected_wdata = alu_reg_wdata_i;
+                    selected_waddr = alu_reg_waddr_i;
+                    selected_commit_id = alu_commit_id_i;
+                    selected_valid = 1'b1;
+                end
+            end
+
+            logic [`REG_DATA_WIDTH-1:0] reg_wdata_q;
+            logic [`REG_ADDR_WIDTH-1:0] reg_waddr_q;
+            logic [`COMMIT_ID_WIDTH-1:0] commit_id_q;
+            logic reg_we_q;
+            logic commit_valid_q;
+            logic csr_we_q;
+            logic [`REG_DATA_WIDTH-1:0] csr_wdata_q;
+            logic [`BUS_ADDR_WIDTH-1:0] csr_waddr_q;
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    reg_we_q <= 1'b0;
+                    commit_valid_q <= 1'b0;
+                    csr_we_q <= 1'b0;
+                end else begin
+                    reg_we_q <=
+                        selected_valid && (selected_waddr != `ZeroReg);
+                    commit_valid_q <= selected_valid;
+                    // CSR state has its own architectural write port and can
+                    // update in parallel with a completing long instruction.
+                    csr_we_q <= csr_we_i;
+                end
+            end
+
+            always_ff @(posedge clk) begin
+                reg_wdata_q <= selected_wdata;
+                reg_waddr_q <= selected_waddr;
+                commit_id_q <= selected_commit_id;
+                csr_wdata_q <= csr_wdata_i;
+                csr_waddr_q <= csr_waddr_i;
+            end
+
+            assign reg_wdata_o = reg_wdata_q;
+            assign reg_we_o = reg_we_q;
+            assign reg_waddr_o = reg_waddr_q;
+            assign commit_valid_o = commit_valid_q;
+            assign commit_id_o = commit_id_q;
+            assign reg_wdata_src_sel_o = 3'd1;
+            assign reg_wdata_candidates_o[0] = `ZeroWord;
+            assign reg_wdata_candidates_o[1] = reg_wdata_q;
+            assign reg_wdata_candidates_o[2] = `ZeroWord;
+            assign reg_wdata_candidates_o[3] = `ZeroWord;
+            assign reg_wdata_candidates_o[4] = `ZeroWord;
+            assign reg_wdata_candidates_o[5] = `ZeroWord;
+            assign reg_wdata_candidates_o[6] = `ZeroWord;
+            assign reg_wdata_candidates_o[7] = `ZeroWord;
+            assign csr_wdata_o = csr_wdata_q;
+            assign csr_we_o = csr_we_q;
+            assign csr_waddr_o = csr_waddr_q;
+
+        end else begin : gen_registered_wbu
 
     // === 使用FIFO模块实例化各种缓冲区 ===
     localparam int unsigned MUL_FIFO_DEPTH = 1;
@@ -491,6 +605,9 @@ module wbu (
     // 长指令完成信号（改为流水寄存器输出）
     assign commit_valid_o = commit_valid_ff;
     assign commit_id_o    = commit_id_ff;
+
+        end
+    endgenerate
 
 endmodule
 

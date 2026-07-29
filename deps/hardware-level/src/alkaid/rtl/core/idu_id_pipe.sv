@@ -26,6 +26,7 @@
 
 // 将译码结果向执行模块传递
 module idu_id_pipe #(
+    parameter int PIPELINE_STAGES = 5,
     parameter bit ENABLE_C = 1'b0,
     parameter bit ENABLE_BPU_ENHANCED = 1'b0,
     parameter int BPU_GHR_BITS = 2

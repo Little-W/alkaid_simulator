@@ -27,6 +27,7 @@
 // 指令解码单元顶层模块
 // 整合id和id_ex模块
 module idu #(
+    parameter int PIPELINE_STAGES = 5,
     parameter bit ENABLE_RV64 = 1'b0,
     parameter bit ENABLE_ZBA  = 1'b0,
     parameter bit ENABLE_ZBB  = 1'b0,
@@ -100,6 +101,25 @@ module idu #(
     wire                          id_pipe_rs2_re;
     wire [`EX_INFO_BUS_WIDTH-1:0] id_ex_info_bus;  // 
 
+    wire [`INST_ADDR_WIDTH-1:0] pipe_inst_addr;
+    wire                        pipe_inst_len_2;
+    wire                        pipe_reg_we;
+    wire [`REG_ADDR_WIDTH-1:0]  pipe_reg_waddr;
+    wire [`REG_ADDR_WIDTH-1:0]  pipe_reg1_raddr;
+    wire [`REG_ADDR_WIDTH-1:0]  pipe_reg2_raddr;
+    wire                        pipe_csr_we;
+    wire [`REG_DATA_WIDTH-1:0]  pipe_dec_imm;
+    wire [`DECINFO_WIDTH-1:0]   pipe_dec_info_bus;
+    wire                        pipe_pred_taken;
+    wire                        pipe_is_pred_branch;
+    wire                        pipe_is_pred_jalr;
+    wire [`INST_ADDR_WIDTH-1:0] pipe_pred_target;
+    wire [BPU_GHR_BITS-1:0]     pipe_pred_ghr;
+    wire                        pipe_inst_valid;
+    wire                        pipe_illegal_inst;
+    wire [`INST_DATA_WIDTH-1:0] pipe_inst;
+    wire [`EX_INFO_BUS_WIDTH-1:0] pipe_ex_info_bus;
+
     assign next_reg_waddr_o  = id_reg_waddr;
     assign next_reg1_raddr_o = id_reg1_raddr;
     assign next_reg2_raddr_o = id_reg2_raddr;
@@ -123,11 +143,20 @@ module idu #(
     wire                          fifo_stall;
     wire                          fifo_flush;
 
-    assign irs_stall_flag_o = fifo_full;  // 指令保留栈FIFO满时暂停IF阶段
+    // The three-stage core holds the registered IF payload directly while
+    // execute is blocked.  It therefore needs no instruction reserve stack.
+    assign irs_stall_flag_o = (PIPELINE_STAGES == 3) ? 1'b0 : fifo_full;
     assign stall_idu_req = stall_flag_i[`CU_STALL_ID];
-    assign push_req = stall_idu_req;  // 当ID阶段需要暂停时，推入新指令
-    assign fifo_stall = stall_idu_req;  // 当ID阶段需要暂停时，FIFO也需要暂停
+    assign push_req = (PIPELINE_STAGES == 3) ? 1'b0 : stall_idu_req;
+    assign fifo_stall = (PIPELINE_STAGES == 3) ? 1'b0 : stall_idu_req;
     assign fifo_flush = stall_flag_i[`CU_FLUSH];  // 当需要flush时，FIFO也需要flush
+
+    wire [`INST_DATA_WIDTH-1:0] decode_inst =
+        (PIPELINE_STAGES == 3) ? inst_i : fifo_inst;
+    wire [`INST_ADDR_WIDTH-1:0] decode_inst_addr =
+        (PIPELINE_STAGES == 3) ? inst_addr_i : fifo_inst_addr;
+    wire decode_inst_valid =
+        (PIPELINE_STAGES == 3) ? inst_valid_i : fifo_inst_valid;
 
     // 实例化inst_reserve_stack FIFO
     inst_reserve_stack #(
@@ -162,10 +191,6 @@ module idu #(
         .inst_valid_o    (fifo_inst_valid)
     );
 
-    // 输出最终rs1_re/rs2_re信号
-    assign rs1_re_o = id_pipe_rs1_re;
-    assign rs2_re_o = id_pipe_rs2_re;
-
     // 实例化id模块，输入改为FIFO输出
     idu_decode #(
         .ENABLE_RV64(ENABLE_RV64),
@@ -177,9 +202,9 @@ module idu #(
         .rst_n(rst_n),
 
         // from if_id (改为fifo输出)
-        .inst_i      (fifo_inst),
-        .inst_addr_i (fifo_inst_addr),
-        .inst_valid_i(fifo_inst_valid), // 指令有效输入
+        .inst_i      (decode_inst),
+        .inst_addr_i (decode_inst_addr),
+        .inst_valid_i(decode_inst_valid),
 
         // to regs
         .reg1_raddr_o(id_reg1_raddr),
@@ -201,6 +226,7 @@ module idu #(
 
 
     idu_id_pipe #(
+        .PIPELINE_STAGES(PIPELINE_STAGES),
         .ENABLE_C(ENABLE_C),
         .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
         .BPU_GHR_BITS(BPU_GHR_BITS)
@@ -235,26 +261,81 @@ module idu #(
         .stall_flag_i(stall_flag_i),
 
         // to ex
-        .inst_addr_o     (inst_addr_o),
-        .inst_len_2_o    (inst_len_2_o),
-        .reg_we_o        (reg_we_o),
-        .reg_waddr_o     (reg_waddr_o),
-        .reg1_raddr_o    (reg1_raddr_o),
-        .reg2_raddr_o    (reg2_raddr_o),
-        .csr_we_o        (csr_we_o),
-        .dec_imm_o       (dec_imm_o),
-        .dec_info_bus_o  (dec_info_bus_o),
-        .pred_taken_o    (pred_taken_o),
-        .is_pred_branch_o(is_pred_branch_o),  // 添加预测分支信号输出
-        .is_pred_jalr_o  (is_pred_jalr_o),
-        .pred_target_o   (pred_target_o),
-        .pred_ghr_o      (pred_ghr_o),
-        .inst_valid_o    (inst_valid_o),      // 指令有效输出
-        .illegal_inst_o  (illegal_inst_o),    // 非法指令输出
-        .inst_o          (inst_o),            // 指令内容输出
+        .inst_addr_o     (pipe_inst_addr),
+        .inst_len_2_o    (pipe_inst_len_2),
+        .reg_we_o        (pipe_reg_we),
+        .reg_waddr_o     (pipe_reg_waddr),
+        .reg1_raddr_o    (pipe_reg1_raddr),
+        .reg2_raddr_o    (pipe_reg2_raddr),
+        .csr_we_o        (pipe_csr_we),
+        .dec_imm_o       (pipe_dec_imm),
+        .dec_info_bus_o  (pipe_dec_info_bus),
+        .pred_taken_o    (pipe_pred_taken),
+        .is_pred_branch_o(pipe_is_pred_branch),
+        .is_pred_jalr_o  (pipe_is_pred_jalr),
+        .pred_target_o   (pipe_pred_target),
+        .pred_ghr_o      (pipe_pred_ghr),
+        .inst_valid_o    (pipe_inst_valid),
+        .illegal_inst_o  (pipe_illegal_inst),
+        .inst_o          (pipe_inst),
         .rs1_re_o        (id_pipe_rs1_re),    // rs1寄存器是否需要访问
         .rs2_re_o        (id_pipe_rs2_re),    // rs2寄存器是否需要访问
-        .ex_info_bus_o   (ex_info_bus_o)      // 
+        .ex_info_bus_o   (pipe_ex_info_bus)
     );
+
+    // PIPELINE_STAGES=3 merges decode/issue with execute.  The instruction
+    // response remains the first architectural boundary and dispatch_pipe is
+    // the second; bypassing IF/ID and ID/dispatch therefore produces the
+    // intended fetch+decode / execute / writeback organization.  For all
+    // other legal values this mux is a constant selection of the original
+    // registered payload, preserving the default five-stage cycle behavior.
+    generate
+        if (PIPELINE_STAGES == 3) begin : gen_three_stage_decode_issue
+            assign inst_addr_o = id_inst_addr;
+            assign inst_len_2_o = ENABLE_C ? inst_len_2_i : 1'b0;
+            assign reg_we_o = id_reg_we;
+            assign reg_waddr_o = id_reg_waddr;
+            assign reg1_raddr_o = id_reg1_raddr;
+            assign reg2_raddr_o = id_reg2_raddr;
+            assign csr_we_o = id_csr_we;
+            assign dec_imm_o = id_dec_imm;
+            assign dec_info_bus_o = id_dec_info_bus;
+            assign pred_taken_o = ENABLE_BPU_ENHANCED ?
+                (inst_valid_i && pred_taken_i) : 1'b0;
+            assign is_pred_branch_o =
+                inst_valid_i && is_pred_branch_i;
+            assign is_pred_jalr_o = inst_valid_i && is_pred_jalr_i;
+            assign pred_target_o = pred_target_i;
+            assign pred_ghr_o = ENABLE_BPU_ENHANCED ?
+                pred_ghr_i : {BPU_GHR_BITS{1'b0}};
+            assign inst_valid_o = inst_valid_i;
+            assign illegal_inst_o = inst_valid_i && id_illegal_inst;
+            assign inst_o = inst_i;
+            assign rs1_re_o = inst_valid_i && id_rs1_re;
+            assign rs2_re_o = inst_valid_i && id_rs2_re;
+            assign ex_info_bus_o = id_ex_info_bus;
+        end else begin : gen_registered_decode_issue
+            assign inst_addr_o = pipe_inst_addr;
+            assign inst_len_2_o = pipe_inst_len_2;
+            assign reg_we_o = pipe_reg_we;
+            assign reg_waddr_o = pipe_reg_waddr;
+            assign reg1_raddr_o = pipe_reg1_raddr;
+            assign reg2_raddr_o = pipe_reg2_raddr;
+            assign csr_we_o = pipe_csr_we;
+            assign dec_imm_o = pipe_dec_imm;
+            assign dec_info_bus_o = pipe_dec_info_bus;
+            assign pred_taken_o = pipe_pred_taken;
+            assign is_pred_branch_o = pipe_is_pred_branch;
+            assign is_pred_jalr_o = pipe_is_pred_jalr;
+            assign pred_target_o = pipe_pred_target;
+            assign pred_ghr_o = pipe_pred_ghr;
+            assign inst_valid_o = pipe_inst_valid;
+            assign illegal_inst_o = pipe_illegal_inst;
+            assign inst_o = pipe_inst;
+            assign rs1_re_o = id_pipe_rs1_re;
+            assign rs2_re_o = id_pipe_rs2_re;
+            assign ex_info_bus_o = pipe_ex_info_bus;
+        end
+    endgenerate
 
 endmodule

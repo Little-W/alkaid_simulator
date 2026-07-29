@@ -26,6 +26,7 @@
 
 // 将指令向译码模块传递
 module ifu_pipe #(
+    parameter int PIPELINE_STAGES = 5,
     parameter bit ENABLE_RV64 = 1'b0,
     parameter bit ENABLE_C    = 1'b0,
     parameter bit ENABLE_BPU_ENHANCED = 1'b0,
@@ -58,6 +59,19 @@ module ifu_pipe #(
     output wire [BPU_GHR_BITS-1:0]     pred_ghr_o,
     output wire                        inst_valid_o       // 输出指令有效信号
 );
+
+    // All profiles retain the instruction-response boundary.  In the
+    // three-stage profile this is the IF/EX boundary: decode and issue are
+    // combinational after these registers.
+    wire [`INST_DATA_WIDTH-1:0] registered_inst;
+    wire [`INST_ADDR_WIDTH-1:0] registered_inst_addr;
+    wire                        registered_inst_len_2;
+    wire                        registered_pred_taken;
+    wire                        registered_is_pred_branch;
+    wire                        registered_is_pred_jalr;
+    wire [`INST_ADDR_WIDTH-1:0] registered_pred_target;
+    wire [BPU_GHR_BITS-1:0]     registered_pred_ghr;
+    wire                        registered_inst_valid;
 
     // 直接使用flush_flag_i，不再寄存
     wire                        flush_en = flush_flag_i;
@@ -97,7 +111,7 @@ module ifu_pipe #(
         .dnxt (inst_addr_i),
         .qout (inst_addr)
     );
-    assign inst_addr_o = inst_addr;
+    assign registered_inst_addr = inst_addr;
 
     generate
         if (ENABLE_C) begin : gen_c_pipe
@@ -108,7 +122,7 @@ module ifu_pipe #(
                 .dnxt (inst_len_2_i),
                 .qout (inst_len_2_r)
             );
-            assign inst_len_2_o = inst_len_2_r;
+            assign registered_inst_len_2 = inst_len_2_r;
 
             wire [`INST_DATA_WIDTH-1:0] decomp_inst;
             rvc_decompressor #(
@@ -117,10 +131,10 @@ module ifu_pipe #(
                 .inst_i(inst_r[15:0]),
                 .inst_o(decomp_inst)
             );
-            assign inst_o = inst_len_2_r ? decomp_inst : inst_r;
+            assign registered_inst = inst_len_2_r ? decomp_inst : inst_r;
         end else begin : gen_no_c_pipe
-            assign inst_o = inst_r;
-            assign inst_len_2_o = 1'b0;
+            assign registered_inst = inst_r;
+            assign registered_inst_len_2 = 1'b0;
         end
     endgenerate
 
@@ -131,7 +145,8 @@ module ifu_pipe #(
         .dnxt (is_pred_branch_i),
         .qout (is_pred_branch_r)
     );
-    assign is_pred_branch_o = visible_inst_valid && is_pred_branch_r;
+    assign registered_is_pred_branch =
+        visible_inst_valid && is_pred_branch_r;
 
     wire is_pred_jalr_r;
     gnrl_dffl #(1) is_pred_jalr_ff (
@@ -140,7 +155,7 @@ module ifu_pipe #(
         .dnxt (is_pred_jalr_i),
         .qout (is_pred_jalr_r)
     );
-    assign is_pred_jalr_o = visible_inst_valid && is_pred_jalr_r;
+    assign registered_is_pred_jalr = visible_inst_valid && is_pred_jalr_r;
 
     wire [`INST_ADDR_WIDTH-1:0] pred_target_r;
     gnrl_dffl #(`INST_ADDR_WIDTH) pred_target_ff (
@@ -149,7 +164,7 @@ module ifu_pipe #(
         .dnxt (pred_target_i),
         .qout (pred_target_r)
     );
-    assign pred_target_o = pred_target_r;
+    assign registered_pred_target = pred_target_r;
 
     generate
         if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta
@@ -160,7 +175,8 @@ module ifu_pipe #(
                 .dnxt (pred_taken_i),
                 .qout (pred_taken_r)
             );
-            assign pred_taken_o = visible_inst_valid && pred_taken_r;
+            assign registered_pred_taken =
+                visible_inst_valid && pred_taken_r;
 
             wire [BPU_GHR_BITS-1:0] pred_ghr_r;
             gnrl_dffl #(BPU_GHR_BITS) pred_ghr_ff (
@@ -169,10 +185,10 @@ module ifu_pipe #(
                 .dnxt (pred_ghr_i),
                 .qout (pred_ghr_r)
             );
-            assign pred_ghr_o = pred_ghr_r;
+            assign registered_pred_ghr = pred_ghr_r;
         end else begin : gen_no_enhanced_meta
-            assign pred_taken_o = 1'b0;
-            assign pred_ghr_o = {BPU_GHR_BITS{1'b0}};
+            assign registered_pred_taken = 1'b0;
+            assign registered_pred_ghr = {BPU_GHR_BITS{1'b0}};
         end
     endgenerate
 
@@ -184,6 +200,16 @@ module ifu_pipe #(
         .dnxt (payload_update_en ? inst_valid_i : 1'b0),
         .qout (inst_valid_r)
     );
-    assign inst_valid_o = visible_inst_valid;
+    assign registered_inst_valid = visible_inst_valid;
+
+    assign inst_o = registered_inst;
+    assign inst_addr_o = registered_inst_addr;
+    assign inst_len_2_o = registered_inst_len_2;
+    assign pred_taken_o = registered_pred_taken;
+    assign is_pred_branch_o = registered_is_pred_branch;
+    assign is_pred_jalr_o = registered_is_pred_jalr;
+    assign pred_target_o = registered_pred_target;
+    assign pred_ghr_o = registered_pred_ghr;
+    assign inst_valid_o = registered_inst_valid;
 
 endmodule

@@ -307,13 +307,19 @@ module alkaid_soc_top #(
 
     // Preserve all public/default configuration values.  Select the existing
     // legacy predictor inside the compact SoC implementation only.
+    // A three-stage pipe resolves branches one boundary after decode, making
+    // the legacy speculative tables both an area loss and an unnecessary
+    // recovery source.  Enhanced prediction remains available when explicitly
+    // selected by the performance profile; the compact/default 3-stage mode
+    // uses deterministic EX resolution.
     localparam bit USE_LEGACY_BPU =
-        ENABLE_LSU_HOT_CACHE || !ENABLE_BPU_ENHANCED;
+        (PIPELINE_STAGES != 3) &&
+        (ENABLE_LSU_HOT_CACHE || !ENABLE_BPU_ENHANCED);
 
     // alkaid处理器核模块例化
     core_top #(
-        .ENABLE_RV64           (ENABLE_RV64),
         .PIPELINE_STAGES       (PIPELINE_STAGES),
+        .ENABLE_RV64           (ENABLE_RV64),
         .ENABLE_ZBA            (ENABLE_ZBA),
         .ENABLE_ZBB            (ENABLE_ZBB),
         .ENABLE_ZBS            (ENABLE_ZBS),

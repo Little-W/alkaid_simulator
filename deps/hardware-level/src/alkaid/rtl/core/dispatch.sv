@@ -26,6 +26,7 @@
 
 // 指令分发模块 - 将译码结果分发到各功能单元
 module dispatch #(
+    parameter int PIPELINE_STAGES         = 5,
     parameter bit ENABLE_RV64            = 1'b0,
     parameter bit ENABLE_ZBA             = 1'b0,
     parameter bit ENABLE_ZBB             = 1'b0,
@@ -749,8 +750,26 @@ module dispatch #(
     // issue_current_if_raw_ready.  Keep only the independent global dispatch
     // hold on this late, high-fanout acceptance boundary.  This is a Boolean
     // refactor; issue/capture priority and cycle visibility are unchanged.
+    // With no dispatch register, request validity and request acceptance must
+    // be kept separate.  The direct EXU request stays asserted while its
+    // producer applies backpressure, but scoreboard allocation and token
+    // consumption happen only when that request is actually accepted.
+    //
+    // A different global hold can leave the same IF payload visible after an
+    // accepted request.  Remember that *current-payload* acceptance for every
+    // instruction class so ALU/branch/CSR operations cannot be reallocated or
+    // redirected a second time.  A wait-slot issue is independent and must
+    // not consume the current IF token.
+    reg stage3_issue_consumed_q;
+    wire stage3_issue_available =
+        (PIPELINE_STAGES != 3) ||
+        issue_from_wait ||
+        !stage3_issue_consumed_q;
+    wire stage3_request_valid =
+        issue_valid_pre && stage3_issue_available;
     wire issue_hdu_accept =
-        issue_valid_pre && !stall_flag_i[`CU_STALL_DISPATCH];
+        stage3_request_valid &&
+        !stall_flag_i[`CU_STALL_DISPATCH];
     wire wait_data_capture_pre = wait_slot_available &&
                                  !preserve_wait_payload &&
                                  current_queueable;
@@ -763,6 +782,24 @@ module dispatch #(
     // preserve decision.
     wire issue_current_bjp_over_wait_early =
         issue_hdu_accept && issue_from_current && current_bjp_can_pass_wait;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            stage3_issue_consumed_q <= 1'b0;
+        end else if (PIPELINE_STAGES == 3) begin
+            // A redirect replaces the IF response payload with a bubble.
+            // Otherwise an ID advance installs a new token.  Acceptance of a
+            // wait-slot instruction is deliberately excluded.
+            if (stall_flag_i[`CU_FLUSH] || int_assert_i ||
+                id_payload_advance) begin
+                stage3_issue_consumed_q <= 1'b0;
+            end else if (issue_hdu_accept && issue_from_current) begin
+                stage3_issue_consumed_q <= 1'b1;
+            end
+        end else begin
+            stage3_issue_consumed_q <= 1'b0;
+        end
+    end
 
 
     localparam [`CU_BUS_WIDTH-1:0] CU_STALL_ID_MASK =
@@ -1666,7 +1703,11 @@ module dispatch #(
     // The dispatch pipe owns the final redirect kill.  Feed it the early
     // accepted token so the late flush does not first pass through a second
     // validity gate before reaching that one-bit boundary.
-    wire issue_inst_valid = issue_hdu_accept;
+    // The direct three-stage producer needs a level-valid request until its
+    // ready handshake succeeds.  Registered profiles continue to receive
+    // only accepted tokens.
+    wire issue_inst_valid =
+        (PIPELINE_STAGES == 3) ? stage3_request_valid : issue_hdu_accept;
     wire [`DECINFO_WIDTH-1:0] issue_dec_info_bus =
         issue_from_wait ? wait_dec_info_bus : dec_info_bus_i;
     wire [`REG_DATA_WIDTH-1:0] issue_dec_imm =
@@ -1840,7 +1881,7 @@ module dispatch #(
         (issue_from_wait || !ENABLE_BPU_ENHANCED) ? {BPU_GHR_BITS{1'b0}} :
         pred_ghr_i;
     wire issue_illegal_inst =
-        issue_hdu_accept && !issue_from_wait && illegal_inst_i;
+        issue_inst_valid && !issue_from_wait && illegal_inst_i;
 
     assign mem_commit_id_o = commit_id_o;
     assign mul_commit_id_o = commit_id_o;
@@ -1906,7 +1947,9 @@ module dispatch #(
     end
 
     // 实例化HDU模块
-    hdu u_hdu (
+    hdu #(
+        .PIPELINE_STAGES(PIPELINE_STAGES)
+    ) u_hdu (
         .clk(clk),
         .rst_n(rst_n),
         .rd_we_valid(hdu_inst_we_en),
@@ -1917,6 +1960,8 @@ module dispatch #(
         .held_rs1_alloc_match_i(current_rs1_dep_wait_queue),
         .held_rs2_alloc_match_i(current_rs2_dep_wait_queue),
         .rd_addr(reg_waddr_i),
+        .rs1_addr_i(reg1_raddr_i),
+        .rs2_addr_i(reg2_raddr_i),
         .rs1_re(rs1_re_i),
         .rs2_re(rs2_re_i),
         .rd_we(reg_we_i),
@@ -2144,6 +2189,7 @@ module dispatch #(
 
     // 实例化dispatch_pipe模块
 	    dispatch_pipe #(
+	        .PIPELINE_STAGES(PIPELINE_STAGES),
 	        .ENABLE_RV64(ENABLE_RV64),
 	        .ENABLE_C   (ENABLE_C),
 	        .ENABLE_A   (ENABLE_A),
