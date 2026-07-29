@@ -12,6 +12,9 @@ module hdu_cov_tb;
     logic [4:0] rd_addr;
     logic [4:0] rs1_addr;
     logic [4:0] rs2_addr;
+    logic id_payload_advance_i;
+    logic held_rs1_alloc_match_i;
+    logic held_rs2_alloc_match_i;
     logic rd_we;
     logic rs1_re;
     logic rs2_re;
@@ -39,8 +42,11 @@ module hdu_cov_tb;
         .rst_n,
         .rd_we_valid,
         .rd_addr,
-        .rs1_addr,
-        .rs2_addr,
+        .id_payload_advance_i,
+        .next_rs1_addr_i(rs1_addr),
+        .next_rs2_addr_i(rs2_addr),
+        .held_rs1_alloc_match_i,
+        .held_rs2_alloc_match_i,
         .rd_we,
         .rs1_re,
         .rs2_re,
@@ -69,6 +75,9 @@ module hdu_cov_tb;
         rd_addr = 0;
         rs1_addr = 0;
         rs2_addr = 0;
+        id_payload_advance_i = 0;
+        held_rs1_alloc_match_i = 0;
+        held_rs2_alloc_match_i = 0;
         rd_we = 0;
         rs1_re = 0;
         rs2_re = 0;
@@ -116,14 +125,14 @@ module hdu_cov_tb;
         @(posedge clk);
         #1;
         check_bit("HDU LSU owner installed", 1,
-                  dut.lsu_bank_owner_valid);
+                  |dut.lsu_bank_owner_oh);
         @(negedge clk);
         clear_inputs();
         flush_pop_i = 1;
         @(posedge clk);
         #1;
         check_bit("HDU rollback clears LSU owner", 0,
-                  dut.lsu_bank_owner_valid);
+                  |dut.lsu_bank_owner_oh);
 
         reset_dut();
         rd_we_valid = 1;
@@ -135,14 +144,14 @@ module hdu_cov_tb;
         @(posedge clk);
         #1;
         check_bit("HDU MUL owner installed", 1,
-                  dut.mul_bank_owner_valid);
+                  |dut.mul_bank_owner_oh);
         @(negedge clk);
         clear_inputs();
         flush_pop_i = 1;
         @(posedge clk);
         #1;
         check_bit("HDU rollback clears MUL owner", 0,
-                  dut.mul_bank_owner_valid);
+                  |dut.mul_bank_owner_oh);
 
         reset_dut();
         lsu_load_bypass_i = 1;
@@ -150,7 +159,7 @@ module hdu_cov_tb;
         @(posedge clk);
         #1;
         check_bit("HDU standalone LSU owner installed", 1,
-                  dut.lsu_bank_owner_valid);
+                  |dut.lsu_bank_owner_oh);
         @(negedge clk);
         clear_inputs();
         rd_we_valid = 1;
@@ -160,7 +169,18 @@ module hdu_cov_tb;
         @(posedge clk);
         #1;
         check_bit("HDU allocation clears reused LSU owner", 0,
-                  dut.lsu_bank_owner_valid);
+                  |dut.lsu_bank_owner_oh);
+
+        reset_dut();
+        rd_we_valid = 1;
+        alloc_rd_addr_i = 5'd10;
+        alloc_rd_we_i = 1;
+        alloc_ex_info_bus_i = `EX_INFO_ALU;
+        held_rs2_alloc_match_i = 1;
+        @(posedge clk);
+        #1;
+        check32("HDU held rs2 receives allocated owner", 32'd1,
+                dut.rs2_dep_oh_q);
 
         finish_case("hdu");
     end

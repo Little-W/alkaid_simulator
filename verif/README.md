@@ -5,10 +5,10 @@
 1. 以 `exu` 为唯一 DUT 范围的模块级自检，通过 EXU 公开接口覆盖
    ALU、BRU、MUL、DIV、LSU、CSR、旁路和顶层控制；非 EXU 的 `gpr`、
    `rvc_decompressor`、`plic_priority_arbiter` 保留隔离 UVM 测试。
-2. RV64 MUL 独立配置，覆盖 MUL、MULW、MULH、MULHSU、MULHU、
-   写回暂停和迭代期间复位。
+2. RV64 MUL 默认迭代配置与分段配置，覆盖 MUL、MULW、MULH、
+   MULHSU、MULHU、写回暂停和计算期间复位。
 3. `reg_wb_fifo`、`ifu_axi_master`、`dispatch_pipe`、`dispatch`、
-   `hdu` 分别使用独立 coverage testbench、日志和 VDB。
+   `hdu`、`sbpu` 分别使用独立 coverage testbench、日志和 VDB。
 4. IFU、IDU、Dispatch、ALU、Mul/Div、LSU、CSR/CLINT 和 WBU 的
    系统级聚焦 UVM 测试。
 5. CPU 核心的完整流水、双 AXI 接口、控制转移、依赖处理和执行结果测试。
@@ -30,7 +30,8 @@
 
 ## 常用命令
 
-完整模块级验收（EXU 顶层及三个非 EXU 隔离测试）：
+完整模块级验收（EXU 顶层、MUL 补充配置、三个隔离 UVM 测试和六个
+独立模块用例）：
 
 ```bash
 make -f verif/Makefile module-coverage
@@ -54,13 +55,25 @@ make -f verif/Makefile exu-lsu-state-recovery-coverage
 make -f verif/Makefile mul-rv64-coverage
 ```
 
+运行用于合并line统计的RV64分段配置：
+
+```bash
+make -f verif/Makefile mul-rv64-segmented-coverage
+```
+
+运行RV32面积配置上电恢复用例：
+
+```bash
+make -f verif/Makefile mul-area-recovery-coverage
+```
+
 只运行三个非 EXU 隔离 UVM 测试：
 
 ```bash
 make -f verif/Makefile unit-coverage
 ```
 
-运行五个按模块拆分的补充 coverage 用例：
+运行六个按模块拆分的补充 coverage 用例：
 
 ```bash
 make -f verif/Makefile coverage-directed-coverage
@@ -72,7 +85,8 @@ make -f verif/Makefile coverage-directed-coverage
 make -f verif/Makefile coverage-directed-hdu-coverage
 ```
 
-检查全部经审核可执行的未命中源码行：
+在生成 module + system 合并报告后，检查产品默认配置的全部未命中
+源码行是否均由补充用例执行：
 
 ```bash
 make -f verif/Makefile non-dead-line-coverage
@@ -84,11 +98,63 @@ make -f verif/Makefile non-dead-line-coverage
 python3 verif/scripts/riscv_dv_regress.py
 ```
 
-合并模块级与系统级 VDB，并检查所有非 `mul` 模块定义的 line 均已命中：
+默认生成产品SoC版本。该数据库以单独编译的 `alkaid_soc_top`
+作为参考设计，自动拒绝 testbench、UVM package 和其他非 RTL 源码：
 
 ```bash
-make -f verif/Makefile module-system-coverage
+make -f verif/Makefile module-system-coverage COVERAGE_VARIANT=soc
 ```
+
+生成保留多种参数配置、模块测试顶层和功能覆盖定义的版本：
+
+```bash
+make -f verif/Makefile module-system-coverage COVERAGE_VARIANT=multi
+```
+
+使用主机脚本进入工具容器，打开SoC版本并自动载入line waiver：
+
+```bash
+make -f verif/Makefile module-system-coverage-verdi COVERAGE_VARIANT=soc
+```
+
+打开多配置版本：
+
+```bash
+make -f verif/Makefile module-system-coverage-verdi COVERAGE_VARIANT=multi
+```
+
+SoC版本对应的直接命令为：
+
+```bash
+verif/scripts/run_verdi_cov.sh -cov \
+  -covdir "$PWD/build/verif/coverage/module_system/module_system_union.vdb" \
+  -metric line \
+  -hier "$PWD/verif/coverage/soc_core.cm_hier" \
+  -elfile "$PWD/build/verif/coverage/module_system/soc_line_waivers.el" \
+  -excl_strict
+```
+
+该命令只打开已有 VDB，不会重新运行回归。截图时查看
+`Total Coverage Summary` 和 `Total Module Definition Coverage Summary`，
+载入waiver后当前值分别应为 `1016/1016 = 100.00%` 和
+`930/930 = 100.00%`。未载入waiver的原始值仍为
+`1016/1070 = 94.95%`和`930/984 = 94.51%`。SoC VDB顶层只有
+`alkaid_soc_top`，55个模块定义和80个源文件全部来自
+`deps/hardware-level/src/alkaid/rtl/`。
+
+多配置VDB为`module_system_multi.vdb`，包含产品系统、EXU全功能、
+UVM leaf、六个模块测试、RV64默认迭代、RV64分段和RV32面积恢复配置。
+当前包含19个顶层、76个模块定义和263个源文件，raw line总值为
+5888/7356=80.04%，模块定义为4670/5756=81.13%，group为260/260=100%。
+生成multi版本时会先刷新SoC原始报告和waiver清单，再从multi的原始
+`modinfo.txt`检查每个waiver目标；当前54/54项全部命中且
+`missing_count=0`。逐项功能、受影响信号和原因记录在
+`build/verif/coverage/module_system/soc_line_waivers.json`，汇总记录在
+`manifest_multi.json`。
+
+脚本对Verdi coverage设置
+`VCS_USE_MALLOC=1`，避免 W-2024.09-SP1 使用默认分配器读取合并 VDB
+时发生段错误；运行日志写入 `build/verif/verdi_cov/`。
 
 主仓库中的普通 Verilator 回归和移植 UVM 包后的 Verilator 回归：
 
@@ -152,18 +218,28 @@ Verilator 数据格式，`--write-info` 导出 LCOV。
 当前不应用覆盖率调整，也不设置 line 门禁。
 
 Synopsys 流程的 5 个基础差分用例和 8 个聚焦测试全部通过，功能核原始
-line coverage 为833/937=88.90%，group coverage为100%。EXU、LSU
-上电状态恢复和五个独立模块用例加入二级合并后，模块定义 raw line 为
-1074/1084=99.08%。其中除`mul`外的模块定义为982/982=100.00%，所有
-剩余未命中项均在保持原样的`mul`实现中。当前没有`.el`或JSON覆盖率调整
-文件；经审核的补充项为107/107。完整检查结果见
+line coverage 为982/1070=91.78%，group coverage为100%。最终代码覆盖
+VDB 仅保留 SoC RTL 参考设计，导入兼容的`exu_mul`、六个独立模块和
+RV32面积配置恢复数据后，CPU核心实例raw line为1016/1070=94.95%，
+模块定义raw line为930/984=94.51%。功能覆盖率继续在各自的系统和模块
+报告中检查，不把testbench代码或covergroup定义写入最终代码覆盖VDB。
+SoC合并任务从当前原始报告生成54个line waiver目标，并要求每项均有其他
+配置的执行记录；这些目标仅来自`exu_alu`扩展结果选择和`exu_lsu`可选
+访存、FIFO及响应状态。Verdi通过`-elfile`载入后，实例和模块定义line均
+为100%。multi版本不载入waiver，并要求这54项原始line计数全部大于0。
+产品默认配置的未命中源码行补充检查为88/88。完整结果见
 `coverage/LINE_COVERAGE_AUDIT.md`。
 
-RV64 MUL 使用单独的`XLEN=64`编译结果，不与RV32模块及系统VDB合并。
-55/55项端口级检查全部通过；`mul`模块raw line为64/67=95.52%，
-condition与FSM均为100%。剩余3个line point包括1个MULW重复结果选择项和
-2个未声明状态编码的恢复赋值，均保留且不使用`force`制造命中。本轮未改动
-`mul.sv`设计。
+RV64默认迭代配置使用单独的`XLEN=64`编译结果，不写入SoC版本。
+55/55项端口级检查全部通过；更新后的`mul`模块raw line为
+199/224=88.84%。该独立报告与分段配置均写入multi版本，并使用不同测试
+顶层保存各自的设计和覆盖数据。
+
+`USE_SEGMENTED_RV64=1`选择原有64位分段计算代码，默认值为0，因此产品
+默认RV64迭代实现不变。该配置复用同一组55项端口级检查并单独报告；
+分段配置raw line为193/227=85.02%。RV32面积配置恢复用例完成7项检查，
+raw line为112/127=88.19%，其兼容数据可导入RV32 SoC参考设计。两个RV64
+配置都不写入RV32 SoC版本，但会写入multi版本。
 
 若 URG 报告阶段异常，可先运行完全不含 UVM、riscv-dv 和 Verilator 的
 单模块自检：
@@ -215,13 +291,17 @@ M 指令由 arithmetic 回归以及 EXU 顶层的 MUL/DIV 路径测试覆盖。
 - `build/verif/mul_rv64/run.log`：RV64 MUL 55项自检结果；
 - `build/verif/coverage/mul_rv64/report/dashboard.txt`：RV64 MUL
   独立配置覆盖率；
+- `build/verif/mul_rv64_segmented/run.log`、`build/verif/coverage/mul_rv64_segmented/report/`：
+  RV64分段配置55项自检和URG报告；
+- `build/verif/mul_area_recovery/run.log`、`build/verif/coverage/mul_area_recovery/report/`：
+  RV32面积配置恢复用例7项自检和URG报告；
 - `build/verif/coverage/unit/report/dashboard.txt`：三个非 EXU 隔离
   UVM 测试覆盖率；
-- `build/verif/coverage_directed/<module>/run.log`：五个独立模块日志；
-- `build/verif/coverage/coverage_directed/<module>/report/`：五个独立
+- `build/verif/coverage_directed/<module>/run.log`：六个独立模块日志；
+- `build/verif/coverage/coverage_directed/<module>/report/`：六个独立
   模块 URG 报告；
-- `build/verif/coverage/non_dead_line/manifest.json`：107项审核源码行
-  的逐项检查结果；
+- `build/verif/coverage/module_system/non_dead_line_manifest.json`：
+  产品默认配置88个未命中源码行的逐项检查结果；
 - `build/verif/riscv_dv/regression/coverage/system/dashboard.txt`：
   系统原始覆盖率；
 - `build/verif/riscv_dv/regression/coverage/core_functional_raw/dashboard.txt`：

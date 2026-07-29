@@ -1,144 +1,41 @@
 #!/usr/bin/env python3
-"""逐项检查已审核的可执行源码行是否至少被一个正式用例命中。"""
+"""检查产品配置未命中源码行是否由补充用例全部执行。"""
 
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from collections import defaultdict
 import json
 from pathlib import Path
 import re
 
 
-@dataclass(frozen=True)
-class TargetGroup:
-    """描述同一模块配置下需要执行的源码行。"""
-
-    name: str
-    module_pattern: re.Pattern[str]
-    lines: tuple[int, ...]
-
-
-def line_range(first: int, last: int) -> tuple[int, ...]:
-    return tuple(range(first, last + 1))
-
-
-TARGET_GROUPS = (
-    TargetGroup(
-        "exu_alu_full_feature",
-        re.compile(r"^exu_alu$"),
-        line_range(650, 654)
-        + line_range(736, 737)
-        + line_range(748, 761)
-        + (798,),
-    ),
-    TargetGroup(
-        "exu_lsu_full_feature_and_queue",
-        re.compile(r"^exu_lsu$"),
-        line_range(797, 802)
-        + (1350, 1352, 1423)
-        + line_range(1425, 1428)
-        + line_range(1433, 1436)
-        + (1438,)
-        + line_range(1541, 1542)
-        + line_range(1559, 1561)
-        + line_range(1565, 1567)
-        + line_range(1571, 1572)
-        + line_range(1588, 1589)
-        + line_range(1593, 1594),
-    ),
-    TargetGroup(
-        "exu_lsu_power_on_state_recovery",
-        re.compile(r"^exu_lsu$"),
-        (1829,),
-    ),
-    TargetGroup(
-        "dispatch_pipe_hot_cache_stale",
-        re.compile(r"^dispatch_pipe$"),
-        (522,),
-    ),
-    TargetGroup(
-        "ifu_fast_redirect_and_error",
-        re.compile(r"^ifu_axi_master$"),
-        line_range(266, 272) + (282,),
-    ),
-    TargetGroup(
-        "reg_wb_fifo_depth1",
-        re.compile(
-            r"^reg_wb_fifo \( parameter "
-            r"FIFO_DEPTH=1,FIFO_PTR_WIDTH=0 \)$"
-        ),
-        line_range(72, 75) + line_range(99, 100),
-    ),
-    TargetGroup(
-        "reg_wb_fifo_depth2",
-        re.compile(
-            r"^reg_wb_fifo \( parameter "
-            r"FIFO_DEPTH=2,FIFO_PTR_WIDTH=1 \)$"
-        ),
-        line_range(133, 135)
-        + line_range(145, 147)
-        + line_range(153, 158)
-        + (180, 189),
-    ),
-    TargetGroup(
-        "dispatch_delayed_lsu_payload",
-        re.compile(r"^dispatch$"),
-        (425, 426),
-    ),
-    TargetGroup(
-        "exu_mul_request_buffer",
-        re.compile(r"^exu_mul$"),
-        line_range(194, 197)
-        + line_range(199, 202)
-        + line_range(208, 213),
-    ),
-    TargetGroup(
-        "mul_segmented_low_result_selects_and_invalid_op",
-        re.compile(r"^mul$"),
-        (454, 504, 505, 507),
-    ),
-    TargetGroup(
-        "hdu_owner_recovery",
-        re.compile(r"^hdu$"),
-        (400, 404, 435),
-    ),
-)
-
-REVIEWED_UNREACHABLE_LINES = {
-    ("mul", 398),
-    ("mul", 399),
-    ("mul", 585),
-    ("mul", 656),
-    ("mul", 659),
-    ("mul", 660),
-    ("mul", 661),
-    ("mul", 664),
-    ("mul", 673),
-    ("mul", 674),
-}
-
-
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--baseline-report",
+        type=Path,
+        required=True,
+        help="产品配置的URG modinfo.txt",
+    )
     parser.add_argument(
         "--report",
         type=Path,
         action="append",
         required=True,
-        help="URG modinfo.txt，可重复指定",
+        help="补充用例的URG modinfo.txt，可重复指定",
     )
     parser.add_argument(
         "--union-report",
         type=Path,
-        help="合并VDB的modinfo.txt，用于检查是否仍有未审核项",
+        help="可选的合并结果URG modinfo.txt；指定后要求其中没有未命中项",
     )
     parser.add_argument("--output", type=Path)
     return parser.parse_args()
 
 
 def read_module_lines(path: Path) -> dict[str, dict[int, int]]:
-    """读取模块定义的 line 计数，同名配置的多段记录取最大命中次数。"""
+    """读取模块定义的line计数，同名配置的多段记录取最大命中次数。"""
 
     if not path.is_file():
         raise FileNotFoundError(path)
@@ -171,86 +68,113 @@ def read_module_lines(path: Path) -> dict[str, dict[int, int]]:
     return modules
 
 
+def canonical_module(module_name: str) -> str:
+    """去掉URG附加的参数展开说明，保留RTL模块名。"""
+
+    return module_name.split(" ( parameter", 1)[0]
+
+
 def find_uncovered_lines(
     modules: dict[str, dict[int, int]]
 ) -> set[tuple[str, int]]:
     """返回模块定义报告中计数为零的源码行。"""
 
     return {
-        (module_name.split(" ( parameter", 1)[0], source_line)
+        (canonical_module(module_name), source_line)
         for module_name, line_counts in modules.items()
         for source_line, covered in line_counts.items()
         if covered == 0
     }
 
 
+def target_is_covered(
+    target: tuple[str, int],
+    modules: dict[str, dict[int, int]],
+) -> bool:
+    """检查指定模块源码行是否在一个补充报告中命中。"""
+
+    target_module, source_line = target
+    return any(
+        canonical_module(module_name) == target_module
+        and line_counts.get(source_line, 0) > 0
+        for module_name, line_counts in modules.items()
+    )
+
+
 def main() -> int:
     args = parse_args()
+    baseline_path = args.baseline_report.resolve()
+    union_path = (
+        args.union_report.resolve()
+        if args.union_report is not None
+        else None
+    )
+    report_paths = [path.resolve() for path in args.report]
+    baseline_modules = read_module_lines(baseline_path)
+    union_modules = (
+        read_module_lines(union_path)
+        if union_path is not None
+        else {}
+    )
     report_data = {
-        str(path.resolve()): read_module_lines(path.resolve())
-        for path in args.report
+        str(path): read_module_lines(path)
+        for path in report_paths
     }
-    group_results: list[dict[str, object]] = []
-    total = 0
-    covered_total = 0
 
-    for group in TARGET_GROUPS:
-        missing: list[int] = []
-        evidence: dict[str, list[int]] = {}
-        for source_line in group.lines:
-            total += 1
-            line_reports: list[str] = []
-            for report_name, modules in report_data.items():
-                hit = any(
-                    group.module_pattern.fullmatch(module_name)
-                    and line_counts.get(source_line, 0) > 0
-                    for module_name, line_counts in modules.items()
-                )
-                if hit:
-                    line_reports.append(report_name)
-            if line_reports:
-                covered_total += 1
-                evidence[str(source_line)] = line_reports
-            else:
-                missing.append(source_line)
-        group_results.append(
-            {
-                "name": group.name,
-                "target_count": len(group.lines),
-                "covered_count": len(group.lines) - len(missing),
-                "missing_lines": missing,
-                "evidence": evidence,
-            }
-        )
-
-    result = {
-        "reports": list(report_data),
-        "coverage_adjustments": "none",
-        "target_count": total,
-        "covered_count": covered_total,
-        "missing_count": total - covered_total,
-        "groups": group_results,
-    }
-    unexpected_union_missing: set[tuple[str, int]] = set()
-    reviewed_union_missing: set[tuple[str, int]] = set()
-    if args.union_report is not None:
-        union_modules = read_module_lines(args.union_report.resolve())
-        union_missing = find_uncovered_lines(union_modules)
-        reviewed_union_missing = (
-            union_missing & REVIEWED_UNREACHABLE_LINES
-        )
-        unexpected_union_missing = (
-            union_missing - REVIEWED_UNREACHABLE_LINES
-        )
-        result["union_report"] = str(args.union_report.resolve())
-        result["union_uncovered_count"] = len(union_missing)
-        result["reviewed_unreachable_count"] = len(
-            reviewed_union_missing
-        )
-        result["unexpected_union_missing"] = [
-            {"module": module, "line": source_line}
-            for module, source_line in sorted(unexpected_union_missing)
+    targets = find_uncovered_lines(baseline_modules)
+    missing_targets: list[tuple[str, int]] = []
+    evidence: dict[str, list[str]] = {}
+    module_totals: dict[str, int] = defaultdict(int)
+    module_covered: dict[str, int] = defaultdict(int)
+    for target in sorted(targets):
+        module_name, source_line = target
+        module_totals[module_name] += 1
+        hit_reports = [
+            report_name
+            for report_name, modules in report_data.items()
+            if target_is_covered(target, modules)
         ]
+        if hit_reports:
+            module_covered[module_name] += 1
+            evidence[f"{module_name}:{source_line}"] = hit_reports
+        else:
+            missing_targets.append(target)
+
+    union_missing = (
+        find_uncovered_lines(union_modules)
+        if union_path is not None
+        else set()
+    )
+    covered_count = len(targets) - len(missing_targets)
+    result = {
+        "baseline_report": str(baseline_path),
+        "reports": list(report_data),
+        "union_report": str(union_path) if union_path is not None else None,
+        "coverage_adjustments": "none",
+        "target_count": len(targets),
+        "covered_count": covered_count,
+        "missing_count": len(missing_targets),
+        "missing_targets": [
+            {"module": module_name, "line": source_line}
+            for module_name, source_line in missing_targets
+        ],
+        "module_results": [
+            {
+                "module": module_name,
+                "target_count": module_totals[module_name],
+                "covered_count": module_covered[module_name],
+            }
+            for module_name in sorted(module_totals)
+        ],
+        "evidence": evidence,
+        "union_uncovered_count": (
+            len(union_missing) if union_path is not None else None
+        ),
+        "union_uncovered": [
+            {"module": module_name, "line": source_line}
+            for module_name, source_line in sorted(union_missing)
+        ],
+    }
     if args.output is not None:
         output = args.output.resolve()
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -258,32 +182,24 @@ def main() -> int:
             json.dumps(result, indent=2, ensure_ascii=False) + "\n"
         )
 
-    for group_result in group_results:
+    for module_name in sorted(module_totals):
         print(
-            f"{group_result['name']}: "
-            f"{group_result['covered_count']}/"
-            f"{group_result['target_count']}"
+            f"{module_name}: {module_covered[module_name]}/"
+            f"{module_totals[module_name]}"
         )
-        if group_result["missing_lines"]:
-            print(f"  未命中: {group_result['missing_lines']}")
-    if covered_total != total:
-        print(
-            f"FAIL: 可执行审核项 {covered_total}/{total}，"
-            f"仍有 {total - covered_total} 项未命中"
-        )
+    if missing_targets:
+        print(f"FAIL: 补充用例仍有{len(missing_targets)}个目标未命中")
+        for module_name, source_line in missing_targets:
+            print(f"  {module_name}:{source_line}")
         return 1
-    if unexpected_union_missing:
-        print(
-            "FAIL: 合并模块定义仍有未审核的未命中项 "
-            f"{sorted(unexpected_union_missing)}"
-        )
+    if union_path is not None and union_missing:
+        print(f"FAIL: 合并模块定义仍有{len(union_missing)}个未命中项")
+        for module_name, source_line in sorted(union_missing):
+            print(f"  {module_name}:{source_line}")
         return 1
-    print(f"PASS: 可执行审核项 {covered_total}/{total} 全部命中")
-    if args.union_report is not None:
-        print(
-            "PASS: 合并模块定义的剩余未命中项均属于"
-            f"{len(reviewed_union_missing)}个已审核不可达项"
-        )
+    print(f"PASS: 产品配置未命中项{covered_count}/{len(targets)}全部命中")
+    if union_path is not None:
+        print("PASS: 合并模块定义未命中项为0")
     return 0
 
 

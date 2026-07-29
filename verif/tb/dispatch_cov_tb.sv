@@ -1,6 +1,6 @@
 `include "defines.svh"
 
-// 检查dispatch对普通LSU完成信息的延迟寄存功能。
+// 检查dispatch对普通LSU完成标志和提交编号的延迟寄存功能。
 module dispatch_cov_tb;
     logic clk = 1'b0;
     always #5 clk = ~clk;
@@ -43,10 +43,10 @@ module dispatch_cov_tb;
         @(posedge clk);
         #1;
         exu_lsu_bypass_valid_i = 0;
+        check_bit("dispatch delayed LSU valid", 1'b1,
+                  dut.exu_lsu_normal_bypass_valid_q);
         check32("dispatch delayed LSU commit ID", 32'd2,
                 dut.exu_lsu_normal_bypass_commit_id_q);
-        check32("dispatch delayed LSU data", 32'hcafe_babe,
-                dut.exu_lsu_normal_bypass_data_q);
 
         finish_case("dispatch");
     end

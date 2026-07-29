@@ -1,7 +1,19 @@
 `include "defines.svh"
 
 // RV64乘法器独立配置用例，仅使用模块公开接口提交合法请求。
+`ifdef MUL_SEGMENTED_RV64_COV
+module mul_rv64_segmented_tb;
+`else
 module mul_rv64_tb;
+`endif
+`ifdef MUL_SEGMENTED_RV64_COV
+    localparam bit USE_SEGMENTED_RV64 = 1'b1;
+    localparam string CASE_NAME = "mul_rv64_segmented";
+`else
+    localparam bit USE_SEGMENTED_RV64 = 1'b0;
+    localparam string CASE_NAME = "mul_rv64";
+`endif
+
     logic clk = 1'b0;
     logic rst_n;
     logic [`REG_DATA_WIDTH-1:0] multiplicand_i;
@@ -23,7 +35,8 @@ module mul_rv64_tb;
     always #5 clk = ~clk;
 
     mul #(
-        .AREA_OPT(1'b0)
+        .AREA_OPT(1'b0),
+        .USE_SEGMENTED_RV64(USE_SEGMENTED_RV64)
     ) dut (
         .clk,
         .rst_n,
@@ -166,7 +179,11 @@ module mul_rv64_tb;
         check_bit("RV64 reset-abort request busy", 1'b0, ready_o);
         @(negedge clk);
         clear_request();
-        repeat (3) @(posedge clk);
+        if (USE_SEGMENTED_RV64) begin
+            @(posedge clk);
+        end else begin
+            repeat (3) @(posedge clk);
+        end
         @(negedge clk);
         rst_n = 1'b0;
         #1;
@@ -230,7 +247,7 @@ module mul_rv64_tb;
             64'h0000_0000_0000_0000, 5'd6, 2'd1, 1'b0);
         run_reset_abort();
 
-        finish_case("mul_rv64");
+        finish_case(CASE_NAME);
     end
 
     initial begin

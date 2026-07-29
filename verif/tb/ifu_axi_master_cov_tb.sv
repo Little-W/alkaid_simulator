@@ -1,6 +1,6 @@
 `include "defines.svh"
 
-// 检查ifu_axi_master快速重定向请求和AXI读错误保持功能。
+// 检查ifu_axi_master快速重定向、AXI读错误和指令队列并行操作。
 module ifu_axi_master_cov_tb;
     logic clk = 1'b0;
     always #5 clk = ~clk;
@@ -96,6 +96,42 @@ module ifu_axi_master_cov_tb;
         M_AXI_RRESP = 0;
         check_bit("IFU sticky AXI read error", 1,
                   read_resp_error_o);
+
+        // 重新复位后连续发出两个请求，在第二个响应到达时同时推入和弹出。
+        @(negedge clk);
+        rst_n = 0;
+        repeat (2) @(posedge clk);
+        @(negedge clk);
+        rst_n = 1;
+        stall_axi_i = 0;
+        M_AXI_ARREADY = 1;
+        pc_i = 32'h8000_1000;
+        @(posedge clk);
+        @(negedge clk);
+        pc_i = 32'h8000_1004;
+        @(posedge clk);
+
+        @(negedge clk);
+        M_AXI_ARREADY = 0;
+        stall_axi_i = 1;
+        M_AXI_RVALID = 1;
+        M_AXI_RDATA = 32'h0000_0013;
+        @(posedge clk);
+        #1;
+        check32("IFU buffered response count", 32'd1,
+                dut.inst_fifo_count);
+
+        @(negedge clk);
+        stall_axi_i = 0;
+        M_AXI_RDATA = 32'h0010_0093;
+        #1;
+        check32("IFU simultaneous queue operation", 32'd3,
+                dut.inst_fifo_op);
+        @(posedge clk);
+        #1;
+        M_AXI_RVALID = 0;
+        check32("IFU simultaneous queue count retained", 32'd1,
+                dut.inst_fifo_count);
 
         finish_case("ifu_axi_master");
     end

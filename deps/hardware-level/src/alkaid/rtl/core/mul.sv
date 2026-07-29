@@ -30,10 +30,11 @@
  product，并增加一级 row-sum 寄存器，避免单个 64x64 乘法器和过长累加链。
 */
 module mul #(
-    // The default area profile reuses one DSP across the four RV32 16x16
-    // partial products and adds one elastic 17x17 fast-low DSP.  The full
-    // throughput profile retains its parallel implementation below.
-    parameter bit AREA_OPT = 1'b0
+    // 默认面积配置在RV32下复用一个DSP完成四次16x16部分积计算，
+    // 并增加一个具有弹性缓冲的17x17低位快速DSP。
+    parameter bit AREA_OPT = 1'b0,
+    // 默认RV64实现不变；该参数允许验证分段RV64实现。
+    parameter bit USE_SEGMENTED_RV64 = 1'b0
 ) (
     input wire clk,
     input wire rst_n,
@@ -66,7 +67,7 @@ module mul #(
 );
 
     generate
-        if (`REG_DATA_WIDTH == 64) begin : gen_rv64_iter
+        if ((`REG_DATA_WIDTH == 64) && !USE_SEGMENTED_RV64) begin : gen_rv64_iter
             localparam int CHUNK_WIDTH = 16;
             localparam int PRODUCT_WIDTH = 128;
             localparam int PART_WIDTH = 32;
@@ -713,7 +714,9 @@ module mul #(
                 unique case (state_q)
                     ST_IDLE: begin
                         if (ctrl_ready_i && fast_valid_q) begin
-                            result_o    <= fast_product[`REG_DATA_WIDTH-1:0];
+                            result_o <= (`REG_DATA_WIDTH == 64) ?
+                                        sext32(fast_product[31:0]) :
+                                        fast_product[31:0];
                             reg_waddr_o <= fast_reg_waddr_q;
                             commit_id_o <= fast_commit_id_q;
                         end

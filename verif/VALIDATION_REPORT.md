@@ -4,36 +4,44 @@
 
 ## 1. 验证目标与验证规则
 
-验证环境维护三种互补配置：
+验证环境维护五种互补配置：
 
 | 配置 | 用途 | 使能项 | 互斥或关闭项 |
 | --- | --- | --- | --- |
 | 产品默认整核配置 | riscv-dv、Spike 差分、整核聚焦和 line coverage 验收 | RV32I、RV32M、Zicsr | RV64、C、A、Zba、Zbb、Zbs、非对齐数据、LSU hot cache、legacy/enhanced BPU |
 | EXU 全功能配置 | 通过 `exu` 顶层接口验证全部 RV32 EXU feature | RV32、C、A、Zba、Zbb、Zbs、非对齐数据、LSU hot cache（4 entries、2 ways）、enhanced BPU 更新接口、TAGE 元数据接口 | RV64；与 enhanced 接口互斥的 legacy BPU |
-| RV64 MUL 独立配置 | 通过 `mul` 公开接口验证 RV64 乘法 feature | RV64、MUL、MULW、MULH、MULHSU、MULHU | RV32 EXU 与整核模块 |
+| RV64 MUL 默认迭代配置 | 通过 `mul` 公开接口验证产品默认RV64乘法实现 | RV64、MUL、MULW、MULH、MULHSU、MULHU | RV32 EXU 与整核模块 |
+| RV64 MUL 分段配置 | 验证16个部分积、行累加和64位结果选择 | RV64、`USE_SEGMENTED_RV64=1`、全部乘法操作 | RV32 EXU 与整核模块 |
+| RV32 MUL 面积恢复配置 | 验证面积模式的未初始化状态恢复和基础乘法 | RV32、`AREA_OPT=1`、MUL | RV64 与整核模块 |
 
 验收通过条件如下：
 
 - EXU 正式模块级 DUT 为 `exu`，不以拆开的 EXU 子模块用例代替 EXU
   顶层行为；所有子模块功能均通过 `exu` 公开接口激励和检查。
 - GPR、RVC decompressor、PLIC priority arbiter 使用隔离参考模型自检。
-- `reg_wb_fifo`、`ifu_axi_master`、`dispatch_pipe`、`dispatch`、`hdu`
-  的补充覆盖用例分别使用独立 testbench、日志、VDB 和 URG 报告。
+- `reg_wb_fifo`、`ifu_axi_master`、`dispatch_pipe`、`dispatch`、`hdu`、
+  `sbpu` 的补充覆盖用例分别使用独立 testbench、日志、VDB 和 URG
+  报告。
 - EXU LSU 上电状态恢复使用独立运行参数、日志、VDB 和 URG 报告；首个
   时钟后执行正常复位及完整 EXU 用例，不写入内部状态。
-- RV64 MUL 使用 `XLEN=64` 独立编译，所有操作都通过模块端口提交；
-  不使用 `force`，不与 RV32 模块及系统 VDB 合并。
+- RV64 MUL 默认迭代配置与分段配置均使用`XLEN=64`独立编译，所有操作
+  都通过模块端口提交，不使用`force`或内部状态写入。默认迭代配置单独
+  报告；两个RV64配置不写入SoC版本，但均写入multi版本。
 - IFU、IDU、Dispatch/HDU、EXU、CSR、WBU、GPR 和控制使用各自的聚焦
   test class、riscv-dv 程序和 Spike 架构差分共同验证。
 - CPU 核心单独检查完整流水、双 AXI 接口、控制转移、依赖处理和执行结果。
 - 每个 RTL 程序必须满足 `tohost=1`、`UVM_ERROR=0`、
   `UVM_FATAL=0`，并与 Spike 的 32/32 GPR 最终签名一致。
-- 模块 VDB 与系统 VDB 先按 elaboration 分别合并，再以 URG
-  `code_union` 二级合并。line 统计范围固定为产品默认配置下的
-  functional core，只报告未调整的原始数值。
-- full-feature EXU、叶子模块和系统默认配置存在互斥 elaboration 参数，
-  因此它们可共存于合并 VDB，但不得把不同配置的可达项混为同一个
-  denominator。统计层级和“不应用覆盖率调整”状态均写入合并 manifest。
+- 模块 VDB 与系统 VDB 先按 elaboration 分别合并。SoC代码覆盖 VDB
+  以单独编译的 `alkaid_soc_top` 为参考设计，再通过 URG `-map` 逐项导入
+  兼容模块的数据。该设计不含 testbench、UVM package 或非 RTL 源码。
+- multi VDB通过URG `code_union`保存系统、EXU、UVM leaf、六个模块测试
+  和三个MUL参数配置。RV64默认迭代与分段测试使用不同顶层，两个配置的
+  设计和覆盖数据均保留。
+- full-feature EXU、叶子模块和产品默认配置存在互斥 elaboration 参数。
+  不兼容的数据不能计入产品默认 SoC 的原始分母，但可在multi版本中分别
+  查看。SoC原始统计、RTL文件检查、waiver文件及其100%检查结果均写入
+  manifest。
 - Verilator `coverage.dat` 与 Synopsys VDB 分开保存和处理，不把不同
   工具的原始数据库或百分比混合。
 
@@ -50,7 +58,7 @@
 | --- | --- |
 | PASS-DIR | 已由定向自检逐项比较预期值 |
 | PASS-DIFF | 已在整核实际执行并通过 Spike 32/32 GPR 差分 |
-| PASS-COV | 已在当前合并 VDB 中命中对应 line/功能覆盖点 |
+| PASS-COV | 已在对应的 URG 报告中命中 line 或功能覆盖点 |
 | PARTIAL | 主要数据通路已验证，但列出的 corner 尚未形成独立验收用例 |
 | CFG-OFF | RTL 已实现，但在产品默认配置中关闭，且当前没有对应模块内部验收 |
 
@@ -69,6 +77,7 @@
 | F-IFAXI-04 | `ifu_axi_master` | redirect 丢弃旧批次响应，避免错误路径指令提交 | TC-IFU-BRANCH | PASS-DIFF/PASS-COV |
 | F-IFAXI-05 | `ifu_axi_master` | AXI read response error sticky 状态 | TC-IFAXI-RRESP-ERROR 注入 `RRESP=SLVERR` 并检查错误保持输出 | PASS-DIR/PASS-COV |
 | F-IFAXI-06 | `ifu_axi_master` | fast redirect 独立 AR 请求、地址和 request ID 更新 | TC-IFAXI-FAST-REDIRECT 检查握手与地址 | PASS-DIR/PASS-COV |
+| F-IFAXI-07 | `ifu_axi_master` | instruction FIFO 同周期 push/pop 时保持占用数并更新读写位置 | TC-IFAXI-FIFO-SIMULTANEOUS 连续发出两个请求，并在第二个响应到达时解除暂停 | PASS-DIR/PASS-COV |
 | F-IFPIPE-01 | `ifu_pipe` | 指令、PC、valid 和预测元数据寄存 | TC-IFU-SEQ、TC-IDU-DECODE | PASS-DIFF/PASS-COV |
 | F-IFPIPE-02 | `ifu_pipe` | flush 即使与 downstream stall 同周期也必须清 valid | branch/jump 重定向程序 | PASS-COV |
 | F-CSTREAM-01 | `ifu_c_stream` | 单个 32-bit AXI word 输出两个 16-bit 指令 | 产品默认 `ENABLE_C=0` | CFG-OFF |
@@ -77,7 +86,8 @@
 | F-RVC-02 | `rvc_decompressor` | 三个 quadrant、全部 funct3、合法/非法输出和无 X 传播 | 遍历全部 65536 个 16-bit 编码 | PASS-DIR，functional 100% |
 | F-SBPU-01 | `sbpu` | BHT 两位计数器和静态/动态 taken 选择 | 产品默认 `ENABLE_BPU_LEGACY=0` | CFG-OFF |
 | F-SBPU-02 | `sbpu` | loop predictor、correlating PHT 和全局历史 | 产品默认 legacy BPU 关闭 | CFG-OFF |
-| F-SBPU-03 | `sbpu` | JALR target cache 和 return-address stack | 产品默认 legacy BPU 关闭 | CFG-OFF |
+| F-SBPU-03 | `sbpu` | JALR target cache 的 tag、valid 和目标查询 | 产品默认 legacy BPU 关闭，当前独立用例未训练 target cache | CFG-OFF |
+| F-SBPU-04 | `sbpu` | 固定宽度、深度2的 return-address stack；JAL压入、满状态、JALR return弹出和旧项提升 | TC-SBPU-RAS-DEPTH2 逐项检查两个返回地址和预测输出 | PASS-DIR/PASS-COV |
 | F-EBPU-01 | `enhanced_bpu` | BTB、gshare、GHR 和分支类型预测 | 产品默认 `ENABLE_BPU_ENHANCED=0` | CFG-OFF |
 | F-EBPU-02 | `enhanced_bpu` | 可选 TAGE 多表查询、provider/alternate 和训练 | 产品默认 enhanced/TAGE 关闭 | CFG-OFF |
 | F-EBPU-03 | `enhanced_bpu` | JALR target、RAS、redirect recovery 和 lookahead lane | EXU 已检查 enhanced update 接口，但未实例化 predictor 内部 | PARTIAL |
@@ -111,7 +121,7 @@
 | F-DSP-02 | `dispatch` | ALU/BRU/MUL/DIV/CSR/LSU/SYSTEM 七类请求分发 | 五个基础程序与执行单元 activity coverpoint | PASS-DIFF/PASS-COV |
 | F-DSP-03 | `dispatch` | 正常 LSU completion、hot-cache token 和多 bank bypass metadata | 默认 LSU completion 已覆盖；hot cache 由 EXU 顶层覆盖 | PASS-COV/PASS-DIR |
 | F-DSP-04 | `dispatch` | commit ID 分配、释放和 interrupt rollback | 普通分配/释放及 HDU owner 清除均通过；整核 interrupt 程序仍待补充 | PARTIAL |
-| F-DSP-05 | `dispatch` | 普通外部 AXI LSU 完成信息延迟寄存 | TC-DSP-LSU-DELAYED 检查 commit ID 与 data 寄存值 | PASS-DIR/PASS-COV |
+| F-DSP-05 | `dispatch` | 普通外部 AXI LSU 完成 token 延迟寄存 | TC-DSP-LSU-DELAYED 检查延迟 valid 与 commit ID | PASS-DIR/PASS-COV |
 | F-DLOGIC-01 | `dispatch_logic` | ALU operand1/operand2、result select 和 base opcode 控制 | arithmetic 程序和 EXU ALU 定向用例 | PASS-DIFF/PASS-DIR |
 | F-DLOGIC-02 | `dispatch_logic` | 六类 branch、JAL/JALR target operand 生成 | branch/jump 程序和 EXU BRU 用例 | PASS-DIFF/PASS-DIR |
 | F-DLOGIC-03 | `dispatch_logic` | MUL/DIV 四类 operation decode | arithmetic 程序和 EXU MUL/DIV 用例 | PASS-DIFF/PASS-DIR |
@@ -129,6 +139,7 @@
 | F-HDU-03 | `hdu` | writeback/EXU bypass release 后解除依赖 | random dependency 程序 | PASS-DIFF/PASS-COV |
 | F-HDU-04 | `hdu` | rollback 清 LSU/MUL owner | TC-HDU-ROLLBACK 分别建立 owner 后触发 `flush_pop_i` | PASS-DIR/PASS-COV |
 | F-HDU-05 | `hdu` | 新 allocation 替换 LSU owner | TC-HDU-LSU-REALLOC 检查资源复用时旧 owner 清除 | PASS-DIR/PASS-COV |
+| F-HDU-06 | `hdu` | 已保持的 rs2 与同周期新 allocation 关联后写入 one-hot owner | TC-HDU-HELD-RS2 检查 `rs2_dep_oh_q` | PASS-DIR/PASS-COV |
 | F-HOTMATCH-01 | `hot_cache_pending_match` | valid/index/tag/way 关联命中 | RTL 存在调试用叶子 test，但不在正式 module gate | PARTIAL |
 | F-HOTMATCH-02 | `hot_cache_pending_match` | pending clear/full 和 split beat metadata | EXU LSU 覆盖 hot-cache fill/hit，dispatch matcher 未独立验收 | PARTIAL |
 
@@ -188,6 +199,8 @@
 | F-MUL-15 | `mul` | RV64 result backpressure、rd 与 commit 保持 | 暂停两个周期逐项检查结果及附属信息，恢复后消费 | PASS-DIR |
 | F-MUL-16 | `mul` | RV64 迭代期间复位取消请求 | 执行三个周期后复位，检查 valid 清除及 ready 恢复 | PASS-DIR |
 | F-MUL-17 | `mul` | RV64 未选择操作时返回零 | 非零操作数配合 `op=0000`，检查零结果与附属信息 | PASS-DIR/PASS-COV |
+| F-MUL-18 | `mul` | RV64分段配置的16个部分积、4个行和与最终累加 | `USE_SEGMENTED_RV64=1`复用全部55项RV64端口检查 | PASS-DIR/PASS-COV |
+| F-MUL-19 | `mul` | RV32面积配置上电未知状态恢复 | 首个时钟前保持复位无效，随后正常复位并执行MUL | PASS-DIR/PASS-COV |
 | F-DIV-01 | `exu_div`/`div` | DIV、DIVU | signed 向零取整和 unsigned 商 | PASS-DIR |
 | F-DIV-02 | `exu_div`/`div` | REM、REMU | signed/unsigned 余数 | PASS-DIR |
 | F-DIV-03 | `div` | 除零 | quotient 全 1；remainder 返回 dividend | PASS-DIR |
@@ -337,12 +350,18 @@
 | TC-MUL-RV64-MULHU-BP | `XLEN=64` | F-MUL-14～15 | 两个`UINT64_MAX`且暂停写回两周期 | 高64位、valid、rd、commit保持，恢复后消费 | PASS |
 | TC-MUL-RV64-RESET | `XLEN=64` | F-MUL-16 | MUL迭代三个周期后复位 | 请求取消、valid清零、ready恢复 | PASS |
 | TC-MUL-RV64-INVALID | `XLEN=64` | F-MUL-17 | 非零操作数且`op=0000` | 零结果及正确rd、commit | PASS |
+| TC-MUL-RV64-SEGMENTED | `XLEN=64`、`USE_SEGMENTED_RV64=1` | F-MUL-12～18 | 复用上述全部操作、符号组合、写回暂停和复位场景 | 55项检查全部通过，64位行累加代码命中 | PASS |
+| TC-MUL-AREA-RECOVERY | `XLEN=32`、`AREA_OPT=1` | F-MUL-19 | 首个时钟前保持复位无效，随后正常复位并执行MUL | 恢复赋值命中，7项检查全部通过 | PASS |
 
 独立配置结果为 `COV_CASE_PASS module=mul_rv64 pass=55 fail=0`。`mul`
-模块 raw line 为64/67=95.52%，condition为45/45=100%，FSM为
-4/4=100%，branch为35/38=92.11%；未命中的3个line point包括
-`select_result64`中的MULW重复结果选择项以及2个未声明状态编码恢复赋值。
-`mul.sv`保持原设计不变。
+模块 raw line 为199/224=88.84%，condition为48/50=96.00%，FSM为
+4/4=100%，branch为46/56=82.14%。
+分段配置结果为`COV_CASE_PASS module=mul_rv64_segmented pass=55 fail=0`；
+`mul`模块raw line为193/227=85.02%。面积配置恢复结果为
+`COV_CASE_PASS module=mul_area_recovery pass=7 fail=0`，`mul`模块
+raw line为112/127=88.19%。新增参数默认值为0，默认RV64迭代实现不变。
+三个独立配置保留各自的原始统计。RV64数据库不导入RV32 SoC参考设计，
+RV32面积恢复数据通过`mul`模块名称导入；三个配置都写入multi版本。
 
 ### 3.3 叶子模块定向用例
 
@@ -365,7 +384,7 @@
 
 ### 3.4 按模块独立的 coverage 用例
 
-以下五组用例各自编译，不共用顶层 testbench 或测试日志。
+以下六组用例各自编译，不共用顶层 testbench 或测试日志。
 
 #### 3.4.1 `reg_wb_fifo` case list
 
@@ -378,8 +397,9 @@
 
 | Case ID | Feature 对应 | 激励 | 通过条件 | 结果 |
 | --- | --- | --- | --- | --- |
-| TC-IFAXI-FAST-REDIRECT | F-IFAXI-06 | `fast_redirect_valid_i=1` 且 ARREADY=1 | fire=1，ARADDR等于重定向地址，line 266～272命中 | PASS，3项自检的一部分 |
-| TC-IFAXI-RRESP-ERROR | F-IFAXI-05 | 注入一次 `RRESP=SLVERR` | `read_resp_error_o`置位并保持，line 282命中 | PASS，3项自检的一部分 |
+| TC-IFAXI-FAST-REDIRECT | F-IFAXI-06 | `fast_redirect_valid_i=1` 且 ARREADY=1 | fire=1，ARADDR等于重定向地址 | PASS，6项自检的一部分 |
+| TC-IFAXI-RRESP-ERROR | F-IFAXI-05 | 注入一次 `RRESP=SLVERR` | `read_resp_error_o`置位并保持 | PASS，6项自检的一部分 |
+| TC-IFAXI-FIFO-SIMULTANEOUS | F-IFAXI-07 | 连续发出两个读请求；先暂停接收第一个响应，再在第二个响应到达时解除暂停 | `inst_fifo_op=2'b11`，同周期push/pop后占用数保持为1，line 371、392～394命中 | PASS，6/6 |
 
 #### 3.4.3 `dispatch_pipe` case list
 
@@ -391,14 +411,21 @@
 
 | Case ID | Feature 对应 | 激励 | 通过条件 | 结果 |
 | --- | --- | --- | --- | --- |
-| TC-DSP-LSU-DELAYED | F-DSP-05 | 从普通LSU bypass端口提交commit ID和data | 延迟寄存值正确，line 425～426命中 | PASS，2/2 |
+| TC-DSP-LSU-DELAYED | F-DSP-05 | 从普通LSU bypass端口提交valid和commit ID | 延迟一个周期后的valid和commit ID正确，line 476命中 | PASS，2/2 |
 
 #### 3.4.5 `hdu` case list
 
 | Case ID | Feature 对应 | 激励 | 通过条件 | 结果 |
 | --- | --- | --- | --- | --- |
-| TC-HDU-ROLLBACK | F-HDU-04 | 分别建立LSU与MUL owner，再触发`flush_pop_i` | 两类owner均清除，line 400、404命中 | PASS，4项相关自检 |
-| TC-HDU-LSU-REALLOC | F-HDU-05 | 建立LSU owner后执行新ALU allocation | 旧LSU owner清除，line 435命中 | PASS，2项相关自检 |
+| TC-HDU-ROLLBACK | F-HDU-04 | 分别建立LSU与MUL owner，再触发`flush_pop_i` | 两类one-hot owner均清除 | PASS，4项相关自检 |
+| TC-HDU-LSU-REALLOC | F-HDU-05 | 建立LSU owner后执行新ALU allocation | 旧LSU one-hot owner清除 | PASS，2项相关自检 |
+| TC-HDU-HELD-RS2 | F-HDU-06 | `held_rs2_alloc_match_i=1`并提交一次ALU allocation | `rs2_dep_oh_q`取得新owner，line 581命中 | PASS，7/7 |
+
+#### 3.4.6 `sbpu` case list
+
+| Case ID | DUT配置 | Feature 对应 | 激励 | 通过条件 | 结果 |
+| --- | --- | --- | --- | --- | --- |
+| TC-SBPU-RAS-DEPTH2 | `ENABLE_C=0`、`BPU_RAS_DEPTH=2` | F-SBPU-04 | 两条JAL依次压入返回地址，再执行两条`JALR x0, 0(x1)` | 首次压入非空、第二次压入置满；两次return依次预测新项和旧项；两次弹出后为空，line 520～522、524命中 | PASS，12/12 |
 
 ### 3.5 IFU、IDU、Dispatch、EXU 与 CSR 聚焦用例
 
@@ -453,7 +480,7 @@
 | Gap Case ID | 目标模块 | 缺少的场景 | 对 99.5% line 门禁的影响 | 建议实现 |
 | --- | --- | --- | --- | --- |
 | TC-GAP-LSU-ERROR | `exu_lsu` | AXI RRESP/BRESP error 功能反应 | 对当前已审核可执行 line 无影响 | EXU响应器注入读写错误并检查完成与错误状态 |
-| TC-GAP-BPU-LEGACY | `sbpu` | BHT/loop/correlation/JALR/RAS 内部状态 | 不属于默认配置 denominator | 单独 legacy-BPU elaboration 和 predictor reference model |
+| TC-GAP-BPU-LEGACY | `sbpu` | BHT、loop、correlation和JALR target cache状态；固定宽度深度2 RAS已验收 | 不属于默认配置 denominator | 单独legacy-BPU elaboration和predictor reference model |
 | TC-GAP-BPU-ENH | `enhanced_bpu` | BTB/gshare/TAGE/RAS 内部训练 | 不属于默认配置 denominator | 单独 enhanced-BPU elaboration 和 trace scoreboard |
 | TC-GAP-CLINT | `clint`/`clint_swi` | software/timer/external interrupt、MMIO 和 MRET | 不属于 functional-core line scope | system interrupt image 与 AXI MMIO sequence |
 | TC-GAP-PLIC | `plic`/`plic_top` | register map、AXI bridge、mask→winner→vector | 不属于 functional-core line scope | 完整 PLIC module environment；保留已通过的 arbiter test |
@@ -462,13 +489,19 @@
 
 ### 4.1 2026-07-29 当前结果
 
-| 后端/范围 | raw line | 覆盖率调整 | 其他原始代码覆盖率 | 功能覆盖率 |
+| 后端/范围 | line | 覆盖率调整 | 其他原始代码覆盖率 | 功能覆盖率 |
 | --- | ---: | --- | --- | ---: |
-| Synopsys/URG，EXU full-feature 顶层环境 | 96.08% | 无 | condition 82.38%，toggle 64.06%，FSM 65.38%，branch 89.59% | 102/102 bins，100.00% |
-| Synopsys/URG，RV64 MUL 独立配置的`mul`模块 | **64/67 = 95.52%** | 无 | condition 100.00%，toggle bit 99.01%，FSM 100.00%，branch 92.11% | 55/55项自检通过 |
-| Synopsys/URG，产品默认 functional core | **833/937 = 88.90%** | 无 | condition 79.30%，toggle 72.84%，FSM 68.75%，branch 81.28% | 67/67 bins，100.00% |
-| Synopsys/URG，module + system 二级合并 VDB的产品实例 | **833/937 = 88.90%** | 无 | condition 79.30%，toggle 64.35%，FSM 68.75%，branch 81.28% | 260/260 bins，100.00% |
-| Synopsys/URG，合并VDB的模块定义 | **1074/1084 = 99.08%** | 无 | 非`mul`模块982/982；剩余10项全部属于`mul` | 审核补充项107/107 |
+| Synopsys/URG，EXU full-feature 顶层环境 | 96.13% | 无 | condition 82.12%，toggle 63.90%，FSM 64.29%，branch 89.68% | 102/102 bins，100.00% |
+| Synopsys/URG，RV64 MUL默认迭代配置的`mul`模块 | **199/224 = 88.84%** | 无 | condition 96.00%，toggle 98.99%，FSM 100.00%，branch 82.14% | 55/55项自检通过 |
+| Synopsys/URG，RV64 MUL分段配置的`mul`模块 | **193/227 = 85.02%** | 无 | condition 74.07%，toggle 96.62%，FSM 71.43%，branch 71.70% | 55/55项自检通过 |
+| Synopsys/URG，RV32 MUL面积配置的`mul`模块 | **112/127 = 88.19%** | 无 | condition 55.00%，toggle 18.26%，FSM 46.15%，branch 61.54% | 7/7项自检通过 |
+| Synopsys/URG，产品默认 functional core | **982/1070 = 91.78%** | 无 | condition 80.70%，toggle 69.02%，FSM 46.89%，branch 83.53% | group 100.00% |
+| Synopsys/URG，仅含SoC RTL的最终VDB产品实例 | **1016/1070 = 94.95%** | 无 | condition 81.59%，toggle 69.17%，FSM 46.89%，branch 85.04% | 功能覆盖率在原始报告中检查 |
+| Synopsys/URG，仅含SoC RTL的最终VDB模块定义 | **930/984 = 94.51%** | 无 | condition 81.82%，toggle 70.24%，FSM 46.89%，branch 83.85% | 产品默认未命中源码行补充检查88/88 |
+| Verdi/URG，仅含SoC RTL的最终VDB产品实例 | **1016/1016 = 100.00%** | 自动载入54个line waiver目标 | 仅显示line | waiver目标均有其他配置的执行记录 |
+| Verdi/URG，仅含SoC RTL的最终VDB模块定义 | **930/930 = 100.00%** | 同一`.el`文件 | 仅显示line | 39个URG基础块覆盖54个源码行 |
+| Synopsys/URG，multi VDB全部顶层 | **5888/7356 = 80.04%** | 无 | condition 62.80%，toggle 49.03%，FSM 24.76%，branch 68.47% | 260/260 bins，100.00% |
+| Synopsys/URG，multi VDB模块定义 | **4670/5756 = 81.13%** | 无 | condition 73.87%，toggle 56.79%，FSM 46.68%，branch 70.94% | 19个顶层、76个模块定义 |
 | 普通 Verilator，core RTL | 235/301 = 78.07% | 无 | branch 79.52%，expr 90.97%，toggle 67.34% | 与 VDB 分开报告 |
 | UVM package + Verilator，core RTL | 235/301 = 78.07% | 无 | branch 79.52%，expr 90.97%，toggle 67.34% | 与 VDB 分开报告 |
 
@@ -476,34 +509,79 @@ URG 合并流程：
 
 | Stage | 输入 | 输出 |
 | --- | --- | --- |
+| SoC RTL reference | 只编译 `deps/hardware-level/src/alkaid/rtl/`，顶层为`alkaid_soc_top`，执行0 ps参考运行 | `soc_reference_merged.vdb` |
 | first-stage system | system `compile.vdb` + manifest 精确列出的 13 个 passing `test.vdb` | `system_merged.vdb` |
 | first-stage EXU | EXU `compile.vdb` + full-feature与LSU状态恢复两个`test.vdb` | `exu_merged.vdb` |
 | first-stage leaf | unit `compile.vdb` + GPR/RVC/PLIC arbiter 三个 passing `test.vdb` | `unit_merged.vdb` |
-| first-stage directed | 五个模块分别合并各自的 `compile.vdb` 与 passing `test.vdb` | 五个 `directed_*_merged.vdb` |
-| second-stage | 八个 first-stage VDB，URG `-flex_merge code_union` | `module_system_union.vdb`、report、manifest |
+| first-stage directed | 六个模块分别合并各自的 `compile.vdb` 与 passing `test.vdb` | 六个 `directed_*_merged.vdb` |
+| first-stage multiplier | RV64默认迭代、RV64分段、RV32面积恢复分别合并`compile.vdb`与`test.vdb` | 三个`multiplier_*_merged.vdb` |
+| SoC final import | 以SoC RTL reference为起点，按`core_top`、`exu_mul`和定向DUT名称依次执行URG `-flex_merge reference -map` | `module_system_union.vdb`、report、manifest |
+| SoC waiver | 从当前原始报告生成`.el`，每个目标必须有补充测试记录，再以`-excl_strict`检查 | `soc_line_waivers.el`、`report_waived` |
+| multi union | system、EXU、leaf、六个模块测试和三个MUL配置执行URG `-flex_merge code_union` | `module_system_multi.vdb`、`report_multi`、`manifest_multi.json` |
 
-二级合并后，产品默认 CPU 核心实例 raw line 为 833/937 = 88.90%，模块
-定义 raw line 为 1074/1084 = 99.08%，未达到99.5%。排除`mul`统计后，
-其余模块定义为982/982=100.00%。五个独立模块、EXU功能用例与LSU状态
-恢复用例已把全部审核补充项打到107/107；剩余10个模块定义point全部位于
-保持原样的`mul`实现中。当前不应用覆盖率调整。
+SoC VDB的唯一顶层为`alkaid_soc_top`，55个模块定义和80个源文件全部来自
+SoC RTL目录。CPU核心实例raw line为1016/1070=94.95%，模块定义raw line
+为930/984=94.51%。六个独立模块、EXU功能、LSU状态恢复、RV64分段乘法和
+RV32面积配置恢复用例已在各自报告中命中产品默认配置的全部88个未命中
+源码行。SoC任务进一步从原始报告选择54个未命中目标，生成39个URG基础块
+记录；Verdi载入该文件后，实例line为1016/1016，模块定义line为930/930。
 
-### 4.2 可执行未命中 point 检查
+multi VDB不使用waiver，保留19个顶层、76个模块定义和263个源文件。
+RV64默认迭代顶层为`mul_rv64_tb`，分段顶层为
+`mul_rv64_segmented_tb`，两项数据均成功写入且没有instance mismatch。
 
-| 分类 | point 数 | 检查结果 |
+### 4.2 SoC line waiver明细
+
+`.el`调整的是SoC模块定义中的line coverage基础块，不是删除RTL，也不是
+忽略整个信号。下表列出54个源码行目标涉及的功能和状态信号。一个URG
+基础块可能包含相邻的多个源码行，因此54个源码行目标对应39个基础块。
+
+| 模块与源码行 | 涉及功能与信号 | SoC版本未命中的原因 | multi原始报告 |
+| --- | --- | --- | --- |
+| `exu_alu` 650～654 | RV64 word位计数与循环移位选择；`word_res32`、`word_clz_res`、`word_ctz_res`、`word_cpop_res`、`word_rol_res`、`word_ror_res` | 产品SoC使用XLEN=32，译码器不会提交RV64 word类选择值 | EXU全功能测试从公开输入提交相应选择值，5/5 PASS |
+| `exu_alu` 736～737、798 | CLZ、CTZ、CPOP结果选择；`normal_bitcount_res`、`normal_result_family`、`normal_res` | 产品SoC关闭Zbb，不会提交位计数结果选择值 | EXU全功能测试启用Zbb并执行三种结果，3/3 PASS |
+| `exu_alu` 748～761 | Zba、Zbb、Zbs扩展结果；`normal_rare_res`及ANDN、SEXT_H、ZEXT_H、BSET、BEXT、BCLR、BINV、ORN、XNOR、SEXT_B、ORC_B、REV8、ROL、ROR结果 | 产品SoC关闭Zba、Zbb和Zbs，不会提交这些扩展选择值 | EXU全功能测试启用扩展并执行全部结果，14/14 PASS |
+| `exu_lsu` 797～802 | 非对齐load第二拍保存；`split_load_first_data_q`、`split_load_second_data_q`、`split_load_index_q`、`split_load_type_q`、`split_load_rd_addr_q`、`split_load_commit_id_q` | 产品SoC关闭`ENABLE_MISALIGNED_DATA`，不会产生第二拍保存事件 | EXU全功能与LSU状态恢复测试启用非对齐访存，6/6 PASS |
+| `exu_lsu` 1350、1352 | hot-cache与非对齐load写回选择；`current_reg_wdata`、`hot_load_data`、`split_load_result` | 产品SoC关闭`ENABLE_LSU_HOT_CACHE`和`ENABLE_MISALIGNED_DATA`，只选择普通load数据 | EXU全功能测试执行两种补充选择，2/2 PASS |
+| `exu_lsu` 1423、1425～1428、1433～1436、1438 | 输入请求FIFO独立push与pop；`input_fifo_wr_ptr`、`input_fifo_rd_ptr`、`input_fifo_count`、`input_fifo_empty`、`input_fifo_full` | 产品SoC的固定DTCM响应及当前系统激励不产生独立反压所需的两类FIFO状态 | LSU状态恢复测试控制请求与响应时序，10/10 PASS |
+| `exu_lsu` 1541～1542 | 写FIFO第二项数据和字节使能；`write_fifo1_data`、`write_fifo1_strb` | 产品SoC的固定DTCM写响应不会使请求积累到第二项 | LSU状态恢复测试施加写通道反压，2/2 PASS |
+| `exu_lsu` 1559～1561、1565～1567、1571～1572 | 写FIFO独立及同时push/pop；`write_fifo_wr_ptr`、`write_fifo_rd_ptr`、`write_fifo_count` | 产品SoC的固定DTCM写通道不产生三类反压时序组合 | LSU状态恢复测试分别执行push、pop和同时push/pop，8/8 PASS |
+| `exu_lsu` 1588～1589、1593～1594 | 待处理写响应计数；`write_resp_count`、`write_addr_fire`、`write_resp_fire` | 产品SoC的固定DTCM响应不产生地址接收与响应返回分离的状态 | LSU状态恢复测试独立控制地址接收和响应返回，4/4 PASS |
+| 合计 | `exu_alu` 22项、`exu_lsu` 32项 | 仅用于SoC Verdi line视图 | multi未载入waiver，54/54 PASS |
+
+- SoC原始报告不载入`.el`，继续保存1016/1070和930/984两个原始值。
+- SoC Verdi视图载入`.el`后只从line分母中去除上述39个基础块，结果为
+  1016/1016和930/930。
+- multi报告不使用任何waiver。合并脚本直接读取
+  `report_multi/modinfo.txt`逐项检查54个源码行；任一项计数为0时命令返回
+  非零状态，不生成通过的`manifest_multi.json`。
+- `soc_line_waivers.json`为每个目标保存功能、受影响信号、SoC未命中原因、
+  补充用例和multi命中模块定义；`manifest_multi.json`保存54/54检查结果。
+
+### 4.3 可执行未命中 point 检查
+
+| 模块 | 产品默认未命中源码行 | 检查结果 |
 | --- | ---: | --- |
-| 产品默认实例关闭、其他配置可用 | 38 | EXU与独立配置用例全部命中 |
-| 当前SoC连接方式无法产生、模块接口允许产生 | 62 | EXU队列、FIFO、Dispatch、乘法缓冲和`0011`乘法输入用例全部命中 |
-| 原先未触发的合法路径 | 4 | IFU AXI error与HDU三项全部命中 |
-| 合并模块定义新增可执行路径 | 2 | 分段乘法器慢速低位MUL与无效操作保护均已命中 |
-| 上电未知状态恢复 | 1 | EXU LSU 独立恢复用例命中 |
-| 审核补充项合计 | 107 | 107/107 PASS |
-| 保留的`mul`未命中项 | 10 | RV32构建不能进入的状态和64位分段计算代码 |
+| `exu_alu` | 22 | EXU全功能与恢复运行均命中 |
+| `exu_lsu` | 32 | split load、hot cache、队列反压和恢复运行命中 |
+| `exu_mul` | 14 | 乘法本地buffer用例命中 |
+| `reg_wb_fifo` | 6 | depth1同周期push/pop用例命中 |
+| `ifu_axi_master` | 4 | fast redirect和FIFO同周期push/pop用例命中 |
+| `dispatch_pipe` | 1 | hot-cache stale用例命中 |
+| `dispatch` | 1 | LSU延迟token用例命中 |
+| `hdu` | 1 | held rs2 allocation用例命中 |
+| `sbpu` | 4 | 固定宽度、深度2 RAS用例命中 |
+| `mul` | 3 | RV32面积配置恢复用例命中 |
+| 合计 | 88 | 88/88 PASS |
+| 最终SoC RTL模块定义 | 54 | 930/984；不同配置的补充检查为88/88 PASS |
 
 完整的 source line、实例、point 数和检查结论见
 `verif/coverage/LINE_COVERAGE_AUDIT.md`。检查没有发现可在所有支持配置下
-直接删除的其他 RTL。原有 VCS `.el`、VCS JSON、Verilator JSON 及其生成
-脚本均已删除；VCS、URG 和 Verilator 脚本只处理 raw coverage。
+直接删除的其他 RTL。SoC `.el`不提交到仓库，由合并任务读取当前
+`modinfo.txt`和URG模板后重新生成；每个目标必须存在其他配置的执行记录
+和原因说明，新增或移动后未说明的目标会使脚本失败。原始报告不载入该
+文件，Verdi打开SoC版本时通过`-elfile`载入。Verilator仍只报告原始数据，
+不使用该文件。
 
 ## 5. 缺陷发现与回归
 
@@ -511,16 +589,20 @@ URG 合并流程：
 | --- | --- | --- |
 | PLIC priority arbiter 在 17-source 非 2 次幂配置下丢失最高 source 并产生越界 | `TC-PLIC-PARAM17` | 修复 round-up 计算；commit `ce13f8e5`；参数用例 PASS |
 | 长延迟 MUL/DIV 的 `rd=x0` completion 被丢弃，dispatch/WAW 记账不能释放 | riscv-dv stress + Spike 差分 | 保留 completion、只抑制 architectural write；commit `c2820fe7`；两项 stress PASS |
-| RV32组合乘法输入和RV64配置缺少独立验收 | feature复查与新增定向用例 | 增加RV32公开输入用例与RV64端口级用例；不修改`mul.sv`；相关回归全部PASS |
+| RV32组合乘法输入和RV64配置缺少独立验收 | feature复查与新增定向用例 | 增加RV32公开输入、RV64默认迭代及分段配置用例；相关回归全部PASS |
 
-本轮新增 CSR storage-enable 定向 stream，不修改 RTL；它覆盖
-MCOUNTINHIBIT、MTVAL、MIP 三个合法写路径，使默认 functional-core line
-从 830/937 = 88.58% 提升到 833/937 = 88.90%。
+RTL更新后，`dispatch`的LSU延迟状态改为valid与commit ID，
+`hdu`改为one-hot owner并增加held operand输入，`ifu_axi_master`增加
+FIFO并行操作实现，`sbpu`增加固定宽度深度2 RAS实现。对应定向用例已按
+当前接口和状态组织更新：Dispatch为2/2、HDU为7/7、IFU AXI为6/6、
+SBPU为12/12。
 
-本轮还增加 EXU 队列backpressure、分段慢速MUL、`0011`乘法输入、
-RV64 MUL独立配置、LSU状态恢复以及五个按模块独立的coverage
-testbench。RV64用例55/55项自检通过，EXU正常运行488项、独立恢复运行
-489项自检通过；审核补充源码行达到107/107。
+本轮还保留EXU队列backpressure、分段慢速MUL、`0011`乘法输入、
+RV64 MUL默认迭代与分段配置、LSU状态恢复和RV32面积乘法恢复。两个RV64
+配置分别完成55/55项自检，面积配置完成7/7项自检，EXU正常运行488项、
+独立恢复运行489项自检通过；产品默认配置的补充源码行检查达到88/88。
+SoC VDB通过RTL文件检查且不含testbench覆盖数据；multi VDB保留19个顶层，
+并分别保存两个RV64测试顶层。
 
 ## 6. 复现命令与证据
 
@@ -528,11 +610,18 @@ testbench。RV64用例55/55项自检通过，EXU正常运行488项、独立恢�
 # 重新生成并运行系统基础/聚焦回归；只报告 raw line
 python3 verif/scripts/riscv_dv_regress.py --seed 1
 
-# EXU full-feature、LSU状态恢复、RV64 MUL、三个叶子模块和五个独立模块回归
+# EXU、LSU状态恢复、两个RV64 MUL配置、面积恢复、叶子模块和独立模块回归
 make -f verif/Makefile module-coverage
 
-# 先验证所有输入日志，再二级合并 module/system VDB
-make -f verif/Makefile module-system-coverage
+# 生成只含SoC RTL的VDB、waiver和100% line检查报告
+make -f verif/Makefile module-system-coverage COVERAGE_VARIANT=soc
+
+# 生成多配置及testbench版本
+make -f verif/Makefile module-system-coverage COVERAGE_VARIANT=multi
+
+# SoC版本自动载入waiver；multi版本不载入
+make -f verif/Makefile module-system-coverage-verdi COVERAGE_VARIANT=soc
+make -f verif/Makefile module-system-coverage-verdi COVERAGE_VARIANT=multi
 
 # Verilator 两套独立验收（不与 URG/VDB 混合）
 make riscv_dv_verilator
@@ -548,13 +637,16 @@ make riscv_dv_uvm
 | EXU log/report | `build/verif/exu_feature/run.log`、`build/verif/coverage/exu/report/dashboard.txt` |
 | EXU LSU状态恢复log/report | `build/verif/coverage_directed/exu_lsu_state_recovery/run.log`、`build/verif/coverage/coverage_directed/exu_lsu_state_recovery/report/dashboard.txt` |
 | RV64 MUL log/report | `build/verif/mul_rv64/run.log`、`build/verif/coverage/mul_rv64/report/dashboard.txt` |
-| 五个独立模块日志/VDB/report | `build/verif/coverage_directed/<module>/`、`build/verif/coverage/coverage_directed/<module>/report/` |
-| 可执行源码行检查 | `build/verif/coverage/non_dead_line/manifest.json` |
-| module + system merge manifest | `build/verif/coverage/module_system/manifest.json` |
-| module + system merged report | `build/verif/coverage/module_system/report/dashboard.txt` |
+| RV64分段MUL log/report | `build/verif/mul_rv64_segmented/run.log`、`build/verif/coverage/mul_rv64_segmented/report/dashboard.txt` |
+| RV32面积MUL恢复log/report | `build/verif/mul_area_recovery/run.log`、`build/verif/coverage/mul_area_recovery/report/dashboard.txt` |
+| 六个独立模块日志/VDB/report | `build/verif/coverage_directed/<module>/`、`build/verif/coverage/coverage_directed/<module>/report/` |
+| 可执行源码行检查 | `build/verif/coverage/module_system/non_dead_line_manifest.json` |
+| SoC merge manifest/raw report | `build/verif/coverage/module_system/manifest.json`、`build/verif/coverage/module_system/report/dashboard.txt` |
+| SoC waiver及检查报告 | `build/verif/coverage/module_system/soc_line_waivers.el`、`build/verif/coverage/module_system/soc_line_waivers.json`、`build/verif/coverage/module_system/report_waived/dashboard.txt` |
+| multi manifest/report | `build/verif/coverage/module_system/manifest_multi.json`、`build/verif/coverage/module_system/report_multi/dashboard.txt` |
 | 全部未命中 point 检查 | `verif/coverage/LINE_COVERAGE_AUDIT.md` |
 | Spike 差分结果 | 系统 manifest 所列每个 `diff_report` |
 
-line、branch、condition、toggle 和 FSM 均保留原始值。产品默认 CPU
-核心实例 raw line 为88.90%，合并模块定义 raw line 为99.08%；除`mul`
-外的模块定义line为100.00%，审核补充项为107/107。
+产品默认 CPU 核心原始报告raw line为91.78%，只含SoC RTL的VDB实例
+raw line为94.95%，模块定义raw line为94.51%，补充源码行检查为88/88。
+Verdi载入SoC waiver后两项line均为100%；multi版本保持所有原始指标。
