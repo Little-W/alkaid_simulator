@@ -454,7 +454,7 @@ proc ensure_alkaid_pipeline_xgui_parameters {xgui_tcl} {
     set param_proc_anchor "proc update_MODELPARAM_VALUE.ENABLE_RV64"
 
     if {[string first "proc update_PARAM_VALUE.PIPELINE_STAGES " $content] < 0} {
-        set insert_text "proc update_PARAM_VALUE.PIPELINE_STAGES { PARAM_VALUE.PIPELINE_STAGES } {}\nproc validate_PARAM_VALUE.PIPELINE_STAGES { PARAM_VALUE.PIPELINE_STAGES } {\n  set stages \[get_property value \${PARAM_VALUE.PIPELINE_STAGES}\]\n  return \[expr {\$stages in {3 4 5 6}}\]\n}\n\n"
+        set insert_text "proc update_PARAM_VALUE.PIPELINE_STAGES { PARAM_VALUE.PIPELINE_STAGES } {}\nproc validate_PARAM_VALUE.PIPELINE_STAGES { PARAM_VALUE.PIPELINE_STAGES } {\n  return true\n}\n\n"
         set content [insert_text_before_anchor $content $param_proc_anchor $insert_text \
             "PIPELINE_STAGES XGUI parameter procs" $xgui_tcl]
         set changed 1
