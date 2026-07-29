@@ -8,6 +8,30 @@ The parameter is carried by the simulation Make flow, the Vivado Verilog
 defines, the packaged SoC IP, `alkaid_soc_top`, and `core_top`. A build with
 any other value must fail during configuration or elaboration.
 
+## Checkpoint integration status
+
+The current `dev` checkpoint integrates the validated three-, four-, and
+five-stage implementations. The six-stage value remains reserved by the
+public configuration and build flow, but its experimental RTL is intentionally
+not part of this checkpoint: cache-on verification still has known stale-fill
+and independent AXI write-channel failures. Until that branch passes protocol,
+CoreMark, area, and timing acceptance, `PIPELINE_STAGES=6` from this checkpoint
+must not be treated as a functional six-stage implementation.
+
+The integrated CoreMark regression results are:
+
+| Stages | Default | Performance | CRC |
+|---:|---:|---:|---:|
+| 3 | 335.300429 | 379.616132 | `0xe714` |
+| 4 | 336.745689 | 366.784037 | `0xe714` |
+| 5 | 332.446808 | 362.360853 | `0xe714` |
+
+The last profile-local OOC screens report 3-stage WNS `+1.030 ns` with
+3449 CORE LUTs and 4-stage WNS `+0.714 ns` with 3755 CORE LUTs. These are
+positive timing checkpoints, not final acceptance: both profiles still exceed
+their LUT ceilings, and the unified source must be re-synthesized and fully
+routed before release.
+
 The Make profile also derives `PIPELINE_TARGET_CLK_MHZ`,
 `PIPELINE_TARGET_CLK_PERIOD_NS`, and `PIPELINE_LUT_LIMIT`. The
 `vivado_alkaid_soc_create_project` target programs the KC705 clock wizard from
