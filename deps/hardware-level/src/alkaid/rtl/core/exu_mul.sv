@@ -224,7 +224,10 @@ module exu_mul #(
     assign reg_wdata_o = mul_result;
     assign reg_waddr_o = mul_waddr;
     assign commit_id_o = mul_commit_id;
-    assign reg_we_o = mul_valid;
+    // rd=x0 requests are executed for normal MUL pipeline timing, but IDU does
+    // not allocate them a scoreboard/commit entry.  Suppress their completion
+    // so a younger long-latency instruction cannot inherit the unallocated ID.
+    assign reg_we_o = mul_valid && (mul_waddr != `ZeroReg);
 
     mul #(
         .AREA_OPT(AREA_OPT)

@@ -118,7 +118,10 @@ module exu_div (
     assign commit_id_o = div_valid ? saved_div_commit_id : {`COMMIT_ID_WIDTH{1'b0}};
 
     // 结果写回使能控制逻辑
-    assign reg_we_o = div_valid;
+    // rd=x0 requests have no scoreboard/commit allocation.  The divider still
+    // consumes the operation, but it must not publish a completion with that
+    // unallocated commit ID.
+    assign reg_we_o = div_valid && (saved_div_waddr != `ZeroReg);
 
     div u_div (
         .clk         (clk),
