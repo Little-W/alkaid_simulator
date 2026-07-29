@@ -27,6 +27,7 @@
 // alkaid soc顶层模块
 module alkaid_soc_top #(
     parameter bit ENABLE_RV64            = `IS_RV64,
+    parameter int PIPELINE_STAGES        = `PIPELINE_STAGES,
     parameter bit ENABLE_ZBA             = `HAS_ZBA,
     parameter bit ENABLE_ZBB             = `HAS_ZBB,
     parameter bit ENABLE_ZBS             = `HAS_ZBS,
@@ -312,6 +313,7 @@ module alkaid_soc_top #(
     // alkaid处理器核模块例化
     core_top #(
         .ENABLE_RV64           (ENABLE_RV64),
+        .PIPELINE_STAGES       (PIPELINE_STAGES),
         .ENABLE_ZBA            (ENABLE_ZBA),
         .ENABLE_ZBB            (ENABLE_ZBB),
         .ENABLE_ZBS            (ENABLE_ZBS),

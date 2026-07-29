@@ -27,6 +27,7 @@
 // alkaid处理器核顶层模块
 module core_top #(
     parameter bit ENABLE_RV64            = 1'b0,
+    parameter int PIPELINE_STAGES        = 5,
     parameter bit ENABLE_ZBA             = 1'b0,
     parameter bit ENABLE_ZBB             = 1'b0,
     parameter bit ENABLE_ZBS             = 1'b0,
@@ -131,6 +132,14 @@ module core_top #(
     input  wire                             M1_AXI_RVALID,
     output wire                             M1_AXI_RREADY
 );
+
+    generate
+        if ((PIPELINE_STAGES < 3) || (PIPELINE_STAGES > 6)) begin : gen_invalid_pipeline_stages
+            initial begin
+                $fatal(1, "PIPELINE_STAGES must be one of 3, 4, 5 or 6");
+            end
+        end
+    endgenerate
 
     // pc_reg模块输出信号
     wire [`INST_ADDR_WIDTH-1:0] pc_pc_o;

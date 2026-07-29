@@ -395,6 +395,86 @@ proc set_xml_value_by_id {content value_id value changed_var} {
     return [join $out_lines "\n"]
 }
 
+proc ensure_alkaid_pipeline_component_parameters {component_xml} {
+    if {![file exists $component_xml]} {
+        puts "WARNING: IP component.xml not found: $component_xml"
+        return
+    }
+
+    set fp [open $component_xml r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    set model_anchor "    </spirit:modelParameters>\n  </spirit:model>\n"
+    set user_anchor "  </spirit:parameters>\n  <spirit:vendorExtensions>\n"
+
+    if {[string first "MODELPARAM_VALUE.PIPELINE_STAGES" $content] < 0} {
+        set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>PIPELINE_STAGES</spirit:name>\n        <spirit:displayName>Pipeline Stages</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.PIPELINE_STAGES\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.PIPELINE_STAGES&apos;))\" spirit:order=\"1\" spirit:minimum=\"3\" spirit:maximum=\"6\" spirit:rangeType=\"long\">5</spirit:value>\n      </spirit:modelParameter>\n"
+        set content [insert_text_before_anchor $content $model_anchor $model_param \
+            "PIPELINE_STAGES model parameter" $component_xml]
+        set changed 1
+    }
+
+    if {[string first "spirit:id=\"PARAM_VALUE.PIPELINE_STAGES\"" $content] < 0} {
+        set user_param "    <spirit:parameter>\n      <spirit:name>PIPELINE_STAGES</spirit:name>\n      <spirit:displayName>流水线级数</spirit:displayName>\n      <spirit:description>Select the 3, 4, 5 or 6 stage implementation profile. The default profile is 5 stages.</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.PIPELINE_STAGES\" spirit:order=\"1\" spirit:minimum=\"3\" spirit:maximum=\"6\" spirit:rangeType=\"long\">5</spirit:value>\n    </spirit:parameter>\n"
+        set content [insert_text_before_anchor $content $user_anchor $user_param \
+            "PIPELINE_STAGES user parameter" $component_xml]
+        set changed 1
+    }
+
+    set content [set_xml_value_by_id $content "PARAM_VALUE.PIPELINE_STAGES" 5 changed]
+    set content [set_xml_value_by_id $content "MODELPARAM_VALUE.PIPELINE_STAGES" 5 changed]
+
+    if {$changed} {
+        if {[regexp {<xilinx:coreRevision>([0-9]+)</xilinx:coreRevision>} \
+                $content match core_revision]} {
+            set next_core_revision [expr {$core_revision + 1}]
+            regsub {<xilinx:coreRevision>[0-9]+</xilinx:coreRevision>} \
+                $content "<xilinx:coreRevision>$next_core_revision</xilinx:coreRevision>" content
+        }
+        set fp [open $component_xml w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Registered PIPELINE_STAGES IP parameter in $component_xml"
+    }
+}
+
+proc ensure_alkaid_pipeline_xgui_parameters {xgui_tcl} {
+    if {![file exists $xgui_tcl]} {
+        puts "WARNING: IP XGUI Tcl not found: $xgui_tcl"
+        return
+    }
+
+    set fp [open $xgui_tcl r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    set param_proc_anchor "proc update_MODELPARAM_VALUE.ENABLE_RV64"
+
+    if {[string first "proc update_PARAM_VALUE.PIPELINE_STAGES " $content] < 0} {
+        set insert_text "proc update_PARAM_VALUE.PIPELINE_STAGES { PARAM_VALUE.PIPELINE_STAGES } {}\nproc validate_PARAM_VALUE.PIPELINE_STAGES { PARAM_VALUE.PIPELINE_STAGES } {\n  set stages \[get_property value \${PARAM_VALUE.PIPELINE_STAGES}\]\n  return \[expr {\$stages in {3 4 5 6}}\]\n}\n\n"
+        set content [insert_text_before_anchor $content $param_proc_anchor $insert_text \
+            "PIPELINE_STAGES XGUI parameter procs" $xgui_tcl]
+        set changed 1
+    }
+
+    if {[string first "proc update_MODELPARAM_VALUE.PIPELINE_STAGES " $content] < 0} {
+        set insert_text "proc update_MODELPARAM_VALUE.PIPELINE_STAGES { MODELPARAM_VALUE.PIPELINE_STAGES PARAM_VALUE.PIPELINE_STAGES } {\n  set_property value \[get_property value \${PARAM_VALUE.PIPELINE_STAGES}\] \${MODELPARAM_VALUE.PIPELINE_STAGES}\n}\n\n"
+        set content [insert_text_before_anchor $content $param_proc_anchor $insert_text \
+            "PIPELINE_STAGES XGUI model parameter proc" $xgui_tcl]
+        set changed 1
+    }
+
+    if {$changed} {
+        set fp [open $xgui_tcl w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Registered PIPELINE_STAGES XGUI parameter in $xgui_tcl"
+    }
+}
+
 proc ensure_alkaid_hot_cache_component_parameters {component_xml} {
     if {![file exists $component_xml]} {
         puts "WARNING: IP component.xml not found: $component_xml"
@@ -1928,6 +2008,9 @@ proc alkaid_xgui_init_gui_block {} {
     lappend lines {  set XLEN [ipgui::add_param $IPINST -name "XLEN" -parent ${isa_core_group} -widget comboBox]}
     lappend lines {  set_property tooltip {Select 32-bit or 64-bit core word length.} ${XLEN}}
     lappend lines {}
+    lappend lines {  set PIPELINE_STAGES [ipgui::add_param $IPINST -name "PIPELINE_STAGES" -parent ${isa_core_group}]}
+    lappend lines {  set_property tooltip {Select the 3, 4, 5 or 6 stage implementation profile.} ${PIPELINE_STAGES}}
+    lappend lines {}
     lappend lines {  set ENABLE_C [ipgui::add_param $IPINST -name "ENABLE_C" -parent ${isa_core_group} -widget comboBox]}
     lappend lines {  set_property tooltip {Enable or disable the RISC-V C compressed-instruction extension.} ${ENABLE_C}}
     lappend lines {}
@@ -2543,6 +2626,11 @@ proc configure_alkaid_feature_parameters {} {
     set enable_bpu_loop_pred [verilog_define_bool ENABLE_BPU_LOOP_PRED 1]
     set enable_bpu_corr_pred [verilog_define_bool ENABLE_BPU_CORR_PRED 1]
     set enable_bpu_tage [verilog_define_bool ENABLE_BPU_TAGE 0]
+    set pipeline_stages [verilog_define_value PIPELINE_STAGES 5]
+
+    if {$pipeline_stages ni {3 4 5 6}} {
+        error "Unsupported PIPELINE_STAGES '$pipeline_stages'; use 3, 4, 5 or 6"
+    }
 
     if {!$enable_perip_gpio0} {
         set enable_perip_timer 0
@@ -2555,6 +2643,7 @@ proc configure_alkaid_feature_parameters {} {
     set_bd_config_if_present $cell XLEN $xlen
 
     set feature_values [list \
+        PIPELINE_STAGES $pipeline_stages \
         ENABLE_RV64 $enable_rv64 \
         ENABLE_ZBA [verilog_define_bool ENABLE_ZBA 0] \
         ENABLE_ZBB [verilog_define_bool ENABLE_ZBB 0] \
@@ -2808,11 +2897,13 @@ remove_duplicate_perip_top_sources $ip_component_xml
 remove_stale_ooo_component_sources $ip_component_xml $ip_repo_src
 remove_stale_ooo_component_parameters $ip_component_xml
 remove_stale_ooo_xgui_parameters $ip_xgui_tcl
+ensure_alkaid_pipeline_component_parameters $ip_component_xml
 ensure_alkaid_hot_cache_component_parameters $ip_component_xml
 ensure_alkaid_mem_init_component_parameters $ip_component_xml
 ensure_alkaid_perip_component_parameters $ip_component_xml
 ensure_alkaid_bpu_component_parameters $ip_component_xml
 ensure_alkaid_build_component_parameters $ip_component_xml
+ensure_alkaid_pipeline_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_hot_cache_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_mem_init_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_perip_xgui_parameters $ip_xgui_tcl
