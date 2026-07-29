@@ -2,89 +2,98 @@
 
 检查日期：2026-07-29
 
-## 1. 检查对象
+## 1. 检查对象与最终结果
 
-本次检查使用未应用任何覆盖率调整的 URG 报告：
+本次检查未使用任何覆盖率调整：
 
-| 项目 | 值 |
+| 项目 | 结果 |
 | --- | --- |
-| 数据库 | module、EXU full-feature、system VDB 的 URG `code_union` 合并结果 |
-| 统计范围 | `alkaid_system_uvm_top.u_tb.alkaid_soc_top_0.u_core` |
-| line 结果 | 833/937 = 88.90% |
-| 未命中 point | 104 |
-| 覆盖率调整文件 | 无 |
+| 产品默认 CPU 核心实例 raw line | 833/937 = 88.90% |
+| 该实例未命中 point | 104 |
+| 产品默认实例中经审核可执行 point | 102 |
+| 合并模块定义新增可执行 point | 1 |
+| 定向用例执行结果 | 103/103 = 100.00% |
+| 合并模块定义中已审核不可达 point | 16 |
+| `.el`、JSON exclusion | 无 |
 
-104 个未命中 point 按产生原因分成四组。检查结果表明：只有非法状态的
-恢复分支在正常工作条件下不可进入；其余代码属于其他配置、可复用模块
-接口或当前测试尚未触发的合法行为。因此，本轮不删除 RTL。
+产品默认 CPU 核心实例中的 104 个未命中 point，包含 102 个可由其他
+功能配置或模块公开接口执行的 point，以及 2 个乘法状态机非法状态恢复
+point。新增 EXU 与五个独立模块用例后，这 102 个可执行 point 已全部命中。
+再次检查合并模块定义时发现分段乘法器的慢速低位结果还有 1 个可执行
+point，增加大操作数 MUL 用例后也已命中。因此最终结果为 103/103。
+检查脚本逐模块、逐源码行读取 URG `modinfo.txt`，任何一项未命中都会返回
+非零状态。
 
-## 2. 全部未命中 point 分类
+## 2. 可执行 point 的用例结果
 
-| 分类 | point 数 | 检查结论 |
-| --- | ---: | --- |
-| 当前配置关闭、其他配置可用 | 38 | 不是无效代码；full-feature EXU 已执行其中大部分路径 |
-| 当前 SoC 连接方式无法产生、模块接口允许产生 | 60 | 不是无效代码；需要模块级 backpressure/concurrency 测试 |
-| 非法状态恢复 | 2 | 合法状态转换无法进入，但用于状态受扰后的恢复，不建议仅为覆盖率删除 |
-| 当前测试未触发的合法路径 | 4 | 可通过新增定向测试命中 |
-| 合计 | 104 | 与 URG 的 937-833 完全一致 |
-
-## 3. 逐组检查
-
-### 3.1 当前配置关闭、其他配置可用
-
-| RTL/实例 | source line | point 数 | 当前配置为什么不执行 | 是否为无效代码 |
+| 模块或配置 | source line | point 数 | 独立用例 | 结果 |
 | --- | --- | ---: | --- | --- |
-| `exu_alu` / system `u_alu` | 650～654、736～737、748～761、798 | 22 | system 配置关闭 Zba/Zbb/Zbs，decode 不会产生这些 result selector | 否；full-feature EXU 的 module definition 已达到 122/122 line |
-| `exu_lsu` / system `u_lsu_lsu` | 797～802、1350、1352 | 8 | system 配置关闭非对齐数据和 hot cache | 否；EXU 定向用例已执行 split load 和 hot-cache fill/hit |
-| `dispatch_pipe` | 522 | 1 | system 配置关闭 hot cache，stale token 不会置位 | 否；属于 hot-cache 配置 |
-| `ifu_axi_master` | 266～272 | 7 | system 配置把 fast redirect valid 固定为 0 | 否；属于其他 IFU 配置 |
+| `exu_alu` 全功能配置 | 650～654、736～737、748～761、798 | 22 | `exu_feature_tb` 的 Zba/Zbb/Zbs ALU 用例 | 22/22 PASS |
+| `exu_lsu` 全功能配置 | 797～802、1350、1352 | 8 | split load 与 hot-cache 用例 | 8/8 PASS |
+| `exu_lsu` 输入队列 | 1423、1425～1428、1433～1436、1438 | 10 | `TC-EXU-LSU-QUEUE-BP` | 10/10 PASS |
+| `exu_lsu` 写队列与响应计数 | 1541～1542、1559～1561、1565～1567、1571～1572、1588～1589、1593～1594 | 14 | `TC-EXU-LSU-QUEUE-BP` | 14/14 PASS |
+| `dispatch_pipe` | 522 | 1 | `TC-DPIPE-HOT-STALE` | 1/1 PASS |
+| `ifu_axi_master` | 266～272、282 | 8 | `TC-IFAXI-FAST-REDIRECT`、`TC-IFAXI-RRESP-ERROR` | 8/8 PASS |
+| `reg_wb_fifo` depth 1 | 72～75、99～100 | 6 | `TC-WBFIFO-DEPTH1-CONCURRENT` | 6/6 PASS |
+| `reg_wb_fifo` depth 2 | 133～135、145～147、153～158、180、189 | 14 | `TC-WBFIFO-DEPTH2-CONCURRENT` | 14/14 PASS |
+| `dispatch` | 425～426 | 2 | `TC-DSP-LSU-DELAYED` | 2/2 PASS |
+| `exu_mul` | 194～197、199～202、208～213 | 14 | `TC-EXU-MUL-BUFFER` | 14/14 PASS |
+| `mul` 分段慢速低位结果 | 504 | 1 | `TC-EXU-MUL-SLOW-LOW` | 1/1 PASS |
+| `hdu` | 400、404、435 | 3 | `TC-HDU-ROLLBACK`、`TC-HDU-LSU-REALLOC` | 3/3 PASS |
+| 合计 | — | 103 | EXU 加五个独立模块用例 | 103/103 PASS |
 
-这 38 个 point 不能通过增加产品默认配置的随机程序命中。若要统计这些
-代码，应分别运行对应参数配置并单独报告，不应把它们认定为无效代码。
+五个非 EXU 用例分别使用独立 testbench、独立 `simv`、独立日志和独立
+VDB：
 
-### 3.2 当前 SoC 连接方式无法产生、模块接口允许产生
+- `reg_wb_fifo_cov_tb.sv`
+- `ifu_axi_master_cov_tb.sv`
+- `dispatch_pipe_cov_tb.sv`
+- `dispatch_cov_tb.sv`
+- `hdu_cov_tb.sv`
 
-| RTL/实例 | source line | point 数 | 当前连接方式 | 是否为无效代码 |
+这些用例不使用 `force`。激励从 DUT 端口进入，层次化名称只用于读取
+内部状态并确认目标事务已经发生。
+
+## 3. 已审核不可达代码
+
+| RTL | source line | point 数 | 静态检查结果 | 处理 |
 | --- | --- | ---: | --- | --- |
-| `reg_wb_fifo` / WBU ALU FIFO | 133～135、145～147、153～158、180、189 | 14 | 单发射 core 在 WBU 消费前不会形成第二个 deferred ALU entry | 否；depth-2 FIFO 接口允许第二项和 push+pop |
-| `reg_wb_fifo` / WBU MUL FIFO | 72～75、99～100 | 6 | FIFO full 时 WBU 撤销 producer ready，不会在 full 状态同时 push+pop | 否；通用 depth-1 FIFO 的接口允许该组合 |
-| `exu_lsu` / AXI input FIFO | 1423、1425～1428、1433～1436、1438 | 10 | 当前 DTCM 接受请求的时序固定，队列指针不推进到这些组合 | 否；外部 AXI backpressure 可触发 |
-| `exu_lsu` / write FIFO 与 response count | 1541～1542、1559～1561、1565～1567、1571～1572、1588～1589、1593～1594 | 14 | 当前 DTCM 的 AW/W/B 接受和返回次序固定 | 否；解耦 AXI slave 可触发 |
-| `dispatch` | 425～426 | 2 | 当前 DTCM 使用提前完成 token，不选择 delayed external-AXI payload | 否；外部存储接口可触发 |
-| `exu_mul` | 194～197、199～202、208～213 | 14 | system 的顺序 dispatch 在 multiplier busy 时把下一项留在上游 | 否；EXU 定向用例已执行本地 buffer 的 capture 和 send/refill |
+| `mul` RV32 area FSM | 398～399 | 2 | `state_q` 的合法转换只能产生已声明状态，`default` 只在状态位受扰时进入 | 保留，不使用 `force` 制造命中 |
+| `exu_lsu` AMO FSM | 1829 | 1 | 合法 AMO 状态转换只能产生已声明状态，`default` 只在状态位受扰时进入 | 保留 |
+| `mul` 分段路径 MULW 处理 | 454、505 | 2 | 分段路径只在 RV32 展开，RV32 指令接口不产生 MULW 编码；RV64 选择另一 generate 分支 | 保留现有参数化代码 |
+| `mul` 分段路径无效操作 | 507 | 1 | EXU 只产生四种 one-hot RV32M 乘法操作，不产生 `default` 输入 | 保留防御性赋值 |
+| `mul` 分段路径 ST_ROW | 585、656、659～661、664、673～674 | 8 | 分段路径只在非 RV64 时展开，`ST_MUL` 仅在 RV64 时转入 `ST_ROW`，两个条件不能同时成立 | 保留现有参数化代码 |
+| `mul` 分段路径 FSM | 594～595 | 2 | 合法状态转换只能产生已声明状态，`default` 只在状态位受扰时进入 | 保留 |
 
-这 60 个 point 对当前 SoC 实例不可进入，但对模块公开接口可进入。后续
-若保留通用能力，应增加可编程 backpressure 和连续请求测试；若产品决定
-永久采用固定接口，再另行评估是否简化 RTL。
+这 16 个 point 不属于当前 RTL 参数组合下的可执行功能代码。其中 5 个是
+非法状态或无效操作恢复，11 个来自互斥的 generate 条件。它们仍保留，
+本轮不为提高数值删除 RTL。
 
-### 3.3 非法状态恢复
+## 4. raw line 与源码行检查的关系
 
-| RTL/实例 | source line | point 数 | 静态检查结果 | 处理决定 |
-| --- | --- | ---: | --- | --- |
-| `mul` RV32 area FSM | 398～399 | 2 | `state_q` 的合法转换只产生声明的状态值，`default` 仅在状态位受扰时进入 | 保留；不使用 force 伪造覆盖 |
+产品默认 CPU 核心实例关闭 C、A、Zba、Zbb、Zbs、非对齐数据和 LSU
+hot cache，并采用固定的单发射 SoC 连接方式。其他配置和独立模块
+testbench 属于不同设计展开结果，URG 不会把这些实例的计数写回产品默认
+CPU 核心实例。因此：
 
-这 2 个 point 在无故障状态机中不可进入，可以称为正常工作条件下的不可达
-恢复代码。它们具有错误恢复作用，本轮不为提高 line 数值而删除。
+- 产品默认 CPU 核心实例 raw line 仍为 833/937 = 88.90%；
+- 合并 VDB 保留系统、EXU、叶子模块和五个定向模块的原始数据；
+- 逐源码行检查结果为 103/103，证明全部可执行未命中项已经运行；
+- 合并模块定义 raw line 为 1068/1084 = 98.52%；
+- 剩余 16 个 point 均为已审核不可达代码；
+- 全程没有设置覆盖率调整。
 
-### 3.4 当前测试未触发的合法路径
+## 5. 自动检查
 
-| RTL/实例 | source line | point 数 | 可达性检查 | 建议测试 |
-| --- | --- | ---: | --- | --- |
-| `ifu_axi_master` | 282 | 1 | `M_AXI_RRESP != OKAY` 时置 error；当前 memory model 永远返回 OKAY | 注入一次 read error，检查错误请求不会形成有效提交 |
-| `hdu` | 400 | 1 | rollback 且 LSU bank owner valid 时清 owner | pending load 后在允许的中断时刻触发 rollback |
-| `hdu` | 404 | 1 | rollback 且 MUL bank owner valid 时清 owner | pending multiply 后在允许的中断时刻触发 rollback |
-| `hdu` | 435 | 1 | 新 allocation 复用相关资源时清旧 LSU owner | 定向构造 commit-ID 与 bank reuse |
+```bash
+make -f verif/Makefile non-dead-line-coverage
+```
 
-这 4 个 point 是合法可达路径，不应删除。它们是下一轮优先增加的定向
-测试。
+生成结果：
 
-## 4. 决定
+- `build/verif/coverage/non_dead_line/manifest.json`
+- `build/verif/coverage/module_system/non_dead_line_manifest.json`
 
-| 项目 | 决定 |
-| --- | --- |
-| RTL 删除 | 本轮不删除；没有足够证据证明 104 个 point 对所有支持配置均无用 |
-| 覆盖率调整 | 全部删除，不再生成或读取 `.el`/JSON 调整文件 |
-| VCS/URG | 只报告未调整的 raw line 数据 |
-| Verilator | 只报告 native raw line 数据 |
-| 99.5% 目标 | 当前未达到；无覆盖率调整时为 88.90%，不得写成 99.5% |
-| 后续工作 | 先补 4 个合法路径，再为可选配置和通用 AXI 行为建立独立测试与独立结果 |
+两个 manifest 都记录 `target_count=103`、`covered_count=103`、
+`missing_count=0`。RTL 源码行变化后，旧行号不能静默通过，必须重新审核并
+同步更新检查项。

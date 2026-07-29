@@ -81,6 +81,44 @@ EXU_SOURCES := \
 	$(CORE_RTL)/exu.sv
 EXU_TB := $(VERIF_DIR)/tb/exu_feature_tb.sv
 
+COV_DIRECTED_ROOT := $(BUILD)/coverage_directed
+COV_DIRECTED_CASES := \
+	reg_wb_fifo \
+	ifu_axi_master \
+	dispatch_pipe \
+	dispatch \
+	hdu
+COV_DIRECTED_DEFINES := \
+	+define+XLEN=32 +define+ENABLE_C=0 +define+ENABLE_A=0 \
+	+define+ENABLE_ZBA=0 +define+ENABLE_ZBB=0 +define+ENABLE_ZBS=0 \
+	+define+ENABLE_MISALIGNED_DATA=0 \
+	+define+ENABLE_LSU_HOT_CACHE=0
+COV_DIRECTED_reg_wb_fifo_SOURCES := \
+	$(RTL_ROOT)/utils/reg_wb_fifo.sv
+COV_DIRECTED_ifu_axi_master_SOURCES := \
+	$(CORE_RTL)/ifu_axi_master.sv
+COV_DIRECTED_dispatch_pipe_SOURCES := \
+	$(CORE_RTL)/hot_cache_pending_match.sv \
+	$(CORE_RTL)/dispatch_pipe.sv
+COV_DIRECTED_dispatch_SOURCES := \
+	$(CORE_RTL)/hot_cache_pending_match.sv \
+	$(CORE_RTL)/hdu.sv \
+	$(CORE_RTL)/agu.sv \
+	$(CORE_RTL)/dispatch_logic.sv \
+	$(CORE_RTL)/dispatch_pipe.sv \
+	$(CORE_RTL)/dispatch.sv
+COV_DIRECTED_hdu_SOURCES := \
+	$(CORE_RTL)/hdu.sv
+COV_DIRECTED_MIN_reg_wb_fifo := 11
+COV_DIRECTED_MIN_ifu_axi_master := 3
+COV_DIRECTED_MIN_dispatch_pipe := 3
+COV_DIRECTED_MIN_dispatch := 2
+COV_DIRECTED_MIN_hdu := 6
+
+COV_DIRECTED_COMPILE_TARGETS := $(addsuffix -compile,$(addprefix coverage-directed-,$(COV_DIRECTED_CASES)))
+COV_DIRECTED_REGRESS_TARGETS := $(addsuffix -regress,$(addprefix coverage-directed-,$(COV_DIRECTED_CASES)))
+COV_DIRECTED_COVERAGE_TARGETS := $(addsuffix -coverage,$(addprefix coverage-directed-,$(COV_DIRECTED_CASES)))
+
 SYSTEM_BUILD := $(BUILD)/uvm/system
 SYSTEM_SIMV := $(SYSTEM_BUILD)/simv
 URG_SMOKE_BUILD := $(BUILD)/urg_smoke
@@ -88,12 +126,16 @@ URG_SMOKE_SIMV := $(URG_SMOKE_BUILD)/simv
 
 .PHONY: all module-coverage unit-compile unit-regress unit-coverage \
 	exu-compile exu-regress exu-coverage \
+	coverage-directed-compile coverage-directed-regress \
+	coverage-directed-coverage $(COV_DIRECTED_COMPILE_TARGETS) \
+	$(COV_DIRECTED_REGRESS_TARGETS) $(COV_DIRECTED_COVERAGE_TARGETS) \
+	non-dead-line-coverage \
 	system-compile system-run module-system-coverage \
 	urg-smoke clean-generated
 
 all: module-coverage system-compile
 
-module-coverage: unit-coverage exu-coverage
+module-coverage: unit-coverage non-dead-line-coverage
 
 unit-compile: $(UNIT_SIMV)
 
@@ -178,6 +220,61 @@ exu-coverage: exu-regress
 		--dashboard $(BUILD)/coverage/exu/report/dashboard.txt \
 		--metric group --minimum 99
 
+define DEFINE_COV_DIRECTED_CASE
+COV_DIRECTED_$(1)_BUILD := $(COV_DIRECTED_ROOT)/$(1)
+COV_DIRECTED_$(1)_SIMV := $$(COV_DIRECTED_$(1)_BUILD)/simv
+
+coverage-directed-$(1)-compile: $$(COV_DIRECTED_$(1)_SIMV)
+
+$$(COV_DIRECTED_$(1)_SIMV): $(VERIF_DIR)/Makefile \
+		$$(COV_DIRECTED_$(1)_SOURCES) \
+		$(VERIF_DIR)/tb/$(1)_cov_tb.sv \
+	$(VERIF_DIR)/tb/coverage_check_tasks.svh
+	mkdir -p $$(COV_DIRECTED_$(1)_BUILD)
+	cd $$(COV_DIRECTED_$(1)_BUILD) && \
+	vcs -full64 -sverilog -timescale=1ns/1ps \
+		-cm $(COVERAGE_METRICS) -cm_instr strict_check \
+		-cm_dir $$(COV_DIRECTED_$(1)_BUILD)/compile.vdb \
+		-suppress=TFIPC \
+		$(COV_DIRECTED_DEFINES) \
+		+incdir+$(CORE_RTL) +incdir+$(VERIF_DIR)/tb \
+		$$(COV_DIRECTED_$(1)_SOURCES) \
+		$(VERIF_DIR)/tb/$(1)_cov_tb.sv \
+		-top $(1)_cov_tb -o $$@ \
+		-l $$(COV_DIRECTED_$(1)_BUILD)/compile.log
+
+coverage-directed-$(1)-regress: $$(COV_DIRECTED_$(1)_SIMV)
+	$(RUN_SIMV) $$(COV_DIRECTED_$(1)_SIMV) \
+		-cm $(COVERAGE_METRICS) -cm_name $(1)_cov \
+		-cm_dir $$(COV_DIRECTED_$(1)_BUILD)/test.vdb \
+		-l $$(COV_DIRECTED_$(1)_BUILD)/run.log -no_save
+	python3 $(VERIF_DIR)/scripts/check_coverage_directed.py \
+		--module $(1) --minimum $$(COV_DIRECTED_MIN_$(1)) \
+		$$(COV_DIRECTED_$(1)_BUILD)/run.log
+
+coverage-directed-$(1)-coverage: coverage-directed-$(1)-regress
+	mkdir -p $(BUILD)/coverage/coverage_directed/$(1)
+	$(RUN_URG) -full64 \
+		-dir $$(COV_DIRECTED_$(1)_BUILD)/compile.vdb \
+		$$(COV_DIRECTED_$(1)_BUILD)/test.vdb \
+		-report $(BUILD)/coverage/coverage_directed/$(1)/report \
+		-format text -show ratios
+endef
+
+$(foreach case,$(COV_DIRECTED_CASES),$(eval $(call DEFINE_COV_DIRECTED_CASE,$(case))))
+
+coverage-directed-compile: $(COV_DIRECTED_COMPILE_TARGETS)
+
+coverage-directed-regress: $(COV_DIRECTED_REGRESS_TARGETS)
+
+coverage-directed-coverage: $(COV_DIRECTED_COVERAGE_TARGETS)
+
+non-dead-line-coverage: exu-coverage coverage-directed-coverage
+	python3 $(VERIF_DIR)/scripts/check_non_dead_line_coverage.py \
+		--report $(BUILD)/coverage/exu/report/modinfo.txt \
+		$(foreach case,$(COV_DIRECTED_CASES),--report $(BUILD)/coverage/coverage_directed/$(case)/report/modinfo.txt) \
+		--output $(BUILD)/coverage/non_dead_line/manifest.json
+
 system-compile: $(SYSTEM_SIMV)
 
 $(SYSTEM_SIMV): \
@@ -197,7 +294,7 @@ $(SYSTEM_SIMV): \
 		-top alkaid_system_uvm_top -o $@ \
 		-l $(SYSTEM_BUILD)/compile.log
 
-# Example:
+# 示例：
 #   make -f verif/Makefile system-run \
 #     IMAGE_PREFIX=/abs/path/test TOHOST=80100000 RUN_NAME=test
 IMAGE_PREFIX ?=

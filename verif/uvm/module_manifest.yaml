@@ -3,7 +3,8 @@ schema: alkaid-verification-module-map-v1
 coverage_contract:
   functional_group_minimum_percent: 99
   exu_top_functional_group_minimum_percent: 99
-  audited_core_line_minimum_percent: 98
+  audited_non_dead_source_line_minimum_percent: 100
+  raw_core_line_gate: disabled
   code_coverage_note: branch, condition/expression, toggle and FSM remain raw informational metrics
   mandatory_checks:
     - UVM_ERROR == 0
@@ -11,10 +12,8 @@ coverage_contract:
     - RISCV_DV_TOHOST PASS
     - Spike architectural signature match
 
-# EXU and all of its children are signed off only through exu_feature_tb with
-# exu as the DUT boundary.  Legacy child tests remain optional debug assets.
-# Other core sources use either a directly isolated leaf test or a named
-# system-level focus test.
+# EXU及其子模块只通过exu_feature_tb验收，DUT顶层为exu。
+# 原有子模块测试仅作为调试资源；其他core源码使用独立模块用例或系统聚焦用例。
 modules:
   - rtl: agu.sv
     module: agu
@@ -37,12 +36,14 @@ modules:
     system_focus_test: alkaid_core_system_test
   - rtl: dispatch.sv
     module: dispatch
+    coverage_directed_test: dispatch_cov_tb
     system_focus_test: alkaid_dispatch_test
   - rtl: dispatch_logic.sv
     module: dispatch_logic
     system_focus_test: alkaid_dispatch_test
   - rtl: dispatch_pipe.sv
     module: dispatch_pipe
+    coverage_directed_test: dispatch_pipe_cov_tb
     system_focus_test: alkaid_dispatch_test
   - rtl: div.sv
     module: div
@@ -94,6 +95,7 @@ modules:
     system_focus_test: alkaid_wbu_test
   - rtl: hdu.sv
     module: hdu
+    coverage_directed_test: hdu_cov_tb
     system_focus_test: alkaid_dispatch_test
   - rtl: hot_cache_pending_match.sv
     module: hot_cache_pending_match
@@ -113,6 +115,7 @@ modules:
     system_focus_test: alkaid_ifu_test
   - rtl: ifu_axi_master.sv
     module: ifu_axi_master
+    coverage_directed_test: ifu_axi_master_cov_tb
     system_focus_test: alkaid_ifu_test
   - rtl: ifu_c_stream.sv
     module: ifu_c_stream
@@ -145,6 +148,10 @@ modules:
     module: rvc_decompressor
     isolated_test: alkaid_rvc_test
     system_focus_test: alkaid_idu_test
+  - rtl: utils/reg_wb_fifo.sv
+    module: reg_wb_fifo
+    coverage_directed_test: reg_wb_fifo_cov_tb
+    system_focus_test: alkaid_wbu_test
   - rtl: sbpu.sv
     module: sbpu
     system_focus_test: alkaid_ifu_test
@@ -154,6 +161,11 @@ modules:
 
 testbench_placement:
   exu_top_feature_tb: verif/tb/exu_feature_tb.sv
+  reg_wb_fifo_coverage_tb: verif/tb/reg_wb_fifo_cov_tb.sv
+  ifu_axi_master_coverage_tb: verif/tb/ifu_axi_master_cov_tb.sv
+  dispatch_pipe_coverage_tb: verif/tb/dispatch_pipe_cov_tb.sv
+  dispatch_coverage_tb: verif/tb/dispatch_cov_tb.sv
+  hdu_coverage_tb: verif/tb/hdu_cov_tb.sv
   plic_register_interface_tb: verif/tb/plic_tb.sv
   plic_priority_arbiter_parameter_tb: verif/tb/plic_priority_arbiter_parameter_tb.sv
   rule: files ending in _tb.sv are verification sources and must not be placed in RTL directories

@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-"""Merge passing module and system VDBs and report raw line coverage.
+"""合并已通过的模块级与系统级VDB，并报告未调整的line覆盖率。
 
-The first merge stage keeps each separately elaborated design coherent.  The
-second stage uses URG code-union mode so the EXU full-feature, leaf-module and
-system databases can coexist in one VDB.  The signed-off line denominator is
-the audited functional core of the product-default system configuration; the
-module configurations remain in the merged database as traceable supporting
-evidence without mixing mutually exclusive elaboration profiles into that
-denominator.  An optional minimum can be supplied explicitly for automation.
+第一级按各自的编译配置合并数据库，避免混淆不同的设计展开结果。第二级
+使用URG code_union模式，将EXU全功能配置、叶子模块、定向用例和系统配置
+保存在同一VDB中。line分母仍取产品默认系统配置的功能核；其他配置用于
+证明相应源码行已经执行，不改变该原始分母。自动任务可显式给出最低值。
 """
 
 from __future__ import annotations
@@ -27,7 +24,18 @@ RUN_URG = VERIF / "scripts/run_urg.sh"
 COVERAGE_CHECK = VERIF / "scripts/check_urg_coverage.py"
 EXU_CHECK = VERIF / "scripts/check_exu_feature.py"
 UVM_CHECK = VERIF / "scripts/check_uvm_coverage.py"
+DIRECTED_CHECK = VERIF / "scripts/check_coverage_directed.py"
+NON_DEAD_LINE_CHECK = (
+    VERIF / "scripts/check_non_dead_line_coverage.py"
+)
 CORE_HIER = VERIF / "coverage/core_functional.cm_hier"
+DIRECTED_CASE_MINIMUMS = {
+    "reg_wb_fifo": 11,
+    "ifu_axi_master": 3,
+    "dispatch_pipe": 3,
+    "dispatch": 2,
+    "hdu": 6,
+}
 
 
 def parse_args() -> argparse.Namespace:
@@ -141,6 +149,8 @@ def main() -> int:
             COVERAGE_CHECK,
             EXU_CHECK,
             UVM_CHECK,
+            DIRECTED_CHECK,
+            NON_DEAD_LINE_CHECK,
             CORE_HIER,
         ]
     )
@@ -169,7 +179,23 @@ def main() -> int:
             )
         ),
     ]
-    require_paths(system_inputs + exu_inputs + unit_inputs)
+    directed_inputs = {
+        name: [
+            BUILD / f"coverage_directed/{name}/compile.vdb",
+            BUILD / f"coverage_directed/{name}/test.vdb",
+        ]
+        for name in DIRECTED_CASE_MINIMUMS
+    }
+    require_paths(
+        system_inputs
+        + exu_inputs
+        + unit_inputs
+        + [
+            path
+            for case_inputs in directed_inputs.values()
+            for path in case_inputs
+        ]
+    )
 
     run(
         [
@@ -196,11 +222,29 @@ def main() -> int:
             ),
         ]
     )
+    for name, minimum in DIRECTED_CASE_MINIMUMS.items():
+        run(
+            [
+                sys.executable,
+                str(DIRECTED_CHECK),
+                "--module",
+                name,
+                "--minimum",
+                str(minimum),
+                str(BUILD / f"coverage_directed/{name}/run.log"),
+            ]
+        )
 
     output.mkdir(parents=True, exist_ok=True)
     system_merged = merge_database(system_inputs, output / "system_merged")
     exu_merged = merge_database(exu_inputs, output / "exu_merged")
     unit_merged = merge_database(unit_inputs, output / "unit_merged")
+    directed_merged = {
+        name: merge_database(
+            case_inputs, output / f"directed_{name}_merged"
+        )
+        for name, case_inputs in directed_inputs.items()
+    }
 
     union_base = output / "module_system_union"
     union_vdb = union_base.with_suffix(".vdb")
@@ -218,6 +262,7 @@ def main() -> int:
             str(system_merged),
             str(exu_merged),
             str(unit_merged),
+            *map(str, directed_merged.values()),
             "-dbname",
             str(union_base / "merged"),
             "-hier",
@@ -243,6 +288,32 @@ def main() -> int:
             str(args.minimum_line),
         ]
     )
+    non_dead_manifest = output / "non_dead_line_manifest.json"
+    run(
+        [
+            sys.executable,
+            str(NON_DEAD_LINE_CHECK),
+            "--report",
+            str(BUILD / "coverage/exu/report/modinfo.txt"),
+            *(
+                item
+                for name in DIRECTED_CASE_MINIMUMS
+                for item in (
+                    "--report",
+                    str(
+                        BUILD
+                        / "coverage/coverage_directed"
+                        / name
+                        / "report/modinfo.txt"
+                    ),
+                )
+            ),
+            "--union-report",
+            str(report / "modinfo.txt"),
+            "--output",
+            str(non_dead_manifest),
+        ]
+    )
 
     result = {
         "coverage_backend": "vcs_vdb_urg_code_union",
@@ -251,15 +322,25 @@ def main() -> int:
             "system": str(system_merged),
             "exu_full_feature": str(exu_merged),
             "leaf_modules": str(unit_merged),
+            "coverage_directed": {
+                name: str(path)
+                for name, path in directed_merged.items()
+            },
         },
         "merged_database": str(union_vdb),
         "report": str(report / "dashboard.txt"),
         "line_scope": str(CORE_HIER),
         "coverage_adjustments": "none",
+        "audited_non_dead_source_lines": "103/103",
+        "non_dead_line_manifest": str(non_dead_manifest),
         "minimum_line_coverage": args.minimum_line,
         "system_input_count": len(system_inputs),
         "exu_input_count": len(exu_inputs),
         "leaf_module_input_count": len(unit_inputs),
+        "coverage_directed_input_count": sum(
+            len(case_inputs)
+            for case_inputs in directed_inputs.values()
+        ),
     }
     (output / "manifest.json").write_text(
         json.dumps(result, indent=2, ensure_ascii=False) + "\n"

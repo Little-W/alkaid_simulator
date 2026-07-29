@@ -1,7 +1,6 @@
 `include "defines.svh"
 
-// EXU-level verification boundary.  The sub-units are exercised only through
-// exu's public dispatch, writeback, control and AXI interfaces.
+// EXU级验证只通过exu公开的分发、写回、控制和AXI接口激励各子单元。
 module exu_feature_tb;
     localparam int UNIT_ALU    = 0;
     localparam int UNIT_BRU    = 1;
@@ -217,7 +216,8 @@ module exu_feature_tb;
     logic [1:0] M_AXI_RRESP;
     logic M_AXI_RVALID;
     wire M_AXI_RREADY;
-    assign M_AXI_ARREADY = !M_AXI_RVALID;
+    logic axi_arready_enable;
+    assign M_AXI_ARREADY = axi_arready_enable && !M_AXI_RVALID;
 
     logic [`BUS_DATA_WIDTH-1:0] axi_read_word;
     logic [`BUS_ADDR_WIDTH-1:0] captured_awaddr;
@@ -814,9 +814,8 @@ module exu_feature_tb;
     endtask
 
     task automatic run_mul_fast_pipeline();
-        // The throughput profile has a one-entry fast input stage.  Submit two
-        // narrow MUL requests on consecutive clocks and require one completion
-        // per clock once the stage is primed.
+        // 快速输入级深度为1，连续两个时钟提交窄位乘法请求。
+        // 流水填充后必须连续两个时钟各完成一个请求。
         @(negedge clk);
         clear_requests();
         mul_wb_ready_i = 1;
@@ -858,8 +857,8 @@ module exu_feature_tb;
     endtask
 
     task automatic run_mul_backpressure();
-        // Fill the fast lane, then remove writeback ready before its completion.
-        // The result and metadata must remain stable until ready is restored.
+        // 先填充快速通道，在完成前撤销写回允许。
+        // 恢复允许之前，结果和附属信息必须保持不变。
         @(negedge clk);
         clear_requests();
         mul_wb_ready_i = 1;
@@ -906,7 +905,7 @@ module exu_feature_tb;
     task automatic run_mul_bypass_buffer();
         int timeout;
 
-        // Put -4 into ALU bank 0 through the EXU public ALU interface.
+        // 通过EXU公开ALU接口将-4写入ALU bank 0。
         @(negedge clk);
         clear_requests();
         alu_result_bank_i = 0;
@@ -921,9 +920,8 @@ module exu_feature_tb;
         @(posedge clk);
         #1;
 
-        // A high-half multiply fed by bypass is registered in exu_mul's local
-        // buffer.  Replace the buffer on the cycle the first request is sent so
-        // both the capture and send/refill paths are checked.
+        // 旁路提供的高半部乘法请求先写入exu_mul本地缓冲。
+        // 发送首个请求的同周期写入下一项，以检查捕获与发送后补入操作。
         @(negedge clk);
         clear_requests();
         bypass_src_op1_i = `BYPASS_SRC_ALU;
@@ -965,8 +963,7 @@ module exu_feature_tb;
                     {24'd0, mul_commit_id_o, mul_reg_waddr_o});
         end
 
-        // Let the first output retire and the queued request enter the slow
-        // lane, then wait for its independent completion.
+        // 允许首个结果退出，并让队列中的请求进入慢速通道，再等待其完成。
         @(posedge clk);
         #1;
         timeout = 0;
@@ -990,8 +987,7 @@ module exu_feature_tb;
     endtask
 
     task automatic run_mul_zero_destination();
-        // rd=x0 still occupies and releases the multiplier pipeline, but it must
-        // never create an architectural write or a bypass completion.
+        // rd=x0仍会占用并释放乘法流水，但不得产生寄存器写入或旁路完成事件。
         @(negedge clk);
         clear_requests();
         mul_wb_ready_i = 1;
@@ -1173,6 +1169,125 @@ module exu_feature_tb;
         end
         coverage.sample(UNIT_LSU, 0, 0, 0, 0, 0, kind, 0, 0);
         repeat (3) @(posedge clk);
+    endtask
+
+    // 通过AXI backpressure覆盖LSU的输入队列、写数据队列和写响应计数器。
+    // 测试只控制EXU公开AXI端口，不修改LSU内部状态。
+    task automatic run_lsu_queue_backpressure();
+        int timeout;
+
+        // 连续两个load在AR通道暂停时进入输入队列，随后逐项弹出。
+        @(negedge clk);
+        clear_requests();
+        axi_arready_enable = 0;
+        axi_read_word = 32'h1234_5678;
+        reg_waddr_i = 5'd25;
+        mem_commit_id_i = 2'd1;
+        mem_addr_i = 32'h0000_5000;
+        mem_op_load_i = 1;
+        mem_op_lw_i = 1;
+        req_mem_i = 1;
+        @(posedge clk);
+        #1;
+
+        @(negedge clk);
+        reg_waddr_i = 5'd26;
+        mem_commit_id_i = 2'd2;
+        mem_addr_i = 32'h0000_5004;
+        @(posedge clk);
+        #1;
+        check_bit("LSU input FIFO full under AR backpressure", 1,
+                  mem_stall_o);
+
+        @(negedge clk);
+        clear_requests();
+        axi_arready_enable = 1;
+        timeout = 0;
+        while ((!dut.u_lsu_lsu.input_fifo_empty ||
+                !dut.u_lsu_lsu.read_fifo_empty) &&
+               timeout < 40) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        check_bit("LSU input FIFO drains after AR release", 1,
+                  dut.u_lsu_lsu.input_fifo_empty);
+        check_bit("LSU read FIFO drains after responses", 1,
+                  dut.u_lsu_lsu.read_fifo_empty);
+
+        // AW可接收而W暂停时缓存两个store，恢复W后分别弹出。
+        @(negedge clk);
+        M_AXI_AWREADY = 1;
+        M_AXI_WREADY = 0;
+        clear_requests();
+        mem_addr_i = 32'h0000_6000;
+        mem_wdata_i = 32'haaaa_1111;
+        mem_wmask_i = 4'b1111;
+        mem_op_store_i = 1;
+        mem_op_sw_i = 1;
+        req_mem_i = 1;
+        @(posedge clk);
+        #1;
+
+        @(negedge clk);
+        mem_addr_i = 32'h0000_6004;
+        mem_wdata_i = 32'hbbbb_2222;
+        @(posedge clk);
+        #1;
+        check_bit("LSU write FIFO full under W backpressure", 1,
+                  dut.u_lsu_lsu.write_fifo_full);
+
+        @(negedge clk);
+        clear_requests();
+        M_AXI_WREADY = 1;
+        timeout = 0;
+        while ((!dut.u_lsu_lsu.write_fifo_empty ||
+                dut.u_lsu_lsu.write_resp_pending) &&
+               timeout < 40) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        check_bit("LSU write FIFO drains after W release", 1,
+                  dut.u_lsu_lsu.write_fifo_empty);
+        check_bit("LSU write responses drain", 0,
+                  dut.u_lsu_lsu.write_resp_pending);
+
+        // 保留一个store数据项，同时接受新AW并发送旧W，覆盖同拍push/pop。
+        @(negedge clk);
+        M_AXI_WREADY = 0;
+        mem_addr_i = 32'h0000_6010;
+        mem_wdata_i = 32'hcccc_3333;
+        mem_wmask_i = 4'b1111;
+        mem_op_store_i = 1;
+        mem_op_sw_i = 1;
+        req_mem_i = 1;
+        @(posedge clk);
+        #1;
+
+        @(negedge clk);
+        M_AXI_WREADY = 1;
+        mem_addr_i = 32'h0000_6014;
+        mem_wdata_i = 32'hdddd_4444;
+        @(posedge clk);
+        #1;
+        check_bit("LSU simultaneous write FIFO push/pop keeps one item", 0,
+                  dut.u_lsu_lsu.write_fifo_empty);
+
+        @(negedge clk);
+        clear_requests();
+        timeout = 0;
+        while ((!dut.u_lsu_lsu.write_fifo_empty ||
+                dut.u_lsu_lsu.write_resp_pending) &&
+               timeout < 40) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        check_bit("LSU simultaneous case drains", 1,
+                  dut.u_lsu_lsu.write_fifo_empty);
+        M_AXI_AWREADY = 1;
+        M_AXI_WREADY = 1;
     endtask
 
     task automatic run_split_load(
@@ -1580,8 +1695,8 @@ module exu_feature_tb;
         clear_requests();
     endtask
 
-    // Minimal AXI memory responder.  Responses are generated only through the
-    // EXU public AXI interface; no LSU internal signal is forced or observed.
+    // 简化AXI存储响应器仅通过EXU公开AXI接口返回数据，
+    // 不强制或观察LSU内部信号。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             M_AXI_RVALID <= 0;
@@ -1699,6 +1814,7 @@ module exu_feature_tb;
         M_AXI_RDATA = 0;
         M_AXI_RRESP = 0;
         M_AXI_RVALID = 0;
+        axi_arready_enable = 1;
         axi_read_word = 0;
         captured_awaddr = 0;
         captured_wdata = 0;
@@ -1821,9 +1937,9 @@ module exu_feature_tb;
         run_div(1, 32'd7, 32'd3, 32'd2);
         run_div(2, -32'sd7, 32'd3, 32'hffff_ffff);
         run_div(3, 32'd7, 32'd3, 32'd1);
-        // Hit the div-by-zero coverage bin through the EXU boundary.
+        // 通过EXU接口命中除零功能覆盖点。
         run_div(1, 32'd7, 32'd0, 32'hffff_ffff);
-        // RISC-V defines signed overflow without trapping.
+        // RISC-V规定有符号除法溢出不产生异常。
         run_div(0, 32'h8000_0000, 32'hffff_ffff, 32'h8000_0000);
         run_div(2, 32'h8000_0000, 32'hffff_ffff, 32'h0000_0000);
 
@@ -1856,10 +1972,13 @@ module exu_feature_tb;
                   32'h1122_3344);
 
         run_bypass();
+        // 使用无法缩减为16位的操作数检查分段乘法器低位结果。
+        run_mul(0, 32'h1234_5678, 32'h0001_0001, 32'h68ac_5678);
         run_mul_fast_pipeline();
         run_mul_backpressure();
         run_mul_bypass_buffer();
         run_mul_zero_destination();
+        run_lsu_queue_backpressure();
 
         run_split_load(2'd1, 32'h1144_3322);
         run_split_load(2'd2, 32'h2211_4433);

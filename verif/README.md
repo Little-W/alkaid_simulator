@@ -1,14 +1,16 @@
 # Alkaid UVM、riscv-dv 与 Spike 回归
 
-本目录提供四层验证：
+本目录提供五类验证：
 
 1. 以 `exu` 为唯一 DUT 范围的模块级自检，通过 EXU 公开接口覆盖
    ALU、BRU、MUL、DIV、LSU、CSR、旁路和顶层控制；非 EXU 的 `gpr`、
    `rvc_decompressor`、`plic_priority_arbiter` 保留隔离 UVM 测试。
-2. IFU、IDU、Dispatch、ALU、Mul/Div、LSU、CSR/CLINT 和 WBU 的
+2. `reg_wb_fifo`、`ifu_axi_master`、`dispatch_pipe`、`dispatch`、
+   `hdu` 分别使用独立 coverage testbench、日志和 VDB。
+3. IFU、IDU、Dispatch、ALU、Mul/Div、LSU、CSR/CLINT 和 WBU 的
    系统级聚焦 UVM 测试。
-3. CPU 核心的完整流水、双 AXI 接口、控制转移、依赖处理和执行结果测试。
-4. riscv-dv 随机程序、Spike 参考执行和 RTL 的 32 个 GPR 最终架构签名
+4. CPU 核心的完整流水、双 AXI 接口、控制转移、依赖处理和执行结果测试。
+5. riscv-dv 随机程序、Spike 参考执行和 RTL 的 32 个 GPR 最终架构签名
    逐字比较。
 
 完整的 RTL 文件到测试对应见
@@ -42,6 +44,24 @@ make -f verif/Makefile exu-coverage
 
 ```bash
 make -f verif/Makefile unit-coverage
+```
+
+运行五个按模块拆分的补充 coverage 用例：
+
+```bash
+make -f verif/Makefile coverage-directed-coverage
+```
+
+单独运行其中一个模块，例如 `hdu`：
+
+```bash
+make -f verif/Makefile coverage-directed-hdu-coverage
+```
+
+检查全部经审核可执行的未命中源码行：
+
+```bash
+make -f verif/Makefile non-dead-line-coverage
 ```
 
 完整 riscv-dv、Spike 差分、系统聚焦测试和系统覆盖率门禁：
@@ -112,9 +132,11 @@ Verilator 数据格式，`--write-info` 导出 LCOV。
 当前不应用覆盖率调整，也不设置 line 门禁。
 
 Synopsys 流程的 5 个基础差分用例和 8 个聚焦测试全部通过，功能核原始
-line coverage 在新增 CSR 定向写后为 833/937=88.90%，group coverage
-为 100%。当前没有 `.el` 或 JSON 覆盖率调整文件。全部 104 个未命中
-point 的检查结果见 `coverage/LINE_COVERAGE_AUDIT.md`。
+line coverage 为833/937=88.90%，group coverage为100%。EXU和五个独立
+模块用例加入二级合并后，模块定义 raw line 为1068/1084=98.52%。
+当前没有`.el`或JSON覆盖率调整文件；经审核可执行的补充项为103/103，
+剩余16项均为已审核不可达代码。完整检查结果见
+`coverage/LINE_COVERAGE_AUDIT.md`。
 
 若 URG 报告阶段异常，可先运行完全不含 UVM、riscv-dv 和 Verilator 的
 单模块自检：
@@ -161,6 +183,11 @@ M 指令由 arithmetic 回归以及 EXU 顶层的 MUL/DIV 路径测试覆盖。
   覆盖率；
 - `build/verif/coverage/unit/report/dashboard.txt`：三个非 EXU 隔离
   UVM 测试覆盖率；
+- `build/verif/coverage_directed/<module>/run.log`：五个独立模块日志；
+- `build/verif/coverage/coverage_directed/<module>/report/`：五个独立
+  模块 URG 报告；
+- `build/verif/coverage/non_dead_line/manifest.json`：103项可执行源码行
+  的逐项检查结果；
 - `build/verif/riscv_dv/regression/coverage/system/dashboard.txt`：
   系统原始覆盖率；
 - `build/verif/riscv_dv/regression/coverage/core_functional_raw/dashboard.txt`：
