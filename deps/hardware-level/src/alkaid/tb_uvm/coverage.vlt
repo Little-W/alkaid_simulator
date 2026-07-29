@@ -1,0 +1,5 @@
+`verilator_config
+
+coverage_off -file "*/deps/uvm-pkg/*"
+coverage_off -file "*/tb_uvm/*"
+coverage_off -file "*/tb_verilator/*"

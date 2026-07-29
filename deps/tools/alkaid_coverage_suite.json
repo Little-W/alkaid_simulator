@@ -1,0 +1,19 @@
+{
+  "riscv_dv_tests": [
+    "alkaid_arithmetic",
+    "alkaid_random",
+    "alkaid_branch_jump",
+    "alkaid_load_store",
+    "alkaid_csr"
+  ],
+  "focused_tests": {
+    "alkaid_ifu_test": "alkaid_branch_jump",
+    "alkaid_idu_test": "alkaid_arithmetic",
+    "alkaid_dispatch_test": "alkaid_random",
+    "alkaid_alu_test": "alkaid_arithmetic",
+    "alkaid_muldiv_test": "alkaid_arithmetic",
+    "alkaid_lsu_test": "alkaid_load_store",
+    "alkaid_csr_clint_test": "alkaid_csr",
+    "alkaid_wbu_test": "alkaid_arithmetic"
+  }
+}

@@ -506,7 +506,11 @@ module hdu (
         end
     end
 
-    always_ff @(posedge clk) begin
+    // Use a plain sequential block because the distributed owner memories
+    // also have simulation-time initialization above.  always_ff forbids that
+    // second procedural writer even though the initial block only establishes
+    // power-up contents.
+    always @(posedge clk) begin
         if (owner_alloc_valid_q) begin
             latest_owner_rs1[owner_alloc_addr_q] <= owner_alloc_id_q;
             latest_owner_rs2[owner_alloc_addr_q] <= owner_alloc_id_q;

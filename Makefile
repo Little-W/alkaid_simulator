@@ -5,6 +5,57 @@ DUMMY_TEST_PROGRAM     := ${BUILD_DIR}/dummy_test/dummy_test
 DHRY_ITERS ?= 2000
 BRANCH_STATS ?= 0
 BRANCH_DBG ?= 0
+RISCV_DV_VERILATOR_BUILD_DIR ?= ${BUILD_DIR}/riscv_dv_verilator
+RISCV_DV_VERILATOR_EXEC := ${RISCV_DV_VERILATOR_BUILD_DIR}/alkaid_exec_verilator/Vtb_top
+RISCV_DV_IMAGE ?=
+RISCV_DV_TOHOST ?=
+RISCV_DV_RUN_NAME ?= alkaid_riscv_dv
+RISCV_DV_TIMEOUT ?= 180s
+RISCV_DV_PLUSARGS ?=
+ALKAID_UVM_PKG_DIR := ${SIM_ROOT_DIR}/deps/uvm-pkg
+ALKAID_UVM_TB_DIR := ${HARDWARE_SRC_DIR}/${CORE}/tb_uvm
+ALKAID_UVM_BUILD_DIR ?= ${BUILD_DIR}/riscv_dv_uvm
+ALKAID_UVM_EXEC := ${ALKAID_UVM_BUILD_DIR}/obj_dir/Valkaid_system_uvm_top
+ALKAID_UVM_TEST ?= alkaid_core_system_test
+ALKAID_UVM_COMPILE_JOBS ?= 4
+ALKAID_UVM_VERILATOR ?= /usr/local/share/verilator5/bin/verilator
+ALKAID_UVM_RTL_ROOT := ${HARDWARE_SRC_DIR}/${CORE}/rtl
+ALKAID_UVM_RTL_FILES := $(shell find ${ALKAID_UVM_RTL_ROOT} -type f \
+	\( -name '*.v' -o -name '*.sv' \) ! -name plic_tb.sv | sort)
+ALKAID_UVM_RTL_DEFINES := \
+	+define+XLEN=32 \
+	+define+ENABLE_C=0 +define+ENABLE_A=0 \
+	+define+ENABLE_ZBA=0 +define+ENABLE_ZBB=0 +define+ENABLE_ZBS=0 \
+	+define+ENABLE_MISALIGNED_DATA=0 \
+	+define+ENABLE_LSU_HOT_CACHE=0 \
+	+define+LSU_HOT_CACHE_DEPTH=2 +define+LSU_HOT_CACHE_WAYS=1 \
+	+define+INIT_ITCM=0 +define+INIT_DTCM=0 \
+	+define+BPU_BHT_ENTRIES=32 \
+	+define+ENABLE_BPU_LOOP_PRED=1 \
+	+define+BPU_LOOP_ENTRIES=8 \
+	+define+BPU_LOOP_TAG_WIDTH=10 \
+	+define+BPU_LOOP_COUNT_WIDTH=5 \
+	+define+ENABLE_BPU_CORR_PRED=1 \
+	+define+BPU_CORR_HISTORY_ENTRIES=32 \
+	+define+BPU_CORR_HISTORY_BITS=2 \
+	+define+BPU_CORR_PHT_ENTRIES=128 \
+	+define+BPU_JALR_ENTRIES=8 \
+	+define+BPU_RAS_DEPTH=2 \
+	+define+ENABLE_BPU_ENHANCED=0 +define+ENABLE_BPU_TAGE=0 \
+	+define+BPU_BTB_SETS=128 \
+	+define+BPU_GSHARE_ENTRIES=256 +define+BPU_GHR_BITS=2 \
+	+define+BPU_ENH_RAS_DEPTH=2 \
+	+define+BPU_TAGE_TABLES=4 +define+BPU_TAGE_ENTRIES=128 \
+	+define+BPU_TAGE_TAG_WIDTH=7 \
+	+define+BPU_TAGE_HIST0=4 +define+BPU_TAGE_HIST1=8 \
+	+define+BPU_TAGE_HIST2=12 +define+BPU_TAGE_HIST3=16 \
+	+define+ENABLE_UART_SIM \
+	+define+ALKAID_DEFER_TOHOST_FINISH
+ALKAID_UVM_RTL_INCLUDES := \
+	+incdir+${ALKAID_UVM_PKG_DIR}/src \
+	+incdir+${ALKAID_UVM_RTL_ROOT}/core \
+	+incdir+${ALKAID_UVM_RTL_ROOT}/perips \
+	+incdir+${ALKAID_UVM_RTL_ROOT}/perips/apb_i2c
 CORE_NAME = $(shell echo $(CORE) | tr a-z A-Z)
 core_name = $(shell echo $(CORE) | tr A-Z a-z)
 
@@ -128,6 +179,86 @@ alkaid_test:
 	@cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb
 	@cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator
 	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON=${SIM_OPTIONS_COMMON} PC_WRITE_TOHOST=1 -C ${BUILD_DIR}
+
+riscv_dv_verilator_compile:
+	@mkdir -p ${RISCV_DV_VERILATOR_BUILD_DIR}/${CORE}_tb/tb_verilator
+	@cp -a ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator/. \
+		${RISCV_DV_VERILATOR_BUILD_DIR}/${CORE}_tb/tb_verilator/
+	@ln -sfn ${HARDWARE_DEPS_ROOT}/Makefile \
+		${RISCV_DV_VERILATOR_BUILD_DIR}/Makefile
+	@make compile \
+		SIM_ROOT_DIR=${SIM_ROOT_DIR} \
+		BUILD_DIR=${RISCV_DV_VERILATOR_BUILD_DIR} \
+		SIM_TOOL=verilator5 ENABLE_UART_SIM=0 PC_WRITE_TOHOST=0 \
+		DUMPWAVE=0 SIM_OPTIONS_COMMON=--coverage VERILATOR_CXX_OPT=-O1 \
+		-C ${RISCV_DV_VERILATOR_BUILD_DIR}
+
+riscv_dv_verilator_run: riscv_dv_verilator_compile
+	@test -n "${RISCV_DV_IMAGE}" || \
+		(echo "RISCV_DV_IMAGE is required"; exit 2)
+	@test -n "${RISCV_DV_TOHOST}" || \
+		(echo "RISCV_DV_TOHOST is required"; exit 2)
+	@run_dir="${RISCV_DV_VERILATOR_BUILD_DIR}/runs/${RISCV_DV_RUN_NAME}"; \
+	mkdir -p "$$run_dir"; \
+	rm -f -- "$$run_dir/coverage.dat" "$$run_dir/run.log"; \
+	cd "$$run_dir"; \
+	timeout --foreground ${RISCV_DV_TIMEOUT} ${RISCV_DV_VERILATOR_EXEC} \
+		+itcm_init=${RISCV_DV_IMAGE} \
+		+tohost_addr=${RISCV_DV_TOHOST} \
+		+commit_dbg +mem_write_dbg ${RISCV_DV_PLUSARGS} \
+		> run.log 2>&1
+
+riscv_dv_verilator:
+	@python3 ${SIM_ROOT_DIR}/deps/tools/riscv_dv_verilator_regress.py
+
+alkaid_uvm_compile: ${ALKAID_UVM_EXEC}
+
+${ALKAID_UVM_EXEC}: \
+		${ALKAID_UVM_PKG_DIR}/src/uvm_pkg.sv \
+		${ALKAID_UVM_PKG_DIR}/src/dpi/uvm_dpi.cc \
+		${ALKAID_UVM_TB_DIR}/alkaid_retire_if.sv \
+		${ALKAID_UVM_TB_DIR}/alkaid_system_pkg.sv \
+		${ALKAID_UVM_TB_DIR}/alkaid_system_uvm_top.sv \
+		${ALKAID_UVM_TB_DIR}/coverage.vlt \
+		${HARDWARE_SRC_DIR}/${CORE}/tb_verilator/tb_top.sv \
+		${ALKAID_UVM_RTL_FILES}
+	@mkdir -p ${ALKAID_UVM_BUILD_DIR}
+	@${ALKAID_UVM_VERILATOR} \
+		--binary --timing --vpi --assert --coverage \
+		-j ${ALKAID_UVM_COMPILE_JOBS} \
+		--Mdir ${ALKAID_UVM_BUILD_DIR}/obj_dir \
+		--top-module alkaid_system_uvm_top \
+		-Wno-fatal \
+		--CFLAGS "-O0 -I${ALKAID_UVM_PKG_DIR}/src/dpi" \
+		${ALKAID_UVM_RTL_DEFINES} ${ALKAID_UVM_RTL_INCLUDES} \
+		${ALKAID_UVM_TB_DIR}/coverage.vlt \
+		${ALKAID_UVM_PKG_DIR}/src/uvm_pkg.sv \
+		${ALKAID_UVM_TB_DIR}/alkaid_retire_if.sv \
+		${ALKAID_UVM_TB_DIR}/alkaid_system_pkg.sv \
+		${ALKAID_UVM_RTL_FILES} \
+		${HARDWARE_SRC_DIR}/${CORE}/tb_verilator/tb_top.sv \
+		${ALKAID_UVM_TB_DIR}/alkaid_system_uvm_top.sv \
+		${ALKAID_UVM_PKG_DIR}/src/dpi/uvm_dpi.cc \
+		> ${ALKAID_UVM_BUILD_DIR}/compile.log 2>&1
+
+alkaid_uvm_run: alkaid_uvm_compile
+	@test -n "${RISCV_DV_IMAGE}" || \
+		(echo "RISCV_DV_IMAGE is required"; exit 2)
+	@test -n "${RISCV_DV_TOHOST}" || \
+		(echo "RISCV_DV_TOHOST is required"; exit 2)
+	@run_dir="${ALKAID_UVM_BUILD_DIR}/runs/${RISCV_DV_RUN_NAME}"; \
+	mkdir -p "$$run_dir"; \
+	cd "$$run_dir"; \
+	timeout --foreground ${RISCV_DV_TIMEOUT} ${ALKAID_UVM_EXEC} \
+		+UVM_TESTNAME=${ALKAID_UVM_TEST} +UVM_NO_RELNOTES \
+		+itcm_init=${RISCV_DV_IMAGE} \
+		+tohost_addr=${RISCV_DV_TOHOST} \
+		+commit_dbg +mem_write_dbg ${RISCV_DV_PLUSARGS} \
+		+verilator+coverage+file+coverage.dat \
+		> run.log 2>&1
+
+riscv_dv_uvm:
+	@python3 ${SIM_ROOT_DIR}/deps/tools/riscv_dv_verilator_regress.py --uvm
 
 test: alkaid_test compile_test_src
 	@if [ ! -e ${BUILD_DIR}/test_compiled ] ; \
@@ -658,4 +789,4 @@ rt_thread_nano: alkaid_no_timeout
 	fi; \
 	make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/rt_thread_nano_tmp/main" SIM_TOOL=${SIM_TOOL} TEST_PLUSARGS="$$RTT_COREMARK_PLUSARGS" -C ${BUILD_DIR}
 
-.PHONY: compile install clean all alkaid alkaid_jyd test test_all compile_test_src jyd_image jyd_run jyd_test jyd_test_all debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update vivado_alkaid_soc_sync_rtl vivado_alkaid_soc_sync_ip vivado_alkaid_soc_ip_synth vivado_alkaid_soc_synth vivado_alkaid_soc_impl vivado_alkaid_soc
+.PHONY: compile install clean all alkaid alkaid_jyd test test_all compile_test_src jyd_image jyd_run jyd_test jyd_test_all debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update riscv_dv_verilator_compile riscv_dv_verilator_run riscv_dv_verilator alkaid_uvm_compile alkaid_uvm_run riscv_dv_uvm vivado_alkaid_soc_sync_rtl vivado_alkaid_soc_sync_ip vivado_alkaid_soc_ip_synth vivado_alkaid_soc_synth vivado_alkaid_soc_impl vivado_alkaid_soc

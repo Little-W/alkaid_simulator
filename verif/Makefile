@@ -1,0 +1,189 @@
+SHELL := /bin/bash
+.SHELLFLAGS := -eu -o pipefail -c
+
+VERIF_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+ROOT := $(abspath $(VERIF_DIR)/..)
+BUILD := $(ROOT)/build/verif
+RTL_ROOT := $(ROOT)/deps/hardware-level/src/alkaid/rtl
+CORE_RTL := $(RTL_ROOT)/core
+TB_TOP := $(ROOT)/deps/hardware-level/src/alkaid/tb_verilator/tb_top.sv
+RUN_SIMV := $(VERIF_DIR)/scripts/run_simv.sh
+RUN_URG := $(VERIF_DIR)/scripts/run_urg.sh
+
+COVERAGE_METRICS := line+cond+branch+fsm+tgl+assert
+RTL_FILES := $(shell find $(RTL_ROOT) -type f \( -name '*.v' -o -name '*.sv' \) ! -name plic_tb.sv | sort)
+
+RTL_DEFINES := \
+	+define+XLEN=32 \
+	+define+ENABLE_C=0 +define+ENABLE_A=0 \
+	+define+ENABLE_ZBA=0 +define+ENABLE_ZBB=0 +define+ENABLE_ZBS=0 \
+	+define+ENABLE_MISALIGNED_DATA=0 \
+	+define+ENABLE_LSU_HOT_CACHE=0 \
+	+define+LSU_HOT_CACHE_DEPTH=2 +define+LSU_HOT_CACHE_WAYS=1 \
+	+define+INIT_ITCM=0 +define+INIT_DTCM=0 \
+	+define+BPU_BHT_ENTRIES=32 \
+	+define+ENABLE_BPU_LOOP_PRED=1 \
+	+define+BPU_LOOP_ENTRIES=8 \
+	+define+BPU_LOOP_TAG_WIDTH=10 \
+	+define+BPU_LOOP_COUNT_WIDTH=5 \
+	+define+ENABLE_BPU_CORR_PRED=1 \
+	+define+BPU_CORR_HISTORY_ENTRIES=32 \
+	+define+BPU_CORR_HISTORY_BITS=2 \
+	+define+BPU_CORR_PHT_ENTRIES=128 \
+	+define+BPU_JALR_ENTRIES=8 \
+	+define+BPU_RAS_DEPTH=2 \
+	+define+ENABLE_BPU_ENHANCED=0 +define+ENABLE_BPU_TAGE=0 \
+	+define+BPU_BTB_SETS=128 \
+	+define+BPU_GSHARE_ENTRIES=256 +define+BPU_GHR_BITS=2 \
+	+define+BPU_ENH_RAS_DEPTH=2 \
+	+define+BPU_TAGE_TABLES=4 +define+BPU_TAGE_ENTRIES=128 \
+	+define+BPU_TAGE_TAG_WIDTH=7 \
+	+define+BPU_TAGE_HIST0=4 +define+BPU_TAGE_HIST1=8 \
+	+define+BPU_TAGE_HIST2=12 +define+BPU_TAGE_HIST3=16 \
+	+define+ENABLE_UART_SIM
+
+RTL_INCLUDES := \
+	+incdir+$(CORE_RTL) \
+	+incdir+$(RTL_ROOT)/perips \
+	+incdir+$(RTL_ROOT)/perips/apb_i2c
+
+VCS_COMMON := -full64 -sverilog -ntb_opts uvm-1.2 -timescale=1ns/1ps \
+	-debug_access+all -cm $(COVERAGE_METRICS)
+
+UNIT_BUILD := $(BUILD)/uvm/unit
+UNIT_SIMV := $(UNIT_BUILD)/simv
+UNIT_TESTS := \
+	alkaid_mul_test \
+	alkaid_div_test \
+	alkaid_gpr_test \
+	alkaid_agu_test \
+	alkaid_rvc_test \
+	alkaid_hot_cache_test \
+	alkaid_plic_arbiter_test
+
+SYSTEM_BUILD := $(BUILD)/uvm/system
+SYSTEM_SIMV := $(SYSTEM_BUILD)/simv
+URG_SMOKE_BUILD := $(BUILD)/urg_smoke
+URG_SMOKE_SIMV := $(URG_SMOKE_BUILD)/simv
+
+.PHONY: all unit-compile unit-regress unit-coverage \
+	system-compile system-run urg-smoke clean-generated
+
+all: unit-regress unit-coverage system-compile
+
+unit-compile: $(UNIT_SIMV)
+
+$(UNIT_SIMV): \
+	$(VERIF_DIR)/Makefile \
+	$(VERIF_DIR)/uvm/module/alkaid_unit_if.sv \
+	$(VERIF_DIR)/uvm/module/alkaid_unit_pkg.sv \
+	$(VERIF_DIR)/uvm/module/alkaid_unit_tb.sv \
+	$(CORE_RTL)/mul.sv $(CORE_RTL)/div.sv $(CORE_RTL)/gpr.sv \
+	$(CORE_RTL)/agu.sv $(CORE_RTL)/rvc_decompressor.sv \
+	$(CORE_RTL)/hot_cache_pending_match.sv \
+	$(CORE_RTL)/plic_priority_arbiter.sv
+	mkdir -p $(UNIT_BUILD)
+	cd $(UNIT_BUILD) && vcs $(VCS_COMMON) -cm_dir $(UNIT_BUILD)/compile.vdb \
+		+define+XLEN=32 +define+ENABLE_C=0 +define+ENABLE_A=0 \
+		+define+ENABLE_ZBA=0 +define+ENABLE_ZBB=0 +define+ENABLE_ZBS=0 \
+		+define+ENABLE_MISALIGNED_DATA=0 \
+		+define+ENABLE_LSU_HOT_CACHE=0 \
+		+incdir+$(CORE_RTL) \
+		$(VERIF_DIR)/uvm/module/alkaid_unit_if.sv \
+		$(VERIF_DIR)/uvm/module/alkaid_unit_pkg.sv \
+		$(CORE_RTL)/mul.sv $(CORE_RTL)/div.sv $(CORE_RTL)/gpr.sv \
+		$(CORE_RTL)/agu.sv $(CORE_RTL)/rvc_decompressor.sv \
+		$(CORE_RTL)/hot_cache_pending_match.sv \
+		$(CORE_RTL)/plic_priority_arbiter.sv \
+		$(VERIF_DIR)/uvm/module/alkaid_unit_tb.sv \
+		-top alkaid_unit_tb -o $@ -l $(UNIT_BUILD)/compile.log
+
+unit-regress: $(UNIT_SIMV)
+	for test_name in $(UNIT_TESTS); do \
+		run_dir="$(UNIT_BUILD)/runs/$$test_name"; \
+		mkdir -p "$$run_dir"; \
+		rm -rf -- "$$run_dir/test.vdb"; \
+		$(RUN_SIMV) $(UNIT_SIMV) \
+			+UVM_TESTNAME="$$test_name" +UVM_NO_RELNOTES \
+			+ntb_random_seed=1 \
+			-cm $(COVERAGE_METRICS) -cm_name "$$test_name" \
+			-cm_dir "$$run_dir/test.vdb" \
+			-l "$$run_dir/run.log" -no_save; \
+	done
+	python3 $(VERIF_DIR)/scripts/check_uvm_coverage.py \
+		--minimum 99 $(foreach test,$(UNIT_TESTS),$(UNIT_BUILD)/runs/$(test)/run.log)
+
+unit-coverage: unit-regress
+	mkdir -p $(BUILD)/coverage/unit
+	run_vdbs=(); \
+	for test_name in $(UNIT_TESTS); do \
+		run_vdbs+=("$(UNIT_BUILD)/runs/$$test_name/test.vdb"); \
+	done; \
+	$(RUN_URG) -full64 -dir $(UNIT_BUILD)/compile.vdb "$${run_vdbs[@]}" \
+		-report $(BUILD)/coverage/unit/report -format text
+	python3 $(VERIF_DIR)/scripts/check_urg_coverage.py \
+		--dashboard $(BUILD)/coverage/unit/report/dashboard.txt \
+		--metric group --minimum 99
+
+system-compile: $(SYSTEM_SIMV)
+
+$(SYSTEM_SIMV): \
+	$(VERIF_DIR)/Makefile \
+	$(VERIF_DIR)/uvm/system/alkaid_retire_if.sv \
+	$(VERIF_DIR)/uvm/system/alkaid_system_pkg.sv \
+	$(VERIF_DIR)/uvm/system/alkaid_system_uvm_top.sv \
+	$(RTL_FILES) $(TB_TOP)
+	mkdir -p $(SYSTEM_BUILD)
+	cd $(SYSTEM_BUILD) && vcs $(VCS_COMMON) -suppress=IPCWM \
+		-cm_dir $(SYSTEM_BUILD)/compile.vdb \
+		+define+ALKAID_DEFER_TOHOST_FINISH $(RTL_DEFINES) $(RTL_INCLUDES) \
+		$(VERIF_DIR)/uvm/system/alkaid_retire_if.sv \
+		$(VERIF_DIR)/uvm/system/alkaid_system_pkg.sv \
+		$(RTL_FILES) $(TB_TOP) \
+		$(VERIF_DIR)/uvm/system/alkaid_system_uvm_top.sv \
+		-top alkaid_system_uvm_top -o $@ \
+		-l $(SYSTEM_BUILD)/compile.log
+
+# Example:
+#   make -f verif/Makefile system-run \
+#     IMAGE_PREFIX=/abs/path/test TOHOST=80100000 RUN_NAME=test
+IMAGE_PREFIX ?=
+TOHOST ?=
+RUN_NAME ?= alkaid_system
+UVM_TEST ?= alkaid_core_system_test
+SIM_TIMEOUT ?= 180s
+
+system-run: $(SYSTEM_SIMV)
+	test -n "$(IMAGE_PREFIX)"
+	test -n "$(TOHOST)"
+	run_dir="$(SYSTEM_BUILD)/runs/$(RUN_NAME)"; \
+	mkdir -p "$$run_dir"; \
+	rm -rf -- "$$run_dir/test.vdb"; \
+	timeout --foreground $(SIM_TIMEOUT) $(RUN_SIMV) $(SYSTEM_SIMV) \
+		+UVM_TESTNAME=$(UVM_TEST) +UVM_NO_RELNOTES \
+		+itcm_init=$(IMAGE_PREFIX) +tohost_addr=$(TOHOST) \
+		+commit_dbg +mem_write_dbg +ntb_random_seed=1 \
+		-cm $(COVERAGE_METRICS) -cm_name $(RUN_NAME) \
+		-cm_dir "$$run_dir/test.vdb" \
+		-l "$$run_dir/run.log" -no_save
+
+$(URG_SMOKE_SIMV): $(VERIF_DIR)/Makefile $(VERIF_DIR)/smoke/urg_smoke.sv
+	mkdir -p $(URG_SMOKE_BUILD)
+	cd $(URG_SMOKE_BUILD) && vcs -full64 -sverilog -timescale=1ns/1ps \
+		-cm line+cond+branch+tgl \
+		-cm_dir $(URG_SMOKE_BUILD)/compile.vdb \
+		$(VERIF_DIR)/smoke/urg_smoke.sv \
+		-top urg_smoke -o $@ -l $(URG_SMOKE_BUILD)/compile.log
+
+urg-smoke: $(URG_SMOKE_SIMV)
+	rm -rf -- $(URG_SMOKE_BUILD)/test.vdb $(URG_SMOKE_BUILD)/report
+	$(RUN_SIMV) $(URG_SMOKE_SIMV) \
+		-cm line+cond+branch+tgl -cm_name urg_smoke \
+		-cm_dir $(URG_SMOKE_BUILD)/test.vdb \
+		-l $(URG_SMOKE_BUILD)/run.log -no_save
+	$(RUN_URG) -full64 \
+		-dir $(URG_SMOKE_BUILD)/compile.vdb $(URG_SMOKE_BUILD)/test.vdb \
+		-report $(URG_SMOKE_BUILD)/report -format text
+
+clean-generated:
+	@echo "Generated results are under $(BUILD); remove them explicitly if desired."

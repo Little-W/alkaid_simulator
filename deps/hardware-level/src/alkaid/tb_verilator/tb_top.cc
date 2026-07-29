@@ -1,5 +1,8 @@
 #include "Vtb_top.h"
 #include "verilated.h"
+#if VM_COVERAGE
+#include "verilated_cov.h"
+#endif
 #include "verilated_vcd_c.h"
 #include <cstdlib>
 #include <iostream>
@@ -15,6 +18,20 @@
 #endif
 
 vluint64_t tick = 0;
+
+[[noreturn]] static void finish_simulation(
+    Vtb_top* soc, VerilatedVcdC* tfp, bool trace_en, int status) {
+    soc->final();
+    if (trace_en) {
+        tfp->close();
+    }
+#if VM_COVERAGE
+    VerilatedCov::write("coverage.dat");
+#endif
+    delete tfp;
+    delete soc;
+    std::exit(status);
+}
 
 #ifdef ENABLE_UART_SIM
 // UART RX仿真相关变量
@@ -93,8 +110,7 @@ int main(int argc, char **argv) {
     soc->rst_n = 0;
     soc->eval();
     if (Verilated::gotFinish()) {
-        if (trace_en) tfp->close();
-        std::exit(0);
+        finish_simulation(soc, tfp, trace_en, 0);
     }
     // 修改为：仅当dump_en为1时才dump
     if (trace_en && soc->dump_en) {
@@ -108,8 +124,7 @@ int main(int argc, char **argv) {
         soc->clk = !soc->clk;
         soc->eval();
         if (Verilated::gotFinish()) {
-            if (trace_en) tfp->close();
-            std::exit(0);
+            finish_simulation(soc, tfp, trace_en, 0);
         }
         if (trace_en && soc->dump_en)
         {
@@ -123,8 +138,7 @@ int main(int argc, char **argv) {
     soc->rst_n = 1;
     soc->eval();
     if (Verilated::gotFinish()) {
-        if (trace_en) tfp->close();
-        std::exit(0);
+        finish_simulation(soc, tfp, trace_en, 0);
     }
 
     for (int i = 0; i < 50000 && !Verilated::gotFinish(); i++)
@@ -132,8 +146,7 @@ int main(int argc, char **argv) {
         soc->clk = !soc->clk;
         soc->eval();
         if (Verilated::gotFinish()) {
-            if (trace_en) tfp->close();
-            std::exit(0);
+            finish_simulation(soc, tfp, trace_en, 0);
         }
         if (trace_en && soc->dump_en)
         {
@@ -157,8 +170,7 @@ int main(int argc, char **argv) {
         soc->clk = !soc->clk;
         soc->eval();
         if (Verilated::gotFinish()) {
-            if (trace_en) tfp->close();
-            std::exit(0);
+            finish_simulation(soc, tfp, trace_en, 0);
         }
 
 #ifdef ENABLE_UART_SIM
@@ -216,11 +228,5 @@ int main(int argc, char **argv) {
 #ifdef ENABLE_UART_SIM
     uart_thread.detach(); // 或 join，视情况而定
 #endif
-    if (trace_en)
-    {
-        tfp->close();
-    }
-    delete soc;
-
-    return 0;
+    finish_simulation(soc, tfp, trace_en, 0);
 }

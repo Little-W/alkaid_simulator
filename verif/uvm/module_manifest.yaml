@@ -1,0 +1,144 @@
+schema: alkaid-verification-module-map-v1
+
+coverage_contract:
+  functional_group_minimum_percent: 99
+  code_coverage: informational
+  mandatory_checks:
+    - UVM_ERROR == 0
+    - UVM_FATAL == 0
+    - RISCV_DV_TOHOST PASS
+    - Spike architectural signature match
+
+# Every core RTL source is assigned either a directly isolated leaf test or a
+# named system-level focus test.  A focus test executes the module in the real
+# core hierarchy and checks that the corresponding traffic is observed.
+modules:
+  - rtl: agu.sv
+    module: agu
+    isolated_test: alkaid_agu_test
+    system_focus_test: alkaid_lsu_test
+  - rtl: clint.sv
+    module: clint
+    system_focus_test: alkaid_csr_clint_test
+  - rtl: clint_swi.sv
+    module: clint_swi
+    system_focus_test: alkaid_csr_clint_test
+  - rtl: core_top.sv
+    module: core_top
+    system_focus_test: alkaid_core_system_test
+  - rtl: csr.sv
+    module: csr
+    system_focus_test: alkaid_csr_clint_test
+  - rtl: ctrl.sv
+    module: ctrl
+    system_focus_test: alkaid_core_system_test
+  - rtl: dispatch.sv
+    module: dispatch
+    system_focus_test: alkaid_dispatch_test
+  - rtl: dispatch_logic.sv
+    module: dispatch_logic
+    system_focus_test: alkaid_dispatch_test
+  - rtl: dispatch_pipe.sv
+    module: dispatch_pipe
+    system_focus_test: alkaid_dispatch_test
+  - rtl: div.sv
+    module: div
+    isolated_test: alkaid_div_test
+    system_focus_test: alkaid_muldiv_test
+  - rtl: enhanced_bpu.sv
+    module:
+      - enhanced_bpu_tage_lutram
+      - enhanced_bpu
+    system_focus_test: alkaid_ifu_test
+  - rtl: exu.sv
+    module: exu
+    system_focus_test: alkaid_alu_test
+  - rtl: exu_alu.sv
+    module:
+      - exu_alu
+      - exu_alu_bitcount32
+    system_focus_test: alkaid_alu_test
+  - rtl: exu_bru.sv
+    module: exu_bru
+    system_focus_test: alkaid_ifu_test
+  - rtl: exu_bypass_bank.sv
+    module: exu_bypass_bank
+    system_focus_test: alkaid_dispatch_test
+  - rtl: exu_csr_unit.sv
+    module: exu_csr_unit
+    system_focus_test: alkaid_csr_clint_test
+  - rtl: exu_div.sv
+    module: exu_div
+    system_focus_test: alkaid_muldiv_test
+  - rtl: exu_lsu.sv
+    module: exu_lsu
+    system_focus_test: alkaid_lsu_test
+  - rtl: exu_mul.sv
+    module: exu_mul
+    system_focus_test: alkaid_muldiv_test
+  - rtl: gpr.sv
+    module: gpr
+    isolated_test: alkaid_gpr_test
+    system_focus_test: alkaid_wbu_test
+  - rtl: hdu.sv
+    module: hdu
+    system_focus_test: alkaid_dispatch_test
+  - rtl: hot_cache_pending_match.sv
+    module: hot_cache_pending_match
+    isolated_test: alkaid_hot_cache_test
+    system_focus_test: alkaid_lsu_test
+  - rtl: idu.sv
+    module: idu
+    system_focus_test: alkaid_idu_test
+  - rtl: idu_decode.sv
+    module: idu_decode
+    system_focus_test: alkaid_idu_test
+  - rtl: idu_id_pipe.sv
+    module: idu_id_pipe
+    system_focus_test: alkaid_idu_test
+  - rtl: ifu.sv
+    module: ifu
+    system_focus_test: alkaid_ifu_test
+  - rtl: ifu_axi_master.sv
+    module: ifu_axi_master
+    system_focus_test: alkaid_ifu_test
+  - rtl: ifu_c_stream.sv
+    module: ifu_c_stream
+    system_focus_test: alkaid_ifu_test
+  - rtl: ifu_ifetch.sv
+    module: ifu_ifetch
+    system_focus_test: alkaid_ifu_test
+  - rtl: ifu_pipe.sv
+    module: ifu_pipe
+    system_focus_test: alkaid_ifu_test
+  - rtl: inst_reserve_stack.sv
+    module: inst_reserve_stack
+    system_focus_test: alkaid_dispatch_test
+  - rtl: mul.sv
+    module: mul
+    isolated_test: alkaid_mul_test
+    system_focus_test: alkaid_muldiv_test
+  - rtl: plic.sv
+    module: plic
+    system_focus_test: alkaid_core_system_test
+  - rtl: plic_priority_arbiter.sv
+    module: plic_priority_arbiter
+    isolated_test: alkaid_plic_arbiter_test
+    system_focus_test: alkaid_core_system_test
+  - rtl: plic_top.sv
+    module: plic_top
+    system_focus_test: alkaid_core_system_test
+  - rtl: rvc_decompressor.sv
+    module: rvc_decompressor
+    isolated_test: alkaid_rvc_test
+    system_focus_test: alkaid_idu_test
+  - rtl: sbpu.sv
+    module: sbpu
+    system_focus_test: alkaid_ifu_test
+  - rtl: wbu.sv
+    module: wbu
+    system_focus_test: alkaid_wbu_test
+
+excluded:
+  - rtl: plic_tb.sv
+    reason: legacy testbench, not synthesizable core RTL

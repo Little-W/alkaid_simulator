@@ -1,0 +1,132 @@
+# Curated RV32IM regression for the Alkaid core.
+#
+# The generated programs deliberately disable compressed, fence, MMU/PMP and
+# unaligned accesses because those features are disabled in the default RTL
+# configuration.  Iteration counts here are CI-friendly; use --iterations from
+# the regression wrapper to scale a test up for nightly coverage runs.
+
+- test: alkaid_arithmetic
+  description: RV32IM arithmetic and numeric corner cases
+  iterations: 4
+  gen_test: alkaid_riscv_instr_base_test
+  rtl_test: alkaid_system_test
+  gen_opts: >
+    +instr_cnt=2000
+    +num_of_sub_program=0
+    +directed_instr_0=riscv_int_numeric_corner_stream,8
+    +disable_compressed_instr=1
+    +no_fence=1
+    +no_data_page=1
+    +no_branch_jump=1
+    +boot_mode=m
+    +no_csr_instr=1
+
+- test: alkaid_random
+  description: Bounded mixed RV32IM arithmetic, branch, load/store and fence regression
+  iterations: 8
+  gen_test: alkaid_riscv_instr_base_test
+  rtl_test: alkaid_system_test
+  gen_opts: >
+    +instr_cnt=400
+    +num_of_sub_program=0
+    +directed_instr_0=riscv_load_store_rand_instr_stream,2
+    +directed_instr_1=riscv_loop_instr,2
+    +disable_compressed_instr=1
+    +boot_mode=m
+    +no_csr_instr=1
+
+- test: alkaid_random_stress
+  description: Extended mixed dependency stress (currently exposes a known RTL WAW hang)
+  iterations: 2
+  gen_test: alkaid_riscv_instr_base_test
+  rtl_test: alkaid_system_test
+  gen_opts: >
+    +instr_cnt=4000
+    +num_of_sub_program=4
+    +directed_instr_0=riscv_load_store_rand_instr_stream,8
+    +directed_instr_1=riscv_hazard_instr_stream,8
+    +directed_instr_2=riscv_load_store_hazard_instr_stream,8
+    +directed_instr_3=riscv_loop_instr,4
+    +disable_compressed_instr=1
+    +boot_mode=m
+    +no_csr_instr=1
+
+- test: alkaid_branch_jump
+  description: Conditional branches, JAL/JALR, loops and subprogram returns
+  iterations: 6
+  gen_test: alkaid_riscv_instr_base_test
+  rtl_test: alkaid_system_test
+  gen_opts: >
+    +instr_cnt=3000
+    +num_of_sub_program=8
+    +directed_instr_0=riscv_jal_instr,16
+    +directed_instr_1=riscv_loop_instr,12
+    +disable_compressed_instr=1
+    +no_fence=1
+    +boot_mode=m
+    +no_csr_instr=1
+
+- test: alkaid_load_store
+  description: Bounded aligned byte, halfword and word load/store regression
+  iterations: 6
+  gen_test: alkaid_riscv_load_store_test
+  rtl_test: alkaid_system_test
+  gen_opts: >
+    +instr_cnt=400
+    +num_of_sub_program=0
+    +directed_instr_0=riscv_load_store_rand_instr_stream,8
+    +disable_compressed_instr=1
+    +no_fence=1
+    +no_branch_jump=1
+    +dist_control_mode=1
+    +dist_arithmetic=0
+    +dist_load=30
+    +dist_store=30
+    +dist_branch=0
+    +dist_jump=0
+    +dist_synch=0
+    +dist_system=0
+    +dist_csr=0
+    +boot_mode=m
+    +no_csr_instr=1
+
+- test: alkaid_load_store_stress
+  description: Extended LSU dependency/WAW stress (currently exposes a known RTL hang)
+  iterations: 2
+  gen_test: alkaid_riscv_load_store_test
+  rtl_test: alkaid_system_test
+  gen_opts: >
+    +instr_cnt=3000
+    +num_of_sub_program=4
+    +directed_instr_0=riscv_load_store_rand_instr_stream,20
+    +directed_instr_1=riscv_load_store_hazard_instr_stream,20
+    +disable_compressed_instr=1
+    +no_fence=1
+    +boot_mode=m
+    +no_csr_instr=1
+
+- test: alkaid_csr
+  description: Deterministic implemented machine CSR accesses for Spike differential checking
+  iterations: 4
+  gen_test: alkaid_riscv_csr_stable_test
+  rtl_test: alkaid_system_test
+  gen_opts: >
+    +instr_cnt=2000
+    +num_of_sub_program=2
+    +disable_compressed_instr=1
+    +no_fence=1
+    +boot_mode=m
+    +csr_instr_ratio=15
+
+- test: alkaid_illegal_ebreak
+  description: Illegal instruction and EBREAK trap handling
+  iterations: 3
+  gen_test: alkaid_riscv_rand_instr_test
+  rtl_test: alkaid_system_test
+  gen_opts: >
+    +instr_cnt=1800
+    +illegal_instr_ratio=4
+    +no_ebreak=0
+    +disable_compressed_instr=1
+    +no_fence=1
+    +boot_mode=m

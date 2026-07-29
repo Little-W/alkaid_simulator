@@ -1,0 +1,33 @@
+# Host-oriented riscv-dv VCS setup.
+#
+# The VCS executable itself is the host passthrough installed at /usr/local/bin.
+# The generated simv is launched by run_simv.sh because only the Synopsys
+# executable/runtime needs the LXC environment; Python, GCC and Spike remain on
+# the host.
+
+- tool: vcs
+  compile:
+    cmd:
+      - "sed 's|${RISCV_DV_ROOT}|<cwd>|g'
+              <cwd>/files.f > <out>/files.absolute.f"
+      - "vcs -file <cwd>/vcs.compile.option.f
+              +incdir+<setting>
+              +incdir+<user_extension>
+              +vcs+lic+wait
+              -f <out>/files.absolute.f -full64
+              <setting>/alkaid_riscv_dv_test_pkg.sv
+              -l <out>/compile.log
+              -LDFLAGS '-Wl,--no-as-needed'
+              -CFLAGS '--std=c99 -fno-extended-identifiers'
+              -Mdir=<out>/vcs_simv.csrc
+              -o <out>/vcs_simv <cmp_opts> <cov_opts>"
+    cov_opts: >
+      -cm_dir <out>/test.vdb
+  sim:
+    cmd: >
+      <cwd>/../../scripts/run_simv.sh
+      <out>/vcs_simv +vcs+lic+wait <sim_opts>
+      +ntb_random_seed=<seed> <cov_opts>
+    cov_opts: >
+      -cm_dir <out>/test.vdb -cm_log /dev/null
+      -cm_name test_<seed>_<test_id>

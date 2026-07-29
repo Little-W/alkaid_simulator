@@ -1,9 +1,61 @@
-csrc/*.o
-csrc/*.o.*
+# Native compilation
 *.o
 *.o.*
-build
-deps/hardware-level/bin
-deps/software-level/bin
-.*
-*.tar*
+*.a
+*.so
+*.d
+
+# Repository build trees
+/build/
+/csrc/
+**/obj_dir/
+/verif/tools/spike-build/
+/verif/tools/spike/
+/deps/hardware-level/bin
+/deps/software-level/bin
+
+# Simulator, coverage, waveform and EDA outputs
+simv
+simv.*
+*.daidir/
+*.vdb/
+urgReport/
+DVEfiles/
+AN.DB/
+vc_hdrs.h
+ucli.key
+*.vpd
+*.vcd
+*.fsdb
+*.fst
+*.wlf
+*.jou
+*.log
+*.log.*
+/fullexclude*.line
+/deps/hardware-level/wget-log*
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Local editor, agent and tool state
+/.agents/
+/.codex/
+/.idea/
+/.vscode/
+/.Xil/
+/.fsm.*
+/.tmp_*
+*.gtkw
+*.orig
+*.swp
+*~
+
+# Crash dumps and downloaded archives
+hs_err_pid*.log
+/core
+/core.*
+*.tar
+*.tar.*
+*.tgz

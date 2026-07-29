@@ -23,6 +23,7 @@
 `define inst_commit_id alkaid_soc_top_0.u_core.u_wbu.commit_id_o
 `define inst_wb_data alkaid_soc_top_0.u_core.u_wbu.reg_wdata_o
 `define inst_wb_waddr alkaid_soc_top_0.u_core.u_wbu.reg_waddr_o
+`define inst_wb_we alkaid_soc_top_0.u_core.u_wbu.reg_we_o
 `define inst_fifo commit_probe_fifo
 
 // 支持dump使能区间
@@ -1897,11 +1898,93 @@ module tb_top (
 
     always @(posedge clk) begin
         if (commit_dbg && `inst_commit_valid) begin
-            $display("COMMIT_DBG cyc=%0d cid=%0d pc=0x%08x inst=0x%08x rd=x%0d data=0x%08x",
+            $display("COMMIT_DBG cyc=%0d cid=%0d pc=0x%08x inst=0x%08x we=%0d rd=x%0d data=0x%08x",
                      current_cycle, `inst_commit_id,
                      `inst_fifo[`inst_commit_id].inst_addr,
                      `inst_fifo[`inst_commit_id].inst,
-                     `inst_wb_waddr, `inst_wb_data);
+                     `inst_wb_we, `inst_wb_waddr, `inst_wb_data);
+        end
+    end
+
+    // Optional riscv-dv/Spike completion monitor.  riscv-dv terminates by
+    // storing a status word to its ELF `tohost` symbol.  AXI write-address and
+    // write-data channels are independent, so retain each half until the pair
+    // is complete and finish before the terminal self-loop pollutes the retire
+    // trace.
+    reg riscv_dv_tohost_en;
+    reg riscv_dv_mem_write_dbg;
+    reg [`BUS_ADDR_WIDTH-1:0] riscv_dv_tohost_addr;
+    reg riscv_dv_aw_pending;
+    reg [`BUS_ADDR_WIDTH-1:0] riscv_dv_aw_addr;
+    reg riscv_dv_w_pending;
+    reg [`BUS_DATA_WIDTH-1:0] riscv_dv_w_data;
+    reg [(`BUS_DATA_WIDTH/8)-1:0] riscv_dv_w_strb;
+
+    wire riscv_dv_aw_fire =
+        alkaid_soc_top_0.u_core.M1_AXI_AWVALID &&
+        alkaid_soc_top_0.u_core.M1_AXI_AWREADY;
+    wire riscv_dv_w_fire =
+        alkaid_soc_top_0.u_core.M1_AXI_WVALID &&
+        alkaid_soc_top_0.u_core.M1_AXI_WREADY;
+    wire riscv_dv_have_aw = riscv_dv_aw_pending || riscv_dv_aw_fire;
+    wire riscv_dv_have_w = riscv_dv_w_pending || riscv_dv_w_fire;
+    wire [`BUS_ADDR_WIDTH-1:0] riscv_dv_pair_addr =
+        riscv_dv_aw_pending ? riscv_dv_aw_addr :
+        alkaid_soc_top_0.u_core.M1_AXI_AWADDR;
+    wire [`BUS_DATA_WIDTH-1:0] riscv_dv_pair_data =
+        riscv_dv_w_pending ? riscv_dv_w_data :
+        alkaid_soc_top_0.u_core.M1_AXI_WDATA;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] riscv_dv_pair_strb =
+        riscv_dv_w_pending ? riscv_dv_w_strb :
+        alkaid_soc_top_0.u_core.M1_AXI_WSTRB;
+
+    initial begin
+        riscv_dv_tohost_addr = {`BUS_ADDR_WIDTH{1'b0}};
+        riscv_dv_tohost_en =
+            $value$plusargs("tohost_addr=%h", riscv_dv_tohost_addr);
+        riscv_dv_mem_write_dbg = $test$plusargs("mem_write_dbg");
+    end
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            riscv_dv_aw_pending <= 1'b0;
+            riscv_dv_aw_addr <= {`BUS_ADDR_WIDTH{1'b0}};
+            riscv_dv_w_pending <= 1'b0;
+            riscv_dv_w_data <= {`BUS_DATA_WIDTH{1'b0}};
+            riscv_dv_w_strb <= {(`BUS_DATA_WIDTH/8){1'b0}};
+        end else begin
+            if (riscv_dv_aw_fire && !riscv_dv_aw_pending) begin
+                riscv_dv_aw_pending <= 1'b1;
+                riscv_dv_aw_addr <= alkaid_soc_top_0.u_core.M1_AXI_AWADDR;
+            end
+            if (riscv_dv_w_fire && !riscv_dv_w_pending) begin
+                riscv_dv_w_pending <= 1'b1;
+                riscv_dv_w_data <= alkaid_soc_top_0.u_core.M1_AXI_WDATA;
+                riscv_dv_w_strb <= alkaid_soc_top_0.u_core.M1_AXI_WSTRB;
+            end
+            if (riscv_dv_have_aw && riscv_dv_have_w) begin
+                riscv_dv_aw_pending <= 1'b0;
+                riscv_dv_w_pending <= 1'b0;
+                if (riscv_dv_mem_write_dbg) begin
+                    $display("MEM_WRITE_DBG addr=0x%08x data=0x%08x strb=0x%x",
+                             riscv_dv_pair_addr, riscv_dv_pair_data,
+                             riscv_dv_pair_strb);
+                end
+                if (riscv_dv_tohost_en &&
+                    (riscv_dv_pair_addr == riscv_dv_tohost_addr) &&
+                    (|riscv_dv_pair_strb)) begin
+                    if (riscv_dv_pair_data == `BUS_DATA_WIDTH'(1)) begin
+                        $display("RISCV_DV_TOHOST PASS addr=0x%08x data=0x%08x",
+                                 riscv_dv_pair_addr, riscv_dv_pair_data);
+                    end else begin
+                        $display("RISCV_DV_TOHOST FAIL addr=0x%08x data=0x%08x",
+                                 riscv_dv_pair_addr, riscv_dv_pair_data);
+                    end
+`ifndef ALKAID_DEFER_TOHOST_FINISH
+                    $finish;
+`endif
+                end
+            end
         end
     end
 
