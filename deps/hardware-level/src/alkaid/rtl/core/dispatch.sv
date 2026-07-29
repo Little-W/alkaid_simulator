@@ -363,7 +363,15 @@ module dispatch #(
     reg current_wait_rs2_match_q;
     reg current_wait_rd_match_q;
     reg preserve_wait_on_flush;
+    // In the registered profiles a redirect can arrive after a younger
+    // dispatch allocation, so the delayed flush token rolls that allocation
+    // back.  The three-stage profile resolves the current IF response
+    // directly: no younger instruction can allocate before the same-cycle
+    // redirect reaches IF.  Rolling back there would remove the branch/JAL's
+    // own destination and let its later writeback commit clear a recycled
+    // scoreboard slot.
     wire hdu_flush_rollback =
+        (PIPELINE_STAGES != 3) &&
         dispatch_flush_event_q && hdu_alloc_event_q;
 
     wire wait_invalidate_event =
@@ -604,35 +612,72 @@ module dispatch #(
         current_rs1_agu_forward_candidate ?
             current_fwd_mem_addr_sum[hdu_rs1_dep_id] :
             current_gpr_mem_addr_sum;
+    // WAW filtering may suppress the register-file write of an older
+    // producer, but a wait-slot consumer still needs its completion data.
+    wire commit_wait_wakeup =
+        commit_valid_i &&
+        (commit_reg_we_i || (commit_reg_waddr_i != `ZeroReg));
     wire wait_rs1_agu_bypass_hold_now =
         wait_valid_live && wait_is_mem_inst && wait_rs1_re && !wait_rs1_ready &&
         agu_forward_valid[wait_rs1_dep_id];
+    // WBU is the registered boundary of the three-stage profile.  Its
+    // completion payload is stable for the whole following cycle, so it can
+    // wake a wait-slot operand just like the GPR write-through path wakes a
+    // live decode operand.
+    wire stage3_wait_rs1_commit_now =
+        (PIPELINE_STAGES == 3) && wait_valid_live && !wait_rs1_ready &&
+        commit_wait_wakeup && (wait_rs1_dep_id == commit_id_i);
+    wire stage3_wait_rs2_commit_now =
+        (PIPELINE_STAGES == 3) && wait_valid_live && !wait_rs2_ready &&
+        commit_wait_wakeup && (wait_rs2_dep_id == commit_id_i);
     wire wait_rs1_ready_fast = wait_rs1_ready ||
                                (|wait_bypass_src_op1) ||
-                               wait_rs1_agu_bypass_hold_now;
+                               wait_rs1_agu_bypass_hold_now ||
+                               stage3_wait_rs1_commit_now;
     wire wait_rs2_ready_fast = wait_rs2_ready ||
-                               (|wait_bypass_src_op2);
-    wire [`REG_DATA_WIDTH-1:0] wait_rs1_rdata_fast = wait_rs1_rdata;
+                               (|wait_bypass_src_op2) ||
+                               stage3_wait_rs2_commit_now;
+    wire [`REG_DATA_WIDTH-1:0] wait_rs1_rdata_fast =
+        stage3_wait_rs1_commit_now ? commit_reg_wdata_i : wait_rs1_rdata;
     wire [`BUS_ADDR_WIDTH-1:0] wait_rs1_rdata_mem_fast =
-        wait_rs1_agu_bypass_hold_now ? agu_forward_data[wait_rs1_dep_id] :
-        wait_rs1_rdata[`BUS_ADDR_WIDTH-1:0];
+        stage3_wait_rs1_commit_now ?
+            commit_reg_wdata_i[`BUS_ADDR_WIDTH-1:0] :
+        wait_rs1_agu_bypass_hold_now ?
+            agu_forward_data[wait_rs1_dep_id] :
+            wait_rs1_rdata[`BUS_ADDR_WIDTH-1:0];
     wire [`BUS_ADDR_WIDTH-1:0] wait_mem_addr_sum =
         wait_rs1_rdata_mem_fast +
         wait_dec_imm[`BUS_ADDR_WIDTH-1:0];
-    wire [`REG_DATA_WIDTH-1:0] wait_rs1_rdata_exu_fast = wait_rs1_rdata;
-    wire [`REG_DATA_WIDTH-1:0] wait_rs2_rdata_fast = wait_rs2_rdata;
-    wire [`REG_DATA_WIDTH-1:0] wait_rs2_rdata_exu_fast = wait_rs2_rdata;
+    wire [`REG_DATA_WIDTH-1:0] wait_rs1_rdata_exu_fast =
+        wait_rs1_rdata_fast;
+    wire [`REG_DATA_WIDTH-1:0] wait_rs2_rdata_fast =
+        stage3_wait_rs2_commit_now ? commit_reg_wdata_i : wait_rs2_rdata;
+    wire [`REG_DATA_WIDTH-1:0] wait_rs2_rdata_exu_fast =
+        wait_rs2_rdata_fast;
 
     wire wait_ready = wait_valid_live && wait_rs1_ready_fast && wait_rs2_ready_fast;
-    // Decode qualifies x0 beside rs*_re/reg_we on both payloads, so the
-    // registered equalities need no duplicate five-bit nonzero reduction.
+    // The registered profiles consume equality sidecars aligned with their
+    // ID payload.  The direct profile has no such boundary, so compare the
+    // live IF response against the wait destination.
+    wire current_wait_rs1_match =
+        (PIPELINE_STAGES == 3) ?
+            (reg1_raddr_i == wait_reg_waddr) :
+            current_wait_rs1_match_q;
+    wire current_wait_rs2_match =
+        (PIPELINE_STAGES == 3) ?
+            (reg2_raddr_i == wait_reg_waddr) :
+            current_wait_rs2_match_q;
+    wire current_wait_rd_match =
+        (PIPELINE_STAGES == 3) ?
+            (reg_waddr_i == wait_reg_waddr) :
+            current_wait_rd_match_q;
     wire current_rs1_dep_wait_queue = wait_valid_live && wait_reg_we && rs1_re_i &&
-                                      current_wait_rs1_match_q;
+                                      current_wait_rs1_match;
     wire current_rs2_dep_wait_queue = wait_valid_live && wait_reg_we && rs2_re_i &&
-                                      current_wait_rs2_match_q;
+                                      current_wait_rs2_match;
     wire current_dep_wait_queue = current_rs1_dep_wait_queue || current_rs2_dep_wait_queue;
     wire current_waw_wait_queue = wait_valid_live && wait_reg_we && reg_we_i &&
-                                  current_wait_rd_match_q;
+                                  current_wait_rd_match;
     wire wait_struct_blocked = wait_ready && wait_reg_we && hdu_fifo_full;
     wire issue_wait_pre = wait_ready && !wait_struct_blocked;
     wire current_rs1_dep_blocked = hdu_rs1_dep_blocked;
@@ -656,6 +701,7 @@ module dispatch #(
     // out-of-order-around-wait behavior and same-cycle producer bypasses.
     wire wait_blocks_current_order = 1'b0;
     wire current_bjp_can_pass_wait =
+        (PIPELINE_STAGES != 3) &&
         wait_valid_live && !wait_ready && current_bjp_cond_compare &&
         !current_bjp_backward &&
         !current_dep_wait_queue && !current_waw_wait_queue;
@@ -813,11 +859,6 @@ module dispatch #(
         rs1_rdata_i[`BUS_ADDR_WIDTH-1:0];
     wire [`REG_DATA_WIDTH-1:0] current_rs1_capture_data = rs1_rdata_i;
     wire [`REG_DATA_WIDTH-1:0] current_rs2_capture_data = rs2_rdata_i;
-    // WAW filtering may suppress the register-file write of an older producer,
-    // but a wait-slot consumer still needs that producer's completion data.
-    wire commit_wait_wakeup =
-        commit_valid_i && (commit_reg_we_i || (commit_reg_waddr_i != `ZeroReg));
-
     wire current_rs1_dep_issue_wait = issue_wait_pre && current_rs1_dep_wait_queue;
     wire current_rs2_dep_issue_wait = issue_wait_pre && current_rs2_dep_wait_queue;
     wire current_rs1_alu_pass_dep = hdu_rs1_dep_valid && !current_rs1_dep_blocked;
@@ -1887,7 +1928,14 @@ module dispatch #(
     assign mul_commit_id_o = commit_id_o;
     assign div_commit_id_o = commit_id_o;
 
-    assign hdu_inst_we_en = issue_hdu_accept && issue_reg_we_raw;
+    // x0-producing jumps still use the ALU datapath, but they have no
+    // architectural destination.  Do not allocate them in the direct
+    // three-stage scoreboard: their delayed zero-address completion could
+    // otherwise alias a slot already recycled for the redirect target.
+    wire issue_scoreboard_we =
+        issue_reg_we_raw &&
+        ((PIPELINE_STAGES != 3) || (issue_reg_waddr != `ZeroReg));
+    assign hdu_inst_we_en = issue_hdu_accept && issue_scoreboard_we;
     assign wb_alloc_valid_o = hdu_inst_we_en;
     assign wb_alloc_waddr_o = issue_reg_waddr;
     assign wb_alloc_commit_id_o = hdu_long_inst_id;

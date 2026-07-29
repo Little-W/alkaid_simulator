@@ -305,15 +305,12 @@ module alkaid_soc_top #(
     wire [`REG_DATA_WIDTH-1:0]  clint_csr_mie_o;
     wire                        clint_ext_int_req;
 
-    // Preserve all public/default configuration values.  Select the existing
-    // legacy predictor inside the compact SoC implementation only.
-    // A three-stage pipe resolves branches one boundary after decode, making
-    // the legacy speculative tables both an area loss and an unnecessary
-    // recovery source.  Enhanced prediction remains available when explicitly
-    // selected by the performance profile; the compact/default 3-stage mode
-    // uses deterministic EX resolution.
+    // Preserve all public/default configuration values.  The shortened pipe
+    // still needs the legacy predictor in the default profile: resolving every
+    // loop branch in EX removes more throughput than the shallower recovery
+    // path can recover.  Enhanced prediction remains selected explicitly by
+    // the performance profile.
     localparam bit USE_LEGACY_BPU =
-        (PIPELINE_STAGES != 3) &&
         (ENABLE_LSU_HOT_CACHE || !ENABLE_BPU_ENHANCED);
 
     // alkaid处理器核模块例化
