@@ -387,21 +387,31 @@ module wbu #(
     reg [ `REG_ADDR_WIDTH-1:0] wb_alloc_waddr_q;
     reg [`COMMIT_ID_WIDTH-1:0] wb_alloc_commit_id_q;
 
+    wire lsu_pending_owner_forward_now =
+        (PIPELINE_STAGES == 3) && alloc_valid_i &&
+        (alloc_waddr_i == lsu_pending_reg_waddr_i);
     wire lsu_pending_owner_forward =
         wb_alloc_valid_q &&
         (wb_alloc_waddr_q == lsu_pending_reg_waddr_i);
     wire lsu_pending_owner_match =
         (lsu_pending_reg_waddr_i != `ZeroReg) &&
-        (lsu_pending_owner_forward ?
+        (lsu_pending_owner_forward_now ?
+            (alloc_commit_id_i == lsu_pending_commit_id_i) :
+         lsu_pending_owner_forward ?
             (wb_alloc_commit_id_q == lsu_pending_commit_id_i) :
             (wb_reg_owner_lsu_pending[lsu_pending_reg_waddr_i] ==
              lsu_pending_commit_id_i));
+    wire lsu_hot_owner_forward_now =
+        (PIPELINE_STAGES == 3) && alloc_valid_i &&
+        (alloc_waddr_i == lsu_hot_reg_waddr_i);
     wire lsu_hot_owner_forward =
         wb_alloc_valid_q &&
         (wb_alloc_waddr_q == lsu_hot_reg_waddr_i);
     wire lsu_hot_owner_match =
         (lsu_hot_reg_waddr_i != `ZeroReg) &&
-        (lsu_hot_owner_forward ?
+        (lsu_hot_owner_forward_now ?
+            (alloc_commit_id_i == lsu_hot_commit_id_i) :
+         lsu_hot_owner_forward ?
             (wb_alloc_commit_id_q == lsu_hot_commit_id_i) :
             (wb_reg_owner_lsu_hot[lsu_hot_reg_waddr_i] ==
              lsu_hot_commit_id_i));
@@ -505,11 +515,16 @@ module wbu #(
         end
     end
 
+    wire non_lsu_owner_forward_now =
+        (PIPELINE_STAGES == 3) && alloc_valid_i &&
+        (alloc_waddr_i == non_lsu_reg_waddr);
     wire non_lsu_owner_forward =
         wb_alloc_valid_q && (wb_alloc_waddr_q == non_lsu_reg_waddr);
     wire non_lsu_owner_match =
         non_lsu_valid && (non_lsu_reg_waddr != `ZeroReg) &&
-        (non_lsu_owner_forward ?
+        (non_lsu_owner_forward_now ?
+            (alloc_commit_id_i == non_lsu_commit_id) :
+         non_lsu_owner_forward ?
             (wb_alloc_commit_id_q == non_lsu_commit_id) :
             (wb_reg_owner[non_lsu_reg_waddr] == non_lsu_commit_id));
 

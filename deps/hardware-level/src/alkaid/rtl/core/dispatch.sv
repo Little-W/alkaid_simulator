@@ -507,7 +507,8 @@ module dispatch #(
     wire exu_lsu_bypass_valid_timing =
         exu_lsu_dtcm_bypass_valid_q ||
         exu_lsu_normal_bypass_valid_q ||
-        (!(exu_lsu_dtcm_bypass_valid_q || exu_lsu_normal_bypass_valid_q) &&
+        (!(exu_lsu_dtcm_bypass_valid_q ||
+           exu_lsu_normal_bypass_valid_q) &&
          lsu_hot_bypass_valid_local);
     wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_bypass_commit_id_timing =
         exu_lsu_dtcm_bypass_valid_q ?
@@ -518,6 +519,8 @@ module dispatch #(
 
 
     wire exu_mul_bypass_valid_timing = exu_mul_bypass_valid_i;
+    wire [`COMMIT_ID_WIDTH-1:0] exu_mul_bypass_commit_id_timing =
+        exu_mul_bypass_commit_id_i;
     wire wait_exu_bypass_allowed =
         wait_class_ctrl_q[WAIT_CTRL_EXU_BYPASS];
     wire wait_rs1_alu_bypass_now = wait_valid_live && !wait_rs1_ready &&
@@ -542,10 +545,10 @@ module dispatch #(
         wait_exu_bypass_allowed && wait_rs2_lsu_bypass_now;
     wire wait_rs1_mul_bypass_now = wait_valid_live && !wait_rs1_ready &&
                                     exu_mul_bypass_valid_timing &&
-                                    (wait_rs1_dep_id == exu_mul_bypass_commit_id_i);
+                                    (wait_rs1_dep_id == exu_mul_bypass_commit_id_timing);
     wire wait_rs2_mul_bypass_now = wait_valid_live && !wait_rs2_ready &&
                                     exu_mul_bypass_valid_timing &&
-                                    (wait_rs2_dep_id == exu_mul_bypass_commit_id_i);
+                                    (wait_rs2_dep_id == exu_mul_bypass_commit_id_timing);
     wire wait_rs1_mul_issue_bypass_now =
         wait_exu_bypass_allowed && wait_rs1_mul_bypass_now;
     wire wait_rs2_mul_issue_bypass_now =
@@ -742,9 +745,16 @@ module dispatch #(
                              !current_is_barrier &&
                              !current_waw_blocked &&
                              !current_struct_blocked;
-    wire current_capture_window = wait_slot_available &&
-                                  !preserve_wait_payload &&
-                                  current_queueable;
+    // The four-stage profile keeps a strictly in-order live ID token. Holding
+    // a dependent instruction in ID avoids the wide wait payload and the
+    // completion-ID/data sidecars whose timing assumes a registered dispatch
+    // boundary.  ALU/LSU/MUL results that are genuinely available may still
+    // issue through the existing EXU-local bypass paths.
+    wire current_capture_window =
+        (PIPELINE_STAGES == 4) ? 1'b0 :
+        (wait_slot_available &&
+         !preserve_wait_payload &&
+         current_queueable);
     wire capture_current_if_raw_ready =
         current_capture_window && issue_wait_pre &&
         current_dep_wait_queue;
@@ -1745,8 +1755,8 @@ module dispatch #(
     // accepted token so the late flush does not first pass through a second
     // validity gate before reaching that one-bit boundary.
     // The direct three-stage producer needs a level-valid request until its
-    // ready handshake succeeds.  Registered profiles continue to receive
-    // only accepted tokens.
+    // ready handshake succeeds.  Registered profiles receive only accepted
+    // tokens, including the four-stage profile's retained issue/EX boundary.
     wire issue_inst_valid =
         (PIPELINE_STAGES == 3) ? stage3_request_valid : issue_hdu_accept;
     wire [`DECINFO_WIDTH-1:0] issue_dec_info_bus =
@@ -2023,7 +2033,7 @@ module dispatch #(
         .lsu_load_bypass_i(exu_lsu_bypass_valid_timing),
         .lsu_load_bypass_id_i(exu_lsu_bypass_commit_id_timing),
         .mul_bypass_i(exu_mul_bypass_valid_timing),
-        .mul_bypass_id_i(exu_mul_bypass_commit_id_i),
+        .mul_bypass_id_i(exu_mul_bypass_commit_id_timing),
         .alloc_rd_addr_i(issue_reg_waddr),
         .alloc_rd_we_i(issue_reg_we_raw),
         .alloc_ex_info_bus_i(issue_ex_info_bus),

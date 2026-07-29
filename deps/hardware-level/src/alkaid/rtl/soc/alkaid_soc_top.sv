@@ -416,7 +416,9 @@ module alkaid_soc_top #(
     );
 
     // 外部CLINT模块例化
-    clint u_clint (
+    clint #(
+        .PIPELINE_STAGES(PIPELINE_STAGES)
+    ) u_clint (
         .clk               (clk),
         .rst_n             (rst_n),
         .inst_addr_i       (clint_inst_addr_o),

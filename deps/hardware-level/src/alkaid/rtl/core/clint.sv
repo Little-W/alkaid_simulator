@@ -25,7 +25,9 @@
 `include "defines.svh"
 
 // core local interruptor module
-module clint (
+module clint #(
+    parameter int PIPELINE_STAGES = 5
+) (
 
     input wire clk,
     input wire rst_n,
@@ -408,12 +410,36 @@ module clint (
     end
 
     // 中断跳转信号和中断地址逻辑
+    //
+    // A four-stage core reaches the first handler CSR instruction one cycle
+    // sooner than the registered MCAUSE write becomes visible. Launching the
+    // redirect at pending_release therefore lets CSRRS read the previous trap
+    // and write that stale value back over the new cause. Retain the target
+    // here and launch the short-pipeline redirect one cycle later. Delaying
+    // until the final CSR state would leave the frontend running for several
+    // cycles after the initial flush and can re-observe the trapped ecall.
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             int_jump_o <= `INT_DEASSERT;
             int_addr_o <= `ZeroWord;
         end else begin
-            if (clint_idle) begin
+            if ((PIPELINE_STAGES == 4) && pending_release) begin
+                if (trap_pending_q) begin
+                    int_jump_o <= 1'b0;
+                    if (int_req && csr_mtvec[0]) begin
+                        int_addr_o <= {csr_mtvec[`INST_ADDR_WIDTH-1:2], 2'b00} + ((cause[3:0]) << 2);
+                    end else begin
+                        int_addr_o <= csr_mtvec;
+                    end
+                end else begin
+                    int_jump_o <= 1'b0;
+                    int_addr_o <= csr_mepc;
+                end
+            end else if ((PIPELINE_STAGES == 4) &&
+                         ((int_state == S_INT_MEPC) ||
+                          (int_state == S_INT_MSTATUS_MRET))) begin
+                int_jump_o <= 1'b1;
+            end else if (clint_idle) begin
                 int_jump_o <= 1'b0;
                 int_addr_o <= `ZeroWord;
             end else if (pending_release) begin
@@ -428,6 +454,8 @@ module clint (
                     int_jump_o <= 1'b1;
                     int_addr_o <= csr_mepc;
                 end
+            end else if (PIPELINE_STAGES == 4) begin
+                int_jump_o <= `INT_DEASSERT;
             end else begin
                 int_jump_o <= `INT_DEASSERT;
                 int_addr_o <= `ZeroWord;

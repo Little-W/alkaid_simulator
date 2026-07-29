@@ -24,10 +24,9 @@ ALKAID_UVM_RTL_FILES := $(shell find ${ALKAID_UVM_RTL_ROOT} -type f \
 	\( -name '*.v' -o -name '*.sv' \) | sort)
 ALKAID_UVM_RTL_DEFINES := \
 	+define+XLEN=32 \
-	+define+PIPELINE_STAGES=5 \
+	+define+PIPELINE_STAGES=$(PIPELINE_STAGES) \
 	+define+ENABLE_C=0 +define+ENABLE_A=0 \
 	+define+ENABLE_ZBA=0 +define+ENABLE_ZBB=0 +define+ENABLE_ZBS=0 \
-	+define+PIPELINE_STAGES=${PIPELINE_STAGES} \
 	+define+ENABLE_MISALIGNED_DATA=0 \
 	+define+ENABLE_LSU_HOT_CACHE=0 \
 	+define+LSU_HOT_CACHE_DEPTH=2 +define+LSU_HOT_CACHE_WAYS=1 \

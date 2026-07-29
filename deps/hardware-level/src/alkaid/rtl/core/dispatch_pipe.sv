@@ -445,6 +445,10 @@ module dispatch_pipe #(
                                            stall_flag_i[`CU_FLUSH];
     wire stall_en = stall_flag_i[`CU_STALL_DISPATCH];
     wire reg_update_en = ~stall_en;
+    // Four stages remove the decoded ID payload register and retain this
+    // compact issue/EX boundary. A three-stage profile may deliberately
+    // combine issue with EX.
+    localparam bit BYPASS_DISPATCH_STAGE = (PIPELINE_STAGES == 3);
 
     localparam int BYPASS_CTRL_WIDTH = (`BYPASS_SRC_WIDTH * 2) + 3;
     typedef struct packed {
@@ -510,7 +514,15 @@ module dispatch_pipe #(
     logic [5:0] sys_ctrl_q;
     logic lsu_hot_cache_stale_q;
 
-    wire pipe_action_valid = inst_valid_q;
+    // In a direct-dispatch profile ID/dispatch and EXU share one cycle. Keep the
+    // combinational request independent of EXU backpressure: the request is
+    // held by the upstream ID register until the functional unit accepts it.
+    // A branch redirect is also produced by this same request, so using FLUSH
+    // to mask the token would make the resolving instruction invalidate
+    // itself and would create a combinational valid/redirect loop.
+    wire direct_action_valid = inst_valid_i;
+    wire pipe_action_valid =
+        BYPASS_DISPATCH_STAGE ? direct_action_valid : inst_valid_q;
     wire div_op_word_pipe_i;
 
     function automatic [`ALU_RESULT_SEL_WIDTH-1:0]
@@ -578,7 +590,8 @@ module dispatch_pipe #(
                 end
             end
 
-            assign inst_len_2_o = inst_len_2_q;
+            assign inst_len_2_o =
+                BYPASS_DISPATCH_STAGE ? inst_len_2_i : inst_len_2_q;
         end else begin : gen_no_c_inst_len
             assign inst_len_2_o = 1'b0;
         end
@@ -599,10 +612,13 @@ module dispatch_pipe #(
                 end
             end
 
-            assign mem_op_amo_o = amo_ctrl_q[`AMO_OP_WIDTH+1];
-            assign mem_amo_op_o = amo_ctrl_q[`AMO_OP_WIDTH:1];
+            assign mem_op_amo_o = BYPASS_DISPATCH_STAGE ?
+                mem_op_amo_i : amo_ctrl_q[`AMO_OP_WIDTH+1];
+            assign mem_amo_op_o = BYPASS_DISPATCH_STAGE ?
+                mem_amo_op_i : amo_ctrl_q[`AMO_OP_WIDTH:1];
             if (ENABLE_RV64) begin : gen_rv64_amo_out
-                assign mem_op_amo_d_o = amo_ctrl_q[0];
+                assign mem_op_amo_d_o = BYPASS_DISPATCH_STAGE ?
+                    mem_op_amo_d_i : amo_ctrl_q[0];
             end else begin : gen_rv32_amo_out
                 assign mem_op_amo_d_o = 1'b0;
             end
@@ -734,55 +750,115 @@ module dispatch_pipe #(
         end
     end
 
-    assign inst_addr_o = payload_q.inst_addr;
-    assign commit_id_o = payload_q.commit_id;
-    assign reg_we_o = pipe_action_valid && payload_q.reg_we;
-    assign reg_waddr_o = payload_q.reg_waddr;
-    assign csr_we_o = pipe_action_valid && req_csr_q;
-    assign rs1_rdata_o = payload_q.rs1_rdata;
-    assign alu_op1_o = payload_q.alu_op1;
-    assign alu_op2_o = payload_q.alu_op2;
-    assign bjp_adder_result_o = payload_q.bjp_adder_result;
-    assign bpu_lookahead_alt_pc_o = payload_q.bpu_lookahead_alt_pc;
-    assign bpu_lookahead_alt_ghr_o = payload_q.bpu_lookahead_alt_ghr;
-    assign mul_op1_o = payload_q.rs1_rdata;
-    assign mul_op2_o = payload_q.rs2_rdata;
-    assign div_op1_o = payload_q.rs1_rdata;
-    assign div_op2_o = payload_q.rs2_rdata;
-    assign csr_addr_o = payload_q.csr_addr;
-    assign csr_op1_o = payload_q.inst[14] ?
-                       {{(`REG_DATA_WIDTH-5){1'b0}}, payload_q.inst[19:15]} :
-                       payload_q.rs1_rdata;
-    assign mem_addr_o = payload_q.mem_addr;
-    assign mem_wdata_o = payload_q.rs2_rdata;
-    assign mem_wmask_o = payload_q.mem_wmask;
-    assign mem_misaligned_load_o = payload_q.mem_misaligned_load;
-    assign mem_misaligned_store_o = payload_q.mem_misaligned_store;
+    wire [`INST_ADDR_WIDTH-1:0] selected_inst_addr =
+        BYPASS_DISPATCH_STAGE ? inst_addr_i : payload_q.inst_addr;
+    wire [`COMMIT_ID_WIDTH-1:0] selected_commit_id =
+        BYPASS_DISPATCH_STAGE ? commit_id_i : payload_q.commit_id;
+    wire selected_reg_we =
+        BYPASS_DISPATCH_STAGE ? reg_we_i : payload_q.reg_we;
+    wire [`REG_ADDR_WIDTH-1:0] selected_reg_waddr =
+        BYPASS_DISPATCH_STAGE ? reg_waddr_i : payload_q.reg_waddr;
+    wire [`REG_DATA_WIDTH-1:0] selected_rs1_rdata =
+        BYPASS_DISPATCH_STAGE ? rs1_rdata_i : payload_q.rs1_rdata;
+    wire [`REG_DATA_WIDTH-1:0] selected_rs2_rdata =
+        BYPASS_DISPATCH_STAGE ? rs2_rdata_i : payload_q.rs2_rdata;
+    wire [`REG_DATA_WIDTH-1:0] selected_alu_op1 =
+        BYPASS_DISPATCH_STAGE ? alu_op1_i : payload_q.alu_op1;
+    wire [`REG_DATA_WIDTH-1:0] selected_alu_op2 =
+        BYPASS_DISPATCH_STAGE ? alu_op2_i : payload_q.alu_op2;
+    wire [`INST_ADDR_WIDTH-1:0] direct_bpu_lookahead_alt_pc =
+        pred_taken_i ?
+        (inst_addr_i + (ENABLE_C && inst_len_2_i ?
+            `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4)) :
+        bjp_adder_result_i;
+    wire [`INST_ADDR_WIDTH-1:0] selected_bjp_adder_result =
+        BYPASS_DISPATCH_STAGE ?
+        (req_bjp_i ? bjp_adder_result_i : {`INST_ADDR_WIDTH{1'b0}}) :
+        payload_q.bjp_adder_result;
+    wire [`INST_ADDR_WIDTH-1:0] selected_bpu_lookahead_alt_pc =
+        BYPASS_DISPATCH_STAGE ? direct_bpu_lookahead_alt_pc :
+                                payload_q.bpu_lookahead_alt_pc;
+    wire [BPU_GHR_BITS-1:0] selected_bpu_lookahead_alt_ghr =
+        BYPASS_DISPATCH_STAGE ?
+        advance_bpu_ghr(pred_ghr_i, !pred_taken_i) :
+        payload_q.bpu_lookahead_alt_ghr;
+    wire [`INST_DATA_WIDTH-1:0] selected_inst =
+        BYPASS_DISPATCH_STAGE ? inst_i : payload_q.inst;
+    wire [`BUS_ADDR_WIDTH-1:0] selected_csr_addr =
+        BYPASS_DISPATCH_STAGE ?
+        {{(`BUS_ADDR_WIDTH-`CSR_ADDR_WIDTH){1'b0}}, inst_i[31:20]} :
+        payload_q.csr_addr;
+    wire [`BUS_ADDR_WIDTH-1:0] selected_mem_addr =
+        BYPASS_DISPATCH_STAGE ?
+        (req_mem_i ? mem_addr_i : {`BUS_ADDR_WIDTH{1'b0}}) :
+        payload_q.mem_addr;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] selected_mem_wmask =
+        BYPASS_DISPATCH_STAGE ?
+        (req_mem_i ? mem_wmask_i : {(`BUS_DATA_WIDTH/8){1'b0}}) :
+        payload_q.mem_wmask;
+
+    assign inst_addr_o = selected_inst_addr;
+    assign commit_id_o = selected_commit_id;
+    assign reg_we_o = pipe_action_valid && selected_reg_we;
+    assign reg_waddr_o = selected_reg_waddr;
+    assign csr_we_o = pipe_action_valid &&
+                      (BYPASS_DISPATCH_STAGE ? req_csr_i : req_csr_q);
+    assign rs1_rdata_o = selected_rs1_rdata;
+    assign alu_op1_o = selected_alu_op1;
+    assign alu_op2_o = selected_alu_op2;
+    assign bjp_adder_result_o = selected_bjp_adder_result;
+    assign bpu_lookahead_alt_pc_o = selected_bpu_lookahead_alt_pc;
+    assign bpu_lookahead_alt_ghr_o = selected_bpu_lookahead_alt_ghr;
+    assign mul_op1_o = selected_rs1_rdata;
+    assign mul_op2_o = selected_rs2_rdata;
+    assign div_op1_o = selected_rs1_rdata;
+    assign div_op2_o = selected_rs2_rdata;
+    assign csr_addr_o = selected_csr_addr;
+    assign csr_op1_o = selected_inst[14] ?
+                       {{(`REG_DATA_WIDTH-5){1'b0}}, selected_inst[19:15]} :
+                       selected_rs1_rdata;
+    assign mem_addr_o = selected_mem_addr;
+    assign mem_wdata_o = selected_rs2_rdata;
+    assign mem_wmask_o = selected_mem_wmask;
+    assign mem_misaligned_load_o = BYPASS_DISPATCH_STAGE ?
+        (req_mem_i && mem_misaligned_load_i) :
+        payload_q.mem_misaligned_load;
+    assign mem_misaligned_store_o = BYPASS_DISPATCH_STAGE ?
+        (req_mem_i && mem_misaligned_store_i) :
+        payload_q.mem_misaligned_store;
     // Hot hit/way are action tokens, unlike the raw registered lookup
     // payload.  Qualify them only with state captured at this same boundary.
     // Keeping this mask after the flops removes issue/flush feedback from the
     // lookup payload D pins while preserving the original cycle of service.
-    wire lsu_hot_cache_payload_hit =
-        payload_q.lsu_hot_cache_hit ||
-        payload_q.lsu_hot_cache_raw_hit;
-    wire lsu_hot_cache_payload_way =
-        payload_q.lsu_hot_cache_way ||
-        payload_q.lsu_hot_cache_raw_way;
+    wire lsu_hot_cache_payload_hit = BYPASS_DISPATCH_STAGE ?
+        (lsu_hot_cache_hit_i || lsu_hot_cache_raw_hit_i) :
+        (payload_q.lsu_hot_cache_hit || payload_q.lsu_hot_cache_raw_hit);
+    wire lsu_hot_cache_payload_way = BYPASS_DISPATCH_STAGE ?
+        (lsu_hot_cache_way_i || lsu_hot_cache_raw_way_i) :
+        (payload_q.lsu_hot_cache_way || payload_q.lsu_hot_cache_raw_way);
     // Both way lanes are self-qualified by their corresponding hit before
     // this boundary.  Mask hit and way in parallel instead of feeding way
     // through the recombined hit, keeping each output a six-input function.
     assign lsu_hot_cache_hit_o =
-        pipe_action_valid && req_mem_q &&
-        !lsu_hot_cache_meta_update_i && !lsu_hot_cache_stale_q &&
+        pipe_action_valid &&
+        (BYPASS_DISPATCH_STAGE ? req_mem_i : req_mem_q) &&
+        !lsu_hot_cache_meta_update_i &&
+        (BYPASS_DISPATCH_STAGE || !lsu_hot_cache_stale_q) &&
         lsu_hot_cache_payload_hit;
     assign lsu_hot_cache_way_o =
-        pipe_action_valid && req_mem_q &&
-        !lsu_hot_cache_meta_update_i && !lsu_hot_cache_stale_q &&
+        pipe_action_valid &&
+        (BYPASS_DISPATCH_STAGE ? req_mem_i : req_mem_q) &&
+        !lsu_hot_cache_meta_update_i &&
+        (BYPASS_DISPATCH_STAGE || !lsu_hot_cache_stale_q) &&
         lsu_hot_cache_payload_way;
-    assign lsu_hot_cache_epoch_o = payload_q.lsu_hot_cache_epoch;
-    assign is_pred_branch_o = payload_q.is_pred_branch;
-    assign is_pred_jalr_o = payload_q.is_pred_jalr;
-    assign pred_target_o = payload_q.pred_target;
+    assign lsu_hot_cache_epoch_o = BYPASS_DISPATCH_STAGE ?
+        lsu_hot_cache_epoch_i : payload_q.lsu_hot_cache_epoch;
+    assign is_pred_branch_o = BYPASS_DISPATCH_STAGE ?
+        is_pred_branch_i : payload_q.is_pred_branch;
+    assign is_pred_jalr_o = BYPASS_DISPATCH_STAGE ?
+        is_pred_jalr_i : payload_q.is_pred_jalr;
+    assign pred_target_o = BYPASS_DISPATCH_STAGE ?
+        pred_target_i : payload_q.pred_target;
         if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta_out
             logic pred_taken_q;
             logic [BPU_GHR_BITS-1:0] pred_ghr_q;
@@ -801,53 +877,88 @@ module dispatch_pipe #(
             // exu_bru treats pred_taken_i as an update request even when
             // req_bjp_i is low.  Mask it with the local registered validity so
             // stale payload can never be observed after a flush.
-            assign pred_taken_o = inst_valid_q && pred_taken_q;
-            assign pred_ghr_o = pred_ghr_q;
+            assign pred_taken_o = BYPASS_DISPATCH_STAGE ?
+                (direct_action_valid && pred_taken_i) :
+                (inst_valid_q && pred_taken_q);
+            assign pred_ghr_o = BYPASS_DISPATCH_STAGE ?
+                pred_ghr_i : pred_ghr_q;
 
         end else begin : gen_no_enhanced_meta_out
             assign pred_taken_o = 1'b0;
             assign pred_ghr_o = {BPU_GHR_BITS{1'b0}};
         end
-    assign inst_o = payload_q.inst;
-    assign alu_op_info_o = payload_q.alu_op_info;
-    assign alu_result_sel_o = payload_q.alu_result_sel;
+    assign inst_o = selected_inst;
+    assign alu_op_info_o = BYPASS_DISPATCH_STAGE ?
+        alu_op_info_i : payload_q.alu_op_info;
+    assign alu_result_sel_o = BYPASS_DISPATCH_STAGE ?
+        encode_alu_result_sel(alu_op_info_i) : payload_q.alu_result_sel;
 
-    assign inst_valid_o = inst_valid_q;
-    assign illegal_inst_o = pipe_action_valid && illegal_inst_q;
+    assign inst_valid_o = pipe_action_valid;
+    assign illegal_inst_o = pipe_action_valid &&
+        (BYPASS_DISPATCH_STAGE ? illegal_inst_i : illegal_inst_q);
     // Every FU request is an action token.  The register payload may be stale
     // after a flush, but a single local validity flop dominates all requests.
-    assign req_alu_o = pipe_action_valid && req_alu_q;
-    assign req_bjp_o = pipe_action_valid && req_bjp_q;
-    assign req_mul_o = pipe_action_valid && req_mul_q;
-    assign req_div_o = pipe_action_valid && req_div_q;
-    assign req_csr_o = pipe_action_valid && req_csr_q;
-    assign req_mem_o = pipe_action_valid && req_mem_q;
+    assign req_alu_o = pipe_action_valid &&
+        (BYPASS_DISPATCH_STAGE ? req_alu_i : req_alu_q);
+    assign req_bjp_o = pipe_action_valid &&
+        (BYPASS_DISPATCH_STAGE ? req_bjp_i : req_bjp_q);
+    assign req_mul_o = pipe_action_valid &&
+        (BYPASS_DISPATCH_STAGE ? req_mul_i : req_mul_q);
+    assign req_div_o = pipe_action_valid &&
+        (BYPASS_DISPATCH_STAGE ? req_div_i : req_div_q);
+    assign req_csr_o = pipe_action_valid &&
+        (BYPASS_DISPATCH_STAGE ? req_csr_i : req_csr_q);
+    assign req_mem_o = pipe_action_valid &&
+        (BYPASS_DISPATCH_STAGE ? req_mem_i : req_mem_q);
 
     assign {bjp_op_jal_o, bjp_op_beq_o, bjp_op_bne_o,
             bjp_op_blt_o, bjp_op_bltu_o, bjp_op_bge_o, bjp_op_bgeu_o,
-            bjp_op_jalr_o} = payload_q.bjp_ctrl;
+            bjp_op_jalr_o} = BYPASS_DISPATCH_STAGE ?
+        {bjp_op_jal_i, bjp_op_beq_i, bjp_op_bne_i, bjp_op_blt_i,
+         bjp_op_bltu_i, bjp_op_bge_i, bjp_op_bgeu_i, bjp_op_jalr_i} :
+        payload_q.bjp_ctrl;
     assign {mul_op_mul_o, mul_op_mulh_o, mul_op_mulhsu_o,
-            mul_op_mulhu_o} = payload_q.mul_ctrl;
+            mul_op_mulhu_o} = BYPASS_DISPATCH_STAGE ?
+        {mul_op_mul_i, mul_op_mulh_i, mul_op_mulhsu_i, mul_op_mulhu_i} :
+        payload_q.mul_ctrl;
     assign {div_op_div_o, div_op_divu_o, div_op_rem_o,
-            div_op_remu_o, div_op_word_o} = payload_q.div_ctrl;
-    assign {csr_csrrw_o, csr_csrrs_o, csr_csrrc_o} = payload_q.csr_ctrl;
+            div_op_remu_o, div_op_word_o} = BYPASS_DISPATCH_STAGE ?
+        {div_op_div_i, div_op_divu_i, div_op_rem_i, div_op_remu_i,
+         div_op_word_pipe_i} : payload_q.div_ctrl;
+    assign {csr_csrrw_o, csr_csrrs_o, csr_csrrc_o} =
+        BYPASS_DISPATCH_STAGE ?
+        {csr_csrrw_i, csr_csrrs_i, csr_csrrc_i} : payload_q.csr_ctrl;
     assign {mem_op_lb_o, mem_op_lh_o, mem_op_lw_o, mem_op_lbu_o,
             mem_op_lhu_o, mem_op_lwu_o, mem_op_ld_o, mem_op_load_o,
             mem_op_store_o, mem_op_sb_o, mem_op_sh_o, mem_op_sw_o,
-            mem_op_sd_o} = payload_q.mem_ctrl;
+            mem_op_sd_o} = BYPASS_DISPATCH_STAGE ?
+        {mem_op_lb_i, mem_op_lh_i, mem_op_lw_i, mem_op_lbu_i,
+         mem_op_lhu_i, mem_op_lwu_i, mem_op_ld_i, mem_op_load_i,
+         mem_op_store_i, mem_op_sb_i, mem_op_sh_i, mem_op_sw_i,
+         mem_op_sd_i} : payload_q.mem_ctrl;
     // SYS controls have consumers that are not protected by a FU request:
     // FENCE drives BRU redirect directly, and ECALL/EBREAK/MRET feed CLINT.
     // Therefore they need the same explicit local validity mask.
     assign {sys_op_nop_o, sys_op_mret_o, sys_op_ecall_o, sys_op_ebreak_o,
             sys_op_fence_o, sys_op_dret_o} =
-        sys_ctrl_q & {6{pipe_action_valid}};
+        (BYPASS_DISPATCH_STAGE ?
+            {sys_op_nop_i, sys_op_mret_i, sys_op_ecall_i, sys_op_ebreak_i,
+             sys_op_fence_i, sys_op_dret_i} : sys_ctrl_q) &
+        {6{pipe_action_valid}};
 
 
-    assign bypass_src_op1_o = payload_q.bypass_ctrl[`BYPASS_SRC_WIDTH-1:0];
-    assign bypass_src_op2_o = payload_q.bypass_ctrl[(`BYPASS_SRC_WIDTH*2)-1:`BYPASS_SRC_WIDTH];
-    assign bypass_bank_op1_o = payload_q.bypass_ctrl[`BYPASS_SRC_WIDTH*2];
-    assign bypass_bank_op2_o = payload_q.bypass_ctrl[`BYPASS_SRC_WIDTH*2+1];
-    assign alu_result_bank_o = payload_q.bypass_ctrl[BYPASS_CTRL_WIDTH-1];
+    assign bypass_src_op1_o = BYPASS_DISPATCH_STAGE ?
+        bypass_src_op1_i :
+        payload_q.bypass_ctrl[`BYPASS_SRC_WIDTH-1:0];
+    assign bypass_src_op2_o = BYPASS_DISPATCH_STAGE ?
+        bypass_src_op2_i :
+        payload_q.bypass_ctrl[(`BYPASS_SRC_WIDTH*2)-1:`BYPASS_SRC_WIDTH];
+    assign bypass_bank_op1_o = BYPASS_DISPATCH_STAGE ?
+        bypass_bank_op1_i : payload_q.bypass_ctrl[`BYPASS_SRC_WIDTH*2];
+    assign bypass_bank_op2_o = BYPASS_DISPATCH_STAGE ?
+        bypass_bank_op2_i : payload_q.bypass_ctrl[`BYPASS_SRC_WIDTH*2+1];
+    assign alu_result_bank_o = BYPASS_DISPATCH_STAGE ?
+        alu_result_bank_i : payload_q.bypass_ctrl[BYPASS_CTRL_WIDTH-1];
 
         end
     endgenerate

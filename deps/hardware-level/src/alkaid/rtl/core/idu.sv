@@ -224,7 +224,8 @@ module idu #(
         .ex_info_bus_o (id_ex_info_bus)    // 
     );
 
-
+    generate
+        if (PIPELINE_STAGES != 4) begin : gen_registered_id_issue
     idu_id_pipe #(
         .PIPELINE_STAGES(PIPELINE_STAGES),
         .ENABLE_C(ENABLE_C),
@@ -282,6 +283,8 @@ module idu #(
         .rs2_re_o        (id_pipe_rs2_re),    // rs2寄存器是否需要访问
         .ex_info_bus_o   (pipe_ex_info_bus)
     );
+        end
+    endgenerate
 
     // PIPELINE_STAGES=3 merges decode/issue with execute.  The instruction
     // response remains the first architectural boundary and dispatch_pipe is
@@ -313,6 +316,33 @@ module idu #(
             assign inst_o = inst_i;
             assign rs1_re_o = inst_valid_i && id_rs1_re;
             assign rs2_re_o = inst_valid_i && id_rs2_re;
+            assign ex_info_bus_o = id_ex_info_bus;
+        end else if (PIPELINE_STAGES == 4) begin : gen_four_stage_decode_issue
+            // The registered IFU response is the IF/ID boundary. Decode and
+            // hazard selection feed the compact dispatch register directly,
+            // while the reserve stack continues to own stalls and flushes.
+            assign inst_addr_o = id_inst_addr;
+            assign inst_len_2_o = fifo_inst_len_2;
+            assign reg_we_o = fifo_inst_valid && id_reg_we;
+            assign reg_waddr_o = id_reg_waddr;
+            assign reg1_raddr_o = id_reg1_raddr;
+            assign reg2_raddr_o = id_reg2_raddr;
+            assign csr_we_o = fifo_inst_valid && id_csr_we;
+            assign dec_imm_o = id_dec_imm;
+            assign dec_info_bus_o = id_dec_info_bus;
+            assign pred_taken_o = fifo_inst_valid && fifo_pred_taken;
+            assign is_pred_branch_o =
+                fifo_inst_valid && fifo_is_pred_branch;
+            assign is_pred_jalr_o =
+                fifo_inst_valid && fifo_is_pred_jalr;
+            assign pred_target_o = fifo_pred_target;
+            assign pred_ghr_o = fifo_pred_ghr;
+            assign inst_valid_o = fifo_inst_valid;
+            assign illegal_inst_o =
+                fifo_inst_valid && id_illegal_inst;
+            assign inst_o = fifo_inst;
+            assign rs1_re_o = fifo_inst_valid && id_rs1_re;
+            assign rs2_re_o = fifo_inst_valid && id_rs2_re;
             assign ex_info_bus_o = id_ex_info_bus;
         end else begin : gen_registered_decode_issue
             assign inst_addr_o = pipe_inst_addr;

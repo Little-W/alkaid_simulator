@@ -267,56 +267,27 @@ module hdu #(
         id_to_onehot(commit_id_i) : {FIFO_DEPTH{1'b0}};
     wire [FIFO_DEPTH-1:0] rollback_oh = rollback_last_push ?
         id_to_onehot(prev_fifo_push_id) : {FIFO_DEPTH{1'b0}};
-
-    // Registered ID profiles consume the dependency sidecars loaded from the
-    // next decoded payload.  The three-stage profile has no such look-ahead
-    // boundary: next_rs*_addr_i is the current instruction itself.  Query the
-    // owner maps with the live current addresses in that profile, including
-    // the one-cycle allocation-forwarding entry, so an immediately following
-    // consumer observes the producer accepted on the preceding edge.
-    wire stage3_direct_query = (PIPELINE_STAGES == 3);
-    wire stage3_rs1_owner_forward =
-        owner_alloc_valid_q && (owner_alloc_addr_q == rs1_addr_i);
-    wire stage3_rs2_owner_forward =
-        owner_alloc_valid_q && (owner_alloc_addr_q == rs2_addr_i);
-    wire [`COMMIT_ID_WIDTH-1:0] stage3_rs1_owner_id =
-        stage3_rs1_owner_forward ? owner_alloc_id_q :
-        latest_owner_rs1[rs1_addr_i];
-    wire [`COMMIT_ID_WIDTH-1:0] stage3_rs2_owner_id =
-        stage3_rs2_owner_forward ? owner_alloc_id_q :
-        latest_owner_rs2[rs2_addr_i];
-    wire stage3_rs1_owner_live =
-        fifo_valid[stage3_rs1_owner_id] &&
-        !(commit_valid_i && (commit_id_i == stage3_rs1_owner_id)) &&
-        !(rollback_last_push &&
-          (prev_fifo_push_id == stage3_rs1_owner_id)) &&
-        (fifo_rd_addr[stage3_rs1_owner_id] == rs1_addr_i);
-    wire stage3_rs2_owner_live =
-        fifo_valid[stage3_rs2_owner_id] &&
-        !(commit_valid_i && (commit_id_i == stage3_rs2_owner_id)) &&
-        !(rollback_last_push &&
-          (prev_fifo_push_id == stage3_rs2_owner_id)) &&
-        (fifo_rd_addr[stage3_rs2_owner_id] == rs2_addr_i);
-    wire [FIFO_DEPTH-1:0] stage3_rs1_live_oh =
-        stage3_rs1_owner_live ?
-            id_to_onehot(stage3_rs1_owner_id) :
-            {FIFO_DEPTH{1'b0}};
-    wire [FIFO_DEPTH-1:0] stage3_rs2_live_oh =
-        stage3_rs2_owner_live ?
-            id_to_onehot(stage3_rs2_owner_id) :
-            {FIFO_DEPTH{1'b0}};
-    wire [FIFO_DEPTH-1:0] rs1_sidecar_live_oh =
-        rs1_dep_oh_q & ~commit_oh;
-    wire [FIFO_DEPTH-1:0] rs2_sidecar_live_oh =
-        rs2_dep_oh_q & ~commit_oh;
-    wire [FIFO_DEPTH-1:0] rs1_live_oh =
-        stage3_direct_query ? stage3_rs1_live_oh : rs1_sidecar_live_oh;
-    wire [FIFO_DEPTH-1:0] rs2_live_oh =
-        stage3_direct_query ? stage3_rs2_live_oh : rs2_sidecar_live_oh;
+    // With the decoded ID payload register removed, next_rs*_addr_i is the
+    // live instruction's address rather than a one-cycle look-ahead. Query
+    // the owner map directly in that profile; owner_alloc_q supplies the
+    // producer accepted on the preceding edge while deliberately avoiding
+    // the current instruction's allocation (which would be a self-hazard).
+    wire [FIFO_DEPTH-1:0] direct_rs1_dep_oh =
+        next_rs1_base_live ? id_to_onehot(next_rs1_base_id) :
+        {FIFO_DEPTH{1'b0}};
+    wire [FIFO_DEPTH-1:0] direct_rs2_dep_oh =
+        next_rs2_base_live ? id_to_onehot(next_rs2_base_id) :
+        {FIFO_DEPTH{1'b0}};
+    wire [FIFO_DEPTH-1:0] rs1_query_oh =
+        (PIPELINE_STAGES == 4) ? direct_rs1_dep_oh : rs1_dep_oh_q;
+    wire [FIFO_DEPTH-1:0] rs2_query_oh =
+        (PIPELINE_STAGES == 4) ? direct_rs2_dep_oh : rs2_dep_oh_q;
+    wire [FIFO_DEPTH-1:0] rs1_live_oh = rs1_query_oh & ~commit_oh;
+    wire [FIFO_DEPTH-1:0] rs2_live_oh = rs2_query_oh & ~commit_oh;
     wire [`COMMIT_ID_WIDTH-1:0] rs1_latest_id =
-        onehot_to_id(rs1_live_oh);
+        onehot_to_id(rs1_query_oh);
     wire [`COMMIT_ID_WIDTH-1:0] rs2_latest_id =
-        onehot_to_id(rs2_live_oh);
+        onehot_to_id(rs2_query_oh);
     // Same-cycle commit remains immediately visible, exactly as in the old
     // asynchronous query.  Rollback state changes only at the edge and is
     // reflected by the sidecar update below.
@@ -422,16 +393,10 @@ module hdu #(
 
     wire rs1_exu_bypass_ready = alu_src_op1 || lsu_src_op1 || mul_src_op1;
     wire rs2_exu_bypass_ready = alu_src_op2 || lsu_src_op2 || mul_src_op2;
-    // The eliminated dispatch register would otherwise create a direct
-    // request/result/request feedback loop through the EXU bypass banks.
-    // Stage 3 waits for registered writeback (visible through the GPR
-    // write-through port) while independent ALU instructions can still issue
-    // every cycle.
-    wire rs1_dep_ready =
-        stage3_direct_query ? 1'b0 :
-        (rs1_exu_bypass_ready || rs1_agu_forward);
-    wire rs2_dep_ready =
-        stage3_direct_query ? 1'b0 : rs2_exu_bypass_ready;
+    // PIPELINE_STAGES=3 selects hdu_stage3_compact in hdu_select, so this
+    // registered-profile implementation serves only profiles 4 and above.
+    wire rs1_dep_ready = rs1_exu_bypass_ready || rs1_agu_forward;
+    wire rs2_dep_ready = rs2_exu_bypass_ready;
 
     assign rs1_dep_blocked_o = rs1_raw_base && !rs1_dep_ready;
     assign rs2_dep_blocked_o = rs2_raw_base && !rs2_dep_ready;
