@@ -11,7 +11,10 @@ module plic_priority_arbiter #(
 
     // 1. 向上取整到2的幂次方
     localparam integer NUM_SOURCES = PLIC_NUM_SOURCES;
-    localparam integer MAX_SOURCES_POW2 = 1 << ($clog2(NUM_SOURCES - 1));
+    // Round up to a power of two.  Using clog2(NUM_SOURCES - 1) is one bit too
+    // small when NUM_SOURCES is exactly 2**N + 1 (for example, 17 became 16),
+    // which drops the final interrupt input and creates out-of-bounds indices.
+    localparam integer MAX_SOURCES_POW2 = 1 << $clog2(NUM_SOURCES);
 
     // 2. 计算流水线级数
     localparam integer NUM_STAGES = $clog2(MAX_SOURCES_POW2);
