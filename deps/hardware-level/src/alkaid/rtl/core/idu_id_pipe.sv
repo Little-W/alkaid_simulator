@@ -194,14 +194,49 @@ module idu_id_pipe #(
     assign dec_info_bus_o = dec_info_bus;
 
     // 立即数传递
-    wire [`REG_DATA_WIDTH-1:0] dec_imm_dnxt = dec_imm_i;
     wire [`REG_DATA_WIDTH-1:0] dec_imm;
-    gnrl_dffl_dmux #(`REG_DATA_WIDTH) dec_imm_ff (
-        clk,
-        payload_update_en,
-        dec_imm_dnxt,
-        dec_imm
-    );
+    generate
+        if (PIPELINE_STAGES == 5) begin : gen_p5_dec_imm_pingpong
+            // The ID hold decision includes late writeback ownership checks.
+            // Keep that cone on one local selector instead of driving the
+            // set/reset or data pins of every immediate bit.  The inactive
+            // bank may be overwritten while stalled; an update edge captures
+            // the new immediate there and atomically selects it.
+            reg dec_imm_bank_sel_q;
+            reg [`REG_DATA_WIDTH-1:0] dec_imm_bank0_q;
+            reg [`REG_DATA_WIDTH-1:0] dec_imm_bank1_q;
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    dec_imm_bank_sel_q <= 1'b0;
+                end else if (payload_update_en) begin
+                    dec_imm_bank_sel_q <= #1 ~dec_imm_bank_sel_q;
+                end
+            end
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    dec_imm_bank0_q <= {`REG_DATA_WIDTH{1'b0}};
+                    dec_imm_bank1_q <= {`REG_DATA_WIDTH{1'b0}};
+                end else if (dec_imm_bank_sel_q) begin
+                    dec_imm_bank0_q <= #1 dec_imm_i;
+                end else begin
+                    dec_imm_bank1_q <= #1 dec_imm_i;
+                end
+            end
+
+            assign dec_imm =
+                dec_imm_bank_sel_q ? dec_imm_bank1_q : dec_imm_bank0_q;
+        end else begin : gen_standard_dec_imm
+            wire [`REG_DATA_WIDTH-1:0] dec_imm_dnxt = dec_imm_i;
+            gnrl_dffl_dmux #(`REG_DATA_WIDTH) dec_imm_ff (
+                clk,
+                payload_update_en,
+                dec_imm_dnxt,
+                dec_imm
+            );
+        end
+    endgenerate
     assign dec_imm_o = dec_imm;
 
     // 预测分支信号传递

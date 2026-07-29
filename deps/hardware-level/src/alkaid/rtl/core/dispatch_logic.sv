@@ -32,7 +32,8 @@ module dispatch_logic #(
     parameter bit ENABLE_ZBS             = 1'b0,
     parameter bit ENABLE_A               = 1'b0,
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
-    parameter bit ENABLE_BPU_ENHANCED    = 1'b0
+    parameter bit ENABLE_BPU_ENHANCED    = 1'b0,
+    parameter bit USE_SPLIT_ADDR_ADDERS  = 1'b0
 ) (
 
     input wire [`DECINFO_WIDTH-1:0] dec_info_bus_i,
@@ -127,8 +128,13 @@ module dispatch_logic #(
     wire [`INST_ADDR_WIDTH-1:0] bjp_addr_sum;
 
     generate
-        if (ENABLE_BPU_ENHANCED) begin : gen_split_addr_adders
+        if (ENABLE_BPU_ENHANCED) begin : gen_precomputed_mem_addr
             assign mem_addr_sum = mem_addr_precomputed_i;
+            assign bjp_addr_sum =
+                dec_pc_i + dec_imm_i[`INST_ADDR_WIDTH-1:0];
+        end else if (USE_SPLIT_ADDR_ADDERS) begin : gen_split_addr_adders
+            assign mem_addr_sum =
+                mem_rs1_rdata_i + dec_imm_i[`BUS_ADDR_WIDTH-1:0];
             assign bjp_addr_sum =
                 dec_pc_i + dec_imm_i[`INST_ADDR_WIDTH-1:0];
         end else begin : gen_shared_addr_adder

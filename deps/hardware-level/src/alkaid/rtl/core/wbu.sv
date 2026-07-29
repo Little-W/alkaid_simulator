@@ -627,8 +627,26 @@ module wbu #(
         end
     end
 
+    // The P5 OOC critical path terminates on the inferred FDSE set pin of
+    // this payload bank.  Give that profile an architectural reset so Vivado
+    // must keep the LSU value on ordinary D pins.  The bank is observable only
+    // with a valid LSU writeback selector, so the reset value adds no latency
+    // or visible state.
+    if (PIPELINE_STAGES == 5) begin : gen_p5_lsu_wdata_dinput
+        always_ff @(posedge clk or negedge rst_n) begin
+            if (!rst_n) begin
+                lsu_wdata_ff <= {`REG_DATA_WIDTH{1'b0}};
+            end else begin
+                lsu_wdata_ff <= lsu_reg_wdata_i;
+            end
+        end
+    end else begin : gen_standard_lsu_wdata
+        always_ff @(posedge clk) begin
+            lsu_wdata_ff <= lsu_reg_wdata_i;
+        end
+    end
+
     always_ff @(posedge clk) begin
-        lsu_wdata_ff      <= lsu_reg_wdata_i;
         mul_fifo_wdata_ff <= mul_fifo_wdata;
         alu_fifo_wdata_ff <= alu_fifo_wdata;
         mul_wdata_ff      <= mul_reg_wdata_i;

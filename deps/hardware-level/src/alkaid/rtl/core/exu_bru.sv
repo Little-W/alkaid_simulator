@@ -65,6 +65,12 @@ module exu_bru #(
     output wire                        jump_flag_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_addr_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_o,
+    output wire                        ifu_generic_redirect_o,
+    output wire [`INST_ADDR_WIDTH-1:0] ifu_generic_addr_o,
+    output wire                        cond_taken_redirect_o,
+    output wire                        cond_rollback_redirect_o,
+    output wire [`INST_ADDR_WIDTH-1:0] cond_taken_addr_o,
+    output wire [`INST_ADDR_WIDTH-1:0] cond_rollback_addr_o,
     output wire                        fast_rollback_valid_o,
     output wire                        bpu_alt_recovery_valid_o,
     output wire [`INST_ADDR_WIDTH-1:0] fast_rollback_addr_o,
@@ -135,6 +141,21 @@ module exu_bru #(
 
     wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc =
         bp_update_pc_i + inst_step;
+
+    // Fixed-width legacy conditional recovery has two already-known data
+    // lanes.  Export its one-hot direction-miss terms separately so the IFU
+    // can select the target or fall-through beside the PC register instead
+    // of sending the compare through the generic BRU flag/address network.
+    assign cond_taken_redirect_o =
+        ENABLE_BPU_LEGACY && !ENABLE_C &&
+        cond_branch_taken && !is_pred_branch_i && !is_pred_jalr_i &&
+        !misaligned_fetch_o && !int_assert_i;
+    assign cond_rollback_redirect_o =
+        ENABLE_BPU_LEGACY && !ENABLE_C &&
+        is_pred_branch_i && req_bjp_i && !cond_branch_taken &&
+        !misaligned_fetch_o && !int_assert_i;
+    assign cond_taken_addr_o = bjp_adder_result_i;
+    assign cond_rollback_addr_o = bjp_next_pc;
 
     // Form each possible recovery successor before the late direction
     // decision.  In particular, the conditional-branch compare is allowed to
@@ -221,10 +242,29 @@ module exu_bru #(
             assign bp_enh_update_taken_o = update_actual_taken;
             assign bp_enh_update_ghr_o = pred_ghr_i;
         end else if (ENABLE_BPU_LEGACY) begin : gen_legacy_bpu_controls
-            assign jump_flag =
-                (branch_cond & ~is_pred_branch_i & ~is_pred_jalr_i) |
-                pred_branch_target_miss | pred_jalr_miss |
-                sys_op_fence_i | pred_rollback;
+            if (!ENABLE_C) begin : gen_no_c_jump_flag
+                // Fixed-width prediction cannot have a conditional target
+                // mismatch.  Express the redirect truth table directly from
+                // the resolved compare so synthesis can absorb the final
+                // decision into one LUT instead of putting the shared
+                // branch_cond OR in series with it.
+                wire independent_redirect =
+                    pred_jalr_miss | sys_op_fence_i;
+
+                assign jump_flag =
+                    independent_redirect |
+                    (cond_branch_taken &&
+                     ~is_pred_branch_i && ~is_pred_jalr_i) |
+                    (req_bjp_i && bjp_op_jalr_i &&
+                     ~is_pred_branch_i && ~is_pred_jalr_i) |
+                    (is_pred_branch_i && req_bjp_i &&
+                     ~cond_branch_taken);
+            end else begin : gen_c_jump_flag
+                assign jump_flag =
+                    (branch_cond & ~is_pred_branch_i & ~is_pred_jalr_i) |
+                    pred_branch_target_miss | pred_jalr_miss |
+                    sys_op_fence_i | pred_rollback;
+            end
             assign jump_addr_o =
                 pred_jalr_miss ? jalr_target_addr :
                 pred_branch_target_miss ? bjp_adder_result_i :
@@ -307,6 +347,25 @@ module exu_bru #(
     assign misaligned_fetch_o =
         link_misaligned_o ||
         (req_bjp_i && branch_target_active && jal_target_misaligned);
+
+    // Conditional direction recovery uses its dedicated target/fall-through
+    // lanes in the fixed-width legacy profile.  Keep the remaining IFU
+    // redirect lane independent of the late branch comparator; the complete
+    // architectural jump_flag_o below still drives flush bookkeeping.
+    wire fixed_legacy_no_c =
+        ENABLE_BPU_LEGACY && !ENABLE_BPU_ENHANCED && !ENABLE_C;
+    wire legacy_noncond_redirect =
+        pred_jalr_miss | sys_op_fence_i |
+        (req_bjp_i && bjp_op_jalr_i &&
+         !is_pred_branch_i && !is_pred_jalr_i);
+    assign ifu_generic_redirect_o =
+        (fixed_legacy_no_c ? legacy_noncond_redirect : jump_flag) &&
+        !misaligned_fetch_o && !int_assert_i;
+    assign ifu_generic_addr_o =
+        fixed_legacy_no_c ?
+            (pred_jalr_miss ? jalr_target_addr :
+             sys_op_fence_i ? bjp_next_pc : jalr_target_addr) :
+            jump_addr_o;
 
     assign jump_flag_o = jump_flag & ~misaligned_fetch_o & ~int_assert_i;  // 跳转标志输出，排除预测回退情况，并屏蔽中断
 

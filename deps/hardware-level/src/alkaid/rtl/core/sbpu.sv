@@ -75,6 +75,10 @@ module sbpu #(
 
     output wire branch_taken_o,  // 预测是否为分支
     output wire [`INST_ADDR_WIDTH-1:0] branch_addr_o,  // 预测的分支地址
+    // Fixed-width legacy prediction classes exported directly to IFetch.
+    // These tokens are zero for compressed mode.
+    output wire direct_predict_o,
+    output wire jalr_predict_o,
     // 添加新的输出信号传递给EXU
     output wire is_pred_branch_o, // 当前指令是经过预测的有条件分支指令
     output wire is_pred_jalr_o,
@@ -481,47 +485,109 @@ module sbpu #(
 
     generate
         if (!ENABLE_C && (RAS_DEPTH == 2)) begin : gen_rv_ras_depth2_shift
-            // Depth two has only three reachable occupancy states.  Keep the
-            // newest return address in a dedicated top register and the
-            // preceding address in an older register.  This is the exact
-            // pointer-stack behavior, including full-stack replacement of
-            // only the top entry, without a response-time top-index mux.
-            reg ras_nonempty_q;
-            reg ras_full_q;
-            reg [JALR_TARGET_WIDTH-1:0] ras_top;
-            reg [JALR_TARGET_WIDTH-1:0] ras_older;
+            // Keep three physical payload banks in rotating logical roles.
+            // The scratch bank captures link_pc every cycle, independently of
+            // the response-time call/return decode.  A call only rotates the
+            // narrow role state so the freshly captured scratch payload
+            // becomes top; a full pop exchanges the top/older roles.
+            //
+            // This preserves the exact depth-two saturated-stack behavior
+            // without putting instruction decode on any 32-bit data-bank CE
+            // and without feeding all 64 visible payload bits through a
+            // next-state hold mux.
+            reg [1:0] ras_count_q;
+            reg [1:0] ras_count_d;
+            reg [1:0] ras_top_bank_q;
+            reg [1:0] ras_scratch_bank_q;
+            reg [JALR_TARGET_WIDTH-1:0] ras_data_bank0;
+            reg [JALR_TARGET_WIDTH-1:0] ras_data_bank1;
+            reg [JALR_TARGET_WIDTH-1:0] ras_data_bank2;
+            reg [JALR_TARGET_WIDTH-1:0] ras_top_data;
 
             initial begin
-                ras_nonempty_q = 1'b0;
-                ras_full_q = 1'b0;
-                ras_top = {JALR_TARGET_WIDTH{1'b0}};
-                ras_older = {JALR_TARGET_WIDTH{1'b0}};
+                ras_count_q = 2'd0;
+                ras_top_bank_q = 2'd0;
+                ras_scratch_bank_q = 2'd2;
+                ras_data_bank0 = {JALR_TARGET_WIDTH{1'b0}};
+                ras_data_bank1 = {JALR_TARGET_WIDTH{1'b0}};
+                ras_data_bank2 = {JALR_TARGET_WIDTH{1'b0}};
             end
 
-            assign ras_nonempty = ras_nonempty_q;
-            assign ras_pred_target = ras_top;
+            assign ras_nonempty = (ras_count_q != 2'd0);
+            assign ras_pred_target = ras_top_data;
+            // Legal top/scratch roles are distinct members of {0,1,2};
+            // their missing member is therefore the logical older bank.
+            reg [1:0] ras_older_bank;
+            always_comb begin
+                case ({ras_top_bank_q, ras_scratch_bank_q})
+                    4'b00_01, 4'b01_00: ras_older_bank = 2'd2;
+                    4'b00_10, 4'b10_00: ras_older_bank = 2'd1;
+                    default:            ras_older_bank = 2'd0;
+                endcase
+            end
 
-            always @(posedge clk) begin
+            always_comb begin
+                case (ras_top_bank_q)
+                    2'd0: ras_top_data = ras_data_bank0;
+                    2'd1: ras_top_data = ras_data_bank1;
+                    default: ras_top_data = ras_data_bank2;
+                endcase
+            end
+
+            // Encode the three reachable occupancies as one state vector.
+            // The former pair of partially-written flags allowed synthesis to
+            // put the response-time call/return decode on dedicated S/R pins,
+            // whose setup requirement is much tighter than the D input.  A
+            // complete next-state function keeps that decode on the ordinary
+            // state-data cone while preserving the exact depth-two behavior.
+            always_comb begin
+                ras_count_d = ras_count_q;
                 if (rst_n && inst_valid_i && !any_stall_i) begin
                     if (inst_jal_call) begin
-                        if (!ras_nonempty_q) begin
-                            ras_top <= link_pc[JALR_TARGET_WIDTH-1:0];
-                            ras_nonempty_q <= 1'b1;
-                        end else if (!ras_full_q) begin
-                            ras_older <= ras_top;
-                            ras_top <= link_pc[JALR_TARGET_WIDTH-1:0];
-                            ras_full_q <= 1'b1;
+                        if (ras_count_q == 2'd0) begin
+                            ras_count_d = 2'd1;
                         end else begin
-                            // The original full stack writes LAST_INDEX and
-                            // leaves its saturated stack pointer at 2.
-                            ras_top <= link_pc[JALR_TARGET_WIDTH-1:0];
+                            ras_count_d = 2'd2;
                         end
                     end else if (ras_pred_hit) begin
-                        if (ras_full_q) begin
-                            ras_top <= ras_older;
-                            ras_full_q <= 1'b0;
+                        if (ras_count_q == 2'd2) begin
+                            ras_count_d = 2'd1;
                         end else begin
-                            ras_nonempty_q <= 1'b0;
+                            ras_count_d = 2'd0;
+                        end
+                    end
+                end
+            end
+
+            always @(posedge clk) begin
+                ras_count_q <= ras_count_d;
+
+                // Exactly one physical bank is scratch.  Its CE is determined
+                // only by registered role state; call/return decode updates
+                // selectors but never reaches a payload-bank control pin.
+                case (ras_scratch_bank_q)
+                    2'd0: ras_data_bank0 <=
+                        link_pc[JALR_TARGET_WIDTH-1:0];
+                    2'd1: ras_data_bank1 <=
+                        link_pc[JALR_TARGET_WIDTH-1:0];
+                    default: ras_data_bank2 <=
+                        link_pc[JALR_TARGET_WIDTH-1:0];
+                endcase
+
+                if (rst_n && inst_valid_i && !any_stall_i) begin
+                    if (inst_jal_call) begin
+                        ras_top_bank_q <= ras_scratch_bank_q;
+                        if (ras_count_q == 2'd0) begin
+                            ras_scratch_bank_q <= ras_top_bank_q;
+                        end else if (ras_count_q == 2'd1) begin
+                            ras_scratch_bank_q <= ras_older_bank;
+                        end else begin
+                            // Full-stack push replaces only logical top.
+                            ras_scratch_bank_q <= ras_top_bank_q;
+                        end
+                    end else if (ras_pred_hit) begin
+                        if (ras_count_q == 2'd2) begin
+                            ras_top_bank_q <= ras_older_bank;
                         end
                     end
                 end
@@ -670,6 +736,8 @@ module sbpu #(
     wire is_pred_jal;
     wire is_pred_jalr;
     wire branch_taken;
+    wire direct_predict;
+    wire jalr_predict;
     wire pred_enable = ~any_stall_i;
 
     generate
@@ -687,17 +755,23 @@ module sbpu #(
             wire rv_raw_jal_taken = rv_jal_class;
             wire rv_raw_jalr_taken =
                 rv_jalr_class && rv_raw_jalr_pred_hit;
-            wire rv_raw_prediction_taken =
-                rv_raw_branch_taken || rv_raw_jal_taken ||
-                rv_raw_jalr_taken;
             wire rv_metadata_enable =
                 inst_valid_i && rv_control_opcode_common;
             wire rv_prediction_enable =
                 pred_enable && rv_metadata_enable;
-            wire [`INST_ADDR_WIDTH-1:0] rv_raw_prediction_target =
-                rv_raw_jalr_taken ? rv_raw_jalr_pred_target :
-                rv_raw_jal_taken  ? jal_target_addr :
-                                    branch_target_addr;
+            wire rv_direct_prediction_taken =
+                rv_prediction_enable &&
+                (rv_raw_branch_taken || rv_raw_jal_taken);
+            wire rv_jalr_prediction_taken =
+                rv_prediction_enable && rv_raw_jalr_taken;
+            // Among supported fixed-width control opcodes, opcode[2] and
+            // !opcode[3] uniquely identify JALR.  Select its target from that
+            // early class rather than from the late RAS/BTB hit.  A miss does
+            // not consume the target because branch_taken remains low.
+            wire rv_target_is_jalr_class = opcode[2] && !opcode[3];
+            wire [`INST_ADDR_WIDTH-1:0] rv_class_prediction_target =
+                rv_target_is_jalr_class ? rv_raw_jalr_pred_target :
+                                          branch_target_addr;
 
             assign is_pred_branch =
                 rv_metadata_enable && rv_raw_branch_taken;
@@ -705,12 +779,10 @@ module sbpu #(
                 rv_metadata_enable && rv_raw_jal_taken;
             assign is_pred_jalr =
                 rv_metadata_enable && rv_raw_jalr_taken;
-            assign branch_taken =
-                rv_prediction_enable && rv_raw_prediction_taken;
-            // Keep pred_target_o bit-for-bit equivalent while moving the
-            // common opcode/valid/stall qualification outside the class mux.
-            assign branch_addr_o = rv_prediction_enable ?
-                rv_raw_prediction_target : branch_target_addr;
+            assign direct_predict = rv_direct_prediction_taken;
+            assign jalr_predict = rv_jalr_prediction_taken;
+            assign branch_taken = direct_predict || jalr_predict;
+            assign branch_addr_o = rv_class_prediction_target;
         end else begin : gen_c_prediction_output
             // Compressed legacy mode retains its original decode and output
             // network unchanged.
@@ -725,6 +797,8 @@ module sbpu #(
             assign is_pred_branch = c_path_pred_branch;
             assign is_pred_jal = c_path_pred_jal;
             assign is_pred_jalr = c_path_pred_jalr;
+            assign direct_predict = 1'b0;
+            assign jalr_predict = 1'b0;
             assign branch_taken = c_path_branch_taken;
             assign branch_addr_o =
                 (pred_enable && c_path_pred_jalr) ? jalr_pred_target :
@@ -737,6 +811,8 @@ module sbpu #(
     // 加回JALR和JAL判断
     assign is_pred_branch_o = is_pred_branch;
     assign is_pred_jalr_o = is_pred_jalr;
+    assign direct_predict_o = direct_predict;
+    assign jalr_predict_o = jalr_predict;
 
     assign branch_taken_o = branch_taken;  // 分支预测结果，且不在暂停状态
     assign pred_target_o = branch_addr_o;

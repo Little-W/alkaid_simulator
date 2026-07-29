@@ -185,6 +185,12 @@ module core_top #(
     wire [`INST_ADDR_WIDTH-1:0] exu_jump_addr_o;
     wire exu_bru_jump_flag_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_bru_jump_addr_o;
+    wire exu_bru_ifu_generic_redirect_o;
+    wire [`INST_ADDR_WIDTH-1:0] exu_bru_ifu_generic_addr_o;
+    wire exu_bru_cond_taken_redirect_o;
+    wire exu_bru_cond_rollback_redirect_o;
+    wire [`INST_ADDR_WIDTH-1:0] exu_bru_cond_taken_addr_o;
+    wire [`INST_ADDR_WIDTH-1:0] exu_bru_cond_rollback_addr_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_jump_sequential_addr_o;
     wire exu_fast_rollback_valid_o;
     wire exu_bpu_alt_recovery_valid_o;
@@ -463,7 +469,19 @@ module core_top #(
     // ctrl gates every architectural redirect with the same EXU-stall term.
     // Keep that exact qualification on each source independently so the IFU
     // PC can select BRU data before the wide interrupt-address merge.
-    wire ifu_bru_jump_flag = exu_bru_jump_flag_o && !exu_stall_flag_o;
+    wire ifu_cond_taken_redirect =
+        (PIPELINE_STAGES == 5) && exu_bru_cond_taken_redirect_o &&
+        !exu_stall_flag_o;
+    wire ifu_cond_rollback_redirect =
+        (PIPELINE_STAGES == 5) && exu_bru_cond_rollback_redirect_o &&
+        !exu_stall_flag_o;
+    wire ifu_bru_jump_flag =
+        ((PIPELINE_STAGES == 5) ?
+            exu_bru_ifu_generic_redirect_o : exu_bru_jump_flag_o) &&
+        !exu_stall_flag_o;
+    wire [`INST_ADDR_WIDTH-1:0] ifu_bru_jump_addr =
+        (PIPELINE_STAGES == 5) ?
+            exu_bru_ifu_generic_addr_o : exu_bru_jump_addr_o;
     wire ifu_int_jump_flag = clint_int_jump_i && !exu_stall_flag_o;
 
     // The five-stage pipe cannot reach the trap handler before CLINT has
@@ -550,7 +568,11 @@ module core_top #(
         .jump_flag_i      (ctrl_jump_flag_o),
         .jump_addr_i      (ctrl_jump_addr_o),
         .resolved_jump_flag_i(ifu_bru_jump_flag),
-        .resolved_jump_addr_i(exu_bru_jump_addr_o),
+        .resolved_jump_addr_i(ifu_bru_jump_addr),
+        .cond_taken_redirect_i(ifu_cond_taken_redirect),
+        .cond_rollback_redirect_i(ifu_cond_rollback_redirect),
+        .cond_taken_addr_i(exu_bru_cond_taken_addr_o),
+        .cond_rollback_addr_i(exu_bru_cond_rollback_addr_o),
         .interrupt_jump_flag_i(ifu_int_jump_flag),
         .interrupt_jump_addr_i(clint_int_addr_i),
         .jump_sequential_addr_i(exu_jump_sequential_addr_o),
@@ -1136,6 +1158,12 @@ module core_top #(
         .jump_addr_o (exu_jump_addr_o),
         .bru_jump_flag_o(exu_bru_jump_flag_o),
         .bru_jump_addr_o(exu_bru_jump_addr_o),
+        .bru_ifu_generic_redirect_o(exu_bru_ifu_generic_redirect_o),
+        .bru_ifu_generic_addr_o(exu_bru_ifu_generic_addr_o),
+        .bru_cond_taken_redirect_o(exu_bru_cond_taken_redirect_o),
+        .bru_cond_rollback_redirect_o(exu_bru_cond_rollback_redirect_o),
+        .bru_cond_taken_addr_o(exu_bru_cond_taken_addr_o),
+        .bru_cond_rollback_addr_o(exu_bru_cond_rollback_addr_o),
         .jump_sequential_addr_o(exu_jump_sequential_addr_o),
         .fast_rollback_valid_o(exu_fast_rollback_valid_o),
         .bpu_alt_recovery_valid_o(exu_bpu_alt_recovery_valid_o),

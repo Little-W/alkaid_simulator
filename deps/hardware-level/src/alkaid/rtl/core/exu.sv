@@ -219,6 +219,12 @@ module exu #(
     // priority without placing that wide merge on the late branch path.
     output wire                        bru_jump_flag_o,
     output wire [`INST_ADDR_WIDTH-1:0] bru_jump_addr_o,
+    output wire                        bru_ifu_generic_redirect_o,
+    output wire [`INST_ADDR_WIDTH-1:0] bru_ifu_generic_addr_o,
+    output wire                        bru_cond_taken_redirect_o,
+    output wire                        bru_cond_rollback_redirect_o,
+    output wire [`INST_ADDR_WIDTH-1:0] bru_cond_taken_addr_o,
+    output wire [`INST_ADDR_WIDTH-1:0] bru_cond_rollback_addr_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_o,
     output wire                        fast_rollback_valid_o,
     output wire                        bpu_alt_recovery_valid_o,
@@ -318,6 +324,12 @@ module exu #(
 
     wire                        bru_jump_flag;
     wire [`INST_ADDR_WIDTH-1:0] bru_jump_addr;
+    wire                        bru_ifu_generic_redirect;
+    wire [`INST_ADDR_WIDTH-1:0] bru_ifu_generic_addr;
+    wire                        bru_cond_taken_redirect;
+    wire                        bru_cond_rollback_redirect;
+    wire [`INST_ADDR_WIDTH-1:0] bru_cond_taken_addr;
+    wire [`INST_ADDR_WIDTH-1:0] bru_cond_rollback_addr;
     wire [`INST_ADDR_WIDTH-1:0] bru_jump_sequential_addr;
     wire                        bru_fast_rollback_valid;
     wire                        bru_bpu_alt_recovery_valid;
@@ -713,6 +725,12 @@ module exu #(
         .jump_flag_o          (bru_jump_flag),
         .jump_addr_o          (bru_jump_addr),
         .jump_sequential_addr_o(bru_jump_sequential_addr),
+        .ifu_generic_redirect_o(bru_ifu_generic_redirect),
+        .ifu_generic_addr_o   (bru_ifu_generic_addr),
+        .cond_taken_redirect_o(bru_cond_taken_redirect),
+        .cond_rollback_redirect_o(bru_cond_rollback_redirect),
+        .cond_taken_addr_o    (bru_cond_taken_addr),
+        .cond_rollback_addr_o (bru_cond_rollback_addr),
         .fast_rollback_valid_o(bru_fast_rollback_valid),
         .bpu_alt_recovery_valid_o(bru_bpu_alt_recovery_valid),
         .fast_rollback_addr_o (bru_fast_rollback_addr),
@@ -837,6 +855,12 @@ module exu #(
     assign jump_addr_o     = int_jump_i ? int_addr_i : bru_jump_addr;
     assign bru_jump_flag_o = bru_jump_flag;
     assign bru_jump_addr_o = bru_jump_addr;
+    assign bru_ifu_generic_redirect_o = bru_ifu_generic_redirect;
+    assign bru_ifu_generic_addr_o = bru_ifu_generic_addr;
+    assign bru_cond_taken_redirect_o = bru_cond_taken_redirect;
+    assign bru_cond_rollback_redirect_o = bru_cond_rollback_redirect;
+    assign bru_cond_taken_addr_o = bru_cond_taken_addr;
+    assign bru_cond_rollback_addr_o = bru_cond_rollback_addr;
     assign jump_sequential_addr_o = int_jump_i ?
         (int_addr_i + `INST_ADDR_WIDTH'd4) : bru_jump_sequential_addr;
     assign fast_rollback_valid_o = bru_fast_rollback_valid && !int_jump_i;
