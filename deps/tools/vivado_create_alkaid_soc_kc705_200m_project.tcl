@@ -46,56 +46,69 @@ proc set_property_if_present {obj prop value} {
     }
 }
 
-proc configure_clk_wizard_100m_to_200m {} {
+proc pipeline_mmcm_config {sys_clk_mhz core_clk_mhz} {
+    if {abs(double($sys_clk_mhz) - 100.0) > 0.001} {
+        error "The KC705 pipeline profiles require a 100 MHz board input"
+    }
+
+    foreach profile {
+        {75.0  9.0 12.0}
+        {125.0 10.0 8.0}
+        {200.0 10.0 5.0}
+        {270.0 10.125 3.750}
+    } {
+        if {abs(double($core_clk_mhz) - [lindex $profile 0]) < 0.001} {
+            return [lrange $profile 1 2]
+        }
+    }
+
+    error "Unsupported pipeline clock '$core_clk_mhz' MHz; use 75, 125, 200 or 270"
+}
+
+proc configure_clk_wizard {sys_clk_mhz core_clk_mhz} {
     set clk_wiz [get_bd_cells -quiet clk_wiz_0]
     if {[llength $clk_wiz] == 0} {
         error "clk_wiz_0 not found in block design"
     }
     set clk_wiz [lindex $clk_wiz 0]
 
-    # 100 MHz input, 200 MHz output. 1000 MHz VCO keeps the MMCM in range.
-    foreach setting {
-        {CONFIG.PRIM_IN_FREQ 100.000}
-        {CONFIG.CLKIN1_JITTER_PS 100.0}
-        {CONFIG.CLKOUT1_REQUESTED_OUT_FREQ 200.000}
-        {CONFIG.MMCM_DIVCLK_DIVIDE 1}
-        {CONFIG.MMCM_CLKFBOUT_MULT_F 10.000}
-        {CONFIG.MMCM_CLKOUT0_DIVIDE_F 5.000}
-        {CONFIG.NUM_OUT_CLKS 1}
-        {CONFIG.CLKOUT2_USED false}
-        {CONFIG.RESET_PORT resetn}
-        {CONFIG.RESET_TYPE ACTIVE_LOW}
-    } {
+    lassign [pipeline_mmcm_config $sys_clk_mhz $core_clk_mhz] \
+        feedback_mult output_divide
+    foreach setting [list \
+        [list CONFIG.PRIM_IN_FREQ $sys_clk_mhz] \
+        [list CONFIG.CLKIN1_JITTER_PS 100.0] \
+        [list CONFIG.CLKOUT1_REQUESTED_OUT_FREQ $core_clk_mhz] \
+        [list CONFIG.MMCM_DIVCLK_DIVIDE 1] \
+        [list CONFIG.MMCM_CLKFBOUT_MULT_F $feedback_mult] \
+        [list CONFIG.MMCM_CLKOUT0_DIVIDE_F $output_divide] \
+        [list CONFIG.NUM_OUT_CLKS 1] \
+        [list CONFIG.CLKOUT2_USED false] \
+        [list CONFIG.RESET_PORT resetn] \
+        [list CONFIG.RESET_TYPE ACTIVE_LOW] \
+    ] {
         set_property_if_present $clk_wiz [lindex $setting 0] [lindex $setting 1]
     }
 }
 
-proc create_alkaid_soc_bd {} {
+proc create_alkaid_soc_bd {sys_clk_mhz core_clk_mhz} {
     create_bd_design alkaid_soc_t1
     current_bd_design alkaid_soc_t1
 
     set uart_0 [create_bd_intf_port -mode Master -vlnv xilinx.com:interface:uart_rtl:1.0 UART_0]
     set gpio0 [create_bd_intf_port -mode Master -vlnv xilinx.com:interface:gpio_rtl:1.0 GPIO0]
 
-    set sys_clk [create_bd_port -dir I -type clk -freq_hz 100000000 sys_clk]
+    set sys_clk_hz [expr {int(round(double($sys_clk_mhz) * 1000000.0))}]
+    set sys_clk [create_bd_port -dir I -type clk -freq_hz $sys_clk_hz sys_clk]
     set_property -dict [list \
         CONFIG.CLK_DOMAIN {sys_clk_100MHz} \
-        CONFIG.FREQ_HZ {100000000} \
+        CONFIG.FREQ_HZ $sys_clk_hz \
     ] $sys_clk
 
     set sys_rst_n [create_bd_port -dir I -type rst sys_rst_n]
     set_property -dict [list CONFIG.POLARITY {ACTIVE_LOW}] $sys_rst_n
 
-    set clk_wiz_0 [create_bd_cell -type ip -vlnv xilinx.com:ip:clk_wiz:6.0 clk_wiz_0]
-    set_property -dict [list \
-        CONFIG.PRIM_IN_FREQ {100.000} \
-        CONFIG.CLKIN1_JITTER_PS {100.0} \
-        CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {200.000} \
-        CONFIG.NUM_OUT_CLKS {1} \
-        CONFIG.CLKOUT2_USED {false} \
-        CONFIG.RESET_PORT {resetn} \
-        CONFIG.RESET_TYPE {ACTIVE_LOW} \
-    ] $clk_wiz_0
+    create_bd_cell -type ip -vlnv xilinx.com:ip:clk_wiz:6.0 clk_wiz_0
+    configure_clk_wizard $sys_clk_mhz $core_clk_mhz
 
     set proc_sys_reset_0 [create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 proc_sys_reset_0]
     set alkaid_soc_0 [create_bd_cell -type ip -vlnv xilinx.com:user:alkaid_soc:1.0 alkaid_soc_0]
@@ -142,7 +155,7 @@ set_property target_language Verilog [current_project]
 set_property ip_repo_paths $ip_repo_dir [current_project]
 update_ip_catalog -rebuild
 
-create_alkaid_soc_bd
+create_alkaid_soc_bd $sys_clk_mhz $core_clk_mhz
 set bd_file [get_files -quiet */alkaid_soc_t1.bd]
 if {[llength $bd_file] == 0} {
     set bd_file [get_files -quiet *alkaid_soc_t1.bd]
@@ -162,17 +175,18 @@ set sys_clk_hz [expr {int(round(double($sys_clk_mhz) * 1000000.0))}]
 set_property_if_present $sys_clk CONFIG.FREQ_HZ $sys_clk_hz
 set_property_if_present $sys_clk CONFIG.CLK_DOMAIN sys_clk_100MHz
 
-configure_clk_wizard_100m_to_200m
+configure_clk_wizard $sys_clk_mhz $core_clk_mhz
 validate_bd_design
 save_bd_design
 
 set xdc_dir [file join $project_dir rv_test.srcs constrs_1 new]
 file mkdir $xdc_dir
-set xdc_file [file join $xdc_dir alkaid_kc705_200m.xdc]
+set core_clk_label [format "%.0f" [expr {double($core_clk_mhz)}]]
+set xdc_file [file join $xdc_dir "alkaid_kc705_${core_clk_label}m.xdc"]
 set sys_clk_period [format "%.3f" [expr {1000.0 / double($sys_clk_mhz)}]]
 set fp [open $xdc_file w]
-puts $fp "# Alkaid KC705/7k325t 200 MHz core timing target"
-puts $fp "# sys_clk is a 100 MHz board input; clk_wiz_0 generates the 200 MHz SoC clock."
+puts $fp "# Alkaid KC705/7k325t ${core_clk_label} MHz core timing target"
+puts $fp "# sys_clk is a ${sys_clk_mhz} MHz board input; clk_wiz_0 generates the ${core_clk_mhz} MHz SoC clock."
 puts $fp "create_clock -period $sys_clk_period -name sys_clk \[get_ports sys_clk\]"
 puts $fp "set_false_path -from \[get_ports sys_rst_n\]"
 puts $fp "set_property CFGBVS VCCO \[current_design\]"

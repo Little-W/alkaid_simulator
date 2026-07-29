@@ -86,7 +86,7 @@ VIVADO_SYN_STRATEGY ?=
 VIVADO_SYN_DIRECTIVE ?=
 VIVADO_SYN_RESOURCE_SHARING ?=
 VIVADO_SYN_NO_LC ?=
-VIVADO_OOC_CLK_PERIOD ?=
+VIVADO_OOC_CLK_PERIOD ?= ${PIPELINE_TARGET_CLK_PERIOD_NS}
 VIVADO_MAX_THREADS ?= 2
 VIVADO_OPT_DIRECTIVE ?= ExploreArea
 VIVADO_PLACE_DIRECTIVE ?= ExtraTimingOpt
@@ -107,6 +107,8 @@ ALKAID_IP_SRC_DIR ?= ${ALKAID_IP_REPO_DIR}/src
 ALKAID_RTL_SRC_DIR ?= ${HARDWARE_SRC_DIR}/${CORE}/rtl
 ALKAID_SOC_SYNTH_RUN_DIR ?= ${ALKAID_SOC_DIR}/rv_test.runs/synth_1
 ALKAID_SOC_IMPL_RUN_DIR ?= ${ALKAID_SOC_DIR}/rv_test.runs/impl_1
+ALKAID_SOC_PROJECT_CREATE_TCL ?= ${SIM_ROOT_DIR}/deps/tools/vivado_create_alkaid_soc_kc705_200m_project.tcl
+ALKAID_SOC_BD_TCL ?= /home/etc/FPGA/jichuangsai/alkaid_soc/alkaid_soc_t1.tcl
 ALKAID_SOC_IP_SYNTH_RUN_DIR ?= ${ALKAID_SOC_DIR}/rv_test.runs/alkaid_soc_t1_alkaid_soc_0_0_synth_1
 ALKAID_SOC_SYNTH_DCP ?= ${ALKAID_SOC_SYNTH_RUN_DIR}/alkaid_soc_t1_wrapper.dcp
 ALKAID_SOC_IP_SYNTH_DCP ?= ${ALKAID_SOC_IP_SYNTH_RUN_DIR}/alkaid_soc_t1_alkaid_soc_0_0.dcp
@@ -507,6 +509,14 @@ vivado_alkaid_soc_sync_rtl:
 	@find ${ALKAID_RTL_SRC_DIR} -type f \( -name '*.sv' -o -name '*.svh' -o -name '*.v' \) -exec cp -f {} ${ALKAID_IP_SRC_DIR}/ \;
 	@cd ${ALKAID_RTL_SRC_DIR}/perips && find . -type f \( -name '*.sv' -o -name '*.svh' -o -name '*.v' \) -exec cp -f --parents {} ${ALKAID_IP_SRC_DIR}/ \;
 
+vivado_alkaid_soc_create_project:
+	@test -d ${ALKAID_IP_REPO_DIR}
+	@echo "Creating PIPELINE_STAGES=${PIPELINE_STAGES} KC705 project at ${PIPELINE_TARGET_CLK_MHZ} MHz"
+	@HOME=/tmp ${VIVADO_CMD} -mode batch -source ${ALKAID_SOC_PROJECT_CREATE_TCL} \
+		-tclargs ${ALKAID_SOC_DIR} ${ALKAID_IP_REPO_DIR} ${ALKAID_SOC_BD_TCL} \
+		xc7k325tffg900-2 xilinx.com:kc705:part0:1.7 100.000 ${PIPELINE_TARGET_CLK_MHZ} \
+		-nojournal -nolog
+
 vivado_alkaid_soc_sync_ip: vivado_alkaid_soc_sync_rtl
 	@test -f ${ALKAID_SOC_XPR}
 	@echo "Refreshing Alkaid SoC IP metadata and generated ipshared RTL"
@@ -532,7 +542,7 @@ vivado_alkaid_soc_synth: vivado_alkaid_soc_ip_synth
 	@echo "Synthesis utilization report: ${ALKAID_SOC_SYNTH_UTIL_RPT}"
 	@if [ -f ${ALKAID_SOC_IP_SYNTH_DCP} ]; then \
 		mkdir -p ${ALKAID_SOC_OOC_REPORT_DIR}; \
-		HOME=/tmp ${VIVADO_CMD} -mode batch -nojournal -nolog -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_ooc_report_constrained.tcl -tclargs ${ALKAID_SOC_IP_SYNTH_DCP} ${ALKAID_SOC_OOC_REPORT_DIR} 10.000; \
+		HOME=/tmp ${VIVADO_CMD} -mode batch -nojournal -nolog -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_ooc_report_constrained.tcl -tclargs ${ALKAID_SOC_IP_SYNTH_DCP} ${ALKAID_SOC_OOC_REPORT_DIR} ${PIPELINE_TARGET_CLK_PERIOD_NS}; \
 		echo "OOC timing paths: ${ALKAID_SOC_OOC_REPORT_DIR}/timing_paths_max_2000_ooc_synth_10ns.rpt"; \
 		echo "OOC dedup timing paths: ${ALKAID_SOC_OOC_REPORT_DIR}/timing_paths_max_2000_ooc_synth_10ns_dedup.rpt"; \
 	else \
@@ -548,7 +558,7 @@ vivado_alkaid_soc_impl: vivado_alkaid_soc_synth
 	@echo "Post-route physopt DCP: ${ALKAID_SOC_IMPL_ROUTED_DCP}"
 	@echo "Post-route physopt timing report: ${ALKAID_SOC_IMPL_TIMING_RPT}"
 	@mkdir -p ${ALKAID_SOC_IMPL_REPORT_DIR}
-	@HOME=/tmp ${VIVADO_CMD} -mode batch -nojournal -nolog -source ${SIM_ROOT_DIR}/deps/tools/vivado_report_dcp_timing_util.tcl -tclargs ${ALKAID_SOC_IMPL_ROUTED_DCP} ${ALKAID_SOC_IMPL_REPORT_DIR} 10.000
+	@HOME=/tmp ${VIVADO_CMD} -mode batch -nojournal -nolog -source ${SIM_ROOT_DIR}/deps/tools/vivado_report_dcp_timing_util.tcl -tclargs ${ALKAID_SOC_IMPL_ROUTED_DCP} ${ALKAID_SOC_IMPL_REPORT_DIR} ${PIPELINE_TARGET_CLK_PERIOD_NS}
 	@echo "Post-route full timing paths: ${ALKAID_SOC_IMPL_REPORT_DIR}/timing_paths_max_2000.rpt"
 	@echo "Post-route dedup timing paths: ${ALKAID_SOC_IMPL_REPORT_DIR}/timing_paths_max_2000_dedup.rpt"
 
