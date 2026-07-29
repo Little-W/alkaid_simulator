@@ -64,6 +64,10 @@ module ifu #(
     input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,  // 跳转地址
     input wire                        resolved_jump_flag_i,
     input wire [`INST_ADDR_WIDTH-1:0] resolved_jump_addr_i,
+    input wire                        cond_taken_redirect_i,
+    input wire                        cond_rollback_redirect_i,
+    input wire [`INST_ADDR_WIDTH-1:0] cond_taken_addr_i,
+    input wire [`INST_ADDR_WIDTH-1:0] cond_rollback_addr_i,
     input wire                        interrupt_jump_flag_i,
     input wire [`INST_ADDR_WIDTH-1:0] interrupt_jump_addr_i,
     // Kept for interface compatibility only.  Enhanced recovery is derived
@@ -140,6 +144,20 @@ module ifu #(
     // 分支预测相关信号
     wire branch_taken;  // 分支预测结果：是否跳转
     wire [`INST_ADDR_WIDTH-1:0] branch_addr;  // 预测的分支目标地址
+    wire legacy_direct_predict;
+    wire legacy_jalr_predict;
+    localparam bit USE_FIXED_LEGACY_PREDICTION_TOKENS =
+        ENABLE_BPU_LEGACY && !ENABLE_BPU_ENHANCED && !ENABLE_C;
+    // The fixed-width legacy predictor already knows the final direct/JALR
+    // class at its response boundary.  Preserve those one-bit tokens across
+    // the hierarchy instead of rebuilding them from branch_taken and IMEM
+    // opcode bits beside the IFetch selector.
+    wire ifetch_direct_predict =
+        USE_FIXED_LEGACY_PREDICTION_TOKENS ?
+            legacy_direct_predict : 1'b0;
+    wire ifetch_generic_predict =
+        USE_FIXED_LEGACY_PREDICTION_TOKENS ?
+            legacy_jalr_predict : branch_taken;
     wire is_pred_branch;  // 当前指令是否为预测分支指令
     wire is_pred_branch_r;  // 预测分支信号寄存后
     wire is_pred_jalr;
@@ -283,6 +301,8 @@ module ifu #(
                 .update_ghr_i     (bp_enh_update_ghr_i)
             );
             assign jalr_request_hit = 1'b0;
+            assign legacy_direct_predict = 1'b0;
+            assign legacy_jalr_predict = 1'b0;
         end else if (ENABLE_BPU_LEGACY) begin : gen_legacy_bpu
             sbpu #(
                 .ENABLE_RV64              (ENABLE_RV64),
@@ -326,6 +346,8 @@ module ifu #(
                 .jalr_update_target_i(jalr_update_target_i),
                 .branch_taken_o  (branch_taken),
                 .branch_addr_o   (branch_addr),
+                .direct_predict_o(legacy_direct_predict),
+                .jalr_predict_o  (legacy_jalr_predict),
                 .is_pred_branch_o(is_pred_branch),
                 .is_pred_jalr_o  (is_pred_jalr),
                 .pred_target_o   (pred_target),
@@ -362,6 +384,8 @@ module ifu #(
             assign fetch_pred_target = {`INST_ADDR_WIDTH{1'b0}};
             assign fetch_pred_ghr = {BPU_GHR_BITS{1'b0}};
             assign jalr_request_hit = 1'b0;
+            assign legacy_direct_predict = 1'b0;
+            assign legacy_jalr_predict = 1'b0;
         end
     endgenerate
 
@@ -397,15 +421,25 @@ module ifu #(
 
     // 实例化IFetch模块，现不再包含ifu_pipe功能
     ifu_ifetch #(
-        .ENABLE_C(ENABLE_C)
+        .ENABLE_C(ENABLE_C),
+        .ENABLE_DIRECT_PC_BANK(
+            (PIPELINE_STAGES == 5) && ENABLE_BPU_LEGACY &&
+            !ENABLE_BPU_ENHANCED && !ENABLE_C
+        )
     ) u_ifu_ifetch (
         .clk            (clk),
         .rst_n          (rst_n),
         .resolved_jump_flag_i(resolved_jump_flag_i),
         .resolved_jump_addr_i(resolved_jump_addr_i),
+        .cond_taken_redirect_i(cond_taken_redirect_i),
+        .cond_rollback_redirect_i(cond_rollback_redirect_i),
+        .cond_taken_addr_i(cond_taken_addr_i),
+        .cond_rollback_addr_i(cond_rollback_addr_i),
         .interrupt_jump_flag_i(interrupt_jump_flag_i),
         .interrupt_jump_addr_i(interrupt_jump_addr_i),
-        .predict_jump_flag_i(branch_taken),
+        .direct_predict_flag_i(ifetch_direct_predict),
+        .direct_predict_addr_i(inst_direct_target),
+        .predict_jump_flag_i(ifetch_generic_predict),
         .predict_jump_addr_i(branch_addr),
         .fast_redirect_fire_i(fast_redirect_fire),
         .fast_redirect_next_addr_i(fast_redirect_next_addr_i),

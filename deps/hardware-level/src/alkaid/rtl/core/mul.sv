@@ -305,9 +305,18 @@ module mul #(
             // register to sit next to (or map into) the DSP input register.
             reg signed [16:0] iter_multiplicand_q;
             reg signed [16:0] high_multiplicand_q;
-            reg [31:0] multiplier_q;
-            reg mplier_signed_q;
-            reg signed [33:0] carry_q;
+            // Preserve both radix-2^16 multiplier chunks while presenting a
+            // separately registered chunk to the iterative DSP.  Only this
+            // 17-bit register drives the DSP B input; the phase-select mux is
+            // moved onto its D input at the preceding phase boundary.
+            reg [15:0] multiplier_low_q;
+            reg signed [16:0] multiplier_high_q;
+            reg signed [16:0] iter_multiplier_q;
+            // Keep the raw DSP column result in its register.  Radix
+            // alignment is selected on the C-input side in the following
+            // phase, so the multiplier-to-register recurrence has neither a
+            // B-input phase mux nor a post-multiply shift/full-result mux.
+            reg signed [33:0] column_sum_q;
             // A second DSP handles the common low-half case when both
             // operands fit a signed or unsigned 16-bit value.  This elastic
             // stage is kept separate from the iterative DSP so wide MUL and
@@ -363,25 +372,15 @@ module mul #(
             wire input_fire = valid_in && ready_o;
             wire fast_input_fire = input_fire && fast_low_op;
             wire slow_input_fire = input_fire && !fast_low_op;
-            wire iter_high_multiplier = state_q[0];
-            wire [15:0] iter_multiplier_chunk =
-                iter_high_multiplier ? multiplier_q[31:16] :
-                                           multiplier_q[15:0];
-            wire signed [16:0] iter_multiplier = $signed({
-                iter_high_multiplier && mplier_signed_q &&
-                    iter_multiplier_chunk[15],
-                iter_multiplier_chunk
-            });
             wire signed [33:0] iter_part_product =
-                iter_multiplicand_q * iter_multiplier;
-            // Keep carry_q normalized to the current radix-2^16 column.  The
-            // DSP C input is therefore the same register in every phase:
-            // P00 starts from the zero captured with the request, P01 keeps
-            // the full cross-column sum, and P00/P10 retain only the signed
-            // carry for the following column.  Besides needing only 34 bits,
-            // this removes the wide 0/full/shifted C-input mux.
+                iter_multiplicand_q * iter_multiplier_q;
+            // Odd phases consume the signed radix-2^16 carry of the previous
+            // raw sum; even phases consume the complete cross-column sum.
+            // state_q[0] is exactly the odd-phase bit for P01/P11.
+            wire signed [33:0] column_carry =
+                state_q[0] ? (column_sum_q >>> 16) : column_sum_q;
             wire signed [33:0] column_sum_next =
-                iter_part_product + carry_q;
+                iter_part_product + column_carry;
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
@@ -427,9 +426,15 @@ module mul #(
                                         multiplicand_i[31],
                                     multiplicand_i[31:16]
                                 });
-                                multiplier_q <= multiplier_i;
-                                mplier_signed_q <= op_mulh;
-                                carry_q <= 34'sd0;
+                                multiplier_low_q <= multiplier_i[15:0];
+                                multiplier_high_q <= $signed({
+                                    op_mulh && multiplier_i[31],
+                                    multiplier_i[31:16]
+                                });
+                                iter_multiplier_q <= $signed({
+                                    1'b0, multiplier_i[15:0]
+                                });
+                                column_sum_q <= 34'sd0;
                                 // Starting the DSP phases is safe only after
                                 // every older output has left the shared result
                                 // register.  The request itself is already
@@ -446,20 +451,25 @@ module mul #(
                         end
 
                         ST_P00: begin
-                            carry_q <= column_sum_next >>> 16;
+                            column_sum_q <= column_sum_next;
                             result_o[15:0] <= column_sum_next[15:0];
+                            iter_multiplier_q <= multiplier_high_q;
                             state_q <= ST_P01;
                         end
 
                         ST_P01: begin
-                            carry_q <= column_sum_next;
+                            column_sum_q <= column_sum_next;
                             iter_multiplicand_q <= high_multiplicand_q;
+                            iter_multiplier_q <= $signed({
+                                1'b0, multiplier_low_q
+                            });
                             state_q <= ST_P10;
                         end
 
                         ST_P10: begin
-                            carry_q <= column_sum_next >>> 16;
+                            column_sum_q <= column_sum_next;
                             result_o[31:16] <= column_sum_next[15:0];
+                            iter_multiplier_q <= multiplier_high_q;
                             state_q <= ST_P11;
                         end
 

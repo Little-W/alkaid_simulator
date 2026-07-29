@@ -26,7 +26,8 @@
 
 // PC寄存器模块
 module ifu_ifetch #(
-    parameter bit ENABLE_C = 1'b0
+    parameter bit ENABLE_C = 1'b0,
+    parameter bit ENABLE_DIRECT_PC_BANK = 1'b0
 ) (
 
     input wire clk,
@@ -34,8 +35,14 @@ module ifu_ifetch #(
 
     input wire                        resolved_jump_flag_i,
     input wire [`INST_ADDR_WIDTH-1:0] resolved_jump_addr_i,
+    input wire                        cond_taken_redirect_i,
+    input wire                        cond_rollback_redirect_i,
+    input wire [`INST_ADDR_WIDTH-1:0] cond_taken_addr_i,
+    input wire [`INST_ADDR_WIDTH-1:0] cond_rollback_addr_i,
     input wire                        interrupt_jump_flag_i,
     input wire [`INST_ADDR_WIDTH-1:0] interrupt_jump_addr_i,
+    input wire                        direct_predict_flag_i,
+    input wire [`INST_ADDR_WIDTH-1:0] direct_predict_addr_i,
     input wire                        predict_jump_flag_i,
     input wire [`INST_ADDR_WIDTH-1:0] predict_jump_addr_i,
     input wire                        fast_redirect_fire_i,
@@ -59,6 +66,7 @@ module ifu_ifetch #(
     reg  [`INST_ADDR_WIDTH-1:0] pc_r;
     reg                         normal_recovery_valid_r;
     wire [`INST_ADDR_WIDTH-1:0] pc_nxt;
+    wire [`INST_ADDR_WIDTH-1:0] normal_pc_nxt;
 
     // 计算实际的PC暂停信号：原有暂停信号或AXI未就绪
     wire                        stall_pc_actual = stall_pc_i || !axi_arready_i;
@@ -78,25 +86,118 @@ module ifu_ifetch #(
         end
     endgenerate
 
-    assign pc_nxt = fast_redirect_fire_i ?
+    // The raw IMEM response, prediction target, and resolved branch direction
+    // arrive late.  In the P5 banked profile their possible data successors
+    // are captured continuously; only a small bank selector consumes the late
+    // decision.  On the following cycle the normal bank resumes from the
+    // selected visible bank, so no fetch stage or prediction latency is added.
+    wire direct_predict_accept =
+        direct_predict_flag_i &&
+        !fast_redirect_fire_i && !interrupt_jump_flag_i &&
+        !cond_rollback_redirect_i && !cond_taken_redirect_i &&
+        !resolved_jump_flag_i;
+
+    assign normal_pc_nxt = fast_redirect_fire_i ?
         fast_redirect_next_addr_i :
         interrupt_jump_flag_i ? interrupt_jump_addr_i :
+        cond_rollback_redirect_i ? cond_rollback_addr_i :
+        cond_taken_redirect_i ? cond_taken_addr_i :
         resolved_jump_flag_i ? resolved_jump_addr_i :
         predict_jump_flag_i ? predict_jump_addr_i :
         (stall_pc_actual) ? pc_o :  // 暂停（包括AXI未就绪的情况）
         pc_next_seq;  // 下一取指地址
+    assign pc_nxt =
+        direct_predict_accept ? direct_predict_addr_i : normal_pc_nxt;
 
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            pc_r <= `PC_RESET_ADDR;
-            normal_recovery_valid_r <= 1'b0;
-        end else begin
-            pc_r <= pc_nxt;
-            normal_recovery_valid_r <= normal_recovery_fire_i;
+    generate
+        if (ENABLE_DIRECT_PC_BANK) begin : gen_direct_pc_bank
+            localparam logic [1:0] PC_BANK_NORMAL = 2'b00;
+            localparam logic [1:0] PC_BANK_PRED   = 2'b01;
+            localparam logic [1:0] PC_BANK_TAKEN  = 2'b10;
+            localparam logic [1:0] PC_BANK_ROLLBK = 2'b11;
+
+            reg [`INST_ADDR_WIDTH-1:0] predict_pc_r;
+            reg [`INST_ADDR_WIDTH-1:0] cond_taken_pc_r;
+            reg [`INST_ADDR_WIDTH-1:0] cond_rollback_pc_r;
+            reg [1:0] pc_bank_sel_r;
+
+            // The normal bank only consumes early/registered successors.
+            // Conditional and prediction data live in the parallel banks.
+            //
+            // With no prediction request, the prediction bank samples the
+            // visible PC.  AXI backpressure can therefore select that bank as
+            // a hold copy without a fifth 32-bit register bank.  Redirect and
+            // prediction requests retain priority over this fallback, while
+            // the late readiness decision changes only the narrow selector.
+            wire [`INST_ADDR_WIDTH-1:0] background_pc_nxt =
+                fast_redirect_fire_i ? fast_redirect_next_addr_i :
+                interrupt_jump_flag_i ? interrupt_jump_addr_i :
+                resolved_jump_flag_i ? resolved_jump_addr_i :
+                pc_next_seq;
+
+            reg [1:0] pc_bank_sel_nxt;
+            always_comb begin
+                pc_bank_sel_nxt = PC_BANK_NORMAL;
+                if (fast_redirect_fire_i || interrupt_jump_flag_i) begin
+                    pc_bank_sel_nxt = PC_BANK_NORMAL;
+                end else if (cond_rollback_redirect_i) begin
+                    pc_bank_sel_nxt = PC_BANK_ROLLBK;
+                end else if (cond_taken_redirect_i) begin
+                    pc_bank_sel_nxt = PC_BANK_TAKEN;
+                end else if (resolved_jump_flag_i) begin
+                    pc_bank_sel_nxt = PC_BANK_NORMAL;
+                end else if (direct_predict_flag_i ||
+                             predict_jump_flag_i ||
+                             stall_pc_actual) begin
+                    pc_bank_sel_nxt = PC_BANK_PRED;
+                end
+            end
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    pc_r <= `PC_RESET_ADDR;
+                    pc_bank_sel_r <= PC_BANK_NORMAL;
+                    normal_recovery_valid_r <= 1'b0;
+                end else begin
+                    pc_r <= background_pc_nxt;
+                    pc_bank_sel_r <= pc_bank_sel_nxt;
+                    normal_recovery_valid_r <= normal_recovery_fire_i;
+                end
+            end
+
+            always_ff @(posedge clk) begin
+                predict_pc_r <= direct_predict_flag_i ?
+                    direct_predict_addr_i :
+                    predict_jump_flag_i ? predict_jump_addr_i : pc_o;
+                cond_taken_pc_r <= cond_taken_addr_i;
+                cond_rollback_pc_r <= cond_rollback_addr_i;
+            end
+
+            reg [`INST_ADDR_WIDTH-1:0] banked_pc;
+            always_comb begin
+                case (pc_bank_sel_r)
+                    PC_BANK_PRED:   banked_pc = predict_pc_r;
+                    PC_BANK_TAKEN:  banked_pc = cond_taken_pc_r;
+                    PC_BANK_ROLLBK: banked_pc = cond_rollback_pc_r;
+                    default:        banked_pc = pc_r;
+                endcase
+            end
+            assign pc_o = banked_pc;
+        end else begin : gen_single_pc_bank
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    pc_r <= `PC_RESET_ADDR;
+                    normal_recovery_valid_r <= 1'b0;
+                end else begin
+                    pc_r <= pc_nxt;
+                    normal_recovery_valid_r <= normal_recovery_fire_i;
+                end
+            end
+
+            assign pc_o = pc_r;
         end
-    end
+    endgenerate
 
-    assign pc_o = pc_r;
     assign pc_next_o = pc_nxt;
     // pc_r is the only wide predictor-recovery state written by the raw
     // redirect.  Its shallow sequential successor is therefore sourced

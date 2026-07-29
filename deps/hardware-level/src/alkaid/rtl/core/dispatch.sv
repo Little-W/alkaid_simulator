@@ -1837,7 +1837,8 @@ module dispatch #(
     // conditional-branch consumers.  Keeping that impossible bypass mux here
     // lets a load-completion token feed back through the AGU carry chain.
     wire [`BUS_ADDR_WIDTH-1:0] issue_mem_rs1_rdata =
-        !issue_is_mem_fast ? {`BUS_ADDR_WIDTH{1'b0}} :
+        (!issue_is_mem_fast && (PIPELINE_STAGES != 5)) ?
+            {`BUS_ADDR_WIDTH{1'b0}} :
         issue_from_wait ? wait_rs1_rdata_mem_fast :
         current_rs1_mem_addr_data;
     wire [`BUS_ADDR_WIDTH-1:0] issue_mem_addr_precomputed =
@@ -2155,6 +2156,7 @@ module dispatch #(
 
     // 实例化dispatch_logic模块
     dispatch_logic #(
+        .USE_SPLIT_ADDR_ADDERS(PIPELINE_STAGES == 5),
         .ENABLE_RV64(ENABLE_RV64),
         .ENABLE_ZBA (ENABLE_ZBA),
         .ENABLE_ZBB (ENABLE_ZBB),

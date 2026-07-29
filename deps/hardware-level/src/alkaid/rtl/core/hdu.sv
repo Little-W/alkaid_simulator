@@ -136,12 +136,15 @@ module hdu #(
     reg [ `REG_ADDR_WIDTH-1:0] owner_alloc_addr_q;
     reg [`COMMIT_ID_WIDTH-1:0] owner_alloc_id_q;
 
-    // Dependency identity sidecar aligned with the visible ID payload.  Once
-    // loaded, identity rather than a register address follows completion,
-    // bypass and rollback state.  This cuts all three asynchronous owner-map
-    // reads out of the current address-to-stall feedback loop.
-    reg [FIFO_DEPTH-1:0]       rs1_dep_oh_q;
-    reg [FIFO_DEPTH-1:0]       rs2_dep_oh_q;
+    // Dependency identity sidecar aligned with the visible ID payload.  Keep
+    // the encoded producer identity separate from its liveness.  Retirement
+    // only clears the one-bit live state, while the identity changes solely
+    // when ID advances or a held operand matches the accepted allocation.
+    // This keeps commit/rollback repair off the four identity D-inputs.
+    reg [`COMMIT_ID_WIDTH-1:0] rs1_dep_id_q;
+    reg [`COMMIT_ID_WIDTH-1:0] rs2_dep_id_q;
+    reg                        rs1_dep_live_q;
+    reg                        rs2_dep_live_q;
 
     reg       prev_fifo_push_valid;
     reg [`COMMIT_ID_WIDTH-1:0] prev_fifo_push_id;
@@ -248,6 +251,7 @@ module hdu #(
         (fifo_rd_addr[next_rs2_base_id] == next_rs2_addr_i);
 
     wire sidecar_alloc_valid = rd_we_valid && alloc_rd_we_i;
+    wire [FIFO_DEPTH-1:0] alloc_slot_oh = id_to_onehot(commit_id_o);
     wire next_rs1_alloc_match = sidecar_alloc_valid &&
         (alloc_rd_addr_i == next_rs1_addr_i);
     wire next_rs2_alloc_match = sidecar_alloc_valid &&
@@ -256,12 +260,8 @@ module hdu #(
         next_rs1_alloc_match ? commit_id_o : next_rs1_base_id;
     wire [`COMMIT_ID_WIDTH-1:0] next_rs2_dep_id =
         next_rs2_alloc_match ? commit_id_o : next_rs2_base_id;
-    wire next_rs1_dep_valid = next_rs1_alloc_match || next_rs1_base_live;
-    wire next_rs2_dep_valid = next_rs2_alloc_match || next_rs2_base_live;
-    wire [FIFO_DEPTH-1:0] next_rs1_dep_oh = next_rs1_dep_valid ?
-        id_to_onehot(next_rs1_dep_id) : {FIFO_DEPTH{1'b0}};
-    wire [FIFO_DEPTH-1:0] next_rs2_dep_oh = next_rs2_dep_valid ?
-        id_to_onehot(next_rs2_dep_id) : {FIFO_DEPTH{1'b0}};
+    wire next_rs1_dep_live = next_rs1_alloc_match || next_rs1_base_live;
+    wire next_rs2_dep_live = next_rs2_alloc_match || next_rs2_base_live;
 
     wire [FIFO_DEPTH-1:0] commit_oh = commit_valid_i ?
         id_to_onehot(commit_id_i) : {FIFO_DEPTH{1'b0}};
@@ -278,16 +278,30 @@ module hdu #(
     wire [FIFO_DEPTH-1:0] direct_rs2_dep_oh =
         next_rs2_base_live ? id_to_onehot(next_rs2_base_id) :
         {FIFO_DEPTH{1'b0}};
+    wire [FIFO_DEPTH-1:0] registered_rs1_dep_oh =
+        rs1_dep_live_q ? id_to_onehot(rs1_dep_id_q) :
+        {FIFO_DEPTH{1'b0}};
+    wire [FIFO_DEPTH-1:0] registered_rs2_dep_oh =
+        rs2_dep_live_q ? id_to_onehot(rs2_dep_id_q) :
+        {FIFO_DEPTH{1'b0}};
     wire [FIFO_DEPTH-1:0] rs1_query_oh =
-        (PIPELINE_STAGES == 4) ? direct_rs1_dep_oh : rs1_dep_oh_q;
+        (PIPELINE_STAGES == 4) ? direct_rs1_dep_oh :
+        registered_rs1_dep_oh;
     wire [FIFO_DEPTH-1:0] rs2_query_oh =
-        (PIPELINE_STAGES == 4) ? direct_rs2_dep_oh : rs2_dep_oh_q;
+        (PIPELINE_STAGES == 4) ? direct_rs2_dep_oh :
+        registered_rs2_dep_oh;
     wire [FIFO_DEPTH-1:0] rs1_live_oh = rs1_query_oh & ~commit_oh;
     wire [FIFO_DEPTH-1:0] rs2_live_oh = rs2_query_oh & ~commit_oh;
+    // Registered profiles already retain the encoded identity.  Use it
+    // directly for LSU/MUL comparisons and payload selection instead of
+    // decoding the reconstructed one-hot query back into the same two bits.
+    // The direct P4 profile keeps its original one-hot encoder.
     wire [`COMMIT_ID_WIDTH-1:0] rs1_latest_id =
-        onehot_to_id(rs1_query_oh);
+        (PIPELINE_STAGES == 4) ? onehot_to_id(direct_rs1_dep_oh) :
+        rs1_dep_id_q;
     wire [`COMMIT_ID_WIDTH-1:0] rs2_latest_id =
-        onehot_to_id(rs2_query_oh);
+        (PIPELINE_STAGES == 4) ? onehot_to_id(direct_rs2_dep_oh) :
+        rs2_dep_id_q;
     // Same-cycle commit remains immediately visible, exactly as in the old
     // asynchronous query.  Rollback state changes only at the edge and is
     // reflected by the sidecar update below.
@@ -451,7 +465,6 @@ module hdu #(
                          ((alloc_ex_info_bus_i == `EX_INFO_ALU) ||
                          (alloc_ex_info_bus_i == `EX_INFO_BJP)) &&
                          alloc_rd_we_i;
-    wire [FIFO_DEPTH-1:0] alloc_slot_oh = id_to_onehot(commit_id_o);
 
     integer state_i;
     integer seq_i;
@@ -575,31 +588,47 @@ module hdu #(
         end
     end
 
-    // Invariant: for each visible ID register field, a valid sidecar names
-    // the unique youngest allocated producer older than that instruction.
-    // An advance reloads from post-edge owner state.  While ID is held, only
-    // commit/rollback or allocation of the older wait instruction can change
-    // that relation, so identity-local updates are sufficient and avoid ABA
-    // aliasing when a two-bit commit ID is later recycled.
+    // Invariant: when live, each encoded sidecar names the unique youngest
+    // allocated producer older than the visible ID instruction.  An advance
+    // reloads both fields.  While ID is held, retirement only clears liveness;
+    // a matching allocation installs a new identity and has priority over a
+    // simultaneous clear, matching the former one-hot sidecar semantics.
+    wire rs1_dep_retire =
+        (commit_valid_i && (commit_id_i == rs1_dep_id_q)) ||
+        (rollback_last_push && (prev_fifo_push_id == rs1_dep_id_q));
+    wire rs2_dep_retire =
+        (commit_valid_i && (commit_id_i == rs2_dep_id_q)) ||
+        (rollback_last_push && (prev_fifo_push_id == rs2_dep_id_q));
+
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            rs1_dep_oh_q <= {FIFO_DEPTH{1'b0}};
-            rs2_dep_oh_q <= {FIFO_DEPTH{1'b0}};
+            rs1_dep_id_q <= {`COMMIT_ID_WIDTH{1'b0}};
+            rs2_dep_id_q <= {`COMMIT_ID_WIDTH{1'b0}};
+            rs1_dep_live_q <= 1'b0;
+            rs2_dep_live_q <= 1'b0;
         end else if (id_payload_advance_i) begin
-            rs1_dep_oh_q <= next_rs1_dep_oh;
-            rs2_dep_oh_q <= next_rs2_dep_oh;
+            rs1_dep_id_q <= next_rs1_dep_id;
+            rs2_dep_id_q <= next_rs2_dep_id;
+            rs1_dep_live_q <= next_rs1_dep_live;
+            rs2_dep_live_q <= next_rs2_dep_live;
         end else begin
-            rs1_dep_oh_q <= rs1_dep_oh_q & ~commit_oh & ~rollback_oh;
-            rs2_dep_oh_q <= rs2_dep_oh_q & ~commit_oh & ~rollback_oh;
+            if (rs1_dep_retire) begin
+                rs1_dep_live_q <= 1'b0;
+            end
+            if (rs2_dep_retire) begin
+                rs2_dep_live_q <= 1'b0;
+            end
 
             // An accepted current instruction always releases ID.  Therefore
             // an allocation while ID remains held can only be the older wait
             // instruction, whose registered equality bits arrive here.
             if (sidecar_alloc_valid && held_rs1_alloc_match_i) begin
-                rs1_dep_oh_q <= alloc_slot_oh;
+                rs1_dep_id_q <= commit_id_o;
+                rs1_dep_live_q <= 1'b1;
             end
             if (sidecar_alloc_valid && held_rs2_alloc_match_i) begin
-                rs2_dep_oh_q <= alloc_slot_oh;
+                rs2_dep_id_q <= commit_id_o;
+                rs2_dep_live_q <= 1'b1;
             end
         end
     end
