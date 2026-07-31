@@ -14,14 +14,15 @@
 
 | 部件 | 当前工作区代码 | P5 候选 | P6 request-boundary 候选 | 当前结论 |
 |---|---|---|---|---|
-| LSU hot cache（L0） | 已实现于 core/dispatch/EXU | 性能配置已使用 | hot-cache 接口在 P6 性能筛选中关闭 | 已有独立历史验证；仍须按各 profile 重验 |
+| LSU hot cache（L0） | 已实现于 core/dispatch/EXU | 性能配置已使用 | 仅关闭 `ENABLE_LSU_HOT_CACHE` 并不足以关闭；`ENABLE_DCACHE=1` 仍会复用 L0 | 已有独立历史验证；仍须按各 profile 重验 |
 | 指令读 cache wrapper | `axi_lite_read_cache` 已在工作区存在且由 SoC 实例化 | 只有兼容参数，无功能实例 | request-boundary、miss-overlap 和响应预填候选；request-ring 已验证后拒绝 | 主工作区集成未完成签核；P6 版仅候选 |
 | AXI ping-pong slice | `axi_lite_pipeline` 已在工作区存在且由 SoC 实例化 | 只有兼容参数，无功能实例 | 已实现并接入 P6 候选；M1 forward 使用 registered-ready | 工作区/候选均未以目标 profile full-route 验收 |
 | 通用 D-cache | **没有**独立 SoC D-cache；`ENABLE_DCACHE` 被映射到内部 hot cache | 只有兼容参数 | 当前候选仍复用内部 L0 型存储，不含外置 D-cache | `axi_lite_dtcm_cache` 只在旧的 P6 历史候选，尚未合入 |
 
 这里的“L0”特指已有 LSU hot cache；它不是通用 D-cache。当前 P6 request-
-boundary 候选中，`ENABLE_DCACHE` 仍复用这块内部存储，且性能筛选配置明确
-关闭 `ENABLE_LSU_HOT_CACHE`。旧 `p6_timing_stage` 中存在另一种外置、
+boundary 候选中，`ENABLE_DCACHE` 仍复用这块内部存储；因此即使性能筛选配置
+明确关闭 `ENABLE_LSU_HOT_CACHE`，只要 `ENABLE_DCACHE=1`，有效 L0 仍然开启。
+旧 `p6_timing_stage` 中存在另一种外置、
 write-through 的 `axi_lite_dtcm_cache` 实验；它不能被描述为当前
 `ENABLE_DCACHE` 的实现。
 
@@ -461,9 +462,11 @@ I=1024/D=128 配置。
 双 prefill reference（当前最佳 P6 基底）以 `PIPELINE_STAGES=6` 推导默认
 `BUS_PIPE_STAGES=1`、`ENABLE_ICACHE=1`、`ENABLE_DCACHE=1`、I=1024、D=128。
 其中 D=128 是传入 core 的共享内部 DTCM storage 容量，**不是**本章第 7 节的
-外置 `axi_lite_dtcm_cache`。性能筛选明确设 `ENABLE_LSU_HOT_CACHE=0`，避免
-将低延迟 L0 hit/ready 控制锥重新引入 P6；不应将这个开关误读为关闭了
-`ENABLE_DCACHE`。
+外置 `axi_lite_dtcm_cache`。虽然性能筛选明确设 `ENABLE_LSU_HOT_CACHE=0`，
+但当前顶层会把 `ENABLE_DCACHE=1` 映射为 core 的内部 L0 enable；因此该参考
+配置仍含 shared L0/DTCM 控制锥。真正的无 L0 A/B 必须同时设
+`ENABLE_DCACHE=0` 和 `ENABLE_LSU_HOT_CACHE=0`，且会失去当前 `D=128` 这个
+内部 storage 语义。
 第 5.6 节的 `P6_SYNC_ICACHE` 仅存在于候选 worktree 的调试/筛选 RTL，当前未通过
 CoreMark 门槛，不能写入该基底或作为 P6 默认选择。
 
@@ -473,7 +476,7 @@ CoreMark 门槛，不能写入该基底或作为 P6 默认选择。
 | P4 平衡 | 4 | `0 / 0 / 0` | 0 | 与 P3 保持同一外部协议 |
 | P5 默认 | 5 | `0 / 0 / 0` | 0 | 维持基线默认配置 |
 | P5 性能 | 5 | `0 / 0 / 0` | 1，depth 64，ways 1 | 仅使用已验证 L0；其它性能开关单独列出 |
-| P6 双 prefill 基底 | 6 | `1 / 1 / 1`，I=1024/D=128 | 0 | request boundary、双 prefill、M1 registered-ready；D 是共享内部 storage |
+| P6 双 prefill 基底 | 6 | `1 / 1 / 1`，I=1024/D=128 | 0（但 D=1 有效开启 shared L0） | request boundary、双 prefill、M1 registered-ready；D 是共享内部 storage |
 | P6 外置 D-cache 历史实验 | 6 | 历史候选的 `1 / 1 / 1` | 0 | 仅用于重新评估外置 DTCM cache，不能与现行结果混用 |
 
 表中的 `slice/I-cache/D-cache` 分别是 `BUS_PIPE_STAGES`、`ENABLE_ICACHE`、
@@ -500,8 +503,10 @@ CoreMark 门槛，不能写入该基底或作为 P6 默认选择。
 ### 9.2 P6 当前实验记录（A200T 200 MHz OOC）
 
 下表均为 `xc7a200tfbg484-3`、200 MHz、性能 profile（P6 I=1024/D=128，
-Zba/Zbb/Zbs、misaligned、enhanced BPU、TAGE 开启，`ENABLE_LSU_HOT_CACHE=0`）。
-OOC 只用于筛选，LUT 是 `u_core`，不能替代 full route。
+Zba/Zbb/Zbs、misaligned、enhanced BPU、TAGE 开启）。除特别标明的“true no-L0”
+行外，历史 D128 条目使用 `ENABLE_DCACHE=1`；按当前顶层映射，它们即使
+`ENABLE_LSU_HOT_CACHE=0` 也会有效启用 shared L0/DTCM storage。OOC 只用于
+筛选，LUT 是 `u_core`，不能替代 full route。
 
 | 变体 | CoreMark / CRC | OOC WNS | TNS | failing endpoints | `u_core` LUT | 结论 |
 |---|---|---:|---:|---:|---:|---|
@@ -517,6 +522,7 @@ OOC 只用于筛选，LUT 是 `u_core`，不能替代 full route。
 | registered head action（D128） | 351.914414 / `0xe714`，ticks 284403 | -1.834 ns | -1888.523 ns | 2953 | 11076 | 拒绝并回退：WNS +0.064 ns，但 TNS/endpoints 变差，且聚类显示新增 cache CE 拥塞 |
 | CLINT next-event 边界（非 cache 对照） | 355.113636 / `0xe714`，ticks 281635 | -2.120 ns | -2057.938 ns | 3218 | 11273 | 拒绝并回退：功能/中断周期对齐通过，但布局与 shared DTCM 控制锥整体恶化 |
 | shared L0/DTCM storage 关闭（受控 A/B） | 283.472423 / `0xe714`，ticks 352954 | 未运行 | — | — | — | 拒绝：性能低于 P6 347 分筛选线，不能以直接关闭 L0 换时序 |
+| retire-control boundary，true no-L0（`DCACHE=0`、`HOT=0`） | 当前候选未重跑无 L0 CoreMark；历史无 L0 A/B 为 283.472423 / `0xe714` | -2.377 ns | -2298.165 ns | 2458 | 8266 | 有效 L0 的 -4.037 ns 顶层消失，说明关 L0 是正确时序隔离；新首簇转为 I-cache request/tag/meta→IFU FIFO CE，尚未满足性能或时序目标 |
 
 CoreMark 使用候选真实目录执行，筛选阶段可以使用 `VERILATOR_CXX_OPT=-O0`，
 但它不是最终提交配置。双 prefill、仅 metadata prefill、request-ring 和 CLINT
