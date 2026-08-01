@@ -1,0 +1,23 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode bmc
+prove: depth 4
+cover: mode cover
+cover: depth 4
+
+[engines]
+smtbmc yices
+
+[script]
+read -formal -sv -I . csr_formal.sv csr.sv gnrl_dff.sv
+prep -top csr_formal
+
+[files]
+csr_formal.sv
+../deps/hardware-level/src/alkaid/rtl/core/csr.sv
+../deps/hardware-level/src/alkaid/rtl/utils/gnrl_dff.sv
+../deps/hardware-level/src/alkaid/rtl/core/defines.svh
+../deps/hardware-level/src/alkaid/rtl/core/config.svh

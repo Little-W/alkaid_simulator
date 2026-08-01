@@ -1,0 +1,22 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode bmc
+prove: depth 6
+cover: mode cover
+cover: depth 6
+
+[engines]
+smtbmc yices
+
+[script]
+read -formal -sv -I . reg_wb_fifo_formal.sv reg_wb_fifo.sv
+prep -top reg_wb_fifo_formal
+
+[files]
+reg_wb_fifo_formal.sv
+../deps/hardware-level/src/alkaid/rtl/utils/reg_wb_fifo.sv
+../deps/hardware-level/src/alkaid/rtl/core/defines.svh
+../deps/hardware-level/src/alkaid/rtl/core/config.svh

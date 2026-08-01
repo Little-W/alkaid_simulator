@@ -1,0 +1,22 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 8
+cover: mode cover
+cover: depth 8
+
+[engines]
+smtbmc yices
+
+[script]
+read -formal -sv -I . gpr_formal.sv gpr.sv
+prep -top gpr_formal
+
+[files]
+gpr_formal.sv
+../deps/hardware-level/src/alkaid/rtl/core/gpr.sv
+../deps/hardware-level/src/alkaid/rtl/core/defines.svh
+../deps/hardware-level/src/alkaid/rtl/core/config.svh

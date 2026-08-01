@@ -1,0 +1,22 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode bmc
+prove: depth 8
+cover: mode cover
+cover: depth 8
+
+[engines]
+smtbmc yices
+
+[script]
+read -formal -sv -I . clint_swi_formal.sv clint_swi.sv
+prep -top clint_swi_formal
+
+[files]
+clint_swi_formal.sv
+../deps/hardware-level/src/alkaid/rtl/core/clint_swi.sv
+../deps/hardware-level/src/alkaid/rtl/core/defines.svh
+../deps/hardware-level/src/alkaid/rtl/core/config.svh

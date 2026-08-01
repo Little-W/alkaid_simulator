@@ -359,19 +359,12 @@ module exu_alu #(
     wire        op2_sign = mux_op2[`REG_DATA_WIDTH-1];
     wire        signs_differ = op1_sign ^ op2_sign;
     wire        compare_eq = ~|(alu_op1 ^ mux_op2);
+    wire [`REG_DATA_WIDTH:0] compare_sub_res =
+        {1'b0, alu_op1} + {1'b0, ~mux_op2} + {{`REG_DATA_WIDTH{1'b0}}, 1'b1};
     wire        compare_lt_signed;
     wire        compare_lt_unsigned;
-    generate
-        if (`REG_DATA_WIDTH == 64) begin : gen_rv64_compare
-            wire [`REG_DATA_WIDTH:0] compare_sub_res =
-                {1'b0, alu_op1} + {1'b0, ~mux_op2} + {{`REG_DATA_WIDTH{1'b0}}, 1'b1};
-            assign compare_lt_signed = signs_differ ? op1_sign : compare_sub_res[`REG_DATA_WIDTH-1];
-            assign compare_lt_unsigned = ~compare_sub_res[`REG_DATA_WIDTH];
-        end else begin : gen_rv32_compare
-            assign compare_lt_signed = signs_differ ? op1_sign : adder_res[`REG_DATA_WIDTH-1];
-            assign compare_lt_unsigned = ~adder_res[`REG_DATA_WIDTH];
-        end
-    endgenerate
+    assign compare_lt_signed = signs_differ ? op1_sign : compare_sub_res[`REG_DATA_WIDTH-1];
+    assign compare_lt_unsigned = ~compare_sub_res[`REG_DATA_WIDTH];
     wire [`REG_DATA_WIDTH-1:0] slt_res =
         {{(`REG_DATA_WIDTH-1){1'b0}}, compare_lt_signed};
     wire [`REG_DATA_WIDTH-1:0] sltu_res =

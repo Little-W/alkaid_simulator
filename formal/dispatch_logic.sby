@@ -1,0 +1,23 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode bmc
+prove: depth 1
+cover: mode cover
+cover: depth 1
+
+[engines]
+smtbmc yices
+
+[script]
+read -formal -sv -I . dispatch_logic_formal.sv dispatch_logic.sv agu.sv
+prep -top dispatch_logic_formal
+
+[files]
+dispatch_logic_formal.sv
+../deps/hardware-level/src/alkaid/rtl/core/dispatch_logic.sv
+../deps/hardware-level/src/alkaid/rtl/core/agu.sv
+../deps/hardware-level/src/alkaid/rtl/core/defines.svh
+../deps/hardware-level/src/alkaid/rtl/core/config.svh

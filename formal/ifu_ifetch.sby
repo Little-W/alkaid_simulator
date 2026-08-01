@@ -1,0 +1,22 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode bmc
+prove: depth 5
+cover: mode cover
+cover: depth 5
+
+[engines]
+smtbmc yices
+
+[script]
+read -formal -sv -I . ifu_ifetch_formal.sv ifu_ifetch.sv
+prep -top ifu_ifetch_formal
+
+[files]
+ifu_ifetch_formal.sv
+../deps/hardware-level/src/alkaid/rtl/core/ifu_ifetch.sv
+../deps/hardware-level/src/alkaid/rtl/core/defines.svh
+../deps/hardware-level/src/alkaid/rtl/core/config.svh

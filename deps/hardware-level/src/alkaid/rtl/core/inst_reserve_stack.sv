@@ -74,7 +74,7 @@ module inst_reserve_stack #(
                 logic [`INST_ADDR_WIDTH-1:0] pred_target;
             } fifo_data_t;
 
-            localparam int FIFO_DATA_WIDTH = $bits(fifo_data_t);
+            localparam int FIFO_DATA_WIDTH = `INST_DATA_WIDTH + (`INST_ADDR_WIDTH * 2) + 3;
 
             reg [1:0] fifo_count;
             reg       wr_ptr;
@@ -96,7 +96,7 @@ module inst_reserve_stack #(
             assign input_data.pred_target    = pred_target_i;
 
             fifo_data_t output_data;
-            assign output_data = fifo_empty ? input_data : fifo_data_t'(fifo_mem[rd_ptr]);
+            assign output_data = fifo_empty ? input_data : fifo_mem[rd_ptr];
 
             assign inst_o           = output_data.inst;
             assign inst_addr_o      = output_data.inst_addr;
@@ -197,7 +197,7 @@ module inst_reserve_stack #(
             } fifo_data_t;
 
             // FIFO存储器
-            localparam int FIFO_DATA_WIDTH = $bits(fifo_data_t);
+            localparam int FIFO_DATA_WIDTH = `INST_DATA_WIDTH + (`INST_ADDR_WIDTH * 2) + 3;
             (* ram_style = "distributed" *) reg [FIFO_DATA_WIDTH-1:0] fifo_mem [0:FIFO_DEPTH-1];
 
             function automatic [PTR_WIDTH-1:0] ptr_inc;
@@ -225,7 +225,7 @@ module inst_reserve_stack #(
             fifo_data_t output_data;
 
             // 输出逻辑：FIFO为空时直连输入，否则输出FIFO数据
-            assign output_data      = fifo_empty ? input_data : fifo_data_t'(fifo_mem[rd_ptr]);
+            assign output_data      = fifo_empty ? input_data : fifo_mem[rd_ptr];
 
             // 解包输出数据
             assign inst_o           = output_data.inst;

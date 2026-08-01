@@ -1,0 +1,22 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 8
+cover: mode cover
+cover: depth 8
+
+[engines]
+smtbmc yices
+
+[script]
+read -formal -sv -I . exu_bypass_bank_formal.sv exu_bypass_bank.sv
+prep -top exu_bypass_bank_formal
+
+[files]
+exu_bypass_bank_formal.sv
+../deps/hardware-level/src/alkaid/rtl/core/exu_bypass_bank.sv
+../deps/hardware-level/src/alkaid/rtl/core/defines.svh
+../deps/hardware-level/src/alkaid/rtl/core/config.svh

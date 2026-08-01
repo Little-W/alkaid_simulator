@@ -1,0 +1,22 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode bmc
+prove: depth 38
+cover: mode cover
+cover: depth 38
+
+[engines]
+smtbmc yices
+
+[script]
+read -formal -sv -I . div_formal.sv div.sv
+prep -top div_formal
+
+[files]
+div_formal.sv
+../deps/hardware-level/src/alkaid/rtl/core/div.sv
+../deps/hardware-level/src/alkaid/rtl/core/defines.svh
+../deps/hardware-level/src/alkaid/rtl/core/config.svh
