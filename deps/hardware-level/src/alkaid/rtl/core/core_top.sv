@@ -134,9 +134,9 @@ module core_top #(
 );
 
     generate
-        if ((PIPELINE_STAGES < 3) || (PIPELINE_STAGES > 6)) begin : gen_invalid_pipeline_stages
+        if ((PIPELINE_STAGES < 3) || (PIPELINE_STAGES > 5)) begin : gen_invalid_pipeline_stages
             initial begin
-                $fatal(1, "PIPELINE_STAGES must be one of 3, 4, 5 or 6");
+                $fatal(1, "PIPELINE_STAGES must be one of 3, 4 or 5");
             end
         end
     endgenerate

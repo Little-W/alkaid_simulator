@@ -7,7 +7,7 @@
 `define IS_RV32 (`XLEN == 32)
 
 // Architectural pipeline profile.  The default remains the existing
-// five-stage implementation; supported profiles are 3, 4, 5 and 6.
+// five-stage implementation; supported profiles are 3, 4 and 5.
 `ifndef PIPELINE_STAGES
 `define PIPELINE_STAGES 5
 `endif

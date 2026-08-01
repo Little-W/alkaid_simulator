@@ -395,6 +395,25 @@ proc set_xml_value_by_id {content value_id value changed_var} {
     return [join $out_lines "\n"]
 }
 
+proc set_xml_range_by_id {content value_id minimum maximum changed_var} {
+    upvar $changed_var changed
+    set out_lines [list]
+
+    foreach line [split $content "\n"] {
+        if {[string first "spirit:id=\"$value_id\"" $line] >= 0} {
+            set old_line $line
+            regsub {spirit:minimum="[^"]+"} $line "spirit:minimum=\"$minimum\"" line
+            regsub {spirit:maximum="[^"]+"} $line "spirit:maximum=\"$maximum\"" line
+            if {$line ne $old_line} {
+                set changed 1
+            }
+        }
+        lappend out_lines $line
+    }
+
+    return [join $out_lines "\n"]
+}
+
 proc ensure_alkaid_pipeline_component_parameters {component_xml} {
     if {![file exists $component_xml]} {
         puts "WARNING: IP component.xml not found: $component_xml"
@@ -410,14 +429,14 @@ proc ensure_alkaid_pipeline_component_parameters {component_xml} {
     set user_anchor "  </spirit:parameters>\n  <spirit:vendorExtensions>\n"
 
     if {[string first "MODELPARAM_VALUE.PIPELINE_STAGES" $content] < 0} {
-        set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>PIPELINE_STAGES</spirit:name>\n        <spirit:displayName>Pipeline Stages</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.PIPELINE_STAGES\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.PIPELINE_STAGES&apos;))\" spirit:order=\"1\" spirit:minimum=\"3\" spirit:maximum=\"6\" spirit:rangeType=\"long\">5</spirit:value>\n      </spirit:modelParameter>\n"
+        set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>PIPELINE_STAGES</spirit:name>\n        <spirit:displayName>Pipeline Stages</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.PIPELINE_STAGES\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.PIPELINE_STAGES&apos;))\" spirit:order=\"1\" spirit:minimum=\"3\" spirit:maximum=\"5\" spirit:rangeType=\"long\">5</spirit:value>\n      </spirit:modelParameter>\n"
         set content [insert_text_before_anchor $content $model_anchor $model_param \
             "PIPELINE_STAGES model parameter" $component_xml]
         set changed 1
     }
 
     if {[string first "spirit:id=\"PARAM_VALUE.PIPELINE_STAGES\"" $content] < 0} {
-        set user_param "    <spirit:parameter>\n      <spirit:name>PIPELINE_STAGES</spirit:name>\n      <spirit:displayName>流水线级数</spirit:displayName>\n      <spirit:description>Select the 3, 4, 5 or 6 stage implementation profile. The default profile is 5 stages.</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.PIPELINE_STAGES\" spirit:order=\"1\" spirit:minimum=\"3\" spirit:maximum=\"6\" spirit:rangeType=\"long\">5</spirit:value>\n    </spirit:parameter>\n"
+        set user_param "    <spirit:parameter>\n      <spirit:name>PIPELINE_STAGES</spirit:name>\n      <spirit:displayName>流水线级数</spirit:displayName>\n      <spirit:description>Select the 3, 4 or 5 stage implementation profile. The default profile is 5 stages.</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.PIPELINE_STAGES\" spirit:order=\"1\" spirit:minimum=\"3\" spirit:maximum=\"5\" spirit:rangeType=\"long\">5</spirit:value>\n    </spirit:parameter>\n"
         set content [insert_text_before_anchor $content $user_anchor $user_param \
             "PIPELINE_STAGES user parameter" $component_xml]
         set changed 1
@@ -425,6 +444,16 @@ proc ensure_alkaid_pipeline_component_parameters {component_xml} {
 
     set content [set_xml_value_by_id $content "PARAM_VALUE.PIPELINE_STAGES" 5 changed]
     set content [set_xml_value_by_id $content "MODELPARAM_VALUE.PIPELINE_STAGES" 5 changed]
+    set content [set_xml_range_by_id $content "PARAM_VALUE.PIPELINE_STAGES" 3 5 changed]
+    set content [set_xml_range_by_id $content "MODELPARAM_VALUE.PIPELINE_STAGES" 3 5 changed]
+    set old_content $content
+    set content [string map {
+        "Select the 3, 4, 5 or 6 stage implementation profile."
+        "Select the 3, 4 or 5 stage implementation profile."
+    } $content]
+    if {$content ne $old_content} {
+        set changed 1
+    }
 
     if {$changed} {
         if {[regexp {<xilinx:coreRevision>([0-9]+)</xilinx:coreRevision>} \
@@ -451,6 +480,15 @@ proc ensure_alkaid_pipeline_xgui_parameters {xgui_tcl} {
     close $fp
 
     set changed 0
+    set old_content $content
+    set content [string map {
+        "Select the 3, 4, 5 or 6 stage implementation profile."
+        "Select the 3, 4 or 5 stage implementation profile."
+    } $content]
+    if {$content ne $old_content} {
+        set changed 1
+    }
+
     set param_proc_anchor "proc update_MODELPARAM_VALUE.ENABLE_RV64"
 
     if {[string first "proc update_PARAM_VALUE.PIPELINE_STAGES " $content] < 0} {
@@ -2009,7 +2047,7 @@ proc alkaid_xgui_init_gui_block {} {
     lappend lines {  set_property tooltip {Select 32-bit or 64-bit core word length.} ${XLEN}}
     lappend lines {}
     lappend lines {  set PIPELINE_STAGES [ipgui::add_param $IPINST -name "PIPELINE_STAGES" -parent ${isa_core_group}]}
-    lappend lines {  set_property tooltip {Select the 3, 4, 5 or 6 stage implementation profile.} ${PIPELINE_STAGES}}
+    lappend lines {  set_property tooltip {Select the 3, 4 or 5 stage implementation profile.} ${PIPELINE_STAGES}}
     lappend lines {}
     lappend lines {  set ENABLE_C [ipgui::add_param $IPINST -name "ENABLE_C" -parent ${isa_core_group} -widget comboBox]}
     lappend lines {  set_property tooltip {Enable or disable the RISC-V C compressed-instruction extension.} ${ENABLE_C}}
@@ -2628,8 +2666,8 @@ proc configure_alkaid_feature_parameters {} {
     set enable_bpu_tage [verilog_define_bool ENABLE_BPU_TAGE 0]
     set pipeline_stages [verilog_define_value PIPELINE_STAGES 5]
 
-    if {$pipeline_stages ni {3 4 5 6}} {
-        error "Unsupported PIPELINE_STAGES '$pipeline_stages'; use 3, 4, 5 or 6"
+    if {$pipeline_stages ni {3 4 5}} {
+        error "Unsupported PIPELINE_STAGES '$pipeline_stages'; use 3, 4 or 5"
     }
 
     if {!$enable_perip_gpio0} {
