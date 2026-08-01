@@ -29,7 +29,10 @@ module exu_alu #(
     parameter bit ENABLE_RV64 = 1'b0,
     parameter bit ENABLE_ZBA  = 1'b0,
     parameter bit ENABLE_ZBB  = 1'b0,
-    parameter bit ENABLE_ZBS  = 1'b0
+    parameter bit ENABLE_ZBS  = 1'b0,
+    // P3 resolves every destination through the ticket-tag map in WBU.  Do
+    // not keep a parallel five-bit direct-result sidecar in that profile.
+    parameter bit COMPACT_STAGE3_WADDR = 1'b0
 ) (
     input wire rst_n,
 
@@ -904,7 +907,7 @@ module exu_alu #(
     assign compare_lt_signed_o = compare_lt_signed;
     assign compare_lt_unsigned_o = compare_lt_unsigned;
     assign reg_we_o    = alu_r_we;
-    assign reg_waddr_o = alu_r_waddr;
+    assign reg_waddr_o = COMPACT_STAGE3_WADDR ? `ZeroReg : alu_r_waddr;
     assign commit_id_o = commit_id_i;
 
 endmodule

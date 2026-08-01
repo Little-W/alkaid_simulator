@@ -35,12 +35,24 @@ module wbu #(
     input wire                        alloc_valid_i,
     input wire [ `REG_ADDR_WIDTH-1:0] alloc_waddr_i,
     input wire [`COMMIT_ID_WIDTH-1:0] alloc_commit_id_i,
+    // P3 fixed-ticket liveness prevents a flushed response from updating
+    // GPRs.
+    input wire [(1 << `COMMIT_ID_WIDTH)-1:0] stage3_arch_live_i,
+    // P3-only tag-map request/response.  The query is driven solely by the
+    // selected source's transport ID.  HDU owns the tag-to-rd metadata, so a
+    // completion does not have to carry a five-bit source-specific address
+    // through this arbitration tree.
+    input wire                         stage3_tag_valid_i,
+    input wire [ `REG_ADDR_WIDTH-1:0]  stage3_tag_waddr_i,
+    output wire                        stage3_tag_query_valid_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] stage3_tag_query_id_o,
 
     // 来自EXU的ALU数据
     input  wire [ `REG_DATA_WIDTH-1:0] alu_reg_wdata_i,
     input  wire                        alu_reg_we_i,
     input  wire [ `REG_ADDR_WIDTH-1:0] alu_reg_waddr_i,
     input  wire [`COMMIT_ID_WIDTH-1:0] alu_commit_id_i,  // ALU指令ID
+    input  wire                        alu_ticket_valid_i,
     output wire                        alu_ready_o,      // ALU握手信号
 
     // 来自EXU的乘法数据
@@ -48,6 +60,7 @@ module wbu #(
     input  wire                        mul_reg_we_i,
     input  wire [ `REG_ADDR_WIDTH-1:0] mul_reg_waddr_i,
     input  wire [`COMMIT_ID_WIDTH-1:0] mul_commit_id_i,  // 乘法指令ID
+    input  wire                        mul_ticket_valid_i,
     output wire                        mul_ready_o,      // MUL握手信号
 
     // 来自EXU的除法数据
@@ -55,6 +68,7 @@ module wbu #(
     input  wire                        div_reg_we_i,
     input  wire [ `REG_ADDR_WIDTH-1:0] div_reg_waddr_i,
     input  wire [`COMMIT_ID_WIDTH-1:0] div_commit_id_i,  // 除法指令ID
+    input  wire                        div_ticket_valid_i,
     output wire                        div_ready_o,      // DIV握手信号
 
     // 来自EXU的CSR数据
@@ -68,6 +82,7 @@ module wbu #(
     input wire [`REG_DATA_WIDTH-1:0] csr_reg_wdata_i,
     input wire [`REG_ADDR_WIDTH-1:0] csr_reg_waddr_i,  // 保留寄存器写地址输入
     input wire                       csr_reg_we_i,     // csr写回使能输入
+    input wire                       csr_ticket_valid_i,
 
     // 来自EXU的lsu/LSU数据
     input wire [ `REG_DATA_WIDTH-1:0] lsu_reg_wdata_i,
@@ -75,8 +90,10 @@ module wbu #(
     input wire                        lsu_reg_hot_we_i,
     input wire [ `REG_ADDR_WIDTH-1:0] lsu_pending_reg_waddr_i,
     input wire [`COMMIT_ID_WIDTH-1:0] lsu_pending_commit_id_i,
+    input wire                        lsu_pending_ticket_valid_i,
     input wire [ `REG_ADDR_WIDTH-1:0] lsu_hot_reg_waddr_i,
     input wire [`COMMIT_ID_WIDTH-1:0] lsu_hot_commit_id_i,
+    input wire                        lsu_hot_ticket_valid_i,
 
     // 长指令完成信号（对接hazard_detection）
     output wire                        commit_valid_o,  // 指令完成有效信号
@@ -107,123 +124,148 @@ module wbu #(
             wire alu_active = alu_reg_we_i;
 
             // The direct execute path can produce an ALU result in the same
-            // cycle that an older LSU/MUL result returns.  Stalling execute in
-            // every such cycle serializes otherwise-independent arithmetic.
-            // Retain a two-entry ALU skid queue so those results can drain
-            // behind the long producer without feeding writeback pressure back
-            // into fetch/decode.
-            wire [`REG_DATA_WIDTH-1:0] alu_fifo_wdata;
-            wire [ `REG_ADDR_WIDTH-1:0] alu_fifo_waddr;
-            wire [`COMMIT_ID_WIDTH-1:0] alu_fifo_commit_id;
-            wire alu_fifo_full;
-            wire alu_fifo_empty;
-            wire alu_fifo_push;
-            wire alu_fifo_pop;
-
-            reg_wb_fifo #(
-                .FIFO_DEPTH(2)
-            ) stage3_alu_fifo (
-                .clk        (clk),
-                .rst_n      (rst_n),
-                .wdata_i    (alu_reg_wdata_i),
-                .waddr_i    (alu_reg_waddr_i),
-                .commit_id_i(alu_commit_id_i),
-                .push       (alu_fifo_push),
-                .pop        (alu_fifo_pop),
-                .wdata_o    (alu_fifo_wdata),
-                .waddr_o    (alu_fifo_waddr),
-                .commit_id_o(alu_fifo_commit_id),
-                .full       (alu_fifo_full),
-                .empty      (alu_fifo_empty),
-                .count      ()
-            );
+            // cycle that an older LSU/MUL result returns.  A single retained
+            // ALU response prevents that common collision from stalling EX,
+            // while keeping P3's payload storage to one {data, ticket} slot
+            // rather than the old two-entry queue.  The destination remains
+            // exclusively in HDU's ticket map, so this storage is 34 bits in
+            // RV32 and has no redundant rd sidecar.
+            logic [`REG_DATA_WIDTH-1:0] alu_skid_wdata_q;
+            logic [`COMMIT_ID_WIDTH-1:0] alu_skid_commit_id_q;
+            logic alu_skid_valid_q;
+            wire alu_skid_empty = !alu_skid_valid_q;
+            wire alu_skid_full = alu_skid_valid_q;
+            wire alu_skid_push;
+            wire alu_skid_pop;
 
             wire non_alu_active =
                 lsu_active || mul_active || div_active || csr_reg_active;
-            assign alu_fifo_pop = !non_alu_active && !alu_fifo_empty;
+            assign alu_skid_pop = !non_alu_active && !alu_skid_empty;
             wire alu_direct_select =
-                alu_active && !non_alu_active && alu_fifo_empty;
-            assign alu_fifo_push =
-                alu_active && !alu_direct_select &&
-                (!alu_fifo_full || alu_fifo_pop);
+                alu_active && !non_alu_active && alu_skid_empty;
+            assign alu_skid_push =
+                // The P3 skid slot contains only results that captured an
+                // actual HDU ticket at issue.  A killed/x0 ALU payload still
+                // receives normal ready handling, but can never later be
+                // mistaken for a recycled transport tag at skid drain.
+                alu_active && alu_ticket_valid_i && !alu_direct_select &&
+                (!alu_skid_full || alu_skid_pop);
 
-            // A simultaneous pop frees a full queue on the same edge, allowing
-            // one independent ALU result to be accepted every cycle.
+            // A simultaneous drain/refill replaces the retained response on
+            // the same edge, preserving one-result-per-cycle writeback drain.
             assign mul_ready_o = !lsu_active;
             assign div_ready_o = !lsu_active && !mul_active;
             assign csr_ready_o =
                 !lsu_active && !mul_active && !div_active;
-            assign alu_ready_o = !alu_fifo_full || alu_fifo_pop;
+            assign alu_ready_o = !alu_skid_full || alu_skid_pop;
 
-            // Filter stale WAW completions with one tiny inverse owner map.
-            // This lets a buffered old ALU result retire its scoreboard token
-            // without overwriting a younger value for the same architectural
-            // register.
-            localparam int STAGE3_WB_REG_COUNT = (1 << `REG_ADDR_WIDTH);
-            (* ram_style = "distributed" *)
-            reg [`COMMIT_ID_WIDTH-1:0]
-                stage3_wb_owner [0:STAGE3_WB_REG_COUNT-1];
+            // Keep the payload unreset: validity is the only architectural
+            // state, and clearing 34 payload flops would add an unnecessary
+            // reset/control-set cone to the P3 area profile.
+            always_ff @(posedge clk) begin
+                if (alu_skid_push) begin
+                    alu_skid_wdata_q <= alu_reg_wdata_i;
+                    alu_skid_commit_id_q <= alu_commit_id_i;
+                end
+            end
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    alu_skid_valid_q <= 1'b0;
+                end else if (alu_skid_push) begin
+                    alu_skid_valid_q <= 1'b1;
+                end else if (alu_skid_pop) begin
+                    alu_skid_valid_q <= 1'b0;
+                end
+            end
 
             logic [`REG_DATA_WIDTH-1:0] selected_wdata;
-            logic [`REG_ADDR_WIDTH-1:0] selected_waddr;
             logic [`COMMIT_ID_WIDTH-1:0] selected_commit_id;
             logic selected_valid;
+            logic selected_ticket_valid;
 
             always_comb begin
                 selected_wdata = `ZeroWord;
-                selected_waddr = `ZeroReg;
                 selected_commit_id = {`COMMIT_ID_WIDTH{1'b0}};
                 selected_valid = 1'b0;
+                selected_ticket_valid = 1'b0;
 
                 if (lsu_active) begin
                     selected_wdata = lsu_reg_wdata_i;
-                    selected_waddr = lsu_reg_hot_we_i ?
-                        lsu_hot_reg_waddr_i : lsu_pending_reg_waddr_i;
                     selected_commit_id = lsu_reg_hot_we_i ?
                         lsu_hot_commit_id_i : lsu_pending_commit_id_i;
                     selected_valid = 1'b1;
+                    selected_ticket_valid = lsu_reg_hot_we_i ?
+                        lsu_hot_ticket_valid_i :
+                        lsu_pending_ticket_valid_i;
                 end else if (mul_active) begin
                     selected_wdata = mul_reg_wdata_i;
-                    selected_waddr = mul_reg_waddr_i;
                     selected_commit_id = mul_commit_id_i;
                     selected_valid = 1'b1;
+                    selected_ticket_valid = mul_ticket_valid_i;
                 end else if (div_active) begin
                     selected_wdata = div_reg_wdata_i;
-                    selected_waddr = div_reg_waddr_i;
                     selected_commit_id = div_commit_id_i;
                     selected_valid = 1'b1;
+                    selected_ticket_valid = div_ticket_valid_i;
                 end else if (csr_reg_active) begin
                     selected_wdata = csr_reg_wdata_i;
-                    selected_waddr = csr_reg_waddr_i;
                     selected_commit_id = csr_commit_id_i;
                     selected_valid = 1'b1;
-                end else if (!alu_fifo_empty) begin
-                    selected_wdata = alu_fifo_wdata;
-                    selected_waddr = alu_fifo_waddr;
-                    selected_commit_id = alu_fifo_commit_id;
+                    selected_ticket_valid = csr_ticket_valid_i;
+                end else if (!alu_skid_empty) begin
+                    selected_wdata = alu_skid_wdata_q;
+                    selected_commit_id = alu_skid_commit_id_q;
                     selected_valid = 1'b1;
+                    selected_ticket_valid = 1'b1;
                 end else if (alu_active) begin
                     selected_wdata = alu_reg_wdata_i;
-                    selected_waddr = alu_reg_waddr_i;
                     selected_commit_id = alu_commit_id_i;
                     selected_valid = 1'b1;
+                    selected_ticket_valid = alu_ticket_valid_i;
                 end
             end
 
-            wire selected_owner_forward =
-                alloc_valid_i && (alloc_waddr_i == selected_waddr);
-            wire selected_owner_match =
-                selected_valid && (selected_waddr != `ZeroReg) &&
-                (selected_owner_forward ?
-                    (alloc_commit_id_i == selected_commit_id) :
-                    (stage3_wb_owner[selected_waddr] ==
-                     selected_commit_id));
+            // An ALU result may reach WBU on the same cycle that dispatch
+            // allocates its tag.  That payload has not entered HDU's map yet,
+            // so use the local allocation address for this one exact case.
+            // Every retained response resolves through the HDU map indexed by
+            // its compact commit ID.  This also makes the retained ALU skid's
+            // source-side address payload dead in the P3 elaboration.
+            wire selected_same_cycle_alloc =
+                selected_valid && selected_ticket_valid && alloc_valid_i &&
+                (alloc_commit_id_i == selected_commit_id);
+            // `selected_ticket_valid` is the producer-captured eligibility
+            // bit.  It covers both rd=x0 (never allocated) and a request
+            // killed after its numerical commit ID was chosen.  The HDU map
+            // is an additional transport ownership check for retained work.
+            wire selected_wb_eligible = selected_valid &&
+                                        (selected_same_cycle_alloc ||
+                                         selected_ticket_valid);
+            wire selected_transport_valid = selected_same_cycle_alloc ||
+                (selected_valid && selected_ticket_valid &&
+                 stage3_tag_valid_i);
+            wire [`REG_ADDR_WIDTH-1:0] selected_waddr =
+                selected_same_cycle_alloc ? alloc_waddr_i :
+                stage3_tag_waddr_i;
 
-            always_ff @(posedge clk) begin
-                if (alloc_valid_i) begin
-                    stage3_wb_owner[alloc_waddr_i] <= alloc_commit_id_i;
-                end
-            end
+            assign stage3_tag_query_valid_o = selected_valid &&
+                                              selected_ticket_valid &&
+                                              !selected_same_cycle_alloc;
+            assign stage3_tag_query_id_o = selected_commit_id;
+
+            // P3 HDU blocks every live WAW, so a transport tag's
+            // architectural liveness is sufficient writeback ownership.  The
+            // accepted-allocation term covers a direct one-cycle result before
+            // arch_live becomes visible after the clock edge.  Transport
+            // validity remains separate: a flushed response must still report
+            // completion so HDU can release its retained tag.
+            wire selected_stage3_live =
+                selected_same_cycle_alloc ? 1'b1 :
+                (selected_transport_valid &&
+                 stage3_arch_live_i[selected_commit_id]);
+            wire selected_publish = selected_valid && selected_wb_eligible &&
+                                    selected_transport_valid;
 
             logic [`REG_DATA_WIDTH-1:0] reg_wdata_q;
             logic [`REG_ADDR_WIDTH-1:0] reg_waddr_q;
@@ -240,13 +282,13 @@ module wbu #(
                     commit_valid_q <= 1'b0;
                     csr_we_q <= 1'b0;
                 end else begin
-                    reg_we_q <= selected_owner_match;
-                    // The three-stage dispatch scoreboard does not allocate
-                    // architectural x0.  Suppress the matching completion as
-                    // well so a jump's delayed x0 result cannot clear a slot
-                    // that has already been recycled for the redirect target.
-                    commit_valid_q <=
-                        selected_valid && (selected_waddr != `ZeroReg);
+                    reg_we_q <= selected_publish && selected_stage3_live;
+                    // A completion is published only when a real source
+                    // response carries its issue-time eligibility proof and
+                    // owns the selected transport tag.  Flush still reaches
+                    // HDU as a completion, but arch_live independently
+                    // suppresses the architectural GPR write.
+                    commit_valid_q <= selected_publish;
                     // CSR state has its own architectural write port and can
                     // update in parallel with a completing long instruction.
                     csr_we_q <= csr_we_i;
@@ -280,6 +322,9 @@ module wbu #(
             assign csr_waddr_o = csr_waddr_q;
 
         end else begin : gen_registered_wbu
+
+    assign stage3_tag_query_valid_o = 1'b0;
+    assign stage3_tag_query_id_o = {`COMMIT_ID_WIDTH{1'b0}};
 
     // === 使用FIFO模块实例化各种缓冲区 ===
     localparam int unsigned MUL_FIFO_DEPTH = 1;
@@ -588,14 +633,11 @@ module wbu #(
     reg [`COMMIT_ID_WIDTH-1:0] commit_id_ff;
     reg reg_we_ff;
     reg commit_valid_ff;
-    // The selected write value is ultimately consumed by the two distributed
-    // GPR copies.  A conventional eight-way mux costs two LUTs and one MUXF7
-    // per data bit.  Use one LUT for sources 0..3, then let the slice carry
-    // mux choose among sources 4..7.  This keeps the same registered selector
-    // boundary while freeing one LUT per architectural data bit.
-    logic [`REG_DATA_WIDTH-1:0] reg_wdata_low_mux;
-    wire  [`REG_DATA_WIDTH-1:0] reg_wdata_mux;
-    reg [3:0] wb_high_propagate_ff;
+    // Keep the architectural write-data selection entirely in portable RTL.
+    // The selector is registered with its data banks, so this mux does not add
+    // a pipeline stage and Vivado remains free to use the appropriate LUT/MUXF
+    // fabric for each target device.
+    logic [`REG_DATA_WIDTH-1:0] reg_wdata_mux;
 
     // csr输出打一拍
     reg csr_we_ff;
@@ -608,22 +650,11 @@ module wbu #(
             commit_valid_ff <= 1'b0;
             csr_we_ff       <= 1'b0;
             wb_src_sel_ff   <= WB_SRC_NONE;
-            wb_high_propagate_ff <= 4'b1111;
         end else begin
             reg_we_ff       <= reg_we_r;
             commit_valid_ff <= commit_valid_r;
             csr_we_ff       <= csr_reg_active ? (csr_en && csr_we_i) : csr_we_i;
             wb_src_sel_ff   <= wb_src_sel_r;
-            // CARRY4 CO propagates CI when S is one and selects DI when S is
-            // zero.  Exactly one high-bank stage is therefore non-propagating
-            // for sources 4..7; all stages propagate for sources 0..3.
-            unique case (wb_src_sel_r)
-                WB_SRC_MUL: wb_high_propagate_ff <= 4'b1110;
-                WB_SRC_DIV: wb_high_propagate_ff <= 4'b1101;
-                WB_SRC_ALU: wb_high_propagate_ff <= 4'b1011;
-                WB_SRC_CSR: wb_high_propagate_ff <= 4'b0111;
-                default:    wb_high_propagate_ff <= 4'b1111;
-            endcase
         end
     end
 
@@ -660,31 +691,16 @@ module wbu #(
     end
 
     always_comb begin
-        unique case (wb_src_sel_ff[1:0])
-            2'd1:    reg_wdata_low_mux = lsu_wdata_ff;
-            2'd2:    reg_wdata_low_mux = mul_fifo_wdata_ff;
-            2'd3:    reg_wdata_low_mux = alu_fifo_wdata_ff;
-            default: reg_wdata_low_mux = `ZeroWord;
+        unique case (wb_src_sel_ff)
+            WB_SRC_LSU:      reg_wdata_mux = lsu_wdata_ff;
+            WB_SRC_MUL_FIFO: reg_wdata_mux = mul_fifo_wdata_ff;
+            WB_SRC_ALU_FIFO: reg_wdata_mux = alu_fifo_wdata_ff;
+            WB_SRC_MUL:      reg_wdata_mux = mul_wdata_ff;
+            WB_SRC_DIV:      reg_wdata_mux = div_wdata_ff;
+            WB_SRC_ALU:      reg_wdata_mux = alu_wdata_ff;
+            WB_SRC_CSR:      reg_wdata_mux = csr_reg_wdata_ff;
+            default:         reg_wdata_mux = `ZeroWord;
         endcase
-    end
-
-    for (genvar wb_data_bit = 0; wb_data_bit < `REG_DATA_WIDTH;
-         wb_data_bit = wb_data_bit + 1) begin : gen_wb_data_carry_mux
-        wire [3:0] carry_co;
-
-        wbu_data_carry4 wb_data_carry (
-            .CI     (reg_wdata_low_mux[wb_data_bit]),
-            .CYINIT (1'b0),
-            .DI     ({csr_reg_wdata_ff[wb_data_bit],
-                      alu_wdata_ff[wb_data_bit],
-                      div_wdata_ff[wb_data_bit],
-                      mul_wdata_ff[wb_data_bit]}),
-            .S      (wb_high_propagate_ff),
-            .CO     (carry_co),
-            .O      ()
-        );
-
-        assign reg_wdata_mux[wb_data_bit] = carry_co[3];
     end
 
     // 输出到寄存器文件的信号（改为流水寄存器输出）
@@ -713,31 +729,4 @@ module wbu #(
         end
     endgenerate
 
-endmodule
-
-// Keep the FPGA primitive behind a small wrapper so ordinary RTL simulators
-// remain vendor-library independent.  Vivado defines SYNTHESIS while building
-// the IP and therefore retains the physical CARRY4 implementation.
-module wbu_data_carry4 (
-    output wire [3:0] CO,
-    output wire [3:0] O,
-    input  wire       CI,
-    input  wire       CYINIT,
-    input  wire [3:0] DI,
-    input  wire [3:0] S
-);
-`ifdef SYNTHESIS
-    CARRY4 carry_primitive (
-        .CO     (CO),
-        .O      (O),
-        .CI     (CI),
-        .CYINIT (CYINIT),
-        .DI     (DI),
-        .S      (S)
-    );
-`else
-    wire [3:0] carry_in = {CO[2:0], CI | CYINIT};
-    assign O  = S ^ carry_in;
-    assign CO = (S & carry_in) | (~S & DI);
-`endif
 endmodule

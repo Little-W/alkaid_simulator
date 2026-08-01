@@ -172,3 +172,70 @@ module reg_wb_fifo #(
     endgenerate
 
 endmodule
+
+// Compact two-entry writeback queue for the P3 transport-tag profile.
+//
+// P3 records the destination register exactly once in HDU's tag map.  A
+// queued ALU result therefore needs only its data and commit ID; retaining a
+// second five-bit rd sidecar here would be redundant.  Keep this separate
+// from reg_wb_fifo so every registered profile continues to elaborate the
+// original FIFO and its existing timing/area mapping unchanged.
+module reg_wb_ticket_fifo (
+    input wire clk,
+    input wire rst_n,
+
+    input wire [`REG_DATA_WIDTH-1:0] wdata_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
+    input wire push,
+    input wire pop,
+
+    output wire [`REG_DATA_WIDTH-1:0] wdata_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,
+    output wire full,
+    output wire empty
+);
+    localparam int unsigned FIFO_DATA_WIDTH =
+        `REG_DATA_WIDTH + `COMMIT_ID_WIDTH;
+
+    // This intentionally matches reg_wb_fifo's two-entry ring protocol.  In
+    // particular, a simultaneous pop/push replaces the freed entry on the
+    // same edge, preserving one-result-per-cycle drain throughput.
+    (* ram_style = "distributed" *)
+    reg [FIFO_DATA_WIDTH-1:0] fifo_mem [0:1];
+    reg read_ptr_q;
+    reg write_ptr_q;
+    reg [1:0] count_q;
+
+    wire accept_push = push && ((!pop && !full) || (pop && !empty));
+    wire accept_pop = pop && !empty;
+
+    always_ff @(posedge clk) begin
+        if (accept_push)
+            fifo_mem[write_ptr_q] <= {commit_id_i, wdata_i};
+    end
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            read_ptr_q <= 1'b0;
+            write_ptr_q <= 1'b0;
+            count_q <= 2'd0;
+        end else begin
+            if (accept_pop)
+                read_ptr_q <= ~read_ptr_q;
+            if (accept_push)
+                write_ptr_q <= ~write_ptr_q;
+
+            case ({accept_push, accept_pop})
+                2'b10: count_q <= count_q + 2'd1;
+                2'b01: count_q <= count_q - 2'd1;
+                default: begin
+                end
+            endcase
+        end
+    end
+
+    assign full = (count_q == 2'd2);
+    assign empty = (count_q == 2'd0);
+    assign {commit_id_o, wdata_o} = fifo_mem[read_ptr_q];
+
+endmodule

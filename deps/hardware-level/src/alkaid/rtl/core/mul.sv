@@ -34,7 +34,13 @@ module mul #(
     // 并增加一个具有弹性缓冲的17x17低位快速DSP。
     parameter bit AREA_OPT = 1'b0,
     // 默认RV64实现不变；该参数允许验证分段RV64实现。
-    parameter bit USE_SEGMENTED_RV64 = 1'b0
+    parameter bit USE_SEGMENTED_RV64 = 1'b0,
+    // P3 has a relaxed clock target and retains the normal EX->WBU result
+    // boundary.  In RV32 it can therefore use one registered, full-product
+    // DSP result instead of the iterative/fast-low control machine.
+    parameter bit SINGLE_CYCLE_RV32 = 1'b0,
+    // P3 retains only the transport ID; WBU retrieves rd from HDU's tag map.
+    parameter bit COMPACT_STAGE3_WADDR = 1'b0
 ) (
     input wire clk,
     input wire rst_n,
@@ -281,6 +287,50 @@ module mul #(
                     default: begin
                     end
                 endcase
+            end
+        end else if (SINGLE_CYCLE_RV32 && (`REG_DATA_WIDTH == 32)) begin : gen_rv32_single_cycle
+            // Form the signedness-selected operands before one 33x33 signed
+            // product.  Unsigned RV32 operands are positive in this 33-bit
+            // representation, while signed operands retain their sign bit.
+            // All four RV32 M-extension variants therefore share exactly one
+            // combinational multiplier/DSP fabric; only the result slice is
+            // selected after the product register.
+            wire op_mulh = (op_i == 4'b0010);
+            wire op_mulhsu = (op_i == 4'b0100);
+            wire signed [32:0] multiplicand_ext =
+                (op_mulh || op_mulhsu) ?
+                    $signed({multiplicand_i[31], multiplicand_i}) :
+                    $signed({1'b0, multiplicand_i});
+            wire signed [32:0] multiplier_ext =
+                op_mulh ? $signed({multiplier_i[31], multiplier_i}) :
+                    $signed({1'b0, multiplier_i});
+            wire signed [65:0] product_ext = multiplicand_ext * multiplier_ext;
+            wire [63:0] product_bits = product_ext[63:0];
+            assign ready_o = ctrl_ready_i;
+            assign fast_ready_o = ctrl_ready_i;
+            assign slow_ready_o = ctrl_ready_i;
+
+            wire input_fire = valid_in && ready_o;
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    valid_o <= 1'b0;
+                end else if (ctrl_ready_i) begin
+                    valid_o <= input_fire;
+                    if (input_fire) begin
+                        unique case (op_i)
+                            4'b0001: result_o <= product_bits[31:0];
+                            4'b0011: result_o <= product_bits[31:0];
+                            4'b0010,
+                            4'b0100,
+                            4'b1000: result_o <= product_bits[63:32];
+                            default: result_o <= `ZeroWord;
+                        endcase
+                        reg_waddr_o <= COMPACT_STAGE3_WADDR ?
+                                       `ZeroReg : reg_waddr_i;
+                        commit_id_o <= commit_id_i;
+                    end
+                end
             end
         end else if (AREA_OPT) begin : gen_rv32_area_iter
             // Keep all four iterative phases in one encoded state region.

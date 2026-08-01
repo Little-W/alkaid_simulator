@@ -98,7 +98,18 @@ module hdu #(
     output wire rs1_dep_has_older_o,
     output wire rs2_dep_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] rs2_dep_id_o,
-    output wire rs2_dep_has_older_o
+    output wire rs2_dep_has_older_o,
+
+    // P3 transport-tag architectural liveness for WBU.  Registered profiles
+    // retain their current behavior.
+    output wire [(1 << `COMMIT_ID_WIDTH)-1:0] stage3_arch_live_o,
+    // P3 writeback asks for the destination stored against the selected
+    // transport tag.  This is deliberately a P3-only metadata interface:
+    // registered profiles retain their producer-carried write addresses.
+    input wire                         stage3_tag_query_valid_i,
+    input wire [`COMMIT_ID_WIDTH-1:0]  stage3_tag_query_id_i,
+    output wire                        stage3_tag_valid_o,
+    output wire [`REG_ADDR_WIDTH-1:0]  stage3_tag_waddr_o
 );
 
     localparam int FIFO_DEPTH = 4;
@@ -669,6 +680,9 @@ module hdu #(
          (is_csr_inst && ordered_busy));
     assign hazard_blocked_o = raw_hazard_o || waw_blocked_o ||
                               struct_hazard_o || barrier_hazard_o;
+    assign stage3_arch_live_o = {(1 << `COMMIT_ID_WIDTH){1'b0}};
+    assign stage3_tag_valid_o = 1'b0;
+    assign stage3_tag_waddr_o = `ZeroReg;
 
 endmodule
 
@@ -736,7 +750,12 @@ module hdu_select #(
     output wire rs1_dep_has_older_o,
     output wire rs2_dep_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] rs2_dep_id_o,
-    output wire rs2_dep_has_older_o
+    output wire rs2_dep_has_older_o,
+    output wire [(1 << `COMMIT_ID_WIDTH)-1:0] stage3_arch_live_o,
+    input wire                         stage3_tag_query_valid_i,
+    input wire [`COMMIT_ID_WIDTH-1:0]  stage3_tag_query_id_i,
+    output wire                        stage3_tag_valid_o,
+    output wire [`REG_ADDR_WIDTH-1:0]  stage3_tag_waddr_o
 );
     generate
         if (PIPELINE_STAGES == 3) begin : gen_three_stage
@@ -749,17 +768,11 @@ module hdu_select #(
     endgenerate
 endmodule
 
-// Compact scoreboard for the direct IF/EX/WB profile.
-//
-// The registered profiles need producer-class bypass banks and dependency
-// sidecars.  Stage 3 deliberately holds every dependent current instruction
-// in the wait slot until registered WBU completion, so retaining those tables
-// builds a large general-purpose mux network that has no behavioral consumer.
-// Keep only:
-//   * four live commit tokens for independent/multi-cycle producers;
-//   * a youngest-owner RAM per source query port;
-//   * architectural busy/WAW-block bitmaps; and
-//   * the producer class bits required by the registered AGU-forward capture.
+// Four transport tags for the direct IF/EX/WB profile.  A tag stays occupied
+// until WBU reports its response; architectural liveness is separate so a
+// flushed response can drain safely without updating the GPR file.  P3 has no
+// general bypass network: RAW and WAW use a four-entry destination CAM
+// instead of owner RAMs.
 module hdu_stage3_compact (
     input wire clk,
     input wire rst_n,
@@ -818,38 +831,18 @@ module hdu_stage3_compact (
     output wire rs1_dep_has_older_o,
     output wire rs2_dep_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] rs2_dep_id_o,
-    output wire rs2_dep_has_older_o
+    output wire rs2_dep_has_older_o,
+    output wire [(1 << `COMMIT_ID_WIDTH)-1:0] stage3_arch_live_o,
+    input wire                         stage3_tag_query_valid_i,
+    input wire [`COMMIT_ID_WIDTH-1:0]  stage3_tag_query_id_i,
+    output wire                        stage3_tag_valid_o,
+    output wire [`REG_ADDR_WIDTH-1:0]  stage3_tag_waddr_o
 );
     localparam int FIFO_DEPTH = (1 << `COMMIT_ID_WIDTH);
-    localparam int REG_COUNT = (1 << `REG_ADDR_WIDTH);
-
     reg [FIFO_DEPTH-1:0] slot_valid;
     reg [`REG_ADDR_WIDTH-1:0] slot_rd_addr [0:FIFO_DEPTH-1];
-    reg [FIFO_DEPTH-1:0] slot_is_alu;
     reg [FIFO_DEPTH-1:0] slot_ordered;
-    reg [FIFO_DEPTH-1:0] slot_waw_blocked;
-
-    // Two asynchronous read ports require two tiny distributed-RAM copies.
-    // They are written only on an accepted allocation. Slot validity and the
-    // retained destination qualify stale contents after completion/rollback,
-    // avoiding a resettable per-register bitmap with two indexed writes.
-    (* ram_style = "distributed" *)
-    reg [`COMMIT_ID_WIDTH-1:0] owner_rs1 [0:REG_COUNT-1];
-    (* ram_style = "distributed" *)
-    reg [`COMMIT_ID_WIDTH-1:0] owner_rs2 [0:REG_COUNT-1];
-
-    reg prev_alloc_valid;
-    reg [`COMMIT_ID_WIDTH-1:0] prev_alloc_id;
-    reg alu_alloc_bank;
-    integer owner_init_i;
-
-    initial begin
-        for (owner_init_i = 0; owner_init_i < REG_COUNT;
-             owner_init_i = owner_init_i + 1) begin
-            owner_rs1[owner_init_i] = {`COMMIT_ID_WIDTH{1'b0}};
-            owner_rs2[owner_init_i] = {`COMMIT_ID_WIDTH{1'b0}};
-        end
-    end
+    reg [FIFO_DEPTH-1:0] arch_live;
 
     wire [FIFO_DEPTH-1:0] free_slots = ~slot_valid;
     assign fifo_full_o = ~(|free_slots);
@@ -860,34 +853,65 @@ module hdu_stage3_compact (
         free_slots[3] ? `COMMIT_ID_WIDTH'd3 :
                         `COMMIT_ID_WIDTH'd0;
 
-    wire rollback_last_alloc = flush_pop_i && prev_alloc_valid;
-    wire [`REG_ADDR_WIDTH-1:0] rollback_rd_addr =
-        slot_rd_addr[prev_alloc_id];
+    // A transport ID cannot be recycled until this completion clears its
+    // slot.  WBU obtains its architectural destination from the same tag map,
+    // so comparing a second producer-carried address here is redundant and
+    // keeps all five address bits on the completion cone.  A killed tag still
+    // remains valid until this match drains it; architectural liveness stays
+    // separate below.
     wire commit_slot_match =
-        commit_valid_i && slot_valid[commit_id_i] &&
-        (slot_rd_addr[commit_id_i] == commit_reg_waddr_i);
+        commit_valid_i && slot_valid[commit_id_i];
+    wire [FIFO_DEPTH-1:0] commit_slot_oh = commit_slot_match ?
+        ({{(FIFO_DEPTH-1){1'b0}}, 1'b1} << commit_id_i) :
+        {FIFO_DEPTH{1'b0}};
 
-    wire [`COMMIT_ID_WIDTH-1:0] rs1_owner_id = owner_rs1[rs1_addr_i];
-    wire [`COMMIT_ID_WIDTH-1:0] rs2_owner_id = owner_rs2[rs2_addr_i];
-    wire rs1_owner_live =
-        slot_valid[rs1_owner_id] &&
-        !(commit_valid_i && (commit_id_i == rs1_owner_id)) &&
-        !(rollback_last_alloc && (prev_alloc_id == rs1_owner_id)) &&
-        (slot_rd_addr[rs1_owner_id] == rs1_addr_i);
-    wire rs2_owner_live =
-        slot_valid[rs2_owner_id] &&
-        !(commit_valid_i && (commit_id_i == rs2_owner_id)) &&
-        !(rollback_last_alloc && (prev_alloc_id == rs2_owner_id)) &&
-        (slot_rd_addr[rs2_owner_id] == rs2_addr_i);
-    wire rs1_raw = rs1_re && rs1_owner_live;
-    wire rs2_raw = rs2_re && rs2_owner_live;
+    // A completion is visible to the GPR read ports in this cycle, so remove
+    // only that completed tag from RAW/WAW queries.  Do not use this masked
+    // value for the WBU liveness output below: WBU must still write the
+    // completing live result on this edge.
+    wire [FIFO_DEPTH-1:0] query_live_slots =
+        arch_live & ~commit_slot_oh & {FIFO_DEPTH{!flush_pop_i}};
+    wire [FIFO_DEPTH-1:0] rs1_cam_match;
+    wire [FIFO_DEPTH-1:0] rs2_cam_match;
+    wire [FIFO_DEPTH-1:0] rd_cam_match;
+    genvar cam_slot;
+    generate
+        for (cam_slot = 0; cam_slot < FIFO_DEPTH;
+             cam_slot = cam_slot + 1) begin : gen_destination_cam
+            assign rs1_cam_match[cam_slot] =
+                query_live_slots[cam_slot] && rs1_re &&
+                (rs1_addr_i != `ZeroReg) &&
+                (slot_rd_addr[cam_slot] == rs1_addr_i);
+            assign rs2_cam_match[cam_slot] =
+                query_live_slots[cam_slot] && rs2_re &&
+                (rs2_addr_i != `ZeroReg) &&
+                (slot_rd_addr[cam_slot] == rs2_addr_i);
+            assign rd_cam_match[cam_slot] =
+                query_live_slots[cam_slot] && rd_we &&
+                (rd_addr != `ZeroReg) &&
+                (slot_rd_addr[cam_slot] == rd_addr);
+        end
+    endgenerate
+
+    wire rs1_raw = |rs1_cam_match;
+    wire rs2_raw = |rs2_cam_match;
 
     assign rs1_dep_valid_o = rs1_raw;
     assign rs2_dep_valid_o = rs2_raw;
-    assign rs1_dep_id_o =
-        rs1_raw ? rs1_owner_id : {`COMMIT_ID_WIDTH{1'b0}};
-    assign rs2_dep_id_o =
-        rs2_raw ? rs2_owner_id : {`COMMIT_ID_WIDTH{1'b0}};
+    // Full WAW blocking makes every live destination unique; retain a static
+    // priority encoder as a defensive canonicalization of the CAM result.
+    assign rs1_dep_id_o = !rs1_raw ? {`COMMIT_ID_WIDTH{1'b0}} :
+                          rs1_cam_match[0] ? `COMMIT_ID_WIDTH'd0 :
+                          rs1_cam_match[1] ? `COMMIT_ID_WIDTH'd1 :
+                          rs1_cam_match[2] ? `COMMIT_ID_WIDTH'd2 :
+                          rs1_cam_match[3] ? `COMMIT_ID_WIDTH'd3 :
+                                              {`COMMIT_ID_WIDTH{1'b0}};
+    assign rs2_dep_id_o = !rs2_raw ? {`COMMIT_ID_WIDTH{1'b0}} :
+                          rs2_cam_match[0] ? `COMMIT_ID_WIDTH'd0 :
+                          rs2_cam_match[1] ? `COMMIT_ID_WIDTH'd1 :
+                          rs2_cam_match[2] ? `COMMIT_ID_WIDTH'd2 :
+                          rs2_cam_match[3] ? `COMMIT_ID_WIDTH'd3 :
+                                              {`COMMIT_ID_WIDTH{1'b0}};
     assign rs1_dep_blocked_o = rs1_raw;
     assign rs2_dep_blocked_o = rs2_raw;
     assign rs1_dep_has_older_o = 1'b0;
@@ -903,32 +927,13 @@ module hdu_stage3_compact (
     assign bypass_bank_op1_o = 1'b0;
     assign bypass_bank_op2_o = 1'b0;
 
-    wire rs1_agu_candidate =
-        is_mem_inst_i && rs1_raw && slot_is_alu[rs1_owner_id];
-    assign agu_forward_candidate_op1_o = rs1_agu_candidate;
-    assign agu_forward_op1_o =
-        rs1_agu_candidate && agu_forward_valid_i[rs1_owner_id];
+    assign agu_forward_candidate_op1_o = 1'b0;
+    assign agu_forward_op1_o = 1'b0;
 
-    wire [FIFO_DEPTH-1:0] rd_waw_blocked_vec;
-    genvar waw_slot;
-    generate
-        for (waw_slot = 0; waw_slot < FIFO_DEPTH;
-             waw_slot = waw_slot + 1) begin : gen_waw_scan
-            assign rd_waw_blocked_vec[waw_slot] =
-                rd_we && slot_valid[waw_slot] &&
-                !(commit_valid_i && (commit_id_i == waw_slot)) &&
-                (slot_rd_addr[waw_slot] == rd_addr) &&
-                slot_waw_blocked[waw_slot];
-        end
-    endgenerate
-    assign waw_hazard_o = |rd_waw_blocked_vec;
+    assign waw_hazard_o = |rd_cam_match;
     assign waw_blocked_o = inst_valid_i && waw_hazard_o;
 
-    wire [FIFO_DEPTH-1:0] ordered_live_slots =
-        slot_valid &
-        ~(commit_valid_i ?
-            ({{(FIFO_DEPTH-1){1'b0}}, 1'b1} << commit_id_i) :
-            {FIFO_DEPTH{1'b0}});
+    wire [FIFO_DEPTH-1:0] ordered_live_slots = query_live_slots;
     wire scoreboard_busy = |slot_valid;
     wire ordered_busy = |(ordered_live_slots & slot_ordered);
     wire is_bjp_inst = (ex_info_bus == `EX_INFO_BJP);
@@ -947,61 +952,53 @@ module hdu_stage3_compact (
         raw_hazard_o || waw_blocked_o ||
         struct_hazard_o || barrier_hazard_o;
 
-    wire alloc_is_alu = (alloc_ex_info_bus_i == `EX_INFO_ALU);
-    wire alloc_waw_block =
-        alloc_ex_info_bus_i[1] ||
-        (alloc_ex_info_bus_i == `EX_INFO_BJP);
     wire alloc_ordered =
         (alloc_ex_info_bus_i[2] && !alloc_ex_info_bus_i[0]) ||
         (!alloc_ex_info_bus_i[2] && alloc_ex_info_bus_i[1] &&
          alloc_ex_info_bus_i[0]);
-    wire alloc_alu_result =
-        rd_we_valid && alloc_rd_we_i &&
-        ((alloc_ex_info_bus_i == `EX_INFO_ALU) ||
-         (alloc_ex_info_bus_i == `EX_INFO_BJP));
+    wire alloc_fire = rd_we_valid && alloc_rd_we_i &&
+        (alloc_rd_addr_i != `ZeroReg) && !fifo_full_o;
 
-    assign alu_result_bank_o = alu_alloc_bank;
+    // P3 waits for WBU rather than selecting a bypass result bank.
+    assign alu_result_bank_o = 1'b0;
+    // The map is a transport lookup, not an architectural-liveness lookup:
+    // flush clears arch_live but deliberately leaves slot_valid set until the
+    // killed response is observed and drains the tag.  Qualifying the read
+    // protects the uninitialized payload bits of never-allocated slots.
+    wire stage3_tag_lookup_hit =
+        stage3_tag_query_valid_i && slot_valid[stage3_tag_query_id_i];
+    assign stage3_tag_valid_o = stage3_tag_lookup_hit;
+    assign stage3_tag_waddr_o = stage3_tag_lookup_hit ?
+        slot_rd_addr[stage3_tag_query_id_i] : `ZeroReg;
+    // Do not mask a same-cycle completion here.  WBU observes this vector to
+    // decide whether that completed result is architecturally writable.
+    assign stage3_arch_live_o =
+        arch_live & {FIFO_DEPTH{!flush_pop_i}};
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             slot_valid <= {FIFO_DEPTH{1'b0}};
-            prev_alloc_valid <= 1'b0;
-            alu_alloc_bank <= 1'b0;
+            arch_live <= {FIFO_DEPTH{1'b0}};
+            slot_ordered <= {FIFO_DEPTH{1'b0}};
         end else begin
             if (commit_slot_match) begin
                 slot_valid[commit_id_i] <= 1'b0;
-                if (prev_alloc_valid && (prev_alloc_id == commit_id_i))
-                    prev_alloc_valid <= 1'b0;
+                arch_live[commit_id_i] <= 1'b0;
+                slot_ordered[commit_id_i] <= 1'b0;
             end
 
-            if (rollback_last_alloc) begin
-                slot_valid[prev_alloc_id] <= 1'b0;
-                prev_alloc_valid <= 1'b0;
-            end
-
-            if (rd_we_valid) begin
+            if (alloc_fire) begin
                 slot_valid[commit_id_o] <= 1'b1;
+                arch_live[commit_id_o] <= 1'b1;
                 slot_rd_addr[commit_id_o] <= alloc_rd_addr_i;
-                slot_is_alu[commit_id_o] <= alloc_is_alu;
                 slot_ordered[commit_id_o] <= alloc_ordered;
-                slot_waw_blocked[commit_id_o] <=
-                    alloc_rd_we_i && alloc_waw_block;
-                prev_alloc_valid <= 1'b1;
-                prev_alloc_id <= commit_id_o;
             end
 
-            if (alloc_alu_result)
-                alu_alloc_bank <= ~alu_alloc_bank;
-        end
-    end
-
-    // Owner payloads never need reset: slot validity and the destination
-    // equality make their power-up and post-completion values unobservable.
-    always @(posedge clk) begin
-        if (rd_we_valid && alloc_rd_we_i &&
-            (alloc_rd_addr_i != `ZeroReg)) begin
-            owner_rs1[alloc_rd_addr_i] <= commit_id_o;
-            owner_rs2[alloc_rd_addr_i] <= commit_id_o;
+            // A flush never frees a transport ID: its response still reaches
+            // WBU and must retire the retained tag.  Only architectural
+            // liveness disappears, suppressing RAW/WAW and the GPR write.
+            if (flush_pop_i)
+                arch_live <= {FIFO_DEPTH{1'b0}};
         end
     end
 

@@ -63,11 +63,9 @@ module ctrl #(
 
     // 更新暂停标志输出，区分stall和flush
     wire stall_id = stall_flag_ex_i | stall_flag_hdu_i;
-    // The three-stage profile has no IF/ID register to retain a blocked
-    // decode payload.  Propagate the ID hold one boundary earlier so the
-    // registered IF response remains stable until direct dispatch accepts it.
-    assign stall_flag_o[`CU_STALL_IF]       =
-        stall_flag_irs_i || ((PIPELINE_STAGES == 3) && stall_id);
+    // P3's fall-through IRS absorbs a blocked direct-decode token until its
+    // two entries fill.  P4/P5 retain their existing FIFO-full backpressure.
+    assign stall_flag_o[`CU_STALL_IF]       = stall_flag_irs_i;
     assign stall_flag_o[`CU_STALL_ID]       = stall_id;
     assign stall_flag_o[`CU_FLUSH]          = jump_flag_o | flush_flag_clint_i;
     assign stall_flag_o[`CU_STALL_DISPATCH] = stall_flag_ex_i;

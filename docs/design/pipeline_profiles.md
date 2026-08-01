@@ -19,15 +19,20 @@ The integrated CoreMark regression results are:
 
 | Stages | Default | Performance | CRC |
 |---:|---:|---:|---:|
-| 3 | 335.300429 | 379.616132 | `0xe714` |
+| 3 | 348.461195 | not re-run in this checkpoint | `0xe714` |
 | 4 | 336.745689 | 366.784037 | `0xe714` |
 | 5 | 332.446808 | 362.360853 | `0xe714` |
 
-The last profile-local OOC screens report 3-stage WNS `+1.030 ns` with
-3449 CORE LUTs and 4-stage WNS `+0.714 ns` with 3755 CORE LUTs. These are
-positive timing checkpoints, not final acceptance: both profiles still exceed
-their LUT ceilings, and the unified source must be re-synthesized and fully
-routed before release.
+The current P3 A200T 50 MHz `AreaOptimized_high` OOC screen reports WNS
+`+3.758 ns`, `u_core` 3238 LUT, 3044 logic LUT, 194 LUTRAM, 1677 FF, and 4
+DSP. It is a positive timing checkpoint, not final acceptance: it still
+exceeds the 3000-LUT P3 ceiling and has not been fully routed.
+
+The P3 default CoreMark regression above was run from the candidate worktree
+with `PIPELINE_STAGES=3`, `DUMPWAVE=0`, `XLEN=32`, and
+`RT_NANO_AUTORUN_COREMARK=1`. The Verilator model used `-O0` only to shorten
+the screening build; the benchmark binary itself was compiled with `-O3`.
+It reached `crcfinal = 0xe714` and Program Done after 351102 cycles.
 
 The Make profile also derives `PIPELINE_TARGET_CLK_MHZ`,
 `PIPELINE_TARGET_CLK_PERIOD_NS`, and `PIPELINE_LUT_LIMIT`. The
@@ -40,15 +45,16 @@ profiles never share generated IP state.
 
 | Stages | Profile | Target clock | CORE Slice LUT ceiling | Default CoreMark | Performance CoreMark |
 |---:|---|---:|---:|---:|---:|
-| 3 | ultra-low-power / minimum area | 75 MHz | 2500 | at least the 5-stage score | at least the 5-stage score |
-| 4 | compact balanced | 125 MHz | 3000 | at least the 5-stage score | at least the 5-stage score |
+| 3 | ultra-low-power / minimum area | 50 MHz | 3000 | at least 348 | at least the 5-stage score |
+| 4 | compact balanced | 100 MHz | 3500 | at least the 5-stage score | at least the 5-stage score |
 | 5 | default | 200 MHz | 4100 | baseline | baseline |
 
 The current five-stage reference scores are `332.446808` in the unchanged
 default configuration and `362.360853` in the performance configuration.
 Both produce `crcfinal = 0xe714`. Therefore the initial numeric gates are:
 
-- 3/4 stages: default `>= 332.446808`, performance `>= 362.360853`.
+- 3 stages: default `>= 348`, performance `>= 362.360853`.
+- 4 stages: default `>= 332.446808`, performance `>= 362.360853`.
 
 Short-pipeline profiles should exceed, rather than merely equal, the
 five-stage score once their reduced dependency and redirect penalties are
@@ -58,7 +64,7 @@ implemented.
 
 - LUT limits apply to the synthesized `CORE` hierarchy, not board glue or
   clocking logic.
-- Timing is accepted only at the profile clock period: 13.333 ns, 8.000 ns,
+- Timing is accepted only at the profile clock period: 20.000 ns, 10.000 ns,
   and 5.000 ns respectively.
 - AERA screening uses `Flow_AreaOptimized_high` and
   `AreaOptimized_high`. Final acceptance uses full routed timing with

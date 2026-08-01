@@ -26,7 +26,12 @@
 
 // 乘法控制单元 - 管理流水线乘法器
 module exu_mul #(
-    parameter bit AREA_OPT = 1'b0
+    parameter bit AREA_OPT = 1'b0,
+    // P3 can replace the RV32 iterative multiplier by a registered full
+    // product while keeping the external EX/WBU handshake unchanged.
+    parameter bit SINGLE_CYCLE_RV32 = 1'b0,
+    // In the P3 ticket profile HDU, rather than this producer, owns rd.
+    parameter bit COMPACT_STAGE3_WADDR = 1'b0
 ) (
     input wire clk,
     input wire rst_n,
@@ -42,6 +47,9 @@ module exu_mul #(
     input wire                        mul_pass_op1_i,
     input wire                        mul_pass_op2_i,
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
+    // P3 dispatch allocates a tag only for an architecturally owned request.
+    // Capture that one-bit proof beside the registered P3 multiplier result.
+    input wire                        stage3_ticket_valid_i,
 
     // 译码输入
     input wire req_mul_i,
@@ -60,7 +68,8 @@ module exu_mul #(
     output wire [ `REG_DATA_WIDTH-1:0] reg_wdata_o,
     output wire                        reg_we_o,
     output wire [ `REG_ADDR_WIDTH-1:0] reg_waddr_o,
-    output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o
+    output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,
+    output wire                        stage3_ticket_valid_o
 );
 
     // 乘法器输出信号
@@ -77,6 +86,7 @@ module exu_mul #(
     wire mul_valid_in;
     wire [`REG_DATA_WIDTH-1:0] mul_multiplicand;
     wire [`REG_DATA_WIDTH-1:0] mul_multiplier;
+    reg stage3_ticket_valid_q;
 
     // 直接使用输入的总乘法信号
     wire is_mul_op = req_mul_i && !int_assert_i;
@@ -119,7 +129,7 @@ module exu_mul #(
     wire current_multiplier_zext16 =
         (current_reg2_rdata_mux[`REG_DATA_WIDTH-1:16] ==
          {(`REG_DATA_WIDTH-16){1'b0}});
-    wire current_fast_low_op = !AREA_OPT &&
+    wire current_fast_low_op = !AREA_OPT && !SINGLE_CYCLE_RV32 &&
         current_low_result_op &&
         (current_multiplicand_sext16 || current_multiplicand_zext16) &&
         (current_multiplier_sext16 || current_multiplier_zext16);
@@ -131,23 +141,23 @@ module exu_mul #(
     // operands at its input boundary.  Its caller can therefore hold a busy
     // request in the dispatch register instead of duplicating the complete
     // request in this local throughput buffer.
-    wire current_requires_buffer = !AREA_OPT &&
+    wire current_requires_buffer = !AREA_OPT && !SINGLE_CYCLE_RV32 &&
         current_uses_bypass && !current_fast_low_op;
     wire current_direct_send = is_mul_op && !current_requires_buffer;
     wire [`REG_DATA_WIDTH-1:0] reg1_rdata_mux =
-        AREA_OPT ? current_reg1_rdata_mux :
+        (AREA_OPT || SINGLE_CYCLE_RV32) ? current_reg1_rdata_mux :
         (buffer_sel_op1 ? multiplicand_buffer : current_reg1_rdata_mux);
     wire [`REG_DATA_WIDTH-1:0] reg2_rdata_mux =
-        AREA_OPT ? current_reg2_rdata_mux :
+        (AREA_OPT || SINGLE_CYCLE_RV32) ? current_reg2_rdata_mux :
         (buffer_sel_op2 ? multiplier_buffer : current_reg2_rdata_mux);
     wire [`REG_ADDR_WIDTH-1:0] reg_waddr_mux =
-        AREA_OPT ? reg_waddr_i :
+        (AREA_OPT || SINGLE_CYCLE_RV32) ? reg_waddr_i :
         (buffer_sel_meta ? waddr_buffer : reg_waddr_i);
     wire [`COMMIT_ID_WIDTH-1:0] commit_id_mux =
-        AREA_OPT ? commit_id_i :
+        (AREA_OPT || SINGLE_CYCLE_RV32) ? commit_id_i :
         (buffer_sel_meta ? commit_id_buffer : commit_id_i);
     wire [3:0] mul_op_mux_data =
-        AREA_OPT ? current_mul_op_data :
+        (AREA_OPT || SINGLE_CYCLE_RV32) ? current_mul_op_data :
         (buffer_sel_meta ? mul_op_buffer : current_mul_op_data);
 
     // 乘法器输入
@@ -166,7 +176,8 @@ module exu_mul #(
     wire buffer_input_ready = buffer_fast_low ?
         mul_fast_input_ready : mul_slow_input_ready;
     wire buffer_send = buffer_req_valid && buffer_input_ready;
-    assign mul_valid_in = AREA_OPT ? (is_mul_op && mul_input_ready) :
+    assign mul_valid_in = (AREA_OPT || SINGLE_CYCLE_RV32) ?
+        (is_mul_op && mul_input_ready) :
         (buffer_req_valid ? buffer_send :
          (current_direct_send && mul_input_ready));
 
@@ -176,10 +187,10 @@ module exu_mul #(
     // architectural effect. Keeping operand-dependent fast/slow
     // classification out of this token removes wide bypass data from the DSP
     // clock-enable cone.
-    wire mul_operand_capture = AREA_OPT ? is_mul_op :
+    wire mul_operand_capture = (AREA_OPT || SINGLE_CYCLE_RV32) ? is_mul_op :
         (req_mul_i || buffer_req_valid);
     wire buffer_write_en =
-        !AREA_OPT && is_mul_op &&
+        !AREA_OPT && !SINGLE_CYCLE_RV32 && is_mul_op &&
         ((!buffer_req_valid && !mul_input_ready) ||
          (!buffer_req_valid && current_requires_buffer) ||
          (buffer_req_valid && buffer_send));
@@ -216,7 +227,7 @@ module exu_mul #(
 
     // The area profile holds the current dispatch payload until the iterative
     // engine is ready.  The throughput profile retains its one-entry queue.
-    assign mul_stall_flag_o = AREA_OPT ?
+    assign mul_stall_flag_o = (AREA_OPT || SINGLE_CYCLE_RV32) ?
         (is_mul_op && !mul_input_ready) :
         (is_mul_op && buffer_req_valid && !buffer_send);
 
@@ -227,10 +238,34 @@ module exu_mul #(
     // rd=x0 requests are executed for normal MUL pipeline timing, but IDU does
     // not allocate them a scoreboard/commit entry.  Suppress their completion
     // so a younger long-latency instruction cannot inherit the unallocated ID.
-    assign reg_we_o = mul_valid && (mul_waddr != `ZeroReg);
+    assign reg_we_o = mul_valid &&
+                      (COMPACT_STAGE3_WADDR ? stage3_ticket_valid_o :
+                       (mul_waddr != `ZeroReg));
+
+    // Only the P3 RV32 single-cycle implementation has a result that crosses
+    // this module's registered output boundary.  Its ticket must follow the
+    // same valid/ready lifetime; P4/P5 deliberately retain their old paths.
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            stage3_ticket_valid_q <= 1'b0;
+        end else if (SINGLE_CYCLE_RV32) begin
+            if (mul_valid_in) begin
+                stage3_ticket_valid_q <= stage3_ticket_valid_i;
+            end else if (mul_valid && wb_ready) begin
+                stage3_ticket_valid_q <= 1'b0;
+            end
+        end else begin
+            stage3_ticket_valid_q <= 1'b0;
+        end
+    end
+
+    assign stage3_ticket_valid_o = SINGLE_CYCLE_RV32 && mul_valid &&
+                                   stage3_ticket_valid_q;
 
     mul #(
-        .AREA_OPT(AREA_OPT)
+        .AREA_OPT(AREA_OPT),
+        .SINGLE_CYCLE_RV32(SINGLE_CYCLE_RV32),
+        .COMPACT_STAGE3_WADDR(COMPACT_STAGE3_WADDR)
     ) u_mul (
         .clk           (clk),
         .rst_n         (rst_n),

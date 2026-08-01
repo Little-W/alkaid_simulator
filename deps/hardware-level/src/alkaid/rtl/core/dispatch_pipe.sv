@@ -46,6 +46,11 @@ module dispatch_pipe #(
     // 指令信息输入端口
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
+    // P3 owns a compact transport ticket separately from the free-running
+    // commit-ID payload.  It is asserted only when HDU accepted the current
+    // architectural destination, so a killed or x0 request cannot later
+    // impersonate a recycled tag.
+    input wire                        stage3_issue_ticket_valid_i,
 
     // 额外的信号直接从IDU传递
     input wire                       reg_we_i,
@@ -146,6 +151,7 @@ module dispatch_pipe #(
     // 指令信息输出端口
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,
+    output wire                        stage3_issue_ticket_valid_o,
     // 指令有效信号输出
     output wire                        inst_valid_o,
     output wire [`INST_DATA_WIDTH-1:0] inst_o,        // 指令内容
@@ -326,6 +332,8 @@ module dispatch_pipe #(
 
             assign inst_addr_o = inst_addr_i;
             assign commit_id_o = commit_id_i;
+            assign stage3_issue_ticket_valid_o =
+                action_valid && stage3_issue_ticket_valid_i;
             assign inst_valid_o = action_valid;
             assign inst_o = inst_i;
             assign inst_len_2_o = ENABLE_C ? inst_len_2_i : 1'b0;
@@ -440,6 +448,11 @@ module dispatch_pipe #(
             assign pred_target_o = pred_target_i;
             assign illegal_inst_o = action_valid && illegal_inst_i;
         end else begin : gen_registered_profiles
+
+    // Registered profiles retain their existing producer metadata paths.
+    // Keep the new P3 ticket port statically inactive so it cannot alter
+    // their functional protocol or retained payload.
+    assign stage3_issue_ticket_valid_o = 1'b0;
 
     wire                        flush_en = stall_flag_i[`CU_STALL_ID] |
                                            stall_flag_i[`CU_FLUSH];

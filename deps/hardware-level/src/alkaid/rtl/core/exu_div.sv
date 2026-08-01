@@ -25,7 +25,11 @@
 `include "defines.svh"
 
 // 除法控制单元 - 管理一个除法器实例
-module exu_div (
+module exu_div #(
+    // P3 tickets are the sole x0/flush/tag-reuse proof.  In that profile the
+    // divider does not need to retain a duplicate destination register.
+    parameter bit COMPACT_STAGE3_WADDR = 1'b0
+) (
     input wire clk,
     input wire rst_n,
     input wire wb_ready,
@@ -35,6 +39,7 @@ module exu_div (
     input wire [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,
     input wire [ `REG_DATA_WIDTH-1:0] reg2_rdata_i,
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
+    input wire                        stage3_ticket_valid_i,
 
     // 译码输入
     input wire req_div_i,
@@ -54,12 +59,14 @@ module exu_div (
     output wire [ `REG_DATA_WIDTH-1:0] reg_wdata_o,
     output wire                        reg_we_o,
     output wire [ `REG_ADDR_WIDTH-1:0] reg_waddr_o,
-    output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o
+    output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,
+    output wire                        stage3_ticket_valid_o
 );
 
     // 保存除法指令写回信息
     wire [`REG_ADDR_WIDTH-1:0] saved_div_waddr;
     wire [`COMMIT_ID_WIDTH-1:0] saved_div_commit_id;
+    wire saved_div_ticket_valid;
 
     wire [4:0] div_op_mux;
     wire ctrl_ready;
@@ -92,7 +99,7 @@ module exu_div (
     ) saved_div_waddr_dffl (
         .clk  (clk),
         .lden (div_start),
-        .dnxt (reg_waddr_i),
+        .dnxt (COMPACT_STAGE3_WADDR ? `ZeroReg : reg_waddr_i),
         .qout (saved_div_waddr)
     );
 
@@ -105,6 +112,18 @@ module exu_div (
         .qout (saved_div_commit_id)
     );
 
+    // Commit IDs are recycled after a flush.  Preserve the allocation proof
+    // with the divider's saved metadata so an unallocated/killed request
+    // cannot publish using a younger tag with the same numeric ID.
+    gnrl_dffl #(
+        .DW(1)
+    ) saved_div_ticket_valid_dffl (
+        .clk  (clk),
+        .lden (div_start),
+        .dnxt (stage3_ticket_valid_i),
+        .qout (saved_div_ticket_valid)
+    );
+
     // 流水线保持控制逻辑
     assign div_stall_flag_o = is_div_op & ~div_start;
     assign ctrl_ready        = wb_ready || !div_valid;
@@ -114,14 +133,18 @@ module exu_div (
 
     // 结果写回数据和地址选择逻辑
     assign reg_wdata_o = div_valid ? div_result : {`REG_DATA_WIDTH{1'b0}};
-    assign reg_waddr_o = div_valid ? saved_div_waddr : {`REG_ADDR_WIDTH{1'b0}};
+    assign reg_waddr_o = (div_valid && !COMPACT_STAGE3_WADDR) ?
+                         saved_div_waddr : {`REG_ADDR_WIDTH{1'b0}};
     assign commit_id_o = div_valid ? saved_div_commit_id : {`COMMIT_ID_WIDTH{1'b0}};
+    assign stage3_ticket_valid_o = div_valid && saved_div_ticket_valid;
 
     // 结果写回使能控制逻辑
     // rd=x0 requests have no scoreboard/commit allocation.  The divider still
     // consumes the operation, but it must not publish a completion with that
     // unallocated commit ID.
-    assign reg_we_o = div_valid && (saved_div_waddr != `ZeroReg);
+    assign reg_we_o = div_valid &&
+                      (COMPACT_STAGE3_WADDR ? saved_div_ticket_valid :
+                       (saved_div_waddr != `ZeroReg));
 
     div u_div (
         .clk         (clk),

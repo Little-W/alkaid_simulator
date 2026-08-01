@@ -64,7 +64,78 @@ module inst_reserve_stack #(
 );
 
     generate
-        if (FIFO_DEPTH == 2) begin : gen_depth2
+        // P3 keeps a local fall-through boundary.  A single elastic skid
+        // entry captures the first IFU token once dispatch blocks, then
+        // asserts local backpressure.  Unlike the direct-ID experiment this
+        // does not let a late ID stall become a wide IFU payload enable.
+        // The depth-2 and depth-3 implementations remain unchanged for
+        // profiles that select them.
+        if (FIFO_DEPTH == 1) begin : gen_depth1_skid
+            reg                         skid_valid_q;
+            reg [`INST_DATA_WIDTH-1:0]  skid_inst_q;
+            reg [`INST_ADDR_WIDTH-1:0]  skid_inst_addr_q;
+            reg                         skid_inst_len_2_q;
+            reg                         skid_pred_taken_q;
+            reg                         skid_is_pred_branch_q;
+            reg                         skid_is_pred_jalr_q;
+            reg [`INST_ADDR_WIDTH-1:0]  skid_pred_target_q;
+            reg [BPU_GHR_BITS-1:0]      skid_pred_ghr_q;
+
+            wire skid_can_drain = !fifo_stall_i;
+            wire skid_capture_i = inst_valid_i &&
+                                  (skid_valid_q ? skid_can_drain :
+                                                  !skid_can_drain);
+
+            assign fifo_full_o = skid_valid_q && !skid_can_drain;
+            assign inst_o = skid_valid_q ? skid_inst_q : inst_i;
+            assign inst_addr_o = skid_valid_q ? skid_inst_addr_q : inst_addr_i;
+            assign is_pred_branch_o = skid_valid_q ? skid_is_pred_branch_q :
+                                                      is_pred_branch_i;
+            assign is_pred_jalr_o = skid_valid_q ? skid_is_pred_jalr_q :
+                                                    is_pred_jalr_i;
+            assign pred_target_o = skid_valid_q ? skid_pred_target_q :
+                                                  pred_target_i;
+            assign inst_valid_o = skid_valid_q ? 1'b1 : inst_valid_i;
+
+            if (ENABLE_C) begin : gen_depth1_c_meta
+                assign inst_len_2_o = skid_valid_q ? skid_inst_len_2_q :
+                                                     inst_len_2_i;
+            end else begin : gen_depth1_no_c_meta
+                assign inst_len_2_o = 1'b0;
+            end
+
+            if (ENABLE_BPU_ENHANCED) begin : gen_depth1_enhanced_meta
+                assign pred_taken_o = skid_valid_q ? skid_pred_taken_q :
+                                                      pred_taken_i;
+                assign pred_ghr_o = skid_valid_q ? skid_pred_ghr_q :
+                                                    pred_ghr_i;
+            end else begin : gen_depth1_no_enhanced_meta
+                assign pred_taken_o = 1'b0;
+                assign pred_ghr_o = {BPU_GHR_BITS{1'b0}};
+            end
+
+            // Only the validity state is reset or flushed.  The saved token
+            // is written solely when the local buffer accepts a token.
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    skid_valid_q <= 1'b0;
+                end else if (fifo_flush_i) begin
+                    skid_valid_q <= 1'b0;
+                end else if (skid_capture_i) begin
+                    skid_valid_q           <= 1'b1;
+                    skid_inst_q            <= inst_i;
+                    skid_inst_addr_q       <= inst_addr_i;
+                    skid_inst_len_2_q      <= inst_len_2_i;
+                    skid_pred_taken_q      <= pred_taken_i;
+                    skid_is_pred_branch_q  <= is_pred_branch_i;
+                    skid_is_pred_jalr_q    <= is_pred_jalr_i;
+                    skid_pred_target_q     <= pred_target_i;
+                    skid_pred_ghr_q        <= pred_ghr_i;
+                end else if (skid_valid_q && skid_can_drain) begin
+                    skid_valid_q <= 1'b0;
+                end
+            end
+        end else if (FIFO_DEPTH == 2) begin : gen_depth2
             typedef struct packed {
                 logic [`INST_DATA_WIDTH-1:0] inst;
                 logic [`INST_ADDR_WIDTH-1:0] inst_addr;

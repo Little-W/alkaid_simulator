@@ -143,24 +143,22 @@ module idu #(
     wire                          fifo_stall;
     wire                          fifo_flush;
 
-    // The three-stage core holds the registered IF payload directly while
-    // execute is blocked.  It therefore needs no instruction reserve stack.
-    assign irs_stall_flag_o = (PIPELINE_STAGES == 3) ? 1'b0 : fifo_full;
+    // P3 retains one local elastic skid entry so a late dispatch/HDU stall
+    // does not fan out as a wide IFU-payload hold.  Other profiles retain the
+    // established depth-three ring.
+    assign irs_stall_flag_o = fifo_full;
     assign stall_idu_req = stall_flag_i[`CU_STALL_ID];
-    assign push_req = (PIPELINE_STAGES == 3) ? 1'b0 : stall_idu_req;
-    assign fifo_stall = (PIPELINE_STAGES == 3) ? 1'b0 : stall_idu_req;
+    assign push_req = stall_idu_req;
+    assign fifo_stall = stall_idu_req;
     assign fifo_flush = stall_flag_i[`CU_FLUSH];  // 当需要flush时，FIFO也需要flush
 
-    wire [`INST_DATA_WIDTH-1:0] decode_inst =
-        (PIPELINE_STAGES == 3) ? inst_i : fifo_inst;
-    wire [`INST_ADDR_WIDTH-1:0] decode_inst_addr =
-        (PIPELINE_STAGES == 3) ? inst_addr_i : fifo_inst_addr;
-    wire decode_inst_valid =
-        (PIPELINE_STAGES == 3) ? inst_valid_i : fifo_inst_valid;
+    wire [`INST_DATA_WIDTH-1:0] decode_inst = fifo_inst;
+    wire [`INST_ADDR_WIDTH-1:0] decode_inst_addr = fifo_inst_addr;
+    wire decode_inst_valid = fifo_inst_valid;
 
     // 实例化inst_reserve_stack FIFO
     inst_reserve_stack #(
-        .FIFO_DEPTH(3),
+        .FIFO_DEPTH((PIPELINE_STAGES == 3) ? 1 : 3),
         .ENABLE_C  (ENABLE_C),
         .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
         .BPU_GHR_BITS(BPU_GHR_BITS)
@@ -295,27 +293,26 @@ module idu #(
     generate
         if (PIPELINE_STAGES == 3) begin : gen_three_stage_decode_issue
             assign inst_addr_o = id_inst_addr;
-            assign inst_len_2_o = ENABLE_C ? inst_len_2_i : 1'b0;
-            assign reg_we_o = id_reg_we;
+            assign inst_len_2_o = fifo_inst_len_2;
+            assign reg_we_o = fifo_inst_valid && id_reg_we;
             assign reg_waddr_o = id_reg_waddr;
             assign reg1_raddr_o = id_reg1_raddr;
             assign reg2_raddr_o = id_reg2_raddr;
-            assign csr_we_o = id_csr_we;
+            assign csr_we_o = fifo_inst_valid && id_csr_we;
             assign dec_imm_o = id_dec_imm;
             assign dec_info_bus_o = id_dec_info_bus;
-            assign pred_taken_o = ENABLE_BPU_ENHANCED ?
-                (inst_valid_i && pred_taken_i) : 1'b0;
+            assign pred_taken_o = fifo_inst_valid && fifo_pred_taken;
             assign is_pred_branch_o =
-                inst_valid_i && is_pred_branch_i;
-            assign is_pred_jalr_o = inst_valid_i && is_pred_jalr_i;
-            assign pred_target_o = pred_target_i;
-            assign pred_ghr_o = ENABLE_BPU_ENHANCED ?
-                pred_ghr_i : {BPU_GHR_BITS{1'b0}};
-            assign inst_valid_o = inst_valid_i;
-            assign illegal_inst_o = inst_valid_i && id_illegal_inst;
-            assign inst_o = inst_i;
-            assign rs1_re_o = inst_valid_i && id_rs1_re;
-            assign rs2_re_o = inst_valid_i && id_rs2_re;
+                fifo_inst_valid && fifo_is_pred_branch;
+            assign is_pred_jalr_o =
+                fifo_inst_valid && fifo_is_pred_jalr;
+            assign pred_target_o = fifo_pred_target;
+            assign pred_ghr_o = fifo_pred_ghr;
+            assign inst_valid_o = fifo_inst_valid;
+            assign illegal_inst_o = fifo_inst_valid && id_illegal_inst;
+            assign inst_o = fifo_inst;
+            assign rs1_re_o = fifo_inst_valid && id_rs1_re;
+            assign rs2_re_o = fifo_inst_valid && id_rs2_re;
             assign ex_info_bus_o = id_ex_info_bus;
         end else if (PIPELINE_STAGES == 4) begin : gen_four_stage_decode_issue
             // The registered IFU response is the IF/ID boundary. Decode and

@@ -26,6 +26,7 @@
 
 // 执行单元顶层模块
 module exu #(
+    parameter int PIPELINE_STAGES         = 5,
     parameter bit ENABLE_RV64            = 1'b0,
     parameter bit ENABLE_ZBA             = 1'b0,
     parameter bit ENABLE_ZBB             = 1'b0,
@@ -57,6 +58,9 @@ module exu #(
     input wire [`INST_ADDR_WIDTH-1:0] int_addr_i,
     input wire [ `REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
+    // P3-only ownership token: true only if dispatch allocated the current
+    // instruction's HDU transport tag.
+    input wire                        stage3_issue_ticket_valid_i,
 
     input wire alu_wb_ready_i,   // ALU写回握手信号
     input wire mul_wb_ready_i,   // MUL写回握手信号
@@ -169,6 +173,7 @@ module exu #(
     output wire                        alu_reg_we_o,
     output wire [ `REG_ADDR_WIDTH-1:0] alu_reg_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] alu_commit_id_o,
+    output wire                        alu_ticket_valid_o,
     output wire                        alu_agu_forward_valid_o,
     output wire [`BUS_ADDR_WIDTH-1:0]  alu_agu_forward_data_o,
 
@@ -176,19 +181,23 @@ module exu #(
     output wire                        mul_reg_we_o,
     output wire [ `REG_ADDR_WIDTH-1:0] mul_reg_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] mul_commit_id_o,
+    output wire                        mul_ticket_valid_o,
 
     output wire [ `REG_DATA_WIDTH-1:0] div_reg_wdata_o,
     output wire                        div_reg_we_o,
     output wire [ `REG_ADDR_WIDTH-1:0] div_reg_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] div_commit_id_o,
+    output wire                        div_ticket_valid_o,
 
     output wire [ `REG_DATA_WIDTH-1:0] lsu_reg_wdata_o,
     output wire                        lsu_reg_we_o,
     output wire                        lsu_bypass_hot_valid_o,
     output wire [ `REG_ADDR_WIDTH-1:0] lsu_pending_reg_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] lsu_pending_commit_id_o,
+    output wire                        lsu_pending_ticket_valid_o,
     output wire [ `REG_ADDR_WIDTH-1:0] lsu_hot_reg_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] lsu_hot_commit_id_o,
+    output wire                        lsu_hot_ticket_valid_o,
     output wire                        lsu_dtcm_bypass_lookahead_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] lsu_dtcm_bypass_lookahead_commit_id_o,
     output wire [ `REG_ADDR_WIDTH-1:0] lsu_reg_waddr_o,
@@ -203,6 +212,7 @@ module exu #(
     output wire [ `REG_ADDR_WIDTH-1:0] csr_reg_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] csr_commit_id_o,
     output wire                        csr_reg_we_o,
+    output wire                        csr_ticket_valid_o,
 
     // to csr reg
     output wire [`REG_DATA_WIDTH-1:0] csr_wdata_o,
@@ -301,6 +311,10 @@ module exu #(
     output wire                       M_AXI_RREADY
 );
     localparam int BUS_BYTES = `BUS_DATA_WIDTH / 8;
+    // The direct P3 profile resolves every data dependency at registered WBU.
+    // Keep the unused result-bank/bypass network out of that elaboration;
+    // P4/P5 retain their existing banked paths.
+    localparam bit STAGE3_INTERLOCKED = (PIPELINE_STAGES == 3);
 
     // 内部连线定义
     wire [`COMMIT_ID_WIDTH-1:0] alu_commit_id;
@@ -372,17 +386,26 @@ module exu #(
     wire                        div_reg_we;
     wire [ `REG_ADDR_WIDTH-1:0] div_reg_waddr;
     wire [`COMMIT_ID_WIDTH-1:0] div_commit_id;
+    wire                        mul_ticket_valid;
+    wire                        div_ticket_valid;
+    wire                        lsu_pending_ticket_valid;
+    wire                        lsu_hot_ticket_valid;
 
     assign lsu_reg_wdata_o = lsu_reg_wdata;
     assign lsu_reg_we_o    = lsu_reg_we;
     assign lsu_reg_waddr_o = lsu_reg_waddr;
     assign lsu_commit_id_o = lsu_commit_id;
+    // ALU results remain direct in P3.  WBU either consumes this current
+    // allocation or captures it into its ticket-qualified skid FIFO.
+    assign alu_ticket_valid_o = STAGE3_INTERLOCKED &&
+                                stage3_issue_ticket_valid_i;
     assign alu_agu_forward_data_o =
         alu_agu_forward_data[`BUS_ADDR_WIDTH-1:0];
-    assign mul_bypass_valid_o = mul_reg_we && mul_wb_ready_i;
+    assign mul_bypass_valid_o =
+        STAGE3_INTERLOCKED ? 1'b0 : (mul_reg_we && mul_wb_ready_i);
     assign mul_bypass_commit_id_o = mul_commit_id;
-    wire bypass_op1_used = |bypass_src_op1_i;
-    wire bypass_op2_used = |bypass_src_op2_i;
+    wire bypass_op1_used = !STAGE3_INTERLOCKED && |bypass_src_op1_i;
+    wire bypass_op2_used = !STAGE3_INTERLOCKED && |bypass_src_op2_i;
     wire req_alu_exec = req_alu_i;
     // Dispatch already removes both bypass tokens for JAL/JALR link writes.
     // Do not re-qualify them here with the branch opcode: that late control
@@ -419,20 +442,12 @@ module exu #(
     wire alu_compare_lt_signed;
     wire alu_compare_lt_unsigned;
 
-    // The base RV32 area profile already evaluates every conditional branch in
-    // the ALU: dispatch maps BEQ/BNE to SUB and the ordered branches to
-    // SLT/SLTU.  Reuse those compare flags instead of building a second pair of
-    // operand selects and a second 32-bit comparator beside the bypass banks.
-    //
-    // Keep the branch-local comparator for extension/performance profiles.  It
-    // was introduced to shorten the 200 MHz redirect path and remains valuable
-    // there; the base profile has a looser 125 MHz target and is constrained by
-    // the LUT budget instead.
+    // P3 and every P4 configuration map BEQ/BNE to SUB and the ordered
+    // branches to SLT/SLTU in dispatch.  Resolve their conditional branches
+    // from the ALU flags, so the bypass-bank comparator is not elaborated for
+    // either shared-ALU profile.  P5 keeps its local redirect cone.
     localparam bit USE_ALU_BRANCH_COMPARE =
-        ENABLE_PROFILE4_ALU_BRANCH_COMPARE &&
-        !ENABLE_RV64 && !ENABLE_ZBA && !ENABLE_ZBB && !ENABLE_ZBS &&
-        !ENABLE_MISALIGNED_DATA && !ENABLE_LSU_HOT_CACHE &&
-        !ENABLE_BPU_ENHANCED;
+        STAGE3_INTERLOCKED || ENABLE_PROFILE4_ALU_BRANCH_COMPARE;
     reg cond_branch_taken_from_alu;
     always_comb begin
         case (branch_compare_mode)
@@ -447,35 +462,44 @@ module exu #(
     end
     wire cond_branch_taken = USE_ALU_BRANCH_COMPARE ?
         cond_branch_taken_from_alu : cond_branch_taken_local;
-
-
-    exu_bypass_bank #(
-        .ENABLE_MISALIGNED_DATA (ENABLE_MISALIGNED_DATA),
-        .USE_ASSOC_BYPASS_SELECT(ENABLE_MISALIGNED_DATA)
-    ) u_bypass_bank (
-        .clk                (clk),
-        .rst_n              (rst_n),
-        .alu_write_en_i     (alu_reg_we_o),
-        .alu_write_bank_i   (alu_result_bank_i),
-        .alu_write_data_i   (alu_reg_wdata_o),
-        .lsu_write_en_i     (lsu_reg_we),
-        .lsu_write_data_i   (lsu_reg_wdata),
-        .mul_write_en_i     (mul_bypass_valid_o),
-        .mul_write_data_i   (mul_reg_wdata),
-        .bypass_src_op1_i   (bypass_src_op1_i),
-        .bypass_src_op2_i   (bypass_src_op2_i),
-        .bypass_bank_op1_i  (bypass_bank_op1_i),
-        .bypass_bank_op2_i  (bypass_bank_op2_i),
-        .branch_raw_op1_i   (alu_op1_i),
-        .branch_raw_op2_i   (alu_op2_i),
-        .branch_compare_mode_i(branch_compare_mode),
-        .branch_compare_invert_i(branch_compare_invert),
-        .bypass_data_op1_o  (bypass_data_op1),
-        .bypass_data_op2_o  (bypass_data_op2),
-        .lsu_bypass_data_o  (lsu_bypass_bank_data_o),
-        .cond_branch_taken_o(cond_branch_taken_local),
-        .alu_bypass_bank_o  (alu_bypass_bank_o)
-    );
+    generate
+        if (STAGE3_INTERLOCKED) begin : gen_stage3_no_bypass_bank
+            assign bypass_data_op1 = alu_op1_i;
+            assign bypass_data_op2 = alu_op2_i;
+            assign lsu_bypass_bank_data_o = `ZeroWord;
+            assign cond_branch_taken_local = 1'b0;
+            assign alu_bypass_bank_o = 1'b0;
+        end else begin : gen_exu_bypass_bank
+            exu_bypass_bank #(
+                .ENABLE_MISALIGNED_DATA (ENABLE_MISALIGNED_DATA),
+                .USE_ASSOC_BYPASS_SELECT(ENABLE_MISALIGNED_DATA),
+                .ENABLE_LOCAL_BRANCH_COMPARE(!USE_ALU_BRANCH_COMPARE)
+            ) u_bypass_bank (
+                .clk                (clk),
+                .rst_n              (rst_n),
+                .alu_write_en_i     (alu_reg_we_o),
+                .alu_write_bank_i   (alu_result_bank_i),
+                .alu_write_data_i   (alu_reg_wdata_o),
+                .lsu_write_en_i     (lsu_reg_we),
+                .lsu_write_data_i   (lsu_reg_wdata),
+                .mul_write_en_i     (mul_bypass_valid_o),
+                .mul_write_data_i   (mul_reg_wdata),
+                .bypass_src_op1_i   (bypass_src_op1_i),
+                .bypass_src_op2_i   (bypass_src_op2_i),
+                .bypass_bank_op1_i  (bypass_bank_op1_i),
+                .bypass_bank_op2_i  (bypass_bank_op2_i),
+                .branch_raw_op1_i   (alu_op1_i),
+                .branch_raw_op2_i   (alu_op2_i),
+                .branch_compare_mode_i(branch_compare_mode),
+                .branch_compare_invert_i(branch_compare_invert),
+                .bypass_data_op1_o  (bypass_data_op1),
+                .bypass_data_op2_o  (bypass_data_op2),
+                .lsu_bypass_data_o  (lsu_bypass_bank_data_o),
+                .cond_branch_taken_o(cond_branch_taken_local),
+                .alu_bypass_bank_o  (alu_bypass_bank_o)
+            );
+        end
+    endgenerate
 
     // misaligned_fetch信号连线
     wire misaligned_fetch_bru;
@@ -562,7 +586,8 @@ module exu #(
         .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
         .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
         .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH),
-        .LSU_HOT_CACHE_WAYS    (LSU_HOT_CACHE_WAYS)
+        .LSU_HOT_CACHE_WAYS    (LSU_HOT_CACHE_WAYS),
+        .COMPACT_STAGE3_WADDR  (STAGE3_INTERLOCKED)
     ) u_lsu_lsu (
         .clk                         (clk),
         .rst_n                       (rst_n),
@@ -588,6 +613,8 @@ module exu #(
         .mem_wdata_i                 (lsu_mem_wdata),
         .mem_wmask_i                 (mem_wmask_i),
         .commit_id_i                 (mem_commit_id_i),
+        .stage3_ticket_valid_i       (STAGE3_INTERLOCKED &&
+                                      stage3_issue_ticket_valid_i),
         .int_assert_i                (int_assert_i),
         .mem_stall_o                 (lsu_mem_stall),
         .mem_busy_o                  (lsu_mem_busy),
@@ -619,8 +646,10 @@ module exu #(
         .reg_hot_we_o                (lsu_bypass_hot_valid_o),
         .reg_pending_waddr_o         (lsu_pending_reg_waddr_o),
         .pending_commit_id_o         (lsu_pending_commit_id_o),
+        .pending_ticket_valid_o      (lsu_pending_ticket_valid),
         .reg_hot_waddr_o             (lsu_hot_reg_waddr_o),
         .hot_commit_id_o             (lsu_hot_commit_id_o),
+        .hot_ticket_valid_o          (lsu_hot_ticket_valid),
         .reg_dtcm_bypass_lookahead_valid_o
                                       (lsu_dtcm_bypass_lookahead_valid_o),
         .reg_dtcm_bypass_lookahead_commit_id_o
@@ -655,7 +684,8 @@ module exu #(
         .ENABLE_RV64(ENABLE_RV64),
         .ENABLE_ZBA (ENABLE_ZBA),
         .ENABLE_ZBB (ENABLE_ZBB),
-        .ENABLE_ZBS (ENABLE_ZBS)
+        .ENABLE_ZBS (ENABLE_ZBS),
+        .COMPACT_STAGE3_WADDR(STAGE3_INTERLOCKED)
     ) u_alu (
         .rst_n                  (rst_n),
         .req_alu_i              (req_alu_exec),
@@ -787,7 +817,11 @@ module exu #(
         // The hot-cache profile is the repository's throughput build used by
         // CoreMark.  Keep its parallel fast-low multiplier unchanged while
         // allowing the default area profile to reuse one DSP.
-        .AREA_OPT(!ENABLE_LSU_HOT_CACHE)
+        .AREA_OPT(!ENABLE_LSU_HOT_CACHE),
+        // P3 retains the normal registered EX-to-WBU result boundary, but
+        // does not need the iterative RV32 control machine.
+        .SINGLE_CYCLE_RV32(STAGE3_INTERLOCKED && !ENABLE_RV64),
+        .COMPACT_STAGE3_WADDR(STAGE3_INTERLOCKED)
     ) u_mul (
         .clk                    (clk),
         .rst_n                  (rst_n),
@@ -796,6 +830,8 @@ module exu #(
         .reg1_rdata_i           (mul_op1_i),
         .reg2_rdata_i           (mul_op2_i),
         .commit_id_i            (mul_commit_id_i),
+        .stage3_ticket_valid_i  (STAGE3_INTERLOCKED &&
+                                 stage3_issue_ticket_valid_i),
         .req_mul_i              (req_mul_i),
         .mul_op_mul_i           (mul_op_mul_i),
         .mul_op_mulh_i          (mul_op_mulh_i),
@@ -810,11 +846,14 @@ module exu #(
         .reg_wdata_o            (mul_reg_wdata),
         .reg_we_o               (mul_reg_we),
         .reg_waddr_o            (mul_reg_waddr),
-        .commit_id_o            (mul_commit_id)
+        .commit_id_o            (mul_commit_id),
+        .stage3_ticket_valid_o  (mul_ticket_valid)
     );
 
     // 除法单元
-    exu_div u_div (
+    exu_div #(
+        .COMPACT_STAGE3_WADDR(STAGE3_INTERLOCKED)
+    ) u_div (
         .clk             (clk),
         .rst_n           (rst_n),
         .wb_ready        (div_wb_ready_i),
@@ -822,6 +861,8 @@ module exu #(
         .reg1_rdata_i    (div_op1_i),
         .reg2_rdata_i    (div_op2_i),
         .commit_id_i     (div_commit_id_i),
+        .stage3_ticket_valid_i(STAGE3_INTERLOCKED &&
+                               stage3_issue_ticket_valid_i),
         .req_div_i       (req_div_i),
         .div_op_div_i    (div_op_div_i),
         .div_op_divu_i   (div_op_divu_i),
@@ -833,19 +874,30 @@ module exu #(
         .reg_wdata_o     (div_reg_wdata),
         .reg_we_o        (div_reg_we),
         .reg_waddr_o     (div_reg_waddr),
-        .commit_id_o     (div_commit_id)
+        .commit_id_o     (div_commit_id),
+        .stage3_ticket_valid_o(div_ticket_valid)
     );
 
     assign mul_reg_wdata_o = mul_reg_wdata;
     assign mul_reg_we_o    = mul_reg_we;
     assign mul_reg_waddr_o = mul_reg_waddr;
     assign mul_commit_id_o = mul_commit_id;
+    assign mul_ticket_valid_o = mul_ticket_valid;
 
     assign div_reg_wdata_o = div_reg_wdata;
     assign div_reg_we_o    = div_reg_we;
     assign div_reg_waddr_o = div_reg_waddr;
     assign div_commit_id_o = div_commit_id;
+    assign div_ticket_valid_o = div_ticket_valid;
     assign alu_commit_id_o = alu_commit_id;
+    assign lsu_pending_ticket_valid_o = lsu_pending_ticket_valid;
+    assign lsu_hot_ticket_valid_o = lsu_hot_ticket_valid;
+
+    // CSR carries no deferred result payload.  Dispatch retains its direct
+    // request until WBU accepts it, so the issue-cycle ticket is its exact
+    // ownership proof.
+    assign csr_ticket_valid_o = STAGE3_INTERLOCKED &&
+                                stage3_issue_ticket_valid_i;
 
     assign mem_stall_o = lsu_mem_stall;
     assign mem_store_busy_o = lsu_mem_busy;

@@ -83,6 +83,10 @@ module dispatch #(
 
     // CLINT中断断言 - 用于HDU回滚弹出
     input wire int_assert_i,
+    // P3 executes dispatch and EXU in the same cycle.  A synchronous trap
+    // from that action may suppress its normal writeback, so its transport
+    // tag must not be allocated.
+    input wire stage3_sync_trap_i,
 
     // 写回阶段提交信号 - 用于HDU
     input wire                        commit_valid_i,
@@ -93,6 +97,11 @@ module dispatch #(
     input wire [2:0]                  commit_reg_wdata_src_sel_i,
     input wire [7:0][`REG_DATA_WIDTH-1:0]
                                       commit_reg_wdata_candidates_i,
+
+    // P3-only WBU tag-map query.  The selected completion supplies a compact
+    // transport ID; HDU returns the destination retained at allocation.
+    input wire                         stage3_tag_query_valid_i,
+    input wire [`COMMIT_ID_WIDTH-1:0]  stage3_tag_query_id_i,
 
     // EXU-local bypass release tags. Operand data stays inside EXU bypass banks.
     input wire                        exu_alu_bypass_valid_i,
@@ -134,11 +143,17 @@ module dispatch #(
     output wire                        wb_alloc_valid_o,
     output wire [ `REG_ADDR_WIDTH-1:0] wb_alloc_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] wb_alloc_commit_id_o,
+    output wire [(1 << `COMMIT_ID_WIDTH)-1:0] stage3_arch_live_o,
+    output wire                         stage3_tag_valid_o,
+    output wire [ `REG_ADDR_WIDTH-1:0]  stage3_tag_waddr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pipe_inst_addr_o,
     output wire [`INST_DATA_WIDTH-1:0] pipe_inst_o,
     output wire                        pipe_inst_len_2_o,
     // 指令有效信号输出
     output wire                        pipe_inst_valid_o,
+    // P3-only accepted-allocation token carried beside the direct EXU
+    // payload.  The commit ID alone is not ownership proof after a flush.
+    output wire                        pipe_stage3_ticket_valid_o,
     // 向其他模块输出的额外信号
     output wire                        pipe_reg_we_o,
     output wire [ `REG_ADDR_WIDTH-1:0] pipe_reg_waddr_o,
@@ -521,7 +536,12 @@ module dispatch #(
     wire exu_mul_bypass_valid_timing = exu_mul_bypass_valid_i;
     wire [`COMMIT_ID_WIDTH-1:0] exu_mul_bypass_commit_id_timing =
         exu_mul_bypass_commit_id_i;
+    // P3 deliberately has no EXU result-bank forwarding: a held operand is
+    // released only by registered WBU completion.  Keep this gate local so a
+    // future producer-valid change cannot wake a wait slot with a selector
+    // whose data bank has been removed from the P3 EXU elaboration.
     wire wait_exu_bypass_allowed =
+        (PIPELINE_STAGES != 3) &&
         wait_class_ctrl_q[WAIT_CTRL_EXU_BYPASS];
     wire wait_rs1_alu_bypass_now = wait_valid_live && !wait_rs1_ready &&
                                     exu_alu_bypass_valid_i &&
@@ -578,7 +598,7 @@ module dispatch #(
     // instruction may issue, but no longer sits in front of the address/tag
     // data path captured on that issue edge.
     wire current_rs1_agu_forward_candidate =
-        hdu_agu_forward_candidate_op1;
+        (PIPELINE_STAGES == 3) ? 1'b0 : hdu_agu_forward_candidate_op1;
     // Form every possible current memory address beside its operand source.
     // HDU dependency selection and the GPR x0/write-through priority then mux
     // completed sums instead of sitting in front of the 32-bit carry chain.
@@ -621,6 +641,7 @@ module dispatch #(
         commit_valid_i &&
         (commit_reg_we_i || (commit_reg_waddr_i != `ZeroReg));
     wire wait_rs1_agu_bypass_hold_now =
+        (PIPELINE_STAGES != 3) &&
         wait_valid_live && wait_is_mem_inst && wait_rs1_re && !wait_rs1_ready &&
         agu_forward_valid[wait_rs1_dep_id];
     // WBU is the registered boundary of the three-stage profile.  Its
@@ -1822,9 +1843,11 @@ module dispatch #(
         wait_rs2_lsu_issue_bypass_now &&
         (wait_rs2_dep_id == exu_lsu_normal_bypass_commit_id_q);
     wire issue_rs1_lsu_normal_bypass =
-        current_rs1_lsu_normal_bypass_now || wait_rs1_lsu_normal_bypass_now;
+        (PIPELINE_STAGES != 3) &&
+        (current_rs1_lsu_normal_bypass_now || wait_rs1_lsu_normal_bypass_now);
     wire issue_rs2_lsu_normal_bypass =
-        current_rs2_lsu_normal_bypass_now || wait_rs2_lsu_normal_bypass_now;
+        (PIPELINE_STAGES != 3) &&
+        (current_rs2_lsu_normal_bypass_now || wait_rs2_lsu_normal_bypass_now);
     wire [`REG_DATA_WIDTH-1:0] issue_rs1_rdata_base =
         issue_from_wait ? (issue_data_exu_local_op_pre ? wait_rs1_rdata_exu_fast :
                            wait_rs1_rdata_fast) :
@@ -1946,7 +1969,23 @@ module dispatch #(
     wire issue_scoreboard_we =
         issue_reg_we_raw &&
         ((PIPELINE_STAGES != 3) || (issue_reg_waddr != `ZeroReg));
-    assign hdu_inst_we_en = issue_hdu_accept && issue_scoreboard_we;
+    // P3 sends the decoded request directly into EXU.  A trap/older redirect
+    // can kill that request in the same cycle even though the scoreboarding
+    // issue predicate was true.  Do not leave a transport ticket behind for
+    // an operation that EXU never accepted.  A current JAL/JALR is the one
+    // exception: its own non-trapping redirect is also asserted in this cycle
+    // and its link result must retain an allocation.  Synchronous traps are
+    // deliberately separate: a misaligned JAL/JALR, for example, forces the
+    // EXU write address to x0 and therefore cannot drain an allocated tag.
+    wire stage3_allocation_killed =
+        (PIPELINE_STAGES == 3) &&
+        (stage3_sync_trap_i || int_assert_i ||
+         (stall_flag_i[`CU_FLUSH] &&
+          // A JAL/JALR may issue from the RAW wait slot.  Its own redirect
+          // must not suppress allocation of the delayed link result.
+          !issue_data_bjp_wb_req));
+    assign hdu_inst_we_en = issue_hdu_accept && !stage3_allocation_killed &&
+                            issue_scoreboard_we;
     assign wb_alloc_valid_o = hdu_inst_we_en;
     assign wb_alloc_waddr_o = issue_reg_waddr;
     assign wb_alloc_commit_id_o = hdu_long_inst_id;
@@ -2042,6 +2081,8 @@ module dispatch #(
         .commit_id_i(commit_id_i),
         .commit_reg_we_i(commit_reg_we_i),
         .commit_reg_waddr_i(commit_reg_waddr_i),
+        .stage3_tag_query_valid_i(stage3_tag_query_valid_i),
+        .stage3_tag_query_id_i(stage3_tag_query_id_i),
         .commit_id_o(hdu_long_inst_id),
         .long_inst_atom_lock_o(long_inst_atom_lock_o),
         .non_alu_busy_o(hdu_non_alu_busy),
@@ -2053,6 +2094,9 @@ module dispatch #(
         .waw_hazard_o(),
         .waw_blocked_o(hdu_waw_blocked),
         .fifo_full_o(hdu_fifo_full),
+        .stage3_arch_live_o(stage3_arch_live_o),
+        .stage3_tag_valid_o(stage3_tag_valid_o),
+        .stage3_tag_waddr_o(stage3_tag_waddr_o),
         .struct_hazard_o(hdu_struct_hazard),
         .barrier_hazard_o(hdu_barrier_hazard),
         .raw_hazard_o(),
@@ -2268,6 +2312,7 @@ module dispatch #(
         .inst_i      (issue_inst),
         .inst_len_2_i(issue_inst_len_2),
         .commit_id_i (hdu_long_inst_id),
+        .stage3_issue_ticket_valid_i(hdu_inst_we_en),
 
         // 额外的IDU信号输入
         .reg_we_i        (issue_reg_we),
@@ -2371,6 +2416,7 @@ module dispatch #(
         .inst_len_2_o  (pipe_inst_len_2_o),
         .commit_id_o   (commit_id_o),
         .inst_valid_o  (pipe_inst_valid_o),
+        .stage3_issue_ticket_valid_o(pipe_stage3_ticket_valid_o),
         // 额外的IDU信号输出
         .reg_we_o      (pipe_reg_we_o),
         .reg_waddr_o   (pipe_reg_waddr_o),

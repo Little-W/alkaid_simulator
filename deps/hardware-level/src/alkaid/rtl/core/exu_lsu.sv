@@ -40,7 +40,11 @@ module exu_lsu #(
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
     parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
     parameter int LSU_HOT_CACHE_DEPTH    = 2,
-    parameter int LSU_HOT_CACHE_WAYS     = 1
+    parameter int LSU_HOT_CACHE_WAYS     = 1,
+    // P3's retained transport tag maps back to rd in HDU.  Keep all memory
+    // queues/concurrency intact while dropping only their duplicate rd
+    // sidecars from that elaboration.
+    parameter bit COMPACT_STAGE3_WADDR   = 1'b0
 ) (
     input wire clk,   // 时钟输入
     input wire rst_n,
@@ -71,6 +75,9 @@ module exu_lsu #(
     input wire [C_M_AXI_DATA_WIDTH/8-1:0] mem_wmask_i,
 
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
+    // P3 allocation proof.  This is intentionally independent of the
+    // recycled commit-ID value and is carried with every deferred load path.
+    input wire                        stage3_ticket_valid_i,
 
     // 中断信号
     input wire int_assert_i,
@@ -116,8 +123,10 @@ module exu_lsu #(
     // the current, self-qualified hot-load payload.
     output wire [`REG_ADDR_WIDTH-1:0] reg_pending_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] pending_commit_id_o,
+    output wire                       pending_ticket_valid_o,
     output wire [`REG_ADDR_WIDTH-1:0] reg_hot_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] hot_commit_id_o,
+    output wire                       hot_ticket_valid_o,
     output wire                       reg_dtcm_bypass_lookahead_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] reg_dtcm_bypass_lookahead_commit_id_o,
     output wire [`REG_ADDR_WIDTH-1:0] reg_waddr_o,
@@ -260,6 +269,7 @@ module exu_lsu #(
     wire [`REG_DATA_WIDTH-1:0]     split_second_mem_wdata;
     wire [C_M_AXI_DATA_WIDTH/8-1:0] split_second_mem_wmask;
     wire [`COMMIT_ID_WIDTH-1:0]    split_second_commit_id;
+    wire                           split_second_ticket_valid;
     wire [1:0]                     split_second_orig_index;
 
 	    wire                           split_read_hold_valid;
@@ -312,6 +322,8 @@ module exu_lsu #(
     reg [C_M_AXI_DATA_WIDTH/8-1:0] input_fifo1_mem_wmask;
     reg [`COMMIT_ID_WIDTH-1:0] input_fifo0_commit_id;
     reg [`COMMIT_ID_WIDTH-1:0] input_fifo1_commit_id;
+    reg                         input_fifo0_ticket_valid;
+    reg                         input_fifo1_ticket_valid;
 
     // 输入FIFO状态信号
     wire input_fifo_wr_en;
@@ -353,6 +365,9 @@ module exu_lsu #(
         input_fifo_rd_ptr ? input_fifo1_mem_wmask : input_fifo0_mem_wmask;
     wire [`COMMIT_ID_WIDTH-1:0] input_fifo_commit_id_rd =
         input_fifo_rd_ptr ? input_fifo1_commit_id : input_fifo0_commit_id;
+    wire input_fifo_ticket_valid_rd =
+        input_fifo_rd_ptr ? input_fifo1_ticket_valid :
+                            input_fifo0_ticket_valid;
     wire [2:0] effective_load_type_i =
         effective_from_split_second ? split_second_load_type :
         (input_fifo_empty ? mem_load_type_i : input_fifo_load_type_rd);
@@ -365,9 +380,9 @@ module exu_lsu #(
     wire effective_mem_op_store_i =
         effective_from_split_second ? split_second_is_store :
         (input_fifo_empty ? mem_op_store_i : input_fifo_is_store_rd);
-    wire [4:0] effective_rd_addr_i =
-        effective_from_split_second ? split_second_rd_addr :
-        (input_fifo_empty ? rd_addr_i : input_fifo_rd_addr_rd);
+    wire [4:0] effective_rd_addr_i = COMPACT_STAGE3_WADDR ? `ZeroReg :
+        (effective_from_split_second ? split_second_rd_addr :
+         (input_fifo_empty ? rd_addr_i : input_fifo_rd_addr_rd));
     wire [C_M_AXI_ADDR_WIDTH-1:0] effective_mem_addr_i =
         effective_from_split_second ? split_second_mem_addr :
         (input_fifo_empty ? mem_addr_i : input_fifo_mem_addr_rd);
@@ -380,6 +395,10 @@ module exu_lsu #(
     wire [`COMMIT_ID_WIDTH-1:0] effective_commit_id_i =
         effective_from_split_second ? split_second_commit_id :
         (input_fifo_empty ? commit_id_i : input_fifo_commit_id_rd);
+    wire effective_ticket_valid_i =
+        effective_from_split_second ? split_second_ticket_valid :
+        (input_fifo_empty ? stage3_ticket_valid_i :
+                            input_fifo_ticket_valid_rd);
 
     // 输入FIFO控制逻辑 - 简化为普通请求处理
     wire normal_awvalid;
@@ -447,6 +466,8 @@ module exu_lsu #(
     reg [BUS_BYTE_IDX_WIDTH-1:0] read_fifo1_mem_addr_index;
     reg [`COMMIT_ID_WIDTH-1:0] read_fifo0_commit_id;
     reg [`COMMIT_ID_WIDTH-1:0] read_fifo1_commit_id;
+    reg                         read_fifo0_ticket_valid;
+    reg                         read_fifo1_ticket_valid;
     wire curr_split_first;
     wire curr_split_second;
     wire [1:0] curr_split_index;
@@ -504,6 +525,9 @@ module exu_lsu #(
         read_fifo_rd_ptr ? read_fifo1_rd_addr : read_fifo0_rd_addr;
     wire [`COMMIT_ID_WIDTH-1:0] curr_commit_id =
         read_fifo_rd_ptr ? read_fifo1_commit_id : read_fifo0_commit_id;
+    wire curr_ticket_valid =
+        read_fifo_rd_ptr ? read_fifo1_ticket_valid :
+                           read_fifo0_ticket_valid;
 
     wire split_req;
     wire split_load_req;
@@ -527,6 +551,7 @@ module exu_lsu #(
     reg [2:0] split_load_type_q;
     reg [`REG_ADDR_WIDTH-1:0] split_load_rd_addr_q;
     reg [`COMMIT_ID_WIDTH-1:0] split_load_commit_id_q;
+    reg                         split_load_ticket_valid_q;
     wire split_load_capture;
 
     generate
@@ -602,6 +627,7 @@ module exu_lsu #(
             reg [`REG_DATA_WIDTH-1:0]      split_second_mem_wdata_q;
             reg [C_M_AXI_DATA_WIDTH/8-1:0] split_second_mem_wmask_q;
             reg [`COMMIT_ID_WIDTH-1:0]     split_second_commit_id_q;
+            reg                             split_second_ticket_valid_q;
             reg [1:0]                      split_second_orig_index_q;
             reg                            split_read_hold_valid_q;
             reg [31:0]                     split_read_hold_data_q;
@@ -701,6 +727,7 @@ module exu_lsu #(
             assign split_second_mem_wdata = split_second_mem_wdata_q;
             assign split_second_mem_wmask = split_second_mem_wmask_q;
             assign split_second_commit_id = split_second_commit_id_q;
+            assign split_second_ticket_valid = split_second_ticket_valid_q;
             assign split_second_orig_index = split_second_orig_index_q;
             assign split_read_hold_valid = split_read_hold_valid_q;
             assign split_read_hold_data = split_read_hold_data_q;
@@ -733,6 +760,7 @@ module exu_lsu #(
                     split_second_mem_wdata_q <= split_store_second_data;
                     split_second_mem_wmask_q <= split_second_wstrb_full;
                     split_second_commit_id_q <= effective_commit_id_i;
+                    split_second_ticket_valid_q <= effective_ticket_valid_i;
                     split_second_orig_index_q <= mem_addr_index[1:0];
                 end
             end
@@ -772,6 +800,7 @@ module exu_lsu #(
             assign split_second_mem_wdata = {`REG_DATA_WIDTH{1'b0}};
             assign split_second_mem_wmask = {(C_M_AXI_DATA_WIDTH/8){1'b0}};
             assign split_second_commit_id = {`COMMIT_ID_WIDTH{1'b0}};
+            assign split_second_ticket_valid = 1'b0;
             assign split_second_orig_index = 2'b00;
             assign split_read_hold_valid = 1'b0;
             assign split_read_hold_data = 32'b0;
@@ -785,10 +814,14 @@ module exu_lsu #(
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             split_load_valid_q <= 1'b0;
+            split_load_ticket_valid_q <= 1'b0;
         end else begin
             // RREADY and new AR issuance are both blocked while this token is
             // live, so it exclusively owns the normal LSU writeback port.
             split_load_valid_q <= split_load_capture;
+            if (split_load_capture) begin
+                split_load_ticket_valid_q <= curr_ticket_valid;
+            end
         end
     end
 
@@ -1334,11 +1367,15 @@ module exu_lsu #(
     assign reg_hot_we_o = lsu_hot_cache_hit;
     assign reg_hot_waddr_o = effective_rd_addr_i;
     assign hot_commit_id_o = effective_commit_id_i;
+    assign hot_ticket_valid_o = lsu_hot_cache_hit &&
+                                effective_ticket_valid_i;
 
     wire [`REG_ADDR_WIDTH-1:0] pending_wb_rd_addr =
         split_load_valid_q ? split_load_rd_addr_q : curr_rd_addr;
     wire [`COMMIT_ID_WIDTH-1:0] pending_wb_commit_id =
         split_load_valid_q ? split_load_commit_id_q : curr_commit_id;
+    wire pending_wb_ticket_valid =
+        split_load_valid_q ? split_load_ticket_valid_q : curr_ticket_valid;
     wire [`REG_ADDR_WIDTH-1:0] wb_rd_addr =
         lsu_hot_cache_hit ? effective_rd_addr_i : pending_wb_rd_addr;
     wire [`COMMIT_ID_WIDTH-1:0] wb_commit_id =
@@ -1371,7 +1408,8 @@ module exu_lsu #(
                 input_fifo1_load_type <= mem_load_type_i;
                 input_fifo1_store_size <= mem_store_size_i;
                 input_fifo1_is_store  <= mem_op_store_i;
-                input_fifo1_rd_addr   <= rd_addr_i;
+                input_fifo1_rd_addr   <= COMPACT_STAGE3_WADDR ?
+                                         `ZeroReg : rd_addr_i;
                 input_fifo1_mem_addr  <= mem_addr_i;
                 input_fifo1_hot_cacheable <=
                     mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
@@ -1386,11 +1424,13 @@ module exu_lsu #(
                 input_fifo1_mem_wdata <= mem_wdata_i;
                 input_fifo1_mem_wmask <= mem_wmask_i;
                 input_fifo1_commit_id <= commit_id_i;
+                input_fifo1_ticket_valid <= stage3_ticket_valid_i;
             end else begin
                 input_fifo0_load_type <= mem_load_type_i;
                 input_fifo0_store_size <= mem_store_size_i;
                 input_fifo0_is_store  <= mem_op_store_i;
-                input_fifo0_rd_addr   <= rd_addr_i;
+                input_fifo0_rd_addr   <= COMPACT_STAGE3_WADDR ?
+                                         `ZeroReg : rd_addr_i;
                 input_fifo0_mem_addr  <= mem_addr_i;
                 input_fifo0_hot_cacheable <=
                     mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
@@ -1405,6 +1445,7 @@ module exu_lsu #(
                 input_fifo0_mem_wdata <= mem_wdata_i;
                 input_fifo0_mem_wmask <= mem_wmask_i;
                 input_fifo0_commit_id <= commit_id_i;
+                input_fifo0_ticket_valid <= stage3_ticket_valid_i;
             end
         end
     end
@@ -1458,11 +1499,13 @@ module exu_lsu #(
                 read_fifo1_rd_addr        <= effective_rd_addr_i;
                 read_fifo1_mem_addr_index <= mem_addr_index;
                 read_fifo1_commit_id      <= effective_commit_id_i;
+                read_fifo1_ticket_valid   <= effective_ticket_valid_i;
             end else begin
                 read_fifo0_load_type      <= effective_load_type_i;
                 read_fifo0_rd_addr        <= effective_rd_addr_i;
                 read_fifo0_mem_addr_index <= mem_addr_index;
                 read_fifo0_commit_id      <= effective_commit_id_i;
+                read_fifo0_ticket_valid   <= effective_ticket_valid_i;
             end
         end
     end
@@ -1622,6 +1665,7 @@ module exu_lsu #(
             reg [C_M_AXI_DATA_WIDTH/8-1:0] amo_wmask;
             reg [`REG_ADDR_WIDTH-1:0]    amo_rd_addr;
             reg [`COMMIT_ID_WIDTH-1:0]   amo_commit_id;
+            reg                          amo_ticket_valid;
             reg                          reservation_valid;
             reg [C_M_AXI_ADDR_WIDTH-1:0] reservation_addr;
 
@@ -1747,8 +1791,10 @@ module exu_lsu #(
                     amo_rs2_data <= mem_wdata_i;
                     amo_store_data <= mem_wdata_i;
                     amo_wmask <= mem_wmask_i;
-                    amo_rd_addr <= rd_addr_i;
+                    amo_rd_addr <= COMPACT_STAGE3_WADDR ?
+                                   `ZeroReg : rd_addr_i;
                     amo_commit_id <= commit_id_i;
+                    amo_ticket_valid <= stage3_ticket_valid_i;
                     if (amo_req_sc) begin
                         amo_result_data <= {{(`REG_DATA_WIDTH-1){1'b0}}, !amo_sc_success};
                     end
@@ -1883,6 +1929,9 @@ module exu_lsu #(
 		        (amo_state == AMO_DONE) ? amo_rd_addr : pending_wb_rd_addr;
 		    assign pending_commit_id_o =
 		        (amo_state == AMO_DONE) ? amo_commit_id : pending_wb_commit_id;
+		    assign pending_ticket_valid_o =
+		        (amo_state == AMO_DONE) ? amo_ticket_valid :
+		                                  pending_wb_ticket_valid;
 		    assign reg_waddr_o   = (amo_state == AMO_DONE) ? amo_rd_addr : wb_rd_addr;
 		    assign commit_id_o   = (amo_state == AMO_DONE) ? amo_commit_id : wb_commit_id;
         end else begin : gen_no_atomic_path
@@ -1923,6 +1972,7 @@ module exu_lsu #(
 	        assign reg_wdata_o   = current_reg_wdata;
 		    assign reg_pending_waddr_o = pending_wb_rd_addr;
 		    assign pending_commit_id_o = pending_wb_commit_id;
+		    assign pending_ticket_valid_o = pending_wb_ticket_valid;
 		    assign reg_waddr_o   = wb_rd_addr;
 		    assign commit_id_o   = wb_commit_id;
         end

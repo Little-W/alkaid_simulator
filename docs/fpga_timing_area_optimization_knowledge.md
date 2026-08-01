@@ -901,3 +901,107 @@ TIMED_LOAD_RAW q_bjp = 13806
 * OOC 可筛选，full-route 才验收。
 * 早判定走窄控制，宽数据留在局部路径。
 * 有效实验 checkpoint，无效实验回退。
+
+---
+
+## 12. E203/Hbirdv2 小面积执行单元参考
+
+### 12.1 参考范围与边界
+
+本节是对 E203/Hbirdv2 RTL 的结构性阅读笔记，不复制其 RTL，也不把
+E203 的两级、valid-ready 微架构直接套到 Alkaid 的多流水级实现。
+
+参考根目录：
+
+```text
+/home/etc/FPGA/e203_simulator/deps/hardware-level/src/e203/hbirdv2
+```
+
+重点文件：
+
+* `rtl/core/e203_exu_alu.v`：按互斥指令组分发请求，并汇聚结果。
+* `rtl/core/e203_exu_alu_dpath.v`：ALU、BJP、AGU、可选 MULDIV 的共享
+  运算 datapath。
+* `rtl/core/e203_exu_alu_bjp.v`、`e203_exu_alu_lsuagu.v`：功能单元只描述
+  operand、operation 和握手，不各自再复制算术单元。
+* `rtl/core/e203_exu_oitf.v`：小型 outstanding-instruction table（OITF）。
+* `rtl/core/e203_exu_branchslv.v`、`e203_ifu_litebpu.v`：把分支 target 的
+  计算和分支比较分开布置。
+
+### 12.2 核心秘诀：按“请求者”共享，而不是按“模块名”复制
+
+E203 的 ALU datapath 接收多个 requestor 的 `{op1, op2, operation}`：普通
+ALU、branch/jump、AGU，以及可选的 MULDIV。译码保证同一条单发射指令只会
+激活其中一个 requestor；因此 datapath 只需一套宽加/减、比较、XOR 和移位
+结构。requestor 的宽输入选择采用 one-hot mask/OR 形式，计算结果再回送给
+对应的功能控制单元。
+
+```text
+single issued instruction
+       │
+       ├── ALU request  ─┐
+       ├── BJP request  ─┼─> shared operand/op mux
+       ├── AGU request  ─┤          │
+       └── MULDIV uop   ─┘          v
+                                shared datapath
+                                      │
+                  result/flags ──────┴──> selected requestor
+```
+
+这里真正节省的不是“把三个模块合成一个大模块”，而是让 AGU、BJP 和 MULDIV
+控制器不再各自实例化 32-bit adder/subtractor/comparator。功能单元保留协议、
+状态和异常判断；算术资源只保留一份。
+
+### 12.3 E203 的三个关键配套做法
+
+| 做法 | E203 结构 | 可复用的原则 |
+| --- | --- | --- |
+| 共享 datapath | `e203_exu_alu_dpath.v` 将 add/sub、signed/unsigned compare、EQ/NE compare、shift 等集中；BJP/AGU 仅发起微操作请求 | 只有在 requestor 互斥或已被仲裁时，才共享宽算术单元 |
+| 长指令表 | `e203_exu_oitf.v` 只保存 valid、rd、写使能、PC 等退休真正需要的元数据，并用小 CAM 做 RAW/WAW 检查 | 不要为每个功能单元保存整份 payload；transport tag 与 architectural live 应分开 |
+| 缓冲与握手 | AGU/MULDIV 可在共享 buffer 中保留中间值；valid-ready 定义 owner，避免用宽全局 stall 维持状态 | 用窄 token/slot 维持协议，把宽数据限制在局部 datapath |
+
+另外，E203 把 branch compare 放入共享 ALU，但把 branch target 的产生放在 IFU
+预测/branch-solver 一侧。这样一条条件分支不会要求同一条加法链同时完成
+`rs1-rs2` 比较和 `PC+imm` target 计算。这是它能做资源复用而不形成不可能的
+同周期双操作的关键。
+
+### 12.4 对 Alkaid P3 的直接映射
+
+P3 是单发射、低频、面积优先配置，适合吸收 E203 的“功能单元提出微操作，
+共享 datapath 执行”思想；但 P3 仍必须保持其 CoreMark 排序和精确异常/flush
+协议。
+
+| P3 项目 | 当前事实 | E203 启示 | 接受条件 |
+| --- | --- | --- | --- |
+| BRU 条件比较 | 已由 `exu_alu` 的 EQ/SLT/SLTU flag 解决，P3 不再有独立 branch comparator | 保持这条复用，不恢复 BRU compare tree | 分支/跳转 ISA、CoreMark、route 均不退化 |
+| AGU 地址 | 当前 `dispatch_logic` 已让 MEM `rs1+imm` 与 BJP `PC+imm` 共用一条 dispatch adder | 只有当 branch target 已在 IFU/独立前置位置可得时，才能让 MEM address 改用 ALU adder 而真正少一条链 | 不可引入 address/hot-cache 组合环；性能配置的 LSU 协议不变 |
+| DIV/MULDIV | P3 的多周期 DIV 是少数可以和 ALU 串行互斥的 requestor | 优先评估复用现有 ALU add/sub 链；独立“窄 subtractor + 多阶段 FSM”必须以综合数据证明其确有收益 | `rv32um` DIV/DIVU/REM/REMU 必须通过；forward-progress 有界 |
+| HDU/WBU | P3 需要小型 tag/CAM 和精确 flush liveness，而不是 E203 的完整 OITF 原样复制 | 仅保留退休、RAW/WAW 和 flush 必需元数据；删除重复 owner map/宽 payload | 不允许 killed response 写 GPR；同 edge 完成/分配语义需测试 |
+
+### 12.5 不应直接照搬的部分
+
+1. **不能把 P3 强行压成 E203 的单加法器而不处理分支 target。** 条件分支同拍
+   需要比较和 target；若 target 仍在 EX 计算，单加法器会把二者串行化，通常会
+   增加 branch penalty 并破坏 P3 高于 P4 的性能要求。
+2. **不能直接移植 E203 OITF。** Alkaid 的 commit ID、LSU 响应、WBU 优先级和
+   precise flush 语义不同；应借鉴“最小元数据 + tag liveness”，不能照抄接口。
+3. **WBU 不以 FPGA primitive 伪造面积优势。** E203 思路应通过 portable RTL、
+   一热选择和状态复用实现；Alkaid P3 的 WBU 仍禁止用 `CARRY4` 等原语做数据 mux。
+4. **不因面积牺牲默认配置或测试覆盖。** 任何 P3 专属 generate 分支必须使 P4/P5
+   的结构保持不变，并按各自配置重新验证。
+
+已有一次反例说明为什么必须量化：曾实现过 P3 专属的 18-bit 两半减法器，将一次
+RV32 DIV 拆成更多相位。虽然它缩短了每拍的 carry 链，但状态、片段 mux、符号恢复
+和额外寄存器抵消了收益；A200T OOC 中 `u_div` 约为 375 LUT，而当前一拍一位的
+实现约为 340 LUT。因此“把减法器做窄”本身不是面积优化结论；更接近 E203 的候选
+是让多周期 DIV 在 ALU 空闲时借用已有的 add/sub datapath，并单独测量输入 mux 的
+代价。
+
+### 12.6 采用顺序
+
+1. 先量化 P3 hierarchy，处理真实大头（HDU、WBU、DIV、LSU），不要只按代码印象
+   改 BRU/AGU。
+2. 对互斥的 ALU/BRU/AGU/MULDIV 请求建立显式资源所有权和 ready 协议，再移动
+   运算器；不要先删单元、后补冒险处理。
+3. 先验证功能和 CoreMark，再以 A200T full route 判断面积/时序；OOC 只用于筛选。
+4. 每个共享化实验单独 checkpoint，记录被消除的硬件、增加的 state、PPA 和性能。

@@ -26,7 +26,10 @@
 
 module exu_bypass_bank #(
     parameter bit ENABLE_MISALIGNED_DATA     = 1'b0,
-    parameter bit USE_ASSOC_BYPASS_SELECT    = ENABLE_MISALIGNED_DATA
+    parameter bit USE_ASSOC_BYPASS_SELECT    = ENABLE_MISALIGNED_DATA,
+    // P3/P4 resolve branches from shared ALU flags.  Retain this local cone
+    // only for profiles that consume it directly.
+    parameter bit ENABLE_LOCAL_BRANCH_COMPARE = 1'b1
 ) (
     input wire clk,
     input wire rst_n,
@@ -112,12 +115,11 @@ module exu_bypass_bank #(
     wire [`REG_DATA_WIDTH-1:0] mul_data_op1 = mul_bank0;
     wire [`REG_DATA_WIDTH-1:0] mul_data_op2 = mul_bank0;
 
-    // Keep the conditional-branch compare cone at the bank boundary.  The
-    // shared bypass outputs below also feed ALU, MUL and store data paths; using
-    // those buses for branch resolution makes their mux nodes both physically
-    // remote and high fanout.  These branch-only selects read the same bank Qs
-    // and fall back to the dispatch payload whenever no bypass source is
-    // selected.  No state or extra branch latency is introduced.
+    generate
+        if (ENABLE_LOCAL_BRANCH_COMPARE) begin : gen_local_branch_compare
+    // Keep the conditional-branch compare cone at the bank boundary for
+    // profiles that use it directly.  P3/P4 do not elaborate this branch and
+    // instead consume the flags produced by the shared ALU operation.
     wire [`REG_DATA_WIDTH-1:0] branch_alu_data_op1 =
         bypass_bank_op1_i ? alu_bank1 : alu_bank0;
     wire [`REG_DATA_WIDTH-1:0] branch_alu_data_op2 =
@@ -145,7 +147,6 @@ module exu_bypass_bank #(
     // tree.  Equality shares the same four byte groups and never waits for an
     // ordered comparison.  The signed result differs only in the ordering of
     // the most-significant byte, so the three lower groups are shared.
-    generate
         if (`REG_DATA_WIDTH == 32) begin : gen_balanced_branch_compare_rv32
             wire [3:0] branch_byte_eq;
             wire [3:0] branch_byte_lt_unsigned;
@@ -212,7 +213,6 @@ module exu_bypass_bank #(
             assign branch_compare_lt_unsigned =
                 branch_compare_sub[`REG_DATA_WIDTH];
         end
-    endgenerate
 
     // The request-qualified branch mode is encoded before this late data
     // cone: 00=none, 01=equal, 10=signed-less-than and 11=unsigned-less-than.
@@ -233,6 +233,10 @@ module exu_bypass_bank #(
         endcase
     end
     assign cond_branch_taken_o = cond_branch_taken;
+        end else begin : gen_no_local_branch_compare
+            assign cond_branch_taken_o = 1'b0;
+        end
+    endgenerate
 
     generate
         if (USE_ASSOC_BYPASS_SELECT) begin : gen_assoc_bypass_select
