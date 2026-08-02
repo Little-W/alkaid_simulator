@@ -143,6 +143,10 @@ module dispatch #(
     output wire                        wb_alloc_valid_o,
     output wire [ `REG_ADDR_WIDTH-1:0] wb_alloc_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] wb_alloc_commit_id_o,
+    // Cancels the deferred youngest allocation when a redirect rolls it
+    // back before WBU's owner map consumes it.
+    output wire                        wb_alloc_rollback_o,
+    output wire [`COMMIT_ID_WIDTH-1:0] wb_alloc_rollback_commit_id_o,
     output wire [(1 << `COMMIT_ID_WIDTH)-1:0] stage3_arch_live_o,
     output wire                         stage3_tag_valid_o,
     output wire [ `REG_ADDR_WIDTH-1:0]  stage3_tag_waddr_o,
@@ -340,6 +344,7 @@ module dispatch #(
     reg dispatch_flush_preserve_q;
     reg wait_retire_event_q;
     reg hdu_alloc_event_q;
+    reg [`COMMIT_ID_WIDTH-1:0] hdu_alloc_commit_id_q;
     reg [`DECINFO_WIDTH-1:0] wait_dec_info_bus;
     reg [`REG_DATA_WIDTH-1:0] wait_dec_imm;
     reg [`INST_ADDR_WIDTH-1:0] wait_dec_pc;
@@ -910,16 +915,38 @@ module dispatch #(
         current_rs1_dep_issue_wait ? hdu_long_inst_id : hdu_rs1_dep_id;
     wire [`COMMIT_ID_WIDTH-1:0] current_rs2_capture_dep_id =
         current_rs2_dep_issue_wait ? hdu_long_inst_id : hdu_rs2_dep_id;
+    // A variable-latency load may complete on the same edge that a dependent
+    // instruction is captured into the wait slot.  HDU deliberately retains
+    // that LSU dependency for this edge; consume the committed architectural
+    // value directly rather than snapshotting the stale register-file value.
+    // Exclude a dependency on the older wait instruction allocated on this
+    // edge: equal two-bit commit IDs do not imply the same producer.
+    wire current_rs1_commit_wakeup =
+        !current_rs1_dep_issue_wait && hdu_rs1_dep_valid &&
+        commit_wait_wakeup && (hdu_rs1_dep_id == commit_id_i) &&
+        (reg1_raddr_i != `ZeroReg) &&
+        (commit_reg_waddr_i == reg1_raddr_i);
+    wire current_rs2_commit_wakeup =
+        !current_rs2_dep_issue_wait && hdu_rs2_dep_valid &&
+        commit_wait_wakeup && (hdu_rs2_dep_id == commit_id_i) &&
+        (reg2_raddr_i != `ZeroReg) &&
+        (commit_reg_waddr_i == reg2_raddr_i);
     // On every real capture, blocked and bypassable are a partition of a
     // valid HDU dependency.  Readiness therefore reduces to "no dependency"
     // (plus the dependency on the older wait instruction), avoiding the late
     // capture/blocked reconvergence on the speculative prewrite endpoints.
     wire current_rs1_capture_ready =
-        !(current_rs1_dep_issue_wait || hdu_rs1_dep_valid);
+        !current_rs1_dep_issue_wait &&
+        (!hdu_rs1_dep_valid || current_rs1_commit_wakeup);
     wire current_rs2_capture_ready =
-        !(current_rs2_dep_issue_wait || hdu_rs2_dep_valid);
-    wire [`REG_DATA_WIDTH-1:0] current_rs1_wait_capture_data = current_rs1_capture_data;
-    wire [`REG_DATA_WIDTH-1:0] current_rs2_wait_capture_data = current_rs2_capture_data;
+        !current_rs2_dep_issue_wait &&
+        (!hdu_rs2_dep_valid || current_rs2_commit_wakeup);
+    wire [`REG_DATA_WIDTH-1:0] current_rs1_wait_capture_data =
+        current_rs1_commit_wakeup ? commit_reg_wdata_i :
+                                    current_rs1_capture_data;
+    wire [`REG_DATA_WIDTH-1:0] current_rs2_wait_capture_data =
+        current_rs2_commit_wakeup ? commit_reg_wdata_i :
+                                    current_rs2_capture_data;
 
     generate
         if (ENABLE_LSU_HOT_CACHE) begin : gen_dispatch_lsu_hot_cache
@@ -1989,6 +2016,8 @@ module dispatch #(
     assign wb_alloc_valid_o = hdu_inst_we_en;
     assign wb_alloc_waddr_o = issue_reg_waddr;
     assign wb_alloc_commit_id_o = hdu_long_inst_id;
+    assign wb_alloc_rollback_o = hdu_flush_rollback;
+    assign wb_alloc_rollback_commit_id_o = hdu_alloc_commit_id_q;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -1997,6 +2026,7 @@ module dispatch #(
             dispatch_flush_preserve_q <= 1'b0;
             wait_retire_event_q <= 1'b0;
             hdu_alloc_event_q <= 1'b0;
+            hdu_alloc_commit_id_q <= {`COMMIT_ID_WIDTH{1'b0}};
             preserve_wait_on_flush <= 1'b0;
         end else begin
             // The EXU redirect now terminates at this raw one-bit event flop.
@@ -2009,6 +2039,9 @@ module dispatch #(
             wait_retire_event_q <=
                 issue_hdu_accept && issue_from_wait && !capture_current_pre;
             hdu_alloc_event_q <= hdu_inst_we_en;
+            if (hdu_inst_we_en) begin
+                hdu_alloc_commit_id_q <= hdu_long_inst_id;
+            end
             preserve_wait_on_flush <= issue_current_bjp_over_wait_early;
         end
     end

@@ -241,9 +241,16 @@ module hdu #(
     // on the look-ahead sidecar load; no current-address owner-match shadow is
     // added.  The allocation accepted on this edge is overlaid separately so
     // it is already visible to the next ID payload.
-    wire next_rs1_owner_forward = owner_alloc_valid_q &&
+    // A redirect removes the youngest allocation on this edge.  Do not let
+    // the one-cycle owner-forward token resurrect that killed producer in a
+    // following dependency query.
+    wire owner_alloc_rollback_match =
+        rollback_last_push && (prev_fifo_push_id == owner_alloc_id_q);
+    wire owner_alloc_live_q =
+        owner_alloc_valid_q && !owner_alloc_rollback_match;
+    wire next_rs1_owner_forward = owner_alloc_live_q &&
         (owner_alloc_addr_q == next_rs1_addr_i);
-    wire next_rs2_owner_forward = owner_alloc_valid_q &&
+    wire next_rs2_owner_forward = owner_alloc_live_q &&
         (owner_alloc_addr_q == next_rs2_addr_i);
     wire [`COMMIT_ID_WIDTH-1:0] next_rs1_base_id =
         next_rs1_owner_forward ? owner_alloc_id_q :
@@ -278,6 +285,15 @@ module hdu #(
         id_to_onehot(commit_id_i) : {FIFO_DEPTH{1'b0}};
     wire [FIFO_DEPTH-1:0] rollback_oh = rollback_last_push ?
         id_to_onehot(prev_fifo_push_id) : {FIFO_DEPTH{1'b0}};
+    // A delayed LSU result is captured in an EXU-local bypass bank and then
+    // committed through WBU in the same cycle.  Keep its dependency visible
+    // for that edge so dispatch can capture the real completion value instead
+    // of the stale register-file read.
+    wire lsu_bypass_commit_same =
+        lsu_load_bypass_i && commit_valid_i &&
+        (lsu_load_bypass_id_i == commit_id_i);
+    wire [FIFO_DEPTH-1:0] held_commit_kill_oh =
+        lsu_bypass_commit_same ? {FIFO_DEPTH{1'b0}} : commit_oh;
     // With the decoded ID payload register removed, next_rs*_addr_i is the
     // live instruction's address rather than a one-cycle look-ahead. Query
     // the owner map directly in that profile; owner_alloc_q supplies the
@@ -301,8 +317,10 @@ module hdu #(
     wire [FIFO_DEPTH-1:0] rs2_query_oh =
         (PIPELINE_STAGES == 4) ? direct_rs2_dep_oh :
         registered_rs2_dep_oh;
-    wire [FIFO_DEPTH-1:0] rs1_live_oh = rs1_query_oh & ~commit_oh;
-    wire [FIFO_DEPTH-1:0] rs2_live_oh = rs2_query_oh & ~commit_oh;
+    wire [FIFO_DEPTH-1:0] rs1_live_oh =
+        rs1_query_oh & ~held_commit_kill_oh;
+    wire [FIFO_DEPTH-1:0] rs2_live_oh =
+        rs2_query_oh & ~held_commit_kill_oh;
     // Registered profiles already retain the encoded identity.  Use it
     // directly for LSU/MUL comparisons and payload selection instead of
     // decoding the reconstructed one-hot query back into the same two bits.
@@ -659,7 +677,7 @@ module hdu #(
     // second procedural writer even though the initial block only establishes
     // power-up contents.
     always @(posedge clk) begin
-        if (owner_alloc_valid_q) begin
+        if (owner_alloc_live_q) begin
             latest_owner_rs1[owner_alloc_addr_q] <= owner_alloc_id_q;
             latest_owner_rs2[owner_alloc_addr_q] <= owner_alloc_id_q;
         end

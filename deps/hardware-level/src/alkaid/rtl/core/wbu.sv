@@ -35,6 +35,10 @@ module wbu #(
     input wire                        alloc_valid_i,
     input wire [ `REG_ADDR_WIDTH-1:0] alloc_waddr_i,
     input wire [`COMMIT_ID_WIDTH-1:0] alloc_commit_id_i,
+    // A redirect may cancel the youngest allocation before this module's
+    // deferred owner-map update observes it.
+    input wire                        alloc_rollback_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] alloc_rollback_commit_id_i,
     // P3 fixed-ticket liveness prevents a flushed response from updating
     // GPRs.
     input wire [(1 << `COMMIT_ID_WIDTH)-1:0] stage3_arch_live_i,
@@ -431,12 +435,16 @@ module wbu #(
     reg                        wb_alloc_valid_q;
     reg [ `REG_ADDR_WIDTH-1:0] wb_alloc_waddr_q;
     reg [`COMMIT_ID_WIDTH-1:0] wb_alloc_commit_id_q;
+    wire wb_alloc_rollback_match =
+        alloc_rollback_i &&
+        (alloc_rollback_commit_id_i == wb_alloc_commit_id_q);
+    wire wb_alloc_live_q = wb_alloc_valid_q && !wb_alloc_rollback_match;
 
     wire lsu_pending_owner_forward_now =
         (PIPELINE_STAGES == 3) && alloc_valid_i &&
         (alloc_waddr_i == lsu_pending_reg_waddr_i);
     wire lsu_pending_owner_forward =
-        wb_alloc_valid_q &&
+        wb_alloc_live_q &&
         (wb_alloc_waddr_q == lsu_pending_reg_waddr_i);
     wire lsu_pending_owner_match =
         (lsu_pending_reg_waddr_i != `ZeroReg) &&
@@ -450,7 +458,7 @@ module wbu #(
         (PIPELINE_STAGES == 3) && alloc_valid_i &&
         (alloc_waddr_i == lsu_hot_reg_waddr_i);
     wire lsu_hot_owner_forward =
-        wb_alloc_valid_q &&
+        wb_alloc_live_q &&
         (wb_alloc_waddr_q == lsu_hot_reg_waddr_i);
     wire lsu_hot_owner_match =
         (lsu_hot_reg_waddr_i != `ZeroReg) &&
@@ -564,7 +572,7 @@ module wbu #(
         (PIPELINE_STAGES == 3) && alloc_valid_i &&
         (alloc_waddr_i == non_lsu_reg_waddr);
     wire non_lsu_owner_forward =
-        wb_alloc_valid_q && (wb_alloc_waddr_q == non_lsu_reg_waddr);
+        wb_alloc_live_q && (wb_alloc_waddr_q == non_lsu_reg_waddr);
     wire non_lsu_owner_match =
         non_lsu_valid && (non_lsu_reg_waddr != `ZeroReg) &&
         (non_lsu_owner_forward_now ?
@@ -610,7 +618,7 @@ module wbu #(
     end
 
     always_ff @(posedge clk) begin
-        if (wb_alloc_valid_q) begin
+        if (wb_alloc_live_q) begin
             wb_reg_owner[wb_alloc_waddr_q] <= wb_alloc_commit_id_q;
             wb_reg_owner_lsu_pending[wb_alloc_waddr_q] <=
                 wb_alloc_commit_id_q;

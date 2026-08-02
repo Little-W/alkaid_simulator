@@ -333,6 +333,8 @@ module core_top #(
     wire dispatch_wb_alloc_valid_o;
     wire [`REG_ADDR_WIDTH-1:0] dispatch_wb_alloc_waddr_o;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_wb_alloc_commit_id_o;
+    wire dispatch_wb_alloc_rollback_o;
+    wire [`COMMIT_ID_WIDTH-1:0] dispatch_wb_alloc_rollback_commit_id_o;
     wire [(1 << `COMMIT_ID_WIDTH)-1:0] dispatch_stage3_arch_live_o;
     wire dispatch_stage3_tag_query_valid_o;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_stage3_tag_query_id_o;
@@ -881,6 +883,9 @@ module core_top #(
         .wb_alloc_valid_o     (dispatch_wb_alloc_valid_o),
         .wb_alloc_waddr_o     (dispatch_wb_alloc_waddr_o),
         .wb_alloc_commit_id_o (dispatch_wb_alloc_commit_id_o),
+        .wb_alloc_rollback_o  (dispatch_wb_alloc_rollback_o),
+        .wb_alloc_rollback_commit_id_o
+            (dispatch_wb_alloc_rollback_commit_id_o),
         .stage3_arch_live_o   (dispatch_stage3_arch_live_o),
         .stage3_tag_valid_o   (dispatch_stage3_tag_valid_o),
         .stage3_tag_waddr_o   (dispatch_stage3_tag_waddr_o),
@@ -1264,6 +1269,9 @@ module core_top #(
         .alloc_valid_i    (dispatch_wb_alloc_valid_o),
         .alloc_waddr_i    (dispatch_wb_alloc_waddr_o),
         .alloc_commit_id_i(dispatch_wb_alloc_commit_id_o),
+        .alloc_rollback_i (dispatch_wb_alloc_rollback_o),
+        .alloc_rollback_commit_id_i
+            (dispatch_wb_alloc_rollback_commit_id_o),
         .stage3_arch_live_i(dispatch_stage3_arch_live_o),
         .stage3_tag_valid_i(dispatch_stage3_tag_valid_o),
         .stage3_tag_waddr_i(dispatch_stage3_tag_waddr_o),
