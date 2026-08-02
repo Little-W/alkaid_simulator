@@ -79,6 +79,21 @@
 `define LSU_HOT_CACHE_WAYS 1
 `endif
 
+// Optional AXI-Lite master-ingress transport/cache features.  They remain
+// independent of the LSU-local hot cache and default to direct transport.
+`ifndef M0_AXI_PINGPONG_STAGES
+`define M0_AXI_PINGPONG_STAGES 0
+`endif
+`ifndef M1_AXI_PINGPONG_STAGES
+`define M1_AXI_PINGPONG_STAGES 0
+`endif
+`ifndef ENABLE_DCACHE
+`define ENABLE_DCACHE 0
+`endif
+`ifndef DCACHE_ENTRIES
+`define DCACHE_ENTRIES 64
+`endif
+
 `ifndef BPU_BHT_ENTRIES
 `define BPU_BHT_ENTRIES 32
 `endif

@@ -662,6 +662,292 @@ proc alkaid_lsu_xgui_param_enable_proc {name} {
     return ""
 }
 
+proc alkaid_axi_cache_parameter_specs {} {
+    return [list \
+        [list M0_AXI_PINGPONG_STAGES "M0 AXI Pingpong Stages" "M0 AXI乒乓缓冲级数" \
+            "Number of optional two-entry pingpong stages between AXI M0 and the interconnect. Set zero for a direct connection." 0 0 2 47 0] \
+        [list M1_AXI_PINGPONG_STAGES "M1 AXI Pingpong Stages" "M1 AXI乒乓缓冲级数" \
+            "Number of optional two-entry pingpong stages between AXI M1 and the interconnect. Set zero for a direct connection." 0 0 2 48 0] \
+        [list ENABLE_DCACHE "Enable AXI M1 Data Cache" "启用AXI M1数据缓存" \
+            "Enable the optional write-through data cache on the AXI M1 data path." 0 0 1 49 1] \
+        [list DCACHE_ENTRIES "Data Cache Entries" "数据缓存条目数" \
+            "Direct-mapped AXI M1 data-cache entry count; use a power of two from 2 through 1024." 64 2 1024 50 0]]
+}
+
+proc alkaid_axi_cache_geometry_param_names {} {
+    return [list DCACHE_ENTRIES]
+}
+
+# P6 packaging exposed these generic cache/bus controls even though the
+# current P3/P4/P5 alkaid_soc_top no longer has matching RTL parameters.  A
+# stale component.xml causes Vivado to regenerate a wrapper that instantiates
+# non-existent parameters after the new sources are copied.  This is a narrow,
+# explicit schema migration: it removes only retired P6 fields and leaves the
+# supported ENABLE_DCACHE/DCACHE_ENTRIES fields in place for their new M1
+# ingress-cache meaning.
+proc migrate_retired_p6_cache_component_parameters {component_xml} {
+    if {![file exists $component_xml]} {
+        return
+    }
+
+    set fp [open $component_xml r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    foreach name {BUS_PIPE_STAGES ENABLE_ICACHE ICACHE_ENTRIES} {
+        set content [remove_xml_named_block $content modelParameter $name changed]
+        set content [remove_xml_named_block $content parameter $name changed]
+    }
+
+    if {$changed} {
+        set fp [open $component_xml w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Migrated retired P6 cache parameters out of $component_xml"
+    }
+}
+
+proc migrate_retired_p6_cache_xgui_parameters {xgui_tcl} {
+    if {![file exists $xgui_tcl]} {
+        return
+    }
+
+    set fp [open $xgui_tcl r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    foreach name {BUS_PIPE_STAGES ENABLE_ICACHE ICACHE_ENTRIES} {
+        set content [remove_tcl_proc $content "update_PARAM_VALUE.$name" changed]
+        set content [remove_tcl_proc $content "validate_PARAM_VALUE.$name" changed]
+        set content [remove_tcl_proc $content "update_MODELPARAM_VALUE.$name" changed]
+        set content [remove_tcl_proc $content "update_PARAM_ENABLEMENT.$name" changed]
+    }
+
+    if {$changed} {
+        set fp [open $xgui_tcl w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Migrated retired P6 cache XGUI parameters out of $xgui_tcl"
+    }
+}
+
+proc ensure_alkaid_axi_cache_component_parameters {component_xml} {
+    if {![file exists $component_xml]} {
+        puts "WARNING: IP component.xml not found: $component_xml"
+        return
+    }
+
+    set fp [open $component_xml r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    set min_axi_cache_core_revision 100
+    set model_anchor "    </spirit:modelParameters>\n  </spirit:model>\n"
+    set user_anchor "  </spirit:parameters>\n  <spirit:vendorExtensions>\n"
+
+    foreach spec [alkaid_axi_cache_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+
+        if {[string first "MODELPARAM_VALUE.$name" $content] < 0} {
+            set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>$name</spirit:name>\n        <spirit:displayName>$model_display</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.$name\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.$name&apos;))\" spirit:order=\"$order\" spirit:minimum=\"$minimum\" spirit:maximum=\"$maximum\" spirit:rangeType=\"long\">$default_value</spirit:value>\n      </spirit:modelParameter>\n"
+            set content [insert_text_before_anchor $content $model_anchor $model_param \
+                "$name model parameter" $component_xml]
+            set changed 1
+        }
+
+        if {[string first "spirit:id=\"PARAM_VALUE.$name\"" $content] < 0} {
+            if {$is_bool} {
+                set value_attrs "spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.$name\" spirit:choiceRef=\"choice_pairs_alkaid_onoff\" spirit:order=\"$order\""
+            } else {
+                set value_attrs "spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.$name\" spirit:order=\"$order\" spirit:minimum=\"$minimum\" spirit:maximum=\"$maximum\" spirit:rangeType=\"long\""
+            }
+            set user_param "    <spirit:parameter>\n      <spirit:name>$name</spirit:name>\n      <spirit:displayName>$user_display</spirit:displayName>\n      <spirit:description>$description</spirit:description>\n      <spirit:value $value_attrs>$default_value</spirit:value>\n    </spirit:parameter>\n"
+            set content [insert_text_before_anchor $content $user_anchor $user_param \
+                "$name user parameter" $component_xml]
+            set changed 1
+        }
+
+        set content [set_xml_value_by_id $content "PARAM_VALUE.$name" $default_value changed]
+        set content [set_xml_value_by_id $content "MODELPARAM_VALUE.$name" $default_value changed]
+        set content [set_xml_range_by_id $content "PARAM_VALUE.$name" $minimum $maximum changed]
+        set content [set_xml_range_by_id $content "MODELPARAM_VALUE.$name" $minimum $maximum changed]
+    }
+
+    set old_content $content
+    set content [string map [list \
+        "Enable the local direct-mapped data cache. The six-stage profile enables it by default." \
+        "Enable the optional write-through data cache on the AXI M1 data path." \
+        "Direct-mapped data-cache entry count; use a power of two from 1 through 128." \
+        "Direct-mapped AXI M1 data-cache entry count; use a power of two from 2 through 1024."] $content]
+    if {$content ne $old_content} {
+        set changed 1
+    }
+
+    foreach name [alkaid_axi_cache_geometry_param_names] {
+        set dependency "([alkaid_xml_param_dep ENABLE_DCACHE] = 1)"
+        set content [alkaid_xml_set_named_block_enablement \
+            $content parameter $name parameterInfo PARAM_ENABLEMENT $dependency false changed]
+    }
+
+    if {[regexp {<xilinx:coreRevision>([0-9]+)</xilinx:coreRevision>} \
+            $content match core_revision]} {
+        if {$core_revision < $min_axi_cache_core_revision} {
+            regsub {<xilinx:coreRevision>[0-9]+</xilinx:coreRevision>} \
+                $content "<xilinx:coreRevision>$min_axi_cache_core_revision</xilinx:coreRevision>" content
+            set changed 1
+        } elseif {$changed} {
+            set next_core_revision [expr {$core_revision + 1}]
+            regsub {<xilinx:coreRevision>[0-9]+</xilinx:coreRevision>} \
+                $content "<xilinx:coreRevision>$next_core_revision</xilinx:coreRevision>" content
+            set changed 1
+        }
+    }
+
+    if {$changed} {
+        set fp [open $component_xml w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Registered AXI pingpong and data-cache IP parameters in $component_xml"
+    }
+}
+
+proc alkaid_axi_cache_xgui_update_param_proc {name} {
+    return [format {proc update_PARAM_VALUE.%s { PARAM_VALUE.%s } {}
+} $name $name]
+}
+
+proc alkaid_axi_cache_xgui_validate_param_proc {name} {
+    if {$name in {M0_AXI_PINGPONG_STAGES M1_AXI_PINGPONG_STAGES}} {
+        return [format {proc validate_PARAM_VALUE.%s { PARAM_VALUE.%s } {
+  set value [get_property value ${PARAM_VALUE.%s}]
+  if {![string is integer -strict $value]} {
+    return false
+  }
+  return [expr {$value >= 0 && $value <= 2}]
+}
+} $name $name $name]
+    }
+
+    if {$name eq "ENABLE_DCACHE"} {
+        return [format {proc validate_PARAM_VALUE.%s { PARAM_VALUE.%s } {
+  set value [get_property value ${PARAM_VALUE.%s}]
+  return [expr {$value in {0 1}}]
+}
+} $name $name $name]
+    }
+
+    if {$name eq "DCACHE_ENTRIES"} {
+        return [format {proc validate_PARAM_VALUE.%s { PARAM_VALUE.%s } {
+  set value [get_property value ${PARAM_VALUE.%s}]
+  if {![string is integer -strict $value]} {
+    return false
+  }
+  return [expr {$value >= 2 && $value <= 1024 && ($value & ($value - 1)) == 0}]
+}
+} $name $name $name]
+    }
+
+    return ""
+}
+
+proc alkaid_axi_cache_xgui_model_param_proc {name} {
+    return [format {proc update_MODELPARAM_VALUE.%s { MODELPARAM_VALUE.%s PARAM_VALUE.%s } {
+  set_property value [get_property value ${PARAM_VALUE.%s}] ${MODELPARAM_VALUE.%s}
+}
+} $name $name $name $name $name]
+}
+
+proc alkaid_axi_cache_xgui_param_enable_proc {name} {
+    return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_DCACHE } {
+  set cache_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_DCACHE}]]
+  set_property enabled $cache_on ${PARAM_ENABLEMENT.%s}
+}
+} $name $name $name]
+}
+
+proc ensure_alkaid_axi_cache_xgui_parameters {xgui_tcl} {
+    if {![file exists $xgui_tcl]} {
+        puts "WARNING: IP XGUI Tcl not found: $xgui_tcl"
+        return
+    }
+
+    set fp [open $xgui_tcl r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    set param_proc_anchor "proc update_MODELPARAM_VALUE.ENABLE_RV64"
+
+    foreach spec [alkaid_axi_cache_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        set update_proc [string trimright [alkaid_axi_cache_xgui_update_param_proc $name]]
+        set validate_proc [string trimright [alkaid_axi_cache_xgui_validate_param_proc $name]]
+
+        if {[string first "proc update_PARAM_VALUE.$name " $content] < 0} {
+            set content [insert_text_before_anchor $content $param_proc_anchor \
+                "\n${update_proc}\n${validate_proc}\n" "$name XGUI parameter procs" $xgui_tcl]
+            set changed 1
+        } else {
+            set content [replace_tcl_proc $content "update_PARAM_VALUE.$name" $update_proc changed]
+            if {[string first "proc validate_PARAM_VALUE.$name " $content] < 0} {
+                set content [insert_text_before_anchor $content $param_proc_anchor \
+                    "\n${validate_proc}\n" "$name XGUI validation proc" $xgui_tcl]
+                set changed 1
+            } else {
+                set content [replace_tcl_proc $content "validate_PARAM_VALUE.$name" $validate_proc changed]
+            }
+        }
+
+        set model_proc [string trimright [alkaid_axi_cache_xgui_model_param_proc $name]]
+        if {[string first "proc update_MODELPARAM_VALUE.$name " $content] < 0} {
+            set content [insert_text_before_anchor $content $param_proc_anchor \
+                "\n${model_proc}\n" "$name XGUI model parameter proc" $xgui_tcl]
+            set changed 1
+        } else {
+            set content [replace_tcl_proc $content "update_MODELPARAM_VALUE.$name" $model_proc changed]
+        }
+    }
+
+    foreach name [alkaid_axi_cache_geometry_param_names] {
+        set enable_proc [string trimright [alkaid_axi_cache_xgui_param_enable_proc $name]]
+        if {[string first "proc update_PARAM_ENABLEMENT.$name " $content] < 0} {
+            set content [insert_text_before_anchor $content $param_proc_anchor \
+                "\n${enable_proc}\n" "$name XGUI parameter enablement proc" $xgui_tcl]
+            set changed 1
+        } else {
+            set content [replace_tcl_proc $content "update_PARAM_ENABLEMENT.$name" $enable_proc changed]
+        }
+    }
+
+    # Normalize the generated proc boundaries on the first update too.  The
+    # insertions above intentionally use a leading newline before a stable
+    # anchor; replacing each body once avoids accumulating separator lines on
+    # subsequent metadata refreshes.
+    foreach spec [alkaid_axi_cache_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        set update_proc [string trimright [alkaid_axi_cache_xgui_update_param_proc $name]]
+        set validate_proc [string trimright [alkaid_axi_cache_xgui_validate_param_proc $name]]
+        set model_proc [string trimright [alkaid_axi_cache_xgui_model_param_proc $name]]
+        set content [replace_tcl_proc $content "update_PARAM_VALUE.$name" $update_proc changed]
+        set content [replace_tcl_proc $content "validate_PARAM_VALUE.$name" $validate_proc changed]
+        set content [replace_tcl_proc $content "update_MODELPARAM_VALUE.$name" $model_proc changed]
+    }
+    foreach name [alkaid_axi_cache_geometry_param_names] {
+        set enable_proc [string trimright [alkaid_axi_cache_xgui_param_enable_proc $name]]
+        set content [replace_tcl_proc $content "update_PARAM_ENABLEMENT.$name" $enable_proc changed]
+    }
+
+    if {$changed} {
+        set fp [open $xgui_tcl w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Registered AXI pingpong and data-cache XGUI parameters in $xgui_tcl"
+    }
+}
+
 proc alkaid_mem_init_parameter_specs {} {
     return [list \
         [list INIT_ITCM "Enable ITCM Init" "初始化ITCM" \
@@ -2081,6 +2367,19 @@ proc alkaid_xgui_init_gui_block {} {
     lappend lines {  set_property enabled false ${LSU_HOT_CACHE_DEPTH}}
     lappend lines {}
 
+    lappend lines {  set axi_cache_group [ipgui::add_group $IPINST -name AXI_Interconnect_Cache -parent ${memory_columns} -display_name {AXI Interconnect Cache} -layout vertical]}
+    lappend lines {}
+    foreach spec [alkaid_axi_cache_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        set widget [expr {$is_bool ? " -widget comboBox" : ""}]
+        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${axi_cache_group}$widget\]"
+        lappend lines "  set_property tooltip {$description} \${$name}"
+        if {$name in [alkaid_axi_cache_geometry_param_names]} {
+            lappend lines "  set_property enabled false \${$name}"
+        }
+        lappend lines {}
+    }
+
     foreach spec [alkaid_mem_init_parameter_specs] {
         lassign $spec name model_display user_display description default_value order is_bool
         set widget [expr {$is_bool ? " -widget comboBox" : ""}]
@@ -2665,9 +2964,32 @@ proc configure_alkaid_feature_parameters {} {
     set enable_bpu_corr_pred [verilog_define_bool ENABLE_BPU_CORR_PRED 1]
     set enable_bpu_tage [verilog_define_bool ENABLE_BPU_TAGE 0]
     set pipeline_stages [verilog_define_value PIPELINE_STAGES 5]
+    set m0_axi_pingpong_stages [verilog_define_value M0_AXI_PINGPONG_STAGES 0]
+    set m1_axi_pingpong_stages [verilog_define_value M1_AXI_PINGPONG_STAGES 0]
+    set enable_dcache [verilog_define_bool ENABLE_DCACHE 0]
+    set dcache_entries [verilog_define_value DCACHE_ENTRIES 64]
 
     if {$pipeline_stages ni {3 4 5}} {
         error "Unsupported PIPELINE_STAGES '$pipeline_stages'; use 3, 4 or 5"
+    }
+
+    foreach {name value} [list \
+            M0_AXI_PINGPONG_STAGES $m0_axi_pingpong_stages \
+            M1_AXI_PINGPONG_STAGES $m1_axi_pingpong_stages] {
+        if {![string is integer -strict $value] || $value < 0 || $value > 2} {
+            error "Unsupported $name '$value'; use an integer from 0 through 2"
+        }
+    }
+
+    if {$enable_dcache ni {0 1}} {
+        error "Unsupported ENABLE_DCACHE '$enable_dcache'; use 0 or 1"
+    }
+    if {$enable_dcache} {
+        if {![string is integer -strict $dcache_entries] ||
+                $dcache_entries < 2 || $dcache_entries > 1024 ||
+                ($dcache_entries & ($dcache_entries - 1)) != 0} {
+            error "Unsupported DCACHE_ENTRIES '$dcache_entries'; use a power of two from 2 through 1024"
+        }
     }
 
     if {!$enable_perip_gpio0} {
@@ -2691,6 +3013,10 @@ proc configure_alkaid_feature_parameters {} {
         ENABLE_MISALIGNED_DATA [verilog_define_bool ENABLE_MISALIGNED_DATA 0] \
         ENABLE_LSU_HOT_CACHE $enable_lsu_hot_cache \
         LSU_HOT_CACHE_DEPTH [verilog_define_value LSU_HOT_CACHE_DEPTH 2] \
+        M0_AXI_PINGPONG_STAGES $m0_axi_pingpong_stages \
+        M1_AXI_PINGPONG_STAGES $m1_axi_pingpong_stages \
+        ENABLE_DCACHE $enable_dcache \
+        DCACHE_ENTRIES $dcache_entries \
         INIT_ITCM $init_itcm \
         ITCM_INIT_FILE [verilog_define_string ITCM_INIT_FILE main_itcm.mem] \
         INIT_DTCM $init_dtcm \
@@ -2731,6 +3057,10 @@ proc configure_alkaid_feature_parameters {} {
     foreach {feature value} $feature_values {
         if {$feature eq "LSU_HOT_CACHE_DEPTH" && !$enable_lsu_hot_cache} {
             puts "Skip [get_property NAME $cell] CONFIG.$feature; ENABLE_LSU_HOT_CACHE is disabled"
+            continue
+        }
+        if {$feature in [alkaid_axi_cache_geometry_param_names] && !$enable_dcache} {
+            puts "Skip [get_property NAME $cell] CONFIG.$feature; ENABLE_DCACHE is disabled"
             continue
         }
         if {$feature eq "ITCM_INIT_FILE" && !$init_itcm} {
@@ -2935,14 +3265,18 @@ remove_duplicate_perip_top_sources $ip_component_xml
 remove_stale_ooo_component_sources $ip_component_xml $ip_repo_src
 remove_stale_ooo_component_parameters $ip_component_xml
 remove_stale_ooo_xgui_parameters $ip_xgui_tcl
+migrate_retired_p6_cache_component_parameters $ip_component_xml
+migrate_retired_p6_cache_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_pipeline_component_parameters $ip_component_xml
 ensure_alkaid_hot_cache_component_parameters $ip_component_xml
+ensure_alkaid_axi_cache_component_parameters $ip_component_xml
 ensure_alkaid_mem_init_component_parameters $ip_component_xml
 ensure_alkaid_perip_component_parameters $ip_component_xml
 ensure_alkaid_bpu_component_parameters $ip_component_xml
 ensure_alkaid_build_component_parameters $ip_component_xml
 ensure_alkaid_pipeline_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_hot_cache_xgui_parameters $ip_xgui_tcl
+ensure_alkaid_axi_cache_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_mem_init_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_perip_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_bpu_xgui_parameters $ip_xgui_tcl
@@ -2958,6 +3292,10 @@ ensure_component_source_file $ip_component_xml \
     "src/enhanced_bpu.sv" "src/sbpu.sv"
 ensure_component_source_file $ip_component_xml \
     "src/hot_cache_pending_match.sv" "src/dispatch.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/axi_lite_pingpong.sv" "src/axi_interconnect.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/axi_lite_dcache.sv" "src/axi_lite_pingpong.sv"
 remove_stale_alkaid_soc_ip_cache_dirs $project_path
 
 open_project $project_path
@@ -3020,6 +3358,8 @@ ensure_generated_ip_source_files $project_path "exu_bypass_bank.sv" "exu_bru.sv"
 ensure_generated_ip_source_files $project_path "rvc_decompressor.sv" "ifu.sv"
 ensure_generated_ip_source_files $project_path "ifu_c_stream.sv" "rvc_decompressor.sv"
 ensure_generated_ip_source_files $project_path "enhanced_bpu.sv" "sbpu.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_pingpong.sv" "axi_interconnect.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_dcache.sv" "axi_lite_pingpong.sv"
 remove_generated_duplicate_perip_top_sources $project_path
 sync_current_ipshared $project_path $ip_repo_src
 remove_stale_alkaid_soc_products $project_path

@@ -37,6 +37,12 @@ module alkaid_soc_top #(
     parameter bit ENABLE_LSU_HOT_CACHE   = `ENABLE_LSU_HOT_CACHE,
     parameter int LSU_HOT_CACHE_DEPTH    = `LSU_HOT_CACHE_DEPTH,
     parameter int LSU_HOT_CACHE_WAYS     = `LSU_HOT_CACHE_WAYS,
+    // Interconnect ingress features are independent of the LSU-local L0.
+    // STAGES=0 and ENABLE_DCACHE=0 preserve the direct M0/M1 baseline.
+    parameter int M0_AXI_PINGPONG_STAGES = `M0_AXI_PINGPONG_STAGES,
+    parameter int M1_AXI_PINGPONG_STAGES = `M1_AXI_PINGPONG_STAGES,
+    parameter bit ENABLE_DCACHE          = `ENABLE_DCACHE,
+    parameter int DCACHE_ENTRIES         = `DCACHE_ENTRIES,
     parameter bit INIT_ITCM              = `INIT_ITCM,
     parameter string ITCM_INIT_FILE      = `ITCM_INIT_FILE,
     parameter bit INIT_DTCM              = `INIT_DTCM,
@@ -312,6 +318,10 @@ module alkaid_soc_top #(
     // the performance profile.
     localparam bit USE_LEGACY_BPU =
         (ENABLE_LSU_HOT_CACHE || !ENABLE_BPU_ENHANCED);
+    // M1 ping-pong and a cache make DTCM response timing elastic.  Do not let
+    // the core publish a fixed-latency bypass token in those configurations.
+    localparam bit USE_DTCM_LOAD_LOOKAHEAD =
+        (M1_AXI_PINGPONG_STAGES == 0) && !ENABLE_DCACHE;
 
     // alkaid处理器核模块例化
     core_top #(
@@ -324,6 +334,7 @@ module alkaid_soc_top #(
         .ENABLE_A              (ENABLE_A),
         .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
         .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
+        .ENABLE_DTCM_LOAD_LOOKAHEAD(USE_DTCM_LOAD_LOOKAHEAD),
         .ENABLE_BPU_LEGACY     (USE_LEGACY_BPU),
         .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH),
         .LSU_HOT_CACHE_WAYS    (LSU_HOT_CACHE_WAYS),
@@ -639,7 +650,11 @@ module alkaid_soc_top #(
     axi_interconnect #(
         .C_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
         .C_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
-        .C_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH)
+        .C_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH),
+        .M0_AXI_PINGPONG_STAGES(M0_AXI_PINGPONG_STAGES),
+        .M1_AXI_PINGPONG_STAGES(M1_AXI_PINGPONG_STAGES),
+        .ENABLE_DCACHE          (ENABLE_DCACHE),
+        .DCACHE_ENTRIES         (DCACHE_ENTRIES)
     ) u_axi_interconnect (
         .clk  (clk),
         .rst_n(rst_n),

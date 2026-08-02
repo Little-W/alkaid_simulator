@@ -42,7 +42,15 @@
 module axi_interconnect #(
     parameter int C_AXI_ID_WIDTH   = 2,   // kept for top-level parameter compatibility
     parameter int C_AXI_DATA_WIDTH = 32,
-    parameter int C_AXI_ADDR_WIDTH = 32
+    parameter int C_AXI_ADDR_WIDTH = 32,
+    // Each requested stage is a two-entry elastic ping-pong boundary.  Zero
+    // preserves the historical direct M0/M1 transport.
+    parameter int M0_AXI_PINGPONG_STAGES = 0,
+    parameter int M1_AXI_PINGPONG_STAGES = 0,
+    // This external cache is intentionally separate from the LSU-local hot
+    // cache.  It only covers the DTCM/DMEM address window below.
+    parameter bit ENABLE_DCACHE = 1'b0,
+    parameter int DCACHE_ENTRIES = 64
 ) (
     // 全局信号
     input wire clk,
@@ -298,35 +306,220 @@ module axi_interconnect #(
     localparam int unsigned PLIC_ADDR_WIDTH_L = 20;
 `endif
 
-    wire is_m0_imem_r = (M0_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L] ==
+    // -------------------------------------------------------------------------
+    // Optional master-ingress boundaries.
+    //
+    // Keep the public M0/M1 ports and the existing fabric implementation in
+    // this module so verification hierarchy remains stable.  The aliases
+    // below make the legacy fabric see only the downstream sides of these
+    // wrappers.  With all defaults at zero/off, each wrapper is a pure AXI-Lite
+    // bypass and the original transport is retained exactly.
+    // -------------------------------------------------------------------------
+    wire [C_AXI_ADDR_WIDTH-1:0] m0_fabric_axi_araddr;
+    wire [                 2:0] m0_fabric_axi_arprot;
+    wire                       m0_fabric_axi_arvalid;
+    wire                       m0_fabric_axi_arready;
+    wire [C_AXI_DATA_WIDTH-1:0] m0_fabric_axi_rdata;
+    wire [                 1:0] m0_fabric_axi_rresp;
+    wire                       m0_fabric_axi_rvalid;
+    wire                       m0_fabric_axi_rready;
+
+    wire [C_AXI_ADDR_WIDTH-1:0] m1_cache_axi_awaddr;
+    wire [                 2:0] m1_cache_axi_awprot;
+    wire                       m1_cache_axi_awvalid;
+    wire                       m1_cache_axi_awready;
+    wire [C_AXI_DATA_WIDTH-1:0] m1_cache_axi_wdata;
+    wire [(C_AXI_DATA_WIDTH/8)-1:0] m1_cache_axi_wstrb;
+    wire                       m1_cache_axi_wvalid;
+    wire                       m1_cache_axi_wready;
+    wire [                 1:0] m1_cache_axi_bresp;
+    wire                       m1_cache_axi_bvalid;
+    wire                       m1_cache_axi_bready;
+    wire [C_AXI_ADDR_WIDTH-1:0] m1_cache_axi_araddr;
+    wire [                 2:0] m1_cache_axi_arprot;
+    wire                       m1_cache_axi_arvalid;
+    wire                       m1_cache_axi_arready;
+    wire [C_AXI_DATA_WIDTH-1:0] m1_cache_axi_rdata;
+    wire [                 1:0] m1_cache_axi_rresp;
+    wire                       m1_cache_axi_rvalid;
+    wire                       m1_cache_axi_rready;
+
+    wire [C_AXI_ADDR_WIDTH-1:0] m1_fabric_axi_awaddr;
+    wire [                 2:0] m1_fabric_axi_awprot;
+    wire                       m1_fabric_axi_awvalid;
+    wire                       m1_fabric_axi_awready;
+    wire [C_AXI_DATA_WIDTH-1:0] m1_fabric_axi_wdata;
+    wire [(C_AXI_DATA_WIDTH/8)-1:0] m1_fabric_axi_wstrb;
+    wire                       m1_fabric_axi_wvalid;
+    wire                       m1_fabric_axi_wready;
+    wire [                 1:0] m1_fabric_axi_bresp;
+    wire                       m1_fabric_axi_bvalid;
+    wire                       m1_fabric_axi_bready;
+    wire [C_AXI_ADDR_WIDTH-1:0] m1_fabric_axi_araddr;
+    wire [                 2:0] m1_fabric_axi_arprot;
+    wire                       m1_fabric_axi_arvalid;
+    wire                       m1_fabric_axi_arready;
+    wire [C_AXI_DATA_WIDTH-1:0] m1_fabric_axi_rdata;
+    wire [                 1:0] m1_fabric_axi_rresp;
+    wire                       m1_fabric_axi_rvalid;
+    wire                       m1_fabric_axi_rready;
+
+    axi_lite_read_pingpong #(
+        .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
+        .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
+        .STAGES          (M0_AXI_PINGPONG_STAGES)
+    ) u_m0_axi_pingpong (
+        .clk          (clk),
+        .rst_n        (rst_n),
+        .S_AXI_ARADDR (M0_AXI_ARADDR),
+        .S_AXI_ARPROT (M0_AXI_ARPROT),
+        .S_AXI_ARVALID(M0_AXI_ARVALID),
+        .S_AXI_ARREADY(M0_AXI_ARREADY),
+        .S_AXI_RDATA  (M0_AXI_RDATA),
+        .S_AXI_RRESP  (M0_AXI_RRESP),
+        .S_AXI_RVALID (M0_AXI_RVALID),
+        .S_AXI_RREADY (M0_AXI_RREADY),
+        .M_AXI_ARADDR (m0_fabric_axi_araddr),
+        .M_AXI_ARPROT (m0_fabric_axi_arprot),
+        .M_AXI_ARVALID(m0_fabric_axi_arvalid),
+        .M_AXI_ARREADY(m0_fabric_axi_arready),
+        .M_AXI_RDATA  (m0_fabric_axi_rdata),
+        .M_AXI_RRESP  (m0_fabric_axi_rresp),
+        .M_AXI_RVALID (m0_fabric_axi_rvalid),
+        .M_AXI_RREADY (m0_fabric_axi_rready)
+    );
+
+    axi_lite_dcache #(
+        .ENABLE_CACHE      (ENABLE_DCACHE),
+        .CACHE_ENTRIES     (DCACHE_ENTRIES),
+        .C_AXI_DATA_WIDTH  (C_AXI_DATA_WIDTH),
+        .C_AXI_ADDR_WIDTH  (C_AXI_ADDR_WIDTH),
+        .DTCM_ADDR_WIDTH   (DMEM_ADDR_WIDTH_L),
+        .DTCM_BASE_ADDR    (DMEM_BASE_ADDR_L)
+    ) u_m1_axi_dcache (
+        .clk          (clk),
+        .rst_n        (rst_n),
+        .S_AXI_AWADDR (M1_AXI_AWADDR),
+        .S_AXI_AWPROT (M1_AXI_AWPROT),
+        .S_AXI_AWVALID(M1_AXI_AWVALID),
+        .S_AXI_AWREADY(M1_AXI_AWREADY),
+        .S_AXI_WDATA  (M1_AXI_WDATA),
+        .S_AXI_WSTRB  (M1_AXI_WSTRB),
+        .S_AXI_WVALID (M1_AXI_WVALID),
+        .S_AXI_WREADY (M1_AXI_WREADY),
+        .S_AXI_BRESP  (M1_AXI_BRESP),
+        .S_AXI_BVALID (M1_AXI_BVALID),
+        .S_AXI_BREADY (M1_AXI_BREADY),
+        .S_AXI_ARADDR (M1_AXI_ARADDR),
+        .S_AXI_ARPROT (M1_AXI_ARPROT),
+        .S_AXI_ARVALID(M1_AXI_ARVALID),
+        .S_AXI_ARREADY(M1_AXI_ARREADY),
+        .S_AXI_RDATA  (M1_AXI_RDATA),
+        .S_AXI_RRESP  (M1_AXI_RRESP),
+        .S_AXI_RVALID (M1_AXI_RVALID),
+        .S_AXI_RREADY (M1_AXI_RREADY),
+        .M_AXI_AWADDR (m1_cache_axi_awaddr),
+        .M_AXI_AWPROT (m1_cache_axi_awprot),
+        .M_AXI_AWVALID(m1_cache_axi_awvalid),
+        .M_AXI_AWREADY(m1_cache_axi_awready),
+        .M_AXI_WDATA  (m1_cache_axi_wdata),
+        .M_AXI_WSTRB  (m1_cache_axi_wstrb),
+        .M_AXI_WVALID (m1_cache_axi_wvalid),
+        .M_AXI_WREADY (m1_cache_axi_wready),
+        .M_AXI_BRESP  (m1_cache_axi_bresp),
+        .M_AXI_BVALID (m1_cache_axi_bvalid),
+        .M_AXI_BREADY (m1_cache_axi_bready),
+        .M_AXI_ARADDR (m1_cache_axi_araddr),
+        .M_AXI_ARPROT (m1_cache_axi_arprot),
+        .M_AXI_ARVALID(m1_cache_axi_arvalid),
+        .M_AXI_ARREADY(m1_cache_axi_arready),
+        .M_AXI_RDATA  (m1_cache_axi_rdata),
+        .M_AXI_RRESP  (m1_cache_axi_rresp),
+        .M_AXI_RVALID (m1_cache_axi_rvalid),
+        .M_AXI_RREADY (m1_cache_axi_rready)
+    );
+
+    axi_lite_pingpong #(
+        .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
+        .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
+        .STAGES          (M1_AXI_PINGPONG_STAGES),
+        // The legacy M1 fabric retains one target selector per response
+        // channel.  An elastic ingress or Dcache must therefore limit each
+        // channel to one outstanding transaction before it enters the fabric.
+        .SERIALIZE_TRANSACTIONS
+            (ENABLE_DCACHE || (M1_AXI_PINGPONG_STAGES != 0))
+    ) u_m1_axi_pingpong (
+        .clk          (clk),
+        .rst_n        (rst_n),
+        .S_AXI_AWADDR (m1_cache_axi_awaddr),
+        .S_AXI_AWPROT (m1_cache_axi_awprot),
+        .S_AXI_AWVALID(m1_cache_axi_awvalid),
+        .S_AXI_AWREADY(m1_cache_axi_awready),
+        .S_AXI_WDATA  (m1_cache_axi_wdata),
+        .S_AXI_WSTRB  (m1_cache_axi_wstrb),
+        .S_AXI_WVALID (m1_cache_axi_wvalid),
+        .S_AXI_WREADY (m1_cache_axi_wready),
+        .S_AXI_BRESP  (m1_cache_axi_bresp),
+        .S_AXI_BVALID (m1_cache_axi_bvalid),
+        .S_AXI_BREADY (m1_cache_axi_bready),
+        .S_AXI_ARADDR (m1_cache_axi_araddr),
+        .S_AXI_ARPROT (m1_cache_axi_arprot),
+        .S_AXI_ARVALID(m1_cache_axi_arvalid),
+        .S_AXI_ARREADY(m1_cache_axi_arready),
+        .S_AXI_RDATA  (m1_cache_axi_rdata),
+        .S_AXI_RRESP  (m1_cache_axi_rresp),
+        .S_AXI_RVALID (m1_cache_axi_rvalid),
+        .S_AXI_RREADY (m1_cache_axi_rready),
+        .M_AXI_AWADDR (m1_fabric_axi_awaddr),
+        .M_AXI_AWPROT (m1_fabric_axi_awprot),
+        .M_AXI_AWVALID(m1_fabric_axi_awvalid),
+        .M_AXI_AWREADY(m1_fabric_axi_awready),
+        .M_AXI_WDATA  (m1_fabric_axi_wdata),
+        .M_AXI_WSTRB  (m1_fabric_axi_wstrb),
+        .M_AXI_WVALID (m1_fabric_axi_wvalid),
+        .M_AXI_WREADY (m1_fabric_axi_wready),
+        .M_AXI_BRESP  (m1_fabric_axi_bresp),
+        .M_AXI_BVALID (m1_fabric_axi_bvalid),
+        .M_AXI_BREADY (m1_fabric_axi_bready),
+        .M_AXI_ARADDR (m1_fabric_axi_araddr),
+        .M_AXI_ARPROT (m1_fabric_axi_arprot),
+        .M_AXI_ARVALID(m1_fabric_axi_arvalid),
+        .M_AXI_ARREADY(m1_fabric_axi_arready),
+        .M_AXI_RDATA  (m1_fabric_axi_rdata),
+        .M_AXI_RRESP  (m1_fabric_axi_rresp),
+        .M_AXI_RVALID (m1_fabric_axi_rvalid),
+        .M_AXI_RREADY (m1_fabric_axi_rready)
+    );
+
+    wire is_m0_imem_r = (m0_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L] ==
                          IMEM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L]);
 
-    wire is_m1_imem_r  = (M1_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L]  ==
+    wire is_m1_imem_r  = (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L]  ==
                           IMEM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L]);
-    wire is_m1_dmem_r  = (M1_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:DMEM_ADDR_WIDTH_L]  ==
+    wire is_m1_dmem_r  = (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:DMEM_ADDR_WIDTH_L]  ==
                           DMEM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DMEM_ADDR_WIDTH_L]);
     wire is_m1_dm_r    = HAS_DM_L &&
-                         (M1_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L] ==
+                         (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L] ==
                           DM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L]);
-    wire is_m1_apb_r   = (M1_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:APB_ADDR_WIDTH_L]   ==
+    wire is_m1_apb_r   = (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:APB_ADDR_WIDTH_L]   ==
                           APB_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:APB_ADDR_WIDTH_L]);
-    wire is_m1_clint_r = (M1_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:CLINT_ADDR_WIDTH_L] ==
+    wire is_m1_clint_r = (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:CLINT_ADDR_WIDTH_L] ==
                           CLINT_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:CLINT_ADDR_WIDTH_L]);
-    wire is_m1_plic_r  = (M1_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:PLIC_ADDR_WIDTH_L]  ==
+    wire is_m1_plic_r  = (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:PLIC_ADDR_WIDTH_L]  ==
                           PLIC_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:PLIC_ADDR_WIDTH_L]);
 
-    wire is_m1_imem_w  = (M1_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L]  ==
+    wire is_m1_imem_w  = (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L]  ==
                           IMEM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L]);
-    wire is_m1_dmem_w  = (M1_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:DMEM_ADDR_WIDTH_L]  ==
+    wire is_m1_dmem_w  = (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:DMEM_ADDR_WIDTH_L]  ==
                           DMEM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DMEM_ADDR_WIDTH_L]);
     wire is_m1_dm_w    = HAS_DM_L &&
-                         (M1_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L] ==
+                         (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L] ==
                           DM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L]);
-    wire is_m1_apb_w   = (M1_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:APB_ADDR_WIDTH_L]   ==
+    wire is_m1_apb_w   = (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:APB_ADDR_WIDTH_L]   ==
                           APB_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:APB_ADDR_WIDTH_L]);
-    wire is_m1_clint_w = (M1_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:CLINT_ADDR_WIDTH_L] ==
+    wire is_m1_clint_w = (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:CLINT_ADDR_WIDTH_L] ==
                           CLINT_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:CLINT_ADDR_WIDTH_L]);
-    wire is_m1_plic_w  = (M1_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:PLIC_ADDR_WIDTH_L]  ==
+    wire is_m1_plic_w  = (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:PLIC_ADDR_WIDTH_L]  ==
                           PLIC_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:PLIC_ADDR_WIDTH_L]);
 
     // ==================== 主机间仲裁逻辑（M0 vs M1 对 IMEM）====================
@@ -408,7 +601,7 @@ module axi_interconnect #(
     wire m1_has_active_plic_r = m1_plic_r_outstanding_cnt > 0;
 
     wire m0_imem_ar_trans = m0_imem_ar_grant && IMEM_AXI_ARREADY;
-    wire m0_imem_r_trans  = M0_AXI_RVALID && M0_AXI_RREADY;
+    wire m0_imem_r_trans  = m0_fabric_axi_rvalid && m0_fabric_axi_rready;
 
     wire m1_imem_ar_trans  = m1_imem_ar_grant  && IMEM_AXI_ARREADY;
     wire m1_dmem_ar_trans  = m1_dmem_ar_grant  && DMEM_AXI_ARREADY;
@@ -417,12 +610,12 @@ module axi_interconnect #(
     wire m1_clint_ar_trans = m1_clint_ar_grant && OM1_AXI_ARREADY;
     wire m1_plic_ar_trans  = m1_plic_ar_grant  && OM2_AXI_ARREADY;
 
-    wire m1_imem_r_trans  = M1_AXI_RVALID && M1_AXI_RREADY && m1_select_imem_r;
-    wire m1_dmem_r_trans  = M1_AXI_RVALID && M1_AXI_RREADY && m1_select_dmem_r;
-    wire m1_dm_r_trans    = M1_AXI_RVALID && M1_AXI_RREADY && m1_select_dm_r;
-    wire m1_apb_r_trans   = M1_AXI_RVALID && M1_AXI_RREADY && m1_select_apb_r;
-    wire m1_clint_r_trans = M1_AXI_RVALID && M1_AXI_RREADY && m1_select_clint_r;
-    wire m1_plic_r_trans  = M1_AXI_RVALID && M1_AXI_RREADY && m1_select_plic_r;
+    wire m1_imem_r_trans  = m1_fabric_axi_rvalid && m1_fabric_axi_rready && m1_select_imem_r;
+    wire m1_dmem_r_trans  = m1_fabric_axi_rvalid && m1_fabric_axi_rready && m1_select_dmem_r;
+    wire m1_dm_r_trans    = m1_fabric_axi_rvalid && m1_fabric_axi_rready && m1_select_dm_r;
+    wire m1_apb_r_trans   = m1_fabric_axi_rvalid && m1_fabric_axi_rready && m1_select_apb_r;
+    wire m1_clint_r_trans = m1_fabric_axi_rvalid && m1_fabric_axi_rready && m1_select_clint_r;
+    wire m1_plic_r_trans  = m1_fabric_axi_rvalid && m1_fabric_axi_rready && m1_select_plic_r;
 
     // ----------- W通道（写数据）相关 -----------
     wire [3:0] m1_imem_w_outstanding_cnt;
@@ -446,12 +639,12 @@ module axi_interconnect #(
     wire m1_clint_aw_trans = m1_clint_aw_grant && OM1_AXI_AWREADY;
     wire m1_plic_aw_trans  = m1_plic_aw_grant  && OM2_AXI_AWREADY;
 
-    wire m1_imem_w_trans  = M1_AXI_WVALID && IMEM_AXI_WREADY && m1_select_imem_w;
-    wire m1_dmem_w_trans  = M1_AXI_WVALID && DMEM_AXI_WREADY && m1_select_dmem_w;
-    wire m1_dm_w_trans    = M1_AXI_WVALID && DM_AXI_WREADY   && m1_select_dm_w;
-    wire m1_apb_w_trans   = M1_AXI_WVALID && OM0_AXI_WREADY  && m1_select_apb_w;
-    wire m1_clint_w_trans = M1_AXI_WVALID && OM1_AXI_WREADY  && m1_select_clint_w;
-    wire m1_plic_w_trans  = M1_AXI_WVALID && OM2_AXI_WREADY  && m1_select_plic_w;
+    wire m1_imem_w_trans  = m1_fabric_axi_wvalid && IMEM_AXI_WREADY && m1_select_imem_w;
+    wire m1_dmem_w_trans  = m1_fabric_axi_wvalid && DMEM_AXI_WREADY && m1_select_dmem_w;
+    wire m1_dm_w_trans    = m1_fabric_axi_wvalid && DM_AXI_WREADY   && m1_select_dm_w;
+    wire m1_apb_w_trans   = m1_fabric_axi_wvalid && OM0_AXI_WREADY  && m1_select_apb_w;
+    wire m1_clint_w_trans = m1_fabric_axi_wvalid && OM1_AXI_WREADY  && m1_select_clint_w;
+    wire m1_plic_w_trans  = m1_fabric_axi_wvalid && OM2_AXI_WREADY  && m1_select_plic_w;
 
     // ----------- B通道（写响应）相关 -----------
     wire [3:0] m1_imem_b_outstanding_cnt;
@@ -468,12 +661,12 @@ module axi_interconnect #(
     wire m1_has_active_clint_b = m1_clint_b_outstanding_cnt > 0;
     wire m1_has_active_plic_b = m1_plic_b_outstanding_cnt > 0;
 
-    wire m1_imem_b_trans  = IMEM_AXI_BVALID && M1_AXI_BREADY && m1_select_imem_b;
-    wire m1_dmem_b_trans  = DMEM_AXI_BVALID && M1_AXI_BREADY && m1_select_dmem_b;
-    wire m1_dm_b_trans    = DM_AXI_BVALID   && M1_AXI_BREADY && m1_select_dm_b;
-    wire m1_apb_b_trans   = OM0_AXI_BVALID  && M1_AXI_BREADY && m1_select_apb_b;
-    wire m1_clint_b_trans = OM1_AXI_BVALID  && M1_AXI_BREADY && m1_select_clint_b;
-    wire m1_plic_b_trans  = OM2_AXI_BVALID  && M1_AXI_BREADY && m1_select_plic_b;
+    wire m1_imem_b_trans  = IMEM_AXI_BVALID && m1_fabric_axi_bready && m1_select_imem_b;
+    wire m1_dmem_b_trans  = DMEM_AXI_BVALID && m1_fabric_axi_bready && m1_select_dmem_b;
+    wire m1_dm_b_trans    = DM_AXI_BVALID   && m1_fabric_axi_bready && m1_select_dm_b;
+    wire m1_apb_b_trans   = OM0_AXI_BVALID  && m1_fabric_axi_bready && m1_select_apb_b;
+    wire m1_clint_b_trans = OM1_AXI_BVALID  && m1_fabric_axi_bready && m1_select_clint_b;
+    wire m1_plic_b_trans  = OM2_AXI_BVALID  && m1_fabric_axi_bready && m1_select_plic_b;
 
     // ==================== outstanding计数器更新逻辑 ====================
     wire [3:0] m0_imem_r_outstanding_cnt_nxt;
@@ -698,8 +891,8 @@ module axi_interconnect #(
     wire m0_rdata_all_cached = ({1'b0, m0_rdata_count} == m0_imem_r_outstanding_cnt);
 
     wire m0_rdata_push = IMEM_AXI_RVALID && m0_select_imem_r &&
-                         ((!M0_AXI_RREADY) || (m0_rdata_count > 0));
-    wire m0_rdata_pop = !m0_rdata_empty && M0_AXI_RREADY;
+                         ((!m0_fabric_axi_rready) || (m0_rdata_count > 0));
+    wire m0_rdata_pop = !m0_rdata_empty && m0_fabric_axi_rready;
 
     integer fifo_i;
     always @(posedge clk or negedge rst_n) begin
@@ -730,19 +923,19 @@ module axi_interconnect #(
     end
 
     // ==================== 主机间仲裁逻辑（M0 vs M1 对 IMEM）====================
-    assign m0_has_imem_ar_req = M0_AXI_ARVALID && is_m0_imem_r;
-    assign m1_has_imem_ar_req = M1_AXI_ARVALID && is_m1_imem_r;
+    assign m0_has_imem_ar_req = m0_fabric_axi_arvalid && is_m0_imem_r;
+    assign m1_has_imem_ar_req = m1_fabric_axi_arvalid && is_m1_imem_r;
 
     // M1优先；M0只有在M1没有同目标请求且M1没有IMEM读未完成事务时才能发起。
     assign m0_imem_ar_grant = m0_has_imem_ar_req && !m1_has_imem_ar_req && !m1_has_active_imem_r;
     assign m1_imem_ar_grant = m1_has_imem_ar_req;
 
     // ==================== 从机选择逻辑（M1 对各从机）====================
-    assign m1_has_dmem_ar_req  = M1_AXI_ARVALID && is_m1_dmem_r;
-    assign m1_has_dm_ar_req    = M1_AXI_ARVALID && is_m1_dm_r;
-    assign m1_has_apb_ar_req   = M1_AXI_ARVALID && is_m1_apb_r;
-    assign m1_has_clint_ar_req = M1_AXI_ARVALID && is_m1_clint_r;
-    assign m1_has_plic_ar_req  = M1_AXI_ARVALID && is_m1_plic_r;
+    assign m1_has_dmem_ar_req  = m1_fabric_axi_arvalid && is_m1_dmem_r;
+    assign m1_has_dm_ar_req    = m1_fabric_axi_arvalid && is_m1_dm_r;
+    assign m1_has_apb_ar_req   = m1_fabric_axi_arvalid && is_m1_apb_r;
+    assign m1_has_clint_ar_req = m1_fabric_axi_arvalid && is_m1_clint_r;
+    assign m1_has_plic_ar_req  = m1_fabric_axi_arvalid && is_m1_plic_r;
 
     assign m1_dmem_ar_grant  = m1_has_dmem_ar_req;
     assign m1_dm_ar_grant    = m1_has_dm_ar_req;
@@ -759,22 +952,22 @@ module axi_interconnect #(
     assign m1_select_clint_r= m1_slave_sel_r[4] && m1_has_active_clint_r;
     assign m1_select_plic_r = m1_slave_sel_r[5] && m1_has_active_plic_r;
 
-    assign m0_imem_rready = ((m0_select_imem_r && M0_AXI_RREADY) || m0_rdata_push) &&
-                            !(m0_rdata_full && !M0_AXI_RREADY);
-    assign m1_imem_rready = m1_select_imem_r && M1_AXI_RREADY;
-    assign m1_dmem_rready = m1_select_dmem_r && M1_AXI_RREADY;
-    assign m1_dm_rready   = m1_select_dm_r   && M1_AXI_RREADY;
-    assign m1_apb_rready  = m1_select_apb_r  && M1_AXI_RREADY;
-    assign m1_clint_rready= m1_select_clint_r&& M1_AXI_RREADY;
-    assign m1_plic_rready = m1_select_plic_r && M1_AXI_RREADY;
+    assign m0_imem_rready = ((m0_select_imem_r && m0_fabric_axi_rready) || m0_rdata_push) &&
+                            !(m0_rdata_full && !m0_fabric_axi_rready);
+    assign m1_imem_rready = m1_select_imem_r && m1_fabric_axi_rready;
+    assign m1_dmem_rready = m1_select_dmem_r && m1_fabric_axi_rready;
+    assign m1_dm_rready   = m1_select_dm_r   && m1_fabric_axi_rready;
+    assign m1_apb_rready  = m1_select_apb_r  && m1_fabric_axi_rready;
+    assign m1_clint_rready= m1_select_clint_r&& m1_fabric_axi_rready;
+    assign m1_plic_rready = m1_select_plic_r && m1_fabric_axi_rready;
 
     // ==================== 写事务仲裁逻辑 ====================
-    assign m1_has_imem_aw_req  = M1_AXI_AWVALID && is_m1_imem_w;
-    assign m1_has_dmem_aw_req  = M1_AXI_AWVALID && is_m1_dmem_w;
-    assign m1_has_dm_aw_req    = M1_AXI_AWVALID && is_m1_dm_w;
-    assign m1_has_apb_aw_req   = M1_AXI_AWVALID && is_m1_apb_w;
-    assign m1_has_clint_aw_req = M1_AXI_AWVALID && is_m1_clint_w;
-    assign m1_has_plic_aw_req  = M1_AXI_AWVALID && is_m1_plic_w;
+    assign m1_has_imem_aw_req  = m1_fabric_axi_awvalid && is_m1_imem_w;
+    assign m1_has_dmem_aw_req  = m1_fabric_axi_awvalid && is_m1_dmem_w;
+    assign m1_has_dm_aw_req    = m1_fabric_axi_awvalid && is_m1_dm_w;
+    assign m1_has_apb_aw_req   = m1_fabric_axi_awvalid && is_m1_apb_w;
+    assign m1_has_clint_aw_req = m1_fabric_axi_awvalid && is_m1_clint_w;
+    assign m1_has_plic_aw_req  = m1_fabric_axi_awvalid && is_m1_plic_w;
 
     assign m1_imem_aw_grant  = m1_has_imem_aw_req;
     assign m1_dmem_aw_grant  = m1_has_dmem_aw_req;
@@ -807,32 +1000,32 @@ module axi_interconnect #(
     assign OM2_AXI_ARESETN = rst_n;
 
     // 读地址通道
-    assign IMEM_AXI_ARADDR  = m1_imem_ar_grant ? M1_AXI_ARADDR : (m0_imem_ar_grant ? M0_AXI_ARADDR : '0);
-    assign IMEM_AXI_ARPROT  = m1_imem_ar_grant ? M1_AXI_ARPROT : (m0_imem_ar_grant ? M0_AXI_ARPROT : '0);
-    assign IMEM_AXI_ARVALID = m1_imem_ar_grant ? M1_AXI_ARVALID : (m0_imem_ar_grant ? M0_AXI_ARVALID : 1'b0);
+    assign IMEM_AXI_ARADDR  = m1_imem_ar_grant ? m1_fabric_axi_araddr : (m0_imem_ar_grant ? m0_fabric_axi_araddr : '0);
+    assign IMEM_AXI_ARPROT  = m1_imem_ar_grant ? m1_fabric_axi_arprot : (m0_imem_ar_grant ? m0_fabric_axi_arprot : '0);
+    assign IMEM_AXI_ARVALID = m1_imem_ar_grant ? m1_fabric_axi_arvalid : (m0_imem_ar_grant ? m0_fabric_axi_arvalid : 1'b0);
 
-    assign DMEM_AXI_ARADDR  = M1_AXI_ARADDR;
-    assign DMEM_AXI_ARPROT  = M1_AXI_ARPROT;
+    assign DMEM_AXI_ARADDR  = m1_fabric_axi_araddr;
+    assign DMEM_AXI_ARPROT  = m1_fabric_axi_arprot;
     assign DMEM_AXI_ARVALID = m1_dmem_ar_grant;
 
-    assign DM_AXI_ARADDR    = M1_AXI_ARADDR;
-    assign DM_AXI_ARPROT    = M1_AXI_ARPROT;
+    assign DM_AXI_ARADDR    = m1_fabric_axi_araddr;
+    assign DM_AXI_ARPROT    = m1_fabric_axi_arprot;
     assign DM_AXI_ARVALID   = m1_dm_ar_grant;
 
-    assign OM0_AXI_ARADDR   = M1_AXI_ARADDR;
-    assign OM0_AXI_ARPROT   = M1_AXI_ARPROT;
+    assign OM0_AXI_ARADDR   = m1_fabric_axi_araddr;
+    assign OM0_AXI_ARPROT   = m1_fabric_axi_arprot;
     assign OM0_AXI_ARVALID  = m1_apb_ar_grant;
 
-    assign OM1_AXI_ARADDR   = M1_AXI_ARADDR;
-    assign OM1_AXI_ARPROT   = M1_AXI_ARPROT;
+    assign OM1_AXI_ARADDR   = m1_fabric_axi_araddr;
+    assign OM1_AXI_ARPROT   = m1_fabric_axi_arprot;
     assign OM1_AXI_ARVALID  = m1_clint_ar_grant;
 
-    assign OM2_AXI_ARADDR   = M1_AXI_ARADDR;
-    assign OM2_AXI_ARPROT   = M1_AXI_ARPROT;
+    assign OM2_AXI_ARADDR   = m1_fabric_axi_araddr;
+    assign OM2_AXI_ARPROT   = m1_fabric_axi_arprot;
     assign OM2_AXI_ARVALID  = m1_plic_ar_grant;
 
-    assign M0_AXI_ARREADY = is_m0_imem_r ? (IMEM_AXI_ARREADY && m0_imem_ar_grant) : 1'b0;
-    assign M1_AXI_ARREADY = (is_m1_imem_r  && IMEM_AXI_ARREADY) ||
+    assign m0_fabric_axi_arready = is_m0_imem_r ? (IMEM_AXI_ARREADY && m0_imem_ar_grant) : 1'b0;
+    assign m1_fabric_axi_arready = (is_m1_imem_r  && IMEM_AXI_ARREADY) ||
                             (is_m1_dmem_r  && DMEM_AXI_ARREADY) ||
                             (is_m1_dm_r    && DM_AXI_ARREADY)   ||
                             (is_m1_apb_r   && OM0_AXI_ARREADY)  ||
@@ -845,13 +1038,13 @@ module axi_interconnect #(
     // All selectors and protocol state are unchanged.  Expressing the three
     // sources together lets each data bit fit in one LUT6 instead of crossing
     // the pdram response mux and then this interconnect mux serially.
-    assign M0_AXI_RDATA  = !m0_rdata_empty ?
+    assign m0_fabric_axi_rdata  = !m0_rdata_empty ?
                               m0_rdata_rdata[m0_rdata_rd_ptr] :
                            IMEM_AXI_RDATA_FIFO_NONEMPTY ?
                               IMEM_AXI_RDATA_FIFO_HEAD :
                               IMEM_AXI_RDATA_RAW;
-    assign M0_AXI_RRESP  = !m0_rdata_empty ? m0_rdata_rresp[m0_rdata_rd_ptr] : IMEM_AXI_RRESP;
-    assign M0_AXI_RVALID = !m0_rdata_empty || (IMEM_AXI_RVALID && m0_select_imem_r);
+    assign m0_fabric_axi_rresp  = !m0_rdata_empty ? m0_rdata_rresp[m0_rdata_rd_ptr] : IMEM_AXI_RRESP;
+    assign m0_fabric_axi_rvalid = !m0_rdata_empty || (IMEM_AXI_RVALID && m0_select_imem_r);
 
     assign IMEM_AXI_RREADY = m0_imem_rready || m1_imem_rready;
     assign DMEM_AXI_RREADY = m1_dmem_rready;
@@ -860,21 +1053,21 @@ module axi_interconnect #(
     assign OM1_AXI_RREADY  = m1_clint_rready;
     assign OM2_AXI_RREADY  = m1_plic_rready;
 
-    assign M1_AXI_RDATA = m1_select_dmem_r  ? DMEM_AXI_RDATA :
+    assign m1_fabric_axi_rdata = m1_select_dmem_r  ? DMEM_AXI_RDATA :
                           m1_select_imem_r  ? IMEM_AXI_RDATA :
                           m1_select_dm_r    ? DM_AXI_RDATA :
                           m1_select_apb_r   ? OM0_AXI_RDATA :
                           m1_select_clint_r ? OM1_AXI_RDATA :
                           m1_select_plic_r  ? OM2_AXI_RDATA : '0;
 
-    assign M1_AXI_RRESP = m1_select_dmem_r  ? DMEM_AXI_RRESP :
+    assign m1_fabric_axi_rresp = m1_select_dmem_r  ? DMEM_AXI_RRESP :
                           m1_select_imem_r  ? IMEM_AXI_RRESP :
                           m1_select_dm_r    ? DM_AXI_RRESP :
                           m1_select_apb_r   ? OM0_AXI_RRESP :
                           m1_select_clint_r ? OM1_AXI_RRESP :
                           m1_select_plic_r  ? OM2_AXI_RRESP : 2'b00;
 
-    assign M1_AXI_RVALID = m1_select_dmem_r  ? DMEM_AXI_RVALID :
+    assign m1_fabric_axi_rvalid = m1_select_dmem_r  ? DMEM_AXI_RVALID :
                            m1_select_imem_r  ? IMEM_AXI_RVALID :
                            m1_select_dm_r    ? DM_AXI_RVALID :
                            m1_select_apb_r   ? OM0_AXI_RVALID :
@@ -882,31 +1075,31 @@ module axi_interconnect #(
                            m1_select_plic_r  ? OM2_AXI_RVALID : 1'b0;
 
     // 写地址通道
-    assign IMEM_AXI_AWADDR  = M1_AXI_AWADDR;
-    assign IMEM_AXI_AWPROT  = M1_AXI_AWPROT;
+    assign IMEM_AXI_AWADDR  = m1_fabric_axi_awaddr;
+    assign IMEM_AXI_AWPROT  = m1_fabric_axi_awprot;
     assign IMEM_AXI_AWVALID = m1_imem_aw_grant;
 
-    assign DMEM_AXI_AWADDR  = M1_AXI_AWADDR;
-    assign DMEM_AXI_AWPROT  = M1_AXI_AWPROT;
+    assign DMEM_AXI_AWADDR  = m1_fabric_axi_awaddr;
+    assign DMEM_AXI_AWPROT  = m1_fabric_axi_awprot;
     assign DMEM_AXI_AWVALID = m1_dmem_aw_grant;
 
-    assign DM_AXI_AWADDR    = M1_AXI_AWADDR;
-    assign DM_AXI_AWPROT    = M1_AXI_AWPROT;
+    assign DM_AXI_AWADDR    = m1_fabric_axi_awaddr;
+    assign DM_AXI_AWPROT    = m1_fabric_axi_awprot;
     assign DM_AXI_AWVALID   = m1_dm_aw_grant;
 
-    assign OM0_AXI_AWADDR   = M1_AXI_AWADDR;
-    assign OM0_AXI_AWPROT   = M1_AXI_AWPROT;
+    assign OM0_AXI_AWADDR   = m1_fabric_axi_awaddr;
+    assign OM0_AXI_AWPROT   = m1_fabric_axi_awprot;
     assign OM0_AXI_AWVALID  = m1_apb_aw_grant;
 
-    assign OM1_AXI_AWADDR   = M1_AXI_AWADDR;
-    assign OM1_AXI_AWPROT   = M1_AXI_AWPROT;
+    assign OM1_AXI_AWADDR   = m1_fabric_axi_awaddr;
+    assign OM1_AXI_AWPROT   = m1_fabric_axi_awprot;
     assign OM1_AXI_AWVALID  = m1_clint_aw_grant;
 
-    assign OM2_AXI_AWADDR   = M1_AXI_AWADDR;
-    assign OM2_AXI_AWPROT   = M1_AXI_AWPROT;
+    assign OM2_AXI_AWADDR   = m1_fabric_axi_awaddr;
+    assign OM2_AXI_AWPROT   = m1_fabric_axi_awprot;
     assign OM2_AXI_AWVALID  = m1_plic_aw_grant;
 
-    assign M1_AXI_AWREADY = (is_m1_imem_w  && IMEM_AXI_AWREADY) ||
+    assign m1_fabric_axi_awready = (is_m1_imem_w  && IMEM_AXI_AWREADY) ||
                             (is_m1_dmem_w  && DMEM_AXI_AWREADY) ||
                             (is_m1_dm_w    && DM_AXI_AWREADY)   ||
                             (is_m1_apb_w   && OM0_AXI_AWREADY)  ||
@@ -914,31 +1107,31 @@ module axi_interconnect #(
                             (is_m1_plic_w  && OM2_AXI_AWREADY);
 
     // 写数据通道
-    assign IMEM_AXI_WDATA  = M1_AXI_WDATA;
-    assign IMEM_AXI_WSTRB  = M1_AXI_WSTRB;
-    assign IMEM_AXI_WVALID = M1_AXI_WVALID && m1_select_imem_w;
+    assign IMEM_AXI_WDATA  = m1_fabric_axi_wdata;
+    assign IMEM_AXI_WSTRB  = m1_fabric_axi_wstrb;
+    assign IMEM_AXI_WVALID = m1_fabric_axi_wvalid && m1_select_imem_w;
 
-    assign DMEM_AXI_WDATA  = M1_AXI_WDATA;
-    assign DMEM_AXI_WSTRB  = M1_AXI_WSTRB;
-    assign DMEM_AXI_WVALID = M1_AXI_WVALID && m1_select_dmem_w;
+    assign DMEM_AXI_WDATA  = m1_fabric_axi_wdata;
+    assign DMEM_AXI_WSTRB  = m1_fabric_axi_wstrb;
+    assign DMEM_AXI_WVALID = m1_fabric_axi_wvalid && m1_select_dmem_w;
 
-    assign DM_AXI_WDATA    = M1_AXI_WDATA;
-    assign DM_AXI_WSTRB    = M1_AXI_WSTRB;
-    assign DM_AXI_WVALID   = M1_AXI_WVALID && m1_select_dm_w;
+    assign DM_AXI_WDATA    = m1_fabric_axi_wdata;
+    assign DM_AXI_WSTRB    = m1_fabric_axi_wstrb;
+    assign DM_AXI_WVALID   = m1_fabric_axi_wvalid && m1_select_dm_w;
 
-    assign OM0_AXI_WDATA   = M1_AXI_WDATA;
-    assign OM0_AXI_WSTRB   = M1_AXI_WSTRB;
-    assign OM0_AXI_WVALID  = M1_AXI_WVALID && m1_select_apb_w;
+    assign OM0_AXI_WDATA   = m1_fabric_axi_wdata;
+    assign OM0_AXI_WSTRB   = m1_fabric_axi_wstrb;
+    assign OM0_AXI_WVALID  = m1_fabric_axi_wvalid && m1_select_apb_w;
 
-    assign OM1_AXI_WDATA   = M1_AXI_WDATA;
-    assign OM1_AXI_WSTRB   = M1_AXI_WSTRB;
-    assign OM1_AXI_WVALID  = M1_AXI_WVALID && m1_select_clint_w;
+    assign OM1_AXI_WDATA   = m1_fabric_axi_wdata;
+    assign OM1_AXI_WSTRB   = m1_fabric_axi_wstrb;
+    assign OM1_AXI_WVALID  = m1_fabric_axi_wvalid && m1_select_clint_w;
 
-    assign OM2_AXI_WDATA   = M1_AXI_WDATA;
-    assign OM2_AXI_WSTRB   = M1_AXI_WSTRB;
-    assign OM2_AXI_WVALID  = M1_AXI_WVALID && m1_select_plic_w;
+    assign OM2_AXI_WDATA   = m1_fabric_axi_wdata;
+    assign OM2_AXI_WSTRB   = m1_fabric_axi_wstrb;
+    assign OM2_AXI_WVALID  = m1_fabric_axi_wvalid && m1_select_plic_w;
 
-    assign M1_AXI_WREADY = (m1_select_imem_w  && IMEM_AXI_WREADY) ||
+    assign m1_fabric_axi_wready = (m1_select_imem_w  && IMEM_AXI_WREADY) ||
                            (m1_select_dmem_w  && DMEM_AXI_WREADY) ||
                            (m1_select_dm_w    && DM_AXI_WREADY)   ||
                            (m1_select_apb_w   && OM0_AXI_WREADY)  ||
@@ -946,21 +1139,21 @@ module axi_interconnect #(
                            (m1_select_plic_w  && OM2_AXI_WREADY);
 
     // 写响应通道
-    assign IMEM_AXI_BREADY = M1_AXI_BREADY && m1_select_imem_b;
-    assign DMEM_AXI_BREADY = M1_AXI_BREADY && m1_select_dmem_b;
-    assign DM_AXI_BREADY   = M1_AXI_BREADY && m1_select_dm_b;
-    assign OM0_AXI_BREADY  = M1_AXI_BREADY && m1_select_apb_b;
-    assign OM1_AXI_BREADY  = M1_AXI_BREADY && m1_select_clint_b;
-    assign OM2_AXI_BREADY  = M1_AXI_BREADY && m1_select_plic_b;
+    assign IMEM_AXI_BREADY = m1_fabric_axi_bready && m1_select_imem_b;
+    assign DMEM_AXI_BREADY = m1_fabric_axi_bready && m1_select_dmem_b;
+    assign DM_AXI_BREADY   = m1_fabric_axi_bready && m1_select_dm_b;
+    assign OM0_AXI_BREADY  = m1_fabric_axi_bready && m1_select_apb_b;
+    assign OM1_AXI_BREADY  = m1_fabric_axi_bready && m1_select_clint_b;
+    assign OM2_AXI_BREADY  = m1_fabric_axi_bready && m1_select_plic_b;
 
-    assign M1_AXI_BRESP = m1_select_imem_b  ? IMEM_AXI_BRESP :
+    assign m1_fabric_axi_bresp = m1_select_imem_b  ? IMEM_AXI_BRESP :
                           m1_select_dmem_b  ? DMEM_AXI_BRESP :
                           m1_select_dm_b    ? DM_AXI_BRESP :
                           m1_select_apb_b   ? OM0_AXI_BRESP :
                           m1_select_clint_b ? OM1_AXI_BRESP :
                           m1_select_plic_b  ? OM2_AXI_BRESP : 2'b00;
 
-    assign M1_AXI_BVALID = m1_select_imem_b  ? IMEM_AXI_BVALID :
+    assign m1_fabric_axi_bvalid = m1_select_imem_b  ? IMEM_AXI_BVALID :
                            m1_select_dmem_b  ? DMEM_AXI_BVALID :
                            m1_select_dm_b    ? DM_AXI_BVALID :
                            m1_select_apb_b   ? OM0_AXI_BVALID :

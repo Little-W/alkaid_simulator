@@ -35,6 +35,10 @@ module core_top #(
     parameter bit ENABLE_A               = 1'b0,
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
     parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
+    // The fixed one-cycle DTCM completion prediction is only valid when M1
+    // reaches the local memory directly.  An optional interconnect cache or
+    // ping-pong boundary disables it and uses the normal LSU completion path.
+    parameter bit ENABLE_DTCM_LOAD_LOOKAHEAD = 1'b1,
     // The compact/default profile resolves branches in EXU and omits the
     // legacy speculative predictor.  Configurations that need the legacy BPU
     // can still override this parameter explicitly.
@@ -838,7 +842,7 @@ module core_top #(
             (PIPELINE_STAGES == 3) ? 1'b0 :
             exu_lsu_bypass_hot_valid_o),
         .exu_lsu_dtcm_bypass_lookahead_valid_i
-            ((PIPELINE_STAGES == 3) ? 1'b0 :
+            ((PIPELINE_STAGES == 3 || !ENABLE_DTCM_LOAD_LOOKAHEAD) ? 1'b0 :
              exu_lsu_dtcm_bypass_lookahead_valid_o),
         .exu_lsu_dtcm_bypass_lookahead_commit_id_i
             (exu_lsu_dtcm_bypass_lookahead_commit_id_o),
