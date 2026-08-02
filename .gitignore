@@ -87,6 +87,7 @@ vvp.exec
 /docs/design/Alkaid_CPU_design_report.docx
 /docs/design/Alkaid_CPU_design_report.pdf
 /docs/report_with_software_design.zip
+/docs/alkaid-mtune-package-*/
 
 # Ad hoc synthesis / experiment outputs
 /__synthesis_is_complete__
