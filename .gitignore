@@ -39,11 +39,73 @@ ucli.key
 /vdCovLog/
 /verdiLog/
 
-# Python caches
-__pycache__/
-*.py[cod]
+# FPGA / synthesis / implementation artifacts
+*.pb
+*.rpt
+*.dcp
+*.bit
+*.bin
+*.edn
+*.edf
+*.pdi
+*.bmm
+*.xpe
+*.xml
+*.html
+*.str
+*.svf
+*.pvl
+*.syn
+*.mr
+*.cksum
+*.sdc
+*.xdc
+*.tcl~
+*.cache/
+*.runs/
+*.ip_user_files/
+*.sim/
+*.hw/
+*.gen/
+*.xpr
+*.jou
+*.log
+*.bak
+*.chk
+*.vvp
+*.vcd
+*.vvp
+*.vpi
+*.vho
+*.vo
+*.wdb
+*.wcfg
+*.gtkw
+vvp.exec
 
-# Local editor, agent and tool state
+# Generated design deliverables
+/docs/design/Alkaid_CPU_design_report.docx
+/docs/design/Alkaid_CPU_design_report.pdf
+/docs/report_with_software_design.zip
+
+# Ad hoc synthesis / experiment outputs
+/__synthesis_is_complete__
+/alkaid_soc_t1_alkaid_soc_0_0_sim_netlist.v
+/alkaid_soc_t1_alkaid_soc_0_0_sim_netlist.vhdl
+/alkaid_soc_t1_alkaid_soc_0_0_stub.v
+/alkaid_soc_t1_alkaid_soc_0_0_stub.vhdl
+/axi_cache-main/
+/c_src/bme680_div_repro/
+/c_src/bme680_formula_repro/
+/cache_dbg*.txt
+/clockInfo.txt
+/syn/
+/test.txt
+/test_base.txt
+/tight_setup_hold_pins.txt
+**/.sconsign.dblite
+
+# Toolchain and temporary outputs
 /.agents/
 /.codex/
 /.idea/
@@ -51,10 +113,13 @@ __pycache__/
 /.Xil/
 /.fsm.*
 /.tmp_*
-*.gtkw
 *.orig
 *.swp
 *~
+
+# Python caches
+__pycache__/
+*.py[cod]
 
 # Crash dumps and downloaded archives
 hs_err_pid*.log
