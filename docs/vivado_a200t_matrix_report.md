@@ -50,18 +50,20 @@ P5 历史性能配置使用原生工程、`ENABLE_ZBC=0` 的性能参数和 `VIV
 - OOC 综合和 wrapper 综合均完成，均为 0 errors；本次目标为 `vivado_alkaid_soc_synth`，未启动 implementation，不能据此宣称 routed/impl 时序通过。
 - 结果目录：`build/vivado_a200t_matrix/p5_perf_zbc_150m_rerun/`；OOC DCP 位于 `/home/etc/FPGA/jichuangsai/alkaid_soc/rv_test.runs/alkaid_soc_t1_alkaid_soc_0_0_synth_1/`，wrapper DCP 位于 `/home/etc/FPGA/jichuangsai/alkaid_soc/rv_test.runs/synth_1/`。
 
-## 4. CoreMark 跑分与分支预测
+## 4. CoreMark 跑分、IPC 与分支预测
 
 下表是最终对外使用的 CoreMark 结果。性能模式全部采用 `ENABLE_ZBC=1` 的 chunk16 实现；基础模式保持 `ENABLE_ZBC=0`。分支预测准确率在 CoreMark 的计时区间采样，计算式为 `(cond - false_pos - false_neg) / cond`。
 
-| 配置 | CoreMark（Iterations/Sec） | 分支预测准确率 |
-|---|---:|---:|
-| P3 基础 | 348.461195 | 92.1600% |
-| P3 性能（Zbc，最终） | 432.107300 | 92.1299% |
-| P4 基础 | 336.745689 | 92.1618% |
-| P4 性能（Zbc，最终） | 415.558510 | 91.8894% |
-| P5 基础 | 332.446808 | 92.1583% |
-| P5 性能（Zbc，最终） | 410.320378 | 92.3112% |
+IPC 也在同一 CoreMark 计时窗口内测量：在 `start_time`（PC `0x80000170`）和 `stop_time`（PC `0x800001c8`）标记处读取 RTL CSR `mcycle/minstret`，计算 `Δmcycle`、`Δminstret`，并以 `IPC = Δminstret / Δmcycle`。这里的 `minstret` 沿用项目 RTL 的 `inst_valid_i=inst_exu_valid` 计数口径（有效/发射指令计数），不将其扩大解释为独立的架构退休计数。窗口边界与六组 CoreMark 的计时周期一致，排除了启动代码和结束自旋。
+
+| 配置 | CoreMark（Iterations/Sec） | 计时周期（Δmcycle） | Δminstret（RTL 有效指令计数） | IPC（Δminstret/Δmcycle） | 分支预测准确率 |
+|---|---:|---:|---:|---:|---:|
+| P3 基础 | 348.461195 | 287139 | 247681 | 0.862582 | 92.1600% |
+| P3 性能（Zbc，最终） | 432.107300 | 231621 | 211167 | 0.911692 | 92.1299% |
+| P4 基础 | 336.745689 | 297080 | 247681 | 0.833718 | 92.1618% |
+| P4 性能（Zbc，最终） | 415.558510 | 240640 | 211167 | 0.877522 | 91.8894% |
+| P5 基础 | 332.446808 | 300948 | 247681 | 0.823003 | 92.1583% |
+| P5 性能（Zbc，最终） | 410.320378 | 243863 | 211167 | 0.865925 | 92.3112% |
 
 此前无 Zbc 的性能跑分仅用于对比，不再作为性能模式的最终数据。Zbc 的提升均超过 10 分：
 
@@ -103,6 +105,7 @@ Vivado 历史矩阵结果位于 `build/vivado_a200t_matrix/<配置>/`：
 
 - `build/coremark_matrix/p3_perf_zbc_chunk16/`、`p4_perf_zbc_chunk16/`、`p5_perf_zbc_chunk16/`。
 - 各目录的 `logs/coremark.log`：跑分、CRC、计时区间分支预测快照和编译命令。
+- 六个配置目录下的 `logs/coremark_ipc_csr.log`：临时 probe 在起止 PC 处读取 `mcycle/minstret` 的原始输出和 `Δminstret/Δmcycle` IPC 结果；对应的 `logs/coremark_ipc_commit.log` 仅用于 WBU 写回事件计数复核，不是表中 IPC 的数据源。
 - 各目录的 `coremark_tmp/main.dump`：Zbc 指令生成证据。
 - `build/zbc_isa_p3_chunk16/logs/test_all.log`、`build/zbc_isa_p4_chunk16/logs/test_all.log`、`build/zbc_isa_p5_chunk16/logs/test_all.log` 和 `build/zbc_isa_rv64_p5_chunk16/logs/test_all.log`：ISA 验证日志。
 
