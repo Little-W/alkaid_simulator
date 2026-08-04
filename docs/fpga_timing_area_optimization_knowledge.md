@@ -214,6 +214,231 @@ token。对 pending owner-RAM、scoreboard 或 WBU 写入，只按精确 identit
 操作。interrupt priority、wrong-path store/CSR/SYS/CLINT suppression 必须在这个
 边界内保持明确。
 
+### 3.14 可直接复用的 RTL 写法
+
+以下写法的目标是让综合结构、状态边界和位宽意图显式可见。它们不是替代路径分析的
+通用魔法，仍需确认应用后没有把控制锥接到新的关键 endpoint。
+
+#### 3.14.1 先从 RTL 写法预判硬件结构
+
+改写前先判断综合器大概率会生成什么，而不是只看 RTL 是否更短：
+
+| RTL 写法 | 常见推断 | 写法优化方向 |
+| --- | --- | --- |
+| 多级 `if/else` | priority chain | 只有业务确有优先级时保留；否则改为互斥选择或并行条件。 |
+| 宽 `case` | mux tree | 缩小 selector 作用域，先形成局部候选，再在 owner 内选择。 |
+| `array[index]` | RAM 或大 mux | 明确读写时序、端口和 reset，确认工具实际推断。 |
+| 变量移位 | barrel shifter | 限制动态位数、分级或移出关键控制路径。 |
+| 宽 payload reset | reset mux 与高 fanout | 仅 reset valid/state，payload 用 valid 保护。 |
+
+#### 3.14.2 组合逻辑先给默认值，再表达互斥性
+
+`always_comb` 先为每个输出和 next-state 给默认值，所有 `case` 都给 `default`，避免
+latch 和不完整选择。只有条件在语义上确实互斥时才使用 `unique case`；若业务要求
+优先级，应明确保留 priority chain，而不是让优先级由遗漏的默认赋值产生。
+
+```systemverilog
+always_comb begin
+    state_d  = state_q;
+    result_d = default_result;
+
+    unique case (op_class)
+        OP_ALU: result_d = alu_result;
+        OP_LSU: result_d = lsu_result;
+        OP_MUL: result_d = mul_result;
+        default: ;
+    endcase
+end
+```
+
+#### 3.14.3 分离 payload 与 valid/reset
+
+对无效时不可见的流水 payload，只登记数据；reset、flush 和 kill 只作用于 valid。
+这样可避免宽 payload 的 reset mux 和 reset fanout，同时保留明确的架构可见性。
+
+```systemverilog
+always_ff @(posedge clk) begin
+    if (pipe_en) begin
+        payload_q <= payload_d;
+    end
+end
+
+always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        valid_q <= 1'b0;
+    end else if (flush) begin
+        valid_q <= 1'b0;
+    end else if (pipe_en) begin
+        valid_q <= valid_d;
+    end
+end
+```
+
+这只适用于 payload 被 `valid_q`、owner 或 identity 完全保护的场景；架构状态、
+FSM、pointer 和必须确定的控制位仍应按语义 reset。
+
+#### 3.14.4 用 `generate` 裁掉不用的结构
+
+功能开关应决定 elaboration 后是否存在 mux、寄存器、RAM port 和控制锥，而不是只
+决定最终输出值。
+
+```systemverilog
+generate
+    if (ENABLE_FEATURE) begin : gen_feature
+        assign feature_o = complex_feature_path;
+    end else begin : gen_no_feature
+        assign feature_o = 1'b0;
+    end
+endgenerate
+```
+
+不要把 `ENABLE_FEATURE ? complex_feature_path : 1'b0` 当作同义替代。若复杂表达式
+同时参与公共控制或共享 mux，常量化可能仍改变无关 profile 的结构与 fanout。
+
+#### 3.14.5 先扩展到目标位宽，再组合 control
+
+参数化拼接、零宽 repetition、unsized literal 和隐式 signed conversion 容易造成
+综合 warning 或不同工具行为。先赋给目标宽度的中间信号，再进行 mask、mux 或端口
+连接，能使位宽意图清楚且避免零宽表达式。
+
+```systemverilog
+logic [DECINFO_W-1:0] alu_info_ext;
+
+assign alu_info_ext = alu_info;
+assign dec_info_o  = {DECINFO_W{is_alu}} & alu_info_ext;
+```
+
+跨模块连接也显式截取或扩展地址、ID 和常量宽度；不要让端口连接承担隐式截断。
+
+#### 3.14.6 从稳定字段派生 operand，而不是重复寄存
+
+如果 operand 可由已打拍的 instruction、`rs1`、`rs2` 或 decode 唯一推导，就不应
+为每个功能单元再保存一份 sidecar。先把派生值扩展到目标宽度，再在本地选择：
+
+```systemverilog
+logic [DATA_W-1:0] csr_zimm_ext;
+logic [DATA_W-1:0] csr_operand;
+
+assign csr_zimm_ext = inst_q[19:15];
+assign csr_operand  = inst_q[14] ? csr_zimm_ext : rs1_q;
+```
+
+只删除真正可再派生的数据。若字段跨越 flush、stall、replay 或 exception 边界后不再
+稳定，就必须保留必要的 payload 或 identity。
+
+#### 3.14.7 用紧凑 source 编码驱动一次局部 mux
+
+在 dispatch/HDU 侧完成依赖和 producer 选择，跨流水只传紧凑 source/bank 编码；
+EXU 按该编码做一个局部选择。这样避免多份 `*_pass_*` 或 `*_bank_*` 控制同时穿过
+流水，也避免在 consumer 处重复 rd/commit-ID 比较。
+
+```systemverilog
+always_comb begin
+    operand_d = gpr_value;
+    unique case (bypass_src_q)
+        BYPASS_ALU: operand_d = alu_bank_q;
+        BYPASS_LSU: operand_d = lsu_bank_q;
+        BYPASS_MUL: operand_d = mul_bank_q;
+        default:    operand_d = gpr_value;
+    endcase
+end
+```
+
+`bypass_src_q` 必须在本 mux 前稳定；变延时 producer 只能在真实 bank write/completion
+后被编码为可选 source。
+
+#### 3.14.8 GPR 同地址短路限制在寄存器堆边界
+
+GPR 读写同地址的短路可以保留在 register-file 边界，只比较稳定的 write enable、
+地址和已登记 write data。不要把完整 WBU arbitration、completion 或远端控制组合
+拉回 GPR 读口。
+
+```systemverilog
+assign rs1_data = (wb_we && (wb_rd == rs1_addr) && (rs1_addr != '0)) ?
+                  wb_data : gpr_mem[rs1_addr];
+```
+
+更复杂的 RAW、WAW、commit-ID 和 producer 选择仍由 HDU/scoreboard 在发射前处理；
+GPR short-cut 不是替代全局依赖管理的路径。
+
+#### 3.14.9 FIFO 的远端状态使用已登记 flag
+
+若 `count` 比较位于关键锥，可在 FIFO owner 内基于实际 `push_fire`/`pop_fire` 更新
+next-state，并把 `empty_q`/`full_q` 作为远端唯一可见状态。远端模块不能直接组合消费
+`count_d`、response payload 或同拍释放的 slot。
+
+```systemverilog
+always_comb begin
+    count_d = count_q;
+    unique case ({push_fire, pop_fire})
+        2'b10: count_d = count_q + 1'b1;
+        2'b01: count_d = count_q - 1'b1;
+        default: ;
+    endcase
+    empty_d = (count_d == '0);
+    full_d  = (count_d == DEPTH);
+end
+
+always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        count_q <= '0;
+        empty_q <= 1'b1;
+        full_q  <= 1'b0;
+    end else begin
+        count_q <= count_d;
+        empty_q <= empty_d;
+        full_q  <= full_d;
+    end
+end
+```
+
+此写法的前提是 `DEPTH`、同拍 push/pop、flush 和 response ordering 已被完整定义；
+status flag 不是可以跳过协议容量检查的快捷方式。
+
+#### 3.14.10 RAM payload 保持 reset-free 单写口
+
+可由 valid 限定可见性的 tag/data、FIFO payload 和 bypass data 应使用局部同步写口，
+避免在 payload array 上加入 reset 或远端 handshake 组合 write-enable。
+
+```systemverilog
+always_ff @(posedge clk) begin
+    if (write_fire) begin
+        data_mem[write_addr] <= write_data;
+    end
+end
+
+always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        valid_mem <= '0;
+    end else begin
+        valid_mem <= valid_mem_d;
+    end
+end
+```
+
+读路径先用 valid/tag/identity 判定，再在拥有 RAM 的本地级选择数据。这样更利于
+RAM inference，也不会把宽 data read 或外部 ready 拉进全局控制路径。
+
+#### 3.14.11 最小 live metadata 与共享运算器
+
+wait slot、owner table 或小型 outstanding table 只保留退休、恢复和依赖真正需要的
+`valid`、destination、write enable、identity、异常和 side-effect metadata。完整
+instruction/payload 留在实际 owner，避免多个功能单元镜像整包状态。
+
+对于确实互斥或已仲裁的 requestor，可集中选择 `{op1, op2, operation}` 后共享
+add/sub、compare、shift 或多周期算术单元，结果按 owner 返回。条件 branch 若同拍
+还需要 target 计算，不能为了省一个 adder 将 compare 和 `PC + imm` 强行串在一条
+运算链上；应前置 target 或保留必要资源。
+
+#### 3.14.12 保持仿真和综合等价、优先可移植 RTL
+
+不要用 `initial`、`ifndef SYNTHESIS`、仿真专用 alias 或 test-only state 承载功能
+状态、控制依赖或 testbench 必需接口。功能状态由真实 reset/valid 表达，观测通过
+bind、trace 或 testbench 层完成。
+
+数据选择和共享优先采用可移植 RTL、紧凑 encoding 和明确状态复用；不要用器件原语
+伪造数据 mux 优势。原语只应用于确有器件级功能需求且不会掩盖结构问题的场景。
+
 ## 4. P6/F0-F1 的可复用方法
 
 ### 4.1 保持结构边界
