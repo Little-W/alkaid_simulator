@@ -492,11 +492,26 @@ proc ensure_alkaid_pipeline_xgui_parameters {xgui_tcl} {
     set param_proc_anchor "proc update_MODELPARAM_VALUE.ENABLE_RV64"
 
     if {[string first "proc update_PARAM_VALUE.PIPELINE_STAGES " $content] < 0} {
-        set insert_text "proc update_PARAM_VALUE.PIPELINE_STAGES { PARAM_VALUE.PIPELINE_STAGES } {}\nproc validate_PARAM_VALUE.PIPELINE_STAGES { PARAM_VALUE.PIPELINE_STAGES } {\n  return true\n}\n\n"
+        set insert_text "proc update_PARAM_VALUE.PIPELINE_STAGES { PARAM_VALUE.PIPELINE_STAGES } {}\n"
         set content [insert_text_before_anchor $content $param_proc_anchor $insert_text \
             "PIPELINE_STAGES XGUI parameter procs" $xgui_tcl]
         set changed 1
     }
+
+    # IP Integrator may invoke a validator while restoring an older cell
+    # configuration, before dependent parameter objects exist. The supported
+    # range is enforced by component.xml and configure_alkaid_feature_parameters.
+    set validate_proc "proc validate_PARAM_VALUE.PIPELINE_STAGES { PARAM_VALUE.PIPELINE_STAGES } {\n  return true\n}"
+    if {[string first "proc validate_PARAM_VALUE.PIPELINE_STAGES " $content] < 0} {
+        set content [insert_text_before_anchor $content $param_proc_anchor \
+            "\n${validate_proc}\n" "PIPELINE_STAGES XGUI validation proc" $xgui_tcl]
+        set changed 1
+    } else {
+        set content [replace_tcl_proc $content "validate_PARAM_VALUE.PIPELINE_STAGES" \
+            $validate_proc changed]
+    }
+    set content [remove_extra_tcl_procs $content \
+        "validate_PARAM_VALUE.PIPELINE_STAGES" changed]
 
     if {[string first "proc update_MODELPARAM_VALUE.PIPELINE_STAGES " $content] < 0} {
         set insert_text "proc update_MODELPARAM_VALUE.PIPELINE_STAGES { MODELPARAM_VALUE.PIPELINE_STAGES PARAM_VALUE.PIPELINE_STAGES } {\n  set_property value \[get_property value \${PARAM_VALUE.PIPELINE_STAGES}\] \${MODELPARAM_VALUE.PIPELINE_STAGES}\n}\n\n"
@@ -510,6 +525,108 @@ proc ensure_alkaid_pipeline_xgui_parameters {xgui_tcl} {
         puts -nonewline $fp $content
         close $fp
         puts "Registered PIPELINE_STAGES XGUI parameter in $xgui_tcl"
+    }
+}
+
+# ENABLE_ZBC is a real IP parameter rather than only a synthesis define.  The
+# native project instantiates alkaid_soc_top from packaged IP, so registering
+# both the user value and its generated model parameter is required for the
+# block-design cell to propagate ENABLE_ZBC into the RTL.
+proc ensure_alkaid_zbc_component_parameters {component_xml} {
+    if {![file exists $component_xml]} {
+        puts "WARNING: IP component.xml not found: $component_xml"
+        return
+    }
+
+    set fp [open $component_xml r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    set model_anchor "    </spirit:modelParameters>\n  </spirit:model>\n"
+    set user_anchor "  </spirit:parameters>\n  <spirit:vendorExtensions>\n"
+
+    if {[string first "MODELPARAM_VALUE.ENABLE_ZBC" $content] < 0} {
+        set model_param "      <spirit:modelParameter spirit:dataType=\"integer\">\n        <spirit:name>ENABLE_ZBC</spirit:name>\n        <spirit:displayName>Enable Zbc</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.ENABLE_ZBC\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.ENABLE_ZBC&apos;))\" spirit:order=\"6\" spirit:minimum=\"0\" spirit:maximum=\"1\" spirit:rangeType=\"long\">0</spirit:value>\n      </spirit:modelParameter>\n"
+        set content [insert_text_before_anchor $content $model_anchor $model_param \
+            "ENABLE_ZBC model parameter" $component_xml]
+        set changed 1
+    }
+
+    if {[string first "spirit:id=\"PARAM_VALUE.ENABLE_ZBC\"" $content] < 0} {
+        set user_param "    <spirit:parameter>\n      <spirit:name>ENABLE_ZBC</spirit:name>\n      <spirit:displayName>Zbc扩展</spirit:displayName>\n      <spirit:description>Enable the Zbc carry-less multiplication extension.</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.ENABLE_ZBC\" spirit:choiceRef=\"choice_pairs_e3a71f0e\" spirit:order=\"6\">0</spirit:value>\n    </spirit:parameter>\n"
+        set content [insert_text_before_anchor $content $user_anchor $user_param \
+            "ENABLE_ZBC user parameter" $component_xml]
+        set changed 1
+    }
+
+    set content [set_xml_value_by_id $content "PARAM_VALUE.ENABLE_ZBC" 0 changed]
+    set content [set_xml_value_by_id $content "MODELPARAM_VALUE.ENABLE_ZBC" 0 changed]
+    set content [set_xml_range_by_id $content "PARAM_VALUE.ENABLE_ZBC" 0 1 changed]
+    set content [set_xml_range_by_id $content "MODELPARAM_VALUE.ENABLE_ZBC" 0 1 changed]
+
+    if {$changed} {
+        if {[regexp {<xilinx:coreRevision>([0-9]+)</xilinx:coreRevision>} \
+                $content match core_revision]} {
+            set next_core_revision [expr {$core_revision + 1}]
+            regsub {<xilinx:coreRevision>[0-9]+</xilinx:coreRevision>} \
+                $content "<xilinx:coreRevision>$next_core_revision</xilinx:coreRevision>" content
+        }
+        set fp [open $component_xml w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Registered ENABLE_ZBC IP parameter in $component_xml"
+    }
+}
+
+proc ensure_alkaid_zbc_xgui_parameters {xgui_tcl} {
+    if {![file exists $xgui_tcl]} {
+        puts "WARNING: IP XGUI Tcl not found: $xgui_tcl"
+        return
+    }
+
+    set fp [open $xgui_tcl r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    set param_proc_anchor "proc update_MODELPARAM_VALUE.ENABLE_RV64"
+    set update_proc "proc update_PARAM_VALUE.ENABLE_ZBC { PARAM_VALUE.ENABLE_ZBC } {}\n"
+    set validate_proc "proc validate_PARAM_VALUE.ENABLE_ZBC { PARAM_VALUE.ENABLE_ZBC } {\n  return true\n}"
+    set model_proc "proc update_MODELPARAM_VALUE.ENABLE_ZBC { MODELPARAM_VALUE.ENABLE_ZBC PARAM_VALUE.ENABLE_ZBC } {\n  set_property value \[get_property value \${PARAM_VALUE.ENABLE_ZBC}\] \${MODELPARAM_VALUE.ENABLE_ZBC}\n}"
+
+    if {[string first "proc update_PARAM_VALUE.ENABLE_ZBC " $content] < 0} {
+        set content [insert_text_before_anchor $content $param_proc_anchor \
+            $update_proc "ENABLE_ZBC XGUI parameter proc" $xgui_tcl]
+        set changed 1
+    } else {
+        set content [replace_tcl_proc $content "update_PARAM_VALUE.ENABLE_ZBC" \
+            [string trimright $update_proc] changed]
+    }
+
+    if {[string first "proc validate_PARAM_VALUE.ENABLE_ZBC " $content] < 0} {
+        set content [insert_text_before_anchor $content $param_proc_anchor \
+            "\n${validate_proc}\n" "ENABLE_ZBC XGUI validation proc" $xgui_tcl]
+        set changed 1
+    } else {
+        set content [replace_tcl_proc $content "validate_PARAM_VALUE.ENABLE_ZBC" \
+            $validate_proc changed]
+    }
+
+    if {[string first "proc update_MODELPARAM_VALUE.ENABLE_ZBC " $content] < 0} {
+        set content [insert_text_before_anchor $content $param_proc_anchor \
+            "\n${model_proc}\n" "ENABLE_ZBC XGUI model parameter proc" $xgui_tcl]
+        set changed 1
+    } else {
+        set content [replace_tcl_proc $content "update_MODELPARAM_VALUE.ENABLE_ZBC" \
+            $model_proc changed]
+    }
+
+    if {$changed} {
+        set fp [open $xgui_tcl w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Registered ENABLE_ZBC XGUI parameter in $xgui_tcl"
     }
 }
 
@@ -820,37 +937,14 @@ proc alkaid_axi_cache_xgui_update_param_proc {name} {
 }
 
 proc alkaid_axi_cache_xgui_validate_param_proc {name} {
-    if {$name in {M0_AXI_PINGPONG_STAGES M1_AXI_PINGPONG_STAGES}} {
-        return [format {proc validate_PARAM_VALUE.%s { PARAM_VALUE.%s } {
-  set value [get_property value ${PARAM_VALUE.%s}]
-  if {![string is integer -strict $value]} {
-    return false
-  }
-  return [expr {$value >= 0 && $value <= 2}]
+    # Keep XGUI validation side-effect free. Vivado invokes these callbacks
+    # during IP restoration before all dependent parameters are materialized;
+    # the batch-flow validation in configure_alkaid_feature_parameters remains
+    # the authoritative range check.
+    return [format {proc validate_PARAM_VALUE.%s { PARAM_VALUE.%s } {
+  return true
 }
-} $name $name $name]
-    }
-
-    if {$name eq "ENABLE_DCACHE"} {
-        return [format {proc validate_PARAM_VALUE.%s { PARAM_VALUE.%s } {
-  set value [get_property value ${PARAM_VALUE.%s}]
-  return [expr {$value in {0 1}}]
-}
-} $name $name $name]
-    }
-
-    if {$name eq "DCACHE_ENTRIES"} {
-        return [format {proc validate_PARAM_VALUE.%s { PARAM_VALUE.%s } {
-  set value [get_property value ${PARAM_VALUE.%s}]
-  if {![string is integer -strict $value]} {
-    return false
-  }
-  return [expr {$value >= 2 && $value <= 1024 && ($value & ($value - 1)) == 0}]
-}
-} $name $name $name]
-    }
-
-    return ""
+} $name $name]
 }
 
 proc alkaid_axi_cache_xgui_model_param_proc {name} {
@@ -2350,6 +2444,9 @@ proc alkaid_xgui_init_gui_block {} {
     lappend lines {  set ENABLE_ZBS [ipgui::add_param $IPINST -name "ENABLE_ZBS" -parent ${isa_ext_group} -widget comboBox]}
     lappend lines {  set_property tooltip {Enable or disable the Zbs single-bit bit-manipulation extension.} ${ENABLE_ZBS}}
     lappend lines {}
+    lappend lines {  set ENABLE_ZBC [ipgui::add_param $IPINST -name "ENABLE_ZBC" -parent ${isa_ext_group} -widget comboBox]}
+    lappend lines {  set_property tooltip {Enable or disable the Zbc carry-less multiplication extension.} ${ENABLE_ZBC}}
+    lappend lines {}
 
     lappend lines {  set memory_page [ipgui::add_page $IPINST -name "Memory / LSU" -layout vertical]}
     lappend lines {  set memory_columns [ipgui::add_panel $IPINST -name memory_columns -parent ${memory_page} -layout horizontal]}
@@ -2784,6 +2881,24 @@ proc env_or_default {name default_value} {
     return $default_value
 }
 
+proc require_consistent_clock_environment {} {
+    set core_clk_mhz [env_or_default VIVADO_CORE_CLK_MHZ ""]
+    set clk_period [env_or_default VIVADO_OOC_CLK_PERIOD ""]
+
+    if {![string is double -strict $core_clk_mhz] || $core_clk_mhz <= 0.0} {
+        error "VIVADO_CORE_CLK_MHZ must be a positive number, got '$core_clk_mhz'"
+    }
+    if {![string is double -strict $clk_period] || $clk_period <= 0.0} {
+        error "VIVADO_OOC_CLK_PERIOD must be a positive number, got '$clk_period'"
+    }
+
+    set expected_period [expr {1000.0 / double($core_clk_mhz)}]
+    if {abs(double($clk_period) - $expected_period) > 1.0e-9} {
+        error "Clock mismatch: VIVADO_CORE_CLK_MHZ=$core_clk_mhz requires ${expected_period}ns, got VIVADO_OOC_CLK_PERIOD=${clk_period}ns"
+    }
+    return [list $core_clk_mhz $clk_period]
+}
+
 proc configure_verilog_defines {} {
     set defines [env_or_default VIVADO_VERILOG_DEFINE ""]
     if {$defines eq ""} {
@@ -2942,6 +3057,50 @@ proc configure_alkaid_synth_runs {} {
     }
 }
 
+proc configure_alkaid_profile_clock {} {
+    set pipeline_stages [verilog_define_value PIPELINE_STAGES 5]
+    if {$pipeline_stages ni {3 4 5}} {
+        error "Unsupported PIPELINE_STAGES '$pipeline_stages'; use 3, 4 or 5"
+    }
+    lassign [require_consistent_clock_environment] core_clk_mhz clk_period
+
+    set clk_wizards [get_bd_cells -quiet -hier \
+        -filter {VLNV =~ "xilinx.com:ip:clk_wiz:*"}]
+    if {[llength $clk_wizards] != 1} {
+        error "Alkaid block design must contain exactly one clk_wiz IP, found [llength $clk_wizards]"
+    }
+    set clk_wiz [lindex $clk_wizards 0]
+    if {[get_property NAME $clk_wiz] ne "clk_wiz_0"} {
+        error "Alkaid clock wizard must be named clk_wiz_0, found [get_property NAME $clk_wiz]"
+    }
+
+    set output_property CONFIG.CLKOUT1_REQUESTED_OUT_FREQ
+    if {[lsearch -exact [list_property $clk_wiz] $output_property] < 0} {
+        error "Required clock property $output_property is missing on clk_wiz_0"
+    }
+    set_property $output_property $core_clk_mhz $clk_wiz
+    set actual_output [get_property $output_property $clk_wiz]
+    if {![string is double -strict $actual_output] ||
+            abs(double($actual_output) - double($core_clk_mhz)) > 1.0e-9} {
+        error "Clock property $output_property readback mismatch on clk_wiz_0: requested $core_clk_mhz, got $actual_output"
+    }
+
+    set sys_clk_ports [get_bd_ports -quiet sys_clk]
+    if {[llength $sys_clk_ports] != 1} {
+        error "Alkaid block design must contain exactly one sys_clk port, found [llength $sys_clk_ports]"
+    }
+    set sys_clk_port [lindex $sys_clk_ports 0]
+    if {[lsearch -exact [list_property $sys_clk_port] CONFIG.FREQ_HZ] < 0} {
+        error "sys_clk is missing required CONFIG.FREQ_HZ"
+    }
+    set sys_clk_hz [get_property CONFIG.FREQ_HZ $sys_clk_port]
+    if {![string is integer -strict $sys_clk_hz] || $sys_clk_hz <= 0} {
+        error "sys_clk CONFIG.FREQ_HZ must be a positive integer, got '$sys_clk_hz'"
+    }
+
+    puts "Applied PIPELINE_STAGES=$pipeline_stages clock profile: [expr {$sys_clk_hz / 1000000.0}] MHz input -> ${actual_output} MHz core (${clk_period} ns)"
+}
+
 proc configure_alkaid_feature_parameters {} {
     set cell [alkaid_soc_bd_cell]
     if {$cell eq ""} {
@@ -3008,6 +3167,7 @@ proc configure_alkaid_feature_parameters {} {
         ENABLE_ZBA [verilog_define_bool ENABLE_ZBA 0] \
         ENABLE_ZBB [verilog_define_bool ENABLE_ZBB 0] \
         ENABLE_ZBS [verilog_define_bool ENABLE_ZBS 0] \
+        ENABLE_ZBC [verilog_define_bool ENABLE_ZBC 0] \
         ENABLE_C [verilog_define_bool ENABLE_C 0] \
         ENABLE_A [verilog_define_bool ENABLE_A 0] \
         ENABLE_MISALIGNED_DATA [verilog_define_bool ENABLE_MISALIGNED_DATA 0] \
@@ -3258,6 +3418,7 @@ proc remove_stale_alkaid_soc_products {project_path} {
 }
 
 set ip_repo_dir [file dirname $ip_repo_src]
+require_consistent_clock_environment
 set ip_component_xml [file join $ip_repo_dir component.xml]
 set ip_xgui_tcl [alkaid_xgui_tcl_path $ip_repo_dir]
 ensure_alkaid_component_identity $ip_component_xml
@@ -3268,6 +3429,7 @@ remove_stale_ooo_xgui_parameters $ip_xgui_tcl
 migrate_retired_p6_cache_component_parameters $ip_component_xml
 migrate_retired_p6_cache_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_pipeline_component_parameters $ip_component_xml
+ensure_alkaid_zbc_component_parameters $ip_component_xml
 ensure_alkaid_hot_cache_component_parameters $ip_component_xml
 ensure_alkaid_axi_cache_component_parameters $ip_component_xml
 ensure_alkaid_mem_init_component_parameters $ip_component_xml
@@ -3275,6 +3437,7 @@ ensure_alkaid_perip_component_parameters $ip_component_xml
 ensure_alkaid_bpu_component_parameters $ip_component_xml
 ensure_alkaid_build_component_parameters $ip_component_xml
 ensure_alkaid_pipeline_xgui_parameters $ip_xgui_tcl
+ensure_alkaid_zbc_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_hot_cache_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_axi_cache_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_mem_init_xgui_parameters $ip_xgui_tcl
@@ -3329,6 +3492,7 @@ upgrade_alkaid_bd_cells
 configure_alkaid_feature_parameters
 refresh_alkaid_soc_cell_ports_if_needed
 configure_alkaid_feature_parameters
+configure_alkaid_profile_clock
 validate_bd_design
 save_bd_design
 # Keep the Alkaid SoC custom IP as an out-of-context checkpoint. CORE area is
