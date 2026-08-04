@@ -120,6 +120,16 @@ ALKAID_SOC_IMPL_TIMING_RPT ?= ${ALKAID_SOC_IMPL_RUN_DIR}/alkaid_soc_t1_wrapper_t
 ALKAID_SOC_IMPL_ROUTED_DCP ?= ${ALKAID_SOC_IMPL_RUN_DIR}/alkaid_soc_t1_wrapper_postroute_physopt.dcp
 ALKAID_SOC_OOC_REPORT_DIR ?= ${BUILD_DIR}/alkaid_ooc_reports/current_constrained
 ALKAID_SOC_IMPL_REPORT_DIR ?= ${BUILD_DIR}/alkaid_impl_reports/current
+PYTHON ?= python3
+VERILATOR ?= verilator
+RTL_STRUCTURE_DIR ?= ${BUILD_DIR}/rtl-structure
+RTL_STRUCTURE_TOP ?= alkaid_soc_top
+RTL_STRUCTURE_FLIST ?= ${RTL_STRUCTURE_DIR}/${RTL_STRUCTURE_TOP}.f
+RTL_STRUCTURE_METADATA ?= ${RTL_STRUCTURE_DIR}/${RTL_STRUCTURE_TOP}.sources.json
+RTL_STRUCTURE_TREE_DIR ?= ${RTL_STRUCTURE_DIR}/verilator-tree
+RTL_STRUCTURE_TREE_JSON ?= ${RTL_STRUCTURE_TREE_DIR}/final.tree.json
+RTL_STRUCTURE_REPORT ?= ${RTL_STRUCTURE_DIR}/${RTL_STRUCTURE_TOP}.structure.json
+RTL_STRUCTURE_TARGET_PERIOD_NS ?= ${PIPELINE_TARGET_CLK_PERIOD_NS}
 JYD_TEST ?= I
 JYD_TESTS ?= I I2 I3 M M2 M3
 JYD_LOOP_LIMIT ?= 8
@@ -573,6 +583,35 @@ vivado_alkaid_soc_impl: vivado_alkaid_soc_synth
 vivado_alkaid_soc: vivado_alkaid_soc_impl
 	@echo "Real Alkaid SoC synth+impl flow completed."
 
+# Elaborate the native RTL directly with Verilator and summarize hierarchy,
+# combinational depth, fanout and register boundaries.  Unlike the Ydrasil
+# reference flow this source generator does not need Bender, so it works from
+# a fresh Alkaid checkout as well as from CI.
+rtl-structure-flist:
+	@mkdir -p ${RTL_STRUCTURE_DIR}
+	@${PYTHON} ${SIM_ROOT_DIR}/deps/tools/prepare_rtl_structure_sources.py \
+		--repo-root ${SIM_ROOT_DIR} --out ${RTL_STRUCTURE_FLIST} --metadata ${RTL_STRUCTURE_METADATA} \
+		$(foreach define,${VIVADO_VERILOG_DEFINE},--define "${define}")
+
+rtl-xml: rtl-structure-flist
+	@mkdir -p ${RTL_STRUCTURE_TREE_DIR}
+	@echo "[RTL] Verilator elaboration tree: top=${RTL_STRUCTURE_TOP}"
+	@set +e; ${VERILATOR} --lint-only --timing --sv --dump-tree-json --report-unoptflat \
+		-Wno-fatal --error-limit 50 --top-module ${RTL_STRUCTURE_TOP} \
+		-f ${RTL_STRUCTURE_FLIST} --Mdir ${RTL_STRUCTURE_TREE_DIR} \
+		>${RTL_STRUCTURE_DIR}/verilator-tree.log 2>&1; rc=$$?; \
+		if [ "$$rc" -ne 0 ]; then cat ${RTL_STRUCTURE_DIR}/verilator-tree.log >&2; exit $$rc; fi; \
+		final=$$(find ${RTL_STRUCTURE_TREE_DIR} -type f -name '*_990_final.tree.json' -print -quit); \
+		if [ -z "$$final" ]; then final=$$(find ${RTL_STRUCTURE_TREE_DIR} -type f -name 'V*.tree.json' | sort -Vr | head -n1); fi; \
+		if [ -z "$$final" ]; then cat ${RTL_STRUCTURE_DIR}/verilator-tree.log >&2; exit $$rc; fi; \
+		cp "$$final" ${RTL_STRUCTURE_TREE_JSON}; \
+		echo "[RTL] tree JSON: ${RTL_STRUCTURE_TREE_JSON}"
+
+rtl-structure: rtl-xml
+	@${PYTHON} ${SIM_ROOT_DIR}/deps/tools/analyze_rtl_structure.py \
+		--input ${RTL_STRUCTURE_TREE_JSON} --output ${RTL_STRUCTURE_REPORT} \
+		--top ${RTL_STRUCTURE_TOP} --target-period-ns ${RTL_STRUCTURE_TARGET_PERIOD_NS}
+
 c_src:
 	@mkdir -p ${BUILD_DIR}/bsp_tmp
 	@if [ ! -h ${BUILD_DIR}/bsp_tmp/Makefile ]; then \
@@ -808,4 +847,4 @@ rt_thread_nano: alkaid_no_timeout
 	fi; \
 	make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/rt_thread_nano_tmp/main" SIM_TOOL=${SIM_TOOL} TEST_PLUSARGS="$$RTT_COREMARK_PLUSARGS" -C ${BUILD_DIR}
 
-.PHONY: compile install clean all alkaid alkaid_jyd test test_all compile_test_src jyd_image jyd_run jyd_test jyd_test_all debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update riscv_dv_verilator_compile riscv_dv_verilator_run riscv_dv_verilator alkaid_uvm_compile alkaid_uvm_run riscv_dv_uvm vivado_alkaid_soc_sync_rtl vivado_alkaid_soc_sync_ip vivado_alkaid_soc_ip_synth vivado_alkaid_soc_synth vivado_alkaid_soc_impl vivado_alkaid_soc
+.PHONY: compile install clean all alkaid alkaid_jyd test test_all compile_test_src jyd_image jyd_run jyd_test jyd_test_all debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update riscv_dv_verilator_compile riscv_dv_verilator_run riscv_dv_verilator alkaid_uvm_compile alkaid_uvm_run riscv_dv_uvm vivado_alkaid_soc_sync_rtl vivado_alkaid_soc_sync_ip vivado_alkaid_soc_ip_synth vivado_alkaid_soc_synth vivado_alkaid_soc_impl vivado_alkaid_soc rtl-structure-flist rtl-xml rtl-structure
