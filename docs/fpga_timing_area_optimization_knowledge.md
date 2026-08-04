@@ -1005,3 +1005,242 @@ RV32 DIV 拆成更多相位。虽然它缩短了每拍的 carry 链，但状态�
    运算器；不要先删单元、后补冒险处理。
 3. 先验证功能和 CoreMark，再以 A200T full route 判断面积/时序；OOC 只用于筛选。
 4. 每个共享化实验单独 checkpoint，记录被消除的硬件、增加的 state、PPA 和性能。
+
+---
+
+## 13. P6 时序优化经验总结
+
+本节只总结 P6/F0-F1 实验链的实际结果和可以复用的结构原则。它不把某个
+OOC 数字当成最终签核，也不把不同配置下的实验强行排成一条“单调变好”的
+曲线。
+
+### 13.1 P6 的结构边界和报告口径
+
+P6 的实现边界是外层 F0/F1 frontend 加上原有的五级执行核心；不能把
+`PIPELINE_STAGES=6` 直接传进 P5 execution core。P6 相关结构应通过
+`IF_F0F1_ACTIVE`、`ENABLE_P6_*` 和 `generate` 分支显式隔离，保证 P3/P4/P5
+的端口、旁路协议和默认综合结构不被隐式改写。
+
+当前 P6 报告目录共有 59 份 `timing_summary_ooc_synth_10ns.rpt`。它们的共同
+事实是：
+
+* Device 是 `xc7k325tffg900-2`，设计状态是 `Synthesized`，利用率口径是
+  `inst/u_core`。
+* `clocks_ooc_synth_10ns.rpt` 实际给 `core_clk` 施加 `5.000 ns`，即
+  `200 MHz`；目录和文件名中的 `10ns` 是历史命名，不能当作约束值。
+* OOC 的用途是快速筛掉明显负优化。9 组有对应保存结果的 full implementation/
+  physopt 报告都从 OOC 正 slack 变成 routed 负 slack，因此 OOC 不能替代后端
+  验收。
+* 只有相同配置、相同 hierarchy、相同阶段的结果才可直接比较。r24/r25 的
+  `+0.188 ns` 是整个目录中最高的 OOC WNS，但它们并不是晚期 r67-r69
+  normal-LSU 链的同一配置，不能据此否定 r68 的选择。
+
+P6 的实验目录中有一些只保留源码或复用旧报告的快照。选择候选时必须同时
+核对源码哈希、实际 clocks report、timing summary、utilization 和功能结果；
+没有独立报告的最新源码只能称为“最新快照”，不能称为“效果最好”。
+
+### 13.2 实验路线图
+
+| 阶段 | 主要尝试 | 代表结果 | 经验结论 |
+| --- | --- | --- | --- |
+| r3-r20 F0/F1 credit、cache miss、skid、WBU/hot-data token | `ringq`、pre-cache AR/shift、fixed request skid、WBU FF、hot-data shadow、decinfo ping-pong、hot-port shadow | r3 `WNS -0.993/TNS -443.736`；r12 `-0.170/-8.170`；r19 `+0.037/0`；r20 回退到 `-0.338` | 先在 request/response 边界注册并局部维护 credit；宽 miss/tag/ready 反馈和过度预取会把路径重新拉回全局控制。 |
+| r21-r37 branch mirror、bank/branch select、BPU training、control isolation | branch mirror、直接 branch、bank select、branch snapshot、training pipe、operand queue、hash/direct-cond | r24/r25 OOC `+0.188/0`；r27 `-0.347`、r28/r29 `-0.424`、r30 `-0.440`、r31 `-0.756`；r32/r36/r37 `+0.123/0` | 局部寄存器边界和窄控制 token 有收益；单独复制 bank 或 selector 不会自动切断 LSU-to-PC cone。 |
+| r38-r42 PC/recovery/I-cache | sequential PC、branch-local、recovery BTB、I-cache fill/invalidate、cache-branch | r38 `-1.874/-821.324`，r39 `-0.954/-776.956`；`r40_impl_a`/`r41_impl_a`/`r42_impl_a` 的另一组 OOC 快照为 `+0.123` | PC/BTB 数据提前化很容易把 AXI token、宽地址或 valid/CE 反馈串回 IFU；同名实验的 impl/ooc 变体也不能混比，必须以同一 profile 的 500/2000 条 path 和后端结果判断。 |
+| r43-r45、r47、r52、r54、r57、r61、r64-r66 | cache/BTB/MUL/recovery 组合、branch-only、轻量 descriptor/source、normal-LSU hold、ITCM/recovery BTB descriptor | 仅保留源码和部分功能产物；没有各自独立保存的 200 MHz OOC timing summary | 这些是可追溯的候选方向，不可从相邻 r42/r46/r63 的报告外推 PPA；再次试验前须先固定 profile 并重新测量。 |
+| r46-r63（有报告的 checkpoint）descriptor、MUL、hot-cache、TAGE/BTB | branch shadow/descriptor、muldesc、branch-cond snapshot、hot-cache lookup、TAGE64、BTB descriptor | r48 `-0.231`、r49 `+0.011`、r50 `-2.765/-132.793`、r53 `-0.218`、r55 `-0.716`、r63 `-0.782`；r60/r62 的轻量 profile OOC 为 `+0.123` | 压缩 descriptor 或增加预测状态只有在真正切断关键扇出时才有效；把 RAM 数据、描述符或 lookup 控制提前接到 branch/dispatch 可能产生更深的路径。 |
+| r67-r71 normal-LSU late chain | r67 branch mirror、r68 mux collapse、r69 commit-hot selected、r70/r71 source-only | r67 `-0.052/-0.057/2/11221 LUT`；r68 `-0.024/-0.024/1/11305 LUT`；r69 `-0.332/-0.332/1/10665 LUT`；r70/r71 无独立 OOC timing summary | 在源码完整且直接可比的晚期链中，r68 是 timing 最佳点；r69 的面积收益不能抵消 308 ps WNS 回退，r70/r71 不能据此推断。 |
+
+代表性 OOC 数字按 `WNS/TNS/failing endpoints` 记录；没有列出的快照仍保留在
+`build/alkaid_ooc_reports/p6_*`，但不能把不同实验配置的数字拼成一条趋势线。
+
+### 13.3 可复用的正向结构模式（按证据分级）
+
+本节区分两类证据。标为“PPA”的结论有本节前面列出的保存 OOC 或后端报告，
+但 OOC 仍不是签核；标为“功能/性能 checkpoint”的结论只通过了定向测试、CRC
+或 CoreMark，尚不能声明 PPA 改善。这个区分保留了早期 P6 的结构经验，也避免
+把未跑 Vivado 的正确性试验当成时序结果。
+
+#### 13.3.1 IF/AXI：仅在 backpressure 时保存完整请求
+
+P6 F0/F1 的主要问题不是“所有 AXI 都需要更多 FIFO”，而是请求所有权、miss
+发射、response credit 和 cache hit delivery 的组合反馈太宽。PPA 试验 r12-r19
+说明，固定 skid、registered hit/miss issue、payload prefill 和 decinfo ping-pong
+可用来拆开这类反馈；r19 曾到 `+0.037 ns` OOC，r20 再加入 hot-port shadow 后又
+退回 `-0.338 ns`，因此也不能把该方向当作单调优化。
+
+IF AXI 的完整规律来自功能/性能 checkpoint `f5774fa8`、`29d0d7a5` 和
+`da7e407a`：
+
+1. `ARVALID` 只依赖已登记 command、tracker、FIFO 和 skid state，不能含 late
+   redirect；redirect 只能替换尚未发出的 command。
+2. `ARREADY` 可用时保持零气泡直通；只有请求被 backpressure 时，才锁存完整
+   `{address, epoch, command pointer, JALR metadata}` payload，并一直保持到握手。
+3. 已发出的旧 epoch 请求可以在 redirect 边沿完成，但不能 pop 新 command；其
+   response 仅用于 drain，按锁存 epoch 过滤，不能进入当前 IF/ID。
+4. 不要为了形式上的寄存器边界而总是插入 AR slot：全寄存器 slot 的 CoreMark
+   是 `239.941646`，backpressure-only skid 为 `285.127737`（CRC `0xe714`）；两者
+   均没有对应 Vivado 报告，数字只说明性能取舍。
+
+#### 13.3.2 同步 BPU/BRAM：请求、响应和写冲突必须保留身份
+
+把 P6 non-compressed enhanced+TAGE profile 的 BTB/TAGE 转成同步 BRAM 时，不能
+只把数组改成同步读。IF command 与 predictor 之间必须带 `{slot, generation,
+epoch}`：只有匹配的返回才能使 command ready，redirect 后或 slot 重用后的 stale
+response 必须丢弃。同步表的更新也需要明确的 forwarding 优先级，例如 U0 request、
+U1 read/compare、U2 RMW decision、U3 ordered broadcast write，并让 newest U2/U3
+和 U3 collision 覆盖 RAM 旧值。这样才能在 same-index update/predict 时保持 BTB
+两 lane 与 TAGE 多副本的一致性。
+
+这是 `77d482e3`/`406902ae` 的定向协议、coherency 和 lint 验证结论；当时没有
+Vivado 或 CoreMark 报告，故它是可复用的时序结构边界，不是已量化的 PPA 增益。
+
+#### 13.3.3 把 branch 的晚到数据变成局部、已登记的 operand
+
+P6 最稳定的 branch timing 原则是：不要把 normal LSU 的原始响应拉回
+dispatch/HDU/BRU/IFU 形成组合 fast path。应当：
+
+* dispatch 只生成 source/valid sideband，并在已有边界捕获 branch operand；
+* EXU/`dispatch_pipe` 维护 branch 专用的 ALU/LSU mirror，按写优先规则在本地
+  选择 after-edge value；
+* branch/redirect 只消费稳定的局部寄存器或一位 direction token；
+* hot-cache hit 的 data 仍在 EXU LSU 内部选择，沿原有 writeback/bypass 协议
+  释放 consumer，不把 data 搬回 dispatch。
+
+r68 的两文件增量是这一原则的 PPA 例子：`dispatch.sv` 把 P6 normal-LSU
+sideband 映射成既有 `BYPASS_SRC_LSU`，`dispatch_pipe.sv` 为两个 operand
+分别计算 after-edge LSU value。这样既保留 delayed normal-load 语义，又消除了
+额外的外层 operand mux；r68 相对 r67 改善 WNS 28 ps、TNS 33 ps，失败端点由
+2 降为 1，代价是 84 LUT、FF 不变。
+
+#### 13.3.4 早判定走窄控制，宽数据留在本地
+
+P6 hot cache 的可复用形态是：dispatch 做地址/tag 判定，只传一个 hit bit；
+EXU LSU 在 data RAM 侧选择 hit data，后续仍沿既有 load writeback、HDU release
+和 EXU-local bypass 路径前进。这个拆分同时避免了：
+
+```text
+wide load data -> dispatch mux -> branch compare -> redirect/PC CE
+```
+
+正确的结构是：
+
+```text
+dispatch tag/hit -> registered pipe bit -> EXU-local data select
+                  -> normal LSU writeback/bypass
+```
+
+这类结构能减少 load-dependent branch stall，而不需要假设同步 RAM 有不存在的
+同拍数据。`docs/lsu_hot_cache_design.md` 的 depth64 数据（CoreMark
+`293.703007 -> 304.699687`，`TIMED_LOAD_RAW q_bjp 13806 -> 6673`）是继承的
+通用 RV32IM hot-cache performance checkpoint，不是 r53 的 P6 routed 结果；它
+说明应针对真实 stall cluster 做性能补偿，而不是恢复未经后端验证的组合前递。
+
+#### 13.3.5 窄 selector、局部存储 owner 与保守 capacity
+
+`a9d9a4f0` 的 direct PC-bank 说明，正向的 PC retime 是把 redirect/predicted
+successor 保留在并行 32-bit bank 中，只让 cache/backpressure 驱动窄 bank selector；
+它和 r38 的宽 resolved-PC shadow 不同，不会把宽 PC mux 接到所有 consumer。若
+启用 ordered two-miss overlap，full FIFO 只能根据已登记容量在下一拍释放，不能从
+同拍异步 hit/miss 或 R-channel pop 借一个空槽，否则又会形成 response-to-request
+反向组合锥。
+
+相同的 owner 原则也适用于 storage：I-cache 的 valid bit 可以 reset/invalidate，
+tag/data 本体应使用 reset-free 单写口并由 valid 限定读取，以保留 RAM inference；
+cacheable store 的 `{beat, data, mask class, owner lane}` 应先进入 LSU-local mutation
+event，下一拍更新 hot cache，外部 `WREADY` 只进入一位 valid。这样保留 store/load
+可见性和顺序，同时让 `WREADY` 不再进入 distributed-RAM write-enable 与 dispatch
+conflict cone。上述 PC bank、two-miss、reset-free cache 和 hot-store mutation 均有
+定向/性能 checkpoint（`a9d9a4f0`、`979a6f3f`、`d865866c`、`cd7d588a`），但没有
+可与 r67-r69 比较的保存 OOC 报告。
+
+#### 13.3.6 把 recovery 和 precise retire 做成有身份的本地 token
+
+EX0/EX1 recovery boundary 的正确拆分是：EX0 保留 bypass selection、compare 和
+BRU target calculation；EX1 只携带已接受的 recovery target、sequential successor
+和 enhanced-BPU alternate lane 到 CTRL/IFU。recovery 必须只 rollback 精确的 HDU/WBU
+allocation commit ID 一次，阻止第二次 allocation，并保持 interrupt priority 以及
+wrong-path store/CSR/SYS/CLINT 的 suppression。`8b2f6d96` 的定向测试覆盖了 held
+recovery、back-to-back redirect、精确 rollback 与副作用屏蔽，但没有 Vivado/CoreMark。
+
+同理，precise retire/flush 的 raw event 留在 EXU cancellation 与 dispatch ingress
+hold；CTRL、ID/IRS、HDU rollback 和 WBU 只消费已登记 token。若 token 到达前已有
+pending WBU owner-RAM write，只用其精确 allocation ID 抑制该笔 prewrite，不能把
+宽 raw flush 再扇出全核。`e75f1cbf` 保留了 CoreMark `355.113636`、CRC 和 ISA smoke
+结果，但没有可用于本表 PPA 排名的保存报告。
+
+#### 13.3.7 normal-LSU release 必须匹配当前 consumer 的身份
+
+r66 的 source-only 试验给出 normal-LSU hold 的保守规则：producer 的 raw valid
+只能与 HDU dependency token、commit ID 和 consumer source register 一起匹配；只
+hold 当前 consumer，不能让 wait-slot 因同一个完成事件被重复 hold。这样才能在
+WAW、flush 和同 rd 的连续写之间保留精确 release 语义。r66 没有独立 OOC timing
+summary，故它是后续实验必须遵守的功能边界，而非已证明的 timing winner。
+
+### 13.4 已证实应关闭或回退的方向
+
+| 方向 | 证据 | 为什么回退 |
+| --- | --- | --- |
+| 宽 resolved-PC shadow / 四路 PC bank | r38 `-1.874 ns`；代码注释指出会在所有 BPU/I-cache consumer 前增加宽 mux | 把 late branch decision 换成更宽的 PC data cone，未切断真正的控制路径。 |
+| ALU/branch bank selector mirror | r21/r27-r29 仍为负；P6 代码把 `P6_BRANCH_BANK_MIRROR_ACTIVE`、`P6_*_BANK_SELECT_SPLIT_ACTIVE` 关闭 | 只移动 selector placement，没有消除 normal LSU 到 branch 的原始数据/控制链。 |
+| BPU training compare pipe | r30/r31 `-0.440/-0.756 ns` | 新增 branch operand flop 到 predictor lookahead 的高扇出反馈，训练延迟的收益小于布线代价。 |
+| branch descriptor / branch-cond snapshot | r48 `-0.231`、r50 `-2.765` | RAM 数据或宽 descriptor 直接进入 branch snapshot，形成跨 memory、bypass、BRU 的深路径。 |
+| hot-cache lookup 直接回 dispatch operand | r53 `-0.218` | lookup/tag 或 `mem_addr` 仍在 dispatch branch operand 边界上形成 late path；hit data 应留在 EXU LSU。 |
+| deferred I-cache invalidation clear | r25 的 full-route WNS `-0.315 ns`，较 OOC `+0.188 ns` 反转 | 减少一个高扇出 source 不等于减少 routed critical cone，必须以 routed report 决定。 |
+| commit-hot selected | r69 OOC `-0.332 ns`，虽比 r68 少 640 LUT | 通过 WBU hot lookup/commit 重新把远端控制拉到 dispatch；面积收益不能换取 timing 回退。后续 r70/r71 没有独立 OOC timing summary，不能把 r69 的结论外推给它们。 |
+
+### 13.5 OOC 与 routed 的实证落差
+
+以下是同一批实验中保存的 OOC 与后端 WNS 配对。两者都是 5 ns 时钟，但 OOC
+报告的设计状态是 `Synthesized`、层级是 `u_core`；后端报告是 wrapper 级物理
+实现，路径和资源口径不同。r24 保存的是 `Routed` 阶段，其他 8 组保存的是
+`Physopt postRoute` 阶段。
+
+| Variant | 后端阶段 | OOC WNS (ns) | 后端 WNS (ns) | Drop (ns) |
+| --- | --- | ---: | ---: | ---: |
+| r24 ALU mirror | Routed | +0.188 | -0.212 | -0.400 |
+| r25 invalidate clear | Physopt postRoute | +0.188 | -0.315 | -0.503 |
+| r36 credit index | Physopt postRoute | +0.123 | -0.338 | -0.461 |
+| r37 direct conditional | Physopt postRoute | +0.123 | -0.232 | -0.355 |
+| r40 recovery BTB | Physopt postRoute | +0.123 | -0.261 | -0.384 |
+| r41 I-cache fill/write | Physopt postRoute | +0.123 | -0.282 | -0.405 |
+| r56 route aggregation | Physopt postRoute | +0.123 | -0.232 | -0.355 |
+| r58 route delay | Physopt postRoute | +0.123 | -0.293 | -0.416 |
+| r62 TAGE64 | Physopt postRoute | +0.123 | -0.227 | -0.350 |
+
+这 9 组结果全部发生 WNS 符号反转，落差约 `350-503 ps`。因此 P6 的筛选规则
+必须是：OOC 先排除明显负优化，随后用同配置 full route/physopt 复验；不能以
+`+0.123 ns` 或 `+0.188 ns` 的 OOC 数字宣称收敛。
+
+### 13.6 P6 实验的执行清单
+
+1. **先确认配置身份**：记录外层 F0/F1、核心五级、enhanced BPU、C extension、
+   hot cache、I-cache entries、miss overlap 和所有 P6 flags；不要只记录目录名。
+2. **先看实际时钟**：读取 `clocks*.rpt` 的 period；文件名中的 `10ns`、目录名
+   中的 `200m` 都不能替代 clocks report。
+3. **固定报告口径**：同时保存 timing summary、max 500/2000 paths、utilization
+   hierarchy、Vivado log 和 source hash；记录 WNS、TNS、failing endpoints、WHS、
+   LUT、FF。
+4. **按路径簇修改**：至少区分 `bypass/branch/PC CE`、`AXI credit/FIFO`、
+   `LSU hot-data`、`BPU training` 和 `memory/descriptor`，避免一次改多个 cone。
+5. **保持功能边界**：普通 LSU、DTCM、MMIO、misaligned、atomic 和 killed
+   response 不能因为 P6 fast path 被跳过；P6 sideband 必须有对应 valid/flush/owner。
+6. **功能验证不能只看短跑 CoreMark**：使用 ISA smoke（尤其 load/store、MUL、
+   branch/flush）和 CRC；单 iteration 打印的 `Errors detected` 若只是未满 10 秒，
+   只能记为 smoke，不得当作官方分数。
+7. **保留失败实验**：记录“为什么回退”以及路径迁移位置；不要删除负结果，否则
+   后续会重复把宽 PC、远端 LSU data 或训练反馈接回关键路径。
+8. **用独立 worktree 冻结候选**：历史 P6 快照目录可能共享 `.git` 元数据，提交
+   前逐文件核对源码 hash；最终候选应拆成“基线、单一 timing 增量、方法文档”
+   等可回退提交。
+
+### 13.7 P6 的最短结论
+
+* P6 的最佳时序方法不是“再加一条 bypass”，而是把 late data/control 的 owner
+  边界放在已有寄存器处，并只跨边界传窄 token。
+* branch 的性能补偿应在 EXU LSU/local mirror 内完成；不要把 normal LSU data
+  拉回 dispatch/BRU/IFU。
+* fixed skid、payload/control 分离、P6 专属 generate 和 branch operand capture
+  是可复用的正向模式；宽 PC shadow、selector mirror、training feedback 和
+  commit-hot lookup 是已量化的反模式。
+* r68 只是在可直接比较的晚期链中最好，不是全部 P6 OOC 的最高分；r24/r25 的
+  OOC `+0.188 ns` 在 routed 后分别变成 `-0.212/-0.315 ns`，正好说明验收边界。
