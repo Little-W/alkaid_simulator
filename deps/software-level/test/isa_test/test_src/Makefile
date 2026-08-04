@@ -18,6 +18,7 @@ include $(src_dir)/rv64ua/Makefrag
 include $(src_dir)/rv64uzba/Makefrag
 include $(src_dir)/rv64uzbb/Makefrag
 include $(src_dir)/rv64uzbs/Makefrag
+include $(src_dir)/rv64uzbc/Makefrag
 include $(src_dir)/rv32ui/Makefrag
 include $(src_dir)/rv32um/Makefrag
 include $(src_dir)/rv32mi/Makefrag
@@ -27,11 +28,12 @@ include $(src_dir)/rv32ua/Makefrag
 include $(src_dir)/rv32uzba/Makefrag
 include $(src_dir)/rv32uzbb/Makefrag
 include $(src_dir)/rv32uzbs/Makefrag
+include $(src_dir)/rv32uzbc/Makefrag
 
 RISCV_GCC_FLAGS ?= -static -mcmodel=medany -fvisibility=hidden -nostdlib -nostartfiles
-RV32_ISA_ARCH := rv32im$(if $(filter 1,$(ENABLE_A)),a,)$(if $(filter 1,$(ENABLE_C)),c,)$(if $(filter 1,$(ENABLE_ZBA)),_zba,)$(if $(filter 1,$(ENABLE_ZBB)),_zbb,)$(if $(filter 1,$(ENABLE_ZBS)),_zbs,)_zicsr
+RV32_ISA_ARCH := rv32im$(if $(filter 1,$(ENABLE_A)),a,)$(if $(filter 1,$(ENABLE_C)),c,)$(if $(filter 1,$(ENABLE_ZBA)),_zba,)$(if $(filter 1,$(ENABLE_ZBB)),_zbb,)$(if $(filter 1,$(ENABLE_ZBC)),_zbc,)$(if $(filter 1,$(ENABLE_ZBS)),_zbs,)_zicsr
 RV32_ISA_OPEN_ARCH := $(RV32_ISA_ARCH)_zifencei
-RV64_ISA_ARCH := rv64im$(if $(filter 1,$(ENABLE_A)),a,)$(if $(filter 1,$(ENABLE_C)),c,)$(if $(filter 1,$(ENABLE_ZBA)),_zba,)$(if $(filter 1,$(ENABLE_ZBB)),_zbb,)$(if $(filter 1,$(ENABLE_ZBS)),_zbs,)_zicsr
+RV64_ISA_ARCH := rv64im$(if $(filter 1,$(ENABLE_A)),a,)$(if $(filter 1,$(ENABLE_C)),c,)$(if $(filter 1,$(ENABLE_ZBA)),_zba,)$(if $(filter 1,$(ENABLE_ZBB)),_zbb,)$(if $(filter 1,$(ENABLE_ZBC)),_zbc,)$(if $(filter 1,$(ENABLE_ZBS)),_zbs,)_zicsr
 RV64_ISA_OPEN_ARCH := $(RV64_ISA_ARCH)_zifencei
 
 vpath %.S $(src_dir)
@@ -88,6 +90,9 @@ endif
 ifeq ($(ENABLE_ZBS),1)
 $(eval $(call compile_template,rv64uzbs,-march=$(RV64_ISA_OPEN_ARCH) -mabi=lp64))
 endif
+ifeq ($(ENABLE_ZBC),1)
+$(eval $(call compile_template,rv64uzbc,-march=$(RV64_ISA_OPEN_ARCH) -mabi=lp64))
+endif
 else
 $(eval $(call compile_template,rv32ui,-march=$(RV32_ISA_OPEN_ARCH) -mabi=ilp32))
 $(eval $(call compile_template,rv32um,-march=$(RV32_ISA_OPEN_ARCH) -mabi=ilp32))
@@ -106,6 +111,9 @@ $(eval $(call compile_template,rv32uzbb,-march=$(RV32_ISA_OPEN_ARCH) -mabi=ilp32
 endif
 ifeq ($(ENABLE_ZBS),1)
 $(eval $(call compile_template,rv32uzbs,-march=$(RV32_ISA_OPEN_ARCH) -mabi=ilp32))
+endif
+ifeq ($(ENABLE_ZBC),1)
+$(eval $(call compile_template,rv32uzbc,-march=$(RV32_ISA_OPEN_ARCH) -mabi=ilp32))
 endif
 endif
 else
@@ -127,6 +135,9 @@ endif
 ifeq ($(ENABLE_ZBS),1)
 $(eval $(call compile_template,rv64uzbs,-march=$(RV64_ISA_ARCH) -mabi=lp64))
 endif
+ifeq ($(ENABLE_ZBC),1)
+$(eval $(call compile_template,rv64uzbc,-march=$(RV64_ISA_ARCH) -mabi=lp64))
+endif
 else
 $(eval $(call compile_template,rv32ui,-march=$(RV32_ISA_ARCH) -mabi=ilp32))
 $(eval $(call compile_template,rv32um,-march=$(RV32_ISA_ARCH) -mabi=ilp32))
@@ -145,6 +156,9 @@ $(eval $(call compile_template,rv32uzbb,-march=$(RV32_ISA_ARCH) -mabi=ilp32))
 endif
 ifeq ($(ENABLE_ZBS),1)
 $(eval $(call compile_template,rv32uzbs,-march=$(RV32_ISA_ARCH) -mabi=ilp32))
+endif
+ifeq ($(ENABLE_ZBC),1)
+$(eval $(call compile_template,rv32uzbc,-march=$(RV32_ISA_ARCH) -mabi=ilp32))
 endif
 endif
 endif

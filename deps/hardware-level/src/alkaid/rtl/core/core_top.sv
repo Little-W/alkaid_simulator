@@ -31,6 +31,7 @@ module core_top #(
     parameter bit ENABLE_ZBA             = 1'b0,
     parameter bit ENABLE_ZBB             = 1'b0,
     parameter bit ENABLE_ZBS             = 1'b0,
+    parameter bit ENABLE_ZBC             = 1'b0,
     parameter bit ENABLE_C               = 1'b0,
     parameter bit ENABLE_A               = 1'b0,
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
@@ -388,6 +389,9 @@ module core_top #(
     wire dispatch_mul_op_mulh;
     wire dispatch_mul_op_mulhsu;
     wire dispatch_mul_op_mulhu;
+    wire dispatch_mul_op_clmul;
+    wire dispatch_mul_op_clmulh;
+    wire dispatch_mul_op_clmulr;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_mul_commit_id;
 
     // dispatch to DIV
@@ -709,6 +713,7 @@ module core_top #(
         .ENABLE_ZBA (ENABLE_ZBA),
         .ENABLE_ZBB (ENABLE_ZBB),
         .ENABLE_ZBS (ENABLE_ZBS),
+        .ENABLE_ZBC (ENABLE_ZBC),
         .ENABLE_C   (ENABLE_C),
         .ENABLE_A   (ENABLE_A),
         .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
@@ -761,6 +766,7 @@ module core_top #(
         .ENABLE_ZBA            (ENABLE_ZBA),
         .ENABLE_ZBB            (ENABLE_ZBB),
         .ENABLE_ZBS            (ENABLE_ZBS),
+        .ENABLE_ZBC            (ENABLE_ZBC),
         .ENABLE_C              (ENABLE_C),
         .ENABLE_A              (ENABLE_A),
         .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
@@ -934,6 +940,9 @@ module core_top #(
         .mul_op_mulh_o  (dispatch_mul_op_mulh),
         .mul_op_mulhsu_o(dispatch_mul_op_mulhsu),
         .mul_op_mulhu_o (dispatch_mul_op_mulhu),
+        .mul_op_clmul_o (dispatch_mul_op_clmul),
+        .mul_op_clmulh_o(dispatch_mul_op_clmulh),
+        .mul_op_clmulr_o(dispatch_mul_op_clmulr),
         .req_div_o      (dispatch_req_div),
         .div_op1_o      (dispatch_div_op1),
         .div_op2_o      (dispatch_div_op2),
@@ -998,6 +1007,7 @@ module core_top #(
         .ENABLE_ZBA            (ENABLE_ZBA),
         .ENABLE_ZBB            (ENABLE_ZBB),
         .ENABLE_ZBS            (ENABLE_ZBS),
+        .ENABLE_ZBC            (ENABLE_ZBC),
         .ENABLE_C              (ENABLE_C),
         .ENABLE_A              (ENABLE_A),
         .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
@@ -1072,6 +1082,9 @@ module core_top #(
         .mul_op_mulh_i  (dispatch_mul_op_mulh),
         .mul_op_mulhsu_i(dispatch_mul_op_mulhsu),
         .mul_op_mulhu_i (dispatch_mul_op_mulhu),
+        .mul_op_clmul_i (dispatch_mul_op_clmul),
+        .mul_op_clmulh_i(dispatch_mul_op_clmulh),
+        .mul_op_clmulr_i(dispatch_mul_op_clmulr),
         .req_div_i      (dispatch_req_div),
         .div_op1_i      (dispatch_div_op1),
         .div_op2_i      (dispatch_div_op2),

@@ -96,6 +96,9 @@ module dispatch_pipe #(
     input wire        mul_op_mulh_i,
     input wire        mul_op_mulhsu_i,
     input wire        mul_op_mulhu_i,
+    input wire        mul_op_clmul_i,
+    input wire        mul_op_clmulh_i,
+    input wire        mul_op_clmulr_i,
 
     // DIV输入端口
     input wire        req_div_i,
@@ -204,6 +207,9 @@ module dispatch_pipe #(
     output wire        mul_op_mulh_o,
     output wire        mul_op_mulhsu_o,
     output wire        mul_op_mulhu_o,
+    output wire        mul_op_clmul_o,
+    output wire        mul_op_clmulh_o,
+    output wire        mul_op_clmulr_o,
 
     // DIV输出端口
     output wire        req_div_o,
@@ -382,6 +388,9 @@ module dispatch_pipe #(
             assign mul_op_mulh_o = mul_op_mulh_i;
             assign mul_op_mulhsu_o = mul_op_mulhsu_i;
             assign mul_op_mulhu_o = mul_op_mulhu_i;
+            assign mul_op_clmul_o = mul_op_clmul_i;
+            assign mul_op_clmulh_o = mul_op_clmulh_i;
+            assign mul_op_clmulr_o = mul_op_clmulr_i;
 
             assign req_div_o = action_valid && req_div_i;
             assign div_op1_o = rs1_rdata_i;
@@ -493,7 +502,7 @@ module dispatch_pipe #(
         logic [`ALU_OP_WIDTH-1:0]    alu_op_info;
         logic [`ALU_RESULT_SEL_WIDTH-1:0] alu_result_sel;
         logic [7:0]                  bjp_ctrl;
-        logic [3:0]                  mul_ctrl;
+        logic [6:0]                  mul_ctrl;
         logic [4:0]                  div_ctrl;
         logic [2:0]                  csr_ctrl;
         logic [12:0]                 mem_ctrl;
@@ -695,7 +704,9 @@ module dispatch_pipe #(
                               bjp_op_blt_i, bjp_op_bltu_i, bjp_op_bge_i,
                               bjp_op_bgeu_i, bjp_op_jalr_i};
         payload_d.mul_ctrl = {mul_op_mul_i, mul_op_mulh_i,
-                              mul_op_mulhsu_i, mul_op_mulhu_i};
+                              mul_op_mulhsu_i, mul_op_mulhu_i,
+                              mul_op_clmul_i, mul_op_clmulh_i,
+                              mul_op_clmulr_i};
         payload_d.div_ctrl = {div_op_div_i, div_op_divu_i,
                               div_op_rem_i, div_op_remu_i,
                               div_op_word_pipe_i};
@@ -931,8 +942,10 @@ module dispatch_pipe #(
          bjp_op_bltu_i, bjp_op_bge_i, bjp_op_bgeu_i, bjp_op_jalr_i} :
         payload_q.bjp_ctrl;
     assign {mul_op_mul_o, mul_op_mulh_o, mul_op_mulhsu_o,
-            mul_op_mulhu_o} = BYPASS_DISPATCH_STAGE ?
-        {mul_op_mul_i, mul_op_mulh_i, mul_op_mulhsu_i, mul_op_mulhu_i} :
+            mul_op_mulhu_o, mul_op_clmul_o, mul_op_clmulh_o,
+            mul_op_clmulr_o} = BYPASS_DISPATCH_STAGE ?
+        {mul_op_mul_i, mul_op_mulh_i, mul_op_mulhsu_i, mul_op_mulhu_i,
+         mul_op_clmul_i, mul_op_clmulh_i, mul_op_clmulr_i} :
         payload_q.mul_ctrl;
     assign {div_op_div_o, div_op_divu_o, div_op_rem_o,
             div_op_remu_o, div_op_word_o} = BYPASS_DISPATCH_STAGE ?

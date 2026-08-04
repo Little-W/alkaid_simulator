@@ -31,6 +31,7 @@ module dispatch #(
     parameter bit ENABLE_ZBA             = 1'b0,
     parameter bit ENABLE_ZBB             = 1'b0,
     parameter bit ENABLE_ZBS             = 1'b0,
+    parameter bit ENABLE_ZBC             = 1'b0,
     parameter bit ENABLE_C               = 1'b0,
     parameter bit ENABLE_A               = 1'b0,
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
@@ -192,6 +193,9 @@ module dispatch #(
     output wire                        mul_op_mulh_o,
     output wire                        mul_op_mulhsu_o,
     output wire                        mul_op_mulhu_o,
+    output wire                        mul_op_clmul_o,
+    output wire                        mul_op_clmulh_o,
+    output wire                        mul_op_clmulr_o,
     output wire [ `REG_DATA_WIDTH-1:0] mul_op1_o,
     output wire [ `REG_DATA_WIDTH-1:0] mul_op2_o,
     output wire [`COMMIT_ID_WIDTH-1:0] mul_commit_id_o,
@@ -287,6 +291,9 @@ module dispatch #(
     wire                        logic_mul_op_mulh;
     wire                        logic_mul_op_mulhsu;
     wire                        logic_mul_op_mulhu;
+    wire                        logic_mul_op_clmul;
+    wire                        logic_mul_op_clmulh;
+    wire                        logic_mul_op_clmulr;
 
     wire                        logic_req_mul;
 
@@ -2277,6 +2284,9 @@ module dispatch #(
         .mul_op_mulh_o  (logic_mul_op_mulh),
         .mul_op_mulhsu_o(logic_mul_op_mulhsu),
         .mul_op_mulhu_o (logic_mul_op_mulhu),
+        .mul_op_clmul_o (logic_mul_op_clmul),
+        .mul_op_clmulh_o(logic_mul_op_clmulh),
+        .mul_op_clmulr_o(logic_mul_op_clmulr),
 
         // DIV信号
         .req_div_o    (logic_req_div),
@@ -2391,6 +2401,9 @@ module dispatch #(
         .mul_op_mulh_i  (logic_mul_op_mulh),
         .mul_op_mulhsu_i(logic_mul_op_mulhsu),
         .mul_op_mulhu_i (logic_mul_op_mulhu),
+        .mul_op_clmul_i (logic_mul_op_clmul),
+        .mul_op_clmulh_i(logic_mul_op_clmulh),
+        .mul_op_clmulr_i(logic_mul_op_clmulr),
 
         // DIV信号输入
         .req_div_i    (logic_req_div),
@@ -2490,6 +2503,9 @@ module dispatch #(
         .mul_op_mulh_o  (mul_op_mulh_o),
         .mul_op_mulhsu_o(mul_op_mulhsu_o),
         .mul_op_mulhu_o (mul_op_mulhu_o),
+        .mul_op_clmul_o (mul_op_clmul_o),
+        .mul_op_clmulh_o(mul_op_clmulh_o),
+        .mul_op_clmulr_o(mul_op_clmulr_o),
 
         // DIV信号输出
         .req_div_o    (req_div_o),

@@ -41,6 +41,15 @@
 `define HAS_ZBS (`ENABLE_ZBS)
 `endif
 
+`ifndef ENABLE_ZBC
+`define ENABLE_ZBC 0
+`endif
+`ifdef ALKAID_ENABLE_ZBC
+`define HAS_ZBC 1
+`else
+`define HAS_ZBC (`ENABLE_ZBC)
+`endif
+
 `ifndef ENABLE_C
 `define ENABLE_C 0
 `endif

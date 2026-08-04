@@ -32,6 +32,7 @@ module idu #(
     parameter bit ENABLE_ZBA  = 1'b0,
     parameter bit ENABLE_ZBB  = 1'b0,
     parameter bit ENABLE_ZBS  = 1'b0,
+    parameter bit ENABLE_ZBC  = 1'b0,
     parameter bit ENABLE_C    = 1'b0,
     parameter bit ENABLE_A    = 1'b0,
     parameter bit ENABLE_BPU_ENHANCED = 1'b0,
@@ -195,6 +196,7 @@ module idu #(
         .ENABLE_ZBA (ENABLE_ZBA),
         .ENABLE_ZBB (ENABLE_ZBB),
         .ENABLE_ZBS (ENABLE_ZBS),
+        .ENABLE_ZBC (ENABLE_ZBC),
         .ENABLE_A   (ENABLE_A)
     ) u_idu_decode (
         .rst_n(rst_n),

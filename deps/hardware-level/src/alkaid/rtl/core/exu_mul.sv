@@ -57,6 +57,9 @@ module exu_mul #(
     input wire mul_op_mulh_i,
     input wire mul_op_mulhsu_i,
     input wire mul_op_mulhu_i,
+    input wire mul_op_clmul_i,
+    input wire mul_op_clmulh_i,
+    input wire mul_op_clmulr_i,
 
     // 中断信号
     input wire int_assert_i,
@@ -88,8 +91,31 @@ module exu_mul #(
     wire [`REG_DATA_WIDTH-1:0] mul_multiplier;
     reg stage3_ticket_valid_q;
 
-    // 直接使用输入的总乘法信号
-    wire is_mul_op = req_mul_i && !int_assert_i;
+    // Zbc shares the existing MUL writeback port.  Each registered iteration
+    // consumes a 16-bit multiplier chunk, so RV32 completes in two cycles and
+    // RV64 in four.  The chunk XOR tree stays entirely between local Zbc
+    // registers, avoiding a full-width carry-less multiplier on the P5
+    // execution-to-writeback path.
+    localparam integer ZBC_CHUNK_BITS = 16;
+    localparam integer ZBC_CHUNKS = `REG_DATA_WIDTH / ZBC_CHUNK_BITS;
+    localparam integer ZBC_COUNT_WIDTH = (`REG_DATA_WIDTH == 64) ? 2 : 1;
+    localparam [ZBC_COUNT_WIDTH-1:0] ZBC_LAST_COUNT = ZBC_CHUNKS - 1;
+    reg zbc_busy_q;
+    reg zbc_valid_q;
+    reg [ZBC_COUNT_WIDTH-1:0] zbc_count_q;
+    reg [(2*`REG_DATA_WIDTH)-1:0] zbc_acc_q;
+    reg [(2*`REG_DATA_WIDTH)-1:0] zbc_multiplicand_q;
+    reg [`REG_DATA_WIDTH-1:0] zbc_multiplier_q;
+    reg [`REG_DATA_WIDTH-1:0] zbc_result_q;
+    reg [`REG_ADDR_WIDTH-1:0] zbc_waddr_q;
+    reg [`COMMIT_ID_WIDTH-1:0] zbc_commit_id_q;
+    reg zbc_ticket_valid_q;
+    reg zbc_op_clmulh_q;
+    reg zbc_op_clmulr_q;
+
+    wire zbc_request_kind = mul_op_clmul_i | mul_op_clmulh_i | mul_op_clmulr_i;
+    wire zbc_request = req_mul_i && !int_assert_i && zbc_request_kind;
+    wire normal_mul_request = req_mul_i && !int_assert_i && !zbc_request_kind;
 
     // Buffer寄存器定义
     reg [`REG_ADDR_WIDTH-1:0] waddr_buffer;
@@ -102,6 +128,47 @@ module exu_mul #(
     reg buffer_sel_op1;
     reg buffer_sel_op2;
     reg buffer_sel_meta;
+
+    // Do not begin a Zbc operation until the normal multiplier and its local
+    // throughput buffer are empty.  This gives the two implementations one
+    // unambiguous owner of the shared writeback interface.
+    wire zbc_start = zbc_request && !zbc_busy_q && !zbc_valid_q &&
+                     !mul_valid && !buffer_req_valid && mul_input_ready;
+    wire is_mul_op = normal_mul_request && !zbc_busy_q;
+    // Keep the 16 partial products in a balanced XOR tree.  Constant shifts
+    // are wiring, and the four reduction levels are local to the Zbc engine.
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_term0  = zbc_multiplier_q[0]  ? zbc_multiplicand_q        : {(2*`REG_DATA_WIDTH){1'b0}};
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_term1  = zbc_multiplier_q[1]  ? (zbc_multiplicand_q << 1)  : {(2*`REG_DATA_WIDTH){1'b0}};
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_term2  = zbc_multiplier_q[2]  ? (zbc_multiplicand_q << 2)  : {(2*`REG_DATA_WIDTH){1'b0}};
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_term3  = zbc_multiplier_q[3]  ? (zbc_multiplicand_q << 3)  : {(2*`REG_DATA_WIDTH){1'b0}};
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_term4  = zbc_multiplier_q[4]  ? (zbc_multiplicand_q << 4)  : {(2*`REG_DATA_WIDTH){1'b0}};
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_term5  = zbc_multiplier_q[5]  ? (zbc_multiplicand_q << 5)  : {(2*`REG_DATA_WIDTH){1'b0}};
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_term6  = zbc_multiplier_q[6]  ? (zbc_multiplicand_q << 6)  : {(2*`REG_DATA_WIDTH){1'b0}};
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_term7  = zbc_multiplier_q[7]  ? (zbc_multiplicand_q << 7)  : {(2*`REG_DATA_WIDTH){1'b0}};
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_term8  = zbc_multiplier_q[8]  ? (zbc_multiplicand_q << 8)  : {(2*`REG_DATA_WIDTH){1'b0}};
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_term9  = zbc_multiplier_q[9]  ? (zbc_multiplicand_q << 9)  : {(2*`REG_DATA_WIDTH){1'b0}};
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_term10 = zbc_multiplier_q[10] ? (zbc_multiplicand_q << 10) : {(2*`REG_DATA_WIDTH){1'b0}};
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_term11 = zbc_multiplier_q[11] ? (zbc_multiplicand_q << 11) : {(2*`REG_DATA_WIDTH){1'b0}};
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_term12 = zbc_multiplier_q[12] ? (zbc_multiplicand_q << 12) : {(2*`REG_DATA_WIDTH){1'b0}};
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_term13 = zbc_multiplier_q[13] ? (zbc_multiplicand_q << 13) : {(2*`REG_DATA_WIDTH){1'b0}};
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_term14 = zbc_multiplier_q[14] ? (zbc_multiplicand_q << 14) : {(2*`REG_DATA_WIDTH){1'b0}};
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_term15 = zbc_multiplier_q[15] ? (zbc_multiplicand_q << 15) : {(2*`REG_DATA_WIDTH){1'b0}};
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_xor01 = zbc_term0 ^ zbc_term1;
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_xor23 = zbc_term2 ^ zbc_term3;
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_xor45 = zbc_term4 ^ zbc_term5;
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_xor67 = zbc_term6 ^ zbc_term7;
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_xor89 = zbc_term8 ^ zbc_term9;
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_xor1011 = zbc_term10 ^ zbc_term11;
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_xor1213 = zbc_term12 ^ zbc_term13;
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_xor1415 = zbc_term14 ^ zbc_term15;
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_xor0123 = zbc_xor01 ^ zbc_xor23;
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_xor4567 = zbc_xor45 ^ zbc_xor67;
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_xor891011 = zbc_xor89 ^ zbc_xor1011;
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_xor12131415 = zbc_xor1213 ^ zbc_xor1415;
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_chunk_product =
+        (zbc_xor0123 ^ zbc_xor4567) ^ (zbc_xor891011 ^ zbc_xor12131415);
+    wire [(2*`REG_DATA_WIDTH)-1:0] zbc_acc_next = zbc_acc_q ^ zbc_chunk_product;
+    wire zbc_last_cycle = (zbc_count_q == ZBC_LAST_COUNT);
 
     // Buffer数据选择
     wire use_buffer = buffer_req_valid;
@@ -188,7 +255,7 @@ module exu_mul #(
     // classification out of this token removes wide bypass data from the DSP
     // clock-enable cone.
     wire mul_operand_capture = (AREA_OPT || SINGLE_CYCLE_RV32) ? is_mul_op :
-        (req_mul_i || buffer_req_valid);
+        (is_mul_op || buffer_req_valid);
     wire buffer_write_en =
         !AREA_OPT && !SINGLE_CYCLE_RV32 && is_mul_op &&
         ((!buffer_req_valid && !mul_input_ready) ||
@@ -227,20 +294,80 @@ module exu_mul #(
 
     // The area profile holds the current dispatch payload until the iterative
     // engine is ready.  The throughput profile retains its one-entry queue.
-    assign mul_stall_flag_o = (AREA_OPT || SINGLE_CYCLE_RV32) ?
+    wire zbc_stall = (zbc_request && !zbc_start) ||
+                     (normal_mul_request && zbc_busy_q);
+    assign mul_stall_flag_o = zbc_stall || ((AREA_OPT || SINGLE_CYCLE_RV32) ?
         (is_mul_op && !mul_input_ready) :
-        (is_mul_op && buffer_req_valid && !buffer_send);
+        (is_mul_op && buffer_req_valid && !buffer_send));
+
+    // The response is held until WBU accepts it, matching the normal MUL
+    // handshake.  A clmulr result is the carry-less product shifted right by
+    // XLEN-1, as specified by Zbc.
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            zbc_busy_q         <= 1'b0;
+            zbc_valid_q        <= 1'b0;
+            zbc_count_q        <= {ZBC_COUNT_WIDTH{1'b0}};
+            zbc_acc_q          <= {(2*`REG_DATA_WIDTH){1'b0}};
+            zbc_multiplicand_q <= {(2*`REG_DATA_WIDTH){1'b0}};
+            zbc_multiplier_q   <= {`REG_DATA_WIDTH{1'b0}};
+            zbc_result_q       <= {`REG_DATA_WIDTH{1'b0}};
+            zbc_waddr_q        <= {`REG_ADDR_WIDTH{1'b0}};
+            zbc_commit_id_q    <= {`COMMIT_ID_WIDTH{1'b0}};
+            zbc_ticket_valid_q <= 1'b0;
+            zbc_op_clmulh_q    <= 1'b0;
+            zbc_op_clmulr_q    <= 1'b0;
+        end else if (zbc_start) begin
+            zbc_busy_q         <= 1'b1;
+            zbc_valid_q        <= 1'b0;
+            zbc_count_q        <= {ZBC_COUNT_WIDTH{1'b0}};
+            zbc_acc_q          <= {(2*`REG_DATA_WIDTH){1'b0}};
+            zbc_multiplicand_q <= {{`REG_DATA_WIDTH{1'b0}}, current_reg1_rdata_mux};
+            zbc_multiplier_q   <= current_reg2_rdata_mux;
+            zbc_waddr_q        <= reg_waddr_i;
+            zbc_commit_id_q    <= commit_id_i;
+            zbc_ticket_valid_q <= stage3_ticket_valid_i;
+            zbc_op_clmulh_q    <= mul_op_clmulh_i;
+            zbc_op_clmulr_q    <= mul_op_clmulr_i;
+        end else if (zbc_busy_q && !zbc_valid_q) begin
+            if (zbc_last_cycle) begin
+                zbc_valid_q <= 1'b1;
+                if (zbc_op_clmulh_q) begin
+                    zbc_result_q <= zbc_acc_next[(2*`REG_DATA_WIDTH)-1:`REG_DATA_WIDTH];
+                end else if (zbc_op_clmulr_q) begin
+                    zbc_result_q <= zbc_acc_next[(2*`REG_DATA_WIDTH)-2:`REG_DATA_WIDTH-1];
+                end else begin
+                    zbc_result_q <= zbc_acc_next[`REG_DATA_WIDTH-1:0];
+                end
+            end else begin
+                zbc_acc_q          <= zbc_acc_next;
+                zbc_multiplicand_q <= zbc_multiplicand_q << ZBC_CHUNK_BITS;
+                zbc_multiplier_q   <= zbc_multiplier_q >> ZBC_CHUNK_BITS;
+                zbc_count_q        <= zbc_count_q + 1'b1;
+            end
+        end else if (zbc_valid_q && wb_ready) begin
+            zbc_busy_q         <= 1'b0;
+            zbc_valid_q        <= 1'b0;
+            zbc_ticket_valid_q <= 1'b0;
+        end
+    end
+
+    wire response_valid = zbc_valid_q ? 1'b1 : mul_valid;
+    wire [`REG_DATA_WIDTH-1:0] response_wdata = zbc_valid_q ? zbc_result_q : mul_result;
+    wire [`REG_ADDR_WIDTH-1:0] response_waddr = zbc_valid_q ? zbc_waddr_q : mul_waddr;
+    wire [`COMMIT_ID_WIDTH-1:0] response_commit_id =
+        zbc_valid_q ? zbc_commit_id_q : mul_commit_id;
 
     // 结果写回
-    assign reg_wdata_o = mul_result;
-    assign reg_waddr_o = mul_waddr;
-    assign commit_id_o = mul_commit_id;
+    assign reg_wdata_o = response_wdata;
+    assign reg_waddr_o = response_waddr;
+    assign commit_id_o = response_commit_id;
     // rd=x0 requests are executed for normal MUL pipeline timing, but IDU does
     // not allocate them a scoreboard/commit entry.  Suppress their completion
     // so a younger long-latency instruction cannot inherit the unallocated ID.
-    assign reg_we_o = mul_valid &&
+    assign reg_we_o = response_valid &&
                       (COMPACT_STAGE3_WADDR ? stage3_ticket_valid_o :
-                       (mul_waddr != `ZeroReg));
+                       (response_waddr != `ZeroReg));
 
     // Only the P3 RV32 single-cycle implementation has a result that crosses
     // this module's registered output boundary.  Its ticket must follow the
@@ -259,8 +386,9 @@ module exu_mul #(
         end
     end
 
-    assign stage3_ticket_valid_o = SINGLE_CYCLE_RV32 && mul_valid &&
-                                   stage3_ticket_valid_q;
+    assign stage3_ticket_valid_o = zbc_valid_q ?
+        (COMPACT_STAGE3_WADDR && zbc_ticket_valid_q) :
+        (SINGLE_CYCLE_RV32 && mul_valid && stage3_ticket_valid_q);
 
     mul #(
         .AREA_OPT(AREA_OPT),

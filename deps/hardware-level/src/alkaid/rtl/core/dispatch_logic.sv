@@ -71,6 +71,9 @@ module dispatch_logic #(
     output wire        mul_op_mulh_o,
     output wire        mul_op_mulhsu_o,
     output wire        mul_op_mulhu_o,
+    output wire        mul_op_clmul_o,
+    output wire        mul_op_clmulh_o,
+    output wire        mul_op_clmulr_o,
     output wire        req_mul_o,
 
     // dispatch to DIV
@@ -268,6 +271,9 @@ module dispatch_logic #(
     assign mul_op_mulh_o   = muldiv_info[`DECINFO_MULDIV_MULH];  // MULH指令
     assign mul_op_mulhu_o  = muldiv_info[`DECINFO_MULDIV_MULHU];  // MULHU指令
     assign mul_op_mulhsu_o = muldiv_info[`DECINFO_MULDIV_MULHSU];  // MULHSU指令
+    assign mul_op_clmul_o  = muldiv_info[`DECINFO_MULDIV_CLMUL];
+    assign mul_op_clmulh_o = muldiv_info[`DECINFO_MULDIV_CLMULH];
+    assign mul_op_clmulr_o = muldiv_info[`DECINFO_MULDIV_CLMULR];
 
     // DIV signals
     assign req_div_o       = muldiv_info[`DECINFO_MULDIV_OP_DIV];  // 所有除法指令

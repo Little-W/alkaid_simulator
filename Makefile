@@ -26,7 +26,7 @@ ALKAID_UVM_RTL_DEFINES := \
 	+define+XLEN=32 \
 	+define+PIPELINE_STAGES=$(PIPELINE_STAGES) \
 	+define+ENABLE_C=0 +define+ENABLE_A=0 \
-	+define+ENABLE_ZBA=0 +define+ENABLE_ZBB=0 +define+ENABLE_ZBS=0 \
+	+define+ENABLE_ZBA=0 +define+ENABLE_ZBB=0 +define+ENABLE_ZBS=0 +define+ENABLE_ZBC=0 \
 	+define+ENABLE_MISALIGNED_DATA=0 \
 	+define+ENABLE_LSU_HOT_CACHE=0 \
 	+define+LSU_HOT_CACHE_DEPTH=2 +define+LSU_HOT_CACHE_WAYS=1 \
@@ -68,7 +68,7 @@ UI_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}u
 MI_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}mi-p*.dump))
 UC_TESTS := $(if $(filter 1,$(ENABLE_C)),$(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}uc-p*.dump)),)
 UA_TESTS := $(if $(filter 1,$(ENABLE_A)),$(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}ua-p*.dump)),)
-UZ_TESTS := $(if $(filter 1,$(ENABLE_ZBA)),$(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}uzba-p*.dump)),) $(if $(filter 1,$(ENABLE_ZBB)),$(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}uzbb-p*.dump)),) $(if $(filter 1,$(ENABLE_ZBS)),$(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}uzbs-p*.dump)),)
+UZ_TESTS := $(if $(filter 1,$(ENABLE_ZBA)),$(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}uzba-p*.dump)),) $(if $(filter 1,$(ENABLE_ZBB)),$(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}uzbb-p*.dump)),) $(if $(filter 1,$(ENABLE_ZBS)),$(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}uzbs-p*.dump)),) $(if $(filter 1,$(ENABLE_ZBC)),$(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}uzbc-p*.dump)),)
 
 # SELF_TESTS := $(patsubst %.dump,%,$(wildcard ${BUILD_DIR}/test_compiled/rv${XLEN}uc-p*.dump))
 SELF_TESTS += $(UM_TESTS)
@@ -299,7 +299,7 @@ test: alkaid_test compile_test_src
 	fi
 
 compile_test_src:
-	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} USE_OPEN_GNU_GCC=${USE_OPEN_GNU_GCC} ENABLE_ZBA=${ENABLE_ZBA} ENABLE_ZBB=${ENABLE_ZBB} ENABLE_ZBS=${ENABLE_ZBS} ENABLE_C=${ENABLE_C} ENABLE_A=${ENABLE_A} ENABLE_MISALIGNED_DATA=${ENABLE_MISALIGNED_DATA} -j$(nproc) -C ${ISA_TEST_DIR}/test_src/
+	@make SIM_ROOT_DIR=${SIM_ROOT_DIR} XLEN=${XLEN} USE_OPEN_GNU_GCC=${USE_OPEN_GNU_GCC} ENABLE_ZBA=${ENABLE_ZBA} ENABLE_ZBB=${ENABLE_ZBB} ENABLE_ZBS=${ENABLE_ZBS} ENABLE_ZBC=${ENABLE_ZBC} ENABLE_C=${ENABLE_C} ENABLE_A=${ENABLE_A} ENABLE_MISALIGNED_DATA=${ENABLE_MISALIGNED_DATA} -j$(nproc) -C ${ISA_TEST_DIR}/test_src/
 	@echo "Processing .verilog files for dual memory layout..."
 	@if [ -d ${BUILD_DIR}/test_compiled ]; then \
 		find ${BUILD_DIR}/test_compiled/ -maxdepth 1 -name "rv${XLEN}*.verilog" \
@@ -424,7 +424,8 @@ test_all: alkaid_test compile_test_src
 		ZBA_TESTS=$$(if [ "$(ENABLE_ZBA)" = "1" ]; then ls ${BUILD_DIR}/test_compiled/rv${XLEN}uzba-p*.dump 2>/dev/null | sed 's/\.dump$$//'; fi) ; \
 		ZBB_TESTS=$$(if [ "$(ENABLE_ZBB)" = "1" ]; then ls ${BUILD_DIR}/test_compiled/rv${XLEN}uzbb-p*.dump 2>/dev/null | sed 's/\.dump$$//'; fi) ; \
 		ZBS_TESTS=$$(if [ "$(ENABLE_ZBS)" = "1" ]; then ls ${BUILD_DIR}/test_compiled/rv${XLEN}uzbs-p*.dump 2>/dev/null | sed 's/\.dump$$//'; fi) ; \
-		UZ_TESTS="$$ZBA_TESTS $$ZBB_TESTS $$ZBS_TESTS" ; \
+		ZBC_TESTS=$$(if [ "$(ENABLE_ZBC)" = "1" ]; then ls ${BUILD_DIR}/test_compiled/rv${XLEN}uzbc-p*.dump 2>/dev/null | sed 's/\.dump$$//'; fi) ; \
+		UZ_TESTS="$$ZBA_TESTS $$ZBB_TESTS $$ZBS_TESTS $$ZBC_TESTS" ; \
 		SELF_TESTS="$$UM_TESTS $$UA_TESTS $$UC_TESTS $$UI_TESTS $$MI_TESTS $$UZ_TESTS" ; \
 		if [ -n "$$TESTCASE_VALUE" ] ; then \
 			TESTS_TO_RUN="" ; \
@@ -463,6 +464,10 @@ test_all: alkaid_test compile_test_src
 			if echo ",$$TESTCASE_VALUE," | grep -E "zbs" > /dev/null; then \
 				echo "包含zbs测试" ; \
 				TESTS_TO_RUN="$$TESTS_TO_RUN $$ZBS_TESTS" ; \
+			fi ; \
+			if echo ",$$TESTCASE_VALUE," | grep -E "zbc" > /dev/null; then \
+				echo "包含zbc测试" ; \
+				TESTS_TO_RUN="$$TESTS_TO_RUN $$ZBC_TESTS" ; \
 			fi ; \
 			echo "Running selected test categories: $$TESTCASE_VALUE" ; \
 			echo "测试集合: $$TESTS_TO_RUN" ; \

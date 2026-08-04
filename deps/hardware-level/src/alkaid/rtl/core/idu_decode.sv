@@ -31,6 +31,7 @@ module idu_decode #(
     parameter bit ENABLE_ZBA  = 1'b0,
     parameter bit ENABLE_ZBB  = 1'b0,
     parameter bit ENABLE_ZBS  = 1'b0,
+    parameter bit ENABLE_ZBC  = 1'b0,
     parameter bit ENABLE_A    = 1'b0
 ) (
     input wire rst_n,
@@ -275,6 +276,9 @@ module idu_decode #(
     wire inst_binv = (ENABLE_ZBS) & opcode_0110011 & funct3_001 & funct7_0110100;
     wire inst_binvi = (ENABLE_ZBS) & opcode_0010011 & funct3_001 &
                       inst_binvi_funct_valid;
+    wire inst_clmul = (ENABLE_ZBC) & opcode_0110011 & funct3_001 & funct7_0000101;
+    wire inst_clmulr = (ENABLE_ZBC) & opcode_0110011 & funct3_010 & funct7_0000101;
+    wire inst_clmulh = (ENABLE_ZBC) & opcode_0110011 & funct3_011 & funct7_0000101;
     wire inst_fence = opcode_0001111 & funct3_000;
     wire inst_ecall = (inst == `INST_ECALL);
     wire inst_ebreak = (inst == `INST_EBREAK);
@@ -431,7 +435,8 @@ module idu_decode #(
     wire unsupported_csr = inst_type_csr && !`MISA_S_SUPPORT && (inst[29:28] == 2'b01);
 
     // 优化乘除法类型指令判断，避免重复逻辑
-    wire inst_type_mul = inst_mul | inst_mulh | inst_mulhsu | inst_mulhu;
+    wire inst_type_mul = inst_mul | inst_mulh | inst_mulhsu | inst_mulhu |
+                         inst_clmul | inst_clmulh | inst_clmulr;
     wire inst_type_div = inst_div | inst_divu | inst_rem | inst_remu;
     wire inst_type_muldiv = inst_type_mul | inst_type_div;
 
@@ -543,6 +548,9 @@ module idu_decode #(
     assign dec_muldiv_info_bus[`DECINFO_MULDIV_MULH]   = inst_mulh | inst_mulw;
     assign dec_muldiv_info_bus[`DECINFO_MULDIV_MULHSU] = inst_mulhsu;
     assign dec_muldiv_info_bus[`DECINFO_MULDIV_MULHU]  = inst_mulhu;
+    assign dec_muldiv_info_bus[`DECINFO_MULDIV_CLMUL]  = inst_clmul;
+    assign dec_muldiv_info_bus[`DECINFO_MULDIV_CLMULH] = inst_clmulh;
+    assign dec_muldiv_info_bus[`DECINFO_MULDIV_CLMULR] = inst_clmulr;
     assign dec_muldiv_info_bus[`DECINFO_MULDIV_DIV]    = inst_div;
     assign dec_muldiv_info_bus[`DECINFO_MULDIV_DIVU]   = inst_divu;
     assign dec_muldiv_info_bus[`DECINFO_MULDIV_REM]    = inst_rem;
