@@ -22,9 +22,13 @@
  SOFTWARE.
  */
 
-// Read-after-write forwarding for the dispatch-side hot-cache tag directory.
-// The physical distributed RAM accepts the registered event one edge later;
-// this combinational overlay makes that queued event visible immediately.
+/*
+ * 发射侧热缓存标签目录的读后写旁路
+ *
+ * 物理分布式 RAM 会在下一拍接受已寄存的目录更新本模块把尚未写入的更新覆盖到
+ * 当前查找结果上，使同一拍后的访问能够看到最新标签该逻辑只比较很窄的索引和标签，
+ * 用组合旁路换取目录更新后的立即可见性
+ */
 module hot_cache_pending_match #(
     parameter int TAG_WIDTH = 1,
     parameter int IDX_WIDTH = 1,
@@ -50,6 +54,7 @@ module hot_cache_pending_match #(
     output wire match1_o
 );
 
+    // full 标志表示整表失效；否则只有相同组的挂起更新影响本次查找
     wire pending_same_set =
         pending_valid_i &&
         (pending_full_i || (pending_idx_i == lookup_idx_i));
@@ -62,6 +67,7 @@ module hot_cache_pending_match #(
     wire pending_replace_way1 =
         pending_same_set && (pending_clear_i || pending_write_way1);
 
+    // 先计算 RAM 已存内容命中，再由挂起更新决定是否替换该结果
     wire stored_match0 =
         stored_valid0_i && (stored_tag0_i == lookup_tag_i);
     wire stored_match1 =
@@ -72,6 +78,7 @@ module hot_cache_pending_match #(
     wire pending_match1 =
         pending_write_way1 && (pending_tag_i == lookup_tag_i);
 
+    // 清除操作会遮蔽旧命中，写入操作则以挂起标签作为最新结果
     assign match0_o =
         lookup_cacheable_i &&
         ((stored_match0 && !pending_replace_way0) || pending_match0);
