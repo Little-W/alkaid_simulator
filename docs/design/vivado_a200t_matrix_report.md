@@ -112,10 +112,10 @@ Area 优化综合。用户随后要求验收结果必须使用 Area 优化，因
 `-directive AlternateRoutability`。
 
 `PerformanceOptimized` 的完整记录在
-`docs/checkpoints/p5_tage_addr_swap_performanceoptimized_20260812.md`，原始综合
+`docs/log/checkpoints/p5_tage_addr_swap_performanceoptimized_20260812.md`，原始综合
 报告在 `build/vivado_a200t_matrix/p5_tage_addr_swap_perf_synth/`；保留的
 `AlternateRoutability` 对照记录在
-`docs/checkpoints/p5_tage_addr_swap_alternateroutability_synth_20260812.md`，原始报告在
+`docs/log/checkpoints/p5_tage_addr_swap_alternateroutability_synth_20260812.md`，原始报告在
 `build/vivado_a200t_matrix/p5_tage_addr_swap_altroute_synth/`。
 
 ### 3.5 Pingpong 与外部 cache 的 P5 性能模式 A/B
@@ -152,7 +152,7 @@ block-RAM 读单列为存储宏边界。P5 dispatch-LSB Area 基线中，原先�
 深度和端点覆盖变化，但不能代替 WNS/TNS 或后端路由判断。每个后续候选
 综合后均应运行 `make rtl-vivado-correlation`，并把该状态与 Vivado
 报告一起记录。完整方法与本次结果见
-`docs/checkpoints/p5_rtl_structure_vivado_correlation_20260812.md`。
+`docs/log/checkpoints/p5_rtl_structure_vivado_correlation_20260812.md`。
 
 ## 4. CoreMark 跑分、IPC 与分支预测
 

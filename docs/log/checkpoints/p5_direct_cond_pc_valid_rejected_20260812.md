@@ -39,4 +39,4 @@ data selection itself remained functionally correct.
 The `pc_valid` RTL and its added test rows were removed immediately and are
 not included in the source checkpoint.  The dispatch LSB split was then
 re-synthesized independently; its separate result is recorded in
-`p5_dispatch_parallel_lsb_area_synth_20260812.md`.
+`docs/log/checkpoints/p5_dispatch_parallel_lsb_area_synth_20260812.md`.

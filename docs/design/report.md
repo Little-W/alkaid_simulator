@@ -2173,7 +2173,7 @@ SYSTEM funct3、funct7、rd 分区、GPR 写使能和各流水级/执行单元�
 
 用例定义、模块到测试映射和更完整的验证证据分别保存在
 `deps/tools/alkaid_coverage_suite.json`、`verif/uvm/module_manifest.yaml`
-和 `verif/VALIDATION_REPORT.md`。
+和 `docs/design/verification_report.md`。
 
 ### 2.3 验证环境搭建
 
@@ -2406,7 +2406,7 @@ Synopsys 回归 manifest 位于
 `coverage/core_functional_raw/dashboard.txt` 与
 `coverage/core_functional_adjusted/dashboard.txt`。详细 feature list、
 test case list、覆盖率排除原则和逐项证据见
-`verif/VALIDATION_REPORT.md`。
+`docs/design/verification_report.md`。
 
 ## 3. 系统级仿真与验证
 

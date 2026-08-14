@@ -38,7 +38,7 @@ perip排除清单和VDB `modinfo.txt`，逐项确认自研 RTL 的文件与模�
 完整的 RTL 文件到测试对应见
 [`uvm/module_manifest.yaml`](uvm/module_manifest.yaml)。
 模块 feature list、test case list、覆盖率统计方法和当前结果见
-[`VALIDATION_REPORT.md`](VALIDATION_REPORT.md)。
+[`docs/design/verification_report.md`](../docs/design/verification_report.md)。
 
 ## 主机与容器范围
 
@@ -538,4 +538,4 @@ M 指令由 arithmetic 回归以及 EXU 顶层的 MUL/DIV 路径测试覆盖。
 
 - `build/verif/coverage/merge_all/manifest.json`：p3/p4/p5 `code_union` 的
   输入清单、`report_line/dashboard.txt` 和 `report_multi/dashboard.txt`；
-- `verif/coverage/LINE_COVERAGE_AUDIT.md`：raw line 未命中点的分类和检查结果。
+- `docs/design/line_coverage_audit.md`：raw line 未命中点的分类和检查结果。

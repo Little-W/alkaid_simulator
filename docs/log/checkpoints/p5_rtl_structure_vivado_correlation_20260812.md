@@ -56,7 +56,7 @@ the two block-RAM address reads are ordinary LUT mux chains.
 
 The first comparison uses the frozen P5 dispatch-LSB Area baseline, whose
 native synthesis is recorded in
-`docs/checkpoints/p5_dispatch_parallel_lsb_area_synth_20260812.md`:
+`docs/log/checkpoints/p5_dispatch_parallel_lsb_area_synth_20260812.md`:
 
 - FPGA/tool: `xc7a200t-fbg484-3`, Vivado `2024.2.1`.
 - Mode: `AreaOptimized_high`, 150 MHz P5 enhanced configuration.

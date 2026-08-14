@@ -4,15 +4,15 @@
 
 ## Reference Docs
 
-- 旁路和前递定义、当前信号语义、MUL 旁路边界: `docs/bypass_forwarding_knowledge_base.md`
-- LSU hot cache 设计思路、load-dependent branch 瓶颈、实现边界和 PPA 结果: `docs/lsu_hot_cache_design.md`
-- no-DBPU 静态分支预测设计、CoreMark/Dhrystone profile、BHT 面积边界: `docs/no_dbpu_static_branch_prediction_design.md`
-- MUL 可变延时状态机、低位快路径和流水吞吐实验: `docs/mul_variable_latency_experiment.md`
-- 关键路径优化历程、Vivado 综合结果、失败实验和经验: `docs/critical_path_optimization_summary.md`
+- 旁路和前递定义、当前信号语义、MUL 旁路边界: `docs/design/bypass_forwarding_knowledge_base.md`
+- LSU hot cache 设计思路、load-dependent branch 瓶颈、实现边界和 PPA 结果: `docs/design/lsu_hot_cache_design.md`
+- no-DBPU 静态分支预测设计、CoreMark/Dhrystone profile、BHT 面积边界: `docs/design/no_dbpu_static_branch_prediction_design.md`
+- MUL 可变延时状态机、低位快路径和流水吞吐实验: `docs/log/mul_variable_latency_experiment.md`
+- 关键路径优化历程、Vivado 综合结果、失败实验和经验: `docs/log/critical_path_optimization_summary.md`
 - FPGA 时序/面积优化闭环方法、可迁移策略、案例和反模式: `docs/fpga_timing_area_optimization_knowledge.md`
-- 有限乱序 dispatch、HDU、wait-slot、WBU 仲裁和冒险机制: `docs/out_of_order_cpu_design.md`
-- 动态分支预测分支的 BTB/BHT/RAS/TAGE 设计说明: `docs/branch_prediction_design.md`
-- RISC-V C/A 指令扩展的宏隔离、指令定义、IFU stream buffer、LSU AMO 实现和验证结果: `docs/riscv_ac_extension_design.md`
+- 有限乱序 dispatch、HDU、wait-slot、WBU 仲裁和冒险机制: `docs/design/out_of_order_cpu_design.md`
+- 动态分支预测分支的 BTB/BHT/RAS/TAGE 设计说明: `docs/design/branch_prediction_design.md`
+- RISC-V C/A 指令扩展的宏隔离、指令定义、IFU stream buffer、LSU AMO 实现和验证结果: `docs/design/riscv_ac_extension_design.md`
 
 ## Hard Constraints
 

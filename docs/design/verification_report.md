@@ -778,7 +778,7 @@ assertion已达到100%。
 | `merge_all`当前模块定义 | 1939 | 1939/1939；无waiver，当前已声明层级的所有profile raw union已覆盖；全自研 RTL source inventory尚待记录 |
 
 完整的 source line、实例、point 数和检查结论见
-`verif/coverage/LINE_COVERAGE_AUDIT.md`。检查没有发现可在所有支持配置下
+`docs/design/line_coverage_audit.md`。检查没有发现可在所有支持配置下
 直接删除的其他 RTL。SoC `.el`不提交到仓库，由合并任务读取当前
 `modinfo.txt`和各metric URG模板后重新生成；每个目标必须存在其他配置的
 执行记录和原因说明，新增或移动后未说明的目标会使脚本失败。原始报告不载入
@@ -973,7 +973,7 @@ make riscv_dv_uvm
 | Verdi 覆盖率启动记录 | `build/verif/verdi_cov/vdCovLog/vdCov.cmd`；记录完整 metric 集合 |
 | p3/p4/p5 SoC raw/waiver报告 | `build/verif/pipelines/p{3,4,5}/coverage/module_system/{report,report_waived,soc_line_waivers.json}`；metric-specific `.el`、`.elfilelist`和`no_matching_objects`审计保存在同一目录 |
 | p3/p4/p5 multi manifest/report | `build/verif/pipelines/p{3,4,5}/coverage/module_system/manifest_multi.json`、`report_multi/` |
-| 全部未命中 point 检查 | `verif/coverage/LINE_COVERAGE_AUDIT.md` |
+| 全部未命中 point 检查 | `docs/design/line_coverage_audit.md` |
 | Spike 差分结果 | 系统 manifest 所列每个 `diff_report` |
 
 当前`merge_all`已声明层级的源码模块定义raw line为1939/1939=100%，
