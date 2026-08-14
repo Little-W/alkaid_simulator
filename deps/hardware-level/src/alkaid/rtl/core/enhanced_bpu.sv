@@ -24,9 +24,9 @@
 
 `include "defines.svh"
 
-/* 增强预测器组合 BTB、全局历史、gshare、RAS 与可选 TAGE 表
- * 预测读取和训练写入分开处理；未选用表由参数排除，避免基础配置承担额外面积
- * 索引计算与标签比较并行进行，设计目标是控制预测能力带来的取指延迟
+/* 增强 BPU 使用 BTB、全局历史、gshare、RAS 和可选 TAGE 表预测控制流
+ * BPU 将预测查询与训练写入分开，使取指查询不等待训练更新
+ * 未启用的预测表不会生成硬件，索引计算与标签比较在同一周期并行完成
  */
 module enhanced_bpu #(
     parameter bit ENABLE_C              = 1'b0,
@@ -50,27 +50,26 @@ module enhanced_bpu #(
     input wire clk,
     input wire rst_n,
 
-    // 当前取指地址用于压缩指令模式，以及未命中时提供默认顺序地址。
+    // pc_i 是 IFU 已寄存的取指 PC，压缩指令模式直接用它查询预测表
     input wire [`INST_ADDR_WIDTH-1:0] pc_i,
     input wire                        pc_valid_i,
-    // 当前取指地址被接受时允许普通查询前进。
+    // AXI 读地址握手成功时，lookup_advance_i 允许固定宽度模式的查询状态前进
     input wire                        lookup_advance_i,
-    // IFU 在上一个时钟沿已把取指 PC 改为“预测错误时回滚的地址”或“中断入口”时，
-    // 该一拍标记在本周期有效。它覆盖 BRU 对预测目标、JAL/JALR 或 fence 的地址
-    // 修正，以及中断入口切换；条件分支仅方向预测错误时使用下方保存的专用恢复
-    // 信息，不走该路径。固定宽度模式只在本周期使用这个已寄存标记关闭预测，并以
-    // 已寄存 IFU PC 的 PC+4 更新查询状态；不会把当前 BRU 的地址或控制接入
-    // query_pc_q 的数据选择或唯一预测表的读地址选择。
+    // IFU 在上一时钟沿将取指 PC 改为预测错误修正地址或中断入口时，置位该标记
+    // 该标记覆盖 BRU 对预测目标、JAL、JALR 和 fence 的跳转地址修正，也覆盖中断入口切换
+    // 条件分支仅发生方向预测错误时使用专用恢复输入，不使用该标记
+    // 固定宽度模式收到该标记后暂停一个查询周期，并将已寄存 IFU PC 的 PC+4 写入查询状态
+    // 当前 BRU 的地址和控制不参与 query_pc_q 更新，也不参与预测表读地址选择
     input wire                        suspend_after_jump_token_i,
-    // 条件分支方向预测错误时，发射级流水寄存器预先保存的实际下一条地址。
-    // 该地址不经过 BRU 的实际跳转地址总线，所以条件方向错误可以立即更新 qPC。
+    // 条件分支方向预测错误时，发射级寄存器提供该分支实际应取的下一条地址
+    // 该地址不经过 BRU 的跳转地址总线，因此 BPU 可以立即更新 query_pc_q
     input wire [`INST_ADDR_WIDTH-1:0] cond_recovery_pc_i,
-    // 条件分支方向预测失败时，IFU 已保存实际方向对应的全局历史。
-    // 该历史用于下一次查询；本模块不再为另一地址单独读取预测表。
+    // 条件分支方向预测错误时，IFU 同时提供实际方向对应的 GHR
+    // BPU 使用该 GHR 开始下一次查询，不为另一个地址额外读取预测表
     input wire [BPU_GHR_BITS-1:0]     cond_recovery_ghr_i,
-    // 条件分支方向预测失败时置位。本模块在同一时钟沿采样
-    // `cond_recovery_pc_i` 与 `cond_recovery_ghr_i`，使下一周期从
-    // 条件分支实际下一条地址查询。
+    // 条件分支方向预测错误时，IFU 置位该信号
+    // BPU 在同一时钟沿采样 cond_recovery_pc_i 和 cond_recovery_ghr_i
+    // 下一周期 BPU 从条件分支实际下一条地址开始查询
     input wire                        cond_recovery_select_i,
     output wire                        branch_taken_o,
     output wire [`INST_ADDR_WIDTH-1:0] branch_addr_o,
@@ -80,8 +79,9 @@ module enhanced_bpu #(
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
     output wire [BPU_GHR_BITS-1:0]     pred_ghr_o,
 
-    // 非压缩 IFU 在 AXI 请求时预测宽预测数据项保留在预测器旁，AXI 请求/数据 FIFO 仅传递双槽编号及握手，
-    // 从而保持原有请求/响应对应关系，避免 PC 经预测器再到 AXI 请求地址表 RAM 写入的长路径跨越 IFU
+    // 固定宽度模式在 AXI 读地址握手时保存该地址的预测方向、控制流类别、目标地址和 GHR
+    // AXI 地址 FIFO 与指令 FIFO 只传递双槽编号和握手状态
+    // 指令返回时，BPU 用槽编号取回对应预测字段，避免在 IFU FIFO 中重复存储完整预测信息
     input wire                         fetch_meta_addr_push_i,
     input wire                         fetch_meta_addr_push_ptr_i,
     input wire                         fetch_meta_addr_rd_ptr_i,
@@ -107,7 +107,7 @@ module enhanced_bpu #(
     localparam int BTB_SETS_REQ = (BPU_BTB_SETS < 2) ? 2 : BPU_BTB_SETS;
     localparam int BTB_INDEX_WIDTH = $clog2(BTB_SETS_REQ);
     localparam int BTB_SETS = (1 << BTB_INDEX_WIDTH);
-    // 128 项非压缩 BTB 保持既有的静态折叠取址规则；它不是可运行时选择的功能。
+    // 非压缩模式且 BTB 为 128 项时，BTB 使用固定的折叠索引规则
     localparam bit BTB_INDEX_FOLD_ACTIVE =
         !ENABLE_C && (BTB_INDEX_WIDTH == 7);
     localparam [BTB_INDEX_WIDTH-1:0] BTB_LAST_INDEX =
@@ -153,13 +153,12 @@ module enhanced_bpu #(
     localparam logic [1:0] WEAK_TAKEN       = 2'b10;
     localparam logic [1:0] STRONG_TAKEN     = 2'b11;
 
-    // 当前取指地址经折叠索引后异步读取，
-    // 训练在时钟沿写回同一份存储。这样保留当前索引规则和训练行为，
-    // 同时避免为备用地址和预测跳转目标重复保存完整 BTB。
+    // BTB 使用当前查询地址异步读取，训练操作在时钟沿写入同一存储阵列
+    // 每个 BTB 表项只保存当前查询所需的一份标签、类别和目标地址
     reg btb_init_done;
     reg [BTB_INDEX_WIDTH-1:0] btb_init_idx;
 
-    // 单份 BHT 的两个异步读端分别用于当前预测和训练前读取旧计数器。
+    // BHT 的两个异步读端分别服务当前预测和训练前的旧计数器读取
     reg bht_init_done;
     reg [BHT_INDEX_WIDTH-1:0] bht_init_idx;
     reg loop_valid [0:LOOP_ENTRIES-1];
@@ -168,16 +167,16 @@ module enhanced_bpu #(
     reg [LOOP_COUNT_WIDTH-1:0] loop_iter [0:LOOP_ENTRIES-1];
     reg [1:0] loop_conf [0:LOOP_ENTRIES-1];
 
-    // RAS 保存调用返回地址；栈指针饱和处理由后续时序块完成
+    // RAS 保存调用指令的返回地址，后续时序块负责更新并限制栈指针范围
     reg [`INST_ADDR_WIDTH-1:0] ras_stack [0:RAS_DEPTH-1];
     reg [RAS_PTR_WIDTH-1:0] ras_sp;
 
-    // `predictor_pc` 始终表示本周期要查询的地址。两种指令宽度模式在
-    // 下方生成块中各自提供来源，未选中的状态不会参与综合。
+    // predictor_pc 始终表示本周期查询预测表的地址
+    // 压缩指令模式和固定宽度模式分别在下方生成该地址，未选择的状态不会生成硬件
     wire [`INST_ADDR_WIDTH-1:0] predictor_pc;
 
-    // 当前候选地址的标签读取、目标读取和命中比较并行发生。折叠使能和
-    // 索引宽度均为静态参数；非折叠配置在综合前化简为线性取位。
+    // BTB 对当前查询地址并行读取标签和目标地址，并完成命中比较
+    // 折叠使能和索引宽度均为静态参数，未使用折叠时综合会化简为直接取位
     wire [BTB_INDEX_WIDTH-1:0] btb_idx =
         predictor_pc[BTB_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] ^
         (BTB_INDEX_FOLD_ACTIVE ?
@@ -197,16 +196,16 @@ module enhanced_bpu #(
         btb_hit_entry[BTB_TARGET_LSB +: `INST_ADDR_WIDTH];
     wire btb_hit_backward = btb_hit_entry[BTB_BACKWARD_LSB];
 
-    // 标签比较仅针对当前查询地址进行；每张 BTB 表项只保存一份。
+    // 标签比较仅针对当前查询地址进行；每张 BTB 表项只保存一份
     assign btb_tag_match = (btb_hit_tag == btb_pc_tag);
 
-    // 压缩指令模式使用提交顺序的历史；固定宽度模式使用查询地址配套保存的
-    // 投机历史。两种状态在生成阶段分开，固定宽度配置不会留下无负载寄存器。
+    // 压缩指令模式使用按提交顺序更新的 GHR
+    // 固定宽度模式保存每次查询对应的 GHR，两种状态由生成块分开
     wire [GHR_WIDTH-1:0] predictor_ghr;
     wire [BHT_INDEX_WIDTH-1:0] predictor_ghr_bht_fold;
     wire [BHT_INDEX_WIDTH-1:0] update_ghr_bht_fold;
-    // 历史折叠只取决于静态宽度。短历史直接连线或零扩展；长历史才展开
-    // 固定异或项，避免引入独立组合模块边界。
+    // GHR 折叠只依赖静态宽度
+    // 短 GHR 直接连接或零扩展，长 GHR 才生成固定异或树
     generate
         if (GHR_WIDTH == BHT_INDEX_WIDTH) begin : gen_bht_ghr_fold_direct
             assign predictor_ghr_bht_fold = predictor_ghr;
@@ -249,14 +248,15 @@ module enhanced_bpu #(
     wire [1:0] bht_ctr = bht_init_done ? bht_ctr_raw : WEAK_NOT_TAKEN;
     wire bht_pred_taken = bht_ctr[1];
     wire bht_weak = (bht_ctr == WEAK_NOT_TAKEN) || (bht_ctr == WEAK_TAKEN);
-    // BTB 条目的前向或后向属性保持不变更新时记录该属性，可移除每次预测读取中的 32 位目标/PC 进位链
+    // 训练时将分支方向写入 BTB，预测时直接读取该位
+    // 这避免在每次预测中比较完整目标地址与 PC 来判断前向或后向分支
     wire btfn_pred_taken = btb_hit_backward;
     wire [LOOP_INDEX_WIDTH-1:0] loop_pred_index =
         predictor_pc[PC_ALIGN_BITS+:LOOP_INDEX_WIDTH];
     wire [LOOP_TAG_WIDTH-1:0] loop_pred_tag =
         predictor_pc[LOOP_TAG_LSB+:LOOP_TAG_WIDTH];
-    // 方向仅在独立寄存的 BTB 译码确认分支时使用将该译码移出方向组合锥；对已确认分支，
-    // 两个移除的条件均已为真
+    // 只有 BTB 将当前控制流类别识别为条件分支时，方向预测才生效
+    // BTB 类别在表项中保存，方向选择无需重复经过类别判断逻辑
     wire loop_pred_hit =
         ENABLE_LOOP_PRED && btb_hit_backward &&
         loop_valid[loop_pred_index] &&
@@ -270,12 +270,12 @@ module enhanced_bpu #(
         (loop_trip[loop_pred_index] - {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
     wire loop_pred_taken = !loop_pred_last_iter;
 
-    // BHT 的第二读端专用于训练时读取旧计数器。预测地址只占用第一读端。
+    // BHT 的第二读端专用于训练时读取旧计数器，预测地址只占用第一读端
     wire [BHT_INDEX_WIDTH-1:0] update_bht_idx =
         update_pc_i[BHT_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] ^
         update_ghr_bht_fold;
     wire [1:0] bht_update_ctr_raw;
-    // TAGE 只读取当前查询地址；它的第二读端同样用于训练。
+    // TAGE 只读取当前查询地址；它的第二读端同样用于训练
     wire tage_pred_taken;
 
     // TAGE 全部表项、读取和训练逻辑只在启用参数为真时生成，基础预测器不承担其资源
@@ -289,8 +289,8 @@ module enhanced_bpu #(
             localparam int TAGE_TABLE_COUNT =
                 (BPU_TAGE_TABLES < 2) ? 2 :
                 ((BPU_TAGE_TABLES > 4) ? 4 : BPU_TAGE_TABLES);
-            // 当每个启用历史长度均覆盖完整 GHR 时，所有 TAGE 表的折叠更新地址和标签相同
-            // 此时只保存一份寄存副本这是预测器参数能力而非流水级特例，并保持每表 RAM 读写行为
+            // 当所有启用的历史长度都覆盖完整 GHR 时，各 TAGE 表的训练索引和标签相同
+            // 该配置只需寄存一份训练索引和标签，各表的 RAM 读写时序保持不变
             localparam bit TAGE_UPDATE_METADATA_SHARED =
                 (BPU_TAGE_HIST0 >= GHR_WIDTH) &&
                 (BPU_TAGE_HIST1 >= GHR_WIDTH) &&
@@ -327,14 +327,14 @@ module enhanced_bpu #(
                 tage_upd_tag_fold [0:TAGE_TABLE_COUNT-1];
 
             genvar pred_t;
-            // 每张 TAGE 表只读取当前查询地址。第二个读端保留给训练逻辑。
+            // 每张 TAGE 表只读取当前查询地址，第二个读端保留给训练逻辑
             for (pred_t = 0; pred_t < TAGE_TABLE_COUNT; pred_t = pred_t + 1) begin : gen_tage_pred_read
                 localparam int TABLE_HIST_LEN =
                     (pred_t == 0) ? BPU_TAGE_HIST0 :
                     (pred_t == 1) ? BPU_TAGE_HIST1 :
                     (pred_t == 2) ? BPU_TAGE_HIST2 : BPU_TAGE_HIST3;
-                // 每个表的有效历史长度为静态常量。短历史只形成连线；只有
-                // 宽历史配置生成固定异或树，不保留独立 helper 层次。
+                // 每张表的有效历史长度是静态常量
+                // 短历史只生成连线，较长历史才生成固定异或树
                 if (TABLE_HIST_LEN <= 0) begin : gen_zero_tage_index_fold
                     assign tage_pred_idx_fold[pred_t] =
                         {TAGE_INDEX_WIDTH{1'b0}};
@@ -444,7 +444,8 @@ module enhanced_bpu #(
                     (tage_pred_useful[pred_t] == 2'b00);
             end
 
-            // 赋值会对变宽 TAGE 向量补零该向量扩展表达式不能使用复制次数：受支持的四表配置会生成零次复制
+            // SystemVerilog 会将较窄的 TAGE 向量零扩展为四位
+            // 因此此处不使用复制次数可能为零的拼接表达式
             wire [3:0] pred_hit_pad = pred_hit_vec;
             wire [3:0] pred_taken_pad = pred_ctr_taken_vec;
             wire [3:0] pred_weak_pad = pred_ctr_weak_vec;
@@ -452,8 +453,8 @@ module enhanced_bpu #(
             wire base_direction =
                 bht_weak ? btfn_pred_taken : bht_pred_taken;
 
-            // 最高编号命中表提供方向预测。若该表项处于弱状态且 useful 为零，
-            // 则直接采用编号更低的第一个命中表的原始计数器结果。
+            // 编号最高的命中 TAGE 表提供方向预测
+            // 若该表项的计数器为弱状态且 useful 为零，则改用编号较低的首个命中表
             wire pred_fallback3 = pred_hit_pad[2] ? pred_taken_pad[2] :
                                   pred_hit_pad[1] ? pred_taken_pad[1] :
                                   pred_hit_pad[0] ? pred_taken_pad[0] :
@@ -532,8 +533,9 @@ module enhanced_bpu #(
 
             end
 
-            // 在每张表旁寄存完整折叠地址和标签新的训练事件可每拍替换折叠地址和标签；前一事件在同一沿经 LUTRAM 端口写入，
-            // 因此相邻更新会在自身读改写拍前观察到前次写入
+            // 每张 TAGE 表各自寄存训练索引和标签，以便每拍接收新的训练事件
+            // 前一训练事件会在同一时钟沿写入 LUTRAM
+            // 因此连续训练在读改写前能看到前一事件写入的表项
             if (TAGE_UPDATE_METADATA_SHARED) begin : gen_shared_tage_update_metadata
                 reg [TAGE_INDEX_WIDTH-1:0] upd_idx_state_q;
                 reg [TAGE_TAG_WIDTH-1:0] upd_tag_state_q;
@@ -571,15 +573,16 @@ module enhanced_bpu #(
                 end
             end
 
-            // 在本分支更新 BHT 前快照非 TAGE 备用结果TAGE 表查询刻意延后一拍，
-            // 位于前一次流水化 TAGE 写入之后，从而保持连续训练事件的顺序语义
+            // 本块在更新 BHT 前保存未使用 TAGE 时的备用预测结果
+            // TAGE 查询延后一拍，使连续训练事件按时钟顺序完成写入
             always_ff @(posedge clk) begin
                 tage_real_taken_q <= real_taken_i;
                 tage_base_pred_q <= tage_base_pred_in;
             end
 
-            // 将两类训练优先级解析为静态独热向量逐位循环会为每个 RAM 写使能位形成跨表优先级串联；
-            // 此归约直接呈现固定二至四表结构，同时保持最高编号的匹配或可替换表策略
+            // 两类训练优先级被展开为固定的独热选择
+            // 这样每个 RAM 写使能不必经过跨表的逐位优先级串联
+            // 选择规则仍优先使用编号最高的命中表或可替换表
             wire [TAGE_TABLE_COUNT-1:0] provider_sel;
             wire [TAGE_TABLE_COUNT-1:0] alloc_sel;
             wire provider_found;
@@ -618,8 +621,8 @@ module enhanced_bpu #(
             wire [TAGE_INDEX_WIDTH-1:0]
                 tage_wr_idx_q [0:TAGE_TABLE_COUNT-1];
             wire tage_wr_update_index_match_q [0:TAGE_TABLE_COUNT-1];
-            // 实际写入时 valid 恒为一，直接复用已对齐的写使能位；
-            // payload 寄存器只保存其余字段，不改变写入节拍或前递选择。
+            // 实际写入时 valid 恒为一，因此直接复用已对齐的写使能
+            // 训练寄存器只保存其余写入字段，不改变写入周期或同地址前递
             reg [TAGE_VALID_LSB-1:0]
                 tage_wr_payload_q [0:TAGE_TABLE_COUNT-1];
             wire [TAGE_ENTRY_WIDTH-1:0]
@@ -628,8 +631,9 @@ module enhanced_bpu #(
                 {TAGE_TABLE_COUNT{tage_update}} & provider_sel;
             assign tage_wr = provider_wr_sel | alloc_sel;
 
-            // 寄存完整写入决定RAM 写使能和地址仅来自该级；异步表读取、标签比较及跨表优先级均在这些触发器结束，
-            // 不再于同拍驱动 LUTRAM WE 引脚
+            // 本级寄存完整的 TAGE 写入决定，RAM 写使能和地址只由这些寄存器产生
+            // 异步表读取、标签比较和跨表优先级在寄存器之前完成
+            // LUTRAM 的写使能不会由同周期预测查询直接驱动
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     tage_wr_q <= {TAGE_TABLE_COUNT{1'b0}};
@@ -640,8 +644,8 @@ module enhanced_bpu #(
                 end
             end
 
-            // 写地址级使用同一份折叠地址更新信息当前级由参数证明相同时可共享，
-            // 表数据项和使能仍各自独立
+            // 参数保证各表训练索引和标签相同时，写地址级可共用该折叠结果
+            // 各表的写入数据和使能仍分别保存
             if (TAGE_UPDATE_METADATA_SHARED) begin : gen_shared_tage_write_index
                 reg [TAGE_INDEX_WIDTH-1:0] tage_wr_idx_state_q;
                 reg tage_wr_update_index_match_state_q;
@@ -675,8 +679,8 @@ module enhanced_bpu #(
             end
 
             genvar table_t;
-            // 每张 TAGE 表保留一份可综合为分布式 RAM 的双读端存储。
-            // 两个读端分别服务当前预测和训练读取旧表项。
+            // 每张 TAGE 表使用可综合为分布式 RAM 的双读端存储
+            // 两个读端分别读取当前预测表项和训练前的旧表项
             for (table_t = 0; table_t < TAGE_TABLE_COUNT; table_t = table_t + 1) begin : gen_tage_table
                 wire [1:0] provider_wr_useful =
                     (!tage_miss && (upd_pred == tage_real_taken_q)) ?
@@ -703,9 +707,8 @@ module enhanced_bpu #(
                     provider_wr_sel[table_t] ? provider_wr_entry :
                     tage_upd_entry[table_t];
 
-                // 数据项仅在配套 tage_wr_q 置位时有效每拍都捕获 payload，
-                // 写入和前递时由同拍对齐的 tage_wr_q 恢复 valid 位。
-                // 非阻塞语义使物理 RAM 写入沿时的前一数据项与先前置位的 tage_wr_q 对齐
+                // 本块每拍捕获待写入字段，只有对应 tage_wr_q 为高时才写入 RAM
+                // 非阻塞赋值使 RAM 在时钟沿使用上一拍锁存的字段，并与 tage_wr_q 对齐
                 always_ff @(posedge clk) begin
                     tage_wr_payload_q[table_t] <=
                         tage_wr_entry[table_t][TAGE_VALID_LSB-1:0];
@@ -713,8 +716,8 @@ module enhanced_bpu #(
                 assign tage_wr_entry_q[table_t] =
                     {tage_wr_q[table_t], tage_wr_payload_q[table_t]};
 
-                // 单表版本只保存当前预测和训练所需的两个异步读端。
-                // 初始化与同址前递仍留在表旁，避免将训练控制扩展到 RAM 接口。
+                // 单表配置只保留当前预测和训练所需的两个异步读端
+                // 初始化写入和相同地址的前递在 RAM 外部完成，训练控制不进入 RAM 接口
                 wire [TAGE_INDEX_WIDTH-1:0] tage_ram_write_idx =
                     tage_init_done ? tage_wr_idx_q[table_t] : tage_init_idx;
                 wire tage_ram_write_enable =
@@ -816,9 +819,9 @@ module enhanced_bpu #(
     reg predict_branch;
     reg predict_jalr;
     reg [`INST_ADDR_WIDTH-1:0] predict_target;
-    // C 扩展和固定宽度取指分别在下面的生成块中提供已发布的预测结果。
-    // 固定宽度模式由查询地址寄存器 query_pc_q 和查询全局历史寄存器 query_ghr_q
-    // 驱动 BTB、BHT 和可选 TAGE 的异步读端，并在本周期产生 query_pc_q 的预测结果。
+    // 下方生成块分别为压缩指令模式和固定宽度模式提供预测结果
+    // 固定宽度模式由 query_pc_q 与 query_ghr_q 驱动 BTB、BHT 和可选 TAGE 的异步读端
+    // 这些预测表在当前周期产生 query_pc_q 的预测结果
     wire published_pred_taken;
     wire published_pred_branch;
     wire published_pred_jalr;
@@ -828,19 +831,18 @@ module enhanced_bpu #(
     wire fetch_meta_live_branch;
     wire fetch_meta_live_jalr;
     wire [GHR_WIDTH-1:0] fetch_meta_live_ghr;
-    // 固定宽度模式在“预测错误时回滚的地址”或中断入口之后，需要先跳过
-    // 该地址本身的预测。prediction_suspended 由 IFU 延迟一周期的
-    // suspend_after_jump_token_i 与本地 suspend_after_jump_hold_q 组成，
-    // 不直接接收当前周期的 BRU 或中断组合控制。
+    // 固定宽度模式在预测错误修正地址或中断入口之后，先跳过该地址本身的预测
+    // prediction_suspended 由 IFU 延后一拍的 suspend_after_jump_token_i 和本地等待标记组成
+    // 该信号不使用当前周期 BRU 或中断的组合控制
     wire prediction_suspended;
 
-    // 当前候选先按 BTB 类别生成基础预测，再叠加方向预测器的结果
+    // 本组合块先按 BTB 类别生成基础预测，再对条件分支采用方向预测结果
     always_comb begin
         predict_taken = 1'b0;
         predict_branch = 1'b0;
         predict_jalr = 1'b0;
-        // 目标总线仅在 predict_taken 置位时使用若在该总线上保留顺序 PC，
-        // 会在 IFU 自身跳转选择器之前增加冗余的 PC+4/BTB 目标选择器
+        // 只有 predict_taken 为高时才使用目标地址
+        // 不在此处选择顺序 PC，避免在 IFU 的 PC 选择器前增加冗余的 PC+4 与 BTB 目标地址选择器
         predict_target = btb_hit_target;
 
         if (btb_hit) begin
@@ -881,11 +883,10 @@ module enhanced_bpu #(
         pc_valid_i && !prediction_suspended && published_pred_branch;
     assign is_pred_jalr_o =
         pc_valid_i && !prediction_suspended && published_pred_jalr;
-    // prediction_suspended 有效时，针对“预测错误时回滚的地址”或中断入口地址的
-    // AXI 请求仅保存查询 GHR；预测方向、条件分支/JALR 类别和目标地址均置零。
-    // 发生地址重定向的周期，AXI AR 通道仍可能接受重定向前 PC 的请求；AXI 清理
-    // 逻辑会丢弃该请求所属的批次，因此保留其原有预测类别，避免当前 BRU 或中断
-    // 的组合控制扇入预测元数据 RAM 的写数据。
+    // prediction_suspended 为高时，预测错误修正地址或中断入口的 AXI 请求只保存查询 GHR
+    // 此时预测方向、条件分支标记、JALR 标记和目标地址均输出零
+    // 地址修正周期中，AXI AR 通道仍可能接收修正前 PC 的请求，AXI 请求清理逻辑会丢弃该批请求
+    // 因此该请求仍保存原先的预测类别，当前 BRU 或中断控制不会直接驱动预测字段的 RAM 写数据
     assign fetch_meta_live_taken =
         !prediction_suspended && published_pred_taken;
     assign fetch_meta_live_branch =
@@ -896,10 +897,10 @@ module enhanced_bpu #(
         {`INST_ADDR_WIDTH{1'b0}} : published_pred_target;
     assign pred_ghr_o = fetch_meta_live_ghr;
 
-    // 每个已接受的 AXI 读地址都要保存与该地址对应的预测方向、控制流类别、
-    // 目标地址和 GHR，直到同一请求的指令响应到达。地址 FIFO 与指令 FIFO 使用
-    // 相同的槽编号传递这份元数据；地址写入与响应侧复制均使用非阻塞赋值，因此
-    // 响应在同一时钟沿只能观察到写入前的槽内容，不会与新请求交叉配对。
+    // 每个被 AXI 接受的读地址都保存对应的预测方向、控制流类别、目标地址和 GHR
+    // 地址 FIFO 与指令 FIFO 使用相同槽编号传递这些字段，直到该请求的指令响应到达
+    // 地址侧写入和响应侧复制均使用非阻塞赋值，响应在同一时钟沿只能读取写入前的槽内容
+    // 该顺序避免返回指令与新请求的预测字段错配
     generate
         if (!ENABLE_C) begin : gen_fetch_meta_fifo
             localparam int FETCH_META_FLAGS_WIDTH = 3;
@@ -937,10 +938,9 @@ module enhanced_bpu #(
                                        pred_target_o,
                 fetch_meta_live_ghr
             };
-            // 方向和控制流类别是窄的控制字段。将它们拆成显式双槽寄存器，
-            // 避免 qGHR--TAGE 预测路径再进入宽元数据 LUTRAM 的数据端；地址
-            // 和历史仍使用原有异步读槽阵列。不能把以下四个槽改回索引数组，
-            // 否则综合会重新推断为 LUTRAM。
+            // 预测方向和控制流类别只有三个比特，使用四个显式双槽寄存器保存
+            // 这样 query_ghr_q 到 TAGE 的查询路径不会进入目标地址和 GHR 的宽数据存储端口
+            // 目标地址和 GHR 仍使用双槽数组支持异步读取
             reg [FETCH_META_FLAGS_WIDTH-1:0] fetch_addr_meta_flags0_q;
             reg [FETCH_META_FLAGS_WIDTH-1:0] fetch_addr_meta_flags1_q;
             reg [FETCH_META_FLAGS_WIDTH-1:0] fetch_inst_meta_flags0_q;
@@ -948,8 +948,8 @@ module enhanced_bpu #(
             reg [FETCH_META_DATA_WIDTH-1:0] fetch_addr_meta_data [0:1];
             reg [FETCH_META_DATA_WIDTH-1:0] fetch_inst_meta_data [0:1];
 
-            // 保留原有层次化观察名，供定向回归检查地址 FIFO 的完整元数据。
-            // 这些拼接 wire 不作为综合逻辑的输入，运行时数据使用上面的分离存储。
+            // 这些拼接 wire 保留原有的层次化观察名，供定向回归检查预测方向、类别、目标地址和 GHR
+            // 这些 wire 不驱动综合逻辑，实际运行数据使用上方分离的存储结构
             wire [FETCH_META_WIDTH-1:0] fetch_addr_meta [0:1];
             wire [FETCH_META_WIDTH-1:0] fetch_inst_meta [0:1];
             assign fetch_addr_meta[0] = {
@@ -965,8 +965,8 @@ module enhanced_bpu #(
                 fetch_meta_flags_code(fetch_inst_meta_flags1_q),
                 fetch_inst_meta_data[1]};
 
-            // memory[1'bx] 的读结果是 X，而三元选择在两个槽相同时会错误地
-            // 返回已知值。因此显式保留未知读指针的 memory 语义。
+            // 存储数组以未知读指针访问时应返回 X
+            // 当两个槽内容相同时，三元选择会错误返回已知值，因此此处使用 case 保留 X 传播
             reg [FETCH_META_FLAGS_WIDTH-1:0] selected_fetch_addr_stored_flags;
             reg [FETCH_META_FLAGS_WIDTH-1:0] selected_fetch_inst_stored_flags;
             always_comb begin
@@ -1008,8 +1008,8 @@ module enhanced_bpu #(
                 if (fetch_meta_addr_push_i) begin
                     fetch_addr_meta_data[fetch_meta_addr_push_ptr_i] <=
                         live_fetch_meta_data;
-                    // memory[1'bx] <= value 不写入任何槽；不能用 if (ptr)，
-                    // 后者会把 X/Z 当作假而错误改写 slot0。
+                    // 存储数组以未知写指针写入时不应修改任何槽
+                    // 不能使用 if (ptr)，因为它会将 X 或 Z 视为假并错误写入 slot0
                     case (fetch_meta_addr_push_ptr_i)
                         1'b0: fetch_addr_meta_flags0_q <=
                             stored_live_fetch_meta_flags;
@@ -1068,7 +1068,7 @@ module enhanced_bpu #(
         ((bht_update_ctr_raw == STRONG_NOT_TAKEN) ?
             bht_update_ctr_raw : bht_update_ctr_raw - 2'b01);
 
-    // 初始化写优先于训练写，与原单端口数组的同沿语义保持一致。
+    // 初始化写优先于训练写，与原单端口数组在同一时钟沿的写入优先级保持一致
     wire bht_write_enable = !bht_init_done || update_is_branch;
     wire [BHT_INDEX_WIDTH-1:0] bht_write_idx =
         bht_init_done ? update_bht_idx : bht_init_idx;
@@ -1168,8 +1168,8 @@ module enhanced_bpu #(
         end
     end
 
-    // 压缩指令模式使用提交顺序的全局历史；固定宽度模式将查询地址和投机
-    // 历史成对保存。两组状态由静态参数隔离，未选中的寄存器不会进入硬件。
+    // 压缩指令模式按提交顺序更新 GHR，固定宽度模式保存每次查询对应的地址和 GHR
+    // 两套状态由静态参数隔离，未选择的一套不会生成硬件
     generate
         if (ENABLE_C) begin : gen_c_predictor_state
             reg [GHR_WIDTH-1:0] c_ghr_q;
@@ -1184,7 +1184,7 @@ module enhanced_bpu #(
                     {c_ghr_q[GHR_WIDTH-2:0], real_taken_i};
             end
 
-            // 训练在当前时钟沿写入时，当前查询可见的历史与更新后的状态保持一致。
+            // 训练在当前时钟沿发生时，查询逻辑直接使用更新后的 GHR
             assign predictor_ghr =
                 (update_valid_i && (update_kind_i != `BPKIND_INVALID)) ?
                 c_ghr_after_update : c_ghr_q;
@@ -1205,19 +1205,18 @@ module enhanced_bpu #(
                 end
             end
         end else begin : gen_no_c_predictor_state
-            // 固定宽度模式保存下一次查询的地址和条件分支历史。下一周期由
-            // 这组寄存器驱动唯一的异步 BTB、BHT 和 TAGE 读取。
+            // 固定宽度模式在这两个寄存器中保存下一次查询的地址和 GHR
+            // 下一周期，唯一的 BTB、BHT 和 TAGE 异步读端由这组寄存器驱动
             reg [`INST_ADDR_WIDTH-1:0] query_pc_q;
             reg [GHR_WIDTH-1:0]        query_ghr_q;
-            // 每一拍保存当前查询历史的上一拍值。IFU 的恢复标记在 BRU 或中断
-            // 改写架构 PC 后才于下一拍到达本模块；因此标记首次有效时，这个值正是
-            // 地址改写发生前的查询历史。它是查询状态快照，不是与发生重定向的那条
-            // 指令绑定的精确提交历史；若要精确恢复，需要另行提供与 BRU 对齐的
-            // 历史信息。
+            // previous_query_ghr_q 保存 query_ghr_q 的上一拍值
+            // IFU 完成跳转地址修正或切换中断入口后，恢复标记在下一拍才到达 BPU
+            // 因此恢复标记首次有效时，该寄存器保存地址修正前的查询 GHR
+            // 该值只恢复查询状态，不表示触发地址修正指令的精确提交 GHR
             reg [GHR_WIDTH-1:0]        previous_query_ghr_q;
-            // IFU 的一拍恢复标记在 AXI 读地址通道背压时不足以覆盖整个恢复窗口。
-            // 此寄存器只在“预测错误时回滚的地址”或中断入口尚未完成 AXI 地址
-            // 握手时延长预测关闭状态；它不接收当前 BRU 的组合控制。
+            // IFU 的恢复标记只持续一拍，AXI 读地址通道 stall 时无法覆盖完整恢复过程
+            // 预测错误修正地址或中断入口尚未完成 AXI 地址握手时，该寄存器延长预测关闭状态
+            // 该寄存器不使用当前 BRU 的组合控制
             reg                        suspend_after_jump_hold_q;
             wire [GHR_WIDTH-1:0]       query_ghr_after_predict;
             wire                        normal_query_pred_taken;
@@ -1227,8 +1226,8 @@ module enhanced_bpu #(
             wire                        suspend_after_jump_active;
             wire                        normal_query_advance;
 
-            // 只有已识别为条件分支的预测结果会推进查询历史。条件方向错误
-            // 由下方的专用恢复分支写入执行级已经计算好的历史值。
+            // 只有已识别为条件分支的预测结果会推进查询 GHR
+            // 条件分支方向预测错误时，下方专用恢复分支写入执行级计算出的 GHR
             if (GHR_WIDTH == 1) begin : gen_single_bit_query_ghr
                 assign query_ghr_after_predict = branch_dir_pred;
             end else begin : gen_multi_bit_query_ghr
@@ -1244,35 +1243,33 @@ module enhanced_bpu #(
             assign published_pred_target = predict_target;
             assign published_pred_ghr = query_ghr_q;
 
-            // 普通取指的 qPC 后继在预测器内部形成：预测为跳转时采用最终目标
-            // 地址，顺序执行时采用当前 qPC 加 4。这里故意不使用 pc_valid_i：
-            // pc_valid_i 会因 BRU 地址重定向而被清零，若把它接入这个选择器，
-            // BRU 的控制又会进入 query_pc_q 的数据路径。这里使用的预测结果只
-            // 更新 query_pc_q；它不驱动架构取指 PC、AXI 清理或取指元数据。
-            // `published_pred_target` 已包含 RAS 选择后的 RET 目标，不能替换为
-            // 原始 BTB 目标地址。
+            // 正常查询时，预测跳转采用最终预测目标地址，顺序执行采用当前 query_pc_q 加 4
+            // 此选择器不使用 pc_valid_i，因为 BRU 跳转地址修正会将 pc_valid_i 清零
+            // 若使用 pc_valid_i，BRU 控制会进入 query_pc_q 的更新路径
+            // 本预测结果只更新 query_pc_q，不驱动 IFU 架构 PC、AXI 清理或保存到请求 FIFO 的预测字段
+            // published_pred_target 已包含 RAS 为 RET 选择的返回地址，不能改为原始 BTB 目标地址
             assign normal_query_pred_taken = published_pred_taken;
             assign normal_query_pc_next = normal_query_pred_taken ?
                 published_pred_target : query_pc_q + `INST_ADDR_WIDTH'd4;
 
-            // `pc_i` 是 IFU 已寄存的架构取指 PC。suspend 有效时，BPU 不查询
-            // “预测错误时回滚的地址”或中断入口本身，而是把查询地址预置为该
-            // 已寄存 PC 的顺序后继 PC+4。该加法器不接收 BRU 的跳转地址总线。
+            // pc_i 是 IFU 已寄存的架构取指 PC
+            // 预测关闭时，BPU 不查询 pc_i 本身，而将查询地址预置为 pc_i 的顺序下一地址 PC+4
+            // 该加法器不接收 BRU 的跳转地址总线
             assign suspend_after_jump_query_pc = pc_i + `INST_ADDR_WIDTH'd4;
 
-            // 预测关闭状态由 IFU 已寄存的一拍恢复标记和本地背压保持状态组成。
-            // 没有背压时只持续一个周期；若“预测错误时回滚的地址”或中断入口
-            // 尚未完成 AXI 地址握手，本地保持状态会延长关闭时间。二者都不会
-            // 选择当前 BRU 的地址，也不参与唯一预测表的读地址选择。
+            // 预测关闭状态由 IFU 已寄存的一拍恢复标记和本地 stall 状态组成
+            // AXI 地址通道没有 stall 时，关闭状态只持续一拍
+            // 预测错误修正地址或中断入口尚未完成 AXI 地址握手时，本地状态会延长关闭时间
+            // 两个控制均不选择当前 BRU 地址，也不参与 BTB、BHT 或 TAGE 的读地址选择
             assign suspend_after_jump_active = suspend_after_jump_token_i ||
                                                 suspend_after_jump_hold_q;
             assign prediction_suspended = suspend_after_jump_active;
             assign normal_query_advance = lookup_advance_i &&
                                           !suspend_after_jump_active;
 
-            // 预测被关闭时，首个回滚地址或中断入口请求携带地址改写前保存的
-            // qGHR；若背压使关闭状态延长，则 qGHR 已在首个关闭周期恢复，可直接
-            // 继续使用。其他预测元数据已在模块公共输出处置零。
+            // 预测关闭时，预测错误修正地址或中断入口的首个请求携带地址修正前保存的 GHR
+            // 若 AXI stall 延长关闭状态，首个关闭周期已恢复 GHR，后续周期直接继续使用该值
+            // 其他预测字段在模块输出端置零
             assign fetch_meta_live_ghr = prediction_suspended ?
                 suspend_after_jump_query_ghr : query_ghr_q;
             assign suspend_after_jump_query_ghr = suspend_after_jump_token_i ?
@@ -1285,17 +1282,17 @@ module enhanced_bpu #(
                     previous_query_ghr_q <= {GHR_WIDTH{1'b0}};
                     suspend_after_jump_hold_q <= 1'b0;
                 end else begin
-                    // 无条件保存本拍更新前的 qGHR。该寄存器的数据和写使能不依赖
-                    // 当前 BRU 或中断控制，因此它为下一拍恢复标记提供时序边界。
+                    // 本块无条件保存本拍更新前的查询 GHR
+                    // 该寄存器的数据和写使能不依赖当前 BRU 或中断控制，为下一拍恢复标记提供时序边界
                     previous_query_ghr_q <= query_ghr_q;
 
-                    // 条件方向预测错误拥有独立的早期恢复信息。中断优先时，上层
-                    // 不会同时请求该专用恢复，所以它可以取消此前因背压延长的关闭状态。
+                    // 条件分支方向预测错误使用独立的提前恢复信息
+                    // 中断优先时，上层不会同时请求该恢复，因此该恢复可清除此前因 AXI stall 延长的关闭状态
                     if (cond_recovery_select_i) begin
                         suspend_after_jump_hold_q <= 1'b0;
                     end else if (suspend_after_jump_token_i) begin
-                        // 当 token 首次有效且 lookup_advance_i 为 0 时，继续关闭预测，
-                        // 直到 AXI AR 通道接受已寄存 IFU PC（回滚地址或中断入口）的请求。
+                        // 恢复标记首次有效而 lookup_advance_i 为低时，继续关闭预测
+                        // 关闭状态持续到 AXI AR 通道接受已寄存 IFU PC 的请求
                         suspend_after_jump_hold_q <= !lookup_advance_i;
                     end else if (suspend_after_jump_hold_q &&
                                  lookup_advance_i) begin
@@ -1303,14 +1300,14 @@ module enhanced_bpu #(
                     end
 
                     if (cond_recovery_select_i) begin
-                        // 条件分支的实际下一条地址和该分支的预测历史由发射级同一项
-                        // 流水数据保存，二者在此同步更新，不经过 BRU 的实际跳转地址总线。
+                        // 发射级寄存器随条件分支保存实际下一条地址和 GHR
+                        // 本拍同时更新查询地址和 GHR，不经过 BRU 的跳转地址总线
                         query_pc_q <= cond_recovery_pc_i;
                         query_ghr_q <= cond_recovery_ghr_i;
                     end else if (suspend_after_jump_active) begin
-                        // IFU 在上一拍已经把架构 PC 写为预测错误时回滚的地址或中断
-                        // 入口。本周期 qPC 预置为这个已寄存地址的 PC+4，预测输出
-                        // 保持关闭；不会读取或转发当前 BRU 的实际跳转地址。
+                        // IFU 已在上一拍将架构 PC 写为预测错误修正地址或中断入口
+                        // 当前周期将查询地址置为该已寄存地址的 PC+4，并关闭预测输出
+                        // 本块不会读取或转发当前 BRU 的跳转地址
                         query_pc_q <= suspend_after_jump_query_pc;
                         query_ghr_q <= suspend_after_jump_query_ghr;
                     end else if (normal_query_advance) begin
@@ -1324,7 +1321,7 @@ module enhanced_bpu #(
         end
     endgenerate
 
-    // BHT 与 RAS 时序块维护初始化和返回栈状态。
+    // BHT 与 RAS 时序块维护初始化和返回栈状态
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             bht_init_done <= 1'b0;
@@ -1366,7 +1363,7 @@ module enhanced_bpu #(
         end
     end
 
-    // RAS 写入保留独立时序块；BTB 写入由其三个一读一写副本承担。
+    // RAS 写入保留独立时序块；BTB 写入由其三个一读一写副本承担
     always_ff @(posedge clk) begin
         if (RAS_ENABLED && update_valid_i &&
             ((update_kind_i == `BPKIND_CALL) ||

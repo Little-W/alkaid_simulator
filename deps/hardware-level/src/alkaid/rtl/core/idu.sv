@@ -62,7 +62,8 @@ module idu #(
     output wire [`REG_ADDR_WIDTH-1:0] reg_waddr_o,  // 写通用寄存器地址
     output wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_o,  // 读通用寄存器1地址(传给EX)
     output wire [`REG_ADDR_WIDTH-1:0] reg2_raddr_o,  // 读通用寄存器2地址(传给EX)
-    // `next_reg_*` 输出给 HDU 的下一条译码结果，供 HDU 提前比较寄存器依赖；这些端口只携带寄存器编号，不携带寄存器数据
+    // next_reg_* 向 HDU 输出下一条译码结果，供 HDU 提前比较寄存器依赖
+    // 这些端口只携带寄存器编号，不携带寄存器数据
     output wire [`REG_ADDR_WIDTH-1:0] next_reg_waddr_o,
     output wire [`REG_ADDR_WIDTH-1:0] next_reg1_raddr_o,
     output wire [`REG_ADDR_WIDTH-1:0] next_reg2_raddr_o,

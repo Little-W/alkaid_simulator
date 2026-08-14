@@ -24,7 +24,7 @@
 
 `include "defines.svh"
 
-// PC寄存器模块
+// IFetch 管理取指 PC，并按异常、跳转地址修正、预测和 stall 的优先级更新该寄存器
 module ifu_ifetch #(
     parameter bit ENABLE_C = 1'b0,
     parameter bit ENABLE_DIRECT_PC_BANK = 1'b0
@@ -33,15 +33,15 @@ module ifu_ifetch #(
     input wire clk,
     input wire rst_n,
 
-    // 该输入用于已由执行级判定的非条件方向错误跳转：目标地址预测错误、
-    // JAL/JALR、fence 等。它不是条件分支方向错误的专用通道。
+    // 该输入表示执行级已确认的通用跳转地址修正
+    // 它覆盖目标地址预测错误、JAL、JALR 和 fence，不用于条件分支方向预测错误
     input wire                        resolved_jump_flag_i,
-    // BRU 已确认上述跳转需要把 IFU PC 改为实际下一条取指地址。
+    // BRU 已确认上述跳转需要把 IFU PC 改为实际下一条取指地址
     input wire                        bru_pc_redirect_i,
     input wire [`INST_ADDR_WIDTH-1:0] resolved_jump_addr_i,
-    // 条件分支方向预测错误使用两项专用输入：
-    // - cond_taken：预测为不跳转、实际跳转；
-    // - cond_rollback：预测为跳转、实际不跳转
+    // 条件分支方向预测错误使用两个专用输入
+    // cond_taken 表示预测不跳转而实际跳转
+    // cond_rollback 表示预测跳转而实际不跳转
     input wire                        cond_taken_redirect_i,
     input wire                        cond_rollback_redirect_i,
     input wire [`INST_ADDR_WIDTH-1:0] direct_cond_pc_i,
@@ -51,10 +51,10 @@ module ifu_ifetch #(
     input wire [`INST_ADDR_WIDTH-1:0] direct_predict_addr_i,
     input wire                        predict_jump_flag_i,
     input wire [`INST_ADDR_WIDTH-1:0] predict_jump_addr_i,
-    // IFU 在本时钟沿把 PC 写为“预测错误时回滚的地址”或中断入口时置位。
-    // `normal_recovery_valid_o` 将该事件寄存一拍后输出；固定宽度增强 BPU 在
-    // 下一周期将它作为 `suspend_after_jump_token_i`。此时 `pc_o` 已是已寄存的
-    // 回滚地址或中断入口，BPU 可以安全地以该地址的顺序后继 PC+4 更新查询状态。
+    // IFU 在本时钟沿将 PC 写为预测错误修正地址或中断入口时，置位该输入
+    // normal_recovery_valid_o 将该事件寄存一拍后输出
+    // 下一周期，固定宽度增强 BPU 将其作为 suspend_after_jump_token_i
+    // 此时 pc_o 已经是寄存后的修正地址或中断入口，BPU 可用该地址的 PC+4 更新查询状态
     input wire                        normal_recovery_fire_i,
     input wire                        stall_pc_i,    // PC stall 信号
     input wire                        axi_arready_i, // AXI 读地址通道 ready 信号
@@ -67,15 +67,15 @@ module ifu_ifetch #(
     output wire pc_misaligned_o
 );
 
-    // PC寄存器和下一个PC值
+    // pc_r 保存当前取指 PC，组合逻辑计算下一周期的 PC
     reg  [`INST_ADDR_WIDTH-1:0] pc_r;
     reg                         normal_recovery_valid_r;
     wire [`INST_ADDR_WIDTH-1:0] pc_nxt;
     wire [`INST_ADDR_WIDTH-1:0] normal_pc_nxt;
 
-    // 计算实际的 PC stall 信号：原有 stall 信号或 AXI 读地址通道未 ready
+    // 流水线请求 stall 或 AXI 读地址通道未 ready 时，IFetch 停止推进普通 PC
     wire                        stall_pc_actual = stall_pc_i || !axi_arready_i;
-    // 根据控制信号计算下一个PC值
+    // pc_next_seq 根据指令宽度计算顺序执行的下一条 PC
     wire [`INST_ADDR_WIDTH-1:0] pc_next_seq;
 
     generate
@@ -91,25 +91,22 @@ module ifu_ifetch #(
         end
     endgenerate
 
-    // 已确认的跳转和普通预测都可能在本拍更新 PC
-    // 优先级必须保证执行结果高于预测结果：中断最高；条件方向错误使用已保存的地址；
-    // 其余 BRU 地址修正在相同的选择逻辑中处理，最后才允许采用新的预测地址
-    // 仅当 predict_or_hold_pc 路径被选中时，AXI AR 通道未完成握手才保持 PC；
-    // 中断、条件分支恢复、BRU 重定向和 direct_predict_accept 按其选择优先级更新 PC。
+    // 中断、已确认的跳转地址修正和预测结果都可能在本拍更新 PC
+    // 优先级为中断、条件分支方向预测错误、BRU 跳转地址修正、预测地址、stall 和顺序地址
+    // AXI AR 通道未完成握手时，只有选择预测地址或当前 PC 的路径才进入 stall
     wire direct_cond_pc_select =
         cond_taken_redirect_i || cond_rollback_redirect_i;
-    // 顶层保证 BRU 的非条件方向错误跳转与条件方向错误不会同时产生。
-    // 直接使用 BRU 已确认的重定向事件，避免再次把条件方向比较接入此控制路径。
+    // 顶层保证 BRU 的通用跳转地址修正与条件分支方向预测错误不会同时出现
+    // 本块直接使用 BRU 已确认的跳转地址修正事件，不重复接入条件分支比较结果
     wire bru_recovery_fire = bru_pc_redirect_i;
     wire direct_predict_accept =
         direct_predict_flag_i &&
         !interrupt_jump_flag_i &&
         !bru_recovery_fire;
 
-    // 先在三类已确认地址中选择：中断入口、条件方向错误的实际下一条地址、
-    // 或 BRU 计算出的实际下一条地址；再与预测结果、停顿保持值做一次二选一。
-    // 因此预测地址只经过最后一级选择器，优先级仍为中断 > 条件方向错误 > BRU
-    // 重定向 > 预测 > 停顿保持 > 顺序地址。
+    // recovery_pc 在中断入口、条件分支实际下一条地址和 BRU 实际下一条地址中选择
+    // 最后一级选择器再在修正地址、预测地址、stall 时的当前 PC 和顺序地址中选择
+    // 预测地址只经过最后一级选择器，优先级保持为中断、条件分支错误、BRU 修正、预测、stall、顺序地址
     wire [`INST_ADDR_WIDTH-1:0] recovery_pc =
         interrupt_jump_flag_i ? interrupt_jump_addr_i :
         direct_cond_pc_select ? direct_cond_pc_i :
@@ -137,9 +134,11 @@ module ifu_ifetch #(
             reg [`INST_ADDR_WIDTH-1:0] cond_pc_r;
             reg [1:0] pc_bank_sel_r;
 
-            // 普通 PC 寄存器只保存较早形成或已经寄存的下一地址，条件分支地址和预测地址分别保存在并行寄存器中
-            // 没有预测请求时，预测地址寄存器采样当前可见 PC；当 AXI 读地址通道未接收新地址时，选择该寄存器作为暂存值
-            // 这样不需要增加第五组 32 位寄存器，跳转地址修正和预测请求优先于保持副本，较晚的接收状态只改变窄选择器
+            // 主 PC 寄存器只接收较早形成或已寄存的下一条地址
+            // 条件分支恢复地址和预测地址分别保存在并行寄存器中
+            // 没有预测请求时，预测地址寄存器采样当前可见 PC
+            // AXI 读地址通道未接收新地址时，该寄存器提供暂存 PC
+            // 该结构避免增加一组 32 位寄存器，AXI 接收状态只控制窄选择器
             wire [`INST_ADDR_WIDTH-1:0] background_pc_nxt =
                 interrupt_jump_flag_i ? interrupt_jump_addr_i :
                 resolved_jump_flag_i ? resolved_jump_addr_i :
@@ -207,8 +206,8 @@ module ifu_ifetch #(
     endgenerate
 
     assign pc_next_o = pc_nxt;
-    // pc_sequential_o 始终由当前对外可见的已寄存取指地址 pc_o 加一条指令长度得到。
-    // 地址重定向后，它不使用未寄存的 BRU 跳转地址。
+    // pc_sequential_o 始终由当前对外可见的已寄存取指地址 pc_o 加一条指令长度得到
+    // 地址修正后，它不使用未寄存的 BRU 跳转地址
     assign pc_sequential_o = pc_next_seq;
     assign normal_recovery_valid_o = normal_recovery_valid_r;
 

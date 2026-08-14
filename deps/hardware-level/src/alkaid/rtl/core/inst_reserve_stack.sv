@@ -270,14 +270,15 @@ module inst_reserve_stack #(
             localparam int SIDEBAND_INST_LEN_2_BIT = SIDEBAND_BASE_WIDTH;
             localparam int SIDEBAND_ENH_LSB =
                 SIDEBAND_BASE_WIDTH + SIDEBAND_LEN_WIDTH;
-            // 冒险决定较晚到达强制四个本地环形状态寄存器使用 D 输入保持选择器，
-            // 而不让该决定成为共享专用 CE 端点
+            // 冒险判断较晚到达时，本模块通过 D 输入选择器决定四个环形状态寄存器是否更新
+            // 该判断不直接驱动共享 CE 引脚
             // 环形状态仅保存计数和两个指针；flush 的清理有效位单独遮蔽旧内容
             reg [1:0] fifo_count;
             reg [1:0] wr_ptr;
             reg [1:0] rd_ptr;
-            // 当前拍的跳转修正较晚到达将其止于此窄清理有效位，并使保存环状态在下一拍不可见
-            // 清理有效位的同一拍按照入队和出队动作更新状态，使跳转修正不参与计数器和指针的组合计算
+            // 当前周期的跳转地址修正较晚到达时，本模块将其记录为单比特清理有效位
+            // 下一拍，清理有效位会使环形 FIFO 状态不可用
+            // 同一拍的入队和出队仍独立更新计数器和指针，跳转地址修正不参与其组合计算
             reg flush_pending_q;
             // 指令读取会扇出到完整译码器，预测和地址数据供独立的 ID 级使用
             // 指令 LUTRAM 的读指针使用专属本地副本，避免一个两位地址驱动宽 FIFO 的每个位
@@ -302,7 +303,7 @@ module inst_reserve_stack #(
             wire push_do = push_en && !fifo_full;
             // 环为空时输入已经通过直通选择器可用，提前写入相同输入不会改变占用数和指针
             // 首次入队会在该槽被读取前覆盖原内容
-            // 这样物理 RAM 的 WE 不受较晚到达的 push_req_i 和 fifo_empty 控制路径驱动
+            // 因此物理 RAM 的 WE 不受较晚到达的 push_req_i 和 fifo_empty 控制路径驱动
             wire fifo_mem_wr_en = inst_valid_i && !fifo_full;
             wire [1:0] fifo_op = {push_do, pop_en};
 

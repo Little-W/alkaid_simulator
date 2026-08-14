@@ -27,23 +27,22 @@
 // -----------------------------------------------------------------------------
 // 面向片上存储与外设的 AXI-Lite 互连
 // -----------------------------------------------------------------------------
-// M0 是通常由取指使用的只读主端，M1 是数据和系统访问使用的读写主端
-// M0/M1 共享 IMEM/ITCM 读端，M1 优先；M1 还能访问 DMEM、调试模块、APB、CLINT 和 PLIC
-// 每个从端维护未完成事务计数和响应选择状态，使 R、W、B 通道在主端背压时仍能返回原始主端
-// 本模块不实例化 RAM，只把 IMEM 和 DMEM 以 AXI-Lite 从端口导出
-//
-// 参数化 ICache、DCache 与乒乓缓冲均在生成阶段插入，默认关闭时保留直接传输
-// 结构设计目标是在可选吞吐功能和基础配置的面积、时序之间保持可预测差异
+// M0 是取指使用的只读主端，M1 是数据和系统访问使用的读写主端
+// M0 和 M1 共享 IMEM/ITCM 读端，M1 优先
+// M1 还可访问 DMEM、调试模块、APB、CLINT 和 PLIC
+// 每个从端保存未完成事务计数和响应选择状态，使 R、W、B 通道在主端 stall 时返回正确主端
+// 本模块不实例化 RAM，只将 IMEM 和 DMEM 作为 AXI-Lite 从端口导出
+// ICache、DCache 和乒乓缓冲在生成阶段按参数插入，默认关闭时主端直接传输
 // -----------------------------------------------------------------------------
 module axi_interconnect #(
     parameter int C_AXI_ID_WIDTH   = 2,   // 保留该参数以兼容顶层接口；当前 AXI-Lite 数据路径不使用 ID
     parameter int C_AXI_DATA_WIDTH = 32,
     parameter int C_AXI_ADDR_WIDTH = 32,
-    // 每个级数对应一个两项弹性缓冲；0 保持历史 M0/M1 直接传输
+    // 每一级对应一个深度为二的弹性缓冲，0 表示 M0/M1 直接传输
     parameter int M0_AXI_PINGPONG_STAGES = 0,
     parameter int M1_AXI_PINGPONG_STAGES = 0,
-    // 外部 ICache/DCache 与 LSU 内部热缓存互不依赖，分别覆盖 M0 指令窗口和
-    // M1 数据窗口，便于逐项开关并测量其实际收益
+    // 外部 ICache/DCache 与 LSU 热缓存互不依赖
+    // ICache 服务 M0 指令访问，DCache 服务 M1 数据访问
     parameter bit ENABLE_ICACHE = 1'b0,
     parameter int ICACHE_ENTRIES = 64,
     parameter bit ENABLE_DCACHE = 1'b0,
@@ -976,7 +975,7 @@ module axi_interconnect #(
     gnrl_dfflr #(.DW(4)) m1_clint_b_cnt_dfflr (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_clint_b_outstanding_cnt_nxt), .qout(m1_clint_b_outstanding_cnt));
     gnrl_dfflr #(.DW(4)) m1_plic_b_cnt_dfflr  (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_plic_b_outstanding_cnt_nxt),  .qout(m1_plic_b_outstanding_cnt));
 
-    // m0_rdata_* 组成深度四的 M0 读响应 FIFO，用于在 IFU 暂停接收时保存 IMEM 返回数据
+    // m0_rdata_* 组成深度四的 M0 读响应 FIFO，用于在 IFU stall 时保存 IMEM 返回数据
     // FIFO 仅在上游暂不能消费 IMEM 返回时保存数据，避免把 M1 响应选择条件
     // 直接扇入 M0 的 RREADY；深度四可覆盖短暂仲裁冲突且面积很小
     localparam int RDATA_FIFO_DEPTH = 4;
@@ -1037,7 +1036,8 @@ module axi_interconnect #(
     assign m0_imem_ar_grant = m0_has_imem_ar_req && !m1_has_imem_ar_req && !m1_has_active_imem_r;
     assign m1_imem_ar_grant = m1_has_imem_ar_req;
 
-    // 此处根据 M1 当前读地址产生各从端请求和授权，地址不属于任何窗口时不会发起事务
+    // 本块根据 M1 当前读地址生成从端请求和授权
+    // 地址不属于任何从端窗口时，不发起读事务
     assign m1_has_dmem_ar_req  = m1_fabric_axi_arvalid && is_m1_dmem_r;
     assign m1_has_dm_ar_req    = m1_fabric_axi_arvalid && is_m1_dm_r;
     assign m1_has_apb_ar_req   = m1_fabric_axi_arvalid && is_m1_apb_r;
@@ -1050,9 +1050,9 @@ module axi_interconnect #(
     assign m1_clint_ar_grant = m1_has_clint_ar_req;
     assign m1_plic_ar_grant  = m1_has_plic_ar_req;
 
-    // 此处从被选从端取回 RDATA、RRESP 和 RVALID，并将 RREADY 仅送至当前响应来源
-    // 当全部 M0 指令响应已经保存在本地 FIFO 时，外部 IMEM R 通道不再接收 M0 响应
-    // 这样 M0 RREADY 不会与 IFU PC 的组合逻辑形成新的长路径
+    // 本块从选中的从端取回 RDATA、RRESP 和 RVALID，只向该从端发送 RREADY
+    // 全部 M0 指令响应已保存在本地 FIFO 时，外部 IMEM R 通道不再接收 M0 响应
+    // 因此 M0 RREADY 不会与 IFU PC 的组合逻辑形成新的长路径
     wire m0_imem_response_eligible =
         m0_has_active_imem_r && !m0_rdata_all_cached;
     assign m0_select_imem_r = m0_imem_response_eligible;
@@ -1145,7 +1145,8 @@ module axi_interconnect #(
 
     // 读响应通道从当前选中的从端返回数据，M0 优先读取本地 FIFO，再读取 IMEM 的直接响应
     // 三个数据源按同一层优先级选择：先选 M0 FIFO，再选 IMEM FIFO，最后选 IMEM 原始响应
-    // 选择状态和 AXI 协议状态保持不变，使每个数据位可以使用一个 LUT6，避免依次经过 pdram 响应选择器和本互连选择器
+    // 该选择逻辑不改变状态机或 AXI 握手行为
+    // 每个 RDATA 位只经过一个 LUT6，避免依次经过 pdram 响应选择器和本互连选择器
     assign m0_fabric_axi_rdata  = !m0_rdata_empty ?
                               m0_rdata_rdata[m0_rdata_rd_ptr] :
                            IMEM_AXI_RDATA_FIFO_NONEMPTY ?

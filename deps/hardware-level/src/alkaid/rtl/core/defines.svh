@@ -111,8 +111,6 @@
 `define INST_RET 32'h00008067
 
 `define INST_FENCE 7'b0001111
-// `define INST_ECALL  32'h73
-// `define INST_EBREAK 32'h00100073
 
 // J 类指令
 `define INST_TYPE_B 7'b1100011

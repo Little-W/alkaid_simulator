@@ -100,7 +100,7 @@ module ifu_axi_master #(
     wire inst_fifo_empty;  // 指令FIFO为空标志
     wire inst_fifo_full;  // 指令FIFO已满标志
 
-    // 跳转地址修正到达时，`fifo_cleanup_pending_q` 立即让地址 FIFO 和指令 FIFO 对组合逻辑呈现为空
+    // 跳转地址修正到达时，fifo_cleanup_pending_q 立即让地址 FIFO 和指令 FIFO 对组合逻辑呈现为空
     // 下一拍再把空指针和空计数写入实际寄存器，避免较晚到达的跳转控制直接进入多组 FIFO 状态寄存器的组合输入
     reg fifo_cleanup_pending_q;
     wire [$clog2(ADDR_FIFO_DEPTH)-1:0] addr_rd_ptr_live;
@@ -192,8 +192,9 @@ module ifu_axi_master #(
 
     assign read_hsked = resp_accept && !M_AXI_RRESP[1];
 
-    // 跳转地址修正有效时，`live_arid` 在当前周期使用比 `arid_reg` 大一的请求批次编号
-    // 下一拍再把该编号写回 `arid_reg`，使旧响应被过滤，同时避免跳转控制直接进入 `arid_reg` 的时钟使能组合逻辑
+    // 跳转地址修正有效时，live_arid 在当前周期使用比 arid_reg 大一的请求批次编号
+    // 下一拍再把该编号写回 arid_reg，使旧响应被过滤
+    // 这样跳转控制不直接进入 arid_reg 的时钟使能组合逻辑
     assign live_arid = arid_reg +
         {{(ID_WIDTH-1){1'b0}}, fifo_cleanup_pending_q};
     assign resp_batch_match =
@@ -221,7 +222,7 @@ module ifu_axi_master #(
         selected_inst_data[19:12], selected_inst_data[20],
         selected_inst_data[30:21], 1'b0
     };
-    // JAL 与条件分支在指令位 3 上取值不同，其他操作码不会读取 `direct_target` 字段
+    // JAL 与条件分支在指令位 3 上取值不同，其他操作码不会读取 direct_target 字段
     // 因此只需根据该位选择 JAL 或条件分支的立即数
     assign raw_direct_imm =
         selected_inst_data[3] ? raw_jal_imm : raw_branch_imm;
@@ -319,8 +320,8 @@ module ifu_axi_master #(
             error_reg       <= 1'b0;
             arid_reg        <= {ID_WIDTH{1'b0}};  // 初始化ARID
         end else begin
-            // 当前拍的跳转地址修正只置位本地清理状态，`live_arid` 在本拍使用加一后的批次编号
-            // 下一拍再把新编号写入 `arid_reg`，连续出现跳转地址修正时每拍只增加一个编号
+            // 当前拍的跳转地址修正只置位本地清理状态，live_arid 在本拍使用加一后的批次编号
+            // 下一拍再把新编号写入 arid_reg，连续出现跳转地址修正时每拍只增加一个编号
             fifo_cleanup_pending_q <= jump_flag_i;
             if (fifo_cleanup_pending_q) begin
                 arid_reg <= live_arid;
@@ -389,7 +390,7 @@ module ifu_axi_master #(
                 end
             endcase
 
-            // 请求批次 FIFO 只按 AXI 地址请求和响应推进，不直接使用 `jump_flag_i` 清空
+            // 请求批次 FIFO 只按 AXI 地址请求和响应推进，不直接使用 jump_flag_i 清空
             case (req_id_fifo_op)
                 2'b10: begin  // 只推入
                     req_id_wr_ptr <= req_id_wr_ptr + 1'd1;

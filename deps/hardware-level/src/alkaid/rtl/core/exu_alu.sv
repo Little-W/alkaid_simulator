@@ -244,9 +244,10 @@ module exu_alu #(
             assign compare_lt_unsigned = ~adder_res[`REG_DATA_WIDTH];
         end
     endgenerate
-    // 可变移位采用两级 radix-4 选择器及一级 radix-2/radix-4 选择器原生 ``<<``/``>>`` 表达式在 7 系列器件上
-    // 通常实现为五或六级串行 2:1 选择器下方每级 radix-4 需要四个数据输入和两个选择输入，
-    // 一个结果位恰好适配 LUT6，在不改组合接口的前提下将旁路 ALU 数据控制为三级 LUT
+    // 可变移位使用两级 radix-4 选择器和一级 radix-2/radix-4 选择器
+    // 7 系列器件通常将原生移位表达式实现为五级或六级串行 2:1 选择器
+    // 每级 radix-4 选择器的一个结果位需要四个数据输入和两个选择输入，恰好适配一个 LUT6
+    // 因此旁路 ALU 的移位控制只经过三级 LUT，不改变组合接口
     logic [`REG_DATA_WIDTH-1:0] sll_radix4_lo;
     logic [`REG_DATA_WIDTH-1:0] sll_radix4_hi;
     logic [`REG_DATA_WIDTH-1:0] srl_radix4_lo;
@@ -553,7 +554,7 @@ module exu_alu #(
     // 发射级保存的结果选择码直接选择 word 结果，综合后可以形成较浅的 LUT 树
     // 相比独热掩码和或网络，该选择不会在共享进位链之后增加多级 LUT 和连线
     logic [31:0] word_res32;
-    // word 结果依据已寄存选择号挑选，避免所有 word 运算进入同一宽掩码网络
+    // word 结果依据已寄存的选择编码挑选，避免所有 word 运算进入同一宽掩码网络
     always_comb begin
         unique case (alu_result_sel_i)
             `ALU_RESULT_ADDER: word_res32 = adder_res[31:0];
@@ -798,8 +799,8 @@ module exu_alu #(
     // 握手失败时输出stall信号
     assign alu_stall_o = reg_we_o & ~wb_ready_i;
 
-    // 数据项接收端由 reg_we_o 资格控制使该有效位不进入宽结果总线，
-    // 从而相关 ALU 反馈在抵达旁路数据组前不穿过最终置零选择器
+    // reg_we_o 决定 ALU 结果是否写回，写回有效位不进入宽结果总线
+    // 因此 ALU 相关反馈在到达旁路数据总线前不经过最终置零选择器
     assign result_o    = alu_res_raw;
     assign agu_forward_result_o = agu_forward_res;
     assign agu_forward_valid_o = alu_result_write_active && agu_forward_op;

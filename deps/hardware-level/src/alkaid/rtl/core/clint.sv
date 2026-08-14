@@ -117,7 +117,7 @@ module clint #(
     int_state_e                        int_state;  // 合并后的状态机
 
     // 中断状态机空闲时保存当前指令地址、顺序地址和跳转地址三种恢复 PC 候选
-    // 较晚到达的异常或分支结果只保存为 `cause` 和 `jump_flag_r`，不直接驱动宽 PC 寄存器的 CE 或 D 输入
+    // 较晚到达的异常或分支结果只保存为 cause 和 jump_flag_r，不直接驱动宽 PC 寄存器的 CE 或 D 输入
     reg         [`INST_ADDR_WIDTH-1:0] saved_inst_pc;
     reg         [`INST_ADDR_WIDTH-1:0] saved_next_pc;
     reg         [`INST_ADDR_WIDTH-1:0] saved_jump_pc;
@@ -204,8 +204,9 @@ module clint #(
     wire misaligned_fetch_valid = misaligned_fetch_i && !exu_stall_i;
     wire other_exception_valid = other_exception_req && !exu_stall_i &&
                                  inst_valid_i;
-    // 异步中断只在依赖记分牌和未完成存储路径空闲时置位 `int_valid`
-    // 如果过早置位待处理中断有效位，`int_assert_o` 可能持续多个周期，并刷新或回滚不属于当前被中断指令的发射分配
+    // 异步中断只在依赖记分牌和未完成存储路径空闲时置位 int_valid
+    // 若过早置位待处理中断有效位，int_assert_o 可能持续多个周期
+    // 此时中断处理可能取消不属于当前被中断指令的发射级分配
     wire int_valid = int_req && int_env_valid && !exu_stall_i && inst_valid_i;
     wire [`INST_ADDR_WIDTH-1:0] saved_pc =
         cause[`REG_DATA_WIDTH-1] ?
@@ -220,8 +221,9 @@ module clint #(
 
     assign int_assert_o = clint_state_idle && pending_any_q;
 
-    // 三个恢复 PC 寄存器只在旧状态为 IDLE 且没有待处理事件时更新，因此它们与 `saved_pc` 的选择使用同一拍输入
-    // 原因字段最高位区分中断与同步异常，`jump_flag_r` 记录后续写入 MEPC 时应选择顺序地址还是跳转地址
+    // 三个恢复 PC 寄存器只在旧状态为 IDLE 且没有待处理事件时更新
+    // 因此它们与 saved_pc 的选择使用同一拍输入
+    // 原因字段最高位区分中断与同步异常，jump_flag_r 记录后续写入 MEPC 时应选择顺序地址还是跳转地址
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             saved_inst_pc <= `ZeroWord;
@@ -234,8 +236,9 @@ module clint #(
         end
     end
 
-    // 较晚到达的分支结果只写入 `jump_flag_r` 的 D 输入，不直接参与事件或状态机使能逻辑
-    // IDLE 期间的 `cause` 和 `jump_flag_r` 只是暂存值；异常状态机接收事件后，它们才在待处理和 CSR 写入过程中用于选择 `saved_pc`
+    // 较晚到达的分支结果只写入 jump_flag_r 的 D 输入，不直接参与事件或状态机使能逻辑
+    // IDLE 期间的 cause 和 jump_flag_r 只是暂存值
+    // 异常状态机接收事件后，它们才在待处理和 CSR 写入过程中用于选择 saved_pc
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             jump_flag_r <= 1'b0;

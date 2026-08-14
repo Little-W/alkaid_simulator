@@ -87,12 +87,14 @@
 `define LSU_HOT_CACHE_WAYS 1
 `endif
 
-// 可选寄存 CSR 读预译码它独立于分支、缓存和流水配置选择；仅当该构建已确认时序/面积取舍时才可启用
+// ENABLE_CSR_READ_PREDECODE 控制 CSR 读地址的预译码
+// 该功能与分支预测、缓存和流水级配置独立，启用前需确认额外逻辑满足目标时序和面积限制
 `ifndef ENABLE_CSR_READ_PREDECODE
 `define ENABLE_CSR_READ_PREDECODE 0
 `endif
 
-// 可选 AXI-Lite 主入口传输/缓存能力它们独立于 LSU 本地热表，默认使用直连传输
+// 以下参数控制 AXI-Lite 主端的乒乓缓冲和缓存功能，与 LSU 热缓存独立
+// 默认值为零，主端直接传输 AXI-Lite 请求和响应
 `ifndef M0_AXI_PINGPONG_STAGES
 `define M0_AXI_PINGPONG_STAGES 0
 `endif

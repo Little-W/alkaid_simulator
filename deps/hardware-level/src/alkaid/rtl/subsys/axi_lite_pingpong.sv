@@ -24,7 +24,7 @@
 
 // 两项弹性通道，是 AXI-Lite 可选乒乓缓冲的基本单元
 // DATA 和 VALID 在本地寄存器中保存，READY 保持组合传播；满槽被弹出时可以在同拍写入新数据
-// 每级只保存两个数据项，用于切分长扇出路径，同时限制新增寄存器和选择逻辑
+// 每级只保存两笔传输记录，用于切分长扇出路径，同时限制额外寄存器和选择逻辑
 module alkaid_axi_pingpong_stage #(
     parameter int DATA_WIDTH = 1
 ) (
@@ -51,7 +51,7 @@ module alkaid_axi_pingpong_stage #(
     assign in_ready  = (count_q != 2'd2) || pop;
 
     // push 表示输入 valid/ready 握手，pop 表示输出 valid/ready 握手
-    // 两者同拍发生时，两个指针同时前进而 count_q 不变，因此缓冲区可以每周期传输一个数据项
+    // 两者同拍发生时，两个指针同时前进，count_q 不变，因此缓冲区每周期可传输一笔记录
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             wr_ptr_q <= 1'b0;
@@ -163,7 +163,7 @@ module axi_lite_read_pingpong #(
     input  wire                       M_AXI_RVALID,
     output wire                       M_AXI_RREADY
 );
-    // 将 AR 地址和保护属性合并为单个数据项，使通用缓冲单元无需了解 AXI-Lite 字段含义
+    // 本模块将 AR 地址和保护属性打包为一个向量，使通用缓冲单元无需了解 AXI-Lite 字段布局
     localparam int AR_WIDTH = C_AXI_ADDR_WIDTH + 3;
     localparam int R_WIDTH  = C_AXI_DATA_WIDTH + 2;
 
@@ -259,7 +259,7 @@ module axi_lite_pingpong #(
     input  wire                           M_AXI_RVALID,
     output wire                           M_AXI_RREADY
 );
-    // 将 AW、W、B、AR 和 R 五个 AXI-Lite 通道分别打包为数据项，使通用缓冲单元无需了解字段布局
+    // 本模块将 AW、W、B、AR 和 R 五个 AXI-Lite 通道分别打包为向量，使通用缓冲单元无需了解字段布局
     localparam int AW_WIDTH = C_AXI_ADDR_WIDTH + 3;
     localparam int W_WIDTH  = C_AXI_DATA_WIDTH + (C_AXI_DATA_WIDTH / 8);
     localparam int B_WIDTH  = 2;
@@ -347,7 +347,7 @@ module axi_lite_pingpong #(
         end
     endgenerate
 
-    // AW、W、B、AR 和 R 通道各自实例化缓冲单元，保持 AXI-Lite 五个通道的独立握手规则
+    // AW、W、B、AR 和 R 通道各自实例化缓冲单元，使 AXI-Lite 五个通道继续遵守独立握手规则
     alkaid_axi_pingpong_pipeline #(
         .DATA_WIDTH(AW_WIDTH), .STAGES(STAGES)
     ) u_aw_pingpong (

@@ -114,7 +114,7 @@ module exu_bypass_bank #(
 
     generate
         if (ENABLE_LOCAL_BRANCH_COMPARE) begin : gen_local_branch_compare
-    // 直接使用条件分支比较的配置在数据组寄存位置保留该比较逻辑
+    // 直接使用条件分支比较结果的配置会在旁路寄存器中保存该比较结果
     // P3/P4 不生成此分支，
     // 而使用共享 ALU 操作产生的标志
     wire [`REG_DATA_WIDTH-1:0] branch_alu_data_op1 =
@@ -204,8 +204,9 @@ module exu_bypass_bank #(
         end
 
     // 请求有效后，分支模式在比较逻辑前编码为 00=无、01=相等、10=有符号小于、11=无符号小于
-    // branch_cond 选择并可选取反三个比较结果时恰依赖六个输入，故 RV32 LUT6 可在旁路数据组比较器旁吸收完整操作
-    // 唯一输出为完成资格检查的条件分支结果
+    // branch_cond 选择并可选取反三个比较结果时恰好使用六个输入
+    // 因此 RV32 LUT6 可在旁路比较器旁完成全部逻辑
+    // 唯一输出是已经完成有效条件检查的条件分支结果
     reg cond_branch_taken;
     always_comb begin
         case (branch_compare_mode_i)

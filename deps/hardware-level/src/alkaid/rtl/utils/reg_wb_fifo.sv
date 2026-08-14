@@ -117,12 +117,13 @@ module reg_wb_fifo #(
             assign waddr_o = fifo0_waddr;
             assign commit_id_o = fifo0_commit_id;
         end else begin : gen_depth2
-            // 两项 ALU 写回队列使用浅层存储器保存数据，而不是每次移动 39 位队首寄存器
-            // 环形指针把队首选择并入存储器读取，同时保持 FIFO 顺序
+            // 深度为二的 ALU 写回 FIFO 使用浅层存储器保存记录，无需每次移动 39 位队首寄存器
+            // 环形指针在读取存储器时选择队首，同时维持 FIFO 顺序
             localparam int unsigned FIFO_DATA_WIDTH =
                 `REG_DATA_WIDTH + `REG_ADDR_WIDTH + `COMMIT_ID_WIDTH;
 
-            // 采用两项指令保留 FIFO 的存储编码，使 Vivado 将写回记录实现为 LUTRAM，而不是由独立选择器驱动的触发器组
+            // 深度为二的 FIFO 使用该存储编码，使 Vivado 将写回记录实现为 LUTRAM
+            // 这样无需用独立选择器驱动一组触发器保存写回记录
             (* ram_style = "distributed" *)
             reg [FIFO_DATA_WIDTH-1:0] fifo_mem [0:1];
             reg                        read_ptr_q;
@@ -139,7 +140,7 @@ module reg_wb_fifo #(
                 end
             end
 
-            // 双项指针和计数共同维护空满状态，允许同拍消费并补入数据
+            // 两个指针和计数器共同维护空满状态，允许同拍取出并补入一条记录
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     read_ptr_q  <= 1'b0;

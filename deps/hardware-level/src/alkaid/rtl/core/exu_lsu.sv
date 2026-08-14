@@ -24,10 +24,9 @@
 
 `include "defines.svh"
 
-// 地址生成单元 - 处理内存访问和相关寄存器操作
-// 访存执行单元负责请求、读写数据格式化、非对齐处理和响应提交
-// 读响应携带提交编号，以支持外部总线延迟变化而不改变处理器的提交顺序
-// 热缓存表是可选加速结构；关闭时保留直接访存数据通路，基础配置面积保持稳定
+// LSU 负责发起访存请求、格式化读写数据、处理非对齐访问和提交读响应
+// 读响应携带 commit_id，外部总线延迟变化时仍能保持处理器的提交顺序
+// 热缓存是可选的读访问加速结构，关闭时直接使用普通访存数据通路
 module exu_lsu #(
     // AXI接口参数
     parameter C_M_AXI_ID_WIDTH     = 2,
@@ -45,9 +44,9 @@ module exu_lsu #(
     parameter int LSU_HOT_CACHE_DEPTH    = 2,
     parameter int LSU_HOT_CACHE_WAYS     = 1,
     // P3 在 HDU 中保存传输编号与 rd 地址的对应关系
-    // 该生成配置仍保留全部访存队列和并发能力，只删除重复的 rd 地址与传输编号存储
+    // 此配置保留全部访存队列和并发能力，只删除重复保存的 rd 地址和传输编号
     parameter bit COMPACT_STAGE3_WADDR   = 1'b0,
-    // PIPELINE_STAGES 选择流水级数，并保持位置参数接口兼容
+    // PIPELINE_STAGES 选择流水级数，并保留原有位置参数顺序
     parameter int PIPELINE_STAGES        = 5,
     parameter bit ENABLE_BPU_ENHANCED    = 1'b0
 ) (
@@ -100,7 +99,8 @@ module exu_lsu #(
     output wire lsu_hot_cache_meta_way_o,
     output wire lsu_hot_cache_meta_clear_o,
     // 为发射级冲突检查保存每个互斥存储事件的地址和类别
-    // 输出紧凑的字地址，避免发射模块在比较前重新选择活动、排队、拆分或填充数据项并重建完整 AXI 地址
+    // 本接口输出紧凑的字地址
+    // 发射级可直接比较活动请求、FIFO 请求、拆分请求和填充请求，无需重建完整 AXI 地址
     output wire lsu_hot_cache_meta_live_store_valid_o,
     output wire [`DTCM_ADDR_WIDTH-$clog2(C_M_AXI_DATA_WIDTH/8)-1:0]
                 lsu_hot_cache_meta_live_store_beat_o,
@@ -120,7 +120,7 @@ module exu_lsu #(
     output wire                       reg_hot_we_o,
     // 两种互斥 LSU 完成类别分别保存目的寄存器、commit_id 和有效状态
     // 待处理状态来自寄存响应或 AMO 状态，在普通响应到达前已经稳定
-    // 热缓存表状态直接来自当前且带有请求资格的热读字段
+    // 热缓存状态直接来自当前已确认可立即完成的热读请求字段
     output wire [`REG_ADDR_WIDTH-1:0] reg_pending_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] pending_commit_id_o,
     output wire                       pending_ticket_valid_o,
@@ -290,14 +290,14 @@ module exu_lsu #(
         INPUT_FIFO_DEPTH - 1;
 
     // 输入请求FIFO指针、计数器和状态
-    // 两项输入 FIFO 解耦发射与 AXI 握手，指针和计数只保存请求控制信息
+    // 深度为二的输入 FIFO 解耦发射与 AXI 握手，指针和计数只记录请求队列状态
     reg [INPUT_FIFO_PTR_WIDTH-1:0] input_fifo_wr_ptr;
     reg [INPUT_FIFO_PTR_WIDTH-1:0] input_fifo_rd_ptr;
     reg [INPUT_FIFO_CNT_WIDTH-1:0] input_fifo_count;
     reg input_fifo_empty;
     reg input_fifo_full;
 
-    // 显式2-entry寄存器队列，避免浅数组被Vivado推成LUTRAM
+    // 深度为二的请求队列使用显式寄存器，避免 Vivado 将浅数组推导为 LUTRAM
     reg [2:0] input_fifo0_load_type;
     reg [2:0] input_fifo1_load_type;
     reg [1:0] input_fifo0_store_size;
@@ -308,8 +308,9 @@ module exu_lsu #(
     reg [4:0] input_fifo1_rd_addr;
     reg [C_M_AXI_ADDR_WIDTH-1:0] input_fifo0_mem_addr;
     reg [C_M_AXI_ADDR_WIDTH-1:0] input_fifo1_mem_addr;
-    // 热缓存地址和类别事件会返回发射模块使用
-    // 输入请求寄存位置同时保存紧凑地址和类别，避免排队存储在出队周期从宽 AXI 地址数据重新判断类别
+    // 这些字段用于向发射级报告热缓存地址冲突和访问类别
+    // 输入 FIFO 同时保存紧凑地址和访问类别
+    // 请求出队时无需从完整 AXI 地址重新判断类别
     reg input_fifo0_hot_cacheable;
     reg input_fifo1_hot_cacheable;
     reg [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] input_fifo0_hot_beat;
@@ -422,8 +423,8 @@ module exu_lsu #(
     wire input_request_accepted = !effective_from_split_second &&
                                   effective_request_accepted;
 
-    // MEM请求出现时先写入输入FIFO；若FIFO为空且本拍已被AXI接受，则同拍弹出，
-    // 保持直通行为，同时避免 FIFO 写入使能经过 AXI ready、IFU 和 BRU 组成的长控制路径
+    // MEM 请求出现时先写入输入 FIFO；若 FIFO 为空且本拍已被 AXI 接受，则同拍弹出
+    // 这样当前请求仍可直通，同时避免 FIFO 写入使能经过 AXI ready、IFU 和 BRU 组成的长控制路径
     wire should_push_input_fifo = normal_req_mem && !int_assert_i && input_fifo_wr_allow;
 
     // 输入FIFO写入使能
@@ -452,8 +453,9 @@ module exu_lsu #(
     reg [FIFO_PTR_WIDTH-1:0] read_fifo_wr_ptr;
     reg [FIFO_PTR_WIDTH-1:0] read_fifo_rd_ptr;
     reg [FIFO_CNT_WIDTH-1:0] read_fifo_count;
-    // 热缓存表查询只需要 FIFO 是否为空，不需要完整 FIFO 计数
-    // 性能配置在 FIFO 寄存位置保存该条件，使计数比较器不位于当前周期的读转发之前，基础配置保留原有直接比较器
+    // 热缓存查询只需知道读 FIFO 是否为空，不需使用完整计数
+    // 性能配置寄存该条件，使计数比较器不位于当前周期读旁路之前
+    // 基础配置继续直接比较 FIFO 计数
     reg read_fifo_empty_q;
     reg  [            1:0] read_fifo_op;    // FIFO操作码：00-无操作，01-只弹出，10-只推入，11-同时推入弹出
 
@@ -464,7 +466,7 @@ module exu_lsu #(
     reg write_fifo_empty_q;
     reg  [            1:0] write_fifo_op;   // FIFO操作码：00-无操作，01-只弹出，10-只推入，11-同时推入弹出
 
-    // 读/写响应跟踪同样保持显式2-entry寄存器，避免LUTRAM
+    // 读写响应跟踪同样使用深度为二的显式寄存器，避免推导为 LUTRAM
     reg [2:0] read_fifo0_load_type;
     reg [2:0] read_fifo1_load_type;
     reg [4:0] read_fifo0_rd_addr;
@@ -488,9 +490,9 @@ module exu_lsu #(
     wire read_fifo_empty;
     wire read_fifo_full;
     wire write_fifo_empty;
-    // 热缓存完成判断只使用写 FIFO 是否为空，该信号单独保存，避免热缓存、普通写请求、
-    // AXI 写通道和访存 stall 逻辑共同驱动同一高扇出触发器输出
-    // 仅热缓存配置生成此副本，两个状态位采用相同的更新规则
+    // 热缓存完成判断只检查写 FIFO 是否为空
+    // 本块单独保存该状态，避免热缓存、普通写请求、AXI 写通道和访存 stall 共用同一高扇出触发器输出
+    // 仅启用热缓存时生成该副本，两个状态位使用相同更新规则
     wire write_fifo_empty_for_hot_cache;
     wire write_fifo_full;
     wire read_fifo_wr_allow;  // 允许写入
@@ -598,8 +600,9 @@ module exu_lsu #(
     wire [1:0] read_issue_split_index;
     wire [`REG_DATA_WIDTH-1:0] split_load_result;
     wire split_pending_busy;
-    // 热缓存只需知道拆分访问是否尚未完成，此状态单独保存，避免两个拆分有效位
-    // 该状态同时驱动热缓存命中后的发射控制，其更新结果与拆分状态机完全一致
+    // 热缓存只需知道拆分访问是否仍未完成
+    // 本块单独保存该状态，避免将两个拆分有效位同时接入热缓存控制
+    // 该状态的更新结果与拆分状态机一致，也用于热缓存命中后的发射控制
     wire split_pending_busy_for_hot_cache;
     // 仅拆分后的第二次响应跨寄存位置；普通非拆分读取保持原有响应拍完成
     reg split_load_valid_q;
@@ -700,8 +703,8 @@ module exu_lsu #(
                 (queued_read_response && curr_split_second) ? 1'b0 :
                                                                split_read_hold_valid_q;
 
-            // 读取和存储的拆分分类保持独立
-            // 旧的 effective_access_* 选择器会在最终 is_store 控制前让 load_type 驱动存储掩码和热缓存地址事件
+            // 读取和存储的拆分条件分别计算
+            // effective_access_* 选择器若在最终 is_store 判断前使用，会让 load_type 错误影响存储掩码和热缓存地址事件
             assign split_load_req =
                 !effective_from_split_second && split_rv32_supported &&
                 valid_op && is_load_op &&
@@ -812,8 +815,8 @@ module exu_lsu #(
                 end
             end
 
-            // 该状态副本采用第二次请求和两段读响应的下一状态，它在时钟沿后的
-            // 取值与 split_pending_busy 相同，因此不会改变热缓存命中资格
+            // 该状态副本使用第二次请求和两段读响应计算出的下一状态
+            // 时钟沿后的值与 split_pending_busy 相同，因此不改变热缓存命中条件
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     split_pending_busy_for_hot_cache_q <= 1'b0;
@@ -824,9 +827,9 @@ module exu_lsu #(
             end
 
             // 没有待处理的拆分请求时，根据当前有效请求提前计算第二次传输所需的操作类型、地址、数据和字节掩码
-            // `split_second_valid_q` 仍为低，因此这些字段与 `split_first_accepted` 置位时保存的内容一致
-            // 有效位置高后，这些字段保持到第二次传输被接收，较晚到达的 AXI 接收状态只控制一位有效寄存器
-            // 该状态不会进入每个宽数据字段的 CE 和复位输入
+            // split_second_valid_q 仍为低，因此这些字段与 split_first_accepted 置位时保存的内容一致
+            // 有效位为高后，这些字段保持到第二次传输被 AXI 接收
+            // AXI 接收状态只更新一个有效位，不进入各宽数据字段的 CE 或复位输入
             always_ff @(posedge clk) begin
                 if (!split_second_valid_q) begin
                     split_second_is_store_q <= is_store_op;
@@ -936,8 +939,9 @@ module exu_lsu #(
     wire read_fifo_wr_en;
     wire read_fifo_rd_en;
 
-    // DTCM 控制器在接收 AR 后一个周期返回数据，且没有更早的读请求等待时
-    // 从 AR 握手周期提前一个周期输出完成有效位，以保持当前旁路延迟，避免较晚的 RVALID 进入全局发射控制
+    // DTCM 在接收 AR 后一个周期返回数据，且此时没有更早的读请求等待
+    // LSU 在 AR 握手时提前一个周期输出完成有效位，以维持当前旁路延迟
+    // 这样 AXI RVALID 不进入全局发射控制
     wire dtcm_read_issue =
         normal_arvalid && M_AXI_ARREADY &&
         (effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
@@ -988,8 +992,8 @@ module exu_lsu #(
 	    assign write_data_fire = normal_wvalid && M_AXI_WREADY;
 	    assign write_resp_fire = M_AXI_BVALID && normal_bready;
 
-    // 热缓存表把近期可缓存地址的标签和数据分开保存，命中只影响读数据选择
-    // 热缓存表只在参数启用时生成，普通访存不需要携带热缓存的标签、索引和数据状态
+    // 热缓存将近期可缓存地址的标签和数据分开保存，命中时只改变读数据选择
+    // 该表只在参数启用时生成，普通访存不携带热缓存的标签、索引或数据状态
     generate
         if (ENABLE_LSU_HOT_CACHE) begin : gen_lsu_hot_cache
             reg read_fifo0_hot_cacheable;
@@ -1007,9 +1011,10 @@ module exu_lsu #(
                 HOT_CACHE_DTCM_TAG;
             wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_req_beat =
                 effective_mem_addr_i[`DTCM_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
-            // 热缓存表地址由当前存储请求、输入 FIFO 队首请求和拆分请求分别生成，通用有效地址选择器仍服务 AXI 地址和拆分地址计算
-            // 如果在这里复用宽数据选择器，高扇出的 input_fifo_empty 状态会经过宽数据逻辑后返回发射冲突控制
-            // input_fifo_count 表示当前输入 FIFO 状态，排队地址和拆分地址已经保存在寄存器中
+            // 当前存储请求、输入 FIFO 队首请求和拆分请求分别生成热缓存表地址
+            // 通用有效地址选择器继续用于 AXI 地址和拆分地址计算
+            // 若在此复用宽数据选择器，input_fifo_empty 会经过宽数据逻辑后返回发射冲突控制
+            // input_fifo_count 表示当前输入 FIFO 状态，排队地址和拆分地址已保存在寄存器中
             wire store_meta_live_owner =
                 input_fifo_count == {INPUT_FIFO_CNT_WIDTH{1'b0}};
             wire live_store_hot_cacheable =
@@ -1081,8 +1086,9 @@ module exu_lsu #(
                 !split_pending_busy_for_hot_cache &&
                 !split_load_valid_q;
 
-            // 发射模块提供已经寄存并带请求资格的读命中有效位，不能从活动请求控制重新生成该有效位
-            // 否则会形成热完成、发射唤醒和下一 AGU 反馈控制路径，使异常取消脱离请求有效条件
+            // 发射模块提供已寄存的热读命中有效位，该有效位已包含读请求的立即完成条件
+            // 本块不能从当前活动请求重新生成该信号
+            // 否则热缓存完成、发射唤醒和下一次 AGU 请求会形成反馈控制路径，异常取消也可能脱离请求有效条件
             // LSU 本地队列、原子和拆分状态仍决定该命中有效位能否立即完成或须回退为普通读取
             wire hot_load_dispatch_hit =
                 lsu_hot_cache_hit_i && !int_assert_i && hot_cache_can_serve;
@@ -1149,9 +1155,10 @@ module exu_lsu #(
             wire hot_store_meta_req =
                 hot_store_split_second_req ||
                 (hot_store_nonsplit_req && hot_store_nonsplit_any);
-            // read_fifo*_hot_cacheable 只为非拆分读取响应提供热缓存填充资格
-            // 该资格位是填充操作的唯一分类条件，重新检查拆分请求会把读类型和拆分译码引入热缓存地址事件路径
-            // 这些条件已经由当前状态保存，因此无需再次译码
+            // read_fifo*_hot_cacheable 只标记可填入热缓存的非拆分读取响应
+            // 热缓存填充只检查该标记
+            // 若重新检查拆分请求，会将读类型和拆分译码加入热缓存地址事件路径
+            // 当前状态已保存这些条件，因此无需再次译码
             wire hot_fill_req =
                 queued_read_response && curr_hot_cacheable;
             wire hot_wr_store = hot_store_alloc_req;
@@ -1310,7 +1317,8 @@ module exu_lsu #(
         end
     endgenerate
 
-    // 普通 AXI 数据和热缓存数据都在各自来源处完成格式化，路径选择前不会经过另一来源的数据选择器
+    // 普通 AXI 数据和热缓存数据各自在本地完成格式化
+    // 选择结果前，两条数据路径不经过对方的数据选择器
     function automatic [`REG_DATA_WIDTH-1:0] format_rv32_shallow_load(
         input logic [31:0] data_i,
         input logic [1:0] index_i,
@@ -1430,7 +1438,8 @@ module exu_lsu #(
         normal_nonsplit_load_response || split_load_valid_q ||
         lsu_hot_cache_hit;
     wire reg_write_valid_nxt = reg_write_valid_set;
-            // 在零延迟热结果源处作资格控制，使下游时序隔离能让其目的寄存器和 commit_id 路径独立于 AXI 返回结果
+            // 热缓存命中源在本地决定是否产生零延迟结果
+            // 下游寄存器的目的寄存器和 commit_id 路径因此独立于 AXI 返回结果
     assign reg_hot_we_o = lsu_hot_cache_hit;
     assign reg_hot_waddr_o = effective_rd_addr_i;
     assign hot_commit_id_o = effective_commit_id_i;
@@ -1777,7 +1786,7 @@ module exu_lsu #(
                 reg amo_d_q;
                 assign amo_d = amo_d_q;
 
-            // 原子操作启动时锁存操作数与地址，随后各总线阶段均使用同一份数据项
+            // 原子操作启动时锁存操作数和地址，后续各总线阶段都使用这些寄存器
             always_ff @(posedge clk) begin
                     if (amo_idle_accept) begin
                         amo_d_q <= mem_op_amo_d_i;

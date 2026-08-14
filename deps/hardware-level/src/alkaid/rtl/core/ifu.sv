@@ -24,10 +24,9 @@
 
 `include "defines.svh"
 
-// 指令获取模块(顶层)
-// 取指单元管理程序计数器、请求、返回数据、预测后的取指地址修正和 IF/ID 停顿
-// 执行级跳转修正与异常具有更高优先级，可覆盖预测目标以保证程序次序正确
-// RVC 字流整理器仅在启用 C 扩展时实例化，固定宽度取指不承担其面积
+// 取指单元管理程序计数器、AXI 读请求、返回指令和 IF/ID stall
+// 执行级跳转地址修正与异常的优先级高于预测结果，确保 IFU 按实际程序次序取指
+// RVC 指令流整理器只在启用 C 扩展时生成，固定宽度取指不会使用这部分硬件
 module ifu #(
     parameter int PIPELINE_STAGES        = 5,
     parameter bit ENABLE_RV64           = 1'b0,
@@ -72,14 +71,14 @@ module ifu #(
     input wire                        cond_rollback_redirect_i,
     input wire                        interrupt_jump_flag_i,
     input wire [`INST_ADDR_WIDTH-1:0] interrupt_jump_addr_i,
-    // 仅为接口兼容保留。固定宽度增强 BPU 的恢复查询不使用该 EXU 顺序地址；
-    // PC 重定向后，BPU 从已寄存 IFU PC 计算 PC+4。
+    // 该端口仅为接口兼容保留
+    // 固定宽度增强 BPU 在 PC 完成跳转地址修正后，从已寄存 IFU PC 计算 PC+4
     input wire [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_i,
-    // 增强 BPU 的替代地址仅来自 dispatch 数据项触发器
+    // 增强 BPU 的条件分支恢复地址和 GHR 由 dispatch 寄存器提供
     input wire                        cond_recovery_valid_i,
     input wire [`INST_ADDR_WIDTH-1:0] cond_recovery_pc_i,
     input wire [BPU_GHR_BITS-1:0]     cond_recovery_ghr_i,
-    input wire [   `CU_BUS_WIDTH-1:0] stall_flag_i, // 流水线暂停标志
+    input wire [   `CU_BUS_WIDTH-1:0] stall_flag_i, // 流水线 stall 标志
     input wire                        bp_update_valid_i,
     input wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_i,
     input wire                        bp_update_taken_i,
@@ -142,8 +141,8 @@ module ifu #(
     wire legacy_jalr_predict;
     localparam bit USE_FIXED_LEGACY_PREDICTION_TOKENS =
         ENABLE_BPU_LEGACY && !ENABLE_BPU_ENHANCED && !ENABLE_C;
-    // 固定宽度旧预测器在响应时已知最终直接跳转或 JALR 类别跨层保留这些一位类别标志，
-    // 不在 IFetch 选择器旁由 branch_taken 和 IMEM opcode 位重新构造
+    // 固定宽度旧预测器将直接跳转和 JALR 的类别标记随响应传递到 IFetch
+    // IFetch 不根据 branch_taken 和 IMEM 指令编码重新生成这些标记
     wire ifetch_direct_predict =
         USE_FIXED_LEGACY_PREDICTION_TOKENS ?
             legacy_direct_predict : 1'b0;
@@ -189,27 +188,27 @@ module ifu #(
     wire pc_misaligned;  // PC非对齐信号
 
     wire axi_pc_stall;
-    wire stall_if = stall_flag_i[`CU_STALL_IF];  // IF阶段暂停信号
+    wire stall_if = stall_flag_i[`CU_STALL_IF];  // IF 阶段 stall 信号
     wire flush_flag = stall_flag_i[`CU_FLUSH];  // 冲刷信号
     wire stall_fetch = stall_if | pc_misaligned | c_stream_fetch_stall;
     wire stall_predict = stall_if | pc_misaligned;
-    wire stall_pc = stall_fetch || axi_pc_stall;  // PC暂停信号
+    wire stall_pc = stall_fetch || axi_pc_stall;  // PC stall 信号
     wire normal_lookup_advance = !stall_pc && M_AXI_ARREADY;
     wire normal_recovery_fire = interrupt_jump_flag_i || bru_pc_redirect_i;
-    // `bpu_suspend_after_jump_token` 由 IFU 的 PC 寄存器同沿写入，并在下一周期
-    // 输出。它仅表示 IFU 已把 PC 改为“预测错误时回滚的地址”或中断入口；
-    // 条件分支方向预测错误使用专用恢复信息，不产生该标记。
+    // IFU 更新 PC 为预测错误修正地址或中断入口时，在同一时钟沿寄存该标记
+    // 下一周期，BPU 使用该标记暂停预测并恢复查询状态
+    // 条件分支方向预测错误使用专用恢复信息，不产生该标记
     wire bpu_suspend_after_jump_token;
-    // 固定宽度增强 BPU 的普通查询前进仍只由正常取指握手决定。跳转请求
-    // 不在这里参与 qPC 的数据选择或写使能；BPU 内部把请求延后一拍处理。
+    // 固定宽度增强 BPU 的普通查询只在正常取指握手成功时前进
+    // 该握手不参与 query_pc_q 的数据选择或写使能，BPU 在内部于下一拍处理查询状态
     wire bpu_lookup_advance = normal_lookup_advance;
     wire cond_recovery_select;
     assign enhanced_pc_valid = ENABLE_C ?
         (pred_inst_valid && !jump_flag_i && !flush_flag) :
         (!stall_pc && !jump_flag_i);
-    // 压缩指令模式使用已确认的指令地址；固定宽度模式使用 IFU 当前 PC。
+    // 压缩指令模式使用已确认的指令地址，固定宽度模式使用 IFU 当前 PC
     assign enhanced_predict_pc = ENABLE_C ? pred_inst_addr : pc;
-    // 条件分支方向预测错误会选择发射级保存的实际下一 PC 和对应 GHR。
+    // 条件分支方向预测错误时，IFU 选择发射级保存的实际下一条 PC 和对应 GHR
     wire direct_cond_recovery_fire =
         cond_taken_redirect_i || cond_rollback_redirect_i;
     wire enhanced_direct_cond_recovery = ENABLE_BPU_ENHANCED && !ENABLE_C;
@@ -217,17 +216,17 @@ module ifu #(
     assign cond_recovery_select =
         enhanced_direct_cond_recovery && direct_cond_recovery_fire &&
         !interrupt_jump_flag_i;
-    // 条件分支方向预测错误使用 dispatch 已保存的地址和 GHR，直接恢复 qPC，
-    // 不进入 suspend 流程。其他需要 BRU 地址或中断入口的 PC 修正先在 IFU
-    // PC 寄存器处完成；下一周期再通过上面的已寄存标记通知 BPU。`jump_flag_i`
-    // 仍用于冲刷流水线和 AXI 旧请求，但不单独构成 BPU suspend 请求，因为它
-    // 本身不表示 IFU PC 已切换到可供 BPU 使用的新地址。
+    // 条件分支方向预测错误时，IFU 使用 dispatch 已保存的地址和 GHR 直接恢复 query_pc_q
+    // 该处理不进入 suspend 流程
+    // 其他需要 BRU 地址或中断入口的 PC 修正先写入 IFU PC 寄存器，下一周期再用已寄存标记通知 BPU
+    // jump_flag_i 仍用于清除流水线和 AXI 旧请求
+    // 它不单独构成 BPU suspend 请求，因为该信号不表示 IFU PC 已切换到 BPU 可使用的新地址
 
 `ifndef SYNTHESIS
 `ifndef DISABLE_SV_ASSERTION
 `ifndef VERILATOR
-    // 发射级保存的备用预测地址必须与执行级给出的条件分支地址一致。
-    // 该检查可以及时发现分支元数据与实际计算地址不一致的问题。
+    // 发射级保存的条件分支恢复地址必须与执行级计算出的地址一致
+    // 此断言用于发现预测字段与实际分支地址不一致的情况
     always @(*) begin
         #0;
         if ((rst_n === 1'b1) && enhanced_direct_cond_recovery &&
@@ -363,8 +362,8 @@ module ifu #(
             assign fetch_pred_target = {`INST_ADDR_WIDTH{1'b0}};
             assign fetch_pred_ghr = {BPU_GHR_BITS{1'b0}};
         end else begin : gen_no_bpu
-            // 面积或默认模式完全按架构执行：每个分支和跳转都由 EXU 判定全部预测方向、目标地址和类别信息
-            // 保持常量，使预测器 RAM 及其跨核恢复组合锥不生成
+            // 未启用预测器时，EXU 为每个分支和跳转确定方向、目标地址和类别
+            // 本分支将预测输出置零，不生成预测表或预测恢复控制
             assign branch_taken = 1'b0;
             assign branch_addr = {`INST_ADDR_WIDTH{1'b0}};
             assign is_pred_branch = 1'b0;
@@ -391,8 +390,8 @@ module ifu #(
             assign pipe_pred_target = pred_target;
             assign pipe_pred_ghr = pred_ghr;
 
-            // 预测点后移到 c_stream 后，顺序预取可能已经进入 AXI FIFO；
-            // 预测跳转需要和普通冲刷一样清空这些请求
+            // C 扩展模式在 c_stream 后进行预测，顺序预取请求可能已进入 AXI FIFO
+            // 预测跳转时必须像普通刷新一样清除这些请求
             assign axi_jump_flag = jump_flag;
         end else if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_fetch_meta_select
             assign pipe_pred_taken = fetch_pred_taken;
@@ -401,8 +400,7 @@ module ifu #(
             assign pipe_pred_target = fetch_pred_target;
             assign pipe_pred_ghr = fetch_pred_ghr;
 
-            // 中断入口同样会丢弃此前尚未返回的取指请求，避免旧路径的
-            // AXI 元数据在中断入口之后到达。
+            // 中断入口也会丢弃尚未返回的取指请求，避免旧路径的预测字段在中断入口之后到达
             assign axi_jump_flag = jump_flag_i | interrupt_jump_flag_i;
         end else begin : gen_legacy_fetch_meta_select
             assign pipe_pred_taken = pred_taken;
@@ -415,12 +413,11 @@ module ifu #(
         end
     endgenerate
 
-    // 实例化IFetch模块，现不再包含ifu_pipe功能
+    // IFetch 只管理 PC，不在本模块中加入额外 IFU 流水寄存器
     ifu_ifetch #(
         .ENABLE_C(ENABLE_C),
-        // 增强预测器在普通 PC 寄存器上选择条件分支已经保存的另一地址。
-        // 该功能不需要额外的多组 PC 寄存器；保留单个 PC 保存位置可以避免
-        // 新增的数据选择器改变取指时刻。
+        // 增强预测器在普通 PC 寄存器前选择条件分支已保存的实际下一条地址
+        // 该结构只使用一组 PC 寄存器，避免新增宽地址寄存器和额外选择器
         .ENABLE_DIRECT_PC_BANK(
             (PIPELINE_STAGES == 5) && ENABLE_BPU_LEGACY &&
             !ENABLE_BPU_ENHANCED && !ENABLE_C
@@ -470,7 +467,7 @@ module ifu #(
         .pred_ghr_i      (pipe_pred_ghr),
         .flush_flag_i    (flush_flag),
         .inst_valid_i    (pred_inst_valid),    // stream输出的有效信号
-        .stall_i         (stall_if),          // 连接IF阶段暂停信号
+        .stall_i         (stall_if),          // 连接 IF 阶段 stall 信号
         .inst_o          (inst_o),            // 指令输出
         .inst_addr_o     (inst_addr_o),       // 指令地址输出
         .inst_len_2_o    (inst_len_2_o),
@@ -532,7 +529,7 @@ module ifu #(
         .jalr_request_hit_i(jalr_req_hit),
         .jalr_hit_meta_o  (inst_jalr_hit_meta),
         .inst_valid_o     (inst_valid),         // 连接指令有效信号输出
-        .pc_stall_o       (axi_pc_stall),       // 连接PC暂停信号输出
+        .pc_stall_o       (axi_pc_stall),       // 连接 PC stall 信号输出
         .meta_addr_push_o(fetch_meta_addr_push),
         .meta_addr_push_ptr_o(fetch_meta_addr_push_ptr),
         .meta_addr_rd_ptr_o(fetch_meta_addr_rd_ptr),

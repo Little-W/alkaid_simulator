@@ -405,7 +405,8 @@ module exu #(
     wire req_alu_exec = req_alu_i;
     // JAL 和 JALR 的链接地址已经由 dispatch 写入结果字段，因此 EXU 不再为这两类指令单独生成旁路有效位
     // 旁路选择只根据操作数来源字段工作，不再把分支操作码比较放在操作数选择器、加法器和结果选择器之前
-    // `req_alu_exec` 只限定结果接收动作，接收端还会用 `alu_reg_we_o` 或 `agu_forward_valid_o` 检查结果是否有效
+    // req_alu_exec 只限定结果接收动作
+    // 接收端还会用 alu_reg_we_o 或 agu_forward_valid_o 检查结果是否有效
     // 因此无效指令可能产生无关的 ALU 数据，但不会写入架构状态，也不会让较晚的 dispatch 有效位进入宽数据控制路径
     wire alu_pass_op1 = bypass_op1_used;
     wire alu_pass_op2 = bypass_op2_used;
@@ -497,8 +498,9 @@ module exu #(
     wire [`BUS_ADDR_WIDTH-1:0] lsu_mem_addr = mem_addr_i;
     wire [`REG_DATA_WIDTH-1:0] lsu_store_rs2_raw =
         mem_pass_op2 ? bypass_data_op2 : mem_wdata_i;
-    // 访存类型字段与 `req_mem_i` 一起保存于 dispatch 输出，并原样传给 LSU
-    // LSU 只在 `req_mem_i` 有效时执行访存操作，再由 `valid_op` 限定存储大小、拆分掩码、热缓存表和 AXI 状态
+    // 访存类型字段与 req_mem_i 一起保存于 dispatch 输出，并原样传给 LSU
+    // LSU 只在 req_mem_i 有效时执行访存操作
+    // valid_op 再限定存储大小、拆分掩码、热缓存表和 AXI 状态
     // 因此无效指令携带的访存类型不会被外部接口观察到
     wire agu_mem_op_lb = mem_op_lb_i;
     wire agu_mem_op_lh = mem_op_lh_i;

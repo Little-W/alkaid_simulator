@@ -50,7 +50,7 @@ module sbpu #(
     input wire                        inst_len_2_i,
     input wire [`INST_ADDR_WIDTH-1:0] pc_i,          // PC指针
     // 固定宽度取指在 AXI 地址握手周期采样条件分支方向，并随双项地址 FIFO 和指令 FIFO 传递
-    // `pc_i` 仍表示响应侧 PC，供指令译码、直接目标计算和间接预测使用
+    // pc_i 仍表示响应侧 PC，供指令译码、直接目标计算和间接预测使用
     input wire [`INST_ADDR_WIDTH-1:0] request_pc_i,
     input wire [`INST_ADDR_WIDTH-1:0] direct_target_i,
     // 固定宽度取指时，JALR 标签命中在请求周期写入匹配取指地址槽原本恒为零的位 0
@@ -495,8 +495,8 @@ module sbpu #(
             // 三组物理数据寄存器循环承担栈顶、暂存和较早返回地址三个逻辑角色
             // 每个周期捕获 link_pc，与响应周期的调用和返回译码分开
             // 调用只更新窄角色状态，使新捕获的返回地址成为栈顶；满栈弹出时交换栈顶和较早地址的角色
-            // 这样保持精确的深度二饱和栈行为，不让指令译码进入任何 32 位数据组 CE，
-            // 也不让全部 64 位可见数据项经过下一状态保持选择器
+            // 该结构保持深度为二的饱和栈行为
+            // 指令译码不进入任何 32 位返回地址寄存器的 CE，也不让全部 64 位返回地址经过下一状态选择器
             reg [1:0] ras_count_q;
             reg [1:0] ras_count_d;
             reg [1:0] ras_top_bank_q;
@@ -564,8 +564,8 @@ module sbpu #(
             always @(posedge clk) begin
                 ras_count_q <= ras_count_d;
 
-                // 恰有一组物理数据组作为暂存，其 CE 仅由寄存角色状态决定；调用/返回译码更新选择器，
-                // 但绝不进入数据项数据组控制引脚
+                // 恰有一组物理寄存器作为暂存，其 CE 只由寄存器角色状态决定
+                // 调用和返回译码只更新选择器，不进入返回地址寄存器的控制引脚
                 case (ras_scratch_bank_q)
                     2'd0: ras_data_bank0 <=
                         link_pc[JALR_TARGET_WIDTH-1:0];

@@ -24,10 +24,9 @@
 
 `include "defines.svh"
 
-// 写回单元 - 负责寄存器写回逻辑和仲裁优先级
-// 写回级选择唯一有效的执行结果，并更新通用寄存器和 CSR
-// 提交编号用于滤除已经取消的指令，避免错误路径结果写入架构状态
-// 候选数据保留来源选择号，控制仲裁无需复制宽数据比较逻辑
+// 写回单元从多个执行单元的完成结果中选择一项，并写入通用寄存器或 CSR
+// commit_id 用于识别仍有效的指令，已取消路径的结果不得改变架构状态
+// 写回级只寄存结果来源编号，不在仲裁控制中重复比较各路宽数据
 module wbu #(
     parameter int PIPELINE_STAGES = 5,
     parameter bit ENABLE_BPU_ENHANCED = 1'b0
@@ -112,8 +111,8 @@ module wbu #(
     output wire [`REG_DATA_WIDTH-1:0] reg_wdata_o,
     output wire                       reg_we_o,
     output wire [`REG_ADDR_WIDTH-1:0] reg_waddr_o,
-    // 已寄存的写回来源和数据组
-    // 发射级并行评估各数据组的热缓存命中结果，地址和标签查找完成后才使用该选择号
+    // 写回级输出已寄存的结果来源编号和各路候选写回数据
+    // 发射级完成热缓存地址和标签查询后，写回级才使用该来源编号选择结果
     output wire [2:0]                 reg_wdata_src_sel_o,
     output wire [7:0][`REG_DATA_WIDTH-1:0] reg_wdata_candidates_o,
 
@@ -151,9 +150,9 @@ module wbu #(
             wire alu_direct_select =
                 alu_active && !non_alu_active && alu_skid_empty;
             assign alu_skid_push =
-                // P3 暂存槽只接收发射时获得有效 HDU 传输编号的结果
-                // 已取消或写 x0 的 ALU 数据项仍遵循正常 ready 协议，但排空时不会
-                // 被误认为属于新请求的传输编号
+                // P3 暂存槽只接收发射时取得有效 HDU 传输编号的结果
+                // 已取消指令或写 x0 的 ALU 结果仍遵循正常 ready 协议
+                // 排空时，这些结果不会被误认为属于新请求的传输编号
                 alu_active && alu_ticket_valid_i && !alu_direct_select &&
                 (!alu_skid_full || alu_skid_pop);
 
@@ -164,8 +163,8 @@ module wbu #(
                 !lsu_active && !mul_active && !div_active;
             assign alu_ready_o = !alu_skid_full || alu_skid_pop;
 
-            // 数据项不复位；有效位是唯一可见状态，清零 34 个数据项触发器会增加
-            // P3 面积配置不需要的复位控制逻辑
+            // 写回数据和 commit_id 不复位，alu_skid_valid_q 是唯一决定其是否可用的状态
+            // 若清零这 34 个数据触发器，会为 P3 增加不参与功能的复位控制逻辑
             // 暂存数据仅在新 ALU 结果入槽时写入，取出时不需要额外清零数据位
             always_ff @(posedge clk) begin
                 if (alu_skid_push) begin
@@ -234,16 +233,15 @@ module wbu #(
                 end
             end
 
-            // ALU 结果可能与发射级分配编号同拍到达 WBU，此时数据项尚未进入 HDU 表，
-            // 因而该情况使用本地分配地址其他暂存响应均按紧凑提交编号查询 HDU 表，
-            // P3 暂存槽不再需要来源侧目的地址数据项
-            // 同拍分配的结果尚未写入 HDU 表，需要临时使用分配端目的寄存器
+            // ALU 结果可能与发射级分配在同一拍到达 WBU，此时 HDU 表尚未写入该分配
+            // 此时使用分配端的目的寄存器地址，其他暂存响应仍按紧凑传输编号查询 HDU 表
+            // 因此 P3 暂存槽无需保存执行单元一侧的目的寄存器地址
             wire selected_same_cycle_alloc =
                 selected_valid && selected_ticket_valid && alloc_valid_i &&
                 (alloc_commit_id_i == selected_commit_id);
-            // `selected_ticket_valid` 表示结果来源在发射时已获得传输编号，既覆盖从未分配的
-            // rd=x0，也覆盖提交编号已给出后被取消的请求HDU 表再确认暂存项的
-            // HDU 表再确认暂存项的传输编号与目的寄存器地址是否匹配
+            // selected_ticket_valid 表示该完成结果在发射时已获得传输编号
+            // 该信号会排除从未分配的 rd=x0，也会排除已取消的请求
+            // 下方逻辑继续检查暂存结果的传输编号与目的寄存器地址是否匹配
             wire selected_wb_eligible = selected_valid &&
                                         (selected_same_cycle_alloc ||
                                          selected_ticket_valid);
@@ -259,9 +257,9 @@ module wbu #(
                                               !selected_same_cycle_alloc;
             assign stage3_tag_query_id_o = selected_commit_id;
 
-            // P3 HDU 阻止所有有效 WAW，因此传输编号的架构有效性足以判断结果是否仍可写回
-            // 已接收分配项覆盖时钟沿后 arch_live 尚未可见的单周期结果传输有效性
-            // 仍单独保留，使已取消响应也能报告完成并释放 HDU 保存的传输编号
+            // P3 HDU 阻止所有有效 WAW，因此传输编号的架构有效性足以判断结果能否写回
+            // 同拍已接收的分配可覆盖时钟沿后 arch_live 尚未更新的单周期结果
+            // 已取消响应仍可报告完成并释放 HDU 保存的传输编号
             wire selected_stage3_live =
                 selected_same_cycle_alloc ? 1'b1 :
                 (selected_transport_valid &&
@@ -285,15 +283,15 @@ module wbu #(
                     csr_we_q <= 1'b0;
                 end else begin
                     reg_we_q <= selected_publish && selected_stage3_live;
-                    // 只有真实来源响应携带发射时的有效资格并拥有选中的传输编号，才允许发布完成
-                    // flush 后响应仍向 HDU 报告完成，但 arch_live 会独立禁止通用寄存器写入
+                    // 只有发射时已分配 commit_id 的结果，才能向 HDU 报告完成
+                    // flush 后的响应仍可释放 HDU 中的记录，但 arch_live 会禁止写入通用寄存器
                     commit_valid_q <= selected_publish;
                     // CSR 状态拥有独立架构写端口，可与长指令完成项并行更新
                     csr_we_q <= csr_we_i;
                 end
             end
 
-            // 写回数据项与提交号一起寄存，下一拍寄存器文件只看到稳定的一条提交记录
+            // 写回数据、目的寄存器和提交编号一起寄存，下一拍寄存器文件只接收稳定的一条提交记录
             always_ff @(posedge clk) begin
                 reg_wdata_q <= selected_wdata;
                 reg_waddr_q <= selected_waddr;
@@ -387,29 +385,30 @@ module wbu #(
     // 任一缓冲非空时，新的直接 ALU/MUL 结果必须排在已保存结果之后
     wire any_fifo_valid = !mul_fifo_empty || !alu_fifo_empty;
 
-    // 四项 WAW 过滤器镜像四个未完成记分牌槽，并在每次分配时比较所有已存目的寄存器
-    // 这不仅保存了冗余状态，还使较晚的发射决定驱动每个槽位有效触发器的使能
-    //
-    // WBU 为每个通用寄存器地址保存最近一次分配的提交编号，完成结果只有在提交编号仍与该地址记录相同时才能写入通用寄存器
+    // WBU 按通用寄存器地址记录最近一次分配的 commit_id
+    // 完成结果只有在自身 commit_id 仍与该地址记录一致时，才能写入通用寄存器
+    // 该结构替代按四个记分牌槽逐项比较的 WAW 过滤器，发射级分配不会驱动每个槽的有效触发器
     // 提交编号不会在未完成时复用，因此过期表项无需单独清除有效位
-    // 该表不复位，可推导为小型分布式 RAM，而不是带全局写使能的触发器组
+    // 该表不复位，由有效分配记录过滤未定义内容，可综合为小型分布式 RAM
     (* ram_style = "distributed" *)
     reg [`COMMIT_ID_WIDTH-1:0] wb_reg_owner [0:WB_REG_COUNT-1];
 
-    // AXI `RVALID` 不参与两份 LSU 写回编号查询的地址选择
-    // 挂起 LSU 完成项使用已经稳定的目的寄存器、commit_id 和有效状态，零延迟热缓存完成项使用当前热缓存的对应字段
-    // 两份查询并行进行，较晚到达的完成有效位和类别只在两个一位命中结果之间选择
-    // 物理分开的两张小表避免共享端口重新形成 RVALID、目的寄存器、commit_id、LUTRAM 和比较器的长组合路径
+    // AXI RVALID 不决定这两张 LSU 查询表的读地址
+    // 挂起的 LSU 完成项使用已保存的目的寄存器、commit_id 和有效位
+    // 零延迟热缓存完成项使用当前热缓存命中的目的寄存器和 commit_id
+    // 两张表并行查询，最后只在两个单比特匹配结果之间选择
+    // 分开存储可避免 RVALID、目的寄存器、commit_id、LUTRAM 和比较器串成一条组合路径
     (* ram_style = "distributed" *)
     reg [`COMMIT_ID_WIDTH-1:0] wb_reg_owner_lsu_pending [0:WB_REG_COUNT-1];
     (* ram_style = "distributed" *)
     reg [`COMMIT_ID_WIDTH-1:0] wb_reg_owner_lsu_hot [0:WB_REG_COUNT-1];
 
-    // 分配接收是较晚的发射决定，因此先在 WBU 保存窄的分配有效位，不直接驱动全核三份写回编号 LUTRAM 的写使能
-    // 下一拍写表时使用该有效位；写表之前，旁路字段已经表示该目的寄存器的最新提交编号
-    // 因此分配同拍的较早完成结果仍使用时钟沿前的编号，从下一拍起最新分配生效，即使 LUTRAM 写入尚未完成
-    // 连续分配仍然安全，因为有效位始终表示最近一次采样的分配，而 RAM 中暂存较早分配
-    // 该寄存器只保存写表所需的窄字段，并在写入前接受回滚或异常抑制
+    // 发射级较晚给出分配结果，WBU 先寄存分配有效位和写表字段
+    // 这些寄存器不直接驱动三张写回编号表的写使能
+    // 下一拍写表前，旁路逻辑已把该目的寄存器的最新 commit_id 提供给查询端口
+    // 因此分配同拍完成的较早指令仍使用时钟沿前的记录，最新分配从下一拍开始生效
+    // 连续分配时，本寄存器保存最近一次分配，RAM 保存更早一次分配
+    // 跳转地址修正或异常会在写入前抑制对应的分配记录
     reg                        wb_alloc_valid_q;
     reg [ `REG_ADDR_WIDTH-1:0] wb_alloc_waddr_q;
     reg [`COMMIT_ID_WIDTH-1:0] wb_alloc_commit_id_q;
@@ -426,12 +425,12 @@ module wbu #(
         end else begin : gen_default_prewrite_inhibit
             assign wb_alloc_prewrite_inhibit_match = 1'b0;
         end
-    // 回滚或预写抑制会撤销尚未写入写回编号表的分配有效状态
+    // 跳转地址修正或预写抑制会撤销尚未写入写回编号表的分配有效位
     wire wb_alloc_live_q = wb_alloc_valid_q &&
                            !wb_alloc_rollback_match &&
                            !wb_alloc_prewrite_inhibit_match;
 
-    // 写回编号查询优先使用同拍或上一拍的分配有效状态，再回退到分布式 RAM 中保存的提交编号
+    // 写回编号查询先检查同拍和上一拍的分配寄存器，再读取分布式 RAM 中的 commit_id
     wire lsu_pending_owner_forward_now =
         (PIPELINE_STAGES == 3) && alloc_valid_i &&
         (alloc_waddr_i == lsu_pending_reg_waddr_i);
@@ -463,12 +462,13 @@ module wbu #(
     wire lsu_owner_match =
         lsu_reg_hot_we_i ? lsu_hot_owner_match : lsu_pending_owner_match;
 
-    // ready 信号在 FIFO 未满时有效，使结果来源可以继续发送数据
+    // FIFO 未满时，ready 为高，执行单元可以继续发送完成结果
     assign mul_ready_o = !mul_fifo_full;
     assign alu_ready_o = !alu_fifo_full;
 
-    // 非 LSU 候选不等待较晚的 LSU 有效位即可形成结果选择，实际接收和出队仍保持 LSU 优先级
-    // 候选数据、目的寄存器、commit_id 和写回编号查询与 LSU 路径并行稳定，避免形成 RVALID、非 LSU 选择和共享写回编号 RAM 的长组合路径
+    // 非 LSU 候选不等待 LSU 有效位即可完成选择，实际接收和出队仍保持 LSU 优先级
+    // 候选数据、目的寄存器、commit_id 和写回编号查询与 LSU 路径并行完成
+    // 这样避免 RVALID、非 LSU 选择和共享写回编号 RAM 串成一条长组合路径
     wire non_lsu_mul_fifo_sel = !mul_fifo_empty;
     wire non_lsu_alu_fifo_sel = mul_fifo_empty && !alu_fifo_empty;
     wire non_lsu_alu_sel = !any_fifo_valid && alu_active;
@@ -478,7 +478,7 @@ module wbu #(
     wire non_lsu_csr_sel = !any_fifo_valid && !alu_active && !mul_active &&
                            !div_active && csr_reg_active;
 
-    // LSU 仍保持最终仲裁优先级，这些限定使能保持已有 FIFO 出队和结果来源的 ready 行为
+    // LSU 仍具有最终仲裁优先级，限定使能不改变 FIFO 出队和各执行单元的 ready 行为
     wire mul_fifo_en = non_lsu_mul_fifo_sel && !lsu_active;
     wire alu_fifo_en = non_lsu_alu_fifo_sel && !lsu_active;
     wire alu_en = non_lsu_alu_sel && !lsu_active;
@@ -496,7 +496,7 @@ module wbu #(
     assign alu_fifo_push = alu_active && alu_ready_o && (lsu_active || any_fifo_valid);
     assign alu_fifo_pop = alu_fifo_en;
 
-    // 来源编码与候选数据阵列一一对应，最终写回多路选择器只依据该窄编码工作
+    // 来源编码与候选数据阵列一一对应，最终写回选择器只读取该三位编码
     localparam logic [2:0] WB_SRC_NONE     = 3'd0;
     localparam logic [2:0] WB_SRC_LSU      = 3'd1;
     localparam logic [2:0] WB_SRC_MUL_FIFO = 3'd2;
@@ -598,14 +598,14 @@ module wbu #(
         if (!rst_n) begin
             wb_alloc_valid_q <= 1'b0;
         end else begin
-            // 这里直接捕获分配有效位，不在该时序点加入完成有效位和 x0 比较，因为每次完成匹配都已经限定非零目的寄存器
-            // `owner[0]` 即使被写入也不会影响架构状态
+    // 本块直接捕获分配有效位，不在此处加入完成有效位和 x0 比较
+    // 完成匹配已限定目的寄存器非零，owner[0] 即使被写入也不会影响架构状态
             wb_alloc_valid_q <= alloc_valid_i;
         end
     end
 
-    // `wb_alloc_valid_q` 限定下面两个字段的可见性，因此这两个字段无需复位值
-    // 分开保存有效位和字段可以避免 Vivado 的混合置位复位告警，且不增加时序或架构状态
+    // wb_alloc_valid_q 决定下方两个字段何时可用，因此它们无需复位值
+    // 有效位与字段分开保存可避免 Vivado 的混合置位复位告警，不改变时序或架构状态
     // 写回编号表使用已确认的分配有效状态写入，同一目的寄存器始终覆盖为最新提交编号
     always_ff @(posedge clk) begin
         if (rst_n) begin
@@ -638,8 +638,8 @@ module wbu #(
     reg [`COMMIT_ID_WIDTH-1:0] commit_id_ff;
     reg reg_we_ff;
     reg commit_valid_ff;
-    // 架构写数据选择完全用可移植 RTL 表示选择号与数据组同时寄存，因此该多路选择
-    // 不会增加流水级，Vivado 可为目标器件选择合适的 LUT/MUXF 结构
+    // wb_src_sel_ff 与各路写回数据在同一时钟沿寄存
+    // 该选择器使用普通 RTL 描述，不增加额外流水级，由 Vivado 选择 LUT 或 MUXF 实现
     logic [`REG_DATA_WIDTH-1:0] reg_wdata_mux;
 
     // csr输出打一拍
@@ -647,7 +647,7 @@ module wbu #(
     reg [`REG_DATA_WIDTH-1:0] csr_wdata_ff;
     reg [`BUS_ADDR_WIDTH-1:0] csr_waddr_ff;
 
-    // 输出控制寄存器统一打拍写使能、提交有效和来源编号，避免数据选择器参与控制反馈
+    // 输出控制寄存器在同一时钟沿保存写使能、提交有效位和来源编号，避免数据选择器参与控制反馈
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             reg_we_ff       <= 1'b0;
@@ -662,9 +662,9 @@ module wbu #(
         end
     end
 
-    // P5 的关键路径落在该数据项组推导出的 FDSE 置位端该配置增加架构复位，使 Vivado
-    // 将 LSU 值保持在普通 D 端数据组只在有效 LSU 写回选择号下可观察，因此复位值
-    // 不增加延迟或可见状态
+    // P5 为 lsu_wdata_ff 增加异步复位，使复位期间的 LSU 写回数据明确为零
+    // 只有 wb_src_sel_ff 选择 LSU 时，写回选择器才读取该寄存器，因此复位值不会写入 GPR
+    // 该寄存器仍在原时钟沿采样 LSU 数据，不改变写回周期
     if (PIPELINE_STAGES == 5) begin : gen_p5_lsu_wdata_dinput
         always_ff @(posedge clk or negedge rst_n) begin
             if (!rst_n) begin
@@ -692,7 +692,7 @@ module wbu #(
         csr_waddr_ff      <= csr_waddr_i;
     end
 
-    // 最后一层数据选择只依据已寄存来源编号，候选数据不参与前级仲裁
+    // 最后一级数据选择只读取已寄存的来源编号，各路候选数据不参与前级仲裁
     always_comb begin
         unique case (wb_src_sel_ff)
             WB_SRC_LSU:      reg_wdata_mux = lsu_wdata_ff;

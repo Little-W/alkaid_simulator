@@ -65,7 +65,8 @@ module axi_lite_read_cache_single #(
     logic [TAG_WIDTH-1:0] cache_tag_q [0:CACHE_ENTRIES-1];
     logic [CACHE_ENTRIES-1:0] cache_valid_q;
 
-    // FIFO 数据项为 {地址, 保护属性}；计数为零时直接使用当前 AR 数据
+    // FIFO 记录由地址和保护属性组成
+    // FIFO 为空时，request_head 直接使用当前 AR 通道的数据
     wire [AR_WIDTH-1:0] request_in = {S_AXI_ARADDR, S_AXI_ARPROT};
     logic [AR_WIDTH-1:0] request_q0;
     logic [AR_WIDTH-1:0] request_q1;

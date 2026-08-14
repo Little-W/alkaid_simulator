@@ -51,7 +51,7 @@ module agu #(
     localparam int BUS_BYTES = `BUS_DATA_WIDTH / 8;
     localparam int BUS_BYTE_IDX_WIDTH = $clog2(BUS_BYTES);
 
-    // `mem_info` 中的读写类型控制位
+    // mem_info 中的读写类型控制位
     wire mem_op_lb = mem_info[`DECINFO_MEM_LB];
     wire mem_op_lh = mem_info[`DECINFO_MEM_LH];
     wire mem_op_lw = mem_info[`DECINFO_MEM_LW];

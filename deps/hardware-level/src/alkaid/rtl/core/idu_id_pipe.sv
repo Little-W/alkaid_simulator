@@ -84,7 +84,7 @@ module idu_id_pipe #(
     wire                        flush_en = stall_flag_i[`CU_FLUSH];
     wire                        stall_en = stall_flag_i[`CU_STALL_ID];
     wire                        payload_update_en = ~stall_en;
-    // 本地寄存器在时钟沿保存译码结果，`flush_pending` 在同一沿后使被跳转地址修正淘汰的指令无效
+    // 本地寄存器在时钟沿保存译码结果，flush_pending 在同一沿后使被跳转地址修正淘汰的指令无效
     // 如果流水线仍处于 stall 状态，有效位会在下一沿保持为气泡；stall 解除后，寄存器再接收跳转地址修正后的新指令
     wire                        flush_pending;
     gnrl_dff #(1) flush_pending_ff (
@@ -93,7 +93,8 @@ module idu_id_pipe #(
         .dnxt (flush_en),
         .qout (flush_pending)
     );
-    // 当前刷新不再直接驱动所有数据字段的 CE 或 D 输入，仅由本地寄存的 `flush_pending` 清除仍被 stall 保留的旧指令有效位
+    // 当前刷新不再直接驱动所有数据字段的 CE 或 D 输入
+    // 本地寄存的 flush_pending 只清除仍被 stall 保留的旧指令有效位
     wire                        valid_update_en =
         payload_update_en | flush_pending;
     wire                        inst_valid;
@@ -102,9 +103,10 @@ module idu_id_pipe #(
 
     wire [`INST_ADDR_WIDTH-1:0] inst_addr_dnxt = inst_addr_i;
     wire [`INST_ADDR_WIDTH-1:0] inst_addr;
-    // 对较晚到达的 CU_STALL_ID 控制，数据项组使用显式 D 输入保持，使 stall 选择器可以布置在各寄存器附近
-    // csr_we、is_pred_jalr 及可选 C inst_len 字段保持原生 CE 实现；inst_valid_ff 仍是独立可复位有效寄存位置，
-    // 并保留刷新优先级
+    // CU_STALL_ID 较晚到达时，主要指令字段使用显式 D 输入选择是否更新
+    // 综合器可将 stall 选择器放在各寄存器附近
+    // csr_we、is_pred_jalr 和可选的 C 扩展 inst_len 字段继续使用原有 CE 实现
+    // inst_valid_ff 仍是独立的可复位有效寄存器，并保留 flush 优先级
     gnrl_dffl_dmux #(`INST_ADDR_WIDTH) inst_addr_ff (
         clk,
         payload_update_en,
@@ -177,7 +179,8 @@ module idu_id_pipe #(
     );
     assign csr_we_o = visible_inst_valid && csr_we;
 
-    // 译码信息总线的字段只在对应指令有效时被下游使用，因此所有字段共用 `payload_update_en` 作为写入使能
+    // 译码信息总线的字段只在对应指令有效时被下游使用
+    // 因此所有字段共用 payload_update_en 作为写入使能
     // FPGA 综合时显式使用 FDRE 的 R=0，使 RV32 中固定为零的译码位仍走 D 输入，不把指令 FIFO 的数据路径接入更严格的异步复位约束
     // 该选择只改变寄存器的实现方式，不增加流水级，也不依赖五级流水配置
     wire [`DECINFO_WIDTH-1:0] dec_info_bus_dnxt = dec_info_bus_i;

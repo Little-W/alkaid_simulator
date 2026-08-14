@@ -255,7 +255,7 @@ module exu_mul #(
         end
     end
 
-    // 数据项寄存器仅在装入时改变，缓冲为空时不产生无效数据翻转
+    // 缓冲寄存器只在装入新乘法请求时更新，缓冲为空时不会发生无效数据翻转
     always_ff @(posedge clk) begin
         if (buffer_write_en) begin
             waddr_buffer        <= reg_waddr_i;
@@ -267,7 +267,8 @@ module exu_mul #(
         end
     end
 
-    // 面积配置在迭代引擎就绪前保持当前 dispatch 数据项；吞吐配置保留单项队列
+    // 面积配置在迭代引擎 ready 前保持当前 dispatch 请求
+    // 吞吐配置使用单项队列保存等待处理的乘法请求
     wire normal_mul_stall = (AREA_OPT || SINGLE_CYCLE_RV32) ?
         (normal_mul_enable && !mul_input_ready) :
         (normal_mul_enable && buffer_req_valid && !buffer_send);

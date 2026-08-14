@@ -43,11 +43,12 @@ module hdu #(
     // 当本拍指令被异常或取消事件废弃时，阻止记分牌改变状态
     // 查询逻辑仍可按照原有输入计算，但无效指令不会留下目的寄存器占用信息
     input wire                          alloc_cancel_i,
-    // 下一份译码地址只在 ID 数据项推进时采样，当前周期的冒险判断使用下方已经寄存的依赖编号
+    // 下一条指令的译码地址只在 ID 级推进时采样
+    // 当前周期的冒险判断使用下方已寄存的依赖编号
     input wire                          id_payload_advance_i,
     input wire [   `REG_ADDR_WIDTH-1:0] next_rs1_addr_i,
     input wire [   `REG_ADDR_WIDTH-1:0] next_rs2_addr_i,
-    // 如果 ID 保持期间较早的等待指令完成分配，这些对齐的相等位会把结果来源更新为新分配的提交编号
+    // 如果 ID 处于 stall 时较早的等待指令完成分配，这些对齐的相等位会把结果来源更新为新分配的提交编号
     input wire                          held_rs1_alloc_match_i,
     input wire                          held_rs2_alloc_match_i,
     input wire [   `REG_ADDR_WIDTH-1:0] rd_addr,
@@ -130,27 +131,26 @@ module hdu #(
     reg [FIFO_DEPTH-1:0] fifo_waw_block;
     reg [FIFO_DEPTH-1:0] fifo_ordered;
 
-    // 四项 CAM 记分牌保存每个源寄存器对应的最新未完成写回来源
-    // 如果每次分配都更新各槽的优先级位，当前冒险判断会驱动 HDU 内大量状态的 CE 输入
-    // 现在每个查询端口各保存一份小型异步 LUTRAM，直接记录源寄存器与提交编号的关系，不需要清除单独的优先级位
-    // fifo_valid 和下方地址检查会屏蔽已经完成或取消的旧写回来源
+    // 四项 CAM 记分牌记录尚未完成的写回操作
+    // 两张 LUTRAM 分别记录每个源寄存器最近分配的 commit_id，使两个源操作数能够并行查询
+    // fifo_valid 和后续地址比较会排除已完成或已取消的旧记录
     (* ram_style = "distributed" *)
     // 每个源寄存器各有一份最近分配表，使两个源操作数可并行查询
     reg [`COMMIT_ID_WIDTH-1:0] latest_owner_rs1 [0:REG_COUNT-1];
     (* ram_style = "distributed" *)
     reg [`COMMIT_ID_WIDTH-1:0] latest_owner_rs2 [0:REG_COUNT-1];
 
-    // 请求接收状态要在当前指令完成 RAW 和 WAW 检查后才能确定
-    // 将该状态保存为窄本地分配有效位，不直接驱动三份写回关系 LUTRAM 的写使能
-    // RAM 写入前的一个周期使用该有效位向各读端口转发最新的写回来源，既保持时钟沿行为，也允许每拍接收新分配
-    // 新分配请求先转换为本地分配有效位，再在下一周期写入源寄存器查询表，以降低发射扇出
+    // 当前指令完成 RAW 和 WAW 检查后，HDU 才确认本次分配
+    // HDU 将分配有效位、目的寄存器和 commit_id 寄存一拍，不直接驱动三张 LUTRAM 的写使能
+    // 写表前，这些寄存器向两个查询端口提供最新 commit_id
+    // 新分配在下一拍写入源寄存器查询表，从而缩短发射级的控制扇出
     reg                        owner_alloc_valid_q;
     reg [ `REG_ADDR_WIDTH-1:0] owner_alloc_addr_q;
     reg [`COMMIT_ID_WIDTH-1:0] owner_alloc_id_q;
 
-    // 依赖编号和有效位与可见 ID 数据项对齐
-    // 将结果来源编号与有效状态分开保存，退休只清除一位有效状态，编号只在 ID 推进或保持操作数匹配已接收分配时变化
-    // 这样提交和回滚修正不进入四个编号寄存器的 D 输入
+    // 依赖 commit_id 与 ID 级输出对齐
+    // HDU 将依赖有效位与 commit_id 分开保存
+    // 完成或回滚只清除有效位，commit_id 仅在 ID 级推进或命中新增分配时更新
     reg [`COMMIT_ID_WIDTH-1:0] rs1_dep_id_q;
     reg [`COMMIT_ID_WIDTH-1:0] rs2_dep_id_q;
     reg                        rs1_dep_live_q;
@@ -233,10 +233,11 @@ module hdu #(
     wire is_csr_inst = (ex_info_bus == `EX_INFO_CSR);
     wire is_bjp_inst = (ex_info_bus == `EX_INFO_BJP);
 
-    // `owner_alloc_q` 保存已经接收但尚未写入三份持久 LUTRAM 的分配结果
-    // 下一条指令查询使用它加载依赖编号和有效位，不需要增加当前地址匹配的旁路寄存器
-    // 当前时钟沿接收的分配独立叠加，因此下一份 ID 数据项已经可以看到该分配
-    // 跳转修正会在该时钟沿删除最新分配，不能让一周期的转发状态在后续查询中重新显示被取消的结果来源
+    // owner_alloc_q 保存已确认但尚未写入 LUTRAM 的分配结果
+    // 下一条指令可直接比较该寄存器，取得依赖 commit_id 和有效位
+    // 因此无需额外的地址旁路寄存器
+    // 当前时钟沿接收的分配会叠加到下一条 ID 级指令的查询结果中
+    // 跳转地址修正会删除对应分配，后续查询不得再次看到已取消的 commit_id
     wire owner_alloc_rollback_match =
         rollback_last_push && (prev_fifo_push_id == owner_alloc_id_q);
     wire owner_alloc_live_q =
@@ -279,14 +280,15 @@ module hdu #(
         id_to_onehot(commit_id_i) : {FIFO_DEPTH{1'b0}};
     wire [FIFO_DEPTH-1:0] rollback_oh = rollback_last_push ?
         id_to_onehot(prev_fifo_push_id) : {FIFO_DEPTH{1'b0}};
-    // 普通 AXI 和 DTCM 结果已经与当前 WBU 对齐；热缓存结果只参与本拍操作数旁路。
+    // 普通 AXI 和 DTCM 结果已经与当前 WBU 对齐；热缓存结果只参与本拍操作数旁路
     wire lsu_bypass_commit_same = lsu_load_bypass_commit_now_i &&
         commit_valid_i && (lsu_load_bypass_id_i == commit_id_i);
-    // 提交编号始终从宽依赖查询中移除。只有已寄存的普通 AXI 或 DTCM
-    // 结果与当前 WBU 同编号时，才在各源操作数的本地 LSU 就绪判断中恢复可见性。
+    // 提交编号始终从宽依赖查询中移除
+    // 只有已寄存的普通 AXI 或 DTCM
+    // 结果与当前 WBU 同编号时，才在各源操作数的本地 LSU 就绪判断中恢复可见性
     wire [FIFO_DEPTH-1:0] held_commit_kill_oh = commit_oh;
-    // 移除译码 ID 数据项寄存器后，next_rs*_addr_i 是当前指令地址而不是一周期前保存的地址
-    // 该配置直接查询写回关系表，`owner_alloc_q` 提供前一时钟沿接收的结果来源，并避开当前指令分配以防止自相关
+    // 移除 ID 级译码寄存器后，next_rs*_addr_i 是当前指令地址，而非上一拍保存的地址
+    // 该配置直接查询写回关系表，owner_alloc_q 提供前一时钟沿接收的结果来源，并避开当前指令分配以防止自相关
     wire [FIFO_DEPTH-1:0] direct_rs1_dep_oh =
         next_rs1_base_live ? id_to_onehot(next_rs1_base_id) :
         {FIFO_DEPTH{1'b0}};
@@ -311,8 +313,8 @@ module hdu #(
         rs1_query_oh & ~held_commit_kill_oh;
     wire [FIFO_DEPTH-1:0] rs2_live_oh =
         rs2_query_oh & ~held_commit_kill_oh;
-    // 这两个单比特信号只恢复与当前 WBU 相同编号的 LSU 结果。
-    // 它们不改变独热依赖状态，因此 ALU、MUL 和所有未匹配的提交仍使用原有掩码。
+    // 这两个单比特信号只恢复与当前 WBU 相同编号的 LSU 结果
+    // 它们不改变独热依赖状态，因此 ALU、MUL 和所有未匹配的提交仍使用原有掩码
     wire rs1_lsu_commit_visible = lsu_bypass_commit_same &&
                                   (|(rs1_query_oh & commit_oh));
     wire rs2_lsu_commit_visible = lsu_bypass_commit_same &&
@@ -341,7 +343,8 @@ module hdu #(
     wire rs2_alu_bank_bypass = rs2_raw_base &&
                                (|(rs2_live_oh & alu_owner_oh));
     // 依赖编号用于附带输出、FIFO 数据选择和两个临时外部旁路编号
-    // 不再把每个外部编号译为四位后重建两组四路交集，持久数据组仍保留独热状态，可省去重复的写回编号比较
+    // 本块不将每个外部编号译为四位后重建两组四路交集
+    // 依赖状态继续以独热位保存，因此无需重复比较写回编号
     wire rs1_lsu_live_bypass = rs1_raw_base && lsu_load_bypass_i &&
                                (rs1_latest_id == lsu_load_bypass_id_i);
     wire rs2_lsu_live_bypass = rs2_raw_base && lsu_load_bypass_i &&
@@ -384,7 +387,7 @@ module hdu #(
 
     // WAW 只阻塞位于 DIV、CSR 或 BJP 之后的目的寄存器
     // 这些寄存器已有有效写回来源时不会被替换，因为相同条件会阻止新的分配
-    // 因此四槽并行扫描可以覆盖所有可达状态，不必为稀疏 WAW 查询增加第三份写回关系 LUTRAM 及其地址、依赖编号和有效位
+    // 因此四个槽可并行覆盖全部 WAW 情况，无需增加第三张 LUTRAM 及其地址、commit_id 和有效位
     wire [FIFO_DEPTH-1:0] rd_waw_block_vec;
     genvar waw_i;
     // WAW 扫描逐槽比较当前目的寄存器，任何仍有效且地址相同的条目都会阻止新分配
@@ -411,7 +414,7 @@ module hdu #(
     wire lsu_src_op2 = (is_alu_inst || bjp_cond_compare_i ||
                         is_mul_inst || is_mem_store_i) &&
                        rs2_lsu_bank_bypass;
-    // MUL 至分支对 CoreMark 价值较低，却会把 MUL 数据组数据放入分支跳转修正控制路径；
+    // MUL 结果旁路对 CoreMark 收益较低，却会将乘法结果数据接入分支跳转地址修正控制路径
     // MUL 旁路仅保留给 ALU、MUL 和存储
     wire mul_src_op1 = (is_alu_inst || is_mul_inst) && rs1_mul_bank_bypass;
     wire mul_src_op2 = (is_alu_inst || is_mul_inst || is_mem_store_i) &&
@@ -519,8 +522,9 @@ module hdu #(
             prev_fifo_push_valid_n = 1'b0;
         end
 
-        // 数据项写入不使用较晚的当前指令接收组合逻辑，FIFO 未满时 commit_id_o 指向空槽，
-        // 因此提前写入是安全的：已接收分配由 fifo_valid 使这些字段生效，未接收时它们保持无效
+        // 本块写入目的寄存器和执行类别时，不使用当前指令的接收组合逻辑
+        // FIFO 未满时，commit_id_o 指向空槽，因此可提前写入这些字段
+        // fifo_valid 只在分配被接收后使字段生效，未接收的字段不会参与相关性判断
         if (!fifo_full_now) begin
             // 无条件保存原始目的寄存器地址，无写入和 x0 分配不会更新 latest_owner，每个依赖查询独立排除 x0
             // 不需要为不可见的地址数据增加额外规范化逻辑，以免在所有 FIFO 地址位前加入较晚写使能和刷新选择
@@ -597,7 +601,7 @@ module hdu #(
         end
     end
 
-    // `owner_alloc_valid_q` 为低时转发数据不会被使用
+    // owner_alloc_valid_q 为低时转发数据不会被使用
     // 只复位有效位即可达到相同功能，并避免地址和提交编号寄存器同时推断置位与复位
     // 写回关系表只在分配有效时更新，x0 由后续比较条件排除
     always_ff @(posedge clk) begin
@@ -621,7 +625,8 @@ module hdu #(
     generate
         if ((PIPELINE_STAGES == 5) &&
             ENABLE_BPU_ENHANCED) begin : gen_p5_perf_sticky_retire
-            // 完成与回滚不进入有效状态 CE 组合逻辑，掩码保持置位，直至可见数据项替换编号或保持分配安装更新结果来源
+            // 完成和回滚先置位退休标记，不直接进入依赖有效位的组合逻辑
+            // 退休标记会一直保留，直到 ID 级更新依赖 commit_id 或接收新的分配
             reg rs1_dep_retire_q;
             reg rs2_dep_retire_q;
 
@@ -1017,7 +1022,7 @@ module hdu_stage3_compact (
     wire alloc_fire = alloc_valid && alloc_rd_we_i &&
         (alloc_rd_addr_i != `ZeroReg) && !fifo_full_o;
 
-    // P3 等待 WBU，而不选择旁路结果数据组
+    // P3 等待 WBU 写回，不选择 EXU 旁路结果数据
     assign alu_result_bank_o = 1'b0;
     // 该表用于传输编号查询，不用于架构有效状态查询
     // flush 清除 arch_live，但保留 slot_valid，直到观察到被取消响应并清空编号

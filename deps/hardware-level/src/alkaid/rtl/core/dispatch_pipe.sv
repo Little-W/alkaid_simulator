@@ -74,8 +74,8 @@ module dispatch_pipe #(
     input wire [ `REG_DATA_WIDTH-1:0] alu_op1_i,
     input wire [ `REG_DATA_WIDTH-1:0] alu_op2_i,
     input wire [`ALU_OP_WIDTH-1:0] alu_op_info_i,
-    // P5 将结果选择最低位在当前项和等待项各自译码后再选择，避免等待唤醒
-    // 控制穿过完整的 ALU 控制字编码。其他位仍由原编码器产生。
+    // P5 将结果选择最低位在当前项和等待项各自译码后再选择，避免等待唤醒控制穿过完整的 ALU 控制字编码
+    // 其他位仍由原编码器产生
     input wire                     alu_result_sel_lsb_i,
     input wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op1_i,
     input wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op2_i,
@@ -273,7 +273,7 @@ module dispatch_pipe #(
     output wire illegal_inst_o
 );
 
-    // 常用 CSR 地址压缩成读端口选择号，未命中地址使用通用读取路径
+    // 本函数将常用 CSR 地址编码为专用读端口编号，其他地址使用通用读取路径
     function automatic [`CSR_READ_SEL_WIDTH-1:0] encode_csr_read_sel;
         input [`CSR_ADDR_WIDTH-1:0] csr_addr;
         begin
@@ -491,17 +491,17 @@ module dispatch_pipe #(
             assign pred_target_o = pred_target_i;
             assign illegal_inst_o = action_valid && illegal_inst_i;
         end else begin : gen_registered_profiles
-    // 深流水把操作数、控制位和预测信息作为完整数据项保存，stall 期间保持不变
+    // 深流水寄存操作数、控制位和预测字段，stall 期间这些寄存器保持不变
 
     // 带寄存配置保持原有结果来源信息路径，P3 传输编号端口固定为无效
-    // 这样不会改变这些配置的接口行为或保存的数据项
+    // 因此这些配置的接口行为和已寄存字段保持不变
     assign stage3_issue_ticket_valid_o = 1'b0;
 
     wire                        flush_en = stall_flag_i[`CU_STALL_ID] |
                                            stall_flag_i[`CU_FLUSH];
     wire stall_en = stall_flag_i[`CU_STALL_DISPATCH];
     wire reg_update_en = ~stall_en;
-    // 四级配置移除译码 ID 数据项寄存器，但保留紧凑的发射到 EX 寄存位置
+    // 四级配置不寄存 ID 级译码字段，但保留发射级到 EX 的紧凑寄存器
     // 三级配置可以将发射和 EX 合并为一段组合请求
     localparam bit BYPASS_DISPATCH_STAGE = (PIPELINE_STAGES == 3);
 
@@ -573,7 +573,8 @@ module dispatch_pipe #(
 
     // 热缓存命中结果只在当前发射项有效时使用，该触发器与 inst_valid_q
     // 同步保存相同的有效状态，专门提供给热缓存输出，将热缓存的控制
-    // 将访存请求数据组从通用有效位控制中分离，可减少该一位状态同时驱动冒险处理和取指项保留队列时的扇出
+    // 访存请求字段不使用通用有效位直接控制
+    // 这样可减少该单比特状态同时驱动冒险处理和取指保留队列时的扇出
     wire lsu_hot_cache_action_valid;
         if (!BYPASS_DISPATCH_STAGE && ENABLE_LSU_HOT_CACHE) begin : gen_hot_cache_action_valid
             reg lsu_hot_cache_action_valid_q;
@@ -693,7 +694,7 @@ module dispatch_pipe #(
             assign mem_op_amo_d_o = 1'b0;
         end
 
-    // 组合数据项由当前译码完整填写，所有字段在同一发射时刻进入寄存器组
+    // 当前译码完整生成 payload_d 的全部字段，这些字段在同一发射时刻写入寄存器组
     always_comb begin
         payload_d.inst_addr = inst_addr_i;
         payload_d.commit_id = commit_id_i;
@@ -705,8 +706,8 @@ module dispatch_pipe #(
         payload_d.alu_op2 = alu_op2_i;
         payload_d.bjp_adder_result =
             req_bjp_i ? bjp_adder_result_i : {`INST_ADDR_WIDTH{1'b0}};
-        // bjp_adder_result_i 已经是译码后的 PC 相对目标，条件分支另一方向的地址随发射数据项保存
-        // 较晚发射周期使用已经寄存的 PC 驱动预测器，不再串接 PC、加法器或选择器、预测器 RAM 和结果寄存器
+        // bjp_adder_result_i 是译码后的 PC 相对目标，条件分支未预测方向的地址随发射寄存器保存
+        // 后续发射周期使用已寄存的 PC 驱动 BPU，避免串接 PC、加法器、选择器、预测表 RAM 和结果寄存器
         payload_d.bpu_cond_recovery_pc = pred_taken_i ?
             (inst_addr_i + (ENABLE_C && inst_len_2_i ?
                 `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4)) :
@@ -723,7 +724,7 @@ module dispatch_pipe #(
         // 查询输入已经包含请求有效控制，并且已经按发射来源选择读命中数据，寄存器直接捕获该数据
         // 如果把发射接收、刷新和前一 MEM 完成有效位接入这些 D 输入，会形成较晚反馈控制路径
         // 下方寄存器只保存本地有效状态和 MEM 完成状态
-        // 数据项成为执行动作时再进行有效控制，因此气泡和跳转修正不会产生可见动作，也不增加流水级
+        // 指令字段在发射为执行请求时再检查有效位，因此气泡和跳转地址修正不会产生执行动作
         payload_d.lsu_hot_cache_hit = lsu_hot_cache_hit_i;
         payload_d.lsu_hot_cache_way = lsu_hot_cache_way_i;
         payload_d.lsu_hot_cache_raw_hit = lsu_hot_cache_raw_hit_i;
@@ -767,7 +768,8 @@ module dispatch_pipe #(
         if (reg_update_en) begin
             payload_q <= payload_d;
         end else if (lsu_hot_cache_meta_update_i) begin
-            // 在数据项寄存位置取消保持和查询取消状态，使状态保持在本地，不经 HDU 或 IDU 唤醒逻辑广播陈旧有效位
+            // 热缓存条目失效时，本块清除已寄存的命中位和路号
+            // 该处理只修改本地寄存器，不向 HDU 或 IDU 广播过期的命中状态
             payload_q.lsu_hot_cache_hit <= 1'b0;
             payload_q.lsu_hot_cache_way <= 1'b0;
             payload_q.lsu_hot_cache_raw_hit <= 1'b0;
@@ -789,12 +791,11 @@ module dispatch_pipe #(
             sys_ctrl_q    <= 6'b0;
         end else if (reg_update_en) begin
             inst_valid_q  <= (flush_en ? 1'b0 : inst_valid_i);
-            // illegal 也是数据项字段，下方寄存的有效位会在 CLINT 寄存位置屏蔽它
-            // 较晚到达的跳转修正只需清除 inst_valid_q，不需要同时清除两个 D 输入
+            // illegal_inst_q 只在 inst_valid_q 有效时参与异常处理
+            // 跳转地址修正只需清除 inst_valid_q，无需清零全部指令控制寄存器
             illegal_inst_q <= illegal_inst_i;
-            // 这些都是数据项字段，只有 inst_valid_q 会被跳转修正取消
-            // 下方本地输出掩码阻止错误路径数据项启动任何执行或 SYS 动作
-            // 直接采样输入，使较晚刷新控制路径远离其 D 输入
+            // 这些寄存器保存指令的执行控制，跳转地址修正不会直接修改其 D 输入
+            // 输出端以 inst_valid_q 屏蔽已取消指令，避免其启动执行单元或 SYS 操作
             req_alu_q     <= req_alu_i;
             req_bjp_q     <= req_bjp_i;
             req_mul_q     <= req_mul_i;
@@ -917,16 +918,15 @@ module dispatch_pipe #(
 
             always_ff @(posedge clk) begin
                 if (reg_update_en) begin
-                    // 预测方向、目标地址和分支类别属于数据项，不属于有效状态
-                    // 刷新时 inst_valid_q 和 req_bjp_q 被清除，
-                    // 因此强制这些数据项触发器置零只会把较晚到达的跳转修正控制路径广播至同步复位输入
+                    // 预测方向和 GHR 与分支指令一起寄存，不作为指令有效位
+                    // 刷新时 inst_valid_q 和 req_bjp_q 会被清除，因此无需清零这些寄存器
                     pred_taken_q <= pred_taken_i;
                     pred_ghr_q <= pred_ghr_i;
                 end
             end
 
-            // 即使 req_bjp_i 为低，exu_bru 仍会使用 pred_taken_i 更新预测请求状态
-            // 本地寄存有效位会屏蔽该状态，确保刷新后不会观察到旧数据项
+            // exu_bru 需要 pred_taken_i 更新预测请求状态，即使 req_bjp_i 为低
+            // 本地有效位会屏蔽已取消指令保存的预测字段
             assign pred_taken_o = BYPASS_DISPATCH_STAGE ?
                 (direct_action_valid && pred_taken_i) :
                 (inst_valid_q && pred_taken_q);
@@ -946,7 +946,8 @@ module dispatch_pipe #(
     assign inst_valid_o = pipe_action_valid;
     assign illegal_inst_o = pipe_action_valid &&
         (BYPASS_DISPATCH_STAGE ? illegal_inst_i : illegal_inst_q);
-    // 每个 FU 请求都由动作有效状态控制，刷新后数据项可能仍保留旧值，但一个本地有效触发器会屏蔽全部请求
+    // 每个 FU 请求都由动作有效位控制
+    // 刷新后寄存器可能保留旧值，但本地有效触发器会屏蔽全部请求
     assign req_alu_o = pipe_action_valid &&
         (BYPASS_DISPATCH_STAGE ? req_alu_i : req_alu_q);
     assign req_bjp_o = pipe_action_valid &&

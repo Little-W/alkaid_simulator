@@ -478,14 +478,11 @@ module core_top #(
     wire bpu_cond_recovery_valid = ENABLE_BPU_ENHANCED && !ENABLE_C &&
                                    dispatch_direct_cond;
     wire inst_valid = (ctrl_stall_flag_o == 0);
-    // ALU 旁路释放与 EXU 数据组写使能一致
-    // 即使 WBU 施加背压，处于 stall 的流水级仍保持该结果，因此数据组仍可更新
+    // ALU 旁路释放条件与 EXU 结果写使能一致
+    // 即使 WBU 施加背压，处于 stall 的流水级仍保留该结果，因此结果寄存器仍可更新
     assign exu_alu_bypass_valid = exu_alu_reg_we_o;
     wire inst_exu_valid = dispatch_inst_valid_o && !dispatch_sys_op_nop;
     wire inst_clint_valid = dispatch_inst_valid_o && !dis_is_pred_branch_o;
-    // wire is_muldiv_long_inst = (idu_dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_MULDIV);
-    // wire is_mem_long_inst = ((idu_dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_MEM) && idu_dec_info_bus_o[`DECINFO_MEM_OP_LOAD]);
-    // wire is_long_inst = is_muldiv_long_inst | is_mem_long_inst;
     wire jump_addr_valid = (dispatch_req_bjp && dispatch_bjp_op_jal) || exu_jump_flag_o;
     // 固定 32 位增强预测器用两个单比特信号表示条件分支的方向预测错误
     // 发射级已向预测器查询另一种方向的地址，IFU 收到有效信号后使用该已保存的地址更新 PC
@@ -698,7 +695,8 @@ module core_top #(
         .flush_flag_clint_i(clint_pipeline_flush_req),
         .stall_flag_hdu_i  (dispatch_stall_flag_o |
                             stage3_trap_hold),
-        // P3 异常必须在顺序 IRS 前阻止处理程序数据项；普通 P3 HDU stall 由双项队列吸收
+        // P3 异常必须在顺序 IRS 前阻止处理程序请求
+        // 普通 P3 HDU stall 由深度为二的队列吸收
         .stall_flag_irs_i  (idu_irs_stall_flag_o |
                             ((PIPELINE_STAGES == 3) && stage3_trap_hold)),
         .stall_flag_o      (ctrl_stall_flag_o),
@@ -1061,7 +1059,8 @@ module core_top #(
         .LSU_HOT_CACHE_WAYS    (LSU_HOT_CACHE_WAYS),
         .ENABLE_BPU_LEGACY     (ENABLE_BPU_LEGACY),
         .ENABLE_BPU_ENHANCED   (ENABLE_BPU_ENHANCED),
-        // P4 复用 ALU 已计算的比较标志，P5 保持旁路数据组比较器，以维持其无互锁
+        // P4 复用 ALU 已计算的比较标志
+        // P5 保留旁路比较器，以维持无互锁执行
         // 条件分支的既有吞吐；P3 的互锁配置已在 EXU 内固定选择共享实现
         .ENABLE_PROFILE4_ALU_BRANCH_COMPARE(PIPELINE_STAGES == 4),
         .BPU_GHR_BITS          (BPU_GHR_BITS)

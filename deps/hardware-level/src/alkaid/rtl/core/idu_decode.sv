@@ -644,8 +644,9 @@ module idu_decode #(
     wire [`DECINFO_WIDTH-1:0] dec_sys_info_ext =
         {{(`DECINFO_WIDTH-`DECINFO_SYS_BUS_WIDTH){1'b0}}, dec_sys_info_bus};
 
-    // 下列 ALU 操作位都由完整的合法 ALU 译码条件直接产生，因此每一位本身已经包含 `op_alu` 条件
-    // 这些操作位可以绕过较晚的共享分组选择器，而宽类别位继续使用原有资格控制，从保留栈到 ID 寄存器的数据路径中移除公共 `op_alu` 归约
+    // 下列 ALU 操作位都由完整的合法 ALU 译码条件直接产生，因此每一位本身已经包含 op_alu 条件
+    // 这些操作位绕过共享分组选择器，宽类别位继续使用原有有效条件
+    // 这样可从保留栈到 ID 寄存器的数据路径中移除公共 op_alu 归约
     // 该处理不改变非法 funct 编码的译码结果
     function automatic [`DECINFO_WIDTH-1:0]
         make_alu_self_qualified_mask;
@@ -675,7 +676,7 @@ module idu_decode #(
         dec_alu_info_ext &
         ({`DECINFO_WIDTH{op_alu}} | ALU_SELF_QUALIFIED_MASK);
 
-    // 每个 SYS 操作位同样由形成 `op_sys` 的完整译码条件直接产生，只有共享分组字段需要汇总选择器
+    // 每个 SYS 操作位同样由形成 op_sys 的完整译码条件直接产生，只有共享分组字段需要汇总选择器
     // 直接放行精确操作位，可以使 DRET 等无关译码结果不进入 NOP 和 EBREAK 的组合逻辑
     function automatic [`DECINFO_WIDTH-1:0]
         make_sys_self_qualified_mask;
@@ -711,7 +712,8 @@ module idu_decode #(
                       (~inst_ecall) & (~inst_ebreak) & (~inst_csr_i_type) & 
                       (~inst_nop) & (~inst_wfi) & (~inst_fence) & (~inst_fence_i) & (~inst_mret);
 
-    // `rs1_re_o` 携带是否真正读取 rs1 的资格，`reg1_raddr_o` 始终保留原始指令地址中的寄存器编号
+    // rs1_re_o 表示当前指令是否实际读取 rs1
+    // reg1_raddr_o 始终保留原始指令中的寄存器编号
     // 操作数未使用时，ID 寄存器不需要额外的五位清零选择器
     assign reg1_raddr_o = rs1;
     assign rs1_re_o     = access_rs1 && (rs1 != 0);
