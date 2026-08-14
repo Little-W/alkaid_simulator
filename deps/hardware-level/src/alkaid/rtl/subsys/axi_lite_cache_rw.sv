@@ -22,8 +22,8 @@
  SOFTWARE.
  */
 
-// 读写直写缓存引擎请求和返回的所有状态都由本模块持有；上层只在
-// ENABLE_CACHE 且 !READ_ONLY 的 elaboration 分支中实例化它
+// 读写直写缓存引擎保存请求、标签、数据和返回响应的全部状态
+// 上层只在 ENABLE_CACHE 且 !READ_ONLY 的生成分支中实例化该模块
 module axi_lite_cache_rw #(
     parameter int CACHE_ENTRIES         = 64,
     parameter int C_AXI_DATA_WIDTH      = 32,
@@ -85,16 +85,16 @@ module axi_lite_cache_rw #(
     logic [CACHE_ENTRIES-1:0] cache_valid_q;
 
     // 地址窗口比较直接展开为固定高位比较器，避免函数调用和隐式返回类型
-    wire req_cacheable =
+    wire request_cacheable =
         S_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
         CACHE_BASE_ADDR[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH];
-    wire [INDEX_WIDTH-1:0] req_index =
+    wire [INDEX_WIDTH-1:0] request_index =
         S_AXI_ARADDR[BYTE_BITS+INDEX_WIDTH-1:BYTE_BITS];
-    wire [TAG_WIDTH-1:0] req_tag =
+    wire [TAG_WIDTH-1:0] request_tag =
         S_AXI_ARADDR[CACHE_ADDR_WIDTH-1:BYTE_BITS+INDEX_WIDTH];
-    wire req_hit = !invalidate_i && req_cacheable &&
-                       cache_valid_q[req_index] &&
-                       (cache_tag_q[req_index] == req_tag);
+    wire request_hit = !invalidate_i && request_cacheable &&
+                       cache_valid_q[request_index] &&
+                       (cache_tag_q[request_index] == request_tag);
 
     // 响应槽是唯一向 S 侧暴露的读返回状态，命中和未命中均先写入该槽
     logic response_valid_q;
@@ -109,7 +109,7 @@ module axi_lite_cache_rw #(
     wire response_pop = response_valid_q && S_AXI_RREADY;
     wire response_room = !response_valid_q || S_AXI_RREADY;
     // 读写直写模式刻意不在已消费 R 的同拍接受新 AR，保留现有事务边界
-    wire req_start_room = !response_valid_q;
+    wire request_start_room = !response_valid_q;
 
     // AW 地址和 W 写数据分开保存，允许合法的 W 先于 AW 到达
     logic [C_AXI_ADDR_WIDTH-1:0] aw_addr_q;
@@ -144,19 +144,19 @@ module axi_lite_cache_rw #(
     // 未完成写入和输入写请求均阻止 AR，避免 fill 与同地址写入竞争
     wire write_busy = aw_meta_valid || w_meta_valid ||
                       S_AXI_AWVALID || S_AXI_WVALID;
-    wire req_can_start =
-        !miss_pending_q && req_start_room && !write_busy;
+    wire request_can_start =
+        !miss_pending_q && request_start_room && !write_busy;
     wire miss_req =
-        S_AXI_ARVALID && req_can_start && !req_hit;
+        S_AXI_ARVALID && request_can_start && !request_hit;
 
     assign M_AXI_ARADDR  = S_AXI_ARADDR;
     assign M_AXI_ARPROT  = S_AXI_ARPROT;
     assign M_AXI_ARVALID = miss_req;
-    assign S_AXI_ARREADY = req_can_start &&
-                           (req_hit || M_AXI_ARREADY);
+    assign S_AXI_ARREADY = request_can_start &&
+                           (request_hit || M_AXI_ARREADY);
     wire read_accept = S_AXI_ARVALID && S_AXI_ARREADY;
-    wire miss_issue = read_accept && !req_hit;
-    wire hit_accept = read_accept && req_hit;
+    wire miss_issue = read_accept && !request_hit;
+    wire hit_accept = read_accept && request_hit;
 
     assign M_AXI_RREADY = miss_pending_q && response_room;
     wire miss_response = M_AXI_RVALID && M_AXI_RREADY;
@@ -176,7 +176,7 @@ module axi_lite_cache_rw #(
             end
             if (hit_accept) begin
                 response_valid_q <= 1'b1;
-                response_data_q  <= cache_data_q[req_index];
+                response_data_q  <= cache_data_q[request_index];
                 response_resp_q  <= 2'b00;
             end
             if (miss_response) begin
@@ -187,7 +187,7 @@ module axi_lite_cache_rw #(
         end
     end
 
-    // 未命中身份在 AR 握手保存；失效后的旧返回仍交付，但不允许重新填入
+    // AR 握手时保存本次未命中请求的地址和返回槽编号；失效后的旧返回仍然交付，但不允许再次写入缓存
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             miss_pending_q     <= 1'b0;
@@ -198,9 +198,9 @@ module axi_lite_cache_rw #(
         end else begin
             if (miss_issue) begin
                 miss_pending_q     <= 1'b1;
-                miss_cacheable_q   <= req_cacheable;
-                miss_index_q       <= req_index;
-                miss_tag_q         <= req_tag;
+                miss_cacheable_q   <= request_cacheable;
+                miss_index_q       <= request_index;
+                miss_tag_q         <= request_tag;
                 miss_invalidated_q <= invalidate_i;
             end else if (miss_response) begin
                 miss_pending_q     <= 1'b0;

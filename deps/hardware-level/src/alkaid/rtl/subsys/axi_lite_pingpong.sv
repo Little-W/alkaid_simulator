@@ -23,9 +23,8 @@
  */
 
 // 两项弹性通道，是 AXI-Lite 可选乒乓缓冲的基本单元
-// DATA/VALID 在本地寄存器结束，READY 保持组合传播；满槽被弹出时可在同拍
-// 写入新项，避免无谓空泡每级只保存两个数据项，目标是在切分长扇出路径时
-// 控制寄存器和选择逻辑的面积
+// DATA 和 VALID 在本地寄存器中保存，READY 保持组合传播；满槽被弹出时可以在同拍写入新数据
+// 每级只保存两个数据项，用于切分长扇出路径，同时限制新增寄存器和选择逻辑
 module alkaid_axi_pingpong_stage #(
     parameter int DATA_WIDTH = 1
 ) (
@@ -51,8 +50,8 @@ module alkaid_axi_pingpong_stage #(
     assign out_data  = data_q[rd_ptr_q];
     assign in_ready  = (count_q != 2'd2) || pop;
 
-    // push 表示输入 valid/ready 握手，pop 表示输出 valid/ready 握手两者同拍发生时，
-    // 两个指针同时前进而 count_q 不变，因此缓冲区可保持每周期传输一个数据项的能力
+    // push 表示输入 valid/ready 握手，pop 表示输出 valid/ready 握手
+    // 两者同拍发生时，两个指针同时前进而 count_q 不变，因此缓冲区可以每周期传输一个数据项
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             wr_ptr_q <= 1'b0;
@@ -134,9 +133,9 @@ module alkaid_axi_pingpong_pipeline #(
 `endif
 endmodule
 
-// 只读取指 AXI-Lite 的可选乒乓缓冲
-// AR 是主要的前向时序目标，默认仅缓冲该方向R 默认直通，避免增加读响应
-// 延迟以及额外的 RREADY 控制扇入；确有需要时可由 RESPONSE_STAGES 独立启用
+// 只读 AXI-Lite 接口的可选乒乓缓冲
+// AR 是主要的前向时序路径，默认只缓冲 AR 方向，R 方向保持直通
+// 这样不会增加读响应延迟和 RREADY 控制扇入，需要时可由 RESPONSE_STAGES 独立启用
 module axi_lite_read_pingpong #(
     parameter int C_AXI_DATA_WIDTH = 32,
     parameter int C_AXI_ADDR_WIDTH = 32,
@@ -206,9 +205,9 @@ module axi_lite_read_pingpong #(
 endmodule
 
 // 完整 M1 AXI-Lite 的可选乒乓缓冲
-// AW 与 W 采用独立弹性通道，不假设它们同拍出现B/R 默认直通，原因与 M0
-// 相同：入口寄存器不应使响应消费变成新的请求准入条件单响应互连每类响应
-// 只有一个目标选择寄存器，因此启用缓冲时可选择串行化事务；默认
+// AW 与 W 使用独立弹性通道，不假设两个通道在同一周期出现
+// B 和 R 默认直通，入口寄存器不会把响应消费变成新请求的接收条件
+// 每类响应只有一个目标选择寄存器，因此启用缓冲时可以选择串行处理事务；默认
 // STAGES=0 且 SERIALIZE_TRANSACTIONS=0，生成结果仍为纯直通
 module axi_lite_pingpong #(
     parameter int C_AXI_DATA_WIDTH = 32,
@@ -295,15 +294,15 @@ module axi_lite_pingpong #(
     wire w_accept = S_AXI_WVALID && S_AXI_WREADY;
     wire ar_accept = S_AXI_ARVALID && S_AXI_ARREADY;
 
-    // 仅当 SERIALIZE_TRANSACTIONS 为真时生成准入状态寄存器，以适配只允许一个事务写回归属的互连
+    // 仅当 SERIALIZE_TRANSACTIONS 为真时生成接收状态寄存器，以适配每类响应一次只允许一个未完成事务的互连
     generate
         if (SERIALIZE_TRANSACTIONS) begin : gen_serialized_admission
             logic read_busy_q;
             logic write_aw_seen_q;
             logic write_w_seen_q;
 
-            // AXI-Lite 允许 AW 和 W 以任意先后到达，因此两个通道各自保持开放，直至
-            // 捕获对应数据项读和写可并存，但同一通道必须等待相应 B 或 R 响应被主端接收
+            // AXI-Lite 允许 AW 和 W 以任意先后到达，因此两个通道分别保持接收状态，直到各自的字段到齐
+            // 读和写可以并存，但同一方向必须等待对应的 B 或 R 响应被主端接收
             assign allow_read = !read_busy_q;
             assign allow_aw = !write_aw_seen_q;
             assign allow_w = !write_w_seen_q;

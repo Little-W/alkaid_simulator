@@ -28,9 +28,9 @@
 // 面向片上存储与外设的 AXI-Lite 互连
 // -----------------------------------------------------------------------------
 // M0 是通常由取指使用的只读主端，M1 是数据和系统访问使用的读写主端
-// M0/M1 共享 IMEM/ITCM 读端，M1 优先；M1 还能访问 DMEM、调试模块、APB、
-// CLINT 和 PLIC各从端维护未完成计数与响应选择状态，使 R/W/B 在背压下仍能
-// 返回到原始主端本模块不实例化 RAM，IMEM/DMEM 以 AXI-Lite 从端口导出
+// M0/M1 共享 IMEM/ITCM 读端，M1 优先；M1 还能访问 DMEM、调试模块、APB、CLINT 和 PLIC
+// 每个从端维护未完成事务计数和响应选择状态，使 R、W、B 通道在主端背压时仍能返回原始主端
+// 本模块不实例化 RAM，只把 IMEM 和 DMEM 以 AXI-Lite 从端口导出
 //
 // 参数化 ICache、DCache 与乒乓缓冲均在生成阶段插入，默认关闭时保留直接传输
 // 结构设计目标是在可选吞吐功能和基础配置的面积、时序之间保持可预测差异
@@ -306,9 +306,9 @@ module axi_interconnect #(
     // -------------------------------------------------------------------------
     // 可选主端入口寄存器隔离
     //
-    // 公共 M0/M1 端口和既有互连实现保留在本模块，以保持验证层级稳定下方别名
-    // 只让下游互连看到这些包装的下游一侧所有参数为零或关闭时，每个包装均为纯
-    // AXI-Lite 直通，原始传输完全保持不变
+    // 公共 M0/M1 端口和既有互连实现保留在本模块，以保持验证层级稳定
+    // 下方别名只把包装后的下游端口连接到互连，参数为零或功能关闭时，每个包装均为 AXI-Lite 直通
+    // 直通配置保持原始传输行为不变
     // -------------------------------------------------------------------------
     wire [C_AXI_ADDR_WIDTH-1:0] m0_fabric_axi_araddr;
     wire [                 2:0] m0_fabric_axi_arprot;
@@ -359,8 +359,8 @@ module axi_interconnect #(
     wire                       m1_fabric_axi_rvalid;
     wire                       m1_fabric_axi_rready;
 
-    // 默认配置完全不生成 ICache保留独立的 M0 直通生成分支，避免给基础
-    // P3/P4/P5 带入缓存状态、失效比较和额外 AXI 包装逻辑
+    // 默认配置不生成 ICache，独立保留 M0 直通生成分支
+    // 基础 P3/P4/P5 配置不会带入缓存状态、失效比较和额外 AXI 包装逻辑
     generate
         if (ENABLE_ICACHE) begin : gen_m0_icache
             wire [C_AXI_ADDR_WIDTH-1:0] m0_cache_axi_araddr;
@@ -376,8 +376,8 @@ module axi_interconnect #(
                 (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L] ==
                  IMEM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L]);
 
-            // M0 没有写通道，但通用缓存保持统一接口；READ_ONLY 让固定为零的
-            // 写侧透明通过，同时保留可缓存的取指读访问
+            // M0 没有写通道，但通用缓存仍使用统一接口
+            // READ_ONLY 将写侧信号固定为零并直接通过，同时保留可缓存的取指读访问
             axi_lite_cache #(
                 .ENABLE_CACHE     (1'b1),
                 .READ_ONLY        (1'b1),
@@ -536,13 +536,13 @@ module axi_interconnect #(
         .M_AXI_RREADY (m1_cache_axi_rready)
     );
 
-    // M1 各 AXI-Lite 通道独立缓冲，是否串行化由互连的响应写回归属能力决定
+    // M1 各 AXI-Lite 通道独立缓冲，是否串行化由互连保存响应目标的能力决定
     axi_lite_pingpong #(
         .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
         .STAGES          (M1_AXI_PINGPONG_STAGES),
-        // M1 互连每类响应只保留一个目标选择寄存器启用弹性入口或 DCache
-        // 时，每个通道进入互连前最多保留一笔未完成事务
+        // M1 互连每类响应只保留一个目标选择寄存器
+        // 启用弹性入口或 DCache 时，每个通道进入互连前最多保留一笔未完成事务
         .SERIALIZE_TRANSACTIONS
             (ENABLE_DCACHE || (M1_AXI_PINGPONG_STAGES != 0))
     ) u_m1_axi_pingpong (
@@ -787,7 +787,7 @@ module axi_interconnect #(
     wire [3:0] m1_clint_b_outstanding_cnt_nxt;
     wire [3:0] m1_plic_b_outstanding_cnt_nxt;
 
-    // 各从端未完成计数共用此增减函数，用于响应归属和溢出保护
+    // 各从端未完成计数共用此增减函数，用于将响应送回正确主端并防止计数溢出
     function automatic [3:0] cnt_nxt(
         input [3:0] cnt,
         input       inc_trans,
@@ -1051,9 +1051,8 @@ module axi_interconnect #(
     assign m1_plic_ar_grant  = m1_has_plic_ar_req;
 
     // 此处从被选从端取回 RDATA、RRESP 和 RVALID，并将 RREADY 仅送至当前响应来源
-    // 当全部 M0 指令响应已保存在本地 FIFO 时，外部 IMEM R 通道不会再有 M0
-    // 响应此时禁止 M0 占用该通道，避免把 M1 计数和响应写回归属控制带入
-    // M0 RREADY 与 IFU PC 的组合逻辑
+    // 当全部 M0 指令响应已经保存在本地 FIFO 时，外部 IMEM R 通道不再接收 M0 响应
+    // 这样 M0 RREADY 不会与 IFU PC 的组合逻辑形成新的长路径
     wire m0_imem_response_eligible =
         m0_has_active_imem_r && !m0_rdata_all_cached;
     assign m0_select_imem_r = m0_imem_response_eligible;
@@ -1144,11 +1143,9 @@ module axi_interconnect #(
                             (is_m1_clint_r && OM1_AXI_ARREADY)  ||
                             (is_m1_plic_r  && OM2_AXI_ARREADY);
 
-    // 读响应通道从当前被选从端返回数据；M0 侧优先读取本地 FIFO，之后才读取 IMEM 直接返回数据
-    // 将原本串接的优先选择器合并为一层：
-    //   m0_fifo ? m0_head : (imem_fifo ? imem_head : raw_response)
-    // 选择状态和协议状态均不变三个数据源同层描述后，每个数据位可放入一个
-    // LUT6，避免先穿过 pdram 响应选择器再穿过本互连选择器的串接延迟
+    // 读响应通道从当前选中的从端返回数据，M0 优先读取本地 FIFO，再读取 IMEM 的直接响应
+    // 三个数据源按同一层优先级选择：先选 M0 FIFO，再选 IMEM FIFO，最后选 IMEM 原始响应
+    // 选择状态和 AXI 协议状态保持不变，使每个数据位可以使用一个 LUT6，避免依次经过 pdram 响应选择器和本互连选择器
     assign m0_fabric_axi_rdata  = !m0_rdata_empty ?
                               m0_rdata_rdata[m0_rdata_rd_ptr] :
                            IMEM_AXI_RDATA_FIFO_NONEMPTY ?
