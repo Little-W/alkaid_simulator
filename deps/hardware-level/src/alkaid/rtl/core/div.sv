@@ -289,12 +289,10 @@ module div (
             reg [`REG_DATA_WIDTH-1:0] div_remain;
             reg invert_result;
 
-            // 所有宽算术共用一条时分复用的进位链
-            // 两个操作数分别取绝对值会增加一个准备拍，但终止拍可完成结果取反，
-            // 因而不需要额外的大型组合选择器
-            reg  [32:0] shared_lhs;
-            reg  [32:0] shared_rhs;
-            wire [32:0] shared_sub_result = shared_lhs - shared_rhs;
+            // 所有宽算术共用一条时分复用的进位链。取绝对值和结果取反
+            // 先按位求反，再减去全 1（等价于加 1）；这样两个一元阶段
+            // 只需选择一份宽操作数，而不是分别选择减数和被减数。
+            reg  [32:0] shared_operand;
 
             wire op_div = op_r[0];
             wire op_divu = op_r[1];
@@ -306,6 +304,14 @@ module div (
             wire divisor_sign  = divisor_r[DIV_WIDTH-1];
             wire divisor_is_zero = (divisor_r == `ZeroWord);
 
+            reg calc_state;
+            reg unary_negate;
+            wire [32:0] shared_lhs =
+                shared_operand ^ {33{unary_negate}};
+            wire [32:0] shared_rhs = calc_state ? {1'b0, divisor_r} :
+                                                  {33{unary_negate}};
+            wire [32:0] shared_sub_result = shared_lhs - shared_rhs;
+
             wire [`REG_DATA_WIDTH:0] trial_remainder = {div_remain, dividend_r[DIV_WIDTH-1]};
             wire trial_ge_divisor = ~shared_sub_result[DIV_WIDTH];
             wire [`REG_DATA_WIDTH-1:0] div_remain_tmp =
@@ -316,41 +322,37 @@ module div (
             wire [`REG_DATA_WIDTH-1:0] unsigned_result =
                 op_quotient ? div_result : div_remain;
 
-            // 共享减法器的两个输入由当前状态选择，各分支先给出默认值，防止产生锁存器
+            // 共享减法器的一元操作数由当前状态选择，各分支先给出默认值，防止产生锁存器
             // 无关状态也不会翻转宽数据总线
             always_comb begin
-                shared_lhs = 33'b0;
-                shared_rhs = 33'b0;
+                shared_operand = 33'b0;
+                calc_state = 1'b0;
+                unary_negate = 1'b0;
                 case (state)
                     STATE_ABS_DIVIDEND: begin
-                        // 负数取补码绝对值；非负数执行减零以复用同一算术单元
+                        shared_operand = {1'b0, dividend_r};
                         if (op_signed && dividend_sign) begin
-                            shared_rhs = {1'b0, dividend_r};
-                        end else begin
-                            shared_lhs = {1'b0, dividend_r};
+                            unary_negate = 1'b1;
                         end
                     end
 
                     STATE_ABS_DIVISOR: begin
+                        shared_operand = {1'b0, divisor_r};
                         if (op_signed && divisor_sign) begin
-                            shared_rhs = {1'b0, divisor_r};
-                        end else begin
-                            shared_lhs = {1'b0, divisor_r};
+                            unary_negate = 1'b1;
                         end
                     end
 
                     STATE_CALC: begin
                         // 恢复除法的核心：将余数左移后减去当前除数
-                        shared_lhs = trial_remainder;
-                        shared_rhs = {1'b0, divisor_r};
+                        shared_operand = trial_remainder;
+                        calc_state = 1'b1;
                     end
 
                     STATE_SIGN: begin
-                        // 商或余数需要为负时，最后一次减零实现补码取反
+                        shared_operand = {1'b0, unsigned_result};
                         if (invert_result) begin
-                            shared_rhs = {1'b0, unsigned_result};
-                        end else begin
-                            shared_lhs = {1'b0, unsigned_result};
+                            unary_negate = 1'b1;
                         end
                     end
 
