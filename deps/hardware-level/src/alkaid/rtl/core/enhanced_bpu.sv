@@ -871,31 +871,100 @@ module enhanced_bpu #(
     // 响应在同一时钟沿只能观察到写入前的槽内容，不会与新请求交叉配对。
     generate
         if (!ENABLE_C) begin : gen_fetch_meta_fifo
+            localparam int FETCH_META_FLAGS_WIDTH = 3;
+            localparam int FETCH_META_DATA_WIDTH =
+                `INST_ADDR_WIDTH + BPU_GHR_BITS;
             localparam int FETCH_META_WIDTH =
-                3 + `INST_ADDR_WIDTH + BPU_GHR_BITS;
-            wire [FETCH_META_WIDTH-1:0] live_fetch_meta = {
+                FETCH_META_FLAGS_WIDTH + FETCH_META_DATA_WIDTH;
+            wire [FETCH_META_FLAGS_WIDTH-1:0] live_fetch_meta_flags = {
                 fetch_meta_live_taken,
                 fetch_meta_live_branch,
-                fetch_meta_live_jalr,
+                fetch_meta_live_jalr
+            };
+            wire [FETCH_META_DATA_WIDTH-1:0] live_fetch_meta_data = {
                 prediction_suspended ? {`INST_ADDR_WIDTH{1'b0}} :
                                        pred_target_o,
                 fetch_meta_live_ghr
             };
-            reg [FETCH_META_WIDTH-1:0] fetch_addr_meta [0:1];
-            reg [FETCH_META_WIDTH-1:0] fetch_inst_meta [0:1];
-            wire [FETCH_META_WIDTH-1:0] selected_fetch_meta =
+            // 方向和控制流类别是窄的控制字段。将它们拆成显式双槽寄存器，
+            // 避免 qGHR--TAGE 预测路径再进入宽元数据 LUTRAM 的数据端；地址
+            // 和历史仍使用原有异步读槽阵列。不能把以下四个槽改回索引数组，
+            // 否则综合会重新推断为 LUTRAM。
+            reg [FETCH_META_FLAGS_WIDTH-1:0] fetch_addr_meta_flags0_q;
+            reg [FETCH_META_FLAGS_WIDTH-1:0] fetch_addr_meta_flags1_q;
+            reg [FETCH_META_FLAGS_WIDTH-1:0] fetch_inst_meta_flags0_q;
+            reg [FETCH_META_FLAGS_WIDTH-1:0] fetch_inst_meta_flags1_q;
+            reg [FETCH_META_DATA_WIDTH-1:0] fetch_addr_meta_data [0:1];
+            reg [FETCH_META_DATA_WIDTH-1:0] fetch_inst_meta_data [0:1];
+
+            // 保留原有层次化观察名，供定向回归检查地址 FIFO 的完整元数据。
+            // 这些拼接 wire 不作为综合逻辑的输入，运行时数据使用上面的分离存储。
+            wire [FETCH_META_WIDTH-1:0] fetch_addr_meta [0:1];
+            wire [FETCH_META_WIDTH-1:0] fetch_inst_meta [0:1];
+            assign fetch_addr_meta[0] = {
+                fetch_addr_meta_flags0_q, fetch_addr_meta_data[0]};
+            assign fetch_addr_meta[1] = {
+                fetch_addr_meta_flags1_q, fetch_addr_meta_data[1]};
+            assign fetch_inst_meta[0] = {
+                fetch_inst_meta_flags0_q, fetch_inst_meta_data[0]};
+            assign fetch_inst_meta[1] = {
+                fetch_inst_meta_flags1_q, fetch_inst_meta_data[1]};
+
+            // memory[1'bx] 的读结果是 X，而三元选择在两个槽相同时会错误地
+            // 返回已知值。因此显式保留未知读指针的 memory 语义。
+            reg [FETCH_META_FLAGS_WIDTH-1:0] selected_fetch_addr_flags;
+            reg [FETCH_META_FLAGS_WIDTH-1:0] selected_fetch_inst_flags;
+            always_comb begin
+                case (fetch_meta_addr_rd_ptr_i)
+                    1'b0: selected_fetch_addr_flags = fetch_addr_meta_flags0_q;
+                    1'b1: selected_fetch_addr_flags = fetch_addr_meta_flags1_q;
+                    default: selected_fetch_addr_flags =
+                        {FETCH_META_FLAGS_WIDTH{1'bx}};
+                endcase
+
+                case (fetch_meta_inst_rd_ptr_i)
+                    1'b0: selected_fetch_inst_flags = fetch_inst_meta_flags0_q;
+                    1'b1: selected_fetch_inst_flags = fetch_inst_meta_flags1_q;
+                    default: selected_fetch_inst_flags =
+                        {FETCH_META_FLAGS_WIDTH{1'bx}};
+                endcase
+            end
+
+            wire [FETCH_META_DATA_WIDTH-1:0] selected_fetch_meta_data =
                 fetch_meta_inst_empty_i ?
-                    fetch_addr_meta[fetch_meta_addr_rd_ptr_i] :
-                    fetch_inst_meta[fetch_meta_inst_rd_ptr_i];
+                    fetch_addr_meta_data[fetch_meta_addr_rd_ptr_i] :
+                    fetch_inst_meta_data[fetch_meta_inst_rd_ptr_i];
+            wire [FETCH_META_FLAGS_WIDTH-1:0] selected_fetch_meta_flags =
+                fetch_meta_inst_empty_i ?
+                    selected_fetch_addr_flags : selected_fetch_inst_flags;
+            wire [FETCH_META_WIDTH-1:0] selected_fetch_meta = {
+                selected_fetch_meta_flags, selected_fetch_meta_data};
 
             always_ff @(posedge clk) begin
                 if (fetch_meta_addr_push_i) begin
-                    fetch_addr_meta[fetch_meta_addr_push_ptr_i] <= live_fetch_meta;
+                    fetch_addr_meta_data[fetch_meta_addr_push_ptr_i] <=
+                        live_fetch_meta_data;
+                    // memory[1'bx] <= value 不写入任何槽；不能用 if (ptr)，
+                    // 后者会把 X/Z 当作假而错误改写 slot0。
+                    case (fetch_meta_addr_push_ptr_i)
+                        1'b0: fetch_addr_meta_flags0_q <= live_fetch_meta_flags;
+                        1'b1: fetch_addr_meta_flags1_q <= live_fetch_meta_flags;
+                        default: begin
+                        end
+                    endcase
                 end
 
                 if (fetch_meta_inst_push_i) begin
-                    fetch_inst_meta[fetch_meta_inst_wr_ptr_i] <=
-                        fetch_addr_meta[fetch_meta_addr_rd_ptr_i];
+                    fetch_inst_meta_data[fetch_meta_inst_wr_ptr_i] <=
+                        fetch_addr_meta_data[fetch_meta_addr_rd_ptr_i];
+                    case (fetch_meta_inst_wr_ptr_i)
+                        1'b0: fetch_inst_meta_flags0_q <=
+                            selected_fetch_addr_flags;
+                        1'b1: fetch_inst_meta_flags1_q <=
+                            selected_fetch_addr_flags;
+                        default: begin
+                        end
+                    endcase
                 end
             end
 

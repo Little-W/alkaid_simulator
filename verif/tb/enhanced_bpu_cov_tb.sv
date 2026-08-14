@@ -341,6 +341,156 @@ module enhanced_bpu_cov_tb;
         end
     endtask
 
+    // 元数据槽本来是异步读 memory：未知读指针必须得到 X，未知写指针必须
+    // 保持两个槽不变。该检查固定两个不同的控制字段，防止实现被普通三元
+    // 选择或 if(ptr) 偷换为与 memory 不同的四态语义。
+    task automatic check_fetch_meta_unknown_ptr_semantics;
+        begin
+            @(negedge clk);
+            pc_valid_i = 1'b0;
+            lookup_advance_i = 1'b0;
+            suspend_after_jump_token_i = 1'b0;
+            cond_recovery_select_i = 1'b0;
+            update_valid_i = 1'b0;
+            fetch_meta_addr_push_i = 1'b1;
+            fetch_meta_addr_push_ptr_i = 1'b0;
+            fetch_meta_addr_rd_ptr_i = 1'b0;
+            fetch_meta_inst_push_i = 1'b0;
+            fetch_meta_inst_wr_ptr_i = 1'b0;
+            fetch_meta_inst_rd_ptr_i = 1'b0;
+            fetch_meta_inst_empty_i = 1'b1;
+            force u_no_tage.fetch_meta_live_taken = 1'b0;
+            force u_no_tage.fetch_meta_live_branch = 1'b0;
+            force u_no_tage.fetch_meta_live_jalr = 1'b0;
+            @(posedge clk);
+            #1;
+
+            @(negedge clk);
+            fetch_meta_addr_push_ptr_i = 1'b1;
+            force u_no_tage.fetch_meta_live_taken = 1'b1;
+            force u_no_tage.fetch_meta_live_branch = 1'b1;
+            force u_no_tage.fetch_meta_live_jalr = 1'b1;
+            @(posedge clk);
+            #1;
+            check_bit("metadata X ptr slot0 taken initialized", 1'b0,
+                      u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[0][36]);
+            check_bit("metadata X ptr slot0 branch initialized", 1'b0,
+                      u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[0][35]);
+            check_bit("metadata X ptr slot0 jalr initialized", 1'b0,
+                      u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[0][34]);
+            check_bit("metadata X ptr slot1 taken initialized", 1'b1,
+                      u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[1][36]);
+            check_bit("metadata X ptr slot1 branch initialized", 1'b1,
+                      u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[1][35]);
+            check_bit("metadata X ptr slot1 jalr initialized", 1'b1,
+                      u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[1][34]);
+
+            // X/Z 写地址不能修改任何地址元数据槽。
+            @(negedge clk);
+            fetch_meta_addr_push_ptr_i = 1'bx;
+            force u_no_tage.fetch_meta_live_taken = 1'b0;
+            force u_no_tage.fetch_meta_live_branch = 1'b1;
+            force u_no_tage.fetch_meta_live_jalr = 1'b0;
+            @(posedge clk);
+            #1;
+            check_bit("metadata X write preserves slot0 taken", 1'b0,
+                      u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[0][36]);
+            check_bit("metadata X write preserves slot1 taken", 1'b1,
+                      u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[1][36]);
+            check_bit("metadata X write preserves slot0 branch", 1'b0,
+                      u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[0][35]);
+            check_bit("metadata X write preserves slot1 branch", 1'b1,
+                      u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[1][35]);
+            check_bit("metadata X write preserves slot0 jalr", 1'b0,
+                      u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[0][34]);
+            check_bit("metadata X write preserves slot1 jalr", 1'b1,
+                      u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[1][34]);
+
+            @(negedge clk);
+            fetch_meta_addr_push_ptr_i = 1'bz;
+            @(posedge clk);
+            #1;
+            check_bit("metadata Z write preserves slot0 taken", 1'b0,
+                      u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[0][36]);
+            check_bit("metadata Z write preserves slot1 taken", 1'b1,
+                      u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[1][36]);
+
+            // memory[1'bx/z] 的读值为 X，即使两个槽存在相同字段也不能合并。
+            @(negedge clk);
+            fetch_meta_addr_push_i = 1'b0;
+            fetch_meta_addr_rd_ptr_i = 1'bx;
+            fetch_meta_inst_empty_i = 1'b1;
+            #1;
+            check_bit("metadata X read makes taken unknown", 1'b1,
+                      no_tage_fetch_pred_taken_o === 1'bx);
+            check_bit("metadata X read makes branch unknown", 1'b1,
+                      no_tage_fetch_is_pred_branch_o === 1'bx);
+            check_bit("metadata X read makes jalr unknown", 1'b1,
+                      no_tage_fetch_is_pred_jalr_o === 1'bx);
+            fetch_meta_addr_rd_ptr_i = 1'bz;
+            #1;
+            check_bit("metadata Z read makes taken unknown", 1'b1,
+                      no_tage_fetch_pred_taken_o === 1'bx);
+            check_bit("metadata Z read makes branch unknown", 1'b1,
+                      no_tage_fetch_is_pred_branch_o === 1'bx);
+            check_bit("metadata Z read makes jalr unknown", 1'b1,
+                      no_tage_fetch_is_pred_jalr_o === 1'bx);
+
+            // 先向 inst slot1 复制已知 slot0；随后 X/Z 写地址必须保持该值。
+            @(negedge clk);
+            fetch_meta_addr_rd_ptr_i = 1'b0;
+            fetch_meta_inst_push_i = 1'b1;
+            fetch_meta_inst_wr_ptr_i = 1'b1;
+            @(posedge clk);
+            #1;
+            check_bit("inst metadata slot1 initialized", 1'b0,
+                      u_no_tage.gen_fetch_meta_fifo.fetch_inst_meta[1][36]);
+
+            @(negedge clk);
+            fetch_meta_addr_rd_ptr_i = 1'b1;
+            fetch_meta_inst_wr_ptr_i = 1'bx;
+            @(posedge clk);
+            #1;
+            check_bit("inst metadata X write preserves slot1", 1'b0,
+                      u_no_tage.gen_fetch_meta_fifo.fetch_inst_meta[1][36]);
+            @(negedge clk);
+            fetch_meta_inst_wr_ptr_i = 1'bz;
+            @(posedge clk);
+            #1;
+            check_bit("inst metadata Z write preserves slot1", 1'b0,
+                      u_no_tage.gen_fetch_meta_fifo.fetch_inst_meta[1][36]);
+
+            // 已知 inst 目的槽从未知 address 读指针复制时，控制字段也必须为 X。
+            @(negedge clk);
+            fetch_meta_addr_rd_ptr_i = 1'bx;
+            fetch_meta_inst_wr_ptr_i = 1'b0;
+            @(posedge clk);
+            #1;
+            fetch_meta_inst_push_i = 1'b0;
+            fetch_meta_inst_empty_i = 1'b0;
+            fetch_meta_inst_rd_ptr_i = 1'b0;
+            #1;
+            check_bit("metadata X source copy makes taken unknown", 1'b1,
+                      no_tage_fetch_pred_taken_o === 1'bx);
+            check_bit("metadata X source copy makes branch unknown", 1'b1,
+                      no_tage_fetch_is_pred_branch_o === 1'bx);
+            check_bit("metadata X source copy makes jalr unknown", 1'b1,
+                      no_tage_fetch_is_pred_jalr_o === 1'bx);
+
+            @(negedge clk);
+            release u_no_tage.fetch_meta_live_taken;
+            release u_no_tage.fetch_meta_live_branch;
+            release u_no_tage.fetch_meta_live_jalr;
+            fetch_meta_addr_push_i = 1'b0;
+            fetch_meta_addr_push_ptr_i = 1'b0;
+            fetch_meta_addr_rd_ptr_i = 1'b0;
+            fetch_meta_inst_push_i = 1'b0;
+            fetch_meta_inst_wr_ptr_i = 1'b0;
+            fetch_meta_inst_rd_ptr_i = 1'b0;
+            fetch_meta_inst_empty_i = 1'b1;
+        end
+    endtask
+
     integer cycle;
     initial begin
         rst_n = 1'b0;
@@ -539,6 +689,8 @@ module enhanced_bpu_cov_tb;
                          1'b1, 1'b1);
         train_and_lookup(`BPKIND_BRANCH, 32'h0000_0700, 32'h0000_06c0,
                          1'b0, 1'b1);
+
+        check_fetch_meta_unknown_ptr_semantics();
 
         // The two-entry initialization sweeps finish quickly; run enough
         // varied traffic afterwards to cover BTB, BHT, loop, RAS, metadata,
