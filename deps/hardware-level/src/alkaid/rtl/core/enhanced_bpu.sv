@@ -52,33 +52,28 @@ module enhanced_bpu #(
 
     // 当前取指地址用于压缩指令模式，以及未命中时提供默认顺序地址。
     input wire [`INST_ADDR_WIDTH-1:0] pc_i,
-    // 固定宽度模式的正常预测地址来自上一拍已经保存的预测结果。
-    input wire [`INST_ADDR_WIDTH-1:0] pc_next_i,
     input wire                        pc_valid_i,
-    // 该使能只控制 IFU 是否可以采用已寄存的跳转预测结果。它与
-    // pc_valid_i 分开后，执行级发出的跳转请求仍会取消 AXI 取指，
-    // 但不会从该请求绕回 PC 选择器并延长条件分支比较路径。
-    input wire                        pc_select_enable_i,
-    // 背压可保持PC，但只允许影响查询数据项寄存器使能，绝不能影响预测器读地址
+    // 当前取指地址被接受时允许普通查询前进。
     input wire                        lookup_advance_i,
-    // lookup_recovery_valid_i 在 IFU 的 PC 寄存位置采样当前拍的跳转修正不得驱动增强 BPU 状态；PC 修正后的下一拍，本地恢复有效标志才可见
-    input wire                        lookup_recovery_valid_i,
-    // IFU 在前一拍已经写入修正后的 PC。本输入是该 PC 的顺序地址，供普通
-    // 跳转、JAL、JALR 和中断之后的首次预测查询使用。
-    input wire [`INST_ADDR_WIDTH-1:0] lookup_recovery_sequential_i,
-    // 备用查询地址仅来自发射寄存位置；较晚的分支解析绝不选择 RAM 地址
-    input wire                        lookahead_alt_valid_i,
-    input wire [`INST_ADDR_WIDTH-1:0] lookahead_alt_pc_i,
-    input wire [BPU_GHR_BITS-1:0]     lookahead_alt_ghr_i,
-    // lookahead_alt_select_i 与直接条件恢复在同一沿寄存使用该选择状态位选择备用路，而不在下一拍进行 32 位 PC 比较
-    input wire                        lookahead_alt_select_i,
-
+    // IFU 在上一个时钟沿已把取指 PC 改为“预测错误时回滚的地址”或“中断入口”时，
+    // 该一拍标记在本周期有效。它覆盖 BRU 对预测目标、JAL/JALR 或 fence 的地址
+    // 修正，以及中断入口切换；条件分支仅方向预测错误时使用下方保存的专用恢复
+    // 信息，不走该路径。固定宽度模式只在本周期使用这个已寄存标记关闭预测，并以
+    // 已寄存 IFU PC 的 PC+4 更新查询状态；不会把当前 BRU 的地址或控制接入
+    // query_pc_q 的数据选择或唯一预测表的读地址选择。
+    input wire                        suspend_after_jump_token_i,
+    // 条件分支方向预测错误时，发射级流水寄存器预先保存的实际下一条地址。
+    // 该地址不经过 BRU 的实际跳转地址总线，所以条件方向错误可以立即更新 qPC。
+    input wire [`INST_ADDR_WIDTH-1:0] cond_recovery_pc_i,
+    // 条件分支方向预测失败时，IFU 已保存实际方向对应的全局历史。
+    // 该历史用于下一次查询；本模块不再为另一地址单独读取预测表。
+    input wire [BPU_GHR_BITS-1:0]     cond_recovery_ghr_i,
+    // 条件分支方向预测失败时置位。本模块在同一时钟沿采样
+    // `cond_recovery_pc_i` 与 `cond_recovery_ghr_i`，使下一周期从
+    // 条件分支实际下一条地址查询。
+    input wire                        cond_recovery_select_i,
     output wire                        branch_taken_o,
     output wire [`INST_ADDR_WIDTH-1:0] branch_addr_o,
-    // 未门控的寄存预测用于形成常规投机查询地址；与 branch_taken_o 不同，它不依赖较晚到达的跳转修正或 pc_valid 门控
-    output wire                        lookahead_taken_o,
-    output wire [`INST_ADDR_WIDTH-1:0] lookahead_target_o,
-    output wire [`INST_ADDR_WIDTH-1:0] lookahead_sequential_o,
     output wire                        pred_taken_o,
     output wire                        is_pred_branch_o,
     output wire                        is_pred_jalr_o,
@@ -158,14 +153,15 @@ module enhanced_bpu #(
     localparam logic [1:0] WEAK_TAKEN       = 2'b10;
     localparam logic [1:0] STRONG_TAKEN     = 2'b11;
 
-    // BTB 的当前、备用和后继查询各使用一个独立的一读一写副本。
+    // 当前取指地址经折叠索引后异步读取，
+    // 训练在时钟沿写回同一份存储。这样保留当前索引规则和训练行为，
+    // 同时避免为备用地址和预测跳转目标重复保存完整 BTB。
     reg btb_init_done;
     reg [BTB_INDEX_WIDTH-1:0] btb_init_idx;
 
-    // 三份 BHT 副本各提供一个预测读取端和一个训练读取端。
+    // 单份 BHT 的两个异步读端分别用于当前预测和训练前读取旧计数器。
     reg bht_init_done;
     reg [BHT_INDEX_WIDTH-1:0] bht_init_idx;
-    reg [GHR_WIDTH-1:0] ghr;
     reg loop_valid [0:LOOP_ENTRIES-1];
     reg [LOOP_TAG_WIDTH-1:0] loop_tag [0:LOOP_ENTRIES-1];
     reg [LOOP_COUNT_WIDTH-1:0] loop_trip [0:LOOP_ENTRIES-1];
@@ -176,20 +172,9 @@ module enhanced_bpu #(
     reg [`INST_ADDR_WIDTH-1:0] ras_stack [0:RAS_DEPTH-1];
     reg [RAS_PTR_WIDTH-1:0] ras_sp;
 
-    // 普通跳转处理完成后，IFU 已在前一拍保存修正后的 PC。恢复查询只读取这个
-    // 已寄存的顺序地址，避免本拍的执行级跳转结果进入预测器内部寄存器。
-    wire [`INST_ADDR_WIDTH-1:0] recovery_lookup_pc =
-        lookup_recovery_sequential_i;
-
-    // 在非压缩时序目标中，predictor_pc 是已选定的下一取指地址预测结果先寄存，
-    // 之后才能引导架构取指 PCC 模式保持原有解压后的查询方式
+    // `predictor_pc` 始终表示本周期要查询的地址。两种指令宽度模式在
+    // 下方生成块中各自提供来源，未选中的状态不会参与综合。
     wire [`INST_ADDR_WIDTH-1:0] predictor_pc;
-    wire [`INST_ADDR_WIDTH-1:0] alternate_predictor_pc = lookahead_alt_pc_i;
-    // 非压缩预读并行读取已寄存的顺序地址和跳转地址候选跳转通道保留预测器本地备用目标副本：
-    // 处理器目标地址还会通过 IFU 预测信息扇出，不适合作为全部下一地址 BTB/BHT/TAGE 读地址的
-    // 物理来源
-    wire [`INST_ADDR_WIDTH-1:0] successor_predictor_pc;
-    wire [`INST_ADDR_WIDTH-1:0] successor_predictor_lookup_pc;
 
     // 当前候选地址的标签读取、目标读取和命中比较并行发生。折叠使能和
     // 索引宽度均为静态参数；非折叠配置在综合前化简为线性取位。
@@ -212,92 +197,23 @@ module enhanced_bpu #(
         btb_hit_entry[BTB_TARGET_LSB +: `INST_ADDR_WIDTH];
     wire btb_hit_backward = btb_hit_entry[BTB_BACKWARD_LSB];
 
-    wire [BTB_INDEX_WIDTH-1:0] alt_btb_idx =
-        alternate_predictor_pc[
-            BTB_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] ^
-        (BTB_INDEX_FOLD_ACTIVE ?
-            BTB_INDEX_WIDTH'(
-                {5'b0, alternate_predictor_pc[9], alternate_predictor_pc[10]}) :
-            {BTB_INDEX_WIDTH{1'b0}});
-    wire [BTB_TAG_WIDTH-1:0] alt_btb_pc_tag =
-        alternate_predictor_pc[`INST_ADDR_WIDTH-1:
-                               BTB_INDEX_WIDTH+PC_ALIGN_BITS];
-    wire [BTB_ENTRY_WIDTH-1:0] alt_btb_hit_entry;
-    wire [BTB_TAG_WIDTH-1:0] alt_btb_hit_tag =
-        alt_btb_hit_entry[BTB_TAG_LSB +: BTB_TAG_WIDTH];
-    wire alt_btb_hit_valid = alt_btb_hit_entry[BTB_VALID_LSB];
-    wire alt_btb_tag_match;
-    wire alt_btb_hit = btb_init_done && alt_btb_hit_valid &&
-                       alt_btb_tag_match;
-    wire [`BP_KIND_WIDTH-1:0] alt_btb_hit_kind =
-        alt_btb_hit_entry[BTB_KIND_LSB +: `BP_KIND_WIDTH];
-    wire [`INST_ADDR_WIDTH-1:0] alt_btb_hit_target =
-        alt_btb_hit_entry[BTB_TARGET_LSB +: `INST_ADDR_WIDTH];
-    wire alt_btb_hit_backward = alt_btb_hit_entry[BTB_BACKWARD_LSB];
-
-    // 非压缩前瞻路径在每个下一地址候选旁保存按路独立的散列索引最终路选择状态只选择索引，
-    // 避免其经过选择器、散列和 LUTRAMC 模式在对应生成分支中直接给出组合索引
-    wire [BTB_INDEX_WIDTH-1:0] successor_btb_idx;
-    wire [BTB_TAG_WIDTH-1:0] successor_btb_pc_tag =
-        successor_predictor_lookup_pc[`INST_ADDR_WIDTH-1:
-                                      BTB_INDEX_WIDTH+PC_ALIGN_BITS];
-    wire [BTB_ENTRY_WIDTH-1:0] successor_btb_hit_entry;
-    wire [BTB_TAG_WIDTH-1:0] successor_btb_hit_tag =
-        successor_btb_hit_entry[BTB_TAG_LSB +: BTB_TAG_WIDTH];
-    wire successor_btb_hit_valid =
-        successor_btb_hit_entry[BTB_VALID_LSB];
-    wire successor_btb_tag_match;
-    // 三个查询地址各自完成 BTB 标签比较。综合器可将比较器与相邻的 LUTRAM
-    // 输出逻辑合并，避免生成额外的中间信号和寄存器。
+    // 标签比较仅针对当前查询地址进行；每张 BTB 表项只保存一份。
     assign btb_tag_match = (btb_hit_tag == btb_pc_tag);
-    assign alt_btb_tag_match = (alt_btb_hit_tag == alt_btb_pc_tag);
-    assign successor_btb_tag_match =
-        (successor_btb_hit_tag == successor_btb_pc_tag);
-    wire successor_btb_hit = btb_init_done && successor_btb_hit_valid &&
-        successor_btb_tag_match;
-    wire [`BP_KIND_WIDTH-1:0] successor_btb_hit_kind =
-        successor_btb_hit_entry[BTB_KIND_LSB +: `BP_KIND_WIDTH];
-    wire [`INST_ADDR_WIDTH-1:0] successor_btb_hit_target =
-        successor_btb_hit_entry[BTB_TARGET_LSB +: `INST_ADDR_WIDTH];
-    wire successor_btb_hit_backward =
-        successor_btb_hit_entry[BTB_BACKWARD_LSB];
 
-    // 非 C 查询与预测器状态更新在同一沿捕获，并使用捕获沿后可见的预测器状态
-    // update_* 已在 EXU 寄存，因此可保持原有 GHR 语义，且不让当前分支比较组合锥进入预测器状态更新逻辑
-    // 预测查询使用本拍训练后可见的历史值，保证相邻分支的历史次序正确
-    wire [GHR_WIDTH-1:0] ghr_after_update;
-    generate
-        if (GHR_WIDTH == 1) begin : gen_single_bit_ghr_update
-            assign ghr_after_update = real_taken_i;
-        end else begin : gen_multi_bit_ghr_update
-            assign ghr_after_update =
-                {ghr[GHR_WIDTH-2:0], real_taken_i};
-        end
-    endgenerate
-
-    wire [GHR_WIDTH-1:0] predictor_ghr =
-        (!ENABLE_C && update_valid_i &&
-         (update_kind_i != `BPKIND_INVALID)) ?
-            ghr_after_update : ghr;
-    // 备用路属于正在解析的直接分支发射数据项携带该分支预测时已按相反结果推进的历史，
-    // 避免活动全局更新组合锥进入备用预测路的历史选择逻辑
-    wire [GHR_WIDTH-1:0] alternate_predictor_ghr = lookahead_alt_ghr_i;
-
+    // 压缩指令模式使用提交顺序的历史；固定宽度模式使用查询地址配套保存的
+    // 投机历史。两种状态在生成阶段分开，固定宽度配置不会留下无负载寄存器。
+    wire [GHR_WIDTH-1:0] predictor_ghr;
     wire [BHT_INDEX_WIDTH-1:0] predictor_ghr_bht_fold;
-    wire [BHT_INDEX_WIDTH-1:0] alternate_ghr_bht_fold;
     wire [BHT_INDEX_WIDTH-1:0] update_ghr_bht_fold;
     // 历史折叠只取决于静态宽度。短历史直接连线或零扩展；长历史才展开
     // 固定异或项，避免引入独立组合模块边界。
     generate
         if (GHR_WIDTH == BHT_INDEX_WIDTH) begin : gen_bht_ghr_fold_direct
             assign predictor_ghr_bht_fold = predictor_ghr;
-            assign alternate_ghr_bht_fold = alternate_predictor_ghr;
             assign update_ghr_bht_fold = update_ghr_i;
         end else if (GHR_WIDTH < BHT_INDEX_WIDTH) begin : gen_bht_ghr_fold_extend
             assign predictor_ghr_bht_fold =
                 {{(BHT_INDEX_WIDTH-GHR_WIDTH){1'b0}}, predictor_ghr};
-            assign alternate_ghr_bht_fold =
-                {{(BHT_INDEX_WIDTH-GHR_WIDTH){1'b0}}, alternate_predictor_ghr};
             assign update_ghr_bht_fold =
                 {{(BHT_INDEX_WIDTH-GHR_WIDTH){1'b0}}, update_ghr_i};
         end else begin : gen_bht_ghr_fold_xor
@@ -305,7 +221,6 @@ module enhanced_bpu #(
                  fold_bit < BHT_INDEX_WIDTH;
                  fold_bit = fold_bit + 1) begin : gen_bht_fold_bit
                 wire [GHR_WIDTH-1:0] predictor_terms;
-                wire [GHR_WIDTH-1:0] alternate_terms;
                 wire [GHR_WIDTH-1:0] update_terms;
 
                 for (genvar hist_bit = 0;
@@ -314,18 +229,14 @@ module enhanced_bpu #(
                     if ((hist_bit % BHT_INDEX_WIDTH) == fold_bit) begin
                         assign predictor_terms[hist_bit] =
                             predictor_ghr[hist_bit];
-                        assign alternate_terms[hist_bit] =
-                            alternate_predictor_ghr[hist_bit];
                         assign update_terms[hist_bit] = update_ghr_i[hist_bit];
                     end else begin
                         assign predictor_terms[hist_bit] = 1'b0;
-                        assign alternate_terms[hist_bit] = 1'b0;
                         assign update_terms[hist_bit] = 1'b0;
                     end
                 end
 
                 assign predictor_ghr_bht_fold[fold_bit] = ^predictor_terms;
-                assign alternate_ghr_bht_fold[fold_bit] = ^alternate_terms;
                 assign update_ghr_bht_fold[fold_bit] = ^update_terms;
             end
         end
@@ -359,136 +270,13 @@ module enhanced_bpu #(
         (loop_trip[loop_pred_index] - {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
     wire loop_pred_taken = !loop_pred_last_iter;
 
-    wire [BHT_INDEX_WIDTH-1:0] alt_bht_idx =
-        alternate_predictor_pc[
-            BHT_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] ^
-        alternate_ghr_bht_fold;
-    wire [1:0] alt_bht_ctr_raw;
-    wire [1:0] alt_bht_ctr =
-        bht_init_done ? alt_bht_ctr_raw : WEAK_NOT_TAKEN;
-    wire alt_bht_pred_taken = alt_bht_ctr[1];
-    wire alt_bht_weak = (alt_bht_ctr == WEAK_NOT_TAKEN) ||
-                        (alt_bht_ctr == WEAK_TAKEN);
-    wire alt_btfn_pred_taken = alt_btb_hit_backward;
-    wire [LOOP_INDEX_WIDTH-1:0] alt_loop_pred_index =
-        alternate_predictor_pc[PC_ALIGN_BITS+:LOOP_INDEX_WIDTH];
-    wire [LOOP_TAG_WIDTH-1:0] alt_loop_pred_tag =
-        alternate_predictor_pc[LOOP_TAG_LSB+:LOOP_TAG_WIDTH];
-    wire alt_loop_pred_hit =
-        ENABLE_LOOP_PRED &&
-        alt_btb_hit &&
-        (alt_btb_hit_kind == `BPKIND_BRANCH) &&
-        alt_btb_hit_backward &&
-        loop_valid[alt_loop_pred_index] &&
-        (loop_tag[alt_loop_pred_index] == alt_loop_pred_tag);
-    wire alt_loop_pred_ready =
-        alt_loop_pred_hit &&
-        loop_conf[alt_loop_pred_index][1] &&
-        (loop_trip[alt_loop_pred_index] != {LOOP_COUNT_WIDTH{1'b0}});
-    wire alt_loop_pred_last_iter =
-        loop_iter[alt_loop_pred_index] ==
-        (loop_trip[alt_loop_pred_index] -
-         {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
-    wire alt_loop_pred_taken = !alt_loop_pred_last_iter;
-
-    wire [BHT_INDEX_WIDTH-1:0] successor_bht_idx =
-        successor_predictor_lookup_pc[
-            BHT_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] ^
-        predictor_ghr_bht_fold;
+    // BHT 的第二读端专用于训练时读取旧计数器。预测地址只占用第一读端。
     wire [BHT_INDEX_WIDTH-1:0] update_bht_idx =
         update_pc_i[BHT_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] ^
         update_ghr_bht_fold;
-    wire [1:0] successor_bht_ctr_raw;
     wire [1:0] bht_update_ctr_raw;
-    wire [1:0] successor_bht_ctr =
-        bht_init_done ? successor_bht_ctr_raw : WEAK_NOT_TAKEN;
-    wire successor_bht_pred_taken = successor_bht_ctr[1];
-    wire successor_bht_weak =
-        (successor_bht_ctr == WEAK_NOT_TAKEN) ||
-        (successor_bht_ctr == WEAK_TAKEN);
-    wire successor_btfn_pred_taken = successor_btb_hit_backward;
-    wire [LOOP_INDEX_WIDTH-1:0] successor_loop_pred_index =
-        successor_predictor_lookup_pc[PC_ALIGN_BITS+:LOOP_INDEX_WIDTH];
-    wire [LOOP_TAG_WIDTH-1:0] successor_loop_pred_tag =
-        successor_predictor_lookup_pc[LOOP_TAG_LSB+:LOOP_TAG_WIDTH];
-    // 此方向仅由下方最终命中资格化的 BRANCH 译码使用循环表资格独立于 BTB 标签命中与类别：
-    // 重复这些条件会使 BTB 标签比较位于循环/基础方向选择器及最终译码之前
-    // 对已译码分支，这些条件本已为真，移除重复门控后所有可见输出逐位不变
-    wire successor_loop_pred_hit =
-        ENABLE_LOOP_PRED && successor_btb_hit_backward &&
-        loop_valid[successor_loop_pred_index] &&
-        (loop_tag[successor_loop_pred_index] == successor_loop_pred_tag);
-    wire successor_loop_pred_ready =
-        successor_loop_pred_hit &&
-        loop_conf[successor_loop_pred_index][1] &&
-        (loop_trip[successor_loop_pred_index] !=
-         {LOOP_COUNT_WIDTH{1'b0}});
-    wire successor_loop_pred_last_iter =
-        loop_iter[successor_loop_pred_index] ==
-        (loop_trip[successor_loop_pred_index] -
-         {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
-    wire successor_loop_pred_taken = !successor_loop_pred_last_iter;
-
-    // TAGE 上下文先分别读取三个候选，再由已寄存选择位挑出当前结果
+    // TAGE 只读取当前查询地址；它的第二读端同样用于训练。
     wire tage_pred_taken;
-    wire alt_tage_pred_taken;
-    wire successor_tage_pred_taken;
-    // 非压缩路径将 TAGE 决定跨既有预测寄存位置重定时两个异步读取候选并行存入数据组，
-    // 再由已寄存的路选择状态在 Q 侧选择上下文这替换而非新增原最终方向寄存器，因此预测可见时刻不变
-    wire [3:0] tage_normal_hit_context;
-    wire [3:0] tage_normal_taken_context;
-    wire [3:0] tage_normal_weak_context;
-    wire [3:0] tage_normal_useful_zero_context;
-    wire       tage_normal_raw_bht_context;
-    wire       tage_normal_base_context;
-    wire [3:0] tage_alt_hit_context;
-    wire [3:0] tage_alt_taken_context;
-    wire [3:0] tage_alt_weak_context;
-    wire [3:0] tage_alt_useful_zero_context;
-    wire       tage_alt_raw_bht_context;
-    wire       tage_alt_base_context;
-    wire [3:0] tage_successor_hit_context;
-    wire [3:0] tage_successor_taken_context;
-    wire [3:0] tage_successor_weak_context;
-    wire [3:0] tage_successor_useful_zero_context;
-    wire       tage_successor_raw_bht_context;
-    wire       tage_successor_base_context;
-    localparam int TAGE_LOOKUP_CONTEXT_WIDTH = 20;
-    wire [TAGE_LOOKUP_CONTEXT_WIDTH-1:0] lookup_tage_normal_context_bank;
-    wire [TAGE_LOOKUP_CONTEXT_WIDTH-1:0] lookup_tage_successor_context_bank;
-    wire [TAGE_LOOKUP_CONTEXT_WIDTH-1:0] alt_lookup_tage_context_bank;
-    wire       lookup_tage_successor_selected_bank;
-    wire [TAGE_LOOKUP_CONTEXT_WIDTH-1:0] lookup_tage_context =
-        lookup_tage_successor_selected_bank ?
-            lookup_tage_successor_context_bank :
-            lookup_tage_normal_context_bank;
-    wire [3:0] lookup_tage_hit_context =
-        lookup_tage_context[19:16];
-    wire [3:0] lookup_tage_taken_context =
-        lookup_tage_context[15:12];
-    wire [3:0] lookup_tage_weak_context =
-        lookup_tage_context[11:8];
-    wire [3:0] lookup_tage_useful_zero_context =
-        lookup_tage_context[7:4];
-    wire lookup_tage_raw_bht_context = lookup_tage_context[3];
-    wire lookup_tage_base_context = lookup_tage_context[2];
-    wire lookup_loop_ready_context = lookup_tage_context[1];
-    wire lookup_loop_taken_context = lookup_tage_context[0];
-    wire lookup_tage_context_direction;
-    wire [3:0] alt_lookup_tage_hit_context =
-        alt_lookup_tage_context_bank[19:16];
-    wire [3:0] alt_lookup_tage_taken_context =
-        alt_lookup_tage_context_bank[15:12];
-    wire [3:0] alt_lookup_tage_weak_context =
-        alt_lookup_tage_context_bank[11:8];
-    wire [3:0] alt_lookup_tage_useful_zero_context =
-        alt_lookup_tage_context_bank[7:4];
-    wire alt_lookup_tage_raw_bht_context =
-        alt_lookup_tage_context_bank[3];
-    wire alt_lookup_tage_base_context = alt_lookup_tage_context_bank[2];
-    wire alt_lookup_loop_ready_context = alt_lookup_tage_context_bank[1];
-    wire alt_lookup_loop_taken_context = alt_lookup_tage_context_bank[0];
-    wire alt_lookup_tage_context_direction;
 
     // TAGE 全部表项、读取和训练逻辑只在启用参数为真时生成，基础预测器不承担其资源
     generate
@@ -510,7 +298,6 @@ module enhanced_bpu #(
                 (BPU_TAGE_HIST3 >= GHR_WIDTH);
             localparam [TAGE_INDEX_WIDTH-1:0] TAGE_LAST_INDEX =
                 TAGE_INDEX_WIDTH'(TAGE_ENTRIES - 1);
-
             reg tage_init_done;
             reg [TAGE_INDEX_WIDTH-1:0] tage_init_idx;
 
@@ -519,20 +306,6 @@ module enhanced_bpu #(
             wire [TAGE_TAG_WIDTH-1:0] pc_tage_tag =
                 predictor_pc[TAGE_INDEX_WIDTH+TAGE_TAG_WIDTH+PC_ALIGN_BITS-1:
                      TAGE_INDEX_WIDTH+PC_ALIGN_BITS];
-            wire [TAGE_INDEX_WIDTH-1:0] alt_pc_tage_idx =
-                alternate_predictor_pc[
-                    TAGE_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS];
-            wire [TAGE_TAG_WIDTH-1:0] alt_pc_tage_tag =
-                alternate_predictor_pc[
-                    TAGE_INDEX_WIDTH+TAGE_TAG_WIDTH+PC_ALIGN_BITS-1:
-                    TAGE_INDEX_WIDTH+PC_ALIGN_BITS];
-            wire [TAGE_INDEX_WIDTH-1:0] successor_pc_tage_idx =
-                successor_predictor_lookup_pc[
-                    TAGE_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS];
-            wire [TAGE_TAG_WIDTH-1:0] successor_pc_tage_tag =
-                successor_predictor_lookup_pc[
-                    TAGE_INDEX_WIDTH+TAGE_TAG_WIDTH+PC_ALIGN_BITS-1:
-                    TAGE_INDEX_WIDTH+PC_ALIGN_BITS];
             wire [TAGE_INDEX_WIDTH-1:0] tage_idx [0:TAGE_TABLE_COUNT-1];
             wire [TAGE_TAG_WIDTH-1:0] tage_tag [0:TAGE_TABLE_COUNT-1];
             wire [TAGE_ENTRY_WIDTH-1:0] tage_pred_entry [0:TAGE_TABLE_COUNT-1];
@@ -544,49 +317,17 @@ module enhanced_bpu #(
             wire [TAGE_TABLE_COUNT-1:0] pred_ctr_taken_vec;
             wire [TAGE_TABLE_COUNT-1:0] pred_ctr_weak_vec;
             wire [TAGE_TABLE_COUNT-1:0] pred_useful_zero_vec;
-            wire [TAGE_INDEX_WIDTH-1:0] alt_tage_idx [0:TAGE_TABLE_COUNT-1];
-            wire [TAGE_TAG_WIDTH-1:0] alt_tage_tag [0:TAGE_TABLE_COUNT-1];
-            wire [TAGE_ENTRY_WIDTH-1:0] alt_tage_pred_entry [0:TAGE_TABLE_COUNT-1];
-            wire [TAGE_TAG_WIDTH-1:0] alt_tage_pred_tag [0:TAGE_TABLE_COUNT-1];
-            wire [1:0] alt_tage_pred_ctr [0:TAGE_TABLE_COUNT-1];
-            wire [1:0] alt_tage_pred_useful [0:TAGE_TABLE_COUNT-1];
-            wire alt_tage_pred_valid [0:TAGE_TABLE_COUNT-1];
-            wire [TAGE_TABLE_COUNT-1:0] alt_pred_hit_vec;
-            wire [TAGE_TABLE_COUNT-1:0] alt_pred_ctr_taken_vec;
-            wire [TAGE_TABLE_COUNT-1:0] alt_pred_ctr_weak_vec;
-            wire [TAGE_TABLE_COUNT-1:0] alt_pred_useful_zero_vec;
-            wire [TAGE_INDEX_WIDTH-1:0]
-                successor_tage_idx [0:TAGE_TABLE_COUNT-1];
-            wire [TAGE_TAG_WIDTH-1:0]
-                successor_tage_tag [0:TAGE_TABLE_COUNT-1];
-            wire [TAGE_ENTRY_WIDTH-1:0]
-                successor_tage_pred_entry [0:TAGE_TABLE_COUNT-1];
-            wire [TAGE_TAG_WIDTH-1:0]
-                successor_tage_pred_tag [0:TAGE_TABLE_COUNT-1];
-            wire [1:0]
-                successor_tage_pred_ctr [0:TAGE_TABLE_COUNT-1];
-            wire [1:0]
-                successor_tage_pred_useful [0:TAGE_TABLE_COUNT-1];
-            wire successor_tage_pred_valid [0:TAGE_TABLE_COUNT-1];
-            wire [TAGE_TABLE_COUNT-1:0] successor_pred_hit_vec;
-            wire [TAGE_TABLE_COUNT-1:0] successor_pred_ctr_taken_vec;
-            wire [TAGE_TABLE_COUNT-1:0] successor_pred_ctr_weak_vec;
-            wire [TAGE_TABLE_COUNT-1:0] successor_pred_useful_zero_vec;
             wire [TAGE_INDEX_WIDTH-1:0]
                 tage_pred_idx_fold [0:TAGE_TABLE_COUNT-1];
             wire [TAGE_TAG_WIDTH-1:0]
                 tage_pred_tag_fold [0:TAGE_TABLE_COUNT-1];
-            wire [TAGE_INDEX_WIDTH-1:0]
-                tage_alt_idx_fold [0:TAGE_TABLE_COUNT-1];
-            wire [TAGE_TAG_WIDTH-1:0]
-                tage_alt_tag_fold [0:TAGE_TABLE_COUNT-1];
             wire [TAGE_INDEX_WIDTH-1:0]
                 tage_upd_idx_fold [0:TAGE_TABLE_COUNT-1];
             wire [TAGE_TAG_WIDTH-1:0]
                 tage_upd_tag_fold [0:TAGE_TABLE_COUNT-1];
 
             genvar pred_t;
-            // 每张 TAGE 表并行读取当前、备用和下一地址候选，后续只选择已准备的上下文
+            // 每张 TAGE 表只读取当前查询地址。第二个读端保留给训练逻辑。
             for (pred_t = 0; pred_t < TAGE_TABLE_COUNT; pred_t = pred_t + 1) begin : gen_tage_pred_read
                 localparam int TABLE_HIST_LEN =
                     (pred_t == 0) ? BPU_TAGE_HIST0 :
@@ -597,21 +338,16 @@ module enhanced_bpu #(
                 if (TABLE_HIST_LEN <= 0) begin : gen_zero_tage_index_fold
                     assign tage_pred_idx_fold[pred_t] =
                         {TAGE_INDEX_WIDTH{1'b0}};
-                    assign tage_alt_idx_fold[pred_t] =
-                        {TAGE_INDEX_WIDTH{1'b0}};
                     assign tage_upd_idx_fold[pred_t] =
                         {TAGE_INDEX_WIDTH{1'b0}};
                 end else if ((TABLE_HIST_LEN >= GHR_WIDTH) &&
                              (GHR_WIDTH == TAGE_INDEX_WIDTH)) begin : gen_direct_tage_index_fold
                     assign tage_pred_idx_fold[pred_t] = predictor_ghr;
-                    assign tage_alt_idx_fold[pred_t] = alternate_predictor_ghr;
                     assign tage_upd_idx_fold[pred_t] = update_ghr_i;
                 end else if ((TABLE_HIST_LEN >= GHR_WIDTH) &&
                              (GHR_WIDTH < TAGE_INDEX_WIDTH)) begin : gen_extend_tage_index_fold
                     assign tage_pred_idx_fold[pred_t] =
                         {{(TAGE_INDEX_WIDTH-GHR_WIDTH){1'b0}}, predictor_ghr};
-                    assign tage_alt_idx_fold[pred_t] =
-                        {{(TAGE_INDEX_WIDTH-GHR_WIDTH){1'b0}}, alternate_predictor_ghr};
                     assign tage_upd_idx_fold[pred_t] =
                         {{(TAGE_INDEX_WIDTH-GHR_WIDTH){1'b0}}, update_ghr_i};
                 end else begin : gen_xor_tage_index_fold
@@ -619,7 +355,6 @@ module enhanced_bpu #(
                          fold_bit < TAGE_INDEX_WIDTH;
                          fold_bit = fold_bit + 1) begin : gen_tage_index_fold_bit
                         wire [GHR_WIDTH-1:0] predictor_terms;
-                        wire [GHR_WIDTH-1:0] alternate_terms;
                         wire [GHR_WIDTH-1:0] update_terms;
 
                         for (genvar hist_bit = 0;
@@ -629,20 +364,15 @@ module enhanced_bpu #(
                                 ((hist_bit % TAGE_INDEX_WIDTH) == fold_bit)) begin
                                 assign predictor_terms[hist_bit] =
                                     predictor_ghr[hist_bit];
-                                assign alternate_terms[hist_bit] =
-                                    alternate_predictor_ghr[hist_bit];
                                 assign update_terms[hist_bit] = update_ghr_i[hist_bit];
                             end else begin
                                 assign predictor_terms[hist_bit] = 1'b0;
-                                assign alternate_terms[hist_bit] = 1'b0;
                                 assign update_terms[hist_bit] = 1'b0;
                             end
                         end
 
                         assign tage_pred_idx_fold[pred_t][fold_bit] =
                             ^predictor_terms;
-                        assign tage_alt_idx_fold[pred_t][fold_bit] =
-                            ^alternate_terms;
                         assign tage_upd_idx_fold[pred_t][fold_bit] =
                             ^update_terms;
                     end
@@ -651,21 +381,16 @@ module enhanced_bpu #(
                 if (TABLE_HIST_LEN <= 0) begin : gen_zero_tage_tag_fold
                     assign tage_pred_tag_fold[pred_t] =
                         {TAGE_TAG_WIDTH{1'b0}};
-                    assign tage_alt_tag_fold[pred_t] =
-                        {TAGE_TAG_WIDTH{1'b0}};
                     assign tage_upd_tag_fold[pred_t] =
                         {TAGE_TAG_WIDTH{1'b0}};
                 end else if ((TABLE_HIST_LEN >= GHR_WIDTH) &&
                              (GHR_WIDTH == TAGE_TAG_WIDTH)) begin : gen_direct_tage_tag_fold
                     assign tage_pred_tag_fold[pred_t] = predictor_ghr;
-                    assign tage_alt_tag_fold[pred_t] = alternate_predictor_ghr;
                     assign tage_upd_tag_fold[pred_t] = update_ghr_i;
                 end else if ((TABLE_HIST_LEN >= GHR_WIDTH) &&
                              (GHR_WIDTH < TAGE_TAG_WIDTH)) begin : gen_extend_tage_tag_fold
                     assign tage_pred_tag_fold[pred_t] =
                         {{(TAGE_TAG_WIDTH-GHR_WIDTH){1'b0}}, predictor_ghr};
-                    assign tage_alt_tag_fold[pred_t] =
-                        {{(TAGE_TAG_WIDTH-GHR_WIDTH){1'b0}}, alternate_predictor_ghr};
                     assign tage_upd_tag_fold[pred_t] =
                         {{(TAGE_TAG_WIDTH-GHR_WIDTH){1'b0}}, update_ghr_i};
                 end else begin : gen_xor_tage_tag_fold
@@ -673,7 +398,6 @@ module enhanced_bpu #(
                          fold_bit < TAGE_TAG_WIDTH;
                          fold_bit = fold_bit + 1) begin : gen_tage_tag_fold_bit
                         wire [GHR_WIDTH-1:0] predictor_terms;
-                        wire [GHR_WIDTH-1:0] alternate_terms;
                         wire [GHR_WIDTH-1:0] update_terms;
 
                         for (genvar hist_bit = 0;
@@ -683,20 +407,15 @@ module enhanced_bpu #(
                                 ((hist_bit % TAGE_TAG_WIDTH) == fold_bit)) begin
                                 assign predictor_terms[hist_bit] =
                                     predictor_ghr[hist_bit];
-                                assign alternate_terms[hist_bit] =
-                                    alternate_predictor_ghr[hist_bit];
                                 assign update_terms[hist_bit] = update_ghr_i[hist_bit];
                             end else begin
                                 assign predictor_terms[hist_bit] = 1'b0;
-                                assign alternate_terms[hist_bit] = 1'b0;
                                 assign update_terms[hist_bit] = 1'b0;
                             end
                         end
 
                         assign tage_pred_tag_fold[pred_t][fold_bit] =
                             ^predictor_terms;
-                        assign tage_alt_tag_fold[pred_t][fold_bit] =
-                            ^alternate_terms;
                         assign tage_upd_tag_fold[pred_t][fold_bit] =
                             ^update_terms;
                     end
@@ -723,53 +442,6 @@ module enhanced_bpu #(
                     (tage_pred_ctr[pred_t] == WEAK_TAKEN);
                 assign pred_useful_zero_vec[pred_t] =
                     (tage_pred_useful[pred_t] == 2'b00);
-                assign alt_tage_idx[pred_t] =
-                    alt_pc_tage_idx ^ tage_alt_idx_fold[pred_t];
-                assign alt_tage_tag[pred_t] =
-                    alt_pc_tage_tag ^ tage_alt_tag_fold[pred_t];
-                assign alt_tage_pred_tag[pred_t] =
-                    alt_tage_pred_entry[pred_t][
-                        TAGE_TAG_LSB +: TAGE_TAG_WIDTH];
-                assign alt_tage_pred_ctr[pred_t] =
-                    alt_tage_pred_entry[pred_t][TAGE_CTR_LSB +: 2];
-                assign alt_tage_pred_useful[pred_t] =
-                    alt_tage_pred_entry[pred_t][TAGE_USEFUL_LSB +: 2];
-                assign alt_tage_pred_valid[pred_t] =
-                    alt_tage_pred_entry[pred_t][TAGE_VALID_LSB];
-                assign alt_pred_hit_vec[pred_t] =
-                    tage_init_done && alt_tage_pred_valid[pred_t] &&
-                    (alt_tage_pred_tag[pred_t] == alt_tage_tag[pred_t]);
-                assign alt_pred_ctr_taken_vec[pred_t] =
-                    alt_tage_pred_ctr[pred_t][1];
-                assign alt_pred_ctr_weak_vec[pred_t] =
-                    (alt_tage_pred_ctr[pred_t] == WEAK_NOT_TAKEN) ||
-                    (alt_tage_pred_ctr[pred_t] == WEAK_TAKEN);
-                assign alt_pred_useful_zero_vec[pred_t] =
-                    (alt_tage_pred_useful[pred_t] == 2'b00);
-                assign successor_tage_idx[pred_t] =
-                    successor_pc_tage_idx ^ tage_pred_idx_fold[pred_t];
-                assign successor_tage_tag[pred_t] =
-                    successor_pc_tage_tag ^ tage_pred_tag_fold[pred_t];
-                assign successor_tage_pred_tag[pred_t] =
-                    successor_tage_pred_entry[pred_t][
-                        TAGE_TAG_LSB +: TAGE_TAG_WIDTH];
-                assign successor_tage_pred_ctr[pred_t] =
-                    successor_tage_pred_entry[pred_t][TAGE_CTR_LSB +: 2];
-                assign successor_tage_pred_useful[pred_t] =
-                    successor_tage_pred_entry[pred_t][TAGE_USEFUL_LSB +: 2];
-                assign successor_tage_pred_valid[pred_t] =
-                    successor_tage_pred_entry[pred_t][TAGE_VALID_LSB];
-                assign successor_pred_hit_vec[pred_t] =
-                    tage_init_done && successor_tage_pred_valid[pred_t] &&
-                    (successor_tage_pred_tag[pred_t] ==
-                     successor_tage_tag[pred_t]);
-                assign successor_pred_ctr_taken_vec[pred_t] =
-                    successor_tage_pred_ctr[pred_t][1];
-                assign successor_pred_ctr_weak_vec[pred_t] =
-                    (successor_tage_pred_ctr[pred_t] == WEAK_NOT_TAKEN) ||
-                    (successor_tage_pred_ctr[pred_t] == WEAK_TAKEN);
-                assign successor_pred_useful_zero_vec[pred_t] =
-                    (successor_tage_pred_useful[pred_t] == 2'b00);
             end
 
             // 赋值会对变宽 TAGE 向量补零该向量扩展表达式不能使用复制次数：受支持的四表配置会生成零次复制
@@ -780,6 +452,8 @@ module enhanced_bpu #(
             wire base_direction =
                 bht_weak ? btfn_pred_taken : bht_pred_taken;
 
+            // 最高编号命中表提供方向预测。若该表项处于弱状态且 useful 为零，
+            // 则直接采用编号更低的第一个命中表的原始计数器结果。
             wire pred_fallback3 = pred_hit_pad[2] ? pred_taken_pad[2] :
                                   pred_hit_pad[1] ? pred_taken_pad[1] :
                                   pred_hit_pad[0] ? pred_taken_pad[0] :
@@ -802,172 +476,6 @@ module enhanced_bpu #(
                 ((pred_weak_pad[0] && pred_useful_zero_pad[0]) ?
                     bht_pred_taken : pred_taken_pad[0]) :
                 base_direction;
-
-            wire [3:0] alt_pred_hit_pad = alt_pred_hit_vec;
-            wire [3:0] alt_pred_taken_pad = alt_pred_ctr_taken_vec;
-            wire [3:0] alt_pred_weak_pad = alt_pred_ctr_weak_vec;
-            wire [3:0] alt_pred_useful_zero_pad = alt_pred_useful_zero_vec;
-            wire alt_base_direction =
-                alt_bht_weak ? alt_btfn_pred_taken : alt_bht_pred_taken;
-
-            wire alt_pred_fallback3 =
-                alt_pred_hit_pad[2] ? alt_pred_taken_pad[2] :
-                alt_pred_hit_pad[1] ? alt_pred_taken_pad[1] :
-                alt_pred_hit_pad[0] ? alt_pred_taken_pad[0] :
-                                      alt_bht_pred_taken;
-            wire alt_pred_fallback2 =
-                alt_pred_hit_pad[1] ? alt_pred_taken_pad[1] :
-                alt_pred_hit_pad[0] ? alt_pred_taken_pad[0] :
-                                      alt_bht_pred_taken;
-            wire alt_pred_fallback1 =
-                alt_pred_hit_pad[0] ? alt_pred_taken_pad[0] :
-                                      alt_bht_pred_taken;
-            assign alt_tage_pred_taken = alt_pred_hit_pad[3] ?
-                ((alt_pred_weak_pad[3] && alt_pred_useful_zero_pad[3]) ?
-                    alt_pred_fallback3 : alt_pred_taken_pad[3]) :
-                alt_pred_hit_pad[2] ?
-                ((alt_pred_weak_pad[2] && alt_pred_useful_zero_pad[2]) ?
-                    alt_pred_fallback2 : alt_pred_taken_pad[2]) :
-                alt_pred_hit_pad[1] ?
-                ((alt_pred_weak_pad[1] && alt_pred_useful_zero_pad[1]) ?
-                    alt_pred_fallback1 : alt_pred_taken_pad[1]) :
-                alt_pred_hit_pad[0] ?
-                ((alt_pred_weak_pad[0] && alt_pred_useful_zero_pad[0]) ?
-                    alt_bht_pred_taken : alt_pred_taken_pad[0]) :
-                alt_base_direction;
-
-            wire [3:0] successor_pred_hit_pad = successor_pred_hit_vec;
-            wire [3:0] successor_pred_taken_pad = successor_pred_ctr_taken_vec;
-            wire [3:0] successor_pred_weak_pad = successor_pred_ctr_weak_vec;
-            wire [3:0] successor_pred_useful_zero_pad =
-                successor_pred_useful_zero_vec;
-            wire successor_base_direction =
-                successor_bht_weak ? successor_btfn_pred_taken :
-                                     successor_bht_pred_taken;
-
-            wire successor_pred_fallback3 =
-                successor_pred_hit_pad[2] ? successor_pred_taken_pad[2] :
-                successor_pred_hit_pad[1] ? successor_pred_taken_pad[1] :
-                successor_pred_hit_pad[0] ? successor_pred_taken_pad[0] :
-                                            successor_bht_pred_taken;
-            wire successor_pred_fallback2 =
-                successor_pred_hit_pad[1] ? successor_pred_taken_pad[1] :
-                successor_pred_hit_pad[0] ? successor_pred_taken_pad[0] :
-                                            successor_bht_pred_taken;
-            wire successor_pred_fallback1 =
-                successor_pred_hit_pad[0] ? successor_pred_taken_pad[0] :
-                                            successor_bht_pred_taken;
-            assign successor_tage_pred_taken = successor_pred_hit_pad[3] ?
-                ((successor_pred_weak_pad[3] &&
-                  successor_pred_useful_zero_pad[3]) ?
-                    successor_pred_fallback3 : successor_pred_taken_pad[3]) :
-                successor_pred_hit_pad[2] ?
-                ((successor_pred_weak_pad[2] &&
-                  successor_pred_useful_zero_pad[2]) ?
-                    successor_pred_fallback2 : successor_pred_taken_pad[2]) :
-                successor_pred_hit_pad[1] ?
-                ((successor_pred_weak_pad[1] &&
-                  successor_pred_useful_zero_pad[1]) ?
-                    successor_pred_fallback1 : successor_pred_taken_pad[1]) :
-                successor_pred_hit_pad[0] ?
-                ((successor_pred_weak_pad[0] &&
-                  successor_pred_useful_zero_pad[0]) ?
-                    successor_bht_pred_taken : successor_pred_taken_pad[0]) :
-                successor_base_direction;
-
-            assign tage_normal_hit_context = pred_hit_pad;
-            assign tage_normal_taken_context = pred_taken_pad;
-            assign tage_normal_weak_context = pred_weak_pad;
-            assign tage_normal_useful_zero_context =
-                pred_useful_zero_pad;
-            assign tage_normal_raw_bht_context = bht_pred_taken;
-            assign tage_normal_base_context = base_direction;
-            assign tage_alt_hit_context = alt_pred_hit_pad;
-            assign tage_alt_taken_context = alt_pred_taken_pad;
-            assign tage_alt_weak_context = alt_pred_weak_pad;
-            assign tage_alt_useful_zero_context =
-                alt_pred_useful_zero_pad;
-            assign tage_alt_raw_bht_context = alt_bht_pred_taken;
-            assign tage_alt_base_context = alt_base_direction;
-            assign tage_successor_hit_context = successor_pred_hit_pad;
-            assign tage_successor_taken_context = successor_pred_taken_pad;
-            assign tage_successor_weak_context = successor_pred_weak_pad;
-            assign tage_successor_useful_zero_context =
-                successor_pred_useful_zero_pad;
-            assign tage_successor_raw_bht_context =
-                successor_bht_pred_taken;
-            assign tage_successor_base_context = successor_base_direction;
-            wire lookup_tage_fallback3 =
-                lookup_tage_hit_context[2] ? lookup_tage_taken_context[2] :
-                lookup_tage_hit_context[1] ? lookup_tage_taken_context[1] :
-                lookup_tage_hit_context[0] ? lookup_tage_taken_context[0] :
-                                              lookup_tage_raw_bht_context;
-            wire lookup_tage_fallback2 =
-                lookup_tage_hit_context[1] ? lookup_tage_taken_context[1] :
-                lookup_tage_hit_context[0] ? lookup_tage_taken_context[0] :
-                                              lookup_tage_raw_bht_context;
-            wire lookup_tage_fallback1 =
-                lookup_tage_hit_context[0] ? lookup_tage_taken_context[0] :
-                                              lookup_tage_raw_bht_context;
-            assign lookup_tage_context_direction =
-                lookup_tage_hit_context[3] ?
-                ((lookup_tage_weak_context[3] &&
-                  lookup_tage_useful_zero_context[3]) ?
-                    lookup_tage_fallback3 : lookup_tage_taken_context[3]) :
-                lookup_tage_hit_context[2] ?
-                ((lookup_tage_weak_context[2] &&
-                  lookup_tage_useful_zero_context[2]) ?
-                    lookup_tage_fallback2 : lookup_tage_taken_context[2]) :
-                lookup_tage_hit_context[1] ?
-                ((lookup_tage_weak_context[1] &&
-                  lookup_tage_useful_zero_context[1]) ?
-                    lookup_tage_fallback1 : lookup_tage_taken_context[1]) :
-                lookup_tage_hit_context[0] ?
-                ((lookup_tage_weak_context[0] &&
-                  lookup_tage_useful_zero_context[0]) ?
-                    lookup_tage_raw_bht_context :
-                    lookup_tage_taken_context[0]) :
-                lookup_tage_base_context;
-            wire alt_lookup_tage_fallback3 =
-                alt_lookup_tage_hit_context[2] ?
-                    alt_lookup_tage_taken_context[2] :
-                alt_lookup_tage_hit_context[1] ?
-                    alt_lookup_tage_taken_context[1] :
-                alt_lookup_tage_hit_context[0] ?
-                    alt_lookup_tage_taken_context[0] :
-                    alt_lookup_tage_raw_bht_context;
-            wire alt_lookup_tage_fallback2 =
-                alt_lookup_tage_hit_context[1] ?
-                    alt_lookup_tage_taken_context[1] :
-                alt_lookup_tage_hit_context[0] ?
-                    alt_lookup_tage_taken_context[0] :
-                    alt_lookup_tage_raw_bht_context;
-            wire alt_lookup_tage_fallback1 =
-                alt_lookup_tage_hit_context[0] ?
-                    alt_lookup_tage_taken_context[0] :
-                    alt_lookup_tage_raw_bht_context;
-            assign alt_lookup_tage_context_direction =
-                alt_lookup_tage_hit_context[3] ?
-                ((alt_lookup_tage_weak_context[3] &&
-                  alt_lookup_tage_useful_zero_context[3]) ?
-                    alt_lookup_tage_fallback3 :
-                    alt_lookup_tage_taken_context[3]) :
-                alt_lookup_tage_hit_context[2] ?
-                ((alt_lookup_tage_weak_context[2] &&
-                  alt_lookup_tage_useful_zero_context[2]) ?
-                    alt_lookup_tage_fallback2 :
-                    alt_lookup_tage_taken_context[2]) :
-                alt_lookup_tage_hit_context[1] ?
-                ((alt_lookup_tage_weak_context[1] &&
-                  alt_lookup_tage_useful_zero_context[1]) ?
-                    alt_lookup_tage_fallback1 :
-                    alt_lookup_tage_taken_context[1]) :
-                alt_lookup_tage_hit_context[0] ?
-                ((alt_lookup_tage_weak_context[0] &&
-                  alt_lookup_tage_useful_zero_context[0]) ?
-                    alt_lookup_tage_raw_bht_context :
-                    alt_lookup_tage_taken_context[0]) :
-                alt_lookup_tage_base_context;
 
             wire [TAGE_INDEX_WIDTH-1:0] upd_base =
                 update_pc_i[TAGE_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS];
@@ -1163,7 +671,8 @@ module enhanced_bpu #(
             end
 
             genvar table_t;
-            // 每张表使用自身折叠索引和标签，写入广播到预测所需的 RAM 副本
+            // 每张 TAGE 表保留一份可综合为分布式 RAM 的双读端存储。
+            // 两个读端分别服务当前预测和训练读取旧表项。
             for (table_t = 0; table_t < TAGE_TABLE_COUNT; table_t = table_t + 1) begin : gen_tage_table
                 wire [1:0] provider_wr_useful =
                     (!tage_miss && (upd_pred == tage_real_taken_q)) ?
@@ -1196,7 +705,7 @@ module enhanced_bpu #(
                     tage_wr_entry_q[table_t] <= tage_wr_entry[table_t];
                 end
 
-                // 四个读地址使用一份通用四读一写异步 RAM；写入广播到各副本，
+                // 单表版本只保存当前预测和训练所需的两个异步读端。
                 // 初始化与同址前递仍留在表旁，避免将训练控制扩展到 RAM 接口。
                 wire [TAGE_INDEX_WIDTH-1:0] tage_ram_write_idx =
                     tage_init_done ? tage_wr_idx_q[table_t] : tage_init_idx;
@@ -1208,21 +717,12 @@ module enhanced_bpu #(
                 wire tage_pred_forward =
                     tage_init_done && tage_wr_q[table_t] &&
                     (tage_wr_idx_q[table_t] == tage_idx[table_t]);
-                wire tage_alt_pred_forward =
-                    tage_init_done && tage_wr_q[table_t] &&
-                    (tage_wr_idx_q[table_t] == alt_tage_idx[table_t]);
-                wire tage_successor_pred_forward =
-                    tage_init_done && tage_wr_q[table_t] &&
-                    (tage_wr_idx_q[table_t] == successor_tage_idx[table_t]);
                 wire tage_update_forward =
                     tage_init_done && tage_wr_q[table_t] &&
                     tage_wr_update_index_match_q[table_t];
                 wire [TAGE_ENTRY_WIDTH-1:0] tage_pred_entry_mem;
-                wire [TAGE_ENTRY_WIDTH-1:0] tage_alt_pred_entry_mem;
-                wire [TAGE_ENTRY_WIDTH-1:0] tage_successor_pred_entry_mem;
                 wire [TAGE_ENTRY_WIDTH-1:0] tage_update_entry_mem;
-
-                gnrl_ram_4r1w_async #(
+                gnrl_ram_2r1w_async #(
                     .DATA_WIDTH (TAGE_ENTRY_WIDTH),
                     .ADDR_WIDTH (TAGE_INDEX_WIDTH),
                     .DEPTH      (TAGE_ENTRIES)
@@ -1233,21 +733,12 @@ module enhanced_bpu #(
                     .write_data_i   (tage_ram_write_entry),
                     .read0_addr_i   (tage_idx[table_t]),
                     .read0_data_o   (tage_pred_entry_mem),
-                    .read1_addr_i   (alt_tage_idx[table_t]),
-                    .read1_data_o   (tage_alt_pred_entry_mem),
-                    .read2_addr_i   (successor_tage_idx[table_t]),
-                    .read2_data_o   (tage_successor_pred_entry_mem),
-                    .read3_addr_i   (upd_idx[table_t]),
-                    .read3_data_o   (tage_update_entry_mem)
+                    .read1_addr_i   (upd_idx[table_t]),
+                    .read1_data_o   (tage_update_entry_mem)
                 );
 
                 assign tage_pred_entry[table_t] = tage_pred_forward ?
                     tage_wr_entry_q[table_t] : tage_pred_entry_mem;
-                assign alt_tage_pred_entry[table_t] = tage_alt_pred_forward ?
-                    tage_wr_entry_q[table_t] : tage_alt_pred_entry_mem;
-                assign successor_tage_pred_entry[table_t] =
-                    tage_successor_pred_forward ? tage_wr_entry_q[table_t] :
-                    tage_successor_pred_entry_mem;
                 assign tage_upd_entry[table_t] = tage_update_forward ?
                     tage_wr_entry_q[table_t] : tage_update_entry_mem;
             end
@@ -1267,31 +758,6 @@ module enhanced_bpu #(
 
         end else begin : gen_no_tage
             assign tage_pred_taken = bht_weak ? btfn_pred_taken : bht_pred_taken;
-            assign alt_tage_pred_taken =
-                alt_bht_weak ? alt_btfn_pred_taken : alt_bht_pred_taken;
-            assign successor_tage_pred_taken =
-                successor_bht_weak ? successor_btfn_pred_taken :
-                                     successor_bht_pred_taken;
-            assign tage_normal_hit_context = 4'b0000;
-            assign tage_normal_taken_context = 4'b0000;
-            assign tage_normal_weak_context = 4'b0000;
-            assign tage_normal_useful_zero_context = 4'b0000;
-            assign tage_normal_raw_bht_context = 1'b0;
-            assign tage_normal_base_context = 1'b0;
-            assign tage_alt_hit_context = 4'b0000;
-            assign tage_alt_taken_context = 4'b0000;
-            assign tage_alt_weak_context = 4'b0000;
-            assign tage_alt_useful_zero_context = 4'b0000;
-            assign tage_alt_raw_bht_context = 1'b0;
-            assign tage_alt_base_context = 1'b0;
-            assign tage_successor_hit_context = 4'b0000;
-            assign tage_successor_taken_context = 4'b0000;
-            assign tage_successor_weak_context = 4'b0000;
-            assign tage_successor_useful_zero_context = 4'b0000;
-            assign tage_successor_raw_bht_context = 1'b0;
-            assign tage_successor_base_context = 1'b0;
-            assign lookup_tage_context_direction = 1'b0;
-            assign alt_lookup_tage_context_direction = 1'b0;
         end
     endgenerate
 
@@ -1299,19 +765,6 @@ module enhanced_bpu #(
         ENABLE_BPU_TAGE ? tage_pred_taken :
         (bht_weak ? btfn_pred_taken : bht_pred_taken);
     wire branch_dir_pred = loop_pred_ready ? loop_pred_taken : base_branch_dir_pred;
-    wire alt_base_branch_dir_pred =
-        ENABLE_BPU_TAGE ? alt_tage_pred_taken :
-        (alt_bht_weak ? alt_btfn_pred_taken : alt_bht_pred_taken);
-    wire alt_branch_dir_pred =
-        alt_loop_pred_ready ? alt_loop_pred_taken :
-                              alt_base_branch_dir_pred;
-    wire successor_base_branch_dir_pred =
-        ENABLE_BPU_TAGE ? successor_tage_pred_taken :
-        (successor_bht_weak ? successor_btfn_pred_taken :
-                              successor_bht_pred_taken);
-    wire successor_branch_dir_pred =
-        successor_loop_pred_ready ? successor_loop_pred_taken :
-                                    successor_base_branch_dir_pred;
     wire ras_nonempty = RAS_ENABLED && |ras_sp;
     wire [RAS_PTR_WIDTH-1:0] ras_top_ptr =
         ras_sp - {{(RAS_PTR_WIDTH-1){1'b0}}, 1'b1};
@@ -1320,22 +773,27 @@ module enhanced_bpu #(
                        {RAS_INDEX_WIDTH{1'b0}};
     wire [`INST_ADDR_WIDTH-1:0] ras_target =
         ras_nonempty ? ras_stack[ras_top_index] : btb_hit_target;
-    wire [`INST_ADDR_WIDTH-1:0] alt_ras_target =
-        ras_nonempty ? ras_stack[ras_top_index] : alt_btb_hit_target;
     reg predict_taken;
     reg predict_branch;
     reg predict_jalr;
     reg [`INST_ADDR_WIDTH-1:0] predict_target;
-    reg alt_predict_taken;
-    reg alt_predict_branch;
-    reg alt_predict_jalr;
-    reg [`INST_ADDR_WIDTH-1:0] alt_predict_target;
-    wire successor_predict_taken;
-    wire successor_predict_branch;
-    wire successor_predict_jalr;
+    // C 扩展和固定宽度取指分别在下面的生成块中提供已发布的预测结果。
+    // 固定宽度模式由寄存的 qPC/qGHR 驱动唯一的异步预测表，异步表在本拍
+    // 组合地产生对应 qPC 的预测结果。
+    wire published_pred_taken;
+    wire published_pred_branch;
+    wire published_pred_jalr;
+    wire [`INST_ADDR_WIDTH-1:0] published_pred_target;
+    wire [GHR_WIDTH-1:0] published_pred_ghr;
     wire fetch_meta_live_taken;
     wire fetch_meta_live_branch;
     wire fetch_meta_live_jalr;
+    wire [GHR_WIDTH-1:0] fetch_meta_live_ghr;
+    // 固定宽度模式在“预测错误时回滚的地址”或中断入口之后，需要先跳过
+    // 该地址本身的预测。该标志只由 BPU 已寄存的
+    // `suspend_after_jump_active` 形成；它只依赖 IFU 已寄存的一拍恢复标记和
+    // BPU 的背压保持状态，不依赖当前周期的 BRU、AXI 或取指元数据控制。
+    wire prediction_suspended;
 
     // 当前候选先按 BTB 类别生成基础预测，再叠加方向预测器的结果
     always_comb begin
@@ -1374,598 +832,38 @@ module enhanced_bpu #(
         end
     end
 
-    // 替代候选独立计算，供错误方向恢复时直接使用而无需重新读取预测表
-    always_comb begin
-        alt_predict_taken = 1'b0;
-        alt_predict_branch = 1'b0;
-        alt_predict_jalr = 1'b0;
-        alt_predict_target = alt_btb_hit_target;
+    assign branch_taken_o =
+        pc_valid_i && !prediction_suspended && published_pred_taken;
+    assign branch_addr_o = prediction_suspended ?
+        {`INST_ADDR_WIDTH{1'b0}} : published_pred_target;
+    assign pred_taken_o =
+        pc_valid_i && !prediction_suspended && published_pred_taken;
+    assign is_pred_branch_o =
+        pc_valid_i && !prediction_suspended && published_pred_branch;
+    assign is_pred_jalr_o =
+        pc_valid_i && !prediction_suspended && published_pred_jalr;
+    // 当 BPU 已进入“跳过回滚地址或中断入口预测”的状态时，首个取指请求
+    // 只携带保存的 GHR；taken、分支类别、JALR 类别和目标地址全部置零。
+    // 这样该地址的 AXI 元数据不会错误复用重定向前查询地址的预测结果。
+    // 跳转修正发生的同一周期，AXI 仍可能握手接受跳转前 PC 的请求。该请求所属
+    // 批次会在下一周期由 AXI 清理逻辑丢弃，因此这里保留它原始的预测类别，避免
+    // 当前跳转控制进入预测元数据 RAM 的数据输入。真正可见的“预测错误时回滚的
+    // 地址”或中断入口请求发生在 `prediction_suspended` 有效期间，类别和目标
+    // 仍会被下面的门控置为中性值。
+    assign fetch_meta_live_taken =
+        !prediction_suspended && published_pred_taken;
+    assign fetch_meta_live_branch =
+        !prediction_suspended && published_pred_branch;
+    assign fetch_meta_live_jalr =
+        !prediction_suspended && published_pred_jalr;
+    assign pred_target_o = prediction_suspended ?
+        {`INST_ADDR_WIDTH{1'b0}} : published_pred_target;
+    assign pred_ghr_o = fetch_meta_live_ghr;
 
-        if (alt_btb_hit) begin
-            unique case (alt_btb_hit_kind)
-                `BPKIND_BRANCH: begin
-                    alt_predict_taken = alt_branch_dir_pred;
-                    alt_predict_branch = alt_branch_dir_pred;
-                end
-                `BPKIND_JAL,
-                `BPKIND_CALL: begin
-                    alt_predict_taken = 1'b1;
-                    alt_predict_target = alt_btb_hit_target;
-                end
-                `BPKIND_RET: begin
-                    alt_predict_taken = 1'b1;
-                    alt_predict_jalr = 1'b1;
-                    alt_predict_target = alt_ras_target;
-                end
-                `BPKIND_INDIRECT,
-                `BPKIND_ICALL: begin
-                    alt_predict_taken = 1'b1;
-                    alt_predict_jalr = 1'b1;
-                    alt_predict_target = alt_btb_hit_target;
-                end
-                default: begin
-                end
-            endcase
-        end
-    end
-
-    // 在最终寄存位置仅译码一次下一地址 BTB尤其是 successor_branch_dir_pred 不再含第二份标签命中/类别判断，
-    // 标签比较器只驱动一层浅资格条件，而非资格条件、方向选择器、资格条件的串接
-    wire successor_is_branch = successor_btb_hit &&
-        (successor_btb_hit_kind == `BPKIND_BRANCH);
-    wire successor_is_jal = successor_btb_hit &&
-        ((successor_btb_hit_kind == `BPKIND_JAL) ||
-         (successor_btb_hit_kind == `BPKIND_CALL));
-    wire successor_is_ret = successor_btb_hit &&
-        (successor_btb_hit_kind == `BPKIND_RET);
-    wire successor_is_indirect = successor_btb_hit &&
-        ((successor_btb_hit_kind == `BPKIND_INDIRECT) ||
-         (successor_btb_hit_kind == `BPKIND_ICALL));
-    wire predict_is_branch = btb_hit &&
-        (btb_hit_kind == `BPKIND_BRANCH);
-    wire predict_is_unconditional = btb_hit &&
-        ((btb_hit_kind == `BPKIND_JAL) ||
-         (btb_hit_kind == `BPKIND_CALL) ||
-         (btb_hit_kind == `BPKIND_RET) ||
-         (btb_hit_kind == `BPKIND_INDIRECT) ||
-         (btb_hit_kind == `BPKIND_ICALL));
-    wire alt_predict_is_branch = alt_btb_hit &&
-        (alt_btb_hit_kind == `BPKIND_BRANCH);
-    wire alt_predict_is_unconditional = alt_btb_hit &&
-        ((alt_btb_hit_kind == `BPKIND_JAL) ||
-         (alt_btb_hit_kind == `BPKIND_CALL) ||
-         (alt_btb_hit_kind == `BPKIND_RET) ||
-         (alt_btb_hit_kind == `BPKIND_INDIRECT) ||
-         (alt_btb_hit_kind == `BPKIND_ICALL));
-    wire successor_branch_taken =
-        successor_is_branch && successor_branch_dir_pred;
-
-    assign successor_predict_taken = successor_branch_taken ||
-        successor_is_jal || successor_is_ret || successor_is_indirect;
-    assign successor_predict_branch = successor_branch_taken;
-    assign successor_predict_jalr =
-        successor_is_ret || successor_is_indirect;
-    // 固定宽度取指预读顺序和替代候选，压缩指令模式继续使用原有单地址流程
-    generate
-        if (!ENABLE_C) begin : gen_sequential_lookahead
-            reg                        lookup_pred_valid_r;
-            reg [`INST_ADDR_WIDTH-1:0] lookup_pred_sequential_r;
-            // 并行捕获 BTB 控制和分支方向寄存 Q 侧重建结果与原跳转及分支数据项相同，
-            // 任一 D 输入均不同时包含 TAGE 主预测器网络和最终 BTB 类别/命中译码
-            // 并行捕获初始化资格化的 BTB 有效位及原始标签匹配/类别输出Q 侧资格条件用一个 LUT 重建精确命中类别，
-            // 任一 D 端点均不同时含标签比较器和类别/选中路译码
-            reg                        lookup_pred_btb_valid_r;
-            reg                        lookup_pred_btb_tag_match_r;
-            reg                        lookup_pred_unconditional_kind_r;
-            reg                        lookup_pred_branch_kind_r;
-            wire                       lookup_pred_direction_r;
-            reg [TAGE_LOOKUP_CONTEXT_WIDTH-1:0]
-                                       lookup_tage_normal_context_r;
-            reg [TAGE_LOOKUP_CONTEXT_WIDTH-1:0]
-                                       lookup_tage_successor_context_r;
-            reg                        lookup_tage_successor_selected_r;
-            // 在命中资格化的无条件跳转有效位旁保存原始间接类别对两个寄存 Q 位进行资格控制与原 D 侧标签命中/类别译码等价，
-            // 但可使 BTB 标签比较器不进入该端点
-            reg                        lookup_pred_jalr_kind_r;
-            reg [`INST_ADDR_WIDTH-1:0] lookup_pred_target_r;
-            // 返回目标与 BTB 目标分别存入数据组一位选择器仅在 lookup_pred_taken_r 有效时有意义；
-            // 将 RAS/BTB 选择移出宽目标 D 组合锥，可避免把下一地址标签比较放在 32 个端点之前
-            reg [`INST_ADDR_WIDTH-1:0] lookup_pred_return_target_r;
-            reg                        lookup_pred_return_kind_r;
-            reg [BTB_INDEX_WIDTH-1:0]
-                                       lookup_pred_target_btb_idx_r;
-            reg [BTB_INDEX_WIDTH-1:0]
-                                       lookup_pred_return_btb_idx_r;
-            reg [GHR_WIDTH-1:0]        lookup_pred_ghr_r;
-            reg                        alt_lookup_pred_valid_r;
-            reg [`INST_ADDR_WIDTH-1:0] alt_lookup_pred_sequential_r;
-            // 备用请求来自已寄存的发射数据项，但其异步 TAGE 查询需要经过完整预测器和 BTB 译码
-            // 与常规前瞻路相同，并行捕获原始方向上下文和 BTB 类别，再从 Q 输出重建跳转/分支而不增加可见流水级
-            reg                        alt_lookup_pred_btb_valid_r;
-            reg                        alt_lookup_pred_btb_tag_match_r;
-            reg                        alt_lookup_pred_unconditional_kind_r;
-            reg                        alt_lookup_pred_branch_kind_r;
-            wire                       alt_lookup_pred_direction_r;
-            reg [TAGE_LOOKUP_CONTEXT_WIDTH-1:0]
-                                       alt_lookup_tage_context_r;
-            reg                        alt_lookup_pred_jalr_kind_r;
-            reg [`INST_ADDR_WIDTH-1:0] alt_lookup_pred_target_r;
-            reg [GHR_WIDTH-1:0]        alt_lookup_pred_ghr_r;
-            reg                        alt_lookup_selected_r;
-            // 该副本刻意不复位：在配套有效标志被选择前会被忽略；省略复位可让面向 RAM 的副本与可复位处理器预测数据项保持独立，
-            // 无需实现专用属性
-            reg [`INST_ADDR_WIDTH-1:0] alt_successor_lookup_pc_r;
-            reg [BTB_INDEX_WIDTH-1:0]
-                                       alt_successor_lookup_btb_idx_r;
-            // The successor lookup only consumes this address after the
-            // separately registered hit/valid controls accept the alternate
-            // prediction.  Form its data from the local BTB entry directly:
-            // only returns select the RAS target, while every other kind uses
-            // the stored BTB target.  This keeps the alternate tag compare
-            // out of the two wide successor-register D cones without changing
-            // the tag-qualified prediction controls.
-            wire alt_successor_is_return =
-                alt_btb_hit_kind == `BPKIND_RET;
-            wire [`INST_ADDR_WIDTH-1:0] alt_successor_target_d =
-                alt_successor_is_return ? alt_ras_target : alt_btb_hit_target;
-            wire [BTB_INDEX_WIDTH-1:0] alt_successor_btb_idx_d =
-                alt_successor_target_d[
-                    BTB_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] ^
-                (BTB_INDEX_FOLD_ACTIVE ?
-                    BTB_INDEX_WIDTH'({5'b0, alt_successor_target_d[9],
-                                      alt_successor_target_d[10]}) :
-                    {BTB_INDEX_WIDTH{1'b0}});
-            wire [`INST_ADDR_WIDTH-1:0] reset_lookup_pc =
-                `PC_RESET_ADDR + `INST_ADDR_WIDTH'd4;
-            wire [BTB_INDEX_WIDTH-1:0] reset_lookup_btb_idx =
-                reset_lookup_pc[
-                    BTB_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] ^
-                (BTB_INDEX_FOLD_ACTIVE ?
-                    BTB_INDEX_WIDTH'(
-                        {5'b0, reset_lookup_pc[9], reset_lookup_pc[10]}) :
-                    {BTB_INDEX_WIDTH{1'b0}});
-            wire [BTB_INDEX_WIDTH-1:0] lookup_recovery_btb_idx =
-                recovery_lookup_pc[
-                    BTB_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] ^
-                (BTB_INDEX_FOLD_ACTIVE ?
-                    BTB_INDEX_WIDTH'({5'b0, recovery_lookup_pc[9],
-                                      recovery_lookup_pc[10]}) :
-                    {BTB_INDEX_WIDTH{1'b0}});
-
-            // 常规恢复仅在 IFU 的 PC 寄存位置已保存恢复有效标志及目标 PC 后才在此可见它屏蔽陈旧路一拍，
-            // 并查询修正 PC 已寄存的 +4 下一地址直接条件恢复不会置位该有效标志，继续使用并行备用路且不增加气泡
-            wire lookup_match = lookup_pred_valid_r &&
-                                !lookup_recovery_valid_i;
-            wire alt_lookup_match = alt_lookup_selected_r &&
-                                    alt_lookup_pred_valid_r &&
-                                    !lookup_recovery_valid_i;
-            wire use_alt_lookup = alt_lookup_selected_r &&
-                                  !lookup_recovery_valid_i;
-            assign lookup_tage_normal_context_bank =
-                lookup_tage_normal_context_r;
-            assign lookup_tage_successor_context_bank =
-                lookup_tage_successor_context_r;
-            assign alt_lookup_tage_context_bank =
-                alt_lookup_tage_context_r;
-            assign lookup_tage_successor_selected_bank =
-                lookup_tage_successor_selected_r;
-            wire selected_lookup_match = use_alt_lookup ?
-                alt_lookup_match : lookup_match;
-            wire lookup_pred_retimed_direction = ENABLE_BPU_TAGE ?
-                (lookup_loop_ready_context ? lookup_loop_taken_context :
-                                             lookup_tage_context_direction) :
-                lookup_pred_direction_r;
-            wire lookup_pred_hit_r = lookup_pred_btb_valid_r &&
-                lookup_pred_btb_tag_match_r;
-            wire lookup_pred_unconditional_r = lookup_pred_hit_r &&
-                lookup_pred_unconditional_kind_r;
-            wire lookup_pred_branch_r =
-                lookup_pred_hit_r && lookup_pred_branch_kind_r &&
-                lookup_pred_retimed_direction;
-            wire lookup_pred_taken_r =
-                lookup_pred_unconditional_r || lookup_pred_branch_r;
-            wire alt_lookup_pred_retimed_direction = ENABLE_BPU_TAGE ?
-                (alt_lookup_loop_ready_context ?
-                    alt_lookup_loop_taken_context :
-                    alt_lookup_tage_context_direction) :
-                alt_lookup_pred_direction_r;
-            wire alt_lookup_pred_hit_r = alt_lookup_pred_btb_valid_r &&
-                alt_lookup_pred_btb_tag_match_r;
-            wire alt_lookup_pred_unconditional_r = alt_lookup_pred_hit_r &&
-                alt_lookup_pred_unconditional_kind_r;
-            wire alt_lookup_pred_branch_r =
-                alt_lookup_pred_hit_r && alt_lookup_pred_branch_kind_r &&
-                alt_lookup_pred_retimed_direction;
-            wire alt_lookup_pred_taken_r =
-                alt_lookup_pred_unconditional_r ||
-                alt_lookup_pred_branch_r;
-            wire selected_lookup_taken = use_alt_lookup ?
-                alt_lookup_pred_taken_r : lookup_pred_taken_r;
-            wire selected_lookup_branch = use_alt_lookup ?
-                alt_lookup_pred_branch_r : lookup_pred_branch_r;
-            wire lookup_pred_jalr_r = lookup_pred_unconditional_r &&
-                lookup_pred_jalr_kind_r;
-            wire alt_lookup_pred_jalr_r =
-                alt_lookup_pred_unconditional_r &&
-                alt_lookup_pred_jalr_kind_r;
-            wire selected_lookup_jalr = use_alt_lookup ?
-                alt_lookup_pred_jalr_r : lookup_pred_jalr_r;
-            wire lookup_pred_return_selected_r =
-                lookup_pred_unconditional_r &&
-                lookup_pred_return_kind_r;
-            wire [`INST_ADDR_WIDTH-1:0] normal_lookup_target =
-                lookup_pred_return_selected_r ?
-                    lookup_pred_return_target_r : lookup_pred_target_r;
-            wire [`INST_ADDR_WIDTH-1:0] selected_lookup_target =
-                use_alt_lookup ? alt_lookup_pred_target_r :
-                                 normal_lookup_target;
-            wire [`INST_ADDR_WIDTH-1:0] normal_lookup_sequential =
-                lookup_recovery_valid_i ?
-                    recovery_lookup_pc :
-                    lookup_pred_sequential_r;
-            wire [`INST_ADDR_WIDTH-1:0] selected_lookup_sequential =
-                use_alt_lookup ? alt_lookup_pred_sequential_r :
-                                 normal_lookup_sequential;
-            wire [GHR_WIDTH-1:0] selected_lookup_ghr = use_alt_lookup ?
-                alt_lookup_pred_ghr_r : lookup_pred_ghr_r;
-            wire use_lookup = pc_valid_i && selected_lookup_match;
-
-            // 并行读取两个已寄存的下一地址候选当前预测的跳转/有效状态仅在该目标寄存沿选择两份已计算数据项，
-            // 不再选择 RAM 地址或穿过 TAGE
-            assign predictor_pc = selected_lookup_sequential;
-            assign successor_predictor_pc = selected_lookup_target;
-            // 返回目标与原始 BTB 目标分别存入数据组为下一地址 RAM 选择已寄存 Q 侧目标，
-            // 使捕获预测数据项与 capture_predictor_pc 对应同一 PC，也不会把活动 RAS/标签/类别选择器放回宽预测数据项 D 组合锥
-            assign successor_predictor_lookup_pc = use_alt_lookup ?
-                alt_successor_lookup_pc_r : normal_lookup_target;
-            wire [BTB_INDEX_WIDTH-1:0] normal_successor_btb_idx =
-                lookup_pred_return_selected_r ?
-                    lookup_pred_return_btb_idx_r :
-                    lookup_pred_target_btb_idx_r;
-            assign successor_btb_idx = use_alt_lookup ?
-                alt_successor_lookup_btb_idx_r :
-                normal_successor_btb_idx;
-            wire capture_successor_lane =
-                selected_lookup_match && selected_lookup_taken;
-            wire [`INST_ADDR_WIDTH-1:0] capture_predictor_pc =
-                capture_successor_lane ? successor_predictor_pc : predictor_pc;
-            wire [`INST_ADDR_WIDTH-1:0] predictor_sequential_pc =
-                predictor_pc + `INST_ADDR_WIDTH'd4;
-            wire [`INST_ADDR_WIDTH-1:0] successor_predictor_sequential_pc =
-                successor_predictor_pc + `INST_ADDR_WIDTH'd4;
-            wire [`INST_ADDR_WIDTH-1:0] capture_predictor_sequential_pc =
-                capture_successor_lane ? successor_predictor_sequential_pc :
-                                         predictor_sequential_pc;
-            wire capture_predict_btb_valid = btb_init_done &&
-                (capture_successor_lane ? successor_btb_hit_valid :
-                                          btb_hit_valid);
-            wire capture_predict_btb_tag_match = capture_successor_lane ?
-                successor_btb_tag_match : btb_tag_match;
-            wire capture_predict_hit = capture_predict_btb_valid &&
-                capture_predict_btb_tag_match;
-            wire capture_predict_unconditional_kind =
-                capture_successor_lane ?
-                    ((successor_btb_hit_kind == `BPKIND_JAL) ||
-                     (successor_btb_hit_kind == `BPKIND_CALL) ||
-                     (successor_btb_hit_kind == `BPKIND_RET) ||
-                     (successor_btb_hit_kind == `BPKIND_INDIRECT) ||
-                     (successor_btb_hit_kind == `BPKIND_ICALL)) :
-                    ((btb_hit_kind == `BPKIND_JAL) ||
-                     (btb_hit_kind == `BPKIND_CALL) ||
-                     (btb_hit_kind == `BPKIND_RET) ||
-                     (btb_hit_kind == `BPKIND_INDIRECT) ||
-                     (btb_hit_kind == `BPKIND_ICALL));
-            wire capture_predict_branch_kind = capture_successor_lane ?
-                (successor_btb_hit_kind == `BPKIND_BRANCH) :
-                (btb_hit_kind == `BPKIND_BRANCH);
-            wire capture_predict_direction = capture_successor_lane ?
-                successor_branch_dir_pred : branch_dir_pred;
-            wire capture_predict_unconditional = capture_predict_hit &&
-                capture_predict_unconditional_kind;
-            wire capture_predict_branch = capture_predict_hit &&
-                capture_predict_branch_kind && capture_predict_direction;
-            wire capture_predict_jalr_kind = capture_successor_lane ?
-                ((successor_btb_hit_kind == `BPKIND_RET) ||
-                 (successor_btb_hit_kind == `BPKIND_INDIRECT) ||
-                 (successor_btb_hit_kind == `BPKIND_ICALL)) :
-                ((btb_hit_kind == `BPKIND_RET) ||
-                 (btb_hit_kind == `BPKIND_INDIRECT) ||
-                 (btb_hit_kind == `BPKIND_ICALL));
-            // 两个查询路均在宽数据组捕获原始 BTB 目标RET 在下一拍选择并行寄存的 RAS 数据组，
-            // 使常规标签/类别/返回译码不进入全部 32 个目标 D 输入，与下一地址路径相同
-            // 仅按类别的下一地址选择器在标签未命中时仍安全：此时 successor_predict_taken 为假，
-            // 所有目标输出及下一地址路径均被处理器忽略
-            wire [`INST_ADDR_WIDTH-1:0] capture_predict_target =
-                capture_successor_lane ? successor_btb_hit_target :
-                                         btb_hit_target;
-            wire capture_predict_return_kind = ras_nonempty &&
-                (capture_successor_lane ?
-                    (successor_btb_hit_kind == `BPKIND_RET) :
-                    (btb_hit_kind == `BPKIND_RET));
-            wire capture_predict_return = capture_predict_unconditional &&
-                capture_predict_return_kind;
-            wire [BTB_INDEX_WIDTH-1:0] capture_predict_target_btb_idx =
-                capture_predict_target[
-                    BTB_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] ^
-                (BTB_INDEX_FOLD_ACTIVE ?
-                    BTB_INDEX_WIDTH'({5'b0, capture_predict_target[9],
-                                      capture_predict_target[10]}) :
-                    {BTB_INDEX_WIDTH{1'b0}});
-            wire [`INST_ADDR_WIDTH-1:0] capture_predict_return_target =
-                ras_stack[ras_top_index];
-            wire [BTB_INDEX_WIDTH-1:0] capture_predict_return_btb_idx =
-                capture_predict_return_target[
-                    BTB_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] ^
-                (BTB_INDEX_FOLD_ACTIVE ?
-                    BTB_INDEX_WIDTH'({5'b0, capture_predict_return_target[9],
-                                      capture_predict_return_target[10]}) :
-                    {BTB_INDEX_WIDTH{1'b0}});
-
-            // 发射模块给出已寄存备用路后，立即在下一地址存储器旁捕获备用目标较晚的已解析分支有效位只选择已本地保存的地址，
-            // 不会使能或写入这组宽寄存器
-            always_ff @(posedge clk) begin
-                if (lookahead_alt_valid_i) begin
-                    alt_successor_lookup_pc_r <= alt_successor_target_d;
-                    alt_successor_lookup_btb_idx_r <=
-                        alt_successor_btb_idx_d;
-                end
-            end
-
-            // 原始 BTB 方向状态仅由非 TAGE 预测器使用，只为该能力生成TAGE 使用下方寄存的主预测器上下文，
-            // 不应在每个启用实例中生成两个无用方向触发器
-            if (ENABLE_BPU_TAGE) begin : gen_tage_direction_context
-                assign lookup_pred_direction_r = 1'b0;
-                assign alt_lookup_pred_direction_r = 1'b0;
-            end else begin : gen_raw_direction_context
-                reg lookup_pred_direction_state_q;
-                reg alt_lookup_pred_direction_state_q;
-                assign lookup_pred_direction_r =
-                    lookup_pred_direction_state_q;
-                assign alt_lookup_pred_direction_r =
-                    alt_lookup_pred_direction_state_q;
-                always_ff @(posedge clk or negedge rst_n) begin
-                    if (!rst_n) begin
-                        lookup_pred_direction_state_q <= 1'b0;
-                        alt_lookup_pred_direction_state_q <= 1'b0;
-                    end else begin
-                        if (lookup_advance_i) begin
-                            lookup_pred_direction_state_q <=
-                                capture_predict_direction;
-                        end else if (lookup_recovery_valid_i) begin
-                            lookup_pred_direction_state_q <= 1'b0;
-                        end
-                        if (lookahead_alt_valid_i) begin
-                            alt_lookup_pred_direction_state_q <=
-                                alt_branch_dir_pred;
-                        end
-                    end
-                end
-            end
-
-            // 全部 RAM 地址在分支解析前形成顺序/跳转路跟随已寄存 IFU 投机状态，备用路从发射数据项寄存器读取相反直接条件 PC
-            // 非备用处理器跳转修正先在 IFU 的 PC 寄存器中登记，解析拍不能驱动 BPU 状态或 RAM 地址
-            always_ff @(posedge clk or negedge rst_n) begin
-                if (!rst_n) begin
-                    lookup_pred_valid_r <= 1'b0;
-                    lookup_pred_sequential_r <= reset_lookup_pc;
-                    lookup_pred_btb_valid_r <= 1'b0;
-                    lookup_pred_btb_tag_match_r <= 1'b0;
-                    lookup_pred_unconditional_kind_r <= 1'b0;
-                    lookup_pred_branch_kind_r <= 1'b0;
-                    lookup_tage_normal_context_r <=
-                        {TAGE_LOOKUP_CONTEXT_WIDTH{1'b0}};
-                    lookup_tage_successor_context_r <=
-                        {TAGE_LOOKUP_CONTEXT_WIDTH{1'b0}};
-                    lookup_tage_successor_selected_r <= 1'b0;
-                    lookup_pred_jalr_kind_r <= 1'b0;
-                    lookup_pred_target_r <= reset_lookup_pc;
-                    // 此数据项只会随可复位返回类别有效位被选择，但仍一并初始化若该成员不复位而配套控制有效位复位，
-                    // Vivado 会为目标选择器推断互相冲突的置位/复位意图
-                    lookup_pred_return_target_r <= reset_lookup_pc;
-                    lookup_pred_return_kind_r <= 1'b0;
-                    lookup_pred_target_btb_idx_r <= reset_lookup_btb_idx;
-                    lookup_pred_return_btb_idx_r <= reset_lookup_btb_idx;
-                    lookup_pred_ghr_r <= {GHR_WIDTH{1'b0}};
-                    alt_lookup_pred_valid_r <= 1'b0;
-                    alt_lookup_pred_sequential_r <=
-                        `PC_RESET_ADDR + `INST_ADDR_WIDTH'd4;
-                    alt_lookup_pred_btb_valid_r <= 1'b0;
-                    alt_lookup_pred_btb_tag_match_r <= 1'b0;
-                    alt_lookup_pred_unconditional_kind_r <= 1'b0;
-                    alt_lookup_pred_branch_kind_r <= 1'b0;
-                    alt_lookup_tage_context_r <=
-                        {TAGE_LOOKUP_CONTEXT_WIDTH{1'b0}};
-                    alt_lookup_pred_jalr_kind_r <= 1'b0;
-                    alt_lookup_pred_target_r <=
-                        `PC_RESET_ADDR + `INST_ADDR_WIDTH'd4;
-                    alt_lookup_pred_ghr_r <= {GHR_WIDTH{1'b0}};
-                    alt_lookup_selected_r <= 1'b0;
-                end else begin
-                    // 复位是唯一无效状态当前拍的跳转修正控制不进入该 D 输入；寄存恢复有效位在下方本地数据项修正前，
-                    // 以组合方式屏蔽陈旧路
-                    lookup_pred_valid_r <= 1'b1;
-                    // 普通跳转后的第一个周期只记录修正 PC 的顺序地址，并把原有
-                    // 查询结果标记为无效。下一次请求再使用这个已稳定的地址读取
-                    // 预测表，避免 IFU 的 PC 寄存器直接驱动 BTB 标签比较寄存器。
-                    // 条件分支方向错误使用备用查询数据，不会进入本分支。
-                    if (lookup_recovery_valid_i && !lookup_advance_i) begin
-                        lookup_pred_sequential_r <=
-                            recovery_lookup_pc;
-                        lookup_pred_btb_valid_r <= 1'b0;
-                        lookup_pred_btb_tag_match_r <= 1'b0;
-                        lookup_pred_unconditional_kind_r <= 1'b0;
-                        lookup_pred_branch_kind_r <= 1'b0;
-                        lookup_tage_normal_context_r <=
-                            {TAGE_LOOKUP_CONTEXT_WIDTH{1'b0}};
-                        lookup_tage_successor_context_r <=
-                            {TAGE_LOOKUP_CONTEXT_WIDTH{1'b0}};
-                        lookup_tage_successor_selected_r <= 1'b0;
-                        lookup_pred_jalr_kind_r <= 1'b0;
-                        lookup_pred_target_r <=
-                            recovery_lookup_pc;
-                        lookup_pred_target_btb_idx_r <=
-                            lookup_recovery_btb_idx;
-                        lookup_pred_return_btb_idx_r <=
-                            lookup_recovery_btb_idx;
-                        lookup_pred_return_kind_r <= 1'b0;
-                        lookup_pred_ghr_r <= ghr;
-                    end else if (lookup_advance_i) begin
-                        lookup_pred_sequential_r <=
-                            capture_predictor_sequential_pc;
-                        lookup_pred_btb_valid_r <=
-                            capture_predict_btb_valid;
-                        lookup_pred_btb_tag_match_r <=
-                            capture_predict_btb_tag_match;
-                        lookup_pred_unconditional_kind_r <=
-                            capture_predict_unconditional_kind;
-                        lookup_pred_branch_kind_r <=
-                            capture_predict_branch_kind;
-                        lookup_tage_normal_context_r <= {
-                            tage_normal_hit_context,
-                            tage_normal_taken_context,
-                            tage_normal_weak_context,
-                            tage_normal_useful_zero_context,
-                            tage_normal_raw_bht_context,
-                            tage_normal_base_context,
-                            loop_pred_ready,
-                            loop_pred_taken
-                        };
-                        lookup_tage_successor_context_r <= {
-                            tage_successor_hit_context,
-                            tage_successor_taken_context,
-                            tage_successor_weak_context,
-                            tage_successor_useful_zero_context,
-                            tage_successor_raw_bht_context,
-                            tage_successor_base_context,
-                            successor_loop_pred_ready,
-                            successor_loop_pred_taken
-                        };
-                        lookup_tage_successor_selected_r <=
-                            capture_successor_lane;
-                        lookup_pred_jalr_kind_r <=
-                            capture_predict_jalr_kind;
-                        lookup_pred_target_r <= capture_predict_target;
-                        lookup_pred_target_btb_idx_r <=
-                            capture_predict_target_btb_idx;
-                        lookup_pred_return_target_r <=
-                            capture_predict_return_target;
-                        lookup_pred_return_btb_idx_r <=
-                            capture_predict_return_btb_idx;
-                        lookup_pred_return_kind_r <=
-                            capture_predict_return_kind;
-                        lookup_pred_ghr_r <= predictor_ghr;
-                    end
-                    if (lookahead_alt_select_i) begin
-                        alt_lookup_selected_r <= 1'b1;
-                    end else if (lookup_recovery_valid_i ||
-                                 lookup_advance_i) begin
-                        alt_lookup_selected_r <= 1'b0;
-                    end
-                    if (lookahead_alt_valid_i) begin
-                        // 条件分支专用 PC 修正与处理器 PC 一样优先于同拍 AXI 保持；否则保持期间维持此数据项，
-                        // 它可能是条件分支专用 PC 修正后唯一匹配的预测
-                        alt_lookup_pred_valid_r <= 1'b1;
-                        alt_lookup_pred_sequential_r <=
-                            alternate_predictor_pc + `INST_ADDR_WIDTH'd4;
-                        alt_lookup_pred_btb_valid_r <=
-                            btb_init_done && alt_btb_hit_valid;
-                        alt_lookup_pred_btb_tag_match_r <=
-                            alt_btb_tag_match;
-                        alt_lookup_pred_unconditional_kind_r <=
-                            (alt_btb_hit_kind == `BPKIND_JAL) ||
-                            (alt_btb_hit_kind == `BPKIND_CALL) ||
-                            (alt_btb_hit_kind == `BPKIND_RET) ||
-                            (alt_btb_hit_kind == `BPKIND_INDIRECT) ||
-                            (alt_btb_hit_kind == `BPKIND_ICALL);
-                        alt_lookup_pred_branch_kind_r <=
-                            (alt_btb_hit_kind == `BPKIND_BRANCH);
-                        alt_lookup_tage_context_r <= {
-                            tage_alt_hit_context,
-                            tage_alt_taken_context,
-                            tage_alt_weak_context,
-                            tage_alt_useful_zero_context,
-                            tage_alt_raw_bht_context,
-                            tage_alt_base_context,
-                            alt_loop_pred_ready,
-                            alt_loop_pred_taken
-                        };
-                        alt_lookup_pred_jalr_kind_r <=
-                            (alt_btb_hit_kind == `BPKIND_RET) ||
-                            (alt_btb_hit_kind == `BPKIND_INDIRECT) ||
-                            (alt_btb_hit_kind == `BPKIND_ICALL);
-                        alt_lookup_pred_target_r <= alt_predict_target;
-                        alt_lookup_pred_ghr_r <= alternate_predictor_ghr;
-                    end else if (lookup_advance_i) begin
-                        alt_lookup_pred_valid_r <= 1'b0;
-                    end
-                end
-            end
-
-
-            assign branch_taken_o = pc_select_enable_i &&
-                                    selected_lookup_match &&
-                                    selected_lookup_taken;
-            assign branch_addr_o = selected_lookup_match ?
-                                   selected_lookup_target :
-                                   (pc_i + `INST_ADDR_WIDTH'd4);
-            assign lookahead_taken_o = selected_lookup_match &&
-                                       selected_lookup_taken;
-            // 仅在 lookahead_taken_o 置位时使用顺序路拥有自己的寄存总线，因此未命中不能在下一次预测器查询前，
-            // 将 pc+4 重新引入该目标总线
-            assign lookahead_target_o = selected_lookup_target;
-            assign lookahead_sequential_o = selected_lookup_sequential;
-            assign pred_taken_o = use_lookup && selected_lookup_taken;
-            assign is_pred_branch_o = use_lookup && selected_lookup_branch;
-            assign is_pred_jalr_o = use_lookup && selected_lookup_jalr;
-            // 已接收的非跳转修正请求必然置位 pc_valid_i，因此这些未门控状态位与该请求写入的预测方向、目标地址和类别相同
-            // 较晚到达跳转修正时 AXI 地址槽在同一沿失效；允许无效槽捕获寄存状态位，可使跳转修正有效组合锥远离每个预测信息 RAM 数据输入
-            assign fetch_meta_live_taken =
-                selected_lookup_match && selected_lookup_taken;
-            assign fetch_meta_live_branch =
-                selected_lookup_match && selected_lookup_branch;
-            assign fetch_meta_live_jalr =
-                selected_lookup_match && selected_lookup_jalr;
-            assign pred_target_o = selected_lookup_match ?
-                                   selected_lookup_target :
-                                   (pc_i + `INST_ADDR_WIDTH'd4);
-            assign pred_ghr_o = selected_lookup_match ?
-                                selected_lookup_ghr : ghr;
-        end else begin : gen_direct_c_prediction
-            assign predictor_pc = pc_i;
-            assign lookup_tage_normal_context_bank =
-                {TAGE_LOOKUP_CONTEXT_WIDTH{1'b0}};
-            assign lookup_tage_successor_context_bank =
-                {TAGE_LOOKUP_CONTEXT_WIDTH{1'b0}};
-            assign alt_lookup_tage_context_bank =
-                {TAGE_LOOKUP_CONTEXT_WIDTH{1'b0}};
-            assign lookup_tage_successor_selected_bank = 1'b0;
-            assign successor_predictor_pc = pc_i;
-            assign successor_predictor_lookup_pc = pc_i;
-            assign successor_btb_idx =
-                pc_i[BTB_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] ^
-                (BTB_INDEX_FOLD_ACTIVE ?
-                    BTB_INDEX_WIDTH'({5'b0, pc_i[9], pc_i[10]}) :
-                    {BTB_INDEX_WIDTH{1'b0}});
-            assign branch_taken_o = pc_valid_i && predict_taken;
-            assign branch_addr_o = predict_target;
-            assign lookahead_taken_o = predict_taken;
-            assign lookahead_target_o = predict_target;
-            assign lookahead_sequential_o =
-                pc_i + `INST_ADDR_WIDTH'd4;
-            assign pred_taken_o = pc_valid_i && predict_taken;
-            assign is_pred_branch_o = pc_valid_i && predict_branch;
-            assign is_pred_jalr_o = pc_valid_i && predict_jalr;
-            assign fetch_meta_live_taken = predict_taken;
-            assign fetch_meta_live_branch = predict_branch;
-            assign fetch_meta_live_jalr = predict_jalr;
-            assign pred_target_o = predict_target;
-            assign pred_ghr_o = ghr;
-        end
-    endgenerate
-
-    // 请求地址、预测方向、目标类别和命中状态保持至对应 AXI 响应若响应须等待较早指令，按原 AXI 本地预测信息数组的方式，
-    // 将寄存数据项复制到指令 FIFO 槽并发地址写和响应复制使用非阻塞语义，故响应总是观察到旧槽值
-    // 取指预测信息 FIFO 将请求拍的预测方向、目标地址和类别随地址和指令传递到响应拍
+    // 每个已接受的 AXI 读地址都要保存与该地址对应的预测方向、控制流类别、
+    // 目标地址和 GHR，直到同一请求的指令响应到达。地址 FIFO 与指令 FIFO 使用
+    // 相同的槽编号传递这份元数据；地址写入与响应侧复制均使用非阻塞赋值，因此
+    // 响应在同一时钟沿只能观察到写入前的槽内容，不会与新请求交叉配对。
     generate
         if (!ENABLE_C) begin : gen_fetch_meta_fifo
             localparam int FETCH_META_WIDTH =
@@ -1974,8 +872,9 @@ module enhanced_bpu #(
                 fetch_meta_live_taken,
                 fetch_meta_live_branch,
                 fetch_meta_live_jalr,
-                pred_target_o,
-                pred_ghr_o
+                prediction_suspended ? {`INST_ADDR_WIDTH{1'b0}} :
+                                       pred_target_o,
+                fetch_meta_live_ghr
             };
             reg [FETCH_META_WIDTH-1:0] fetch_addr_meta [0:1];
             reg [FETCH_META_WIDTH-1:0] fetch_inst_meta [0:1];
@@ -2022,7 +921,6 @@ module enhanced_bpu #(
         {(update_kind_i != `BPKIND_INVALID),
          update_backward_i, update_btb_tag, update_kind_i, update_target_i};
     wire update_is_branch = update_valid_i && (update_kind_i == `BPKIND_BRANCH);
-    wire update_is_control = update_valid_i && (update_kind_i != `BPKIND_INVALID);
     wire update_backward = update_backward_i;
     wire [1:0] bht_update_ctr = real_taken_i ?
         ((bht_update_ctr_raw == STRONG_TAKEN) ?
@@ -2030,8 +928,6 @@ module enhanced_bpu #(
         ((bht_update_ctr_raw == STRONG_NOT_TAKEN) ?
             bht_update_ctr_raw : bht_update_ctr_raw - 2'b01);
 
-    // 三条 BHT 查询副本初始化后始终接收同一写地址和数据。训练读只需保留
-    // 一次，另外两个读口用于正常和备用预测查询，避免重复的更新读 RAM。
     // 初始化写优先于训练写，与原单端口数组的同沿语义保持一致。
     wire bht_write_enable = !bht_init_done || update_is_branch;
     wire [BHT_INDEX_WIDTH-1:0] bht_write_idx =
@@ -2050,21 +946,6 @@ module enhanced_bpu #(
         .write_data_i   (bht_write_entry),
         .read0_addr_i   (bht_idx),
         .read0_data_o   (bht_ctr_raw),
-        .read1_addr_i   (alt_bht_idx),
-        .read1_data_o   (alt_bht_ctr_raw)
-    );
-
-    gnrl_ram_2r1w_async #(
-        .DATA_WIDTH (2),
-        .ADDR_WIDTH (BHT_INDEX_WIDTH),
-        .DEPTH      (BHT_ENTRIES)
-    ) u_bht_successor (
-        .clk            (clk),
-        .write_enable_i (bht_write_enable),
-        .write_addr_i   (bht_write_idx),
-        .write_data_i   (bht_write_entry),
-        .read0_addr_i   (successor_bht_idx),
-        .read0_data_o   (successor_bht_ctr_raw),
         .read1_addr_i   (update_bht_idx),
         .read1_data_o   (bht_update_ctr_raw)
     );
@@ -2088,32 +969,6 @@ module enhanced_bpu #(
         .write_data_i   (btb_write_entry),
         .read_addr_i    (btb_idx),
         .read_data_o    (btb_hit_entry)
-    );
-
-    gnrl_ram_1r1w_async #(
-        .DATA_WIDTH (BTB_ENTRY_WIDTH),
-        .ADDR_WIDTH (BTB_INDEX_WIDTH),
-        .DEPTH      (BTB_SETS)
-    ) u_btb_alt (
-        .clk            (clk),
-        .write_enable_i (btb_write_enable),
-        .write_addr_i   (btb_write_idx),
-        .write_data_i   (btb_write_entry),
-        .read_addr_i    (alt_btb_idx),
-        .read_data_o    (alt_btb_hit_entry)
-    );
-
-    gnrl_ram_1r1w_async #(
-        .DATA_WIDTH (BTB_ENTRY_WIDTH),
-        .ADDR_WIDTH (BTB_INDEX_WIDTH),
-        .DEPTH      (BTB_SETS)
-    ) u_btb_successor (
-        .clk            (clk),
-        .write_enable_i (btb_write_enable),
-        .write_addr_i   (btb_write_idx),
-        .write_data_i   (btb_write_entry),
-        .read_addr_i    (successor_btb_idx),
-        .read_data_o    (successor_btb_hit_entry)
     );
 
     wire [LOOP_INDEX_WIDTH-1:0] loop_update_index =
@@ -2173,12 +1028,167 @@ module enhanced_bpu #(
         end
     end
 
-    // BHT 与 RAS 时序块维护全局历史、返回栈和方向计数器的架构顺序
+    // 压缩指令模式使用提交顺序的全局历史；固定宽度模式将查询地址和投机
+    // 历史成对保存。两组状态由静态参数隔离，未选中的寄存器不会进入硬件。
+    generate
+        if (ENABLE_C) begin : gen_c_predictor_state
+            reg [GHR_WIDTH-1:0] c_ghr_q;
+            wire [GHR_WIDTH-1:0] c_ghr_after_update;
+            wire c_update_is_control =
+                update_valid_i && (update_kind_i != `BPKIND_INVALID);
+
+            if (GHR_WIDTH == 1) begin : gen_single_bit_c_ghr_update
+                assign c_ghr_after_update = real_taken_i;
+            end else begin : gen_multi_bit_c_ghr_update
+                assign c_ghr_after_update =
+                    {c_ghr_q[GHR_WIDTH-2:0], real_taken_i};
+            end
+
+            // 训练在当前时钟沿写入时，当前查询可见的历史与更新后的状态保持一致。
+            assign predictor_ghr =
+                (update_valid_i && (update_kind_i != `BPKIND_INVALID)) ?
+                c_ghr_after_update : c_ghr_q;
+            assign predictor_pc = pc_i;
+            assign published_pred_taken = predict_taken;
+            assign published_pred_branch = predict_branch;
+            assign published_pred_jalr = predict_jalr;
+            assign published_pred_target = predict_target;
+            assign published_pred_ghr = predictor_ghr;
+            assign fetch_meta_live_ghr = predictor_ghr;
+            assign prediction_suspended = 1'b0;
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    c_ghr_q <= {GHR_WIDTH{1'b0}};
+                end else if (c_update_is_control) begin
+                    c_ghr_q <= c_ghr_after_update;
+                end
+            end
+        end else begin : gen_no_c_predictor_state
+            // 固定宽度模式保存下一次查询的地址和条件分支历史。下一周期由
+            // 这组寄存器驱动唯一的异步 BTB、BHT 和 TAGE 读取。
+            reg [`INST_ADDR_WIDTH-1:0] query_pc_q;
+            reg [GHR_WIDTH-1:0]        query_ghr_q;
+            // 每一拍保存当前查询历史的上一拍值。IFU 的恢复标记在 BRU 或中断
+            // 改写架构 PC 后才于下一拍到达本模块；因此标记首次有效时，这个值正是
+            // 地址改写发生前的查询历史。它是查询状态快照，不是与发生重定向的那条
+            // 指令绑定的精确提交历史；若要精确恢复，需要另行提供与 BRU 对齐的
+            // 历史信息。
+            reg [GHR_WIDTH-1:0]        previous_query_ghr_q;
+            // IFU 的一拍恢复标记在 AXI 读地址通道背压时不足以覆盖整个恢复窗口。
+            // 此寄存器只在“预测错误时回滚的地址”或中断入口尚未完成 AXI 地址
+            // 握手时延长预测关闭状态；它不接收当前 BRU 的组合控制。
+            reg                        suspend_after_jump_hold_q;
+            wire [GHR_WIDTH-1:0]       query_ghr_after_predict;
+            wire                        normal_query_pred_taken;
+            wire [`INST_ADDR_WIDTH-1:0] normal_query_pc_next;
+            wire [`INST_ADDR_WIDTH-1:0] suspend_after_jump_query_pc;
+            wire [GHR_WIDTH-1:0]       suspend_after_jump_query_ghr;
+            wire                        suspend_after_jump_active;
+            wire                        normal_query_advance;
+
+            // 只有已识别为条件分支的预测结果会推进查询历史。条件方向错误
+            // 由下方的专用恢复分支写入执行级已经计算好的历史值。
+            if (GHR_WIDTH == 1) begin : gen_single_bit_query_ghr
+                assign query_ghr_after_predict = branch_dir_pred;
+            end else begin : gen_multi_bit_query_ghr
+                assign query_ghr_after_predict =
+                    {query_ghr_q[GHR_WIDTH-2:0], branch_dir_pred};
+            end
+
+            assign predictor_pc = query_pc_q;
+            assign predictor_ghr = query_ghr_q;
+            assign published_pred_taken = predict_taken;
+            assign published_pred_branch = predict_branch;
+            assign published_pred_jalr = predict_jalr;
+            assign published_pred_target = predict_target;
+            assign published_pred_ghr = query_ghr_q;
+
+            // 普通取指的 qPC 后继在预测器内部形成：预测为跳转时采用最终目标
+            // 地址，顺序执行时采用当前 qPC 加 4。这里故意不使用 pc_valid_i：
+            // pc_valid_i 会因 BRU 地址重定向而被清零，若把它接入这个选择器，
+            // BRU 的控制又会进入 query_pc_q 的数据路径。这里使用的预测结果只
+            // 更新 query_pc_q；它不驱动架构取指 PC、AXI 清理或取指元数据。
+            // `published_pred_target` 已包含 RAS 选择后的 RET 目标，不能替换为
+            // 原始 BTB 目标地址。
+            assign normal_query_pred_taken = published_pred_taken;
+            assign normal_query_pc_next = normal_query_pred_taken ?
+                published_pred_target : query_pc_q + `INST_ADDR_WIDTH'd4;
+
+            // `pc_i` 是 IFU 已寄存的架构取指 PC。suspend 有效时，BPU 不查询
+            // “预测错误时回滚的地址”或中断入口本身，而是把查询地址预置为该
+            // 已寄存 PC 的顺序后继 PC+4。该加法器不接收 BRU 的跳转地址总线。
+            assign suspend_after_jump_query_pc = pc_i + `INST_ADDR_WIDTH'd4;
+
+            // 预测关闭状态由 IFU 已寄存的一拍恢复标记和本地背压保持状态组成。
+            // 没有背压时只持续一个周期；若“预测错误时回滚的地址”或中断入口
+            // 尚未完成 AXI 地址握手，本地保持状态会延长关闭时间。二者都不会
+            // 选择当前 BRU 的地址，也不参与唯一预测表的读地址选择。
+            assign suspend_after_jump_active = suspend_after_jump_token_i ||
+                                                suspend_after_jump_hold_q;
+            assign prediction_suspended = suspend_after_jump_active;
+            assign normal_query_advance = lookup_advance_i &&
+                                          !suspend_after_jump_active;
+
+            // 预测被关闭时，首个回滚地址或中断入口请求携带地址改写前保存的
+            // qGHR；若背压使关闭状态延长，则 qGHR 已在首个关闭周期恢复，可直接
+            // 继续使用。其他预测元数据已在模块公共输出处置零。
+            assign fetch_meta_live_ghr = prediction_suspended ?
+                suspend_after_jump_query_ghr : query_ghr_q;
+            assign suspend_after_jump_query_ghr = suspend_after_jump_token_i ?
+                previous_query_ghr_q : query_ghr_q;
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    query_pc_q <= `PC_RESET_ADDR;
+                    query_ghr_q <= {GHR_WIDTH{1'b0}};
+                    previous_query_ghr_q <= {GHR_WIDTH{1'b0}};
+                    suspend_after_jump_hold_q <= 1'b0;
+                end else begin
+                    // 无条件保存本拍更新前的 qGHR。该寄存器的数据和写使能不依赖
+                    // 当前 BRU 或中断控制，因此它为下一拍恢复标记提供时序边界。
+                    previous_query_ghr_q <= query_ghr_q;
+
+                    // 条件方向预测错误拥有独立的早期恢复信息。中断优先时，上层
+                    // 不会同时请求该专用恢复，所以它可以取消此前因背压延长的关闭状态。
+                    if (cond_recovery_select_i) begin
+                        suspend_after_jump_hold_q <= 1'b0;
+                    end else if (suspend_after_jump_token_i) begin
+                        // 恢复标记首次有效的周期若没有 AXI 地址握手，继续关闭预测，
+                        // 直到已寄存 IFU PC 指向的回滚地址或中断入口被真正接受。
+                        suspend_after_jump_hold_q <= !lookup_advance_i;
+                    end else if (suspend_after_jump_hold_q &&
+                                 lookup_advance_i) begin
+                        suspend_after_jump_hold_q <= 1'b0;
+                    end
+
+                    if (cond_recovery_select_i) begin
+                        // 条件分支的实际下一条地址和该分支的预测历史由发射级同一项
+                        // 流水数据保存，二者在此同步更新，不经过 BRU 的实际跳转地址总线。
+                        query_pc_q <= cond_recovery_pc_i;
+                        query_ghr_q <= cond_recovery_ghr_i;
+                    end else if (suspend_after_jump_active) begin
+                        // IFU 在上一拍已经把架构 PC 写为预测错误时回滚的地址或中断
+                        // 入口。本周期 qPC 预置为这个已寄存地址的 PC+4，预测输出
+                        // 保持关闭；不会读取或转发当前 BRU 的实际跳转地址。
+                        query_pc_q <= suspend_after_jump_query_pc;
+                        query_ghr_q <= suspend_after_jump_query_ghr;
+                    end else if (normal_query_advance) begin
+                        query_pc_q <= normal_query_pc_next;
+                        if (btb_hit && (btb_hit_kind == `BPKIND_BRANCH)) begin
+                            query_ghr_q <= query_ghr_after_predict;
+                        end
+                    end
+                end
+            end
+        end
+    endgenerate
+
+    // BHT 与 RAS 时序块维护初始化和返回栈状态。
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             bht_init_done <= 1'b0;
             bht_init_idx <= {BHT_INDEX_WIDTH{1'b0}};
-            ghr <= {GHR_WIDTH{1'b0}};
             ras_sp <= {RAS_PTR_WIDTH{1'b0}};
         end else begin
             if (!bht_init_done) begin
@@ -2186,10 +1196,6 @@ module enhanced_bpu #(
                     bht_init_done <= 1'b1;
                 end
                 bht_init_idx <= bht_init_idx + 1'b1;
-            end
-
-            if (update_is_control) begin
-                ghr <= ghr_after_update;
             end
 
             if (RAS_ENABLED && update_valid_i &&

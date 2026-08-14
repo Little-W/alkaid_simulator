@@ -43,13 +43,13 @@ module ifu_axi_master #(
     // 输出
     output wire [`INST_DATA_WIDTH-1:0] inst_data_o,   // 指令数据输出
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,   // 指令地址输出
-    // 直接分支/JAL 目标在响应/FIFO 选择器前计算遗留预测器仅在关闭压缩指令时使用它；
-    // C 模式仍在流对齐后计算目标
+    // 固定宽度取指时，AXI 响应到达后先根据指令编码计算 JAL 或直接条件分支目标，再交给 FIFO 和遗留预测器
+    // 启用 C 扩展时，目标地址由指令流整理器在完成指令边界确认后计算
     output wire [`INST_ADDR_WIDTH-1:0] direct_target_o,
-    input  wire                        jalr_req_hit_i,
+    input  wire                        jalr_request_hit_i,
     output wire                        jalr_hit_meta_o,
     output wire                        inst_valid_o,  // 指令有效信号输出
-    output wire                        pc_stall_o,    // PC暂停信号输出
+    output wire                        pc_stall_o,    // PC stall 信号输出
 
     // 预测器本地请求表的地址指针和指令入队控制信号
     output wire                        meta_addr_push_o,
@@ -100,8 +100,8 @@ module ifu_axi_master #(
     wire inst_fifo_empty;  // 指令FIFO为空标志
     wire inst_fifo_full;  // 指令FIFO已满标志
 
-    // 跳转地址修正立即更新取指事务编号，但通过本地清理有效位使两个数据 FIFO 逻辑为空
-    // 物理状态在下一拍由该有效位重建，使较晚到达的跳转控制不进入 FIFO 计数和指针寄存器的组合输入
+    // 跳转地址修正到达时，`fifo_cleanup_pending_q` 立即让地址 FIFO 和指令 FIFO 对组合逻辑呈现为空
+    // 下一拍再把空指针和空计数写入实际寄存器，避免较晚到达的跳转控制直接进入多组 FIFO 状态寄存器的组合输入
     reg fifo_cleanup_pending_q;
     wire [$clog2(ADDR_FIFO_DEPTH)-1:0] addr_rd_ptr_live;
     wire [$clog2(ADDR_FIFO_DEPTH)-1:0] addr_wr_ptr_live;
@@ -192,16 +192,16 @@ module ifu_axi_master #(
 
     assign read_hsked = resp_accept && !M_AXI_RRESP[1];
 
-    // 物理批处理寄存器在本地清理有效位捕获跳转修正后一拍提交将待处理的一单位增量加入每处可见事务编号使用，
-    // 使响应过滤及请求编号保持逐拍等价，同时较晚到达的跳转修正不再进入 arid_reg 时钟使能组合锥
+    // 跳转地址修正有效时，`live_arid` 在当前周期使用比 `arid_reg` 大一的请求批次编号
+    // 下一拍再把该编号写回 `arid_reg`，使旧响应被过滤，同时避免跳转控制直接进入 `arid_reg` 的时钟使能组合逻辑
     assign live_arid = arid_reg +
         {{(ID_WIDTH-1){1'b0}}, fifo_cleanup_pending_q};
     assign resp_batch_match =
         !req_id_fifo_empty && req_id_fifo_top == live_arid;
 
     assign valid_resp = read_hsked && resp_batch_match;
-    // 固定宽度模式中，处理器执行的每条指令地址的位 0 固定为零模块复用两个既有地址存储中的该物理位保存请求拍 JALR 命中，
-    // 并在地址加法、AXI 地址输出和取指 PC 输出前，将该位恢复为零
+    // 固定宽度模式下，指令地址的位 0 恒为零，因此地址 FIFO 复用该位保存请求周期的 JALR 命中状态
+    // 形成地址加法结果、AXI 地址和取指 PC 前，先将该位恢复为零
     assign resp_addr_meta = addr_fifo[addr_rd_ptr_live];
     assign resp_addr = {
         resp_addr_meta[C_M_AXI_ADDR_WIDTH-1:1],
@@ -209,9 +209,8 @@ module ifu_axi_master #(
     };
     assign selected_inst_data = pick_inst_data(M_AXI_RDATA, resp_addr);
 
-    // 在原始 AXI 响应上译码两个 PC 相对直接控制立即数，随后才与指令 FIFO 头合并每个 FIFO 项仅保留一个目标字，
-    // 每个 FIFO 项仅保存一个目标字，以控制新增状态规模对于非直接控制指令，该目标字不会被遗留预测器读取，
-    // 因为遗留预测器的操作码和有效位条件会禁止使用它
+    // AXI 响应到达后，模块直接从指令编码译码 PC 相对的分支立即数或 JAL 立即数，并计算直接目标地址
+    // 每个指令 FIFO 槽只保存一个直接目标地址，以限制新增状态位宽；非直接控制指令不会读取该字段
     assign raw_branch_imm = {
         {(`INST_ADDR_WIDTH-12){selected_inst_data[31]}},
         selected_inst_data[7], selected_inst_data[30:25],
@@ -222,8 +221,8 @@ module ifu_axi_master #(
         selected_inst_data[19:12], selected_inst_data[20],
         selected_inst_data[30:21], 1'b0
     };
-    // JAL 和分支在指令位 3 不同其他操作码不会读取 direct_target 字段，
-    // 因此该字段对应的立即数位无需参与后续逻辑计算
+    // JAL 与条件分支在指令位 3 上取值不同，其他操作码不会读取 `direct_target` 字段
+    // 因此只需根据该位选择 JAL 或条件分支的立即数
     assign raw_direct_imm =
         selected_inst_data[3] ? raw_jal_imm : raw_branch_imm;
     assign raw_direct_target = resp_addr + raw_direct_imm;
@@ -231,7 +230,7 @@ module ifu_axi_master #(
     assign inst_fifo_pop_room = !inst_fifo_full || (!stall_axi_i && !inst_fifo_empty);
     assign inst_fifo_push_room = !inst_fifo_full;
 
-    // PC暂停信号输出 - 指令FIFO可边弹边取，只有队列或AR握手真正满时暂停PC
+    // PC stall 信号：指令 FIFO 可以边弹边取，只有队列已满或 AR 通道未完成握手时才阻止 PC 更新
     assign pc_stall_o = (M_AXI_ARVALID && !M_AXI_ARREADY) || addr_fifo_full ||
                         req_id_fifo_full || !inst_fifo_pop_room;
     assign meta_addr_push_o = push_addr_fifo;
@@ -295,7 +294,7 @@ module ifu_axi_master #(
         if (push_addr_fifo) begin
             addr_fifo[addr_push_ptr] <= {
                 M_AXI_ARADDR[`INST_ADDR_WIDTH-1:1],
-                jalr_req_hit_i
+                jalr_request_hit_i
             };
         end
 
@@ -320,8 +319,8 @@ module ifu_axi_master #(
             error_reg       <= 1'b0;
             arid_reg        <= {ID_WIDTH{1'b0}};  // 初始化ARID
         end else begin
-            // 当前拍的跳转地址修正只更新本地清理有效位live_arid 在本拍加入该位，
-            // arid_reg 在下一拍写入新编号连续出现跳转地址修正时，每拍都只增加一个编号
+            // 当前拍的跳转地址修正只置位本地清理状态，`live_arid` 在本拍使用加一后的批次编号
+            // 下一拍再把新编号写入 `arid_reg`，连续出现跳转地址修正时每拍只增加一个编号
             fifo_cleanup_pending_q <= jump_flag_i;
             if (fifo_cleanup_pending_q) begin
                 arid_reg <= live_arid;
@@ -332,8 +331,7 @@ module ifu_axi_master #(
                 error_reg <= 1'b1;
             end
 
-            // 实体化活动指令 FIFO 状态清理拍的默认分支很重要：即便没有传输，
-            // 仍将清理有效位对应的空状态复制到物理寄存器
+            // 清理状态生效时，即使本周期没有入队或出队，也要把空 FIFO 状态写入实际指针和计数寄存器
             case (inst_fifo_op)
                 2'b10: begin  // 只推入
                     inst_rd_ptr <= (inst_fifo_count_live == 0) ?
@@ -362,7 +360,7 @@ module ifu_axi_master #(
                 end
             endcase
 
-            // 以相同入队/出队规则实体化活动地址 FIFO 状态，从而在清理有效位所在拍自然保持新的目标/顺序 AR 入队及匹配响应
+            // 地址 FIFO 使用相同的入队和出队规则，因此清理状态生效时仍能正确接收新的跳转目标或顺序地址，并匹配之后的 AXI 响应
             case (addr_fifo_op)
                 2'b10: begin  // 只推入
                     addr_rd_ptr <= (addr_fifo_count_live == 0) ?
@@ -391,7 +389,7 @@ module ifu_axi_master #(
                 end
             endcase
 
-            // 请求批次FIFO管理：不受jump_flag_i控制
+            // 请求批次 FIFO 只按 AXI 地址请求和响应推进，不直接使用 `jump_flag_i` 清空
             case (req_id_fifo_op)
                 2'b10: begin  // 只推入
                     req_id_wr_ptr <= req_id_wr_ptr + 1'd1;
@@ -414,7 +412,7 @@ module ifu_axi_master #(
         end
     end
 
-    // 输出逻辑 - 当指令FIFO不空时从FIFO输出，否则直接输出
+    // 指令 FIFO 非空时输出队首指令，否则直接输出当前 AXI 响应中的指令数据
     assign inst_data_o = !inst_fifo_empty ? inst_fifo_data[inst_rd_ptr_live] : selected_inst_data;
     assign selected_inst_addr_meta = !inst_fifo_empty ?
         inst_fifo_addr[inst_rd_ptr_live] : resp_addr_meta;

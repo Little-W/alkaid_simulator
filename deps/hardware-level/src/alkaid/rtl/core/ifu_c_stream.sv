@@ -80,7 +80,7 @@ module ifu_c_stream (
         output_pending_compressed || output_fetch_upper_compressed ||
         output_fetch_low_compressed;
 
-    // 输出暂存的 16 位指令或 IF/ID 停顿时保持当前 AXI 字不变
+    // 输出暂存的 16 位指令或 IF/ID stall 时保持当前 AXI 字不变
     // 暂存的 32 位指令需要下一取指字的低半字，因此允许新数据继续进入
     assign fetch_stall_o =
         stall_i ||

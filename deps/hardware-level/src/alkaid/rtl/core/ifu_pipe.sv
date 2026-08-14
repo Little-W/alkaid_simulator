@@ -47,7 +47,7 @@ module ifu_pipe #(
 
     input wire flush_flag_i,  // 流水线冲刷标志
     input wire inst_valid_i,  // 指令有效信号
-    input wire stall_i,       // 保持信号，为1时触发器保持不更新
+    input wire stall_i,       // stall 信号，为 1 时触发器不更新
 
     output wire [`INST_DATA_WIDTH-1:0] inst_o,      // 指令内容
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o, // 指令地址
@@ -60,8 +60,8 @@ module ifu_pipe #(
     output wire                        inst_valid_o       // 输出指令有效信号
 );
 
-    // 全部配置保留指令响应寄存位置三级配置中这是 IF/EX 寄存位置：
-    // 译码与发射在这些寄存器后以组合方式进行
+    // 所有配置都保留指令响应寄存位置；三级配置中，该位置同时作为 IF/EX 寄存位置
+    // 译码与发射在这些寄存器之后以组合方式进行
     wire [`INST_DATA_WIDTH-1:0] registered_inst;
     wire [`INST_ADDR_WIDTH-1:0] registered_inst_addr;
     wire                        registered_inst_len_2;
@@ -75,8 +75,8 @@ module ifu_pipe #(
     // 直接使用flush_flag_i，不再寄存
     wire                        flush_en = flush_flag_i;
     wire                        payload_update_en = !stall_i;
-    // 将较晚已解析的跳转修正转换为本地跳转修正有效位该有效位在刷新沿后立即屏蔽 IF/ID 有效位；
-    // 下一沿在停顿未释放时实体化保持气泡，或在停顿释放时接收跳转修正后的新取指项
+    // 将较晚得到的跳转地址修正转换为本地有效位，该有效位在刷新沿后立即屏蔽 IF/ID 有效位
+    // 下一沿如果 stall 仍未解除则保持气泡，stall 解除后再接收跳转地址修正后的新取指项
     wire                        flush_pending;
     gnrl_dff #(1) flush_pending_ff (
         .clk  (clk),
@@ -84,7 +84,7 @@ module ifu_pipe #(
         .dnxt (flush_en),
         .qout (flush_pending)
     );
-    // 当前刷新不进入有效寄存器 CE 和 D 组合锥唯一强制更新来自一拍后附近寄存的跳转修正有效位
+    // 当前刷新不进入有效寄存器的 CE 和 D 输入，只有一拍后寄存的跳转修正有效位可以强制更新这些寄存器
     wire                        valid_update_en =
         payload_update_en | flush_pending;
     wire                        inst_valid_r;
