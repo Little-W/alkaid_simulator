@@ -22,9 +22,10 @@
  SOFTWARE.
  */
 
+`timescale 1 ns / 1 ps
 `include "defines.svh"
 
-// core local interruptor module
+// 核心本地中断控制模块
 module clint #(
     parameter int PIPELINE_STAGES = 5
 ) (
@@ -32,23 +33,23 @@ module clint #(
     input wire clk,
     input wire rst_n,
 
-    // from id
+    // 来自 IDU 的系统指令控制信息
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,
     input wire [ `REG_DATA_WIDTH-1:0] inst_data_i,  // 非法指令内容
     input wire                        inst_valid_i, // 指令有效标志
 
-    // from ex
+    // 来自 EXU 的异常和跳转处理信息
     input wire                        jump_flag_i,
     input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,
     input wire                        atom_opt_busy_i, // 原子操作忙标志
 
-    // 添加系统操作输入端口
+    // 系统操作输入端口接收 ECALL、EBREAK 和 MRET 等需要由 CLINT 处理的控制请求
     input wire sys_op_ecall_i,
     input wire sys_op_ebreak_i,
     input wire sys_op_mret_i,
     input wire illegal_inst_i,     // 非法指令
-    input wire misaligned_load_i,  // Misaligned Load异常输入端口
-    input wire misaligned_store_i, // Misaligned Store异常输入端口
+    input wire misaligned_load_i,  // 未对齐加载异常输入端口
+    input wire misaligned_store_i, // 未对齐存储异常输入端口
 
     // 非对齐取指异常相关端口
     input wire misaligned_fetch_i,  // 非对齐取指异常输入端口
@@ -56,10 +57,10 @@ module clint #(
     // === 外部中断输入 ===
     input wire ext_int_req_i,
 
-    // from ctrl
+    // 来自控制单元的刷新和停顿控制
     input wire [`CU_BUS_WIDTH-1:0] stall_flag_i,
 
-    // from csr_reg
+    // 来自 CSR 模块的机器状态寄存器数据
     input wire [`REG_DATA_WIDTH-1:0] data_i,
     input wire [`REG_DATA_WIDTH-1:0] csr_mtvec,
     input wire [`REG_DATA_WIDTH-1:0] csr_mepc,
@@ -69,18 +70,17 @@ module clint #(
     // EXU暂停信号输入
     input wire exu_stall_i,
 
-    // to csr_reg
+    // 输出到 CSR 模块的写入请求和地址数据
     output reg                       we_o,
     output reg [`BUS_ADDR_WIDTH-1:0] waddr_o,
     output reg [`BUS_ADDR_WIDTH-1:0] raddr_o,
     output reg [`REG_DATA_WIDTH-1:0] data_o,
 
-    // to ex
+    // 输出到 EXU 的异常处理结果
     output reg  [`INST_ADDR_WIDTH-1:0] int_addr_o,
     output reg                         int_jump_o,
     output wire                        int_assert_o, // 中断断言输出信号
-
-    // === AXI4-Lite slave interface for clint_swi ===
+    // === clint_swi 的 AXI4-Lite 从接口 ===
     input  wire                                 S_AXI_ACLK,
     input  wire                                 S_AXI_ARESETN,
     input  wire [  `CLINT_AXI_ADDR_WIDTH-1 : 0] S_AXI_AWADDR,
@@ -116,18 +116,13 @@ module clint #(
 
     int_state_e                        int_state;  // 合并后的状态机
 
-    // Capture the three possible resume-PC payloads while the interrupt state
-    // machine is idle.  The late exception/branch decision is retained only
-    // as registered metadata (cause/jump_flag_r); it must not drive the CE or
-    // D input of one wide saved-PC register on the event edge.
+    // 中断状态机空闲时捕获三个可能的恢复 PC 数据项较晚异常/分支决定仅保留为寄存的 cause 和 jump_flag_r，
+    // 事件沿不得驱动宽保存 PC 寄存器的 CE 或 D 输入
     reg         [`INST_ADDR_WIDTH-1:0] saved_inst_pc;
     reg         [`INST_ADDR_WIDTH-1:0] saved_next_pc;
     reg         [`INST_ADDR_WIDTH-1:0] saved_jump_pc;
-    // Sample each raw cause class at the IDLE boundary.  The late exception
-    // sources now terminate independently at one local bit; priority encoding
-    // and architectural cause expansion happen entirely after this register
-    // boundary.  The sampled values are speculative while IDLE and become
-    // observable only after a real trap advances the state machine.
+    // 在 IDLE 寄存位置采样每类原始原因较晚异常来源分别止于一位本地状态；优先级编码及异常原因扩展
+    // 均在该寄存位置后完成IDLE 期间采样值为投机值，只有真实异常推进状态机后才可见
     reg cause_ecall_r;
     reg cause_ebreak_r;
     reg cause_misaligned_load_r;
@@ -137,10 +132,8 @@ module clint #(
     reg cause_timer_irq_r;
     reg cause_soft_irq_r;
 
-    // The resolved branch/fetch-misalignment cone is the latest trap input.
-    // Terminate it at one local token instead of feeding the shared pending
-    // register, the MRET token, MTVAL-valid and all 32 MTVAL data bits.  The
-    // token also retains the architectural cause until the CSR sequence ends.
+    // 已解析分支/取指未对齐组合锥是最晚异常输入将其保存为本地异常有效位，而不驱动共享待处理寄存器、
+    // MRET 有效位、MTVAL 有效位和全部 32 位 MTVAL 数据该异常有效位还会保留异常原因至 CSR 序列结束
     reg misaligned_fetch_pending_q;
     reg other_trap_pending_q;
     reg mret_pending_q;
@@ -182,9 +175,9 @@ module clint #(
     wire global_int_en = (csr_mstatus[3] == 1'b1);  // 全局中断使能标志
 
     // === 定义MEIE、MTIE、MSIE ===
-    wire MEIE = csr_mie[11];  // Machine External Interrupt Enable
-    wire MTIE = csr_mie[7];  // Machine Timer Interrupt Enable
-    wire MSIE = csr_mie[3];  // Machine Software Interrupt Enable
+    wire MEIE = csr_mie[11];  // 机器外部中断使能位
+    wire MTIE = csr_mie[7];  // 机器定时器中断使能位
+    wire MSIE = csr_mie[3];  // 机器软件中断使能位
 
     // === 定时器中断和软件中断信号 ===
     wire timer_irq;
@@ -195,7 +188,7 @@ module clint #(
     wire timer_irq_en = timer_irq & MTIE;
     wire soft_irq_en = soft_irq & MSIE;
 
-    // === exception_req/int_req/jump_flag_i/inst_valid_i/inst_addr_i/inst_data_i打一拍 ===
+    // === 对 exception_req/int_req/jump_flag_i/inst_valid_i/inst_addr_i/inst_data_i 打一拍 ===
     wire other_exception_req = sys_op_ecall_i || sys_op_ebreak_i ||
                                illegal_inst_i || misaligned_load_i ||
                                misaligned_store_i;
@@ -204,18 +197,15 @@ module clint #(
 
     wire int_req = (ext_irq_en | timer_irq_en | soft_irq_en) & global_int_en;
 
-    // Boolean-equivalent decomposition of the former exception_valid:
+    // 旧 exception_valid 的布尔等价分解：
     //   ((other_exception_req || misaligned_fetch_i) && !exu_stall_i &&
     //    (inst_valid_i || misaligned_fetch_i))
-    // A fetch-misalignment validates independently of inst_valid_i, while all
-    // remaining synchronous exceptions still require a valid instruction.
+    // 取指未对齐独立于 inst_valid_i 判定有效，其余同步异常仍要求有效指令
     wire misaligned_fetch_valid = misaligned_fetch_i && !exu_stall_i;
     wire other_exception_valid = other_exception_req && !exu_stall_i &&
                                  inst_valid_i;
-    // Async interrupts are precise only when the dependency scoreboard and
-    // outstanding store path are idle.  Asserting the pending token before that
-    // point asserts int_assert_o for multiple cycles and can flush/rollback a
-    // dispatch allocation that does not belong to the interrupted instruction.
+    // 异步中断仅在依赖记分牌和未完成存储路径空闲时精确过早置待处理中断有效位会使 int_assert_o 持续多拍，
+    // 并可能刷新或回滚不属于被中断指令的发射分配
     wire int_valid = int_req && int_env_valid && !exu_stall_i && inst_valid_i;
     wire [`INST_ADDR_WIDTH-1:0] saved_pc =
         cause[`REG_DATA_WIDTH-1] ?
@@ -229,12 +219,8 @@ module clint #(
     wire pending_release = clint_state_idle && pending_any_q && int_env_valid;
 
     assign int_assert_o = clint_state_idle && pending_any_q;
-
-    // All payload enables depend only on local state.  On the event edge the
-    // old state is still IDLE, so these banks capture the same current-cycle
-    // values as the former saved_pc assignment.  The cause MSB distinguishes
-    // interrupts from synchronous exceptions, and jump_flag_r records which
-    // interrupt resume candidate to select several cycles later at MEPC write.
+    // 全部数据项使能仅依赖本地状态事件沿的旧状态仍为 IDLE，故这些数据组捕获与旧 saved_pc 赋值相同的当前拍数值
+    // 原因最高位区分中断与同步异常，jump_flag_r 记录数拍后写 MEPC 时应选择的中断恢复候选
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             saved_inst_pc <= `ZeroWord;
@@ -247,11 +233,8 @@ module clint #(
         end
     end
 
-    // Keep the late branch decision on a data input, not on the event/FSM
-    // enable cone.  While IDLE this metadata is speculative and unobservable;
-    // on an exception/interrupt edge it captures the same jump_flag_i value
-    // as the former event-qualified assignment.  It then holds throughout the
-    // pending/CSR-write sequence, where saved_pc consumes it.
+    // 较晚分支决定放在数据输入而非事件/FSM 使能组合锥IDLE 期间 cause 和 jump_flag_r 只是暂存值且不可见；
+    // 异常/中断沿捕获与旧事件资格化赋值相同的 jump_flag_i 数值，随后在待处理/CSR 写入序列中保持，供 saved_pc 使用
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             jump_flag_r <= 1'b0;
@@ -274,8 +257,7 @@ module clint #(
         end
     end
 
-    // Capture MRET independently.  A registered trap token wins when both
-    // arrive together, exactly matching the former event-qualified MRET bit.
+    // 独立捕获 MRET两者同拍到达时，寄存异常有效位优先，与旧事件资格化 MRET 位完全一致
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             mret_pending_q <= 1'b0;
@@ -323,10 +305,8 @@ module clint #(
         end
     end
 
-    // Cause-class sampling.  The enable depends only on the local state, and
-    // there is no priority encoder before these one-bit registers.  On a real
-    // trap-entry edge the old state is IDLE, so the registered classes feed
-    // the cause consumed after the pending phase and all later CSR writes.
+    // 原因类别采样使能仅依赖本地状态，这些一位寄存器之前没有优先级编码器真实异常进入沿的旧状态为 IDLE，
+    // 寄存类别可驱动待处理阶段后使用的原因及所有后续 CSR 写入
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             cause_ecall_r            <= 1'b0;
@@ -354,9 +334,7 @@ module clint #(
         if (~rst_n) begin
             mtval_reg     <= `ZeroWord;
         end else if (clint_idle) begin
-            // Speculative IDLE sampling is unobservable until a registered
-            // trap token advances the state machine.  This also preserves the
-            // illegal+misaligned-fetch overlap where inst_data_i owns MTVAL.
+            // 投机 IDLE 采样在寄存异常有效位推进状态机前不可见，也保持 illegal 与取指未对齐重叠时由 inst_data_i 提供 MTVAL 的行为
             if (illegal_inst_i) begin
                 mtval_reg <= inst_data_i;
             end else begin
@@ -411,13 +389,9 @@ module clint #(
 
     // 中断跳转信号和中断地址逻辑
     //
-    // A four-stage core reaches the first handler CSR instruction one cycle
-    // sooner than the registered MCAUSE write becomes visible. Launching the
-    // redirect at pending_release therefore lets CSRRS read the previous trap
-    // and write that stale value back over the new cause. Retain the target
-    // here and launch the short-pipeline redirect one cycle later. Delaying
-    // until the final CSR state would leave the frontend running for several
-    // cycles after the initial flush and can re-observe the trapped ecall.
+    // 四级核心抵达首条处理程序 CSR 指令时，比寄存 MCAUSE 写入可见早一拍若在 pending_release 发起跳转修正，
+    // CSRRS 会读取前一异常并将陈旧值写回新原因CLINT 保存异常处理程序目标并在一拍后发起短流水跳转修正
+    // 若延后到最终 CSR 状态，前端会在初次刷新下一地址续运行数拍，并可能再次观察到已异常的 ecall
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             int_jump_o <= `INT_DEASSERT;
@@ -427,7 +401,8 @@ module clint #(
                 if (trap_pending_q) begin
                     int_jump_o <= 1'b0;
                     if (int_req && csr_mtvec[0]) begin
-                        int_addr_o <= {csr_mtvec[`INST_ADDR_WIDTH-1:2], 2'b00} + ((cause[3:0]) << 2);
+                        int_addr_o <= {csr_mtvec[`INST_ADDR_WIDTH-1:2], 2'b00} +
+                                      {{(`INST_ADDR_WIDTH-6){1'b0}}, cause[3:0], 2'b00};
                     end else begin
                         int_addr_o <= csr_mtvec;
                     end
@@ -446,7 +421,8 @@ module clint #(
                 if (trap_pending_q) begin
                     int_jump_o <= 1'b1;
                     if (int_req && csr_mtvec[0]) begin
-                        int_addr_o <= {csr_mtvec[`INST_ADDR_WIDTH-1:2], 2'b00} + ((cause[3:0]) << 2);
+                        int_addr_o <= {csr_mtvec[`INST_ADDR_WIDTH-1:2], 2'b00} +
+                                      {{(`INST_ADDR_WIDTH-6){1'b0}}, cause[3:0], 2'b00};
                     end else begin
                         int_addr_o <= csr_mtvec;
                     end

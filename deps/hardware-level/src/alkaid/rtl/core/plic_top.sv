@@ -1,6 +1,7 @@
 `timescale 1 ns / 1 ps
 `include "defines.svh"
 
+// PLIC 顶层连接 AXI-Lite 寄存器接口和中断汇聚逻辑
 module plic_top #(
     parameter integer C_S_AXI_DATA_WIDTH = 32,
     parameter integer C_S_AXI_ADDR_WIDTH = 16
@@ -121,7 +122,7 @@ module plic_top #(
         if (S_AXI_ARESETN == 1'b0) begin
             axi_arready <= 1'b0;
             axi_rvalid  <= 1'b0;
-            axi_rresp   <= 1'b0;
+            axi_rresp   <= 2'b00;
             state_read  <= Idle;
         end else begin
             case (state_read)

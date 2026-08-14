@@ -32,13 +32,14 @@ module csr #(
     input wire clk,
     input wire rst_n,
 
-    // form ex
+    // 来自 EXU 的 CSR 读写请求
     input wire                       we_i,     // ex模块写寄存器标志
     input wire [`BUS_ADDR_WIDTH-1:0] raddr_i,  // ex模块读寄存器地址
+    input wire [`CSR_READ_SEL_WIDTH-1:0] rsel_i,
     input wire [`BUS_ADDR_WIDTH-1:0] waddr_i,  // ex模块写寄存器地址
     input wire [`REG_DATA_WIDTH-1:0] data_i,   // ex模块写寄存器数据
 
-    // from clint
+    // 来自 CLINT 的 CSR 读写请求
     input wire                       clint_we_i,     // clint模块写寄存器标志
     input wire [`BUS_ADDR_WIDTH-1:0] clint_raddr_i,  // clint模块读寄存器地址
     input wire [`BUS_ADDR_WIDTH-1:0] clint_waddr_i,  // clint模块写寄存器地址
@@ -46,20 +47,20 @@ module csr #(
 
     input wire inst_valid_i,  // 指令有效信号
 
-    // to clint
+    // 输出到 CLINT 的 CSR 读数据和机器状态寄存器
     output wire [`REG_DATA_WIDTH-1:0] clint_data_o,       // clint模块读寄存器数据
     output wire [`REG_DATA_WIDTH-1:0] clint_csr_mtvec,    // mtvec
     output wire [`REG_DATA_WIDTH-1:0] clint_csr_mepc,     // mepc
     output wire [`REG_DATA_WIDTH-1:0] clint_csr_mstatus,  // mstatus
     output wire [`REG_DATA_WIDTH-1:0] clint_csr_mie,
 
-    // to ex
+    // 输出到 EXU 的 CSR 读数据
     output wire [`REG_DATA_WIDTH-1:0] data_o  // ex模块读寄存器数据
 
 );
 
     // 基本CSR寄存器
-    // 将64位计数器改为32位高低两个寄存器
+    // 64 位计数器由高、低两个 32 位寄存器组成
     wire [`REG_DATA_WIDTH-1:0] mcycle;  // 低32位
     wire [`REG_DATA_WIDTH-1:0] mcycleh;  // 高32位
     wire [`REG_DATA_WIDTH-1:0] mtvec;
@@ -131,7 +132,7 @@ module csr #(
     wire [`REG_DATA_WIDTH-1:0] mcycleh_next;
 
     // 机器模式
-    // 移除misa_next因为misa是只读的
+    // misa 是只读寄存器，因此不需要单独的 misa_next 信号
     wire [`REG_DATA_WIDTH-1:0] medeleg_next;
     wire [`REG_DATA_WIDTH-1:0] mideleg_next;
     wire [`REG_DATA_WIDTH-1:0] mip_next;
@@ -184,7 +185,7 @@ module csr #(
     assign clint_csr_mstatus = mstatus;
     assign clint_csr_mie = mie;
 
-    // mcycle counter
+    // mcycle 周期计数器
     // 复位撤销后就一直计数，但现在还要考虑写操作
     assign mcycle_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCYCLE) || 
                       (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MCYCLE);
@@ -202,7 +203,8 @@ module csr #(
 
     // 高32位寄存器更新，考虑写操作和进位
     assign mcycleh_next = mcycleh_we
-        ? ((we_i == `WriteEnable ? data_i : clint_data_i) + (mcycle_carry && !inhibit_cy ? 1'b1 : 1'b0))
+        ? ((we_i == `WriteEnable ? data_i : clint_data_i) +
+           {{(`REG_DATA_WIDTH-1){1'b0}}, (mcycle_carry && !inhibit_cy)})
         : (mcycle_carry && !inhibit_cy ? mcycleh + 1'b1 : mcycleh);
 
     assign cycle  = mcycle;
@@ -226,7 +228,8 @@ module csr #(
 
     // 高32位寄存器更新，考虑写操作和进位
     assign minstreth_next = minstreth_we
-        ? ((we_i == `WriteEnable ? data_i : clint_data_i) + (minstret_carry && !inhibit_ir ? 1'b1 : 1'b0))
+        ? ((we_i == `WriteEnable ? data_i : clint_data_i) +
+           {{(`REG_DATA_WIDTH-1){1'b0}}, (minstret_carry && !inhibit_ir)})
         : (minstret_carry && !inhibit_ir ? minstreth + 1'b1 : minstreth);
 
     // 实时时钟，每个周期自增
@@ -237,9 +240,10 @@ module csr #(
     assign time_next  = inhibit_tm ? time_val : time_val + 1'b1;
 
     // 时钟高32位更新，考虑进位
-    assign timeh_next = inhibit_tm ? timeh_val : (timeh_val + (time_carry ? 1'b1 : 1'b0));
+    assign timeh_next = inhibit_tm ? timeh_val :
+                        (timeh_val + {{(`REG_DATA_WIDTH-1){1'b0}}, time_carry});
 
-    // 替换64位寄存器的D触发器为两个32位D触发器
+    // 64 位寄存器由两个 32 位 D 触发器组成
     gnrl_dff #(
         .DW(`REG_DATA_WIDTH)
     ) mcycle_dff (
@@ -511,68 +515,94 @@ module csr #(
         end
     endgenerate
 
-    // ex模块读CSR寄存器
-    assign data_o = ((waddr_i[11:0] == raddr_i[11:0]) && (we_i == `WriteEnable)) ? data_i :
-        // 更新读取寄存器逻辑，使用单独的32位寄存器
-        (raddr_i[11:0] == `CSR_MCYCLE) ? mcycle :
-        (raddr_i[11:0] == `CSR_MCYCLEH) ? csr_mcycleh_rdata :
-        (raddr_i[11:0] == `CSR_CYCLE) ? cycle :
-        (raddr_i[11:0] == `CSR_CYCLEH) ? csr_cycleh_rdata :
-        (raddr_i[11:0] == `CSR_MINSTRET) ? minstret :
-        (raddr_i[11:0] == `CSR_MINSTRETH) ? csr_minstreth_rdata :
-        (raddr_i[11:0] == `CSR_MTVEC) ? mtvec :
-        (raddr_i[11:0] == `CSR_MCAUSE) ? mcause :
-        (raddr_i[11:0] == `CSR_MEPC) ? mepc :
-        (raddr_i[11:0] == `CSR_MIE) ? mie :
-        (raddr_i[11:0] == `CSR_MSTATUS) ? mstatus :
-        (raddr_i[11:0] == `CSR_MSCRATCH) ? mscratch :
-        // 机器模式寄存器
-        (raddr_i[11:0] == `CSR_MVENDORID) ? mvendorid :
-        (raddr_i[11:0] == `CSR_MARCHID) ? marchid :
-        (raddr_i[11:0] == `CSR_MIMPID) ? mimpid :
-        (raddr_i[11:0] == `CSR_MHARTID) ? mhartid :
-        (raddr_i[11:0] == `CSR_MISA) ? misa :
-        (raddr_i[11:0] == `CSR_MEDELEG) ? medeleg :
-        (raddr_i[11:0] == `CSR_MIDELEG) ? mideleg :
-        (raddr_i[11:0] == `CSR_MIP) ? mip :
-        (raddr_i[11:0] == `CSR_MTVAL) ? mtval :
-        (raddr_i[11:0] == `CSR_MCOUNTEREN) ? mcounteren :
-        (raddr_i[11:0] == `CSR_MCOUNTINHIBIT) ? mcountinhibit :
-        // 性能计数器
-        (raddr_i[11:0] == `CSR_TIME) ? time_val :
-        (raddr_i[11:0] == `CSR_TIMEH) ? csr_timeh_rdata :
-        `ZeroWord;
+    // EXU 和 CLINT 各需一个并行 CSR 读口共用同一个 case 读函数，使
+    // 综合器生成平衡的地址选择网络，避免两个重复的优先级三元链
+    // 写回同地址前递仍保留在每个读口的最外层，优先级与原来一致
+    function automatic [`REG_DATA_WIDTH-1:0] csr_read_data;
+        input [11:0] csr_addr;
+        begin
+            case (csr_addr)
+                `CSR_MCYCLE:        csr_read_data = mcycle;
+                `CSR_MCYCLEH:       csr_read_data = csr_mcycleh_rdata;
+                `CSR_CYCLE:         csr_read_data = cycle;
+                `CSR_CYCLEH:        csr_read_data = csr_cycleh_rdata;
+                `CSR_MINSTRET:      csr_read_data = minstret;
+                `CSR_MINSTRETH:     csr_read_data = csr_minstreth_rdata;
+                `CSR_MTVEC:         csr_read_data = mtvec;
+                `CSR_MCAUSE:        csr_read_data = mcause;
+                `CSR_MEPC:          csr_read_data = mepc;
+                `CSR_MIE:           csr_read_data = mie;
+                `CSR_MSTATUS:       csr_read_data = mstatus;
+                `CSR_MSCRATCH:      csr_read_data = mscratch;
+                `CSR_MVENDORID:     csr_read_data = mvendorid;
+                `CSR_MARCHID:       csr_read_data = marchid;
+                `CSR_MIMPID:        csr_read_data = mimpid;
+                `CSR_MHARTID:       csr_read_data = mhartid;
+                `CSR_MISA:          csr_read_data = misa;
+                `CSR_MEDELEG:       csr_read_data = medeleg;
+                `CSR_MIDELEG:       csr_read_data = mideleg;
+                `CSR_MIP:           csr_read_data = mip;
+                `CSR_MTVAL:         csr_read_data = mtval;
+                `CSR_MCOUNTEREN:    csr_read_data = mcounteren;
+                `CSR_MCOUNTINHIBIT: csr_read_data = mcountinhibit;
+                `CSR_TIME:          csr_read_data = time_val;
+                `CSR_TIMEH:         csr_read_data = csr_timeh_rdata;
+                default:            csr_read_data = `ZeroWord;
+            endcase
+        end
+    endfunction
 
-    // clint模块读CSR寄存器
-    assign clint_data_o = ((clint_waddr_i[11:0] == clint_raddr_i[11:0]) && (clint_we_i == `WriteEnable)) ? clint_data_i :
-        // 更新读取寄存器逻辑，使用单独的32位寄存器
-        (clint_raddr_i[11:0] == `CSR_MCYCLE) ? mcycle :
-        (clint_raddr_i[11:0] == `CSR_MCYCLEH) ? csr_mcycleh_rdata :
-        (clint_raddr_i[11:0] == `CSR_CYCLE) ? cycle :
-        (clint_raddr_i[11:0] == `CSR_CYCLEH) ? csr_cycleh_rdata :
-        (clint_raddr_i[11:0] == `CSR_MINSTRET) ? minstret :
-        (clint_raddr_i[11:0] == `CSR_MINSTRETH) ? csr_minstreth_rdata :
-        (clint_raddr_i[11:0] == `CSR_MTVEC) ? mtvec :
-        (clint_raddr_i[11:0] == `CSR_MCAUSE) ? mcause :
-        (clint_raddr_i[11:0] == `CSR_MEPC) ? mepc :
-        (clint_raddr_i[11:0] == `CSR_MIE) ? mie :
-        (clint_raddr_i[11:0] == `CSR_MSTATUS) ? mstatus :
-        (clint_raddr_i[11:0] == `CSR_MSCRATCH) ? mscratch :
-        // 机器模式寄存器
-        (clint_raddr_i[11:0] == `CSR_MVENDORID) ? mvendorid :
-        (clint_raddr_i[11:0] == `CSR_MARCHID) ? marchid :
-        (clint_raddr_i[11:0] == `CSR_MIMPID) ? mimpid :
-        (clint_raddr_i[11:0] == `CSR_MHARTID) ? mhartid :
-        (clint_raddr_i[11:0] == `CSR_MISA) ? misa :
-        (clint_raddr_i[11:0] == `CSR_MEDELEG) ? medeleg :
-        (clint_raddr_i[11:0] == `CSR_MIDELEG) ? mideleg :
-        (clint_raddr_i[11:0] == `CSR_MIP) ? mip :
-        (clint_raddr_i[11:0] == `CSR_MTVAL) ? mtval :
-        (clint_raddr_i[11:0] == `CSR_MCOUNTEREN) ? mcounteren :
-        // 性能计数器
-        (clint_raddr_i[11:0] == `CSR_TIME) ? time_val :
-        (clint_raddr_i[11:0] == `CSR_TIMEH) ? csr_timeh_rdata :
-        (clint_raddr_i[11:0] == `CSR_MCOUNTINHIBIT) ? mcountinhibit :
-        `ZeroWord;
+    function automatic [`REG_DATA_WIDTH-1:0] csr_read_sel_data;
+        input [`CSR_READ_SEL_WIDTH-1:0] csr_sel;
+        begin
+            case (csr_sel)
+                `CSR_READ_MCYCLE:        csr_read_sel_data = mcycle;
+                `CSR_READ_MCYCLEH:       csr_read_sel_data = csr_mcycleh_rdata;
+                `CSR_READ_CYCLE:         csr_read_sel_data = cycle;
+                `CSR_READ_CYCLEH:        csr_read_sel_data = csr_cycleh_rdata;
+                `CSR_READ_MINSTRET:      csr_read_sel_data = minstret;
+                `CSR_READ_MINSTRETH:     csr_read_sel_data = csr_minstreth_rdata;
+                `CSR_READ_MTVEC:         csr_read_sel_data = mtvec;
+                `CSR_READ_MCAUSE:        csr_read_sel_data = mcause;
+                `CSR_READ_MEPC:          csr_read_sel_data = mepc;
+                `CSR_READ_MIE:           csr_read_sel_data = mie;
+                `CSR_READ_MSTATUS:       csr_read_sel_data = mstatus;
+                `CSR_READ_MSCRATCH:      csr_read_sel_data = mscratch;
+                `CSR_READ_MVENDORID:     csr_read_sel_data = mvendorid;
+                `CSR_READ_MARCHID:       csr_read_sel_data = marchid;
+                `CSR_READ_MIMPID:        csr_read_sel_data = mimpid;
+                `CSR_READ_MHARTID:       csr_read_sel_data = mhartid;
+                `CSR_READ_MISA:          csr_read_sel_data = misa;
+                `CSR_READ_MEDELEG:       csr_read_sel_data = medeleg;
+                `CSR_READ_MIDELEG:       csr_read_sel_data = mideleg;
+                `CSR_READ_MIP:           csr_read_sel_data = mip;
+                `CSR_READ_MTVAL:         csr_read_sel_data = mtval;
+                `CSR_READ_MCOUNTEREN:    csr_read_sel_data = mcounteren;
+                `CSR_READ_MCOUNTINHIBIT: csr_read_sel_data = mcountinhibit;
+                `CSR_READ_TIME:          csr_read_sel_data = time_val;
+                `CSR_READ_TIMEH:         csr_read_sel_data = csr_timeh_rdata;
+                default:                 csr_read_sel_data = `ZeroWord;
+            endcase
+        end
+    endfunction
+
+    // 编码选择器为可选能力，除非构建启用这一独立时序/面积能力，否则所有流水配置保持遗留地址读取行为
+    // 完整地址同拍写前递在两种形式中刻意保持一致
+    generate
+        if (`ENABLE_CSR_READ_PREDECODE) begin : gen_predecoded_exu_csr_read
+            assign data_o = ((waddr_i[11:0] == raddr_i[11:0]) &&
+                             (we_i == `WriteEnable)) ? data_i :
+                            csr_read_sel_data(rsel_i);
+        end else begin : gen_address_exu_csr_read
+            assign data_o = ((waddr_i[11:0] == raddr_i[11:0]) &&
+                             (we_i == `WriteEnable)) ? data_i :
+                            csr_read_data(raddr_i[11:0]);
+        end
+    endgenerate
+
+    // CLINT 读 CSR 寄存器
+    assign clint_data_o = ((clint_waddr_i[11:0] == clint_raddr_i[11:0]) &&
+                           (clint_we_i == `WriteEnable)) ? clint_data_i :
+                          csr_read_data(clint_raddr_i[11:0]);
 
 endmodule

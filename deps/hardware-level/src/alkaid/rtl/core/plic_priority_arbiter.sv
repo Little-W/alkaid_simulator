@@ -1,3 +1,4 @@
+// 仲裁器在有效中断源中选择优先级最高的源编号
 module plic_priority_arbiter #(
     parameter PLIC_NUM_SOURCES = 32
 ) (
@@ -11,9 +12,8 @@ module plic_priority_arbiter #(
 
     // 1. 向上取整到2的幂次方
     localparam integer NUM_SOURCES = PLIC_NUM_SOURCES;
-    // Round up to a power of two.  Using clog2(NUM_SOURCES - 1) is one bit too
-    // small when NUM_SOURCES is exactly 2**N + 1 (for example, 17 became 16),
-    // which drops the final interrupt input and creates out-of-bounds indices.
+    // 向上取整至二次幂当 NUM_SOURCES 恰为 2**N + 1 时，使用 clog2(NUM_SOURCES - 1) 会少一位
+    // （例如 17 变为 16），从而丢失最后一个中断输入并产生越界索引
     localparam integer MAX_SOURCES_POW2 = 1 << $clog2(NUM_SOURCES);
 
     // 2. 计算流水线级数
@@ -94,14 +94,25 @@ module plic_priority_arbiter #(
 
                 assign next_id  = (pri_l > pri_r) ? id_l : (pri_r > pri_l) ? id_r : id_l;
 
-                // 注册每个阶段的结果到下一级
-                always_ff @(posedge clk or negedge rst_n) begin
-                    if (!rst_n) begin
-                        pri_regs[stage+1][j] <= 8'd0;
-                        id_regs[stage+1][j]  <= '0;
-                    end else begin
-                        pri_regs[stage+1][j] <= next_pri;
-                        id_regs[stage+1][j]  <= next_id;
+                // 最终优先级数值不是外部输出：末级只需选中 ID该叶子不实例化无用优先级触发器；
+                // 所有较早级仍保留两个字段供下一次比较
+                if (stage == NUM_STAGES-1) begin : gen_terminal_pair
+                    always_ff @(posedge clk or negedge rst_n) begin
+                        if (!rst_n) begin
+                            id_regs[stage+1][j] <= '0;
+                        end else begin
+                            id_regs[stage+1][j] <= next_id;
+                        end
+                    end
+                end else begin : gen_intermediate_pair
+                    always_ff @(posedge clk or negedge rst_n) begin
+                        if (!rst_n) begin
+                            pri_regs[stage+1][j] <= 8'd0;
+                            id_regs[stage+1][j]  <= '0;
+                        end else begin
+                            pri_regs[stage+1][j] <= next_pri;
+                            id_regs[stage+1][j]  <= next_id;
+                        end
                     end
                 end
             end  // for (j)

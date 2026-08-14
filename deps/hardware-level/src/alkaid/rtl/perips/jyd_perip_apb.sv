@@ -1,5 +1,9 @@
 `include "defines.svh"
 
+// 教学板虚拟外设的 APB 从端
+// 本模块提供拨码开关、按键、LED、数码管和毫秒计数器寄存器所有 APB 槽位
+// 始终就绪，因此仿真与演示程序不会因未选中具体槽位而停顿寄存器写入位于
+// HCLK 域，计数器位于 CNTCLK 域；演示环境要求这两个时钟同源或满足其同步关系
 module jyd_perip_apb #(
     parameter int COUNTER_TICKS_PER_MS = 100000
 ) (
@@ -22,6 +26,7 @@ module jyd_perip_apb #(
     output wire [31:0]                     virtual_led_output
 );
 
+    // 寄存器地址集中定义，读写组合逻辑均使用同一组常量
     localparam logic [`APB_SLAVE_ADDR_WIDTH-1:0] SW0_ADDR =
         `APB_SLAVE_ADDR_WIDTH'(20'h00000);
     localparam logic [`APB_SLAVE_ADDR_WIDTH-1:0] SW1_ADDR =
@@ -50,12 +55,14 @@ module jyd_perip_apb #(
     assign virtual_seg_raw_output = seg_wdata_q;
     assign virtual_counter_ms_output = cnt_ms_q;
 
+    // 所有 APB 槽位复用同一虚拟外设读数据，演示系统无需额外地址选择逻辑
     generate
         for (genvar prdata_i = 0; prdata_i < `APB_DEV_COUNT; prdata_i++) begin : gen_prdata
             assign PRDATA[prdata_i] = prdata_q;
         end
     endgenerate
 
+    // APB 写仅更新可写演示寄存器；计数器启动值采用两个保留命令
     always_ff @(posedge HCLK or negedge HRESETn) begin
         if (!HRESETn) begin
             led_q <= 32'b0;
@@ -78,6 +85,7 @@ module jyd_perip_apb #(
         end
     end
 
+    // 预分频计数满一毫秒后递增可读计数值，停止时清零预分频器
     always_ff @(posedge CNTCLK or negedge HRESETn) begin
         if (!HRESETn) begin
             cnt_tick_q <= '0;
@@ -92,6 +100,8 @@ module jyd_perip_apb #(
         end
     end
 
+    // 读多路选择只在读访问时返回寄存器值，未定义地址返回固定调试值
+    // 七段码译码器仅由输入半字节决定，各编码均给出确定输出
     always_comb begin
         if (!PWRITE) begin
             unique case (PADDR)
@@ -128,6 +138,7 @@ module jyd_perip_apb #(
 
 endmodule
 
+// 四位数码管扫描器：交替点亮两组位选，降低同时驱动的输出数量
 module jyd_display_seg (
     input  logic        clk,
     input  logic        rst,
@@ -144,6 +155,7 @@ module jyd_display_seg (
     logic [3:0] digit3;
     logic [3:0] digit4;
 
+    // 小计数器提供显示刷新相位，不参与 APB 寄存器访问
     always_ff @(posedge clk or posedge rst) begin
         if (rst) begin
             count <= 5'b0;
@@ -152,6 +164,7 @@ module jyd_display_seg (
         end
     end
 
+    // 根据刷新相位选择四个半字节和位选图案
     always_comb begin
         if (count[4] == 1'b0) begin
             ans = 8'b10101010;
@@ -174,10 +187,12 @@ module jyd_display_seg (
     jyd_seg7 u_seg4(.din(digit4), .dout(seg4));
 endmodule
 
+// 十六进制到七段码组合译码器，保持纯组合实现以减少显示延迟
 module jyd_seg7 (
     input  logic [3:0] din,
     output logic [6:0] dout
 );
+    // 七段码译码器仅由输入半字节决定，各编码均给出确定输出
     always_comb begin
         unique case (din)
             4'h0: dout = 7'b011_1111;

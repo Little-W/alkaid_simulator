@@ -1,5 +1,6 @@
 `include "defines.svh"
 
+// PLIC 管理外部中断的优先级、使能和待处理状态，并输出选中的中断源
 module plic (
     input wire clk,
     input wire rst_n,
@@ -47,7 +48,6 @@ module plic (
     integer                         i;
 
     reg [        `PLIC_NUM_SOURCES-1:0] valid_mask;
-    reg [        `PLIC_NUM_SOURCES-1:0] valid_mask_r;
     reg [$clog2(`PLIC_NUM_SOURCES)-1:0] irq_id_next;
     reg                                 irq_valid_next;
     reg [$clog2(`PLIC_NUM_SOURCES)-1:0] irq_id;  // 最高优先级中断号
@@ -79,12 +79,6 @@ module plic (
     // valid_mask直接用int_en和打一拍后的irq_sources_r
     always @(*) begin
         valid_mask = irq_sources_r & int_en;
-    end
-
-    // valid_mask打一拍
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) valid_mask_r <= {`PLIC_NUM_SOURCES{1'b0}};
-        else valid_mask_r <= valid_mask;
     end
 
     // 优先级选择和中断有效判断使用arbiter输出
@@ -136,16 +130,16 @@ module plic (
             else if ((waddr >= `PLIC_INT_PRI_ADDR) && (waddr < (`PLIC_INT_PRI_ADDR + `PLIC_NUM_SOURCES))) begin
                 for (i = 0; i < 4; i = i + 1) begin
                     if (wstrb[i]) begin
-                        if (({waddr[`PLIC_AXI_ADDR_WIDTH-1:2],2'b0} - `PLIC_INT_PRI_ADDR + i) < `PLIC_NUM_SOURCES)
-                            int_pri[{waddr[`PLIC_AXI_ADDR_WIDTH-1:2],2'b0} -`PLIC_INT_PRI_ADDR+i] <= wdata[i*8+:8];
+                        if ((int'(waddr) - int'(`PLIC_INT_PRI_ADDR) + i) < `PLIC_NUM_SOURCES)
+                            int_pri[int'(waddr) - int'(`PLIC_INT_PRI_ADDR) + i] <= wdata[i*8+:8];
                     end
                 end
             end
             else if ((waddr[`PLIC_AXI_ADDR_WIDTH-1:2] >= PLIC_INT_VECTABLE_ADDR[`PLIC_AXI_ADDR_WIDTH-1:2]) && (waddr[`PLIC_AXI_ADDR_WIDTH-1:2] < (PLIC_INT_VECTABLE_ADDR[`PLIC_AXI_ADDR_WIDTH-1:2] + `PLIC_NUM_SOURCES))) begin
-                vectable[waddr[10:2]] <= wdata;
+                vectable[waddr[5:2]] <= wdata;
             end  // objtable写操作
             else if ((waddr[`PLIC_AXI_ADDR_WIDTH-1:2] >= PLIC_INT_OBJS_ADDR[`PLIC_AXI_ADDR_WIDTH-1:2]) && (waddr[`PLIC_AXI_ADDR_WIDTH-1:2] < (PLIC_INT_OBJS_ADDR[`PLIC_AXI_ADDR_WIDTH-1:2] + `PLIC_NUM_SOURCES))) begin
-                objtable[waddr[10:2]] <= wdata;
+                objtable[waddr[5:2]] <= wdata;
             end
         end
     end
@@ -159,8 +153,8 @@ module plic (
         end  // 优先级寄存器
         else if ((raddr >= `PLIC_INT_PRI_ADDR) && (raddr < (`PLIC_INT_PRI_ADDR + `PLIC_NUM_SOURCES))) begin
             for (i = 0; i < 4; i = i + 1) begin
-                if ((raddr - `PLIC_INT_PRI_ADDR + i) < `PLIC_NUM_SOURCES)
-                    rdata[i*8+:8] = int_pri[raddr-`PLIC_INT_PRI_ADDR+i];
+                if ((int'(raddr) - int'(`PLIC_INT_PRI_ADDR) + i) < `PLIC_NUM_SOURCES)
+                    rdata[i*8+:8] = int_pri[int'(raddr) - int'(`PLIC_INT_PRI_ADDR) + i];
             end
         end  // 最高优先级中断号
         else if (raddr == `PLIC_INT_VECTABLE_ADDR) begin
@@ -172,10 +166,10 @@ module plic (
             rdata = marg;
         end  // 读取vec_table寄存器组
         else if ((raddr[`PLIC_AXI_ADDR_WIDTH-1:2] >= PLIC_INT_VECTABLE_ADDR[`PLIC_AXI_ADDR_WIDTH-1:2]) && (raddr[`PLIC_AXI_ADDR_WIDTH-1:2] < (PLIC_INT_VECTABLE_ADDR[`PLIC_AXI_ADDR_WIDTH-1:2] + `PLIC_NUM_SOURCES))) begin
-            rdata = vectable[raddr[10:2]];
+            rdata = vectable[raddr[5:2]];
         end  // 读取objtable寄存器组
         else if ((raddr[`PLIC_AXI_ADDR_WIDTH-1:2] >= PLIC_INT_OBJS_ADDR[`PLIC_AXI_ADDR_WIDTH-1:2]) && (raddr[`PLIC_AXI_ADDR_WIDTH-1:2] < (PLIC_INT_OBJS_ADDR[`PLIC_AXI_ADDR_WIDTH-1:2] + `PLIC_NUM_SOURCES))) begin
-            rdata = objtable[raddr[10:2]];
+            rdata = objtable[raddr[5:2]];
         end
     end
 

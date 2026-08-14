@@ -1,5 +1,10 @@
 `include "defines.svh"
 
+// APB 外设顶层
+// 每个外设都由独立参数控制生成关闭外设时，本模块仍对该 APB 槽位提供固定
+// PREADY、PRDATA、PSLVERR 和引脚默认值，使地址译码和中断向量保持确定，且
+// 综合会删除未启用外设的全部功能逻辑GPIO 复用选择集中在文件末尾，方便
+// 软件寄存器控制与 PWM、UART、I2C、SPI 专用功能共存
 module perip_top #(
     parameter APB_DEV_COUNT        = 8,
     parameter APB_SLAVE_ADDR_WIDTH = 12,
@@ -24,36 +29,37 @@ module perip_top #(
     output wire [       APB_DEV_COUNT-1:0] PREADY,
     output wire [       APB_DEV_COUNT-1:0] PSLVERR,
 
-    // UART0 - 保留独立引脚
+    // UART0 使用独立的接收、发送和事件端口，不参与 GPIO 复用选择
     input  wire uart0_rxd_i,
     output wire uart0_txd_o,
     output wire uart0_event_o,
 
-    // 保留事件信号到外部端口
+    // uart1_event_o、spi_events_o 和 i2c*_interrupt_o 将各外设事件送到 SoC 顶层，
+    // 以便顶层构造中断输入向量
     output wire uart1_event_o,
     output wire spi_events_o,
     output wire i2c0_interrupt_o,
     output wire i2c1_interrupt_o,
 
-    // GPIO0 - 与其他外设复用
+    // GPIO0 同时提供软件可编程引脚和多个专用外设复用功能
     input  wire [31:0] gpio0_in_i,
     output wire [31:0] gpio0_out_o,
     output wire [31:0] gpio0_dir_o,
 
     output wire        gpio0_interrupt_o,
-    // GPIO1
+    // GPIO1 仅提供独立的软件可编程输入、输出、方向和中断端口
     input  wire [31:0] gpio1_in_i,
     output wire [31:0] gpio1_out_o,
     output wire [31:0] gpio1_dir_o,
 
     output wire gpio1_interrupt_o,
 
-    // Timer
+    // 定时器接收时钟门控测试使能和低速时钟，并输出四路外设事件
     input  wire       dft_cg_enable_i,
     input  wire       low_speed_clk_i,
     output wire [3:0] timer_events_o
 );
-    // 内部信号定义
+    // 以下信号组保存 GPIO 同步输入、复用选择、PWM、SPI、I2C 和 UART 的内部引脚值
     wire [31:0] gpio0_in_sync;
     wire [31:0] gpio1_in_sync;
     wire [31:0] gpio0_iof;
@@ -101,7 +107,8 @@ module perip_top #(
     wire        i2c1_scl;
     wire        i2c1_sda;
 
-    // Timer instance (PSEL[0])
+    // 定时器实例（PSEL[0]）
+    // 定时器关闭时以空闲从端代替，避免 APB 访问永久等待
     generate
         if (ENABLE_PERIP_TIMER) begin : gen_timer
             apb_adv_timer #(
@@ -138,7 +145,8 @@ module perip_top #(
         end
     endgenerate
 
-    // SPI instance (PSEL[1])
+    // SPI 实例（PSEL[1]）
+    // SPI 关闭时片选保持高电平，防止外部器件被错误选中
     generate
         if (ENABLE_PERIP_SPI) begin : gen_spi
             apb_spi_master #(
@@ -194,7 +202,8 @@ module perip_top #(
         end
     endgenerate
 
-    // I2C0 instance (PSEL[2])
+    // I2C0 实例（PSEL[2]）
+    // I2C 关闭时 SCL/SDA 输出高且输出使能无效，保留开漏总线空闲状态
     generate
         if (ENABLE_PERIP_I2C0) begin : gen_i2c0
             apb_i2c #(
@@ -230,7 +239,8 @@ module perip_top #(
         end
     endgenerate
 
-    // I2C1 instance (PSEL[3])
+    // I2C1 实例（PSEL[3]）
+    // 第二个 I2C 与 I2C0 独立生成，便于按板级需求节省面积
     generate
         if (ENABLE_PERIP_I2C1) begin : gen_i2c1
             apb_i2c #(
@@ -266,7 +276,8 @@ module perip_top #(
         end
     endgenerate
 
-    // UART0 instance (PSEL[4])
+    // UART0 实例（PSEL[4]）
+    // UART 关闭时 TX 维持空闲高电平，APB 槽位仍立即应答
     generate
         if (ENABLE_PERIP_UART0) begin : gen_uart0
             apb_uart_sv #(
@@ -295,7 +306,8 @@ module perip_top #(
         end
     endgenerate
 
-    // UART1 instance (PSEL[5])
+    // UART1 实例（PSEL[5]）
+    // UART1 复用到 GPIO0 的固定引脚，关闭时由普通 GPIO 接管
     generate
         if (ENABLE_PERIP_UART1) begin : gen_uart1
             apb_uart_sv #(
@@ -324,7 +336,8 @@ module perip_top #(
         end
     endgenerate
 
-    // GPIO0 instance (PSEL[6])
+    // GPIO0 实例（PSEL[6]）
+    // GPIO0 既提供通用引脚，也承载大多数专用外设复用信号
     generate
         if (ENABLE_PERIP_GPIO0) begin : gen_gpio0
             apb_gpio #(
@@ -360,7 +373,8 @@ module perip_top #(
         end
     endgenerate
 
-    // GPIO1 instance (PSEL[7])
+    // GPIO1 实例（PSEL[7]）
+    // GPIO1 不参与专用复用，但保持独立开关以减少不用端口的逻辑
     generate
         if (ENABLE_PERIP_GPIO1) begin : gen_gpio1
             apb_gpio #(
@@ -396,46 +410,46 @@ module perip_top #(
         end
     endgenerate
 
-    // 引脚复用逻辑
-    // GPIO0引脚复用
-    // GPIO0[0-3]: Timer CH0-3 (PWM输出)
+    // 引脚复用逻辑：iof=1 时选择专用外设，否则使用软件写入的 GPIO 数据
+    // GPIO0[0:30] 承载 PWM、串口、I2C 和 SPI；GPIO0[31] 始终为普通 GPIO
+    // GPIO0[0-3]：定时器通道 CH0-3 的 PWM 输出
     assign gpio0_out_o[0]  = gpio0_iof[0] ? pwm_ch0[0] : gpio0_out[0];
     assign gpio0_out_o[1]  = gpio0_iof[1] ? pwm_ch0[1] : gpio0_out[1];
     assign gpio0_out_o[2]  = gpio0_iof[2] ? pwm_ch0[2] : gpio0_out[2];
     assign gpio0_out_o[3]  = gpio0_iof[3] ? pwm_ch0[3] : gpio0_out[3];
 
-    // GPIO0[4-7]: Timer CH1
+    // GPIO0[4-7]：定时器通道 CH1
     assign gpio0_out_o[4]  = gpio0_iof[4] ? pwm_ch1[0] : gpio0_out[4];
     assign gpio0_out_o[5]  = gpio0_iof[5] ? pwm_ch1[1] : gpio0_out[5];
     assign gpio0_out_o[6]  = gpio0_iof[6] ? pwm_ch1[2] : gpio0_out[6];
     assign gpio0_out_o[7]  = gpio0_iof[7] ? pwm_ch1[3] : gpio0_out[7];
 
-    // GPIO0[8-11]: Timer CH2
+    // GPIO0[8-11]：定时器通道 CH2
     assign gpio0_out_o[8]  = gpio0_iof[8] ? pwm_ch2[0] : gpio0_out[8];
     assign gpio0_out_o[9]  = gpio0_iof[9] ? pwm_ch2[1] : gpio0_out[9];
     assign gpio0_out_o[10] = gpio0_iof[10] ? pwm_ch2[2] : gpio0_out[10];
     assign gpio0_out_o[11] = gpio0_iof[11] ? pwm_ch2[3] : gpio0_out[11];
 
-    // GPIO0[12-15]: Timer CH3
+    // GPIO0[12-15]：定时器通道 CH3
     assign gpio0_out_o[12] = gpio0_iof[12] ? pwm_ch3[0] : gpio0_out[12];
     assign gpio0_out_o[13] = gpio0_iof[13] ? pwm_ch3[1] : gpio0_out[13];
     assign gpio0_out_o[14] = gpio0_iof[14] ? pwm_ch3[2] : gpio0_out[14];
     assign gpio0_out_o[15] = gpio0_iof[15] ? pwm_ch3[3] : gpio0_out[15];
 
-    // GPIO0[16]: UART1 RX (输入)
+    // GPIO0[16] 在复用启用时只作为 UART1 接收输入，因此输出固定为零并关闭输出方向
     assign gpio0_out_o[16] = gpio0_iof[16] ? 1'b0 : gpio0_out[16];
-    // GPIO0[17]: UART1 TX (输出)
+    // GPIO0[17] 在复用启用时输出 UART1 发送数据，否则输出软件写入的 GPIO 值
     assign gpio0_out_o[17] = gpio0_iof[17] ? uart1_txd : gpio0_out[17];
 
-    // GPIO0[18-19]: I2C0 (SCL, SDA)
+    // GPIO0[18:19] 在复用启用时分别承载第一路 I2C 的时钟和数据开漏输出
     assign gpio0_out_o[18] = gpio0_iof[18] ? scl0_pad_o : gpio0_out[18];
     assign gpio0_out_o[19] = gpio0_iof[19] ? sda0_pad_o : gpio0_out[19];
 
-    // GPIO0[20-21]: I2C1 (SCL, SDA)
+    // GPIO0[20:21] 在复用启用时分别承载第二路 I2C 的时钟和数据开漏输出
     assign gpio0_out_o[20] = gpio0_iof[20] ? scl1_pad_o : gpio0_out[20];
     assign gpio0_out_o[21] = gpio0_iof[21] ? sda1_pad_o : gpio0_out[21];
 
-    // GPIO0[22-31]: SPI信号
+    // GPIO0[22:30] 在复用启用时承载 SPI 时钟、四路片选和四路串行数据输出；GPIO0[31] 保持普通 GPIO
     assign gpio0_out_o[22] = gpio0_iof[22] ? spi_clk : gpio0_out[22];
     assign gpio0_out_o[23] = gpio0_iof[23] ? spi_csn0 : gpio0_out[23];
     assign gpio0_out_o[24] = gpio0_iof[24] ? spi_csn1 : gpio0_out[24];
@@ -445,32 +459,32 @@ module perip_top #(
     assign gpio0_out_o[28] = gpio0_iof[28] ? spi_sdo1 : gpio0_out[28];
     assign gpio0_out_o[29] = gpio0_iof[29] ? spi_sdo2 : gpio0_out[29];
     assign gpio0_out_o[30] = gpio0_iof[30] ? spi_sdo3 : gpio0_out[30];
-    assign gpio0_out_o[31] = gpio0_out[31];  // 保持原有值
+    assign gpio0_out_o[31] = gpio0_out[31];  // GPIO0[31] 没有专用复用功能，始终输出软件写入值
 
-    // GPIO0 IOF复用输出使能
-    assign gpio0_dir_o[0]  = gpio0_iof[0] ? 1'b1 : gpio0_dir[0];  // pwm_ch0
+    // 当 gpio0_iof 位为一时，以下方向信号改由专用外设决定；否则沿用软件写入的 gpio0_dir
+    assign gpio0_dir_o[0]  = gpio0_iof[0] ? 1'b1 : gpio0_dir[0];  // PWM 通道零输出时必须驱动引脚
     assign gpio0_dir_o[1]  = gpio0_iof[1] ? 1'b1 : gpio0_dir[1];
     assign gpio0_dir_o[2]  = gpio0_iof[2] ? 1'b1 : gpio0_dir[2];
     assign gpio0_dir_o[3]  = gpio0_iof[3] ? 1'b1 : gpio0_dir[3];
-    assign gpio0_dir_o[4]  = gpio0_iof[4] ? 1'b1 : gpio0_dir[4];  // pwm_ch1
+    assign gpio0_dir_o[4]  = gpio0_iof[4] ? 1'b1 : gpio0_dir[4];  // PWM 通道一输出时必须驱动引脚
     assign gpio0_dir_o[5]  = gpio0_iof[5] ? 1'b1 : gpio0_dir[5];
     assign gpio0_dir_o[6]  = gpio0_iof[6] ? 1'b1 : gpio0_dir[6];
     assign gpio0_dir_o[7]  = gpio0_iof[7] ? 1'b1 : gpio0_dir[7];
-    assign gpio0_dir_o[8]  = gpio0_iof[8] ? 1'b1 : gpio0_dir[8];  // pwm_ch2
+    assign gpio0_dir_o[8]  = gpio0_iof[8] ? 1'b1 : gpio0_dir[8];  // PWM 通道二输出时必须驱动引脚
     assign gpio0_dir_o[9]  = gpio0_iof[9] ? 1'b1 : gpio0_dir[9];
     assign gpio0_dir_o[10] = gpio0_iof[10] ? 1'b1 : gpio0_dir[10];
     assign gpio0_dir_o[11] = gpio0_iof[11] ? 1'b1 : gpio0_dir[11];
-    assign gpio0_dir_o[12] = gpio0_iof[12] ? 1'b1 : gpio0_dir[12];  // pwm_ch3
+    assign gpio0_dir_o[12] = gpio0_iof[12] ? 1'b1 : gpio0_dir[12];  // PWM 通道三输出时必须驱动引脚
     assign gpio0_dir_o[13] = gpio0_iof[13] ? 1'b1 : gpio0_dir[13];
     assign gpio0_dir_o[14] = gpio0_iof[14] ? 1'b1 : gpio0_dir[14];
     assign gpio0_dir_o[15] = gpio0_iof[15] ? 1'b1 : gpio0_dir[15];
-    assign gpio0_dir_o[16] = gpio0_iof[16] ? 1'b0 : gpio0_dir[16];  // UART1 RX
-    assign gpio0_dir_o[17] = gpio0_iof[17] ? 1'b1 : gpio0_dir[17];  // UART1 TX
-    assign gpio0_dir_o[18] = gpio0_iof[18] ? ~scl0_padoen_o : gpio0_dir[18];  // I2C0 SCL
-    assign gpio0_dir_o[19] = gpio0_iof[19] ? ~sda0_padoen_o : gpio0_dir[19];  // I2C0 SDA
-    assign gpio0_dir_o[20] = gpio0_iof[20] ? ~scl1_padoen_o : gpio0_dir[20];  // I2C1 SCL
-    assign gpio0_dir_o[21] = gpio0_iof[21] ? ~sda1_padoen_o : gpio0_dir[21];  // I2C1 SDA
-    assign gpio0_dir_o[22] = gpio0_iof[22] ? 1'b1 : gpio0_dir[22];  // SPI
+    assign gpio0_dir_o[16] = gpio0_iof[16] ? 1'b0 : gpio0_dir[16];  // UART1 接收引脚在复用时保持输入方向
+    assign gpio0_dir_o[17] = gpio0_iof[17] ? 1'b1 : gpio0_dir[17];  // UART1 发送引脚在复用时保持输出方向
+    assign gpio0_dir_o[18] = gpio0_iof[18] ? ~scl0_padoen_o : gpio0_dir[18];  // 第一 I2C 时钟方向遵循开漏输出使能
+    assign gpio0_dir_o[19] = gpio0_iof[19] ? ~sda0_padoen_o : gpio0_dir[19];  // 第一 I2C 数据方向遵循开漏输出使能
+    assign gpio0_dir_o[20] = gpio0_iof[20] ? ~scl1_padoen_o : gpio0_dir[20];  // 第二 I2C 时钟方向遵循开漏输出使能
+    assign gpio0_dir_o[21] = gpio0_iof[21] ? ~sda1_padoen_o : gpio0_dir[21];  // 第二 I2C 数据方向遵循开漏输出使能
+    assign gpio0_dir_o[22] = gpio0_iof[22] ? 1'b1 : gpio0_dir[22];  // SPI 时钟在复用时必须由 SPI 外设驱动
     assign gpio0_dir_o[23] = gpio0_iof[23] ? 1'b1 : gpio0_dir[23];
     assign gpio0_dir_o[24] = gpio0_iof[24] ? 1'b1 : gpio0_dir[24];
     assign gpio0_dir_o[25] = gpio0_iof[25] ? 1'b1 : gpio0_dir[25];
@@ -481,7 +495,7 @@ module perip_top #(
     assign gpio0_dir_o[30] = gpio0_iof[30] ? spi_oe3 : gpio0_dir[30];
     assign gpio0_dir_o[31] = gpio0_dir[31];
 
-    // 输入信号连接
+    // 以下连接将已同步的 GPIO0 输入送入对应专用外设，避免外设直接使用异步引脚电平
     assign uart1_rxd       = gpio0_in_sync[16];
     assign i2c0_scl        = gpio0_in_sync[18];
     assign i2c0_sda        = gpio0_in_sync[19];

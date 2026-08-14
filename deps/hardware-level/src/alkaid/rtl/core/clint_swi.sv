@@ -1,6 +1,7 @@
 `timescale 1 ns / 1 ps
 `include "defines.svh"
 
+// CLINT 软件中断 AXI-Lite 从端保存软件中断寄存器并输出中断请求
 module clint_swi #(
     parameter integer C_S_AXI_DATA_WIDTH = 32,
     parameter integer C_S_AXI_ADDR_WIDTH = 16
@@ -35,20 +36,32 @@ module clint_swi #(
     reg                             axi_wready;
     reg  [                   1 : 0] axi_bresp;
     reg                             axi_bvalid;
-    reg  [C_S_AXI_ADDR_WIDTH-1 : 0] axi_araddr;
     reg                             axi_arready;
     reg  [                   1 : 0] axi_rresp;
     reg                             axi_rvalid;
 
-    wire [C_S_AXI_DATA_WIDTH-1 : 0] mem_raddr;
+    // 仅 64 位 AXI 响应需保留已寻址的 32 位路32 位构建中的完整读地址寄存器没有接收端，
+    // 过去仅被综合后修剪
+    wire                            axi_read_hi_lane;
+    generate
+        if (C_S_AXI_DATA_WIDTH >= 64) begin : gen_axi_read_hi_lane
+            reg axi_read_hi_lane_q;
+            assign axi_read_hi_lane = axi_read_hi_lane_q;
+            always @(posedge S_AXI_ACLK) begin
+                if (S_AXI_ARESETN == 1'b0) begin
+                    axi_read_hi_lane_q <= 1'b0;
+                end else if (S_AXI_ARVALID && S_AXI_ARREADY) begin
+                    axi_read_hi_lane_q <= S_AXI_ARADDR[2];
+                end
+            end
+        end else begin : gen_axi_read_low_lane
+            assign axi_read_hi_lane = 1'b0;
+        end
+    endgenerate
 
-    // Finish the AXI write handshake at this local register boundary before
-    // decoding the command into the wide CLINT register bank.  In particular,
-    // the W channel may contain LSU/interconnect control with a long route;
-    // only write_cmd_valid sees that live control, while the timer register
-    // enables are driven from its local, registered copy one cycle later.
-    // The payload registers free-run so the write handshake is not replicated
-    // onto their clock enables.
+    // 在将命令译码至宽 CLINT 寄存器组前，于该本地寄存位置完成 AXI 写握手W 通道可能包含路径较长的
+    // LSU/互连控制；只有 write_cmd_valid 使用该活动控制，定时器寄存器使能下一拍由其本地寄存副本驱动
+    // 数据项寄存器自由运行，使写握手不复制到其时钟使能
     reg                             write_cmd_valid;
     reg [C_S_AXI_DATA_WIDTH-1 : 0] write_cmd_data;
     reg [(C_S_AXI_DATA_WIDTH/8)-1 : 0] write_cmd_strb;
@@ -70,7 +83,6 @@ module clint_swi #(
     assign S_AXI_ARREADY = axi_arready;
     assign S_AXI_RRESP   = axi_rresp;
     assign S_AXI_RVALID  = axi_rvalid;
-    assign mem_raddr     = (S_AXI_ARVALID) ? S_AXI_ARADDR : axi_araddr;
 
     reg [1:0] state_write;
     reg [1:0] state_read;
@@ -141,8 +153,7 @@ module clint_swi #(
                 end
                 Wresp: begin
                     if (write_cmd_valid) begin
-                        // The command is applied on this edge as well, so the
-                        // response cannot be observed before the register write.
+                        // 命令也在该沿执行，因此在寄存器写入前无法观察到响应
                         axi_bvalid <= 1'b1;
                         axi_bresp  <= 2'b00;
                     end else if (S_AXI_BREADY && axi_bvalid) begin
@@ -165,7 +176,7 @@ module clint_swi #(
         if (S_AXI_ARESETN == 1'b0) begin
             axi_arready <= 1'b0;
             axi_rvalid  <= 1'b0;
-            axi_rresp   <= 1'b0;
+            axi_rresp   <= 2'b00;
             state_read  <= Idle;
         end else begin
             case (state_read)
@@ -178,7 +189,6 @@ module clint_swi #(
                 Raddr: begin
                     if (S_AXI_ARVALID && S_AXI_ARREADY) begin
                         state_read  <= Rdata;
-                        axi_araddr  <= S_AXI_ARADDR;
                         axi_rvalid  <= 1'b1;
                         axi_arready <= 1'b0;
                     end else state_read <= state_read;
@@ -189,6 +199,11 @@ module clint_swi #(
                         axi_arready <= 1'b1;
                         state_read  <= Raddr;
                     end else state_read <= state_read;
+                end
+                default: begin
+                    state_read  <= Idle;
+                    axi_arready <= 1'b0;
+                    axi_rvalid  <= 1'b0;
                 end
             endcase
         end
@@ -258,7 +273,7 @@ module clint_swi #(
 
     generate
         if (C_S_AXI_DATA_WIDTH >= 64) begin : gen_bus64_rdata
-            assign S_AXI_RDATA = axi_araddr[2] ? {clint_rdata, 32'b0} : {{(C_S_AXI_DATA_WIDTH - 32) {1'b0}}, clint_rdata};
+            assign S_AXI_RDATA = axi_read_hi_lane ? {clint_rdata, 32'b0} : {{(C_S_AXI_DATA_WIDTH - 32) {1'b0}}, clint_rdata};
         end else begin : gen_bus32_rdata
             assign S_AXI_RDATA = clint_rdata;
         end
