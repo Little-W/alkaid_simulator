@@ -86,7 +86,29 @@ P4 与 P5 性能模式的完整综合 WNS 分别为 `-2.036 ns` 和 `-1.951 ns`�
 
 该快照已运行完整原生 `make vivado_alkaid_soc_impl`。布线完成并生成 routed DCP，但 post-route 时序为 `WNS=-0.674 ns`、`TNS=-105.123 ns`、`WHS=+0.077 ns`，setup 未通过；随后 Vivado 2024.2 在 `phys_opt_design -directive Explore` 中以信号 11 异常退出，未生成最终 post-phys checkpoint/report。因此本轮实现未通过，不能作为 150 MHz 的 impl 时序结论。routed DCP 和日志位于 `build/vivado_a200t_matrix/p5_fifo_empty_full/soc/rv_test.runs/impl_1/`。
 
-### 3.4 Pingpong 与外部 cache 的 P5 性能模式 A/B
+### 3.4 P5 TAGE 地址交换后的隔离综合（2026-08-12）
+
+当前 `dev` 的 P5 性能 RTL 使用单表查询状态和 TAGE RAM 地址位交换；目标仍为
+150 MHz，性能模式面积上限为 `u_core <= 9500 LUT`。该 RTL 的保留综合采用
+`AreaOptimized_high`，结果为 `WNS=-0.605 ns`、`TNS=-44.648 ns`、
+`WHS=+0.029 ns`、`u_core=7974 LUT（7202 Logic / 772 LUTRAM）/ 3792 FF`。
+CoreMark 为 `411.184210` Iterations/Sec、`243451` ticks、CRC `e714`、条件分支
+准确率 `92.5284%`。
+
+为筛选工具设置，随后在工作区隔离工程中只将综合 directive 改为
+`PerformanceOptimized`，其余 RTL、参数和 IP 均不变：
+
+| 设置 | WNS / TNS / WHS | u_core：LUT（Logic / LUTRAM）/ FF | 最差路径 | 结果 |
+|---|---:|---:|---|---|
+| `AreaOptimized_high` | `-0.605 / -44.648 / +0.029 ns` | `7974（7202 / 772）/ 3792` | ALU branch → IFU PC，7.075 ns、14 级 | 保留 RTL 基线 |
+| `PerformanceOptimized` | `-0.787 / -36.169 / +0.029 ns` | `8690（7918 / 772）/ 3802` | qGHR → query PC，7.257 ns、11 级 | 拒绝；WNS 恶化 182 ps，LUT 增加 716 |
+
+`PerformanceOptimized` 未达到 `WNS >= -0.500 ns`，因此没有运行 implementation。
+该次结果的完整记录在
+`docs/checkpoints/p5_tage_addr_swap_performanceoptimized_20260812.md`，原始综合
+报告在 `build/vivado_a200t_matrix/p5_tage_addr_swap_perf_synth/`。
+
+### 3.5 Pingpong 与外部 cache 的 P5 性能模式 A/B
 
 所有 A/B 保持第 3.3 节的 P5 性能参数、150 MHz、Zbc、hot-cache 与增强 BPU 不变，仅切换外部 M0/M1 pingpong 或 64 项 I/D cache。单项 `M0_PP=1`、`M1_PP=1`、`ICACHE=1` 或 `DCACHE=1` 的 CoreMark 均与基线持平；双 pingpong（`M0_PP=M1_PP=1`）则确定性停在 `PC=0x800034a4`，LSU `ARVALID/ARREADY=1/0`，未产生 CRC，不能使用。
 
