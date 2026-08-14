@@ -590,11 +590,12 @@ vivado_alkaid_soc_build_rtthread_nano_mem:
 ifeq (${VIVADO_BOOT_PROGRAM},rtthread-nano)
 	@mkdir -p ${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS}
 	@cp -f ${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano/rtthread_nano.mk ${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS}/Makefile
-	@echo "Building RT-Thread Nano memory image for Vivado: ${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS}"
+	@echo "Building RT-Thread Nano memory image for Vivado: ${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS} (BSP clock ${PIPELINE_TARGET_CLK_MHZ} MHz)"
 	@${MAKE} -B --no-print-directory \
 		SIM_ROOT_DIR=${SIM_ROOT_DIR} \
 		BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp \
 		RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano \
+		RT_NANO_SYSTEM_CLOCK_MHZ=${PIPELINE_TARGET_CLK_MHZ} \
 		BUILD_DIR=${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS} \
 		-C ${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS}
 	@test -s ${VIVADO_ITCM_INIT_FILE}

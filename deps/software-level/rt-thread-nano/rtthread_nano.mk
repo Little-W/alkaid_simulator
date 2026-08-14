@@ -13,6 +13,16 @@ BIN_TO_MEM := $(BSP_DIR)/../../tools/BinToMem.py
 RT_NANO_AUTORUN_COREMARK ?= 0
 RT_NANO_AUTORUN_DHRYSTONE ?= 0
 RT_NANO_DHRY_ITERS ?= 2000
+# The FPGA clock wizard drives the BSP timer and UART clock.  Vivado exports
+# pass PIPELINE_TARGET_CLK_MHZ here explicitly so the generated Nano image
+# stays synchronized with the generated core clock.  Keep 100 MHz as the
+# standalone build default.
+RT_NANO_SYSTEM_CLOCK_MHZ ?= 100
+RT_NANO_SYSTEM_CLOCK_MHZ_DIGITS := $(shell expr "$(RT_NANO_SYSTEM_CLOCK_MHZ)" : '[1-9][0-9]*$$')
+ifeq ($(RT_NANO_SYSTEM_CLOCK_MHZ_DIGITS),0)
+$(error RT_NANO_SYSTEM_CLOCK_MHZ must be a positive integer, got '$(RT_NANO_SYSTEM_CLOCK_MHZ)')
+endif
+RT_NANO_SYSTEM_CLOCK_HZ := $(shell expr $(RT_NANO_SYSTEM_CLOCK_MHZ) \* 1000000)
 
 # 自动搜索汇编和C源文件
 ASM_SRCS := $(wildcard $(BSP_DIR)/*.S)
@@ -106,6 +116,11 @@ RTT_DHRYSTONE_CFLAGS ?= $(RTT_DHRYSTONE_DEFAULT_FLAGS)
 CFLAGS += -DRTOS_RTTHREAD=1
 CFLAGS += -DFLAGS_STR=$(COREMARK_CFLAGS)
 CFLAGS += $(EXTRA_CFLAGS)
+# Append these after EXTRA_CFLAGS so every Nano translation unit uses the
+# clock selected for this image.  SYSTEM_CLOCK drives UART, CLINT ticks,
+# delays, and benchmark timing; SYSTEM_CLOCK_MHZ keeps BSP reports coherent.
+CFLAGS += -DSYSTEM_CLOCK=$(RT_NANO_SYSTEM_CLOCK_HZ)UL
+CFLAGS += -DSYSTEM_CLOCK_MHZ=$(RT_NANO_SYSTEM_CLOCK_MHZ)UL
 
 ifeq ($(RT_NANO_AUTORUN_COREMARK),1)
 CFLAGS += -DRT_NANO_AUTORUN_COREMARK
