@@ -15,9 +15,30 @@ MODULE_ANNOTATION_RE = re.compile(
 )
 MODULE_RE = re.compile(r"^// MODULE: (.*)$")
 SOURCE_RE = re.compile(
-    r'^// ANNOTATION: "FileName: (.*), LineNumber: ([0-9]+)"$'
+    r'^// ANNOTATION: "(?:FileName: )?(.*?)(?:, )?LineNumber: ?([0-9]+)"$'
 )
 BLOCK_RE = re.compile(r'^// Block ([0-9]+) "([0-9]+)" "(.*)"$')
+
+# URG writes one exclusion template per metric.  A source annotation is
+# followed by all coverable objects belonging to that source line; selecting
+# the complete chunk keeps vector/state/transition records consistent.
+METRIC_RECORD_PREFIXES = {
+    "line": ("Block ",),
+    "cond": ("Condition ",),
+    "branch": ("Branch ",),
+    "fsm": ("Fsm ", "State ", "Transition "),
+    "tgl": ("Toggle ",),
+    "assert": ("Assert ",),
+    "group": (
+        "Covergroup ",
+        "Coverpoint ",
+        "Cross ",
+        "Bin ",
+        "Group ",
+    ),
+}
+
+METRIC_EXCLUSION_ORDER = ("line", "cond", "branch", "fsm", "tgl", "assert")
 
 
 def line_set(*ranges: tuple[int, int]) -> frozenset[int]:
@@ -32,8 +53,60 @@ def line_set(*ranges: tuple[int, int]) -> frozenset[int]:
 
 WAIVER_GROUPS = (
     {
+        "module": "core_top",
+        "lines": line_set((540, 541)),
+        "feature": "P3同步陷阱保持寄存器的非P3分支",
+        "affected_signals": "stage3_trap_hold_q、stage3_trap_mret_q",
+        "reason": (
+            "当前产品配置为PIPELINE_STAGES=3，该分支由参数常量关闭；"
+            "P4/P5配置保留并在矩阵原始报告中执行。"
+        ),
+        "multi_evidence": (
+            "P4/P5系统配置保留PIPELINE_STAGES!=3分支并执行对应时钟更新。"
+        ),
+    },
+    {
+        "module": "core_top",
+        "lines": line_set((542, 548)),
+        "feature": "P3同步陷阱保持寄存器的P3专用处理",
+        "affected_signals": "stage3_trap_hold_q、stage3_trap_mret_q",
+        "reason": (
+            "P4/P5产品配置由参数常量关闭P3陷阱保持处理；"
+            "P3原始报告保留并执行该分支。"
+        ),
+        "multi_evidence": (
+            "P3系统配置执行陷阱保持、CSR完成和MRET选择分支。"
+        ),
+    },
+    {
+        "module": "dispatch",
+        "lines": line_set((875, 875), (877, 879)),
+        "feature": "P3直接执行请求消费状态",
+        "affected_signals": "stage3_issue_consumed_q",
+        "reason": (
+            "P4/P5产品配置不使用P3直接执行请求消费寄存器；"
+            "相关条件由参数常量关闭。"
+        ),
+        "multi_evidence": (
+            "P3定向系统测试执行重定向、ID推进和当前请求消费分支。"
+        ),
+    },
+    {
+        "module": "exu_mul",
+        "lines": line_set((252, 255)),
+        "feature": "P3 RV32单周期乘法票据状态",
+        "affected_signals": "stage3_ticket_valid_q",
+        "reason": (
+            "P4/P5乘法器不采用P3 RV32单周期输出票据；"
+            "SINGLE_CYCLE_RV32参数为关闭状态。"
+        ),
+        "multi_evidence": (
+            "P3 RV32单周期乘法测试执行输入票据保存与写回清除。"
+        ),
+    },
+    {
         "module": "exu_alu",
-        "lines": line_set((650, 654)),
+        "lines": line_set((650, 654), (653, 657)),
         "feature": "RV64 word位计数与循环移位结果选择",
         "affected_signals": (
             "word_res32、word_clz_res、word_ctz_res、word_cpop_res、"
@@ -49,7 +122,7 @@ WAIVER_GROUPS = (
     },
     {
         "module": "exu_alu",
-        "lines": line_set((736, 737), (798, 798)),
+        "lines": line_set((736, 737), (739, 740), (798, 798), (801, 801)),
         "feature": "CLZ、CTZ与CPOP结果选择",
         "affected_signals": (
             "normal_bitcount_res、normal_result_family、normal_res"
@@ -63,7 +136,7 @@ WAIVER_GROUPS = (
     },
     {
         "module": "exu_alu",
-        "lines": line_set((748, 761)),
+        "lines": line_set((748, 761), (752, 764)),
         "feature": "Zba、Zbb与Zbs扩展结果选择",
         "affected_signals": (
             "normal_rare_res及ANDN、SEXT_H、ZEXT_H、BSET、BEXT、"
@@ -78,7 +151,7 @@ WAIVER_GROUPS = (
     },
     {
         "module": "exu_lsu",
-        "lines": line_set((797, 802)),
+        "lines": line_set((797, 802), (823, 823), (830, 835)),
         "feature": "非对齐load第二拍数据保存",
         "affected_signals": (
             "split_load_first_data_q、split_load_second_data_q、"
@@ -94,7 +167,7 @@ WAIVER_GROUPS = (
     },
     {
         "module": "exu_lsu",
-        "lines": frozenset({1350, 1352}),
+        "lines": frozenset({1350, 1352, 1387, 1389}),
         "feature": "hot-cache与非对齐load写回数据选择",
         "affected_signals": (
             "current_reg_wdata、hot_load_data、split_load_result"
@@ -112,6 +185,17 @@ WAIVER_GROUPS = (
         "lines": frozenset(
             {
                 1423,
+                1464,
+                1465,
+                1466,
+                1467,
+                1468,
+                1469,
+                1474,
+                1475,
+                1476,
+                1477,
+                1479,
                 *range(1425, 1429),
                 *range(1433, 1437),
                 1438,
@@ -132,7 +216,7 @@ WAIVER_GROUPS = (
     },
     {
         "module": "exu_lsu",
-        "lines": line_set((1541, 1542)),
+        "lines": line_set((1541, 1542), (1584, 1585)),
         "feature": "写FIFO第二项数据与字节使能保存",
         "affected_signals": "write_fifo1_data、write_fifo1_strb",
         "reason": (
@@ -145,7 +229,8 @@ WAIVER_GROUPS = (
     {
         "module": "exu_lsu",
         "lines": line_set(
-            (1559, 1561), (1565, 1567), (1571, 1572)
+            (1559, 1561), (1565, 1567), (1571, 1572),
+            (1602, 1604), (1608, 1610), (1614, 1615)
         ),
         "feature": "写FIFO独立及同时push/pop",
         "affected_signals": (
@@ -160,7 +245,9 @@ WAIVER_GROUPS = (
     },
     {
         "module": "exu_lsu",
-        "lines": line_set((1588, 1589), (1593, 1594)),
+        "lines": line_set(
+            (1588, 1589), (1593, 1594), (1631, 1632), (1636, 1637)
+        ),
         "feature": "待处理写响应计数增加与减少",
         "affected_signals": (
             "write_resp_count、write_addr_fire、write_resp_fire"
@@ -207,7 +294,37 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--audit-report", type=Path, required=True)
+    parser.add_argument(
+        "--metric-template",
+        action="append",
+        default=[],
+        metavar="METRIC=PATH",
+        help=(
+            "additional full_exclusions template; repeat for cond, branch, "
+            "fsm, tgl, assert or group"
+        ),
+    )
     return parser.parse_args()
+
+
+def parse_metric_templates(values: list[str]) -> dict[str, Path]:
+    """Parse repeated ``METRIC=PATH`` arguments and reject ambiguity."""
+
+    templates: dict[str, Path] = {}
+    supported = set(METRIC_EXCLUSION_ORDER)
+    for value in values:
+        metric, separator, path_text = value.partition("=")
+        metric = metric.strip().lower()
+        path_text = path_text.strip()
+        if not separator or metric not in supported or not path_text:
+            raise RuntimeError(
+                "--metric-template must use METRIC=PATH for "
+                + ", ".join(METRIC_EXCLUSION_ORDER)
+            )
+        if metric in templates:
+            raise RuntimeError(f"重复的metric template: {metric}")
+        templates[metric] = Path(path_text).resolve()
+    return templates
 
 
 def canonical_module(module_name: str) -> str:
@@ -411,6 +528,195 @@ def generate_elfile(
     return selected_blocks
 
 
+def normalize_source_path(source_path: str) -> str:
+    """Normalize template paths before comparing two coverage metrics."""
+
+    return str(Path(source_path).resolve())
+
+
+def collect_target_source_lines(
+    template_path: Path, targets: set[tuple[str, int]]
+) -> set[tuple[str, int]]:
+    """Find the exact RTL source locations represented by line targets."""
+
+    source_targets: set[tuple[str, int]] = set()
+    for section in re.split(
+        r"\n(?=// CHECKSUM:)", template_path.read_text(errors="replace")
+    ):
+        lines = section.splitlines()
+        if not lines or CHECKSUM_RE.match(lines[0]) is None:
+            continue
+        module_name = ""
+        for template_line in lines:
+            annotation_match = MODULE_ANNOTATION_RE.match(template_line)
+            if annotation_match is not None:
+                module_name = canonical_module(
+                    annotation_match.group(1).strip()
+                )
+                break
+        if not module_name:
+            continue
+        for template_line in lines:
+            source_match = SOURCE_RE.match(template_line)
+            if source_match is None:
+                continue
+            source_path = normalize_source_path(source_match.group(1))
+            source_line = int(source_match.group(2))
+            if (module_name, source_line) in targets:
+                source_targets.add((source_path, source_line))
+    return source_targets
+
+
+def _uncomment(template_line: str) -> str:
+    """Remove the comment marker used by URG full_exclusions templates."""
+
+    if template_line.startswith("// "):
+        return template_line[3:]
+    if template_line.startswith("//"):
+        return template_line[2:].lstrip()
+    return template_line
+
+
+def _is_metric_record(template_line: str, metric: str) -> bool:
+    """Return whether a template line is a coverable object record."""
+
+    text = _uncomment(template_line).strip()
+    return any(
+        text.startswith(prefix)
+        for prefix in METRIC_RECORD_PREFIXES[metric]
+    )
+
+
+def generate_metric_elfile(
+    template_path: Path,
+    targets: set[tuple[str, int]],
+    source_targets: set[tuple[str, int]],
+    metric: str,
+    output: Path,
+) -> dict[str, object] | None:
+    """Generate a metric-specific exclusion file for the same source lines.
+
+    Not every RTL line has an object in every metric.  In that case no file is
+    emitted; line/condition/branch propagation still handles the common code
+    coverage case without creating an invalid empty exclusion database.
+    """
+
+    if metric not in METRIC_RECORD_PREFIXES:
+        raise ValueError(f"unsupported exclusion metric: {metric}")
+    template_text = template_path.read_text(errors="replace")
+    if "Format Version: 2" not in template_text:
+        raise RuntimeError(f"{template_path}: 不支持的URG waiver格式")
+
+    selected_sections: list[str] = []
+    matched_targets: set[tuple[str, int]] = set()
+    selected_object_count = 0
+    sections = re.split(r"\n(?=// CHECKSUM:)", template_text)
+    for section in sections:
+        lines = section.splitlines()
+        if not lines or CHECKSUM_RE.match(lines[0]) is None:
+            continue
+
+        module_annotation = ""
+        module_record = ""
+        module_name = ""
+        for template_line in lines:
+            annotation_match = MODULE_ANNOTATION_RE.match(template_line)
+            if annotation_match is not None:
+                module_annotation = template_line
+                module_name = canonical_module(
+                    annotation_match.group(1).strip()
+                )
+            module_match = MODULE_RE.match(template_line)
+            if module_match is not None:
+                module_record = template_line
+        if not module_name or not module_record:
+            continue
+
+        chunks: list[tuple[int, str, str, list[str]]] = []
+        source_line = 0
+        source_path = ""
+        source_annotation = ""
+        records: list[str] = []
+
+        def finish_chunk() -> None:
+            if source_annotation:
+                chunks.append(
+                    (
+                        source_line,
+                        source_path,
+                        source_annotation,
+                        list(records),
+                    )
+                )
+
+        for template_line in lines:
+            source_match = SOURCE_RE.match(template_line)
+            if source_match is not None:
+                finish_chunk()
+                source_annotation = template_line
+                source_path = normalize_source_path(source_match.group(1))
+                source_line = int(source_match.group(2))
+                records = []
+                continue
+            if source_annotation and _is_metric_record(template_line, metric):
+                records.append(template_line)
+        finish_chunk()
+
+        selected_chunks: list[tuple[str, list[str]]] = []
+        for line_number, chunk_source, annotation, object_lines in chunks:
+            target = (module_name, line_number)
+            source_target = (chunk_source, line_number)
+            if (
+                target not in targets
+                or source_target not in source_targets
+                or not object_lines
+            ):
+                continue
+            selected_chunks.append((annotation, object_lines))
+            matched_targets.add(target)
+            selected_object_count += len(object_lines)
+        if not selected_chunks:
+            continue
+
+        active_section = [
+            _uncomment(lines[0]),
+            _uncomment(module_annotation),
+            _uncomment(module_record),
+        ]
+        for annotation, object_lines in selected_chunks:
+            active_section.append(_uncomment(annotation))
+            active_section.extend(_uncomment(item) for item in object_lines)
+        selected_sections.append("\n".join(active_section))
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if not selected_sections:
+        output.unlink(missing_ok=True)
+        return None
+    output.write_text(
+        "\n".join(
+            [
+                f"// Alkaid SoC product {metric} coverage waiver",
+                "// Objects are selected by the audited SoC source-line targets.",
+                "",
+                *selected_sections,
+                "",
+            ]
+        )
+    )
+    return {
+        "file": str(output),
+        "template": str(template_path),
+        "metric": metric,
+        "status": "generated",
+        "target_count": len(matched_targets),
+        "selected_object_count": selected_object_count,
+            "targets": [
+                {"module": module_name, "line": line_number}
+                for module_name, line_number in sorted(matched_targets)
+        ],
+    }
+
+
 def main() -> int:
     args = parse_args()
     report = args.report.resolve()
@@ -418,7 +724,18 @@ def main() -> int:
     evidence_path = args.evidence.resolve()
     output = args.output.resolve()
     audit_report = args.audit_report.resolve()
+    metric_templates = parse_metric_templates(args.metric_template)
     targets, target_groups = read_uncovered_lines(report)
+    # Only configuration-specific branches with an explicit review record may
+    # be waived.  Other profile-specific misses remain visible in raw reports
+    # and are expected to be covered by the pipeline matrix.
+    supported = {
+        (group["module"], source_line)
+        for group in WAIVER_GROUPS
+        for source_line in group["lines"]
+    }
+    targets &= supported
+    target_groups = [group & targets for group in target_groups if group & targets]
     evidence = require_supplemental_evidence(targets, evidence_path)
     descriptions = {
         (module_name, source_line): describe_target(
@@ -429,14 +746,70 @@ def main() -> int:
     selected_blocks = generate_elfile(
         template, targets, target_groups, output
     )
+    source_targets = collect_target_source_lines(template, targets)
+    metric_elfiles: dict[str, dict[str, object]] = {
+        "line": {
+            "file": str(output),
+            "template": str(template),
+            "metric": "line",
+            "status": "generated",
+            "target_count": len(targets),
+            "selected_object_count": len(selected_blocks),
+            "targets": [
+                {"module": module_name, "line": source_line}
+                for module_name, source_line in sorted(targets)
+            ],
+        }
+    }
+    for metric in METRIC_EXCLUSION_ORDER[1:]:
+        metric_template = metric_templates.get(metric)
+        if metric_template is None:
+            continue
+        metric_output = output.with_name(
+            f"{output.stem}.{metric}{output.suffix}"
+        )
+        metric_record = generate_metric_elfile(
+            metric_template,
+            targets,
+            source_targets,
+            metric,
+            metric_output,
+        )
+        if metric_record is not None:
+            metric_elfiles[metric] = metric_record
+        else:
+            metric_elfiles[metric] = {
+                "metric": metric,
+                "template": str(metric_template),
+                "status": "no_matching_objects",
+                "target_count": len(targets),
+                "matched_target_count": 0,
+                "selected_object_count": 0,
+                "targets": [],
+            }
+
+    elfilelist = output.with_name(f"{output.stem}.elfilelist")
+    elfilelist.write_text(
+        "".join(
+            f"{metric_elfiles[metric]['file']}\n"
+            for metric in METRIC_EXCLUSION_ORDER
+            if metric in metric_elfiles and "file" in metric_elfiles[metric]
+        )
+    )
     audit = {
-        "schema": "alkaid-soc-line-waivers-v1",
+        "schema": "alkaid-soc-line-waivers-v2",
         "raw_report": str(report),
         "template": str(template),
         "elfile": str(output),
         "metric": "line",
+        "elfilelist": str(elfilelist),
+        "metric_elfiles": metric_elfiles,
+        "requested_metric_templates": {
+            metric: str(path) for metric, path in metric_templates.items()
+        },
         "target_count": len(targets),
         "selected_block_count": len(selected_blocks),
+        "source_target_count": len(source_targets),
         "targets": [
             {
                 "module": module_name,

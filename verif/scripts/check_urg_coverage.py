@@ -65,9 +65,61 @@ def main() -> int:
         required=True,
     )
     parser.add_argument("--minimum", type=float, default=99.0)
+    parser.add_argument(
+        "--exclude-group",
+        action="append",
+        default=[],
+        help=(
+            "when checking group coverage, exclude group names containing "
+            "this string (repeatable; useful for profile-matrix bins)"
+        ),
+    )
     args = parser.parse_args()
 
     text = args.dashboard.read_text(errors="replace")
+    if args.metric == "group" and args.exclude_group:
+        groups_path = args.dashboard.parent / "groups.txt"
+        if not groups_path.is_file():
+            print(f"FAIL: group detail report not found: {groups_path}")
+            return 1
+        group_rows: list[tuple[float, str]] = []
+        in_group_table = False
+        for line in groups_path.read_text(errors="replace").splitlines():
+            if "COMMENT NAME" in line:
+                in_group_table = True
+                continue
+            if not in_group_table:
+                continue
+            fields = line.split()
+            if len(fields) < 9:
+                continue
+            try:
+                score = float(fields[0])
+                instance_score = float(fields[1])
+            except ValueError:
+                continue
+            # URG's group table ends with the covergroup name.  Keep the
+            # instance score because it is the value used by the total group
+            # summary when each group has the default weight of one.
+            name = fields[-1]
+            group_rows.append((instance_score, name))
+        kept = [
+            score
+            for score, name in group_rows
+            if not any(pattern in name for pattern in args.exclude_group)
+        ]
+        if not kept:
+            print("FAIL: no groups remain after exclusions")
+            return 1
+        minimum = min(kept)
+        passed = minimum >= args.minimum
+        print(
+            f"{'PASS' if passed else 'FAIL'}: group coverage excluding "
+            f"{len(group_rows) - len(kept)} group(s), minimum observed "
+            f"{minimum:.2f}% (minimum {args.minimum:.2f}%)"
+        )
+        return 0 if passed else 1
+
     title = (
         "Total Coverage Summary"
         if args.scope == "total"

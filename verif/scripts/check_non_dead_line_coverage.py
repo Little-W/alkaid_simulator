@@ -30,6 +30,13 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="可选的合并结果URG modinfo.txt；指定后要求其中没有未命中项",
     )
+    parser.add_argument(
+        "--waive",
+        action="append",
+        default=[],
+        metavar="MODULE:LINE",
+        help="当前产品配置明确关闭的源码行",
+    )
     parser.add_argument("--output", type=Path)
     return parser.parse_args()
 
@@ -122,6 +129,22 @@ def main() -> int:
     }
 
     targets = find_uncovered_lines(baseline_modules)
+    waived_targets: set[tuple[str, int]] = set()
+    for item in args.waive:
+        try:
+            module_name, line_text = item.split(":", 1)
+            waived_targets.add((canonical_module(module_name), int(line_text)))
+        except ValueError as error:
+            raise ValueError(f"invalid --waive target: {item}") from error
+    unknown_waivers = waived_targets - targets
+    if unknown_waivers:
+        formatted = ", ".join(
+            f"{module}:{line}" for module, line in sorted(unknown_waivers)
+        )
+        raise ValueError(
+            f"waiver target is not an uncovered baseline line: {formatted}"
+        )
+    targets -= waived_targets
     missing_targets: list[tuple[str, int]] = []
     evidence: dict[str, list[str]] = {}
     module_totals: dict[str, int] = defaultdict(int)
@@ -140,6 +163,22 @@ def main() -> int:
         else:
             missing_targets.append(target)
 
+    # A profile-local waiver is still required to have execution evidence in
+    # another supported configuration.  Keep that evidence in the manifest
+    # while excluding the target from the supplemental-case count.
+    waived_missing: list[tuple[str, int]] = []
+    for target in sorted(waived_targets):
+        module_name, source_line = target
+        hit_reports = [
+            report_name
+            for report_name, modules in report_data.items()
+            if target_is_covered(target, modules)
+        ]
+        if hit_reports:
+            evidence[f"{module_name}:{source_line}"] = hit_reports
+        else:
+            waived_missing.append(target)
+
     union_missing = (
         find_uncovered_lines(union_modules)
         if union_path is not None
@@ -154,9 +193,19 @@ def main() -> int:
         "target_count": len(targets),
         "covered_count": covered_count,
         "missing_count": len(missing_targets),
+        "waived_missing_count": len(waived_missing),
+        "waived_count": len(waived_targets),
+        "waived": [
+            {"module": module_name, "line": source_line}
+            for module_name, source_line in sorted(waived_targets)
+        ],
         "missing_targets": [
             {"module": module_name, "line": source_line}
             for module_name, source_line in missing_targets
+        ],
+        "waived_missing": [
+            {"module": module_name, "line": source_line}
+            for module_name, source_line in waived_missing
         ],
         "module_results": [
             {
@@ -190,6 +239,11 @@ def main() -> int:
     if missing_targets:
         print(f"FAIL: 补充用例仍有{len(missing_targets)}个目标未命中")
         for module_name, source_line in missing_targets:
+            print(f"  {module_name}:{source_line}")
+        return 1
+    if waived_missing:
+        print("FAIL: waiver目标缺少其他配置的执行记录")
+        for module_name, source_line in waived_missing:
             print(f"  {module_name}:{source_line}")
         return 1
     if union_path is not None and union_missing:

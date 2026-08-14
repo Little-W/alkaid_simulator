@@ -59,6 +59,14 @@ package alkaid_riscv_dv_test_pkg;
     function new(string name = "alkaid_riscv_csr_stable_test",
                  uvm_component parent = null);
       super.new(name, parent);
+      // Keep this differential stream focused on CSR architectural state.
+      // P3 intentionally uses a compact interlocked writeback path; mixing
+      // long-latency M operations into the CSR stream obscures CSR failures
+      // with unrelated producer-order stress.  M extension behavior is
+      // covered independently by the arithmetic suite and MUL/DIV tests.
+      riscv_instr_pkg::unsupported_instr = '{
+        MUL, MULH, MULHSU, MULHU, DIV, DIVU, REM, REMU
+      };
     endfunction
 
     virtual function void apply_directed_instr();

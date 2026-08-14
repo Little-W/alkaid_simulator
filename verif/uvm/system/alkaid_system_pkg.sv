@@ -1,5 +1,9 @@
 `include "uvm_macros.svh"
 
+`ifndef PIPELINE_STAGES
+`define PIPELINE_STAGES 5
+`endif
+
 package alkaid_system_pkg;
     import uvm_pkg::*;
 
@@ -117,11 +121,23 @@ package alkaid_system_pkg;
             cx_frontend: cross cp_if, cp_dispatch;
         endgroup
 
+        // The profile is an elaboration-time choice.  Keeping it in a
+        // covergroup makes the p3/p4/p5 matrix auditable after URG merge.
+        covergroup pipeline_cg with function sample(int stage);
+            option.per_instance = 1;
+            cp_profile: coverpoint stage {
+                bins p3 = {3};
+                bins p4 = {4};
+                bins p5 = {5};
+            }
+        endgroup
+
         function new(string name = "alkaid_system_test",
                      uvm_component parent = null);
             super.new(name, parent);
             retire_cg = new;
             stage_cg = new;
+            pipeline_cg = new;
         endfunction
 
         function void build_phase(uvm_phase phase);
@@ -201,6 +217,7 @@ package alkaid_system_pkg;
             int family;
             bit done = 0;
             phase.raise_objection(this);
+            pipeline_cg.sample(`PIPELINE_STAGES);
             while (!done) begin
                 @(posedge vif.clk);
                 if (vif.rst_n) begin
@@ -242,10 +259,11 @@ package alkaid_system_pkg;
             check_focus();
             `uvm_info("SYSTEM_SUMMARY",
                       $sformatf(
-                          "focus=%0d retired=%0d writes=%0d func_cov=%.2f%% stage_cov=%.2f%%",
-                          focus, retired, gpr_writes,
+                          "focus=%0d pipeline=%0d retired=%0d writes=%0d func_cov=%.2f%% stage_cov=%.2f%% pipeline_cov=%.2f%%",
+                          focus, `PIPELINE_STAGES, retired, gpr_writes,
                           retire_cg.get_inst_coverage(),
-                          stage_cg.get_inst_coverage()),
+                          stage_cg.get_inst_coverage(),
+                          pipeline_cg.get_inst_coverage()),
                       UVM_LOW)
             phase.drop_objection(this);
         endtask

@@ -65,7 +65,7 @@ EXU全功能测试执行ALU扩展选择、非对齐访存和hot-cache选择，LS
 | `exu_lsu` | 797～802、1350、1352、1423、1425～1428、1433～1436、1438、1541～1542、1559～1561、1565～1567、1571～1572、1588～1589、1593～1594 | 32 | split load、hot cache、队列反压和状态恢复用例 | 32/32 PASS |
 | `exu_mul` | 194～197、199～202、208～213 | 14 | `TC-EXU-MUL-BUFFER` | 14/14 PASS |
 | `reg_wb_fifo` | 72～75、99～100 | 6 | `TC-WBFIFO-DEPTH1-CONCURRENT` | 6/6 PASS |
-| `ifu_axi_master` | 371、392～394 | 4 | fast redirect、错误响应、FIFO 同周期入队与出队 | 4/4 PASS |
+| `ifu_axi_master` | 371、392～394 | 4 | 普通 AXI 读地址请求、错误响应、FIFO 同周期入队与出队 | 4/4 PASS |
 | `dispatch_pipe` | 522 | 1 | `TC-DPIPE-HOT-STALE` | 1/1 PASS |
 | `dispatch` | 476 | 1 | `TC-DSP-LSU-DELAYED` | 1/1 PASS |
 | `hdu` | 581 | 1 | rs2 owner 保持后重新分配 | 1/1 PASS |

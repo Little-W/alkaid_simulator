@@ -35,10 +35,27 @@ fi
 root_path="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 run_path="$root_path/build/verif/verdi_cov"
 mkdir -p "$run_path"
+gui_conf="$run_path/vdCov.conf"
+# Verdi otherwise probes the working directory and the user's home directory
+# on every launch.  Keep a project-local layout file so a first launch is
+# silent and later launches preserve the user's Verdi layout.
+if [[ ! -f "$gui_conf" ]]; then
+    : > "$gui_conf"
+fi
 
 printf -v inner_cmd \
     'export DISPLAY=%q\ncd %q\nexec env VCS_USE_MALLOC=1 verdi' \
     "$display_value" "$run_path"
+has_gui_conf=0
+for arg in "$@"; do
+    if [[ "$arg" == "-guiConf" || "$arg" == -guiConf=* ]]; then
+        has_gui_conf=1
+    fi
+done
+if (( has_gui_conf == 0 )); then
+    printf -v quoted_gui_conf ' -guiConf %q' "$gui_conf"
+    inner_cmd+="$quoted_gui_conf"
+fi
 for arg in "$@"; do
     printf -v quoted_arg ' %q' "$arg"
     inner_cmd+="$quoted_arg"

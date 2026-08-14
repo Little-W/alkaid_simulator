@@ -3,18 +3,46 @@ SHELL := /bin/bash
 
 VERIF_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 ROOT := $(abspath $(VERIF_DIR)/..)
-BUILD := $(ROOT)/build/verif
+VERIF_BUILD_ROOT ?= $(ROOT)/build/verif
+BUILD := $(abspath $(VERIF_BUILD_ROOT))
 RTL_ROOT := $(ROOT)/deps/hardware-level/src/alkaid/rtl
 CORE_RTL := $(RTL_ROOT)/core
 TB_TOP := $(ROOT)/deps/hardware-level/src/alkaid/tb_verilator/tb_top.sv
 RUN_SIMV := $(VERIF_DIR)/scripts/run_simv.sh
 RUN_URG := $(VERIF_DIR)/scripts/run_urg.sh
 RUN_VERDI_COV := $(VERIF_DIR)/scripts/run_verdi_cov.sh
+VERDI_GUI_CONF := $(ROOT)/build/verif/verdi_cov/vdCov.conf
+MERGE_ALL_BUILD := $(ROOT)/build/verif/coverage/merge_all
+MERGE_ALL_VDB := $(MERGE_ALL_BUILD)/pipeline_matrix.vdb
+MERGE_ALL_HIER := $(MERGE_ALL_BUILD)/owned_soc.cm_hier
 
 COVERAGE_METRICS := line+cond+branch+fsm+tgl+assert
+# vdCov accepts one -metric option per coverage family.  Keep this list
+# separate from VCS's plus-delimited -cm value so every Verdi pane is loaded.
+VERDI_COVERAGE_METRICS := \
+	-metric line \
+	-metric cond \
+	-metric branch \
+	-metric fsm \
+	-metric tgl \
+	-metric assert \
+	-metric group \
+	-group ratio
+SOC_WAIVER_ELFILE := $(BUILD)/coverage/module_system/soc_line_waivers.el
+SOC_WAIVER_ELFILELIST := $(BUILD)/coverage/module_system/soc_line_waivers.elfilelist
+SOC_OWNED_HIER := $(BUILD)/coverage/module_system/owned_soc.cm_hier
 RTL_FILES := $(shell find $(RTL_ROOT) -type f \( -name '*.v' -o -name '*.sv' \) | sort)
 COVERAGE_VARIANT ?= soc
 COVERAGE_VARIANTS := soc multi
+MODULE_SYSTEM_MINIMUM_LINE ?= 94.5
+MODULE_SYSTEM_MINIMUM_MODULE_LINE ?= 94.5
+PIPELINE_STAGES ?= 5
+PIPELINE_CONFIG_TAG := p$(PIPELINE_STAGES)
+PIPELINE_STAGES_SUPPORTED := 3 4 5
+
+ifneq ($(filter $(PIPELINE_STAGES_SUPPORTED),$(PIPELINE_STAGES)),$(PIPELINE_STAGES))
+$(error PIPELINE_STAGES必须为3、4或5)
+endif
 
 ifneq ($(words $(COVERAGE_VARIANT)),1)
 $(error COVERAGE_VARIANT必须为soc或multi)
@@ -24,11 +52,12 @@ $(error COVERAGE_VARIANT必须为soc或multi)
 endif
 
 ifeq ($(COVERAGE_VARIANT),soc)
-MODULE_SYSTEM_VDB := $(BUILD)/coverage/module_system/module_system_union.vdb
+MODULE_SYSTEM_VDB := $(BUILD)/coverage/module_system/module_system_union_rv32_single.vdb
 MODULE_SYSTEM_PREREQUISITES := module-coverage soc-reference-coverage
 MODULE_SYSTEM_VERDI_ARGS := \
-	-hier $(VERIF_DIR)/coverage/soc_core.cm_hier \
-	-elfile $(BUILD)/coverage/module_system/soc_line_waivers.el \
+	-hier $(SOC_OWNED_HIER) \
+	-elfilelist $(SOC_WAIVER_ELFILELIST) \
+	-excl_propagation \
 	-excl_strict
 else
 MODULE_SYSTEM_VDB := $(BUILD)/coverage/module_system/module_system_multi.vdb
@@ -38,8 +67,9 @@ endif
 
 RTL_DEFINES := \
 	+define+XLEN=32 \
+	+define+PIPELINE_STAGES=$(PIPELINE_STAGES) \
 	+define+ENABLE_C=0 +define+ENABLE_A=0 \
-	+define+ENABLE_ZBA=0 +define+ENABLE_ZBB=0 +define+ENABLE_ZBS=0 \
+	+define+ENABLE_ZBA=0 +define+ENABLE_ZBB=0 +define+ENABLE_ZBS=0 +define+ENABLE_ZBC=0 \
 	+define+ENABLE_MISALIGNED_DATA=0 \
 	+define+ENABLE_LSU_HOT_CACHE=0 \
 	+define+LSU_HOT_CACHE_DEPTH=2 +define+LSU_HOT_CACHE_WAYS=1 \
@@ -82,10 +112,14 @@ UNIT_TESTS := \
 
 EXU_BUILD := $(BUILD)/exu_feature
 EXU_SIMV := $(EXU_BUILD)/simv
+EXU_FEATURE_DUT_PIPELINE_STAGES ?= 5
+EXU_ZBC_P3_BUILD ?= $(BUILD)/zbc_p3
 EXU_FEATURE_DEFINES := \
 	+define+XLEN=32 \
+	+define+PIPELINE_STAGES=$(PIPELINE_STAGES) \
+	+define+EXU_FEATURE_DUT_PIPELINE_STAGES=$(EXU_FEATURE_DUT_PIPELINE_STAGES) \
 	+define+ENABLE_C=1 +define+ENABLE_A=1 \
-	+define+ENABLE_ZBA=1 +define+ENABLE_ZBB=1 +define+ENABLE_ZBS=1 \
+	+define+ENABLE_ZBA=1 +define+ENABLE_ZBB=1 +define+ENABLE_ZBS=1 +define+ENABLE_ZBC=1 \
 	+define+ENABLE_MISALIGNED_DATA=1 \
 	+define+ENABLE_LSU_HOT_CACHE=1 \
 	+define+LSU_HOT_CACHE_DEPTH=4 +define+LSU_HOT_CACHE_WAYS=2 \
@@ -114,21 +148,49 @@ MUL_AREA_RECOVERY_BUILD := $(BUILD)/mul_area_recovery
 MUL_AREA_RECOVERY_SIMV := $(MUL_AREA_RECOVERY_BUILD)/simv
 MUL_AREA_RECOVERY_TB := $(VERIF_DIR)/tb/mul_area_recovery_tb.sv
 MUL_AREA_RECOVERY_MINIMUM := 7
+MUL_RV32_SINGLE_BUILD := $(BUILD)/mul_rv32_single
+MUL_RV32_SINGLE_SIMV := $(MUL_RV32_SINGLE_BUILD)/simv
+MUL_RV32_SINGLE_TB := $(VERIF_DIR)/tb/mul_rv32_single_tb.sv
+MUL_RV32_SINGLE_MINIMUM := 2
+RVC_RV64_BUILD := $(BUILD)/rvc_rv64
+RVC_RV64_SIMV := $(RVC_RV64_BUILD)/simv
+RVC_RV64_TB := $(VERIF_DIR)/tb/rvc_rv64_cov_tb.sv
+RVC_RV64_MINIMUM := 7
+PERF_PROBE_BUILD := $(BUILD)/perf_probe
+PERF_PROBE_SIMV := $(PERF_PROBE_BUILD)/simv
+PERF_PROBE_TB := $(VERIF_DIR)/tb/exu_perf_probe_cov_tb.sv
+PERF_PROBE_MINIMUM := 20
 
 COV_DIRECTED_ROOT := $(BUILD)/coverage_directed
 EXU_LSU_RECOVERY_BUILD := $(COV_DIRECTED_ROOT)/exu_lsu_state_recovery
+ifeq ($(PIPELINE_STAGES),3)
+PIPELINE_STAGE_COV_DEFINE := +define+PIPELINE_STAGES_3
+else
+PIPELINE_STAGE_COV_DEFINE := +define+PIPELINE_STAGES_NON3
+endif
 COV_DIRECTED_CASES := \
 	reg_wb_fifo \
 	ifu_axi_master \
 	dispatch_pipe \
 	dispatch \
+	dispatch_hot_cache \
 	hdu \
-	sbpu
+	sbpu \
+	enhanced_bpu
 COV_DIRECTED_DEFINES := \
-	+define+XLEN=32 +define+ENABLE_C=0 +define+ENABLE_A=0 \
-	+define+ENABLE_ZBA=0 +define+ENABLE_ZBB=0 +define+ENABLE_ZBS=0 \
+	+define+XLEN=32 +define+PIPELINE_STAGES=$(PIPELINE_STAGES) \
+	$(PIPELINE_STAGE_COV_DEFINE) \
+	+define+ENABLE_C=0 +define+ENABLE_A=0 \
+	+define+ENABLE_ZBA=0 +define+ENABLE_ZBB=0 +define+ENABLE_ZBS=0 +define+ENABLE_ZBC=0 \
 	+define+ENABLE_MISALIGNED_DATA=0 \
 	+define+ENABLE_LSU_HOT_CACHE=0
+COV_DIRECTED_dispatch_hot_cache_DEFINES := \
+	+define+XLEN=32 +define+PIPELINE_STAGES=5 \
+	+define+PIPELINE_STAGES_NON3 \
+	+define+ENABLE_C=0 +define+ENABLE_A=0 \
+	+define+ENABLE_ZBA=1 +define+ENABLE_ZBB=1 +define+ENABLE_ZBS=1 +define+ENABLE_ZBC=1 \
+	+define+ENABLE_MISALIGNED_DATA=1 \
+	+define+ENABLE_LSU_HOT_CACHE=1
 COV_DIRECTED_reg_wb_fifo_SOURCES := \
 	$(RTL_ROOT)/utils/reg_wb_fifo.sv
 COV_DIRECTED_ifu_axi_master_SOURCES := \
@@ -143,16 +205,25 @@ COV_DIRECTED_dispatch_SOURCES := \
 	$(CORE_RTL)/dispatch_logic.sv \
 	$(CORE_RTL)/dispatch_pipe.sv \
 	$(CORE_RTL)/dispatch.sv
+COV_DIRECTED_dispatch_hot_cache_SOURCES := \
+	$(COV_DIRECTED_dispatch_SOURCES)
 COV_DIRECTED_hdu_SOURCES := \
 	$(CORE_RTL)/hdu.sv
 COV_DIRECTED_sbpu_SOURCES := \
 	$(CORE_RTL)/sbpu.sv
+COV_DIRECTED_enhanced_bpu_SOURCES := \
+	$(RTL_ROOT)/utils/gnrl_ram_1r1w_async.sv \
+	$(RTL_ROOT)/utils/gnrl_ram_2r1w_async.sv \
+	$(RTL_ROOT)/utils/gnrl_ram_4r1w_async.sv \
+	$(CORE_RTL)/enhanced_bpu.sv
 COV_DIRECTED_MIN_reg_wb_fifo := 11
 COV_DIRECTED_MIN_ifu_axi_master := 6
 COV_DIRECTED_MIN_dispatch_pipe := 3
 COV_DIRECTED_MIN_dispatch := 2
+COV_DIRECTED_MIN_dispatch_hot_cache := 17
 COV_DIRECTED_MIN_hdu := 7
 COV_DIRECTED_MIN_sbpu := 12
+COV_DIRECTED_MIN_enhanced_bpu := 10
 
 COV_DIRECTED_COMPILE_TARGETS := $(addsuffix -compile,$(addprefix coverage-directed-,$(COV_DIRECTED_CASES)))
 COV_DIRECTED_REGRESS_TARGETS := $(addsuffix -regress,$(addprefix coverage-directed-,$(COV_DIRECTED_CASES)))
@@ -166,27 +237,41 @@ URG_SMOKE_BUILD := $(BUILD)/urg_smoke
 URG_SMOKE_SIMV := $(URG_SMOKE_BUILD)/simv
 
 .PHONY: all module-coverage unit-compile unit-regress unit-coverage \
-	exu-compile exu-regress exu-coverage \
+	exu-compile exu-regress exu-coverage exu-zbc-p3-regress \
 	exu-lsu-state-recovery-regress exu-lsu-state-recovery-coverage \
 	mul-rv64-compile mul-rv64-regress mul-rv64-coverage \
 	mul-rv64-segmented-compile mul-rv64-segmented-regress \
 	mul-rv64-segmented-coverage \
 	mul-area-recovery-compile mul-area-recovery-regress \
 	mul-area-recovery-coverage \
+	mul-rv32-single-compile mul-rv32-single-regress \
+	mul-rv32-single-coverage \
+	rvc-rv64-compile rvc-rv64-regress rvc-rv64-coverage \
+	perf-probe-compile perf-probe-regress perf-probe-coverage \
 	coverage-directed-compile coverage-directed-regress \
 	coverage-directed-coverage $(COV_DIRECTED_COMPILE_TARGETS) \
 	$(COV_DIRECTED_REGRESS_TARGETS) $(COV_DIRECTED_COVERAGE_TARGETS) \
 	non-dead-line-coverage \
 	soc-reference-compile soc-reference-run soc-reference-coverage \
-	system-compile system-run module-system-coverage \
+	system-compile system-run module-system-coverage module-system-merge-existing \
+	module-system-waiver-refresh \
 	module-system-coverage-verdi \
+	pipeline-module-coverage pipeline-system-coverage \
+	pipeline-soc-reference-coverage pipeline-coverage \
+	merge_profile_multi merge_all_vdb merge_all merge_soc pipeline-coverage-merge \
+	merge-all-verdi merge-soc-verdi merge-soc-raw-verdi \
+	merge-all-coverage-verdi merge-soc-coverage-verdi \
+	merge_all_verdi merge_soc_verdi merge_soc_raw_verdi \
+	merge_all_coverage_verdi merge_soc_coverage_verdi \
 	urg-smoke clean-generated
 
 all: module-coverage system-compile
 
 module-coverage: unit-coverage mul-rv64-coverage \
 	mul-rv64-segmented-coverage mul-area-recovery-coverage \
-	exu-coverage exu-lsu-state-recovery-coverage \
+	mul-rv32-single-coverage \
+	rvc-rv64-coverage \
+	exu-coverage exu-lsu-state-recovery-coverage perf-probe-coverage \
 	coverage-directed-coverage
 
 unit-compile: $(UNIT_SIMV)
@@ -203,7 +288,7 @@ $(UNIT_SIMV): \
 	mkdir -p $(UNIT_BUILD)
 	cd $(UNIT_BUILD) && vcs $(VCS_COMMON) -cm_dir $(UNIT_BUILD)/compile.vdb \
 		+define+XLEN=32 +define+ENABLE_C=0 +define+ENABLE_A=0 \
-		+define+ENABLE_ZBA=0 +define+ENABLE_ZBB=0 +define+ENABLE_ZBS=0 \
+		+define+ENABLE_ZBA=0 +define+ENABLE_ZBB=0 +define+ENABLE_ZBS=0 +define+ENABLE_ZBC=0 \
 		+define+ENABLE_MISALIGNED_DATA=0 \
 		+define+ENABLE_LSU_HOT_CACHE=0 \
 		+incdir+$(CORE_RTL) \
@@ -262,6 +347,19 @@ exu-regress: $(EXU_SIMV)
 		-l $(EXU_BUILD)/run.log -no_save
 	python3 $(VERIF_DIR)/scripts/check_exu_feature.py \
 		--minimum 99 $(EXU_BUILD)/run.log
+
+# The regular EXU feature regression retains its historical five-stage DUT.
+# Build a separate P3 elaboration for the Zbc ticket/writeback directed test.
+exu-zbc-p3-regress:
+	$(MAKE) -f $(VERIF_DIR)/Makefile exu-compile \
+		PIPELINE_STAGES=3 \
+		EXU_FEATURE_DUT_PIPELINE_STAGES=3 \
+		VERIF_BUILD_ROOT=$(EXU_ZBC_P3_BUILD)
+	$(RUN_SIMV) $(EXU_ZBC_P3_BUILD)/exu_feature/simv \
+		+EXU_ZBC_P3_ONLY \
+		-l $(EXU_ZBC_P3_BUILD)/exu_feature/zbc_p3.run.log -no_save
+	rg -q '^EXU_ZBC_P3_TEST_PASS pass=[0-9]+ fail=0$$' \
+		$(EXU_ZBC_P3_BUILD)/exu_feature/zbc_p3.run.log
 
 exu-coverage: exu-regress
 	mkdir -p $(BUILD)/coverage/exu
@@ -389,6 +487,108 @@ mul-area-recovery-coverage: mul-area-recovery-regress
 		-report $(BUILD)/coverage/mul_area_recovery/report \
 		-format text -show ratios
 
+mul-rv32-single-compile: $(MUL_RV32_SINGLE_SIMV)
+
+$(MUL_RV32_SINGLE_SIMV): $(VERIF_DIR)/Makefile \
+		$(CORE_RTL)/mul.sv $(MUL_RV32_SINGLE_TB) \
+		$(VERIF_DIR)/tb/coverage_check_tasks.svh
+	mkdir -p $(MUL_RV32_SINGLE_BUILD)
+	cd $(MUL_RV32_SINGLE_BUILD) && \
+	vcs -full64 -sverilog -timescale=1ns/1ps \
+		-cm $(COVERAGE_METRICS) -cm_instr strict_check \
+		-cm_dir $(MUL_RV32_SINGLE_BUILD)/compile.vdb \
+		+define+XLEN=32 \
+		+incdir+$(CORE_RTL) +incdir+$(VERIF_DIR)/tb \
+		$(CORE_RTL)/mul.sv $(MUL_RV32_SINGLE_TB) \
+		-top mul_rv32_single_tb -o $@ \
+		-l $(MUL_RV32_SINGLE_BUILD)/compile.log
+
+mul-rv32-single-regress: $(MUL_RV32_SINGLE_SIMV)
+	$(RUN_SIMV) $(MUL_RV32_SINGLE_SIMV) \
+		-cm $(COVERAGE_METRICS) -cm_name mul_rv32_single \
+		-cm_dir $(MUL_RV32_SINGLE_BUILD)/test.vdb \
+		-l $(MUL_RV32_SINGLE_BUILD)/run.log -no_save
+	python3 $(VERIF_DIR)/scripts/check_coverage_directed.py \
+		--module mul_rv32_single --minimum $(MUL_RV32_SINGLE_MINIMUM) \
+		$(MUL_RV32_SINGLE_BUILD)/run.log
+
+mul-rv32-single-coverage: mul-rv32-single-regress
+	mkdir -p $(BUILD)/coverage/mul_rv32_single
+	$(RUN_URG) -full64 \
+		-dir $(MUL_RV32_SINGLE_BUILD)/compile.vdb \
+		$(MUL_RV32_SINGLE_BUILD)/test.vdb \
+		-report $(BUILD)/coverage/mul_rv32_single/report \
+		-format text -show ratios
+
+rvc-rv64-compile: $(RVC_RV64_SIMV)
+
+$(RVC_RV64_SIMV): $(VERIF_DIR)/Makefile \
+		$(CORE_RTL)/rvc_decompressor.sv $(RVC_RV64_TB)
+	mkdir -p $(RVC_RV64_BUILD)
+	cd $(RVC_RV64_BUILD) && \
+	vcs -full64 -sverilog -timescale=1ns/1ps \
+		-cm $(COVERAGE_METRICS) -cm_instr strict_check \
+		-cm_dir $(RVC_RV64_BUILD)/compile.vdb \
+		+incdir+$(CORE_RTL) \
+		$(CORE_RTL)/rvc_decompressor.sv $(RVC_RV64_TB) \
+		-top rvc_rv64_cov_tb -o $@ \
+		-l $(RVC_RV64_BUILD)/compile.log
+
+rvc-rv64-regress: $(RVC_RV64_SIMV)
+	$(RUN_SIMV) $(RVC_RV64_SIMV) \
+		-cm $(COVERAGE_METRICS) -cm_name rvc_rv64 \
+		-cm_dir $(RVC_RV64_BUILD)/test.vdb \
+		-l $(RVC_RV64_BUILD)/run.log -no_save
+	python3 $(VERIF_DIR)/scripts/check_coverage_directed.py \
+		--module rvc_rv64 --minimum $(RVC_RV64_MINIMUM) \
+		$(RVC_RV64_BUILD)/run.log
+
+rvc-rv64-coverage: rvc-rv64-regress
+	mkdir -p $(BUILD)/coverage/rvc_rv64
+	$(RUN_URG) -full64 \
+		-dir $(RVC_RV64_BUILD)/compile.vdb \
+		$(RVC_RV64_BUILD)/test.vdb \
+		-report $(BUILD)/coverage/rvc_rv64/report \
+		-format text -show ratios
+
+perf-probe-compile: $(PERF_PROBE_SIMV)
+
+$(PERF_PROBE_SIMV): $(VERIF_DIR)/Makefile $(RTL_FILES) \
+		$(TB_TOP) $(PERF_PROBE_TB)
+	mkdir -p $(PERF_PROBE_BUILD)
+	cd $(PERF_PROBE_BUILD) && vcs $(VCS_COMMON) -suppress=IPCWM \
+		-cm_dir $(PERF_PROBE_BUILD)/compile.vdb \
+		$(RTL_DEFINES) $(RTL_INCLUDES) \
+		$(RTL_FILES) $(TB_TOP) $(PERF_PROBE_TB) \
+		-top exu_perf_probe_cov_tb -o $@ \
+		-l $(PERF_PROBE_BUILD)/compile.log
+
+perf-probe-regress: $(PERF_PROBE_SIMV)
+	rm -rf -- $(PERF_PROBE_BUILD)/test.vdb
+	rm -f -- $(PERF_PROBE_BUILD)/run.log
+	$(RUN_SIMV) $(PERF_PROBE_SIMV) +lsu_dbg \
+		-cm $(COVERAGE_METRICS) -cm_name perf_probe \
+		-cm_dir $(PERF_PROBE_BUILD)/test.vdb \
+		-l $(PERF_PROBE_BUILD)/run.log -no_save
+	python3 $(VERIF_DIR)/scripts/check_coverage_directed.py \
+		--module perf_probe --minimum $(PERF_PROBE_MINIMUM) \
+		$(PERF_PROBE_BUILD)/run.log
+	grep -q 'LSU_DBG AR' $(PERF_PROBE_BUILD)/run.log
+	grep -q 'LSU_DBG R' $(PERF_PROBE_BUILD)/run.log
+
+perf-probe-coverage: perf-probe-regress
+	mkdir -p $(BUILD)/coverage/perf_probe
+	$(RUN_URG) -full64 \
+		-dir $(PERF_PROBE_BUILD)/compile.vdb \
+		$(PERF_PROBE_BUILD)/test.vdb \
+		-hier $(VERIF_DIR)/coverage/perf_probe.cm_hier \
+		-report $(BUILD)/coverage/perf_probe/report \
+		-format text -show ratios
+	python3 $(VERIF_DIR)/scripts/check_urg_coverage.py \
+		--dashboard $(BUILD)/coverage/perf_probe/report/dashboard.txt \
+		--scope module-definition \
+		--metric line --minimum 100
+
 define DEFINE_COV_DIRECTED_CASE
 COV_DIRECTED_$(1)_BUILD := $(COV_DIRECTED_ROOT)/$(1)
 COV_DIRECTED_$(1)_SIMV := $$(COV_DIRECTED_$(1)_BUILD)/simv
@@ -405,7 +605,7 @@ $$(COV_DIRECTED_$(1)_SIMV): $(VERIF_DIR)/Makefile \
 		-cm $(COVERAGE_METRICS) -cm_instr strict_check \
 		-cm_dir $$(COV_DIRECTED_$(1)_BUILD)/compile.vdb \
 		-suppress=TFIPC \
-		$(COV_DIRECTED_DEFINES) \
+		$(if $(COV_DIRECTED_$(1)_DEFINES),$(COV_DIRECTED_$(1)_DEFINES),$(COV_DIRECTED_DEFINES)) \
 		+incdir+$(CORE_RTL) +incdir+$(VERIF_DIR)/tb \
 		$$(COV_DIRECTED_$(1)_SOURCES) \
 		$(VERIF_DIR)/tb/$(1)_cov_tb.sv \
@@ -521,20 +721,159 @@ soc-reference-coverage: soc-reference-run
 
 module-system-coverage: $(MODULE_SYSTEM_PREREQUISITES)
 	if [[ "$(COVERAGE_VARIANT)" == "multi" ]]; then \
-		python3 $(VERIF_DIR)/scripts/merge_module_system_coverage.py \
-			--variant soc; \
+		$(MAKE) -f $(VERIF_DIR)/Makefile module-system-merge-existing \
+			COVERAGE_VARIANT=soc; \
 	fi
+	$(MAKE) -f $(VERIF_DIR)/Makefile module-system-merge-existing \
+		COVERAGE_VARIANT=$(COVERAGE_VARIANT)
+
+# Merge pre-existing passing VDBs without running module or system simulations.
+module-system-merge-existing:
 	python3 $(VERIF_DIR)/scripts/merge_module_system_coverage.py \
-		--variant $(COVERAGE_VARIANT)
+		--variant $(COVERAGE_VARIANT) \
+		--minimum-line $(MODULE_SYSTEM_MINIMUM_LINE) \
+		--minimum-module-line $(MODULE_SYSTEM_MINIMUM_MODULE_LINE)
+
+# Rebuild raw/waived reports and all same-source-line metric exclusions from
+# an existing product VDB.  This does not start a simulation or recreate the
+# first-stage VDB merges, so transient URG/license failures can be retried.
+module-system-waiver-refresh:
+	python3 $(VERIF_DIR)/scripts/merge_module_system_coverage.py \
+		--variant soc \
+		--waiver-only \
+		--minimum-line 0 \
+		--minimum-module-line 0
 
 module-system-coverage-verdi:
 	test -d $(MODULE_SYSTEM_VDB)
 	if [[ "$(COVERAGE_VARIANT)" == "soc" ]]; then \
-		test -f $(BUILD)/coverage/module_system/soc_line_waivers.el; \
+		test -f $(SOC_WAIVER_ELFILE); \
+		test -f $(SOC_WAIVER_ELFILELIST); \
+		test -f $(SOC_OWNED_HIER); \
 	fi
 	$(RUN_VERDI_COV) -cov \
 		-covdir $(MODULE_SYSTEM_VDB) \
-		-metric line $(MODULE_SYSTEM_VERDI_ARGS)
+		$(VERDI_COVERAGE_METRICS) \
+		-guiConf $(VERDI_GUI_CONF) $(MODULE_SYSTEM_VERDI_ARGS)
+
+# Open the cross-profile raw union produced by merge_all.  This view never
+# loads a waiver and uses the source/module-definition hierarchy used by the
+# merge_all line gate.
+merge-all-verdi merge_all_verdi merge-all-coverage-verdi merge_all_coverage_verdi:
+	test -d $(MERGE_ALL_VDB)
+	test -f $(MERGE_ALL_BUILD)/manifest.json
+	test -f $(MERGE_ALL_HIER)
+	$(RUN_VERDI_COV) -cov \
+		-covdir $(MERGE_ALL_VDB) \
+		$(VERDI_COVERAGE_METRICS) \
+		-guiConf $(VERDI_GUI_CONF) \
+		-hier $(MERGE_ALL_HIER)
+
+# Open one profile's SoC product view with its generated line waiver.  Set
+# PIPELINE_STAGES and VERIF_BUILD_ROOT to choose p3, p4, or p5.
+merge-soc-verdi merge_soc_verdi merge-soc-coverage-verdi merge_soc_coverage_verdi:
+	test "$(COVERAGE_VARIANT)" = soc
+	test -d $(MODULE_SYSTEM_VDB)
+	test -f $(SOC_WAIVER_ELFILE)
+	test -f $(SOC_WAIVER_ELFILELIST)
+	test -f $(SOC_OWNED_HIER)
+	$(RUN_VERDI_COV) -cov \
+		-covdir $(MODULE_SYSTEM_VDB) \
+		$(VERDI_COVERAGE_METRICS) \
+		-guiConf $(VERDI_GUI_CONF) \
+		-hier $(SOC_OWNED_HIER) \
+		-elfilelist $(SOC_WAIVER_ELFILELIST) \
+		-excl_propagation \
+		-excl_strict
+
+# Open the same profile-local SoC VDB without exclusions for raw-line review.
+merge-soc-raw-verdi merge_soc_raw_verdi:
+	test "$(COVERAGE_VARIANT)" = soc
+	test -d $(MODULE_SYSTEM_VDB)
+	test -f $(SOC_OWNED_HIER)
+	$(RUN_VERDI_COV) -cov \
+		-covdir $(MODULE_SYSTEM_VDB) \
+		$(VERDI_COVERAGE_METRICS) \
+		-guiConf $(VERDI_GUI_CONF) \
+		-hier $(SOC_OWNED_HIER)
+
+# Run the complete module-level suite once for every supported pipeline.  Each
+# invocation has its own VDB root, so elaboration-specific line/function data
+# cannot overwrite another profile.
+pipeline-module-coverage:
+	@set -e; \
+	for stage in $(PIPELINE_STAGES_SUPPORTED); do \
+		$(MAKE) -f $(VERIF_DIR)/Makefile module-coverage \
+			PIPELINE_STAGES=$$stage \
+			VERIF_BUILD_ROOT=$(ROOT)/build/verif/pipelines/p$$stage; \
+	done
+
+pipeline-system-coverage:
+	@set -e; \
+	for stage in $(PIPELINE_STAGES_SUPPORTED); do \
+		python3 $(VERIF_DIR)/scripts/riscv_dv_regress.py \
+			--pipeline-stages $$stage \
+			--build-root $(ROOT)/build/verif/pipelines/p$$stage \
+			--minimum-coverage 97; \
+	done
+
+# Build the profile-local SoC reference databases once.  The merge targets
+# below consume these VDBs directly and therefore do not rerun module or
+# system simulations when only a coverage merge is being retried.
+pipeline-soc-reference-coverage:
+	@set -e; \
+	for stage in $(PIPELINE_STAGES_SUPPORTED); do \
+		$(MAKE) -f $(VERIF_DIR)/Makefile soc-reference-coverage \
+			PIPELINE_STAGES=$$stage \
+			VERIF_BUILD_ROOT=$(ROOT)/build/verif/pipelines/p$$stage; \
+	done
+
+## Merge one profile's existing VDBs.  This is intentionally separate from
+## module-coverage/system regressions so interrupted URG work can be retried
+## without rebuilding passing simulations.
+merge_profile_multi:
+	$(MAKE) -f $(VERIF_DIR)/Makefile module-system-merge-existing \
+		PIPELINE_STAGES=$(PIPELINE_STAGES) \
+		VERIF_BUILD_ROOT=$(BUILD) \
+		COVERAGE_VARIANT=multi \
+		MODULE_SYSTEM_MINIMUM_LINE=0 \
+		MODULE_SYSTEM_MINIMUM_MODULE_LINE=0
+
+## Merge existing p3/p4/p5 multi VDBs only.  No waiver-related option is
+## passed to this raw matrix gate.
+merge_all_vdb:
+	python3 $(VERIF_DIR)/scripts/merge_pipeline_coverage.py \
+		--mode all \
+		--build-root $(ROOT)/build/verif/pipelines/p3 \
+		--build-root $(ROOT)/build/verif/pipelines/p4 \
+		--build-root $(ROOT)/build/verif/pipelines/p5 \
+		--output $(ROOT)/build/verif/coverage/merge_all
+
+pipeline-coverage: merge_soc merge_all
+
+merge_soc: pipeline-module-coverage pipeline-system-coverage pipeline-soc-reference-coverage
+	@set -e; \
+	for stage in $(PIPELINE_STAGES_SUPPORTED); do \
+		$(MAKE) -f $(VERIF_DIR)/Makefile module-system-merge-existing \
+			PIPELINE_STAGES=$$stage \
+			VERIF_BUILD_ROOT=$(ROOT)/build/verif/pipelines/p$$stage \
+			COVERAGE_VARIANT=soc \
+			MODULE_SYSTEM_MINIMUM_LINE=0 \
+			MODULE_SYSTEM_MINIMUM_MODULE_LINE=0; \
+	done
+
+merge_all: pipeline-module-coverage pipeline-system-coverage
+	@set -e; \
+	for stage in $(PIPELINE_STAGES_SUPPORTED); do \
+		$(MAKE) -f $(VERIF_DIR)/Makefile merge_profile_multi \
+			PIPELINE_STAGES=$$stage \
+			VERIF_BUILD_ROOT=$(ROOT)/build/verif/pipelines/p$$stage; \
+	done
+	$(MAKE) -f $(VERIF_DIR)/Makefile merge_all_vdb
+
+# Backward-compatible name for the raw cross-profile merge.  Keep one output
+# location so reports cannot accidentally refer to an older pipeline_matrix.
+pipeline-coverage-merge: merge_all_vdb
 
 $(URG_SMOKE_SIMV): $(VERIF_DIR)/Makefile $(VERIF_DIR)/smoke/urg_smoke.sv
 	mkdir -p $(URG_SMOKE_BUILD)

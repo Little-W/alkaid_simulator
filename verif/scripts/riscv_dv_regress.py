@@ -48,7 +48,21 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--output",
         type=Path,
-        default=ROOT / "build/verif/riscv_dv/regression",
+        default=None,
+        help="regression output; defaults to <build-root>/riscv_dv/regression",
+    )
+    parser.add_argument(
+        "--build-root",
+        type=Path,
+        default=ROOT / "build/verif",
+        help="isolated verification build root for one pipeline profile",
+    )
+    parser.add_argument(
+        "--pipeline-stages",
+        type=int,
+        choices=(3, 4, 5),
+        default=5,
+        help="Alkaid pipeline profile to elaborate (3, 4 or 5)",
     )
     parser.add_argument(
         "--test",
@@ -175,9 +189,14 @@ def validate_system_log(path: Path) -> None:
 def main() -> int:
     args = parse_args()
     require_tools()
-    output = args.output.resolve()
+    build_root = args.build_root.resolve()
+    output = (
+        args.output.resolve()
+        if args.output is not None
+        else build_root / "riscv_dv/regression"
+    )
     output.mkdir(parents=True, exist_ok=True)
-    log_dir = ROOT / "build/verif/logs"
+    log_dir = build_root / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     orchestration_log = log_dir / f"riscv_dv_seed_{args.seed}.txt"
 
@@ -187,6 +206,8 @@ def main() -> int:
             "RISCV_DV_ROOT": str(RISCV_DV),
             "RISCV_GCC": str(GCC_WRAPPER),
             "RISCV_OBJCOPY": str(OBJCOPY),
+            "PIPELINE_STAGES": str(args.pipeline_stages),
+            "VERIF_BUILD_ROOT": str(build_root),
         }
     )
 
@@ -221,6 +242,8 @@ def main() -> int:
         "host_orchestration": True,
         "simv_passthrough": str(VERIF / "scripts/run_simv.sh"),
         "seed": args.seed,
+        "pipeline_stages": args.pipeline_stages,
+        "build_root": str(build_root),
         "seed_mode": "seed" if args.iterations == 1 else "start_seed",
         "iterations": args.iterations,
         "test_selection": args.test,
@@ -353,8 +376,8 @@ def main() -> int:
                 timeout=args.rtl_timeout + 30,
             )
             rtl_log = (
-                ROOT
-                / "build/verif/uvm/system/runs"
+                build_root
+                / "uvm/system/runs"
                 / run_name
                 / "run.log"
             )
@@ -412,11 +435,11 @@ def main() -> int:
                     timeout=args.rtl_timeout + 30,
                 )
                 coverage_vdbs.append(
-                    ROOT / "build/verif/uvm/system/runs" / run_name / "test.vdb"
+                    build_root / "uvm/system/runs" / run_name / "test.vdb"
                 )
                 focus_log = (
-                    ROOT
-                    / "build/verif/uvm/system/runs"
+                    build_root
+                    / "uvm/system/runs"
                     / run_name
                     / "run.log"
                 )
@@ -438,7 +461,7 @@ def main() -> int:
                 str(RUN_URG),
                 "-full64",
                 "-dir",
-                str(ROOT / "build/verif/uvm/system/compile.vdb"),
+                    str(build_root / "uvm/system/compile.vdb"),
                 *map(str, coverage_vdbs),
                 "-report",
                 str(coverage_report),
@@ -456,7 +479,7 @@ def main() -> int:
                 str(RUN_URG),
                 "-full64",
                 "-dir",
-                str(ROOT / "build/verif/uvm/system/compile.vdb"),
+                str(build_root / "uvm/system/compile.vdb"),
                 *map(str, coverage_vdbs),
                 "-hier",
                 str(CORE_HIER),
@@ -479,7 +502,7 @@ def main() -> int:
                 str(RUN_URG),
                 "-full64",
                 "-dir",
-                str(ROOT / "build/verif/uvm/system/compile.vdb"),
+                str(build_root / "uvm/system/compile.vdb"),
                 *map(str, coverage_vdbs),
                 "-hier",
                 str(CORE_FUNCTIONAL_HIER),
@@ -501,6 +524,8 @@ def main() -> int:
                 "group",
                 "--minimum",
                 str(args.minimum_coverage),
+                "--exclude-group",
+                "pipeline_cg",
             ],
             log,
             env=host_env,

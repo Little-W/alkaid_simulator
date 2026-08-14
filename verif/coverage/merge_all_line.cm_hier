@@ -1,0 +1,17 @@
++tree alkaid_system_uvm_top.u_tb.alkaid_soc_top_0.u_core
++tree dispatch_cov_tb.dut
++tree dispatch_pipe_cov_tb.dut
++tree exu_feature_tb.dut
++tree hdu_cov_tb.dut
++tree ifu_axi_master_cov_tb.dut
++tree mul_area_recovery_tb.dut
++tree mul_rv32_single_tb.dut
++tree mul_rv64_segmented_tb.dut
++tree mul_rv64_tb.dut
++module reg_wb_fifo
++tree sbpu_cov_tb.dut
++module rvc_decompressor
++module plic_priority_arbiter
++module exu_lsu_perf_probe
++module exu_mul_perf_probe
++module wbu_perf_probe
