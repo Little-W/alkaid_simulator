@@ -26,9 +26,9 @@
 
 // Alkaid 片上系统顶层
 //
-// 本模块将处理器核、片上存储、AXI-Lite 互连、APB 外设和中断控制器组合为一个
-// 单时钟域系统性能相关部件全部由参数控制：默认参数不生成外部缓存和乒乓缓冲，
-// 使基础配置保持原有面积与访问时延；启用后，缓存和缓冲只位于核外部
+// 本模块将处理器核、片上存储、AXI-Lite 互连、APB 外设和中断控制器组合为一个单时钟域系统
+// 外部缓存和乒乓缓冲由参数控制，默认配置不生成这些部件，使基础配置保持原有面积和访问时延
+// 启用相关参数后，缓存和缓冲只位于处理器核外部
 module alkaid_soc_top #(
     parameter bit ENABLE_RV64            = `IS_RV64,
     parameter int PIPELINE_STAGES        = `PIPELINE_STAGES,
@@ -42,8 +42,8 @@ module alkaid_soc_top #(
     parameter bit ENABLE_LSU_HOT_CACHE   = `ENABLE_LSU_HOT_CACHE,
     parameter int LSU_HOT_CACHE_DEPTH    = `LSU_HOT_CACHE_DEPTH,
     parameter int LSU_HOT_CACHE_WAYS     = `LSU_HOT_CACHE_WAYS,
-    // 互连入口功能独立于 LSU 本地 L0STAGES=0 且两个缓存关闭时保持 M0/M1
-    // 的直接传输，避免影响基础配置
+    // 互连入口功能独立于 LSU 本地缓存；当 L0STAGES=0 且两个外部缓存关闭时，M0 和 M1 仍保持直接传输
+    // 因此基础配置不会引入额外的请求阶段
     parameter int M0_AXI_PINGPONG_STAGES = `M0_AXI_PINGPONG_STAGES,
     parameter int M1_AXI_PINGPONG_STAGES = `M1_AXI_PINGPONG_STAGES,
     parameter bit ENABLE_ICACHE          = `ENABLE_ICACHE,
@@ -194,7 +194,7 @@ module alkaid_soc_top #(
     wire                        M1_AXI_RVALID;
     wire                        M1_AXI_RREADY;
 
-    // IMEM/DMEM AXI-Lite 信号RAW 与 FIFO_HEAD 旁带用于减少读数据选择级数
+    // IMEM 和 DMEM 的 AXI-Lite 原始读响应与 FIFO 队首数据同时送入互连，用于减少读数据选择级数
     wire [    `BUS_ADDR_WIDTH-1:0] IMEM_AXI_AWADDR;
     wire [                 2:0] IMEM_AXI_AWPROT;
     wire                        IMEM_AXI_AWVALID;
@@ -237,8 +237,8 @@ module alkaid_soc_top #(
     wire [                 1:0] DMEM_AXI_RRESP;
     wire                        DMEM_AXI_RVALID;
     wire                        DMEM_AXI_RREADY;
-    // 两个存储端口均完整连接 RAM 控制器返回旁带当前 LSU 尚不使用数据侧副本，
-    // 但省略具名连接会使 IP 包装器报告 RTL 告警
+    // 两个存储端口都完整连接 RAM 控制器的读数据辅助输出
+    // LSU 当前不使用数据侧副本，但省略具名连接会使 IP 包装器报告 RTL 告警
     wire [    `BUS_DATA_WIDTH-1:0] DMEM_AXI_RDATA_RAW;
     wire [    `BUS_DATA_WIDTH-1:0] DMEM_AXI_RDATA_FIFO_HEAD;
     wire                        DMEM_AXI_RDATA_FIFO_NONEMPTY;
@@ -289,7 +289,7 @@ module alkaid_soc_top #(
     wire                           OM2_AXI_RVALID;
     wire                           OM2_AXI_RREADY;
 
-    // gpio*_dir 在内部使用“高电平表示输出”的语义，文件末尾再转换为板级端口语义
+    // gpio*_dir 在内部使用“高电平表示输出”的定义，文件末尾再转换为板级端口电平
     wire [31:0] gpio0_dir;
     wire [31:0] gpio1_dir;
 
@@ -323,14 +323,13 @@ module alkaid_soc_top #(
     wire [`REG_DATA_WIDTH-1:0]  clint_csr_mie_o;
     wire                        clint_ext_int_req;
 
-    // USE_LEGACY_BPU 在默认短流水配置中保持为真，因为将循环分支全部延后到 EX
-    // 级决定会降低指令吞吐，浅流水的恢复开销不足以抵消这一损失性能配置才会
-    // 通过 ENABLE_BPU_ENHANCED 显式选择增强预测器
+    // 默认短流水配置启用 USE_LEGACY_BPU，因为把循环分支全部延后到 EXU 判定会降低指令吞吐
+    // 浅流水的跳转地址修正开销不足以抵消该损失，性能配置通过 ENABLE_BPU_ENHANCED 显式选择增强预测器
     localparam bit USE_LEGACY_BPU =
         (ENABLE_LSU_HOT_CACHE || !ENABLE_BPU_ENHANCED);
-    // 当 M1 乒乓缓冲或 DCache 启用后，DTCM 读返回周期可能变化此时
-    // USE_DTCM_LOAD_LOOKAHEAD 为假，core_top 不发布固定时延的数据可旁路有效标志，
-    // 防止依赖指令在数据返回前读取错误值
+    // 当 M1 乒乓缓冲或 DCache 启用后，DTCM 读返回周期可能变化
+    // 此时 USE_DTCM_LOAD_LOOKAHEAD 为假，core_top 不发布固定延迟的数据旁路有效位
+    // 这样依赖指令不会在数据返回前读取错误值
     localparam bit USE_DTCM_LOAD_LOOKAHEAD =
         (M1_AXI_PINGPONG_STAGES == 0) && !ENABLE_DCACHE;
     // 处理器核仅连接标准 M0/M1 AXI-Lite 端口，外部性能功能不会侵入核心接口
@@ -703,7 +702,7 @@ module alkaid_soc_top #(
         .M1_AXI_RVALID (M1_AXI_RVALID),
         .M1_AXI_RREADY (M1_AXI_RREADY),
 
-        // IMEM_AXI_* 连接指令存储器控制器，并附带读数据源旁带供互连减少选择级数
+        // IMEM_AXI_* 连接指令存储器控制器，并附带原始读数据和 FIFO 队首数据供互连减少选择级数
         .IMEM_AXI_AWADDR (IMEM_AXI_AWADDR),
         .IMEM_AXI_AWPROT (IMEM_AXI_AWPROT),
         .IMEM_AXI_AWVALID(IMEM_AXI_AWVALID),
@@ -727,7 +726,7 @@ module alkaid_soc_top #(
         .IMEM_AXI_RDATA_FIFO_HEAD    (IMEM_AXI_RDATA_FIFO_HEAD),
         .IMEM_AXI_RDATA_FIFO_NONEMPTY(IMEM_AXI_RDATA_FIFO_NONEMPTY),
 
-        // DMEM_AXI_* 连接数据存储器控制器，并保留读数据源旁带以维持端口完整连接
+        // DMEM_AXI_* 连接数据存储器控制器，并保留原始读数据和 FIFO 队首数据以维持端口完整连接
         .DMEM_AXI_AWADDR (DMEM_AXI_AWADDR),
         .DMEM_AXI_AWPROT (DMEM_AXI_AWPROT),
         .DMEM_AXI_AWVALID(DMEM_AXI_AWVALID),
@@ -817,9 +816,8 @@ module alkaid_soc_top #(
         .OM2_AXI_RVALID (OM2_AXI_RVALID),
         .OM2_AXI_RREADY (OM2_AXI_RREADY),
 
-        // 此片上系统变体没有调试模块 AXI-Lite 从端所有从端到主端输入均绑为
-        // 确定且不接收的值，不能在互连地址译码中留下 Z/X尤其是可选入口缓冲
-        // 不得接收指向无法返回响应的调试窗口 AR 请求拍
+    // 此片上系统变体没有调试模块 AXI-Lite 从端，所有调试从端到主端的输入都绑定为确定且不接收的值
+    // 互连地址译码不能留下 Z 或 X，也不能接收指向无法返回响应的调试窗口 AR 请求
         .DM_AXI_AWADDR (),
         .DM_AXI_AWPROT (),
         .DM_AXI_AWVALID(),

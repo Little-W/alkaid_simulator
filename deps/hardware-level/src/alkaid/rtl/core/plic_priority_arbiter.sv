@@ -10,30 +10,30 @@ module plic_priority_arbiter #(
     output logic                                find_max_valid_out
 );
 
-    // 1. 向上取整到2的幂次方
+    // 将中断源数量向上取整到不小于该数量的 2 的幂
     localparam integer NUM_SOURCES = PLIC_NUM_SOURCES;
-    // 向上取整至二次幂当 NUM_SOURCES 恰为 2**N + 1 时，使用 clog2(NUM_SOURCES - 1) 会少一位
-    // （例如 17 变为 16），从而丢失最后一个中断输入并产生越界索引
+    // 当 NUM_SOURCES 为 2**N + 1 时，使用 clog2(NUM_SOURCES - 1) 会少一位
+    // 例如 17 个中断源会错误地按 16 个源分配索引，最后一个输入将无法参与仲裁
     localparam integer MAX_SOURCES_POW2 = 1 << $clog2(NUM_SOURCES);
 
-    // 2. 计算流水线级数
+    // 根据补齐后的数量计算仲裁树的流水级数
     localparam integer NUM_STAGES = $clog2(MAX_SOURCES_POW2);
     localparam integer ID_WIDTH = $clog2(MAX_SOURCES_POW2);
 
-    // 中间结果的寄存器数组，用于存储每一级的结果
+    // 这些寄存器保存每一级比较后的优先级和中断编号
     logic [         7:0] pri_regs   [NUM_STAGES:0][MAX_SOURCES_POW2-1:0];
     logic [ID_WIDTH-1:0] id_regs    [NUM_STAGES:0][MAX_SOURCES_POW2-1:0];
 
-    // 有效信号流水线
+    // 有效状态沿仲裁树级数逐拍传递
     logic [NUM_STAGES:0] valid_regs;
 
-    // 计算输入是否有效
+    // 只要存在一个有效中断源，本次仲裁输入就有效
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) valid_regs[0] <= 1'b0;
         else valid_regs[0] <= |valid_in;
     end
 
-    // 有效信号流水线推进
+    // 每拍将仲裁输入的有效状态推进一级
     genvar vstage;
     generate
         for (vstage = 0; vstage < NUM_STAGES; vstage = vstage + 1) begin : valid_regsline
@@ -44,7 +44,7 @@ module plic_priority_arbiter #(
         end
     endgenerate
 
-    // 初始化第一级输入
+    // 将真实中断源和补齐的空位置写入仲裁树第一级
     genvar i;
     generate
         for (i = 0; i < NUM_SOURCES; i = i + 1) begin : stage0_initial
@@ -71,7 +71,7 @@ module plic_priority_arbiter #(
         end
     endgenerate
 
-    // 3. 使用generate语句生成流水线各级
+    // 为每一级仲裁树生成两两比较单元
     genvar stage;
     generate
         for (stage = 0; stage < NUM_STAGES; stage = stage + 1) begin : arbiter_pipeline
@@ -80,13 +80,13 @@ module plic_priority_arbiter #(
 
             genvar j;
             for (j = 0; j < NUM_PAIRS_CURR; j = j + 1) begin : compare_pair
-                // 每一级都从上一级的有效结果中取值
+                // 当前比较单元从上一级取两个优先级和编号
                 wire [         7:0] pri_l = pri_regs[stage][2*j];
                 wire [         7:0] pri_r = pri_regs[stage][2*j+1];
                 wire [ID_WIDTH-1:0] id_l = id_regs[stage][2*j];
                 wire [ID_WIDTH-1:0] id_r = id_regs[stage][2*j+1];
 
-                // 组合逻辑，在每个阶段比较
+                // 组合比较两个候选源并选择优先级较高者
                 wire [         7:0] next_pri;
                 wire [ID_WIDTH-1:0] next_id;
 
@@ -94,8 +94,8 @@ module plic_priority_arbiter #(
 
                 assign next_id  = (pri_l > pri_r) ? id_l : (pri_r > pri_l) ? id_r : id_l;
 
-                // 最终优先级数值不是外部输出：末级只需选中 ID该叶子不实例化无用优先级触发器；
-                // 所有较早级仍保留两个字段供下一次比较
+                // 末级只需要保存选中的中断编号，优先级数值不再向外传递
+                // 其余级同时保存优先级和编号，供下一层继续比较
                 if (stage == NUM_STAGES-1) begin : gen_terminal_pair
                     always_ff @(posedge clk or negedge rst_n) begin
                         if (!rst_n) begin
@@ -120,10 +120,10 @@ module plic_priority_arbiter #(
     endgenerate
 
 
-    // 固定优先级旁路流水线
+    // 当所有有效源优先级相同，使用编号较小的中断源作为确定结果
     logic [ID_WIDTH-1:0] fixed_id_regs[NUM_STAGES:0][MAX_SOURCES_POW2-1:0];
 
-    // 初始化第一级输入 - 固定优先级
+    // 将有效源编号写入固定优先级流水线的第一级
     generate
         for (i = 0; i < NUM_SOURCES; i = i + 1) begin : fixed_stage0_initial
             always_ff @(posedge clk or negedge rst_n) begin
@@ -139,7 +139,7 @@ module plic_priority_arbiter #(
         end
     endgenerate
 
-    // 固定优先级流水线
+    // 固定优先级流水线逐级选择编号较小的源
     generate
         for (stage = 0; stage < NUM_STAGES; stage = stage + 1) begin : fixed_pipeline
             localparam integer NUM_ELEMENTS_PREV = MAX_SOURCES_POW2 >> stage;
@@ -161,7 +161,7 @@ module plic_priority_arbiter #(
         end
     endgenerate
 
-    // 检查所有优先级是否相等
+    // 检查输入中的中断源是否具有相同优先级
     logic all_pri_equal;
     always_comb begin
         all_pri_equal = 1'b1;
@@ -172,7 +172,7 @@ module plic_priority_arbiter #(
         end
     end
 
-    // all_pri_equal流水线寄存器
+    // 将优先级相等状态与仲裁结果保持相同的流水级数
     logic [NUM_STAGES:0] all_pri_equal_regs;
 
     always_ff @(posedge clk or negedge rst_n) begin
@@ -190,7 +190,7 @@ module plic_priority_arbiter #(
         end
     endgenerate
 
-    // 最终输出
+    // 根据优先级是否相同选择普通仲裁结果或固定编号结果
     assign find_max_id_out    = all_pri_equal_regs[NUM_STAGES] ? fixed_id_regs[NUM_STAGES][0] : id_regs[NUM_STAGES][0];
     assign find_max_valid_out = valid_regs[NUM_STAGES];
 

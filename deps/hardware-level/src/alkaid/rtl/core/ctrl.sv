@@ -24,8 +24,8 @@
 
 `include "defines.svh"
 
-// 控制模块
-// 发出跳转、暂停流水线信号
+// 流水线控制模块
+// 根据执行单元、CLINT 和 HDU 请求生成 PC 修正、刷新和 stall 信号
 module ctrl #(
     parameter int PIPELINE_STAGES = 5
 ) (
@@ -33,23 +33,23 @@ module ctrl #(
     input wire clk,
     input wire rst_n,
 
-    // 来自 EXU 的跳转处理和异常刷新请求
+    // EXU 提供的跳转处理和异常刷新请求
     input wire                        jump_flag_i,
     input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,
     input wire                        stall_flag_ex_i,
     input wire                        atom_opt_busy_i,  // 原子操作忙信号
 
-    // 来自 CLINT 的中断刷新请求
+    // CLINT 提供的中断刷新请求
     input wire flush_flag_clint_i,  // 输入 CLINT 产生的中断刷新请求
 
-    // 来自 HDU 的流水停顿请求
+    // HDU 提供的流水线 stall 请求
     input wire stall_flag_hdu_i,
 
-    input wire stall_flag_irs_i,  // 指令保留栈FIFO暂停信号
+    input wire stall_flag_irs_i,  // 指令保留栈 FIFO stall 信号
 
     output wire [`CU_BUS_WIDTH-1:0] stall_flag_o,
 
-    // 输出到 PC 寄存器的停顿和刷新控制
+    // 输出到 PC 寄存器的 stall 和刷新控制
     output wire                        jump_flag_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_addr_o
 
@@ -57,13 +57,13 @@ module ctrl #(
 
     wire none_data_hazard_stall = stall_flag_ex_i;
 
-    // 简化的跳转输出逻辑
+    // 合并跳转、异常和中断请求，生成唯一的 PC 修正条件
     assign jump_addr_o                      = jump_addr_i;
     assign jump_flag_o                      = jump_flag_i & ~none_data_hazard_stall;
 
-    // 更新暂停标志输出，区分stall和flush
+    // 分别输出 stall 和刷新状态，避免两类控制在下游混用
     wire stall_id = stall_flag_ex_i | stall_flag_hdu_i;
-    // P3 直通 IRS 吸收被阻塞的直接译码项，直至双项填满；P4/P5 保持既有 FIFO 满背压
+    // P3 由 IRS 直接接收被阻塞的译码项，直到双项 FIFO 已满；P4/P5 保持 FIFO 满时的背压
     assign stall_flag_o[`CU_STALL_IF]       = stall_flag_irs_i;
     assign stall_flag_o[`CU_STALL_ID]       = stall_id;
     assign stall_flag_o[`CU_FLUSH]          = jump_flag_o | flush_flag_clint_i;

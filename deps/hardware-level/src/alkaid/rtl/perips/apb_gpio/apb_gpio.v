@@ -184,12 +184,17 @@ module apb_gpio
             	    gpio_padcfg[180+:6] <= PWDATA[21:16];
             	    gpio_padcfg[186+:6] <= PWDATA[29:24];
             	end
+	            // 只读寄存器和含 X/Z 的地址不修改 GPIO 状态
+	            default: begin
+	            end
             endcase
 	end
     end
 
 
     always @(*) begin
+        // 初始值覆盖地址含 X/Z 的情况，保证 APB 读数据不会保留上一次的组合结果
+        PRDATA = 'h0;
         case (s_apb_addr)
             `REG_PADDIR:    PRDATA = r_gpio_dir;
             `REG_PADIN:     PRDATA = r_gpio_in;
@@ -207,7 +212,6 @@ module apb_gpio
             `REG_PADCFG5:   PRDATA = {2'b00, gpio_padcfg[138+:6], 2'b00, gpio_padcfg[132+:6], 2'b00, gpio_padcfg[126+:6], 2'b00, gpio_padcfg[120+:6]};
             `REG_PADCFG6:   PRDATA = {2'b00, gpio_padcfg[162+:6], 2'b00, gpio_padcfg[156+:6], 2'b00, gpio_padcfg[150+:6], 2'b00, gpio_padcfg[144+:6]};
             `REG_PADCFG7:   PRDATA = {2'b00, gpio_padcfg[186+:6], 2'b00, gpio_padcfg[180+:6], 2'b00, gpio_padcfg[174+:6], 2'b00, gpio_padcfg[168+:6]};
-            default: PRDATA = 'h0;
         endcase
     end
 

@@ -22,35 +22,35 @@ module plic (
     output reg irq_valid  // 有效中断输出
 );
 
-    parameter PLIC_INT_VECTABLE_ADDR = `PLIC_INT_VECTABLE_ADDR;  // 中断向量表地址
-    parameter PLIC_INT_OBJS_ADDR = `PLIC_INT_OBJS_ADDR;  // 中断对象参数表地址
+    parameter PLIC_INT_VECTABLE_ADDR = `PLIC_INT_VECTABLE_ADDR;  // 中断源入口地址表的基地址
+    parameter PLIC_INT_OBJS_ADDR = `PLIC_INT_OBJS_ADDR;  // 中断源参数表的基地址
 
-    // 使能寄存器，每位对应一个中断源
+    // int_en 的每一位控制对应中断源是否参与仲裁
     reg     [`PLIC_NUM_SOURCES-1:0] int_en;
 
-    // 优先级寄存器，每个中断源8位优先级
+    // int_pri 为每个中断源保存 8 位优先级
     reg     [                  7:0] int_pri [`PLIC_NUM_SOURCES-1:0];
 
-    // 中断向量表，每个中断源32位入口地址
+    // vectable 为每个中断源保存 32 位处理程序入口地址
     reg     [                 31:0] vectable[`PLIC_NUM_SOURCES-1:0];
 
-    // MVEC寄存器
+    // mvec 保存当前选中中断源的处理程序入口地址
     reg     [                 31:0] mvec;
-    reg     [                 31:0] mvec_next; // 打一拍寄存器
+    reg     [                 31:0] mvec_next; // 保存下一拍可见的入口地址
 
-    // OBJ参数表，每个中断源32位参数
+    // objtable 为每个中断源保存 32 位处理参数
     reg     [                 31:0] objtable[`PLIC_NUM_SOURCES-1:0];
 
-    // MARG寄存器
+    // marg 保存当前选中中断源的处理参数
     reg     [                 31:0] marg;
-    reg     [                 31:0] marg_next; // 打一拍寄存器
+    reg     [                 31:0] marg_next; // 保存下一拍可见的处理参数
 
     integer                         i;
 
     reg [        `PLIC_NUM_SOURCES-1:0] valid_mask;
     reg [$clog2(`PLIC_NUM_SOURCES)-1:0] irq_id_next;
     reg                                 irq_valid_next;
-    reg [$clog2(`PLIC_NUM_SOURCES)-1:0] irq_id;  // 最高优先级中断号
+    reg [$clog2(`PLIC_NUM_SOURCES)-1:0] irq_id;  // 当前选中的中断源编号
 
     // 实例化流水优先级选择模块
     wire [$clog2(`PLIC_NUM_SOURCES)-1:0] arbiter_max_id;
@@ -60,15 +60,15 @@ module plic (
     ) u_plic_priority_arbiter (
         .clk(clk),
         .rst_n(rst_n),
-        .pri_in(int_pri),         // 直接用int_pri
-        .valid_in(valid_mask),    // 直接用valid_mask
+        .pri_in(int_pri),         // 输入每个中断源的优先级
+        .valid_in(valid_mask),    // 输入已经使能且当前有效的中断源
         .find_max_id_out(arbiter_max_id),
         .find_max_valid_out(arbiter_max_valid)
     );
 
-    reg [`PLIC_NUM_SOURCES-1:0] irq_sources_r; // 打一拍寄存器
+    reg [`PLIC_NUM_SOURCES-1:0] irq_sources_r; // 将外部中断输入寄存一拍
 
-    // irq_sources打一拍
+    // 先寄存外部中断输入，避免异步变化直接进入优先级选择
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n)
             irq_sources_r <= {`PLIC_NUM_SOURCES{1'b0}};
@@ -76,12 +76,12 @@ module plic (
             irq_sources_r <= irq_sources;
     end
 
-    // valid_mask直接用int_en和打一拍后的irq_sources_r
+    // 只有已使能且已寄存的外部中断源才进入仲裁
     always @(*) begin
         valid_mask = irq_sources_r & int_en;
     end
 
-    // 优先级选择和中断有效判断使用arbiter输出
+    // 使用仲裁器输出登记当前中断编号和有效状态
     always @(*) begin
         irq_valid_next = arbiter_max_valid;
         irq_id_next    = arbiter_max_id;
@@ -100,7 +100,7 @@ module plic (
         end else begin
             irq_id    <= irq_id_next;
             irq_valid <= irq_valid_next;
-            // 先打一拍优化时序
+            // 先寄存入口地址和处理参数，下一拍再更新对外可见寄存器
             if (irq_valid_next) begin
                 mvec_next <= vectable[irq_id_next];
                 marg_next <= objtable[irq_id_next];
@@ -120,7 +120,7 @@ module plic (
         end else if (wen) begin
             // 使能寄存器
             if (waddr == `PLIC_INT_EN_ADDR) begin
-                // 修正为逐位赋值，避免越界
+                // 按字节写使能逐位更新有效的中断使能位
                 for (i = 0; i < `PLIC_NUM_SOURCES; i = i + 1) begin
                     if (wstrb[i/8] && (i < 32)) begin
                         int_en[i] <= wdata[i];

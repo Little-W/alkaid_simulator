@@ -57,7 +57,7 @@ module clint #(
     // === 外部中断输入 ===
     input wire ext_int_req_i,
 
-    // 来自控制单元的刷新和停顿控制
+    // 来自控制单元的刷新和 stall 控制
     input wire [`CU_BUS_WIDTH-1:0] stall_flag_i,
 
     // 来自 CSR 模块的机器状态寄存器数据
@@ -67,7 +67,7 @@ module clint #(
     input wire [`REG_DATA_WIDTH-1:0] csr_mstatus,
     input wire [`REG_DATA_WIDTH-1:0] csr_mie,
 
-    // EXU暂停信号输入
+    // EXU stall 信号输入
     input wire exu_stall_i,
 
     // 输出到 CSR 模块的写入请求和地址数据
@@ -116,13 +116,13 @@ module clint #(
 
     int_state_e                        int_state;  // 合并后的状态机
 
-    // 中断状态机空闲时捕获三个可能的恢复 PC 数据项较晚异常/分支决定仅保留为寄存的 cause 和 jump_flag_r，
-    // 事件沿不得驱动宽保存 PC 寄存器的 CE 或 D 输入
+    // 中断状态机空闲时保存当前指令地址、顺序地址和跳转地址三种恢复 PC 候选
+    // 较晚到达的异常或分支结果只保存为 `cause` 和 `jump_flag_r`，不直接驱动宽 PC 寄存器的 CE 或 D 输入
     reg         [`INST_ADDR_WIDTH-1:0] saved_inst_pc;
     reg         [`INST_ADDR_WIDTH-1:0] saved_next_pc;
     reg         [`INST_ADDR_WIDTH-1:0] saved_jump_pc;
-    // 在 IDLE 寄存位置采样每类原始原因较晚异常来源分别止于一位本地状态；优先级编码及异常原因扩展
-    // 均在该寄存位置后完成IDLE 期间采样值为投机值，只有真实异常推进状态机后才可见
+    // IDLE 状态分别采样各类异常原因，并在本地单比特寄存器中保存
+    // 异常优先级编码和异常原因扩展在这些寄存器之后完成；IDLE 期间的采样值尚未确认，只有异常状态机推进后才对外生效
     reg cause_ecall_r;
     reg cause_ebreak_r;
     reg cause_misaligned_load_r;
@@ -132,8 +132,8 @@ module clint #(
     reg cause_timer_irq_r;
     reg cause_soft_irq_r;
 
-    // 已解析分支/取指未对齐组合锥是最晚异常输入将其保存为本地异常有效位，而不驱动共享待处理寄存器、
-    // MRET 有效位、MTVAL 有效位和全部 32 位 MTVAL 数据该异常有效位还会保留异常原因至 CSR 序列结束
+    // 已解析分支和取指未对齐是较晚到达的异常输入，只保存为本地异常有效位
+    // 这些有效位不直接驱动共享待处理寄存器、MRET 有效位、MTVAL 有效位或 32 位 MTVAL 数据，并在 CSR 序列结束前保持异常原因
     reg misaligned_fetch_pending_q;
     reg other_trap_pending_q;
     reg mret_pending_q;
@@ -204,8 +204,8 @@ module clint #(
     wire misaligned_fetch_valid = misaligned_fetch_i && !exu_stall_i;
     wire other_exception_valid = other_exception_req && !exu_stall_i &&
                                  inst_valid_i;
-    // 异步中断仅在依赖记分牌和未完成存储路径空闲时精确过早置待处理中断有效位会使 int_assert_o 持续多拍，
-    // 并可能刷新或回滚不属于被中断指令的发射分配
+    // 异步中断只在依赖记分牌和未完成存储路径空闲时置位 `int_valid`
+    // 如果过早置位待处理中断有效位，`int_assert_o` 可能持续多个周期，并刷新或回滚不属于当前被中断指令的发射分配
     wire int_valid = int_req && int_env_valid && !exu_stall_i && inst_valid_i;
     wire [`INST_ADDR_WIDTH-1:0] saved_pc =
         cause[`REG_DATA_WIDTH-1] ?
@@ -219,8 +219,9 @@ module clint #(
     wire pending_release = clint_state_idle && pending_any_q && int_env_valid;
 
     assign int_assert_o = clint_state_idle && pending_any_q;
-    // 全部数据项使能仅依赖本地状态事件沿的旧状态仍为 IDLE，故这些数据组捕获与旧 saved_pc 赋值相同的当前拍数值
-    // 原因最高位区分中断与同步异常，jump_flag_r 记录数拍后写 MEPC 时应选择的中断恢复候选
+
+    // 三个恢复 PC 寄存器只在旧状态为 IDLE 且没有待处理事件时更新，因此它们与 `saved_pc` 的选择使用同一拍输入
+    // 原因字段最高位区分中断与同步异常，`jump_flag_r` 记录后续写入 MEPC 时应选择顺序地址还是跳转地址
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             saved_inst_pc <= `ZeroWord;
@@ -233,8 +234,8 @@ module clint #(
         end
     end
 
-    // 较晚分支决定放在数据输入而非事件/FSM 使能组合锥IDLE 期间 cause 和 jump_flag_r 只是暂存值且不可见；
-    // 异常/中断沿捕获与旧事件资格化赋值相同的 jump_flag_i 数值，随后在待处理/CSR 写入序列中保持，供 saved_pc 使用
+    // 较晚到达的分支结果只写入 `jump_flag_r` 的 D 输入，不直接参与事件或状态机使能逻辑
+    // IDLE 期间的 `cause` 和 `jump_flag_r` 只是暂存值；异常状态机接收事件后，它们才在待处理和 CSR 写入过程中用于选择 `saved_pc`
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             jump_flag_r <= 1'b0;
@@ -257,7 +258,6 @@ module clint #(
         end
     end
 
-    // 独立捕获 MRET两者同拍到达时，寄存异常有效位优先，与旧事件资格化 MRET 位完全一致
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             mret_pending_q <= 1'b0;
@@ -305,8 +305,8 @@ module clint #(
         end
     end
 
-    // 原因类别采样使能仅依赖本地状态，这些一位寄存器之前没有优先级编码器真实异常进入沿的旧状态为 IDLE，
-    // 寄存类别可驱动待处理阶段后使用的原因及所有后续 CSR 写入
+    // 异常原因采样使能只依赖本地状态，不经过优先级编码器
+    // 真实异常进入时，时钟沿前的状态为 IDLE，寄存的原因随后用于待处理阶段和全部 CSR 写入
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             cause_ecall_r            <= 1'b0;
@@ -334,7 +334,7 @@ module clint #(
         if (~rst_n) begin
             mtval_reg     <= `ZeroWord;
         end else if (clint_idle) begin
-            // 投机 IDLE 采样在寄存异常有效位推进状态机前不可见，也保持 illegal 与取指未对齐重叠时由 inst_data_i 提供 MTVAL 的行为
+            // IDLE 状态采样的异常内容在异常有效位推进状态机前不可见，并保持 illegal 与取指未对齐同时出现时由 inst_data_i 提供 MTVAL 的行为
             if (illegal_inst_i) begin
                 mtval_reg <= inst_data_i;
             end else begin
@@ -389,9 +389,9 @@ module clint #(
 
     // 中断跳转信号和中断地址逻辑
     //
-    // 四级核心抵达首条处理程序 CSR 指令时，比寄存 MCAUSE 写入可见早一拍若在 pending_release 发起跳转修正，
-    // CSRRS 会读取前一异常并将陈旧值写回新原因CLINT 保存异常处理程序目标并在一拍后发起短流水跳转修正
-    // 若延后到最终 CSR 状态，前端会在初次刷新下一地址续运行数拍，并可能再次观察到已异常的 ecall
+    // 四级核心抵达首条处理程序 CSR 指令时，MCAUSE 的寄存器写入还可能晚一拍
+    // 如果在 pending_release 时立即修正跳转地址，CSRRS 可能读取旧异常原因并把旧值写回新原因
+    // CLINT 保存异常处理程序目标，并在一拍后发起短流水跳转修正；如果等到最终 CSR 状态，前端可能再次执行已经触发异常的 ECALL
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             int_jump_o <= `INT_DEASSERT;

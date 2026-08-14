@@ -31,6 +31,8 @@ module io_generic_fifo
     // Internal data structures
     reg [LOG_BUFFER_DEPTH - 1:0] pointer_in;      // location to which we last wrote
     reg [LOG_BUFFER_DEPTH - 1:0] pointer_out;     // location from which we last sent
+    // 指针比较使用与指针相同的位宽，避免无符号整型深度常量扩展比较器输入
+    localparam [LOG_BUFFER_DEPTH - 1:0] LAST_BUFFER_INDEX = BUFFER_DEPTH - 1;
 
     reg [LOG_BUFFER_DEPTH:0]     elements;        // number of elements in the buffer
     reg [DATA_WIDTH - 1:0]       buffer [BUFFER_DEPTH - 1:0];
@@ -82,7 +84,7 @@ module io_generic_fifo
             // ------------------------------------
             // We have some input, increase by 1 the input pointer		
 	    if (valid_i && !full) begin
-                if (pointer_in == $unsigned(BUFFER_DEPTH - 1))
+                if (pointer_in == LAST_BUFFER_INDEX)
                	    pointer_in <= 0;
                 else
                	    pointer_in <= pointer_in + 1;
@@ -95,7 +97,7 @@ module io_generic_fifo
             // -------------------------------------
             // We had pushed one flit out, we can try to go for the next one
 	    if (ready_i && valid_o) begin
-                if (pointer_out == $unsigned(BUFFER_DEPTH - 1))
+                if (pointer_out == LAST_BUFFER_INDEX)
                     pointer_out <= 0;
                 else
                     pointer_out <= pointer_out + 1;

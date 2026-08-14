@@ -24,7 +24,7 @@
 
 `include "defines.svh"
 
-// CSR寄存器模块
+// CSR 寄存器模块，为 EXU 和 CLINT 提供读写端口并维护计数器
 module csr #(
     parameter bit ENABLE_RV64 = 1'b0
 ) (
@@ -33,33 +33,33 @@ module csr #(
     input wire rst_n,
 
     // 来自 EXU 的 CSR 读写请求
-    input wire                       we_i,     // ex模块写寄存器标志
-    input wire [`BUS_ADDR_WIDTH-1:0] raddr_i,  // ex模块读寄存器地址
+    input wire                       we_i,     // EXU 请求写入 CSR 的有效标志
+    input wire [`BUS_ADDR_WIDTH-1:0] raddr_i,  // EXU 读取的 CSR 地址
     input wire [`CSR_READ_SEL_WIDTH-1:0] rsel_i,
-    input wire [`BUS_ADDR_WIDTH-1:0] waddr_i,  // ex模块写寄存器地址
-    input wire [`REG_DATA_WIDTH-1:0] data_i,   // ex模块写寄存器数据
+    input wire [`BUS_ADDR_WIDTH-1:0] waddr_i,  // EXU 写入的 CSR 地址
+    input wire [`REG_DATA_WIDTH-1:0] data_i,   // EXU 写入 CSR 的数据
 
     // 来自 CLINT 的 CSR 读写请求
-    input wire                       clint_we_i,     // clint模块写寄存器标志
-    input wire [`BUS_ADDR_WIDTH-1:0] clint_raddr_i,  // clint模块读寄存器地址
-    input wire [`BUS_ADDR_WIDTH-1:0] clint_waddr_i,  // clint模块写寄存器地址
-    input wire [`REG_DATA_WIDTH-1:0] clint_data_i,   // clint模块写寄存器数据
+    input wire                       clint_we_i,     // CLINT 请求写入 CSR 的有效标志
+    input wire [`BUS_ADDR_WIDTH-1:0] clint_raddr_i,  // CLINT 读取的 CSR 地址
+    input wire [`BUS_ADDR_WIDTH-1:0] clint_waddr_i,  // CLINT 写入的 CSR 地址
+    input wire [`REG_DATA_WIDTH-1:0] clint_data_i,   // CLINT 写入 CSR 的数据
 
     input wire inst_valid_i,  // 指令有效信号
 
     // 输出到 CLINT 的 CSR 读数据和机器状态寄存器
-    output wire [`REG_DATA_WIDTH-1:0] clint_data_o,       // clint模块读寄存器数据
-    output wire [`REG_DATA_WIDTH-1:0] clint_csr_mtvec,    // mtvec
-    output wire [`REG_DATA_WIDTH-1:0] clint_csr_mepc,     // mepc
-    output wire [`REG_DATA_WIDTH-1:0] clint_csr_mstatus,  // mstatus
+    output wire [`REG_DATA_WIDTH-1:0] clint_data_o,       // CLINT 读取的 CSR 数据
+    output wire [`REG_DATA_WIDTH-1:0] clint_csr_mtvec,    // mtvec 陷阱入口地址
+    output wire [`REG_DATA_WIDTH-1:0] clint_csr_mepc,     // mepc 保存的异常返回地址
+    output wire [`REG_DATA_WIDTH-1:0] clint_csr_mstatus,  // mstatus 保存的机器状态
     output wire [`REG_DATA_WIDTH-1:0] clint_csr_mie,
 
     // 输出到 EXU 的 CSR 读数据
-    output wire [`REG_DATA_WIDTH-1:0] data_o  // ex模块读寄存器数据
+    output wire [`REG_DATA_WIDTH-1:0] data_o  // EXU 读取的 CSR 数据
 
 );
 
-    // 基本CSR寄存器
+    // 基础 CSR 寄存器
     // 64 位计数器由高、低两个 32 位寄存器组成
     wire [`REG_DATA_WIDTH-1:0] mcycle;  // 低32位
     wire [`REG_DATA_WIDTH-1:0] mcycleh;  // 高32位
@@ -70,12 +70,12 @@ module csr #(
     wire [`REG_DATA_WIDTH-1:0] mstatus;
     wire [`REG_DATA_WIDTH-1:0] mscratch;
 
-    // 机器模式CSR寄存器
+    // 机器模式 CSR 寄存器
     wire [`REG_DATA_WIDTH-1:0] mvendorid = `ZeroWord;  // 供应商ID寄存器
     wire [`REG_DATA_WIDTH-1:0] marchid = `ZeroWord;  // 架构ID寄存器
     wire [`REG_DATA_WIDTH-1:0] mimpid = `ZeroWord;  // 实现ID寄存器
     wire [`REG_DATA_WIDTH-1:0] mhartid = `ZeroWord;  // 硬件线程ID寄存器
-    // misa为只读寄存器，由宏定义配置
+    // misa 为只读寄存器，其实现位由宏定义配置
     wire [`REG_DATA_WIDTH-1:0] misa = {
         `MISA_MXL,
         {(`REG_DATA_WIDTH-28){1'b0}},
@@ -115,13 +115,13 @@ module csr #(
     wire [`REG_DATA_WIDTH-1:0] mcounteren = {{(`REG_DATA_WIDTH-3){1'b0}}, mcounteren_bits};
     wire [`REG_DATA_WIDTH-1:0] mcountinhibit = {{(`REG_DATA_WIDTH-3){1'b0}}, mcountinhibit_bits};
 
-    // 性能计数器
+    // 性能计数器及其实时计时值
     wire [`REG_DATA_WIDTH-1:0] minstret;  // 低32位
     wire [`REG_DATA_WIDTH-1:0] minstreth;  // 高32位
     wire [`REG_DATA_WIDTH-1:0] time_val;  // 低32位
     wire [`REG_DATA_WIDTH-1:0] timeh_val;  // 高32位
 
-    // 内部寄存器的值更新信号
+    // 内部 CSR 的下一状态和值更新使能
     wire [`REG_DATA_WIDTH-1:0] mtvec_next;
     wire [`REG_DATA_WIDTH-1:0] mcause_next;
     wire [`REG_DATA_WIDTH-1:0] mepc_next;
@@ -185,8 +185,7 @@ module csr #(
     assign clint_csr_mstatus = mstatus;
     assign clint_csr_mie = mie;
 
-    // mcycle 周期计数器
-    // 复位撤销后就一直计数，但现在还要考虑写操作
+    // mcycle 在复位释放后按周期递增，并允许 CSR 写操作覆盖计数值
     assign mcycle_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCYCLE) || 
                       (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MCYCLE);
     assign mcycleh_we = !ENABLE_RV64 && (
@@ -307,8 +306,7 @@ module csr #(
         end
     endgenerate
 
-    // 计算寄存器写使能信号和下一个值
-    // 优先响应ex模块的写操作，其次是clint模块
+    // 计算各 CSR 的写使能和下一值，EXU 写操作优先于 CLINT 写操作
 
     // 机器模式
     assign mtvec_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MTVEC) || 
@@ -515,9 +513,8 @@ module csr #(
         end
     endgenerate
 
-    // EXU 和 CLINT 各需一个并行 CSR 读口共用同一个 case 读函数，使
-    // 综合器生成平衡的地址选择网络，避免两个重复的优先级三元链
-    // 写回同地址前递仍保留在每个读口的最外层，优先级与原来一致
+    // EXU 和 CLINT 各需要一个 CSR 读口，两者共用同一组地址译码分支
+    // 这样可以生成平衡的地址选择网络，写回同地址前递仍在各读口最外层完成
     function automatic [`REG_DATA_WIDTH-1:0] csr_read_data;
         input [11:0] csr_addr;
         begin
@@ -586,7 +583,7 @@ module csr #(
         end
     endfunction
 
-    // 编码选择器为可选能力，除非构建启用这一独立时序/面积能力，否则所有流水配置保持遗留地址读取行为
+    // 编码选择器只有在对应参数启用时才生成，其他流水配置继续使用原有地址读取行为
     // 完整地址同拍写前递在两种形式中刻意保持一致
     generate
         if (`ENABLE_CSR_READ_PREDECODE) begin : gen_predecoded_exu_csr_read

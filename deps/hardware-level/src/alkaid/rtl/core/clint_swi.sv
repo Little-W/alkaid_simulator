@@ -40,8 +40,8 @@ module clint_swi #(
     reg  [                   1 : 0] axi_rresp;
     reg                             axi_rvalid;
 
-    // 仅 64 位 AXI 响应需保留已寻址的 32 位路32 位构建中的完整读地址寄存器没有接收端，
-    // 过去仅被综合后修剪
+    // 只有 64 位 AXI 响应需要保存当前访问的是高 32 位还是低 32 位
+    // 32 位配置不生成该状态，因为读地址的高位没有接收端
     wire                            axi_read_hi_lane;
     generate
         if (C_S_AXI_DATA_WIDTH >= 64) begin : gen_axi_read_hi_lane
@@ -59,9 +59,9 @@ module clint_swi #(
         end
     endgenerate
 
-    // 在将命令译码至宽 CLINT 寄存器组前，于该本地寄存位置完成 AXI 写握手W 通道可能包含路径较长的
-    // LSU/互连控制；只有 write_cmd_valid 使用该活动控制，定时器寄存器使能下一拍由其本地寄存副本驱动
-    // 数据项寄存器自由运行，使写握手不复制到其时钟使能
+    // 在将命令译码至 CLINT 寄存器组前，于本地寄存位置完成 AXI 写握手
+    // W 通道可能包含较长的 LSU 和互连控制路径，只有 write_cmd_valid 使用该活动状态
+    // 定时器寄存器的写使能在下一拍由本地寄存副本驱动，写数据寄存器不复制该时钟使能
     reg                             write_cmd_valid;
     reg [C_S_AXI_DATA_WIDTH-1 : 0] write_cmd_data;
     reg [(C_S_AXI_DATA_WIDTH/8)-1 : 0] write_cmd_strb;
@@ -129,46 +129,41 @@ module clint_swi #(
             axi_awaddr  <= 0;
             state_write <= Idle;
         end else begin
-            case (state_write)
-                Idle: begin
-                    if (S_AXI_ARESETN == 1'b1) begin
-                        axi_awready <= 1'b1;
-                        axi_wready  <= 1'b0;
-                        state_write <= Waddr;
-                    end else state_write <= state_write;
-                end
-                Waddr: begin
-                    if (S_AXI_AWVALID && S_AXI_AWREADY) begin
-                        axi_awaddr <= S_AXI_AWADDR;
-                        axi_awready <= 1'b0;
-                        axi_wready  <= 1'b1;
-                        state_write <= Wdata;
-                    end
-                end
-                Wdata: begin
-                    if (S_AXI_WVALID && S_AXI_WREADY) begin
-                        axi_wready  <= 1'b0;
-                        state_write <= Wresp;
-                    end
-                end
-                Wresp: begin
-                    if (write_cmd_valid) begin
-                        // 命令也在该沿执行，因此在寄存器写入前无法观察到响应
-                        axi_bvalid <= 1'b1;
-                        axi_bresp  <= 2'b00;
-                    end else if (S_AXI_BREADY && axi_bvalid) begin
-                        axi_bvalid  <= 1'b0;
-                        axi_awready <= 1'b1;
-                        state_write <= Waddr;
-                    end
-                end
-                default: begin
-                    state_write <= Idle;
-                    axi_awready <= 1'b0;
+            if (state_write == Idle) begin
+                if (S_AXI_ARESETN == 1'b1) begin
+                    axi_awready <= 1'b1;
                     axi_wready  <= 1'b0;
-                    axi_bvalid  <= 1'b0;
+                    state_write <= Waddr;
+                end else state_write <= state_write;
+            end else if (state_write == Waddr) begin
+                if (S_AXI_AWVALID && S_AXI_AWREADY) begin
+                    axi_awaddr <= S_AXI_AWADDR;
+                    axi_awready <= 1'b0;
+                    axi_wready  <= 1'b1;
+                    state_write <= Wdata;
                 end
-            endcase
+            end else if (state_write == Wdata) begin
+                if (S_AXI_WVALID && S_AXI_WREADY) begin
+                    axi_wready  <= 1'b0;
+                    state_write <= Wresp;
+                end
+            end else if (state_write == Wresp) begin
+                if (write_cmd_valid) begin
+                    // 命令也在该沿执行，因此在寄存器写入前无法观察到响应
+                    axi_bvalid <= 1'b1;
+                    axi_bresp  <= 2'b00;
+                end else if (S_AXI_BREADY && axi_bvalid) begin
+                    axi_bvalid  <= 1'b0;
+                    axi_awready <= 1'b1;
+                    state_write <= Waddr;
+                end
+            end else begin
+                // X/Z 状态不匹配任何合法编码，下一拍恢复到安全空闲状态
+                state_write <= Idle;
+                axi_awready <= 1'b0;
+                axi_wready  <= 1'b0;
+                axi_bvalid  <= 1'b0;
+            end
         end
     end
 
@@ -215,11 +210,11 @@ module clint_swi #(
             msip        <= 1'b0;
             mtimecmp_lo <= 32'hFFFF_FFFF;
             mtimecmp_hi <= 32'hFFFF_FFFF;
-            mtime_lo    <= 32'h0;  // 初始化 mtime_lo
-            mtime_hi    <= 32'h0;  // 初始化 mtime_hi
+            mtime_lo    <= 32'h0;  // 复位低 32 位计时值
+            mtime_hi    <= 32'h0;  // 复位高 32 位计时值
         end else begin
 
-            // mtime自增
+            // 每个时钟周期将 64 位 mtime 加一
             {mtime_hi, mtime_lo} <= {mtime_hi, mtime_lo} + 64'd1;
 
             if (write_cmd_valid) begin
