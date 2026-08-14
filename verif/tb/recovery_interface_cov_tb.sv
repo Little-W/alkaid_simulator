@@ -395,6 +395,34 @@ module recovery_interface_cov_tb;
         check32("P5 enhanced IFetch rollback PC", 32'h8000_1104, p5e_pc);
         check32("P4 enhanced C IFetch rollback PC", 32'h8000_1102, p4e_pc);
 
+        // P4 的压缩指令回滚采用顺序地址。即使未采用的条件目标低位为 1，
+        // 也不能屏蔽该通用 PC 修正。
+        reset_frontends();
+        @(negedge clk);
+        clear_bru_inputs();
+        req_bjp_i = 1'b1;
+        bjp_op_beq_i = 1'b1;
+        pred_taken_i = 1'b1;
+        is_pred_branch_i = 1'b1;
+        inst_len_2_i = 1'b1;
+        bp_update_pc_i = 32'h8000_1160;
+        bjp_adder_result_i = 32'h8000_1163;
+        #1;
+        check_bit("P4 legacy C unaligned rollback generic", 1'b1,
+                  p4l_generic);
+        check_bit("P4 enhanced C unaligned rollback generic", 1'b1,
+                  p4e_generic);
+        check_bit("P4 enhanced C unaligned rollback fetch clear", 1'b0,
+                  p4e_misaligned);
+        check_bit("P4 enhanced C unaligned rollback flush", 1'b1,
+                  p4e_flush);
+        check32("P4 enhanced C unaligned rollback address", 32'h8000_1162,
+                p4e_addr);
+        @(posedge clk);
+        #1;
+        check32("P4 enhanced C unaligned rollback IFetch PC", 32'h8000_1162,
+                p4e_pc);
+
         // A BTB JAL-class alias may retain pred_taken while not asserting the
         // conditional class bit.  Direction recovery must still use the
         // saved prediction direction, not the BTB class.
@@ -455,6 +483,60 @@ module recovery_interface_cov_tb;
         check32("P5 enhanced target miss address", 32'h8000_1240, p5e_addr);
         check_bit("P4 enhanced C target miss generic", 1'b1, p4e_generic);
         check_bit("P4 legacy C target miss generic", 1'b1, p4l_generic);
+
+        // P5 的非压缩目标地址低两位必须对齐。条件目标预测错误仍要刷新，
+        // 但不能对 IFU 发出通用 PC 修正。
+        reset_frontends();
+        @(negedge clk);
+        clear_bru_inputs();
+        req_bjp_i = 1'b1;
+        bjp_op_beq_i = 1'b1;
+        cond_branch_taken_i = 1'b1;
+        pred_taken_i = 1'b1;
+        is_pred_branch_i = 1'b1;
+        pred_target_i = 32'h8000_1280;
+        bjp_adder_result_i = 32'h8000_1282;
+        #1;
+        check_bit("P5 enhanced unaligned target miss taken clear", 1'b0,
+                  p5e_taken);
+        check_bit("P5 enhanced unaligned target miss rollback clear", 1'b0,
+                  p5e_rollback);
+        check_bit("P5 enhanced unaligned target miss generic clear", 1'b0,
+                  p5e_generic);
+        check_bit("P5 enhanced unaligned target miss fetch", 1'b1,
+                  p5e_misaligned);
+        check_bit("P5 enhanced unaligned target miss flush", 1'b1,
+                  p5e_flush);
+        check_bit("P5 enhanced unaligned target miss jump clear", 1'b0,
+                  p5e_jump);
+
+        // JAL 和 JALR 的未对齐目标也只保留刷新；JALR 会先清除最低位，
+        // 因此在 P5 中使用地址 bit1 覆盖四字节对齐检查。
+        @(negedge clk);
+        clear_bru_inputs();
+        req_bjp_i = 1'b1;
+        bjp_op_jal_i = 1'b1;
+        bjp_adder_result_i = 32'h8000_1382;
+        #1;
+        check_bit("P5 enhanced JAL unaligned generic clear", 1'b0,
+                  p5e_generic);
+        check_bit("P5 enhanced JAL unaligned fetch", 1'b1,
+                  p5e_misaligned);
+        check_bit("P5 enhanced JAL unaligned flush", 1'b1, p5e_flush);
+        check_bit("P5 enhanced JAL unaligned jump clear", 1'b0, p5e_jump);
+
+        @(negedge clk);
+        clear_bru_inputs();
+        req_bjp_i = 1'b1;
+        bjp_op_jalr_i = 1'b1;
+        reg1_rdata_i = 32'h8001_6402;
+        #1;
+        check_bit("P5 enhanced JALR unaligned generic clear", 1'b0,
+                  p5e_generic);
+        check_bit("P5 enhanced JALR unaligned fetch", 1'b1,
+                  p5e_misaligned);
+        check_bit("P5 enhanced JALR unaligned flush", 1'b1, p5e_flush);
+        check_bit("P5 enhanced JALR unaligned jump clear", 1'b0, p5e_jump);
 
         // JAL、JALR 和 fence 继续走通用恢复。
         @(negedge clk);

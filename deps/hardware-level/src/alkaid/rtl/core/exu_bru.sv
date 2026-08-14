@@ -341,6 +341,14 @@ module exu_bru #(
         link_misaligned_o ||
         (req_bjp_i && branch_target_active && jal_target_misaligned);
 
+    // 通用恢复只需要检查本次会实际采用的控制流目标。
+    // 条件分支预测跳转但实际不跳转时，恢复地址是顺序 PC，
+    // 因而不能因为未采用的分支目标未对齐而抑制该恢复。
+    wire generic_redirect_misaligned =
+        cond_branch_req ?
+        (cond_branch_taken && jal_target_misaligned) :
+        link_misaligned_o;
+
     // 固定宽度配置根据已经保存的方向预测结果判断条件分支是否需要恢复
     // BTB 类别位只说明表项属于哪种控制流，不应在别名表项误报为 JAL 或 JALR 时决定条件分支方向恢复
     // 与该分支匹配的 dispatch 数据项已经根据 pred_taken_i 保存了另一条地址
@@ -374,7 +382,7 @@ module exu_bru #(
     // 不让高扇出的 jump_flag_o 进入该地址选择控制，避免把无关的刷新控制串入 PC 修正路径。
     assign ifu_generic_redirect_o =
         ifu_generic_redirect_raw &&
-        !misaligned_fetch_o && !int_assert_i;
+        !generic_redirect_misaligned && !int_assert_i;
 
 `ifndef SYNTHESIS
 `ifndef DISABLE_SV_ASSERTION
