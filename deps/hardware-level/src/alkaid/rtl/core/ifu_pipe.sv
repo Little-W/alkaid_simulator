@@ -60,9 +60,8 @@ module ifu_pipe #(
     output wire                        inst_valid_o       // 输出指令有效信号
 );
 
-    // All profiles retain the instruction-response boundary.  In the
-    // three-stage profile this is the IF/EX boundary: decode and issue are
-    // combinational after these registers.
+    // 全部配置保留指令响应寄存位置三级配置中这是 IF/EX 寄存位置：
+    // 译码与发射在这些寄存器后以组合方式进行
     wire [`INST_DATA_WIDTH-1:0] registered_inst;
     wire [`INST_ADDR_WIDTH-1:0] registered_inst_addr;
     wire                        registered_inst_len_2;
@@ -76,10 +75,8 @@ module ifu_pipe #(
     // 直接使用flush_flag_i，不再寄存
     wire                        flush_en = flush_flag_i;
     wire                        payload_update_en = !stall_i;
-    // Convert the late resolved redirect into one local token.  The token
-    // masks IF/ID validity immediately after the flush edge; on the following
-    // edge it either materializes a held bubble or accepts the new redirected
-    // fetch when the stall has released.
+    // 将较晚已解析的跳转修正转换为本地跳转修正有效位该有效位在刷新沿后立即屏蔽 IF/ID 有效位；
+    // 下一沿在停顿未释放时实体化保持气泡，或在停顿释放时接收跳转修正后的新取指项
     wire                        flush_pending;
     gnrl_dff #(1) flush_pending_ff (
         .clk  (clk),
@@ -87,8 +84,7 @@ module ifu_pipe #(
         .dnxt (flush_en),
         .qout (flush_pending)
     );
-    // Keep current flush off the valid register's CE and D cones.  The only
-    // forced update comes from the nearby registered token one cycle later.
+    // 当前刷新不进入有效寄存器 CE 和 D 组合锥唯一强制更新来自一拍后附近寄存的跳转修正有效位
     wire                        valid_update_en =
         payload_update_en | flush_pending;
     wire                        inst_valid_r;

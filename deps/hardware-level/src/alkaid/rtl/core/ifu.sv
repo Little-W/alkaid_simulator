@@ -25,6 +25,9 @@
 `include "defines.svh"
 
 // 指令获取模块(顶层)
+// 取指单元管理程序计数器、请求、返回数据、预测后的取指地址修正和 IF/ID 停顿
+// 执行级跳转修正与异常具有更高优先级，可覆盖预测目标以保证程序次序正确
+// RVC 字流整理器仅在启用 C 扩展时实例化，固定宽度取指不承担其面积
 module ifu #(
     parameter int PIPELINE_STAGES        = 5,
     parameter bit ENABLE_RV64           = 1'b0,
@@ -63,28 +66,19 @@ module ifu #(
     input wire                        jump_flag_i,  // 跳转标志
     input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,  // 跳转地址
     input wire                        resolved_jump_flag_i,
+    input wire                        bru_pc_redirect_i,
     input wire [`INST_ADDR_WIDTH-1:0] resolved_jump_addr_i,
     input wire                        cond_taken_redirect_i,
     input wire                        cond_rollback_redirect_i,
-    input wire [`INST_ADDR_WIDTH-1:0] cond_taken_addr_i,
-    input wire [`INST_ADDR_WIDTH-1:0] cond_rollback_addr_i,
     input wire                        interrupt_jump_flag_i,
     input wire [`INST_ADDR_WIDTH-1:0] interrupt_jump_addr_i,
-    // Kept for interface compatibility only.  Enhanced recovery is derived
-    // from the repaired, registered IFU PC and this late EXU bus has no BPU
-    // state or RAM-address fanout.
+    // 仅为接口兼容保留增强恢复从修复后的寄存 IFU PC 得出，该较晚 EXU 总线不驱动
+    // BPU 状态或 RAM 地址扇出
     input wire [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_i,
-    // Enhanced-BPU alternate address sourced only from dispatch payload flops.
+    // 增强 BPU 的替代地址仅来自 dispatch 数据项触发器
     input wire                        lookahead_alt_valid_i,
-    // Late one-bit recovery token.  Unlike lookahead_alt_valid_i, this signal
-    // selects an already-captured alternate payload and never enables a BPU
-    // RAM read or any wide prediction register.
-    input wire                        lookahead_alt_select_i,
     input wire [`INST_ADDR_WIDTH-1:0] lookahead_alt_pc_i,
     input wire [BPU_GHR_BITS-1:0]     lookahead_alt_ghr_i,
-    input wire                        fast_redirect_valid_i,
-    input wire [`INST_ADDR_WIDTH-1:0] fast_redirect_addr_i,
-    input wire [`INST_ADDR_WIDTH-1:0] fast_redirect_next_addr_i,
     input wire [   `CU_BUS_WIDTH-1:0] stall_flag_i, // 流水线暂停标志
     input wire                        bp_update_valid_i,
     input wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_i,
@@ -109,10 +103,10 @@ module ifu #(
     output wire                        read_resp_error_o,  // AXI读响应错误信号
     output wire                        pred_taken_o,
     output wire [BPU_GHR_BITS-1:0]     pred_ghr_o,
-    output wire                        is_pred_branch_o,   // 添加预测分支指令标志输出
+    output wire                        is_pred_branch_o,   // 输出当前指令是否为预测的条件分支
     output wire                        is_pred_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
-    output wire                        inst_valid_o,       // 添加指令有效信号输出
+    output wire                        inst_valid_o,       // 输出取指返回是否包含可处理的指令
 
     // AXI-Lite接口
     // AXI读地址通道
@@ -148,10 +142,8 @@ module ifu #(
     wire legacy_jalr_predict;
     localparam bit USE_FIXED_LEGACY_PREDICTION_TOKENS =
         ENABLE_BPU_LEGACY && !ENABLE_BPU_ENHANCED && !ENABLE_C;
-    // The fixed-width legacy predictor already knows the final direct/JALR
-    // class at its response boundary.  Preserve those one-bit tokens across
-    // the hierarchy instead of rebuilding them from branch_taken and IMEM
-    // opcode bits beside the IFetch selector.
+    // 固定宽度旧预测器在响应时已知最终直接跳转或 JALR 类别跨层保留这些一位类别标志，
+    // 不在 IFetch 选择器旁由 branch_taken 和 IMEM opcode 位重新构造
     wire ifetch_direct_predict =
         USE_FIXED_LEGACY_PREDICTION_TOKENS ?
             legacy_direct_predict : 1'b0;
@@ -180,6 +172,7 @@ module ifu #(
     wire [BPU_GHR_BITS-1:0] pipe_pred_ghr;
     wire axi_jump_flag;
     wire [`INST_ADDR_WIDTH-1:0] enhanced_predict_pc;
+    wire [`INST_ADDR_WIDTH-1:0] normal_predict_pc;
     wire enhanced_pc_valid;
     wire fetch_meta_addr_push;
     wire fetch_meta_addr_push_ptr;
@@ -201,41 +194,62 @@ module ifu #(
     wire stall_fetch = stall_if | pc_misaligned | c_stream_fetch_stall;
     wire stall_predict = stall_if | pc_misaligned;
     wire stall_pc = stall_fetch || axi_pc_stall;  // PC暂停信号
-    wire fast_redirect_fire;
-    wire [`INST_ADDR_WIDTH-1:0] normal_predict_pc;
     wire normal_lookup_advance;
     wire normal_recovery_fire;
     wire normal_recovery_valid;
+    wire [`INST_ADDR_WIDTH-1:0] registered_pc_sequential;
+    wire [`INST_ADDR_WIDTH-1:0] normal_pc_sequential;
     wire lookahead_alt_select;
     wire lookahead_branch_taken;
     wire [`INST_ADDR_WIDTH-1:0] lookahead_branch_target;
     wire [`INST_ADDR_WIDTH-1:0] lookahead_branch_sequential;
-    wire [`INST_ADDR_WIDTH-1:0] registered_pc_sequential;
-    // C 扩展下指令起点需要经过 c_stream 确认；增强 BPU 在该模式下使用
-    // 拆分后的指令 PC，避免对 32 位指令的后半字发起目标预测。
-    assign enhanced_predict_pc = ENABLE_C ? pred_inst_addr : pc;
     assign enhanced_pc_valid = ENABLE_C ?
-        (pred_inst_valid && !jump_flag_i && !fast_redirect_fire &&
-         !flush_flag) :
-        (!stall_pc && !jump_flag_i && !fast_redirect_fire);
-    // This is the next PC implied by registered predictor state alone.
-    // Architectural redirects and backpressure still drive ifu_ifetch, but
-    // neither selects an enhanced-BPU RAM address.
-    // Always read the speculative successor.  Backpressure is applied only
-    // as a shallow enable on the already-registered prediction payload below;
-    // it must never select a predictor RAM address and then traverse the BTB,
-    // BHT or TAGE network into that payload's D input.
+        (pred_inst_valid && !jump_flag_i && !flush_flag) :
+        (!stall_pc && !jump_flag_i);
+    // 非压缩模式的 PC 选择只需要确认取指未停顿。执行级跳转在
+    // IFetch 中具有更高优先级，并由 jump_flag_i 取消 AXI 请求；因此
+    // 不应再用该较晚信号屏蔽已寄存的预测结果。
+    wire enhanced_pc_select_enable = ENABLE_C ?
+        enhanced_pc_valid : !stall_pc;
+    // 压缩指令模式使用已确认的指令地址；固定宽度模式使用 IFU 当前 PC。
+    assign enhanced_predict_pc = ENABLE_C ? pred_inst_addr : pc;
+    // 正常预测查询只使用前一拍保存的预测结果，不读取本拍的跳转控制。
     assign normal_predict_pc = lookahead_branch_taken ?
         lookahead_branch_target : lookahead_branch_sequential;
     assign normal_lookup_advance = !stall_pc && M_AXI_ARREADY;
-    // A resolving direct conditional owns the alternate lane carried beside
-    // the same dispatch payload.  A redirect from that instruction is, by
-    // construction, to the opposite successor, so no second 32-bit target
-    // comparison is needed in the late branch-recovery cone.
-    assign lookahead_alt_select = !fast_redirect_fire && jump_flag_i &&
-        lookahead_alt_valid_i && lookahead_alt_select_i;
-    assign normal_recovery_fire = fast_redirect_fire ||
-        (jump_flag_i && !lookahead_alt_select);
+    // 条件分支方向预测错误会选择 BPU 已保存的另一组预测状态。
+    wire direct_cond_recovery_fire =
+        cond_taken_redirect_i || cond_rollback_redirect_i;
+    wire enhanced_direct_cond_recovery = ENABLE_BPU_ENHANCED && !ENABLE_C;
+    assign lookahead_alt_select =
+        enhanced_direct_cond_recovery && direct_cond_recovery_fire;
+    // `jump_flag_i` 仍用于取消错误取指请求和刷新流水线
+    // 固定 32 位增强模式中，方向错误已由 direct_cond_recovery_fire 处理；
+    // 普通恢复只处理通用地址修正和中断。
+    assign normal_recovery_fire = enhanced_direct_cond_recovery ?
+        (resolved_jump_flag_i || interrupt_jump_flag_i) :
+        jump_flag_i;
+
+`ifndef SYNTHESIS
+`ifndef DISABLE_SV_ASSERTION
+`ifndef VERILATOR
+    // 发射级保存的备用预测地址必须与执行级给出的条件分支地址一致。
+    // 该检查可以及时发现分支元数据与实际计算地址不一致的问题。
+    always @(*) begin
+        #0;
+        if ((rst_n === 1'b1) && enhanced_direct_cond_recovery &&
+            direct_cond_recovery_fire) begin
+            assert (lookahead_alt_valid_i)
+                else $error("direct conditional recovery without alternate payload");
+            assert (lookahead_alt_pc_i == resolved_jump_addr_i)
+                else $error("direct conditional alternate address mismatch");
+        end
+    end
+
+`endif
+`endif
+`endif
+
     generate
         if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_bpu
             enhanced_bpu #(
@@ -262,9 +276,10 @@ module ifu #(
                 .pc_i             (enhanced_predict_pc),
                 .pc_next_i        (normal_predict_pc),
                 .pc_valid_i       (enhanced_pc_valid),
+                .pc_select_enable_i(enhanced_pc_select_enable),
                 .lookup_advance_i (normal_lookup_advance),
                 .lookup_recovery_valid_i(normal_recovery_valid),
-                .lookup_recovery_sequential_i(registered_pc_sequential),
+                .lookup_recovery_sequential_i(normal_pc_sequential),
                 .lookahead_alt_valid_i(lookahead_alt_valid_i),
                 .lookahead_alt_pc_i(lookahead_alt_pc_i),
                 .lookahead_alt_ghr_i(lookahead_alt_ghr_i),
@@ -365,9 +380,8 @@ module ifu #(
             assign fetch_pred_target = {`INST_ADDR_WIDTH{1'b0}};
             assign fetch_pred_ghr = {BPU_GHR_BITS{1'b0}};
         end else begin : gen_no_bpu
-            // AREA/default mode is fully architectural: every branch and jump
-            // is resolved by EXU.  Keep all prediction metadata constant so
-            // the predictor RAMs and their cross-core recovery cones disappear.
+            // 面积或默认模式完全按架构执行：每个分支和跳转都由 EXU 判定全部预测方向、目标地址和类别信息
+            // 保持常量，使预测器 RAM 及其跨核恢复组合锥不生成
             assign branch_taken = 1'b0;
             assign branch_addr = {`INST_ADDR_WIDTH{1'b0}};
             assign is_pred_branch = 1'b0;
@@ -398,7 +412,7 @@ module ifu #(
             assign pipe_pred_ghr = pred_ghr;
 
             // 预测点后移到 c_stream 后，顺序预取可能已经进入 AXI FIFO；
-            // 预测跳转需要和普通冲刷一样清空这些请求。
+            // 预测跳转需要和普通冲刷一样清空这些请求
             assign axi_jump_flag = jump_flag;
         end else if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_fetch_meta_select
             assign pipe_pred_taken = fetch_pred_taken;
@@ -422,6 +436,9 @@ module ifu #(
     // 实例化IFetch模块，现不再包含ifu_pipe功能
     ifu_ifetch #(
         .ENABLE_C(ENABLE_C),
+        // 增强预测器在普通 PC 寄存器上选择条件分支已经保存的另一地址。
+        // 该功能不需要额外的多组 PC 寄存器；保留单个 PC 保存位置可以避免
+        // 新增的数据选择器改变取指时刻。
         .ENABLE_DIRECT_PC_BANK(
             (PIPELINE_STAGES == 5) && ENABLE_BPU_LEGACY &&
             !ENABLE_BPU_ENHANCED && !ENABLE_C
@@ -430,25 +447,24 @@ module ifu #(
         .clk            (clk),
         .rst_n          (rst_n),
         .resolved_jump_flag_i(resolved_jump_flag_i),
+        .bru_pc_redirect_i(bru_pc_redirect_i),
         .resolved_jump_addr_i(resolved_jump_addr_i),
         .cond_taken_redirect_i(cond_taken_redirect_i),
         .cond_rollback_redirect_i(cond_rollback_redirect_i),
-        .cond_taken_addr_i(cond_taken_addr_i),
-        .cond_rollback_addr_i(cond_rollback_addr_i),
+        .direct_cond_pc_i(lookahead_alt_pc_i),
         .interrupt_jump_flag_i(interrupt_jump_flag_i),
         .interrupt_jump_addr_i(interrupt_jump_addr_i),
         .direct_predict_flag_i(ifetch_direct_predict),
         .direct_predict_addr_i(inst_direct_target),
         .predict_jump_flag_i(ifetch_generic_predict),
         .predict_jump_addr_i(branch_addr),
-        .fast_redirect_fire_i(fast_redirect_fire),
-        .fast_redirect_next_addr_i(fast_redirect_next_addr_i),
         .normal_recovery_fire_i(normal_recovery_fire),
         .stall_pc_i     (stall_pc),
         .axi_arready_i  (M_AXI_ARREADY),  // 连接AXI读地址通道准备好信号
         .pc_o           (pc),             // PC输出
         .pc_next_o      (pc_next),
         .pc_sequential_o(registered_pc_sequential),
+        .normal_pc_sequential_o(normal_pc_sequential),
         .normal_recovery_valid_o(normal_recovery_valid),
         .pc_misaligned_o(pc_misaligned)   // 连接PC非对齐信号
     );
@@ -527,8 +543,6 @@ module ifu #(
         .rst_n            (rst_n),
         .stall_axi_i      (stall_fetch),
         .jump_flag_i      (axi_jump_flag),
-        .fast_redirect_valid_i(fast_redirect_valid_i),
-        .fast_redirect_addr_i (fast_redirect_addr_i),
         .pc_i             (pc),
         .read_resp_error_o(read_resp_error_o),
         .inst_data_o      (inst_data),          // 连接指令数据输出
@@ -538,7 +552,6 @@ module ifu #(
         .jalr_hit_meta_o  (inst_jalr_hit_meta),
         .inst_valid_o     (inst_valid),         // 连接指令有效信号输出
         .pc_stall_o       (axi_pc_stall),       // 连接PC暂停信号输出
-        .fast_redirect_fire_o(fast_redirect_fire),
         .meta_addr_push_o(fetch_meta_addr_push),
         .meta_addr_push_ptr_o(fetch_meta_addr_push_ptr),
         .meta_addr_rd_ptr_o(fetch_meta_addr_rd_ptr),

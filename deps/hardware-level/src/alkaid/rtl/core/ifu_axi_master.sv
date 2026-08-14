@@ -37,25 +37,21 @@ module ifu_axi_master #(
     // 控制信号
     input wire stall_axi_i,  // 无法接受新的指令(Flush或者Stall)
     input wire jump_flag_i,  // 跳转标志信号
-    input wire fast_redirect_valid_i,
-    input wire [`INST_ADDR_WIDTH-1:0] fast_redirect_addr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pc_i,  // PC指针
     output wire read_resp_error_o,  // 读响应错误信号
 
     // 输出
     output wire [`INST_DATA_WIDTH-1:0] inst_data_o,   // 指令数据输出
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,   // 指令地址输出
-    // Direct branch/JAL target computed before the response/FIFO mux.  The
-    // legacy predictor consumes this only when compressed instructions are
-    // disabled; C-mode still computes its target after stream alignment.
+    // 直接分支/JAL 目标在响应/FIFO 选择器前计算遗留预测器仅在关闭压缩指令时使用它；
+    // C 模式仍在流对齐后计算目标
     output wire [`INST_ADDR_WIDTH-1:0] direct_target_o,
     input  wire                        jalr_request_hit_i,
     output wire                        jalr_hit_meta_o,
     output wire                        inst_valid_o,  // 指令有效信号输出
     output wire                        pc_stall_o,    // PC暂停信号输出
-    output wire                        fast_redirect_fire_o,
 
-    // Narrow controls for the predictor-local request metadata store.
+    // 预测器本地请求表的地址指针和指令入队控制信号
     output wire                        meta_addr_push_o,
     output wire                        meta_addr_push_ptr_o,
     output wire                        meta_addr_rd_ptr_o,
@@ -104,12 +100,9 @@ module ifu_axi_master #(
     wire inst_fifo_empty;  // 指令FIFO为空标志
     wire inst_fifo_full;  // 指令FIFO已满标志
 
-    // Redirects change the architectural fetch epoch immediately, but the
-    // two data FIFOs are made logically empty through this local token.  Their
-    // physical state is rebuilt from the token one cycle later, keeping the
-    // late redirect out of the FIFO count/pointer register cones.
+    // 跳转地址修正立即更新取指事务编号，但通过本地清理有效位使两个数据 FIFO 逻辑为空
+    // 物理状态在下一拍由该有效位重建，使较晚到达的跳转控制不进入 FIFO 计数和指针寄存器的组合输入
     reg fifo_cleanup_pending_q;
-    reg fifo_cleanup_keep_addr_q;
     wire [$clog2(ADDR_FIFO_DEPTH)-1:0] addr_rd_ptr_live;
     wire [$clog2(ADDR_FIFO_DEPTH)-1:0] addr_wr_ptr_live;
     wire [$clog2(ADDR_FIFO_DEPTH):0] addr_fifo_count_live;
@@ -151,9 +144,7 @@ module ifu_axi_master #(
     wire [`INST_ADDR_WIDTH-1:0] raw_direct_imm;
     wire [`INST_ADDR_WIDTH-1:0] raw_direct_target;
     wire ar_ready_for_req;
-    wire fast_redirect_req;
     wire axi_ar_req;
-    wire fast_redirect_fire;
     wire [ID_WIDTH-1:0] live_arid;
     wire [ID_WIDTH-1:0] arid_push_value;
     wire [$clog2(ADDR_FIFO_DEPTH)-1:0] addr_push_ptr;
@@ -168,20 +159,14 @@ module ifu_axi_master #(
         end
     endfunction
 
-    // An empty FIFO has no observable head or tail.  Canonicalize both empty
-    // cleanup views at entry zero instead of carrying the pre-redirect
-    // pointers through four redirect-owned registers.  A fast redirect is
-    // the sole non-empty cleanup state: its accepted target is written at
-    // entry zero, so its canonical state is rd=0, wr=1, count=1.
+    // 跳转地址修正后的地址和指令 FIFO 都表现为空下一拍再把空状态写回物理指针和计数寄存器，
+    // 避免跳转控制直接进入多组 FIFO 寄存器的组合输入
     assign addr_rd_ptr_live = fifo_cleanup_pending_q ?
         {$clog2(ADDR_FIFO_DEPTH){1'b0}} : addr_rd_ptr;
     assign addr_wr_ptr_live = fifo_cleanup_pending_q ?
-        {{($clog2(ADDR_FIFO_DEPTH)-1){1'b0}},
-         fifo_cleanup_keep_addr_q} : addr_wr_ptr;
+        {$clog2(ADDR_FIFO_DEPTH){1'b0}} : addr_wr_ptr;
     assign addr_fifo_count_live = fifo_cleanup_pending_q ?
-        (fifo_cleanup_keep_addr_q ?
-         {{($clog2(ADDR_FIFO_DEPTH)){1'b0}}, 1'b1} :
-         {($clog2(ADDR_FIFO_DEPTH)+1){1'b0}}) :
+        {($clog2(ADDR_FIFO_DEPTH)+1){1'b0}} :
         addr_fifo_count;
     assign inst_rd_ptr_live = fifo_cleanup_pending_q ?
         {$clog2(INST_FIFO_DEPTH){1'b0}} : inst_rd_ptr;
@@ -207,22 +192,16 @@ module ifu_axi_master #(
 
     assign read_hsked = resp_accept && !M_AXI_RRESP[1];
 
-    // 同步RAM响应必须匹配已入队请求批次，不支持AR/R同周期返回。
-    // The physical batch register commits a redirect one cycle after the
-    // local cleanup token captures it.  Include that pending unit increment
-    // in every observable epoch use so response filtering and request tags
-    // remain cycle-equivalent while the late redirect no longer reaches the
-    // arid_reg clock-enable cone.
+    // 物理批处理寄存器在本地清理有效位捕获跳转修正后一拍提交将待处理的一单位增量加入每处可见事务编号使用，
+    // 使响应过滤及请求编号保持逐拍等价，同时较晚到达的跳转修正不再进入 arid_reg 时钟使能组合锥
     assign live_arid = arid_reg +
         {{(ID_WIDTH-1){1'b0}}, fifo_cleanup_pending_q};
     assign resp_batch_match =
         !req_id_fifo_empty && req_id_fifo_top == live_arid;
 
     assign valid_resp = read_hsked && resp_batch_match;
-    // In fixed-width mode every architectural instruction address has bit 0
-    // clear.  Reuse that physical bit in both existing address stores for the
-    // request-time JALR hit, and restore the architectural zero before any
-    // address arithmetic or externally visible PC use.
+    // 固定宽度模式中，处理器执行的每条指令地址的位 0 固定为零模块复用两个既有地址存储中的该物理位保存请求拍 JALR 命中，
+    // 并在地址加法、AXI 地址输出和取指 PC 输出前，将该位恢复为零
     assign resp_addr_meta = addr_fifo[addr_rd_ptr_live];
     assign resp_addr = {
         resp_addr_meta[C_M_AXI_ADDR_WIDTH-1:1],
@@ -230,11 +209,9 @@ module ifu_axi_master #(
     };
     assign selected_inst_data = pick_inst_data(M_AXI_RDATA, resp_addr);
 
-    // Decode the two PC-relative direct-control immediates on the raw AXI
-    // response, before it is merged with the instruction FIFO head.  Only one
-    // target word is retained per FIFO entry, keeping the added state small.
-    // For non-direct instructions the value is don't-care and is ignored by
-    // the legacy predictor's existing opcode/valid qualification.
+    // 在原始 AXI 响应上译码两个 PC 相对直接控制立即数，随后才与指令 FIFO 头合并每个 FIFO 项仅保留一个目标字，
+    // 每个 FIFO 项仅保存一个目标字，以控制新增状态规模对于非直接控制指令，该目标字不会被遗留预测器读取，
+    // 因为遗留预测器的操作码和有效位条件会禁止使用它
     assign raw_branch_imm = {
         {(`INST_ADDR_WIDTH-12){selected_inst_data[31]}},
         selected_inst_data[7], selected_inst_data[30:25],
@@ -245,8 +222,8 @@ module ifu_axi_master #(
         selected_inst_data[19:12], selected_inst_data[20],
         selected_inst_data[30:21], 1'b0
     };
-    // JAL and branch differ at instruction bit 3.  Other opcodes never consume
-    // this target, so their selected immediate remains intentionally don't-care.
+    // JAL 和分支在指令位 3 不同其他操作码不会读取 direct_target 字段，
+    // 因此该字段对应的立即数位无需参与后续逻辑计算
     assign raw_direct_imm =
         selected_inst_data[3] ? raw_jal_imm : raw_branch_imm;
     assign raw_direct_target = resp_addr + raw_direct_imm;
@@ -257,7 +234,6 @@ module ifu_axi_master #(
     // PC暂停信号输出 - 指令FIFO可边弹边取，只有队列或AR握手真正满时暂停PC
     assign pc_stall_o = (M_AXI_ARVALID && !M_AXI_ARREADY) || addr_fifo_full ||
                         req_id_fifo_full || !inst_fifo_pop_room;
-    assign fast_redirect_fire_o = fast_redirect_fire;
     assign meta_addr_push_o = push_addr_fifo;
     assign meta_addr_push_ptr_o = addr_push_ptr;
     assign meta_addr_rd_ptr_o = addr_rd_ptr_live;
@@ -269,16 +245,12 @@ module ifu_axi_master #(
     assign ar_ready_for_req =
         !stall_axi_i && !addr_fifo_full && !req_id_fifo_full &&
         inst_fifo_pop_room;
-    assign fast_redirect_req = ar_ready_for_req && fast_redirect_valid_i;
     assign axi_ar_req = ar_ready_for_req;
-    assign fast_redirect_fire = fast_redirect_req && M_AXI_ARREADY;
     assign push_addr_fifo = axi_ar_req && M_AXI_ARREADY && !addr_fifo_full;
 
     // 响应一旦匹配当前批次就弹出地址；缓存指令地址由inst FIFO保存
     assign pop_addr_fifo = valid_resp && !addr_fifo_empty;
-    assign addr_push_ptr = fast_redirect_fire ?
-                           {$clog2(ADDR_FIFO_DEPTH){1'b0}} :
-                           addr_wr_ptr_live;
+    assign addr_push_ptr = addr_wr_ptr_live;
 
     // 地址FIFO操作类型
     assign addr_fifo_op = {push_addr_fifo, pop_addr_fifo};
@@ -302,13 +274,11 @@ module ifu_axi_master #(
 
     // I/O连接
     // 读地址通道
-    assign M_AXI_ARADDR = fast_redirect_req ? fast_redirect_addr_i : pc_i;
+    assign M_AXI_ARADDR = pc_i;
     assign M_AXI_ARPROT = 3'h0;
     assign M_AXI_ARVALID = axi_ar_req;
     assign M_AXI_RREADY = inst_fifo_push_room;  // RREADY不吃flush/stall组合路径
-    assign arid_push_value =
-        fast_redirect_req ?
-        (live_arid + {{(ID_WIDTH-1){1'b0}}, 1'b1}) : live_arid;
+    assign arid_push_value = live_arid;
 
     // 读响应错误检测
     wire read_resp_error;
@@ -344,36 +314,26 @@ module ifu_axi_master #(
             inst_wr_ptr     <= 0;
             inst_fifo_count <= 0;
             fifo_cleanup_pending_q <= 1'b0;
-            fifo_cleanup_keep_addr_q <= 1'b0;
             req_id_rd_ptr   <= 0;
             req_id_wr_ptr   <= 0;
             req_id_fifo_count <= 0;
             error_reg       <= 1'b0;
             arid_reg        <= {ID_WIDTH{1'b0}};  // 初始化ARID
         end else begin
-            // A raw redirect owns only this one-bit local token.  The token's
-            // pending unit epoch is visible combinationally through live_arid,
-            // then commits into the physical batch register one cycle later.
-            // This recurrence advances once per redirect even when redirects
-            // occur in consecutive cycles:
-            //   live_epoch = committed_epoch + pending
-            //   committed' = committed_epoch + pending
-            //   pending'   = redirect_event
-            fifo_cleanup_pending_q <= fast_redirect_fire || jump_flag_i;
-            fifo_cleanup_keep_addr_q <= fast_redirect_fire;
+            // 当前拍的跳转地址修正只更新本地清理有效位live_arid 在本拍加入该位，
+            // arid_reg 在下一拍写入新编号连续出现跳转地址修正时，每拍都只增加一个编号
+            fifo_cleanup_pending_q <= jump_flag_i;
             if (fifo_cleanup_pending_q) begin
                 arid_reg <= live_arid;
             end
 
-            // Preserve the old redirect-cycle priority for the sticky error
-            // output; this logic is independent of batch/FIFO epoch updates.
-            if (!fast_redirect_fire && !jump_flag_i && read_resp_error) begin
+            // 跳转修正拍优先于粘滞错误输出；该逻辑独立于批处理/FIFO 事务编号更新
+            if (!jump_flag_i && read_resp_error) begin
                 error_reg <= 1'b1;
             end
 
-            // Materialize the live instruction-FIFO state.  In a cleanup
-            // cycle the default arm is significant: it copies the token's
-            // empty state into the physical registers even with no traffic.
+            // 实体化活动指令 FIFO 状态清理拍的默认分支很重要：即便没有传输，
+            // 仍将清理有效位对应的空状态复制到物理寄存器
             case (inst_fifo_op)
                 2'b10: begin  // 只推入
                     inst_rd_ptr <= (inst_fifo_count_live == 0) ?
@@ -402,9 +362,7 @@ module ifu_axi_master #(
                 end
             endcase
 
-            // Materialize the live address-FIFO state with the same push/pop
-            // rules.  This naturally preserves a new target/sequential AR
-            // push and a matching response in the cleanup-token cycle.
+            // 以相同入队/出队规则实体化活动地址 FIFO 状态，从而在清理有效位所在拍自然保持新的目标/顺序 AR 入队及匹配响应
             case (addr_fifo_op)
                 2'b10: begin  // 只推入
                     addr_rd_ptr <= (addr_fifo_count_live == 0) ?

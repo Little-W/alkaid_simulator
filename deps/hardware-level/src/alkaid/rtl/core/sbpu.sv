@@ -24,7 +24,9 @@
 
 `include "defines.svh"
 
-//静态分支预测模块
+// 轻量分支预测器使用 BHT，并可选择循环预测、相关预测、RAS 和 JALR 目标表
+// 固定宽度取指在请求拍保存预测方向、目标地址和类别，响应拍只使用窄标志以缩短取指时间
+// 未启用的预测表不参与结果选择，保留较小的基础预测结构
 module sbpu #(
     parameter bit ENABLE_RV64           = 1'b0,
     parameter bit ENABLE_C              = 1'b0,
@@ -47,14 +49,11 @@ module sbpu #(
     input wire                        inst_valid_i,  // 指令有效信号
     input wire                        inst_len_2_i,
     input wire [`INST_ADDR_WIDTH-1:0] pc_i,          // PC指针
-    // For non-compressed fetches, conditional direction state is sampled at
-    // the AXI address handshake and carried beside the existing two-entry
-    // address/instruction FIFO slots.  pc_i remains the response-side PC for
-    // instruction decode, direct targets and indirect prediction.
+    // 非压缩取指在 AXI 地址握手时采样条件方向状态，并随既有双项地址/指令 FIFO 槽传递
+    // pc_i 仍是响应侧 PC，供指令译码、直接目标和间接预测使用
     input wire [`INST_ADDR_WIDTH-1:0] request_pc_i,
     input wire [`INST_ADDR_WIDTH-1:0] direct_target_i,
-    // For fixed-width fetches, the request-time JALR tag hit is carried in
-    // the otherwise constant-zero bit 0 of the matching fetch address slot.
+    // 固定宽度取指时，请求拍 JALR 标签命中保存在匹配取指地址槽原本恒零的位 0 中
     input wire                        jalr_hit_meta_i,
     input wire                        fetch_meta_addr_push_i,
     input wire                        fetch_meta_addr_push_ptr_i,
@@ -75,17 +74,17 @@ module sbpu #(
 
     output wire branch_taken_o,  // 预测是否为分支
     output wire [`INST_ADDR_WIDTH-1:0] branch_addr_o,  // 预测的分支地址
-    // Fixed-width legacy prediction classes exported directly to IFetch.
-    // These tokens are zero for compressed mode.
+    // 直接导出至 IFetch 的固定宽度遗留预测类别位；压缩模式下这些类别位均为零
     output wire direct_predict_o,
     output wire jalr_predict_o,
-    // 添加新的输出信号传递给EXU
+    // 输出预测分支标志，供 EXU 判断当前指令是否需要分支方向处理
     output wire is_pred_branch_o, // 当前指令是经过预测的有条件分支指令
     output wire is_pred_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
     output wire                        jalr_request_hit_o
-    // 删除与预测验证相关的接口，因为已移至EXU
+    // 预测验证由 EXU 完成，本模块只接收预测更新信息
 );
+    // 所有表项数先规范为至少两个且为二的幂，索引宽度可由参数稳定推导
     localparam int BHT_REQUESTED_ENTRIES =
         (BPU_BHT_ENTRIES < 2) ? 2 : BPU_BHT_ENTRIES;
     localparam int BHT_INDEX_WIDTH = $clog2(BHT_REQUESTED_ENTRIES);
@@ -126,9 +125,15 @@ module sbpu #(
     localparam int RAS_DEPTH = (BPU_RAS_DEPTH < 1) ? 1 : BPU_RAS_DEPTH;
     localparam int RAS_INDEX_WIDTH = (RAS_DEPTH <= 1) ? 1 : $clog2(RAS_DEPTH);
     localparam int RAS_PTR_WIDTH = RAS_INDEX_WIDTH + 1;
-    localparam [RAS_PTR_WIDTH-1:0] RAS_DEPTH_VALUE = RAS_DEPTH;
-    localparam [RAS_INDEX_WIDTH-1:0] RAS_LAST_INDEX = RAS_DEPTH - 1;
+    // RAS 深度先在整数域完成规范化，再显式截取为硬件比较器所需位宽
+    // 这样可避免不同流水线配置下的隐式位宽扩展告警
+    localparam int RAS_DEPTH_MINUS_ONE = RAS_DEPTH - 1;
+    localparam [RAS_PTR_WIDTH-1:0] RAS_DEPTH_VALUE =
+        RAS_DEPTH[RAS_PTR_WIDTH-1:0];
+    localparam [RAS_INDEX_WIDTH-1:0] RAS_LAST_INDEX =
+        RAS_DEPTH_MINUS_ONE[RAS_INDEX_WIDTH-1:0];
 
+    // 小表采用分布式 RAM，读取无需增加取指级寄存器，适合低容量预测状态
     (* ram_style = "distributed" *) reg [1:0] bht_ctr [0:BHT_ENTRIES-1];
     reg loop_valid [0:LOOP_ENTRIES-1];
     reg [LOOP_TAG_WIDTH-1:0] loop_tag [0:LOOP_ENTRIES-1];
@@ -138,15 +143,14 @@ module sbpu #(
     reg [CORR_HISTORY_BITS-1:0] corr_hist [0:CORR_HISTORY_ENTRIES-1];
     (* ram_style = "distributed" *) reg [1:0] corr_ctr [0:CORR_PHT_ENTRIES-1];
     reg [1:0] corr_sel [0:CORR_HISTORY_ENTRIES-1];
-    // Fixed-width prediction reads tag/valid at request time and target at
-    // response time.  Splitting the fields keeps each memory single-read;
-    // Vivado would otherwise duplicate the whole combined LUTRAM to implement
-    // the two asynchronous read addresses.
+    // 固定宽度预测在请求拍读取标签/有效位，在响应拍读取目标分离字段使每个存储器仅一次读取；
+    // 否则 Vivado 会复制整个合并 LUTRAM 以实现两个异步读地址
     (* ram_style = "distributed" *)
     reg [JALR_TAG_VALID_WIDTH-1:0] jalr_tag_valid [0:JALR_ENTRIES-1];
     (* ram_style = "distributed" *)
     reg [JALR_TARGET_WIDTH-1:0] jalr_target [0:JALR_ENTRIES-1];
 
+    // 固定宽度模式在请求拍查方向，压缩模式使用当前响应 PC 完成译码后查询
     wire [`INST_ADDR_WIDTH-1:0] cond_lookup_pc =
         ENABLE_C ? pc_i : request_pc_i;
     wire [BHT_INDEX_WIDTH-1:0] pred_index =
@@ -174,6 +178,7 @@ module sbpu #(
         bp_update_pc_i[11+:CORR_PHT_INDEX_WIDTH];
     wire [CORR_PHT_INDEX_WIDTH-1:0] corr_pred_hist_fold;
     wire [CORR_PHT_INDEX_WIDTH-1:0] corr_update_hist_fold;
+    // 相关预测历史宽度不足表索引时在高位补零，保证任意合法参数都能生成固定宽度索引
     generate
         if (CORR_HISTORY_BITS == CORR_PHT_INDEX_WIDTH) begin : gen_corr_hist_full_width
             assign corr_pred_hist_fold = corr_hist[corr_pred_hist_index];
@@ -206,6 +211,7 @@ module sbpu #(
     wire [JALR_TARGET_WIDTH-1:0] jalr_table_pred_target =
         jalr_target[jalr_pred_index];
 
+    // JALR 目标表在请求拍完成标签命中，命中位随后随取指地址和指令信息传递
     wire [JALR_INDEX_WIDTH-1:0] jalr_request_index =
         request_pc_i[2+:JALR_INDEX_WIDTH];
     wire [JALR_TAG_WIDTH-1:0] jalr_request_tag =
@@ -217,6 +223,7 @@ module sbpu #(
         (jalr_request_entry[JALR_TAG_WIDTH-1:0] == jalr_request_tag);
     assign jalr_request_hit_o = ENABLE_C ? 1'b0 : jalr_request_btb_hit;
 
+    // 初始状态取弱预测跳转；循环、相关和 JALR 表均以无效状态开始
     integer bht_i;
     initial begin
         for (bht_i = 0; bht_i < BHT_ENTRIES; bht_i = bht_i + 1) begin
@@ -250,16 +257,14 @@ module sbpu #(
 
     wire [4:0] rd = inst_i[11:7];
     wire [4:0] rs1 = inst_i[19:15];
+    // 基础 RV 控制流分类只查看 opcode 与寄存器字段，供 RAS 和目标表并行使用
     wire rv_inst_type_branch = opcode_1100011;
     wire rv_inst_jal = opcode_1101111;
     wire rv_inst_jalr = opcode_1100111;
     wire rv_inst_jal_call =
         rv_inst_jal && ((rd == 5'd1) || (rd == 5'd5));
-    // The architectural RAS hint is defined by rd/rs1, not by the JALR
-    // immediate.  In particular, JALR x0, imm(x1/x5) pops the RAS for every
-    // immediate value.  Decode that hint directly and in parallel with the
-    // opcode class.  Besides covering the full hint semantics, this keeps the
-    // twelve late IMEM immediate bits out of the RAS-hit -> fetch-PC cone.
+    // RAS 提示由 rd/rs1 而非 JALR 立即数定义特别是 JALR x0, imm(x1/x5) 对每个立即数值均弹出 RAS
+    // 直接并行译码该提示和操作码类别，既覆盖完整提示语义，又使 12 位较晚 IMEM 立即数不进入 RAS 命中至取指 PC 组合锥
     wire rv_jalr_return_fields =
         (rd == 5'd0) &&
         (rs1[4:3] == 2'b00) && (rs1[1:0] == 2'b01);
@@ -267,6 +272,7 @@ module sbpu #(
         rv_inst_jalr && rv_jalr_return_fields;
 
     wire use_c_decode;
+    // 压缩指令模式才需要从 16 位编码重新识别控制流，固定宽度直接使用 RV opcode
     generate
         if (ENABLE_C) begin : gen_c_decode_enable
             assign use_c_decode = inst_len_2_i;
@@ -310,6 +316,7 @@ module sbpu #(
     wire inst_jal_call;
     wire inst_jalr_ret;
 
+    // RVC 和标准指令的控制流类别统一为五个布尔量，后续 RAS 逻辑无需关心编码长度
     generate
         if (ENABLE_C) begin : gen_c_inst_class
             assign inst_type_branch = use_c_decode ? c_inst_type_branch : rv_inst_type_branch;
@@ -325,18 +332,14 @@ module sbpu #(
             assign inst_jalr_ret = rv_inst_jalr_ret;
         end
     endgenerate
-    // RAS storage is selected below.  The default fixed-width/depth-two
-    // specialization exposes its top register directly; other configurations
-    // retain the original pointer-indexed stack.
+    // 下方选择 RAS 存储默认固定宽度/深度二特化直接输出顶部寄存器，其他配置保留原有指针索引栈
     wire ras_nonempty;
     wire [`INST_ADDR_WIDTH-1:0] ras_pred_target;
-    // These raw hits deliberately exclude the opcode.  The no-C fast output
-    // path combines them with the compact opcode class only at its final
-    // shared gate, cutting the IMEM opcode-bit -> RAS-hit -> PC chain.
+    // 这些原始命中刻意不含操作码无 C 快速输出路径仅在最终共享门与紧凑操作码类别结合，
+    // 以缩短 IMEM 操作码位至 RAS 命中再至 PC 的串接
+    // RAS 与 JALR 表的原始命中先独立形成，最终再与指令类别组合以缩短查表路径
     wire rv_raw_ras_pred_hit = rv_jalr_return_fields && ras_nonempty;
-    // The wide tag match was completed at request acceptance.  Its one-bit
-    // result travels with the fetch address, while the saved PC index still
-    // selects the target memory here.
+    // 宽标签匹配已在请求接收时完成，其一位结果随取指地址传递，而保存的 PC 索引仍在此选择目标存储器
     wire rv_raw_jalr_btb_hit = jalr_hit_meta_i;
     wire rv_raw_jalr_pred_hit =
         rv_raw_ras_pred_hit || rv_raw_jalr_btb_hit;
@@ -366,6 +369,7 @@ module sbpu #(
         ((branch_funct3 == 3'b001) || (branch_funct3 == 3'b111));
     wire branch_forward_likely;
 
+    // 分支立即数按是否压缩选择，静态方向预测始终基于同一符号位语义
     generate
         if (ENABLE_C) begin : gen_c_branch_imm_select
             assign inst_b_type_backward =
@@ -379,6 +383,7 @@ module sbpu #(
             assign branch_forward_likely = rv_branch_forward_likely;
         end
     endgenerate
+    // 静态策略优先预测后向分支；特定前向条件分支用启发式修正
     wire static_pred_branch =
         inst_b_type_backward || branch_forward_likely;
     wire [1:0] pred_state = bht_ctr[pred_index];
@@ -402,10 +407,9 @@ module sbpu #(
         (corr_pred_select ? corr_ctr[corr_pred_index][1] : pred_state[1]);
     wire selected_cond_pred_agree;
 
-    // The address metadata lives until its matching response.  If an older
-    // instruction occupies the response FIFO, copy the bit into the matching
-    // instruction slot.  Concurrent writes retain normal nonblocking
-    // semantics, so a response always observes the old address-slot value.
+    // 地址和预测方向信息保持至匹配响应若较早指令占用响应 FIFO，将该信息复制到匹配指令槽
+    // 并发写入保持普通非阻塞语义，故响应总观察到旧地址槽数值
+    // 固定宽度模式把方向结果写入地址/指令信息槽，响应拍无需重新读取预测表
     generate
         if (!ENABLE_C) begin : gen_cond_pred_meta_fifo
             reg cond_pred_addr_meta [0:1];
@@ -463,6 +467,7 @@ module sbpu #(
                         (loop_iter[loop_update_index] +
                          {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
     wire [CORR_HISTORY_BITS-1:0] corr_update_hist_next;
+    // 相关历史位宽为一时不需要拼接移位，多位历史则保留旧历史并移入最新方向
     generate
         if (CORR_HISTORY_BITS == 1) begin : gen_corr_hist_shift_single
             assign corr_update_hist_next = bp_update_taken_i;
@@ -483,18 +488,13 @@ module sbpu #(
 
     wire [`INST_ADDR_WIDTH-1:0] link_pc = pc_i + link_pc_step;
 
+    // 返回地址栈深度为二时采用三个物理寄存器轮换角色，其他深度使用通用栈指针
     generate
         if (!ENABLE_C && (RAS_DEPTH == 2)) begin : gen_rv_ras_depth2_shift
-            // Keep three physical payload banks in rotating logical roles.
-            // The scratch bank captures link_pc every cycle, independently of
-            // the response-time call/return decode.  A call only rotates the
-            // narrow role state so the freshly captured scratch payload
-            // becomes top; a full pop exchanges the top/older roles.
-            //
-            // This preserves the exact depth-two saturated-stack behavior
-            // without putting instruction decode on any 32-bit data-bank CE
-            // and without feeding all 64 visible payload bits through a
-            // next-state hold mux.
+            // 三组物理数据项数据组循环承担逻辑角色暂存组每拍捕获 link_pc，独立于响应拍调用/返回译码
+            // 调用只轮换窄角色状态，使新捕获暂存数据项成为顶部；满栈弹出交换顶部/较早角色
+            // 这样保持精确的深度二饱和栈行为，不让指令译码进入任何 32 位数据组 CE，
+            // 也不让全部 64 位可见数据项经过下一状态保持选择器
             reg [1:0] ras_count_q;
             reg [1:0] ras_count_d;
             reg [1:0] ras_top_bank_q;
@@ -515,9 +515,9 @@ module sbpu #(
 
             assign ras_nonempty = (ras_count_q != 2'd0);
             assign ras_pred_target = ras_top_data;
-            // Legal top/scratch roles are distinct members of {0,1,2};
-            // their missing member is therefore the logical older bank.
+            // 合法顶部/暂存角色是 {0,1,2} 中不同成员，因此缺失成员即为逻辑较早数据组
             reg [1:0] ras_older_bank;
+            // 逻辑较早项由当前 top 与暂存寄存器角色确定，三种角色始终互不相同
             always_comb begin
                 case ({ras_top_bank_q, ras_scratch_bank_q})
                     4'b00_01, 4'b01_00: ras_older_bank = 2'd2;
@@ -526,6 +526,7 @@ module sbpu #(
                 endcase
             end
 
+            // 栈顶数据只从当前角色对应的寄存器读取，调用和返回不直接驱动宽数据写使能
             always_comb begin
                 case (ras_top_bank_q)
                     2'd0: ras_top_data = ras_data_bank0;
@@ -534,12 +535,9 @@ module sbpu #(
                 endcase
             end
 
-            // Encode the three reachable occupancies as one state vector.
-            // The former pair of partially-written flags allowed synthesis to
-            // put the response-time call/return decode on dedicated S/R pins,
-            // whose setup requirement is much tighter than the D input.  A
-            // complete next-state function keeps that decode on the ordinary
-            // state-data cone while preserving the exact depth-two behavior.
+            // 将三个可达占用数编码为一个状态向量旧的两个部分写入标志会让综合把响应拍调用/返回译码放在专用 S/R 引脚，
+            // 其建立时间要求远严于 D 输入完整下一状态函数将该译码保留在普通状态数据组合锥，同时保持精确深度二行为
+            // RAS 占用数下一状态仅响应有效调用或返回，空栈返回不会使计数下溢
             always_comb begin
                 ras_count_d = ras_count_q;
                 if (rst_n && inst_valid_i && !any_stall_i) begin
@@ -559,12 +557,12 @@ module sbpu #(
                 end
             end
 
+            // 每拍先写入暂存角色的返回地址，再按调用或返回更新窄角色选择寄存器
             always @(posedge clk) begin
                 ras_count_q <= ras_count_d;
 
-                // Exactly one physical bank is scratch.  Its CE is determined
-                // only by registered role state; call/return decode updates
-                // selectors but never reaches a payload-bank control pin.
+                // 恰有一组物理数据组作为暂存，其 CE 仅由寄存角色状态决定；调用/返回译码更新选择器，
+                // 但绝不进入数据项数据组控制引脚
                 case (ras_scratch_bank_q)
                     2'd0: ras_data_bank0 <=
                         link_pc[JALR_TARGET_WIDTH-1:0];
@@ -582,7 +580,7 @@ module sbpu #(
                         end else if (ras_count_q == 2'd1) begin
                             ras_scratch_bank_q <= ras_older_bank;
                         end else begin
-                            // Full-stack push replaces only logical top.
+                            // 满栈压入仅替换逻辑顶部
                             ras_scratch_bank_q <= ras_top_bank_q;
                         end
                     end else if (ras_pred_hit) begin
@@ -617,6 +615,7 @@ module sbpu #(
             assign ras_nonempty = |ras_sp;
             assign ras_pred_target = ras_stack[ras_top_index];
 
+            // 通用 RAS 在调用时压栈、返回时弹栈，满栈调用覆盖最旧可写位置
             always @(posedge clk) begin
                 if (rst_n && inst_valid_i && !any_stall_i) begin
                     if (inst_jal_call) begin
@@ -635,6 +634,8 @@ module sbpu #(
         end
     endgenerate
 
+    // 训练端根据实际方向更新计数器、循环次数和相关历史；每项只在有效恢复时写入
+    // 恢复结果训练 BHT、循环表和相关表；不同表共享同一有效恢复条件
     always @(posedge clk) begin
         if (rst_n && bp_update_valid_i) begin
             if (ENABLE_CORR_PRED) begin
@@ -704,6 +705,7 @@ module sbpu #(
         end
     end
 
+    // 分支目标低位可先行相加；固定宽度模式则复用取指侧已经准备好的直接目标
     localparam int BRANCH_PAGE_LOW_WIDTH = 13;
     wire [BRANCH_PAGE_LOW_WIDTH-1:0] branch_imm_low;
     wire [BRANCH_PAGE_LOW_WIDTH-1:0] branch_target_low =
@@ -711,6 +713,7 @@ module sbpu #(
         branch_imm_low;
     wire [`INST_ADDR_WIDTH-1:0] branch_target_addr;
 
+    // 分支目标在固定宽度模式使用取指侧已准备的直接目标，压缩模式才执行本地加法
     generate
         if (ENABLE_C) begin : gen_c_branch_target
             assign branch_imm_low =
@@ -722,9 +725,7 @@ module sbpu #(
                     (pc_i + rv_inst_b_type_imm);
         end else begin : gen_rv_branch_target
             assign branch_imm_low = rv_inst_b_type_imm[BRANCH_PAGE_LOW_WIDTH-1:0];
-            // AXI response and buffered FIFO entries carry their target in
-            // parallel with the selected instruction.  This removes the
-            // response/FIFO data mux and validity cone from the target adder.
+            // AXI 响应和缓冲 FIFO 项并行携带目标及选中指令，移除目标加法器前的响应/FIFO 数据选择器和有效位组合锥
             assign branch_target_addr = direct_target_i;
         end
     endgenerate
@@ -740,12 +741,11 @@ module sbpu #(
     wire jalr_predict;
     wire pred_enable = ~any_stall_i;
 
+    // 输出分成固定宽度快速路径和压缩译码路径，二者均在停顿时抑制预测跳转
     generate
         if (!ENABLE_C) begin : gen_rv_fast_prediction_output
-            // BRANCH, JALR and JAL share opcode[6:5]=11 and opcode[1:0]=11.
-            // Decode that common portion once at the final validity gate;
-            // the three class terms and raw RAS/BTB hit are evaluated in
-            // parallel without either low opcode bit in their cones.
+            // BRANCH、JALR 和 JAL 共享 opcode[6:5]=11 及 opcode[1:0]=11在最终有效门仅译码一次公共部分；
+            // 三个类别条件及原始 RAS/BTB 命中并行计算，组合锥不含任一低操作码位
             wire rv_control_opcode_common =
                 (opcode[6:5] == 2'b11) && (opcode[1:0] == 2'b11);
             wire rv_branch_class = opcode[4:2] == 3'b000;
@@ -764,10 +764,8 @@ module sbpu #(
                 (rv_raw_branch_taken || rv_raw_jal_taken);
             wire rv_jalr_prediction_taken =
                 rv_prediction_enable && rv_raw_jalr_taken;
-            // Among supported fixed-width control opcodes, opcode[2] and
-            // !opcode[3] uniquely identify JALR.  Select its target from that
-            // early class rather than from the late RAS/BTB hit.  A miss does
-            // not consume the target because branch_taken remains low.
+            // 在支持的固定宽度控制操作码中，opcode[2] 与 !opcode[3] 唯一标识 JALR以该较早类别选择目标，
+            // 而非使用较晚 RAS/BTB 命中；未命中时 branch_taken 保持低，不会使用目标
             wire rv_target_is_jalr_class = opcode[2] && !opcode[3];
             wire [`INST_ADDR_WIDTH-1:0] rv_class_prediction_target =
                 rv_target_is_jalr_class ? rv_raw_jalr_pred_target :
@@ -784,8 +782,7 @@ module sbpu #(
             assign branch_taken = direct_predict || jalr_predict;
             assign branch_addr_o = rv_class_prediction_target;
         end else begin : gen_c_prediction_output
-            // Compressed legacy mode retains its original decode and output
-            // network unchanged.
+            // 压缩遗留模式保持原有译码及输出网络不变
             wire c_path_pred_branch =
                 inst_valid_i && inst_type_branch && cond_pred_branch;
             wire c_path_pred_jal = inst_valid_i && inst_jal;
