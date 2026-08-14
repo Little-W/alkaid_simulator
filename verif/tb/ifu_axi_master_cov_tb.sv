@@ -1,6 +1,6 @@
 `include "defines.svh"
 
-// 检查ifu_axi_master快速重定向、AXI读错误和指令队列并行操作。
+// 检查 ifu_axi_master 的普通 AXI 读请求、读错误和指令队列并行操作。
 module ifu_axi_master_cov_tb;
     logic clk = 1'b0;
     always #5 clk = ~clk;
@@ -10,15 +10,12 @@ module ifu_axi_master_cov_tb;
     logic rst_n;
     logic stall_axi_i;
     logic jump_flag_i;
-    logic fast_redirect_valid_i;
-    logic [`INST_ADDR_WIDTH-1:0] fast_redirect_addr_i;
     logic [`INST_ADDR_WIDTH-1:0] pc_i;
     wire read_resp_error_o;
     wire [`INST_DATA_WIDTH-1:0] inst_data_o;
     wire [`INST_ADDR_WIDTH-1:0] inst_addr_o;
     wire inst_valid_o;
     wire pc_stall_o;
-    wire fast_redirect_fire_o;
     wire M_AXI_ARVALID;
     logic M_AXI_ARREADY;
     logic [31:0] M_AXI_RDATA;
@@ -32,15 +29,12 @@ module ifu_axi_master_cov_tb;
         .rst_n,
         .stall_axi_i,
         .jump_flag_i,
-        .fast_redirect_valid_i,
-        .fast_redirect_addr_i,
         .pc_i,
         .read_resp_error_o,
         .inst_data_o,
         .inst_addr_o,
         .inst_valid_o,
         .pc_stall_o,
-        .fast_redirect_fire_o,
         .meta_addr_push_o(),
         .meta_addr_push_ptr_o(),
         .meta_addr_rd_ptr_o(),
@@ -64,8 +58,6 @@ module ifu_axi_master_cov_tb;
         rst_n = 0;
         stall_axi_i = 0;
         jump_flag_i = 0;
-        fast_redirect_valid_i = 0;
-        fast_redirect_addr_i = 32'h8000_0200;
         pc_i = 32'h8000_0000;
         M_AXI_ARREADY = 0;
         M_AXI_RDATA = 32'h0000_0013;
@@ -75,18 +67,15 @@ module ifu_axi_master_cov_tb;
 
         @(negedge clk);
         rst_n = 1;
-        fast_redirect_valid_i = 1;
         M_AXI_ARREADY = 1;
         #1;
-        check_bit("IFU fast redirect handshake", 1,
-                  fast_redirect_fire_o);
-        check32("IFU fast redirect address", 32'h8000_0200,
+        check_bit("IFU normal AR request", 1, M_AXI_ARVALID);
+        check32("IFU normal AR address", 32'h8000_0000,
                 M_AXI_ARADDR);
         @(posedge clk);
         #1;
 
         @(negedge clk);
-        fast_redirect_valid_i = 0;
         M_AXI_ARREADY = 0;
         M_AXI_RRESP = 2'b10;
         M_AXI_RVALID = 1;
