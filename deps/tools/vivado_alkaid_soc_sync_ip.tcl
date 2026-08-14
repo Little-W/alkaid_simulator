@@ -814,21 +814,21 @@ proc ensure_alkaid_hot_cache_component_parameters {component_xml} {
     }
 
     if {[string first "MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH" $content] < 0} {
-        set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>LSU_HOT_CACHE_DEPTH</spirit:name>\n        <spirit:displayName>LSU L0 Cache Entries</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.LSU_HOT_CACHE_DEPTH&apos;))\" spirit:order=\"10\" spirit:minimum=\"1\" spirit:maximum=\"64\" spirit:rangeType=\"long\">2</spirit:value>\n      </spirit:modelParameter>\n"
+        set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>LSU_HOT_CACHE_DEPTH</spirit:name>\n        <spirit:displayName>LSU L0 Cache条目数</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.LSU_HOT_CACHE_DEPTH&apos;))\" spirit:order=\"10\" spirit:minimum=\"1\" spirit:maximum=\"64\" spirit:rangeType=\"long\">2</spirit:value>\n      </spirit:modelParameter>\n"
         set content [insert_text_before_anchor $content $model_anchor $model_param \
             "LSU_HOT_CACHE_DEPTH model parameter" $component_xml]
         set changed 1
     }
 
     if {[string first "spirit:id=\"PARAM_VALUE.ENABLE_LSU_HOT_CACHE\"" $content] < 0} {
-        set user_param "    <spirit:parameter>\n      <spirit:name>ENABLE_LSU_HOT_CACHE</spirit:name>\n      <spirit:displayName>LSU L0 Cache</spirit:displayName>\n      <spirit:description>Enable the lightweight LSU L0 Cache for load-dependent branches.</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.ENABLE_LSU_HOT_CACHE\" spirit:choiceRef=\"choice_pairs_alkaid_onoff\" spirit:order=\"9\">0</spirit:value>\n    </spirit:parameter>\n"
+        set user_param "    <spirit:parameter>\n      <spirit:name>ENABLE_LSU_HOT_CACHE</spirit:name>\n      <spirit:displayName>LSU L0 Cache</spirit:displayName>\n      <spirit:description>启用用于 load 依赖分支的轻量 LSU L0 Cache。</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.ENABLE_LSU_HOT_CACHE\" spirit:choiceRef=\"choice_pairs_alkaid_onoff\" spirit:order=\"9\">0</spirit:value>\n    </spirit:parameter>\n"
         set content [insert_text_before_anchor $content $user_anchor $user_param \
             "ENABLE_LSU_HOT_CACHE user parameter" $component_xml]
         set changed 1
     }
 
     if {[string first "spirit:id=\"PARAM_VALUE.LSU_HOT_CACHE_DEPTH\"" $content] < 0} {
-        set user_param "    <spirit:parameter>\n      <spirit:name>LSU_HOT_CACHE_DEPTH</spirit:name>\n      <spirit:displayName>LSU L0 Cache Entries</spirit:displayName>\n      <spirit:description>Direct-mapped LSU L0 Cache entry count. RTL caps values above 64.</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.LSU_HOT_CACHE_DEPTH\" spirit:order=\"10\" spirit:minimum=\"1\" spirit:maximum=\"64\" spirit:rangeType=\"long\">2</spirit:value>\n    </spirit:parameter>\n"
+        set user_param "    <spirit:parameter>\n      <spirit:name>LSU_HOT_CACHE_DEPTH</spirit:name>\n      <spirit:displayName>LSU L0 Cache条目数</spirit:displayName>\n      <spirit:description>直接映射 LSU L0 Cache 的条目数。</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.LSU_HOT_CACHE_DEPTH\" spirit:order=\"10\" spirit:minimum=\"1\" spirit:maximum=\"64\" spirit:rangeType=\"long\">2</spirit:value>\n    </spirit:parameter>\n"
         set content [insert_text_before_anchor $content $user_anchor $user_param \
             "LSU_HOT_CACHE_DEPTH user parameter" $component_xml]
         set changed 1
@@ -837,12 +837,17 @@ proc ensure_alkaid_hot_cache_component_parameters {component_xml} {
     set old_content $content
     set content [string map [list \
         "<spirit:displayName>Enable LSU Hot Cache</spirit:displayName>" "<spirit:displayName>LSU L0 Cache</spirit:displayName>" \
-        "<spirit:displayName>LSU Hot Cache Depth</spirit:displayName>" "<spirit:displayName>LSU L0 Cache Entries</spirit:displayName>" \
+        "<spirit:displayName>LSU Hot Cache Depth</spirit:displayName>" "<spirit:displayName>LSU L0 Cache条目数</spirit:displayName>" \
         "<spirit:displayName>LSU热点缓存</spirit:displayName>" "<spirit:displayName>LSU L0 Cache</spirit:displayName>" \
         "<spirit:displayName>Enable LSU L0 Cache</spirit:displayName>" "<spirit:displayName>LSU L0 Cache</spirit:displayName>" \
-        "<spirit:displayName>LSU热点缓存深度</spirit:displayName>" "<spirit:displayName>LSU L0 Cache Entries</spirit:displayName>" \
-        "Enable the lightweight LSU hot cache for load-dependent branches." "Enable the lightweight LSU L0 Cache for load-dependent branches." \
-        "Direct-mapped hot-cache entry count. RTL caps values above 64." "Direct-mapped LSU L0 Cache entry count. RTL caps values above 64."] $content]
+        "<spirit:displayName>LSU热点缓存深度</spirit:displayName>" "<spirit:displayName>LSU L0 Cache条目数</spirit:displayName>" \
+        "<spirit:displayName>LSU L0 Cache Entries</spirit:displayName>" "<spirit:displayName>LSU L0 Cache条目数</spirit:displayName>" \
+        "Enable the lightweight LSU hot cache for load-dependent branches." "启用用于 load 依赖分支的轻量 LSU L0 Cache。" \
+        "Enable the lightweight LSU L0 Cache for load-dependent branches." "启用用于 load 依赖分支的轻量 LSU L0 Cache。" \
+        "Direct-mapped hot-cache entry count. RTL caps values above 64." "直接映射 LSU L0 Cache 的条目数。" \
+        "Direct-mapped hot-cache entry count. RTL caps values above 128." "直接映射 LSU L0 Cache 的条目数。" \
+        "Direct-mapped LSU L0 Cache entry count. RTL caps values above 64." "直接映射 LSU L0 Cache 的条目数。" \
+        "Direct-mapped LSU L0 Cache entry count. RTL caps values above 128." "直接映射 LSU L0 Cache 的条目数。"] $content]
     if {$content ne $old_content} {
         set changed 1
     }
@@ -893,7 +898,7 @@ proc ensure_alkaid_hot_cache_xgui_parameters {xgui_tcl} {
 
     if {[string first "ipgui::add_param \$IPINST -name \"ENABLE_LSU_HOT_CACHE\"" $content] < 0} {
         set anchor "  set ENABLE_MISALIGNED_DATA \[ipgui::add_param \$IPINST -name \"ENABLE_MISALIGNED_DATA\" -parent \${feature_page} -widget comboBox\]\n  set_property tooltip {Enable or disable hardware handling for misaligned data loads and stores.} \${ENABLE_MISALIGNED_DATA}\n"
-        set insert_text "  set ENABLE_LSU_HOT_CACHE \[ipgui::add_param \$IPINST -name \"ENABLE_LSU_HOT_CACHE\" -parent \${feature_page} -widget comboBox\]\n  set_property tooltip {Enable or disable the lightweight LSU L0 Cache for load-dependent branches.} \${ENABLE_LSU_HOT_CACHE}\n\n  set LSU_HOT_CACHE_DEPTH \[ipgui::add_param \$IPINST -name \"LSU_HOT_CACHE_DEPTH\" -parent \${feature_page}\]\n  set_property tooltip {Direct-mapped LSU L0 Cache entry count. RTL caps values above 64.} \${LSU_HOT_CACHE_DEPTH}\n"
+        set insert_text "  set ENABLE_LSU_HOT_CACHE \[ipgui::add_param \$IPINST -name \"ENABLE_LSU_HOT_CACHE\" -parent \${feature_page} -widget comboBox\]\n  set_property tooltip {启用用于 load 依赖分支的轻量 LSU L0 Cache。} \${ENABLE_LSU_HOT_CACHE}\n\n  set LSU_HOT_CACHE_DEPTH \[ipgui::add_param \$IPINST -name \"LSU_HOT_CACHE_DEPTH\" -parent \${feature_page}\]\n  set_property tooltip {直接映射 LSU L0 Cache 的条目数。} \${LSU_HOT_CACHE_DEPTH}\n"
         set content [insert_text_after_anchor $content $anchor $insert_text \
             "LSU hot-cache XGUI widgets" $xgui_tcl]
         set changed 1
@@ -955,18 +960,18 @@ proc alkaid_lsu_xgui_param_enable_proc {name} {
 
 proc alkaid_axi_cache_parameter_specs {} {
     return [list \
-        [list M0_AXI_PINGPONG_STAGES "M0 AXI Ping-Pong Stages" "M0 AXI Ping-Pong Stages" \
-            "Number of two-entry ping-pong stages between AXI M0 and the interconnect: 0 for direct, 1 for one stage, or 2 for two stages." 0 0 2 47 0] \
-        [list M1_AXI_PINGPONG_STAGES "M1 AXI Ping-Pong Stages" "M1 AXI Ping-Pong Stages" \
-            "Number of two-entry ping-pong stages between AXI M1 and the interconnect: 0 for direct, 1 for one stage, or 2 for two stages." 0 0 2 48 0] \
-        [list ENABLE_ICACHE "Instruction Cache" "Instruction Cache" \
-            "Enable the optional read-only instruction cache on the AXI M0 fetch path." 0 0 1 49 1] \
-        [list ICACHE_ENTRIES "Instruction Cache Entries" "Instruction Cache Entries" \
-            "Direct-mapped AXI M0 read-only instruction-cache entry count; use a power of two from 2 through 1024." 64 2 1024 50 0] \
-        [list ENABLE_DCACHE "Data Cache" "Data Cache" \
-            "Enable the optional write-through data cache on the AXI M1 data path." 0 0 1 51 1] \
-        [list DCACHE_ENTRIES "Data Cache Entries" "Data Cache Entries" \
-            "Direct-mapped AXI M1 data-cache entry count; use a power of two from 2 through 1024." 64 2 1024 52 0]]
+        [list M0_AXI_PINGPONG_STAGES "IFU乒乓缓存" "IFU乒乓缓存" \
+            "IFU 与 AXI 互连之间的双项乒乓缓存级数：0 为直通，1 为一级，2 为两级。" 0 0 2 47 0] \
+        [list M1_AXI_PINGPONG_STAGES "LSU乒乓缓存" "LSU乒乓缓存" \
+            "LSU 与 AXI 互连之间的双项乒乓缓存级数：0 为直通，1 为一级，2 为两级。" 0 0 2 48 0] \
+        [list ENABLE_ICACHE "ICache" "ICache" \
+            "启用 IFU 取指路径上的可选只读 ICache。" 0 0 1 49 1] \
+        [list ICACHE_ENTRIES "ICache条目数" "ICache条目数" \
+            "直接映射 ICache 的条目数；使用 2 到 1024 的二次幂。" 64 2 1024 50 0] \
+        [list ENABLE_DCACHE "DCache" "DCache" \
+            "启用 LSU 数据路径上的可选直写 DCache。" 0 0 1 51 1] \
+        [list DCACHE_ENTRIES "DCache条目数" "DCache条目数" \
+            "直接映射 DCache 的条目数；使用 2 到 1024 的二次幂。" 64 2 1024 52 0]]
 }
 
 proc alkaid_axi_pingpong_parameter_specs {} {
@@ -1129,21 +1134,33 @@ proc ensure_alkaid_axi_cache_component_parameters {component_xml} {
     # parameters. The GUI reads these IP-XACT display names directly.
     set old_content $content
     set content [string map [list \
-        "<spirit:displayName>M0 AXI乒乓缓冲级数</spirit:displayName>" "<spirit:displayName>M0 AXI Ping-Pong Stages</spirit:displayName>" \
-        "<spirit:displayName>M1 AXI乒乓缓冲级数</spirit:displayName>" "<spirit:displayName>M1 AXI Ping-Pong Stages</spirit:displayName>" \
-        "<spirit:displayName>M0 AXI Pingpong Stages</spirit:displayName>" "<spirit:displayName>M0 AXI Ping-Pong Stages</spirit:displayName>" \
-        "<spirit:displayName>M1 AXI Pingpong Stages</spirit:displayName>" "<spirit:displayName>M1 AXI Ping-Pong Stages</spirit:displayName>" \
-        "<spirit:displayName>启用AXI M0指令缓存</spirit:displayName>" "<spirit:displayName>Instruction Cache</spirit:displayName>" \
-        "<spirit:displayName>指令缓存条目数</spirit:displayName>" "<spirit:displayName>Instruction Cache Entries</spirit:displayName>" \
-        "<spirit:displayName>启用AXI M1数据缓存</spirit:displayName>" "<spirit:displayName>Data Cache</spirit:displayName>" \
-        "<spirit:displayName>启用数据缓存</spirit:displayName>" "<spirit:displayName>Data Cache</spirit:displayName>" \
-        "<spirit:displayName>数据缓存条目数</spirit:displayName>" "<spirit:displayName>Data Cache Entries</spirit:displayName>" \
-        "<spirit:displayName>Enable AXI M0 Instruction Cache</spirit:displayName>" "<spirit:displayName>Instruction Cache</spirit:displayName>" \
-        "<spirit:displayName>Enable AXI M1 Data Cache</spirit:displayName>" "<spirit:displayName>Data Cache</spirit:displayName>" \
-        "<spirit:displayName>Enable Instruction Cache</spirit:displayName>" "<spirit:displayName>Instruction Cache</spirit:displayName>" \
-        "<spirit:displayName>Enable Data Cache</spirit:displayName>" "<spirit:displayName>Data Cache</spirit:displayName>" \
-        "Number of optional two-entry pingpong stages between AXI M0 and the interconnect. Set zero for a direct connection." "Number of two-entry ping-pong stages between AXI M0 and the interconnect: 0 for direct, 1 for one stage, or 2 for two stages." \
-        "Number of optional two-entry pingpong stages between AXI M1 and the interconnect. Set zero for a direct connection." "Number of two-entry ping-pong stages between AXI M1 and the interconnect: 0 for direct, 1 for one stage, or 2 for two stages."] $content]
+        "<spirit:displayName>M0 AXI乒乓缓冲级数</spirit:displayName>" "<spirit:displayName>IFU乒乓缓存</spirit:displayName>" \
+        "<spirit:displayName>M1 AXI乒乓缓冲级数</spirit:displayName>" "<spirit:displayName>LSU乒乓缓存</spirit:displayName>" \
+        "<spirit:displayName>M0 AXI Pingpong Stages</spirit:displayName>" "<spirit:displayName>IFU乒乓缓存</spirit:displayName>" \
+        "<spirit:displayName>M1 AXI Pingpong Stages</spirit:displayName>" "<spirit:displayName>LSU乒乓缓存</spirit:displayName>" \
+        "<spirit:displayName>M0 AXI Ping-Pong Stages</spirit:displayName>" "<spirit:displayName>IFU乒乓缓存</spirit:displayName>" \
+        "<spirit:displayName>M1 AXI Ping-Pong Stages</spirit:displayName>" "<spirit:displayName>LSU乒乓缓存</spirit:displayName>" \
+        "<spirit:displayName>启用AXI M0指令缓存</spirit:displayName>" "<spirit:displayName>ICache</spirit:displayName>" \
+        "<spirit:displayName>指令缓存条目数</spirit:displayName>" "<spirit:displayName>ICache条目数</spirit:displayName>" \
+        "<spirit:displayName>Instruction Cache Entries</spirit:displayName>" "<spirit:displayName>ICache条目数</spirit:displayName>" \
+        "<spirit:displayName>Instruction Cache</spirit:displayName>" "<spirit:displayName>ICache</spirit:displayName>" \
+        "<spirit:displayName>Enable AXI M0 Instruction Cache</spirit:displayName>" "<spirit:displayName>ICache</spirit:displayName>" \
+        "<spirit:displayName>Enable Instruction Cache</spirit:displayName>" "<spirit:displayName>ICache</spirit:displayName>" \
+        "<spirit:displayName>启用AXI M1数据缓存</spirit:displayName>" "<spirit:displayName>DCache</spirit:displayName>" \
+        "<spirit:displayName>启用数据缓存</spirit:displayName>" "<spirit:displayName>DCache</spirit:displayName>" \
+        "<spirit:displayName>数据缓存条目数</spirit:displayName>" "<spirit:displayName>DCache条目数</spirit:displayName>" \
+        "<spirit:displayName>Data Cache Entries</spirit:displayName>" "<spirit:displayName>DCache条目数</spirit:displayName>" \
+        "<spirit:displayName>Data Cache</spirit:displayName>" "<spirit:displayName>DCache</spirit:displayName>" \
+        "<spirit:displayName>Enable AXI M1 Data Cache</spirit:displayName>" "<spirit:displayName>DCache</spirit:displayName>" \
+        "<spirit:displayName>Enable Data Cache</spirit:displayName>" "<spirit:displayName>DCache</spirit:displayName>" \
+        "Number of optional two-entry pingpong stages between AXI M0 and the interconnect. Set zero for a direct connection." "IFU 与 AXI 互连之间的双项乒乓缓存级数：0 为直通，1 为一级，2 为两级。" \
+        "Number of two-entry ping-pong stages between AXI M0 and the interconnect: 0 for direct, 1 for one stage, or 2 for two stages." "IFU 与 AXI 互连之间的双项乒乓缓存级数：0 为直通，1 为一级，2 为两级。" \
+        "Number of optional two-entry pingpong stages between AXI M1 and the interconnect. Set zero for a direct connection." "LSU 与 AXI 互连之间的双项乒乓缓存级数：0 为直通，1 为一级，2 为两级。" \
+        "Number of two-entry ping-pong stages between AXI M1 and the interconnect: 0 for direct, 1 for one stage, or 2 for two stages." "LSU 与 AXI 互连之间的双项乒乓缓存级数：0 为直通，1 为一级，2 为两级。" \
+        "Enable the optional read-only instruction cache on the AXI M0 fetch path." "启用 IFU 取指路径上的可选只读 ICache。" \
+        "Direct-mapped AXI M0 read-only instruction-cache entry count; use a power of two from 2 through 1024." "直接映射 ICache 的条目数；使用 2 到 1024 的二次幂。" \
+        "Enable the optional write-through data cache on the AXI M1 data path." "启用 LSU 数据路径上的可选直写 DCache。" \
+        "Direct-mapped AXI M1 data-cache entry count; use a power of two from 2 through 1024." "直接映射 DCache 的条目数；使用 2 到 1024 的二次幂。"] $content]
     if {$content ne $old_content} {
         set changed 1
     }
@@ -1179,9 +1196,9 @@ proc ensure_alkaid_axi_cache_component_parameters {component_xml} {
     set old_content $content
     set content [string map [list \
         "Enable the local direct-mapped data cache. The six-stage profile enables it by default." \
-        "Enable the optional write-through data cache on the AXI M1 data path." \
+        "启用 LSU 数据路径上的可选直写 DCache。" \
         "Direct-mapped data-cache entry count; use a power of two from 1 through 128." \
-        "Direct-mapped AXI M1 data-cache entry count; use a power of two from 2 through 1024."] $content]
+        "直接映射 DCache 的条目数；使用 2 到 1024 的二次幂。"] $content]
     if {$content ne $old_content} {
         set changed 1
     }
@@ -2742,10 +2759,10 @@ proc alkaid_xgui_init_gui_block {} {
     lappend lines {  set_property tooltip {Enable or disable hardware handling for misaligned data loads and stores.} ${ENABLE_MISALIGNED_DATA}}
     lappend lines {}
     lappend lines {  set ENABLE_LSU_HOT_CACHE [ipgui::add_param $IPINST -name "ENABLE_LSU_HOT_CACHE" -parent ${lsu_group} -widget comboBox]}
-    lappend lines {  set_property tooltip {Enable or disable the lightweight LSU L0 Cache for load-dependent branches.} ${ENABLE_LSU_HOT_CACHE}}
+    lappend lines {  set_property tooltip {启用用于 load 依赖分支的轻量 LSU L0 Cache。} ${ENABLE_LSU_HOT_CACHE}}
     lappend lines {}
     lappend lines {  set LSU_HOT_CACHE_DEPTH [ipgui::add_param $IPINST -name "LSU_HOT_CACHE_DEPTH" -parent ${lsu_group}]}
-    lappend lines {  set_property tooltip {Direct-mapped LSU L0 Cache entry count. RTL caps values above 64.} ${LSU_HOT_CACHE_DEPTH}}
+    lappend lines {  set_property tooltip {直接映射 LSU L0 Cache 的条目数。} ${LSU_HOT_CACHE_DEPTH}}
     lappend lines {  set_property enabled false ${LSU_HOT_CACHE_DEPTH}}
     lappend lines {}
 
@@ -2753,7 +2770,7 @@ proc alkaid_xgui_init_gui_block {} {
     # memory-init controls remain compact. Ping-pong depth is a direct numeric
     # setting, independent of the cache controls beside it.
     lappend lines {  set axi_cache_row [ipgui::add_panel $IPINST -name axi_cache_row -parent ${memory_page} -layout horizontal]}
-    lappend lines {  set axi_pingpong_group [ipgui::add_group $IPINST -name AXI_Ping_Pong_Buffers -parent ${axi_cache_row} -display_name {AXI Ping-Pong Buffers} -layout vertical]}
+    lappend lines {  set axi_pingpong_group [ipgui::add_group $IPINST -name AXI_Ping_Pong_Buffers -parent ${axi_cache_row} -display_name {AXI乒乓缓存} -layout vertical]}
     lappend lines {  set axi_cache_group [ipgui::add_group $IPINST -name AXI_Cache -parent ${axi_cache_row} -display_name {AXI Cache} -layout vertical]}
     lappend lines {}
     foreach spec [alkaid_axi_pingpong_parameter_specs] {
