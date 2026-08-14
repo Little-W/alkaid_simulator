@@ -127,7 +127,7 @@ module ifu #(
     wire [`INST_ADDR_WIDTH-1:0] inst_addr;  // 从AXI读取的指令地址
     wire [`INST_ADDR_WIDTH-1:0] inst_direct_target;
     wire inst_jalr_hit_meta;
-    wire jalr_request_hit;
+    wire jalr_req_hit;
     wire inst_valid;  // 指令有效信号
     wire [`INST_DATA_WIDTH-1:0] pred_inst_data;
     wire [`INST_ADDR_WIDTH-1:0] pred_inst_addr;
@@ -315,7 +315,7 @@ module ifu #(
                 .update_backward_i(bp_update_backward_i),
                 .update_ghr_i     (bp_enh_update_ghr_i)
             );
-            assign jalr_request_hit = 1'b0;
+            assign jalr_req_hit = 1'b0;
             assign legacy_direct_predict = 1'b0;
             assign legacy_jalr_predict = 1'b0;
         end else if (ENABLE_BPU_LEGACY) begin : gen_legacy_bpu
@@ -340,7 +340,7 @@ module ifu #(
                 .inst_valid_i    (pred_inst_valid),
                 .inst_len_2_i    (pred_inst_len_2),
                 .pc_i            (pred_inst_addr),
-                .request_pc_i    (M_AXI_ARADDR),
+                .req_pc_i    (M_AXI_ARADDR),
                 .direct_target_i (inst_direct_target),
                 .jalr_hit_meta_i (inst_jalr_hit_meta),
                 .fetch_meta_addr_push_i(fetch_meta_addr_push),
@@ -366,7 +366,7 @@ module ifu #(
                 .is_pred_branch_o(is_pred_branch),
                 .is_pred_jalr_o  (is_pred_jalr),
                 .pred_target_o   (pred_target),
-                .jalr_request_hit_o(jalr_request_hit)
+                .jalr_req_hit_o(jalr_req_hit)
             );
             assign pred_taken = branch_taken;
             assign pred_ghr = {BPU_GHR_BITS{1'b0}};
@@ -397,7 +397,7 @@ module ifu #(
             assign fetch_is_pred_jalr = 1'b0;
             assign fetch_pred_target = {`INST_ADDR_WIDTH{1'b0}};
             assign fetch_pred_ghr = {BPU_GHR_BITS{1'b0}};
-            assign jalr_request_hit = 1'b0;
+            assign jalr_req_hit = 1'b0;
             assign legacy_direct_predict = 1'b0;
             assign legacy_jalr_predict = 1'b0;
         end
@@ -548,7 +548,7 @@ module ifu #(
         .inst_data_o      (inst_data),          // 连接指令数据输出
         .inst_addr_o      (inst_addr),          // 连接指令地址输出
         .direct_target_o  (inst_direct_target),
-        .jalr_request_hit_i(jalr_request_hit),
+        .jalr_req_hit_i(jalr_req_hit),
         .jalr_hit_meta_o  (inst_jalr_hit_meta),
         .inst_valid_o     (inst_valid),         // 连接指令有效信号输出
         .pc_stall_o       (axi_pc_stall),       // 连接PC暂停信号输出

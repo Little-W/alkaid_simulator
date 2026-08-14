@@ -51,7 +51,7 @@ module sbpu #(
     input wire [`INST_ADDR_WIDTH-1:0] pc_i,          // PC指针
     // 非压缩取指在 AXI 地址握手时采样条件方向状态，并随既有双项地址/指令 FIFO 槽传递
     // pc_i 仍是响应侧 PC，供指令译码、直接目标和间接预测使用
-    input wire [`INST_ADDR_WIDTH-1:0] request_pc_i,
+    input wire [`INST_ADDR_WIDTH-1:0] req_pc_i,
     input wire [`INST_ADDR_WIDTH-1:0] direct_target_i,
     // 固定宽度取指时，请求拍 JALR 标签命中保存在匹配取指地址槽原本恒零的位 0 中
     input wire                        jalr_hit_meta_i,
@@ -81,7 +81,7 @@ module sbpu #(
     output wire is_pred_branch_o, // 当前指令是经过预测的有条件分支指令
     output wire is_pred_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
-    output wire                        jalr_request_hit_o
+    output wire                        jalr_req_hit_o
     // 预测验证由 EXU 完成，本模块只接收预测更新信息
 );
     // 所有表项数先规范为至少两个且为二的幂，索引宽度可由参数稳定推导
@@ -152,7 +152,7 @@ module sbpu #(
 
     // 固定宽度模式在请求拍查方向，压缩模式使用当前响应 PC 完成译码后查询
     wire [`INST_ADDR_WIDTH-1:0] cond_lookup_pc =
-        ENABLE_C ? pc_i : request_pc_i;
+        ENABLE_C ? pc_i : req_pc_i;
     wire [BHT_INDEX_WIDTH-1:0] pred_index =
         cond_lookup_pc[2+:BHT_INDEX_WIDTH] ^
         cond_lookup_pc[6+:BHT_INDEX_WIDTH];
@@ -212,16 +212,16 @@ module sbpu #(
         jalr_target[jalr_pred_index];
 
     // JALR 目标表在请求拍完成标签命中，命中位随后随取指地址和指令信息传递
-    wire [JALR_INDEX_WIDTH-1:0] jalr_request_index =
-        request_pc_i[2+:JALR_INDEX_WIDTH];
-    wire [JALR_TAG_WIDTH-1:0] jalr_request_tag =
-        request_pc_i[2+JALR_INDEX_WIDTH+:JALR_TAG_WIDTH];
-    wire [JALR_TAG_VALID_WIDTH-1:0] jalr_request_entry =
-        jalr_tag_valid[jalr_request_index];
-    wire jalr_request_btb_hit =
-        jalr_request_entry[JALR_VALID_BIT] &&
-        (jalr_request_entry[JALR_TAG_WIDTH-1:0] == jalr_request_tag);
-    assign jalr_request_hit_o = ENABLE_C ? 1'b0 : jalr_request_btb_hit;
+    wire [JALR_INDEX_WIDTH-1:0] jalr_req_index =
+        req_pc_i[2+:JALR_INDEX_WIDTH];
+    wire [JALR_TAG_WIDTH-1:0] jalr_req_tag =
+        req_pc_i[2+JALR_INDEX_WIDTH+:JALR_TAG_WIDTH];
+    wire [JALR_TAG_VALID_WIDTH-1:0] jalr_req_entry =
+        jalr_tag_valid[jalr_req_index];
+    wire jalr_req_btb_hit =
+        jalr_req_entry[JALR_VALID_BIT] &&
+        (jalr_req_entry[JALR_TAG_WIDTH-1:0] == jalr_req_tag);
+    assign jalr_req_hit_o = ENABLE_C ? 1'b0 : jalr_req_btb_hit;
 
     // 初始状态取弱预测跳转；循环、相关和 JALR 表均以无效状态开始
     integer bht_i;

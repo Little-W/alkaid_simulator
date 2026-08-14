@@ -312,11 +312,11 @@ module exu_mul #(
             reg [`COMMIT_ID_WIDTH-1:0] zbc_bypass_commit_id_q;
 
             // 当前请求先按子操作区分，普通 MUL 在 Zbc 忙碌期间不会抢占执行资源
-            wire zbc_request_kind =
+            wire zbc_req_kind =
                 mul_op_clmul_i | mul_op_clmulh_i | mul_op_clmulr_i;
-            wire zbc_request = req_mul_i && !int_assert_i && zbc_request_kind;
-            wire normal_mul_request =
-                req_mul_i && !int_assert_i && !zbc_request_kind;
+            wire zbc_req = req_mul_i && !int_assert_i && zbc_req_kind;
+            wire normal_mul_req =
+                req_mul_i && !int_assert_i && !zbc_req_kind;
             // 乘法器输出仅含状态的慢速通道写回归属有效位，其中同时覆盖迭代状态、等待快速
             // 通道和写回背压slow_channel_owned 的计算若仅复制部分状态，会使 Zbc 越过快速 MUL 结果该有效位
             // 不同于通用输入就绪信号，不依赖当前指令的宽操作数分类
@@ -326,11 +326,11 @@ module exu_mul #(
             // 仅含状态，若使用通用 ready 会把普通 MUL 快慢操作数分类带入 Zbc 发射及全局
             // dispatch 停顿组合锥仲裁还保留普通响应有效位，使新请求只在前一响应
             // 真正完成后接收，而不把写回消费时钟沿当成第二个同拍发射槽
-            wire zbc_start = zbc_request && !zbc_busy_q &&
+            wire zbc_start = zbc_req && !zbc_busy_q &&
                              !zbc_response_valid_q && !mul_valid &&
                              !buffer_req_valid &&
                              zbc_normal_lane_idle;
-            assign normal_mul_enable = normal_mul_request && !zbc_busy_q;
+            assign normal_mul_enable = normal_mul_req && !zbc_busy_q;
 
             // 优化完全限制在 Zbc 本地输入寄存器处，不得反馈到 zbc_start 或全局停顿路径
             // CoreMark 的 CRC 常数最多占用 20 位，因此 P4/P5 可直接从数字 [19:16] 开始，
@@ -551,8 +551,8 @@ module exu_mul #(
             wire zbc_last_cycle = zbc_skip_top3_digits_q ?
                 (zbc_count_q == ZBC_SHORT_LAST_COUNT) :
                 (zbc_count_q == ZBC_LAST_COUNT);
-            wire zbc_stall = (zbc_request && !zbc_start) ||
-                             (normal_mul_request && zbc_busy_q);
+            wire zbc_stall = (zbc_req && !zbc_start) ||
+                             (normal_mul_req && zbc_busy_q);
             wire response_valid = zbc_response_valid_q ? 1'b1 : mul_valid;
             wire [`REG_DATA_WIDTH-1:0] response_wdata =
                 zbc_response_valid_q ? zbc_response_wdata_q : mul_result;

@@ -394,7 +394,7 @@ module exu_bru #(
             end
             if (cond_rollback_redirect_o) begin
                 assert (cond_branch_req)
-                    else $error("conditional rollback without branch request");
+                    else $error("conditional rollback without branch req");
                 assert (pred_taken_i)
                     else $error("conditional rollback without taken prediction");
             end

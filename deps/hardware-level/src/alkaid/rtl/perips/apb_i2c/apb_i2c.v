@@ -159,7 +159,7 @@ module apb_i2c
         .sda_oen  ( sda_padoen_o )
     );
 
-    // status register block + interrupt request signal
+    // 状态寄存器组和中断请求信号。
     always @(posedge HCLK or negedge HRESETn) begin
         if (!HRESETn) begin
             al       <= 1'b0;
@@ -170,12 +170,12 @@ module apb_i2c
             al       <= i2c_al | (al & ~sta);
             rxack    <= s_irxack;
             tip      <= rd | wr;
-            irq_flag <= ((s_done | i2c_al) | irq_flag) & ~iack;    // interrupt request flag is always generated
+            irq_flag <= ((s_done | i2c_al) | irq_flag) & ~iack;    // 完成或仲裁失败时置位中断请求标志。
         end
     end
 
 
-    // generate interrupt request signals
+    // 根据中断使能位生成中断请求。
     always @(posedge HCLK or negedge HRESETn) begin
     	if (!HRESETn)
     	    interrupt_o <= 1'b0;

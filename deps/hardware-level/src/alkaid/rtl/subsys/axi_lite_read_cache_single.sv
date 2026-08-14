@@ -66,23 +66,23 @@ module axi_lite_read_cache_single #(
     logic [CACHE_ENTRIES-1:0] cache_valid_q;
 
     // FIFO 数据项为 {地址, 保护属性}；计数为零时直接使用当前 AR 数据
-    wire [AR_WIDTH-1:0] request_in = {S_AXI_ARADDR, S_AXI_ARPROT};
-    logic [AR_WIDTH-1:0] request_q0;
-    logic [AR_WIDTH-1:0] request_q1;
-    logic [1:0] request_count_q;
-    wire request_valid = (request_count_q != 2'd0) || S_AXI_ARVALID;
-    wire [AR_WIDTH-1:0] request_head =
-        (request_count_q != 2'd0) ? request_q0 : request_in;
-    wire [C_AXI_ADDR_WIDTH-1:0] request_addr =
-        request_head[AR_WIDTH-1:3];
-    wire [2:0] request_prot = request_head[2:0];
-    wire request_cacheable =
-        request_addr[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
+    wire [AR_WIDTH-1:0] req_in = {S_AXI_ARADDR, S_AXI_ARPROT};
+    logic [AR_WIDTH-1:0] req_q0;
+    logic [AR_WIDTH-1:0] req_q1;
+    logic [1:0] req_count_q;
+    wire req_valid = (req_count_q != 2'd0) || S_AXI_ARVALID;
+    wire [AR_WIDTH-1:0] req_head =
+        (req_count_q != 2'd0) ? req_q0 : req_in;
+    wire [C_AXI_ADDR_WIDTH-1:0] req_addr =
+        req_head[AR_WIDTH-1:3];
+    wire [2:0] req_prot = req_head[2:0];
+    wire req_cacheable =
+        req_addr[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
         CACHE_BASE_ADDR[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH];
-    wire [INDEX_WIDTH-1:0] request_index =
-        request_addr[BYTE_BITS+INDEX_WIDTH-1:BYTE_BITS];
-    wire [TAG_WIDTH-1:0] request_tag =
-        request_addr[CACHE_ADDR_WIDTH-1:BYTE_BITS+INDEX_WIDTH];
+    wire [INDEX_WIDTH-1:0] req_index =
+        req_addr[BYTE_BITS+INDEX_WIDTH-1:BYTE_BITS];
+    wire [TAG_WIDTH-1:0] req_tag =
+        req_addr[CACHE_ADDR_WIDTH-1:BYTE_BITS+INDEX_WIDTH];
 
     logic response_valid_q;
     logic [C_AXI_DATA_WIDTH-1:0] response_data_q;
@@ -95,31 +95,31 @@ module axi_lite_read_cache_single #(
 
     wire response_pop = response_valid_q && S_AXI_RREADY;
     wire response_room = !response_valid_q || S_AXI_RREADY;
-    wire request_hit = !invalidate_i && request_cacheable &&
-                       cache_valid_q[request_index] &&
-                       (cache_tag_q[request_index] == request_tag);
+    wire req_hit = !invalidate_i && req_cacheable &&
+                       cache_valid_q[req_index] &&
+                       (cache_tag_q[req_index] == req_tag);
 
     // 本地命中不能越过已发出的未命中，确保 AXI-Lite 返回顺序不变
-    wire hit_candidate = request_valid && !miss_pending_q && request_hit;
+    wire hit_candidate = req_valid && !miss_pending_q && req_hit;
     wire hit_accept;
     wire hit_buffer;
-    wire miss_request = request_valid && !miss_pending_q &&
-                        !request_hit && response_room;
-    wire miss_issue = miss_request && M_AXI_ARREADY;
-    wire request_ready = hit_accept || miss_issue;
-    wire request_push = S_AXI_ARVALID && S_AXI_ARREADY;
-    wire request_pop = request_valid && request_ready;
+    wire miss_req = req_valid && !miss_pending_q &&
+                        !req_hit && response_room;
+    wire miss_issue = miss_req && M_AXI_ARREADY;
+    wire req_ready = hit_accept || miss_issue;
+    wire req_push = S_AXI_ARVALID && S_AXI_ARREADY;
+    wire req_pop = req_valid && req_ready;
 
-    assign S_AXI_ARREADY = (request_count_q != 2'd2) || request_ready;
-    assign M_AXI_ARADDR  = request_addr;
-    assign M_AXI_ARPROT  = request_prot;
-    assign M_AXI_ARVALID = miss_request;
+    assign S_AXI_ARREADY = (req_count_q != 2'd2) || req_ready;
+    assign M_AXI_ARADDR  = req_addr;
+    assign M_AXI_ARPROT  = req_prot;
+    assign M_AXI_ARVALID = miss_req;
     assign M_AXI_RREADY  = miss_pending_q && response_room;
 
     wire miss_response = M_AXI_RVALID && M_AXI_RREADY;
 
     assign S_AXI_RDATA = response_valid_q ? response_data_q :
-                         cache_data_q[request_index];
+                         cache_data_q[req_index];
     assign S_AXI_RRESP = response_valid_q ? response_resp_q : 2'b00;
     assign hit_accept = hit_candidate && response_room;
     assign hit_buffer = hit_candidate && response_room;
@@ -128,36 +128,36 @@ module axi_lite_read_cache_single #(
     // 满 FIFO 在 pop 当拍可由新输入替换头项，保持两项弹性缓冲的原有语义
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            request_q0 <= '0;
-            request_q1 <= '0;
-            request_count_q <= 2'd0;
+            req_q0 <= '0;
+            req_q1 <= '0;
+            req_count_q <= 2'd0;
         end else begin
-            unique case (request_count_q)
+            unique case (req_count_q)
                 2'd0: begin
-                    if (request_push && !request_pop) begin
-                        request_q0 <= request_in;
-                        request_count_q <= 2'd1;
+                    if (req_push && !req_pop) begin
+                        req_q0 <= req_in;
+                        req_count_q <= 2'd1;
                     end
                 end
                 2'd1: begin
-                    unique case ({request_push, request_pop})
+                    unique case ({req_push, req_pop})
                         2'b10: begin
-                            request_q1 <= request_in;
-                            request_count_q <= 2'd2;
+                            req_q1 <= req_in;
+                            req_count_q <= 2'd2;
                         end
-                        2'b01: request_count_q <= 2'd0;
-                        2'b11: request_q0 <= request_in;
+                        2'b01: req_count_q <= 2'd0;
+                        2'b11: req_q0 <= req_in;
                         default: begin
                         end
                     endcase
                 end
                 default: begin
-                    if (request_pop) begin
-                        request_q0 <= request_q1;
-                        if (request_push) begin
-                            request_q1 <= request_in;
+                    if (req_pop) begin
+                        req_q0 <= req_q1;
+                        if (req_push) begin
+                            req_q1 <= req_in;
                         end else begin
-                            request_count_q <= 2'd1;
+                            req_count_q <= 2'd1;
                         end
                     end
                 end
@@ -176,7 +176,7 @@ module axi_lite_read_cache_single #(
             end
             if (hit_buffer) begin
                 response_valid_q <= 1'b1;
-                response_data_q  <= cache_data_q[request_index];
+                response_data_q  <= cache_data_q[req_index];
                 response_resp_q  <= 2'b00;
             end
             if (miss_response) begin
@@ -197,9 +197,9 @@ module axi_lite_read_cache_single #(
         end else begin
             if (miss_issue) begin
                 miss_pending_q     <= 1'b1;
-                miss_cacheable_q   <= request_cacheable;
-                miss_index_q       <= request_index;
-                miss_tag_q         <= request_tag;
+                miss_cacheable_q   <= req_cacheable;
+                miss_index_q       <= req_index;
+                miss_tag_q         <= req_tag;
                 miss_invalidated_q <= invalidate_i;
             end else if (miss_response) begin
                 miss_pending_q     <= 1'b0;
@@ -248,8 +248,8 @@ module axi_lite_read_cache_single #(
     always_ff @(posedge clk) begin
         if (rst_n) begin
             assert (!(miss_response && !miss_pending_q));
-            if ((request_count_q == 2'd0) &&
-                S_AXI_ARVALID && !miss_pending_q && request_hit &&
+            if ((req_count_q == 2'd0) &&
+                S_AXI_ARVALID && !miss_pending_q && req_hit &&
                 !response_valid_q) begin
                 assert (S_AXI_ARREADY && hit_accept && !S_AXI_RVALID);
             end
