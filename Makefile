@@ -108,10 +108,33 @@ BPU_ENH_RTL_DEFINES := ENABLE_BPU_ENHANCED=${ENABLE_BPU_ENHANCED} ENABLE_BPU_TAG
 BPU_RTL_DEFINES := ${BPU_LEGACY_RTL_DEFINES} ${BPU_ENH_RTL_DEFINES}
 MEM_INIT_RTL_DEFINES := INIT_ITCM=${INIT_ITCM} INIT_DTCM=${INIT_DTCM}
 PERIP_RTL_DEFINES := ENABLE_PERIP_TIMER=${ENABLE_PERIP_TIMER} ENABLE_PERIP_SPI=${ENABLE_PERIP_SPI} ENABLE_PERIP_I2C0=${ENABLE_PERIP_I2C0} ENABLE_PERIP_I2C1=${ENABLE_PERIP_I2C1} ENABLE_PERIP_UART0=${ENABLE_PERIP_UART0} ENABLE_PERIP_UART1=${ENABLE_PERIP_UART1} ENABLE_PERIP_GPIO0=${ENABLE_PERIP_GPIO0} ENABLE_PERIP_GPIO1=${ENABLE_PERIP_GPIO1}
-# The packaged IP resolves $readmemh files from its own src directory.  Keep
+# A Vivado export can carry a freshly built RT-Thread Nano image. Keep this
+# opt-in so timing-only synthesis jobs neither rebuild firmware nor alter a
+# deliberately selected external memory image.
+VIVADO_BOOT_PROGRAM ?= none
+VIVADO_RTTHREAD_NANO_MEM_DIR ?= ${BUILD_DIR}/rt_thread_nano_vivado_mem
+VIVADO_RTTHREAD_NANO_MEM_DIR_ABS := $(abspath ${VIVADO_RTTHREAD_NANO_MEM_DIR})
+
+ifeq (${VIVADO_BOOT_PROGRAM},rtthread-nano)
+ifneq (${INIT_ITCM},1)
+$(error VIVADO_BOOT_PROGRAM=rtthread-nano requires INIT_ITCM=1)
+endif
+ifneq (${INIT_DTCM},1)
+$(error VIVADO_BOOT_PROGRAM=rtthread-nano requires INIT_DTCM=1)
+endif
+VIVADO_ITCM_INIT_FILE := ${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS}/main_itcm.mem
+VIVADO_DTCM_INIT_FILE := ${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS}/main_dtcm.mem
+else ifeq (${VIVADO_BOOT_PROGRAM},none)
+VIVADO_ITCM_INIT_FILE := ${ITCM_INIT_FILE}
+VIVADO_DTCM_INIT_FILE := ${DTCM_INIT_FILE}
+else
+$(error Unsupported VIVADO_BOOT_PROGRAM='${VIVADO_BOOT_PROGRAM}'; use none or rtthread-nano)
+endif
+
+# The packaged IP resolves $readmemh files from its own src directory. Keep
 # the GUI/IP parameter filename-only after staging an external memory image.
-VIVADO_ITCM_INIT_BASENAME := $(notdir ${ITCM_INIT_FILE})
-VIVADO_DTCM_INIT_BASENAME := $(notdir ${DTCM_INIT_FILE})
+VIVADO_ITCM_INIT_BASENAME := $(notdir ${VIVADO_ITCM_INIT_FILE})
+VIVADO_DTCM_INIT_BASENAME := $(notdir ${VIVADO_DTCM_INIT_FILE})
 VIVADO_MEM_INIT_ENV := VIVADO_ITCM_INIT_FILE="${VIVADO_ITCM_INIT_BASENAME}" VIVADO_DTCM_INIT_FILE="${VIVADO_DTCM_INIT_BASENAME}"
 VIVADO_VERILOG_DEFINE ?= XLEN=${XLEN} PIPELINE_STAGES=${PIPELINE_STAGES} ENABLE_ZBA=${ENABLE_ZBA} ENABLE_ZBB=${ENABLE_ZBB} ENABLE_ZBS=${ENABLE_ZBS} ENABLE_ZBC=${ENABLE_ZBC} ENABLE_C=${ENABLE_C} ENABLE_A=${ENABLE_A} ENABLE_MISALIGNED_DATA=${ENABLE_MISALIGNED_DATA} ENABLE_LSU_HOT_CACHE=${ENABLE_LSU_HOT_CACHE} LSU_HOT_CACHE_DEPTH=${LSU_HOT_CACHE_DEPTH} LSU_HOT_CACHE_WAYS=${LSU_HOT_CACHE_WAYS} ENABLE_CSR_READ_PREDECODE=${ENABLE_CSR_READ_PREDECODE} M0_AXI_PINGPONG_STAGES=${M0_AXI_PINGPONG_STAGES} M1_AXI_PINGPONG_STAGES=${M1_AXI_PINGPONG_STAGES} ENABLE_ICACHE=${ENABLE_ICACHE} ICACHE_ENTRIES=${ICACHE_ENTRIES} ENABLE_DCACHE=${ENABLE_DCACHE} DCACHE_ENTRIES=${DCACHE_ENTRIES} ${MEM_INIT_RTL_DEFINES} ${BPU_RTL_DEFINES} ${PERIP_RTL_DEFINES} ${EXT_RTL_DEFINE_RV64} ${EXT_RTL_DEFINE_ZBA} ${EXT_RTL_DEFINE_ZBB} ${EXT_RTL_DEFINE_ZBS} ${EXT_RTL_DEFINE_ZBC} ${EXT_RTL_DEFINE_C} ${EXT_RTL_DEFINE_A} ${EXT_RTL_DEFINE_MISALIGNED_DATA}
 ALKAID_SOC_DIR ?= /home/etc/FPGA/jichuangsai/alkaid_soc
@@ -562,11 +585,28 @@ clean:
 	@rm -rf "${RT_THREAD_ROOT}/bsp/build"
 	@echo "Clean done."
 
-vivado_alkaid_soc_sync_rtl:
-	@test -d ${ALKAID_RTL_SRC_DIR}
+vivado_alkaid_soc_build_rtthread_nano_mem:
+ifeq (${VIVADO_BOOT_PROGRAM},rtthread-nano)
+	@mkdir -p ${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS}
+	@cp -f ${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano/rtthread_nano.mk ${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS}/Makefile
+	@echo "Building RT-Thread Nano memory image for Vivado: ${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS}"
+	@${MAKE} -B --no-print-directory \
+		SIM_ROOT_DIR=${SIM_ROOT_DIR} \
+		BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp \
+		RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano \
+		BUILD_DIR=${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS} \
+		-C ${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS}
+	@test -s ${VIVADO_ITCM_INIT_FILE}
+	@test -s ${VIVADO_DTCM_INIT_FILE}
+	@echo "Built RT-Thread Nano ITCM/DTCM images: ${VIVADO_ITCM_INIT_FILE}, ${VIVADO_DTCM_INIT_FILE}"
+else
+	@:
+endif
+
+vivado_alkaid_soc_sync_mem_init: vivado_alkaid_soc_build_rtthread_nano_mem
 	@test -d ${ALKAID_IP_SRC_DIR}
 	@set -eu; \
-	for mem_spec in "ITCM_INIT_FILE|${ITCM_INIT_FILE}" "DTCM_INIT_FILE|${DTCM_INIT_FILE}"; do \
+	for mem_spec in "ITCM_INIT_FILE|${VIVADO_ITCM_INIT_FILE}" "DTCM_INIT_FILE|${VIVADO_DTCM_INIT_FILE}"; do \
 		mem_name=$${mem_spec%%|*}; \
 		mem_src=$${mem_spec#*|}; \
 		if [ -z "$$mem_src" ]; then \
@@ -609,6 +649,10 @@ vivado_alkaid_soc_sync_rtl:
 			fi; \
 		fi; \
 	done
+
+vivado_alkaid_soc_sync_rtl: vivado_alkaid_soc_sync_mem_init
+	@test -d ${ALKAID_RTL_SRC_DIR}
+	@test -d ${ALKAID_IP_SRC_DIR}
 	@mkdir -p ${ALKAID_VIVADO_HOME}
 	@echo "Syncing repo RTL from ${ALKAID_RTL_SRC_DIR} to ${ALKAID_IP_SRC_DIR}"
 	@find ${ALKAID_RTL_SRC_DIR} -type f \( -name '*.sv' -o -name '*.svh' -o -name '*.v' \) -exec cp -f {} ${ALKAID_IP_SRC_DIR}/ \;
@@ -622,6 +666,12 @@ vivado_alkaid_soc_create_project:
 		-tclargs ${ALKAID_SOC_DIR} ${ALKAID_IP_REPO_DIR} ${ALKAID_SOC_BD_TCL} \
 		${ALKAID_SOC_PART} "${ALKAID_SOC_BOARD_PART}" ${ALKAID_SOC_INPUT_CLK_MHZ} ${PIPELINE_TARGET_CLK_MHZ} \
 		-nojournal -nolog
+
+vivado_alkaid_soc_refresh_ip: vivado_alkaid_soc_sync_mem_init
+	@test -f ${ALKAID_SOC_XPR}
+	@mkdir -p ${ALKAID_VIVADO_HOME}
+	@echo "Refreshing Alkaid SoC IP metadata and generated ipshared RTL"
+	@HOME=${ALKAID_VIVADO_HOME} VIVADO_MAX_THREADS=${VIVADO_MAX_THREADS} VIVADO_ALKAID_IP_REPO_DIR=${ALKAID_IP_REPO_DIR} VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} VIVADO_CLOCK_WIZ_OUTPUT_MHZ=${PIPELINE_TARGET_CLK_MHZ} VIVADO_SYN_STRATEGY=${VIVADO_SYN_STRATEGY} VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_sync_ip.tcl -tclargs ${ALKAID_SOC_XPR} ${ALKAID_IP_SRC_DIR} -nojournal -nolog
 
 vivado_alkaid_soc_sync_ip: vivado_alkaid_soc_sync_rtl
 	@test -f ${ALKAID_SOC_XPR}
@@ -966,4 +1016,4 @@ rt_thread_nano: alkaid_no_timeout
 	fi; \
 	make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/rt_thread_nano_tmp/main" SIM_TOOL=${SIM_TOOL} TEST_PLUSARGS="$$RTT_COREMARK_PLUSARGS" -C ${BUILD_DIR}
 
-.PHONY: compile install clean all alkaid alkaid_jyd test test_all compile_test_src jyd_image jyd_run jyd_test jyd_test_all debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update riscv_dv_verilator_compile riscv_dv_verilator_run riscv_dv_verilator alkaid_uvm_compile alkaid_uvm_run riscv_dv_uvm vivado_alkaid_soc_sync_rtl vivado_alkaid_soc_sync_ip vivado_alkaid_soc_ip_synth vivado_alkaid_soc_synth vivado_alkaid_soc_impl vivado_alkaid_soc rtl-structure-flist rtl-xml rtl-structure rtl-vivado-correlation
+.PHONY: compile install clean all alkaid alkaid_jyd test test_all compile_test_src jyd_image jyd_run jyd_test_all debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update riscv_dv_verilator_compile riscv_dv_verilator_run riscv_dv_verilator alkaid_uvm_compile alkaid_uvm_run riscv_dv_uvm vivado_alkaid_soc_build_rtthread_nano_mem vivado_alkaid_soc_sync_mem_init vivado_alkaid_soc_sync_rtl vivado_alkaid_soc_refresh_ip vivado_alkaid_soc_sync_ip vivado_alkaid_soc_ip_synth vivado_alkaid_soc_synth vivado_alkaid_soc_impl vivado_alkaid_soc rtl-structure-flist rtl-xml rtl-structure rtl-vivado-correlation
