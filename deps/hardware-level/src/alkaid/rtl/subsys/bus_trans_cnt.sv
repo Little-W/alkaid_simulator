@@ -24,25 +24,25 @@
 
 `include "defines.svh"
 
-// 事务计数器模块 - 用于跟踪AXI未完成事务
+// bus_trans_cnt 记录 AXI 尚未结束的事务数量，并向仲裁逻辑提供当前和下一周期的忙状态
 module bus_trans_cnt #(
     parameter int COUNTER_WIDTH = 4  // 计数器位宽
 ) (
     input  wire clk,
     input  wire rst_n,
 
-    // 事务控制信号
-    input  wire transaction_start,  // 事务开始
-    input  wire transaction_end,    // 事务结束
+    // transaction_start 与 transaction_end 分别在事务开始和结束时置位；同拍发生时计数不变
+    input  wire transaction_start,
+    input  wire transaction_end,
 
-    // 输出
-    output wire [COUNTER_WIDTH-1:0] outstanding_count,     // 当前未完成事务数
-    output wire [COUNTER_WIDTH-1:0] outstanding_count_nxt, // 下一周期未完成事务数
-    output wire has_active_transaction,                    // 是否有活跃事务
-    output wire has_active_transaction_nxt                 // 下一周期是否有活跃事务
+    // 输出同时给出寄存器化计数及组合计算的下一值，供上级在本周期决定是否允许新事务进入
+    output wire [COUNTER_WIDTH-1:0] outstanding_count,
+    output wire [COUNTER_WIDTH-1:0] outstanding_count_nxt,
+    output wire has_active_transaction,
+    output wire has_active_transaction_nxt
 );
 
-    // 计数器更新逻辑
+    // 仅开始时加一、仅结束时减一、其余两种组合保持计数，以避免同拍开始和结束出现假计数变化
     wire counter_inc = transaction_start & ~transaction_end;
     wire counter_dec = ~transaction_start & transaction_end;
     wire counter_keep = (transaction_start & transaction_end) |
@@ -53,11 +53,11 @@ module bus_trans_cnt #(
         ({COUNTER_WIDTH{counter_dec}} & (outstanding_count - {{COUNTER_WIDTH-1{1'b0}}, 1'b1})) |
         ({COUNTER_WIDTH{counter_keep}} & outstanding_count);
 
-    // 活跃事务标志
+    // 任一当前或下一计数大于零时，分别将对应的 has_active_transaction 标志置位
     assign has_active_transaction = outstanding_count > 0;
     assign has_active_transaction_nxt = outstanding_count_nxt > 0;
 
-    // 计数器寄存器
+    // counter_dfflr 在每个时钟周期写入下一计数；复位时清零所有未完成事务记录
     gnrl_dfflr #(
         .DW(COUNTER_WIDTH)
     ) counter_dfflr (

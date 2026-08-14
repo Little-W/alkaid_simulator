@@ -25,38 +25,35 @@
 `include "defines.svh"
 
 // -----------------------------------------------------------------------------
-// Dedicated mems-style AXI-Lite interconnect
+// 面向片上存储与外设的 AXI-Lite 互连
 // -----------------------------------------------------------------------------
-// Master 0: read-only AXI-Lite master, normally used by instruction fetch.
-// Master 1: read/write AXI-Lite master, normally used by data/system accesses.
+// M0 是通常由取指使用的只读主端，M1 是数据和系统访问使用的读写主端
+// M0/M1 共享 IMEM/ITCM 读端，M1 优先；M1 还能访问 DMEM、调试模块、APB、
+// CLINT 和 PLIC各从端维护未完成计数与响应选择状态，使 R/W/B 在背压下仍能
+// 返回到原始主端本模块不实例化 RAM，IMEM/DMEM 以 AXI-Lite 从端口导出
 //
-// This version keeps the top-level AXI-Lite port style of axi_interconnect, but
-// the internal arbitration/counting structure follows mems:
-//   * M0 and M1 share IMEM/ITCM read channel, with M1 priority.
-//   * M1 can access IMEM/DMEM/Debug/APB/CLINT/PLIC.
-//   * R/W/B routing is selected by per-slave outstanding counters and one-hot
-//     priority registers.
-//   * No RAM is instantiated internally; IMEM/DMEM are exported as AXI-Lite
-//     slave-side ports.
+// 参数化 ICache、DCache 与乒乓缓冲均在生成阶段插入，默认关闭时保留直接传输
+// 结构设计目标是在可选吞吐功能和基础配置的面积、时序之间保持可预测差异
 // -----------------------------------------------------------------------------
 module axi_interconnect #(
-    parameter int C_AXI_ID_WIDTH   = 2,   // kept for top-level parameter compatibility
+    parameter int C_AXI_ID_WIDTH   = 2,   // 保留该参数以兼容顶层接口；当前 AXI-Lite 数据路径不使用 ID
     parameter int C_AXI_DATA_WIDTH = 32,
     parameter int C_AXI_ADDR_WIDTH = 32,
-    // Each requested stage is a two-entry elastic ping-pong boundary.  Zero
-    // preserves the historical direct M0/M1 transport.
+    // 每个级数对应一个两项弹性缓冲；0 保持历史 M0/M1 直接传输
     parameter int M0_AXI_PINGPONG_STAGES = 0,
     parameter int M1_AXI_PINGPONG_STAGES = 0,
-    // This external cache is intentionally separate from the LSU-local hot
-    // cache.  It only covers the DTCM/DMEM address window below.
+    // 外部 ICache/DCache 与 LSU 内部热缓存互不依赖，分别覆盖 M0 指令窗口和
+    // M1 数据窗口，便于逐项开关并测量其实际收益
+    parameter bit ENABLE_ICACHE = 1'b0,
+    parameter int ICACHE_ENTRIES = 64,
     parameter bit ENABLE_DCACHE = 1'b0,
     parameter int DCACHE_ENTRIES = 64
 ) (
-    // 全局信号
+    // clk 驱动互连中的所有选择寄存器和计数器；rst_n 为低时清空在途事务状态
     input wire clk,
     input wire rst_n,
 
-    // Master 0 接口：只读 AXI-Lite
+    // 主端 0 接口：只读 AXI-Lite
     input  wire [C_AXI_ADDR_WIDTH-1:0] M0_AXI_ARADDR,
     input  wire [                 2:0] M0_AXI_ARPROT,
     input  wire                       M0_AXI_ARVALID,
@@ -66,7 +63,7 @@ module axi_interconnect #(
     output wire                       M0_AXI_RVALID,
     input  wire                       M0_AXI_RREADY,
 
-    // Master 1 接口：读写 AXI-Lite
+    // 主端 1 接口：读写 AXI-Lite
     input  wire [C_AXI_ADDR_WIDTH-1:0]     M1_AXI_AWADDR,
     input  wire [                 2:0]     M1_AXI_AWPROT,
     input  wire                           M1_AXI_AWVALID,
@@ -87,7 +84,7 @@ module axi_interconnect #(
     output wire                           M1_AXI_RVALID,
     input  wire                           M1_AXI_RREADY,
 
-    // APB AXI-Lite 接口
+    // OM0_AXI_* 连接 AXI2APB 桥，承载 M1 对 APB 外设地址窗口的访问
     output wire                                  OM0_AXI_ACLK,
     output wire                                  OM0_AXI_ARESETN,
     output wire [    C_AXI_ADDR_WIDTH-1 : 0]     OM0_AXI_AWADDR,
@@ -110,7 +107,7 @@ module axi_interconnect #(
     input  wire                                  OM0_AXI_RVALID,
     output wire                                  OM0_AXI_RREADY,
 
-    // CLINT AXI-Lite 接口
+    // OM1_AXI_* 连接 CLINT 寄存器从端，承载 M1 对软件和定时中断寄存器的访问
     output wire                                  OM1_AXI_ACLK,
     output wire                                  OM1_AXI_ARESETN,
     output wire [    C_AXI_ADDR_WIDTH-1 : 0]     OM1_AXI_AWADDR,
@@ -133,7 +130,7 @@ module axi_interconnect #(
     input  wire                                  OM1_AXI_RVALID,
     output wire                                  OM1_AXI_RREADY,
 
-    // PLIC AXI-Lite 接口
+    // OM2_AXI_* 连接 PLIC 寄存器从端，承载 M1 对外部中断控制寄存器的访问
     output wire                                  OM2_AXI_ACLK,
     output wire                                  OM2_AXI_ARESETN,
     output wire [    C_AXI_ADDR_WIDTH-1 : 0]     OM2_AXI_AWADDR,
@@ -156,7 +153,7 @@ module axi_interconnect #(
     input  wire                                  OM2_AXI_RVALID,
     output wire                                  OM2_AXI_RREADY,
 
-    // IMEM/ITCM AXI-Lite 接口
+    // IMEM_AXI_* 连接指令存储器从端；M0 和 M1 的读请求会在该端口前进行仲裁
     output wire [C_AXI_ADDR_WIDTH-1:0]     IMEM_AXI_AWADDR,
     output wire [                 2:0]     IMEM_AXI_AWPROT,
     output wire                           IMEM_AXI_AWVALID,
@@ -180,7 +177,7 @@ module axi_interconnect #(
     input  wire [C_AXI_DATA_WIDTH-1:0]     IMEM_AXI_RDATA_FIFO_HEAD,
     input  wire                           IMEM_AXI_RDATA_FIFO_NONEMPTY,
 
-    // DMEM/DTCM AXI-Lite 接口
+    // DMEM_AXI_* 连接数据存储器从端；只有 M1 可通过该端口发起读写访问
     output wire [C_AXI_ADDR_WIDTH-1:0]     DMEM_AXI_AWADDR,
     output wire [                 2:0]     DMEM_AXI_AWPROT,
     output wire                           DMEM_AXI_AWVALID,
@@ -201,7 +198,7 @@ module axi_interconnect #(
     input  wire                           DMEM_AXI_RVALID,
     output wire                           DMEM_AXI_RREADY,
 
-    // Debug Module AXI-Lite 接口
+    // 调试模块 AXI-Lite 接口
     output wire [C_AXI_ADDR_WIDTH-1:0]     DM_AXI_AWADDR,
     output wire [                 2:0]     DM_AXI_AWPROT,
     output wire                           DM_AXI_AWVALID,
@@ -226,12 +223,12 @@ module axi_interconnect #(
     localparam int AXI_STRB_WIDTH = C_AXI_DATA_WIDTH / 8;
     localparam logic [1:0] AXI_RESP_OKAY = 2'b00;
 
-    // 保留参数 ABI，避免未使用参数告警。
+    // 保留参数 ABI，避免未使用参数告警
     wire unused_axi_id_width = (C_AXI_ID_WIDTH != 0);
     wire unused_axi_resp_okay = |AXI_RESP_OKAY;
 
     // -------------------------------------------------------------------------
-    // Address map：优先使用 axi_interconnect 命名，缺省回退到 mems 命名。
+    // 地址布局：优先使用 axi_interconnect 命名，缺省时回退到 mems 命名
     // -------------------------------------------------------------------------
 `ifdef IMEM_BASE_ADDR
     localparam logic [C_AXI_ADDR_WIDTH-1:0] IMEM_BASE_ADDR_L = `IMEM_BASE_ADDR;
@@ -307,13 +304,11 @@ module axi_interconnect #(
 `endif
 
     // -------------------------------------------------------------------------
-    // Optional master-ingress boundaries.
+    // 可选主端入口寄存器隔离
     //
-    // Keep the public M0/M1 ports and the existing fabric implementation in
-    // this module so verification hierarchy remains stable.  The aliases
-    // below make the legacy fabric see only the downstream sides of these
-    // wrappers.  With all defaults at zero/off, each wrapper is a pure AXI-Lite
-    // bypass and the original transport is retained exactly.
+    // 公共 M0/M1 端口和既有互连实现保留在本模块，以保持验证层级稳定下方别名
+    // 只让下游互连看到这些包装的下游一侧所有参数为零或关闭时，每个包装均为纯
+    // AXI-Lite 直通，原始传输完全保持不变
     // -------------------------------------------------------------------------
     wire [C_AXI_ADDR_WIDTH-1:0] m0_fabric_axi_araddr;
     wire [                 2:0] m0_fabric_axi_arprot;
@@ -364,41 +359,143 @@ module axi_interconnect #(
     wire                       m1_fabric_axi_rvalid;
     wire                       m1_fabric_axi_rready;
 
-    axi_lite_read_pingpong #(
-        .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
-        .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
-        .STAGES          (M0_AXI_PINGPONG_STAGES)
-    ) u_m0_axi_pingpong (
-        .clk          (clk),
-        .rst_n        (rst_n),
-        .S_AXI_ARADDR (M0_AXI_ARADDR),
-        .S_AXI_ARPROT (M0_AXI_ARPROT),
-        .S_AXI_ARVALID(M0_AXI_ARVALID),
-        .S_AXI_ARREADY(M0_AXI_ARREADY),
-        .S_AXI_RDATA  (M0_AXI_RDATA),
-        .S_AXI_RRESP  (M0_AXI_RRESP),
-        .S_AXI_RVALID (M0_AXI_RVALID),
-        .S_AXI_RREADY (M0_AXI_RREADY),
-        .M_AXI_ARADDR (m0_fabric_axi_araddr),
-        .M_AXI_ARPROT (m0_fabric_axi_arprot),
-        .M_AXI_ARVALID(m0_fabric_axi_arvalid),
-        .M_AXI_ARREADY(m0_fabric_axi_arready),
-        .M_AXI_RDATA  (m0_fabric_axi_rdata),
-        .M_AXI_RRESP  (m0_fabric_axi_rresp),
-        .M_AXI_RVALID (m0_fabric_axi_rvalid),
-        .M_AXI_RREADY (m0_fabric_axi_rready)
-    );
+    // 默认配置完全不生成 ICache保留独立的 M0 直通生成分支，避免给基础
+    // P3/P4/P5 带入缓存状态、失效比较和额外 AXI 包装逻辑
+    generate
+        if (ENABLE_ICACHE) begin : gen_m0_icache
+            wire [C_AXI_ADDR_WIDTH-1:0] m0_cache_axi_araddr;
+            wire [                 2:0] m0_cache_axi_arprot;
+            wire                       m0_cache_axi_arvalid;
+            wire                       m0_cache_axi_arready;
+            wire [C_AXI_DATA_WIDTH-1:0] m0_cache_axi_rdata;
+            wire [                 1:0] m0_cache_axi_rresp;
+            wire                       m0_cache_axi_rvalid;
+            wire                       m0_cache_axi_rready;
+            wire m0_icache_invalidate =
+                m1_fabric_axi_awvalid && m1_fabric_axi_awready &&
+                (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L] ==
+                 IMEM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L]);
 
-    axi_lite_dcache #(
+            // M0 没有写通道，但通用缓存保持统一接口；READ_ONLY 让固定为零的
+            // 写侧透明通过，同时保留可缓存的取指读访问
+            axi_lite_cache #(
+                .ENABLE_CACHE     (1'b1),
+                .READ_ONLY        (1'b1),
+                .CACHE_ENTRIES    (ICACHE_ENTRIES),
+                .C_AXI_DATA_WIDTH (C_AXI_DATA_WIDTH),
+                .C_AXI_ADDR_WIDTH (C_AXI_ADDR_WIDTH),
+                .CACHE_ADDR_WIDTH (IMEM_ADDR_WIDTH_L),
+                .CACHE_BASE_ADDR  (IMEM_BASE_ADDR_L)
+            ) u_m0_axi_icache (
+                .clk          (clk),
+                .rst_n        (rst_n),
+                .invalidate_i (m0_icache_invalidate),
+                .S_AXI_AWADDR ('0),
+                .S_AXI_AWPROT (3'b000),
+                .S_AXI_AWVALID(1'b0),
+                .S_AXI_AWREADY(),
+                .S_AXI_WDATA  ('0),
+                .S_AXI_WSTRB  ('0),
+                .S_AXI_WVALID (1'b0),
+                .S_AXI_WREADY (),
+                .S_AXI_BRESP  (),
+                .S_AXI_BVALID (),
+                .S_AXI_BREADY (),
+                .S_AXI_ARADDR (M0_AXI_ARADDR),
+                .S_AXI_ARPROT (M0_AXI_ARPROT),
+                .S_AXI_ARVALID(M0_AXI_ARVALID),
+                .S_AXI_ARREADY(M0_AXI_ARREADY),
+                .S_AXI_RDATA  (M0_AXI_RDATA),
+                .S_AXI_RRESP  (M0_AXI_RRESP),
+                .S_AXI_RVALID (M0_AXI_RVALID),
+                .S_AXI_RREADY (M0_AXI_RREADY),
+                .M_AXI_AWADDR (),
+                .M_AXI_AWPROT (),
+                .M_AXI_AWVALID(),
+                .M_AXI_AWREADY(1'b0),
+                .M_AXI_WDATA  (),
+                .M_AXI_WSTRB  (),
+                .M_AXI_WVALID (),
+                .M_AXI_WREADY (1'b0),
+                .M_AXI_BRESP  (2'b00),
+                .M_AXI_BVALID (1'b0),
+                .M_AXI_BREADY (),
+                .M_AXI_ARADDR (m0_cache_axi_araddr),
+                .M_AXI_ARPROT (m0_cache_axi_arprot),
+                .M_AXI_ARVALID(m0_cache_axi_arvalid),
+                .M_AXI_ARREADY(m0_cache_axi_arready),
+                .M_AXI_RDATA  (m0_cache_axi_rdata),
+                .M_AXI_RRESP  (m0_cache_axi_rresp),
+                .M_AXI_RVALID (m0_cache_axi_rvalid),
+                .M_AXI_RREADY (m0_cache_axi_rready)
+            );
+
+            axi_lite_read_pingpong #(
+                .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
+                .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
+                .STAGES          (M0_AXI_PINGPONG_STAGES)
+            ) u_m0_axi_pingpong (
+                .clk          (clk),
+                .rst_n        (rst_n),
+                .S_AXI_ARADDR (m0_cache_axi_araddr),
+                .S_AXI_ARPROT (m0_cache_axi_arprot),
+                .S_AXI_ARVALID(m0_cache_axi_arvalid),
+                .S_AXI_ARREADY(m0_cache_axi_arready),
+                .S_AXI_RDATA  (m0_cache_axi_rdata),
+                .S_AXI_RRESP  (m0_cache_axi_rresp),
+                .S_AXI_RVALID (m0_cache_axi_rvalid),
+                .S_AXI_RREADY (m0_cache_axi_rready),
+                .M_AXI_ARADDR (m0_fabric_axi_araddr),
+                .M_AXI_ARPROT (m0_fabric_axi_arprot),
+                .M_AXI_ARVALID(m0_fabric_axi_arvalid),
+                .M_AXI_ARREADY(m0_fabric_axi_arready),
+                .M_AXI_RDATA  (m0_fabric_axi_rdata),
+                .M_AXI_RRESP  (m0_fabric_axi_rresp),
+                .M_AXI_RVALID (m0_fabric_axi_rvalid),
+                .M_AXI_RREADY (m0_fabric_axi_rready)
+            );
+        end else begin : gen_m0_legacy_ingress
+            // 原样保留 ICache 引入前的基础连接
+            axi_lite_read_pingpong #(
+                .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
+                .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
+                .STAGES          (M0_AXI_PINGPONG_STAGES)
+            ) u_m0_axi_pingpong (
+                .clk          (clk),
+                .rst_n        (rst_n),
+                .S_AXI_ARADDR (M0_AXI_ARADDR),
+                .S_AXI_ARPROT (M0_AXI_ARPROT),
+                .S_AXI_ARVALID(M0_AXI_ARVALID),
+                .S_AXI_ARREADY(M0_AXI_ARREADY),
+                .S_AXI_RDATA  (M0_AXI_RDATA),
+                .S_AXI_RRESP  (M0_AXI_RRESP),
+                .S_AXI_RVALID (M0_AXI_RVALID),
+                .S_AXI_RREADY (M0_AXI_RREADY),
+                .M_AXI_ARADDR (m0_fabric_axi_araddr),
+                .M_AXI_ARPROT (m0_fabric_axi_arprot),
+                .M_AXI_ARVALID(m0_fabric_axi_arvalid),
+                .M_AXI_ARREADY(m0_fabric_axi_arready),
+                .M_AXI_RDATA  (m0_fabric_axi_rdata),
+                .M_AXI_RRESP  (m0_fabric_axi_rresp),
+                .M_AXI_RVALID (m0_fabric_axi_rvalid),
+                .M_AXI_RREADY (m0_fabric_axi_rready)
+            );
+        end
+    endgenerate
+
+    // M1 的 DCache 固定为读写直写模式，写响应成功后才更新本地数据
+    axi_lite_cache #(
         .ENABLE_CACHE      (ENABLE_DCACHE),
+        .READ_ONLY         (1'b0),
         .CACHE_ENTRIES     (DCACHE_ENTRIES),
         .C_AXI_DATA_WIDTH  (C_AXI_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH  (C_AXI_ADDR_WIDTH),
-        .DTCM_ADDR_WIDTH   (DMEM_ADDR_WIDTH_L),
-        .DTCM_BASE_ADDR    (DMEM_BASE_ADDR_L)
+        .CACHE_ADDR_WIDTH  (DMEM_ADDR_WIDTH_L),
+        .CACHE_BASE_ADDR   (DMEM_BASE_ADDR_L)
     ) u_m1_axi_dcache (
         .clk          (clk),
         .rst_n        (rst_n),
+        .invalidate_i (1'b0),
         .S_AXI_AWADDR (M1_AXI_AWADDR),
         .S_AXI_AWPROT (M1_AXI_AWPROT),
         .S_AXI_AWVALID(M1_AXI_AWVALID),
@@ -439,13 +536,13 @@ module axi_interconnect #(
         .M_AXI_RREADY (m1_cache_axi_rready)
     );
 
+    // M1 各 AXI-Lite 通道独立缓冲，是否串行化由互连的响应写回归属能力决定
     axi_lite_pingpong #(
         .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
         .STAGES          (M1_AXI_PINGPONG_STAGES),
-        // The legacy M1 fabric retains one target selector per response
-        // channel.  An elastic ingress or Dcache must therefore limit each
-        // channel to one outstanding transaction before it enters the fabric.
+        // M1 互连每类响应只保留一个目标选择寄存器启用弹性入口或 DCache
+        // 时，每个通道进入互连前最多保留一笔未完成事务
         .SERIALIZE_TRANSACTIONS
             (ENABLE_DCACHE || (M1_AXI_PINGPONG_STAGES != 0))
     ) u_m1_axi_pingpong (
@@ -522,13 +619,13 @@ module axi_interconnect #(
     wire is_m1_plic_w  = (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:PLIC_ADDR_WIDTH_L]  ==
                           PLIC_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:PLIC_ADDR_WIDTH_L]);
 
-    // ==================== 主机间仲裁逻辑（M0 vs M1 对 IMEM）====================
+    // 以下信号描述 M0/M1 访问 IMEM 时的读地址请求和授权；同拍冲突时由 M1 优先
     wire m0_has_imem_ar_req;
     wire m1_has_imem_ar_req;
     wire m0_imem_ar_grant;
     wire m1_imem_ar_grant;
 
-    // ==================== 从机选择逻辑（M1 对各从机）====================
+    // 以下信号根据 M1 读地址选择 DMEM、调试模块、APB、CLINT 或 PLIC，并产生对应授权
     wire m1_has_dmem_ar_req;
     wire m1_has_dm_ar_req;
     wire m1_has_apb_ar_req;
@@ -540,7 +637,7 @@ module axi_interconnect #(
     wire m1_clint_ar_grant;
     wire m1_plic_ar_grant;
 
-    // ==================== 读数据通道仲裁 ====================
+    // 以下信号选择当前应返回给 M0 或 M1 的读响应，并只对被选从端施加 RREADY
     wire m0_select_imem_r;
     wire m1_select_imem_r;
     wire m1_select_dmem_r;
@@ -556,7 +653,7 @@ module axi_interconnect #(
     wire m1_clint_rready;
     wire m1_plic_rready;
 
-    // ==================== 写事务仲裁逻辑 ====================
+    // 以下信号根据 M1 写地址选择从端，并保存选择结果以支持 AW 和 W 分拍握手
     wire m1_has_imem_aw_req;
     wire m1_has_dmem_aw_req;
     wire m1_has_dm_aw_req;
@@ -582,8 +679,7 @@ module axi_interconnect #(
     wire m1_select_clint_b;
     wire m1_select_plic_b;
 
-    // ==================== outstanding计数器和事务信号分组 ====================
-    // ----------- R通道（读）相关 -----------
+    // 以下计数器记录各读从端尚未返回的事务数；对应传输信号只在 valid/ready 握手完成时置位
     wire [3:0] m0_imem_r_outstanding_cnt;
     wire [3:0] m1_imem_r_outstanding_cnt;
     wire [3:0] m1_dmem_r_outstanding_cnt;
@@ -617,7 +713,7 @@ module axi_interconnect #(
     wire m1_clint_r_trans = m1_fabric_axi_rvalid && m1_fabric_axi_rready && m1_select_clint_r;
     wire m1_plic_r_trans  = m1_fabric_axi_rvalid && m1_fabric_axi_rready && m1_select_plic_r;
 
-    // ----------- W通道（写数据）相关 -----------
+    // 以下计数器记录已接受 AW 但尚未接收 W 数据的写事务，并保持 W 通道目标不变
     wire [3:0] m1_imem_w_outstanding_cnt;
     wire [3:0] m1_dmem_w_outstanding_cnt;
     wire [3:0] m1_dm_w_outstanding_cnt;
@@ -646,7 +742,7 @@ module axi_interconnect #(
     wire m1_clint_w_trans = m1_fabric_axi_wvalid && OM1_AXI_WREADY  && m1_select_clint_w;
     wire m1_plic_w_trans  = m1_fabric_axi_wvalid && OM2_AXI_WREADY  && m1_select_plic_w;
 
-    // ----------- B通道（写响应）相关 -----------
+    // 以下计数器记录已写入从端但尚未向 M1 返回 B 响应的写事务
     wire [3:0] m1_imem_b_outstanding_cnt;
     wire [3:0] m1_dmem_b_outstanding_cnt;
     wire [3:0] m1_dm_b_outstanding_cnt;
@@ -668,7 +764,7 @@ module axi_interconnect #(
     wire m1_clint_b_trans = OM1_AXI_BVALID  && m1_fabric_axi_bready && m1_select_clint_b;
     wire m1_plic_b_trans  = OM2_AXI_BVALID  && m1_fabric_axi_bready && m1_select_plic_b;
 
-    // ==================== outstanding计数器更新逻辑 ====================
+    // bus_trans_cnt 根据地址接受和响应消费事件更新各从端未完成事务数，避免响应被路由到错误主端
     wire [3:0] m0_imem_r_outstanding_cnt_nxt;
     wire [3:0] m1_imem_r_outstanding_cnt_nxt;
     wire [3:0] m1_dmem_r_outstanding_cnt_nxt;
@@ -691,6 +787,7 @@ module axi_interconnect #(
     wire [3:0] m1_clint_b_outstanding_cnt_nxt;
     wire [3:0] m1_plic_b_outstanding_cnt_nxt;
 
+    // 各从端未完成计数共用此增减函数，用于响应归属和溢出保护
     function automatic [3:0] cnt_nxt(
         input [3:0] cnt,
         input       inc_trans,
@@ -747,7 +844,7 @@ module axi_interconnect #(
     wire m1_has_active_plic_b_nxt  = (m1_plic_b_outstanding_cnt_nxt  > 0);
 
     // ==================== 优先级跟踪寄存器 ====================
-    // bit0: IMEM, bit1: DMEM, bit2: DM, bit3: APB, bit4: CLINT, bit5: PLIC
+    // 位零至位五依次对应 IMEM、DMEM、DM、APB、CLINT 和 PLIC
     reg [5:0] m1_slave_sel_r;
     reg [5:0] m1_slave_sel_b;
     reg [5:0] m1_slave_sel_w;
@@ -802,6 +899,7 @@ module axi_interconnect #(
         m1_has_active_imem_b_nxt
     };
 
+    // R 从端选择寄存器仅在该从端仍有读未完成时保持 one-hot，响应期间不改写
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m1_slave_sel_r <= 6'b000001;
@@ -819,6 +917,7 @@ module axi_interconnect #(
         end
     end
 
+    // B 从端选择寄存器与写响应计数配套，确保返回码送回发起写访问的主端
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m1_slave_sel_b <= 6'b000001;
@@ -836,6 +935,7 @@ module axi_interconnect #(
         end
     end
 
+    // W 从端选择寄存器锁定 AW 已选中的目标，支持地址和数据分拍到达
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m1_slave_sel_w <= 6'b000001;
@@ -853,7 +953,7 @@ module axi_interconnect #(
         end
     end
 
-    // ==================== outstanding计数器寄存器实例化 ====================
+    // 以下触发器组保存各从端当前未完成事务数，供下一周期的选择和准入逻辑使用
     gnrl_dfflr #(.DW(4)) m0_imem_r_cnt_dfflr  (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m0_imem_r_outstanding_cnt_nxt),  .qout(m0_imem_r_outstanding_cnt));
     gnrl_dfflr #(.DW(4)) m1_imem_r_cnt_dfflr  (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_imem_r_outstanding_cnt_nxt),  .qout(m1_imem_r_outstanding_cnt));
     gnrl_dfflr #(.DW(4)) m1_dmem_r_cnt_dfflr  (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_dmem_r_outstanding_cnt_nxt),  .qout(m1_dmem_r_outstanding_cnt));
@@ -876,9 +976,15 @@ module axi_interconnect #(
     gnrl_dfflr #(.DW(4)) m1_clint_b_cnt_dfflr (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_clint_b_outstanding_cnt_nxt), .qout(m1_clint_b_outstanding_cnt));
     gnrl_dfflr #(.DW(4)) m1_plic_b_cnt_dfflr  (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_plic_b_outstanding_cnt_nxt),  .qout(m1_plic_b_outstanding_cnt));
 
-    // ==================== M0读响应FIFO，照搬mems中的缓存思想 ====================
+    // m0_rdata_* 组成深度四的 M0 读响应 FIFO，用于在 IFU 暂停接收时保存 IMEM 返回数据
+    // FIFO 仅在上游暂不能消费 IMEM 返回时保存数据，避免把 M1 响应选择条件
+    // 直接扇入 M0 的 RREADY；深度四可覆盖短暂仲裁冲突且面积很小
     localparam int RDATA_FIFO_DEPTH = 4;
     localparam int RDATA_FIFO_ADDR_WIDTH = $clog2(RDATA_FIFO_DEPTH);
+    localparam [RDATA_FIFO_ADDR_WIDTH:0] RDATA_FIFO_FULL_COUNT =
+        (RDATA_FIFO_ADDR_WIDTH+1)'(RDATA_FIFO_DEPTH);
+    localparam [RDATA_FIFO_ADDR_WIDTH-1:0] RDATA_FIFO_LAST_INDEX =
+        RDATA_FIFO_ADDR_WIDTH'(RDATA_FIFO_DEPTH - 1);
 
     reg [C_AXI_DATA_WIDTH-1:0] m0_rdata_rdata [RDATA_FIFO_DEPTH-1:0];
     reg [1:0]                  m0_rdata_rresp [RDATA_FIFO_DEPTH-1:0];
@@ -887,7 +993,7 @@ module axi_interconnect #(
     reg [RDATA_FIFO_ADDR_WIDTH:0]   m0_rdata_count;
 
     wire m0_rdata_empty = (m0_rdata_count == 0);
-    wire m0_rdata_full  = (m0_rdata_count == RDATA_FIFO_DEPTH);
+    wire m0_rdata_full  = (m0_rdata_count == RDATA_FIFO_FULL_COUNT);
     wire m0_rdata_all_cached = ({1'b0, m0_rdata_count} == m0_imem_r_outstanding_cnt);
 
     wire m0_rdata_push = IMEM_AXI_RVALID && m0_select_imem_r &&
@@ -895,6 +1001,7 @@ module axi_interconnect #(
     wire m0_rdata_pop = !m0_rdata_empty && m0_fabric_axi_rready;
 
     integer fifo_i;
+    // FIFO 同拍推入和取出时两个指针前移，保持连续取指返回吞吐
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m0_rdata_wr_ptr <= '0;
@@ -908,29 +1015,29 @@ module axi_interconnect #(
             if (m0_rdata_push && m0_rdata_pop) begin
                 m0_rdata_rdata[m0_rdata_wr_ptr] <= IMEM_AXI_RDATA;
                 m0_rdata_rresp[m0_rdata_wr_ptr] <= IMEM_AXI_RRESP;
-                m0_rdata_wr_ptr <= (m0_rdata_wr_ptr == RDATA_FIFO_DEPTH - 1) ? '0 : m0_rdata_wr_ptr + 1'b1;
-                m0_rdata_rd_ptr <= (m0_rdata_rd_ptr == RDATA_FIFO_DEPTH - 1) ? '0 : m0_rdata_rd_ptr + 1'b1;
+                m0_rdata_wr_ptr <= (m0_rdata_wr_ptr == RDATA_FIFO_LAST_INDEX) ? '0 : m0_rdata_wr_ptr + 1'b1;
+                m0_rdata_rd_ptr <= (m0_rdata_rd_ptr == RDATA_FIFO_LAST_INDEX) ? '0 : m0_rdata_rd_ptr + 1'b1;
             end else if (m0_rdata_push && !m0_rdata_full) begin
                 m0_rdata_rdata[m0_rdata_wr_ptr] <= IMEM_AXI_RDATA;
                 m0_rdata_rresp[m0_rdata_wr_ptr] <= IMEM_AXI_RRESP;
-                m0_rdata_wr_ptr <= (m0_rdata_wr_ptr == RDATA_FIFO_DEPTH - 1) ? '0 : m0_rdata_wr_ptr + 1'b1;
+                m0_rdata_wr_ptr <= (m0_rdata_wr_ptr == RDATA_FIFO_LAST_INDEX) ? '0 : m0_rdata_wr_ptr + 1'b1;
                 m0_rdata_count <= m0_rdata_count + 1'b1;
             end else if (m0_rdata_pop) begin
-                m0_rdata_rd_ptr <= (m0_rdata_rd_ptr == RDATA_FIFO_DEPTH - 1) ? '0 : m0_rdata_rd_ptr + 1'b1;
+                m0_rdata_rd_ptr <= (m0_rdata_rd_ptr == RDATA_FIFO_LAST_INDEX) ? '0 : m0_rdata_rd_ptr + 1'b1;
                 m0_rdata_count <= m0_rdata_count - 1'b1;
             end
         end
     end
 
-    // ==================== 主机间仲裁逻辑（M0 vs M1 对 IMEM）====================
+    // 此处对 M0 和 M1 的 IMEM 读地址进行仲裁；M1 优先以避免数据访问等待取指返回
     assign m0_has_imem_ar_req = m0_fabric_axi_arvalid && is_m0_imem_r;
     assign m1_has_imem_ar_req = m1_fabric_axi_arvalid && is_m1_imem_r;
 
-    // M1优先；M0只有在M1没有同目标请求且M1没有IMEM读未完成事务时才能发起。
+    // M1 优先；M0 仅在 M1 没有同目标请求且没有 IMEM 未完成读时才能发起
     assign m0_imem_ar_grant = m0_has_imem_ar_req && !m1_has_imem_ar_req && !m1_has_active_imem_r;
     assign m1_imem_ar_grant = m1_has_imem_ar_req;
 
-    // ==================== 从机选择逻辑（M1 对各从机）====================
+    // 此处根据 M1 当前读地址产生各从端请求和授权，地址不属于任何窗口时不会发起事务
     assign m1_has_dmem_ar_req  = m1_fabric_axi_arvalid && is_m1_dmem_r;
     assign m1_has_dm_ar_req    = m1_fabric_axi_arvalid && is_m1_dm_r;
     assign m1_has_apb_ar_req   = m1_fabric_axi_arvalid && is_m1_apb_r;
@@ -943,8 +1050,13 @@ module axi_interconnect #(
     assign m1_clint_ar_grant = m1_has_clint_ar_req;
     assign m1_plic_ar_grant  = m1_has_plic_ar_req;
 
-    // ==================== 读数据通道仲裁 ====================
-    assign m0_select_imem_r = m0_has_active_imem_r && !m1_select_imem_r;
+    // 此处从被选从端取回 RDATA、RRESP 和 RVALID，并将 RREADY 仅送至当前响应来源
+    // 当全部 M0 指令响应已保存在本地 FIFO 时，外部 IMEM R 通道不会再有 M0
+    // 响应此时禁止 M0 占用该通道，避免把 M1 计数和响应写回归属控制带入
+    // M0 RREADY 与 IFU PC 的组合逻辑
+    wire m0_imem_response_eligible =
+        m0_has_active_imem_r && !m0_rdata_all_cached;
+    assign m0_select_imem_r = m0_imem_response_eligible;
     assign m1_select_imem_r = m1_slave_sel_r[0] && m1_has_active_imem_r && m0_rdata_all_cached;
     assign m1_select_dmem_r = m1_slave_sel_r[1] && m1_has_active_dmem_r;
     assign m1_select_dm_r   = m1_slave_sel_r[2] && m1_has_active_dm_r;
@@ -961,7 +1073,7 @@ module axi_interconnect #(
     assign m1_clint_rready= m1_select_clint_r&& m1_fabric_axi_rready;
     assign m1_plic_rready = m1_select_plic_r && m1_fabric_axi_rready;
 
-    // ==================== 写事务仲裁逻辑 ====================
+    // 此处根据 M1 当前写地址产生各从端 AW 授权，并保留写数据与写响应所需的目标选择
     assign m1_has_imem_aw_req  = m1_fabric_axi_awvalid && is_m1_imem_w;
     assign m1_has_dmem_aw_req  = m1_fabric_axi_awvalid && is_m1_dmem_w;
     assign m1_has_dm_aw_req    = m1_fabric_axi_awvalid && is_m1_dm_w;
@@ -976,22 +1088,22 @@ module axi_interconnect #(
     assign m1_clint_aw_grant = m1_has_clint_aw_req;
     assign m1_plic_aw_grant  = m1_has_plic_aw_req;
 
-    // 这里使用 aw_trans 而不是单纯 aw_grant，避免AXI-Lite AW未握手但W先握手导致计数器下溢。
-    assign m1_select_imem_w  = (m1_slave_sel_w[0] && m1_has_active_imem_w)  || (!m1_active_w && m1_imem_aw_trans);
-    assign m1_select_dmem_w  = (m1_slave_sel_w[1] && m1_has_active_dmem_w)  || (!m1_active_w && m1_dmem_aw_trans);
-    assign m1_select_dm_w    = (m1_slave_sel_w[2] && m1_has_active_dm_w)    || (!m1_active_w && m1_dm_aw_trans);
-    assign m1_select_apb_w   = (m1_slave_sel_w[3] && m1_has_active_apb_w)   || (!m1_active_w && m1_apb_aw_trans);
-    assign m1_select_clint_w = (m1_slave_sel_w[4] && m1_has_active_clint_w) || (!m1_active_w && m1_clint_aw_trans);
-    assign m1_select_plic_w  = (m1_slave_sel_w[5] && m1_has_active_plic_w)  || (!m1_active_w && m1_plic_aw_trans);
+    // m1_select_*_w 使用实际 AW 握手事件而非单纯授权，防止 AW 尚未被从端接收而 W 先到达时错误减少计数
+    assign m1_select_imem_w  = (m1_slave_sel_w[0] && m1_has_active_imem_w)  || ((~|m1_active_w) && m1_imem_aw_trans);
+    assign m1_select_dmem_w  = (m1_slave_sel_w[1] && m1_has_active_dmem_w)  || ((~|m1_active_w) && m1_dmem_aw_trans);
+    assign m1_select_dm_w    = (m1_slave_sel_w[2] && m1_has_active_dm_w)    || ((~|m1_active_w) && m1_dm_aw_trans);
+    assign m1_select_apb_w   = (m1_slave_sel_w[3] && m1_has_active_apb_w)   || ((~|m1_active_w) && m1_apb_aw_trans);
+    assign m1_select_clint_w = (m1_slave_sel_w[4] && m1_has_active_clint_w) || ((~|m1_active_w) && m1_clint_aw_trans);
+    assign m1_select_plic_w  = (m1_slave_sel_w[5] && m1_has_active_plic_w)  || ((~|m1_active_w) && m1_plic_aw_trans);
 
-    assign m1_select_imem_b  = (m1_slave_sel_b[0] && m1_has_active_imem_b)  || (!m1_active_b && m1_imem_aw_trans);
-    assign m1_select_dmem_b  = (m1_slave_sel_b[1] && m1_has_active_dmem_b)  || (!m1_active_b && m1_dmem_aw_trans);
-    assign m1_select_dm_b    = (m1_slave_sel_b[2] && m1_has_active_dm_b)    || (!m1_active_b && m1_dm_aw_trans);
-    assign m1_select_apb_b   = (m1_slave_sel_b[3] && m1_has_active_apb_b)   || (!m1_active_b && m1_apb_aw_trans);
-    assign m1_select_clint_b = (m1_slave_sel_b[4] && m1_has_active_clint_b) || (!m1_active_b && m1_clint_aw_trans);
-    assign m1_select_plic_b  = (m1_slave_sel_b[5] && m1_has_active_plic_b)  || (!m1_active_b && m1_plic_aw_trans);
+    assign m1_select_imem_b  = (m1_slave_sel_b[0] && m1_has_active_imem_b)  || ((~|m1_active_b) && m1_imem_aw_trans);
+    assign m1_select_dmem_b  = (m1_slave_sel_b[1] && m1_has_active_dmem_b)  || ((~|m1_active_b) && m1_dmem_aw_trans);
+    assign m1_select_dm_b    = (m1_slave_sel_b[2] && m1_has_active_dm_b)    || ((~|m1_active_b) && m1_dm_aw_trans);
+    assign m1_select_apb_b   = (m1_slave_sel_b[3] && m1_has_active_apb_b)   || ((~|m1_active_b) && m1_apb_aw_trans);
+    assign m1_select_clint_b = (m1_slave_sel_b[4] && m1_has_active_clint_b) || ((~|m1_active_b) && m1_clint_aw_trans);
+    assign m1_select_plic_b  = (m1_slave_sel_b[5] && m1_has_active_plic_b)  || ((~|m1_active_b) && m1_plic_aw_trans);
 
-    // ==================== 端口连接信号 ====================
+    // 以下赋值将内部选择结果连接到各 AXI-Lite 从端端口，所有从端均使用系统时钟和复位
     assign OM0_AXI_ACLK    = clk;
     assign OM0_AXI_ARESETN = rst_n;
     assign OM1_AXI_ACLK    = clk;
@@ -999,7 +1111,7 @@ module axi_interconnect #(
     assign OM2_AXI_ACLK    = clk;
     assign OM2_AXI_ARESETN = rst_n;
 
-    // 读地址通道
+    // 读地址通道将获准的 M0 或 M1 请求送到目标从端，并仅向发起端返回对应 ARREADY
     assign IMEM_AXI_ARADDR  = m1_imem_ar_grant ? m1_fabric_axi_araddr : (m0_imem_ar_grant ? m0_fabric_axi_araddr : '0);
     assign IMEM_AXI_ARPROT  = m1_imem_ar_grant ? m1_fabric_axi_arprot : (m0_imem_ar_grant ? m0_fabric_axi_arprot : '0);
     assign IMEM_AXI_ARVALID = m1_imem_ar_grant ? m1_fabric_axi_arvalid : (m0_imem_ar_grant ? m0_fabric_axi_arvalid : 1'b0);
@@ -1032,12 +1144,11 @@ module axi_interconnect #(
                             (is_m1_clint_r && OM1_AXI_ARREADY)  ||
                             (is_m1_plic_r  && OM2_AXI_ARREADY);
 
-    // 读响应通道
-    // Algebraically flatten the original pair of priority muxes:
+    // 读响应通道从当前被选从端返回数据；M0 侧优先读取本地 FIFO，之后才读取 IMEM 直接返回数据
+    // 将原本串接的优先选择器合并为一层：
     //   m0_fifo ? m0_head : (imem_fifo ? imem_head : raw_response)
-    // All selectors and protocol state are unchanged.  Expressing the three
-    // sources together lets each data bit fit in one LUT6 instead of crossing
-    // the pdram response mux and then this interconnect mux serially.
+    // 选择状态和协议状态均不变三个数据源同层描述后，每个数据位可放入一个
+    // LUT6，避免先穿过 pdram 响应选择器再穿过本互连选择器的串接延迟
     assign m0_fabric_axi_rdata  = !m0_rdata_empty ?
                               m0_rdata_rdata[m0_rdata_rd_ptr] :
                            IMEM_AXI_RDATA_FIFO_NONEMPTY ?
@@ -1074,7 +1185,7 @@ module axi_interconnect #(
                            m1_select_clint_r ? OM1_AXI_RVALID :
                            m1_select_plic_r  ? OM2_AXI_RVALID : 1'b0;
 
-    // 写地址通道
+    // 写地址通道把 M1 的 AW 字段广播到从端，仅由目标从端的 AWVALID 接收请求
     assign IMEM_AXI_AWADDR  = m1_fabric_axi_awaddr;
     assign IMEM_AXI_AWPROT  = m1_fabric_axi_awprot;
     assign IMEM_AXI_AWVALID = m1_imem_aw_grant;
@@ -1106,7 +1217,7 @@ module axi_interconnect #(
                             (is_m1_clint_w && OM1_AXI_AWREADY)  ||
                             (is_m1_plic_w  && OM2_AXI_AWREADY);
 
-    // 写数据通道
+    // 写数据通道使用已保存的写目标，将 M1 的 W 字段只发送到对应从端
     assign IMEM_AXI_WDATA  = m1_fabric_axi_wdata;
     assign IMEM_AXI_WSTRB  = m1_fabric_axi_wstrb;
     assign IMEM_AXI_WVALID = m1_fabric_axi_wvalid && m1_select_imem_w;
@@ -1138,7 +1249,7 @@ module axi_interconnect #(
                            (m1_select_clint_w && OM1_AXI_WREADY)  ||
                            (m1_select_plic_w  && OM2_AXI_WREADY);
 
-    // 写响应通道
+    // 写响应通道只允许当前写目标与 M1 进行 B 通道握手，并把该从端的响应码返回 M1
     assign IMEM_AXI_BREADY = m1_fabric_axi_bready && m1_select_imem_b;
     assign DMEM_AXI_BREADY = m1_fabric_axi_bready && m1_select_dmem_b;
     assign DM_AXI_BREADY   = m1_fabric_axi_bready && m1_select_dm_b;

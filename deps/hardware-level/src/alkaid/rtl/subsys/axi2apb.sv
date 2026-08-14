@@ -1,11 +1,16 @@
 `include "defines.svh"
 
+// AXI-Lite 到 APB 的单事务桥
+// 写地址与写数据可按 AXI-Lite 规则独立到达，桥在二者齐备后启动 APB 两拍访问；
+// 读写共享 APB 主状态机，因此任一 APB 事务完成后才允许另一类事务开始
+// 该结构以少量状态寄存器换取稳定的 PSEL/PENABLE/PADDR 输出，避免外设选择和
+// 返回数据直接跨越多个组合层级地址高位选择八个固定 APB 外设窗口
 module axi2apb #(
     parameter integer C_S_AXI_DATA_WIDTH = 32,
     parameter integer C_S_AXI_ADDR_WIDTH = 20,
     parameter integer C_APB_ADDR_WIDTH   = 20
 ) (
-    // AXI-lite接口信号
+    // AXI-Lite 从端：本桥只接受单拍地址和写数据
     input  wire                                S_AXI_ACLK,
     input  wire                                S_AXI_ARESETN,
     input  wire [    C_S_AXI_ADDR_WIDTH-1 : 0] S_AXI_AWADDR,
@@ -28,7 +33,7 @@ module axi2apb #(
     output wire                                S_AXI_RVALID,
     input  wire                                S_AXI_RREADY,
 
-    // APB接口信号 - 使用数组定义
+    // APB 主端：数组形式的 PRDATA/PREADY/PSLVERR 对应多个外设槽位
     output wire                          PCLK,
     output wire                          PRESETn,
     output wire [    `APB_DEV_COUNT-1:0] PSEL,
@@ -41,18 +46,18 @@ module axi2apb #(
     input  wire [    `APB_DEV_COUNT-1:0] PSLVERR
 );
 
-    // 时钟和复位信号直接连接
+    // PCLK 和 PRESETn 直接继承 AXI-Lite 时钟与复位，使桥和 APB 外设处于同一时钟域
     assign PCLK    = S_AXI_ACLK;
     assign PRESETn = S_AXI_ARESETN;
 
-    // APB状态机状态定义
+    // APB 先进入 SETUP，再在 ACCESS 等待目标外设的 PREADY
     typedef enum logic [1:0] {
         IDLE   = 2'b00,
         SETUP  = 2'b01,
         ACCESS = 2'b10
     } apb_state_t;
 
-    // AXI写状态机状态定义
+    // 写状态机分别记录 AW、W 的到达，并在 B 通道完成后释放资源
     typedef enum logic [2:0] {
         WRITE_IDLE = 3'b000,
         WRITE_ADDR = 3'b001,
@@ -61,7 +66,7 @@ module axi2apb #(
         WRITE_WAIT = 3'b100
     } write_state_t;
 
-    // AXI读状态机状态定义
+    // 读状态机保存 AR 地址，APB 返回后把数据扩展到 AXI 数据宽度
     typedef enum logic [2:0] {
         READ_IDLE = 3'b000,
         READ_ADDR = 3'b001,
@@ -70,12 +75,12 @@ module axi2apb #(
         READ_WAIT = 3'b100
     } read_state_t;
 
-    // 状态寄存器
+    // apb_state、write_state 和 read_state 分别保存共享 APB、AXI 写、AXI 读控制状态
     apb_state_t                            apb_state;
     write_state_t                          write_state;
     read_state_t                           read_state;
 
-    // 寄存器定义
+    // 以下寄存器保存已握手的地址、写数据、读数据和 APB 选择结果，防止输入总线变化影响在途事务
     reg           [  C_APB_ADDR_WIDTH-1:0] awaddr_reg;
     reg           [  C_APB_ADDR_WIDTH-1:0] araddr_reg;
     reg           [  C_APB_ADDR_WIDTH-1:0] paddr_reg;
@@ -86,7 +91,7 @@ module axi2apb #(
     reg           [    `APB_DEV_COUNT-1:0] dev_sel_write;
     reg           [    `APB_DEV_COUNT-1:0] dev_sel_read;
 
-    // AXI信号控制
+    // 以下寄存器驱动 AXI-Lite ready、valid 和响应码，并在对应主端握手完成后更新
     reg                                    awready_reg;
     reg                                    wready_reg;
     reg           [                   1:0] bresp_reg;
@@ -96,12 +101,12 @@ module axi2apb #(
     reg                                    rvalid_reg;
 
 
-    // APB信号控制
+    // 以下寄存器在 SETUP 和 ACCESS 状态保持 APB 控制信号稳定，满足 APB 两拍访问要求
     reg                                    penable_reg;
     reg           [    `APB_DEV_COUNT-1:0] psel_reg;
     reg                                    pwrite_reg;
 
-    // 传输控制标志
+    // apb_start_* 请求共享 APB 状态机启动访问；axi_write 与 axi_read 指出当前获准的事务类型
     reg                                    apb_start_write;
     reg                                    apb_start_read;
     wire                                   apb_start;
@@ -112,7 +117,7 @@ module axi2apb #(
 
     assign apb_start = apb_start_write | apb_start_read;
 
-    // 输出信号赋值
+    // AXI-Lite 和 APB 输出均由已寄存的事务状态驱动，减少地址译码和外设返回信号的组合扇入
     assign S_AXI_AWREADY = awready_reg;
     assign S_AXI_WREADY  = wready_reg;
     assign S_AXI_BRESP   = bresp_reg;
@@ -127,35 +132,35 @@ module axi2apb #(
     assign PADDR         = paddr_reg;
     assign PWRITE        = pwrite_reg;
     assign PWDATA        = wdata_reg;
-    // 地址解码函数（高位case方式，支持8个APB设备）
+    // 地址译码只产生独热 PSEL；未命中窗口返回全零，外层可据此报告错误
     function [`APB_DEV_COUNT-1:0] addr_decode;
         input [C_APB_ADDR_WIDTH-1:0] addr;
         reg [2:0] dev_idx;
         begin
             addr_decode = 0;
-            // 取高位3位作为设备索引
-            dev_idx = addr[14:12]; // 地址空间分配为4KB对齐，20位地址，4KB=12位，设备编号在[15:13]
+            // 地址位 [14:12] 选择 APB 外设编号；每个编号对应一个 4 KiB 的软件可见窗口
+            dev_idx = addr[14:12];
             case (dev_idx)
-                3'd0: addr_decode[0] = 1'b1;  // Timer
-                3'd1: addr_decode[1] = 1'b1;  // SPI
-                3'd2: addr_decode[2] = 1'b1;  // I2C0
-                3'd3: addr_decode[3] = 1'b1;  // I2C1
-                3'd4: addr_decode[4] = 1'b1;  // UART0
-                3'd5: addr_decode[5] = 1'b1;  // UART1
-                3'd6: addr_decode[6] = 1'b1;  // GPIO0
-                3'd7: addr_decode[7] = 1'b1;  // GPIO1
+                3'd0: addr_decode[0] = 1'b1;  // 编号零选择定时器 APB 槽位
+                3'd1: addr_decode[1] = 1'b1;  // 编号一选择 SPI APB 槽位
+                3'd2: addr_decode[2] = 1'b1;  // 编号二选择第一路 I2C APB 槽位
+                3'd3: addr_decode[3] = 1'b1;  // 编号三选择第二路 I2C APB 槽位
+                3'd4: addr_decode[4] = 1'b1;  // 编号四选择第一路 UART APB 槽位
+                3'd5: addr_decode[5] = 1'b1;  // 编号五选择第二路 UART APB 槽位
+                3'd6: addr_decode[6] = 1'b1;  // 编号六选择第一组 GPIO APB 槽位
+                3'd7: addr_decode[7] = 1'b1;  // 编号七选择第二组 GPIO APB 槽位
                 default: addr_decode = 0;
             endcase
         end
     endfunction
 
-    // APB设备选择信号
+    // 此组合块分别对已保存的 AW 与 AR 地址译码，使读写请求可在等待 APB 时保持各自选择结果
     always @(*) begin
         dev_sel_write = addr_decode(awaddr_reg);
         dev_sel_read  = addr_decode(araddr_reg);
     end
 
-    // 读数据多路复用器 - 使用临时变量避免对rdata_reg进行阻塞赋值
+    // 读数据选择只在当前 PSEL 对应外设中取值，临时变量避免组合块写寄存器
     reg [31:0] rdata_mux;
     always @(*) begin
         rdata_mux = 0;
@@ -164,10 +169,11 @@ module axi2apb #(
         end
     end
 
-    // PREADY信号汇总
+    // apb_ready 只观察当前读或写事务选中的外设 PREADY，未选中外设不会提前结束访问
     wire apb_ready;
     assign apb_ready = pwrite_reg ? (|(PREADY & dev_sel_write)) : (|(PREADY & dev_sel_read));
 
+    // 宽 AXI 数据总线访问 32 位 APB 时，按地址低位提取对应的写字
     function automatic [31:0] select_apb_wdata(
         input [C_S_AXI_DATA_WIDTH-1:0] data,
         input [C_APB_ADDR_WIDTH-1:0] addr
@@ -175,12 +181,13 @@ module axi2apb #(
         integer byte_offset;
         integer bit_offset;
         begin
-            byte_offset = addr % (C_S_AXI_DATA_WIDTH / 8);
+            byte_offset = int'($unsigned(addr)) % (C_S_AXI_DATA_WIDTH / 8);
             bit_offset = (byte_offset & 32'hffff_fffc) * 8;
             select_apb_wdata = data[bit_offset+:32];
         end
     endfunction
 
+    // APB 读出的 32 位数据按相同字节偏移回填到 AXI 读数据总线
     function automatic [C_S_AXI_DATA_WIDTH-1:0] align_apb_rdata(
         input [31:0] data,
         input [C_APB_ADDR_WIDTH-1:0] addr
@@ -188,21 +195,21 @@ module axi2apb #(
         integer byte_offset;
         integer bit_offset;
         begin
-            byte_offset = addr % (C_S_AXI_DATA_WIDTH / 8);
+            byte_offset = int'($unsigned(addr)) % (C_S_AXI_DATA_WIDTH / 8);
             bit_offset = (byte_offset & 32'hffff_fffc) * 8;
             align_apb_rdata = {C_S_AXI_DATA_WIDTH{1'b0}};
             align_apb_rdata[bit_offset+:32] = data;
         end
     endfunction
 
-    // PSLVERR信号汇总
+    // apb_slverr 只汇总当前选中外设的错误响应，并在 APB ACCESS 完成时转换为 AXI 响应码
     wire apb_slverr;
     assign apb_slverr     = pwrite_reg ? (|(PSLVERR & dev_sel_write)) : (|(PSLVERR & dev_sel_read));
 
     assign apb_read_done  = (apb_state == ACCESS) && (!pwrite_reg) && apb_ready;
     assign apb_write_done = (apb_state == ACCESS) && (pwrite_reg) && apb_ready;
 
-    // 写状态机
+    // 写状态机：AW/W 可分开保存；APB 访问完成后等待 BREADY 再接收下一笔
     always @(posedge S_AXI_ACLK or negedge S_AXI_ARESETN) begin
         if (!S_AXI_ARESETN) begin
             write_state <= WRITE_IDLE;
@@ -220,11 +227,11 @@ module axi2apb #(
                 WRITE_IDLE: begin
                     awready_reg <= 1'b1;
                     wready_reg  <= 1'b1;
-                    axi_write   <= 1'b0;  // idle时清零
-                    apb_start_write <= 1'b0; // idle时清零
+                    axi_write   <= 1'b0;  // 写状态机空闲时，不向共享 APB 申请写访问
+                    apb_start_write <= 1'b0; // 空闲状态不会重复启动已完成的写访问
 
                     if (S_AXI_AWVALID && S_AXI_AWREADY) begin
-                        awaddr_reg  <= S_AXI_AWADDR[C_APB_ADDR_WIDTH-1:0];  // 写请求赋值
+                        awaddr_reg  <= S_AXI_AWADDR[C_APB_ADDR_WIDTH-1:0];  // 保存已经握手的写地址
                         awready_reg <= 1'b0;
 
                         if (S_AXI_WVALID) begin
@@ -275,7 +282,7 @@ module axi2apb #(
 
                     if (apb_write_done) begin
                         bvalid_reg <= 1'b1;
-                        bresp_reg  <= apb_slverr ? 2'b10 : 2'b00;  // SLVERR : OKAY
+                        bresp_reg  <= apb_slverr ? 2'b10 : 2'b00;  // APB 报错时返回 SLVERR，否则返回 OKAY
                     end
 
                     if (S_AXI_BREADY && S_AXI_BVALID) begin
@@ -283,8 +290,8 @@ module axi2apb #(
                         write_state <= WRITE_IDLE;
                         awready_reg <= 1'b1;
                         wready_reg  <= 1'b1;
-                        axi_write   <= 1'b0;  // idle时清零
-                        apb_start_write<= 1'b0; // idle时清零
+                        axi_write   <= 1'b0;  // B 响应被接收后，写请求不再占用 APB
+                        apb_start_write<= 1'b0; // 写事务完成后禁止再次启动同一 APB 访问
                     end
                 end
 
@@ -293,7 +300,7 @@ module axi2apb #(
         end
     end
 
-    // 读状态机
+    // 读状态机：AR 接收后独占 APB，数据和错误码在 ACCESS 完成时锁存
     always @(posedge S_AXI_ACLK or negedge S_AXI_ARESETN) begin
         if (!S_AXI_ARESETN) begin
             read_state  <= READ_IDLE;
@@ -302,26 +309,26 @@ module axi2apb #(
             rresp_reg   <= 2'b00;  // OKAY
             rdata_reg   <= 0;
             araddr_reg  <= 0;
-            axi_read    <= 1'b0;  // 初始化
+            axi_read    <= 1'b0;  // 复位后没有读事务占用共享 APB
             apb_start_read <= 1'b0;
         end else begin
             case (read_state)
                 READ_IDLE: begin
                     arready_reg <= 1'b1;
-                    axi_read    <= 1'b0;  // idle时清零
-                    apb_start_read <= 1'b0; // idle时清零
+                    axi_read    <= 1'b0;  // 读状态机空闲时，不向共享 APB 申请读访问
+                    apb_start_read <= 1'b0; // 空闲状态不会重复启动已完成的读访问
 
                     if (S_AXI_ARVALID && S_AXI_ARREADY) begin
-                        araddr_reg  <= S_AXI_ARADDR[C_APB_ADDR_WIDTH-1:0];  // 读请求赋值
+                        araddr_reg  <= S_AXI_ARADDR[C_APB_ADDR_WIDTH-1:0];  // 保存已经握手的读地址
                         arready_reg <= 1'b0;
                         if (apb_state == IDLE && write_state == WRITE_IDLE &&
                          !(S_AXI_AWVALID && S_AXI_AWREADY)) begin
                             read_state     <= READ_DATA;
-                            axi_read       <= 1'b1;  // 读请求标志
+                            axi_read       <= 1'b1;  // 标记共享 APB 的下次访问属于读事务
                             apb_start_read <= 1'b1;
                         end else begin
                             read_state     <= READ_WAIT;
-                            axi_read       <= 1'b1;  // 读请求标志
+                            axi_read       <= 1'b1;  // 等待 APB 空闲期间仍保留读事务归属
                             apb_start_read <= 1'b0;
                         end
                     end
@@ -341,8 +348,8 @@ module axi2apb #(
                     rvalid_reg <= 1'b0;
                     if (apb_read_done) begin
                         rvalid_reg <= 1'b1;
-                        rresp_reg  <= apb_slverr ? 2'b10 : 2'b00;  // SLVERR : OKAY
-                        rdata_reg  <= align_apb_rdata(rdata_mux, araddr_reg);  // APB外设保持32位，按AXI地址lane对齐
+                        rresp_reg  <= apb_slverr ? 2'b10 : 2'b00;  // APB 报错时返回 SLVERR，否则返回 OKAY
+                        rdata_reg  <= align_apb_rdata(rdata_mux, araddr_reg);  // 将 32 位 APB 数据放入 AXI 地址指定的数据字节位置
                         read_state <= READ_RESP;
                     end
                 end
@@ -352,8 +359,8 @@ module axi2apb #(
                         rvalid_reg  <= 1'b0;
                         read_state  <= READ_IDLE;
                         arready_reg <= 1'b1;
-                        axi_read    <= 1'b0;  // idle时清零
-                        apb_start_read <= 1'b0; // idle时清零
+                        axi_read    <= 1'b0;  // R 响应被接收后，读请求不再占用 APB
+                        apb_start_read <= 1'b0; // 读事务完成后禁止再次启动同一 APB 访问
                     end
                 end
 
@@ -362,7 +369,7 @@ module axi2apb #(
         end
     end
 
-    // APB状态机
+    // APB 状态机集中驱动 PSEL、PENABLE 和 PWRITE，确保符合 APB 两拍规范
     always @(posedge S_AXI_ACLK or negedge S_AXI_ARESETN) begin
         if (!S_AXI_ARESETN) begin
             apb_state   <= IDLE;

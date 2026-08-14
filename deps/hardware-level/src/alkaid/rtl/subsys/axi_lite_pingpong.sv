@@ -22,10 +22,10 @@
  SOFTWARE.
  */
 
-// A two-entry elastic channel used as the implementation building block for
-// the optional AXI-Lite ingress ping-pong buffers.  DATA/VALID terminate in
-// local registers; READY remains combinational so a full stage can replace a
-// popped entry in the same cycle without a bubble.
+// 两项弹性通道，是 AXI-Lite 可选乒乓缓冲的基本单元
+// DATA/VALID 在本地寄存器结束，READY 保持组合传播；满槽被弹出时可在同拍
+// 写入新项，避免无谓空泡每级只保存两个数据项，目标是在切分长扇出路径时
+// 控制寄存器和选择逻辑的面积
 module alkaid_axi_pingpong_stage #(
     parameter int DATA_WIDTH = 1
 ) (
@@ -38,6 +38,7 @@ module alkaid_axi_pingpong_stage #(
     input  wire                  out_ready,
     output wire [DATA_WIDTH-1:0] out_data
 );
+    // wr_ptr_q 和 rd_ptr_q 分别记录写入与读取位置，count_q 是判断空满状态的唯一依据
     logic [DATA_WIDTH-1:0] data_q [0:1];
     logic                  wr_ptr_q;
     logic                  rd_ptr_q;
@@ -50,6 +51,8 @@ module alkaid_axi_pingpong_stage #(
     assign out_data  = data_q[rd_ptr_q];
     assign in_ready  = (count_q != 2'd2) || pop;
 
+    // push 表示输入 valid/ready 握手，pop 表示输出 valid/ready 握手两者同拍发生时，
+    // 两个指针同时前进而 count_q 不变，因此缓冲区可保持每周期传输一个数据项的能力
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             wr_ptr_q <= 1'b0;
@@ -72,16 +75,16 @@ module alkaid_axi_pingpong_stage #(
                     rd_ptr_q <= ~rd_ptr_q;
                 end
                 default: begin
-                    // Hold state.
+                    // 输入和输出均未握手时，数据、指针和计数保持当前状态
                 end
             endcase
         end
     end
 endmodule
 
-// A short chain of two-entry ping-pong stages.  STAGES=0 is a pure bypass;
-// this is the default so the existing M0/M1 transport remains cycle-for-cycle
-// unchanged unless a configuration explicitly requests a boundary.
+// 多级乒乓缓冲封装
+// STAGES=0 生成纯直通结构，是默认配置；只有显式启用时才插入寄存器级，保证
+// 原有 M0/M1 传输的周期行为与面积保持不变
 module alkaid_axi_pingpong_pipeline #(
     parameter int DATA_WIDTH = 1,
     parameter int STAGES     = 0
@@ -95,6 +98,7 @@ module alkaid_axi_pingpong_pipeline #(
     input  wire                  out_ready,
     output wire [DATA_WIDTH-1:0] out_data
 );
+    // valid_link、ready_link 和 data_link 的首尾分别连接模块输入输出；生成循环只实例化中间缓冲级
     wire                  valid_link [0:STAGES];
     wire                  ready_link [0:STAGES];
     wire [DATA_WIDTH-1:0] data_link  [0:STAGES];
@@ -130,13 +134,14 @@ module alkaid_axi_pingpong_pipeline #(
 `endif
 endmodule
 
-// Optional ping-pong boundary for the read-only instruction-master AXI-Lite
-// interface.  The AR and R channels are buffered independently, as required
-// by AXI-Lite.
+// 只读取指 AXI-Lite 的可选乒乓缓冲
+// AR 是主要的前向时序目标，默认仅缓冲该方向R 默认直通，避免增加读响应
+// 延迟以及额外的 RREADY 控制扇入；确有需要时可由 RESPONSE_STAGES 独立启用
 module axi_lite_read_pingpong #(
     parameter int C_AXI_DATA_WIDTH = 32,
     parameter int C_AXI_ADDR_WIDTH = 32,
-    parameter int STAGES           = 0
+    parameter int STAGES           = 0,
+    parameter int RESPONSE_STAGES  = 0
 ) (
     input wire clk,
     input wire rst_n,
@@ -159,6 +164,7 @@ module axi_lite_read_pingpong #(
     input  wire                       M_AXI_RVALID,
     output wire                       M_AXI_RREADY
 );
+    // 将 AR 地址和保护属性合并为单个数据项，使通用缓冲单元无需了解 AXI-Lite 字段含义
     localparam int AR_WIDTH = C_AXI_ADDR_WIDTH + 3;
     localparam int R_WIDTH  = C_AXI_DATA_WIDTH + 2;
 
@@ -183,7 +189,7 @@ module axi_lite_read_pingpong #(
 
     alkaid_axi_pingpong_pipeline #(
         .DATA_WIDTH(R_WIDTH),
-        .STAGES    (STAGES)
+        .STAGES    (RESPONSE_STAGES)
     ) u_r_pingpong (
         .clk      (clk),
         .rst_n    (rst_n),
@@ -199,17 +205,16 @@ module axi_lite_read_pingpong #(
     assign {S_AXI_RDATA, S_AXI_RRESP} = s_r_payload;
 endmodule
 
-// Optional ping-pong boundary for the full M1 AXI-Lite interface.  Address,
-// write-data, and responses have separate elastic channels: no same-cycle
-// AW/W assumption is made.  The legacy M1 fabric has one response-target
-// selector per channel, so a buffered ingress can optionally serialize
-// transactions before they reach that fabric.  This retains the original
-// routing contract when an elastic boundary is enabled, while the default
-// STAGES=0/SERIALIZE_TRANSACTIONS=0 remains a pure bypass.
+// 完整 M1 AXI-Lite 的可选乒乓缓冲
+// AW 与 W 采用独立弹性通道，不假设它们同拍出现B/R 默认直通，原因与 M0
+// 相同：入口寄存器不应使响应消费变成新的请求准入条件单响应互连每类响应
+// 只有一个目标选择寄存器，因此启用缓冲时可选择串行化事务；默认
+// STAGES=0 且 SERIALIZE_TRANSACTIONS=0，生成结果仍为纯直通
 module axi_lite_pingpong #(
     parameter int C_AXI_DATA_WIDTH = 32,
     parameter int C_AXI_ADDR_WIDTH = 32,
     parameter int STAGES           = 0,
+    parameter int RESPONSE_STAGES  = 0,
     parameter bit SERIALIZE_TRANSACTIONS = 1'b0
 ) (
     input wire clk,
@@ -255,6 +260,7 @@ module axi_lite_pingpong #(
     input  wire                           M_AXI_RVALID,
     output wire                           M_AXI_RREADY
 );
+    // 将 AW、W、B、AR 和 R 五个 AXI-Lite 通道分别打包为数据项，使通用缓冲单元无需了解字段布局
     localparam int AW_WIDTH = C_AXI_ADDR_WIDTH + 3;
     localparam int W_WIDTH  = C_AXI_DATA_WIDTH + (C_AXI_DATA_WIDTH / 8);
     localparam int B_WIDTH  = 2;
@@ -275,24 +281,11 @@ module axi_lite_pingpong #(
     wire raw_s_aw_ready;
     wire raw_s_w_ready;
     wire raw_s_ar_ready;
-    logic read_busy_q;
-    logic write_aw_seen_q;
-    logic write_w_seen_q;
-
     wire read_response_pop = S_AXI_RVALID && S_AXI_RREADY;
     wire write_response_pop = S_AXI_BVALID && S_AXI_BREADY;
-
-    // AXI-Lite permits AW and W in either order, therefore each channel
-    // remains open until its one beat has been captured.  A response-target
-    // selector exists independently for the R, W and B paths in the legacy
-    // fabric, so one read and one write may coexist; no channel may receive a
-    // second transaction until its matching response has been consumed.
-    wire allow_read = !SERIALIZE_TRANSACTIONS ||
-                      !read_busy_q;
-    wire allow_aw = !SERIALIZE_TRANSACTIONS ||
-                    !write_aw_seen_q;
-    wire allow_w = !SERIALIZE_TRANSACTIONS ||
-                   !write_w_seen_q;
+    wire allow_read;
+    wire allow_aw;
+    wire allow_w;
 
     assign S_AXI_AWREADY = raw_s_aw_ready && allow_aw;
     assign S_AXI_WREADY  = raw_s_w_ready  && allow_w;
@@ -302,54 +295,91 @@ module axi_lite_pingpong #(
     wire w_accept = S_AXI_WVALID && S_AXI_WREADY;
     wire ar_accept = S_AXI_ARVALID && S_AXI_ARREADY;
 
-    // STAGES=0 is a legal direct AXI-Lite connection, for which a slave may
-    // return B/R combinationally with the final request beat.  Form the state
-    // from both handshakes so such a zero-latency transaction does not leave
-    // a stale owner bit set.
-    wire read_busy_n =
-        (read_busy_q || ar_accept) && !read_response_pop;
-    wire write_aw_seen_n =
-        (write_aw_seen_q || aw_accept) && !write_response_pop;
-    wire write_w_seen_n =
-        (write_w_seen_q || w_accept) && !write_response_pop;
+    // 仅当 SERIALIZE_TRANSACTIONS 为真时生成准入状态寄存器，以适配只允许一个事务写回归属的互连
+    generate
+        if (SERIALIZE_TRANSACTIONS) begin : gen_serialized_admission
+            logic read_busy_q;
+            logic write_aw_seen_q;
+            logic write_w_seen_q;
 
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            read_busy_q     <= 1'b0;
-            write_aw_seen_q <= 1'b0;
-            write_w_seen_q  <= 1'b0;
-        end else if (SERIALIZE_TRANSACTIONS) begin
-            read_busy_q     <= read_busy_n;
-            write_aw_seen_q <= write_aw_seen_n;
-            write_w_seen_q  <= write_w_seen_n;
+            // AXI-Lite 允许 AW 和 W 以任意先后到达，因此两个通道各自保持开放，直至
+            // 捕获对应数据项读和写可并存，但同一通道必须等待相应 B 或 R 响应被主端接收
+            assign allow_read = !read_busy_q;
+            assign allow_aw = !write_aw_seen_q;
+            assign allow_w = !write_w_seen_q;
+
+            // STAGES=0 表示直连，最后一个请求拍可能与 B 或 R 响应同拍返回
+            // 下一个忙状态同时考虑请求和响应握手，避免零延迟访问在响应结束后遗留忙标志
+            wire read_busy_n =
+                (read_busy_q || ar_accept) && !read_response_pop;
+            wire write_aw_seen_n =
+                (write_aw_seen_q || aw_accept) && !write_response_pop;
+            wire write_w_seen_n =
+                (write_w_seen_q || w_accept) && !write_response_pop;
+
+            // read_busy_q、write_aw_seen_q 和 write_w_seen_q 在复位后清零，并在对应响应握手后释放请求通道
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    read_busy_q     <= 1'b0;
+                    write_aw_seen_q <= 1'b0;
+                    write_w_seen_q  <= 1'b0;
+                end else begin
+                    read_busy_q     <= read_busy_n;
+                    write_aw_seen_q <= write_aw_seen_n;
+                    write_w_seen_q  <= write_w_seen_n;
+                end
+            end
+
+`ifndef SYNTHESIS
+            // 仿真时验证 B 或 R 响应不会在未接收相应请求的情况下被主端消费
+            always_ff @(posedge clk) begin
+                if (rst_n) begin
+                    assert (!write_response_pop ||
+                            ((write_aw_seen_q || aw_accept) &&
+                             (write_w_seen_q || w_accept)));
+                    assert (!read_response_pop || read_busy_q || ar_accept);
+                end
+            end
+`endif
+        end else begin : gen_unserialized_admission
+            assign allow_read = 1'b1;
+            assign allow_aw = 1'b1;
+            assign allow_w = 1'b1;
         end
-    end
+    endgenerate
 
-    alkaid_axi_pingpong_pipeline #(.DATA_WIDTH(AW_WIDTH), .STAGES(STAGES)) u_aw_pingpong (
+    // AW、W、B、AR 和 R 通道各自实例化缓冲单元，保持 AXI-Lite 五个通道的独立握手规则
+    alkaid_axi_pingpong_pipeline #(
+        .DATA_WIDTH(AW_WIDTH), .STAGES(STAGES)
+    ) u_aw_pingpong (
         .clk(clk), .rst_n(rst_n),
         .in_valid(S_AXI_AWVALID && allow_aw), .in_ready(raw_s_aw_ready),
         .in_data(s_aw_payload), .out_valid(M_AXI_AWVALID),
         .out_ready(M_AXI_AWREADY), .out_data(m_aw_payload)
     );
-    alkaid_axi_pingpong_pipeline #(.DATA_WIDTH(W_WIDTH), .STAGES(STAGES)) u_w_pingpong (
+    alkaid_axi_pingpong_pipeline #(
+        .DATA_WIDTH(W_WIDTH), .STAGES(STAGES)
+    ) u_w_pingpong (
         .clk(clk), .rst_n(rst_n),
         .in_valid(S_AXI_WVALID && allow_w), .in_ready(raw_s_w_ready),
         .in_data(s_w_payload), .out_valid(M_AXI_WVALID),
         .out_ready(M_AXI_WREADY), .out_data(m_w_payload)
     );
-    alkaid_axi_pingpong_pipeline #(.DATA_WIDTH(B_WIDTH), .STAGES(STAGES)) u_b_pingpong (
+    alkaid_axi_pingpong_pipeline #(.DATA_WIDTH(B_WIDTH), .STAGES(RESPONSE_STAGES)) u_b_pingpong (
         .clk(clk), .rst_n(rst_n),
         .in_valid(M_AXI_BVALID), .in_ready(M_AXI_BREADY),
         .in_data(m_b_payload), .out_valid(S_AXI_BVALID),
         .out_ready(S_AXI_BREADY), .out_data(s_b_payload)
     );
-    alkaid_axi_pingpong_pipeline #(.DATA_WIDTH(AR_WIDTH), .STAGES(STAGES)) u_ar_pingpong (
+    alkaid_axi_pingpong_pipeline #(
+        .DATA_WIDTH(AR_WIDTH), .STAGES(STAGES)
+    ) u_ar_pingpong (
         .clk(clk), .rst_n(rst_n),
         .in_valid(S_AXI_ARVALID && allow_read), .in_ready(raw_s_ar_ready),
         .in_data(s_ar_payload), .out_valid(M_AXI_ARVALID),
         .out_ready(M_AXI_ARREADY), .out_data(m_ar_payload)
     );
-    alkaid_axi_pingpong_pipeline #(.DATA_WIDTH(R_WIDTH), .STAGES(STAGES)) u_r_pingpong (
+    alkaid_axi_pingpong_pipeline #(.DATA_WIDTH(R_WIDTH), .STAGES(RESPONSE_STAGES)) u_r_pingpong (
         .clk(clk), .rst_n(rst_n),
         .in_valid(M_AXI_RVALID), .in_ready(M_AXI_RREADY),
         .in_data(m_r_payload), .out_valid(S_AXI_RVALID),
@@ -362,14 +392,4 @@ module axi_lite_pingpong #(
     assign {M_AXI_ARADDR, M_AXI_ARPROT} = m_ar_payload;
     assign {S_AXI_RDATA, S_AXI_RRESP} = s_r_payload;
 
-`ifndef SYNTHESIS
-    always_ff @(posedge clk) begin
-        if (rst_n && SERIALIZE_TRANSACTIONS) begin
-            assert (!write_response_pop ||
-                    ((write_aw_seen_q || aw_accept) &&
-                     (write_w_seen_q || w_accept)));
-            assert (!read_response_pop || read_busy_q || ar_accept);
-        end
-    end
-`endif
 endmodule
