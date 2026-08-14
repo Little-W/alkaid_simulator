@@ -24,6 +24,78 @@ proc copy_tree_force {src_dir dst_dir} {
     }
 }
 
+# Vivado serializes every matching project message rule into each generated
+# run script.  The project carried a stale suppression for Common 17-179;
+# generated run Tcl already installs its own rule, so even one project copy
+# produces a duplicate-rule warning.  Remove only that stale project rule and
+# leave all unrelated project rules untouched.
+proc remove_duplicate_project_msg_rules {project_file message_id} {
+    if {![file exists $project_file]} {
+        return
+    }
+
+    set fp [open $project_file r]
+    set content [read $fp]
+    close $fp
+
+    set out_lines [list]
+    set block_lines [list]
+    set in_rule 0
+    set removed 0
+
+    foreach line [split $content "\n"] {
+        if {!$in_rule && [string trim $line] eq "<MsgRule>"} {
+            set in_rule 1
+            set block_lines [list $line]
+            continue
+        }
+
+        if {$in_rule} {
+            lappend block_lines $line
+            if {[string first "</MsgRule>" $line] >= 0} {
+                set block_text [join $block_lines "\n"]
+                set message_attr "<MsgAttr Name=\"Id\" Val=\"${message_id}\"/>"
+                if {[string first $message_attr $block_text] >= 0} {
+                    incr removed
+                } else {
+                    foreach block_line $block_lines {
+                        lappend out_lines $block_line
+                    }
+                }
+                set in_rule 0
+                set block_lines [list]
+            }
+        } else {
+            lappend out_lines $line
+        }
+    }
+
+    if {$in_rule} {
+        foreach block_line $block_lines {
+            lappend out_lines $block_line
+        }
+    }
+
+    if {$removed > 0} {
+        set fp [open $project_file w]
+        puts -nonewline $fp [join $out_lines "\n"]
+        close $fp
+        puts "Removed $removed duplicate Common ${message_id} message rules from $project_file"
+    }
+}
+
+# The native refresh intentionally removes stale generated IP products before
+# reopening the project.  Vivado then reports the missing generated-run file
+# and the temporarily locked custom IP before this script upgrades and
+# regenerates it.  These two notices describe that deliberate intermediate
+# state; a real upgrade failure remains visible below.
+proc configure_preproject_sync_notice_policy {} {
+    foreach message_id [list {Project 1-509} {BD 41-1661}] {
+        catch {reset_msg_config -quiet -id $message_id -suppress}
+        set_msg_config -id $message_id -suppress
+    }
+}
+
 proc remove_xml_file_entry_by_suffix {xml_file source_suffix} {
     if {![file exists $xml_file]} {
         return
@@ -139,6 +211,61 @@ proc remove_stale_ooo_xgui_parameters {xgui_tcl} {
         puts -nonewline $fp $content
         close $fp
         puts "Removed stale OoO XGUI procs from $xgui_tcl"
+    }
+}
+
+# An earlier experimental IP package exposed this switch, but the RTL now
+# selects the shared write-index structure directly from the static history
+# geometry. Remove every generated representation before upgrading the cell so
+# stale BD metadata cannot regenerate a named parameter override.
+proc remove_retired_tage_shared_write_index_component_parameters {component_xml} {
+    if {![file exists $component_xml]} {
+        return
+    }
+
+    set fp [open $component_xml r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    set name ENABLE_BPU_TAGE_SHARED_WRITE_INDEX
+    set content [remove_xml_named_block $content modelParameter $name changed]
+    set content [remove_xml_named_block $content parameter $name changed]
+
+    if {$changed} {
+        set fp [open $component_xml w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Removed retired TAGE write-index IP parameter from $component_xml"
+    }
+}
+
+proc remove_retired_tage_shared_write_index_xgui_parameters {xgui_tcl} {
+    if {![file exists $xgui_tcl]} {
+        return
+    }
+
+    set fp [open $xgui_tcl r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    set name ENABLE_BPU_TAGE_SHARED_WRITE_INDEX
+    foreach proc_name [list \
+            "update_PARAM_VALUE.$name" \
+            "validate_PARAM_VALUE.$name" \
+            "update_GUI_for_PARAM_VALUE.$name" \
+            "update_gui_for_PARAM_VALUE.$name" \
+            "update_PARAM_ENABLEMENT.$name" \
+            "update_MODELPARAM_VALUE.$name"] {
+        set content [remove_tcl_proc $content $proc_name changed]
+    }
+
+    if {$changed} {
+        set fp [open $xgui_tcl w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Removed retired TAGE write-index XGUI parameter from $xgui_tcl"
     }
 }
 
@@ -785,23 +912,30 @@ proc alkaid_axi_cache_parameter_specs {} {
             "Number of optional two-entry pingpong stages between AXI M0 and the interconnect. Set zero for a direct connection." 0 0 2 47 0] \
         [list M1_AXI_PINGPONG_STAGES "M1 AXI Pingpong Stages" "M1 AXI乒乓缓冲级数" \
             "Number of optional two-entry pingpong stages between AXI M1 and the interconnect. Set zero for a direct connection." 0 0 2 48 0] \
+        [list ENABLE_ICACHE "Enable AXI M0 Instruction Cache" "启用AXI M0指令缓存" \
+            "Enable the optional read-only instruction cache on the AXI M0 fetch path." 0 0 1 49 1] \
+        [list ICACHE_ENTRIES "Instruction Cache Entries" "指令缓存条目数" \
+            "Direct-mapped AXI M0 read-only instruction-cache entry count; use a power of two from 2 through 1024." 64 2 1024 50 0] \
         [list ENABLE_DCACHE "Enable AXI M1 Data Cache" "启用AXI M1数据缓存" \
-            "Enable the optional write-through data cache on the AXI M1 data path." 0 0 1 49 1] \
+            "Enable the optional write-through data cache on the AXI M1 data path." 0 0 1 51 1] \
         [list DCACHE_ENTRIES "Data Cache Entries" "数据缓存条目数" \
-            "Direct-mapped AXI M1 data-cache entry count; use a power of two from 2 through 1024." 64 2 1024 50 0]]
+            "Direct-mapped AXI M1 data-cache entry count; use a power of two from 2 through 1024." 64 2 1024 52 0]]
 }
 
 proc alkaid_axi_cache_geometry_param_names {} {
-    return [list DCACHE_ENTRIES]
+    return [list ICACHE_ENTRIES DCACHE_ENTRIES]
 }
 
-# P6 packaging exposed these generic cache/bus controls even though the
-# current P3/P4/P5 alkaid_soc_top no longer has matching RTL parameters.  A
-# stale component.xml causes Vivado to regenerate a wrapper that instantiates
-# non-existent parameters after the new sources are copied.  This is a narrow,
-# explicit schema migration: it removes only retired P6 fields and leaves the
-# supported ENABLE_DCACHE/DCACHE_ENTRIES fields in place for their new M1
-# ingress-cache meaning.
+proc alkaid_axi_cache_geometry_enable_parameter {name} {
+    if {$name eq "ICACHE_ENTRIES"} {
+        return ENABLE_ICACHE
+    }
+    return ENABLE_DCACHE
+}
+
+# P6 packaging exposed BUS_PIPE_STAGES even though the current P3/P4/P5
+# alkaid_soc_top no longer has a matching RTL parameter. Preserve the restored
+# Icache controls, but remove this one stale field before wrapper generation.
 proc migrate_retired_p6_cache_component_parameters {component_xml} {
     if {![file exists $component_xml]} {
         return
@@ -812,7 +946,7 @@ proc migrate_retired_p6_cache_component_parameters {component_xml} {
     close $fp
 
     set changed 0
-    foreach name {BUS_PIPE_STAGES ENABLE_ICACHE ICACHE_ENTRIES} {
+    foreach name {BUS_PIPE_STAGES} {
         set content [remove_xml_named_block $content modelParameter $name changed]
         set content [remove_xml_named_block $content parameter $name changed]
     }
@@ -821,7 +955,7 @@ proc migrate_retired_p6_cache_component_parameters {component_xml} {
         set fp [open $component_xml w]
         puts -nonewline $fp $content
         close $fp
-        puts "Migrated retired P6 cache parameters out of $component_xml"
+        puts "Migrated retired P6 bus parameter out of $component_xml"
     }
 }
 
@@ -835,7 +969,7 @@ proc migrate_retired_p6_cache_xgui_parameters {xgui_tcl} {
     close $fp
 
     set changed 0
-    foreach name {BUS_PIPE_STAGES ENABLE_ICACHE ICACHE_ENTRIES} {
+    foreach name {BUS_PIPE_STAGES} {
         set content [remove_tcl_proc $content "update_PARAM_VALUE.$name" changed]
         set content [remove_tcl_proc $content "validate_PARAM_VALUE.$name" changed]
         set content [remove_tcl_proc $content "update_MODELPARAM_VALUE.$name" changed]
@@ -846,7 +980,7 @@ proc migrate_retired_p6_cache_xgui_parameters {xgui_tcl} {
         set fp [open $xgui_tcl w]
         puts -nonewline $fp $content
         close $fp
-        puts "Migrated retired P6 cache XGUI parameters out of $xgui_tcl"
+        puts "Migrated retired P6 bus XGUI parameter out of $xgui_tcl"
     }
 }
 
@@ -904,7 +1038,8 @@ proc ensure_alkaid_axi_cache_component_parameters {component_xml} {
     }
 
     foreach name [alkaid_axi_cache_geometry_param_names] {
-        set dependency "([alkaid_xml_param_dep ENABLE_DCACHE] = 1)"
+        set enable_parameter [alkaid_axi_cache_geometry_enable_parameter $name]
+        set dependency "([alkaid_xml_param_dep $enable_parameter] = 1)"
         set content [alkaid_xml_set_named_block_enablement \
             $content parameter $name parameterInfo PARAM_ENABLEMENT $dependency false changed]
     }
@@ -927,7 +1062,7 @@ proc ensure_alkaid_axi_cache_component_parameters {component_xml} {
         set fp [open $component_xml w]
         puts -nonewline $fp $content
         close $fp
-        puts "Registered AXI pingpong and data-cache IP parameters in $component_xml"
+        puts "Registered AXI pingpong and cache IP parameters in $component_xml"
     }
 }
 
@@ -955,11 +1090,12 @@ proc alkaid_axi_cache_xgui_model_param_proc {name} {
 }
 
 proc alkaid_axi_cache_xgui_param_enable_proc {name} {
-    return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.ENABLE_DCACHE } {
-  set cache_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.ENABLE_DCACHE}]]
+    set enable_parameter [alkaid_axi_cache_geometry_enable_parameter $name]
+    return [format {proc update_PARAM_ENABLEMENT.%s { PARAM_ENABLEMENT.%s PARAM_VALUE.%s } {
+  set cache_on [alkaid_xgui_bool_to_enable [get_property value ${PARAM_VALUE.%s}]]
   set_property enabled $cache_on ${PARAM_ENABLEMENT.%s}
 }
-} $name $name $name]
+} $name $name $enable_parameter $enable_parameter $name]
 }
 
 proc ensure_alkaid_axi_cache_xgui_parameters {xgui_tcl} {
@@ -1038,7 +1174,7 @@ proc ensure_alkaid_axi_cache_xgui_parameters {xgui_tcl} {
         set fp [open $xgui_tcl w]
         puts -nonewline $fp $content
         close $fp
-        puts "Registered AXI pingpong and data-cache XGUI parameters in $xgui_tcl"
+        puts "Registered AXI pingpong and cache XGUI parameters in $xgui_tcl"
     }
 }
 
@@ -1089,15 +1225,15 @@ proc alkaid_synth_strategy_default {} {
 }
 
 proc alkaid_synth_run_strategy_from_directive {directive} {
-    if {$directive eq ""} {
-        return ""
+    set lower [string tolower $directive]
+    if {[string match "areaoptimized*" $lower]} {
+        return "Flow_AreaOptimized_high"
     }
 
-    set lower [string tolower $directive]
-    if {$lower eq "default"} {
-        return "Vivado Synthesis Defaults"
-    }
-    return "Flow_$directive"
+    # A synthesis directive is not necessarily a project strategy.  Avoid
+    # generating unsupported Flow_<directive> names; callers may still set
+    # VIVADO_SYN_STRATEGY explicitly when they need a named strategy.
+    return ""
 }
 
 proc alkaid_synth_control_set_threshold_from_directive {directive} {
@@ -2881,22 +3017,13 @@ proc env_or_default {name default_value} {
     return $default_value
 }
 
-proc require_consistent_clock_environment {} {
-    set core_clk_mhz [env_or_default VIVADO_CORE_CLK_MHZ ""]
-    set clk_period [env_or_default VIVADO_OOC_CLK_PERIOD ""]
+proc require_clock_wizard_output_frequency {} {
+    set core_clk_mhz [env_or_default VIVADO_CLOCK_WIZ_OUTPUT_MHZ ""]
 
     if {![string is double -strict $core_clk_mhz] || $core_clk_mhz <= 0.0} {
-        error "VIVADO_CORE_CLK_MHZ must be a positive number, got '$core_clk_mhz'"
+        error "VIVADO_CLOCK_WIZ_OUTPUT_MHZ must be a positive number, got '$core_clk_mhz'"
     }
-    if {![string is double -strict $clk_period] || $clk_period <= 0.0} {
-        error "VIVADO_OOC_CLK_PERIOD must be a positive number, got '$clk_period'"
-    }
-
-    set expected_period [expr {1000.0 / double($core_clk_mhz)}]
-    if {abs(double($clk_period) - $expected_period) > 1.0e-9} {
-        error "Clock mismatch: VIVADO_CORE_CLK_MHZ=$core_clk_mhz requires ${expected_period}ns, got VIVADO_OOC_CLK_PERIOD=${clk_period}ns"
-    }
-    return [list $core_clk_mhz $clk_period]
+    return $core_clk_mhz
 }
 
 proc configure_verilog_defines {} {
@@ -2979,6 +3106,24 @@ proc set_bd_config_if_present {cell feature value} {
     puts "Set [get_property NAME $cell] $property_name = $value"
 }
 
+proc remove_retired_tage_shared_write_index_bd_config {} {
+    set cell [alkaid_soc_bd_cell]
+    if {$cell eq ""} {
+        return
+    }
+
+    set property_name CONFIG.ENABLE_BPU_TAGE_SHARED_WRITE_INDEX
+    if {[lsearch -exact [list_property $cell] $property_name] < 0} {
+        return
+    }
+
+    if {[catch {reset_property $property_name $cell} msg]} {
+        puts "WARNING: could not reset [get_property NAME $cell] $property_name: $msg"
+    } else {
+        puts "Reset retired [get_property NAME $cell] $property_name"
+    }
+}
+
 proc set_run_property_if_present {run_obj prop_name prop_value} {
     if {[llength $run_obj] == 0 || $prop_value eq ""} {
         return
@@ -3050,7 +3195,11 @@ proc configure_alkaid_synth_runs {} {
         if {[llength $run_obj] == 0} {
             continue
         }
-        set_run_property_if_present $run_obj strategy $strategy
+        if {$strategy ne ""} {
+            set_run_property_if_present $run_obj strategy $strategy
+        } else {
+            reset_run_property_if_present $run_obj strategy
+        }
         set_run_property_if_present $run_obj STEPS.SYNTH_DESIGN.ARGS.DIRECTIVE $directive
         set_run_property_if_present $run_obj \
             STEPS.SYNTH_DESIGN.ARGS.CONTROL_SET_OPT_THRESHOLD $control_set_threshold
@@ -3062,7 +3211,8 @@ proc configure_alkaid_profile_clock {} {
     if {$pipeline_stages ni {3 4 5}} {
         error "Unsupported PIPELINE_STAGES '$pipeline_stages'; use 3, 4 or 5"
     }
-    lassign [require_consistent_clock_environment] core_clk_mhz clk_period
+    set core_clk_mhz [require_clock_wizard_output_frequency]
+    set clk_period [expr {1000.0 / double($core_clk_mhz)}]
 
     set clk_wizards [get_bd_cells -quiet -hier \
         -filter {VLNV =~ "xilinx.com:ip:clk_wiz:*"}]
@@ -3108,7 +3258,6 @@ proc configure_alkaid_feature_parameters {} {
     }
 
     set xlen [verilog_define_value XLEN 32]
-    set enable_rv64 [expr {$xlen eq "64" ? 1 : 0}]
     set enable_perip_gpio0 [verilog_define_bool ENABLE_PERIP_GPIO0 1]
     set enable_perip_timer [verilog_define_bool ENABLE_PERIP_TIMER 0]
     set enable_perip_spi [verilog_define_bool ENABLE_PERIP_SPI 0]
@@ -3125,6 +3274,8 @@ proc configure_alkaid_feature_parameters {} {
     set pipeline_stages [verilog_define_value PIPELINE_STAGES 5]
     set m0_axi_pingpong_stages [verilog_define_value M0_AXI_PINGPONG_STAGES 0]
     set m1_axi_pingpong_stages [verilog_define_value M1_AXI_PINGPONG_STAGES 0]
+    set enable_icache [verilog_define_bool ENABLE_ICACHE 0]
+    set icache_entries [verilog_define_value ICACHE_ENTRIES 64]
     set enable_dcache [verilog_define_bool ENABLE_DCACHE 0]
     set dcache_entries [verilog_define_value DCACHE_ENTRIES 64]
 
@@ -3140,6 +3291,16 @@ proc configure_alkaid_feature_parameters {} {
         }
     }
 
+    if {$enable_icache ni {0 1}} {
+        error "Unsupported ENABLE_ICACHE '$enable_icache'; use 0 or 1"
+    }
+    if {$enable_icache} {
+        if {![string is integer -strict $icache_entries] ||
+                $icache_entries < 2 || $icache_entries > 1024 ||
+                ($icache_entries & ($icache_entries - 1)) != 0} {
+            error "Unsupported ICACHE_ENTRIES '$icache_entries'; use a power of two from 2 through 1024"
+        }
+    }
     if {$enable_dcache ni {0 1}} {
         error "Unsupported ENABLE_DCACHE '$enable_dcache'; use 0 or 1"
     }
@@ -3163,7 +3324,6 @@ proc configure_alkaid_feature_parameters {} {
 
     set feature_values [list \
         PIPELINE_STAGES $pipeline_stages \
-        ENABLE_RV64 $enable_rv64 \
         ENABLE_ZBA [verilog_define_bool ENABLE_ZBA 0] \
         ENABLE_ZBB [verilog_define_bool ENABLE_ZBB 0] \
         ENABLE_ZBS [verilog_define_bool ENABLE_ZBS 0] \
@@ -3175,6 +3335,8 @@ proc configure_alkaid_feature_parameters {} {
         LSU_HOT_CACHE_DEPTH [verilog_define_value LSU_HOT_CACHE_DEPTH 2] \
         M0_AXI_PINGPONG_STAGES $m0_axi_pingpong_stages \
         M1_AXI_PINGPONG_STAGES $m1_axi_pingpong_stages \
+        ENABLE_ICACHE $enable_icache \
+        ICACHE_ENTRIES $icache_entries \
         ENABLE_DCACHE $enable_dcache \
         DCACHE_ENTRIES $dcache_entries \
         INIT_ITCM $init_itcm \
@@ -3219,7 +3381,11 @@ proc configure_alkaid_feature_parameters {} {
             puts "Skip [get_property NAME $cell] CONFIG.$feature; ENABLE_LSU_HOT_CACHE is disabled"
             continue
         }
-        if {$feature in [alkaid_axi_cache_geometry_param_names] && !$enable_dcache} {
+        if {$feature eq "ICACHE_ENTRIES" && !$enable_icache} {
+            puts "Skip [get_property NAME $cell] CONFIG.$feature; ENABLE_ICACHE is disabled"
+            continue
+        }
+        if {$feature eq "DCACHE_ENTRIES" && !$enable_dcache} {
             puts "Skip [get_property NAME $cell] CONFIG.$feature; ENABLE_DCACHE is disabled"
             continue
         }
@@ -3418,7 +3584,7 @@ proc remove_stale_alkaid_soc_products {project_path} {
 }
 
 set ip_repo_dir [file dirname $ip_repo_src]
-require_consistent_clock_environment
+require_clock_wizard_output_frequency
 set ip_component_xml [file join $ip_repo_dir component.xml]
 set ip_xgui_tcl [alkaid_xgui_tcl_path $ip_repo_dir]
 ensure_alkaid_component_identity $ip_component_xml
@@ -3426,6 +3592,8 @@ remove_duplicate_perip_top_sources $ip_component_xml
 remove_stale_ooo_component_sources $ip_component_xml $ip_repo_src
 remove_stale_ooo_component_parameters $ip_component_xml
 remove_stale_ooo_xgui_parameters $ip_xgui_tcl
+remove_retired_tage_shared_write_index_component_parameters $ip_component_xml
+remove_retired_tage_shared_write_index_xgui_parameters $ip_xgui_tcl
 migrate_retired_p6_cache_component_parameters $ip_component_xml
 migrate_retired_p6_cache_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_pipeline_component_parameters $ip_component_xml
@@ -3452,15 +3620,31 @@ ensure_component_source_file $ip_component_xml \
 ensure_component_source_file $ip_component_xml \
     "src/ifu_c_stream.sv" "src/rvc_decompressor.sv"
 ensure_component_source_file $ip_component_xml \
-    "src/enhanced_bpu.sv" "src/sbpu.sv"
+    "src/gnrl_ram_1r1w_async.sv" "src/sbpu.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/gnrl_ram_2r1w_async.sv" "src/gnrl_ram_1r1w_async.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/gnrl_ram_4r1w_async.sv" "src/gnrl_ram_2r1w_async.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/enhanced_bpu.sv" "src/gnrl_ram_4r1w_async.sv"
 ensure_component_source_file $ip_component_xml \
     "src/hot_cache_pending_match.sv" "src/dispatch.sv"
 ensure_component_source_file $ip_component_xml \
     "src/axi_lite_pingpong.sv" "src/axi_interconnect.sv"
 ensure_component_source_file $ip_component_xml \
-    "src/axi_lite_dcache.sv" "src/axi_lite_pingpong.sv"
+    "src/axi_lite_cache_rw.sv" "src/axi_lite_pingpong.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/axi_lite_read_cache_single.sv" "src/axi_lite_cache_rw.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/axi_lite_read_cache_overlap.sv" "src/axi_lite_read_cache_single.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/axi_lite_read_cache.sv" "src/axi_lite_read_cache_overlap.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/axi_lite_dcache.sv" "src/axi_lite_read_cache.sv"
 remove_stale_alkaid_soc_ip_cache_dirs $project_path
 
+remove_duplicate_project_msg_rules $project_path "17-179"
+configure_preproject_sync_notice_policy
 open_project $project_path
 configure_verilog_defines
 set_property ip_repo_paths [list $ip_repo_dir] [current_project]
@@ -3489,6 +3673,7 @@ if {[llength $alkaid_ips] > 0} {
 }
 
 upgrade_alkaid_bd_cells
+remove_retired_tage_shared_write_index_bd_config
 configure_alkaid_feature_parameters
 refresh_alkaid_soc_cell_ports_if_needed
 configure_alkaid_feature_parameters
@@ -3521,9 +3706,16 @@ mirror_ip_user_shared_to_generated $project_path
 ensure_generated_ip_source_files $project_path "exu_bypass_bank.sv" "exu_bru.sv"
 ensure_generated_ip_source_files $project_path "rvc_decompressor.sv" "ifu.sv"
 ensure_generated_ip_source_files $project_path "ifu_c_stream.sv" "rvc_decompressor.sv"
-ensure_generated_ip_source_files $project_path "enhanced_bpu.sv" "sbpu.sv"
+ensure_generated_ip_source_files $project_path "gnrl_ram_1r1w_async.sv" "sbpu.sv"
+ensure_generated_ip_source_files $project_path "gnrl_ram_2r1w_async.sv" "gnrl_ram_1r1w_async.sv"
+ensure_generated_ip_source_files $project_path "gnrl_ram_4r1w_async.sv" "gnrl_ram_2r1w_async.sv"
+ensure_generated_ip_source_files $project_path "enhanced_bpu.sv" "gnrl_ram_4r1w_async.sv"
 ensure_generated_ip_source_files $project_path "axi_lite_pingpong.sv" "axi_interconnect.sv"
-ensure_generated_ip_source_files $project_path "axi_lite_dcache.sv" "axi_lite_pingpong.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_cache_rw.sv" "axi_lite_pingpong.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_read_cache_single.sv" "axi_lite_cache_rw.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_read_cache_overlap.sv" "axi_lite_read_cache_single.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_read_cache.sv" "axi_lite_read_cache_overlap.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_dcache.sv" "axi_lite_read_cache.sv"
 remove_generated_duplicate_perip_top_sources $project_path
 sync_current_ipshared $project_path $ip_repo_src
 remove_stale_alkaid_soc_products $project_path

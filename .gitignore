@@ -33,6 +33,9 @@ ucli.key
 *.log
 *.log.*
 /fullexclude*.line
+/fullexclude.*
+/fullexclude_module.*
+/verif/csrc/
 /deps/hardware-level/wget-log*
 /novas.rc
 /vdCov.conf

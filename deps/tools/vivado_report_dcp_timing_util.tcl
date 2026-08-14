@@ -8,17 +8,22 @@ if {$rpt_dir eq ""} {
     set rpt_dir "[file rootname $dcp_path]_reports"
 }
 
-set clk_period [lindex $argv 2]
-if {$clk_period eq ""} {
-    set clk_period 10.000
-}
-
-set force_clk_name [lindex $argv 3]
-set force_clk_target [lindex $argv 4]
 set timing_max_paths 2000
 set timing_nworst 20
 set script_dir [file dirname [file normalize [info script]]]
 set timing_dedup_script [file join $script_dir dedup_vivado_timing_paths.py]
+
+set vivado_max_threads 3
+if {[info exists ::env(VIVADO_MAX_THREADS)] &&
+    [string is integer -strict $::env(VIVADO_MAX_THREADS)] &&
+    $::env(VIVADO_MAX_THREADS) > 0} {
+    set vivado_max_threads $::env(VIVADO_MAX_THREADS)
+}
+if {[catch {set_param general.maxThreads $vivado_max_threads} msg]} {
+    puts "WARNING: failed to set Vivado general.maxThreads=$vivado_max_threads: $msg"
+} else {
+    puts "Set Vivado general.maxThreads = $vivado_max_threads"
+}
 
 proc dedup_timing_report {dedup_script rpt_path} {
     if {![file exists $rpt_path]} {
@@ -39,32 +44,8 @@ proc dedup_timing_report {dedup_script rpt_path} {
 file mkdir $rpt_dir
 open_checkpoint $dcp_path
 
-if {$force_clk_name ne ""} {
-    if {$force_clk_target eq ""} {
-        error "Forced clock target is required when forcing a clock period"
-    }
-
-    set force_clk_targets [get_pins -hierarchical -quiet $force_clk_target]
-    if {[llength $force_clk_targets] == 0} {
-        set force_clk_targets [get_ports -quiet $force_clk_target]
-    }
-    if {[llength $force_clk_targets] == 0} {
-        error "Forced clock target '$force_clk_target' not found"
-    }
-
-    # Vivado has no delete_clocks command. A user clock on the same source
-    # intentionally overrides the auto-generated clock for timing rechecks.
-    create_clock -name $force_clk_name -period $clk_period [lindex $force_clk_targets 0]
-}
-
 if {[llength [get_clocks -quiet]] == 0} {
-    set clk_ports [get_ports -quiet clk]
-    if {[llength $clk_ports] == 0} {
-        set clk_ports [get_ports -quiet *clk*]
-    }
-    if {[llength $clk_ports] > 0} {
-        create_clock -name core_clk -period $clk_period [lindex $clk_ports 0]
-    }
+    error "Checkpoint has no timing clocks; report the complete clock-wizard-constrained design instead of adding a manual clock."
 }
 
 report_clocks -file [file join $rpt_dir clocks.rpt]

@@ -11,7 +11,19 @@ if {$run_name eq ""} {
 set to_step [lindex $argv 2]
 set jobs [lindex $argv 3]
 if {$jobs eq ""} {
-    set jobs 2
+    set jobs 3
+}
+if {![string is integer -strict $jobs] || $jobs < 1} {
+    error "Vivado thread count must be a positive integer, got '$jobs'"
+}
+
+# `launch_runs -jobs` only bounds concurrent project runs.  Synthesis,
+# implementation and timing analysis have their own internal worker pool, so
+# bind it explicitly as well.  Keep the same value for both controls.
+if {[catch {set_param general.maxThreads $jobs} msg]} {
+    puts "WARNING: failed to set Vivado general.maxThreads=$jobs: $msg"
+} else {
+    puts "Set Vivado general.maxThreads = $jobs"
 }
 
 proc env_or_default {name default_value} {
@@ -33,20 +45,81 @@ proc set_run_property_if_present {run_obj prop_name prop_value} {
     }
 }
 
+# Project runs persist properties across invocations.  Optional synthesis
+# switches must therefore be reset explicitly when the caller does not set
+# them; otherwise an earlier experiment (for example -no_lc) silently leaks
+# into a later matrix result.
+proc reset_run_property_if_present {run_obj prop_name} {
+    if {[catch {reset_property $prop_name $run_obj} msg]} {
+        puts "WARNING: failed to reset $prop_name on [get_property NAME $run_obj]: $msg"
+    } else {
+        puts "Reset [get_property NAME $run_obj] $prop_name"
+    }
+}
+
+# These are Vivado implementation-policy notices, not unresolved RTL
+# diagnostics.  8-7129 is emitted for intentionally optional interface pins
+# after a parameterized feature is compiled out; consuming every such pin only
+# to silence the message would add logic to the measured design.  8-6841 is
+# the 7-series mapper reporting its selected single-write-enable BRAM form;
+# forcing ByteWide decomposition increases LUT use.  8-7080 merely states
+# that this particular run does not meet Vivado's optional parallel-synthesis
+# partition criteria while the caller still intentionally uses its requested
+# three-thread limit.  The proc_sys_reset BD IP has four fixed optional reset
+# outputs; Alkaid intentionally consumes only interconnect_aresetn, and the
+# generated wrapper reports those omitted ports as 8-7071/8-7023 even though
+# their logic is safely trimmed.  Keep all actionable RTL and XDC warnings
+# visible.
+proc configure_known_tool_notice_policy {} {
+    foreach message_id [list \
+        {Synth 8-7129} {Synth 8-6841} {Synth 8-7080} \
+        {Synth 8-7071} {Synth 8-7023}] {
+        # Message rules are stored in the project.  Remove the prior rule
+        # before restoring this documented policy so repeated native make
+        # invocations do not themselves emit Common 17-1361.
+        catch {reset_msg_config -quiet -id $message_id -suppress}
+        set_msg_config -id $message_id -suppress
+    }
+}
+
+# Board pin, bitstream and reset-port constraints are implementation-only.
+# The clock wizard's in-context XDC is the authoritative synthesis clock
+# source.  Keeping board XDC out of synthesis prevents black-box constraint
+# diagnostics and duplicate sys_clk definitions while preserving every board
+# constraint for implementation.  Support both the maintained project name
+# and the fresh-project generator name.
+proc configure_board_constraint_usage {} {
+    set constrsets [get_filesets -quiet constrs_1]
+    if {[llength $constrsets] == 0} {
+        return
+    }
+
+    foreach xdc_file [get_files -quiet -of_objects [lindex $constrsets 0]] {
+        set base_name [file tail [get_property NAME $xdc_file]]
+        if {$base_name ni {con_1.xdc alkaid_a200t_board_clock.xdc}} {
+            continue
+        }
+        set_property USED_IN_SYNTHESIS false $xdc_file
+        set_property USED_IN_IMPLEMENTATION true $xdc_file
+        puts "Set board constraint $base_name implementation-only; clk_wiz XDC remains active for synthesis"
+    }
+}
+
 proc alkaid_synth_strategy_default {} {
     return "AreaOptimized_high"
 }
 
 proc alkaid_synth_run_strategy_from_directive {directive} {
-    if {$directive eq ""} {
-        return ""
+    set lower [string tolower $directive]
+    if {[string match "areaoptimized*" $lower]} {
+        return "Flow_AreaOptimized_high"
     }
 
-    set lower [string tolower $directive]
-    if {$lower eq "default"} {
-        return "Vivado Synthesis Defaults"
-    }
-    return "Flow_$directive"
+    # Synthesis directives and project strategies are separate Vivado enums.
+    # Do not manufacture a Flow_<directive> strategy: for example,
+    # PerformanceOptimized is a valid directive but not a Vivado-2024 flow
+    # strategy.  An explicit VIVADO_SYN_STRATEGY remains supported.
+    return ""
 }
 
 proc alkaid_synth_control_set_threshold_from_directive {directive} {
@@ -117,7 +190,11 @@ proc configure_synth_run {run_name} {
     set resource_sharing [env_or_default VIVADO_SYN_RESOURCE_SHARING ""]
     set no_lc [env_or_default VIVADO_SYN_NO_LC ""]
 
-    set_run_property_if_present $run_obj strategy $strategy
+    if {$strategy ne ""} {
+        set_run_property_if_present $run_obj strategy $strategy
+    } else {
+        reset_run_property_if_present $run_obj strategy
+    }
     if {$directive ne ""} {
         set_run_property_if_present $run_obj STEPS.SYNTH_DESIGN.ARGS.DIRECTIVE $directive
     }
@@ -125,9 +202,13 @@ proc configure_synth_run {run_name} {
         STEPS.SYNTH_DESIGN.ARGS.CONTROL_SET_OPT_THRESHOLD $control_set_threshold
     if {$resource_sharing ne ""} {
         set_run_property_if_present $run_obj STEPS.SYNTH_DESIGN.ARGS.RESOURCE_SHARING $resource_sharing
+    } else {
+        reset_run_property_if_present $run_obj STEPS.SYNTH_DESIGN.ARGS.RESOURCE_SHARING
     }
     if {$no_lc ne ""} {
         set_run_property_if_present $run_obj STEPS.SYNTH_DESIGN.ARGS.NO_LC $no_lc
+    } else {
+        reset_run_property_if_present $run_obj STEPS.SYNTH_DESIGN.ARGS.NO_LC
     }
 
     set define_opts [verilog_define_synth_options]
@@ -159,6 +240,11 @@ proc configure_impl_run {run_name} {
         set_run_property_if_present $run_obj STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE $route_directive
     }
     if {$post_route_phys_opt_directive ne ""} {
+        # A directive alone does not enable this optional implementation
+        # stage in a project run.  Keep it explicitly enabled whenever the
+        # caller requests one, otherwise generated impl scripts stop at
+        # route_design even though the Makefile asks for post-route physopt.
+        set_run_property_if_present $run_obj STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true
         set_run_property_if_present $run_obj STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE $post_route_phys_opt_directive
     } else {
         set_run_property_if_present $run_obj STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED false
@@ -222,16 +308,45 @@ proc reset_run_if_present {run_name} {
     }
 }
 
-proc configure_ooc_clock_constraint {run_name project_path} {
-    set clk_period [env_or_default VIVADO_OOC_CLK_PERIOD ""]
-    if {$clk_period eq ""} {
-        return
+proc clock_wizard_output_frequency {} {
+    # open_project does not make a block design current.  Load the Alkaid BD
+    # explicitly so the OOC-only constraint is derived from the same clock
+    # wizard that constrains the complete implementation.
+    set bd_files [get_files -quiet */alkaid_soc_t1.bd]
+    if {[llength $bd_files] == 0} {
+        set bd_files [get_files -quiet *alkaid_soc_t1.bd]
     }
-    if {![string is double -strict $clk_period] || $clk_period <= 0.0} {
-        error "VIVADO_OOC_CLK_PERIOD must be a positive number, got '$clk_period'"
+    if {[llength $bd_files] != 1} {
+        error "Expected exactly one alkaid_soc_t1.bd in the project, found [llength $bd_files]"
+    }
+    open_bd_design [lindex $bd_files 0]
+
+    set clk_wizards [get_bd_cells -quiet -hier \
+        -filter {VLNV =~ "xilinx.com:ip:clk_wiz:*"}]
+    if {[llength $clk_wizards] != 1} {
+        error "Expected exactly one clock wizard in the block design, found [llength $clk_wizards]"
     }
 
-    set clk_period [format "%.3f" $clk_period]
+    set clk_wiz [lindex $clk_wizards 0]
+    set output_property CONFIG.CLKOUT1_REQUESTED_OUT_FREQ
+    if {[lsearch -exact [list_property $clk_wiz] $output_property] < 0} {
+        error "Clock wizard [get_property NAME $clk_wiz] has no $output_property property"
+    }
+
+    set core_clk_mhz [get_property $output_property $clk_wiz]
+    if {![string is double -strict $core_clk_mhz] || $core_clk_mhz <= 0.0} {
+        error "Clock wizard output frequency must be positive, got '$core_clk_mhz'"
+    }
+    return $core_clk_mhz
+}
+
+proc configure_ooc_clock_constraint {run_name project_path} {
+    set core_clk_mhz [clock_wizard_output_frequency]
+
+    # The standalone core has no clock wizard. Derive this synthesis-only
+    # constraint from the configured block-design wizard; the complete design
+    # itself is constrained only by the wizard's generated clock.
+    set clk_period [format "%.3f" [expr {1000.0 / double($core_clk_mhz)}]]
     set project_dir [file dirname [file normalize $project_path]]
     set constrset_name alkaid_core_ooc_timing
     set constrsets [get_filesets -quiet $constrset_name]
@@ -245,7 +360,7 @@ proc configure_ooc_clock_constraint {run_name project_path} {
     file mkdir $xdc_dir
     set xdc_path [file join $xdc_dir alkaid_core_ooc_timing.xdc]
     set fp [open $xdc_path w]
-    puts $fp "# Timing constraint for the Alkaid core out-of-context synthesis run."
+    puts $fp "# Derived from clk_wiz_0 CLKOUT1_REQUESTED_OUT_FREQ=$core_clk_mhz MHz."
     puts $fp "create_clock -name core_clk -period $clk_period \[get_ports clk\]"
     close $fp
 
@@ -292,6 +407,8 @@ proc materialize_alkaid_ooc_run {run_name} {
 }
 
 open_project $project_path
+configure_known_tool_notice_policy
+configure_board_constraint_usage
 set alkaid_ip_repo_dir [env_or_default VIVADO_ALKAID_IP_REPO_DIR ""]
 if {$alkaid_ip_repo_dir ne ""} {
     set_property ip_repo_paths [list $alkaid_ip_repo_dir] [current_project]

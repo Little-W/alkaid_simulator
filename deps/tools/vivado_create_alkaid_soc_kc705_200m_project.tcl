@@ -1,6 +1,6 @@
 set project_dir [lindex $argv 0]
 if {$project_dir eq ""} {
-    set project_dir "build/vivado_7k325t_200m"
+    set project_dir "build/vivado_a200t"
 }
 
 set ip_repo_dir [lindex $argv 1]
@@ -15,22 +15,35 @@ if {$bd_tcl eq ""} {
 
 set part_name [lindex $argv 3]
 if {$part_name eq ""} {
-    set part_name "xc7k325tffg900-2"
+    set part_name "xc7a200tfbg484-3"
 }
 
 set board_part [lindex $argv 4]
 if {$board_part eq ""} {
-    set board_part "xilinx.com:kc705:part0:1.7"
+    # The A200T board used by this project has no installed Vivado board part.
+    set board_part ""
 }
 
 set sys_clk_mhz [lindex $argv 5]
 if {$sys_clk_mhz eq ""} {
-    set sys_clk_mhz 100.000
+    set sys_clk_mhz 50.000
 }
 
 set core_clk_mhz [lindex $argv 6]
 if {$core_clk_mhz eq ""} {
-    set core_clk_mhz 200.000
+    set core_clk_mhz 150.000
+}
+
+set vivado_max_threads 3
+if {[info exists ::env(VIVADO_MAX_THREADS)] &&
+    [string is integer -strict $::env(VIVADO_MAX_THREADS)] &&
+    $::env(VIVADO_MAX_THREADS) > 0} {
+    set vivado_max_threads $::env(VIVADO_MAX_THREADS)
+}
+if {[catch {set_param general.maxThreads $vivado_max_threads} msg]} {
+    puts "WARNING: failed to set Vivado general.maxThreads=$vivado_max_threads: $msg"
+} else {
+    puts "Set Vivado general.maxThreads = $vivado_max_threads"
 }
 
 proc set_property_if_present {obj prop value} {
@@ -46,44 +59,29 @@ proc set_property_if_present {obj prop value} {
     }
 }
 
-proc pipeline_mmcm_config {sys_clk_mhz core_clk_mhz} {
-    if {abs(double($sys_clk_mhz) - 100.0) > 0.001} {
-        error "The KC705 pipeline profiles require a 100 MHz board input"
-    }
-
-    foreach profile {
-        {75.0  9.0 12.0}
-        {125.0 10.0 8.0}
-        {200.0 10.0 5.0}
-        {270.0 10.125 3.750}
-    } {
-        if {abs(double($core_clk_mhz) - [lindex $profile 0]) < 0.001} {
-            return [lrange $profile 1 2]
-        }
-    }
-
-    error "Unsupported pipeline clock '$core_clk_mhz' MHz; use 75, 125, 200 or 270"
-}
-
 proc configure_clk_wizard {sys_clk_mhz core_clk_mhz} {
+    if {![string is double -strict $sys_clk_mhz] || $sys_clk_mhz <= 0.0} {
+        error "Board clock frequency must be positive, got '$sys_clk_mhz'"
+    }
+    if {![string is double -strict $core_clk_mhz] || $core_clk_mhz <= 0.0} {
+        error "Core clock frequency must be positive, got '$core_clk_mhz'"
+    }
+
     set clk_wiz [get_bd_cells -quiet clk_wiz_0]
     if {[llength $clk_wiz] == 0} {
         error "clk_wiz_0 not found in block design"
     }
     set clk_wiz [lindex $clk_wiz 0]
 
-    lassign [pipeline_mmcm_config $sys_clk_mhz $core_clk_mhz] \
-        feedback_mult output_divide
+    # Let Clocking Wizard select a legal MMCM solution.  The requested output
+    # frequency creates the generated-clock timing constraint for the complete
+    # block design; no core-period XDC or profile-specific MMCM table is used.
     foreach setting [list \
         [list CONFIG.PRIM_IN_FREQ $sys_clk_mhz] \
-        [list CONFIG.CLKIN1_JITTER_PS 100.0] \
+        [list CONFIG.CLKIN1_JITTER_PS 200.0] \
         [list CONFIG.CLKOUT1_REQUESTED_OUT_FREQ $core_clk_mhz] \
-        [list CONFIG.MMCM_DIVCLK_DIVIDE 1] \
-        [list CONFIG.MMCM_CLKFBOUT_MULT_F $feedback_mult] \
-        [list CONFIG.MMCM_CLKOUT0_DIVIDE_F $output_divide] \
         [list CONFIG.NUM_OUT_CLKS 1] \
         [list CONFIG.CLKOUT2_USED false] \
-        [list CONFIG.RESET_PORT resetn] \
         [list CONFIG.RESET_TYPE ACTIVE_LOW] \
     ] {
         set_property_if_present $clk_wiz [lindex $setting 0] [lindex $setting 1]
@@ -181,19 +179,23 @@ save_bd_design
 
 set xdc_dir [file join $project_dir rv_test.srcs constrs_1 new]
 file mkdir $xdc_dir
-set core_clk_label [format "%.0f" [expr {double($core_clk_mhz)}]]
-set xdc_file [file join $xdc_dir "alkaid_kc705_${core_clk_label}m.xdc"]
+set xdc_file [file join $xdc_dir "alkaid_a200t_board_clock.xdc"]
 set sys_clk_period [format "%.3f" [expr {1000.0 / double($sys_clk_mhz)}]]
 set fp [open $xdc_file w]
-puts $fp "# Alkaid KC705/7k325t ${core_clk_label} MHz core timing target"
-puts $fp "# sys_clk is a ${sys_clk_mhz} MHz board input; clk_wiz_0 generates the ${core_clk_mhz} MHz SoC clock."
-puts $fp "create_clock -period $sys_clk_period -name sys_clk \[get_ports sys_clk\]"
+puts $fp "# Alkaid A200T board-level input constraints."
+puts $fp "# sys_clk is a ${sys_clk_mhz} MHz board input; clk_wiz_0 generates the SoC clock."
+puts $fp "# The clock wizard IP owns the synthesis clock constraint."
 puts $fp "set_false_path -from \[get_ports sys_rst_n\]"
 puts $fp "set_property CFGBVS VCCO \[current_design\]"
 puts $fp "set_property CONFIG_VOLTAGE 2.5 \[current_design\]"
 puts $fp "set_property BITSTREAM.GENERAL.COMPRESS true \[current_design\]"
 close $fp
 add_files -fileset constrs_1 -norecurse $xdc_file
+set xdc_obj [lindex [get_files -quiet $xdc_file] 0]
+if {$xdc_obj ne ""} {
+    set_property USED_IN_SYNTHESIS false $xdc_obj
+    set_property USED_IN_IMPLEMENTATION true $xdc_obj
+}
 
 generate_target all $bd_file
 set wrapper_file [file join $project_dir rv_test.gen sources_1 bd alkaid_soc_t1 hdl alkaid_soc_t1_wrapper.v]
@@ -207,6 +209,6 @@ update_compile_order -fileset sources_1
 
 close_project
 
-puts "Created Alkaid KC705/7k325t project: [file join $project_dir rv_test.xpr]"
+puts "Created Alkaid A200T project: [file join $project_dir rv_test.xpr]"
 puts "Input clock: ${sys_clk_mhz} MHz"
 puts "Clock wizard output target: ${core_clk_mhz} MHz"
