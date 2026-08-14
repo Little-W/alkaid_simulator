@@ -9,14 +9,12 @@ module enhanced_bpu_cov_tb;
     logic clk = 1'b0;
     logic rst_n;
     logic [`INST_ADDR_WIDTH-1:0] pc_i;
-    logic [`INST_ADDR_WIDTH-1:0] pc_next_i;
     logic pc_valid_i;
     logic lookup_advance_i;
-    logic lookup_recovery_valid_i;
-    logic lookahead_alt_valid_i;
-    logic [`INST_ADDR_WIDTH-1:0] lookahead_alt_pc_i;
-    logic [1:0] lookahead_alt_ghr_i;
-    logic lookahead_alt_select_i;
+    logic suspend_after_jump_token_i;
+    logic [`INST_ADDR_WIDTH-1:0] cond_recovery_pc_i;
+    logic [1:0] cond_recovery_ghr_i;
+    logic cond_recovery_select_i;
     logic fetch_meta_addr_push_i;
     logic fetch_meta_addr_push_ptr_i;
     logic fetch_meta_addr_rd_ptr_i;
@@ -35,9 +33,6 @@ module enhanced_bpu_cov_tb;
 
     wire no_tage_branch_taken_o;
     wire [`INST_ADDR_WIDTH-1:0] no_tage_branch_addr_o;
-    wire no_tage_lookahead_taken_o;
-    wire [`INST_ADDR_WIDTH-1:0] no_tage_lookahead_target_o;
-    wire [`INST_ADDR_WIDTH-1:0] no_tage_lookahead_sequential_o;
     wire no_tage_pred_taken_o;
     wire no_tage_is_pred_branch_o;
     wire no_tage_is_pred_jalr_o;
@@ -51,9 +46,6 @@ module enhanced_bpu_cov_tb;
 
     wire tage_branch_taken_o;
     wire [`INST_ADDR_WIDTH-1:0] tage_branch_addr_o;
-    wire tage_lookahead_taken_o;
-    wire [`INST_ADDR_WIDTH-1:0] tage_lookahead_target_o;
-    wire [`INST_ADDR_WIDTH-1:0] tage_lookahead_sequential_o;
     wire tage_pred_taken_o;
     wire tage_is_pred_branch_o;
     wire tage_is_pred_jalr_o;
@@ -88,19 +80,15 @@ module enhanced_bpu_cov_tb;
         .BPU_TAGE_HIST2(3),
         .BPU_TAGE_HIST3(4)
     ) u_no_tage (
-        .clk(clk), .rst_n(rst_n), .pc_i(pc_i), .pc_next_i(pc_next_i),
-        .pc_valid_i(pc_valid_i), .pc_select_enable_i(pc_valid_i), .lookup_advance_i(lookup_advance_i),
-        .lookup_recovery_valid_i(lookup_recovery_valid_i),
-        .lookup_recovery_sequential_i(pc_next_i),
-        .lookahead_alt_valid_i(lookahead_alt_valid_i),
-        .lookahead_alt_pc_i(lookahead_alt_pc_i),
-        .lookahead_alt_ghr_i(lookahead_alt_ghr_i),
-        .lookahead_alt_select_i(lookahead_alt_select_i),
+        .clk(clk), .rst_n(rst_n), .pc_i(pc_i),
+        .pc_valid_i(pc_valid_i),
+        .lookup_advance_i(lookup_advance_i),
+        .suspend_after_jump_token_i(suspend_after_jump_token_i),
+        .cond_recovery_pc_i(cond_recovery_pc_i),
+        .cond_recovery_ghr_i(cond_recovery_ghr_i),
+        .cond_recovery_select_i(cond_recovery_select_i),
         .branch_taken_o(no_tage_branch_taken_o),
         .branch_addr_o(no_tage_branch_addr_o),
-        .lookahead_taken_o(no_tage_lookahead_taken_o),
-        .lookahead_target_o(no_tage_lookahead_target_o),
-        .lookahead_sequential_o(no_tage_lookahead_sequential_o),
         .pred_taken_o(no_tage_pred_taken_o),
         .is_pred_branch_o(no_tage_is_pred_branch_o),
         .is_pred_jalr_o(no_tage_is_pred_jalr_o),
@@ -142,18 +130,14 @@ module enhanced_bpu_cov_tb;
         .BPU_TAGE_HIST2(3),
         .BPU_TAGE_HIST3(4)
     ) u_tage (
-        .clk(clk), .rst_n(rst_n), .pc_i(pc_i), .pc_next_i(pc_next_i),
-        .pc_valid_i(pc_valid_i), .pc_select_enable_i(pc_valid_i), .lookup_advance_i(lookup_advance_i),
-        .lookup_recovery_valid_i(lookup_recovery_valid_i),
-        .lookup_recovery_sequential_i(pc_next_i),
-        .lookahead_alt_valid_i(lookahead_alt_valid_i),
-        .lookahead_alt_pc_i(lookahead_alt_pc_i),
-        .lookahead_alt_ghr_i(lookahead_alt_ghr_i),
-        .lookahead_alt_select_i(lookahead_alt_select_i),
+        .clk(clk), .rst_n(rst_n), .pc_i(pc_i),
+        .pc_valid_i(pc_valid_i),
+        .lookup_advance_i(lookup_advance_i),
+        .suspend_after_jump_token_i(suspend_after_jump_token_i),
+        .cond_recovery_pc_i(cond_recovery_pc_i),
+        .cond_recovery_ghr_i(cond_recovery_ghr_i),
+        .cond_recovery_select_i(cond_recovery_select_i),
         .branch_taken_o(tage_branch_taken_o), .branch_addr_o(tage_branch_addr_o),
-        .lookahead_taken_o(tage_lookahead_taken_o),
-        .lookahead_target_o(tage_lookahead_target_o),
-        .lookahead_sequential_o(tage_lookahead_sequential_o),
         .pred_taken_o(tage_pred_taken_o),
         .is_pred_branch_o(tage_is_pred_branch_o), .is_pred_jalr_o(tage_is_pred_jalr_o),
         .pred_target_o(tage_pred_target_o), .pred_ghr_o(tage_pred_ghr_o),
@@ -196,14 +180,13 @@ module enhanced_bpu_cov_tb;
         .BPU_TAGE_HIST2(3),
         .BPU_TAGE_HIST3(4)
     ) u_index_fold (
-        .clk(clk), .rst_n(rst_n), .pc_i(pc_i), .pc_next_i(pc_next_i),
-        .pc_valid_i(pc_valid_i), .pc_select_enable_i(pc_valid_i), .lookup_advance_i(lookup_advance_i),
-        .lookup_recovery_valid_i(lookup_recovery_valid_i),
-        .lookup_recovery_sequential_i(pc_next_i),
-        .lookahead_alt_valid_i(lookahead_alt_valid_i),
-        .lookahead_alt_pc_i(lookahead_alt_pc_i),
-        .lookahead_alt_ghr_i(lookahead_alt_ghr_i),
-        .lookahead_alt_select_i(lookahead_alt_select_i),
+        .clk(clk), .rst_n(rst_n), .pc_i(pc_i),
+        .pc_valid_i(pc_valid_i),
+        .lookup_advance_i(lookup_advance_i),
+        .suspend_after_jump_token_i(suspend_after_jump_token_i),
+        .cond_recovery_pc_i(cond_recovery_pc_i),
+        .cond_recovery_ghr_i(cond_recovery_ghr_i),
+        .cond_recovery_select_i(cond_recovery_select_i),
         .fetch_meta_addr_push_i(fetch_meta_addr_push_i),
         .fetch_meta_addr_push_ptr_i(fetch_meta_addr_push_ptr_i),
         .fetch_meta_addr_rd_ptr_i(fetch_meta_addr_rd_ptr_i),
@@ -221,14 +204,12 @@ module enhanced_bpu_cov_tb;
         begin
             @(negedge clk);
             pc_i = {$urandom, 2'b00};
-            pc_next_i = pc_i + (($urandom_range(0, 1) == 0) ? 32'd2 : 32'd4);
             pc_valid_i = $urandom_range(0, 1);
             lookup_advance_i = $urandom_range(0, 1);
-            lookup_recovery_valid_i = $urandom_range(0, 1);
-            lookahead_alt_valid_i = $urandom_range(0, 1);
-            lookahead_alt_pc_i = {$urandom, 1'b0};
-            lookahead_alt_ghr_i = $urandom;
-            lookahead_alt_select_i = $urandom_range(0, 1);
+            suspend_after_jump_token_i = $urandom_range(0, 1);
+            cond_recovery_pc_i = {$urandom, 2'b00};
+            cond_recovery_ghr_i = $urandom;
+            cond_recovery_select_i = $urandom_range(0, 1);
             fetch_meta_addr_push_i = $urandom_range(0, 1);
             fetch_meta_addr_push_ptr_i = $urandom_range(0, 1);
             fetch_meta_addr_rd_ptr_i = $urandom_range(0, 1);
@@ -257,14 +238,12 @@ module enhanced_bpu_cov_tb;
         begin
             @(negedge clk);
             pc_i = pc;
-            pc_next_i = pc + 32'd4;
             pc_valid_i = 1'b1;
             lookup_advance_i = 1'b1;
-            lookup_recovery_valid_i = 1'b0;
-            lookahead_alt_valid_i = 1'b1;
-            lookahead_alt_pc_i = pc;
-            lookahead_alt_ghr_i = update_ghr_i;
-            lookahead_alt_select_i = 1'b1;
+            suspend_after_jump_token_i = 1'b0;
+            cond_recovery_pc_i = pc;
+            cond_recovery_ghr_i = update_ghr_i;
+            cond_recovery_select_i = 1'b1;
             update_valid_i = 1'b1;
             update_pc_i = pc;
             update_target_i = target;
@@ -277,24 +256,23 @@ module enhanced_bpu_cov_tb;
             #1;
             @(negedge clk);
             update_valid_i = 1'b0;
-            lookahead_alt_select_i = 1'b0;
+            cond_recovery_select_i = 1'b0;
         end
     endtask
 
-    task automatic select_alternate_lookup(
-        input logic [`INST_ADDR_WIDTH-1:0] pc
+    task automatic apply_cond_recovery(
+        input logic [`INST_ADDR_WIDTH-1:0] pc,
+        input logic [1:0] ghr
     );
         begin
             @(negedge clk);
             pc_i = pc;
-            pc_next_i = pc + 32'd4;
             pc_valid_i = 1'b1;
             lookup_advance_i = 1'b1;
-            lookup_recovery_valid_i = 1'b0;
-            lookahead_alt_valid_i = 1'b1;
-            lookahead_alt_pc_i = pc;
-            lookahead_alt_ghr_i = 2'b00;
-            lookahead_alt_select_i = 1'b1;
+            suspend_after_jump_token_i = 1'b0;
+            cond_recovery_pc_i = pc;
+            cond_recovery_ghr_i = ghr;
+            cond_recovery_select_i = 1'b1;
             update_valid_i = 1'b0;
             @(posedge clk);
             #1;
@@ -305,14 +283,12 @@ module enhanced_bpu_cov_tb;
     initial begin
         rst_n = 1'b0;
         pc_i = '0;
-        pc_next_i = '0;
         pc_valid_i = 1'b0;
         lookup_advance_i = 1'b0;
-        lookup_recovery_valid_i = 1'b0;
-        lookahead_alt_valid_i = 1'b0;
-        lookahead_alt_pc_i = '0;
-        lookahead_alt_ghr_i = '0;
-        lookahead_alt_select_i = 1'b0;
+        suspend_after_jump_token_i = 1'b0;
+        cond_recovery_pc_i = '0;
+        cond_recovery_ghr_i = '0;
+        cond_recovery_select_i = 1'b0;
         fetch_meta_addr_push_i = 1'b0;
         fetch_meta_addr_push_ptr_i = 1'b0;
         fetch_meta_addr_rd_ptr_i = 1'b0;
@@ -335,22 +311,18 @@ module enhanced_bpu_cov_tb;
         // BTB initialization sweep before training directed entries.
         repeat (132) @(posedge clk);
 
-        // A stale RET tag must not select a return prediction even though the
-        // alternate successor data captures the RAS address by BTB kind.  The
-        // high address bit exercises the narrow final tag-compare group in
-        // the non-compressed, two-entry instance.
+        // 不同高位地址命中同一 BTB 项时，标签不匹配的 RET 不能产生返回预测。
         train_and_lookup(`BPKIND_RET, 32'h0000_0100, 32'h0000_0200,
                          1'b1, 1'b0);
         train_and_lookup(`BPKIND_CALL, 32'h0000_0104, 32'h0000_0200,
                          1'b1, 1'b0);
-        select_alternate_lookup(32'h8000_0100);
+        apply_cond_recovery(32'h8000_0100, 2'b00);
         check_bit("non-c stale ret tag miss not taken", 1'b0,
-                  no_tage_lookahead_taken_o);
+                  no_tage_pred_taken_o);
         check_bit("non-c stale ret tag miss not jalr", 1'b0,
                   no_tage_is_pred_jalr_o);
-        check32("non-c stale ret candidate uses ras",
-                32'h0000_0108,
-                u_no_tage.gen_sequential_lookahead.alt_successor_lookup_pc_r);
+        check_bit("non-c stale ret branch output not taken", 1'b0,
+                  no_tage_branch_taken_o);
 
         // After replacing the entry with the queried tag and restoring the
         // RAS state, a RET must remain a tag-qualified jalr prediction and
@@ -359,13 +331,118 @@ module enhanced_bpu_cov_tb;
                          1'b1, 1'b0);
         train_and_lookup(`BPKIND_CALL, 32'h0000_0104, 32'h0000_0200,
                          1'b1, 1'b0);
-        select_alternate_lookup(32'h8000_0100);
+        apply_cond_recovery(32'h8000_0100, 2'b00);
         check_bit("non-c ret tag hit taken", 1'b1,
-                  no_tage_lookahead_taken_o);
+                  no_tage_pred_taken_o);
         check_bit("non-c ret tag hit jalr", 1'b1,
                   no_tage_is_pred_jalr_o);
         check32("non-c ret tag hit ras target", 32'h0000_0108,
-                no_tage_lookahead_target_o);
+                no_tage_pred_target_o);
+
+        // 在恢复后的顺序地址放置一个 JAL。IFU 的架构 PC 追上 qPC 后，
+        // 该项用于证明普通预测已重新打开。
+        train_and_lookup(`BPKIND_JAL, 32'h8000_0204, 32'h8000_0280,
+                         1'b1, 1'b0);
+
+        // 将一个后向条件分支训练为预测跳转。跳转请求到达时，该分支会使普通
+        // 查询历史暂时前进，随后必须由请求拍保存的 GHR 快照覆盖。
+        train_and_lookup(`BPKIND_BRANCH, 32'h8000_0180, 32'h8000_0140,
+                         1'b1, 1'b1);
+        apply_cond_recovery(32'h8000_0180, 2'b10);
+        check_bit("redirect-window branch predicts taken", 1'b1,
+                  no_tage_pred_taken_o);
+        check_bit("redirect-window initial GHR high bit", 1'b1,
+                  u_no_tage.gen_no_c_predictor_state.query_ghr_q[1]);
+        check_bit("redirect-window initial GHR low bit", 1'b0,
+                  u_no_tage.gen_no_c_predictor_state.query_ghr_q[0]);
+
+        // T0：IFU 尚未输出已寄存的恢复标记。普通查询可以继续前进，但 BPU
+        // 同时保存更新前的 qGHR，供下一周期回滚地址的中性取指使用。
+        check32("jump request initial query PC", 32'h8000_0180,
+                u_no_tage.gen_no_c_predictor_state.query_pc_q);
+        @(negedge clk);
+        pc_i = 32'h8000_0180;
+        pc_valid_i = 1'b1;
+        lookup_advance_i = 1'b1;
+        suspend_after_jump_token_i = 1'b0;
+        cond_recovery_select_i = 1'b0;
+        fetch_meta_addr_push_i = 1'b0;
+        update_valid_i = 1'b0;
+        @(posedge clk);
+        #1;
+        check32("pre-token normal query advances to predicted target", 32'h8000_0140,
+                u_no_tage.gen_no_c_predictor_state.query_pc_q);
+        check_bit("pre-token preserves previous GHR high bit", 1'b1,
+                  u_no_tage.gen_no_c_predictor_state.previous_query_ghr_q[1]);
+        check_bit("pre-token advances current GHR low bit", 1'b1,
+                  u_no_tage.gen_no_c_predictor_state.query_ghr_q[0]);
+        check_bit("pre-token advances current GHR high bit", 1'b0,
+                  u_no_tage.gen_no_c_predictor_state.query_ghr_q[1]);
+
+        // T1：IFU 已在上一拍把 PC 改为预测错误时回滚的地址，并输出一拍恢复标记。
+        // BPU 将 qPC 预置为该地址的 PC+4，关闭预测并向 AXI 元数据写入中性类别。
+        @(negedge clk);
+        pc_i = 32'h8000_0200;
+        pc_valid_i = 1'b1;
+        lookup_advance_i = 1'b0;
+        suspend_after_jump_token_i = 1'b1;
+        fetch_meta_addr_push_i = 1'b1;
+        fetch_meta_addr_push_ptr_i = 1'b0;
+        @(posedge clk);
+        #1;
+        check32("suspend cycle writes rollback sequential query", 32'h8000_0204,
+                u_no_tage.gen_no_c_predictor_state.query_pc_q);
+        check_bit("suspend cycle holds while AXI address is not accepted", 1'b1,
+                  u_no_tage.gen_no_c_predictor_state.suspend_after_jump_hold_q);
+        check_bit("suspend cycle restores saved GHR high bit", 1'b1,
+                  u_no_tage.gen_no_c_predictor_state.query_ghr_q[1]);
+        check_bit("suspend cycle restores saved GHR low bit", 1'b0,
+                  u_no_tage.gen_no_c_predictor_state.query_ghr_q[0]);
+        check_bit("suspend cycle closes branch prediction", 1'b0,
+                  no_tage_pred_taken_o);
+        check_bit("suspend cycle closes branch category", 1'b0,
+                  no_tage_is_pred_branch_o);
+        check_bit("suspend cycle closes jalr category", 1'b0,
+                  no_tage_is_pred_jalr_o);
+        check32("suspend cycle clears prediction target", 32'h0000_0000,
+                no_tage_pred_target_o);
+        check_bit("suspend metadata keeps saved GHR low bit", 1'b0,
+                  u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[0][0]);
+        check_bit("suspend metadata keeps saved GHR high bit", 1'b1,
+                  u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[0][1]);
+        check_bit("suspend metadata clears taken", 1'b0,
+                  u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[0][36]);
+        check_bit("suspend metadata clears branch", 1'b0,
+                  u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[0][35]);
+        check_bit("suspend metadata clears jalr", 1'b0,
+                  u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[0][34]);
+        check32("suspend metadata clears target", 32'h0000_0000,
+                u_no_tage.gen_fetch_meta_fifo.fetch_addr_meta[0][33:2]);
+
+        // AXI 读地址握手接受“预测错误时回滚的地址”后，IFU PC 在同一时钟沿
+        // 更新为 R+4。该握手只释放 BPU 已寄存的背压保持状态；qPC 的数据始终
+        // 来自已寄存 IFU PC 的 PC+4，不由 AXI 信号直接选择。
+        @(negedge clk);
+        pc_i = 32'h8000_0200;
+        lookup_advance_i = 1'b1;
+        suspend_after_jump_token_i = 1'b0;
+        fetch_meta_addr_push_i = 1'b0;
+        @(posedge clk);
+        // 非阻塞赋值模拟 IFU 的 PC 寄存器随该次 AXI 读地址握手同步更新，
+        // 保证 BPU 时钟沿仍看到握手前的回滚地址。
+        pc_i <= 32'h8000_0204;
+        lookup_advance_i <= 1'b0;
+        #1;
+        check32("sequential PC matches query register", 32'h8000_0204,
+                u_no_tage.gen_no_c_predictor_state.query_pc_q);
+        check_bit("sequential PC clears backpressure hold", 1'b0,
+                  u_no_tage.gen_no_c_predictor_state.suspend_after_jump_hold_q);
+        check_bit("sequential PC catches query PC", 1'b0,
+                  u_no_tage.prediction_suspended);
+        check_bit("prediction resumes after sequential PC catches qPC", 1'b1,
+                  no_tage_pred_taken_o);
+        check32("resumed prediction uses sequential address entry", 32'h8000_0280,
+                no_tage_pred_target_o);
 
         train_and_lookup(`BPKIND_BRANCH, 32'h0000_0600, 32'h0000_0580,
                          1'b1, 1'b1);
@@ -411,10 +488,10 @@ module enhanced_bpu_cov_tb;
                   (^no_tage_pred_taken_o === 1'bx));
         check_bit("tage prediction known", 1'b0,
                   (^tage_pred_taken_o === 1'bx));
-        check_bit("no_tage sequence known", 1'b0,
-                  (^no_tage_lookahead_sequential_o === 1'bx));
-        check_bit("tage sequence known", 1'b0,
-                  (^tage_lookahead_sequential_o === 1'bx));
+        check_bit("no_tage target known", 1'b0,
+                  (^no_tage_branch_addr_o === 1'bx));
+        check_bit("tage target known", 1'b0,
+                  (^tage_branch_addr_o === 1'bx));
         finish_case("enhanced_bpu");
     end
 

@@ -160,6 +160,21 @@ PERF_PROBE_BUILD := $(BUILD)/perf_probe
 PERF_PROBE_SIMV := $(PERF_PROBE_BUILD)/simv
 PERF_PROBE_TB := $(VERIF_DIR)/tb/exu_perf_probe_cov_tb.sv
 PERF_PROBE_MINIMUM := 20
+IFU_ENHANCED_RECOVERY_BUILD := $(BUILD)/ifu_enhanced_recovery
+IFU_ENHANCED_RECOVERY_TB := $(VERIF_DIR)/tb/ifu_enhanced_recovery_cov_tb.sv
+IFU_ENHANCED_RECOVERY_BIN := $(IFU_ENHANCED_RECOVERY_BUILD)/obj_dir/Vifu_enhanced_recovery_cov_tb
+IFU_ENHANCED_RECOVERY_SOURCES := \
+	$(RTL_ROOT)/utils/gnrl_dff.sv \
+	$(RTL_ROOT)/utils/gnrl_ram_1r1w_async.sv \
+	$(RTL_ROOT)/utils/gnrl_ram_2r1w_async.sv \
+	$(RTL_ROOT)/utils/gnrl_ram_4r1w_async.sv \
+	$(CORE_RTL)/rvc_decompressor.sv \
+	$(CORE_RTL)/ifu_c_stream.sv \
+	$(CORE_RTL)/ifu_axi_master.sv \
+	$(CORE_RTL)/ifu_ifetch.sv \
+	$(CORE_RTL)/ifu_pipe.sv \
+	$(CORE_RTL)/enhanced_bpu.sv \
+	$(CORE_RTL)/ifu.sv
 
 COV_DIRECTED_ROOT := $(BUILD)/coverage_directed
 EXU_LSU_RECOVERY_BUILD := $(COV_DIRECTED_ROOT)/exu_lsu_state_recovery
@@ -248,6 +263,7 @@ URG_SMOKE_SIMV := $(URG_SMOKE_BUILD)/simv
 	mul-rv32-single-coverage \
 	rvc-rv64-compile rvc-rv64-regress rvc-rv64-coverage \
 	perf-probe-compile perf-probe-regress perf-probe-coverage \
+	ifu-enhanced-recovery-regress \
 	coverage-directed-compile coverage-directed-regress \
 	coverage-directed-coverage $(COV_DIRECTED_COMPILE_TARGETS) \
 	$(COV_DIRECTED_REGRESS_TARGETS) $(COV_DIRECTED_COVERAGE_TARGETS) \
@@ -588,6 +604,20 @@ perf-probe-coverage: perf-probe-regress
 		--dashboard $(BUILD)/coverage/perf_probe/report/dashboard.txt \
 		--scope module-definition \
 		--metric line --minimum 100
+
+# Keep this directed IFU timing test lightweight and independent of the VCS
+# coverage suite.  Verilator is sufficient here because the test only checks
+# cycle-accurate RTL state and AXI handshakes.
+ifu-enhanced-recovery-regress: $(VERIF_DIR)/Makefile \
+		$(IFU_ENHANCED_RECOVERY_SOURCES) $(IFU_ENHANCED_RECOVERY_TB) \
+		$(VERIF_DIR)/tb/coverage_check_tasks.svh
+	mkdir -p $(IFU_ENHANCED_RECOVERY_BUILD)
+	verilator --binary --timing --timescale 1ns/1ps --sv --Wno-fatal \
+		--top-module ifu_enhanced_recovery_cov_tb \
+		--Mdir $(IFU_ENHANCED_RECOVERY_BUILD)/obj_dir \
+		+incdir+$(CORE_RTL) +incdir+$(VERIF_DIR)/tb \
+		$(IFU_ENHANCED_RECOVERY_SOURCES) $(IFU_ENHANCED_RECOVERY_TB)
+	$(IFU_ENHANCED_RECOVERY_BIN)
 
 define DEFINE_COV_DIRECTED_CASE
 COV_DIRECTED_$(1)_BUILD := $(COV_DIRECTED_ROOT)/$(1)

@@ -9,6 +9,7 @@ module hdu_cov_tb;
 
     logic rst_n;
     logic rd_we_valid;
+    logic alloc_cancel_i;
     logic [4:0] rd_addr;
     logic [4:0] rs1_addr;
     logic [4:0] rs2_addr;
@@ -26,6 +27,7 @@ module hdu_cov_tb;
     logic full_barrier_i;
     logic [(1 << `COMMIT_ID_WIDTH)-1:0] agu_forward_valid_i;
     logic lsu_load_bypass_i;
+    logic lsu_load_bypass_commit_now_i;
     logic [`COMMIT_ID_WIDTH-1:0] lsu_load_bypass_id_i;
     logic mul_bypass_i;
     logic [`COMMIT_ID_WIDTH-1:0] mul_bypass_id_i;
@@ -42,6 +44,7 @@ module hdu_cov_tb;
         .clk,
         .rst_n,
         .rd_we_valid,
+        .alloc_cancel_i,
         .rd_addr,
         .id_payload_advance_i,
         .next_rs1_addr_i(rs1_addr),
@@ -59,6 +62,7 @@ module hdu_cov_tb;
         .full_barrier_i,
         .agu_forward_valid_i,
         .lsu_load_bypass_i,
+        .lsu_load_bypass_commit_now_i,
         .lsu_load_bypass_id_i,
         .mul_bypass_i,
         .mul_bypass_id_i,
@@ -74,6 +78,7 @@ module hdu_cov_tb;
 
     task automatic clear_inputs();
         rd_we_valid = 0;
+        alloc_cancel_i = 0;
         rd_addr = 0;
         rs1_addr = 0;
         rs2_addr = 0;
@@ -91,6 +96,7 @@ module hdu_cov_tb;
         full_barrier_i = 0;
         agu_forward_valid_i = 0;
         lsu_load_bypass_i = 0;
+        lsu_load_bypass_commit_now_i = 0;
         lsu_load_bypass_id_i = 0;
         mul_bypass_i = 0;
         mul_bypass_id_i = 0;
@@ -116,6 +122,98 @@ module hdu_cov_tb;
         fail_count = 0;
         rst_n = 0;
         clear_inputs();
+
+        reset_dut();
+        commit_valid_i = 1;
+        commit_id_i = 2'd1;
+        lsu_load_bypass_i = 1;
+        lsu_load_bypass_id_i = 2'd1;
+        lsu_load_bypass_commit_now_i = 1;
+        #1;
+        check_bit("HDU current WBU LSU completion retains dependency", 1,
+                  dut.lsu_bypass_commit_same);
+        check_bit("HDU current WBU removes committed owner", 1,
+                  |dut.held_commit_kill_oh);
+        check_bit("HDU current WBU without dependency has no local visibility", 0,
+                  dut.rs1_lsu_commit_visible);
+        lsu_load_bypass_commit_now_i = 0;
+        #1;
+        check_bit("HDU direct LSU completion is not current WBU", 0,
+                  dut.lsu_bypass_commit_same);
+        check_bit("HDU direct LSU completion removes committed owner", 1,
+                  |dut.held_commit_kill_oh);
+
+        // 先建立同一条 load 的两路源操作数依赖。随后分别检查未资格化的热结果
+        // 与已寄存普通 AXI/DTCM 结果，确保宽依赖状态始终删除提交编号。
+        reset_dut();
+        @(negedge clk);
+        clear_inputs();
+        rd_we_valid = 1;
+        alloc_rd_addr_i = 5'd13;
+        alloc_rd_we_i = 1;
+        alloc_ex_info_bus_i = `EX_INFO_LOAD;
+        @(posedge clk);
+        #1;
+        check_bit("HDU local LSU test allocates load", 1, dut.fifo_valid[0]);
+
+        @(negedge clk);
+        clear_inputs();
+        id_payload_advance_i = 1;
+        rs1_addr = 5'd13;
+        rs2_addr = 5'd13;
+        rs1_re = 1;
+        rs2_re = 1;
+        @(posedge clk);
+        #1;
+        check_bit("HDU local LSU rs1 dependency installed", 1,
+                  dut.rs1_dep_live_q);
+        check_bit("HDU local LSU rs2 dependency installed", 1,
+                  dut.rs2_dep_live_q);
+
+        @(negedge clk);
+        clear_inputs();
+        rs1_addr = 5'd13;
+        rs2_addr = 5'd13;
+        rs1_re = 1;
+        rs2_re = 1;
+        lsu_load_bypass_i = 1;
+        lsu_load_bypass_id_i = 2'd0;
+        #1;
+        check_bit("HDU hot LSU rs1 bypass stays visible", 1,
+                  dut.rs1_lsu_live_bypass);
+        check_bit("HDU hot LSU rs2 bypass stays visible", 1,
+                  dut.rs2_lsu_live_bypass);
+
+        commit_valid_i = 1;
+        commit_id_i = 2'd0;
+        #1;
+        check_bit("HDU unqualified LSU result is not current WBU", 0,
+                  dut.lsu_bypass_commit_same);
+        check_bit("HDU unqualified LSU rs1 stays hidden after commit", 0,
+                  dut.rs1_latest_live);
+        check_bit("HDU unqualified LSU rs2 stays hidden after commit", 0,
+                  dut.rs2_latest_live);
+
+        lsu_load_bypass_commit_now_i = 1;
+        #1;
+        check_bit("HDU qualified LSU result matches current WBU", 1,
+                  dut.lsu_bypass_commit_same);
+        check_bit("HDU wide rs1 owner remains removed", 0,
+                  |dut.rs1_live_oh);
+        check_bit("HDU wide rs2 owner remains removed", 0,
+                  |dut.rs2_live_oh);
+        check_bit("HDU local rs1 LSU visibility restores ready", 1,
+                  dut.rs1_lsu_commit_visible);
+        check_bit("HDU local rs2 LSU visibility restores ready", 1,
+                  dut.rs2_lsu_commit_visible);
+        check_bit("HDU qualified LSU rs1 bypass is selected", 1,
+                  dut.rs1_lsu_live_bypass);
+        check_bit("HDU qualified LSU rs2 bypass is selected", 1,
+                  dut.rs2_lsu_live_bypass);
+        check_bit("HDU qualified LSU rs1 is not blocked", 0,
+                  dut.rs1_dep_blocked_o);
+        check_bit("HDU qualified LSU rs2 is not blocked", 0,
+                  dut.rs2_dep_blocked_o);
 
         reset_dut();
         rd_we_valid = 1;
@@ -172,6 +270,17 @@ module hdu_cov_tb;
         #1;
         check_bit("HDU allocation clears reused LSU owner", 0,
                   |dut.lsu_bank_owner_oh);
+
+        reset_dut();
+        rd_we_valid = 1;
+        alloc_cancel_i = 1;
+        alloc_rd_addr_i = 5'd11;
+        alloc_rd_we_i = 1;
+        alloc_ex_info_bus_i = `EX_INFO_ALU;
+        @(posedge clk);
+        #1;
+        check_bit("HDU cancelled allocation leaves scoreboard empty", 0,
+                  |dut.fifo_valid);
 
         reset_dut();
         rd_we_valid = 1;

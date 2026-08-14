@@ -15,7 +15,10 @@ module dispatch_cov_tb;
     logic [`COMMIT_ID_WIDTH-1:0] exu_lsu_bypass_commit_id_i;
     logic [`BUS_ADDR_WIDTH-1:0] exu_lsu_bypass_data_i;
 
-    dispatch dut (
+    dispatch #(
+        .PIPELINE_STAGES      (`PIPELINE_STAGES),
+        .ENABLE_BPU_ENHANCED  (`ENABLE_BPU_ENHANCED)
+    ) dut (
         .clk,
         .rst_n,
         .exu_lsu_bypass_valid_i,
@@ -40,11 +43,75 @@ module dispatch_cov_tb;
 
         @(negedge clk);
         rst_n = 1;
+
+        // P5 增强预测配置把 CLINT 原始事件和下一拍的流水清除分开处理。
+        // 两个周期都可能存在本可接收的写回指令，但异常处理期间不得留下
+        // HDU 占用状态，也不得向 WBU 报告新的写回分配。
+        if ((`PIPELINE_STAGES == 5) && (`ENABLE_BPU_ENHANCED != 0)) begin
+            force dut.stall_flag_i = '0;
+            force dut.commit_valid_i = 1'b0;
+            force dut.retire_issue_hold_i = 1'b1;
+            force dut.retire_raw_event_i = 1'b1;
+            force dut.int_assert_i = 1'b0;
+            force dut.issue_hdu_accept_pre_retire = 1'b1;
+            force dut.issue_scoreboard_we = 1'b1;
+            force dut.stage3_allocation_killed = 1'b0;
+            force dut.issue_reg_we_raw = 1'b1;
+            force dut.issue_reg_waddr = 5'd7;
+            force dut.issue_ex_info_bus = `EX_INFO_ALU;
+            #1;
+            check_bit("dispatch P5 CLINT raw blocks accept", 1'b0,
+                      dut.issue_hdu_accept);
+            check_bit("dispatch P5 CLINT raw has pre-retire request", 1'b1,
+                      dut.issue_hdu_accept_pre_retire);
+            check_bit("dispatch P5 CLINT raw blocks HDU allocation", 1'b0,
+                      dut.hdu_alloc_accept);
+            check_bit("dispatch P5 CLINT raw hides WBU allocation", 1'b0,
+                      dut.wb_alloc_valid_o);
+            @(posedge clk);
+            #1;
+            check_bit("dispatch P5 CLINT raw leaves HDU empty", 1'b0,
+                      dut.long_inst_atom_lock_o);
+
+            // 原始事件在上一个时钟沿登记；当前周期由已登记的清除请求
+            // 驱动 int_assert_i。此时原始事件已撤销，但发射保持仍有效。
+            @(negedge clk);
+            force dut.retire_raw_event_i = 1'b0;
+            force dut.int_assert_i = 1'b1;
+            #1;
+            check_bit("dispatch P5 CLINT deferred blocks accept", 1'b0,
+                      dut.issue_hdu_accept);
+            check_bit("dispatch P5 CLINT deferred has pre-retire request", 1'b1,
+                      dut.issue_hdu_accept_pre_retire);
+            check_bit("dispatch P5 CLINT deferred blocks HDU allocation", 1'b0,
+                      dut.hdu_alloc_accept);
+            check_bit("dispatch P5 CLINT deferred hides WBU allocation", 1'b0,
+                      dut.wb_alloc_valid_o);
+            @(posedge clk);
+            #1;
+            check_bit("dispatch P5 CLINT deferred leaves HDU empty", 1'b0,
+                      dut.long_inst_atom_lock_o);
+            @(negedge clk);
+            release dut.stall_flag_i;
+            release dut.commit_valid_i;
+            release dut.retire_issue_hold_i;
+            release dut.retire_raw_event_i;
+            release dut.int_assert_i;
+            release dut.issue_hdu_accept_pre_retire;
+            release dut.issue_scoreboard_we;
+            release dut.stage3_allocation_killed;
+            release dut.issue_reg_we_raw;
+            release dut.issue_reg_waddr;
+            release dut.issue_ex_info_bus;
+        end
+
         // The focused dispatch case leaves the wide datapath ports
         // unconnected.  Force the release qualifiers that are intentionally
         // exercised here so the registered AGU/bypass bookkeeping is covered
         // without building a second full dispatch harness.
         force dut.commit_valid_i = 1'b0;
+        force dut.retire_issue_hold_i = 1'b0;
+        force dut.retire_raw_event_i = 1'b0;
         force dut.exu_alu_agu_forward_valid_i = 1'b1;
         force dut.exu_alu_bypass_commit_id_i = 'd3;
         force dut.exu_alu_agu_forward_data_i = 32'h1122_3344;

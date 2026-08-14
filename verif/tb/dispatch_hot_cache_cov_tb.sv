@@ -35,21 +35,20 @@ module dispatch_hot_cache_cov_tb;
         @(negedge clk);
         rst_n = 1'b1;
 
-        // The local hot completion is defined by the issued hot hit, LSU
-        // service state, and interrupt cancellation.  Keep the LSU output
-        // deliberately inconsistent here to ensure the dispatch expression
-        // remains independent of the WBU-facing hot classification signal.
+        // 热读只有在命中、LSU 可立即服务且未被中断取消时才可旁路。
         force dut.exu_lsu_dtcm_bypass_valid_q = 1'b0;
         force dut.exu_lsu_normal_bypass_valid_q = 1'b0;
         force dut.exu_lsu_bypass_hot_valid_i = 1'b1;
         force dut.commit_id_o = 2'd2;
+        force dut.commit_valid_i = 1'b1;
+        force dut.commit_id_i = 2'd1;
         force dut.lsu_hot_cache_hit_o = 1'b0;
         force dut.lsu_hot_cache_ready_i = 1'b0;
         force dut.int_assert_i = 1'b1;
         #1;
-        check_bit("dispatch hot completion requires local qualification", 1'b0,
+        check_bit("dispatch ignores incomplete hot read", 1'b0,
                   dut.lsu_hot_bypass_valid_local);
-        check_bit("dispatch rejects inconsistent LSU hot classification", 1'b0,
+        check_bit("dispatch ignores incomplete hot read timing", 1'b0,
                   dut.exu_lsu_bypass_valid_timing);
 
         // Registered LSU completions retain their prior commit-ID priority
@@ -59,11 +58,15 @@ module dispatch_hot_cache_cov_tb;
         #1;
         check32("dispatch normal LSU completion priority", 32'd1,
                 dut.exu_lsu_bypass_commit_id_timing);
+        check_bit("dispatch normal LSU completion is current WBU candidate", 1'b1,
+                  dut.lsu_load_bypass_commit_now);
         force dut.exu_lsu_dtcm_bypass_valid_q = 1'b1;
         force dut.exu_lsu_dtcm_bypass_commit_id_q = 2'd3;
         #1;
         check32("dispatch DTCM completion priority", 32'd3,
                 dut.exu_lsu_bypass_commit_id_timing);
+        check_bit("dispatch DTCM completion is current WBU candidate", 1'b1,
+                  dut.lsu_load_bypass_commit_now);
 
         force dut.exu_lsu_dtcm_bypass_valid_q = 1'b0;
         force dut.exu_lsu_normal_bypass_valid_q = 1'b0;
@@ -76,15 +79,19 @@ module dispatch_hot_cache_cov_tb;
                   dut.exu_lsu_bypass_valid_timing);
         check32("dispatch hot completion uses pipe commit id", 32'd2,
                 dut.exu_lsu_bypass_commit_id_timing);
+        check_bit("dispatch hot completion is not current WBU candidate", 1'b0,
+                  dut.lsu_load_bypass_commit_now);
         release dut.exu_lsu_dtcm_bypass_valid_q;
         release dut.exu_lsu_normal_bypass_valid_q;
         release dut.exu_lsu_bypass_hot_valid_i;
         release dut.exu_lsu_normal_bypass_commit_id_q;
         release dut.exu_lsu_dtcm_bypass_commit_id_q;
-        release dut.commit_id_o;
         release dut.lsu_hot_cache_hit_o;
         release dut.lsu_hot_cache_ready_i;
         release dut.int_assert_i;
+        release dut.commit_id_o;
+        release dut.commit_valid_i;
+        release dut.commit_id_i;
 
         // Fill the actual 64-entry directory first.  The metadata event is
         // registered for one cycle before it updates the data/tag arrays.

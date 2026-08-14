@@ -311,6 +311,7 @@ module exu_feature_tb;
         .mul_ticket_valid_o(),
         .div_ticket_valid_o(),
         .lsu_bypass_hot_valid_o(lsu_bypass_hot_valid_o),
+        .lsu_hot_cache_ready_o(lsu_hot_cache_ready_o),
         .lsu_pending_reg_waddr_o(),
         .lsu_pending_commit_id_o(),
         .lsu_pending_ticket_valid_o(),
@@ -1613,8 +1614,8 @@ module exu_feature_tb;
         lsu_hot_cache_way_i = 0;
         req_mem_i = 1;
         #1;
-        check_bit("LSU hot-cache ready", 1, lsu_hot_cache_ready_o);
         check_bit("LSU hot-cache hit write valid", 1, lsu_reg_we_o);
+        check_bit("LSU hot-cache ready", 1, lsu_hot_cache_ready_o);
         check_bit("LSU hot-cache direct bypass valid", 1,
                   lsu_bypass_hot_valid_o);
         check32("LSU hot-cache hit data", 32'h89ab_cdef,

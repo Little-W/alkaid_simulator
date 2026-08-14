@@ -254,7 +254,6 @@ module recovery_interface_cov_tb;
     logic bank_direct;
     logic [`INST_ADDR_WIDTH-1:0] bank_direct_addr;
     wire [`INST_ADDR_WIDTH-1:0] bank_pc;
-    wire [`INST_ADDR_WIDTH-1:0] bank_normal_pc_sequential;
     ifu_ifetch #(.ENABLE_C(1'b0), .ENABLE_DIRECT_PC_BANK(1'b1)) u_ifetch_direct_bank (
         .clk(clk), .rst_n(rst_n),
         .resolved_jump_flag_i(bank_resolved),
@@ -268,7 +267,6 @@ module recovery_interface_cov_tb;
         .predict_jump_flag_i(1'b0), .predict_jump_addr_i('0),
         .normal_recovery_fire_i(bank_resolved), .stall_pc_i(1'b0), .axi_arready_i(1'b1),
         .pc_o(bank_pc), .pc_next_o(), .pc_sequential_o(),
-        .normal_pc_sequential_o(bank_normal_pc_sequential),
         .normal_recovery_valid_o(), .pc_misaligned_o()
     );
 
@@ -479,7 +477,13 @@ module recovery_interface_cov_tb;
         check_bit("P5 enhanced JALR generic", 1'b1, p5e_generic);
         check_bit("P5 enhanced JALR condition clear", 1'b0, p5e_taken);
         check32("P5 enhanced JALR address", 32'h8001_4010, p5e_addr);
+        check_bit("P3 legacy JALR generic", 1'b1, p3l_generic);
+        check_bit("P3 enhanced JALR generic", 1'b1, p3e_generic);
+        check_bit("P4 legacy JALR generic", 1'b1, p4l_generic);
+        check_bit("P4 enhanced JALR generic", 1'b1, p4e_generic);
         check_bit("P5 legacy JALR jump", 1'b1, p5l_jump);
+        check_bit("P5 legacy JALR generic", 1'b1, p5l_generic);
+        check_bit("no BPU JALR generic", 1'b1, p3n_generic);
 
         @(negedge clk);
         clear_bru_inputs();
@@ -491,29 +495,56 @@ module recovery_interface_cov_tb;
         check_bit("P5 legacy fence generic", 1'b1, p5l_generic);
 
         // 中断断言与未对齐目标均不能发布条件或通用 PC 恢复。
+        // 这里先让未预测 JALR 产生通用恢复条件，再分别检查两种屏蔽条件。
+        // 该指令形式在 P3、P4、P5 和三类预测器配置中都属于通用 PC 修正。
         @(negedge clk);
         clear_bru_inputs();
         req_bjp_i = 1'b1;
-        bjp_op_beq_i = 1'b1;
-        cond_branch_taken_i = 1'b1;
+        bjp_op_jalr_i = 1'b1;
+        reg1_rdata_i = 32'h8001_5000;
         int_assert_i = 1'b1;
         #1;
-        check_bit("P5 enhanced interrupt condition clear", 1'b0, p5e_taken);
+        check_bit("P3 legacy interrupt generic clear", 1'b0, p3l_generic);
+        check_bit("P3 enhanced interrupt generic clear", 1'b0, p3e_generic);
+        check_bit("P4 legacy interrupt generic clear", 1'b0, p4l_generic);
+        check_bit("P4 enhanced interrupt generic clear", 1'b0, p4e_generic);
+        check_bit("P5 legacy interrupt generic clear", 1'b0, p5l_generic);
         check_bit("P5 enhanced interrupt generic clear", 1'b0, p5e_generic);
+        check_bit("no BPU interrupt generic clear", 1'b0, p3n_generic);
         check_bit("P5 enhanced interrupt jump clear", 1'b0, p5e_jump);
+        check_bit("P5 enhanced interrupt flush clear", 1'b0, p5e_flush);
 
+        // 非压缩指令要求 JALR 目标按四字节对齐。目标地址的第 1 位为 1 时，
+        // P3、P5 和未启用预测器的实例必须取消通用 PC 修正。
+        @(negedge clk);
+        clear_bru_inputs();
+        req_bjp_i = 1'b1;
+        bjp_op_jalr_i = 1'b1;
+        reg1_rdata_i = 32'h8001_6002;
+        #1;
+        check_bit("P3 legacy unaligned generic clear", 1'b0, p3l_generic);
+        check_bit("P3 enhanced unaligned generic clear", 1'b0, p3e_generic);
+        check_bit("P5 legacy unaligned generic clear", 1'b0, p5l_generic);
+        check_bit("P5 enhanced unaligned generic clear", 1'b0, p5e_generic);
+        check_bit("no BPU unaligned generic clear", 1'b0, p3n_generic);
+        check_bit("P5 enhanced unaligned fetch", 1'b1, p5e_misaligned);
+        check_bit("P5 enhanced unaligned jump clear", 1'b0, p5e_jump);
+        check_bit("P5 enhanced unaligned flush retained", 1'b1, p5e_flush);
+
+        // 压缩指令只要求两字节对齐，JALR 会清除最低位，不能构造未对齐 JALR。
+        // 改用实际跳转的条件分支，目标地址最低位为 1 时 P4 的两种预测器均须屏蔽通用请求。
         @(negedge clk);
         clear_bru_inputs();
         req_bjp_i = 1'b1;
         bjp_op_beq_i = 1'b1;
         cond_branch_taken_i = 1'b1;
-        bjp_adder_result_i = 32'h8001_6002;
+        bjp_adder_result_i = 32'h8001_6103;
         #1;
-        check_bit("P5 enhanced unaligned fetch", 1'b1, p5e_misaligned);
-        check_bit("P5 enhanced unaligned condition clear", 1'b0, p5e_taken);
-        check_bit("P5 enhanced unaligned generic clear", 1'b0, p5e_generic);
-        check_bit("P5 enhanced unaligned jump clear", 1'b0, p5e_jump);
-        check_bit("P5 enhanced unaligned flush retained", 1'b1, p5e_flush);
+        check_bit("P4 legacy unaligned generic clear", 1'b0, p4l_generic);
+        check_bit("P4 enhanced unaligned generic clear", 1'b0, p4e_generic);
+        check_bit("P4 enhanced unaligned fetch", 1'b1, p4e_misaligned);
+        check_bit("P4 enhanced unaligned jump clear", 1'b0, p4e_jump);
+        check_bit("P4 enhanced unaligned flush retained", 1'b1, p4e_flush);
 
         // IFetch 优先级、暂停和 AXI 背压。
         // 单 PC 写使能下，预测和恢复仍可越过 AXI 背压更新 PC。
@@ -554,6 +585,16 @@ module recovery_interface_cov_tb;
         @(posedge clk);
         #1;
         check32("IFetch direct prediction", 32'h8000_2000, priority_pc);
+
+        // 正式集成不会同时给出这两类预测控制。该输入用于确认即使出现
+        // 重叠，条件分支的实际地址仍然优先于直接预测地址。
+        @(negedge clk);
+        priority_taken = 1'b1;
+        priority_resolved_addr = 32'h8000_2030;
+        @(posedge clk);
+        #1;
+        check32("IFetch condition recovery over direct prediction",
+                32'h8000_2030, priority_pc);
 
         @(negedge clk);
         priority_direct = 1'b0;
@@ -623,8 +664,6 @@ module recovery_interface_cov_tb;
         @(posedge clk);
         #1;
         check32("direct PC bank recovery", 32'h8000_3040, bank_pc);
-        check32("direct PC bank recovery sequential", 32'h8000_3044,
-                bank_normal_pc_sequential);
 
         finish_case("recovery_interface");
     end
