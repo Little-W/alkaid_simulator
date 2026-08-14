@@ -38,12 +38,10 @@ module axi_interconnect #(
     parameter int C_AXI_ID_WIDTH   = 2,   // 保留该参数以兼容顶层接口；当前 AXI-Lite 数据路径不使用 ID
     parameter int C_AXI_DATA_WIDTH = 32,
     parameter int C_AXI_ADDR_WIDTH = 32,
-    // 每一级对应一个深度为二的弹性缓冲。保留这两个深度参数给现有脚本
-    // 选择一或两层；普通 GUI 使用下方两个清晰的 on/off 开关。
+    // 每一级对应一个深度为二的弹性缓冲。数值 0、1、2 分别表示直通、
+    // 一层和两层 ping-pong 缓冲。
     parameter int M0_AXI_PINGPONG_STAGES = 0,
-    parameter bit ENABLE_IFU_INST_DATA_BUFFER = (M0_AXI_PINGPONG_STAGES != 0),
     parameter int M1_AXI_PINGPONG_STAGES = 0,
-    parameter bit ENABLE_LSU_DATA_BUFFER = (M1_AXI_PINGPONG_STAGES != 0),
     // 外部 ICache/DCache 与 LSU 热缓存互不依赖
     // ICache 服务 M0 指令访问，DCache 服务 M1 数据访问
     parameter bit ENABLE_ICACHE = 1'b0,
@@ -221,18 +219,6 @@ module axi_interconnect #(
     input  wire                           DM_AXI_RVALID,
     output wire                           DM_AXI_RREADY
 );
-    // 关闭时严格生成既有的 0-stage 直通路径。打开而没有指定旧深度时，
-    // 使用一层两项弹性缓冲；旧的非零深度继续表示原来的一级或二级配置。
-    localparam int EFFECTIVE_M0_AXI_PINGPONG_STAGES =
-        ENABLE_IFU_INST_DATA_BUFFER ?
-            ((M0_AXI_PINGPONG_STAGES == 0) ? 1 : M0_AXI_PINGPONG_STAGES) :
-            0;
-    localparam int EFFECTIVE_M1_AXI_PINGPONG_STAGES =
-        ENABLE_LSU_DATA_BUFFER ?
-            ((M1_AXI_PINGPONG_STAGES == 0) ? 1 : M1_AXI_PINGPONG_STAGES) :
-            0;
-
-
     localparam int AXI_STRB_WIDTH = C_AXI_DATA_WIDTH / 8;
     localparam logic [1:0] AXI_RESP_OKAY = 2'b00;
 
@@ -446,7 +432,7 @@ module axi_interconnect #(
             axi_lite_read_pingpong #(
                 .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
                 .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
-                .STAGES          (EFFECTIVE_M0_AXI_PINGPONG_STAGES)
+                .STAGES          (M0_AXI_PINGPONG_STAGES)
             ) u_m0_axi_pingpong (
                 .clk          (clk),
                 .rst_n        (rst_n),
@@ -472,7 +458,7 @@ module axi_interconnect #(
             axi_lite_read_pingpong #(
                 .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
                 .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
-                .STAGES          (EFFECTIVE_M0_AXI_PINGPONG_STAGES)
+                .STAGES          (M0_AXI_PINGPONG_STAGES)
             ) u_m0_axi_pingpong (
                 .clk          (clk),
                 .rst_n        (rst_n),
@@ -553,11 +539,11 @@ module axi_interconnect #(
     axi_lite_pingpong #(
         .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
-        .STAGES          (EFFECTIVE_M1_AXI_PINGPONG_STAGES),
+        .STAGES          (M1_AXI_PINGPONG_STAGES),
         // M1 互连每类响应只保留一个目标选择寄存器
         // 启用弹性入口或 DCache 时，每个通道进入互连前最多保留一笔未完成事务
         .SERIALIZE_TRANSACTIONS
-            (ENABLE_DCACHE || (EFFECTIVE_M1_AXI_PINGPONG_STAGES != 0))
+            (ENABLE_DCACHE || (M1_AXI_PINGPONG_STAGES != 0))
     ) u_m1_axi_pingpong (
         .clk          (clk),
         .rst_n        (rst_n),

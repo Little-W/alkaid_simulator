@@ -893,7 +893,7 @@ proc ensure_alkaid_hot_cache_xgui_parameters {xgui_tcl} {
 
     if {[string first "ipgui::add_param \$IPINST -name \"ENABLE_LSU_HOT_CACHE\"" $content] < 0} {
         set anchor "  set ENABLE_MISALIGNED_DATA \[ipgui::add_param \$IPINST -name \"ENABLE_MISALIGNED_DATA\" -parent \${feature_page} -widget comboBox\]\n  set_property tooltip {Enable or disable hardware handling for misaligned data loads and stores.} \${ENABLE_MISALIGNED_DATA}\n"
-        set insert_text "  set ENABLE_LSU_HOT_CACHE \[ipgui::add_param \$IPINST -name \"ENABLE_LSU_HOT_CACHE\" -parent \${feature_page} -widget comboBox\]\n  set_property tooltip {Enable or disable the lightweight LSU hot cache for load-dependent branches.} \${ENABLE_LSU_HOT_CACHE}\n\n  set LSU_HOT_CACHE_DEPTH \[ipgui::add_param \$IPINST -name \"LSU_HOT_CACHE_DEPTH\" -parent \${feature_page}\]\n  set_property tooltip {Direct-mapped LSU hot-cache entry count. RTL caps values above 64.} \${LSU_HOT_CACHE_DEPTH}\n"
+        set insert_text "  set ENABLE_LSU_HOT_CACHE \[ipgui::add_param \$IPINST -name \"ENABLE_LSU_HOT_CACHE\" -parent \${feature_page} -widget comboBox\]\n  set_property tooltip {Enable or disable the lightweight LSU L0 Cache for load-dependent branches.} \${ENABLE_LSU_HOT_CACHE}\n\n  set LSU_HOT_CACHE_DEPTH \[ipgui::add_param \$IPINST -name \"LSU_HOT_CACHE_DEPTH\" -parent \${feature_page}\]\n  set_property tooltip {Direct-mapped LSU L0 Cache entry count. RTL caps values above 64.} \${LSU_HOT_CACHE_DEPTH}\n"
         set content [insert_text_after_anchor $content $anchor $insert_text \
             "LSU hot-cache XGUI widgets" $xgui_tcl]
         set changed 1
@@ -955,14 +955,10 @@ proc alkaid_lsu_xgui_param_enable_proc {name} {
 
 proc alkaid_axi_cache_parameter_specs {} {
     return [list \
-        [list ENABLE_IFU_INST_DATA_BUFFER "IFU Instruction Data Buffer" "IFU Instruction Data Buffer" \
-            "Enable the optional elastic instruction-data buffer on the IFU AXI M0 path. When enabled with a zero legacy depth, the RTL uses one buffer stage." 0 0 1 45 1] \
-        [list ENABLE_LSU_DATA_BUFFER "LSU Data Buffer" "LSU Data Buffer" \
-            "Enable the optional elastic data buffer on the LSU AXI M1 path. When enabled with a zero legacy depth, the RTL uses one buffer stage." 0 0 1 46 1] \
-        [list M0_AXI_PINGPONG_STAGES "M0 AXI Pingpong Stages" "M0 AXI Pingpong Stages" \
-            "Number of optional two-entry pingpong stages between AXI M0 and the interconnect. Set zero for a direct connection." 0 0 2 47 0] \
-        [list M1_AXI_PINGPONG_STAGES "M1 AXI Pingpong Stages" "M1 AXI Pingpong Stages" \
-            "Number of optional two-entry pingpong stages between AXI M1 and the interconnect. Set zero for a direct connection." 0 0 2 48 0] \
+        [list M0_AXI_PINGPONG_STAGES "M0 AXI Ping-Pong Stages" "M0 AXI Ping-Pong Stages" \
+            "Number of two-entry ping-pong stages between AXI M0 and the interconnect: 0 for direct, 1 for one stage, or 2 for two stages." 0 0 2 47 0] \
+        [list M1_AXI_PINGPONG_STAGES "M1 AXI Ping-Pong Stages" "M1 AXI Ping-Pong Stages" \
+            "Number of two-entry ping-pong stages between AXI M1 and the interconnect: 0 for direct, 1 for one stage, or 2 for two stages." 0 0 2 48 0] \
         [list ENABLE_ICACHE "Instruction Cache" "Instruction Cache" \
             "Enable the optional read-only instruction cache on the AXI M0 fetch path." 0 0 1 49 1] \
         [list ICACHE_ENTRIES "Instruction Cache Entries" "Instruction Cache Entries" \
@@ -973,25 +969,22 @@ proc alkaid_axi_cache_parameter_specs {} {
             "Direct-mapped AXI M1 data-cache entry count; use a power of two from 2 through 1024." 64 2 1024 52 0]]
 }
 
-proc alkaid_axi_data_buffer_parameter_specs {} {
-    set buffer_specs [list]
+proc alkaid_axi_pingpong_parameter_specs {} {
+    set pingpong_specs [list]
     foreach spec [alkaid_axi_cache_parameter_specs] {
         lassign $spec name
-        if {$name in {ENABLE_IFU_INST_DATA_BUFFER ENABLE_LSU_DATA_BUFFER}} {
-            lappend buffer_specs $spec
+        if {$name in {M0_AXI_PINGPONG_STAGES M1_AXI_PINGPONG_STAGES}} {
+            lappend pingpong_specs $spec
         }
     }
-    return $buffer_specs
+    return $pingpong_specs
 }
 
 proc alkaid_axi_cache_xgui_parameter_specs {} {
     set gui_specs [list]
     foreach spec [alkaid_axi_cache_parameter_specs] {
         lassign $spec name
-        # Preserve stage counts in IP-XACT for scripted one/two-stage tuning,
-        # but present normal users with unambiguous buffer on/off controls.
-        if {$name in {ENABLE_IFU_INST_DATA_BUFFER ENABLE_LSU_DATA_BUFFER
-                      M0_AXI_PINGPONG_STAGES M1_AXI_PINGPONG_STAGES}} {
+        if {$name in {M0_AXI_PINGPONG_STAGES M1_AXI_PINGPONG_STAGES}} {
             continue
         }
         lappend gui_specs $spec
@@ -1061,6 +1054,62 @@ proc migrate_retired_p6_cache_xgui_parameters {xgui_tcl} {
     }
 }
 
+# The first revision of these controls incorrectly made them aliases for the
+# M0/M1 ping-pong stage counts. They are not independent RTL buffers, so remove
+# their stale IP-XACT and XGUI representations before regenerating an IP.
+proc remove_retired_axi_data_buffer_component_parameters {component_xml} {
+    if {![file exists $component_xml]} {
+        return
+    }
+
+    set fp [open $component_xml r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    foreach name {ENABLE_IFU_INST_DATA_BUFFER ENABLE_LSU_DATA_BUFFER} {
+        set content [remove_xml_named_block $content modelParameter $name changed]
+        set content [remove_xml_named_block $content parameter $name changed]
+    }
+
+    if {$changed} {
+        set fp [open $component_xml w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Removed retired AXI data-buffer alias parameters from $component_xml"
+    }
+}
+
+proc remove_retired_axi_data_buffer_xgui_parameters {xgui_tcl} {
+    if {![file exists $xgui_tcl]} {
+        return
+    }
+
+    set fp [open $xgui_tcl r]
+    set content [read $fp]
+    close $fp
+
+    set changed 0
+    foreach name {ENABLE_IFU_INST_DATA_BUFFER ENABLE_LSU_DATA_BUFFER} {
+        foreach proc_name [list \
+                "update_PARAM_VALUE.$name" \
+                "validate_PARAM_VALUE.$name" \
+                "update_GUI_for_PARAM_VALUE.$name" \
+                "update_gui_for_PARAM_VALUE.$name" \
+                "update_PARAM_ENABLEMENT.$name" \
+                "update_MODELPARAM_VALUE.$name"] {
+            set content [remove_tcl_proc $content $proc_name changed]
+        }
+    }
+
+    if {$changed} {
+        set fp [open $xgui_tcl w]
+        puts -nonewline $fp $content
+        close $fp
+        puts "Removed retired AXI data-buffer alias XGUI callbacks from $xgui_tcl"
+    }
+}
+
 proc ensure_alkaid_axi_cache_component_parameters {component_xml} {
     if {![file exists $component_xml]} {
         puts "WARNING: IP component.xml not found: $component_xml"
@@ -1080,10 +1129,10 @@ proc ensure_alkaid_axi_cache_component_parameters {component_xml} {
     # parameters. The GUI reads these IP-XACT display names directly.
     set old_content $content
     set content [string map [list \
-        "<spirit:displayName>启用IFU指令数据缓冲</spirit:displayName>" "<spirit:displayName>IFU Instruction Data Buffer</spirit:displayName>" \
-        "<spirit:displayName>启用LSU数据缓冲</spirit:displayName>" "<spirit:displayName>LSU Data Buffer</spirit:displayName>" \
-        "<spirit:displayName>M0 AXI乒乓缓冲级数</spirit:displayName>" "<spirit:displayName>M0 AXI Pingpong Stages</spirit:displayName>" \
-        "<spirit:displayName>M1 AXI乒乓缓冲级数</spirit:displayName>" "<spirit:displayName>M1 AXI Pingpong Stages</spirit:displayName>" \
+        "<spirit:displayName>M0 AXI乒乓缓冲级数</spirit:displayName>" "<spirit:displayName>M0 AXI Ping-Pong Stages</spirit:displayName>" \
+        "<spirit:displayName>M1 AXI乒乓缓冲级数</spirit:displayName>" "<spirit:displayName>M1 AXI Ping-Pong Stages</spirit:displayName>" \
+        "<spirit:displayName>M0 AXI Pingpong Stages</spirit:displayName>" "<spirit:displayName>M0 AXI Ping-Pong Stages</spirit:displayName>" \
+        "<spirit:displayName>M1 AXI Pingpong Stages</spirit:displayName>" "<spirit:displayName>M1 AXI Ping-Pong Stages</spirit:displayName>" \
         "<spirit:displayName>启用AXI M0指令缓存</spirit:displayName>" "<spirit:displayName>Instruction Cache</spirit:displayName>" \
         "<spirit:displayName>指令缓存条目数</spirit:displayName>" "<spirit:displayName>Instruction Cache Entries</spirit:displayName>" \
         "<spirit:displayName>启用AXI M1数据缓存</spirit:displayName>" "<spirit:displayName>Data Cache</spirit:displayName>" \
@@ -1091,10 +1140,10 @@ proc ensure_alkaid_axi_cache_component_parameters {component_xml} {
         "<spirit:displayName>数据缓存条目数</spirit:displayName>" "<spirit:displayName>Data Cache Entries</spirit:displayName>" \
         "<spirit:displayName>Enable AXI M0 Instruction Cache</spirit:displayName>" "<spirit:displayName>Instruction Cache</spirit:displayName>" \
         "<spirit:displayName>Enable AXI M1 Data Cache</spirit:displayName>" "<spirit:displayName>Data Cache</spirit:displayName>" \
-        "<spirit:displayName>Enable IFU Instruction Data Buffer</spirit:displayName>" "<spirit:displayName>IFU Instruction Data Buffer</spirit:displayName>" \
-        "<spirit:displayName>Enable LSU Data Buffer</spirit:displayName>" "<spirit:displayName>LSU Data Buffer</spirit:displayName>" \
         "<spirit:displayName>Enable Instruction Cache</spirit:displayName>" "<spirit:displayName>Instruction Cache</spirit:displayName>" \
-        "<spirit:displayName>Enable Data Cache</spirit:displayName>" "<spirit:displayName>Data Cache</spirit:displayName>"] $content]
+        "<spirit:displayName>Enable Data Cache</spirit:displayName>" "<spirit:displayName>Data Cache</spirit:displayName>" \
+        "Number of optional two-entry pingpong stages between AXI M0 and the interconnect. Set zero for a direct connection." "Number of two-entry ping-pong stages between AXI M0 and the interconnect: 0 for direct, 1 for one stage, or 2 for two stages." \
+        "Number of optional two-entry pingpong stages between AXI M1 and the interconnect. Set zero for a direct connection." "Number of two-entry ping-pong stages between AXI M1 and the interconnect: 0 for direct, 1 for one stage, or 2 for two stages."] $content]
     if {$content ne $old_content} {
         set changed 1
     }
@@ -2693,24 +2742,24 @@ proc alkaid_xgui_init_gui_block {} {
     lappend lines {  set_property tooltip {Enable or disable hardware handling for misaligned data loads and stores.} ${ENABLE_MISALIGNED_DATA}}
     lappend lines {}
     lappend lines {  set ENABLE_LSU_HOT_CACHE [ipgui::add_param $IPINST -name "ENABLE_LSU_HOT_CACHE" -parent ${lsu_group} -widget comboBox]}
-    lappend lines {  set_property tooltip {Enable or disable the lightweight LSU hot cache for load-dependent branches.} ${ENABLE_LSU_HOT_CACHE}}
+    lappend lines {  set_property tooltip {Enable or disable the lightweight LSU L0 Cache for load-dependent branches.} ${ENABLE_LSU_HOT_CACHE}}
     lappend lines {}
     lappend lines {  set LSU_HOT_CACHE_DEPTH [ipgui::add_param $IPINST -name "LSU_HOT_CACHE_DEPTH" -parent ${lsu_group}]}
-    lappend lines {  set_property tooltip {Direct-mapped LSU hot-cache entry count. RTL caps values above 64.} ${LSU_HOT_CACHE_DEPTH}}
+    lappend lines {  set_property tooltip {Direct-mapped LSU L0 Cache entry count. RTL caps values above 64.} ${LSU_HOT_CACHE_DEPTH}}
     lappend lines {  set_property enabled false ${LSU_HOT_CACHE_DEPTH}}
     lappend lines {}
 
     # Keep transport/cache controls on a lower row so the primary LSU and
-    # memory-init controls remain compact. The cache choices are deliberately
-    # below the buffer controls rather than a third top-row column.
+    # memory-init controls remain compact. Ping-pong depth is a direct numeric
+    # setting, independent of the cache controls beside it.
     lappend lines {  set axi_cache_row [ipgui::add_panel $IPINST -name axi_cache_row -parent ${memory_page} -layout horizontal]}
-    lappend lines {  set axi_buffer_group [ipgui::add_group $IPINST -name AXI_Data_Buffers -parent ${axi_cache_row} -display_name {AXI Data Buffers} -layout vertical]}
+    lappend lines {  set axi_pingpong_group [ipgui::add_group $IPINST -name AXI_Ping_Pong_Buffers -parent ${axi_cache_row} -display_name {AXI Ping-Pong Buffers} -layout vertical]}
     lappend lines {  set axi_cache_group [ipgui::add_group $IPINST -name AXI_Cache -parent ${axi_cache_row} -display_name {AXI Cache} -layout vertical]}
     lappend lines {}
-    foreach spec [alkaid_axi_data_buffer_parameter_specs] {
+    foreach spec [alkaid_axi_pingpong_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
         set widget [expr {$is_bool ? " -widget comboBox" : ""}]
-        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${axi_buffer_group}$widget\]"
+        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${axi_pingpong_group}$widget\]"
         lappend lines "  set_property tooltip {$description} \${$name}"
         lappend lines {}
     }
@@ -3237,6 +3286,25 @@ proc remove_retired_tage_shared_write_index_bd_config {} {
     }
 }
 
+proc remove_retired_axi_data_buffer_bd_config {} {
+    set cell [alkaid_soc_bd_cell]
+    if {$cell eq ""} {
+        return
+    }
+
+    foreach feature {ENABLE_IFU_INST_DATA_BUFFER ENABLE_LSU_DATA_BUFFER} {
+        set property_name CONFIG.$feature
+        if {[lsearch -exact [list_property $cell] $property_name] < 0} {
+            continue
+        }
+        if {[catch {reset_property $property_name $cell} msg]} {
+            puts "WARNING: could not reset [get_property NAME $cell] $property_name: $msg"
+        } else {
+            puts "Reset retired [get_property NAME $cell] $property_name"
+        }
+    }
+}
+
 proc set_run_property_if_present {run_obj prop_name prop_value} {
     if {[llength $run_obj] == 0 || $prop_value eq ""} {
         return
@@ -3407,10 +3475,6 @@ proc configure_alkaid_feature_parameters {} {
     set pipeline_stages [verilog_define_value PIPELINE_STAGES 5]
     set m0_axi_pingpong_stages [verilog_define_value M0_AXI_PINGPONG_STAGES 0]
     set m1_axi_pingpong_stages [verilog_define_value M1_AXI_PINGPONG_STAGES 0]
-    set enable_ifu_inst_data_buffer [verilog_define_bool \
-        ENABLE_IFU_INST_DATA_BUFFER [expr {$m0_axi_pingpong_stages != 0}]]
-    set enable_lsu_data_buffer [verilog_define_bool \
-        ENABLE_LSU_DATA_BUFFER [expr {$m1_axi_pingpong_stages != 0}]]
     set enable_icache [verilog_define_bool ENABLE_ICACHE 0]
     set icache_entries [verilog_define_value ICACHE_ENTRIES 64]
     set enable_dcache [verilog_define_bool ENABLE_DCACHE 0]
@@ -3425,14 +3489,6 @@ proc configure_alkaid_feature_parameters {} {
             M1_AXI_PINGPONG_STAGES $m1_axi_pingpong_stages] {
         if {![string is integer -strict $value] || $value < 0 || $value > 2} {
             error "Unsupported $name '$value'; use an integer from 0 through 2"
-        }
-    }
-
-    foreach {name value} [list \
-            ENABLE_IFU_INST_DATA_BUFFER $enable_ifu_inst_data_buffer \
-            ENABLE_LSU_DATA_BUFFER $enable_lsu_data_buffer] {
-        if {$value ni {0 1}} {
-            error "Unsupported $name '$value'; use 0 or 1"
         }
     }
 
@@ -3478,8 +3534,6 @@ proc configure_alkaid_feature_parameters {} {
         ENABLE_MISALIGNED_DATA [verilog_define_bool ENABLE_MISALIGNED_DATA 0] \
         ENABLE_LSU_HOT_CACHE $enable_lsu_hot_cache \
         LSU_HOT_CACHE_DEPTH [verilog_define_value LSU_HOT_CACHE_DEPTH 2] \
-        ENABLE_IFU_INST_DATA_BUFFER $enable_ifu_inst_data_buffer \
-        ENABLE_LSU_DATA_BUFFER $enable_lsu_data_buffer \
         M0_AXI_PINGPONG_STAGES $m0_axi_pingpong_stages \
         M1_AXI_PINGPONG_STAGES $m1_axi_pingpong_stages \
         ENABLE_ICACHE $enable_icache \
@@ -3744,6 +3798,8 @@ remove_retired_tage_shared_write_index_component_parameters $ip_component_xml
 remove_retired_tage_shared_write_index_xgui_parameters $ip_xgui_tcl
 migrate_retired_p6_cache_component_parameters $ip_component_xml
 migrate_retired_p6_cache_xgui_parameters $ip_xgui_tcl
+remove_retired_axi_data_buffer_component_parameters $ip_component_xml
+remove_retired_axi_data_buffer_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_pipeline_component_parameters $ip_component_xml
 ensure_alkaid_zbc_component_parameters $ip_component_xml
 ensure_alkaid_hot_cache_component_parameters $ip_component_xml
@@ -3822,6 +3878,7 @@ if {[llength $alkaid_ips] > 0} {
 
 upgrade_alkaid_bd_cells
 remove_retired_tage_shared_write_index_bd_config
+remove_retired_axi_data_buffer_bd_config
 configure_alkaid_feature_parameters
 refresh_alkaid_soc_cell_ports_if_needed
 configure_alkaid_feature_parameters
