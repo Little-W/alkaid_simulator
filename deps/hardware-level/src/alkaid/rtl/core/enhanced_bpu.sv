@@ -1788,7 +1788,7 @@ module enhanced_bpu #(
                     // 查询结果标记为无效。下一次请求再使用这个已稳定的地址读取
                     // 预测表，避免 IFU 的 PC 寄存器直接驱动 BTB 标签比较寄存器。
                     // 条件分支方向错误使用备用查询数据，不会进入本分支。
-                    if (lookup_recovery_valid_i) begin
+                    if (lookup_recovery_valid_i && !lookup_advance_i) begin
                         lookup_pred_sequential_r <=
                             recovery_lookup_pc;
                         lookup_pred_btb_valid_r <= 1'b0;
