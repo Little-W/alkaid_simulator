@@ -74,6 +74,9 @@ module dispatch_pipe #(
     input wire [ `REG_DATA_WIDTH-1:0] alu_op1_i,
     input wire [ `REG_DATA_WIDTH-1:0] alu_op2_i,
     input wire [`ALU_OP_WIDTH-1:0] alu_op_info_i,
+    // P5 将结果选择最低位在当前项和等待项各自译码后再选择，避免等待唤醒
+    // 控制穿过完整的 ALU 控制字编码。其他位仍由原编码器产生。
+    input wire                     alu_result_sel_lsb_i,
     input wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op1_i,
     input wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op2_i,
     input wire                     bypass_bank_op1_i,
@@ -735,6 +738,9 @@ module dispatch_pipe #(
         payload_d.csr_read_sel = encode_csr_read_sel(inst_i[31:20]);
         payload_d.alu_op_info = alu_op_info_i;
         payload_d.alu_result_sel = encode_alu_result_sel(alu_op_info_i);
+        if (PIPELINE_STAGES == 5) begin
+            payload_d.alu_result_sel[0] = alu_result_sel_lsb_i;
+        end
         payload_d.bjp_ctrl = {bjp_op_jal_i, bjp_op_beq_i, bjp_op_bne_i,
                               bjp_op_blt_i, bjp_op_bltu_i, bjp_op_bge_i,
                               bjp_op_bgeu_i, bjp_op_jalr_i};

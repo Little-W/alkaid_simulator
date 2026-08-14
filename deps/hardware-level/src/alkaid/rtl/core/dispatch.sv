@@ -1895,6 +1895,206 @@ module dispatch #(
     wire issue_is_mem_fast = issue_group_mem;
     wire issue_data_exu_local_op_pre =
         issue_group_alu || issue_group_bjp;
+
+    // `alu_result_sel[0]` 是 P5 发射寄存器的两个违例端点。原实现先选择当前
+    // 或等待项的完整译码，再从 39 位 ALU 控制字编码五位结果选择。这里仅对
+    // 最低位保留两份独立译码，最后才根据 issue_from_wait 选择，切开等待唤醒
+    // 控制到完整编码器的串行锥。X/Z 选择值仍回退到原始已选择控制字的表达式。
+    wire logic_alu_result_sel_lsb =
+        logic_alu_op_info[`ALU_OP_ADD] |
+        logic_alu_op_info[`ALU_OP_SUB] |
+        logic_alu_op_info[`ALU_OP_AUIPC] |
+        logic_alu_op_info[`ALU_OP_JUMP] |
+        logic_alu_op_info[`ALU_OP_SH1ADD] |
+        logic_alu_op_info[`ALU_OP_SH2ADD] |
+        logic_alu_op_info[`ALU_OP_SH3ADD] |
+        logic_alu_op_info[`ALU_OP_SLT] |
+        logic_alu_op_info[`ALU_OP_XOR] |
+        logic_alu_op_info[`ALU_OP_SRA] |
+        logic_alu_op_info[`ALU_OP_AND] |
+        logic_alu_op_info[`ALU_OP_ANDN] |
+        logic_alu_op_info[`ALU_OP_MAX] |
+        logic_alu_op_info[`ALU_OP_MAXU] |
+        logic_alu_op_info[`ALU_OP_ZEXT_H] |
+        logic_alu_op_info[`ALU_OP_BEXT] |
+        logic_alu_op_info[`ALU_OP_BINV] |
+        logic_alu_op_info[`ALU_OP_XNOR] |
+        logic_alu_op_info[`ALU_OP_CTZ] |
+        logic_alu_op_info[`ALU_OP_SEXT_B] |
+        logic_alu_op_info[`ALU_OP_REV8] |
+        logic_alu_op_info[`ALU_OP_ROR];
+    wire issue_alu_result_sel_lsb;
+
+    generate
+        if (PIPELINE_STAGES == 5) begin : gen_p5_parallel_alu_result_sel_lsb
+            wire current_alu_add =
+                current_group_alu & dec_info_bus_i[`DECINFO_ALU_ADD];
+            wire current_alu_sub =
+                current_group_alu & dec_info_bus_i[`DECINFO_ALU_SUB];
+            wire current_alu_auipc =
+                current_group_alu & dec_info_bus_i[`DECINFO_ALU_AUIPC];
+            wire current_alu_sh1add =
+                current_group_alu & dec_info_bus_i[`DECINFO_ALU_SH1ADD];
+            wire current_alu_sh2add =
+                current_group_alu & dec_info_bus_i[`DECINFO_ALU_SH2ADD];
+            wire current_alu_sh3add =
+                current_group_alu & dec_info_bus_i[`DECINFO_ALU_SH3ADD];
+            wire current_alu_slt =
+                current_group_alu & dec_info_bus_i[`DECINFO_ALU_SLT];
+            wire current_alu_xor =
+                current_group_alu & dec_info_bus_i[`DECINFO_ALU_XOR];
+            wire current_alu_sra =
+                current_group_alu & dec_info_bus_i[`DECINFO_ALU_SRA];
+            wire current_alu_and =
+                current_group_alu & dec_info_bus_i[`DECINFO_ALU_AND];
+            wire current_alu_andn =
+                current_group_alu & dec_info_bus_i[`DECINFO_ALU_ANDN];
+            wire current_alu_max =
+                current_group_alu & dec_info_bus_i[`DECINFO_ALU_MAX];
+            wire current_alu_maxu =
+                current_group_alu & dec_info_bus_i[`DECINFO_ALU_MAXU];
+            wire current_alu_zext_h =
+                current_group_alu & dec_info_bus_i[`DECINFO_ALU_ZEXT_H];
+            wire current_alu_bext =
+                current_group_alu & dec_info_bus_i[`DECINFO_ALU_BEXT];
+            wire current_alu_binv =
+                current_group_alu & dec_info_bus_i[`DECINFO_ALU_BINV];
+            wire current_bjp_jump =
+                current_group_bjp & dec_info_bus_i[`DECINFO_BJP_JUMP];
+            wire current_bjp_beq =
+                current_group_bjp & dec_info_bus_i[`DECINFO_BJP_BEQ];
+            wire current_bjp_bne =
+                current_group_bjp & dec_info_bus_i[`DECINFO_BJP_BNE];
+            wire current_bjp_blt =
+                current_group_bjp & dec_info_bus_i[`DECINFO_BJP_BLT];
+            wire current_bjp_bge =
+                current_group_bjp & dec_info_bus_i[`DECINFO_BJP_BGE];
+            wire current_bjp_cond = current_group_bjp && !current_bjp_jump;
+            wire current_bjp_eq_compare = current_bjp_cond &&
+                (current_bjp_beq | current_bjp_bne);
+            wire current_bjp_signed_compare = current_bjp_cond &&
+                (current_bjp_blt | current_bjp_bge);
+
+            wire wait_group_alu = wait_class_ctrl_q[WAIT_CTRL_GRP_ALU];
+            wire wait_group_bjp = wait_class_ctrl_q[WAIT_CTRL_GRP_BJP];
+            wire wait_alu_add =
+                wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_ADD];
+            wire wait_alu_sub =
+                wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_SUB];
+            wire wait_alu_auipc =
+                wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_AUIPC];
+            wire wait_alu_sh1add =
+                wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_SH1ADD];
+            wire wait_alu_sh2add =
+                wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_SH2ADD];
+            wire wait_alu_sh3add =
+                wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_SH3ADD];
+            wire wait_alu_slt =
+                wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_SLT];
+            wire wait_alu_xor =
+                wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_XOR];
+            wire wait_alu_sra =
+                wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_SRA];
+            wire wait_alu_and =
+                wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_AND];
+            wire wait_alu_andn =
+                wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_ANDN];
+            wire wait_alu_max =
+                wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_MAX];
+            wire wait_alu_maxu =
+                wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_MAXU];
+            wire wait_alu_zext_h =
+                wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_ZEXT_H];
+            wire wait_alu_bext =
+                wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_BEXT];
+            wire wait_alu_binv =
+                wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_BINV];
+            wire wait_bjp_jump =
+                wait_group_bjp & wait_dec_info_bus[`DECINFO_BJP_JUMP];
+            wire wait_bjp_beq =
+                wait_group_bjp & wait_dec_info_bus[`DECINFO_BJP_BEQ];
+            wire wait_bjp_bne =
+                wait_group_bjp & wait_dec_info_bus[`DECINFO_BJP_BNE];
+            wire wait_bjp_blt =
+                wait_group_bjp & wait_dec_info_bus[`DECINFO_BJP_BLT];
+            wire wait_bjp_bge =
+                wait_group_bjp & wait_dec_info_bus[`DECINFO_BJP_BGE];
+            wire wait_bjp_cond = wait_group_bjp && !wait_bjp_jump;
+            wire wait_bjp_eq_compare = wait_bjp_cond &&
+                (wait_bjp_beq | wait_bjp_bne);
+            wire wait_bjp_signed_compare = wait_bjp_cond &&
+                (wait_bjp_blt | wait_bjp_bge);
+
+            wire current_bjp_eq_compare_alu;
+            wire current_bjp_signed_compare_alu;
+            wire wait_bjp_eq_compare_alu;
+            wire wait_bjp_signed_compare_alu;
+            if (ENABLE_RV64) begin : gen_rv64_branch_result_lsb
+                assign current_bjp_eq_compare_alu = 1'b0;
+                assign current_bjp_signed_compare_alu = 1'b0;
+                assign wait_bjp_eq_compare_alu = 1'b0;
+                assign wait_bjp_signed_compare_alu = 1'b0;
+            end else begin : gen_rv32_branch_result_lsb
+                assign current_bjp_eq_compare_alu = current_bjp_eq_compare;
+                assign current_bjp_signed_compare_alu = current_bjp_signed_compare;
+                assign wait_bjp_eq_compare_alu = wait_bjp_eq_compare;
+                assign wait_bjp_signed_compare_alu = wait_bjp_signed_compare;
+            end
+
+            wire current_zbb_result_sel_lsb;
+            wire wait_zbb_result_sel_lsb;
+            if (ENABLE_ZBB) begin : gen_zbb_result_lsb
+                assign current_zbb_result_sel_lsb =
+                    (current_group_alu & dec_info_bus_i[`DECINFO_ALU_XNOR]) |
+                    (current_group_alu & dec_info_bus_i[`DECINFO_ALU_CTZ]) |
+                    (current_group_alu & dec_info_bus_i[`DECINFO_ALU_SEXT_B]) |
+                    (current_group_alu & dec_info_bus_i[`DECINFO_ALU_REV8]) |
+                    (current_group_alu & dec_info_bus_i[`DECINFO_ALU_ROR]);
+                assign wait_zbb_result_sel_lsb =
+                    (wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_XNOR]) |
+                    (wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_CTZ]) |
+                    (wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_SEXT_B]) |
+                    (wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_REV8]) |
+                    (wait_group_alu & wait_dec_info_bus[`DECINFO_ALU_ROR]);
+            end else begin : gen_no_zbb_result_lsb
+                assign current_zbb_result_sel_lsb = 1'b0;
+                assign wait_zbb_result_sel_lsb = 1'b0;
+            end
+
+            wire current_alu_result_sel_lsb =
+                current_alu_add | current_alu_sub | current_alu_auipc |
+                current_bjp_jump |
+                current_alu_sh1add | current_alu_sh2add | current_alu_sh3add |
+                current_alu_slt | current_bjp_signed_compare_alu |
+                current_alu_xor | current_alu_sra | current_alu_and |
+                current_alu_andn | current_alu_max | current_alu_maxu |
+                current_alu_zext_h | current_alu_bext | current_alu_binv |
+                current_bjp_eq_compare_alu | current_zbb_result_sel_lsb;
+            wire wait_alu_result_sel_lsb =
+                wait_alu_add | wait_alu_sub | wait_alu_auipc |
+                wait_bjp_jump |
+                wait_alu_sh1add | wait_alu_sh2add | wait_alu_sh3add |
+                wait_alu_slt | wait_bjp_signed_compare_alu |
+                wait_alu_xor | wait_alu_sra | wait_alu_and |
+                wait_alu_andn | wait_alu_max | wait_alu_maxu |
+                wait_alu_zext_h | wait_alu_bext | wait_alu_binv |
+                wait_bjp_eq_compare_alu | wait_zbb_result_sel_lsb;
+            reg p5_issue_alu_result_sel_lsb;
+            always_comb begin
+                case (issue_from_wait)
+                    1'b0: p5_issue_alu_result_sel_lsb =
+                        current_alu_result_sel_lsb;
+                    1'b1: p5_issue_alu_result_sel_lsb =
+                        wait_alu_result_sel_lsb;
+                    default: p5_issue_alu_result_sel_lsb =
+                        logic_alu_result_sel_lsb;
+                endcase
+            end
+            assign issue_alu_result_sel_lsb = p5_issue_alu_result_sel_lsb;
+        end else begin : gen_non_p5_parallel_alu_result_sel_lsb
+            assign issue_alu_result_sel_lsb = logic_alu_result_sel_lsb;
+        end
+    endgenerate
     wire current_rs1_lsu_normal_bypass_now =
         !issue_from_wait && exu_lsu_normal_bypass_valid_q &&
         hdu_rs1_dep_valid &&
@@ -2419,6 +2619,7 @@ module dispatch #(
         .alu_op1_i     (issue_alu_op1_fast),
         .alu_op2_i     (issue_alu_op2_fast),
         .alu_op_info_i (logic_alu_op_info),
+        .alu_result_sel_lsb_i(issue_alu_result_sel_lsb),
         .bypass_src_op1_i(issue_bypass_src_op1),
         .bypass_src_op2_i(issue_bypass_src_op2),
         .bypass_bank_op1_i(issue_bypass_bank_op1),
