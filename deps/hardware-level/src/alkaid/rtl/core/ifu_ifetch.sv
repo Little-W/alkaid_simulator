@@ -51,9 +51,10 @@ module ifu_ifetch #(
     input wire [`INST_ADDR_WIDTH-1:0] direct_predict_addr_i,
     input wire                        predict_jump_flag_i,
     input wire [`INST_ADDR_WIDTH-1:0] predict_jump_addr_i,
-    // 兼容性事件输入：IFU 在本时钟沿把 PC 写为预测错误时回滚的地址或中断
-    // 入口时置位。`normal_recovery_valid_o` 将该事件寄存一拍，供独立恢复接口
-    // 测试观察；顶层 ifu 不使用这条兼容链路更新固定宽度增强 BPU 的 qPC。
+    // IFU 在本时钟沿把 PC 写为“预测错误时回滚的地址”或中断入口时置位。
+    // `normal_recovery_valid_o` 将该事件寄存一拍后输出；固定宽度增强 BPU 在
+    // 下一周期将它作为 `suspend_after_jump_token_i`。此时 `pc_o` 已是已寄存的
+    // 回滚地址或中断入口，BPU 可以安全地以该地址的顺序后继 PC+4 更新查询状态。
     input wire                        normal_recovery_fire_i,
     input wire                        stall_pc_i,    // PC stall 信号
     input wire                        axi_arready_i, // AXI 读地址通道 ready 信号
