@@ -150,7 +150,21 @@ RTL_STRUCTURE_FLIST ?= ${RTL_STRUCTURE_DIR}/${RTL_STRUCTURE_TOP}.f
 RTL_STRUCTURE_METADATA ?= ${RTL_STRUCTURE_DIR}/${RTL_STRUCTURE_TOP}.sources.json
 RTL_STRUCTURE_TREE_DIR ?= ${RTL_STRUCTURE_DIR}/verilator-tree
 RTL_STRUCTURE_TREE_JSON ?= ${RTL_STRUCTURE_TREE_DIR}/final.tree.json
+# Verilator prefixes the top module with `V` when it writes tree metadata.
+# The metadata preserves source attributes (such as ram_style) that are
+# intentionally absent from the optimized tree JSON.
+RTL_STRUCTURE_TREE_META ?= ${RTL_STRUCTURE_TREE_DIR}/V${RTL_STRUCTURE_TOP}.tree.meta.json
 RTL_STRUCTURE_REPORT ?= ${RTL_STRUCTURE_DIR}/${RTL_STRUCTURE_TOP}.structure.json
+RTL_STRUCTURE_TIMING_PATHS_TOP ?= 20
+RTL_STRUCTURE_TIMING_PATHS_DEDUP ?= structural
+RTL_STRUCTURE_TIMING_PATHS_MD ?= ${RTL_STRUCTURE_DIR}/${RTL_STRUCTURE_TOP}.timing_paths.md
+# Supply the candidate-local report after a completed AreaOptimized_high
+# synthesis.  Keeping this empty by default prevents an accidental comparison
+# against a report from another configuration or RTL snapshot.
+RTL_VIVADO_TIMING_REPORT ?=
+RTL_VIVADO_CORRELATION_TOP ?= 200
+RTL_VIVADO_CORRELATION_JSON ?= ${RTL_STRUCTURE_DIR}/${RTL_STRUCTURE_TOP}.vivado_correlation.json
+RTL_VIVADO_CORRELATION_MD ?= ${RTL_STRUCTURE_DIR}/${RTL_STRUCTURE_TOP}.vivado_correlation.md
 # This is a structural-analysis threshold only. Vivado timing is constrained
 # by the clock wizard generated clock in the block design.
 RTL_STRUCTURE_TARGET_PERIOD_NS ?= ${PIPELINE_DERIVED_CLK_PERIOD_NS}
@@ -646,7 +660,28 @@ rtl-xml: rtl-structure-flist
 rtl-structure: rtl-xml
 	@${PYTHON} ${SIM_ROOT_DIR}/deps/tools/analyze_rtl_structure.py \
 		--input ${RTL_STRUCTURE_TREE_JSON} --output ${RTL_STRUCTURE_REPORT} \
-		--top ${RTL_STRUCTURE_TOP} --target-period-ns ${RTL_STRUCTURE_TARGET_PERIOD_NS}
+		--top ${RTL_STRUCTURE_TOP} --tree-meta ${RTL_STRUCTURE_TREE_META} \
+		--timing-paths-top ${RTL_STRUCTURE_TIMING_PATHS_TOP} \
+		--timing-paths-dedup ${RTL_STRUCTURE_TIMING_PATHS_DEDUP} \
+		--timing-paths-markdown ${RTL_STRUCTURE_TIMING_PATHS_MD} \
+		--target-period-ns ${RTL_STRUCTURE_TARGET_PERIOD_NS}
+
+# This is a post-synthesis calibration report, not a replacement for Vivado
+# STA.  The caller must point at the deduplicated report from the same RTL
+# snapshot, parameter configuration, and AreaOptimized_high build.
+rtl-vivado-correlation:
+	@test -n "${RTL_VIVADO_TIMING_REPORT}" || { \
+		echo "RTL_VIVADO_TIMING_REPORT must name timing_paths_max_2000_dedup.rpt" >&2; exit 2; }
+	@test -f "${RTL_VIVADO_TIMING_REPORT}" || { \
+		echo "Vivado timing report not found: ${RTL_VIVADO_TIMING_REPORT}" >&2; exit 2; }
+	@${MAKE} --no-print-directory rtl-structure
+	@${PYTHON} ${SIM_ROOT_DIR}/deps/tools/correlate_rtl_structure_vivado_timing.py \
+		--structure ${RTL_STRUCTURE_REPORT} \
+		--vivado-timing ${RTL_VIVADO_TIMING_REPORT} \
+		--output ${RTL_VIVADO_CORRELATION_JSON} \
+		--markdown ${RTL_VIVADO_CORRELATION_MD} \
+		--top ${RTL_VIVADO_CORRELATION_TOP} \
+		--structure-top ${RTL_STRUCTURE_TOP}
 
 c_src:
 	@mkdir -p ${BUILD_DIR}/bsp_tmp
@@ -883,4 +918,4 @@ rt_thread_nano: alkaid_no_timeout
 	fi; \
 	make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/rt_thread_nano_tmp/main" SIM_TOOL=${SIM_TOOL} TEST_PLUSARGS="$$RTT_COREMARK_PLUSARGS" -C ${BUILD_DIR}
 
-.PHONY: compile install clean all alkaid alkaid_jyd test test_all compile_test_src jyd_image jyd_run jyd_test jyd_test_all debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update riscv_dv_verilator_compile riscv_dv_verilator_run riscv_dv_verilator alkaid_uvm_compile alkaid_uvm_run riscv_dv_uvm vivado_alkaid_soc_sync_rtl vivado_alkaid_soc_sync_ip vivado_alkaid_soc_ip_synth vivado_alkaid_soc_synth vivado_alkaid_soc_impl vivado_alkaid_soc rtl-structure-flist rtl-xml rtl-structure
+.PHONY: compile install clean all alkaid alkaid_jyd test test_all compile_test_src jyd_image jyd_run jyd_test jyd_test_all debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update riscv_dv_verilator_compile riscv_dv_verilator_run riscv_dv_verilator alkaid_uvm_compile alkaid_uvm_run riscv_dv_uvm vivado_alkaid_soc_sync_rtl vivado_alkaid_soc_sync_ip vivado_alkaid_soc_ip_synth vivado_alkaid_soc_synth vivado_alkaid_soc_impl vivado_alkaid_soc rtl-structure-flist rtl-xml rtl-structure rtl-vivado-correlation
