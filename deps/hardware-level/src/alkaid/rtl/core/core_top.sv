@@ -513,36 +513,40 @@ module core_top #(
         exu_bru_jump_addr_o;
     wire ifu_int_jump_flag = clint_int_jump_i && !exu_stall_flag_o;
 
-    // 原始 CLINT 断言仍取消 EXU 中已开始的动作，但在 P5 性能配置中会止于窄发射输入状态位
-    // Ctrl、IDU、HDU 和 WBU 下一拍使用寄存状态位，避免高扇出原始完成组合锥
-    wire p5_retire_raw_hold =
+    // `clint_int_assert_i` 表示 CLINT 已捕获异常或中断原因。五级增强配置先使用原始信号
+    // 阻止当前发射，再在下一拍用寄存后的清除请求统一取消 IFU、IDU、HDU 和 WBU 中的后续指令。
+    wire clint_raw_pending_req =
         P5_ENHANCED_BPU_MODE && clint_int_assert_i;
-    wire p5_retire_ctrl_token;
-    wire p5_retire_issue_hold;
+    wire clint_deferred_flush_req;
+    wire clint_issue_block_req;
     generate
-        if (P5_ENHANCED_BPU_MODE) begin : gen_p5_perf_retire_boundary
-            reg retire_ctrl_q;
+        if (P5_ENHANCED_BPU_MODE) begin : gen_registered_clint_flush
+            reg clint_deferred_flush_req_q;
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    retire_ctrl_q <= 1'b0;
-                end else if (!retire_ctrl_q && p5_retire_raw_hold) begin
-                    retire_ctrl_q <= 1'b1;
-                end else if (retire_ctrl_q && clint_int_jump_i) begin
-                    retire_ctrl_q <= 1'b0;
+                    clint_deferred_flush_req_q <= 1'b0;
+                end else if (!clint_deferred_flush_req_q &&
+                             clint_raw_pending_req) begin
+                    clint_deferred_flush_req_q <= 1'b1;
+                end else if (clint_deferred_flush_req_q &&
+                             clint_int_jump_i) begin
+                    clint_deferred_flush_req_q <= 1'b0;
                 end
             end
 
-            assign p5_retire_ctrl_token = retire_ctrl_q;
-            assign p5_retire_issue_hold = p5_retire_raw_hold ||
-                                          p5_retire_ctrl_token;
-        end else begin : gen_default_retire_boundary
-            assign p5_retire_ctrl_token = 1'b0;
-            assign p5_retire_issue_hold = 1'b0;
+            assign clint_deferred_flush_req = clint_deferred_flush_req_q;
+            assign clint_issue_block_req = clint_raw_pending_req ||
+                                           clint_deferred_flush_req;
+        end else begin : gen_direct_clint_flush
+            assign clint_deferred_flush_req = 1'b0;
+            assign clint_issue_block_req = 1'b0;
         end
     endgenerate
-    wire clint_ctrl_token = P5_ENHANCED_BPU_MODE ?
-        p5_retire_ctrl_token : clint_int_assert_i;
+    // 该请求是各流水级应清除后续指令的唯一 CLINT 控制输入：P5 使用上一拍登记的状态，
+    // 其余配置直接使用 CLINT 的待处理状态。
+    wire clint_pipeline_flush_req = P5_ENHANCED_BPU_MODE ?
+        clint_deferred_flush_req : clint_int_assert_i;
 
     // 五级流水无法在 CLINT 完成架构 CSR 更新前抵达异常处理程序移除两个中间寄存位置会使这一延迟假设失效：
     // CLINT 仍在依次更新 MEPC/MSTATUS/MCAUSE 时，处理程序可能读取旧 mcause
@@ -691,7 +695,7 @@ module core_top #(
         .jump_addr_i       (exu_bru_jump_addr_o),
         .atom_opt_busy_i   (atom_opt_busy),
         .stall_flag_ex_i   (exu_stall_flag_o),
-        .flush_flag_clint_i(clint_ctrl_token),       // 将 CLINT 的刷新请求连接到 ctrl
+        .flush_flag_clint_i(clint_pipeline_flush_req),
         .stall_flag_hdu_i  (dispatch_stall_flag_o |
                             stage3_trap_hold),
         // P3 异常必须在顺序 IRS 前阻止处理程序数据项；普通 P3 HDU 停顿由双项队列吸收
@@ -851,9 +855,9 @@ module core_top #(
         .ex_info_bus_i(idu_ex_info_bus_o),  // 连接IDU ex_info_bus到dispatch
 
         // CLINT中断断言 - 用于HDU回滚弹出
-        .int_assert_i(clint_ctrl_token),
-        .retire_issue_hold_i(p5_retire_issue_hold),
-        .retire_raw_event_i (p5_retire_raw_hold),
+        .int_assert_i(clint_pipeline_flush_req),
+        .retire_issue_hold_i(clint_issue_block_req),
+        .retire_raw_event_i (clint_raw_pending_req),
         // P3 同步异常由同一直接发射/EXU 动作产生仅将其反馈用于抑制被异常取消的传输编号完成
         .stage3_sync_trap_i(stage3_sync_trap_request),
 
