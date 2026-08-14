@@ -722,19 +722,14 @@ module enhanced_bpu #(
                 wire [TAGE_ENTRY_WIDTH-1:0] tage_ram_write_entry =
                     tage_init_done ? tage_wr_entry_q[table_t] :
                     {TAGE_ENTRY_WIDTH{1'b0}};
-                // A 128-entry LUTRAM implements logical index bit 6 as the
-                // 64-entry bank select.  Move bit 1 there consistently for
-                // every RAM port so the qGHR-derived bit does not fan out to
-                // the low-address RAMD64E pins.  This is a pure permutation:
-                // reads, training reads, normal writes, and initialization
-                // writes all use the same physical order.
                 wire [TAGE_INDEX_WIDTH-1:0] tage_ram_pred_addr;
                 wire [TAGE_INDEX_WIDTH-1:0] tage_ram_update_addr;
                 wire [TAGE_INDEX_WIDTH-1:0] tage_ram_write_addr;
                 for (genvar ram_addr_bit = 0;
                      ram_addr_bit < TAGE_INDEX_WIDTH;
                      ram_addr_bit = ram_addr_bit + 1) begin : gen_tage_ram_addr_bit
-                    if ((TAGE_INDEX_WIDTH >= 7) && (ram_addr_bit == 1)) begin
+                    if ((TAGE_INDEX_WIDTH >= 7) &&
+                             (ram_addr_bit == (table_t[0] ? 0 : 1))) begin
                         assign tage_ram_pred_addr[ram_addr_bit] =
                             tage_idx[table_t][TAGE_INDEX_WIDTH-1];
                         assign tage_ram_update_addr[ram_addr_bit] =
@@ -744,11 +739,11 @@ module enhanced_bpu #(
                     end else if ((TAGE_INDEX_WIDTH >= 7) &&
                                  (ram_addr_bit == (TAGE_INDEX_WIDTH - 1))) begin
                         assign tage_ram_pred_addr[ram_addr_bit] =
-                            tage_idx[table_t][1];
+                            tage_idx[table_t][table_t[0] ? 0 : 1];
                         assign tage_ram_update_addr[ram_addr_bit] =
-                            upd_idx[table_t][1];
+                            upd_idx[table_t][table_t[0] ? 0 : 1];
                         assign tage_ram_write_addr[ram_addr_bit] =
-                            tage_ram_write_idx[1];
+                            tage_ram_write_idx[table_t[0] ? 0 : 1];
                     end else begin
                         assign tage_ram_pred_addr[ram_addr_bit] =
                             tage_idx[table_t][ram_addr_bit];
@@ -912,11 +907,31 @@ module enhanced_bpu #(
                 `INST_ADDR_WIDTH + BPU_GHR_BITS;
             localparam int FETCH_META_WIDTH =
                 FETCH_META_FLAGS_WIDTH + FETCH_META_DATA_WIDTH;
+            function automatic logic [FETCH_META_FLAGS_WIDTH-1:0]
+            fetch_meta_flags_code(
+                input logic [FETCH_META_FLAGS_WIDTH-1:0] flags_i
+            );
+                begin
+                    case (flags_i)
+                        3'b000: fetch_meta_flags_code = 3'b000;
+                        3'b001: fetch_meta_flags_code = 3'b001;
+                        3'b010: fetch_meta_flags_code = 3'b110;
+                        3'b011: fetch_meta_flags_code = 3'b111;
+                        3'b100: fetch_meta_flags_code = 3'b100;
+                        3'b101: fetch_meta_flags_code = 3'b101;
+                        3'b110: fetch_meta_flags_code = 3'b010;
+                        3'b111: fetch_meta_flags_code = 3'b011;
+                        default: fetch_meta_flags_code = flags_i;
+                    endcase
+                end
+            endfunction
             wire [FETCH_META_FLAGS_WIDTH-1:0] live_fetch_meta_flags = {
                 fetch_meta_live_taken,
                 fetch_meta_live_branch,
                 fetch_meta_live_jalr
             };
+            wire [FETCH_META_FLAGS_WIDTH-1:0] stored_live_fetch_meta_flags =
+                fetch_meta_flags_code(live_fetch_meta_flags);
             wire [FETCH_META_DATA_WIDTH-1:0] live_fetch_meta_data = {
                 prediction_suspended ? {`INST_ADDR_WIDTH{1'b0}} :
                                        pred_target_o,
@@ -938,33 +953,46 @@ module enhanced_bpu #(
             wire [FETCH_META_WIDTH-1:0] fetch_addr_meta [0:1];
             wire [FETCH_META_WIDTH-1:0] fetch_inst_meta [0:1];
             assign fetch_addr_meta[0] = {
-                fetch_addr_meta_flags0_q, fetch_addr_meta_data[0]};
+                fetch_meta_flags_code(fetch_addr_meta_flags0_q),
+                fetch_addr_meta_data[0]};
             assign fetch_addr_meta[1] = {
-                fetch_addr_meta_flags1_q, fetch_addr_meta_data[1]};
+                fetch_meta_flags_code(fetch_addr_meta_flags1_q),
+                fetch_addr_meta_data[1]};
             assign fetch_inst_meta[0] = {
-                fetch_inst_meta_flags0_q, fetch_inst_meta_data[0]};
+                fetch_meta_flags_code(fetch_inst_meta_flags0_q),
+                fetch_inst_meta_data[0]};
             assign fetch_inst_meta[1] = {
-                fetch_inst_meta_flags1_q, fetch_inst_meta_data[1]};
+                fetch_meta_flags_code(fetch_inst_meta_flags1_q),
+                fetch_inst_meta_data[1]};
 
             // memory[1'bx] 的读结果是 X，而三元选择在两个槽相同时会错误地
             // 返回已知值。因此显式保留未知读指针的 memory 语义。
-            reg [FETCH_META_FLAGS_WIDTH-1:0] selected_fetch_addr_flags;
-            reg [FETCH_META_FLAGS_WIDTH-1:0] selected_fetch_inst_flags;
+            reg [FETCH_META_FLAGS_WIDTH-1:0] selected_fetch_addr_stored_flags;
+            reg [FETCH_META_FLAGS_WIDTH-1:0] selected_fetch_inst_stored_flags;
             always_comb begin
                 case (fetch_meta_addr_rd_ptr_i)
-                    1'b0: selected_fetch_addr_flags = fetch_addr_meta_flags0_q;
-                    1'b1: selected_fetch_addr_flags = fetch_addr_meta_flags1_q;
-                    default: selected_fetch_addr_flags =
+                    1'b0: selected_fetch_addr_stored_flags =
+                        fetch_addr_meta_flags0_q;
+                    1'b1: selected_fetch_addr_stored_flags =
+                        fetch_addr_meta_flags1_q;
+                    default: selected_fetch_addr_stored_flags =
                         {FETCH_META_FLAGS_WIDTH{1'bx}};
                 endcase
 
                 case (fetch_meta_inst_rd_ptr_i)
-                    1'b0: selected_fetch_inst_flags = fetch_inst_meta_flags0_q;
-                    1'b1: selected_fetch_inst_flags = fetch_inst_meta_flags1_q;
-                    default: selected_fetch_inst_flags =
+                    1'b0: selected_fetch_inst_stored_flags =
+                        fetch_inst_meta_flags0_q;
+                    1'b1: selected_fetch_inst_stored_flags =
+                        fetch_inst_meta_flags1_q;
+                    default: selected_fetch_inst_stored_flags =
                         {FETCH_META_FLAGS_WIDTH{1'bx}};
                 endcase
             end
+
+            wire [FETCH_META_FLAGS_WIDTH-1:0] selected_fetch_addr_flags =
+                fetch_meta_flags_code(selected_fetch_addr_stored_flags);
+            wire [FETCH_META_FLAGS_WIDTH-1:0] selected_fetch_inst_flags =
+                fetch_meta_flags_code(selected_fetch_inst_stored_flags);
 
             wire [FETCH_META_DATA_WIDTH-1:0] selected_fetch_meta_data =
                 fetch_meta_inst_empty_i ?
@@ -983,8 +1011,10 @@ module enhanced_bpu #(
                     // memory[1'bx] <= value 不写入任何槽；不能用 if (ptr)，
                     // 后者会把 X/Z 当作假而错误改写 slot0。
                     case (fetch_meta_addr_push_ptr_i)
-                        1'b0: fetch_addr_meta_flags0_q <= live_fetch_meta_flags;
-                        1'b1: fetch_addr_meta_flags1_q <= live_fetch_meta_flags;
+                        1'b0: fetch_addr_meta_flags0_q <=
+                            stored_live_fetch_meta_flags;
+                        1'b1: fetch_addr_meta_flags1_q <=
+                            stored_live_fetch_meta_flags;
                         default: begin
                         end
                     endcase
@@ -995,9 +1025,9 @@ module enhanced_bpu #(
                         fetch_addr_meta_data[fetch_meta_addr_rd_ptr_i];
                     case (fetch_meta_inst_wr_ptr_i)
                         1'b0: fetch_inst_meta_flags0_q <=
-                            selected_fetch_addr_flags;
+                            selected_fetch_addr_stored_flags;
                         1'b1: fetch_inst_meta_flags1_q <=
-                            selected_fetch_addr_flags;
+                            selected_fetch_addr_stored_flags;
                         default: begin
                         end
                     endcase
