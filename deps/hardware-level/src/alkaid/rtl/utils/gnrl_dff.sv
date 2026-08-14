@@ -47,10 +47,8 @@ module gnrl_dfflr #(
 
 endmodule
 
-// 带复位状态与显式 D 输入保持选择器它适用于保持决定较晚的窄控制状态，
-// 否则该决定会直接连接到大量 FPGA CE 引脚将选择器保留在普通逻辑中，
-// 可让综合和布局在各接收端附近复制最终保持控制
-// 带异步复位的显式数据选择寄存器，兼容已有模块例化
+// 带异步复位的显式 D 输入选择寄存器，适合保存较晚到达的窄控制状态
+// 保持条件由普通逻辑选择 D 输入，不直接连接大量 FPGA CE 引脚，使综合和布局可以在各接收端附近复制保持控制
 module gnrl_dfflr_dmux #(
     parameter DW = 32
 ) (
@@ -65,7 +63,7 @@ module gnrl_dfflr_dmux #(
 
     reg [DW-1:0] qout_r;
 
-    // 数据选择写回版本用显式保持值描述，接口兼容已有实例
+    // 使用显式保持值描述写入条件，接口与已有实例保持兼容
     always_ff @(posedge clk or negedge rst_n) begin : DFFLR_DMUX_PROC
         if (!rst_n) qout_r <= {DW{1'b0}};
         else qout_r <= #1 (lden ? dnxt : qout_r);
@@ -98,10 +96,9 @@ module gnrl_dffl #(
 
 endmodule
 
-// 无复位数据项状态与显式 D 输入保持选择器它是 gnrl_dfflr_dmux 的数据项版本：
-// 较晚的背压决定留在可局部复制的普通数据逻辑中，不广播到一组专用 CE/置位/
-// 复位引脚数值由独立的可复位 valid 位保护，与 gnrl_dffl 相同
-// 无复位的显式数据选择寄存器，用于数据通路的条件保持
+// 无复位的显式 D 输入选择寄存器，用于保存由有效位保护的数据通路字段
+// 较晚的背压条件留在可以局部复制的普通数据逻辑中，不广播到一组专用 CE、置位或复位引脚
+// 输出数值由独立的可复位 `valid` 位保护，功能上与 gnrl_dffl 一致
 module gnrl_dffl_dmux #(
     parameter DW = 32
 ) (

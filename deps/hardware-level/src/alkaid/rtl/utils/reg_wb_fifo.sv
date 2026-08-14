@@ -117,14 +117,12 @@ module reg_wb_fifo #(
             assign waddr_o = fifo0_waddr;
             assign commit_id_o = fifo0_commit_id;
         end else begin : gen_depth2
-            // 多项用途仅为两项 ALU 写回队列数据项保存为浅层存储器，而不是每次
-            // 直接移动 39 位头寄存器会在每个头位前增加数据选择器；
-            // 环形表示将选择并入存储器读取，同时保持队列顺序
+            // 两项 ALU 写回队列使用浅层存储器保存数据，而不是每次移动 39 位队首寄存器
+            // 环形指针把队首选择并入存储器读取，同时保持 FIFO 顺序
             localparam int unsigned FIFO_DATA_WIDTH =
                 `REG_DATA_WIDTH + `REG_ADDR_WIDTH + `COMMIT_ID_WIDTH;
 
-            // 采用既有两项指令保留 FIFO 的编码风格，使 Vivado 将数据项存储实现为
-            // LUTRAM，而非重新构建由独立选择器驱动的触发器组
+            // 采用两项指令保留 FIFO 的存储编码，使 Vivado 将写回记录实现为 LUTRAM，而不是由独立选择器驱动的触发器组
             (* ram_style = "distributed" *)
             reg [FIFO_DATA_WIDTH-1:0] fifo_mem [0:1];
             reg                        read_ptr_q;
@@ -176,10 +174,8 @@ endmodule
 
 // 面向 P3 提交编号配置的紧凑两项写回队列
 //
-// P3 只在 HDU 的提交编号表记录一次目标寄存器，因此排队的 ALU 结果只需要数据和
-// 提交编号，不需要重复保存五位 rd 编号该模块与 reg_wb_fifo 分开，使既有配置继续
-// 生成原 FIFO 并维持原有时序和面积特征reg_wb_ticket_fifo 仅保存提交编号和数据，
-// 供需要较小数据项的旁路场景使用
+// P3 只在 HDU 的提交编号表中记录一次目标寄存器，因此排队的 ALU 结果只需要保存数据和提交编号
+// 该模块与 reg_wb_fifo 分开，既有配置仍生成原 FIFO；reg_wb_ticket_fifo 只服务需要较窄写回记录的旁路场景
 module reg_wb_ticket_fifo (
     input wire clk,
     input wire rst_n,
@@ -197,8 +193,8 @@ module reg_wb_ticket_fifo (
     localparam int unsigned FIFO_DATA_WIDTH =
         `REG_DATA_WIDTH + `COMMIT_ID_WIDTH;
 
-    // 此处刻意匹配 reg_wb_fifo 的两项环形协议尤其是同拍 pop/push 会在同一
-    // 时钟沿替换已释放项，保持每周期排出一个结果的吞吐
+    // 该 FIFO 与 reg_wb_fifo 使用相同的两项环形协议
+    // 同拍 pop 和 push 时，在同一时钟沿替换已释放槽位，保持每周期输出一个结果
     (* ram_style = "distributed" *)
     reg [FIFO_DATA_WIDTH-1:0] fifo_mem [0:1];
     reg read_ptr_q;

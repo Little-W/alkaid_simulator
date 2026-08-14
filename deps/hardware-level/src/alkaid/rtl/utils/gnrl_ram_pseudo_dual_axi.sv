@@ -69,8 +69,7 @@ module gnrl_ram_pseudo_dual_axi #(
     output wire                          S_AXI_RVALID,
     input  wire                          S_AXI_RREADY,
 
-    // 内部读数据源旁带；AXI 协议行为仍保持在上方端口不需要合并选择器的
-    // 使用者可将这些端口悬空
+    // 内部读数据辅助输出；AXI 协议仍由上方端口保持，使用方不需要这些辅助输出时可以悬空
     output wire [C_S_AXI_DATA_WIDTH-1:0] S_AXI_RDATA_RAW,
     output wire [C_S_AXI_DATA_WIDTH-1:0] S_AXI_RDATA_FIFO_HEAD,
     output wire                          S_AXI_RDATA_FIFO_NONEMPTY

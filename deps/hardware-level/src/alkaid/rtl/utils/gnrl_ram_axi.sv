@@ -164,7 +164,7 @@ module gnrl_ram_axi #(
         S_AXI_WVALID && S_AXI_WREADY     // W 握手时释放与该数据拍配对的队首写地址
     };
 
-    // 此时序块维护读地址 FIFOAR 握手加入读请求，最后一个 R 拍被主端接收时释放请求
+    // 此时序块维护读地址 FIFO；AR 握手加入读请求，最后一个 R 数据拍被主端接收时释放请求
     always @(posedge S_AXI_ACLK) begin
         if (!S_AXI_ARESETN) begin
             rfifo_rd_ptr <= 0;
@@ -274,7 +274,7 @@ module gnrl_ram_axi #(
     // 从而避免两个突发同时更新 axi_ar* 进度寄存器
     assign S_AXI_ARREADY = (fifo_count < FIFO_DEPTH) && S_AXI_RLAST;
 
-    // 此时序块维护写地址 FIFOAW 握手加入地址，W 握手使用并释放最早的地址条目
+    // 此时序块维护写地址 FIFO；AW 握手加入地址，W 握手使用并释放最早的地址条目
     always @(posedge S_AXI_ACLK) begin
         if (!S_AXI_ARESETN) begin
             wfifo_rd_ptr  <= 0;
@@ -415,8 +415,8 @@ module gnrl_ram_axi #(
     wire ram_we;
     wire [DATA_WIDTH-1:0] ram_rdata;
 
-    // 有 W 数据拍时 ram_addr 选择当前写突发地址；否则优先选择读地址 FIFO 队首，
-    // 空闲时使用 axi_araddr该优先级使单端口 RAM 在同拍读写时优先完成写入
+    // 有 W 数据拍时，ram_addr 选择当前写突发地址；否则优先选择读地址 FIFO 队首
+    // 队列为空时使用 axi_araddr，该优先级使单端口 RAM 在同拍读写时优先完成写入
     assign ram_addr = (S_AXI_WVALID && S_AXI_WREADY) ? 
                       axi_awaddr_next[ADDR_WIDTH-1:0] : 
                       (fifo_count > 0) ? 

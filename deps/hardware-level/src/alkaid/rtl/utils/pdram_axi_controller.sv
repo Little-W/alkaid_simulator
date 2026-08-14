@@ -26,10 +26,9 @@
 
 // 面向片上伪双口 RAM 的 AXI-Lite 控制器
 //
-// 写地址进入小型 FIFO，写数据到达时驱动 RAM 并生成 B 响应；读地址可连续接收，
-// 响应 FIFO 用来吸收主端 RREADY 背压REGISTER_RDATA 可在 RAM 输出后增加一拍
-// 数据寄存器，专门用于 RAM 到互连的数据路径较长的配置默认直读保持单拍时延和
-// 最小面积，寄存器化选项通过参数隔离
+// 写地址进入小型 FIFO，写数据到达时驱动 RAM 并生成 B 响应；读地址可以连续接收
+// 响应 FIFO 用来吸收主端 RREADY 背压，REGISTER_RDATA 可以在 RAM 输出后增加一拍数据寄存器
+// 该寄存器专门用于 RAM 到互连的数据路径较长的配置，默认直读保持单拍延迟和最小面积
 module pdram_axi_controller #(
     parameter ADDR_WIDTH = 16,  // 地址宽度参数
     parameter DATA_WIDTH = 32,  // 数据宽度参数
@@ -72,8 +71,8 @@ module pdram_axi_controller #(
     output wire                          S_AXI_RVALID,
     input  wire                          S_AXI_RREADY,
 
-    // 内部读数据旁带输出它们直接输出响应 FIFO 队首和 RAM 直读两类数据源，而不
-    // 改变 valid/ready 协议；上级互连可将两级优先选择合并到一个 LUT 层内
+    // 内部读数据辅助输出直接给出响应 FIFO 队首和 RAM 直读两类数据源，不改变 valid/ready 协议
+    // 上级互连可以将两级优先选择合并到一个 LUT 层内
     output wire [C_S_AXI_DATA_WIDTH-1:0] S_AXI_RDATA_RAW,
     output wire [C_S_AXI_DATA_WIDTH-1:0] S_AXI_RDATA_FIFO_HEAD,
     output wire                          S_AXI_RDATA_FIFO_NONEMPTY,
@@ -124,8 +123,8 @@ module pdram_axi_controller #(
                 end
             end
 
-            // 数据仅在 response_valid_q 有效时被使用自由运行的数据寄存器
-            // 不把复位或使能控制放入 BRAM 到响应端的关键数据路径
+    // 数据只在 response_valid_q 有效时被使用，因此数据寄存器可以自由运行
+    // 复位和使能控制不进入 BRAM 到响应端的数据路径
             always @(posedge S_AXI_ACLK) begin
                 response_data_q <= ram_rdata;
             end
@@ -236,7 +235,7 @@ module pdram_axi_controller #(
     // S_AXI_WREADY 始终为高；写数据一到达即写入 RAM，并用 wfifo_* 中最早的地址配对
     assign S_AXI_WREADY = 1'b1;
 
-    // 此时序块维护 wfifo_* 指针、地址存储和计数AW 进入队列后等待 W，
+    // 此时序块维护 wfifo_* 指针、地址存储和计数；AW 进入队列后等待 W，
     // 因而支持 AXI-Lite 地址与数据分拍出现
     always @(posedge S_AXI_ACLK) begin
         if (!S_AXI_ARESETN) begin
@@ -273,8 +272,8 @@ module pdram_axi_controller #(
     assign bvalid      = (S_AXI_WVALID && S_AXI_WREADY);
     assign bvalid_resp = 2'b00;
 
-    // 此时序块依据 bfifo_op 维护 bfifo_* 指针、有效位和响应码B 通道在同拍消费
-    // 一个响应并接收新响应时可直接替换队列条目，避免连续写操作出现空闲周期
+    // 此时序块依据 bfifo_op 维护 bfifo_* 指针、有效位和响应码
+    // B 通道同拍消费一个响应并接收新响应时，可以直接替换队列条目，避免连续写操作出现空闲周期
     always @(posedge S_AXI_ACLK) begin
         if (!S_AXI_ARESETN) begin
             bfifo_rd_ptr <= 0;
