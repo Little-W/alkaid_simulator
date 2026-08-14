@@ -198,8 +198,13 @@ proc configure_synth_run {run_name} {
     if {$directive ne ""} {
         set_run_property_if_present $run_obj STEPS.SYNTH_DESIGN.ARGS.DIRECTIVE $directive
     }
-    set_run_property_if_present $run_obj \
-        STEPS.SYNTH_DESIGN.ARGS.CONTROL_SET_OPT_THRESHOLD $control_set_threshold
+    if {$control_set_threshold ne ""} {
+        set_run_property_if_present $run_obj \
+            STEPS.SYNTH_DESIGN.ARGS.CONTROL_SET_OPT_THRESHOLD $control_set_threshold
+    } else {
+        reset_run_property_if_present $run_obj \
+            STEPS.SYNTH_DESIGN.ARGS.CONTROL_SET_OPT_THRESHOLD
+    }
     if {$resource_sharing ne ""} {
         set_run_property_if_present $run_obj STEPS.SYNTH_DESIGN.ARGS.RESOURCE_SHARING $resource_sharing
     } else {

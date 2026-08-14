@@ -3136,6 +3136,21 @@ proc set_run_property_if_present {run_obj prop_name prop_value} {
     }
 }
 
+# Project runs retain optional properties across invocations.  When an
+# experiment supplies a synthesis directive without a matching project
+# strategy, explicitly clear the old strategy instead of inheriting it.
+proc reset_run_property_if_present {run_obj prop_name} {
+    if {[llength $run_obj] == 0} {
+        return
+    }
+
+    if {[catch {reset_property $prop_name $run_obj} msg]} {
+        puts "WARNING: failed to reset $prop_name on [get_property NAME $run_obj]: $msg"
+    } else {
+        puts "Reset [get_property NAME $run_obj] $prop_name"
+    }
+}
+
 proc bd_config_value {cell feature default_value} {
     set property_name CONFIG.$feature
     if {[lsearch -exact [list_property $cell] $property_name] < 0} {
@@ -3201,8 +3216,13 @@ proc configure_alkaid_synth_runs {} {
             reset_run_property_if_present $run_obj strategy
         }
         set_run_property_if_present $run_obj STEPS.SYNTH_DESIGN.ARGS.DIRECTIVE $directive
-        set_run_property_if_present $run_obj \
-            STEPS.SYNTH_DESIGN.ARGS.CONTROL_SET_OPT_THRESHOLD $control_set_threshold
+        if {$control_set_threshold ne ""} {
+            set_run_property_if_present $run_obj \
+                STEPS.SYNTH_DESIGN.ARGS.CONTROL_SET_OPT_THRESHOLD $control_set_threshold
+        } else {
+            reset_run_property_if_present $run_obj \
+                STEPS.SYNTH_DESIGN.ARGS.CONTROL_SET_OPT_THRESHOLD
+        }
     }
 }
 
