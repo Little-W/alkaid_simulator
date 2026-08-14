@@ -62,9 +62,56 @@ The performance synthesis gate is `WNS >= -0.500 ns` with
 worst setup endpoint is a TAGE training-write control path at -0.333 ns; the
 previous qGHR-to-IFU-PC family is absent from the maximum 2000 setup paths.
 
-## Implementation status
+## Post-route implementation
 
-Implementation is intentionally not included in this source checkpoint.
-The synthesis gate above authorizes the following isolated 150 MHz
-implementation run.  Its post-route result will be recorded in a subsequent
-checkpoint before this change is accepted as an implementation result.
+The isolated implementation run completed in:
+`build/vivado_a200t_matrix/p5_perf_150m_78be1c8d_impl_endh_r1/`.
+
+It rebuilt the OOC IP and wrapper from the committed RTL rather than reusing a
+previous routed checkpoint.  The checked source and materialized IP copies had
+the following matching SHA-256 values:
+
+| File | SHA-256 |
+| --- | --- |
+| `core/enhanced_bpu.sv` | `74c4708a9d2ff471adbe4bc66bc238e9c1615e28a35afdd009e3fccfaba7cff3` |
+| `core/exu_bru.sv` | `e4953a21df9ffc52e539cc823afdd36a880a6be05824bca40a03641619abb59e` |
+
+The run retained the synthesis policy above and used the following
+implementation directives:
+
+```text
+opt_design       ExploreArea
+place_design     ExtraNetDelay_high
+phys_opt_design  AggressiveExplore
+route_design     Explore
+post-route phys_opt_design  AggressiveExplore
+```
+
+The final report is from the post-route physical-optimization DCP, with the
+clock period still 6.667 ns (150 MHz):
+
+| Metric | Post-route result |
+| --- | ---: |
+| WNS | +0.001 ns |
+| TNS | 0.000 ns |
+| Setup failing endpoints | 0 |
+| WHS | +0.067 ns |
+| THS | 0.000 ns |
+| Hold failing endpoints | 0 |
+| `u_core` LUT | 8114 |
+| Logic LUT | 7364 |
+| LUTRAM | 750 |
+| `u_core` FF | 3798 |
+| DSP | 5 |
+
+The implementation gate is `WNS >= 0.000 ns`; the run passed it.  The
+post-route maximum-path report is deliberately kept with the build directory.
+Its first path is a dispatch bypass-control bit to a WBU FIFO RAM address
+input, at +0.001 ns.  The previous LSU-input-FIFO to IFU-PC path is now
+positive (+0.032 ns in the reported maximum paths).
+
+For comparison, the same committed RTL with the prior `ExtraTimingOpt`
+placement policy ended at -0.049 ns, while route-only trials using
+`AggressiveExplore` and `NoTimingRelaxation` did not improve that result.
+`ExtraNetDelay_high` is therefore the retained implementation setting for this
+P5 performance checkpoint.
