@@ -52,7 +52,7 @@ P5 历史性能配置使用原生工程、`ENABLE_ZBC=0` 的性能参数和 `VIV
 
 ### 3.2 独立工程并行综合矩阵（2026-08-08）
 
-本轮使用六个相互隔离的原生 Vivado 工程、IP 仓库和冻结 RTL 快照，并以两路并发执行 `make vivado_alkaid_soc_synth`。时序报告通过 `open_project + open_run synth_1` 读取完整拼接后的 `alkaid_soc_t1_wrapper`，不是单独 OOC 报告。所有配置均确认使用对应 clock wizard 生成的 50 / 100 / 150 MHz 时钟；P5 性能使用 `AreaOptimized_high`，以保持与第 3.1 节面积口径一致。
+本轮使用六个相互隔离的原生 Vivado 工程、IP 仓库和冻结 RTL 快照，并以两路并发执行 `make vivado_alkaid_soc_synth`。时序报告通过 `open_project + open_run synth_1` 读取完整拼接后的 `alkaid_soc_t1_wrapper`，不是单独 OOC 报告。所有配置均确认使用对应 clock wizard 生成的 50 / 100 / 150 MHz 时钟；P5 性能使用 `AreaOptimized_high`，以保持与第 3.1 节面积要求一致。
 
 下表面积均为完整拼接设计中 `u_core` 的层次面积，时序顺序为 `WNS / TNS / WHS`（ns）。综合闸门为 `WNS >= -1.000 ns`；未通过闸门的配置不会进入 impl。P5 性能（Zbc）的面积上限已调整为 `u_core <= 9500 LUT`。
 
@@ -60,10 +60,10 @@ P5 历史性能配置使用原生工程、`ENABLE_ZBC=0` 的性能参数和 `VIV
 |---|---:|---:|---|---|---|
 | P3 基础 | `+3.536 / 0 / +0.029` | `3282（3088 / 194）/ 1677 / 4` | 通过 | 与记录 `3282` LUT 持平 | `branch-ifu-control`，IFU pipe FF → IFU PC 寄存器 |
 | P3 性能（Zbc） | `+2.390 / 0 / +0.035` | `6421（6189 / 232）/ 2677 / 4` | 通过 | 相对第 3 节历史无 Zbc 行 `5997` LUT 为 `+424`；没有同 ISA 的旧面积基线，按严格“不增面积”规则暂不合格 | `branch-ifu-control`，IRS skid → IFU PC 寄存器 |
-| P4 基础 | `-0.787 / -16.408 / +0.029` | `3708（3410 / 298）/ 2374 / 2` | 通过 | 相对记录 `3707` LUT 为 `+1`，需按基础模式不恶化要求继续收敛 | `dispatch-hazard-bypass`，IRS rd_ptr → HDU FIFO CE |
-| P4 性能（Zbc） | `-2.036 / -18.772 / +0.029` | `7668（7208 / 460）/ 3453 / 5` | **失败** | 相对第 3 节历史无 Zbc 行 `7302` LUT 为 `+366` | `dispatch-hazard-bypass`，IRS rd_ptr → hot-cache hit payload FF |
+| P4 基础 | `-0.787 / -16.408 / +0.029` | `3708（3410 / 298）/ 2374 / 2` | 通过 | 相对记录 `3707` LUT 为 `+1`，需按基础模式不恶化要求继续改善 | `dispatch-hazard-bypass`，IRS rd_ptr → HDU FIFO CE |
+| P4 性能（Zbc） | `-2.036 / -18.772 / +0.029` | `7668（7208 / 460）/ 3453 / 5` | **失败** | 相对第 3 节历史无 Zbc 行 `7302` LUT 为 `+366` | `dispatch-hazard-bypass`，IRS rd_ptr → hot-cache hit 字段寄存器 |
 | P5 基础 | `-0.242 / -1.182 / +0.029` | `4160（3862 / 298）/ 2868 / 2` | 通过 | 与记录 `4160` LUT 持平 | `dispatch-hazard-bypass`，DTCM bypass commit-id → HDU 依赖侧带 CE |
-| P5 性能（Zbc） | `-1.951 / -379.889 / +0.029` | `8613（8093 / 520）/ 3906 / 5` | **失败** | 相对第 3.1 节同 Zbc 记录 `8853 / 8333 / 520 / 3941 / 5` 为 `-240 / -240 / 0 / -35 / 0`，面积满足约束 | `dispatch-hazard-bypass`，LSU write FIFO count → HDU bank owner |
+| P5 性能（Zbc） | `-1.951 / -379.889 / +0.029` | `8613（8093 / 520）/ 3906 / 5` | **失败** | 相对第 3.1 节同 Zbc 记录 `8853 / 8333 / 520 / 3941 / 5` 为 `-240 / -240 / 0 / -35 / 0`，面积满足约束 | `dispatch-hazard-bypass`，LSU write FIFO count → HDU bank 选择状态 |
 
 P4 与 P5 性能模式的完整综合 WNS 分别为 `-2.036 ns` 和 `-1.951 ns`，均低于 `-1 ns` 的 impl 准入门限，因此本轮没有启动任何性能模式 impl。P3/P4/P5 的基础模式中，P3 与 P5 面积持平，P4 有 1 个 Logic LUT 微增；在基础面积严格不恶化的约束下，同样暂不启动 impl。
 
@@ -73,7 +73,7 @@ P4 与 P5 性能模式的完整综合 WNS 分别为 `-2.036 ns` 和 `-1.951 ns`�
 
 ### 3.3 P5 性能模式：9500 LUT 上限下的最新完整综合
 
-本轮采用通用的 LSU 写回所有权收敛和可选 CSR 读预译码；基础模式不展开 CSR 预译码。P5 性能完整拼接综合使用 `AreaOptimized_high`、150 MHz、Zbc/TAGE/hot-cache 参数与第 3.1 节一致。
+本轮采用通用的 LSU 写回选择压缩和可选 CSR 读预译码；基础模式不展开 CSR 预译码。P5 性能完整拼接综合使用 `AreaOptimized_high`、150 MHz、Zbc/TAGE/hot-cache 参数与第 3.1 节一致。
 
 | 指标 | 结果 | 判定 |
 |---|---:|---|
@@ -137,11 +137,28 @@ Area 优化综合。用户随后要求验收结果必须使用 Area 优化，因
 
 因此外部 cache/pingpong 当前均不进入性能模式。保留的通用改动仅为 pingpong 的前向请求缓冲、B/R 响应默认直通（`RESPONSE_STAGES=0`）；cache 命中固定走注册响应，不再保留同周期响应或 fall-through 设计。未验证的 M1 地址准入、fall-through 与放宽序列化改动均已撤回。
 
+### 3.6 P5 RTL 结构路径与 Vivado 报告对照（2026-08-12）
+
+结构检查现在输出按深度排序的多条寄存器-D/控制端点路径，并将同步
+block-RAM 读单列为存储宏边界。P5 dispatch-LSB Area 基线中，原先的
+15/14 级最大项分别是 32K ITCM 与 16K DTCM 的同步 BRAM 读；Vivado
+将其实现为 32/16 个 RAMB36、零 LUT/FF。因此逻辑结构最大深度修正为
+9（原始 AST 深度仍保留为 15），满足 13 级检查目标。
+
+同一冻结 P5 配置与 `AreaOptimized_high` 的 144 条 Vivado 去重路径已
+执行首次自动对照：26 个 Vivado 端点族中，24 个能在结构报告的端点目录
+找到（92.3%），但没有任何一个能同时重建 Vivado 的 launch 与 endpoint
+组合路径。当前校准状态为 **not_calibrated**；结构报告可用于发现 RTL
+深度和端点覆盖变化，但不能代替 WNS/TNS 或后端路由判断。每个后续候选
+综合后均应运行 `make rtl-vivado-correlation`，并把该状态与 Vivado
+报告一起记录。完整方法与本次结果见
+`docs/checkpoints/p5_rtl_structure_vivado_correlation_20260812.md`。
+
 ## 4. CoreMark 跑分、IPC 与分支预测
 
 下表是最终对外使用的 CoreMark 结果。性能模式全部采用 `ENABLE_ZBC=1` 的 chunk16 实现；基础模式保持 `ENABLE_ZBC=0`。分支预测准确率在 CoreMark 的计时区间采样，计算式为 `(cond - false_pos - false_neg) / cond`。
 
-IPC 也在同一 CoreMark 计时窗口内测量：在 `start_time`（PC `0x80000170`）和 `stop_time`（PC `0x800001c8`）标记处读取 RTL CSR `mcycle/minstret`，计算 `Δmcycle`、`Δminstret`，并以 `IPC = Δminstret / Δmcycle`。这里的 `minstret` 沿用项目 RTL 的 `inst_valid_i=inst_exu_valid` 计数口径（有效/发射指令计数），不将其扩大解释为独立的架构退休计数。窗口边界与六组 CoreMark 的计时周期一致，排除了启动代码和结束自旋。
+IPC 也在同一 CoreMark 计时窗口内测量：在 `start_time`（PC `0x80000170`）和 `stop_time`（PC `0x800001c8`）标记处读取 RTL CSR `mcycle/minstret`，计算 `Δmcycle`、`Δminstret`，并以 `IPC = Δminstret / Δmcycle`。这里的 `minstret` 沿用项目 RTL 的 `inst_valid_i=inst_exu_valid` 计数定义（有效/发射指令计数），不将其扩大解释为独立的架构退休计数。窗口边界与六组 CoreMark 的计时周期一致，排除了启动代码和结束自旋。
 
 | 配置 | CoreMark（Iterations/Sec） | 计时周期（Δmcycle） | Δminstret（RTL 有效指令计数） | IPC（Δminstret/Δmcycle） | 分支预测准确率 |
 |---|---:|---:|---:|---:|---:|
