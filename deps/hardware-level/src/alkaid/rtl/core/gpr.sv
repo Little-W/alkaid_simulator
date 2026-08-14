@@ -30,26 +30,25 @@ module gpr (
     input wire clk,
     input wire rst_n,
 
-    // from ex
+    // 来自 EXU 的通用寄存器写入数据
     input wire                       we_i,     // 写寄存器标志
     input wire [`REG_ADDR_WIDTH-1:0] waddr_i,  // 写寄存器地址
     input wire [`REG_DATA_WIDTH-1:0] wdata_i,  // 写寄存器数据
 
-    // from id
+    // 来自 IDU 的第一组通用寄存器读地址
     input wire [`REG_ADDR_WIDTH-1:0] raddr1_i,  // 读寄存器1地址
 
-    // to id
+    // 输出到 IDU 的第一组通用寄存器读数据
     output wire [`REG_DATA_WIDTH-1:0] rdata1_o,  // 读寄存器1数据
 
-    // Raw RAM data before the architectural x0/write-through mux.  Timing-
-    // critical consumers may evaluate the RAM and same-cycle write data in
-    // parallel, then select a narrow result with the address match.
+    // x0/同拍写前递选择器之前的原始 RAM 数据时序敏感接收端可并行检查 RAM 及同拍写数据，
+    // 再以地址匹配选择窄结果
     output wire [`REG_DATA_WIDTH-1:0] rdata1_raw_o,
 
-    // from id
+    // 来自 IDU 的第二组通用寄存器读地址
     input wire [`REG_ADDR_WIDTH-1:0] raddr2_i,  // 读寄存器2地址
 
-    // to id
+    // 输出到 IDU 的第二组通用寄存器读数据
     output wire [`REG_DATA_WIDTH-1:0] rdata2_o  // 读寄存器2数据
 
 );

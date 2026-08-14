@@ -56,7 +56,7 @@
 `define BYPASS_SRC_LSU  2'b10
 `define BYPASS_SRC_MUL  2'b11
 
-// I type inst
+// I 类指令
 `define INST_TYPE_I 7'b0010011
 `define INST_ADDI 3'b000
 `define INST_SLTI 3'b010
@@ -67,7 +67,7 @@
 `define INST_SLLI 3'b001
 `define INST_SRI 3'b101
 
-// L type inst
+// L 类指令
 `define INST_TYPE_L 7'b0000011
 `define INST_LB 3'b000
 `define INST_LH 3'b001
@@ -75,15 +75,15 @@
 `define INST_LBU 3'b100
 `define INST_LHU 3'b101
 
-// S type inst
+// S 类指令
 `define INST_TYPE_S 7'b0100011
 `define INST_SB 3'b000
 `define INST_SH 3'b001
 `define INST_SW 3'b010
 
-// R and M type inst
+// R 与 M 类指令
 `define INST_TYPE_R_M 7'b0110011
-// R type inst
+// R 类指令
 `define INST_ADD_SUB 3'b000
 `define INST_SLL 3'b001
 `define INST_SLT 3'b010
@@ -92,7 +92,7 @@
 `define INST_SR 3'b101
 `define INST_OR 3'b110
 `define INST_AND 3'b111
-// M type inst
+// M 类指令
 `define INST_MUL 3'b000
 `define INST_MULH 3'b001
 `define INST_MULHSU 3'b010
@@ -102,7 +102,7 @@
 `define INST_REM 3'b110
 `define INST_REMU 3'b111
 
-// J type inst
+// J 类指令
 `define INST_JAL 7'b1101111
 `define INST_JALR 7'b1100111
 
@@ -114,7 +114,7 @@
 // `define INST_ECALL  32'h73
 // `define INST_EBREAK 32'h00100073
 
-// J type inst
+// J 类指令
 `define INST_TYPE_B 7'b1100011
 `define INST_BEQ 3'b000
 `define INST_BNE 3'b001
@@ -123,7 +123,7 @@
 `define INST_BLTU 3'b110
 `define INST_BGEU 3'b111
 
-// CSR inst
+// CSR 指令
 `define INST_CSR 7'b1110011
 `define INST_CSRRW 3'b001
 `define INST_CSRRS 3'b010
@@ -132,9 +132,37 @@
 `define INST_CSRRSI 3'b110
 `define INST_CSRRCI 3'b111
 `define CSR_ADDR_WIDTH 12
+// 已实现 CSR 读取集合的紧凑寄存选择器完整 CSR 地址仍可用于架构状态写入及写前递
+`define CSR_READ_SEL_WIDTH 5
+`define CSR_READ_NONE          5'd0
+`define CSR_READ_MCYCLE        5'd1
+`define CSR_READ_MCYCLEH       5'd2
+`define CSR_READ_CYCLE         5'd3
+`define CSR_READ_CYCLEH        5'd4
+`define CSR_READ_MINSTRET      5'd5
+`define CSR_READ_MINSTRETH     5'd6
+`define CSR_READ_MTVEC         5'd7
+`define CSR_READ_MCAUSE        5'd8
+`define CSR_READ_MEPC          5'd9
+`define CSR_READ_MIE           5'd10
+`define CSR_READ_MSTATUS       5'd11
+`define CSR_READ_MSCRATCH      5'd12
+`define CSR_READ_MVENDORID     5'd13
+`define CSR_READ_MARCHID       5'd14
+`define CSR_READ_MIMPID        5'd15
+`define CSR_READ_MHARTID       5'd16
+`define CSR_READ_MISA          5'd17
+`define CSR_READ_MEDELEG       5'd18
+`define CSR_READ_MIDELEG       5'd19
+`define CSR_READ_MIP           5'd20
+`define CSR_READ_MTVAL         5'd21
+`define CSR_READ_MCOUNTEREN    5'd22
+`define CSR_READ_MCOUNTINHIBIT 5'd23
+`define CSR_READ_TIME          5'd24
+`define CSR_READ_TIMEH         5'd25
 
-// CSR reg addr
-// 用户级CSR地址 (User Level CSRs)
+// CSR 寄存器地址
+// 用户级 CSR 地址
 `define CSR_USTATUS 12'h000   // 用户状态寄存器
 `define CSR_UIE 12'h004   // 用户中断使能寄存器
 `define CSR_UTVEC 12'h005   // 用户中断向量寄存器
@@ -144,7 +172,7 @@
 `define CSR_UTVAL 12'h043   // 用户陷入值寄存器
 `define CSR_UIP 12'h044   // 用户中断挂起寄存器
 
-// 监管者级CSR地址 (Supervisor Level CSRs)
+// 监管者级 CSR 地址
 `define CSR_SSTATUS 12'h100   // 监管者状态寄存器
 `define CSR_SIE 12'h104   // 监管者中断使能寄存器
 `define CSR_STVEC 12'h105   // 监管者中断向量寄存器
@@ -155,7 +183,7 @@
 `define CSR_STVAL 12'h143   // 监管者陷入值寄存器
 `define CSR_SIP 12'h144   // 监管者中断挂起寄存器
 
-// 机器级CSR地址 (Machine Level CSRs)
+// 机器级 CSR 地址
 `define CSR_MVENDORID 12'hF11   // 厂商ID寄存器
 `define CSR_MARCHID 12'hF12   // 架构ID寄存器
 `define CSR_MIMPID 12'hF13   // 实现ID寄存器
@@ -173,19 +201,19 @@
 `define CSR_MTVAL 12'h343   // 机器陷入值寄存器
 `define CSR_MIP 12'h344   // 机器中断挂起寄存器
 
-// 计数器CSR地址 (Counter CSRs)
+// 计数器 CSR 地址
 `define CSR_TIME 12'hC01   // 时间计数器低32位
 `define CSR_TIMEH 12'hC81   // 时间计数器高32位
 `define CSR_CYCLE 12'hC00   // 周期计数器低32位
 `define CSR_CYCLEH 12'hC80   // 周期计数器高32位
 
-// 机器模式计数器CSR地址 (Machine Counter CSRs)
+// 机器模式计数器 CSR 地址
 `define CSR_MCYCLE 12'hB00   // 机器模式周期计数器低32位
 `define CSR_MCYCLEH 12'hB80   // 机器模式周期计数器高32位
 `define CSR_MINSTRET 12'hB02   // 机器模式指令计数器低32位
 `define CSR_MINSTRETH 12'hB82   // 机器模式指令计数器高32位
 
-// 硬件性能监控计数器 (Hardware Performance Monitor Counters)
+// 硬件性能监控计数器
 `define CSR_HPMCOUNTER3 12'hC03   // 性能计数器3低32位
 `define CSR_HPMCOUNTER4 12'hC04   // 性能计数器4低32位
 `define CSR_HPMCOUNTER5 12'hC05   // 性能计数器5低32位
@@ -195,14 +223,14 @@
 `define CSR_HPMCOUNTER5H 12'hC85   // 性能计数器5高32位
 `define CSR_HPMCOUNTER6H 12'hC86   // 性能计数器6高32位
 
-// 机器计数器设置寄存器 (Machine Counter Setup)
+// 机器计数器设置寄存器
 `define CSR_MCOUNTINHIBIT 12'h320   // 机器计数器抑制寄存器
 `define CSR_MHPMEVENT3 12'h323   // 机器性能监控事件选择器3
 `define CSR_MHPMEVENT4 12'h324   // 机器性能监控事件选择器4
 `define CSR_MHPMEVENT5 12'h325   // 机器性能监控事件选择器5
 `define CSR_MHPMEVENT6 12'h326   // 机器性能监控事件选择器6
 
-// 调试模式CSR地址 (Debug Mode CSRs)
+// 调试模式 CSR 地址
 `define CSR_DCSR 12'h7B0   // 调试控制和状态寄存器
 `define CSR_DPC 12'h7B1   // 调试程序计数器
 `define CSR_DSCRATCH0 12'h7B2   // 调试暂存寄存器0
@@ -392,9 +420,8 @@
 `define ALU_OP_ROL 37
 `define ALU_OP_ROR 38
 
-// Compact, registered selector for the ALU result multiplexer. Operations
-// that use the shared add/sub/shift-add carry chain intentionally share one
-// code. ALU_OP_WORD and ALU_OP_ZEXT32 remain orthogonal modifiers.
+// ALU 结果选择器的紧凑寄存编码使用共享加/减/移位加法进位链的操作刻意共用一个编码；
+// ALU_OP_WORD 与 ALU_OP_ZEXT32 仍是正交修饰位
 `define ALU_RESULT_SEL_WIDTH 5
 `define ALU_RESULT_ZERO   5'd0
 `define ALU_RESULT_ADDER  5'd1

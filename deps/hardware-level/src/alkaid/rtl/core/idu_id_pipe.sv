@@ -27,6 +27,7 @@
 // 将译码结果向执行模块传递
 module idu_id_pipe #(
     parameter int PIPELINE_STAGES = 5,
+    parameter bit ENABLE_RV64 = 1'b0,
     parameter bit ENABLE_C = 1'b0,
     parameter bit ENABLE_BPU_ENHANCED = 1'b0,
     parameter int BPU_GHR_BITS = 2
@@ -45,7 +46,7 @@ module idu_id_pipe #(
     input wire [`DECINFO_WIDTH-1:0] dec_info_bus_i,
     input wire [`REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire pred_taken_i,
-    input wire is_pred_branch_i,  // 添加预测分支指令标志输入
+    input wire is_pred_branch_i,  // 输入当前指令是否为预测的条件分支
     input wire is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
     input wire [BPU_GHR_BITS-1:0] pred_ghr_i,
@@ -68,7 +69,7 @@ module idu_id_pipe #(
     output wire [ `REG_DATA_WIDTH-1:0] dec_imm_o,         // 立即数
     output wire [    `DECINFO_WIDTH-1:0] dec_info_bus_o,    // 译码信息总线
     output wire                          pred_taken_o,
-    output wire                          is_pred_branch_o,  // 添加预测分支指令标志输出
+    output wire                          is_pred_branch_o,  // 输出当前指令是否为预测的条件分支
     output wire                          is_pred_jalr_o,
     output wire [  `INST_ADDR_WIDTH-1:0] pred_target_o,
     output wire [BPU_GHR_BITS-1:0]       pred_ghr_o,
@@ -83,11 +84,8 @@ module idu_id_pipe #(
     wire                        flush_en = stall_flag_i[`CU_FLUSH];
     wire                        stall_en = stall_flag_i[`CU_STALL_ID];
     wire                        payload_update_en = ~stall_en;
-    // Capture the late resolved redirect once at this local boundary.  The
-    // token masks the entry immediately after the same edge, then lets the
-    // validity flop materialize the bubble on the following edge if the pipe
-    // remains stalled.  If the stall releases, that following edge may accept
-    // the new redirected instruction exactly as before.
+    // 在此本地寄存位置一次性捕获较晚已解析的跳转修正跳转修正有效位在同一沿后立即屏蔽该项，
+    // 若流水仍停顿，则让有效触发器在下一沿实体化气泡；停顿释放时，该沿按相同规则接收跳转修正后的新指令
     wire                        flush_pending;
     gnrl_dff #(1) flush_pending_ff (
         .clk  (clk),
@@ -95,8 +93,7 @@ module idu_id_pipe #(
         .dnxt (flush_en),
         .qout (flush_pending)
     );
-    // Current flush no longer drives the validity register CE/D.  Only the
-    // nearby registered token can force a held stale valid to zero.
+    // 当前刷新不再驱动有效寄存器 CE/D，仅附近寄存的跳转修正有效位能将保持的陈旧有效位置零
     wire                        valid_update_en =
         payload_update_en | flush_pending;
     wire                        inst_valid;
@@ -105,11 +102,9 @@ module idu_id_pipe #(
 
     wire [`INST_ADDR_WIDTH-1:0] inst_addr_dnxt = inst_addr_i;
     wire [`INST_ADDR_WIDTH-1:0] inst_addr;
-    // Use explicit D-input holds for payload groups on the late CU_STALL_ID
-    // cone so the hold mux can be duplicated next to each register.  The
-    // csr_we, is_pred_jalr and optional C inst_len fields retain their native
-    // CE implementation.  inst_valid_ff remains the
-    // separate resettable validity boundary and preserves flush priority.
+    // 对较晚 CU_STALL_ID 组合锥上的数据项组使用显式 D 输入保持，使保持选择器可复制至各寄存器附近
+    // csr_we、is_pred_jalr 及可选 C inst_len 字段保持原生 CE 实现；inst_valid_ff 仍是独立可复位有效寄存位置，
+    // 并保留刷新优先级
     gnrl_dffl_dmux #(`INST_ADDR_WIDTH) inst_addr_ff (
         clk,
         payload_update_en,
@@ -182,26 +177,52 @@ module idu_id_pipe #(
     );
     assign csr_we_o = visible_inst_valid && csr_we;
 
-    // 译码信息总线传递
+    // 译码信息总线传递下游只在同一个有效时刻使用这些
+    // 数据项字段，所以它们共享 payload_update_en 的 CE在 Xilinx 综合时显式保留
+    // FDRE 的 R=0，防止常量零译码位被重写为异步 R 输入；后者会把
+    // 指令 FIFO 的主数据路径放到更严格的 Setup_fdre_C_R 约束上这是同一拍
+    // 的寄存器实现选择，不增加流水级，也不依赖任何 P5 配置
     wire [`DECINFO_WIDTH-1:0] dec_info_bus_dnxt = dec_info_bus_i;
     wire [`DECINFO_WIDTH-1:0] dec_info_bus;
-    gnrl_dffl_dmux #(`DECINFO_WIDTH) dec_info_bus_ff (
+`ifdef SYNTHESIS
+    for (genvar dec_info_bit = 0;
+         dec_info_bit < `DECINFO_WIDTH;
+         dec_info_bit = dec_info_bit + 1) begin : gen_dec_info_force_d
+        // RV32 译码器永久清除 RV64 专用 WORD/ZEXT32 数据项位已知常量不实例化触发器，
+        // 否则 Vivado 会先创建再立即删除它们
+        if (!ENABLE_RV64 &&
+            ((dec_info_bit == `DECINFO_ALU_WORD) ||
+             (dec_info_bit == `DECINFO_ALU_ZEXT32))) begin : gen_rv32_const
+            assign dec_info_bus[dec_info_bit] = 1'b0;
+        end else begin : gen_payload_ff
+            FDRE #(
+                .INIT(1'b0)
+            ) dec_info_bus_ff (
+                .C (clk),
+                .CE(payload_update_en),
+                .D (dec_info_bus_dnxt[dec_info_bit]),
+                .R (1'b0),
+                .Q (dec_info_bus[dec_info_bit])
+            );
+        end
+    end
+`else
+    // 仿真模型保持通用寄存器；FPGA 的硬件实现在上面显式选定
+    gnrl_dffl #(`DECINFO_WIDTH) dec_info_bus_ff (
         clk,
         payload_update_en,
         dec_info_bus_dnxt,
         dec_info_bus
     );
+`endif
     assign dec_info_bus_o = dec_info_bus;
 
     // 立即数传递
     wire [`REG_DATA_WIDTH-1:0] dec_imm;
     generate
         if (PIPELINE_STAGES == 5) begin : gen_p5_dec_imm_pingpong
-            // The ID hold decision includes late writeback ownership checks.
-            // Keep that cone on one local selector instead of driving the
-            // set/reset or data pins of every immediate bit.  The inactive
-            // bank may be overwritten while stalled; an update edge captures
-            // the new immediate there and atomically selects it.
+            // ID 保持决定包含较晚写回归属检查将该组合锥保留在一枚本地选择器，
+            // 而不驱动每个立即数位的置位/复位或数据引脚停顿时可覆盖未活动数据组；更新沿在其中捕获新立即数并原子选择它
             reg dec_imm_bank_sel_q;
             reg [`REG_DATA_WIDTH-1:0] dec_imm_bank0_q;
             reg [`REG_DATA_WIDTH-1:0] dec_imm_bank1_q;

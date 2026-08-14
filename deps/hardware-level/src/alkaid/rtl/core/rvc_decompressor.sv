@@ -1,5 +1,15 @@
 `include "defines.svh"
 
+/*
+ * RVC 指令展开器
+ *
+ * 取指级将 16 位压缩指令在此转换成内部统一使用的 32 位 RV 指令编码展开器
+ * 只包含组合逻辑，因此不能保存上一条指令的状态；所有保留编码均输出 INST_NONE，
+ * 交由后续非法指令处理
+ *
+ * 使用局部编码函数可以把立即数的位拼接集中在本模块，减少译码级重复的拼接逻辑
+ * 设计目标是维持很短的组合延迟，同时避免为少量 RV64 指令复制完整译码器
+ */
 module rvc_decompressor #(
     parameter bit ENABLE_RV64 = 1'b0
 ) (
@@ -15,6 +25,7 @@ module rvc_decompressor #(
     wire [4:0] rs1_p = {2'b01, inst_i[9:7]};
     wire [4:0] rs2_p = {2'b01, inst_i[4:2]};
 
+    // 以下函数仅负责生成标准 32 位格式，不含任何指令语义判断
     function automatic [31:0] enc_i;
         input [11:0] imm;
         input [4:0]  rs1_f;
@@ -76,6 +87,7 @@ module rvc_decompressor #(
         end
     endfunction
 
+    // 压缩指令的立即数字段分散在不同位段，先分别拼好以减少 case 分支复杂度
     wire [11:0] imm_addi = {{6{inst_i[12]}}, inst_i[12], inst_i[6:2]};
     wire [11:0] imm_addi4spn =
         {2'b00, inst_i[10:7], inst_i[12:11], inst_i[5], inst_i[6], 2'b00};
@@ -104,18 +116,22 @@ module rvc_decompressor #(
     wire [11:0] shamt =
         {6'b000000, inst_i[12], inst_i[6:2]};
 
+    // 三个 op 大类分别覆盖紧凑寄存器访存、算术与转移、栈指针访存
+    // 默认输出 INST_NONE，保证未实现和保留编码不会被误执行
     always_comb begin
         inst_o = `INST_NONE;
         unique case (op)
             2'b00: begin
                 unique case (funct3)
                     3'b000: begin
+                        // C.ADDI4SPN 的零立即数是保留编码
                         if (imm_addi4spn != 12'b0) begin
                             inst_o = enc_i(imm_addi4spn, 5'd2, 3'b000, rd_p, 7'b0010011);
                         end
                     end
                     3'b010: inst_o = enc_i(imm_lw, rs1_p, 3'b010, rd_p, 7'b0000011);
                     3'b011: begin
+                        // C.LD/C.SD 仅在 RV64 配置可见
                         if (ENABLE_RV64) begin
                             inst_o = enc_i(imm_ld, rs1_p, 3'b011, rd_p, 7'b0000011);
                         end
@@ -141,6 +157,7 @@ module rvc_decompressor #(
                     end
                     3'b010: inst_o = enc_i(imm_addi, 5'd0, 3'b000, rd, 7'b0010011);
                     3'b011: begin
+                        // C.ADDI16SP 与 C.LUI 共用该编码，需要按 rd 区分
                         if (rd == 5'd2) begin
                             inst_o = enc_i(imm_addi16sp, 5'd2, 3'b000, 5'd2, 7'b0010011);
                         end else if (rd != 5'd0) begin
@@ -148,6 +165,7 @@ module rvc_decompressor #(
                         end
                     end
                     3'b100: begin
+                        // 算术子类使用 funct2 和高位共同选择移位、逻辑和算术操作
                         unique case (inst_i[11:10])
                             2'b00: inst_o = enc_i({6'b000000, inst_i[12], inst_i[6:2]},
                                                   rs1_p, 3'b101, rs1_p, 7'b0010011);
@@ -155,6 +173,7 @@ module rvc_decompressor #(
                                                   rs1_p, 3'b101, rs1_p, 7'b0010011);
                             2'b10: inst_o = enc_i(imm_addi, rs1_p, 3'b111, rs1_p, 7'b0010011);
                             default: begin
+                                // 高位为 1 时是紧凑寄存器算术子集
                                 unique case ({inst_i[12], inst_i[6:5]})
                                     3'b000: inst_o = enc_r(7'b0100000, rs2_p, rs1_p, 3'b000, rs1_p, 7'b0110011);
                                     3'b001: inst_o = enc_r(7'b0000000, rs2_p, rs1_p, 3'b100, rs1_p, 7'b0110011);
@@ -195,6 +214,8 @@ module rvc_decompressor #(
                         end
                     end
                     3'b100: begin
+                        // 此子类覆盖 JR、MV、EBREAK、JALR 和 ADD；条件按 ISA
+                        // 编码顺序排列，保证同一输入只命中一种结果
                         if (!inst_i[12] && (rs2 == 5'd0) && (rs1 != 5'd0)) begin
                             inst_o = enc_i(12'b0, rs1, 3'b000, 5'd0, 7'b1100111);
                         end else if (!inst_i[12] && (rs2 != 5'd0)) begin
@@ -209,6 +230,7 @@ module rvc_decompressor #(
                     end
                     3'b110: inst_o = enc_s(imm_swsp, rs2, 5'd2, 3'b010);
                     3'b111: begin
+                        // C.SDSP 仅在 RV64 下生成双字存储
                         if (ENABLE_RV64) begin
                             inst_o = enc_s(imm_sdsp, rs2, 5'd2, 3'b011);
                         end

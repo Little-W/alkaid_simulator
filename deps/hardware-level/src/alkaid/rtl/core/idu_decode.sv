@@ -26,6 +26,9 @@
 
 // 译码模块
 // 纯组合逻辑电路
+// 译码器把 RV32/RV64 与可选扩展编码转换为统一 DECINFO 控制字
+// 控制字按功能类别分组，后级仅取所需位，避免重复进行 opcode 比较
+// 未启用扩展输出非法或零控制，参数选择不增加基础配置的执行逻辑
 module idu_decode #(
     parameter bit ENABLE_RV64 = 1'b0,
     parameter bit ENABLE_ZBA  = 1'b0,
@@ -36,19 +39,19 @@ module idu_decode #(
 ) (
     input wire rst_n,
 
-    // from if_id
+    // 来自 IF/ID 寄存器的指令和地址
     input wire [`INST_DATA_WIDTH-1:0] inst_i,       // 指令内容
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,  // 指令地址
     input wire                        inst_valid_i,
 
-    // to regs
+    // 输出到通用寄存器堆的读地址
     output wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_o,  // 读通用寄存器1地址
     output wire [`REG_ADDR_WIDTH-1:0] reg2_raddr_o,  // 读通用寄存器2地址
 
     output wire rs1_re_o,
     output wire rs2_re_o,
 
-    // to ex
+    // 输出到 EXU 的译码控制信息
     output wire [ `REG_DATA_WIDTH-1:0] dec_imm_o,       // 立即数
     output wire [    `DECINFO_WIDTH-1:0] dec_info_bus_o,  // 译码信息  [18:0] 
     output wire [  `INST_ADDR_WIDTH-1:0] inst_addr_o,     // 指令地址
@@ -630,18 +633,20 @@ module idu_decode #(
     wire valid_inst = op_alu | op_bjp | op_muldiv | op_csr | op_sys | op_mem;
 
     wire [`DECINFO_WIDTH-1:0] dec_alu_info_ext    = dec_alu_info_bus;
-    wire [`DECINFO_WIDTH-1:0] dec_bjp_info_ext    = dec_bjp_info_bus;
-    wire [`DECINFO_WIDTH-1:0] dec_muldiv_info_ext = dec_muldiv_info_bus;
-    wire [`DECINFO_WIDTH-1:0] dec_csr_info_ext    = dec_csr_info_bus;
-    wire [`DECINFO_WIDTH-1:0] dec_mem_info_ext    = dec_mem_info_bus;
-    wire [`DECINFO_WIDTH-1:0] dec_sys_info_ext    = dec_sys_info_bus;
+    wire [`DECINFO_WIDTH-1:0] dec_bjp_info_ext =
+        {{(`DECINFO_WIDTH-`DECINFO_BJP_BUS_WIDTH){1'b0}}, dec_bjp_info_bus};
+    wire [`DECINFO_WIDTH-1:0] dec_muldiv_info_ext =
+        {{(`DECINFO_WIDTH-`DECINFO_MULDIV_BUS_WIDTH){1'b0}}, dec_muldiv_info_bus};
+    wire [`DECINFO_WIDTH-1:0] dec_csr_info_ext =
+        {{(`DECINFO_WIDTH-`DECINFO_CSR_BUS_WIDTH){1'b0}}, dec_csr_info_bus};
+    wire [`DECINFO_WIDTH-1:0] dec_mem_info_ext =
+        {{(`DECINFO_WIDTH-`DECINFO_MEM_BUS_WIDTH){1'b0}}, dec_mem_info_bus};
+    wire [`DECINFO_WIDTH-1:0] dec_sys_info_ext =
+        {{(`DECINFO_WIDTH-`DECINFO_SYS_BUS_WIDTH){1'b0}}, dec_sys_info_bus};
 
-    // These operation bits are already driven only by fully qualified legal
-    // ALU predicates, and therefore each one logically implies op_alu.  Let
-    // them bypass the late shared group selector while every broad/category
-    // bit retains the original qualification.  This removes the common
-    // op_alu reduction from the reserve-ring read -> ID payload path without
-    // changing decode behavior for illegal funct encodings.
+    // 这些操作位已仅由完整资格化的合法 ALU 条件驱动，故每项逻辑上均蕴含 op_alu
+    // 让它们绕过较晚共享分组选择器，而宽类别位保持原有资格控制，可从保留环读取至 ID 数据项的路径移除公共 op_alu 归约，
+    // 且不改变非法 funct 编码的译码行为
     function automatic [`DECINFO_WIDTH-1:0]
         make_alu_self_qualified_mask;
         reg [`DECINFO_WIDTH-1:0] mask;
@@ -670,11 +675,8 @@ module idu_decode #(
         dec_alu_info_ext &
         ({`DECINFO_WIDTH{op_alu}} | ALU_SELF_QUALIFIED_MASK);
 
-    // Each SYS operation bit is likewise built from the same fully decoded
-    // predicates that form op_sys.  Only the shared group field needs the
-    // aggregate selector; allowing the operation bits through directly keeps
-    // unrelated exact SYS decodes (for example DRET) out of the NOP/EBREAK
-    // payload cones.
+    // 每个 SYS 操作位同样由形成 op_sys 的完整译码条件构建仅共享分组字段需要汇总选择器；
+    // 直接放行操作位，可使无关精确 SYS 译码（如 DRET）不进入 NOP/EBREAK 数据项组合锥
     function automatic [`DECINFO_WIDTH-1:0]
         make_sys_self_qualified_mask;
         reg [`DECINFO_WIDTH-1:0] mask;
@@ -709,9 +711,8 @@ module idu_decode #(
                       (~inst_ecall) & (~inst_ebreak) & (~inst_csr_i_type) & 
                       (~inst_nop) & (~inst_wfi) & (~inst_fence) & (~inst_fence_i) & (~inst_mret);
 
-    // The read-enable carries the architectural qualification.  Preserve the
-    // raw instruction address on this sideband so the ID register does not
-    // need a redundant five-bit clear mux when the operand is unused.
+    // 读使能携带架构资格控制该附带数据保留原始指令地址，
+    // 使操作数未使用时 ID 寄存器无需冗余五位清除选择器
     assign reg1_raddr_o = rs1;
     assign rs1_re_o     = access_rs1 && (rs1 != 0);
 
@@ -741,7 +742,7 @@ module idu_decode #(
 
     assign csr_we_o    = op_csr;
 
-    // 增加对非法移位量和RV64专属指令的检测
+    // 检查非法移位量和 RV64 专属指令
     wire rv32_illegal_64_opcode = !(ENABLE_RV64) & (
         opcode_0011011 |
         opcode_0111011 |
@@ -772,12 +773,9 @@ module idu_decode #(
                               ((funct3_001 & ~funct6_000000) |
                                (funct3_101 & ~(funct6_000000 | funct6_010000)));
 
-    // Every explicitly rejected encoding above is already absent from all of
-    // the legal operation groups.  The ID pipe carries this bit as payload and
-    // qualifies it with its aligned valid flop, so the payload value while the
-    // input is invalid is intentionally don't-care.  Drive the payload from
-    // the common legality reduction directly; this removes the residual
-    // special-case OR tree from the asynchronous reserve-RAM read path.
+    // 上方每个显式拒绝编码均已不属于任何合法操作分组ID 级将此位作为数据项携带，
+    // 并由对齐有效触发器资格控制，因此输入无效时数据项值刻意无关直接由公共合法性归约驱动数据项，
+    // 可从异步保留 RAM 读取路径移除残余特例或树
     assign illegal_inst_o = !valid_inst;
 
     // ex_info_bus_o类型编码

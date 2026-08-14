@@ -41,30 +41,28 @@ module idu #(
     input wire clk,
     input wire rst_n,
 
-    // from if_id
+    // 来自 IF/ID 寄存器的指令数据
     input wire [`INST_DATA_WIDTH-1:0] inst_i,            // 指令内容
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,       // 指令地址
     input wire                        inst_len_2_i,
     input wire                        pred_taken_i,
-    input wire                        is_pred_branch_i,  // 添加预测分支指令标志输入
+    input wire                        is_pred_branch_i,  // 输入当前指令是否为预测的条件分支
     input wire                        is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
     input wire [BPU_GHR_BITS-1:0]     pred_ghr_i,
     input wire                        inst_valid_i,      // 指令有效输入
 
-    // from ctrl
+    // 来自控制单元的流水控制
     input wire [`CU_BUS_WIDTH-1:0] stall_flag_i,  // 流水线暂停标志
 
-    // to ex
+    // 输出到 EXU 的译码结果
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,  // 指令地址
     output wire inst_len_2_o,
     output wire reg_we_o,  // 写通用寄存器标志
     output wire [`REG_ADDR_WIDTH-1:0] reg_waddr_o,  // 写通用寄存器地址
     output wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_o,  // 读通用寄存器1地址(传给EX)
     output wire [`REG_ADDR_WIDTH-1:0] reg2_raddr_o,  // 读通用寄存器2地址(传给EX)
-    // Combinational decode addresses for the instruction that will enter the
-    // ID payload on the next non-stalled edge.  These narrow look-ahead ports
-    // feed only the registered HDU dependency sidecar.
+    // 下一次非停顿沿将进入 ID 数据项的指令组合译码地址这些窄前瞻端口仅驱动已寄存 HDU 依赖编号和有效位
     output wire [`REG_ADDR_WIDTH-1:0] next_reg_waddr_o,
     output wire [`REG_ADDR_WIDTH-1:0] next_reg1_raddr_o,
     output wire [`REG_ADDR_WIDTH-1:0] next_reg2_raddr_o,
@@ -72,7 +70,7 @@ module idu #(
     output wire [`REG_DATA_WIDTH-1:0] dec_imm_o,  // 立即数
     output wire [`DECINFO_WIDTH-1:0] dec_info_bus_o,  // 译码信息总线
     output wire pred_taken_o,
-    output wire is_pred_branch_o,  // 添加预测分支指令标志输出
+    output wire is_pred_branch_o,  // 输出当前指令是否为预测的条件分支
     output wire is_pred_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
     output wire [BPU_GHR_BITS-1:0] pred_ghr_o,
@@ -144,9 +142,7 @@ module idu #(
     wire                          fifo_stall;
     wire                          fifo_flush;
 
-    // P3 retains one local elastic skid entry so a late dispatch/HDU stall
-    // does not fan out as a wide IFU-payload hold.  Other profiles retain the
-    // established depth-three ring.
+    // P3 保留一项本地弹性暂存，避免较晚发射/HDU 停顿扇出为宽 IFU 数据项保持；其他配置保留既有深度三环
     assign irs_stall_flag_o = fifo_full;
     assign stall_idu_req = stall_flag_i[`CU_STALL_ID];
     assign push_req = stall_idu_req;
@@ -190,7 +186,7 @@ module idu #(
         .inst_valid_o    (fifo_inst_valid)
     );
 
-    // 实例化id模块，输入改为FIFO输出
+    // 实例化 IDU 译码模块，输入来自 FIFO 输出
     idu_decode #(
         .ENABLE_RV64(ENABLE_RV64),
         .ENABLE_ZBA (ENABLE_ZBA),
@@ -201,19 +197,19 @@ module idu #(
     ) u_idu_decode (
         .rst_n(rst_n),
 
-        // from if_id (改为fifo输出)
+        // 指令数据来自 FIFO 输出
         .inst_i      (decode_inst),
         .inst_addr_i (decode_inst_addr),
         .inst_valid_i(decode_inst_valid),
 
-        // to regs
+        // 输出到通用寄存器堆
         .reg1_raddr_o(id_reg1_raddr),
         .reg2_raddr_o(id_reg2_raddr),
         // 
         .rs1_re_o    (id_rs1_re),
         .rs2_re_o    (id_rs2_re),
 
-        // to id_ex
+        // 输出到 ID/EX 寄存器
         .dec_imm_o     (id_dec_imm),
         .dec_info_bus_o(id_dec_info_bus),
         .inst_addr_o   (id_inst_addr),
@@ -228,6 +224,7 @@ module idu #(
         if (PIPELINE_STAGES != 4) begin : gen_registered_id_issue
     idu_id_pipe #(
         .PIPELINE_STAGES(PIPELINE_STAGES),
+        .ENABLE_RV64(ENABLE_RV64),
         .ENABLE_C(ENABLE_C),
         .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
         .BPU_GHR_BITS(BPU_GHR_BITS)
@@ -235,7 +232,7 @@ module idu #(
         .clk  (clk),
         .rst_n(rst_n),
 
-        // from id
+        // 来自 IDU 译码模块
         .inst_i          (fifo_inst),            // 指令内容输入
         .inst_addr_i     (id_inst_addr),
         .inst_len_2_i    (fifo_inst_len_2),
@@ -250,18 +247,18 @@ module idu #(
         .dec_info_bus_i  (id_dec_info_bus),
         .dec_imm_i       (id_dec_imm),
         .pred_taken_i    (fifo_pred_taken),
-        .is_pred_branch_i(fifo_is_pred_branch),  // 改为fifo输出
+        .is_pred_branch_i(fifo_is_pred_branch),  // 分支预测信息来自 FIFO 输出
         .is_pred_jalr_i  (fifo_is_pred_jalr),
         .pred_target_i   (fifo_pred_target),
         .pred_ghr_i      (fifo_pred_ghr),
-        .inst_valid_i    (fifo_inst_valid),      // 改为fifo输出
+        .inst_valid_i    (fifo_inst_valid),      // 指令有效位来自 FIFO 输出
         .illegal_inst_i  (id_illegal_inst),      // 非法指令输入
         .ex_info_bus_i   (id_ex_info_bus),       // 
 
-        // from ctrl
+        // 来自控制单元
         .stall_flag_i(stall_flag_i),
 
-        // to ex
+        // 输出到 EXU 执行单元
         .inst_addr_o     (pipe_inst_addr),
         .inst_len_2_o    (pipe_inst_len_2),
         .reg_we_o        (pipe_reg_we),
@@ -286,12 +283,9 @@ module idu #(
         end
     endgenerate
 
-    // PIPELINE_STAGES=3 merges decode/issue with execute.  The instruction
-    // response remains the first architectural boundary and dispatch_pipe is
-    // the second; bypassing IF/ID and ID/dispatch therefore produces the
-    // intended fetch+decode / execute / writeback organization.  For all
-    // other legal values this mux is a constant selection of the original
-    // registered payload, preserving the default five-stage cycle behavior.
+    // PIPELINE_STAGES=3 合并译码/发射与执行指令响应仍为第一个流水寄存位置，dispatch_pipe 为第二个；
+    // 旁路 IF/ID 和 ID/发射可得到预期取指加译码、执行、写回组织其他合法取值下，该选择器恒定选择原寄存数据项，
+    // 保持默认五级逐拍行为
     generate
         if (PIPELINE_STAGES == 3) begin : gen_three_stage_decode_issue
             assign inst_addr_o = id_inst_addr;
@@ -317,9 +311,8 @@ module idu #(
             assign rs2_re_o = fifo_inst_valid && id_rs2_re;
             assign ex_info_bus_o = id_ex_info_bus;
         end else if (PIPELINE_STAGES == 4) begin : gen_four_stage_decode_issue
-            // The registered IFU response is the IF/ID boundary. Decode and
-            // hazard selection feed the compact dispatch register directly,
-            // while the reserve stack continues to own stalls and flushes.
+            // 寄存 IFU 响应是 IF/ID 寄存位置译码和冒险选择直送紧凑发射寄存器，
+            // 而保留栈继续负责停顿和刷新
             assign inst_addr_o = id_inst_addr;
             assign inst_len_2_o = fifo_inst_len_2;
             assign reg_we_o = fifo_inst_valid && id_reg_we;

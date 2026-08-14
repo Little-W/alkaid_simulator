@@ -25,6 +25,9 @@
 `include "defines.svh"
 
 // alkaid处理器核顶层模块
+// 顶层连接取指、译码、发射、执行、写回和异常处理单元
+// 参数只选择已有功能块；未启用功能由 generate 隔离，基础模式不会增加逻辑
+// 高扇出控制信号以窄有效状态跨模块传递，减少长组合路径并保持流水级行为清晰
 module core_top #(
     parameter bit ENABLE_RV64            = 1'b0,
     parameter int PIPELINE_STAGES        = 5,
@@ -36,13 +39,10 @@ module core_top #(
     parameter bit ENABLE_A               = 1'b0,
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
     parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
-    // The fixed one-cycle DTCM completion prediction is only valid when M1
-    // reaches the local memory directly.  An optional interconnect cache or
-    // ping-pong boundary disables it and uses the normal LSU completion path.
+    // 固定一拍 DTCM 完成预测仅在 M1 直达本地存储器时有效可选互连缓存或乒乓寄存位置会关闭它，
+    // 改用普通 LSU 完成路径
     parameter bit ENABLE_DTCM_LOAD_LOOKAHEAD = 1'b1,
-    // The compact/default profile resolves branches in EXU and omits the
-    // legacy speculative predictor.  Configurations that need the legacy BPU
-    // can still override this parameter explicitly.
+    // 紧凑默认配置在 EXU 解析分支并省略遗留投机预测器；需要遗留 BPU 的配置仍可显式覆盖该参数
     parameter bit ENABLE_BPU_LEGACY      = ENABLE_LSU_HOT_CACHE,
     parameter int LSU_HOT_CACHE_DEPTH    = 2,
     parameter int LSU_HOT_CACHE_WAYS     = 1,
@@ -146,6 +146,11 @@ module core_top #(
         end
     endgenerate
 
+    // P5 专用时序修复直接跟随增强 BPU 配置，使性能模式选择器保留在 BPU 参数中；
+    // 普通 P3/P4 配置及 P5 基础预测器维持原有结构
+    localparam bit P5_ENHANCED_BPU_MODE =
+        (PIPELINE_STAGES == 5) && ENABLE_BPU_ENHANCED;
+
     // pc_reg模块输出信号
     wire [`INST_ADDR_WIDTH-1:0] pc_pc_o;
 
@@ -154,7 +159,7 @@ module core_top #(
     wire [`INST_ADDR_WIDTH-1:0] if_inst_addr_o;
     wire if_inst_len_2_o;
     wire [`INST_DATA_WIDTH-1:0] if_int_flag_o;
-    wire if_is_pred_branch_o;  // 添加预测分支信号线
+    wire if_is_pred_branch_o;  // IFU 输出的预测条件分支标志
     wire if_is_pred_jalr_o;
     wire [`INST_ADDR_WIDTH-1:0] if_pred_target_o;
     wire if_pred_taken_o;
@@ -174,7 +179,7 @@ module core_top #(
     wire [`REG_DATA_WIDTH-1:0] idu_csr_rdata_o;
     wire [`REG_DATA_WIDTH-1:0] idu_dec_imm_o;
     wire [`DECINFO_WIDTH-1:0] idu_dec_info_bus_o;
-    wire idu_is_pred_branch_o;  // 添加预测分支指令标志输出
+    wire idu_is_pred_branch_o;  // IDU 输出的预测条件分支标志
     wire idu_is_pred_jalr_o;
     wire [`INST_ADDR_WIDTH-1:0] idu_pred_target_o;
     wire idu_pred_taken_o;
@@ -187,20 +192,13 @@ module core_top #(
     // exu模块输出信号
     wire exu_stall_flag_o;
     wire exu_jump_flag_o;
-    wire [`INST_ADDR_WIDTH-1:0] exu_jump_addr_o;
+    wire exu_flush_flag_o;
     wire exu_bru_jump_flag_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_bru_jump_addr_o;
     wire exu_bru_ifu_generic_redirect_o;
-    wire [`INST_ADDR_WIDTH-1:0] exu_bru_ifu_generic_addr_o;
     wire exu_bru_cond_taken_redirect_o;
     wire exu_bru_cond_rollback_redirect_o;
-    wire [`INST_ADDR_WIDTH-1:0] exu_bru_cond_taken_addr_o;
-    wire [`INST_ADDR_WIDTH-1:0] exu_bru_cond_rollback_addr_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_jump_sequential_addr_o;
-    wire exu_fast_rollback_valid_o;
-    wire exu_bpu_alt_recovery_valid_o;
-    wire [`INST_ADDR_WIDTH-1:0] exu_fast_rollback_addr_o;
-    wire [`INST_ADDR_WIDTH-1:0] exu_fast_rollback_next_addr_o;
     wire exu_bp_update_valid_o;
     wire [`INST_ADDR_WIDTH-1:0] exu_bp_update_pc_o;
     wire exu_bp_update_taken_o;
@@ -252,6 +250,7 @@ module core_top #(
     wire [`REG_ADDR_WIDTH-1:0] exu_mul_reg_waddr_o;
     wire exu_mul_ticket_valid_o;
     wire exu_mul_bypass_valid_o;
+    wire [`COMMIT_ID_WIDTH-1:0] exu_mul_bypass_commit_id_o;
 
     wire [`REG_DATA_WIDTH-1:0] exu_div_reg_wdata_o;
     wire exu_div_reg_we_o;
@@ -328,7 +327,7 @@ module core_top #(
     wire wbu_csr_ready_o;
     // 显式声明原子操作忙信号，避免隐式定义
     wire atom_opt_busy;
-    // 添加缺少的信号声明
+    // 声明原子操作完成和流水控制所需的内部信号
     wire wbu_commit_valid_o;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_commit_id_o;
     wire dispatch_wb_alloc_valid_o;
@@ -336,6 +335,9 @@ module core_top #(
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_wb_alloc_commit_id_o;
     wire dispatch_wb_alloc_rollback_o;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_wb_alloc_rollback_commit_id_o;
+    wire dispatch_wb_alloc_prewrite_inhibit_o;
+    wire [`COMMIT_ID_WIDTH-1:0]
+        dispatch_wb_alloc_prewrite_inhibit_commit_id_o;
     wire [(1 << `COMMIT_ID_WIDTH)-1:0] dispatch_stage3_arch_live_o;
     wire dispatch_stage3_tag_query_valid_o;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_stage3_tag_query_id_o;
@@ -354,7 +356,7 @@ module core_top #(
     wire dispatch_illegal_inst_o;  // dispatch输出非法指令信号
     wire misaligned_fetch_o;  // EXU输出misaligned fetch信号
 
-    // dispatch to ALU
+    // 发射至 ALU 的控制字段
     wire [`REG_DATA_WIDTH-1:0] dispatch_alu_op1;
     wire [`REG_DATA_WIDTH-1:0] dispatch_alu_op2;
     wire dispatch_req_alu;
@@ -367,7 +369,7 @@ module core_top #(
     wire dispatch_alu_result_bank;
     wire exu_alu_bypass_bank_o;
 
-    // dispatch to Bru
+    // 发射至分支单元的控制字段
     wire dispatch_req_bjp;
     wire dispatch_bjp_op_jal;
     wire dispatch_bjp_op_beq;
@@ -381,7 +383,7 @@ module core_top #(
     wire [`INST_ADDR_WIDTH-1:0] dispatch_bpu_lookahead_alt_pc;
     wire [BPU_GHR_BITS-1:0] dispatch_bpu_lookahead_alt_ghr;
 
-    // dispatch to MUL
+    // 发射至乘法单元的控制字段
     wire dispatch_req_mul;
     wire [`REG_DATA_WIDTH-1:0] dispatch_mul_op1;
     wire [`REG_DATA_WIDTH-1:0] dispatch_mul_op2;
@@ -394,7 +396,7 @@ module core_top #(
     wire dispatch_mul_op_clmulr;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_mul_commit_id;
 
-    // dispatch to DIV
+    // 发射至除法单元的控制字段
     wire dispatch_req_div;
     wire [`REG_DATA_WIDTH-1:0] dispatch_div_op1;
     wire [`REG_DATA_WIDTH-1:0] dispatch_div_op2;
@@ -405,7 +407,7 @@ module core_top #(
     wire dispatch_div_op_word;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_div_commit_id;
 
-    // dispatch to CSR
+    // 发射至 CSR 单元的控制字段
     wire dispatch_req_csr;
     wire [`REG_DATA_WIDTH-1:0] dispatch_csr_op1;
     wire dispatch_csr_csrrw;
@@ -418,10 +420,11 @@ module core_top #(
     wire dispatch_inst_len_2_o;
     wire [`INST_DATA_WIDTH-1:0] dispatch_inst_o;  // 指令内容输出
     wire [`BUS_ADDR_WIDTH-1:0] dispatch_inst_csr_addr;
+    wire [`CSR_READ_SEL_WIDTH-1:0] dispatch_csr_read_sel;
     wire [`REG_DATA_WIDTH-1:0] dispatch_bru_imm =
         {{(`REG_DATA_WIDTH-12){dispatch_inst_o[31]}}, dispatch_inst_o[31:20]};
 
-    // dispatch to MEM
+    // 发射至访存单元的控制字段
     wire dispatch_req_mem;
     wire [`COMMIT_ID_WIDTH-1:0] dispatch_mem_commit_id;
     wire dispatch_mem_op_lb;
@@ -448,7 +451,7 @@ module core_top #(
     wire dispatch_lsu_hot_cache_hit;
     wire dispatch_lsu_hot_cache_way;
 
-    // dispatch to SYS
+    // 发射至系统单元的控制字段
     wire dispatch_sys_op_nop;
     wire dispatch_sys_op_mret;
     wire dispatch_sys_op_ecall;
@@ -464,23 +467,19 @@ module core_top #(
     wire [`INST_ADDR_WIDTH-1:0] dis_pred_target_o;
     wire dis_pred_taken_o;
     wire [BPU_GHR_BITS-1:0] dis_pred_ghr_o;
-    // Pre-read both outcomes of a direct conditional branch.  Every signal in
-    // this cone comes from dispatch_pipe registers; the resolved comparison
-    // and redirect control are intentionally absent from BPU RAM addressing.
+    // 只有六种条件分支会产生“跳转”与“顺序执行”两种下一地址
+    // JAL 和 JALR 不属于条件分支，不能使用下面的备用预测结果
     wire dispatch_direct_cond = dispatch_req_bjp &&
                                 (dispatch_bjp_op_beq  || dispatch_bjp_op_bne ||
                                  dispatch_bjp_op_blt  || dispatch_bjp_op_bltu ||
                                  dispatch_bjp_op_bge  || dispatch_bjp_op_bgeu);
+    // 当前发射项是条件分支时，增强预测器额外保存与当前预测方向相反的预测结果
+    // 该结果只来自已寄存的发射信息，不依赖执行阶段稍后得到的比较结果
     wire bpu_lookahead_alt_valid = ENABLE_BPU_ENHANCED && !ENABLE_C &&
                                    dispatch_direct_cond;
-    // Capture the alternate BPU lane for every direct conditional, but select
-    // it only for a direction miss.  Target-only misses keep the normal
-    // recovery lane, so a stale predicted BTB target cannot consume fallthrough.
-    wire bpu_lookahead_alt_select = bpu_lookahead_alt_valid &&
-                                     exu_bpu_alt_recovery_valid_o;
     wire inst_valid = (ctrl_stall_flag_o == 0);
-    // ALU bypass release matches the EXU bank write enable. The bank is updated
-    // even while WBU applies backpressure because the stalled pipe holds this result.
+    // ALU 旁路释放与 EXU 数据组写使能一致即便 WBU 施加背压，停顿流水级仍保持该结果，
+    // 因而数据组仍可更新
     assign exu_alu_bypass_valid = exu_alu_reg_we_o;
     wire inst_exu_valid = dispatch_inst_valid_o && !dispatch_sys_op_nop;
     wire inst_clint_valid = dispatch_inst_valid_o && !dis_is_pred_branch_o;
@@ -488,34 +487,68 @@ module core_top #(
     // wire is_mem_long_inst = ((idu_dec_info_bus_o[`DECINFO_GRP_BUS] == `DECINFO_GRP_MEM) && idu_dec_info_bus_o[`DECINFO_MEM_OP_LOAD]);
     // wire is_long_inst = is_muldiv_long_inst | is_mem_long_inst;
     wire jump_addr_valid = (dispatch_req_bjp && dispatch_bjp_op_jal) || exu_jump_flag_o;
-    // ctrl gates every architectural redirect with the same EXU-stall term.
-    // Keep that exact qualification on each source independently so the IFU
-    // PC can select BRU data before the wide interrupt-address merge.
+    // 固定 32 位增强预测器用两个单比特信号表示条件分支的方向预测错误。
+    // 发射级已向预测器查询另一种方向的地址；IFU 收到此处的有效信号后使用该已保存的地址更新 PC。
+    // EXU 停顿时不能更新 PC，因此两个有效信号也必须在停顿期间保持为无效。
     wire ifu_cond_taken_redirect =
-        (PIPELINE_STAGES == 5) && exu_bru_cond_taken_redirect_o &&
+        ENABLE_BPU_ENHANCED && !ENABLE_C &&
+        exu_bru_cond_taken_redirect_o &&
         !exu_stall_flag_o;
     wire ifu_cond_rollback_redirect =
-        (PIPELINE_STAGES == 5) && exu_bru_cond_rollback_redirect_o &&
+        ENABLE_BPU_ENHANCED && !ENABLE_C &&
+        exu_bru_cond_rollback_redirect_o &&
         !exu_stall_flag_o;
+    // 通用 PC 更新只处理目标地址预测错误、JAL/JALR、fence 等未由上述两项处理的情况。
+    // 条件分支的方向预测错误已由专用输入更新 PC，不能同时触发通用 PC 更新。
     wire ifu_bru_jump_flag =
-        ((PIPELINE_STAGES == 5) ?
+        (ENABLE_BPU_ENHANCED ?
             exu_bru_ifu_generic_redirect_o : exu_bru_jump_flag_o) &&
         !exu_stall_flag_o;
+    // IFU 的通用 PC 修正输入只接收实际需要执行单元地址的情况。
+    // 固定宽度增强预测器的条件方向错误由 ifu_cond_* 专用输入处理，
+    // 不能再让完整跳转信号参与通用 PC 选择。其他配置中
+    // ifu_bru_jump_flag 等于原有跳转结果，因此保持原有行为。
+    wire ifu_bru_pc_redirect = ifu_bru_jump_flag;
     wire [`INST_ADDR_WIDTH-1:0] ifu_bru_jump_addr =
-        (PIPELINE_STAGES == 5) ?
-            exu_bru_ifu_generic_addr_o : exu_bru_jump_addr_o;
+        exu_bru_jump_addr_o;
     wire ifu_int_jump_flag = clint_int_jump_i && !exu_stall_flag_o;
 
-    // The five-stage pipe cannot reach the trap handler before CLINT has
-    // completed its architectural CSR updates.  Removing both middle
-    // boundaries makes that latency assumption false: a handler can read the
-    // old mcause while CLINT is still sequencing MEPC/MSTATUS/MCAUSE.
+    // 原始 CLINT 断言仍取消 EXU 中已开始的动作，但在 P5 性能配置中会止于窄发射输入状态位
+    // Ctrl、IDU、HDU 和 WBU 下一拍使用寄存状态位，避免高扇出原始完成组合锥
+    wire p5_retire_raw_hold =
+        P5_ENHANCED_BPU_MODE && clint_int_assert_i;
+    wire p5_retire_ctrl_token;
+    wire p5_retire_issue_hold;
+    generate
+        if (P5_ENHANCED_BPU_MODE) begin : gen_p5_perf_retire_boundary
+            reg retire_ctrl_q;
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    retire_ctrl_q <= 1'b0;
+                end else if (!retire_ctrl_q && p5_retire_raw_hold) begin
+                    retire_ctrl_q <= 1'b1;
+                end else if (retire_ctrl_q && clint_int_jump_i) begin
+                    retire_ctrl_q <= 1'b0;
+                end
+            end
+
+            assign p5_retire_ctrl_token = retire_ctrl_q;
+            assign p5_retire_issue_hold = p5_retire_raw_hold ||
+                                          p5_retire_ctrl_token;
+        end else begin : gen_default_retire_boundary
+            assign p5_retire_ctrl_token = 1'b0;
+            assign p5_retire_issue_hold = 1'b0;
+        end
+    endgenerate
+    wire clint_ctrl_token = P5_ENHANCED_BPU_MODE ?
+        p5_retire_ctrl_token : clint_int_assert_i;
+
+    // 五级流水无法在 CLINT 完成架构 CSR 更新前抵达异常处理程序移除两个中间寄存位置会使这一延迟假设失效：
+    // CLINT 仍在依次更新 MEPC/MSTATUS/MCAUSE 时，处理程序可能读取旧 mcause
     //
-    // Retain only a narrow trap token in the three-stage profile.  A
-    // synchronous trap request holds the live IF response immediately; the
-    // registered token then keeps the redirected handler out of execute until
-    // the final CLINT CSR write has committed.  MRET has a shorter sequence
-    // and therefore releases on its MSTATUS update.
+    // 三级配置仅保留窄异常有效位同步异常请求立即保持活动 IF 响应，寄存有效位再阻止跳转处理程序进入执行，
+    // 直至最后一次 CLINT CSR 写入提交MRET 序列较短，故在其 MSTATUS 更新时释放
     wire stage3_sync_trap_request =
         (PIPELINE_STAGES == 3) &&
         (dispatch_sys_op_ecall || dispatch_sys_op_ebreak ||
@@ -524,8 +557,8 @@ module core_top #(
          misaligned_fetch_o);
     wire stage3_sync_trap_mret =
         (PIPELINE_STAGES == 3) && dispatch_sys_op_mret;
-    reg stage3_trap_hold_q;
-    reg stage3_trap_mret_q;
+    wire stage3_trap_hold_q;
+    wire stage3_trap_mret_q;
     wire stage3_trap_csr_done =
         (PIPELINE_STAGES == 3) && stage3_trap_hold_q && clint_we_i &&
         (stage3_trap_mret_q ?
@@ -536,23 +569,33 @@ module core_top #(
         (stage3_sync_trap_request || clint_int_assert_i ||
          stage3_trap_hold_q);
 
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            stage3_trap_hold_q <= 1'b0;
-            stage3_trap_mret_q <= 1'b0;
-        end else if (PIPELINE_STAGES != 3) begin
-            stage3_trap_hold_q <= 1'b0;
-            stage3_trap_mret_q <= 1'b0;
-        end else if (stage3_trap_csr_done) begin
-            stage3_trap_hold_q <= 1'b0;
-            stage3_trap_mret_q <= 1'b0;
-        end else if (stage3_sync_trap_request || clint_int_assert_i) begin
-            stage3_trap_hold_q <= 1'b1;
-            if (!stage3_trap_hold_q) begin
-                stage3_trap_mret_q <= stage3_sync_trap_mret;
+    generate
+        if (PIPELINE_STAGES == 3) begin : gen_stage3_trap_token
+            reg stage3_trap_hold_r;
+            reg stage3_trap_mret_r;
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    stage3_trap_hold_r <= 1'b0;
+                    stage3_trap_mret_r <= 1'b0;
+                end else if (stage3_trap_csr_done) begin
+                    stage3_trap_hold_r <= 1'b0;
+                    stage3_trap_mret_r <= 1'b0;
+                end else if (stage3_sync_trap_request || clint_int_assert_i) begin
+                    stage3_trap_hold_r <= 1'b1;
+                    if (!stage3_trap_hold_r) begin
+                        stage3_trap_mret_r <= stage3_sync_trap_mret;
+                    end
+                end
             end
+
+            assign stage3_trap_hold_q = stage3_trap_hold_r;
+            assign stage3_trap_mret_q = stage3_trap_mret_r;
+        end else begin : gen_no_stage3_trap_token
+            assign stage3_trap_hold_q = 1'b0;
+            assign stage3_trap_mret_q = 1'b0;
         end
-    end
+    endgenerate
 
     // IFU模块例化
     ifu #(
@@ -590,21 +633,16 @@ module core_top #(
         .jump_flag_i      (ctrl_jump_flag_o),
         .jump_addr_i      (ctrl_jump_addr_o),
         .resolved_jump_flag_i(ifu_bru_jump_flag),
+        .bru_pc_redirect_i(ifu_bru_pc_redirect),
         .resolved_jump_addr_i(ifu_bru_jump_addr),
         .cond_taken_redirect_i(ifu_cond_taken_redirect),
         .cond_rollback_redirect_i(ifu_cond_rollback_redirect),
-        .cond_taken_addr_i(exu_bru_cond_taken_addr_o),
-        .cond_rollback_addr_i(exu_bru_cond_rollback_addr_o),
         .interrupt_jump_flag_i(ifu_int_jump_flag),
         .interrupt_jump_addr_i(clint_int_addr_i),
         .jump_sequential_addr_i(exu_jump_sequential_addr_o),
         .lookahead_alt_valid_i(bpu_lookahead_alt_valid),
-        .lookahead_alt_select_i(bpu_lookahead_alt_select),
         .lookahead_alt_pc_i(dispatch_bpu_lookahead_alt_pc),
         .lookahead_alt_ghr_i(dispatch_bpu_lookahead_alt_ghr),
-        .fast_redirect_valid_i(1'b0),
-        .fast_redirect_addr_i(exu_fast_rollback_addr_o),
-        .fast_redirect_next_addr_i(exu_fast_rollback_next_addr_o),
         .stall_flag_i     (ctrl_stall_flag_o),
         .bp_update_valid_i(exu_bp_update_valid_o),
         .bp_update_pc_i   (exu_bp_update_pc_o),
@@ -630,7 +668,7 @@ module core_top #(
         .pred_target_o    (if_pred_target_o),
         .pred_taken_o     (if_pred_taken_o),
         .pred_ghr_o       (if_pred_ghr_o),
-        .inst_valid_o     (if_inst_valid_o),        // 添加指令有效信号输出
+        .inst_valid_o     (if_inst_valid_o),        // 接收 IFU 的指令有效标志
 
         // AXI-Lite接口
         .M_AXI_ARADDR      (M0_AXI_ARADDR),
@@ -643,21 +681,20 @@ module core_top #(
         .M_AXI_RREADY      (M0_AXI_RREADY)
     );
 
-    // ctrl模块例化 - 修改使用来自dispatch的HDU暂停信号
+    // ctrl 模块接收 dispatch 提供的 HDU 暂停信号并控制流水线保持
     ctrl #(
         .PIPELINE_STAGES(PIPELINE_STAGES)
     ) u_ctrl (
         .clk               (clk),
         .rst_n             (rst_n),
-        .jump_flag_i       (exu_jump_flag_o),
-        .jump_addr_i       (exu_jump_addr_o),
+        .jump_flag_i       (exu_flush_flag_o),
+        .jump_addr_i       (exu_bru_jump_addr_o),
         .atom_opt_busy_i   (atom_opt_busy),
         .stall_flag_ex_i   (exu_stall_flag_o),
-        .flush_flag_clint_i(clint_int_assert_i),     // 添加连接到clint的flush信号
+        .flush_flag_clint_i(clint_ctrl_token),       // 将 CLINT 的刷新请求连接到 ctrl
         .stall_flag_hdu_i  (dispatch_stall_flag_o |
                             stage3_trap_hold),
-        // P3 traps must stop handler payloads before the fall-through IRS.
-        // Ordinary P3 HDU stalls are absorbed by its two-entry queue.
+        // P3 异常必须在顺序 IRS 前阻止处理程序数据项；普通 P3 HDU 停顿由双项队列吸收
         .stall_flag_irs_i  (idu_irs_stall_flag_o |
                             ((PIPELINE_STAGES == 3) && stage3_trap_hold)),
         .stall_flag_o      (ctrl_stall_flag_o),
@@ -672,10 +709,8 @@ module core_top #(
         .we_i    (wbu_reg_we_o),
         .waddr_i (wbu_reg_waddr_o),
         .wdata_i (wbu_reg_wdata_o),
-        // The decoded addresses and the canonical instruction fields are
-        // cycle-aligned at this boundary.  Let the GPR read ports use the
-        // already-registered instruction bits so the HDU address lane does
-        // not also drive every LUTRAM read-data cone.
+        // 译码地址与规范指令字段在该寄存位置按拍对齐让 GPR 读端口使用已寄存指令位，
+        // 避免 HDU 地址路同时驱动每个 LUTRAM 读数据组合锥
         .raddr1_i(idu_inst_o[19:15]),
         .rdata1_o(regs_rdata1_o),
         .rdata1_raw_o(regs_rdata1_raw_o),
@@ -691,6 +726,7 @@ module core_top #(
         .rst_n            (rst_n),
         .we_i             (wbu_csr_we_o),
         .raddr_i          (dispatch_inst_csr_addr),
+        .rsel_i           (dispatch_csr_read_sel),
         .waddr_i          (wbu_csr_waddr_o),
         .data_i           (wbu_csr_wdata_o),
         .inst_valid_i     (inst_exu_valid),
@@ -706,7 +742,7 @@ module core_top #(
         .clint_csr_mie    (clint_csr_mie_o)
     );
 
-    // idu模块例化 - 更新接口，移除长指令ID相关接口
+    // 实例化 IDU 模块并连接译码、寄存器访问和发射控制接口
     idu #(
         .PIPELINE_STAGES(PIPELINE_STAGES),
         .ENABLE_RV64(ENABLE_RV64),
@@ -730,7 +766,7 @@ module core_top #(
         .pred_target_i   (if_pred_target_o),
         .pred_taken_i    (if_pred_taken_o),
         .pred_ghr_i      (if_pred_ghr_o),
-        .inst_valid_i    (if_inst_valid_o),      // 添加指令有效信号输入
+        .inst_valid_i    (if_inst_valid_o),      // 将 IFU 的指令有效标志送入 IDU
 
         .inst_addr_o     (idu_inst_addr_o),
         .inst_len_2_o    (idu_inst_len_2_o),
@@ -749,9 +785,9 @@ module core_top #(
         .pred_target_o   (idu_pred_target_o),
         .pred_taken_o    (idu_pred_taken_o),
         .pred_ghr_o      (idu_pred_ghr_o),
-        .inst_valid_o    (idu_inst_valid_o),      // 添加指令有效信号输出
+        .inst_valid_o    (idu_inst_valid_o),      // 接收 IDU 输出的指令有效标志
         .illegal_inst_o  (idu_illegal_inst_o),
-        .inst_o          (idu_inst_o),            // 添加非法指令值输出
+        .inst_o          (idu_inst_o),            // 接收 IDU 检测到的非法指令内容
         // rs1/rs2读使能信号输出
         .rs1_re_o        (idu_rs1_re_o),
         .rs2_re_o        (idu_rs2_re_o),
@@ -759,7 +795,7 @@ module core_top #(
         .irs_stall_flag_o(idu_irs_stall_flag_o)
     );
 
-    // 添加dispatch模块例化 - 修改增加新的接口
+    // 实例化 dispatch 模块，并连接译码、冒险检测和各执行单元接口
     dispatch #(
         .PIPELINE_STAGES       (PIPELINE_STAGES),
         .ENABLE_RV64           (ENABLE_RV64),
@@ -815,10 +851,10 @@ module core_top #(
         .ex_info_bus_i(idu_ex_info_bus_o),  // 连接IDU ex_info_bus到dispatch
 
         // CLINT中断断言 - 用于HDU回滚弹出
-        .int_assert_i(clint_int_assert_i),
-        // A P3 synchronous trap is generated by this same direct
-        // dispatch/EXU action.  Feed it back solely to suppress a transport
-        // tag whose completion is architecturally killed by the trap.
+        .int_assert_i(clint_ctrl_token),
+        .retire_issue_hold_i(p5_retire_issue_hold),
+        .retire_raw_event_i (p5_retire_raw_hold),
+        // P3 同步异常由同一直接发射/EXU 动作产生仅将其反馈用于抑制被异常取消的传输编号完成
         .stage3_sync_trap_i(stage3_sync_trap_request),
 
         // 写回阶段提交信号
@@ -832,7 +868,7 @@ module core_top #(
         .stage3_tag_query_valid_i(dispatch_stage3_tag_query_valid_o),
         .stage3_tag_query_id_i(dispatch_stage3_tag_query_id_o),
 
-        // EXU-local bypass release tags; operand data stays out of dispatch.
+        // EXU 本地旁路释放编号；操作数数据不进入发射模块
         .exu_alu_bypass_valid_i(
             (PIPELINE_STAGES == 3) ? 1'b0 : exu_alu_bypass_valid),
         .exu_alu_bypass_commit_id_i(exu_alu_commit_id_o),
@@ -881,7 +917,7 @@ module core_top #(
         .exu_mul_bypass_valid_i(
             (PIPELINE_STAGES == 3) ? 1'b0 :
             exu_mul_bypass_valid_o),
-        .exu_mul_bypass_commit_id_i(exu_mul_commit_id_o),
+        .exu_mul_bypass_commit_id_i(exu_mul_bypass_commit_id_o),
         // HDU输出信号
         .hazard_stall_o       (dispatch_stall_flag_o),
         .long_inst_atom_lock_o(dispatch_long_inst_atom_lock_o),
@@ -892,6 +928,10 @@ module core_top #(
         .wb_alloc_rollback_o  (dispatch_wb_alloc_rollback_o),
         .wb_alloc_rollback_commit_id_o
             (dispatch_wb_alloc_rollback_commit_id_o),
+        .wb_alloc_prewrite_inhibit_o
+            (dispatch_wb_alloc_prewrite_inhibit_o),
+        .wb_alloc_prewrite_inhibit_commit_id_o
+            (dispatch_wb_alloc_prewrite_inhibit_commit_id_o),
         .stage3_arch_live_o   (dispatch_stage3_arch_live_o),
         .stage3_tag_valid_o   (dispatch_stage3_tag_valid_o),
         .stage3_tag_waddr_o   (dispatch_stage3_tag_waddr_o),
@@ -956,6 +996,7 @@ module core_top #(
 
         .req_csr_o     (dispatch_req_csr),
         .csr_addr_o    (dispatch_inst_csr_addr),
+        .csr_read_sel_o(dispatch_csr_read_sel),
         .csr_op1_o     (dispatch_csr_op1),
         .csr_csrrw_o   (dispatch_csr_csrrw),
         .csr_csrrs_o   (dispatch_csr_csrrs),
@@ -1000,7 +1041,7 @@ module core_top #(
 
     );
 
-    // exu模块例化 - 修改commit_id相关连接
+    // 实例化 exu 模块，并连接各执行结果的 commit_id
     exu #(
         .PIPELINE_STAGES        (PIPELINE_STAGES),
         .ENABLE_RV64           (ENABLE_RV64),
@@ -1016,6 +1057,8 @@ module core_top #(
         .LSU_HOT_CACHE_WAYS    (LSU_HOT_CACHE_WAYS),
         .ENABLE_BPU_LEGACY     (ENABLE_BPU_LEGACY),
         .ENABLE_BPU_ENHANCED   (ENABLE_BPU_ENHANCED),
+        // P4 复用 ALU 已计算的比较标志P5 保持旁路数据组比较器，以维持其无互锁
+        // 条件分支的既有吞吐；P3 的互锁配置已在 EXU 内固定选择共享实现
         .ENABLE_PROFILE4_ALU_BRANCH_COMPARE(PIPELINE_STAGES == 4),
         .BPU_GHR_BITS          (BPU_GHR_BITS)
     ) u_exu (
@@ -1023,15 +1066,14 @@ module core_top #(
         .rst_n(rst_n),
         .inst_addr_i(dispatch_inst_addr_o),  // 从dispatch pipe获取指令地址
         .inst_len_2_i(dispatch_inst_len_2_o),
-        .reg_we_i(dispatch_reg_we_o),  // 修改为从dispatch pipe获取寄存器写使能
-        .reg_waddr_i(dispatch_reg_waddr_o),  // 修改为从dispatch pipe获取寄存器写地址
-        .csr_we_i(dispatch_csr_we_o),  // 修改为从dispatch pipe获取CSR写使能
+        .reg_we_i(dispatch_reg_we_o),  // 从 dispatch pipe 接收通用寄存器写使能
+        .reg_waddr_i(dispatch_reg_waddr_o),  // 从 dispatch pipe 接收通用寄存器写地址
+        .csr_we_i(dispatch_csr_we_o),  // 从 dispatch pipe 接收 CSR 写使能
         .csr_waddr_i(dispatch_inst_csr_addr),  // CSR地址来自已寄存的指令字段
         .csr_rdata_i(csr_data_o),
         .dec_imm_i(dispatch_bru_imm),
         .int_assert_i(clint_int_assert_i),
-        .int_jump_i(clint_int_jump_i),  // 添加中断跳转信号输入
-        .int_addr_i(clint_int_addr_i),
+        .int_jump_i(clint_int_jump_i),  // 接收 CLINT 产生的中断跳转请求
         .is_pred_branch_i(dis_is_pred_branch_o),  // 连接预测分支信号输入
         .is_pred_jalr_i(dis_is_pred_jalr_o),
         .pred_target_i(dis_pred_target_o),
@@ -1197,12 +1239,12 @@ module core_top #(
             (exu_lsu_hot_cache_meta_fill_beat_o),
         .alu_bypass_bank_o(exu_alu_bypass_bank_o),
         .mul_bypass_valid_o(exu_mul_bypass_valid_o),
-        .mul_bypass_commit_id_o(),
+        .mul_bypass_commit_id_o(exu_mul_bypass_commit_id_o),
 
         // 连接CSR寄存器写数据信号
         .csr_reg_wdata_o(exu_csr_reg_wdata_o),
         .csr_reg_waddr_o(exu_csr_reg_waddr_o),
-        .csr_commit_id_o(exu_csr_commit_id_o),  // 添加缺失的CSR commit_id输出连接
+        .csr_commit_id_o(exu_csr_commit_id_o),  // 接收 CSR 结果的 commit_id
         .csr_reg_we_o   (exu_csr_reg_we_o),     // 连接csr_reg_we_o
         .csr_ticket_valid_o(exu_csr_ticket_valid_o),
 
@@ -1212,20 +1254,13 @@ module core_top #(
 
         .stall_flag_o(exu_stall_flag_o),
         .jump_flag_o (exu_jump_flag_o),
-        .jump_addr_o (exu_jump_addr_o),
+        .flush_flag_o(exu_flush_flag_o),
         .bru_jump_flag_o(exu_bru_jump_flag_o),
         .bru_jump_addr_o(exu_bru_jump_addr_o),
         .bru_ifu_generic_redirect_o(exu_bru_ifu_generic_redirect_o),
-        .bru_ifu_generic_addr_o(exu_bru_ifu_generic_addr_o),
         .bru_cond_taken_redirect_o(exu_bru_cond_taken_redirect_o),
         .bru_cond_rollback_redirect_o(exu_bru_cond_rollback_redirect_o),
-        .bru_cond_taken_addr_o(exu_bru_cond_taken_addr_o),
-        .bru_cond_rollback_addr_o(exu_bru_cond_rollback_addr_o),
         .jump_sequential_addr_o(exu_jump_sequential_addr_o),
-        .fast_rollback_valid_o(exu_fast_rollback_valid_o),
-        .bpu_alt_recovery_valid_o(exu_bpu_alt_recovery_valid_o),
-        .fast_rollback_addr_o(exu_fast_rollback_addr_o),
-        .fast_rollback_next_addr_o(exu_fast_rollback_next_addr_o),
         .bp_update_valid_o(exu_bp_update_valid_o),
         .bp_update_pc_o   (exu_bp_update_pc_o),
         .bp_update_taken_o(exu_bp_update_taken_o),
@@ -1250,7 +1285,7 @@ module core_top #(
         .misaligned_load_o (exu_misaligned_load_o),
         .misaligned_store_o(exu_misaligned_store_o),
         .misaligned_fetch_o(misaligned_fetch_o),  // misaligned fetch信号输出
-        // 添加AXI-Lite接口连接
+        // 连接 EXU 使用的 AXI-Lite 数据访问接口
         .M_AXI_AWADDR      (M1_AXI_AWADDR),
         .M_AXI_AWPROT      (M1_AXI_AWPROT),
         .M_AXI_AWVALID     (M1_AXI_AWVALID),
@@ -1274,7 +1309,8 @@ module core_top #(
 
     // wbu模块例化
     wbu #(
-        .PIPELINE_STAGES(PIPELINE_STAGES)
+        .PIPELINE_STAGES       (PIPELINE_STAGES),
+        .ENABLE_BPU_ENHANCED   (ENABLE_BPU_ENHANCED)
     ) u_wbu (
         .clk  (clk),
         .rst_n(rst_n),
@@ -1285,6 +1321,10 @@ module core_top #(
         .alloc_rollback_i (dispatch_wb_alloc_rollback_o),
         .alloc_rollback_commit_id_i
             (dispatch_wb_alloc_rollback_commit_id_o),
+        .alloc_prewrite_inhibit_i
+            (dispatch_wb_alloc_prewrite_inhibit_o),
+        .alloc_prewrite_inhibit_commit_id_i
+            (dispatch_wb_alloc_prewrite_inhibit_commit_id_o),
         .stage3_arch_live_i(dispatch_stage3_arch_live_o),
         .stage3_tag_valid_i(dispatch_stage3_tag_valid_o),
         .stage3_tag_waddr_i(dispatch_stage3_tag_waddr_o),
@@ -1353,9 +1393,8 @@ module core_top #(
     assign clint_inst_data_o     = dispatch_inst_o;
     assign clint_inst_valid_o    = inst_clint_valid;
     assign clint_jump_flag_o     = jump_addr_valid;
-    // CLINT only samples this address in its idle state.  Its own interrupt
-    // redirect is emitted from the mutually-exclusive pending state, so the
-    // interrupt/BRU address mux is never observable on a capture edge.
+    // CLINT 仅在空闲状态采样 BRU 候选 PC；中断目标地址直接送入 IFU，
+    // 不经过此信号。
     assign clint_jump_addr_o     = exu_bru_jump_addr_o;
     assign clint_stall_flag_o    = ctrl_stall_flag_o;
     assign clint_atom_opt_busy_o = dispatch_long_inst_atom_lock_o | exu_mem_store_busy_o;

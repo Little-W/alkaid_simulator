@@ -33,23 +33,23 @@ module ctrl #(
     input wire clk,
     input wire rst_n,
 
-    // from ex
+    // 来自 EXU 的跳转处理和异常刷新请求
     input wire                        jump_flag_i,
     input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,
     input wire                        stall_flag_ex_i,
     input wire                        atom_opt_busy_i,  // 原子操作忙信号
 
-    // from clint
-    input wire flush_flag_clint_i,  // 添加中断刷新信号输入
+    // 来自 CLINT 的中断刷新请求
+    input wire flush_flag_clint_i,  // 输入 CLINT 产生的中断刷新请求
 
-    // from hdu
+    // 来自 HDU 的流水停顿请求
     input wire stall_flag_hdu_i,
 
     input wire stall_flag_irs_i,  // 指令保留栈FIFO暂停信号
 
     output wire [`CU_BUS_WIDTH-1:0] stall_flag_o,
 
-    // to pc_reg
+    // 输出到 PC 寄存器的停顿和刷新控制
     output wire                        jump_flag_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_addr_o
 
@@ -63,8 +63,7 @@ module ctrl #(
 
     // 更新暂停标志输出，区分stall和flush
     wire stall_id = stall_flag_ex_i | stall_flag_hdu_i;
-    // P3's fall-through IRS absorbs a blocked direct-decode token until its
-    // two entries fill.  P4/P5 retain their existing FIFO-full backpressure.
+    // P3 直通 IRS 吸收被阻塞的直接译码项，直至双项填满；P4/P5 保持既有 FIFO 满背压
     assign stall_flag_o[`CU_STALL_IF]       = stall_flag_irs_i;
     assign stall_flag_o[`CU_STALL_ID]       = stall_id;
     assign stall_flag_o[`CU_FLUSH]          = jump_flag_o | flush_flag_clint_i;

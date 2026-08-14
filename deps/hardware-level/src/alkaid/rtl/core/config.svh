@@ -6,8 +6,7 @@
 `define IS_RV64 (`XLEN == 64)
 `define IS_RV32 (`XLEN == 32)
 
-// Architectural pipeline profile.  The default remains the existing
-// five-stage implementation; supported profiles are 3, 4 and 5.
+// 处理器流水配置默认保持既有五级实现，支持三级、四级和五级
 `ifndef PIPELINE_STAGES
 `define PIPELINE_STAGES 5
 `endif
@@ -88,13 +87,23 @@
 `define LSU_HOT_CACHE_WAYS 1
 `endif
 
-// Optional AXI-Lite master-ingress transport/cache features.  They remain
-// independent of the LSU-local hot cache and default to direct transport.
+// 可选寄存 CSR 读预译码它独立于分支、缓存和流水配置选择；仅当该构建已确认时序/面积取舍时才可启用
+`ifndef ENABLE_CSR_READ_PREDECODE
+`define ENABLE_CSR_READ_PREDECODE 0
+`endif
+
+// 可选 AXI-Lite 主入口传输/缓存能力它们独立于 LSU 本地热表，默认使用直连传输
 `ifndef M0_AXI_PINGPONG_STAGES
 `define M0_AXI_PINGPONG_STAGES 0
 `endif
 `ifndef M1_AXI_PINGPONG_STAGES
 `define M1_AXI_PINGPONG_STAGES 0
+`endif
+`ifndef ENABLE_ICACHE
+`define ENABLE_ICACHE 0
+`endif
+`ifndef ICACHE_ENTRIES
+`define ICACHE_ENTRIES 64
 `endif
 `ifndef ENABLE_DCACHE
 `define ENABLE_DCACHE 0
@@ -207,7 +216,7 @@
 `endif
 `ifndef DTCM_ADDR_WIDTH
 `ifdef JYD_PLATFORM
-`define DTCM_ADDR_WIDTH 18  // JYD DRAM映射为0x8010_0000--0x8013_FFFF
+`define DTCM_ADDR_WIDTH 18  // JYD DRAM 地址范围为0x8010_0000--0x8013_FFFF
 `else
 `define DTCM_ADDR_WIDTH 16  // DTCM地址宽度，16位对应64KB
 `endif
@@ -219,7 +228,7 @@
 
 `define PC_RESET_ADDR `ALKAID_ADDR_WIDTH'h8000_0000
 
-// 内存映射地址
+// 内存地址规划
 `define ITCM_BASE_ADDR 32'h8000_0000         // ITCM基地址
 `define ITCM_SIZE (1 << `ITCM_ADDR_WIDTH)
 `define DTCM_BASE_ADDR 32'h8010_0000 // DTCM基地址
@@ -283,9 +292,9 @@
 `define REG_NUM 32
 `define COMMIT_ID_WIDTH 2
 
-// APB外设地址空间定义（顺序：Timer, SPI, I2C0, I2C1, UART0, UART1, GPIO0, GPIO1）
-`define APB_DEV7_ADDR_LOW  20'h00000 // Timer
-`define APB_DEV7_ADDR_HIGH 20'h00FFF // Timer，4KB地址空间
+// APB 外设地址空间定义（顺序：定时器、SPI、I2C0、I2C1、UART0、UART1、GPIO0、GPIO1）
+`define APB_DEV7_ADDR_LOW  20'h00000 // 定时器地址空间起始地址
+`define APB_DEV7_ADDR_HIGH 20'h00FFF // 定时器地址空间结束地址，大小为 4KB
 
 `define APB_DEV2_ADDR_LOW  20'h01000 // SPI
 `define APB_DEV2_ADDR_HIGH 20'h01FFF // SPI，4KB地址空间
