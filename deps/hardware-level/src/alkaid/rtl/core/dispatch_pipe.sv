@@ -27,7 +27,7 @@
 // 将dispatch分发结果向执行模块传递的流水线寄存器
 // 流水寄存器保存译码结果及其执行操作数，后级无需重新译码
 // P3 直接旁路以减少一级延迟；较深流水使用寄存器隔开译码和执行
-// CSR、预测和多周期控制位随指令保存，保证停顿后的内容一致
+// CSR、预测和多周期控制位随指令保存，保证 stall 后的内容一致
 module dispatch_pipe #(
     parameter int PIPELINE_STAGES = 5,
     parameter bit ENABLE_RV64 = 1'b0,
@@ -40,7 +40,7 @@ module dispatch_pipe #(
 ) (
     input wire                     clk,
     input wire                     rst_n,
-    input wire [`CU_BUS_WIDTH-1:0] stall_flag_i, // 流水线暂停标志
+    input wire [`CU_BUS_WIDTH-1:0] stall_flag_i, // 流水线 stall 标志
 
     // 指令有效信号输入
     input wire                        inst_valid_i,
@@ -50,8 +50,8 @@ module dispatch_pipe #(
     // 指令信息输入端口
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
-    // P3 独立保存紧凑传输编号和自由变化的提交编号数据项仅在 HDU 接收当前处理器目的寄存器时置位，
-    // 因此被取消或 x0 请求不能在之后伪装为已复用编号
+    // P3 独立保存紧凑传输编号和提交编号
+    // 只有 HDU 接收当前指令的架构目的寄存器时才置位，因此被取消的指令或 x0 请求不会伪装成已经复用的编号
     input wire                        stage3_issue_ticket_valid_i,
 
     // 额外的信号直接从IDU传递
@@ -195,10 +195,10 @@ module dispatch_pipe #(
     output wire        bjp_op_jalr_o,
     // 端口
     output wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_o,
-    // 相反方向直接分支下一地址在该寄存位置前形成，使 PC+4/目标选择不进入 BPU RAM 读取拍
-    output wire [`INST_ADDR_WIDTH-1:0] bpu_lookahead_alt_pc_o,
-    // 相反预测对应的分支历史这些字段供正在解析分支恢复使用，不属于活动全局 BPU 历史
-    output wire [BPU_GHR_BITS-1:0]     bpu_lookahead_alt_ghr_o,
+    // 条件分支另一方向的下一地址在该寄存位置前形成，使 PC+4 与分支目标选择不进入 BPU RAM 读取周期
+    output wire [`INST_ADDR_WIDTH-1:0] bpu_cond_recovery_pc_o,
+    // 另一方向预测对应的分支历史也在此保存，条件分支解析时使用该历史，不使用活动全局 BPU 历史
+    output wire [BPU_GHR_BITS-1:0]     bpu_cond_recovery_ghr_o,
     // MUL输出端口
     output wire        req_mul_o,
     output wire [`REG_DATA_WIDTH-1:0] mul_op1_o,
@@ -308,8 +308,8 @@ module dispatch_pipe #(
     // P3 直接形成执行请求以减少一级延迟，其余配置通过标准流水寄存器传递
     generate
         if (PIPELINE_STAGES == 3) begin : gen_three_stage_bypass
-            // 该配置中分支请求以组合方式产生 CU_FLUSH以同一刷新掩码请求会形成请求、跳转修正、非请求的反馈；
-            // 已寄存 IF 有效位在下一沿负责取消错误路径
+            // 该配置以组合逻辑产生分支请求，CU_FLUSH 不能再使用同一刷新掩码，否则会形成请求、跳转修正和非请求之间的反馈
+            // 已寄存的 IF 有效位在下一个时钟沿取消错误路径
             wire action_valid = inst_valid_i;
 
             function automatic [`ALU_RESULT_SEL_WIDTH-1:0]
@@ -358,11 +358,11 @@ module dispatch_pipe #(
                 end
             endfunction
 
-            wire [BPU_GHR_BITS-1:0] direct_bpu_alt_ghr;
+            wire [BPU_GHR_BITS-1:0] direct_bpu_cond_recovery_ghr;
             if (BPU_GHR_BITS == 1) begin : gen_direct_single_bit_ghr
-                assign direct_bpu_alt_ghr = !pred_taken_i;
+                assign direct_bpu_cond_recovery_ghr = !pred_taken_i;
             end else begin : gen_direct_multi_bit_ghr
-                assign direct_bpu_alt_ghr =
+                assign direct_bpu_cond_recovery_ghr =
                     {pred_ghr_i[BPU_GHR_BITS-2:0], !pred_taken_i};
             end
 
@@ -404,12 +404,12 @@ module dispatch_pipe #(
             assign bjp_op_bgeu_o = bjp_op_bgeu_i;
             assign bjp_op_jalr_o = bjp_op_jalr_i;
             assign bjp_adder_result_o = bjp_adder_result_i;
-            assign bpu_lookahead_alt_pc_o = pred_taken_i ?
+            assign bpu_cond_recovery_pc_o = pred_taken_i ?
                 (inst_addr_i + (ENABLE_C && inst_len_2_i ?
                     `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4)) :
                 bjp_adder_result_i;
-            assign bpu_lookahead_alt_ghr_o =
-                direct_bpu_alt_ghr;
+            assign bpu_cond_recovery_ghr_o =
+                direct_bpu_cond_recovery_ghr;
 
             assign req_mul_o = action_valid && req_mul_i;
             assign mul_op1_o = rs1_rdata_i;
@@ -488,17 +488,18 @@ module dispatch_pipe #(
             assign pred_target_o = pred_target_i;
             assign illegal_inst_o = action_valid && illegal_inst_i;
         end else begin : gen_registered_profiles
-            // 深流水把操作数、控制位和预测信息作为完整数据项保存，停顿期间保持不变
+    // 深流水把操作数、控制位和预测信息作为完整数据项保存，stall 期间保持不变
 
-    // 带寄存配置保持既有结果来源信息路径将 P3 传输编号端口静态置无效，
-    // 确保其不会改变这些配置的功能协议或保留数据项
+    // 带寄存配置保持原有结果来源信息路径，P3 传输编号端口固定为无效
+    // 这样不会改变这些配置的接口行为或保存的数据项
     assign stage3_issue_ticket_valid_o = 1'b0;
 
     wire                        flush_en = stall_flag_i[`CU_STALL_ID] |
                                            stall_flag_i[`CU_FLUSH];
     wire stall_en = stall_flag_i[`CU_STALL_DISPATCH];
     wire reg_update_en = ~stall_en;
-    // 四级配置移除译码 ID 数据项寄存器并保留该紧凑发射/EX 寄存位置；三级配置可刻意合并发射和 EX
+    // 四级配置移除译码 ID 数据项寄存器，但保留紧凑的发射到 EX 寄存位置
+    // 三级配置可以将发射和 EX 合并为一段组合请求
     localparam bit BYPASS_DISPATCH_STAGE = (PIPELINE_STAGES == 3);
 
     localparam int BYPASS_CTRL_WIDTH = (`BYPASS_SRC_WIDTH * 2) + 3;
@@ -512,8 +513,8 @@ module dispatch_pipe #(
         logic [`REG_DATA_WIDTH-1:0]  alu_op1;
         logic [`REG_DATA_WIDTH-1:0]  alu_op2;
         logic [`INST_ADDR_WIDTH-1:0] bjp_adder_result;
-        logic [`INST_ADDR_WIDTH-1:0] bpu_lookahead_alt_pc;
-        logic [BPU_GHR_BITS-1:0]     bpu_lookahead_alt_ghr;
+        logic [`INST_ADDR_WIDTH-1:0] bpu_cond_recovery_pc;
+        logic [BPU_GHR_BITS-1:0]     bpu_cond_recovery_ghr;
         logic [`BUS_ADDR_WIDTH-1:0]  mem_addr;
         logic [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask;
         logic                        mem_misaligned_load;
@@ -542,11 +543,11 @@ module dispatch_pipe #(
     pipe_payload_t payload_q;
     pipe_payload_t payload_d;
 
-    wire [BPU_GHR_BITS-1:0] bpu_alt_ghr_d;
-    if (BPU_GHR_BITS == 1) begin : gen_single_bit_bpu_alt_ghr
-        assign bpu_alt_ghr_d = !pred_taken_i;
-    end else begin : gen_multi_bit_bpu_alt_ghr
-        assign bpu_alt_ghr_d =
+    wire [BPU_GHR_BITS-1:0] bpu_cond_recovery_ghr_d;
+    if (BPU_GHR_BITS == 1) begin : gen_single_bit_bpu_cond_recovery_ghr
+        assign bpu_cond_recovery_ghr_d = !pred_taken_i;
+    end else begin : gen_multi_bit_bpu_cond_recovery_ghr
+        assign bpu_cond_recovery_ghr_d =
             {pred_ghr_i[BPU_GHR_BITS-2:0], !pred_taken_i};
     end
 
@@ -560,18 +561,19 @@ module dispatch_pipe #(
     logic req_mem_q;
     logic [5:0] sys_ctrl_q;
 
-    // 直连发射配置中 ID/发射与 EXU 共用一拍组合请求独立于 EXU 背压，由上游 ID 寄存器保持至功能单元接收
-    // 同一请求还产生分支跳转修正；若用 FLUSH 掩码该请求有效位，会让解析指令自行失效并形成组合有效/跳转修正环
+    // 直连发射配置中，ID、发射和 EXU 共用一个周期的组合请求
+    // 请求不受 EXU 背压影响，由上游 ID 寄存器保持到功能单元接收
+    // 该请求同时产生条件分支修正，不能用 FLUSH 掩码请求有效位，否则会使正在解析的指令失效并形成有效状态与跳转修正反馈
     wire direct_action_valid = inst_valid_i;
     wire pipe_action_valid =
         BYPASS_DISPATCH_STAGE ? direct_action_valid : inst_valid_q;
 
-    // 热缓存命中结果只在当前发射项有效时使用。该触发器与 inst_valid_q
-    // 同步保存相同的有效状态，专门提供给热缓存输出。将热缓存的控制
-    // 负载从通用有效位移开，可减少其同时驱动冒险处理和取指项保留队列时的扇出。
+    // 热缓存命中结果只在当前发射项有效时使用，该触发器与 inst_valid_q
+    // 同步保存相同的有效状态，专门提供给热缓存输出，将热缓存的控制
+    // 将访存请求数据组从通用有效位控制中分离，可减少该一位状态同时驱动冒险处理和取指项保留队列时的扇出
     wire lsu_hot_cache_action_valid;
         if (!BYPASS_DISPATCH_STAGE && ENABLE_LSU_HOT_CACHE) begin : gen_hot_cache_action_valid
-            (* DONT_TOUCH = "true" *) reg lsu_hot_cache_action_valid_q;
+            reg lsu_hot_cache_action_valid_q;
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
@@ -591,8 +593,8 @@ module dispatch_pipe #(
     function automatic [`ALU_RESULT_SEL_WIDTH-1:0]
         encode_alu_result_sel(input [`ALU_OP_WIDTH-1:0] op_info);
         begin
-            // 合法 ALU 指令包含一项基础操作及可选 WORD/ZEXT32 修饰对常量编码求或可保持该编码器并行，
-            // 其结果在 ALU 结果选择器前寄存无基础操作时为 ZERO，与无效发射项旧的未资格化数据项值一致
+            // 合法 ALU 指令包含一项基础操作和可选的 WORD、ZEXT32 修饰
+            // 对控制编码求或可以保留该编码器并行，结果在 ALU 结果选择器前寄存，没有基础操作时输出 ZERO
             encode_alu_result_sel =
                 ({`ALU_RESULT_SEL_WIDTH{
                     op_info[`ALU_OP_ADD] |
@@ -700,24 +702,25 @@ module dispatch_pipe #(
         payload_d.alu_op2 = alu_op2_i;
         payload_d.bjp_adder_result =
             req_bjp_i ? bjp_adder_result_i : {`INST_ADDR_WIDTH{1'b0}};
-        // bjp_adder_result_i 已是译码后的 PC 相对目标将相反下一地址随发射数据项保存，
-        // 使较晚发射拍以最终寄存 PC 驱动预测器，而非 PC、加法器/选择器、预测器 RAM、结果寄存器的串接
-        payload_d.bpu_lookahead_alt_pc = pred_taken_i ?
+        // bjp_adder_result_i 已经是译码后的 PC 相对目标，条件分支另一方向的地址随发射数据项保存
+        // 较晚发射周期使用已经寄存的 PC 驱动预测器，不再串接 PC、加法器或选择器、预测器 RAM 和结果寄存器
+        payload_d.bpu_cond_recovery_pc = pred_taken_i ?
             (inst_addr_i + (ENABLE_C && inst_len_2_i ?
                 `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4)) :
             bjp_adder_result_i;
-        // 分支备用路仅在预测错误时使用，故其历史为分支携带快照按相反结果推进后的值
-        // 在发射寄存器前形成，避免在 BPU 读取拍使用活动更新/ghr 组合锥
-        payload_d.bpu_lookahead_alt_ghr =
-            bpu_alt_ghr_d;
+        // 条件分支备用路只在方向预测错误时使用，因此其历史是该分支快照按相反方向推进后的值
+        // 在发射寄存器前形成，避免 BPU 读取拍使用活动更新或 ghr 控制路径
+        payload_d.bpu_cond_recovery_ghr =
+            bpu_cond_recovery_ghr_d;
         payload_d.mem_addr = req_mem_i ? mem_addr_i : {`BUS_ADDR_WIDTH{1'b0}};
         payload_d.mem_wmask =
             req_mem_i ? mem_wmask_i : {(`BUS_DATA_WIDTH/8){1'b0}};
         payload_d.mem_misaligned_load = req_mem_i && mem_misaligned_load_i;
         payload_d.mem_misaligned_store = req_mem_i && mem_misaligned_store_i;
-        // 查询输入已是自带资格控制且按发射来源选中的读命中数据项，直接捕获该数据项
-        // 否则发射接收、刷新及前一 MEM 完成有效位会形成进入这些 D 引脚的较晚反馈组合锥下方本地寄存有效/MEM 完成状态
-        // 在数据项成为动作的位置对输出作资格控制，因此气泡和跳转修正无害，且不增加可见流水级
+        // 查询输入已经包含请求有效控制，并且已经按发射来源选择读命中数据，寄存器直接捕获该数据
+        // 如果把发射接收、刷新和前一 MEM 完成有效位接入这些 D 输入，会形成较晚反馈控制路径
+        // 下方寄存器只保存本地有效状态和 MEM 完成状态
+        // 数据项成为执行动作时再进行有效控制，因此气泡和跳转修正不会产生可见动作，也不增加流水级
         payload_d.lsu_hot_cache_hit = lsu_hot_cache_hit_i;
         payload_d.lsu_hot_cache_way = lsu_hot_cache_way_i;
         payload_d.lsu_hot_cache_raw_hit = lsu_hot_cache_raw_hit_i;
@@ -753,12 +756,12 @@ module dispatch_pipe #(
                                  bypass_src_op1_i};
     end
 
-    // payload_q 只在发射允许时更新，降低停顿周期内大寄存器组的无效翻转
+    // payload_q 只在发射允许时更新，降低 stall 周期内大寄存器组的无效翻转
     always_ff @(posedge clk) begin
         if (reg_update_en) begin
             payload_q <= payload_d;
         end else if (lsu_hot_cache_meta_update_i) begin
-            // 在数据项寄存位置取消保持查询取消状态保持本地化，不经 HDU/IDU 唤醒组合锥广播独立陈旧有效位
+            // 在数据项寄存位置取消保持和查询取消状态，使状态保持在本地，不经 HDU 或 IDU 唤醒逻辑广播陈旧有效位
             payload_q.lsu_hot_cache_hit <= 1'b0;
             payload_q.lsu_hot_cache_way <= 1'b0;
             payload_q.lsu_hot_cache_raw_hit <= 1'b0;
@@ -780,11 +783,12 @@ module dispatch_pipe #(
             sys_ctrl_q    <= 6'b0;
         end else if (reg_update_en) begin
             inst_valid_q  <= (flush_en ? 1'b0 : inst_valid_i);
-            // illegal 也是数据项字段下方寄存有效位在 CLINT 寄存位置屏蔽它，
-            // 因而较晚到达的跳转修正只需清除单个 inst_valid_q 有效位，而无需同时清除两个 D 输入
+            // illegal 也是数据项字段，下方寄存的有效位会在 CLINT 寄存位置屏蔽它
+            // 较晚到达的跳转修正只需清除 inst_valid_q，不需要同时清除两个 D 输入
             illegal_inst_q <= illegal_inst_i;
-            // 这些均为数据项位仅 inst_valid_q 由跳转修正取消；下方本地输出掩码阻止错误路径数据项启动任何执行或 SYS 动作
-            // 直接采样输入，使较晚刷新组合锥远离其 D 引脚
+            // 这些都是数据项字段，只有 inst_valid_q 会被跳转修正取消
+            // 下方本地输出掩码阻止错误路径数据项启动任何执行或 SYS 动作
+            // 直接采样输入，使较晚刷新控制路径远离其 D 输入
             req_alu_q     <= req_alu_i;
             req_bjp_q     <= req_bjp_i;
             req_mul_q     <= req_mul_i;
@@ -812,7 +816,7 @@ module dispatch_pipe #(
         BYPASS_DISPATCH_STAGE ? alu_op1_i : payload_q.alu_op1;
     wire [`REG_DATA_WIDTH-1:0] selected_alu_op2 =
         BYPASS_DISPATCH_STAGE ? alu_op2_i : payload_q.alu_op2;
-    wire [`INST_ADDR_WIDTH-1:0] direct_bpu_lookahead_alt_pc =
+    wire [`INST_ADDR_WIDTH-1:0] direct_bpu_cond_recovery_pc =
         pred_taken_i ?
         (inst_addr_i + (ENABLE_C && inst_len_2_i ?
             `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4)) :
@@ -821,13 +825,13 @@ module dispatch_pipe #(
         BYPASS_DISPATCH_STAGE ?
         (req_bjp_i ? bjp_adder_result_i : {`INST_ADDR_WIDTH{1'b0}}) :
         payload_q.bjp_adder_result;
-    wire [`INST_ADDR_WIDTH-1:0] selected_bpu_lookahead_alt_pc =
-        BYPASS_DISPATCH_STAGE ? direct_bpu_lookahead_alt_pc :
-                                payload_q.bpu_lookahead_alt_pc;
-    wire [BPU_GHR_BITS-1:0] selected_bpu_lookahead_alt_ghr =
+    wire [`INST_ADDR_WIDTH-1:0] selected_bpu_cond_recovery_pc =
+        BYPASS_DISPATCH_STAGE ? direct_bpu_cond_recovery_pc :
+                                payload_q.bpu_cond_recovery_pc;
+    wire [BPU_GHR_BITS-1:0] selected_bpu_cond_recovery_ghr =
         BYPASS_DISPATCH_STAGE ?
-        bpu_alt_ghr_d :
-        payload_q.bpu_lookahead_alt_ghr;
+        bpu_cond_recovery_ghr_d :
+        payload_q.bpu_cond_recovery_ghr;
     wire [`INST_DATA_WIDTH-1:0] selected_inst =
         BYPASS_DISPATCH_STAGE ? inst_i : payload_q.inst;
     wire [`BUS_ADDR_WIDTH-1:0] selected_csr_addr =
@@ -856,8 +860,8 @@ module dispatch_pipe #(
     assign alu_op1_o = selected_alu_op1;
     assign alu_op2_o = selected_alu_op2;
     assign bjp_adder_result_o = selected_bjp_adder_result;
-    assign bpu_lookahead_alt_pc_o = selected_bpu_lookahead_alt_pc;
-    assign bpu_lookahead_alt_ghr_o = selected_bpu_lookahead_alt_ghr;
+    assign bpu_cond_recovery_pc_o = selected_bpu_cond_recovery_pc;
+    assign bpu_cond_recovery_ghr_o = selected_bpu_cond_recovery_ghr;
     assign mul_op1_o = selected_rs1_rdata;
     assign mul_op2_o = selected_rs2_rdata;
     assign div_op1_o = selected_rs1_rdata;
@@ -876,8 +880,8 @@ module dispatch_pipe #(
     assign mem_misaligned_store_o = BYPASS_DISPATCH_STAGE ?
         (req_mem_i && mem_misaligned_store_i) :
         payload_q.mem_misaligned_store;
-    // 热命中/路号属于动作结果，不同于原始寄存查询数据项仅使用同一寄存位置捕获的状态作资格控制；
-    // 将掩码置于触发器后，可移除发射/刷新对查询数据项 D 引脚的反馈，同时保持原有服务拍
+    // 热命中和路号属于动作结果，原始寄存查询数据只使用同一寄存位置捕获的状态作有效控制
+    // 将掩码放在触发器后，可以移除发射和刷新对查询数据 D 输入的反馈，同时保持原有服务周期
     wire lsu_hot_cache_payload_hit = BYPASS_DISPATCH_STAGE ?
         (lsu_hot_cache_hit_i || lsu_hot_cache_raw_hit_i) :
         (payload_q.lsu_hot_cache_hit || payload_q.lsu_hot_cache_raw_hit);
@@ -907,15 +911,16 @@ module dispatch_pipe #(
 
             always_ff @(posedge clk) begin
                 if (reg_update_en) begin
-                    // 预测方向、目标地址和分支类别属于数据项而非有效状态刷新时 inst_valid_q/req_bjp_q 被清除，
-                    // 因此强制这些数据项触发器置零只会把较晚到达的跳转修正组合锥广播至其同步复位输入
+                    // 预测方向、目标地址和分支类别属于数据项，不属于有效状态
+                    // 刷新时 inst_valid_q 和 req_bjp_q 被清除，
+                    // 因此强制这些数据项触发器置零只会把较晚到达的跳转修正控制路径广播至同步复位输入
                     pred_taken_q <= pred_taken_i;
                     pred_ghr_q <= pred_ghr_i;
                 end
             end
 
-            // 即使 req_bjp_i 为低，exu_bru 仍将 pred_taken_i 视作更新请求以本地寄存有效位掩码它，
-            // 确保刷新后永不观察到陈旧数据项
+            // 即使 req_bjp_i 为低，exu_bru 仍会使用 pred_taken_i 更新预测请求状态
+            // 本地寄存有效位会屏蔽该状态，确保刷新后不会观察到旧数据项
             assign pred_taken_o = BYPASS_DISPATCH_STAGE ?
                 (direct_action_valid && pred_taken_i) :
                 (inst_valid_q && pred_taken_q);
@@ -935,7 +940,7 @@ module dispatch_pipe #(
     assign inst_valid_o = pipe_action_valid;
     assign illegal_inst_o = pipe_action_valid &&
         (BYPASS_DISPATCH_STAGE ? illegal_inst_i : illegal_inst_q);
-    // 每个 FU 请求都是动作有效状态刷新后寄存数据项可能陈旧，但一枚本地有效触发器支配全部请求
+    // 每个 FU 请求都由动作有效状态控制，刷新后数据项可能仍保留旧值，但一个本地有效触发器会屏蔽全部请求
     assign req_alu_o = pipe_action_valid &&
         (BYPASS_DISPATCH_STAGE ? req_alu_i : req_alu_q);
     assign req_bjp_o = pipe_action_valid &&
@@ -976,8 +981,8 @@ module dispatch_pipe #(
          mem_op_lhu_i, mem_op_lwu_i, mem_op_ld_i, mem_op_load_i,
          mem_op_store_i, mem_op_sb_i, mem_op_sh_i, mem_op_sw_i,
          mem_op_sd_i} : payload_q.mem_ctrl;
-    // SYS 控制的接收端不全受 FU 请求保护：FENCE 直接驱动 BRU 跳转修正，ECALL/EBREAK/MRET 送入 CLINT，
-    // 因此它们也需要相同的显式本地有效掩码
+    // SYS 控制的接收端并非全部由功能单元请求保护，FENCE 直接驱动 BRU 跳转修正，ECALL、EBREAK 和 MRET 送入 CLINT
+    // 因此这些控制也需要显式的本地有效掩码
     assign {sys_op_nop_o, sys_op_mret_o, sys_op_ecall_o, sys_op_ebreak_o,
             sys_op_fence_o, sys_op_dret_o} =
         (BYPASS_DISPATCH_STAGE ?

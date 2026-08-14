@@ -24,7 +24,7 @@
 
 `include "defines.svh"
 
-// 通用寄存器模块
+// 通用寄存器模块，为 IDU 提供两个异步读端口并接收 EXU 写回
 module gpr (
 
     input wire clk,
@@ -41,8 +41,8 @@ module gpr (
     // 输出到 IDU 的第一组通用寄存器读数据
     output wire [`REG_DATA_WIDTH-1:0] rdata1_o,  // 读寄存器1数据
 
-    // x0/同拍写前递选择器之前的原始 RAM 数据时序敏感接收端可并行检查 RAM 及同拍写数据，
-    // 再以地址匹配选择窄结果
+    // 原始 RAM 数据先与同拍写回地址并行比较，再由窄选择器决定读数据
+    // 这样读地址和写地址的匹配不会进入宽数据选择路径
     output wire [`REG_DATA_WIDTH-1:0] rdata1_raw_o,
 
     // 来自 IDU 的第二组通用寄存器读地址
@@ -70,18 +70,12 @@ module gpr (
 
     assign rdata1_raw_o = rdata1_ram;
 
-    // 读寄存器1
-    // 如果读地址为零寄存器，则返回零
-    // 如果读地址等于写地址，并且正在写操作，则直接返回写数据
-    // 否则返回寄存器值
+    // 读端口 1 在访问 x0 时返回零，在同拍写回地址匹配时直接返回写数据，否则返回 RAM 数据
     assign rdata1_o = (raddr1_i == `ZeroReg) ? `ZeroWord :
                       ((raddr1_i == waddr_i) && (we_i == `WriteEnable)) ? wdata_i :
                       rdata1_ram;
 
-    // 读寄存器2
-    // 如果读地址为零寄存器，则返回零
-    // 如果读地址等于写地址，并且正在写操作，则直接返回写数据
-    // 否则返回寄存器值
+    // 读端口 2 在访问 x0 时返回零，在同拍写回地址匹配时直接返回写数据，否则返回 RAM 数据
     assign rdata2_o = (raddr2_i == `ZeroReg) ? `ZeroWord :
                       ((raddr2_i == waddr_i) && (we_i == `WriteEnable)) ? wdata_i :
                       rdata2_ram;

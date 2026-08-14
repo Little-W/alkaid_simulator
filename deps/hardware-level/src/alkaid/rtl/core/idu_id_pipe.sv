@@ -57,7 +57,7 @@ module idu_id_pipe #(
     input wire rs2_re,  // rs2寄存器是否需要访问
     input wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_i,  // 
 
-    input wire [`CU_BUS_WIDTH-1:0] stall_flag_i,  // 流水线暂停标志
+    input wire [`CU_BUS_WIDTH-1:0] stall_flag_i,  // 流水线 stall 标志
 
     output wire [  `INST_ADDR_WIDTH-1:0] inst_addr_o,       // 指令地址
     output wire                          inst_len_2_o,
@@ -78,14 +78,14 @@ module idu_id_pipe #(
     output wire [  `INST_DATA_WIDTH-1:0] inst_o,            // 指令内容输出
     output wire                          rs1_re_o,
     output wire                          rs2_re_o,
-    output wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_o      // 
+    output wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_o      // 执行单元类型
 );
 
     wire                        flush_en = stall_flag_i[`CU_FLUSH];
     wire                        stall_en = stall_flag_i[`CU_STALL_ID];
     wire                        payload_update_en = ~stall_en;
-    // 在此本地寄存位置一次性捕获较晚已解析的跳转修正跳转修正有效位在同一沿后立即屏蔽该项，
-    // 若流水仍停顿，则让有效触发器在下一沿实体化气泡；停顿释放时，该沿按相同规则接收跳转修正后的新指令
+    // 本地寄存器在时钟沿保存译码结果，`flush_pending` 在同一沿后使被跳转地址修正淘汰的指令无效
+    // 如果流水线仍处于 stall 状态，有效位会在下一沿保持为气泡；stall 解除后，寄存器再接收跳转地址修正后的新指令
     wire                        flush_pending;
     gnrl_dff #(1) flush_pending_ff (
         .clk  (clk),
@@ -93,7 +93,7 @@ module idu_id_pipe #(
         .dnxt (flush_en),
         .qout (flush_pending)
     );
-    // 当前刷新不再驱动有效寄存器 CE/D，仅附近寄存的跳转修正有效位能将保持的陈旧有效位置零
+    // 当前刷新不再直接驱动所有数据字段的 CE 或 D 输入，仅由本地寄存的 `flush_pending` 清除仍被 stall 保留的旧指令有效位
     wire                        valid_update_en =
         payload_update_en | flush_pending;
     wire                        inst_valid;
@@ -102,7 +102,7 @@ module idu_id_pipe #(
 
     wire [`INST_ADDR_WIDTH-1:0] inst_addr_dnxt = inst_addr_i;
     wire [`INST_ADDR_WIDTH-1:0] inst_addr;
-    // 对较晚 CU_STALL_ID 组合锥上的数据项组使用显式 D 输入保持，使保持选择器可复制至各寄存器附近
+    // 对较晚到达的 CU_STALL_ID 控制，数据项组使用显式 D 输入保持，使 stall 选择器可以布置在各寄存器附近
     // csr_we、is_pred_jalr 及可选 C inst_len 字段保持原生 CE 实现；inst_valid_ff 仍是独立可复位有效寄存位置，
     // 并保留刷新优先级
     gnrl_dffl_dmux #(`INST_ADDR_WIDTH) inst_addr_ff (
@@ -177,19 +177,16 @@ module idu_id_pipe #(
     );
     assign csr_we_o = visible_inst_valid && csr_we;
 
-    // 译码信息总线传递下游只在同一个有效时刻使用这些
-    // 数据项字段，所以它们共享 payload_update_en 的 CE在 Xilinx 综合时显式保留
-    // FDRE 的 R=0，防止常量零译码位被重写为异步 R 输入；后者会把
-    // 指令 FIFO 的主数据路径放到更严格的 Setup_fdre_C_R 约束上这是同一拍
-    // 的寄存器实现选择，不增加流水级，也不依赖任何 P5 配置
+    // 译码信息总线的字段只在对应指令有效时被下游使用，因此所有字段共用 `payload_update_en` 作为写入使能
+    // FPGA 综合时显式使用 FDRE 的 R=0，使 RV32 中固定为零的译码位仍走 D 输入，不把指令 FIFO 的数据路径接入更严格的异步复位约束
+    // 该选择只改变寄存器的实现方式，不增加流水级，也不依赖五级流水配置
     wire [`DECINFO_WIDTH-1:0] dec_info_bus_dnxt = dec_info_bus_i;
     wire [`DECINFO_WIDTH-1:0] dec_info_bus;
 `ifdef SYNTHESIS
     for (genvar dec_info_bit = 0;
          dec_info_bit < `DECINFO_WIDTH;
          dec_info_bit = dec_info_bit + 1) begin : gen_dec_info_force_d
-        // RV32 译码器永久清除 RV64 专用 WORD/ZEXT32 数据项位已知常量不实例化触发器，
-        // 否则 Vivado 会先创建再立即删除它们
+        // RV32 不使用 RV64 专用 WORD 和 ZEXT32 译码位，这两位直接接零，不实例化无效寄存器
         if (!ENABLE_RV64 &&
             ((dec_info_bit == `DECINFO_ALU_WORD) ||
              (dec_info_bit == `DECINFO_ALU_ZEXT32))) begin : gen_rv32_const
@@ -221,8 +218,8 @@ module idu_id_pipe #(
     wire [`REG_DATA_WIDTH-1:0] dec_imm;
     generate
         if (PIPELINE_STAGES == 5) begin : gen_p5_dec_imm_pingpong
-            // ID 保持决定包含较晚写回归属检查将该组合锥保留在一枚本地选择器，
-            // 而不驱动每个立即数位的置位/复位或数据引脚停顿时可覆盖未活动数据组；更新沿在其中捕获新立即数并原子选择它
+    // 五级流水需要在 stall 时保持立即数，并让较晚的写回来源检查只驱动一个本地选择位
+            // 两组立即数寄存器交替写入，选择位在更新沿切换；这样不会让每个立即数位都连接独立的保持控制
             reg dec_imm_bank_sel_q;
             reg [`REG_DATA_WIDTH-1:0] dec_imm_bank0_q;
             reg [`REG_DATA_WIDTH-1:0] dec_imm_bank1_q;

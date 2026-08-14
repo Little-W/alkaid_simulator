@@ -53,7 +53,7 @@ module idu #(
     input wire                        inst_valid_i,      // 指令有效输入
 
     // 来自控制单元的流水控制
-    input wire [`CU_BUS_WIDTH-1:0] stall_flag_i,  // 流水线暂停标志
+    input wire [`CU_BUS_WIDTH-1:0] stall_flag_i,  // 流水线 stall 标志
 
     // 输出到 EXU 的译码结果
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,  // 指令地址
@@ -62,7 +62,7 @@ module idu #(
     output wire [`REG_ADDR_WIDTH-1:0] reg_waddr_o,  // 写通用寄存器地址
     output wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_o,  // 读通用寄存器1地址(传给EX)
     output wire [`REG_ADDR_WIDTH-1:0] reg2_raddr_o,  // 读通用寄存器2地址(传给EX)
-    // 下一次非停顿沿将进入 ID 数据项的指令组合译码地址这些窄前瞻端口仅驱动已寄存 HDU 依赖编号和有效位
+    // `next_reg_*` 输出给 HDU 的下一条译码结果，供 HDU 提前比较寄存器依赖；这些端口只携带寄存器编号，不携带寄存器数据
     output wire [`REG_ADDR_WIDTH-1:0] next_reg_waddr_o,
     output wire [`REG_ADDR_WIDTH-1:0] next_reg1_raddr_o,
     output wire [`REG_ADDR_WIDTH-1:0] next_reg2_raddr_o,
@@ -80,7 +80,7 @@ module idu #(
     output wire rs1_re_o,  // rs1寄存器是否需要访问
     output wire rs2_re_o,  // rs2寄存器是否需要
     output wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_o,  // ex单元类型输出
-    output wire irs_stall_flag_o  // 指令保留栈FIFO暂停信号输出
+    output wire irs_stall_flag_o  // 指令保留栈 FIFO stall 信号输出
 );
 
     // 内部连线，连接id和id_pipe
@@ -98,7 +98,7 @@ module idu #(
     wire                          id_rs2_re;
     wire                          id_pipe_rs1_re;
     wire                          id_pipe_rs2_re;
-    wire [`EX_INFO_BUS_WIDTH-1:0] id_ex_info_bus;  // 
+    wire [`EX_INFO_BUS_WIDTH-1:0] id_ex_info_bus;  // 译码得到的执行单元类型
 
     wire [`INST_ADDR_WIDTH-1:0] pipe_inst_addr;
     wire                        pipe_inst_len_2;
@@ -137,12 +137,12 @@ module idu #(
 
     wire                          stall_idu_req;
 
-    // FIFO控制信号（可根据实际需求调整）
+    // FIFO 控制信号：ID 阶段 stall 时保留输入记录，流水线刷新时清空记录
     wire                          push_req;
     wire                          fifo_stall;
     wire                          fifo_flush;
 
-    // P3 保留一项本地弹性暂存，避免较晚发射/HDU 停顿扇出为宽 IFU 数据项保持；其他配置保留既有深度三环
+    // P3 配置只保留一项指令暂存，其他配置保留三项指令暂存；较晚的发射或 HDU stall 到达时，FIFO 负责保存 IFU 返回的完整指令字段
     assign irs_stall_flag_o = fifo_full;
     assign stall_idu_req = stall_flag_i[`CU_STALL_ID];
     assign push_req = stall_idu_req;
@@ -205,7 +205,7 @@ module idu #(
         // 输出到通用寄存器堆
         .reg1_raddr_o(id_reg1_raddr),
         .reg2_raddr_o(id_reg2_raddr),
-        // 
+        // 译码结果中的寄存器访问使能
         .rs1_re_o    (id_rs1_re),
         .rs2_re_o    (id_rs2_re),
 
@@ -217,7 +217,7 @@ module idu #(
         .reg_waddr_o   (id_reg_waddr),
         .csr_we_o      (id_csr_we),
         .illegal_inst_o(id_illegal_inst),  // 输出非法指令信号
-        .ex_info_bus_o (id_ex_info_bus)    // 
+        .ex_info_bus_o (id_ex_info_bus)    // 执行单元类型
     );
 
     generate
@@ -283,9 +283,8 @@ module idu #(
         end
     endgenerate
 
-    // PIPELINE_STAGES=3 合并译码/发射与执行指令响应仍为第一个流水寄存位置，dispatch_pipe 为第二个；
-    // 旁路 IF/ID 和 ID/发射可得到预期取指加译码、执行、写回组织其他合法取值下，该选择器恒定选择原寄存数据项，
-    // 保持默认五级逐拍行为
+    // 三阶段配置把译码和发射合并到同一个流水位置，译码结果直接送往 dispatch_pipe
+    // 四阶段配置也直接输出译码结果，只有其他配置经过 idu_id_pipe 保存一拍；这些选择保持各配置原有的级间延迟
     generate
         if (PIPELINE_STAGES == 3) begin : gen_three_stage_decode_issue
             assign inst_addr_o = id_inst_addr;
@@ -312,7 +311,7 @@ module idu #(
             assign ex_info_bus_o = id_ex_info_bus;
         end else if (PIPELINE_STAGES == 4) begin : gen_four_stage_decode_issue
             // 寄存 IFU 响应是 IF/ID 寄存位置译码和冒险选择直送紧凑发射寄存器，
-            // 而保留栈继续负责停顿和刷新
+            // 而保留栈继续负责 stall 和刷新
             assign inst_addr_o = id_inst_addr;
             assign inst_len_2_o = fifo_inst_len_2;
             assign reg_we_o = fifo_inst_valid && id_reg_we;

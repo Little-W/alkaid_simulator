@@ -25,9 +25,10 @@
 `include "defines.svh"
 
 // 指令分发模块 - 将译码结果分发到各功能单元
-// 发射级同时管理提交编号、旁路选择和可选访存热表
+// 发射级同时管理提交编号、旁路选择和可选访存热缓存表
 // 相关性判断在指令进入执行级前完成，避免各执行单元重复比较寄存器编号
-// 热表只保存窄目录信息，关闭时不引入额外状态；控制路径避免经过宽数据总线
+// 热缓存表只保存地址、字节掩码、提交编号和有效位等窄字段，关闭时不引入额外状态
+// 热缓存命中控制不经过宽访存数据总线
 module dispatch #(
     parameter int PIPELINE_STAGES         = 5,
     parameter bit ENABLE_RV64            = 1'b0,
@@ -46,7 +47,7 @@ module dispatch #(
 ) (
     input wire                     clk,
     input wire                     rst_n,
-    input wire [`CU_BUS_WIDTH-1:0] stall_flag_i, // 流水线暂停标志
+    input wire [`CU_BUS_WIDTH-1:0] stall_flag_i, // 流水线 stall 标志
 
     // 指令有效信号输入
     input wire inst_valid_i,
@@ -60,7 +61,7 @@ module dispatch #(
     input wire [`INST_DATA_WIDTH-1:0] inst_i,
     input wire                        inst_len_2_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs1_rdata_i,
-    // GPR 原始读值尚未经过 x0 和同拍写回选择；热表并行检查该值及各个 WBU 数据组
+    // GPR 原始读值尚未经过 x0 和当前周期写回选择，热缓存表会并行检查该值和各个 WBU 数据组
     input wire [ `REG_DATA_WIDTH-1:0] rs1_raw_rdata_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs2_rdata_i,
     input wire                        pred_taken_i,
@@ -87,7 +88,7 @@ module dispatch #(
     // CLINT中断断言 - 用于HDU回滚弹出
     input wire int_assert_i,
     // P5 性能配置在此输入位置寄存原始 CLINT 事件
-    // 原始信号只阻止新的发射并抑制对应的 WBU 延迟写回归属表写入；宽位清理由 int_assert_i 统一处理
+    // 原始事件只阻止新的发射，并抑制对应的 WBU 延迟写回编号写入；宽数据清理由 int_assert_i 统一处理
     input wire retire_issue_hold_i,
     input wire retire_raw_event_i,
     // P3 在同拍完成发射与 EXU 动作；同步异常可能取消正常写回，因此不能分配传输编号
@@ -103,11 +104,11 @@ module dispatch #(
     input wire [7:0][`REG_DATA_WIDTH-1:0]
                                       commit_reg_wdata_candidates_i,
 
-    // P3 专用 WBU 编号表查询：完成项给出紧凑传输编号，HDU 返回分配时保存的目的寄存器
+    // P3 专用 WBU 编号表查询：完成项给出紧凑传输编号，HDU 返回分配时保存的目的寄存器地址
     input wire                         stage3_tag_query_valid_i,
     input wire [`COMMIT_ID_WIDTH-1:0]  stage3_tag_query_id_i,
 
-    // EXU 本地旁路释放编号；操作数数据保留在 EXU 的旁路数据组中，缩小跨模块控制数据项
+    // EXU 本地旁路释放编号，操作数数据保留在 EXU 的旁路数据组中，以缩小跨模块控制数据宽度
     input wire                        exu_alu_bypass_valid_i,
     input wire [`COMMIT_ID_WIDTH-1:0] exu_alu_bypass_commit_id_i,
     input wire                        exu_alu_bypass_bank_i,
@@ -147,7 +148,7 @@ module dispatch #(
     output wire                        wb_alloc_valid_o,
     output wire [ `REG_ADDR_WIDTH-1:0] wb_alloc_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] wb_alloc_commit_id_o,
-    // 跳转修正在 WBU 写回归属表使用前撤销最近一次延迟分配，防止错误占用写回编号
+    // 跳转修正在 WBU 写回编号表使用前撤销最近一次延迟分配，防止错误占用写回编号
     output wire                        wb_alloc_rollback_o,
     output wire [`COMMIT_ID_WIDTH-1:0] wb_alloc_rollback_commit_id_o,
     output wire                        wb_alloc_prewrite_inhibit_o,
@@ -161,7 +162,8 @@ module dispatch #(
     output wire                        pipe_inst_len_2_o,
     // 指令有效信号输出
     output wire                        pipe_inst_valid_o,
-    // P3 将“本拍已接收记分牌分配”的有效标志随直连 EXU 数据项传递；刷新后仅凭提交编号无法确认该分配仍归当前指令
+    // P3 将“当前周期已接收记分牌分配”的有效标志随直连 EXU 数据项传递
+    // 刷新后仅凭提交编号无法确认该分配仍属于当前指令
     output wire                        pipe_stage3_ticket_valid_o,
     // 向其他模块输出的额外信号
     output wire                        pipe_reg_we_o,
@@ -188,8 +190,8 @@ module dispatch #(
     output wire        bjp_op_bgeu_o,
     output wire        bjp_op_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_o,
-    output wire [`INST_ADDR_WIDTH-1:0] bpu_lookahead_alt_pc_o,
-    output wire [BPU_GHR_BITS-1:0]     bpu_lookahead_alt_ghr_o,
+    output wire [`INST_ADDR_WIDTH-1:0] bpu_cond_recovery_pc_o,
+    output wire [BPU_GHR_BITS-1:0]     bpu_cond_recovery_ghr_o,
 
     // 发射至乘法单元的控制字段
     output wire                        req_mul_o,
@@ -344,11 +346,12 @@ module dispatch #(
     wire                        logic_sys_op_fence;
     wire                        logic_sys_op_dret;
 
+    wire hdu_alloc_accept;
     wire hdu_inst_we_en;
 
-    // 等待槽保存因相关性尚未满足而不能发射的指令，valid 是其唯一占用标志
-    // wait_valid 表示物理数据项槽的占用状态跳转修正和退休事件先采样为一位失效标志，下一拍立即屏蔽该槽，
-    // 再在本地修正物理有效位，以免较晚到达的 EXU 跳转修正进入等待状态的下一状态组合锥
+    // 等待槽保存因相关性尚未满足而不能发射的指令，valid 是该槽唯一的占用标志
+    // wait_valid 表示物理槽是否被占用，跳转修正和退休事件先采样为一位失效标志，下一拍立即屏蔽该槽
+    // 再在本地修正物理有效位，避免较晚到达的 EXU 跳转修正参与等待槽的下一状态计算
     reg wait_valid;
     reg dispatch_flush_event_q;
     reg dispatch_int_event_q;
@@ -371,8 +374,9 @@ module dispatch #(
     reg wait_rs2_ready;
     reg [`COMMIT_ID_WIDTH-1:0] wait_rs1_dep_id;
     reg [`COMMIT_ID_WIDTH-1:0] wait_rs2_dep_id;
-    // 等待数据项旁保存紧凑的冗余译码结果若在结果来源唤醒时重新译码 wait_dec_info_bus，分组位会在一拍内
-    // 穿过等待就绪、发射仲裁和发射/ID 保持组合锥真实捕获均属于本地数据项更新窗口，投机内容由 wait_valid 屏蔽
+    // 等待数据项旁保存紧凑的译码结果
+    // 如果唤醒时重新译码 wait_dec_info_bus，分组位会经过等待就绪、发射仲裁和发射捕获逻辑，增加该拍的控制延迟
+    // 这些字段只在等待槽真正接收指令时更新，wait_valid 为低时其内容不会被使用
     localparam int WAIT_CTRL_GRP_ALU = 0;
     localparam int WAIT_CTRL_GRP_BJP = 1;
     localparam int WAIT_CTRL_GRP_MULDIV = 2;
@@ -384,15 +388,15 @@ module dispatch #(
     localparam int WAIT_CTRL_BYPASS_OP2 = 8;
     localparam int WAIT_CTRL_WIDTH = 9;
     reg [WAIT_CTRL_WIDTH-1:0] wait_class_ctrl_q;
-    // 与活动等待目的寄存器的相等比较和译码地址同属 ID 数据项状态；在相同推进时刻寄存，
-    // 可避免地址译码及等待数据项进入当前拍队列暂停组合锥
+    // 与活动等待目的寄存器的相等比较结果和译码地址属于同一组 ID 状态，并在同一推进时刻寄存
+    // 这样可以避免地址译码和等待数据项共同驱动当前拍队列的 stall 控制
     reg current_wait_rs1_match_q;
     reg current_wait_rs2_match_q;
     reg current_wait_rd_match_q;
     reg preserve_wait_on_flush;
-    // 带寄存器的配置中，跳转修正可能在较较晚分配指令已分配后到达，因此延迟刷新的回滚有效位需要撤销该分配
-    // 三级配置直接处理当前 IF 响应：同拍跳转修正抵达 IF 前没有更较晚分配指令可分配；若在此撤销，
-    // 会误删分支或 JAL 自身的目的寄存器，使其后续写回清除已复用的记分牌槽
+    // 带寄存器的配置中，跳转修正可能在较晚指令已经分配后到达，因此延迟刷新的回滚有效位需要撤销该分配
+    // 三级配置直接处理当前 IF 响应，跳转修正到达 IF 前没有更晚指令可以分配
+    // 如果在三级配置中撤销，会误删分支或 JAL 自身的目的寄存器，使后续写回清除已经复用的记分牌槽
     wire hdu_flush_rollback =
         (PIPELINE_STAGES != 3) &&
         dispatch_flush_event_q && hdu_alloc_event_q;
@@ -427,7 +431,7 @@ module dispatch #(
                     retire_rollback_commit_id_q <=
                         {`COMMIT_ID_WIDTH{1'b0}};
                 end else if (retire_raw_event_i && hdu_alloc_event_q) begin
-                    // 仅记录已寄存的最近写回归属，刻意排除当前译码分配以维持事件先后关系
+                    // 只记录已经寄存的最近写回编号，排除当前译码分配以保持事件先后关系
                     retire_rollback_valid_q <= 1'b1;
                     retire_rollback_commit_id_q <= hdu_alloc_commit_id_q;
                 end else if (int_assert_i) begin
@@ -532,7 +536,7 @@ module dispatch #(
     // 普通读响应先在本地寄存为旁路有效标志，避免 AXI 的 RVALID 信号直接驱动多个控制单元
     // AXI RVALID 到达较晚，不能直接扇出至 HDU、发射、IRS 与 WBU 控制
     // 普通读完成在本地保存为结果有效标志；同一时刻 EXU 的 LSU 旁路数据组已保存数据，复用该数据组可避免第二个 32 位响应寄存器
-    // 热表命中仍可保持同拍旁路
+    // 热缓存表命中仍可保持同拍旁路
     reg exu_lsu_normal_bypass_valid_q;
     reg [`COMMIT_ID_WIDTH-1:0] exu_lsu_normal_bypass_commit_id_q;
     reg exu_lsu_dtcm_bypass_valid_q;
@@ -562,18 +566,15 @@ module dispatch #(
         end
     end
 
-    // 热读命中和 LSU 本地可服务条件在发射侧共同定义同拍旁路完成。该表达式
-    // 与 LSU 的热写回有效位等价；保留其独立表达式，避免热写回归属选择器
-    // 复用到等待槽唤醒控制。
+    // 热缓存命中必须同时满足 LSU 的本地服务资格和中断取消条件。
+    // 该条件在发射级保留，确保本拍旁路的完成时间与热缓存查询保持一致。
     wire lsu_hot_bypass_valid_local =
         ENABLE_LSU_HOT_CACHE && lsu_hot_cache_hit_o &&
         lsu_hot_cache_ready_i && !int_assert_i;
-    // 热读完成在按架构规则属于同拍转发事件，CoreMark 的紧凑读后使用序列依赖此行为；
-    // 若延后至 WBU，每个热依赖都会增加气泡，因此完成资格保留在 LSU 接收点。
 
     // DTCM 和普通响应保留原有优先级；热命中只在两者都不存在时成为
-    // 本拍的 LSU 旁路来源。提交编号选择和有效位使用同一优先顺序，避免
-    // 热结果与已寄存响应在 HDU 控制锥中被并列合并。
+    // 本拍的 LSU 旁路来源，提交编号选择和有效位使用同一优先顺序，避免
+    // 热结果与已寄存响应在 HDU 控制逻辑中被并列合并
     wire lsu_bypass_prior_valid =
         exu_lsu_dtcm_bypass_valid_q ||
         exu_lsu_normal_bypass_valid_q;
@@ -587,6 +588,9 @@ module dispatch #(
         exu_lsu_normal_bypass_valid_q ?
         exu_lsu_normal_bypass_commit_id_q :
         commit_id_o;
+    // 只有已寄存的普通 AXI 或 DTCM 完成才会在当前 WBU 周期提交。
+    // 热缓存结果仍保留本拍操作数旁路，并在下一拍写回，因此不能作为当前提交项。
+    wire lsu_load_bypass_commit_now = lsu_bypass_prior_valid;
 
 
     wire exu_mul_bypass_valid_timing = exu_mul_bypass_valid_i;
@@ -649,12 +653,13 @@ module dispatch #(
     reg [AGU_FORWARD_DEPTH-1:0] agu_forward_valid;
     reg [AGU_FORWARD_DEPTH-1:0][`BUS_ADDR_WIDTH-1:0] agu_forward_data;
     wire current_rs1_agu_forward_hold = hdu_agu_forward_op1;
-    // 从稳定记分牌状态选择按结果来源编号保存的地址及其复制热表查询agu_forward_valid 仍决定指令能否发射，
-    // 但不再位于发射拍保存的地址及标记数据之前
+    // 从稳定的记分牌状态选择由结果来源编号保存的地址，agu_forward_valid 仍决定指令能否发射
+    // 该选择不再位于发射周期保存的地址和标签数据之前
     wire current_rs1_agu_forward_candidate =
         (PIPELINE_STAGES == 3) ? 1'b0 : hdu_agu_forward_candidate_op1;
-    // 在每个操作数来源旁并行形成当前可能的访存地址HDU 依赖选择及 GPR x0/同拍写回优先级只选择已完成的和，
-    // 不置于 32 位进位链之前这些和的低位还供并行热表查询使用，因此复用既有偏移加法器而不重复实例化
+    // 在每个操作数来源旁并行形成可能的访存地址
+    // HDU 依赖选择和 GPR x0、当前周期写回选择只决定已完成的加法结果，不进入 32 位进位链
+    // 加法结果的低位同时供热缓存表查询使用，因此复用已有偏移加法器而不重复实例化
     wire current_gpr_write_through =
         commit_reg_we_i &&
         (reg1_raddr_i != `ZeroReg) &&
@@ -694,8 +699,8 @@ module dispatch #(
         (PIPELINE_STAGES != 3) &&
         wait_valid_live && wait_is_mem_inst && wait_rs1_re && !wait_rs1_ready &&
         agu_forward_valid[wait_rs1_dep_id];
-    // WBU 是三级配置的寄存时刻其完成数据项在完整下一拍稳定，
-    // 因此可如同 GPR 同拍写回唤醒活动译码操作数那样，唤醒等待槽操作数
+    // WBU 是三级配置的寄存时刻，完成数据项在下一个完整周期内稳定
+    // 因此可以像 GPR 当前周期写回一样唤醒等待槽的操作数
     wire stage3_wait_rs1_commit_now =
         (PIPELINE_STAGES == 3) && wait_valid_live && !wait_rs1_ready &&
         commit_wait_wakeup && (wait_rs1_dep_id == commit_id_i);
@@ -753,8 +758,8 @@ module dispatch #(
     wire issue_wait_pre = wait_ready && !wait_struct_blocked;
     wire current_rs1_dep_blocked = hdu_rs1_dep_blocked;
     wire current_rs2_dep_blocked = hdu_rs2_dep_blocked;
-    // HDU 汇总 RAW 输出会向两个操作数条件加入 current_inst_valid下游使用点已受 current_inst_valid 或
-    // current_queueable 限定，因此保留较早的操作数结果，避免经过冗余有效位层级
+    // HDU 汇总 RAW 输出会向两个操作数条件加入 current_inst_valid
+    // 下游使用点已经由 current_inst_valid 或 current_queueable 限定，因此保留较早的操作数结果，避免重复加入有效位
     wire current_raw_blocked = current_rs1_dep_blocked ||
                                current_rs2_dep_blocked;
     wire current_waw_blocked = hdu_waw_blocked;
@@ -764,8 +769,8 @@ module dispatch #(
     wire current_nonraw_blocked = current_waw_blocked ||
                                   current_struct_blocked ||
                                   hdu_barrier_hazard;
-    // 紧凑默认配置围绕单个等待槽严格顺序执行，既减少面积，也使等待数据项及分支恢复组合锥保持局部
-    // 性能配置保留原有的等待槽绕行行为和同拍结果来源旁路
+    // 紧凑默认配置只使用一个等待槽并按顺序发射，从而减少状态和比较器数量
+    // 性能配置保留等待槽绕行和同拍结果来源旁路功能
     wire wait_blocks_current_order = 1'b0;
     wire current_bjp_can_pass_wait =
         (PIPELINE_STAGES != 3) &&
@@ -795,18 +800,18 @@ module dispatch #(
     wire issue_from_wait = issue_wait_pre;
     wire issue_from_current = issue_current_pre;
     wire wait_slot_available = !wait_valid_live || issue_wait_pre;
-    // 分支可绕过较早且被阻塞的等待槽指令发射寄存后的等待槽保留标志在分支解析拍保护该旧数据项，
-    // 不必让较晚到达的跳转修正或刷新信号驱动全部等待数据项使能
-    // issue_current_bjp_over_wait_early 刻意忽略当前较晚的跳转修正；其寄存保留标志与独立采样的跳转修正事件配合，
-    // 确保刷新拍出现的错误路径分支形态输入不会在下一拍保留任何数据项
+    // 条件分支可以绕过较早且被阻塞的等待槽指令
+    // 分支解析周期由寄存的等待槽保留标志保护旧数据项，不必让较晚到达的跳转修正或刷新信号驱动所有等待数据项使能
+    // issue_current_bjp_over_wait_early 忽略当前较晚的跳转修正，寄存的保留标志与独立采样的跳转修正事件配合
+    // 这样刷新周期出现的错误路径分支输入不会在下一周期保留任何数据项
     wire preserve_wait_payload =
         preserve_wait_on_flush && !dispatch_flush_event_q && wait_valid_live;
     wire current_queueable = current_inst_valid &&
                              !current_is_barrier &&
                              !current_waw_blocked &&
                              !current_struct_blocked;
-    // 四级配置保持严格顺序的活动 ID 有效状态在 ID 保持相关指令可免去宽等待数据项，以及依赖发射寄存位置的
-    // 完成编号、数据和有效位真正可用的 ALU、LSU、MUL 结果仍可通过既有 EXU 本地旁路发射
+    // 四级配置保持严格顺序的活动 ID 有效状态，相关指令在 ID 保持
+    // ALU、LSU 和 MUL 的完成编号、数据和有效位在发射寄存位置可用时，仍可通过 EXU 本地旁路发射
     wire current_capture_window =
         (PIPELINE_STAGES == 4) ? 1'b0 :
         (wait_slot_available &&
@@ -818,9 +823,9 @@ module dispatch #(
     wire capture_current_pre = current_capture_window &&
                                (current_raw_blocked ||
                                 (issue_wait_pre && current_dep_wait_queue));
-    // RAW 就绪以前会先穿过发射和捕获两个组合锥，再形成高扇出的 ID 保持条件
-    // queue_stall 逻辑按较晚的 RAW 条件作香农分解：阻塞指令只能由捕获窗口接收，RAW 就绪指令使用独立计算的发射或捕获条件
-    // 这仅是组合逻辑改写，发射/捕获有效条件及拍间可见性保持不变
+    // RAW 未满足的指令只能进入捕获窗口，RAW 已满足的指令使用独立计算的发射或捕获条件
+    // queue_stall 先按 RAW 状态分开计算，避免发射和捕获条件在同一条控制路径上重复判断
+    // 该改写不改变发射和捕获的有效条件，也不改变寄存器之间的可见时刻
     wire queue_stall_if_raw_blocked =
         current_inst_valid && !current_capture_window;
     wire queue_stall_if_raw_ready =
@@ -833,12 +838,13 @@ module dispatch #(
                                         (queue_stall && !issue_wait_pre);
     wire wait_capture_update = !dispatch_wait_update_blocked &&
                                capture_current_pre;
-    // 真实捕获要么填充空槽，要么替换本拍发射的等待指令；因此该目的寄存器会在沿后随下一份 ID 数据项可见
+    // 真实捕获要么填充空槽，要么替换当前周期发射的等待指令，因此目的寄存器会在时钟沿后随下一份 ID 数据项可见
     wire [`REG_ADDR_WIDTH-1:0] post_edge_wait_waddr =
         wait_capture_update ? reg_waddr_i : wait_reg_waddr;
     wire id_payload_advance = !stall_flag_i[`CU_STALL_ID];
-    // 仅当 wait_valid 置位时该数据项才具有架构意义空槽时或旧等待指令本拍发射并释放槽时，
-    // 可投机刷新数据项每次真实捕获均位于此窗口，但较晚得到的 HDU 判断不再驱动宽等待数据项寄存器的时钟使能
+    // 只有 wait_valid 置位时等待槽内容才会被使用
+    // 空槽或旧等待指令在当前周期发射并释放槽时，可以先写入等待数据项
+    // 每次真实捕获都位于该窗口内，较晚得到的 HDU 判断不再驱动宽等待数据项寄存器的时钟使能
     wire wait_payload_local_update =
         !wait_valid_live ||
         (issue_wait_pre &&
@@ -847,26 +853,26 @@ module dispatch #(
     // 保留具名观察点以兼容既有仿真探针；下方功能接收使用化简后的等价条件
     wire dispatch_blocked = dispatch_wait_update_blocked ||
                             stall_flag_i[`CU_FLUSH];
-    // issue_valid_pre 使上方队列暂停项成为冗余：等待槽发射通过 !issue_wait_pre 屏蔽该项，
-    // 当前发射本已要求 RAW 就绪及 issue_current_if_raw_ready该高扇出接收位置只保留独立的全局发射保持条件
-    // dispatch_blocked 的计算仅调整布尔表达式，发射/捕获优先级及拍间可见性不变
-    // 没有发射寄存器时，请求有效和请求接收必须分离直连 EXU 请求在结果来源施加背压期间保持有效，
-    // 但记分牌分配及请求已接收状态的更新只在请求真正被接收时发生
-    // 其他全局保持可能使已接收请求后的同一 IF 数据项继续可见为各类指令记住“当前数据项”接收状态，
-    // 以免 ALU、分支或 CSR 操作重复分配或重复执行跳转修正；等待槽发射独立进行，不改变当前 IF 请求的已接收状态
+    // issue_valid_pre 已经包含等待槽发射和当前发射，因此上方队列 stall 项不再参与最终控制
+    // 等待槽发射由 !issue_wait_pre 屏蔽，当前发射同时要求 RAW 就绪和 issue_current_if_raw_ready
+    // 高扇出接收位置只保留独立的全局发射 stall 条件，dispatch_blocked 只改写布尔表达式，不改变优先级和周期可见性
+    // 没有发射寄存器时，请求有效和请求接收必须分离
+    // 直连 EXU 请求在结果来源产生背压时保持有效，记分牌分配和请求接收状态只在真正接收时更新
+    // 全局 stall 可能让接收后的同一 IF 数据项继续可见，因此各类指令需要保存当前数据项已经接收的状态
+    // 这样 ALU、分支和 CSR 操作不会重复分配或重复执行跳转修正，等待槽发射也不会改变当前 IF 请求状态
     wire stage3_issue_consumed_q;
     wire stage3_issue_available =
         (PIPELINE_STAGES != 3) ||
         issue_from_wait ||
         !stage3_issue_consumed_q;
-    wire stage3_req_valid =
+    wire stage3_request_valid =
         issue_valid_pre && stage3_issue_available;
-    // 该条件表示 HDU/流水寄存器在不考虑异常接管时本可接收当前指令。
-    // P5 的异常待处理信号必须在本拍阻止记分牌分配，但不应再决定
-    // dispatch_pipe 中大数据寄存器是否允许更新；无效位会把该拍数据作为气泡处理。
-    // 其他配置的 p5_retire_issue_hold 恒为零，因此两项条件完全相同。
+    // 该条件表示 HDU 和流水寄存器在不考虑异常接管时本可接收当前指令
+    // P5 的异常待处理信号必须在当前周期阻止记分牌分配，但不应决定
+    // dispatch_pipe 中大数据寄存器是否更新，无效位会将该周期数据作为气泡处理
+    // 其他配置的 p5_retire_issue_hold 恒为零，因此两项条件完全相同
     wire issue_hdu_accept_pre_retire =
-        stage3_req_valid &&
+        stage3_request_valid &&
         !stall_flag_i[`CU_STALL_DISPATCH];
     wire issue_hdu_accept =
         issue_hdu_accept_pre_retire &&
@@ -877,8 +883,8 @@ module dispatch #(
     wire wait_data_capture_update = !stall_flag_i[`CU_STALL_DISPATCH] &&
                                     wait_data_capture_pre;
     wire issue_accept = issue_hdu_accept && !stall_flag_i[`CU_FLUSH];
-    // 该分支绕过等待槽的已接收标志仅在下一拍使用它取自较早的发射接收结果；同拍跳转修正与下方沿前保留快照独立记录，
-    // 因而不会产生错误的保留决定
+    // 该分支绕过等待槽的已接收标志只在下一周期使用，并取自较早的发射接收结果
+    // 当前周期的跳转修正与下方时钟沿前快照独立记录，因此不会产生错误的保留决定
     wire issue_current_bjp_over_wait_early =
         issue_hdu_accept && issue_from_current && current_bjp_can_pass_wait;
 
@@ -940,9 +946,9 @@ module dispatch #(
         current_rs1_dep_issue_wait ? hdu_long_inst_id : hdu_rs1_dep_id;
     wire [`COMMIT_ID_WIDTH-1:0] current_rs2_capture_dep_id =
         current_rs2_dep_issue_wait ? hdu_long_inst_id : hdu_rs2_dep_id;
-    // 变延迟读可能在相关指令被捕获至等待槽的同一沿完成HDU 在该沿刻意保留 LSU 依赖，
-    // 因此直接使用已提交的架构值，而不保存陈旧的寄存器堆数据
-    // 排除本沿分配的较早等待指令依赖：相同的两位提交编号并不代表同一结果来源
+    // 变延迟读可能在相关指令进入等待槽的时钟沿完成，HDU 在该沿保留 LSU 依赖
+    // 因此直接使用已经提交的架构值，不保存可能过期的寄存器堆数据
+    // 排除当前时钟沿分配的较早等待指令依赖，因为相同的两位提交编号不代表同一结果来源
     wire current_rs1_commit_wakeup =
         !current_rs1_dep_issue_wait && hdu_rs1_dep_valid &&
         commit_wait_wakeup && (hdu_rs1_dep_id == commit_id_i) &&
@@ -953,8 +959,8 @@ module dispatch #(
         commit_wait_wakeup && (hdu_rs2_dep_id == commit_id_i) &&
         (reg2_raddr_i != `ZeroReg) &&
         (commit_reg_waddr_i == reg2_raddr_i);
-    // 每次真实捕获中，阻塞与可旁路是有效 HDU 依赖的互斥分类就绪条件可简化为“无依赖”
-    // 加上对较早等待指令的依赖，从而避免较晚的捕获/阻塞结果在投机预写端点重新汇合
+    // 每次真实捕获中，阻塞和可旁路是有效 HDU 依赖的互斥分类
+    // 就绪条件可以简化为“无依赖”或“依赖较早等待指令”，从而避免较晚的捕获和阻塞结果重新汇合
     wire current_rs1_capture_ready =
         !current_rs1_dep_issue_wait &&
         (!hdu_rs1_dep_valid || current_rs1_commit_wakeup);
@@ -968,7 +974,7 @@ module dispatch #(
         current_rs2_commit_wakeup ? commit_reg_wdata_i :
                                     current_rs2_capture_data;
 
-    // 热表目录、比较和旁路只在功能启用时生成，普通发射路径保持原有资源规模
+    // 热缓存的有效位、标签比较和旁路只在功能启用时生成，普通发射路径保持原有资源规模
     generate
         if (ENABLE_LSU_HOT_CACHE) begin : gen_dispatch_lsu_hot_cache
             localparam int HOT_CACHE_DEPTH_REQ =
@@ -1021,8 +1027,8 @@ module dispatch #(
                 lsu_hot_cache_meta_queued_store_valid_i,
                 lsu_hot_cache_meta_live_store_valid_i
             };
-            // 性能配置为每次热表地址、标签或失效状态变更产生紧凑写回归属拍选择过程完全放在发射模块内，
-            // 防止完整 LSU 地址组合锥驱动待处理目录事件寄存器
+            // 性能配置在热缓存地址、标签或失效状态变化时生成一次紧凑写入请求，选择过程完全在发射模块内完成
+            // 写入请求只携带热缓存索引、标签和有效状态，避免完整 LSU 地址参与待处理更新事件寄存器的更新
             wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] compact_meta_hot_beat =
                 lsu_hot_cache_meta_live_store_valid_i ?
                     lsu_hot_cache_meta_live_store_beat_i :
@@ -1049,7 +1055,7 @@ module dispatch #(
             wire [HOT_META_LANES-1:0][HOT_CACHE_IDX_WIDTH-1:0]
                 meta_collision_idx;
 
-            // 单项目录没有组索引，多项目录由对齐地址分离组号和标签以缩小比较范围
+            // 单项热缓存没有组索引，多项热缓存从对齐地址中分离组号和标签以缩小比较范围
             if (HOT_CACHE_INDEX_BITS == 0) begin : gen_meta_hot_single_entry_index
                 assign meta_hot_idx = {HOT_CACHE_IDX_WIDTH{1'b0}};
                 assign meta_hot_tag = meta_hot_beat;
@@ -1079,16 +1085,15 @@ module dispatch #(
                         HOT_CACHE_INDEX_BITS-1:0];
             end
 
-            // LSU 的地址、标签和失效事件先在本地排队一拍，再驱动每个复制标签 RAM 的写使能
-            // 使全局写入从发射寄存器开始每次查询把待处理事件叠加到已保存的目录，
-            // 物理 RAM 下一沿更新前仍可保持精确的沿后目录视图，包括填充可见性及清除操作
+            // LSU 的地址、标签和失效事件先在本地排队一个周期，再驱动各复制标签 RAM 的写使能
+            // 每次查询都从发射寄存器和已保存的有效位、标签、组号合成当前视图，物理 RAM 下一时钟沿更新前仍能看到填充和清除事件
             reg hot_meta_event_valid_q;
             reg hot_meta_event_clear_q;
             reg hot_meta_event_full_q;
             reg [HOT_CACHE_IDX_WIDTH-1:0] hot_meta_event_idx_q;
             reg [HOT_CACHE_TAG_WIDTH-1:0] hot_meta_event_tag_q;
             reg hot_meta_event_way_q;
-            // 目录事件先寄存，当前查找只叠加该窄事件而不等待分布式 RAM 写入
+            // 热缓存更新事件先寄存，当前查找只叠加该窄事件而不等待分布式 RAM 写入
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     hot_meta_event_valid_q <= 1'b0;
@@ -1110,10 +1115,10 @@ module dispatch #(
                 end
             end
 
-            // 原始寄存器堆 RAM 值、同拍架构状态写入数据及每个保留 AGU 转发值各自使用独立的偏移加法器和读端口
-            // 待各查询得到一位命中结果后才选择结果；尤其是 GPR 地址匹配/同拍写回选择器不再位于加法器及目录 RAM 读取之前
-            // 普通对齐 load 的热表查询只需规范 32 位 I 型立即数。该局部扩展不接入实际
-            // mem_addr 的通用译码立即数锥，也不会改变 C 指令在 IDU 前已完成的解压结果。
+            // 原始寄存器堆 RAM 值、当前周期架构写回数据和每个保留 AGU 转发值各自使用独立的偏移加法器与读端口
+            // 各查询先得到一位命中结果，再选择结果，GPR 地址匹配和当前周期写回选择器不再位于加法器和标签 RAM 读取之前
+            // 普通对齐 load 的热缓存查询只需标准 32 位 I 型立即数，该局部扩展不接入实际
+            // mem_addr 的通用译码立即数逻辑，也不会改变 C 指令在 IDU 前已完成的解压结果
             wire [`REG_DATA_WIDTH-1:0] current_hot_i_imm =
                 {{(`REG_DATA_WIDTH-12){inst_i[31]}}, inst_i[31:20]};
             wire [`DTCM_ADDR_WIDTH-1:0] current_hot_base_offset =
@@ -1186,9 +1191,9 @@ module dispatch #(
                 !current_hot_misaligned_load &&
                 !(ENABLE_A && dec_info_bus_i[`DECINFO_MEM_AMO]);
 
-            // GPR GPR 读值依次给予 x0 优先级、转发同拍 WBU 写入，最后返回原始 RAM 字
-            // WBU 数据的来源选择器若位于地址加法器和目录查询之前会延长组合路径；现在独立检查每个已寄存 WBU 数据组，
-            // 并将来源选择推迟到三组一位查询结果之后
+            // GPR 读值依次选择 x0、当前周期 WBU 写回数据和原始 RAM 字
+            // WBU 数据来源选择器如果位于地址加法器和热缓存标签查询之前会延长控制路径
+            // 现在先独立检查每个已寄存 WBU 数据组，再根据三组一位查询结果选择来源
             wire [7:0] commit_src_hot_load_candidate;
             wire [7:0] commit_src_hot_hit_candidate;
             wire [7:0] commit_src_hot_way_candidate;
@@ -1203,18 +1208,14 @@ module dispatch #(
                 assign commit_src_hot_idx_match[meta_lane][0] = 1'b0;
             end
 
-            // 提交侧对每个候选来源独立查目录，最后只挑选与当前提交匹配的一路
+            // 提交侧对每个候选来源独立查询热缓存标签，最后只挑选与当前提交匹配的一路
             for (genvar commit_hot_src = 1;
                  commit_hot_src < 8;
                  commit_hot_src = commit_hot_src + 1) begin : gen_commit_hot_lookup
                 wire [`REG_DATA_WIDTH-1:0] commit_src_wdata =
                     commit_reg_wdata_candidates_i[commit_hot_src];
-                // This lookup only becomes visible for an aligned ordinary
-                // load.  Its address immediate is therefore always the
-                // canonical I-type immediate of the decoded instruction.
-                // Keeping that direct instruction field local prevents the
-                // generic multi-format immediate decode from feeding every
-                // parallel WBU-source tag query.
+                // 该查询只有在对齐的普通加载指令下才会使用，因此地址立即数固定取译码指令的 I 型立即数字段
+                // 直接在本地提取该字段，可以避免通用多格式立即数译码同时驱动所有并行 WBU 来源查询
                 wire [`REG_DATA_WIDTH-1:0] commit_hot_i_imm =
                     {{(`REG_DATA_WIDTH-12){inst_i[31]}}, inst_i[31:20]};
                 wire [`DTCM_ADDR_WIDTH-1:0] commit_hot_base_offset =
@@ -1318,9 +1319,9 @@ module dispatch #(
                         [commit_reg_wdata_src_sel_i];
             end
 
-            // 保留 AGU 值仅有 2**COMMIT_ID_WIDTH 个（KC705 配置为四个）为每个保留值复制小型分布式标签 RAM，
-            // 比将较晚的 HDU 依赖编号选择器放在偏移加法器和 RAM 读取之前更省面积有效位向量仍然共享，
-            // 独立的按编号读取不含 HDU 或依赖编号信号
+            // 保留 AGU 值的数量只有 2**COMMIT_ID_WIDTH 个，KC705 配置为四个
+            // 为每个保留值复制小型分布式标签 RAM，比把较晚的 HDU 依赖编号选择器放在偏移加法器和 RAM 读取之前更省面积
+            // 有效位向量仍然共享，按编号读取不携带 HDU 或依赖编号信号
             wire [AGU_FORWARD_DEPTH-1:0] current_fwd_hot_load_candidate;
             wire [AGU_FORWARD_DEPTH-1:0] current_fwd_hot_hit_candidate;
             wire [AGU_FORWARD_DEPTH-1:0] current_fwd_hot_way_candidate;
@@ -1331,7 +1332,7 @@ module dispatch #(
             wire [AGU_FORWARD_DEPTH-1:0] wait_fwd_hot_way_candidate;
             wire [HOT_META_LANES-1:0][AGU_FORWARD_DEPTH-1:0]
                 wait_fwd_hot_idx_match;
-            // 转发侧以源操作数为单位并行查热表，避免串行选择后再访问标签
+            // 转发侧以源操作数为单位并行查询热缓存，避免串行选择后再访问标签
             for (genvar hot_fwd_id = 0;
                  hot_fwd_id < AGU_FORWARD_DEPTH;
                  hot_fwd_id = hot_fwd_id + 1) begin : gen_current_fwd_hot_lookup
@@ -1430,8 +1431,9 @@ module dispatch #(
                         (meta_collision_idx[meta_lane] == fwd_hot_idx);
                 end
 
-                // 被保持的读可由任意保留 AGU 结果来源唤醒其依赖有效位在偏移加法器和目录读取前选择 agu_forward_data
-                // 使用保存的立即数并行检查每个结果来源的数据组，只有有效位和编号同时匹配时才采用命中结果
+                // 被保持的读可以由任意保留 AGU 结果来源唤醒
+                // 依赖有效位在偏移加法器和热缓存标签读取前选择 agu_forward_data，并使用保存的立即数并行检查每个来源
+                // 只有有效位和编号同时匹配时才采用命中结果
                 wire [`REG_DATA_WIDTH-1:0] wait_fwd_hot_i_imm =
                     {{(`REG_DATA_WIDTH-12){wait_inst[31]}}, wait_inst[31:20]};
                 wire [`DTCM_ADDR_WIDTH-1:0] wait_fwd_hot_base_offset =
@@ -1520,7 +1522,7 @@ module dispatch #(
                         (meta_collision_idx[meta_lane] == wait_fwd_hot_idx);
                 end
 
-                // 等待槽目录事件在本地保存，后续填充或失效不会依赖外部宽控制信号
+            // 等待槽对应的热缓存更新事件在本地保存，后续填充或失效不会依赖外部宽控制信号
                 always_ff @(posedge clk) begin
                     if (hot_meta_event_valid_q &&
                         !hot_meta_event_clear_q) begin
@@ -1535,7 +1537,7 @@ module dispatch #(
                 end
             end
 
-            // 已解析操作数的查询与上方保留 AGU 数据组独立，因此唤醒有效位不能选择送入该加法器或目录 RAM 的地址
+            // 已解析操作数的查询与上方保留 AGU 数据组独立，因此唤醒有效位不能选择送入该加法器或标签 RAM 的地址
             wire wait_hot_base_ready =
                 wait_rs1_ready;
             wire [`REG_DATA_WIDTH-1:0] wait_hot_i_imm =
@@ -1678,9 +1680,10 @@ module dispatch #(
                 assign pipe_hot_idx = pipe_hot_beat[HOT_CACHE_INDEX_BITS-1:0];
             end
 
-            // 这是自带读资格的命中有效位，并非通用目录匹配存储依据 LSU 本地替换状态分配或清除数据项，
-            // 不会使用该有效位或其路号既有发射来源选择保持在并行查询之后，接收或完成信号均不放在任一加法器或标签 RAM 之前；
-            // dispatch_pipe 仅在最后的一位命中结果寄存器加入发射有效位
+            // 这是带有读请求资格的热缓存命中有效位，不是通用标签匹配结果
+            // LSU 本地替换状态分配或清除数据项不会使用该有效位或其路号
+            // 发射来源选择保留在并行查询之后，接收或完成信号不位于任何加法器或标签 RAM 之前
+            // dispatch_pipe 只在最后的一位命中结果寄存器中加入发射有效位
             assign issue_lsu_hot_hit =
                 issue_from_wait ? wait_hot_hit_candidate :
                                   current_hot_load_hit_candidate;
@@ -1690,8 +1693,9 @@ module dispatch #(
                     (current_hot_load_hit_candidate &&
                      current_hot_way_candidate);
 
-            // 原始 GPR 查询从异步寄存器堆读取开始，是该长路径唯一的当前发射来源
-            // 为其提供独立的发射寄存有效位，避免先经过等待/AGU 转发/WBU 来源选择器；两路保持互斥并在触发器后重新合并
+            // 原始 GPR 查询从异步寄存器堆读取开始，是当前发射来源的独立路径
+            // 为该路径提供独立的发射寄存有效位，避免先经过等待、AGU 转发和 WBU 来源选择器
+            // 两路保持互斥，并在触发器后重新合并
             wire current_raw_hot_selected =
                 !issue_from_wait &&
                 !current_rs1_agu_forward_candidate &&
@@ -1726,10 +1730,10 @@ module dispatch #(
             assign issue_lsu_hot_cache_epoch =
                 {LSU_HOT_CACHE_EPOCH_WIDTH{1'b0}};
 
-            // 热表地址、标签和失效状态变更在发射级寄存位置结束目录叠加仍使用 hot_meta_event_*_q，故事件后的查询结果可看到准确的事件后内容
-            // 但已进入或正在级内保持的热读命中状态，必须在采样原始 LSU 变更的沿被取消
-            // 逐一比较每个独立 LSU 写回归属通道与该沿后级内将持有的地址，只寄存一位冲突结果的或值
-            // 因而写回归属/地址选择及 hot_meta_event_idx_q 不再经过热命中唤醒、HDU 暂停/刷新和宽发射/IFU 控制端点
+            // 热缓存地址、标签和失效状态在发射级寄存器中保存，标签查询仍叠加 hot_meta_event_*_q，因此结果可以看到更新事件后的内容
+            // 已经进入或正在级内保持的热读命中状态，必须在采样 LSU 原始变化的时钟沿取消
+            // 分别比较每个 LSU 写回通道与该时钟沿后级内保存的地址，只寄存冲突结果的或值
+            // 因而写回编号、地址选择和 hot_meta_event_idx_q 不再经过热命中唤醒、HDU stall 刷新和宽发射控制端点
             wire pipe_payload_update =
                 !dispatch_pipe_stall_flag[`CU_STALL_DISPATCH];
             wire [HOT_META_LANES-1:0]
@@ -1757,7 +1761,7 @@ module dispatch #(
             wire raw_hot_meta_full_clear = meta_hot_event_full_clear;
             reg pipe_hot_meta_conflict_q;
 
-            // 热表地址冲突标志在时钟沿取样，供下一拍隐藏可能过期的命中结果
+            // 热缓存地址冲突标志在时钟沿取样，供下一拍屏蔽可能过期的命中结果
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     pipe_hot_meta_conflict_q <= 1'b0;
@@ -1778,7 +1782,7 @@ module dispatch #(
             assign lsu_hot_cache_hit_o = pipe_lsu_hot_cache_load_hit;
 
 
-            // 标签有效位阵列只随填充和全表失效变化，读取不会改变目录内容
+            // 标签有效位阵列只随填充和全表失效变化，读取不会改变有效位或标签内容
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     hot_valid0 <= {HOT_CACHE_SETS{1'b0}};
@@ -1832,11 +1836,11 @@ module dispatch #(
 
     assign hazard_stall_o = queue_stall;
 
-    // 发射级负责最终跳转修正取消向其输入较早的已接收状态，避免较晚刷新先经过第二层有效位门控才抵达一位状态寄存器
-    // 直连三级结果来源在就绪握手成功前需要电平有效请求；带寄存配置仅接收已接收状态，
-    // 包括四级配置保留的发射/EX 寄存位置
+    // 发射级负责最终跳转修正，并取消输入侧较早保存的接收状态，避免刷新先经过第二层有效位控制才到达一位状态寄存器
+    // 直连三级结果来源在就绪握手成功前需要保持请求有效，带寄存配置只接收已经确认的状态
+    // 四级配置也保留发射和 EX 之间的寄存位置
     wire issue_inst_valid =
-        (PIPELINE_STAGES == 3) ? stage3_req_valid : issue_hdu_accept;
+        (PIPELINE_STAGES == 3) ? stage3_request_valid : issue_hdu_accept;
     wire [`DECINFO_WIDTH-1:0] issue_dec_info_bus =
         issue_from_wait ? wait_dec_info_bus : dec_info_bus_i;
     wire [`REG_DATA_WIDTH-1:0] issue_dec_imm =
@@ -1922,8 +1926,8 @@ module dispatch #(
     wire [`REG_DATA_WIDTH-1:0] issue_rs1_rdata =
         issue_rs1_lsu_normal_bypass ? exu_lsu_bypass_bank_data_i :
         issue_rs1_rdata_base;
-    // 访存地址依赖保持至 GPR 或等待槽数值可用；LSU 结果旁路刻意只服务 ALU、MUL 与条件分支接收端
-    // 若在此保留不可能的旁路选择器，读完成有效位会反向进入 AGU 进位链
+    // 访存地址依赖保持到 GPR 或等待槽数值可用，LSU 结果旁路只服务 ALU、MUL 和条件分支接收端
+    // 如果保留不可能使用的旁路选择器，读完成有效位会反向进入 AGU 的进位路径
     wire [`BUS_ADDR_WIDTH-1:0] issue_mem_rs1_rdata =
         (!issue_is_mem_fast && (PIPELINE_STAGES != 5)) ?
             {`BUS_ADDR_WIDTH{1'b0}} :
@@ -1958,7 +1962,7 @@ module dispatch #(
         issue_from_wait ? wait_bypass_bank_op1 : hdu_bypass_bank_op1;
     wire issue_bypass_bank_op2_raw =
         issue_from_wait ? wait_bypass_bank_op2 : hdu_bypass_bank_op2;
-    // 对保持指令，这些掩码已随等待数据项捕获，避免在发射级旁路寄存器前再次汇合类别和细节信号
+    // 对等待槽中的指令，这些掩码已经随数据项捕获，避免在发射级旁路寄存器前再次汇合类别和细节控制
     wire issue_bypass_op1_used = issue_from_wait ?
         wait_class_ctrl_q[WAIT_CTRL_BYPASS_OP1] :
         current_class_ctrl[WAIT_CTRL_BYPASS_OP1];
@@ -1994,8 +1998,8 @@ module dispatch #(
         reg_waddr_i;
     wire issue_reg_we_raw =
         issue_from_wait ? wait_reg_we : reg_we_i;
-    // reg_we 属于数据项字段，并在级内有效位旁完成资格控制使 issue_accept 不进入该 D 输入，
-    // 可避免跳转修正反馈扇出至数据项寄存器
+    // reg_we 属于数据项字段，并在级内有效位旁完成有效控制
+    // issue_accept 不进入该 D 输入，可避免跳转修正反馈扇出至数据项寄存器
     wire issue_reg_we = issue_reg_we_raw;
     wire issue_csr_we =
         issue_accept && !issue_from_wait && csr_we_i;
@@ -2024,23 +2028,28 @@ module dispatch #(
     assign mul_commit_id_o = commit_id_o;
     assign div_commit_id_o = commit_id_o;
 
-    // 产生 x0 的跳转仍使用 ALU 数据通路，但没有架构目的寄存器不得在直连三级记分牌中为其分配槽位，
-    // 否则延迟到达的零地址完成可能与跳转修正目标已复用的槽位混淆
+    // 目的寄存器为 x0 的跳转仍使用 ALU 数据通路，但不产生架构写回，因此直连三级记分牌不为其分配槽位
+    // 否则延迟到达的零地址完成可能与跳转修正后已经复用的槽位混淆
     wire issue_scoreboard_we =
         issue_reg_we_raw &&
         ((PIPELINE_STAGES != 3) || (issue_reg_waddr != `ZeroReg));
-    // P3 将译码请求直送 EXU即使记分牌发射条件为真，异常或较早跳转修正也可在同拍取消请求，
-    // 因此不能为 EXU 未接收的操作留下传输编号有效状态当前 JAL/JALR 是例外：其自身的非异常跳转修正在同拍置位，
-    // 且链接结果必须保留分配同步异常另行处理，例如未对齐 JAL/JALR 会把 EXU 写地址置为 x0，
-    // 因而不能消耗已分配编号
+    // P3 将译码请求直接送入 EXU，即使记分牌发射条件为真，异常或较早跳转修正也可能在当前周期取消请求
+    // 因此不能为 EXU 未接收的操作保留传输编号有效状态
+    // 当前 JAL 和 JALR 是例外，它们自身的非异常跳转修正在当前周期置位，链接结果必须保留分配
+    // 同步异常另行处理，例如未对齐 JAL 或 JALR 会将 EXU 写地址置为 x0，因此不能消耗已分配编号
     wire stage3_allocation_killed =
         (PIPELINE_STAGES == 3) &&
         (stage3_sync_trap_i || int_assert_i ||
          (stall_flag_i[`CU_FLUSH] &&
           // JAL/JALR 可由 RAW 等待槽发射；其自身跳转修正不能抑制延迟链接结果的分配
           !issue_data_bjp_wb_req));
-    assign hdu_inst_we_en = issue_hdu_accept && !stage3_allocation_killed &&
-                            issue_scoreboard_we;
+    // HDU 和 WBU 只接收已经被发射级确认的分配。CLINT 原始事件和下一拍的
+    // 清除请求都会阻止确认，因此两种周期均不会留下新的目的寄存器占用状态。
+    // 非 P5 配置中的 issue_hdu_accept 与先前条件等价，保持原有行为。
+    assign hdu_alloc_accept = issue_hdu_accept &&
+                              !stage3_allocation_killed &&
+                              issue_scoreboard_we;
+    assign hdu_inst_we_en = hdu_alloc_accept;
     assign wb_alloc_valid_o = hdu_inst_we_en;
     assign wb_alloc_waddr_o = issue_reg_waddr;
     assign wb_alloc_commit_id_o = hdu_long_inst_id;
@@ -2063,8 +2072,8 @@ module dispatch #(
             hdu_alloc_commit_id_q <= {`COMMIT_ID_WIDTH{1'b0}};
             preserve_wait_on_flush <= 1'b0;
         end else begin
-            // EXU 跳转修正在该原始一位事件触发器结束下一拍全部等待槽判断使用寄存后的本地状态；
-            // 并行快照保留与分配状态，使分支绕过等待槽及 HDU 回滚行为保持同拍等价
+    // EXU 跳转修正先在原始一位事件寄存器中登记，下一周期所有等待槽判断使用寄存后的本地状态
+    // 并行快照保留分配状态，使分支绕过等待槽和 HDU 回滚行为保持周期级一致
             dispatch_flush_event_q <= stall_flag_i[`CU_FLUSH];
             dispatch_int_event_q <= int_assert_i;
             dispatch_flush_preserve_q <= preserve_wait_payload;
@@ -2115,13 +2124,14 @@ module dispatch #(
     hdu_select #(
         .PIPELINE_STAGES(PIPELINE_STAGES),
         .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
-        // 集成 WBU 在该寄存位置捕获每次 LSU 完成接收端在响应拍使用活动完成，随后使用 WBU 提交转发，
-        // 因而下一拍无需另存一份写回归属表
+        // 集成 WBU 在该寄存位置捕获 LSU 完成状态，响应周期使用当前完成信息，随后使用 WBU 提交转发
+        // 因此下一周期无需再次保存写回编号表
         .LSU_BYPASS_COMMITS_NEXT_CYCLE(1'b1)
     ) u_hdu (
         .clk(clk),
         .rst_n(rst_n),
-        .rd_we_valid(hdu_inst_we_en),
+        .rd_we_valid(hdu_alloc_accept),
+        .alloc_cancel_i     (1'b0),
         .flush_pop_i         (int_assert_i || hdu_flush_rollback),
         .id_payload_advance_i(id_payload_advance),
         .next_rs1_addr_i(next_reg1_raddr_i),
@@ -2142,6 +2152,7 @@ module dispatch #(
         .full_barrier_i(current_full_barrier),
         .agu_forward_valid_i(agu_forward_valid),
         .lsu_load_bypass_i(exu_lsu_bypass_valid_timing),
+        .lsu_load_bypass_commit_now_i(lsu_load_bypass_commit_now),
         .lsu_load_bypass_id_i(exu_lsu_bypass_commit_id_timing),
         .mul_bypass_i(exu_mul_bypass_valid_timing),
         .mul_bypass_id_i(exu_mul_bypass_commit_id_timing),
@@ -2206,8 +2217,8 @@ module dispatch #(
         if (!rst_n) begin
             wait_valid <= 1'b0;
         end else begin
-            // 已寄存事件掩码已使取消或退休的槽在本拍不可见；wait_valid 写入逻辑修正物理位，
-            // 同时允许阻塞指令在同一沿重新填充该槽而不增加发射气泡
+            // 已寄存事件掩码使取消或退休的槽在当前周期不可见
+            // wait_valid 写入逻辑修正物理状态，同时允许阻塞指令在同一时钟沿重新填充该槽而不增加发射气泡
             if (wait_invalidate_event) begin
                 wait_valid <= 1'b0;
             end
@@ -2233,8 +2244,8 @@ module dispatch #(
     end
 
     always_ff @(posedge clk) begin
-        // 每个真实 wait_capture_update 都属于较早的数据项窗口因此 wait_rs*_ready 写入逻辑投机刷新就绪状态在槽置有效时等价，
-        // 其余情况下不可见，同时移除这些端点上较晚的 RAW/捕获组合锥
+        // 只有真实的 wait_capture_update 才会更新等待槽的就绪状态
+        // 槽被置为有效时，提前计算的就绪值与预测刷新状态等价；其他情况下这些输入不会被使用
         if (wait_payload_local_update) begin
             wait_rs1_ready <= current_rs1_capture_ready;
             wait_rs2_ready <= current_rs2_capture_ready;
@@ -2523,8 +2534,8 @@ module dispatch #(
         .bjp_op_bgeu_o        (bjp_op_bgeu_o),
         .bjp_op_jalr_o        (bjp_op_jalr_o),
         .bjp_adder_result_o   (bjp_adder_result_o),
-        .bpu_lookahead_alt_pc_o(bpu_lookahead_alt_pc_o),
-        .bpu_lookahead_alt_ghr_o(bpu_lookahead_alt_ghr_o),
+        .bpu_cond_recovery_pc_o(bpu_cond_recovery_pc_o),
+        .bpu_cond_recovery_ghr_o(bpu_cond_recovery_ghr_o),
 
         // MUL信号输出
         .req_mul_o      (req_mul_o),

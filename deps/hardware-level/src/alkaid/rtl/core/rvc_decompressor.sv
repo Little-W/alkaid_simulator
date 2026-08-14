@@ -25,7 +25,7 @@ module rvc_decompressor #(
     wire [4:0] rs1_p = {2'b01, inst_i[9:7]};
     wire [4:0] rs2_p = {2'b01, inst_i[4:2]};
 
-    // 以下函数仅负责生成标准 32 位格式，不含任何指令语义判断
+    // 以下函数仅负责生成标准 32 位格式，不判断指令的具体功能
     function automatic [31:0] enc_i;
         input [11:0] imm;
         input [4:0]  rs1_f;

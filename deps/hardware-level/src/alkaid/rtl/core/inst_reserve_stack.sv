@@ -24,7 +24,7 @@
 
 `include "defines.svh"
 
-// 保留栈FIFO模块 - 用于暂存idu输入信号
+// 指令保留 FIFO，用于暂存暂时不能进入执行级的 IDU 指令及其地址、有效位和预测字段
 module inst_reserve_stack #(
     parameter FIFO_DEPTH = 4,
     parameter bit ENABLE_C = 1'b0,
@@ -65,11 +65,11 @@ module inst_reserve_stack #(
 
     // FIFO 深度由参数选择专用实现；常用深度使用更紧凑的寄存器或分布式 RAM 结构
     generate
-        // P3 保留本地直通寄存位置一项弹性暂存项在发射阻塞时捕获首个 IFU 取指项，随后施加本地背压
-        // 与直连 ID 方案不同，它不会使较晚 ID 停顿变为宽 IFU 数据项使能
-        // 选择深度二或深度三的配置保持原有实现不变
+        // P3 保留一个本地直通寄存位置，在发射阻塞时捕获首个 IFU 取指项并产生本地背压
+        // 该寄存位置不会把较晚的 ID stall 信号扩展为完整指令、地址和预测字段的写入使能
+        // 深度为二或三时继续使用对应的专用实现
         if (FIFO_DEPTH == 1) begin : gen_depth1_skid
-            // 单项暂存器只保存一条被下游停顿阻塞的指令，空时可直接旁路输入
+            // 单项暂存器只保存一条被下游 stall 阻塞的指令，空时可直接旁路输入
             reg                         skid_valid_q;
             reg [`INST_DATA_WIDTH-1:0]  skid_inst_q;
             reg [`INST_ADDR_WIDTH-1:0]  skid_inst_addr_q;
@@ -114,7 +114,7 @@ module inst_reserve_stack #(
             end
 
             // 单项状态机依据推入和弹出更新有效位，flush 必须丢弃所有旧取指结果
-            // 仅有效状态参与复位或刷新，保存数据项只在本地缓冲接收新的 IFU 取指项时写入
+            // 只有有效位参与复位或刷新，指令和预测字段只在本地缓冲接收新的 IFU 取指项时写入
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     skid_valid_q <= 1'b0;
@@ -135,7 +135,7 @@ module inst_reserve_stack #(
                 end
             end
         end else if (FIFO_DEPTH == 2) begin : gen_depth2
-            // 两项实现把指令和预测附带信息一起存入双槽，保证地址和预测结果配对
+            // 两项实现把指令、地址、指令长度、预测方向、分支类别、预测目标和 GHR 一起存入双槽，保证这些字段保持配对
             typedef struct packed {
                 logic [`INST_DATA_WIDTH-1:0] inst;
                 logic [`INST_ADDR_WIDTH-1:0] inst_addr;
@@ -250,9 +250,9 @@ module inst_reserve_stack #(
                 end
             end
         end else if (FIFO_DEPTH == 3) begin : gen_depth3_ring
-            // 三项环形实现把宽指令和窄附带信息拆分存储，减少分布式 RAM 的复制
-            // 译码器与 ID 附带数据使用独立异步读指针将两次读取置于同一打包存储器会在分布式 RAM 中复制每个保存位，
-            // 因此拆分指令和附带数据，使每位仅具有所需读端口
+            // 三项环形实现把宽指令和窄附带信息分开存储，减少分布式 RAM 的复制
+            // 译码器和 ID 附带数据使用独立异步读指针
+            // 如果放入同一个打包存储器，分布式 RAM 可能为两个读端口复制每个保存位，因此分开存储可以让每个位只连接所需读端口
             localparam int SIDEBAND_BASE_WIDTH =
                 `INST_ADDR_WIDTH + 2 + `INST_ADDR_WIDTH;
             localparam int SIDEBAND_LEN_WIDTH = ENABLE_C ? 1 : 0;
@@ -277,10 +277,11 @@ module inst_reserve_stack #(
             reg [1:0] wr_ptr;
             reg [1:0] rd_ptr;
             // 当前拍的跳转修正较晚到达将其止于此窄清理有效位，并使保存环状态在下一拍不可见
-            // 清理有效位所在拍再根据该拍入队/出队动作实体化与空环相同的状态，使跳转修正不进入计数和指针组合锥
+            // 清理有效位的同一拍按照入队和出队动作更新状态，使跳转修正不参与计数器和指针的组合计算
             reg flush_pending_q;
-            // 指令读取经完整译码器扇出，其余预测/地址数据项则供独立 ID 级使用为指令 LUTRAM 位提供专属本地读指针副本，
-            // 避免一个两位地址驱动宽 FIFO 的每个位该副本无需复位：空环忽略 RAM 输出，首次保留入队会按 wr_ptr 重新定位它
+            // 指令读取会扇出到完整译码器，预测和地址数据供独立的 ID 级使用
+            // 指令 LUTRAM 的读指针使用专属本地副本，避免一个两位地址驱动宽 FIFO 的每个位
+            // 该副本不需要复位，因为空环会忽略 RAM 输出，首次入队会根据 wr_ptr 重新定位读位置
             reg [1:0] inst_rd_ptr;
             (* ram_style = "distributed" *)
             reg [`INST_DATA_WIDTH-1:0] fifo_inst_mem [0:2];
@@ -299,8 +300,9 @@ module inst_reserve_stack #(
             wire push_en = inst_valid_i && (push_req_i || !fifo_empty);
             wire pop_en = !fifo_empty && !fifo_stall_i;
             wire push_do = push_en && !fifo_full;
-            // 环为空时输入已通过直通选择器可用投机写入同一输入无害：占用数和指针不变，
-            // 首次保留入队会在该槽被读取前覆盖它这样物理 RAM WE 不受较晚 push_req_i/fifo_empty 组合锥驱动
+            // 环为空时输入已经通过直通选择器可用，提前写入相同输入不会改变占用数和指针
+            // 首次入队会在该槽被读取前覆盖原内容
+            // 这样物理 RAM 的 WE 不受较晚到达的 push_req_i 和 fifo_empty 控制路径驱动
             wire fifo_mem_wr_en = inst_valid_i && !fifo_full;
             wire [1:0] fifo_op = {push_do, pop_en};
 
@@ -352,7 +354,7 @@ module inst_reserve_stack #(
             assign inst_valid_o     = fifo_empty ? inst_valid_i : 1'b1;
             assign fifo_full_o      = fifo_full;
 
-            // 指令 RAM 写入与旁带 RAM 同拍发生，确保读出内容属于同一取指项
+            // 指令 RAM 与预测字段 RAM 在同一时钟沿写入，确保读出的指令与方向、类别、目标地址和 GHR 属于同一取指请求
             always_ff @(posedge clk) begin
                 if (fifo_mem_wr_en) begin
                     fifo_inst_mem[wr_ptr] <= inst_i;
@@ -361,9 +363,9 @@ module inst_reserve_stack #(
             end
 
 
-            // flush_pending_q 使环逻辑为空该状态下环指针无关，保留入队会在输出新实体化项前，
-            // 将两个读指针重新定位至当前写槽没有指针使用原始 flush
-            // 写读指针根据操作组合推进，空环重新入队时令读指针指向当前写槽
+            // flush_pending_q 使环逻辑上为空，此时旧环指针不再有效
+            // FIFO 为空时重新入队，读指针先定位到当前写槽，再输出新写入的指令和预测字段
+            // 写指针和读指针根据入队、出队动作推进，空环重新入队时读指针指向当前写槽
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     wr_ptr <= 2'd0;
@@ -415,9 +417,9 @@ module inst_reserve_stack #(
                 if (!rst_n) begin
                     fifo_count <= 2'd0;
                 end else begin
-                    // 清理有效位所在拍 fifo_empty 为真，故 pop_do 不可能发生从空基准实体化占用数：
-                    // 被停顿的有效输入成为唯一排队项，未停顿输入保持既有直通连续原始 flush 持续掩盖此状态，
-                    // 直至最后一个清理有效位所在拍再次执行相同修复
+                    // 清理有效位生效的周期 fifo_empty 为真，因此 pop_do 不会发生
+                    // 以空状态为基准计算占用数时，被 stall 的有效输入成为唯一排队项，未进入 stall 的输入保持原有直通行为
+                    // 原始 flush 会持续屏蔽该状态，直到最后一个清理有效位生效的周期再次执行相同修正
                     unique case (fifo_op)
                         2'b10: fifo_count <= flush_pending_q ? 2'd1 :
                                                              fifo_count + 2'd1;

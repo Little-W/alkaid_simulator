@@ -168,7 +168,7 @@ module dispatch_logic #(
         end
     endgenerate
 
-    // 分支比较借用 ALU 的比较结果RV64 分支由专用比较逻辑处理，因此 dispatch_logic 将该输出置零
+    // RV32 条件分支借用 ALU 的比较结果，RV64 条件分支由专用比较逻辑处理，因此该输出在 RV64 中置零
     wire bjp_wb_req = bjp_info[`DECINFO_BJP_JUMP];
     wire bjp_cond_req = op_bjp && !bjp_wb_req;
     wire bjp_eq_compare = bjp_cond_req &&

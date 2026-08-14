@@ -644,9 +644,9 @@ module idu_decode #(
     wire [`DECINFO_WIDTH-1:0] dec_sys_info_ext =
         {{(`DECINFO_WIDTH-`DECINFO_SYS_BUS_WIDTH){1'b0}}, dec_sys_info_bus};
 
-    // 这些操作位已仅由完整资格化的合法 ALU 条件驱动，故每项逻辑上均蕴含 op_alu
-    // 让它们绕过较晚共享分组选择器，而宽类别位保持原有资格控制，可从保留环读取至 ID 数据项的路径移除公共 op_alu 归约，
-    // 且不改变非法 funct 编码的译码行为
+    // 下列 ALU 操作位都由完整的合法 ALU 译码条件直接产生，因此每一位本身已经包含 `op_alu` 条件
+    // 这些操作位可以绕过较晚的共享分组选择器，而宽类别位继续使用原有资格控制，从保留栈到 ID 寄存器的数据路径中移除公共 `op_alu` 归约
+    // 该处理不改变非法 funct 编码的译码结果
     function automatic [`DECINFO_WIDTH-1:0]
         make_alu_self_qualified_mask;
         reg [`DECINFO_WIDTH-1:0] mask;
@@ -675,8 +675,8 @@ module idu_decode #(
         dec_alu_info_ext &
         ({`DECINFO_WIDTH{op_alu}} | ALU_SELF_QUALIFIED_MASK);
 
-    // 每个 SYS 操作位同样由形成 op_sys 的完整译码条件构建仅共享分组字段需要汇总选择器；
-    // 直接放行操作位，可使无关精确 SYS 译码（如 DRET）不进入 NOP/EBREAK 数据项组合锥
+    // 每个 SYS 操作位同样由形成 `op_sys` 的完整译码条件直接产生，只有共享分组字段需要汇总选择器
+    // 直接放行精确操作位，可以使 DRET 等无关译码结果不进入 NOP 和 EBREAK 的组合逻辑
     function automatic [`DECINFO_WIDTH-1:0]
         make_sys_self_qualified_mask;
         reg [`DECINFO_WIDTH-1:0] mask;
@@ -711,8 +711,8 @@ module idu_decode #(
                       (~inst_ecall) & (~inst_ebreak) & (~inst_csr_i_type) & 
                       (~inst_nop) & (~inst_wfi) & (~inst_fence) & (~inst_fence_i) & (~inst_mret);
 
-    // 读使能携带架构资格控制该附带数据保留原始指令地址，
-    // 使操作数未使用时 ID 寄存器无需冗余五位清除选择器
+    // `rs1_re_o` 携带是否真正读取 rs1 的资格，`reg1_raddr_o` 始终保留原始指令地址中的寄存器编号
+    // 操作数未使用时，ID 寄存器不需要额外的五位清零选择器
     assign reg1_raddr_o = rs1;
     assign rs1_re_o     = access_rs1 && (rs1 != 0);
 
@@ -773,9 +773,9 @@ module idu_decode #(
                               ((funct3_001 & ~funct6_000000) |
                                (funct3_101 & ~(funct6_000000 | funct6_010000)));
 
-    // 上方每个显式拒绝编码均已不属于任何合法操作分组ID 级将此位作为数据项携带，
-    // 并由对齐有效触发器资格控制，因此输入无效时数据项值刻意无关直接由公共合法性归约驱动数据项，
-    // 可从异步保留 RAM 读取路径移除残余特例或树
+    // 上方显式拒绝的编码都不属于任何合法操作分组，ID 级只需携带公共的非法指令位
+    // 该位由指令有效状态控制，输入无效时其余译码字段无需保持确定值
+    // 非法判断直接由公共合法性归约产生，可以从异步保留 RAM 的读取路径移除额外的特例逻辑
     assign illegal_inst_o = !valid_inst;
 
     // ex_info_bus_o类型编码
