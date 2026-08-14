@@ -19,6 +19,7 @@ module dispatch_pipe_cov_tb;
     logic lsu_hot_cache_meta_update_i;
     wire req_mem_o;
     wire lsu_hot_cache_hit_o;
+    wire lsu_hot_cache_way_o;
 
     dispatch_pipe dut (
         .clk,
@@ -34,7 +35,8 @@ module dispatch_pipe_cov_tb;
         .lsu_hot_cache_epoch_i('0),
         .lsu_hot_cache_meta_update_i,
         .req_mem_o,
-        .lsu_hot_cache_hit_o
+        .lsu_hot_cache_hit_o,
+        .lsu_hot_cache_way_o
     );
 
     initial begin
@@ -71,8 +73,8 @@ module dispatch_pipe_cov_tb;
         lsu_hot_cache_meta_update_i = 0;
         check_bit("dispatch pipe stale hot hit suppressed", 0,
                   lsu_hot_cache_hit_o);
-        check_bit("dispatch pipe stale state recorded", 1,
-                  dut.lsu_hot_cache_stale_q);
+        check_bit("dispatch pipe stale way suppressed", 0,
+                  lsu_hot_cache_way_o);
 
         finish_case("dispatch_pipe");
     end

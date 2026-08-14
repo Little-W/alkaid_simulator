@@ -36,6 +36,7 @@ module hdu_cov_tb;
     logic [`COMMIT_ID_WIDTH-1:0] commit_id_i;
     logic flush_pop_i;
     wire [`COMMIT_ID_WIDTH-1:0] commit_id_o;
+    wire rs2_dep_valid_o;
 
     hdu dut (
         .clk,
@@ -67,7 +68,8 @@ module hdu_cov_tb;
         .commit_valid_i,
         .commit_id_i,
         .flush_pop_i,
-        .commit_id_o
+        .commit_id_o,
+        .rs2_dep_valid_o
     );
 
     task automatic clear_inputs();
@@ -179,8 +181,16 @@ module hdu_cov_tb;
         held_rs2_alloc_match_i = 1;
         @(posedge clk);
         #1;
-        check32("HDU held rs2 receives allocated owner", 32'd1,
-                dut.rs2_dep_oh_q);
+        check_bit("HDU held rs2 allocation response", 0,
+                  rs2_dep_valid_o);
+
+        // Exercise both OR terms in the direct-profile one-hot decoder.  The
+        // function is also present in registered profiles, so this keeps the
+        // shared helper line covered in every pipeline build.
+        check32("HDU one-hot decode slot 2", 32'd2,
+                dut.onehot_to_id(4'b0100));
+        check32("HDU one-hot decode slot 3", 32'd3,
+                dut.onehot_to_id(4'b1000));
 
         finish_case("hdu");
     end

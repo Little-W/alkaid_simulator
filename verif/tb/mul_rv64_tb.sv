@@ -196,6 +196,28 @@ module mul_rv64_tb;
         check_bit("RV64 reset-abort remains ready", 1'b1, ready_o);
     endtask
 
+`ifndef MUL_SEGMENTED_RV64_COV
+    task automatic run_unreachable_rv64_states();
+        // The fast MULW path normally bypasses select_result64.  Drive the
+        // slow lane once so the source-level MULW selector is exercised.
+        force dut.gen_rv64_iter.fast_low_op = 1'b0;
+        run_case(
+            "RV64 MULW slow selector", 4'b0011,
+            64'h0000_0000_8000_0001, 64'h0000_0000_0000_0003,
+            64'hffff_ffff_8000_0003, 5'd10, 2'd1, 1'b0);
+        release dut.gen_rv64_iter.fast_low_op;
+
+        // Exercise the defensive state default directly; this state is not
+        // reachable from a legal request but is part of the RTL source.
+        @(negedge clk);
+        force dut.gen_rv64_iter.state_q = 2'b11;
+        @(posedge clk);
+        #1;
+        check_bit("RV64 invalid state clears valid", 1'b0, valid_o);
+        release dut.gen_rv64_iter.state_q;
+    endtask
+`endif
+
     initial begin
         if (`REG_DATA_WIDTH != 64) begin
             $fatal(1, "mul_rv64_tb requires XLEN=64");
@@ -246,6 +268,9 @@ module mul_rv64_tb;
             64'h0123_4567_89ab_cdef, 64'h1111_2222_3333_4444,
             64'h0000_0000_0000_0000, 5'd6, 2'd1, 1'b0);
         run_reset_abort();
+`ifndef MUL_SEGMENTED_RV64_COV
+        run_unreachable_rv64_states();
+`endif
 
         finish_case(CASE_NAME);
     end

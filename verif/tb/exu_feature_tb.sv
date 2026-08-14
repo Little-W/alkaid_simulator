@@ -1,5 +1,12 @@
 `include "defines.svh"
 
+// The full EXU feature matrix historically exercises the default five-stage
+// execution boundary for every outer coverage profile.  Directed P3 tests
+// override this macro so their DUT actually elaborates the ticketed path.
+`ifndef EXU_FEATURE_DUT_PIPELINE_STAGES
+`define EXU_FEATURE_DUT_PIPELINE_STAGES 5
+`endif
+
 // EXU级验证只通过exu公开的分发、写回、控制和AXI接口激励各子单元。
 module exu_feature_tb;
     localparam int UNIT_ALU    = 0;
@@ -25,7 +32,6 @@ module exu_feature_tb;
     logic [`REG_DATA_WIDTH-1:0] csr_rdata_i;
     logic int_assert_i;
     logic int_jump_i;
-    logic [`INST_ADDR_WIDTH-1:0] int_addr_i;
     logic [`REG_DATA_WIDTH-1:0] dec_imm_i;
     logic [`COMMIT_ID_WIDTH-1:0] commit_id_i;
     logic alu_wb_ready_i;
@@ -40,6 +46,7 @@ module exu_feature_tb;
     logic [`INST_DATA_WIDTH-1:0] inst_i;
     logic [`REG_DATA_WIDTH-1:0] reg1_rdata_i;
     logic hazard_stall_i;
+    logic stage3_issue_ticket_valid_i;
 
     logic req_alu_i;
     logic [`REG_DATA_WIDTH-1:0] alu_op1_i;
@@ -69,6 +76,9 @@ module exu_feature_tb;
     logic mul_op_mulh_i;
     logic mul_op_mulhsu_i;
     logic mul_op_mulhu_i;
+    logic mul_op_clmul_i;
+    logic mul_op_clmulh_i;
+    logic mul_op_clmulr_i;
     logic req_mul_i;
     logic [`COMMIT_ID_WIDTH-1:0] mul_commit_id_i;
 
@@ -138,6 +148,7 @@ module exu_feature_tb;
     wire [`COMMIT_ID_WIDTH-1:0] div_commit_id_o;
     wire [`REG_DATA_WIDTH-1:0] lsu_reg_wdata_o;
     wire lsu_reg_we_o;
+    wire lsu_bypass_hot_valid_o;
     wire [`REG_ADDR_WIDTH-1:0] lsu_reg_waddr_o;
     wire [`COMMIT_ID_WIDTH-1:0] lsu_commit_id_o;
     wire alu_bypass_bank_o;
@@ -152,12 +163,8 @@ module exu_feature_tb;
     wire [`BUS_ADDR_WIDTH-1:0] csr_waddr_o;
     wire stall_flag_o;
     wire jump_flag_o;
-    wire [`INST_ADDR_WIDTH-1:0] jump_addr_o;
+    wire [`INST_ADDR_WIDTH-1:0] bru_jump_addr_o;
     wire [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_o;
-    wire fast_rollback_valid_o;
-    wire bpu_alt_recovery_valid_o;
-    wire [`INST_ADDR_WIDTH-1:0] fast_rollback_addr_o;
-    wire [`INST_ADDR_WIDTH-1:0] fast_rollback_next_addr_o;
     wire bp_update_valid_o;
     wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_o;
     wire bp_update_taken_o;
@@ -197,6 +204,7 @@ module exu_feature_tb;
     wire misaligned_load_o;
     wire misaligned_store_o;
     wire misaligned_fetch_o;
+    wire flush_flag_o;
 
     wire [`BUS_ADDR_WIDTH-1:0] M_AXI_AWADDR;
     wire [2:0] M_AXI_AWPROT;
@@ -218,7 +226,10 @@ module exu_feature_tb;
     logic M_AXI_RVALID;
     wire M_AXI_RREADY;
     logic axi_arready_enable;
-    assign M_AXI_ARREADY = axi_arready_enable && !M_AXI_RVALID;
+    // Read address and read data are independent AXI channels.  Permit a new
+    // AR while the previous R is being consumed so the LSU read FIFO can
+    // exercise its simultaneous push/pop state.
+    assign M_AXI_ARREADY = axi_arready_enable;
 
     logic [`BUS_DATA_WIDTH-1:0] axi_read_word;
     logic [`BUS_ADDR_WIDTH-1:0] captured_awaddr;
@@ -278,10 +289,12 @@ module exu_feature_tb;
     exu_cg coverage = new;
 
     exu #(
+        .PIPELINE_STAGES(`EXU_FEATURE_DUT_PIPELINE_STAGES),
         .ENABLE_RV64(`IS_RV64),
         .ENABLE_ZBA(1'b1),
         .ENABLE_ZBB(1'b1),
         .ENABLE_ZBS(1'b1),
+        .ENABLE_ZBC(1'b1),
         .ENABLE_C(1'b1),
         .ENABLE_A(1'b1),
         .ENABLE_MISALIGNED_DATA(1'b1),
@@ -292,203 +305,28 @@ module exu_feature_tb;
         .ENABLE_BPU_ENHANCED(1'b1),
         .BPU_GHR_BITS(2)
     ) dut (
-        .clk,
-        .rst_n,
-        .inst_addr_i,
-        .inst_len_2_i,
-        .reg_we_i,
-        .reg_waddr_i,
-        .csr_we_i,
-        .csr_waddr_i,
-        .csr_rdata_i,
-        .int_assert_i,
-        .int_jump_i,
-        .int_addr_i,
-        .dec_imm_i,
-        .commit_id_i,
-        .alu_wb_ready_i,
-        .mul_wb_ready_i,
-        .div_wb_ready_i,
-        .csr_wb_ready_i,
-        .is_pred_branch_i,
-        .is_pred_jalr_i,
-        .pred_target_i,
-        .pred_taken_i,
-        .pred_ghr_i,
-        .inst_i,
-        .reg1_rdata_i,
-        .hazard_stall_i,
-        .req_alu_i,
-        .alu_op1_i,
-        .alu_op2_i,
-        .alu_op_info_i,
-        .alu_result_sel_i,
-        .bypass_src_op1_i,
-        .bypass_src_op2_i,
-        .bypass_bank_op1_i,
-        .bypass_bank_op2_i,
-        .alu_result_bank_i,
-        .req_bjp_i,
-        .bjp_op_jal_i,
-        .bjp_op_beq_i,
-        .bjp_op_bne_i,
-        .bjp_op_blt_i,
-        .bjp_op_bltu_i,
-        .bjp_op_bge_i,
-        .bjp_op_bgeu_i,
-        .bjp_op_jalr_i,
-        .bjp_adder_result_i,
-        .mul_op1_i,
-        .mul_op2_i,
-        .mul_op_mul_i,
-        .mul_op_mulh_i,
-        .mul_op_mulhsu_i,
-        .mul_op_mulhu_i,
-        .req_mul_i,
-        .mul_commit_id_i,
-        .div_op1_i,
-        .div_op2_i,
-        .div_op_div_i,
-        .div_op_divu_i,
-        .div_op_rem_i,
-        .div_op_remu_i,
-        .div_op_word_i,
-        .req_div_i,
-        .div_commit_id_i,
-        .req_csr_i,
-        .csr_op1_i,
-        .csr_csrrw_i,
-        .csr_csrrs_i,
-        .csr_csrrc_i,
-        .req_mem_i,
-        .mem_commit_id_i,
-        .mem_op_lb_i,
-        .mem_op_lh_i,
-        .mem_op_lw_i,
-        .mem_op_lbu_i,
-        .mem_op_lhu_i,
-        .mem_op_lwu_i,
-        .mem_op_ld_i,
-        .mem_op_load_i,
-        .mem_op_store_i,
-        .mem_op_sb_i,
-        .mem_op_sh_i,
-        .mem_op_sw_i,
-        .mem_op_sd_i,
-        .mem_op_amo_i,
-        .mem_amo_op_i,
-        .mem_op_amo_d_i,
-        .mem_addr_i,
-        .mem_wdata_i,
-        .mem_wmask_i,
-        .mem_misaligned_load_i,
-        .mem_misaligned_store_i,
-        .lsu_hot_cache_hit_i,
-        .lsu_hot_cache_way_i,
-        .sys_op_nop_i,
-        .sys_op_mret_i,
-        .sys_op_ecall_i,
-        .sys_op_ebreak_i,
-        .sys_op_fence_i,
-        .sys_op_dret_i,
-        .mem_stall_o,
-        .alu_reg_wdata_o,
-        .alu_reg_we_o,
-        .alu_reg_waddr_o,
-        .alu_commit_id_o,
-        .alu_agu_forward_valid_o,
-        .alu_agu_forward_data_o,
-        .mul_reg_wdata_o,
-        .mul_reg_we_o,
-        .mul_reg_waddr_o,
-        .mul_commit_id_o,
-        .div_reg_wdata_o,
-        .div_reg_we_o,
-        .div_reg_waddr_o,
-        .div_commit_id_o,
-        .lsu_reg_wdata_o,
-        .lsu_reg_we_o,
-        .lsu_bypass_hot_valid_o(),
+        // Keep the unit-test interface named so added architectural sidebands
+        // cannot silently shift the legacy positional wiring.
+        .alu_ticket_valid_o(),
+        .mul_ticket_valid_o(),
+        .div_ticket_valid_o(),
+        .lsu_bypass_hot_valid_o(lsu_bypass_hot_valid_o),
         .lsu_pending_reg_waddr_o(),
         .lsu_pending_commit_id_o(),
+        .lsu_pending_ticket_valid_o(),
         .lsu_hot_reg_waddr_o(),
         .lsu_hot_commit_id_o(),
+        .lsu_hot_ticket_valid_o(),
         .lsu_dtcm_bypass_lookahead_valid_o(),
         .lsu_dtcm_bypass_lookahead_commit_id_o(),
-        .lsu_reg_waddr_o,
-        .lsu_commit_id_o,
-        .alu_bypass_bank_o,
-        .mul_bypass_valid_o,
-        .mul_bypass_commit_id_o,
-        .csr_reg_wdata_o,
-        .csr_reg_waddr_o,
-        .csr_commit_id_o,
-        .csr_reg_we_o,
-        .csr_wdata_o,
-        .csr_we_o,
-        .csr_waddr_o,
-        .stall_flag_o,
-        .jump_flag_o,
-        .jump_addr_o,
-        .jump_sequential_addr_o,
-        .fast_rollback_valid_o,
-        .bpu_alt_recovery_valid_o,
-        .fast_rollback_addr_o,
-        .fast_rollback_next_addr_o,
-        .bp_update_valid_o,
-        .bp_update_pc_o,
-        .bp_update_taken_o,
-        .bp_update_static_taken_o,
-        .bp_update_backward_o,
-        .jalr_update_valid_o,
-        .jalr_update_pc_o,
-        .jalr_update_target_o,
-        .bp_enh_update_valid_o,
-        .bp_enh_update_pc_o,
-        .bp_enh_update_target_o,
-        .bp_enh_update_next_o,
-        .bp_enh_update_kind_o,
-        .bp_enh_update_taken_o,
-        .bp_enh_update_ghr_o,
-        .mem_store_busy_o,
-        .lsu_hot_cache_ready_o,
-        .lsu_hot_cache_meta_valid_o,
-        .lsu_hot_cache_meta_addr_o,
-        .lsu_hot_cache_meta_way_o,
-        .lsu_hot_cache_meta_clear_o,
-        .lsu_hot_cache_meta_live_store_valid_o,
-        .lsu_hot_cache_meta_live_store_beat_o,
-        .lsu_hot_cache_meta_queued_store_valid_o,
-        .lsu_hot_cache_meta_queued_store_beat_o,
-        .lsu_hot_cache_meta_split_store_valid_o,
-        .lsu_hot_cache_meta_split_store_beat_o,
-        .lsu_hot_cache_meta_fill_valid_o,
-        .lsu_hot_cache_meta_fill_beat_o,
-        .exu_op_ecall_o,
-        .exu_op_ebreak_o,
-        .exu_op_mret_o,
-        .misaligned_load_o,
-        .misaligned_store_o,
-        .misaligned_fetch_o,
-        .M_AXI_AWADDR,
-        .M_AXI_AWPROT,
-        .M_AXI_AWVALID,
-        .M_AXI_AWREADY,
-        .M_AXI_WDATA,
-        .M_AXI_WSTRB,
-        .M_AXI_WVALID,
-        .M_AXI_WREADY,
-        .M_AXI_BRESP,
-        .M_AXI_BVALID,
-        .M_AXI_BREADY,
-        .M_AXI_ARADDR,
-        .M_AXI_ARPROT,
-        .M_AXI_ARVALID,
-        .M_AXI_ARREADY,
-        .M_AXI_RDATA,
-        .M_AXI_RRESP,
-        .M_AXI_RVALID,
-        .M_AXI_RREADY
+        .lsu_bypass_bank_data_o(),
+        .csr_ticket_valid_o(),
+        .bru_jump_flag_o(),
+        .bru_jump_addr_o(bru_jump_addr_o),
+        .bru_ifu_generic_redirect_o(),
+        .bru_cond_taken_redirect_o(),
+        .bru_cond_rollback_redirect_o(),
+        .*
     );
 
     task automatic clear_requests();
@@ -511,6 +349,9 @@ module exu_feature_tb;
         mul_op_mulh_i = 0;
         mul_op_mulhsu_i = 0;
         mul_op_mulhu_i = 0;
+        mul_op_clmul_i = 0;
+        mul_op_clmulh_i = 0;
+        mul_op_clmulr_i = 0;
         req_div_i = 0;
         div_op_div_i = 0;
         div_op_divu_i = 0;
@@ -652,15 +493,7 @@ module exu_feature_tb;
                     (kind == 6) ? ((a + b) & 32'hffff_fffe) :
                                   ((kind == 7) ? 32'h0000_1004 :
                                                  32'h0000_1800),
-                    jump_addr_o);
-        end
-        if (kind == 7) begin
-            check_bit("predicted rollback fast-valid", 1,
-                      fast_rollback_valid_o);
-            check32("predicted rollback fast-address", 32'h0000_1004,
-                    fast_rollback_addr_o);
-            check32("predicted rollback fast-next", 32'h0000_1008,
-                    fast_rollback_next_addr_o);
+                    bru_jump_addr_o);
         end
         coverage.sample(UNIT_BRU, 0, kind, 0, 0, 0, 0, 0, 0);
         @(negedge clk);
@@ -711,7 +544,8 @@ module exu_feature_tb;
         sys_op_fence_i = 1;
         #1;
         check_bit("FENCE redirect valid", 1, jump_flag_o);
-        check32("FENCE redirect address", 32'h0000_3004, jump_addr_o);
+        check32("FENCE redirect address", 32'h0000_3004,
+                bru_jump_addr_o);
         check32("FENCE sequential address", 32'h0000_3008,
                 jump_sequential_addr_o);
         coverage.sample(UNIT_BRU, 0, 8, 0, 0, 0, 0, 0, 0);
@@ -728,7 +562,7 @@ module exu_feature_tb;
         #1;
         check_bit("predicted JALR target-miss redirect", 1, jump_flag_o);
         check32("predicted JALR corrected target", 32'h0000_5004,
-                jump_addr_o);
+                bru_jump_addr_o);
         check32("predicted JALR sequential target", 32'h0000_5008,
                 jump_sequential_addr_o);
         coverage.sample(UNIT_BRU, 0, 9, 0, 0, 0, 0, 0, 0);
@@ -747,6 +581,7 @@ module exu_feature_tb;
         #1;
         check_bit("misaligned branch exception", 1, misaligned_fetch_o);
         check_bit("misaligned branch redirect suppressed", 0, jump_flag_o);
+        check_bit("misaligned branch flush retained", 1, flush_flag_o);
         coverage.sample(UNIT_BRU, 0, 10, 0, 0, 0, 0, 0, 0);
         @(negedge clk);
         clear_requests();
@@ -806,7 +641,8 @@ module exu_feature_tb;
                     ((kind & ((1 << `COMMIT_ID_WIDTH) - 1)) << 5) |
                     (10 + kind),
                     {24'd0, mul_commit_id_o, mul_reg_waddr_o});
-            check_bit($sformatf("MUL%0d bypass valid", kind), 1,
+            check_bit($sformatf("MUL%0d bypass valid", kind),
+                      (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3) ? 1'b0 : 1'b1,
                       mul_bypass_valid_o);
             check32($sformatf("MUL%0d bypass commit", kind),
                     kind & ((1 << `COMMIT_ID_WIDTH) - 1),
@@ -814,6 +650,191 @@ module exu_feature_tb;
         end
         coverage.sample(UNIT_MUL, 0, 0, kind, 0, 0, 0, 0, 0);
         @(negedge clk);
+    endtask
+
+    task automatic run_zbc(
+        input int kind, input logic [31:0] a, input logic [31:0] b,
+        input logic [31:0] expected);
+        int timeout;
+        @(negedge clk);
+        clear_requests();
+        reg_waddr_i = 5'd22 + kind;
+        mul_commit_id_i = kind[2:0];
+        mul_op1_i = a;
+        mul_op2_i = b;
+        case (kind)
+            0: mul_op_clmul_i = 1;
+            1: mul_op_clmulh_i = 1;
+            default: mul_op_clmulr_i = 1;
+        endcase
+        req_mul_i = 1;
+        @(negedge clk);
+        clear_requests();
+        timeout = 0;
+        while (!mul_reg_we_o && timeout < 100) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        if (!mul_reg_we_o) begin
+            fail_count++;
+            $error("EXU_FAIL ZBC%0d timed out", kind);
+        end else begin
+            check32($sformatf("ZBC%0d result", kind), expected,
+                    mul_reg_wdata_o);
+            check32($sformatf("ZBC%0d rd/cid", kind),
+                    ((kind & ((1 << `COMMIT_ID_WIDTH) - 1)) << 5) |
+                    (22 + kind),
+                    {24'd0, mul_commit_id_o, mul_reg_waddr_o});
+            check_bit($sformatf("ZBC%0d bypass valid", kind),
+                      (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3) ? 1'b0 : 1'b1,
+                      mul_bypass_valid_o);
+            // P5 carries a separately registered Zbc ownership token, so its
+            // bypass commit ID is again architecturally meaningful without
+            // exposing the response write-address mux to dispatch/HDU.
+            if (`EXU_FEATURE_DUT_PIPELINE_STAGES != 3) begin
+                check32($sformatf("ZBC%0d bypass commit", kind),
+                        kind & ((1 << `COMMIT_ID_WIDTH) - 1),
+                        mul_bypass_commit_id_o);
+            end
+        end
+        @(negedge clk);
+    endtask
+
+    task automatic run_zbc_backpressure();
+        int timeout;
+        logic [31:0] held_wdata;
+        logic [`REG_ADDR_WIDTH-1:0] held_waddr;
+        logic [`COMMIT_ID_WIDTH-1:0] held_commit_id;
+
+        // Zbc completes over local 16-bit chunks, then must retain both data
+        // and ownership metadata until the shared MUL writeback port accepts it.
+        @(negedge clk);
+        clear_requests();
+        mul_wb_ready_i = 1'b1;
+        reg_waddr_i = 5'd28;
+        mul_commit_id_i = 3'd5;
+        mul_op1_i = 32'h8000_0001;
+        mul_op2_i = 32'h0001_0001;
+        mul_op_clmul_i = 1'b1;
+        req_mul_i = 1'b1;
+
+        @(negedge clk);
+        clear_requests();
+        mul_wb_ready_i = 1'b0;
+        timeout = 0;
+        while (!mul_reg_we_o && timeout < 100) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        if (!mul_reg_we_o) begin
+            fail_count++;
+            $error("EXU_FAIL ZBC backpressure timed out");
+        end else begin
+            check32("ZBC backpressure held result", 32'h8001_0001,
+                    mul_reg_wdata_o);
+            check32("ZBC backpressure held rd/cid",
+                    ((5 & ((1 << `COMMIT_ID_WIDTH) - 1)) << 5) | 28,
+                    {24'd0, mul_commit_id_o, mul_reg_waddr_o});
+            check_bit("ZBC backpressure no dispatch stall", 1'b0,
+                      stall_flag_o);
+            check_bit("ZBC backpressure bypass suppressed", 1'b0,
+                      mul_bypass_valid_o);
+            held_wdata = mul_reg_wdata_o;
+            held_waddr = mul_reg_waddr_o;
+            held_commit_id = mul_commit_id_o;
+        end
+
+        @(posedge clk);
+        #1;
+        check_bit("ZBC backpressure remains valid", 1'b1, mul_reg_we_o);
+        check32("ZBC backpressure result stable", held_wdata,
+                mul_reg_wdata_o);
+        check32("ZBC backpressure metadata stable",
+                {24'd0, held_commit_id, held_waddr},
+                {24'd0, mul_commit_id_o, mul_reg_waddr_o});
+
+        @(negedge clk);
+        mul_wb_ready_i = 1'b1;
+        #1;
+        check_bit("ZBC backpressure release bypass",
+                  (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3) ? 1'b0 : 1'b1,
+                  mul_bypass_valid_o);
+        @(posedge clk);
+        #1;
+        check_bit("ZBC backpressure completion consumed", 1'b0,
+                  mul_reg_we_o);
+        @(negedge clk);
+    endtask
+
+    task automatic run_zbc_zero_destination();
+        // P3 uses the accepted issue ticket as the ownership proof.  A real
+        // rd=x0 request has no such ticket, matching the explicit zero here.
+        @(negedge clk);
+        clear_requests();
+        mul_wb_ready_i = 1'b1;
+        if (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3) begin
+            stage3_issue_ticket_valid_i = 1'b0;
+        end
+        reg_waddr_i = `ZeroReg;
+        mul_commit_id_i = 3'd7;
+        mul_op1_i = 32'h8000_0001;
+        mul_op2_i = 32'h0001_0001;
+        mul_op_clmulh_i = 1'b1;
+        req_mul_i = 1'b1;
+        @(negedge clk);
+        clear_requests();
+        repeat (6) begin
+            @(posedge clk);
+            #1;
+            check_bit("ZBC rd=x0 write suppressed", 1'b0, mul_reg_we_o);
+            check_bit("ZBC rd=x0 bypass suppressed", 1'b0,
+                      mul_bypass_valid_o);
+        end
+        if (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3) begin
+            stage3_issue_ticket_valid_i = 1'b1;
+        end
+        @(negedge clk);
+    endtask
+
+    task automatic run_zbc_p3_ticket();
+        int timeout;
+
+        if (`EXU_FEATURE_DUT_PIPELINE_STAGES != 3) begin
+            return;
+        end
+        // Drop the ticket immediately after acceptance.  The registered Zbc
+        // result must still retain the captured P3 ownership proof.
+        @(negedge clk);
+        clear_requests();
+        stage3_issue_ticket_valid_i = 1'b1;
+        reg_waddr_i = 5'd29;
+        mul_commit_id_i = 3'd6;
+        mul_op1_i = 32'h8000_0001;
+        mul_op2_i = 32'h0001_0001;
+        mul_op_clmulr_i = 1'b1;
+        req_mul_i = 1'b1;
+        @(posedge clk);
+        #1;
+        stage3_issue_ticket_valid_i = 1'b0;
+        clear_requests();
+        timeout = 0;
+        while (!mul_reg_we_o && timeout < 100) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        check_bit("P3 ZBC ticket completion", 1'b1, mul_reg_we_o);
+        if (mul_reg_we_o) begin
+            check32("P3 ZBC ticket result", 32'h0001_0001,
+                    mul_reg_wdata_o);
+            check32("P3 ZBC ticket rd/cid",
+                    ((6 & ((1 << `COMMIT_ID_WIDTH) - 1)) << 5) | 29,
+                    {24'd0, mul_commit_id_o, mul_reg_waddr_o});
+        end
+        @(negedge clk);
+        stage3_issue_ticket_valid_i = 1'b1;
     endtask
 
     task automatic run_mul_invalid_op();
@@ -973,7 +994,8 @@ module exu_feature_tb;
         @(negedge clk);
         mul_wb_ready_i = 1;
         #1;
-        check_bit("MUL backpressure release bypass", 1,
+        check_bit("MUL backpressure release bypass",
+                  (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3) ? 1'b0 : 1'b1,
                   mul_bypass_valid_o);
         coverage.sample(UNIT_MUL, 0, 0, 5, 0, 0, 0, 0, 1);
         @(posedge clk);
@@ -1072,6 +1094,9 @@ module exu_feature_tb;
         @(negedge clk);
         clear_requests();
         mul_wb_ready_i = 1;
+        if (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3) begin
+            stage3_issue_ticket_valid_i = 1'b0;
+        end
         reg_waddr_i = `ZeroReg;
         mul_commit_id_i = 3'd7;
         mul_op1_i = 32'd23;
@@ -1088,6 +1113,9 @@ module exu_feature_tb;
                       mul_bypass_valid_o);
         end
         coverage.sample(UNIT_MUL, 0, 0, 7, 0, 0, 0, 0, 0);
+        if (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3) begin
+            stage3_issue_ticket_valid_i = 1'b1;
+        end
         @(negedge clk);
     endtask
 
@@ -1129,6 +1157,38 @@ module exu_feature_tb;
         end
         coverage.sample(UNIT_DIV, 0, 0, 0, kind, b == 0, 0, 0, 0);
         @(negedge clk);
+    endtask
+
+    task automatic run_p3_ticket();
+        int timeout;
+        if (`EXU_FEATURE_DUT_PIPELINE_STAGES != 3) begin
+            return;
+        end
+        @(negedge clk);
+        clear_requests();
+        stage3_issue_ticket_valid_i = 1'b1;
+        reg_waddr_i = 5'd27;
+        mul_commit_id_i = 3'd6;
+        mul_op1_i = 32'd17;
+        mul_op2_i = 32'd19;
+        mul_op_mul_i = 1'b1;
+        req_mul_i = 1'b1;
+        @(posedge clk);
+        #1;
+        stage3_issue_ticket_valid_i = 1'b0;
+        clear_requests();
+        timeout = 0;
+        while (!mul_reg_we_o && timeout < 20) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        check_bit("P3 MUL ticket completion", 1'b1, mul_reg_we_o);
+        if (mul_reg_we_o) begin
+            check32("P3 MUL ticket result", 32'd323, mul_reg_wdata_o);
+        end
+        @(negedge clk);
+        stage3_issue_ticket_valid_i = 1'b1;
     endtask
 
     task automatic run_csr(
@@ -1555,6 +1615,8 @@ module exu_feature_tb;
         #1;
         check_bit("LSU hot-cache ready", 1, lsu_hot_cache_ready_o);
         check_bit("LSU hot-cache hit write valid", 1, lsu_reg_we_o);
+        check_bit("LSU hot-cache direct bypass valid", 1,
+                  lsu_bypass_hot_valid_o);
         check32("LSU hot-cache hit data", 32'h89ab_cdef,
                 lsu_reg_wdata_o);
         check32("LSU hot-cache hit rd/cid", {25'd0, 2'd0, 5'd20},
@@ -1563,6 +1625,16 @@ module exu_feature_tb;
                   M_AXI_ARVALID);
         check32("LSU hot-cache hit AR count unchanged", ar_before_hit,
                 captured_ar_count);
+        int_assert_i = 1;
+        #1;
+        check_bit("LSU hot-cache interrupt suppresses bypass", 0,
+                  lsu_bypass_hot_valid_o);
+        check_bit("LSU hot-cache interrupt suppresses write", 0,
+                  lsu_reg_we_o);
+        int_assert_i = 0;
+        #1;
+        check_bit("LSU hot-cache bypass restores after interrupt", 1,
+                  lsu_bypass_hot_valid_o);
         coverage.sample(UNIT_LSU, 0, 0, 0, 0, 0, 11, 0, 0);
         @(negedge clk);
         clear_requests();
@@ -1770,7 +1842,7 @@ module exu_feature_tb;
         #1;
         check_bit("EXU bypass branch compare", 1, jump_flag_o);
         check32("EXU bypass branch target", 32'h0000_9800,
-                jump_addr_o);
+                bru_jump_addr_o);
         coverage.sample(UNIT_BYPASS, 0, 0, 0, 0, 0, 0, 0, 0);
         @(negedge clk);
         clear_requests();
@@ -1789,7 +1861,8 @@ module exu_feature_tb;
             captured_w_count <= 0;
         end else begin
             if (M_AXI_RVALID && M_AXI_RREADY) M_AXI_RVALID <= 0;
-            if (M_AXI_ARVALID && M_AXI_ARREADY && !M_AXI_RVALID) begin
+            if (M_AXI_ARVALID && M_AXI_ARREADY &&
+                (!M_AXI_RVALID || M_AXI_RREADY)) begin
                 if (captured_ar_count < 8) begin
                     captured_araddr_log[captured_ar_count] <= M_AXI_ARADDR;
                 end
@@ -1839,7 +1912,6 @@ module exu_feature_tb;
         csr_rdata_i = 0;
         int_assert_i = 0;
         int_jump_i = 0;
-        int_addr_i = 0;
         dec_imm_i = 0;
         commit_id_i = 0;
         alu_wb_ready_i = 1;
@@ -1854,6 +1926,7 @@ module exu_feature_tb;
         inst_i = 0;
         reg1_rdata_i = 0;
         hazard_stall_i = 0;
+        stage3_issue_ticket_valid_i = 0;
         alu_op1_i = 0;
         alu_op2_i = 0;
         alu_op_info_i = 0;
@@ -1921,6 +1994,27 @@ module exu_feature_tb;
         repeat (5) @(posedge clk);
         rst_n = 1;
         repeat (2) @(posedge clk);
+        stage3_issue_ticket_valid_i = (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3);
+
+        if ($test$plusargs("EXU_ZBC_P3_ONLY")) begin
+            if ((`PIPELINE_STAGES != 3) ||
+                (`EXU_FEATURE_DUT_PIPELINE_STAGES != 3)) begin
+                $fatal(1, "EXU_ZBC_P3_ONLY requires a P3 DUT");
+            end
+            run_zbc(0, 32'h0000_0003, 32'h0000_0005, 32'h0000_000f);
+            run_zbc(1, 32'h8000_0000, 32'h0000_0003, 32'h0000_0001);
+            run_zbc(2, 32'h8000_0000, 32'h0000_0003, 32'h0000_0003);
+            run_zbc_backpressure();
+            run_zbc_zero_destination();
+            run_zbc_p3_ticket();
+            if (fail_count != 0) begin
+                $fatal(1, "EXU_ZBC_P3_TEST_FAIL pass=%0d fail=%0d",
+                       pass_count, fail_count);
+            end
+            $display("EXU_ZBC_P3_TEST_PASS pass=%0d fail=%0d",
+                     pass_count, fail_count);
+            $finish;
+        end
 
         run_alu(0, `ALU_OP_ADD, `ALU_RESULT_ADDER,
                 32'd10, 32'd20, 32'd30, "ADD");
@@ -1966,6 +2060,16 @@ module exu_feature_tb;
                 32'h0010_0000, 32'd0, 32'd20, "CTZ");
         run_alu(21, `ALU_OP_CPOP, `ALU_RESULT_CPOP,
                 32'hf0f0_0f0f, 32'd0, 32'd16, "CPOP");
+        run_alu(19, `ALU_OP_CLZ, `ALU_RESULT_CLZ,
+                32'd0, 32'd0, 32'd32, "CLZ zero");
+        run_alu(19, `ALU_OP_CLZ, `ALU_RESULT_CLZ,
+                32'h8000_0000, 32'd0, 32'd0, "CLZ high bit");
+        run_alu(20, `ALU_OP_CTZ, `ALU_RESULT_CTZ,
+                32'd0, 32'd0, 32'd32, "CTZ zero");
+        run_alu(20, `ALU_OP_CTZ, `ALU_RESULT_CTZ,
+                32'h8000_0000, 32'd0, 32'd31, "CTZ high bit");
+        run_alu(21, `ALU_OP_CPOP, `ALU_RESULT_CPOP,
+                32'hffff_ffff, 32'd0, 32'd32, "CPOP all ones");
         run_alu(22, `ALU_OP_MIN, `ALU_RESULT_MIN,
                 32'hffff_fffe, 32'd1, 32'hffff_fffe, "MIN");
         run_alu(23, `ALU_OP_MAX, `ALU_RESULT_MAX,
@@ -2024,6 +2128,12 @@ module exu_feature_tb;
         run_mul(1, 32'hffff_fffe, 32'd3, 32'hffff_ffff);
         run_mul(2, 32'hffff_fffe, 32'd3, 32'hffff_ffff);
         run_mul(3, 32'hffff_ffff, 32'd2, 32'h0000_0001);
+        run_zbc(0, 32'h0000_0003, 32'h0000_0005, 32'h0000_000f);
+        run_zbc(1, 32'h8000_0000, 32'h0000_0003, 32'h0000_0001);
+        run_zbc(2, 32'h8000_0000, 32'h0000_0003, 32'h0000_0003);
+        run_zbc_backpressure();
+        run_zbc_zero_destination();
+        run_zbc_p3_ticket();
 
         run_div(0, -32'sd7, 32'd3, 32'hffff_fffe);
         run_div(1, 32'd7, 32'd3, 32'd2);
@@ -2031,6 +2141,7 @@ module exu_feature_tb;
         run_div(3, 32'd7, 32'd3, 32'd1);
         // 通过EXU接口命中除零功能覆盖点。
         run_div(1, 32'd7, 32'd0, 32'hffff_ffff);
+        run_div(2, 32'd7, 32'd0, 32'd7);
         // RISC-V规定有符号除法溢出不产生异常。
         run_div(0, 32'h8000_0000, 32'hffff_ffff, 32'h8000_0000);
         run_div(2, 32'h8000_0000, 32'hffff_ffff, 32'h0000_0000);
@@ -2063,6 +2174,10 @@ module exu_feature_tb;
         run_store(7, 32'h0000_0104, 32'h1122_3344, 4'b1111,
                   32'h1122_3344);
 
+        // Refresh the MUL bypass bank explicitly.  The Zbc tests above also
+        // produce MUL writeback traffic, so this check cannot rely on an older
+        // architectural MUL result remaining in the bank by accident.
+        run_mul(0, 32'd1, 32'd1, 32'd1);
         run_bypass();
         // 使用无法缩减为16位的操作数检查分段乘法器低位结果。
         run_mul(0, 32'h1234_5678, 32'h0001_0001, 32'h68ac_5678);
@@ -2072,6 +2187,7 @@ module exu_feature_tb;
         run_mul_backpressure();
         run_mul_bypass_buffer();
         run_mul_zero_destination();
+        run_p3_ticket();
         run_lsu_queue_backpressure();
 
         run_split_load(2'd1, 32'h1144_3322);
@@ -2131,10 +2247,8 @@ module exu_feature_tb;
         clear_requests();
 
         int_jump_i = 1;
-        int_addr_i = 32'h8000_0100;
         #1;
         check_bit("interrupt redirect valid", 1, jump_flag_o);
-        check32("interrupt redirect address", 32'h8000_0100, jump_addr_o);
         sys_op_ecall_i = 1;
         sys_op_ebreak_i = 1;
         sys_op_mret_i = 1;
