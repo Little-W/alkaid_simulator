@@ -1,4 +1,4 @@
-# Retained P5 synthesis setting: `AlternateRoutability`
+# Superseded P5 synthesis setting: `AlternateRoutability`
 
 ## Source checkpoint
 
@@ -74,13 +74,15 @@ baseline's ALU branch to IFU-PC worst path, which was 7.075 ns over 14 levels.
 
 ## Implementation
 
-Pending. This setting is retained because it passes the synthesis entry gate.
-The implementation run will use the same isolated project and directive, then
-record routed and post-route physical-optimization timing, area, tool outcome,
-and the final decision in a follow-up `dev` checkpoint.
+Not applicable as an acceptance result. A partial isolated implementation was
+started before the Area-only synthesis requirement was stated, then stopped
+before route completion. No routed or post-route physical-optimization result
+from that incomplete run is used.
 
 ## Decision
 
-Retain this synthesis setting and proceed to implementation. The prior
-`PerformanceOptimized` setting remains rejected because it produced
-`WNS=-0.787 ns`.
+Superseded for acceptance. Although the synthesis WNS meets the temporary
+`-0.500 ns` gate, the directive is not Area optimization. Subsequent P5 work
+must use `AreaOptimized_high` and achieve `WNS >= -0.500 ns` under that
+directive before implementation. The prior `PerformanceOptimized` setting also
+remains rejected because it produced `WNS=-0.787 ns`.

@@ -102,18 +102,19 @@ CoreMark 为 `411.184210` Iterations/Sec、`243451` ticks、CRC `e714`、条件�
 |---|---:|---:|---|---|
 | `AreaOptimized_high` | `-0.605 / -44.648 / +0.029 ns` | `7974（7202 / 772）/ 3792` | ALU branch → IFU PC，7.075 ns、14 级 | 保留 RTL 基线 |
 | `PerformanceOptimized` | `-0.787 / -36.169 / +0.029 ns` | `8690（7918 / 772）/ 3802` | qGHR → query PC，7.257 ns、11 级 | 拒绝；WNS 恶化 182 ps，LUT 增加 716 |
-| `AlternateRoutability` | `-0.458 / -34.888 / +0.029 ns` | `8960（8188 / 772）/ 3802` | qGHR → query PC，6.928 ns、11 级 | 保留；WNS 改善 147 ps，满足 `WNS >= -0.500 ns`，LUT 仍低于 9500 |
+| `AlternateRoutability` | `-0.458 / -34.888 / +0.029 ns` | `8960（8188 / 772）/ 3802` | qGHR → query PC，6.928 ns、11 级 | 仅作工具对照；不是 Area 优化综合，不能作为验收设置 |
 
 `PerformanceOptimized` 未达到 `WNS >= -0.500 ns`，因此没有运行 implementation。
-`AlternateRoutability` 在同一隔离工程、同一 RTL 和参数下达到 `-0.458 ns`，因此进入
-implementation。该设置较面积导向的基线增加 986 LUT 和 10 FF，但 `u_core=8960 LUT`
-仍有 540 LUT 的性能模式余量；其最差路径的路由占 78%。该次综合使用的 wrapper 和
-OOC run 都明确记录了 `-directive AlternateRoutability`。
+`AlternateRoutability` 在同一隔离工程、同一 RTL 和参数下达到 `-0.458 ns`，但它不是
+Area 优化综合。用户随后要求验收结果必须使用 Area 优化，因此该设置仅保留为工具对照，
+不进入 implementation，也不作为 RTL 的保留依据。该设置较 Area 基线增加 986 LUT 和
+10 FF；其最差路径的路由占 78%。wrapper 和 OOC run 都明确记录了
+`-directive AlternateRoutability`。
 
 `PerformanceOptimized` 的完整记录在
 `docs/checkpoints/p5_tage_addr_swap_performanceoptimized_20260812.md`，原始综合
 报告在 `build/vivado_a200t_matrix/p5_tage_addr_swap_perf_synth/`；保留的
-`AlternateRoutability` 综合记录在
+`AlternateRoutability` 对照记录在
 `docs/checkpoints/p5_tage_addr_swap_alternateroutability_synth_20260812.md`，原始报告在
 `build/vivado_a200t_matrix/p5_tage_addr_swap_altroute_synth/`。
 
