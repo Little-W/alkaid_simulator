@@ -189,7 +189,7 @@ FPGA 完整实现以 Artix-7 xc7a200tfbg484-3、100 MHz CPU 时钟为目标。�
 <figcaption><p>图1 SoC 架构示意图</p></figcaption>
 </figure>
 
-本 CPU 设计实现了参数化分支预测单元（BPU），执行单元集成分支运算单元（BRU）、ALU 数据通路、乘法器、试商法除法器、CSR 单元、加载存储单元（LSU）等模块。运行中产生的 RAW、WAW、结构、控制和访存冒险由 Dispatch、HDU、单项等待槽、EXU 局部旁路、WBU 最新写者过滤和 Ctrl 协同处理。BRU 负责普通控制流校验和预测回退，CLINT 负责异常和中断入口跳转，两类控制流在 EXU/Ctrl 路径合并。
+本 CPU 设计实现了参数化分支预测单元（BPU），执行单元集成分支运算单元（BRU）、ALU 数据通路、乘法器、试商法除法器、CSR 单元、加载存储单元（LSU）等模块。运行中产生的 RAW、WAW、结构、控制和访存冒险由 Dispatch、HDU、单项等待槽、EXU 局部旁路、WBU 最新写者过滤和 Ctrl 协同处理。BRU 负责普通控制流校验和预测回退，CLINT 负责异常和中断入口跳转；两者的恢复地址保持独立，IFU 对中断地址赋予最高优先级。
 
 CPU 通过 AXI4-Lite 协议接口访问 SoC 内的 IMEM/u_imem 指令存储器从设备和 DMEM/u_dmem 数据存储器从设备。从接口类别看，二者属于 SoC 地址空间中的内存映射存储类外设，与 CLINT、PLIC、AXI2APB 后端外设一样挂接在 AXI 互连目标端口上，由互连完成 M0/M1 主机仲裁、地址解码、未完成事务跟踪以及 CPU 与各目标设备之间的连接。
 
@@ -408,7 +408,7 @@ CPU 的架构和信号流如图6 所示，本设计可按“前端取指预测�
 3. 分发与冒险解除：Dispatch 读取 GPR 输出和译码信息，HDU 对 rs1/rs2/rd 与 4 个提交 ID 槽进行比较，判断 RAW、WAW、结构和顺序冒险。若当前指令暂时不能发射但可等待，Dispatch 将其保存到单项等待槽，并记录依赖提交 ID、已就绪操作数和预测元数据。若依赖已通过 ALU/LSU/MUL 旁路暂存区或 WBU 提交变为可用，Dispatch 生成旁路来源/暂存区控制并允许指令发射。
 4. 执行与访存：`dispatch_logic` 生成各功能单元请求，并提前计算 MEM/JALR/分支目标地址。基础配置下 MEM 与 BJP 目标可共享地址加法器；增强 BPU 配置下生成拆分加法器，隔离访存地址和控制流目标。EXU 内部的 ALU、BRU、LSU、MUL、DIV、CSR 独立产生结果；EXU 局部旁路暂存区只在执行级局部选择 ALU/LSU/MUL 数据，避免把宽数据组合拉回 Dispatch。
 5. 写回与状态更新：WBU 接收 ALU、LSU、MUL、DIV、CSR 的完成请求，按优先级和小 FIFO 缓冲仲裁单写端口。每个结果携带提交 ID，WBU 通过最新写者过滤防止旧写者覆盖同 rd 的新写者。`commit_valid_o/commit_id_o` 反馈给 HDU 和 Dispatch，用于释放记分牌、唤醒单项等待槽，并向 GPR/CSR 写回架构可见状态。
-6. 控制与中断：普通分支、JAL、JALR 和预测回退由 BRU 计算真实方向与目标；异常、中断、mret 返回由 CLINT 根据 CSR 状态机产生 `int_assert_o/int_jump_o/int_addr_o`。EXU 顶层合并 BRU 和 CLINT 跳转请求后交给 Ctrl，Ctrl 输出 `jump_flag_o`、`jump_addr_o` 和 4 位 `stall_flag_o`，控制 IFU、IDU、Dispatch 和 dispatch_pipe 的保持或冲刷。
+6. 控制与中断：普通分支、JAL、JALR 和预测回退由 BRU 计算真实方向与目标；异常、中断、mret 返回由 CLINT 根据 CSR 状态机产生 `int_assert_o/int_jump_o/int_addr_o`。EXU 只导出 BRU 的恢复地址，Ctrl 用该地址处理普通冲刷；CLINT 的冲刷事件独立输入 Ctrl，中断地址直接输入 IFU。Ctrl 输出 `jump_flag_o`、`jump_addr_o` 和 4 位 `stall_flag_o`，控制 IFU、IDU、Dispatch 和 dispatch_pipe 的保持或冲刷。
 
 stall_flag_o 信号各位定义来自 defines.svh：
 
@@ -425,7 +425,8 @@ stall_flag_o 信号各位定义来自 defines.svh：
 
 | 信号来源 | 触发条件 | 对应输出信号 |
 |:--:|:--:|:--:|
-| BRU/CLINT | 分支失配、JAL/JALR 真实跳转、异常入口、mret 返回 | `jump_flag_o/jump_addr_o` 与 `stall_flag_o[CU_FLUSH]` |
+| BRU | 分支失配、JAL/JALR 真实跳转 | `jump_flag_o/jump_addr_o` 与 `stall_flag_o[CU_FLUSH]` |
+| CLINT | 异常入口、中断、mret 返回 | 独立中断地址输入与 `stall_flag_o[CU_FLUSH]` |
 | EXU | 乘除法未完成、LSU 未完成事务/FIFO 阻塞、CSR 或写回握手延迟 | `stall_flag_o[CU_STALL_ID]`、`stall_flag_o[CU_STALL_DISPATCH]` |
 | HDU/Dispatch | RAW 未就绪、WAW 冲突、提交 ID 用尽、顺序约束未满足、等待槽满 | `stall_flag_o[CU_STALL_ID]` 或 `hazard_stall_o` |
 | IDU IRS | 指令保留栈 FIFO 满，不能继续吸收 IFU 指令 | `stall_flag_o[CU_STALL_IF]` |
@@ -503,11 +504,11 @@ IFU 模块包含 ifu_ifetch、ifu_axi_master、ifu_c_stream、sbpu/enhanced_bpu 
 
 #### 5.1.1 ifu_ifetch
 
-ifu_ifetch 维护取指请求 PC，并根据重定向、预测和暂停决定下一拍取指地址。复位后 PC 指向 IMEM 基地址 0x8000_0000。未开启 C 扩展时 PC 按 4 字节前进；开启 C 扩展时，取指请求仍按 32 位字对齐地址前进，16 位/32 位指令长度由 ifu_c_stream 在返回数据侧处理。这样可以让 AXI 取指地址保持字对齐，避免把半字流状态反向接入 AR 地址选择路径。若 EXU/BRU 或 CLINT 送来 jump_flag_i/jump_addr_i，真实重定向优先于顺序取指；fast_redirect_fire_i 则提供更高优先级的前端快速重定向入口。若 IFU 自身因为 AXI 未完成事务、取指 FIFO 满、C 指令流对齐等待等原因产生暂停，则 PC 保持不变。
+ifu_ifetch 维护取指请求 PC，并根据已确认的跳转地址、预测结果和暂停状态决定下一拍取指地址。复位后 PC 指向 IMEM 基地址 0x8000_0000。未开启 C 扩展时 PC 按 4 字节前进；开启 C 扩展时，取指请求仍按 32 位字对齐地址前进，16 位/32 位指令长度由 ifu_c_stream 在返回数据侧处理。这样可以让 AXI 取指地址保持字对齐，避免把半字流状态反向接入 AR 地址选择逻辑。EXU/BRU 或 CLINT 给出已确认的跳转地址时，该地址优先于顺序取指。若 IFU 因 AXI 未完成事务、取指 FIFO 满或 C 指令流对齐等待而暂停，则 PC 保持不变。
 
 PC 非对齐检测也在取指地址生成阶段完成。未开启 C 扩展时，取指地址必须 4 字节对齐；开启 C 扩展后允许半字对齐，但仍禁止非法对齐。非对齐信号不会直接修改架构状态，而是作为异常条件进入 CLINT 陷入处理路径，避免 IFU 自行处理异常导致控制流多源化。
 
-PC 更新的组合优先级可概括如下：快速重定向优先，其次是 EXU/CLINT 已确认跳转，再其次是暂停保持，最后才是顺序取指地址。暂停条件不仅包括显式 stall_pc_i，还包括 axi_arready_i=0，因为当前 PC 只有在 AR 通道能够接收新请求时才允许前进。这个约束保证“PC 前进”和“请求被 AXI 接收”不会分离，否则预测元数据 FIFO 和返回指令可能出现错位。
+PC 更新的组合优先级可概括如下：中断、条件分支方向错误和 EXU 已确认的通用跳转地址优先于预测结果；暂停时保持当前 PC，其他情况下使用顺序取指地址。暂停条件不仅包括显式 stall_pc_i，还包括 axi_arready_i=0，因为当前 PC 只有在 AR 通道能够接收新请求时才允许前进。这个约束保证“PC 前进”和“请求被 AXI 接收”不会分离，否则预测元数据 FIFO 和返回指令可能出现错位。
 
 #### 5.1.2 ifu_axi_master
 
@@ -515,19 +516,19 @@ ifu_axi_master 是 IFU 的 AXI4-Lite 只读主接口模块。它在 AR 通道握
 
 模块内部使用多类 FIFO/计数状态：
 
-| 结构 | 进入条件 | 退出条件 | 保存内容 | 重定向处理 |
+| 结构 | 进入条件 | 退出条件 | 保存内容 | 跳转地址修正时的处理 |
 |:--:|:--:|:--:|:--:|:--:|
-| 地址 FIFO | `ARVALID && ARREADY` | 匹配批次的 `RVALID && RREADY` | 请求 PC，增强 BPU 打开时附带预测方向、目标、GHR 和分支类型 | 普通重定向清空计数；快速重定向把新请求保留在第一个槽位 |
-| 请求批次 FIFO | `ARVALID && ARREADY` | 任意 R 通道响应被接收 | 本地批次标识 `arid_reg` 的入队值 | 重定向递增 `arid_reg`，旧批次响应会被接收但不会成为有效指令 |
-| 指令 FIFO | 有效 R 响应无法直通，或前面已有缓存指令 | 下游未暂停且 FIFO 非空 | 指令数据、PC，增强 BPU 打开时附带预测元数据 | 下游暂停时保持顺序；重定向清空缓存指令 |
+| 地址 FIFO | `ARVALID && ARREADY` | 匹配批次的 `RVALID && RREADY` | 请求 PC，增强 BPU 打开时附带预测方向、目标、GHR 和分支类型 | 清空计数，丢弃旧取指地址 |
+| 请求批次 FIFO | `ARVALID && ARREADY` | 任意 R 通道响应被接收 | 本地批次标识 `arid_reg` 的入队值 | `arid_reg` 递增，旧批次响应会被接收但不会成为有效指令 |
+| 指令 FIFO | 有效 R 响应无法直通，或前面已有缓存指令 | 下游未暂停且 FIFO 非空 | 指令数据、PC，增强 BPU 打开时附带预测元数据 | 清空缓存的旧指令 |
 
 表14 内部FIFO详情表
 
-响应有效需要同时满足三个条件：R 通道握手完成、RRESP 无错误、请求批次 FIFO 头项等于当前 arid_reg。因此，重定向前已经发出的旧请求即使随后返回，也只会弹出批次跟踪项，不会置位 inst_valid_o。读响应错误也只在批次匹配时记录，避免错误路径响应污染当前取指状态。
+响应有效需要同时满足三个条件：R 通道握手完成、RRESP 无错误、请求批次 FIFO 队首编号等于当前 arid_reg。因此，跳转地址修正前已经发出的旧请求即使随后返回，也只会弹出批次跟踪项，不会置位 inst_valid_o。读响应错误也只在批次匹配时记录，避免旧响应影响当前取指状态。
 
 pc_stall_o 的生成遵循“请求不可丢、返回不可错配”的原则。当 AR 通道有效但目标端尚未就绪、地址 FIFO 满、请求批次 FIFO 满，或指令 FIFO 无法在接收 R 响应时腾出空间，IFU 暂停 PC 前进。M_AXI_RREADY 只由指令 FIFO 空间决定，不把下游暂停和冲刷组合接入 R 通道就绪路径；若下游暂停而 R 响应已经到达，模块把指令和上下文写入指令 FIFO。该写法把 AXI RREADY 从全局控制中分离出来，是 IFU 时序优化的重要实现方法。
 
-快速重定向 fast_redirect_valid_i 是前端预留的高优先级入口。该请求被 AXI 接收时，模块递增批次号、清空旧缓存，同时把快速重定向地址作为新批次的第一个地址保留；普通 EXU/CLINT 重定向则递增批次号并清空地址/指令 FIFO 计数。请求批次 FIFO 不被普通重定向直接清空，因为旧请求仍可能在 AXI R 通道返回，需要有批次项完成弹出以维持通道状态一致。
+跳转地址修正发生时，模块递增批次号并清空地址 FIFO 与指令 FIFO 的可见内容。请求批次 FIFO 不会被立即清空，因为旧请求仍可能在 AXI R 通道返回；这些旧响应必须继续弹出对应的批次项，才能保持 AXI 读请求和读响应的顺序一致。
 
 #### 5.1.3 基础 BPU 与增强 BPU 条件生成
 
@@ -846,7 +847,7 @@ BRU 的失配判断可以概括为：
 
 若当预测方向或目标地址与实际执行结果不一致，BRU输出jump_flag_o/jump_addr_o触发 Ctrl 模块进行流水线冲刷，并把训练更新信息送回 BPU。在启用增强型 BPU 配置时，BRU 还携带分支类型、GHR 快照、下一 PC 等训练字段；增强 BPU 关闭时，这些字段通过配置逻辑屏蔽，不进入基础配置控制链。
 
-BRU 不负责异常入口和中断返回。CLINT 产生的 int_jump_i/int_addr_i 在 EXU 顶层与 BRU 普通跳转合并，优先级由异常/中断语义决定。这样可以把控制流修正和异常处理逻辑分开，避免 BRU 既比较分支又写 CSR 状态。
+BRU 不负责异常入口和中断返回。CLINT 的 `int_jump_i/int_addr_i` 直接进入 IFU 的独立中断输入；EXU 不再选择中断地址与 BRU 地址。这样可以把控制流修正和异常处理逻辑分开，避免 BRU 既比较分支又写 CSR 状态。
 
 #### 5.4.4 exu_lsu
 
@@ -1286,7 +1287,7 @@ TAGE 的实现被放在 if (ENABLE_BPU_TAGE) begin : gen_tage 生成块内。RTL
 
 | 阶段 | 预测相关流水信息 | 进入条件 | 保持/清除条件 |
 |:--:|:--:|:--:|:--:|
-| IFU PC 选择 | `branch_taken`、`branch_addr`、EXU `jump_flag`、异常跳转 | PC 可更新且无前端暂停 | EXU/CLINT 重定向优先级高于预测跳转；暂停时 PC 保持 |
+| IFU PC 选择 | `branch_taken`、`branch_addr`、BRU 恢复、中断跳转 | PC 可更新且无前端暂停 | 中断优先于 BRU 恢复，二者均优先于预测跳转；暂停时 PC 保持 |
 | IFU AXI 主接口 | 取指地址、预测目标、GHR 快照、预测跳转标记 | AR 握手或同周期响应 | 冲刷后返回的旧请求不得重新置有效 |
 | IDU/IRS | 指令、PC、预测元数据、C 指令长度 | IFU 返回有效指令且 IDU 可接收 | 保留栈满时反压；冲刷清除错误路径 |
 | Dispatch | 控制流类型、默认下一 PC、预测元数据 | IDU 有效且 HDU 允许发射 | 等待槽捕获时一并保存预测元数据；提交/冲刷时释放 |
@@ -2377,7 +2378,7 @@ DUT；MUL/DIV 的正式模块级结论来自真实 `exu` 顶层实例。
 本报告中的“代码覆盖率达到 98%”特指默认 RV32IM 配置下功能核的**审计
 后 line coverage**。原始覆盖率报告始终保留；branch、condition/
 expression、toggle 和 FSM 仍按原始值列出，当前不宣称达到 98%。
-不可达项仅限默认配置关闭的 RV64/Zb/misaligned/hot-cache/fast-redirect
+不可达项仅限默认配置关闭的 RV64/Zb/misaligned/hot-cache
 代码、闭合状态机非法状态恢复、elaboration 常量构造，以及由单发射和
 固定 DTCM 握手契约证明不可达的复用 IP 路径。每条规则均绑定 RTL
 SHA-256 和行号；URG 排除文件也绑定 SHA-256，并使用 `-excl_strict`

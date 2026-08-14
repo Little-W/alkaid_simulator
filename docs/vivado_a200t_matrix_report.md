@@ -50,6 +50,61 @@ P5 历史性能配置使用原生工程、`ENABLE_ZBC=0` 的性能参数和 `VIV
 - OOC 综合和 wrapper 综合均完成，均为 0 errors；本次目标为 `vivado_alkaid_soc_synth`，未启动 implementation，不能据此宣称 routed/impl 时序通过。
 - 结果目录：`build/vivado_a200t_matrix/p5_perf_zbc_150m_rerun/`；OOC DCP 位于 `/home/etc/FPGA/jichuangsai/alkaid_soc/rv_test.runs/alkaid_soc_t1_alkaid_soc_0_0_synth_1/`，wrapper DCP 位于 `/home/etc/FPGA/jichuangsai/alkaid_soc/rv_test.runs/synth_1/`。
 
+### 3.2 独立工程并行综合矩阵（2026-08-08）
+
+本轮使用六个相互隔离的原生 Vivado 工程、IP 仓库和冻结 RTL 快照，并以两路并发执行 `make vivado_alkaid_soc_synth`。时序报告通过 `open_project + open_run synth_1` 读取完整拼接后的 `alkaid_soc_t1_wrapper`，不是单独 OOC 报告。所有配置均确认使用对应 clock wizard 生成的 50 / 100 / 150 MHz 时钟；P5 性能使用 `AreaOptimized_high`，以保持与第 3.1 节面积口径一致。
+
+下表面积均为完整拼接设计中 `u_core` 的层次面积，时序顺序为 `WNS / TNS / WHS`（ns）。综合闸门为 `WNS >= -1.000 ns`；未通过闸门的配置不会进入 impl。P5 性能（Zbc）的面积上限已调整为 `u_core <= 9500 LUT`。
+
+| 配置 | WNS / TNS / WHS | u_core：LUT（Logic / LUTRAM）/ FF / DSP | 综合闸门 | 面积对比与结论 | 最差去重路径簇 |
+|---|---:|---:|---|---|---|
+| P3 基础 | `+3.536 / 0 / +0.029` | `3282（3088 / 194）/ 1677 / 4` | 通过 | 与记录 `3282` LUT 持平 | `branch-ifu-control`，IFU pipe FF → IFU PC 寄存器 |
+| P3 性能（Zbc） | `+2.390 / 0 / +0.035` | `6421（6189 / 232）/ 2677 / 4` | 通过 | 相对第 3 节历史无 Zbc 行 `5997` LUT 为 `+424`；没有同 ISA 的旧面积基线，按严格“不增面积”规则暂不合格 | `branch-ifu-control`，IRS skid → IFU PC 寄存器 |
+| P4 基础 | `-0.787 / -16.408 / +0.029` | `3708（3410 / 298）/ 2374 / 2` | 通过 | 相对记录 `3707` LUT 为 `+1`，需按基础模式不恶化要求继续收敛 | `dispatch-hazard-bypass`，IRS rd_ptr → HDU FIFO CE |
+| P4 性能（Zbc） | `-2.036 / -18.772 / +0.029` | `7668（7208 / 460）/ 3453 / 5` | **失败** | 相对第 3 节历史无 Zbc 行 `7302` LUT 为 `+366` | `dispatch-hazard-bypass`，IRS rd_ptr → hot-cache hit payload FF |
+| P5 基础 | `-0.242 / -1.182 / +0.029` | `4160（3862 / 298）/ 2868 / 2` | 通过 | 与记录 `4160` LUT 持平 | `dispatch-hazard-bypass`，DTCM bypass commit-id → HDU 依赖侧带 CE |
+| P5 性能（Zbc） | `-1.951 / -379.889 / +0.029` | `8613（8093 / 520）/ 3906 / 5` | **失败** | 相对第 3.1 节同 Zbc 记录 `8853 / 8333 / 520 / 3941 / 5` 为 `-240 / -240 / 0 / -35 / 0`，面积满足约束 | `dispatch-hazard-bypass`，LSU write FIFO count → HDU bank owner |
+
+P4 与 P5 性能模式的完整综合 WNS 分别为 `-2.036 ns` 和 `-1.951 ns`，均低于 `-1 ns` 的 impl 准入门限，因此本轮没有启动任何性能模式 impl。P3/P4/P5 的基础模式中，P3 与 P5 面积持平，P4 有 1 个 Logic LUT 微增；在基础面积严格不恶化的约束下，同样暂不启动 impl。
+
+性能关键路径均归入 `dispatch-hazard-bypass`，且布线占路径延迟约 74%（P4/P5 性能）。后续优化优先处理通用的 hot-cache 前推查询与 dispatch/HDU 注册边界，而不引入按 P5 组合的特判。
+
+本轮报告位于 `build/vivado_a200t_matrix_parallel/<配置>/synth_reports/`；每项均包含 `timing_summary.rpt`、`u_core_util.rpt` 与 `timing_paths_max_2000_dedup.rpt`。
+
+### 3.3 P5 性能模式：9500 LUT 上限下的最新完整综合
+
+本轮采用通用的 LSU 写回所有权收敛和可选 CSR 读预译码；基础模式不展开 CSR 预译码。P5 性能完整拼接综合使用 `AreaOptimized_high`、150 MHz、Zbc/TAGE/hot-cache 参数与第 3.1 节一致。
+
+| 指标 | 结果 | 判定 |
+|---|---:|---|
+| Synth WNS / TNS / WHS | `-0.724 / -89.642 / +0.029 ns` | 通过 `WNS >= -1.000 ns` 的 impl 准入门限 |
+| `u_core` LUT（Logic / LUTRAM） | `8574（8054 / 520）` | 低于 `9500 LUT` 上限，余量 `926 LUT` |
+| `u_core` FF / DSP | `3909 / 5` | 不超过同 Zbc 历史规模 |
+| 最差去重综合路径 | M1 IMEM 未完成计数 → IFU PC 寄存器，`-0.724 ns` | 路径进入前端控制；LSU/HDU 簇已降至 `-0.647 ns` |
+
+通用的 `ENABLE_LSU_HOT_CACHE` 生成块随后将读/写 FIFO 的空状态保留在本地寄存器边界，移除 hot-cache 完成路径中的 FIFO 计数比较；基础模式继续使用原计数比较。该版本的标准 CoreMark 严格复现 P5 记录：`410.320378` Iter/s、CRC `0xe714`、分支准确率 `92.3112%`。对应报告位于 `build/vivado_a200t_matrix/p5_fifo_empty_full/reports/synth/`。
+
+该快照已运行完整原生 `make vivado_alkaid_soc_impl`。布线完成并生成 routed DCP，但 post-route 时序为 `WNS=-0.674 ns`、`TNS=-105.123 ns`、`WHS=+0.077 ns`，setup 未通过；随后 Vivado 2024.2 在 `phys_opt_design -directive Explore` 中以信号 11 异常退出，未生成最终 post-phys checkpoint/report。因此本轮实现未通过，不能作为 150 MHz 的 impl 时序结论。routed DCP 和日志位于 `build/vivado_a200t_matrix/p5_fifo_empty_full/soc/rv_test.runs/impl_1/`。
+
+### 3.4 Pingpong 与外部 cache 的 P5 性能模式 A/B
+
+所有 A/B 保持第 3.3 节的 P5 性能参数、150 MHz、Zbc、hot-cache 与增强 BPU 不变，仅切换外部 M0/M1 pingpong 或 64 项 I/D cache。单项 `M0_PP=1`、`M1_PP=1`、`ICACHE=1` 或 `DCACHE=1` 的 CoreMark 均与基线持平；双 pingpong（`M0_PP=M1_PP=1`）则确定性停在 `PC=0x800034a4`，LSU `ARVALID/ARREADY=1/0`，未产生 CRC，不能使用。
+
+| P5 外部配置 | CoreMark cycles / Iterations/Sec | CRC / 分支准确率 | 结论 |
+|---|---:|---|---|
+| 直接模式 | `243863 / 410.320378` | `e714 / 92.3112%` | 基线 |
+| 仅 M0 PP、仅 M1 PP、仅 I$64 或仅 D$64 | 均为 `243863 / 410.320378` | 均为 `e714 / 92.3112%` | 无性能提升，也无回退 |
+| M0 PP + M1 PP | 未完成 | 无 CRC；PC 停在 `0x800034a4` | 功能失败 |
+| M0 PP + I$64 | `348609 / 287.013225` | `e714 / 92.2564%` | 性能回退 |
+
+唯一继续做完整综合的组合为 `M0_PP=1 + ICACHE=1`（64 项、registered-hit，M1/Dcache 关闭）。它虽能完成程序并得到 CRC `0xe714`，但 CoreMark 为 `287.013225` Iter/s（`348609` cycles，分支准确率 `92.2564%`），低于基线 `410.320378`；完整拼接综合也从基线的 `WNS=-0.724 ns` 恶化为 `WNS=-2.099 ns`、`TNS=-235.603 ns`、`WHS=+0.029 ns`，不满足 `-1 ns` 准入门限。面积方面 `u_core=8492 LUT`，仍在 9500 LUT 内；但顶层为 `12627 LUT / 2266 LUTRAM / 7063 FF`，相对直接模式 `12375 / 2210 / 6822` 增加 `252 LUT / 56 LUTRAM / 241 FF`。最差路径为 LSU input FIFO empty 寄存器到 IFU PC 寄存器，`-2.099 ns`，说明该组合增加了跨核前端控制布线压力而非切断关键锥。
+
+作为独立开关的正向候选，`M0_PP=1`（其余三个外部功能关闭）已完成完整拼接综合：`WNS=-0.655 ns`、`TNS=-89.631 ns`、`WHS=+0.029 ns`，相比直接模式的 `-0.724 ns` 改善 `0.069 ns`，同时通过 `-1 ns` synth 门限。`u_core=8546 LUT`（总量仍低于 9500），顶层为 `12390 LUT / 2210 LUTRAM / 6886 FF`，相对直接模式仅增加 `15 LUT / 0 LUTRAM / 64 FF`。最差路径仍是 LSU split-load valid 到 IDU reserve-stack CE，WNS `-0.655 ns`。
+
+该候选随后已运行完整原生 `make vivado_alkaid_soc_impl`。布线后为 `WNS=-0.867 ns`、`TNS=-111.728 ns`、`WHS=+0.038 ns`；post-route phys-opt 曾将 WNS 改善至 `-0.764 ns`，但 Vivado 2024.2 随后 SIGSEGV，未产出最终 post-phys 报告。故 M0 buffer 的实现时序仍未通过，不能进入性能模式。报告和日志位于 `build/vivado_a200t_matrix/p5_m0pp_only_full/soc/rv_test.runs/impl_1/`。
+
+因此外部 cache/pingpong 当前均不进入性能模式。保留的通用改动仅为 pingpong 的前向请求缓冲、B/R 响应默认直通（`RESPONSE_STAGES=0`）；cache 命中固定走注册响应，不再保留同周期响应或 fall-through 设计。未验证的 M1 地址准入、fall-through 与放宽序列化改动均已撤回。
+
 ## 4. CoreMark 跑分、IPC 与分支预测
 
 下表是最终对外使用的 CoreMark 结果。性能模式全部采用 `ENABLE_ZBC=1` 的 chunk16 实现；基础模式保持 `ENABLE_ZBC=0`。分支预测准确率在 CoreMark 的计时区间采样，计算式为 `(cond - false_pos - false_neg) / cond`。
@@ -100,6 +155,8 @@ Vivado 历史矩阵结果位于 `build/vivado_a200t_matrix/<配置>/`：
 - `alkaid_impl_reports/current/` 或 P3 基础配置的 `impl/`：实现后时序和面积报告。
 - `logs/vivado_flow.log`：完整 Vivado 流程日志。
 - P5 历史性能重跑报告：`build/vivado_a200t_matrix/p5_perf_150m_rerun/alkaid_impl_reports/rerun_routed/`；原历史报告仍保留在 `build/vivado_a200t_matrix/p5_perf_150m/alkaid_impl_reports/recovered/`。
+- P5 `M0_PP=1 + I$64` A/B 的完整拼接综合：`build/vivado_a200t_matrix/p5_m0pp_icache64_full/reports/synth/`；该组合不满足 CoreMark 和综合时序门限。
+- P5 `M0_PP=1` 的完整实现：`build/vivado_a200t_matrix/p5_m0pp_only_full/soc/rv_test.runs/impl_1/`；布线后时序未通过，post-route phys-opt 异常退出。
 
 最终 Zbc 性能的 CoreMark、反汇编和 ISA 日志分别位于：
 

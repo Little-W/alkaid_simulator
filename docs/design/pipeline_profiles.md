@@ -34,12 +34,13 @@ with `PIPELINE_STAGES=3`, `DUMPWAVE=0`, `XLEN=32`, and
 the screening build; the benchmark binary itself was compiled with `-O3`.
 It reached `crcfinal = 0xe714` and Program Done after 351102 cycles.
 
-The Make profile also derives `PIPELINE_TARGET_CLK_MHZ`,
-`PIPELINE_TARGET_CLK_PERIOD_NS`, and `PIPELINE_LUT_LIMIT`. The
-`vivado_alkaid_soc_create_project` target programs the KC705 clock wizard from
-the 100 MHz board clock to the selected profile frequency. Candidate builds
-must still override the project and IP-repository paths so that concurrent
-profiles never share generated IP state.
+The Make profile selects `PIPELINE_TARGET_CLK_MHZ` and
+`PIPELINE_LUT_LIMIT`. The `vivado_alkaid_soc_create_project` target programs
+the A200T clock wizard from the board clock to the selected core frequency;
+the complete design is timed against Vivado's generated-clock constraint, not
+a hand-written core-period XDC. Candidate builds must still override the
+project and IP-repository paths so that concurrent profiles never share
+generated IP state.
 
 ## Acceptance matrix
 
