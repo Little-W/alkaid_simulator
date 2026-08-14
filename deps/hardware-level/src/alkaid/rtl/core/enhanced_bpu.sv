@@ -722,6 +722,42 @@ module enhanced_bpu #(
                 wire [TAGE_ENTRY_WIDTH-1:0] tage_ram_write_entry =
                     tage_init_done ? tage_wr_entry_q[table_t] :
                     {TAGE_ENTRY_WIDTH{1'b0}};
+                // A 128-entry LUTRAM implements logical index bit 6 as the
+                // 64-entry bank select.  Move bit 1 there consistently for
+                // every RAM port so the qGHR-derived bit does not fan out to
+                // the low-address RAMD64E pins.  This is a pure permutation:
+                // reads, training reads, normal writes, and initialization
+                // writes all use the same physical order.
+                wire [TAGE_INDEX_WIDTH-1:0] tage_ram_pred_addr;
+                wire [TAGE_INDEX_WIDTH-1:0] tage_ram_update_addr;
+                wire [TAGE_INDEX_WIDTH-1:0] tage_ram_write_addr;
+                for (genvar ram_addr_bit = 0;
+                     ram_addr_bit < TAGE_INDEX_WIDTH;
+                     ram_addr_bit = ram_addr_bit + 1) begin : gen_tage_ram_addr_bit
+                    if ((TAGE_INDEX_WIDTH >= 7) && (ram_addr_bit == 1)) begin
+                        assign tage_ram_pred_addr[ram_addr_bit] =
+                            tage_idx[table_t][TAGE_INDEX_WIDTH-1];
+                        assign tage_ram_update_addr[ram_addr_bit] =
+                            upd_idx[table_t][TAGE_INDEX_WIDTH-1];
+                        assign tage_ram_write_addr[ram_addr_bit] =
+                            tage_ram_write_idx[TAGE_INDEX_WIDTH-1];
+                    end else if ((TAGE_INDEX_WIDTH >= 7) &&
+                                 (ram_addr_bit == (TAGE_INDEX_WIDTH - 1))) begin
+                        assign tage_ram_pred_addr[ram_addr_bit] =
+                            tage_idx[table_t][1];
+                        assign tage_ram_update_addr[ram_addr_bit] =
+                            upd_idx[table_t][1];
+                        assign tage_ram_write_addr[ram_addr_bit] =
+                            tage_ram_write_idx[1];
+                    end else begin
+                        assign tage_ram_pred_addr[ram_addr_bit] =
+                            tage_idx[table_t][ram_addr_bit];
+                        assign tage_ram_update_addr[ram_addr_bit] =
+                            upd_idx[table_t][ram_addr_bit];
+                        assign tage_ram_write_addr[ram_addr_bit] =
+                            tage_ram_write_idx[ram_addr_bit];
+                    end
+                end
                 wire tage_pred_forward =
                     tage_init_done && tage_wr_q[table_t] &&
                     (tage_wr_idx_q[table_t] == tage_idx[table_t]);
@@ -737,11 +773,11 @@ module enhanced_bpu #(
                 ) u_tage_ram (
                     .clk            (clk),
                     .write_enable_i (tage_ram_write_enable),
-                    .write_addr_i   (tage_ram_write_idx),
+                    .write_addr_i   (tage_ram_write_addr),
                     .write_data_i   (tage_ram_write_entry),
-                    .read0_addr_i   (tage_idx[table_t]),
+                    .read0_addr_i   (tage_ram_pred_addr),
                     .read0_data_o   (tage_pred_entry_mem),
-                    .read1_addr_i   (upd_idx[table_t]),
+                    .read1_addr_i   (tage_ram_update_addr),
                     .read1_data_o   (tage_update_entry_mem)
                 );
 

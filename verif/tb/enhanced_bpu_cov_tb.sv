@@ -30,6 +30,7 @@ module enhanced_bpu_cov_tb;
     logic real_taken_i;
     logic update_backward_i;
     logic [1:0] update_ghr_i;
+    logic [6:0] p5_tage_force_idx;
 
     wire no_tage_branch_taken_o;
     wire [`INST_ADDR_WIDTH-1:0] no_tage_branch_addr_o;
@@ -159,8 +160,10 @@ module enhanced_bpu_cov_tb;
         .update_backward_i(update_backward_i), .update_ghr_i(update_ghr_i)
     );
 
-    // This specialization reaches the non-compressed 128-entry index-fold
-    // implementation.  It deliberately shares the directed traffic above.
+    // This specialization reaches the non-compressed P5-shaped 128-entry
+    // TAGE implementation.  It deliberately shares the directed traffic
+    // above so its physical RAM address permutation is exercised in normal
+    // prediction, training, forwarding, and initialization traffic.
     enhanced_bpu #(
         .ENABLE_C(1'b0),
         .BPU_BTB_SETS(128),
@@ -171,14 +174,14 @@ module enhanced_bpu_cov_tb;
         .BPU_LOOP_TAG_WIDTH(2),
         .BPU_LOOP_COUNT_WIDTH(2),
         .BPU_ENH_RAS_DEPTH(0),
-        .ENABLE_BPU_TAGE(1'b0),
-        .BPU_TAGE_TABLES(2),
-        .BPU_TAGE_ENTRIES(2),
-        .BPU_TAGE_TAG_WIDTH(2),
-        .BPU_TAGE_HIST0(1),
-        .BPU_TAGE_HIST1(2),
-        .BPU_TAGE_HIST2(3),
-        .BPU_TAGE_HIST3(4)
+        .ENABLE_BPU_TAGE(1'b1),
+        .BPU_TAGE_TABLES(4),
+        .BPU_TAGE_ENTRIES(128),
+        .BPU_TAGE_TAG_WIDTH(7),
+        .BPU_TAGE_HIST0(4),
+        .BPU_TAGE_HIST1(8),
+        .BPU_TAGE_HIST2(12),
+        .BPU_TAGE_HIST3(16)
     ) u_index_fold (
         .clk(clk), .rst_n(rst_n), .pc_i(pc_i),
         .pc_valid_i(pc_valid_i),
@@ -319,6 +322,59 @@ module enhanced_bpu_cov_tb;
                       u_tage.gen_tage.tage_upd_valid[3]);
             check32("TAGE same-index committed weak taken", 32'd2,
                     {30'd0, u_tage.gen_tage.tage_upd_ctr[3]});
+        end
+    endtask
+
+    task automatic check_p5_tage_ram_address_permutation;
+        logic [6:0] logical_idx;
+        logic [6:0] physical_idx;
+        integer swap_case;
+        begin
+            for (swap_case = 0; swap_case < 4; swap_case = swap_case + 1) begin
+                logical_idx = 7'b0010100;
+                logical_idx[1] = swap_case[0];
+                logical_idx[6] = swap_case[1];
+                physical_idx = {logical_idx[1], logical_idx[5:2],
+                                logical_idx[6], logical_idx[0]};
+
+                p5_tage_force_idx = logical_idx;
+                force u_index_fold.gen_tage.tage_idx[0] = p5_tage_force_idx;
+                force u_index_fold.gen_tage.upd_idx[0] = p5_tage_force_idx;
+                force u_index_fold.gen_tage.gen_tage_table[0].tage_ram_write_idx =
+                    p5_tage_force_idx;
+                #1;
+                check32("P5 TAGE prediction address permutation",
+                        {25'b0, physical_idx},
+                        {25'b0,
+                         u_index_fold.gen_tage.gen_tage_table[0].tage_ram_pred_addr});
+                check32("P5 TAGE training-read address permutation",
+                        {25'b0, physical_idx},
+                        {25'b0,
+                         u_index_fold.gen_tage.gen_tage_table[0].tage_ram_update_addr});
+                check32("P5 TAGE normal-write address permutation",
+                        {25'b0, physical_idx},
+                        {25'b0,
+                         u_index_fold.gen_tage.gen_tage_table[0].tage_ram_write_addr});
+                release u_index_fold.gen_tage.tage_idx[0];
+                release u_index_fold.gen_tage.upd_idx[0];
+                release u_index_fold.gen_tage.gen_tage_table[0].tage_ram_write_idx;
+            end
+
+            logical_idx = 7'b0010100;
+            logical_idx[1] = 1'bx;
+            logical_idx[6] = 1'bz;
+            physical_idx = {logical_idx[1], logical_idx[5:2],
+                            logical_idx[6], logical_idx[0]};
+            p5_tage_force_idx = logical_idx;
+            force u_index_fold.gen_tage.tage_init_done = 1'b0;
+            force u_index_fold.gen_tage.tage_init_idx = p5_tage_force_idx;
+            #1;
+            check32("P5 TAGE initialization address preserves X/Z",
+                    {25'b0, physical_idx},
+                    {25'b0,
+                     u_index_fold.gen_tage.gen_tage_table[0].tage_ram_write_addr});
+            release u_index_fold.gen_tage.tage_init_idx;
+            release u_index_fold.gen_tage.tage_init_done;
         end
     endtask
 
@@ -522,6 +578,9 @@ module enhanced_bpu_cov_tb;
         // Let the 128-entry index-fold instance complete its deterministic
         // BTB initialization sweep before training directed entries.
         repeat (132) @(posedge clk);
+        check_bit("P5 TAGE initialization completes", 1'b1,
+                  u_index_fold.gen_tage.tage_init_done);
+        check_p5_tage_ram_address_permutation();
 
         train_tage_same_index_back_to_back();
 
