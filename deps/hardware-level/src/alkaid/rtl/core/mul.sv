@@ -24,22 +24,17 @@
 
 `include "defines.svh"
 
-/*
- 16x16 分段流水乘法器。
- RV32 使用 4 个 partial product 并在 s2 后寄存归约输出；RV64 使用 16 个 partial
- product，并增加一级 row-sum 寄存器，避免单个 64x64 乘法器和过长累加链。
-*/
+// 乘法器按 16x16 分段计算部分积，在 s2 后寄存归约结果，并用行和寄存器避免单个宽乘法器和过长累加链
 module mul #(
     // 默认面积配置在RV32下复用一个DSP完成四次16x16部分积计算，
-    // 并增加一个具有弹性缓冲的17x17低位快速DSP。
+    // 并增加一个具有弹性缓冲的17x17低位快速DSP
     parameter bit AREA_OPT = 1'b0,
-    // 默认RV64实现不变；该参数允许验证分段RV64实现。
+    // 默认RV64实现不变；该参数允许验证分段RV64实现
     parameter bit USE_SEGMENTED_RV64 = 1'b0,
-    // P3 has a relaxed clock target and retains the normal EX->WBU result
-    // boundary.  In RV32 it can therefore use one registered, full-product
-    // DSP result instead of the iterative/fast-low control machine.
+    // P3 的时钟目标较宽松，仍保留正常 EX 到 WBU 的结果寄存位置
+    // 因此 RV32 可使用一拍寄存的完整 DSP 乘积，而无需迭代和快速低位控制状态机
     parameter bit SINGLE_CYCLE_RV32 = 1'b0,
-    // P3 retains only the transport ID; WBU retrieves rd from HDU's tag map.
+    // P3 仅保留传输编号，WBU 从 HDU 编号表取得目的寄存器
     parameter bit COMPACT_STAGE3_WADDR = 1'b0
 ) (
     input wire clk,
@@ -48,10 +43,8 @@ module mul #(
     // 来自执行单元的输入
     input wire [ `REG_DATA_WIDTH-1:0] multiplicand_i,  // 被乘数
     input wire [ `REG_DATA_WIDTH-1:0] multiplier_i,    // 乘数
-    // Compact request token used only to clock the fast DSP operand
-    // registers. It may also cover a request which takes the slow lane;
-    // writing unused operands is harmless and keeps the DSP clock enables
-    // independent of the wide fast-lane classification.
+    // 紧凑请求有效位只驱动快速 DSP 操作数寄存器它也可以覆盖慢速请求；写入未使用
+    // 操作数没有影响，并使 DSP 时钟使能不依赖宽快速分类结果
     input wire                        operand_capture_i,
     input wire                        valid_in,        // 输入有效信号
     input wire                        ctrl_ready_i,    // 控制器准备好信号
@@ -65,15 +58,16 @@ module mul #(
     output logic [ `REG_ADDR_WIDTH-1:0] reg_waddr_o,  // 写回地址输出
     output logic [`COMMIT_ID_WIDTH-1:0] commit_id_o,  // 提交ID输出
     output wire                         ready_o,      // 输入接收就绪
-    // The RV32 fast and slow lanes have different availability conditions.
-    // Publish both compact state-only tokens so a buffered request can test
-    // readiness without feeding its wide operand data back into global stall.
+    // RV32 快速和慢速通道的可用条件不同公布两个仅含状态的有效位，使缓冲请求能检查
+    // 就绪状态而不把宽操作数数据反馈到全局停顿控制
     output wire                         fast_ready_o,
     output wire                         slow_ready_o
 );
 
+    // 根据数据宽度和参数选择迭代或分段实现；各分支接口保持一致
     generate
         if ((`REG_DATA_WIDTH == 64) && !USE_SEGMENTED_RV64) begin : gen_rv64_iter
+            // 默认 RV64 迭代器逐行逐列累加 16 位部分积，优先控制高位乘法的组合面积
             localparam int CHUNK_WIDTH = 16;
             localparam int PRODUCT_WIDTH = 128;
             localparam int PART_WIDTH = 32;
@@ -82,6 +76,7 @@ module mul #(
             localparam [1:0] ST_ITER = 2'd1;
             localparam [1:0] ST_RESULT = 2'd2;
 
+            // RV64 迭代状态记录当前 16 位行列位置，避免一次形成完整 64 位乘积
             reg [1:0] state_q;
             reg [3:0] op_q;
             reg result_sign_q;
@@ -104,6 +99,7 @@ module mul #(
             wire [63:0] multiplier_abs =
                 mplier_is_neg ? (~multiplier_i + 64'd1) : multiplier_i;
 
+            // 字操作结果需要在 RV64 输出端符号扩展，局部函数避免多个状态重复拼接
             function automatic [63:0] sext32;
                 input [31:0] data;
                 begin
@@ -136,6 +132,7 @@ module mul #(
                 end
             endfunction
 
+            // 每轮只取一个 16 位乘数和被乘数片段，部分积扩展后累加到统一寄存器
             function automatic [15:0] select_chunk64;
                 input [63:0] data;
                 input [1:0] idx;
@@ -186,6 +183,7 @@ module mul #(
                 end
             endfunction
 
+            // 低位乘法可直接使用快速阶段，高位乘法进入部分积累加流程
             wire fast_low_op = (op_i == 4'b0011);
             wire input_fire = valid_in && ready_o;
             wire [63:0] fast_low_result =
@@ -203,6 +201,8 @@ module mul #(
             assign slow_ready_o = fast_ready_o;
             assign ready_o = fast_ready_o;
 
+            // 状态机只控制接收、累加和结果保持，输出 valid 等待写回端确认
+            // 迭代状态机在写回端接收结果前保持 valid，防止下一请求覆盖完成乘积
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     state_q <= ST_IDLE;
@@ -243,6 +243,7 @@ module mul #(
                 end
             end
 
+            // 数据寄存器与状态分离更新，单拍只完成一项部分积或行列计数变化
             always_ff @(posedge clk) begin
                 unique case (state_q)
                     ST_IDLE: begin
@@ -289,12 +290,9 @@ module mul #(
                 endcase
             end
         end else if (SINGLE_CYCLE_RV32 && (`REG_DATA_WIDTH == 32)) begin : gen_rv32_single_cycle
-            // Form the signedness-selected operands before one 33x33 signed
-            // product.  Unsigned RV32 operands are positive in this 33-bit
-            // representation, while signed operands retain their sign bit.
-            // All four RV32 M-extension variants therefore share exactly one
-            // combinational multiplier/DSP fabric; only the result slice is
-            // selected after the product register.
+            // 在一次 33×33 有符号乘法前先选择操作数符号无符号 RV32 操作数在该
+            // 33 位表示中为正，有符号操作数保留符号位四种 RV32 M 扩展变体因此共享
+            // 同一组合乘法器或 DSP，只在乘积寄存器后选择结果片段
             wire op_mulh = (op_i == 4'b0010);
             wire op_mulhsu = (op_i == 4'b0100);
             wire signed [32:0] multiplicand_ext =
@@ -333,10 +331,10 @@ module mul #(
                 end
             end
         end else if (AREA_OPT) begin : gen_rv32_area_iter
-            // Keep all four iterative phases in one encoded state region.
-            // The phase bits now directly select the two radix-2^16 chunks,
-            // removing the four equality terms that used to feed each DSP
-            // operand mux.  IDLE/HOLD/WAIT remain outside that region.
+            // 面积模式复用一个小乘法步骤，发射级在乘法器忙碌时保持原始请求
+            // 四个迭代阶段使用同一编码状态区域阶段位直接选择两个 radix-2^16 数据块，
+            // 不让四个相等比较项驱动每个 DSP 操作数选择器；IDLE、HOLD、WAIT
+            // 保持在该区域之外
             localparam [2:0] ST_IDLE = 3'b000;
             localparam [2:0] ST_HOLD = 3'b001;
             localparam [2:0] ST_WAIT = 3'b010;
@@ -347,37 +345,26 @@ module mul #(
 
             reg [2:0] state_q;
             reg high_result_q;
-            // Preselect the multiplicand at the phase boundary instead of
-            // putting state_q[1] on the iterative DSP A input.  P00/P01 use
-            // the registered low chunk; the P01 edge loads the already
-            // registered signed high chunk for P10/P11.  This keeps the
-            // original four-cycle schedule while allowing the current chunk
-            // register to sit next to (or map into) the DSP input register.
+            // 在阶段切换时预选被乘数，而不让 state_q[1] 直接驱动迭代 DSP A 输入
+            // P00/P01 使用已寄存低块；P01 时钟沿装入已寄存的有符号高块供 P10/P11 使用
+            // 该方式保持四拍次序，并使当前数据块寄存器贴近或推导为 DSP 输入寄存器
             reg signed [16:0] iter_multiplicand_q;
             reg signed [16:0] high_multiplicand_q;
-            // Preserve both radix-2^16 multiplier chunks while presenting a
-            // separately registered chunk to the iterative DSP.  Only this
-            // 17-bit register drives the DSP B input; the phase-select mux is
-            // moved onto its D input at the preceding phase boundary.
+            // 保留两个 radix-2^16 乘数块，同时向迭代 DSP 提供独立寄存的数据块仅该
+            // 17 位寄存器驱动 DSP B 输入，阶段选择器在前一阶段切换时放在其 D 输入
             reg [15:0] multiplier_low_q;
             reg signed [16:0] multiplier_high_q;
             reg signed [16:0] iter_multiplier_q;
-            // Keep the raw DSP column result in its register.  Radix
-            // alignment is selected on the C-input side in the following
-            // phase, so the multiplier-to-register recurrence has neither a
-            // B-input phase mux nor a post-multiply shift/full-result mux.
+            // 原始 DSP 列结果保存在寄存器中下一阶段在 C 输入侧选择 radix 对齐，
+            // 乘法器到寄存器的递推不再包含 B 输入阶段选择器或乘后移位和完整结果选择器
             reg signed [33:0] column_sum_q;
-            // A second DSP handles the common low-half case when both
-            // operands fit a signed or unsigned 16-bit value.  This elastic
-            // stage is kept separate from the iterative DSP so wide MUL and
-            // all high-half operations still share the original engine.
+            // 第二个 DSP 处理两个操作数均可表示为有符号或无符号 16 位值的常见低半结果
+            // 该弹性阶段与迭代 DSP 分离，使宽 MUL 和所有高半结果仍共享原有执行引擎
             reg fast_valid_q;
             reg signed [16:0] fast_multiplicand_q;
             reg signed [16:0] fast_multiplier_q;
-            // The metadata slot is shared by the fast stage and the one
-            // iterative request.  Only one of them can be accepted on an
-            // edge, and the iterative engine blocks all following inputs
-            // until its result has retired.
+            // input_reg_waddr_q 和 input_commit_id_q 由快速阶段和一条迭代请求共享同一时钟沿仅能接收其中之一，
+            // 迭代引擎会阻止后续输入，直至其结果完成写回
             reg [`REG_ADDR_WIDTH-1:0] input_reg_waddr_q;
             reg [`COMMIT_ID_WIDTH-1:0] input_commit_id_q;
 
@@ -411,11 +398,8 @@ module mul #(
 
             assign fast_ready_o =
                 (state_q == ST_IDLE) && fast_stage_ready;
-            // Publish the same state-only acceptance token for both lanes.
-            // A slow request which arrives while the shared output is busy is
-            // retained in the existing iterative operand registers and waits
-            // in ST_WAIT.  Consequently the wide fast/slow classification no
-            // longer feeds MUL ready, EXU stall, or the global ID hold cone.
+            // 为两路提供相同的仅状态接收有效位共享输出忙碌时到达的慢请求保留在既有迭代操作数寄存器内，
+            // 并在 ST_WAIT 等待因此宽快速/慢速分类不再驱动 MUL 就绪、EXU 停顿或全局 ID 保持组合锥
             assign slow_ready_o = fast_ready_o;
             assign ready_o = fast_ready_o;
 
@@ -424,30 +408,26 @@ module mul #(
             wire slow_input_fire = input_fire && !fast_low_op;
             wire signed [33:0] iter_part_product =
                 iter_multiplicand_q * iter_multiplier_q;
-            // Odd phases consume the signed radix-2^16 carry of the previous
-            // raw sum; even phases consume the complete cross-column sum.
-            // state_q[0] is exactly the odd-phase bit for P01/P11.
+            // 奇数阶段使用前一原始和的有符号 radix-2^16 进位，偶数阶段使用完整跨列和；
+            // state_q[0] 正是 P01/P11 的奇数阶段位
             wire signed [33:0] column_carry =
                 state_q[0] ? (column_sum_q >>> 16) : column_sum_q;
             wire signed [33:0] column_sum_next =
                 iter_part_product + column_carry;
 
+            // 面积模式状态机按低位、高位和结果阶段推进，不实例化吞吐缓冲
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     state_q <= ST_IDLE;
                     valid_o <= 1'b0;
                     fast_valid_q <= 1'b0;
                 end else begin
-                    // Advance and refill the fast lane on the same edge.  A
-                    // free fast stage may also absorb one request while the
-                    // writeback slot is stalled.
+                    // 同一沿推进并重新填充快速路写回槽停顿时，空闲快速级也可接收一项请求
                     if (fast_stage_ready) begin
                         fast_valid_q <= fast_input_fire;
                     end
 
-                    // Fast results use the shared output register.  Slow
-                    // requests are accepted only after older fast results
-                    // have retired, preserving issue order across lanes.
+                    // 快速结果使用共享输出寄存器仅在较早快速结果退休后接收慢请求，保持各路间发射顺序
                     if (ctrl_ready_i) begin
                         valid_o <= 1'b0;
                         if ((state_q == ST_IDLE) && fast_valid_q) begin
@@ -485,10 +465,8 @@ module mul #(
                                     1'b0, multiplier_i[15:0]
                                 });
                                 column_sum_q <= 34'sd0;
-                                // Starting the DSP phases is safe only after
-                                // every older output has left the shared result
-                                // register.  The request itself is already
-                                // accepted and captured on this edge.
+                                // 仅在全部较早输出离开共享结果寄存器后启动 DSP 阶段才安全；
+                                // 请求本身已在该沿接收并捕获
                                 state_q <= (!fast_valid_q && ctrl_ready_i) ?
                                            ST_P00 : ST_WAIT;
                             end
@@ -550,8 +528,7 @@ module mul #(
             end
 
             always_ff @(posedge clk) begin
-                // Keep wide fast/slow classification off the inferred DSP
-                // clock enable, matching the throughput implementation.
+                // 宽快速/慢速分类不进入推断 DSP 时钟使能，与吞吐实现保持一致
                 if (operand_capture_i && fast_stage_ready) begin
                     fast_multiplicand_q <= fast_low_multiplicand;
                     fast_multiplier_q <= fast_low_multiplier;
@@ -563,14 +540,17 @@ module mul #(
                 end
             end
         end else begin : gen_segmented
+            // 吞吐模式把部分积寄存后再求和，快速低位操作可绕过慢速行累加
             localparam int CHUNK_WIDTH = 16;
             localparam int CHUNK_COUNT = `REG_DATA_WIDTH / CHUNK_WIDTH;
             localparam int PART_COUNT = CHUNK_COUNT * CHUNK_COUNT;
             localparam int PRODUCT_WIDTH = 2 * `REG_DATA_WIDTH;
-            // Every chunk carries an explicit sign-extension bit.  This lets
-            // signed high-half operations use a direct radix-2^16 expansion
-            // instead of taking a full-width absolute value before the DSPs.
+            // 每个分块携带显式符号扩展位，使有符号高半操作使用直接 radix-2^16 展开，
+            // 不必在 DSP 前计算全宽绝对值
             localparam int PART_WIDTH = 2 * (CHUNK_WIDTH + 1);
+            // 最高部分积移至乘积最高位，其两个符号扩展位超出该乘积，绝不会影响 MUL/MULH 结果
+            // 仅保存有意义位，不依赖 Vivado 从最终 DSP 结果寄存器修剪两位
+            localparam int TOP_PART_WIDTH = PART_WIDTH - 2;
 
             localparam [1:0] ST_IDLE = 2'd0;
             localparam [1:0] ST_MUL = 2'd1;
@@ -581,30 +561,40 @@ module mul #(
             reg [3:0] op_q;
             reg [`REG_ADDR_WIDTH-1:0] reg_waddr_q;
             reg [`COMMIT_ID_WIDTH-1:0] commit_id_q;
-            // Fast low multiplies use a one-entry elastic input stage.  Keeping
-            // the 17-bit operands here breaks the dispatch payload -> DSP ->
-            // result register path while still allowing one request per cycle.
+            // 快速低半乘法使用单项弹性输入级将 17 位操作数保留在此可切断发射数据项至 DSP 再至结果寄存器的长路径，
+            // 同时仍允许每拍一项请求
             reg fast_valid_q;
             reg signed [16:0] fast_multiplicand_q;
             reg signed [16:0] fast_multiplier_q;
             reg [`REG_ADDR_WIDTH-1:0] fast_reg_waddr_q;
             reg [`COMMIT_ID_WIDTH-1:0] fast_commit_id_q;
-            // Slow/high-half operations first terminate the raw operands in
-            // local chunk registers.  Signedness is applied independently to
-            // the most-significant chunk on the following cycle.  Besides
-            // preserving the existing pipeline, this avoids a bypass-fed
-            // 32-bit absolute-value carry chain on the DSP input register.
+            // 慢速/高半操作先在本地分块寄存器保存原始操作数，下一拍独立对最高分块施加符号属性
+            // 除保持既有流水外，还避免旁路驱动的 32 位绝对值进位链进入 DSP 输入寄存器
             reg slow_mcand_signed_q;
             reg slow_mplier_signed_q;
             reg [CHUNK_WIDTH-1:0] slow_multiplicand_chunk_q[0:CHUNK_COUNT-1];
             reg [CHUNK_WIDTH-1:0] slow_multiplier_chunk_q[0:CHUNK_COUNT-1];
-            reg signed [PART_WIDTH-1:0] part_product_q[0:PART_COUNT-1];
-            reg [PRODUCT_WIDTH-1:0] row_sum_q[0:CHUNK_COUNT-1];
+            reg signed [PART_WIDTH-1:0] part_product_q[0:PART_COUNT-2];
+            reg [TOP_PART_WIDTH-1:0] part_product_top_q;
+            wire signed [PART_WIDTH-1:0] part_product[0:PART_COUNT-1];
+            wire [PRODUCT_WIDTH-1:0] segmented_product;
+
+            for (genvar part = 0; part < PART_COUNT; part = part + 1) begin : gen_part_product_view
+                if (part == PART_COUNT-1) begin : gen_top_part
+                    // 被丢弃高位会移出乘积宽度，因此该部分积寄存器刻意使用零扩展而非有符号再扩展
+                    assign part_product[part] =
+                        {{(PART_WIDTH-TOP_PART_WIDTH){1'b0}},
+                         part_product_top_q};
+                end else begin : gen_regular_part
+                    assign part_product[part] = part_product_q[part];
+                end
+            end
 
             wire op_mulh = (op_i == 4'b0010);
             wire op_mulhsu = (op_i == 4'b0100);
             wire mcand_signed = op_mulh | op_mulhsu;
             wire mplier_signed = op_mulh;
+            // 分段实现把操作数划分为较小乘法块，RV64 时再通过行累加得到完整结果
             function automatic [`REG_DATA_WIDTH-1:0] sext32;
                 input [31:0] data;
                 begin
@@ -666,6 +656,63 @@ module mul #(
                 end
             endfunction
 
+            // RV64 需要寄存的行归约级；RV32 由四个部分积直接得到最终结果将 RV64 专用状态置于独立生成分支，
+            // 使 RV32 引擎不生成可证明永不读取的寄存器
+            // RV64 行累加寄存器把十六个部分积分批相加，避免单拍大型加法树
+            if (`REG_DATA_WIDTH == 64) begin : gen_row_sum_accumulator
+                reg [PRODUCT_WIDTH-1:0] row_sum_q[0:CHUNK_COUNT-1];
+                reg [PRODUCT_WIDTH-1:0] row_sum_comb;
+
+                always_ff @(posedge clk) begin
+                    if (state_q == ST_ROW) begin
+                        for (int unsigned row = 0;
+                             row < CHUNK_COUNT;
+                             row++) begin
+                            logic [PRODUCT_WIDTH-1:0] row_sum;
+
+                            row_sum = {PRODUCT_WIDTH{1'b0}};
+                            for (int unsigned col = 0;
+                                 col < CHUNK_COUNT;
+                                 col++) begin
+                                row_sum = row_sum + extend_part(
+                                    part_product[(row*CHUNK_COUNT)+col],
+                                    row + col);
+                            end
+                            row_sum_q[row] <= row_sum;
+                        end
+                    end
+                end
+
+                always_comb begin
+                    row_sum_comb = {PRODUCT_WIDTH{1'b0}};
+                    for (int unsigned row = 0;
+                         row < CHUNK_COUNT;
+                         row++) begin
+                        row_sum_comb = row_sum_comb + row_sum_q[row];
+                    end
+                end
+                assign segmented_product = row_sum_comb;
+            end else begin : gen_direct_product_accumulator
+                reg [PRODUCT_WIDTH-1:0] direct_product_comb;
+
+                always_comb begin
+                    direct_product_comb = {PRODUCT_WIDTH{1'b0}};
+                    for (int unsigned row = 0;
+                         row < CHUNK_COUNT;
+                         row++) begin
+                        for (int unsigned col = 0;
+                             col < CHUNK_COUNT;
+                             col++) begin
+                            direct_product_comb = direct_product_comb +
+                                extend_part(
+                                    part_product[(row*CHUNK_COUNT)+col],
+                                    row + col);
+                        end
+                    end
+                end
+                assign segmented_product = direct_product_comb;
+            end
+
             wire low_result_op =
                 ((`REG_DATA_WIDTH == 32) && ((op_i == 4'b0001) || (op_i == 4'b0011))) ||
                 ((`REG_DATA_WIDTH == 64) && (op_i == 4'b0011));
@@ -697,9 +744,7 @@ module mul #(
             wire signed [33:0] fast_product =
                 fast_multiplicand_q * fast_multiplier_q;
 
-            // ctrl_ready_i means that the output register is empty or is being
-            // consumed this cycle.  The input stage can be refilled on the same
-            // edge on which its previous request advances to the output.
+            // ctrl_ready_i 表示输出寄存器为空或本拍将被使用前一请求推进到输出的同一沿可重新填充输入级
             wire fast_stage_ready = !fast_valid_q || ctrl_ready_i;
             assign fast_ready_o = (state_q == ST_IDLE) && fast_stage_ready;
             assign slow_ready_o =
@@ -708,18 +753,20 @@ module mul #(
             wire fast_input_fire = input_fire && fast_low_op;
             wire slow_input_fire = input_fire && !fast_low_op;
 
+            // 分段状态机的慢路径复用部分积寄存器，避免复制大量并行乘法资源
+            // 分段主状态机协调快速结果、慢速部分积和写回背压，维护唯一活动请求
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     state_q <= ST_IDLE;
                     valid_o <= 1'b0;
                     fast_valid_q <= 1'b0;
                 end else begin
-                    // Elastic fast stage: advance and refill on the same edge.
+                    // 弹性快速级：同一沿推进并重新填充
                     if (fast_stage_ready) begin
                         fast_valid_q <= fast_input_fire;
                     end
 
-                    // Retire or replace the output slot whenever it is ready.
+                    // 输出槽就绪时完成退休或替换
                     if (ctrl_ready_i) begin
                         valid_o <= 1'b0;
                         if ((state_q == ST_IDLE) && fast_valid_q) begin
@@ -755,12 +802,10 @@ module mul #(
                 end
             end
 
+            // 操作数、input_reg_waddr_q 和 input_commit_id_q 在接收拍锁存，后续分段计算不再依赖发射级输入变化
             always_ff @(posedge clk) begin
-                // fast_input_fire includes sext/zext checks over both wide
-                // operands. Do not put that data classification on the
-                // inferred DSP CEs. Every accepted fast request is covered by
-                // operand_capture_i, while an extra capture remains invisible
-                // unless fast_valid_q is set.
+                // fast_input_fire 包含两个宽操作数的 sext/zext 检查数据分类不进入推断 DSP CE
+                // 每个已接收快速请求均由 operand_capture_i 覆盖，而额外捕获在 fast_valid_q 置位前不可见
                 if (operand_capture_i && fast_stage_ready) begin
                     fast_multiplicand_q <= fast_low_multiplicand;
                     fast_multiplier_q   <= fast_low_multiplier;
@@ -799,49 +844,32 @@ module mul #(
                     ST_MUL: begin
                         for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
                             for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
-                                part_product_q[(row*CHUNK_COUNT)+col] <=
-                                    multiply_chunks(
-                                        slow_multiplicand_chunk_q[row],
-                                        row == (CHUNK_COUNT-1),
-                                        slow_mcand_signed_q,
-                                        slow_multiplier_chunk_q[col],
-                                        col == (CHUNK_COUNT-1),
-                                        slow_mplier_signed_q);
+                                logic signed [PART_WIDTH-1:0] chunk_product;
+
+                                chunk_product = multiply_chunks(
+                                    slow_multiplicand_chunk_q[row],
+                                    row == (CHUNK_COUNT-1),
+                                    slow_mcand_signed_q,
+                                    slow_multiplier_chunk_q[col],
+                                    col == (CHUNK_COUNT-1),
+                                    slow_mplier_signed_q);
+                                if ((row == (CHUNK_COUNT-1)) &&
+                                    (col == (CHUNK_COUNT-1))) begin
+                                    part_product_top_q <=
+                                        chunk_product[TOP_PART_WIDTH-1:0];
+                                end else begin
+                                    part_product_q[(row*CHUNK_COUNT)+col] <=
+                                        chunk_product;
+                                end
                             end
                         end
                     end
 
                     ST_ROW: begin
-                        for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
-                            logic [PRODUCT_WIDTH-1:0] row_sum;
-
-                            row_sum = {PRODUCT_WIDTH{1'b0}};
-                            for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
-                                row_sum = row_sum +
-                                    extend_part(part_product_q[(row*CHUNK_COUNT)+col], row + col);
-                            end
-                            row_sum_q[row] <= row_sum;
-                        end
                     end
 
                     ST_RESULT: begin
-                        logic [PRODUCT_WIDTH-1:0] product;
-
-                        product = {PRODUCT_WIDTH{1'b0}};
-                        if (`REG_DATA_WIDTH == 64) begin
-                            for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
-                                product = product + row_sum_q[row];
-                            end
-                        end else begin
-                            for (int unsigned row = 0; row < CHUNK_COUNT; row++) begin
-                                for (int unsigned col = 0; col < CHUNK_COUNT; col++) begin
-                                    product = product +
-                                        extend_part(part_product_q[(row*CHUNK_COUNT)+col], row + col);
-                                end
-                            end
-                        end
-
-                        result_o    <= select_result(op_q, product);
+                        result_o    <= select_result(op_q, segmented_product);
                         reg_waddr_o <= reg_waddr_q;
                         commit_id_o <= commit_id_q;
                     end

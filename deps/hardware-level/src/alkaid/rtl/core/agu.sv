@@ -22,8 +22,10 @@
  SOFTWARE.
  */
 
+`timescale 1 ns / 1 ps
 `include "defines.svh"
 
+// AGU 根据译码信息和源操作数生成访存地址及对齐控制
 module agu #(
     parameter bit ENABLE_RV64            = 1'b0,
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0
@@ -89,7 +91,7 @@ module agu #(
     wire        valid_op = op_mem;
 
     // 存储掩码是低位地址选择后的基础宽度左移，未对齐访问仍由
-    // misaligned_* 信号报告，掩码保持截断后的自然结果。
+    // misaligned_* 信号报告，掩码保持截断后的自然结果
     wire [(`BUS_DATA_WIDTH/8)-1:0] sb_mask;
     wire [(`BUS_DATA_WIDTH/8)-1:0] sh_mask;
     wire [(`BUS_DATA_WIDTH/8)-1:0] sw_mask;

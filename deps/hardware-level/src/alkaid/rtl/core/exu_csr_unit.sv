@@ -26,7 +26,7 @@
 
 // CSR处理单元 - 处理CSR寄存器操作
 module exu_csr_unit (
-    input wire clk,   // 添加时钟信号
+    input wire clk,   // 时钟输入驱动 CSR 单元的时序逻辑
     input wire rst_n,
 
     // 指令和操作数输入

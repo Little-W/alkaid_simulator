@@ -25,6 +25,9 @@
 `include "defines.svh"
 
 // 执行单元顶层模块
+// 执行级汇集 ALU、分支、乘除、CSR 和访存结果，并按提交编号送往写回级
+// 快速结果与多周期结果分别暂存，保证完成时间不同也不会改变架构提交次序
+// 结果选择优先传递来源编号和窄控制位，宽数据在最后一级选择以减轻控制延迟
 module exu #(
     parameter int PIPELINE_STAGES         = 5,
     parameter bit ENABLE_RV64            = 1'b0,
@@ -46,7 +49,7 @@ module exu #(
     input wire clk,
     input wire rst_n,
 
-    // from id_ex
+    // 来自 ID/EX 流水寄存器
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,
     input wire                        inst_len_2_i,
     input wire                        reg_we_i,
@@ -56,31 +59,29 @@ module exu #(
     input wire [ `REG_DATA_WIDTH-1:0] csr_rdata_i,
     input wire                        int_assert_i,
     input wire                        int_jump_i,
-    input wire [`INST_ADDR_WIDTH-1:0] int_addr_i,
     input wire [ `REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
-    // P3-only ownership token: true only if dispatch allocated the current
-    // instruction's HDU transport tag.
+    // P3 专用写回归属有效位：仅当 dispatch 为当前指令分配 HDU 传输编号时为真
     input wire                        stage3_issue_ticket_valid_i,
 
     input wire alu_wb_ready_i,   // ALU写回握手信号
     input wire mul_wb_ready_i,   // MUL写回握手信号
     input wire div_wb_ready_i,   // DIV写回握手信号
     input wire csr_wb_ready_i,   // CSR写回握手信号
-    input wire is_pred_branch_i, // 添加预测分支指令标志输入
+    input wire is_pred_branch_i, // 输入当前指令是否为预测的条件分支
     input wire is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
     input wire pred_taken_i,
     input wire [BPU_GHR_BITS-1:0] pred_ghr_i,
     input wire [`INST_DATA_WIDTH-1:0] inst_i,
 
-    // from regs
+    // 来自通用寄存器堆
     input wire [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,
 
     input wire hazard_stall_i,  // 来自HDU的冒险暂停信号
 
     // 从顶层dispatch接收的信号
-    // dispatch to ALU
+    // 发射到 ALU
     input wire                       req_alu_i,
     input wire [`REG_DATA_WIDTH-1:0] alu_op1_i,
     input wire [`REG_DATA_WIDTH-1:0] alu_op2_i,
@@ -92,7 +93,7 @@ module exu #(
     input wire                         bypass_bank_op2_i,
     input wire                         alu_result_bank_i,
 
-    // dispatch to BJP
+    // 发射到分支跳转单元
     input wire                        req_bjp_i,
     input wire                        bjp_op_jal_i,
     input wire                        bjp_op_beq_i,
@@ -103,7 +104,7 @@ module exu #(
     input wire                        bjp_op_bgeu_i,
     input wire                        bjp_op_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_i,
-    // dispatch to MUL
+    // 发射到乘法单元
     input wire [ `REG_DATA_WIDTH-1:0] mul_op1_i,
     input wire [ `REG_DATA_WIDTH-1:0] mul_op2_i,
     input wire                        mul_op_mul_i,
@@ -116,7 +117,7 @@ module exu #(
     input wire                        req_mul_i,
     input wire [`COMMIT_ID_WIDTH-1:0] mul_commit_id_i,
 
-    // dispatch to DIV
+    // 发射到除法单元
     input wire [ `REG_DATA_WIDTH-1:0] div_op1_i,
     input wire [ `REG_DATA_WIDTH-1:0] div_op2_i,
     input wire                        div_op_div_i,
@@ -127,14 +128,14 @@ module exu #(
     input wire                        req_div_i,
     input wire [`COMMIT_ID_WIDTH-1:0] div_commit_id_i,
 
-    // dispatch to CSR
+    // 发射到 CSR 单元
     input wire                       req_csr_i,
     input wire [`REG_DATA_WIDTH-1:0] csr_op1_i,
     input wire                       csr_csrrw_i,
     input wire                       csr_csrrs_i,
     input wire                       csr_csrrc_i,
 
-    // dispatch to MEM
+    // 发射到访存单元
     input wire                           req_mem_i,
     input wire [   `COMMIT_ID_WIDTH-1:0] mem_commit_id_i,
     input wire                           mem_op_lb_i,
@@ -161,7 +162,7 @@ module exu #(
     input wire                           lsu_hot_cache_hit_i,
     input wire                           lsu_hot_cache_way_i,
 
-    // dispatch to SYS
+    // 发射到系统操作单元
     input wire sys_op_nop_i,
     input wire sys_op_mret_i,
     input wire sys_op_ecall_i,
@@ -172,7 +173,7 @@ module exu #(
     // 访存阻塞信号
     output wire mem_stall_o,
 
-    // to regs
+    // 写回到通用寄存器堆
     output wire [ `REG_DATA_WIDTH-1:0] alu_reg_wdata_o,
     output wire                        alu_reg_we_o,
     output wire [ `REG_ADDR_WIDTH-1:0] alu_reg_waddr_o,
@@ -218,32 +219,22 @@ module exu #(
     output wire                        csr_reg_we_o,
     output wire                        csr_ticket_valid_o,
 
-    // to csr reg
+    // 写回到 CSR 寄存器
     output wire [`REG_DATA_WIDTH-1:0] csr_wdata_o,
     output wire                       csr_we_o,
     output wire [`BUS_ADDR_WIDTH-1:0] csr_waddr_o,
 
-    // to ctrl
+    // 送往全局控制单元
     output wire                        stall_flag_o,
     output wire                        jump_flag_o,
-    output wire [`INST_ADDR_WIDTH-1:0] jump_addr_o,
-    // Expose the resolved BRU lane before the interrupt-address merge.  The
-    // merged outputs above remain the architectural control interface; these
-    // two sideband signals let the IFU PC mux preserve the same interrupt
-    // priority without placing that wide merge on the late branch path.
+    output wire                        flush_flag_o,
+    // BRU 地址单独导出；中断地址直接由 CLINT 送往 IFU，不在 EXU 汇合。
     output wire                        bru_jump_flag_o,
     output wire [`INST_ADDR_WIDTH-1:0] bru_jump_addr_o,
     output wire                        bru_ifu_generic_redirect_o,
-    output wire [`INST_ADDR_WIDTH-1:0] bru_ifu_generic_addr_o,
     output wire                        bru_cond_taken_redirect_o,
     output wire                        bru_cond_rollback_redirect_o,
-    output wire [`INST_ADDR_WIDTH-1:0] bru_cond_taken_addr_o,
-    output wire [`INST_ADDR_WIDTH-1:0] bru_cond_rollback_addr_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_o,
-    output wire                        fast_rollback_valid_o,
-    output wire                        bpu_alt_recovery_valid_o,
-    output wire [`INST_ADDR_WIDTH-1:0] fast_rollback_addr_o,
-    output wire [`INST_ADDR_WIDTH-1:0] fast_rollback_next_addr_o,
     output wire                        bp_update_valid_o,
     output wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_o,
     output wire                        bp_update_taken_o,
@@ -280,7 +271,7 @@ module exu #(
     output wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
                 lsu_hot_cache_meta_fill_beat_o,
 
-    // 添加系统操作信号输出到顶层
+    // 系统操作信号输出到顶层，供 CLINT 识别需要处理的系统指令
     output wire exu_op_ecall_o,
     output wire exu_op_ebreak_o,
     output wire exu_op_mret_o,
@@ -315,9 +306,8 @@ module exu #(
     output wire                       M_AXI_RREADY
 );
     localparam int BUS_BYTES = `BUS_DATA_WIDTH / 8;
-    // The direct P3 profile resolves every data dependency at registered WBU.
-    // Keep the unused result-bank/bypass network out of that elaboration;
-    // P4/P5 retain their existing banked paths.
+    // 直接 P3 配置在已寄存 WBU 处解决每个数据相关性未使用的结果组和旁路网络
+    // 不进入该配置；P4/P5 保留已有分组路径
     localparam bit STAGE3_INTERLOCKED = (PIPELINE_STAGES == 3);
 
     // 内部连线定义
@@ -341,18 +331,12 @@ module exu #(
     wire                        lsu_mem_busy;
 
     wire                        bru_jump_flag;
+    wire                        bru_flush_flag;
     wire [`INST_ADDR_WIDTH-1:0] bru_jump_addr;
     wire                        bru_ifu_generic_redirect;
-    wire [`INST_ADDR_WIDTH-1:0] bru_ifu_generic_addr;
     wire                        bru_cond_taken_redirect;
     wire                        bru_cond_rollback_redirect;
-    wire [`INST_ADDR_WIDTH-1:0] bru_cond_taken_addr;
-    wire [`INST_ADDR_WIDTH-1:0] bru_cond_rollback_addr;
     wire [`INST_ADDR_WIDTH-1:0] bru_jump_sequential_addr;
-    wire                        bru_fast_rollback_valid;
-    wire                        bru_bpu_alt_recovery_valid;
-    wire [`INST_ADDR_WIDTH-1:0] bru_fast_rollback_addr;
-    wire [`INST_ADDR_WIDTH-1:0] bru_fast_rollback_next_addr;
     wire                        bru_bp_update_valid;
     wire [`INST_ADDR_WIDTH-1:0] bru_bp_update_pc;
     wire                        bru_bp_update_taken;
@@ -386,6 +370,10 @@ module exu #(
     wire                        mul_reg_we;
     wire [ `REG_ADDR_WIDTH-1:0] mul_reg_waddr;
     wire [`COMMIT_ID_WIDTH-1:0] mul_commit_id;
+    wire [`COMMIT_ID_WIDTH-1:0] mul_normal_bypass_commit_id;
+    wire                        mul_normal_bypass_valid;
+    wire [`COMMIT_ID_WIDTH-1:0] mul_zbc_bypass_commit_id;
+    wire                        mul_zbc_bypass_valid;
     wire [ `REG_DATA_WIDTH-1:0] div_reg_wdata;
     wire                        div_reg_we;
     wire [ `REG_ADDR_WIDTH-1:0] div_reg_waddr;
@@ -399,26 +387,28 @@ module exu #(
     assign lsu_reg_we_o    = lsu_reg_we;
     assign lsu_reg_waddr_o = lsu_reg_waddr;
     assign lsu_commit_id_o = lsu_commit_id;
-    // ALU results remain direct in P3.  WBU either consumes this current
-    // allocation or captures it into its ticket-qualified skid FIFO.
+    // P3 的 ALU 结果保持直通WBU 要么消费当前分配项，要么将其捕获到受传输编号限定的
+    // 暂存 FIFO
     assign alu_ticket_valid_o = STAGE3_INTERLOCKED &&
                                 stage3_issue_ticket_valid_i;
     assign alu_agu_forward_data_o =
         alu_agu_forward_data[`BUS_ADDR_WIDTH-1:0];
-    assign mul_bypass_valid_o =
-        STAGE3_INTERLOCKED ? 1'b0 : (mul_reg_we && mul_wb_ready_i);
-    assign mul_bypass_commit_id_o = mul_commit_id;
+    // 所有含结果旁路组的配置为 MUL 与 Zbc 使用相同的窄写回归属约定Zbc 写回归属有效位在发射时
+    // 捕获并由本地响应寄存器限定，使相关指令恢复原有结果周期，而不从共享响应选择器
+    // 接收响应目的寄存器地址和 commit_idP3 没有旁路组，保持现有互锁行为
+    assign mul_bypass_valid_o = !STAGE3_INTERLOCKED &&
+        (mul_normal_bypass_valid || mul_zbc_bypass_valid) &&
+        mul_wb_ready_i;
+    assign mul_bypass_commit_id_o = mul_zbc_bypass_valid ?
+        mul_zbc_bypass_commit_id : mul_normal_bypass_commit_id;
     wire bypass_op1_used = !STAGE3_INTERLOCKED && |bypass_src_op1_i;
     wire bypass_op2_used = !STAGE3_INTERLOCKED && |bypass_src_op2_i;
     wire req_alu_exec = req_alu_i;
-    // Dispatch already removes both bypass tokens for JAL/JALR link writes.
-    // Do not re-qualify them here with the branch opcode: that late control
-    // otherwise sits ahead of the operand mux, adder and result selector.
-    // The bypass tokens are payload, while req_alu_exec is the action-valid
-    // qualifier.  Consumers already use alu_reg_we_o/agu_forward_valid_o to
-    // qualify the result, so an invalid or non-ALU payload may produce a
-    // don't-care ALU value without making it architecturally visible.  Keep
-    // the late dispatch-valid bit off the two wide operand/result cones.
+    // dispatch 已为 JAL/JALR 链接写入移除两个旁路有效位EXU 的旁路选择逻辑不再以分支 opcode 限定它们，
+    // 否则该较晚控制会位于操作数选择器、加法器和结果选择器之前旁路有效位属于数据项，
+    // req_alu_exec 是动作有效限定接收端已用 alu_reg_we_o/agu_forward_valid_o 限定结果，
+    // 因此无效或非 ALU 数据项可产生无关 ALU 值但不会在架构上可见较晚 dispatch 有效位
+    // 不应进入两条宽操作数和结果组合锥
     wire alu_pass_op1 = bypass_op1_used;
     wire alu_pass_op2 = bypass_op2_used;
     wire bjp_pass_op1 = 1'b0;
@@ -428,11 +418,9 @@ module exu #(
         req_mem_i && mem_op_store_i && bypass_op2_used;
     wire [`REG_DATA_WIDTH-1:0] bypass_data_op1;
     wire [`REG_DATA_WIDTH-1:0] bypass_data_op2;
-    // Encode the six mutually-exclusive conditional branch operations before
-    // the late bypass-data compare cone.  Mode 00 is also used for bubbles and
-    // JAL/JALR, so stale unqualified dispatch payload cannot assert taken.
-    // Modes 01/10/11 select EQ/signed-LT/unsigned-LT respectively; invert
-    // distinguishes BEQ/BLT/BLTU from BNE/BGE/BGEU.
+    // 在较晚的旁路数据比较组合锥之前编码六种互斥条件分支操作模式 00 也用于气泡与
+    // JAL/JALR，因此未限定的旧 dispatch 数据项不能断言跳转模式 01/10/11 分别选择
+    // 相等、有符号小于、无符号小于；反转位区分 BEQ/BLT/BLTU 和 BNE/BGE/BGEU
     wire [1:0] branch_compare_mode = {
         req_bjp_i & (bjp_op_blt_i | bjp_op_bge_i |
                      bjp_op_bltu_i | bjp_op_bgeu_i),
@@ -446,10 +434,9 @@ module exu #(
     wire alu_compare_lt_signed;
     wire alu_compare_lt_unsigned;
 
-    // P3 and every P4 configuration map BEQ/BNE to SUB and the ordered
-    // branches to SLT/SLTU in dispatch.  Resolve their conditional branches
-    // from the ALU flags, so the bypass-bank comparator is not elaborated for
-    // either shared-ALU profile.  P5 keeps its local redirect cone.
+    // P3 和全部 P4 配置在 dispatch 将 BEQ/BNE 转为 SUB、有序分支转为 SLT/SLTU
+    // 条件分支直接使用 ALU 标志判定，使两种共享 ALU 配置不生成旁路组比较器；P5 保留
+    // 本地跳转修正组合锥
     localparam bit USE_ALU_BRANCH_COMPARE =
         STAGE3_INTERLOCKED || ENABLE_PROFILE4_ALU_BRANCH_COMPARE;
     reg cond_branch_taken_from_alu;
@@ -508,19 +495,16 @@ module exu #(
     // misaligned_fetch信号连线
     wire misaligned_fetch_bru;
     wire link_misaligned_bru;
-    // wire misaligned_fetch_alu; // 目前ALU不产生该信号，仅作为输入
+    // wire misaligned_fetch_alu; // ALU 当前不产生该信号，该端口仅用于保持接口一致
 
     wire lsu_req_mem = req_mem_i;
     wire [`BUS_ADDR_WIDTH-1:0] lsu_mem_addr = mem_addr_i;
     wire [`REG_DATA_WIDTH-1:0] lsu_store_rs2_raw =
         mem_pass_op2 ? bypass_data_op2 : mem_wdata_i;
-    // The operation bits and req_mem_i are fields of the same registered
-    // dispatch payload.  Pass the type fields to LSU unchanged and keep the
-    // request as the sole action qualifier there.  Re-gating every type bit
-    // with req_mem_i made the request token feed store-size/split-mask decode,
-    // then return through hot-cache metadata conflict control.  LSU already
-    // gates all FIFO, split and AXI state with req_mem_i/valid_op, so this does
-    // not expose an operation when the payload is invalid.
+    // 操作位和 req_mem_i 属于同一寄存 dispatch 数据项类型字段原样传给 LSU，
+    // 请求仅在 LSU 中作为动作有效限定若以 req_mem_i 再次限定每个类型位，会使请求
+    // 该访存操作有效状态进入存储大小和拆分掩码译码，再经热表地址冲突控制返回LSU 已用
+    // req_mem_i/valid_op 限定全部 FIFO、拆分和 AXI 状态，因此无效数据项不会暴露操作
     wire agu_mem_op_lb = mem_op_lb_i;
     wire agu_mem_op_lh = mem_op_lh_i;
     wire agu_mem_op_lw = mem_op_lw_i;
@@ -591,6 +575,8 @@ module exu #(
         .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
         .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH),
         .LSU_HOT_CACHE_WAYS    (LSU_HOT_CACHE_WAYS),
+        .PIPELINE_STAGES       (PIPELINE_STAGES),
+        .ENABLE_BPU_ENHANCED   (ENABLE_BPU_ENHANCED),
         .COMPACT_STAGE3_WADDR  (STAGE3_INTERLOCKED)
     ) u_lsu_lsu (
         .clk                         (clk),
@@ -723,6 +709,7 @@ module exu #(
 
     // 分支单元模块例化 - 使用从顶层接收的dispatch信号
     exu_bru #(
+        .PIPELINE_STAGES     (PIPELINE_STAGES),
         .ENABLE_C           (ENABLE_C),
         .ENABLE_BPU_LEGACY  (ENABLE_BPU_LEGACY),
         .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
@@ -755,20 +742,13 @@ module exu #(
         .cond_branch_taken_i  (cond_branch_taken),
         .sys_op_fence_i       (sys_op_fence_i),
         .int_assert_i         (int_assert_i),
-        .int_addr_i           (int_addr_i),
         .jump_flag_o          (bru_jump_flag),
+        .flush_flag_o         (bru_flush_flag),
         .jump_addr_o          (bru_jump_addr),
         .jump_sequential_addr_o(bru_jump_sequential_addr),
         .ifu_generic_redirect_o(bru_ifu_generic_redirect),
-        .ifu_generic_addr_o   (bru_ifu_generic_addr),
         .cond_taken_redirect_o(bru_cond_taken_redirect),
         .cond_rollback_redirect_o(bru_cond_rollback_redirect),
-        .cond_taken_addr_o    (bru_cond_taken_addr),
-        .cond_rollback_addr_o (bru_cond_rollback_addr),
-        .fast_rollback_valid_o(bru_fast_rollback_valid),
-        .bpu_alt_recovery_valid_o(bru_bpu_alt_recovery_valid),
-        .fast_rollback_addr_o (bru_fast_rollback_addr),
-        .fast_rollback_next_addr_o(bru_fast_rollback_next_addr),
         .bp_update_valid_o    (bru_bp_update_valid),
         .bp_update_pc_o       (bru_bp_update_pc),
         .bp_update_taken_o    (bru_bp_update_taken),
@@ -818,14 +798,13 @@ module exu #(
 
     // 乘法单元
     exu_mul #(
-        // The hot-cache profile is the repository's throughput build used by
-        // CoreMark.  Keep its parallel fast-low multiplier unchanged while
-        // allowing the default area profile to reuse one DSP.
+        // 热表配置是仓库用于 CoreMark 的吞吐构建保持其并行快速低位乘法器不变，
+        // 同时允许默认面积配置复用一个 DSP
         .AREA_OPT(!ENABLE_LSU_HOT_CACHE),
-        // P3 retains the normal registered EX-to-WBU result boundary, but
-        // does not need the iterative RV32 control machine.
+        // P3 保留正常寄存的 EX 到 WBU 结果位置，但不需要 RV32 迭代控制状态机
         .SINGLE_CYCLE_RV32(STAGE3_INTERLOCKED && !ENABLE_RV64),
-        .COMPACT_STAGE3_WADDR(STAGE3_INTERLOCKED)
+        .COMPACT_STAGE3_WADDR(STAGE3_INTERLOCKED),
+        .ENABLE_ZBC          (ENABLE_ZBC)
     ) u_mul (
         .clk                    (clk),
         .rst_n                  (rst_n),
@@ -854,7 +833,11 @@ module exu #(
         .reg_we_o               (mul_reg_we),
         .reg_waddr_o            (mul_reg_waddr),
         .commit_id_o            (mul_commit_id),
-        .stage3_ticket_valid_o  (mul_ticket_valid)
+        .stage3_ticket_valid_o  (mul_ticket_valid),
+        .normal_mul_bypass_valid_o(mul_normal_bypass_valid),
+        .normal_mul_bypass_commit_id_o(mul_normal_bypass_commit_id),
+        .zbc_bypass_valid_o     (mul_zbc_bypass_valid),
+        .zbc_bypass_commit_id_o (mul_zbc_bypass_commit_id)
     );
 
     // 除法单元
@@ -900,9 +883,8 @@ module exu #(
     assign lsu_pending_ticket_valid_o = lsu_pending_ticket_valid;
     assign lsu_hot_ticket_valid_o = lsu_hot_ticket_valid;
 
-    // CSR carries no deferred result payload.  Dispatch retains its direct
-    // request until WBU accepts it, so the issue-cycle ticket is its exact
-    // ownership proof.
+    // CSR 不携带延迟结果数据项dispatch 保持直接请求直至 WBU 接收，因此发射拍传输编号
+    // 就是准确的写回归属信息
     assign csr_ticket_valid_o = STAGE3_INTERLOCKED &&
                                 stage3_issue_ticket_valid_i;
 
@@ -911,21 +893,14 @@ module exu #(
     assign stall_flag_o    = mul_stall_flag | div_stall_flag | alu_stall |
                              csr_stall | lsu_mem_stall;
     assign jump_flag_o     = bru_jump_flag || int_jump_i;
-    assign jump_addr_o     = int_jump_i ? int_addr_i : bru_jump_addr;
+    // 中断仍参与取消事件；其地址只在 IFU 的独立中断输入使用。
+    assign flush_flag_o    = bru_flush_flag || int_jump_i;
     assign bru_jump_flag_o = bru_jump_flag;
     assign bru_jump_addr_o = bru_jump_addr;
     assign bru_ifu_generic_redirect_o = bru_ifu_generic_redirect;
-    assign bru_ifu_generic_addr_o = bru_ifu_generic_addr;
     assign bru_cond_taken_redirect_o = bru_cond_taken_redirect;
     assign bru_cond_rollback_redirect_o = bru_cond_rollback_redirect;
-    assign bru_cond_taken_addr_o = bru_cond_taken_addr;
-    assign bru_cond_rollback_addr_o = bru_cond_rollback_addr;
-    assign jump_sequential_addr_o = int_jump_i ?
-        (int_addr_i + `INST_ADDR_WIDTH'd4) : bru_jump_sequential_addr;
-    assign fast_rollback_valid_o = bru_fast_rollback_valid && !int_jump_i;
-    assign bpu_alt_recovery_valid_o = bru_bpu_alt_recovery_valid && !int_jump_i;
-    assign fast_rollback_addr_o = bru_fast_rollback_addr;
-    assign fast_rollback_next_addr_o = bru_fast_rollback_next_addr;
+    assign jump_sequential_addr_o = bru_jump_sequential_addr;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             bp_update_valid_r <= 1'b0;

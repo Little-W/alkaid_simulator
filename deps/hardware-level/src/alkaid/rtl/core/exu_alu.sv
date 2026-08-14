@@ -30,8 +30,7 @@ module exu_alu #(
     parameter bit ENABLE_ZBA  = 1'b0,
     parameter bit ENABLE_ZBB  = 1'b0,
     parameter bit ENABLE_ZBS  = 1'b0,
-    // P3 resolves every destination through the ticket-tag map in WBU.  Do
-    // not keep a parallel five-bit direct-result sidecar in that profile.
+    // P3 经 WBU 的传输编号表解析每个目的寄存器该配置不保留并行五位直连结果的编号和有效位
     parameter bit COMPACT_STAGE3_WADDR = 1'b0
 ) (
     input wire rst_n,
@@ -80,134 +79,6 @@ module exu_alu #(
     wire [`REG_DATA_WIDTH-1:0] mux_op2 =
         alu_pass_op2_i ? alu_result_bypass_op2_i : alu_op2_i;
 
-    function automatic [31:0] reverse_bits32;
-        input [31:0] data;
-        integer i;
-        begin
-            for (i = 0; i < 32; i = i + 1) begin
-                reverse_bits32[i] = data[31-i];
-            end
-        end
-    endfunction
-
-    function automatic [`REG_DATA_WIDTH-1:0] reverse_bytes;
-        input [`REG_DATA_WIDTH-1:0] data;
-        integer i;
-        begin
-            for (i = 0; i < (`REG_DATA_WIDTH / 8); i = i + 1) begin
-                reverse_bytes[i*8 +: 8] = data[`REG_DATA_WIDTH-8-(i*8) +: 8];
-            end
-        end
-    endfunction
-
-    function automatic [`REG_DATA_WIDTH-1:0] or_combine_bytes;
-        input [`REG_DATA_WIDTH-1:0] data;
-        integer i;
-        begin
-            for (i = 0; i < (`REG_DATA_WIDTH / 8); i = i + 1) begin
-                or_combine_bytes[i*8 +: 8] = (|data[i*8 +: 8]) ? 8'hff : 8'h00;
-            end
-        end
-    endfunction
-
-    function automatic [6:0] count_leading_zeros;
-        input [`REG_DATA_WIDTH-1:0] data;
-        integer i;
-        reg found_one;
-        begin
-            count_leading_zeros = 7'd0;
-            found_one = 1'b0;
-            for (i = 0; i < `REG_DATA_WIDTH; i = i + 1) begin
-                if (!found_one) begin
-                    if (data[`REG_DATA_WIDTH-1-i]) begin
-                        found_one = 1'b1;
-                    end else begin
-                        count_leading_zeros = count_leading_zeros + 7'd1;
-                    end
-                end
-            end
-        end
-    endfunction
-
-    function automatic [6:0] count_trailing_zeros;
-        input [`REG_DATA_WIDTH-1:0] data;
-        integer i;
-        reg found_one;
-        begin
-            count_trailing_zeros = 7'd0;
-            found_one = 1'b0;
-            for (i = 0; i < `REG_DATA_WIDTH; i = i + 1) begin
-                if (!found_one) begin
-                    if (data[i]) begin
-                        found_one = 1'b1;
-                    end else begin
-                        count_trailing_zeros = count_trailing_zeros + 7'd1;
-                    end
-                end
-            end
-        end
-    endfunction
-
-    function automatic [6:0] count_ones;
-        input [`REG_DATA_WIDTH-1:0] data;
-        integer i;
-        begin
-            count_ones = 7'd0;
-            for (i = 0; i < `REG_DATA_WIDTH; i = i + 1) begin
-                count_ones = count_ones + {6'b0, data[i]};
-            end
-        end
-    endfunction
-
-    function automatic [5:0] count_leading_zeros32;
-        input [31:0] data;
-        integer i;
-        reg found_one;
-        begin
-            count_leading_zeros32 = 6'd0;
-            found_one = 1'b0;
-            for (i = 0; i < 32; i = i + 1) begin
-                if (!found_one) begin
-                    if (data[31-i]) begin
-                        found_one = 1'b1;
-                    end else begin
-                        count_leading_zeros32 = count_leading_zeros32 + 6'd1;
-                    end
-                end
-            end
-        end
-    endfunction
-
-    function automatic [5:0] count_trailing_zeros32;
-        input [31:0] data;
-        integer i;
-        reg found_one;
-        begin
-            count_trailing_zeros32 = 6'd0;
-            found_one = 1'b0;
-            for (i = 0; i < 32; i = i + 1) begin
-                if (!found_one) begin
-                    if (data[i]) begin
-                        found_one = 1'b1;
-                    end else begin
-                        count_trailing_zeros32 = count_trailing_zeros32 + 6'd1;
-                    end
-                end
-            end
-        end
-    endfunction
-
-    function automatic [5:0] count_ones32;
-        input [31:0] data;
-        integer i;
-        begin
-            count_ones32 = 6'd0;
-            for (i = 0; i < 32; i = i + 1) begin
-                count_ones32 = count_ones32 + {5'b0, data[i]};
-            end
-        end
-    endfunction
-
     // ALU运算类型选择(包括R与I类型)
     wire        op_add = alu_op_info_i[`ALU_OP_ADD];
     wire        op_sub = alu_op_info_i[`ALU_OP_SUB];
@@ -249,6 +120,7 @@ module exu_alu #(
     wire        op_bclr;
     wire        op_binv;
 
+    // RV64 的 word 操作仅在 64 位实现保留，RV32 将相关控制固定为零
     generate
         if (`REG_DATA_WIDTH == 64) begin : gen_rv64_word_ops
             assign op_word = alu_op_info_i[`ALU_OP_WORD];
@@ -259,6 +131,7 @@ module exu_alu #(
         end
     endgenerate
 
+    // Zba 移位加法单独受参数控制，未启用时不让扩展控制位进入加法器
     generate
         if (ENABLE_ZBA) begin : gen_zba_ops
             assign op_sh1add = alu_op_info_i[`ALU_OP_SH1ADD];
@@ -271,6 +144,7 @@ module exu_alu #(
         end
     endgenerate
 
+    // Zbb 的位操作与计数操作在该结果选择逻辑中集中门控，基础 ALU 只保留标准运算
     generate
         if (ENABLE_ZBB) begin : gen_zbb_ops
             assign op_andn = alu_op_info_i[`ALU_OP_ANDN];
@@ -311,6 +185,7 @@ module exu_alu #(
         end
     endgenerate
 
+    // Zbs 位设置、提取、清除和取反使用同一位掩码，关闭扩展后完全置零
     generate
         if (ENABLE_ZBS) begin : gen_zbs_ops
             assign op_bset = alu_op_info_i[`ALU_OP_BSET];
@@ -338,7 +213,8 @@ module exu_alu #(
 
     wire [SHAMT_WIDTH-1:0] shamt = mux_op2[SHAMT_WIDTH-1:0];
 
-    // 复用一条加法/减法链处理 add/sub、slt/sltu、jump/auipc 和 Zba shNadd。
+    // 复用一条加法/减法链处理 add/sub、slt/sltu、jump/auipc 和 Zba shNadd
+    // 比较和移位加法只改变输入选择，避免增加平行宽加法器
     wire        op_compare = op_slt | op_sltu | op_min | op_max | op_minu | op_maxu;
     wire        op_shift_add = op_sh1add | op_sh2add | op_sh3add;
     wire [`REG_DATA_WIDTH-1:0] adder_base_op1 =
@@ -368,12 +244,9 @@ module exu_alu #(
             assign compare_lt_unsigned = ~adder_res[`REG_DATA_WIDTH];
         end
     endgenerate
-    // Map the variable shifts as two radix-4 mux stages followed by one
-    // radix-2/radix-4 stage.  A native ``<<``/``>>`` expression is commonly
-    // implemented as five/six serial 2:1 mux levels on 7-series devices.
-    // Each radix-4 stage below needs four data inputs and two select inputs,
-    // so one result bit fits exactly in a LUT6.  This keeps bypassed ALU data
-    // to three LUT levels without changing the combinational interface.
+    // 可变移位采用两级 radix-4 选择器及一级 radix-2/radix-4 选择器原生 ``<<``/``>>`` 表达式在 7 系列器件上
+    // 通常实现为五或六级串行 2:1 选择器下方每级 radix-4 需要四个数据输入和两个选择输入，
+    // 一个结果位恰好适配 LUT6，在不改组合接口的前提下将旁路 ALU 数据控制为三级 LUT
     logic [`REG_DATA_WIDTH-1:0] sll_radix4_lo;
     logic [`REG_DATA_WIDTH-1:0] sll_radix4_hi;
     logic [`REG_DATA_WIDTH-1:0] srl_radix4_lo;
@@ -381,6 +254,7 @@ module exu_alu #(
     logic signed [`REG_DATA_WIDTH-1:0] sra_radix4_lo;
     logic signed [`REG_DATA_WIDTH-1:0] sra_radix4_hi;
 
+    // 第一段 radix-4 移位选择低两位移位量，每结果位可落在一个六输入查找表内
     always_comb begin
         unique case (shamt[1:0])
             2'd0: begin
@@ -406,6 +280,7 @@ module exu_alu #(
         endcase
     end
 
+    // 第二段处理四位粒度移位，与第一段串接后仍保持较短的选择深度
     always_comb begin
         unique case (shamt[3:2])
             2'd0: begin
@@ -434,6 +309,7 @@ module exu_alu #(
     logic [`REG_DATA_WIDTH-1:0] sll_res;
     logic [`REG_DATA_WIDTH-1:0] srl_res;
     logic signed [`REG_DATA_WIDTH-1:0] sra_res;
+    // 最后一段按 RV32/RV64 宽度处理高位移位量，避免为 RV32 保留无用 64 位选择器
     generate
         if (`REG_DATA_WIDTH == 64) begin : gen_radix4_shift64
             always_comb begin
@@ -481,12 +357,12 @@ module exu_alu #(
     wire [`REG_DATA_WIDTH-1:0] andn_res = alu_op1 & ~mux_op2;
     wire [`REG_DATA_WIDTH-1:0] orn_res = alu_op1 | ~mux_op2;
     wire [`REG_DATA_WIDTH-1:0] xnor_res = ~(alu_op1 ^ mux_op2);
-    // Rotate with the same radix-4 topology.  This avoids the old pair of
-    // full barrel shifters, negate-shamt carry chain and final OR tree.
+    // 旋转使用相同 radix-4 结构，避免完整桶形移位器、取负移位量进位链和最终或树
     logic [`REG_DATA_WIDTH-1:0] rol_radix4_lo;
     logic [`REG_DATA_WIDTH-1:0] rol_radix4_hi;
     logic [`REG_DATA_WIDTH-1:0] ror_radix4_lo;
     logic [`REG_DATA_WIDTH-1:0] ror_radix4_hi;
+    // 旋转低位段与移位段采用相同的四选一结构，减少宽桶形移位器的层数
     always_comb begin
         unique case (shamt[1:0])
             2'd0: begin
@@ -507,6 +383,7 @@ module exu_alu #(
             end
         endcase
     end
+    // 旋转高位段只使用已完成的低位结果，不重复读取原始操作数
     always_comb begin
         unique case (shamt[3:2])
             2'd0: begin
@@ -529,6 +406,7 @@ module exu_alu #(
     end
     logic [`REG_DATA_WIDTH-1:0] rol_res;
     logic [`REG_DATA_WIDTH-1:0] ror_res;
+    // 旋转最终段按数据宽度选择，基础 RV32 不会实例化 RV64 的高位拼接
     generate
         if (`REG_DATA_WIDTH == 64) begin : gen_radix4_rotate64
             always_comb begin
@@ -573,6 +451,7 @@ module exu_alu #(
     wire [6:0] clz_count;
     wire [6:0] ctz_count;
     wire [6:0] cpop_count;
+    // 位计数使用两个平衡的 32 位子树，RV64 只在需要时组合两个局部计数
     exu_alu_bitcount32 u_bitcount_lo (
         .data_i(alu_op1[31:0]),
         .clz_o(clz32_lo),
@@ -611,8 +490,19 @@ module exu_alu #(
     wire [`REG_DATA_WIDTH-1:0] cpop_res =
         {{(`REG_DATA_WIDTH-7){1'b0}}, cpop_count};
     wire [`REG_DATA_WIDTH-1:0] sext_b_res = {{(`REG_DATA_WIDTH-8){alu_op1[7]}}, alu_op1[7:0]};
-    wire [`REG_DATA_WIDTH-1:0] orc_b_res = or_combine_bytes(alu_op1);
-    wire [`REG_DATA_WIDTH-1:0] rev8_res = reverse_bytes(alu_op1);
+    wire [`REG_DATA_WIDTH-1:0] orc_b_res;
+    wire [`REG_DATA_WIDTH-1:0] rev8_res;
+    genvar zbb_byte_t;
+    generate
+        for (zbb_byte_t = 0;
+             zbb_byte_t < (`REG_DATA_WIDTH / 8);
+             zbb_byte_t = zbb_byte_t + 1) begin : gen_zbb_byte_ops
+            assign orc_b_res[zbb_byte_t*8 +: 8] =
+                {8{|alu_op1[zbb_byte_t*8 +: 8]}};
+            assign rev8_res[zbb_byte_t*8 +: 8] =
+                alu_op1[`REG_DATA_WIDTH-8-(zbb_byte_t*8) +: 8];
+        end
+    endgenerate
     wire [`REG_DATA_WIDTH-1:0] sext_h_res = {{(`REG_DATA_WIDTH-16){alu_op1[15]}}, alu_op1[15:0]};
     wire [`REG_DATA_WIDTH-1:0] zext_h_res = {{(`REG_DATA_WIDTH-16){1'b0}}, alu_op1[15:0]};
     wire [`REG_DATA_WIDTH-1:0] bit_one = {{(`REG_DATA_WIDTH-1){1'b0}}, 1'b1};
@@ -623,27 +513,47 @@ module exu_alu #(
     wire [`REG_DATA_WIDTH-1:0] bext_res = {{(`REG_DATA_WIDTH-1){1'b0}}, alu_op1[shamt]};
     wire [31:0] word_op1 = mux_op1[31:0];
     wire [4:0]  word_shamt = mux_op2[4:0];
+    wire [31:0] word_reverse_op1;
+    genvar word_reverse_bit_t;
+    generate
+        for (word_reverse_bit_t = 0;
+             word_reverse_bit_t < 32;
+             word_reverse_bit_t = word_reverse_bit_t + 1) begin : gen_word_reverse_input
+            assign word_reverse_op1[word_reverse_bit_t] =
+                word_op1[31-word_reverse_bit_t];
+        end
+    endgenerate
     wire        word_shift_op = op_word & (op_sll | op_srl | op_sra);
     wire [31:0] word_shifter_src =
-        (op_srl | op_sra) ? reverse_bits32(word_op1) : word_op1;
+        (op_srl | op_sra) ? word_reverse_op1 : word_op1;
     wire [31:0] word_shifter_in1 = {32{word_shift_op}} & word_shifter_src;
     wire [4:0]  word_shifter_in2 = {5{word_shift_op}} & word_shamt;
     wire [31:0] word_shifter_res = word_shifter_in1 << word_shifter_in2;
+    wire [31:0] word_reverse_shifter_res;
+    genvar word_reverse_result_bit_t;
+    generate
+        for (word_reverse_result_bit_t = 0;
+             word_reverse_result_bit_t < 32;
+             word_reverse_result_bit_t = word_reverse_result_bit_t + 1) begin : gen_word_reverse_result
+            assign word_reverse_shifter_res[word_reverse_result_bit_t] =
+                word_shifter_res[31-word_reverse_result_bit_t];
+        end
+    endgenerate
     wire [31:0] word_sll_res = word_shifter_res;
-    wire [31:0] word_srl_res = reverse_bits32(word_shifter_res);
+    wire [31:0] word_srl_res = word_reverse_shifter_res;
     wire [31:0] word_shift_mask = ~(32'hffff_ffff >> word_shifter_in2);
     wire [31:0] word_sra_res =
         (word_srl_res & ~word_shift_mask) | ({32{word_op1[31]}} & word_shift_mask);
     wire [4:0]  word_neg_shamt = ~word_shamt + 5'd1;
     wire [31:0] word_rol_res = (word_op1 << word_shamt) | (word_op1 >> word_neg_shamt);
     wire [31:0] word_ror_res = (word_op1 >> word_shamt) | (word_op1 << word_neg_shamt);
-    wire [31:0] word_clz_res = {26'b0, count_leading_zeros32(word_op1)};
-    wire [31:0] word_ctz_res = {26'b0, count_trailing_zeros32(word_op1)};
-    wire [31:0] word_cpop_res = {26'b0, count_ones32(word_op1)};
-    // The result function is encoded and registered at the dispatch boundary.
-    // A binary mux maps to a shallow LUT tree; the previous one-hot mask/OR
-    // network put up to ten LUT/net stages after the shared carry chain.
+    wire [31:0] word_clz_res = {26'b0, clz32_lo};
+    wire [31:0] word_ctz_res = {26'b0, ctz32_lo};
+    wire [31:0] word_cpop_res = {26'b0, cpop32_lo};
+    // 结果函数在发射寄存位置编码并寄存二进制选择器可形成浅 LUT 树；旧独热掩码/或网络
+    // 会在共享进位链后增加最多十级 LUT/连线
     logic [31:0] word_res32;
+    // word 结果依据已寄存选择号挑选，避免所有 word 运算进入同一宽掩码网络
     always_comb begin
         unique case (alu_result_sel_i)
             `ALU_RESULT_ADDER: word_res32 = adder_res[31:0];
@@ -658,16 +568,20 @@ module exu_alu #(
             default:           word_res32 = 32'b0;
         endcase
     end
-    wire [`REG_DATA_WIDTH-1:0] word_res = (`REG_DATA_WIDTH == 64) ? {{32{word_res32[31]}}, word_res32} : word_res32;
+    wire [`REG_DATA_WIDTH-1:0] word_res;
+    generate
+        if (`REG_DATA_WIDTH == 64) begin : gen_word_res_rv64
+            assign word_res = {{32{word_res32[31]}}, word_res32};
+        end else begin : gen_word_res_rv32
+            assign word_res = word_res32;
+        end
+    endgenerate
 
-    // ADD/SUB/AUIPC/JAL and Zba shift-adds all use the registered ADDER
-    // selector.  They dominate dependent-ALU traffic, so keep the carry-chain
-    // result out of the large rare-operation mux.  Otherwise a bypassed
-    // operand traverses the carry chain and then several levels of the full
-    // Zb result selector before it can be captured by the bypass bank.
+    // ADD/SUB/AUIPC/JAL 和 Zba 移位加法均使用已寄存 ADDER 选择器，它们主导相关 ALU 访问，
+    // 故使进位链结果不进入大型低频操作选择器否则旁路操作数会先穿过进位链，
+    // 再经完整 Zb 结果选择器多级后才能被旁路数据组捕获
     //
-    // The explicit final select is behaviorally identical to the two case
-    // arms it replaces and does not add state or execution latency.
+    // 显式最终选择与替代的两个 case 分支功能等价，不新增状态或执行延迟
     wire normal_fast_adder =
         alu_result_sel_i == `ALU_RESULT_ADDER;
     wire normal_fast_lui =
@@ -688,13 +602,11 @@ module exu_alu #(
         (alu_result_sel_i == `ALU_RESULT_CTZ) ||
         (alu_result_sel_i == `ALU_RESULT_CPOP);
 
-    // A dependent shift already crosses the bypass mux and every barrel-
-    // shifter stage.  Selecting it inside the full Zb result table added the
-    // depth of a roughly 30-way mux before the next bypass-bank register.
-    // Keep the three base shifts in a small final lane; the registered result
-    // selector still defines the result, so this is an exact combinational
-    // refactor and does not change execution latency.
+    // 相关移位已穿过旁路选择器和全部桶形移位级在完整 Zb 结果表内选择会在下一旁路数据组寄存器前
+    // 增加约三十路选择器深度将三个基础移位保留在小型最终路；寄存结果选择器仍定义结果，
+    // 因此该组合逻辑改写精确等价且不改变执行延迟
     logic [`REG_DATA_WIDTH-1:0] normal_shift_res;
+    // 普通移位结果在小型选择器中确定，后续总结果选择不再重复判断三种移位
     always_comb begin
         unique case (alu_result_sel_i)
             `ALU_RESULT_SLL: normal_shift_res = sll_res;
@@ -703,12 +615,9 @@ module exu_alu #(
         endcase
     end
 
-    // Factor the six compare operations around their three real decisions
-    // instead of selecting six complete result words.  For every result bit,
-    // the signed/unsigned choice settles independently of operand data and
-    // the remaining set/min/max function fits in one LUT after the shared
-    // subtract result.  This removes one post-carry result-mux level without
-    // changing the combinational interface or execution latency.
+    // 围绕三个实际判断分解六项比较操作，而不选择六个完整结果字对每个结果位，
+    // 有符号/无符号选择独立于操作数数据完成，余下 set/min/max 函数在共享减法结果后适配一个 LUT
+    // 这移除进位链后一级结果选择器，且不改变组合接口或执行延迟
     wire normal_compare_unsigned =
         (alu_result_sel_i == `ALU_RESULT_SLTU) ||
         (alu_result_sel_i == `ALU_RESULT_MINU) ||
@@ -730,10 +639,10 @@ module exu_alu #(
             {{(`REG_DATA_WIDTH-1){1'b0}}, normal_compare_lt} :
             normal_compare_operand;
 
-    // CLZ/CTZ/CPOP are the deepest non-carry operations in the synthesized
-    // feedback cone.  Select the three balanced-tree outputs locally instead
-    // of sending them through the much larger rare-operation table.
+    // CLZ/CTZ/CPOP 是综合后反馈组合锥中最深的非进位操作在本地选择三种平衡树输出，
+    // 而不将它们送入更大的低频操作表
     logic [`REG_DATA_WIDTH-1:0] normal_bitcount_res;
+    // 位计数三种结果同样先局部选择，保持平衡计数树与最终选择器解耦
     always_comb begin
         unique case (alu_result_sel_i)
             `ALU_RESULT_CLZ:  normal_bitcount_res = clz_res;
@@ -743,6 +652,7 @@ module exu_alu #(
     end
 
     logic [`REG_DATA_WIDTH-1:0] normal_rare_res;
+    // 低频位操作集中在该选择器，常用加法、比较和计数走各自的短路径
     always_comb begin
         unique case (alu_result_sel_i)
             `ALU_RESULT_XOR:    normal_rare_res = xor_res;
@@ -766,15 +676,10 @@ module exu_alu #(
         endcase
     end
 
-    // Collapse the three timing-sensitive families to a compact two-bit lane
-    // token before selecting their wide results.  For each result bit this is
-    // a four-data/two-select mux, which fits in one LUT6.  In particular, the
-    // dependent ADD/SUB/shift-add carry result no longer passes through a
-    // masked three-lane OR and then a second group OR before the bypass/WBU
-    // registers.  Compare and bitcount retain the same one-LUT final select,
-    // while the less timing-sensitive LUI/shift/rare operations share the
-    // fourth candidate.  This is a purely combinational refactor of the
-    // registered result selector and adds neither state nor execution latency.
+    // 在选择宽结果前，将三类时序敏感操作压缩为两位路选择字段对每个结果位，这是四数据/两选择选择器，
+    // 可适配一枚 LUT6尤其是相关 ADD/SUB/移位加法进位结果不再在旁路/WBU 寄存器前，
+    // 经过被掩码的三路或门及第二组或门比较和位计数保留相同一 LUT 最终选择，
+    // 时序敏感度较低的 LUI/移位/低频操作共享第四候选该项仅改写寄存结果选择器组合逻辑，不新增状态或执行延迟
     localparam logic [1:0] NORMAL_FAMILY_ADDER   = 2'd0;
     localparam logic [1:0] NORMAL_FAMILY_COMPARE = 2'd1;
     localparam logic [1:0] NORMAL_FAMILY_COUNT   = 2'd2;
@@ -791,6 +696,7 @@ module exu_alu #(
         normal_rare_res;
 
     logic [`REG_DATA_WIDTH-1:0] normal_res;
+    // 四类常用结果通过两位类别号选择，减少宽结果选择所需的查找表级数
     always_comb begin
         unique case (normal_result_family)
             NORMAL_FAMILY_ADDER:
@@ -804,13 +710,11 @@ module exu_alu #(
         endcase
     end
 
-    // In the compact RV32/base-ISA profile, the registered result selector
-    // can only carry the base ALU encodings while an ALU action is valid.
-    // Keep a parameter-specialized result fabric for that profile so the
-    // unreachable Zb/word result trees (rotates, bit counts, bit mask/extract
-    // and their large rare-operation mux) are physically removed.  The
-    // extension/performance profiles retain the original fabric unchanged.
+    // 紧凑 RV32/基础 ISA 配置中，ALU 动作有效时寄存结果选择器只能携带基础 ALU 编码
+    // 为该配置保留参数特化结果结构，物理移除不可达 Zb/word 结果树（旋转、位计数、位掩码/提取及大型低频操作选择器）；
+    // 扩展/性能配置保持原有结构不变
     wire [`REG_DATA_WIDTH-1:0] alu_res_raw;
+    // 纯 RV32 基础配置使用精简结果网络，未启用的 Zb 和 word 运算不会占用面积
     generate
         if (!ENABLE_RV64 && !ENABLE_ZBA && !ENABLE_ZBB && !ENABLE_ZBS) begin : gen_rv32_base_result
             wire base_fast_adder =
@@ -897,9 +801,8 @@ module exu_alu #(
     // 握手失败时输出stall信号
     assign alu_stall_o = reg_we_o & ~wb_ready_i;
 
-    // Payload consumers are qualified by reg_we_o.  Keep that valid bit off
-    // the wide result bus so dependent ALU feedback does not traverse a final
-    // zeroing mux before reaching the bypass bank.
+    // 数据项接收端由 reg_we_o 资格控制使该有效位不进入宽结果总线，
+    // 从而相关 ALU 反馈在抵达旁路数据组前不穿过最终置零选择器
     assign result_o    = alu_res_raw;
     assign agu_forward_result_o = agu_forward_res;
     assign agu_forward_valid_o = alu_result_write_active && agu_forward_op;
@@ -912,11 +815,9 @@ module exu_alu #(
 
 endmodule
 
-// Balanced 32-bit leading/trailing-zero and population counters.  Each
-// leading/trailing-zero level combines two equal-size groups, so operand data
-// crosses five LUT-sized decisions instead of the linear priority chain
-// inferred from an imperative found-one loop.  Population count uses the same
-// balanced reduction shape.
+// 平衡式 32 位前导零/尾零及位计数器每级前导零/尾零合并两个等尺寸分组，
+// 操作数数据穿过五次 LUT 尺寸判断，而非从命令式首个一循环推断出的线性优先级串
+// 位计数采用相同平衡归约形状
 module exu_alu_bitcount32 (
     input  wire [31:0] data_i,
     output wire [5:0]  clz_o,
@@ -924,8 +825,7 @@ module exu_alu_bitcount32 (
     output wire [5:0]  cpop_o
 );
 
-    wire [15:0] clz_v2;
-    wire [15:0] ctz_v2;
+    wire [15:0] nonzero_v2;
     wire         clz_c2 [0:15];
     wire         ctz_c2 [0:15];
     wire [1:0]   pop2   [0:15];
@@ -933,8 +833,7 @@ module exu_alu_bitcount32 (
     genvar i;
     generate
         for (i = 0; i < 16; i = i + 1) begin : gen_pair_count
-            assign clz_v2[i] = |data_i[(i*2) +: 2];
-            assign ctz_v2[i] = clz_v2[i];
+            assign nonzero_v2[i] = |data_i[(i*2) +: 2];
             assign clz_c2[i] = !data_i[(i*2)+1];
             assign ctz_c2[i] = !data_i[i*2];
             assign pop2[i] = {1'b0, data_i[i*2]} +
@@ -942,69 +841,65 @@ module exu_alu_bitcount32 (
         end
     endgenerate
 
-    wire [7:0] clz_v4;
-    wire [7:0] ctz_v4;
+    wire [7:0] nonzero_v4;
     wire [1:0] clz_c4 [0:7];
     wire [1:0] ctz_c4 [0:7];
     wire [2:0] pop4   [0:7];
     generate
         for (i = 0; i < 8; i = i + 1) begin : gen_quad_count
-            assign clz_v4[i] = clz_v2[(i*2)+1] | clz_v2[i*2];
-            assign ctz_v4[i] = ctz_v2[i*2] | ctz_v2[(i*2)+1];
-            assign clz_c4[i] = clz_v2[(i*2)+1] ?
+            assign nonzero_v4[i] =
+                nonzero_v2[(i*2)+1] | nonzero_v2[i*2];
+            assign clz_c4[i] = nonzero_v2[(i*2)+1] ?
                 {1'b0, clz_c2[(i*2)+1]} : {1'b1, clz_c2[i*2]};
-            assign ctz_c4[i] = ctz_v2[i*2] ?
+            assign ctz_c4[i] = nonzero_v2[i*2] ?
                 {1'b0, ctz_c2[i*2]} : {1'b1, ctz_c2[(i*2)+1]};
             assign pop4[i] = {1'b0, pop2[i*2]} +
                              {1'b0, pop2[(i*2)+1]};
         end
     endgenerate
 
-    wire [3:0] clz_v8;
-    wire [3:0] ctz_v8;
+    wire [3:0] nonzero_v8;
     wire [2:0] clz_c8 [0:3];
     wire [2:0] ctz_c8 [0:3];
     wire [3:0] pop8   [0:3];
     generate
         for (i = 0; i < 4; i = i + 1) begin : gen_oct_count
-            assign clz_v8[i] = clz_v4[(i*2)+1] | clz_v4[i*2];
-            assign ctz_v8[i] = ctz_v4[i*2] | ctz_v4[(i*2)+1];
-            assign clz_c8[i] = clz_v4[(i*2)+1] ?
+            assign nonzero_v8[i] =
+                nonzero_v4[(i*2)+1] | nonzero_v4[i*2];
+            assign clz_c8[i] = nonzero_v4[(i*2)+1] ?
                 {1'b0, clz_c4[(i*2)+1]} : {1'b1, clz_c4[i*2]};
-            assign ctz_c8[i] = ctz_v4[i*2] ?
+            assign ctz_c8[i] = nonzero_v4[i*2] ?
                 {1'b0, ctz_c4[i*2]} : {1'b1, ctz_c4[(i*2)+1]};
             assign pop8[i] = {1'b0, pop4[i*2]} +
                              {1'b0, pop4[(i*2)+1]};
         end
     endgenerate
 
-    wire [1:0] clz_v16;
-    wire [1:0] ctz_v16;
+    wire [1:0] nonzero_v16;
     wire [3:0] clz_c16 [0:1];
     wire [3:0] ctz_c16 [0:1];
     wire [4:0] pop16   [0:1];
     generate
         for (i = 0; i < 2; i = i + 1) begin : gen_half_count
-            assign clz_v16[i] = clz_v8[(i*2)+1] | clz_v8[i*2];
-            assign ctz_v16[i] = ctz_v8[i*2] | ctz_v8[(i*2)+1];
-            assign clz_c16[i] = clz_v8[(i*2)+1] ?
+            assign nonzero_v16[i] =
+                nonzero_v8[(i*2)+1] | nonzero_v8[i*2];
+            assign clz_c16[i] = nonzero_v8[(i*2)+1] ?
                 {1'b0, clz_c8[(i*2)+1]} : {1'b1, clz_c8[i*2]};
-            assign ctz_c16[i] = ctz_v8[i*2] ?
+            assign ctz_c16[i] = nonzero_v8[i*2] ?
                 {1'b0, ctz_c8[i*2]} : {1'b1, ctz_c8[(i*2)+1]};
             assign pop16[i] = {1'b0, pop8[i*2]} +
                               {1'b0, pop8[(i*2)+1]};
         end
     endgenerate
 
-    wire clz_v32 = clz_v16[1] | clz_v16[0];
-    wire ctz_v32 = ctz_v16[0] | ctz_v16[1];
-    wire [4:0] clz_c32 = clz_v16[1] ?
+    wire nonzero_v32 = nonzero_v16[1] | nonzero_v16[0];
+    wire [4:0] clz_c32 = nonzero_v16[1] ?
         {1'b0, clz_c16[1]} : {1'b1, clz_c16[0]};
-    wire [4:0] ctz_c32 = ctz_v16[0] ?
+    wire [4:0] ctz_c32 = nonzero_v16[0] ?
         {1'b0, ctz_c16[0]} : {1'b1, ctz_c16[1]};
 
-    assign clz_o = clz_v32 ? {1'b0, clz_c32} : 6'd32;
-    assign ctz_o = ctz_v32 ? {1'b0, ctz_c32} : 6'd32;
+    assign clz_o = nonzero_v32 ? {1'b0, clz_c32} : 6'd32;
+    assign ctz_o = nonzero_v32 ? {1'b0, ctz_c32} : 6'd32;
     assign cpop_o = {1'b0, pop16[0]} + {1'b0, pop16[1]};
 
 endmodule

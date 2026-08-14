@@ -25,6 +25,9 @@
 `include "defines.svh"
 
 // 地址生成单元 - 处理内存访问和相关寄存器操作
+// 访存执行单元负责请求、读写数据格式化、非对齐处理和响应提交
+// 读响应携带提交编号，以支持外部总线延迟变化而不改变处理器的提交顺序
+// 热表是可选加速结构；关闭时保留直接访存数据通路，基础配置面积保持稳定
 module exu_lsu #(
     // AXI接口参数
     parameter C_M_AXI_ID_WIDTH     = 2,
@@ -41,10 +44,11 @@ module exu_lsu #(
     parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
     parameter int LSU_HOT_CACHE_DEPTH    = 2,
     parameter int LSU_HOT_CACHE_WAYS     = 1,
-    // P3's retained transport tag maps back to rd in HDU.  Keep all memory
-    // queues/concurrency intact while dropping only their duplicate rd
-    // sidecars from that elaboration.
-    parameter bit COMPACT_STAGE3_WADDR   = 1'b0
+    // P3 保留传输编号在 HDU 中对应 rd保持全部访存队列及并发能力，仅从该生成配置删除重复 rd 地址和传输编号
+    parameter bit COMPACT_STAGE3_WADDR   = 1'b0,
+    // PIPELINE_STAGES 选择流水级数，并保持位置参数接口兼容
+    parameter int PIPELINE_STAGES        = 5,
+    parameter bit ENABLE_BPU_ENHANCED    = 1'b0
 ) (
     input wire clk,   // 时钟输入
     input wire rst_n,
@@ -75,8 +79,7 @@ module exu_lsu #(
     input wire [C_M_AXI_DATA_WIDTH/8-1:0] mem_wmask_i,
 
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
-    // P3 allocation proof.  This is intentionally independent of the
-    // recycled commit-ID value and is carried with every deferred load path.
+    // P3 分配有效位刻意独立于可复用提交编号数值，并随每条延迟读取路径传递
     input wire                        stage3_ticket_valid_i,
 
     // 中断信号
@@ -95,11 +98,8 @@ module exu_lsu #(
     output wire [C_M_AXI_ADDR_WIDTH-1:0] lsu_hot_cache_meta_addr_o,
     output wire lsu_hot_cache_meta_way_o,
     output wire lsu_hot_cache_meta_clear_o,
-    // Keep every mutually exclusive metadata owner separate for the
-    // dispatch-pipe collision check.  Publishing their compact beat
-    // addresses avoids selecting live/queued/split/fill payloads and
-    // rebuilding a full AXI address before a set comparison at the opposite
-    // side of the core.
+    // 为发射级冲突检查保留每个互斥存储事件的地址和类别输出其紧凑拍地址，避免在核心另一侧的组比较前，
+    // 选择活动/排队/拆分/填充数据项并重建完整 AXI 地址
     output wire lsu_hot_cache_meta_live_store_valid_o,
     output wire [`DTCM_ADDR_WIDTH-$clog2(C_M_AXI_DATA_WIDTH/8)-1:0]
                 lsu_hot_cache_meta_live_store_beat_o,
@@ -117,10 +117,8 @@ module exu_lsu #(
     output wire [`REG_DATA_WIDTH-1:0] reg_wdata_o,
     output wire                       reg_we_o,
     output wire                       reg_hot_we_o,
-    // Metadata for the two mutually exclusive LSU completion classes.  The
-    // pending metadata comes from registered response/AMO state and is stable
-    // before a normal response arrives; the hot metadata comes directly from
-    // the current, self-qualified hot-load payload.
+    // 两种互斥 LSU 完成类别的目的寄存器、commit_id 和有效状态待处理状态来自寄存响应/AMO 状态，在普通响应到达前已稳定；
+    // 热表状态直接来自当前且自带资格控制的热读数据项
     output wire [`REG_ADDR_WIDTH-1:0] reg_pending_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] pending_commit_id_o,
     output wire                       pending_ticket_valid_o,
@@ -214,6 +212,7 @@ module exu_lsu #(
     localparam logic [HOT_CACHE_DTCM_TAG_WIDTH-1:0] HOT_CACHE_DTCM_TAG =
         HOT_CACHE_DTCM_BASE[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH];
 
+    // 地址低位决定字节选择和非对齐处理；完整地址保留给 AXI 请求端口
     wire [BUS_BYTE_IDX_WIDTH-1:0] mem_addr_index;
     wire       valid_op;  // 有效操作信号（无中断且有内存请求）
     wire       rv64_mem_op_lwu;
@@ -221,6 +220,8 @@ module exu_lsu #(
     wire       rv64_mem_op_sd;
     wire [`REG_DATA_WIDTH-1:0] normal_store_data_bus;
 
+    // RV64 专有读写类型在 RV32 配置固定为零，避免未使用宽数据判断进入逻辑
+    // RV64 数据宽度相关的读写类型单独生成，RV32 不保留这些扩展控制位
     generate
         if (ENABLE_RV64) begin : gen_rv64_mem_ops
             assign rv64_mem_op_lwu = mem_op_lwu_i;
@@ -246,7 +247,9 @@ module exu_lsu #(
         mem_op_sw_i ? MEM_SIZE_WORD :
         mem_op_sh_i ? MEM_SIZE_HALF :
         MEM_SIZE_BYTE;
+    // 原子操作独占普通请求入口，避免同一拍产生相互冲突的总线命令
     wire atomic_req;
+    // 原子请求仅在启用 A 扩展时进入专用处理状态，普通配置固定为非原子访问
     generate
         if (ENABLE_A) begin : gen_a_req_gate
             assign atomic_req = req_mem_i && mem_op_amo_i;
@@ -256,10 +259,11 @@ module exu_lsu #(
     endgenerate
 	    wire normal_req_mem = req_mem_i && !atomic_req;
 
-    // 添加之前隐式声明的信号
+    // 明确声明下方请求和响应逻辑使用的内部信号，避免依赖隐式网络
     wire       read_req_valid;
     wire       write_req_valid;
 
+    // 跨自然字访问分成两次总线操作，第二次信息完整保存以等待第一次结束
     wire                           split_second_valid;
     wire                           split_second_is_store;
     wire [2:0]                     split_second_load_type;
@@ -274,7 +278,6 @@ module exu_lsu #(
 
 	    wire                           split_read_hold_valid;
 	    wire [31:0]                    split_read_hold_data;
-	    wire [1:0]                     split_read_hold_index;
 
     // 输入请求FIFO相关参数和信号
     localparam INPUT_FIFO_DEPTH = 2;
@@ -285,13 +288,14 @@ module exu_lsu #(
         INPUT_FIFO_DEPTH - 1;
 
     // 输入请求FIFO指针、计数器和状态
+    // 两项输入 FIFO 解耦发射与 AXI 握手，指针和计数只保存请求控制信息
     reg [INPUT_FIFO_PTR_WIDTH-1:0] input_fifo_wr_ptr;
     reg [INPUT_FIFO_PTR_WIDTH-1:0] input_fifo_rd_ptr;
     reg [INPUT_FIFO_CNT_WIDTH-1:0] input_fifo_count;
     reg input_fifo_empty;
     reg input_fifo_full;
 
-    // 显式2-entry寄存器队列，避免浅数组被Vivado推成LUTRAM。
+    // 显式2-entry寄存器队列，避免浅数组被Vivado推成LUTRAM
     reg [2:0] input_fifo0_load_type;
     reg [2:0] input_fifo1_load_type;
     reg [1:0] input_fifo0_store_size;
@@ -302,10 +306,8 @@ module exu_lsu #(
     reg [4:0] input_fifo1_rd_addr;
     reg [C_M_AXI_ADDR_WIDTH-1:0] input_fifo0_mem_addr;
     reg [C_M_AXI_ADDR_WIDTH-1:0] input_fifo1_mem_addr;
-    // The hot-cache metadata event is consumed back in dispatch.  Preserve
-    // the compact address classification at the same boundary as the input
-    // request so a queued store does not have to rebuild it from the wide AXI
-    // address payload on its dequeue cycle.
+    // 热表地址和类别事件会回送发射模块使用在输入请求同一寄存位置保存紧凑地址分类，
+    // 避免排队存储在出队拍从宽 AXI 地址数据项重建该分类
     reg input_fifo0_hot_cacheable;
     reg input_fifo1_hot_cacheable;
     reg [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] input_fifo0_hot_beat;
@@ -338,6 +340,7 @@ module exu_lsu #(
 
     // 输入源选择 - 如果FIFO非空则使用FIFO输出，否则使用直接输入
     wire effective_from_split_second;
+    // 拆分访问路径保存首拍属性和第二拍请求，确保两次传输作为一条架构访存完成
     generate
         if (ENABLE_MISALIGNED_DATA) begin : gen_misaligned_split_second_gate
             assign effective_from_split_second = split_second_valid;
@@ -420,7 +423,7 @@ module exu_lsu #(
                                  effective_request_accepted;
 
     // MEM请求出现时先写入输入FIFO；若FIFO为空且本拍已被AXI接受，则同拍弹出，
-    // 保持直通语义，同时避免FIFO写CE经过AXI ready/IFU/BRU长组合路径。
+    // 保持直通语义，同时避免FIFO写CE经过AXI ready/IFU/BRU长组合路径
     wire should_push_input_fifo = normal_req_mem && !int_assert_i && input_fifo_wr_allow;
 
     // 输入FIFO写入使能
@@ -449,15 +452,19 @@ module exu_lsu #(
     reg [FIFO_PTR_WIDTH-1:0] read_fifo_wr_ptr;
     reg [FIFO_PTR_WIDTH-1:0] read_fifo_rd_ptr;
     reg [FIFO_CNT_WIDTH-1:0] read_fifo_count;
+    // 热表查询只需 FIFO 空条件，无需完整 FIFO 计数性能配置在 FIFO 寄存位置保存该条件，
+    // 使计数比较器不位于同拍读转发之前；基础配置保留原有直接比较器
+    reg read_fifo_empty_q;
     reg  [            1:0] read_fifo_op;    // FIFO操作码：00-无操作，01-只弹出，10-只推入，11-同时推入弹出
 
     // 写FIFO计数器和状态
     reg [FIFO_PTR_WIDTH-1:0] write_fifo_wr_ptr;
     reg [FIFO_PTR_WIDTH-1:0] write_fifo_rd_ptr;
     reg [FIFO_CNT_WIDTH-1:0] write_fifo_count;
+    reg write_fifo_empty_q;
     reg  [            1:0] write_fifo_op;   // FIFO操作码：00-无操作，01-只弹出，10-只推入，11-同时推入弹出
 
-    // 读/写响应跟踪同样保持显式2-entry寄存器，避免LUTRAM。
+    // 读/写响应跟踪同样保持显式2-entry寄存器，避免LUTRAM
     reg [2:0] read_fifo0_load_type;
     reg [2:0] read_fifo1_load_type;
     reg [4:0] read_fifo0_rd_addr;
@@ -481,6 +488,10 @@ module exu_lsu #(
     wire read_fifo_empty;
     wire read_fifo_full;
     wire write_fifo_empty;
+    // 热表完成判断只使用写 FIFO 是否为空。该信号单独保存，避免热表和普通写请求、
+    // AXI 写通道以及访存暂停逻辑共同驱动同一高扇出触发器输出。
+    // 仅热表配置生成此副本，两个状态位采用相同的更新规则。
+    wire write_fifo_empty_for_hot_cache;
     wire write_fifo_full;
     wire read_fifo_wr_allow;  // 允许写入
     wire read_fifo_rd_allow;  // 允许读取
@@ -505,10 +516,55 @@ module exu_lsu #(
     wire atomic_busy;
 
     // FIFO状态计算 - 使用计数器
-    assign read_fifo_empty     = (read_fifo_count == {FIFO_CNT_WIDTH{1'b0}});
+    wire read_fifo_empty_from_count =
+        (read_fifo_count == {FIFO_CNT_WIDTH{1'b0}});
     assign read_fifo_full      = (read_fifo_count == FIFO_DEPTH[FIFO_CNT_WIDTH-1:0]);
-    assign write_fifo_empty    = (write_fifo_count == {FIFO_CNT_WIDTH{1'b0}});
+    wire write_fifo_empty_from_count =
+        (write_fifo_count == {FIFO_CNT_WIDTH{1'b0}});
     assign write_fifo_full     = (write_fifo_count == FIFO_DEPTH[FIFO_CNT_WIDTH-1:0]);
+
+    generate
+        if (ENABLE_LSU_HOT_CACHE) begin : gen_registered_fifo_empty
+            (* DONT_TOUCH = "true" *) reg write_fifo_empty_for_hot_cache_q;
+
+            assign read_fifo_empty = read_fifo_empty_q;
+            assign write_fifo_empty = write_fifo_empty_q;
+            assign write_fifo_empty_for_hot_cache =
+                write_fifo_empty_for_hot_cache_q;
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    read_fifo_empty_q <= 1'b1;
+                    write_fifo_empty_q <= 1'b1;
+                    write_fifo_empty_for_hot_cache_q <= 1'b1;
+                end else begin
+                    case (read_fifo_op)
+                        2'b10: read_fifo_empty_q <= 1'b0;
+                        2'b01: read_fifo_empty_q <=
+                            (read_fifo_count == {{(FIFO_CNT_WIDTH-1){1'b0}}, 1'b1});
+                        default: read_fifo_empty_q <= read_fifo_empty_q;
+                    endcase
+                    case (write_fifo_op)
+                        2'b10: write_fifo_empty_q <= 1'b0;
+                        2'b01: write_fifo_empty_q <=
+                            (write_fifo_count == {{(FIFO_CNT_WIDTH-1){1'b0}}, 1'b1});
+                        default: write_fifo_empty_q <= write_fifo_empty_q;
+                    endcase
+                    case (write_fifo_op)
+                        2'b10: write_fifo_empty_for_hot_cache_q <= 1'b0;
+                        2'b01: write_fifo_empty_for_hot_cache_q <=
+                            (write_fifo_count == {{(FIFO_CNT_WIDTH-1){1'b0}}, 1'b1});
+                        default: write_fifo_empty_for_hot_cache_q <=
+                            write_fifo_empty_for_hot_cache_q;
+                    endcase
+                end
+            end
+        end else begin : gen_count_fifo_empty
+            assign read_fifo_empty = read_fifo_empty_from_count;
+            assign write_fifo_empty = write_fifo_empty_from_count;
+            assign write_fifo_empty_for_hot_cache = write_fifo_empty_from_count;
+        end
+    endgenerate
 
     // FIFO保护机制
     assign read_fifo_wr_allow  = !read_fifo_full;
@@ -542,11 +598,15 @@ module exu_lsu #(
     wire [1:0] read_issue_split_index;
     wire [`REG_DATA_WIDTH-1:0] split_load_result;
     wire split_pending_busy;
-    // Only a split-second response crosses a register boundary.  Normal
-    // non-split loads retain their original response-cycle completion.
+    // 热表只需知道拆分访问是否尚未完成。此状态单独保存，避免两个拆分有效位
+    // 同时驱动热表命中后的发射控制；其更新结果与拆分状态机完全一致。
+    wire split_pending_busy_for_hot_cache;
+    // 仅拆分后的第二次响应跨寄存位置；普通非拆分读取保持原有响应拍完成
     reg split_load_valid_q;
     reg [31:0] split_load_first_data_q;
-    reg [31:0] split_load_second_data_q;
+    // 拆分 RV32 字最多需要后续对齐响应的低三个字节（偏移 1/2/3 分别使用 8/16/24 位）
+    // 保留未使用高字节会让 Vivado 修剪该寄存器
+    reg [23:0] split_load_second_data_q;
     reg [1:0] split_load_index_q;
     reg [2:0] split_load_type_q;
     reg [`REG_ADDR_WIDTH-1:0] split_load_rd_addr_q;
@@ -631,11 +691,17 @@ module exu_lsu #(
             reg [1:0]                      split_second_orig_index_q;
             reg                            split_read_hold_valid_q;
             reg [31:0]                     split_read_hold_data_q;
-            reg [1:0]                      split_read_hold_index_q;
+            (* DONT_TOUCH = "true" *) reg split_pending_busy_for_hot_cache_q;
+            wire split_second_valid_next = split_second_accepted ? 1'b0 :
+                                           split_first_accepted ? 1'b1 :
+                                                                  split_second_valid_q;
+            wire split_read_hold_valid_next =
+                (queued_read_response && curr_split_first) ? 1'b1 :
+                (queued_read_response && curr_split_second) ? 1'b0 :
+                                                               split_read_hold_valid_q;
 
-            // Keep load and store split classification independent.  The old
-            // effective_access_* mux let load_type drive store-data masks and
-            // the hot-cache metadata event before the final is_store gate.
+            // 读取与存储的拆分分类保持独立旧 effective_access_* 选择器会在最终 is_store 门控前，
+            // 让 load_type 驱动存储数据掩码及热表地址事件
             assign split_load_req =
                 !effective_from_split_second && split_rv32_supported &&
                 valid_op && is_load_op &&
@@ -649,6 +715,7 @@ module exu_lsu #(
             assign split_next_addr =
                 {effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:2] + 1'b1, 2'b00};
 
+            // 组合块按原访问宽度和地址低位构造第二次读写请求及其字节掩码
             always_comb begin
                 unique case (split_addr_index2)
                     2'd1: begin
@@ -697,7 +764,7 @@ module exu_lsu #(
             assign split_word_result32 =
                 assemble_split_word32(split_load_index_q,
                                       split_load_first_data_q,
-                                      split_load_second_data_q);
+                                      {8'b0, split_load_second_data_q});
             assign split_half_result16 =
                 {split_load_second_data_q[7:0],
                  split_load_first_data_q[31:24]};
@@ -718,6 +785,8 @@ module exu_lsu #(
             assign read_issue_split_index =
                 effective_from_split_second ? split_second_orig_index : mem_addr_index[1:0];
             assign split_pending_busy = split_second_valid || split_read_hold_valid;
+            assign split_pending_busy_for_hot_cache =
+                split_pending_busy_for_hot_cache_q;
             assign split_second_valid = split_second_valid_q;
             assign split_second_is_store = split_second_is_store_q;
             assign split_second_load_type = split_second_load_type_q;
@@ -731,8 +800,8 @@ module exu_lsu #(
             assign split_second_orig_index = split_second_orig_index_q;
             assign split_read_hold_valid = split_read_hold_valid_q;
             assign split_read_hold_data = split_read_hold_data_q;
-            assign split_read_hold_index = split_read_hold_index_q;
 
+            // 拆分状态机记录第二拍是否待发，异常或复位时清除未完成访问
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     split_second_valid_q <= 1'b0;
@@ -743,13 +812,20 @@ module exu_lsu #(
                 end
             end
 
-            // While no split request is pending, keep the next split payload
-            // warm from the current effective request.  At the acceptance edge
-            // split_second_valid_q is still low, so this captures exactly the
-            // same payload as the old split_first_accepted-qualified write.
-            // Once valid goes high the payload holds locally until the second
-            // transfer is accepted.  This keeps the late AXI acceptance cone
-            // on the one-bit valid state instead of every wide payload CE/R.
+            // 该状态副本采用第二次请求和两段读响应的下一状态。它在时钟沿后的
+            // 取值与 split_pending_busy 相同，因此不会改变热表命中资格。
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    split_pending_busy_for_hot_cache_q <= 1'b0;
+                end else begin
+                    split_pending_busy_for_hot_cache_q <=
+                        split_second_valid_next || split_read_hold_valid_next;
+                end
+            end
+
+            // 无待处理拆分请求时，以当前有效请求预先更新下一拆分数据项接收沿 split_second_valid_q 仍为低，
+            // 故与 split_first_accepted 资格化写入捕获完全相同的数据项有效位置高后数据项在本地保持至第二次传输接收，
+            // 使较晚 AXI 接收组合锥仅位于一位有效状态，而不进入每个宽数据项 CE/R
             always_ff @(posedge clk) begin
                 if (!split_second_valid_q) begin
                     split_second_is_store_q <= is_store_op;
@@ -770,10 +846,16 @@ module exu_lsu #(
                     split_read_hold_valid_q <= 1'b0;
                 end else if (queued_read_response && curr_split_first) begin
                     split_read_hold_valid_q <= 1'b1;
-                    split_read_hold_data_q <= M_AXI_RDATA[31:0];
-                    split_read_hold_index_q <= curr_split_index;
                 end else if (queued_read_response && curr_split_second) begin
                     split_read_hold_valid_q <= 1'b0;
+                end
+            end
+
+            // 拆分响应数据项仅在有效位置位时使用，故无需异步复位数据/索引数据组不接复位，
+            // 可避免混合置位/复位控制集合
+            always_ff @(posedge clk) begin
+                if (queued_read_response && curr_split_first) begin
+                    split_read_hold_data_q <= M_AXI_RDATA[31:0];
                 end
             end
         end else begin : gen_no_misaligned_split_req
@@ -791,6 +873,7 @@ module exu_lsu #(
             assign read_issue_split_index = 2'b00;
             assign split_load_result = {`REG_DATA_WIDTH{1'b0}};
             assign split_pending_busy = 1'b0;
+            assign split_pending_busy_for_hot_cache = 1'b0;
             assign split_second_valid = 1'b0;
             assign split_second_is_store = 1'b0;
             assign split_second_load_type = LOAD_TYPE_LW;
@@ -804,7 +887,6 @@ module exu_lsu #(
             assign split_second_orig_index = 2'b00;
             assign split_read_hold_valid = 1'b0;
             assign split_read_hold_data = 32'b0;
-            assign split_read_hold_index = 2'b00;
         end
     endgenerate
 
@@ -816,8 +898,7 @@ module exu_lsu #(
             split_load_valid_q <= 1'b0;
             split_load_ticket_valid_q <= 1'b0;
         end else begin
-            // RREADY and new AR issuance are both blocked while this token is
-            // live, so it exclusively owns the normal LSU writeback port.
+            // split_load_valid_q 为高时，RREADY 和新的 AR 发起均被阻塞，因此该拆分读状态独占普通 LSU 写回端口
             split_load_valid_q <= split_load_capture;
             if (split_load_capture) begin
                 split_load_ticket_valid_q <= curr_ticket_valid;
@@ -825,10 +906,11 @@ module exu_lsu #(
         end
     end
 
+    // 拆分读完成时锁存两段响应、地址低位和目的信息，下一拍组合完整装载结果
     always_ff @(posedge clk) begin
         if (split_load_capture) begin
             split_load_first_data_q <= split_read_hold_data;
-            split_load_second_data_q <= M_AXI_RDATA[31:0];
+            split_load_second_data_q <= M_AXI_RDATA[23:0];
             split_load_index_q <= curr_split_index;
             split_load_type_q <= curr_load_type;
             split_load_rd_addr_q <= curr_rd_addr;
@@ -849,15 +931,12 @@ module exu_lsu #(
 	                         split_req || split_pending_busy ||
                              split_load_valid_q;
 
-    // Declare the read FIFO controls before the DTCM lookahead logic that
-    // qualifies its fixed-latency completion token.
+    // 在对固定延迟完成有效位作资格控制的 DTCM 前瞻逻辑前，先声明读取 FIFO 控制信号
     wire read_fifo_wr_en;
     wire read_fifo_rd_en;
 
-    // The in-tree DTCM controller returns a read exactly one cycle after an
-    // accepted AR.  When no older read remains, publish that completion token
-    // one cycle early from the AR handshake.  This preserves the live bypass
-    // latency without putting the late RVALID on global dispatch control.
+    // 目录内 DTCM 控制器在接收 AR 后恰好一拍返回读取无较早读取时，
+    // 从 AR 握手提前一拍输出完成有效位，以保持活动旁路延迟，并避免较晚 RVALID 进入全局发射控制
     wire dtcm_read_issue =
         normal_arvalid && M_AXI_ARREADY &&
         (effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
@@ -867,9 +946,8 @@ module exu_lsu #(
         (read_fifo_empty ||
          ((read_fifo_count == {{(FIFO_CNT_WIDTH-1){1'b0}}, 1'b1}) &&
           normal_read_response));
-    // This is intentionally a narrow lookahead interface.  Its only consumer
-    // registers it inside dispatch, placing the high-fanout timing source next
-    // to HDU/issue control instead of in the LSU/interconnect region.
+    // 这是刻意缩窄的前瞻接口，唯一接收端在发射模块内寄存它，
+    // 从而将高扇出时序来源置于 HDU/发射控制附近，而非 LSU/互连区域
     assign reg_dtcm_bypass_lookahead_valid_o = dtcm_read_issue;
     assign reg_dtcm_bypass_lookahead_commit_id_o = effective_commit_id_i;
 
@@ -881,25 +959,25 @@ module exu_lsu #(
     // 读控制信号逻辑
     assign axi_rready = 1'b1;  // 始终保持读数据通道ready
 
-	    // 读FIFO写入使能 - 当地址握手成功但数据未同时到达时，添加保护机制
+	    // 读 FIFO 写入使能：地址握手成功但数据未同时到达时，保存待返回的读请求
 	    assign normal_read_response = M_AXI_RVALID & normal_rready;
 	    assign queued_read_response = normal_read_response & read_fifo_rd_allow;
     assign read_fifo_wr_en = (normal_arvalid & M_AXI_ARREADY) &
                              (~(M_AXI_RVALID | read_fifo_full) | read_fifo_rd_allow) &
                              read_fifo_wr_allow;
 
-    // 读FIFO读取使能 - 当等待数据且数据到达时，添加保护机制
+    // 读 FIFO 读取使能：等待中的数据到达并完成握手时，释放队首请求
     assign read_fifo_rd_en = queued_read_response;
 
-	    // FIFO 为空且 W 同拍握手时仍走直通；否则地址握手后缓存写数据。
+	    // FIFO 为空且 W 同拍握手时仍走直通；否则地址握手后缓存写数据
 	    // WVALID 不能等待 AWREADY，否则部分 AXI 从设备的 AW FIFO 满后会形成
-	    // AWVALID=1/WVALID=0/AWREADY=0 的死锁。
+	    // AWVALID=1/WVALID=0/AWREADY=0 的死锁
 	    assign write_fifo_wr_en = write_addr_fire &
 	                              (!write_fifo_empty || !write_data_fire) &
 	                              write_fifo_wr_allow;
 	    assign write_fifo_data_wr_en = write_addr_fire & write_fifo_wr_allow;
 
-    // 写FIFO读取使能 - 当FIFO非空且数据握手成功时，添加保护机制
+    // 写 FIFO 读取使能：FIFO 非空且写数据握手完成时，释放最早的写请求
     assign write_fifo_rd_en = write_fifo_rd_allow & normal_wvalid & M_AXI_WREADY;
 
     // FIFO操作码生成，使用位拼接整理
@@ -909,6 +987,8 @@ module exu_lsu #(
 	    assign write_data_fire = normal_wvalid && M_AXI_WREADY;
 	    assign write_resp_fire = M_AXI_BVALID && normal_bready;
 
+    // 热表把近期可缓存地址的标签和数据分开保存，命中只影响读数据选择
+    // 热表结构只在参数启用时生成，普通访存无需携带目录和数据阵列状态
     generate
         if (ENABLE_LSU_HOT_CACHE) begin : gen_lsu_hot_cache
             reg read_fifo0_hot_cacheable;
@@ -919,7 +999,6 @@ module exu_lsu #(
             reg [HOT_CACHE_TAG_WIDTH-1:0] read_fifo1_hot_tag;
             reg read_fifo0_hot_way;
             reg read_fifo1_hot_way;
-            reg [HOT_CACHE_SETS-1:0] hot_victim_way;
             wire [C_M_AXI_DATA_WIDTH-1:0] hot_data_rdata;
 
             wire hot_req_cacheable =
@@ -927,13 +1006,9 @@ module exu_lsu #(
                 HOT_CACHE_DTCM_TAG;
             wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_req_beat =
                 effective_mem_addr_i[`DTCM_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
-            // Build the metadata address from the compact live/queued/split
-            // lanes directly.  The general effective-address mux also feeds
-            // AXI and split payload generation; reusing it here made the
-            // high-fanout input_fifo_empty state traverse that wide cone and
-            // then return to dispatch conflict control.  input_fifo_count is
-            // the equivalent local owner state, while queued/split addresses
-            // are already registered payloads.
+            // 直接从紧凑活动/排队/拆分路构建热表地址通用有效地址选择器还服务 AXI 和拆分数据项生成；
+            // 在此复用会让高扇出 input_fifo_empty 状态穿过宽组合锥后返回发射冲突控制
+            // input_fifo_count 是等价本地写回归属状态，排队/拆分地址则已是寄存数据项
             wire store_meta_live_owner =
                 input_fifo_count == {INPUT_FIFO_CNT_WIDTH{1'b0}};
             wire live_store_hot_cacheable =
@@ -967,12 +1042,11 @@ module exu_lsu #(
             wire [HOT_CACHE_IDX_WIDTH-1:0] store_meta_idx;
             wire [HOT_CACHE_TAG_WIDTH-1:0] store_meta_tag;
             wire hot_req_way = (HOT_CACHE_WAYS == 2) ? lsu_hot_cache_way_i : 1'b0;
-            wire hot_req_alloc_way =
-                (HOT_CACHE_WAYS == 2) ? hot_victim_way[hot_req_idx] : 1'b0;
-            wire store_meta_alloc_way =
-                (HOT_CACHE_WAYS == 2) ? hot_victim_way[store_meta_idx] : 1'b0;
+            wire hot_req_alloc_way;
+            wire store_meta_alloc_way;
             wire [HOT_CACHE_ENTRY_WIDTH-1:0] hot_req_entry;
 
+            // 单项热表不需要索引位，多项热表从对齐地址提取组号和标签
             if (HOT_CACHE_INDEX_BITS == 0) begin : gen_hot_single_entry_index
                 assign hot_req_idx = {HOT_CACHE_IDX_WIDTH{1'b0}};
                 assign hot_req_tag = hot_req_beat;
@@ -989,6 +1063,7 @@ module exu_lsu #(
                         HOT_CACHE_OFFSET_BEAT_WIDTH-1:HOT_CACHE_INDEX_BITS];
             end
 
+            // 单路直接命中无需替换选择；双路配置再维护受害路状态
             if (HOT_CACHE_WAYS == 1) begin : gen_hot_direct_entry
                 assign hot_req_entry = hot_req_idx;
             end else if (HOT_CACHE_INDEX_BITS == 0) begin : gen_hot_two_way_single_set_entry
@@ -1000,17 +1075,14 @@ module exu_lsu #(
             wire hot_cache_can_serve =
                 input_fifo_empty &&
                 read_fifo_empty &&
-                write_fifo_empty &&
+                write_fifo_empty_for_hot_cache &&
                 !atomic_busy &&
-                !split_pending_busy &&
+                !split_pending_busy_for_hot_cache &&
                 !split_load_valid_q;
-            // Dispatch supplies a registered, self-qualified load-hit token.
-            // Do not rebuild its validity from the live request controls: that
-            // creates a hot completion -> dispatch wakeup -> next AGU feedback
-            // cone.  The architectural interrupt kill remains independent of
-            // request qualification.  LSU-local queue/atomic/split state still
-            // decides whether the token can complete now or must fall back to
-            // the normal read.
+
+            // 发射模块提供已寄存且自带资格控制的读命中有效位不能从活动请求控制重建其有效性，
+            // 否则会形成热完成、发射唤醒、下一 AGU 反馈组合锥异常取消独立于请求资格控制；
+            // LSU 本地队列、原子和拆分状态仍决定该命中有效位能否立即完成或须回退为普通读取
             wire hot_load_dispatch_hit =
                 lsu_hot_cache_hit_i && !int_assert_i && hot_cache_can_serve;
             wire curr_hot_cacheable =
@@ -1021,13 +1093,9 @@ module exu_lsu #(
                 read_fifo_rd_ptr ? read_fifo1_hot_tag : read_fifo0_hot_tag;
             wire curr_hot_way =
                 read_fifo_rd_ptr ? read_fifo1_hot_way : read_fifo0_hot_way;
-            // Every valid store has a non-empty raw mask.  For RV32 only a
-            // word store has a full raw mask, and only its misaligned first
-            // half must be downgraded from allocate to clear.  Capture that
-            // one-bit exception with the input request instead of rebuilding
-            // generic split_req from the load-type/store-size mux on dequeue.
-            // This keeps load split classification out of the store metadata
-            // event returned to dispatch.
+            // 每个有效存储都有非空原始掩码RV32 中只有字存储具备完整原始掩码，且仅其未对齐前半段须由分配降级为清除
+            // 将这一位例外与输入请求一同捕获，不在出队时从读类型/存储尺寸选择器重建通用 split_req，
+            // 从而使读拆分分类不进入回送发射模块的存储地址事件
             wire hot_store_split_second =
                 effective_from_split_second && split_second_is_store;
             wire live_store_mask_full = &mem_wmask_i;
@@ -1057,10 +1125,8 @@ module exu_lsu #(
                 !store_split_word_first && nonsplit_store_mask_full;
             wire hot_store_nonsplit_any = nonsplit_store_mask_any;
 
-            // Form the split-second lane explicitly from its registered
-            // address/class token.  The normal lane covers live, queued and
-            // split-first stores, whose owner and mask reductions are also
-            // evaluated before this narrow selection.
+            // 从已寄存地址/类别状态显式形成拆分第二路普通路覆盖活动、排队和拆分首段存储，
+            // 其写回归属及掩码归约也在该窄选择前完成
             wire hot_store_split_second_req =
                 write_addr_fire &&
                 hot_store_split_second &&
@@ -1082,11 +1148,8 @@ module exu_lsu #(
             wire hot_store_meta_req =
                 hot_store_split_second_req ||
                 (hot_store_nonsplit_req && hot_store_nonsplit_any);
-            // read_fifo*_hot_cacheable is written only for a non-split read.
-            // Keep that compact eligibility bit as the sole fill classifier
-            // at response time; rechecking the split payload here lets the
-            // load-type/split-decode cone feed the metadata event returned to
-            // dispatch even though those terms are implied by the token.
+            // read_fifo*_hot_cacheable 仅对非拆分读取写入响应时以该紧凑资格位作为唯一填充分类器；
+            // 若在此重新检查拆分数据项，会让读类型/拆分译码组合锥进入回送发射模块的存储地址事件，尽管该状态已隐含这些条件
             wire hot_fill_req =
                 queued_read_response && curr_hot_cacheable;
             wire hot_wr_store = hot_store_alloc_req;
@@ -1104,6 +1167,28 @@ module exu_lsu #(
             wire hot_mem_wr_en = hot_wr_en && !(atomic_req || atomic_busy);
             wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_wr_beat;
 
+            // 单路索引热表不存在替换状态保留单路实例并以常量保护每次写入，会让 Vivado 推断后又删除整组寄存器；
+            // 仅为双路配置生成该状态
+            // 双路热表只在真实填充时翻转替换位，读取不会更新目录状态
+            if (HOT_CACHE_WAYS == 2) begin : gen_hot_victim_way
+                reg [HOT_CACHE_SETS-1:0] hot_victim_way;
+
+                assign hot_req_alloc_way = hot_victim_way[hot_req_idx];
+                assign store_meta_alloc_way = hot_victim_way[store_meta_idx];
+
+                always_ff @(posedge clk or negedge rst_n) begin
+                    if (!rst_n) begin
+                        hot_victim_way <= {HOT_CACHE_SETS{1'b0}};
+                    end else if (hot_mem_wr_en) begin
+                        hot_victim_way[hot_wr_idx] <= ~hot_wr_way;
+                    end else if (hot_load_dispatch_hit) begin
+                        hot_victim_way[hot_req_idx] <= ~hot_req_way;
+                    end
+                end
+            end else begin : gen_hot_direct_victim_way
+                assign hot_req_alloc_way = 1'b0;
+                assign store_meta_alloc_way = 1'b0;
+            end
 
             if (HOT_CACHE_WAYS == 1) begin : gen_hot_wr_direct_entry
                 assign hot_wr_entry = hot_wr_idx;
@@ -1122,11 +1207,8 @@ module exu_lsu #(
             assign lsu_hot_cache_hit = hot_load_dispatch_hit;
             assign lsu_hot_cache_rdata = hot_data_rdata;
             assign lsu_hot_cache_ready_o = hot_cache_can_serve;
-            // Publish the metadata event from the compact store/fill classes,
-            // independently of the replicated byte-RAM write enables.  This
-            // is algebraically identical to hot_mem_wr_en || clear: stores
-            // are represented by hot_store_meta_req, while an eligible fill
-            // is the only remaining data-RAM write class.
+            // 从紧凑存储/填充类别输出地址事件，独立于复制字节 RAM 写使能其代数关系等同 hot_mem_wr_en || clear：
+            // 存储由 hot_store_meta_req 表示，符合资格的填充是仅剩的数据 RAM 写类别
             assign lsu_hot_cache_meta_valid_o =
                 hot_store_meta_req ||
                 (hot_fill_req && !(atomic_req || atomic_busy));
@@ -1139,10 +1221,8 @@ module exu_lsu #(
                 hot_store_clear_req ? 1'b0 : hot_wr_way;
             assign lsu_hot_cache_meta_clear_o =
                 atomic_req || atomic_busy || hot_store_clear_req;
-            // A simultaneous store mutation owns the single architectural
-            // metadata event and suppresses a fill data write.  Preserve that
-            // priority explicitly while keeping all four beat payloads out of
-            // the owner mux used by lsu_hot_cache_meta_addr_o.
+            // 同拍存储变更拥有唯一热表地址事件并抑制填充数据写入显式保持该优先级，
+            // 同时使全部四个拍数据项不进入 lsu_hot_cache_meta_addr_o 的写回归属选择器
             assign lsu_hot_cache_meta_live_store_valid_o =
                 hot_store_nonsplit_req && store_meta_live_owner &&
                 hot_store_nonsplit_any;
@@ -1160,9 +1240,8 @@ module exu_lsu #(
             assign lsu_hot_cache_meta_fill_valid_o =
                 !hot_store_meta_req && hot_fill_req &&
                 !(atomic_req || atomic_busy);
-            // Do not use hot_wr_beat here: that data-RAM write address still
-            // carries the store/fill priority mux.  A fill always owns the
-            // already-registered response FIFO tag and index directly.
+            // 热表填充地址计算不使用 hot_wr_beat：该数据 RAM 写地址仍带有存储/填充优先级选择器
+            // 填充始终直接拥有已寄存响应 FIFO 标签及索引
             if (HOT_CACHE_INDEX_BITS == 0) begin : gen_meta_fill_single_beat
                 assign lsu_hot_cache_meta_fill_beat_o = curr_hot_tag;
             end else begin : gen_meta_fill_multi_beat
@@ -1192,19 +1271,8 @@ module exu_lsu #(
             end
 
 
-            always_ff @(posedge clk or negedge rst_n) begin
-                if (!rst_n) begin
-                    hot_victim_way <= {HOT_CACHE_SETS{1'b0}};
-                end else if (HOT_CACHE_WAYS == 2) begin
-                    if (hot_mem_wr_en) begin
-                        hot_victim_way[hot_wr_idx] <= ~hot_wr_way;
-                    end else if (hot_load_dispatch_hit) begin
-                        hot_victim_way[hot_req_idx] <= ~hot_req_way;
-                    end
-                end
-            end
-
             genvar hot_byte_g;
+            // 数据阵列按字节生成写使能，部分写入不会破坏同一字内的其他缓存字节
             for (hot_byte_g = 0; hot_byte_g < BUS_BYTES; hot_byte_g = hot_byte_g + 1) begin : gen_hot_data_byte
                 (* ram_style = "distributed" *)
                 reg [7:0] hot_data_byte [0:HOT_CACHE_DEPTH-1];
@@ -1240,8 +1308,7 @@ module exu_lsu #(
         end
     endgenerate
 
-    // Each call is inlined on its own source: normal AXI data never passes
-    // through a hot-data mux (or vice versa) before the lane selection.
+    // 每个调用均在自身来源内联：普通 AXI 数据与热数据均不会在路径选择前经过对方的数据选择器
     function automatic [`REG_DATA_WIDTH-1:0] format_rv32_shallow_load(
         input logic [31:0] data_i,
         input logic [1:0] index_i,
@@ -1277,8 +1344,8 @@ module exu_lsu #(
                     format_rv32_shallow_load =
                         {{(`REG_DATA_WIDTH-16){half_lane[15]}}, half_lane};
                 LOAD_TYPE_LW:
-                    format_rv32_shallow_load =
-                        {{(`REG_DATA_WIDTH-32){word_lane[31]}}, word_lane};
+                    // 由有符号字赋值可完成所需 RV32/RV64 扩展，且 RV32 构建无需零次复制
+                    format_rv32_shallow_load = $signed(word_lane);
                 LOAD_TYPE_LBU:
                     format_rv32_shallow_load =
                         {{(`REG_DATA_WIDTH-8){1'b0}}, byte_lane};
@@ -1297,8 +1364,7 @@ module exu_lsu #(
     );
         logic [63:0] lane_data;
         begin
-            // Constant shifts selected by a small case infer the same shallow
-            // mux structure as explicit slices without a variable shifter.
+            // 小型 case 选择的常量移位可推断与显式切片相同的浅层选择结构，无需可变移位器
             unique case (index_i)
                 3'd0: lane_data = data_i;
                 3'd1: lane_data = data_i >> 6'd8;
@@ -1362,8 +1428,7 @@ module exu_lsu #(
         normal_nonsplit_load_response || split_load_valid_q ||
         lsu_hot_cache_hit;
     wire reg_write_valid_nxt = reg_write_valid_set;
-    // Qualify a zero-latency hot result at its source so downstream timing
-    // isolation can keep its metadata path separate from AXI-backed results.
+            // 在零延迟热结果源处作资格控制，使下游时序隔离能让其目的寄存器和 commit_id 路径独立于 AXI 返回结果
     assign reg_hot_we_o = lsu_hot_cache_hit;
     assign reg_hot_waddr_o = effective_rd_addr_i;
     assign hot_commit_id_o = effective_commit_id_i;
@@ -1382,6 +1447,7 @@ module exu_lsu #(
         lsu_hot_cache_hit ? effective_commit_id_i : pending_wb_commit_id;
 
     logic [`REG_DATA_WIDTH-1:0] current_reg_wdata;
+    // 组合请求选择优先服务已保存的拆分访问，防止其被后来普通请求越过
     always_comb begin
         if (lsu_hot_cache_hit) begin
             current_reg_wdata = hot_load_data;
@@ -1402,6 +1468,7 @@ module exu_lsu #(
     wire [C_M_AXI_DATA_WIDTH/8-1:0] mem_wmask_out =
         !write_fifo_empty ? write_fifo_strb_rd : effective_mem_wmask_bus;
 
+    // 输入 FIFO 将发射请求和 AXI 可接收时刻解耦，写入时完整保存访存控制信息
     always_ff @(posedge clk) begin
         if (input_fifo_wr_en) begin
             if (input_fifo_wr_ptr) begin
@@ -1451,6 +1518,9 @@ module exu_lsu #(
     end
 
     // 输入请求FIFO更新逻辑 - 简化为普通32位指令处理
+    // 时序块在握手成功后推进请求状态，复位仅清空有效位和控制状态
+    // 输入 FIFO 控制状态机只更新计数和指针，数据 RAM 在独立时序块中写入
+    // 输入请求队列状态机随发射入队和 AXI 发出出队更新，占满时阻止新请求
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             input_fifo_wr_ptr <= {INPUT_FIFO_PTR_WIDTH{1'b0}};
@@ -1492,6 +1562,8 @@ module exu_lsu #(
         end
     end
 
+    // 读响应 FIFO 随 AR 接收写入读类型、目的寄存器、地址低位和提交编号，用于以后把 R 数据恢复为正确的数据类型
+    // 每个 FIFO 项的这四个字段与对应的 R 数据严格配对
     always_ff @(posedge clk) begin
         if (read_fifo_wr_en) begin
             if (read_fifo_wr_ptr) begin
@@ -1547,6 +1619,8 @@ module exu_lsu #(
     endgenerate
 
     // 合并读请求类型FIFO - 更新64位支持
+    // 读响应 FIFO 的计数器与读指针跟随 R 通道握手，防止响应顺序丢失
+    // 读队列状态仅由 AR 入队和 R 出队改变，保证相同地址上的返回次序可追踪
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             read_fifo_wr_ptr <= {FIFO_PTR_WIDTH{1'b0}};
@@ -1591,7 +1665,8 @@ module exu_lsu #(
     end
 
 	    // 合并写数据通道FIFO
-	    always_ff @(posedge clk or negedge rst_n) begin
+    // 写数据 FIFO 控制状态跟随 AW/W 配对进度，避免写数据早于对应地址被消费
+    always_ff @(posedge clk or negedge rst_n) begin
 	        if (!rst_n) begin
 	            write_fifo_wr_ptr <= {FIFO_PTR_WIDTH{1'b0}};
             write_fifo_rd_ptr <= {FIFO_PTR_WIDTH{1'b0}};
@@ -1622,6 +1697,7 @@ module exu_lsu #(
 	        end
 	    end
 
+	    // 写响应计数器记录尚未收到 B 响应的事务，存储提交前必须等待该计数清空
 	    always_ff @(posedge clk or negedge rst_n) begin
 	        if (!rst_n) begin
 	            write_resp_count <= {WRITE_RESP_CNT_WIDTH{1'b0}};
@@ -1644,6 +1720,7 @@ module exu_lsu #(
 	        end
 	    end
 
+    // 原子访存使用独立状态机串行执行读改写序列，不与普通 AXI 请求共享活动状态
     generate
         if (ENABLE_A) begin : gen_atomic_path
 	        localparam logic [2:0] AMO_IDLE = 3'd0;
@@ -1693,11 +1770,13 @@ module exu_lsu #(
                 (atomic_req && !int_assert_i && (amo_state == AMO_IDLE)) ||
                 ((amo_state != AMO_IDLE) && (amo_state != AMO_DONE));
 
+            // 双字原子操作仅在 RV64 保存高半部分，RV32 不生成这些寄存器
             if (ENABLE_RV64) begin : gen_amo_d_hold
                 reg amo_d_q;
                 assign amo_d = amo_d_q;
 
-                always_ff @(posedge clk) begin
+            // 原子操作启动时锁存操作数与地址，随后各总线阶段均使用同一份数据项
+            always_ff @(posedge clk) begin
                     if (amo_idle_accept) begin
                         amo_d_q <= mem_op_amo_d_i;
                     end
@@ -1783,7 +1862,8 @@ module exu_lsu #(
                 assign amo_new_store_value = amo_new_w;
             end
 
-	        always_ff @(posedge clk) begin
+            // LR 成功响应建立保留标志，后续 SC 依据该标志判断是否允许写入
+            always_ff @(posedge clk) begin
 	            if (amo_idle_accept) begin
                     amo_op <= mem_amo_op_i;
                     amo_reg_we <= (rd_addr_i != `ZeroReg);
@@ -1812,7 +1892,8 @@ module exu_lsu #(
 	            end
 	        end
 
-	        always_ff @(posedge clk or negedge rst_n) begin
+            // 原子状态机依次推进空闲、读、写地址、写数据和写响应阶段
+            always_ff @(posedge clk or negedge rst_n) begin
 	            if (!rst_n) begin
                     amo_state <= AMO_IDLE;
                     amo_aw_done <= 1'b0;
@@ -1882,7 +1963,7 @@ module exu_lsu #(
             // 写控制信号逻辑
             assign axi_bready    = 1'b1;  // 始终准备接收写响应
 
-	        // 写地址通道 - 使用effective信号，添加write_fifo_full阻塞
+	        // 写地址通道使用 effective 信号；write_fifo_full 为真时暂停新的地址请求
 	        assign normal_awvalid = write_req_valid && write_addr_allow && !amo_bus_active;
 	        assign normal_wvalid  = (((write_req_valid && write_addr_allow &&
 	                                   write_fifo_empty) ||
@@ -1914,7 +1995,7 @@ module exu_lsu #(
             // 写响应通道
             assign M_AXI_BREADY  = amo_bready || normal_bready;
 
-	        // 读地址通道 - 使用effective信号，添加read_fifo_full阻塞
+	        // 读地址通道使用 effective 信号；read_fifo_full 为真时暂停新的地址请求
 	        assign M_AXI_ARADDR  = amo_bus_active ? amo_addr : effective_mem_addr_i;
 	        assign M_AXI_ARPROT  = 3'h0;
 	        assign M_AXI_ARVALID = amo_arvalid || normal_arvalid;

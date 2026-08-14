@@ -26,8 +26,7 @@
 
 // 除法控制单元 - 管理一个除法器实例
 module exu_div #(
-    // P3 tickets are the sole x0/flush/tag-reuse proof.  In that profile the
-    // divider does not need to retain a duplicate destination register.
+    // P3 传输编号是区分 x0、刷新和编号复用的唯一有效依据，该配置中除法器无需保留重复目的寄存器
     parameter bit COMPACT_STAGE3_WADDR = 1'b0
 ) (
     input wire clk,
@@ -112,9 +111,8 @@ module exu_div #(
         .qout (saved_div_commit_id)
     );
 
-    // Commit IDs are recycled after a flush.  Preserve the allocation proof
-    // with the divider's saved metadata so an unallocated/killed request
-    // cannot publish using a younger tag with the same numeric ID.
+    // 刷新后提交编号会复用将分配有效位随除法器的目的寄存器地址和 commit_id 保存，
+    // 防止未分配或已取消请求使用数值相同的后续编号使结果生效
     gnrl_dffl #(
         .DW(1)
     ) saved_div_ticket_valid_dffl (
@@ -139,9 +137,7 @@ module exu_div #(
     assign stage3_ticket_valid_o = div_valid && saved_div_ticket_valid;
 
     // 结果写回使能控制逻辑
-    // rd=x0 requests have no scoreboard/commit allocation.  The divider still
-    // consumes the operation, but it must not publish a completion with that
-    // unallocated commit ID.
+    // rd=x0 请求没有记分牌或提交分配除法器仍执行操作，但不能以该未分配提交编号向 WBU 报告完成
     assign reg_we_o = div_valid &&
                       (COMPACT_STAGE3_WADDR ? saved_div_ticket_valid :
                        (saved_div_waddr != `ZeroReg));

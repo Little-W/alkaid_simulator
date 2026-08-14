@@ -24,11 +24,11 @@
 
 `include "defines.svh"
 
+// EXU 旁路组保存可旁路结果，并根据源操作数地址提供前递和分支比较结果
 module exu_bypass_bank #(
     parameter bit ENABLE_MISALIGNED_DATA     = 1'b0,
     parameter bit USE_ASSOC_BYPASS_SELECT    = ENABLE_MISALIGNED_DATA,
-    // P3/P4 resolve branches from shared ALU flags.  Retain this local cone
-    // only for profiles that consume it directly.
+    // P3/P4 由共享 ALU 标志解析分支，仅为直接使用它的配置保留该本地组合锥
     parameter bit ENABLE_LOCAL_BRANCH_COMPARE = 1'b1
 ) (
     input wire clk,
@@ -89,12 +89,9 @@ module exu_bypass_bank #(
         end
     end
 
-    // Only byte 1 is placed on the synchronous-set pin by AERA for the
-    // shallow RV32 load formatter (the signed-byte fill is shared by all
-    // eight bits).  Reserve clear on exactly those eight otherwise-invalid
-    // payload flops, rather than resetting the whole bank.  The owning LSU
-    // token is reset independently, so this inactive value is unobservable.
-    // Keeping the other 24 payload bits unreset preserves their area mapping.
+    // 面积优化配置仅将字节 1 置于同步置位引脚，用于浅层 RV32 读格式化器（有符号字节填充由全部八位共享）
+    // 仅对这八个否则无效的数据项触发器保留清除，而不复位整个数据组所属 LSU 完成有效位独立复位，
+    // 故该无效数值不可见；其余 24 个数据项位不复位可保持面积结构
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             lsu_bank0_byte1 <= 8'b0;
@@ -117,17 +114,14 @@ module exu_bypass_bank #(
 
     generate
         if (ENABLE_LOCAL_BRANCH_COMPARE) begin : gen_local_branch_compare
-    // Keep the conditional-branch compare cone at the bank boundary for
-    // profiles that use it directly.  P3/P4 do not elaborate this branch and
-    // instead consume the flags produced by the shared ALU operation.
+    // 为直接使用条件分支比较的配置，在数据组寄存位置保留该组合锥P3/P4 不生成此分支，
+    // 而使用共享 ALU 操作产生的标志
     wire [`REG_DATA_WIDTH-1:0] branch_alu_data_op1 =
         bypass_bank_op1_i ? alu_bank1 : alu_bank0;
     wire [`REG_DATA_WIDTH-1:0] branch_alu_data_op2 =
         bypass_bank_op2_i ? alu_bank1 : alu_bank0;
-    // HDU deliberately stalls MUL-to-branch dependencies until writeback, so
-    // valid branch sources are NONE, ALU or LSU.  Keep mul_bank0 off this
-    // redirect cone while leaving the shared ALU/MUL/store bypass protocol
-    // below unchanged.
+    // HDU 刻意将 MUL 至分支依赖停顿至写回，因此有效分支来源仅为 NONE、ALU 或 LSU
+    // mul_bank0 不进入该跳转修正组合锥，下方共享 ALU/MUL/存储旁路协议保持不变
     wire [`REG_DATA_WIDTH-1:0] branch_bypass_data_op1 =
         bypass_src_op1_i[1] ? lsu_bank0 : branch_alu_data_op1;
     wire [`REG_DATA_WIDTH-1:0] branch_bypass_data_op2 =
@@ -140,13 +134,9 @@ module exu_bypass_bank #(
     wire branch_compare_lt_signed;
     wire branch_compare_lt_unsigned;
 
-    // Resolve RV32 branches with four independent byte comparators followed by
-    // a two-level, most-significant-group-first reduction.  This bounds the
-    // ordered-compare carry propagation to eight bits; the lower-byte results
-    // are produced in parallel and only cross the balanced group-selection
-    // tree.  Equality shares the same four byte groups and never waits for an
-    // ordered comparison.  The signed result differs only in the ordering of
-    // the most-significant byte, so the three lower groups are shared.
+    // RV32 分支采用四个独立字节比较器及两级最高组优先归约该结构将有序比较进位传播限制为八位；
+    // 低字节结果并行产生，仅穿过平衡分组选择树相等比较共享同四个字节分组，不等待有序比较；
+    // 有符号结果仅在最高字节排序不同，故三个低组可共享
         if (`REG_DATA_WIDTH == 32) begin : gen_balanced_branch_compare_rv32
             wire [3:0] branch_byte_eq;
             wire [3:0] branch_byte_lt_unsigned;
@@ -195,9 +185,7 @@ module exu_bypass_bank #(
                 branch_hi_lt_signed |
                 (branch_hi_eq & branch_lo_lt_unsigned);
         end else begin : gen_legacy_branch_compare_other_width
-            // Preserve the existing non-RV32 implementation.  The timing
-            // target for this design is RV32; RV64 remains functionally
-            // supported without introducing fixed-width slices.
+            // 保持既有非 RV32 实现该设计时序目标为 RV32；RV64 继续获得功能支持，且不引入固定宽度切片
             wire [`REG_DATA_WIDTH:0] branch_compare_sub =
                 {1'b0, branch_compare_op1} - {1'b0, branch_compare_op2};
             wire branch_compare_signs_differ =
@@ -214,12 +202,9 @@ module exu_bypass_bank #(
                 branch_compare_sub[`REG_DATA_WIDTH];
         end
 
-    // The request-qualified branch mode is encoded before this late data
-    // cone: 00=none, 01=equal, 10=signed-less-than and 11=unsigned-less-than.
-    // Selecting and optionally inverting the three comparator results here
-    // depends on exactly six inputs, so an RV32 LUT6 can absorb the whole
-    // operation beside the bypass-bank comparator.  The sole output is the
-    // fully qualified architectural conditional-branch decision.
+    // 请求资格化的分支模式在该较晚数据组合锥前编码：00=无、01=相等、10=有符号小于、11=无符号小于
+    // branch_cond 选择并可选取反三个比较结果时恰依赖六个输入，故 RV32 LUT6 可在旁路数据组比较器旁吸收完整操作
+    // 唯一输出为完成资格检查的条件分支结果
     reg cond_branch_taken;
     always_comb begin
         case (branch_compare_mode_i)

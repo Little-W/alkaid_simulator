@@ -24,6 +24,17 @@
 
 `include "defines.svh"
 
+/*
+ * 串行除法执行单元
+ *
+ * 本模块把一次除法拆成若干拍，向上游报告 busy，完成时只给出一拍 valid
+ * 这样可以复用一组减法器，避免组合除法器带来的大面积和低时钟频率问题
+ * RV32 使用同一条 33 位减法器处理取绝对值、试减和结果取反；RV64 将一次
+ * 试减分为低半部分和高半部分两拍，以减小每拍的进位传播范围
+ *
+ * 设计目标是让乘除单元保持多周期属性，降低 EXU 内的大组合运算压力，并让
+ * 控制器能够在结果未完成时稳定地阻塞相关指令
+ */
 module div (
     input wire clk,
     input wire rst_n,
@@ -41,6 +52,8 @@ module div (
 
     generate
         if (`REG_DATA_WIDTH == 64) begin : gen_rv64_small_div
+            // RV64 每个商位分两拍计算：先求低 32 位借位，再求高位试减
+            // 这种拆分不改变恢复除法算法，只缩短单拍算术深度
             typedef enum logic [2:0] {
                 STATE_IDLE    = 3'd0,
                 STATE_START   = 3'd1,
@@ -66,6 +79,7 @@ module div (
             reg [31:0] sub_low_r;
             reg borrow_low_r;
 
+            // 字扩展指令必须在输出端恢复为 32 位有符号结果
             function automatic [63:0] zext32;
                 input [31:0] data;
                 begin
@@ -80,6 +94,7 @@ module div (
                 end
             endfunction
 
+            // 译码结果在启动拍锁存，整个多周期计算期间不依赖上游输入
             wire op_word = op_r[4];
             wire op_div = op_r[0];
             wire op_divu = op_r[1];
@@ -109,6 +124,8 @@ module div (
             wire divisor_is_zero =
                 op_word ? (divisor_r[31:0] == 32'b0) : (divisor_r == 64'b0);
 
+            // STATE_STEP_LO 保存低半部分试减和借位；STATE_STEP_HI 使用该借位
+            // 完成高半部分试减，并同时移入一个新的商位
             wire [64:0] trial_next = {remain_r[63:0], dividend_r[63]};
             wire [32:0] sub_low_next =
                 {1'b0, trial_next[31:0]} - {1'b0, divisor_r[31:0]};
@@ -132,6 +149,8 @@ module div (
             wire [63:0] remainder_result =
                 op_word_r ? sext32(remainder_signed[31:0]) : remainder_signed;
 
+            // 状态机只维护请求接收、迭代和结果可见时刻；数据寄存器在后续时序块
+            // 单独更新，便于综合工具识别紧凑的状态控制逻辑
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     state   <= STATE_IDLE;
@@ -152,6 +171,7 @@ module div (
                         end
 
                         STATE_START: begin
+                            // RISC-V 规定除零的商为全 1，余数为原被除数
                             valid_o <= 1'b0;
                             if (divisor_is_zero) begin
                                 state   <= STATE_IDLE;
@@ -164,6 +184,7 @@ module div (
                         end
 
                         STATE_STEP_LO: begin
+                            // 低半部分与被除数移位分开处理，避免 65 位减法落在同拍
                             busy_o <= 1'b1;
                             state  <= STATE_STEP_HI;
                         end
@@ -178,6 +199,7 @@ module div (
                         end
 
                         STATE_END: begin
+                            // valid 仅在结果写入后的完成拍置位，便于写回单元采样
                             state   <= STATE_IDLE;
                             busy_o  <= 1'b0;
                             valid_o <= 1'b1;
@@ -192,6 +214,8 @@ module div (
                 end
             end
 
+            // 数据通路与状态通路分离STATE_START 完成符号预处理，两个 STEP 状态
+            // 依次完成一轮恢复除法，STATE_END 再选择商或余数
             always_ff @(posedge clk) begin
                 case (state)
                     STATE_IDLE: begin
@@ -223,6 +247,7 @@ module div (
                     end
 
                     STATE_STEP_LO: begin
+                        // 低位差和借位必须寄存，供下一拍高位减法使用
                         trial_r      <= trial_next;
                         sub_low_r    <= sub_low_next[31:0];
                         borrow_low_r <= sub_low_next[32];
@@ -230,6 +255,7 @@ module div (
                     end
 
                     STATE_STEP_HI: begin
+                        // 高位结果决定本轮商位，并递减剩余迭代次数
                         quotient_r <= quotient_after_step;
                         remain_r   <= remain_after_step;
                         count      <= count - COUNT_WIDTH'(1);
@@ -244,6 +270,8 @@ module div (
                 endcase
             end
         end else begin : gen_rv32_div
+            // RV32 保留五个清晰阶段：取数、被除数取绝对值、除数取绝对值、
+            // 逐位试减以及结果符号恢复每阶段复用同一组 33 位减法资源
             localparam logic [2:0] STATE_IDLE         = 3'd0;
             localparam logic [2:0] STATE_ABS_DIVIDEND = 3'd1;
             localparam logic [2:0] STATE_ABS_DIVISOR  = 3'd2;
@@ -261,9 +289,9 @@ module div (
             reg [`REG_DATA_WIDTH-1:0] div_remain;
             reg invert_result;
 
-            // Keep all wide arithmetic on one time-multiplexed carry chain.
-            // Serializing the two operand absolute values adds one prep cycle;
-            // the existing terminal cycle now performs result sign recovery.
+            // 所有宽算术共用一条时分复用的进位链
+            // 两个操作数分别取绝对值会增加一个准备拍，但终止拍可完成结果取反，
+            // 因而不需要额外的大型组合选择器
             reg  [32:0] shared_lhs;
             reg  [32:0] shared_rhs;
             wire [32:0] shared_sub_result = shared_lhs - shared_rhs;
@@ -288,11 +316,14 @@ module div (
             wire [`REG_DATA_WIDTH-1:0] unsigned_result =
                 op_quotient ? div_result : div_remain;
 
+            // 共享减法器的两个输入由当前状态选择各分支均先给默认值，防止产生
+            // 锁存器，也让无关状态不翻转宽数据总线
             always_comb begin
                 shared_lhs = 33'b0;
                 shared_rhs = 33'b0;
                 case (state)
                     STATE_ABS_DIVIDEND: begin
+                        // 负数取补码绝对值；非负数执行减零以复用同一算术单元
                         if (op_signed && dividend_sign) begin
                             shared_rhs = {1'b0, dividend_r};
                         end else begin
@@ -309,11 +340,13 @@ module div (
                     end
 
                     STATE_CALC: begin
+                        // 恢复除法的核心：将余数左移后减去当前除数
                         shared_lhs = trial_remainder;
                         shared_rhs = {1'b0, divisor_r};
                     end
 
                     STATE_SIGN: begin
+                        // 商或余数需要为负时，最后一次减零实现补码取反
                         if (invert_result) begin
                             shared_rhs = {1'b0, unsigned_result};
                         end else begin
@@ -326,6 +359,7 @@ module div (
                 endcase
             end
 
+            // 控制状态机不直接处理宽数据，仅决定何时推进阶段和报告完成
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     state         <= STATE_IDLE;
@@ -346,6 +380,7 @@ module div (
                         end
 
                         STATE_ABS_DIVIDEND: begin
+                            // 除零直接结束，不进入迭代阶段
                             valid_o <= 1'b0;
                             if (divisor_is_zero) begin
                                 state   <= STATE_IDLE;
@@ -363,6 +398,7 @@ module div (
                         end
 
                         STATE_CALC: begin
+                            // count 到最后一位后转入符号恢复阶段
                             busy_o <= 1'b1;
                             if (count == {{(DIV_COUNT_WIDTH-1){1'b0}}, 1'b1}) begin
                                 state <= STATE_SIGN;
@@ -381,6 +417,8 @@ module div (
                 end
             end
 
+            // 数据寄存器在状态稳定后更新该写法让每一拍只有一个主要算术动作，
+            // 面积目标是复用减法器而不是展开多份相同计算
             always_ff @(posedge clk) begin
                 case (state)
                     STATE_IDLE: begin
@@ -392,6 +430,7 @@ module div (
                     end
 
                     STATE_ABS_DIVIDEND: begin
+                        // 除零结果遵循 ISA 规定，正常情况保存被除数的绝对值
                         if (divisor_is_zero) begin
                             if (op_quotient) begin
                                 result_o <= {`REG_DATA_WIDTH{1'b1}};
@@ -410,6 +449,7 @@ module div (
                     end
 
                     STATE_ABS_DIVISOR: begin
+                        // 初始化恢复除法所需的商、余数和迭代计数器
                         count      <= DIV_COUNT_WIDTH'(DIV_WIDTH);
                         div_result <= `ZeroWord;
                         div_remain <= `ZeroWord;
@@ -417,6 +457,7 @@ module div (
                     end
 
                     STATE_CALC: begin
+                        // 每拍产生一个商位，并把未完成余数保存在寄存器中
                         dividend_r <= dividend_shift_tmp;
                         div_result <= div_result_tmp;
                         div_remain <= div_remain_tmp;
@@ -424,6 +465,7 @@ module div (
                     end
 
                     STATE_SIGN: begin
+                        // shared_sub_result 已在组合块中选择为最终的有符号结果
                         result_o <= shared_sub_result[DIV_WIDTH-1:0];
                     end
 
