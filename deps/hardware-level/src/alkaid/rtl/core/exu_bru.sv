@@ -186,6 +186,36 @@ module exu_bru #(
                 pred_taken_i && redirect_actual_taken &&
                 (pred_target_i != redirect_target);
 
+            wire jump_actual_no_cond = noncond_actual_taken;
+            wire jump_actual_cond =
+                noncond_actual_taken || cond_branch_taken;
+            wire jump_target_diff = pred_target_i != redirect_target;
+            wire jump_direction_miss_no_cond =
+                (pred_taken_i && !jump_actual_no_cond) |
+                (!pred_taken_i && jump_actual_no_cond);
+            wire jump_direction_miss_cond =
+                (pred_taken_i && !jump_actual_cond) |
+                (!pred_taken_i && jump_actual_cond);
+            wire jump_target_miss_no_cond =
+                pred_taken_i && jump_actual_no_cond && jump_target_diff;
+            wire jump_target_miss_cond =
+                pred_taken_i && jump_actual_cond && jump_target_diff;
+            wire jump_flag_base =
+                redirect_not_taken | redirect_new_taken |
+                redirect_target_miss | sys_op_fence_i;
+            reg jump_flag_selected;
+            always_comb begin
+                case (cond_branch_req)
+                    1'b0: jump_flag_selected =
+                        jump_direction_miss_no_cond |
+                        jump_target_miss_no_cond | sys_op_fence_i;
+                    1'b1: jump_flag_selected =
+                        jump_direction_miss_cond |
+                        jump_target_miss_cond | sys_op_fence_i;
+                    default: jump_flag_selected = jump_flag_base;
+                endcase
+            end
+
             wire update_actual_taken =
                 req_bjp_i &&
                 (bjp_op_jal_i || bjp_op_jalr_i ||
@@ -193,9 +223,7 @@ module exu_bru #(
             wire [`INST_ADDR_WIDTH-1:0] update_actual_target =
                 bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i;
 
-            assign jump_flag =
-                redirect_not_taken | redirect_new_taken |
-                redirect_target_miss | sys_op_fence_i;
+            assign jump_flag = jump_flag_selected;
             // 固定宽度配置的条件分支方向错误使用下面两个窄事件输出
             // 这类情况不再置起 IFU 的通用恢复条件，目标地址错误、JAL、JALR 和 fence 仍使用 BRU 的通用恢复路径
             if (!ENABLE_C) begin : gen_no_c_enhanced_generic_redirect
