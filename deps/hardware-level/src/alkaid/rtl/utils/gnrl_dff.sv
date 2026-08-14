@@ -37,6 +37,7 @@ module gnrl_dfflr #(
 
     reg [DW-1:0] qout_r;
 
+    // 带异步低有效复位和加载使能的基础寄存器
     always_ff @(posedge clk or negedge rst_n) begin : DFFLR_PROC
         if (!rst_n) qout_r <= {DW{1'b0}};  // 复位时输出0
         else if (lden) qout_r <= #1 dnxt;  // 使能时更新数据
@@ -46,10 +47,10 @@ module gnrl_dfflr #(
 
 endmodule
 
-// Resettable state with an explicit D-input hold mux.  Use this for narrow
-// control state whose late hold decision would otherwise be wired directly to
-// many FPGA CE pins.  Keeping the mux in ordinary logic allows synthesis and
-// placement to duplicate the final hold cone next to each consumer.
+// 带复位状态与显式 D 输入保持选择器它适用于保持决定较晚的窄控制状态，
+// 否则该决定会直接连接到大量 FPGA CE 引脚将选择器保留在普通逻辑中，
+// 可让综合和布局在各接收端附近复制最终保持控制
+// 带异步复位的显式数据选择寄存器，兼容已有模块例化
 module gnrl_dfflr_dmux #(
     parameter DW = 32
 ) (
@@ -64,6 +65,7 @@ module gnrl_dfflr_dmux #(
 
     reg [DW-1:0] qout_r;
 
+    // 数据选择写回版本用显式保持值描述，接口兼容已有实例
     always_ff @(posedge clk or negedge rst_n) begin : DFFLR_DMUX_PROC
         if (!rst_n) qout_r <= {DW{1'b0}};
         else qout_r <= #1 (lden ? dnxt : qout_r);
@@ -87,6 +89,7 @@ module gnrl_dffl #(
 
     reg [DW-1:0] qout_r;
 
+    // 仅带加载使能的同步寄存器，适用于无需复位的数据通路
     always_ff @(posedge clk) begin : DFFL_PROC
         if (lden) qout_r <= #1 dnxt;
     end
@@ -95,11 +98,10 @@ module gnrl_dffl #(
 
 endmodule
 
-// Unreset payload state with an explicit D-input hold mux.  This is the
-// payload counterpart of gnrl_dfflr_dmux: a late backpressure decision stays
-// in ordinary, locally duplicable data logic instead of being broadcast to a
-// bank of dedicated CE/set/reset pins.  The value is protected by a separate
-// resettable valid bit, just like gnrl_dffl.
+// 无复位数据项状态与显式 D 输入保持选择器它是 gnrl_dfflr_dmux 的数据项版本：
+// 较晚的背压决定留在可局部复制的普通数据逻辑中，不广播到一组专用 CE/置位/
+// 复位引脚数值由独立的可复位 valid 位保护，与 gnrl_dffl 相同
+// 无复位的显式数据选择寄存器，用于数据通路的条件保持
 module gnrl_dffl_dmux #(
     parameter DW = 32
 ) (
@@ -113,6 +115,7 @@ module gnrl_dffl_dmux #(
 
     reg [DW-1:0] qout_r;
 
+    // 同步寄存器的显式数据选择形式，功能与 DFFL 相同
     always_ff @(posedge clk) begin : DFFL_DMUX_PROC
         qout_r <= #1 (lden ? dnxt : qout_r);
     end
@@ -135,6 +138,7 @@ module gnrl_dff #(
 
     reg [DW-1:0] qout_r;
 
+    // 无加载使能的异步复位寄存器，时钟到达时总是采样输入
     always_ff @(posedge clk or negedge rst_n) begin : DFF_PROC
         if (!rst_n) qout_r <= {DW{1'b0}};  // 复位时输出0
         else qout_r <= #1 dnxt;            // 正常情况下更新数据

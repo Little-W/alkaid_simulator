@@ -1,6 +1,7 @@
-// Simple AXI4 RAM slave: completes AW+W burst then B; completes AR burst then R beats.
+// 简化 AXI4 RAM 从端：完成 AW+W 突发后返回 B；完成 AR 突发后依次返回 R 数据拍
 `timescale 1ns/1ps
 
+// 简化 AXI 存储模型，供验证与小型系统接入使用
 module simple_axi_ram #(
     parameter integer ADDR_WIDTH = 32,
     parameter integer DATA_WIDTH = 32,
@@ -56,6 +57,7 @@ module simple_axi_ram #(
     reg [7:0] aw_beat;
     reg aw_busy;
 
+    // 单个时序块保存 AW、W、AR 的握手状态并驱动同步 RAM 读写返回
     always @(posedge aclk or negedge aresetn) begin
         if (!aresetn) begin
             s_axi_awready <= 1'b1;

@@ -17,14 +17,14 @@
                                                                          
                                                                          
 //=====================================================================
-// Designer   : Bob Hu
+// 设计者：Bob Hu
 //
-// Description:
-//  The clock gating cell
+// 说明：时钟门控单元
 //
 // ====================================================================
 `include "defines.svh"
 
+// 无毛刺时钟门控单元，在时钟低电平采样使能后转发时钟
 module e203_clkgate (
   input   clk_in,
   input   test_mode,
@@ -33,7 +33,7 @@ module e203_clkgate (
 );
 
 `ifdef FPGA_SOURCE//{
-    // In the FPGA, the clock gating is just pass through
+    // FPGA 中时钟门控采用直通实现
     assign clk_out = clk_in;
 `endif//}
 
@@ -41,6 +41,7 @@ module e203_clkgate (
 
 reg enb;
 
+// 时钟低电平期间更新门控许可，防止高电平期间改变使能产生窄脉冲
 always@(*)
   if (!clk_in)
     enb = (clock_en | test_mode);
@@ -50,4 +51,3 @@ assign clk_out = enb & clk_in;
 `endif//}
 
 endmodule 
-

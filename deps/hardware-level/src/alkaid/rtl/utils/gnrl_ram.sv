@@ -24,7 +24,7 @@
 
 `include "defines.svh"
 
-// 通用RAM模块 - 参数化设计
+// gnrl_ram 是按数据字寻址的同步读 RAM，参数决定容量、数据宽度和可选初始化文件
 module gnrl_ram #(
     parameter ADDR_WIDTH = 16,  // 地址宽度参数
     parameter DATA_WIDTH = 32,  // 数据宽度参数
@@ -34,21 +34,22 @@ module gnrl_ram #(
     input wire clk,
     input wire rst_n,
 
-    input wire                  we_i,       // write enable
-    input wire [(DATA_WIDTH/8)-1:0] we_mask_i,  // 字节写入掩码 (byte write enable)
-    input wire [ADDR_WIDTH-1:0] addr_i,     // addr
-    input wire [DATA_WIDTH-1:0] data_i,     // write data
+    // we_i 为写使能，we_mask_i 指定需要更新的字节；addr_i 和 data_i 提供当前访问地址与写数据
+    input wire                  we_i,
+    input wire [(DATA_WIDTH/8)-1:0] we_mask_i,
+    input wire [ADDR_WIDTH-1:0] addr_i,
+    input wire [DATA_WIDTH-1:0] data_i,
 
-    output reg [DATA_WIDTH-1:0] data_o  // read data
+    output reg [DATA_WIDTH-1:0] data_o  // data_o 在时钟沿后输出 addr_i 对应的数据字
 );
 
-    // 字节地址到字地址转换的偏移量
+    // ADDR_OFFSET 表示一个数据字所占字节数的对数，用于舍弃字节地址的低位
     localparam ADDR_OFFSET = $clog2(DATA_WIDTH / 8);
 
-    // 自动计算深度 = 2^(ADDR_WIDTH - ADDR_OFFSET)，因为是按字寻址
+    // DEPTH 由字地址位数计算得到，使存储阵列容量随地址和数据宽度参数一起变化
     localparam DEPTH = (1 << (ADDR_WIDTH - ADDR_OFFSET));
 
-    // 使用计算出的深度定义存储器
+    // mem_r 指定为块 RAM 风格，综合工具在容量合适时可推导片上存储资源以节省 LUT
     (* ram_style = "block" *) reg [DATA_WIDTH-1:0] mem_r[0:DEPTH-1];
     integer init_fd;
 
@@ -64,21 +65,21 @@ module gnrl_ram #(
         end
     end
 
-    // 从字节地址计算出字地址
+    // word_addr 去除字节偏移位后得到存储阵列索引，所有读写访问均使用该索引
     wire [ADDR_WIDTH-ADDR_OFFSET-1:0] word_addr;
     assign word_addr = addr_i[ADDR_WIDTH-1:ADDR_OFFSET];
 
-    // 写入逻辑
+    // 此时序块只在 we_i 有效时更新存储阵列，并逐字节应用 we_mask_i 以支持部分写入
     always @(posedge clk) begin
         if (we_i == `WriteEnable) begin
-            // 根据掩码对每个字节单独处理
+            // 每个掩码位只允许更新对应字节，未选中字节保留原存储内容
             for (int i = 0; i < DATA_WIDTH / 8; i++) begin
                 if (we_mask_i[i]) mem_r[word_addr][i*8+:8] <= data_i[i*8+:8];
             end
         end
     end
 
-    // 同步读取逻辑
+    // 此时序块在每个时钟沿采样 word_addr 对应的数据，使 data_o 具有固定一拍读延迟
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             data_o <= {DATA_WIDTH{1'b0}};
