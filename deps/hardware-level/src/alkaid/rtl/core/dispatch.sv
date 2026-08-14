@@ -859,14 +859,14 @@ module dispatch #(
         (PIPELINE_STAGES != 3) ||
         issue_from_wait ||
         !stage3_issue_consumed_q;
-    wire stage3_request_valid =
+    wire stage3_req_valid =
         issue_valid_pre && stage3_issue_available;
     // 该条件表示 HDU/流水寄存器在不考虑异常接管时本可接收当前指令。
     // P5 的异常待处理信号必须在本拍阻止记分牌分配，但不应再决定
     // dispatch_pipe 中大数据寄存器是否允许更新；无效位会把该拍数据作为气泡处理。
     // 其他配置的 p5_retire_issue_hold 恒为零，因此两项条件完全相同。
     wire issue_hdu_accept_pre_retire =
-        stage3_request_valid &&
+        stage3_req_valid &&
         !stall_flag_i[`CU_STALL_DISPATCH];
     wire issue_hdu_accept =
         issue_hdu_accept_pre_retire &&
@@ -1836,7 +1836,7 @@ module dispatch #(
     // 直连三级结果来源在就绪握手成功前需要电平有效请求；带寄存配置仅接收已接收状态，
     // 包括四级配置保留的发射/EX 寄存位置
     wire issue_inst_valid =
-        (PIPELINE_STAGES == 3) ? stage3_request_valid : issue_hdu_accept;
+        (PIPELINE_STAGES == 3) ? stage3_req_valid : issue_hdu_accept;
     wire [`DECINFO_WIDTH-1:0] issue_dec_info_bus =
         issue_from_wait ? wait_dec_info_bus : dec_info_bus_i;
     wire [`REG_DATA_WIDTH-1:0] issue_dec_imm =

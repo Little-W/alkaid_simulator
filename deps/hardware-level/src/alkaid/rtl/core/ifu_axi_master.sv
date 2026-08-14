@@ -46,7 +46,7 @@ module ifu_axi_master #(
     // 直接分支/JAL 目标在响应/FIFO 选择器前计算遗留预测器仅在关闭压缩指令时使用它；
     // C 模式仍在流对齐后计算目标
     output wire [`INST_ADDR_WIDTH-1:0] direct_target_o,
-    input  wire                        jalr_request_hit_i,
+    input  wire                        jalr_req_hit_i,
     output wire                        jalr_hit_meta_o,
     output wire                        inst_valid_o,  // 指令有效信号输出
     output wire                        pc_stall_o,    // PC暂停信号输出
@@ -295,7 +295,7 @@ module ifu_axi_master #(
         if (push_addr_fifo) begin
             addr_fifo[addr_push_ptr] <= {
                 M_AXI_ARADDR[`INST_ADDR_WIDTH-1:1],
-                jalr_request_hit_i
+                jalr_req_hit_i
             };
         end
 

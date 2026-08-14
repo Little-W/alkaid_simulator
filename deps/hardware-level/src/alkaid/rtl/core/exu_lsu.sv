@@ -412,15 +412,15 @@ module exu_lsu #(
     wire lsu_hot_cache_hit;
     wire [C_M_AXI_DATA_WIDTH-1:0] lsu_hot_cache_rdata;
 
-    wire effective_request_accepted = effective_req_mem_i && !int_assert_i &&
+    wire effective_req_accepted = effective_req_mem_i && !int_assert_i &&
                                       ((effective_mem_op_load_i &&
                                         ((normal_arvalid && M_AXI_ARREADY) ||
                                          lsu_hot_cache_hit)) ||
                                        (effective_mem_op_store_i && normal_awvalid && M_AXI_AWREADY));
-    wire input_request_accepted = !effective_from_split_second &&
-                                  effective_request_accepted;
+    wire input_req_accepted = !effective_from_split_second &&
+                                  effective_req_accepted;
     wire split_second_accepted = effective_from_split_second &&
-                                 effective_request_accepted;
+                                 effective_req_accepted;
 
     // MEM请求出现时先写入输入FIFO；若FIFO为空且本拍已被AXI接受，则同拍弹出，
     // 保持直通语义，同时避免FIFO写CE经过AXI ready/IFU/BRU长组合路径
@@ -430,7 +430,7 @@ module exu_lsu #(
     assign input_fifo_wr_en = should_push_input_fifo;
 
     // 输入FIFO读取使能 - FIFO为空时允许push+pop丢弃已直通接受的当前请求
-    assign input_fifo_rd_en = (input_fifo_rd_allow || input_fifo_wr_en) && input_request_accepted;
+    assign input_fifo_rd_en = (input_fifo_rd_allow || input_fifo_wr_en) && input_req_accepted;
 
     // 输入FIFO操作码生成
     assign input_fifo_op    = {input_fifo_wr_en, input_fifo_rd_en};
@@ -663,7 +663,7 @@ module exu_lsu #(
                 effective_store_word && (mem_addr_index != 2'd0);
             wire split_first_accepted;
             wire split_second_accepted =
-                effective_from_split_second && effective_request_accepted;
+                effective_from_split_second && effective_req_accepted;
             wire [1:0] split_addr_index2 = mem_addr_index[1:0];
             wire [31:0] split_store_word = effective_mem_wdata_i[31:0];
             logic [31:0] split_store_first_data32;
@@ -711,7 +711,7 @@ module exu_lsu #(
                 valid_op && is_store_op &&
                 (split_store_half_cross || split_store_word_cross);
             assign split_req = split_load_req || split_store_req;
-            assign split_first_accepted = split_req && effective_request_accepted;
+            assign split_first_accepted = split_req && effective_req_accepted;
             assign split_next_addr =
                 {effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:2] + 1'b1, 2'b00};
 

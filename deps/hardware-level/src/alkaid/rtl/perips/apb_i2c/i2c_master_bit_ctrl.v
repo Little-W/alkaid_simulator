@@ -307,7 +307,7 @@ module i2c_master_bit_ctrl
     // generate arbitration lost signal
     // aribitration lost when:
     // 1) master drives SDA high, but the i2c bus is low
-    // 2) stop detected while not requested
+    // 2) 未发出停止命令时检测到停止条件。
     reg cmd_stop;
     always @(posedge clk or negedge nReset)
       if (~nReset)
