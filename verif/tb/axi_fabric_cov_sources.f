@@ -1,0 +1,16 @@
++incdir+deps/hardware-level/src/alkaid/rtl/core
++incdir+verif/tb
+deps/hardware-level/src/alkaid/rtl/utils/gnrl_dff.sv
+deps/hardware-level/src/alkaid/rtl/utils/pdram_axi_controller.sv
+deps/hardware-level/src/alkaid/rtl/utils/gnrl_ram_pseudo_dual.sv
+deps/hardware-level/src/alkaid/rtl/utils/gnrl_ram_pseudo_dual_axi.sv
+deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_pingpong.sv
+deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_cache_rw.sv
+deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_read_cache_single.sv
+deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_read_cache_overlap.sv
+deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_read_cache.sv
+deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_dcache.sv
+deps/hardware-level/src/alkaid/rtl/subsys/axi_interconnect.sv
+verif/tb/axi_buffer_cache_cov_tb.sv
+verif/tb/axi_interconnect_cov_tb.sv
+verif/tb/pdram_axi_cov_tb.sv
