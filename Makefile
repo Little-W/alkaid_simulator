@@ -108,7 +108,11 @@ BPU_ENH_RTL_DEFINES := ENABLE_BPU_ENHANCED=${ENABLE_BPU_ENHANCED} ENABLE_BPU_TAG
 BPU_RTL_DEFINES := ${BPU_LEGACY_RTL_DEFINES} ${BPU_ENH_RTL_DEFINES}
 MEM_INIT_RTL_DEFINES := INIT_ITCM=${INIT_ITCM} INIT_DTCM=${INIT_DTCM}
 PERIP_RTL_DEFINES := ENABLE_PERIP_TIMER=${ENABLE_PERIP_TIMER} ENABLE_PERIP_SPI=${ENABLE_PERIP_SPI} ENABLE_PERIP_I2C0=${ENABLE_PERIP_I2C0} ENABLE_PERIP_I2C1=${ENABLE_PERIP_I2C1} ENABLE_PERIP_UART0=${ENABLE_PERIP_UART0} ENABLE_PERIP_UART1=${ENABLE_PERIP_UART1} ENABLE_PERIP_GPIO0=${ENABLE_PERIP_GPIO0} ENABLE_PERIP_GPIO1=${ENABLE_PERIP_GPIO1}
-VIVADO_MEM_INIT_ENV := VIVADO_ITCM_INIT_FILE="${ITCM_INIT_FILE}" VIVADO_DTCM_INIT_FILE="${DTCM_INIT_FILE}"
+# The packaged IP resolves $readmemh files from its own src directory.  Keep
+# the GUI/IP parameter filename-only after staging an external memory image.
+VIVADO_ITCM_INIT_BASENAME := $(notdir ${ITCM_INIT_FILE})
+VIVADO_DTCM_INIT_BASENAME := $(notdir ${DTCM_INIT_FILE})
+VIVADO_MEM_INIT_ENV := VIVADO_ITCM_INIT_FILE="${VIVADO_ITCM_INIT_BASENAME}" VIVADO_DTCM_INIT_FILE="${VIVADO_DTCM_INIT_BASENAME}"
 VIVADO_VERILOG_DEFINE ?= XLEN=${XLEN} PIPELINE_STAGES=${PIPELINE_STAGES} ENABLE_ZBA=${ENABLE_ZBA} ENABLE_ZBB=${ENABLE_ZBB} ENABLE_ZBS=${ENABLE_ZBS} ENABLE_ZBC=${ENABLE_ZBC} ENABLE_C=${ENABLE_C} ENABLE_A=${ENABLE_A} ENABLE_MISALIGNED_DATA=${ENABLE_MISALIGNED_DATA} ENABLE_LSU_HOT_CACHE=${ENABLE_LSU_HOT_CACHE} LSU_HOT_CACHE_DEPTH=${LSU_HOT_CACHE_DEPTH} LSU_HOT_CACHE_WAYS=${LSU_HOT_CACHE_WAYS} ENABLE_CSR_READ_PREDECODE=${ENABLE_CSR_READ_PREDECODE} M0_AXI_PINGPONG_STAGES=${M0_AXI_PINGPONG_STAGES} M1_AXI_PINGPONG_STAGES=${M1_AXI_PINGPONG_STAGES} ENABLE_ICACHE=${ENABLE_ICACHE} ICACHE_ENTRIES=${ICACHE_ENTRIES} ENABLE_DCACHE=${ENABLE_DCACHE} DCACHE_ENTRIES=${DCACHE_ENTRIES} ${MEM_INIT_RTL_DEFINES} ${BPU_RTL_DEFINES} ${PERIP_RTL_DEFINES} ${EXT_RTL_DEFINE_RV64} ${EXT_RTL_DEFINE_ZBA} ${EXT_RTL_DEFINE_ZBB} ${EXT_RTL_DEFINE_ZBS} ${EXT_RTL_DEFINE_ZBC} ${EXT_RTL_DEFINE_C} ${EXT_RTL_DEFINE_A} ${EXT_RTL_DEFINE_MISALIGNED_DATA}
 ALKAID_SOC_DIR ?= /home/etc/FPGA/jichuangsai/alkaid_soc
 ALKAID_SOC_XPR ?= ${ALKAID_SOC_DIR}/rv_test.xpr
@@ -561,6 +565,50 @@ clean:
 vivado_alkaid_soc_sync_rtl:
 	@test -d ${ALKAID_RTL_SRC_DIR}
 	@test -d ${ALKAID_IP_SRC_DIR}
+	@set -eu; \
+	for mem_spec in "ITCM_INIT_FILE|${ITCM_INIT_FILE}" "DTCM_INIT_FILE|${DTCM_INIT_FILE}"; do \
+		mem_name=$${mem_spec%%|*}; \
+		mem_src=$${mem_spec#*|}; \
+		if [ -z "$$mem_src" ]; then \
+			echo "ERROR: $$mem_name must name a memory initialization file" >&2; \
+			exit 1; \
+		fi; \
+		mem_base=$$(basename -- "$$mem_src"); \
+		case "$$mem_src" in \
+			*/*) mem_is_external=1 ;; \
+			*) mem_is_external=0 ;; \
+		esac; \
+		if [ "$$mem_is_external" -eq 0 ] && [ -f "${ALKAID_IP_SRC_DIR}/$$mem_base" ]; then \
+			echo "Keeping IP-local $$mem_name initialization file ${ALKAID_IP_SRC_DIR}/$$mem_base"; \
+			continue; \
+		fi; \
+		if [ ! -f "$$mem_src" ]; then \
+			if [ "$$mem_is_external" -eq 1 ]; then \
+				echo "ERROR: $$mem_name external memory initialization file '$$mem_src' does not exist" >&2; \
+			else \
+				echo "ERROR: $$mem_name initialization file '$$mem_src' is absent from ${ALKAID_IP_SRC_DIR} and the current directory" >&2; \
+			fi; \
+			exit 1; \
+		fi; \
+		mem_src_dir=$$(CDPATH= cd -- "$$(dirname -- "$$mem_src")" && pwd -P); \
+		mem_dst_dir=$$(CDPATH= cd -- "${ALKAID_IP_SRC_DIR}" && pwd -P); \
+		mem_src_abs="$$mem_src_dir/$$mem_base"; \
+		mem_dst_abs="$$mem_dst_dir/$$mem_base"; \
+		if [ "$$mem_src_abs" = "$$mem_dst_abs" ]; then \
+			echo "Keeping IP-local $$mem_name initialization file $$mem_dst_abs"; \
+		else \
+			cp -f -- "$$mem_src_abs" "$$mem_dst_abs"; \
+			echo "Synced $$mem_name initialization file $$mem_src_abs -> $$mem_dst_abs"; \
+		fi; \
+		main_src="$$mem_src_dir/main.mem"; \
+		main_dst="$$mem_dst_dir/main.mem"; \
+		if [ -f "$$main_src" ] && [ "$$main_src" != "$$main_dst" ]; then \
+			if [ ! -f "$$main_dst" ] || ! cmp -s "$$main_src" "$$main_dst"; then \
+				cp -f -- "$$main_src" "$$main_dst"; \
+				echo "Synced companion main.mem $$main_src -> $$main_dst"; \
+			fi; \
+		fi; \
+	done
 	@mkdir -p ${ALKAID_VIVADO_HOME}
 	@echo "Syncing repo RTL from ${ALKAID_RTL_SRC_DIR} to ${ALKAID_IP_SRC_DIR}"
 	@find ${ALKAID_RTL_SRC_DIR} -type f \( -name '*.sv' -o -name '*.svh' -o -name '*.v' \) -exec cp -f {} ${ALKAID_IP_SRC_DIR}/ \;
