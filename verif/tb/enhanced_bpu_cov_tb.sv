@@ -260,6 +260,68 @@ module enhanced_bpu_cov_tb;
         end
     endtask
 
+    // 两个相邻训练事件命中同一 TAGE 项。第一项分配为强跳转，第二项
+    // 实际不跳转；第二项必须从待写入数据前递，得到弱跳转而不是重新分配。
+    task automatic train_tage_same_index_back_to_back;
+        begin
+            @(negedge clk);
+            pc_i = 32'h0000_0040;
+            pc_valid_i = 1'b0;
+            lookup_advance_i = 1'b0;
+            suspend_after_jump_token_i = 1'b0;
+            cond_recovery_select_i = 1'b0;
+            fetch_meta_addr_push_i = 1'b0;
+            fetch_meta_inst_push_i = 1'b0;
+            update_valid_i = 1'b1;
+            update_pc_i = 32'h0000_0040;
+            update_target_i = 32'h0000_0030;
+            update_next_i = 32'h0000_0042;
+            update_kind_i = `BPKIND_BRANCH;
+            real_taken_i = 1'b1;
+            update_backward_i = 1'b0;
+            update_ghr_i = 2'b00;
+            @(posedge clk);
+            #1;
+
+            @(negedge clk);
+            // 同一 PC 和 GHR 保证所有小表索引相同。
+            update_valid_i = 1'b1;
+            real_taken_i = 1'b0;
+            @(posedge clk);
+            #1;
+            check_bit("TAGE same-index pending write", 1'b1,
+                      u_tage.gen_tage.tage_wr_q[3]);
+            check_bit("TAGE same-index pending valid", 1'b1,
+                      u_tage.gen_tage.tage_wr_entry_q[3][6]);
+            check_bit("TAGE same-index update forward", 1'b1,
+                      u_tage.gen_tage.gen_tage_table[3].tage_update_forward);
+            check_bit("TAGE same-index forwarded valid", 1'b1,
+                      u_tage.gen_tage.tage_upd_valid[3]);
+            check32("TAGE same-index forwarded strong taken", 32'd3,
+                    {30'd0, u_tage.gen_tage.tage_upd_ctr[3]});
+
+            @(negedge clk);
+            update_valid_i = 1'b0;
+            update_kind_i = `BPKIND_INVALID;
+            @(posedge clk);
+            #1;
+            check_bit("TAGE same-index second pending write", 1'b1,
+                      u_tage.gen_tage.tage_wr_q[3]);
+            check_bit("TAGE same-index second pending valid", 1'b1,
+                      u_tage.gen_tage.tage_wr_entry_q[3][6]);
+            check32("TAGE same-index second payload weak taken", 32'd2,
+                    {30'd0,
+                     u_tage.gen_tage.tage_wr_entry_q[3][1:0]});
+
+            @(posedge clk);
+            #1;
+            check_bit("TAGE same-index committed valid", 1'b1,
+                      u_tage.gen_tage.tage_upd_valid[3]);
+            check32("TAGE same-index committed weak taken", 32'd2,
+                    {30'd0, u_tage.gen_tage.tage_upd_ctr[3]});
+        end
+    endtask
+
     task automatic apply_cond_recovery(
         input logic [`INST_ADDR_WIDTH-1:0] pc,
         input logic [1:0] ghr
@@ -310,6 +372,8 @@ module enhanced_bpu_cov_tb;
         // Let the 128-entry index-fold instance complete its deterministic
         // BTB initialization sweep before training directed entries.
         repeat (132) @(posedge clk);
+
+        train_tage_same_index_back_to_back();
 
         // 不同高位地址命中同一 BTB 项时，标签不匹配的 RET 不能产生返回预测。
         train_and_lookup(`BPKIND_RET, 32'h0000_0100, 32'h0000_0200,

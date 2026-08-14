@@ -618,7 +618,11 @@ module enhanced_bpu #(
             wire [TAGE_INDEX_WIDTH-1:0]
                 tage_wr_idx_q [0:TAGE_TABLE_COUNT-1];
             wire tage_wr_update_index_match_q [0:TAGE_TABLE_COUNT-1];
-            reg [TAGE_ENTRY_WIDTH-1:0]
+            // 实际写入时 valid 恒为一，直接复用已对齐的写使能位；
+            // payload 寄存器只保存其余字段，不改变写入节拍或前递选择。
+            reg [TAGE_VALID_LSB-1:0]
+                tage_wr_payload_q [0:TAGE_TABLE_COUNT-1];
+            wire [TAGE_ENTRY_WIDTH-1:0]
                 tage_wr_entry_q [0:TAGE_TABLE_COUNT-1];
             assign provider_wr_sel =
                 {TAGE_TABLE_COUNT{tage_update}} & provider_sel;
@@ -699,11 +703,15 @@ module enhanced_bpu #(
                     provider_wr_sel[table_t] ? provider_wr_entry :
                     tage_upd_entry[table_t];
 
-                // 数据项仅在配套 tage_wr_q 置位时有效每拍都捕获数据项，使较晚的预测器选择/分配决定不再驱动全部宽写数据项寄存器的 CE
+                // 数据项仅在配套 tage_wr_q 置位时有效每拍都捕获 payload，
+                // 写入和前递时由同拍对齐的 tage_wr_q 恢复 valid 位。
                 // 非阻塞语义使物理 RAM 写入沿时的前一数据项与先前置位的 tage_wr_q 对齐
                 always_ff @(posedge clk) begin
-                    tage_wr_entry_q[table_t] <= tage_wr_entry[table_t];
+                    tage_wr_payload_q[table_t] <=
+                        tage_wr_entry[table_t][TAGE_VALID_LSB-1:0];
                 end
+                assign tage_wr_entry_q[table_t] =
+                    {tage_wr_q[table_t], tage_wr_payload_q[table_t]};
 
                 // 单表版本只保存当前预测和训练所需的两个异步读端。
                 // 初始化与同址前递仍留在表旁，避免将训练控制扩展到 RAM 接口。
