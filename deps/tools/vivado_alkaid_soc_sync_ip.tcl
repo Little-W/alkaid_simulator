@@ -2585,9 +2585,9 @@ proc alkaid_xgui_init_gui_block {} {
     lappend lines {}
 
     lappend lines {  set memory_page [ipgui::add_page $IPINST -name "Memory / LSU" -layout vertical]}
-    lappend lines {  set memory_columns [ipgui::add_panel $IPINST -name memory_columns -parent ${memory_page} -layout horizontal]}
-    lappend lines {  set lsu_group [ipgui::add_group $IPINST -name LSU_Features -parent ${memory_columns} -display_name {LSU Features} -layout vertical]}
-    lappend lines {  set mem_init_group [ipgui::add_group $IPINST -name Memory_Init -parent ${memory_columns} -display_name {Memory Init} -layout vertical]}
+    lappend lines {  set memory_top_row [ipgui::add_panel $IPINST -name memory_top_row -parent ${memory_page} -layout horizontal]}
+    lappend lines {  set lsu_group [ipgui::add_group $IPINST -name LSU_Features -parent ${memory_top_row} -display_name {LSU Features} -layout vertical]}
+    lappend lines {  set mem_init_group [ipgui::add_group $IPINST -name Memory_Init -parent ${memory_top_row} -display_name {Memory Init} -layout vertical]}
     lappend lines {}
     lappend lines {  set ENABLE_MISALIGNED_DATA [ipgui::add_param $IPINST -name "ENABLE_MISALIGNED_DATA" -parent ${lsu_group} -widget comboBox]}
     lappend lines {  set_property tooltip {Enable or disable hardware handling for misaligned data loads and stores.} ${ENABLE_MISALIGNED_DATA}}
@@ -2600,7 +2600,10 @@ proc alkaid_xgui_init_gui_block {} {
     lappend lines {  set_property enabled false ${LSU_HOT_CACHE_DEPTH}}
     lappend lines {}
 
-    lappend lines {  set axi_cache_group [ipgui::add_group $IPINST -name AXI_Interconnect_Cache -parent ${memory_columns} -display_name {AXI Interconnect Cache} -layout vertical]}
+    # Keep cache controls on their own row so the primary LSU and memory-init
+    # controls remain compact and cache geometry is visually grouped beneath.
+    lappend lines {  set axi_cache_row [ipgui::add_panel $IPINST -name axi_cache_row -parent ${memory_page} -layout horizontal]}
+    lappend lines {  set axi_cache_group [ipgui::add_group $IPINST -name AXI_Interconnect_Cache -parent ${axi_cache_row} -display_name {AXI Interconnect Cache} -layout vertical]}
     lappend lines {}
     foreach spec [alkaid_axi_cache_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
