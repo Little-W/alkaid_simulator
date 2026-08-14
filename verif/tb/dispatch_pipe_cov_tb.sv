@@ -12,6 +12,7 @@ module dispatch_pipe_cov_tb;
     logic inst_valid_i;
     logic req_mem_i;
     logic mem_op_load_i;
+    logic alu_result_sel_lsb_i;
     logic lsu_hot_cache_hit_i;
     logic lsu_hot_cache_way_i;
     logic lsu_hot_cache_raw_hit_i;
@@ -28,6 +29,7 @@ module dispatch_pipe_cov_tb;
         .inst_valid_i,
         .req_mem_i,
         .mem_op_load_i,
+        .alu_result_sel_lsb_i,
         .lsu_hot_cache_hit_i,
         .lsu_hot_cache_way_i,
         .lsu_hot_cache_raw_hit_i,
@@ -47,6 +49,7 @@ module dispatch_pipe_cov_tb;
         inst_valid_i = 0;
         req_mem_i = 0;
         mem_op_load_i = 0;
+        alu_result_sel_lsb_i = 0;
         lsu_hot_cache_hit_i = 0;
         lsu_hot_cache_way_i = 0;
         lsu_hot_cache_raw_hit_i = 0;

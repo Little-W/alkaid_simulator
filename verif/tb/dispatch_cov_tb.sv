@@ -15,6 +15,13 @@ module dispatch_cov_tb;
     logic [`COMMIT_ID_WIDTH-1:0] exu_lsu_bypass_commit_id_i;
     logic [`BUS_ADDR_WIDTH-1:0] exu_lsu_bypass_data_i;
 
+    // 用静态暂存量驱动 dispatch 内部的 current/wait 选择。静态量使 VCS 的
+    // force RHS 不依赖 automatic task 生命周期，也让 X/Z 选择检查保持四态。
+    logic [`DECINFO_WIDTH-1:0] selector_current_info;
+    logic [`DECINFO_WIDTH-1:0] selector_wait_info;
+    logic [8:0] selector_wait_class;
+    logic selector_from_wait;
+
     dispatch #(
         .PIPELINE_STAGES      (`PIPELINE_STAGES),
         .ENABLE_BPU_ENHANCED  (`ENABLE_BPU_ENHANCED)
@@ -28,6 +35,41 @@ module dispatch_cov_tb;
         .exu_lsu_bypass_commit_id_i,
         .exu_lsu_bypass_data_i
     );
+
+    task automatic check_parallel_result_sel_lsb(input string name);
+        begin
+            #1;
+            check_bit(name, dut.logic_alu_result_sel_lsb,
+                      dut.issue_alu_result_sel_lsb);
+        end
+    endtask
+
+    task automatic drive_parallel_result_sel_lsb(
+        input logic from_wait,
+        input [`DECINFO_WIDTH-1:0] current_info,
+        input [`DECINFO_WIDTH-1:0] wait_info,
+        input logic [8:0] wait_class
+    );
+        begin
+            selector_from_wait = from_wait;
+            selector_current_info = current_info;
+            selector_wait_info = wait_info;
+            selector_wait_class = wait_class;
+            force dut.issue_from_wait = selector_from_wait;
+            force dut.dec_info_bus_i = selector_current_info;
+            force dut.wait_dec_info_bus = selector_wait_info;
+            force dut.wait_class_ctrl_q = selector_wait_class;
+        end
+    endtask
+
+    task automatic release_parallel_result_sel_lsb;
+        begin
+            release dut.issue_from_wait;
+            release dut.dec_info_bus_i;
+            release dut.wait_dec_info_bus;
+            release dut.wait_class_ctrl_q;
+        end
+    endtask
 
     initial begin
         pass_count = 0;
@@ -137,6 +179,74 @@ module dispatch_cov_tb;
                 dut.agu_forward_data[3]);
         check32("dispatch LSU AGU forward data", 32'hcafe_babe,
                 dut.agu_forward_data[2]);
+
+        // P5 把 alu_result_sel[0] 改为 current/wait 并行译码后再选择。覆盖
+        // 基础 ALU、条件分支、Zbb 位以及 X 选择回退到原完整控制字编码的情况。
+        // 参考值是原始 `logic_alu_op_info -> encode` 的最低位；因此同时检查
+        // current/wait 两个 source 的 0/1 选择和四态 default 行为。
+        selector_current_info = '0;
+        selector_wait_info = '0;
+        selector_wait_class = '0;
+        selector_current_info[`DECINFO_GRP_BUS] = `DECINFO_GRP_ALU;
+        selector_current_info[`DECINFO_ALU_ADD] = 1'b1;
+        drive_parallel_result_sel_lsb(1'b0, selector_current_info,
+                                     selector_wait_info, selector_wait_class);
+        check_parallel_result_sel_lsb("dispatch P5 current ADD result selector LSB");
+
+        selector_current_info = '0;
+        selector_current_info[`DECINFO_GRP_BUS] = `DECINFO_GRP_BJP;
+        selector_current_info[`DECINFO_BJP_BEQ] = 1'b1;
+        drive_parallel_result_sel_lsb(1'b0, selector_current_info,
+                                     selector_wait_info, selector_wait_class);
+        check_parallel_result_sel_lsb("dispatch P5 current BEQ result selector LSB");
+
+        selector_current_info = '0;
+        selector_current_info[`DECINFO_GRP_BUS] = `DECINFO_GRP_BJP;
+        selector_current_info[`DECINFO_BJP_BLTU] = 1'b1;
+        drive_parallel_result_sel_lsb(1'b0, selector_current_info,
+                                     selector_wait_info, selector_wait_class);
+        check_parallel_result_sel_lsb("dispatch P5 current BLTU result selector LSB");
+
+        selector_current_info = '0;
+        selector_current_info[`DECINFO_GRP_BUS] = `DECINFO_GRP_ALU;
+        selector_current_info[`DECINFO_ALU_XNOR] = 1'b1;
+        drive_parallel_result_sel_lsb(1'b0, selector_current_info,
+                                     selector_wait_info, selector_wait_class);
+        check_parallel_result_sel_lsb("dispatch P5 current XNOR result selector LSB");
+
+        selector_current_info = '0;
+        selector_wait_info = '0;
+        selector_wait_info[`DECINFO_GRP_BUS] = `DECINFO_GRP_ALU;
+        selector_wait_info[`DECINFO_ALU_SRA] = 1'b1;
+        selector_wait_class = '0;
+        selector_wait_class[0] = 1'b1;
+        drive_parallel_result_sel_lsb(1'b1, selector_current_info,
+                                     selector_wait_info, selector_wait_class);
+        check_parallel_result_sel_lsb("dispatch P5 wait SRA result selector LSB");
+
+        selector_wait_info = '0;
+        selector_wait_info[`DECINFO_GRP_BUS] = `DECINFO_GRP_BJP;
+        selector_wait_info[`DECINFO_BJP_BGE] = 1'b1;
+        selector_wait_class = '0;
+        selector_wait_class[1] = 1'b1;
+        drive_parallel_result_sel_lsb(1'b1, selector_current_info,
+                                     selector_wait_info, selector_wait_class);
+        check_parallel_result_sel_lsb("dispatch P5 wait BGE result selector LSB");
+
+        // selector 为 X 时 plain case 必须使用旧的完整编码，而不能用布尔
+        // 与或网络合并 current/wait 两个结果。
+        selector_current_info = '0;
+        selector_current_info[`DECINFO_GRP_BUS] = `DECINFO_GRP_ALU;
+        selector_current_info[`DECINFO_ALU_ADD] = 1'b1;
+        selector_wait_info = '0;
+        selector_wait_info[`DECINFO_GRP_BUS] = `DECINFO_GRP_ALU;
+        selector_wait_info[`DECINFO_ALU_SLL] = 1'b1;
+        selector_wait_class = '0;
+        selector_wait_class[0] = 1'b1;
+        drive_parallel_result_sel_lsb(1'bx, selector_current_info,
+                                     selector_wait_info, selector_wait_class);
+        check_parallel_result_sel_lsb("dispatch P5 X wait selection preserves legacy LSB");
+        release_parallel_result_sel_lsb();
 
         // Exercise the wait-slot wakeup and readiness updates through the
         // internal handoff signals.  These ports are not part of this small
