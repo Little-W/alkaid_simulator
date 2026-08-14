@@ -778,8 +778,8 @@ module enhanced_bpu #(
     reg predict_jalr;
     reg [`INST_ADDR_WIDTH-1:0] predict_target;
     // C 扩展和固定宽度取指分别在下面的生成块中提供已发布的预测结果。
-    // 固定宽度模式由寄存的 qPC/qGHR 驱动唯一的异步预测表，异步表在本拍
-    // 组合地产生对应 qPC 的预测结果。
+    // 固定宽度模式由查询地址寄存器 query_pc_q 和查询全局历史寄存器 query_ghr_q
+    // 驱动 BTB、BHT 和可选 TAGE 的异步读端，并在本周期产生 query_pc_q 的预测结果。
     wire published_pred_taken;
     wire published_pred_branch;
     wire published_pred_jalr;
@@ -790,9 +790,9 @@ module enhanced_bpu #(
     wire fetch_meta_live_jalr;
     wire [GHR_WIDTH-1:0] fetch_meta_live_ghr;
     // 固定宽度模式在“预测错误时回滚的地址”或中断入口之后，需要先跳过
-    // 该地址本身的预测。该标志只由 BPU 已寄存的
-    // `suspend_after_jump_active` 形成；它只依赖 IFU 已寄存的一拍恢复标记和
-    // BPU 的背压保持状态，不依赖当前周期的 BRU、AXI 或取指元数据控制。
+    // 该地址本身的预测。prediction_suspended 由 IFU 延迟一周期的
+    // suspend_after_jump_token_i 与本地 suspend_after_jump_hold_q 组成，
+    // 不直接接收当前周期的 BRU 或中断组合控制。
     wire prediction_suspended;
 
     // 当前候选先按 BTB 类别生成基础预测，再叠加方向预测器的结果
@@ -842,14 +842,11 @@ module enhanced_bpu #(
         pc_valid_i && !prediction_suspended && published_pred_branch;
     assign is_pred_jalr_o =
         pc_valid_i && !prediction_suspended && published_pred_jalr;
-    // 当 BPU 已进入“跳过回滚地址或中断入口预测”的状态时，首个取指请求
-    // 只携带保存的 GHR；taken、分支类别、JALR 类别和目标地址全部置零。
-    // 这样该地址的 AXI 元数据不会错误复用重定向前查询地址的预测结果。
-    // 跳转修正发生的同一周期，AXI 仍可能握手接受跳转前 PC 的请求。该请求所属
-    // 批次会在下一周期由 AXI 清理逻辑丢弃，因此这里保留它原始的预测类别，避免
-    // 当前跳转控制进入预测元数据 RAM 的数据输入。真正可见的“预测错误时回滚的
-    // 地址”或中断入口请求发生在 `prediction_suspended` 有效期间，类别和目标
-    // 仍会被下面的门控置为中性值。
+    // prediction_suspended 有效时，针对“预测错误时回滚的地址”或中断入口地址的
+    // AXI 请求仅保存查询 GHR；预测方向、条件分支/JALR 类别和目标地址均置零。
+    // 发生地址重定向的周期，AXI AR 通道仍可能接受重定向前 PC 的请求；AXI 清理
+    // 逻辑会丢弃该请求所属的批次，因此保留其原有预测类别，避免当前 BRU 或中断
+    // 的组合控制扇入预测元数据 RAM 的写数据。
     assign fetch_meta_live_taken =
         !prediction_suspended && published_pred_taken;
     assign fetch_meta_live_branch =
@@ -1154,8 +1151,8 @@ module enhanced_bpu #(
                     if (cond_recovery_select_i) begin
                         suspend_after_jump_hold_q <= 1'b0;
                     end else if (suspend_after_jump_token_i) begin
-                        // 恢复标记首次有效的周期若没有 AXI 地址握手，继续关闭预测，
-                        // 直到已寄存 IFU PC 指向的回滚地址或中断入口被真正接受。
+                        // 当 token 首次有效且 lookup_advance_i 为 0 时，继续关闭预测，
+                        // 直到 AXI AR 通道接受已寄存 IFU PC（回滚地址或中断入口）的请求。
                         suspend_after_jump_hold_q <= !lookup_advance_i;
                     end else if (suspend_after_jump_hold_q &&
                                  lookup_advance_i) begin

@@ -72,8 +72,8 @@ module ifu #(
     input wire                        cond_rollback_redirect_i,
     input wire                        interrupt_jump_flag_i,
     input wire [`INST_ADDR_WIDTH-1:0] interrupt_jump_addr_i,
-    // 仅为接口兼容保留增强恢复从修复后的寄存 IFU PC 得出，该较晚 EXU 总线不驱动
-    // BPU 状态或 RAM 地址扇出
+    // 仅为接口兼容保留。固定宽度增强 BPU 的恢复查询不使用该 EXU 顺序地址；
+    // PC 重定向后，BPU 从已寄存 IFU PC 计算 PC+4。
     input wire [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_i,
     // 增强 BPU 的替代地址仅来自 dispatch 数据项触发器
     input wire                        cond_recovery_valid_i,

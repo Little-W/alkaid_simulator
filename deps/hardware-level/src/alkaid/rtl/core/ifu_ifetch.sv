@@ -94,7 +94,8 @@ module ifu_ifetch #(
     // 已确认的跳转和普通预测都可能在本拍更新 PC
     // 优先级必须保证执行结果高于预测结果：中断最高；条件方向错误使用已保存的地址；
     // 其余 BRU 地址修正在相同的选择逻辑中处理，最后才允许采用新的预测地址
-    // 当 AXI 读地址通道未完成握手时，IFU 进入 stall，PC 不更新
+    // 仅当 predict_or_hold_pc 路径被选中时，AXI AR 通道未完成握手才保持 PC；
+    // 中断、条件分支恢复、BRU 重定向和 direct_predict_accept 按其选择优先级更新 PC。
     wire direct_cond_pc_select =
         cond_taken_redirect_i || cond_rollback_redirect_i;
     // 顶层保证 BRU 的非条件方向错误跳转与条件方向错误不会同时产生。
@@ -206,8 +207,8 @@ module ifu_ifetch #(
     endgenerate
 
     assign pc_next_o = pc_nxt;
-    // pc_r 保存架构可见的当前取指地址。发生地址重定向后，pc_sequential_o
-    // 只由这个已寄存地址加一条指令长度得到，不使用未寄存的 BRU 跳转地址。
+    // pc_sequential_o 始终由当前对外可见的已寄存取指地址 pc_o 加一条指令长度得到。
+    // 地址重定向后，它不使用未寄存的 BRU 跳转地址。
     assign pc_sequential_o = pc_next_seq;
     assign normal_recovery_valid_o = normal_recovery_valid_r;
 
