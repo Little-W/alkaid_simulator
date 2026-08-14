@@ -45,7 +45,13 @@ module alkaid_soc_top #(
     // 互连入口功能独立于 LSU 本地缓存；当 L0STAGES=0 且两个外部缓存关闭时，M0 和 M1 仍保持直接传输
     // 因此基础配置不会引入额外的请求阶段
     parameter int M0_AXI_PINGPONG_STAGES = `M0_AXI_PINGPONG_STAGES,
+    // IFU 指令数据缓冲是 M0 弹性入口的用户级开关。打开且深度为零时生成
+    // 一层缓冲；深度参数仍保留给需要一或两层的脚本配置。
+    parameter bit ENABLE_IFU_INST_DATA_BUFFER = `ENABLE_IFU_INST_DATA_BUFFER,
     parameter int M1_AXI_PINGPONG_STAGES = `M1_AXI_PINGPONG_STAGES,
+    // LSU 数据缓冲同样只控制 M1 核外弹性入口，不影响 LSU 内部用于保持
+    // AXI 请求/响应配对的 FIFO。
+    parameter bit ENABLE_LSU_DATA_BUFFER = `ENABLE_LSU_DATA_BUFFER,
     parameter bit ENABLE_ICACHE          = `ENABLE_ICACHE,
     parameter int ICACHE_ENTRIES         = `ICACHE_ENTRIES,
     parameter bit ENABLE_DCACHE          = `ENABLE_DCACHE,
@@ -327,11 +333,15 @@ module alkaid_soc_top #(
     // 浅流水的跳转地址修正开销不足以抵消该损失，性能配置通过 ENABLE_BPU_ENHANCED 显式选择增强预测器
     localparam bit USE_LEGACY_BPU =
         (ENABLE_LSU_HOT_CACHE || !ENABLE_BPU_ENHANCED);
+    localparam int EFFECTIVE_M1_AXI_PINGPONG_STAGES =
+        ENABLE_LSU_DATA_BUFFER ?
+            ((M1_AXI_PINGPONG_STAGES == 0) ? 1 : M1_AXI_PINGPONG_STAGES) :
+            0;
     // 当 M1 乒乓缓冲或 DCache 启用后，DTCM 读返回周期可能变化
     // 此时 USE_DTCM_LOAD_LOOKAHEAD 为假，core_top 不发布固定延迟的数据旁路有效位
     // 这样依赖指令不会在数据返回前读取错误值
     localparam bit USE_DTCM_LOAD_LOOKAHEAD =
-        (M1_AXI_PINGPONG_STAGES == 0) && !ENABLE_DCACHE;
+        (EFFECTIVE_M1_AXI_PINGPONG_STAGES == 0) && !ENABLE_DCACHE;
     // 处理器核仅连接标准 M0/M1 AXI-Lite 端口，外部性能功能不会侵入核心接口
     core_top #(
         .PIPELINE_STAGES       (PIPELINE_STAGES),
@@ -661,8 +671,10 @@ module alkaid_soc_top #(
         .C_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
         .C_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH),
+        .ENABLE_IFU_INST_DATA_BUFFER(ENABLE_IFU_INST_DATA_BUFFER),
         .M0_AXI_PINGPONG_STAGES(M0_AXI_PINGPONG_STAGES),
-        .M1_AXI_PINGPONG_STAGES(M1_AXI_PINGPONG_STAGES),
+        .ENABLE_LSU_DATA_BUFFER     (ENABLE_LSU_DATA_BUFFER),
+        .M1_AXI_PINGPONG_STAGES     (M1_AXI_PINGPONG_STAGES),
         .ENABLE_ICACHE          (ENABLE_ICACHE),
         .ICACHE_ENTRIES         (ICACHE_ENTRIES),
         .ENABLE_DCACHE          (ENABLE_DCACHE),

@@ -98,8 +98,16 @@
 `ifndef M0_AXI_PINGPONG_STAGES
 `define M0_AXI_PINGPONG_STAGES 0
 `endif
+// Preserve the old depth-only command-line behaviour when the new on/off
+// control is omitted. The Boolean remains authoritative when explicitly set.
+`ifndef ENABLE_IFU_INST_DATA_BUFFER
+`define ENABLE_IFU_INST_DATA_BUFFER (`M0_AXI_PINGPONG_STAGES != 0)
+`endif
 `ifndef M1_AXI_PINGPONG_STAGES
 `define M1_AXI_PINGPONG_STAGES 0
+`endif
+`ifndef ENABLE_LSU_DATA_BUFFER
+`define ENABLE_LSU_DATA_BUFFER (`M1_AXI_PINGPONG_STAGES != 0)
 `endif
 `ifndef ENABLE_ICACHE
 `define ENABLE_ICACHE 0

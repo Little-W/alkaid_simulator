@@ -908,6 +908,10 @@ proc alkaid_lsu_xgui_param_enable_proc {name} {
 
 proc alkaid_axi_cache_parameter_specs {} {
     return [list \
+        [list ENABLE_IFU_INST_DATA_BUFFER "Enable IFU Instruction Data Buffer" "启用IFU指令数据缓冲" \
+            "Enable the optional elastic instruction-data buffer on the IFU AXI M0 path. When enabled with a zero legacy depth, the RTL uses one buffer stage." 0 0 1 45 1] \
+        [list ENABLE_LSU_DATA_BUFFER "Enable LSU Data Buffer" "启用LSU数据缓冲" \
+            "Enable the optional elastic data buffer on the LSU AXI M1 path. When enabled with a zero legacy depth, the RTL uses one buffer stage." 0 0 1 46 1] \
         [list M0_AXI_PINGPONG_STAGES "M0 AXI Pingpong Stages" "M0 AXI乒乓缓冲级数" \
             "Number of optional two-entry pingpong stages between AXI M0 and the interconnect. Set zero for a direct connection." 0 0 2 47 0] \
         [list M1_AXI_PINGPONG_STAGES "M1 AXI Pingpong Stages" "M1 AXI乒乓缓冲级数" \
@@ -920,6 +924,32 @@ proc alkaid_axi_cache_parameter_specs {} {
             "Enable the optional write-through data cache on the AXI M1 data path." 0 0 1 51 1] \
         [list DCACHE_ENTRIES "Data Cache Entries" "数据缓存条目数" \
             "Direct-mapped AXI M1 data-cache entry count; use a power of two from 2 through 1024." 64 2 1024 52 0]]
+}
+
+proc alkaid_axi_data_buffer_parameter_specs {} {
+    set buffer_specs [list]
+    foreach spec [alkaid_axi_cache_parameter_specs] {
+        lassign $spec name
+        if {$name in {ENABLE_IFU_INST_DATA_BUFFER ENABLE_LSU_DATA_BUFFER}} {
+            lappend buffer_specs $spec
+        }
+    }
+    return $buffer_specs
+}
+
+proc alkaid_axi_cache_xgui_parameter_specs {} {
+    set gui_specs [list]
+    foreach spec [alkaid_axi_cache_parameter_specs] {
+        lassign $spec name
+        # Preserve stage counts in IP-XACT for scripted one/two-stage tuning,
+        # but present normal users with unambiguous buffer on/off controls.
+        if {$name in {ENABLE_IFU_INST_DATA_BUFFER ENABLE_LSU_DATA_BUFFER
+                      M0_AXI_PINGPONG_STAGES M1_AXI_PINGPONG_STAGES}} {
+            continue
+        }
+        lappend gui_specs $spec
+    }
+    return $gui_specs
 }
 
 proc alkaid_axi_cache_geometry_param_names {} {
@@ -2600,12 +2630,22 @@ proc alkaid_xgui_init_gui_block {} {
     lappend lines {  set_property enabled false ${LSU_HOT_CACHE_DEPTH}}
     lappend lines {}
 
-    # Keep cache controls on their own row so the primary LSU and memory-init
-    # controls remain compact and cache geometry is visually grouped beneath.
+    # Keep transport/cache controls on a lower row so the primary LSU and
+    # memory-init controls remain compact. The cache choices are deliberately
+    # below the buffer controls rather than a third top-row column.
     lappend lines {  set axi_cache_row [ipgui::add_panel $IPINST -name axi_cache_row -parent ${memory_page} -layout horizontal]}
+    lappend lines {  set axi_buffer_group [ipgui::add_group $IPINST -name AXI_Data_Buffers -parent ${axi_cache_row} -display_name {AXI Data Buffers} -layout vertical]}
     lappend lines {  set axi_cache_group [ipgui::add_group $IPINST -name AXI_Interconnect_Cache -parent ${axi_cache_row} -display_name {AXI Interconnect Cache} -layout vertical]}
     lappend lines {}
-    foreach spec [alkaid_axi_cache_parameter_specs] {
+    foreach spec [alkaid_axi_data_buffer_parameter_specs] {
+        lassign $spec name model_display user_display description default_value minimum maximum order is_bool
+        set widget [expr {$is_bool ? " -widget comboBox" : ""}]
+        lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${axi_buffer_group}$widget\]"
+        lappend lines "  set_property tooltip {$description} \${$name}"
+        lappend lines {}
+    }
+
+    foreach spec [alkaid_axi_cache_xgui_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
         set widget [expr {$is_bool ? " -widget comboBox" : ""}]
         lappend lines "  set $name \[ipgui::add_param \$IPINST -name \"$name\" -parent \${axi_cache_group}$widget\]"
@@ -3297,6 +3337,10 @@ proc configure_alkaid_feature_parameters {} {
     set pipeline_stages [verilog_define_value PIPELINE_STAGES 5]
     set m0_axi_pingpong_stages [verilog_define_value M0_AXI_PINGPONG_STAGES 0]
     set m1_axi_pingpong_stages [verilog_define_value M1_AXI_PINGPONG_STAGES 0]
+    set enable_ifu_inst_data_buffer [verilog_define_bool \
+        ENABLE_IFU_INST_DATA_BUFFER [expr {$m0_axi_pingpong_stages != 0}]]
+    set enable_lsu_data_buffer [verilog_define_bool \
+        ENABLE_LSU_DATA_BUFFER [expr {$m1_axi_pingpong_stages != 0}]]
     set enable_icache [verilog_define_bool ENABLE_ICACHE 0]
     set icache_entries [verilog_define_value ICACHE_ENTRIES 64]
     set enable_dcache [verilog_define_bool ENABLE_DCACHE 0]
@@ -3311,6 +3355,14 @@ proc configure_alkaid_feature_parameters {} {
             M1_AXI_PINGPONG_STAGES $m1_axi_pingpong_stages] {
         if {![string is integer -strict $value] || $value < 0 || $value > 2} {
             error "Unsupported $name '$value'; use an integer from 0 through 2"
+        }
+    }
+
+    foreach {name value} [list \
+            ENABLE_IFU_INST_DATA_BUFFER $enable_ifu_inst_data_buffer \
+            ENABLE_LSU_DATA_BUFFER $enable_lsu_data_buffer] {
+        if {$value ni {0 1}} {
+            error "Unsupported $name '$value'; use 0 or 1"
         }
     }
 
@@ -3356,6 +3408,8 @@ proc configure_alkaid_feature_parameters {} {
         ENABLE_MISALIGNED_DATA [verilog_define_bool ENABLE_MISALIGNED_DATA 0] \
         ENABLE_LSU_HOT_CACHE $enable_lsu_hot_cache \
         LSU_HOT_CACHE_DEPTH [verilog_define_value LSU_HOT_CACHE_DEPTH 2] \
+        ENABLE_IFU_INST_DATA_BUFFER $enable_ifu_inst_data_buffer \
+        ENABLE_LSU_DATA_BUFFER $enable_lsu_data_buffer \
         M0_AXI_PINGPONG_STAGES $m0_axi_pingpong_stages \
         M1_AXI_PINGPONG_STAGES $m1_axi_pingpong_stages \
         ENABLE_ICACHE $enable_icache \
