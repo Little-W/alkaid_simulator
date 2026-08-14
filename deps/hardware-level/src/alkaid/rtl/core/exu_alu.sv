@@ -37,7 +37,7 @@ module exu_alu #(
 
     // ALU
     input  wire                        req_alu_i,
-    input  wire                        hazard_stall_i,  // 来自HDU的冒险暂停信号
+    input  wire                        hazard_stall_i,  // 来自 HDU 的冒险 stall 信号
     input  wire [ `REG_DATA_WIDTH-1:0] alu_op1_i,
     input  wire [ `REG_DATA_WIDTH-1:0] alu_op2_i,
     input  wire [   `ALU_OP_WIDTH-1:0] alu_op_info_i,   // 统一的ALU操作信息信号
@@ -52,7 +52,7 @@ module exu_alu #(
     // 握手信号和控制
     input  wire                        wb_ready_i,      // 写回单元准备好接收ALU结果
     input  wire                        reg_we_i,        // ALU结果写回寄存器使能
-    output wire                        alu_stall_o,     // ALU暂停信号
+    output wire                        alu_stall_o,     // ALU stall 信号
 
     // 中断信号
     input wire int_assert_i,
@@ -550,8 +550,8 @@ module exu_alu #(
     wire [31:0] word_clz_res = {26'b0, clz32_lo};
     wire [31:0] word_ctz_res = {26'b0, ctz32_lo};
     wire [31:0] word_cpop_res = {26'b0, cpop32_lo};
-    // 结果函数在发射寄存位置编码并寄存二进制选择器可形成浅 LUT 树；旧独热掩码/或网络
-    // 会在共享进位链后增加最多十级 LUT/连线
+    // 发射级保存的结果选择码直接选择 word 结果，综合后可以形成较浅的 LUT 树
+    // 相比独热掩码和或网络，该选择不会在共享进位链之后增加多级 LUT 和连线
     logic [31:0] word_res32;
     // word 结果依据已寄存选择号挑选，避免所有 word 运算进入同一宽掩码网络
     always_comb begin
@@ -577,11 +577,9 @@ module exu_alu #(
         end
     endgenerate
 
-    // ADD/SUB/AUIPC/JAL 和 Zba 移位加法均使用已寄存 ADDER 选择器，它们主导相关 ALU 访问，
-    // 故使进位链结果不进入大型低频操作选择器否则旁路操作数会先穿过进位链，
-    // 再经完整 Zb 结果选择器多级后才能被旁路数据组捕获
-    //
-    // 显式最终选择与替代的两个 case 分支功能等价，不新增状态或执行延迟
+    // ADD、SUB、AUIPC、JAL 和 Zba 移位加法都使用已保存的加法器选择码，这些操作占据主要 ALU 请求
+    // 进位链结果因此不再进入包含低频操作的宽选择器，旁路数据可以在经过进位链后直接进入最终结果选择
+    // 下面的显式选择逻辑与原有选择结果等价，不增加状态或执行延迟
     wire normal_fast_adder =
         alu_result_sel_i == `ALU_RESULT_ADDER;
     wire normal_fast_lui =
@@ -602,9 +600,9 @@ module exu_alu #(
         (alu_result_sel_i == `ALU_RESULT_CTZ) ||
         (alu_result_sel_i == `ALU_RESULT_CPOP);
 
-    // 相关移位已穿过旁路选择器和全部桶形移位级在完整 Zb 结果表内选择会在下一旁路数据组寄存器前
-    // 增加约三十路选择器深度将三个基础移位保留在小型最终路；寄存结果选择器仍定义结果，
-    // 因此该组合逻辑改写精确等价且不改变执行延迟
+    // 移位结果已经经过旁路选择器和全部桶形移位级，如果再从完整 Zb 结果表中选择，会在旁路数据寄存器前增加约三十路选择器
+    // 三种基础移位改由小型选择器单独选择，寄存器中的结果选择码仍定义最终结果
+    // 因此该组合逻辑改写与原功能等价，且不改变执行延迟
     logic [`REG_DATA_WIDTH-1:0] normal_shift_res;
     // 普通移位结果在小型选择器中确定，后续总结果选择不再重复判断三种移位
     always_comb begin
@@ -615,9 +613,9 @@ module exu_alu #(
         endcase
     end
 
-    // 围绕三个实际判断分解六项比较操作，而不选择六个完整结果字对每个结果位，
-    // 有符号/无符号选择独立于操作数数据完成，余下 set/min/max 函数在共享减法结果后适配一个 LUT
-    // 这移除进位链后一级结果选择器，且不改变组合接口或执行延迟
+    // 六项比较操作只需要三个比较判断，不必为每项选择一个完整结果字
+    // 有符号或无符号选择独立于操作数数据完成，SET、MIN 和 MAX 在共享减法结果后使用一个 LUT 选择
+    // 这样可以移除进位链后的一级结果选择器，且不改变组合接口或执行延迟
     wire normal_compare_unsigned =
         (alu_result_sel_i == `ALU_RESULT_SLTU) ||
         (alu_result_sel_i == `ALU_RESULT_MINU) ||
@@ -639,7 +637,7 @@ module exu_alu #(
             {{(`REG_DATA_WIDTH-1){1'b0}}, normal_compare_lt} :
             normal_compare_operand;
 
-    // CLZ/CTZ/CPOP 是综合后反馈组合锥中最深的非进位操作在本地选择三种平衡树输出，
+    // CLZ、CTZ 和 CPOP 是综合后反馈逻辑中最深的非进位操作，在本地选择三种平衡树输出，
     // 而不将它们送入更大的低频操作表
     logic [`REG_DATA_WIDTH-1:0] normal_bitcount_res;
     // 位计数三种结果同样先局部选择，保持平衡计数树与最终选择器解耦
@@ -676,10 +674,9 @@ module exu_alu #(
         endcase
     end
 
-    // 在选择宽结果前，将三类时序敏感操作压缩为两位路选择字段对每个结果位，这是四数据/两选择选择器，
-    // 可适配一枚 LUT6尤其是相关 ADD/SUB/移位加法进位结果不再在旁路/WBU 寄存器前，
-    // 经过被掩码的三路或门及第二组或门比较和位计数保留相同一 LUT 最终选择，
-    // 时序敏感度较低的 LUI/移位/低频操作共享第四候选该项仅改写寄存结果选择器组合逻辑，不新增状态或执行延迟
+    // 在选择宽结果前，将加法器、比较器和位计数三类高频结果编码为两位类别号
+    // 四个结果候选和两位选择码可以适配一个 LUT6，ADD、SUB 和移位加法的进位结果不再经过多级宽或门
+    // LUI、移位和低频操作共享第四个候选；该处理只改写结果选择器组合逻辑，不新增状态或执行延迟
     localparam logic [1:0] NORMAL_FAMILY_ADDER   = 2'd0;
     localparam logic [1:0] NORMAL_FAMILY_COMPARE = 2'd1;
     localparam logic [1:0] NORMAL_FAMILY_COUNT   = 2'd2;

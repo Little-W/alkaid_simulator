@@ -61,7 +61,7 @@ module exu #(
     input wire                        int_jump_i,
     input wire [ `REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
-    // P3 专用写回归属有效位：仅当 dispatch 为当前指令分配 HDU 传输编号时为真
+    // P3 专用写回编号有效位：只有 dispatch 为当前指令分配 HDU 提交编号时该信号才为真
     input wire                        stage3_issue_ticket_valid_i,
 
     input wire alu_wb_ready_i,   // ALU写回握手信号
@@ -78,7 +78,7 @@ module exu #(
     // 来自通用寄存器堆
     input wire [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,
 
-    input wire hazard_stall_i,  // 来自HDU的冒险暂停信号
+    input wire hazard_stall_i,  // 来自 HDU 的冒险 stall 信号
 
     // 从顶层dispatch接收的信号
     // 发射到 ALU
@@ -228,7 +228,7 @@ module exu #(
     output wire                        stall_flag_o,
     output wire                        jump_flag_o,
     output wire                        flush_flag_o,
-    // BRU 地址单独导出；中断地址直接由 CLINT 送往 IFU，不在 EXU 汇合。
+    // BRU 地址单独导出，中断地址直接由 CLINT 送往 IFU，不在 EXU 汇合
     output wire                        bru_jump_flag_o,
     output wire [`INST_ADDR_WIDTH-1:0] bru_jump_addr_o,
     output wire                        bru_ifu_generic_redirect_o,
@@ -387,15 +387,14 @@ module exu #(
     assign lsu_reg_we_o    = lsu_reg_we;
     assign lsu_reg_waddr_o = lsu_reg_waddr;
     assign lsu_commit_id_o = lsu_commit_id;
-    // P3 的 ALU 结果保持直通WBU 要么消费当前分配项，要么将其捕获到受传输编号限定的
-    // 暂存 FIFO
+    // P3 的 ALU 结果直接送往 WBU；如果 WBU 当前不能接收，结果会写入由提交编号标识的暂存 FIFO
     assign alu_ticket_valid_o = STAGE3_INTERLOCKED &&
                                 stage3_issue_ticket_valid_i;
     assign alu_agu_forward_data_o =
         alu_agu_forward_data[`BUS_ADDR_WIDTH-1:0];
-    // 所有含结果旁路组的配置为 MUL 与 Zbc 使用相同的窄写回归属约定Zbc 写回归属有效位在发射时
-    // 捕获并由本地响应寄存器限定，使相关指令恢复原有结果周期，而不从共享响应选择器
-    // 接收响应目的寄存器地址和 commit_idP3 没有旁路组，保持现有互锁行为
+    // 需要结果旁路的配置中，MUL 与 Zbc 共用窄写回编号接口
+    // Zbc 的写回编号有效位在发射时保存，并由本地响应寄存器限定，使 Zbc 保持原有结果周期
+    // P3 配置没有旁路组，仍使用原有互锁行为
     assign mul_bypass_valid_o = !STAGE3_INTERLOCKED &&
         (mul_normal_bypass_valid || mul_zbc_bypass_valid) &&
         mul_wb_ready_i;
@@ -404,11 +403,10 @@ module exu #(
     wire bypass_op1_used = !STAGE3_INTERLOCKED && |bypass_src_op1_i;
     wire bypass_op2_used = !STAGE3_INTERLOCKED && |bypass_src_op2_i;
     wire req_alu_exec = req_alu_i;
-    // dispatch 已为 JAL/JALR 链接写入移除两个旁路有效位EXU 的旁路选择逻辑不再以分支 opcode 限定它们，
-    // 否则该较晚控制会位于操作数选择器、加法器和结果选择器之前旁路有效位属于数据项，
-    // req_alu_exec 是动作有效限定接收端已用 alu_reg_we_o/agu_forward_valid_o 限定结果，
-    // 因此无效或非 ALU 数据项可产生无关 ALU 值但不会在架构上可见较晚 dispatch 有效位
-    // 不应进入两条宽操作数和结果组合锥
+    // JAL 和 JALR 的链接地址已经由 dispatch 写入结果字段，因此 EXU 不再为这两类指令单独生成旁路有效位
+    // 旁路选择只根据操作数来源字段工作，不再把分支操作码比较放在操作数选择器、加法器和结果选择器之前
+    // `req_alu_exec` 只限定结果接收动作，接收端还会用 `alu_reg_we_o` 或 `agu_forward_valid_o` 检查结果是否有效
+    // 因此无效指令可能产生无关的 ALU 数据，但不会写入架构状态，也不会让较晚的 dispatch 有效位进入宽数据控制路径
     wire alu_pass_op1 = bypass_op1_used;
     wire alu_pass_op2 = bypass_op2_used;
     wire bjp_pass_op1 = 1'b0;
@@ -418,9 +416,8 @@ module exu #(
         req_mem_i && mem_op_store_i && bypass_op2_used;
     wire [`REG_DATA_WIDTH-1:0] bypass_data_op1;
     wire [`REG_DATA_WIDTH-1:0] bypass_data_op2;
-    // 在较晚的旁路数据比较组合锥之前编码六种互斥条件分支操作模式 00 也用于气泡与
-    // JAL/JALR，因此未限定的旧 dispatch 数据项不能断言跳转模式 01/10/11 分别选择
-    // 相等、有符号小于、无符号小于；反转位区分 BEQ/BLT/BLTU 和 BNE/BGE/BGEU
+    // 在旁路数据比较逻辑之前编码条件分支的比较类型，00 用于气泡、JAL 和 JALR
+    // 01、10、11 分别选择相等、有符号小于和无符号小于比较，反转位区分正向和反向条件
     wire [1:0] branch_compare_mode = {
         req_bjp_i & (bjp_op_blt_i | bjp_op_bge_i |
                      bjp_op_bltu_i | bjp_op_bgeu_i),
@@ -434,9 +431,8 @@ module exu #(
     wire alu_compare_lt_signed;
     wire alu_compare_lt_unsigned;
 
-    // P3 和全部 P4 配置在 dispatch 将 BEQ/BNE 转为 SUB、有序分支转为 SLT/SLTU
-    // 条件分支直接使用 ALU 标志判定，使两种共享 ALU 配置不生成旁路组比较器；P5 保留
-    // 本地跳转修正组合锥
+    // P3 和所有 P4 配置由 dispatch 将 BEQ/BNE 转为 SUB，将有序分支转为 SLT 或 SLTU
+    // 条件分支直接读取 ALU 比较结果，因此这些配置不生成独立的旁路比较器；P5 保留本地跳转地址修正逻辑
     localparam bit USE_ALU_BRANCH_COMPARE =
         STAGE3_INTERLOCKED || ENABLE_PROFILE4_ALU_BRANCH_COMPARE;
     reg cond_branch_taken_from_alu;
@@ -492,7 +488,7 @@ module exu #(
         end
     endgenerate
 
-    // misaligned_fetch信号连线
+    // BRU 产生的未对齐取指和链接地址未对齐状态
     wire misaligned_fetch_bru;
     wire link_misaligned_bru;
     // wire misaligned_fetch_alu; // ALU 当前不产生该信号，该端口仅用于保持接口一致
@@ -501,10 +497,9 @@ module exu #(
     wire [`BUS_ADDR_WIDTH-1:0] lsu_mem_addr = mem_addr_i;
     wire [`REG_DATA_WIDTH-1:0] lsu_store_rs2_raw =
         mem_pass_op2 ? bypass_data_op2 : mem_wdata_i;
-    // 操作位和 req_mem_i 属于同一寄存 dispatch 数据项类型字段原样传给 LSU，
-    // 请求仅在 LSU 中作为动作有效限定若以 req_mem_i 再次限定每个类型位，会使请求
-    // 该访存操作有效状态进入存储大小和拆分掩码译码，再经热表地址冲突控制返回LSU 已用
-    // req_mem_i/valid_op 限定全部 FIFO、拆分和 AXI 状态，因此无效数据项不会暴露操作
+    // 访存类型字段与 `req_mem_i` 一起保存于 dispatch 输出，并原样传给 LSU
+    // LSU 只在 `req_mem_i` 有效时执行访存操作，再由 `valid_op` 限定存储大小、拆分掩码、热缓存表和 AXI 状态
+    // 因此无效指令携带的访存类型不会被外部接口观察到
     wire agu_mem_op_lb = mem_op_lb_i;
     wire agu_mem_op_lh = mem_op_lh_i;
     wire agu_mem_op_lw = mem_op_lw_i;
@@ -679,7 +674,7 @@ module exu #(
     ) u_alu (
         .rst_n                  (rst_n),
         .req_alu_i              (req_alu_exec),
-        .hazard_stall_i         (hazard_stall_i),         // 来自HDU的冒险暂停信号
+        .hazard_stall_i         (hazard_stall_i),         // 来自 HDU 的冒险 stall 信号
         .alu_op1_i              (alu_op1_i),
         .alu_op2_i              (alu_op2_i),
         .alu_op_info_i          (alu_op_info_i),
@@ -798,7 +793,7 @@ module exu #(
 
     // 乘法单元
     exu_mul #(
-        // 热表配置是仓库用于 CoreMark 的吞吐构建保持其并行快速低位乘法器不变，
+        // 热缓存配置是仓库用于 CoreMark 的吞吐构建，保持其并行快速低位乘法器不变
         // 同时允许默认面积配置复用一个 DSP
         .AREA_OPT(!ENABLE_LSU_HOT_CACHE),
         // P3 保留正常寄存的 EX 到 WBU 结果位置，但不需要 RV32 迭代控制状态机
@@ -883,8 +878,8 @@ module exu #(
     assign lsu_pending_ticket_valid_o = lsu_pending_ticket_valid;
     assign lsu_hot_ticket_valid_o = lsu_hot_ticket_valid;
 
-    // CSR 不携带延迟结果数据项dispatch 保持直接请求直至 WBU 接收，因此发射拍传输编号
-    // 就是准确的写回归属信息
+    // CSR 不携带多周期结果数据，dispatch 会保持 CSR 请求直到 WBU 接收
+    // 因此发射周期保存的提交编号就是该 CSR 写回结果对应的编号
     assign csr_ticket_valid_o = STAGE3_INTERLOCKED &&
                                 stage3_issue_ticket_valid_i;
 
@@ -893,7 +888,7 @@ module exu #(
     assign stall_flag_o    = mul_stall_flag | div_stall_flag | alu_stall |
                              csr_stall | lsu_mem_stall;
     assign jump_flag_o     = bru_jump_flag || int_jump_i;
-    // 中断仍参与取消事件；其地址只在 IFU 的独立中断输入使用。
+    // 中断仍参与取消事件，其地址只在 IFU 的独立中断输入使用
     assign flush_flag_o    = bru_flush_flag || int_jump_i;
     assign bru_jump_flag_o = bru_jump_flag;
     assign bru_jump_addr_o = bru_jump_addr;

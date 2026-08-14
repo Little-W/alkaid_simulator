@@ -122,7 +122,7 @@ module exu_div #(
         .qout (saved_div_ticket_valid)
     );
 
-    // 流水线保持控制逻辑
+    // 流水线 stall 控制逻辑
     assign div_stall_flag_o = is_div_op & ~div_start;
     assign ctrl_ready        = wb_ready || !div_valid;
 

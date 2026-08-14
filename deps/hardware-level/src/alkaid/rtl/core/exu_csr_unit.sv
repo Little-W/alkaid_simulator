@@ -48,7 +48,7 @@ module exu_csr_unit (
 
     // 握手信号和控制
     input  wire wb_ready_i,  // 写回单元准备好接收CSR结果
-    output wire csr_stall_o, // CSR暂停信号
+    output wire csr_stall_o, // CSR stall 信号
 
     // 中断信号
     input wire int_assert_i,

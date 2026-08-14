@@ -43,8 +43,8 @@ module mul #(
     // 来自执行单元的输入
     input wire [ `REG_DATA_WIDTH-1:0] multiplicand_i,  // 被乘数
     input wire [ `REG_DATA_WIDTH-1:0] multiplier_i,    // 乘数
-    // 紧凑请求有效位只驱动快速 DSP 操作数寄存器它也可以覆盖慢速请求；写入未使用
-    // 操作数没有影响，并使 DSP 时钟使能不依赖宽快速分类结果
+    // 紧凑请求有效位只驱动快速 DSP 的操作数寄存器，也可以覆盖慢速请求
+    // 慢速请求写入的操作数不会被使用，因此 DSP 时钟使能不依赖宽的快慢分类结果
     input wire                        operand_capture_i,
     input wire                        valid_in,        // 输入有效信号
     input wire                        ctrl_ready_i,    // 控制器准备好信号
@@ -58,8 +58,8 @@ module mul #(
     output logic [ `REG_ADDR_WIDTH-1:0] reg_waddr_o,  // 写回地址输出
     output logic [`COMMIT_ID_WIDTH-1:0] commit_id_o,  // 提交ID输出
     output wire                         ready_o,      // 输入接收就绪
-    // RV32 快速和慢速通道的可用条件不同公布两个仅含状态的有效位，使缓冲请求能检查
-    // 就绪状态而不把宽操作数数据反馈到全局停顿控制
+    // RV32 快速和慢速通道的可用条件不同，分别输出只含状态的有效位
+    // 缓冲请求可以检查就绪状态，而不把宽操作数数据反馈到全局 stall 控制
     output wire                         fast_ready_o,
     output wire                         slow_ready_o
 );
@@ -290,9 +290,9 @@ module mul #(
                 endcase
             end
         end else if (SINGLE_CYCLE_RV32 && (`REG_DATA_WIDTH == 32)) begin : gen_rv32_single_cycle
-            // 在一次 33×33 有符号乘法前先选择操作数符号无符号 RV32 操作数在该
-            // 33 位表示中为正，有符号操作数保留符号位四种 RV32 M 扩展变体因此共享
-            // 同一组合乘法器或 DSP，只在乘积寄存器后选择结果片段
+            // 在 33×33 有符号乘法前先选择操作数符号
+            // 无符号 RV32 操作数在 33 位表示中为正，有符号操作数保留符号位
+            // 四种 RV32 M 扩展变体共享同一组合乘法器或 DSP，只在乘积寄存器后选择结果片段
             wire op_mulh = (op_i == 4'b0010);
             wire op_mulhsu = (op_i == 4'b0100);
             wire signed [32:0] multiplicand_ext =
@@ -332,9 +332,8 @@ module mul #(
             end
         end else if (AREA_OPT) begin : gen_rv32_area_iter
             // 面积模式复用一个小乘法步骤，发射级在乘法器忙碌时保持原始请求
-            // 四个迭代阶段使用同一编码状态区域阶段位直接选择两个 radix-2^16 数据块，
-            // 不让四个相等比较项驱动每个 DSP 操作数选择器；IDLE、HOLD、WAIT
-            // 保持在该区域之外
+            // 四个迭代阶段使用同一编码状态区域，阶段位直接选择两个 radix-2^16 数据块
+            // 不让四个相等比较项驱动每个 DSP 操作数选择器，IDLE、HOLD 和 WAIT 状态保持在该区域之外
             localparam [2:0] ST_IDLE = 3'b000;
             localparam [2:0] ST_HOLD = 3'b001;
             localparam [2:0] ST_WAIT = 3'b010;
@@ -355,16 +354,16 @@ module mul #(
             reg [15:0] multiplier_low_q;
             reg signed [16:0] multiplier_high_q;
             reg signed [16:0] iter_multiplier_q;
-            // 原始 DSP 列结果保存在寄存器中下一阶段在 C 输入侧选择 radix 对齐，
-            // 乘法器到寄存器的递推不再包含 B 输入阶段选择器或乘后移位和完整结果选择器
+            // 原始 DSP 列结果保存在寄存器中，下一阶段在 C 输入侧完成 radix 对齐
+            // 乘法器到寄存器的递推不再包含 B 输入阶段选择器、乘后移位和完整结果选择器
             reg signed [33:0] column_sum_q;
             // 第二个 DSP 处理两个操作数均可表示为有符号或无符号 16 位值的常见低半结果
             // 该弹性阶段与迭代 DSP 分离，使宽 MUL 和所有高半结果仍共享原有执行引擎
             reg fast_valid_q;
             reg signed [16:0] fast_multiplicand_q;
             reg signed [16:0] fast_multiplier_q;
-            // input_reg_waddr_q 和 input_commit_id_q 由快速阶段和一条迭代请求共享同一时钟沿仅能接收其中之一，
-            // 迭代引擎会阻止后续输入，直至其结果完成写回
+            // input_reg_waddr_q 和 input_commit_id_q 由快速阶段与一个迭代请求共享同一时钟沿，因此只能接收其中之一
+            // 迭代引擎会阻止新的输入，直到当前结果完成写回
             reg [`REG_ADDR_WIDTH-1:0] input_reg_waddr_q;
             reg [`COMMIT_ID_WIDTH-1:0] input_commit_id_q;
 
@@ -398,8 +397,9 @@ module mul #(
 
             assign fast_ready_o =
                 (state_q == ST_IDLE) && fast_stage_ready;
-            // 为两路提供相同的仅状态接收有效位共享输出忙碌时到达的慢请求保留在既有迭代操作数寄存器内，
-            // 并在 ST_WAIT 等待因此宽快速/慢速分类不再驱动 MUL 就绪、EXU 停顿或全局 ID 保持组合锥
+            // 为两路提供相同的只含状态的接收有效位
+            // 共享输出忙碌时到达的慢请求保留在已有迭代操作数寄存器中，并在 ST_WAIT 状态等待
+            // 因此宽的快慢分类不再驱动 MUL 就绪、EXU stall 或全局 ID stall 控制
             assign slow_ready_o = fast_ready_o;
             assign ready_o = fast_ready_o;
 
@@ -422,12 +422,12 @@ module mul #(
                     valid_o <= 1'b0;
                     fast_valid_q <= 1'b0;
                 end else begin
-                    // 同一沿推进并重新填充快速路写回槽停顿时，空闲快速级也可接收一项请求
+                    // 同一时钟沿推进并重新填充快速路径写回槽，stall 时空闲快速级也可以接收一个请求
                     if (fast_stage_ready) begin
                         fast_valid_q <= fast_input_fire;
                     end
 
-                    // 快速结果使用共享输出寄存器仅在较早快速结果退休后接收慢请求，保持各路间发射顺序
+                    // 快速结果使用共享输出寄存器，只有较早的快速结果退休后才能接收慢请求，以保持各路径的发射顺序
                     if (ctrl_ready_i) begin
                         valid_o <= 1'b0;
                         if ((state_q == ST_IDLE) && fast_valid_q) begin
@@ -465,8 +465,8 @@ module mul #(
                                     1'b0, multiplier_i[15:0]
                                 });
                                 column_sum_q <= 34'sd0;
-                                // 仅在全部较早输出离开共享结果寄存器后启动 DSP 阶段才安全；
-                                // 请求本身已在该沿接收并捕获
+                                // 只有全部较早输出离开共享结果寄存器后才可以启动 DSP 阶段
+                                // 当前请求已经在该时钟沿接收并捕获
                                 state_q <= (!fast_valid_q && ctrl_ready_i) ?
                                            ST_P00 : ST_WAIT;
                             end
@@ -561,8 +561,8 @@ module mul #(
             reg [3:0] op_q;
             reg [`REG_ADDR_WIDTH-1:0] reg_waddr_q;
             reg [`COMMIT_ID_WIDTH-1:0] commit_id_q;
-            // 快速低半乘法使用单项弹性输入级将 17 位操作数保留在此可切断发射数据项至 DSP 再至结果寄存器的长路径，
-            // 同时仍允许每拍一项请求
+            // 快速低半乘法使用一项弹性输入级保存 17 位操作数，切断发射数据到 DSP 再到结果寄存器的长路径
+            // 该输入级仍允许每拍接收一项请求
             reg fast_valid_q;
             reg signed [16:0] fast_multiplicand_q;
             reg signed [16:0] fast_multiplier_q;
@@ -656,8 +656,8 @@ module mul #(
                 end
             endfunction
 
-            // RV64 需要寄存的行归约级；RV32 由四个部分积直接得到最终结果将 RV64 专用状态置于独立生成分支，
-            // 使 RV32 引擎不生成可证明永不读取的寄存器
+            // RV64 需要寄存行归约级，RV32 由四个部分积直接得到最终结果
+            // 将 RV64 专用状态放在独立生成分支中，使 RV32 引擎不生成确定不会读取的寄存器
             // RV64 行累加寄存器把十六个部分积分批相加，避免单拍大型加法树
             if (`REG_DATA_WIDTH == 64) begin : gen_row_sum_accumulator
                 reg [PRODUCT_WIDTH-1:0] row_sum_q[0:CHUNK_COUNT-1];
@@ -744,7 +744,7 @@ module mul #(
             wire signed [33:0] fast_product =
                 fast_multiplicand_q * fast_multiplier_q;
 
-            // ctrl_ready_i 表示输出寄存器为空或本拍将被使用前一请求推进到输出的同一沿可重新填充输入级
+            // ctrl_ready_i 表示输出寄存器为空，或前一请求将在当前时钟沿推进到输出，因此输入级可以重新填充
             wire fast_stage_ready = !fast_valid_q || ctrl_ready_i;
             assign fast_ready_o = (state_q == ST_IDLE) && fast_stage_ready;
             assign slow_ready_o =
@@ -774,37 +774,28 @@ module mul #(
                         end
                     end
 
-                    unique case (state_q)
-                        ST_IDLE: begin
-                            if (slow_input_fire) begin
-                                state_q <= ST_MUL;
-                            end
+                    if (state_q == ST_IDLE) begin
+                        if (slow_input_fire) begin
+                            state_q <= ST_MUL;
                         end
-
-                        ST_MUL: begin
-                            state_q <= (`REG_DATA_WIDTH == 64) ? ST_ROW : ST_RESULT;
-                        end
-
-                        ST_ROW: begin
-                            state_q <= ST_RESULT;
-                        end
-
-                        ST_RESULT: begin
-                            valid_o <= 1'b1;
-                            state_q <= ST_IDLE;
-                        end
-
-                        default: begin
-                            state_q <= ST_IDLE;
-                            valid_o <= 1'b0;
-                        end
-                    endcase
+                    end else if (state_q == ST_MUL) begin
+                        state_q <= (`REG_DATA_WIDTH == 64) ? ST_ROW : ST_RESULT;
+                    end else if (state_q == ST_ROW) begin
+                        state_q <= ST_RESULT;
+                    end else if (state_q == ST_RESULT) begin
+                        valid_o <= 1'b1;
+                        state_q <= ST_IDLE;
+                    end else begin
+                        // X/Z 状态不匹配任何合法编码，下一拍恢复到空闲状态并撤销输出
+                        state_q <= ST_IDLE;
+                        valid_o <= 1'b0;
+                    end
                 end
             end
 
             // 操作数、input_reg_waddr_q 和 input_commit_id_q 在接收拍锁存，后续分段计算不再依赖发射级输入变化
             always_ff @(posedge clk) begin
-                // fast_input_fire 包含两个宽操作数的 sext/zext 检查数据分类不进入推断 DSP CE
+                // fast_input_fire 已经包含两个宽操作数的 sext 或 zext 检查，数据分类不进入推断的 DSP CE
                 // 每个已接收快速请求均由 operand_capture_i 覆盖，而额外捕获在 fast_valid_q 置位前不可见
                 if (operand_capture_i && fast_stage_ready) begin
                     fast_multiplicand_q <= fast_low_multiplicand;
@@ -816,7 +807,7 @@ module mul #(
                     fast_commit_id_q    <= commit_id_i;
                 end
 
-                unique case (state_q)
+                case (state_q)
                     ST_IDLE: begin
                         if (ctrl_ready_i && fast_valid_q) begin
                             result_o <= (`REG_DATA_WIDTH == 64) ?
@@ -872,9 +863,6 @@ module mul #(
                         result_o    <= select_result(op_q, segmented_product);
                         reg_waddr_o <= reg_waddr_q;
                         commit_id_o <= commit_id_q;
-                    end
-
-                    default: begin
                     end
                 endcase
             end

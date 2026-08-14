@@ -39,11 +39,11 @@ module wbu #(
     input wire                        alloc_valid_i,
     input wire [ `REG_ADDR_WIDTH-1:0] alloc_waddr_i,
     input wire [`COMMIT_ID_WIDTH-1:0] alloc_commit_id_i,
-    // 跳转修正可能在本模块的延迟写回归属表更新前取消最新分配
+    // 跳转地址修正可能在本模块的延迟写回编号表更新前取消最新分配
     input wire                        alloc_rollback_i,
     input wire [`COMMIT_ID_WIDTH-1:0] alloc_rollback_commit_id_i,
-    // P5 的原始 CLINT 事件可能与刚捕获分配的延迟写回归属表写入同拍出现
-    // 在该提交编号进入三份写回归属查询表前，仅抑制这一项分配
+    // P5 的原始 CLINT 事件可能与刚捕获的分配在同一周期到达
+    // 在该提交编号写入三份写回编号查询表前，只抑制这一项分配
     input wire                        alloc_prewrite_inhibit_i,
     input wire [`COMMIT_ID_WIDTH-1:0]
                                       alloc_prewrite_inhibit_commit_id_i,
@@ -113,7 +113,7 @@ module wbu #(
     output wire                       reg_we_o,
     output wire [`REG_ADDR_WIDTH-1:0] reg_waddr_o,
     // 已寄存的写回来源和数据组
-    // 发射级并行评估各数据组的热表命中结果，地址和标签查找完成后才使用该选择号
+    // 发射级并行评估各数据组的热缓存命中结果，地址和标签查找完成后才使用该选择号
     output wire [2:0]                 reg_wdata_src_sel_o,
     output wire [7:0][`REG_DATA_WIDTH-1:0] reg_wdata_candidates_o,
 
@@ -123,7 +123,7 @@ module wbu #(
     output wire [`BUS_ADDR_WIDTH-1:0] csr_waddr_o
 );
 
-    // P3 使用专用紧凑写回实现；更深流水使用缓冲和写回归属表处理多源完成
+    // P3 使用专用紧凑写回实现；更深流水使用缓冲和写回编号表处理多个执行单元的完成结果
     generate
         if (PIPELINE_STAGES == 3) begin : gen_three_stage_wbu
             // P3 没有独立的深写回队列，因此按固定优先级选择当前完成结果
@@ -390,28 +390,26 @@ module wbu #(
     // 四项 WAW 过滤器镜像四个未完成记分牌槽，并在每次分配时比较所有已存目的寄存器
     // 这不仅保存了冗余状态，还使较晚的发射决定驱动每个槽位有效触发器的使能
     //
-    // WBU 在该处采用反向记录：每个通用寄存器地址保存最近一次分配的提交编号完成项仅在
-    // 自身提交编号与该地址记录相同时写入通用寄存器未完成时提交编号不会复用，过期表项
-    // 无需显式清除或单独保存有效位表不复位，可推导为小型分布式 RAM 而非全局使能触发器组
-    // 最近写回归属表按目的寄存器记录最近一次分配的提交号，写回时据此过滤已被覆盖的较早结果
+    // WBU 为每个通用寄存器地址保存最近一次分配的提交编号，完成结果只有在提交编号仍与该地址记录相同时才能写入通用寄存器
+    // 提交编号不会在未完成时复用，因此过期表项无需单独清除有效位
+    // 该表不复位，可推导为小型分布式 RAM，而不是带全局写使能的触发器组
     (* ram_style = "distributed" *)
     reg [`COMMIT_ID_WIDTH-1:0] wb_reg_owner [0:WB_REG_COUNT-1];
 
-    // AXI RVALID 不参与两份 LSU 写回归属查询的地址普通或原子完成项使用响应前
-    // 已稳定的挂起 LSU 目的寄存器、commit_id 和有效状态，零延迟热表完成项使用当前热表目的寄存器、commit_id 和有效状态两者持续并行查询，
-    // 晚到的结果有效位和类别只在两个一位命中结果间选择物理分离的小表避免端口共享
-    // 重新形成 RVALID、目的寄存器和 commit_id 选择、LUTRAM 与比较的长组合路径
+    // AXI `RVALID` 不参与两份 LSU 写回编号查询的地址选择
+    // 挂起 LSU 完成项使用已经稳定的目的寄存器、commit_id 和有效状态，零延迟热缓存完成项使用当前热缓存的对应字段
+    // 两份查询并行进行，较晚到达的完成有效位和类别只在两个一位命中结果之间选择
+    // 物理分开的两张小表避免共享端口重新形成 RVALID、目的寄存器、commit_id、LUTRAM 和比较器的长组合路径
     (* ram_style = "distributed" *)
     reg [`COMMIT_ID_WIDTH-1:0] wb_reg_owner_lsu_pending [0:WB_REG_COUNT-1];
     (* ram_style = "distributed" *)
     reg [`COMMIT_ID_WIDTH-1:0] wb_reg_owner_lsu_hot [0:WB_REG_COUNT-1];
 
-    // 分配接收是较晚的发射决定，因此先在 WBU 保存为窄分配有效位，而不直接驱动全核三份
-    // 写回归属 LUTRAM 的写使能表在下一拍使用该有效位；写入前该有效位就是对应地址的最新
-    // 写回归属旁路项，因此完成过滤的可见时刻保持不变：分配同拍的较早结果仍看到
-    // 时钟沿前的写回归属；从下一拍起最新分配生效，即使延迟 LUTRAM 写入尚未发生
-    // 连续分配安全，因为有效位始终表示最近采样的分配，而 RAM 中保留更早分配
-    // 延迟分配状态保存写表所需的窄字段，并在写入前接受回滚或异常抑制
+    // 分配接收是较晚的发射决定，因此先在 WBU 保存窄的分配有效位，不直接驱动全核三份写回编号 LUTRAM 的写使能
+    // 下一拍写表时使用该有效位；写表之前，旁路字段已经表示该目的寄存器的最新提交编号
+    // 因此分配同拍的较早完成结果仍使用时钟沿前的编号，从下一拍起最新分配生效，即使 LUTRAM 写入尚未完成
+    // 连续分配仍然安全，因为有效位始终表示最近一次采样的分配，而 RAM 中暂存较早分配
+    // 该寄存器只保存写表所需的窄字段，并在写入前接受回滚或异常抑制
     reg                        wb_alloc_valid_q;
     reg [ `REG_ADDR_WIDTH-1:0] wb_alloc_waddr_q;
     reg [`COMMIT_ID_WIDTH-1:0] wb_alloc_commit_id_q;
@@ -428,12 +426,12 @@ module wbu #(
         end else begin : gen_default_prewrite_inhibit
             assign wb_alloc_prewrite_inhibit_match = 1'b0;
         end
-    // 回滚或预写抑制会撤销尚未写入写回归属表的分配有效状态
+    // 回滚或预写抑制会撤销尚未写入写回编号表的分配有效状态
     wire wb_alloc_live_q = wb_alloc_valid_q &&
                            !wb_alloc_rollback_match &&
                            !wb_alloc_prewrite_inhibit_match;
 
-    // 写回归属查询优先使用同拍或上一拍的分配有效状态，再回退到分布式 RAM 的已存内容
+    // 写回编号查询优先使用同拍或上一拍的分配有效状态，再回退到分布式 RAM 中保存的提交编号
     wire lsu_pending_owner_forward_now =
         (PIPELINE_STAGES == 3) && alloc_valid_i &&
         (alloc_waddr_i == lsu_pending_reg_waddr_i);
@@ -469,9 +467,8 @@ module wbu #(
     assign mul_ready_o = !mul_fifo_full;
     assign alu_ready_o = !alu_fifo_full;
 
-    // 非 LSU 仲裁候选不等待较晚的 LSU 有效位即可完整形成实际接收和出队仍保持
-    // LSU 优先级，但候选结果数据、目的寄存器和 commit_id 及其写回归属查询与 LSU 路径并行稳定，避免形成
-    // RVALID、非 LSU 选择、共享写回归属 RAM 的同样长组合路径
+    // 非 LSU 候选不等待较晚的 LSU 有效位即可形成结果选择，实际接收和出队仍保持 LSU 优先级
+    // 候选数据、目的寄存器、commit_id 和写回编号查询与 LSU 路径并行稳定，避免形成 RVALID、非 LSU 选择和共享写回编号 RAM 的长组合路径
     wire non_lsu_mul_fifo_sel = !mul_fifo_empty;
     wire non_lsu_alu_fifo_sel = mul_fifo_empty && !alu_fifo_empty;
     wire non_lsu_alu_sel = !any_fifo_valid && alu_active;
@@ -481,7 +478,7 @@ module wbu #(
     wire non_lsu_csr_sel = !any_fifo_valid && !alu_active && !mul_active &&
                            !div_active && csr_reg_active;
 
-    // LSU 仍保持最终仲裁优先级这些限定使能保持已有 FIFO 出队和结果来源的 ready 行为
+    // LSU 仍保持最终仲裁优先级，这些限定使能保持已有 FIFO 出队和结果来源的 ready 行为
     wire mul_fifo_en = non_lsu_mul_fifo_sel && !lsu_active;
     wire alu_fifo_en = non_lsu_alu_fifo_sel && !lsu_active;
     wire alu_en = non_lsu_alu_sel && !lsu_active;
@@ -521,7 +518,7 @@ module wbu #(
     logic [2:0] non_lsu_src_sel;
     wire commit_valid_r;
 
-    // 非访存候选先独立计算，写回归属表 RAM 可与 LSU 候选的查询并行进行
+    // 非访存候选先独立计算，写回编号表 RAM 可以与 LSU 候选的查询并行进行
     always_comb begin
         non_lsu_reg_waddr = {`REG_ADDR_WIDTH{1'b0}};
         non_lsu_commit_id = {`COMMIT_ID_WIDTH{1'b0}};
@@ -561,7 +558,7 @@ module wbu #(
         end
     end
 
-    // 非访存完成项的写回归属判断与 LSU 判断并行进行，最后仲裁不再访问 RAM
+    // 非访存完成项的写回编号判断与 LSU 判断并行进行，最后仲裁不再访问 RAM
     wire non_lsu_owner_forward_now =
         (PIPELINE_STAGES == 3) && alloc_valid_i &&
         (alloc_waddr_i == non_lsu_reg_waddr);
@@ -577,8 +574,7 @@ module wbu #(
 
     // 最终选择只在两个已完成的候选之间进行，避免将晚到的 LSU 有效位送入 RAM 地址
     always_comb begin
-        // 此 always_comb 块刻意作为唯一的 LSU 与非 LSU 控制选择点，两侧的写回归属 RAM 读取和比较
-        // 均已完成
+        // 此 always_comb 块是 LSU 与非 LSU 的唯一控制选择点，两侧的写回编号 RAM 读取和比较都已完成
         reg_waddr_r = non_lsu_reg_waddr;
         commit_id_r = non_lsu_commit_id;
         reg_we_r = non_lsu_owner_match;
@@ -602,15 +598,15 @@ module wbu #(
         if (!rst_n) begin
             wb_alloc_valid_q <= 1'b0;
         end else begin
-            // 捕获原始完成有效位和数据项x0 比较不放在该时序点，因为每次完成匹配都已限定
-            // 非零目的寄存器，owner[0] 在架构上不可观察
+            // 这里直接捕获分配有效位，不在该时序点加入完成有效位和 x0 比较，因为每次完成匹配都已经限定非零目的寄存器
+            // `owner[0]` 即使被写入也不会影响架构状态
             wb_alloc_valid_q <= alloc_valid_i;
         end
     end
 
-    // wb_alloc_valid_q 限定两个数据项字段，因此它们无需复位值拆分数据项寄存器可消除
-    // Vivado 的混合置位复位告警，且不增加时序或架构状态
-    // 写回归属表写入使用已确认的分配有效状态，同一目的寄存器始终覆盖为最新提交号
+    // `wb_alloc_valid_q` 限定下面两个字段的可见性，因此这两个字段无需复位值
+    // 分开保存有效位和字段可以避免 Vivado 的混合置位复位告警，且不增加时序或架构状态
+    // 写回编号表使用已确认的分配有效状态写入，同一目的寄存器始终覆盖为最新提交编号
     always_ff @(posedge clk) begin
         if (rst_n) begin
             wb_alloc_waddr_q <= alloc_waddr_i;

@@ -214,7 +214,7 @@ module div (
                 end
             end
 
-            // 数据通路与状态通路分离STATE_START 完成符号预处理，两个 STEP 状态
+            // 数据通路与状态通路分离，STATE_START 完成符号预处理，两个 STEP 状态
             // 依次完成一轮恢复除法，STATE_END 再选择商或余数
             always_ff @(posedge clk) begin
                 case (state)
@@ -270,8 +270,8 @@ module div (
                 endcase
             end
         end else begin : gen_rv32_div
-            // RV32 保留五个清晰阶段：取数、被除数取绝对值、除数取绝对值、
-            // 逐位试减以及结果符号恢复每阶段复用同一组 33 位减法资源
+            // RV32 依次执行取数、被除数取绝对值、除数取绝对值、逐位试减和结果符号恢复
+            // 每个阶段复用同一组 33 位减法资源
             localparam logic [2:0] STATE_IDLE         = 3'd0;
             localparam logic [2:0] STATE_ABS_DIVIDEND = 3'd1;
             localparam logic [2:0] STATE_ABS_DIVISOR  = 3'd2;
@@ -316,8 +316,8 @@ module div (
             wire [`REG_DATA_WIDTH-1:0] unsigned_result =
                 op_quotient ? div_result : div_remain;
 
-            // 共享减法器的两个输入由当前状态选择各分支均先给默认值，防止产生
-            // 锁存器，也让无关状态不翻转宽数据总线
+            // 共享减法器的两个输入由当前状态选择，各分支先给出默认值，防止产生锁存器
+            // 无关状态也不会翻转宽数据总线
             always_comb begin
                 shared_lhs = 33'b0;
                 shared_rhs = 33'b0;
@@ -417,8 +417,8 @@ module div (
                 end
             end
 
-            // 数据寄存器在状态稳定后更新该写法让每一拍只有一个主要算术动作，
-            // 面积目标是复用减法器而不是展开多份相同计算
+            // 数据寄存器在状态稳定后更新，使每一拍只执行一个主要算术动作
+            // 该结构复用同一减法器，不展开多份相同的计算逻辑
             always_ff @(posedge clk) begin
                 case (state)
                     STATE_IDLE: begin

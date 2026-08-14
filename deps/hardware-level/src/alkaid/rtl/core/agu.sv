@@ -51,7 +51,7 @@ module agu #(
     localparam int BUS_BYTES = `BUS_DATA_WIDTH / 8;
     localparam int BUS_BYTE_IDX_WIDTH = $clog2(BUS_BYTES);
 
-    // mem op类型信号
+    // `mem_info` 中的读写类型控制位
     wire mem_op_lb = mem_info[`DECINFO_MEM_LB];
     wire mem_op_lh = mem_info[`DECINFO_MEM_LH];
     wire mem_op_lw = mem_info[`DECINFO_MEM_LW];
@@ -90,8 +90,8 @@ module agu #(
     wire [BUS_BYTE_IDX_WIDTH-1:0] mem_addr_index = mem_addr[BUS_BYTE_IDX_WIDTH-1:0];
     wire        valid_op = op_mem;
 
-    // 存储掩码是低位地址选择后的基础宽度左移，未对齐访问仍由
-    // misaligned_* 信号报告，掩码保持截断后的自然结果
+    // 存储掩码先按地址低位选择基础宽度再左移
+    // 非对齐访问由 misaligned_* 信号报告，掩码仍保持截断后的自然结果
     wire [(`BUS_DATA_WIDTH/8)-1:0] sb_mask;
     wire [(`BUS_DATA_WIDTH/8)-1:0] sh_mask;
     wire [(`BUS_DATA_WIDTH/8)-1:0] sw_mask;
@@ -120,7 +120,7 @@ module agu #(
     assign mem_addr_o = valid_op ? mem_addr : {`BUS_ADDR_WIDTH{1'b0}};
     assign mem_wmask_o = mem_wmask;
 
-    // 地址对齐检测逻辑
+    // 根据访问宽度检查地址是否满足对齐要求
     wire misaligned_load_raw = mem_op_load_o & (
         (mem_op_lw_o  && (mem_addr_o[1:0] != 2'b00)) ||
         (mem_op_lwu_o && (mem_addr_o[1:0] != 2'b00)) ||

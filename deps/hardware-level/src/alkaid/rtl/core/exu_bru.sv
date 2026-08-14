@@ -65,9 +65,9 @@ module exu_bru #(
 
     // 跳转输出
     output wire                        jump_flag_o,
-    // 目标对齐异常必须抑制处理器 PC 修正，但仍须立即取消较晚发射动作将通用取消有效位与处理器跳转修正分离，
-    // 使普通分支路径不携带较晚到达的对齐条件
-    // 各刷新使用点仍通过该取消有效位保持一致行为
+    // 目标未对齐时不能修正处理器 PC，但必须立即取消较晚发射动作
+    // 因此将通用取消有效位与处理器 PC 修正分开，使普通分支路径不携带较晚到达的对齐条件
+    // 各个刷新使用点都通过该取消有效位保持一致行为
     output wire                        flush_flag_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_addr_o,
     output wire [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_o,
@@ -104,8 +104,9 @@ module exu_bru #(
     wire [ `REG_DATA_WIDTH-1:0] bru_op1 =
         bjp_pass_op1_i ? bjp_bypass_data_op1_i : reg1_rdata_i;
 
-    // 预测回退条件：当预测分支但实际不需要跳转
-    // 旁路数据组在本地操作数选择器及比较器旁解析请求资格化的条件分支该模块中的操作位仅用于分支分类和静态预测策略
+    // 预测回退条件表示预测为跳转而实际不需要跳转
+    // 旁路数据组在本地操作数选择器和比较器旁确认条件分支请求是否有效
+    // 本模块中的操作位只用于区分分支类别和生成静态预测信息
     wire cond_branch_taken = cond_branch_taken_i;
     assign branch_cond = cond_branch_taken | (req_bjp_i & bjp_op_jalr_i);
     wire pred_rollback = is_pred_branch_i & req_bjp_i & ~cond_branch_taken;
@@ -146,8 +147,8 @@ module exu_bru #(
     wire [`INST_ADDR_WIDTH-1:0] bjp_next_pc =
         bp_update_pc_i + inst_step;
 
-    // 在较晚方向决定前形成每个可能的恢复地址条件分支比较可选择其中一条总线，
-    // 但不再位于 BPU 恢复寄存器输入的另一条 32 位 +4 进位链之前
+    // 在条件方向确定前先形成顺序地址和分支目标地址
+    // 方向选择只在两条地址总线之间选择，不再让另一条 32 位加 4 进位路径进入 BPU 恢复寄存器
     wire [`INST_ADDR_WIDTH-1:0] branch_target_next_pc =
         bjp_adder_result_i + `INST_ADDR_WIDTH'd4;
     wire [`INST_ADDR_WIDTH-1:0] jalr_target_next_pc =
@@ -169,10 +170,8 @@ module exu_bru #(
                 req_bjp_i &&
                 (bjp_op_jal_i || bjp_op_jalr_i ||
                  (cond_branch_req && cond_branch_taken));
-            // The fixed-width generic recovery lane handles only non-branch
-            // direction changes.  Keep that classification independent of
-            // the late conditional comparator; conditional direction misses
-            // use the two dedicated one-bit events below.
+            // 固定宽度配置的通用恢复请求只处理非条件分支的跳转方向变化
+            // 该分类与较晚得到的条件比较结果分开，条件分支方向错误使用下面两个专用单比特事件
             wire noncond_actual_taken =
                 req_bjp_i && (bjp_op_jal_i || bjp_op_jalr_i);
             wire noncond_direction_miss =
@@ -197,10 +196,8 @@ module exu_bru #(
             assign jump_flag =
                 redirect_not_taken | redirect_new_taken |
                 redirect_target_miss | sys_op_fence_i;
-            // Fixed-width conditional direction misses use their two narrow
-            // event outputs below.  Keep the branch result out of the generic
-            // IFU qualifier for that case; target mismatches, JAL/JALR and
-            // fence still retain the common BRU recovery path.
+            // 固定宽度配置的条件分支方向错误使用下面两个窄事件输出
+            // 这类情况不再置起 IFU 的通用恢复条件，目标地址错误、JAL、JALR 和 fence 仍使用 BRU 的通用恢复路径
             if (!ENABLE_C) begin : gen_no_c_enhanced_generic_redirect
                 assign ifu_generic_redirect_raw =
                     sys_op_fence_i || redirect_target_miss ||
@@ -245,8 +242,8 @@ module exu_bru #(
             assign bp_enh_update_ghr_o = pred_ghr_i;
         end else if (ENABLE_BPU_LEGACY) begin : gen_legacy_bpu_controls
             if (!ENABLE_C) begin : gen_no_c_jump_flag
-                // 固定宽度预测不存在条件目标未命中直接由已解析比较表达 PC 修正真值表，
-                // 使综合将最终决定吸收到一个 LUT，而不与共享 branch_cond 或门串接
+                // 固定宽度预测不单独处理条件分支目标地址命中，PC 修正由已经解析的比较结果直接决定
+                // 这样最终判断可以由一个 LUT 完成，不必再与共享 branch_cond 或门串接
                 wire independent_redirect =
                     pred_jalr_miss | sys_op_fence_i;
 
@@ -283,8 +280,8 @@ module exu_bru #(
             assign bp_enh_update_taken_o = 1'b0;
             assign bp_enh_update_ghr_o = {BPU_GHR_BITS{1'b0}};
         end else begin : gen_no_bpu_controls
-            // 无预测器时，每个处理器跳转控制转移均在此修正取指地址特别是必须包含 JAL：
-            // 遗留模式通常在 IFU 中投机使用它
+            // 未启用预测器时，所有处理器控制转移都在这里修正取指地址，JAL 也必须包含在内
+            // 旧配置通常由 IFU 提前使用该结果
             wire actual_taken =
                 req_bjp_i &&
                 (bjp_op_jal_i || bjp_op_jalr_i || cond_branch_taken);
@@ -344,19 +341,17 @@ module exu_bru #(
         link_misaligned_o ||
         (req_bjp_i && branch_target_active && jal_target_misaligned);
 
-    // Fixed-width enhanced recovery follows the actual saved prediction
-    // direction.  The class bits identify the BTB entry kind, so they must
-    // not decide a conditional direction recovery when a BTB alias reports a
-    // JAL/JALR class.  The matching dispatch payload already contains the
-    // opposite successor selected by pred_taken_i.
+    // 固定宽度配置根据已经保存的方向预测结果判断条件分支是否需要恢复
+    // BTB 类别位只说明表项属于哪种控制流，不应在别名表项误报为 JAL 或 JALR 时决定条件分支方向恢复
+    // 与该分支匹配的 dispatch 数据项已经根据 pred_taken_i 保存了另一条地址
     wire direct_cond_taken_miss =
         cond_branch_req && cond_branch_taken && !pred_taken_i;
     wire direct_cond_rollback_miss =
         cond_branch_req && !cond_branch_taken && pred_taken_i;
 
-    // 条件分支预测为不跳转而实际跳转时，IFU 采用分支目标地址。
-    // 条件分支预测为跳转而实际不跳转时，IFU 采用该分支的顺序地址。
-    // JAL、JALR 与预测目标地址错误仍通过通用跳转地址处理。
+    // 条件分支预测为不跳转而实际跳转时，IFU 采用分支目标地址
+    // 条件分支预测为跳转而实际不跳转时，IFU 采用该分支的顺序地址
+    // JAL、JALR 与预测目标地址错误仍通过通用跳转地址处理
     assign cond_taken_redirect_o =
         ENABLE_BPU_ENHANCED && !ENABLE_C &&
         direct_cond_taken_miss &&
@@ -365,16 +360,18 @@ module exu_bru #(
         ENABLE_BPU_ENHANCED && !ENABLE_C &&
         direct_cond_rollback_miss &&
         !int_assert_i;
-    // `jump_flag_o` 保持原有含义：控制单元仍用它清除错误路径上的指令和总线请求
-    // 本模块额外输出的两项条件分支请求只决定 IFU 选取哪一个下一地址，
+    // `jump_flag_o` 继续表示需要清除错误路径上的指令和总线请求
+    // 本模块额外输出的两项条件分支请求只决定 IFU 选取哪一个下一地址
     // 不会改变控制单元处理跳转、异常和刷新操作的规则
-    // 两项专用请求只覆盖条件分支的方向预测错误将它们从通用请求中排除后，
-    // IFU 在同一拍只会收到一种 PC 修正请求
-    // “预测为跳转、实际也跳转但 BTB 目标地址错误”不属于方向预测错误，
+    // 两项专用请求只覆盖条件分支的方向预测错误，将它们从通用请求中排除后
+    // IFU 在一拍内只会收到一种 PC 修正请求
+    // “预测为跳转、实际也跳转但 BTB 目标地址错误”不属于方向预测错误
     // 因此仍保留在通用请求中，以便采用执行单元计算出的实际目标地址
     // JAL、JALR、fence 以及未启用本功能的配置也保持通用请求的原有行为
     wire direct_cond_direction_miss =
         cond_taken_redirect_o || cond_rollback_redirect_o;
+    // 通用 PC 修正请求需要独立检查中断和取指地址对齐条件。
+    // 不让高扇出的 jump_flag_o 进入该地址选择控制，避免把无关的刷新控制串入 PC 修正路径。
     assign ifu_generic_redirect_o =
         ifu_generic_redirect_raw &&
         !misaligned_fetch_o && !int_assert_i;
@@ -382,7 +379,7 @@ module exu_bru #(
 `ifndef SYNTHESIS
 `ifndef DISABLE_SV_ASSERTION
 `ifndef VERILATOR
-    // 连续赋值在同一仿真时隙内传播，延后一个 delta 后再检查可避免中间值误报。
+    // 连续赋值在仿真事件队列中传播，等待一个 delta 周期后再检查可避免中间值误报
     always @(*) begin
         #0;
         if (rst_n === 1'b1) begin
@@ -394,7 +391,7 @@ module exu_bru #(
             end
             if (cond_rollback_redirect_o) begin
                 assert (cond_branch_req)
-                    else $error("conditional rollback without branch req");
+                    else $error("conditional rollback without branch request");
                 assert (pred_taken_i)
                     else $error("conditional rollback without taken prediction");
             end
@@ -408,8 +405,8 @@ module exu_bru #(
 `endif
 `endif
 
-    // 未对齐目标时抑制处理器 PC 修正，CLINT 记录同步异常其发射刷新保持独立，
-    // 使错误路径动作不能存活至该异常有效位下一拍可见
+    // 目标未对齐时抑制处理器 PC 修正，CLINT 记录同步异常，发射刷新仍保持独立
+    // 这样错误路径动作不会存活到异常有效位在下一拍可见
     assign flush_flag_o = jump_flag & ~int_assert_i;
     assign jump_flag_o = flush_flag_o & ~misaligned_fetch_o;
 

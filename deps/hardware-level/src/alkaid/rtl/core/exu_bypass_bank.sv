@@ -28,7 +28,7 @@
 module exu_bypass_bank #(
     parameter bit ENABLE_MISALIGNED_DATA     = 1'b0,
     parameter bit USE_ASSOC_BYPASS_SELECT    = ENABLE_MISALIGNED_DATA,
-    // P3/P4 由共享 ALU 标志解析分支，仅为直接使用它的配置保留该本地组合锥
+    // P3/P4 使用共享 ALU 标志解析条件分支，因此只有这两种配置保留本地分支比较逻辑
     parameter bit ENABLE_LOCAL_BRANCH_COMPARE = 1'b1
 ) (
     input wire clk,
@@ -90,8 +90,8 @@ module exu_bypass_bank #(
     end
 
     // 面积优化配置仅将字节 1 置于同步置位引脚，用于浅层 RV32 读格式化器（有符号字节填充由全部八位共享）
-    // 仅对这八个否则无效的数据项触发器保留清除，而不复位整个数据组所属 LSU 完成有效位独立复位，
-    // 故该无效数值不可见；其余 24 个数据项位不复位可保持面积结构
+    // 只对这八个在当前配置中不会被读取的字节寄存器提供清除，不复位 LSU 完成有效位之外的整组数据寄存器
+    // LSU 完成有效位独立复位，因此这些未使用字节的数值不会被观察到；其余 24 位保持不复位以减少复位资源
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             lsu_bank0_byte1 <= 8'b0;
@@ -114,14 +114,15 @@ module exu_bypass_bank #(
 
     generate
         if (ENABLE_LOCAL_BRANCH_COMPARE) begin : gen_local_branch_compare
-    // 为直接使用条件分支比较的配置，在数据组寄存位置保留该组合锥P3/P4 不生成此分支，
+    // 直接使用条件分支比较的配置在数据组寄存位置保留该比较逻辑
+    // P3/P4 不生成此分支，
     // 而使用共享 ALU 操作产生的标志
     wire [`REG_DATA_WIDTH-1:0] branch_alu_data_op1 =
         bypass_bank_op1_i ? alu_bank1 : alu_bank0;
     wire [`REG_DATA_WIDTH-1:0] branch_alu_data_op2 =
         bypass_bank_op2_i ? alu_bank1 : alu_bank0;
-    // HDU 刻意将 MUL 至分支依赖停顿至写回，因此有效分支来源仅为 NONE、ALU 或 LSU
-    // mul_bank0 不进入该跳转修正组合锥，下方共享 ALU/MUL/存储旁路协议保持不变
+    // HDU 刻意让 MUL 到条件分支的依赖在写回完成前处于 stall，因此有效分支来源仅为 NONE、ALU 或 LSU
+    // mul_bank0 不参与该跳转修正逻辑，下方共享 ALU、MUL 和存储旁路协议保持不变
     wire [`REG_DATA_WIDTH-1:0] branch_bypass_data_op1 =
         bypass_src_op1_i[1] ? lsu_bank0 : branch_alu_data_op1;
     wire [`REG_DATA_WIDTH-1:0] branch_bypass_data_op2 =
@@ -202,7 +203,7 @@ module exu_bypass_bank #(
                 branch_compare_sub[`REG_DATA_WIDTH];
         end
 
-    // 请求资格化的分支模式在该较晚数据组合锥前编码：00=无、01=相等、10=有符号小于、11=无符号小于
+    // 请求有效后，分支模式在比较逻辑前编码为 00=无、01=相等、10=有符号小于、11=无符号小于
     // branch_cond 选择并可选取反三个比较结果时恰依赖六个输入，故 RV32 LUT6 可在旁路数据组比较器旁吸收完整操作
     // 唯一输出为完成资格检查的条件分支结果
     reg cond_branch_taken;

@@ -30,7 +30,7 @@
 // 完成有效位与结果数据分开传递，使旁路和提交只比较窄字段
 module exu_mul #(
     parameter bit AREA_OPT = 1'b0,
-    // P3 可用一拍寄存的完整 RV32 乘积替换迭代乘法器，同时保持 EX/WBU 外部握手不变
+    // P3 使用一个寄存器周期保存完整 RV32 乘积以替代迭代乘法器，同时保持 EX/WBU 外部握手不变
     parameter bit SINGLE_CYCLE_RV32 = 1'b0,
     // P3 传输编号配置中由 HDU 而非本模块保存 rd
     parameter bit COMPACT_STAGE3_WADDR = 1'b0,
@@ -79,12 +79,12 @@ module exu_mul #(
     output wire [ `REG_ADDR_WIDTH-1:0] reg_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,
     output wire                        stage3_ticket_valid_o,
-    // 原始整数 MUL 完成项单独发布给 P5 旁路组它刻意绕开 Zbc 响应选择器，
-    // 防止无进位响应的状态带入 dispatch/HDU 的反馈组合锥
+    // 原始整数 MUL 完成项单独发布给 P5 旁路组，并绕开 Zbc 响应选择器
+    // 这样无进位响应状态不会进入 dispatch 和 HDU 的反馈控制路径
     output wire                        normal_mul_bypass_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] normal_mul_bypass_commit_id_o,
-    // P5 无进位结果使用独立寄存的写回归属有效位数据仍在普通响应组中，该窄有效位可恢复
-    // 相关指令唤醒，而不暴露响应目的寄存器地址
+    // P5 无进位结果使用独立寄存的写回来源有效位，数据仍保存在普通响应组中
+    // 该窄有效位可以唤醒相关指令，不需要向旁路组暴露响应目的寄存器地址
     output wire                        zbc_bypass_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] zbc_bypass_commit_id_o
 );
@@ -105,12 +105,12 @@ module exu_mul #(
     wire [`REG_DATA_WIDTH-1:0] mul_multiplier;
     wire stage3_ticket_valid_q;
     wire normal_mul_enable;
-    // 保留普通整数 MUL 请求的历史探针可见名称Zbc 使用独立 generate 块，
-    // 不应计入普通乘法器发射次数
+    // 保留普通整数 MUL 请求的仿真探针名称
+    // Zbc 使用独立 generate 块，不计入普通乘法器发射次数
     wire is_mul_op = normal_mul_enable;
 
-    // 只有 P3 RV32 单周期实现的结果跨越本模块寄存输出端传输编号状态仅在该实现生成，
-    // 不依赖综合工具从 P4/P5 配置中裁剪
+    // 只有 P3 RV32 单周期实现的结果需要跨越本模块寄存输出端
+    // 传输编号状态只在该实现中生成，不依赖综合工具从 P4 或 P5 配置中裁剪
     generate
         if (SINGLE_CYCLE_RV32) begin : gen_stage3_ticket_state
             reg stage3_ticket_valid_state_q;
@@ -129,8 +129,8 @@ module exu_mul #(
         end
     endgenerate
 
-    // 该有效位刻意在可选 Zbc 写回选择器之前形成P5 增强配置只向旁路组暴露普通 MUL
-    // 完成有效位；下方完整响应接口仍向 WBU 传递 MUL 与 Zbc 两类结果
+    // 该有效位在可选 Zbc 写回选择器之前形成
+    // P5 增强配置只向旁路组暴露普通 MUL 完成有效位，下方完整响应接口仍向 WBU 传递 MUL 和 Zbc 两类结果
     assign normal_mul_bypass_valid_o = mul_valid &&
         (COMPACT_STAGE3_WADDR ? stage3_ticket_valid_q :
          (mul_waddr != `ZeroReg));
@@ -148,9 +148,9 @@ module exu_mul #(
     reg buffer_sel_op2;
     reg buffer_sel_meta;
 
-    // 缓冲有效时操作数、目的寄存器地址和 commit_id 必须同源选择，防止结果与提交编号错配
+    // 缓冲有效时，操作数、目的寄存器地址和 commit_id 必须来自同一请求，防止结果与提交编号错配
     wire use_buffer = buffer_req_valid;
-    // 旁路mux
+    // 旁路数据选择器
     wire [`REG_DATA_WIDTH-1:0] current_reg1_rdata_mux =
         mul_pass_op1_i ? alu_result_bypass_op1_i : reg1_rdata_i;
     wire [`REG_DATA_WIDTH-1:0] current_reg2_rdata_mux =
@@ -206,7 +206,7 @@ module exu_mul #(
         (AREA_OPT || SINGLE_CYCLE_RV32) ? current_mul_op_data :
         (buffer_sel_meta ? mul_op_buffer : current_mul_op_data);
 
-    // 乘法器输入在此统一选择，面积模式直接使用发射寄存器，吞吐模式允许取缓冲项
+    // 乘法器输入在此统一选择，面积模式直接使用发射寄存器，吞吐模式可以选择缓冲项
     assign mul_op_mux       = mul_op_mux_data;
     assign mul_multiplicand = reg1_rdata_mux;
     assign mul_multiplier   = reg2_rdata_mux;
@@ -214,9 +214,9 @@ module exu_mul #(
     // 写回未接收结果时停止新输入，保证多周期乘法器的结果不会被覆盖
     wire ctrl_stall = mul_valid & ~wb_ready;
     assign ctrl_ready = !ctrl_stall;
-    // 请求进入缓冲后，快速或慢速分类与操作数一起寄存就绪判断使用该一位状态标志，
-    // 不再重新译码宽缓冲或当前操作数选择器此方式保持乘法器握手，同时在本地寄存器
-    // 终止旁路数据、MUL-ready、EXU-stall 的反馈组合路径
+    // 请求进入缓冲后，快速或慢速分类与操作数一起寄存，后续就绪判断只使用这一位状态
+    // 不再重新译码宽缓冲数据或当前操作数选择器
+    // 这样可以保持乘法器握手，并在本地寄存器处终止旁路数据、MUL-ready 和 EXU-stall 的反馈路径
     wire buffer_input_ready = buffer_fast_low ?
         mul_fast_input_ready : mul_slow_input_ready;
     wire buffer_send = buffer_req_valid && buffer_input_ready;
@@ -225,9 +225,9 @@ module exu_mul #(
         (buffer_req_valid ? buffer_send :
          (current_direct_send && mul_input_ready));
 
-    // 该宽松有效标志只驱动乘法器本地 DSP 操作数真实快速请求只能是当前 MUL 请求或
-    // 缓冲请求；对等待或慢速请求的额外捕获不会影响处理器可见状态该有效标志不包含依赖操作数的
-    // 快慢分类，可将宽旁路数据移出 DSP 时钟使能组合锥
+    // 该宽松有效标志只驱动乘法器本地 DSP 操作数
+    // 真正的快速请求只能来自当前 MUL 请求或缓冲请求，对等待或慢速请求的额外捕获不会影响处理器可见状态
+    // 该有效标志不携带依赖操作数的快慢分类，因此可以将宽旁路数据移出 DSP 时钟使能控制路径
     wire mul_operand_capture = (AREA_OPT || SINGLE_CYCLE_RV32) ?
         normal_mul_enable : (normal_mul_enable || buffer_req_valid);
     wire buffer_write_en =
@@ -272,18 +272,18 @@ module exu_mul #(
         (normal_mul_enable && !mul_input_ready) :
         (normal_mul_enable && buffer_req_valid && !buffer_send);
 
-    // Zbc 与普通乘法共享写回归属，但其多项式计算状态完全局部化
+    // Zbc 与普通乘法共享写回来源，但多项式计算状态完全保存在本地
     generate
         if (ENABLE_ZBC) begin : gen_zbc
-            // Zbc 遵循 MUL 单元的多周期写回归属控制，不在一拍响应内形成完整无进位乘积
+            // Zbc 遵循 MUL 单元的多周期写回来源控制，不在一个响应周期内形成完整无进位乘积
             // 默认 radix-2^16 引擎以两次迭代完成 RV32、四次完成 RV64；4 位和 8 位
             // 变体仍用于受限对比所有归约树限制在本地执行状态内，不直接驱动发射就绪
             localparam integer ZBC_CHUNKS = `REG_DATA_WIDTH / ZBC_CHUNK_BITS;
             localparam integer ZBC_COUNT_WIDTH = $clog2(ZBC_CHUNKS);
             localparam [ZBC_COUNT_WIDTH-1:0] ZBC_LAST_COUNT =
                 ZBC_COUNT_WIDTH'(ZBC_CHUNKS - 1);
-            // radix-16 前缀在累加器仍为零时可跳过三个最高零数字该优化仅用于 P4/P5
-            // 半字节引擎，P3 字节引擎保持原有节拍
+            // radix-16 前缀在累加器仍为零时可以跳过三个最高零数字
+            // 该优化只用于 P4 和 P5 的半字引擎，P3 字节引擎保持原有周期数
             localparam [ZBC_COUNT_WIDTH-1:0] ZBC_SHORT_LAST_COUNT =
                 ZBC_COUNT_WIDTH'((ZBC_CHUNK_BITS == 4) ?
                     (ZBC_CHUNKS - 4) : (ZBC_CHUNKS - 1));
@@ -293,9 +293,9 @@ module exu_mul #(
             reg [ZBC_COUNT_WIDTH-1:0] zbc_count_q;
             wire zbc_skip_top3_digits_q;
             reg [(2*`REG_DATA_WIDTH)-1:0] zbc_acc_q;
-            // Horner 形式保持原始被乘数不动旧的低位优先递推携带 2*XLEN 的移位副本，
-            // 实际每步只需要未移位操作数和当前 radix 数字保留 XLEN 源可节省一个宽状态
-            // 寄存器及其移位网络
+            // Horner 形式保持原始被乘数不变
+            // 低位优先实现需要携带 2*XLEN 的移位副本，而当前实现每步只需未移位操作数和当前 radix 数字
+            // 保留 XLEN 宽的源操作数可以节省一个宽状态寄存器及其移位网络
             reg [`REG_DATA_WIDTH-1:0] zbc_multiplicand_q;
             reg [`REG_DATA_WIDTH-1:0] zbc_multiplier_q;
             reg [`REG_ADDR_WIDTH-1:0] zbc_waddr_q;
@@ -303,8 +303,8 @@ module exu_mul #(
             wire zbc_ticket_valid_q;
             reg zbc_op_clmulh_q;
             reg zbc_op_clmulr_q;
-            // 活动操作在本地保留 Zbc 操作数、目的寄存器地址、commit_id 和操作类型独立响应包是唯一暴露给共享 WBU 逻辑的 Zbc 状态，
-            // 防止活动传输编号进入 MUL 反馈组合锥
+            // 活动操作在本地保存 Zbc 操作数、目的寄存器地址、commit_id 和操作类型
+            // 独立响应包是共享 WBU 唯一可见的 Zbc 状态，避免活动传输编号进入 MUL 反馈控制路径
             reg [`REG_DATA_WIDTH-1:0] zbc_response_wdata_q;
             reg [`REG_ADDR_WIDTH-1:0] zbc_response_waddr_q;
             reg [`COMMIT_ID_WIDTH-1:0] zbc_response_commit_id_q;
@@ -312,32 +312,32 @@ module exu_mul #(
             reg [`COMMIT_ID_WIDTH-1:0] zbc_bypass_commit_id_q;
 
             // 当前请求先按子操作区分，普通 MUL 在 Zbc 忙碌期间不会抢占执行资源
-            wire zbc_req_kind =
+            wire zbc_request_kind =
                 mul_op_clmul_i | mul_op_clmulh_i | mul_op_clmulr_i;
-            wire zbc_req = req_mul_i && !int_assert_i && zbc_req_kind;
+            wire zbc_req = req_mul_i && !int_assert_i && zbc_request_kind;
             wire normal_mul_req =
-                req_mul_i && !int_assert_i && !zbc_req_kind;
-            // 乘法器输出仅含状态的慢速通道写回归属有效位，其中同时覆盖迭代状态、等待快速
-            // 通道和写回背压slow_channel_owned 的计算若仅复制部分状态，会使 Zbc 越过快速 MUL 结果该有效位
-            // 不同于通用输入就绪信号，不依赖当前指令的宽操作数分类
+                req_mul_i && !int_assert_i && !zbc_request_kind;
+            // 乘法器输出只包含慢速通道写回来源有效位，该状态同时覆盖迭代、等待快速通道和写回背压
+            // slow_channel_owned 如果只复制部分状态，会让 Zbc 绕过快速 MUL 结果
+            // 该有效位不同于通用输入就绪信号，不依赖当前指令的宽操作数分类
             wire zbc_normal_lane_idle = mul_slow_input_ready;
-            // 只有普通乘法器和本地吞吐缓冲均为空时才能启动 Zbc，使两种实现对写回端口
-            // 具有唯一写回归属Zbc 是长操作，只需普通乘法器的慢速通道写回归属有效位；该有效位
-            // 仅含状态，若使用通用 ready 会把普通 MUL 快慢操作数分类带入 Zbc 发射及全局
-            // dispatch 停顿组合锥仲裁还保留普通响应有效位，使新请求只在前一响应
-            // 真正完成后接收，而不把写回消费时钟沿当成第二个同拍发射槽
+            // 只有普通乘法器和本地吞吐缓冲都为空时才能启动 Zbc，使两类实现对写回端口保持唯一访问
+            // Zbc 是长操作，只需要普通乘法器的慢速通道写回来源有效位
+            // 该有效位只包含状态，使用通用 ready 会把普通 MUL 的快慢分类带入 Zbc 发射和全局 stall 控制
+            // dispatch stall 控制仍保留普通响应有效位，使新请求只在前一个响应真正完成后接收
+            // 不把写回接收的时钟沿当作第二个发射槽
             wire zbc_start = zbc_req && !zbc_busy_q &&
                              !zbc_response_valid_q && !mul_valid &&
                              !buffer_req_valid &&
                              zbc_normal_lane_idle;
             assign normal_mul_enable = normal_mul_req && !zbc_busy_q;
 
-            // 优化完全限制在 Zbc 本地输入寄存器处，不得反馈到 zbc_start 或全局停顿路径
+            // 优化完全限制在 Zbc 本地输入寄存器处，不得反馈到 zbc_start 或全局 stall 路径
             // CoreMark 的 CRC 常数最多占用 20 位，因此 P4/P5 可直接从数字 [19:16] 开始，
             // 以五次而非八次迭代完成完整 GF(2) 乘积不变，因为跳过的三个最高数字都会
             // 将零累加器变换为零
             wire zbc_skip_top3_digits;
-            // 4 位实现可跳过最高的三个零数字；其他粒度保持完整迭代次数
+            // 4 位实现可以跳过最高的三个零数字，其他粒度保持完整迭代次数
             if (ZBC_CHUNK_BITS == 4) begin : gen_zbc_prefix_compression
                 assign zbc_skip_top3_digits =
                     ~|current_reg2_rdata_mux[`REG_DATA_WIDTH-1 -: 12];
@@ -345,8 +345,8 @@ module exu_mul #(
                 assign zbc_skip_top3_digits = 1'b0;
             end
 
-            // 这些状态位只在实际使用它们的配置中有意义按能力拆分后，P3 传输编号和
-            // radix-4 前缀优化仍可用，同时不会在 P4/P5 构建中留下无效时序单元
+            // 这些状态位只在使用它们的配置中有效
+            // 按配置拆分后，P3 传输编号和 radix-4 前缀优化仍可用，P4 和 P5 不会留下无效时序单元
             // 前缀优化状态独立寄存，避免输入乘数直接影响后续迭代控制
             if (ZBC_CHUNK_BITS == 4) begin : gen_zbc_prefix_state
                 reg zbc_skip_top3_digits_state_q;
@@ -390,7 +390,7 @@ module exu_mul #(
             // 固定被乘数可避免第二份移位 2*XLEN 状态寄存器常数移位由连线完成，支持的
             // 4/8/16 位变体使用各自 generate 分支，因此选中节拍仅保留对应归约树
             // radix 数字最多将被乘数次数增加 N-1，局部乘积仅为 XLEN+N-1 位保持归约树
-            // 较窄很重要：其余累加器位只是移位状态，不需要每拍通过四路或八路 XOR 组合锥
+            // 这里只保存较窄的部分，其他累加器位只是移位状态，不需要每拍经过四路或八路 XOR 逻辑
             localparam integer ZBC_DIGIT_PRODUCT_WIDTH =
                 `REG_DATA_WIDTH + ZBC_CHUNK_BITS - 1;
             wire [ZBC_CHUNK_BITS-1:0] zbc_digit =
@@ -562,8 +562,7 @@ module exu_mul #(
                 zbc_response_valid_q ? zbc_response_commit_id_q :
                                        mul_commit_id;
 
-            // 这些输出刻意仅包含已完成响应的写回归属有效位，响应目的寄存器地址不会导出到
-            // P5 dispatch/HDU 反馈组合锥
+            // 这些输出只包含已完成响应的写回来源有效位，响应目的寄存器地址不会导出到 P5 dispatch 和 HDU 反馈控制路径
             assign zbc_bypass_valid_o =
                 zbc_response_valid_q && zbc_bypass_rd_live_q;
             assign zbc_bypass_commit_id_o = zbc_bypass_commit_id_q;
@@ -579,7 +578,7 @@ module exu_mul #(
                 (COMPACT_STAGE3_WADDR && zbc_ticket_valid_q) :
                 (SINGLE_CYCLE_RV32 && mul_valid && stage3_ticket_valid_q);
 
-            // 响应保持到 WBU 接收为止，与普通 MUL 握手一致clmulr 结果右移 XLEN-1 位
+            // 响应保持到 WBU 接收为止，与普通 MUL 握手一致，clmulr 结果右移 XLEN-1 位
             // 主时序块按启动、逐数字迭代、响应保持的顺序更新全部 Zbc 状态
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
