@@ -378,6 +378,40 @@ proc ensure_alkaid_component_identity {component_xml} {
     }
 }
 
+# Several packaged feature parameters use this named ON/OFF choice. Keep the
+# choice in IP-XACT rather than relying on an implementation-specific choice
+# identifier, otherwise Vivado renders a combo box with the raw value but no
+# selectable entries.
+proc ensure_alkaid_onoff_choice {component_xml} {
+    if {![file exists $component_xml]} {
+        puts "WARNING: IP component.xml not found: $component_xml"
+        return
+    }
+
+    set fp [open $component_xml r]
+    set content [read $fp]
+    close $fp
+
+    if {[string first "<spirit:name>choice_pairs_alkaid_onoff</spirit:name>" $content] >= 0} {
+        return
+    }
+
+    set choice "    <spirit:choice>\n      <spirit:name>choice_pairs_alkaid_onoff</spirit:name>\n      <spirit:enumeration spirit:text=\"ON\">1</spirit:enumeration>\n      <spirit:enumeration spirit:text=\"OFF\">0</spirit:enumeration>\n    </spirit:choice>\n"
+    set content [insert_text_before_anchor $content "  </spirit:choices>\n" $choice \
+        "Alkaid ON/OFF choice" $component_xml]
+
+    if {[regexp {<xilinx:coreRevision>([0-9]+)</xilinx:coreRevision>} \
+            $content match core_revision]} {
+        regsub {<xilinx:coreRevision>[0-9]+</xilinx:coreRevision>} \
+            $content "<xilinx:coreRevision>[expr {$core_revision + 1}]</xilinx:coreRevision>" content
+    }
+
+    set fp [open $component_xml w]
+    puts -nonewline $fp $content
+    close $fp
+    puts "Registered reusable ON/OFF choice in $component_xml"
+}
+
 proc alkaid_xgui_tcl_path {ip_repo_dir} {
     return [file join $ip_repo_dir xgui alkaid_soc_v1_0.tcl]
 }
@@ -773,30 +807,43 @@ proc ensure_alkaid_hot_cache_component_parameters {component_xml} {
     set user_anchor "  </spirit:parameters>\n  <spirit:vendorExtensions>\n"
 
     if {[string first "MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE" $content] < 0} {
-        set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>ENABLE_LSU_HOT_CACHE</spirit:name>\n        <spirit:displayName>Enable LSU Hot Cache</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.ENABLE_LSU_HOT_CACHE&apos;))\" spirit:order=\"9\" spirit:minimum=\"0\" spirit:maximum=\"1\" spirit:rangeType=\"long\">0</spirit:value>\n      </spirit:modelParameter>\n"
+        set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>ENABLE_LSU_HOT_CACHE</spirit:name>\n        <spirit:displayName>LSU L0 Cache</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.ENABLE_LSU_HOT_CACHE\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.ENABLE_LSU_HOT_CACHE&apos;))\" spirit:order=\"9\" spirit:minimum=\"0\" spirit:maximum=\"1\" spirit:rangeType=\"long\">0</spirit:value>\n      </spirit:modelParameter>\n"
         set content [insert_text_before_anchor $content $model_anchor $model_param \
             "ENABLE_LSU_HOT_CACHE model parameter" $component_xml]
         set changed 1
     }
 
     if {[string first "MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH" $content] < 0} {
-        set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>LSU_HOT_CACHE_DEPTH</spirit:name>\n        <spirit:displayName>LSU Hot Cache Depth</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.LSU_HOT_CACHE_DEPTH&apos;))\" spirit:order=\"10\" spirit:minimum=\"1\" spirit:maximum=\"64\" spirit:rangeType=\"long\">2</spirit:value>\n      </spirit:modelParameter>\n"
+        set model_param "      <spirit:modelParameter xsi:type=\"spirit:nameValueTypeType\" spirit:dataType=\"integer\">\n        <spirit:name>LSU_HOT_CACHE_DEPTH</spirit:name>\n        <spirit:displayName>LSU L0 Cache Entries</spirit:displayName>\n        <spirit:value spirit:format=\"long\" spirit:resolve=\"generated\" spirit:id=\"MODELPARAM_VALUE.LSU_HOT_CACHE_DEPTH\" spirit:dependency=\"spirit:decode(id(&apos;PARAM_VALUE.LSU_HOT_CACHE_DEPTH&apos;))\" spirit:order=\"10\" spirit:minimum=\"1\" spirit:maximum=\"64\" spirit:rangeType=\"long\">2</spirit:value>\n      </spirit:modelParameter>\n"
         set content [insert_text_before_anchor $content $model_anchor $model_param \
             "LSU_HOT_CACHE_DEPTH model parameter" $component_xml]
         set changed 1
     }
 
     if {[string first "spirit:id=\"PARAM_VALUE.ENABLE_LSU_HOT_CACHE\"" $content] < 0} {
-        set user_param "    <spirit:parameter>\n      <spirit:name>ENABLE_LSU_HOT_CACHE</spirit:name>\n      <spirit:displayName>LSU热点缓存</spirit:displayName>\n      <spirit:description>Enable the lightweight LSU hot cache for load-dependent branches.</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.ENABLE_LSU_HOT_CACHE\" spirit:choiceRef=\"choice_pairs_alkaid_onoff\" spirit:order=\"9\">0</spirit:value>\n    </spirit:parameter>\n"
+        set user_param "    <spirit:parameter>\n      <spirit:name>ENABLE_LSU_HOT_CACHE</spirit:name>\n      <spirit:displayName>LSU L0 Cache</spirit:displayName>\n      <spirit:description>Enable the lightweight LSU L0 Cache for load-dependent branches.</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.ENABLE_LSU_HOT_CACHE\" spirit:choiceRef=\"choice_pairs_alkaid_onoff\" spirit:order=\"9\">0</spirit:value>\n    </spirit:parameter>\n"
         set content [insert_text_before_anchor $content $user_anchor $user_param \
             "ENABLE_LSU_HOT_CACHE user parameter" $component_xml]
         set changed 1
     }
 
     if {[string first "spirit:id=\"PARAM_VALUE.LSU_HOT_CACHE_DEPTH\"" $content] < 0} {
-        set user_param "    <spirit:parameter>\n      <spirit:name>LSU_HOT_CACHE_DEPTH</spirit:name>\n      <spirit:displayName>LSU热点缓存深度</spirit:displayName>\n      <spirit:description>Direct-mapped hot-cache entry count. RTL caps values above 64.</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.LSU_HOT_CACHE_DEPTH\" spirit:order=\"10\" spirit:minimum=\"1\" spirit:maximum=\"64\" spirit:rangeType=\"long\">2</spirit:value>\n    </spirit:parameter>\n"
+        set user_param "    <spirit:parameter>\n      <spirit:name>LSU_HOT_CACHE_DEPTH</spirit:name>\n      <spirit:displayName>LSU L0 Cache Entries</spirit:displayName>\n      <spirit:description>Direct-mapped LSU L0 Cache entry count. RTL caps values above 64.</spirit:description>\n      <spirit:value spirit:format=\"long\" spirit:resolve=\"user\" spirit:id=\"PARAM_VALUE.LSU_HOT_CACHE_DEPTH\" spirit:order=\"10\" spirit:minimum=\"1\" spirit:maximum=\"64\" spirit:rangeType=\"long\">2</spirit:value>\n    </spirit:parameter>\n"
         set content [insert_text_before_anchor $content $user_anchor $user_param \
             "LSU_HOT_CACHE_DEPTH user parameter" $component_xml]
+        set changed 1
+    }
+
+    set old_content $content
+    set content [string map [list \
+        "<spirit:displayName>Enable LSU Hot Cache</spirit:displayName>" "<spirit:displayName>LSU L0 Cache</spirit:displayName>" \
+        "<spirit:displayName>LSU Hot Cache Depth</spirit:displayName>" "<spirit:displayName>LSU L0 Cache Entries</spirit:displayName>" \
+        "<spirit:displayName>LSU热点缓存</spirit:displayName>" "<spirit:displayName>LSU L0 Cache</spirit:displayName>" \
+        "<spirit:displayName>Enable LSU L0 Cache</spirit:displayName>" "<spirit:displayName>LSU L0 Cache</spirit:displayName>" \
+        "<spirit:displayName>LSU热点缓存深度</spirit:displayName>" "<spirit:displayName>LSU L0 Cache Entries</spirit:displayName>" \
+        "Enable the lightweight LSU hot cache for load-dependent branches." "Enable the lightweight LSU L0 Cache for load-dependent branches." \
+        "Direct-mapped hot-cache entry count. RTL caps values above 64." "Direct-mapped LSU L0 Cache entry count. RTL caps values above 64."] $content]
+    if {$content ne $old_content} {
         set changed 1
     }
 
@@ -908,21 +955,21 @@ proc alkaid_lsu_xgui_param_enable_proc {name} {
 
 proc alkaid_axi_cache_parameter_specs {} {
     return [list \
-        [list ENABLE_IFU_INST_DATA_BUFFER "Enable IFU Instruction Data Buffer" "启用IFU指令数据缓冲" \
+        [list ENABLE_IFU_INST_DATA_BUFFER "IFU Instruction Data Buffer" "IFU Instruction Data Buffer" \
             "Enable the optional elastic instruction-data buffer on the IFU AXI M0 path. When enabled with a zero legacy depth, the RTL uses one buffer stage." 0 0 1 45 1] \
-        [list ENABLE_LSU_DATA_BUFFER "Enable LSU Data Buffer" "启用LSU数据缓冲" \
+        [list ENABLE_LSU_DATA_BUFFER "LSU Data Buffer" "LSU Data Buffer" \
             "Enable the optional elastic data buffer on the LSU AXI M1 path. When enabled with a zero legacy depth, the RTL uses one buffer stage." 0 0 1 46 1] \
-        [list M0_AXI_PINGPONG_STAGES "M0 AXI Pingpong Stages" "M0 AXI乒乓缓冲级数" \
+        [list M0_AXI_PINGPONG_STAGES "M0 AXI Pingpong Stages" "M0 AXI Pingpong Stages" \
             "Number of optional two-entry pingpong stages between AXI M0 and the interconnect. Set zero for a direct connection." 0 0 2 47 0] \
-        [list M1_AXI_PINGPONG_STAGES "M1 AXI Pingpong Stages" "M1 AXI乒乓缓冲级数" \
+        [list M1_AXI_PINGPONG_STAGES "M1 AXI Pingpong Stages" "M1 AXI Pingpong Stages" \
             "Number of optional two-entry pingpong stages between AXI M1 and the interconnect. Set zero for a direct connection." 0 0 2 48 0] \
-        [list ENABLE_ICACHE "Enable AXI M0 Instruction Cache" "启用AXI M0指令缓存" \
+        [list ENABLE_ICACHE "Instruction Cache" "Instruction Cache" \
             "Enable the optional read-only instruction cache on the AXI M0 fetch path." 0 0 1 49 1] \
-        [list ICACHE_ENTRIES "Instruction Cache Entries" "指令缓存条目数" \
+        [list ICACHE_ENTRIES "Instruction Cache Entries" "Instruction Cache Entries" \
             "Direct-mapped AXI M0 read-only instruction-cache entry count; use a power of two from 2 through 1024." 64 2 1024 50 0] \
-        [list ENABLE_DCACHE "Enable AXI M1 Data Cache" "启用AXI M1数据缓存" \
+        [list ENABLE_DCACHE "Data Cache" "Data Cache" \
             "Enable the optional write-through data cache on the AXI M1 data path." 0 0 1 51 1] \
-        [list DCACHE_ENTRIES "Data Cache Entries" "数据缓存条目数" \
+        [list DCACHE_ENTRIES "Data Cache Entries" "Data Cache Entries" \
             "Direct-mapped AXI M1 data-cache entry count; use a power of two from 2 through 1024." 64 2 1024 52 0]]
 }
 
@@ -1028,6 +1075,29 @@ proc ensure_alkaid_axi_cache_component_parameters {component_xml} {
     set min_axi_cache_core_revision 100
     set model_anchor "    </spirit:modelParameters>\n  </spirit:model>\n"
     set user_anchor "  </spirit:parameters>\n  <spirit:vendorExtensions>\n"
+
+    # Normalize labels in existing packaged IPs as well as newly inserted
+    # parameters. The GUI reads these IP-XACT display names directly.
+    set old_content $content
+    set content [string map [list \
+        "<spirit:displayName>启用IFU指令数据缓冲</spirit:displayName>" "<spirit:displayName>IFU Instruction Data Buffer</spirit:displayName>" \
+        "<spirit:displayName>启用LSU数据缓冲</spirit:displayName>" "<spirit:displayName>LSU Data Buffer</spirit:displayName>" \
+        "<spirit:displayName>M0 AXI乒乓缓冲级数</spirit:displayName>" "<spirit:displayName>M0 AXI Pingpong Stages</spirit:displayName>" \
+        "<spirit:displayName>M1 AXI乒乓缓冲级数</spirit:displayName>" "<spirit:displayName>M1 AXI Pingpong Stages</spirit:displayName>" \
+        "<spirit:displayName>启用AXI M0指令缓存</spirit:displayName>" "<spirit:displayName>Instruction Cache</spirit:displayName>" \
+        "<spirit:displayName>指令缓存条目数</spirit:displayName>" "<spirit:displayName>Instruction Cache Entries</spirit:displayName>" \
+        "<spirit:displayName>启用AXI M1数据缓存</spirit:displayName>" "<spirit:displayName>Data Cache</spirit:displayName>" \
+        "<spirit:displayName>启用数据缓存</spirit:displayName>" "<spirit:displayName>Data Cache</spirit:displayName>" \
+        "<spirit:displayName>数据缓存条目数</spirit:displayName>" "<spirit:displayName>Data Cache Entries</spirit:displayName>" \
+        "<spirit:displayName>Enable AXI M0 Instruction Cache</spirit:displayName>" "<spirit:displayName>Instruction Cache</spirit:displayName>" \
+        "<spirit:displayName>Enable AXI M1 Data Cache</spirit:displayName>" "<spirit:displayName>Data Cache</spirit:displayName>" \
+        "<spirit:displayName>Enable IFU Instruction Data Buffer</spirit:displayName>" "<spirit:displayName>IFU Instruction Data Buffer</spirit:displayName>" \
+        "<spirit:displayName>Enable LSU Data Buffer</spirit:displayName>" "<spirit:displayName>LSU Data Buffer</spirit:displayName>" \
+        "<spirit:displayName>Enable Instruction Cache</spirit:displayName>" "<spirit:displayName>Instruction Cache</spirit:displayName>" \
+        "<spirit:displayName>Enable Data Cache</spirit:displayName>" "<spirit:displayName>Data Cache</spirit:displayName>"] $content]
+    if {$content ne $old_content} {
+        set changed 1
+    }
 
     foreach spec [alkaid_axi_cache_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
@@ -2635,7 +2705,7 @@ proc alkaid_xgui_init_gui_block {} {
     # below the buffer controls rather than a third top-row column.
     lappend lines {  set axi_cache_row [ipgui::add_panel $IPINST -name axi_cache_row -parent ${memory_page} -layout horizontal]}
     lappend lines {  set axi_buffer_group [ipgui::add_group $IPINST -name AXI_Data_Buffers -parent ${axi_cache_row} -display_name {AXI Data Buffers} -layout vertical]}
-    lappend lines {  set axi_cache_group [ipgui::add_group $IPINST -name AXI_Interconnect_Cache -parent ${axi_cache_row} -display_name {AXI Interconnect Cache} -layout vertical]}
+    lappend lines {  set axi_cache_group [ipgui::add_group $IPINST -name AXI_Cache -parent ${axi_cache_row} -display_name {AXI Cache} -layout vertical]}
     lappend lines {}
     foreach spec [alkaid_axi_data_buffer_parameter_specs] {
         lassign $spec name model_display user_display description default_value minimum maximum order is_bool
@@ -3665,6 +3735,7 @@ require_clock_wizard_output_frequency
 set ip_component_xml [file join $ip_repo_dir component.xml]
 set ip_xgui_tcl [alkaid_xgui_tcl_path $ip_repo_dir]
 ensure_alkaid_component_identity $ip_component_xml
+ensure_alkaid_onoff_choice $ip_component_xml
 remove_duplicate_perip_top_sources $ip_component_xml
 remove_stale_ooo_component_sources $ip_component_xml $ip_repo_src
 remove_stale_ooo_component_parameters $ip_component_xml
