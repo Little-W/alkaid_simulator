@@ -1517,7 +1517,7 @@ RET 仍可产生跳转预测
 
 条件方向错误的专门说明见
 
-[增强 BPU 条件恢复设计](./enhanced_cond_recovery_design.md)
+[增强 BPU 条件恢复设计](../design/enhanced_cond_recovery_design.md)
 
 该文档集中说明两个条件事件、统一修正地址、IFU 选择规则和断言  
 本文补充解释这些事件之前的三条 BPU 查询、备用 PC 的来源、训练过程和 AXI 取指关系

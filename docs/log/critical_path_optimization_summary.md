@@ -4,7 +4,7 @@
 
 本轮优化的目标是降低关键路径压力，特别是关闭 `WBU -> GPR` 的组合前递路径，并用更局部、更短的旁路路径维持性能。
 
-详细的 no-DBPU 静态分支预测设计、统计和推导记录见 `docs/design/no_dbpu_static_branch_prediction_design.md`。
+详细的 no-DBPU 静态分支预测设计、统计和推导记录见 `docs/history/no_dbpu_static_branch_prediction_design.md`。
 
 - 起始 checkpoint: `142fb79 checkpoint before critical path optimization`
 - 实现提交: `295d091 optimize critical bypass timing paths`
