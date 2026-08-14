@@ -24,7 +24,11 @@
 
 `include "defines.svh"
 
-// alkaid soc顶层模块
+// Alkaid 片上系统顶层
+//
+// 本模块将处理器核、片上存储、AXI-Lite 互连、APB 外设和中断控制器组合为一个
+// 单时钟域系统性能相关部件全部由参数控制：默认参数不生成外部缓存和乒乓缓冲，
+// 使基础配置保持原有面积与访问时延；启用后，缓存和缓冲只位于核外部
 module alkaid_soc_top #(
     parameter bit ENABLE_RV64            = `IS_RV64,
     parameter int PIPELINE_STAGES        = `PIPELINE_STAGES,
@@ -38,10 +42,12 @@ module alkaid_soc_top #(
     parameter bit ENABLE_LSU_HOT_CACHE   = `ENABLE_LSU_HOT_CACHE,
     parameter int LSU_HOT_CACHE_DEPTH    = `LSU_HOT_CACHE_DEPTH,
     parameter int LSU_HOT_CACHE_WAYS     = `LSU_HOT_CACHE_WAYS,
-    // Interconnect ingress features are independent of the LSU-local L0.
-    // STAGES=0 and ENABLE_DCACHE=0 preserve the direct M0/M1 baseline.
+    // 互连入口功能独立于 LSU 本地 L0STAGES=0 且两个缓存关闭时保持 M0/M1
+    // 的直接传输，避免影响基础配置
     parameter int M0_AXI_PINGPONG_STAGES = `M0_AXI_PINGPONG_STAGES,
     parameter int M1_AXI_PINGPONG_STAGES = `M1_AXI_PINGPONG_STAGES,
+    parameter bit ENABLE_ICACHE          = `ENABLE_ICACHE,
+    parameter int ICACHE_ENTRIES         = `ICACHE_ENTRIES,
     parameter bit ENABLE_DCACHE          = `ENABLE_DCACHE,
     parameter int DCACHE_ENTRIES         = `DCACHE_ENTRIES,
     parameter bit INIT_ITCM              = `INIT_ITCM,
@@ -84,24 +90,24 @@ module alkaid_soc_top #(
     input wire clk,
     input wire rst_n,
 
-    // UART0
+    // UART0 使用独立接收和发送引脚，不经过 GPIO 复用选择
     input  wire uart0_rxd_i,
     output wire uart0_txd_o,
 
-    // GPIO0
+    // GPIO0 提供软件可编程输出、方向控制及专用外设复用引脚
     input  wire [31:0] gpio0_in_i,
     output wire [31:0] gpio0_out_o,
     output wire [31:0] gpio0_dir_o,
-    // GPIO1
+    // GPIO1 提供第二组独立的软件可编程输出和方向控制引脚
     input  wire [31:0] gpio1_in_i,
     output wire [31:0] gpio1_out_o,
     output wire [31:0] gpio1_dir_o,
 
-    // Timer
+    // low_speed_clk_i 作为外设定时器的可选低速时钟输入
     input wire low_speed_clk_i
 );
 
-    // AXI2APB桥模块信号
+    // AXI2APB 桥与外设槽位信号：APB 时钟与复位由系统时钟直接派生
     wire                           S_AXI_ACLK;
     wire                           S_AXI_ARESETN;
     wire [     `APB_DEV_COUNT-1:0] PSEL;
@@ -113,7 +119,7 @@ module alkaid_soc_top #(
     wire [     `APB_DEV_COUNT-1:0] PREADY;
     wire [     `APB_DEV_COUNT-1:0] PSLVERR;
 
-    // AXI信号声明
+    // S_AXI_* 连接 AXI2APB 桥，是互连访问 APB 外设窗口时使用的 AXI-Lite 从端接口
     wire [    `BUS_ADDR_WIDTH-1:0] S_AXI_AWADDR;
     wire [                    2:0] S_AXI_AWPROT;
     wire                           S_AXI_AWVALID;
@@ -134,18 +140,18 @@ module alkaid_soc_top #(
     wire                           S_AXI_RVALID;
     wire                           S_AXI_RREADY;
 
-    // === APB时钟和复位信号定义 ===
+    // PCLK 与 PRESETn 由 AXI2APB 桥从系统时钟和复位直接产生，供所有 APB 外设使用
     wire                           PCLK;
     wire                           PRESETn;
 
-    // === 中断信号内部连线 ===
+    // 以下信号收集各外设的事件和中断请求，再按固定槽位组成 irq_vec
     wire uart0_event, uart1_event;
     wire spi_events;
     wire i2c0_interrupt, i2c1_interrupt;
     wire gpio0_interrupt, gpio1_interrupt;
     wire [ 3:0] timer_events;
 
-    // 中断向量，优先级顺序：GPIO1, GPIO0, UART1, UART0, I2C1, I2C0, SPI, Timer[3:0]
+    // 中断向量按固定槽位送入 CLINT/PLIC；外设关闭时对应位由 perip_top 置零
     wire [10:0] irq_vec;
     assign irq_vec = {
         gpio1_interrupt,  // [10]
@@ -158,7 +164,7 @@ module alkaid_soc_top #(
         timer_events  // [3:0]
     };
 
-    // M0/M1 AXI-Lite接口信号定义
+    // M0_AXI_* 服务 IFU 取指读请求；M1_AXI_* 服务 EXU 的数据读写请求
     wire [`INST_ADDR_WIDTH-1:0] M0_AXI_ARADDR;
     wire [                 2:0] M0_AXI_ARPROT;
     wire                        M0_AXI_ARVALID;
@@ -188,7 +194,7 @@ module alkaid_soc_top #(
     wire                        M1_AXI_RVALID;
     wire                        M1_AXI_RREADY;
 
-    // IMEM/DMEM AXI-Lite接口信号定义
+    // IMEM/DMEM AXI-Lite 信号RAW 与 FIFO_HEAD 旁带用于减少读数据选择级数
     wire [    `BUS_ADDR_WIDTH-1:0] IMEM_AXI_AWADDR;
     wire [                 2:0] IMEM_AXI_AWPROT;
     wire                        IMEM_AXI_AWVALID;
@@ -231,8 +237,13 @@ module alkaid_soc_top #(
     wire [                 1:0] DMEM_AXI_RRESP;
     wire                        DMEM_AXI_RVALID;
     wire                        DMEM_AXI_RREADY;
+    // 两个存储端口均完整连接 RAM 控制器返回旁带当前 LSU 尚不使用数据侧副本，
+    // 但省略具名连接会使 IP 包装器报告 RTL 告警
+    wire [    `BUS_DATA_WIDTH-1:0] DMEM_AXI_RDATA_RAW;
+    wire [    `BUS_DATA_WIDTH-1:0] DMEM_AXI_RDATA_FIFO_HEAD;
+    wire                        DMEM_AXI_RDATA_FIFO_NONEMPTY;
 
-    // OM1 AXI-Lite (CLINT) 接口
+    // OM1_AXI_* 连接 CLINT 的 AXI-Lite 从端，用于访问软件中断和定时中断寄存器
     wire                           OM1_AXI_ACLK;
     wire                           OM1_AXI_ARESETN;
     wire [    `BUS_ADDR_WIDTH-1:0] OM1_AXI_AWADDR;
@@ -255,7 +266,7 @@ module alkaid_soc_top #(
     wire                           OM1_AXI_RVALID;
     wire                           OM1_AXI_RREADY;
 
-    // OM2 AXI-Lite (PLIC) 接口
+    // OM2_AXI_* 连接 PLIC 的 AXI-Lite 从端，用于访问外部中断优先级和使能寄存器
     wire                           OM2_AXI_ACLK;
     wire                           OM2_AXI_ARESETN;
     wire [    `BUS_ADDR_WIDTH-1:0] OM2_AXI_AWADDR;
@@ -278,11 +289,11 @@ module alkaid_soc_top #(
     wire                           OM2_AXI_RVALID;
     wire                           OM2_AXI_RREADY;
 
-    // GPIO 方向信号
+    // gpio*_dir 在内部使用“高电平表示输出”的语义，文件末尾再转换为板级端口语义
     wire [31:0] gpio0_dir;
     wire [31:0] gpio1_dir;
 
-    // 核与外部CLINT之间的接口信号
+    // clint_* 在处理器核与 CLINT 之间传递异常、返回跳转、CSR、存储访问和中断控制信息
     wire [`INST_ADDR_WIDTH-1:0] clint_int_addr_i;
     wire                        clint_int_jump_i;
     wire                        clint_int_assert_i;
@@ -312,19 +323,17 @@ module alkaid_soc_top #(
     wire [`REG_DATA_WIDTH-1:0]  clint_csr_mie_o;
     wire                        clint_ext_int_req;
 
-    // Preserve all public/default configuration values.  The shortened pipe
-    // still needs the legacy predictor in the default profile: resolving every
-    // loop branch in EX removes more throughput than the shallower recovery
-    // path can recover.  Enhanced prediction remains selected explicitly by
-    // the performance profile.
+    // USE_LEGACY_BPU 在默认短流水配置中保持为真，因为将循环分支全部延后到 EX
+    // 级决定会降低指令吞吐，浅流水的恢复开销不足以抵消这一损失性能配置才会
+    // 通过 ENABLE_BPU_ENHANCED 显式选择增强预测器
     localparam bit USE_LEGACY_BPU =
         (ENABLE_LSU_HOT_CACHE || !ENABLE_BPU_ENHANCED);
-    // M1 ping-pong and a cache make DTCM response timing elastic.  Do not let
-    // the core publish a fixed-latency bypass token in those configurations.
+    // 当 M1 乒乓缓冲或 DCache 启用后，DTCM 读返回周期可能变化此时
+    // USE_DTCM_LOAD_LOOKAHEAD 为假，core_top 不发布固定时延的数据可旁路有效标志，
+    // 防止依赖指令在数据返回前读取错误值
     localparam bit USE_DTCM_LOAD_LOOKAHEAD =
         (M1_AXI_PINGPONG_STAGES == 0) && !ENABLE_DCACHE;
-
-    // alkaid处理器核模块例化
+    // 处理器核仅连接标准 M0/M1 AXI-Lite 端口，外部性能功能不会侵入核心接口
     core_top #(
         .PIPELINE_STAGES       (PIPELINE_STAGES),
         .ENABLE_RV64           (ENABLE_RV64),
@@ -396,7 +405,7 @@ module alkaid_soc_top #(
         .clint_csr_mstatus_o   (clint_csr_mstatus_o),
         .clint_csr_mie_o       (clint_csr_mie_o),
 
-        // M0 AXI-Lite接口 - IFU指令获取
+        // M0_AXI_* 将 IFU 发起的指令读取请求送入外部 AXI-Lite 互连
         .M0_AXI_ARADDR (M0_AXI_ARADDR),
         .M0_AXI_ARPROT (M0_AXI_ARPROT),
         .M0_AXI_ARVALID(M0_AXI_ARVALID),
@@ -406,7 +415,7 @@ module alkaid_soc_top #(
         .M0_AXI_RVALID (M0_AXI_RVALID),
         .M0_AXI_RREADY (M0_AXI_RREADY),
 
-        // M1 AXI-Lite接口 - EXU数据访问
+        // M1_AXI_* 将 EXU 发起的数据读写请求送入外部 AXI-Lite 互连
         .M1_AXI_AWADDR (M1_AXI_AWADDR),
         .M1_AXI_AWPROT (M1_AXI_AWPROT),
         .M1_AXI_AWVALID(M1_AXI_AWVALID),
@@ -428,7 +437,7 @@ module alkaid_soc_top #(
         .M1_AXI_RREADY (M1_AXI_RREADY)
     );
 
-    // 外部CLINT模块例化
+    // CLINT 同时处理异常、软件/定时中断和其 AXI-Lite 配置寄存器
     clint #(
         .PIPELINE_STAGES(PIPELINE_STAGES)
     ) u_clint (
@@ -485,7 +494,7 @@ module alkaid_soc_top #(
         .S_AXI_RREADY      (OM1_AXI_RREADY)
     );
 
-    // 外部PLIC模块例化
+    // PLIC 汇聚外设中断，优先级寄存器通过独立 AXI-Lite 从端访问
     plic_top #(
         .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
         .C_S_AXI_ADDR_WIDTH(`PLIC_ADDR_WIDTH)
@@ -515,33 +524,33 @@ module alkaid_soc_top #(
         .irq_valid    (clint_ext_int_req)
     );
 
-    // AXI2APB桥模块例化
+    // u_axi2apb 将互连提供的 AXI-Lite 读写请求转换为 APB 两拍访问，并把外设响应返回互连
     axi2apb #(
         .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
         .C_S_AXI_ADDR_WIDTH(`APB_ADDR_WIDTH),
         .C_APB_ADDR_WIDTH  (`APB_SLAVE_ADDR_WIDTH)
     ) u_axi2apb (
-        .S_AXI_ACLK   (S_AXI_ACLK),     // AXI-Lite时钟信号
-        .S_AXI_ARESETN(S_AXI_ARESETN),  // AXI-Lite复位信号
-        .S_AXI_AWADDR (S_AXI_AWADDR[`APB_ADDR_WIDTH-1:0]),  // AXI写地址信号
-        .S_AXI_AWPROT (S_AXI_AWPROT),   // AXI写保护信号
-        .S_AXI_AWVALID(S_AXI_AWVALID),  // AXI写地址有效信号
-        .S_AXI_AWREADY(S_AXI_AWREADY),  // AXI写地址准备信号
-        .S_AXI_WDATA  (S_AXI_WDATA),    // AXI写数据信号
-        .S_AXI_WSTRB  (S_AXI_WSTRB),    // AXI写数据字节选择信号
-        .S_AXI_WVALID (S_AXI_WVALID),   // AXI写数据有效信号
-        .S_AXI_WREADY (S_AXI_WREADY),   // AXI写数据准备信号
-        .S_AXI_BRESP  (S_AXI_BRESP),    // AXI写响应信号
-        .S_AXI_BVALID (S_AXI_BVALID),   // AXI写响应有效信号
-        .S_AXI_BREADY (S_AXI_BREADY),   // AXI写响应准备信号
-        .S_AXI_ARADDR (S_AXI_ARADDR[`APB_ADDR_WIDTH-1:0]),  // AXI读地址信号
-        .S_AXI_ARPROT (S_AXI_ARPROT),   // AXI读保护信号
-        .S_AXI_ARVALID(S_AXI_ARVALID),  // AXI读地址有效信号
-        .S_AXI_ARREADY(S_AXI_ARREADY),  // AXI读地址准备信号
-        .S_AXI_RDATA  (S_AXI_RDATA),    // AXI读数据信号
-        .S_AXI_RRESP  (S_AXI_RRESP),    // AXI读响应信号
-        .S_AXI_RVALID (S_AXI_RVALID),   // AXI读数据有效信号
-        .S_AXI_RREADY (S_AXI_RREADY),   // AXI读数据准备信号
+        .S_AXI_ACLK   (S_AXI_ACLK),
+        .S_AXI_ARESETN(S_AXI_ARESETN),
+        .S_AXI_AWADDR (S_AXI_AWADDR[`APB_ADDR_WIDTH-1:0]),
+        .S_AXI_AWPROT (S_AXI_AWPROT),
+        .S_AXI_AWVALID(S_AXI_AWVALID),
+        .S_AXI_AWREADY(S_AXI_AWREADY),
+        .S_AXI_WDATA  (S_AXI_WDATA),
+        .S_AXI_WSTRB  (S_AXI_WSTRB),
+        .S_AXI_WVALID (S_AXI_WVALID),
+        .S_AXI_WREADY (S_AXI_WREADY),
+        .S_AXI_BRESP  (S_AXI_BRESP),
+        .S_AXI_BVALID (S_AXI_BVALID),
+        .S_AXI_BREADY (S_AXI_BREADY),
+        .S_AXI_ARADDR (S_AXI_ARADDR[`APB_ADDR_WIDTH-1:0]),
+        .S_AXI_ARPROT (S_AXI_ARPROT),
+        .S_AXI_ARVALID(S_AXI_ARVALID),
+        .S_AXI_ARREADY(S_AXI_ARREADY),
+        .S_AXI_RDATA  (S_AXI_RDATA),
+        .S_AXI_RRESP  (S_AXI_RRESP),
+        .S_AXI_RVALID (S_AXI_RVALID),
+        .S_AXI_RREADY (S_AXI_RREADY),
         .PSEL         (PSEL),
         .PENABLE      (PENABLE),
         .PADDR        (PADDR),
@@ -550,8 +559,8 @@ module alkaid_soc_top #(
         .PRDATA       (PRDATA),
         .PREADY       (PREADY),
         .PSLVERR      (PSLVERR),
-        .PCLK         (PCLK),           // APB时钟
-        .PRESETn      (PRESETn)         // APB复位
+        .PCLK         (PCLK),
+        .PRESETn      (PRESETn)
     );
 
 `ifdef JYD_PLATFORM
@@ -559,7 +568,7 @@ module alkaid_soc_top #(
     wire [31:0] jyd_seg_raw;
     wire [31:0] jyd_counter_ms;
 
-    // JYD competition MMIO peripheral map at 0x8020_0000.
+    // JYD 竞赛 MMIO 外设位于 0x8020_0000
     jyd_perip_apb u_jyd_perip (
         .HCLK              (PCLK),
         .HRESETn           (PRESETn),
@@ -593,7 +602,7 @@ module alkaid_soc_top #(
     assign gpio1_interrupt = 1'b0;
     assign timer_events = 4'b0;
 `else
-    // 外设顶层模块例化
+    // u_perip_top 依据各 ENABLE_PERIP_* 参数生成 APB 外设；关闭的槽位仍立即返回空闲响应
     perip_top #(
         .APB_DEV_COUNT       (`APB_DEV_COUNT),
         .APB_SLAVE_ADDR_WIDTH(`APB_SLAVE_ADDR_WIDTH),
@@ -617,51 +626,53 @@ module alkaid_soc_top #(
         .PRDATA           (PRDATA),
         .PREADY           (PREADY),
         .PSLVERR          (PSLVERR),
-        // UART0
+        // UART0 使用顶层的专用收发引脚和事件信号
         .uart0_rxd_i      (uart0_rxd_i),
         .uart0_txd_o      (uart0_txd_o),
         .uart0_event_o    (uart0_event),
-        // 保留事件信号到外部端口
+        // 其余外设事件在此返回，以便上方 irq_vec 形成固定中断位序
         .uart1_event_o    (uart1_event),
         .spi_events_o     (spi_events),
         .i2c0_interrupt_o (i2c0_interrupt),
         .i2c1_interrupt_o (i2c1_interrupt),
-        // GPIO0
+        // GPIO0 同时提供普通引脚与专用外设复用引脚
         .gpio0_in_i       (gpio0_in_i),
         .gpio0_out_o      (gpio0_out_o),
         .gpio0_dir_o      (gpio0_dir),
         .gpio0_interrupt_o(gpio0_interrupt),
-        // GPIO1
+        // GPIO1 提供独立普通引脚，不参与专用外设复用
         .gpio1_in_i       (gpio1_in_i),
         .gpio1_out_o      (gpio1_out_o),
         .gpio1_dir_o      (gpio1_dir),
         .gpio1_interrupt_o(gpio1_interrupt),
-        // Timer
+        // 定时器使用低速时钟输入，并将四路事件返回 irq_vec
         .dft_cg_enable_i  (1'b0),
         .low_speed_clk_i  (low_speed_clk_i),
         .timer_events_o   (timer_events)
     );
 `endif
 
-    // GPIO top-level direction ports connect to Xilinx TRI_T:
-    // 1 means input/high-Z, while the APB GPIO PADDIR register uses 1 as output.
+    // GPIO 顶层方向端口连接 Xilinx TRI_T：取值一表示输入或高阻，而 APB GPIO
+    // PADDIR 寄存器以取值一表示输出
     assign gpio0_dir_o = ~gpio0_dir;
     assign gpio1_dir_o = ~gpio1_dir;
 
-    // AXI 互连模块例化
+    // u_axi_interconnect 对 M0/M1 请求进行地址选择和仲裁，并在参数启用时插入核外缓存或乒乓缓冲
     axi_interconnect #(
         .C_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
         .C_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH),
         .M0_AXI_PINGPONG_STAGES(M0_AXI_PINGPONG_STAGES),
         .M1_AXI_PINGPONG_STAGES(M1_AXI_PINGPONG_STAGES),
+        .ENABLE_ICACHE          (ENABLE_ICACHE),
+        .ICACHE_ENTRIES         (ICACHE_ENTRIES),
         .ENABLE_DCACHE          (ENABLE_DCACHE),
         .DCACHE_ENTRIES         (DCACHE_ENTRIES)
     ) u_axi_interconnect (
         .clk  (clk),
         .rst_n(rst_n),
 
-        // M0 AXI-Lite接口 (IFU)
+        // M0_AXI_* 连接 IFU 取指端，只有 AR/R 两个读通道参与该接口
         .M0_AXI_ARADDR (M0_AXI_ARADDR),
         .M0_AXI_ARPROT (M0_AXI_ARPROT),
         .M0_AXI_ARVALID(M0_AXI_ARVALID),
@@ -671,7 +682,7 @@ module alkaid_soc_top #(
         .M0_AXI_RVALID (M0_AXI_RVALID),
         .M0_AXI_RREADY (M0_AXI_RREADY),
 
-        // M1 AXI-Lite接口 (EXU)
+        // M1_AXI_* 连接 EXU 数据端，包含独立的 AW、W、B、AR 和 R 通道
         .M1_AXI_AWADDR (M1_AXI_AWADDR),
         .M1_AXI_AWPROT (M1_AXI_AWPROT),
         .M1_AXI_AWVALID(M1_AXI_AWVALID),
@@ -692,7 +703,7 @@ module alkaid_soc_top #(
         .M1_AXI_RVALID (M1_AXI_RVALID),
         .M1_AXI_RREADY (M1_AXI_RREADY),
 
-        // IMEM AXI-Lite接口
+        // IMEM_AXI_* 连接指令存储器控制器，并附带读数据源旁带供互连减少选择级数
         .IMEM_AXI_AWADDR (IMEM_AXI_AWADDR),
         .IMEM_AXI_AWPROT (IMEM_AXI_AWPROT),
         .IMEM_AXI_AWVALID(IMEM_AXI_AWVALID),
@@ -716,7 +727,7 @@ module alkaid_soc_top #(
         .IMEM_AXI_RDATA_FIFO_HEAD    (IMEM_AXI_RDATA_FIFO_HEAD),
         .IMEM_AXI_RDATA_FIFO_NONEMPTY(IMEM_AXI_RDATA_FIFO_NONEMPTY),
 
-        // DMEM AXI-Lite接口
+        // DMEM_AXI_* 连接数据存储器控制器，并保留读数据源旁带以维持端口完整连接
         .DMEM_AXI_AWADDR (DMEM_AXI_AWADDR),
         .DMEM_AXI_AWPROT (DMEM_AXI_AWPROT),
         .DMEM_AXI_AWVALID(DMEM_AXI_AWVALID),
@@ -737,7 +748,7 @@ module alkaid_soc_top #(
         .DMEM_AXI_RVALID (DMEM_AXI_RVALID),
         .DMEM_AXI_RREADY (DMEM_AXI_RREADY),
 
-        // APB AXI-Lite 接口
+        // OM0_AXI_* 连接 AXI2APB 桥，承载软件对 APB 外设窗口的读写访问
         .OM0_AXI_ACLK   (S_AXI_ACLK),
         .OM0_AXI_ARESETN(S_AXI_ARESETN),
         .OM0_AXI_AWADDR (S_AXI_AWADDR),
@@ -760,7 +771,7 @@ module alkaid_soc_top #(
         .OM0_AXI_RVALID (S_AXI_RVALID),
         .OM0_AXI_RREADY (S_AXI_RREADY),
 
-        // CLINT AXI-Lite 接口
+        // OM1_AXI_* 连接 CLINT，从而允许软件读写本地中断和定时器寄存器
         .OM1_AXI_ACLK   (OM1_AXI_ACLK),
         .OM1_AXI_ARESETN(OM1_AXI_ARESETN),
         .OM1_AXI_AWADDR (OM1_AXI_AWADDR),
@@ -783,7 +794,7 @@ module alkaid_soc_top #(
         .OM1_AXI_RVALID (OM1_AXI_RVALID),
         .OM1_AXI_RREADY (OM1_AXI_RREADY),
 
-        // PLIC AXI-Lite 接口
+        // OM2_AXI_* 连接 PLIC，从而允许软件读写外部中断控制寄存器
         .OM2_AXI_ACLK   (OM2_AXI_ACLK),
         .OM2_AXI_ARESETN(OM2_AXI_ARESETN),
         .OM2_AXI_AWADDR (OM2_AXI_AWADDR),
@@ -806,29 +817,31 @@ module alkaid_soc_top #(
         .OM2_AXI_RVALID (OM2_AXI_RVALID),
         .OM2_AXI_RREADY (OM2_AXI_RREADY),
 
-        // DM AXI-Lite接口 (Debug Module) 不连接
+        // 此片上系统变体没有调试模块 AXI-Lite 从端所有从端到主端输入均绑为
+        // 确定且不接收的值，不能在互连地址译码中留下 Z/X尤其是可选入口缓冲
+        // 不得接收指向无法返回响应的调试窗口 AR 请求拍
         .DM_AXI_AWADDR (),
         .DM_AXI_AWPROT (),
         .DM_AXI_AWVALID(),
-        .DM_AXI_AWREADY(),
+        .DM_AXI_AWREADY(1'b0),
         .DM_AXI_WDATA  (),
         .DM_AXI_WSTRB  (),
         .DM_AXI_WVALID (),
-        .DM_AXI_WREADY (),
-        .DM_AXI_BRESP  (),
-        .DM_AXI_BVALID (),
+        .DM_AXI_WREADY (1'b0),
+        .DM_AXI_BRESP  (2'b00),
+        .DM_AXI_BVALID (1'b0),
         .DM_AXI_BREADY (),
         .DM_AXI_ARADDR (),
         .DM_AXI_ARPROT (),
         .DM_AXI_ARVALID(),
-        .DM_AXI_ARREADY(),
-        .DM_AXI_RDATA  (),
-        .DM_AXI_RRESP  (),
-        .DM_AXI_RVALID (),
+        .DM_AXI_ARREADY(1'b0),
+        .DM_AXI_RDATA  ('0),
+        .DM_AXI_RRESP  (2'b00),
+        .DM_AXI_RVALID (1'b0),
         .DM_AXI_RREADY ()
     );
 
-    // IMEM (指令存储器) 实例化
+    // u_imem 提供指令存储器；REGISTER_RDATA 固定关闭以维持既有取指读延迟
     gnrl_ram_pseudo_dual_axi #(
         .ADDR_WIDTH        (`ITCM_ADDR_WIDTH),
         .DATA_WIDTH        (`BUS_DATA_WIDTH),
@@ -864,7 +877,7 @@ module alkaid_soc_top #(
         .S_AXI_RDATA_FIFO_NONEMPTY(IMEM_AXI_RDATA_FIFO_NONEMPTY)
     );
 
-    // DMEM (数据存储器) 实例化
+    // u_dmem 提供数据存储器；其伪双端口 RAM 允许独立读写地址同时工作
     gnrl_ram_pseudo_dual_axi #(
         .ADDR_WIDTH        (`DTCM_ADDR_WIDTH),
         .DATA_WIDTH        (`BUS_DATA_WIDTH),
@@ -893,7 +906,10 @@ module alkaid_soc_top #(
         .S_AXI_RDATA  (DMEM_AXI_RDATA),
         .S_AXI_RRESP  (DMEM_AXI_RRESP),
         .S_AXI_RVALID (DMEM_AXI_RVALID),
-        .S_AXI_RREADY (DMEM_AXI_RREADY)
+        .S_AXI_RREADY (DMEM_AXI_RREADY),
+        .S_AXI_RDATA_RAW          (DMEM_AXI_RDATA_RAW),
+        .S_AXI_RDATA_FIFO_HEAD    (DMEM_AXI_RDATA_FIFO_HEAD),
+        .S_AXI_RDATA_FIFO_NONEMPTY(DMEM_AXI_RDATA_FIFO_NONEMPTY)
     );
 
 endmodule
