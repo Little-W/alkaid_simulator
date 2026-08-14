@@ -39,6 +39,12 @@ OPERATOR_TYPES = {
 }
 MUX_TYPES = {"COND", "MUX", "PMUX", "CASE", "CASEZ", "CASEX", "IF"}
 ASSOCIATIVE_TYPES = {"AND", "OR", "XOR", "XNOR", "REDAND", "REDOR", "REDXOR", "REDXNOR"}
+TIMING_ENDPOINT_PRIORITY = {
+    "register_d": 0,
+    "register_control": 1,
+}
+RAM_STYLE_RE = re.compile(r"\(\*\s*ram_style\s*=\s*\"(?P<style>[^\"]+)\"\s*\*\)", re.I)
+SOURCE_LOC_RE = re.compile(r"^(?P<file>[^,]+),(?P<line>\d+):")
 
 # These nodes are elaboration/typing aliases, not different hardware.  The
 # aliases are normalized for depth accounting while their original spelling
@@ -49,7 +55,16 @@ OPERATOR_ALIASES = {
 }
 
 
-def operator_depth_cost(node: dict[str, Any], index: dict[str, dict[str, Any]]) -> int:
+def array_select_is_dynamic(node: dict[str, Any]) -> bool:
+    """Return whether an ARRAYSEL has a variable index."""
+    return any(item.get("type") != "CONST" for item in walk(node.get("bitp", [])))
+
+
+def operator_depth_cost(
+    node: dict[str, Any],
+    index: dict[str, dict[str, Any]],
+    synchronous_macro_read_nodes: set[str] | None = None,
+) -> int:
     """Return a conservative FPGA-structure cost for one AST operator.
 
     Constant packed selects and concatenations are wiring and should not
@@ -66,9 +81,14 @@ def operator_depth_cost(node: dict[str, Any], index: dict[str, dict[str, Any]]) 
         # Verilator node and is handled below.
         return 0
     if kind == "ARRAYSEL":
-        bit_nodes = node.get("bitp", [])
-        dynamic = any(item.get("type") != "CONST" for item in walk(bit_nodes))
-        if not dynamic:
+        if not array_select_is_dynamic(node):
+            return 0
+        # A dynamic selection on the RHS of a registered read from an array
+        # explicitly marked ``ram_style=block|ultra`` is a synchronous memory
+        # macro boundary, not a LUT mux tree.  The caller identifies only
+        # those sequential read nodes; async/LUTRAM arrays retain the normal
+        # conservative mux/decode estimate below.
+        if node.get("addr") in (synchronous_macro_read_nodes or set()):
             return 0
         source = (node.get("fromp") or [{}])[0]
         dtype = index.get(source.get("dtypep", "")) if source else None
@@ -227,6 +247,204 @@ def dtype_shape(dtype: dict[str, Any] | None, index: dict[str, dict[str, Any]]) 
     }
 
 
+def unpacked_array_element_width(dtype: dict[str, Any] | None, index: dict[str, dict[str, Any]]) -> int | None:
+    """Return one stored element's packed width, excluding unpacked depth."""
+    current = dtype
+    seen: set[str] = set()
+    while current and current.get("addr") not in seen:
+        address = current.get("addr")
+        if address:
+            seen.add(address)
+        kind = current.get("type", "")
+        if kind == "UNPACKARRAYDTYPE":
+            current = index.get(current.get("refDTypep", ""))
+        elif kind in {"REFDTYPE", "MEMBERDTYPE"}:
+            current = index.get(current.get("refDTypep", ""))
+        else:
+            break
+    return dtype_width(current, index) if current else None
+
+
+def parse_source_location(node: dict[str, Any] | None) -> tuple[str, int] | None:
+    """Return Verilator's source-file key and declaration line for a node."""
+    if not node:
+        return None
+    match = SOURCE_LOC_RE.match(str(node.get("loc", "")))
+    if not match:
+        return None
+    return match.group("file"), int(match.group("line"))
+
+
+def load_tree_source_files(tree_meta: Path | None) -> dict[str, Path]:
+    """Load the file-key table emitted beside Verilator's tree JSON.
+
+    Verilator intentionally drops user attributes such as ``ram_style`` from
+    later optimization trees.  Its metadata still retains the source-file
+    table, which lets the structural checker verify the declaration before it
+    treats a registered array read as a hard memory boundary.
+    """
+    if not tree_meta or not tree_meta.is_file():
+        return {}
+    try:
+        payload = json.loads(tree_meta.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    result = {}
+    for key, item in payload.get("files", {}).items():
+        raw = item.get("realpath") or item.get("filename")
+        if raw and raw != "<built-in>":
+            result[str(key)] = Path(str(raw))
+    return result
+
+
+def ram_style_at_declaration(
+    source_file: Path,
+    line_number: int,
+    signal_name: str,
+    source_cache: dict[Path, list[str]],
+) -> str | None:
+    """Return ``block``/``ultra`` only for an adjacent RAM declaration.
+
+    This deliberately does not classify all arrays in a RAM-named module.
+    The attribute and the declaration must be adjacent in the original RTL,
+    otherwise a dynamic ARRAYSEL remains a conservative mux/decode estimate.
+    """
+    try:
+        if source_file not in source_cache:
+            source_cache[source_file] = source_file.read_text(encoding="utf-8").splitlines()
+        lines = source_cache[source_file]
+    except OSError:
+        return None
+    begin = max(0, line_number - 3)
+    end = min(len(lines), line_number + 1)
+    window = "\n".join(lines[begin:end])
+    if signal_name and not re.search(rf"\b{re.escape(signal_name)}\b", window):
+        return None
+    matches = list(RAM_STYLE_RE.finditer(window))
+    if not matches:
+        return None
+    style = matches[-1].group("style").strip().lower()
+    return style if style in {"block", "ultra"} else None
+
+
+def block_ram_array_catalog(
+    index: dict[str, dict[str, Any]],
+    source_files: dict[str, Path],
+) -> dict[str, dict[str, Any]]:
+    """Find source-declared block/ultra RAM arrays in the elaborated tree."""
+    source_cache: dict[Path, list[str]] = {}
+    arrays = {}
+    for address, node in index.items():
+        if node.get("type") != "VAR":
+            continue
+        location = parse_source_location(node)
+        if not location:
+            continue
+        file_key, line_number = location
+        source_file = source_files.get(file_key)
+        if not source_file:
+            continue
+        short_name = node_name(node) or ""
+        style = ram_style_at_declaration(source_file, line_number, short_name, source_cache)
+        if not style:
+            continue
+        shape = dtype_shape(index.get(node.get("dtypep", "")), index)
+        if not shape.get("array_elements"):
+            continue
+        arrays[address] = {
+            "style": style,
+            "declaration_loc": str(node.get("loc", "")),
+            "source_file": str(source_file),
+            "array_elements": shape.get("array_elements"),
+            "width_bits": unpacked_array_element_width(index.get(node.get("dtypep", "")), index),
+        }
+    return arrays
+
+
+def qualified_variable_name(node: dict[str, Any], module_name: str) -> str:
+    """Keep hierarchy that ``origName`` intentionally discards."""
+    raw = str(node.get("name") or node_name(node) or node.get("addr", ""))
+    if raw.startswith(PSEUDO_PREFIX):
+        return raw
+    if "." in raw or not module_name or module_name == "$root":
+        return raw
+    return f"{module_name}.{raw}"
+
+
+def collect_synchronous_macro_reads(
+    module_nodes: list[dict[str, Any]],
+    index: dict[str, dict[str, Any]],
+    macro_arrays: dict[str, dict[str, Any]],
+    short_names: dict[str, str],
+    qualified_names: dict[str, str],
+) -> tuple[set[str], dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
+    """Identify registered reads that are implemented by block-memory macros.
+
+    The return value retains each ARRAYSEL node address so the generic
+    expression-depth code can remove only this read from logical depth.  It
+    also records the original conservative mux depth for transparent reports.
+    """
+    nodes: set[str] = set()
+    by_assignment: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    records = []
+    for assignment in module_nodes:
+        if assignment.get("type") != "ASSIGNDLY":
+            continue
+        lhs = unique_refs(var_refs(assignment.get("lhsp", []), index, "WR"))
+        targets = [item["addr"] for item in lhs if item.get("addr")]
+        for array_select in walk(assignment.get("rhsp", [])):
+            if array_select.get("type") != "ARRAYSEL" or not array_select_is_dynamic(array_select):
+                continue
+            source_refs = unique_refs(var_refs(array_select.get("fromp", []), index, "RD"))
+            source = next((item["addr"] for item in source_refs if item.get("addr") in macro_arrays), None)
+            if not source:
+                continue
+            node_addr = str(array_select.get("addr", ""))
+            if node_addr:
+                nodes.add(node_addr)
+            source_info = macro_arrays[source]
+            address_width = max(
+                (node_width(item, index) or 0 for item in walk(array_select.get("bitp", []))),
+                default=0,
+            )
+            record = {
+                "classification": "synchronous_macro_read",
+                "style": source_info["style"],
+                "array": {
+                    "name": short_names.get(source, source),
+                    "qualified_name": qualified_names.get(source, source),
+                    "addr": source,
+                    "elements": source_info["array_elements"],
+                    "width_bits": source_info["width_bits"],
+                    "declaration_loc": source_info["declaration_loc"],
+                    "source_file": source_info["source_file"],
+                },
+                "read_registers": [
+                    {
+                        "name": short_names.get(target, target),
+                        "qualified_name": qualified_names.get(target, target),
+                        "addr": target,
+                    }
+                    for target in targets
+                ],
+                "assignment_loc": assignment.get("loc"),
+                "array_select_loc": array_select.get("loc"),
+                "address_width_bits": address_width or None,
+                "raw_array_select_depth": operator_depth_cost(array_select, index),
+                "logical_depth_contribution": 0,
+            }
+            by_assignment[str(assignment.get("addr", ""))].append(record)
+            records.append(record)
+    records.sort(
+        key=lambda item: (
+            -int(item["raw_array_select_depth"]),
+            item["array"]["qualified_name"],
+            str(item.get("assignment_loc", "")),
+        )
+    )
+    return nodes, by_assignment, records
+
+
 def var_refs(node: Any, index: dict[str, dict[str, Any]], access: str | None = None) -> list[dict[str, Any]]:
     refs = []
     for item in walk(node):
@@ -273,6 +491,169 @@ def unique_refs(refs: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     return list(result.values())
 
 
+def normalize_timing_path_label(label: str) -> str:
+    """Collapse bus/generate replicas while retaining architectural hierarchy."""
+    normalized = re.sub(r"\[\d+\]", "[*]", label)
+    normalized = re.sub(r"__BRA__\d+__KET__", "__BRA__*__KET__", normalized)
+    return normalized
+
+
+def timing_path_signal_list(
+    names: list[str],
+    qualified_names: list[str],
+    addresses: list[str],
+) -> list[dict[str, str]]:
+    result = []
+    length = max(len(names), len(qualified_names), len(addresses))
+    for index in range(length):
+        name = names[index] if index < len(names) else qualified_names[index]
+        qualified_name = qualified_names[index] if index < len(qualified_names) else name
+        address = addresses[index] if index < len(addresses) else ""
+        result.append({
+            "name": name,
+            "qualified_name": qualified_name,
+            "addr": address,
+        })
+    return result
+
+
+def build_timing_paths(
+    register_paths: list[dict[str, Any]],
+    control_paths: list[dict[str, Any]],
+    top_n: int,
+    dedup_mode: str,
+) -> dict[str, Any]:
+    """Build a Vivado-style ranked endpoint report from structural paths."""
+    candidates = []
+    for path in register_paths:
+        signals = timing_path_signal_list(
+            list(path.get("path_signals", [])),
+            list(path.get("path_signals_qualified", [])),
+            list(path.get("path_signal_addrs", [])),
+        )
+        end = {
+            "name": str(path.get("register", "")),
+            "qualified_name": str(path.get("register_qualified", path.get("register", ""))),
+            "addr": str(path.get("register_addr", "")),
+        }
+        if not signals:
+            signals = [end]
+        candidates.append({
+            "endpoint_kind": "register_d",
+            "scope": "cross_module",
+            "depth": int(path.get("depth", 0)),
+            "raw_depth": int(path.get("raw_depth", path.get("depth", 0))),
+            "operator_depth": int(path.get("operator_depth", 0)),
+            "source_kind": list(path.get("source_kind", [])),
+            "start": signals[0],
+            "end": end,
+            "signals": signals,
+            "control_signals": list(path.get("control_signals", [])),
+            "location": path.get("loc"),
+        })
+    for path in control_paths:
+        signals = timing_path_signal_list(
+            list(path.get("path_signals", [])),
+            list(path.get("path_signals_qualified", [])),
+            list(path.get("path_signal_addrs", [])),
+        )
+        end = {
+            "name": str(path.get("control", "")),
+            "qualified_name": str(path.get("control_qualified", path.get("control", ""))),
+            "addr": str(path.get("control_addr", "")),
+        }
+        if not signals:
+            signals = [end]
+        candidates.append({
+            "endpoint_kind": "register_control",
+            "scope": "local",
+            "depth": int(path.get("depth", 0)),
+            "raw_depth": int(path.get("depth", 0)),
+            "operator_depth": 0,
+            "source_kind": list(path.get("source_kind", [])),
+            "start": signals[0],
+            "end": end,
+            "endpoint_registers": list(path.get("registers", [])),
+            "signals": signals,
+            "control_signals": [],
+            "location": path.get("loc"),
+        })
+
+    def sort_key(item: dict[str, Any]) -> tuple[Any, ...]:
+        return (
+            -item["depth"],
+            TIMING_ENDPOINT_PRIORITY.get(item["endpoint_kind"], 99),
+            -item["operator_depth"],
+            item["start"]["qualified_name"],
+            item["end"]["qualified_name"],
+            tuple(signal["qualified_name"] for signal in item["signals"]),
+            str(item.get("location", "")),
+        )
+
+    def key_for(item: dict[str, Any], ordinal: int) -> tuple[Any, ...]:
+        start = item["start"]["qualified_name"]
+        end = item["end"]["qualified_name"]
+        signals = tuple(signal["qualified_name"] for signal in item["signals"])
+        if dedup_mode == "none":
+            return (ordinal,)
+        if dedup_mode == "endpoint":
+            return (item["endpoint_kind"], end)
+        return (
+            item["endpoint_kind"],
+            normalize_timing_path_label(start),
+            normalize_timing_path_label(end),
+            tuple(normalize_timing_path_label(signal) for signal in signals),
+            str(item.get("location", "")),
+        )
+
+    candidates.sort(key=sort_key)
+    groups: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+    for ordinal, candidate in enumerate(candidates):
+        groups[key_for(candidate, ordinal)].append(candidate)
+    paths = []
+    for dedup_key, members in groups.items():
+        selected = members[0].copy()
+        selected["dedup_key"] = "|".join(str(item) for item in dedup_key)
+        selected["duplicate_count"] = len(members)
+        selected["duplicate_endpoints"] = sorted({
+            member["end"]["qualified_name"] for member in members
+        })[:32]
+        selected["duplicate_locations"] = sorted({
+            str(member.get("location", "")) for member in members
+        })[:32]
+        paths.append(selected)
+    paths.sort(key=sort_key)
+    for rank, path in enumerate(paths, start=1):
+        path["rank"] = rank
+    # Keep a compact catalog of every deduplicated register endpoint even
+    # when the human-facing report retains only the top N detailed paths.
+    # This lets a later Vivado comparison check endpoint-family coverage
+    # without forcing every structure report to embed thousands of full
+    # signal sequences.
+    endpoint_catalog = [
+        {
+            "rank": path["rank"],
+            "endpoint_kind": path["endpoint_kind"],
+            "depth": path["depth"],
+            "raw_depth": path["raw_depth"],
+            "start": path["start"],
+            "end": path["end"],
+            "duplicate_count": path["duplicate_count"],
+            "dedup_key": path["dedup_key"],
+        }
+        for path in paths
+    ]
+    return {
+        "schema_version": 2,
+        "top_n_requested": top_n,
+        "raw_candidate_count": len(candidates),
+        "unique_path_count": len(paths),
+        "dedup_mode": dedup_mode,
+        "paths": paths[:top_n],
+        "endpoint_catalog": endpoint_catalog,
+    }
+
+
 def node_width(node: dict[str, Any] | None, index: dict[str, dict[str, Any]]) -> int | None:
     """Return the elaborated width attached to an expression node."""
     if not node:
@@ -309,7 +690,11 @@ def associative_operands(node: dict[str, Any], kind: str) -> list[dict[str, Any]
     return operands
 
 
-def expression_depth(node: Any, index: dict[str, dict[str, Any]]) -> int:
+def expression_depth(
+    node: Any,
+    index: dict[str, dict[str, Any]],
+    synchronous_macro_read_nodes: set[str] | None = None,
+) -> int:
     """Estimate implementation depth, balancing associative reductions.
 
     Verilator preserves source associativity.  FPGA synthesis normally builds
@@ -317,21 +702,49 @@ def expression_depth(node: Any, index: dict[str, dict[str, Any]]) -> int:
     greatly overstate their depth (notably opcode decode and bitmanip logic).
     """
     if isinstance(node, list):
-        return max((expression_depth(item, index) for item in node), default=0)
+        return max(
+            (
+                expression_depth(item, index, synchronous_macro_read_nodes)
+                for item in node
+            ),
+            default=0,
+        )
     if not isinstance(node, dict):
         return 0
     kind = str(node.get("type", "")).upper()
     children = expression_children(node)
     if kind not in OPERATOR_TYPES:
-        return max((expression_depth(child, index) for child in children), default=0)
+        return max(
+            (
+                expression_depth(child, index, synchronous_macro_read_nodes)
+                for child in children
+            ),
+            default=0,
+        )
     if kind in ASSOCIATIVE_TYPES:
         operands = associative_operands(node, kind)
         reduction_depth = max(1, math.ceil(math.log2(max(2, len(operands)))))
-        return reduction_depth + max((expression_depth(child, index) for child in operands), default=0)
-    return operator_depth_cost(node, index) + max((expression_depth(child, index) for child in children), default=0)
+        return reduction_depth + max(
+            (
+                expression_depth(child, index, synchronous_macro_read_nodes)
+                for child in operands
+            ),
+            default=0,
+        )
+    return operator_depth_cost(node, index, synchronous_macro_read_nodes) + max(
+        (
+            expression_depth(child, index, synchronous_macro_read_nodes)
+            for child in children
+        ),
+        default=0,
+    )
 
 
-def expression_metrics(node: Any, index: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def expression_metrics(
+    node: Any,
+    index: dict[str, dict[str, Any]],
+    synchronous_macro_read_nodes: set[str] | None = None,
+) -> dict[str, Any]:
     """Summarize an elaborated expression without pretending it is a netlist."""
     operators = 0
     conditionals = 0
@@ -349,7 +762,7 @@ def expression_metrics(node: Any, index: dict[str, dict[str, Any]]) -> dict[str,
         kind = str(item.get("type", "")).upper()
         width = node_width(item, index) or 1
         if kind in OPERATOR_TYPES:
-            cost = operator_depth_cost(item, index)
+            cost = operator_depth_cost(item, index, synchronous_macro_read_nodes)
             operators += 1
             max_width = max(max_width, width)
             max_depth = max(max_depth, depth + cost)
@@ -359,10 +772,16 @@ def expression_metrics(node: Any, index: dict[str, dict[str, Any]]) -> dict[str,
         for key, value in item.items():
             if key in {"dtypep", "addr", "loc", "name", "varp", "varScopep", "classOrPackagep"}:
                 continue
-            visit(value, depth + (operator_depth_cost(item, index) if kind in OPERATOR_TYPES else 0))
+            visit(
+                value,
+                depth + (
+                    operator_depth_cost(item, index, synchronous_macro_read_nodes)
+                    if kind in OPERATOR_TYPES else 0
+                ),
+            )
 
     visit(node)
-    max_depth = expression_depth(node, index)
+    max_depth = expression_depth(node, index, synchronous_macro_read_nodes)
     return {
         "operator_count": operators,
         "operator_depth": max_depth,
@@ -512,7 +931,14 @@ def loop_bound(loop: dict[str, Any], index: dict[str, dict[str, Any]]) -> dict[s
     }
 
 
-def module_report(module: dict[str, Any], index: dict[str, dict[str, Any]], module_status: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def module_report(
+    module: dict[str, Any],
+    index: dict[str, dict[str, Any]],
+    module_status: dict[str, dict[str, Any]],
+    macro_arrays: dict[str, dict[str, Any]],
+    timing_paths_top: int,
+    timing_paths_dedup: str,
+) -> dict[str, Any]:
     module_name = node_name(module) or "<unknown>"
     module_nodes = list(walk(module))
     # A Verilator MODULE owns declarations in its statement tree.  De-duplicate
@@ -523,6 +949,19 @@ def module_report(module: dict[str, Any], index: dict[str, dict[str, Any]], modu
             variables_by_addr[item["addr"]] = item
     variables = list(variables_by_addr.values())
     var_names = {addr: node_name(item) or addr for addr, item in variables_by_addr.items()}
+    var_qualified_names = {
+        addr: qualified_variable_name(item, module_name)
+        for addr, item in variables_by_addr.items()
+    }
+    synchronous_macro_read_nodes, macro_reads_by_assignment, synchronous_macro_reads = (
+        collect_synchronous_macro_reads(
+            module_nodes,
+            index,
+            macro_arrays,
+            var_names,
+            var_qualified_names,
+        )
+    )
     # In Verilator 5.x ordinary SV module ports are commonly represented as
     # ``direction=OUTPUT,varType=WIRE``.  Restricting this to varType=PORT
     # silently dropped the outputs of most RTL modules and made Q-to-output
@@ -571,7 +1010,16 @@ def module_report(module: dict[str, Any], index: dict[str, dict[str, Any]], modu
         assigned_before: set[str] = set()
         for assignment in assignments:
             assignment_count[assignment.get("type", "ASSIGN")] += 1
-            assignment_metrics = expression_metrics(assignment.get("rhsp", []), index)
+            assignment_metrics = expression_metrics(
+                assignment.get("rhsp", []),
+                index,
+                synchronous_macro_read_nodes,
+            )
+            macro_reads = macro_reads_by_assignment.get(str(assignment.get("addr", "")), [])
+            raw_assignment_metrics = (
+                expression_metrics(assignment.get("rhsp", []), index)
+                if macro_reads else assignment_metrics
+            )
             lhs = unique_refs(var_refs(assignment.get("lhsp", []), index, "WR"))
             rhs = unique_refs(var_refs(assignment.get("rhsp", []), index, "RD"))
             lhs_addrs = {item["addr"] for item in lhs if item.get("addr") in variables_by_addr}
@@ -674,6 +1122,8 @@ def module_report(module: dict[str, Any], index: dict[str, dict[str, Any]], modu
                         if control in variables_by_addr
                     ),
                     "loc": assignment.get("loc"),
+                    "raw_operator_depth": raw_assignment_metrics["operator_depth"],
+                    "synchronous_macro_reads": macro_reads,
                     **assignment_metrics,
                 })
             if assignment.get("type") == "ASSIGNDLY":
@@ -1109,21 +1559,25 @@ def module_report(module: dict[str, Any], index: dict[str, dict[str, Any]], modu
     # intentionally absent from the combinational SCC graph, but their
     # expression depth still belongs in the path ending at the destination D
     # pin.
-    def reconstruct_upstream_path(addr: str) -> tuple[list[str], list[list[str]]]:
+    def reconstruct_upstream_path(addr: str) -> tuple[list[str], list[list[str]], list[str]]:
         component = component_of.get(addr)
         if component is None:
-            return [var_names.get(addr, addr)], [[var_names.get(addr, addr)]]
+            return [var_names.get(addr, addr)], [[var_names.get(addr, addr)]], [addr]
         path = [component]
         while path[-1] in depth_parent:
             path.append(depth_parent[path[-1]])
         path.reverse()
         signals = []
         component_signals = []
+        component_addrs = []
         for item in path:
-            names = sorted(var_names.get(node, node) for node in components[item])
+            members = sorted(components[item], key=lambda node: (var_names.get(node, node), node))
+            names = [var_names.get(node, node) for node in members]
             signals.append(names[0] if names else f"<scc:{item}>")
             component_signals.append(names[:16])
-        return signals, component_signals
+            if members:
+                component_addrs.append(members[0])
+        return signals, component_signals, component_addrs
 
     def source_kind(source: str) -> str:
         if source in seq_lhs:
@@ -1140,7 +1594,10 @@ def module_report(module: dict[str, Any], index: dict[str, dict[str, Any]], modu
             sources = assignment["rhs"]
             source_depth = max((variable_depth.get(source, 0) for source in sources), default=0)
             critical_source = max(sources, key=lambda source: variable_depth.get(source, 0), default=None)
-            path_signals, component_signals = reconstruct_upstream_path(critical_source) if critical_source else ([], [])
+            path_signals, component_signals, path_addrs = (
+                reconstruct_upstream_path(critical_source)
+                if critical_source else ([], [], [])
+            )
             kinds = {source_kind(source) for source in sources}
             if any(name in {var_names[item] for item in inputs} for name in path_signals):
                 kinds.add("module_input")
@@ -1148,13 +1605,24 @@ def module_report(module: dict[str, Any], index: dict[str, dict[str, Any]], modu
                 kinds.add("child_output")
             register_path_details.append({
                 "register": var_names.get(target, target),
+                "register_qualified": var_qualified_names.get(target, target),
+                "register_addr": target,
                 "source_signals": sorted(var_names.get(source, source) for source in sources),
+                "source_signal_addrs": sorted(sources),
+                "source_signals_qualified": sorted(var_qualified_names.get(source, source) for source in sources),
                 "source_kind": sorted(kinds),
                 "path_signals": path_signals + [var_names.get(target, target)],
+                "path_signal_addrs": path_addrs + [target],
+                "path_signals_qualified": [
+                    var_qualified_names.get(source, source)
+                    for source in path_addrs + [target]
+                ],
                 "path_component_signals": component_signals,
                 "control_signals": assignment.get("controls", []),
                 "depth": source_depth + assignment["operator_depth"],
+                "raw_depth": source_depth + assignment.get("raw_operator_depth", assignment["operator_depth"]),
                 "operator_depth": assignment["operator_depth"],
+                "raw_operator_depth": assignment.get("raw_operator_depth", assignment["operator_depth"]),
                 "loc": assignment.get("loc"),
             })
 
@@ -1186,14 +1654,17 @@ def module_report(module: dict[str, Any], index: dict[str, dict[str, Any]], modu
     for control in sorted(sequential_control_registers, key=lambda item: var_names.get(item, item)):
         control_name = var_names.get(control, control)
         control_depth = variable_depth.get(control, 0)
-        path_signals, component_signals = reconstruct_upstream_path(control)
+        path_signals, component_signals, path_addrs = reconstruct_upstream_path(control)
         control_path_details.append({
             "control": control_name,
+            "control_qualified": var_qualified_names.get(control, control),
             "control_addr": control,
             "registers": sorted(sequential_control_registers[control]),
             "source_kind": sorted(path_source_kinds(path_signals, [control])),
             "depth": control_depth,
             "path_signals": path_signals,
+            "path_signal_addrs": path_addrs,
+            "path_signals_qualified": [var_qualified_names.get(source, source) for source in path_addrs],
             "path_component_signals": component_signals,
             "loc": var_names.get(control, control),
         })
@@ -1308,22 +1779,29 @@ def module_report(module: dict[str, Any], index: dict[str, dict[str, Any]], modu
     critical_local_path = reconstruct_component_path(depth, depth_parent)
     critical_cross_path = reconstruct_component_path(cross_component_depth, cross_parent)
 
-    def reconstruct_parent_path(addr: str, parents: dict[int, int]) -> tuple[list[str], list[list[str]]]:
+    def reconstruct_parent_path(
+        addr: str,
+        parents: dict[int, int],
+    ) -> tuple[list[str], list[list[str]], list[str]]:
         component = component_of.get(addr)
         if component is None:
             name = var_names.get(addr, addr)
-            return [name], [[name]]
+            return [name], [[name]], [addr]
         path = [component]
         while path[-1] in parents:
             path.append(parents[path[-1]])
         path.reverse()
         signals = []
         component_signals = []
+        component_addrs = []
         for item in path:
-            names = sorted(var_names.get(node, node) for node in components[item])
+            members = sorted(components[item], key=lambda node: (var_names.get(node, node), node))
+            names = [var_names.get(node, node) for node in members]
             signals.append(names[0] if names else f"<scc:{item}>")
             component_signals.append(names[:16])
-        return signals, component_signals
+            if members:
+                component_addrs.append(members[0])
+        return signals, component_signals, component_addrs
 
     def reconstruct_forward_path(addr: str) -> dict[str, Any]:
         component = component_of.get(addr)
@@ -1515,7 +1993,10 @@ def module_report(module: dict[str, Any], index: dict[str, dict[str, Any]], modu
                 key=lambda source: cross_component_depth.get(component_of.get(source, -1), 0),
                 default=None,
             )
-            path_signals, component_signals = reconstruct_parent_path(critical_source, cross_parent) if critical_source else ([], [])
+            path_signals, component_signals, path_addrs = (
+                reconstruct_parent_path(critical_source, cross_parent)
+                if critical_source else ([], [], [])
+            )
             kinds = {source_kind(source) for source in sources}
             if any(name in {var_names[item] for item in inputs} for name in path_signals):
                 kinds.add("module_input")
@@ -1523,18 +2004,33 @@ def module_report(module: dict[str, Any], index: dict[str, dict[str, Any]], modu
                 kinds.add("child_output")
             cross_register_path_details.append({
                 "register": var_names.get(target, target),
+                "register_qualified": var_qualified_names.get(target, target),
+                "register_addr": target,
                 "source_signals": sorted(var_names.get(source, source) for source in sources),
+                "source_signal_addrs": sorted(sources),
+                "source_signals_qualified": sorted(var_qualified_names.get(source, source) for source in sources),
                 "source_kind": sorted(kinds),
                 "path_signals": path_signals + [var_names.get(target, target)],
+                "path_signal_addrs": path_addrs + [target],
+                "path_signals_qualified": [
+                    var_qualified_names.get(source, source)
+                    for source in path_addrs + [target]
+                ],
                 "path_component_signals": component_signals,
                 "control_signals": assignment.get("controls", []),
                 "depth": source_depth + assignment["operator_depth"],
+                "raw_depth": source_depth + assignment.get("raw_operator_depth", assignment["operator_depth"]),
                 "operator_depth": assignment["operator_depth"],
+                "raw_operator_depth": assignment.get("raw_operator_depth", assignment["operator_depth"]),
                 "loc": assignment.get("loc"),
             })
     cross_graph_max_depth = max(cross_component_depth.values(), default=0)
     cross_output_path_max_depth = max((item["path_depth"] for item in output_reports), default=0)
     cross_register_path_max_depth = max((item["depth"] for item in cross_register_path_details), default=0)
+    raw_cross_register_path_max_depth = max(
+        (item.get("raw_depth", item["depth"]) for item in cross_register_path_details),
+        default=0,
+    )
     cross_endpoint_depths = [cross_output_path_max_depth, cross_register_path_max_depth]
     cross_module_max_depth = max(cross_endpoint_depths) if any(cross_endpoint_depths) else cross_graph_max_depth
     if cross_register_path_details:
@@ -1595,6 +2091,7 @@ def module_report(module: dict[str, Any], index: dict[str, dict[str, Any]], modu
         dtype = index.get(var.get("dtypep", ""))
         signal_reports.append({
             "name": var_names[addr],
+            "qualified_name": var_qualified_names[addr],
             "addr": addr,
             "direction": var.get("direction", "NONE"),
             "var_type": var.get("varType"),
@@ -1628,6 +2125,7 @@ def module_report(module: dict[str, Any], index: dict[str, dict[str, Any]], modu
         fanout_score = estimated_bit_fanout + len(consumers[addr])
         fanout_reports.append({
             "name": var_names[addr],
+            "qualified_name": var_qualified_names[addr],
             "addr": addr,
             "width_bits": width,
             "read_references": reads[addr],
@@ -1647,6 +2145,10 @@ def module_report(module: dict[str, Any], index: dict[str, dict[str, Any]], modu
     signal_graph_max_depth = max(variable_depth.values(), default=0)
     output_path_max_depth = max((item["path_depth"] for item in output_reports), default=0)
     register_path_max_depth = max((item["depth"] for item in register_path_details), default=0)
+    raw_register_path_max_depth = max(
+        (item.get("raw_depth", item["depth"]) for item in register_path_details),
+        default=0,
+    )
     input_to_register_max_depth = max_path_depth(register_path_details, "module_input")
     child_output_to_register_max_depth = max_path_depth(register_path_details, "child_output")
     input_to_control_max_depth = max_path_depth(control_path_details, "module_input")
@@ -1662,13 +2164,21 @@ def module_report(module: dict[str, Any], index: dict[str, dict[str, Any]], modu
     expression_summary.sort(
         key=lambda item: (-item["weighted_combination_work"], -item["operator_depth"], str(item.get("loc", "")))
     )
+    timing_paths = build_timing_paths(
+        cross_register_path_details,
+        control_path_details,
+        timing_paths_top,
+        timing_paths_dedup,
+    )
     combination = {
         "node_count": len(nodes),
         "edge_count": sum(len(targets) for targets in graph.values()),
         "max_depth": max_depth,
+        "raw_max_depth": max(raw_register_path_max_depth, output_path_max_depth, signal_graph_max_depth),
         "signal_graph_max_depth": signal_graph_max_depth,
         "output_path_max_depth": output_path_max_depth,
         "register_path_max_depth": register_path_max_depth,
+        "raw_register_path_max_depth": raw_register_path_max_depth,
         "input_to_register_max_depth": input_to_register_max_depth,
         "child_output_to_register_max_depth": child_output_to_register_max_depth,
         "input_to_control_max_depth": input_to_control_max_depth,
@@ -1699,11 +2209,19 @@ def module_report(module: dict[str, Any], index: dict[str, dict[str, Any]], modu
             key=lambda item: (-item["depth"], item["control"]),
         )[:20],
         "cross_register_path_max_depth": cross_register_path_max_depth,
+        "raw_cross_register_path_max_depth": raw_cross_register_path_max_depth,
         "critical_cross_register_paths": sorted(
             cross_register_path_details,
             key=lambda item: (-item["depth"], item["register"], str(item.get("loc", ""))),
         )[:20],
-        "depth_model": "operator_tree_weighted",
+        "timing_paths": timing_paths,
+        "synchronous_macro_reads": synchronous_macro_reads,
+        "synchronous_macro_read_count": len(synchronous_macro_reads),
+        "synchronous_macro_read_max_raw_depth": max(
+            (item["raw_array_select_depth"] for item in synchronous_macro_reads),
+            default=0,
+        ),
+        "depth_model": "operator_tree_weighted_with_synchronous_macro_boundaries",
         "critical_path": critical_local_path,
         "cross_module_max_depth": cross_module_max_depth,
         "cross_module_depth_delta": max(0, cross_module_max_depth - max_depth),
@@ -2387,11 +2905,117 @@ def apply_timing_risk_policy(
     flags["simulation_memory_model_excluded"] = excluded
 
 
+def timing_paths_markdown(report: dict[str, Any]) -> str:
+    """Render the ranked structural endpoints in a compact timing-report form."""
+    combination = report.get("combination", {})
+    timing_paths = combination.get("timing_paths", {})
+    lines = [
+        f"# RTL structure timing paths: `{report.get('name', '<unknown>')}`",
+        "",
+        "This is a structural ranking, not a replacement for post-route STA. "
+        "`raw_depth` retains the original AST estimate; logical depth excludes "
+        "only verified synchronous block/ultra-RAM read macros.",
+        "",
+        "## Summary",
+        "",
+        f"- Logical maximum depth: **{combination.get('max_depth', 0)}**",
+        f"- Raw maximum depth: **{combination.get('raw_max_depth', combination.get('max_depth', 0))}**",
+        f"- Ranked candidates: {timing_paths.get('raw_candidate_count', 0)} raw / "
+        f"{timing_paths.get('unique_path_count', 0)} after `{timing_paths.get('dedup_mode', 'structural')}` deduplication",
+        "",
+        "## Worst paths",
+        "",
+        "| Rank | Depth | Raw | Endpoint | Start | End | Duplicates | Location |",
+        "| ---: | ---: | ---: | --- | --- | --- | ---: | --- |",
+    ]
+    for path in timing_paths.get("paths", []):
+        lines.append(
+            "| {rank} | {depth} | {raw_depth} | `{kind}` | `{start}` | `{end}` | {duplicates} | `{location}` |".format(
+                rank=path.get("rank", "?"),
+                depth=path.get("depth", 0),
+                raw_depth=path.get("raw_depth", path.get("depth", 0)),
+                kind=path.get("endpoint_kind", "unknown"),
+                start=path.get("start", {}).get("qualified_name", ""),
+                end=path.get("end", {}).get("qualified_name", ""),
+                duplicates=path.get("duplicate_count", 1),
+                location=path.get("location", ""),
+            )
+        )
+    if not timing_paths.get("paths"):
+        lines.append("| — | — | — | — | — | — | — | — |")
+
+    for path in timing_paths.get("paths", []):
+        lines.extend([
+            "",
+            f"### {path.get('rank', '?')}. `{path.get('start', {}).get('qualified_name', '')}` → `{path.get('end', {}).get('qualified_name', '')}`",
+            "",
+            f"- Endpoint: `{path.get('endpoint_kind', 'unknown')}`; logical depth {path.get('depth', 0)}, raw depth {path.get('raw_depth', path.get('depth', 0))}.",
+            f"- Source kind: {', '.join(path.get('source_kind', [])) or 'unknown'}.",
+        ])
+        if path.get("control_signals"):
+            lines.append(f"- Sequential controls: {', '.join(f'`{item}`' for item in path['control_signals'])}.")
+        if path.get("endpoint_registers"):
+            lines.append(f"- Controlled registers: {', '.join(f'`{item}`' for item in path['endpoint_registers'])}.")
+        lines.append("- Signals:")
+        for signal in path.get("signals", []):
+            lines.append(f"  - `{signal.get('qualified_name', signal.get('name', ''))}`")
+
+    macro_reads = combination.get("synchronous_macro_reads", [])
+    lines.extend(["", "## Synchronous memory macro reads", ""])
+    if macro_reads:
+        lines.extend([
+            "| Style | Array | Entries × bits | Read register | Raw ARRAYSEL depth | Declaration |",
+            "| --- | --- | ---: | --- | ---: | --- |",
+        ])
+        for read in macro_reads:
+            array = read.get("array", {})
+            registers = ", ".join(item.get("qualified_name", item.get("name", "")) for item in read.get("read_registers", []))
+            lines.append(
+                "| `{style}` | `{array}` | {entries} × {width} | `{registers}` | {depth} | `{loc}` |".format(
+                    style=read.get("style", ""),
+                    array=array.get("qualified_name", array.get("name", "")),
+                    entries=array.get("elements", "?"),
+                    width=array.get("width_bits", "?"),
+                    registers=registers,
+                    depth=read.get("raw_array_select_depth", 0),
+                    loc=array.get("declaration_loc", ""),
+                )
+            )
+    else:
+        lines.append("No synchronous block/ultra-RAM reads were recognized.")
+    lines.append("")
+    return "\n".join(lines)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--top", default=None)
+    parser.add_argument(
+        "--tree-meta",
+        type=Path,
+        default=None,
+        help="Verilator *.tree.meta.json used to verify RAM declaration attributes",
+    )
+    parser.add_argument(
+        "--timing-paths-top",
+        type=int,
+        default=20,
+        help="number of deduplicated structural timing paths to retain (default: 20)",
+    )
+    parser.add_argument(
+        "--timing-paths-dedup",
+        choices=("structural", "endpoint", "none"),
+        default="structural",
+        help="deduplication key for ranked structural endpoints (default: structural)",
+    )
+    parser.add_argument(
+        "--timing-paths-markdown",
+        type=Path,
+        default=None,
+        help="optional human-readable timing-path report",
+    )
     parser.add_argument("--target-period-ns", type=float, default=5.0)
     parser.add_argument("--timing-possible-depth", type=int, default=9)
     parser.add_argument("--timing-definite-depth", type=int, default=32)
@@ -2401,6 +3025,8 @@ def main() -> int:
     parser.add_argument("--bram-clock-to-out-ns", type=float, default=2.45)
     parser.add_argument("--lutram-arc-ns", type=float, default=0.06)
     args = parser.parse_args()
+    if args.timing_paths_top < 1:
+        parser.error("--timing-paths-top must be positive")
     try:
         tree = json.loads(args.input.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -2408,6 +3034,12 @@ def main() -> int:
         return 2
 
     index = {item["addr"]: item for item in walk(tree) if item.get("addr")}
+    tree_meta = args.tree_meta
+    if tree_meta is None or not tree_meta.is_file():
+        candidates = sorted(args.input.parent.glob("*.tree.meta.json"))
+        tree_meta = candidates[0] if len(candidates) == 1 else None
+    source_files = load_tree_source_files(tree_meta)
+    macro_arrays = block_ram_array_catalog(index, source_files)
     modules = [item for item in walk(tree) if item.get("type") == "MODULE" and item.get("name") not in {"$root", "@CONST-POOL@"}]
     # Verilator 5.040 may descope every elaborated module into $root before
     # the final tree dump.  Preserve a useful top-level report in that mode
@@ -2424,11 +3056,25 @@ def main() -> int:
     reports = []
     status = {}
     for module in modules:
-        report = module_report(module, index, status)
+        report = module_report(
+            module,
+            index,
+            status,
+            macro_arrays,
+            args.timing_paths_top,
+            args.timing_paths_dedup,
+        )
         reports.append(report)
         status[report["name"]] = report
     for report, module in zip(reports, modules):
-        refreshed = module_report(module, index, status)
+        refreshed = module_report(
+            module,
+            index,
+            status,
+            macro_arrays,
+            args.timing_paths_top,
+            args.timing_paths_dedup,
+        )
         report.clear()
         report.update(refreshed)
         status[report["name"]] = report
@@ -2493,8 +3139,13 @@ def main() -> int:
         report.pop("_analysis", None)
     result = {
         "input": str(args.input),
+        "tree_meta": str(tree_meta) if tree_meta else None,
         "top": args.top,
         "module_count": len(reports),
+        "timing_paths": {
+            "top_n": args.timing_paths_top,
+            "dedup_mode": args.timing_paths_dedup,
+        },
         "summary": summary,
         "hierarchical": hierarchy,
         "modules": reports,
@@ -2502,6 +3153,18 @@ def main() -> int:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"wrote {args.output} ({len(reports)} modules)")
+    if args.timing_paths_markdown:
+        top_report = next(
+            (item for item in reports if item.get("name") == (args.top or "")),
+            reports[0] if reports else None,
+        )
+        if top_report:
+            args.timing_paths_markdown.parent.mkdir(parents=True, exist_ok=True)
+            args.timing_paths_markdown.write_text(
+                timing_paths_markdown(top_report),
+                encoding="utf-8",
+            )
+            print(f"wrote {args.timing_paths_markdown}")
     for report in reports:
         flags = report["risk_flags"]
         if flags["combinational_loop"] or flags["hierarchical_combinational_loop"] or flags["self_feedback"] or flags["high_fanout_over_32"] or flags["deep_combination_over_8"] or flags["long_register_to_boundary_over_8"] or flags.get("long_input_to_control_over_8") or flags["wide_mux_or_work"] or flags["cross_module_combination_not_cut"]:
