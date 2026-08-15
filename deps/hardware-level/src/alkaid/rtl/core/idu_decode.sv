@@ -435,7 +435,30 @@ module idu_decode #(
     wire inst_type_op_imm_zbs = inst_bseti | inst_bexti | inst_bclri | inst_binvi;
     wire inst_type_op_mul_low = 1'b0;
     wire inst_type_csr = inst_csrrw | inst_csrrs | inst_csrrc | inst_csrrwi | inst_csrrsi | inst_csrrci;
-    wire unsupported_csr = inst_type_csr && !`MISA_S_SUPPORT && (inst[29:28] == 2'b01);
+    // CSR 指令只能访问本核实现的寄存器。未实现地址必须进入
+    // illegal-instruction 处理，不能当作返回零的普通 CSR 读改写。
+    wire implemented_csr =
+        (inst[31:20] == `CSR_MSTATUS) || (inst[31:20] == `CSR_MISA) ||
+        (inst[31:20] == `CSR_MEDELEG) || (inst[31:20] == `CSR_MIDELEG) ||
+        (inst[31:20] == `CSR_MIE) || (inst[31:20] == `CSR_MTVEC) ||
+        (inst[31:20] == `CSR_MCOUNTEREN) || (inst[31:20] == `CSR_MSCRATCH) ||
+        (inst[31:20] == `CSR_MEPC) || (inst[31:20] == `CSR_MCAUSE) ||
+        (inst[31:20] == `CSR_MTVAL) || (inst[31:20] == `CSR_MIP) ||
+        (inst[31:20] == `CSR_MCOUNTINHIBIT) ||
+        (inst[31:20] == `CSR_MCYCLE) || (inst[31:20] == `CSR_MINSTRET) ||
+        (!ENABLE_RV64 && ((inst[31:20] == `CSR_MCYCLEH) ||
+                          (inst[31:20] == `CSR_MINSTRETH))) ||
+        (inst[31:20] == `CSR_CYCLE) || (inst[31:20] == `CSR_TIME) ||
+        (!ENABLE_RV64 && ((inst[31:20] == `CSR_CYCLEH) ||
+                          (inst[31:20] == `CSR_TIMEH))) ||
+        (inst[31:20] == `CSR_MVENDORID) || (inst[31:20] == `CSR_MARCHID) ||
+        (inst[31:20] == `CSR_MIMPID) || (inst[31:20] == `CSR_MHARTID);
+    wire csr_write_attempt = inst_csrrw || inst_csrrwi ||
+        ((inst_csrrs || inst_csrrc) && (rs1 != 5'd0)) ||
+        ((inst_csrrsi || inst_csrrci) && (rs1 != 5'd0));
+    wire csr_read_only = (inst[31:30] == 2'b11);
+    wire unsupported_csr = inst_type_csr &&
+        (!implemented_csr || (csr_read_only && csr_write_attempt));
 
     // 优化乘除法类型指令判断，避免重复逻辑
     wire inst_type_mul = inst_mul | inst_mulh | inst_mulhsu | inst_mulhu |

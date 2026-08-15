@@ -121,6 +121,26 @@ module csr #(
     wire [`REG_DATA_WIDTH-1:0] time_val;  // 低32位
     wire [`REG_DATA_WIDTH-1:0] timeh_val;  // 高32位
 
+    // 当 we_i 有效时，这三个寄存器在时钟上升沿记录 EXU 写入的有效标志、地址和数据
+    // 下一拍 raddr_i[11:0] 与记录地址相同时，读端口返回记录的数据，避免读到 CSR 寄存器的旧值
+    logic csr_wb_history_valid;
+    logic [`BUS_ADDR_WIDTH-1:0] csr_wb_history_addr;
+    logic [`REG_DATA_WIDTH-1:0] csr_wb_history_data;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            csr_wb_history_valid <= 1'b0;
+            csr_wb_history_addr <= {`BUS_ADDR_WIDTH{1'b0}};
+            csr_wb_history_data <= `ZeroWord;
+        end else begin
+            csr_wb_history_valid <= (we_i == `WriteEnable);
+            if (we_i == `WriteEnable) begin
+                csr_wb_history_addr <= waddr_i;
+                csr_wb_history_data <= data_i;
+            end
+        end
+    end
+
     // 内部 CSR 的下一状态和值更新使能
     wire [`REG_DATA_WIDTH-1:0] mtvec_next;
     wire [`REG_DATA_WIDTH-1:0] mcause_next;
@@ -583,16 +603,28 @@ module csr #(
         end
     endfunction
 
-    // 编码选择器只有在对应参数启用时才生成，其他流水配置继续使用原有地址读取行为
-    // 完整地址同拍写前递在两种形式中刻意保持一致
+    wire csr_live_write_match =
+        (we_i == `WriteEnable) &&
+        (waddr_i[11:0] == raddr_i[11:0]);
+    wire csr_live_clint_write_match =
+        (clint_we_i == `WriteEnable) &&
+        (clint_waddr_i[11:0] == raddr_i[11:0]);
+    wire csr_history_write_match =
+        csr_wb_history_valid &&
+        (csr_wb_history_addr[11:0] == raddr_i[11:0]);
+
+    // 启用预译码时，rsel_i 选择要读取的 CSR；未启用时，raddr_i[11:0] 选择要读取的 CSR
+    // 当 raddr_i[11:0] 与有效写入地址相等时，data_o 的优先级依次为 EXU 当前写数据、CLINT 当前写数据、上一拍 EXU 写数据和 CSR 寄存器值
     generate
         if (`ENABLE_CSR_READ_PREDECODE) begin : gen_predecoded_exu_csr_read
-            assign data_o = ((waddr_i[11:0] == raddr_i[11:0]) &&
-                             (we_i == `WriteEnable)) ? data_i :
+            assign data_o = csr_live_write_match ? data_i :
+                            csr_live_clint_write_match ? clint_data_i :
+                            csr_history_write_match ? csr_wb_history_data :
                             csr_read_sel_data(rsel_i);
         end else begin : gen_address_exu_csr_read
-            assign data_o = ((waddr_i[11:0] == raddr_i[11:0]) &&
-                             (we_i == `WriteEnable)) ? data_i :
+            assign data_o = csr_live_write_match ? data_i :
+                            csr_live_clint_write_match ? clint_data_i :
+                            csr_history_write_match ? csr_wb_history_data :
                             csr_read_data(raddr_i[11:0]);
         end
     endgenerate
