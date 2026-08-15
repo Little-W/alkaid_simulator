@@ -395,8 +395,19 @@ module exu #(
     // reg_hot_we_o 与 reg_we_o 使用同一完成来源选择；因此标签也按同一位选择。
     // 该标签在 LSU 的请求/FIFO/响应状态中与 commit_id 一同保存，避免 x0
     // 响应在提交编号被年轻指令复用后错误唤醒依赖项。
-    assign lsu_bypass_ticket_valid_o = lsu_bypass_hot_valid_o ?
-        lsu_hot_ticket_valid : lsu_pending_ticket_valid;
+    // 二值硬件中两个 case 项覆盖全部来源，综合时仍是窄标签选择。
+    // X/Z 仿真时不能把“地址多路复用后再比较零”改写成“比较结果多路复用”：
+    // 两个非零地址在选择位未知时仍可证明为非零。default 保留原有四态语义。
+    logic lsu_bypass_ticket_valid;
+    always_comb begin
+        case (lsu_bypass_hot_valid_o)
+            1'b1: lsu_bypass_ticket_valid = lsu_hot_ticket_valid;
+            1'b0: lsu_bypass_ticket_valid = lsu_pending_ticket_valid;
+            default: lsu_bypass_ticket_valid =
+                (lsu_reg_waddr != `ZeroReg);
+        endcase
+    end
+    assign lsu_bypass_ticket_valid_o = lsu_bypass_ticket_valid;
     // P3 的 ALU 结果直接送往 WBU；如果 WBU 当前不能接收，结果会写入由提交编号标识的暂存 FIFO
     assign alu_ticket_valid_o = STAGE3_INTERLOCKED &&
                                 stage3_issue_ticket_valid_i;
