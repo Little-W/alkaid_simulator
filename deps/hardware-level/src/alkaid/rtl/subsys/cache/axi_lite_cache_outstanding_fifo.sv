@@ -215,6 +215,8 @@ module axi_lite_cache_response_fifo #(
     input wire [1:0]                    miss_write_resp_i,
 
     output wire                         head_valid_o,
+    output wire                         head_allocated_o,
+    output wire [INDEX_WIDTH-1:0]       head_index_o,
     output wire [DATA_WIDTH-1:0]        head_data_o,
     output wire [1:0]                   head_resp_o,
     input wire                          head_pop_i
@@ -248,7 +250,9 @@ module axi_lite_cache_response_fifo #(
                                  head_pop_i);
     wire allocate_fire = allocate_valid_i && allocate_ready_o;
 
-    assign head_valid_o = (count_q != '0) && ready_q[read_ptr_q];
+    assign head_allocated_o = count_q != '0;
+    assign head_index_o = read_ptr_q;
+    assign head_valid_o = head_allocated_o && ready_q[read_ptr_q];
     assign head_data_o = entry_q[read_ptr_q][DATA_WIDTH-1:0];
     assign head_resp_o = entry_q[read_ptr_q][ENTRY_WIDTH-1:DATA_WIDTH];
 

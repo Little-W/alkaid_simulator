@@ -289,6 +289,8 @@ module axi_lite_rw_cache_ctrl #(
     wire [RESPONSE_INDEX_WIDTH-1:0] response_allocate_index;
     wire response_allocate_is_head;
     wire response_head_valid;
+    wire response_head_allocated;
+    wire [RESPONSE_INDEX_WIDTH-1:0] response_head_index;
     wire [C_AXI_DATA_WIDTH-1:0] response_head_data;
     wire [1:0] response_head_resp;
     logic hit_deferred_valid_q;
@@ -385,15 +387,23 @@ module axi_lite_rw_cache_ctrl #(
     wire hit_direct_valid = read_probe_pending_q && read_probe_hit &&
                             !response_head_valid &&
                             read_probe_response_is_head_q;
+    wire miss_direct_valid = M_AXI_RVALID && miss_fifo_response_valid &&
+                             response_head_allocated &&
+                             !response_head_valid &&
+                             (miss_head_response_index ==
+                              response_head_index);
     wire response_pop = S_AXI_RVALID && S_AXI_RREADY;
     wire hit_direct_pop = hit_direct_valid && S_AXI_RREADY;
+    wire miss_direct_pop = miss_direct_valid && S_AXI_RREADY;
     wire hit_capture = read_probe_pending_q && read_probe_hit &&
                        !hit_direct_pop;
     assign M_AXI_RREADY = miss_fifo_response_valid;
     assign miss_response = M_AXI_RVALID && M_AXI_RREADY;
-    wire hit_collision = hit_capture && miss_response;
-    wire hit_deferred_write = hit_deferred_valid_q && !miss_response;
-    wire hit_current_write = hit_capture && !miss_response &&
+    wire miss_response_capture = miss_response && !miss_direct_pop;
+    wire hit_collision = hit_capture && miss_response_capture;
+    wire hit_deferred_write = hit_deferred_valid_q &&
+                              !miss_response_capture;
+    wire hit_current_write = hit_capture && !miss_response_capture &&
                              !hit_deferred_valid_q;
     wire response_hit_write_valid = hit_deferred_write ||
                                     hit_current_write;
@@ -419,11 +429,13 @@ module axi_lite_rw_cache_ctrl #(
         .hit_write_index_i  (response_hit_write_index),
         .hit_write_data_i   (response_hit_write_data),
         .hit_write_resp_i   (2'b00),
-        .miss_write_valid_i (miss_response),
+        .miss_write_valid_i (miss_response_capture),
         .miss_write_index_i (miss_head_response_index),
         .miss_write_data_i  (M_AXI_RDATA),
         .miss_write_resp_i  (M_AXI_RRESP),
         .head_valid_o       (response_head_valid),
+        .head_allocated_o   (response_head_allocated),
+        .head_index_o       (response_head_index),
         .head_data_o        (response_head_data),
         .head_resp_o        (response_head_resp),
         .head_pop_i         (response_pop)
@@ -434,9 +446,11 @@ module axi_lite_rw_cache_ctrl #(
     assign write_probe_enable_o = write_probe_start;
     assign write_probe_index_o = write_index;
     assign S_AXI_RDATA = response_head_valid ? response_head_data :
-                                                  read_probe_hit_data;
-    assign S_AXI_RRESP = response_head_valid ? response_head_resp : 2'b00;
-    assign S_AXI_RVALID = response_head_valid || hit_direct_valid;
+                         hit_direct_valid ? read_probe_hit_data : M_AXI_RDATA;
+    assign S_AXI_RRESP = response_head_valid ? response_head_resp :
+                         miss_direct_valid ? M_AXI_RRESP : 2'b00;
+    assign S_AXI_RVALID = response_head_valid || hit_direct_valid ||
+                          miss_direct_valid;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
