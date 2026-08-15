@@ -486,6 +486,11 @@ module enhanced_bpu #(
             wire [TAGE_INDEX_WIDTH-1:0] upd_idx_in [0:TAGE_TABLE_COUNT-1];
             wire [TAGE_TAG_WIDTH-1:0] upd_tag_in [0:TAGE_TABLE_COUNT-1];
             wire [TAGE_INDEX_WIDTH-1:0] upd_idx [0:TAGE_TABLE_COUNT-1];
+            // This is the value sampled at the update-metadata boundary.
+            // Keeping it explicit lets each table register its own physical
+            // LUTRAM address without inserting a further training cycle.
+            wire [TAGE_INDEX_WIDTH-1:0]
+                upd_idx_capture [0:TAGE_TABLE_COUNT-1];
             wire [TAGE_TAG_WIDTH-1:0] upd_tag [0:TAGE_TABLE_COUNT-1];
             wire [TAGE_ENTRY_WIDTH-1:0] tage_upd_entry [0:TAGE_TABLE_COUNT-1];
             wire [TAGE_TAG_WIDTH-1:0] tage_upd_tag [0:TAGE_TABLE_COUNT-1];
@@ -543,6 +548,11 @@ module enhanced_bpu #(
                      shared_t < TAGE_TABLE_COUNT;
                      shared_t = shared_t + 1) begin : gen_shared_tage_update_read
                     assign upd_idx[shared_t] = upd_idx_state_q;
+                    // The shared form historically sampled table 0 once and
+                    // presented that same four-state value to every table.
+                    // Preserve that exact logical source for each local RAM
+                    // address register below.
+                    assign upd_idx_capture[shared_t] = upd_idx_in[0];
                     assign upd_tag[shared_t] = upd_tag_state_q;
                 end
                 always_ff @(posedge clk) begin
@@ -556,6 +566,8 @@ module enhanced_bpu #(
                     reg [TAGE_INDEX_WIDTH-1:0] upd_idx_state_q;
                     reg [TAGE_TAG_WIDTH-1:0] upd_tag_state_q;
                     assign upd_idx[update_t] = upd_idx_state_q;
+                    assign upd_idx_capture[update_t] =
+                        upd_idx_in[update_t];
                     assign upd_tag[update_t] = upd_tag_state_q;
                     always_ff @(posedge clk) begin
                         upd_idx_state_q <= upd_idx_in[update_t];
@@ -727,6 +739,8 @@ module enhanced_bpu #(
                     {TAGE_ENTRY_WIDTH{1'b0}};
                 wire [TAGE_INDEX_WIDTH-1:0] tage_ram_pred_addr;
                 wire [TAGE_INDEX_WIDTH-1:0] tage_ram_update_addr;
+                wire [TAGE_INDEX_WIDTH-1:0] tage_ram_update_addr_d;
+                reg [TAGE_INDEX_WIDTH-1:0] tage_ram_update_addr_q;
                 wire [TAGE_INDEX_WIDTH-1:0] tage_ram_write_addr;
                 for (genvar ram_addr_bit = 0;
                      ram_addr_bit < TAGE_INDEX_WIDTH;
@@ -735,27 +749,37 @@ module enhanced_bpu #(
                              (ram_addr_bit == (table_t[0] ? 0 : 1))) begin
                         assign tage_ram_pred_addr[ram_addr_bit] =
                             tage_idx[table_t][TAGE_INDEX_WIDTH-1];
-                        assign tage_ram_update_addr[ram_addr_bit] =
-                            upd_idx[table_t][TAGE_INDEX_WIDTH-1];
+                        assign tage_ram_update_addr_d[ram_addr_bit] =
+                            upd_idx_capture[table_t][TAGE_INDEX_WIDTH-1];
                         assign tage_ram_write_addr[ram_addr_bit] =
                             tage_ram_write_idx[TAGE_INDEX_WIDTH-1];
                     end else if ((TAGE_INDEX_WIDTH >= 7) &&
                                  (ram_addr_bit == (TAGE_INDEX_WIDTH - 1))) begin
                         assign tage_ram_pred_addr[ram_addr_bit] =
                             tage_idx[table_t][table_t[0] ? 0 : 1];
-                        assign tage_ram_update_addr[ram_addr_bit] =
-                            upd_idx[table_t][table_t[0] ? 0 : 1];
+                        assign tage_ram_update_addr_d[ram_addr_bit] =
+                            upd_idx_capture[table_t][table_t[0] ? 0 : 1];
                         assign tage_ram_write_addr[ram_addr_bit] =
                             tage_ram_write_idx[table_t[0] ? 0 : 1];
                     end else begin
                         assign tage_ram_pred_addr[ram_addr_bit] =
                             tage_idx[table_t][ram_addr_bit];
-                        assign tage_ram_update_addr[ram_addr_bit] =
-                            upd_idx[table_t][ram_addr_bit];
+                        assign tage_ram_update_addr_d[ram_addr_bit] =
+                            upd_idx_capture[table_t][ram_addr_bit];
                         assign tage_ram_write_addr[ram_addr_bit] =
                             tage_ram_write_idx[ram_addr_bit];
                     end
                 end
+                // The old update-read address was the table permutation of
+                // upd_idx after its clocked assignment.  Capture the same
+                // permutation from the same pre-edge input here, so the RAM
+                // observes the identical value immediately after that edge.
+                // This makes each asynchronous read port local to its table
+                // instead of routing one shared metadata flop to every RAM.
+                always_ff @(posedge clk) begin
+                    tage_ram_update_addr_q <= tage_ram_update_addr_d;
+                end
+                assign tage_ram_update_addr = tage_ram_update_addr_q;
                 wire tage_pred_forward =
                     tage_init_done && tage_wr_q[table_t] &&
                     (tage_wr_idx_q[table_t] == tage_idx[table_t]);

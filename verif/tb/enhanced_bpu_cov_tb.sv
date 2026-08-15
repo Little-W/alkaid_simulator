@@ -357,79 +357,111 @@ module enhanced_bpu_cov_tb;
             case (table_index)
                 0: begin
                     force u_index_fold.gen_tage.tage_idx[0] = p5_tage_force_idx;
-                    force u_index_fold.gen_tage.upd_idx[0] = p5_tage_force_idx;
                     force u_index_fold.gen_tage.gen_tage_table[0].tage_ram_write_idx =
                         p5_tage_force_idx;
                     #1;
                     check32("P5 TAGE table0 prediction address permutation",
                             {25'b0, physical_idx}, {25'b0,
                             u_index_fold.gen_tage.gen_tage_table[0].tage_ram_pred_addr});
-                    check32("P5 TAGE table0 training-read address permutation",
-                            {25'b0, physical_idx}, {25'b0,
-                            u_index_fold.gen_tage.gen_tage_table[0].tage_ram_update_addr});
                     check32("P5 TAGE table0 normal-write address permutation",
                             {25'b0, physical_idx}, {25'b0,
                             u_index_fold.gen_tage.gen_tage_table[0].tage_ram_write_addr});
                     release u_index_fold.gen_tage.tage_idx[0];
-                    release u_index_fold.gen_tage.upd_idx[0];
                     release u_index_fold.gen_tage.gen_tage_table[0].tage_ram_write_idx;
                 end
                 1: begin
                     force u_index_fold.gen_tage.tage_idx[1] = p5_tage_force_idx;
-                    force u_index_fold.gen_tage.upd_idx[1] = p5_tage_force_idx;
                     force u_index_fold.gen_tage.gen_tage_table[1].tage_ram_write_idx =
                         p5_tage_force_idx;
                     #1;
                     check32("P5 TAGE table1 prediction address permutation",
                             {25'b0, physical_idx}, {25'b0,
                             u_index_fold.gen_tage.gen_tage_table[1].tage_ram_pred_addr});
-                    check32("P5 TAGE table1 training-read address permutation",
-                            {25'b0, physical_idx}, {25'b0,
-                            u_index_fold.gen_tage.gen_tage_table[1].tage_ram_update_addr});
                     check32("P5 TAGE table1 normal-write address permutation",
                             {25'b0, physical_idx}, {25'b0,
                             u_index_fold.gen_tage.gen_tage_table[1].tage_ram_write_addr});
                     release u_index_fold.gen_tage.tage_idx[1];
-                    release u_index_fold.gen_tage.upd_idx[1];
                     release u_index_fold.gen_tage.gen_tage_table[1].tage_ram_write_idx;
                 end
                 2: begin
                     force u_index_fold.gen_tage.tage_idx[2] = p5_tage_force_idx;
-                    force u_index_fold.gen_tage.upd_idx[2] = p5_tage_force_idx;
                     force u_index_fold.gen_tage.gen_tage_table[2].tage_ram_write_idx =
                         p5_tage_force_idx;
                     #1;
                     check32("P5 TAGE table2 prediction address permutation",
                             {25'b0, physical_idx}, {25'b0,
                             u_index_fold.gen_tage.gen_tage_table[2].tage_ram_pred_addr});
-                    check32("P5 TAGE table2 training-read address permutation",
-                            {25'b0, physical_idx}, {25'b0,
-                            u_index_fold.gen_tage.gen_tage_table[2].tage_ram_update_addr});
                     check32("P5 TAGE table2 normal-write address permutation",
                             {25'b0, physical_idx}, {25'b0,
                             u_index_fold.gen_tage.gen_tage_table[2].tage_ram_write_addr});
                     release u_index_fold.gen_tage.tage_idx[2];
-                    release u_index_fold.gen_tage.upd_idx[2];
                     release u_index_fold.gen_tage.gen_tage_table[2].tage_ram_write_idx;
                 end
                 default: begin
                     force u_index_fold.gen_tage.tage_idx[3] = p5_tage_force_idx;
-                    force u_index_fold.gen_tage.upd_idx[3] = p5_tage_force_idx;
                     force u_index_fold.gen_tage.gen_tage_table[3].tage_ram_write_idx =
                         p5_tage_force_idx;
                     #1;
                     check32("P5 TAGE table3 prediction address permutation",
                             {25'b0, physical_idx}, {25'b0,
                             u_index_fold.gen_tage.gen_tage_table[3].tage_ram_pred_addr});
-                    check32("P5 TAGE table3 training-read address permutation",
-                            {25'b0, physical_idx}, {25'b0,
-                            u_index_fold.gen_tage.gen_tage_table[3].tage_ram_update_addr});
                     check32("P5 TAGE table3 normal-write address permutation",
                             {25'b0, physical_idx}, {25'b0,
                             u_index_fold.gen_tage.gen_tage_table[3].tage_ram_write_addr});
                     release u_index_fold.gen_tage.tage_idx[3];
-                    release u_index_fold.gen_tage.upd_idx[3];
                     release u_index_fold.gen_tage.gen_tage_table[3].tage_ram_write_idx;
+                end
+            endcase
+        end
+    endtask
+
+    // The training-read port samples the table-local physical address at the
+    // same edge as the logical update index.  Check all relevant four-state
+    // values after that edge; forcing upd_idx itself would bypass this state
+    // boundary and could not detect an accidental extra training cycle.
+    task automatic check_p5_tage_update_read_address(
+        input integer table_index,
+        input logic [6:0] logical_idx,
+        input logic [6:0] physical_idx
+    );
+        begin
+            p5_tage_force_idx = logical_idx;
+            case (table_index)
+                0: force u_index_fold.gen_tage.upd_idx_capture[0] =
+                    p5_tage_force_idx;
+                1: force u_index_fold.gen_tage.upd_idx_capture[1] =
+                    p5_tage_force_idx;
+                2: force u_index_fold.gen_tage.upd_idx_capture[2] =
+                    p5_tage_force_idx;
+                default: force u_index_fold.gen_tage.upd_idx_capture[3] =
+                    p5_tage_force_idx;
+            endcase
+            @(posedge clk);
+            #1;
+            case (table_index)
+                0: begin
+                    check32("P5 TAGE table0 training-read address permutation",
+                            {25'b0, physical_idx}, {25'b0,
+                            u_index_fold.gen_tage.gen_tage_table[0].tage_ram_update_addr});
+                    release u_index_fold.gen_tage.upd_idx_capture[0];
+                end
+                1: begin
+                    check32("P5 TAGE table1 training-read address permutation",
+                            {25'b0, physical_idx}, {25'b0,
+                            u_index_fold.gen_tage.gen_tage_table[1].tage_ram_update_addr});
+                    release u_index_fold.gen_tage.upd_idx_capture[1];
+                end
+                2: begin
+                    check32("P5 TAGE table2 training-read address permutation",
+                            {25'b0, physical_idx}, {25'b0,
+                            u_index_fold.gen_tage.gen_tage_table[2].tage_ram_update_addr});
+                    release u_index_fold.gen_tage.upd_idx_capture[2];
+                end
+                default: begin
+                    check32("P5 TAGE table3 training-read address permutation",
+                            {25'b0, physical_idx}, {25'b0,
+                            u_index_fold.gen_tage.gen_tage_table[3].tage_ram_update_addr});
+                    release u_index_fold.gen_tage.upd_idx_capture[3];
                 end
             endcase
         end
@@ -482,6 +514,9 @@ module enhanced_bpu_cov_tb;
                                                                    logical_idx);
                             check_p5_tage_ram_ports(table_index, logical_idx,
                                                     physical_idx);
+                            check_p5_tage_update_read_address(table_index,
+                                                              logical_idx,
+                                                              physical_idx);
                         end
                     end
                 end
