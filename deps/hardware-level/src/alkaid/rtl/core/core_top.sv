@@ -921,8 +921,7 @@ module core_top #(
             (exu_lsu_hot_cache_meta_fill_beat_o),
         .exu_mul_bypass_valid_i(
             (PIPELINE_STAGES == 3) ? 1'b0 :
-            (exu_mul_bypass_valid_o &&
-             (exu_mul_reg_waddr_o != `ZeroReg))),
+            exu_mul_bypass_valid_o),
         .exu_mul_bypass_commit_id_i(exu_mul_bypass_commit_id_o),
         // HDU输出信号
         .hazard_stall_o       (dispatch_stall_flag_o),

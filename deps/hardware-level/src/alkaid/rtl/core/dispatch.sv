@@ -2252,10 +2252,10 @@ module dispatch #(
     assign mul_commit_id_o = commit_id_o;
     assign div_commit_id_o = commit_id_o;
 
-    // 目的寄存器为 x0 的指令仍可使用执行和访存数据通路，但不产生架构写回，因此任何流水配置都不为其分配槽位。
-    // 否则延迟到达的零地址完成可能携带已经被后续指令复用的编号，并错误清除新分配的依赖状态。
-    wire issue_scoreboard_we =
-        issue_reg_we_raw && (issue_reg_waddr != `ZeroReg);
+    // IDU 的 reg_we 已在唯一译码边界排除 x0；等待槽只保存并回放该位。
+    // 直接复用它可保留“x0 不分配”语义，并避免在 HDU 分配入口再次建立
+    // 五位零比较，把写回编号反馈到全部记分牌状态端点。
+    wire issue_scoreboard_we = issue_reg_we_raw;
     // P3 将译码请求直接送入 EXU，即使记分牌发射条件为真，异常或较早跳转修正也可能在当前周期取消请求
     // 因此不能为 EXU 未接收的操作保留传输编号有效状态
     // 当前 JAL 和 JALR 是例外，它们自身的非异常跳转修正在当前周期置位，链接结果必须保留分配
