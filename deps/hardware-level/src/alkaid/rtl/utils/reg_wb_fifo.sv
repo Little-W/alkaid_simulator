@@ -117,38 +117,30 @@ module reg_wb_fifo #(
             assign waddr_o = fifo0_waddr;
             assign commit_id_o = fifo0_commit_id;
         end else begin : gen_depth2
-            // 深度为二的 ALU 写回 FIFO 将两个存储槽实现为显式记录寄存器，
-            // 保留原环形指针协议，同时避免 LUTRAM 写数据端落在写回关键路径上。
+            // 深度为二的 ALU 写回 FIFO 使用浅层存储器保存记录，无需每次移动 39 位队首寄存器
+            // 环形指针在读取存储器时选择队首，同时维持 FIFO 顺序
             localparam int unsigned FIFO_DATA_WIDTH =
                 `REG_DATA_WIDTH + `REG_ADDR_WIDTH + `COMMIT_ID_WIDTH;
 
-            reg [FIFO_DATA_WIDTH-1:0] fifo_slot0_q;
-            reg [FIFO_DATA_WIDTH-1:0] fifo_slot1_q;
+            // 深度为二的 FIFO 使用该存储编码，使 Vivado 将写回记录实现为 LUTRAM
+            // 这样无需用独立选择器驱动一组触发器保存写回记录
+            (* ram_style = "distributed" *)
+            reg [FIFO_DATA_WIDTH-1:0] fifo_mem [0:1];
             reg                        read_ptr_q;
             reg                        write_ptr_q;
             reg [1:0]                  count_q;
-            reg [FIFO_DATA_WIDTH-1:0] fifo_head;
 
             wire accept_push = push && ((!pop && !full) || (pop && !empty));
             wire accept_pop  = pop && !empty;
-            wire [FIFO_DATA_WIDTH-1:0] push_record =
-                {commit_id_i, waddr_i, wdata_i};
 
-            // 两条数据记录无需复位；empty 时不会被接收端消费。普通 case 只在
-            // 写指针确定时更新相应槽，保持原数组对未知地址不写入的行为。
+            // 深度二数据阵列只在成功入队时写入，读端始终指向最早元素
             always_ff @(posedge clk) begin
                 if (accept_push) begin
-                    case (write_ptr_q)
-                        1'b0: fifo_slot0_q <= push_record;
-                        1'b1: fifo_slot1_q <= push_record;
-                        default: begin
-                        end
-                    endcase
+                    fifo_mem[write_ptr_q] <= {commit_id_i, waddr_i, wdata_i};
                 end
             end
 
-            // 指针和计数器保持原接受条件与更新顺序；同拍出队、入队时两个
-            // 指针一起推进，下一拍仍由读指针指向最早记录。
+            // 两个指针和计数器共同维护空满状态，允许同拍取出并补入一条记录
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     read_ptr_q  <= 1'b0;
@@ -175,16 +167,7 @@ module reg_wb_fifo #(
             assign empty = (count_q == 2'd0);
             assign count = count_q;
 
-            // 使用普通 case 保留存储器在未知读地址时返回 X 的行为。
-            always_comb begin
-                case (read_ptr_q)
-                    1'b0: fifo_head = fifo_slot0_q;
-                    1'b1: fifo_head = fifo_slot1_q;
-                    default: fifo_head = {FIFO_DATA_WIDTH{1'bx}};
-                endcase
-            end
-
-            assign {commit_id_o, waddr_o, wdata_o} = fifo_head;
+            assign {commit_id_o, waddr_o, wdata_o} = fifo_mem[read_ptr_q];
         end
     endgenerate
 
