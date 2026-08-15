@@ -480,9 +480,10 @@ module core_top #(
     wire bpu_cond_recovery_valid = ENABLE_BPU_ENHANCED && !ENABLE_C &&
                                    dispatch_direct_cond;
     wire inst_valid = (ctrl_stall_flag_o == 0);
-    // ALU 旁路释放条件与 EXU 结果写使能一致
+    // ALU 旁路释放条件要求 EXU 结果有效且具有架构目的寄存器
     // 即使 WBU 施加背压，处于 stall 的流水级仍保留该结果，因此结果寄存器仍可更新
-    assign exu_alu_bypass_valid = exu_alu_reg_we_o;
+    assign exu_alu_bypass_valid =
+        exu_alu_reg_we_o && (exu_alu_reg_waddr_o != `ZeroReg);
     wire inst_exu_valid = dispatch_inst_valid_o && !dispatch_sys_op_nop;
     wire inst_clint_valid = dispatch_inst_valid_o && !dis_is_pred_branch_o;
     wire jump_addr_valid = (dispatch_req_bjp && dispatch_bjp_op_jal) || exu_jump_flag_o;
@@ -880,12 +881,14 @@ module core_top #(
         .exu_alu_bypass_data_i(exu_alu_reg_wdata_o),
         .exu_alu_agu_forward_valid_i(
             (PIPELINE_STAGES == 3) ? 1'b0 :
-            exu_alu_agu_forward_valid_o),
+            (exu_alu_agu_forward_valid_o &&
+             (exu_alu_reg_waddr_o != `ZeroReg))),
         .exu_alu_agu_forward_data_i(
             (PIPELINE_STAGES == 3) ? {`BUS_ADDR_WIDTH{1'b0}} :
             exu_alu_agu_forward_data_o),
         .exu_lsu_bypass_valid_i(
-            (PIPELINE_STAGES == 3) ? 1'b0 : exu_lsu_reg_we_o),
+            (PIPELINE_STAGES == 3) ? 1'b0 :
+            (exu_lsu_reg_we_o && (exu_lsu_reg_waddr_o != `ZeroReg))),
         .exu_lsu_bypass_hot_valid_i(
             (PIPELINE_STAGES == 3) ? 1'b0 :
             exu_lsu_bypass_hot_valid_o),
@@ -920,7 +923,8 @@ module core_top #(
             (exu_lsu_hot_cache_meta_fill_beat_o),
         .exu_mul_bypass_valid_i(
             (PIPELINE_STAGES == 3) ? 1'b0 :
-            exu_mul_bypass_valid_o),
+            (exu_mul_bypass_valid_o &&
+             (exu_mul_reg_waddr_o != `ZeroReg))),
         .exu_mul_bypass_commit_id_i(exu_mul_bypass_commit_id_o),
         // HDU输出信号
         .hazard_stall_o       (dispatch_stall_flag_o),

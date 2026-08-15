@@ -573,7 +573,8 @@ module dispatch #(
     // 发射级保留该条件，使本拍旁路与热缓存查询在同一周期完成
     wire lsu_hot_bypass_valid_local =
         ENABLE_LSU_HOT_CACHE && lsu_hot_cache_hit_o &&
-        lsu_hot_cache_ready_i && !int_assert_i;
+        lsu_hot_cache_ready_i && !int_assert_i &&
+        (pipe_reg_waddr_o != `ZeroReg);
 
     // DTCM 和普通响应保留原有优先级；热命中只在两者都不存在时成为
     // 本拍的 LSU 旁路来源，提交编号选择和有效位使用同一优先顺序，避免
@@ -2240,11 +2241,10 @@ module dispatch #(
     assign mul_commit_id_o = commit_id_o;
     assign div_commit_id_o = commit_id_o;
 
-    // 目的寄存器为 x0 的跳转仍使用 ALU 数据通路，但不产生架构写回，因此直连三级记分牌不为其分配槽位
-    // 否则延迟到达的零地址完成可能与跳转修正后已经复用的槽位混淆
+    // 目的寄存器为 x0 的指令仍可使用执行和访存数据通路，但不产生架构写回，因此任何流水配置都不为其分配槽位。
+    // 否则延迟到达的零地址完成可能携带已经被后续指令复用的编号，并错误清除新分配的依赖状态。
     wire issue_scoreboard_we =
-        issue_reg_we_raw &&
-        ((PIPELINE_STAGES != 3) || (issue_reg_waddr != `ZeroReg));
+        issue_reg_we_raw && (issue_reg_waddr != `ZeroReg);
     // P3 将译码请求直接送入 EXU，即使记分牌发射条件为真，异常或较早跳转修正也可能在当前周期取消请求
     // 因此不能为 EXU 未接收的操作保留传输编号有效状态
     // 当前 JAL 和 JALR 是例外，它们自身的非异常跳转修正在当前周期置位，链接结果必须保留分配
@@ -2314,6 +2314,11 @@ module dispatch #(
             if (exu_lsu_bypass_valid_i &&
                 !(commit_valid_i && (commit_id_i == exu_lsu_bypass_commit_id_i))) begin
                 agu_forward_valid[exu_lsu_bypass_commit_id_i] <= 1'b1;
+            end
+            // 深流水的新分配可能复用未分配 x0 访存请求携带的空闲编号。
+            // 分配清除必须晚于旧执行结果置位，保证新一代编号不会读取上一请求的地址旁路数据。
+            if ((PIPELINE_STAGES != 3) && hdu_inst_we_en) begin
+                agu_forward_valid[hdu_long_inst_id] <= 1'b0;
             end
         end
     end

@@ -578,7 +578,10 @@ module wbu #(
         reg_waddr_r = non_lsu_reg_waddr;
         commit_id_r = non_lsu_commit_id;
         reg_we_r = non_lsu_owner_match;
-        commit_valid_sel = non_lsu_valid;
+        // x0 结果没有记分牌分配，不得把执行单元携带的空闲编号作为完成事件发布。
+        // 非零目的寄存器即使因 WAW 被禁止写回，仍需发布完成事件以释放其旧分配。
+        commit_valid_sel = non_lsu_valid &&
+                           (non_lsu_reg_waddr != `ZeroReg);
         wb_src_sel_r = non_lsu_src_sel;
 
         if (lsu_active) begin
@@ -587,7 +590,7 @@ module wbu #(
             commit_id_r = lsu_reg_hot_we_i ?
                           lsu_hot_commit_id_i : lsu_pending_commit_id_i;
             reg_we_r = lsu_owner_match;
-            commit_valid_sel = 1'b1;
+            commit_valid_sel = (reg_waddr_r != `ZeroReg);
             wb_src_sel_r = WB_SRC_LSU;
         end
     end

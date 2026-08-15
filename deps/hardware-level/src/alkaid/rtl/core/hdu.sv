@@ -283,6 +283,17 @@ module hdu #(
     // 普通 AXI 和 DTCM 结果已经与当前 WBU 对齐；热缓存结果只参与本拍操作数旁路
     wire lsu_bypass_commit_same = lsu_load_bypass_commit_now_i &&
         commit_valid_i && (lsu_load_bypass_id_i == commit_id_i);
+    // 只有当前有效槽位或同拍新分配才能声明执行结果所有权。
+    // x0 指令没有分配，其完成接口携带的空闲编号不得污染后来复用该编号的依赖来源类别。
+    wire lsu_bypass_has_owner =
+        (fifo_valid[lsu_load_bypass_id_i] &&
+         (fifo_rd_addr[lsu_load_bypass_id_i] != `ZeroReg)) ||
+        (sidecar_alloc_valid &&
+         (commit_id_o == lsu_load_bypass_id_i));
+    wire mul_bypass_has_owner =
+        (fifo_valid[mul_bypass_id_i] &&
+         (fifo_rd_addr[mul_bypass_id_i] != `ZeroReg)) ||
+        (sidecar_alloc_valid && (commit_id_o == mul_bypass_id_i));
     // 提交编号始终从宽依赖查询中移除
     // 只有已寄存的普通 AXI 或 DTCM
     // 结果与当前 WBU 同编号时，才在各源操作数的本地 LSU 就绪判断中恢复可见性
@@ -557,11 +568,12 @@ module hdu #(
         // 该副本会把完成有效状态反馈到宽记分牌；独立或替代写回接口关闭时，保留原有写回来源跟踪即可
         if (!LSU_BYPASS_COMMITS_NEXT_CYCLE &&
             lsu_load_bypass_i &&
+            lsu_bypass_has_owner &&
             !(commit_valid_i && (commit_id_i == lsu_load_bypass_id_i))) begin
             lsu_bank_owner_oh_n = id_to_onehot(lsu_load_bypass_id_i);
         end
 
-        if (mul_bypass_i &&
+        if (mul_bypass_i && mul_bypass_has_owner &&
             !(commit_valid_i && (commit_id_i == mul_bypass_id_i))) begin
             mul_bank_owner_oh_n = id_to_onehot(mul_bypass_id_i);
         end
