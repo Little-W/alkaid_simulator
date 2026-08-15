@@ -17,6 +17,11 @@ if {![string is integer -strict $jobs] || $jobs < 1} {
     error "Vivado thread count must be a positive integer, got '$jobs'"
 }
 
+# Keep managed implementation hooks alongside this launcher.  They are copied
+# into each project below so an exported project retains the exact physical
+# optimization policy that produced its bitstream.
+set alkaid_launch_run_tool_dir [file dirname [file normalize [info script]]]
+
 # `launch_runs -jobs` only bounds concurrent project runs.  Synthesis,
 # implementation and timing analysis have their own internal worker pool, so
 # bind it explicitly as well.  Keep the same value for both controls.
@@ -220,7 +225,109 @@ proc configure_synth_run {run_name} {
     set_run_property_if_present $run_obj {STEPS.SYNTH_DESIGN.ARGS.MORE OPTIONS} $define_opts
 }
 
-proc configure_impl_run {run_name} {
+proc alkaid_managed_impl_hook_names {} {
+    return [list \
+        vivado_alkaid_soc_marginal_fanout_common.tcl \
+        vivado_alkaid_soc_marginal_fanout_pre.tcl \
+        vivado_alkaid_soc_marginal_fanout_post.tcl]
+}
+
+proc alkaid_add_utils_file {utils_fileset file_path} {
+    set existing [get_files -quiet -of_objects $utils_fileset $file_path]
+    if {[llength $existing] > 0} {
+        return
+    }
+    if {[catch {add_files -fileset [get_property NAME $utils_fileset] \
+            -norecurse $file_path} message]} {
+        error "Could not add managed Vivado hook $file_path to utils_1: $message"
+    }
+}
+
+proc alkaid_install_managed_impl_hooks {project_path} {
+    global alkaid_launch_run_tool_dir
+
+    set utils_filesets [get_filesets -quiet utils_1]
+    if {[llength $utils_filesets] != 1} {
+        error "Expected exactly one utils_1 fileset for managed Vivado hooks, found [llength $utils_filesets]"
+    }
+    set utils_fileset [lindex $utils_filesets 0]
+    set project_dir [file dirname [file normalize $project_path]]
+    set hook_dir [file join $project_dir alkaid_vivado_hooks]
+    if {[catch {file mkdir $hook_dir} message]} {
+        error "Could not create managed Vivado hook directory $hook_dir: $message"
+    }
+
+    array set installed_hooks {}
+    foreach hook_name [alkaid_managed_impl_hook_names] {
+        set source_path [file join $alkaid_launch_run_tool_dir $hook_name]
+        if {![file isfile $source_path]} {
+            error "Managed Vivado hook is missing: $source_path"
+        }
+        set installed_path [file join $hook_dir $hook_name]
+        if {[catch {file copy -force $source_path $installed_path} message]} {
+            error "Could not install managed Vivado hook $installed_path: $message"
+        }
+        alkaid_add_utils_file $utils_fileset $installed_path
+        set installed_hooks($hook_name) [file normalize $installed_path]
+    }
+    return [array get installed_hooks]
+}
+
+proc alkaid_set_managed_impl_hook {run_obj property_name hook_path} {
+    if {[lsearch -exact [list_property $run_obj] $property_name] < 0} {
+        error "Vivado run [get_property NAME $run_obj] does not support required hook property $property_name"
+    }
+    set existing [string trim [get_property $property_name $run_obj]]
+    set expected [file normalize $hook_path]
+    if {$existing ne "" && [file normalize $existing] ne $expected} {
+        error "Refusing to replace existing $property_name hook '$existing' on [get_property NAME $run_obj]; preserve or merge it explicitly before enabling the managed fanout hook"
+    }
+    if {[catch {set_property $property_name $expected $run_obj} message]} {
+        error "Could not set $property_name on [get_property NAME $run_obj]: $message"
+    }
+    puts "Set [get_property NAME $run_obj] $property_name = $expected"
+}
+
+proc alkaid_clear_managed_impl_hook {run_obj property_name hook_path} {
+    if {[lsearch -exact [list_property $run_obj] $property_name] < 0} {
+        return
+    }
+    set existing [string trim [get_property $property_name $run_obj]]
+    if {$existing eq "" || [file normalize $existing] ne [file normalize $hook_path]} {
+        return
+    }
+    if {[catch {reset_property $property_name $run_obj} message]} {
+        error "Could not clear managed $property_name hook on [get_property NAME $run_obj]: $message"
+    }
+    puts "Cleared managed [get_property NAME $run_obj] $property_name hook"
+}
+
+proc configure_marginal_fanout_hooks {run_obj project_path enable} {
+    array set hooks [alkaid_install_managed_impl_hooks $project_path]
+    set pre_property STEPS.PHYS_OPT_DESIGN.TCL.PRE
+    set post_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.TCL.PRE
+
+    if {!$enable} {
+        # A caller that disables either normal physopt stage should not retain
+        # this paired optimization from an earlier project invocation.  Leave
+        # unrelated user hooks untouched.
+        alkaid_clear_managed_impl_hook $run_obj $pre_property \
+            $hooks(vivado_alkaid_soc_marginal_fanout_pre.tcl)
+        alkaid_clear_managed_impl_hook $run_obj $post_property \
+            $hooks(vivado_alkaid_soc_marginal_fanout_post.tcl)
+        return
+    }
+
+    # Vivado exposes one pre-hook per step.  Do not silently replace a user
+    # hook: failing before launch preserves the existing flow state instead of
+    # changing it behind the user's back.
+    alkaid_set_managed_impl_hook $run_obj $pre_property \
+        $hooks(vivado_alkaid_soc_marginal_fanout_pre.tcl)
+    alkaid_set_managed_impl_hook $run_obj $post_property \
+        $hooks(vivado_alkaid_soc_marginal_fanout_post.tcl)
+}
+
+proc configure_impl_run {run_name project_path} {
     set run_obj [get_runs -quiet $run_name]
     if {[llength $run_obj] == 0} {
         return
@@ -254,6 +361,11 @@ proc configure_impl_run {run_name} {
     } else {
         set_run_property_if_present $run_obj STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED false
     }
+
+    # The hook only supplements the existing pre- and post-route physical
+    # optimization stages; it does not create a hidden alternative flow.
+    configure_marginal_fanout_hooks $run_obj $project_path \
+        [expr {$phys_opt_directive ne "" && $post_route_phys_opt_directive ne ""}]
 }
 
 proc alkaid_soc_ip_synth_run_complete {project_path} {
@@ -483,7 +595,7 @@ if {$run_name eq "synth_1"} {
 }
 
 if {$run_name eq "impl_1"} {
-    configure_impl_run impl_1
+    configure_impl_run impl_1 $project_path
 }
 
 if {[catch {launch_selected_run $run_name $to_step $jobs} launch_msg]} {
