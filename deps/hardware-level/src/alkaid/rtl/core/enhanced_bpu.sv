@@ -637,6 +637,7 @@ module enhanced_bpu #(
             // 训练寄存器只保存其余写入字段，不改变写入周期或同地址前递
             reg [TAGE_VALID_LSB-1:0]
                 tage_wr_payload_q [0:TAGE_TABLE_COUNT-1];
+            reg [TAGE_TABLE_COUNT-1:0] tage_wr_alloc_q;
             wire [TAGE_ENTRY_WIDTH-1:0]
                 tage_wr_entry_q [0:TAGE_TABLE_COUNT-1];
             assign provider_wr_sel =
@@ -718,15 +719,32 @@ module enhanced_bpu #(
                     alloc_sel[table_t] ? alloc_wr_entry :
                     provider_wr_sel[table_t] ? provider_wr_entry :
                     tage_upd_entry[table_t];
+                wire [1:0] tage_wr_nonalloc_useful =
+                    provider_wr_sel[table_t] ? provider_wr_useful :
+                    tage_upd_useful[table_t];
+                wire [1:0] tage_wr_useful_q =
+                    tage_wr_alloc_q[table_t] ? 2'b00 :
+                    tage_wr_payload_q[table_t][TAGE_USEFUL_LSB +: 2];
 
                 // 本块每拍捕获待写入字段，只有对应 tage_wr_q 为高时才写入 RAM
                 // 非阻塞赋值使 RAM 在时钟沿使用上一拍锁存的字段，并与 tage_wr_q 对齐
+                // 分配选择单独跨过该边界，避免其恒零 useful 值被映射到同步复位端
                 always_ff @(posedge clk) begin
-                    tage_wr_payload_q[table_t] <=
-                        tage_wr_entry[table_t][TAGE_VALID_LSB-1:0];
+                    tage_wr_payload_q[table_t] <= {
+                        tage_wr_entry[table_t][TAGE_VALID_LSB-1:
+                                               TAGE_USEFUL_LSB+2],
+                        tage_wr_nonalloc_useful,
+                        tage_wr_entry[table_t][TAGE_USEFUL_LSB-1:0]
+                    };
+                    tage_wr_alloc_q[table_t] <= alloc_sel[table_t];
                 end
-                assign tage_wr_entry_q[table_t] =
-                    {tage_wr_q[table_t], tage_wr_payload_q[table_t]};
+                assign tage_wr_entry_q[table_t] = {
+                    tage_wr_q[table_t],
+                    tage_wr_payload_q[table_t][TAGE_VALID_LSB-1:
+                                               TAGE_USEFUL_LSB+2],
+                    tage_wr_useful_q,
+                    tage_wr_payload_q[table_t][TAGE_USEFUL_LSB-1:0]
+                };
 
                 // 单表配置只保留当前预测和训练所需的两个异步读端
                 // 初始化写入和相同地址的前递在 RAM 外部完成，训练控制不进入 RAM 接口
