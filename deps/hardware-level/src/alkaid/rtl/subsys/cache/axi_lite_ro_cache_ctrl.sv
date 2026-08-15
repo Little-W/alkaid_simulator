@@ -113,42 +113,38 @@ module axi_lite_ro_cache_ctrl #(
     logic [TAG_WIDTH-1:0] probe_tag_q;
     logic [RESPONSE_INDEX_WIDTH-1:0] probe_response_index_q;
     logic probe_response_is_head_q;
-    logic probe_hit_q;
-    logic [WAY_INDEX_WIDTH-1:0] probe_hit_way_q;
-    logic [WAY_INDEX_WIDTH-1:0] probe_fill_way_q;
-    logic probe_invalid_found_q;
-    logic [C_AXI_DATA_WIDTH-1:0] probe_hit_data_q;
-    logic request_hit;
-    logic [WAY_INDEX_WIDTH-1:0] request_hit_way;
-    logic [WAY_INDEX_WIDTH-1:0] request_fill_way;
-    logic request_invalid_found;
-    logic [CACHE_WAYS-1:0] request_hit_vec;
-    logic [C_AXI_DATA_WIDTH-1:0] request_hit_data;
+    logic [CACHE_WAYS-1:0] probe_tag_match_q;
+    logic [CACHE_WAYS-1:0] probe_read_valids_q;
+    logic [CACHE_WAYS*C_AXI_DATA_WIDTH-1:0] probe_read_data_q;
+    logic probe_hit;
+    logic [WAY_INDEX_WIDTH-1:0] probe_hit_way;
+    logic [WAY_INDEX_WIDTH-1:0] probe_fill_way;
+    logic probe_invalid_found;
+    logic [CACHE_WAYS-1:0] probe_hit_vec;
+    logic [C_AXI_DATA_WIDTH-1:0] probe_hit_data;
     always_comb begin
-        request_hit = 1'b0;
-        request_hit_way = '0;
-        request_fill_way = (CACHE_WAYS == 1) ? '0 :
-            WAY_INDEX_WIDTH'(replacement_way_q[request_index]);
-        request_invalid_found = 1'b0;
-        request_hit_vec = '0;
-        request_hit_data = cache_read_data_i[0 +: C_AXI_DATA_WIDTH];
+        probe_hit = 1'b0;
+        probe_hit_way = '0;
+        probe_fill_way = (CACHE_WAYS == 1) ? '0 :
+            WAY_INDEX_WIDTH'(replacement_way_q[probe_index_q]);
+        probe_invalid_found = 1'b0;
+        probe_hit_vec = '0;
+        probe_hit_data = probe_read_data_q[0 +: C_AXI_DATA_WIDTH];
         for (int way = 0; way < CACHE_WAYS; way = way + 1) begin
-            if (!request_invalid_found && !cache_read_valids_i[way]) begin
-                request_fill_way = WAY_INDEX_WIDTH'(way);
-                request_invalid_found = 1'b1;
+            if (!probe_invalid_found && !probe_read_valids_q[way]) begin
+                probe_fill_way = WAY_INDEX_WIDTH'(way);
+                probe_invalid_found = 1'b1;
             end
-            if (request_cacheable && cache_operational &&
-                cache_read_valids_i[way] &&
-                (cache_read_tags_i[way*TAG_WIDTH +: TAG_WIDTH] ==
-                 request_tag)) begin
-                request_hit_vec[way] = 1'b1;
-                request_hit_way = WAY_INDEX_WIDTH'(way);
-                request_hit_data =
-                    cache_read_data_i[way*C_AXI_DATA_WIDTH +:
+            if (probe_fill_allowed_q &&
+                probe_read_valids_q[way] && probe_tag_match_q[way]) begin
+                probe_hit_vec[way] = 1'b1;
+                probe_hit_way = WAY_INDEX_WIDTH'(way);
+                probe_hit_data =
+                    probe_read_data_q[way*C_AXI_DATA_WIDTH +:
                                       C_AXI_DATA_WIDTH];
             end
         end
-        request_hit = |request_hit_vec;
+        probe_hit = |probe_hit_vec;
     end
 
     wire miss_fifo_empty;
@@ -172,10 +168,10 @@ module axi_lite_ro_cache_ctrl #(
     logic [RESPONSE_INDEX_WIDTH-1:0] hit_deferred_index_q;
     logic [C_AXI_DATA_WIDTH-1:0] hit_deferred_data_q;
 
-    wire miss_start = probe_pending_q && !probe_hit_q &&
+    wire miss_start = probe_pending_q && !probe_hit &&
                       miss_fifo_enqueue_ready;
     wire probe_complete = probe_pending_q &&
-                          (probe_hit_q || miss_fifo_enqueue_ready);
+                          (probe_hit || miss_fifo_enqueue_ready);
     wire probe_ready = !probe_pending_q || probe_complete;
     wire request_accept = request_valid && probe_ready &&
                           response_allocate_ready &&
@@ -199,7 +195,7 @@ module axi_lite_ro_cache_ctrl #(
         .enqueue_cacheable_i       (probe_fill_allowed_q),
         .enqueue_index_i           (probe_index_q),
         .enqueue_tag_i             (probe_tag_q),
-        .enqueue_way_i             (probe_fill_way_q),
+        .enqueue_way_i             (probe_fill_way),
         .enqueue_response_index_i  (probe_response_index_q),
         .empty_o                   (miss_fifo_empty),
         .issue_ar_o                ({M_AXI_ARADDR, M_AXI_ARPROT}),
@@ -224,12 +220,12 @@ module axi_lite_ro_cache_ctrl #(
     assign cache_fill_tag_o = miss_head_tag;
     assign cache_fill_way_o = miss_head_way;
 
-    wire hit_direct_valid = probe_pending_q && probe_hit_q &&
+    wire hit_direct_valid = probe_pending_q && probe_hit &&
                             !response_head_valid &&
                             probe_response_is_head_q;
     wire response_pop = S_AXI_RVALID && S_AXI_RREADY;
     wire hit_direct_pop = hit_direct_valid && S_AXI_RREADY;
-    wire hit_capture = probe_pending_q && probe_hit_q && !hit_direct_pop;
+    wire hit_capture = probe_pending_q && probe_hit && !hit_direct_pop;
     assign M_AXI_RREADY = miss_fifo_response_valid;
     assign miss_response = M_AXI_RVALID && M_AXI_RREADY;
     wire hit_collision = hit_capture && miss_response;
@@ -242,7 +238,7 @@ module axi_lite_ro_cache_ctrl #(
         hit_deferred_valid_q ? hit_deferred_index_q :
         probe_response_index_q;
     wire [C_AXI_DATA_WIDTH-1:0] response_hit_write_data =
-        hit_deferred_valid_q ? hit_deferred_data_q : probe_hit_data_q;
+        hit_deferred_valid_q ? hit_deferred_data_q : probe_hit_data;
 
     axi_lite_cache_response_fifo #(
         .DEPTH      (OUTSTANDING_DEPTH),
@@ -272,7 +268,7 @@ module axi_lite_ro_cache_ctrl #(
     assign cache_read_enable_o = 1'b1;
     assign cache_read_index_o = request_index;
     assign S_AXI_RDATA = response_head_valid ? response_head_data :
-                                                  probe_hit_data_q;
+                                                  probe_hit_data;
     assign S_AXI_RRESP = response_head_valid ? response_head_resp : 2'b00;
     assign S_AXI_RVALID = response_head_valid || hit_direct_valid;
 
@@ -288,7 +284,7 @@ module axi_lite_ro_cache_ctrl #(
             if (hit_collision) begin
                 hit_deferred_valid_q <= 1'b1;
                 hit_deferred_index_q <= probe_response_index_q;
-                hit_deferred_data_q <= probe_hit_data_q;
+                hit_deferred_data_q <= probe_hit_data;
             end
         end
     end
@@ -325,11 +321,9 @@ module axi_lite_ro_cache_ctrl #(
             probe_tag_q <= '0;
             probe_response_index_q <= '0;
             probe_response_is_head_q <= 1'b0;
-            probe_hit_q <= 1'b0;
-            probe_hit_way_q <= '0;
-            probe_fill_way_q <= '0;
-            probe_invalid_found_q <= 1'b0;
-            probe_hit_data_q <= '0;
+            probe_tag_match_q <= '0;
+            probe_read_valids_q <= '0;
+            probe_read_data_q <= '0;
         end else begin
             if (invalidate_i) begin
                 probe_fill_allowed_q <= 1'b0;
@@ -349,11 +343,13 @@ module axi_lite_ro_cache_ctrl #(
                 probe_tag_q <= request_tag;
                 probe_response_index_q <= response_allocate_index;
                 probe_response_is_head_q <= response_allocate_is_head;
-                probe_hit_q <= request_hit;
-                probe_hit_way_q <= request_hit_way;
-                probe_fill_way_q <= request_fill_way;
-                probe_invalid_found_q <= request_invalid_found;
-                probe_hit_data_q <= request_hit_data;
+                for (int way = 0; way < CACHE_WAYS; way = way + 1) begin
+                    probe_tag_match_q[way] <=
+                        cache_read_tags_i[way*TAG_WIDTH +: TAG_WIDTH] ==
+                        request_tag;
+                end
+                probe_read_valids_q <= cache_read_valids_i;
+                probe_read_data_q <= cache_read_data_i;
             end
         end
     end
@@ -373,12 +369,12 @@ module axi_lite_ro_cache_ctrl #(
     end
 
     wire replacement_write = (CACHE_WAYS == 2) &&
-                             ((probe_pending_q && probe_hit_q) ||
+                             ((probe_pending_q && probe_hit) ||
                               cache_fill_enable_o);
     wire [INDEX_WIDTH-1:0] replacement_write_index =
         cache_fill_enable_o ? miss_head_index : probe_index_q;
     wire [WAY_INDEX_WIDTH-1:0] replacement_access_way =
-        cache_fill_enable_o ? miss_head_way : probe_hit_way_q;
+        cache_fill_enable_o ? miss_head_way : probe_hit_way;
     always_ff @(posedge clk) begin
         if (replacement_write) begin
             replacement_way_q[replacement_write_index] <=
@@ -411,11 +407,11 @@ module axi_lite_ro_cache_ctrl #(
         end else if (probe_complete) begin
             if (probe_addr_cacheable_q) begin
                 cache_stats_request_count <= cache_stats_request_count + 1;
-                if (probe_hit_q) begin
+                if (probe_hit) begin
                     cache_stats_hit_count <= cache_stats_hit_count + 1;
                 end else begin
                     cache_stats_miss_count <= cache_stats_miss_count + 1;
-                    if (!probe_invalid_found_q) begin
+                    if (!probe_invalid_found) begin
                         cache_stats_replacement_count <=
                             cache_stats_replacement_count + 1;
                     end

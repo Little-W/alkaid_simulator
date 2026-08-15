@@ -23,7 +23,7 @@
  */
 
 // 本模块为 ICache 每一路提供下降沿同步读和上升沿同步写端口
-// 读数据在下一上升沿进入命中响应寄存器
+// 各路读数据在下一上升沿分别登记，数据选择位于寄存器之后
 module axi_lite_ro_cache_ram #(
     parameter int CACHE_WAYS = 1,
     parameter int SET_COUNT = 64,

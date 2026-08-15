@@ -23,7 +23,7 @@
  */
 
 // DCache 每一路数据表均为独立同步 BRAM
-// 下降沿读取所有路，上升沿寄存命中数据并执行写更新
+// 下降沿读取所有路，各路数据在下一上升沿分别登记
 module axi_lite_rw_cache_ram #(
     parameter int CACHE_WAYS = 1,
     parameter int SET_COUNT = 64,
