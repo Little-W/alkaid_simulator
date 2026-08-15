@@ -49,8 +49,12 @@ module axi_interconnect #(
     parameter bit ENABLE_ICACHE = 1'b0,
     parameter int ICACHE_ENTRIES = 64,
     parameter int ICACHE_WAYS = 1,
+    parameter int ICACHE_OUTSTANDING_DEPTH = 2,
+    parameter bit ICACHE_PREFETCH = 1'b1,
     parameter bit ENABLE_DCACHE = 1'b0,
-    parameter int DCACHE_ENTRIES = 64
+    parameter int DCACHE_ENTRIES = 64,
+    parameter int DCACHE_WAYS = 2,
+    parameter int DCACHE_OUTSTANDING_DEPTH = 2
 ) (
     // clk 驱动互连中的所有选择寄存器和计数器；rst_n 为低时清空在途事务状态
     input wire clk,
@@ -86,8 +90,6 @@ module axi_interconnect #(
     output wire [                 1:0]     M1_AXI_RRESP,
     output wire                           M1_AXI_RVALID,
     input  wire                           M1_AXI_RREADY,
-    // DCache 用该信号说明当前 M1 读取命中本地数据阵列
-    output wire                           M1_AXI_READ_HIT_O,
 
     // OM0_AXI_* 连接 AXI2APB 桥，承载 M1 对 APB 外设地址窗口的访问
     output wire                                  OM0_AXI_ACLK,
@@ -375,7 +377,6 @@ module axi_interconnect #(
             wire [                 1:0] m0_cache_axi_rresp;
             wire                       m0_cache_axi_rvalid;
             wire                       m0_cache_axi_rready;
-            wire                       m0_icache_read_hit;
             wire m0_icache_invalidate =
                 m1_fabric_axi_awvalid && m1_fabric_axi_awready &&
                 (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L] ==
@@ -388,6 +389,8 @@ module axi_interconnect #(
                 .READ_ONLY        (1'b1),
                 .CACHE_WAYS       (ICACHE_WAYS),
                 .CACHE_ENTRIES    (ICACHE_ENTRIES),
+                .READ_OUTSTANDING_DEPTH(ICACHE_OUTSTANDING_DEPTH),
+                .ENABLE_READ_PREFETCH(ICACHE_PREFETCH),
                 .C_AXI_DATA_WIDTH (C_AXI_DATA_WIDTH),
                 .C_AXI_ADDR_WIDTH (C_AXI_ADDR_WIDTH),
                 .CACHE_ADDR_WIDTH (IMEM_ADDR_WIDTH_L),
@@ -415,7 +418,6 @@ module axi_interconnect #(
                 .S_AXI_RRESP  (M0_AXI_RRESP),
                 .S_AXI_RVALID (M0_AXI_RVALID),
                 .S_AXI_RREADY (M0_AXI_RREADY),
-                .S_AXI_READ_HIT_O(m0_icache_read_hit),
                 .M_AXI_AWADDR (),
                 .M_AXI_AWPROT (),
                 .M_AXI_AWVALID(),
@@ -496,7 +498,9 @@ module axi_interconnect #(
     axi_lite_cache #(
         .ENABLE_CACHE      (ENABLE_DCACHE),
         .READ_ONLY         (1'b0),
+        .CACHE_WAYS        (DCACHE_WAYS),
         .CACHE_ENTRIES     (DCACHE_ENTRIES),
+        .READ_OUTSTANDING_DEPTH(DCACHE_OUTSTANDING_DEPTH),
         .C_AXI_DATA_WIDTH  (C_AXI_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH  (C_AXI_ADDR_WIDTH),
         .CACHE_ADDR_WIDTH  (DMEM_ADDR_WIDTH_L),
@@ -524,7 +528,6 @@ module axi_interconnect #(
         .S_AXI_RRESP  (M1_AXI_RRESP),
         .S_AXI_RVALID (M1_AXI_RVALID),
         .S_AXI_RREADY (M1_AXI_RREADY),
-        .S_AXI_READ_HIT_O(M1_AXI_READ_HIT_O),
         .M_AXI_AWADDR (m1_cache_axi_awaddr),
         .M_AXI_AWPROT (m1_cache_axi_awprot),
         .M_AXI_AWVALID(m1_cache_axi_awvalid),

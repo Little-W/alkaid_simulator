@@ -22,9 +22,11 @@
  SOFTWARE.
  */
 
-// 本模块保持 DCache 的原有接口，并把 AXI 控制交给独立的控制模块
-module axi_lite_cache_rw #(
+// DCache 顶层直接实例化控制器、数据 BRAM 和标签有效位 BRAM
+module axi_lite_rw_cache #(
+    parameter int CACHE_WAYS            = 1,
     parameter int CACHE_ENTRIES         = 64,
+    parameter int OUTSTANDING_DEPTH     = 2,
     parameter int C_AXI_DATA_WIDTH      = 32,
     parameter int C_AXI_ADDR_WIDTH      = 32,
     parameter int CACHE_ADDR_WIDTH      = 18,
@@ -53,7 +55,6 @@ module axi_lite_cache_rw #(
     output wire [                 1:0]     S_AXI_RRESP,
     output wire                           S_AXI_RVALID,
     input  wire                           S_AXI_RREADY,
-    output wire                           S_AXI_READ_HIT_O,
 
     output wire [C_AXI_ADDR_WIDTH-1:0]     M_AXI_AWADDR,
     output wire [                 2:0]     M_AXI_AWPROT,
@@ -75,8 +76,38 @@ module axi_lite_cache_rw #(
     input  wire                           M_AXI_RVALID,
     output wire                           M_AXI_RREADY
 );
-    axi_lite_cache_rw_ctrl #(
+    localparam int BYTE_BITS = $clog2(C_AXI_DATA_WIDTH / 8);
+    localparam int SET_COUNT = CACHE_ENTRIES / CACHE_WAYS;
+    localparam int INDEX_WIDTH = $clog2(SET_COUNT);
+    localparam int TAG_WIDTH = CACHE_ADDR_WIDTH - BYTE_BITS - INDEX_WIDTH;
+    localparam int WAY_INDEX_WIDTH =
+        (CACHE_WAYS > 1) ? $clog2(CACHE_WAYS) : 1;
+
+    wire cache_read_enable;
+    wire [INDEX_WIDTH-1:0] cache_read_index;
+    wire [CACHE_WAYS*C_AXI_DATA_WIDTH-1:0] cache_read_data;
+    wire [CACHE_WAYS*TAG_WIDTH-1:0] cache_read_tags;
+    wire [CACHE_WAYS-1:0] cache_read_valids;
+    wire write_probe_enable;
+    wire [INDEX_WIDTH-1:0] write_probe_index;
+    wire [CACHE_WAYS*TAG_WIDTH-1:0] write_probe_tags;
+    wire [CACHE_WAYS-1:0] write_probe_valids;
+    wire tag_clear_enable;
+    wire [INDEX_WIDTH-1:0] tag_clear_index;
+    wire tag_write_enable;
+    wire [INDEX_WIDTH-1:0] tag_write_index;
+    wire [TAG_WIDTH-1:0] tag_write_tag;
+    wire [WAY_INDEX_WIDTH-1:0] tag_write_way;
+    wire data_write_enable;
+    wire [INDEX_WIDTH-1:0] data_write_index;
+    wire [WAY_INDEX_WIDTH-1:0] data_write_way;
+    wire [C_AXI_DATA_WIDTH-1:0] data_write_data;
+    wire [(C_AXI_DATA_WIDTH/8)-1:0] data_write_strb;
+
+    axi_lite_rw_cache_ctrl #(
+        .CACHE_WAYS(CACHE_WAYS),
         .CACHE_ENTRIES(CACHE_ENTRIES),
+        .OUTSTANDING_DEPTH(OUTSTANDING_DEPTH),
         .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
         .CACHE_ADDR_WIDTH(CACHE_ADDR_WIDTH),
@@ -104,7 +135,6 @@ module axi_lite_cache_rw #(
         .S_AXI_RRESP,
         .S_AXI_RVALID,
         .S_AXI_RREADY,
-        .S_AXI_READ_HIT_O,
         .M_AXI_AWADDR,
         .M_AXI_AWPROT,
         .M_AXI_AWVALID,
@@ -123,6 +153,68 @@ module axi_lite_cache_rw #(
         .M_AXI_RDATA,
         .M_AXI_RRESP,
         .M_AXI_RVALID,
-        .M_AXI_RREADY
+        .M_AXI_RREADY,
+        .cache_read_enable_o    (cache_read_enable),
+        .cache_read_index_o     (cache_read_index),
+        .cache_read_data_i      (cache_read_data),
+        .cache_read_tags_i      (cache_read_tags),
+        .cache_read_valids_i    (cache_read_valids),
+        .write_probe_enable_o   (write_probe_enable),
+        .write_probe_index_o    (write_probe_index),
+        .write_probe_tags_i     (write_probe_tags),
+        .write_probe_valids_i   (write_probe_valids),
+        .tag_clear_enable_o     (tag_clear_enable),
+        .tag_clear_index_o      (tag_clear_index),
+        .tag_write_enable_o     (tag_write_enable),
+        .tag_write_index_o      (tag_write_index),
+        .tag_write_tag_o        (tag_write_tag),
+        .tag_write_way_o        (tag_write_way),
+        .data_write_enable_o    (data_write_enable),
+        .data_write_index_o     (data_write_index),
+        .data_write_way_o       (data_write_way),
+        .data_write_data_o      (data_write_data),
+        .data_write_strb_o      (data_write_strb)
+    );
+
+    axi_lite_rw_cache_tag_valid_ram #(
+        .CACHE_WAYS    (CACHE_WAYS),
+        .SET_COUNT     (SET_COUNT),
+        .TAG_WIDTH     (TAG_WIDTH),
+        .INDEX_WIDTH   (INDEX_WIDTH),
+        .WAY_INDEX_WIDTH(WAY_INDEX_WIDTH)
+    ) u_tag_valid_ram (
+        .clk                  (clk),
+        .read_enable_i        (cache_read_enable),
+        .read_bram_index_i    (cache_read_index),
+        .read_bram_tags_o     (cache_read_tags),
+        .read_bram_valids_o   (cache_read_valids),
+        .write_probe_enable_i (write_probe_enable),
+        .write_probe_index_i  (write_probe_index),
+        .write_probe_tags_o   (write_probe_tags),
+        .write_probe_valids_o (write_probe_valids),
+        .clear_enable_i       (tag_clear_enable),
+        .clear_index_i        (tag_clear_index),
+        .write_enable_i       (tag_write_enable),
+        .write_index_i        (tag_write_index),
+        .write_tag_i          (tag_write_tag),
+        .write_way_i          (tag_write_way)
+    );
+
+    axi_lite_rw_cache_ram #(
+        .CACHE_WAYS      (CACHE_WAYS),
+        .SET_COUNT       (SET_COUNT),
+        .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
+        .INDEX_WIDTH     (INDEX_WIDTH),
+        .WAY_INDEX_WIDTH (WAY_INDEX_WIDTH)
+    ) u_data_ram (
+        .clk           (clk),
+        .read_enable_i (cache_read_enable),
+        .read_index_i  (cache_read_index),
+        .read_data_o   (cache_read_data),
+        .write_enable_i(data_write_enable),
+        .write_index_i (data_write_index),
+        .write_way_i   (data_write_way),
+        .write_data_i  (data_write_data),
+        .write_strb_i  (data_write_strb)
     );
 endmodule

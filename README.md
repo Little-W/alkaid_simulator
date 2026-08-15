@@ -238,9 +238,14 @@ make vivado_alkaid_soc VIVADO_MAX_THREADS=2
 | `ENABLE_LSU_HOT_CACHE` | 启用 LSU hot cache | `0` |
 | `LSU_HOT_CACHE_DEPTH` | LSU hot cache 表项数 | `2` |
 | `ENABLE_ICACHE` | 启用 AXI M0 只读指令缓存 | `0` |
-| `ICACHE_ENTRIES` | AXI M0 指令缓存表项数，2 到 1024 的二次幂 | `64` |
+| `ICACHE_ENTRIES` | AXI M0 指令缓存所有路合计的缓存行数，2 到 2048 的二次幂 | `64` |
+| `ICACHE_WAYS` | AXI M0 指令缓存相联路数，支持 `1` 或 `2` | `1` |
+| `ICACHE_OUTSTANDING_DEPTH` | ICache 未命中读 FIFO 深度，支持 `1` 到 `4` | `2` |
+| `ICACHE_PREFETCH` | ICache 相邻字预取开关 | `1` |
 | `ENABLE_DCACHE` | 启用 AXI M1 写直达数据缓存 | `0` |
-| `DCACHE_ENTRIES` | AXI M1 数据缓存表项数，2 到 1024 的二次幂 | `64` |
+| `DCACHE_ENTRIES` | AXI M1 数据缓存所有路合计的缓存行数，2 到 2048 的二次幂 | `64` |
+| `DCACHE_WAYS` | AXI M1 数据缓存相联路数，支持 `1` 或 `2` | `2` |
+| `DCACHE_OUTSTANDING_DEPTH` | DCache 未命中读 FIFO 深度，支持 `1` 到 `4` | `2` |
 | `ENABLE_BPU_LOOP_PRED` | 启用循环计数预测器 | `1` |
 | `ENABLE_BPU_CORR_PRED` | 启用二级历史预测器 | `1` |
 | `ENABLE_BPU_ENHANCED` | 启用增强分支预测器 | `0` |

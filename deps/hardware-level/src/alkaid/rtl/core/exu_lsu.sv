@@ -161,9 +161,7 @@ module exu_lsu #(
     input  wire [ C_M_AXI_DATA_WIDTH-1:0] M_AXI_RDATA,
     input  wire [                   1:0] M_AXI_RRESP,
     input  wire                          M_AXI_RVALID,
-    output wire                          M_AXI_RREADY,
-    // 只有 DCache 已命中时，DTCM 读取才可沿一拍完成路径发送有效位
-    input  wire                          M_AXI_READ_HIT_I
+    output wire                          M_AXI_RREADY
 );
     // 内部信号定义
     localparam int BUS_BYTES = C_M_AXI_DATA_WIDTH / 8;
@@ -941,22 +939,9 @@ module exu_lsu #(
     wire read_fifo_wr_en;
     wire read_fifo_rd_en;
 
-    // DTCM 在接收 AR 后一个周期返回数据，且此时没有更早的读请求等待
-    // LSU 在 AR 握手时提前一个周期输出完成有效位，以维持当前旁路延迟
-    // 这样 AXI RVALID 不进入全局发射控制
-    wire dtcm_read_issue =
-        normal_arvalid && M_AXI_ARREADY &&
-        M_AXI_READ_HIT_I &&
-        (effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
-         HOT_CACHE_DTCM_TAG) &&
-        !read_issue_split_first &&
-        !read_issue_split_second &&
-        (read_fifo_empty ||
-         ((read_fifo_count == {{(FIFO_CNT_WIDTH-1){1'b0}}, 1'b1}) &&
-          normal_read_response));
-    // 这是刻意缩窄的 DTCM 提前读取接口，唯一接收端在发射模块内寄存它
-    // 从而将高扇出时序来源置于 HDU/发射控制附近，而非 LSU/互连区域
-    assign reg_dtcm_bypass_lookahead_valid_o = dtcm_read_issue;
+    // Cache 与 LSU 仅使用标准 AXI-Lite AR/R 握手，删除非标准命中旁带后
+    // 普通读完成统一由 M_AXI_RVALID 驱动，旧提前旁路接口固定为无效
+    assign reg_dtcm_bypass_lookahead_valid_o = 1'b0;
     assign reg_dtcm_bypass_lookahead_commit_id_o = effective_commit_id_i;
 
     // 写请求FIFO操作

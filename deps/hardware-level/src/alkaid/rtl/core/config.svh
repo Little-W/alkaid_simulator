@@ -116,11 +116,23 @@
 `ifndef ICACHE_WAYS
 `define ICACHE_WAYS 1
 `endif
+`ifndef ICACHE_OUTSTANDING_DEPTH
+`define ICACHE_OUTSTANDING_DEPTH 2
+`endif
+`ifndef ICACHE_PREFETCH
+`define ICACHE_PREFETCH 1
+`endif
 `ifndef ENABLE_DCACHE
 `define ENABLE_DCACHE 0
 `endif
 `ifndef DCACHE_ENTRIES
 `define DCACHE_ENTRIES 64
+`endif
+`ifndef DCACHE_WAYS
+`define DCACHE_WAYS 2
+`endif
+`ifndef DCACHE_OUTSTANDING_DEPTH
+`define DCACHE_OUTSTANDING_DEPTH 2
 `endif
 
 `ifndef BPU_BHT_ENTRIES

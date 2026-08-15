@@ -6,7 +6,7 @@
 
 - [增强 BPU 条件恢复](enhanced_cond_recovery_design.md)：条件分支方向错误时的地址恢复、历史恢复和训练过程
 - [单表增强 BPU 设计](single_table_bpu_refactor.md)：当前单表查询时序、恢复路径与旧多表结构的对比
-- [AXI ingress cache 设计](axi_ingress_cache.md)：AXI 入口、Icache 和 Dcache 结构
+- [Cache 设计说明](axi_ingress_cache.md)：AXI4-Lite Cache、乒乓缓存、ICache、DCache 与 LSU L0 Cache 的结构和边界
 - [P3/P4 参数化流水线设计报告](p3_p4_pipeline_design_report.md)：三段、四段和五段流水的结构差异
 - [可配置流水线 profile](pipeline_profiles.md)：流水线配置、验收指标和性能基线
 

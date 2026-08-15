@@ -22,8 +22,9 @@
  SOFTWARE.
  */
 
-// 本模块保存 ICache 各路的标签和有效位，并在读取请求后的下一周期输出当前组的比较数据
-module axi_lite_read_cache_tag_valid_ram #(
+// ICache 每一路使用同步 BRAM 保存标签和有效位
+// 请求地址与数据 RAM 同周期采样，读出结果供控制器完成命中比较
+module axi_lite_ro_cache_tag_valid_ram #(
     parameter int CACHE_WAYS = 1,
     parameter int SET_COUNT = 64,
     parameter int TAG_WIDTH = 8,
@@ -42,8 +43,8 @@ module axi_lite_read_cache_tag_valid_ram #(
     input  wire [TAG_WIDTH-1:0] write_tag_i,
     input  wire [WAY_INDEX_WIDTH-1:0] write_way_i
 );
-    // 仅保存 tag 和 valid，tag_ram_sync 依然显式约束为 BRAM。
-    // 删除校验位可以截断 BRAM 输出后、命中比较前的多余逻辑级。
+    // 仅保存 tag 和 valid，tag_ram_sync 依然显式约束为 BRAM
+    // 不使用校验位可减少 BRAM 输出后、命中比较前的逻辑级
     localparam int ENTRY_WIDTH = TAG_WIDTH + 1;
 
     // 每一路标签使用独立的同步 RAM，读取请求登记后于下一周期输出标签和有效位
@@ -67,6 +68,9 @@ module axi_lite_read_cache_tag_valid_ram #(
                 .read_enable_i(read_enable_i),
                 .read_index_i (read_index_i),
                 .read_data_o  (read_entry_q),
+                .read_b_enable_i(1'b0),
+                .read_b_index_i ('0),
+                .read_b_data_o  (),
                 .write_enable_i(entry_write_enable),
                 .write_index_i (entry_write_index),
                 .write_data_i  (entry_write_data)
@@ -75,6 +79,7 @@ module axi_lite_read_cache_tag_valid_ram #(
             assign read_tags_o[way*TAG_WIDTH +: TAG_WIDTH] =
                 read_entry_q[TAG_WIDTH-1:0];
             assign read_valids_o[way] = read_entry_q[TAG_WIDTH];
+
         end
     endgenerate
 
@@ -82,7 +87,7 @@ module axi_lite_read_cache_tag_valid_ram #(
     initial begin
         if (((CACHE_WAYS != 1) && (CACHE_WAYS != 2)) ||
             (SET_COUNT < 2) ||
-            ((SET_COUNT & (SET_COUNT - 1)) != 0) || (SET_COUNT > 1024) ||
+            ((SET_COUNT & (SET_COUNT - 1)) != 0) || (SET_COUNT > 2048) ||
             TAG_WIDTH < 1) begin
             $fatal(1, "Unsupported read-cache tag geometry");
         end

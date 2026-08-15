@@ -1,7 +1,7 @@
 `timescale 1ns/1ps
 
-// A small AXI-Lite target used only by the direct fabric tests below.  It
-// accepts independent AW/W handshakes and holds each response until consumed.
+// 下列 AXI-Lite 从设备模型只用于本文件的直接总线测试
+// 模型独立接受 AW 和 W 握手，并保持响应直至主设备接受
 module axi_lite_cov_responder #(
     parameter int ADDR_WIDTH = 32,
     parameter logic [31:0] DATA_TAG = 32'hc000_0000
@@ -88,9 +88,8 @@ module axi_lite_cov_responder #(
     end
 endmodule
 
-// Direct protocol tests for all optional AXI-Lite ingress building blocks.
-// The interconnect testbench uses the same blocks in the SoC hierarchy; this
-// top additionally covers the bypass configuration and cache-local behavior.
+// 本测试平台直接检查全部可选 AXI-Lite 输入模块的协议行为
+// 互连测试使用片上系统中的相同模块，本顶层额外检查旁路配置和缓存内部行为
 module axi_buffer_cache_cov_tb;
     logic clk;
     logic rst_n;
@@ -125,7 +124,7 @@ module axi_buffer_cache_cov_tb;
         end
     endtask
 
-    // Two-stage elastic pipeline and a pure bypass instance.
+    // 分别例化两级弹性流水和直接旁路配置
     logic pp_in_valid;
     wire pp_in_ready;
     logic [7:0] pp_in_data;
@@ -188,7 +187,7 @@ module axi_buffer_cache_cov_tb;
         end
     endtask
 
-    // Read-only ingress wrapper.
+    // 该实例检查只读输入接口
     logic [31:0] rp_s_araddr;
     logic [2:0] rp_s_arprot;
     logic rp_s_arvalid;
@@ -274,7 +273,7 @@ module axi_buffer_cache_cov_tb;
         end
     endtask
 
-    // Full ingress wrapper, including independent AW/W paths.
+    // 该实例检查包含独立 AW 和 W 通道的完整输入接口
     logic [31:0] p_s_awaddr;
     logic [2:0] p_s_awprot;
     logic p_s_awvalid;
@@ -459,7 +458,7 @@ module axi_buffer_cache_cov_tb;
         end
     endtask
 
-    // Cached DTCM ingress.
+    // 该实例检查带缓存的 DTCM 输入接口
     logic [15:0] dc_s_awaddr;
     logic [2:0] dc_s_awprot;
     logic dc_s_awvalid;
@@ -505,7 +504,8 @@ module axi_buffer_cache_cov_tb;
     wire [31:0] dc_w_count;
 
     axi_lite_cache #(
-        .ENABLE_CACHE(1'b1), .READ_ONLY(1'b0), .CACHE_ENTRIES(4),
+        .ENABLE_CACHE(1'b1), .READ_ONLY(1'b0), .CACHE_WAYS(2),
+        .CACHE_ENTRIES(4),
         .C_AXI_ADDR_WIDTH(16), .CACHE_ADDR_WIDTH(12),
         .CACHE_BASE_ADDR(16'h8000)
     ) u_dcache (
@@ -584,6 +584,40 @@ module axi_buffer_cache_cov_tb;
         end
     endtask
 
+    task automatic dc_warm_hit_one_cycle(
+        input logic [15:0] addr,
+        input logic [31:0] expected_data
+    );
+        begin
+            @(negedge clk);
+            dc_s_araddr = addr;
+            dc_s_arvalid = 1'b1;
+            dc_s_rready = 1'b1;
+            #1;
+            check_bit("dcache warm hit ARREADY", 1'b1, dc_s_arready);
+            check_bit("dcache warm hit has no same-cycle RVALID", 1'b0,
+                      dc_s_rvalid);
+            check_bit("dcache warm hit does not forward AR", 1'b0,
+                      dc_m_arvalid);
+            @(posedge clk);
+            @(negedge clk);
+            dc_s_arvalid = 1'b0;
+            dc_s_rready = 1'b0;
+            #1;
+            check_bit("dcache warm response arrives in one cycle", 1'b1,
+                      dc_s_rvalid);
+            check32("dcache one-cycle warm response data", expected_data,
+                    dc_s_rdata);
+            dc_s_rready = 1'b1;
+            @(posedge clk);
+            @(negedge clk);
+            dc_s_rready = 1'b0;
+            #1;
+            check_bit("dcache warm response is consumed", 1'b0,
+                      dc_s_rvalid);
+        end
+    endtask
+
     task automatic dc_write(
         input logic [15:0] addr,
         input logic [31:0] data,
@@ -632,7 +666,7 @@ module axi_buffer_cache_cov_tb;
         end
     endtask
 
-    // 只读入口缓存单独覆盖 READ_ONLY 分支的 AR/R 行为。
+    // 只读入口缓存单独覆盖 READ_ONLY 分支的 AR/R 行为
     logic ic_invalidate;
     logic [15:0] ic_s_awaddr;
     logic [2:0] ic_s_awprot;
@@ -735,25 +769,12 @@ module axi_buffer_cache_cov_tb;
                 cycles++;
                 if (cycles > 30) $fatal(1, "timeout waiting for icache AR");
             end
-            #1;
-            if (expect_downstream) begin
-                check_bit("icache miss/noncacheable registers AR", 1'b0,
-                          ic_m_arvalid);
-            end
             @(posedge clk);
             @(negedge clk);
             ic_s_arvalid = 1'b0;
+            #1;
             if (expect_downstream) begin
-                cycles = 0;
-                while (!ic_m_arvalid) begin
-                    @(posedge clk);
-                    @(negedge clk);
-                    cycles++;
-                    if (cycles > 10) begin
-                        $fatal(1, "timeout waiting for registered icache AR");
-                    end
-                end
-                check_bit("icache registered miss/noncacheable forwards AR", 1'b1,
+                check_bit("icache miss/noncacheable registered AR", 1'b1,
                           ic_m_arvalid);
                 check32("icache registered ARADDR", {16'h0, addr},
                         {16'h0, ic_m_araddr});
@@ -862,21 +883,17 @@ module axi_buffer_cache_cov_tb;
             ic_s_araddr = addr;
             ic_s_arvalid = 1'b1;
             ic_s_rready = 1'b0;
-            #1;
-            check_bit("icache stale-fill test registers miss", 1'b0,
-                      ic_m_arvalid);
             @(posedge clk);
             @(negedge clk);
             ic_s_arvalid = 1'b0;
             #1;
-            check_bit("icache stale-fill test waits for tag BRAM", 1'b0,
+            check_bit("icache stale-fill test registered miss", 1'b1,
                       ic_m_arvalid);
-            @(posedge clk);
-            @(negedge clk);
+            check32("icache stale-fill registered ARADDR", {16'h0, addr},
+                    {16'h0, ic_m_araddr});
+            // 快速目录在上游 AR 握手前完成未命中判断
+            // 下游 AR 握手时清除缓存，确保本次返回数据不写入缓存行
             ic_invalidate = 1'b1;
-            #1;
-            check_bit("icache stale-fill test forwards registered miss", 1'b1,
-                      ic_m_arvalid);
             @(posedge clk);
             @(negedge clk);
             ic_invalidate = 1'b0;
@@ -901,7 +918,7 @@ module axi_buffer_cache_cov_tb;
         end
     endtask
 
-    // A cache-disabled instance verifies the protocol-preserving bypass.
+    // 关闭缓存的实例用于检查旁路模式的协议行为
     logic [15:0] bp_s_awaddr;
     logic [2:0] bp_s_awprot;
     logic bp_s_awvalid;
@@ -1091,7 +1108,7 @@ module axi_buffer_cache_cov_tb;
         rst_n = 1'b1;
         repeat (2) @(posedge clk);
 
-        // Bypass has no storage and propagates a transfer in the same cycle.
+        // 旁路模式不保存事务，并在同一周期传递握手
         @(negedge clk);
         pp0_in_data = 8'h5a;
         pp0_in_valid = 1'b1;
@@ -1135,7 +1152,7 @@ module axi_buffer_cache_cov_tb;
 
         dc_read(16'h8004, 32'hc100_8004, 2'b00);
         check32("dcache first miss count", 32'd1, dc_ar_count);
-        dc_read(16'h8004, 32'hc100_8004, 2'b00);
+        dc_warm_hit_one_cycle(16'h8004, 32'hc100_8004);
         check32("dcache hit does not issue AR", 32'd1, dc_ar_count);
         dc_write(16'h8004, 32'hdead_beef, 4'b0011, 2'b00);
         dc_read(16'h8004, 32'hc100_beef, 2'b00);
@@ -1149,8 +1166,21 @@ module axi_buffer_cache_cov_tb;
         dc_read(16'h7004, 32'hc100_7004, 2'b00);
         check32("dcache noncacheable requests", 32'd5, dc_ar_count);
 
-        // First cacheable miss fills the instruction-side cache.  A warm hit
-        // is captured into the F1 response token, then held if R backpressures.
+        // 三个地址使用相同组索引，两路 DCache 应保留前两行
+        // 第三次填充按真 LRU 替换较早访问的一路，所有热命中均为一周期返回
+        dc_read(16'h800c, 32'hc100_800c, 2'b00);
+        dc_read(16'h8014, 32'hc100_8014, 2'b00);
+        dc_warm_hit_one_cycle(16'h800c, 32'hc100_800c);
+        dc_warm_hit_one_cycle(16'h8014, 32'hc100_8014);
+        check32("dcache two-way retains same-set lines", 32'd7,
+                dc_ar_count);
+        dc_read(16'h801c, 32'hc100_801c, 2'b00);
+        dc_warm_hit_one_cycle(16'h8014, 32'hc100_8014);
+        dc_read(16'h800c, 32'hc100_800c, 2'b00);
+        check32("dcache true-LRU replacement", 32'd9, dc_ar_count);
+
+        // 首次可缓存请求未命中并填充 ICache，随后检查热命中严格在下一周期返回
+        // R 通道 stall 时，命中响应数据和有效状态维持不变
         ic_read(16'h8004, 32'he100_8004, 1'b1);
         check32("icache first miss count", 32'd1, ic_ar_count);
         ic_warm_hit_registered_response(16'h8004, 32'he100_8004);
@@ -1160,9 +1190,8 @@ module axi_buffer_cache_cov_tb;
         check32("icache buffered warm hit does not issue AR", 32'd1,
                 ic_ar_count);
 
-        // A completed invalidate kills an existing hit.  A second invalidate
-        // arrives while a miss response is pending; its data is delivered,
-        // but the follow-up request must miss again rather than use stale RAM.
+        // 已完成的失效操作清除现有缓存行
+        // 未命中响应等待期间再次失效时，返回数据仍交付，但该数据不能重新填入 ICache
         @(negedge clk);
         ic_invalidate = 1'b1;
         @(posedge clk);
@@ -1175,8 +1204,7 @@ module axi_buffer_cache_cov_tb;
         ic_read(16'h8010, 32'he100_8010, 1'b1);
         check32("icache stale fill is not retained", 32'd4, ic_ar_count);
 
-        // Requests outside the configured window remain AXI-Lite pass-through
-        // transactions and never acquire a cache hit.
+        // 缓存地址范围之外的请求使用 AXI-Lite 直通方式，且不会产生缓存命中
         ic_read(16'h7004, 32'he100_7004, 1'b1);
         ic_read(16'h7004, 32'he100_7004, 1'b1);
         check32("icache noncacheable requests pass through", 32'd6,
@@ -1185,13 +1213,13 @@ module axi_buffer_cache_cov_tb;
         // 两个地址落在同一组时，两路 ICache 应同时保留它们，第三次填充才替换较早使用的一路
         repeat (4) @(posedge clk);
         ic_read(16'h8004, 32'he100_8004, 1'b1);
-        ic_read(16'h8014, 32'he100_8014, 1'b1);
+        ic_read(16'h800c, 32'he100_800c, 1'b1);
         ic_warm_hit_registered_response(16'h8004, 32'he100_8004);
-        ic_warm_hit_registered_response(16'h8014, 32'he100_8014);
+        ic_warm_hit_registered_response(16'h800c, 32'he100_800c);
         check32("icache two-way retained both same-set lines", 32'd8,
                 ic_ar_count);
-        ic_read(16'h8024, 32'he100_8024, 1'b1);
-        ic_warm_hit_registered_response(16'h8014, 32'he100_8014);
+        ic_read(16'h8014, 32'he100_8014, 1'b1);
+        ic_warm_hit_registered_response(16'h800c, 32'he100_800c);
         ic_read(16'h8004, 32'he100_8004, 1'b1);
         check32("icache two-way replacement chooses least-recent line", 32'd10,
                 ic_ar_count);

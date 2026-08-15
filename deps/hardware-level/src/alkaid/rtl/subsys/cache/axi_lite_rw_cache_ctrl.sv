@@ -430,7 +430,7 @@ module axi_lite_rw_cache_ctrl #(
         .head_pop_i         (response_pop)
     );
 
-    assign cache_read_enable_o = read_accept;
+    assign cache_read_enable_o = 1'b1;
     assign cache_read_index_o = request_index;
     assign write_probe_enable_o = write_probe_start;
     assign write_probe_index_o = write_index;

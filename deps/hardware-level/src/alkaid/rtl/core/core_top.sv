@@ -135,9 +135,7 @@ module core_top #(
     input  wire [`BUS_DATA_WIDTH-1:0]       M1_AXI_RDATA,
     input  wire [1:0]                       M1_AXI_RRESP,
     input  wire                             M1_AXI_RVALID,
-    output wire                             M1_AXI_RREADY,
-    // DCache 命中时该信号允许 LSU 保持一拍读取提前完成
-    input  wire                             M1_AXI_READ_HIT
+    output wire                             M1_AXI_RREADY
 );
 
     generate
@@ -1313,8 +1311,7 @@ module core_top #(
         .M_AXI_RDATA       (M1_AXI_RDATA),
         .M_AXI_RRESP       (M1_AXI_RRESP),
         .M_AXI_RVALID      (M1_AXI_RVALID),
-        .M_AXI_RREADY      (M1_AXI_RREADY),
-        .M_AXI_READ_HIT_I  (M1_AXI_READ_HIT)
+        .M_AXI_RREADY      (M1_AXI_RREADY)
     );
 
     // wbu模块例化

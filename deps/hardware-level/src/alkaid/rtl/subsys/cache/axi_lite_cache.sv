@@ -27,8 +27,10 @@
 module axi_lite_cache #(
     parameter bit ENABLE_CACHE              = 1'b0,
     parameter bit READ_ONLY                 = 1'b0,
-    parameter int CACHE_WAYS                = 1,
+    parameter int CACHE_WAYS                = 2,
     parameter int CACHE_ENTRIES             = 64,
+    parameter int READ_OUTSTANDING_DEPTH    = 2,
+    parameter bit ENABLE_READ_PREFETCH      = 1'b0,
     parameter int C_AXI_DATA_WIDTH          = 32,
     parameter int C_AXI_ADDR_WIDTH          = 32,
     parameter int CACHE_ADDR_WIDTH          = 18,
@@ -58,8 +60,6 @@ module axi_lite_cache #(
     output wire [                 1:0]     S_AXI_RRESP,
     output wire                           S_AXI_RVALID,
     input  wire                           S_AXI_RREADY,
-    // 上层只将该信号用于 DTCM 缓存命中的一拍读取提前完成
-    output wire                           S_AXI_READ_HIT_O,
 
     output wire [C_AXI_ADDR_WIDTH-1:0]     M_AXI_AWADDR,
     output wire [                 2:0]     M_AXI_AWPROT,
@@ -102,8 +102,6 @@ module axi_lite_cache #(
             assign S_AXI_RRESP   = M_AXI_RRESP;
             assign S_AXI_RVALID  = M_AXI_RVALID;
             assign M_AXI_RREADY  = S_AXI_RREADY;
-            // 关闭 DCache 时，DTCM 读取沿原有直达路径在一个周期后返回
-            assign S_AXI_READ_HIT_O = 1'b1;
         end else if (READ_ONLY) begin : gen_read_only_cache
             // 只读缓存不持有写侧状态，所有写通道完整直通
             assign M_AXI_AWADDR  = S_AXI_AWADDR;
@@ -117,12 +115,11 @@ module axi_lite_cache #(
             assign S_AXI_BRESP   = M_AXI_BRESP;
             assign S_AXI_BVALID  = M_AXI_BVALID;
             assign M_AXI_BREADY  = S_AXI_BREADY;
-            // 只读 ICache 不允许触发 LSU 的 DTCM 读取提前完成
-            assign S_AXI_READ_HIT_O = 1'b0;
-
-            axi_lite_read_cache #(
+            axi_lite_ro_cache #(
                 .CACHE_WAYS         (CACHE_WAYS),
                 .CACHE_ENTRIES       (CACHE_ENTRIES),
+                .OUTSTANDING_DEPTH   (READ_OUTSTANDING_DEPTH),
+                .ENABLE_PREFETCH     (ENABLE_READ_PREFETCH),
                 .C_AXI_DATA_WIDTH    (C_AXI_DATA_WIDTH),
                 .C_AXI_ADDR_WIDTH    (C_AXI_ADDR_WIDTH),
                 .CACHE_ADDR_WIDTH    (CACHE_ADDR_WIDTH),
@@ -149,8 +146,10 @@ module axi_lite_cache #(
                 .M_AXI_RREADY (M_AXI_RREADY)
             );
         end else begin : gen_read_write_cache
-            axi_lite_cache_rw #(
+            axi_lite_rw_cache #(
+                .CACHE_WAYS       (CACHE_WAYS),
                 .CACHE_ENTRIES    (CACHE_ENTRIES),
+                .OUTSTANDING_DEPTH(READ_OUTSTANDING_DEPTH),
                 .C_AXI_DATA_WIDTH (C_AXI_DATA_WIDTH),
                 .C_AXI_ADDR_WIDTH (C_AXI_ADDR_WIDTH),
                 .CACHE_ADDR_WIDTH (CACHE_ADDR_WIDTH),
@@ -178,7 +177,6 @@ module axi_lite_cache #(
                 .S_AXI_RRESP  (S_AXI_RRESP),
                 .S_AXI_RVALID (S_AXI_RVALID),
                 .S_AXI_RREADY (S_AXI_RREADY),
-                .S_AXI_READ_HIT_O(S_AXI_READ_HIT_O),
                 .M_AXI_AWADDR (M_AXI_AWADDR),
                 .M_AXI_AWPROT (M_AXI_AWPROT),
                 .M_AXI_AWVALID(M_AXI_AWVALID),

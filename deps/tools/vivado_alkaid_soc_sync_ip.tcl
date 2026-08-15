@@ -967,13 +967,21 @@ proc alkaid_axi_cache_parameter_specs {} {
         [list ENABLE_ICACHE "ICache" "ICache" \
             "启用 IFU 取指路径上的可选只读 ICache" 0 0 1 51 1] \
         [list ICACHE_ENTRIES "ICache条目数" "ICache条目数" \
-            "ICache 每一路的组数，使用 2 到 1024 的二次幂" 64 2 1024 52 0] \
+            "ICache 所有相联路合计的缓存行数，使用 2 到 2048 的二次幂" 64 2 2048 52 0] \
         [list ICACHE_WAYS "Instruction Cache Ways" "ICache相联路数" \
-            "ICache 可选择一组或两组数据路，增加路数不会增大每一路的组数" 1 1 2 53 0] \
+            "ICache 可选择一路直接相联或两路组相联，总缓存行数不随路数增加" 1 1 2 53 0] \
+        [list ICACHE_OUTSTANDING_DEPTH "ICache Outstanding Depth" "ICache未完成读深度" \
+            "ICache 未命中读 FIFO 深度，可设置为 1 到 4" 2 1 4 54 0] \
+        [list ICACHE_PREFETCH "ICache Prefetch" "ICache相邻字预取" \
+            "启用 ICache 相邻字预取，预取请求使用未命中读 FIFO" 1 0 1 55 1] \
         [list ENABLE_DCACHE "DCache" "DCache" \
-            "启用 LSU 数据路径上的可选直写 DCache" 0 0 1 55 1] \
+            "启用 LSU 数据路径上的可选直写 DCache" 0 0 1 56 1] \
         [list DCACHE_ENTRIES "DCache条目数" "DCache条目数" \
-            "直接索引 DCache 的条目数，使用 2 到 1024 的二次幂" 64 2 1024 56 0]]
+            "DCache 所有相联路合计的缓存行数，使用 2 到 2048 的二次幂" 64 2 2048 57 0] \
+        [list DCACHE_WAYS "Data Cache Ways" "DCache相联路数" \
+            "DCache 可选择一路直接相联或两路组相联，总缓存行数不随路数增加" 2 1 2 58 0] \
+        [list DCACHE_OUTSTANDING_DEPTH "DCache Outstanding Depth" "DCache未完成读深度" \
+            "DCache 未命中读 FIFO 深度，可设置为 1 到 4" 2 1 4 59 0]]
 }
 
 proc alkaid_axi_pingpong_parameter_specs {} {
@@ -1000,11 +1008,12 @@ proc alkaid_axi_cache_xgui_parameter_specs {} {
 }
 
 proc alkaid_axi_cache_geometry_param_names {} {
-    return [list ICACHE_ENTRIES ICACHE_WAYS DCACHE_ENTRIES]
+    return [list ICACHE_ENTRIES ICACHE_WAYS ICACHE_OUTSTANDING_DEPTH ICACHE_PREFETCH \
+                 DCACHE_ENTRIES DCACHE_WAYS DCACHE_OUTSTANDING_DEPTH]
 }
 
 proc alkaid_axi_cache_geometry_enable_parameter {name} {
-    if {$name in {ICACHE_ENTRIES ICACHE_WAYS}} {
+    if {$name in {ICACHE_ENTRIES ICACHE_WAYS ICACHE_OUTSTANDING_DEPTH ICACHE_PREFETCH}} {
         return ENABLE_ICACHE
     }
     return ENABLE_DCACHE
@@ -3585,8 +3594,12 @@ proc configure_alkaid_feature_parameters {} {
     set enable_icache [verilog_define_bool ENABLE_ICACHE 0]
     set icache_entries [verilog_define_value ICACHE_ENTRIES 64]
     set icache_ways [verilog_define_value ICACHE_WAYS 1]
+    set icache_outstanding_depth [verilog_define_value ICACHE_OUTSTANDING_DEPTH 2]
+    set icache_prefetch [verilog_define_bool ICACHE_PREFETCH 1]
     set enable_dcache [verilog_define_bool ENABLE_DCACHE 0]
     set dcache_entries [verilog_define_value DCACHE_ENTRIES 64]
+    set dcache_ways [verilog_define_value DCACHE_WAYS 2]
+    set dcache_outstanding_depth [verilog_define_value DCACHE_OUTSTANDING_DEPTH 2]
 
     if {$pipeline_stages ni {3 4 5}} {
         error "Unsupported PIPELINE_STAGES '$pipeline_stages'; use 3, 4 or 5"
@@ -3612,23 +3625,39 @@ proc configure_alkaid_feature_parameters {} {
         error "Unsupported ENABLE_ICACHE '$enable_icache'; use 0 or 1"
     }
     if {$enable_icache} {
-        if {![string is integer -strict $icache_entries] ||
-                $icache_entries < 2 || $icache_entries > 1024 ||
-                ($icache_entries & ($icache_entries - 1)) != 0} {
-            error "Unsupported ICACHE_ENTRIES '$icache_entries'; use a power of two from 2 through 1024"
-        }
         if {$icache_ways ni {1 2}} {
             error "Unsupported ICACHE_WAYS '$icache_ways'; use 1 or 2"
+        }
+        if {![string is integer -strict $icache_outstanding_depth] ||
+                $icache_outstanding_depth < 1 || $icache_outstanding_depth > 4} {
+            error "Unsupported ICACHE_OUTSTANDING_DEPTH '$icache_outstanding_depth'; use an integer from 1 through 4"
+        }
+        if {$icache_prefetch ni {0 1}} {
+            error "Unsupported ICACHE_PREFETCH '$icache_prefetch'; use 0 or 1"
+        }
+        if {![string is integer -strict $icache_entries] ||
+                $icache_entries < (2 * $icache_ways) ||
+                $icache_entries > 2048 ||
+                ($icache_entries & ($icache_entries - 1)) != 0} {
+            error "Unsupported ICACHE_ENTRIES '$icache_entries'; use a total power-of-two capacity from twice ICACHE_WAYS through 2048"
         }
     }
     if {$enable_dcache ni {0 1}} {
         error "Unsupported ENABLE_DCACHE '$enable_dcache'; use 0 or 1"
     }
     if {$enable_dcache} {
+        if {$dcache_ways ni {1 2}} {
+            error "Unsupported DCACHE_WAYS '$dcache_ways'; use 1 or 2"
+        }
+        if {![string is integer -strict $dcache_outstanding_depth] ||
+                $dcache_outstanding_depth < 1 || $dcache_outstanding_depth > 4} {
+            error "Unsupported DCACHE_OUTSTANDING_DEPTH '$dcache_outstanding_depth'; use an integer from 1 through 4"
+        }
         if {![string is integer -strict $dcache_entries] ||
-                $dcache_entries < 2 || $dcache_entries > 1024 ||
+                $dcache_entries < (2 * $dcache_ways) ||
+                $dcache_entries > 2048 ||
                 ($dcache_entries & ($dcache_entries - 1)) != 0} {
-            error "Unsupported DCACHE_ENTRIES '$dcache_entries'; use a power of two from 2 through 1024"
+            error "Unsupported DCACHE_ENTRIES '$dcache_entries'; use a total power-of-two capacity from twice DCACHE_WAYS through 2048"
         }
     }
 
@@ -3658,8 +3687,12 @@ proc configure_alkaid_feature_parameters {} {
         ENABLE_ICACHE $enable_icache \
         ICACHE_ENTRIES $icache_entries \
         ICACHE_WAYS $icache_ways \
+        ICACHE_OUTSTANDING_DEPTH $icache_outstanding_depth \
+        ICACHE_PREFETCH $icache_prefetch \
         ENABLE_DCACHE $enable_dcache \
         DCACHE_ENTRIES $dcache_entries \
+        DCACHE_WAYS $dcache_ways \
+        DCACHE_OUTSTANDING_DEPTH $dcache_outstanding_depth \
         INIT_ITCM $init_itcm \
         ITCM_INIT_FILE [verilog_define_string ITCM_INIT_FILE main_itcm.mem] \
         INIT_DTCM $init_dtcm \
@@ -3702,11 +3735,11 @@ proc configure_alkaid_feature_parameters {} {
             puts "Skip [get_property NAME $cell] CONFIG.$feature; ENABLE_LSU_HOT_CACHE is disabled"
             continue
         }
-        if {$feature in {ICACHE_ENTRIES ICACHE_WAYS} && !$enable_icache} {
+        if {$feature in {ICACHE_ENTRIES ICACHE_WAYS ICACHE_OUTSTANDING_DEPTH ICACHE_PREFETCH} && !$enable_icache} {
             puts "Skip [get_property NAME $cell] CONFIG.$feature; ENABLE_ICACHE is disabled"
             continue
         }
-        if {$feature eq "DCACHE_ENTRIES" && !$enable_dcache} {
+        if {$feature in {DCACHE_ENTRIES DCACHE_WAYS DCACHE_OUTSTANDING_DEPTH} && !$enable_dcache} {
             puts "Skip [get_property NAME $cell] CONFIG.$feature; ENABLE_DCACHE is disabled"
             continue
         }
@@ -3939,12 +3972,24 @@ ensure_alkaid_perip_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_bpu_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_build_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_xgui_layout $ip_xgui_tcl
-foreach stale_file {axi_lite_read_cache_single.sv axi_lite_read_cache_overlap.sv} {
+foreach stale_file {
+    axi_lite_cache_rw.sv
+    axi_lite_cache_rw_ctrl.sv
+    axi_lite_cache_rw_ram.sv
+    axi_lite_cache_rw_tag_valid_ram.sv
+    axi_lite_dcache.sv
+    axi_lite_read_cache.sv
+    axi_lite_read_cache_ctrl.sv
+    axi_lite_read_cache_ram.sv
+    axi_lite_read_cache_single.sv
+    axi_lite_read_cache_overlap.sv
+    axi_lite_read_cache_tag_valid_ram.sv
+} {
     remove_xml_file_entry_by_suffix $ip_component_xml "src/$stale_file"
     set stale_path [file join $ip_repo_src src $stale_file]
     if {[file exists $stale_path]} {
         file delete -force $stale_path
-        puts "Removed retired ICache source $stale_path"
+        puts "Removed inactive Cache source $stale_path"
     }
 }
 ensure_component_source_file $ip_component_xml \
@@ -3966,25 +4011,27 @@ ensure_component_source_file $ip_component_xml \
 ensure_component_source_file $ip_component_xml \
     "src/axi_lite_pingpong.sv" "src/axi_interconnect.sv"
 ensure_component_source_file $ip_component_xml \
-    "src/axi_lite_cache_rw_tag_valid_ram.sv" "src/axi_lite_pingpong.sv"
+    "src/axi_lite_rw_cache_tag_valid_ram.sv" "src/axi_lite_pingpong.sv"
 ensure_component_source_file $ip_component_xml \
-    "src/axi_lite_cache_rw_ram.sv" "src/axi_lite_cache_rw_tag_valid_ram.sv"
+    "src/axi_lite_rw_cache_ram.sv" "src/axi_lite_rw_cache_tag_valid_ram.sv"
 ensure_component_source_file $ip_component_xml \
-    "src/axi_lite_cache_rw_ctrl.sv" "src/axi_lite_cache_rw_ram.sv"
+    "src/axi_lite_cache_outstanding_fifo.sv" "src/axi_lite_rw_cache_ram.sv"
 ensure_component_source_file $ip_component_xml \
-    "src/axi_lite_cache_rw.sv" "src/axi_lite_cache_rw_ctrl.sv"
+    "src/axi_lite_rw_cache_ctrl.sv" "src/axi_lite_cache_outstanding_fifo.sv"
 ensure_component_source_file $ip_component_xml \
-    "src/tag_ram_sync.sv" "src/axi_lite_cache_rw.sv"
+    "src/axi_lite_rw_cache.sv" "src/axi_lite_rw_cache_ctrl.sv"
 ensure_component_source_file $ip_component_xml \
-    "src/axi_lite_read_cache_tag_valid_ram.sv" "src/tag_ram_sync.sv"
+    "src/tag_ram_sync.sv" "src/axi_lite_rw_cache.sv"
 ensure_component_source_file $ip_component_xml \
-    "src/axi_lite_read_cache_ram.sv" "src/axi_lite_read_cache_tag_valid_ram.sv"
+    "src/axi_lite_ro_cache_tag_valid_ram.sv" "src/tag_ram_sync.sv"
 ensure_component_source_file $ip_component_xml \
-    "src/axi_lite_read_cache_ctrl.sv" "src/axi_lite_read_cache_ram.sv"
+    "src/axi_lite_ro_cache_ram.sv" "src/axi_lite_ro_cache_tag_valid_ram.sv"
 ensure_component_source_file $ip_component_xml \
-    "src/axi_lite_read_cache.sv" "src/axi_lite_read_cache_ctrl.sv"
+    "src/axi_lite_ro_cache_ctrl.sv" "src/axi_lite_ro_cache_ram.sv"
 ensure_component_source_file $ip_component_xml \
-    "src/axi_lite_dcache.sv" "src/axi_lite_read_cache.sv"
+    "src/axi_lite_ro_cache.sv" "src/axi_lite_ro_cache_ctrl.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/axi_lite_cache.sv" "src/axi_lite_ro_cache.sv"
 remove_stale_alkaid_soc_ip_cache_dirs $project_path
 
 remove_duplicate_project_msg_rules $project_path "17-179"
@@ -4057,16 +4104,17 @@ ensure_generated_ip_source_files $project_path "gnrl_ram_2r1w_async.sv" "gnrl_ra
 ensure_generated_ip_source_files $project_path "gnrl_ram_4r1w_async.sv" "gnrl_ram_2r1w_async.sv"
 ensure_generated_ip_source_files $project_path "enhanced_bpu.sv" "gnrl_ram_4r1w_async.sv"
 ensure_generated_ip_source_files $project_path "axi_lite_pingpong.sv" "axi_interconnect.sv"
-ensure_generated_ip_source_files $project_path "axi_lite_cache_rw_tag_valid_ram.sv" "axi_lite_pingpong.sv"
-ensure_generated_ip_source_files $project_path "axi_lite_cache_rw_ram.sv" "axi_lite_cache_rw_tag_valid_ram.sv"
-ensure_generated_ip_source_files $project_path "axi_lite_cache_rw_ctrl.sv" "axi_lite_cache_rw_ram.sv"
-ensure_generated_ip_source_files $project_path "axi_lite_cache_rw.sv" "axi_lite_cache_rw_ctrl.sv"
-ensure_generated_ip_source_files $project_path "tag_ram_sync.sv" "axi_lite_cache_rw.sv"
-ensure_generated_ip_source_files $project_path "axi_lite_read_cache_tag_valid_ram.sv" "tag_ram_sync.sv"
-ensure_generated_ip_source_files $project_path "axi_lite_read_cache_ram.sv" "axi_lite_read_cache_tag_valid_ram.sv"
-ensure_generated_ip_source_files $project_path "axi_lite_read_cache_ctrl.sv" "axi_lite_read_cache_ram.sv"
-ensure_generated_ip_source_files $project_path "axi_lite_read_cache.sv" "axi_lite_read_cache_ctrl.sv"
-ensure_generated_ip_source_files $project_path "axi_lite_dcache.sv" "axi_lite_read_cache.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_rw_cache_tag_valid_ram.sv" "axi_lite_pingpong.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_rw_cache_ram.sv" "axi_lite_rw_cache_tag_valid_ram.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_cache_outstanding_fifo.sv" "axi_lite_rw_cache_ram.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_rw_cache_ctrl.sv" "axi_lite_cache_outstanding_fifo.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_rw_cache.sv" "axi_lite_rw_cache_ctrl.sv"
+ensure_generated_ip_source_files $project_path "tag_ram_sync.sv" "axi_lite_rw_cache.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_ro_cache_tag_valid_ram.sv" "tag_ram_sync.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_ro_cache_ram.sv" "axi_lite_ro_cache_tag_valid_ram.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_ro_cache_ctrl.sv" "axi_lite_ro_cache_ram.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_ro_cache.sv" "axi_lite_ro_cache_ctrl.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_cache.sv" "axi_lite_ro_cache.sv"
 remove_generated_duplicate_perip_top_sources $project_path
 sync_current_ipshared $project_path $ip_repo_src
 remove_stale_alkaid_soc_products $project_path

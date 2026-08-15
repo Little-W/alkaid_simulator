@@ -269,7 +269,7 @@ module axi_lite_ro_cache_ctrl #(
         .head_pop_i         (response_pop)
     );
 
-    assign cache_read_enable_o = request_accept;
+    assign cache_read_enable_o = 1'b1;
     assign cache_read_index_o = request_index;
     assign S_AXI_RDATA = response_head_valid ? response_head_data :
                                                   probe_hit_data_q;
