@@ -303,7 +303,9 @@ module exu #(
     input  wire [`BUS_DATA_WIDTH-1:0] M_AXI_RDATA,
     input  wire [                1:0] M_AXI_RRESP,
     input  wire                       M_AXI_RVALID,
-    output wire                       M_AXI_RREADY
+    output wire                       M_AXI_RREADY,
+    // DCache 命中信号决定 DTCM 读取是否可按一拍路径完成
+    input  wire                       M_AXI_READ_HIT_I
 );
     localparam int BUS_BYTES = `BUS_DATA_WIDTH / 8;
     // 直接 P3 配置在已寄存 WBU 处解决每个数据相关性未使用的结果组和旁路网络
@@ -663,7 +665,8 @@ module exu #(
         .M_AXI_RDATA  (M_AXI_RDATA),
         .M_AXI_RRESP  (M_AXI_RRESP),
         .M_AXI_RVALID (M_AXI_RVALID),
-        .M_AXI_RREADY (M_AXI_RREADY)
+        .M_AXI_RREADY (M_AXI_RREADY),
+        .M_AXI_READ_HIT_I(M_AXI_READ_HIT_I)
     );
 
     // 算术逻辑单元模块例化
