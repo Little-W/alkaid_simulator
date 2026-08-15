@@ -123,12 +123,21 @@ module reg_wb_fifo #(
                 `REG_DATA_WIDTH + `REG_ADDR_WIDTH + `COMMIT_ID_WIDTH;
 
             // 深度为二的 FIFO 使用该存储编码，使 Vivado 将写回记录实现为 LUTRAM
-            // 这样无需用独立选择器驱动一组触发器保存写回记录
+            // packed 记录最低六位就是 wdata[5:0]；将这六位拆到两个显式槽，
+            // 其余字段仍保留在分布式 RAM 中，避免把整条记录改成触发器。
+            localparam int unsigned FIFO_SCALAR_WIDTH = 6;
             (* ram_style = "distributed" *)
-            reg [FIFO_DATA_WIDTH-1:0] fifo_mem [0:1];
+            reg [FIFO_DATA_WIDTH-FIFO_SCALAR_WIDTH-1:0] fifo_mem [0:1];
+            reg [FIFO_SCALAR_WIDTH-1:0] fifo_wdata_lo_slot0_q;
+            reg [FIFO_SCALAR_WIDTH-1:0] fifo_wdata_lo_slot1_q;
             reg                        read_ptr_q;
             reg                        write_ptr_q;
             reg [1:0]                  count_q;
+
+            wire [FIFO_DATA_WIDTH-FIFO_SCALAR_WIDTH-1:0] fifo_mem_wdata =
+                {commit_id_i, waddr_i,
+                 wdata_i[`REG_DATA_WIDTH-1:FIFO_SCALAR_WIDTH]};
+            logic [FIFO_SCALAR_WIDTH-1:0] fifo_head_wdata_lo;
 
             wire accept_push = push && ((!pop && !full) || (pop && !empty));
             wire accept_pop  = pop && !empty;
@@ -136,7 +145,15 @@ module reg_wb_fifo #(
             // 深度二数据阵列只在成功入队时写入，读端始终指向最早元素
             always_ff @(posedge clk) begin
                 if (accept_push) begin
-                    fifo_mem[write_ptr_q] <= {commit_id_i, waddr_i, wdata_i};
+                    fifo_mem[write_ptr_q] <= fifo_mem_wdata;
+                    case (write_ptr_q)
+                        1'b0: fifo_wdata_lo_slot0_q <=
+                            wdata_i[FIFO_SCALAR_WIDTH-1:0];
+                        1'b1: fifo_wdata_lo_slot1_q <=
+                            wdata_i[FIFO_SCALAR_WIDTH-1:0];
+                        default: begin
+                        end
+                    endcase
                 end
             end
 
@@ -167,7 +184,20 @@ module reg_wb_fifo #(
             assign empty = (count_q == 2'd0);
             assign count = count_q;
 
-            assign {commit_id_o, waddr_o, wdata_o} = fifo_mem[read_ptr_q];
+            // 未知读指针时，显式槽与原数组未知地址读取一样返回 X。
+            always_comb begin
+                case (read_ptr_q)
+                    1'b0: fifo_head_wdata_lo = fifo_wdata_lo_slot0_q;
+                    1'b1: fifo_head_wdata_lo = fifo_wdata_lo_slot1_q;
+                    default: fifo_head_wdata_lo =
+                        {FIFO_SCALAR_WIDTH{1'bx}};
+                endcase
+            end
+
+            assign {commit_id_o, waddr_o,
+                    wdata_o[`REG_DATA_WIDTH-1:FIFO_SCALAR_WIDTH]} =
+                fifo_mem[read_ptr_q];
+            assign wdata_o[FIFO_SCALAR_WIDTH-1:0] = fifo_head_wdata_lo;
         end
     endgenerate
 
