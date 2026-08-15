@@ -35,6 +35,31 @@ foreach name {M0_AXI_PINGPONG_FALL_THROUGH M1_AXI_PINGPONG_FALL_THROUGH} {
     }
 }
 
+# Pipeline depth is an implementation choice, not an ISA feature.  Keep its
+# control on a dedicated page, while retaining the remaining ISA controls on
+# the renamed Architecture page.
+set architecture_page_line {  set architecture_page [ipgui::add_page $IPINST -name "Architecture" -layout vertical]}
+set pipeline_page_line {  set pipeline_page [ipgui::add_page $IPINST -name "Pipeline" -layout vertical]}
+set memory_page_line {  set memory_page [ipgui::add_page $IPINST -name "Memory / LSU" -layout vertical]}
+set pipeline_param_line {  set PIPELINE_STAGES [ipgui::add_param $IPINST -name "PIPELINE_STAGES" -parent ${pipeline_group}]}
+foreach line [list $architecture_page_line $pipeline_page_line $memory_page_line $pipeline_param_line] {
+    if {[string first $line $layout] < 0} {
+        error "Generated XGUI layout is missing expected Architecture/Pipeline structure: $line"
+    }
+}
+if {[string first {ISA Features} $layout] >= 0} {
+    error "Generated XGUI layout still exposes the retired ISA Features title"
+}
+set architecture_at [string first $architecture_page_line $layout]
+set pipeline_at [string first $pipeline_page_line $layout]
+set memory_at [string first $memory_page_line $layout]
+if {!($architecture_at >= 0 && $architecture_at < $pipeline_at && $pipeline_at < $memory_at)} {
+    error "Generated XGUI pages are not ordered Architecture, Pipeline, Memory / LSU"
+}
+if {[string first {PIPELINE_STAGES" -parent ${architecture_core_group}} $layout] >= 0} {
+    error "Generated XGUI layout leaves PIPELINE_STAGES in the Architecture page"
+}
+
 set feature_proc [info body configure_alkaid_feature_parameters]
 set config_list_start [string first "set feature_values" $feature_proc]
 set config_list_end [string first "foreach {feature value}" $feature_proc $config_list_start]
@@ -121,6 +146,38 @@ proc update_PARAM_VALUE.KEEP_PARAM { PARAM_VALUE.KEEP_PARAM } {}}
     }
     if {[string first "KEEP_PARAM" $xgui_text] < 0} {
         error "Migration removed unrelated XGUI callback"
+    }
+
+    # Existing packaged IPs carry an old init_gui proc.  Exercise the same
+    # in-place layout migration used by sync_ip so a refresh updates those
+    # projects too, rather than only validating the newly generated layout.
+    set legacy_layout_tcl [file join $tmp_path legacy_layout.tcl]
+    set fp [open $legacy_layout_tcl w]
+    puts -nonewline $fp {proc init_gui { IPINST } {
+  set isa_page [ipgui::add_page $IPINST -name "ISA Features" -layout vertical]
+  set PIPELINE_STAGES [ipgui::add_param $IPINST -name "PIPELINE_STAGES" -parent ${isa_page}]
+}
+proc update_PARAM_VALUE.XLEN { PARAM_VALUE.XLEN } {}
+proc update_PARAM_VALUE.KEEP_PARAM { PARAM_VALUE.KEEP_PARAM } {}}
+    close $fp
+
+    ensure_alkaid_xgui_layout $legacy_layout_tcl
+    set fp [open $legacy_layout_tcl r]
+    set migrated_layout [read $fp]
+    close $fp
+
+    foreach line [list $architecture_page_line $pipeline_page_line $pipeline_param_line] {
+        if {[string first $line $migrated_layout] < 0} {
+            error "Existing XGUI layout migration omitted expected line: $line"
+        }
+    }
+    foreach retired_text {{ISA Features} {${isa_page}}} {
+        if {[string first $retired_text $migrated_layout] >= 0} {
+            error "Existing XGUI layout migration retained obsolete ISA/Pipeline placement: $retired_text"
+        }
+    }
+    if {[string first "proc update_PARAM_VALUE.KEEP_PARAM" $migrated_layout] < 0} {
+        error "Existing XGUI layout migration removed an unrelated callback"
     }
 } finally {
     file delete -force $tmp_path

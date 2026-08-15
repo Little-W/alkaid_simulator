@@ -2785,34 +2785,38 @@ proc alkaid_xgui_init_gui_block {} {
     lappend lines "proc init_gui ${lbrace} IPINST ${rbrace} ${lbrace}"
     lappend lines {  ipgui::add_param $IPINST -name "Component_Name"}
     lappend lines {}
-    lappend lines {  set isa_page [ipgui::add_page $IPINST -name "ISA Features" -layout vertical]}
-    lappend lines {  set isa_columns [ipgui::add_panel $IPINST -name isa_columns -parent ${isa_page} -layout horizontal]}
-    lappend lines {  set isa_core_group [ipgui::add_group $IPINST -name ISA_Core -parent ${isa_columns} -display_name {Core ISA} -layout vertical]}
-    lappend lines {  set isa_ext_group [ipgui::add_group $IPINST -name ISA_Bitmanip -parent ${isa_columns} -display_name {Bit-Manip Extensions} -layout vertical]}
+    lappend lines {  set architecture_page [ipgui::add_page $IPINST -name "Architecture" -layout vertical]}
+    lappend lines {  set architecture_columns [ipgui::add_panel $IPINST -name architecture_columns -parent ${architecture_page} -layout horizontal]}
+    lappend lines {  set architecture_core_group [ipgui::add_group $IPINST -name ISA_Core -parent ${architecture_columns} -display_name {Core ISA} -layout vertical]}
+    lappend lines {  set architecture_ext_group [ipgui::add_group $IPINST -name ISA_Bitmanip -parent ${architecture_columns} -display_name {Bit-Manip Extensions} -layout vertical]}
     lappend lines {}
-    lappend lines {  set XLEN [ipgui::add_param $IPINST -name "XLEN" -parent ${isa_core_group} -widget comboBox]}
+    lappend lines {  set XLEN [ipgui::add_param $IPINST -name "XLEN" -parent ${architecture_core_group} -widget comboBox]}
     lappend lines {  set_property tooltip {Select 32-bit or 64-bit core word length.} ${XLEN}}
     lappend lines {}
-    lappend lines {  set PIPELINE_STAGES [ipgui::add_param $IPINST -name "PIPELINE_STAGES" -parent ${isa_core_group}]}
-    lappend lines {  set_property tooltip {Select the 3, 4 or 5 stage implementation profile.} ${PIPELINE_STAGES}}
-    lappend lines {}
-    lappend lines {  set ENABLE_C [ipgui::add_param $IPINST -name "ENABLE_C" -parent ${isa_core_group} -widget comboBox]}
+    lappend lines {  set ENABLE_C [ipgui::add_param $IPINST -name "ENABLE_C" -parent ${architecture_core_group} -widget comboBox]}
     lappend lines {  set_property tooltip {Enable or disable the RISC-V C compressed-instruction extension.} ${ENABLE_C}}
     lappend lines {}
-    lappend lines {  set ENABLE_A [ipgui::add_param $IPINST -name "ENABLE_A" -parent ${isa_core_group} -widget comboBox]}
+    lappend lines {  set ENABLE_A [ipgui::add_param $IPINST -name "ENABLE_A" -parent ${architecture_core_group} -widget comboBox]}
     lappend lines {  set_property tooltip {Enable or disable the RISC-V A atomic extension.} ${ENABLE_A}}
     lappend lines {}
-    lappend lines {  set ENABLE_ZBA [ipgui::add_param $IPINST -name "ENABLE_ZBA" -parent ${isa_ext_group} -widget comboBox]}
+    lappend lines {  set ENABLE_ZBA [ipgui::add_param $IPINST -name "ENABLE_ZBA" -parent ${architecture_ext_group} -widget comboBox]}
     lappend lines {  set_property tooltip {Enable or disable the Zba address-generation bit-manipulation extension.} ${ENABLE_ZBA}}
     lappend lines {}
-    lappend lines {  set ENABLE_ZBB [ipgui::add_param $IPINST -name "ENABLE_ZBB" -parent ${isa_ext_group} -widget comboBox]}
+    lappend lines {  set ENABLE_ZBB [ipgui::add_param $IPINST -name "ENABLE_ZBB" -parent ${architecture_ext_group} -widget comboBox]}
     lappend lines {  set_property tooltip {Enable or disable the Zbb basic bit-manipulation extension.} ${ENABLE_ZBB}}
     lappend lines {}
-    lappend lines {  set ENABLE_ZBS [ipgui::add_param $IPINST -name "ENABLE_ZBS" -parent ${isa_ext_group} -widget comboBox]}
+    lappend lines {  set ENABLE_ZBS [ipgui::add_param $IPINST -name "ENABLE_ZBS" -parent ${architecture_ext_group} -widget comboBox]}
     lappend lines {  set_property tooltip {Enable or disable the Zbs single-bit bit-manipulation extension.} ${ENABLE_ZBS}}
     lappend lines {}
-    lappend lines {  set ENABLE_ZBC [ipgui::add_param $IPINST -name "ENABLE_ZBC" -parent ${isa_ext_group} -widget comboBox]}
+    lappend lines {  set ENABLE_ZBC [ipgui::add_param $IPINST -name "ENABLE_ZBC" -parent ${architecture_ext_group} -widget comboBox]}
     lappend lines {  set_property tooltip {Enable or disable the Zbc carry-less multiplication extension.} ${ENABLE_ZBC}}
+    lappend lines {}
+
+    lappend lines {  set pipeline_page [ipgui::add_page $IPINST -name "Pipeline" -layout vertical]}
+    lappend lines {  set pipeline_group [ipgui::add_group $IPINST -name Pipeline_Configuration -parent ${pipeline_page} -display_name {流水线配置} -layout vertical]}
+    lappend lines {}
+    lappend lines {  set PIPELINE_STAGES [ipgui::add_param $IPINST -name "PIPELINE_STAGES" -parent ${pipeline_group}]}
+    lappend lines {  set_property tooltip {Select the 3, 4 or 5 stage implementation profile.} ${PIPELINE_STAGES}}
     lappend lines {}
 
     lappend lines {  set memory_page [ipgui::add_page $IPINST -name "Memory / LSU" -layout vertical]}
