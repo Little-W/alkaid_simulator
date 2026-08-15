@@ -964,14 +964,22 @@ proc alkaid_axi_cache_parameter_specs {} {
             "IFU 与 AXI 互连之间的双项乒乓缓存级数：0 为直通，1 为一级，2 为两级。" 0 0 2 47 0] \
         [list M1_AXI_PINGPONG_STAGES "LSU乒乓缓存" "LSU乒乓缓存" \
             "LSU 与 AXI 互连之间的双项乒乓缓存级数：0 为直通，1 为一级，2 为两级。" 0 0 2 48 0] \
+        [list M0_AXI_PINGPONG_FALL_THROUGH "M0 AXI Fall Through" "M0 AXI直通" \
+            "M0 乒乓缓存为空时允许 AR 在当前周期直接向下游握手" 0 0 1 49 1] \
+        [list M1_AXI_PINGPONG_FALL_THROUGH "M1 AXI Fall Through" "M1 AXI直通" \
+            "M1 乒乓缓存为空时允许 AR 在当前周期直接向下游握手" 0 0 1 50 1] \
         [list ENABLE_ICACHE "ICache" "ICache" \
-            "启用 IFU 取指路径上的可选只读 ICache。" 0 0 1 49 1] \
+            "启用 IFU 取指路径上的可选只读 ICache" 0 0 1 51 1] \
         [list ICACHE_ENTRIES "ICache条目数" "ICache条目数" \
-            "直接映射 ICache 的条目数；使用 2 到 1024 的二次幂。" 64 2 1024 50 0] \
+            "ICache 每一路的组数，使用 2 到 1024 的二次幂" 64 2 1024 52 0] \
+        [list ICACHE_WAYS "Instruction Cache Ways" "ICache相联路数" \
+            "ICache 可选择一组或两组数据路，增加路数不会增大每一路的组数" 1 1 2 53 0] \
+        [list ENABLE_ICACHE_MISS_OVERLAP "Enable ICache Miss Overlap" "启用ICache双未命中" \
+            "允许第二笔 ICache 未命中在第一笔返回前发出 AR" 0 0 1 54 1] \
         [list ENABLE_DCACHE "DCache" "DCache" \
-            "启用 LSU 数据路径上的可选直写 DCache。" 0 0 1 51 1] \
+            "启用 LSU 数据路径上的可选直写 DCache" 0 0 1 55 1] \
         [list DCACHE_ENTRIES "DCache条目数" "DCache条目数" \
-            "直接映射 DCache 的条目数；使用 2 到 1024 的二次幂。" 64 2 1024 52 0]]
+            "直接索引 DCache 的条目数，使用 2 到 1024 的二次幂" 64 2 1024 56 0]]
 }
 
 proc alkaid_axi_pingpong_parameter_specs {} {
@@ -998,11 +1006,11 @@ proc alkaid_axi_cache_xgui_parameter_specs {} {
 }
 
 proc alkaid_axi_cache_geometry_param_names {} {
-    return [list ICACHE_ENTRIES DCACHE_ENTRIES]
+    return [list ICACHE_ENTRIES ICACHE_WAYS ENABLE_ICACHE_MISS_OVERLAP DCACHE_ENTRIES]
 }
 
 proc alkaid_axi_cache_geometry_enable_parameter {name} {
-    if {$name eq "ICACHE_ENTRIES"} {
+    if {$name in {ICACHE_ENTRIES ICACHE_WAYS ENABLE_ICACHE_MISS_OVERLAP}} {
         return ENABLE_ICACHE
     }
     return ENABLE_DCACHE
@@ -3492,8 +3500,12 @@ proc configure_alkaid_feature_parameters {} {
     set pipeline_stages [verilog_define_value PIPELINE_STAGES 5]
     set m0_axi_pingpong_stages [verilog_define_value M0_AXI_PINGPONG_STAGES 0]
     set m1_axi_pingpong_stages [verilog_define_value M1_AXI_PINGPONG_STAGES 0]
+    set m0_axi_pingpong_fall_through [verilog_define_bool M0_AXI_PINGPONG_FALL_THROUGH 0]
+    set m1_axi_pingpong_fall_through [verilog_define_bool M1_AXI_PINGPONG_FALL_THROUGH 0]
     set enable_icache [verilog_define_bool ENABLE_ICACHE 0]
     set icache_entries [verilog_define_value ICACHE_ENTRIES 64]
+    set icache_ways [verilog_define_value ICACHE_WAYS 1]
+    set enable_icache_miss_overlap [verilog_define_bool ENABLE_ICACHE_MISS_OVERLAP 0]
     set enable_dcache [verilog_define_bool ENABLE_DCACHE 0]
     set dcache_entries [verilog_define_value DCACHE_ENTRIES 64]
 
@@ -3509,6 +3521,15 @@ proc configure_alkaid_feature_parameters {} {
         }
     }
 
+    foreach {name value} [list \
+            M0_AXI_PINGPONG_FALL_THROUGH $m0_axi_pingpong_fall_through \
+            M1_AXI_PINGPONG_FALL_THROUGH $m1_axi_pingpong_fall_through \
+            ENABLE_ICACHE_MISS_OVERLAP $enable_icache_miss_overlap] {
+        if {$value ni {0 1}} {
+            error "Unsupported $name '$value'; use 0 or 1"
+        }
+    }
+
     if {$enable_icache ni {0 1}} {
         error "Unsupported ENABLE_ICACHE '$enable_icache'; use 0 or 1"
     }
@@ -3517,6 +3538,9 @@ proc configure_alkaid_feature_parameters {} {
                 $icache_entries < 2 || $icache_entries > 1024 ||
                 ($icache_entries & ($icache_entries - 1)) != 0} {
             error "Unsupported ICACHE_ENTRIES '$icache_entries'; use a power of two from 2 through 1024"
+        }
+        if {$icache_ways ni {1 2}} {
+            error "Unsupported ICACHE_WAYS '$icache_ways'; use 1 or 2"
         }
     }
     if {$enable_dcache ni {0 1}} {
@@ -3553,8 +3577,12 @@ proc configure_alkaid_feature_parameters {} {
         LSU_HOT_CACHE_DEPTH [verilog_define_value LSU_HOT_CACHE_DEPTH 2] \
         M0_AXI_PINGPONG_STAGES $m0_axi_pingpong_stages \
         M1_AXI_PINGPONG_STAGES $m1_axi_pingpong_stages \
+        M0_AXI_PINGPONG_FALL_THROUGH $m0_axi_pingpong_fall_through \
+        M1_AXI_PINGPONG_FALL_THROUGH $m1_axi_pingpong_fall_through \
         ENABLE_ICACHE $enable_icache \
         ICACHE_ENTRIES $icache_entries \
+        ICACHE_WAYS $icache_ways \
+        ENABLE_ICACHE_MISS_OVERLAP $enable_icache_miss_overlap \
         ENABLE_DCACHE $enable_dcache \
         DCACHE_ENTRIES $dcache_entries \
         INIT_ITCM $init_itcm \
@@ -3599,7 +3627,7 @@ proc configure_alkaid_feature_parameters {} {
             puts "Skip [get_property NAME $cell] CONFIG.$feature; ENABLE_LSU_HOT_CACHE is disabled"
             continue
         }
-        if {$feature eq "ICACHE_ENTRIES" && !$enable_icache} {
+        if {$feature in {ICACHE_ENTRIES ICACHE_WAYS ENABLE_ICACHE_MISS_OVERLAP} && !$enable_icache} {
             puts "Skip [get_property NAME $cell] CONFIG.$feature; ENABLE_ICACHE is disabled"
             continue
         }
@@ -3855,7 +3883,13 @@ ensure_component_source_file $ip_component_xml \
 ensure_component_source_file $ip_component_xml \
     "src/axi_lite_cache_rw.sv" "src/axi_lite_pingpong.sv"
 ensure_component_source_file $ip_component_xml \
-    "src/axi_lite_read_cache_single.sv" "src/axi_lite_cache_rw.sv"
+    "src/axi_lite_read_cache_tag_valid_ram.sv" "src/axi_lite_cache_rw.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/axi_lite_read_cache_ram.sv" "src/axi_lite_read_cache_tag_valid_ram.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/axi_lite_read_cache_ctrl.sv" "src/axi_lite_read_cache_ram.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/axi_lite_read_cache_single.sv" "src/axi_lite_read_cache_ctrl.sv"
 ensure_component_source_file $ip_component_xml \
     "src/axi_lite_read_cache_overlap.sv" "src/axi_lite_read_cache_single.sv"
 ensure_component_source_file $ip_component_xml \
@@ -3934,7 +3968,10 @@ ensure_generated_ip_source_files $project_path "gnrl_ram_4r1w_async.sv" "gnrl_ra
 ensure_generated_ip_source_files $project_path "enhanced_bpu.sv" "gnrl_ram_4r1w_async.sv"
 ensure_generated_ip_source_files $project_path "axi_lite_pingpong.sv" "axi_interconnect.sv"
 ensure_generated_ip_source_files $project_path "axi_lite_cache_rw.sv" "axi_lite_pingpong.sv"
-ensure_generated_ip_source_files $project_path "axi_lite_read_cache_single.sv" "axi_lite_cache_rw.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_read_cache_tag_valid_ram.sv" "axi_lite_cache_rw.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_read_cache_ram.sv" "axi_lite_read_cache_tag_valid_ram.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_read_cache_ctrl.sv" "axi_lite_read_cache_ram.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_read_cache_single.sv" "axi_lite_read_cache_ctrl.sv"
 ensure_generated_ip_source_files $project_path "axi_lite_read_cache_overlap.sv" "axi_lite_read_cache_single.sv"
 ensure_generated_ip_source_files $project_path "axi_lite_read_cache.sv" "axi_lite_read_cache_overlap.sv"
 ensure_generated_ip_source_files $project_path "axi_lite_dcache.sv" "axi_lite_read_cache.sv"

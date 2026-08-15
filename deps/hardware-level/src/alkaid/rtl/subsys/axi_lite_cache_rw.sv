@@ -54,6 +54,8 @@ module axi_lite_cache_rw #(
     output wire [                 1:0]     S_AXI_RRESP,
     output wire                           S_AXI_RVALID,
     input  wire                           S_AXI_RREADY,
+    // 上层用该信号确认本次 DTCM 读取命中缓存并在一个周期后返回
+    output wire                           S_AXI_READ_HIT_O,
 
     output wire [C_AXI_ADDR_WIDTH-1:0]     M_AXI_AWADDR,
     output wire [                 2:0]     M_AXI_AWPROT,
@@ -95,6 +97,8 @@ module axi_lite_cache_rw #(
     wire request_hit = !invalidate_i && request_cacheable &&
                        cache_valid_q[request_index] &&
                        (cache_tag_q[request_index] == request_tag);
+
+    assign S_AXI_READ_HIT_O = request_hit;
 
     // 响应槽是唯一向 S 侧暴露的读返回状态，命中和未命中均先写入该槽
     logic response_valid_q;

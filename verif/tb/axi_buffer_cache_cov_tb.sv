@@ -677,7 +677,7 @@ module axi_buffer_cache_cov_tb;
     wire [31:0] ic_w_count;
 
     axi_lite_cache #(
-        .ENABLE_CACHE(1'b1), .READ_ONLY(1'b1), .CACHE_ENTRIES(4),
+        .ENABLE_CACHE(1'b1), .READ_ONLY(1'b1), .CACHE_ENTRIES(4), .CACHE_WAYS(2),
         .C_AXI_ADDR_WIDTH(16), .CACHE_ADDR_WIDTH(12),
         .CACHE_BASE_ADDR(16'h8000)
     ) u_icache (
@@ -1159,6 +1159,20 @@ module axi_buffer_cache_cov_tb;
         ic_read(16'h7004, 32'he100_7004, 1'b1);
         ic_read(16'h7004, 32'he100_7004, 1'b1);
         check32("icache noncacheable requests pass through", 32'd6,
+                ic_ar_count);
+
+        // 两个地址落在同一组时，两路 ICache 应同时保留它们，第三次填充才替换较早使用的一路
+        repeat (4) @(posedge clk);
+        ic_read(16'h8004, 32'he100_8004, 1'b1);
+        ic_read(16'h8014, 32'he100_8014, 1'b1);
+        ic_warm_hit_registered_response(16'h8004, 32'he100_8004);
+        ic_warm_hit_registered_response(16'h8014, 32'he100_8014);
+        check32("icache two-way retained both same-set lines", 32'd8,
+                ic_ar_count);
+        ic_read(16'h8024, 32'he100_8024, 1'b1);
+        ic_warm_hit_registered_response(16'h8014, 32'he100_8014);
+        ic_read(16'h8004, 32'he100_8004, 1'b1);
+        check32("icache two-way replacement chooses least-recent line", 32'd10,
                 ic_ar_count);
 
         bp_read(16'h1234);

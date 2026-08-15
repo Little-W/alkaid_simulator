@@ -161,7 +161,9 @@ module exu_lsu #(
     input  wire [ C_M_AXI_DATA_WIDTH-1:0] M_AXI_RDATA,
     input  wire [                   1:0] M_AXI_RRESP,
     input  wire                          M_AXI_RVALID,
-    output wire                          M_AXI_RREADY
+    output wire                          M_AXI_RREADY,
+    // 只有 DCache 已命中时，DTCM 读取才可沿一拍完成路径发送有效位
+    input  wire                          M_AXI_READ_HIT_I
 );
     // 内部信号定义
     localparam int BUS_BYTES = C_M_AXI_DATA_WIDTH / 8;
@@ -944,6 +946,7 @@ module exu_lsu #(
     // 这样 AXI RVALID 不进入全局发射控制
     wire dtcm_read_issue =
         normal_arvalid && M_AXI_ARREADY &&
+        M_AXI_READ_HIT_I &&
         (effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
          HOT_CACHE_DTCM_TAG) &&
         !read_issue_split_first &&

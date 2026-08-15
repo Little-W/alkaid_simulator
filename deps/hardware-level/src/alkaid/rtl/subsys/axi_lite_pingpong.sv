@@ -26,7 +26,8 @@
 // DATA 和 VALID 在本地寄存器中保存，READY 保持组合传播；满槽被弹出时可以在同拍写入新数据
 // 每级只保存两笔传输记录，用于切分长扇出路径，同时限制额外寄存器和选择逻辑
 module alkaid_axi_pingpong_stage #(
-    parameter int DATA_WIDTH = 1
+    parameter int DATA_WIDTH = 1,
+    parameter bit FALL_THROUGH = 1'b0
 ) (
     input  wire                  clk,
     input  wire                  rst_n,
@@ -46,8 +47,9 @@ module alkaid_axi_pingpong_stage #(
     wire push = in_valid && in_ready;
     wire pop  = out_valid && out_ready;
 
-    assign out_valid = (count_q != 2'd0);
-    assign out_data  = data_q[rd_ptr_q];
+    // 缓冲为空且 FALL_THROUGH 打开时，本拍输入可直接完成握手，停顿时才写入两项缓冲
+    assign out_valid = (count_q != 2'd0) || (FALL_THROUGH && in_valid);
+    assign out_data  = (count_q != 2'd0) ? data_q[rd_ptr_q] : in_data;
     assign in_ready  = (count_q != 2'd2) || pop;
 
     // push 表示输入 valid/ready 握手，pop 表示输出 valid/ready 握手
@@ -69,9 +71,11 @@ module alkaid_axi_pingpong_stage #(
                     count_q  <= count_q - 2'd1;
                 end
                 2'b11: begin
-                    data_q[wr_ptr_q] <= in_data;
-                    wr_ptr_q <= ~wr_ptr_q;
-                    rd_ptr_q <= ~rd_ptr_q;
+                    if (!FALL_THROUGH || (count_q != 2'd0)) begin
+                        data_q[wr_ptr_q] <= in_data;
+                        wr_ptr_q <= ~wr_ptr_q;
+                        rd_ptr_q <= ~rd_ptr_q;
+                    end
                 end
                 default: begin
                     // 输入和输出均未握手时，数据、指针和计数保持当前状态
@@ -86,7 +90,8 @@ endmodule
 // 原有 M0/M1 传输的周期行为与面积保持不变
 module alkaid_axi_pingpong_pipeline #(
     parameter int DATA_WIDTH = 1,
-    parameter int STAGES     = 0
+    parameter int STAGES     = 0,
+    parameter bit FALL_THROUGH = 1'b0
 ) (
     input  wire                  clk,
     input  wire                  rst_n,
@@ -111,7 +116,8 @@ module alkaid_axi_pingpong_pipeline #(
 
     for (genvar stage = 0; stage < STAGES; stage = stage + 1) begin : gen_stage
         alkaid_axi_pingpong_stage #(
-            .DATA_WIDTH(DATA_WIDTH)
+            .DATA_WIDTH(DATA_WIDTH),
+            .FALL_THROUGH(FALL_THROUGH)
         ) u_stage (
             .clk      (clk),
             .rst_n    (rst_n),
@@ -140,7 +146,8 @@ module axi_lite_read_pingpong #(
     parameter int C_AXI_DATA_WIDTH = 32,
     parameter int C_AXI_ADDR_WIDTH = 32,
     parameter int STAGES           = 0,
-    parameter int RESPONSE_STAGES  = 0
+    parameter int RESPONSE_STAGES  = 0,
+    parameter bit FALL_THROUGH     = 1'b0
 ) (
     input wire clk,
     input wire rst_n,
@@ -174,7 +181,8 @@ module axi_lite_read_pingpong #(
 
     alkaid_axi_pingpong_pipeline #(
         .DATA_WIDTH(AR_WIDTH),
-        .STAGES    (STAGES)
+        .STAGES    (STAGES),
+        .FALL_THROUGH(FALL_THROUGH)
     ) u_ar_pingpong (
         .clk      (clk),
         .rst_n    (rst_n),
@@ -214,6 +222,8 @@ module axi_lite_pingpong #(
     parameter int C_AXI_ADDR_WIDTH = 32,
     parameter int STAGES           = 0,
     parameter int RESPONSE_STAGES  = 0,
+    parameter bit FALL_THROUGH = 1'b0,
+    parameter bit WRITE_FALL_THROUGH = 1'b0,
     parameter bit SERIALIZE_TRANSACTIONS = 1'b0
 ) (
     input wire clk,
@@ -349,7 +359,8 @@ module axi_lite_pingpong #(
 
     // AW、W、B、AR 和 R 通道各自实例化缓冲单元，使 AXI-Lite 五个通道继续遵守独立握手规则
     alkaid_axi_pingpong_pipeline #(
-        .DATA_WIDTH(AW_WIDTH), .STAGES(STAGES)
+        .DATA_WIDTH(AW_WIDTH), .STAGES(STAGES),
+        .FALL_THROUGH(WRITE_FALL_THROUGH)
     ) u_aw_pingpong (
         .clk(clk), .rst_n(rst_n),
         .in_valid(S_AXI_AWVALID && allow_aw), .in_ready(raw_s_aw_ready),
@@ -357,7 +368,8 @@ module axi_lite_pingpong #(
         .out_ready(M_AXI_AWREADY), .out_data(m_aw_payload)
     );
     alkaid_axi_pingpong_pipeline #(
-        .DATA_WIDTH(W_WIDTH), .STAGES(STAGES)
+        .DATA_WIDTH(W_WIDTH), .STAGES(STAGES),
+        .FALL_THROUGH(WRITE_FALL_THROUGH)
     ) u_w_pingpong (
         .clk(clk), .rst_n(rst_n),
         .in_valid(S_AXI_WVALID && allow_w), .in_ready(raw_s_w_ready),
@@ -371,7 +383,8 @@ module axi_lite_pingpong #(
         .out_ready(S_AXI_BREADY), .out_data(s_b_payload)
     );
     alkaid_axi_pingpong_pipeline #(
-        .DATA_WIDTH(AR_WIDTH), .STAGES(STAGES)
+        .DATA_WIDTH(AR_WIDTH), .STAGES(STAGES),
+        .FALL_THROUGH(FALL_THROUGH)
     ) u_ar_pingpong (
         .clk(clk), .rst_n(rst_n),
         .in_valid(S_AXI_ARVALID && allow_read), .in_ready(raw_s_ar_ready),

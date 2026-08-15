@@ -42,10 +42,14 @@ module axi_interconnect #(
     // 一层和两层 ping-pong 缓冲。
     parameter int M0_AXI_PINGPONG_STAGES = 0,
     parameter int M1_AXI_PINGPONG_STAGES = 0,
+    parameter bit M0_AXI_PINGPONG_FALL_THROUGH = 1'b0,
+    parameter bit M1_AXI_PINGPONG_FALL_THROUGH = 1'b0,
     // 外部 ICache/DCache 与 LSU 热缓存互不依赖
     // ICache 服务 M0 指令访问，DCache 服务 M1 数据访问
     parameter bit ENABLE_ICACHE = 1'b0,
     parameter int ICACHE_ENTRIES = 64,
+    parameter int ICACHE_WAYS = 1,
+    parameter bit ENABLE_ICACHE_MISS_OVERLAP = 1'b0,
     parameter bit ENABLE_DCACHE = 1'b0,
     parameter int DCACHE_ENTRIES = 64
 ) (
@@ -83,6 +87,8 @@ module axi_interconnect #(
     output wire [                 1:0]     M1_AXI_RRESP,
     output wire                           M1_AXI_RVALID,
     input  wire                           M1_AXI_RREADY,
+    // DCache 用该信号说明当前 M1 读取命中本地数据阵列
+    output wire                           M1_AXI_READ_HIT_O,
 
     // OM0_AXI_* 连接 AXI2APB 桥，承载 M1 对 APB 外设地址窗口的访问
     output wire                                  OM0_AXI_ACLK,
@@ -380,6 +386,8 @@ module axi_interconnect #(
             axi_lite_cache #(
                 .ENABLE_CACHE     (1'b1),
                 .READ_ONLY        (1'b1),
+                .ENABLE_READ_MISS_OVERLAP(ENABLE_ICACHE_MISS_OVERLAP),
+                .CACHE_WAYS       (ICACHE_WAYS),
                 .CACHE_ENTRIES    (ICACHE_ENTRIES),
                 .C_AXI_DATA_WIDTH (C_AXI_DATA_WIDTH),
                 .C_AXI_ADDR_WIDTH (C_AXI_ADDR_WIDTH),
@@ -432,7 +440,8 @@ module axi_interconnect #(
             axi_lite_read_pingpong #(
                 .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
                 .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
-                .STAGES          (M0_AXI_PINGPONG_STAGES)
+                .STAGES          (M0_AXI_PINGPONG_STAGES),
+                .FALL_THROUGH    (M0_AXI_PINGPONG_FALL_THROUGH)
             ) u_m0_axi_pingpong (
                 .clk          (clk),
                 .rst_n        (rst_n),
@@ -458,7 +467,8 @@ module axi_interconnect #(
             axi_lite_read_pingpong #(
                 .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
                 .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
-                .STAGES          (M0_AXI_PINGPONG_STAGES)
+                .STAGES          (M0_AXI_PINGPONG_STAGES),
+                .FALL_THROUGH    (M0_AXI_PINGPONG_FALL_THROUGH)
             ) u_m0_axi_pingpong (
                 .clk          (clk),
                 .rst_n        (rst_n),
@@ -514,6 +524,7 @@ module axi_interconnect #(
         .S_AXI_RRESP  (M1_AXI_RRESP),
         .S_AXI_RVALID (M1_AXI_RVALID),
         .S_AXI_RREADY (M1_AXI_RREADY),
+        .S_AXI_READ_HIT_O(M1_AXI_READ_HIT_O),
         .M_AXI_AWADDR (m1_cache_axi_awaddr),
         .M_AXI_AWPROT (m1_cache_axi_awprot),
         .M_AXI_AWVALID(m1_cache_axi_awvalid),
@@ -540,6 +551,8 @@ module axi_interconnect #(
         .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
         .STAGES          (M1_AXI_PINGPONG_STAGES),
+        .FALL_THROUGH    (M1_AXI_PINGPONG_FALL_THROUGH),
+        .WRITE_FALL_THROUGH(1'b0),
         // M1 互连每类响应只保留一个目标选择寄存器
         // 启用弹性入口或 DCache 时，每个通道进入互连前最多保留一笔未完成事务
         .SERIALIZE_TRANSACTIONS

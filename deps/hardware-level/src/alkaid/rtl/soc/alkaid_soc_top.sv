@@ -46,8 +46,12 @@ module alkaid_soc_top #(
     // 因此基础配置不会引入额外的请求阶段
     parameter int M0_AXI_PINGPONG_STAGES = `M0_AXI_PINGPONG_STAGES,
     parameter int M1_AXI_PINGPONG_STAGES = `M1_AXI_PINGPONG_STAGES,
+    parameter bit M0_AXI_PINGPONG_FALL_THROUGH = `M0_AXI_PINGPONG_FALL_THROUGH,
+    parameter bit M1_AXI_PINGPONG_FALL_THROUGH = `M1_AXI_PINGPONG_FALL_THROUGH,
     parameter bit ENABLE_ICACHE          = `ENABLE_ICACHE,
     parameter int ICACHE_ENTRIES         = `ICACHE_ENTRIES,
+    parameter int ICACHE_WAYS            = `ICACHE_WAYS,
+    parameter bit ENABLE_ICACHE_MISS_OVERLAP = `ENABLE_ICACHE_MISS_OVERLAP,
     parameter bit ENABLE_DCACHE          = `ENABLE_DCACHE,
     parameter int DCACHE_ENTRIES         = `DCACHE_ENTRIES,
     parameter bit INIT_ITCM              = `INIT_ITCM,
@@ -193,6 +197,8 @@ module alkaid_soc_top #(
     wire [                 1:0] M1_AXI_RRESP;
     wire                        M1_AXI_RVALID;
     wire                        M1_AXI_RREADY;
+    // 互连仅在 DCache 命中时置位，用于保持 DTCM 读取的一拍完成路径
+    wire                        M1_AXI_READ_HIT;
 
     // IMEM 和 DMEM 的 AXI-Lite 原始读响应与 FIFO 队首数据同时送入互连，用于减少读数据选择级数
     wire [    `BUS_ADDR_WIDTH-1:0] IMEM_AXI_AWADDR;
@@ -327,11 +333,10 @@ module alkaid_soc_top #(
     // 浅流水的跳转地址修正开销不足以抵消该损失，性能配置通过 ENABLE_BPU_ENHANCED 显式选择增强预测器
     localparam bit USE_LEGACY_BPU =
         (ENABLE_LSU_HOT_CACHE || !ENABLE_BPU_ENHANCED);
-    // 当 M1 乒乓缓冲或 DCache 启用后，DTCM 读返回周期可能变化
-    // 此时 USE_DTCM_LOAD_LOOKAHEAD 为假，core_top 不发布固定延迟的数据旁路有效位
-    // 这样依赖指令不会在数据返回前读取错误值
+    // DCache 命中数据由本地存储阵列在一个周期后返回，未命中仍使用普通 LSU 完成路径
+    // M1 乒乓缓冲关闭或 DCache 启用时，core_top 才允许 LSU 申请一拍读取提前完成
     localparam bit USE_DTCM_LOAD_LOOKAHEAD =
-        (M1_AXI_PINGPONG_STAGES == 0) && !ENABLE_DCACHE;
+        (M1_AXI_PINGPONG_STAGES == 0) || ENABLE_DCACHE;
     // 处理器核仅连接标准 M0/M1 AXI-Lite 端口，外部性能功能不会侵入核心接口
     core_top #(
         .PIPELINE_STAGES       (PIPELINE_STAGES),
@@ -433,7 +438,8 @@ module alkaid_soc_top #(
         .M1_AXI_RDATA  (M1_AXI_RDATA),
         .M1_AXI_RRESP  (M1_AXI_RRESP),
         .M1_AXI_RVALID (M1_AXI_RVALID),
-        .M1_AXI_RREADY (M1_AXI_RREADY)
+        .M1_AXI_RREADY (M1_AXI_RREADY),
+        .M1_AXI_READ_HIT(M1_AXI_READ_HIT)
     );
 
     // CLINT 同时处理异常、软件/定时中断和其 AXI-Lite 配置寄存器
@@ -663,8 +669,12 @@ module alkaid_soc_top #(
         .C_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH),
         .M0_AXI_PINGPONG_STAGES(M0_AXI_PINGPONG_STAGES),
         .M1_AXI_PINGPONG_STAGES(M1_AXI_PINGPONG_STAGES),
+        .M0_AXI_PINGPONG_FALL_THROUGH(M0_AXI_PINGPONG_FALL_THROUGH),
+        .M1_AXI_PINGPONG_FALL_THROUGH(M1_AXI_PINGPONG_FALL_THROUGH),
         .ENABLE_ICACHE          (ENABLE_ICACHE),
         .ICACHE_ENTRIES         (ICACHE_ENTRIES),
+        .ICACHE_WAYS            (ICACHE_WAYS),
+        .ENABLE_ICACHE_MISS_OVERLAP(ENABLE_ICACHE_MISS_OVERLAP),
         .ENABLE_DCACHE          (ENABLE_DCACHE),
         .DCACHE_ENTRIES         (DCACHE_ENTRIES)
     ) u_axi_interconnect (
@@ -701,6 +711,7 @@ module alkaid_soc_top #(
         .M1_AXI_RRESP  (M1_AXI_RRESP),
         .M1_AXI_RVALID (M1_AXI_RVALID),
         .M1_AXI_RREADY (M1_AXI_RREADY),
+        .M1_AXI_READ_HIT_O(M1_AXI_READ_HIT),
 
         // IMEM_AXI_* 连接指令存储器控制器，并附带原始读数据和 FIFO 队首数据供互连减少选择级数
         .IMEM_AXI_AWADDR (IMEM_AXI_AWADDR),

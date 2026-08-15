@@ -25,6 +25,7 @@
 // 只读缓存前端未命中并行度在 elaboration 时选择，两个实现不共享状态
 module axi_lite_read_cache #(
     parameter bit ENABLE_MISS_OVERLAP = 1'b0,
+    parameter int CACHE_WAYS            = 1,
     parameter int CACHE_ENTRIES         = 64,
     parameter int C_AXI_DATA_WIDTH      = 32,
     parameter int C_AXI_ADDR_WIDTH      = 32,
@@ -56,6 +57,7 @@ module axi_lite_read_cache #(
     generate
         if (ENABLE_MISS_OVERLAP) begin : gen_miss_overlap
             axi_lite_read_cache_overlap #(
+                .CACHE_WAYS       (CACHE_WAYS),
                 .CACHE_ENTRIES    (CACHE_ENTRIES),
                 .C_AXI_DATA_WIDTH (C_AXI_DATA_WIDTH),
                 .C_AXI_ADDR_WIDTH (C_AXI_ADDR_WIDTH),
@@ -84,6 +86,7 @@ module axi_lite_read_cache #(
             );
         end else begin : gen_single_miss
             axi_lite_read_cache_single #(
+                .CACHE_WAYS       (CACHE_WAYS),
                 .CACHE_ENTRIES    (CACHE_ENTRIES),
                 .C_AXI_DATA_WIDTH (C_AXI_DATA_WIDTH),
                 .C_AXI_ADDR_WIDTH (C_AXI_ADDR_WIDTH),

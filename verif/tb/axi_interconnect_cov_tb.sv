@@ -218,6 +218,7 @@ module axi_interconnect_cov_tb #(
         .M1_AXI_RRESP(m1_rresp),
         .M1_AXI_RVALID(m1_rvalid),
         .M1_AXI_RREADY(m1_rready),
+        .M1_AXI_READ_HIT_O(),
         .OM0_AXI_ACLK(),
         .OM0_AXI_ARESETN(),
         .OM0_AXI_AWADDR(t_awaddr[APB_T]),
