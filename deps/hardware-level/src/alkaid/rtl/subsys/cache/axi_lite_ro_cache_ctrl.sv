@@ -104,13 +104,17 @@ module axi_lite_ro_cache_ctrl #(
     assign tag_clear_enable_o = tag_clear_active_q;
     assign tag_clear_index_o = tag_clear_index_q;
 
-    logic replacement_way_q [0:SET_COUNT-1];
+    // 两路配置使用独立 BRAM 保存每组下一次被替换的路编号
+    (* ram_style = "block" *)
+    logic replacement_way_mem_q [0:SET_COUNT-1];
+    logic replacement_way_read_q;
     logic probe_pending_q;
     logic [AR_WIDTH-1:0] probe_ar_q;
     logic probe_addr_cacheable_q;
     logic probe_fill_allowed_q;
     logic [INDEX_WIDTH-1:0] probe_index_q;
     logic [TAG_WIDTH-1:0] probe_tag_q;
+    logic probe_replacement_way_q;
     logic [RESPONSE_INDEX_WIDTH-1:0] probe_response_index_q;
     logic probe_response_is_head_q;
     logic [CACHE_WAYS-1:0] probe_tag_match_q;
@@ -126,7 +130,7 @@ module axi_lite_ro_cache_ctrl #(
         probe_hit = 1'b0;
         probe_hit_way = '0;
         probe_fill_way = (CACHE_WAYS == 1) ? '0 :
-            WAY_INDEX_WIDTH'(replacement_way_q[probe_index_q]);
+            WAY_INDEX_WIDTH'(probe_replacement_way_q);
         probe_invalid_found = 1'b0;
         probe_hit_vec = '0;
         probe_hit_data = probe_read_data_q[0 +: C_AXI_DATA_WIDTH];
@@ -145,6 +149,10 @@ module axi_lite_ro_cache_ctrl #(
             end
         end
         probe_hit = |probe_hit_vec;
+    end
+
+    always_ff @(negedge clk) begin
+        replacement_way_read_q <= replacement_way_mem_q[request_index];
     end
 
     wire miss_fifo_empty;
@@ -319,6 +327,7 @@ module axi_lite_ro_cache_ctrl #(
             probe_fill_allowed_q <= 1'b0;
             probe_index_q <= '0;
             probe_tag_q <= '0;
+            probe_replacement_way_q <= 1'b0;
             probe_response_index_q <= '0;
             probe_response_is_head_q <= 1'b0;
             probe_tag_match_q <= '0;
@@ -341,6 +350,7 @@ module axi_lite_ro_cache_ctrl #(
                                         cache_operational;
                 probe_index_q <= request_index;
                 probe_tag_q <= request_tag;
+                probe_replacement_way_q <= replacement_way_read_q;
                 probe_response_index_q <= response_allocate_index;
                 probe_response_is_head_q <= response_allocate_is_head;
                 for (int way = 0; way < CACHE_WAYS; way = way + 1) begin
@@ -377,7 +387,7 @@ module axi_lite_ro_cache_ctrl #(
         cache_fill_enable_o ? miss_head_way : probe_hit_way;
     always_ff @(posedge clk) begin
         if (replacement_write) begin
-            replacement_way_q[replacement_write_index] <=
+            replacement_way_mem_q[replacement_write_index] <=
                 replacement_access_way[0] ^ 1'b1;
         end
     end
