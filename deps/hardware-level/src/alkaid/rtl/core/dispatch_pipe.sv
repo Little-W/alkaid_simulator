@@ -50,8 +50,9 @@ module dispatch_pipe #(
     // 指令信息输入端口
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
-    // P3 独立保存紧凑传输编号和提交编号
-    // 只有 HDU 接收当前指令的架构目的寄存器时才置位，因此被取消的指令或 x0 请求不会伪装成已经复用的编号
+    // 架构结果传输编号有效位。只有 HDU 接收当前指令的架构目的寄存器时才置位，
+    // 因此被取消的指令或 x0 请求不会伪装成已经复用的编号。
+    // 历史端口名保留，P3 供 WBU 使用，P4/P5 也随执行载荷保存为完成来源标签。
     input wire                        stage3_issue_ticket_valid_i,
 
     // 额外的信号直接从IDU传递
@@ -493,10 +494,6 @@ module dispatch_pipe #(
         end else begin : gen_registered_profiles
     // 深流水寄存操作数、控制位和预测字段，stall 期间这些寄存器保持不变
 
-    // 带寄存配置保持原有结果来源信息路径，P3 传输编号端口固定为无效
-    // 因此这些配置的接口行为和已寄存字段保持不变
-    assign stage3_issue_ticket_valid_o = 1'b0;
-
     wire                        flush_en = stall_flag_i[`CU_STALL_ID] |
                                            stall_flag_i[`CU_FLUSH];
     wire stall_en = stall_flag_i[`CU_STALL_DISPATCH];
@@ -509,6 +506,7 @@ module dispatch_pipe #(
     typedef struct packed {
         logic [`INST_ADDR_WIDTH-1:0] inst_addr;
         logic [`COMMIT_ID_WIDTH-1:0] commit_id;
+        logic                        arch_result_ticket_valid;
         logic                        reg_we;
         logic [`REG_ADDR_WIDTH-1:0]  reg_waddr;
         logic [`REG_DATA_WIDTH-1:0]  rs1_rdata;
@@ -698,6 +696,9 @@ module dispatch_pipe #(
     always_comb begin
         payload_d.inst_addr = inst_addr_i;
         payload_d.commit_id = commit_id_i;
+        // 该一位标签和提交编号、目的寄存器处于同一执行载荷寄存器。
+        // x0 不会取得 HDU 分配，因此旧 x0 完成在编号复用后仍保持无效。
+        payload_d.arch_result_ticket_valid = stage3_issue_ticket_valid_i;
         payload_d.reg_we = reg_we_i;
         payload_d.reg_waddr = reg_waddr_i;
         payload_d.rs1_rdata = rs1_rdata_i;
@@ -859,6 +860,9 @@ module dispatch_pipe #(
 
     assign inst_addr_o = selected_inst_addr;
     assign commit_id_o = selected_commit_id;
+    assign stage3_issue_ticket_valid_o = pipe_action_valid &&
+        (BYPASS_DISPATCH_STAGE ? stage3_issue_ticket_valid_i :
+                                 payload_q.arch_result_ticket_valid);
     assign reg_we_o = pipe_action_valid && selected_reg_we;
     assign reg_waddr_o = selected_reg_waddr;
     assign csr_we_o = pipe_action_valid &&

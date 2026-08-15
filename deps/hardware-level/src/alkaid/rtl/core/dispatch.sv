@@ -164,8 +164,8 @@ module dispatch #(
     output wire                        pipe_inst_len_2_o,
     // 指令有效信号输出
     output wire                        pipe_inst_valid_o,
-    // P3 将“当前周期已接收记分牌分配”的有效标志随直连 EXU 请求传递
-    // 刷新后仅凭提交编号无法确认该分配仍属于当前指令
+    // 当前执行载荷的架构结果分配标签；P3 也用它确认直连 WBU 结果。
+    // 刷新后仅凭可复用的提交编号无法确认该结果仍属于当前指令。
     output wire                        pipe_stage3_ticket_valid_o,
     // 向其他模块输出的额外信号
     output wire                        pipe_reg_we_o,
@@ -569,12 +569,13 @@ module dispatch #(
         end
     end
 
-    // 只有热缓存命中、LSU 允许立即完成且不存在中断时，热缓存结果才能旁路
-    // 发射级保留该条件，使本拍旁路与热缓存查询在同一周期完成
+    // 只有热缓存命中、LSU 允许立即完成、当前载荷确有架构结果分配且不存在中断时，
+    // 热缓存结果才能旁路。该标签与目的寄存器/提交编号同拍寄存，不能用后来
+    // 可能被复用的五位写地址重新判断 x0。
     wire lsu_hot_bypass_valid_local =
         ENABLE_LSU_HOT_CACHE && lsu_hot_cache_hit_o &&
         lsu_hot_cache_ready_i && !int_assert_i &&
-        (pipe_reg_waddr_o != `ZeroReg);
+        pipe_stage3_ticket_valid_o;
 
     // DTCM 和普通响应保留原有优先级；热命中只在两者都不存在时成为
     // 本拍的 LSU 旁路来源，提交编号选择和有效位使用同一优先顺序，避免

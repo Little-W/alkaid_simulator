@@ -61,7 +61,7 @@ module exu #(
     input wire                        int_jump_i,
     input wire [ `REG_DATA_WIDTH-1:0] dec_imm_i,
     input wire [`COMMIT_ID_WIDTH-1:0] commit_id_i,
-    // P3 专用写回编号有效位：只有 dispatch 为当前指令分配 HDU 提交编号时该信号才为真
+    // 与当前指令同代的架构结果分配标签。P3 用于 WBU；P4/P5 也用于完成来源所有权。
     input wire                        stage3_issue_ticket_valid_i,
 
     input wire alu_wb_ready_i,   // ALU写回握手信号
@@ -181,6 +181,9 @@ module exu #(
     output wire                        alu_ticket_valid_o,
     output wire                        alu_agu_forward_valid_o,
     output wire [`BUS_ADDR_WIDTH-1:0]  alu_agu_forward_data_o,
+    // ALU 在地址钳位处生成的窄旁路有效位；WBU 原始写回信号保持独立
+    output wire                        alu_bypass_valid_o,
+    output wire                        alu_agu_forward_arch_valid_o,
 
     output wire [ `REG_DATA_WIDTH-1:0] mul_reg_wdata_o,
     output wire                        mul_reg_we_o,
@@ -197,6 +200,8 @@ module exu #(
     output wire [ `REG_DATA_WIDTH-1:0] lsu_reg_wdata_o,
     output wire                        lsu_reg_we_o,
     output wire                        lsu_bypass_hot_valid_o,
+    // 与当前 LSU 完成项同代的架构结果分配标签
+    output wire                        lsu_bypass_ticket_valid_o,
     output wire [ `REG_ADDR_WIDTH-1:0] lsu_pending_reg_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] lsu_pending_commit_id_o,
     output wire                        lsu_pending_ticket_valid_o,
@@ -387,6 +392,11 @@ module exu #(
     assign lsu_reg_we_o    = lsu_reg_we;
     assign lsu_reg_waddr_o = lsu_reg_waddr;
     assign lsu_commit_id_o = lsu_commit_id;
+    // reg_hot_we_o 与 reg_we_o 使用同一完成来源选择；因此标签也按同一位选择。
+    // 该标签在 LSU 的请求/FIFO/响应状态中与 commit_id 一同保存，避免 x0
+    // 响应在提交编号被年轻指令复用后错误唤醒依赖项。
+    assign lsu_bypass_ticket_valid_o = lsu_bypass_hot_valid_o ?
+        lsu_hot_ticket_valid : lsu_pending_ticket_valid;
     // P3 的 ALU 结果直接送往 WBU；如果 WBU 当前不能接收，结果会写入由提交编号标识的暂存 FIFO
     assign alu_ticket_valid_o = STAGE3_INTERLOCKED &&
                                 stage3_issue_ticket_valid_i;
@@ -600,8 +610,8 @@ module exu #(
         .mem_wdata_i                 (lsu_mem_wdata),
         .mem_wmask_i                 (mem_wmask_i),
         .commit_id_i                 (mem_commit_id_i),
-        .stage3_ticket_valid_i       (STAGE3_INTERLOCKED &&
-                                      stage3_issue_ticket_valid_i),
+        // 历史端口名保留；该标签在 P4/P5 也随 LSU 请求保存为完成所有权。
+        .stage3_ticket_valid_i       (stage3_issue_ticket_valid_i),
         .int_assert_i                (int_assert_i),
         .mem_stall_o                 (lsu_mem_stall),
         .mem_busy_o                  (lsu_mem_busy),
@@ -689,6 +699,7 @@ module exu #(
         .alu_result_bypass_op2_i(bypass_data_op2),
         .wb_ready_i             (alu_wb_ready_i),
         .reg_we_i               (reg_we_i),
+        .arch_result_ticket_valid_i(stage3_issue_ticket_valid_i),
         .alu_stall_o            (alu_stall),
         .int_assert_i           (int_assert_i),
         // 连接misaligned_fetch信号
@@ -696,6 +707,8 @@ module exu #(
         .result_o               (alu_reg_wdata_o),
         .agu_forward_result_o   (alu_agu_forward_data),
         .agu_forward_valid_o    (alu_agu_forward_valid_o),
+        .bypass_valid_o         (alu_bypass_valid_o),
+        .agu_forward_arch_valid_o(alu_agu_forward_arch_valid_o),
         .compare_eq_o           (alu_compare_eq),
         .compare_lt_signed_o    (alu_compare_lt_signed),
         .compare_lt_unsigned_o  (alu_compare_lt_unsigned),

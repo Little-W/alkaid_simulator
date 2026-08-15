@@ -52,6 +52,8 @@ module exu_alu #(
     // 握手信号和控制
     input  wire                        wb_ready_i,      // 写回单元准备好接收ALU结果
     input  wire                        reg_we_i,        // ALU结果写回寄存器使能
+    // 与当前执行载荷同代的 HDU 分配标签；x0 和被取消请求始终没有该标签
+    input  wire                        arch_result_ticket_valid_i,
     output wire                        alu_stall_o,     // ALU stall 信号
 
     // 中断信号
@@ -64,6 +66,9 @@ module exu_alu #(
     output wire [ `REG_DATA_WIDTH-1:0] result_o,
     output wire [ `REG_DATA_WIDTH-1:0] agu_forward_result_o,
     output wire                        agu_forward_valid_o,
+    // 为旁路接收端导出的窄架构写回有效位；保留原始 WBU 写回接口不变
+    output wire                        bypass_valid_o,
+    output wire                        agu_forward_arch_valid_o,
     output wire                        compare_eq_o,
     output wire                        compare_lt_signed_o,
     output wire                        compare_lt_unsigned_o,
@@ -796,6 +801,12 @@ module exu_alu #(
     // 目标寄存器地址逻辑
     wire [4:0] alu_r_waddr = (int_assert_i == `INT_ASSERT || misaligned_fetch_i) ? 5'b0 : alu_rd_i;
 
+    // x0/取消的所有权由 dispatch 在分配时生成的一位标签表示，并与指令
+    // 一同寄存到 EXU；不能在完成时只按可复用的 commit_id 或五位写地址判断。
+    // JAL/JALR 未对齐是 EXU 才能确定的本地异常，仍以单比特取消该次完成。
+    wire alu_completion_ticket_live = arch_result_ticket_valid_i &&
+                                      !misaligned_fetch_i;
+
     // 握手失败时输出stall信号
     assign alu_stall_o = reg_we_o & ~wb_ready_i;
 
@@ -804,6 +815,9 @@ module exu_alu #(
     assign result_o    = alu_res_raw;
     assign agu_forward_result_o = agu_forward_res;
     assign agu_forward_valid_o = alu_result_write_active && agu_forward_op;
+    assign bypass_valid_o = alu_r_we && alu_completion_ticket_live;
+    assign agu_forward_arch_valid_o =
+        agu_forward_valid_o && alu_completion_ticket_live;
     assign compare_eq_o = compare_eq;
     assign compare_lt_signed_o = compare_lt_signed;
     assign compare_lt_unsigned_o = compare_lt_unsigned;

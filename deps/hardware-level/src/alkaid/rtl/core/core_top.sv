@@ -243,7 +243,8 @@ module core_top #(
     wire exu_alu_ticket_valid_o;
     wire exu_alu_agu_forward_valid_o;
     wire [`BUS_ADDR_WIDTH-1:0] exu_alu_agu_forward_data_o;
-    wire exu_alu_bypass_valid;
+    wire exu_alu_bypass_valid_o;
+    wire exu_alu_agu_forward_arch_valid_o;
 
     wire [`REG_DATA_WIDTH-1:0] exu_mul_reg_wdata_o;
     wire exu_mul_reg_we_o;
@@ -261,6 +262,7 @@ module core_top #(
     wire [`REG_DATA_WIDTH-1:0] exu_lsu_bypass_bank_data_o;
     wire exu_lsu_reg_we_o;
     wire exu_lsu_bypass_hot_valid_o;
+    wire exu_lsu_bypass_ticket_valid_o;
     wire [`REG_ADDR_WIDTH-1:0] exu_lsu_pending_reg_waddr_o;
     wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_pending_commit_id_o;
     wire exu_lsu_pending_ticket_valid_o;
@@ -478,10 +480,6 @@ module core_top #(
     wire bpu_cond_recovery_valid = ENABLE_BPU_ENHANCED && !ENABLE_C &&
                                    dispatch_direct_cond;
     wire inst_valid = (ctrl_stall_flag_o == 0);
-    // ALU 旁路释放条件要求 EXU 结果有效且具有架构目的寄存器
-    // 即使 WBU 施加背压，处于 stall 的流水级仍保留该结果，因此结果寄存器仍可更新
-    assign exu_alu_bypass_valid =
-        exu_alu_reg_we_o && (exu_alu_reg_waddr_o != `ZeroReg);
     wire inst_exu_valid = dispatch_inst_valid_o && !dispatch_sys_op_nop;
     wire inst_clint_valid = dispatch_inst_valid_o && !dis_is_pred_branch_o;
     wire jump_addr_valid = (dispatch_req_bjp && dispatch_bjp_op_jal) || exu_jump_flag_o;
@@ -873,20 +871,19 @@ module core_top #(
 
         // EXU 本地旁路释放编号；操作数数据不进入发射模块
         .exu_alu_bypass_valid_i(
-            (PIPELINE_STAGES == 3) ? 1'b0 : exu_alu_bypass_valid),
+            (PIPELINE_STAGES == 3) ? 1'b0 : exu_alu_bypass_valid_o),
         .exu_alu_bypass_commit_id_i(exu_alu_commit_id_o),
         .exu_alu_bypass_bank_i(exu_alu_bypass_bank_o),
         .exu_alu_bypass_data_i(exu_alu_reg_wdata_o),
         .exu_alu_agu_forward_valid_i(
             (PIPELINE_STAGES == 3) ? 1'b0 :
-            (exu_alu_agu_forward_valid_o &&
-             (exu_alu_reg_waddr_o != `ZeroReg))),
+            exu_alu_agu_forward_arch_valid_o),
         .exu_alu_agu_forward_data_i(
             (PIPELINE_STAGES == 3) ? {`BUS_ADDR_WIDTH{1'b0}} :
             exu_alu_agu_forward_data_o),
         .exu_lsu_bypass_valid_i(
             (PIPELINE_STAGES == 3) ? 1'b0 :
-            (exu_lsu_reg_we_o && (exu_lsu_reg_waddr_o != `ZeroReg))),
+            (exu_lsu_reg_we_o && exu_lsu_bypass_ticket_valid_o)),
         .exu_lsu_bypass_hot_valid_i(
             (PIPELINE_STAGES == 3) ? 1'b0 :
             exu_lsu_bypass_hot_valid_o),
@@ -1192,6 +1189,9 @@ module core_top #(
         .alu_ticket_valid_o(exu_alu_ticket_valid_o),
         .alu_agu_forward_valid_o(exu_alu_agu_forward_valid_o),
         .alu_agu_forward_data_o(exu_alu_agu_forward_data_o),
+        .alu_bypass_valid_o(exu_alu_bypass_valid_o),
+        .alu_agu_forward_arch_valid_o
+            (exu_alu_agu_forward_arch_valid_o),
 
         // MUL/DIV结果输出
         .mul_reg_wdata_o(exu_mul_reg_wdata_o),
@@ -1209,6 +1209,7 @@ module core_top #(
         .lsu_reg_wdata_o(exu_lsu_reg_wdata_o),
         .lsu_reg_we_o   (exu_lsu_reg_we_o),
         .lsu_bypass_hot_valid_o(exu_lsu_bypass_hot_valid_o),
+        .lsu_bypass_ticket_valid_o(exu_lsu_bypass_ticket_valid_o),
         .lsu_pending_reg_waddr_o(exu_lsu_pending_reg_waddr_o),
         .lsu_pending_commit_id_o(exu_lsu_pending_commit_id_o),
         .lsu_pending_ticket_valid_o(exu_lsu_pending_ticket_valid_o),

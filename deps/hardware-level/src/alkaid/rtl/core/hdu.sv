@@ -283,8 +283,8 @@ module hdu #(
     // 普通 AXI 和 DTCM 结果已经与当前 WBU 对齐；热缓存结果只参与本拍操作数旁路
     wire lsu_bypass_commit_same = lsu_load_bypass_commit_now_i &&
         commit_valid_i && (lsu_load_bypass_id_i == commit_id_i);
-    // 只有当前有效槽位或同拍新分配才能声明执行结果所有权。
-    // x0 指令没有分配，其完成接口携带的空闲编号不得污染后来复用该编号的依赖来源类别。
+    // 执行结果只能使用当前有效表项或当拍新建表项的编号。
+    // x0 指令不建立表项，其完成接口携带的空闲编号不得改写之后复用该编号的依赖来源类别。
     wire lsu_bypass_has_owner =
         (fifo_valid[lsu_load_bypass_id_i] &&
          (fifo_rd_addr[lsu_load_bypass_id_i] != `ZeroReg)) ||
