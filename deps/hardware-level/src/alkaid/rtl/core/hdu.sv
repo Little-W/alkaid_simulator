@@ -290,10 +290,10 @@ module hdu #(
          (fifo_rd_addr[lsu_load_bypass_id_i] != `ZeroReg)) ||
         (sidecar_alloc_valid &&
          (commit_id_o == lsu_load_bypass_id_i));
-    wire mul_bypass_has_owner =
-        (fifo_valid[mul_bypass_id_i] &&
-         (fifo_rd_addr[mul_bypass_id_i] != `ZeroReg)) ||
-        (sidecar_alloc_valid && (commit_id_o == mul_bypass_id_i));
+    // MUL/Zbc 的旁路有效位已在结果产生端排除 x0，且 P4/P5 结果不可能与其
+    // 记分牌分配同拍返回；P3 使用独立的紧凑 HDU。因此寄存的槽有效位就是唯一所有权依据。
+    // 避免把本拍分配和目的地址重新汇入四个 owner 状态 D 输入。
+    wire mul_bypass_has_owner = fifo_valid[mul_bypass_id_i];
     // 提交编号始终从宽依赖查询中移除
     // 只有已寄存的普通 AXI 或 DTCM
     // 结果与当前 WBU 同编号时，才在各源操作数的本地 LSU 就绪判断中恢复可见性
