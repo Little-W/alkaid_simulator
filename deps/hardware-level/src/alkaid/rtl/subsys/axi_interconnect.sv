@@ -49,7 +49,6 @@ module axi_interconnect #(
     parameter bit ENABLE_ICACHE = 1'b0,
     parameter int ICACHE_ENTRIES = 64,
     parameter int ICACHE_WAYS = 1,
-    parameter bit ENABLE_ICACHE_MISS_OVERLAP = 1'b0,
     parameter bit ENABLE_DCACHE = 1'b0,
     parameter int DCACHE_ENTRIES = 64
 ) (
@@ -386,7 +385,6 @@ module axi_interconnect #(
             axi_lite_cache #(
                 .ENABLE_CACHE     (1'b1),
                 .READ_ONLY        (1'b1),
-                .ENABLE_READ_MISS_OVERLAP(ENABLE_ICACHE_MISS_OVERLAP),
                 .CACHE_WAYS       (ICACHE_WAYS),
                 .CACHE_ENTRIES    (ICACHE_ENTRIES),
                 .C_AXI_DATA_WIDTH (C_AXI_DATA_WIDTH),

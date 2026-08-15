@@ -39,34 +39,32 @@ module axi_lite_read_cache_ram #(
     input  wire [WAY_INDEX_WIDTH-1:0] write_way_i,
     input  wire [C_AXI_DATA_WIDTH-1:0] write_data_i
 );
-    (* ram_style = "block" *)
-    logic [C_AXI_DATA_WIDTH-1:0] data_q [0:CACHE_WAYS-1][0:SET_COUNT-1];
-    logic [C_AXI_DATA_WIDTH-1:0] read_data_q [0:CACHE_WAYS-1];
-
     generate
         for (genvar way = 0; way < CACHE_WAYS; way = way + 1) begin : gen_read_way
-            assign read_data_o[way*C_AXI_DATA_WIDTH +: C_AXI_DATA_WIDTH] =
-                read_data_q[way];
-        end
-    endgenerate
+            // 每一路使用独立的一维同步 RAM
+            logic [C_AXI_DATA_WIDTH-1:0] data_q [0:SET_COUNT-1];
+            logic [C_AXI_DATA_WIDTH-1:0] read_data_q;
 
-    always_ff @(posedge clk) begin
-        if (read_enable_i) begin
-            for (int way = 0; way < CACHE_WAYS; way = way + 1) begin
-                read_data_q[way] <= data_q[way][read_index_i];
+            assign read_data_o[way*C_AXI_DATA_WIDTH +: C_AXI_DATA_WIDTH] =
+                read_data_q;
+
+            always_ff @(posedge clk) begin
+                if (read_enable_i) begin
+                    read_data_q <= data_q[read_index_i];
+                end
+                if (write_enable_i && (write_way_i == WAY_INDEX_WIDTH'(way))) begin
+                    data_q[write_index_i] <= write_data_i;
+                end
             end
         end
-        if (write_enable_i) begin
-            data_q[write_way_i][write_index_i] <= write_data_i;
-        end
-    end
+    endgenerate
 
 `ifndef SYNTHESIS
     initial begin
         if (((CACHE_WAYS != 1) && (CACHE_WAYS != 2)) ||
             (SET_COUNT < 2) ||
             ((SET_COUNT & (SET_COUNT - 1)) != 0) ||
-            (C_AXI_DATA_WIDTH < 8)) begin
+            (SET_COUNT > 1024) || (C_AXI_DATA_WIDTH < 8)) begin
             $fatal(1, "Unsupported read-cache data geometry");
         end
     end

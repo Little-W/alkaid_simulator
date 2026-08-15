@@ -5,12 +5,14 @@ deps/hardware-level/src/alkaid/rtl/utils/pdram_axi_controller.sv
 deps/hardware-level/src/alkaid/rtl/utils/gnrl_ram_pseudo_dual.sv
 deps/hardware-level/src/alkaid/rtl/utils/gnrl_ram_pseudo_dual_axi.sv
 deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_pingpong.sv
+deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_cache_rw_tag_valid_ram.sv
+deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_cache_rw_ram.sv
+deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_cache_rw_ctrl.sv
 deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_cache_rw.sv
+deps/hardware-level/src/alkaid/rtl/subsys/tag_ram_sync.sv
 deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_read_cache_tag_valid_ram.sv
 deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_read_cache_ram.sv
 deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_read_cache_ctrl.sv
-deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_read_cache_single.sv
-deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_read_cache_overlap.sv
 deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_read_cache.sv
 deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_dcache.sv
 deps/hardware-level/src/alkaid/rtl/subsys/axi_interconnect.sv

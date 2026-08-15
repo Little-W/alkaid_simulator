@@ -974,8 +974,6 @@ proc alkaid_axi_cache_parameter_specs {} {
             "ICache 每一路的组数，使用 2 到 1024 的二次幂" 64 2 1024 52 0] \
         [list ICACHE_WAYS "Instruction Cache Ways" "ICache相联路数" \
             "ICache 可选择一组或两组数据路，增加路数不会增大每一路的组数" 1 1 2 53 0] \
-        [list ENABLE_ICACHE_MISS_OVERLAP "Enable ICache Miss Overlap" "启用ICache双未命中" \
-            "允许第二笔 ICache 未命中在第一笔返回前发出 AR" 0 0 1 54 1] \
         [list ENABLE_DCACHE "DCache" "DCache" \
             "启用 LSU 数据路径上的可选直写 DCache" 0 0 1 55 1] \
         [list DCACHE_ENTRIES "DCache条目数" "DCache条目数" \
@@ -1006,11 +1004,11 @@ proc alkaid_axi_cache_xgui_parameter_specs {} {
 }
 
 proc alkaid_axi_cache_geometry_param_names {} {
-    return [list ICACHE_ENTRIES ICACHE_WAYS ENABLE_ICACHE_MISS_OVERLAP DCACHE_ENTRIES]
+    return [list ICACHE_ENTRIES ICACHE_WAYS DCACHE_ENTRIES]
 }
 
 proc alkaid_axi_cache_geometry_enable_parameter {name} {
-    if {$name in {ICACHE_ENTRIES ICACHE_WAYS ENABLE_ICACHE_MISS_OVERLAP}} {
+    if {$name in {ICACHE_ENTRIES ICACHE_WAYS}} {
         return ENABLE_ICACHE
     }
     return ENABLE_DCACHE
@@ -3505,7 +3503,6 @@ proc configure_alkaid_feature_parameters {} {
     set enable_icache [verilog_define_bool ENABLE_ICACHE 0]
     set icache_entries [verilog_define_value ICACHE_ENTRIES 64]
     set icache_ways [verilog_define_value ICACHE_WAYS 1]
-    set enable_icache_miss_overlap [verilog_define_bool ENABLE_ICACHE_MISS_OVERLAP 0]
     set enable_dcache [verilog_define_bool ENABLE_DCACHE 0]
     set dcache_entries [verilog_define_value DCACHE_ENTRIES 64]
 
@@ -3523,8 +3520,7 @@ proc configure_alkaid_feature_parameters {} {
 
     foreach {name value} [list \
             M0_AXI_PINGPONG_FALL_THROUGH $m0_axi_pingpong_fall_through \
-            M1_AXI_PINGPONG_FALL_THROUGH $m1_axi_pingpong_fall_through \
-            ENABLE_ICACHE_MISS_OVERLAP $enable_icache_miss_overlap] {
+            M1_AXI_PINGPONG_FALL_THROUGH $m1_axi_pingpong_fall_through] {
         if {$value ni {0 1}} {
             error "Unsupported $name '$value'; use 0 or 1"
         }
@@ -3582,7 +3578,6 @@ proc configure_alkaid_feature_parameters {} {
         ENABLE_ICACHE $enable_icache \
         ICACHE_ENTRIES $icache_entries \
         ICACHE_WAYS $icache_ways \
-        ENABLE_ICACHE_MISS_OVERLAP $enable_icache_miss_overlap \
         ENABLE_DCACHE $enable_dcache \
         DCACHE_ENTRIES $dcache_entries \
         INIT_ITCM $init_itcm \
@@ -3627,7 +3622,7 @@ proc configure_alkaid_feature_parameters {} {
             puts "Skip [get_property NAME $cell] CONFIG.$feature; ENABLE_LSU_HOT_CACHE is disabled"
             continue
         }
-        if {$feature in {ICACHE_ENTRIES ICACHE_WAYS ENABLE_ICACHE_MISS_OVERLAP} && !$enable_icache} {
+        if {$feature in {ICACHE_ENTRIES ICACHE_WAYS} && !$enable_icache} {
             puts "Skip [get_property NAME $cell] CONFIG.$feature; ENABLE_ICACHE is disabled"
             continue
         }
@@ -3862,6 +3857,14 @@ ensure_alkaid_perip_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_bpu_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_build_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_xgui_layout $ip_xgui_tcl
+foreach stale_file {axi_lite_read_cache_single.sv axi_lite_read_cache_overlap.sv} {
+    remove_xml_file_entry_by_suffix $ip_component_xml "src/$stale_file"
+    set stale_path [file join $ip_repo_src src $stale_file]
+    if {[file exists $stale_path]} {
+        file delete -force $stale_path
+        puts "Removed retired ICache source $stale_path"
+    }
+}
 ensure_component_source_file $ip_component_xml \
     "src/exu_bypass_bank.sv" "src/exu_bru.sv"
 ensure_component_source_file $ip_component_xml \
@@ -3881,19 +3884,23 @@ ensure_component_source_file $ip_component_xml \
 ensure_component_source_file $ip_component_xml \
     "src/axi_lite_pingpong.sv" "src/axi_interconnect.sv"
 ensure_component_source_file $ip_component_xml \
-    "src/axi_lite_cache_rw.sv" "src/axi_lite_pingpong.sv"
+    "src/axi_lite_cache_rw_tag_valid_ram.sv" "src/axi_lite_pingpong.sv"
 ensure_component_source_file $ip_component_xml \
-    "src/axi_lite_read_cache_tag_valid_ram.sv" "src/axi_lite_cache_rw.sv"
+    "src/axi_lite_cache_rw_ram.sv" "src/axi_lite_cache_rw_tag_valid_ram.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/axi_lite_cache_rw_ctrl.sv" "src/axi_lite_cache_rw_ram.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/axi_lite_cache_rw.sv" "src/axi_lite_cache_rw_ctrl.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/tag_ram_sync.sv" "src/axi_lite_cache_rw.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/axi_lite_read_cache_tag_valid_ram.sv" "src/tag_ram_sync.sv"
 ensure_component_source_file $ip_component_xml \
     "src/axi_lite_read_cache_ram.sv" "src/axi_lite_read_cache_tag_valid_ram.sv"
 ensure_component_source_file $ip_component_xml \
     "src/axi_lite_read_cache_ctrl.sv" "src/axi_lite_read_cache_ram.sv"
 ensure_component_source_file $ip_component_xml \
-    "src/axi_lite_read_cache_single.sv" "src/axi_lite_read_cache_ctrl.sv"
-ensure_component_source_file $ip_component_xml \
-    "src/axi_lite_read_cache_overlap.sv" "src/axi_lite_read_cache_single.sv"
-ensure_component_source_file $ip_component_xml \
-    "src/axi_lite_read_cache.sv" "src/axi_lite_read_cache_overlap.sv"
+    "src/axi_lite_read_cache.sv" "src/axi_lite_read_cache_ctrl.sv"
 ensure_component_source_file $ip_component_xml \
     "src/axi_lite_dcache.sv" "src/axi_lite_read_cache.sv"
 remove_stale_alkaid_soc_ip_cache_dirs $project_path
@@ -3967,13 +3974,15 @@ ensure_generated_ip_source_files $project_path "gnrl_ram_2r1w_async.sv" "gnrl_ra
 ensure_generated_ip_source_files $project_path "gnrl_ram_4r1w_async.sv" "gnrl_ram_2r1w_async.sv"
 ensure_generated_ip_source_files $project_path "enhanced_bpu.sv" "gnrl_ram_4r1w_async.sv"
 ensure_generated_ip_source_files $project_path "axi_lite_pingpong.sv" "axi_interconnect.sv"
-ensure_generated_ip_source_files $project_path "axi_lite_cache_rw.sv" "axi_lite_pingpong.sv"
-ensure_generated_ip_source_files $project_path "axi_lite_read_cache_tag_valid_ram.sv" "axi_lite_cache_rw.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_cache_rw_tag_valid_ram.sv" "axi_lite_pingpong.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_cache_rw_ram.sv" "axi_lite_cache_rw_tag_valid_ram.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_cache_rw_ctrl.sv" "axi_lite_cache_rw_ram.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_cache_rw.sv" "axi_lite_cache_rw_ctrl.sv"
+ensure_generated_ip_source_files $project_path "tag_ram_sync.sv" "axi_lite_cache_rw.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_read_cache_tag_valid_ram.sv" "tag_ram_sync.sv"
 ensure_generated_ip_source_files $project_path "axi_lite_read_cache_ram.sv" "axi_lite_read_cache_tag_valid_ram.sv"
 ensure_generated_ip_source_files $project_path "axi_lite_read_cache_ctrl.sv" "axi_lite_read_cache_ram.sv"
-ensure_generated_ip_source_files $project_path "axi_lite_read_cache_single.sv" "axi_lite_read_cache_ctrl.sv"
-ensure_generated_ip_source_files $project_path "axi_lite_read_cache_overlap.sv" "axi_lite_read_cache_single.sv"
-ensure_generated_ip_source_files $project_path "axi_lite_read_cache.sv" "axi_lite_read_cache_overlap.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_read_cache.sv" "axi_lite_read_cache_ctrl.sv"
 ensure_generated_ip_source_files $project_path "axi_lite_dcache.sv" "axi_lite_read_cache.sv"
 remove_generated_duplicate_perip_top_sources $project_path
 sync_current_ipshared $project_path $ip_repo_src

@@ -737,14 +737,27 @@ module axi_buffer_cache_cov_tb;
             end
             #1;
             if (expect_downstream) begin
-                check_bit("icache miss/noncacheable forwards AR", 1'b1,
+                check_bit("icache miss/noncacheable registers AR", 1'b0,
                           ic_m_arvalid);
-                check32("icache forwards ARADDR", {16'h0, addr},
-                        {16'h0, ic_m_araddr});
             end
             @(posedge clk);
             @(negedge clk);
             ic_s_arvalid = 1'b0;
+            if (expect_downstream) begin
+                cycles = 0;
+                while (!ic_m_arvalid) begin
+                    @(posedge clk);
+                    @(negedge clk);
+                    cycles++;
+                    if (cycles > 10) begin
+                        $fatal(1, "timeout waiting for registered icache AR");
+                    end
+                end
+                check_bit("icache registered miss/noncacheable forwards AR", 1'b1,
+                          ic_m_arvalid);
+                check32("icache registered ARADDR", {16'h0, addr},
+                        {16'h0, ic_m_araddr});
+            end
             cycles = 0;
             while (!ic_s_rvalid) begin
                 @(posedge clk);
@@ -850,18 +863,26 @@ module axi_buffer_cache_cov_tb;
             ic_s_arvalid = 1'b1;
             ic_s_rready = 1'b0;
             #1;
-            check_bit("icache stale-fill test forwards miss", 1'b1,
+            check_bit("icache stale-fill test registers miss", 1'b0,
                       ic_m_arvalid);
             @(posedge clk);
             @(negedge clk);
             ic_s_arvalid = 1'b0;
+            #1;
+            check_bit("icache stale-fill test waits for tag BRAM", 1'b0,
+                      ic_m_arvalid);
+            @(posedge clk);
+            @(negedge clk);
             ic_invalidate = 1'b1;
             #1;
-            check_bit("icache stale-fill target response pending", 1'b1,
-                      ic_m_rvalid);
+            check_bit("icache stale-fill test forwards registered miss", 1'b1,
+                      ic_m_arvalid);
             @(posedge clk);
             @(negedge clk);
             ic_invalidate = 1'b0;
+            #1;
+            check_bit("icache stale-fill target response pending", 1'b1,
+                      ic_m_rvalid);
             cycles = 0;
             while (!ic_s_rvalid) begin
                 @(posedge clk);

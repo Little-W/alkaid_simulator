@@ -27,7 +27,6 @@
 module axi_lite_cache #(
     parameter bit ENABLE_CACHE              = 1'b0,
     parameter bit READ_ONLY                 = 1'b0,
-    parameter bit ENABLE_READ_MISS_OVERLAP  = 1'b0,
     parameter int CACHE_WAYS                = 1,
     parameter int CACHE_ENTRIES             = 64,
     parameter int C_AXI_DATA_WIDTH          = 32,
@@ -122,7 +121,6 @@ module axi_lite_cache #(
             assign S_AXI_READ_HIT_O = 1'b0;
 
             axi_lite_read_cache #(
-                .ENABLE_MISS_OVERLAP(ENABLE_READ_MISS_OVERLAP),
                 .CACHE_WAYS         (CACHE_WAYS),
                 .CACHE_ENTRIES       (CACHE_ENTRIES),
                 .C_AXI_DATA_WIDTH    (C_AXI_DATA_WIDTH),

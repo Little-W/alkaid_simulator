@@ -51,7 +51,6 @@ module alkaid_soc_top #(
     parameter bit ENABLE_ICACHE          = `ENABLE_ICACHE,
     parameter int ICACHE_ENTRIES         = `ICACHE_ENTRIES,
     parameter int ICACHE_WAYS            = `ICACHE_WAYS,
-    parameter bit ENABLE_ICACHE_MISS_OVERLAP = `ENABLE_ICACHE_MISS_OVERLAP,
     parameter bit ENABLE_DCACHE          = `ENABLE_DCACHE,
     parameter int DCACHE_ENTRIES         = `DCACHE_ENTRIES,
     parameter bit INIT_ITCM              = `INIT_ITCM,
@@ -674,7 +673,6 @@ module alkaid_soc_top #(
         .ENABLE_ICACHE          (ENABLE_ICACHE),
         .ICACHE_ENTRIES         (ICACHE_ENTRIES),
         .ICACHE_WAYS            (ICACHE_WAYS),
-        .ENABLE_ICACHE_MISS_OVERLAP(ENABLE_ICACHE_MISS_OVERLAP),
         .ENABLE_DCACHE          (ENABLE_DCACHE),
         .DCACHE_ENTRIES         (DCACHE_ENTRIES)
     ) u_axi_interconnect (

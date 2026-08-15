@@ -116,9 +116,6 @@
 `ifndef ICACHE_WAYS
 `define ICACHE_WAYS 1
 `endif
-`ifndef ENABLE_ICACHE_MISS_OVERLAP
-`define ENABLE_ICACHE_MISS_OVERLAP 0
-`endif
 `ifndef ENABLE_DCACHE
 `define ENABLE_DCACHE 0
 `endif

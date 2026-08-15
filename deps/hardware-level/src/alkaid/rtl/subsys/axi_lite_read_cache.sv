@@ -22,9 +22,9 @@
  SOFTWARE.
  */
 
-// 只读缓存前端未命中并行度在 elaboration 时选择，两个实现不共享状态
+// 本模块为只读 AXI-Lite 接口提供 ICache
+// 同步标签读取只保留一笔未命中，保证下游 AR 仲裁不会进入标签和请求控制路径
 module axi_lite_read_cache #(
-    parameter bit ENABLE_MISS_OVERLAP = 1'b0,
     parameter int CACHE_WAYS            = 1,
     parameter int CACHE_ENTRIES         = 64,
     parameter int C_AXI_DATA_WIDTH      = 32,
@@ -54,65 +54,32 @@ module axi_lite_read_cache #(
     input  wire                       M_AXI_RVALID,
     output wire                       M_AXI_RREADY
 );
-    generate
-        if (ENABLE_MISS_OVERLAP) begin : gen_miss_overlap
-            axi_lite_read_cache_overlap #(
-                .CACHE_WAYS       (CACHE_WAYS),
-                .CACHE_ENTRIES    (CACHE_ENTRIES),
-                .C_AXI_DATA_WIDTH (C_AXI_DATA_WIDTH),
-                .C_AXI_ADDR_WIDTH (C_AXI_ADDR_WIDTH),
-                .CACHE_ADDR_WIDTH (CACHE_ADDR_WIDTH),
-                .CACHE_BASE_ADDR  (CACHE_BASE_ADDR)
-            ) u_overlap (
-                .clk          (clk),
-                .rst_n        (rst_n),
-                .invalidate_i (invalidate_i),
-                .S_AXI_ARADDR (S_AXI_ARADDR),
-                .S_AXI_ARPROT (S_AXI_ARPROT),
-                .S_AXI_ARVALID(S_AXI_ARVALID),
-                .S_AXI_ARREADY(S_AXI_ARREADY),
-                .S_AXI_RDATA  (S_AXI_RDATA),
-                .S_AXI_RRESP  (S_AXI_RRESP),
-                .S_AXI_RVALID (S_AXI_RVALID),
-                .S_AXI_RREADY (S_AXI_RREADY),
-                .M_AXI_ARADDR (M_AXI_ARADDR),
-                .M_AXI_ARPROT (M_AXI_ARPROT),
-                .M_AXI_ARVALID(M_AXI_ARVALID),
-                .M_AXI_ARREADY(M_AXI_ARREADY),
-                .M_AXI_RDATA  (M_AXI_RDATA),
-                .M_AXI_RRESP  (M_AXI_RRESP),
-                .M_AXI_RVALID (M_AXI_RVALID),
-                .M_AXI_RREADY (M_AXI_RREADY)
-            );
-        end else begin : gen_single_miss
-            axi_lite_read_cache_single #(
-                .CACHE_WAYS       (CACHE_WAYS),
-                .CACHE_ENTRIES    (CACHE_ENTRIES),
-                .C_AXI_DATA_WIDTH (C_AXI_DATA_WIDTH),
-                .C_AXI_ADDR_WIDTH (C_AXI_ADDR_WIDTH),
-                .CACHE_ADDR_WIDTH (CACHE_ADDR_WIDTH),
-                .CACHE_BASE_ADDR  (CACHE_BASE_ADDR)
-            ) u_single (
-                .clk          (clk),
-                .rst_n        (rst_n),
-                .invalidate_i (invalidate_i),
-                .S_AXI_ARADDR (S_AXI_ARADDR),
-                .S_AXI_ARPROT (S_AXI_ARPROT),
-                .S_AXI_ARVALID(S_AXI_ARVALID),
-                .S_AXI_ARREADY(S_AXI_ARREADY),
-                .S_AXI_RDATA  (S_AXI_RDATA),
-                .S_AXI_RRESP  (S_AXI_RRESP),
-                .S_AXI_RVALID (S_AXI_RVALID),
-                .S_AXI_RREADY (S_AXI_RREADY),
-                .M_AXI_ARADDR (M_AXI_ARADDR),
-                .M_AXI_ARPROT (M_AXI_ARPROT),
-                .M_AXI_ARVALID(M_AXI_ARVALID),
-                .M_AXI_ARREADY(M_AXI_ARREADY),
-                .M_AXI_RDATA  (M_AXI_RDATA),
-                .M_AXI_RRESP  (M_AXI_RRESP),
-                .M_AXI_RVALID (M_AXI_RVALID),
-                .M_AXI_RREADY (M_AXI_RREADY)
-            );
-        end
-    endgenerate
+    axi_lite_read_cache_ctrl #(
+        .CACHE_WAYS       (CACHE_WAYS),
+        .CACHE_ENTRIES    (CACHE_ENTRIES),
+        .C_AXI_DATA_WIDTH (C_AXI_DATA_WIDTH),
+        .C_AXI_ADDR_WIDTH (C_AXI_ADDR_WIDTH),
+        .CACHE_ADDR_WIDTH (CACHE_ADDR_WIDTH),
+        .CACHE_BASE_ADDR  (CACHE_BASE_ADDR)
+    ) u_ctrl (
+        .clk          (clk),
+        .rst_n        (rst_n),
+        .invalidate_i (invalidate_i),
+        .S_AXI_ARADDR (S_AXI_ARADDR),
+        .S_AXI_ARPROT (S_AXI_ARPROT),
+        .S_AXI_ARVALID(S_AXI_ARVALID),
+        .S_AXI_ARREADY(S_AXI_ARREADY),
+        .S_AXI_RDATA  (S_AXI_RDATA),
+        .S_AXI_RRESP  (S_AXI_RRESP),
+        .S_AXI_RVALID (S_AXI_RVALID),
+        .S_AXI_RREADY(S_AXI_RREADY),
+        .M_AXI_ARADDR (M_AXI_ARADDR),
+        .M_AXI_ARPROT (M_AXI_ARPROT),
+        .M_AXI_ARVALID(M_AXI_ARVALID),
+        .M_AXI_ARREADY(M_AXI_ARREADY),
+        .M_AXI_RDATA  (M_AXI_RDATA),
+        .M_AXI_RRESP  (M_AXI_RRESP),
+        .M_AXI_RVALID (M_AXI_RVALID),
+        .M_AXI_RREADY(M_AXI_RREADY)
+    );
 endmodule
