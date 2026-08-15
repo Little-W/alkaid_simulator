@@ -188,6 +188,22 @@ proc ::alkaid_marginal_fanout::clear_marker {} {
     return 1
 }
 
+proc ::alkaid_marginal_fanout::post_route_pass_count {} {
+    # The managed hook stays conservative by default.  An explicit second
+    # pass is useful only when a caller asks for it as part of a documented
+    # implementation strategy; reject other values instead of silently
+    # changing physical synthesis effort.
+    if {![info exists ::env(VIVADO_MARGINAL_FANOUT_POST_PASSES)] ||
+            $::env(VIVADO_MARGINAL_FANOUT_POST_PASSES) eq ""} {
+        return 1
+    }
+    set value $::env(VIVADO_MARGINAL_FANOUT_POST_PASSES)
+    if {![string is integer -strict $value] || $value < 1 || $value > 2} {
+        error "VIVADO_MARGINAL_FANOUT_POST_PASSES must be an integer in 1..2 (got '$value')"
+    }
+    return $value
+}
+
 proc ::alkaid_marginal_fanout::run_pre_route_hook {} {
     variable min_global_wns
     variable max_global_wns
@@ -236,9 +252,12 @@ proc ::alkaid_marginal_fanout::run_post_route_hook {} {
         return
     }
 
-    if {[catch {phys_opt_design -directive AggressiveFanoutOpt} message]} {
-        puts "WARNING: marginal fanout optimization post-route pass failed: $message"
-        return
+    set pass_count [post_route_pass_count]
+    for {set pass 1} {$pass <= $pass_count} {incr pass} {
+        if {[catch {phys_opt_design -directive AggressiveFanoutOpt} message]} {
+            puts "WARNING: marginal fanout optimization post-route pass $pass/$pass_count failed: $message"
+            return
+        }
+        puts "Marginal fanout optimization: completed post-route AggressiveFanoutOpt pass $pass/$pass_count for $::alkaid_marginal_fanout::net_name"
     }
-    puts "Marginal fanout optimization: completed post-route AggressiveFanoutOpt for $::alkaid_marginal_fanout::net_name"
 }

@@ -116,6 +116,13 @@ module exu_bru #(
         bjp_op_beq_i | bjp_op_bne_i | bjp_op_blt_i |
         bjp_op_bltu_i | bjp_op_bge_i | bjp_op_bgeu_i
     );
+    // 条件分支的已解析方向先在 BRU 边界预译码。增强预测器的更新、
+    // 通用目标修正和专用方向修正都复用这一窄结果，避免每个使用点都从
+    // 比较器结果重新经过 req/分支类别门控。
+    wire conditional_actual_taken =
+        cond_branch_req & cond_branch_taken;
+    wire conditional_actual_not_taken =
+        cond_branch_req & ~cond_branch_taken;
     wire legacy_noncond_redirect =
         pred_jalr_miss | sys_op_fence_i |
         (req_bjp_i && bjp_op_jalr_i &&
@@ -166,14 +173,16 @@ module exu_bru #(
     assign jalr_target_addr = (jalr_target_sum & ~`INST_ADDR_WIDTH'h1);
     generate
         if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_bpu_controls
-            wire redirect_actual_taken =
-                req_bjp_i &&
-                (bjp_op_jal_i || bjp_op_jalr_i ||
-                 (cond_branch_req && cond_branch_taken));
             // 固定宽度配置的通用跳转地址修正请求只处理非条件分支的方向变化
             // 条件分支方向错误使用下方两个专用单比特事件，与条件比较结果分开处理
             wire noncond_actual_taken =
                 req_bjp_i && (bjp_op_jal_i || bjp_op_jalr_i);
+            // noncond_actual_taken 已包含 req_bjp_i，
+            // conditional_actual_taken 已包含 cond_branch_req；
+            // 二者合并后与原有完整控制流实际跳转判断四态等价。
+            wire actual_control_taken =
+                noncond_actual_taken || conditional_actual_taken;
+            wire redirect_actual_taken = actual_control_taken;
             wire noncond_direction_miss =
                 !cond_branch_req &&
                 ((pred_taken_i && !noncond_actual_taken) ||
@@ -216,10 +225,7 @@ module exu_bru #(
                 endcase
             end
 
-            wire update_actual_taken =
-                req_bjp_i &&
-                (bjp_op_jal_i || bjp_op_jalr_i ||
-                 (cond_branch_req && cond_branch_taken));
+            wire update_actual_taken = actual_control_taken;
             wire [`INST_ADDR_WIDTH-1:0] update_actual_target =
                 bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i;
 
@@ -382,9 +388,9 @@ module exu_bru #(
     // BTB 类别位只说明表项的控制流类别，别名表项即使误报为 JAL 或 JALR 也不能决定条件分支方向
     // dispatch 已根据 pred_taken_i 保存该分支未被预测的一条下一地址
     wire direct_cond_taken_miss =
-        cond_branch_req && cond_branch_taken && !pred_taken_i;
+        conditional_actual_taken && !pred_taken_i;
     wire direct_cond_rollback_miss =
-        cond_branch_req && !cond_branch_taken && pred_taken_i;
+        conditional_actual_not_taken && pred_taken_i;
 
     // 条件分支预测不跳转而实际跳转时，IFU 采用分支目标地址
     // 条件分支预测跳转而实际不跳转时，IFU 采用该分支的顺序地址

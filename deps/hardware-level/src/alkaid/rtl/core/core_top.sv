@@ -379,6 +379,7 @@ module core_top #(
     wire dispatch_bjp_op_bge;
     wire dispatch_bjp_op_bgeu;
     wire dispatch_bjp_op_jalr;
+    wire dispatch_bjp_conditional;
     wire [`INST_ADDR_WIDTH-1:0] dispatch_bjp_adder_result;
     wire [`INST_ADDR_WIDTH-1:0] dispatch_bpu_cond_recovery_pc;
     wire [BPU_GHR_BITS-1:0] dispatch_bpu_cond_recovery_ghr;
@@ -467,12 +468,9 @@ module core_top #(
     wire [`INST_ADDR_WIDTH-1:0] dis_pred_target_o;
     wire dis_pred_taken_o;
     wire [BPU_GHR_BITS-1:0] dis_pred_ghr_o;
-    // 只有六种条件分支会产生“跳转”与“顺序执行”两种下一地址
-    // JAL 和 JALR 不属于条件分支，不能使用下面的备用预测结果
-    wire dispatch_direct_cond = dispatch_req_bjp &&
-                                (dispatch_bjp_op_beq  || dispatch_bjp_op_bne ||
-                                 dispatch_bjp_op_blt  || dispatch_bjp_op_bltu ||
-                                 dispatch_bjp_op_bge  || dispatch_bjp_op_bgeu);
+    // 只有六种条件分支会产生“跳转”与“顺序执行”两种下一地址。
+    // 该类别在 dispatch 的既有流水寄存器内预译码；JAL/JALR 不会置位它。
+    wire dispatch_direct_cond = dispatch_bjp_conditional;
     // 当前发射项是条件分支时，增强预测器额外保存与当前预测方向相反的预测结果
     // 该结果只来自已寄存的发射信息，不依赖执行阶段稍后得到的比较结果
     wire bpu_cond_recovery_valid = ENABLE_BPU_ENHANCED && !ENABLE_C &&
@@ -971,6 +969,7 @@ module core_top #(
         .bjp_op_bge_o         (dispatch_bjp_op_bge),
         .bjp_op_bgeu_o        (dispatch_bjp_op_bgeu),
         .bjp_op_jalr_o        (dispatch_bjp_op_jalr),
+        .bjp_conditional_o    (dispatch_bjp_conditional),
         .bjp_adder_result_o   (dispatch_bjp_adder_result),
         .bpu_cond_recovery_pc_o(dispatch_bpu_cond_recovery_pc),
         .bpu_cond_recovery_ghr_o(dispatch_bpu_cond_recovery_ghr),

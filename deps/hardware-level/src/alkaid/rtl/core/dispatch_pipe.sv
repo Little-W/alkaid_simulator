@@ -196,6 +196,8 @@ module dispatch_pipe #(
     output wire        bjp_op_bge_o,
     output wire        bjp_op_bgeu_o,
     output wire        bjp_op_jalr_o,
+    // 条件分支类别与既有 BJP 控制在同一寄存器位置预译码，供后级恢复路径使用
+    output wire        bjp_conditional_o,
     // 端口
     output wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_o,
     // 条件分支另一方向的下一地址在该寄存位置前形成，使 PC+4 与分支目标选择不进入 BPU RAM 读取周期
@@ -398,6 +400,9 @@ module dispatch_pipe #(
             assign alu_result_bank_o = alu_result_bank_i;
 
             assign req_bjp_o = action_valid && req_bjp_i;
+            assign bjp_conditional_o = req_bjp_o &&
+                (bjp_op_beq_i | bjp_op_bne_i | bjp_op_blt_i |
+                 bjp_op_bltu_i | bjp_op_bge_i | bjp_op_bgeu_i);
             assign bjp_op_jal_o = bjp_op_jal_i;
             assign bjp_op_beq_o = bjp_op_beq_i;
             assign bjp_op_bne_o = bjp_op_bne_i;
@@ -536,6 +541,7 @@ module dispatch_pipe #(
         logic [`ALU_OP_WIDTH-1:0]    alu_op_info;
         logic [`ALU_RESULT_SEL_WIDTH-1:0] alu_result_sel;
         logic [7:0]                  bjp_ctrl;
+        logic                        bjp_conditional;
         logic [6:0]                  mul_ctrl;
         logic [4:0]                  div_ctrl;
         logic [2:0]                  csr_ctrl;
@@ -745,6 +751,11 @@ module dispatch_pipe #(
         payload_d.bjp_ctrl = {bjp_op_jal_i, bjp_op_beq_i, bjp_op_bne_i,
                               bjp_op_blt_i, bjp_op_bltu_i, bjp_op_bge_i,
                               bjp_op_bgeu_i, bjp_op_jalr_i};
+        // 该值仅重用已寄存的 BJP 控制位的或归约，不改变指令接收、刷新或
+        // 条件分支的发射周期；输出端仍由 req_bjp_o 进行原有的有效位限制。
+        payload_d.bjp_conditional = bjp_op_beq_i | bjp_op_bne_i |
+                                    bjp_op_blt_i | bjp_op_bltu_i |
+                                    bjp_op_bge_i | bjp_op_bgeu_i;
         payload_d.mul_ctrl = {mul_op_mul_i, mul_op_mulh_i,
                               mul_op_mulhsu_i, mul_op_mulhu_i,
                               mul_op_clmul_i, mul_op_clmulh_i,
@@ -960,6 +971,14 @@ module dispatch_pipe #(
         (BYPASS_DISPATCH_STAGE ? req_csr_i : req_csr_q);
     assign req_mem_o = pipe_action_valid &&
         (BYPASS_DISPATCH_STAGE ? req_mem_i : req_mem_q);
+
+    // 预译码字段和 bjp_ctrl 在同一时钟沿采样。无效项、复位后的未初始化
+    // 控制字段和旁路模式均继续由 req_bjp_o 掩码，因此四态语义等价于后级
+    // 对六个 bjp_op 位做同一或归约。
+    wire selected_bjp_conditional = BYPASS_DISPATCH_STAGE ?
+        (bjp_op_beq_i | bjp_op_bne_i | bjp_op_blt_i | bjp_op_bltu_i |
+         bjp_op_bge_i | bjp_op_bgeu_i) : payload_q.bjp_conditional;
+    assign bjp_conditional_o = req_bjp_o && selected_bjp_conditional;
 
     assign {bjp_op_jal_o, bjp_op_beq_o, bjp_op_bne_o,
             bjp_op_blt_o, bjp_op_bltu_o, bjp_op_bge_o, bjp_op_bgeu_o,
