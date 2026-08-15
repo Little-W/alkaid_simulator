@@ -1,14 +1,14 @@
 # Vivado A200T P3/P4/P5 矩阵报告（进度版）
 
-> 更新日期：2026-08-15。本文是当前矩阵重建期间的可审计进度版，替换了旧文档中混合的历史实验、过期门槛和失败候选。只有表中明确标为“归档已通过”的工件可以复查；它们来自 `87f14c38`，不是当前 `dev` 的最终验收。P5 性能模式尚未闭合，因此本版不能作为六档最终发布报告。
+> 更新日期：2026-08-15。本文是当前矩阵重建期间的可审计进度版，替换了旧文档中混合的历史实验、过期门槛和失败候选。五个“归档已通过”工件来自 `87f14c38`；P5 性能候选来自独立的 `42b60c18` 全新工程。P5 性能已完成实现与位流导出，但六档尚未在同一冻结提交上重跑，因此本版仍不是统一六档发布报告。
 
 ## 1. 当前结论
 
 - 已有五档完整归档工件：P3 默认/性能、P4 默认/性能、P5 默认；它们均有完整实现报告和命名位流。
 - P5 默认档的实现为 `4158 LUT`、`WNS=+0.003 ns`。用户已明确允许该面积，因此该归档档位按实现时序通过记录。
-- P5 性能档尚未满足最终门槛。当前目标是：综合 `WNS >= -0.300 ns` 后才能进入正式实现，最终实现必须 `WNS > 0`、`TNS=0`、`WHS >= 0`，并且 CoreMark 不得低于同配置基线。
+- P5 性能档的常规综合门槛为 `WNS >= -0.300 ns`；最终实现必须 `WNS > 0`、`TNS=0`、`WHS >= 0`，并且 CoreMark 不得低于同配置基线。
 - 当前 `f35fa33b` 的 P5 性能尝试为综合 `-0.333 ns`、实现 `-0.107 ns`，是负优化，不能引用为通过结果；其生成的位流仅是诊断产物，不是交付物。
-- 当前待测候选为 `42b60c18`：它回退了 `f35fa33b` 的负优化，并把 TAGE 训练读地址在原有 metadata 时钟边界按表本地化，以缩短共享地址到多张 LUTRAM 的高扇出路由；没有添加综合属性、配置特例或额外训练周期。增强预测器四态回归和 P5 性能 CoreMark 均通过，下一步是从新的工程根完整实现。
+- 当前候选 `42b60c18` 已完成全新 OOC、wrapper 综合、实现和位流导出。它回退了 `f35fa33b` 的负优化，并把 TAGE 训练读地址在原有 metadata 时钟边界按表本地化，以缩短共享地址到多张 LUTRAM 的高扇出路由；没有添加综合属性、配置特例或额外训练周期。综合为 `WNS=-0.316 ns`，相对 `-0.333 ns` 改善 17 ps，但仍比常规综合门槛低 16 ps；按用户明确授权继续完整实现后，最终实现为 `WNS=+0.007 ns`、`TNS=0`、`WHS=+0.080 ns`，并已生成命名位流。增强预测器四态回归和固定 100 MHz P5 性能 CoreMark 均无回退。
 
 ## 2. 固定配置与术语
 
@@ -48,13 +48,15 @@ P3/P4/P5 的流水线与目标频率分别为 `3/50 MHz`、`4/100 MHz`、`5/150 
 | 可比归档 `4993aaed` | `-0.333 / -24.714 / +0.029` | `-0.004 / -0.006 / +0.074` | 接近闭合，但仍不合格 |
 | 当前失败尝试 `f35fa33b` | `-0.333 / -24.714 / +0.029` | `-0.107 / -2.645 / +0.075` | 负优化，拒绝 |
 | 隔离回滚复现 | `-0.333 / -24.714 / +0.029` | placement 后中断，无最终报告 | 诊断运行，不作为最终验收 |
-| 当前候选 `42b60c18` | 待全新综合 | 待全新实现 | 四态回归与 100 MHz CoreMark 无回退；工程已新建 |
+| 当前候选 `42b60c18` | `-0.316 / -24.624 / +0.029` | `+0.007 / 0 / +0.080` | 用户授权继续后端；实现时序闭合、已导出 bit；综合仍低于常规门槛 16 ps |
 
-历史上用于闭合 P5 性能实现的后端策略为：`ExploreArea → ExtraNetDelay_high → AggressiveExplore → Explore → AggressiveExplore`。中断的复现已证明单线程 placement 能完整结束并写出 placed checkpoint，但尚未完成后续阶段。下一次完整复现将继续使用独立工程根和该策略；最终提交仍须满足本报告开头给出的综合和实现门槛。
+历史上用于闭合 P5 性能实现的后端策略为：`ExploreArea → ExtraNetDelay_high → AggressiveExplore → Explore → AggressiveExplore`。`42b60c18` 使用独立工程根、150 MHz Nano BSP 和初始化的 ITCM/DTCM，完整执行该后端策略；其实现检查点与独立 timing/utilization 报告均已保存。该条结果满足用户本轮“实现 WNS 为正即可导出”的判定，但不掩盖综合 `-0.316 ns` 与常规 `-0.300 ns` 门槛之间的差距。
 
-## 4. 已归档位流
+`42b60c18` 的 `u_core` 综合资源为 `8019 LUT（7247 Logic + 772 LUTRAM）/ 3810 FF / 5 DSP`；实现资源为 `8084 LUT（7334 Logic + 750 LUTRAM）/ 3844 FF / 5 DSP`。实现时钟为 150 MHz（周期 6.667 ns）。
 
-以下位流均对应上表的 `87f14c38` 归档结果，哈希已于本次报告更新时重新计算。
+## 4. 已导出位流
+
+前五项位流对应 `87f14c38` 归档结果；最后一项为 `42b60c18` 的 P5 性能候选。哈希均已在本次报告更新时重新计算。
 
 | 档位 | 位流 | 字节数 | SHA-256 |
 |---|---|---:|---|
@@ -63,8 +65,9 @@ P3/P4/P5 的流水线与目标频率分别为 `3/50 MHz`、`4/100 MHz`、`5/150 
 | P4 默认 | `build/p4_vivado_export_20260814/default/bitstreams/alkaid_soc_t1_wrapper.87f14c38.p4.default.bit` | 2,325,226 | `4ed85103aeb34febf600135d8a6c9ffcf70e64279900727590177d4eb6f29694` |
 | P4 性能 | `build/p4_vivado_export_20260814/perf/bitstreams/alkaid_soc_t1_wrapper.87f14c38.p4.perf.bit` | 2,621,990 | `70b060222012bfb5dfd589bf99f823f7b1a91e0db122f226f51c94ffd7882eb3` |
 | P5 默认 | `build/p5_vivado_export_20260814/default/bitstreams/alkaid_soc_t1_wrapper.87f14c38.p5.default.bit` | 2,231,130 | `2fa71b7a93cfe36b5f76ebdc7985fee8c5b5ee426f9aca5d3876afd426ae06e3` |
+| P5 性能候选 | `build/p5_vivado_export_20260814/perf/bitstreams/alkaid_soc_t1_wrapper.42b60c18.p5.perf.bit` | 2,637,494 | `10a3e6f8691941859001f80e27e0be5b74d7c061795f14de3fbc0751bbc423d6` |
 
-P5 性能位流在实现 WNS 为正之前不会进入本表。板级约束尚未提供时，位流导出只会临时将 `NSTD-1` 与 `UCIO-1` 降为 Warning；该做法不会写回工程，也不替代实际板卡管脚约束。
+P5 性能候选位流来自 `42b60c18` 的完整实现；其独立报告已镜像到 `build/p5_vivado_export_20260814/perf/alkaid_{synth,impl}_reports/42b60c18/`。板级约束尚未提供时，位流导出只会临时将 `NSTD-1` 与 `UCIO-1` 降为 Warning；该做法不会写回工程，也不替代实际板卡管脚约束。
 
 ## 5. CoreMark：统一 100 MHz 仿真与 `Iterations/MHz`
 
@@ -85,15 +88,15 @@ P3/P4 两档以及 P5 默认档仍须在最终冻结提交上按同一 100 MHz �
 
 ## 6. 最终矩阵的验收与待办
 
-最终报告必须在同一个冻结提交、六个独立工程根下重跑，工程之间不得复用 XPR、IP cache、DCP、报告目录或位流。每档都必须提供：
+统一的最终报告仍必须在同一个冻结提交、六个独立工程根下重跑，工程之间不得复用 XPR、IP cache、DCP、报告目录或位流。每档都必须提供：
 
 1. 实例 XCI、时钟 XDC、BSP 编译命令和 Nano 内存哈希链；
 2. OOC、完整 wrapper 综合、post-route 实现报告，以及 `u_core` 面积；
 3. 只有实现时序通过后生成的命名位流和 SHA-256；
 4. 固定 100 MHz、同一运行器和同一结束契约下的 CoreMark CRC、原始 ticks/时间/Iterations/Sec，以及 `Iterations/MHz`；
-5. P5 性能的专门门槛：综合 `WNS >= -0.300 ns`，实现 `WNS > 0`、`TNS=0`、`WHS >= 0`，且 CoreMark 不下降。
+5. P5 性能的专门门槛：常规综合 `WNS >= -0.300 ns`，实现 `WNS > 0`、`TNS=0`、`WHS >= 0`，且 CoreMark 不下降。本轮 `42b60c18` 经用户明确授权在综合 `-0.316 ns` 后继续后端，并以正实现 WNS 生成候选位流；统一重跑时仍须重新评估综合门槛。
 
-当前工作顺序是：先完成 P5 性能候选 `42b60c18` 的全新综合/实现并冻结提交；随后重跑 P5 默认、P4 性能/默认、P3 性能/默认，最后以最终六档证据更新本报告为发布版。
+当前工作顺序是：冻结 P5 性能候选 `42b60c18` 的工件与证据；随后在同一冻结提交上重跑 P5 默认、P4 性能/默认、P3 性能/默认，最后以统一六档证据更新本报告为发布版。
 
 ## 7. 证据位置
 
@@ -102,5 +105,6 @@ P3/P4 两档以及 P5 默认档仍须在最终冻结提交上按同一 100 MHz �
 - 旧频率的归档 CoreMark 日志：`build/coremark_matrix/final_87f14c38/<profile>/coremark.log`（保留追溯，不用于新的横向比较）。
 - P5 统一 100 MHz 原始日志：`/tmp/alkaid_p5_coremark_100m.fmiyt9/build/p5_{default,perf}_100m/coremark_raw_full.log`。
 - P5 性能候选的 100 MHz 回归：`/tmp/alkaid_p5_candidate_coremark.HUGjbx/repo/build/p5_perf_100m_candidate/coremark.make.log`；候选 RTL 为 `42b60c18`，testbench 完成机制追加为 `184cd891`。
+- P5 性能候选的全新 Vivado 报告：`build/p5_vivado_export_20260814/perf/alkaid_{synth,impl}_reports/42b60c18/`；原始隔离工程根为 `/tmp/alkaid_matrix_revert_f35/build/p5_perf_tage_local_full_r2/`，其 OOC、wrapper 综合、实现和 bitgen 全部完成。
 - P5 性能当前失败尝试：`build/p5_vivado_export_20260814/perf/alkaid_{synth,impl}_reports/f35fa33b/`。
 - 隔离回滚诊断工程：`/tmp/alkaid_p5_perf_4993_baseline/build/p5_perf_150m_historical_1t/`；其结果在闭合前不属于最终交付。
