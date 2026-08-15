@@ -43,15 +43,15 @@ module axi_lite_cache_rw_tag_valid_ram #(
     input  wire [TAG_WIDTH-1:0] write_tag_i,
     input  wire write_valid_i
 );
-    // 在同步 RAM 中额外保存一位奇偶校验，使 1K×(TAG+2) 标签阵列稳定推断为
-    // BRAM；校验错误按未命中处理。tag_ram_sync 与 ICache 共用同一 BRAM 模板。
-    localparam int ENTRY_WIDTH = TAG_WIDTH + 2;
+    // 仅保存 tag 和 valid。标签 RAM 已由 tag_ram_sync 显式约束为 BRAM，
+    // 奇偶校验会在 BRAM 输出与命中信号之间平白增加一级组合逻辑。
+    localparam int ENTRY_WIDTH = TAG_WIDTH + 1;
     wire [ENTRY_WIDTH-1:0] read_bram_entry;
     wire bram_write_enable = clear_enable_i || write_enable_i;
     wire [INDEX_WIDTH-1:0] bram_write_index = clear_enable_i ?
         clear_index_i : write_index_i;
     wire [ENTRY_WIDTH-1:0] bram_write_data = clear_enable_i ?
-        '0 : {^write_tag_i, write_valid_i, write_tag_i};
+        '0 : {write_valid_i, write_tag_i};
 
     tag_ram_sync #(
         .SET_COUNT   (SET_COUNT),
@@ -68,8 +68,7 @@ module axi_lite_cache_rw_tag_valid_ram #(
     );
 
     assign read_bram_tag_o = read_bram_entry[TAG_WIDTH-1:0];
-    assign read_bram_valid_o = read_bram_entry[TAG_WIDTH] &&
-        (read_bram_entry[TAG_WIDTH+1] == ^read_bram_entry[TAG_WIDTH-1:0]);
+    assign read_bram_valid_o = read_bram_entry[TAG_WIDTH];
 
 `ifndef SYNTHESIS
     initial begin

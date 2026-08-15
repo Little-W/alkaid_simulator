@@ -100,7 +100,8 @@ module axi_lite_cache_rw_ctrl #(
     // 这样标签查找不会把互连的高扇出返回路径接到 1K 项分布式 RAM。
     assign S_AXI_READ_HIT_O = 1'b0;
 
-    // 非缓存读和未命中读使用响应槽；缓存命中直接由同步 RAM 输出产生一拍响应。
+    // 非缓存读、未命中读和缓存命中共用本地响应槽。
+    // tag/data BRAM 的输出只驱动该槽寄存器，不再组合穿透到 core。
     logic response_valid_q;
     logic [C_AXI_DATA_WIDTH-1:0] response_data_q;
     logic [1:0] response_resp_q;
@@ -215,6 +216,8 @@ module axi_lite_cache_rw_ctrl #(
                       cache_operational;
 
     wire [C_AXI_DATA_WIDTH-1:0] cache_read_data;
+    wire lookup_hit_capture = lookup_result_valid && lookup_hit &&
+                              response_room;
     wire [C_AXI_ADDR_WIDTH-1:0] write_addr = aw_addr_q;
     wire write_cacheable =
         write_addr[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
@@ -283,10 +286,9 @@ module axi_lite_cache_rw_ctrl #(
         .write_strb_i(data_write_strb)
     );
 
-    assign S_AXI_RDATA = lookup_hit ? cache_read_data : response_data_q;
-    assign S_AXI_RRESP = lookup_hit ? 2'b00 : response_resp_q;
-    // cache_lookup_start 在 N 沿发生，lookup_hit/RVALID 在 N+1 周期有效。
-    assign S_AXI_RVALID = response_valid_q || lookup_hit;
+    assign S_AXI_RDATA = response_data_q;
+    assign S_AXI_RRESP = response_resp_q;
+    assign S_AXI_RVALID = response_valid_q;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -318,6 +320,10 @@ module axi_lite_cache_rw_ctrl #(
                 response_valid_q <= 1'b1;
                 response_data_q <= M_AXI_RDATA;
                 response_resp_q <= M_AXI_RRESP;
+            end else if (lookup_hit_capture) begin
+                response_valid_q <= 1'b1;
+                response_data_q <= cache_read_data;
+                response_resp_q <= 2'b00;
             end
         end
     end
@@ -408,8 +414,9 @@ module axi_lite_cache_rw_ctrl #(
         end
     end
 
-    // 保存同步查找的请求上下文。命中不需要复制数据；BRAM 输出本身就是响应数据。
-    // 未命中在查找结果确认后的沿产生下游 AR，避免把 tag 比较组合路径接到 AXI。
+    // 保存同步查找的请求上下文。命中数据在查找结果沿进入
+    // 本地响应槽；未命中同样在该沿产生下游 AR。因此 tag 比较
+    // 只到 DCache 内部寄存器为止。
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             lookup_pending_q <= 1'b0;
@@ -432,14 +439,11 @@ module axi_lite_cache_rw_ctrl #(
                 lookup_tag_q <= request_tag;
                 lookup_addr_q <= S_AXI_ARADDR;
                 lookup_prot_q <= S_AXI_ARPROT;
-            end else if (lookup_miss_start) begin
+            end else if (lookup_miss_start || lookup_hit_capture) begin
                 lookup_pending_q <= 1'b0;
                 lookup_accounted_q <= 1'b1;
             end else if (lookup_pending_q) begin
                 lookup_accounted_q <= 1'b1;
-                if (lookup_hit && S_AXI_RREADY) begin
-                    lookup_pending_q <= 1'b0;
-                end
             end
         end
     end

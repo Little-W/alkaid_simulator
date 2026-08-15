@@ -42,8 +42,9 @@ module axi_lite_read_cache_tag_valid_ram #(
     input  wire [TAG_WIDTH-1:0] write_tag_i,
     input  wire [WAY_INDEX_WIDTH-1:0] write_way_i
 );
-    // 有效位之外保存一位标签奇偶校验，1K 组配置的存储宽度为 8 位，可推断为 BRAM
-    localparam int ENTRY_WIDTH = TAG_WIDTH + 2;
+    // 仅保存 tag 和 valid，tag_ram_sync 依然显式约束为 BRAM。
+    // 删除校验位可以截断 BRAM 输出后、命中比较前的多余逻辑级。
+    localparam int ENTRY_WIDTH = TAG_WIDTH + 1;
 
     // 每一路标签使用独立的同步 RAM，读取请求登记后于下一周期输出标签和有效位
     generate
@@ -54,7 +55,7 @@ module axi_lite_read_cache_tag_valid_ram #(
             wire [INDEX_WIDTH-1:0] entry_write_index = clear_enable_i ?
                 clear_index_i : write_index_i;
             wire [ENTRY_WIDTH-1:0] entry_write_data = clear_enable_i ?
-                '0 : {^write_tag_i, 1'b1, write_tag_i};
+                '0 : {1'b1, write_tag_i};
             wire [ENTRY_WIDTH-1:0] read_entry_q;
 
             tag_ram_sync #(
@@ -73,10 +74,7 @@ module axi_lite_read_cache_tag_valid_ram #(
 
             assign read_tags_o[way*TAG_WIDTH +: TAG_WIDTH] =
                 read_entry_q[TAG_WIDTH-1:0];
-            // 校验位错误时本路按未命中处理，防止错误标签与当前地址比较后形成错误命中
-            assign read_valids_o[way] = read_entry_q[TAG_WIDTH] &&
-                (read_entry_q[TAG_WIDTH+1] ==
-                 ^read_entry_q[TAG_WIDTH-1:0]);
+            assign read_valids_o[way] = read_entry_q[TAG_WIDTH];
         end
     endgenerate
 
