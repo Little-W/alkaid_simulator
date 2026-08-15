@@ -656,6 +656,17 @@ module dispatch #(
     localparam int AGU_FORWARD_DEPTH = (1 << `COMMIT_ID_WIDTH);
     reg [AGU_FORWARD_DEPTH-1:0] agu_forward_valid;
     reg [AGU_FORWARD_DEPTH-1:0][`BUS_ADDR_WIDTH-1:0] agu_forward_data;
+    localparam logic [AGU_FORWARD_DEPTH-1:0] AGU_FORWARD_ID_ZERO =
+        {{(AGU_FORWARD_DEPTH-1){1'b0}}, 1'b1};
+    // 深流水分配事件已经在本模块边界寄存。新编号获得者可见的整个周期内
+    // 先屏蔽旧 AGU 地址，并在周期末清除保存位，从而避免将 WBU 提交、
+    // HDU 分配和四个动态索引寄存器的 CE 串成一条组合路径。
+    wire [AGU_FORWARD_DEPTH-1:0] agu_forward_realloc_mask =
+        ((PIPELINE_STAGES != 3) && hdu_alloc_event_q) ?
+        (AGU_FORWARD_ID_ZERO << hdu_alloc_commit_id_q) :
+        {AGU_FORWARD_DEPTH{1'b0}};
+    wire [AGU_FORWARD_DEPTH-1:0] agu_forward_valid_live =
+        agu_forward_valid & ~agu_forward_realloc_mask;
     wire current_rs1_agu_forward_hold = hdu_agu_forward_op1;
     // 从稳定的记分牌状态选择由结果来源编号保存的地址，agu_forward_valid 仍决定指令能否发射
     // 该选择不再位于发射周期保存的地址和标签数据之前
@@ -702,7 +713,7 @@ module dispatch #(
     wire wait_rs1_agu_bypass_hold_now =
         (PIPELINE_STAGES != 3) &&
         wait_valid_live && wait_is_mem_inst && wait_rs1_re && !wait_rs1_ready &&
-        agu_forward_valid[wait_rs1_dep_id];
+        agu_forward_valid_live[wait_rs1_dep_id];
     // WBU 是三级配置的寄存位置，完成数据在下一个完整周期内稳定
     // 因此可以像 GPR 当前周期写回一样唤醒等待槽的操作数
     wire stage3_wait_rs1_commit_now =
@@ -2304,6 +2315,12 @@ module dispatch #(
         if (!rst_n) begin
             agu_forward_valid <= {AGU_FORWARD_DEPTH{1'b0}};
         end else begin
+            // 分配后的第一个可见周期由 agu_forward_valid_live 立即屏蔽旧值，
+            // 此处再以寄存后的编号清除状态。若新结果恰在本周期返回，下面的
+            // 结果置位拥有更高优先级，因而不会增加 ALU/LSU 转发延迟。
+            if ((PIPELINE_STAGES != 3) && hdu_alloc_event_q) begin
+                agu_forward_valid[hdu_alloc_commit_id_q] <= 1'b0;
+            end
             if (commit_valid_i) begin
                 agu_forward_valid[commit_id_i] <= 1'b0;
             end
@@ -2314,11 +2331,6 @@ module dispatch #(
             if (exu_lsu_bypass_valid_i &&
                 !(commit_valid_i && (commit_id_i == exu_lsu_bypass_commit_id_i))) begin
                 agu_forward_valid[exu_lsu_bypass_commit_id_i] <= 1'b1;
-            end
-            // 深流水的新分配可能复用未分配 x0 访存请求携带的空闲编号。
-            // 分配清除必须晚于旧执行结果置位，保证新一代编号不会读取上一请求的地址旁路数据。
-            if ((PIPELINE_STAGES != 3) && hdu_inst_we_en) begin
-                agu_forward_valid[hdu_long_inst_id] <= 1'b0;
             end
         end
     end
@@ -2367,7 +2379,7 @@ module dispatch #(
         .is_mem_store_i(current_is_store),
         .bjp_cond_compare_i(current_bjp_cond_compare),
         .full_barrier_i(current_full_barrier),
-        .agu_forward_valid_i(agu_forward_valid),
+        .agu_forward_valid_i(agu_forward_valid_live),
         .lsu_load_bypass_i(exu_lsu_bypass_valid_timing),
         .lsu_load_bypass_commit_now_i(lsu_load_bypass_commit_now),
         .lsu_load_bypass_id_i(exu_lsu_bypass_commit_id_timing),
