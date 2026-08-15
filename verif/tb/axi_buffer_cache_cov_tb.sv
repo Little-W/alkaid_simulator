@@ -319,7 +319,7 @@ module axi_buffer_cache_cov_tb;
     wire [31:0] p_aw_count;
     wire [31:0] p_w_count;
 
-    axi_lite_pingpong #(.STAGES(1), .SERIALIZE_TRANSACTIONS(1'b1)) u_pingpong (
+    axi_lite_pingpong #(.STAGES(1)) u_pingpong (
         .clk, .rst_n,
         .S_AXI_AWADDR(p_s_awaddr), .S_AXI_AWPROT(p_s_awprot),
         .S_AXI_AWVALID(p_s_awvalid), .S_AXI_AWREADY(p_s_awready),

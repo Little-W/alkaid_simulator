@@ -158,7 +158,9 @@ module axi_lite_read_cache_ctrl #(
     wire lookup_hit_response = lookup_valid_q && lookup_hit;
     wire lookup_hit_accept = lookup_hit_response && S_AXI_RREADY;
     wire lookup_miss_enqueue = lookup_valid_q && !lookup_hit;
-    wire lookup_can_reuse = !lookup_valid_q || lookup_hit_accept;
+    // 当前查找先在时钟沿完成，不用 BRAM 命中结果同拍复用 lookup 槽。
+    // 前端仍可写入两项请求 FIFO，但 tag->ARREADY 组合路径被彻底切断。
+    wire lookup_can_reuse = !lookup_valid_q;
     wire lookup_start = request_valid && !miss_pending && !miss_ar_valid_q &&
                         response_room && lookup_can_reuse;
     wire request_push = S_AXI_ARVALID && S_AXI_ARREADY;
@@ -167,7 +169,7 @@ module axi_lite_read_cache_ctrl #(
                       !miss_invalidated_q &&
                       !tag_clear_active_q && (M_AXI_RRESP == 2'b00);
 
-    assign S_AXI_ARREADY = (request_count_q != 2'd2) || lookup_start;
+    assign S_AXI_ARREADY = (request_count_q != 2'd2);
     assign M_AXI_ARADDR = miss_ar_q[AR_WIDTH-1:3];
     assign M_AXI_ARPROT = miss_ar_q[2:0];
     assign M_AXI_ARVALID = miss_ar_valid_q;

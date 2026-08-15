@@ -94,20 +94,44 @@ module axi_lite_cache_rw_ctrl #(
     wire [TAG_WIDTH-1:0] request_tag =
         S_AXI_ARADDR[CACHE_ADDR_WIDTH-1:BYTE_BITS+INDEX_WIDTH];
 
-    wire [TAG_WIDTH-1:0] cache_read_tag;
-    wire cache_read_valid;
-    wire request_hit = cache_operational && request_cacheable &&
-                       cache_read_valid && (cache_read_tag == request_tag);
-    assign S_AXI_READ_HIT_O = request_hit;
+    wire [TAG_WIDTH-1:0] cache_read_bram_tag;
+    wire cache_read_bram_valid;
+    // DTCM 的同拍旁路预测关闭；正式响应仍使用下一拍同步 BRAM 标签结果。
+    // 这样标签查找不会把互连的高扇出返回路径接到 1K 项分布式 RAM。
+    assign S_AXI_READ_HIT_O = 1'b0;
 
-    // 响应槽统一保存读返回，命中时只记录数据来自 BRAM，数据在同一时钟沿后稳定
+    // 非缓存读和未命中读使用响应槽；缓存命中直接由同步 RAM 输出产生一拍响应。
     logic response_valid_q;
-    logic response_from_cache_q;
     logic [C_AXI_DATA_WIDTH-1:0] response_data_q;
     logic [1:0] response_resp_q;
     wire response_pop = response_valid_q && S_AXI_RREADY;
     wire response_room = !response_valid_q || S_AXI_RREADY;
-    wire request_start_room = !response_valid_q;
+
+    // AR 握手后，标签和数据 BRAM 在同一沿锁存，lookup_hit 在下一周期有效。
+    // 命中响应保持到 RREADY。当前查找完成前不同拍接收下一 AR，
+    // 避免同步 BRAM 命中结果经 ARREADY 反向进入 LSU/dispatch 关键路径。
+    logic lookup_pending_q;
+    logic lookup_accounted_q;
+    logic lookup_invalidated_q;
+    logic [INDEX_WIDTH-1:0] lookup_index_q;
+    logic [TAG_WIDTH-1:0] lookup_tag_q;
+    logic [C_AXI_ADDR_WIDTH-1:0] lookup_addr_q;
+    logic [2:0] lookup_prot_q;
+    // Miss response is first captured, then committed to both cache RAMs on
+    // the following edge. This removes the interconnect response mux from the
+    // BRAM write-data/address setup path.
+    logic cache_fill_pending_q;
+    logic cache_fill_invalidated_q;
+    logic [INDEX_WIDTH-1:0] cache_fill_index_q;
+    logic [TAG_WIDTH-1:0] cache_fill_tag_q;
+    logic [C_AXI_DATA_WIDTH-1:0] cache_fill_data_q;
+    wire lookup_hit = lookup_pending_q && !lookup_invalidated_q &&
+                      cache_operational && cache_read_bram_valid &&
+                      (cache_read_bram_tag == lookup_tag_q);
+    wire lookup_result_valid = lookup_pending_q && !lookup_accounted_q;
+    wire lookup_miss_start = lookup_result_valid && !lookup_hit;
+    wire request_start_room = !response_valid_q && !cache_fill_pending_q &&
+                              !lookup_pending_q;
 
     logic miss_pending_q;
     logic miss_cacheable_q;
@@ -122,54 +146,76 @@ module axi_lite_cache_rw_ctrl #(
 
     // AW 地址和 W 数据各自保存，使 AXI 合法的先后到达顺序不影响写事务
     logic [C_AXI_ADDR_WIDTH-1:0] aw_addr_q;
+    logic [2:0] aw_prot_q;
     logic [C_AXI_DATA_WIDTH-1:0] w_data_q;
     logic [BYTE_LANES-1:0] w_strb_q;
     logic aw_info_valid_q;
     logic w_info_valid_q;
+    logic aw_issued_q;
+    logic w_issued_q;
+    logic write_cache_checked_q;
+    logic write_cache_update_allowed_q;
     wire aw_info_space = !aw_info_valid_q;
     wire w_info_space = !w_info_valid_q;
-    wire read_busy = miss_pending_q || response_valid_q;
+    logic write_commit_pending_q;
+    logic write_commit_update_q;
+    logic [INDEX_WIDTH-1:0] write_commit_index_q;
+    logic [TAG_WIDTH-1:0] write_commit_tag_q;
+    logic [C_AXI_DATA_WIDTH-1:0] write_commit_data_q;
+    logic [BYTE_LANES-1:0] write_commit_strb_q;
+    logic write_response_valid_q;
+    logic [1:0] write_response_resp_q;
+    wire read_busy = miss_pending_q || response_valid_q || lookup_pending_q ||
+                     cache_fill_pending_q || write_commit_pending_q ||
+                     write_response_valid_q;
 
-    assign M_AXI_AWADDR  = S_AXI_AWADDR;
-    assign M_AXI_AWPROT  = S_AXI_AWPROT;
-    assign M_AXI_AWVALID = S_AXI_AWVALID && aw_info_space && !read_busy;
-    assign S_AXI_AWREADY = M_AXI_AWREADY && aw_info_space && !read_busy;
-    assign M_AXI_WDATA   = S_AXI_WDATA;
-    assign M_AXI_WSTRB   = S_AXI_WSTRB;
-    assign M_AXI_WVALID  = S_AXI_WVALID && w_info_space && !read_busy;
-    assign S_AXI_WREADY  = M_AXI_WREADY && w_info_space && !read_busy;
+    // AW/W 先进入本地寄存器，再独立发往下游。上游 READY 不再依赖下游
+    // READY/BVALID，从物理上切断 LSU -> 互连 -> 存储器 -> LSU 的长组合路径。
+    assign S_AXI_AWREADY = aw_info_space && !read_busy;
+    assign S_AXI_WREADY  = w_info_space && !read_busy;
+    wire aw_push = S_AXI_AWVALID && S_AXI_AWREADY;
+    wire w_push = S_AXI_WVALID && S_AXI_WREADY;
 
-    wire aw_push = M_AXI_AWVALID && M_AXI_AWREADY;
-    wire w_push = M_AXI_WVALID && M_AXI_WREADY;
-    assign S_AXI_BRESP = M_AXI_BRESP;
-    assign S_AXI_BVALID = M_AXI_BVALID && aw_info_valid_q && w_info_valid_q;
-    assign M_AXI_BREADY = S_AXI_BREADY && aw_info_valid_q && w_info_valid_q;
+    assign M_AXI_AWADDR  = aw_addr_q;
+    assign M_AXI_AWPROT  = aw_prot_q;
+    assign M_AXI_AWVALID = aw_info_valid_q && !aw_issued_q;
+    assign M_AXI_WDATA   = w_data_q;
+    assign M_AXI_WSTRB   = w_strb_q;
+    assign M_AXI_WVALID  = w_info_valid_q && !w_issued_q;
+    wire aw_issue = M_AXI_AWVALID && M_AXI_AWREADY;
+    wire w_issue = M_AXI_WVALID && M_AXI_WREADY;
+    // B 响应也以本地寄存器切断；下游 BVALID/BRESP 不直通 LSU。
+    assign S_AXI_BRESP = write_response_resp_q;
+    assign S_AXI_BVALID = write_response_valid_q;
+    assign M_AXI_BREADY = !write_response_valid_q &&
+                          aw_issued_q && w_issued_q;
     wire write_response = M_AXI_BVALID && M_AXI_BREADY;
+    wire write_response_pop = S_AXI_BVALID && S_AXI_BREADY;
 
     // 未完成写入和输入写请求会阻止 AR，避免同一项被读填充和写入同时更新
     wire write_busy = aw_info_valid_q || w_info_valid_q ||
                       S_AXI_AWVALID || S_AXI_WVALID;
     wire request_can_start = !miss_pending_q && request_start_room && !write_busy;
-    wire miss_accept = S_AXI_ARVALID && request_can_start && !request_hit;
     assign M_AXI_ARADDR  = miss_ar_addr_q;
     assign M_AXI_ARPROT  = miss_ar_prot_q;
     assign M_AXI_ARVALID = miss_ar_valid_q;
-    // 命中与未命中均可在本地接收 AR，未命中请求随后由寄存器等待下游接收
+    // 命中与未命中均可在本地接收 AR；命中先查同步 BRAM，未命中随后访问下游。
     assign S_AXI_ARREADY = request_can_start;
     wire read_accept = S_AXI_ARVALID && S_AXI_ARREADY;
-    wire hit_accept = read_accept && request_hit;
+    wire cache_lookup_start = read_accept && request_cacheable &&
+                              cache_operational;
+    wire bypass_accept = read_accept && !request_cacheable;
     wire miss_issue = miss_ar_valid_q && M_AXI_ARREADY;
 
     assign M_AXI_RREADY = miss_pending_q && miss_issued_q && response_room;
     wire miss_response = M_AXI_RVALID && M_AXI_RREADY;
-    wire cache_fill = miss_response && miss_cacheable_q &&
-                      !miss_invalidated_q && cache_operational &&
-                      (M_AXI_RRESP == 2'b00);
+    wire cache_fill_response = miss_response && miss_cacheable_q &&
+                               (M_AXI_RRESP == 2'b00);
+    wire cache_fill = cache_fill_pending_q && !cache_fill_invalidated_q &&
+                      cache_operational;
 
     wire [C_AXI_DATA_WIDTH-1:0] cache_read_data;
     wire [C_AXI_ADDR_WIDTH-1:0] write_addr = aw_addr_q;
-    wire [C_AXI_DATA_WIDTH-1:0] write_data = w_data_q;
-    wire [BYTE_LANES-1:0] write_strb = w_strb_q;
     wire write_cacheable =
         write_addr[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
         CACHE_BASE_ADDR[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH];
@@ -177,27 +223,32 @@ module axi_lite_cache_rw_ctrl #(
         write_addr[BYTE_BITS+INDEX_WIDTH-1:BYTE_BITS];
     wire [TAG_WIDTH-1:0] write_tag =
         write_addr[CACHE_ADDR_WIDTH-1:BYTE_BITS+INDEX_WIDTH];
-    // 已保存完整写地址和写数据后，标签唯一读口改读写地址以判断局部写是否命中
-    // 刚到达的 AW 或 W 不参与地址选择，避免输入写信号经标签读取直接延伸到 AXI 仲裁
-    wire [INDEX_WIDTH-1:0] tag_read_index =
-        (aw_info_valid_q && w_info_valid_q) ? write_index : request_index;
-    wire write_cache_update = write_response && write_cacheable &&
-                              cache_operational;
-    wire write_line_match = cache_read_valid && (cache_read_tag == write_tag);
-    wire write_data_update = write_cache_update && (M_AXI_BRESP == 2'b00) &&
-                             ((&write_strb) || write_line_match);
-    wire tag_write = cache_fill || write_cache_update;
+    // 只保留一个最近行记录，用于 store-after-load 的部分写。
+    // 未知行的部分写使标签失效，整字写则可直接建立新行。
+    logic recent_line_valid_q;
+    logic [INDEX_WIDTH-1:0] recent_line_index_q;
+    logic [TAG_WIDTH-1:0] recent_line_tag_q;
+    wire write_recent_line_match = recent_line_valid_q &&
+        (recent_line_index_q == write_index) &&
+        (recent_line_tag_q == write_tag);
+    wire write_cache_check = aw_info_valid_q && w_info_valid_q &&
+                             !write_cache_checked_q;
+    // B 响应先进入 write_commit_* 寄存器，下一拍才写 BRAM。
+    // 响应选择和互连控制不再进入 BRAM 的建立时间路径。
+    wire write_commit = write_commit_pending_q && cache_operational;
+    wire tag_write = cache_fill || write_commit;
     wire [INDEX_WIDTH-1:0] tag_write_index =
-        cache_fill ? miss_index_q : write_index;
-    wire [TAG_WIDTH-1:0] tag_write_tag = cache_fill ? miss_tag_q : write_tag;
-    wire tag_write_valid = cache_fill || write_data_update;
-    wire data_write = cache_fill || write_data_update;
+        cache_fill ? cache_fill_index_q : write_commit_index_q;
+    wire [TAG_WIDTH-1:0] tag_write_tag =
+        cache_fill ? cache_fill_tag_q : write_commit_tag_q;
+    wire tag_write_valid = cache_fill || write_commit_update_q;
+    wire data_write = cache_fill || (write_commit && write_commit_update_q);
     wire [INDEX_WIDTH-1:0] data_write_index =
-        cache_fill ? miss_index_q : write_index;
+        cache_fill ? cache_fill_index_q : write_commit_index_q;
     wire [C_AXI_DATA_WIDTH-1:0] data_write_data =
-        cache_fill ? M_AXI_RDATA : write_data;
+        cache_fill ? cache_fill_data_q : write_commit_data_q;
     wire [BYTE_LANES-1:0] data_write_strb =
-        cache_fill ? {BYTE_LANES{1'b1}} : write_strb;
+        cache_fill ? {BYTE_LANES{1'b1}} : write_commit_strb_q;
 
     axi_lite_cache_rw_tag_valid_ram #(
         .SET_COUNT(CACHE_ENTRIES),
@@ -205,9 +256,10 @@ module axi_lite_cache_rw_ctrl #(
         .INDEX_WIDTH(INDEX_WIDTH)
     ) u_tag_valid_ram (
         .clk(clk),
-        .read_index_i(tag_read_index),
-        .read_tag_o(cache_read_tag),
-        .read_valid_o(cache_read_valid),
+        .read_enable_i(cache_lookup_start),
+        .read_bram_index_i(request_index),
+        .read_bram_tag_o(cache_read_bram_tag),
+        .read_bram_valid_o(cache_read_bram_valid),
         .clear_enable_i(tag_clear_active_q),
         .clear_index_i(tag_clear_index_q),
         .write_enable_i(tag_write),
@@ -222,7 +274,7 @@ module axi_lite_cache_rw_ctrl #(
         .INDEX_WIDTH(INDEX_WIDTH)
     ) u_data_ram (
         .clk(clk),
-        .read_enable_i(hit_accept),
+        .read_enable_i(cache_lookup_start),
         .read_index_i(request_index),
         .read_data_o(cache_read_data),
         .write_enable_i(data_write),
@@ -231,9 +283,10 @@ module axi_lite_cache_rw_ctrl #(
         .write_strb_i(data_write_strb)
     );
 
-    assign S_AXI_RDATA = response_from_cache_q ? cache_read_data : response_data_q;
-    assign S_AXI_RRESP = response_resp_q;
-    assign S_AXI_RVALID = response_valid_q;
+    assign S_AXI_RDATA = lookup_hit ? cache_read_data : response_data_q;
+    assign S_AXI_RRESP = lookup_hit ? 2'b00 : response_resp_q;
+    // cache_lookup_start 在 N 沿发生，lookup_hit/RVALID 在 N+1 周期有效。
+    assign S_AXI_RVALID = response_valid_q || lookup_hit;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -255,24 +308,138 @@ module axi_lite_cache_rw_ctrl #(
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             response_valid_q <= 1'b0;
-            response_from_cache_q <= 1'b0;
             response_data_q <= '0;
             response_resp_q <= 2'b00;
         end else begin
             if (response_pop) begin
                 response_valid_q <= 1'b0;
-                response_from_cache_q <= 1'b0;
-            end
-            if (hit_accept) begin
-                response_valid_q <= 1'b1;
-                response_from_cache_q <= 1'b1;
-                response_resp_q <= 2'b00;
             end
             if (miss_response) begin
                 response_valid_q <= 1'b1;
-                response_from_cache_q <= 1'b0;
                 response_data_q <= M_AXI_RDATA;
                 response_resp_q <= M_AXI_RRESP;
+            end
+        end
+    end
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            write_response_valid_q <= 1'b0;
+            write_response_resp_q <= 2'b00;
+        end else begin
+            if (write_response_pop) begin
+                write_response_valid_q <= 1'b0;
+            end
+            if (write_response) begin
+                write_response_valid_q <= 1'b1;
+                write_response_resp_q <= M_AXI_BRESP;
+            end
+        end
+    end
+
+    // Pipeline a successful refill before writing the BRAMs. The response
+    // remains available to the requester immediately; only cache visibility
+    // is delayed by one internal edge.
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            cache_fill_pending_q <= 1'b0;
+            cache_fill_invalidated_q <= 1'b0;
+            cache_fill_index_q <= '0;
+            cache_fill_tag_q <= '0;
+            cache_fill_data_q <= '0;
+        end else if (cache_fill_response) begin
+            cache_fill_pending_q <= 1'b1;
+            cache_fill_invalidated_q <= miss_invalidated_q || invalidate_i ||
+                                        !cache_operational;
+            cache_fill_index_q <= miss_index_q;
+            cache_fill_tag_q <= miss_tag_q;
+            cache_fill_data_q <= M_AXI_RDATA;
+        end else if (cache_fill_pending_q) begin
+            cache_fill_pending_q <= 1'b0;
+            cache_fill_invalidated_q <= 1'b0;
+        end
+    end
+
+    // 将成功写响应及待更新的缓存行先寄存，BRAM 写端只看
+    // 本地寄存器。错误响应保留原缓存行，不会建立错误数据。
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            write_commit_pending_q <= 1'b0;
+            write_commit_update_q <= 1'b0;
+            write_commit_index_q <= '0;
+            write_commit_tag_q <= '0;
+            write_commit_data_q <= '0;
+            write_commit_strb_q <= '0;
+        end else begin
+            if (write_commit_pending_q) begin
+                write_commit_pending_q <= 1'b0;
+            end
+            if (write_response && (M_AXI_BRESP == 2'b00) &&
+                write_cacheable && cache_operational) begin
+                write_commit_pending_q <= 1'b1;
+                write_commit_update_q <= write_cache_update_allowed_q;
+                write_commit_index_q <= write_index;
+                write_commit_tag_q <= write_tag;
+                write_commit_data_q <= w_data_q;
+                write_commit_strb_q <= w_strb_q;
+            end
+        end
+    end
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            recent_line_valid_q <= 1'b0;
+            recent_line_index_q <= '0;
+            recent_line_tag_q <= '0;
+        end else if (!cache_operational) begin
+            recent_line_valid_q <= 1'b0;
+        end else if (cache_fill) begin
+            recent_line_valid_q <= 1'b1;
+            recent_line_index_q <= cache_fill_index_q;
+            recent_line_tag_q <= cache_fill_tag_q;
+        end else if (write_commit) begin
+            if (write_commit_update_q) begin
+                recent_line_valid_q <= 1'b1;
+                recent_line_index_q <= write_commit_index_q;
+                recent_line_tag_q <= write_commit_tag_q;
+            end else if (recent_line_index_q == write_commit_index_q) begin
+                recent_line_valid_q <= 1'b0;
+            end
+        end
+    end
+
+    // 保存同步查找的请求上下文。命中不需要复制数据；BRAM 输出本身就是响应数据。
+    // 未命中在查找结果确认后的沿产生下游 AR，避免把 tag 比较组合路径接到 AXI。
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            lookup_pending_q <= 1'b0;
+            lookup_accounted_q <= 1'b0;
+            lookup_invalidated_q <= 1'b0;
+            lookup_index_q <= '0;
+            lookup_tag_q <= '0;
+            lookup_addr_q <= '0;
+            lookup_prot_q <= '0;
+        end else begin
+            if (lookup_pending_q && invalidate_i) begin
+                lookup_invalidated_q <= 1'b1;
+            end
+
+            if (cache_lookup_start) begin
+                lookup_pending_q <= 1'b1;
+                lookup_accounted_q <= 1'b0;
+                lookup_invalidated_q <= 1'b0;
+                lookup_index_q <= request_index;
+                lookup_tag_q <= request_tag;
+                lookup_addr_q <= S_AXI_ARADDR;
+                lookup_prot_q <= S_AXI_ARPROT;
+            end else if (lookup_miss_start) begin
+                lookup_pending_q <= 1'b0;
+                lookup_accounted_q <= 1'b1;
+            end else if (lookup_pending_q) begin
+                lookup_accounted_q <= 1'b1;
+                if (lookup_hit && S_AXI_RREADY) begin
+                    lookup_pending_q <= 1'b0;
+                end
             end
         end
     end
@@ -290,15 +457,19 @@ module axi_lite_cache_rw_ctrl #(
             miss_ar_prot_q <= '0;
             miss_issued_q <= 1'b0;
         end else begin
-            if (miss_accept) begin
+            if (bypass_accept || lookup_miss_start) begin
                 miss_pending_q <= 1'b1;
-                miss_cacheable_q <= request_cacheable && cache_operational;
-                miss_index_q <= request_index;
-                miss_tag_q <= request_tag;
-                miss_invalidated_q <= invalidate_i;
+                miss_cacheable_q <= bypass_accept ?
+                                    1'b0 :
+                                    (!lookup_invalidated_q && cache_operational);
+                miss_index_q <= bypass_accept ? request_index : lookup_index_q;
+                miss_tag_q <= bypass_accept ? request_tag : lookup_tag_q;
+                miss_invalidated_q <= bypass_accept ? invalidate_i :
+                                      (lookup_invalidated_q || invalidate_i ||
+                                       !cache_operational);
                 miss_ar_valid_q <= 1'b1;
-                miss_ar_addr_q <= S_AXI_ARADDR;
-                miss_ar_prot_q <= S_AXI_ARPROT;
+                miss_ar_addr_q <= bypass_accept ? S_AXI_ARADDR : lookup_addr_q;
+                miss_ar_prot_q <= bypass_accept ? S_AXI_ARPROT : lookup_prot_q;
                 miss_issued_q <= 1'b0;
             end else begin
                 if (miss_issue) begin
@@ -320,17 +491,39 @@ module axi_lite_cache_rw_ctrl #(
         if (!rst_n) begin
             aw_info_valid_q <= 1'b0;
             w_info_valid_q <= 1'b0;
+            aw_issued_q <= 1'b0;
+            w_issued_q <= 1'b0;
+            write_cache_checked_q <= 1'b0;
+            write_cache_update_allowed_q <= 1'b0;
             aw_addr_q <= '0;
+            aw_prot_q <= '0;
             w_data_q <= '0;
             w_strb_q <= '0;
         end else begin
             if (write_response) begin
                 aw_info_valid_q <= 1'b0;
                 w_info_valid_q <= 1'b0;
+                aw_issued_q <= 1'b0;
+                w_issued_q <= 1'b0;
+                write_cache_checked_q <= 1'b0;
+                write_cache_update_allowed_q <= 1'b0;
+            end else begin
+                if (aw_issue) begin
+                    aw_issued_q <= 1'b1;
+                end
+                if (w_issue) begin
+                    w_issued_q <= 1'b1;
+                end
+                if (write_cache_check) begin
+                    write_cache_checked_q <= 1'b1;
+                    write_cache_update_allowed_q <=
+                        (&w_strb_q) || write_recent_line_match;
+                end
             end
             if (aw_push) begin
                 aw_info_valid_q <= 1'b1;
                 aw_addr_q <= S_AXI_AWADDR;
+                aw_prot_q <= S_AXI_AWPROT;
             end
             if (w_push) begin
                 w_info_valid_q <= 1'b1;
@@ -353,15 +546,18 @@ module axi_lite_cache_rw_ctrl #(
             cache_stats_hit_count <= '0;
             cache_stats_miss_count <= '0;
             cache_stats_bypass_count <= '0;
-        end else if (read_accept) begin
-            if (request_cacheable) begin
+        end else begin
+            if (cache_lookup_start) begin
                 cache_stats_request_count <= cache_stats_request_count + 1;
-                if (hit_accept) begin
+            end
+            if (lookup_result_valid) begin
+                if (lookup_hit) begin
                     cache_stats_hit_count <= cache_stats_hit_count + 1;
                 end else begin
                     cache_stats_miss_count <= cache_stats_miss_count + 1;
                 end
-            end else begin
+            end
+            if (bypass_accept) begin
                 cache_stats_bypass_count <= cache_stats_bypass_count + 1;
             end
         end
@@ -389,7 +585,7 @@ module axi_lite_cache_rw_ctrl #(
 
     always_ff @(posedge clk) begin
         if (rst_n) begin
-            assert (!(write_response && (!aw_info_valid_q || !w_info_valid_q)));
+            assert (!(write_response && (!aw_issued_q || !w_issued_q)));
             assert (!(miss_response && (!miss_pending_q || !miss_issued_q)));
             assert (!(miss_issued_q && !miss_pending_q));
             assert (!(read_accept && write_busy));

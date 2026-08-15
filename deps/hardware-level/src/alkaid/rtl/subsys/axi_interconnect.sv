@@ -375,6 +375,7 @@ module axi_interconnect #(
             wire [                 1:0] m0_cache_axi_rresp;
             wire                       m0_cache_axi_rvalid;
             wire                       m0_cache_axi_rready;
+            wire                       m0_icache_read_hit;
             wire m0_icache_invalidate =
                 m1_fabric_axi_awvalid && m1_fabric_axi_awready &&
                 (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L] ==
@@ -414,6 +415,7 @@ module axi_interconnect #(
                 .S_AXI_RRESP  (M0_AXI_RRESP),
                 .S_AXI_RVALID (M0_AXI_RVALID),
                 .S_AXI_RREADY (M0_AXI_RREADY),
+                .S_AXI_READ_HIT_O(m0_icache_read_hit),
                 .M_AXI_AWADDR (),
                 .M_AXI_AWPROT (),
                 .M_AXI_AWVALID(),
@@ -544,17 +546,14 @@ module axi_interconnect #(
         .M_AXI_RREADY (m1_cache_axi_rready)
     );
 
-    // M1 各 AXI-Lite 通道独立缓冲，是否串行化由互连保存响应目标的能力决定
+    // M1 各 AXI-Lite 通道独立缓冲；事务限制由 DCache/AXI 主设备负责，
+    // pingpong 本身不生成串行准入状态。
     axi_lite_pingpong #(
         .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
         .STAGES          (M1_AXI_PINGPONG_STAGES),
         .FALL_THROUGH    (M1_AXI_PINGPONG_FALL_THROUGH),
-        .WRITE_FALL_THROUGH(1'b0),
-        // M1 互连每类响应只保留一个目标选择寄存器
-        // 启用弹性入口或 DCache 时，每个通道进入互连前最多保留一笔未完成事务
-        .SERIALIZE_TRANSACTIONS
-            (ENABLE_DCACHE || (M1_AXI_PINGPONG_STAGES != 0))
+        .WRITE_FALL_THROUGH(1'b0)
     ) u_m1_axi_pingpong (
         .clk          (clk),
         .rst_n        (rst_n),

@@ -22,16 +22,20 @@
  SOFTWARE.
  */
 
-// 本模块保存 DCache 的标签和有效位，并向控制器提供当前组的异步比较结果
+// 本模块保存 DCache 的标签和有效位。
+//
+// 正式标签阵列使用同步读的 BRAM。DCache 不再复制一张 1K 项的异步标签表，
+// 因而不会为了 LSU 的旁路预测把互连的高扇出返回路径接到分布式 RAM。
 module axi_lite_cache_rw_tag_valid_ram #(
     parameter int SET_COUNT = 64,
     parameter int TAG_WIDTH = 8,
     parameter int INDEX_WIDTH = $clog2(SET_COUNT)
 ) (
     input  wire clk,
-    input  wire [INDEX_WIDTH-1:0] read_index_i,
-    output wire [TAG_WIDTH-1:0] read_tag_o,
-    output wire read_valid_o,
+    input  wire read_enable_i,
+    input  wire [INDEX_WIDTH-1:0] read_bram_index_i,
+    output wire [TAG_WIDTH-1:0] read_bram_tag_o,
+    output wire read_bram_valid_o,
     input  wire clear_enable_i,
     input  wire [INDEX_WIDTH-1:0] clear_index_i,
     input  wire write_enable_i,
@@ -39,20 +43,33 @@ module axi_lite_cache_rw_tag_valid_ram #(
     input  wire [TAG_WIDTH-1:0] write_tag_i,
     input  wire write_valid_i
 );
-    // 标签比较位于控制路径，采用 distributed RAM 减少 BRAM 端口占用
-    (* ram_style = "distributed" *)
-    logic [TAG_WIDTH:0] entry_q [0:SET_COUNT-1];
+    // 在同步 RAM 中额外保存一位奇偶校验，使 1K×(TAG+2) 标签阵列稳定推断为
+    // BRAM；校验错误按未命中处理。tag_ram_sync 与 ICache 共用同一 BRAM 模板。
+    localparam int ENTRY_WIDTH = TAG_WIDTH + 2;
+    wire [ENTRY_WIDTH-1:0] read_bram_entry;
+    wire bram_write_enable = clear_enable_i || write_enable_i;
+    wire [INDEX_WIDTH-1:0] bram_write_index = clear_enable_i ?
+        clear_index_i : write_index_i;
+    wire [ENTRY_WIDTH-1:0] bram_write_data = clear_enable_i ?
+        '0 : {^write_tag_i, write_valid_i, write_tag_i};
 
-    assign read_tag_o = entry_q[read_index_i][TAG_WIDTH-1:0];
-    assign read_valid_o = entry_q[read_index_i][TAG_WIDTH];
+    tag_ram_sync #(
+        .SET_COUNT   (SET_COUNT),
+        .DATA_WIDTH  (ENTRY_WIDTH),
+        .INDEX_WIDTH (INDEX_WIDTH)
+    ) u_tag_bram (
+        .clk          (clk),
+        .read_enable_i(read_enable_i),
+        .read_index_i (read_bram_index_i),
+        .read_data_o  (read_bram_entry),
+        .write_enable_i(bram_write_enable),
+        .write_index_i (bram_write_index),
+        .write_data_i  (bram_write_data)
+    );
 
-    always_ff @(posedge clk) begin
-        if (clear_enable_i) begin
-            entry_q[clear_index_i] <= '0;
-        end else if (write_enable_i) begin
-            entry_q[write_index_i] <= {write_valid_i, write_tag_i};
-        end
-    end
+    assign read_bram_tag_o = read_bram_entry[TAG_WIDTH-1:0];
+    assign read_bram_valid_o = read_bram_entry[TAG_WIDTH] &&
+        (read_bram_entry[TAG_WIDTH+1] == ^read_bram_entry[TAG_WIDTH-1:0]);
 
 `ifndef SYNTHESIS
     initial begin
