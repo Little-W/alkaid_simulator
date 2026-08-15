@@ -365,6 +365,9 @@ module dispatch #(
     reg [`DECINFO_WIDTH-1:0] wait_dec_info_bus;
     reg [`REG_DATA_WIDTH-1:0] wait_dec_imm;
     reg [`INST_ADDR_WIDTH-1:0] wait_dec_pc;
+    // PC 相对目标与等待载荷在同一接收沿预计算并保存。等待项被唤醒时，
+    // 就绪/仲裁选择只经过窄选择器，不再重新穿过 32 位地址加法器。
+    reg [`INST_ADDR_WIDTH-1:0] wait_bjp_addr_q;
     reg [`INST_DATA_WIDTH-1:0] wait_inst;
     reg [`REG_DATA_WIDTH-1:0] wait_rs1_rdata;
     reg [`REG_DATA_WIDTH-1:0] wait_rs2_rdata;
@@ -1877,10 +1880,8 @@ module dispatch #(
     // 这样结果选择信号不会穿过 32 位加法器；所有增强预测配置共享此结构
     wire [`INST_ADDR_WIDTH-1:0] current_bjp_addr_precomputed =
         dec_pc_i + dec_imm_i[`INST_ADDR_WIDTH-1:0];
-    wire [`INST_ADDR_WIDTH-1:0] wait_bjp_addr_precomputed =
-        wait_dec_pc + wait_dec_imm[`INST_ADDR_WIDTH-1:0];
     wire [`INST_ADDR_WIDTH-1:0] issue_bjp_addr_precomputed =
-        issue_from_wait ? wait_bjp_addr_precomputed :
+        issue_from_wait ? wait_bjp_addr_q :
         current_bjp_addr_precomputed;
     wire [`INST_DATA_WIDTH-1:0] issue_inst =
         issue_from_wait ? wait_inst :
@@ -2500,6 +2501,8 @@ module dispatch #(
             wait_class_ctrl_q <= current_class_ctrl;
             wait_dec_imm <= dec_imm_i;
             wait_dec_pc <= dec_pc_i;
+            wait_bjp_addr_q <=
+                dec_pc_i + dec_imm_i[`INST_ADDR_WIDTH-1:0];
             wait_inst <= inst_i;
             wait_reg_waddr <= reg_waddr_i;
             wait_reg_we <= reg_we_i;
