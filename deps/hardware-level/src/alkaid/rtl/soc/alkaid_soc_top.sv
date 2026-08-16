@@ -307,6 +307,7 @@ module alkaid_soc_top #(
     wire [`INST_ADDR_WIDTH-1:0] clint_inst_addr_o;
     wire [`INST_DATA_WIDTH-1:0] clint_inst_data_o;
     wire                        clint_inst_valid_o;
+    wire                        clint_inst_len_2_o;
     wire                        clint_jump_flag_o;
     wire [`INST_ADDR_WIDTH-1:0] clint_jump_addr_o;
     wire [`CU_BUS_WIDTH-1:0]    clint_stall_flag_o;
@@ -388,6 +389,7 @@ module alkaid_soc_top #(
         .clint_inst_addr_o     (clint_inst_addr_o),
         .clint_inst_data_o     (clint_inst_data_o),
         .clint_inst_valid_o    (clint_inst_valid_o),
+        .clint_inst_len_2_o    (clint_inst_len_2_o),
         .clint_jump_flag_o     (clint_jump_flag_o),
         .clint_jump_addr_o     (clint_jump_addr_o),
         .clint_stall_flag_o    (clint_stall_flag_o),
@@ -451,6 +453,7 @@ module alkaid_soc_top #(
         .inst_addr_i       (clint_inst_addr_o),
         .inst_data_i       (clint_inst_data_o),
         .inst_valid_i      (clint_inst_valid_o),
+        .inst_len_2_i      (clint_inst_len_2_o),
         .jump_flag_i       (clint_jump_flag_o),
         .jump_addr_i       (clint_jump_addr_o),
         .stall_flag_i      (clint_stall_flag_o),

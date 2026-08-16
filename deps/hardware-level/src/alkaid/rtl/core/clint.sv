@@ -37,6 +37,7 @@ module clint #(
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,
     input wire [ `REG_DATA_WIDTH-1:0] inst_data_i,  // 非法指令内容
     input wire                        inst_valid_i, // 指令有效标志
+    input wire                        inst_len_2_i, // 当前指令占用两个字节时置位
 
     // 来自 EXU 的异常和跳转处理信息
     input wire                        jump_flag_i,
@@ -221,7 +222,7 @@ module clint #(
 
     assign int_assert_o = clint_state_idle && pending_any_q;
 
-    // 三个恢复 PC 寄存器只在旧状态为 IDLE 且没有待处理事件时更新
+    // 三个恢复程序计数器寄存器只在旧状态为空闲且没有待处理事件时更新。
     // 因此它们与 saved_pc 的选择使用同一拍输入
     // 原因字段最高位区分中断与同步异常，jump_flag_r 记录后续写入 MEPC 时应选择顺序地址还是跳转地址
     always @(posedge clk or negedge rst_n) begin
@@ -231,7 +232,8 @@ module clint #(
             saved_jump_pc <= `ZeroWord;
         end else if (clint_idle) begin
             saved_inst_pc <= inst_addr_i;
-            saved_next_pc <= inst_addr_i + `INST_ADDR_WIDTH'd4;
+            saved_next_pc <= inst_addr_i +
+                (inst_len_2_i ? `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4);
             saved_jump_pc <= jump_addr_i;
         end
     end

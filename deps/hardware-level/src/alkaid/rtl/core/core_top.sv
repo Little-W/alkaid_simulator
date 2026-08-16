@@ -82,6 +82,7 @@ module core_top #(
     output wire [`INST_ADDR_WIDTH-1:0]      clint_inst_addr_o,
     output wire [`INST_DATA_WIDTH-1:0]      clint_inst_data_o,
     output wire                             clint_inst_valid_o,
+    output wire                             clint_inst_len_2_o,
     output wire                             clint_jump_flag_o,
     output wire [`INST_ADDR_WIDTH-1:0]      clint_jump_addr_o,
     output wire [`CU_BUS_WIDTH-1:0]         clint_stall_flag_o,
@@ -1399,6 +1400,7 @@ module core_top #(
     assign clint_inst_addr_o     = dispatch_inst_addr_o;
     assign clint_inst_data_o     = dispatch_inst_o;
     assign clint_inst_valid_o    = inst_clint_valid;
+    assign clint_inst_len_2_o    = dispatch_inst_len_2_o;
     assign clint_jump_flag_o     = jump_addr_valid;
     // CLINT 仅在空闲状态采样 BRU 候选 PC；中断目标地址直接送入 IFU，
     // 不经过此信号
