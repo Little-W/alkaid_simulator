@@ -8,7 +8,10 @@ Usage: scripts/coremark_matrix.sh [options]
 
 Options:
   --source-root DIR     Repository root (default: current git worktree)
-  --output-root DIR     Result directory (default: build/coremark_matrix/<rev>_100m)
+  --output-root DIR     Result directory (default: build/coremark_matrix/<rev>_rv32_100m)
+  --xlen N              RISC-V width, 32 or 64 (default: 32)
+  --rv32                Shorthand for --xlen 32
+  --rv64                Shorthand for --xlen 64
   --timeout SEC         Per-profile host timeout (default: 300)
   --only PROFILE        Run one profile instead of all six
   --force               Archive an existing profile result and rerun it
@@ -28,6 +31,7 @@ die() {
 
 source_root=""
 output_root=""
+xlen="${COREMARK_MATRIX_XLEN:-32}"
 timeout_seconds="${COREMARK_MATRIX_TIMEOUT_SEC:-300}"
 only_profile=""
 force=0
@@ -44,6 +48,19 @@ while (($#)); do
             [[ $# -ge 2 ]] || die "--output-root needs a directory"
             output_root=$2
             shift 2
+            ;;
+        --xlen|--rv)
+            [[ $# -ge 2 ]] || die "$1 needs 32 or 64"
+            xlen=$2
+            shift 2
+            ;;
+        --rv32)
+            xlen=32
+            shift
+            ;;
+        --rv64)
+            xlen=64
+            shift
             ;;
         --timeout)
             [[ $# -ge 2 ]] || die "--timeout needs seconds"
@@ -74,6 +91,10 @@ while (($#)); do
 done
 
 [[ "$timeout_seconds" =~ ^[1-9][0-9]*$ ]] || die "invalid --timeout '$timeout_seconds'"
+case "$xlen" in
+    32|64) ;;
+    *) die "invalid XLEN '$xlen'; use 32 or 64" ;;
+esac
 
 if [[ -z "$source_root" ]]; then
     source_root=$(git rev-parse --show-toplevel)
@@ -84,7 +105,7 @@ revision=$(git -C "$source_root" rev-parse HEAD)
 short_revision=$(git -C "$source_root" rev-parse --short=8 HEAD)
 
 if [[ -z "$output_root" ]]; then
-    output_root="$source_root/build/coremark_matrix/${short_revision}_100m"
+    output_root="$source_root/build/coremark_matrix/${short_revision}_rv${xlen}_100m"
 fi
 mkdir -p "$output_root"
 output_root=$(cd "$output_root" && pwd -P)
@@ -112,7 +133,7 @@ profile_args() {
         hot_depth=64
     fi
     PROFILE_ARGS=(
-        "XLEN=32"
+        "XLEN=$xlen"
         "PIPELINE_STAGES=$stages"
         "PIPELINE_TARGET_CLK_MHZ=100"
         "ENABLE_ZBA=$isa" "ENABLE_ZBB=$isa" "ENABLE_ZBS=$isa" "ENABLE_ZBC=$isa"
@@ -181,18 +202,27 @@ normalize_iterations() {
     awk -v value="$value" 'BEGIN { if (value == "" || value == "NA") print "NA"; else printf "%.8f", value / 100.0 }'
 }
 
+terminate_process_tree() {
+    local root=$1 signal=$2 child
+    for child in $(pgrep -P "$root" 2>/dev/null || true); do
+        terminate_process_tree "$child" "$signal"
+    done
+    kill -s "$signal" "$root" 2>/dev/null || true
+}
+
 write_summary_header() {
-    printf 'profile,status,exit_code,revision,total_ticks,total_seconds,iterations_sec,iterations_per_mhz,branch_accuracy,crc,raw_log,branch_log\n' > "$summary_csv"
+    printf 'profile,xlen,status,exit_code,revision,total_ticks,total_seconds,iterations_sec,iterations_per_mhz,branch_accuracy,crc,raw_log,branch_log\n' > "$summary_csv"
     cat > "$summary_md" <<EOF
 # CoreMark 100 MHz Matrix
 
 - Revision: \`$revision\`
 - Source: \`$source_root\`
+- XLEN: \`$xlen\`
 - Clock: \`PIPELINE_TARGET_CLK_MHZ=100\`, \`SYSTEM_CLOCK=100000000UL\`
 - Normalization: \`Iterations/MHz = Iterations/Sec / 100\`
 
-| Profile | Status | Total ticks | Total time (s) | Iterations/Sec | Iterations/MHz | Branch accuracy | CRC | Raw log |
-|---|---|---:|---:|---:|---:|---:|---|---|
+| Profile | XLEN | Status | Total ticks | Total time (s) | Iterations/Sec | Iterations/MHz | Branch accuracy | CRC | Raw log |
+|---|---:|---|---:|---:|---:|---:|---:|---|---|
 EOF
 }
 
@@ -218,11 +248,11 @@ record_profile() {
     [[ -n "$ticks" ]] || ticks=NA
     [[ -n "$seconds" ]] || seconds=NA
     [[ -n "$iterations" ]] || iterations=NA
-    printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
-        "$profile" "$status" "$exit_code" "$revision" "$ticks" "$seconds" "$iterations" \
+    printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+        "$profile" "$xlen" "$status" "$exit_code" "$revision" "$ticks" "$seconds" "$iterations" \
         "$normalized" "$accuracy" "$crc" "$raw_log" "$branch_log" >> "$summary_csv"
-    printf '| %s | %s | %s | %s | %s | %s | %s%% | `%s` | `%s` |\n' \
-        "$profile" "$status" "$ticks" "$seconds" "$iterations" "$normalized" "$accuracy" \
+    printf '| %s | %s | %s | %s | %s | %s | %s | %s%% | `%s` | `%s` |\n' \
+        "$profile" "$xlen" "$status" "$ticks" "$seconds" "$iterations" "$normalized" "$accuracy" \
         "$crc" "$raw_log" >> "$summary_md"
 }
 
@@ -231,7 +261,7 @@ run_profile() {
     local profile_dir="$output_root/$profile"
     local raw_log="$profile_dir/coremark_raw_full.log"
     local make_log="$profile_dir/coremark_make.log"
-    local run_exit=0
+    local run_exit=0 run_pid=0 deadline=0 started=0 complete_seen=0 child_exit=0 process_state
 
     if [[ "$skip_complete" -eq 1 ]] && is_complete "$raw_log"; then
         printf '[%s] reusing complete result\n' "$profile"
@@ -251,16 +281,51 @@ run_profile() {
     fi
     mkdir -p "$profile_dir"
     profile_args "$profile"
-    printf '[%s] building and running CoreMark at 100 MHz\n' "$profile"
-    set +e
+    printf '[%s] building and running RV%s CoreMark at 100 MHz\n' "$profile" "$xlen"
+    # CoreMark prints its final result but the performance testbench may keep
+    # spinning because it intentionally has no automatic $finish. Run each
+    # profile as a tracked process tree and stop it as soon as the result is
+    # complete; the timeout remains a guard for compile/runtime hangs.
     timeout --foreground "${timeout_seconds}s" \
         make -C "$source_root" coremark \
         SIM_ROOT_DIR="$source_root" BUILD_DIR="$profile_dir" \
         DUMPWAVE=0 SIM_TOOL=verilator5 BRANCH_STATS=1 \
         TEST_PLUSARGS="+branch_stats_live" "${PROFILE_ARGS[@]}" \
-        > "$raw_log" 2>&1
-    run_exit=$?
+        > "$raw_log" 2>&1 &
+    run_pid=$!
+    started=$SECONDS
+    deadline=$((started + timeout_seconds + 2))
+    while kill -0 "$run_pid" 2>/dev/null; do
+        process_state=$(ps -o stat= -p "$run_pid" 2>/dev/null || true)
+        [[ "$process_state" == *Z* ]] && break
+        if is_complete "$raw_log"; then
+            complete_seen=1
+            terminate_process_tree "$run_pid" TERM
+            for _ in 1 2 3 4 5; do
+                kill -0 "$run_pid" 2>/dev/null || break
+                sleep 0.2
+            done
+            terminate_process_tree "$run_pid" KILL
+            break
+        fi
+        if (( SECONDS >= deadline )); then
+            run_exit=124
+            terminate_process_tree "$run_pid" TERM
+            break
+        fi
+        sleep 0.25
+    done
+    set +e
+    wait "$run_pid"
+    child_exit=$?
     set -e
+    if (( complete_seen )); then
+        # 124 documents that the simulator was intentionally stopped after
+        # printing a valid result, rather than reporting a functional failure.
+        run_exit=124
+    elif (( run_exit == 0 )); then
+        run_exit=$child_exit
+    fi
     cp -f "$raw_log" "$make_log"
     if is_complete "$raw_log"; then
         record_profile "$profile" PASS "$run_exit" "$profile_dir"
