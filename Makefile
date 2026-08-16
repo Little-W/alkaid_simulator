@@ -43,85 +43,11 @@ ASM_BUILD_DIR := ${BUILD_DIR}/asm_compiled
 ASM_SRC_DIR := ${SIM_ROOT_DIR}/c_src
 C_SRC_DIR := ${SIM_ROOT_DIR}/c_src
 RT_THREAD_ROOT := ${SIM_ROOT_DIR}/deps/software-level/rt-thread
-VIVADO_CMD ?= /home/yusen/opt/Xilinx/Vivado/2024.2/bin/vivado
-VIVADO_SYN_STRATEGY ?=
-VIVADO_SYN_DIRECTIVE ?=
-VIVADO_SYN_RESOURCE_SHARING ?=
-VIVADO_SYN_NO_LC ?=
-# Keep native Vivado runs within the host's available memory while allowing
-# useful parallelism. Individual invocations may still override this value.
-VIVADO_MAX_THREADS ?= 3
-VIVADO_OPT_DIRECTIVE ?= ExploreArea
-VIVADO_PLACE_DIRECTIVE ?= ExtraTimingOpt
-VIVADO_PHYS_OPT_DIRECTIVE ?= AggressiveExplore
-VIVADO_ROUTE_DIRECTIVE ?= Explore
-VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE ?= AggressiveExplore
 BPU_LEGACY_RTL_DEFINES := BPU_BHT_ENTRIES=${BPU_BHT_ENTRIES} ENABLE_BPU_LOOP_PRED=${ENABLE_BPU_LOOP_PRED} BPU_LOOP_ENTRIES=${BPU_LOOP_ENTRIES} BPU_LOOP_TAG_WIDTH=${BPU_LOOP_TAG_WIDTH} BPU_LOOP_COUNT_WIDTH=${BPU_LOOP_COUNT_WIDTH} ENABLE_BPU_CORR_PRED=${ENABLE_BPU_CORR_PRED} BPU_CORR_HISTORY_ENTRIES=${BPU_CORR_HISTORY_ENTRIES} BPU_CORR_HISTORY_BITS=${BPU_CORR_HISTORY_BITS} BPU_CORR_PHT_ENTRIES=${BPU_CORR_PHT_ENTRIES} BPU_JALR_ENTRIES=${BPU_JALR_ENTRIES} BPU_RAS_DEPTH=${BPU_RAS_DEPTH}
 BPU_ENH_RTL_DEFINES := ENABLE_BPU_ENHANCED=${ENABLE_BPU_ENHANCED} ENABLE_BPU_TAGE=${ENABLE_BPU_TAGE} BPU_BTB_SETS=${BPU_BTB_SETS} BPU_GSHARE_ENTRIES=${BPU_GSHARE_ENTRIES} BPU_GHR_BITS=${BPU_GHR_BITS} BPU_ENH_RAS_DEPTH=${BPU_ENH_RAS_DEPTH} BPU_TAGE_TABLES=${BPU_TAGE_TABLES} BPU_TAGE_ENTRIES=${BPU_TAGE_ENTRIES} BPU_TAGE_TAG_WIDTH=${BPU_TAGE_TAG_WIDTH} BPU_TAGE_HIST0=${BPU_TAGE_HIST0} BPU_TAGE_HIST1=${BPU_TAGE_HIST1} BPU_TAGE_HIST2=${BPU_TAGE_HIST2} BPU_TAGE_HIST3=${BPU_TAGE_HIST3}
 BPU_RTL_DEFINES := ${BPU_LEGACY_RTL_DEFINES} ${BPU_ENH_RTL_DEFINES}
 MEM_INIT_RTL_DEFINES := INIT_ITCM=${INIT_ITCM} INIT_DTCM=${INIT_DTCM}
 PERIP_RTL_DEFINES := ENABLE_PERIP_TIMER=${ENABLE_PERIP_TIMER} ENABLE_PERIP_SPI=${ENABLE_PERIP_SPI} ENABLE_PERIP_I2C0=${ENABLE_PERIP_I2C0} ENABLE_PERIP_I2C1=${ENABLE_PERIP_I2C1} ENABLE_PERIP_UART0=${ENABLE_PERIP_UART0} ENABLE_PERIP_UART1=${ENABLE_PERIP_UART1} ENABLE_PERIP_GPIO0=${ENABLE_PERIP_GPIO0} ENABLE_PERIP_GPIO1=${ENABLE_PERIP_GPIO1}
-# A Vivado export can carry a freshly built RT-Thread Nano image. Keep this
-# opt-in so timing-only synthesis jobs neither rebuild firmware nor alter a
-# deliberately selected external memory image.
-VIVADO_BOOT_PROGRAM ?= none
-VIVADO_RTTHREAD_NANO_MEM_DIR ?= ${BUILD_DIR}/rt_thread_nano_vivado_mem
-VIVADO_RTTHREAD_NANO_MEM_DIR_ABS := $(abspath ${VIVADO_RTTHREAD_NANO_MEM_DIR})
-
-ifeq (${VIVADO_BOOT_PROGRAM},rtthread-nano)
-ifneq (${INIT_ITCM},1)
-$(error VIVADO_BOOT_PROGRAM=rtthread-nano requires INIT_ITCM=1)
-endif
-ifneq (${INIT_DTCM},1)
-$(error VIVADO_BOOT_PROGRAM=rtthread-nano requires INIT_DTCM=1)
-endif
-VIVADO_ITCM_INIT_FILE := ${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS}/main_itcm.mem
-VIVADO_DTCM_INIT_FILE := ${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS}/main_dtcm.mem
-else ifeq (${VIVADO_BOOT_PROGRAM},none)
-VIVADO_ITCM_INIT_FILE := ${ITCM_INIT_FILE}
-VIVADO_DTCM_INIT_FILE := ${DTCM_INIT_FILE}
-else
-$(error Unsupported VIVADO_BOOT_PROGRAM='${VIVADO_BOOT_PROGRAM}'; use none or rtthread-nano)
-endif
-
-# The packaged IP resolves $readmemh files from its own src directory. Keep
-# the GUI/IP parameter filename-only after staging an external memory image.
-VIVADO_ITCM_INIT_BASENAME := $(notdir ${VIVADO_ITCM_INIT_FILE})
-VIVADO_DTCM_INIT_BASENAME := $(notdir ${VIVADO_DTCM_INIT_FILE})
-VIVADO_MEM_INIT_ENV := VIVADO_ITCM_INIT_FILE="${VIVADO_ITCM_INIT_BASENAME}" VIVADO_DTCM_INIT_FILE="${VIVADO_DTCM_INIT_BASENAME}"
-VIVADO_VERILOG_DEFINE ?= XLEN=${XLEN} PIPELINE_STAGES=${PIPELINE_STAGES} ENABLE_ZBA=${ENABLE_ZBA} ENABLE_ZBB=${ENABLE_ZBB} ENABLE_ZBS=${ENABLE_ZBS} ENABLE_ZBC=${ENABLE_ZBC} ENABLE_C=${ENABLE_C} ENABLE_A=${ENABLE_A} ENABLE_MISALIGNED_DATA=${ENABLE_MISALIGNED_DATA} ENABLE_LSU_HOT_CACHE=${ENABLE_LSU_HOT_CACHE} LSU_HOT_CACHE_DEPTH=${LSU_HOT_CACHE_DEPTH} LSU_HOT_CACHE_WAYS=${LSU_HOT_CACHE_WAYS} ENABLE_CSR_READ_PREDECODE=${ENABLE_CSR_READ_PREDECODE} M0_AXI_PINGPONG_STAGES=${M0_AXI_PINGPONG_STAGES} M1_AXI_PINGPONG_STAGES=${M1_AXI_PINGPONG_STAGES} M0_AXI_PINGPONG_FALL_THROUGH=${M0_AXI_PINGPONG_FALL_THROUGH} ENABLE_ICACHE=${ENABLE_ICACHE} ICACHE_ENTRIES=${ICACHE_ENTRIES} ICACHE_WAYS=${ICACHE_WAYS} ICACHE_OUTSTANDING_DEPTH=${ICACHE_OUTSTANDING_DEPTH} ICACHE_PREFETCH=${ICACHE_PREFETCH} ENABLE_DCACHE=${ENABLE_DCACHE} DCACHE_ENTRIES=${DCACHE_ENTRIES} DCACHE_WAYS=${DCACHE_WAYS} DCACHE_OUTSTANDING_DEPTH=${DCACHE_OUTSTANDING_DEPTH} DTCM_REGISTER_RDATA=${DTCM_REGISTER_RDATA} ${MEM_INIT_RTL_DEFINES} ${BPU_RTL_DEFINES} ${PERIP_RTL_DEFINES} ${EXT_RTL_DEFINE_RV64} ${EXT_RTL_DEFINE_ZBA} ${EXT_RTL_DEFINE_ZBB} ${EXT_RTL_DEFINE_ZBS} ${EXT_RTL_DEFINE_ZBC} ${EXT_RTL_DEFINE_C} ${EXT_RTL_DEFINE_A} ${EXT_RTL_DEFINE_MISALIGNED_DATA}
-ALKAID_SOC_DIR ?= /home/etc/FPGA/jichuangsai/alkaid_soc
-ALKAID_SOC_XPR ?= ${ALKAID_SOC_DIR}/rv_test.xpr
-ALKAID_IP_REPO_DIR ?= /home/etc/FPGA/jichuangsai/ip_soc
-ALKAID_IP_SRC_DIR ?= ${ALKAID_IP_REPO_DIR}/src
-ALKAID_RTL_SRC_DIR ?= ${HARDWARE_SRC_DIR}/${CORE}/rtl
-ALKAID_SOC_SYNTH_RUN_DIR ?= ${ALKAID_SOC_DIR}/rv_test.runs/synth_1
-ALKAID_SOC_IMPL_RUN_DIR ?= ${ALKAID_SOC_DIR}/rv_test.runs/impl_1
-ALKAID_SOC_PROJECT_CREATE_TCL ?= ${SIM_ROOT_DIR}/deps/tools/vivado_create_alkaid_soc_kc705_200m_project.tcl
-ALKAID_SOC_BD_TCL ?= /home/etc/FPGA/jichuangsai/alkaid_soc/alkaid_soc_t1.tcl
-ALKAID_SOC_PART ?= xc7a200tfbg484-3
-# The A200T board has no Vivado board-part definition in this flow.  Keep an
-# explicit empty default so alternate boards can override it without changing
-# the project creator.
-ALKAID_SOC_BOARD_PART ?=
-ALKAID_SOC_INPUT_CLK_MHZ ?= 50.000
-ALKAID_SOC_IP_SYNTH_RUN_DIR ?= ${ALKAID_SOC_DIR}/rv_test.runs/alkaid_soc_t1_alkaid_soc_0_0_synth_1
-ALKAID_SOC_SYNTH_DCP ?= ${ALKAID_SOC_SYNTH_RUN_DIR}/alkaid_soc_t1_wrapper.dcp
-ALKAID_SOC_IP_SYNTH_DCP ?= ${ALKAID_SOC_IP_SYNTH_RUN_DIR}/alkaid_soc_t1_alkaid_soc_0_0.dcp
-ALKAID_SOC_SYNTH_UTIL_RPT ?= ${ALKAID_SOC_SYNTH_RUN_DIR}/alkaid_soc_t1_wrapper_utilization_synth.rpt
-# The wrapper DCP intentionally retains hierarchical black boxes.  Open the
-# completed project synth run to stitch its IP DCPs before timing analysis.
-ALKAID_SOC_SYNTH_REPORT_TCL ?= ${SIM_ROOT_DIR}/deps/tools/vivado_report_project_synth_timing_util.tcl
-# The implementation decision must be made from the complete clock-wizard
-# constrained wrapper, rather than from the IP's out-of-context checkpoint.
-ALKAID_SOC_SYNTH_REPORT_DIR ?= ${BUILD_DIR}/alkaid_synth_reports/current
-ALKAID_SOC_OOC_REPORT_DIR ?= ${BUILD_DIR}/alkaid_ooc_reports/current_constrained
-ALKAID_SOC_SYNTH_MIN_WNS ?= -1.000
-ALKAID_VIVADO_HOME ?= ${BUILD_DIR}/vivado_home
-ALKAID_SOC_IMPL_TIMING_RPT ?= ${ALKAID_SOC_IMPL_RUN_DIR}/alkaid_soc_t1_wrapper_timing_summary_postroute_physopted.rpt
-ALKAID_SOC_IMPL_ROUTED_DCP ?= ${ALKAID_SOC_IMPL_RUN_DIR}/alkaid_soc_t1_wrapper_postroute_physopt.dcp
-ALKAID_SOC_IMPL_REPORT_DIR ?= ${BUILD_DIR}/alkaid_impl_reports/current
-ALKAID_SOC_IMPL_MIN_WNS ?= 0.000
 PYTHON ?= python3
 VERILATOR ?= verilator
 RTL_STRUCTURE_DIR ?= ${BUILD_DIR}/rtl-structure
@@ -138,25 +64,7 @@ RTL_STRUCTURE_REPORT ?= ${RTL_STRUCTURE_DIR}/${RTL_STRUCTURE_TOP}.structure.json
 RTL_STRUCTURE_TIMING_PATHS_TOP ?= 20
 RTL_STRUCTURE_TIMING_PATHS_DEDUP ?= structural
 RTL_STRUCTURE_TIMING_PATHS_MD ?= ${RTL_STRUCTURE_DIR}/${RTL_STRUCTURE_TOP}.timing_paths.md
-# Supply the candidate-local report after a completed AreaOptimized_high
-# synthesis.  Keeping this empty by default prevents an accidental comparison
-# against a report from another configuration or RTL snapshot.
-RTL_VIVADO_TIMING_REPORT ?=
-RTL_VIVADO_CORRELATION_TOP ?= 200
-RTL_VIVADO_CORRELATION_JSON ?= ${RTL_STRUCTURE_DIR}/${RTL_STRUCTURE_TOP}.vivado_correlation.json
-RTL_VIVADO_CORRELATION_MD ?= ${RTL_STRUCTURE_DIR}/${RTL_STRUCTURE_TOP}.vivado_correlation.md
-# This is a structural-analysis threshold only. Vivado timing is constrained
-# by the clock wizard generated clock in the block design.
 RTL_STRUCTURE_TARGET_PERIOD_NS ?= ${PIPELINE_DERIVED_CLK_PERIOD_NS}
-JYD_TEST ?= I
-JYD_TESTS ?= I I2 I3 M M2 M3
-JYD_LOOP_LIMIT ?= 8
-JYD_BUILD_DIR := ${BUILD_DIR}/jyd_compiled
-JYD_PROGRAM := ${JYD_BUILD_DIR}/jyd_${JYD_TEST}
-JYD_DRAM_KIND := $(if $(filter M M2 M3,$(JYD_TEST)),M,I)
-JYD_IS_M_TEST := $(if $(filter M M2 M3,$(JYD_TEST)),1,0)
-JYD_IROM_COE := ${SIM_ROOT_DIR}/jyd/irom_M2/irom_${JYD_TEST}.coe
-JYD_DRAM_COE := ${SIM_ROOT_DIR}/jyd/irom_M2/dram_${JYD_DRAM_KIND}.coe
 
 alkaid:
 	@mkdir -p ${BUILD_DIR}
@@ -185,21 +93,6 @@ alkaid_no_timeout:
 	@echo "Inserting DISABLE_TIMEOUT macro into tb_top.sv"
 	@sed -i '1i`define DISABLE_TIMEOUT' ${BUILD_DIR}/${CORE}_tb/tb_verilator/tb_top.sv
 	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON=${SIM_OPTIONS_COMMON} PC_WRITE_TOHOST=0 ENABLE_UART_SIM=1 -C ${BUILD_DIR}
-
-alkaid_jyd:
-	@mkdir -p ${BUILD_DIR}
-	@if [ ! -h ${BUILD_DIR}/Makefile ] ; \
-	then \
-	rm -f ${BUILD_DIR}/Makefile; \
-	ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile; \
-	fi
-	@mkdir -p ${BUILD_DIR}/${CORE}_tb/
-	@rm -rf ${BUILD_DIR}/${CORE}_tb/tb ${BUILD_DIR}/${CORE}_tb/tb_verilator
-	@cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb
-	@cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator
-	@echo "Inserting DISABLE_TIMEOUT macro into tb_top.sv"
-	@sed -i '1i`define DISABLE_TIMEOUT' ${BUILD_DIR}/${CORE}_tb/tb_verilator/tb_top.sv
-	make compile SIM_ROOT_DIR=${SIM_ROOT_DIR} SIM_TOOL=${SIM_TOOL} SIM_OPTIONS_COMMON=${SIM_OPTIONS_COMMON} PC_WRITE_TOHOST=0 ENABLE_UART_SIM=0 JYD_PLATFORM=1 -C ${BUILD_DIR}
 
 alkaid_test:
 	@mkdir -p ${BUILD_DIR}
@@ -340,45 +233,6 @@ run: alkaid
 		fi \
 	fi
 
-jyd_image:
-	@mkdir -p ${JYD_BUILD_DIR}
-	@if [ ! -e "${JYD_IROM_COE}" ]; then \
-		echo "Error: JYD IROM image not found: ${JYD_IROM_COE}"; \
-		exit 1; \
-	fi
-	@if [ ! -e "${JYD_DRAM_COE}" ]; then \
-		echo "Error: JYD DRAM image not found: ${JYD_DRAM_COE}"; \
-		exit 1; \
-	fi
-	@python3 ${SIM_ROOT_DIR}/deps/tools/coe_to_alkaid_mem.py \
-		--irom ${JYD_IROM_COE} \
-		--dram ${JYD_DRAM_COE} \
-		--out-prefix ${JYD_PROGRAM} \
-		--loop-limit ${JYD_LOOP_LIMIT}
-
-jyd_run: jyd_image
-	@echo "Running JYD test ${JYD_TEST}"
-	@log="${JYD_PROGRAM}.log"; \
-	rm -f $$log; \
-	make run SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${JYD_PROGRAM}" SIM_TOOL=${SIM_TOOL} JYD_PLATFORM=1 TEST_PLUSARGS="+jyd_is_m_test=${JYD_IS_M_TEST}" -C ${BUILD_DIR} > $$log 2>&1; \
-	status=$$?; \
-	cat $$log; \
-	if [ $$status -ne 0 ]; then \
-		exit $$status; \
-	fi; \
-	if ! grep -q "JYD_RESULT: PASS" $$log; then \
-		echo "Error: JYD test ${JYD_TEST} did not report PASS"; \
-		exit 1; \
-	fi
-
-jyd_test: alkaid_jyd jyd_run
-
-jyd_test_all: alkaid_jyd
-	@set -e; \
-	for tst in ${JYD_TESTS}; do \
-		$(MAKE) jyd_run JYD_TEST=$$tst DUMPWAVE=0; \
-	done
-
 test_all: alkaid_test compile_test_src
 	@if [ ! -e ${BUILD_DIR}/test_compiled ] ; then \
 		echo -e "\n" ; \
@@ -489,149 +343,6 @@ clean:
 	@rm -rf "${RT_THREAD_ROOT}/bsp/build"
 	@echo "Clean done."
 
-vivado_alkaid_soc_build_rtthread_nano_mem:
-ifeq (${VIVADO_BOOT_PROGRAM},rtthread-nano)
-	@mkdir -p ${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS}
-	@cp -f ${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano/rtthread_nano.mk ${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS}/Makefile
-	@echo "Building RT-Thread Nano memory image for Vivado: ${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS} (BSP clock ${PIPELINE_TARGET_CLK_MHZ} MHz)"
-	@${MAKE} -B --no-print-directory \
-		SIM_ROOT_DIR=${SIM_ROOT_DIR} \
-		BSP_DIR=${SIM_ROOT_DIR}/deps/software-level/bsp \
-		RT_THREAD_NANO_ROOT=${SIM_ROOT_DIR}/deps/software-level/rt-thread-nano \
-		RT_NANO_SYSTEM_CLOCK_MHZ=${PIPELINE_TARGET_CLK_MHZ} \
-		BUILD_DIR=${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS} \
-		-C ${VIVADO_RTTHREAD_NANO_MEM_DIR_ABS}
-	@test -s ${VIVADO_ITCM_INIT_FILE}
-	@test -s ${VIVADO_DTCM_INIT_FILE}
-	@echo "Built RT-Thread Nano ITCM/DTCM images: ${VIVADO_ITCM_INIT_FILE}, ${VIVADO_DTCM_INIT_FILE}"
-else
-	@:
-endif
-
-vivado_alkaid_soc_sync_mem_init: vivado_alkaid_soc_build_rtthread_nano_mem
-	@test -d ${ALKAID_IP_SRC_DIR}
-	@set -eu; \
-	for mem_spec in "ITCM_INIT_FILE|${VIVADO_ITCM_INIT_FILE}" "DTCM_INIT_FILE|${VIVADO_DTCM_INIT_FILE}"; do \
-		mem_name=$${mem_spec%%|*}; \
-		mem_src=$${mem_spec#*|}; \
-		if [ -z "$$mem_src" ]; then \
-			echo "ERROR: $$mem_name must name a memory initialization file" >&2; \
-			exit 1; \
-		fi; \
-		mem_base=$$(basename -- "$$mem_src"); \
-		case "$$mem_src" in \
-			*/*) mem_is_external=1 ;; \
-			*) mem_is_external=0 ;; \
-		esac; \
-		if [ "$$mem_is_external" -eq 0 ] && [ -f "${ALKAID_IP_SRC_DIR}/$$mem_base" ]; then \
-			echo "Keeping IP-local $$mem_name initialization file ${ALKAID_IP_SRC_DIR}/$$mem_base"; \
-			continue; \
-		fi; \
-		if [ ! -f "$$mem_src" ]; then \
-			if [ "$$mem_is_external" -eq 1 ]; then \
-				echo "ERROR: $$mem_name external memory initialization file '$$mem_src' does not exist" >&2; \
-			else \
-				echo "ERROR: $$mem_name initialization file '$$mem_src' is absent from ${ALKAID_IP_SRC_DIR} and the current directory" >&2; \
-			fi; \
-			exit 1; \
-		fi; \
-		mem_src_dir=$$(CDPATH= cd -- "$$(dirname -- "$$mem_src")" && pwd -P); \
-		mem_dst_dir=$$(CDPATH= cd -- "${ALKAID_IP_SRC_DIR}" && pwd -P); \
-		mem_src_abs="$$mem_src_dir/$$mem_base"; \
-		mem_dst_abs="$$mem_dst_dir/$$mem_base"; \
-		if [ "$$mem_src_abs" = "$$mem_dst_abs" ]; then \
-			echo "Keeping IP-local $$mem_name initialization file $$mem_dst_abs"; \
-		else \
-			cp -f -- "$$mem_src_abs" "$$mem_dst_abs"; \
-			echo "Synced $$mem_name initialization file $$mem_src_abs -> $$mem_dst_abs"; \
-		fi; \
-		main_src="$$mem_src_dir/main.mem"; \
-		main_dst="$$mem_dst_dir/main.mem"; \
-		if [ -f "$$main_src" ] && [ "$$main_src" != "$$main_dst" ]; then \
-			if [ ! -f "$$main_dst" ] || ! cmp -s "$$main_src" "$$main_dst"; then \
-				cp -f -- "$$main_src" "$$main_dst"; \
-				echo "Synced companion main.mem $$main_src -> $$main_dst"; \
-			fi; \
-		fi; \
-	done
-
-vivado_alkaid_soc_sync_rtl: vivado_alkaid_soc_sync_mem_init
-	@test -d ${ALKAID_RTL_SRC_DIR}
-	@test -d ${ALKAID_IP_SRC_DIR}
-	@mkdir -p ${ALKAID_VIVADO_HOME}
-	@echo "Syncing repo RTL from ${ALKAID_RTL_SRC_DIR} to ${ALKAID_IP_SRC_DIR}"
-	@find ${ALKAID_RTL_SRC_DIR} -type f \( -name '*.sv' -o -name '*.svh' -o -name '*.v' \) -exec cp -f {} ${ALKAID_IP_SRC_DIR}/ \;
-	@cd ${ALKAID_RTL_SRC_DIR}/perips && find . -type f \( -name '*.sv' -o -name '*.svh' -o -name '*.v' \) -exec cp -f --parents {} ${ALKAID_IP_SRC_DIR}/ \;
-
-vivado_alkaid_soc_create_project:
-	@test -d ${ALKAID_IP_REPO_DIR}
-	@mkdir -p ${ALKAID_VIVADO_HOME}
-	@echo "Creating A200T (${ALKAID_SOC_PART}) project: PIPELINE_STAGES=${PIPELINE_STAGES}, core=${PIPELINE_TARGET_CLK_MHZ} MHz"
-	@HOME=${ALKAID_VIVADO_HOME} VIVADO_MAX_THREADS=${VIVADO_MAX_THREADS} ${VIVADO_CMD} -mode batch -source ${ALKAID_SOC_PROJECT_CREATE_TCL} \
-		-tclargs ${ALKAID_SOC_DIR} ${ALKAID_IP_REPO_DIR} ${ALKAID_SOC_BD_TCL} \
-		${ALKAID_SOC_PART} "${ALKAID_SOC_BOARD_PART}" ${ALKAID_SOC_INPUT_CLK_MHZ} ${PIPELINE_TARGET_CLK_MHZ} \
-		-nojournal -nolog
-
-vivado_alkaid_soc_refresh_ip: vivado_alkaid_soc_sync_mem_init
-	@test -f ${ALKAID_SOC_XPR}
-	@mkdir -p ${ALKAID_VIVADO_HOME}
-	@echo "Refreshing Alkaid SoC IP metadata and generated ipshared RTL"
-	@HOME=${ALKAID_VIVADO_HOME} VIVADO_MAX_THREADS=${VIVADO_MAX_THREADS} VIVADO_ALKAID_IP_REPO_DIR=${ALKAID_IP_REPO_DIR} VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} VIVADO_CLOCK_WIZ_OUTPUT_MHZ=${PIPELINE_TARGET_CLK_MHZ} VIVADO_SYN_STRATEGY=${VIVADO_SYN_STRATEGY} VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_sync_ip.tcl -tclargs ${ALKAID_SOC_XPR} ${ALKAID_IP_SRC_DIR} -nojournal -nolog
-
-vivado_alkaid_soc_sync_ip: vivado_alkaid_soc_sync_rtl
-	@test -f ${ALKAID_SOC_XPR}
-	@echo "Refreshing Alkaid SoC IP metadata and generated ipshared RTL"
-	@HOME=${ALKAID_VIVADO_HOME} VIVADO_MAX_THREADS=${VIVADO_MAX_THREADS} VIVADO_ALKAID_IP_REPO_DIR=${ALKAID_IP_REPO_DIR} VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} VIVADO_CLOCK_WIZ_OUTPUT_MHZ=${PIPELINE_TARGET_CLK_MHZ} VIVADO_SYN_STRATEGY=${VIVADO_SYN_STRATEGY} VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_sync_ip.tcl -tclargs ${ALKAID_SOC_XPR} ${ALKAID_IP_SRC_DIR} -nojournal -nolog
-
-vivado_alkaid_soc_ip_synth: vivado_alkaid_soc_sync_ip
-	@echo "Launching real Alkaid SoC core OOC IP synthesis run"
-	@HOME=${ALKAID_VIVADO_HOME} VIVADO_MAX_THREADS=${VIVADO_MAX_THREADS} VIVADO_ALKAID_IP_REPO_DIR=${ALKAID_IP_REPO_DIR} VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} VIVADO_SYN_STRATEGY=${VIVADO_SYN_STRATEGY} VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} VIVADO_SYN_RESOURCE_SHARING=${VIVADO_SYN_RESOURCE_SHARING} VIVADO_SYN_NO_LC=${VIVADO_SYN_NO_LC} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_launch_run.tcl -tclargs ${ALKAID_SOC_XPR} alkaid_soc_t1_alkaid_soc_0_0_synth_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
-	@if [ -f ${ALKAID_SOC_IP_SYNTH_DCP} ]; then \
-		echo "OOC IP synthesis DCP: ${ALKAID_SOC_IP_SYNTH_DCP}"; \
-	elif [ -f ${ALKAID_SOC_SYNTH_DCP} ]; then \
-		echo "OOC IP run unavailable; wrapper synthesis materialized: ${ALKAID_SOC_SYNTH_DCP}"; \
-	else \
-		echo "ERROR: neither OOC IP nor wrapper synthesis DCP was generated"; \
-		exit 1; \
-	fi
-
-vivado_alkaid_soc_synth: vivado_alkaid_soc_ip_synth
-	@echo "Launching Alkaid SoC wrapper synthesis run"
-	@HOME=${ALKAID_VIVADO_HOME} VIVADO_MAX_THREADS=${VIVADO_MAX_THREADS} VIVADO_ALKAID_IP_REPO_DIR=${ALKAID_IP_REPO_DIR} VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} VIVADO_SYN_STRATEGY=${VIVADO_SYN_STRATEGY} VIVADO_SYN_DIRECTIVE=${VIVADO_SYN_DIRECTIVE} VIVADO_SYN_RESOURCE_SHARING=${VIVADO_SYN_RESOURCE_SHARING} VIVADO_SYN_NO_LC=${VIVADO_SYN_NO_LC} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_launch_run.tcl -tclargs ${ALKAID_SOC_XPR} synth_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
-	@test -f ${ALKAID_SOC_SYNTH_DCP}
-	@echo "Synthesis DCP: ${ALKAID_SOC_SYNTH_DCP}"
-	@echo "Synthesis utilization report: ${ALKAID_SOC_SYNTH_UTIL_RPT}"
-	@mkdir -p ${ALKAID_SOC_SYNTH_REPORT_DIR}
-	@HOME=${ALKAID_VIVADO_HOME} VIVADO_MAX_THREADS=${VIVADO_MAX_THREADS} ${VIVADO_CMD} -mode batch -nojournal -nolog \
-		-source ${ALKAID_SOC_SYNTH_REPORT_TCL} \
-		-tclargs ${ALKAID_SOC_XPR} ${ALKAID_SOC_SYNTH_REPORT_DIR} synth_1
-	@echo "Full-design synthesis timing report: ${ALKAID_SOC_SYNTH_REPORT_DIR}/timing_summary.rpt"
-	@echo "Full-design synthesis dedup timing paths: ${ALKAID_SOC_SYNTH_REPORT_DIR}/timing_paths_max_2000_dedup.rpt"
-	@${PYTHON} ${SIM_ROOT_DIR}/deps/tools/check_vivado_timing_gate.py \
-		${ALKAID_SOC_SYNTH_REPORT_DIR}/timing_summary.rpt \
-		--minimum-wns ${ALKAID_SOC_SYNTH_MIN_WNS} \
-		--label "Full-design synthesis timing gate"
-
-vivado_alkaid_soc_impl: vivado_alkaid_soc_synth
-	@test -f ${ALKAID_SOC_SYNTH_DCP}
-	@echo "Running real Alkaid SoC Vivado implementation run"
-	@HOME=${ALKAID_VIVADO_HOME} VIVADO_MAX_THREADS=${VIVADO_MAX_THREADS} VIVADO_ALKAID_IP_REPO_DIR=${ALKAID_IP_REPO_DIR} VIVADO_VERILOG_DEFINE="${VIVADO_VERILOG_DEFINE}" ${VIVADO_MEM_INIT_ENV} VIVADO_OPT_DIRECTIVE=${VIVADO_OPT_DIRECTIVE} VIVADO_PLACE_DIRECTIVE=${VIVADO_PLACE_DIRECTIVE} VIVADO_PHYS_OPT_DIRECTIVE=${VIVADO_PHYS_OPT_DIRECTIVE} VIVADO_ROUTE_DIRECTIVE=${VIVADO_ROUTE_DIRECTIVE} VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE=${VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE} ${VIVADO_CMD} -mode batch -source ${SIM_ROOT_DIR}/deps/tools/vivado_alkaid_soc_launch_run.tcl -tclargs ${ALKAID_SOC_XPR} impl_1 "" ${VIVADO_MAX_THREADS} -nojournal -nolog
-	@test -f ${ALKAID_SOC_IMPL_ROUTED_DCP}
-	@test -f ${ALKAID_SOC_IMPL_TIMING_RPT}
-	@echo "Post-route physopt DCP: ${ALKAID_SOC_IMPL_ROUTED_DCP}"
-	@echo "Post-route physopt timing report: ${ALKAID_SOC_IMPL_TIMING_RPT}"
-	@mkdir -p ${ALKAID_SOC_IMPL_REPORT_DIR}
-	@HOME=${ALKAID_VIVADO_HOME} VIVADO_MAX_THREADS=${VIVADO_MAX_THREADS} ${VIVADO_CMD} -mode batch -nojournal -nolog -source ${SIM_ROOT_DIR}/deps/tools/vivado_report_dcp_timing_util.tcl -tclargs ${ALKAID_SOC_IMPL_ROUTED_DCP} ${ALKAID_SOC_IMPL_REPORT_DIR}
-	@echo "Post-route full timing paths: ${ALKAID_SOC_IMPL_REPORT_DIR}/timing_paths_max_2000.rpt"
-	@echo "Post-route dedup timing paths: ${ALKAID_SOC_IMPL_REPORT_DIR}/timing_paths_max_2000_dedup.rpt"
-	@${PYTHON} ${SIM_ROOT_DIR}/deps/tools/check_vivado_timing_gate.py \
-		${ALKAID_SOC_IMPL_REPORT_DIR}/timing_summary.rpt \
-		--minimum-wns ${ALKAID_SOC_IMPL_MIN_WNS} \
-		--label "Post-route implementation timing gate"
-
-vivado_alkaid_soc: vivado_alkaid_soc_impl
-	@echo "Real Alkaid SoC synth+impl flow completed."
-
 # Elaborate the native RTL directly with Verilator and summarize hierarchy,
 # combinational depth, fanout and register boundaries.  Unlike the Ydrasil
 # reference flow this source generator does not need Bender, so it works from
@@ -639,8 +350,7 @@ vivado_alkaid_soc: vivado_alkaid_soc_impl
 rtl-structure-flist:
 	@mkdir -p ${RTL_STRUCTURE_DIR}
 	@${PYTHON} ${SIM_ROOT_DIR}/deps/tools/prepare_rtl_structure_sources.py \
-		--repo-root ${SIM_ROOT_DIR} --out ${RTL_STRUCTURE_FLIST} --metadata ${RTL_STRUCTURE_METADATA} \
-		$(foreach define,${VIVADO_VERILOG_DEFINE},--define "${define}")
+		--repo-root ${SIM_ROOT_DIR} --out ${RTL_STRUCTURE_FLIST} --metadata ${RTL_STRUCTURE_METADATA}
 
 rtl-xml: rtl-structure-flist
 	@mkdir -p ${RTL_STRUCTURE_TREE_DIR}
@@ -668,23 +378,6 @@ rtl-structure: rtl-xml
 		--timing-paths-dedup ${RTL_STRUCTURE_TIMING_PATHS_DEDUP} \
 		--timing-paths-markdown ${RTL_STRUCTURE_TIMING_PATHS_MD} \
 		--target-period-ns ${RTL_STRUCTURE_TARGET_PERIOD_NS}
-
-# This is a post-synthesis calibration report, not a replacement for Vivado
-# STA.  The caller must point at the deduplicated report from the same RTL
-# snapshot, parameter configuration, and AreaOptimized_high build.
-rtl-vivado-correlation:
-	@test -n "${RTL_VIVADO_TIMING_REPORT}" || { \
-		echo "RTL_VIVADO_TIMING_REPORT must name timing_paths_max_2000_dedup.rpt" >&2; exit 2; }
-	@test -f "${RTL_VIVADO_TIMING_REPORT}" || { \
-		echo "Vivado timing report not found: ${RTL_VIVADO_TIMING_REPORT}" >&2; exit 2; }
-	@${MAKE} --no-print-directory rtl-structure
-	@${PYTHON} ${SIM_ROOT_DIR}/deps/tools/correlate_rtl_structure_vivado_timing.py \
-		--structure ${RTL_STRUCTURE_REPORT} \
-		--vivado-timing ${RTL_VIVADO_TIMING_REPORT} \
-		--output ${RTL_VIVADO_CORRELATION_JSON} \
-		--markdown ${RTL_VIVADO_CORRELATION_MD} \
-		--top ${RTL_VIVADO_CORRELATION_TOP} \
-		--structure-top ${RTL_STRUCTURE_TOP}
 
 c_src:
 	@mkdir -p ${BUILD_DIR}/bsp_tmp
@@ -921,4 +614,4 @@ rt_thread_nano: alkaid_no_timeout
 	fi; \
 	make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/rt_thread_nano_tmp/main" SIM_TOOL=${SIM_TOOL} TEST_PLUSARGS="$$RTT_COREMARK_PLUSARGS" -C ${BUILD_DIR}
 
-.PHONY: compile install clean all alkaid alkaid_jyd test test_all compile_test_src jyd_image jyd_run jyd_test_all debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update riscv_dv_verilator_compile riscv_dv_verilator_run vivado_alkaid_soc_build_rtthread_nano_mem vivado_alkaid_soc_sync_mem_init vivado_alkaid_soc_sync_rtl vivado_alkaid_soc_refresh_ip vivado_alkaid_soc_sync_ip vivado_alkaid_soc_ip_synth vivado_alkaid_soc_synth vivado_alkaid_soc_impl vivado_alkaid_soc rtl-structure-flist rtl-xml rtl-structure rtl-vivado-correlation
+.PHONY: compile install clean all alkaid test test_all compile_test_src debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update riscv_dv_verilator_compile riscv_dv_verilator_run rtl-structure-flist rtl-xml rtl-structure

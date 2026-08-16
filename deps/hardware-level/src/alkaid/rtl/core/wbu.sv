@@ -608,7 +608,7 @@ module wbu #(
     end
 
     // wb_alloc_valid_q 决定下方两个字段何时可用，因此它们无需复位值
-    // 有效位与字段分开保存可避免 Vivado 的混合置位复位告警，不改变时序或架构状态
+    // 有效位与字段分开保存可避免综合工具的混合置位复位告警，不改变时序或架构状态
     // 写回编号表使用已确认的分配有效状态写入，同一目的寄存器始终覆盖为最新提交编号
     always_ff @(posedge clk) begin
         if (rst_n) begin
@@ -642,7 +642,7 @@ module wbu #(
     reg reg_we_ff;
     reg commit_valid_ff;
     // wb_src_sel_ff 与各路写回数据在同一时钟沿寄存
-    // 该选择器使用普通 RTL 描述，不增加额外流水级，由 Vivado 选择 LUT 或 MUXF 实现
+    // 该选择器使用普通 RTL 描述，不增加额外流水级，由综合工具选择 LUT 或 MUXF 实现
     logic [`REG_DATA_WIDTH-1:0] reg_wdata_mux;
 
     // csr输出打一拍

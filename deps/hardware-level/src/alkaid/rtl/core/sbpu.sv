@@ -144,7 +144,7 @@ module sbpu #(
     (* ram_style = "distributed" *) reg [1:0] corr_ctr [0:CORR_PHT_ENTRIES-1];
     reg [1:0] corr_sel [0:CORR_HISTORY_ENTRIES-1];
     // 固定宽度预测在请求周期读取标签和有效位，在响应周期读取目标字段
-    // 将标签和目标分开存储可以让每个存储器只使用一个读地址，否则 Vivado 可能复制整个合并 LUTRAM 以支持两个异步读地址
+    // 将标签和目标分开存储可以让每个存储器只使用一个读地址，否则综合工具可能复制整个合并 LUTRAM 以支持两个异步读地址
     (* ram_style = "distributed" *)
     reg [JALR_TAG_VALID_WIDTH-1:0] jalr_tag_valid [0:JALR_ENTRIES-1];
     (* ram_style = "distributed" *)

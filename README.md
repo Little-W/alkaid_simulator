@@ -2,9 +2,9 @@
 
 ## 项目简介
 
-Alkaid 是一个面向 FPGA 实现的可配置 RISC-V 处理器项目。本仓库提供 RTL、裸机软件、RT-Thread/RT-Thread Nano 软件环境、RISC-V ISA 测试、CoreMark/Dhrystone 性能测试，以及 Vivado IP 同步、综合和实现脚本。
+Alkaid 是一个面向 FPGA 实现的可配置 RISC-V 处理器项目。本仓库提供 RTL、裸机软件、RT-Thread/RT-Thread Nano 软件环境、RISC-V ISA 测试和 CoreMark/Dhrystone 性能测试。
 
-处理器 RTL 位于 `deps/hardware-level/src/alkaid/`。Vivado IP 工程同步脚本会将 RTL 和参数配置同步到外部 IP 仓库，用于 block design 集成。
+处理器 RTL 位于 `deps/hardware-level/src/alkaid/`。
 
 ## 主要功能
 
@@ -15,8 +15,7 @@ Alkaid 是一个面向 FPGA 实现的可配置 RISC-V 处理器项目。本仓�
 - 可选非对齐数据访问、LSU hot cache、基础分支预测、增强分支预测、TAGE 预测器。
 - 裸机 C 程序、汇编程序、CoreMark、Dhrystone、RT-Thread、RT-Thread Nano 仿真。
 - RISC-V ISA 测试批量编译和回归运行。
-- Vivado SoC IP 同步、OOC 综合、顶层综合、实现和时序/资源报告生成。
-- 可参数化外设开关、存储初始化文件和 Vivado IP GUI 设置。
+- 可参数化外设开关和存储初始化文件。
 
 ## 目录结构
 
@@ -53,7 +52,6 @@ Alkaid 是一个面向 FPGA 实现的可配置 RISC-V 处理器项目。本仓�
 - Verilator
 - libelf 开发库，例如 Ubuntu 下安装 `libelf-dev`
 - gtkwave，可选，用于查看波形
-- Vivado 2024.2，可选，用于 FPGA IP、综合和实现
 
 RISC-V GCC 工具链默认从 `deps/software-level/bin/` 下使用。首次运行相关构建目标时，项目脚本会按本地配置准备依赖工具。
 
@@ -202,25 +200,6 @@ Iterations/Sec   : 359.358226
 
 若需要逐条打印分支误判调试信息，可额外加入 `BRANCH_DBG=1`，但输出会明显增多。
 
-### Vivado FPGA 工程
-
-Vivado 相关路径默认在 `make.conf` 和 `Makefile` 中配置。常用目标如下：
-
-| 命令 | 说明 |
-| --- | --- |
-| `make vivado_alkaid_soc_sync_rtl` | 将 RTL 同步到 Vivado IP 源码目录 |
-| `make vivado_alkaid_soc_sync_ip` | 刷新 IP 参数、XGUI 和 block design 生成文件 |
-| `make vivado_alkaid_soc_ip_synth` | 运行 Alkaid SoC IP OOC 综合 |
-| `make vivado_alkaid_soc_synth` | 运行 SoC wrapper 综合 |
-| `make vivado_alkaid_soc_impl` | 运行实现并生成时序/资源报告 |
-| `make vivado_alkaid_soc` | 顺序执行 IP 同步、综合和实现 |
-
-示例：
-
-```bash
-make vivado_alkaid_soc VIVADO_MAX_THREADS=2
-```
-
 ## 配置参数
 
 主要参数可在 `make.conf` 中修改，也可以在命令行覆盖。
@@ -273,8 +252,6 @@ make coremark ENABLE_LSU_HOT_CACHE=1 ENABLE_BPU_ENHANCED=1 ENABLE_ZBC=1
 | `build/sim_out/` | 仿真输出、波形和运行日志 |
 | `build/coremark_tmp/` | CoreMark 编译产物 |
 | `build/dhrystone_tmp/` | Dhrystone 编译产物 |
-| `build/alkaid_ooc_reports/` | Vivado OOC 综合报告 |
-| `build/alkaid_impl_reports/` | Vivado 实现报告 |
 
 ## 注意事项
 
@@ -282,4 +259,3 @@ make coremark ENABLE_LSU_HOT_CACHE=1 ENABLE_BPU_ENHANCED=1 ENABLE_ZBC=1
 - `ENABLE_MISALIGNED_DATA=0` 时，非对齐数据访问相关测试会被过滤。
 - `ENABLE_BPU_TAGE=1` 需要同时设置 `ENABLE_BPU_ENHANCED=1` 才会生效。
 - `make test_all` 会重新编译仿真模型和 ISA 测试，运行时间较长。
-- Vivado GUI 已打开时，IP XGUI Tcl 可能被缓存；更新 IP GUI 后需要刷新 IP Catalog 或重新打开 Customize IP 窗口。

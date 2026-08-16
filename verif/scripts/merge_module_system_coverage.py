@@ -71,7 +71,6 @@ DIRECTED_CASE_MINIMUMS = {
     "gnrl_ram_axi": 1,
     "ifu_c_stream": 1,
     "ifu_enhanced_recovery": 1,
-    "jyd_perip": 1,
     "owned_leaf": 1,
     "pdram_axi": 1,
     "plic_mmio": 1,
@@ -109,7 +108,6 @@ DIRECTED_CASE_MODULES = {
     "gnrl_ram_axi": ("gnrl_ram_axi",),
     "ifu_c_stream": ("ifu_c_stream",),
     "ifu_enhanced_recovery": ("ifu",),
-    "jyd_perip": ("jyd_perip_apb", "jyd_display_seg", "jyd_seg7"),
     "owned_leaf": (
         "bus_trans_cnt",
         "gnrl_ram",

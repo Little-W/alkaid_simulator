@@ -122,7 +122,7 @@ module reg_wb_fifo #(
             localparam int unsigned FIFO_DATA_WIDTH =
                 `REG_DATA_WIDTH + `REG_ADDR_WIDTH + `COMMIT_ID_WIDTH;
 
-            // 深度为二的 FIFO 使用该存储编码，使 Vivado 将写回记录实现为 LUTRAM
+            // 深度为二的 FIFO 使用该存储编码，使综合工具将写回记录实现为 LUTRAM
             // packed 记录最低六位就是 wdata[5:0]；将这六位拆到两个显式槽，
             // 其余字段仍保留在分布式 RAM 中，避免把整条记录改成触发器。
             localparam int unsigned FIFO_SCALAR_WIDTH = 6;

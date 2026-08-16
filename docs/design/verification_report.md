@@ -24,7 +24,7 @@
 | `subsys` | AXI/APB 转接、AXI 互连、缓存、总线计数和辅助控制 |
 | `utils` | RAM、FIFO、DFF、时钟门控、AXI 存储控制器和通用时序模块 |
 | `soc` | `alkaid_soc_top` 和 SoC 顶层组合逻辑 |
-| `perips` | `perip_top.sv` 与 `jyd_perip_apb.sv` |
+| `perips` | `perip_top.sv` |
 
 `perips/apb_adv_timer`、`perips/apb_gpio`、`perips/apb_i2c`、`perips/apb_spi_master` 和 `perips/apb_uart` 属于外部外设 IP，不进入自研 RTL 发布覆盖率。`perip_top` 本身仍属于检查范围，并且必须出现在最终 VDB 层次中。`merge_all` 还检查已检入的自研模块声明是否出现在 raw union VDB；缺少应有模块时合并直接失败。
 
@@ -317,8 +317,7 @@ Spike 使用与 RTL 完全相同的 ELF、ISA 和程序数据。运行器从 ELF
 | F-RAM-03 | `simple_axi_ram` | AXI 突发读写和响应状态 | `module/directed/simple_axi_ram` | `system/riscv_dv/rv64_load_store` | `COV_CASE_PASS` 与 case VDB |
 | F-UTIL-01 | `gnrl_dff*`、`gnrl_ram_1r1w_async`、`gnrl_ram_2r1w_async`、`gnrl_ram_4r1w_async`、`e203_clkgate` | 触发器、异步 RAM、时钟门控和基础 FIFO 状态 | `module/directed/owned_leaf` | `module/directed/reg_wb_fifo` | `COV_CASE_PASS` 与 case VDB |
 | F-SOC-01 | `alkaid_soc_top` | CPU、存储器和外设顶层连接 | 无独立端口 testbench；`soc/reference` | `system/riscv_dv/rv32_rand_instr`、`system/riscv_dv/rv64_rand_instr` | SoC reference VDB、系统 VDB、层次检查 |
-| F-PERIP-01 | `perip_top` | 外设地址选择、APB 接口和自研外设顶层连接 | 无独立端口 testbench；`soc/reference` | `module/directed/jyd_perip`、MMIO 程序 | SoC reference VDB、层次检查 |
-| F-JYD-01 | `jyd_perip_apb`、`jyd_display_seg`、`jyd_seg7` | APB 寄存器、显示译码和计数控制 | `module/directed/jyd_perip` | `program/limit/mmio_dtcm_order_edges` | `COV_CASE_PASS` 与 case VDB |
+| F-PERIP-01 | `perip_top` | 外设地址选择、APB 接口和自研外设顶层连接 | 无独立端口 testbench；`soc/reference` | MMIO 程序 | SoC reference VDB、层次检查 |
 
 `module/special/exu_zbc_p3` 与 `module/special/ifu_enhanced_recovery_verilator` 是单项诊断 case：前者针对 p3 的 Zbc 完成编号，后者逐周期检查增强取指恢复。两者保留在 `list_case` 中用于定位问题，但配置标记为不进入正式批量覆盖率任务，因此不作为本节正式覆盖率输入。
 
@@ -356,7 +355,7 @@ Spike 使用与 RTL 完全相同的 ELF、ISA 和程序数据。运行器从 ELF
 | 取指与预测 | `module/directed/ifu_axi_master`、`module/directed/sbpu`、`module/directed/enhanced_bpu`、`module/directed/ifu_c_stream`、`module/directed/ifu_enhanced_recovery`、`module/directed/recovery_interface` | AXI 取指、基础/增强预测、压缩流和恢复接口 |
 | AXI/APB 与缓存 | `module/directed/axi2apb`、`module/directed/axi_buffer_cache`、`module/directed/axi_buffer_cache_overlap` | APB 等待/错误、缓存命中/缺失/替换和重叠读缺失 |
 | AXI 互连参数 | `module/directed/axi_interconnect`、`module/directed/axi_interconnect_p2`、`module/directed/axi_interconnect_m1_p0_order`、`module/directed/axi_interconnect_m1_p1_order`、`module/directed/axi_interconnect_m1_p2_order` | 默认/两级缓冲和 M1 零至两级时的 DMEM/APB 读写次序 |
-| 中断与外设 | `module/directed/clint_mmio`、`module/directed/plic_mmio`、`module/directed/jyd_perip` | CLINT、PLIC 和自研 APB 外设寄存器访问 |
+| 中断与外设 | `module/directed/clint_mmio`、`module/directed/plic_mmio` | CLINT、PLIC 和自研 APB 外设寄存器访问 |
 | 存储与通用 RTL | `module/directed/gnrl_ram_axi`、`module/directed/owned_leaf`、`module/directed/pdram_axi`、`module/directed/simple_axi_ram` | AXI RAM、FIFO、计数器、时钟门控、伪双端口 RAM 和简化 AXI RAM |
 
 ### 6.2 整核 case

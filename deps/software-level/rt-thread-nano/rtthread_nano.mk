@@ -13,7 +13,7 @@ BIN_TO_MEM := $(BSP_DIR)/../../tools/BinToMem.py
 RT_NANO_AUTORUN_COREMARK ?= 0
 RT_NANO_AUTORUN_DHRYSTONE ?= 0
 RT_NANO_DHRY_ITERS ?= 2000
-# The FPGA clock wizard drives the BSP timer and UART clock.  Vivado exports
+# The FPGA clock wizard drives the BSP timer and UART clock.  The FPGA flow exports
 # pass PIPELINE_TARGET_CLK_MHZ here explicitly so the generated Nano image
 # stays synchronized with the generated core clock.  Keep 100 MHz as the
 # standalone build default.

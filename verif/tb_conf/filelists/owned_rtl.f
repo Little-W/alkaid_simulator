@@ -64,7 +64,6 @@ deps/hardware-level/src/alkaid/rtl/perips/apb_uart/io_generic_fifo.v
 deps/hardware-level/src/alkaid/rtl/perips/apb_uart/uart_interrupt.v
 deps/hardware-level/src/alkaid/rtl/perips/apb_uart/uart_rx.v
 deps/hardware-level/src/alkaid/rtl/perips/apb_uart/uart_tx.v
-deps/hardware-level/src/alkaid/rtl/perips/jyd_perip_apb.sv
 deps/hardware-level/src/alkaid/rtl/perips/perip_top.sv
 deps/hardware-level/src/alkaid/rtl/soc/alkaid_soc_top.sv
 deps/hardware-level/src/alkaid/rtl/subsys/axi2apb.sv

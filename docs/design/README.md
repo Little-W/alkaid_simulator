@@ -15,11 +15,6 @@
 - [Alkaid CPU 验证报告](verification_report.md)：profile、功能列表、测试用例、覆盖率结果和证据路径
 - [源码行覆盖率审计](line_coverage_audit.md)：未命中源码行的分类、补充用例和审计结果
 
-## 综合、时序与面积报告
-
-- [Vivado A200T P3/P4/P5 综合、实现与 CoreMark 报告](vivado_a200t_matrix_report.md)：矩阵综合、实现时序和性能结果
-- [RTL 结构检查器设计](rtl_structure_checker_design.md)：结构分析结果与 Vivado 时序结果的对照方法
-
 ## 出版报告素材
 
 - [Alkaid CPU 设计报告 Markdown 稿](report.md)：出版级报告正文素材

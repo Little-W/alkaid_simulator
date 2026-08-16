@@ -199,8 +199,8 @@
     - [7.6 验证结果说明](#76-验证结果说明)
   - [8 验证结果](#8-验证结果)
     - [8.1 回归执行状态](#81-回归执行状态)
-    - [8.2 覆盖率统计状态](#82-覆盖率统计状态)
-    - [8.3 正式覆盖率目标状态](#83-正式覆盖率目标状态)
+    - [8.2 代码覆盖率统计](#82-代码覆盖率统计)
+    - [8.3 覆盖率结果说明](#83-覆盖率结果说明)
   - [9 性能分析](#9-性能分析)
     - [9.1 配置定义与统计条件](#91-配置定义与统计条件)
     - [9.2 RV32 统一时钟条件下的 CoreMark 对比](#92-rv32-统一时钟条件下的-coremark-对比)
@@ -4747,7 +4747,7 @@ Spike 是顺序参考模型，使用与 RTL 完全相同的 ELF、ISA、特权�
 | Feature ID | RTL 模块 | Feature 描述 | 对应 Case |
 |:--|:--|:--|:--|
 | F-SOC-01 | `alkaid_soc_top` | 时钟与复位接入 | `SoC 基准 Case` |
-| F-SOC-02 | `alkaid_soc_top` | CPU 数据接口接入外设子系统 | `模块 Case：jyd_perip` |
+| F-SOC-02 | `alkaid_soc_top` | CPU 数据接口接入外设子系统 | `SoC 基准 Case` |
 | F-SOC-03 | `alkaid_soc_top` | MMIO 地址空间选择 | `程序 Case：mmio_dtcm_order_edges` |
 | F-SOC-04 | `alkaid_soc_top` | 程序镜像装入存储器 | `SoC 基准 Case` |
 | F-SOC-05 | `alkaid_soc_top` | 外设中断接入 CPU | `系统 Case：rv64_full_interrupt` |
@@ -4798,7 +4798,7 @@ Spike 是顺序参考模型，使用与 RTL 完全相同的 ELF、ISA、特权�
 | 取指与预测 | `模块 Case：ifu_axi_master`、`模块 Case：sbpu`、`模块 Case：enhanced_bpu`、`模块 Case：ifu_c_stream`、`模块 Case：ifu_enhanced_recovery`、`模块 Case：recovery_interface` | AXI 取指、基础/增强预测、压缩流和恢复接口 |
 | AXI/APB 与 Cache | `模块 Case：axi2apb`、`模块 Case：axi_buffer_cache`、`模块 Case：axi_buffer_cache_overlap` | APB 等待与错误响应、Cache 命中/缺失/替换和重叠读缺失 |
 | AXI 互连参数 | `模块 Case：axi_interconnect`、`模块 Case：axi_interconnect_p2`、`模块 Case：axi_interconnect_m1_p0_order`、`模块 Case：axi_interconnect_m1_p1_order`、`模块 Case：axi_interconnect_m1_p2_order` | 默认与两级缓冲、M1 零至两级时的 DMEM/APB 读写次序 |
-| 中断与外设 | `模块 Case：clint_mmio`、`模块 Case：plic_mmio`、`模块 Case：jyd_perip` | CLINT、PLIC 和自研 APB 外设寄存器访问 |
+| 中断与外设 | `模块 Case：clint_mmio`、`模块 Case：plic_mmio` | CLINT、PLIC 和自研 APB 外设寄存器访问 |
 | 存储与通用 RTL | `模块 Case：gnrl_ram_axi`、`模块 Case：owned_leaf`、`模块 Case：pdram_axi`、`模块 Case：simple_axi_ram` | AXI RAM、FIFO、计数器、时钟门控、伪双端口 RAM 和简化 AXI RAM |
 
 表134 模块级 Case 清单
@@ -4871,7 +4871,7 @@ VCS 编译与仿真启用行、条件、分支、状态机、翻转和断言覆�
 <img src="media/regession_pass.png" style="width:6.5in" alt="完整覆盖率回归全部通过结果" />
 <figcaption><p>图26-1 完整覆盖率回归 1309/1309 全部通过</p></figcaption>
 
-### 8.2 覆盖率统计状态
+### 8.2 代码覆盖率统计
 
 完整覆盖率回归已经通过，P3、P4、P5 的代码覆盖率统计如下。`raw` 表示未应用 profile 级排除项的统计，`after-waive` 表示仅应用固定参数无法展开的合法排除项后的统计。表中同时列出普通 RTL line 和 Module-definition line，功能组统计不在本表范围内。
 
@@ -4888,7 +4888,39 @@ VCS 编译与仿真启用行、条件、分支、状态机、翻转和断言覆�
 
 P3、P4、P5 的 after-waive 统计均达到 line 100% 和 Module-definition line 100%。相对于 raw 统计，SCORE 分别提高 0.84、0.71 和 0.51 个百分点，condition 和 branch 有小幅提高，toggle、FSM 和 assertion 保持不变。排除项只用于固定参数关闭且无法在该配置中展开的 RTL 对象，不用于隐藏可通过测试执行的代码或功能组。
 
-### 8.3 正式覆盖率目标状态
+图26-2至图26-7给出 P3、P4、P5 两种统计状态下的覆盖率层次截图。截图中的顶层 `alkaid_soc_top` 指标与表137-1一致，绿色和红色条形分别表示已覆盖和未覆盖部分；after-waive 截图中的 line 指标均达到 100%。
+
+<figure>
+<img src="media/p3_cov_raw.png" style="width:6.5in" alt="P3 raw 覆盖率层次统计" />
+<figcaption><p>图26-2 P3 raw 覆盖率层次统计</p></figcaption>
+</figure>
+
+<figure>
+<img src="media/p3_cov_after_waive.png" style="width:6.5in" alt="P3 after-waive 覆盖率层次统计" />
+<figcaption><p>图26-3 P3 after-waive 覆盖率层次统计</p></figcaption>
+</figure>
+
+<figure>
+<img src="media/p4_cov_raw.png" style="width:6.5in" alt="P4 raw 覆盖率层次统计" />
+<figcaption><p>图26-4 P4 raw 覆盖率层次统计</p></figcaption>
+</figure>
+
+<figure>
+<img src="media/p4_cov_after_waive.png" style="width:6.5in" alt="P4 after-waive 覆盖率层次统计" />
+<figcaption><p>图26-5 P4 after-waive 覆盖率层次统计</p></figcaption>
+</figure>
+
+<figure>
+<img src="media/p5_cov_raw.png" style="width:6.5in" alt="P5 raw 覆盖率层次统计" />
+<figcaption><p>图26-6 P5 raw 覆盖率层次统计</p></figcaption>
+</figure>
+
+<figure>
+<img src="media/p5_cov_after_waive.png" style="width:6.5in" alt="P5 after-waive 覆盖率层次统计" />
+<figcaption><p>图26-7 P5 after-waive 覆盖率层次统计</p></figcaption>
+</figure>
+
+### 8.3 覆盖率结果说明
 
 完整回归任务、三个流水线配置的系统级合并任务和跨流水线合并任务均已通过。表137-1给出当前 P3、P4、P5 的正式代码覆盖率结果；其中 after-waive 的 line 和 Module-definition line 均达到 100%，SCORE、condition、branch、toggle、FSM 和 assertion 同时列出，便于区分整体得分与各项代码指标。功能组统计应与相同任务批次的覆盖率数据库同时核对，本报告不以代码覆盖率数值替代功能组结果。
 

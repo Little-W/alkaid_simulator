@@ -549,7 +549,7 @@ module mul #(
             // 不必在 DSP 前计算全宽绝对值
             localparam int PART_WIDTH = 2 * (CHUNK_WIDTH + 1);
             // 最高部分积移至乘积最高位，其两个符号扩展位超出该乘积，绝不会影响 MUL/MULH 结果
-            // 仅保存有意义位，不依赖 Vivado 从最终 DSP 结果寄存器修剪两位
+            // 仅保存有意义位，不依赖综合工具从最终 DSP 结果寄存器修剪两位
             localparam int TOP_PART_WIDTH = PART_WIDTH - 2;
 
             localparam [1:0] ST_IDLE = 2'd0;

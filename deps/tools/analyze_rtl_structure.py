@@ -523,7 +523,7 @@ def build_timing_paths(
     top_n: int,
     dedup_mode: str,
 ) -> dict[str, Any]:
-    """Build a Vivado-style ranked endpoint report from structural paths."""
+    """Build a ranked endpoint report from structural paths."""
     candidates = []
     for path in register_paths:
         signals = timing_path_signal_list(
@@ -627,7 +627,7 @@ def build_timing_paths(
         path["rank"] = rank
     # Keep a compact catalog of every deduplicated register endpoint even
     # when the human-facing report retains only the top N detailed paths.
-    # This lets a later Vivado comparison check endpoint-family coverage
+    # This lets a later timing comparison check endpoint-family coverage
     # without forcing every structure report to embed thousands of full
     # signal sequences.
     endpoint_catalog = [
@@ -1626,7 +1626,7 @@ def module_report(
                 "loc": assignment.get("loc"),
             })
 
-    # Vivado frequently reports a path ending at a flop CE pin rather than D.
+    # Timing reports frequently identify a path ending at a flop CE pin rather than D.
     # Keep input/child-output paths to those controls separate from Q-to-D
     # paths.  Otherwise a long internal recovery cone can hide the actual
     # input-to-enable path when a module's ``max_depth`` is used as a timing
@@ -2119,7 +2119,7 @@ def module_report(
             continue
         width = dtype_width(index.get(var.get("dtypep", "")), index)
         # This is intentionally named an estimate.  It accounts for packed
-        # width and elaborated read sites, but cannot model Vivado replication
+        # width and elaborated read sites, but cannot model synthesis replication
         # and clock-enable promotion.
         estimated_bit_fanout = reads[addr] * max(1, width or 1)
         fanout_score = estimated_bit_fanout + len(consumers[addr])
@@ -2649,7 +2649,7 @@ def hierarchical_report(top_name: str, reports: list[dict[str, Any]]) -> dict[st
 
     # ``max(depth)`` includes combinational sinks that never feed a flop D/CE
     # or a top-level output.  Keep it as a structural upper bound, but expose
-    # a timing-endpoint depth separately for correlation with Vivado paths.
+    # a timing-endpoint depth separately for correlation with implementation paths.
     endpoint_depths = {
         component: depth.get(component, 0)
         for component in terminal_components
@@ -2777,10 +2777,10 @@ def memory_timing_profile(
         "contains_lutram_boundary": contains_lutram,
         "asynchronous_lutram_boundary": asynchronous_lutram,
         "storage_bits_interpretation": (
-            "simulation memory capacity; do not compare with Vivado FF count"
+            "simulation memory capacity; do not compare with implementation FF count"
             if simulation_model
             else (
-                "LUTRAM capacity; do not compare with Vivado FF count"
+                "LUTRAM capacity; do not compare with implementation FF count"
                 if name == "xpm_lutram_1r1w"
                 else "ordinary RTL state upper bound"
             )

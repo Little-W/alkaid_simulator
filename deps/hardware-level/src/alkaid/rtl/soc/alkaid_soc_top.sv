@@ -572,45 +572,6 @@ module alkaid_soc_top #(
         .PRESETn      (PRESETn)
     );
 
-`ifdef JYD_PLATFORM
-    wire [39:0] jyd_virtual_seg;
-    wire [31:0] jyd_seg_raw;
-    wire [31:0] jyd_counter_ms;
-
-    // JYD 竞赛 MMIO 外设位于 0x8020_0000
-    jyd_perip_apb u_jyd_perip (
-        .HCLK              (PCLK),
-        .HRESETn           (PRESETn),
-        .CNTCLK            (PCLK),
-        .PADDR             (PADDR),
-        .PWDATA            (PWDATA),
-        .PWRITE            (PWRITE),
-        .PSEL              (PSEL),
-        .PENABLE           (PENABLE),
-        .PRDATA            (PRDATA),
-        .PREADY            (PREADY),
-        .PSLVERR           (PSLVERR),
-        .virtual_sw_input  ({gpio1_in_i, gpio0_in_i}),
-        .virtual_key_input (gpio0_in_i[7:0]),
-        .virtual_seg_output(jyd_virtual_seg),
-        .virtual_seg_raw_output(jyd_seg_raw),
-        .virtual_counter_ms_output(jyd_counter_ms),
-        .virtual_led_output(gpio0_out_o)
-    );
-
-    assign gpio1_out_o = jyd_virtual_seg[31:0];
-    assign gpio0_dir = 32'hffff_ffff;
-    assign gpio1_dir = 32'hffff_ffff;
-    assign uart0_txd_o = 1'b1;
-    assign uart0_event = 1'b0;
-    assign uart1_event = 1'b0;
-    assign spi_events = 1'b0;
-    assign i2c0_interrupt = 1'b0;
-    assign i2c1_interrupt = 1'b0;
-    assign gpio0_interrupt = 1'b0;
-    assign gpio1_interrupt = 1'b0;
-    assign timer_events = 4'b0;
-`else
     // u_perip_top 依据各 ENABLE_PERIP_* 参数生成 APB 外设；关闭的槽位仍立即返回空闲响应
     perip_top #(
         .APB_DEV_COUNT       (`APB_DEV_COUNT),
@@ -659,8 +620,6 @@ module alkaid_soc_top #(
         .low_speed_clk_i  (low_speed_clk_i),
         .timer_events_o   (timer_events)
     );
-`endif
-
     // GPIO 顶层方向端口连接 Xilinx TRI_T：取值一表示输入或高阻，而 APB GPIO
     // PADDIR 寄存器以取值一表示输出
     assign gpio0_dir_o = ~gpio0_dir;

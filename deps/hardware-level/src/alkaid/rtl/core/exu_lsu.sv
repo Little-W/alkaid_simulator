@@ -289,7 +289,7 @@ C_M_AXI_DATA_WIDTH/8
     reg input_fifo_empty;
     reg input_fifo_full;
 
-    // 深度为二的请求队列使用显式寄存器，避免 Vivado 将浅数组推导为 LUTRAM
+    // 深度为二的请求队列使用显式寄存器，避免综合工具将浅数组推导为 LUTRAM
     reg [2:0] input_fifo0_load_type;
     reg [2:0] input_fifo1_load_type;
     reg [1:0] input_fifo0_store_size;
@@ -595,7 +595,7 @@ C_M_AXI_DATA_WIDTH/8
     reg split_load_valid_q;
     reg [31:0] split_load_first_data_q;
     // RV32 字拆分最多需要对齐响应的低三个字节，偏移 1、2、3 分别需要 8、16、24 位
-    // 不保存未使用的高字节可以让 Vivado 删除无效寄存器位
+    // 不保存未使用的高字节可以让综合工具删除无效寄存器位
     reg [23:0] split_load_second_data_q;
     reg [1:0] split_load_index_q;
     reg [2:0] split_load_type_q;
@@ -1174,7 +1174,7 @@ C_M_AXI_DATA_WIDTH/8
             wire hot_mem_wr_en = hot_wr_en && !(atomic_req || atomic_busy);
             wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_wr_beat;
 
-            // 单路热缓存没有替换状态，单独生成该实例；用常量保护每次写入会让 Vivado 先推断再删除整组寄存器
+            // 单路热缓存没有替换状态，单独生成该实例；用常量保护每次写入会让综合工具先推断再删除整组寄存器
             // 只有双路配置需要生成替换状态
             // 双路热缓存只在真实填充时翻转替换位，读取不会更新有效位和标签状态
             if (HOT_CACHE_WAYS == 2) begin : gen_hot_victim_way
