@@ -1,0 +1,41 @@
+digraph ExuSubmodules {
+  graph [rankdir=TB, bgcolor="white", pad="0.25", nodesep="0.55", ranksep="0.76", dpi=210, splines=polyline, fontname="Source Han Sans CN", fontsize=24, label="EXU 子模块连接关系", labelloc=t];
+  node [shape=box, style="rounded,filled", fillcolor="#F7F8FA", color="#3F4A54", penwidth=1.4, margin="0.2,0.13", fontname="Source Han Sans CN", fontsize=18];
+  edge [color="#44515C", penwidth=1.4, arrowsize=0.8, fontname="Source Han Sans CN", fontsize=18];
+
+  dispatch [label="Dispatch 输出\n操作数、执行控制、commit id", fillcolor="#EAF2F8"];
+  bypass [label="EXU 局部旁路暂存区\n四级/五级生成", fillcolor="#FFF4E5"];
+  select [label="执行操作数选择"];
+  units [shape=plain, margin=0, label=<<TABLE BORDER="0" CELLBORDER="1" CELLSPACING="10" CELLPADDING="10" COLOR="#3F4A54">
+    <TR>
+      <TD PORT="alu" BGCOLOR="#F7F8FA"><FONT FACE="Source Han Sans CN" POINT-SIZE="18">ALU</FONT></TD>
+      <TD PORT="bru" BGCOLOR="#F7F8FA"><FONT FACE="Source Han Sans CN" POINT-SIZE="18">BRU</FONT></TD>
+      <TD PORT="lsu" BGCOLOR="#F7F8FA"><FONT FACE="Source Han Sans CN" POINT-SIZE="18">LSU<BR/>普通访问、非对齐、AMO</FONT></TD>
+    </TR>
+    <TR>
+      <TD PORT="mul" BGCOLOR="#F7F8FA"><FONT FACE="Source Han Sans CN" POINT-SIZE="18">MUL<BR/>普通乘法与 Zbc</FONT></TD>
+      <TD PORT="div" BGCOLOR="#F7F8FA"><FONT FACE="Source Han Sans CN" POINT-SIZE="18">DIV<BR/>共享减法资源</FONT></TD>
+      <TD PORT="csr" BGCOLOR="#F7F8FA"><FONT FACE="Source Han Sans CN" POINT-SIZE="18">CSR 执行单元</FONT></TD>
+    </TR>
+  </TABLE>>];
+  status [label="完成结果与暂停请求汇总", fillcolor="#FFF4E5"];
+  branch [label="BRU 实际方向与目标", fillcolor="#F3E5F5"];
+  wbu [label="WBU\n结果仲裁与状态写入", fillcolor="#E8F5E9"];
+  ctrl [label="Ctrl / IFU\n暂停、冲刷、地址修正", fillcolor="#F3E5F5"];
+  m1 [label="M1 AXI4-Lite\nDCache", fillcolor="#EAF2F8"];
+
+  {rank=same; units; bypass;}
+  {rank=same; status; branch; m1;}
+  {rank=same; wbu; ctrl;}
+
+  dispatch -> select;
+  select -> units [label="执行控制"];
+  units -> bypass [label="ALU、LSU 与 MUL\n局部结果"];
+  bypass -> select [label="旁路操作数", constraint=false];
+  units -> status [label="完成结果与暂停请求"];
+  units:bru:s -> branch:n;
+  units:lsu:s -> m1:n [dir=both, label="AW/W/B/AR/R"];
+  status -> wbu [label="完成结果"];
+  status -> ctrl [label="暂停请求"];
+  branch -> ctrl [label="地址修正"];
+}

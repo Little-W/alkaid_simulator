@@ -4,10 +4,10 @@
 
 ## 设计说明
 
-- [增强 BPU 条件恢复](enhanced_cond_recovery_design.md)：条件分支方向错误时的地址恢复、历史恢复和训练过程
+- [架构改进与设计文档同步说明](architecture_update_report.md)：列出受影响模块、接口、配置参数和各设计文档的同步内容
 - [单表增强 BPU 设计](single_table_bpu_refactor.md)：当前单表查询时序、恢复路径与旧多表结构的对比
 - [Cache 设计说明](axi_ingress_cache.md)：AXI4-Lite Cache、乒乓缓存、ICache、DCache 与 LSU L0 Cache 的结构和边界
-- [P3/P4 参数化流水线设计报告](p3_p4_pipeline_design_report.md)：三段、四段和五段流水的结构差异
+- [P3/P4 参数化流水线设计报告](p3_p4_pipeline_design_report.md)：三级、四级和五级流水线的寄存器边界与模块结构差异
 - [可配置流水线 profile](pipeline_profiles.md)：流水线配置、验收指标和性能基线
 
 ## 验证报告

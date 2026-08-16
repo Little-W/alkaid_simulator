@@ -1,0 +1,57 @@
+digraph CacheInternalStructure {
+  graph [rankdir=LR, bgcolor="white", pad="0.22", nodesep="0.52", ranksep="0.72", dpi=180, fontname="Source Han Sans CN", fontsize=30, label="Cache 控制器、FIFO 与存储阵列关系", labelloc=t, newrank=true];
+  node [shape=box, style="rounded,filled", fillcolor="#F7F8FA", color="#3F4A54", penwidth=1.8, margin="0.20,0.15", fontname="Source Han Sans CN", fontsize=24];
+  edge [color="#44515C", penwidth=1.7, arrowsize=0.85, fontname="Source Han Sans CN", fontsize=22];
+
+  upstream [label="CPU 主接口\nAR / R / AW / W / B", fillcolor="#EAF2F8"];
+  top [label="axi_lite_cache\n直通、ICache 或 DCache", fillcolor="#FFF4E5"];
+  downstream [label="乒乓缓存\nAXI 互连", fillcolor="#F3E5F5"];
+
+  subgraph cluster_i {
+    label="ICache";
+    color="#7A9E7E";
+    penwidth=1.6;
+    fontname="Source Han Sans CN";
+    fontsize=24;
+    i_ctrl [label="只读控制器\n请求暂存、命中、填充、失效", fillcolor="#E8F5E9"];
+    i_miss [label="未命中 FIFO\nAR 字段、组索引、标签、填充路", fillcolor="#E8F5E9"];
+    i_resp [label="响应 FIFO\n按请求位置顺序返回", fillcolor="#E8F5E9"];
+    i_tag [label="标签与有效位 BRAM\n下降沿读、上升沿写", fillcolor="#E8F5E9"];
+    i_data [label="数据 BRAM\n各路并行读、填充写", fillcolor="#E8F5E9"];
+    i_ctrl -> i_miss [label="未命中字段"];
+    i_ctrl -> i_resp [label="响应位置与数据"];
+    i_tag -> i_ctrl [label="标签、有效位"];
+    i_data -> i_ctrl [label="读数据"];
+    i_ctrl -> i_tag [label="清除、填充"];
+    i_ctrl -> i_data [label="读索引、填充"];
+  }
+
+  subgraph cluster_d {
+    label="DCache";
+    color="#7A9E7E";
+    penwidth=1.6;
+    fontname="Source Han Sans CN";
+    fontsize=24;
+    d_ctrl [label="读写控制器\n读命中、读填充、写通、失效", fillcolor="#E8F5E9"];
+    d_req [label="读请求 FIFO\n保存上游 AR 请求", fillcolor="#E8F5E9"];
+    d_miss [label="未命中 FIFO\n未发出与已发出计数分离", fillcolor="#E8F5E9"];
+    d_resp [label="响应 FIFO\n按请求位置顺序返回", fillcolor="#E8F5E9"];
+    d_tag [label="双端口标签与有效位 BRAM\n普通读与写地址检查分开", fillcolor="#E8F5E9"];
+    d_data [label="双路数据 BRAM\n读填充与写通共享写端口", fillcolor="#E8F5E9"];
+    d_ctrl -> d_req [label="上游读请求"];
+    d_ctrl -> d_miss [label="读未命中"];
+    d_ctrl -> d_resp [label="响应位置与数据"];
+    d_tag -> d_ctrl [label="读标签、写标签检查"];
+    d_data -> d_ctrl [label="两路读数据"];
+    d_ctrl -> d_tag [label="清除、写标签"];
+    d_ctrl -> d_data [label="读索引、填充、写通"];
+  }
+
+  upstream -> top [label="AXI4-Lite"];
+  top -> i_ctrl [label="只读选择"];
+  top -> d_ctrl [label="读写选择"];
+  i_ctrl -> downstream [label="未命中 / 不可缓存"];
+  d_ctrl -> downstream [label="未命中 / 写通 / 不可缓存"];
+  i_ctrl -> upstream [label="命中或顺序响应"];
+  d_ctrl -> upstream [label="命中或顺序响应"];
+}

@@ -1,0 +1,35 @@
+digraph HduStructure {
+  graph [rankdir=TB, bgcolor="white", pad="0.22", nodesep="0.34", ranksep="0.46", dpi=210, splines=spline, fontname="Source Han Sans CN", fontsize=24, label="HDU（数据冒险检查单元）结构与配置差异", labelloc=t];
+  node [shape=box, style="rounded,filled", fillcolor="#F7F8FA", color="#3F4A54", penwidth=1.4, margin="0.18,0.12", fontname="Source Han Sans CN", fontsize=18];
+  edge [color="#44515C", penwidth=1.3, arrowsize=0.78, fontname="Source Han Sans CN", fontsize=18];
+
+  inputs [label="共同输入\nDispatch：源寄存器 rs1、rs2，目的寄存器 rd，\n执行类别与屏障属性\nWBU（写回单元）：完成有效与 commit id\nEXU（执行单元）：ALU、LSU、MUL 局部结果状态\nAGU（地址生成单元）：访存基址数据就绪状态\n控制单元：地址修正冲刷", fillcolor="#EAF2F8"];
+  choose [shape=diamond, label="按流水线级数\n选择实现结构", fillcolor="#F3E5F5", margin="0.13,0.08"];
+  inputs -> choose;
+
+  subgraph cluster_three {
+    graph [label="三级配置", color="#6B879E", penwidth=1.3, style="rounded", fontname="Source Han Sans CN", fontsize=24, margin=14];
+    three_state [label="四项紧凑比较表\n保存有效状态、架构有效状态、\n目的寄存器与有序属性", fillcolor="#EAF2F8"];
+    three_update [label="状态更新\n分配占用空闲槽位\n完成反馈释放槽位\n冲刷清除架构有效状态"];
+    three_check [label="逐项并行检查\n读后写（RAW）与写后写（WAW）\n容量限制与顺序限制"];
+    three_output [label="输出\n分配 commit id 并产生发射暂停\n按 commit id 向 WBU\n提供目的寄存器\n无 EXU 局部旁路", fillcolor="#E8F5E9"];
+
+    three_state -> three_update -> three_check -> three_output;
+  }
+
+  subgraph cluster_deep {
+    graph [label="四级和五级配置", color="#8A7AA3", penwidth=1.3, style="rounded", fontname="Source Han Sans CN", fontsize=24, margin=14];
+    deep_state [label="四个 commit id 槽位与\n两份最近分配表\n槽位保存目的寄存器、ALU 属性、\n写顺序属性和有序属性\n两份表分别查询 rs1 与 rs2 的\n最近 commit id", fillcolor="#EAF2F8"];
+    deep_update [label="状态更新\n分配写入空闲槽位并更新\n最近 commit id\n完成反馈释放槽位\n冲刷撤销最近分配"];
+    deep_ready [label="依赖与结果就绪检查\n依赖编号随译码级推进\n检查 ALU 双暂存、LSU 暂存、\nMUL 暂存以及 AGU 访存基址数据"];
+    deep_output [label="输出\n检查 RAW、选择性 WAW、\n容量和顺序限制\n产生发射暂停、commit id、\n旁路来源以及 ALU 暂存项选择", fillcolor="#E8F5E9"];
+
+    deep_state -> deep_update -> deep_ready -> deep_output;
+  }
+
+  choose -> three_state [label="三级"];
+  choose -> deep_state [label="四级或五级"];
+  outputs [label="送往 Dispatch 的控制结果\n发射允许或暂停、分配 commit id、\n依赖 commit id 与旁路选择", fillcolor="#FFF4E5"];
+  three_output -> outputs;
+  deep_output -> outputs;
+}

@@ -1,0 +1,36 @@
+digraph CacheHierarchy {
+  graph [rankdir=TB, bgcolor="white", pad="0.22", nodesep="0.62", ranksep="0.72", dpi=180, fontname="Source Han Sans CN", fontsize=30, label="AXI4-Lite Cache 与乒乓缓存层次结构", labelloc=t, newrank=true];
+  node [shape=box, style="rounded,filled", fillcolor="#F7F8FA", color="#3F4A54", penwidth=1.8, margin="0.22,0.16", fontname="Source Han Sans CN", fontsize=25];
+  edge [color="#44515C", penwidth=1.7, arrowsize=0.9, fontname="Source Han Sans CN", fontsize=23];
+
+  ifu [label="IFU\nAXI4-Lite 只读主接口", fillcolor="#EAF2F8"];
+  lsu [label="LSU\nAXI4-Lite 读写主接口", fillcolor="#EAF2F8"];
+
+  icache [label="ICache\n一路，RV32 容量 8 KiB\n只读控制器\n未命中请求 FIFO / 响应 FIFO\n标签、有效位与数据 BRAM", fillcolor="#E8F5E9"];
+  dcache [label="DCache\n两路，RV32 容量 4 KiB\n读写控制器与真 LRU\n未命中请求 FIFO / 响应 FIFO\n双路标签、有效位与数据 BRAM", fillcolor="#E8F5E9"];
+
+  m0_pp [label="M0 乒乓缓存\nAR 一级，空缓存可直通\nR 零级", fillcolor="#FFF4E5"];
+  m1_pp [label="M1 乒乓缓存\nAW / W / B / AR / R 一级\n五个通道独立缓存", fillcolor="#FFF4E5"];
+
+  interconnect [label="AXI 互连", fillcolor="#F3E5F5"];
+  imem [label="IMEM"];
+  dmem [label="DMEM"];
+  mmio [label="CLINT / PLIC / APB\nMMIO 目标"];
+
+  { rank=same; ifu; lsu; }
+  { rank=same; icache; dcache; }
+  { rank=same; m0_pp; m1_pp; }
+  { rank=same; imem; dmem; mmio; }
+
+  ifu -> icache [label="M0 S_AXI"];
+  icache -> m0_pp [label="未命中 / 不可缓存"];
+  m0_pp -> interconnect [label="M0 M_AXI"];
+
+  lsu -> dcache [label="M1 S_AXI"];
+  dcache -> m1_pp [label="未命中 / 写通 / 不可缓存"];
+  m1_pp -> interconnect [label="M1 M_AXI"];
+
+  interconnect -> imem;
+  interconnect -> dmem;
+  interconnect -> mmio;
+}

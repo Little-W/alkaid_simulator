@@ -1,0 +1,27 @@
+digraph IduSubmodules {
+  graph [rankdir=TB, bgcolor="white", pad="0.25", nodesep="0.5", ranksep="0.66", dpi=210, splines=polyline, fontname="Source Han Sans CN", fontsize=24, label="IDU 子模块连接关系", labelloc=t];
+  node [shape=box, style="rounded,filled", fillcolor="#F7F8FA", color="#3F4A54", penwidth=1.4, margin="0.2,0.13", fontname="Source Han Sans CN", fontsize=18];
+  edge [color="#44515C", penwidth=1.4, arrowsize=0.8, fontname="Source Han Sans CN", fontsize=18];
+
+  ifu [label="IFU 输出\n指令、PC、预测字段", fillcolor="#EAF2F8"];
+  irs [label="指令保留栈\n三级 1 项，四级/五级 3 项"];
+  select [label="直通与队首选择\n有效、暂停、冲刷"];
+  decode [label="idu_decode\n指令类别、立即数、寄存器地址"];
+  pipe [label="idu_id_pipe\n仅五级位于有效数据路径", fillcolor="#E8F5E9"];
+  direct [label="三级/四级直接输出", fillcolor="#FFF4E5"];
+  dispatch [label="Dispatch", fillcolor="#EAF2F8"];
+  ctrl [label="Dispatch / EXU 暂停\nBRU / CLINT 冲刷", fillcolor="#F3E5F5"];
+
+  {rank=same; ifu; ctrl;}
+  {rank=same; pipe; direct;}
+
+  ifu -> irs;
+  irs -> select;
+  select -> decode;
+  decode -> pipe [label="五级"];
+  decode -> direct [label="三级/四级"];
+  pipe -> dispatch;
+  direct -> dispatch;
+  ctrl -> irs [label="保持或清除"];
+  ctrl -> pipe [label="保持或清除"];
+}

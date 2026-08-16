@@ -1,0 +1,30 @@
+digraph LsuControlState {
+  graph [rankdir=TB, bgcolor="white", pad="0.22", nodesep="0.38", ranksep="0.48", dpi=210, splines=spline, fontname="Source Han Sans CN", fontsize=24, label="LSU（加载存储单元）访存总控制关系", labelloc=t];
+  node [shape=box, style="rounded,filled", fillcolor="#F7F8FA", color="#3F4A54", penwidth=1.4, margin="0.18,0.12", fontname="Source Han Sans CN", fontsize=18];
+  edge [color="#44515C", penwidth=1.3, arrowsize=0.78, fontname="Source Han Sans CN", fontsize=18];
+
+  request [label="Dispatch 访存请求\n地址、操作类型、写数据、字节使能、\n目的寄存器与 commit id\n中断清除时不接受新请求", fillcolor="#EAF2F8"];
+  classify [shape=diamond, label="请求类型", fillcolor="#F3E5F5", margin="0.13,0.08"];
+  request -> classify;
+
+  normal [label="普通访问控制\n两项输入请求队列分开发射时刻与\nAXI4-Lite 接收时刻\n待处理的非对齐第二次访问具有最高优先级\n其后依次选择队首请求和当前请求", fillcolor="#EAF2F8"];
+  split [label="普通请求形成\n对齐加载发出一次读请求\n对齐存储分别握手写地址与写数据\n32 位非对齐访问跨越自然字边界时\n拆成两次访问\n第一次访问被接收时保存第二次访问信息\n直至第二次访问被接收", fillcolor="#FFF4E5"];
+  classify -> normal [label="普通加载或存储"];
+  normal -> split;
+
+  atomic [label="A 扩展原子访问控制\n普通请求队列、读返回队列、写数据队列、\n写响应计数及拆分状态全部空闲后接受请求\nLR（保留加载）、SC（条件存储）与\nAMO（原子存储器操作）在完成前独占数据接口\n内部阶段见 LSU 原子操作状态机图", fillcolor="#F3E5F5"];
+  classify -> atomic [label="原子访问"];
+
+  bus_select [label="AXI4-Lite 通道选择\n原子控制有效时选择原子地址、\n数据与握手控制\n其余时间选择普通访问控制", fillcolor="#F3E5F5"];
+  split -> bus_select;
+  atomic -> bus_select;
+
+  bus [label="AXI4-Lite 数据接口\n写地址（AW）、写数据（W）、写响应（B）、\n读地址（AR）与读数据（R）通道", fillcolor="#EAF2F8"];
+  bus_select -> bus;
+
+  response [label="响应与完成处理\n普通加载：两项读返回跟踪队列\n按顺序配对并完成数据格式处理\n拆分加载：保存第一次读返回，\n第二次返回后拼接并扩展\n普通及拆分存储：写数据暂存与\n写响应计数保持事务进度\n原子访问：返回加载保留结果、\n条件存储状态或原子读改写旧值", fillcolor="#E8F5E9"];
+  bus -> response;
+
+  outputs [label="LSU 输出\n加载与原子操作结果送往 WBU（写回单元）\n输入队列满或原子操作未完成时暂停\n存储、拆分或原子操作未完成时保持忙碌", fillcolor="#FDECEC"];
+  response -> outputs;
+}

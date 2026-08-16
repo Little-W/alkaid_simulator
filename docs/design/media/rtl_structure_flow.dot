@@ -1,0 +1,23 @@
+digraph RtlStructureFlow {
+  graph [layout=neato, bgcolor="white", pad="0.30", dpi=180, splines=polyline, fontname="Source Han Sans CN", fontsize=24, label="RTL structure 分析流程", labelloc=t, overlap=false];
+  node [shape=box, style="rounded,filled", color="#3F4A54", penwidth=1.5, margin="0.20,0.14", fontname="Source Han Sans CN", fontsize=22, pin=true];
+  edge [color="#44515C", penwidth=1.5, arrowsize=0.85, fontname="Source Han Sans CN", fontsize=18];
+
+  input [label="RTL 配置\n顶层、参数、file list", fillcolor="#EAF2F8", pos="1.8,5.4!"];
+  verilator [label="Verilator\n展开 RTL\n结构树 JSON", fillcolor="#E8F5E9", pos="5.8,5.4!"];
+  analyze [label="RTL structure\n建立信号依赖关系", fillcolor="#FFF4E5", pos="1.8,3.9!"];
+  check [label="结构检查\n深度、控制、扇出、组合环\n同步存储边界", fillcolor="#FFF4E5", pos="5.8,3.9!"];
+  report [label="结构路径报告\nlogical depth / raw depth", fillcolor="#F3E5F5", pos="1.8,2.4!"];
+  optimize [label="RTL 优化\n寄存器、条件、模块边界", fillcolor="#FFF4E5", pos="5.8,2.4!"];
+  vivado [label="Vivado STA\n端点、路径和时序", fillcolor="#EAF2F8", pos="1.8,0.9!"];
+  result [label="时序结论\n以 Vivado STA 为准", fillcolor="#E8F5E9", pos="5.8,0.9!"];
+
+  input -> verilator [label="配置"];
+  verilator -> analyze [label="结构树"];
+  analyze -> check;
+  check -> report;
+  report -> optimize [label="长路径"];
+  optimize -> vivado [label="重新实现"];
+  report -> vivado [label="端点和路径", constraint=false];
+  vivado -> result [label="时序结果"];
+}

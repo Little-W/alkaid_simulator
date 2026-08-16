@@ -1,0 +1,53 @@
+digraph DivState {
+  graph [rankdir=TB, bgcolor="white", pad="0.22", nodesep="0.70", ranksep="0.72", dpi=180, fontname="Source Han Sans CN", fontsize=30, label="DIV 状态机与按位宽区分的计算处理", labelloc=t, newrank=true];
+  node [shape=box, style="rounded,filled", fillcolor="#F7F8FA", color="#3F4A54", penwidth=1.8, margin="0.22,0.16", fontname="Source Han Sans CN", fontsize=25];
+  edge [color="#44515C", penwidth=1.7, arrowsize=0.9, fontname="Source Han Sans CN", fontsize=23];
+
+  subgraph cluster_rv32 {
+    label="RV32：复用一套 33 位减法资源";
+    color="#8AA6B8";
+    penwidth=1.8;
+    fontname="Source Han Sans CN";
+    fontsize=27;
+    rv32_idle [label="空闲\n保存请求", fillcolor="#EAF2F8"];
+    rv32_abs_a [label="被除数绝对值\n处理除数为零", fillcolor="#E8F5E9"];
+    rv32_abs_b [label="除数绝对值\n初始化商、余数和计数", fillcolor="#E8F5E9"];
+    rv32_calc [label="逐位计算\n每周期产生一个商位", fillcolor="#FFF4E5"];
+    rv32_sign [label="符号恢复\n形成商或余数", fillcolor="#F3E5F5"];
+
+    rv32_idle -> rv32_abs_a [label="接受请求"];
+    rv32_abs_a -> rv32_idle [label="除数为零\n结果有效"];
+    rv32_abs_a -> rv32_abs_b [label="除数非零"];
+    rv32_abs_b -> rv32_calc;
+    rv32_calc -> rv32_calc [label="尚有商位"];
+    rv32_calc -> rv32_sign [label="32 个商位完成"];
+    rv32_sign -> rv32_idle [label="结果有效"];
+  }
+
+  subgraph cluster_rv64 {
+    label="RV64：每个商位分为低半试减与高半试减";
+    color="#8AA6B8";
+    penwidth=1.8;
+    fontname="Source Han Sans CN";
+    fontsize=27;
+    rv64_idle [label="空闲\n保存请求", fillcolor="#EAF2F8"];
+    rv64_start [label="启动\n绝对值、符号与计数初始化", fillcolor="#E8F5E9"];
+    rv64_lo [label="低半试减\n保存低 32 位差和借位", fillcolor="#FFF4E5"];
+    rv64_hi [label="高半试减\n确定商位并更新余数", fillcolor="#FFF4E5"];
+    rv64_end [label="结果\n恢复符号并选择商或余数", fillcolor="#F3E5F5"];
+
+    rv64_idle -> rv64_start [label="接受请求"];
+    rv64_start -> rv64_idle [label="除数为零\n结果有效"];
+    rv64_start -> rv64_lo [label="除数非零"];
+    rv64_lo -> rv64_hi;
+    rv64_hi -> rv64_lo [label="尚有商位"];
+    rv64_hi -> rv64_end [label="全宽 64 位或\n字操作 32 位完成"];
+    rv64_end -> rv64_idle [label="结果有效"];
+  }
+
+  { rank=same; rv32_idle; rv64_idle; }
+  { rank=same; rv32_abs_a; rv64_start; }
+  { rank=same; rv32_abs_b; rv64_lo; }
+  { rank=same; rv32_calc; rv64_hi; }
+  { rank=same; rv32_sign; rv64_end; }
+}

@@ -132,8 +132,21 @@ ensure_toolchain_link
 profile_args() {
     local mode=$1 stages=$2 clock=$3
     local isa=0 misaligned=0 hot=0 csr=0 enhanced=0 tage=0 hot_depth=2 hot_ways=1
+    local place_directive=ExtraTimingOpt
+    local post_route_phys_opt_directive=AggressiveExplore
+    local synth_min_wns=-0.500
     if [[ "$mode" == perf ]]; then
         isa=1; misaligned=1; hot=1; csr=1; enhanced=1; tage=1; hot_depth=64
+    fi
+    # P5 PERF has a validated timing-closure recipe that differs from the
+    # generic matrix profiles.  ExtraNetDelay_high gives the placer useful
+    # slack on the long core nets, while the final Explore phys_opt pass is
+    # deliberately kept lightweight after route.  Keep synthesis area-first
+    # for every profile and require the tighter P5 PERF synthesis target.
+    if [[ "$mode" == perf && "$stages" == 5 ]]; then
+        place_directive=ExtraNetDelay_high
+        post_route_phys_opt_directive=Explore
+        synth_min_wns=-0.200
     fi
     PROFILE_ARGS=(
         "XLEN=32" "PIPELINE_STAGES=$stages" "PIPELINE_TARGET_CLK_MHZ=$clock"
@@ -157,10 +170,10 @@ profile_args() {
         "ENABLE_PERIP_TIMER=0" "ENABLE_PERIP_SPI=0" "ENABLE_PERIP_I2C0=0" "ENABLE_PERIP_I2C1=0"
         "ENABLE_PERIP_UART0=1" "ENABLE_PERIP_UART1=0" "ENABLE_PERIP_GPIO0=1" "ENABLE_PERIP_GPIO1=0"
         "VIVADO_SYN_DIRECTIVE=AreaOptimized_high" "VIVADO_SYN_STRATEGY=Flow_AreaOptimized_high"
-        "VIVADO_OPT_DIRECTIVE=ExploreArea" "VIVADO_PLACE_DIRECTIVE=ExtraTimingOpt"
+        "VIVADO_OPT_DIRECTIVE=ExploreArea" "VIVADO_PLACE_DIRECTIVE=$place_directive"
         "VIVADO_PHYS_OPT_DIRECTIVE=AggressiveExplore" "VIVADO_ROUTE_DIRECTIVE=Explore"
-        "VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE=AggressiveExplore" "VIVADO_MAX_THREADS=$max_threads"
-        "ALKAID_SOC_SYNTH_MIN_WNS=-0.500" "ALKAID_SOC_IMPL_MIN_WNS=0.000"
+        "VIVADO_POST_ROUTE_PHYS_OPT_DIRECTIVE=$post_route_phys_opt_directive" "VIVADO_MAX_THREADS=$max_threads"
+        "ALKAID_SOC_SYNTH_MIN_WNS=$synth_min_wns" "ALKAID_SOC_IMPL_MIN_WNS=0.000"
     )
 }
 

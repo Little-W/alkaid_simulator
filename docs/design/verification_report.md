@@ -1,457 +1,477 @@
 # Alkaid CPU 验证报告
 
-## 1. 验证目标、配置与证据
+## 1. 验证目标与范围
 
-本报告定义 Alkaid CPU 当前设计的模块级、系统级、程序级和覆盖率验证环境、验证方法、用例清单与发布结果。每次运行的通过状态、VDB 输入、覆盖率分子与分母均由同次生成的 manifest、日志和 URG dashboard 提供依据。
+本报告说明 Alkaid CPU 当前验证环境的结构、方法、执行流程、功能清单、测试清单、覆盖率合并规则和现有结果。验证对象包括 p3、p4、p5 三种流水线配置，以及 RV32、RV64 和当前实现的 I、M、A、C、Zicsr、Zifencei、Zba、Zbb、Zbs、Zbc 功能。最终发布要求以同一次回归生成的任务状态、manifest、VDB 和 URG dashboard 为准，编译成功、单项测试成功或历史结果均不能替代完整发布结果。
 
-验证环境支持三个独立 elaboration 的流水线 profile。每个 profile 使用单独的编译目录、仿真目录和 VDB，禁止跨 profile 复用 compile VDB 或 test VDB。
+### 1.1 流水线配置
 
-| Profile | 选择方式 | 设计重点 | 构建根目录 |
+三个流水线 profile 分别独立完成 elaboration、编译、仿真和覆盖率采集。不同 profile 不共用 compile VDB、test VDB 或系统仿真程序，避免参数不同而产生的 RTL 对象被混入错误配置。
+
+| Profile | 选择参数 | 主要检查内容 | 默认构建根目录 |
 | --- | --- | --- | --- |
-| p3 | PIPELINE_STAGES=3 | 三段路径、紧凑 decode/issue、stage-3 专用发射与写回处理 | build/verif/pipelines/p3 |
-| p4 | PIPELINE_STAGES=4 | 四段 decode/issue、branch 与依赖相关的 dispatch/HDU 处理 | build/verif/pipelines/p4 |
-| p5 | PIPELINE_STAGES=5 | 五段路径、LSU DTCM bypass lookahead、分离地址加法器和五段写回处理 | build/verif/pipelines/p5 |
+| p3 | `REGRESSION_STAGES=3` | 三级流水线的发射、暂停、执行完成和写回处理 | `build/verif/pipelines/p3` |
+| p4 | `REGRESSION_STAGES=4` | 四级流水线的调度、相关检测、分支处理和写回处理 | `build/verif/pipelines/p4` |
+| p5 | `REGRESSION_STAGES=5` | 五级流水线、LSU DTCM lookahead、地址计算和写回处理 | `build/verif/pipelines/p5` |
 
-Makefile 只接受 3、4、5 三个 PIPELINE_STAGES 值。默认 profile 为 p5。每个 profile 的系统回归均包含 42 类 riscv-dv 随机指令程序，每类运行两个固定种子，同时执行指令集定向程序、C 边界测试、汇编程序和排序编译组合；各 profile 的具体 case 选择由 `verif/tb_conf` 记录并写入本次 manifest。RTL 会针对 p3、p4、p5 及 RV32、RV64 功能集合分别编译，构建目录和覆盖率数据库互不共用。
+### 1.2 自研 RTL 代码覆盖范围
 
-回归编排、随机指令生成、GCC/binutils、Spike、Make 和结果检查在主机执行。随机指令生成程序位于 `verif/scripts/random_instruction_generator.py`，测试名称与指令数量位于 `verif/tb_conf/random_programs.json`；回归 manifest 记录生成程序、配置、公共运行代码和链接脚本的 SHA-256 摘要。VCS 从主机入口调用；simv 通过 verif/scripts/run_simv.sh 进入工具容器，URG 通过 verif/scripts/run_urg.sh 处理 VDB。
+正式代码覆盖范围来自 `deps/hardware-level/src/alkaid/rtl`。合并程序读取 VDB 中的 elaborated design 和 sourceinfo，按本次实际实例生成 `owned_soc.cm_hier` 与 `owned_soc_hierarchy.json`。最终 VDB 不只显示 CPU core，还保留 SoC 顶层、互连、存储器、自研外设顶层和通用 RTL 模块。
 
-### 1.1 全自研 RTL 范围
-
-正式 RTL 代码覆盖范围由合并脚本根据本次 VDB 动态生成，不使用仓库内固定的层级文件。自研范围位于 deps/hardware-level/src/alkaid/rtl，包含下列目录：
-
-| 目录 | 纳入内容 |
+| RTL 目录 | 纳入范围 |
 | --- | --- |
-| core | CPU 顶层、取指、译码、调度、执行、写回、CSR、CLINT、PLIC 与压缩指令逻辑 |
-| subsys | AXI/APB 互连、缓存、计数器和总线辅助模块 |
-| utils | RAM、FIFO、时钟门控、AXI 存储控制器和通用时序模块 |
-| soc | alkaid_soc_top 及 SoC 组合逻辑 |
-| perips | 自研的 perip_top.sv 与 jyd_perip_apb.sv |
+| `core` | CPU 顶层、取指、预测、译码、调度、执行、写回、CSR、CLINT、PLIC 和压缩指令处理 |
+| `subsys` | AXI/APB 转接、AXI 互连、缓存、总线计数和辅助控制 |
+| `utils` | RAM、FIFO、DFF、时钟门控、AXI 存储控制器和通用时序模块 |
+| `soc` | `alkaid_soc_top` 和 SoC 顶层组合逻辑 |
+| `perips` | `perip_top.sv` 与 `jyd_perip_apb.sv` |
 
-以下 external peripheral IP 子目录不属于自研 RTL 代码覆盖范围：
+`perips/apb_adv_timer`、`perips/apb_gpio`、`perips/apb_i2c`、`perips/apb_spi_master` 和 `perips/apb_uart` 属于外部外设 IP，不进入自研 RTL 发布覆盖率。`perip_top` 本身仍属于检查范围，并且必须出现在最终 VDB 层次中。`merge_all` 还检查已检入的自研模块声明是否出现在 raw union VDB；缺少应有模块时合并直接失败。
 
-    perips/apb_adv_timer
-    perips/apb_gpio
-    perips/apb_i2c
-    perips/apb_spi_master
-    perips/apb_uart
+### 1.3 参数化辅助配置
 
-生成器读取 VDB 的 elaborated design 和 sourceinfo。层级文件以 `+tree` 保留 SoC 顶层实例，并以 `+module` 纳入每个已展开的自研模块；仅对实际展开的 external IP 实例写入 `-tree` 排除项。因此自研 RTL（包括 perip_top.sv）在 VDB 层级视图和 module-definition 报告中均可见。merge_all 还要求所有已检入的自研模块声明均出现在最终 raw union VDB；缺少声明时合并失败。
+除了三个产品流水线 profile，验证环境还通过独立 elaboration 检查参数控制的 RTL。每种配置使用独立 VDB，并在兼容时加入单 profile multi VDB。
 
-merge_all 生成下列文件：
-
-    build/verif/coverage/merge_all/owned_soc.cm_hier
-    build/verif/coverage/merge_all/owned_soc_hierarchy.json
-
-每个 merge_soc profile 在其 coverage/module_system 目录生成同名文件。JSON 记录输入 VDB、SoC 顶层、纳入模块、external IP 实例以及未展开的自研声明。
-
-### 1.2 辅助 elaboration 配置
-
-产品 SoC 使用 RV32 默认配置。以下独立配置用于检验参数控制的 RTL；它们保留独立 VDB，并在适用时进入 multi VDB。
-
-| 配置 | 主要内容 | 使用目的 |
+| 配置 | 参数重点 | 检查目的 |
 | --- | --- | --- |
-| EXU 全功能 | RV32、C、A、Zba、Zbb、Zbs、Zbc、非对齐访问、LSU hot cache、enhanced BPU/TAGE 接口 | 通过 exu 公开接口检查可选执行功能 |
-| RV64 MUL 默认迭代 | XLEN=64 的乘法实现 | 检查 MUL、MULW、MULH、MULHSU、MULHU、暂停与复位 |
-| RV64 MUL 分段 | XLEN=64 的分段乘法 elaboration | 检查部分积、行累加和结果选择 |
-| RV32 MUL 面积恢复 | AREA_OPT 参数路径 | 检查上电恢复和迭代乘法 |
-| RV32 MUL 单周期 | SINGLE_CYCLE_RV32 参数路径 | 检查结果选择和无效操作保护 |
-| RV64 RVC | rvc_decompressor 的 RV32/RV64 参数实例 | 检查压缩指令全部编码空间 |
-| EXU 性能探测 | exu_mul_perf_probe 与 exu_lsu_perf_probe | 检查计数器、响应延迟与 FIFO 事件 |
+| EXU 全功能 | RV32、C、A、Zba、Zbb、Zbs、Zbc、非自然对齐访问、LSU hot cache、enhanced BPU/TAGE 接口 | 检查执行单元的可选指令和接口行为 |
+| RV64 MUL 默认实现 | `XLEN=64` | 检查 `MUL`、`MULW`、`MULH`、`MULHSU`、`MULHU`、暂停和复位 |
+| RV64 MUL 分段实现 | `XLEN=64` 与分段乘法参数 | 检查部分积、行累加和结果选择 |
+| RV32 MUL 面积优先 | `AREA_OPT=1` | 检查复位恢复和迭代运算 |
+| RV32 MUL 单周期 | `SINGLE_CYCLE_RV32=1` | 检查结果选择和无效操作保护 |
+| RV64 RVC | RV32/RV64 解压缩参数 | 检查压缩指令编码空间 |
+| DTCM 响应寄存 | `DTCM_REGISTER_RDATA=0/1` | 检查 DTCM 直接响应和增加一级寄存后的整核访存行为 |
+| AXI 乒乓缓存 | `M0_AXI_PINGPONG_STAGES=0/1/2`、`M1_AXI_PINGPONG_STAGES=0/1/2` | 检查请求保持、响应等待和多种级数组合 |
+| LSU hot cache | 深度 64、1 way | 检查延迟 load 响应、之后执行的 store 和缓存命中状态 |
 
-### 1.3 验证环境设计
+## 2. 验证环境设计
 
-验证环境采用“精简 Make 入口、声明式 case 配置、Python 编排、模块定向仿真、整核程序仿真、参考模型比较、VDB 合并与自动门禁”的结构。`verif/Makefile` 仅负责稳定的用户命令，`verif/tb_conf/*.json` 保存每个独立 case 的名称、支持 profile、工具和检查参数，`verif/tb_conf/filelists/*.f` 保存 RTL 与验证平台源码清单，`verif/scripts/verif_case_manager.py` 完成选择、参数校验、并行调度、日志归档、状态打印和进度统计，`verif/scripts/rtl_case_runner.py`、`verif/scripts/system_case_runner.py` 与 `verif/scripts/verif_regression.py` 直接执行配置并生成结果清单。
+### 2.1 总体结构
 
-| 层次 | 主要组成 | 输入 | 自动检查 | 主要产物 |
+验证环境由稳定的 Make 入口、JSON case 配置、filelist、Python 管理程序、普通 SystemVerilog 自检 testbench、裸机程序、Spike 参考模型、VCS、URG 和 Verdi 组成。`verif/Makefile` 只保留单项执行、批量回归、覆盖率合并和查看结果所需的入口；case 的名称、适用 profile、编译参数、运行参数和检查器保存在 `verif/tb_conf`；RTL 与 testbench 源码清单保存在 `verif/tb_conf/filelists`；Python 程序负责生成任务计划、并行运行、保存详细日志、更新任务状态和检查产物。
+
+| 验证层次 | 主要组成 | 激励 | 自动检查 | 主要产物 |
 | --- | --- | --- | --- | --- |
-| 模块单元 | SystemVerilog 自检 testbench、参数化 elaboration | 端口事务、状态序列、协议等待、异常注入、参数组合 | 自检计数、断言、目标模块 line 报告 | compile VDB、test VDB、run.log、URG report |
-| 整核系统 | `alkaid_system_tb_top`、SoC 内存与 MMIO 模型、直接信号观察器 | ELF 分段镜像、tohost 地址、流水线 profile、检查类别 | tohost、断言、PC 活性、指令族活动、架构签名 | 系统日志、功能覆盖、系统 VDB、manifest |
-| 裸机程序 | 公共启动代码、程序内检查、排序/C 边界/汇编程序、GCC profile | C 或汇编源、编译参数、固定 seed、链接脚本 | 程序完成状态、检查计数、保护字、Spike/RTL 签名 | ELF、反汇编、Spike 日志、RTL 日志、VDB、program manifest |
-| 随机指令参考模型对照 | 仓库内 riscv-dv 测试清单、Python 随机指令生成程序、GCC、Spike、RTL 系统仿真 | 测试名、seed、iteration、ISA | 八个架构签名字逐项比较、tohost、系统自检 | 生成汇编、ELF、对照报告、独立 VDB |
-| 覆盖率 | VCS、URG、动态自研 RTL hierarchy、waiver 审计器 | p3/p4/p5 与模块/系统/程序 VDB | 输入完整性、源码摘要、层级范围、line、module-definition line、功能组 | profile VDB、merge_soc、merge_all、dashboard、审计 JSON |
+| 模块级 | 独立 SystemVerilog 自检 testbench、参数化 DUT | 端口事务、协议等待、错误响应、复位序列、参数组合 | 错误计数、断言、完成标志、covergroup、URG 检查 | compile VDB、test VDB、日志、dashboard、manifest |
+| 整核级 | `alkaid_system_tb_top`、SoC 存储模型、MMIO 模型 | ELF 分段镜像、tohost 地址、profile、功能配置 | tohost、断言、程序计数器活性、提交活动、功能组 | 系统日志、VDB、manifest |
+| 程序级 | 公共启动代码、C/汇编程序、GCC 配置 | 确定性数据、边界取值、固定随机 seed、编译选项 | 程序内检查、保护字、Spike/RTL 八个程序结果校验字、tohost | ELF、反汇编、Spike 日志、RTL 日志、VDB、manifest |
+| 覆盖率级 | VCS、URG、动态 RTL 层次、排除记录审核程序 | p3/p4/p5 的模块、系统、程序和参数 VDB | 输入完整性、源码摘要、line、module-definition line、功能组 | `merge_soc`、profile multi、`merge_all`、dashboard、审核 JSON |
 
-当前环境全部采用普通 SystemVerilog 自检 testbench。整核测试平台直接观察提交、发射、执行单元活动和 tohost，程序镜像、SoC 存储模型与总线响应由 `tb_top` 提供；模块回归的 34 项正式 case 均使用独立自检 testbench，以便精确控制协议等待、错误响应、复位恢复和参数组合。随机汇编由 Python 生成程序直接产生，不需要额外的验证类库。
+### 2.2 配置与调度
 
-整核测试平台不替代软件结果计算，而是从提交接口观察已接受指令、提交编号、GPR 写回、各执行单元活动和 tohost。`retire_cg` 采样 opcode、合法 funct3、funct7、目的寄存器区间和写回属性，`stage_cg` 采样 IF、dispatch、ALU、MUL、DIV、LSU 活动及前端组合，`pipeline_cg` 记录 p3/p4/p5 elaboration。聚焦测试在通用整核检查之外分别要求 IFU 退休、IDU 指令族、dispatch 写回流量、ALU、MUL/DIV、LSU load/store、CSR 和 WBU 活动。
+`verif/scripts/verif_case_manager.py` 读取 `alkaid.verification-case-registry.v1` 配置，把逻辑 case 展开为带 profile 的独立任务，并给每个任务分配数字 ID。`list_case` 只显示 ID 和名称，`run_case` 接受一个或多个 ID 或名称。当前配置共有 405 个逻辑 case，按适用 profile 展开后为 1210 个可单独选择的条目。
 
-### 1.4 验证思想与方法
+批量回归由 `verif/scripts/regression_task_plan.py` 读取同一组配置生成真实任务清单。`verif/scripts/run_regression.py` 按 `PARALLEL_JOBS` 并行调度，终端只滚动显示 PASS、FAIL 和错误摘要，底部显示 `REGRESSION_PROGRESS`。详细输出写入日志。任务状态保存输入摘要；RTL、测试程序、JSON 配置、filelist 或运行程序变化后，旧状态不能继续使用。
 
-验证采用五层互补方法。第一层在模块公开端口上检查协议、状态和参数功能，便于准确定位 RTL 失效；第二层在完整 SoC 中运行确定性软件，确认模块组合后的架构行为；第三层用随机生成程序扩大指令、相关性和控制流组合；第四层对同一 ELF 分别执行 Spike 与 RTL，并以架构状态比较消除仅靠结束标志可能漏掉的数据错误；第五层以原始 VDB 合并检查未命中代码和功能 bin，并把缺口转化为新的定向激励。任何已启用功能的缺失覆盖都必须通过测试补齐，不能由 waiver 隐藏。
+### 2.3 模块级 testbench
 
-不同测试类型采用不同且互补的检查机制：协议类 testbench 对每次握手和返回数据即时检查；裸机程序维护失败数、完成数和确定性签名；整核测试平台检查 tohost 与执行活动；参考模型对照流程检查 Spike/RTL 架构状态；覆盖率脚本审核 VDB 来源、源码摘要、profile 归属和覆盖率分子/分母。一个 case 只有在其全部适用检查均通过后才写入 PASS manifest。
+模块级测试通过 DUT 的公开端口直接施加事务和状态变化，不依赖验证类库。协议类 testbench 检查每次 valid/ready 交互、地址与数据保持、返回顺序、等待状态和错误响应；执行类 testbench 检查操作码、操作数、完成编号、异常和写回结果；状态类 testbench 检查复位、flush、暂停和资源清除。每个 case 使用独立构建目录与 VDB，因此失败可以定位到具体模块、参数和测试步骤。
 
-### 1.5 随机指令与 Spike 对照设计
+模块 case 配置中共有 39 个逻辑条目。37 个正式条目按 p3、p4、p5 展开为 111 个批量回归任务。`module/special/exu_zbc_p3` 和 `module/special/ifu_enhanced_recovery_verilator` 标记为 `pipeline=false`，用于单项诊断，不进入正式批量覆盖率任务。
 
-随机指令生成程序读取仓库内 `verif/riscv_dv/generator` 的测试清单，并按 `verif/tb_conf/random_programs.json` 为当前设计已实现的 RV32 与 RV64 指令集生成程序。配置包含 21 类 RV32 程序和 21 类 RV64 程序，覆盖 I、M、A、C、Zicsr、Zifencei、Zba、Zbb、Zbs、Zbc，以及算术、混合指令、跳转、循环、随机跨子程序跳转、load/store 压力、无 FENCE、非法指令、EBREAK、CSR、非压缩指令、HINT、原子访存、位操作、FENCE、无效 CSR、非自然对齐访问、单核、机器模式和完整中断。seed 与 iteration 决定可复现的具体程序；默认每类使用两个固定种子，因此每个 profile 执行 84 个程序。
+### 2.4 整核测试平台
 
-随机指令参考模型对照测试根据 JSON 配置和 seed 生成汇编，使用 `deps/software-level/bin/gcc_open` 中的 GCC 与 binutils 生成 ELF，再以同一 ELF 分别执行 Spike 与 p3、p4 或 p5 整核 RTL。脚本从 ELF 符号表取得八个架构签名字和 tohost 地址，分别采集 Spike 与 RTL 对这些地址的写入结果并逐字比较。通过条件为 8/8 签名字一致、RTL 写入成功 tohost、整核测试平台输出 `SYSTEM_CHECK_PASS`，并且仿真未触发程序计数器停滞或超时。非法指令、EBREAK、无效 CSR 和非自然对齐访问程序还检查异常处理后的继续执行结果，不能以发生异常本身作为通过条件。
+整核测试平台加载 ITCM/DTCM 镜像，运行完整处理器和 SoC 结构，并直接观察提交、GPR 写回、执行单元活动、访存请求、tohost 和异常状态。系统测试要求程序成功写入 tohost、输出 `SYSTEM_CHECK_PASS`、断言无失败，并且程序计数器停滞检查没有触发。针对 IFU、IDU、dispatch、ALU、MUL/DIV、LSU、CSR/CLINT 和 WBU 的八项活动检查，还要求对应单元在运行中出现有效事件。
 
-浮点、监管者模式、物理内存保护、调试接口和多核测试不属于当前 RTL 已实现功能，因此不进入发布回归。单核与机器模式项目保留在随机程序集合中；不支持的 riscv-dv 项目不会被错误计入通过数。
+功能覆盖由 `retire_cg`、`stage_cg` 和 `pipeline_cg` 组成。`retire_cg` 采样 opcode、funct3、funct7、目的寄存器区间和写回属性；`stage_cg` 采样 IF、dispatch、ALU、MUL、DIV、LSU 和前端活动组合；`pipeline_cg` 记录 p3、p4、p5 三种 elaboration。功能覆盖用于确认指定活动确实发生，不替代程序结果检查。
 
-定向裸机程序同样使用八个固定签名字。`program_regress.py` 从 ELF 符号表取得结果区、签名字和 tohost 地址，执行 Spike 时仅保留完成区相关的内存写事件，执行 RTL 时在相同地址范围采集 `MEM_WRITE_DBG`，随后逐字比较 8/8 结果。该流程同时要求程序内部失败数为零和 tohost 成功，因此 Spike 结果、程序内部预期与 RTL 运行状态三者必须一致。
+### 2.5 裸机程序完成协议
 
-## 2. Feature list
+程序使用 `verif/programs/program_runtime.S` 提供的启动和结束代码。启动代码初始化栈并清零 `.bss`；程序完成后写入检查结果区、连续八个 32 位程序结果校验字（符号名为 `program_signature`）和 tohost。RTL 测试平台通过 `MEM_WRITE_DBG` 记录这些地址范围内的写操作，Spike 也只保留相同地址范围的提交记录。程序只有在内部失败数为零、tohost 成功、整核检查通过且八个程序结果校验字全部一致时才记为 PASS。
 
-Feature list 将 RTL 功能、配置条件和主要验证来源关联起来。系统程序的正确性由程序内检查、tohost、整核测试平台状态和 Spike/RTL 架构签名比较共同确认。
+### 2.6 验证思想与方法
 
-| Feature ID | RTL 范围 | 功能内容 | 主要验证来源 |
-| --- | --- | --- | --- |
-| F-PIPE-01 | core_top、idu、dispatch、hdu、wbu | p3/p4/p5 的参数化流水级、发射、暂停、回滚与写回选择 | pipeline-module-coverage、pipeline-system-coverage、profile VDB |
-| F-CORE-01 | core_top、ctrl | 指令与数据 AXI 主接口、取指至写回的数据流、控制转移与依赖暂停 | riscv-dv 随机指令程序、Spike 对照、整核程序测试 |
-| F-IFU-01 | ifu、ifu_ifetch、ifu_axi_master、ifu_pipe | 程序计数器推进、控制转移修正、暂停、高级可扩展接口读请求与响应队列 | ifu_axi_master、ifu_enhanced_recovery 定向用例 |
-| F-IFU-02 | ifu_c_stream、rvc_decompressor | C 指令流、半字对齐、RV32/RV64 解压缩选择 | RVC 编码枚举、ifu_c_stream 定向用例 |
-| F-BPU-01 | sbpu、enhanced_bpu | BHT、loop、相关预测、JALR target、RAS、BTB、gshare、TAGE 和恢复接口 | sbpu、enhanced_bpu、ifu_enhanced_recovery 定向用例 |
-| F-IDU-01 | idu、idu_decode、idu_id_pipe、inst_reserve_stack | opcode、immediate、寄存器读写使能、指令保留和 flush | 指令集定向程序、算术与分支程序 |
-| F-DSP-01 | dispatch、dispatch_logic、dispatch_pipe、agu | 执行单元选择、源操作数、地址、提交编号、等待项与数据紧耦合存储旁路 | dispatch、dispatch_pipe 与 dispatch_hot_cache 定向用例 |
-| F-HDU-01 | hdu、hot_cache_pending_match | 先读后写相关、先写后写相关、提交编号占用记录、资源释放、状态撤销、保持的源操作数与热缓存等待状态 | hdu 与 dispatch 定向用例、随机指令参考模型对照测试 |
-| F-EXU-01 | exu、exu_alu、exu_bru、exu_bypass_bank | 执行单元顶层请求接收、算术逻辑运算、分支运算、旁路、暂停、异常与控制转移修正输出 | exu_feature_tb、alu/branch 系统测试 |
-| F-ALU-01 | exu_alu、exu_alu_bitcount32 | RV32I 算术、逻辑、移位、比较、LUI/AUIPC、Zba/Zbb/Zbs/Zbc 选择 | EXU 全功能用例、算术程序 |
-| F-BRU-01 | exu_bru | 条件分支、JAL/JALR、目标地址、预测恢复、FENCE 与对齐异常 | EXU 全功能用例、branch_jump 程序 |
-| F-MUL-01 | exu_mul、mul | RV32M 与 RV64 乘法、低位/高位结果、迭代、分段、面积和单周期参数路径 | EXU 用例、独立 MUL 配置用例、算术程序 |
-| F-DIV-01 | exu_div、div | DIV、DIVU、REM、REMU、除零、特殊溢出和完成编号 | EXU 用例、算术程序 |
-| F-LSU-01 | exu_lsu | byte/halfword/word 访问、符号扩展、AXI 请求、队列、反压、LR/SC、AMO、非对齐与 hot cache | EXU 全功能、LSU 恢复、load_store 程序 |
-| F-CSR-01 | exu_csr_unit、csr、clint、clint_swi | machine CSR 读改写、计数器、异常、中断、MRET 与 CLINT MMIO | csr_edges、clint_mmio 与 CSR 定向程序 |
-| F-WBU-01 | wbu、reg_wb_fifo、gpr | 写回优先级、FIFO、WAW 过滤、x0 抑制、GPR 读写与旁路 | reg_wb_fifo、GPR 定向用例与汇编程序 |
-| F-PLIC-01 | plic_priority_arbiter、plic、plic_top | 优先级选择、非二次幂 source 数、寄存器与 AXI-Lite 访问 | PLIC 单元用例、plic_mmio 定向用例 |
-| F-SOC-01 | alkaid_soc_top、perip_top、jyd_perip_apb | SoC 顶层组合、APB 外设接入与 CPU/外设接口 | SoC reference VDB、jyd_perip 与 plic_mmio 定向用例 |
-| F-SUBSYS-01 | axi2apb、axi_interconnect、axi_lite_*、bus_trans_cnt | AXI/APB 转接、交叉互连、读写缓存、重叠请求与总线事务计数 | AXI、缓存和 interconnect 定向用例 |
-| F-UTIL-01 | gnrl_*、pdram_axi_controller、simple_axi_ram、e203_clkgate | RAM、FIFO、DFF、伪双端口存储、外部 RAM 控制器和时钟门控 | owned_leaf、gnrl_ram_axi、pdram_axi、simple_axi_ram 定向用例 |
+验证采用分层互补方法。模块测试准确控制协议和内部状态的外部条件；整核程序检查各模块组合后的架构结果；riscv-dv 类别驱动的随机程序扩大指令、控制转移、相关关系和访存次序的组合；Spike 对照检查确认 RTL 与参考模型产生相同的程序结果；代码覆盖和功能覆盖指出仍未执行的 RTL 对象和功能 bin。已启用且可执行的功能必须通过增加定向 case 或调整激励达到目标，不能用排除记录隐藏缺少测试的问题。
 
-## 3. Test case list
+每类测试使用适合自己的检查方式。模块协议由逐事务检查和断言确认，边界条件程序由程序内精确结果和保护字确认，排序程序由参考排序、多重集合检查和数组保护区确认，随机程序由固定 seed、程序结果校验字和 Spike 对照确认，整核参数测试由 tohost、系统状态和超时检查确认。多个检查同时通过后，运行器才写入 PASS manifest。
 
-### 3.1 模块级与参数化用例
+### 2.7 完整执行流程
 
-| Case ID | DUT 或配置 | 检查内容 |
+1. Python 管理程序读取 case 配置、随机程序配置、源码清单和所选 profile，生成逐项任务计划与输入摘要。
+2. 每个 profile 在独立目录编译模块 DUT、整核基础配置和适用的 RV32/RV64 功能配置。
+3. 模块 testbench、整核活动检查、riscv-dv 类别程序、指令集程序、边界条件程序、汇编程序、排序组合和访存参数 case 按任务计划并行执行。
+4. 程序运行器检查内部结果、tohost、系统日志和 Spike/RTL 八个程序结果校验字；模块运行器检查自检日志、断言和适用的 URG 目标。
+5. 单 profile 收集兼容的模块、系统、程序、参数配置和 SoC reference VDB，生成 raw multi 与 `merge_soc`。
+6. p3、p4、p5 的 raw multi VDB 由 `merge_all` 合并，不载入任何排除文件。
+7. 合并程序检查 VDB 输入、源码摘要、自研 RTL 层次、line、module-definition line 和全部功能组；未达到要求时回到适用 case 增加激励并重新采集。
+8. 发布报告只引用同一次执行生成的 manifest 和 dashboard。
+
+## 3. riscv-dv 类别随机程序
+
+### 3.1 仓库内容与用途
+
+仓库直接保存 `verif/riscv_dv/generator`，便于固定测试清单并按当前处理器能力维护。`random_instruction_generator.py` 读取 `yaml/base_testlist.yaml` 和 RV32IMC、RV32IMCB、RV32IMAFDC、multi-harts 等目标 testlist，确认配置引用的 riscv-dv 项目确实存在。当前程序要求算术、通用随机、跳转压力、循环、随机跨函数跳转、访存压力、无 FENCE、非法指令、EBREAK、中断、CSR、非自然对齐访问、非压缩指令、HINT、B 扩展、机器模式、无效 CSR、AMO 和单核等主要项目均出现在本地清单中。
+
+当前流程不直接调用 riscv-dv 的 `run.py` 或 SystemVerilog generator。`verif/tb_conf/random_programs.json` 把 riscv-dv 测试项目、指令生成类别、指令数量、迭代次数、ISA、ABI 和功能配置写成确定记录，本仓库的 Python 生成程序据此产生只使用当前 RTL 已实现功能的汇编。这样既保留 riscv-dv 的主要测试分类，又能保证程序适用于当前启动代码、异常处理方式、物理存储布局和完成协议。
+
+### 3.2 测试分类与规模
+
+当前配置包含 21 类 RV32 程序和 21 类 RV64 程序。完整回归中每类使用两个固定 seed，因此每个 profile 执行 84 个随机程序，并加上 8 项整核活动检查；p3、p4、p5 合计 252 次随机程序和 24 项活动检查。`run_regression_cov_min` 每类只保留第一个 seed，因此每个 profile 执行 42 个随机程序和 8 项活动检查，三个 profile 合计 126 次随机程序和 24 项活动检查，用于尽快采集覆盖率，不承担多 seed 稳定性检查。
+
+| 字长 | 类别 ID | riscv-dv 项目与检查重点 |
 | --- | --- | --- |
-| TC-EXU-FEATURE | exu 全功能 elaboration | ALU、BRU、MUL、DIV、LSU、CSR、旁路、异常、可选 ISA 与可选 LSU 功能；只通过 exu 公开接口驱动和检查 |
-| TC-EXU-LSU-STATE-RECOVERY | exu 全功能 elaboration | 首个时钟前不施加复位，随后执行正常复位和 EXU 测试，检查 LSU 状态恢复 |
-| TC-MUL-RV64-ITER | XLEN=64 默认迭代 | MUL、MULW、MULH、MULHSU、MULHU、写回暂停、复位和无效操作 |
-| TC-MUL-RV64-SEGMENTED | XLEN=64 分段 | 部分积、行累加、结果选择、写回暂停和复位 |
-| TC-MUL-RV32-AREA | AREA_OPT 参数路径 | 初始状态恢复与 RV32 乘法 |
-| TC-MUL-RV32-SINGLE | SINGLE_CYCLE_RV32 参数路径 | 乘法结果选择和无效操作保护 |
-| TC-RVC-ENUM | rvc_decompressor 的 RV32/RV64 实例 | 全部 16-bit 压缩编码、合法性、参数相关输出和无 X 输出 |
-| TC-PERF-PROBE | exu_mul_perf_probe、exu_lsu_perf_probe | MUL 请求/接收/写回计数、LSU 延迟、FIFO、store 阻塞和溢出计数 |
-| TC-UNIT-GPR | gpr | 双读口、写后读、x0 写保护 |
-| TC-UNIT-PLIC-ARBITER | plic_priority_arbiter | 空请求、winner、同优先级、随机事务与非二次幂 source 参数 |
+| RV32 基础 | `rv32_arithmetic_basic`、`rv32_rand_instr`、`rv32_jump_stress`、`rv32_loop`、`rv32_rand_jump`、`rv32_memory_stress`、`rv32_no_fence`、`rv32_illegal_instr`、`rv32_ebreak`、`rv32_csr` | RV32I、RV32M、算术、控制转移、load/store、CSR 和异常 |
+| RV32 扩展 | `rv32_non_compressed`、`rv32_hint`、`rv32_compressed`、`rv32_amo`、`rv32_bitmanip`、`rv32_fence`、`rv32_invalid_csr`、`rv32_unaligned_load_store`、`rv32_single_hart`、`rv32_machine_mode`、`rv32_full_interrupt` | RV32A、RV32C、Zba、Zbb、Zbs、Zbc、Zicsr、Zifencei、机器模式和中断 |
+| RV64 基础 | `rv64_arithmetic_basic`、`rv64_rand_instr`、`rv64_jump_stress`、`rv64_loop`、`rv64_rand_jump`、`rv64_load_store`、`rv64_no_fence`、`rv64_illegal_instr`、`rv64_ebreak`、`rv64_csr` | RV64I、RV64M、字运算、控制转移、宽数据 load/store、CSR 和异常 |
+| RV64 扩展 | `rv64_non_compressed`、`rv64_hint`、`rv64_compressed`、`rv64_amo`、`rv64_bitmanip`、`rv64_fence`、`rv64_invalid_csr`、`rv64_unaligned_load_store`、`rv64_single_hart`、`rv64_machine_mode`、`rv64_full_interrupt` | RV64A、RV64C、Zba、Zbb、Zbs、Zbc、Zicsr、Zifencei、机器模式和中断 |
 
-### 3.2 独立 RTL 覆盖率用例
+基础算术和通用随机类别每个程序最多生成 4000 条主体指令；跳转、循环和混合类别通常为 3000 条；压缩与位操作类别为 2400 条；异常、中断、FENCE 和 CSR 类别使用较短但更定向的序列。固定 seed 按测试序号和迭代号生成，manifest 保存测试定义、seed、生成源码摘要、ELF、feature set、日志和 VDB，因此相同输入可重复得到相同程序。
 
-每个下列目标使用自己的 testbench、日志、compile VDB、test VDB 与 URG 报告。每个 profile/case 组合由 `list_case` 分配数字 ID 和唯一名称，并通过 `make -f verif/Makefile run_case <ID|名称>` 运行；单项 RTL 验证不提供独立的公开 Make 目标。
+### 3.3 生成、编译与运行
 
-| 用例组 | 目标 |
-| --- | --- |
-| 写回、取指与调度 | reg_wb_fifo、ifu_axi_master、dispatch_pipe、dispatch、dispatch_hot_cache、hdu |
-| 预测与取指恢复 | sbpu、enhanced_bpu、ifu_c_stream、ifu_enhanced_recovery、recovery_interface |
-| AXI 与缓存子系统 | axi2apb、axi_buffer_cache、axi_buffer_cache_overlap、axi_interconnect、axi_interconnect_p2 |
-| 中断、PLIC 与外设 | clint_mmio、plic_mmio、jyd_perip |
-| 存储与通用 RTL | gnrl_ram_axi、owned_leaf、pdram_axi、simple_axi_ram |
+`verif/scripts/riscv_dv_regress.py` 先调用 `random_instruction_generator.py` 产生汇编，再使用 `deps/software-level/bin/gcc_open` 中的 GCC 和 binutils 编译。每个程序与 `program_runtime.S`、`verif/riscv_dv/link.ld` 一起生成一个静态 ELF。`base`、`rv32_full` 和 `rv64_full` 使用独立系统编译目录，保证 C、A 和位操作扩展只在相应配置中启用。
 
-### 3.3 系统级 riscv-dv 随机指令程序
+同一 ELF 先由 Spike 执行，再由 p3、p4 或 p5 的整核 RTL 执行。有效结果必须同时满足：程序写入成功 tohost；系统日志包含 `SYSTEM_CHECK_PASS`；没有程序计数器停滞或超时；八个程序结果校验字全部一致；manifest 中的测试名称、seed、ISA、ABI 和输入摘要完整。非法指令、EBREAK、无效 CSR、非自然对齐访问和中断类别还通过程序内计数检查异常处理后的继续执行结果。
 
-系统级 riscv-dv 程序属于随机指令参考模型对照测试。生成器源码直接保存在当前仓库的 `verif/riscv_dv/generator`，`random_programs.json` 中的每个 `riscv_dv_test` 字段必须存在于仓库内 riscv-dv 测试清单。系统回归调用以下 42 类程序，每类默认使用两个固定种子；每个 profile 的完整集合为 84 个程序，p3、p4、p5 合计 252 次设计执行。具体项目、种子、架构、ELF、日志、对照报告和 VDB 均写入该次 manifest。
+### 3.4 Spike 参考模型对照设计
 
-| Case ID 组 | 字长 | riscv-dv 主要项目 | 已实现指令扩展与检查重点 |
-| --- | --- | --- | --- |
-| TC-DV-RV32-BASE | RV32 | arithmetic_basic、rand_instr、jump_stress、loop、rand_jump、memory_stress、no_fence、illegal_instr、ebreak、csr | RV32I、RV32M、Zicsr、Zifencei、算术、控制转移、load/store、异常与机器模式控制寄存器 |
-| TC-DV-RV32-FULL | RV32 | non_compressed、hint、compressed、amo、bitmanip、fence、invalid_csr、unaligned_load_store、single_hart、machine_mode、full_interrupt | RV32A、RV32C、Zba、Zbb、Zbs、Zbc、FENCE、FENCE.I、异常访问、单核、机器模式与机器软件中断 |
-| TC-DV-RV64-BASE | RV64 | arithmetic_basic、rand_instr、jump_stress、loop、rand_jump、load_store、no_fence、illegal_instr、ebreak、csr | RV64I、RV64M、Zicsr、算术字操作、控制转移、宽数据 load/store、异常与机器模式控制寄存器 |
-| TC-DV-RV64-FULL | RV64 | non_compressed、hint、compressed、amo、bitmanip、fence、invalid_csr、unaligned_load_store、single_hart、machine_mode、full_interrupt | RV64A、RV64C、Zba、Zbb、Zbs、Zbc、Zifencei、异常访问、单核、机器模式与机器软件中断 |
+Spike 使用与 RTL 完全相同的 ELF、ISA 和程序数据。运行器从 ELF 符号表读取 `tohost`、程序结果区和 `program_signature` 地址。Spike 以 commit log 方式运行，结果比较程序只提取这些地址范围内的 store；RTL 侧从 `MEM_WRITE_DBG` 取得相同地址范围的写入。`deps/tools/compare_spike_signature.py` 按地址比较连续八个 32 位程序结果校验字，并生成独立对照报告。
 
-系统程序的检查条件如下：
+八个程序结果校验字由程序末尾的检查状态和确定性结果计算得到，可以发现算术结果、控制转移结果、访存回读、异常返回和程序完成状态的差异。它们不是逐条提交记录比较，也不声称覆盖全部 GPR、CSR 和存储器内容，因此模块断言、程序内检查、系统活动检查和覆盖率仍然保留。Spike 结果与 RTL 一致只能说明指定程序的架构结果一致，不能替代代码覆盖率和功能覆盖率。
 
-- 程序写入成功 tohost；
-- 整核测试平台输出 `SYSTEM_CHECK_PASS`，且断言没有失败；
-- 不触发 PC stuck 检查；
-- RTL 的八个架构签名字与 Spike 对应结果逐字一致；
-- 运行目录、ELF、Spike 对照报告、RTL 日志和 VDB 写入 profile 独立目录。
+### 3.5 代表性例子
 
-### 3.4 指令程序、随机指令参考模型对照与编译组合
+`rv32_memory_stress` 和 `rv64_load_store` 在长指令流中交替生成不同宽度的 load/store、地址更新和相关算术，用于检查 LSU 等待、数据回读和流水线持续前进。`rv32_bitmanip` 和 `rv64_bitmanip` 生成 Zba、Zbb、Zbs、Zbc 运算并把结果写入程序结果校验字。`rv32_invalid_csr`、`rv64_illegal_instr` 和 `rv64_ebreak` 检查 `mcause`、`mepc` 修改、异常返回和后续程序是否继续执行。`rv32_full_interrupt` 与 `rv64_full_interrupt` 检查机器模式中断处理和返回后的状态。
 
-| Case ID | 命令或程序 | 检查内容 |
+### 3.6 riscv-dv 代表性用例
+
+`rv32_rand_instr` 是基础混合程序的代表，生成算术、逻辑、移位、比较、分支和 load/store 的长序列，并把多个指令族的结果合并到同一组程序结果校验字中，适合观察译码、调度、旁路和写回是否能连续工作。`rv32_jump_stress` 和 `rv64_rand_jump` 通过短距离分支、JAL、JALR、循环和随机目标地址改变前端的控制转移频率，系统测试平台同时检查程序计数器活性和提交活动。
+
+`rv32_unaligned_load_store` 与 `rv64_unaligned_load_store` 生成低位为 1、2、3 的访问地址，检查非自然对齐访问路径或异常处理路径的结果；它们与 `sw_misaligned_boundaries` 形成随机和确定性两种互补激励。`rv32_bitmanip` 与 `rv64_bitmanip` 覆盖 Zba、Zbb、Zbs、Zbc 的寄存器运算，`bitmanip_pressure` 进一步使用零、全一、最高位、交替位和固定模式反复计算，检查位索引、移位量和高位符号处理。
+
+`rv32_illegal_instr`、`rv64_invalid_csr`、`rv64_ebreak` 和 `rv32_full_interrupt` 代表异常类别。程序在异常处理程序中读取 `mcause`、`mepc` 和计数器，修正 `mepc` 后返回，再用后续的算术和访存结果确认恢复成功。完整回归的固定 seed 使失败可以直接复现，精简覆盖率回归保留每类的第一个 seed 以覆盖同样的指令族和异常入口。
+
+## 4. 边界条件测试设计
+
+### 4.1 设计原则
+
+本文将针对数值端点、地址跨越、相邻指令相关、多个执行单元同时完成、异常与访存交叠、暂停与恢复等条件的定向程序统称为边界条件测试。测试不只选择极大值和极小值，还要求条件前后各有检查点，并加入最短间隔、零间隔、跨 32/64 字节位置、跨页位置、队列接近满状态、长延迟运算结束和异常返回等组合。
+
+每个 C 程序使用 `boundary.h` 中的统一检查状态，逐项记录检查编号、实际值和期望值，最终写入失败数、完成数和程序结果校验字。汇编程序使用统一宏在失败时写入明确状态。访存和排序程序在有效数据两侧放置保护值，执行后检查保护值未改变。系统测试平台再检查 tohost、断言、程序计数器活性和执行单元活动，程序运行器最后执行 Spike 对照。
+
+### 4.2 冒险检测方法
+
+| 冒险类型 | 激励方式 | 检测方式 |
 | --- | --- | --- |
-| TC-PROG-ISA | program-isa | RV32I、RV32M、RV32A、RV32C、RV64I、RV64M、RV64A、RV64C、Zicsr、Zifencei、Zba、Zbb、Zbs 和 Zbc 的定向程序检查 |
-| TC-PROG-RISCV-DV | riscv-dv-system-coverage | 42 类随机指令程序，每类两个固定种子；每轮保留独立目录，并对照 Spike 检查八个架构签名字 |
-| TC-PROG-SORT | program-sort-matrix | bubble、heap、insertion、merge、quick、radix、selection、shell 八种排序；9 种生成数据模式和 10 个长度，再加固定 100 元素样本；每个算法、每个编译 profile 共 91 个内部检查组合 |
-| TC-PROG-LIMIT | program-limit、program-boundary-matrix | 22 个 C 边界程序使用固定 O2 配置执行；其中 21 个程序进一步使用八种编译配置执行，共 168 个程序与编译配置组合 |
-| TC-PROG-ASM | program-asm | 30 个自检汇编程序；覆盖立即数、地址、相关性、旁路、CSR、FENCE、子字节访问、M 扩展与 B 扩展 |
-| TC-PROG-MATRIX | program-compiler-matrix、program-boundary-matrix | O0、O1、O2、O3、Os、Og、O2_noinline、O3_app_unroll 八种编译配置；排序形成 64 个算法与配置组合，C 边界测试形成 168 个程序与编译配置组合 |
+| 读后写相关 | 相邻 ALU、MUL、DIV、CSR 或 load 指令产生结果，下一条立即读取 | 比较使用该结果的指令输出、程序结果校验字和 GPR 写回；错误读取旧值会立即导致程序内检查失败 |
+| 写后写相关 | 两条相邻指令写同一寄存器，或不同执行单元接近同时完成 | 检查最终寄存器值、提交编号占用状态和写回 FIFO 顺序 |
+| load-use | load 后零间隔执行算术、分支、store 或地址计算 | 检查算术结果、分支选择、写入数据和回读值 |
+| store/load 次序 | 不同宽度 store、待写数据由长延迟运算产生、随后立即 load | 检查字节写使能、最终字值、load 回读和保护字 |
+| 控制转移 | taken/not-taken 分支、JAL/JALR、返回、异常和 `mret` 后紧跟有副作用指令 | 检查目标地址上的结果，确认未采用方向的 store 或寄存器写入没有生效 |
+| 长延迟完成 | DIV、MUL、CSR、load 和 ALU 交替完成 | 同时检查每种结果、完成编号、之后的普通指令是否继续执行 |
+| flush 与异常 | 访存、长延迟运算或控制寄存器操作附近触发 `ecall`、非法指令或 EBREAK | 检查 `mcause`、`mepc`、异常前已接受操作、被取消操作和返回后的新操作 |
+| 参数化访存 | DTCM 响应增加一级寄存，M0/M1 使用零至两级乒乓缓存，p5 启用 hot cache | 检查 tohost、停滞超时、load/store 回读，以及延迟 load 响应不能覆盖之后 store 的数据 |
 
-排序长度为 0、1、2、3、31、32、33、99、100、101，最大长度为 101。每个排序 case 检查参考排序结果、排序性、多重集合和 guard word。program_regress.py 仅保留结果区和签名字范围内的 MEM_WRITE_DBG，以控制日志大小；排序输入不会因日志处理而缩短。
+### 4.3 流水线边界条件的检测步骤
 
-裸机程序在启动时清零 .bss，执行 main 后写入程序检查结果、八个 program_signature 字和 tohost。program_regress.py 从 ELF 取得符号地址，检查结果写入并调用 Spike/RTL 签名比较。
+流水线测试先确定一条指令的输入、执行单元、完成事件和写回寄存器，再把另一条指令放在零间隔、一个间隔和多个间隔三种位置。相同程序分别在 p3、p4、p5 编译，检查流水级数量变化是否只改变时序而不改变架构结果。若第一条指令仍在 MUL、DIV、CSR 或 LSU 状态中，第二条指令必须等待正确的数据或被暂停；若分支、异常或 flush 取消了第二条指令，该指令不能产生寄存器写入或 store。
 
-merge_all 要求指令集定向程序、42 类 riscv-dv 随机指令程序的两个固定种子、22 个固定 O2 配置的 C 边界程序、30 个汇编程序以及全部八个编译配置的排序清单均存在。合并前检查测试集合名称、编译选项、源程序清单、通过状态和覆盖率数据库列表；缩小后的开发组合不能作为 merge_all 输入。21 个 C 边界程序的八编译配置矩阵由 program-boundary-matrix 单独完成并保存 168 项结果，不与 merge_all 的固定程序输入清单混用。
+`sw_dual_issue` 用两条互不相关的整数运算检查同周期发射，再紧接一组读后写和写后写操作检查暂停与写回优先级。`completion_concurrency_edges` 让 ALU、MUL、DIV、load 和 CSR 在相邻窗口完成，比较每个结果和最终提交编号。`pipeline_drain_edges` 在长延迟运算、load、CSR 和 store 后停止发出长延迟操作，随后执行连续普通指令，确认流水线可以排空并继续前进。`x0_load_commit_id` 把写 x0 的操作放在 load、ALU、MUL 结果之间，检查 x0 不接收数据但其他目的寄存器的提交编号不被错误占用。
 
-#### 3.4.1 C 边界测试
+流水线风险有四个互相独立的观察点：提交接口的 opcode、目的寄存器和写回数据；`stage_cg` 的 IF、dispatch、ALU、MUL、DIV、LSU 活动；程序内结果区和八个程序结果校验字；程序计数器停滞检查。任一观察点不满足预期都会让 case 失败。这样可以区分结果错误、写回顺序错误、活动缺失和完全停止，而不会只依赖最终 tohost。
 
-固定 O2 集合包含 22 个 C 边界程序，用于检查当前设计在算术极值、控制转移、数据相关、CSR、异常、访存和流水控制条件下的行为。每个程序使用公共启动代码和完成协议，编译后同时运行 Spike 与 RTL；程序内失败计数必须为零，8 个 signature word 必须一致。
+### 4.4 访存边界条件的检测步骤
 
-| 类别 | 程序 |
+访存测试按访问宽度、地址低位、响应等待和前后指令关系组织。`memory_edges` 先用同一个 word 执行 byte、halfword、word store，再用有符号和无符号 load 回读，检查每个 byte lane、符号扩展和零扩展；随后用 MUL 产生 store 数据，并立即执行 load-use，检查待写数据尚未完成时 LSU 的队列状态。`dependency_memory_edges` 与 `sw_misaligned_forwarding_mix` 把 ALU、MUL、CSR 结果直接送入非自然对齐 store，再从不同宽度 load 回读。
+
+地址测试把访问放在 32 字节位置、64 字节位置、页末和页初附近，并在数据前后布置保护字。`sw_misaligned_boundaries` 检查 word store 跨不同位置时的 byte enable 和回读，`sw_misaligned_overlap` 检查两个重叠访问的返回次序，`sw_misaligned_half_readback` 检查 halfword 读取的符号扩展和写入范围。保护字改变、回读值错误或 tohost 未写入都会被程序检查捕获。
+
+参数化访存测试使用同一份 `memory_path_latency_stress` 镜像，依次设置 DTCM 直接响应、一级寄存响应、M0/M1 乒乓缓存零级/一级/两级和组合级数。`hot_cache_pingpong_stage1` 在 p5 同时启用深度 64 的 LSU hot cache 与 M0/M1 一级乒乓缓存，专门让较早发出的 load 延迟返回并紧接之后的 store；`dtcm_registered_pingpong_stage2` 同时打开 DTCM 响应寄存器和 M0/M1 两级缓存，检查多个响应等待状态。系统平台通过 `MEM_WRITE_DBG`、tohost、程序计数器停滞和仿真超时检查卡死、丢响应、错误次序和数据覆盖。
+
+### 4.5 异常与恢复边界条件的检测步骤
+
+异常测试在执行前写入 `mtvec`，在 `ecall`、非法指令、EBREAK、无效 CSR 或访存操作附近触发异常。处理程序读取 `mcause`，读取并增加 `mepc`，写回 `mepc` 后执行 `mret`。主程序随后检查异常计数、异常前已经完成的 store、异常路径上不应执行的 store，以及返回后的新 load/store。这样可以同时验证异常原因、异常地址、已接受操作的保存、错误路径清除和返回后的流水线恢复。
+
+`trap_lsu_token_edges` 先执行有效 store 再触发 `ecall`，检查较早 store 已经保存；再把分支错误路径上的 store 放在 `ecall` 前，检查保护位置仍为零；最后在 DIV 结果写入后触发异常，检查长延迟结果不会丢失。`trap_pipeline_edges`、`csr_trap_edges` 和 `sw_fpu_fs_off_illegal` 分别覆盖流水排空、控制寄存器异常和未实现浮点编码。异常后的程序结果还会写入八个程序结果校验字并由 Spike 对照，避免只检查异常处理程序到达而遗漏返回后的错误。
+
+### 4.6 代表性边界条件用例的选择理由
+
+边界条件集合不是大量重复程序的简单相加，而是把一个 RTL 状态转移拆成可观察的最小序列。例如 `hazard_edges` 只改变相邻指令的间隔，`completion_concurrency_edges` 只改变完成单元的排列，`memory_edges` 只改变访问宽度和写入顺序，`trap_lsu_token_edges` 只改变异常相对于 store 和 DIV 的位置。每个序列都有明确的期望寄存器值、内存值、异常字段和保护字，因此失败时可以定位到具体状态转移。
+
+### 4.6.1 代表性故障触发实例
+
+`memory_path_latency_stress` 是 LSU 热缓存和乒乓缓存组合的代表性程序。前半段在 16 个 DTCM 位置上反复执行 store、立即 load、依赖计算、再次 store 和连续 load，先确认基本读写次序；后半段使用深度 64、单路热缓存中的目标位置与相同索引的冲突位置，先写入旧值，再执行 `lw target` 后紧跟 `sw target`。p5 配置同时启用 LSU 热缓存、M0/M1 一级乒乓缓存，测试因此会让较早读取在等待期间遇到较新的存储。每轮必须得到旧读取值和新存储值，随后再次读取必须得到新值。旧响应覆盖新存储、返回次序错误或程序计数器停止都会分别由程序检查、`MEM_WRITE_DBG`、tohost 和超时检查报告。
+
+`x0_load_commit_id` 专门检查结果不写入 x0 时的提交编号复用。程序在 p4、p5 中各执行 128 轮：第一段执行 `lw zero`，随后执行非零目的寄存器的 load 和立即依赖；第二段执行 `addi zero`，随后执行普通算术依赖；第三段执行 `mul zero`，随后执行非零目的寄存器的乘法和依赖。三段都重复使用紧邻的提交编号。正确行为是 x0 操作可以经过执行和访存通路，但不占用等待项、不产生架构旁路，后续非零目的寄存器仍取得预期结果。程序检查 384 轮结果和最终程序结果校验字，能够区分 x0 被错误写回、旧完成状态唤醒后续指令以及提交编号被错误占用。
+
+`trap_lsu_token_edges` 用三个短序列检查异常与访存、长延迟运算的相对次序。第一段在 `ecall` 前完成一次 store，处理程序递增异常计数并修正 `mepc` 后返回，检查较早 store 仍然存在；第二段在 taken branch 的错误路径放置 store，检查该 store 被清除；第三段先执行 DIV，再执行 store 和 `ecall`，检查长延迟结果与较早 store 均能保留。每次返回后再执行一次新的 store/load，确认异常处理完成后流水线能够继续接收新的操作。异常原因、异常地址、三个内存结果、异常计数和程序结果校验字同时检查，避免仅依据进入处理程序来判断通过。
+
+`sw_fpu_fs_off_illegal` 在未启用浮点功能的配置中插入固定浮点编码，处理程序读取 `mcause` 和 `mepc`，增加异常地址后执行 `mret`，主程序再检查后续整数结果。这个序列把“异常已经发生”和“异常字段已经写入并可被处理程序读取”分开检查；p4、p5 的异常写入延迟必须先完成，再允许处理程序读取 `mcause`，否则程序会把错误的异常原因写入失败状态。该用例同时覆盖非法指令入口、CSR 可见性、异常返回和返回后的正常执行。
+
+### 4.7 C 边界条件程序
+
+固定 O2 集合包含 22 个程序，每个 profile 各执行一次，共 66 个任务。除 `coverage_closure_edges` 外的 21 个架构程序还分别使用 `O0`、`O1`、`O2`、`O3`、`Os`、`Og`、`O2_noinline` 和 `O3_app_unroll` 编译并执行，三个 profile 合计 504 个组合。
+
+| 类别 | Case |
 | --- | --- |
 | 算术与执行 | `alu_edges`、`early_alu_edges`、`muldiv_edges` |
 | 分支与预测 | `branch_predictor_pressure` |
-| 完成事件与相关性 | `completion_broadcast_edges`、`completion_concurrency_edges`、`hazard_edges`、`producer_token_edges`、`hot_token_edges`、`lsu_queue_token_edges` |
+| 完成次序与数据相关 | `completion_broadcast_edges`、`completion_concurrency_edges`、`hazard_edges`、`producer_token_edges`、`hot_token_edges`、`lsu_queue_token_edges` |
 | 流水控制 | `pipeline_edges`、`pipeline_drain_edges`、`writeback_pressure` |
-| CSR 与异常 | `csr_counter_edges`、`csr_trap_edges`、`ebreak_trap_edges`、`exception_stress` |
-| 访存与 trap 组合 | `memory_edges`、`mmio_dtcm_order_edges`、`trap_lsu_token_edges`、`trap_pipeline_edges` |
-| 覆盖补充 | `coverage_closure_edges` |
+| CSR、异常与返回 | `csr_counter_edges`、`csr_trap_edges`、`ebreak_trap_edges`、`exception_stress` |
+| 访存与异常组合 | `memory_edges`、`mmio_dtcm_order_edges`、`trap_lsu_token_edges`、`trap_pipeline_edges` |
+| 代码覆盖补充 | `coverage_closure_edges` |
 
-`bitmanip_pressure` 只在 B 扩展配置下启用，不计入默认 22 项。当前设计还保留 `alu_branch_edges`、`dependency_memory_edges`、`csr_edges`、`x0_load_commit_id` 等补充程序，用于更细的架构结果和深流水完成编号检查；这些程序的结果单独进入 manifest，不替代默认集合。
+四个补充程序为 `alu_branch_edges`、`csr_edges`、`dependency_memory_edges` 和 `bitmanip_pressure`，前三项检查算术与分支、机器模式控制寄存器、load/store 数据相关与子字节访问，后一项连续执行 Zba、Zbb、Zbs、Zbc 指令。`x0_load_commit_id` 只适用于 p4、p5，用于检查连续写 x0 的 load、ALU、MUL 操作之后，非零目的寄存器仍取得正确提交编号和结果。
 
-C 边界测试编译组合从上述 22 项中选取 21 个架构程序，不包含只用于 O2 代码覆盖补充的 `coverage_closure_edges`。每个源程序分别使用 `O0`、`O1`、`O2`、`O3`、`Os`、`Og`、`O2_noinline` 和 `O3_app_unroll` 编译并执行，形成 168 个独立组合；每项都检查程序自检结果、tohost 状态以及 Spike 与被测设计的八个签名字。固定 O2 集合用于完整执行 22 个程序，八编译配置集合用于检查编译选项改变后的指令序列，两者均属于 C 边界测试。
+### 4.8 汇编边界条件程序
 
-#### 3.4.2 自检汇编用例
+汇编集合包含 39 个程序，其中基础 RV32IM 与 Zifencei 程序 28 个、位操作扩展程序 4 个、RV32 非自然对齐访问程序 7 个。每个程序带有明确的检查编号和完成状态，三个 profile 合计 117 个任务。
 
-30 个汇编程序使用统一的测试宏、完成状态和 Spike 对照。基础 RV32IM、Zifencei 与 B 扩展源按各自 ISA 组独立编译，防止未启用扩展被错误加入默认配置。
-
-| 类别 | 程序 |
+| 类别 | Case |
 | --- | --- |
-| 数据、立即数与地址 | `sw_data_boundary`、`sw_immediate_boundary`、`sw_address_boundary`、`sw_immediate_matrix`、`sw_endian_readback`、`sw_address_alias`、`sw_subword_readback_matrix` |
-| 相关性与旁路 | `sw_dependency_boundary`、`sw_producer_window`、`sw_load_interlock`、`sw_load_bypass_operands`、`sw_forwarding_alu`、`sw_forwarding_alu_extended`、`sw_forwarding_load`、`sw_forwarding_mul_div`、`sw_forwarding_csr` |
-| 控制与密集序列 | `sw_stress`、`sw_register_matrix`、`sw_control_sequence`、`sw_dense_stress`、`sw_self_modify_exec`、`sw_unsigned_branch_jalr`、`sw_jalr_lui_bypass` |
-| FENCE 与执行次序 | `sw_fence_stall`、`sw_fence_div_repro`、`sw_div_fence_independent` |
-| M/B 扩展 | `sw_mul_div_edge_results`、`sw_forwarding_bitmanip`、`sw_bitmanip_address_data`、`sw_bitmanip_immediate` |
+| 数据、立即数与地址 | `sw_address_alias`、`sw_address_boundary`、`sw_data_boundary`、`sw_endian_readback`、`sw_immediate_boundary`、`sw_immediate_matrix`、`sw_subword_readback_matrix` |
+| 数据相关与执行次序 | `sw_dependency_boundary`、`sw_load_interlock`、`sw_load_bypass_operands`、`sw_forwarding_alu`、`sw_forwarding_alu_extended`、`sw_forwarding_load`、`sw_forwarding_mul_div`、`sw_forwarding_csr`、`sw_producer_window`、`sw_dual_issue` |
+| 控制与异常 | `sw_control_sequence`、`sw_dense_stress`、`sw_jalr_lui_bypass`、`sw_register_matrix`、`sw_self_modify_exec`、`sw_stress`、`sw_unsigned_branch_jalr`、`sw_fpu_fs_off_illegal` |
+| FENCE 与长延迟运算 | `sw_div_fence_independent`、`sw_fence_div_repro`、`sw_fence_stall` |
+| M 与位操作扩展 | `sw_mul_div_edge_results`、`sw_forwarding_bitmanip`、`sw_bitmanip_address_data`、`sw_bitmanip_immediate` |
+| 非自然对齐访问 | `sw_misaligned_boundaries`、`sw_misaligned_boundary`、`sw_misaligned_forwarding_mix`、`sw_misaligned_half_readback`、`sw_misaligned_loadback`、`sw_misaligned_negative`、`sw_misaligned_overlap` |
 
-非对齐访问专用汇编程序由支持该功能的配置单独运行，不计入默认 30 项；`sw_dual_issue` 由多发射配置单独运行，也不计入本报告的默认单发射集合。
+`sw_dual_issue` 把独立整数运算、相邻读后写、相邻写后写、位操作和 taken branch 放在紧密序列中，检查双发射选择、暂停和 flush。`sw_misaligned_boundaries` 在 32 字节、64 字节和页切换位置附近执行非自然对齐 word store，并逐字节检查前后保护值。`sw_misaligned_forwarding_mix` 把 ALU、MUL、load 和 CSR 产生的数据立即用于非自然对齐 store，再用 load 回读。`sw_fpu_fs_off_illegal` 在未实现浮点功能的配置中执行浮点编码，检查非法指令原因、异常地址增加和 `mret` 返回。
 
-#### 3.4.3 排序编译组合
+### 4.9 排序编译组合
 
-排序集合由 bubble、heap、insertion、merge、quick、radix、selection、shell 八种算法组成，每种算法分别用 O0、O1、O2、O3、Os、Og、O2_noinline、O3_app_unroll 编译，形成 64 个算法/编译 profile 组合。编译检查要求 ELF、反汇编和 manifest 完整；执行检查使用长度 0、1、2、3、31、32、33、99、100、101，输入包括升序、降序、全相等、周期重复、极值分布和固定 seed 数据，并额外运行固定 100 元素样本。每次执行同时检查参考结果、非降序、多重集合保持和两侧 guard word。
+排序集合包含 bubble、heap、insertion、merge、quick、radix、selection 和 shell 八种算法，每种算法使用八种编译配置，共 64 个算法与编译配置组合；三个 profile 合计 192 个执行任务。每个组合运行长度 `0`、`1`、`2`、`3`、`31`、`32`、`33`、`99`、`100`、`101`，并使用升序、降序、全相等、周期重复、单个极值、最小/最大值交替和三个固定 seed 数据，共 90 个生成组合，另加一组固定 100 元素样本，因此每个排序程序执行 91 项内部检查组合。
 
-### 3.5 独立 case 调度
+排序检查不只判断非降序。测试先用独立参考实现计算期望数组，再检查每个元素；同时计算输入输出的三个多重集合摘要，检测元素丢失或重复；工作区两侧各保留四个保护字，检测数组越界写。长度 31/32/33 和 99/100/101 用于检查循环次数、分块大小和末段处理在边界长度附近的行为。
 
-`verif/Makefile` 只提供单项调度、批量回归、覆盖率合并和 Verdi 的公开命令。独立验证 case 由 `verif/tb_conf/*.json` 中的声明式记录定义，每条记录给出逻辑名称、类别、支持的 pipeline profile、工具参数和检查参数；每项直接 RTL case 从 `verif/tb_conf/filelists/*.f` 读取源码清单。`verif/scripts/verif_case_manager.py` 将逻辑记录展开为具体 profile/case，分配数字 ID，负责选择校验、并行执行、日志归档、通过/失败状态和进度显示，并通过参数数组调用 Python case 运行器。
+排序程序的 `sort_run_suite` 为每种算法提供相同的输入矩阵，减少算法差异对结果检查的影响。bubble、insertion 和 selection 重点产生相邻比较、重复交换和已排序输入；heap 重点产生父子节点索引和向下调整；merge 重点产生两段长度不等、长度为 31/32/33 的合并；quick 重点产生重复值和极端值导致的分区；radix 重点产生符号位、全零和全一的位段；shell 重点产生不同步长的跨区访问。每一种算法在所有编译配置下都执行同一组期望值、保护字和多重集合检查。
 
-查看全部可运行 case：
+以 `bubble_sort` 为例，长度 0 和 1 检查空循环与单元素返回，长度 31/32/33 检查循环计数在分组长度附近是否少执行或多执行，长度 99/100/101 检查工作区上界和交换次数，降序与全相等输入检查交换条件和终止条件。`O0`、`O1`、`O2`、`O3`、`Os`、`Og`、`O2_noinline` 和 `O3_app_unroll` 产生不同的 load/store、分支和循环结构，因此同一算法的多个编译配置可以检查流水线对不同指令序列的结果一致性，而不是只检查一个编译器输出。
 
-    make -f verif/Makefile list_case
+## 5. Feature list
 
-运行一个或多个 case：
+### 5.1 按 RTL 模块划分
 
-    make -f verif/Makefile run_case 5001
-    make -f verif/Makefile run_case 3001 5001
-    make -f verif/Makefile run_case p5/module/directed/axi2apb
+本节以 RTL 模块或同一 filelist 内不可拆分的紧耦合模块组为单位编写。每个 Feature ID 只指定一个主模块级 case；同一模块存在不同参数或不同状态时，拆成独立条目。`core_top`、`ctrl`、`idu`、`idu_decode`、`idu_id_pipe`、`inst_reserve_stack` 和 `wbu` 当前没有独立端口 testbench，表中明确使用整核 case，不把它们写成已有模块级 case。除诊断 case 外，表中 VCS case 的 VDB 都采集 line、condition、branch、FSM、toggle 和 assertion；其后由第 7 节定义的 raw multi、`merge_all` 与 `merge_soc` 检查代码覆盖率。带有功能组门限的行只陈述该模块 case 的实际检查门限，不代表最终合并结果已经达到发布要求。
 
-`list_case` 仅显示数字 ID 和带 profile 的唯一名称，profile 信息已经包含在两者中。`run_case` 后可直接追加一个或多个 ID 或名称，多个 case 并行执行；逻辑名称未指定 profile 时默认选择 p5，若该 case 不支持 p5，则选择首个可用 profile。每个 profile/case 组合拥有独立的编译目录、运行目录、VDB 和日志；默认构建目录位于 `build/verif/cases/p<profile>`，日志位于 `build/verif/case_manager/logs/p<profile>`。这些独立产物用于定向诊断，不属于 merge_soc 或 merge_all 的输入。默认终端显示 case 的 PASS、FAIL 和实时进度条。
+#### 5.1.1 顶层、译码、调度与写回
 
-## 4. 覆盖率、合并与 waiver 规则
+| Feature ID | RTL 模块 | 功能点 | 主模块级 case | 整核或程序补充 | 覆盖率记录 |
+| --- | --- | --- | --- | --- | --- |
+| F-CORE-01 | `core_top` | 取指、发射、执行、写回和指令/数据 AXI 接口的整核连接 | 无独立端口 testbench；`system/riscv_dv/rv32_rand_instr` | `program/limit/pipeline_edges`、`program/asm/sw_dual_issue` | 系统 VDB、`retire_cg`、`stage_cg`、`pipeline_cg` |
+| F-CTRL-01 | `ctrl` | 异常入口、恢复控制和全局暂停 | 无独立端口 testbench；`system/riscv_dv/rv32_illegal_instr` | `program/limit/exception_stress`、`program/asm/sw_fpu_fs_off_illegal` | 系统 VDB 与异常类程序 VDB |
+| F-IDU-01 | `idu`、`idu_decode`、`idu_id_pipe`、`inst_reserve_stack` | 指令译码、立即数、寄存器读写使能、保留与 flush | 无独立端口 testbench；`system/focused/alkaid_idu_test` | `program/asm/sw_immediate_matrix`、`system/riscv_dv/rv32_rand_instr` | 系统 VDB、`retire_cg` opcode/funct 字段 |
+| F-DSP-01 | `dispatch`、`dispatch_logic`、`agu` | 执行单元选择、地址计算、源操作数保持与写回选择 | `module/directed/dispatch` | `system/focused/alkaid_dispatch_test`、`program/limit/hazard_edges` | `COV_CASE_PASS` 与 case VDB |
+| F-DSP-02 | `dispatch_pipe` | 调度流水寄存、暂停和热缓存状态保持 | `module/directed/dispatch_pipe` | `program/limit/pipeline_drain_edges` | `COV_CASE_PASS` 与 case VDB |
+| F-DSP-03 | `hot_cache_pending_match`、`dispatch` | LSU 热缓存等待、旁路数据与提交编号选择 | `module/directed/dispatch_hot_cache` | `system/memory_path/hot_cache_pingpong_stage1`，仅 p5 | `COV_CASE_PASS` 与 case VDB |
+| F-HDU-01 | `hdu`、`hdu_select`、`hdu_stage3_compact` | 读后写、写后写、资源占用与清除 | `module/directed/hdu` | `program/limit/hazard_edges`、`program/asm/sw_dual_issue` | `COV_CASE_PASS` 与 case VDB |
+| F-WBU-01 | `wbu` | 提交、写回使能、目的寄存器与写回数据选择 | 无独立端口 testbench；`system/focused/alkaid_wbu_test` | `program/boundary/x0_load_commit_id`、`program/limit/writeback_pressure` | 系统 VDB、提交相关断言 |
+| F-WBU-02 | `reg_wb_fifo`、`reg_wb_ticket_fifo` | 入队、出队、满空状态和数据保持 | `module/directed/reg_wb_fifo` | `program/limit/writeback_pressure` | `COV_CASE_PASS` 与 case VDB |
+| F-GPR-01 | `gpr` | 双读口、写后读和 x0 写保护 | `module/unit/alkaid_gpr_test` | `program/boundary/extra/alu_branch_edges`、`program/boundary/x0_load_commit_id` | 功能组门限不低于 99，另有 case VDB |
 
-### 4.1 代码与功能覆盖设置
+#### 5.1.2 取指、压缩指令与分支预测
 
-VCS 编译和仿真启用下列代码覆盖 metric：
+| Feature ID | RTL 模块 | 功能点 | 主模块级 case | 整核或程序补充 | 覆盖率记录 |
+| --- | --- | --- | --- | --- | --- |
+| F-IFU-01 | `ifu`、`ifu_ifetch`、`ifu_pipe` | 程序计数器推进、暂停、响应接收和恢复时序 | `module/directed/ifu_enhanced_recovery` | `system/focused/alkaid_ifu_test`、`system/riscv_dv/rv32_jump_stress` | `COV_CASE_PASS` 与 case VDB |
+| F-IFU-02 | `ifu_axi_master` | AXI 读请求、错误响应与响应队列 | `module/directed/ifu_axi_master` | `system/riscv_dv/rv32_memory_stress` | `COV_CASE_PASS` 与 case VDB |
+| F-IFU-03 | `ifu_c_stream` | 压缩指令半字拼接和跨字取指 | `module/directed/ifu_c_stream` | `system/riscv_dv/rv32_compressed` | `COV_CASE_PASS` 与 case VDB |
+| F-RVC-01 | `rvc_decompressor` | RV32/RV64 压缩指令解压缩和非法编码 | `module/unit/alkaid_rvc_test` | `module/special/rvc_rv64`、`program/isa/rv32c_selfcheck`、`program/isa/rv64c_selfcheck` | 功能组门限不低于 99，另有 case VDB |
+| F-BPU-01 | `sbpu` | BHT、循环预测、JALR 目标、返回栈和恢复输入 | `module/directed/sbpu` | `program/limit/branch_predictor_pressure`、`system/riscv_dv/rv32_rand_jump` | `COV_CASE_PASS` 与 case VDB |
+| F-BPU-02 | `enhanced_bpu` | BTB、gshare、TAGE、增强返回栈和更新字段 | `module/directed/enhanced_bpu` | `module/directed/ifu_enhanced_recovery`、`system/riscv_dv/rv64_jump_stress` | `COV_CASE_PASS` 与 case VDB |
+| F-IFU-REC-01 | `exu_bru`、`ifu_ifetch` | 执行端恢复信息在取指端的接收与地址更新 | `module/directed/recovery_interface` | `program/limit/branch_predictor_pressure` | `COV_CASE_PASS` 与 case VDB |
 
-    -cm line+cond+branch+fsm+tgl+assert
-    -cm_instr strict_check
+#### 5.1.3 执行单元、控制寄存器与中断
 
-Verilator 的 coverage.dat 仅由 verilator_coverage 处理，Synopsys VDB 仅由 URG 处理；两类原始数据库和它们的百分比不合并。
+| Feature ID | RTL 模块 | 功能点 | 主模块级 case | 整核或程序补充 | 覆盖率记录 |
+| --- | --- | --- | --- | --- | --- |
+| F-EXU-01 | `exu`、`exu_bypass_bank` | 执行请求分发、旁路选择、完成汇集和写回接口 | `module/special/exu_feature` | `system/focused/alkaid_dispatch_test`、`program/limit/completion_broadcast_edges` | 功能组门限不低于 99，另有 case VDB |
+| F-ALU-01 | `exu_alu`、`exu_alu_bitcount32` | RV32I/RV64I 算术、逻辑、移位、比较和 Zba/Zbb/Zbs/Zbc | `module/special/exu_feature` | `program/boundary/extra_bitmanip/bitmanip_pressure`、`system/riscv_dv/rv64_bitmanip` | 功能组门限不低于 99，另有 case VDB |
+| F-BRU-01 | `exu_bru` | 条件分支、JAL/JALR、目标地址、FENCE 和异常地址处理 | `module/directed/recovery_interface` | `program/asm/sw_unsigned_branch_jalr`、`system/riscv_dv/rv32_fence` | `COV_CASE_PASS` 与 case VDB |
+| F-MUL-01 | `mul`、`exu_mul` | RV64 迭代乘法的低位与高位结果 | `module/special/mul_rv64` | `program/limit/muldiv_edges`、`program/isa/rv64m_selfcheck` | `COV_CASE_PASS` 与 case VDB |
+| F-MUL-02 | `mul` | RV64 分段乘法的部分积和结果选择 | `module/special/mul_rv64_segmented` | `program/limit/muldiv_edges` | `COV_CASE_PASS` 与 case VDB |
+| F-MUL-03 | `mul`、`exu_mul` | RV32 面积优先实现的复位恢复和迭代运算 | `module/special/mul_area_recovery` | `module/special/exu_lsu_state_recovery` | `COV_CASE_PASS` 与 case VDB |
+| F-MUL-04 | `mul` | RV32 单周期实现的结果选择和无效操作保护 | `module/special/mul_rv32_single` | `system/riscv_dv/rv32_arithmetic_basic` | `COV_CASE_PASS` 与 case VDB |
+| F-DIV-01 | `div`、`exu_div` | 有符号/无符号除法与余数、除零、溢出和完成编号 | `module/special/exu_feature` | `program/asm/sw_mul_div_edge_results`、`program/limit/pipeline_drain_edges` | 功能组门限不低于 99，另有 case VDB |
+| F-LSU-01 | `exu_lsu` | byte/halfword/word load/store、符号扩展、LR/SC、AMO、非自然对齐访问和等待 | `module/special/exu_feature` | `program/isa/rv32a_selfcheck`、`program/asm/sw_misaligned_boundaries`、`system/riscv_dv/rv32_memory_stress` | 功能组门限不低于 99，另有 case VDB |
+| F-LSU-02 | `exu_lsu` | 复位后的队列状态、延迟读取和 store 交叠 | `module/special/exu_lsu_state_recovery` | `module/special/perf_probe`、`system/memory_path/dtcm_registered_pingpong_stage2` | `check_exu_feature.py` 与 case VDB |
+| F-CSR-01 | `exu_csr_unit` | 控制寄存器操作请求、异常入口和 `mret` 返回 | `module/special/exu_feature` | `program/boundary/extra/csr_edges`、`system/riscv_dv/rv32_invalid_csr` | 功能组门限不低于 99，另有 case VDB |
+| F-CSR-02 | `csr` | 控制寄存器写后读、地址读取和旧值返回 | `module/unit/csr_forward` | `program/limit/csr_counter_edges`、`program/limit/csr_trap_edges` | `COV_CASE_PASS` 与 case VDB |
+| F-CLINT-01 | `clint`、`clint_swi` | 机器计时器、软件中断和 MMIO 寄存器访问 | `module/directed/clint_mmio` | `system/riscv_dv/rv32_full_interrupt`、`system/focused/alkaid_csr_clint_test` | `COV_CASE_PASS` 与 case VDB |
+| F-PLIC-01 | `plic_priority_arbiter` | 优先级选择和非二次幂中断源数量 | `module/unit/alkaid_plic_arbiter_test` | `module/directed/plic_mmio` | 功能组门限不低于 99，另有 case VDB |
+| F-PLIC-02 | `plic`、`plic_top` | 总线寄存器、优先级字段和中断选择 | `module/directed/plic_mmio` | `system/riscv_dv/rv64_full_interrupt` | `COV_CASE_PASS` 与 case VDB |
 
-整核 SystemVerilog 测试平台的功能覆盖由以下 covergroup 组成：
+#### 5.1.4 AXI、缓存与片上互连
 
-| Covergroup | 采样内容 |
-| --- | --- |
-| retire_cg | 已接受指令的 opcode、功能字段、目的寄存器与写回属性 |
-| stage_cg | 前端、dispatch、ALU、MUL、DIV 与 LSU 活动 |
-| pipeline_cg | p3、p4、p5 profile 选择 |
+| Feature ID | RTL 模块 | 功能点 | 主模块级 case | 整核或程序补充 | 覆盖率记录 |
+| --- | --- | --- | --- | --- | --- |
+| F-AXI2APB-01 | `axi2apb` | 地址选择、APB 等待和错误响应 | `module/directed/axi2apb` | `program/limit/mmio_dtcm_order_edges` | `COV_CASE_PASS` 与 case VDB |
+| F-AXI-INT-01 | `axi_interconnect` | 默认缓冲级数下的仲裁和返回选择 | `module/directed/axi_interconnect` | `system/memory_path/dtcm_response_default` | `COV_CASE_PASS` 与 case VDB |
+| F-AXI-INT-02 | `axi_interconnect`、`axi_lite_pingpong` | M0/M1 均为两级乒乓缓存时的仲裁和返回选择 | `module/directed/axi_interconnect_p2` | `system/memory_path/dtcm_registered_pingpong_stage2` | `COV_CASE_PASS` 与 case VDB |
+| F-AXI-INT-03 | `axi_interconnect`、`axi_lite_pingpong` | DCache 关闭、M1 直通时 DMEM、APB、DMEM 的读写次序 | `module/directed/axi_interconnect_m1_p0_order` | `system/memory_path/dtcm_response_default` | `COV_CASE_PASS` 与 case VDB |
+| F-AXI-INT-04 | `axi_interconnect`、`axi_lite_pingpong` | DCache 关闭、M1 一级乒乓缓存时的读写次序 | `module/directed/axi_interconnect_m1_p1_order` | `system/memory_path/m1_pingpong_stage1` | `COV_CASE_PASS` 与 case VDB |
+| F-AXI-INT-05 | `axi_interconnect`、`axi_lite_pingpong` | DCache 关闭、M1 两级乒乓缓存时的读写次序 | `module/directed/axi_interconnect_m1_p2_order` | `system/memory_path/m1_pingpong_stage2` | `COV_CASE_PASS` 与 case VDB |
+| F-CACHE-01 | `axi_lite_cache`、`axi_lite_rw_cache`、`axi_lite_rw_cache_ctrl` | 可写缓存的命中、缺失、替换和写响应 | `module/directed/axi_buffer_cache` | `system/memory_path/m0_pingpong_stage2` | `COV_CASE_PASS` 与 case VDB |
+| F-CACHE-02 | `axi_lite_ro_cache`、`axi_lite_ro_cache_ctrl` | 只读缓存的命中、缺失和填充控制 | `module/directed/axi_buffer_cache` | `system/riscv_dv/rv32_memory_stress` | `COV_CASE_PASS` 与 case VDB |
+| F-CACHE-03 | `axi_lite_rw_cache_ram`、`axi_lite_ro_cache_ram`、`tag_ram_sync` | 数据 RAM、标签 RAM 与有效位读写 | `module/directed/axi_buffer_cache` | `system/memory_path/dtcm_response_registered` | `COV_CASE_PASS` 与 case VDB |
+| F-CACHE-04 | `axi_lite_cache_outstanding_fifo`、`axi_lite_cache_response_fifo`、`axi_lite_*_tag_valid_ram` | 未完成请求、返回队列、标签和有效位状态 | `module/directed/axi_buffer_cache_overlap` | `system/memory_path/pingpong_m0s1_m1s2` | `COV_CASE_PASS` 与 case VDB |
+| F-BUSCNT-01 | `bus_trans_cnt` | AXI 事务计数与复位清零 | `module/directed/owned_leaf` | `module/special/perf_probe` | `COV_CASE_PASS` 与 case VDB |
 
-单 profile 的功能组检查可忽略只用于 profile 标识的 pipeline_cg；跨 profile 的 merge_all 保留并检查全部 profile bin。function/group 指 SystemVerilog covergroup 覆盖，不是对 Verilog function 的单独排除。
+#### 5.1.5 存储、通用 RTL 与片上系统
 
-### 4.2 merge_all
+| Feature ID | RTL 模块 | 功能点 | 主模块级 case | 整核或程序补充 | 覆盖率记录 |
+| --- | --- | --- | --- | --- | --- |
+| F-RAM-01 | `gnrl_ram`、`gnrl_ram_axi` | AXI RAM 读写、字节写使能、等待和错误响应 | `module/directed/gnrl_ram_axi` | `program/limit/memory_edges` | `COV_CASE_PASS` 与 case VDB |
+| F-RAM-02 | `gnrl_ram_pseudo_dual`、`gnrl_ram_pseudo_dual_axi`、`pdram_axi_controller` | 伪双端口存储器和 AXI 控制器 | `module/directed/pdram_axi` | `system/memory_path/dtcm_response_registered` | `COV_CASE_PASS` 与 case VDB |
+| F-RAM-03 | `simple_axi_ram` | AXI 突发读写和响应状态 | `module/directed/simple_axi_ram` | `system/riscv_dv/rv64_load_store` | `COV_CASE_PASS` 与 case VDB |
+| F-UTIL-01 | `gnrl_dff*`、`gnrl_ram_1r1w_async`、`gnrl_ram_2r1w_async`、`gnrl_ram_4r1w_async`、`e203_clkgate` | 触发器、异步 RAM、时钟门控和基础 FIFO 状态 | `module/directed/owned_leaf` | `module/directed/reg_wb_fifo` | `COV_CASE_PASS` 与 case VDB |
+| F-SOC-01 | `alkaid_soc_top` | CPU、存储器和外设顶层连接 | 无独立端口 testbench；`soc/reference` | `system/riscv_dv/rv32_rand_instr`、`system/riscv_dv/rv64_rand_instr` | SoC reference VDB、系统 VDB、层次检查 |
+| F-PERIP-01 | `perip_top` | 外设地址选择、APB 接口和自研外设顶层连接 | 无独立端口 testbench；`soc/reference` | `module/directed/jyd_perip`、MMIO 程序 | SoC reference VDB、层次检查 |
+| F-JYD-01 | `jyd_perip_apb`、`jyd_display_seg`、`jyd_seg7` | APB 寄存器、显示译码和计数控制 | `module/directed/jyd_perip` | `program/limit/mmio_dtcm_order_edges` | `COV_CASE_PASS` 与 case VDB |
 
-merge_all 是跨 profile 的 raw 覆盖率对象。它读取 p3、p4、p5 的 module_system_multi.vdb，并通过 URG code_union 合并模块、系统、参数配置和程序 VDB。正式 RTL line 检查使用动态生成的 owned_soc.cm_hier，并读取 Total Module Definition Coverage Summary；功能组检查读取 Total Groups Coverage Summary。
+`module/special/exu_zbc_p3` 与 `module/special/ifu_enhanced_recovery_verilator` 是单项诊断 case：前者针对 p3 的 Zbc 完成编号，后者逐周期检查增强取指恢复。两者保留在 `list_case` 中用于定位问题，但配置标记为不进入正式批量覆盖率任务，因此不作为本节正式覆盖率输入。
 
-merge_all 的规则如下：
+### 5.2 指令集与字长检查矩阵
 
-- 不加载 .el、.elfilelist、-excl_propagation 或 -excl_strict；
-- 不使用 waiver，也不删除 raw bin；
-- 所有不同配置的功能和代码均必须由验证 case 命中；
-- 未命中的功能组或不属于功能 feature 的 RTL line 都必须增加或调整 coverage test case；
-- line 和全部 function/group 的正式要求均为 100%；
-- build/verif/coverage/merge_all/manifest.json、owned_soc_hierarchy.json 和 dashboard 是本次合并的唯一结果来源。
+下表列出当前配置中实际存在的测试资源。表中出现测试资源不代表当前完整回归已经通过，执行状态见第 8 节。
 
-merge_all 还生成 raw_multi_soc_waiver_audit.json。该文件逐项记录产品参数关闭源码行在 raw multi VDB 中的命中情况；它不加载 exclusion 文件，也不改变 raw 覆盖率统计。
-
-发布验证记录要求动态 owned hierarchy 下的 Total line、Total Module Definition line 与全部功能 group 实例均为 100%。具体输入、分子和分母以同次 manifest 与 dashboard 为准。
-
-未筛选的 dashboard 总 line 可能包含 testbench 或非 RTL 实例，不能替代 owned_soc.cm_hier 范围内的 module-definition line。
-
-### 4.3 批量回归输出与并行调度
-
-`pipeline-coverage` 由 Python 协调程序并行调度 p3、p4、p5 的模块级、系统级和 SoC 参考采集；采集完成后按顺序执行产品视图和 raw multi 合并。启动时 `pipeline_task_plan.py` 生成 `build/verif/pipeline-coverage-task-plan.json`，其中逐项列出模块仿真、系统程序、程序源文件、SoC 参考和合并任务。进度条的分母取该计划的实际叶任务数，不按顶层 Make 目标数量计算；当前默认计划包含 757 项。
-
-`PARALLEL_JOBS` 控制 Python 协调程序允许同时运行的独立任务数量。每个 profile 使用独立构建根，直接 RTL case 使用独立编译目录，系统程序使用不同运行名称和 VDB 目录。VCS 使用 `+vcs+lic+wait` 等待许可证，协调程序识别许可证暂不可用的错误后可按 `VCS_LICENSE_RETRIES` 重新执行。默认终端只显示计划任务的 `PASS`、`FAIL` 和错误摘要，完整输出写入 `build/verif/pipeline-coverage.log`，底部持续显示已完成、通过、失败和运行中的任务数。`PIPELINE_VERBOSE=1` 可同时显示完整输出，`PIPELINE_LOG` 可指定日志文件。
-
-### 4.4 merge_soc 与 waiver
-
-merge_soc 为 p3、p4、p5 分别生成产品 SoC 视图。每个 profile 使用其 alkaid_soc_top reference VDB 和兼容的模块 VDB，并保存 raw report、waived report、owned_soc.cm_hier、owned_soc_hierarchy.json、waiver 审计和 manifest。
-
-waiver 只允许用于该 profile 参数明确关闭的功能。它不适用于可由产品软件到达的功能、失败的测试、缺失 VDB、整模块、整文件、covergroup 或 function/group。merge_soc 的 waived 结果不改变 merge_all 的 raw 结果。
-
-对于同一源码行，生成器分别处理 line、condition、branch、FSM、toggle、 assert 六类对象：
-
-- 对存在同源码行对象的每种 metric 生成独立 .el；
-- 所有实际生成的 .el 写入 soc_line_waivers.elfilelist；SoC waived 报告和 Verdi waived view 使用该文件列表，而非单个 .el；
-- URG waived 报告使用 -elfilelist、-excl_propagation 和 -excl_strict；
-- -excl_propagation 只将 line exclusion 传递给 condition 与 branch；
-- FSM、toggle、assert 只有在存在各自 .el 时才排除对象；
-- 没有同源码行对象的 metric 在 soc_line_waivers.json 的 metric_elfiles 中记录 no_matching_objects，且不创建空 .el；
-- group/function 不在 waiver 文件中，也不会因 waiver 改变。
-
-每个 waiver 目标必须记录源码行、参数关闭原因、补充 case 和可用配置中的执行记录。生成器从本次 raw report 与 non_dead_line_manifest.json 中的补充执行记录审核这些信息。该要求防止 waiver 被用于掩盖缺失验证。
-
-module-system-waiver-refresh 复用已有的 module_system_union_rv32_single.vdb 和 non_dead_line_manifest.json，重建 raw report、waiver 审计、各 metric .el、elfilelist 和 waived report。该目标不运行仿真，也不重新执行 VDB 合并；其 raw line 检查门槛为零，仅用于重建这些产物。merge_all 的正式要求不受影响。
-
-## 5. Verdi 覆盖率打开方式
-
-所有 Verdi 覆盖率目标载入 line、condition、branch、FSM、toggle、assert 和 group metric，并使用 group ratio。run_verdi_cov.sh 在缺少配置文件时创建 build/verif/verdi_cov/vdCov.conf；调用方未传入 -guiConf 时，脚本自动使用该文件。
-
-打开跨 profile raw union：
-
-    make -f verif/Makefile merge-all-verdi
-
-该目标打开 build/verif/coverage/merge_all/pipeline_matrix.vdb，载入该次合并生成的 build/verif/coverage/merge_all/owned_soc.cm_hier，不载入 waiver。
-
-打开 p4 的 SoC waived view：
-
-    make -f verif/Makefile merge-soc-verdi \
-      PIPELINE_STAGES=4 \
-      VERIF_BUILD_ROOT=$PWD/build/verif/pipelines/p4
-
-打开 p4 的 SoC raw view：
-
-    make -f verif/Makefile merge-soc-raw-verdi \
-      PIPELINE_STAGES=4 \
-      VERIF_BUILD_ROOT=$PWD/build/verif/pipelines/p4
-
-SoC 直接命令示例。将 p5 替换为目标 profile：
-
-    verif/scripts/run_verdi_cov.sh -cov \
-      -covdir "$PWD/build/verif/pipelines/p5/coverage/module_system/module_system_union_rv32_single.vdb" \
-      -metric line -metric cond -metric branch -metric fsm -metric tgl \
-      -metric assert -metric group -group ratio \
-      -guiConf "$PWD/build/verif/verdi_cov/vdCov.conf" \
-      -hier "$PWD/build/verif/pipelines/p5/coverage/module_system/owned_soc.cm_hier" \
-      -elfilelist "$PWD/build/verif/pipelines/p5/coverage/module_system/soc_line_waivers.elfilelist" \
-      -excl_propagation \
-      -excl_strict
-
-启动记录 build/verif/verdi_cov/vdCovLog/vdCov.cmd 应包含全部 metric 和 group ratio 选项。查看结果时应同时检查 Total Coverage Summary、Total Module Definition Coverage Summary、相应 manifest 和 owned_soc_hierarchy.json。
-
-## 6. 验证结果总结
-
-### 6.1 程序与组合测试结果
-
-下表只记录当前源码与当前 RTL 的实际执行结果。构建与 Spike 列统计唯一程序或编译组合；当前 RTL 列统计 p3、p4、p5 三种配置的实际执行次数。随机指令集合包含 42 类程序和每类两个固定种子，84 个程序均由 `deps/software-level/bin/gcc_open` 编译，分别在 Spike 和当前 p3、p4、p5 Verilator 整核模型上执行，并完成八个架构签名字逐字对照。VCS/VDB 采集使用相同的 84 个程序清单，覆盖率结果仍以第 6.3 节规定的最终合并数据库为准。
-
-| 测试集合 | 构建与 Spike | 当前 RTL 执行 | 当前状态 |
-| --- | --- | --- | --- |
-| riscv-dv 随机指令程序 | 84/84 通过 | 252/252 通过 | RV32 与 RV64 各 21 类程序分别运行两个固定种子，在 p3、p4、p5 均完成 8/8 架构签名字对照 |
-| 排序编译组合 | 64/64 通过 | 2/192 通过 | 完整 RTL 执行尚未完成；已完成 p3、p5 的 O0 selection_sort，不能据此发布 64 项 RTL 通过结论 |
-| C 边界测试（固定 O2 配置） | 22/22 通过 | 66/66 通过 | 22 项在 p3、p4、p5 均完成程序内检查和成功 tohost 写入 |
-| C 边界测试（八种编译配置） | 168/168 通过 | 504/504 通过 | 21 项程序、八种编译配置和三种流水线配置全部完成 |
-| 自检汇编测试 | 30/30 通过 | 90/90 通过 | 30 项在 p3、p4、p5 均完成；三项 B 扩展程序使用独立功能配置 |
-
-本次 84 个随机程序的汇总文件为 `build/verif/riscv_dv_full_verilator_v2/summary.json`；Spike 日志、三个 profile 的 RTL 日志和逐项签名对照报告分别保存在同目录的 `spike`、`rtl` 和 `diff` 子目录。该结果确认当前 RTL 的程序功能，但不代替 Synopsys 覆盖率数据库。非自然对齐访问程序分别接受硬件正确完成访问或按当前配置进入异常处理程序；程序会检查所选方式的结果并在最终比较前统一可选行为的计数值。
-
-### 6.2 功能验证覆盖矩阵
-
-下表按当前设计支持的字长、指令集扩展和处理器功能汇总各类验证手段的检查深度。“完整检查”表示该手段覆盖该行列出的全部已实现操作并执行自动检查；“定向检查”表示该手段检查其中明确列出的操作；“随机检查”表示随机程序在多个指令和状态组合中执行该功能并对照八个架构签名字；“结果检查”表示该手段通过寄存器或存储器结果确认功能行为；“间接观察”表示该功能会在运行中被采样，但不是该手段的主要测试目标；“不适用”表示该手段不承担该功能的检查任务。设计未实现的浮点、向量、监管者模式、物理内存保护、调试和多核功能不列入验证对象。
-
-| 功能对象 | 指令集定向程序 | Spike 对照 | riscv-dv 随机指令程序 | 模块定向测试 | C/汇编程序 | 代码与功能覆盖 |
-| --- | --- | --- | --- | --- | --- | --- |
-| RV32I | 完整检查 | 完整检查 | 随机检查 | 完整检查 | 完整检查 | 待最终 VDB |
-| RV32M | 完整检查 | 完整检查 | 随机检查 | 完整检查 | 完整检查 | 待最终 VDB |
-| RV32A | 完整检查 | 完整检查 | 随机检查 | 完整检查 | 定向检查 | 待最终 VDB |
-| RV32C | 完整检查 | 完整检查 | 随机检查 | 完整检查：全部 16 位编码 | 定向检查 | 待最终 VDB |
-| RV32 Zba | 定向检查 | 完整检查 | 随机检查 | 完整检查 | 定向检查 | 待最终 VDB |
-| RV32 Zbb | 定向检查 | 完整检查 | 随机检查 | 完整检查 | 定向检查 | 待最终 VDB |
-| RV32 Zbs | 定向检查 | 完整检查 | 随机检查 | 完整检查 | 定向检查 | 待最终 VDB |
-| RV32 Zbc | 定向检查 | 完整检查 | 随机检查 | 完整检查 | 定向检查 | 待最终 VDB |
-| RV32 Zicsr | 完整检查 | 完整检查 | 随机检查 | 完整检查 | 定向检查 | 待最终 VDB |
-| RV32 Zifencei | 定向检查 | 完整检查 | 随机检查 | 定向检查 | 定向检查 | 待最终 VDB |
-| RV64I | 完整检查 | 完整检查 | 随机检查 | 定向检查 | 定向检查 | 待最终 VDB |
-| RV64M | 完整检查 | 完整检查 | 随机检查 | 完整检查：MUL、MULW、MULH、MULHSU、MULHU | 定向检查 | 待最终 VDB |
-| RV64A | 完整检查 | 完整检查 | 随机检查 | 定向检查 | 定向检查 | 待最终 VDB |
-| RV64C | 完整检查 | 完整检查 | 随机检查 | 完整检查：全部 16 位编码 | 定向检查 | 待最终 VDB |
-| RV64 Zba/Zbb/Zbs/Zbc | 完整检查 | 完整检查 | 随机检查 | 定向检查 | 定向检查 | 待最终 VDB |
-| RV64 Zicsr/Zifencei | 完整检查 | 完整检查 | 随机检查 | 定向检查 | 定向检查 | 待最终 VDB |
-| CSR、Trap 与中断返回 | 完整检查 | 完整检查 | 随机检查 | 完整检查 | 定向检查 | 待最终 VDB |
-| 分支预测与目标地址 | 结果检查 | 完整检查 | 随机检查 | 完整检查 | 完整检查 | 待最终 VDB |
-| 数据冒险与指令退休 | 完整检查 | 完整检查 | 随机检查 | 完整检查 | 完整检查 | 待最终 VDB |
-| 多执行单元完成顺序 | 结果检查 | 完整检查 | 随机检查 | 完整检查 | 完整检查 | 待最终 VDB |
-| LSU 队列与反压 | 结果检查 | 完整检查 | 随机检查 | 完整检查 | 完整检查 | 待最终 VDB |
-| LSU hot cache | 不适用 | 不适用 | 间接观察 | 完整检查 | 间接观察 | 待最终 VDB |
-| MMIO、CLINT、PLIC 与自研外设 | 间接观察 | 不适用 | 不适用 | 完整检查 | 完整检查 | 待最终 VDB |
-| Flush、异常恢复与程序计数器更新 | 完整检查 | 完整检查 | 随机检查 | 完整检查 | 完整检查 | 待最终 VDB |
-
-该矩阵覆盖当前设计支持的 RV32 与 RV64 字长以及全部已实现指令扩展。随机指令完整集合已经在 p3、p4、p5 上完成 252 次八字签名对照；代码与功能覆盖状态仍须由第 6.3 节规定的 Synopsys VDB、manifest 和 dashboard 确认，不能由 Verilator 运行结果替代。
-
-### 6.3 Synopsys 合并结果
-
-正式发布的 `merge_all` 必须使用 p3、p4、p5 的 raw VDB，在不加载 waiver 的条件下达到 owned hierarchy Total line 100%、Total Module Definition line 100% 和全部功能 group 实例 100%；每个 `merge_soc` 必须在合法的 profile-local waiver 后达到 line 100%。当前 Synopsys 工具执行尚未生成与当前源码一致的完整合并结果，因此下表不填写示例百分比，也不把 Verilator 的 `coverage.dat` 代替 VDB 结果。
-
-| 结果对象 | line | Module Definition line | 功能 group | waiver |
+| 功能对象 | 独立 ISA 程序 | 随机程序 | 模块、C 与汇编程序 | Spike 对照 |
 | --- | --- | --- | --- | --- |
-| merge_all | 由最终 `pipeline-coverage` dashboard 填入 | 由最终 `pipeline-coverage` dashboard 填入 | 由最终 `pipeline-coverage` dashboard 填入 | 不加载 |
-| merge_soc p3 | 由最终 `pipeline-coverage` dashboard 填入 | 不作为跨配置发布值 | 不使用 waiver | 仅参数关闭代码 |
-| merge_soc p4 | 由最终 `pipeline-coverage` dashboard 填入 | 不作为跨配置发布值 | 不使用 waiver | 仅参数关闭代码 |
-| merge_soc p5 | 由最终 `pipeline-coverage` dashboard 填入 | 不作为跨配置发布值 | 不使用 waiver | 仅参数关闭代码 |
+| RV32I | 无单独 ISA 程序 | arithmetic、rand、jump、loop、memory、machine mode | ALU、BRU、LSU、边界条件程序和基础汇编程序 | 适用程序比较八个程序结果校验字 |
+| RV32M | 无单独 ISA 程序 | arithmetic、rand | MUL/DIV case、`muldiv_edges`、M 扩展汇编 | 适用程序比较八个程序结果校验字 |
+| RV32A | `rv32a_selfcheck` | `rv32_amo` | EXU LSU 的 LR/SC 与 AMO 检查 | 比较八个程序结果校验字 |
+| RV32C | `rv32c_selfcheck` | `rv32_compressed`、`rv32_hint` | RVC 编码枚举、压缩取指流 | 比较八个程序结果校验字 |
+| RV32 Zba/Zbb/Zbs/Zbc | 无单独 ISA 程序 | `rv32_bitmanip` | EXU 位操作、`bitmanip_pressure`、位操作汇编 | 适用程序比较八个程序结果校验字 |
+| RV32 Zicsr | 无单独 ISA 程序 | `rv32_csr`、`rv32_invalid_csr`、machine mode、interrupt | CSR、CLINT、异常 C/汇编程序 | 适用程序比较八个程序结果校验字 |
+| RV32 Zifencei | 无单独 ISA 程序 | `rv32_fence`、`rv32_no_fence` | BRU/IFU 恢复 case、FENCE 汇编 | 适用程序比较八个程序结果校验字 |
+| RV64I | `rv64i_zicsr_zifencei_selfcheck` | arithmetic、rand、jump、loop、load/store、machine mode | RV64 参数模块和程序内检查 | 比较八个程序结果校验字 |
+| RV64M | `rv64m_selfcheck` | arithmetic、rand | `mul_rv64`、`mul_rv64_segmented` | 比较八个程序结果校验字 |
+| RV64A | `rv64a_selfcheck` | `rv64_amo` | EXU LSU 原子访问检查 | 比较八个程序结果校验字 |
+| RV64C | `rv64c_selfcheck` | `rv64_compressed`、`rv64_hint` | `rvc_rv64` 编码枚举 | 比较八个程序结果校验字 |
+| RV64 Zba/Zbb/Zbs/Zbc | `rv64_bitmanip_selfcheck` | `rv64_bitmanip` | 程序内位操作检查 | 比较八个程序结果校验字 |
+| RV64 Zicsr/Zifencei | `rv64i_zicsr_zifencei_selfcheck` | CSR、invalid CSR、fence、no-fence、machine mode、interrupt | 程序内 CSR、异常和 FENCE.I 检查 | 比较八个程序结果校验字 |
 
-## 7. 复现命令与结果位置
+## 6. Test case list
 
-模块级与系统级矩阵：
+### 6.1 模块级 case
 
-    make -f verif/Makefile pipeline-module-coverage PARALLEL_JOBS=$(nproc)
-    make -f verif/Makefile pipeline-system-coverage PARALLEL_JOBS=$(nproc)
-    make -f verif/Makefile pipeline-soc-reference-coverage PARALLEL_JOBS=$(nproc)
+| 功能组 | Case ID | 检查内容 |
+| --- | --- | --- |
+| 基础单元 | `module/unit/alkaid_gpr_test`、`module/unit/alkaid_rvc_test`、`module/unit/alkaid_plic_arbiter_test` | GPR 双读口与 x0、RV32C 解压缩、PLIC 优先级 |
+| 乘法参数 | `module/special/mul_rv64`、`module/special/mul_rv64_segmented`、`module/special/mul_area_recovery`、`module/special/mul_rv32_single` | RV64 迭代/分段乘法、RV32 面积优先/单周期乘法 |
+| EXU、RVC 与计数 | `module/special/rvc_rv64`、`module/special/exu_feature`、`module/special/exu_lsu_state_recovery`、`module/special/perf_probe` | 压缩编码、执行扩展、LSU 复位恢复、MUL/LSU 事件计数 |
+| 单项诊断 | `module/special/exu_zbc_p3`、`module/special/ifu_enhanced_recovery_verilator` | p3 Zbc 完成编号、增强取指恢复逐周期检查；不进入批量覆盖率任务 |
+| 调度、相关与写回 | `module/directed/reg_wb_fifo`、`module/directed/dispatch_pipe`、`module/directed/dispatch`、`module/directed/dispatch_hot_cache`、`module/directed/hdu` | FIFO、源操作数保持、执行选择、hot-cache 等待和相关状态 |
+| 取指与预测 | `module/directed/ifu_axi_master`、`module/directed/sbpu`、`module/directed/enhanced_bpu`、`module/directed/ifu_c_stream`、`module/directed/ifu_enhanced_recovery`、`module/directed/recovery_interface` | AXI 取指、基础/增强预测、压缩流和恢复接口 |
+| AXI/APB 与缓存 | `module/directed/axi2apb`、`module/directed/axi_buffer_cache`、`module/directed/axi_buffer_cache_overlap` | APB 等待/错误、缓存命中/缺失/替换和重叠读缺失 |
+| AXI 互连参数 | `module/directed/axi_interconnect`、`module/directed/axi_interconnect_p2`、`module/directed/axi_interconnect_m1_p0_order`、`module/directed/axi_interconnect_m1_p1_order`、`module/directed/axi_interconnect_m1_p2_order` | 默认/两级缓冲和 M1 零至两级时的 DMEM/APB 读写次序 |
+| 中断与外设 | `module/directed/clint_mmio`、`module/directed/plic_mmio`、`module/directed/jyd_perip` | CLINT、PLIC 和自研 APB 外设寄存器访问 |
+| 存储与通用 RTL | `module/directed/gnrl_ram_axi`、`module/directed/owned_leaf`、`module/directed/pdram_axi`、`module/directed/simple_axi_ram` | AXI RAM、FIFO、计数器、时钟门控、伪双端口 RAM 和简化 AXI RAM |
 
-三个 profile 使用独立构建根，采集任务由 Python 协调程序统一调度；`PARALLEL_JOBS` 默认取主机 CPU 数，可按 VCS 许可证数量下调。每个 case 使用独立编译目录和 VDB 目录，系统程序使用不同运行名称，SoC 产品合并和跨 profile 原始合并在采集完成后执行。
+### 6.2 整核 case
 
-完整 p3、p4、p5 采集与两类合并：
+整核 registry 包含 42 类 riscv-dv 随机程序和八项执行活动检查，共 50 个逻辑 case、150 个单 seed/profile 展开条目。完整回归对 42 类随机程序使用两个 seed，因此系统任务为 252 个随机程序加 24 个活动检查，共 276 项。八项活动检查为 `alkaid_ifu_test`、`alkaid_idu_test`、`alkaid_dispatch_test`、`alkaid_alu_test`、`alkaid_muldiv_test`、`alkaid_lsu_test`、`alkaid_csr_clint_test` 和 `alkaid_wbu_test`。
 
-    make -f verif/Makefile pipeline-coverage PARALLEL_JOBS=$(nproc)
+### 6.3 访存参数 case
 
-仅重新执行已有 profile 结果的两类合并：
+`verif/tb_conf/memory_path_cases.json` 定义十项整核访存压力 case。前九项适用于 p3、p4、p5，hot-cache 组合只适用于 p5，因此完整计划共有 28 项。
 
-    make -f verif/Makefile merge-soc-existing PARALLEL_JOBS=$(nproc)
-    make -f verif/Makefile merge-all-existing PARALLEL_JOBS=$(nproc)
+| Case | DTCM 读数据寄存 | M0 级数 | M1 级数 | LSU hot cache |
+| --- | ---: | ---: | ---: | --- |
+| `dtcm_response_default` | 0 | 0 | 0 | 关闭 |
+| `dtcm_response_registered` | 1 | 0 | 0 | 关闭 |
+| `m0_pingpong_stage1` | 0 | 1 | 0 | 关闭 |
+| `m0_pingpong_stage2` | 0 | 2 | 0 | 关闭 |
+| `m1_pingpong_stage1` | 0 | 0 | 1 | 关闭 |
+| `m1_pingpong_stage2` | 0 | 0 | 2 | 关闭 |
+| `pingpong_m0s1_m1s2` | 0 | 1 | 2 | 关闭 |
+| `pingpong_m0s2_m1s1` | 0 | 2 | 1 | 关闭 |
+| `dtcm_registered_pingpong_stage2` | 1 | 2 | 2 | 关闭 |
+| `hot_cache_pingpong_stage1`，仅 p5 | 0 | 1 | 1 | 深度 64、1 way |
 
-仅重建已有 SoC union VDB 的 waiver 产物，例如 p3：
+### 6.4 程序 case 规模
 
-    make -f verif/Makefile module-system-waiver-refresh \
-      PIPELINE_STAGES=3 \
-      VERIF_BUILD_ROOT=$PWD/build/verif/pipelines/p3
+| 集合 | 逻辑规模 | p3/p4/p5 任务数 | 主要检查 |
+| --- | ---: | ---: | --- |
+| ISA 定向程序 | 7 个 | 21 | 程序内结果、tohost、Spike 八个程序结果校验字 |
+| 固定 O2 边界条件程序 | 22 个 | 66 | 算术、控制、相关、CSR、异常和访存 |
+| 汇编程序 | 39 个 | 117 | 基础指令、M/B 扩展、FENCE、异常、相关和非自然对齐访问 |
+| 排序编译组合 | 8 算法 × 8 配置 | 192 | 91 组内部检查、tohost、Spike 八个程序结果校验字 |
+| 边界条件编译组合 | 21 程序 × 8 配置 | 504 | 编译选项改变后的完整执行结果 |
+| 补充 C 程序 | 4 个 | 12 | ALU/branch、CSR、访存相关、位操作 |
+| x0 提交编号程序 | 1 个，仅 p4/p5 | 2 | x0 抑制、非零目的寄存器提交编号和结果 |
 
-单 profile 的随机指令与指令集定向程序回归：
+### 6.5 回归计划
 
-    make -f verif/Makefile riscv-dv-system-coverage \
-      PIPELINE_STAGES=5 \
-      VERIF_BUILD_ROOT=$PWD/build/verif/pipelines/p5
+| Make 目标 | 任务组成 | 当前任务数 |
+| --- | --- | ---: |
+| `run_regression` | 111 模块 + 28 访存 + 276 系统 + 914 程序 | 1329 |
+| `run_regression_cov` | 完整功能回归 + 3 SoC reference + 7 合并任务 | 1339 |
+| `run_regression_cov_min` | 111 模块 + 28 访存 + 150 系统 + 218 程序 + 3 SoC reference + 7 合并任务 | 517（p3 171、p4 172、p5 173） |
 
-    make -f verif/Makefile program-isa \
-      PIPELINE_STAGES=5 \
-      VERIF_BUILD_ROOT=$PWD/build/verif/pipelines/p5
+`run_regression_cov_min` 保留全部正式模块 case、全部访存参数 case、42 类随机程序的第一个 seed、八项整核活动检查、22 个固定 O2 边界条件程序、39 个汇编程序、七个 ISA 程序、四个补充 C 程序、p4/p5 的 x0 提交编号程序和全部合并任务。它删除第二个随机 seed、排序编译组合和 21 个边界条件程序的八编译配置组合。精简入口只减少重复稳定性项目，覆盖率要求与完整入口相同。
 
-三个 profile 的程序矩阵：
+## 7. 覆盖率方法与合并规则
 
-    make -f verif/Makefile program-compiler-matrix-pipelines
+### 7.1 覆盖率设置
 
-每个 profile 的主要证据文件位于 build/verif/pipelines/p{3,4,5}：
+VCS 编译与仿真启用 `line+cond+branch+fsm+tgl+assert`，并使用 `-cm_instr strict_check`。功能覆盖来自整核 testbench 和部分模块 testbench 的 SystemVerilog covergroup。Verilator 的 `coverage.dat` 与 Synopsys VDB 分别处理，不互相合并，也不能用 Verilator 百分比代替正式 VDB 结果。
 
-- riscv_dv/regression/manifest.json 和 diff/：随机指令测试和 Spike 对照记录；
-- programs/：指令集定向、排序、C 边界和汇编程序的 manifest、ELF、日志和 VDB；
-- coverage/module_system/manifest.json：SoC raw/waived 报告与 waiver 审计；
-- coverage/module_system/manifest_multi.json：multi VDB 输入与合并记录；
-- coverage/module_system/owned_soc.cm_hier 和 owned_soc_hierarchy.json：profile 动态 RTL 范围；
-- coverage/module_system/owned_soc_import_roots.json：SoC VDB 的 RTL 导入记录；
-- coverage/module_cases/manifest.json：当前 profile 正式模块 case 的结果清单；各 case 子目录保存 compile VDB、test VDB、日志和 URG 报告。
+### 7.2 `merge_all`
 
-跨 profile 的正式证据位于 build/verif/coverage/merge_all：
+`merge_all` 将 p3、p4、p5 的 `module_system_multi.vdb` 通过 URG `code_union` 合并为 `build/verif/coverage/merge_all/pipeline_matrix.vdb`。该结果不载入 `.el`、`.elfilelist`、`-excl_propagation` 或 `-excl_strict`，不允许使用 waiver。参数关闭的代码必须由其他适用配置执行；普通 RTL line 若未命中，即使不属于某个功能 feature，也必须由 coverage case 补齐。
 
-- manifest.json：p3、p4、p5 输入与合并信息；
-- owned_soc.cm_hier 和 owned_soc_hierarchy.json：动态 RTL 范围；
-- raw_multi_soc_waiver_audit.json：产品参数关闭源码行在 raw multi VDB 中的执行记录；
-- report_line/dashboard.txt：module-definition line 报告；
-- report_multi/dashboard.txt：功能组和 multi 代码覆盖报告。
+发布目标为动态自研 RTL 范围的 Total line 100%、Total Module Definition line 100% 和全部功能组实例 100%。合并程序还检查 p3/p4/p5 输入 VDB、源码摘要、程序清单、case 通过状态、自研模块声明和层次文件。`manifest.json`、`owned_soc_hierarchy.json`、`report_line/dashboard.txt` 与 `report_multi/dashboard.txt` 必须来自同一次合并。
 
-本报告规定的用例、合并规则和产物位置与本次 manifest、VDB 和 dashboard 一起构成发布验证记录。
+### 7.3 `merge_soc` 与 waiver
+
+`merge_soc` 只考察某一个产品 profile。waiver 仅用于该 profile 因固定参数而无法启用的 RTL 对象，不能用于可由软件执行的功能、测试失败、缺失 VDB、整模块、整文件或功能组。每个排除项必须记录源码行、参数关闭原因、补充 case 和其他适用配置中的执行记录。
+
+同一源码行如果同时存在 line、condition、branch、FSM、toggle 或 assertion 对象，生成程序为实际存在的每种 metric 生成独立 `.el`，并统一写入 `soc_line_waivers.elfilelist`。因此被合法排除的源码行会同时处理该行的其他已存在 metric。功能 group 不使用 waiver。应用合法记录后，每个 `merge_soc` 的 line 目标为 100%；该结果不改变 `merge_all` 的 raw 统计。
+
+### 7.4 Verdi 查看
+
+Verdi 目标同时打开 line、condition、branch、FSM、toggle、assertion 和 group，并使用 `build/verif/verdi_cov/vdCov.conf`。`merge-all-verdi` 打开 raw `merge_all` VDB；`merge-soc-verdi` 打开应用排除文件后的单 profile VDB；`merge-soc-raw-verdi` 打开未应用排除文件的单 profile VDB。查看时必须同时检查层次、Total Coverage Summary、Total Module Definition Coverage Summary、Total Groups Coverage Summary 和对应 manifest。
+
+## 8. 当前验证结果
+
+### 8.1 执行状态
+
+当前结果尚不满足发布条件。完整覆盖率回归任务计划为 1339 项，已有状态文件仍记录 413 项 PASS、6 项 FAIL，执行未完成；这六项失败为 p3、p4、p5 的 `bubble_sort` 在 O0 和 O1 配置下的任务。精简覆盖率回归任务计划为 517 项，状态文件记录 241 项 PASS、12 项 FAIL，其余任务尚未执行；未完成记录不能作为当前设计结论。由于任务计划没有全部完成，这两个状态都不能报告 all pass。
+
+十项访存参数配置的现有独立记录为 p3 9/9、p4 9/9、p5 10/10，共 28/28 PASS；这些记录确认指定访存压力程序在相应配置下完成，但不能替代完整回归和最终覆盖率合并。
+
+### 8.2 覆盖率状态
+
+当前没有可用于发布的最终 `merge_all` 或 `merge_all_min` manifest 与 dashboard，因此不能报告 line、module-definition line 或功能覆盖率已经达到 100%。每个 `merge_soc` 的最终 line 结果也必须等待相同输入摘要下的单 profile 合并完成后填写。覆盖率收集完成前，本报告只记录目标、流程和执行进度，不填写推测百分比。
+
+### 8.3 发布要求
+
+发布前必须同时满足：1329 项完整功能任务全部 PASS；覆盖率回归中的 SoC reference 和全部合并任务 PASS；`merge_all` 不使用 waiver 且 Total line、Total Module Definition line、全部功能组实例均为 100%；每个 `merge_soc` 只使用合法参数排除记录且 line 为 100%；所有 manifest 的输入摘要与当前 RTL、程序、配置和运行程序一致。
+
+## 9. 复现命令与结果位置
+
+列出和运行单项 case：
+
+```bash
+make -f verif/Makefile list_case
+make -f verif/Makefile run_case 3001
+make -f verif/Makefile run_case p5/module/directed/axi2apb
+```
+
+运行完整功能回归、完整覆盖率回归和精简覆盖率回归：
+
+```bash
+make -f verif/Makefile run_regression REGRESSION_STAGES='3 4 5' PARALLEL_JOBS=$(nproc)
+make -f verif/Makefile run_regression_cov REGRESSION_STAGES='3 4 5' PARALLEL_JOBS=$(nproc)
+make -f verif/Makefile run_regression_cov_min REGRESSION_STAGES='3 4 5' PARALLEL_JOBS=$(nproc)
+```
+
+在输入摘要未变化时从失败或中断位置继续：
+
+```bash
+make -f verif/Makefile run_regression REGRESSION_STAGES='3 4 5' PARALLEL_JOBS=$(nproc) REGRESSION_RESUME=1
+make -f verif/Makefile run_regression_cov REGRESSION_STAGES='3 4 5' PARALLEL_JOBS=$(nproc) REGRESSION_RESUME=1
+make -f verif/Makefile run_regression_cov_min REGRESSION_STAGES='3 4 5' PARALLEL_JOBS=$(nproc) REGRESSION_RESUME=1
+```
+
+打开覆盖率结果：
+
+```bash
+make -f verif/Makefile merge-all-verdi
+make -f verif/Makefile merge-soc-verdi PIPELINE_STAGES=5 VERIF_BUILD_ROOT=$PWD/build/verif/pipelines/p5
+make -f verif/Makefile merge-soc-raw-verdi PIPELINE_STAGES=5 VERIF_BUILD_ROOT=$PWD/build/verif/pipelines/p5
+```
+
+每个完整 profile 的主要结果位于 `build/verif/pipelines/p{3,4,5}`。随机程序与 Spike 对照记录位于 `riscv_dv/regression`，程序结果位于 `programs`，访存参数结果位于 `coverage/memory_path_cases`，模块结果位于 `coverage/module_cases`，单 profile 合并结果位于 `coverage/module_system`。跨 profile 正式结果位于 `build/verif/coverage/merge_all`，精简覆盖率结果位于 `build/verif/pipelines_cov_min/p{3,4,5}` 和 `build/verif/coverage/merge_all_min`。

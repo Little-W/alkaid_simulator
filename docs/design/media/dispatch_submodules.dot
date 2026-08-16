@@ -1,0 +1,34 @@
+digraph DispatchSubmodules {
+  graph [rankdir=TB, bgcolor="white", pad="0.25", nodesep="0.42", ranksep="0.66", dpi=210, splines=polyline, fontname="Source Han Sans CN", fontsize=24, label="Dispatch 子模块连接关系", labelloc=t];
+  node [shape=box, style="rounded,filled", fillcolor="#F7F8FA", color="#3F4A54", penwidth=1.4, margin="0.2,0.13", fontname="Source Han Sans CN", fontsize=18];
+  edge [color="#44515C", penwidth=1.4, arrowsize=0.8, fontname="Source Han Sans CN", fontsize=18];
+
+  idu [label="IDU 译码结果", fillcolor="#EAF2F8"];
+  wait [label="当前指令 / 单项等待槽\n三级与五级可保存"];
+  gpr [label="GPR\nrs1 / rs2 数据"];
+  hdu [label="HDU\n4 个 commit id 槽位\nRAW、WAW 与结构检查", fillcolor="#FFF4E5"];
+  select [label="发射选择\n操作数来源与 commit id"];
+  logic [label="dispatch_logic\n执行控制、访存地址、跳转目标"];
+  hot [label="LSU L0 Cache\n标签与有效位"];
+  pipe [label="dispatch_pipe\n四级/五级寄存，三级直通", fillcolor="#E8F5E9"];
+  exu [label="EXU", fillcolor="#EAF2F8"];
+  wb [label="WBU 完成反馈"];
+  bypass [label="EXU 局部旁路状态"];
+
+  {rank=same; wb; bypass;}
+  {rank=same; idu; hdu;}
+  {rank=same; gpr; select;}
+  {rank=same; hot; logic;}
+
+  idu -> wait;
+  wait -> select;
+  gpr -> select;
+  hdu -> select [dir=both, label="依赖与分配"];
+  wb -> hdu [label="释放\ncommit id"];
+  bypass -> hdu [label="结果\n已就绪"];
+  select -> logic;
+  hot -> logic [label="加载命中"];
+  logic -> pipe;
+  pipe -> exu;
+  wb -> wait [label="等待项唤醒"];
+}

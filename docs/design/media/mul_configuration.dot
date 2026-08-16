@@ -1,0 +1,31 @@
+digraph MulConfiguration {
+  graph [rankdir=TB, bgcolor="white", pad="0.22", nodesep="0.55", ranksep="0.66", dpi=180, fontname="Source Han Sans CN", fontsize=30, label="MUL 配置结构与结果保持", labelloc=t, newrank=true];
+  node [shape=box, style="rounded,filled", fillcolor="#F7F8FA", color="#3F4A54", penwidth=1.8, margin="0.22,0.16", fontname="Source Han Sans CN", fontsize=25];
+  edge [color="#44515C", penwidth=1.7, arrowsize=0.9, fontname="Source Han Sans CN", fontsize=23];
+
+  request [label="MUL 请求\n操作数、子操作、目的寄存器与 commit id", fillcolor="#EAF2F8"];
+  select [label="处理器数据宽度与流水线配置选择", shape=diamond, fillcolor="#FFF4E5"];
+
+  rv32_stage3 [label="三级 RV32\n33 位符号扩展完整乘法\n时钟沿登记低半或高半结果", fillcolor="#E8F5E9"];
+  rv32_area [label="四级或五级 RV32\nLSU L0 Cache 关闭\n按 16 位操作数片段逐次计算四次\n独立低位快速计算级", fillcolor="#E8F5E9"];
+  rv32_segmented [label="四级或五级 RV32\nLSU L0 Cache 打开\n寄存分段部分积\n一项普通乘法请求暂存", fillcolor="#E8F5E9"];
+  rv64_iter [label="RV64\n按 16 位操作数片段逐次计算十六次\nMULW 单独计算低 32 位", fillcolor="#E8F5E9"];
+
+  normal_hold [label="普通乘法结果保持\n等待 WBU 接收", fillcolor="#F3E5F5"];
+  zbc [label="Zbc 无进位乘法\n按 4、8 或 16 位分段迭代\n独立保存运算状态与结果", fillcolor="#E8F5E9"];
+  response [label="MUL 写回输出\n写回数据、目的寄存器与 commit id", fillcolor="#EAF2F8"];
+
+  request -> select;
+  select -> rv32_stage3 [label="三级且 RV32"];
+  select -> rv32_area [label="四级或五级，RV32\nLSU L0 Cache 关闭"];
+  select -> rv32_segmented [label="四级或五级，RV32\nLSU L0 Cache 打开"];
+  select -> rv64_iter [label="RV64"];
+
+  rv32_stage3 -> normal_hold;
+  rv32_area -> normal_hold;
+  rv32_segmented -> normal_hold;
+  rv64_iter -> normal_hold;
+  request -> zbc [label="Zbc 指令"];
+  normal_hold -> response;
+  zbc -> response;
+}

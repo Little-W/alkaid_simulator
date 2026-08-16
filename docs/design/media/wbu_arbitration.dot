@@ -1,0 +1,37 @@
+digraph WbuArbitration {
+  graph [rankdir=TB, bgcolor="white", pad="0.22", nodesep="0.34", ranksep="0.46", dpi=210, splines=spline, fontname="Source Han Sans CN", fontsize=24, label="WBU（写回单元）结果仲裁结构", labelloc=t];
+  node [shape=box, style="rounded,filled", fillcolor="#F7F8FA", color="#3F4A54", penwidth=1.4, margin="0.18,0.12", fontname="Source Han Sans CN", fontsize=18];
+  edge [color="#44515C", penwidth=1.3, arrowsize=0.78, fontname="Source Han Sans CN", fontsize=18];
+
+  sources [label="执行结果与分配信息输入\nALU、LSU、MUL、DIV 与 CSR 执行单元\n提供完成结果\nDispatch 提供目的寄存器与\ncommit id 分配信息\n地址修正或异常抑制尚未写入\n最新 commit id 表的分配", fillcolor="#EAF2F8"];
+  choose [shape=diamond, label="按流水线级数\n选择仲裁结构", fillcolor="#F3E5F5", margin="0.13,0.08"];
+  sources -> choose;
+
+  subgraph cluster_three {
+    graph [label="三级配置", color="#6B879E", penwidth=1.3, style="rounded", fontname="Source Han Sans CN", fontsize=24, margin=14];
+    three_hold [label="一项 ALU 结果暂存\nALU 与多周期结果同时完成时\n保存 ALU 结果", fillcolor="#FFF4E5"];
+    three_select [label="固定优先级\nLSU ＞ MUL ＞ DIV ＞ CSR\n＞ ALU 暂存 ＞ ALU 直通"];
+    three_check [label="按 commit id 查询 HDU\n（数据冒险检查单元）\n取得目的寄存器与架构有效状态\n冲刷结果仍报告完成，\n但不写通用寄存器", fillcolor="#FDECEC"];
+
+    three_hold -> three_select -> three_check;
+  }
+
+  subgraph cluster_deep {
+    graph [label="四级和五级配置", color="#8A7AA3", penwidth=1.3, style="rounded", fontname="Source Han Sans CN", fontsize=24, margin=14];
+    deep_hold [label="冲突结果暂存\nMUL 使用一项先进先出暂存\nALU 使用两项先进先出暂存\n均支持同拍取出与写入", fillcolor="#FFF4E5"];
+    deep_select [label="固定优先级\nLSU ＞ MUL 暂存 ＞ ALU 暂存\n＞ ALU 直通 ＞ MUL 直通\n＞ DIV ＞ CSR"];
+    deep_check [label="最新 commit id 检查\n每个通用寄存器保存最新 commit id\nLSU 使用两份并行查询副本\n较早结果仍报告完成，\n但不写通用寄存器", fillcolor="#FDECEC"];
+
+    deep_hold -> deep_select -> deep_check;
+  }
+
+  choose -> three_hold [label="三级"];
+  choose -> deep_hold [label="四级或五级"];
+
+  wb_reg [label="写回流水寄存器\n寄存来源编号、目的寄存器、commit id、\n写使能及各路候选数据\n下一拍按来源编号选择写回数据", fillcolor="#E8F5E9"];
+  three_check -> wb_reg;
+  deep_check -> wb_reg;
+
+  outputs [label="写回输出\n通用寄存器（GPR）单写端口：\n写地址、写数据与写使能\n完成反馈：完成有效与 commit id，\n用于释放数据冒险检查单元槽位\nCSR 状态写端口独立寄存，\n不产生通用寄存器结果时可同时更新", fillcolor="#EAF2F8"];
+  wb_reg -> outputs;
+}

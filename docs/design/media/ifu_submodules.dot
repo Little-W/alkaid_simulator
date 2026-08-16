@@ -1,0 +1,26 @@
+digraph IfuSubmodules {
+  graph [rankdir=TB, bgcolor="white", pad="0.25", nodesep="0.5", ranksep="0.68", dpi=210, splines=polyline, fontname="Source Han Sans CN", fontsize=24, label="IFU 子模块连接关系", labelloc=t];
+  node [shape=box, style="rounded,filled", fillcolor="#F7F8FA", color="#3F4A54", penwidth=1.4, margin="0.2,0.13", fontname="Source Han Sans CN", fontsize=18];
+  edge [color="#44515C", penwidth=1.4, arrowsize=0.8, fontname="Source Han Sans CN", fontsize=18];
+
+  ctrl [label="中断、BRU 与暂停控制", fillcolor="#F3E5F5"];
+  ifetch [label="ifu_ifetch\n程序计数器与请求地址"];
+  axi [label="ifu_axi_master\n请求及返回信息对齐"];
+  cstream [label="ifu_c_stream\n半字整理与解压"];
+  pipe [label="ifu_pipe\n取指到译码寄存边界", fillcolor="#E8F5E9"];
+  idu [label="IDU", fillcolor="#EAF2F8"];
+  bpu [label="基础 BPU / 增强 BPU\n方向、目标与训练状态", fillcolor="#FFF4E5"];
+  m0 [label="M0 AXI4-Lite\nICache", fillcolor="#EAF2F8"];
+
+  {rank=same; axi; m0;}
+
+  ctrl -> ifetch [label="地址优先级", constraint=false];
+  bpu -> ifetch [label="预测方向与目标"];
+  ifetch -> axi [label="请求 PC"];
+  axi -> m0 [dir=both, label="AR / R"];
+  axi -> cstream [label="指令、PC、有效位"];
+  cstream -> pipe [label="统一 32 位指令"];
+  pipe -> idu [label="指令与预测字段"];
+  axi -> bpu [label="查询 PC 与指令", constraint=false];
+  ctrl -> bpu [label="执行结果训练"];
+}

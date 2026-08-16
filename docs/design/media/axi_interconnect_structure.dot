@@ -1,0 +1,64 @@
+digraph axi_interconnect_structure {
+    graph [
+        rankdir=TB,
+        bgcolor="white",
+        pad="0.18",
+        nodesep="0.42",
+        ranksep="0.58",
+        dpi=210,
+        splines=polyline,
+        fontname="Noto Sans CJK SC",
+        fontsize=24,
+        label="AXI4-Lite 互连结构",
+        labelloc=t
+    ];
+    node [
+        shape=box,
+        style="rounded,filled",
+        color="#43515d",
+        penwidth=1.4,
+        fontname="Noto Sans CJK SC",
+        fontsize=18,
+        margin="0.15,0.09"
+    ];
+    edge [
+        color="#52616d",
+        penwidth=1.25,
+        arrowsize=0.7,
+        fontname="Noto Sans CJK SC",
+        fontsize=18
+    ];
+
+    m0 [label="M0 取指主接口\n仅读 AR、R 通道", fillcolor="#e9f1f8"];
+    m1 [label="M1 数据主接口\nAW、W、B、AR、R 通道", fillcolor="#e9f1f8"];
+    arb [label="IMEM 读仲裁\nM1 数据访问优先\nM0 响应 FIFO 保持返回次序", fillcolor="#fff2df"];
+    decode [label="M1 地址解码\n分别记录 R、W、B 目标选择\n未完成事务计数保持响应归属", fillcolor="#fff2df"];
+    imem [label="IMEM\n指令存储器", fillcolor="#e8f3e8"];
+    dmem [label="DMEM\n数据存储器", fillcolor="#e8f3e8"];
+    dm [label="DM 预留接口\nSoC 顶层未连接", fillcolor="#f5f5f5"];
+    apb [label="AXI2APB 桥\n8 个 APB 外设槽位", fillcolor="#f4edf8"];
+    clint [label="CLINT\nMMIO 寄存器", fillcolor="#f4edf8"];
+    plic [label="PLIC\nMMIO 寄存器", fillcolor="#f4edf8"];
+
+    {rank=same; m0; m1;}
+    {rank=same; arb; decode;}
+    {rank=same; imem; dmem;}
+    {rank=same; dm; apb;}
+    {rank=same; clint; plic;}
+
+    imem -> dm [style=invis, weight=12];
+    dmem -> apb [style=invis, weight=12];
+    dm -> clint [style=invis, weight=12];
+    apb -> plic [style=invis, weight=12];
+
+    m0 -> arb [label="取指读请求"];
+    m1 -> arb [label="IMEM 读请求"];
+    arb -> imem [label="共享读通道"];
+    m1 -> decode [label="读写请求"];
+    decode -> imem;
+    decode -> dmem;
+    decode -> dm [constraint=false];
+    decode -> apb [constraint=false];
+    decode -> clint [constraint=false];
+    decode -> plic [constraint=false];
+}

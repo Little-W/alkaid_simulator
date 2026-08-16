@@ -1,0 +1,21 @@
+digraph LsuAmoState {
+  graph [rankdir=TB, bgcolor="white", pad="0.25", nodesep="0.65", ranksep="0.62", dpi=210, splines=spline, fontname="Source Han Sans CN", fontsize=24, label="LSU 原子操作状态机", labelloc=t];
+  node [shape=box, style="rounded,filled", fillcolor="#F7F8FA", color="#36454F", penwidth=1.5, margin="0.22,0.14", fontname="Source Han Sans CN", fontsize=18];
+  edge [color="#36454F", penwidth=1.4, arrowsize=0.85, fontname="Source Han Sans CN", fontsize=18];
+
+  idle [label="AMO_IDLE\n普通访问全部空闲", fillcolor="#EAF2F8"];
+  ar [label="AMO_AR\n发出读地址"];
+  r [label="AMO_R\n等待读数据"];
+  aw [label="AMO_AW\n分别等待 AW 与 W"];
+  b [label="AMO_B\n等待写响应"];
+  done [label="AMO_DONE\n输出结果与 commit id\n下一周期返回 AMO_IDLE", fillcolor="#E8F5E9"];
+
+  idle -> ar [label="LR 或 AMO 接受"];
+  ar -> r [label="AR 握手"];
+  r -> aw [label="AMO：R 握手\n计算新值"];
+  aw -> b [label="AW 与 W 均完成"];
+  b -> done [label="B 握手"];
+  r -> done [label="LR：R 握手\n建立保留", color="#2E7D32", fontcolor="#2E7D32", constraint=false];
+  idle -> aw [label="SC 成功\n清除保留", color="#B26A00", fontcolor="#8A5200", constraint=false];
+  idle -> done [label="SC 失败\n返回 1", color="#B26A00", fontcolor="#8A5200", constraint=false];
+}

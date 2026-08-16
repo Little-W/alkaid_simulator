@@ -1,0 +1,440 @@
+# RISC-V CPU 性能与验证报告
+
+## 1 验证目标与范围
+
+本章面向当前 CPU 设计，说明验证对象、验证环境、测试方法、测试用例和性能分析。验证覆盖三级、四级和五级流水线配置，以及 RV32、RV64、I、M、A、C、Zicsr、Zifencei、Zba、Zbb、Zbs 和 Zbc。模块级测试用于检查接口和状态控制，整核程序用于检查架构结果，覆盖率统计用于观察 RTL 与功能活动的执行范围。各项结论只引用同一次任务计划、日志、覆盖率数据库和结果清单一致的执行结果。
+
+### 1.1 流水线配置
+
+三个流水线配置分别完成 RTL 展开、编译、仿真和覆盖率采集，不共用编译数据库、测试数据库或整核程序镜像。下表在首次使用配置编号时定义其含义；后文的 P3、P4 和 P5 均指代此表所列流水线配置，而不表示未定义的功能档位。
+
+| 配置编号 | `REGRESSION_STAGES` | 主流水线 | 主要验证重点 | 默认构建目录 |
+|:--:|--:|:--|:--|:--|
+| P3 | 3 | 取指、译码-发射-执行、写回 | 合并执行级、紧凑型 HDU、单周期 RV32 MUL 和异常保持 | `build/verif/pipelines/p3` |
+| P4 | 4 | 取指、译码-发射、执行、写回 | 组合译码发射、局部旁路、异常目标地址保持和写回处理 | `build/verif/pipelines/p4` |
+| P5 | 5 | 取指、译码、发射、执行、写回 | 完整级间寄存器、局部旁路、地址生成和写回处理 | `build/verif/pipelines/p5` |
+
+表123 流水线验证配置
+
+### 1.2 验证范围
+
+验证范围包括 CPU 核、AXI4-Lite 互连、AXI2APB 转换、IMEM、DMEM、SoC 顶层组合逻辑和自研通用 RTL。外部外设 IP 核不计入自研 RTL 覆盖率，但外设子系统顶层、地址选择和中断接入仍由整核程序及相应模块测试检查。Cache 与乒乓缓存的专项设计和性能分析不纳入本章的验证结论。
+
+| 范围 | 主要对象 | 检查内容 |
+|:--|:--|:--|
+| CPU 前端 | IFU、基础 BPU、增强 BPU、IDU、压缩指令处理 | 取指请求、返回匹配、预测、地址修正、指令流整理和译码 |
+| 分发与执行 | Dispatch、HDU、ALU、BRU、MUL、DIV、LSU、CSR 执行单元、WBU、GPR | 数据冒险、发射、旁路、长延迟完成、写回和 x0 抑制 |
+| 中断与系统控制 | CLINT、PLIC、CSR、Ctrl | 机器模式异常、中断、`mret`、CSR 写入、MMIO 和中断优先级 |
+| 存储与总线 | AXI 互连、AXI2APB、IMEM、DMEM、通用 RAM/FIFO | AXI4-Lite 五通道握手、目标选择、读写顺序、APB 等待和存储器响应 |
+| SoC 顶层 | `alkaid_soc_top`、外设子系统顶层 | 时钟复位连接、地址空间、MMIO、程序镜像加载和外设中断接入 |
+
+表124 验证范围
+
+### 1.3 验证结果判定方式
+
+每项模块测试必须满足自检错误计数为零、断言无失败、规定的完成标志出现，并生成与该 case 对应的日志和覆盖率数据库。整核程序必须满足程序内部检查为零失败、`tohost` 成功写入、系统测试平台输出 `SYSTEM_CHECK_PASS`、程序计数器活性检查未超时，并在适用程序中通过 Spike 参考模型的八个 32 位签名字比较。覆盖率结果只有在任务状态、源码摘要、覆盖率数据库和合并报告来自同一次执行时才可用于统计。
+
+## 2 验证环境与方法
+
+### 2.1 验证环境结构
+
+专用验证环境位于 `verif`，由 Make 入口、JSON 测试配置、filelist、Python 调度程序、SystemVerilog 自检测试平台、裸机程序、Spike 参考模型、VCS、覆盖率合并工具 URG 和 Verdi 组成。测试用例（case）的适用流水线、编译参数、运行参数和检查器统一保存在 `verif/tb_conf`；Python 程序据此建立独立构建目录、执行任务、保存日志并写入任务状态。
+
+| 验证层次 | 主要组成 | 激励方式 | 自动检查 | 输出文件 |
+|:--|:--|:--|:--|:--|
+| 模块级 | 参数化 DUT、SystemVerilog 自检测试平台 | 端口事务、等待状态、错误响应、复位和冲刷 | 错误计数、断言、完成标志和功能覆盖组 | 编译数据库、测试数据库、日志、结果清单 |
+| 整核级 | `alkaid_system_tb_top`、SoC 存储模型、MMIO 模型 | ELF 镜像、流水线配置、指令集配置 | `tohost`、系统检查、程序计数器活性和模块活动 | 系统日志、覆盖率数据库、结果清单 |
+| 程序级 | 公共启动程序、C 与汇编程序、GCC 配置 | 数值端点、地址端点、固定随机种子和编译选项 | 程序内部检查、保护字、签名字和 Spike 对照 | ELF、反汇编、Spike 日志、RTL 日志 |
+| 覆盖率级 | VCS、URG、动态 RTL 层次生成程序 | P3、P4、P5 的模块和系统覆盖率数据库 | 源码摘要、行、条件、分支、状态机、翻转、断言和功能覆盖组 | 单配置合并结果、跨配置合并结果、统计报告 |
+
+表125 验证环境层次
+
+### 2.2 Case 管理、构建与调度
+
+`verif_case_manager.py` 读取 `alkaid.verification-case-registry.v1` 配置，将逻辑 case 展开为带流水线配置的独立任务，并为每项任务建立单独的构建目录。`regression_task_plan.py` 依据相同配置生成批量任务计划，`run_regression.py` 按 `PARALLEL_JOBS` 并行运行。任务状态保存 RTL、测试程序、JSON 配置、filelist 和运行程序的输入摘要；任一输入变化后，旧任务状态不再作为本次结果使用。
+
+### 2.3 模块级自检测试平台
+
+模块级测试不依赖验证类库，而是从 DUT 的公开端口施加请求、响应、复位、暂停和冲刷条件。协议类测试逐次检查 `VALID`/`READY` 交互、地址和数据保持、响应顺序与错误响应；执行类测试检查操作码、操作数、commit id、异常和写回数据；状态类测试检查复位、冲刷、暂停、资源释放和恢复。每项 case 使用独立覆盖率数据库，因此失败可以定位到模块、参数与测试步骤。
+
+### 2.4 整核系统测试平台
+
+整核测试平台加载 ITCM 与 DTCM 镜像，运行完整 CPU 和 SoC，并观察提交、GPR 写回、执行单元活动、存储器访问、`tohost` 和异常状态。IFU、IDU、Dispatch、ALU、MUL/DIV、LSU、CSR/CLINT 与 WBU 分别设置活动检查，确保程序通过不是由未执行目标功能造成。功能覆盖组 `retire_cg` 采样指令编码、目的寄存器区间和写回属性，`stage_cg` 采样前端、Dispatch 和执行单元活动组合，`pipeline_cg` 采样三级、四级和五级 RTL 展开配置。
+
+### 2.5 程序完成与结果检查
+
+公共启动程序完成栈初始化和 `.bss` 清零。程序结束时写入检查结果区、连续八个 `program_signature` 字和 `tohost`。系统测试平台通过 `MEM_WRITE_DBG` 记录这些地址的写入，Spike 仅保留相同地址范围的提交记录。程序内部失败数为零、`tohost` 成功、系统检查通过、程序计数器持续前进且八个签名字逐项相同，才将程序 case 记为通过。
+
+### 2.6 验证策略
+
+验证采用分层互补方式。模块级测试控制单一接口和状态变化，整核程序检查各模块组合后的架构行为，riscv-dv 类别随机程序扩大指令、控制转移、数据冒险和访存组合，Spike 对照检查指定程序的架构结果，代码覆盖率和功能覆盖率用于发现尚未执行的 RTL 对象和功能分组。对每个发现的未执行功能，优先补充可复现的定向 case 或调整激励；不以排除记录掩盖可执行但未覆盖的功能。
+
+### 2.7 回归执行流程
+
+1. 调度程序读取 case 配置、随机程序配置、源码清单和流水线配置，生成逐项任务计划与输入摘要。
+2. P3、P4 和 P5 在独立目录完成模块 DUT、整核基础配置以及适用 RV32/RV64 指令集配置的编译。
+3. 模块测试、整核活动检查、指令集自检、riscv-dv 程序、临界条件程序、汇编程序、排序程序和参数化访存程序按计划执行。
+4. 程序运行器检查内部结果、`tohost`、系统日志和 Spike 签名字；模块运行器检查自检日志、断言和适用的覆盖率目标。
+5. 每个流水线配置合并相互兼容的模块、系统和程序覆盖率数据库，形成单配置统计结果。
+6. P3、P4 和 P5 的原始统计结果由 `merge_all` 合并，不使用排除文件。
+7. 合并程序检查输入数据库、源码摘要、自研 RTL 层次、行覆盖率、模块定义行覆盖率和功能覆盖组；未覆盖功能回到相应 case 补充激励后重新执行。
+
+## 3 指令集测试
+
+### 3.1 组织方式
+
+指令集测试使用 `verif/programs/isa` 中的自检程序。每个程序以目标 ISA、ABI 和整核功能配置编译，在 P3、P4 和 P5 各执行一次。RV32 与 RV64 使用独立构建目录和镜像，不混用不同数据宽度的 ELF。程序内部逐项比较结果并生成签名字，随后由系统测试平台和 Spike 参考模型完成第二层检查。
+
+### 3.2 指令集功能清单
+
+| 功能编号 | 指令集范围 | 关键检查内容 | 主程序 |
+|:--|:--|:--|:--|
+| ISA-RV32A | RV32A | `LR.W`、`SC.W` 与全部整数 AMO 的旧值、写入值和保留状态 | `rv32a_selfcheck` |
+| ISA-RV32C | RV32C | 算术、栈访问、条件分支、跳转和非法压缩编码 | `rv32c_selfcheck` |
+| ISA-RV64I | RV64I、Zicsr、Zifencei | 64 位整数、32 位字操作、双字访存、CSR 与 `fence.i` | `rv64i_zicsr_zifencei_selfcheck` |
+| ISA-RV64M | RV64M | `MUL`、高半乘法、`DIV`、`REM` 与全部字乘除指令 | `rv64m_selfcheck` |
+| ISA-RV64A | RV64A | 32 位和 64 位 LR/SC、原子读改写 | `rv64a_selfcheck` |
+| ISA-RV64C | RV64C | 字操作、双字栈访问、条件分支和跳转 | `rv64c_selfcheck` |
+| ISA-RV64ZB | RV64 Zba、Zbb、Zbs、Zbc | 地址生成位操作、逻辑位操作、单比特操作和无进位乘法 | `rv64_bitmanip_selfcheck` |
+
+表126 指令集功能清单
+
+### 3.3 指令集 Case 清单
+
+| Case ID | 字长与编译选项 | 测试重点 | 结果检查 |
+|:--|:--|:--|:--|
+| `program/isa/rv32a_selfcheck` | RV32，`rv32imac_zba_zbb_zbs_zbc_zicsr_zifencei`，`ilp32` | LR/SC 成功与失败、所有 RV32 AMO | 程序内部结果、`tohost`、签名字和 Spike 对照 |
+| `program/isa/rv32c_selfcheck` | RV32，`rv32imac_zba_zbb_zbs_zbc_zicsr_zifencei`，`ilp32` | 压缩算术、栈访问、分支、跳转和非法编码 | 程序内部结果、`tohost`、签名字和 Spike 对照 |
+| `program/isa/rv64i_zicsr_zifencei_selfcheck` | RV64，`rv64imac_zba_zbb_zbs_zbc_zicsr_zifencei`，`lp64` | RV64I、字操作、双字访存、CSR、`fence.i` | 程序内部结果、`tohost`、签名字和 Spike 对照 |
+| `program/isa/rv64m_selfcheck` | RV64，`rv64imac_zba_zbb_zbs_zbc_zicsr_zifencei`，`lp64` | 乘除、余数、高半乘积、字乘除 | 程序内部结果、`tohost`、签名字和 Spike 对照 |
+| `program/isa/rv64a_selfcheck` | RV64，`rv64imac_zba_zbb_zbs_zbc_zicsr_zifencei`，`lp64` | 原子读改写、LR/SC 和双字访问 | 程序内部结果、`tohost`、签名字和 Spike 对照 |
+| `program/isa/rv64c_selfcheck` | RV64，`rv64imac_zba_zbb_zbs_zbc_zicsr_zifencei`，`lp64` | 压缩字操作、栈访问、控制转移 | 程序内部结果、`tohost`、签名字和 Spike 对照 |
+| `program/isa/rv64_bitmanip_selfcheck` | RV64，`rv64imac_zba_zbb_zbs_zbc_zicsr_zifencei`，`lp64` | Zba、Zbb、Zbs、Zbc 指令结果与边界位 | 程序内部结果、`tohost`、签名字和 Spike 对照 |
+
+表127 指令集 Case 清单
+
+### 3.4 汇编指令序列补充
+
+自检程序集之外，汇编程序以短序列锁定相邻指令、地址低位、异常入口和长延迟完成的相对位置。`sw_forwarding_alu`、`sw_forwarding_load`、`sw_forwarding_mul_div` 与 `sw_forwarding_csr` 分别检查 ALU、加载、乘除与 CSR 结果被紧随指令使用的情况；`sw_unsigned_branch_jalr` 检查无符号条件分支和 JALR 地址最低位清零；`sw_fence_stall`、`sw_fence_div_repro` 和 `sw_div_fence_independent` 检查 `fence.i` 与长延迟执行交叠；非自然对齐访问程序集检查地址跨越、读回、符号扩展和异常路径。
+
+## 4 riscv-dv 类别随机程序与 Spike 对照
+
+### 4.1 riscv-dv 的使用方式
+
+RISC-V 指令验证生成框架（riscv-dv）提供了按指令类别组织的随机测试模型。本工程保留其主要测试类别，并由 `random_instruction_generator.py` 根据 `random_programs.json` 产生只包含当前 CPU 已实现功能的汇编程序。该方法既保留算术、跳转、循环、访存、异常和扩展指令的随机组合，又使启动程序、异常处理、物理存储器布局和 `tohost` 完成协议保持可控。
+
+### 4.2 随机程序类别与规模
+
+当前回归包含 21 类 RV32 程序和 21 类 RV64 程序。完整计划中每一类别使用两个固定随机种子；每个流水线配置执行 84 个随机程序和 8 个整核活动检查。基础算术和混合程序最多生成 4000 条主体指令，跳转、循环和混合控制流程序通常生成 3000 条，压缩与位操作程序生成 2400 条，异常、中断、`fence.i` 和 CSR 程序使用较短但控制更集中的指令序列。
+
+| 字长 | 类别 | 程序名称 | 主要检查对象 |
+|:--|:--|:--|:--|
+| RV32 | 基础整数与控制流 | `rv32_arithmetic_basic`、`rv32_rand_instr`、`rv32_jump_stress`、`rv32_loop`、`rv32_rand_jump` | RV32I/M、算术、分支、JAL/JALR、循环和写回 |
+| RV32 | 访存与系统 | `rv32_memory_stress`、`rv32_no_fence`、`rv32_illegal_instr`、`rv32_ebreak`、`rv32_csr` | load/store、`fence.i`、异常、CSR 与返回 |
+| RV32 | 扩展 | `rv32_compressed`、`rv32_amo`、`rv32_bitmanip`、`rv32_invalid_csr`、`rv32_unaligned_load_store`、`rv32_full_interrupt` | C、A、Zba/Zbb/Zbs/Zbc、非法 CSR、非自然对齐和中断 |
+| RV64 | 基础整数与控制流 | `rv64_arithmetic_basic`、`rv64_rand_instr`、`rv64_jump_stress`、`rv64_loop`、`rv64_rand_jump` | RV64I/M、字操作、控制转移和写回 |
+| RV64 | 访存与系统 | `rv64_load_store`、`rv64_no_fence`、`rv64_illegal_instr`、`rv64_ebreak`、`rv64_csr` | 双字访存、`fence.i`、异常、CSR 与返回 |
+| RV64 | 扩展 | `rv64_compressed`、`rv64_amo`、`rv64_bitmanip`、`rv64_invalid_csr`、`rv64_unaligned_load_store`、`rv64_full_interrupt` | C、A、Zba/Zbb/Zbs/Zbc、非法 CSR、非自然对齐和中断 |
+
+表128 riscv-dv 类别随机程序
+
+### 4.3 生成、编译与运行
+
+每个随机程序采用固定种子、ISA、ABI、指令数量与功能集合。生成后，程序与 `program_runtime.S` 及链接脚本编译为静态 ELF；同一 ELF 先由 Spike 运行，再由相同流水线配置的整核 RTL 运行。测试结果清单保存测试名称、种子、ISA、ABI、输入摘要、ELF、日志和覆盖率数据库，保证失败程序能够按相同输入再次执行。
+
+### 4.4 Spike 参考模型对照
+
+Spike 使用与 RTL 完全相同的 ELF、ISA 和初始程序数据。运行器从 ELF 符号表取得 `tohost`、程序结果区和 `program_signature` 的地址；Spike 的提交日志与 RTL 的 `MEM_WRITE_DBG` 只保留这些地址范围内的写入，再由 `compare_spike_signature.py` 按地址比较连续八个 32 位签名字。
+
+签名字能够发现算术结果、控制转移结果、访存回读、异常返回和程序完成状态的不一致。该比较不逐条比较全部指令提交，也不覆盖全部 GPR、CSR 和存储器状态，因此它与模块断言、程序内部检查、整核活动检查和覆盖率统计共同使用，而不替代其中任何一种方法。
+
+### 4.5 代表性随机程序
+
+`rv32_rand_instr` 生成算术、逻辑、移位、比较、分支和 load/store 的长指令序列，适合检查译码、Dispatch、HDU、旁路和 WBU 是否持续协同工作。`rv32_jump_stress` 与 `rv64_rand_jump` 增加短距离条件分支、JAL、JALR、循环和随机目标地址，检查前端预测与地址修正后的取指持续性。`rv32_unaligned_load_store` 与 `rv64_unaligned_load_store` 使用低位为 1、2、3 的地址，分别检查已实现的非自然对齐访问或异常路径。`rv32_bitmanip` 与 `rv64_bitmanip` 使用零、全一、最高位、交替位和固定模式检查 Zba、Zbb、Zbs、Zbc。`rv32_illegal_instr`、`rv64_invalid_csr`、`rv64_ebreak` 和中断类别在处理程序中读取 `mcause`、`mepc` 和计数器，修正返回地址后继续执行，以检查异常入口、CSR 可见性和 `mret` 返回。
+
+## 5 临界条件与边界 Case 设计
+
+### 5.1 设计原则
+
+临界条件测试针对数值端点、地址跨越、相邻指令数据冒险、多个执行单元近邻完成、异常与访存交叠、暂停与恢复等状态组织。每条测试在触发条件前后设置独立检查点，覆盖零间隔、一个指令间隔、多个指令间隔、32 位与 64 位边界、页首页末、队列接近满、长延迟完成与异常返回等位置。C 程序以 `boundary.h` 保存检查编号、实际值、期望值、失败数和签名字；汇编程序使用统一宏写入明确失败状态；访存和排序程序在有效数据两侧设置保护字。
+
+### 5.2 数据冒险检测方法
+
+| 冒险或控制条件 | 激励构造 | 检测方式 |
+|:--|:--|:--|
+| 读后写数据冒险 | ALU、MUL、DIV、CSR 或 load 的结果被下一条指令立即读取 | 检查使用结果的寄存器值、签名字和 GPR 写回数据，旧值被误用会触发程序内部错误 |
+| 写后写数据冒险 | 两条相邻指令写同一目的寄存器，或不同执行单元在相邻周期完成 | 检查最终寄存器值、commit id 释放和 WBU 选择顺序 |
+| load-use | load 后零间隔执行算术、条件分支、store 或地址计算 | 检查算术结果、分支方向、写入数据和最终回读值 |
+| store/load 顺序 | 不同宽度 store、由长延迟结果形成的 store 数据、紧随其后的 load | 检查字节写使能、存储器最终值、load 回读和保护字 |
+| 控制转移与冲刷 | taken/not-taken 分支、JAL/JALR、异常和 `mret` 后紧跟具有写入副作用的指令 | 检查目标地址结果，并确认未执行路径的寄存器写入和 store 未发生 |
+| 长延迟完成 | DIV、MUL、CSR、load 和 ALU 在相邻时间范围内完成 | 检查每项结果、commit id、WBU 接收和普通指令继续执行 |
+| 异常与访存 | `ecall`、非法指令、EBREAK 或无效 CSR 靠近 store、load、DIV 和分支 | 检查 `mcause`、`mepc`、异常前已接受的操作、被清除的操作和返回后的新操作 |
+
+表129 数据冒险与控制条件检测
+
+### 5.3 流水线临界条件
+
+流水线测试先固定一条指令的输入、执行单元、完成事件和写回寄存器，再将相关指令放在零间隔、一个指令间隔和多个指令间隔的位置。相同程序在 P3、P4 和 P5 执行，检查流水线级数只改变处理时序而不改变架构结果。若第一条指令仍在 MUL、DIV、CSR 或 LSU 中，相关指令必须等待正确结果；若分支、异常或冲刷取消相关指令，该指令不得产生 GPR 写入或 store。
+
+`hazard_edges` 只改变相邻指令间隔，用于定位 RAW 与 WAW 控制；`completion_concurrency_edges` 让 ALU、MUL、DIV、load 和 CSR 在近邻周期完成，检查 WBU 与 commit id 状态；`pipeline_drain_edges` 在长延迟运算和存储访问后执行连续普通指令，检查流水线排空后继续发射；`x0_load_commit_id` 在 load、ALU 和 MUL 操作中重复写 x0，并在其后执行非零目的寄存器的相关指令，检查 x0 不接收数据且不会占用错误的 commit id 状态。
+
+流水线临界条件设置四个相互独立的观察点：提交接口的操作码、目的寄存器和写回数据；`stage_cg` 的 IF、Dispatch、ALU、MUL、DIV 和 LSU 活动；程序结果区与八个签名字；程序计数器活性检查。任一观察点不满足预期，case 即失败，因此可区分结果错误、写回次序错误、目标单元未执行和程序停止等不同问题。
+
+### 5.4 访存临界条件
+
+访存测试按访问宽度、地址低位、响应等待和前后指令关系组织。`memory_edges` 在同一字内依次执行 byte、halfword、word store，再以有符号和无符号 load 回读，检查各字节写使能、符号扩展和零扩展。`dependency_memory_edges` 与 `sw_misaligned_forwarding_mix` 让 ALU、MUL、load 和 CSR 的结果立即作为 store 地址或数据，再以不同访问宽度回读。地址覆盖 32 字节边界、64 字节边界、页末和页初，并在数据两侧检查保护字，避免只检查目标数据而漏检越界写。
+
+`dtcm_response_default` 与 `dtcm_response_registered` 对比 DTCM 直接响应和增加一级数据寄存器后的整核行为。每个参数化访存 case 都检查 `tohost`、程序计数器活性、仿真超时、load/store 回读和延迟读响应不会覆盖已完成的后续 store。该组测试只描述普通 DTCM 响应路径，不作为 Cache 或乒乓缓存专项结论。
+
+### 5.5 异常与恢复临界条件
+
+异常测试在执行前配置 `mtvec`，在 `ecall`、非法指令、EBREAK、无效 CSR 或访存操作附近触发异常。处理程序读取 `mcause`，读取并增加 `mepc`，写回 `mepc` 后执行 `mret`。主程序检查异常计数、异常前已经完成的 store、被清除路径上的 store，以及返回后的新 load/store。该序列同时检查异常原因、异常地址、已经接受操作的保存、错误路径清除和返回后的流水线恢复。
+
+`trap_lsu_token_edges` 先执行 store 再触发 `ecall`，检查较早 store 保留；随后在分支错误路径放置 store，检查保护位置仍为零；最后在 DIV 结果写入附近触发异常，检查长延迟结果与较早 store 均不丢失。`sw_fpu_fs_off_illegal` 在未启用浮点功能的配置中执行固定浮点编码，处理程序读取 `mcause` 和 `mepc` 并返回，主程序检查后续整数结果。该用例把异常触发与异常字段可被处理程序读取分开检查，覆盖 P4/P5 异常 CSR 写入、取指地址保持和 `mret`。
+
+### 5.6 临界条件 Case 清单
+
+| 类别 | C 程序 | 汇编程序 | 主要检查内容 |
+|:--|:--|:--|:--|
+| 算术与执行 | `alu_edges`、`early_alu_edges`、`muldiv_edges` | `sw_mul_div_edge_results` | 有符号与无符号端点、乘除零值、溢出、长延迟结果 |
+| 分支与前端 | `branch_predictor_pressure`、`pipeline_edges` | `sw_control_sequence`、`sw_unsigned_branch_jalr`、`sw_jalr_lui_bypass` | 条件分支、JAL/JALR、地址修正和冲刷 |
+| 数据冒险与完成次序 | `completion_broadcast_edges`、`completion_concurrency_edges`、`hazard_edges`、`writeback_pressure` | `sw_dependency_boundary`、`sw_load_interlock`、`sw_forwarding_alu`、`sw_forwarding_load`、`sw_forwarding_mul_div`、`sw_forwarding_csr` | RAW、WAW、执行单元近邻完成、WBU 选择和流水线排空 |
+| CSR、异常与返回 | `csr_counter_edges`、`csr_trap_edges`、`ebreak_trap_edges`、`exception_stress`、`trap_pipeline_edges` | `sw_fpu_fs_off_illegal` | CSR 读写、计数器、非法指令、EBREAK、`mepc` 与 `mret` |
+| 存储器访问 | `memory_edges`、`mmio_dtcm_order_edges`、`trap_lsu_token_edges` | `sw_address_boundary`、`sw_data_boundary`、`sw_subword_readback_matrix`、`sw_misaligned_boundaries`、`sw_misaligned_overlap` | 子字访问、地址端点、MMIO 与 DMEM 次序、非自然对齐访问和异常 |
+| 位操作扩展 | `bitmanip_pressure` | `sw_forwarding_bitmanip`、`sw_bitmanip_address_data`、`sw_bitmanip_immediate` | Zba、Zbb、Zbs、Zbc 的端点位、移位量和相关使用 |
+
+表130 临界条件 Case 清单
+
+### 5.7 排序程序与编译组合
+
+排序程序集包含 bubble、heap、insertion、merge、quick、radix、selection 和 shell 八种算法。每种算法在 `O0`、`O1`、`O2`、`O3`、`Os`、`Og`、`O2_noinline` 和 `O3_app_unroll` 八种编译配置下运行，三个流水线配置共形成 192 个执行任务。编译选项改变 load/store、分支和循环组织方式，使同一算法能够检查不同指令序列下的处理结果一致性。
+
+每个排序程序测试长度 `0`、`1`、`2`、`3`、`31`、`32`、`33`、`99`、`100`、`101`，并使用升序、降序、全相等、周期重复、单个极值、最小值与最大值交替、三个固定随机种子和固定 100 元素样本。检查不只判断输出是否非降序：程序先由独立参考实现给出期望数组，再逐元素比较，同时计算三种多重集合摘要检查元素丢失或重复，并检查工作区两侧各四个保护字。
+
+以 `bubble_sort` 为例，长度 0 和 1 检查空循环与单元素返回，长度 31/32/33 检查循环计数在分块长度附近是否少执行或多执行，长度 99/100/101 检查工作区上界和交换次数，降序与全相等输入检查交换条件与终止条件。heap、merge、quick、radix 和 shell 分别补充父子索引、长度不等的合并、重复值分区、符号位和位段处理、不同步长跨区访问等算法特有边界。
+
+## 6 模块功能清单
+
+### 6.1 CPU 前端、分发与执行
+
+| 功能编号 | RTL 范围 | 功能内容 | 主要验证来源 |
+|:--|:--|:--|:--|
+| F-PIPE-01 | `core_top`、`idu`、`dispatch`、`hdu`、`exu`、`wbu` | P3/P4/P5 流水线级间寄存器、发射、暂停、冲刷、完成和写回选择 | 三种流水线模块任务、整核程序、临界条件程序和排序程序 |
+| F-IFU-01 | `ifu`、`ifu_ifetch`、`ifu_axi_master`、`ifu_pipe` | 程序计数器推进、暂停、AXI 读请求、响应队列和地址修正 | `ifu_axi_master`、`ifu_enhanced_recovery`、随机跳转程序 |
+| F-IFU-02 | `ifu_c_stream`、`rvc_decompressor` | 压缩指令半字选择、RV32/RV64 解压缩和非法编码 | `alkaid_rvc_test`、`rvc_rv64`、`ifu_c_stream`、压缩随机程序 |
+| F-BPU-01 | `sbpu`、`enhanced_bpu` | BHT、循环预测、JALR 目标、RAS、BTB、GShare、TAGE 和恢复接口 | `sbpu`、`enhanced_bpu`、`branch_predictor_pressure`、随机跳转程序 |
+| F-IDU-01 | `idu`、`idu_decode`、`idu_id_pipe`、`inst_reserve_stack` | 操作码、立即数、寄存器读写使能、指令保存和冲刷 | 指令集程序、汇编程序、随机程序和整核 IDU 活动检查 |
+| F-DSP-01 | `dispatch`、`dispatch_logic`、`dispatch_pipe`、`agu` | 执行单元选择、操作数保持、地址计算、commit id 和等待项 | `dispatch`、`dispatch_pipe`、数据冒险程序和相关汇编程序 |
+| F-HDU-01 | `hdu` | RAW、WAW、资源占用、冲刷、等待项和旁路选择 | `hdu`、`hazard_edges`、`sw_dependency_boundary`、随机混合程序 |
+| F-ALU-01 | `exu_alu`、`exu_alu_bitcount32` | RV32I/RV64I 算术、逻辑、移位、比较、Zba/Zbb/Zbs | `exu_feature`、指令集程序和 `bitmanip_pressure` |
+| F-BRU-01 | `exu_bru` | 条件分支、JAL/JALR、目标地址、预测恢复、`fence.i` 和对齐异常 | EXU 自检、分支压力程序、随机跳转程序和 FENCE 汇编程序 |
+| F-MUL-01 | `exu_mul`、`mul` | RV32M/RV64M 低位与高位乘法、面积优先与单周期参数、Zbc | MUL 参数 case、`muldiv_edges`、M/Zbc 程序 |
+| F-DIV-01 | `exu_div`、`div` | 有符号与无符号除法、余数、除零、特殊溢出和 commit id | EXU 自检、`muldiv_edges`、`pipeline_drain_edges` |
+| F-LSU-01 | `exu_lsu` | byte/halfword/word load/store、符号扩展、LR/SC、AMO、非自然对齐、队列和反压 | EXU LSU case、临界条件程序、访存随机程序和 DTCM 响应 case |
+| F-CSR-01 | `exu_csr_unit`、`csr` | 机器模式 CSR、计数器、异常、`mret` 和非法访问 | CSR 程序、异常程序、随机 CSR 类别和 Spike 对照 |
+| F-WBU-01 | `wbu`、`reg_wb_fifo`、`gpr` | 写回优先级、FIFO、WAW 过滤、x0 抑制、GPR 读写与直通 | `reg_wb_fifo`、GPR case、`x0_load_commit_id`、相关汇编程序 |
+
+表131 CPU 前端、分发与执行功能清单
+
+### 6.2 中断、总线、存储器与 SoC
+
+| 功能编号 | RTL 范围 | 功能内容 | 主要验证来源 |
+|:--|:--|:--|:--|
+| F-CLINT-01 | `clint`、`clint_swi` | 机器定时器、软件中断、异常状态机和 MMIO | `clint_mmio`、中断随机程序、CSR/异常程序 |
+| F-PLIC-01 | `plic_priority_arbiter`、`plic`、`plic_top` | 优先级选择、非二次幂中断源数量、寄存器和 AXI4-Lite 访问 | PLIC 单元 case、`plic_mmio` |
+| F-AXI-01 | `axi_interconnect`、`axi2apb` | 仲裁、请求保持、响应选择、APB 等待与错误响应 | AXI/APB 定向 case、MMIO 程序和整核访存程序 |
+| F-MEM-01 | `gnrl_ram_*`、`pdram_axi_controller`、`simple_axi_ram` | RAM 读写、逐字节写使能、FIFO、伪双端口访问和外部 RAM 控制 | `gnrl_ram_axi`、`owned_leaf`、`pdram_axi`、`simple_axi_ram` |
+| F-SOC-01 | `alkaid_soc_top`、外设子系统顶层 | SoC 顶层组合、CPU/外设接口、地址空间、程序镜像加载和中断接入 | SoC 覆盖率数据库、MMIO case 和整核程序 |
+
+表132 中断、总线、存储器与 SoC 功能清单
+
+### 6.3 指令集与字长检查矩阵
+
+| 功能对象 | 定向自检 | 随机程序 | 临界条件与模块测试 | Spike 对照 |
+|:--|:--|:--|:--|:--|
+| RV32I/M | 算术与执行自检 | arithmetic、rand、jump、loop、memory | ALU、BRU、MUL、DIV、LSU 和数据冒险程序 | 适用程序比较八个签名字 |
+| RV32A/C | `rv32a_selfcheck`、`rv32c_selfcheck` | `rv32_amo`、`rv32_compressed` | LR/SC、AMO、压缩指令流和解压缩 case | 适用程序比较八个签名字 |
+| RV32 Zicsr/Zifencei/Zb | CSR、FENCE 和位操作汇编程序 | csr、fence、bitmanip、invalid CSR | CSR/CLINT、异常、`bitmanip_pressure` | 适用程序比较八个签名字 |
+| RV64I/M | `rv64i_zicsr_zifencei_selfcheck`、`rv64m_selfcheck` | arithmetic、rand、jump、load/store | RV64 MUL、DIV 和双字访存 case | 适用程序比较八个签名字 |
+| RV64A/C | `rv64a_selfcheck`、`rv64c_selfcheck` | `rv64_amo`、`rv64_compressed` | 原子访问与 RV64 压缩编码 case | 适用程序比较八个签名字 |
+| RV64 Zicsr/Zifencei/Zb | `rv64_bitmanip_selfcheck` | csr、fence、bitmanip、invalid CSR | CSR、异常、Zbc 和位操作程序 | 适用程序比较八个签名字 |
+
+表133 指令集与字长检查矩阵
+
+## 7 测试用例清单与覆盖率统计
+
+### 7.1 模块级 Case 清单
+
+| 功能组 | Case ID | 检查内容 |
+|:--|:--|:--|
+| 基础单元 | `module/unit/alkaid_gpr_test`、`module/unit/alkaid_rvc_test`、`module/unit/alkaid_plic_arbiter_test` | GPR 双读口与 x0、RV32C 解压缩、PLIC 优先级与非二次幂中断源 |
+| MUL 参数 | `module/special/mul_rv64`、`module/special/mul_rv64_segmented`、`module/special/mul_area_recovery`、`module/special/mul_rv32_single` | RV64 按 16 位操作数片段的迭代乘法、RV32 面积优先与单周期乘法 |
+| EXU 与 RVC | `module/special/rvc_rv64`、`module/special/exu_feature`、`module/special/exu_lsu_state_recovery`、`module/special/perf_probe` | RV32/RV64 压缩编码、执行扩展、LSU 复位恢复、MUL/LSU 事件 |
+| 调度、HDU 与写回 | `module/directed/reg_wb_fifo`、`module/directed/dispatch_pipe`、`module/directed/dispatch`、`module/directed/hdu` | FIFO、操作数保持、执行选择、数据冒险与资源状态 |
+| 取指与预测 | `module/directed/ifu_axi_master`、`module/directed/sbpu`、`module/directed/enhanced_bpu`、`module/directed/ifu_c_stream`、`module/directed/ifu_enhanced_recovery`、`module/directed/recovery_interface` | AXI 取指、基础/增强预测、压缩指令流、地址修正与状态恢复 |
+| AXI/APB | `module/directed/axi2apb`、`module/directed/axi_interconnect` | 地址选择、APB 等待、错误响应、主机仲裁和读写响应选择 |
+| 中断与存储器 | `module/directed/clint_mmio`、`module/directed/plic_mmio`、`module/directed/gnrl_ram_axi`、`module/directed/owned_leaf`、`module/directed/pdram_axi`、`module/directed/simple_axi_ram` | CLINT、PLIC、AXI RAM、FIFO、计数器、时钟门控、伪双端口 RAM 和简化 AXI RAM |
+
+表134 模块级 Case 清单
+
+`module/special/exu_zbc_p3` 和 `module/special/ifu_enhanced_recovery_verilator` 用于单项诊断，不计入批量覆盖率任务。正式模块 case 按 P3、P4、P5 展开运行，以覆盖流水线切换产生的 RTL 结构差异。
+
+### 7.2 整核活动与程序 Case 清单
+
+整核活动检查包含 `alkaid_ifu_test`、`alkaid_idu_test`、`alkaid_dispatch_test`、`alkaid_alu_test`、`alkaid_muldiv_test`、`alkaid_lsu_test`、`alkaid_csr_clint_test` 和 `alkaid_wbu_test`。每项检查要求相应模块在程序执行期间出现规定的有效活动，并与程序结果检查共同使用。程序集合的规模和用途如下表所示。
+
+| 程序集合 | 逻辑规模 | P3/P4/P5 任务数 | 主要检查 |
+|:--|--:|--:|:--|
+| 指令集定向自检 | 7 个程序 | 21 | 程序内部结果、`tohost`、Spike 八个签名字 |
+| 固定 O2 临界条件程序 | 22 个程序 | 66 | 算术、控制转移、数据冒险、CSR、异常和访存 |
+| 汇编程序 | 39 个程序 | 117 | 基础指令、M/Zb 扩展、FENCE、异常、数据冒险和非自然对齐 |
+| 排序编译组合 | 8 算法 × 8 配置 | 192 | 91 组内部检查、`tohost`、Spike 八个签名字 |
+| 临界条件编译组合 | 21 程序 × 8 配置 | 504 | 编译选项改变后的完整执行结果 |
+| 补充 C 程序 | 4 个程序 | 12 | ALU/分支、CSR、访存数据冒险和位操作 |
+| x0 commit id 程序 | 1 个程序，仅 P4/P5 | 2 | x0 抑制、commit id 释放和相关结果 |
+
+表135 整核程序 Case 清单
+
+### 7.3 回归计划
+
+| Make 目标 | 任务组成 | 任务数 |
+|:--|:--|--:|
+| `run_regression` | 111 模块 + 28 普通访存参数 + 276 系统 + 914 程序 | 1329 |
+| `run_regression_cov` | 完整功能回归 + 3 SoC 覆盖率参考任务 + 7 合并任务 | 1339 |
+| `run_regression_cov_min` | 111 模块 + 28 普通访存参数 + 150 系统 + 218 程序 + 3 SoC 覆盖率参考任务 + 7 合并任务 | 517 |
+
+表136 回归计划
+
+精简覆盖率回归保留全部正式模块 case、全部普通访存参数 case、42 类随机程序的第一个种子、八项整核活动检查、固定 O2 临界条件程序、汇编程序、指令集自检和补充 C 程序。它只减少重复随机种子与排序、临界条件的多编译配置组合，不改变已启用功能的覆盖率统计范围。
+
+### 7.4 覆盖率统计方法
+
+VCS 编译与仿真启用行、条件、分支、状态机、翻转和断言覆盖率；功能覆盖来自整核测试平台和部分模块测试平台中的 covergroup。Verilator 的 `coverage.dat` 与 VCS 覆盖率数据库分别处理，不相互合并。`merge_all` 合并 P3、P4、P5 的单配置结果，不使用排除文件；单配置统计只允许记录由固定参数关闭且无法在该配置中展开的 RTL 对象。功能覆盖组不使用排除记录。
+
+### 7.5 验证结果说明
+
+模块、整核和程序 case 的执行状态由 `manifest`、日志和覆盖率数据库共同保存。完整回归及跨流水线覆盖率合并完成前，不以单项 case、历史日志或局部覆盖率百分比代表全设计验证结果。性能数据与功能验证状态分别在本章的性能分析和回归统计中说明，二者不相互替代。
+
+## 8 性能分析
+
+### 8.1 配置定义与统计条件
+
+性能分析使用表123定义的 P3、P4 和 P5。默认配置关闭 Zba、Zbb、Zbs、Zbc、非自然对齐访问、LSU L0 Cache、CSR 读预译码、增强 BPU 和 TAGE；性能配置打开这些功能。FPGA 资源与时序数据使用 Artix-7 `xc7a200tfbg484-3` 和 Vivado 2024.2.1；P3、P4、P5 的目标时钟分别为 50 MHz、100 MHz、150 MHz。CoreMark 统一在 100 MHz 仿真时钟下运行，RV32 与 RV64 数据均基于 commit id `9c26c70617d01df043c36c8cb3502b3b0e424232` 的单次 2K performance run，`Iterations/MHz` 等于 CoreMark 原始 `Iterations/Sec` 除以 100。
+
+RV32 使用 `-march=rv32im_zicsr`、`-mabi=ilp32` 与 `-mtune=alkaid`；RV64 使用 `-march=rv64im_zicsr`、`-mabi=lp64`、`-fno-web` 与 `-ftree-dse`。RV32 与 RV64 使用各自的 ABI 和编译选项，因此两者数值差异反映两套完整构建配置，不单独归因于数据宽度。
+
+### 8.2 FPGA 资源及时序对比
+
+WNS、TNS、WHS 和 THS 分别表示最差负裕量、总负裕量、最差保持裕量和总保持裕量。CPU 核资源只统计处理器核，不计入 SoC 外设、AXI 互连和存储器。P5 性能配置采用其归档候选的综合与实现数据。
+
+| 配置 | 目标频率 | 综合 WNS (ns) | 综合 TNS (ns) | 综合 WHS (ns) | 综合 THS (ns) | 实现 WNS (ns) | 实现 TNS (ns) | 实现 WHS (ns) | 实现 THS (ns) | CPU 核 LUT（综合→实现） | CPU 核 FF | CPU 核 DSP |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|:--:|--:|--:|
+| P3 默认 | 50 MHz | +3.268 | 0 | +0.029 | 0 | +1.194 | 0 | +0.067 | 0 | 3335 → 3205 | 1677 | 4 |
+| P3 性能 | 50 MHz | +2.248 | 0 | +0.035 | 0 | +0.833 | 0 | +0.075 | 0 | 5927 → 5747 | 2562 | 4 |
+| P4 默认 | 100 MHz | -0.178 | -0.487 | +0.029 | 0 | +0.486 | 0 | +0.071 | 0 | 3685 → 3501 | 2372 | 2 |
+| P4 性能 | 100 MHz | -0.272 | -0.272 | +0.029 | 0 | +0.056 | 0 | +0.087 | 0 | 6938 → 6787 | 3348 | 5 |
+| P5 默认 | 150 MHz | -0.444 | -2.151 | +0.029 | 0 | +0.003 | 0 | +0.073 | 0 | 4215 → 4158 | 2801 | 2 |
+| P5 性能 | 150 MHz | -0.316 | -24.624 | +0.029 | 0 | +0.007 | 0 | +0.080 | 0 | 8019 → 8084 | 3844 | 5 |
+
+表137 流水线配置的 FPGA 资源及时序对比
+
+P3、P4 和 P5 的实现结果均具有正 WNS、零 TNS、正 WHS 和零 THS，满足各自目标频率的时序收敛要求。性能配置相对同级默认配置的 CPU 核实现 LUT 增加 79.31%、93.86% 和 94.42%。P3 在 50 MHz 下保留较大裕量；P4 和 P5 的综合阶段仍有负裕量，但实现阶段具有正裕量。P5 性能配置的资源增长主要来自增强 BPU、TAGE、LSU L0 Cache、局部旁路和扩展指令执行控制。
+
+### 8.3 RV32 统一时钟条件下的 CoreMark 对比
+
+| 配置 | 统计时钟 | 总节拍数 | 总时间 (s) | Iterations/Sec | Iterations/MHz | 分支预测准确率 | CRC |
+|:--|--:|--:|--:|--:|--:|--:|:--:|
+| P3 默认 | 100 MHz | 287139 | 0.002869 | 348.461195 | 3.48461195 | 92.3977% | `e714/1fd7/8e3a/e714` |
+| P3 性能 | 100 MHz | 231023 | 0.002309 | 433.065410 | 4.33065410 | 92.5179% | `e714/1fd7/8e3a/e714` |
+| P4 默认 | 100 MHz | 297080 | 0.002969 | 336.745689 | 3.36745689 | 92.3977% | `e714/1fd7/8e3a/e714` |
+| P4 性能 | 100 MHz | 239743 | 0.002396 | 417.334401 | 4.17334401 | 92.5200% | `e714/1fd7/8e3a/e714` |
+| P5 默认 | 100 MHz | 300948 | 0.003008 | 332.446808 | 3.32446808 | 92.3028% | `e714/1fd7/8e3a/e714` |
+| P5 性能 | 100 MHz | 243451 | 0.002432 | 411.184210 | 4.11184210 | 92.5284% | `e714/1fd7/8e3a/e714` |
+
+表138 RV32 统一 100 MHz CoreMark 对比
+
+性能配置相对同级默认配置的 `Iterations/MHz` 分别提高 24.28%、23.93% 和 23.68%。统一 100 MHz 条件下，P3 性能配置的 `Iterations/MHz` 最高；按各自 FPGA 目标频率线性估算时，P5 性能配置具有最高的每秒迭代数。P3、P4、P5 性能配置每千 LUT 的 `Iterations/MHz` 分别为 0.753550、0.614903 和 0.508640，表明性能配置以较多逻辑资源换取更短的 CoreMark 执行时间。
+
+### 8.4 RV64 CoreMark 与 RV32 对比
+
+| 配置 | 运行状态 | 总节拍数 | 总时间 (s) | Iterations/Sec | Iterations/MHz | 分支预测准确率 | CRC | 相对同配置 RV32 |
+|:--|:--|--:|--:|--:|--:|--:|:--:|--:|
+| P3 默认 | 通过 | 367149 | 0.003671 | 272.402370 | 2.72402370 | 92.7453% | `e714/1fd7/8e3a/e714` | -21.83% |
+| P3 性能 | 结果输出阶段停滞 | 271388 | - | - | - | 91.8768% | 未输出 | - |
+| P4 默认 | 通过 | 371373 | 0.003711 | 269.396551 | 2.69396551 | 92.7492% | `e714/1fd7/8e3a/e714` | -20.00% |
+| P4 性能 | 通过 | 278828 | 0.002787 | 358.700642 | 3.58700642 | 91.8768% | `e714/1fd7/8e3a/e714` | -14.05% |
+| P5 默认 | 通过 | 374888 | 0.003747 | 266.820355 | 2.66820355 | 92.7570% | `e714/1fd7/8e3a/e714` | -19.74% |
+| P5 性能 | 通过 | 283265 | 0.002831 | 353.187160 | 3.53187160 | 91.8729% | `e714/1fd7/8e3a/e714` | -14.10% |
+
+表139 RV64 统一 100 MHz CoreMark 结果及 RV32 对比
+
+RV64 的 P4 和 P5 性能配置相对同级默认配置分别提高 33.15% 和 32.37%。在当前各自编译选项下，P4/P5 性能配置的迭代率比对应 RV32 构建结果低约 14%。P3 性能配置已到达 CoreMark 计时区结束位置，但结果输出阶段的程序计数器停滞，未形成有效 CRC 与性能结果，因此不用于 RV64 性能配置间比较。
+
+### 8.5 性能分析结论
+
+P3、P4 和 P5 分别体现单位频率执行效率、100 MHz 平衡点和更高目标频率的取舍。性能配置在统一 100 MHz CoreMark 中均减少总节拍数，但 CPU 核 LUT 明显增加。P5 适合以较高 FPGA 目标频率优先的配置，P3 适合资源受限且重视单位频率执行效率的配置，P4 位于两者之间。性能数据不替代功能验证和覆盖率统计；P3 RV64 性能配置的停滞现象应由对应 case 与日志继续定位后再纳入性能比较。
+
+# RISC-V CPU 软件设计介绍
+
+## 1 软件系统概览
+
+软件部分由裸机基础支撑包、RISC-V GCC 构建配置、RT-Thread Nano 移植、外设驱动和 THP 应用组成。裸机部分提供启动、链接、异常入口、CLINT/PLIC、UART、GPIO、SPI、I2C、PWM 和存储器编址输入输出（MMIO）驱动；RT-Thread Nano 在其上提供线程、定时器、信号量、MSH 命令行和设备访问能力。软件通过 `bsp.mk`、RT-Thread Nano 构建文件和项目 Make 入口生成 IMEM、DMEM 初始化镜像。
+
+### 1.1 基础支撑包
+
+| 组成 | 主要内容 | 作用 |
+|:--|:--|:--|
+| 启动与链接 | `startup.S`、`trap_entry.S`、`link.lds` | 设置初始栈、清零 `.bss`、建立异常入口和 IMEM/DMEM 地址布局 |
+| 机器模式支持 | `int_handler.c`、`clint.h`、`plic.c`、`trap_code.h` | 初始化中断，处理软件、定时器和外部中断，分派异常原因 |
+| 外设驱动 | UART、GPIO、I2C、SPI、PWM、pinmux | 以 MMIO 读写方式访问 APB 外设并设置 GPIO 复用 |
+| 运行支持 | `utils.c`、`xprintf.c`、`platform.c`、`sim_ctrl.c` | 提供串口输出、延时、平台时钟、仿真控制和基础库函数 |
+
+表140 裸机基础支撑包
+
+### 1.2 启动、异常与内存布局
+
+复位后，启动程序设置栈顶、初始化全局数据和 `.bss`，随后进入 C 运行入口。异常入口保存通用寄存器现场，读取 `mcause`、`mepc` 和 `mtval`，按同步异常、软件中断、定时器中断和外部中断分派，再由 `mret` 返回。链接脚本将代码、只读数据、可写数据、堆和栈布置到 CPU 的 IMEM/DMEM 地址区域；软件改变镜像容量或地址时，需要与 SoC 参数保持一致。
+
+## 2 驱动与编译配置
+
+### 2.1 CLINT、PLIC 与外设驱动
+
+CLINT 驱动使用 `mtime` 与 `mtimecmp` 配置系统节拍，并通过 `msip` 发起软件中断。PLIC 驱动设置外部中断源的使能、优先级和处理函数，处理函数完成外设状态清除后返回。UART 用于控制台输入输出；GPIO 和 `IOFCFG` 设置普通输入输出或专用功能；I2C、SPI 和 PWM 驱动为应用层提供寄存器访问封装。驱动使用易失性 MMIO 访问，避免编译器合并或删除具有硬件副作用的读写。
+
+### 2.2 编译器目标与调度参数
+
+构建配置依据 CPU 的 RV32/RV64、C/A/Zba/Zbb/Zbs/Zbc 和 Zicsr/Zifencei 选择 `-march` 与 ABI。`-mtune=alkaid` 记录单发射、有限 commit id 状态、整数乘除延迟、加载使用延迟、可用旁路和分支地址修正代价，使编译器在可移动指令存在时降低短距离数据冒险出现的概率。该参数不改变 RISC-V 架构结果，仍由 CPU 的 HDU、Dispatch、EXU 和 WBU 保证正确执行。
+
+## 3 RT-Thread Nano 移植
+
+### 3.1 CPU 端口与 BSP
+
+RT-Thread Nano 的 CPU 端口位于 `libcpu/risc-v/alkaid`，实现异常现场保存恢复、线程上下文切换、全局中断控制和 `rt_hw_context_switch`。板级支持包提供系统时钟、串口、堆区、定时器和中断初始化。CLINT 定时器中断调用 `rt_tick_increase()` 推进内核节拍，UART 中断通过 PLIC 接入串口设备框架，MSH 使用 UART 作为交互终端。
+
+### 3.2 MSH 命令行与运行组件
+
+RT-Thread Nano 启动后依次初始化内存、内核对象、定时器、设备和应用组件。MSH 提供命令解析和串口交互，CoreMark 等程序可由应用组件启动或由构建参数控制是否自动运行。该组织使系统启动、外设驱动、线程调度与应用命令具有清晰边界。
+
+## 4 THP 温湿度气压与 OLED 应用
+
+### 4.1 应用组成与设备探测
+
+THP 应用位于 `rt-thread-nano/applications/thp`，由命令处理、I2C 抽象、传感器驱动和 SSD1306 OLED 驱动组成。启动后，应用按 I2C 地址探测 HDC3020（`0x44`）、AHT30（`0x38`）、BME280（`0x76` 或 `0x77`）和 BME680（`0x76` 或 `0x77`），对已响应设备执行初始化和读取。每个传感器样本保存温度、湿度以及适用的气压和气体电阻；未检测到设备时，命令行输出离线状态而不影响系统其它组件。
+
+### 4.2 I2C 与 OLED 访问
+
+THP 的 I2C 抽象可选择 GPIO 软件 I2C 或 I2C0 硬件控制器。软件 I2C 在 GPIO0[18] 和 GPIO0[19] 上切换输入输出方向以形成开漏 SCL/SDA；硬件 I2C 通过 `IOFCFG` 选择 I2C0 引脚，并配置控制器的分频、启动、读写、停止和中断清除。两种方式均设置 ACK、超时、STOP 和控制器复位处理，避免设备无响应时长期停留在轮询状态。OLED 默认地址为 `0x3c`，采用 SSD1306 128×64 页面刷新方式显示最近一次测量结果。
+
+### 4.3 MSH 命令与后台刷新
+
+| MSH 命令 | 功能 |
+|:--|:--|
+| `thp` 或 `thp read` | 读取一次已检测传感器，输出结果并刷新 OLED |
+| `thp <seconds>` 或 `thp auto <seconds>` | 创建后台线程，按指定秒数间隔采集并刷新 OLED |
+| `thp off` 或 `thp stop` | 停止后台刷新线程 |
+| `thp status` | 显示传感器状态、后台刷新状态、时间间隔和最近一次结果 |
+| `thp reset` | 清除已检测传感器状态，在下次读取时重新初始化 |
+
+表141 THP MSH 命令
+
+后台刷新线程使用信号量串行化传感器读取和 OLED 写入，避免交互命令与周期任务同时操作同一 I2C 总线。刷新周期限制为 1 至 3600 秒；命令参数非法时保留当前状态并输出用法说明。THP 应用属于软件系统功能，不参与 CPU RTL 模块设计的接口定义。
