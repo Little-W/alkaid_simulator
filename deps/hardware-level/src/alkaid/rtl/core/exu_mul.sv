@@ -104,17 +104,21 @@ module exu_mul #(
     wire [`REG_DATA_WIDTH-1:0] mul_multiplicand;
     wire [`REG_DATA_WIDTH-1:0] mul_multiplier;
     wire stage3_ticket_valid_q;
+    wire [`COMMIT_ID_WIDTH-1:0] stage3_ticket_commit_id_q;
     wire normal_mul_enable;
     // 保留普通整数 MUL 请求的仿真探针名称
     // Zbc 使用独立 generate 块，不计入普通乘法器发射次数
     wire is_mul_op = normal_mul_enable;
 
-    // 只有 P3 RV32 单周期实现的结果需要跨越本模块寄存输出端
-    // 传输编号状态只在该实现中生成，不依赖综合工具从 P4 或 P5 配置中裁剪
+    // P3 的普通乘法结果必须保存发射时取得的提交编号有效状态，RV32 单周期实现和 RV64 迭代实现都使用该状态。
+    // P4 和 P5 直接使用结果携带的目的寄存器地址，因此不生成这组寄存器。
     generate
-        if (SINGLE_CYCLE_RV32) begin : gen_stage3_ticket_state
+        if (COMPACT_STAGE3_WADDR) begin : gen_stage3_ticket_state
             reg stage3_ticket_valid_state_q;
+            reg [`COMMIT_ID_WIDTH-1:0] stage3_ticket_commit_id_state_q;
             assign stage3_ticket_valid_q = stage3_ticket_valid_state_q;
+            assign stage3_ticket_commit_id_q =
+                stage3_ticket_commit_id_state_q;
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     stage3_ticket_valid_state_q <= 1'b0;
@@ -124,17 +128,29 @@ module exu_mul #(
                     stage3_ticket_valid_state_q <= 1'b0;
                 end
             end
+            always_ff @(posedge clk) begin
+                if (mul_valid_in && stage3_ticket_valid_i) begin
+                    // 面积配置可以在上一项乘法完成的同一拍接收等待请求，此处必须保存该请求当拍取得的提交编号。
+                    stage3_ticket_commit_id_state_q <= commit_id_i;
+                end
+            end
         end else begin : gen_no_stage3_ticket_state
             assign stage3_ticket_valid_q = 1'b0;
+            assign stage3_ticket_commit_id_q =
+                {`COMMIT_ID_WIDTH{1'b0}};
         end
     endgenerate
+
+    wire [`COMMIT_ID_WIDTH-1:0] normal_mul_commit_id =
+        (COMPACT_STAGE3_WADDR && stage3_ticket_valid_q) ?
+        stage3_ticket_commit_id_q : mul_commit_id;
 
     // 该有效位在可选 Zbc 写回选择器之前形成
     // P5 增强配置只向旁路组暴露普通 MUL 完成有效位，下方完整响应接口仍向 WBU 传递 MUL 和 Zbc 两类结果
     assign normal_mul_bypass_valid_o = mul_valid &&
         (COMPACT_STAGE3_WADDR ? stage3_ticket_valid_q :
          (mul_waddr != `ZeroReg));
-    assign normal_mul_bypass_commit_id_o = mul_commit_id;
+    assign normal_mul_bypass_commit_id_o = normal_mul_commit_id;
 
     // 单项缓冲保存因旁路数据或乘法器忙碌而暂不能送入乘法器的普通乘法请求
     reg [`REG_ADDR_WIDTH-1:0] waddr_buffer;
@@ -147,6 +163,15 @@ module exu_mul #(
     reg buffer_sel_op1;
     reg buffer_sel_op2;
     reg buffer_sel_meta;
+
+    // 面积优先配置在迭代乘法器忙碌期间保存首次观察到的完整请求。
+    // 乘法结果旁路寄存器可能在等待期间被其他乘法结果更新，因此操作数必须保持到当前请求被乘法器接收。
+    reg area_wait_valid;
+    reg [`REG_ADDR_WIDTH-1:0] area_wait_waddr;
+    reg [`REG_DATA_WIDTH-1:0] area_wait_multiplicand;
+    reg [`REG_DATA_WIDTH-1:0] area_wait_multiplier;
+    reg [`COMMIT_ID_WIDTH-1:0] area_wait_commit_id;
+    reg [3:0] area_wait_mul_op;
 
     // 缓冲有效时，操作数、目的寄存器地址和 commit_id 必须来自同一请求，防止结果与提交编号错配
     wire use_buffer = buffer_req_valid;
@@ -190,20 +215,25 @@ module exu_mul #(
     wire current_requires_buffer = !AREA_OPT && !SINGLE_CYCLE_RV32 &&
         current_uses_bypass && !current_fast_low_op;
     wire current_direct_send = normal_mul_enable && !current_requires_buffer;
-    wire [`REG_DATA_WIDTH-1:0] reg1_rdata_mux =
-        (AREA_OPT || SINGLE_CYCLE_RV32) ? current_reg1_rdata_mux :
+    wire [`REG_DATA_WIDTH-1:0] reg1_rdata_mux = AREA_OPT ?
+        (area_wait_valid ? area_wait_multiplicand : current_reg1_rdata_mux) :
+        SINGLE_CYCLE_RV32 ? current_reg1_rdata_mux :
         (buffer_sel_op1 ? multiplicand_buffer : current_reg1_rdata_mux);
-    wire [`REG_DATA_WIDTH-1:0] reg2_rdata_mux =
-        (AREA_OPT || SINGLE_CYCLE_RV32) ? current_reg2_rdata_mux :
+    wire [`REG_DATA_WIDTH-1:0] reg2_rdata_mux = AREA_OPT ?
+        (area_wait_valid ? area_wait_multiplier : current_reg2_rdata_mux) :
+        SINGLE_CYCLE_RV32 ? current_reg2_rdata_mux :
         (buffer_sel_op2 ? multiplier_buffer : current_reg2_rdata_mux);
-    wire [`REG_ADDR_WIDTH-1:0] reg_waddr_mux =
-        (AREA_OPT || SINGLE_CYCLE_RV32) ? reg_waddr_i :
+    wire [`REG_ADDR_WIDTH-1:0] reg_waddr_mux = AREA_OPT ?
+        (area_wait_valid ? area_wait_waddr : reg_waddr_i) :
+        SINGLE_CYCLE_RV32 ? reg_waddr_i :
         (buffer_sel_meta ? waddr_buffer : reg_waddr_i);
-    wire [`COMMIT_ID_WIDTH-1:0] commit_id_mux =
-        (AREA_OPT || SINGLE_CYCLE_RV32) ? commit_id_i :
+    wire [`COMMIT_ID_WIDTH-1:0] commit_id_mux = AREA_OPT ?
+        (area_wait_valid ? area_wait_commit_id : commit_id_i) :
+        SINGLE_CYCLE_RV32 ? commit_id_i :
         (buffer_sel_meta ? commit_id_buffer : commit_id_i);
-    wire [3:0] mul_op_mux_data =
-        (AREA_OPT || SINGLE_CYCLE_RV32) ? current_mul_op_data :
+    wire [3:0] mul_op_mux_data = AREA_OPT ?
+        (area_wait_valid ? area_wait_mul_op : current_mul_op_data) :
+        SINGLE_CYCLE_RV32 ? current_mul_op_data :
         (buffer_sel_meta ? mul_op_buffer : current_mul_op_data);
 
     // 乘法器输入在此统一选择，面积模式直接使用发射寄存器，吞吐模式可以选择缓冲项
@@ -230,6 +260,31 @@ module exu_mul #(
     // 该有效标志不携带依赖操作数的快慢分类，因此可以将宽旁路数据移出 DSP 时钟使能控制路径
     wire mul_operand_capture = (AREA_OPT || SINGLE_CYCLE_RV32) ?
         normal_mul_enable : (normal_mul_enable || buffer_req_valid);
+    wire area_wait_capture = AREA_OPT && normal_mul_enable &&
+                             !mul_input_ready && !area_wait_valid;
+    wire area_wait_send = AREA_OPT && normal_mul_enable &&
+                          mul_input_ready && area_wait_valid;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            area_wait_valid <= 1'b0;
+        end else if (!normal_mul_enable || area_wait_send) begin
+            area_wait_valid <= 1'b0;
+        end else if (area_wait_capture) begin
+            area_wait_valid <= 1'b1;
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (area_wait_capture) begin
+            area_wait_waddr        <= reg_waddr_i;
+            area_wait_multiplicand <= current_reg1_rdata_mux;
+            area_wait_multiplier   <= current_reg2_rdata_mux;
+            area_wait_commit_id    <= commit_id_i;
+            area_wait_mul_op       <= current_mul_op_data;
+        end
+    end
+
     wire buffer_write_en =
         !AREA_OPT && !SINGLE_CYCLE_RV32 && normal_mul_enable &&
         ((!buffer_req_valid && !mul_input_ready) ||
@@ -561,7 +616,7 @@ module exu_mul #(
                 zbc_response_valid_q ? zbc_response_waddr_q : mul_waddr;
             wire [`COMMIT_ID_WIDTH-1:0] response_commit_id =
                 zbc_response_valid_q ? zbc_response_commit_id_q :
-                                       mul_commit_id;
+                                       normal_mul_commit_id;
 
             // 这些输出只包含已完成响应的写回来源有效位，响应目的寄存器地址不会导出到 P5 dispatch 和 HDU 反馈控制路径
             assign zbc_bypass_valid_o =
@@ -577,7 +632,7 @@ module exu_mul #(
                  (response_waddr != `ZeroReg));
             assign stage3_ticket_valid_o = zbc_response_valid_q ?
                 (COMPACT_STAGE3_WADDR && zbc_ticket_valid_q) :
-                (SINGLE_CYCLE_RV32 && mul_valid && stage3_ticket_valid_q);
+                (COMPACT_STAGE3_WADDR && mul_valid && stage3_ticket_valid_q);
 
             // 响应保持到 WBU 接收为止，与普通 MUL 握手一致，clmulr 结果右移 XLEN-1 位
             // 主时序块按启动、逐数字迭代、响应保持的顺序更新全部 Zbc 状态
@@ -652,12 +707,12 @@ module exu_mul #(
             assign mul_stall_flag_o = normal_mul_stall;
             assign reg_wdata_o = mul_result;
             assign reg_waddr_o = mul_waddr;
-            assign commit_id_o = mul_commit_id;
+            assign commit_id_o = normal_mul_commit_id;
             assign reg_we_o = mul_valid &&
                 (COMPACT_STAGE3_WADDR ? stage3_ticket_valid_o :
                  (mul_waddr != `ZeroReg));
             assign stage3_ticket_valid_o =
-                SINGLE_CYCLE_RV32 && mul_valid && stage3_ticket_valid_q;
+                COMPACT_STAGE3_WADDR && mul_valid && stage3_ticket_valid_q;
             assign zbc_bypass_valid_o = 1'b0;
             assign zbc_bypass_commit_id_o =
                 {`COMMIT_ID_WIDTH{1'b0}};
