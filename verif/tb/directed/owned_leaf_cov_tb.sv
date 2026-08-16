@@ -89,6 +89,36 @@ module owned_leaf_cov_tb;
         .data_o(pd_rdata)
     );
 
+    logic ram4_we;
+    logic [1:0] ram4_waddr;
+    logic [31:0] ram4_wdata;
+    logic [1:0] ram4_raddr0;
+    logic [1:0] ram4_raddr1;
+    logic [1:0] ram4_raddr2;
+    logic [1:0] ram4_raddr3;
+    wire [31:0] ram4_rdata0;
+    wire [31:0] ram4_rdata1;
+    wire [31:0] ram4_rdata2;
+    wire [31:0] ram4_rdata3;
+    gnrl_ram_4r1w_async #(
+        .DATA_WIDTH(32),
+        .ADDR_WIDTH(2),
+        .DEPTH(4)
+    ) u_gnrl_ram_4r1w_async (
+        .clk(clk),
+        .write_enable_i(ram4_we),
+        .write_addr_i(ram4_waddr),
+        .write_data_i(ram4_wdata),
+        .read0_addr_i(ram4_raddr0),
+        .read0_data_o(ram4_rdata0),
+        .read1_addr_i(ram4_raddr1),
+        .read1_data_o(ram4_rdata1),
+        .read2_addr_i(ram4_raddr2),
+        .read2_data_o(ram4_rdata2),
+        .read3_addr_i(ram4_raddr3),
+        .read3_data_o(ram4_rdata3)
+    );
+
     logic ticket_push;
     logic ticket_pop;
     logic [`REG_DATA_WIDTH-1:0] ticket_wdata;
@@ -175,6 +205,21 @@ module owned_leaf_cov_tb;
         end
     endtask
 
+    task automatic write_ram4(
+        input logic [1:0] address,
+        input logic [31:0] data
+    );
+        begin
+            @(negedge clk);
+            ram4_waddr = address;
+            ram4_wdata = data;
+            ram4_we = 1'b1;
+            tick();
+            @(negedge clk);
+            ram4_we = 1'b0;
+        end
+    endtask
+
     task automatic ticket_step(
         input logic push,
         input logic pop,
@@ -211,6 +256,13 @@ module owned_leaf_cov_tb;
         pd_waddr = '0;
         pd_raddr = '0;
         pd_wdata = '0;
+        ram4_we = 1'b0;
+        ram4_waddr = '0;
+        ram4_wdata = '0;
+        ram4_raddr0 = '0;
+        ram4_raddr1 = '0;
+        ram4_raddr2 = '0;
+        ram4_raddr3 = '0;
         ticket_push = 1'b0;
         ticket_pop = 1'b0;
         ticket_wdata = '0;
@@ -258,6 +310,29 @@ module owned_leaf_cov_tb;
         pd_raddr = 6'h08;
         tick();
         check32("pseudo dual RAM", 32'ha002_c004, pd_rdata);
+
+        // 两次写入分别访问两个 bank，四个异步读口分别读取两个地址。
+        write_ram4(2'b00, 32'h1357_9bdf);
+        write_ram4(2'b10, 32'h2468_ace0);
+        @(negedge clk);
+        ram4_raddr0 = 2'b00;
+        ram4_raddr1 = 2'b10;
+        ram4_raddr2 = 2'b00;
+        ram4_raddr3 = 2'b10;
+        #1;
+        check32("four-read RAM port0 bank0", 32'h1357_9bdf, ram4_rdata0);
+        check32("four-read RAM port1 bank1", 32'h2468_ace0, ram4_rdata1);
+        check32("four-read RAM port2 bank0", 32'h1357_9bdf, ram4_rdata2);
+        check32("four-read RAM port3 bank1", 32'h2468_ace0, ram4_rdata3);
+        ram4_raddr0 = 2'b10;
+        ram4_raddr1 = 2'b00;
+        ram4_raddr2 = 2'b10;
+        ram4_raddr3 = 2'b00;
+        #1;
+        check32("four-read RAM port0 bank1", 32'h2468_ace0, ram4_rdata0);
+        check32("four-read RAM port1 bank0", 32'h1357_9bdf, ram4_rdata1);
+        check32("four-read RAM port2 bank1", 32'h2468_ace0, ram4_rdata2);
+        check32("four-read RAM port3 bank0", 32'h1357_9bdf, ram4_rdata3);
 
         check_bit("ticket empty after reset", 1'b1, ticket_empty);
         ticket_step(1'b1, 1'b0, 32'h1111_0001, 'h1);

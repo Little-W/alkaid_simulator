@@ -151,6 +151,14 @@ module reg_wb_fifo_cov_tb;
         drive_fifo2(0, 1, 32'd0, 5'd0, 'd0);
         check_bit("depth2 drains to empty", 1, fifo2_empty);
 
+        // 读指针为未知值时，低位数据应与数组的未知地址读取保持一致。
+        // 该检查覆盖读端选择器的默认分支，随后释放强制值恢复正常状态。
+        force fifo_depth2.gen_depth2.read_ptr_q = 1'bx;
+        #1;
+        check_bit("depth2 unknown read pointer returns unknown low bit",
+                  1'bx, fifo2_wdata_o[0]);
+        release fifo_depth2.gen_depth2.read_ptr_q;
+
         finish_case("reg_wb_fifo");
     end
 

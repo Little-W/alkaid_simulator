@@ -149,6 +149,19 @@ module dispatch_cov_tb;
 
         // 聚焦调度用例不连接宽数据端口。
         // 此处只强制需要检查的释放条件，在不建立第二套完整调度平台的情况下检查 AGU 和旁路寄存状态。
+        if (`PIPELINE_STAGES != 3) begin
+            // 非三级流水线将发射分配事件保存到下一拍。该拍必须清除
+            // 对应编号的 AGU 转发有效位，避免旧结果被下一条指令读取。
+            @(negedge clk);
+            force dut.hdu_alloc_event_q = 1'b1;
+            force dut.hdu_alloc_commit_id_q = 'd3;
+            @(posedge clk);
+            #1;
+            check_bit("dispatch allocated AGU forwarding clears", 1'b0,
+                      dut.agu_forward_valid[3]);
+            release dut.hdu_alloc_event_q;
+            release dut.hdu_alloc_commit_id_q;
+        end
         force dut.commit_valid_i = 1'b0;
         force dut.retire_issue_hold_i = 1'b0;
         force dut.retire_raw_event_i = 1'b0;

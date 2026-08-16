@@ -564,6 +564,40 @@
       }
     },
     {
+      "id": "program/asm/sw_csr_mip_write",
+      "category": "program.asm",
+      "description": "检查 MIP 控制寄存器的软件写入不会改变读取结果。",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_csr_mip_write",
+          "--source",
+          "verif/programs/asm/sw_csr_mip_write.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_csr_mip_write",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
       "id": "program/asm/sw_forwarding_load",
       "category": "program.asm",
       "description": "Self-checking RV32 assembly program: sw_forwarding_load.",
@@ -1038,6 +1072,69 @@
           "600"
         ]
       }
+    },
+    {
+      "id": "program/asm/sw_dual_issue",
+      "category": "program.asm",
+      "description": "检查独立整数、数据相关、同寄存器写入和分支清除行为。",
+      "profiles": [3, 4, 5],
+      "backend": {"type": "program_regress", "args": ["--jobs", "1", "--suite", "asm_bitmanip_sw_dual_issue", "--source", "verif/programs/asm/sw_dual_issue.S", "--build-root", "{build_root}", "--output", "{build_root}/programs/asm/sw_dual_issue", "--pipeline-stages", "{profile}", "--compiler-profile", "O2", "--cflags=-O2", "--arch", "rv32im_zicsr_zifencei_zba_zbb_zbs_zbc", "--system-feature-set", "bitmanip", "--rtl-timeout", "600"]}
+    },
+    {
+      "id": "program/asm/sw_fpu_fs_off_illegal",
+      "category": "program.asm",
+      "description": "检查未实现浮点扩展时非法浮点指令的异常入口和返回。",
+      "profiles": [3, 4, 5],
+      "backend": {"type": "program_regress", "args": ["--jobs", "1", "--suite", "asm_base_sw_fpu_fs_off_illegal", "--source", "verif/programs/asm/sw_fpu_fs_off_illegal.S", "--build-root", "{build_root}", "--output", "{build_root}/programs/asm/sw_fpu_fs_off_illegal", "--pipeline-stages", "{profile}", "--compiler-profile", "O2", "--cflags=-O2", "--arch", "rv32im_zicsr_zifencei", "--rtl-timeout", "600"]}
+    },
+    {
+      "id": "program/asm/sw_misaligned_boundaries",
+      "category": "program.asm",
+      "description": "检查跨字、缓存行和页边界的未对齐写入。",
+      "profiles": [3, 4, 5],
+      "backend": {"type": "program_regress", "args": ["--jobs", "1", "--suite", "asm_misaligned_sw_misaligned_boundaries", "--source", "verif/programs/asm/sw_misaligned_boundaries.S", "--build-root", "{build_root}", "--output", "{build_root}/programs/asm/sw_misaligned_boundaries", "--pipeline-stages", "{profile}", "--compiler-profile", "O2", "--cflags=-O2", "--arch", "rv32im_zicsr_zifencei", "--system-feature-set", "rv32_misaligned", "--rtl-timeout", "600"]}
+    },
+    {
+      "id": "program/asm/sw_misaligned_boundary",
+      "category": "program.asm",
+      "description": "检查不同偏移量的未对齐字存取和相邻保护字节。",
+      "profiles": [3, 4, 5],
+      "backend": {"type": "program_regress", "args": ["--jobs", "1", "--suite", "asm_misaligned_sw_misaligned_boundary", "--source", "verif/programs/asm/sw_misaligned_boundary.S", "--build-root", "{build_root}", "--output", "{build_root}/programs/asm/sw_misaligned_boundary", "--pipeline-stages", "{profile}", "--compiler-profile", "O2", "--cflags=-O2", "--arch", "rv32im_zicsr_zifencei", "--system-feature-set", "rv32_misaligned", "--rtl-timeout", "600"]}
+    },
+    {
+      "id": "program/asm/sw_misaligned_forwarding_mix",
+      "category": "program.asm",
+      "description": "检查未对齐写入与整数、乘法和控制寄存器数据相关的组合。",
+      "profiles": [3, 4, 5],
+      "backend": {"type": "program_regress", "args": ["--jobs", "1", "--suite", "asm_misaligned_sw_misaligned_forwarding_mix", "--source", "verif/programs/asm/sw_misaligned_forwarding_mix.S", "--build-root", "{build_root}", "--output", "{build_root}/programs/asm/sw_misaligned_forwarding_mix", "--pipeline-stages", "{profile}", "--compiler-profile", "O2", "--cflags=-O2", "--arch", "rv32im_zicsr_zifencei", "--system-feature-set", "rv32_misaligned", "--rtl-timeout", "600"]}
+    },
+    {
+      "id": "program/asm/sw_misaligned_half_readback",
+      "category": "program.asm",
+      "description": "检查未对齐半字有符号和无符号读取及重叠写入。",
+      "profiles": [3, 4, 5],
+      "backend": {"type": "program_regress", "args": ["--jobs", "1", "--suite", "asm_misaligned_sw_misaligned_half_readback", "--source", "verif/programs/asm/sw_misaligned_half_readback.S", "--build-root", "{build_root}", "--output", "{build_root}/programs/asm/sw_misaligned_half_readback", "--pipeline-stages", "{profile}", "--compiler-profile", "O2", "--cflags=-O2", "--arch", "rv32im_zicsr_zifencei", "--system-feature-set", "rv32_misaligned", "--rtl-timeout", "600"]}
+    },
+    {
+      "id": "program/asm/sw_misaligned_loadback",
+      "category": "program.asm",
+      "description": "检查未对齐字写入后的读取、重叠覆盖和保护字节。",
+      "profiles": [3, 4, 5],
+      "backend": {"type": "program_regress", "args": ["--jobs", "1", "--suite", "asm_misaligned_sw_misaligned_loadback", "--source", "verif/programs/asm/sw_misaligned_loadback.S", "--build-root", "{build_root}", "--output", "{build_root}/programs/asm/sw_misaligned_loadback", "--pipeline-stages", "{profile}", "--compiler-profile", "O2", "--cflags=-O2", "--arch", "rv32im_zicsr_zifencei", "--system-feature-set", "rv32_misaligned", "--rtl-timeout", "600"]}
+    },
+    {
+      "id": "program/asm/sw_misaligned_negative",
+      "category": "program.asm",
+      "description": "检查负偏移和立即数极值形成的未对齐访存地址。",
+      "profiles": [3, 4, 5],
+      "backend": {"type": "program_regress", "args": ["--jobs", "1", "--suite", "asm_misaligned_sw_misaligned_negative", "--source", "verif/programs/asm/sw_misaligned_negative.S", "--build-root", "{build_root}", "--output", "{build_root}/programs/asm/sw_misaligned_negative", "--pipeline-stages", "{profile}", "--compiler-profile", "O2", "--cflags=-O2", "--arch", "rv32im_zicsr_zifencei", "--system-feature-set", "rv32_misaligned", "--rtl-timeout", "600"]}
+    },
+    {
+      "id": "program/asm/sw_misaligned_overlap",
+      "category": "program.asm",
+      "description": "检查连续未对齐写入之间的字节重叠和最终读取结果。",
+      "profiles": [3, 4, 5],
+      "backend": {"type": "program_regress", "args": ["--jobs", "1", "--suite", "asm_misaligned_sw_misaligned_overlap", "--source", "verif/programs/asm/sw_misaligned_overlap.S", "--build-root", "{build_root}", "--output", "{build_root}/programs/asm/sw_misaligned_overlap", "--pipeline-stages", "{profile}", "--compiler-profile", "O2", "--cflags=-O2", "--arch", "rv32im_zicsr_zifencei", "--system-feature-set", "rv32_misaligned", "--rtl-timeout", "600"]}
     }
   ]
 }

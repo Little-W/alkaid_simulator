@@ -4,6 +4,7 @@ deps/hardware-level/src/alkaid/rtl/subsys/bus_trans_cnt.sv
 deps/hardware-level/src/alkaid/rtl/utils/gnrl_dff.sv
 deps/hardware-level/src/alkaid/rtl/utils/gnrl_ram.sv
 deps/hardware-level/src/alkaid/rtl/utils/gnrl_ram_pseudo_dual.sv
+deps/hardware-level/src/alkaid/rtl/utils/gnrl_ram_4r1w_async.sv
 deps/hardware-level/src/alkaid/rtl/utils/reg_wb_fifo.sv
 deps/hardware-level/src/alkaid/rtl/utils/e203_clkgate.v
 verif/tb/directed/owned_leaf_cov_tb.sv

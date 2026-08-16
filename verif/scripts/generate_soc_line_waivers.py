@@ -46,10 +46,61 @@ def line_set(*ranges: tuple[int, int]) -> frozenset[int]:
     )
 
 
+def waiver_source_lines(group: dict[str, object]) -> frozenset[int]:
+    """返回产品配置中不执行的物理源码行。"""
+
+    source_lines = group.get("source_lines")
+    if source_lines is None:
+        source_lines = group.get("lines")
+    if not isinstance(source_lines, frozenset):
+        raise RuntimeError("waiver组的source_lines必须是frozenset")
+    return source_lines
+
+
+def waiver_object_lines(group: dict[str, object]) -> frozenset[int]:
+    """返回URG完整排除模板中可选择的覆盖对象源码行。"""
+
+    object_lines = group.get("object_lines", waiver_source_lines(group))
+    if not isinstance(object_lines, frozenset):
+        raise RuntimeError("waiver组的object_lines必须是frozenset")
+    return object_lines
+
+
+def template_object_lines(group: dict[str, object]) -> frozenset[int]:
+    """返回当前 URG 模板中实际登记的对象行。"""
+
+    object_lines = group.get("template_object_lines", waiver_object_lines(group))
+    if not isinstance(object_lines, frozenset):
+        raise RuntimeError("waiver组的template_object_lines必须是frozenset")
+    return object_lines
+
+
 WAIVER_GROUPS = (
     {
+        "module": "exu_mul",
+        "lines": line_set((312, 322), (329, 334)),
+        # URG 将同一时序基本块中的连续赋值合并为首条可排除对象。
+        # 物理源码行仍全部保留在审计清单中，排除文件只选择实际存在的对象行。
+        "template_object_lines": line_set((312, 312), (318, 318), (329, 329)),
+        "feature": "产品配置不启用乘法输入缓冲",
+        "affected_signals": (
+            "buffer_req_valid、buffer_sel_op1、buffer_sel_op2、buffer_sel_meta、"
+            "waddr_buffer、multiplicand_buffer、multiplier_buffer、commit_id_buffer、"
+            "mul_op_buffer、buffer_fast_low"
+        ),
+        "reason": (
+            "产品配置关闭LSU热缓存；三级流水线使用单周期RV32乘法，"
+            "因此普通乘法输入缓冲只在独立功能配置中生成有效请求。"
+        ),
+        "multi_evidence": (
+            "EXU全功能测试启用LSU热缓存，并连续提交两笔乘法请求，"
+            "已执行输入缓冲的装入、发送和寄存器保存。"
+        ),
+        "inactive_pipeline_stages": SUPPORTED_PIPELINE_STAGES,
+    },
+    {
         "module": "exu_alu",
-        "lines": line_set((564, 568), (647, 648), (705, 705)),
+        "lines": line_set((569, 573), (652, 653), (710, 710)),
         "feature": "RV32基础配置关闭的word和位计数结果选择",
         "affected_signals": "word_res32、normal_bitcount_res、normal_res",
         "reason": (
@@ -62,8 +113,112 @@ WAIVER_GROUPS = (
         "inactive_pipeline_stages": SUPPORTED_PIPELINE_STAGES,
     },
     {
+        "module": "dispatch",
+        "lines": line_set((2330, 2330)),
+        "feature": "非三级流水线的地址生成转发状态清除",
+        "affected_signals": "agu_forward_valid[hdu_alloc_commit_id_q]",
+        "reason": (
+            "三级流水线不保存延后一拍的发射分配事件，"
+            "因此不会执行非三级流水线的寄存器状态清除分支。"
+        ),
+        "multi_evidence": "四级和五级流水线调度定向用例执行分配后的转发状态清除。",
+        "inactive_pipeline_stages": frozenset({3}),
+    },
+    {
+        "module": "dispatch_pipe",
+        "lines": line_set((744, 744)),
+        "feature": "五级流水线的低位结果选择",
+        "affected_signals": "payload_d.alu_result_sel[0]",
+        "reason": (
+            "三级和四级流水线没有独立的低位结果选择输入；"
+            "该字段只在五级流水线中由发射级捕获。"
+        ),
+        "multi_evidence": "五级流水线调度流水测试执行低位结果选择字段保存。",
+        "inactive_pipeline_stages": frozenset({3, 4}),
+    },
+    {
+        "module": "exu",
+        "lines": line_set((405, 405), (407, 407)),
+        "feature": "关闭热缓存时的 LSU 完成编号四态防护分支",
+        "affected_signals": "lsu_bypass_hot_valid_o、lsu_bypass_ticket_valid",
+        "reason": (
+            "三级和四级产品配置固定关闭LSU热缓存，"
+            "lsu_bypass_hot_valid_o只能为0；1和默认分支仅保留四态仿真语义。"
+        ),
+        "multi_evidence": (
+            "EXU全功能和LSU状态恢复测试启用热缓存，并分别执行热缓存有效和未知"
+            "选择的完成编号路径。"
+        ),
+        "inactive_pipeline_stages": frozenset({3, 4}),
+    },
+    {
+        "module": "exu_mul",
+        "lines": line_set((284, 284), (290, 294)),
+        # 连续等待寄存器赋值在 URG 模板中只登记首条赋值对象。
+        "template_object_lines": line_set((284, 284), (290, 290)),
+        "feature": "面积优先乘法器的等待请求保存",
+        "affected_signals": (
+            "area_wait_valid、area_wait_waddr、area_wait_multiplicand、"
+            "area_wait_multiplier、area_wait_commit_id、area_wait_mul_op"
+        ),
+        "reason": (
+            "产品流水线配置使用普通乘法器输入路径，面积优先迭代乘法器"
+            "等待寄存器只在独立面积配置中生成有效请求。"
+        ),
+        "multi_evidence": (
+            "乘法器面积配置用例在输入未就绪和结果发送两个时刻保存完整请求，"
+            "已执行等待状态寄存器的装入与清除。"
+        ),
+        "inactive_pipeline_stages": SUPPORTED_PIPELINE_STAGES,
+    },
+    {
+        "module": "clint",
+        "lines": line_set((426, 436)),
+        # 多行地址赋值在 URG 完整排除模板中只产生以下五个对象。
+        "template_object_lines": line_set((426, 427), (429, 429), (432, 432), (435, 435)),
+        "feature": "三级流水线的直接中断目标选择",
+        "affected_signals": "int_jump_o、int_addr_o",
+        "reason": (
+            "四级和五级流水线在前一个状态阶段处理待释放中断，"
+            "不会进入三级流水线保留的直接目标选择分支。"
+        ),
+        "multi_evidence": "三级流水线中断测试执行待释放异常的直接目标选择。",
+        "inactive_pipeline_stages": frozenset({4, 5}),
+    },
+    {
+        "module": "clint",
+        "lines": line_set((406, 409), (412, 412), (415, 416), (421, 421)),
+        # 向量地址的续行和相邻赋值由前一条可覆盖对象表示。
+        "template_object_lines": line_set(
+            (406, 407), (409, 409), (412, 412), (415, 415), (421, 421)
+        ),
+        "feature": "四级流水线待释放中断目标选择",
+        "affected_signals": "int_jump_o、int_addr_o",
+        "reason": (
+            "三级流水线没有待释放中断状态；该分支只在四级和五级流水线"
+            "保存异常目标后等待处理程序 CSR 写入时执行。"
+        ),
+        "multi_evidence": "四级和五级流水线中断定向用例执行待释放异常目标选择。",
+        "inactive_pipeline_stages": frozenset({3}),
+    },
+    {
+        "module": "clint_swi",
+        "lines": line_set((229, 229), (239, 239)),
+        "feature": "32位CLINT AXI-Lite端口的高数据通道写入",
+        "affected_signals": "mtimecmp_hi、mtime_hi",
+        "reason": (
+            "产品SoC的CLINT固定使用32位AXI-Lite端口，"
+            "bus_wstrb_high恒为0，因此这两个64位高通道写入不会执行。"
+        ),
+        "multi_evidence": (
+            "CLINT MMIO定向用例实例化64位CLINT-SWI，并对两个低地址寄存器"
+            "进行全字节使能写入，已覆盖高数据通道。"
+        ),
+        "inactive_pipeline_stages": SUPPORTED_PIPELINE_STAGES,
+    },
+    {
         "module": "exu_alu",
-        "lines": line_set((660, 673)),
+        "lines": line_set((665, 678)),
         "feature": "关闭Zba、Zbb和Zbs时的扩展结果选择",
         "affected_signals": (
             "normal_rare_res及ANDN、SEXT_H、ZEXT_H、BSET、BEXT、"
@@ -80,12 +235,29 @@ WAIVER_GROUPS = (
     },
     {
         "module": "exu_lsu",
-        "lines": line_set((908, 908), (916, 921)),
-        "feature": "非对齐读取的第二拍结果保存",
+        "lines": line_set((881, 881)),
+        "feature": "非对齐读取的第二拍写回编号保存",
+        "affected_signals": "split_load_ticket_valid_q",
+        "reason": (
+            "所有产品配置固定ENABLE_MISALIGNED_DATA=0，"
+            "split_load_capture不会有效。"
+        ),
+        "multi_evidence": (
+            "EXU全功能和LSU状态恢复测试启用非对齐访存，并执行第二拍结果保存。"
+        ),
+        "inactive_pipeline_stages": SUPPORTED_PIPELINE_STAGES,
+    },
+    {
+        "module": "exu_lsu",
+        # VCS将889至894行作为同一个基本块，只为889行生成完整排除对象。
+        # 该对象作用于六个赋值语句，因此审核记录同时保留全部物理源码行。
+        "source_lines": line_set((889, 894)),
+        "object_lines": line_set((889, 889)),
+        "feature": "非对齐读取的第二拍数据与目的信息保存",
         "affected_signals": (
-            "split_load_ticket_valid_q、split_load_first_data_q、"
-            "split_load_second_data_q、split_load_index_q、split_load_type_q、"
-            "split_load_rd_addr_q、split_load_commit_id_q"
+            "split_load_first_data_q、split_load_second_data_q、"
+            "split_load_index_q、split_load_type_q、split_load_rd_addr_q、"
+            "split_load_commit_id_q"
         ),
         "reason": (
             "所有产品配置固定ENABLE_MISALIGNED_DATA=0，"
@@ -98,7 +270,7 @@ WAIVER_GROUPS = (
     },
     {
         "module": "exu_lsu",
-        "lines": line_set((1464, 1464), (1466, 1466)),
+        "lines": line_set((1472, 1472), (1474, 1474)),
         "feature": "关闭热缓存和非对齐访存时的读取写回数据选择",
         "affected_signals": "current_reg_wdata、hot_load_data、split_load_result",
         "reason": (
@@ -133,12 +305,38 @@ def waiver_groups_for_pipeline(
 def waiver_targets_for_pipeline(
     pipeline_stages: int,
 ) -> tuple[tuple[str, int], ...]:
-    """返回一个产品流水线配置中经过审查的源码目标。"""
+    """返回一个产品流水线配置中经过审查的可排除对象源码行。"""
 
     targets = {
         (str(group["module"]), source_line)
         for group in waiver_groups_for_pipeline(pipeline_stages)
-        for source_line in group["lines"]
+        for source_line in waiver_object_lines(group)
+    }
+    return tuple(sorted(targets))
+
+
+def waiver_evidence_targets_for_pipeline(
+    pipeline_stages: int,
+) -> tuple[tuple[str, int], ...]:
+    """返回可由当前 URG 报告核对执行记录的对象源码行。"""
+
+    targets = {
+        (str(group["module"]), source_line)
+        for group in waiver_groups_for_pipeline(pipeline_stages)
+        for source_line in template_object_lines(group)
+    }
+    return tuple(sorted(targets))
+
+
+def waiver_source_targets_for_pipeline(
+    pipeline_stages: int,
+) -> tuple[tuple[str, int], ...]:
+    """返回产品配置中由参数关闭的物理源码行。"""
+
+    targets = {
+        (str(group["module"]), source_line)
+        for group in waiver_groups_for_pipeline(pipeline_stages)
+        for source_line in waiver_source_lines(group)
     }
     return tuple(sorted(targets))
 
@@ -147,21 +345,21 @@ def describe_target(
     module_name: str,
     source_line: int,
     groups: tuple[dict[str, object], ...],
-) -> dict[str, str]:
-    """返回当前waiver目标的功能、受影响信号、原因和补充测试说明。"""
+) -> dict[str, object]:
+    """返回当前URG覆盖对象的功能、原因和补充测试说明。"""
 
     matches = [
         group
         for group in groups
         if group["module"] == module_name
-        and source_line in group["lines"]
+        and source_line in waiver_object_lines(group)
     ]
     if len(matches) != 1:
         raise RuntimeError(
             f"{module_name}:{source_line}: 缺少唯一的waiver原因说明"
         )
     group = matches[0]
-    return {
+    description: dict[str, object] = {
         key: str(group[key])
         for key in (
             "feature",
@@ -170,6 +368,9 @@ def describe_target(
             "multi_evidence",
         )
     }
+    description["source_lines"] = sorted(waiver_source_lines(group))
+    description["object_lines"] = sorted(waiver_object_lines(group))
+    return description
 
 
 def parse_args() -> argparse.Namespace:
@@ -231,7 +432,8 @@ def parse_metric_templates(values: list[str]) -> dict[str, Path]:
 def canonical_module(module_name: str) -> str:
     """去掉URG附加的参数说明。"""
 
-    return module_name.split(" ( parameter", 1)[0]
+    name = module_name.split(" ( parameter", 1)[0]
+    return re.sub(r"\s*\([^()]*\)$", "", name).strip()
 
 
 def read_uncovered_lines(
@@ -768,16 +970,34 @@ def main() -> int:
     output = args.output.resolve()
     audit_report = args.audit_report.resolve()
     metric_templates = parse_metric_templates(args.metric_template)
-    targets, target_groups = read_uncovered_lines(report)
+    uncovered_sources, _ = read_uncovered_lines(report)
     profile_groups = waiver_groups_for_pipeline(args.pipeline_stages)
     # 只有具有明确审阅记录且由配置参数关闭的代码分支可以排除。其它配置中的未命中项必须保留在原始报告中，并由流水线配置矩阵执行对应测试。
-    supported = {
-        (group["module"], source_line)
+    # 同一基本块覆盖对象可代表多行连续赋值；先以物理源码行选择组，再选取URG能够定位的对象行。
+    active_groups = [
+        group
         for group in profile_groups
-        for source_line in group["lines"]
-    }
-    targets &= supported
-    target_groups = [group & targets for group in target_groups if group & targets]
+        if any(
+            (str(group["module"]), source_line) in uncovered_sources
+            for source_line in waiver_source_lines(group)
+        )
+    ]
+    targets: set[tuple[str, int]] = set()
+    for group in active_groups:
+        module_name = str(group["module"])
+        source_lines = waiver_source_lines(group)
+        object_lines = template_object_lines(group)
+        group_has_uncovered_line = any(
+            (module_name, source_line) in uncovered_sources
+            for source_line in source_lines
+        )
+        for object_line in object_lines:
+            # 基本块对象可能只登记首行，但代表同组的多个物理源码行；
+            # 其它对象必须逐行确认仍未命中，避免把已命中的行重复加入排除清单。
+            if (module_name, object_line) in uncovered_sources or (
+                object_lines != source_lines and group_has_uncovered_line
+            ):
+                targets.add((module_name, object_line))
     evidence = require_supplemental_evidence(targets, evidence_path)
     descriptions = {
         (module_name, source_line): describe_target(

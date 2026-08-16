@@ -6,19 +6,28 @@ VERIF_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 ROOT := $(abspath $(VERIF_DIR)/..)
 CASE_MANAGER := python3 $(VERIF_DIR)/scripts/verif_case_manager.py
 REGRESSION_MANAGER := python3 $(VERIF_DIR)/scripts/verif_regression.py
-PIPELINE_PLAN_MANAGER := python3 $(VERIF_DIR)/scripts/pipeline_task_plan.py
-PIPELINE_OUTPUT_MANAGER := python3 $(VERIF_DIR)/scripts/run_pipeline_coverage.py
+REGRESSION_PLAN_MANAGER := python3 $(VERIF_DIR)/scripts/regression_task_plan.py
+REGRESSION_OUTPUT_MANAGER := python3 $(VERIF_DIR)/scripts/run_regression.py
 
 PIPELINE_STAGES ?= 5
-PIPELINE_COVERAGE_STAGES ?= 3 4 5
+REGRESSION_STAGES ?= 3 4 5
 VERIF_BUILD_ROOT ?= $(ROOT)/build/verif
 PARALLEL_JOBS ?= $(shell nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)
-PIPELINE_VERBOSE ?= 0
-PIPELINE_LOG ?= $(ROOT)/build/verif/pipeline-coverage.log
-PIPELINE_TASK_PLAN ?= $(ROOT)/build/verif/pipeline-coverage-task-plan.json
+REGRESSION_VERBOSE ?= 0
+REGRESSION_RESUME ?= 0
+REGRESSION_LOG ?= $(ROOT)/build/verif/run_regression.log
+REGRESSION_TASK_PLAN ?= $(ROOT)/build/verif/run_regression-task-plan.json
+REGRESSION_STATE ?= $(ROOT)/build/verif/run_regression-state.json
+REGRESSION_COV_LOG ?= $(ROOT)/build/verif/run_regression_cov.log
+REGRESSION_COV_TASK_PLAN ?= $(ROOT)/build/verif/run_regression_cov-task-plan.json
+REGRESSION_COV_STATE ?= $(ROOT)/build/verif/run_regression_cov-state.json
+REGRESSION_COV_MIN_LOG ?= $(ROOT)/build/verif/run_regression_cov_min.log
+REGRESSION_COV_MIN_TASK_PLAN ?= $(ROOT)/build/verif/run_regression_cov_min-task-plan.json
+REGRESSION_COV_MIN_STATE ?= $(ROOT)/build/verif/run_regression_cov_min-state.json
 RUN_CASE_SELECTORS := $(filter-out run_case,$(MAKECMDGOALS))
 RUN_CASE_ARGS = $(foreach selector,$(RUN_CASE_SELECTORS),--case "$(selector)")
-VERBOSE_OPTION = $(if $(filter 1 true yes,$(PIPELINE_VERBOSE)),--verbose,)
+VERBOSE_OPTION = $(if $(filter 1 true yes,$(REGRESSION_VERBOSE)),--verbose,)
+RESUME_OPTION = $(if $(filter 1 true yes,$(REGRESSION_RESUME)),--resume,)
 
 GLOBAL_TARGETS := \
 	all module-coverage unit-regress unit-coverage \
@@ -36,10 +45,16 @@ GLOBAL_TARGETS := \
 	pipeline-soc-reference-coverage pipeline-multi-collection \
 	pipeline-collection \
 	merge_profile_multi merge_all_vdb merge-soc-existing merge-all-existing \
-	merge_soc merge_all pipeline-coverage-merge \
+	merge_soc merge_all \
 	merge-all-verdi merge-soc-verdi merge-soc-raw-verdi clean-generated
 
-.PHONY: list_case run_case pipeline-coverage $(GLOBAL_TARGETS)
+VERDI_PROFILE_TARGETS := \
+	merge-p3-soc-raw-verdi merge-p3-soc-verdi \
+	merge-p4-soc-raw-verdi merge-p4-soc-verdi \
+	merge-p5-soc-raw-verdi merge-p5-soc-verdi
+
+.PHONY: list_case run_case run_regression run_regression_cov run_regression_cov_min \
+	$(GLOBAL_TARGETS) $(VERDI_PROFILE_TARGETS)
 
 list_case:
 	@$(CASE_MANAGER) list
@@ -64,20 +79,80 @@ endif
 $(GLOBAL_TARGETS):
 	@$(REGRESSION_MANAGER) $@ \
 		--pipeline-stages "$(PIPELINE_STAGES)" \
-		--stages "$(PIPELINE_COVERAGE_STAGES)" \
+		--stages "$(REGRESSION_STAGES)" \
 		--build-root "$(VERIF_BUILD_ROOT)" \
 		--jobs "$(PARALLEL_JOBS)" \
 		$(VERBOSE_OPTION)
 
-pipeline-coverage:
-	@$(PIPELINE_PLAN_MANAGER) \
-		--output "$(PIPELINE_TASK_PLAN)" \
-		--stages "$(PIPELINE_COVERAGE_STAGES)"
-	@PIPELINE_TASK_EVENTS=1 $(PIPELINE_OUTPUT_MANAGER) \
-		--log "$(PIPELINE_LOG)" \
-		--plan "$(PIPELINE_TASK_PLAN)" \
+merge-p3-soc-raw-verdi:
+	@$(REGRESSION_MANAGER) merge-soc-raw-verdi --pipeline-stages 3 \
+		--build-root "$(ROOT)/build/verif/pipelines/p3"
+
+merge-p3-soc-verdi:
+	@$(REGRESSION_MANAGER) merge-soc-verdi --pipeline-stages 3 \
+		--build-root "$(ROOT)/build/verif/pipelines/p3"
+
+merge-p4-soc-raw-verdi:
+	@$(REGRESSION_MANAGER) merge-soc-raw-verdi --pipeline-stages 4 \
+		--build-root "$(ROOT)/build/verif/pipelines/p4"
+
+merge-p4-soc-verdi:
+	@$(REGRESSION_MANAGER) merge-soc-verdi --pipeline-stages 4 \
+		--build-root "$(ROOT)/build/verif/pipelines/p4"
+
+merge-p5-soc-raw-verdi:
+	@$(REGRESSION_MANAGER) merge-soc-raw-verdi --pipeline-stages 5 \
+		--build-root "$(ROOT)/build/verif/pipelines/p5"
+
+merge-p5-soc-verdi:
+	@$(REGRESSION_MANAGER) merge-soc-verdi --pipeline-stages 5 \
+		--build-root "$(ROOT)/build/verif/pipelines/p5"
+
+run_regression:
+	@$(REGRESSION_PLAN_MANAGER) \
+		--output "$(REGRESSION_TASK_PLAN)" \
+		--stages "$(REGRESSION_STAGES)"
+	@REGRESSION_TASK_EVENTS=1 $(REGRESSION_OUTPUT_MANAGER) \
+		--log "$(REGRESSION_LOG)" \
+		--plan "$(REGRESSION_TASK_PLAN)" \
+		--state "$(REGRESSION_STATE)" \
+		$(RESUME_OPTION) \
 		$(VERBOSE_OPTION) -- \
-		$(REGRESSION_MANAGER) pipeline-coverage-run \
-			--stages "$(PIPELINE_COVERAGE_STAGES)" \
+		$(REGRESSION_MANAGER) run-regression \
+			--stages "$(REGRESSION_STAGES)" \
+			--jobs "$(PARALLEL_JOBS)" \
+			$(VERBOSE_OPTION)
+
+run_regression_cov:
+	@$(REGRESSION_PLAN_MANAGER) \
+		--output "$(REGRESSION_COV_TASK_PLAN)" \
+		--stages "$(REGRESSION_STAGES)" \
+		--coverage
+	@REGRESSION_TASK_EVENTS=1 $(REGRESSION_OUTPUT_MANAGER) \
+		--log "$(REGRESSION_COV_LOG)" \
+		--plan "$(REGRESSION_COV_TASK_PLAN)" \
+		--state "$(REGRESSION_COV_STATE)" \
+		$(RESUME_OPTION) \
+		$(VERBOSE_OPTION) -- \
+		$(REGRESSION_MANAGER) run-regression-cov \
+			--stages "$(REGRESSION_STAGES)" \
+			--jobs "$(PARALLEL_JOBS)" \
+			$(VERBOSE_OPTION)
+
+run_regression_cov_min:
+	@$(REGRESSION_PLAN_MANAGER) \
+		--output "$(REGRESSION_COV_MIN_TASK_PLAN)" \
+		--stages "$(REGRESSION_STAGES)" \
+		--coverage-min
+	@resume_option=""; \
+	if [[ -f "$(REGRESSION_COV_MIN_STATE)" ]]; then resume_option="--resume"; fi; \
+	REGRESSION_TASK_EVENTS=1 $(REGRESSION_OUTPUT_MANAGER) \
+		--log "$(REGRESSION_COV_MIN_LOG)" \
+		--plan "$(REGRESSION_COV_MIN_TASK_PLAN)" \
+		--state "$(REGRESSION_COV_MIN_STATE)" \
+		$$resume_option \
+		$(VERBOSE_OPTION) -- \
+		$(REGRESSION_MANAGER) run-regression-cov-min \
+			--stages "$(REGRESSION_STAGES)" \
 			--jobs "$(PARALLEL_JOBS)" \
 			$(VERBOSE_OPTION)

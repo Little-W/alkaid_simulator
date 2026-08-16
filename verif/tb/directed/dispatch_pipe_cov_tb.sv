@@ -10,6 +10,7 @@ module dispatch_pipe_cov_tb;
     logic rst_n;
     logic [`CU_BUS_WIDTH-1:0] stall_flag_i;
     logic inst_valid_i;
+    logic [`INST_DATA_WIDTH-1:0] inst_i;
     logic req_mem_i;
     logic mem_op_load_i;
     logic alu_result_sel_lsb_i;
@@ -21,12 +22,16 @@ module dispatch_pipe_cov_tb;
     wire req_mem_o;
     wire lsu_hot_cache_hit_o;
     wire lsu_hot_cache_way_o;
+    wire [`CSR_READ_SEL_WIDTH-1:0] csr_read_sel_o;
 
-    dispatch_pipe dut (
+    dispatch_pipe #(
+        .PIPELINE_STAGES(`PIPELINE_STAGES)
+    ) dut (
         .clk,
         .rst_n,
         .stall_flag_i,
         .inst_valid_i,
+        .inst_i,
         .req_mem_i,
         .mem_op_load_i,
         .alu_result_sel_lsb_i,
@@ -38,8 +43,29 @@ module dispatch_pipe_cov_tb;
         .lsu_hot_cache_meta_update_i,
         .req_mem_o,
         .lsu_hot_cache_hit_o,
-        .lsu_hot_cache_way_o
+        .lsu_hot_cache_way_o,
+        .csr_read_sel_o
     );
+
+    task automatic check_csr_read_select(
+        input logic [`CSR_ADDR_WIDTH-1:0] csr_addr,
+        input logic [`CSR_READ_SEL_WIDTH-1:0] expected_select
+    );
+        begin
+            @(negedge clk);
+            inst_i = {csr_addr, 20'h00000};
+            if (`PIPELINE_STAGES == 3) begin
+                #1;
+                check32("dispatch pipe CSR read select", expected_select,
+                        csr_read_sel_o);
+            end else begin
+                @(posedge clk);
+                #1;
+                check32("dispatch pipe CSR read select", expected_select,
+                        csr_read_sel_o);
+            end
+        end
+    endtask
 
     initial begin
         pass_count = 0;
@@ -47,6 +73,7 @@ module dispatch_pipe_cov_tb;
         rst_n = 0;
         stall_flag_i = '0;
         inst_valid_i = 0;
+        inst_i = 32'h0000_0013;
         req_mem_i = 0;
         mem_op_load_i = 0;
         alu_result_sel_lsb_i = 0;
@@ -78,6 +105,20 @@ module dispatch_pipe_cov_tb;
                   lsu_hot_cache_hit_o);
         check_bit("dispatch pipe stale way suppressed", 0,
                   lsu_hot_cache_way_o);
+
+        // 枚举专用 CSR 读选择编码，覆盖计数器、只读标识和委托寄存器地址。
+        @(negedge clk);
+        stall_flag_i = '0;
+        req_mem_i = 1'b0;
+        mem_op_load_i = 1'b0;
+        lsu_hot_cache_hit_i = 1'b0;
+        lsu_hot_cache_meta_update_i = 1'b0;
+        check_csr_read_select(`CSR_MCYCLE, `CSR_READ_MCYCLE);
+        check_csr_read_select(`CSR_MCYCLEH, `CSR_READ_MCYCLEH);
+        check_csr_read_select(`CSR_MARCHID, `CSR_READ_MARCHID);
+        check_csr_read_select(`CSR_MIMPID, `CSR_READ_MIMPID);
+        check_csr_read_select(`CSR_MIDELEG, `CSR_READ_MIDELEG);
+        check_csr_read_select(`CSR_TIMEH, `CSR_READ_TIMEH);
 
         finish_case("dispatch_pipe");
     end

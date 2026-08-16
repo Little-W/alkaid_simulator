@@ -8,13 +8,21 @@
 #define SORT_MAX_LENGTH 101u
 #define SORT_GUARD_WORDS 4u
 
+#if defined(__GNUC__) && !defined(__clang__)
+/* 测试辅助代码固定采用 -O2，待测排序函数仍由当前编译配置控制。 */
+#define SORT_HELPER \
+    static __attribute__((optimize("O2", "no-tree-loop-distribute-patterns")))
+#else
+#define SORT_HELPER static
+#endif
+
 struct sort_multiset_hash {
     uint32_t sum;
     uint32_t square_sum;
     uint32_t xor_mix;
 };
 
-static uint32_t sort_mix32(uint32_t value)
+SORT_HELPER uint32_t sort_mix32(uint32_t value)
 {
     value ^= value >> 16;
     value *= 0x7feb352du;
@@ -24,14 +32,14 @@ static uint32_t sort_mix32(uint32_t value)
     return value;
 }
 
-static uint32_t sort_rotate_left(uint32_t value, uint32_t shift)
+SORT_HELPER uint32_t sort_rotate_left(uint32_t value, uint32_t shift)
 {
     shift &= 31u;
     return shift == 0u ? value : (value << shift) | (value >> (32u - shift));
 }
 
-static struct sort_multiset_hash sort_hash_multiset(const int32_t *data,
-                                                     uint32_t length)
+SORT_HELPER struct sort_multiset_hash sort_hash_multiset(const int32_t *data,
+                                                          uint32_t length)
 {
     struct sort_multiset_hash hash = {0x13579bdfu, 0x2468ace0u, 0xa5a5a5a5u};
     uint32_t index;
@@ -46,14 +54,14 @@ static struct sort_multiset_hash sort_hash_multiset(const int32_t *data,
     return hash;
 }
 
-static int sort_hash_equal(struct sort_multiset_hash left,
-                           struct sort_multiset_hash right)
+SORT_HELPER int sort_hash_equal(struct sort_multiset_hash left,
+                                struct sort_multiset_hash right)
 {
     return left.sum == right.sum && left.square_sum == right.square_sum &&
            left.xor_mix == right.xor_mix;
 }
 
-static uint32_t sort_random_next(uint32_t *state)
+SORT_HELPER uint32_t sort_random_next(uint32_t *state)
 {
     uint32_t value = *state;
     value ^= value << 13;
@@ -63,28 +71,44 @@ static uint32_t sort_random_next(uint32_t *state)
     return value;
 }
 
-static int32_t sort_guard(uint32_t index)
+SORT_HELPER int32_t sort_guard(uint32_t index)
 {
     return (int32_t)(0xc001c0deu ^ (index * 0x9e3779b9u));
 }
 
-static void sort_reference(int32_t *data, uint32_t length)
+SORT_HELPER void sort_reference(int32_t *data, uint32_t length)
 {
-    uint32_t index;
+    int32_t temporary[SORT_MAX_LENGTH];
+    uint32_t width;
 
-    for (index = 1u; index < length; index++) {
-        int32_t value = data[index];
-        uint32_t cursor = index;
+    for (width = 1u; width < length; width <<= 1u) {
+        uint32_t left;
+        uint32_t index;
 
-        while ((cursor != 0u) && (data[cursor - 1u] > value)) {
-            data[cursor] = data[cursor - 1u];
-            cursor--;
+        for (left = 0u; left < length; left += 2u * width) {
+            uint32_t middle = left + width;
+            uint32_t right = left + 2u * width;
+            uint32_t first = left;
+            uint32_t second;
+            uint32_t output = left;
+
+            if (middle > length) middle = length;
+            if (right > length) right = length;
+            second = middle;
+            while (first < middle && second < right) {
+                temporary[output++] = data[first] <= data[second]
+                                          ? data[first++]
+                                          : data[second++];
+            }
+            while (first < middle) temporary[output++] = data[first++];
+            while (second < right) temporary[output++] = data[second++];
         }
-        data[cursor] = value;
+        for (index = 0u; index < length; index++) data[index] = temporary[index];
     }
 }
 
-static void sort_fill_case(int32_t *data, uint32_t length, uint32_t pattern)
+SORT_HELPER void sort_fill_case(int32_t *data, uint32_t length,
+                                uint32_t pattern)
 {
     static const int32_t extremes[] = {
         (int32_t)0x80000000u, (int32_t)0x7fffffffu, -1, 0, 1,
@@ -131,7 +155,7 @@ static void sort_fill_case(int32_t *data, uint32_t length, uint32_t pattern)
     }
 }
 
-static void sort_fill_legacy_case(int32_t *data)
+SORT_HELPER void sort_fill_legacy_case(int32_t *data)
 {
     static const int32_t legacy[100] = {
         42, -7, 1024, 0, 17, -256, 99, 3, 2048, -1,
@@ -150,9 +174,9 @@ static void sort_fill_legacy_case(int32_t *data)
     for (index = 0u; index < 100u; index++) data[index] = legacy[index];
 }
 
-static void sort_check_case(struct program_check_state *state,
-                            uint32_t case_id, int32_t *data,
-                            uint32_t length)
+SORT_HELPER void sort_check_case(struct program_check_state *state,
+                                 uint32_t case_id, int32_t *data,
+                                 uint32_t length)
 {
     int32_t arena[SORT_MAX_LENGTH + 2u * SORT_GUARD_WORDS];
     int32_t reference[SORT_MAX_LENGTH];
@@ -195,7 +219,7 @@ static void sort_check_case(struct program_check_state *state,
     }
 }
 
-static void sort_run_suite(uint32_t suite_tag)
+SORT_HELPER void sort_run_suite(uint32_t suite_tag)
 {
     /*
      * 九种生成数据模式分别覆盖十种长度，再增加一组独立的 100 个元素向量，共形成要求的 91 个测试。
@@ -227,5 +251,7 @@ static void sort_run_suite(uint32_t suite_tag)
     program_check_eq(&state, 0x50000000u, case_id, 91u);
     program_check_finish(&state);
 }
+
+#undef SORT_HELPER
 
 #endif

@@ -86,6 +86,17 @@ module csr_forward_tb;
         end
     endtask
 
+    task automatic check_clint_read(
+        input string name,
+        input logic [11:0] address
+    );
+        begin
+            clint_raddr_i = {{(`BUS_ADDR_WIDTH-12){1'b0}}, address};
+            #1;
+            check_bit(name, 1'b1, (^clint_data_o !== 1'bx));
+        end
+    endtask
+
     initial begin
         clk = 1'b0;
         // 复位信号产生一次真实下降沿，确保事件驱动仿真器初始化异步复位寄存器。
@@ -120,6 +131,34 @@ module csr_forward_tb;
 
         rst_n = 1'b1;
         @(negedge clk);
+        // 逐项读取全部已实现 CSR 地址，确认 CLINT 读端口不会产生未知值。
+        check_clint_read("CLINT read MCYCLE", `CSR_MCYCLE);
+        check_clint_read("CLINT read MCYCLEH", `CSR_MCYCLEH);
+        check_clint_read("CLINT read CYCLE", `CSR_CYCLE);
+        check_clint_read("CLINT read CYCLEH", `CSR_CYCLEH);
+        check_clint_read("CLINT read MINSTRET", `CSR_MINSTRET);
+        check_clint_read("CLINT read MINSTRETH", `CSR_MINSTRETH);
+        check_clint_read("CLINT read MTVEC", `CSR_MTVEC);
+        check_clint_read("CLINT read MCAUSE", `CSR_MCAUSE);
+        check_clint_read("CLINT read MEPC", `CSR_MEPC);
+        check_clint_read("CLINT read MIE", `CSR_MIE);
+        check_clint_read("CLINT read MSTATUS", `CSR_MSTATUS);
+        check_clint_read("CLINT read MSCRATCH", `CSR_MSCRATCH);
+        check_clint_read("CLINT read MVENDORID", `CSR_MVENDORID);
+        check_clint_read("CLINT read MARCHID", `CSR_MARCHID);
+        check_clint_read("CLINT read MIMPID", `CSR_MIMPID);
+        check_clint_read("CLINT read MHARTID", `CSR_MHARTID);
+        check_clint_read("CLINT read MISA", `CSR_MISA);
+        check_clint_read("CLINT read MEDELEG", `CSR_MEDELEG);
+        check_clint_read("CLINT read MIDELEG", `CSR_MIDELEG);
+        check_clint_read("CLINT read MIP", `CSR_MIP);
+        check_clint_read("CLINT read MTVAL", `CSR_MTVAL);
+        check_clint_read("CLINT read MCOUNTEREN", `CSR_MCOUNTEREN);
+        check_clint_read("CLINT read MCOUNTINHIBIT", `CSR_MCOUNTINHIBIT);
+        check_clint_read("CLINT read TIME", `CSR_TIME);
+        check_clint_read("CLINT read TIMEH", `CSR_TIMEH);
+        clint_raddr_i = MSCRATCH_ADDR;
+
         we_i = `WriteEnable;
         waddr_i = MSCRATCH_ADDR;
         data_i = 32'h0000_0018;
@@ -174,10 +213,12 @@ module csr_forward_tb;
                   dut.csr_wb_history_valid);
 
         if (failures != 0) begin
-            $display("COV_CASE_FAIL checks=%0d failures=%0d", checks, failures);
+            $display("COV_CASE_FAIL module=csr_forward pass=%0d fail=%0d",
+                     checks, failures);
             $fatal(1, "csr forwarding regression failed");
         end
-        $display("COV_CASE_PASS checks=%0d", checks);
+        $display("COV_CASE_PASS module=csr_forward pass=%0d fail=%0d",
+                 checks, failures);
         $finish;
     end
 endmodule

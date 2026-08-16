@@ -488,6 +488,19 @@ module clint_mmio_cov_tb;
             #1;
             check_bit("clint_swi64 read default recovers", 1'b1, swi64_arready);
 
+            // 两位状态机的其余编码进入同一个保护分支，确认读写端口都能恢复。
+            @(negedge clk);
+            force u_swi64.state_write = 2'bxx;
+            force u_swi64.state_read = 2'bxx;
+            @(posedge clk);
+            #0;
+            release u_swi64.state_write;
+            release u_swi64.state_read;
+            #1;
+            check_bit("clint_swi64 illegal state write clears", 1'b0, swi64_awready);
+            check_bit("clint_swi64 illegal state read clears", 1'b0, swi64_arready);
+            @(posedge clk);
+
             // 外层四态比较选择非复位分支时，才能执行内部低复位值分支。
             // 两个状态机在一次 X 复位时钟中保持空闲，随后恢复正常 AXI 操作。
             @(negedge clk);
@@ -528,6 +541,18 @@ module clint_mmio_cov_tb;
             #1;
             check_bit("clint_swi32 write default recovers", 1'b1, c_awready);
 
+            @(negedge clk);
+            force u_clint.u_clint_swi.state_write = 2'bxx;
+            force u_clint.u_clint_swi.state_read = 2'bxx;
+            @(posedge clk);
+            #0;
+            release u_clint.u_clint_swi.state_write;
+            release u_clint.u_clint_swi.state_read;
+            #1;
+            check_bit("clint_swi32 illegal state write clears", 1'b0, c_awready);
+            check_bit("clint_swi32 illegal state read clears", 1'b0, c_arready);
+            @(posedge clk);
+
             // 局部检查内部四态复位分支，不改变上层 CLINT 复位和异常状态。
             @(negedge clk);
             force u_clint.u_clint_swi.state_write = 2'b00;
@@ -565,6 +590,27 @@ module clint_mmio_cov_tb;
             #1;
             check_bit("clint interrupt-state default recovers", 1'b1,
                       u_clint.int_state == 7'b0000001);
+        end
+    endtask
+
+    task automatic exercise_delayed_pipeline_redirect;
+        // 四级和五级流水线使用提前保存的目标地址，直接施加待释放异常状态，
+        // 检查高流水级专用的目标地址选择以及向量入口计算。
+        if (`PIPELINE_STAGES >= 4) begin
+            @(negedge clk);
+            force u_clint.pending_release = 1'b1;
+            force u_clint.trap_pending_q = 1'b1;
+            force u_clint.int_req = 1'b1;
+            force u_clint.csr_mtvec = 32'h0000_0101;
+            force u_clint.cause = 32'h8000_000b;
+            @(posedge clk);
+            #1;
+            release u_clint.pending_release;
+            release u_clint.trap_pending_q;
+            release u_clint.int_req;
+            release u_clint.csr_mtvec;
+            release u_clint.cause;
+            @(posedge clk);
         end
     endtask
 
@@ -660,6 +706,8 @@ module clint_mmio_cov_tb;
         swi64_write(16'h2222, 64'hcaf0_0000_0000_0000, 8'hff);
         swi64_write(`CLINT_MTIMECMP_ADDR, 64'h0000_0000_0000_0000, 8'hff);
         repeat (2) @(posedge clk);
+
+        exercise_delayed_pipeline_redirect();
         check_bit("clint_swi64 timer irq asserted", 1'b1, swi64_timer_irq);
         swi64_read(16'h1234, read64_data);
         check64("clint_swi64 default read", 64'h0, read64_data);

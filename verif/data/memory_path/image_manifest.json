@@ -1,0 +1,15 @@
+{
+  "schema": "alkaid.program-image.v1",
+  "source": "verif/programs/boundary/memory_path_latency_stress.c",
+  "runtime": "verif/programs/program_runtime.S",
+  "architecture": "rv32im_zicsr_zifencei",
+  "abi": "ilp32",
+  "compiler_flags": ["-O2", "-fno-pic", "-mno-relax", "-msmall-data-limit=0"],
+  "tohost": "0x80100000",
+  "program_selfcheck_result": "0x80100010",
+  "program_signature": "0x80100014",
+  "source_sha256": "c35e477f75d842dd03980720cce0bc730ad3f96ac46546d2848b5877884e6cc3",
+  "runtime_sha256": "1c07ff5007d9425c86df89ce07ebc0a85f4122ebe854b68e0e1a8d654d246e0b",
+  "itcm_sha256": "bd350a8e68a3a3a6d7ecc5f9ec5c0a6e202f3ee9ff8e79f2ae0da7991c56be77",
+  "dtcm_sha256": "a11eb45e1a7c82bd5930c14afd603aef1a9d7b2af9499b5e02eb77ade404bdaf"
+}

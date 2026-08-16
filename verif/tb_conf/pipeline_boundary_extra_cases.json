@@ -1,0 +1,106 @@
+{
+  "schema": "alkaid.verification-case-registry.v1",
+  "suite": "boundary-extra",
+  "description": "四个补充 C 边界程序的 O2 自检集合，包含位操作指令压力测试。",
+  "default_profiles": [
+    3,
+    4,
+    5
+  ],
+  "cases": [
+    {
+      "id": "program/boundary/extra/alu_branch_edges",
+      "category": "program.boundary.extra",
+      "description": "检查算术极值、移位量处理、分支比较和 x0 写保护。",
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "boundary_extra",
+          "--source",
+          "verif/programs/boundary/alu_branch_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/boundary/extra/alu_branch_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/boundary/extra/csr_edges",
+      "category": "program.boundary.extra",
+      "description": "检查机器模式控制寄存器的读写、置位、清零和旧值返回。",
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "boundary_extra",
+          "--source",
+          "verif/programs/boundary/csr_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/boundary/extra/csr_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/boundary/extra/dependency_memory_edges",
+      "category": "program.boundary.extra",
+      "description": "检查 load/store 数据相关、子字节读取和连续存储访问。",
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "boundary_extra",
+          "--source",
+          "verif/programs/boundary/dependency_memory_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/boundary/extra/dependency_memory_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/boundary/extra_bitmanip/bitmanip_pressure",
+      "category": "program.boundary.extra",
+      "description": "检查 Zba、Zbb、Zbs 和 Zbc 指令在多种数据模式下的结果。",
+      "profiles": [3, 4, 5],
+      "backend": {"type": "program_regress", "args": ["--jobs", "1", "--suite", "boundary_extra_bitmanip", "--source", "verif/programs/boundary/bitmanip_pressure.c", "--build-root", "{build_root}", "--output", "{build_root}/programs/boundary/extra_bitmanip/bitmanip_pressure", "--pipeline-stages", "{profile}", "--compiler-profile", "O2", "--cflags=-O2", "--arch", "rv32im_zicsr_zifencei_zba_zbb_zbs_zbc", "--system-feature-set", "bitmanip", "--rtl-timeout", "600"]}
+    }
+  ]
+}

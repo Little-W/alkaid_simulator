@@ -41,7 +41,7 @@ SUITE_CONFIG = json.loads(SUITE.read_text())
 DEFAULT_TESTS = ",".join(SUITE_CONFIG["riscv_dv_tests"])
 FOCUSED_TESTS = SUITE_CONFIG["focused_tests"]
 TASK_PREFIX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-/]*$")
-ACTIVE_PIPELINE_TASK_ID = ""
+ACTIVE_REGRESSION_TASK_ID = ""
 
 
 def parse_args() -> argparse.Namespace:
@@ -136,8 +136,8 @@ def parse_args() -> argparse.Namespace:
         "--task-prefix",
         default="",
         help=(
-            "optional pipeline task prefix, for example p3; completed "
-            "differential and focused tests emit PIPELINE_TASK_* events"
+            "optional regression task prefix, for example p3; completed "
+            "comparison and focused tests emit REGRESSION_TASK_* events"
         ),
     )
     return parser.parse_args()
@@ -153,6 +153,20 @@ def normalized_task_prefix(value: str) -> str:
             "dash and slash"
         )
     return prefix
+
+
+def regression_passed_tasks() -> frozenset[str]:
+    path_text = os.environ.get("REGRESSION_RESUME_STATE", "").strip()
+    if not path_text:
+        return frozenset()
+    try:
+        contents = json.loads(Path(path_text).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return frozenset()
+    passed = contents.get("passed_tasks") if isinstance(contents, dict) else None
+    if not isinstance(passed, list):
+        return frozenset()
+    return frozenset(item for item in passed if isinstance(item, str))
 
 
 def selected_focused_tests(
@@ -180,37 +194,37 @@ def selected_focused_tests(
     return {name: active[name] for name in requested}, True
 
 
-def pipeline_task_id(prefix: str, category: str, name: str) -> str:
+def regression_task_id(prefix: str, category: str, name: str) -> str:
     return f"{prefix}/{category}/{name}" if prefix else ""
 
 
-def emit_pipeline_task(task_id: str, status: str) -> None:
+def emit_regression_task(task_id: str, status: str) -> None:
     if task_id:
-        print(f"PIPELINE_TASK_{status}: {task_id}", flush=True)
+        print(f"REGRESSION_TASK_{status}: {task_id}", flush=True)
 
 
-def begin_pipeline_task(prefix: str, category: str, name: str) -> str:
+def begin_regression_task(prefix: str, category: str, name: str) -> str:
     """将一个仿真独立任务标记为运行中，直至取得通过或失败结果。"""
 
-    global ACTIVE_PIPELINE_TASK_ID
-    task_id = pipeline_task_id(prefix, category, name)
-    ACTIVE_PIPELINE_TASK_ID = task_id
-    emit_pipeline_task(task_id, "RUN")
+    global ACTIVE_REGRESSION_TASK_ID
+    task_id = regression_task_id(prefix, category, name)
+    ACTIVE_REGRESSION_TASK_ID = task_id
+    emit_regression_task(task_id, "RUN")
     return task_id
 
 
-def finish_pipeline_task(task_id: str, status: str = "PASS") -> None:
-    global ACTIVE_PIPELINE_TASK_ID
-    emit_pipeline_task(task_id, status)
-    if ACTIVE_PIPELINE_TASK_ID == task_id:
-        ACTIVE_PIPELINE_TASK_ID = ""
+def finish_regression_task(task_id: str, status: str = "PASS") -> None:
+    global ACTIVE_REGRESSION_TASK_ID
+    emit_regression_task(task_id, status)
+    if ACTIVE_REGRESSION_TASK_ID == task_id:
+        ACTIVE_REGRESSION_TASK_ID = ""
 
 
-def fail_active_pipeline_task() -> None:
-    global ACTIVE_PIPELINE_TASK_ID
-    if ACTIVE_PIPELINE_TASK_ID:
-        emit_pipeline_task(ACTIVE_PIPELINE_TASK_ID, "FAIL")
-        ACTIVE_PIPELINE_TASK_ID = ""
+def fail_active_regression_task() -> None:
+    global ACTIVE_REGRESSION_TASK_ID
+    if ACTIVE_REGRESSION_TASK_ID:
+        emit_regression_task(ACTIVE_REGRESSION_TASK_ID, "FAIL")
+        ACTIVE_REGRESSION_TASK_ID = ""
 
 
 def run(
@@ -380,6 +394,7 @@ def validate_system_log(path: Path) -> None:
 def main() -> int:
     args = parse_args()
     args.task_prefix = normalized_task_prefix(args.task_prefix)
+    passed_tasks = regression_passed_tasks() if args.resume else frozenset()
     require_tools()
     profile_skipped_tests: list[str] = []
     run_name_prefix = args.run_name_prefix.strip()
@@ -433,7 +448,7 @@ def main() -> int:
         "focused_test_selection": args.focused_test,
         "profile_skipped_tests": profile_skipped_tests,
         "run_name_prefix": run_name_prefix,
-        "pipeline_task_prefix": args.task_prefix,
+        "regression_task_prefix": args.task_prefix,
         "random_generator": str(RANDOM_GENERATOR),
         "random_source_digest": random_source_digest,
         "spike_commit": git_head(VERIF / "vendor/riscv-isa-sim"),
@@ -481,40 +496,48 @@ def main() -> int:
             str(feature_build_root(build_root, feature_set) / "system/compile.vdb")
             for feature_set in active_feature_sets
         ]
-        if not args.resume:
-            for test_index, test_name in enumerate(selected_test_names):
-                record = selected_records[test_name]
-                configured_iterations = int(record["iterations"])
-                iterations = args.iterations or configured_iterations
-                for iteration in range(iterations):
-                    source = assembly_dir / f"{test_name}_{iteration}.S"
-                    elf = assembly_dir / f"{test_name}_{iteration}.o"
-                    generated_seed = (
-                        args.seed + test_index * 1_000_003 + iteration
-                    )
-                    run(
-                        [
-                            sys.executable,
-                            str(RANDOM_GENERATOR),
-                            "--config",
-                            str(RANDOM_CONFIG),
-                            "--test",
-                            test_name,
-                            "--seed",
-                            str(generated_seed),
-                            "--output",
-                            str(source),
-                        ],
-                        log,
-                        env=host_env,
-                    )
-                    compile_random_program(
-                        source,
-                        elf,
-                        log,
-                        architecture=str(record["arch"]),
-                        abi=str(record["abi"]),
-                    )
+        for test_index, test_name in enumerate(selected_test_names):
+            record = selected_records[test_name]
+            configured_iterations = int(record["iterations"])
+            iterations = args.iterations or configured_iterations
+            for iteration in range(iterations):
+                program_name = f"{test_name}_{iteration}"
+                source = assembly_dir / f"{program_name}.S"
+                elf = assembly_dir / f"{program_name}.o"
+                task_id = regression_task_id(
+                    args.task_prefix, "system/riscv_dv", program_name
+                )
+                if (
+                    args.resume
+                    and task_id in passed_tasks
+                    and source.is_file()
+                    and elf.is_file()
+                ):
+                    continue
+                generated_seed = args.seed + test_index * 1_000_003 + iteration
+                run(
+                    [
+                        sys.executable,
+                        str(RANDOM_GENERATOR),
+                        "--config",
+                        str(RANDOM_CONFIG),
+                        "--test",
+                        test_name,
+                        "--seed",
+                        str(generated_seed),
+                        "--output",
+                        str(source),
+                    ],
+                    log,
+                    env=host_env,
+                )
+                compile_random_program(
+                    source,
+                    elf,
+                    log,
+                    architecture=str(record["arch"]),
+                    abi=str(record["abi"]),
+                )
         if not args.system_precompiled:
             for feature_set in active_feature_sets:
                 run(
@@ -563,8 +586,9 @@ def main() -> int:
         # 差分报告目录只保存当前调用生成的结果，续跑默认回归前必须删除先前可选压力测试留下的报告，防止旧报告被误认为当前结果。
         diff_dir = output / "diff"
         diff_dir.mkdir(parents=True, exist_ok=True)
-        for stale_report in diff_dir.glob("*.txt"):
-            stale_report.unlink()
+        if not args.resume:
+            for stale_report in diff_dir.glob("*.txt"):
+                stale_report.unlink()
 
         by_test: dict[str, Path] = {}
         coverage_vdbs: list[Path] = []
@@ -579,7 +603,52 @@ def main() -> int:
             feature_set = str(record["feature_set"])
             test_build_root = feature_build_root(build_root, feature_set)
             by_test.setdefault(test_name, elf)
-            task_id = begin_pipeline_task(
+            task_id = regression_task_id(
+                args.task_prefix, "system/riscv_dv", name
+            )
+
+            tohost = tohost_address(elf)
+            signature = symbol_address(elf, "program_signature")
+            spike_dir = output / "spike"
+            spike_dir.mkdir(parents=True, exist_ok=True)
+            spike_log = spike_dir / f"{name}.log"
+            run_name = system_run_name(f"riscv_dv_{name}_system")
+            rtl_log = test_build_root / "system/runs" / run_name / "run.log"
+            diff_report = output / "diff" / f"{name}.txt"
+            vdb = rtl_log.parent / "test.vdb"
+            if (
+                task_id in passed_tasks
+                and spike_log.is_file()
+                and rtl_log.is_file()
+                and diff_report.is_file()
+                and vdb.is_dir()
+                and diff_report.read_text(errors="replace").startswith("PASS:")
+            ):
+                validate_system_log(rtl_log)
+                coverage_vdbs.append(vdb)
+                coverage_vdbs_by_feature.setdefault(feature_set, []).append(vdb)
+                manifest["tests"].append(
+                    {
+                        "name": name,
+                        "program_id": test_name,
+                        "riscv_dv_test": record["riscv_dv_test"],
+                        "feature_set": feature_set,
+                        "architecture": record["arch"],
+                        "abi": record["abi"],
+                        "run_name": run_name,
+                        "elf": str(elf),
+                        "tohost": f"0x{tohost:08x}",
+                        "signature": f"0x{signature:08x}",
+                        "signature_words": 8,
+                        "spike_log": str(spike_log),
+                        "rtl_log": str(rtl_log),
+                        "diff_report": str(diff_report),
+                        "resumed": True,
+                    }
+                )
+                continue
+
+            task_id = begin_regression_task(
                 args.task_prefix, "system/riscv_dv", name
             )
 
@@ -600,11 +669,6 @@ def main() -> int:
                 env=host_env,
             )
 
-            tohost = tohost_address(elf)
-            signature = symbol_address(elf, "program_signature")
-            spike_dir = output / "spike"
-            spike_dir.mkdir(parents=True, exist_ok=True)
-            spike_log = spike_dir / f"{name}.log"
             run(
                 [
                     str(SPIKE),
@@ -620,7 +684,6 @@ def main() -> int:
                 timeout=args.rtl_timeout,
             )
 
-            run_name = system_run_name(f"riscv_dv_{name}_system")
             run(
                 [
                     sys.executable,
@@ -654,14 +717,7 @@ def main() -> int:
                 env=host_env,
                 timeout=args.rtl_timeout + 30,
             )
-            rtl_log = (
-                test_build_root
-                / "system/runs"
-                / run_name
-                / "run.log"
-            )
             validate_system_log(rtl_log)
-            diff_report = output / "diff" / f"{name}.txt"
             run(
                 [
                     sys.executable,
@@ -680,9 +736,9 @@ def main() -> int:
                 log,
                 env=host_env,
             )
-            coverage_vdbs.append(rtl_log.parent / "test.vdb")
+            coverage_vdbs.append(vdb)
             coverage_vdbs_by_feature.setdefault(feature_set, []).append(
-                rtl_log.parent / "test.vdb"
+                vdb
             )
             manifest["tests"].append(
                 {
@@ -702,7 +758,7 @@ def main() -> int:
                     "diff_report": str(diff_report),
                 }
             )
-            finish_pipeline_task(task_id)
+            finish_regression_task(task_id)
 
         active_focused_tests, explicit_focused_selection = selected_focused_tests(
             args.focused_test, args.pipeline_stages
@@ -722,12 +778,38 @@ def main() -> int:
                         f"{generated_test} is required by focused test {focus_name}"
                     )
                 elf = by_test[generated_test]
-                task_id = begin_pipeline_task(
-                    args.task_prefix, "system/focused", focus_name
-                )
                 tohost = tohost_address(elf)
                 signature = symbol_address(elf, "program_signature")
                 run_name = system_run_name(f"riscv_dv_focus_{focus_name}")
+                task_id = regression_task_id(
+                    args.task_prefix, "system/focused", focus_name
+                )
+                focus_log = build_root / "system/runs" / run_name / "run.log"
+                focus_vdb = focus_log.parent / "test.vdb"
+                if (
+                    task_id in passed_tasks
+                    and focus_log.is_file()
+                    and focus_vdb.is_dir()
+                ):
+                    validate_system_log(focus_log)
+                    coverage_vdbs.append(focus_vdb)
+                    coverage_vdbs_by_feature.setdefault("base", []).append(
+                        focus_vdb
+                    )
+                    manifest["focused_tests"].append(
+                        {
+                            "focus": focus_name,
+                            "generated_test": generated_test,
+                            "run_name": run_name,
+                            "rtl_log": str(focus_log),
+                            "resumed": True,
+                        }
+                    )
+                    continue
+
+                task_id = begin_regression_task(
+                    args.task_prefix, "system/focused", focus_name
+                )
                 run(
                     [
                         sys.executable,
@@ -759,17 +841,9 @@ def main() -> int:
                     env=host_env,
                     timeout=args.rtl_timeout + 30,
                 )
-                coverage_vdbs.append(
-                    build_root / "system/runs" / run_name / "test.vdb"
-                )
+                coverage_vdbs.append(focus_vdb)
                 coverage_vdbs_by_feature.setdefault("base", []).append(
-                    build_root / "system/runs" / run_name / "test.vdb"
-                )
-                focus_log = (
-                    build_root
-                    / "system/runs"
-                    / run_name
-                    / "run.log"
+                    focus_vdb
                 )
                 validate_system_log(focus_log)
                 manifest["focused_tests"].append(
@@ -780,7 +854,7 @@ def main() -> int:
                         "rtl_log": str(focus_log),
                     }
                 )
-                finish_pipeline_task(task_id)
+                finish_regression_task(task_id)
 
         primary_feature_set = (
             "base"
@@ -923,7 +997,7 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except subprocess.CalledProcessError as error:
-        fail_active_pipeline_task()
+        fail_active_regression_task()
         print(
             f"FAIL: command exited with status {error.returncode}: "
             f"{' '.join(error.cmd)}",
@@ -931,10 +1005,10 @@ if __name__ == "__main__":
         )
         raise SystemExit(error.returncode)
     except subprocess.TimeoutExpired as error:
-        fail_active_pipeline_task()
+        fail_active_regression_task()
         print(f"FAIL: command timed out: {' '.join(error.cmd)}", file=sys.stderr)
         raise SystemExit(124)
     except (FileNotFoundError, RuntimeError) as error:
-        fail_active_pipeline_task()
+        fail_active_regression_task()
         print(f"FAIL: {error}", file=sys.stderr)
         raise SystemExit(1)

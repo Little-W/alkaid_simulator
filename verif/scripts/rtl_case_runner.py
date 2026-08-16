@@ -323,7 +323,14 @@ def run_vcs_case(
     compile_log = build_root / "compile.log"
     run_log = build_root / "run.log"
     mdir = build_root / "vcs_simv.csrc"
-    for path in (simv, compile_vdb, test_vdb, report_dir, mdir):
+    for path in (
+        simv,
+        Path(f"{simv}.daidir"),
+        compile_vdb,
+        test_vdb,
+        report_dir,
+        mdir,
+    ):
         remove_generated(path, build_root)
     mdir.mkdir(parents=True, exist_ok=True)
     command = [

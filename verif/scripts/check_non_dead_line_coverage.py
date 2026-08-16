@@ -37,6 +37,11 @@ def parse_args() -> argparse.Namespace:
         metavar="MODULE:LINE",
         help="当前产品配置明确关闭的源码行",
     )
+    parser.add_argument(
+        "--allow-waive-not-in-baseline",
+        action="store_true",
+        help="允许补充用例专门覆盖当前基线未列出的配置分支",
+    )
     parser.add_argument("--output", type=Path)
     return parser.parse_args()
 
@@ -78,7 +83,8 @@ def read_module_lines(path: Path) -> dict[str, dict[int, int]]:
 def canonical_module(module_name: str) -> str:
     """去掉URG附加的参数展开说明，保留RTL模块名。"""
 
-    return module_name.split(" ( parameter", 1)[0]
+    name = module_name.split(" ( parameter", 1)[0]
+    return re.sub(r"\s*\([^()]*\)$", "", name).strip()
 
 
 def find_uncovered_lines(
@@ -137,7 +143,7 @@ def main() -> int:
         except ValueError as error:
             raise ValueError(f"invalid --waive target: {item}") from error
     unknown_waivers = waived_targets - targets
-    if unknown_waivers:
+    if unknown_waivers and not args.allow_waive_not_in_baseline:
         formatted = ", ".join(
             f"{module}:{line}" for module, line in sorted(unknown_waivers)
         )

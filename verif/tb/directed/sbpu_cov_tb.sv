@@ -166,6 +166,21 @@ module sbpu_cov_tb;
         check_bit("SBPU empty RAS suppresses return prediction", 1'b0,
                   is_pred_jalr_o);
 
+        // 重新填满返回地址栈后执行第三次调用，检查满栈替换和 bank1 栈顶选择。
+        issue_instruction(32'h0000_00ef, 32'h0000_5000);
+        issue_instruction(32'h0000_00ef, 32'h0000_6000);
+        issue_instruction(32'h0000_00ef, 32'h0000_7000);
+        @(negedge clk);
+        inst_i = 32'h0000_8067;
+        pc_i = 32'h0000_8000;
+        request_pc_i = pc_i;
+        #1;
+        check_bit("SBPU full RAS return predicted", 1'b1, is_pred_jalr_o);
+        check32("SBPU full RAS newest return target", 32'h0000_7004,
+                pred_target_o);
+        @(posedge clk);
+        #1;
+
         finish_case("sbpu");
     end
 

@@ -239,6 +239,14 @@ module hdu_cov_tb;
         alloc_rd_addr_i = 5'd8;
         alloc_rd_we_i = 1;
         alloc_ex_info_bus_i = `EX_INFO_MUL;
+        @(posedge clk);
+        #1;
+        check_bit("HDU MUL allocation is installed", 1, dut.fifo_valid[0]);
+
+        // 乘法器完成信号在接收请求后的下一周期出现。先建立记分牌项，再施加完成脉冲；
+        // P3 使用专用紧凑记分牌，P4/P5 使用本模块的该旁路时序。
+        @(negedge clk);
+        clear_inputs();
         mul_bypass_i = 1;
         mul_bypass_id_i = 0;
         @(posedge clk);

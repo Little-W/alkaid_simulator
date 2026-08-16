@@ -24,7 +24,7 @@ from generate_owned_soc_hierarchy import (
     is_external_peripheral_source,
     read_instances as read_hierarchy_instances,
 )
-from generate_soc_line_waivers import waiver_targets_for_pipeline
+from generate_soc_line_waivers import waiver_evidence_targets_for_pipeline
 from rtl_case_runner import (
     digest_inputs as rtl_case_digest_inputs,
     read_case as read_rtl_case,
@@ -89,7 +89,7 @@ DIRECTED_CASE_MODULES = {
     "axi2apb": ("axi2apb",),
     "axi_buffer_cache": (
         "alkaid_axi_pingpong_stage",
-        "alkaid_axi_pingpong_pipeline",
+        "axi_pingpong_pipeline",
         "axi_lite_read_pingpong",
         "axi_lite_pingpong",
         "axi_lite_cache",
@@ -113,6 +113,7 @@ DIRECTED_CASE_MODULES = {
         "bus_trans_cnt",
         "gnrl_ram",
         "gnrl_ram_pseudo_dual",
+        "gnrl_ram_4r1w_async",
         "reg_wb_ticket_fifo",
         "e203_clkgate",
     ),
@@ -179,14 +180,6 @@ FINAL_PROGRAM_SOURCES = {
         "selection_sort": VERIF / "programs/sort/selection_sort.c",
         "shell_sort": VERIF / "programs/sort/shell_sort.c",
     },
-    "boundary": {
-        "alu_branch_edges": VERIF / "programs/boundary/alu_branch_edges.c",
-        "csr_edges": VERIF / "programs/boundary/csr_edges.c",
-        "dependency_memory_edges": (
-            VERIF / "programs/boundary/dependency_memory_edges.c"
-        ),
-        "muldiv_edges": VERIF / "programs/boundary/muldiv_edges.c",
-    },
 }
 # 下列固定清单分别描述明确的 C 极限条件集合和汇编集合。独立的 limit 清单用于确认 22 个命名程序在 O2 配置下全部完成。
 FINAL_PROGRAM_SOURCES.update(
@@ -194,16 +187,12 @@ FINAL_PROGRAM_SOURCES.update(
         "boundary": {
             name: VERIF / "programs/boundary" / f"{name}.c"
             for name in (
-                "alu_branch_edges",
                 "alu_edges",
                 "branch_predictor_pressure",
                 "completion_broadcast_edges",
                 "completion_concurrency_edges",
-                "coverage_closure_edges",
                 "csr_counter_edges",
-                "csr_edges",
                 "csr_trap_edges",
-                "dependency_memory_edges",
                 "early_alu_edges",
                 "ebreak_trap_edges",
                 "exception_stress",
@@ -220,6 +209,17 @@ FINAL_PROGRAM_SOURCES.update(
                 "trap_pipeline_edges",
                 "writeback_pressure",
             )
+        },
+        "boundary_extra": {
+            name: VERIF / "programs/boundary" / f"{name}.c"
+            for name in (
+                "alu_branch_edges",
+                "csr_edges",
+                "dependency_memory_edges",
+            )
+        },
+        "boundary_extra_bitmanip": {
+            "bitmanip_pressure": VERIF / "programs/boundary/bitmanip_pressure.c"
         },
         "limit": {
             name: VERIF / "programs/boundary" / f"{name}.c"
@@ -278,6 +278,7 @@ FINAL_PROGRAM_SOURCES.update(
                 "sw_stress",
                 "sw_subword_readback_matrix",
                 "sw_unsigned_branch_jalr",
+                "sw_fpu_fs_off_illegal",
             )
         },
         "asm_bitmanip": {
@@ -286,6 +287,19 @@ FINAL_PROGRAM_SOURCES.update(
                 "sw_bitmanip_address_data",
                 "sw_bitmanip_immediate",
                 "sw_forwarding_bitmanip",
+                "sw_dual_issue",
+            )
+        },
+        "asm_misaligned": {
+            name: VERIF / "programs/asm" / f"{name}.S"
+            for name in (
+                "sw_misaligned_boundaries",
+                "sw_misaligned_boundary",
+                "sw_misaligned_forwarding_mix",
+                "sw_misaligned_half_readback",
+                "sw_misaligned_loadback",
+                "sw_misaligned_negative",
+                "sw_misaligned_overlap",
             )
         },
         "isa_rv32": {
@@ -307,10 +321,8 @@ FINAL_PROGRAM_SOURCES.update(
         },
     }
 )
-# 该定向汇编回归与 C 极限条件程序共用目录，并在固定最终清单中保留其汇编源文件扩展名。
-FINAL_PROGRAM_SOURCES["boundary"]["x0_load_commit_id"] = (
-    VERIF / "programs/boundary/x0_load_commit_id.S"
-)
+# 该定向汇编程序使用独立清单，仅在 p4 和 p5 运行。
+FINAL_X0_PROGRAM_SOURCE = VERIF / "programs/boundary/x0_load_commit_id.S"
 RANDOM_PROGRAM_CONFIG = VERIF / "tb_conf/random_programs.json"
 RANDOM_PROGRAM_CONTENTS = json.loads(RANDOM_PROGRAM_CONFIG.read_text(encoding="utf-8"))
 FINAL_SYSTEM_TEST_DEFINITIONS = RANDOM_PROGRAM_CONTENTS["tests"]
@@ -319,6 +331,7 @@ PROGRAM_RUNTIME = VERIF / "programs/program_runtime.S"
 PROGRAM_LINKER = VERIF / "riscv_dv/link.ld"
 PROGRAM_INCLUDE = VERIF / "programs"
 MODULE_CASE_REGISTRY = VERIF / "tb_conf/pipeline_module_cases.json"
+MEMORY_PATH_CASE_REGISTRY = VERIF / "tb_conf/memory_path_cases.json"
 
 
 def parse_args() -> argparse.Namespace:
@@ -336,6 +349,12 @@ def parse_args() -> argparse.Namespace:
         help="由直接 RTL 用例运行器生成的模块级结果清单",
     )
     parser.add_argument(
+        "--memory-manifest",
+        type=Path,
+        default=BUILD / "coverage/memory_path_cases/manifest.json",
+        help="由直接 RTL 用例运行器生成的访存配置结果清单",
+    )
+    parser.add_argument(
         "--system-manifest",
         type=Path,
         default=BUILD / "riscv_dv/regression/manifest.json",
@@ -351,7 +370,8 @@ def parse_args() -> argparse.Namespace:
             "directed limit suites"
         ),
     )
-    parser.add_argument(
+    inventory_group = parser.add_mutually_exclusive_group()
+    inventory_group.add_argument(
         "--require-complete-program-matrix",
         action="store_true",
         help=(
@@ -359,6 +379,16 @@ def parse_args() -> argparse.Namespace:
             "and sort/limit manifests for all eight "
             "compiler profiles"
         ),
+    )
+    inventory_group.add_argument(
+        "--require-coverage-min-programs",
+        action="store_true",
+        help="要求精简覆盖率回归所需的固定程序集合完整",
+    )
+    parser.add_argument(
+        "--coverage-min",
+        action="store_true",
+        help="接受每类随机指令程序只执行一次的精简覆盖率结果",
     )
     parser.add_argument(
         "--output",
@@ -429,11 +459,18 @@ def require_paths(paths: list[Path]) -> None:
         )
 
 
-def read_module_case_collection(path: Path) -> dict[str, dict[str, object]]:
-    """检查模块级结果清单，并返回每个用例的明确输出路径。"""
+def read_rtl_case_collection(
+    path: Path,
+    *,
+    registry_path: Path,
+    collection_directory: str,
+    collection_name: str,
+    pipeline_only: bool,
+) -> dict[str, dict[str, object]]:
+    """检查直接 RTL 用例结果清单，并返回每个用例的明确输出路径。"""
 
     resolved = path.resolve()
-    require_paths([resolved, MODULE_CASE_REGISTRY])
+    require_paths([resolved, registry_path])
     contents = json.loads(resolved.read_text(encoding="utf-8"))
     if (
         not isinstance(contents, dict)
@@ -441,38 +478,44 @@ def read_module_case_collection(path: Path) -> dict[str, dict[str, object]]:
         or contents.get("status") != "PASS"
         or contents.get("pipeline_stages") != PIPELINE_STAGES
     ):
-        raise RuntimeError(f"invalid module case collection: {resolved}")
-    registry = json.loads(MODULE_CASE_REGISTRY.read_text(encoding="utf-8"))
+        raise RuntimeError(f"invalid {collection_name} case collection: {resolved}")
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
     registry_cases = registry.get("cases") if isinstance(registry, dict) else None
     if not isinstance(registry_cases, list):
-        raise RuntimeError(f"invalid module case registry: {MODULE_CASE_REGISTRY}")
+        raise RuntimeError(f"invalid {collection_name} case registry: {registry_path}")
     expected = {
         str(record["id"]): record
         for record in registry_cases
         if isinstance(record, dict)
         and PIPELINE_STAGES in record.get("profiles", [3, 4, 5])
-        and record.get("pipeline", True) is not False
+        and (not pipeline_only or record.get("pipeline", True) is not False)
     }
     raw_records = contents.get("cases")
     if not isinstance(raw_records, list):
-        raise RuntimeError(f"module case collection has no cases: {resolved}")
+        raise RuntimeError(f"{collection_name} case collection has no cases: {resolved}")
     actual: dict[str, dict[str, object]] = {}
     for raw_record in raw_records:
         if not isinstance(raw_record, dict):
-            raise RuntimeError(f"invalid module case record: {resolved}")
+            raise RuntimeError(f"invalid {collection_name} case record: {resolved}")
         case_id = raw_record.get("case_id")
         if not isinstance(case_id, str) or case_id in actual:
-            raise RuntimeError(f"duplicate or invalid module case ID: {case_id!r}")
+            raise RuntimeError(
+                f"duplicate or invalid {collection_name} case ID: {case_id!r}"
+            )
         manifest_value = raw_record.get("manifest")
         if not isinstance(manifest_value, str):
-            raise RuntimeError(f"module case is missing its result manifest: {case_id}")
+            raise RuntimeError(
+                f"{collection_name} case is missing its result manifest: {case_id}"
+            )
         manifest_path = Path(manifest_value).resolve()
         require_paths([manifest_path])
         try:
-            manifest_path.relative_to((BUILD / "coverage/module_cases").resolve())
+            manifest_path.relative_to(
+                (BUILD / "coverage" / collection_directory).resolve()
+            )
         except ValueError as error:
             raise RuntimeError(
-                f"module case result is outside the active profile root: {manifest_path}"
+                f"{collection_name} case result is outside the active profile root: {manifest_path}"
             ) from error
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if (
@@ -481,19 +524,25 @@ def read_module_case_collection(path: Path) -> dict[str, dict[str, object]]:
             or manifest.get("case_id") != case_id
             or manifest.get("profile") != PIPELINE_STAGES
         ):
-            raise RuntimeError(f"module case result did not pass: {manifest_path}")
-        declared_case = read_rtl_case(MODULE_CASE_REGISTRY, case_id)
+            raise RuntimeError(
+                f"{collection_name} case result did not pass: {manifest_path}"
+            )
+        declared_case = read_rtl_case(registry_path, case_id)
         backend = declared_case["backend"]
         filelist = rtl_repository_path(str(backend["filelist"]), kind="文件清单")
         sources = validate_rtl_filelist(filelist)
         expected_digest = rtl_case_digest_inputs(
-            MODULE_CASE_REGISTRY, filelist, sources
+            registry_path, filelist, sources
         )
         if manifest.get("input_sha256") != expected_digest:
-            raise RuntimeError(f"module case result is stale: {manifest_path}")
+            raise RuntimeError(
+                f"{collection_name} case result is stale: {manifest_path}"
+            )
         outputs = manifest.get("outputs")
         if not isinstance(outputs, dict):
-            raise RuntimeError(f"module case result has no outputs: {manifest_path}")
+            raise RuntimeError(
+                f"{collection_name} case result has no outputs: {manifest_path}"
+            )
         if manifest.get("tool") == "vcs":
             required_output_names = (
                 "compile_vdb",
@@ -506,7 +555,7 @@ def read_module_case_collection(path: Path) -> dict[str, dict[str, object]]:
                 output_value = outputs.get(output_name)
                 if not isinstance(output_value, str) or not output_value:
                     raise RuntimeError(
-                        f"module case output {output_name} is missing: {manifest_path}"
+                        f"{collection_name} case output {output_name} is missing: {manifest_path}"
                     )
                 output_paths.append(Path(output_value).resolve())
             require_paths(output_paths)
@@ -519,12 +568,40 @@ def read_module_case_collection(path: Path) -> dict[str, dict[str, object]]:
         missing = sorted(set(expected) - set(actual))
         extra = sorted(set(actual) - set(expected))
         raise RuntimeError(
-            "module case collection does not match the active profile: "
+            f"{collection_name} case collection does not match the active profile: "
             f"missing={missing} extra={extra}"
         )
     if contents.get("case_count") != len(actual):
-        raise RuntimeError(f"module case count is inconsistent: {resolved}")
+        raise RuntimeError(
+            f"{collection_name} case count is inconsistent: {resolved}"
+        )
     return actual
+
+
+def read_module_case_collection(path: Path) -> dict[str, dict[str, object]]:
+    """检查模块级结果清单，同时保持原有的严格用例集合要求。"""
+
+    return read_rtl_case_collection(
+        path,
+        registry_path=MODULE_CASE_REGISTRY,
+        collection_directory="module_cases",
+        collection_name="module",
+        pipeline_only=True,
+    )
+
+
+def read_memory_path_case_collection(
+    path: Path,
+) -> dict[str, dict[str, object]]:
+    """检查当前流水线配置下全部九项访存配置结果。"""
+
+    return read_rtl_case_collection(
+        path,
+        registry_path=MEMORY_PATH_CASE_REGISTRY,
+        collection_directory="memory_path_cases",
+        collection_name="memory path",
+        pipeline_only=False,
+    )
 
 
 def run(command: list[str], cwd: Path = ROOT) -> None:
@@ -932,7 +1009,9 @@ def inspect_multi_design(vdb: Path) -> dict[str, object]:
     }
 
 
-def validate_system_evidence(manifest: dict[str, object]) -> None:
+def validate_system_evidence(
+    manifest: dict[str, object], *, coverage_min: bool = False
+) -> None:
     test_records = manifest.get("tests")
     focus_records = manifest.get("focused_tests")
     manifest_pipeline_stages = manifest.get("pipeline_stages")
@@ -950,8 +1029,12 @@ def validate_system_evidence(manifest: dict[str, object]) -> None:
     }
     if selected_tests != set(FINAL_SYSTEM_TESTS):
         raise RuntimeError("system manifest test_selection is incomplete")
-    if manifest.get("iterations_override") != 0:
-        raise RuntimeError("system manifest overrides configured iteration counts")
+    expected_iterations_override = 1 if coverage_min else 0
+    if manifest.get("iterations_override") != expected_iterations_override:
+        raise RuntimeError(
+            "system manifest random-program iteration setting does not match "
+            "the selected coverage mode"
+        )
     if manifest.get("test_definitions") != FINAL_SYSTEM_TEST_DEFINITIONS:
         raise RuntimeError("system manifest test definitions do not match current configuration")
     if not isinstance(test_records, list) or not test_records:
@@ -961,7 +1044,9 @@ def validate_system_evidence(manifest: dict[str, object]) -> None:
         f"{test_name}_{iteration}"
         for test_name in expected_tests
         for iteration in range(
-            int(FINAL_SYSTEM_TEST_DEFINITIONS[test_name]["iterations"])
+            1
+            if coverage_min
+            else int(FINAL_SYSTEM_TEST_DEFINITIONS[test_name]["iterations"])
         )
     }
     actual_names = {
@@ -1145,10 +1230,18 @@ def _expected_final_program_manifest(identity: str) -> Path:
         return program_root / "asm" / "base" / "manifest.json"
     if identity == "asm:bitmanip":
         return program_root / "asm" / "bitmanip" / "manifest.json"
+    if identity == "asm:misaligned":
+        return program_root / "asm" / "rv32_misaligned" / "manifest.json"
     if identity == "isa:rv32":
         return program_root / "isa" / "rv32" / "manifest.json"
     if identity == "isa:rv64":
         return program_root / "isa" / "rv64" / "manifest.json"
+    if identity == "x0":
+        return program_root / "boundary" / "x0_load_commit_id" / "manifest.json"
+    if identity == "boundary:extra":
+        return program_root / "boundary" / "extra" / "manifest.json"
+    if identity == "boundary:extra_bitmanip":
+        return program_root / "boundary" / "extra_bitmanip" / "manifest.json"
     kind, separator, profile = identity.partition(":")
     if (
         separator != ":"
@@ -1174,6 +1267,8 @@ def _validate_final_program_manifest_location(
         )
     feature_roots = {
         "asm:bitmanip": BUILD / "feature_bitmanip",
+        "asm:misaligned": BUILD / "feature_rv32_misaligned",
+        "boundary:extra_bitmanip": BUILD / "feature_bitmanip",
         "isa:rv32": BUILD / "feature_rv32_full",
         "isa:rv64": BUILD / "feature_rv64_full",
     }
@@ -1203,6 +1298,8 @@ def _validate_final_program_vdb_location(
 
     feature_roots = {
         "asm:bitmanip": BUILD / "feature_bitmanip",
+        "asm:misaligned": BUILD / "feature_rv32_misaligned",
+        "boundary:extra_bitmanip": BUILD / "feature_bitmanip",
         "isa:rv32": BUILD / "feature_rv32_full",
         "isa:rv64": BUILD / "feature_rv64_full",
     }
@@ -1228,10 +1325,18 @@ def _program_manifest_identity(contents: dict[str, object], path: Path) -> str:
         return "asm:base"
     if suite == "asm_bitmanip":
         return "asm:bitmanip"
+    if suite == "asm_misaligned":
+        return "asm:misaligned"
     if suite == "isa_rv32":
         return "isa:rv32"
     if suite == "isa_rv64":
         return "isa:rv64"
+    if suite == "x0_load_commit_id":
+        return "x0"
+    if suite == "boundary_extra":
+        return "boundary:extra"
+    if suite == "boundary_extra_bitmanip":
+        return "boundary:extra_bitmanip"
     if not isinstance(suite, str):
         raise RuntimeError(f"{path}: program suite is missing")
     for kind in ("sort", "boundary"):
@@ -1342,6 +1447,8 @@ def _validate_program_regress_manifest(
             raise RuntimeError(f"{path}: {name} is missing its VDB")
         feature_roots = {
             "asm_bitmanip": BUILD / "feature_bitmanip",
+            "asm_misaligned": BUILD / "feature_rv32_misaligned",
+            "boundary_extra_bitmanip": BUILD / "feature_bitmanip",
             "isa_rv32": BUILD / "feature_rv32_full",
             "isa_rv64": BUILD / "feature_rv64_full",
         }
@@ -1373,7 +1480,10 @@ def _validate_program_regress_manifest(
 
 
 def validate_complete_program_matrix(
-    manifest_contents: list[tuple[Path, dict[str, object]]], *, pipeline_stages: int
+    manifest_contents: list[tuple[Path, dict[str, object]]],
+    *,
+    pipeline_stages: int,
+    coverage_min: bool = False,
 ) -> dict[str, object]:
     """确认最终裸机程序集合完整，并且每项源程序与固定清单一致。"""
 
@@ -1381,13 +1491,20 @@ def validate_complete_program_matrix(
         "limit",
         "asm:base",
         "asm:bitmanip",
+        "asm:misaligned",
         "isa:rv32",
         "isa:rv64",
     }
-    expected_ids.update(
-        f"sort:{profile}"
-        for profile in FINAL_PROGRAM_MATRIX_PROFILES
-    )
+    if not coverage_min:
+        expected_ids.update(
+            f"{kind}:{profile}"
+            for kind in ("sort", "boundary")
+            for profile in FINAL_PROGRAM_MATRIX_PROFILES
+        )
+    expected_ids.add("boundary:extra")
+    expected_ids.add("boundary:extra_bitmanip")
+    if pipeline_stages in (4, 5):
+        expected_ids.add("x0")
     by_identity: dict[str, tuple[Path, dict[str, object]]] = {}
     for path, contents in manifest_contents:
         identity = _program_manifest_identity(contents, path)
@@ -1438,6 +1555,15 @@ def validate_complete_program_matrix(
         expected_sources=FINAL_PROGRAM_SOURCES["asm_bitmanip"],
         architecture="rv32im_zicsr_zifencei_zba_zbb_zbs_zbc",
     )
+    asm_misaligned_path, asm_misaligned_manifest = by_identity["asm:misaligned"]
+    _validate_program_regress_manifest(
+        asm_misaligned_manifest,
+        asm_misaligned_path,
+        suite="asm_misaligned",
+        compiler_profile="O2",
+        expected_sources=FINAL_PROGRAM_SOURCES["asm_misaligned"],
+        architecture="rv32im_zicsr_zifencei",
+    )
     isa_rv32_path, isa_rv32_manifest = by_identity["isa:rv32"]
     _validate_program_regress_manifest(
         isa_rv32_manifest,
@@ -1457,27 +1583,63 @@ def validate_complete_program_matrix(
         architecture="rv64imac_zba_zbb_zbc_zbs_zicsr_zifencei",
         abi="lp64",
     )
-    for kind in ("sort",):
-        for profile in FINAL_PROGRAM_MATRIX_PROFILES:
-            path, contents = by_identity[f"{kind}:{profile}"]
-            _validate_program_regress_manifest(
-                contents,
-                path,
-                suite=f"{kind}_{profile}",
-                compiler_profile=profile,
-                expected_sources=FINAL_PROGRAM_SOURCES[kind],
-                allow_compile_only=(kind == "sort"),
-            )
+    if not coverage_min:
+        for kind in ("sort", "boundary"):
+            for profile in FINAL_PROGRAM_MATRIX_PROFILES:
+                path, contents = by_identity[f"{kind}:{profile}"]
+                _validate_program_regress_manifest(
+                    contents,
+                    path,
+                    suite=f"{kind}_{profile}",
+                    compiler_profile=profile,
+                    expected_sources=FINAL_PROGRAM_SOURCES[kind],
+                )
+    extra_path, extra_manifest = by_identity["boundary:extra"]
+    _validate_program_regress_manifest(
+        extra_manifest,
+        extra_path,
+        suite="boundary_extra",
+        compiler_profile="O2",
+        expected_sources=FINAL_PROGRAM_SOURCES["boundary_extra"],
+        architecture="rv32im_zicsr_zifencei",
+    )
+    bitmanip_extra_path, bitmanip_extra_manifest = by_identity[
+        "boundary:extra_bitmanip"
+    ]
+    _validate_program_regress_manifest(
+        bitmanip_extra_manifest,
+        bitmanip_extra_path,
+        suite="boundary_extra_bitmanip",
+        compiler_profile="O2",
+        expected_sources=FINAL_PROGRAM_SOURCES["boundary_extra_bitmanip"],
+        architecture="rv32im_zicsr_zifencei_zba_zbb_zbs_zbc",
+    )
+    if pipeline_stages in (4, 5):
+        x0_path, x0_manifest = by_identity["x0"]
+        _validate_program_regress_manifest(
+            x0_manifest,
+            x0_path,
+            suite="x0_load_commit_id",
+            compiler_profile="O2",
+            expected_sources={"x0_load_commit_id": FINAL_X0_PROGRAM_SOURCE},
+        )
     return {
         "status": "PASS",
+        "inventory": "coverage_min" if coverage_min else "complete",
         "required_identities": sorted(expected_ids),
-        "compiler_profiles": list(FINAL_PROGRAM_MATRIX_PROFILES),
+        "compiler_profiles": (
+            ["O2"] if coverage_min else list(FINAL_PROGRAM_MATRIX_PROFILES)
+        ),
         "manifest_count": len(manifest_contents),
     }
 
 
 def read_program_coverage_manifests(
-    manifests: list[Path], *, pipeline_stages: int, require_complete_matrix: bool = False
+    manifests: list[Path],
+    *,
+    pipeline_stages: int,
+    require_complete_matrix: bool = False,
+    require_coverage_min_programs: bool = False,
 ) -> tuple[list[Path], list[dict[str, object]], dict[str, object]]:
     """检查外部程序集合清单，并返回清单中列出的覆盖率数据库。
 
@@ -1541,19 +1703,21 @@ def read_program_coverage_manifests(
         )
 
     matrix_validation: dict[str, object] = {"status": "not_requested"}
-    if require_complete_matrix:
+    if require_complete_matrix or require_coverage_min_programs:
         matrix_validation = validate_complete_program_matrix(
-            manifest_contents, pipeline_stages=pipeline_stages
+            manifest_contents,
+            pipeline_stages=pipeline_stages,
+            coverage_min=require_coverage_min_programs,
         )
 
     print(
         "PASS: program manifests supplied "
         f"{len(vdbs)} unique system VDBs from {len(records)} suites"
     )
-    if require_complete_matrix:
+    if require_complete_matrix or require_coverage_min_programs:
         print(
-            "PASS: final program matrix contains random-program "
-            "and all compiler profiles"
+            "PASS: selected final program inventory is complete for the "
+            "requested coverage mode"
         )
     return vdbs, records, matrix_validation
 
@@ -1561,7 +1725,8 @@ def read_program_coverage_manifests(
 def canonical_module(module_name: str) -> str:
     """删除覆盖率报告生成工具附加的参数展开说明。"""
 
-    return module_name.split(" ( parameter", 1)[0]
+    name = module_name.split(" ( parameter", 1)[0]
+    return re.sub(r"\s*\([^()]*\)$", "", name).strip()
 
 
 def read_module_line_counts(path: Path) -> dict[str, dict[int, int]]:
@@ -1601,17 +1766,15 @@ def read_module_line_counts(path: Path) -> dict[str, dict[int, int]]:
 def profile_waiver_targets_in_baseline(
     baseline_report: Path,
 ) -> tuple[tuple[str, int], ...]:
-    """只保留已经批准且在当前配置原始报告中未执行的参数关闭源码行。"""
+    """返回当前配置批准的排除目标，并要求补充用例提供执行记录。
 
-    raw_modules = read_module_line_counts(baseline_report)
-    uncovered = {
-        (canonical_module(definition), source_line)
-        for definition, line_counts in raw_modules.items()
-        for source_line, covered in line_counts.items()
-        if covered == 0
-    }
-    approved = set(waiver_targets_for_pipeline(PIPELINE_STAGES))
-    return tuple(sorted(uncovered & approved))
+    某些 SoC 专属模块不会出现在指令程序的基线数据库中，例如 CLINT
+    的直接中断目标分支。它们仍然必须由定向模块用例执行，不能因为基线
+    缺少模块定义而跳过补充记录。
+    """
+
+    del baseline_report
+    return waiver_evidence_targets_for_pipeline(PIPELINE_STAGES)
 
 
 def verify_multi_covers_soc_waivers(
@@ -1968,14 +2131,28 @@ def refresh_soc_waiver_only(
 
 def main() -> int:
     args = parse_args()
+    if args.require_coverage_min_programs and not args.coverage_min:
+        raise RuntimeError(
+            "the coverage-minimum program inventory requires --coverage-min"
+        )
+    if (
+        args.variant == "multi"
+        and args.coverage_min
+        and not args.require_coverage_min_programs
+    ):
+        raise RuntimeError(
+            "coverage-minimum multi merge requires its fixed program inventory"
+        )
     validate_directed_case_inventory()
     module_manifest_path = args.module_manifest.resolve()
+    memory_manifest_path = args.memory_manifest.resolve()
     manifest_path = args.system_manifest.resolve()
     output = args.output.resolve()
     if args.waiver_only:
         return refresh_soc_waiver_only(args, output)
     required_paths = [
         module_manifest_path,
+        memory_manifest_path,
         manifest_path,
         RUN_URG,
         COVERAGE_CHECK,
@@ -1993,6 +2170,7 @@ def main() -> int:
         ]
     require_paths(required_paths)
     module_cases = read_module_case_collection(module_manifest_path)
+    memory_cases = read_memory_path_case_collection(memory_manifest_path)
 
     def case_outputs(case_id: str) -> dict[str, object]:
         record = module_cases.get(case_id)
@@ -2017,7 +2195,7 @@ def main() -> int:
             case_path(case_id, "test_vdb"),
         ]
     manifest = json.loads(manifest_path.read_text())
-    validate_system_evidence(manifest)
+    validate_system_evidence(manifest, coverage_min=args.coverage_min)
     (
         program_vdbs,
         program_manifest_records,
@@ -2026,6 +2204,7 @@ def main() -> int:
         args.program_manifest,
         pipeline_stages=PIPELINE_STAGES,
         require_complete_matrix=args.require_complete_program_matrix,
+        require_coverage_min_programs=args.require_coverage_min_programs,
     )
 
     raw_system_vdbs = manifest.get("coverage_vdbs")
@@ -2050,6 +2229,12 @@ def main() -> int:
     if set(system_compile_vdbs) != expected_system_compile_vdbs:
         raise RuntimeError("system manifest compile VDB inventory mismatch")
     baseline_system_vdbs = [Path(str(path)).resolve() for path in raw_system_vdbs]
+    memory_vdbs = [
+        Path(str(record["outputs"][output_name])).resolve()
+        for record in memory_cases.values()
+        for output_name in ("compile_vdb", "test_vdb")
+    ]
+    require_paths(memory_vdbs)
     duplicate_system_vdbs = set(baseline_system_vdbs).intersection(program_vdbs)
     if duplicate_system_vdbs:
         duplicate_text = ", ".join(
@@ -2063,6 +2248,7 @@ def main() -> int:
         *system_compile_vdbs,
         *baseline_system_vdbs,
         *program_vdbs,
+        *memory_vdbs,
     ]
     soc_reference_inputs = [
         SOC_REFERENCE / "compile.vdb",
@@ -2079,10 +2265,13 @@ def main() -> int:
         "module/unit/alkaid_gpr_test",
         "module/unit/alkaid_rvc_test",
         "module/unit/alkaid_plic_arbiter_test",
+        "module/unit/csr_forward",
     )
     unit_inputs = [
         path for case_id in unit_case_ids for path in case_vdbs(case_id)
     ]
+    # 混合多个不同顶层模块的覆盖率数据库只保留首个设计定义，控制与状态寄存器用例必须使用原始编译和仿真数据库。
+    csr_forward_inputs = case_vdbs("module/unit/csr_forward")
     directed_inputs = {
         name: case_vdbs(f"module/directed/{name}")
         for name in DIRECTED_CASE_MINIMUMS
@@ -2248,7 +2437,13 @@ def main() -> int:
         inspect_soc_rtl_design(soc_reference_merged)
     system_merged = merge_database(system_inputs, output / "system_merged")
     exu_merged = merge_database(exu_inputs, output / "exu_merged")
-    unit_merged = merge_database(unit_inputs, output / "unit_merged")
+    # 单元用例使用不同的顶层设计，普通数据库合并会丢弃首个设计以外的模块；
+    # 使用设计联合保留通用寄存器、压缩指令、平台中断控制器和控制与状态寄存器用例。
+    unit_merged = merge_code_union(
+        unit_inputs,
+        output / "unit_merged",
+        output / "logs/merge_unit.log",
+    )
     directed_merged = {
         name: merge_database(
             case_inputs, output / f"directed_{name}_merged"
@@ -2312,15 +2507,20 @@ def main() -> int:
         }
         multi_result = {
             "coverage_backend": "vcs_vdb_urg_code_union",
+            "coverage_scope": (
+                "coverage_min" if args.coverage_min else "complete"
+            ),
             "variant": "multi",
             "pipeline_stages": PIPELINE_STAGES,
             "module_case_manifest": str(module_manifest_path),
+            "memory_path_case_manifest": str(memory_manifest_path),
             "system_manifest": str(manifest_path),
             "program_coverage_manifests": program_manifest_records,
             "program_matrix_validation": program_matrix_validation,
             "first_stage_databases": {
                 "system": str(system_merged),
                 "program_system_vdbs": list(map(str, program_vdbs)),
+                "memory_path_vdbs": list(map(str, memory_vdbs)),
                 "exu_full_feature": str(exu_merged),
                 "leaf_modules": str(unit_merged),
                 "coverage_directed": {
@@ -2360,6 +2560,7 @@ def main() -> int:
             "soc_waiver_coverage": waiver_coverage,
             "input_database_count": len(multi_inputs),
             "program_system_vdb_count": len(program_vdbs),
+            "memory_path_vdb_count": len(memory_vdbs),
         }
         multi_manifest = output / "manifest_multi.json"
         multi_manifest.write_text(
@@ -2420,8 +2621,17 @@ def main() -> int:
         "exu_mul_buffer",
         mapped_vdb,
         [exu_merged],
-        ["exu_alu", "exu_lsu", "exu_mul"],
+        ["exu", "exu_alu", "exu_lsu", "exu_mul"],
         output / "soc_with_exu",
+    )
+    # 控制与状态寄存器的独立定向用例例化完整 csr 模块。将其覆盖数据导入片上系统的同名模块，
+    # 使控制与状态寄存器地址选择和写后读前递由定向测试记录，而不是停留在独立测试层次。
+    mapped_vdb = import_step(
+        "unit_csr",
+        mapped_vdb,
+        csr_forward_inputs,
+        ["csr"],
+        output / "soc_with_unit_csr",
     )
     reference_module_names = {
         instance.module
@@ -2512,6 +2722,35 @@ def main() -> int:
     profile_waivers = profile_waiver_targets_in_baseline(
         non_dead_baseline
     )
+    # 补充记录可以来自其它流水线配置的模块定向用例。指令程序数据库
+    # 不例化全部 SoC 模块，因此仅加入其它配置的模块报告无法检查 CLINT
+    # 等只在模块用例中出现的配置分支。
+    supplemental_profile_reports: list[Path] = []
+    for stage in (3, 4, 5):
+        if stage == PIPELINE_STAGES:
+            continue
+        other_manifest = (
+            BUILD.parent
+            / f"p{stage}"
+            / "coverage/module_cases/manifest.json"
+        )
+        if not other_manifest.is_file():
+            continue
+        other_data = json.loads(other_manifest.read_text())
+        other_cases = other_data.get("cases", [])
+        if not isinstance(other_cases, list):
+            raise RuntimeError(f"invalid module case list: {other_manifest}")
+        for other_case in other_cases:
+            if not isinstance(other_case, dict):
+                continue
+            other_outputs = other_case.get("outputs")
+            if not isinstance(other_outputs, dict):
+                continue
+            dashboard = other_outputs.get("dashboard")
+            if isinstance(dashboard, str) and dashboard:
+                supplemental_profile_reports.append(
+                    Path(dashboard).resolve().parent / "modinfo.txt"
+                )
     run(
         [
             sys.executable,
@@ -2534,13 +2773,18 @@ def main() -> int:
             ),
             *(
                 item
+                for report_path in supplemental_profile_reports
+                for item in ("--report", str(report_path))
+            ),
+            *(
+                item
                 for stage in (3, 4, 5)
                 if stage != PIPELINE_STAGES
                 for item in (
                     "--report",
                     str(
-                        ROOT
-                        / f"build/verif/pipelines/p{stage}"
+                        BUILD.parent
+                        / f"p{stage}"
                         / "riscv_dv/regression/coverage/core_functional_raw"
                         / "modinfo.txt"
                     ),
@@ -2548,9 +2792,12 @@ def main() -> int:
             ),
             *(
                 item
+                # 该检查读取 URG 的 modinfo 行覆盖对象。连续赋值等物理源码行
+                # 会归并为一个对象，因而只能审计实际可选的 waiver 对象行。
                 for module_name, source_line in profile_waivers
                 for item in ("--waive", f"{module_name}:{source_line}")
             ),
+            "--allow-waive-not-in-baseline",
             "--output",
             str(non_dead_manifest),
         ]
@@ -2568,9 +2815,11 @@ def main() -> int:
 
     result = {
         "coverage_backend": "vcs_vdb_urg_reference_map",
+        "coverage_scope": "coverage_min" if args.coverage_min else "complete",
         "variant": "soc",
         "pipeline_stages": PIPELINE_STAGES,
         "module_case_manifest": str(module_manifest_path),
+        "memory_path_case_manifest": str(memory_manifest_path),
         "system_manifest": str(manifest_path),
         "program_coverage_manifests": program_manifest_records,
         "program_matrix_validation": program_matrix_validation,
@@ -2578,6 +2827,7 @@ def main() -> int:
             "soc_rtl_reference": str(soc_reference_merged),
             "system": str(system_merged),
             "program_system_vdbs": list(map(str, program_vdbs)),
+            "memory_path_vdbs": list(map(str, memory_vdbs)),
             "exu_full_feature": str(exu_merged),
             "leaf_modules": str(unit_merged),
             "coverage_directed": {

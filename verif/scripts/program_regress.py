@@ -40,13 +40,18 @@ SPIKE = VERIF / "tools/spike/bin/spike"
 SPLIT_MEMORY = ROOT / "deps/tools/split_memory.py"
 COMPARE = ROOT / "deps/tools/compare_spike_signature.py"
 TERMINAL_OUTPUT = False
-PIPELINE_EVENT_LOCK = threading.Lock()
+REGRESSION_EVENT_LOCK = threading.Lock()
 
 SELF_CHECK_MAGIC = 0x5E1F_C0DE
 SOURCE_SUFFIXES = {".c", ".S", ".s"}
 TASK_PREFIX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-/]*$")
 SPIKE_MEM_RE = re.compile(
     rb"\bmem\s+0x(?P<addr>[0-9a-fA-F]+)\s+0x(?P<data>[0-9a-fA-F]+)"
+)
+MEM_WRITE_DBG_RE = re.compile(
+    r"^MEM_WRITE_DBG\s+addr=0x(?P<addr>[0-9a-fA-F]+)\s+"
+    r"data=0x(?P<data>[0-9a-fA-F]+)\s+strb=0x(?P<strb>[0-9a-fA-F]+)\s*$",
+    re.MULTILINE,
 )
 
 
@@ -189,8 +194,13 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="reuse passing per-program results whose inputs still match",
+    )
+    parser.add_argument(
         "--system-feature-set",
-        choices=("base", "bitmanip", "rv32_full", "rv64_full"),
+        choices=("base", "bitmanip", "rv32_full", "rv64_full", "rv32_misaligned"),
         default="base",
         help="select the declared system configuration used by this program suite",
     )
@@ -198,8 +208,8 @@ def parse_args() -> argparse.Namespace:
         "--task-prefix",
         default="",
         help=(
-            "optional pipeline task prefix, for example p3; completed sources "
-            "emit PIPELINE_TASK_PASS/FAIL events below this prefix"
+            "optional regression task prefix, for example p3; completed sources "
+            "emit REGRESSION_TASK_PASS/FAIL events below this prefix"
         ),
     )
     return parser.parse_args()
@@ -207,6 +217,22 @@ def parse_args() -> argparse.Namespace:
 
 def timestamp() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def regression_passed_tasks() -> frozenset[str]:
+    """读取完整回归前端记录的已通过任务。"""
+
+    path_text = os.environ.get("REGRESSION_RESUME_STATE", "").strip()
+    if not path_text:
+        return frozenset()
+    try:
+        contents = json.loads(Path(path_text).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return frozenset()
+    passed = contents.get("passed_tasks") if isinstance(contents, dict) else None
+    if not isinstance(passed, list):
+        return frozenset()
+    return frozenset(item for item in passed if isinstance(item, str))
 
 
 def sha256_file(path: Path) -> str:
@@ -326,9 +352,16 @@ def run_spike_signature_trace(
     Spike 的 --log-commits 输出包含每条已经提交的指令，完整排序矩阵可能因此产生数吉字节日志，而架构结果检查只需要程序完成状态写入和签名字。该函数将 Spike 记录发送到标准错误输出并持续读取，只保存与寄存器传输级监视器相同的数据紧耦合存储区间内的存储访问。后续比较仍要求 Spike 和被测设计提供全部签名字；该处理只删除与检查无关的提交记录。
     """
 
+    spike_arch = args.arch
+    if (
+        args.system_feature_set == "rv32_misaligned"
+        and "zicclsm" not in spike_arch.lower()
+    ):
+        # 专用非自然对齐测试需要参考模型启用架构允许的非自然对齐访存处理。
+        spike_arch = f"{spike_arch}_zicclsm"
     command = [
         str(args.spike),
-        f"--isa={args.arch}",
+        f"--isa={spike_arch}",
         "--priv=m",
         "--log-commits",
         "-l",
@@ -503,9 +536,11 @@ def system_runner_command(args: argparse.Namespace, action: str) -> list[str]:
     ]
 
 
-def pipeline_task_id(prefix: str, suite: str, source_name: str) -> str:
+def regression_task_id(prefix: str, suite: str, source_name: str) -> str:
     if not prefix:
         return ""
+    if suite == "x0_load_commit_id":
+        return f"{prefix}/program/boundary/x0_load_commit_id"
     # 构建目标将优化配置保存在同一个测试集合标识中，例如 sort_O2_noinline；任务计划则将测试类别和配置写成两个路径部分，因此这里保留第一个下划线之后的完整配置名称。
     if suite.startswith("sort_"):
         suite = "sort/" + suite[len("sort_") :]
@@ -518,10 +553,10 @@ def pipeline_task_id(prefix: str, suite: str, source_name: str) -> str:
     return f"{prefix}/program/{suite}/{source_name}"
 
 
-def emit_pipeline_task(task_id: str, status: str) -> None:
+def emit_regression_task(task_id: str, status: str) -> None:
     """为一个程序源文件输出一条可以由进度程序读取的终止事件。
 
-    COMPILED 表示快速排序编译矩阵中的独立任务已经成功完成，因此按通过事件输出并附带状态说明。该事件与面向用户的源文件结果行相互独立，只由 run_pipeline_coverage.py 读取。
+    COMPILED 表示仅编译任务已经成功完成，因此按通过事件输出并附带状态说明。该事件与面向用户的源文件结果行相互独立，只由回归前端读取。
     """
 
     if not task_id:
@@ -532,14 +567,42 @@ def emit_pipeline_task(task_id: str, status: str) -> None:
         else ("PASS" if status in {"PASS", "COMPILED"} else "FAIL")
     )
     detail = " state=COMPILED" if status == "COMPILED" else ""
-    with PIPELINE_EVENT_LOCK:
-        print(f"PIPELINE_TASK_{event}: {task_id}{detail}", flush=True)
+    with REGRESSION_EVENT_LOCK:
+        print(f"REGRESSION_TASK_{event}: {task_id}{detail}", flush=True)
 
 
 def require_files(paths: Iterable[Path]) -> None:
     missing = [str(path) for path in paths if not path.is_file()]
     if missing:
         raise ProgramError("missing prerequisites:\n" + "\n".join(missing))
+
+
+def has_passing_result_write(
+    text: str, *, result_addr: int, passing_magic: int
+) -> bool:
+    """检查日志中是否出现对自检结果地址的完整 32 位通过值写入。"""
+
+    expected_word = passing_magic & 0xFFFF_FFFF
+    for match in MEM_WRITE_DBG_RE.finditer(text):
+        address = int(match.group("addr"), 16)
+        if address != result_addr:
+            continue
+        data_text = match.group("data")
+        data = int(data_text, 16)
+        strobe_text = match.group("strb")
+        strobe = int(strobe_text, 16)
+        # 每个字节使能位对应一个总线字节，保留其文本宽度可区分 RV64 的 0x0f 和 0xf0。
+        bus_bytes = max(4, (len(data_text) + 1) // 2, len(strobe_text) * 4)
+        byte_offset = address % bus_bytes
+        if byte_offset + 4 > bus_bytes:
+            continue
+        word_strobe = 0xF << byte_offset
+        if (strobe & word_strobe) != word_strobe:
+            continue
+        written_word = (data >> (byte_offset * 8)) & 0xFFFF_FFFF
+        if written_word == expected_word:
+            return True
+    return False
 
 
 def validate_rtl_log(
@@ -555,15 +618,9 @@ def validate_rtl_log(
         failures.append("testbench observed failing tohost data")
     if "PC stuck detection" in text:
         failures.append("PC stuck detector fired")
-    result_pattern = re.compile(
-        r"MEM_WRITE_DBG\s+addr=0x"
-        + re.escape(f"{result_addr:08x}")
-        + r"\s+data=0x"
-        + re.escape(f"{passing_magic & 0xffff_ffff:08x}")
-        + r"\s+strb=0x[fF]\b",
-        re.IGNORECASE,
-    )
-    if not result_pattern.search(text):
+    if not has_passing_result_write(
+        text, result_addr=result_addr, passing_magic=passing_magic
+    ):
         failures.append(
             "missing passing program_selfcheck_result memory write "
             f"at 0x{result_addr:08x}"
@@ -744,6 +801,7 @@ def main() -> int:
     global TERMINAL_OUTPUT
     args = parse_args()
     args.task_prefix = normalized_task_prefix(args.task_prefix)
+    passed_tasks = regression_passed_tasks() if args.resume else frozenset()
     if args.jobs <= 0:
         raise ProgramError("--jobs must be positive")
     TERMINAL_OUTPUT = args.show_output
@@ -844,10 +902,52 @@ def main() -> int:
             "compiler_flags": program_flags,
             "started_at": timestamp(),
         }
-        task_id = pipeline_task_id(args.task_prefix, suite, source.stem)
+        task_id = regression_task_id(args.task_prefix, suite, source.stem)
         if task_id:
-            record["pipeline_task_id"] = task_id
-        emit_pipeline_task(task_id, "RUN")
+            record["regression_task_id"] = task_id
+
+        result_path = case_dir / "result.json"
+        state_allows_resume = not task_id or task_id in passed_tasks
+        if args.resume and state_allows_resume and result_path.is_file():
+            try:
+                previous = json.loads(result_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                previous = None
+            if isinstance(previous, dict):
+                previous_vdb_value = previous.get("vdb")
+                previous_elf_value = previous.get("elf")
+                previous_image_prefix_value = previous.get("image_prefix")
+                reusable_status = (
+                    "COMPILED" if args.compile_only else "PASS"
+                )
+                reusable_outputs = (
+                    isinstance(previous_elf_value, str)
+                    and bool(previous_elf_value)
+                    and Path(previous_elf_value).is_file()
+                    and isinstance(previous_image_prefix_value, str)
+                    and bool(previous_image_prefix_value)
+                    and Path(previous_image_prefix_value + ".verilog").is_file()
+                )
+                if not args.compile_only:
+                    reusable_outputs = (
+                        reusable_outputs
+                        and isinstance(previous_vdb_value, str)
+                        and bool(previous_vdb_value)
+                        and Path(previous_vdb_value).is_dir()
+                    )
+                reusable = (
+                    previous.get("status") == reusable_status
+                    and previous.get("source_digest") == source_digest
+                    and previous.get("build_digest") == build_digest
+                    and reusable_outputs
+                )
+                if reusable:
+                    previous["regression_task_id"] = task_id
+                    previous["resumed"] = True
+                    if not args.compile_only:
+                        manifest["coverage_vdbs"].append(previous_vdb_value)
+                    return previous
+        emit_regression_task(task_id, "RUN")
         try:
             artifacts = compile_program(
                 args, source, case_dir, program_flags, extra_sources
@@ -898,7 +998,11 @@ def main() -> int:
                 f"  | PROGRAM_PROGRESS {completed}/{total} [{bar}]",
                 flush=True,
             )
-            emit_pipeline_task(str(record.get("pipeline_task_id", "")), str(record["status"]))
+            if not record.get("resumed"):
+                emit_regression_task(
+                    str(record.get("regression_task_id", "")),
+                    str(record["status"]),
+                )
     manifest["programs"].sort(key=lambda item: str(item.get("name", "")))
 
     manifest["status"] = "PASS" if failures == 0 else "FAIL"

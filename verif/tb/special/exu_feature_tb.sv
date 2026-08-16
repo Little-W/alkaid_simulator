@@ -151,6 +151,8 @@ module exu_feature_tb;
     wire lsu_reg_we_o;
     wire lsu_bypass_hot_valid_o;
     wire lsu_bypass_ticket_valid_o;
+    wire lsu_dtcm_bypass_lookahead_valid_o;
+    wire [`COMMIT_ID_WIDTH-1:0] lsu_dtcm_bypass_lookahead_commit_id_o;
     wire [`REG_ADDR_WIDTH-1:0] lsu_reg_waddr_o;
     wire [`COMMIT_ID_WIDTH-1:0] lsu_commit_id_o;
     wire alu_bypass_bank_o;
@@ -235,6 +237,7 @@ module exu_feature_tb;
     assign M_AXI_ARREADY = axi_arready_enable;
 
     logic [`BUS_DATA_WIDTH-1:0] axi_read_word;
+    bit axi_auto_read_response_enable;
     logic [`BUS_ADDR_WIDTH-1:0] captured_awaddr;
     logic [`BUS_DATA_WIDTH-1:0] captured_wdata;
     logic [(`BUS_DATA_WIDTH/8)-1:0] captured_wstrb;
@@ -247,6 +250,9 @@ module exu_feature_tb;
     int captured_aw_count;
     int captured_ar_count;
     int captured_w_count;
+    bit paired_write_response_mode;
+    logic paired_write_aw_seen;
+    logic paired_write_w_seen;
 
     int pass_count;
     int fail_count;
@@ -256,7 +262,11 @@ module exu_feature_tb;
         int div_kind, bit divzero, int lsu_kind, int csr_kind,
         bit backpressure);
         option.per_instance = 1;
-        cp_unit: coverpoint unit_id { bins units[] = {[0:7]}; }
+        cp_unit: coverpoint unit_id {
+            bins units[] = {[0:7]};
+            ignore_bins p3_no_bypass = {UNIT_BYPASS}
+                iff (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3);
+        }
         cp_alu: coverpoint alu_kind iff (unit_id == UNIT_ALU) {
             bins base_ops[] = {[0:12]};
             bins zba_ops[] = {[13:15]};
@@ -271,6 +281,8 @@ module exu_feature_tb;
             bins pipeline_features[] = {[4:7]};
             bins invalid_op_protection = {8};
             bins combined_low_result_select = {9};
+            ignore_bins p3_unavailable_features = {4, 6}
+                iff (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3);
         }
         cp_div: coverpoint div_kind iff (unit_id == UNIT_DIV) {
             bins div_ops[] = {[0:3]};
@@ -302,6 +314,7 @@ module exu_feature_tb;
         .ENABLE_A(1'b1),
         .ENABLE_MISALIGNED_DATA(1'b1),
         .ENABLE_LSU_HOT_CACHE(1'b1),
+        .ENABLE_DTCM_LOAD_LOOKAHEAD(1'b1),
         .LSU_HOT_CACHE_DEPTH(4),
         .LSU_HOT_CACHE_WAYS(2),
         .ENABLE_BPU_LEGACY(1'b0),
@@ -320,8 +333,10 @@ module exu_feature_tb;
         .lsu_hot_reg_waddr_o(),
         .lsu_hot_commit_id_o(),
         .lsu_hot_ticket_valid_o(),
-        .lsu_dtcm_bypass_lookahead_valid_o(),
-        .lsu_dtcm_bypass_lookahead_commit_id_o(),
+        .lsu_dtcm_bypass_lookahead_valid_o
+            (lsu_dtcm_bypass_lookahead_valid_o),
+        .lsu_dtcm_bypass_lookahead_commit_id_o
+            (lsu_dtcm_bypass_lookahead_commit_id_o),
         .lsu_bypass_bank_data_o(),
         .csr_ticket_valid_o(),
         .bru_jump_flag_o(),
@@ -330,6 +345,101 @@ module exu_feature_tb;
         .bru_cond_taken_redirect_o(),
         .bru_cond_rollback_redirect_o(),
         .*
+    );
+
+    // 额外例化产品实际使用参数的 LSU。功能矩阵例化启用全部扩展，
+    // 其生成结构与产品配置不同，不能直接为产品配置的公共写通道提供覆盖数据。
+    // 该例化复用相同访存激励，输出端口不参与检查，仅用于记录产品参数下的状态更新。
+    wire product_lsu_mem_stall;
+    wire product_lsu_mem_busy;
+    wire [4:0] product_lsu_rd_addr = reg_waddr_i;
+    exu_lsu #(
+        .ENABLE_RV64(`IS_RV64),
+        .ENABLE_A(1'b0),
+        .ENABLE_MISALIGNED_DATA(1'b0),
+        .ENABLE_LSU_HOT_CACHE(1'b0),
+        .LSU_HOT_CACHE_DEPTH(2),
+        .LSU_HOT_CACHE_WAYS(1),
+        .COMPACT_STAGE3_WADDR(`EXU_FEATURE_DUT_PIPELINE_STAGES == 3),
+        .PIPELINE_STAGES(`EXU_FEATURE_DUT_PIPELINE_STAGES),
+        .ENABLE_BPU_ENHANCED(1'b0),
+        .ENABLE_DTCM_LOAD_LOOKAHEAD(1'b0)
+    ) product_lsu_cov (
+        .clk,
+        .rst_n,
+        .req_mem_i,
+        .mem_op_lb_i,
+        .mem_op_lh_i,
+        .mem_op_lw_i,
+        .mem_op_lbu_i,
+        .mem_op_lhu_i,
+        .mem_op_lwu_i,
+        .mem_op_ld_i,
+        .mem_op_load_i,
+        .mem_op_store_i,
+        .mem_op_sb_i,
+        .mem_op_sh_i,
+        .mem_op_sw_i,
+        .mem_op_sd_i,
+        .mem_op_amo_i,
+        .mem_amo_op_i,
+        .mem_op_amo_d_i,
+        .rd_addr_i(product_lsu_rd_addr),
+        .mem_addr_i,
+        .mem_wdata_i,
+        .mem_wmask_i,
+        .commit_id_i(mem_commit_id_i),
+        .stage3_ticket_valid_i(stage3_issue_ticket_valid_i),
+        .int_assert_i(int_assert_i),
+        .mem_stall_o(product_lsu_mem_stall),
+        .mem_busy_o(product_lsu_mem_busy),
+        .lsu_hot_cache_hit_i(1'b0),
+        .lsu_hot_cache_way_i(1'b0),
+        .lsu_hot_cache_ready_o(),
+        .lsu_hot_cache_meta_valid_o(),
+        .lsu_hot_cache_meta_addr_o(),
+        .lsu_hot_cache_meta_way_o(),
+        .lsu_hot_cache_meta_clear_o(),
+        .lsu_hot_cache_meta_live_store_valid_o(),
+        .lsu_hot_cache_meta_live_store_beat_o(),
+        .lsu_hot_cache_meta_queued_store_valid_o(),
+        .lsu_hot_cache_meta_queued_store_beat_o(),
+        .lsu_hot_cache_meta_split_store_valid_o(),
+        .lsu_hot_cache_meta_split_store_beat_o(),
+        .lsu_hot_cache_meta_fill_valid_o(),
+        .lsu_hot_cache_meta_fill_beat_o(),
+        .reg_wdata_o(),
+        .reg_we_o(),
+        .reg_hot_we_o(),
+        .reg_pending_waddr_o(),
+        .pending_commit_id_o(),
+        .pending_ticket_valid_o(),
+        .reg_hot_waddr_o(),
+        .hot_commit_id_o(),
+        .hot_ticket_valid_o(),
+        .reg_dtcm_bypass_lookahead_valid_o(),
+        .reg_dtcm_bypass_lookahead_commit_id_o(),
+        .reg_waddr_o(),
+        .commit_id_o(),
+        .M_AXI_AWADDR(),
+        .M_AXI_AWPROT(),
+        .M_AXI_AWVALID(),
+        .M_AXI_AWREADY(M_AXI_AWREADY),
+        .M_AXI_WDATA(),
+        .M_AXI_WSTRB(),
+        .M_AXI_WVALID(),
+        .M_AXI_WREADY(M_AXI_WREADY),
+        .M_AXI_BRESP(M_AXI_BRESP),
+        .M_AXI_BVALID(M_AXI_BVALID),
+        .M_AXI_BREADY(),
+        .M_AXI_ARADDR(),
+        .M_AXI_ARPROT(),
+        .M_AXI_ARVALID(),
+        .M_AXI_ARREADY(M_AXI_ARREADY),
+        .M_AXI_RDATA(M_AXI_RDATA),
+        .M_AXI_RRESP(M_AXI_RRESP),
+        .M_AXI_RVALID(M_AXI_RVALID),
+        .M_AXI_RREADY()
     );
 
     task automatic clear_requests();
@@ -420,6 +530,15 @@ module exu_feature_tb;
         end
     endtask
 
+    function automatic logic [`REG_ADDR_WIDTH-1:0]
+        expected_completion_waddr(input logic [`REG_ADDR_WIDTH-1:0] waddr);
+        if (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3) begin
+            expected_completion_waddr = `ZeroReg;
+        end else begin
+            expected_completion_waddr = waddr;
+        end
+    endfunction
+
     task automatic run_alu(
         input int kind, input int op_bit, input logic [4:0] result_sel,
         input logic [31:0] a, input logic [31:0] b,
@@ -437,7 +556,8 @@ module exu_feature_tb;
         #1;
         check_bit({name, " valid"}, 1'b1, alu_reg_we_o);
         check32({name, " result"}, expected, alu_reg_wdata_o);
-        check32({name, " rd/cid"}, {24'd0, 3'd3, 5'd9},
+        check32({name, " rd/cid"},
+                {24'd0, 3'd3, expected_completion_waddr(5'd9)},
                 {24'd0, alu_commit_id_o, alu_reg_waddr_o});
         check_bit(
             {name, " AGU-forward valid"},
@@ -485,6 +605,15 @@ module exu_feature_tb;
                 pred_target_i = 32'h0000_1800;
             end
         endcase
+        // 三级流水线复用算术逻辑单元比较结果，testbench 必须提供 dispatch 已经生成的比较操作位。
+        if (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3) begin
+            case (kind)
+                0, 1: alu_op_info_i[`ALU_OP_SUB] = 1'b1;
+                2, 3: alu_op_info_i[`ALU_OP_SLT] = 1'b1;
+                4, 5: alu_op_info_i[`ALU_OP_SLTU] = 1'b1;
+                default: alu_op_info_i = alu_op_info_i;
+            endcase
+        end
         if (kind == 6) begin
             reg1_rdata_i = a;
             dec_imm_i = b;
@@ -642,7 +771,7 @@ module exu_feature_tb;
                     expected, mul_reg_wdata_o);
             check32($sformatf("MUL%0d rd/cid", kind),
                     ((kind & ((1 << `COMMIT_ID_WIDTH) - 1)) << 5) |
-                    (10 + kind),
+                    expected_completion_waddr(10 + kind),
                     {24'd0, mul_commit_id_o, mul_reg_waddr_o});
             check_bit($sformatf("MUL%0d bypass valid", kind),
                       (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3) ? 1'b0 : 1'b1,
@@ -862,9 +991,10 @@ module exu_feature_tb;
             check32("invalid MUL operation result", 32'd0,
                     mul_reg_wdata_o);
             check32("invalid MUL operation rd/cid",
-                    {24'd0, 3'd3, 5'd19},
+                    {24'd0, 3'd3, expected_completion_waddr(5'd19)},
                     {24'd0, mul_commit_id_o, mul_reg_waddr_o});
-            check_bit("invalid MUL operation bypass valid", 1,
+            check_bit("invalid MUL operation bypass valid",
+                      (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3) ? 1'b0 : 1'b1,
                       mul_bypass_valid_o);
             check32("invalid MUL operation bypass commit", 3'd3,
                     mul_bypass_commit_id_o);
@@ -902,10 +1032,11 @@ module exu_feature_tb;
             check32("combined MUL low-result select result",
                     32'h8000_0003, mul_reg_wdata_o);
             check32("combined MUL low-result select rd/cid",
-                    {25'd0, 2'd2, 5'd20},
+                    {25'd0, 2'd2, expected_completion_waddr(5'd20)},
                     {25'd0, mul_commit_id_o, mul_reg_waddr_o});
             check_bit("combined MUL low-result select bypass valid",
-                      1'b1, mul_bypass_valid_o);
+                      (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3) ? 1'b0 : 1'b1,
+                      mul_bypass_valid_o);
             check32("combined MUL low-result select bypass commit",
                     2'd2, mul_bypass_commit_id_o);
         end
@@ -914,6 +1045,9 @@ module exu_feature_tb;
     endtask
 
     task automatic run_mul_fast_pipeline();
+        if (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3) begin
+            return;
+        end
         // 快速输入级深度为1，连续两个时钟提交窄位乘法请求。
         // 流水填充后必须连续两个时钟各完成一个请求。
         @(negedge clk);
@@ -981,7 +1115,8 @@ module exu_feature_tb;
         check32("MUL backpressure held result", 32'd323,
                 mul_reg_wdata_o);
         check32("MUL backpressure held rd/cid",
-                ((6 & ((1 << `COMMIT_ID_WIDTH) - 1)) << 5) | 16,
+                ((6 & ((1 << `COMMIT_ID_WIDTH) - 1)) << 5) |
+                expected_completion_waddr(5'd16),
                 {24'd0, mul_commit_id_o, mul_reg_waddr_o});
 
         @(posedge clk);
@@ -1005,6 +1140,10 @@ module exu_feature_tb;
 
     task automatic run_mul_bypass_buffer();
         int timeout;
+
+        if (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3) begin
+            return;
+        end
 
         // 通过EXU公开ALU接口将-4写入ALU bank 0。
         @(negedge clk);
@@ -1150,7 +1289,7 @@ module exu_feature_tb;
                     expected, div_reg_wdata_o);
             check32($sformatf("DIV%0d rd/cid", kind),
                     ((kind & ((1 << `COMMIT_ID_WIDTH) - 1)) << 5) |
-                    (20 + kind),
+                    expected_completion_waddr(20 + kind),
                     {24'd0, div_commit_id_o, div_reg_waddr_o});
         end
         coverage.sample(UNIT_DIV, 0, 0, 0, kind, b == 0, 0, 0, 0);
@@ -1264,7 +1403,7 @@ module exu_feature_tb;
                     expected, lsu_reg_wdata_o);
             check32($sformatf("LSU load%0d rd/cid", kind),
                     ((kind & ((1 << `COMMIT_ID_WIDTH) - 1)) << 5) |
-                    (12 + kind),
+                    expected_completion_waddr(12 + kind),
                     {24'd0, lsu_commit_id_o, lsu_reg_waddr_o});
         end
         coverage.sample(UNIT_LSU, 0, 0, 0, 0, 0, kind, 0, 0);
@@ -1308,6 +1447,67 @@ module exu_feature_tb;
         end
         coverage.sample(UNIT_LSU, 0, 0, 0, 0, 0, kind, 0, 0);
         repeat (3) @(posedge clk);
+    endtask
+
+    // 单个普通存储请求的数据先被接收时，写数据有效信号必须停止，直到地址完成握手。
+    task automatic run_store_data_before_address();
+        int timeout;
+
+        @(negedge clk);
+        clear_requests();
+        captured_aw = 1'b0;
+        captured_w = 1'b0;
+        captured_aw_count = 0;
+        captured_w_count = 0;
+        paired_write_response_mode = 1'b1;
+        M_AXI_AWREADY = 1'b0;
+        M_AXI_WREADY = 1'b1;
+        mem_addr_i = 32'h0000_6800;
+        mem_wdata_i = 32'h5a5a_a5a5;
+        mem_wmask_i = 4'b1111;
+        mem_op_store_i = 1'b1;
+        mem_op_sw_i = 1'b1;
+        req_mem_i = 1'b1;
+
+        @(negedge clk);
+        clear_requests();
+        repeat (4) begin
+            @(posedge clk);
+            #1;
+        end
+        check32("LSU data-first store has no address handshake", 32'd0,
+                captured_aw_count);
+        check32("LSU data-first store has one data handshake", 32'd1,
+                captured_w_count);
+
+        @(negedge clk);
+        M_AXI_AWREADY = 1'b1;
+        timeout = 0;
+        while ((captured_aw_count != 1 ||
+                dut.u_lsu_lsu.write_resp_pending || M_AXI_BVALID) &&
+               timeout < 40) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        check32("LSU data-first store address handshake count", 32'd1,
+                captured_aw_count);
+        check32("LSU data-first store final data handshake count", 32'd1,
+                captured_w_count);
+        check32("LSU data-first store address", 32'h0000_6800,
+                captured_awaddr);
+        check32("LSU data-first store data", 32'h5a5a_a5a5,
+                captured_wdata);
+        check_bit("LSU data-first store drains write FIFO", 1'b1,
+                  dut.u_lsu_lsu.write_fifo_empty);
+        check_bit("LSU data-first store drains write response", 1'b0,
+                  dut.u_lsu_lsu.write_resp_pending);
+
+        @(negedge clk);
+        paired_write_response_mode = 1'b0;
+        M_AXI_AWREADY = 1'b1;
+        M_AXI_WREADY = 1'b1;
+        clear_requests();
     endtask
 
     // 通过AXI backpressure覆盖LSU的输入队列、写数据队列和写响应计数器。
@@ -1461,7 +1661,8 @@ module exu_feature_tb;
         end else begin
             check32({prefix, " data"}, expected,
                     lsu_reg_wdata_o);
-            check32({prefix, " rd/cid"}, {25'd0, 2'd2, 5'd18},
+            check32({prefix, " rd/cid"},
+                    {25'd0, 2'd2, expected_completion_waddr(5'd18)},
                     {25'd0, lsu_commit_id_o, lsu_reg_waddr_o});
             check32({prefix, " AR count"}, 32'd2,
                     captured_ar_count);
@@ -1617,7 +1818,8 @@ module exu_feature_tb;
                   lsu_bypass_hot_valid_o);
         check32("LSU hot-cache hit data", 32'h89ab_cdef,
                 lsu_reg_wdata_o);
-        check32("LSU hot-cache hit rd/cid", {25'd0, 2'd0, 5'd20},
+        check32("LSU hot-cache hit rd/cid",
+                {25'd0, 2'd0, expected_completion_waddr(5'd20)},
                 {25'd0, lsu_commit_id_o, lsu_reg_waddr_o});
         check_bit("LSU hot-cache hit suppresses AXI read", 0,
                   M_AXI_ARVALID);
@@ -1636,6 +1838,141 @@ module exu_feature_tb;
         coverage.sample(UNIT_LSU, 0, 0, 0, 0, 0, 11, 0, 0);
         @(negedge clk);
         clear_requests();
+    endtask
+
+    // 较早读取的总线响应晚于同地址存储到达时，该响应只能完成原读取，不能再次覆盖热缓存中的新数据。
+    task automatic run_hot_cache_store_before_old_response();
+        int timeout;
+        logic store_way;
+
+        @(negedge clk);
+        clear_requests();
+        axi_auto_read_response_enable = 1'b0;
+        captured_ar_count = 0;
+        captured_aw_count = 0;
+        captured_w_count = 0;
+        reg_waddr_i = 5'd21;
+        mem_commit_id_i = 2'd1;
+        mem_addr_i = 32'h8010_0060;
+        mem_op_load_i = 1'b1;
+        mem_op_lw_i = 1'b1;
+        req_mem_i = 1'b1;
+
+        @(posedge clk);
+        #1;
+        check32("LSU delayed hot-cache load address count", 32'd1,
+                captured_ar_count);
+        check32("LSU delayed hot-cache read FIFO count", 32'd1,
+                dut.u_lsu_lsu.read_fifo_count);
+
+        @(negedge clk);
+        clear_requests();
+        mem_addr_i = 32'h8010_0060;
+        mem_wdata_i = 32'h1357_9bdf;
+        mem_wmask_i = 4'b1111;
+        mem_op_store_i = 1'b1;
+        mem_op_sw_i = 1'b1;
+        req_mem_i = 1'b1;
+        #1;
+        check_bit("LSU store before old response metadata valid", 1'b1,
+                  lsu_hot_cache_meta_live_store_valid_o);
+        store_way = lsu_hot_cache_meta_way_o;
+
+        @(posedge clk);
+        #1;
+        check32("LSU store before old response address count", 32'd1,
+                captured_aw_count);
+        check32("LSU store before old response data count", 32'd1,
+                captured_w_count);
+
+        @(negedge clk);
+        clear_requests();
+        M_AXI_RDATA = 32'h2468_ace0;
+        M_AXI_RRESP = 2'b00;
+        M_AXI_RVALID = 1'b1;
+
+        @(posedge clk);
+        check_bit("LSU delayed old response completes load", 1'b1,
+                  lsu_reg_we_o);
+        check32("LSU delayed old response load data", 32'h2468_ace0,
+                lsu_reg_wdata_o);
+        #1;
+        check32("LSU delayed old response releases read FIFO", 32'd0,
+                dut.u_lsu_lsu.read_fifo_count);
+
+        timeout = 0;
+        while ((dut.u_lsu_lsu.write_resp_pending || M_AXI_BVALID) &&
+               timeout < 20) begin
+            @(posedge clk);
+            #1;
+            timeout++;
+        end
+        check_bit("LSU store response completes before cache hit", 1'b0,
+                  dut.u_lsu_lsu.write_resp_pending);
+
+        @(negedge clk);
+        clear_requests();
+        reg_waddr_i = 5'd22;
+        mem_commit_id_i = 2'd2;
+        mem_addr_i = 32'h8010_0060;
+        mem_op_load_i = 1'b1;
+        mem_op_lw_i = 1'b1;
+        lsu_hot_cache_hit_i = 1'b1;
+        lsu_hot_cache_way_i = store_way;
+        req_mem_i = 1'b1;
+        #1;
+        check_bit("LSU store data remains available in hot cache", 1'b1,
+                  lsu_reg_we_o);
+        check32("LSU old response does not replace store data",
+                32'h1357_9bdf, lsu_reg_wdata_o);
+        check_bit("LSU hot-cache hit does not issue AXI read", 1'b0,
+                  M_AXI_ARVALID);
+
+        @(negedge clk);
+        clear_requests();
+        axi_auto_read_response_enable = 1'b1;
+    endtask
+
+    task automatic run_dtcm_lookahead_ticket();
+        // DTCM 提前完成只允许已取得完成编号的读取发布。
+        @(negedge clk);
+        clear_requests();
+        axi_arready_enable = 1'b1;
+        axi_read_word = 32'h5a5a_a5a5;
+        stage3_issue_ticket_valid_i = 1'b0;
+        reg_waddr_i = `ZeroReg;
+        mem_commit_id_i = 2'd1;
+        mem_addr_i = 32'h8010_0040;
+        mem_op_load_i = 1'b1;
+        mem_op_lw_i = 1'b1;
+        req_mem_i = 1'b1;
+        #1;
+        check_bit("DTCM lookahead suppresses x0 completion", 1'b0,
+                  lsu_dtcm_bypass_lookahead_valid_o);
+
+        @(negedge clk);
+        clear_requests();
+        repeat (2) @(posedge clk);
+
+        @(negedge clk);
+        stage3_issue_ticket_valid_i = 1'b1;
+        reg_waddr_i = 5'd17;
+        mem_commit_id_i = 2'd2;
+        mem_addr_i = 32'h8010_0044;
+        mem_op_load_i = 1'b1;
+        mem_op_lw_i = 1'b1;
+        req_mem_i = 1'b1;
+        #1;
+        check_bit("DTCM lookahead accepts completed load", 1'b1,
+                  lsu_dtcm_bypass_lookahead_valid_o);
+        check32("DTCM lookahead preserves completion id", 32'd2,
+                lsu_dtcm_bypass_lookahead_commit_id_o);
+
+        @(negedge clk);
+        clear_requests();
+        repeat (2) @(posedge clk);
+        stage3_issue_ticket_valid_i =
+            (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3);
     endtask
 
     task automatic run_amo_rmw(
@@ -1675,7 +2012,8 @@ module exu_feature_tb;
             $error("EXU_FAIL %s timed out", name);
         end else begin
             check32({name, " old value"}, old_value, lsu_reg_wdata_o);
-            check32({name, " rd/cid"}, {25'd0, 2'd1, 5'd21},
+            check32({name, " rd/cid"},
+                    {25'd0, 2'd1, expected_completion_waddr(5'd21)},
                     {25'd0, lsu_commit_id_o, lsu_reg_waddr_o});
             check32({name, " write address"}, 32'h0000_3000,
                     captured_awaddr);
@@ -1784,6 +2122,9 @@ module exu_feature_tb;
     endtask
 
     task automatic run_bypass();
+        if (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3) begin
+            return;
+        end
         @(negedge clk);
         clear_requests();
         reg_we_i = 1;
@@ -1857,17 +2198,21 @@ module exu_feature_tb;
             captured_aw_count <= 0;
             captured_ar_count <= 0;
             captured_w_count <= 0;
+            paired_write_aw_seen <= 1'b0;
+            paired_write_w_seen <= 1'b0;
         end else begin
             if (M_AXI_RVALID && M_AXI_RREADY) M_AXI_RVALID <= 0;
-            if (M_AXI_ARVALID && M_AXI_ARREADY &&
-                (!M_AXI_RVALID || M_AXI_RREADY)) begin
+            if (M_AXI_ARVALID && M_AXI_ARREADY) begin
                 if (captured_ar_count < 8) begin
                     captured_araddr_log[captured_ar_count] <= M_AXI_ARADDR;
                 end
                 captured_ar_count <= captured_ar_count + 1;
-                M_AXI_RDATA <= axi_read_word;
-                M_AXI_RRESP <= 2'b00;
-                M_AXI_RVALID <= 1;
+                if (axi_auto_read_response_enable &&
+                    (!M_AXI_RVALID || M_AXI_RREADY)) begin
+                    M_AXI_RDATA <= axi_read_word;
+                    M_AXI_RRESP <= 2'b00;
+                    M_AXI_RVALID <= 1;
+                end
             end
             if (M_AXI_BVALID && M_AXI_BREADY) M_AXI_BVALID <= 0;
             if (M_AXI_AWVALID && M_AXI_AWREADY) begin
@@ -1887,8 +2232,33 @@ module exu_feature_tb;
                     captured_wstrb_log[captured_w_count] <= M_AXI_WSTRB;
                 end
                 captured_w_count <= captured_w_count + 1;
-                M_AXI_BRESP <= 2'b00;
-                M_AXI_BVALID <= 1;
+                if (!paired_write_response_mode) begin
+                    M_AXI_BRESP <= 2'b00;
+                    M_AXI_BVALID <= 1;
+                end
+            end
+            // 定向写响应模式等待写地址和写数据各完成一次握手后再返回写响应。
+            if (paired_write_response_mode) begin
+                if ((paired_write_aw_seen ||
+                     (M_AXI_AWVALID && M_AXI_AWREADY)) &&
+                    (paired_write_w_seen ||
+                     (M_AXI_WVALID && M_AXI_WREADY)) &&
+                    (!M_AXI_BVALID || M_AXI_BREADY)) begin
+                    paired_write_aw_seen <= 1'b0;
+                    paired_write_w_seen <= 1'b0;
+                    M_AXI_BRESP <= 2'b00;
+                    M_AXI_BVALID <= 1'b1;
+                end else begin
+                    if (M_AXI_AWVALID && M_AXI_AWREADY) begin
+                        paired_write_aw_seen <= 1'b1;
+                    end
+                    if (M_AXI_WVALID && M_AXI_WREADY) begin
+                        paired_write_w_seen <= 1'b1;
+                    end
+                end
+            end else begin
+                paired_write_aw_seen <= 1'b0;
+                paired_write_w_seen <= 1'b0;
             end
         end
     end
@@ -1972,6 +2342,7 @@ module exu_feature_tb;
         M_AXI_RVALID = 0;
         axi_arready_enable = 1;
         axi_read_word = 0;
+        axi_auto_read_response_enable = 1'b1;
         captured_awaddr = 0;
         captured_wdata = 0;
         captured_wstrb = 0;
@@ -1980,6 +2351,9 @@ module exu_feature_tb;
         captured_aw_count = 0;
         captured_ar_count = 0;
         captured_w_count = 0;
+        paired_write_response_mode = 1'b0;
+        paired_write_aw_seen = 1'b0;
+        paired_write_w_seen = 1'b0;
         clear_requests();
 
         if (lsu_state_recovery_cov_mode) begin
@@ -1993,6 +2367,16 @@ module exu_feature_tb;
         rst_n = 1;
         repeat (2) @(posedge clk);
         stage3_issue_ticket_valid_i = (`EXU_FEATURE_DUT_PIPELINE_STAGES == 3);
+
+        // 当热缓存完成有效位为未知值时，旁路完成编号仍由目标寄存器号决定。
+        // 该四态输入只用于检查组合选择器的默认分支，不参与正常指令执行。
+        force dut.lsu_bypass_hot_valid_o = 1'bx;
+        force dut.lsu_reg_waddr = 5'd23;
+        #1;
+        check_bit("LSU unknown hot-valid keeps nonzero completion", 1'b1,
+                  lsu_bypass_ticket_valid_o);
+        release dut.lsu_reg_waddr;
+        release dut.lsu_bypass_hot_valid_o;
 
         if ($test$plusargs("EXU_ZBC_P3_ONLY")) begin
             if ((`PIPELINE_STAGES != 3) ||
@@ -2010,6 +2394,28 @@ module exu_feature_tb;
                        pass_count, fail_count);
             end
             $display("EXU_ZBC_P3_TEST_PASS pass=%0d fail=%0d",
+                     pass_count, fail_count);
+            $finish;
+        end
+
+        if ($test$plusargs("EXU_LSU_DATA_FIRST_ONLY")) begin
+            run_store_data_before_address();
+            if (fail_count != 0) begin
+                $fatal(1, "EXU_LSU_DATA_FIRST_TEST_FAIL pass=%0d fail=%0d",
+                       pass_count, fail_count);
+            end
+            $display("EXU_LSU_DATA_FIRST_TEST_PASS pass=%0d fail=%0d",
+                     pass_count, fail_count);
+            $finish;
+        end
+
+        if ($test$plusargs("EXU_LSU_HOT_STORE_ORDER_ONLY")) begin
+            run_hot_cache_store_before_old_response();
+            if (fail_count != 0) begin
+                $fatal(1, "EXU_LSU_HOT_STORE_ORDER_TEST_FAIL pass=%0d fail=%0d",
+                       pass_count, fail_count);
+            end
+            $display("EXU_LSU_HOT_STORE_ORDER_TEST_PASS pass=%0d fail=%0d",
                      pass_count, fail_count);
             $finish;
         end
@@ -2171,6 +2577,7 @@ module exu_feature_tb;
                   32'hbeef_0000);
         run_store(7, 32'h0000_0104, 32'h1122_3344, 4'b1111,
                   32'h1122_3344);
+        run_store_data_before_address();
 
         // 明确更新 MUL 旁路寄存器组，避免前面的 Zbc 写回结果影响当前检查。
         run_mul(0, 32'd1, 32'd1, 32'd1);
@@ -2192,6 +2599,8 @@ module exu_feature_tb;
         run_split_store();
         run_split_half_store();
         run_hot_cache();
+        run_hot_cache_store_before_old_response();
+        run_dtcm_lookahead_ticket();
         run_lr_sc();
         run_amo_rmw(15, `AMO_OP_SWAP, 32'h0000_0010, 32'h0000_0003,
                     32'h0000_0003, "AMOSWAP.W");

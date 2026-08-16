@@ -2,17 +2,25 @@
 
 static void sort_data(int32_t *data, uint32_t length)
 {
-    for (uint32_t end = length; end > 1u; end--) {
-        uint32_t swapped = 0u;
-        for (uint32_t index = 1u; index < end; index++) {
-            if (data[index - 1u] > data[index]) {
-                int32_t value = data[index - 1u];
-                data[index - 1u] = data[index];
-                data[index] = value;
+    register int32_t *end = data + length;
+
+    while (end > data + 1) {
+        register int32_t *current = data + 1;
+        register uint32_t swapped = 0u;
+
+        while (current < end) {
+            register int32_t left = current[-1];
+            register int32_t right = current[0];
+
+            if (left > right) {
+                current[-1] = right;
+                current[0] = left;
                 swapped = 1u;
             }
+            current++;
         }
         if (swapped == 0u) break;
+        end--;
     }
 }
 

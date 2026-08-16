@@ -505,9 +505,11 @@ def run_spec(spec: RunSpec, console: ProgressConsole) -> CaseResult:
         spec.build_root.mkdir(parents=True, exist_ok=True)
         spec.log_path.parent.mkdir(parents=True, exist_ok=True)
         child_env = os.environ.copy()
-        # 用例管理器的单独调用与 pipeline-coverage 相互独立，因此不能把批量回归进度协议传递给单独运行的子进程。
-        child_env.pop("PIPELINE_TASK_PREFIX", None)
-        child_env.pop("PIPELINE_TASK_EVENTS", None)
+        # 独立用例不属于完整回归，因此不能把完整回归的任务事件设置传递给子进程。
+        child_env.pop("REGRESSION_TASK_PREFIX", None)
+        child_env.pop("REGRESSION_TASK_EVENTS", None)
+        child_env.pop("REGRESSION_RESUME", None)
+        child_env.pop("REGRESSION_RESUME_STATE", None)
         command_line = shlex.join(spec.command)
         with spec.log_path.open("w", encoding="utf-8") as log:
             log.write(f"+ {command_line}\n")
@@ -623,7 +625,11 @@ def main() -> int:
         cases = load_registry(registry_paths(args.registry))
         catalog = build_catalog(cases)
         if args.command == "list":
-            print_case_list(catalog, args.json)
+            try:
+                print_case_list(catalog, args.json)
+            except BrokenPipeError:
+                # 列表被管道下游提前关闭时，按正常截断输出处理。
+                return 0
             return 0
 
         if args.jobs <= 0:

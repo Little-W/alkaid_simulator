@@ -48,6 +48,46 @@ module mul_area_recovery_tb;
     wire wrapper_zbc_bypass_valid_o;
     wire [`COMMIT_ID_WIDTH-1:0] wrapper_zbc_bypass_id_o;
 
+    // 吞吐配置与面积配置共用同一组请求，专门检查旁路操作数进入单项缓冲后的保存和送出。
+    exu_mul #(
+        .AREA_OPT(1'b0),
+        .SINGLE_CYCLE_RV32(1'b0),
+        .COMPACT_STAGE3_WADDR(1'b0),
+        .ENABLE_ZBC(1'b0)
+    ) throughput_wrapper_dut (
+        .clk,
+        .rst_n,
+        .wb_ready(wrapper_wb_ready),
+        .reg_waddr_i(wrapper_reg_waddr_i),
+        .reg1_rdata_i(wrapper_reg1_rdata_i),
+        .reg2_rdata_i(wrapper_reg2_rdata_i),
+        .alu_result_bypass_op1_i(wrapper_alu_bypass_op1_i),
+        .alu_result_bypass_op2_i(wrapper_alu_bypass_op2_i),
+        .mul_pass_op1_i(wrapper_mul_pass_op1_i),
+        .mul_pass_op2_i(wrapper_mul_pass_op2_i),
+        .commit_id_i(wrapper_commit_id_i),
+        .stage3_ticket_valid_i(wrapper_stage3_id_valid_i),
+        .req_mul_i(wrapper_req_mul_i),
+        .mul_op_mul_i(wrapper_mul_op_mul_i),
+        .mul_op_mulh_i(wrapper_mul_op_mulh_i),
+        .mul_op_mulhsu_i(wrapper_mul_op_mulhsu_i),
+        .mul_op_mulhu_i(wrapper_mul_op_mulhu_i),
+        .mul_op_clmul_i(1'b0),
+        .mul_op_clmulh_i(1'b0),
+        .mul_op_clmulr_i(1'b0),
+        .int_assert_i(wrapper_int_assert_i),
+        .mul_stall_flag_o(),
+        .reg_wdata_o(),
+        .reg_we_o(),
+        .reg_waddr_o(),
+        .commit_id_o(),
+        .stage3_ticket_valid_o(),
+        .normal_mul_bypass_valid_o(),
+        .normal_mul_bypass_commit_id_o(),
+        .zbc_bypass_valid_o(),
+        .zbc_bypass_commit_id_o()
+    );
+
     integer wrapper_result_count;
     logic [`REG_DATA_WIDTH-1:0] wrapper_result_data [0:1];
     logic [`REG_ADDR_WIDTH-1:0] wrapper_result_waddr [0:1];
@@ -227,6 +267,12 @@ module mul_area_recovery_tb;
         @(posedge clk);
         #1;
         check_bit("RV32 area waiting request stalls", 1'b1, wrapper_stall_o);
+        check_bit("RV32 throughput buffers bypass request", 1'b1,
+                  throughput_wrapper_dut.buffer_req_valid);
+        check_bit("RV32 throughput stores bypass operand selector", 1'b1,
+                  throughput_wrapper_dut.buffer_sel_op1);
+        check_bit("RV32 throughput stores request fields", 1'b1,
+                  throughput_wrapper_dut.buffer_sel_meta);
 
         @(negedge clk);
         wrapper_alu_bypass_op1_i = 32'hffff_ffff;
@@ -256,6 +302,27 @@ module mul_area_recovery_tb;
                 wrapper_result_waddr[1]);
         check32("RV32 area held wrapper commit", 32'd2,
                 wrapper_result_id[1]);
+
+        // 面积配置检查完成后，单独撤销下一拍请求，确认吞吐缓冲可以将保存项送入乘法器并清空有效位。
+        @(negedge clk);
+        wrapper_req_mul_i = 1'b1;
+        wrapper_mul_op_mulh_i = 1'b1;
+        wrapper_mul_pass_op1_i = 1'b1;
+        wrapper_mul_pass_op2_i = 1'b1;
+        wrapper_alu_bypass_op1_i = 32'h1234_5678;
+        wrapper_alu_bypass_op2_i = 32'h0000_0011;
+        wrapper_reg_waddr_i = 5'd13;
+        wrapper_commit_id_i = 2'd3;
+        @(posedge clk);
+        #1;
+        check_bit("RV32 throughput isolated request buffered", 1'b1,
+                  throughput_wrapper_dut.buffer_req_valid);
+        @(negedge clk);
+        clear_wrapper_request();
+        wait (!throughput_wrapper_dut.buffer_req_valid);
+        #1;
+        check_bit("RV32 throughput buffer sends request", 1'b0,
+                  throughput_wrapper_dut.buffer_req_valid);
         finish_case("mul_area_recovery");
     end
 

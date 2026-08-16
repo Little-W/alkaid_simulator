@@ -28,6 +28,12 @@ from rtl_case_runner import (
 DEFAULT_CONFIG = ROOT / "verif" / "tb_conf" / "system_case.json"
 RUN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 HEX_RE = re.compile(r"^(?:0x)?[0-9a-fA-F]+$")
+ASSERTION_FAILURE_RE = re.compile(
+    r"(?:^[^\n]*:\s+started at\s+\S+\s+failed at\s+\S+\s*$"
+    r"|^Error:\s+\"[^\"]+\",\s+\d+:[^\n]*:\s+at time\s+\S+\s*$"
+    r"|^%Error:[^\n]*Assertion failed[^\n]*$)",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 class SystemCaseError(RuntimeError):
@@ -42,7 +48,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--pipeline-stages", type=int, choices=(3, 4, 5), required=True)
     parser.add_argument(
         "--feature-set",
-        choices=("base", "bitmanip", "rv32_full", "rv64_full"),
+        choices=("base", "bitmanip", "rv32_full", "rv64_full", "rv32_misaligned"),
         default="base",
     )
     parser.add_argument("--precompiled", action="store_true")
@@ -113,6 +119,7 @@ def compile_system(
     mdir = system_build / "vcs_simv.csrc"
     for path in (
         simv,
+        system_build / "simv.daidir",
         compile_vdb,
         mdir,
         system_build / "compile_manifest.json",
@@ -269,6 +276,8 @@ def run_system(args: argparse.Namespace, config: dict[str, Any], config_path: Pa
         failures.append("出现 SYSTEM_CHECK_FAIL")
     if "PC stuck detection" in text:
         failures.append("程序计数器停止变化")
+    if ASSERTION_FAILURE_RE.search(text) is not None:
+        failures.append("出现 SystemVerilog assertion 失败")
     if failures:
         raise SystemCaseError(f"{run_log}: " + "，".join(failures))
     return test_vdb

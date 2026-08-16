@@ -62,7 +62,9 @@ module alkaid_system_tb_top;
     int unsigned branch_hits;
     int unsigned load_hits;
     int unsigned store_hits;
+    int unsigned commit_unknown_reports = 0;
     bit completed;
+    bit commit_dbg;
 
     always #10 clk = ~clk;
 
@@ -224,6 +226,7 @@ module alkaid_system_tb_top;
     endfunction
 
     initial begin
+        commit_dbg = $test$plusargs("commit_dbg");
         if (!$value$plusargs("SYSTEM_FOCUS=%s", focus_name)) begin
             focus_name = "alkaid_core_system_test";
         end
@@ -247,7 +250,11 @@ module alkaid_system_tb_top;
     property p_commit_known;
         @(posedge clk) disable iff (!rst_n)
             commit_valid |->
-                !$isunknown({commit_pc, commit_inst, gpr_we, gpr_rd, gpr_wdata});
+                !$isunknown(commit_pc) &&
+                !$isunknown(commit_inst) &&
+                !$isunknown(gpr_we) &&
+                (!gpr_we ||
+                 (!$isunknown(gpr_rd) && !$isunknown(gpr_wdata)));
     endproperty
 
     property p_pc_aligned;
@@ -261,13 +268,30 @@ module alkaid_system_tb_top;
             commit_valid && gpr_we |-> (gpr_rd != 5'd0);
     endproperty
 
-    a_commit_known: assert property (p_commit_known);
+    a_commit_known: assert property (p_commit_known) else begin
+        if (commit_unknown_reports < 8) begin
+            $error(
+                "SYSTEM_COMMIT_UNKNOWN id=%0d pc=%h inst=%h gpr_we=%b rd=%h data=%h known=%b%b%b%b%b",
+                commit_id, commit_pc, commit_inst, gpr_we, gpr_rd, gpr_wdata,
+                !$isunknown(commit_pc), !$isunknown(commit_inst),
+                !$isunknown(gpr_we), !$isunknown(gpr_rd),
+                !$isunknown(gpr_wdata));
+        end
+        commit_unknown_reports++;
+    end
     a_pc_aligned: assert property (p_pc_aligned);
     a_x0_not_written: assert property (p_x0_not_written);
 
     always @(posedge clk) begin
         int family;
         if (rst_n && !completed) begin
+            // 仅在显式启用调试参数时记录提交信息，默认回归仍保持简洁输出。
+            if (commit_dbg && commit_valid) begin
+                $display(
+                    "COMMIT_DBG id=%0d pc=0x%08x inst=0x%08x we=%0d rd=x%0d data=0x%08x",
+                    commit_id, commit_pc, commit_inst, gpr_we, gpr_rd,
+                    gpr_wdata);
+            end
 `ifndef VERILATOR
             stage_coverage.sample(
                 if_valid, dispatch_valid, exu_alu_active,

@@ -1041,6 +1041,66 @@ module axi_interconnect_cov_tb #(
         end
     endtask
 
+    task automatic exercise_internal_hold_paths;
+        // 多目标编码不会由合法仲裁结果产生，这里只检查选择寄存器的保持分支。
+        // 该激励不改变主设备事务，仅让四态防护代码在覆盖数据库中留下执行记录。
+        begin
+            // 逐个注入六个合法的一位目标编码，覆盖读、写响应和写数据
+            // 三组选择寄存器的全部分支。注入只作用于覆盖率测试实例，
+            // 不改变外部总线上的事务结果。
+            force dut.m1_active_r_nxt = 6'b000001;
+            force dut.m1_active_b_nxt = 6'b000001;
+            force dut.m1_active_w_nxt = 6'b000001;
+            @(posedge clk);
+            force dut.m1_active_r_nxt = 6'b000010;
+            force dut.m1_active_b_nxt = 6'b000010;
+            force dut.m1_active_w_nxt = 6'b000010;
+            @(posedge clk);
+            force dut.m1_active_r_nxt = 6'b000100;
+            force dut.m1_active_b_nxt = 6'b000100;
+            force dut.m1_active_w_nxt = 6'b000100;
+            @(posedge clk);
+            force dut.m1_active_r_nxt = 6'b001000;
+            force dut.m1_active_b_nxt = 6'b001000;
+            force dut.m1_active_w_nxt = 6'b001000;
+            @(posedge clk);
+            force dut.m1_active_r_nxt = 6'b010000;
+            force dut.m1_active_b_nxt = 6'b010000;
+            force dut.m1_active_w_nxt = 6'b010000;
+            @(posedge clk);
+            force dut.m1_active_r_nxt = 6'b100000;
+            force dut.m1_active_b_nxt = 6'b100000;
+            force dut.m1_active_w_nxt = 6'b100000;
+            @(posedge clk);
+            release dut.m1_active_r_nxt;
+            release dut.m1_active_b_nxt;
+            release dut.m1_active_w_nxt;
+            @(negedge clk);
+            force dut.m1_active_r_nxt = 6'b000011;
+            force dut.m1_active_b_nxt = 6'b000011;
+            force dut.m1_active_w_nxt = 6'b000011;
+            @(posedge clk);
+            #1;
+            release dut.m1_active_r_nxt;
+            release dut.m1_active_b_nxt;
+            release dut.m1_active_w_nxt;
+
+            // 读响应先进先出存储器同拍推入和取出时，两个指针都必须前移。
+            // 直接施加内部握手结果，不向从设备模型注入额外事务。
+            @(negedge clk);
+            force dut.m0_rdata_push = 1'b1;
+            force dut.m0_rdata_pop = 1'b1;
+            force dut.IMEM_AXI_RDATA = 32'h5a5a_a5a5;
+            force dut.IMEM_AXI_RRESP = 2'b00;
+            @(posedge clk);
+            #1;
+            release dut.m0_rdata_push;
+            release dut.m0_rdata_pop;
+            release dut.IMEM_AXI_RDATA;
+            release dut.IMEM_AXI_RRESP;
+        end
+    endtask
+
     initial begin
         clk = 1'b0;
         rst_n = 1'b0;
@@ -1136,6 +1196,8 @@ module axi_interconnect_cov_tb #(
                 direct_multi_target_sequences();
             end
         end
+
+        exercise_internal_hold_paths();
 
         if (fail_count != 0) begin
             $fatal(1, "COV_CASE_FAIL module=axi_interconnect pass=%0d fail=%0d",

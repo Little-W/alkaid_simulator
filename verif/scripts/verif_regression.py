@@ -16,7 +16,8 @@ import sys
 import threading
 from typing import Any, Callable
 
-from generate_soc_line_waivers import waiver_targets_for_pipeline
+from generate_soc_line_waivers import waiver_evidence_targets_for_pipeline
+import rtl_case_runner
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,11 +30,14 @@ MODULE_MERGER = VERIF / "scripts/merge_module_system_coverage.py"
 PIPELINE_MERGER = VERIF / "scripts/merge_pipeline_coverage.py"
 RUN_VERDI = VERIF / "scripts/run_verdi_cov.sh"
 MODULE_REGISTRY = VERIF / "tb_conf/pipeline_module_cases.json"
+MEMORY_PATH_REGISTRY = VERIF / "tb_conf/memory_path_cases.json"
 SOC_REGISTRY = VERIF / "tb_conf/pipeline_soc_cases.json"
 PROGRAM_REGISTRY = VERIF / "tb_conf/pipeline_program_cases.json"
 LIMIT_REGISTRY = VERIF / "tb_conf/pipeline_limit_cases.json"
 ASM_REGISTRY = VERIF / "tb_conf/pipeline_asm_cases.json"
 ISA_REGISTRY = VERIF / "tb_conf/pipeline_isa_cases.json"
+BOUNDARY_EXTRA_REGISTRY = VERIF / "tb_conf/pipeline_boundary_extra_cases.json"
+X0_REGISTRY = VERIF / "tb_conf/x0_load_commit_id_cases.json"
 PIPELINE_PROFILES = (3, 4, 5)
 COMPILER_PROFILES = (
     "O0",
@@ -46,6 +50,8 @@ COMPILER_PROFILES = (
     "O3_app_unroll",
 )
 PRINT_LOCK = threading.Lock()
+RESUME_PASSED_TASKS: frozenset[str] = frozenset()
+RTL_INPUT_DIGESTS: dict[tuple[Path, str], str] = {}
 LICENSE_ERROR_RE = re.compile(
     r"license|licensed feature|checkout failed|no valid vcs|lic_error",
     re.IGNORECASE,
@@ -99,7 +105,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--stages",
-        default=os.environ.get("PIPELINE_COVERAGE_STAGES", "3 4 5"),
+        default=os.environ.get("REGRESSION_STAGES", "3 4 5"),
     )
     parser.add_argument(
         "--build-root",
@@ -127,14 +133,88 @@ def read_registry(path: Path) -> list[dict[str, Any]]:
 
 
 def emit_task(status: str, task_id: str) -> None:
-    if parse_bool(os.environ.get("PIPELINE_TASK_EVENTS", "0")):
-        print(f"PIPELINE_TASK_{status}: {task_id}", flush=True)
+    if parse_bool(os.environ.get("REGRESSION_TASK_EVENTS", "0")):
+        print(f"REGRESSION_TASK_{status}: {task_id}", flush=True)
+
+
+def resume_enabled() -> bool:
+    return parse_bool(os.environ.get("REGRESSION_RESUME", "0"))
+
+
+def load_resume_passed_tasks() -> frozenset[str]:
+    path_text = os.environ.get("REGRESSION_RESUME_STATE", "").strip()
+    if not path_text or not resume_enabled():
+        return frozenset()
+    try:
+        contents = json.loads(Path(path_text).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return frozenset()
+    passed = contents.get("passed_tasks") if isinstance(contents, dict) else None
+    if not isinstance(passed, list):
+        return frozenset()
+    return frozenset(item for item in passed if isinstance(item, str))
+
+
+def resume_has_artifact(task_id: str, path: Path) -> bool:
+    return task_id in RESUME_PASSED_TASKS and path.exists()
+
+
+def current_rtl_input_digest(registry: Path, case_id: str) -> str:
+    """返回当前 RTL 用例的配置、文件清单和源码摘要。"""
+
+    key = (registry.resolve(), case_id)
+    cached = RTL_INPUT_DIGESTS.get(key)
+    if cached is not None:
+        return cached
+    record = rtl_case_runner.read_case(key[0], case_id)
+    filelist_value = record["backend"].get("filelist")
+    if not isinstance(filelist_value, str):
+        raise RegressionError(f"RTL 用例缺少文件清单: {case_id}")
+    filelist = rtl_case_runner.repository_path(filelist_value, kind="文件清单")
+    sources = rtl_case_runner.validate_filelist(filelist)
+    digest = rtl_case_runner.digest_inputs(key[0], filelist, sources)
+    RTL_INPUT_DIGESTS[key] = digest
+    return digest
+
+
+def read_passing_rtl_manifest(
+    path: Path,
+    *,
+    case_id: str,
+    profile: int,
+    input_digest: str | None = None,
+) -> dict[str, Any] | None:
+    """读取能够继续用于结果清单和覆盖率合并的 RTL 用例结果。"""
+
+    try:
+        contents = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if (
+        not isinstance(contents, dict)
+        or contents.get("schema") != "alkaid.rtl-case-result.v1"
+        or contents.get("status") != "PASS"
+        or contents.get("case_id") != case_id
+        or contents.get("profile") != profile
+        or (
+            input_digest is not None
+            and contents.get("input_sha256") != input_digest
+        )
+    ):
+        return None
+    outputs = contents.get("outputs")
+    if not isinstance(outputs, dict):
+        return None
+    test_vdb = outputs.get("test_vdb")
+    if not isinstance(test_vdb, str) or not Path(test_vdb).is_dir():
+        return None
+    return contents
 
 
 def show_output(label: str, output: str, verbose: bool) -> None:
     with PRINT_LOCK:
         for line in output.splitlines():
-            if line.startswith("PIPELINE_TASK_"):
+            if line.startswith("REGRESSION_TASK_"):
                 print(line, flush=True)
             elif verbose:
                 print(f"[{label}] {line}", flush=True)
@@ -208,6 +288,12 @@ def profile_build_root(profile: int) -> Path:
     return ROOT / f"build/verif/pipelines/p{profile}"
 
 
+def coverage_min_profile_build_root(profile: int) -> Path:
+    """返回精简覆盖率回归使用的独立配置构建目录。"""
+
+    return ROOT / f"build/verif/pipelines_cov_min/p{profile}"
+
+
 def case_slug(case_id: str) -> str:
     return case_id.replace("/", "__")
 
@@ -221,21 +307,56 @@ def run_rtl_cases(
     category: str | None = None,
     pipeline_only: bool = True,
     write_collection: bool = False,
+    registries: tuple[Path, ...] = (MODULE_REGISTRY,),
+    collection_directory: str = "module_cases",
 ) -> list[dict[str, Any]]:
     records = [
-        record
-        for record in read_registry(MODULE_REGISTRY)
+        (registry, record)
+        for registry in registries
+        for record in read_registry(registry)
         if profile in record.get("profiles", [3, 4, 5])
         and (category is None or record.get("category") == category)
-        and (not pipeline_only or record.get("pipeline", True) is not False)
+        and (
+            registry != MODULE_REGISTRY
+            or not pipeline_only
+            or record.get("pipeline", True) is not False
+        )
     ]
+    case_ids = [str(record["id"]) for _registry, record in records]
+    duplicates = sorted(
+        case_id for case_id in set(case_ids) if case_ids.count(case_id) > 1
+    )
+    if duplicates:
+        raise RegressionError("RTL 用例名称重复: " + ", ".join(duplicates))
     results: list[dict[str, Any]] = []
     result_lock = threading.Lock()
 
-    def operation(record: dict[str, Any]) -> None:
+    def operation(registry: Path, record: dict[str, Any]) -> None:
         case_id = str(record["id"])
         task_id = f"p{profile}/{case_id}"
-        case_root = build_root / "coverage/module_cases" / case_slug(case_id)
+        case_root = (
+            build_root / "coverage" / collection_directory / case_slug(case_id)
+        )
+        manifest_path = case_root / "manifest.json"
+        if resume_has_artifact(task_id, manifest_path):
+            manifest = read_passing_rtl_manifest(
+                manifest_path,
+                case_id=case_id,
+                profile=profile,
+                input_digest=current_rtl_input_digest(registry, case_id),
+            )
+            if manifest is not None:
+                with result_lock:
+                    results.append(
+                        {
+                            "case_id": case_id,
+                            "category": record.get("category"),
+                            "manifest": str(manifest_path),
+                            "tool": manifest.get("tool"),
+                            "outputs": manifest.get("outputs", {}),
+                        }
+                    )
+                return
         emit_task("RUN", task_id)
         try:
             run_command(
@@ -243,7 +364,7 @@ def run_rtl_cases(
                     sys.executable,
                     str(RTL_RUNNER),
                     "--registry",
-                    str(MODULE_REGISTRY),
+                    str(registry),
                     "--case-id",
                     case_id,
                     "--profile",
@@ -255,7 +376,6 @@ def run_rtl_cases(
                 verbose=verbose,
                 retry_license=False,
             )
-            manifest_path = case_root / "manifest.json"
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             with result_lock:
                 results.append(
@@ -273,12 +393,20 @@ def run_rtl_cases(
             raise
 
     run_parallel(
-        [(str(record["id"]), lambda record=record: operation(record)) for record in records],
+        [
+            (
+                str(record["id"]),
+                lambda registry=registry, record=record: operation(
+                    registry, record
+                ),
+            )
+            for registry, record in records
+        ],
         jobs,
     )
     results.sort(key=lambda record: str(record["case_id"]))
     if write_collection:
-        output = build_root / "coverage/module_cases/manifest.json"
+        output = build_root / "coverage" / collection_directory / "manifest.json"
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(
             json.dumps(
@@ -287,7 +415,10 @@ def run_rtl_cases(
                     "generated_at": timestamp(),
                     "status": "PASS",
                     "pipeline_stages": profile,
-                    "registry": str(MODULE_REGISTRY),
+                    "registry": (
+                        str(registries[0]) if len(registries) == 1 else None
+                    ),
+                    "registries": [str(registry) for registry in registries],
                     "case_count": len(results),
                     "cases": results,
                 },
@@ -303,6 +434,16 @@ def run_rtl_cases(
 def run_soc_reference(profile: int, build_root: Path, verbose: bool) -> None:
     case_id = "soc/reference"
     task_id = f"p{profile}/{case_id}"
+    manifest_path = build_root / "coverage/soc_reference/manifest.json"
+    if resume_has_artifact(task_id, manifest_path):
+        manifest = read_passing_rtl_manifest(
+            manifest_path,
+            case_id=case_id,
+            profile=profile,
+            input_digest=current_rtl_input_digest(SOC_REGISTRY, case_id),
+        )
+        if manifest is not None:
+            return
     emit_task("RUN", task_id)
     try:
         run_command(
@@ -326,6 +467,29 @@ def run_soc_reference(profile: int, build_root: Path, verbose: bool) -> None:
     except Exception:
         emit_task("FAIL", task_id)
         raise
+
+
+def run_complete_rtl_collection(
+    profile: int, build_root: Path, jobs: int, verbose: bool
+) -> None:
+    """运行模块用例和访存配置用例，并分别写入完整结果清单。"""
+
+    run_rtl_cases(
+        profile=profile,
+        build_root=build_root,
+        jobs=jobs,
+        verbose=verbose,
+        write_collection=True,
+    )
+    run_rtl_cases(
+        profile=profile,
+        build_root=build_root,
+        jobs=jobs,
+        verbose=verbose,
+        write_collection=True,
+        registries=(MEMORY_PATH_REGISTRY,),
+        collection_directory="memory_path_cases",
+    )
 
 
 def compile_system(
@@ -388,24 +552,39 @@ def program_command(
         output = result_root / "programs/limit"
         architecture = "rv32im_zicsr_zifencei"
         timeout = 600
-    elif suite_kind in {"asm_base", "asm_bitmanip"}:
+    elif suite_kind in {"asm_base", "asm_bitmanip", "asm_misaligned"}:
         records = program_records(ASM_REGISTRY, "program.asm")
-        selected_bitmanip = suite_kind == "asm_bitmanip"
+        selected_feature_set = {
+            "asm_base": "base",
+            "asm_bitmanip": "bitmanip",
+            "asm_misaligned": "rv32_misaligned",
+        }[suite_kind]
+
+        def record_feature_set(record: dict[str, Any]) -> str:
+            arguments = [str(value) for value in record["backend"]["args"]]
+            if "--system-feature-set" not in arguments:
+                return "base"
+            index = arguments.index("--system-feature-set")
+            if index + 1 >= len(arguments):
+                raise RegressionError(
+                    f"汇编用例缺少系统功能集合: {record.get('id')}"
+                )
+            return arguments[index + 1]
+
         records = [
             record
             for record in records
-            if ("--system-feature-set" in record["backend"]["args"])
-            == selected_bitmanip
+            if record_feature_set(record) == selected_feature_set
         ]
         suite = suite_kind
-        output = result_root / f"programs/asm/{'bitmanip' if selected_bitmanip else 'base'}"
+        output = result_root / f"programs/asm/{selected_feature_set}"
         architecture = (
             "rv32im_zicsr_zifencei_zba_zbb_zbs_zbc"
-            if selected_bitmanip
+            if selected_feature_set == "bitmanip"
             else "rv32im_zicsr_zifencei"
         )
         timeout = 600
-        feature_set = "bitmanip" if selected_bitmanip else "base"
+        feature_set = selected_feature_set
     elif suite_kind in {"sort", "boundary"}:
         category = f"program.{suite_kind}"
         records = [
@@ -420,6 +599,48 @@ def program_command(
         timeout = 600
         if suite_kind == "boundary":
             architecture = "rv32im_zicsr_zifencei"
+    elif suite_kind == "x0":
+        records = program_records(X0_REGISTRY, "program.boundary")
+        suite = "x0_load_commit_id"
+        output = result_root / "programs/boundary/x0_load_commit_id"
+        timeout = 180
+    elif suite_kind in {"boundary_extra", "boundary_extra_bitmanip"}:
+        records = program_records(
+            BOUNDARY_EXTRA_REGISTRY, "program.boundary.extra"
+        )
+        selected_feature_set = (
+            "bitmanip"
+            if suite_kind == "boundary_extra_bitmanip"
+            else "base"
+        )
+
+        def record_feature_set(record: dict[str, Any]) -> str:
+            arguments = [str(value) for value in record["backend"]["args"]]
+            if "--system-feature-set" not in arguments:
+                return "base"
+            index = arguments.index("--system-feature-set")
+            if index + 1 >= len(arguments):
+                raise RegressionError(
+                    f"边界用例缺少系统功能集合: {record.get('id')}"
+                )
+            return arguments[index + 1]
+
+        records = [
+            record
+            for record in records
+            if record_feature_set(record) == selected_feature_set
+        ]
+        suite = suite_kind
+        output = result_root / "programs/boundary/extra"
+        if selected_feature_set == "bitmanip":
+            output = result_root / "programs/boundary/extra_bitmanip"
+        architecture = (
+            "rv32im_zicsr_zifencei_zba_zbb_zbs_zbc"
+            if selected_feature_set == "bitmanip"
+            else "rv32im_zicsr_zifencei"
+        )
+        timeout = 600
+        feature_set = selected_feature_set
     elif suite_kind in {"isa_rv32", "isa_rv64"}:
         width = "rv32" if suite_kind == "isa_rv32" else "rv64"
         records = program_records(ISA_REGISTRY, f"program.isa.{width}")
@@ -474,6 +695,8 @@ def program_command(
         command.append("--system-precompiled")
     if task_events:
         command.extend(["--task-prefix", f"p{profile}"])
+    if resume_enabled():
+        command.append("--resume")
     return command
 
 
@@ -509,6 +732,7 @@ def run_riscv_dv(
     verbose: bool,
     *,
     task_events: bool = False,
+    iterations: int = 0,
 ) -> None:
     command = [
         sys.executable,
@@ -523,8 +747,12 @@ def run_riscv_dv(
         "0",
         "--system-precompiled",
     ]
+    if iterations > 0:
+        command.extend(["--iterations", str(iterations)])
     if task_events:
         command.extend(["--task-prefix", f"p{profile}"])
+    if resume_enabled():
+        command.append("--resume")
     run_command(command, label=f"p{profile} riscv-dv", verbose=verbose)
 
 
@@ -535,6 +763,7 @@ def run_system_workloads(
     verbose: bool,
     *,
     task_events: bool = False,
+    coverage_min: bool = False,
 ) -> None:
     run_parallel(
         [
@@ -549,6 +778,15 @@ def run_system_workloads(
                     build_root / "feature_bitmanip",
                     verbose,
                     feature_set="bitmanip",
+                ),
+            ),
+            (
+                "RV32 misaligned compile",
+                lambda: compile_system(
+                    profile,
+                    build_root / "feature_rv32_misaligned",
+                    verbose,
+                    feature_set="rv32_misaligned",
                 ),
             ),
             (
@@ -570,13 +808,17 @@ def run_system_workloads(
                 ),
             ),
         ],
-        min(4, jobs),
+        min(5, jobs),
     )
     operations: list[tuple[str, Callable[[], None]]] = [
         (
             "riscv-dv",
             lambda: run_riscv_dv(
-                profile, build_root, verbose, task_events=task_events
+                profile,
+                build_root,
+                verbose,
+                task_events=task_events,
+                iterations=1 if coverage_min else 0,
             ),
         ),
         (
@@ -611,6 +853,17 @@ def run_system_workloads(
             ),
         ),
         (
+            "assembly misaligned",
+            lambda: run_program_suite(
+                profile=profile,
+                build_root=build_root / "feature_rv32_misaligned",
+                suite_kind="asm_misaligned",
+                task_events=task_events,
+                verbose=verbose,
+                output_root=build_root,
+            ),
+        ),
+        (
             "RV32 ISA",
             lambda: run_program_suite(
                 profile=profile,
@@ -633,16 +886,68 @@ def run_system_workloads(
             ),
         ),
     ]
-    for compiler_profile in COMPILER_PROFILES:
+    if not coverage_min:
+        for compiler_profile in COMPILER_PROFILES:
+            operations.append(
+                (
+                    f"sort {compiler_profile}",
+                    lambda compiler_profile=compiler_profile: run_program_suite(
+                        profile=profile,
+                        build_root=build_root,
+                        suite_kind="sort",
+                        compiler_profile=compiler_profile,
+                        task_events=task_events,
+                        verbose=verbose,
+                    ),
+                )
+            )
+        for compiler_profile in COMPILER_PROFILES:
+            operations.append(
+                (
+                    f"boundary {compiler_profile}",
+                    lambda compiler_profile=compiler_profile: run_program_suite(
+                        profile=profile,
+                        build_root=build_root,
+                        suite_kind="boundary",
+                        compiler_profile=compiler_profile,
+                        task_events=task_events,
+                        verbose=verbose,
+                    ),
+                )
+            )
+    operations.append(
+        (
+            "boundary extra",
+            lambda: run_program_suite(
+                profile=profile,
+                build_root=build_root,
+                suite_kind="boundary_extra",
+                task_events=task_events,
+                verbose=verbose,
+            ),
+        )
+    )
+    operations.append(
+        (
+            "boundary bitmanip extra",
+            lambda: run_program_suite(
+                profile=profile,
+                build_root=build_root / "feature_bitmanip",
+                suite_kind="boundary_extra_bitmanip",
+                task_events=task_events,
+                verbose=verbose,
+                output_root=build_root,
+            ),
+        )
+    )
+    if profile in (4, 5):
         operations.append(
             (
-                f"sort {compiler_profile}",
-                lambda compiler_profile=compiler_profile: run_program_suite(
+                "x0 load completion",
+                lambda: run_program_suite(
                     profile=profile,
                     build_root=build_root,
-                    suite_kind="sort",
-                    compiler_profile=compiler_profile,
-                    compile_only=True,
+                    suite_kind="x0",
                     task_events=task_events,
                     verbose=verbose,
                 ),
@@ -651,18 +956,34 @@ def run_system_workloads(
     run_parallel(operations, jobs)
 
 
-def program_manifests(build_root: Path) -> list[Path]:
+def program_manifests(
+    build_root: Path, profile: int, *, coverage_min: bool = False
+) -> list[Path]:
     manifests = [
         build_root / "programs/limit/manifest.json",
         build_root / "programs/asm/base/manifest.json",
         build_root / "programs/asm/bitmanip/manifest.json",
+        build_root / "programs/asm/rv32_misaligned/manifest.json",
         build_root / "programs/isa/rv32/manifest.json",
         build_root / "programs/isa/rv64/manifest.json",
-    ]
-    manifests.extend(
-        build_root / f"programs/sort/{profile}/manifest.json"
-        for profile in COMPILER_PROFILES
+        ]
+    if not coverage_min:
+        manifests.extend(
+            build_root / f"programs/sort/{compiler_profile}/manifest.json"
+            for compiler_profile in COMPILER_PROFILES
+        )
+        manifests.extend(
+            build_root / f"programs/boundary/{compiler_profile}/manifest.json"
+            for compiler_profile in COMPILER_PROFILES
+        )
+    manifests.append(build_root / "programs/boundary/extra/manifest.json")
+    manifests.append(
+        build_root / "programs/boundary/extra_bitmanip/manifest.json"
     )
+    if profile in (4, 5):
+        manifests.append(
+            build_root / "programs/boundary/x0_load_commit_id/manifest.json"
+        )
     return manifests
 
 
@@ -673,6 +994,7 @@ def merge_profile(
     verbose: bool,
     *,
     task_events: bool = False,
+    coverage_min: bool = False,
 ) -> None:
     task_id = f"p{profile}/merge/{variant}"
     emit_task("RUN", task_id)
@@ -688,15 +1010,31 @@ def merge_profile(
         str(build_root / "riscv_dv/regression/manifest.json"),
         "--module-manifest",
         str(build_root / "coverage/module_cases/manifest.json"),
+        "--memory-manifest",
+        str(build_root / "coverage/memory_path_cases/manifest.json"),
         "--minimum-line",
         "0",
         "--minimum-module-line",
         "0",
+        "--output",
+        str(
+            build_root
+            / "coverage"
+            / ("module_system_min" if coverage_min else "module_system")
+        ),
     ]
-    for manifest in program_manifests(build_root):
+    for manifest in program_manifests(
+        build_root, profile, coverage_min=coverage_min
+    ):
         command.extend(["--program-manifest", str(manifest)])
     if variant == "multi":
-        command.append("--require-complete-program-matrix")
+        command.append(
+            "--require-coverage-min-programs"
+            if coverage_min
+            else "--require-complete-program-matrix"
+        )
+    if coverage_min:
+        command.append("--coverage-min")
     try:
         run_command(
             command,
@@ -711,7 +1049,12 @@ def merge_profile(
         raise
 
 
-def merge_all(verbose: bool, *, task_events: bool = False) -> None:
+def merge_all(
+    verbose: bool,
+    *,
+    task_events: bool = False,
+    coverage_min: bool = False,
+) -> None:
     task_id = "merge/all"
     emit_task("RUN", task_id)
     try:
@@ -726,11 +1069,20 @@ def merge_all(verbose: bool, *, task_events: bool = False) -> None:
                     for profile in PIPELINE_PROFILES
                     for item in (
                         "--build-root",
-                        str(profile_build_root(profile)),
+                        str(
+                            coverage_min_profile_build_root(profile)
+                            if coverage_min
+                            else profile_build_root(profile)
+                        ),
                     )
                 ),
                 "--output",
-                str(ROOT / "build/verif/coverage/merge_all"),
+                str(
+                    ROOT
+                    / "build/verif/coverage"
+                    / ("merge_all_min" if coverage_min else "merge_all")
+                ),
+                *(["--coverage-min"] if coverage_min else []),
             ],
             label="merge_all",
             verbose=verbose,
@@ -746,6 +1098,8 @@ def run_profiles(
     profiles: tuple[int, ...],
     jobs: int,
     function: Callable[[int, Path, int], None],
+    *,
+    build_root_function: Callable[[int], Path] = profile_build_root,
 ) -> None:
     per_profile_jobs = max(1, jobs // len(profiles))
     run_parallel(
@@ -753,7 +1107,7 @@ def run_profiles(
             (
                 f"p{profile}",
                 lambda profile=profile: function(
-                    profile, profile_build_root(profile), per_profile_jobs
+                    profile, build_root_function(profile), per_profile_jobs
                 ),
             )
             for profile in profiles
@@ -820,27 +1174,41 @@ def open_verdi(action: str, profile: int, build_root: Path) -> None:
     subprocess.run(command, cwd=ROOT, check=True)
 
 
-def run_pipeline(args: argparse.Namespace, profiles: tuple[int, ...]) -> None:
+def run_regression(
+    args: argparse.Namespace,
+    profiles: tuple[int, ...],
+    *,
+    collect_coverage: bool,
+    coverage_min: bool = False,
+) -> None:
     task_events = True
+    build_root_function = (
+        coverage_min_profile_build_root if coverage_min else profile_build_root
+    )
 
     def collect(profile: int, build_root: Path, local_jobs: int) -> None:
-        run_rtl_cases(
-            profile=profile,
-            build_root=build_root,
-            jobs=local_jobs,
-            verbose=args.verbose,
-            write_collection=True,
+        run_complete_rtl_collection(
+            profile, build_root, local_jobs, args.verbose
         )
-        run_soc_reference(profile, build_root, args.verbose)
+        if collect_coverage:
+            run_soc_reference(profile, build_root, args.verbose)
         run_system_workloads(
             profile,
             build_root,
             local_jobs,
             args.verbose,
             task_events=task_events,
+            coverage_min=coverage_min,
         )
 
-    run_profiles(profiles, args.jobs, collect)
+    run_profiles(
+        profiles,
+        args.jobs,
+        collect,
+        build_root_function=build_root_function,
+    )
+    if not collect_coverage:
+        return
     run_profiles(
         profiles,
         args.jobs,
@@ -850,7 +1218,9 @@ def run_pipeline(args: argparse.Namespace, profiles: tuple[int, ...]) -> None:
             "soc",
             args.verbose,
             task_events=task_events,
+            coverage_min=coverage_min,
         ),
+        build_root_function=build_root_function,
     )
     run_profiles(
         profiles,
@@ -861,14 +1231,22 @@ def run_pipeline(args: argparse.Namespace, profiles: tuple[int, ...]) -> None:
             "multi",
             args.verbose,
             task_events=task_events,
+            coverage_min=coverage_min,
         ),
+        build_root_function=build_root_function,
     )
     if set(profiles) == set(PIPELINE_PROFILES):
-        merge_all(args.verbose, task_events=task_events)
+        merge_all(
+            args.verbose,
+            task_events=task_events,
+            coverage_min=coverage_min,
+        )
 
 
 def main() -> int:
+    global RESUME_PASSED_TASKS
     args = parse_args()
+    RESUME_PASSED_TASKS = load_resume_passed_tasks()
     if args.jobs <= 0:
         raise RegressionError("--jobs 必须是正整数")
     profiles = parse_profiles(args.stages)
@@ -932,12 +1310,13 @@ def main() -> int:
                 continue
             dashboard = Path(str(record["outputs"]["dashboard"]))
             command.extend(["--report", str(dashboard.parent / "modinfo.txt")])
-        for module_name, source_line in waiver_targets_for_pipeline(
+        for module_name, source_line in waiver_evidence_targets_for_pipeline(
             args.pipeline_stages
         ):
             command.extend(["--waive", f"{module_name}:{source_line}"])
         command.extend(
             [
+                "--allow-waive-not-in-baseline",
                 "--output",
                 str(build_root / "coverage/module_cases/non_dead_line_manifest.json"),
             ]
@@ -1072,22 +1451,43 @@ def main() -> int:
         )
     elif action == "program-boundary-matrix":
         compile_system(args.pipeline_stages, build_root, args.verbose)
-        run_parallel(
-            [
+        operations = [
+            (
+                profile,
+                lambda profile=profile: run_program_suite(
+                    profile=args.pipeline_stages,
+                    build_root=build_root,
+                    suite_kind="boundary",
+                    compiler_profile=profile,
+                    verbose=args.verbose,
+                ),
+            )
+            for profile in COMPILER_PROFILES
+        ]
+        operations.append(
+            (
+                "boundary extra",
+                lambda: run_program_suite(
+                    profile=args.pipeline_stages,
+                    build_root=build_root,
+                    suite_kind="boundary_extra",
+                    verbose=args.verbose,
+                ),
+            )
+        )
+        if args.pipeline_stages in (4, 5):
+            operations.append(
                 (
-                    profile,
-                    lambda profile=profile: run_program_suite(
+                    "x0 load completion",
+                    lambda: run_program_suite(
                         profile=args.pipeline_stages,
                         build_root=build_root,
-                        suite_kind="boundary",
-                        compiler_profile=profile,
+                        suite_kind="x0",
                         verbose=args.verbose,
                     ),
                 )
-                for profile in COMPILER_PROFILES
-            ],
-            args.jobs,
-        )
+            )
+        run_parallel(operations, args.jobs)
     elif action in {
         "program-limit-pipelines",
         "program-asm-pipelines",
@@ -1118,12 +1518,8 @@ def main() -> int:
             ),
         )
     elif action == "module-system-coverage":
-        run_rtl_cases(
-            profile=args.pipeline_stages,
-            build_root=build_root,
-            jobs=args.jobs,
-            verbose=args.verbose,
-            write_collection=True,
+        run_complete_rtl_collection(
+            args.pipeline_stages, build_root, args.jobs, args.verbose
         )
         run_soc_reference(args.pipeline_stages, build_root, args.verbose)
         run_system_workloads(
@@ -1198,12 +1594,8 @@ def main() -> int:
             profiles,
             args.jobs,
             lambda profile, profile_root, local_jobs: (
-                run_rtl_cases(
-                    profile=profile,
-                    build_root=profile_root,
-                    jobs=local_jobs,
-                    verbose=args.verbose,
-                    write_collection=True,
+                run_complete_rtl_collection(
+                    profile, profile_root, local_jobs, args.verbose
                 ),
                 run_system_workloads(
                     profile, profile_root, local_jobs, args.verbose
@@ -1221,12 +1613,8 @@ def main() -> int:
                 profiles,
                 args.jobs,
                 lambda profile, profile_root, local_jobs: (
-                    run_rtl_cases(
-                        profile=profile,
-                        build_root=profile_root,
-                        jobs=local_jobs,
-                        verbose=args.verbose,
-                        write_collection=True,
+                    run_complete_rtl_collection(
+                        profile, profile_root, local_jobs, args.verbose
                     ),
                     run_soc_reference(profile, profile_root, args.verbose),
                     run_system_workloads(
@@ -1241,18 +1629,14 @@ def main() -> int:
                 profile, profile_root, "soc", args.verbose
             ),
         )
-    elif action in {"merge-all-existing", "merge_all", "pipeline-coverage-merge"}:
+    elif action in {"merge-all-existing", "merge_all"}:
         if action == "merge_all":
             run_profiles(
                 profiles,
                 args.jobs,
                 lambda profile, profile_root, local_jobs: (
-                    run_rtl_cases(
-                        profile=profile,
-                        build_root=profile_root,
-                        jobs=local_jobs,
-                        verbose=args.verbose,
-                        write_collection=True,
+                    run_complete_rtl_collection(
+                        profile, profile_root, local_jobs, args.verbose
                     ),
                     run_system_workloads(
                         profile, profile_root, local_jobs, args.verbose
@@ -1269,8 +1653,17 @@ def main() -> int:
         merge_all(args.verbose)
     elif action == "merge_all_vdb":
         merge_all(args.verbose)
-    elif action in {"pipeline-coverage", "pipeline-coverage-run"}:
-        run_pipeline(args, profiles)
+    elif action == "run-regression":
+        run_regression(args, profiles, collect_coverage=False)
+    elif action == "run-regression-cov":
+        run_regression(args, profiles, collect_coverage=True)
+    elif action == "run-regression-cov-min":
+        run_regression(
+            args,
+            profiles,
+            collect_coverage=True,
+            coverage_min=True,
+        )
     elif action == "clean-generated":
         print(f"生成结果位于 {build_root}，如需删除请明确指定目录。")
     else:

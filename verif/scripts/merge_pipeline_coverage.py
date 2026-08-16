@@ -15,8 +15,8 @@ import sys
 
 from generate_soc_line_waivers import (
     describe_target as describe_soc_waiver_target,
+    waiver_evidence_targets_for_pipeline,
     waiver_groups_for_pipeline,
-    waiver_targets_for_pipeline,
 )
 from merge_module_system_coverage import verify_multi_covers_soc_waivers
 
@@ -57,6 +57,11 @@ def parse_args() -> argparse.Namespace:
             "all merges p3/p4/p5 without waivers; soc checks one profile "
             "with its own SoC waiver"
         ),
+    )
+    parser.add_argument(
+        "--coverage-min",
+        action="store_true",
+        help="读取精简覆盖率回归的单配置合并结果",
     )
     return parser.parse_args()
 
@@ -133,7 +138,7 @@ def prepare_raw_multi_soc_waiver_audit(
     targets: dict[tuple[str, int], dict[str, object]] = {}
     for pipeline_stages in sorted(set(pipeline_profiles)):
         groups = waiver_groups_for_pipeline(pipeline_stages)
-        for module_name, source_line in waiver_targets_for_pipeline(
+        for module_name, source_line in waiver_evidence_targets_for_pipeline(
             pipeline_stages
         ):
             description = describe_soc_waiver_target(
@@ -201,7 +206,10 @@ def main() -> int:
     soc_vdbs: list[Path] = []
     soc_waiver_lists: list[Path] = []
     for root in sorted(roots, key=lambda path: path.name):
-        module_system = root / "coverage/module_system"
+        module_system_directory = (
+            "module_system_min" if args.coverage_min else "module_system"
+        )
+        module_system = root / "coverage" / module_system_directory
         if args.mode == "all":
             manifest_path = module_system / "manifest_multi.json"
             multi_vdb = module_system / "module_system_multi.vdb"
@@ -230,6 +238,16 @@ def main() -> int:
         expected_variant = "multi" if args.mode == "all" else "soc"
         if manifest.get("variant") != expected_variant:
             raise RuntimeError(f"manifest variant mismatch in {manifest_path}")
+        expected_scope = "coverage_min" if args.coverage_min else "complete"
+        actual_scope = manifest.get("coverage_scope")
+        allowed_scopes = (
+            {expected_scope} if args.coverage_min else {None, expected_scope}
+        )
+        if actual_scope not in allowed_scopes:
+            raise RuntimeError(
+                f"coverage_scope mismatch in {manifest_path}: "
+                f"expected {expected_scope}"
+            )
         if args.mode == "all":
             # module_system_multi.vdb 必须是 merge_all 的跨配置原始输入，不能仅根据路径推断该属性，否则应用过排除数据的单配置报告可能被复制到多配置命名目录并混入最终结果。coverage_adjustments 和 waiver_status 都是必填来源字段；缺少 waiver_status 的旧清单不能作为 merge_all 原始输入。
             if manifest.get("coverage_adjustments") != "none":
@@ -244,12 +262,24 @@ def main() -> int:
                     f"{manifest_path}"
                 )
             program_matrix_validation = manifest.get("program_matrix_validation")
+            inventory = (
+                program_matrix_validation.get("inventory")
+                if isinstance(program_matrix_validation, dict)
+                else None
+            )
+            allowed_inventories = (
+                {"coverage_min"}
+                if args.coverage_min
+                else {None, "complete"}
+            )
             if (
                 not isinstance(program_matrix_validation, dict)
                 or program_matrix_validation.get("status") != "PASS"
+                or inventory not in allowed_inventories
             ):
                 raise RuntimeError(
-                    "merge_all requires a passing complete program-matrix "
+                    "merge_all requires a passing program inventory for the "
+                    "selected coverage mode "
                     f"validation in {manifest_path}"
                 )
             assert multi_vdb is not None
@@ -407,6 +437,7 @@ def main() -> int:
             if args.mode == "soc"
             else "vcs_vdb_urg_code_union"
         ),
+        "coverage_scope": "coverage_min" if args.coverage_min else "complete",
         "pipeline_profiles": [int(root.name[1:]) for root in roots],
         "input_databases": [
             str(path) for path in (multi_vdbs if args.mode == "all" else soc_vdbs)
@@ -439,7 +470,8 @@ def main() -> int:
         "profile_manifests": [
             str(
                 root
-                / "coverage/module_system/"
+                / "coverage"
+                / ("module_system_min" if args.coverage_min else "module_system")
                 / ("manifest_multi.json" if args.mode == "all" else "manifest.json")
             )
             for root in roots

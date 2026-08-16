@@ -24,6 +24,7 @@ RISCV_DV_TESTLISTS = (
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 TEST_ENTRY_RE = re.compile(r"^\s*-\s+test:\s*([A-Za-z0-9_.-]+)\s*$", re.MULTILINE)
 REGISTERS = ("s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7")
+COMPRESSED_REGISTERS = ("s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5")
 REQUIRED_MAJOR_TESTS = {
     "riscv_arithmetic_basic_test",
     "riscv_rand_instr_test",
@@ -234,9 +235,8 @@ def atomic_block(rng: random.Random, index: int, xlen: int) -> list[str]:
 
 
 def compressed_block(rng: random.Random, index: int, xlen: int) -> list[str]:
-    compact_registers = ("s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5")
-    destination = compact_registers[index % len(compact_registers)]
-    source = compact_registers[(index + 1) % len(compact_registers)]
+    destination = COMPRESSED_REGISTERS[index % len(COMPRESSED_REGISTERS)]
+    source = COMPRESSED_REGISTERS[(index + 1) % len(COMPRESSED_REGISTERS)]
     immediate = rng.choice(tuple(range(-32, 0)) + tuple(range(1, 32)))
     lines = [
         f"    c.addi {destination}, {immediate}",
@@ -493,9 +493,13 @@ def generate_program(test_name: str, kind: str, count: int, seed: int, xlen: int
     ]
     if kind != "mixed_no_fence":
         lines.append("    fence")
-    for register_index in range(8):
+    initial_registers = REGISTERS
+    if kind == "compressed":
+        # 压缩寄存器编码还会访问 a0 至 a5，程序开始前必须写入确定值。
+        initial_registers += COMPRESSED_REGISTERS[2:]
+    for register in initial_registers:
         value = rng.getrandbits(xlen)
-        lines.append(f"    li s{register_index}, 0x{value:0{xlen // 4}x}")
+        lines.append(f"    li {register}, 0x{value:0{xlen // 4}x}")
     lines.extend(("    li s8, 0", "    li s9, 0"))
     if kind in {"illegal", "ebreak", "invalid_csr", "unaligned_load_store"}:
         lines.extend(exception_setup())
