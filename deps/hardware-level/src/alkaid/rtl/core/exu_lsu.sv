@@ -1763,6 +1763,15 @@ module exu_lsu #(
             wire amo_bus_active = (amo_state != AMO_IDLE) && (amo_state != AMO_DONE);
             wire amo_d;
             wire amo_lr = amo_op == `AMO_OP_LR;
+            // 三级流水线在原子访存开始后才给出有效的提交编号，因此完成阶段必须优先使用该编号。
+            wire amo_stage3_ticket_available =
+                COMPACT_STAGE3_WADDR && (amo_state != AMO_IDLE) &&
+                stage3_ticket_valid_i;
+            wire [`COMMIT_ID_WIDTH-1:0] amo_completion_commit_id =
+                (!amo_ticket_valid && amo_stage3_ticket_available) ?
+                commit_id_i : amo_commit_id;
+            wire amo_completion_ticket_valid =
+                amo_ticket_valid || amo_stage3_ticket_available;
 
             assign atomic_busy = (amo_state != AMO_IDLE) || atomic_req;
             assign atomic_stall =
@@ -1877,10 +1886,18 @@ module exu_lsu #(
                     if (amo_req_sc) begin
                         amo_result_data <= {{(`REG_DATA_WIDTH-1){1'b0}}, !amo_sc_success};
                     end
-                end else if (amo_resp_fire) begin
-                    amo_result_data <= amo_old_value;
-                    if (!amo_lr) begin
-                        amo_store_data <= amo_new_store_value;
+                end else begin
+                    if (!amo_ticket_valid &&
+                        amo_stage3_ticket_available) begin
+                        // 保存三级流水线延后给出的提交编号，供原子访存完成和写回检查使用。
+                        amo_commit_id <= commit_id_i;
+                        amo_ticket_valid <= 1'b1;
+                    end
+                    if (amo_resp_fire) begin
+                        amo_result_data <= amo_old_value;
+                        if (!amo_lr) begin
+                            amo_store_data <= amo_new_store_value;
+                        end
                     end
 	            end
 	        end
@@ -2008,12 +2025,12 @@ module exu_lsu #(
 		    assign reg_pending_waddr_o =
 		        (amo_state == AMO_DONE) ? amo_rd_addr : pending_wb_rd_addr;
 		    assign pending_commit_id_o =
-		        (amo_state == AMO_DONE) ? amo_commit_id : pending_wb_commit_id;
+		        (amo_state == AMO_DONE) ? amo_completion_commit_id : pending_wb_commit_id;
 		    assign pending_ticket_valid_o =
-		        (amo_state == AMO_DONE) ? amo_ticket_valid :
+                    (amo_state == AMO_DONE) ? amo_completion_ticket_valid :
 		                                  pending_wb_ticket_valid;
 		    assign reg_waddr_o   = (amo_state == AMO_DONE) ? amo_rd_addr : wb_rd_addr;
-		    assign commit_id_o   = (amo_state == AMO_DONE) ? amo_commit_id : wb_commit_id;
+		    assign commit_id_o   = (amo_state == AMO_DONE) ? amo_completion_commit_id : wb_commit_id;
         end else begin : gen_no_atomic_path
 	        assign atomic_busy = 1'b0;
 	        assign atomic_stall = 1'b0;
