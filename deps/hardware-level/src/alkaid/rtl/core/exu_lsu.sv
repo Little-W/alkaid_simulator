@@ -991,31 +991,6 @@ C_M_AXI_DATA_WIDTH/8
             reg read_fifo1_hot_stale;
             wire [C_M_AXI_DATA_WIDTH-1:0] hot_data_rdata;
 
-            // Cache data and tag state are consumed by dispatch, while the
-            // source events can originate at the end of an AXI handshake.
-            // Keep one registered update token at that ownership boundary so
-            // the response/ready cone cannot feed the distributed RAM write
-            // enables or dispatch metadata flops in the same cycle.
-            reg hot_meta_valid_q;
-            reg hot_meta_clear_q;
-            reg hot_meta_store_q;
-            reg [C_M_AXI_ADDR_WIDTH-1:0] hot_meta_addr_q;
-            reg hot_meta_way_q;
-            reg [HOT_CACHE_IDX_WIDTH-1:0] hot_meta_store_idx_q;
-            reg hot_meta_live_store_valid_q;
-            reg hot_meta_queued_store_valid_q;
-            reg hot_meta_split_store_valid_q;
-            reg hot_meta_fill_valid_q;
-            reg [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_live_store_beat_q;
-            reg [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_queued_store_beat_q;
-            reg [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_split_store_beat_q;
-            reg [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_fill_beat_q;
-            reg hot_data_update_valid_q;
-            reg [HOT_CACHE_ENTRY_WIDTH-1:0] hot_data_update_entry_q;
-            reg [C_M_AXI_DATA_WIDTH-1:0] hot_data_update_data_q;
-            reg [HOT_CACHE_IDX_WIDTH-1:0] hot_data_update_idx_q;
-            reg hot_data_update_way_q;
-
             wire hot_meta_valid_raw;
             wire hot_meta_clear_raw;
             wire hot_meta_store_raw;
@@ -1029,10 +1004,6 @@ C_M_AXI_DATA_WIDTH/8
             wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_queued_store_beat_raw;
             wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_split_store_beat_raw;
             wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_fill_beat_raw;
-            wire hot_meta_update_pending =
-                hot_meta_valid_raw || hot_meta_clear_raw ||
-                hot_meta_valid_q || hot_meta_clear_q;
-
             wire hot_req_cacheable =
                 effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
                 HOT_CACHE_DTCM_TAG;
@@ -1109,8 +1080,7 @@ C_M_AXI_DATA_WIDTH/8
                 write_fifo_empty_for_hot_cache &&
                 !atomic_busy &&
                 !split_pending_busy_for_hot_cache &&
-                !split_load_valid_q &&
-                !hot_meta_update_pending;
+                !split_load_valid_q;
 
             // 发射模块提供已寄存的热读命中有效位，该有效位已包含读请求的立即完成条件
             // 本块不能从当前活动请求重新生成该信号
@@ -1128,8 +1098,8 @@ C_M_AXI_DATA_WIDTH/8
             wire curr_hot_stale =
                 read_fifo_rd_ptr ? read_fifo1_hot_stale : read_fifo0_hot_stale;
             wire hot_meta_store_matches_current_read =
-                hot_meta_store_q &&
-                (curr_hot_idx == hot_meta_store_idx_q);
+                hot_meta_store_raw &&
+                (curr_hot_idx == store_meta_idx);
             // 每个有效存储都有非空的原始掩码，RV32 中只有字存储具备完整原始掩码，且只有未对齐访问的前半段需要按分配结果清除
             // 将该例外与输入请求一起捕获，不在出队时从读类型和存储尺寸选择器重建 split_req
             // 这样读拆分分类不会进入回送发射模块的存储地址事件
@@ -1216,9 +1186,8 @@ C_M_AXI_DATA_WIDTH/8
                 always_ff @(posedge clk or negedge rst_n) begin
                     if (!rst_n) begin
                         hot_victim_way <= {HOT_CACHE_SETS{1'b0}};
-                    end else if (hot_data_update_valid_q) begin
-                        hot_victim_way[hot_data_update_idx_q] <=
-                            ~hot_data_update_way_q;
+                    end else if (hot_mem_wr_en) begin
+                        hot_victim_way[hot_wr_idx] <= ~hot_wr_way;
                     end else if (hot_load_dispatch_hit) begin
                         hot_victim_way[hot_req_idx] <= ~hot_req_way;
                     end
@@ -1245,8 +1214,8 @@ C_M_AXI_DATA_WIDTH/8
             assign lsu_hot_cache_hit = hot_load_dispatch_hit;
             assign lsu_hot_cache_rdata = hot_data_rdata;
             assign lsu_hot_cache_ready_o = hot_cache_can_serve;
-            // 根据存储和填充类别生成热缓存更新事件。该事件会先在 LSU
-            // 本地登记一拍，再向 dispatch 和数据阵列发布。
+            // 根据存储和填充类别生成热缓存更新事件。数据阵列和发射模块在
+            // 同一个 AXI 握手周期接收相同的地址、路号和有效状态。
             assign hot_meta_valid_raw =
                 hot_store_meta_req ||
                 (hot_fill_req && !(atomic_req || atomic_busy));
@@ -1283,66 +1252,18 @@ C_M_AXI_DATA_WIDTH/8
                 };
             end
 
-            always_ff @(posedge clk or negedge rst_n) begin
-                if (!rst_n) begin
-                    hot_meta_valid_q              <= 1'b0;
-                    hot_meta_clear_q              <= 1'b0;
-                    hot_meta_store_q              <= 1'b0;
-                    hot_meta_live_store_valid_q   <= 1'b0;
-                    hot_meta_queued_store_valid_q <= 1'b0;
-                    hot_meta_split_store_valid_q  <= 1'b0;
-                    hot_meta_fill_valid_q         <= 1'b0;
-                    hot_data_update_valid_q       <= 1'b0;
-                end else begin
-                    hot_meta_valid_q              <= hot_meta_valid_raw;
-                    hot_meta_clear_q              <= hot_meta_clear_raw;
-                    hot_meta_store_q              <= hot_meta_store_raw;
-                    hot_meta_live_store_valid_q   <= hot_meta_live_store_valid_raw;
-                    hot_meta_queued_store_valid_q <= hot_meta_queued_store_valid_raw;
-                    hot_meta_split_store_valid_q  <= hot_meta_split_store_valid_raw;
-                    hot_meta_fill_valid_q         <= hot_meta_fill_valid_raw;
-                    if (hot_meta_valid_raw) begin
-                        hot_meta_addr_q <= hot_meta_addr_raw;
-                        hot_meta_way_q  <= hot_meta_way_raw;
-                    end
-                    if (hot_meta_store_raw) begin
-                        hot_meta_store_idx_q <= store_meta_idx;
-                    end
-                    if (hot_meta_live_store_valid_raw) begin
-                        hot_meta_live_store_beat_q <= hot_meta_live_store_beat_raw;
-                    end
-                    if (hot_meta_queued_store_valid_raw) begin
-                        hot_meta_queued_store_beat_q <= hot_meta_queued_store_beat_raw;
-                    end
-                    if (hot_meta_split_store_valid_raw) begin
-                        hot_meta_split_store_beat_q <= hot_meta_split_store_beat_raw;
-                    end
-                    if (hot_meta_fill_valid_raw) begin
-                        hot_meta_fill_beat_q <= hot_meta_fill_beat_raw;
-                    end
-
-                    hot_data_update_valid_q <= hot_mem_wr_en;
-                    if (hot_mem_wr_en) begin
-                        hot_data_update_entry_q <= hot_wr_entry;
-                        hot_data_update_data_q  <= hot_wr_data;
-                        hot_data_update_idx_q   <= hot_wr_idx;
-                        hot_data_update_way_q   <= hot_wr_way;
-                    end
-                end
-            end
-
-            assign lsu_hot_cache_meta_valid_o              = hot_meta_valid_q;
-            assign lsu_hot_cache_meta_addr_o               = hot_meta_addr_q;
-            assign lsu_hot_cache_meta_way_o                = hot_meta_way_q;
-            assign lsu_hot_cache_meta_clear_o              = hot_meta_clear_q;
-            assign lsu_hot_cache_meta_live_store_valid_o   = hot_meta_live_store_valid_q;
-            assign lsu_hot_cache_meta_live_store_beat_o    = hot_meta_live_store_beat_q;
-            assign lsu_hot_cache_meta_queued_store_valid_o = hot_meta_queued_store_valid_q;
-            assign lsu_hot_cache_meta_queued_store_beat_o  = hot_meta_queued_store_beat_q;
-            assign lsu_hot_cache_meta_split_store_valid_o  = hot_meta_split_store_valid_q;
-            assign lsu_hot_cache_meta_split_store_beat_o   = hot_meta_split_store_beat_q;
-            assign lsu_hot_cache_meta_fill_valid_o         = hot_meta_fill_valid_q;
-            assign lsu_hot_cache_meta_fill_beat_o          = hot_meta_fill_beat_q;
+            assign lsu_hot_cache_meta_valid_o              = hot_meta_valid_raw;
+            assign lsu_hot_cache_meta_addr_o               = hot_meta_addr_raw;
+            assign lsu_hot_cache_meta_way_o                = hot_meta_way_raw;
+            assign lsu_hot_cache_meta_clear_o              = hot_meta_clear_raw;
+            assign lsu_hot_cache_meta_live_store_valid_o   = hot_meta_live_store_valid_raw;
+            assign lsu_hot_cache_meta_live_store_beat_o    = hot_meta_live_store_beat_raw;
+            assign lsu_hot_cache_meta_queued_store_valid_o = hot_meta_queued_store_valid_raw;
+            assign lsu_hot_cache_meta_queued_store_beat_o  = hot_meta_queued_store_beat_raw;
+            assign lsu_hot_cache_meta_split_store_valid_o  = hot_meta_split_store_valid_raw;
+            assign lsu_hot_cache_meta_split_store_beat_o   = hot_meta_split_store_beat_raw;
+            assign lsu_hot_cache_meta_fill_valid_o         = hot_meta_fill_valid_raw;
+            assign lsu_hot_cache_meta_fill_beat_o          = hot_meta_fill_beat_raw;
 
             always_ff @(posedge clk) begin
                 if (read_fifo_wr_en && !read_fifo_wr_ptr) begin
@@ -1375,17 +1296,17 @@ C_M_AXI_DATA_WIDTH/8
                     if (read_fifo_wr_en && read_fifo_wr_ptr) begin
                         read_fifo1_hot_stale <= 1'b0;
                     end
-                    if (hot_meta_store_q) begin
+                    if (hot_meta_store_raw) begin
                         if (read_fifo0_hot_cacheable &&
-                            (read_fifo0_hot_idx == hot_meta_store_idx_q)) begin
+                            (read_fifo0_hot_idx == store_meta_idx)) begin
                             read_fifo0_hot_stale <= 1'b1;
                         end
                         if (read_fifo1_hot_cacheable &&
-                            (read_fifo1_hot_idx == hot_meta_store_idx_q)) begin
+                            (read_fifo1_hot_idx == store_meta_idx)) begin
                             read_fifo1_hot_stale <= 1'b1;
                         end
                     end
-                    if (hot_meta_clear_q && !hot_meta_valid_q) begin
+                    if (hot_meta_clear_raw && !hot_meta_valid_raw) begin
                         read_fifo0_hot_stale <= 1'b1;
                         read_fifo1_hot_stale <= 1'b1;
                     end
@@ -1404,9 +1325,9 @@ C_M_AXI_DATA_WIDTH/8
                 assign hot_data_rdata[hot_byte_g*8+:8] = hot_data_byte[hot_req_entry];
 
                 always_ff @(posedge clk) begin
-                    if (hot_data_update_valid_q) begin
-                        hot_data_byte[hot_data_update_entry_q] <=
-                            hot_data_update_data_q[hot_byte_g*8+:8];
+                    if (hot_mem_wr_en) begin
+                        hot_data_byte[hot_wr_entry] <=
+                            hot_wr_data[hot_byte_g*8+:8];
                     end
                 end
             end
