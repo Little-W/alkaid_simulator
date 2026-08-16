@@ -1,0 +1,41 @@
+{
+  "schema": "alkaid.verification-case-registry.v1",
+  "suite": "x0-load-commit-id",
+  "description": "Directed deep-pipeline x0 completion-ticket reuse regression.",
+  "default_profiles": [4, 5],
+  "diagnostic_vdbs_only": true,
+  "execution_notes": [
+    "Discarded x0 load, ALU, and MUL results are followed by nonzero destinations that may reuse the same free ticket.",
+    "Immediate consumers verify that x0 completions neither free nor supply a ticket owned by a following instruction."
+  ],
+  "cases": [
+    {
+      "id": "program/boundary/x0_load_commit_id",
+      "category": "program.boundary",
+      "description": "Repeated x0 load, ALU, and MUL operations followed by dependent nonzero results with Spike signature comparison.",
+      "profiles": [4, 5],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "x0_load_commit_id",
+          "--source",
+          "verif/programs/boundary/x0_load_commit_id.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/boundary/x0_load_commit_id",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--rtl-timeout",
+          "180"
+        ]
+      }
+    }
+  ]
+}

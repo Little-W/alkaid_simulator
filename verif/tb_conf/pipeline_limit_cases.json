@@ -1,0 +1,765 @@
+{
+  "schema": "alkaid.verification-case-registry.v1",
+  "suite": "program.limit",
+  "description": "默认 C 边界程序的独立用例集合。",
+  "default_profiles": [
+    3,
+    4,
+    5
+  ],
+  "diagnostic_vdbs_only": true,
+  "execution_notes": [
+    "每项独立用例使用管理器分配的构建目录。",
+    "正式覆盖率采集使用 program-limit 以及 p3、p4、p5 的结果清单。"
+  ],
+  "cases": [
+    {
+      "id": "program/limit/alu_edges",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: alu_edges.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_alu_edges",
+          "--source",
+          "verif/programs/boundary/alu_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/alu_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/branch_predictor_pressure",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: branch_predictor_pressure.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_branch_predictor_pressure",
+          "--source",
+          "verif/programs/boundary/branch_predictor_pressure.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/branch_predictor_pressure",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/completion_broadcast_edges",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: completion_broadcast_edges.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_completion_broadcast_edges",
+          "--source",
+          "verif/programs/boundary/completion_broadcast_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/completion_broadcast_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/completion_concurrency_edges",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: completion_concurrency_edges.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_completion_concurrency_edges",
+          "--source",
+          "verif/programs/boundary/completion_concurrency_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/completion_concurrency_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/coverage_closure_edges",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: coverage_closure_edges.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_coverage_closure_edges",
+          "--source",
+          "verif/programs/boundary/coverage_closure_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/coverage_closure_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/csr_counter_edges",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: csr_counter_edges.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_csr_counter_edges",
+          "--source",
+          "verif/programs/boundary/csr_counter_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/csr_counter_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/csr_trap_edges",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: csr_trap_edges.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_csr_trap_edges",
+          "--source",
+          "verif/programs/boundary/csr_trap_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/csr_trap_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/early_alu_edges",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: early_alu_edges.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_early_alu_edges",
+          "--source",
+          "verif/programs/boundary/early_alu_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/early_alu_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/ebreak_trap_edges",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: ebreak_trap_edges.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_ebreak_trap_edges",
+          "--source",
+          "verif/programs/boundary/ebreak_trap_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/ebreak_trap_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/exception_stress",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: exception_stress.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_exception_stress",
+          "--source",
+          "verif/programs/boundary/exception_stress.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/exception_stress",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/hazard_edges",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: hazard_edges.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_hazard_edges",
+          "--source",
+          "verif/programs/boundary/hazard_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/hazard_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/hot_token_edges",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: hot_token_edges.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_hot_token_edges",
+          "--source",
+          "verif/programs/boundary/hot_token_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/hot_token_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/lsu_queue_token_edges",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: lsu_queue_token_edges.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_lsu_queue_token_edges",
+          "--source",
+          "verif/programs/boundary/lsu_queue_token_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/lsu_queue_token_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/memory_edges",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: memory_edges.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_memory_edges",
+          "--source",
+          "verif/programs/boundary/memory_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/memory_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/mmio_dtcm_order_edges",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: mmio_dtcm_order_edges.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_mmio_dtcm_order_edges",
+          "--source",
+          "verif/programs/boundary/mmio_dtcm_order_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/mmio_dtcm_order_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/muldiv_edges",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: muldiv_edges.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_muldiv_edges",
+          "--source",
+          "verif/programs/boundary/muldiv_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/muldiv_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/pipeline_drain_edges",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: pipeline_drain_edges.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_pipeline_drain_edges",
+          "--source",
+          "verif/programs/boundary/pipeline_drain_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/pipeline_drain_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/pipeline_edges",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: pipeline_edges.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_pipeline_edges",
+          "--source",
+          "verif/programs/boundary/pipeline_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/pipeline_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/producer_token_edges",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: producer_token_edges.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_producer_token_edges",
+          "--source",
+          "verif/programs/boundary/producer_token_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/producer_token_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/trap_lsu_token_edges",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: trap_lsu_token_edges.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_trap_lsu_token_edges",
+          "--source",
+          "verif/programs/boundary/trap_lsu_token_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/trap_lsu_token_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/trap_pipeline_edges",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: trap_pipeline_edges.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_trap_pipeline_edges",
+          "--source",
+          "verif/programs/boundary/trap_pipeline_edges.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/trap_pipeline_edges",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/limit/writeback_pressure",
+      "category": "program.limit",
+      "description": "Default C limit-condition self-check: writeback_pressure.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "limit_writeback_pressure",
+          "--source",
+          "verif/programs/boundary/writeback_pressure.c",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/limit/writeback_pressure",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    }
+  ]
+}

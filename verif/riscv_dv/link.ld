@@ -55,12 +55,15 @@ SECTIONS
 
   .bss (NOLOAD) : ALIGN(16)
   {
+    __bss_start = .;
     *(.sbss .sbss.*)
     *(.bss .bss.*)
     *(COMMON)
+    __bss_end = .;
   } > DTCM
 
   _end = .;
+  __stack_top = ORIGIN(DTCM) + LENGTH(DTCM) - 16;
 
   ASSERT(SIZEOF(.text) <= LENGTH(ITCM), "riscv-dv program exceeds ITCM")
   ASSERT((_end - ORIGIN(DTCM)) <= LENGTH(DTCM),

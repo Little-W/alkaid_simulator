@@ -1,0 +1,1043 @@
+{
+  "schema": "alkaid.verification-case-registry.v1",
+  "suite": "program.asm",
+  "description": "RV32 自检汇编程序的独立用例集合。",
+  "default_profiles": [
+    3,
+    4,
+    5
+  ],
+  "diagnostic_vdbs_only": true,
+  "execution_notes": [
+    "每项独立用例使用管理器分配的构建目录。",
+    "位操作用例选择启用 Zba、Zbb、Zbs 和 Zbc 的系统配置。"
+  ],
+  "cases": [
+    {
+      "id": "program/asm/sw_address_alias",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_address_alias.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_address_alias",
+          "--source",
+          "verif/programs/asm/sw_address_alias.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_address_alias",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_address_boundary",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_address_boundary.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_address_boundary",
+          "--source",
+          "verif/programs/asm/sw_address_boundary.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_address_boundary",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_bitmanip_address_data",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_bitmanip_address_data.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_bitmanip_sw_bitmanip_address_data",
+          "--source",
+          "verif/programs/asm/sw_bitmanip_address_data.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_bitmanip_address_data",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei_zba_zbb_zbs_zbc",
+          "--system-feature-set",
+          "bitmanip",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_bitmanip_immediate",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_bitmanip_immediate.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_bitmanip_sw_bitmanip_immediate",
+          "--source",
+          "verif/programs/asm/sw_bitmanip_immediate.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_bitmanip_immediate",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei_zba_zbb_zbs_zbc",
+          "--system-feature-set",
+          "bitmanip",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_control_sequence",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_control_sequence.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_control_sequence",
+          "--source",
+          "verif/programs/asm/sw_control_sequence.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_control_sequence",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_data_boundary",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_data_boundary.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_data_boundary",
+          "--source",
+          "verif/programs/asm/sw_data_boundary.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_data_boundary",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_dense_stress",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_dense_stress.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_dense_stress",
+          "--source",
+          "verif/programs/asm/sw_dense_stress.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_dense_stress",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_dependency_boundary",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_dependency_boundary.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_dependency_boundary",
+          "--source",
+          "verif/programs/asm/sw_dependency_boundary.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_dependency_boundary",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_div_fence_independent",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_div_fence_independent.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_div_fence_independent",
+          "--source",
+          "verif/programs/asm/sw_div_fence_independent.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_div_fence_independent",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_endian_readback",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_endian_readback.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_endian_readback",
+          "--source",
+          "verif/programs/asm/sw_endian_readback.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_endian_readback",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_fence_div_repro",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_fence_div_repro.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_fence_div_repro",
+          "--source",
+          "verif/programs/asm/sw_fence_div_repro.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_fence_div_repro",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_fence_stall",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_fence_stall.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_fence_stall",
+          "--source",
+          "verif/programs/asm/sw_fence_stall.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_fence_stall",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_forwarding_alu",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_forwarding_alu.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_forwarding_alu",
+          "--source",
+          "verif/programs/asm/sw_forwarding_alu.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_forwarding_alu",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_forwarding_alu_extended",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_forwarding_alu_extended.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_forwarding_alu_extended",
+          "--source",
+          "verif/programs/asm/sw_forwarding_alu_extended.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_forwarding_alu_extended",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_forwarding_bitmanip",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_forwarding_bitmanip.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_bitmanip_sw_forwarding_bitmanip",
+          "--source",
+          "verif/programs/asm/sw_forwarding_bitmanip.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_forwarding_bitmanip",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei_zba_zbb_zbs_zbc",
+          "--system-feature-set",
+          "bitmanip",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_forwarding_csr",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_forwarding_csr.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_forwarding_csr",
+          "--source",
+          "verif/programs/asm/sw_forwarding_csr.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_forwarding_csr",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_forwarding_load",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_forwarding_load.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_forwarding_load",
+          "--source",
+          "verif/programs/asm/sw_forwarding_load.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_forwarding_load",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_forwarding_mul_div",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_forwarding_mul_div.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_forwarding_mul_div",
+          "--source",
+          "verif/programs/asm/sw_forwarding_mul_div.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_forwarding_mul_div",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_immediate_boundary",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_immediate_boundary.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_immediate_boundary",
+          "--source",
+          "verif/programs/asm/sw_immediate_boundary.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_immediate_boundary",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_immediate_matrix",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_immediate_matrix.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_immediate_matrix",
+          "--source",
+          "verif/programs/asm/sw_immediate_matrix.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_immediate_matrix",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_jalr_lui_bypass",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_jalr_lui_bypass.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_jalr_lui_bypass",
+          "--source",
+          "verif/programs/asm/sw_jalr_lui_bypass.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_jalr_lui_bypass",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_load_bypass_operands",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_load_bypass_operands.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_load_bypass_operands",
+          "--source",
+          "verif/programs/asm/sw_load_bypass_operands.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_load_bypass_operands",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_load_interlock",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_load_interlock.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_load_interlock",
+          "--source",
+          "verif/programs/asm/sw_load_interlock.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_load_interlock",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_mul_div_edge_results",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_mul_div_edge_results.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_mul_div_edge_results",
+          "--source",
+          "verif/programs/asm/sw_mul_div_edge_results.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_mul_div_edge_results",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_producer_window",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_producer_window.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_producer_window",
+          "--source",
+          "verif/programs/asm/sw_producer_window.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_producer_window",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_register_matrix",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_register_matrix.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_register_matrix",
+          "--source",
+          "verif/programs/asm/sw_register_matrix.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_register_matrix",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_self_modify_exec",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_self_modify_exec.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_self_modify_exec",
+          "--source",
+          "verif/programs/asm/sw_self_modify_exec.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_self_modify_exec",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_stress",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_stress.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_stress",
+          "--source",
+          "verif/programs/asm/sw_stress.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_stress",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_subword_readback_matrix",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_subword_readback_matrix.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_subword_readback_matrix",
+          "--source",
+          "verif/programs/asm/sw_subword_readback_matrix.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_subword_readback_matrix",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    },
+    {
+      "id": "program/asm/sw_unsigned_branch_jalr",
+      "category": "program.asm",
+      "description": "Self-checking RV32 assembly program: sw_unsigned_branch_jalr.",
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "backend": {
+        "type": "program_regress",
+        "args": [
+          "--jobs",
+          "1",
+          "--suite",
+          "asm_base_sw_unsigned_branch_jalr",
+          "--source",
+          "verif/programs/asm/sw_unsigned_branch_jalr.S",
+          "--build-root",
+          "{build_root}",
+          "--output",
+          "{build_root}/programs/asm/sw_unsigned_branch_jalr",
+          "--pipeline-stages",
+          "{profile}",
+          "--compiler-profile",
+          "O2",
+          "--cflags=-O2",
+          "--arch",
+          "rv32im_zicsr_zifencei",
+          "--rtl-timeout",
+          "600"
+        ]
+      }
+    }
+  ]
+}

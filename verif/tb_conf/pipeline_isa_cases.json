@@ -1,0 +1,83 @@
+{
+  "schema": "alkaid.verification-case-registry.v1",
+  "suite": "isa",
+  "description": "当前设计支持的 RV32 与 RV64 指令集扩展自检程序。",
+  "default_profiles": [3, 4, 5],
+  "diagnostic_vdbs_only": true,
+  "execution_notes": [
+    "每个程序均执行程序内检查，并将 Spike 与 RTL 的八个签名字逐项比较。",
+    "RV32 和 RV64 使用独立的整核仿真构建目录，避免不同字长共用编译结果。"
+  ],
+  "cases": [
+    {
+      "id": "program/isa/rv32a_selfcheck",
+      "category": "program.isa.rv32",
+      "description": "检查 RV32A 的 LR、SC 和全部整数原子读改写操作。",
+      "profiles": [3, 4, 5],
+      "backend": {
+        "type": "program_regress",
+        "args": ["--jobs","1","--suite","isa_rv32","--source","verif/programs/isa/rv32a_selfcheck.S","--build-root","{build_root}","--output","{build_root}/programs/isa/rv32/rv32a_selfcheck","--pipeline-stages","{profile}","--compiler-profile","O2","--cflags=-O2","--arch","rv32imac_zba_zbb_zbc_zbs_zicsr_zifencei","--abi","ilp32","--system-feature-set","rv32_full","--rtl-timeout","600"]
+      }
+    },
+    {
+      "id": "program/isa/rv32c_selfcheck",
+      "category": "program.isa.rv32",
+      "description": "检查 RV32C 的算术、栈访问、条件分支和跳转指令。",
+      "profiles": [3, 4, 5],
+      "backend": {
+        "type": "program_regress",
+        "args": ["--jobs","1","--suite","isa_rv32","--source","verif/programs/isa/rv32c_selfcheck.S","--build-root","{build_root}","--output","{build_root}/programs/isa/rv32/rv32c_selfcheck","--pipeline-stages","{profile}","--compiler-profile","O2","--cflags=-O2","--arch","rv32imac_zba_zbb_zbc_zbs_zicsr_zifencei","--abi","ilp32","--system-feature-set","rv32_full","--rtl-timeout","600"]
+      }
+    },
+    {
+      "id": "program/isa/rv64i_zicsr_zifencei_selfcheck",
+      "category": "program.isa.rv64",
+      "description": "检查 RV64I、字操作、双字访存、Zicsr 和 Zifencei。",
+      "profiles": [3, 4, 5],
+      "backend": {
+        "type": "program_regress",
+        "args": ["--jobs","1","--suite","isa_rv64","--source","verif/programs/isa/rv64i_zicsr_zifencei_selfcheck.S","--build-root","{build_root}","--output","{build_root}/programs/isa/rv64/rv64i_zicsr_zifencei_selfcheck","--pipeline-stages","{profile}","--compiler-profile","O2","--cflags=-O2","--arch","rv64imac_zba_zbb_zbc_zbs_zicsr_zifencei","--abi","lp64","--system-feature-set","rv64_full","--rtl-timeout","600"]
+      }
+    },
+    {
+      "id": "program/isa/rv64m_selfcheck",
+      "category": "program.isa.rv64",
+      "description": "检查 RV64M 的完整字长和 32 位字乘除法操作。",
+      "profiles": [3, 4, 5],
+      "backend": {
+        "type": "program_regress",
+        "args": ["--jobs","1","--suite","isa_rv64","--source","verif/programs/isa/rv64m_selfcheck.S","--build-root","{build_root}","--output","{build_root}/programs/isa/rv64/rv64m_selfcheck","--pipeline-stages","{profile}","--compiler-profile","O2","--cflags=-O2","--arch","rv64imac_zba_zbb_zbc_zbs_zicsr_zifencei","--abi","lp64","--system-feature-set","rv64_full","--rtl-timeout","600"]
+      }
+    },
+    {
+      "id": "program/isa/rv64a_selfcheck",
+      "category": "program.isa.rv64",
+      "description": "检查 RV64A 的 32 位和 64 位 LR、SC 与原子读改写操作。",
+      "profiles": [3, 4, 5],
+      "backend": {
+        "type": "program_regress",
+        "args": ["--jobs","1","--suite","isa_rv64","--source","verif/programs/isa/rv64a_selfcheck.S","--build-root","{build_root}","--output","{build_root}/programs/isa/rv64/rv64a_selfcheck","--pipeline-stages","{profile}","--compiler-profile","O2","--cflags=-O2","--arch","rv64imac_zba_zbb_zbc_zbs_zicsr_zifencei","--abi","lp64","--system-feature-set","rv64_full","--rtl-timeout","600"]
+      }
+    },
+    {
+      "id": "program/isa/rv64c_selfcheck",
+      "category": "program.isa.rv64",
+      "description": "检查 RV64C 的字操作、双字栈访问、条件分支和跳转指令。",
+      "profiles": [3, 4, 5],
+      "backend": {
+        "type": "program_regress",
+        "args": ["--jobs","1","--suite","isa_rv64","--source","verif/programs/isa/rv64c_selfcheck.S","--build-root","{build_root}","--output","{build_root}/programs/isa/rv64/rv64c_selfcheck","--pipeline-stages","{profile}","--compiler-profile","O2","--cflags=-O2","--arch","rv64imac_zba_zbb_zbc_zbs_zicsr_zifencei","--abi","lp64","--system-feature-set","rv64_full","--rtl-timeout","600"]
+      }
+    },
+    {
+      "id": "program/isa/rv64_bitmanip_selfcheck",
+      "category": "program.isa.rv64",
+      "description": "检查 RV64 Zba、Zbb、Zbs 和 Zbc 位操作扩展。",
+      "profiles": [3, 4, 5],
+      "backend": {
+        "type": "program_regress",
+        "args": ["--jobs","1","--suite","isa_rv64","--source","verif/programs/isa/rv64_bitmanip_selfcheck.S","--build-root","{build_root}","--output","{build_root}/programs/isa/rv64/rv64_bitmanip_selfcheck","--pipeline-stages","{profile}","--compiler-profile","O2","--cflags=-O2","--arch","rv64imac_zba_zbb_zbc_zbs_zicsr_zifencei","--abi","lp64","--system-feature-set","rv64_full","--rtl-timeout","600"]
+      }
+    }
+  ]
+}
