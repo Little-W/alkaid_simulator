@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="440mm" height="616mm" viewBox="0 0 5197 7276">
+  <title>Alkaid RISC-V CPU Competition Poster</title>
+  <desc>基于 RISC-V 的高性能 CPU 设计及 FPGA 验证。使用第十届集创赛 PSD 模板、项目架构图、团队标识及板级素材重新排版。</desc>
+  <defs>
+    <clipPath id="main-panel-clip">
+      <rect x="186" y="810" width="4822" height="5976" rx="58"/>
+    </clipPath>
+    <clipPath id="team-seal-clip">
+      <circle cx="2597" cy="1224" r="313"/>
+    </clipPath>
+    <style>
+      .poster-font { font-family: 'Microsoft YaHei', 'Microsoft YaHei UI', 'Source Han Sans CN', 'Noto Sans CJK SC', sans-serif; letter-spacing: 0; }
+      .navy { fill: #0b2d68; }
+      .blue { fill: #174b91; }
+      .muted { fill: #315981; }
+      .main-title { font-size: 172px; font-weight: 800; }
+      .section-title { font-size: 160px; font-weight: 800; }
+      .feature-title { font-size: 96px; font-weight: 800; }
+      .feature-body { font-size: 64px; font-weight: 600; }
+      .feature-number { font-size: 56px; font-weight: 800; }
+      .panel-title { font-size: 80px; font-weight: 800; }
+      .metric { font-size: 31px; font-weight: 500; }
+      .metric-value { font-size: 33px; font-weight: 700; }
+    </style>
+  </defs>
+
+  <!-- Official PSD template exported and scaled to the required 300 DPI canvas. -->
+  <image href="official_template_300dpi.png" x="0" y="0" width="5197" height="7276" preserveAspectRatio="none"/>
+
+  <!-- Keep the original translucent music/circuit surface and two-line rounded inner border. -->
+  <rect x="186" y="810" width="4822" height="5976" rx="58" fill="#e9f7ff" fill-opacity="0.54"/>
+  <image href="ChatGPT Image 2026年8月4日 20_58_48.png" x="186" y="810" width="4822" height="5976" preserveAspectRatio="xMidYMid slice" opacity="0.66" clip-path="url(#main-panel-clip)"/>
+  <rect x="186" y="810" width="4822" height="5976" rx="58" fill="#ffffff" fill-opacity="0.24"/>
+  <rect x="186" y="810" width="4822" height="5976" rx="58" fill="none" stroke="#7ea9d8" stroke-width="10"/>
+  <rect x="220" y="842" width="4754" height="5912" rx="43" fill="none" stroke="#bed7ee" stroke-width="5"/>
+
+  <!-- Original title zone and partner marks. -->
+  <image href="jichangsai.png" x="380" y="785" width="1050" height="657" preserveAspectRatio="xMidYMid meet"/>
+  <image href="0615e29d422fb8b57409bb25390b2c99_720.jpg" x="2284" y="911" width="626" height="626" preserveAspectRatio="xMidYMid meet" clip-path="url(#team-seal-clip)"/>
+  <image href="qixingwei.png" x="3740" y="800" width="950" height="594" preserveAspectRatio="xMidYMid meet"/>
+  <text class="poster-font navy main-title" x="2597" y="1733" text-anchor="middle">基于 RISC-V 的高性能 CPU 设计及 FPGA 验证</text>
+  <text class="poster-font blue" x="2597" y="1908" text-anchor="middle" font-size="64" font-weight="700">组一辈子乐队 · CICC1002212</text>
+  <line x1="1625" y1="1950" x2="3569" y2="1950" stroke="#78a6d8" stroke-width="7"/>
+
+  <!-- Architecture area: same left diagram / right RISC-V illustration composition as the original. -->
+  <text class="poster-font navy section-title" x="368" y="2107">架构设计</text>
+  <image href="architecture_transparent.png" x="425" y="2190" width="3060" height="1838" preserveAspectRatio="xMidYMid meet"/>
+  <image href="riscv_character_transparent.png" x="3500" y="2250" width="1400" height="1650" preserveAspectRatio="xMidYMid meet"/>
+  <text class="poster-font navy" x="2597" y="4200" text-anchor="middle" font-size="95" font-weight="800">单发射 · 轻度乱序发射 · 乱序完成 | 多级旁路 · L0/L1 Cache | AXI-Lite + APB 总线</text>
+
+  <!-- Five-row feature list preserves the original wording; added functions are consolidated in item 02. -->
+  <text class="poster-font navy section-title" x="368" y="4467">设计特色</text>
+
+  <g class="poster-font">
+    <circle cx="455" cy="4628" r="99" fill="#eff8ff" fill-opacity="0.70" stroke="#4f79c5" stroke-width="7"/>
+    <circle cx="455" cy="4628" r="70" fill="none" stroke="#92b6e3" stroke-width="4"/>
+    <text class="blue feature-number" x="455" y="4648" text-anchor="middle">01</text>
+    <text class="navy feature-title" x="621" y="4612">轻度乱序的单发射架构</text>
+    <text class="navy feature-body" x="621" y="4709">采用顺序单发射、有限乱序完成结构，结合提交 ID、单项等待槽和多级结果旁路，在控制硬件复杂度的同时提升短距离依赖和长延迟指令的处理效率。</text>
+    <line x1="621" y1="4727" x2="4808" y2="4727" stroke="#9cbce0" stroke-width="4"/>
+
+    <circle cx="455" cy="4856" r="99" fill="#eff8ff" fill-opacity="0.70" stroke="#4f79c5" stroke-width="7"/>
+    <circle cx="455" cy="4856" r="70" fill="none" stroke="#92b6e3" stroke-width="4"/>
+    <text class="blue feature-number" x="455" y="4876" text-anchor="middle">02</text>
+    <text class="navy feature-title" x="621" y="4840">高度参数化的 FPGA 处理器 IP</text>
+    <text id="feature-2-body" class="navy feature-body" x="621" y="4940" style="font-size: 61px">支持 RV32/RV64、C、A、B 扩展及 Zbc 无进位乘法扩展；三至五级流水线深度可配置；分支预测、Cache、内存初始化、基础外设等均可通过GUI配置。</text>
+    <line x1="621" y1="4955" x2="4808" y2="4955" stroke="#9cbce0" stroke-width="4"/>
+
+    <circle cx="455" cy="5085" r="99" fill="#eff8ff" fill-opacity="0.70" stroke="#4f79c5" stroke-width="7"/>
+    <circle cx="455" cy="5085" r="70" fill="none" stroke="#92b6e3" stroke-width="4"/>
+    <text class="blue feature-number" x="455" y="5105" text-anchor="middle">03</text>
+    <text class="navy feature-title" x="621" y="5069">可切换的多级分支预测机制</text>
+    <text class="navy feature-body" x="621" y="5166">集成静态预测、循环预测、GShare、TAGE、BTB、RAS 和 JALR 目标缓存，可根据面积与性能需求灵活切换。</text>
+    <line x1="621" y1="5184" x2="4808" y2="5184" stroke="#9cbce0" stroke-width="4"/>
+
+    <circle cx="455" cy="5313" r="99" fill="#eff8ff" fill-opacity="0.70" stroke="#4f79c5" stroke-width="7"/>
+    <circle cx="455" cy="5313" r="70" fill="none" stroke="#92b6e3" stroke-width="4"/>
+    <text class="blue feature-number" x="455" y="5333" text-anchor="middle">04</text>
+    <text class="navy feature-title" x="621" y="5297">面向依赖与访存的流水线优化</text>
+    <text class="navy feature-body" x="621" y="5394">通过 RAW、WAW 等结构冒险检测，结合 ALU、LSU、MUL 结果旁路、AGU 前递及 LSU 热点缓存，减少流水线停顿和访存等待。</text>
+    <line x1="621" y1="5412" x2="4808" y2="5412" stroke="#9cbce0" stroke-width="4"/>
+
+    <circle cx="455" cy="5541" r="99" fill="#eff8ff" fill-opacity="0.70" stroke="#4f79c5" stroke-width="7"/>
+    <circle cx="455" cy="5541" r="70" fill="none" stroke="#92b6e3" stroke-width="4"/>
+    <text class="blue feature-number" x="455" y="5561" text-anchor="middle">05</text>
+    <text class="navy feature-title" x="621" y="5525">完整的 SoC 平台与软件生态</text>
+    <text class="navy feature-body" x="621" y="5623">构建了基于 AXI-Lite 与 APB 总线的 SoC 系统，集成 GPIO、UART、I2C 等常用外设，并提供裸机 BSP、RT-Thread Nano 软件支持。</text>
+  </g>
+
+  <!-- Original three-column lower area: an expanded score rectangle replaces only the old score circle. -->
+  <rect x="500" y="5825" width="1050" height="830" rx="50" fill="#eff8ff" fill-opacity="0.76" stroke="#6c99d1" stroke-width="8"/>
+  <rect x="528" y="5853" width="994" height="774" rx="34" fill="none" stroke="#c4ddf2" stroke-width="4"/>
+  <text class="poster-font navy" x="1025" y="5778" text-anchor="middle" font-size="95" font-weight="800">CoreMark测试</text>
+  <g class="poster-font">
+    <text class="navy" x="570" y="5986" font-size="82" font-weight="800">三级流水线</text>
+    <text class="navy" x="1458" y="5980" text-anchor="end" font-size="120" font-weight="800">4.32</text>
+    <text class="navy" x="1483" y="6030" text-anchor="end" font-size="48" font-weight="700">Iterations/MHz</text>
+    <line x1="565" y1="6102" x2="1485" y2="6102" stroke="#b8d2eb" stroke-width="4"/>
+
+    <text class="navy" x="570" y="6263" font-size="82" font-weight="800">四级流水线</text>
+    <text class="navy" x="1458" y="6257" text-anchor="end" font-size="120" font-weight="800">4.16</text>
+    <text class="navy" x="1483" y="6307" text-anchor="end" font-size="48" font-weight="700">Iterations/MHz</text>
+    <line x1="565" y1="6378" x2="1485" y2="6378" stroke="#b8d2eb" stroke-width="4"/>
+
+    <text class="navy" x="570" y="6540" font-size="82" font-weight="800">五级流水线</text>
+    <text class="navy" x="1458" y="6534" text-anchor="end" font-size="120" font-weight="800">4.10</text>
+    <text class="navy" x="1483" y="6584" text-anchor="end" font-size="48" font-weight="700">Iterations/MHz</text>
+  </g>
+
+  <text class="poster-font navy" x="2538" y="5778" text-anchor="middle" font-size="95" font-weight="800">参数化 IP GUI</text>
+  <rect x="1772" y="5825" width="1531" height="830" rx="45" fill="#f4fbff" fill-opacity="0.72" stroke="#6c99d1" stroke-width="7"/>
+  <image href="屏幕截图_20260704_115437.png" x="1798" y="5850" width="1479" height="780" preserveAspectRatio="xMidYMid meet"/>
+
+  <text class="poster-font navy" x="4093" y="5778" text-anchor="middle" font-size="95" font-weight="800">温湿度气压传感器综合应用</text>
+  <rect x="3415" y="5825" width="1356" height="830" rx="45" fill="#f4fbff" fill-opacity="0.72" stroke="#6c99d1" stroke-width="7"/>
+  <image href="IMG_20260804_211939.jpg" x="3440" y="5850" width="1306" height="780" preserveAspectRatio="xMidYMid slice"/>
+</svg>
