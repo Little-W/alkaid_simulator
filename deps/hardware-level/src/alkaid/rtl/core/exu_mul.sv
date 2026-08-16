@@ -237,8 +237,13 @@ module exu_mul #(
         (area_wait_valid ? area_wait_waddr : reg_waddr_i) :
         SINGLE_CYCLE_RV32 ? reg_waddr_i :
         (buffer_sel_meta ? waddr_buffer : reg_waddr_i);
+    // The area wait slot captures operands while the iterative multiplier is
+    // busy, but its commit id must be selected only when the request is
+    // actually accepted.  The free-slot allocator can change the live
+    // dispatch id while an older result retires; using the captured id here
+    // can therefore assign two consecutive MULs to the same scoreboard slot.
     wire [`COMMIT_ID_WIDTH-1:0] commit_id_mux = AREA_OPT ?
-        (area_wait_valid ? area_wait_commit_id : commit_id_i) :
+        ((area_wait_valid && !mul_input_ready) ? area_wait_commit_id : commit_id_i) :
         SINGLE_CYCLE_RV32 ? commit_id_i :
         (buffer_sel_meta ? commit_id_buffer : commit_id_i);
     wire [3:0] mul_op_mux_data = AREA_OPT ?
