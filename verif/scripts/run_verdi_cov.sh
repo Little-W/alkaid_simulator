@@ -36,9 +36,8 @@ root_path="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 run_path="$root_path/build/verif/verdi_cov"
 mkdir -p "$run_path"
 gui_conf="$run_path/vdCov.conf"
-# Verdi otherwise probes the working directory and the user's home directory
-# on every launch.  Keep a project-local layout file so a first launch is
-# silent and later launches preserve the user's Verdi layout.
+# Verdi 每次启动都会检查工作目录和用户目录中的配置文件。
+# 项目目录保存固定的界面配置，使首次启动不报告缺失警告，并保留后续界面设置。
 if [[ ! -f "$gui_conf" ]]; then
     : > "$gui_conf"
 fi

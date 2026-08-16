@@ -9,19 +9,20 @@ from pathlib import Path
 import re
 
 
-CHECKSUM_RE = re.compile(r'^// CHECKSUM: "[0-9]+ [0-9]+"$')
+# 代码覆盖指标模板同时包含模块校验值和指标校验值，实例级断言模板则可能只包含模块校验值。
+CHECKSUM_RE = re.compile(r'^// CHECKSUM: "[0-9]+(?: [0-9]+)?"$')
 MODULE_ANNOTATION_RE = re.compile(
     r'^// ANNOTATION: "ModuleName: (.*)"$'
 )
 MODULE_RE = re.compile(r"^// MODULE: (.*)$")
+# 断言的完整排除模板可能按实例生成，而不是按模块生成。此类模板仍包含 ModuleName 说明，但使用 INSTANCE 记录代替 MODULE 记录；必须保留该记录，使一个源码行的排除设置也能作用于该行的断言对象。
+INSTANCE_RE = re.compile(r"^// INSTANCE: (.*)$")
 SOURCE_RE = re.compile(
     r'^// ANNOTATION: "(?:FileName: )?(.*?)(?:, )?LineNumber: ?([0-9]+)"$'
 )
 BLOCK_RE = re.compile(r'^// Block ([0-9]+) "([0-9]+)" "(.*)"$')
 
-# URG writes one exclusion template per metric.  A source annotation is
-# followed by all coverable objects belonging to that source line; selecting
-# the complete chunk keeps vector/state/transition records consistent.
+# 覆盖率报告生成工具为每个指标写入独立排除模板。源码位置说明之后依次列出该源码行的全部可覆盖对象，选择完整记录段可以保证向量、状态和转换记录保持一致。
 METRIC_RECORD_PREFIXES = {
     "line": ("Block ",),
     "cond": ("Condition ",),
@@ -29,16 +30,10 @@ METRIC_RECORD_PREFIXES = {
     "fsm": ("Fsm ", "State ", "Transition "),
     "tgl": ("Toggle ",),
     "assert": ("Assert ",),
-    "group": (
-        "Covergroup ",
-        "Coverpoint ",
-        "Cross ",
-        "Bin ",
-        "Group ",
-    ),
 }
 
 METRIC_EXCLUSION_ORDER = ("line", "cond", "branch", "fsm", "tgl", "assert")
+SUPPORTED_PIPELINE_STAGES = frozenset({3, 4, 5})
 
 
 def line_set(*ranges: tuple[int, int]) -> frozenset[int]:
@@ -53,221 +48,111 @@ def line_set(*ranges: tuple[int, int]) -> frozenset[int]:
 
 WAIVER_GROUPS = (
     {
-        "module": "core_top",
-        "lines": line_set((540, 541)),
-        "feature": "P3同步陷阱保持寄存器的非P3分支",
-        "affected_signals": "stage3_trap_hold_q、stage3_trap_mret_q",
+        "module": "exu_alu",
+        "lines": line_set((564, 568), (647, 648), (705, 705)),
+        "feature": "RV32基础配置关闭的word和位计数结果选择",
+        "affected_signals": "word_res32、normal_bitcount_res、normal_res",
         "reason": (
-            "当前产品配置为PIPELINE_STAGES=3，该分支由参数常量关闭；"
-            "P4/P5配置保留并在矩阵原始报告中执行。"
+            "所有产品配置固定ENABLE_RV64=0且ENABLE_ZBB=0；"
+            "译码器不会产生这些结果选择编码。"
         ),
         "multi_evidence": (
-            "P4/P5系统配置保留PIPELINE_STAGES!=3分支并执行对应时钟更新。"
+            "EXU全功能和LSU状态恢复测试启用相应ISA扩展，并执行word和位计数结果。"
         ),
-    },
-    {
-        "module": "core_top",
-        "lines": line_set((542, 548)),
-        "feature": "P3同步陷阱保持寄存器的P3专用处理",
-        "affected_signals": "stage3_trap_hold_q、stage3_trap_mret_q",
-        "reason": (
-            "P4/P5产品配置由参数常量关闭P3陷阱保持处理；"
-            "P3原始报告保留并执行该分支。"
-        ),
-        "multi_evidence": (
-            "P3系统配置执行陷阱保持、CSR完成和MRET选择分支。"
-        ),
-    },
-    {
-        "module": "dispatch",
-        "lines": line_set((875, 875), (877, 879)),
-        "feature": "P3直接执行请求消费状态",
-        "affected_signals": "stage3_issue_consumed_q",
-        "reason": (
-            "P4/P5产品配置不使用P3直接执行请求消费寄存器；"
-            "相关条件由参数常量关闭。"
-        ),
-        "multi_evidence": (
-            "P3定向系统测试执行重定向、ID推进和当前请求消费分支。"
-        ),
-    },
-    {
-        "module": "exu_mul",
-        "lines": line_set((252, 255)),
-        "feature": "P3 RV32单周期乘法票据状态",
-        "affected_signals": "stage3_ticket_valid_q",
-        "reason": (
-            "P4/P5乘法器不采用P3 RV32单周期输出票据；"
-            "SINGLE_CYCLE_RV32参数为关闭状态。"
-        ),
-        "multi_evidence": (
-            "P3 RV32单周期乘法测试执行输入票据保存与写回清除。"
-        ),
+        "inactive_pipeline_stages": SUPPORTED_PIPELINE_STAGES,
     },
     {
         "module": "exu_alu",
-        "lines": line_set((650, 654), (653, 657)),
-        "feature": "RV64 word位计数与循环移位结果选择",
-        "affected_signals": (
-            "word_res32、word_clz_res、word_ctz_res、word_cpop_res、"
-            "word_rol_res、word_ror_res"
-        ),
-        "reason": (
-            "产品SoC使用XLEN=32，译码器不会提交RV64 word类选择值。"
-        ),
-        "multi_evidence": (
-            "EXU全功能测试配置保留word结果逻辑，并从公开输入执行对应"
-            "选择值。"
-        ),
-    },
-    {
-        "module": "exu_alu",
-        "lines": line_set((736, 737), (739, 740), (798, 798), (801, 801)),
-        "feature": "CLZ、CTZ与CPOP结果选择",
-        "affected_signals": (
-            "normal_bitcount_res、normal_result_family、normal_res"
-        ),
-        "reason": (
-            "产品SoC关闭Zbb，译码器不会提交位计数结果选择值。"
-        ),
-        "multi_evidence": (
-            "EXU全功能测试配置启用Zbb并执行CLZ、CTZ和CPOP。"
-        ),
-    },
-    {
-        "module": "exu_alu",
-        "lines": line_set((748, 761), (752, 764)),
-        "feature": "Zba、Zbb与Zbs扩展结果选择",
+        "lines": line_set((660, 673)),
+        "feature": "关闭Zba、Zbb和Zbs时的扩展结果选择",
         "affected_signals": (
             "normal_rare_res及ANDN、SEXT_H、ZEXT_H、BSET、BEXT、"
             "BCLR、BINV、ORN、XNOR、SEXT_B、ORC_B、REV8、ROL、ROR结果"
         ),
         "reason": (
-            "产品SoC关闭Zba、Zbb和Zbs，译码器不会提交这些扩展选择值。"
+            "所有产品配置固定ENABLE_ZBA=0、ENABLE_ZBB=0和ENABLE_ZBS=0；"
+            "译码器不会产生这些扩展结果选择编码。"
         ),
         "multi_evidence": (
-            "EXU全功能测试配置启用Zba、Zbb和Zbs并执行全部结果类型。"
+            "EXU全功能和LSU状态恢复测试启用Zba、Zbb和Zbs，并执行全部结果类型。"
         ),
+        "inactive_pipeline_stages": SUPPORTED_PIPELINE_STAGES,
     },
     {
         "module": "exu_lsu",
-        "lines": line_set((797, 802), (823, 823), (830, 835)),
-        "feature": "非对齐load第二拍数据保存",
+        "lines": line_set((908, 908), (916, 921)),
+        "feature": "非对齐读取的第二拍结果保存",
         "affected_signals": (
-            "split_load_first_data_q、split_load_second_data_q、"
-            "split_load_index_q、split_load_type_q、split_load_rd_addr_q、"
-            "split_load_commit_id_q"
+            "split_load_ticket_valid_q、split_load_first_data_q、"
+            "split_load_second_data_q、split_load_index_q、split_load_type_q、"
+            "split_load_rd_addr_q、split_load_commit_id_q"
         ),
         "reason": (
-            "产品SoC关闭ENABLE_MISALIGNED_DATA，不会产生第二拍保存事件。"
+            "所有产品配置固定ENABLE_MISALIGNED_DATA=0，"
+            "split_load_capture不会有效。"
         ),
         "multi_evidence": (
-            "EXU全功能与LSU状态恢复测试启用非对齐访存并执行第二拍保存。"
+            "EXU全功能和LSU状态恢复测试启用非对齐访存，并执行第二拍结果保存。"
         ),
+        "inactive_pipeline_stages": SUPPORTED_PIPELINE_STAGES,
     },
     {
         "module": "exu_lsu",
-        "lines": frozenset({1350, 1352, 1387, 1389}),
-        "feature": "hot-cache与非对齐load写回数据选择",
-        "affected_signals": (
-            "current_reg_wdata、hot_load_data、split_load_result"
-        ),
+        "lines": line_set((1464, 1464), (1466, 1466)),
+        "feature": "关闭热缓存和非对齐访存时的读取写回数据选择",
+        "affected_signals": "current_reg_wdata、hot_load_data、split_load_result",
         "reason": (
-            "产品SoC关闭ENABLE_LSU_HOT_CACHE和ENABLE_MISALIGNED_DATA，"
-            "只会选择普通load数据。"
+            "所有产品配置固定ENABLE_LSU_HOT_CACHE=0且ENABLE_MISALIGNED_DATA=0，"
+            "热缓存命中和拆分读取写回均不会发生。"
         ),
         "multi_evidence": (
-            "EXU全功能测试启用hot cache与非对齐访存并执行两种写回选择。"
+            "EXU全功能和LSU状态恢复测试同时覆盖热缓存命中和拆分读取写回。"
         ),
-    },
-    {
-        "module": "exu_lsu",
-        "lines": frozenset(
-            {
-                1423,
-                1464,
-                1465,
-                1466,
-                1467,
-                1468,
-                1469,
-                1474,
-                1475,
-                1476,
-                1477,
-                1479,
-                *range(1425, 1429),
-                *range(1433, 1437),
-                1438,
-            }
-        ),
-        "feature": "输入请求FIFO独立push与pop",
-        "affected_signals": (
-            "input_fifo_wr_ptr、input_fifo_rd_ptr、input_fifo_count、"
-            "input_fifo_empty、input_fifo_full"
-        ),
-        "reason": (
-            "产品SoC的固定DTCM响应及当前系统激励不会形成独立反压所需的"
-            "FIFO push-only与pop-only状态。"
-        ),
-        "multi_evidence": (
-            "LSU状态恢复测试从公开接口控制请求与响应时序，执行两类状态。"
-        ),
-    },
-    {
-        "module": "exu_lsu",
-        "lines": line_set((1541, 1542), (1584, 1585)),
-        "feature": "写FIFO第二项数据与字节使能保存",
-        "affected_signals": "write_fifo1_data、write_fifo1_strb",
-        "reason": (
-            "产品SoC的固定DTCM写响应不会使写请求积累到FIFO第二项。"
-        ),
-        "multi_evidence": (
-            "LSU状态恢复测试施加写通道反压并写入FIFO第二项。"
-        ),
-    },
-    {
-        "module": "exu_lsu",
-        "lines": line_set(
-            (1559, 1561), (1565, 1567), (1571, 1572),
-            (1602, 1604), (1608, 1610), (1614, 1615)
-        ),
-        "feature": "写FIFO独立及同时push/pop",
-        "affected_signals": (
-            "write_fifo_wr_ptr、write_fifo_rd_ptr、write_fifo_count"
-        ),
-        "reason": (
-            "产品SoC的固定DTCM写通道不会形成三类反压时序组合。"
-        ),
-        "multi_evidence": (
-            "LSU状态恢复测试从公开接口分别执行push、pop和同时push/pop。"
-        ),
-    },
-    {
-        "module": "exu_lsu",
-        "lines": line_set(
-            (1588, 1589), (1593, 1594), (1631, 1632), (1636, 1637)
-        ),
-        "feature": "待处理写响应计数增加与减少",
-        "affected_signals": (
-            "write_resp_count、write_addr_fire、write_resp_fire"
-        ),
-        "reason": (
-            "产品SoC的固定DTCM响应不形成地址接收与响应返回分离的状态。"
-        ),
-        "multi_evidence": (
-            "LSU状态恢复测试独立控制地址接收和响应返回并执行计数变化。"
-        ),
+        "inactive_pipeline_stages": SUPPORTED_PIPELINE_STAGES,
     },
 )
 
 
-def describe_target(module_name: str, source_line: int) -> dict[str, str]:
+def waiver_groups_for_pipeline(
+    pipeline_stages: int,
+) -> tuple[dict[str, object], ...]:
+    """Return only code that is inactive in the requested product profile."""
+
+    if pipeline_stages not in SUPPORTED_PIPELINE_STAGES:
+        raise ValueError(
+            "pipeline_stages must be one of "
+            + ", ".join(map(str, sorted(SUPPORTED_PIPELINE_STAGES)))
+        )
+    return tuple(
+        group
+        for group in WAIVER_GROUPS
+        if pipeline_stages in group["inactive_pipeline_stages"]
+    )
+
+
+def waiver_targets_for_pipeline(
+    pipeline_stages: int,
+) -> tuple[tuple[str, int], ...]:
+    """Return audited source targets for one product pipeline profile."""
+
+    targets = {
+        (str(group["module"]), source_line)
+        for group in waiver_groups_for_pipeline(pipeline_stages)
+        for source_line in group["lines"]
+    }
+    return tuple(sorted(targets))
+
+
+def describe_target(
+    module_name: str,
+    source_line: int,
+    groups: tuple[dict[str, object], ...],
+) -> dict[str, str]:
     """返回当前waiver目标的功能、受影响信号、原因和补充测试说明。"""
 
     matches = [
         group
-        for group in WAIVER_GROUPS
+        for group in groups
         if group["module"] == module_name
         and source_line in group["lines"]
     ]
@@ -295,13 +180,20 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--audit-report", type=Path, required=True)
     parser.add_argument(
+        "--pipeline-stages",
+        type=int,
+        choices=sorted(SUPPORTED_PIPELINE_STAGES),
+        required=True,
+        help="product pipeline profile used to make the raw report",
+    )
+    parser.add_argument(
         "--metric-template",
         action="append",
         default=[],
         metavar="METRIC=PATH",
         help=(
-            "additional full_exclusions template; repeat for cond, branch, "
-            "fsm, tgl, assert or group"
+            "full_exclusions template; provide exactly one for each of "
+            "cond, branch, fsm, tgl and assert"
         ),
     )
     return parser.parse_args()
@@ -311,7 +203,7 @@ def parse_metric_templates(values: list[str]) -> dict[str, Path]:
     """Parse repeated ``METRIC=PATH`` arguments and reject ambiguity."""
 
     templates: dict[str, Path] = {}
-    supported = set(METRIC_EXCLUSION_ORDER)
+    supported = set(METRIC_EXCLUSION_ORDER[1:])
     for value in values:
         metric, separator, path_text = value.partition("=")
         metric = metric.strip().lower()
@@ -324,6 +216,15 @@ def parse_metric_templates(values: list[str]) -> dict[str, Path]:
         if metric in templates:
             raise RuntimeError(f"重复的metric template: {metric}")
         templates[metric] = Path(path_text).resolve()
+    missing = [
+        metric
+        for metric in METRIC_EXCLUSION_ORDER[1:]
+        if metric not in templates
+    ]
+    if missing:
+        raise RuntimeError(
+            "本次URG缺少完整metric template: " + ", ".join(missing)
+        )
     return templates
 
 
@@ -380,8 +281,6 @@ def read_uncovered_lines(
         else:
             finish_group()
     finish_group()
-    if not targets:
-        raise RuntimeError(f"{path}: 原始报告中没有未命中源码行")
     return targets, groups
 
 
@@ -419,10 +318,15 @@ def require_supplemental_evidence(
 def generate_elfile(
     template_path: Path,
     targets: set[tuple[str, int]],
-    target_groups: list[set[tuple[str, int]]],
     output: Path,
-) -> list[dict[str, object]]:
-    """从URG模板中启用指定模块源码行的全部基础块。"""
+) -> dict[str, object]:
+    """Select every line object located on an approved source line.
+
+    A full-exclusions template can contain several objects for one source
+    line.  They are all retained.  Conversely, no adjacent source line is
+    inferred from a basic-block grouping: the audit and the exclusion file
+    always name the same source line as the raw-report target.
+    """
 
     template_text = template_path.read_text(errors="replace")
     if "Format Version: 2" not in template_text:
@@ -430,7 +334,8 @@ def generate_elfile(
 
     selected_sections: list[str] = []
     selected_blocks: list[dict[str, object]] = []
-    matched_targets: set[tuple[str, int]] = set()
+    selected_targets: set[tuple[str, int]] = set()
+    selected_locations: set[tuple[str, str, int]] = set()
     sections = re.split(r"\n(?=// CHECKSUM:)", template_text)
     for section in sections:
         lines = section.splitlines()
@@ -476,11 +381,15 @@ def generate_elfile(
                     text_line.removeprefix("// "),
                 )
             )
-            matched_targets.add(target)
+            normalized_source = normalize_source_path(source_path)
+            selected_targets.add(target)
+            selected_locations.add(
+                (module_name, normalized_source, source_line)
+            )
             selected_blocks.append(
                 {
                     "module": module_name,
-                    "source": source_path,
+                    "source": normalized_source,
                     "line": source_line,
                     "block": int(block_match.group(1)),
                     "block_checksum": block_match.group(2),
@@ -499,33 +408,46 @@ def generate_elfile(
             active_section.extend([source_record, block_record])
         selected_sections.append("\n".join(active_section))
 
-    represented_targets = set(matched_targets)
-    for target_group in target_groups:
-        if target_group & matched_targets:
-            represented_targets.update(target_group)
-    missing_targets = sorted(targets - represented_targets)
-    if missing_targets:
-        missing_text = ", ".join(
-            f"{module_name}:{source_line}"
-            for module_name, source_line in missing_targets
-        )
-        raise RuntimeError(
-            f"{template_path}: 未找到以下waiver目标: {missing_text}"
-        )
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(
-        "\n".join(
-            [
-                "// Alkaid SoC产品配置line coverage waiver",
-                "// 仅包含SoC原始报告中未命中且已由其他配置执行的源码行。",
-                "// 每次生成时使用当前VDB的URG checksum。",
-                "",
-                *selected_sections,
-                "",
-            ]
+    if selected_sections:
+        output.write_text(
+            "\n".join(
+                [
+                    "// Alkaid SoC产品配置line coverage waiver",
+                    "// 仅包含SoC原始报告中未命中且已由其他配置执行的源码行。",
+                    "// 每次生成时使用当前VDB的URG checksum。",
+                    "",
+                    *selected_sections,
+                    "",
+                ]
+            )
         )
-    )
-    return selected_blocks
+        status = "generated"
+    else:
+        output.unlink(missing_ok=True)
+        status = "no_matching_objects"
+    source_records = [
+        {"module": module, "source": source, "line": line}
+        for module, source, line in sorted(selected_locations)
+    ]
+    return {
+        "file": str(output) if status == "generated" else None,
+        "template": str(template_path),
+        "metric": "line",
+        "status": status,
+        "target_count": len(targets),
+        "template_object_target_count": len(selected_targets),
+        "matched_target_count": len(selected_targets),
+        "selected_object_count": len(selected_blocks),
+        # targets 字段为现有检查文件的读取程序保留，下列两个明确字段使源码行一致性检查可以直接审阅。
+        "targets": [
+            {"module": module_name, "line": source_line}
+            for module_name, source_line in sorted(selected_targets)
+        ],
+        "template_object_targets": source_records,
+        "selected_targets": source_records,
+        "selected_blocks": selected_blocks,
+    }
 
 
 def normalize_source_path(source_path: str) -> str:
@@ -608,6 +530,8 @@ def generate_metric_elfile(
         raise RuntimeError(f"{template_path}: 不支持的URG waiver格式")
 
     selected_sections: list[str] = []
+    template_object_locations: set[tuple[str, str, int]] = set()
+    selected_locations: set[tuple[str, str, int]] = set()
     matched_targets: set[tuple[str, int]] = set()
     selected_object_count = 0
     sections = re.split(r"\n(?=// CHECKSUM:)", template_text)
@@ -618,6 +542,7 @@ def generate_metric_elfile(
 
         module_annotation = ""
         module_record = ""
+        instance_record = ""
         module_name = ""
         for template_line in lines:
             annotation_match = MODULE_ANNOTATION_RE.match(template_line)
@@ -629,7 +554,14 @@ def generate_metric_elfile(
             module_match = MODULE_RE.match(template_line)
             if module_match is not None:
                 module_record = template_line
-        if not module_name or not module_record:
+                # 模块级断言记录可以省略 ModuleName 说明，其 MODULE 记录仍足以确定该源码行所属的模块。
+                if not module_name:
+                    module_name = canonical_module(module_match.group(1).strip())
+            instance_match = INSTANCE_RE.match(template_line)
+            if instance_match is not None:
+                instance_record = template_line
+        object_owner = module_record or instance_record
+        if not module_name or not object_owner:
             continue
 
         chunks: list[tuple[int, str, str, list[str]]] = []
@@ -672,17 +604,19 @@ def generate_metric_elfile(
                 or not object_lines
             ):
                 continue
+            location = (module_name, chunk_source, line_number)
+            template_object_locations.add(location)
             selected_chunks.append((annotation, object_lines))
             matched_targets.add(target)
+            selected_locations.add(location)
             selected_object_count += len(object_lines)
         if not selected_chunks:
             continue
 
-        active_section = [
-            _uncomment(lines[0]),
-            _uncomment(module_annotation),
-            _uncomment(module_record),
-        ]
+        active_section = [_uncomment(lines[0])]
+        if module_annotation:
+            active_section.append(_uncomment(module_annotation))
+        active_section.append(_uncomment(object_owner))
         for annotation, object_lines in selected_chunks:
             active_section.append(_uncomment(annotation))
             active_section.extend(_uncomment(item) for item in object_lines)
@@ -708,13 +642,123 @@ def generate_metric_elfile(
         "template": str(template_path),
         "metric": metric,
         "status": "generated",
-        "target_count": len(matched_targets),
+        "target_count": len(targets),
+        "template_object_target_count": len(template_object_locations),
+        "matched_target_count": len(matched_targets),
         "selected_object_count": selected_object_count,
-            "targets": [
-                {"module": module_name, "line": line_number}
-                for module_name, line_number in sorted(matched_targets)
+        "targets": [
+            {"module": module_name, "line": line_number}
+            for module_name, line_number in sorted(matched_targets)
+        ],
+        "template_object_targets": [
+            {"module": module_name, "source": source, "line": line_number}
+            for module_name, source, line_number in sorted(template_object_locations)
+        ],
+        "selected_targets": [
+            {"module": module_name, "source": source, "line": line_number}
+            for module_name, source, line_number in sorted(selected_locations)
         ],
     }
+
+
+def verify_metric_target_scope(
+    metric_elfiles: dict[str, dict[str, object]],
+    targets: set[tuple[str, int]],
+) -> None:
+    """Prove every metric selection stays on the approved source locations."""
+
+    expected_metrics = set(METRIC_EXCLUSION_ORDER)
+    actual_metrics = set(metric_elfiles)
+    unexpected_metrics = actual_metrics - expected_metrics
+    missing_metrics = expected_metrics - actual_metrics
+    if unexpected_metrics or missing_metrics:
+        details: list[str] = []
+        if unexpected_metrics:
+            details.append("unsupported=" + ", ".join(sorted(unexpected_metrics)))
+        if missing_metrics:
+            details.append("missing=" + ", ".join(sorted(missing_metrics)))
+        raise RuntimeError(
+            "invalid waiver metric inventory: " + "; ".join(details)
+        )
+    for metric, record in metric_elfiles.items():
+        raw_targets = record.get("targets", [])
+        if not isinstance(raw_targets, list):
+            raise RuntimeError(f"{metric}: invalid waiver target list")
+        selected: set[tuple[str, int]] = set()
+        for target in raw_targets:
+            if not isinstance(target, dict):
+                raise RuntimeError(f"{metric}: invalid waiver target")
+            module_name = target.get("module")
+            source_line = target.get("line")
+            if not isinstance(module_name, str) or not isinstance(
+                source_line, int
+            ):
+                raise RuntimeError(f"{metric}: invalid waiver source location")
+            selected.add((module_name, source_line))
+        unexpected = selected - targets
+        if unexpected:
+            formatted = ", ".join(
+                f"{module_name}:{source_line}"
+                for module_name, source_line in sorted(unexpected)
+            )
+            raise RuntimeError(
+                f"{metric}: exclusion includes a non-approved source line: "
+                + formatted
+            )
+        status = record.get("status")
+        if status not in {"generated", "no_matching_objects"}:
+            raise RuntimeError(f"{metric}: invalid waiver metric status {status!r}")
+        source_sets: dict[str, set[tuple[str, str, int]]] = {}
+        for field in ("template_object_targets", "selected_targets"):
+            raw_locations = record.get(field, [])
+            if not isinstance(raw_locations, list):
+                raise RuntimeError(f"{metric}: invalid {field} list")
+            locations: set[tuple[str, str, int]] = set()
+            for location in raw_locations:
+                if not isinstance(location, dict):
+                    raise RuntimeError(f"{metric}: invalid {field} record")
+                module_name = location.get("module")
+                source = location.get("source")
+                source_line = location.get("line")
+                if (
+                    not isinstance(module_name, str)
+                    or not isinstance(source, str)
+                    or not isinstance(source_line, int)
+                ):
+                    raise RuntimeError(f"{metric}: invalid source location")
+                if (module_name, source_line) not in targets:
+                    raise RuntimeError(
+                        f"{metric}: source location is outside approved line set"
+                    )
+                locations.add((module_name, normalize_source_path(source), source_line))
+            source_sets[field] = locations
+        template_locations = source_sets["template_object_targets"]
+        selected_locations = source_sets["selected_targets"]
+        if status == "generated":
+            if template_locations != selected_locations:
+                raise RuntimeError(
+                    f"{metric}: same-source-line waiver selection is incomplete"
+                )
+            if {
+                (module_name, source_line)
+                for module_name, _source, source_line in selected_locations
+            } != selected:
+                raise RuntimeError(
+                    f"{metric}: selected source locations and metric targets differ"
+                )
+        elif selected or template_locations or selected_locations:
+            raise RuntimeError(
+                f"{metric}: no_matching_objects contains selected objects"
+            )
+        if metric == "line" and selected != targets:
+            missing = sorted(targets - selected)
+            raise RuntimeError(
+                "line: no full-exclusion object for approved source line(s): "
+                + ", ".join(
+                    f"{module_name}:{source_line}"
+                    for module_name, source_line in missing
+                )
+            )
 
 
 def main() -> int:
@@ -726,12 +770,11 @@ def main() -> int:
     audit_report = args.audit_report.resolve()
     metric_templates = parse_metric_templates(args.metric_template)
     targets, target_groups = read_uncovered_lines(report)
-    # Only configuration-specific branches with an explicit review record may
-    # be waived.  Other profile-specific misses remain visible in raw reports
-    # and are expected to be covered by the pipeline matrix.
+    profile_groups = waiver_groups_for_pipeline(args.pipeline_stages)
+    # 只有具有明确审阅记录且由配置参数关闭的代码分支可以排除。其它配置中的未命中项必须保留在原始报告中，并由流水线配置矩阵执行对应测试。
     supported = {
         (group["module"], source_line)
-        for group in WAIVER_GROUPS
+        for group in profile_groups
         for source_line in group["lines"]
     }
     targets &= supported
@@ -739,32 +782,36 @@ def main() -> int:
     evidence = require_supplemental_evidence(targets, evidence_path)
     descriptions = {
         (module_name, source_line): describe_target(
-            module_name, source_line
+            module_name, source_line, profile_groups
         )
         for module_name, source_line in targets
     }
-    selected_blocks = generate_elfile(
-        template, targets, target_groups, output
-    )
-    source_targets = collect_target_source_lines(template, targets)
-    metric_elfiles: dict[str, dict[str, object]] = {
-        "line": {
-            "file": str(output),
-            "template": str(template),
-            "metric": "line",
-            "status": "generated",
-            "target_count": len(targets),
-            "selected_object_count": len(selected_blocks),
-            "targets": [
-                {"module": module_name, "line": source_line}
-                for module_name, source_line in sorted(targets)
-            ],
-        }
-    }
+    line_record = generate_elfile(template, targets, output)
+    if line_record.get("status") != "generated":
+        if targets:
+            raise RuntimeError("line: no full-exclusion object for approved targets")
+        # 当前配置没有需要排除的参数关闭代码。这里保留空文件以维持构建命令和 Verdi 命令的稳定路径，但不会把该文件加入实际排除文件列表。
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text("// No SoC coverage waiver is needed for this profile.\n")
+        line_record["file"] = str(output)
+    selected_blocks = line_record.get("selected_blocks", [])
+    if not isinstance(selected_blocks, list):
+        raise RuntimeError("line: invalid selected block inventory")
+    raw_line_locations = line_record.get("selected_targets", [])
+    if not isinstance(raw_line_locations, list):
+        raise RuntimeError("line: invalid selected source inventory")
+    source_targets: set[tuple[str, int]] = set()
+    for location in raw_line_locations:
+        if not isinstance(location, dict):
+            raise RuntimeError("line: invalid selected source record")
+        source = location.get("source")
+        source_line = location.get("line")
+        if not isinstance(source, str) or not isinstance(source_line, int):
+            raise RuntimeError("line: invalid selected source location")
+        source_targets.add((normalize_source_path(source), source_line))
+    metric_elfiles: dict[str, dict[str, object]] = {"line": line_record}
     for metric in METRIC_EXCLUSION_ORDER[1:]:
-        metric_template = metric_templates.get(metric)
-        if metric_template is None:
-            continue
+        metric_template = metric_templates[metric]
         metric_output = output.with_name(
             f"{output.stem}.{metric}{output.suffix}"
         )
@@ -786,18 +833,27 @@ def main() -> int:
                 "matched_target_count": 0,
                 "selected_object_count": 0,
                 "targets": [],
+                "template_object_targets": [],
+                "selected_targets": [],
             }
+
+    verify_metric_target_scope(metric_elfiles, targets)
 
     elfilelist = output.with_name(f"{output.stem}.elfilelist")
     elfilelist.write_text(
         "".join(
             f"{metric_elfiles[metric]['file']}\n"
             for metric in METRIC_EXCLUSION_ORDER
-            if metric in metric_elfiles and "file" in metric_elfiles[metric]
+            if (
+                metric in metric_elfiles
+                and metric_elfiles[metric].get("status") == "generated"
+                and isinstance(metric_elfiles[metric].get("file"), str)
+            )
         )
     )
     audit = {
         "schema": "alkaid-soc-line-waivers-v2",
+        "pipeline_stages": args.pipeline_stages,
         "raw_report": str(report),
         "template": str(template),
         "elfile": str(output),

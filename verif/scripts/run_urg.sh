@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# URG belongs to the Synopsys tool container.  Keep orchestration on the host,
-# enter the container only for report generation, and select the alternate
-# allocator that avoids the W-2024.09-SP1 libsnpsmalloc/UCAPI VDB-load crash.
+# URG 位于 Synopsys 工具容器中，主机只负责准备参数和输出目录。
+# W-2024.09-SP1 读取 VDB 时使用系统内存分配器，避免 libsnpsmalloc 和 UCAPI 处理阶段异常退出。
 
 lxc_name="${ALKAID_VCS_LXC:-almalinux8}"
 lxc_user="${ALKAID_VCS_USER:-$(id -un)}"

@@ -1,4 +1,4 @@
-+tree alkaid_system_uvm_top.u_tb.alkaid_soc_top_0.u_core
++tree alkaid_system_tb_top.u_tb.alkaid_soc_top_0.u_core
 +tree dispatch_cov_tb.dut
 +tree dispatch_pipe_cov_tb.dut
 +tree exu_feature_tb.dut

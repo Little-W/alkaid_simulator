@@ -98,9 +98,7 @@ def main() -> int:
                 instance_score = float(fields[1])
             except ValueError:
                 continue
-            # URG's group table ends with the covergroup name.  Keep the
-            # instance score because it is the value used by the total group
-            # summary when each group has the default weight of one.
+            # 功能覆盖组表格的最后一列为覆盖组名称。每个覆盖组使用默认权重时，总结果采用实例得分，因此这里保存实例得分。
             name = fields[-1]
             group_rows.append((instance_score, name))
         kept = [

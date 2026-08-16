@@ -163,9 +163,7 @@ def main() -> int:
         else:
             missing_targets.append(target)
 
-    # A profile-local waiver is still required to have execution evidence in
-    # another supported configuration.  Keep that evidence in the manifest
-    # while excluding the target from the supplemental-case count.
+    # 单配置排除项仍须在另一个受支持配置中具有执行记录。结果清单保留这些记录，但补充用例数量不重复计算这些目标。
     waived_missing: list[tuple[str, int]] = []
     for target in sorted(waived_targets):
         module_name, source_line = target

@@ -1,4 +1,4 @@
-+tree alkaid_system_uvm_top.u_tb.alkaid_soc_top_0.u_core
--tree alkaid_system_uvm_top.u_tb.alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe
--tree alkaid_system_uvm_top.u_tb.alkaid_soc_top_0.u_core.u_exu.u_mul.u_exu_mul_perf_probe
--tree alkaid_system_uvm_top.u_tb.alkaid_soc_top_0.u_core.u_wbu.u_wbu_perf_probe
++tree alkaid_system_tb_top.u_tb.alkaid_soc_top_0.u_core
+-tree alkaid_system_tb_top.u_tb.alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe
+-tree alkaid_system_tb_top.u_tb.alkaid_soc_top_0.u_core.u_exu.u_mul.u_exu_mul_perf_probe
+-tree alkaid_system_tb_top.u_tb.alkaid_soc_top_0.u_core.u_wbu.u_wbu_perf_probe
