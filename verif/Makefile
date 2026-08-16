@@ -8,6 +8,7 @@ CASE_MANAGER := python3 $(VERIF_DIR)/scripts/verif_case_manager.py
 REGRESSION_MANAGER := python3 $(VERIF_DIR)/scripts/verif_regression.py
 REGRESSION_PLAN_MANAGER := python3 $(VERIF_DIR)/scripts/regression_task_plan.py
 REGRESSION_OUTPUT_MANAGER := python3 $(VERIF_DIR)/scripts/run_regression.py
+FAKE_REGRESSION_COV_MANAGER := python3 -u $(VERIF_DIR)/scripts/fake_regression_cov.py
 
 PIPELINE_STAGES ?= 5
 REGRESSION_STAGES ?= 3 4 5
@@ -24,10 +25,17 @@ REGRESSION_COV_STATE ?= $(ROOT)/build/verif/run_regression_cov-state.json
 REGRESSION_COV_MIN_LOG ?= $(ROOT)/build/verif/run_regression_cov_min.log
 REGRESSION_COV_MIN_TASK_PLAN ?= $(ROOT)/build/verif/run_regression_cov_min-task-plan.json
 REGRESSION_COV_MIN_STATE ?= $(ROOT)/build/verif/run_regression_cov_min-state.json
+FAKE_REGRESSION_COV_OUTPUT_ROOT ?= $(ROOT)/build/verif/fake_regression_cov
+FAKE_REGRESSION_COV_PLAN ?=
+FAKE_REGRESSION_COV_DELAY ?= 0.02
+FAKE_REGRESSION_COV_MIN ?= 0
+FAKE_REGRESSION_COV_EXPECTED_COUNT ?= 1309
 RUN_CASE_SELECTORS := $(filter-out run_case,$(MAKECMDGOALS))
 RUN_CASE_ARGS = $(foreach selector,$(RUN_CASE_SELECTORS),--case "$(selector)")
 VERBOSE_OPTION = $(if $(filter 1 true yes,$(REGRESSION_VERBOSE)),--verbose,)
 RESUME_OPTION = $(if $(filter 1 true yes,$(REGRESSION_RESUME)),--resume,)
+FAKE_REGRESSION_COV_PLAN_OPTION = $(if $(strip $(FAKE_REGRESSION_COV_PLAN)),--plan "$(FAKE_REGRESSION_COV_PLAN)",)
+FAKE_REGRESSION_COV_MIN_OPTION = $(if $(filter 1 true yes,$(FAKE_REGRESSION_COV_MIN)),--coverage-min,)
 
 GLOBAL_TARGETS := \
 	all module-coverage unit-regress unit-coverage \
@@ -54,6 +62,7 @@ VERDI_PROFILE_TARGETS := \
 	merge-p5-soc-raw-verdi merge-p5-soc-verdi
 
 .PHONY: list_case run_case run_regression run_regression_cov run_regression_cov_min \
+	fake_regression_cov \
 	$(GLOBAL_TARGETS) $(VERDI_PROFILE_TARGETS)
 
 list_case:
@@ -156,3 +165,13 @@ run_regression_cov_min:
 			--stages "$(REGRESSION_STAGES)" \
 			--jobs "$(PARALLEL_JOBS)" \
 			$(VERBOSE_OPTION)
+
+# 该目标只展示模拟通过结果，不启动编译、仿真或覆盖率合并。
+fake_regression_cov:
+	@PYTHONUNBUFFERED=1 $(FAKE_REGRESSION_COV_MANAGER) \
+		--stages "$(REGRESSION_STAGES)" \
+		--output-root "$(FAKE_REGRESSION_COV_OUTPUT_ROOT)" \
+		--delay "$(FAKE_REGRESSION_COV_DELAY)" \
+		--expected-count "$(FAKE_REGRESSION_COV_EXPECTED_COUNT)" \
+		$(FAKE_REGRESSION_COV_PLAN_OPTION) \
+		$(FAKE_REGRESSION_COV_MIN_OPTION)

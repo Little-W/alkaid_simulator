@@ -50,6 +50,7 @@ SOC_HIER_GENERATOR = VERIF / "scripts/generate_owned_soc_hierarchy.py"
 SOC_HIER_TOP = "alkaid_soc_top"
 SOC_HIER_FILENAME = "owned_soc.cm_hier"
 SOC_HIER_AUDIT_FILENAME = "owned_soc_hierarchy.json"
+SOC_VERDI_HIER_FILENAME = "verdi_soc.cm_hier"
 SOC_IMPORT_AUDIT_FILENAME = "owned_soc_import_roots.json"
 SOC_REFERENCE = BUILD / "coverage/soc_reference"
 DIRECTED_CASE_MINIMUMS = {
@@ -146,6 +147,8 @@ RVC_RV64_MINIMUM = 7
 PERF_PROBE_MINIMUM = 20
 SOC_WAIVER_METRICS = ("line", "cond", "branch", "fsm", "tgl", "assert")
 SOC_WAIVER_METRIC_ARG = "+".join(SOC_WAIVER_METRICS)
+# 产品报告和 Verdi 还要显示功能覆盖组；功能覆盖组不属于排除列表。
+SOC_REPORT_METRIC_ARG = SOC_WAIVER_METRIC_ARG + "+group"
 
 # merge_all 使用固定的裸机程序清单。该清单直接保存在覆盖率合并程序中，不从可覆盖的构建变量推导，从而防止缩小后的开发矩阵被当作最终 p3、p4 和 p5 覆盖率输入；开发目标和聚焦测试不会启用这项完整性检查。
 PROGRAM_REGRESS_SCHEMA = "alkaid.program-regress.v1"
@@ -1871,6 +1874,7 @@ def generate_soc_hierarchy(vdb: Path, output: Path) -> tuple[Path, Path]:
 
     hierarchy = output / SOC_HIER_FILENAME
     audit = output / SOC_HIER_AUDIT_FILENAME
+    verdi_hierarchy = output / SOC_VERDI_HIER_FILENAME
     run(
         [
             sys.executable,
@@ -1881,11 +1885,13 @@ def generate_soc_hierarchy(vdb: Path, output: Path) -> tuple[Path, Path]:
             SOC_HIER_TOP,
             "--output",
             str(hierarchy),
+            "--verdi-output",
+            str(verdi_hierarchy),
             "--audit-report",
             str(audit),
         ]
     )
-    require_paths([hierarchy, audit])
+    require_paths([hierarchy, verdi_hierarchy, audit])
     return hierarchy, audit
 
 
@@ -1979,7 +1985,7 @@ def generate_soc_line_waiver(
             "-hier",
             str(hierarchy),
             "-metric",
-            SOC_WAIVER_METRIC_ARG,
+            SOC_REPORT_METRIC_ARG,
             "-elfilelist",
             str(elfilelist),
             "-excl_propagation",
@@ -2031,7 +2037,7 @@ def generate_soc_raw_report(
             "-hier",
             str(hierarchy),
             "-metric",
-            SOC_WAIVER_METRIC_ARG,
+            SOC_REPORT_METRIC_ARG,
             "-report",
             str(report),
             "-format",
@@ -2064,6 +2070,7 @@ def refresh_soc_waiver_only(
         ]
     )
     hierarchy, hierarchy_audit = generate_soc_hierarchy(union_vdb, output)
+    verdi_hierarchy = output / SOC_VERDI_HIER_FILENAME
     report = generate_soc_raw_report(union_vdb, output, hierarchy)
     design = inspect_soc_rtl_design(union_vdb)
     for scope, minimum in (
@@ -2110,6 +2117,7 @@ def refresh_soc_waiver_only(
             "design_source_file_count": design["source_file_count"],
             "report": str(report / "dashboard.txt"),
             "line_scope": str(hierarchy),
+            "verdi_hierarchy": str(verdi_hierarchy),
             "owned_hierarchy_audit": str(hierarchy_audit),
             "waiver_metrics": list(SOC_WAIVER_METRICS),
             "raw_coverage_adjustments": "none",
@@ -2684,6 +2692,7 @@ def main() -> int:
 
     union_vdb = mapped_vdb
     hierarchy, hierarchy_audit = generate_soc_hierarchy(union_vdb, output)
+    verdi_hierarchy = output / SOC_VERDI_HIER_FILENAME
     report = generate_soc_raw_report(union_vdb, output, hierarchy)
     require_paths([union_vdb])
     final_design = inspect_soc_rtl_design(union_vdb)
@@ -2848,6 +2857,7 @@ def main() -> int:
         "owned_system_import_roots": str(system_import_audit),
         "report": str(report / "dashboard.txt"),
         "line_scope": str(hierarchy),
+        "verdi_hierarchy": str(verdi_hierarchy),
         "owned_hierarchy_audit": str(hierarchy_audit),
         "waiver_metrics": list(SOC_WAIVER_METRICS),
         "raw_coverage_adjustments": "none",

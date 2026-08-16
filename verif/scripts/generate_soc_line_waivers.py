@@ -439,7 +439,7 @@ def canonical_module(module_name: str) -> str:
 def read_uncovered_lines(
     path: Path,
 ) -> tuple[set[tuple[str, int]], list[set[tuple[str, int]]]]:
-    """读取模块定义中计数为零的源码行。"""
+    """读取模块定义中仍有未命中对象的源码行。"""
 
     if not path.is_file():
         raise FileNotFoundError(path)
@@ -477,7 +477,9 @@ def read_uncovered_lines(
         if record_match is None:
             continue
         target = (current_module, int(record_match.group(1)))
-        if int(record_match.group(2)) == 0:
+        covered = int(record_match.group(2))
+        total = int(record_match.group(3))
+        if covered < total:
             targets.add(target)
             current_group.add(target)
         else:

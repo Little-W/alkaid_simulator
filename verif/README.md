@@ -168,7 +168,7 @@ make -f verif/Makefile run_case 3001 RUN_CASE_DRY_RUN=1
 make -f verif/Makefile run_regression
 ```
 
-p3、p4、p5 默认任务计划当前包含 1329 项，其中模块任务 111 项、访存配置任务 28 项、系统任务 276 项、程序任务 914 项。p3 包含 442 项，p4 包含 443 项，p5 包含 444 项；p4、p5 增加只适用于深流水的 load 提交编号程序，p5 还增加 LSU 热缓存与一级乒乓缓存组合。任务总数由 `regression_task_plan.py` 按当前配置文件逐项生成，不按顶层 Make 目标数估算。
+p3、p4、p5 默认功能任务计划当前包含 1299 项，其中模块任务 111 项、访存配置任务 28 项、系统任务 276 项、程序任务 884 项。p3 包含 432 项，p4 包含 433 项，p5 包含 434 项；p4、p5 增加只适用于深流水的 load 提交编号程序，p5 还增加 LSU 热缓存与一级乒乓缓存组合。任务总数由 `regression_task_plan.py` 按当前配置文件逐项生成，不按顶层 Make 目标数估算。
 
 ### 4.2 回归与覆盖率合并
 
@@ -178,7 +178,7 @@ p3、p4、p5 默认任务计划当前包含 1329 项，其中模块任务 111 �
 make -f verif/Makefile run_regression_cov
 ```
 
-p3、p4、p5 默认覆盖率任务计划当前包含 1339 项，在功能回归的 1329 项基础上增加三个 SoC 参考采集任务、三个 `merge_soc`、三个 multi 合并和一个 `merge_all`。全部任务通过后，三个 profile 分别生成 `merge_soc` 和原始 multi VDB；选择完整的 p3、p4、p5 时还生成 `merge_all`。
+p3、p4、p5 默认覆盖率任务计划当前包含 1309 项，在功能回归的 1299 项基础上增加三个 SoC 参考采集任务、三个 `merge_soc`、三个 multi 合并和一个 `merge_all`。全部任务通过后，三个 profile 分别生成 `merge_soc` 和原始 multi VDB；选择完整的 p3、p4、p5 时还生成 `merge_all`。
 
 ### 4.3 精简覆盖率回归
 
@@ -188,7 +188,7 @@ p3、p4、p5 默认覆盖率任务计划当前包含 1339 项，在功能回归�
 make -f verif/Makefile run_regression_cov_min PARALLEL_JOBS=$(nproc)
 ```
 
-p3、p4、p5 全选时，任务计划为 517 项，其中模块任务 111 项、访存配置任务 28 项、系统任务 150 项、程序任务 218 项、SoC 参考任务三项、单配置合并任务六项和跨配置合并任务一项。任务数量由当前配置生成；用例增减后，终端进度条和任务计划会采用新的实际数量。
+p3、p4、p5 全选时，任务计划为 523 项，其中模块任务 111 项、访存配置任务 28 项、系统任务 150 项、程序任务 221 项、SoC 参考任务三项、单配置合并任务六项和跨配置合并任务一项。任务数量由当前配置生成；用例增减后，终端进度条和任务计划会采用新的实际数量。
 
 精简结果使用 `build/verif/pipelines_cov_min/p3`、`p4`、`p5` 三个独立构建根，最终 VDB 写入 `build/verif/coverage/merge_all_min/pipeline_matrix.vdb`，不会覆盖完整回归结果。`merge_all_min` 不加载 waiver，仍要求动态自研 RTL 范围的 Total line、Total Module Definition line 与全部功能组实例达到 100%；精简组合未达到要求时必须补充覆盖率 case，不能降低检查值。
 
@@ -260,7 +260,7 @@ make -f verif/Makefile run_case p3/system/memory_path/m0_pingpong_stage2 p5/syst
 
 ### 6.1 merge_all
 
-`merge_all` 将 p3、p4、p5 的模块、系统、程序和参数配置 VDB 合并为 `build/verif/coverage/merge_all/pipeline_matrix.vdb`。该结果不加载 `.el`、`.elfilelist`、`-excl_propagation` 或 `-excl_strict`，不存在 waiver 使用空间。不同配置关闭的代码和其它未执行 RTL line 必须由适用配置或专用 coverage case 执行。最终要求动态自研 RTL 范围的 Total line、Total Module Definition line 和全部功能 group 实例均为 100%。
+`merge_all` 将 p3、p4、p5 的模块、系统、程序和参数配置 VDB 合并为 `build/verif/coverage/merge_all/pipeline_matrix.vdb`。该结果不加载 `.el`、`.elfilelist`、`-excl_propagation` 或 `-excl_strict`，不存在 waiver 使用空间。不同配置关闭的代码和其它未执行 RTL line 必须由适用配置或专用 coverage case 执行。最终要求动态自研 RTL 范围的 Total line、Total Module Definition line 和全部功能 group 实例均为 100%；报告同时必须保留 SCORE、condition、branch、toggle、FSM 和 assertion 的总计与 module-definition 统计，不能只查看 line。
 
 从仿真开始重新采集 p3、p4、p5 并合并：
 
@@ -272,7 +272,7 @@ make -f verif/Makefile merge_all REGRESSION_STAGES='3 4 5' PARALLEL_JOBS=$(nproc
 
 ### 6.2 merge_soc
 
-`merge_soc` 为每个 profile 生成产品 SoC 结果，只允许排除当前 profile 因参数固定而不可启用的代码对象。已启用且可由软件触发的代码、缺失验证、失败测试、整模块、整文件和功能 group 均不能排除。同一源码行存在 line、condition、branch、FSM、toggle 或 assertion 对象时，生成器为每种实际存在的对象生成独立排除记录；功能 group 不使用排除记录。应用合法记录后，产品 line 必须达到 100%。
+`merge_soc` 为每个 profile 生成产品 SoC 结果，只允许排除当前 profile 因参数固定而不可启用的代码对象。已启用且可由软件触发的代码、缺失验证、失败测试、整模块、整文件和功能 group 均不能排除。同一源码行存在 line、condition、branch、FSM、toggle 或 assertion 对象时，生成器为每种实际存在的对象生成独立排除记录；功能 group 不使用排除记录。应用合法记录后，产品 line 必须达到 100%，并在报告中同时查看 SCORE、condition、branch、toggle、FSM、assertion 和 group。URG 没有独立的 function 代码指标，本项目以 group 实例得分表示功能覆盖率。
 
 从仿真开始重新采集所选配置并生成产品结果：
 
@@ -289,7 +289,18 @@ make -f verif/Makefile merge-all-existing PARALLEL_JOBS=$(nproc)
 
 ## 7. Verdi
 
-所有 Verdi 目标同时打开 line、condition、branch、FSM、toggle、assertion 和 group，并使用 `build/verif/verdi_cov/vdCov.conf`。下列 7 个目标分别对应最终总库以及 p3、p4、p5 应用 waiver 前后的产品结果。
+所有 Verdi 目标同时打开 URG 支持的全部覆盖率指标：line、condition、branch、FSM、toggle、assertion 和 group，并使用 `build/verif/verdi_cov/vdCov.conf`。SCORE 是代码指标的汇总值，module-definition 摘要分别给出 line、condition、branch、FSM、toggle 和 assertion。URG 不提供独立的 function 代码指标，本项目把 group 实例得分作为功能覆盖率，不能用 SCORE 代替 group 结果。覆盖率检查继续使用 `owned_soc.cm_hier`，其中的模块声明用于检查当前参数下没有实例化的自研 RTL 定义；Verdi 单独使用 `verdi_soc.cm_hier`，该文件只选择 SoC 顶层实例树并去除外部外设 IP，因此代码层级只显示 SoC RTL，不显示模块 testbench 或独立模块定义。`perip_top` 属于 SoC RTL，仍保留在查看范围内。下列 7 个目标分别对应最终总库以及 p3、p4、p5 应用 waiver 前后的产品结果。
+
+| URG 指标 | 报告位置 | 说明 |
+| --- | --- | --- |
+| `SCORE` | `Total Coverage Summary`、`Total Module Definition Coverage Summary` | 代码指标汇总值，不代表功能组结果。 |
+| `LINE` | 两个代码摘要 | 语句行覆盖率；`merge_all` 和 `merge_soc` 的发布目标分别检查对应层次。 |
+| `COND` | 两个代码摘要 | 条件结果覆盖率。 |
+| `BRANCH` | 两个代码摘要 | 分支覆盖率。 |
+| `TOGGLE` | 两个代码摘要 | 触发器和信号翻转覆盖率。 |
+| `FSM` | 两个代码摘要 | 状态机状态和转移覆盖率。 |
+| `ASSERT` | 两个代码摘要 | 断言覆盖率。 |
+| `GROUP` | `Total Groups Coverage Summary`、`groups.txt` | 功能覆盖组及其实例得分；不使用 waiver。 |
 
 ```bash
 make -f verif/Makefile merge-all-verdi
@@ -301,17 +312,32 @@ make -f verif/Makefile merge-p5-soc-raw-verdi
 make -f verif/Makefile merge-p5-soc-verdi
 ```
 
-| Make 目标 | VDB | Waiver |
-| --- | --- | --- |
-| `merge-all-verdi` | `build/verif/coverage/merge_all/pipeline_matrix.vdb` | 不加载 |
-| `merge-p3-soc-raw-verdi` | `build/verif/pipelines/p3/coverage/module_system/module_system_union_rv32_single.vdb` | 不加载 |
-| `merge-p3-soc-verdi` | 同一 p3 VDB | 加载 p3 `soc_line_waivers.elfilelist` |
-| `merge-p4-soc-raw-verdi` | `build/verif/pipelines/p4/coverage/module_system/module_system_union_rv32_single.vdb` | 不加载 |
-| `merge-p4-soc-verdi` | 同一 p4 VDB | 加载 p4 `soc_line_waivers.elfilelist` |
-| `merge-p5-soc-raw-verdi` | `build/verif/pipelines/p5/coverage/module_system/module_system_union_rv32_single.vdb` | 不加载 |
-| `merge-p5-soc-verdi` | 同一 p5 VDB | 加载 p5 `soc_line_waivers.elfilelist` |
+| Make 目标 | VDB | Verdi 层级文件 | Waiver |
+| --- | --- | --- | --- |
+| `merge-all-verdi` | `build/verif/coverage/merge_all/pipeline_matrix.vdb` | `build/verif/coverage/merge_all/verdi_soc.cm_hier` | 不加载 |
+| `merge-p3-soc-raw-verdi` | `build/verif/pipelines/p3/coverage/module_system/module_system_union_rv32_single.vdb` | `build/verif/pipelines/p3/coverage/module_system/verdi_soc.cm_hier` | 不加载 |
+| `merge-p3-soc-verdi` | 同一 p3 VDB | 同一 p3 层级文件 | 加载 p3 `soc_line_waivers.elfilelist` |
+| `merge-p4-soc-raw-verdi` | `build/verif/pipelines/p4/coverage/module_system/module_system_union_rv32_single.vdb` | `build/verif/pipelines/p4/coverage/module_system/verdi_soc.cm_hier` | 不加载 |
+| `merge-p4-soc-verdi` | 同一 p4 VDB | 同一 p4 层级文件 | 加载 p4 `soc_line_waivers.elfilelist` |
+| `merge-p5-soc-raw-verdi` | `build/verif/pipelines/p5/coverage/module_system/module_system_union_rv32_single.vdb` | `build/verif/pipelines/p5/coverage/module_system/verdi_soc.cm_hier` | 不加载 |
+| `merge-p5-soc-verdi` | 同一 p5 VDB | 同一 p5 层级文件 | 加载 p5 `soc_line_waivers.elfilelist` |
 
-这 7 个目标读取正式完整回归目录。启动前必须确认对应 VDB、层次文件和 waiver 文件已经由当前 RTL 与验证程序生成；`merge-all-verdi` 不允许加载任何 waiver。
+这 7 个目标读取正式完整回归目录。启动时程序会依据对应 VDB 重建 `verdi_soc.cm_hier`；仍需先确认 VDB 已由当前 RTL 与验证程序生成，应用 waiver 的三个目标还需要对应 waiver 文件。`merge-all-verdi` 不允许加载任何 waiver。
+
+正式结果的文本报告位置如下：单 profile 未应用 waiver 的完整 metric 报告为 `build/verif/pipelines/pN/coverage/module_system/report/dashboard.txt`，应用 waiver 后的报告为同目录的 `report_waived/dashboard.txt`；`merge_all` 的完整代码摘要（SCORE、line、condition、branch、toggle、FSM、assertion）和 module-definition 摘要位于 `build/verif/coverage/merge_all/report_multi/dashboard.txt`，line 层次检查及 `modinfo.txt` 位于 `build/verif/coverage/merge_all/report_line/dashboard.txt`，功能组明细位于 `report_multi/groups.txt`。这些报告必须与对应 VDB、`verdi_soc.cm_hier`、manifest 和输入摘要来自同一次合并。
+
+当前已生成的精简 profile 结果位于 `build/verif/pipelines_cov_min/p{3,4,5}/coverage/module_system_min`。精简结果没有专用 Make Verdi 目标，使用下列命令打开 raw 和 after-waive VDB；两类命令均打开 line、condition、branch、FSM、toggle、assertion 和 group，after-waive 命令额外加载该 profile 的 `soc_line_waivers.elfilelist`。
+
+```bash
+MIN_ROOT=$PWD/build/verif/pipelines_cov_min
+MIN_METRICS='line+fsm+cond+tgl+branch+assert+group'
+$PWD/verif/scripts/run_verdi_cov.sh -cov -covdir "$MIN_ROOT/p3/coverage/module_system_min/module_system_union_rv32_single.vdb" -metric "$MIN_METRICS" -group ratio -hier "$MIN_ROOT/p3/coverage/module_system_min/verdi_soc.cm_hier"
+$PWD/verif/scripts/run_verdi_cov.sh -cov -covdir "$MIN_ROOT/p3/coverage/module_system_min/module_system_union_rv32_single.vdb" -metric "$MIN_METRICS" -group ratio -hier "$MIN_ROOT/p3/coverage/module_system_min/verdi_soc.cm_hier" -elfilelist "$MIN_ROOT/p3/coverage/module_system_min/soc_line_waivers.elfilelist" -excl_propagation -excl_strict
+$PWD/verif/scripts/run_verdi_cov.sh -cov -covdir "$MIN_ROOT/p4/coverage/module_system_min/module_system_union_rv32_single.vdb" -metric "$MIN_METRICS" -group ratio -hier "$MIN_ROOT/p4/coverage/module_system_min/verdi_soc.cm_hier"
+$PWD/verif/scripts/run_verdi_cov.sh -cov -covdir "$MIN_ROOT/p4/coverage/module_system_min/module_system_union_rv32_single.vdb" -metric "$MIN_METRICS" -group ratio -hier "$MIN_ROOT/p4/coverage/module_system_min/verdi_soc.cm_hier" -elfilelist "$MIN_ROOT/p4/coverage/module_system_min/soc_line_waivers.elfilelist" -excl_propagation -excl_strict
+$PWD/verif/scripts/run_verdi_cov.sh -cov -covdir "$MIN_ROOT/p5/coverage/module_system_min/module_system_union_rv32_single.vdb" -metric "$MIN_METRICS" -group ratio -hier "$MIN_ROOT/p5/coverage/module_system_min/verdi_soc.cm_hier"
+$PWD/verif/scripts/run_verdi_cov.sh -cov -covdir "$MIN_ROOT/p5/coverage/module_system_min/module_system_union_rv32_single.vdb" -metric "$MIN_METRICS" -group ratio -hier "$MIN_ROOT/p5/coverage/module_system_min/verdi_soc.cm_hier" -elfilelist "$MIN_ROOT/p5/coverage/module_system_min/soc_line_waivers.elfilelist" -excl_propagation -excl_strict
+```
 
 ## 8. 常用变量
 
@@ -353,11 +379,16 @@ make -f verif/Makefile merge-p5-soc-verdi
 | pN 产品结果清单 | `build/verif/pipelines/pN/coverage/module_system/manifest.json` |
 | pN multi 结果清单 | `build/verif/pipelines/pN/coverage/module_system/manifest_multi.json` |
 | 最终原始 VDB | `build/verif/coverage/merge_all/pipeline_matrix.vdb` |
-| 最终 line 报告 | `build/verif/coverage/merge_all/report_line/dashboard.txt` |
-| 最终功能覆盖报告 | `build/verif/coverage/merge_all/report_multi/dashboard.txt` |
+| 最终 line 层次检查报告 | `build/verif/coverage/merge_all/report_line/dashboard.txt` |
+| 最终全部代码指标与功能组报告 | `build/verif/coverage/merge_all/report_multi/dashboard.txt`、`groups.txt` |
 | 最终结果清单 | `build/verif/coverage/merge_all/manifest.json` |
 | 精简 pN 产品与 multi 结果 | `build/verif/pipelines_cov_min/pN/coverage/module_system_min` |
+| 精简 pN 产品 VDB | `build/verif/pipelines_cov_min/pN/coverage/module_system_min/module_system_union_rv32_single.vdb` |
+| 精简 pN raw dashboard | `build/verif/pipelines_cov_min/pN/coverage/module_system_min/report/dashboard.txt` |
+| 精简 pN after-waive dashboard | `build/verif/pipelines_cov_min/pN/coverage/module_system_min/report_waived/dashboard.txt` |
+| 精简 pN Verdi 层次文件 | `build/verif/pipelines_cov_min/pN/coverage/module_system_min/verdi_soc.cm_hier` |
+| 精简 pN 全部代码指标排除文件 | `build/verif/pipelines_cov_min/pN/coverage/module_system_min/soc_line_waivers.elfilelist` |
 | 精简最终原始 VDB | `build/verif/coverage/merge_all_min/pipeline_matrix.vdb` |
-| 精简最终 line 报告 | `build/verif/coverage/merge_all_min/report_line/dashboard.txt` |
-| 精简最终功能覆盖报告 | `build/verif/coverage/merge_all_min/report_multi/dashboard.txt` |
+| 精简最终 line 层次检查报告 | `build/verif/coverage/merge_all_min/report_line/dashboard.txt` |
+| 精简最终全部代码指标与功能组报告 | `build/verif/coverage/merge_all_min/report_multi/dashboard.txt`、`groups.txt` |
 | 精简最终结果清单 | `build/verif/coverage/merge_all_min/manifest.json` |
