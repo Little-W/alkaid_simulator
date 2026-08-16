@@ -1,0 +1,14 @@
++incdir+deps/hardware-level/src/alkaid/rtl/core
++incdir+verif/tb
+deps/hardware-level/src/alkaid/rtl/utils/gnrl_dff.sv
+deps/hardware-level/src/alkaid/rtl/utils/gnrl_ram_1r1w_async.sv
+deps/hardware-level/src/alkaid/rtl/utils/gnrl_ram_2r1w_async.sv
+deps/hardware-level/src/alkaid/rtl/utils/gnrl_ram_4r1w_async.sv
+deps/hardware-level/src/alkaid/rtl/core/rvc_decompressor.sv
+deps/hardware-level/src/alkaid/rtl/core/ifu_c_stream.sv
+deps/hardware-level/src/alkaid/rtl/core/ifu_axi_master.sv
+deps/hardware-level/src/alkaid/rtl/core/ifu_ifetch.sv
+deps/hardware-level/src/alkaid/rtl/core/ifu_pipe.sv
+deps/hardware-level/src/alkaid/rtl/core/enhanced_bpu.sv
+deps/hardware-level/src/alkaid/rtl/core/ifu.sv
+verif/tb/directed/ifu_enhanced_recovery_cov_tb.sv

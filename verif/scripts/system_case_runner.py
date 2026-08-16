@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""根据系统配置和文件清单直接编译或运行整核仿真。"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+from typing import Any
+
+from rtl_case_runner import (
+    COVERAGE_METRICS,
+    ROOT,
+    RUN_SIMV,
+    RtlCaseError,
+    collect_filelists,
+    remove_generated,
+    repository_path,
+    run_command,
+    validate_filelist,
+)
+
+
+DEFAULT_CONFIG = ROOT / "verif" / "tb_conf" / "system_case.json"
+RUN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+HEX_RE = re.compile(r"^(?:0x)?[0-9a-fA-F]+$")
+
+
+class SystemCaseError(RuntimeError):
+    """表示整核仿真配置或运行参数无效。"""
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=("validate", "compile", "run"))
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument("--build-root", type=Path, required=True)
+    parser.add_argument("--pipeline-stages", type=int, choices=(3, 4, 5), required=True)
+    parser.add_argument(
+        "--feature-set",
+        choices=("base", "bitmanip", "rv32_full", "rv64_full"),
+        default="base",
+    )
+    parser.add_argument("--precompiled", action="store_true")
+    parser.add_argument("--image-prefix", type=Path)
+    parser.add_argument("--tohost")
+    parser.add_argument("--run-name", default="alkaid_system")
+    parser.add_argument("--focus", default="alkaid_core_system_test")
+    parser.add_argument("--timeout-seconds", type=int, default=180)
+    parser.add_argument("--debug-arg", action="append", default=[])
+    return parser.parse_args()
+
+
+def read_config(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise SystemCaseError(f"无法读取系统配置 {path}: {error}") from error
+    if not isinstance(data, dict) or data.get("schema") != "alkaid.system-case.v1":
+        raise SystemCaseError(f"系统配置格式无效: {path}")
+    return data
+
+
+def expand(value: str, profile: int) -> str:
+    return value.replace("{profile}", str(profile))
+
+
+def config_digest(
+    config_path: Path,
+    filelist: Path,
+    sources: list[Path],
+    profile: int,
+    feature_set: str,
+) -> str:
+    digest = hashlib.sha256()
+    digest.update(f"profile={profile}\0feature={feature_set}\0".encode("utf-8"))
+    filelists = sorted(set(collect_filelists(filelist)))
+    for path in [config_path, *filelists, *sorted(set(sources))]:
+        digest.update(str(path.resolve().relative_to(ROOT)).encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def compile_system(
+    config: dict[str, Any],
+    *,
+    config_path: Path,
+    build_root: Path,
+    profile: int,
+    feature_set: str,
+) -> Path:
+    filelist_value = config.get("filelist")
+    top = config.get("top")
+    if not isinstance(filelist_value, str) or not isinstance(top, str):
+        raise SystemCaseError("系统配置必须提供 filelist 和 top")
+    filelist = repository_path(filelist_value, kind="文件清单")
+    sources = validate_filelist(filelist)
+    feature_defines = config.get("feature_defines")
+    if not isinstance(feature_defines, dict) or not isinstance(
+        feature_defines.get(feature_set), list
+    ):
+        raise SystemCaseError(f"系统配置缺少功能集合 {feature_set}")
+    system_build = build_root / "system"
+    system_build.mkdir(parents=True, exist_ok=True)
+    simv = system_build / "simv"
+    compile_vdb = system_build / "compile.vdb"
+    mdir = system_build / "vcs_simv.csrc"
+    for path in (
+        simv,
+        compile_vdb,
+        mdir,
+        system_build / "compile_manifest.json",
+    ):
+        remove_generated(path, build_root)
+    mdir.mkdir(parents=True, exist_ok=True)
+    command = [
+        "vcs",
+        "-full64",
+        "-sverilog",
+        "-timescale=1ns/1ps",
+        "-debug_access+all",
+        "+vcs+lic+wait",
+        "-cm",
+        str(config.get("coverage_metrics", COVERAGE_METRICS)),
+        "-cm_instr",
+        "strict_check",
+        f"-Mdir={mdir}",
+        "-cm_dir",
+        str(compile_vdb),
+        "-l",
+        str(system_build / "compile.log"),
+    ]
+    compile_args = config.get("compile_args", [])
+    defines = config.get("defines", [])
+    if not isinstance(compile_args, list) or not all(isinstance(item, str) for item in compile_args):
+        raise SystemCaseError("compile_args 必须是字符串数组")
+    if not isinstance(defines, list) or not all(isinstance(item, str) for item in defines):
+        raise SystemCaseError("defines 必须是字符串数组")
+    command.extend(compile_args)
+    command.extend("+define+" + expand(item, profile) for item in defines)
+    command.extend("+define+" + item for item in feature_defines[feature_set])
+    command.extend(["-f", str(filelist), "-top", top, "-o", str(simv)])
+    run_command(command, cwd=ROOT, log_path=system_build / "compile_driver.log")
+    input_digest = config_digest(config_path, filelist, sources, profile, feature_set)
+    manifest = {
+        "schema": "alkaid.system-compile.v1",
+        "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        "status": "PASS",
+        "pipeline_stages": profile,
+        "feature_set": feature_set,
+        "config": str(config_path),
+        "filelist": str(filelist),
+        "top": top,
+        "source_count": len(set(sources)),
+        "input_sha256": input_digest,
+        "simv": str(simv),
+        "compile_vdb": str(compile_vdb),
+    }
+    (system_build / "compile_manifest.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return simv
+
+
+def require_precompiled(
+    config: dict[str, Any],
+    *,
+    config_path: Path,
+    build_root: Path,
+    profile: int,
+    feature_set: str,
+) -> Path:
+    system_build = build_root / "system"
+    manifest_path = system_build / "compile_manifest.json"
+    simv = system_build / "simv"
+    if not manifest_path.is_file() or not simv.is_file():
+        raise SystemCaseError(
+            f"预编译整核仿真器不存在: {manifest_path}; 请先执行 compile"
+        )
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("status") != "PASS":
+        raise SystemCaseError(f"预编译清单不是通过状态: {manifest_path}")
+    if manifest.get("pipeline_stages") != profile or manifest.get("feature_set") != feature_set:
+        raise SystemCaseError(f"预编译清单的流水线配置或功能集合不匹配: {manifest_path}")
+    filelist = repository_path(str(config["filelist"]), kind="文件清单")
+    sources = validate_filelist(filelist)
+    expected_digest = config_digest(config_path, filelist, sources, profile, feature_set)
+    if manifest.get("input_sha256") != expected_digest:
+        raise SystemCaseError(f"预编译清单的源码摘要已失效: {manifest_path}")
+    return simv
+
+
+def run_system(args: argparse.Namespace, config: dict[str, Any], config_path: Path) -> Path:
+    if args.image_prefix is None or args.tohost is None:
+        raise SystemCaseError("run 必须提供 --image-prefix 和 --tohost")
+    if not RUN_NAME_RE.fullmatch(args.run_name):
+        raise SystemCaseError("--run-name 只能包含字母、数字、点、下划线和连字符")
+    if not HEX_RE.fullmatch(args.tohost):
+        raise SystemCaseError("--tohost 必须是十六进制地址")
+    if args.timeout_seconds <= 0:
+        raise SystemCaseError("--timeout-seconds 必须是正整数")
+    build_root = args.build_root.resolve()
+    simv = (
+        require_precompiled(
+            config,
+            config_path=config_path,
+            build_root=build_root,
+            profile=args.pipeline_stages,
+            feature_set=args.feature_set,
+        )
+        if args.precompiled
+        else compile_system(
+            config,
+            config_path=config_path,
+            build_root=build_root,
+            profile=args.pipeline_stages,
+            feature_set=args.feature_set,
+        )
+    )
+    image_prefix = args.image_prefix.resolve()
+    for suffix in ("_itcm.verilog", "_dtcm.verilog"):
+        image = Path(str(image_prefix) + suffix)
+        if not image.is_file():
+            raise SystemCaseError(f"程序镜像不存在: {image}")
+    run_dir = build_root / "system" / "runs" / args.run_name
+    run_dir.mkdir(parents=True, exist_ok=True)
+    test_vdb = run_dir / "test.vdb"
+    remove_generated(test_vdb, build_root)
+    debug_args = args.debug_arg or ["+commit_dbg", "+mem_write_dbg"]
+    if not all(isinstance(item, str) and item.startswith("+") for item in debug_args):
+        raise SystemCaseError("--debug-arg 必须使用加号开头的仿真参数")
+    command = [
+        "timeout",
+        "--foreground",
+        str(args.timeout_seconds),
+        str(RUN_SIMV),
+        str(simv),
+        f"+SYSTEM_FOCUS={args.focus}",
+        f"+itcm_init={image_prefix}",
+        f"+tohost_addr={args.tohost.removeprefix('0x')}",
+        *debug_args,
+        "+ntb_random_seed=1",
+        "-cm",
+        str(config.get("coverage_metrics", COVERAGE_METRICS)),
+        "-cm_name",
+        args.run_name,
+        "-cm_dir",
+        str(test_vdb),
+        "-l",
+        str(run_dir / "run.log"),
+        "-no_save",
+    ]
+    run_command(command, cwd=run_dir, log_path=run_dir / "driver.log")
+    run_log = run_dir / "run.log"
+    text = run_log.read_text(encoding="utf-8", errors="replace")
+    failures = []
+    if "RISCV_DV_TOHOST PASS" not in text:
+        failures.append("缺少 RISCV_DV_TOHOST PASS")
+    if "SYSTEM_CHECK_PASS" not in text:
+        failures.append("缺少 SYSTEM_CHECK_PASS")
+    if "SYSTEM_CHECK_FAIL" in text:
+        failures.append("出现 SYSTEM_CHECK_FAIL")
+    if "PC stuck detection" in text:
+        failures.append("程序计数器停止变化")
+    if failures:
+        raise SystemCaseError(f"{run_log}: " + "，".join(failures))
+    return test_vdb
+
+
+def main() -> int:
+    args = parse_args()
+    config_path = args.config.resolve()
+    try:
+        config_path.relative_to(ROOT)
+        config = read_config(config_path)
+        build_root = args.build_root.resolve()
+        build_root.mkdir(parents=True, exist_ok=True)
+        if args.action == "validate":
+            filelist_value = config.get("filelist")
+            if not isinstance(filelist_value, str):
+                raise SystemCaseError("系统配置必须提供 filelist")
+            filelist = repository_path(filelist_value, kind="文件清单")
+            sources = validate_filelist(filelist)
+            feature_defines = config.get("feature_defines")
+            if not isinstance(feature_defines, dict) or not isinstance(
+                feature_defines.get(args.feature_set), list
+            ):
+                raise SystemCaseError(f"系统配置缺少功能集合 {args.feature_set}")
+            print(
+                f"PASS: system config p{args.pipeline_stages} "
+                f"feature={args.feature_set} sources={len(set(sources))}"
+            )
+        elif args.action == "compile":
+            compile_system(
+                config,
+                config_path=config_path,
+                build_root=build_root,
+                profile=args.pipeline_stages,
+                feature_set=args.feature_set,
+            )
+            print(f"PASS: system compile p{args.pipeline_stages} feature={args.feature_set}")
+        else:
+            vdb = run_system(args, config, config_path)
+            print(f"PASS: system run p{args.pipeline_stages} vdb={vdb}")
+        return 0
+    except (OSError, RtlCaseError, SystemCaseError, json.JSONDecodeError) as error:
+        print(f"FAIL: system {args.action}: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

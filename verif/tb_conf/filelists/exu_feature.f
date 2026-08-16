@@ -1,0 +1,13 @@
++incdir+deps/hardware-level/src/alkaid/rtl/core
+deps/hardware-level/src/alkaid/rtl/utils/gnrl_dff.sv
+deps/hardware-level/src/alkaid/rtl/core/mul.sv
+deps/hardware-level/src/alkaid/rtl/core/div.sv
+deps/hardware-level/src/alkaid/rtl/core/exu_bypass_bank.sv
+deps/hardware-level/src/alkaid/rtl/core/exu_alu.sv
+deps/hardware-level/src/alkaid/rtl/core/exu_bru.sv
+deps/hardware-level/src/alkaid/rtl/core/exu_csr_unit.sv
+deps/hardware-level/src/alkaid/rtl/core/exu_lsu.sv
+deps/hardware-level/src/alkaid/rtl/core/exu_mul.sv
+deps/hardware-level/src/alkaid/rtl/core/exu_div.sv
+deps/hardware-level/src/alkaid/rtl/core/exu.sv
+verif/tb/special/exu_feature_tb.sv

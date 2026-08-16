@@ -1,0 +1,9 @@
++incdir+deps/hardware-level/src/alkaid/rtl/core
++incdir+verif/tb
+deps/hardware-level/src/alkaid/rtl/core/hot_cache_pending_match.sv
+deps/hardware-level/src/alkaid/rtl/core/hdu.sv
+deps/hardware-level/src/alkaid/rtl/core/agu.sv
+deps/hardware-level/src/alkaid/rtl/core/dispatch_logic.sv
+deps/hardware-level/src/alkaid/rtl/core/dispatch_pipe.sv
+deps/hardware-level/src/alkaid/rtl/core/dispatch.sv
+verif/tb/directed/dispatch_cov_tb.sv

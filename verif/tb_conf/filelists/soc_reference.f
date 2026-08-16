@@ -1,0 +1,1 @@
+-f verif/tb_conf/filelists/owned_rtl.f

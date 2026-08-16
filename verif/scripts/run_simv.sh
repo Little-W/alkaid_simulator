@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# VCS is invoked through the host-side tool wrapper, but the linked simv needs
-# the Synopsys runtime libraries inside the tool container.  This is the only
-# regression helper that enters the container.
+# VCS 由主机工具入口调用，但生成的 simv 依赖工具容器中的 Synopsys 运行库。
+# 验证程序只能通过本脚本进入工具容器执行 simv。
 
 if [[ $# -lt 1 ]]; then
     echo "usage: $0 <simv> [simv arguments...]" >&2

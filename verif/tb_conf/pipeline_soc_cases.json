@@ -1,0 +1,24 @@
+{
+  "schema": "alkaid.verification-case-registry.v1",
+  "suite": "soc",
+  "description": "片上系统参考覆盖率用例。",
+  "default_profiles": [3, 4, 5],
+  "diagnostic_vdbs_only": true,
+  "cases": [
+    {
+      "id": "soc/reference",
+      "category": "soc.reference",
+      "description": "展开完整片上系统并生成当前流水线配置的参考覆盖率数据库。",
+      "profiles": [3, 4, 5],
+      "backend": {
+        "type": "rtl_case",
+        "tool": "vcs",
+        "filelist": "verif/tb_conf/filelists/soc_reference.f",
+        "top": "alkaid_soc_top",
+        "coverage_name": "soc_reference",
+        "compile_args": ["-suppress=TFIPC"],
+        "defines": ["XLEN=32","PIPELINE_STAGES={profile}","ENABLE_C=0","ENABLE_A=0","ENABLE_ZBA=0","ENABLE_ZBB=0","ENABLE_ZBS=0","ENABLE_ZBC=0","ENABLE_MISALIGNED_DATA=0","ENABLE_LSU_HOT_CACHE=0","LSU_HOT_CACHE_DEPTH=2","LSU_HOT_CACHE_WAYS=1","INIT_ITCM=0","INIT_DTCM=0","BPU_BHT_ENTRIES=32","ENABLE_BPU_LOOP_PRED=1","BPU_LOOP_ENTRIES=8","BPU_LOOP_TAG_WIDTH=10","BPU_LOOP_COUNT_WIDTH=5","ENABLE_BPU_CORR_PRED=1","BPU_CORR_HISTORY_ENTRIES=32","BPU_CORR_HISTORY_BITS=2","BPU_CORR_PHT_ENTRIES=128","BPU_JALR_ENTRIES=8","BPU_RAS_DEPTH=2","ENABLE_BPU_ENHANCED=0","ENABLE_BPU_TAGE=0","BPU_BTB_SETS=128","BPU_GSHARE_ENTRIES=256","BPU_GHR_BITS=2","BPU_ENH_RAS_DEPTH=2","BPU_TAGE_TABLES=4","BPU_TAGE_ENTRIES=128","BPU_TAGE_TAG_WIDTH=7","BPU_TAGE_HIST0=4","BPU_TAGE_HIST1=8","BPU_TAGE_HIST2=12","BPU_TAGE_HIST3=16","ENABLE_UART_SIM"]
+      }
+    }
+  ]
+}
