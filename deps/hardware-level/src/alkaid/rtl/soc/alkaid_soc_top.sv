@@ -335,10 +335,10 @@ module alkaid_soc_top #(
     // 浅流水的跳转地址修正开销不足以抵消该损失，性能配置通过 ENABLE_BPU_ENHANCED 显式选择增强预测器
     localparam bit USE_LEGACY_BPU =
         (ENABLE_LSU_HOT_CACHE || !ENABLE_BPU_ENHANCED);
-    // DCache 命中数据由本地存储阵列在一个周期后返回，未命中仍使用普通 LSU 完成路径
-    // M1 乒乓缓冲关闭或 DCache 启用时，core_top 才允许 LSU 申请一拍读取提前完成
+    // 只有无 DCache、无 M1 ping-pong 的直通 DTCM 响应时延固定为一拍。
+    // 缓存命中/未命中及 ping-pong 都会使 AR 到 R 的延迟可变，必须走普通完成路径。
     localparam bit USE_DTCM_LOAD_LOOKAHEAD =
-        (M1_AXI_PINGPONG_STAGES == 0) || ENABLE_DCACHE;
+        !ENABLE_DCACHE && (M1_AXI_PINGPONG_STAGES == 0);
     // 处理器核仅连接标准 M0/M1 AXI-Lite 端口，外部性能功能不会侵入核心接口
     core_top #(
         .PIPELINE_STAGES       (PIPELINE_STAGES),

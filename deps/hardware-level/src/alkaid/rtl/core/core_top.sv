@@ -41,7 +41,7 @@ module core_top #(
     parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
     // 固定一拍 DTCM 完成预测仅在 M1 直达本地存储器时有效
     // 启用互连缓存或乒乓寄存级后，读返回延迟不再固定，模块改用普通 LSU 完成路径
-    parameter bit ENABLE_DTCM_LOAD_LOOKAHEAD = 1'b1,
+    parameter bit ENABLE_DTCM_LOAD_LOOKAHEAD = 1'b0,
     // 紧凑默认配置在 EXU 解析分支并省略遗留预测器；需要遗留 BPU 的配置仍可显式覆盖该参数
     parameter bit ENABLE_BPU_LEGACY      = ENABLE_LSU_HOT_CACHE,
     parameter int LSU_HOT_CACHE_DEPTH    = 2,
@@ -1056,6 +1056,7 @@ module core_top #(
         .ENABLE_A              (ENABLE_A),
         .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
         .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
+        .ENABLE_DTCM_LOAD_LOOKAHEAD(ENABLE_DTCM_LOAD_LOOKAHEAD),
         .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH),
         .LSU_HOT_CACHE_WAYS    (LSU_HOT_CACHE_WAYS),
         .ENABLE_BPU_LEGACY     (ENABLE_BPU_LEGACY),

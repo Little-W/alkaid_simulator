@@ -48,7 +48,10 @@ module exu_lsu #(
     parameter bit COMPACT_STAGE3_WADDR   = 1'b0,
     // PIPELINE_STAGES 选择流水级数，并保留原有位置参数顺序
     parameter int PIPELINE_STAGES        = 5,
-    parameter bit ENABLE_BPU_ENHANCED    = 1'b0
+    parameter bit ENABLE_BPU_ENHANCED    = 1'b0,
+    // 仅当上游明确保证 M1 为固定一拍直通 DTCM 时，AR 握手可预告下一拍完成。
+    // 缓存或 ping-pong 插入可变响应延迟，必须关闭该路径。
+    parameter bit ENABLE_DTCM_LOAD_LOOKAHEAD = 1'b0
 ) (
     input wire clk,   // 时钟输入
     input wire rst_n,
@@ -939,9 +942,20 @@ module exu_lsu #(
     wire read_fifo_wr_en;
     wire read_fifo_rd_en;
 
-    // Cache 与 LSU 仅使用标准 AXI-Lite AR/R 握手，删除非标准命中旁带后
-    // 普通读完成统一由 M_AXI_RVALID 驱动，旧提前旁路接口固定为无效
-    assign reg_dtcm_bypass_lookahead_valid_o = 1'b0;
+    // 直通 DTCM 在 AR 握手后一拍返回；提前登记完成所有权，避免相关指令
+    // 再等待一个 RVALID 可见周期。该常量参数由 SoC 的实际 M1 拓扑限定。
+    wire dtcm_read_issue =
+        ENABLE_DTCM_LOAD_LOOKAHEAD &&
+        effective_ticket_valid_i &&
+        normal_arvalid && M_AXI_ARREADY &&
+        (effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
+         HOT_CACHE_DTCM_TAG) &&
+        !read_issue_split_first &&
+        !read_issue_split_second &&
+        (read_fifo_empty ||
+         ((read_fifo_count == {{(FIFO_CNT_WIDTH-1){1'b0}}, 1'b1}) &&
+          normal_read_response));
+    assign reg_dtcm_bypass_lookahead_valid_o     = dtcm_read_issue;
     assign reg_dtcm_bypass_lookahead_commit_id_o = effective_commit_id_i;
 
     // 写请求FIFO操作
