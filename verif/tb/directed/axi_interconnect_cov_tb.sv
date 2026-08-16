@@ -126,10 +126,26 @@ module axi_interconnect_cov_tb #(
     logic [31:0] t_aw_count [0:TARGETS-1];
     logic [31:0] t_w_count [0:TARGETS-1];
 
+    // 专项次序检查允许每个从设备保存多笔请求，并在全部请求进入互连后统一开放响应。
+    // 这样可以直接检查 DMEM、APB、DMEM 请求的读数据、写数据和写响应次序。
+    localparam int ORDER_QUEUE_DEPTH = 4;
+    logic order_test_mode;
+    logic order_read_response_release;
+    logic order_write_response_release;
+    logic [31:0] t_order_ar_queue [0:TARGETS-1][0:ORDER_QUEUE_DEPTH-1];
+    logic [1:0] t_order_ar_write_pointer [0:TARGETS-1];
+    logic [1:0] t_order_ar_read_pointer [0:TARGETS-1];
+    logic [2:0] t_order_ar_pending [0:TARGETS-1];
+    logic [2:0] t_order_aw_pending [0:TARGETS-1];
+    logic [2:0] t_order_w_pending [0:TARGETS-1];
+    integer order_w_sequence_count;
+    integer order_w_target [0:4];
+    logic [31:0] order_w_data [0:4];
+
     for (genvar target = 0; target < TARGETS; target = target + 1) begin : gen_target_ready
-        assign t_awready[target] = !t_bvalid[target];
-        assign t_wready[target] = !t_bvalid[target];
-        assign t_arready[target] = !t_rvalid[target];
+        assign t_awready[target] = order_test_mode ? 1'b1 : !t_bvalid[target];
+        assign t_wready[target] = order_test_mode ? 1'b1 : !t_bvalid[target];
+        assign t_arready[target] = order_test_mode ? 1'b1 : !t_rvalid[target];
     end
 
     // 每个从设备允许 AW 和 W 以任意次序到达，并保持 B 和 R 响应直至互连接受。
@@ -141,6 +157,7 @@ module axi_interconnect_cov_tb #(
             t_rvalid <= '0;
             t_aw_seen <= '0;
             t_w_seen <= '0;
+            order_w_sequence_count <= 0;
             for (target_i = 0; target_i < TARGETS; target_i = target_i + 1) begin
                 t_bresp[target_i] <= 2'b00;
                 t_rdata[target_i] <= '0;
@@ -148,38 +165,105 @@ module axi_interconnect_cov_tb #(
                 t_ar_count[target_i] <= '0;
                 t_aw_count[target_i] <= '0;
                 t_w_count[target_i] <= '0;
+                t_order_ar_write_pointer[target_i] <= '0;
+                t_order_ar_read_pointer[target_i] <= '0;
+                t_order_ar_pending[target_i] <= '0;
+                t_order_aw_pending[target_i] <= '0;
+                t_order_w_pending[target_i] <= '0;
             end
         end else begin
-            for (target_i = 0; target_i < TARGETS; target_i = target_i + 1) begin
-                if (t_bvalid[target_i] && t_bready[target_i]) begin
-                    t_bvalid[target_i] <= 1'b0;
-                    t_aw_seen[target_i] <= 1'b0;
-                    t_w_seen[target_i] <= 1'b0;
+            if (order_test_mode) begin
+                for (target_i = 0; target_i < TARGETS; target_i = target_i + 1) begin
+                    if (t_bvalid[target_i] && t_bready[target_i]) begin
+                        t_bvalid[target_i] <= 1'b0;
+                    end
+                    if (t_awvalid[target_i] && t_awready[target_i]) begin
+                        t_order_aw_pending[target_i] <=
+                            t_order_aw_pending[target_i] + 1'b1;
+                        t_aw_count[target_i] <= t_aw_count[target_i] + 1'b1;
+                    end
+                    if (t_wvalid[target_i] && t_wready[target_i]) begin
+                        t_order_w_pending[target_i] <=
+                            t_order_w_pending[target_i] + 1'b1;
+                        t_w_count[target_i] <= t_w_count[target_i] + 1'b1;
+                        if (order_w_sequence_count < 5) begin
+                            order_w_target[order_w_sequence_count] <= target_i;
+                            order_w_data[order_w_sequence_count] <= t_wdata[target_i];
+                            order_w_sequence_count <= order_w_sequence_count + 1;
+                        end
+                    end
+                    if (!t_bvalid[target_i] && order_write_response_release &&
+                        (t_order_aw_pending[target_i] != 0) &&
+                        (t_order_w_pending[target_i] != 0)) begin
+                        t_bvalid[target_i] <= 1'b1;
+                        t_bresp[target_i] <=
+                            t_error_write[target_i] ? 2'b10 : 2'b00;
+                        t_order_aw_pending[target_i] <=
+                            t_order_aw_pending[target_i] - 1'b1;
+                        t_order_w_pending[target_i] <=
+                            t_order_w_pending[target_i] - 1'b1;
+                    end
+                    if (t_rvalid[target_i] && t_rready[target_i]) begin
+                        t_rvalid[target_i] <= 1'b0;
+                    end
+                    if (t_arvalid[target_i] && t_arready[target_i]) begin
+                        t_order_ar_queue[target_i]
+                            [t_order_ar_write_pointer[target_i]] <= t_araddr[target_i];
+                        t_order_ar_write_pointer[target_i] <=
+                            t_order_ar_write_pointer[target_i] + 1'b1;
+                        t_order_ar_pending[target_i] <=
+                            t_order_ar_pending[target_i] + 1'b1;
+                        t_ar_count[target_i] <= t_ar_count[target_i] + 1'b1;
+                    end
+                    if (!t_rvalid[target_i] && order_read_response_release &&
+                        (t_order_ar_pending[target_i] != 0)) begin
+                        t_rvalid[target_i] <= 1'b1;
+                        t_rdata[target_i] <= target_tag(target_i) ^
+                            t_order_ar_queue[target_i]
+                                [t_order_ar_read_pointer[target_i]];
+                        t_rresp[target_i] <=
+                            t_error_read[target_i] ? 2'b10 : 2'b00;
+                        t_order_ar_read_pointer[target_i] <=
+                            t_order_ar_read_pointer[target_i] + 1'b1;
+                        t_order_ar_pending[target_i] <=
+                            t_order_ar_pending[target_i] - 1'b1;
+                    end
                 end
-                if (t_awvalid[target_i] && t_awready[target_i]) begin
-                    t_aw_seen[target_i] <= 1'b1;
-                    t_aw_count[target_i] <= t_aw_count[target_i] + 1'b1;
-                end
-                if (t_wvalid[target_i] && t_wready[target_i]) begin
-                    t_w_seen[target_i] <= 1'b1;
-                    t_w_count[target_i] <= t_w_count[target_i] + 1'b1;
-                end
-                if (!t_bvalid[target_i] &&
-                    (t_aw_seen[target_i] ||
-                     (t_awvalid[target_i] && t_awready[target_i])) &&
-                    (t_w_seen[target_i] ||
-                     (t_wvalid[target_i] && t_wready[target_i]))) begin
-                    t_bvalid[target_i] <= 1'b1;
-                    t_bresp[target_i] <= t_error_write[target_i] ? 2'b10 : 2'b00;
-                end
-                if (t_rvalid[target_i] && t_rready[target_i]) begin
-                    t_rvalid[target_i] <= 1'b0;
-                end
-                if (t_arvalid[target_i] && t_arready[target_i]) begin
-                    t_rvalid[target_i] <= 1'b1;
-                    t_rdata[target_i] <= target_tag(target_i) ^ t_araddr[target_i];
-                    t_rresp[target_i] <= t_error_read[target_i] ? 2'b10 : 2'b00;
-                    t_ar_count[target_i] <= t_ar_count[target_i] + 1'b1;
+            end else begin
+                for (target_i = 0; target_i < TARGETS; target_i = target_i + 1) begin
+                    if (t_bvalid[target_i] && t_bready[target_i]) begin
+                        t_bvalid[target_i] <= 1'b0;
+                        t_aw_seen[target_i] <= 1'b0;
+                        t_w_seen[target_i] <= 1'b0;
+                    end
+                    if (t_awvalid[target_i] && t_awready[target_i]) begin
+                        t_aw_seen[target_i] <= 1'b1;
+                        t_aw_count[target_i] <= t_aw_count[target_i] + 1'b1;
+                    end
+                    if (t_wvalid[target_i] && t_wready[target_i]) begin
+                        t_w_seen[target_i] <= 1'b1;
+                        t_w_count[target_i] <= t_w_count[target_i] + 1'b1;
+                    end
+                    if (!t_bvalid[target_i] &&
+                        (t_aw_seen[target_i] ||
+                         (t_awvalid[target_i] && t_awready[target_i])) &&
+                        (t_w_seen[target_i] ||
+                         (t_wvalid[target_i] && t_wready[target_i]))) begin
+                        t_bvalid[target_i] <= 1'b1;
+                        t_bresp[target_i] <=
+                            t_error_write[target_i] ? 2'b10 : 2'b00;
+                    end
+                    if (t_rvalid[target_i] && t_rready[target_i]) begin
+                        t_rvalid[target_i] <= 1'b0;
+                    end
+                    if (t_arvalid[target_i] && t_arready[target_i]) begin
+                        t_rvalid[target_i] <= 1'b1;
+                        t_rdata[target_i] <=
+                            target_tag(target_i) ^ t_araddr[target_i];
+                        t_rresp[target_i] <=
+                            t_error_read[target_i] ? 2'b10 : 2'b00;
+                        t_ar_count[target_i] <= t_ar_count[target_i] + 1'b1;
+                    end
                 end
             end
         end
@@ -533,12 +617,11 @@ module axi_interconnect_cov_tb #(
             m1_arprot = 3'b000;
             m1_arvalid = 1'b1;
             cycles = 0;
-            while (!m1_arready) begin
+            do begin
                 @(posedge clk);
                 cycles++;
                 if (cycles > 80) $fatal(1, "timeout issuing direct M1 read");
-            end
-            @(posedge clk);
+            end while (!m1_arready);
             @(negedge clk);
             m1_arvalid = 1'b0;
         end
@@ -622,34 +705,290 @@ module axi_interconnect_cov_tb #(
             m1_awprot = 3'b000;
             m1_awvalid = 1'b1;
             cycles = 0;
-            while (!m1_awready) begin
+            do begin
                 @(posedge clk);
                 cycles++;
                 if (cycles > 80) $fatal(1, "timeout issuing direct AW-only request");
-            end
-            @(posedge clk);
+            end while (!m1_awready);
             @(negedge clk);
             m1_awvalid = 1'b0;
         end
     endtask
 
+    task automatic m1_issue_w_only(input logic [31:0] data);
+        int cycles;
+        begin
+            @(negedge clk);
+            m1_wdata = data;
+            m1_wstrb = 4'hf;
+            m1_wvalid = 1'b1;
+            cycles = 0;
+            do begin
+                @(posedge clk);
+                cycles++;
+                if (cycles > 80) begin
+                    $fatal(1, "timeout issuing M1 W-only request");
+                end
+            end while (!m1_wready);
+            @(negedge clk);
+            m1_wvalid = 1'b0;
+        end
+    endtask
+
+    task automatic m1_drain_order_read(
+        input logic [31:0] expected_data,
+        input logic [1:0] expected_resp
+    );
+        int cycles;
+        begin
+            cycles = 0;
+            while (!m1_rvalid) begin
+                @(posedge clk);
+                cycles++;
+                if (cycles > 160) begin
+                    $fatal(1, "timeout draining M1 ordered read response");
+                end
+            end
+            @(negedge clk);
+            check32("M1 ordered read data", expected_data, m1_rdata);
+            check2("M1 ordered read response", expected_resp, m1_rresp);
+            m1_rready = 1'b1;
+            @(posedge clk);
+            @(negedge clk);
+            m1_rready = 1'b0;
+        end
+    endtask
+
+    task automatic m1_drain_order_write(input logic [1:0] expected_resp);
+        int cycles;
+        begin
+            cycles = 0;
+            while (!m1_bvalid) begin
+                @(posedge clk);
+                cycles++;
+                if (cycles > 160) begin
+                    $fatal(1, "timeout draining M1 ordered write response");
+                end
+            end
+            @(negedge clk);
+            check2("M1 ordered write response", expected_resp, m1_bresp);
+            m1_bready = 1'b1;
+            @(posedge clk);
+            @(negedge clk);
+            m1_bready = 1'b0;
+        end
+    endtask
+
+    task automatic release_same_target_read_responses;
+        int cycles;
+        begin
+            cycles = 0;
+            while ((t_ar_count[DMEM_T] < 2) && (cycles < 30)) begin
+                @(posedge clk);
+                cycles++;
+            end
+            check32("two pending DMEM read addresses",
+                    32'd2, t_ar_count[DMEM_T]);
+            check32("no APB read address during DMEM read burst",
+                    32'd0, t_ar_count[APB_T]);
+            @(negedge clk);
+            order_read_response_release = 1'b1;
+        end
+    endtask
+
+    task automatic release_same_target_write_responses;
+        int cycles;
+        begin
+            cycles = 0;
+            while (((t_aw_count[DMEM_T] < 2) ||
+                    (t_w_count[DMEM_T] < 2)) && (cycles < 40)) begin
+                @(posedge clk);
+                cycles++;
+            end
+            check32("two pending DMEM write addresses",
+                    32'd2, t_aw_count[DMEM_T]);
+            check32("two DMEM write data transfers",
+                    32'd2, t_w_count[DMEM_T]);
+            check32("no APB write address during DMEM write burst",
+                    32'd0, t_aw_count[APB_T]);
+            @(negedge clk);
+            order_write_response_release = 1'b1;
+        end
+    endtask
+
+    task automatic release_ordered_read_responses;
+        int cycles;
+        begin
+            cycles = 0;
+            while ((t_ar_count[DMEM_T] < 3) && (cycles < 30)) begin
+                @(posedge clk);
+                cycles++;
+            end
+            if (t_ar_count[DMEM_T] < 3) begin
+                $fatal(1, "timeout waiting for first DMEM read address");
+            end
+            repeat (12) @(posedge clk);
+            check32("APB read address blocked by pending DMEM read",
+                    32'd0, t_ar_count[APB_T]);
+            @(negedge clk);
+            order_read_response_release = 1'b1;
+        end
+    endtask
+
+    task automatic release_ordered_write_responses;
+        int cycles;
+        begin
+            cycles = 0;
+            while ((t_aw_count[DMEM_T] < 3) && (cycles < 30)) begin
+                @(posedge clk);
+                cycles++;
+            end
+            if (t_aw_count[DMEM_T] < 3) begin
+                $fatal(1, "timeout waiting for first DMEM write address");
+            end
+            repeat (16) @(posedge clk);
+            check32("APB write address blocked by pending DMEM write",
+                    32'd0, t_aw_count[APB_T]);
+            @(negedge clk);
+            order_write_response_release = 1'b1;
+        end
+    endtask
+
+    task automatic m1_cross_target_order_sequences;
+        logic [31:0] dmem_burst_addr_first;
+        logic [31:0] dmem_burst_addr_second;
+        logic [31:0] dmem_addr_first;
+        logic [31:0] apb_addr;
+        logic [31:0] dmem_addr_second;
+        begin
+            dmem_burst_addr_first = DMEM_BASE + 32'h0080;
+            dmem_burst_addr_second = DMEM_BASE + 32'h0084;
+            dmem_addr_first = DMEM_BASE + 32'h0100;
+            apb_addr = APB_BASE + 32'h0104;
+            dmem_addr_second = DMEM_BASE + 32'h0108;
+
+            if (BUFFERED_CONFIG || (M1_AXI_PINGPONG_STAGES < 0) ||
+                (M1_AXI_PINGPONG_STAGES > 2)) begin
+                $fatal(1, "M1 ordered access test requires disabled DCache and zero to two ping-pong stages");
+            end
+
+            // 响应暂停期间，两笔同目标读请求都必须进入 DMEM。
+            fork
+                begin
+                    m1_issue_read(dmem_burst_addr_first);
+                    m1_issue_read(dmem_burst_addr_second);
+                end
+                release_same_target_read_responses();
+                begin
+                    wait (order_read_response_release);
+                    m1_drain_order_read(
+                        target_tag(DMEM_T) ^ dmem_burst_addr_first, 2'b00);
+                    m1_drain_order_read(
+                        target_tag(DMEM_T) ^ dmem_burst_addr_second, 2'b00);
+                end
+            join
+            @(negedge clk);
+            order_read_response_release = 1'b0;
+            repeat (4) @(posedge clk);
+
+            // APB 使用错误响应码，使三个读响应的目标次序可以同时由数据和响应码检查。
+            t_error_read[APB_T] = 1'b1;
+            fork
+                begin
+                    m1_issue_read(dmem_addr_first);
+                    m1_issue_read(apb_addr);
+                    m1_issue_read(dmem_addr_second);
+                end
+                release_ordered_read_responses();
+                begin
+                    wait (order_read_response_release);
+                    m1_drain_order_read(
+                        target_tag(DMEM_T) ^ dmem_addr_first, 2'b00);
+                    m1_drain_order_read(
+                        target_tag(APB_T) ^ apb_addr, 2'b10);
+                    m1_drain_order_read(
+                        target_tag(DMEM_T) ^ dmem_addr_second, 2'b00);
+                end
+            join
+            t_error_read[APB_T] = 1'b0;
+            check32("DMEM read addresses after ordered completion",
+                    32'd4, t_ar_count[DMEM_T]);
+            check32("APB read address after DMEM completion",
+                    32'd1, t_ar_count[APB_T]);
+
+            repeat (4) @(posedge clk);
+
+            // AW 和 W 仍然独立发送，同时确认两笔同目标写请求可以保持未完成状态。
+            fork
+                begin
+                    m1_issue_aw_only(dmem_burst_addr_first);
+                    m1_issue_aw_only(dmem_burst_addr_second);
+                end
+                begin
+                    repeat (4) @(posedge clk);
+                    m1_issue_w_only(32'haaaa_0080);
+                    m1_issue_w_only(32'hbbbb_0084);
+                end
+                release_same_target_write_responses();
+                begin
+                    wait (order_write_response_release);
+                    m1_drain_order_write(2'b00);
+                    m1_drain_order_write(2'b00);
+                end
+            join
+            @(negedge clk);
+            order_write_response_release = 1'b0;
+            repeat (4) @(posedge clk);
+
+            // AW 和 W 各由一个独立发送过程提交，用于检查地址与数据分拍到达时的目标次序。
+            t_error_write[APB_T] = 1'b1;
+            fork
+                begin
+                    m1_issue_aw_only(dmem_addr_first);
+                    m1_issue_aw_only(apb_addr);
+                    m1_issue_aw_only(dmem_addr_second);
+                end
+                begin
+                    repeat (8) @(posedge clk);
+                    m1_issue_w_only(32'h1111_0100);
+                    m1_issue_w_only(32'h2222_0104);
+                    m1_issue_w_only(32'h3333_0108);
+                end
+                release_ordered_write_responses();
+                begin
+                    wait (order_write_response_release);
+                    m1_drain_order_write(2'b00);
+                    m1_drain_order_write(2'b10);
+                    m1_drain_order_write(2'b00);
+                end
+            join
+            t_error_write[APB_T] = 1'b0;
+            check32("DMEM write addresses after ordered completion",
+                    32'd4, t_aw_count[DMEM_T]);
+            check32("APB write address after DMEM completion",
+                    32'd1, t_aw_count[APB_T]);
+
+            check32("first M1 W target", DMEM_T, order_w_target[2]);
+            check32("second M1 W target", APB_T, order_w_target[3]);
+            check32("third M1 W target", DMEM_T, order_w_target[4]);
+            check32("first M1 W data", 32'h1111_0100, order_w_data[2]);
+            check32("second M1 W data", 32'h2222_0104, order_w_data[3]);
+            check32("third M1 W data", 32'h3333_0108, order_w_data[4]);
+        end
+    endtask
+
     task automatic direct_multi_target_sequences;
         begin
-            // 无缓冲传输允许不同从设备的请求同时有效。
-            // 按指定次序接受两个响应，再保持两个 AW 传输以检查写响应选择状态。
+            // 无缓冲传输也要求前一个从设备的响应完成后，下一类从设备请求才能进入。
             m1_issue_read(DM_BASE + 32'h0040);
-            m1_issue_read(APB_BASE + 32'h0040);
             m1_drain_read(target_tag(DM_T) ^ (DM_BASE + 32'h0040));
+            m1_issue_read(APB_BASE + 32'h0040);
             m1_drain_read(target_tag(APB_T) ^ (APB_BASE + 32'h0040));
 
             m1_issue_write(CLINT_BASE + 32'h0040, 32'hc1e0_0040);
+            m1_drain_write(2'b00);
             m1_issue_write(PLIC_BASE + 32'h0040, 32'hf11c_0040);
             m1_drain_write(2'b00);
-            m1_drain_write(2'b00);
-
-            m1_issue_aw_only(DMEM_BASE + 32'h0040);
-            m1_issue_aw_only(PLIC_BASE + 32'h0044);
-            repeat (2) @(posedge clk);
         end
     endtask
 
@@ -724,71 +1063,78 @@ module axi_interconnect_cov_tb #(
         m1_rready = 1'b0;
         t_error_read = '0;
         t_error_write = '0;
+        order_test_mode = $test$plusargs("M1_CROSS_TARGET_ORDER_ONLY");
+        order_read_response_release = 1'b0;
+        order_write_response_release = 1'b0;
 
         repeat (3) @(posedge clk);
         rst_n = 1'b1;
         repeat (2) @(posedge clk);
 
-        m0_read(IMEM_BASE + 32'h0004, target_tag(IMEM_T) ^
-                (IMEM_BASE + 32'h0004), 2'b00);
-        m1_read(DMEM_BASE + 32'h0008, target_tag(DMEM_T) ^
-                (DMEM_BASE + 32'h0008), 2'b00);
-        check32("DMEM cache miss count", 32'd1, t_ar_count[DMEM_T]);
-        m1_read(DMEM_BASE + 32'h0008, target_tag(DMEM_T) ^
-                (DMEM_BASE + 32'h0008), 2'b00);
-        if (BUFFERED_CONFIG) begin
-            check32("DMEM cache hit count", 32'd1, t_ar_count[DMEM_T]);
+        if (order_test_mode) begin
+            m1_cross_target_order_sequences();
         end else begin
-            check32("DMEM direct read count", 32'd2, t_ar_count[DMEM_T]);
-        end
-        m1_read(DM_BASE + 32'h0004, target_tag(DM_T) ^
-                (DM_BASE + 32'h0004), 2'b00);
-        m1_read(APB_BASE + 32'h0020, target_tag(APB_T) ^
-                (APB_BASE + 32'h0020), 2'b00);
-        m1_read(CLINT_BASE + 32'h0004, target_tag(CLINT_T) ^
-                (CLINT_BASE + 32'h0004), 2'b00);
-        t_error_read[PLIC_T] = 1'b1;
-        m1_read(PLIC_BASE + 32'h0004, target_tag(PLIC_T) ^
-                (PLIC_BASE + 32'h0004), 2'b10);
-        t_error_read[PLIC_T] = 1'b0;
+            m0_read(IMEM_BASE + 32'h0004, target_tag(IMEM_T) ^
+                    (IMEM_BASE + 32'h0004), 2'b00);
+            m1_read(DMEM_BASE + 32'h0008, target_tag(DMEM_T) ^
+                    (DMEM_BASE + 32'h0008), 2'b00);
+            check32("DMEM cache miss count", 32'd1, t_ar_count[DMEM_T]);
+            m1_read(DMEM_BASE + 32'h0008, target_tag(DMEM_T) ^
+                    (DMEM_BASE + 32'h0008), 2'b00);
+            if (BUFFERED_CONFIG) begin
+                check32("DMEM cache hit count", 32'd1, t_ar_count[DMEM_T]);
+            end else begin
+                check32("DMEM direct read count", 32'd2, t_ar_count[DMEM_T]);
+            end
+            m1_read(DM_BASE + 32'h0004, target_tag(DM_T) ^
+                    (DM_BASE + 32'h0004), 2'b00);
+            m1_read(APB_BASE + 32'h0020, target_tag(APB_T) ^
+                    (APB_BASE + 32'h0020), 2'b00);
+            m1_read(CLINT_BASE + 32'h0004, target_tag(CLINT_T) ^
+                    (CLINT_BASE + 32'h0004), 2'b00);
+            t_error_read[PLIC_T] = 1'b1;
+            m1_read(PLIC_BASE + 32'h0004, target_tag(PLIC_T) ^
+                    (PLIC_BASE + 32'h0004), 2'b10);
+            t_error_read[PLIC_T] = 1'b0;
 
-        m1_write(IMEM_BASE + 32'h0008, 32'h1111_0001, 1'b0, 2'b00);
-        m1_write(DMEM_BASE + 32'h0010, 32'h2222_0002, BUFFERED_CONFIG, 2'b00);
-        m1_write(DM_BASE + 32'h0008, 32'h3333_0003, 1'b0, 2'b00);
-        m1_write(APB_BASE + 32'h0024, 32'h4444_0004, BUFFERED_CONFIG, 2'b00);
-        m1_write(CLINT_BASE + 32'h0008, 32'h5555_0005, 1'b0, 2'b00);
-        t_error_write[PLIC_T] = 1'b1;
-        m1_write(PLIC_BASE + 32'h0008, 32'h6666_0006, BUFFERED_CONFIG, 2'b10);
-        t_error_write[PLIC_T] = 1'b0;
+            m1_write(IMEM_BASE + 32'h0008, 32'h1111_0001, 1'b0, 2'b00);
+            m1_write(DMEM_BASE + 32'h0010, 32'h2222_0002, BUFFERED_CONFIG, 2'b00);
+            m1_write(DM_BASE + 32'h0008, 32'h3333_0003, 1'b0, 2'b00);
+            m1_write(APB_BASE + 32'h0024, 32'h4444_0004, BUFFERED_CONFIG, 2'b00);
+            m1_write(CLINT_BASE + 32'h0008, 32'h5555_0005, 1'b0, 2'b00);
+            t_error_write[PLIC_T] = 1'b1;
+            m1_write(PLIC_BASE + 32'h0008, 32'h6666_0006, BUFFERED_CONFIG, 2'b10);
+            t_error_write[PLIC_T] = 1'b0;
 
-        m0_m1_imem_contention();
+            m0_m1_imem_contention();
 
-        // 填满输入响应寄存器和互连侧 M0 FIFO，再按顺序接受响应。
-        // 该过程检查取指端口暂时受到背压时的响应保存行为。
-        m0_issue(IMEM_BASE + 32'h0080);
-        m0_issue(IMEM_BASE + 32'h0084);
-        m0_issue(IMEM_BASE + 32'h0088);
-        m0_issue(IMEM_BASE + 32'h008c);
-        repeat (4) @(posedge clk);
-        m0_drain(target_tag(IMEM_T) ^ (IMEM_BASE + 32'h0080));
-        m0_drain(target_tag(IMEM_T) ^ (IMEM_BASE + 32'h0084));
-        m0_drain(target_tag(IMEM_T) ^ (IMEM_BASE + 32'h0088));
-        m0_drain(target_tag(IMEM_T) ^ (IMEM_BASE + 32'h008c));
+            // 填满输入响应寄存器和互连侧 M0 FIFO，再按顺序接受响应。
+            // 该过程检查取指端口暂时受到背压时的响应保存行为。
+            m0_issue(IMEM_BASE + 32'h0080);
+            m0_issue(IMEM_BASE + 32'h0084);
+            m0_issue(IMEM_BASE + 32'h0088);
+            m0_issue(IMEM_BASE + 32'h008c);
+            repeat (4) @(posedge clk);
+            m0_drain(target_tag(IMEM_T) ^ (IMEM_BASE + 32'h0080));
+            m0_drain(target_tag(IMEM_T) ^ (IMEM_BASE + 32'h0084));
+            m0_drain(target_tag(IMEM_T) ^ (IMEM_BASE + 32'h0088));
+            m0_drain(target_tag(IMEM_T) ^ (IMEM_BASE + 32'h008c));
 
-        check32("IMEM reads", 32'd7, t_ar_count[IMEM_T]);
-        check32("DMEM reads", BUFFERED_CONFIG ? 32'd1 : 32'd2,
-                t_ar_count[DMEM_T]);
-        check32("DM reads", 32'd1, t_ar_count[DM_T]);
-        check32("APB reads", 32'd1, t_ar_count[APB_T]);
-        check32("CLINT reads", 32'd1, t_ar_count[CLINT_T]);
-        check32("PLIC reads", 32'd1, t_ar_count[PLIC_T]);
-        for (int target = 0; target < TARGETS; target++) begin
-            check32("target AW count", 32'd1, t_aw_count[target]);
-            check32("target W count", 32'd1, t_w_count[target]);
-        end
+            check32("IMEM reads", 32'd7, t_ar_count[IMEM_T]);
+            check32("DMEM reads", BUFFERED_CONFIG ? 32'd1 : 32'd2,
+                    t_ar_count[DMEM_T]);
+            check32("DM reads", 32'd1, t_ar_count[DM_T]);
+            check32("APB reads", 32'd1, t_ar_count[APB_T]);
+            check32("CLINT reads", 32'd1, t_ar_count[CLINT_T]);
+            check32("PLIC reads", 32'd1, t_ar_count[PLIC_T]);
+            for (int target = 0; target < TARGETS; target++) begin
+                check32("target AW count", 32'd1, t_aw_count[target]);
+                check32("target W count", 32'd1, t_w_count[target]);
+            end
 
-        if (!BUFFERED_CONFIG) begin
-            direct_multi_target_sequences();
+            if (!BUFFERED_CONFIG) begin
+                direct_multi_target_sequences();
+            end
         end
 
         if (fail_count != 0) begin

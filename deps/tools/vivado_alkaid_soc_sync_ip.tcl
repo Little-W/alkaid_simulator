@@ -1427,7 +1427,9 @@ proc alkaid_mem_init_parameter_specs {} {
         [list INIT_DTCM "Enable DTCM Init" "初始化DTCM" \
             "Initialize DTCM contents from the configured memory file." 0 24 1] \
         [list DTCM_INIT_FILE "DTCM Init File" "DTCM初始化文件" \
-            "DTCM memory initialization file used when INIT_DTCM is enabled." main_dtcm.mem 25 0]]
+            "DTCM memory initialization file used when INIT_DTCM is enabled." main_dtcm.mem 25 0] \
+        [list DTCM_REGISTER_RDATA "DTCM Read Data Register" "DTCM读数据寄存器" \
+            "控制DTCM读数据是否增加一级寄存器。" 0 26 1]]
 }
 
 proc alkaid_mem_init_param_enable_dependency {name} {
@@ -1914,7 +1916,7 @@ proc ensure_alkaid_mem_init_component_parameters {component_xml} {
     close $fp
 
     set changed 0
-    set min_mem_init_core_revision 76
+    set min_mem_init_core_revision 77
     set model_anchor "    </spirit:modelParameters>\n  </spirit:model>\n"
     set user_anchor "  </spirit:parameters>\n  <spirit:vendorExtensions>\n"
 
@@ -3582,6 +3584,7 @@ proc configure_alkaid_feature_parameters {} {
     set enable_lsu_hot_cache [verilog_define_bool ENABLE_LSU_HOT_CACHE 0]
     set init_itcm [verilog_define_bool INIT_ITCM 0]
     set init_dtcm [verilog_define_bool INIT_DTCM 0]
+    set dtcm_register_rdata [verilog_define_bool DTCM_REGISTER_RDATA 0]
     set enable_bpu_enhanced [verilog_define_bool ENABLE_BPU_ENHANCED 0]
     set enable_bpu_loop_pred [verilog_define_bool ENABLE_BPU_LOOP_PRED 1]
     set enable_bpu_corr_pred [verilog_define_bool ENABLE_BPU_CORR_PRED 1]
@@ -3590,7 +3593,6 @@ proc configure_alkaid_feature_parameters {} {
     set m0_axi_pingpong_stages [verilog_define_value M0_AXI_PINGPONG_STAGES 0]
     set m1_axi_pingpong_stages [verilog_define_value M1_AXI_PINGPONG_STAGES 0]
     set m0_axi_pingpong_fall_through [verilog_define_bool M0_AXI_PINGPONG_FALL_THROUGH 0]
-    set m1_axi_pingpong_fall_through [verilog_define_bool M1_AXI_PINGPONG_FALL_THROUGH 0]
     set enable_icache [verilog_define_bool ENABLE_ICACHE 0]
     set icache_entries [verilog_define_value ICACHE_ENTRIES 64]
     set icache_ways [verilog_define_value ICACHE_WAYS 1]
@@ -3615,7 +3617,7 @@ proc configure_alkaid_feature_parameters {} {
 
     foreach {name value} [list \
             M0_AXI_PINGPONG_FALL_THROUGH $m0_axi_pingpong_fall_through \
-            M1_AXI_PINGPONG_FALL_THROUGH $m1_axi_pingpong_fall_through] {
+            DTCM_REGISTER_RDATA $dtcm_register_rdata] {
         if {$value ni {0 1}} {
             error "Unsupported $name '$value'; use 0 or 1"
         }
@@ -3697,6 +3699,7 @@ proc configure_alkaid_feature_parameters {} {
         ITCM_INIT_FILE [verilog_define_string ITCM_INIT_FILE main_itcm.mem] \
         INIT_DTCM $init_dtcm \
         DTCM_INIT_FILE [verilog_define_string DTCM_INIT_FILE main_dtcm.mem] \
+        DTCM_REGISTER_RDATA $dtcm_register_rdata \
         ENABLE_BPU_ENHANCED $enable_bpu_enhanced \
         ENABLE_BPU_LOOP_PRED $enable_bpu_loop_pred \
         ENABLE_BPU_CORR_PRED $enable_bpu_corr_pred \

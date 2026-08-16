@@ -28,6 +28,20 @@ foreach spec [alkaid_axi_cache_parameter_specs] {
     }
 }
 
+set dtcm_register_spec_found 0
+foreach spec [alkaid_mem_init_parameter_specs] {
+    lassign $spec name model_display user_display description default_value order is_bool
+    if {$name eq "DTCM_REGISTER_RDATA"} {
+        if {$default_value != 0 || $order != 26 || !$is_bool} {
+            error "DTCM_REGISTER_RDATA 参数定义必须是默认关闭的布尔参数，显示顺序必须为 26"
+        }
+        set dtcm_register_spec_found 1
+    }
+}
+if {!$dtcm_register_spec_found} {
+    error "存储器参数定义缺少 DTCM_REGISTER_RDATA"
+}
+
 set layout [alkaid_xgui_init_gui_block]
 foreach name {M0_AXI_PINGPONG_FALL_THROUGH M1_AXI_PINGPONG_FALL_THROUGH} {
     if {[string first $name $layout] >= 0} {
@@ -46,6 +60,10 @@ foreach line [list $architecture_page_line $pipeline_page_line $memory_page_line
     if {[string first $line $layout] < 0} {
         error "Generated XGUI layout is missing expected Architecture/Pipeline structure: $line"
     }
+}
+set dtcm_register_layout_line {  set DTCM_REGISTER_RDATA [ipgui::add_param $IPINST -name "DTCM_REGISTER_RDATA" -parent ${mem_init_group} -widget comboBox]}
+if {[string first $dtcm_register_layout_line $layout] < 0} {
+    error "生成的图形配置界面缺少 DTCM_REGISTER_RDATA"
 }
 if {[string first {ISA Features} $layout] >= 0} {
     error "Generated XGUI layout still exposes the retired ISA Features title"
@@ -67,6 +85,9 @@ if {$config_list_start < 0 || $config_list_end < 0} {
     error "Could not isolate feature CONFIG assignment list"
 }
 set config_list [string range $feature_proc $config_list_start [expr {$config_list_end - 1}]]
+if {[string first {DTCM_REGISTER_RDATA $dtcm_register_rdata} $config_list] < 0} {
+    error "Vivado 配置列表缺少 DTCM_REGISTER_RDATA"
+}
 foreach {name lane} {
     M0_AXI_PINGPONG_FALL_THROUGH m0
     M1_AXI_PINGPONG_FALL_THROUGH m1
@@ -183,9 +204,7 @@ proc update_PARAM_VALUE.KEEP_PARAM { PARAM_VALUE.KEEP_PARAM } {}}
     file delete -force $tmp_path
 }
 
-# The user-visible fields are retired only from packaging metadata: Make and
-# RTL defines remain the integration-owned knobs used by cache performance
-# profiles.
+# M0 的直通策略仍是内部集成参数，M1 只使用 STAGES 控制双向寄存器级数
 foreach file {
     Makefile
     make.conf
@@ -196,11 +215,27 @@ foreach file {
     set fp [open [file join $repo_root $file] r]
     set text [read $fp]
     close $fp
-    foreach name {M0_AXI_PINGPONG_FALL_THROUGH M1_AXI_PINGPONG_FALL_THROUGH} {
-        if {[string first $name $text] < 0} {
-            error "Internal fall-through integration define disappeared from $file: $name"
-        }
+    if {[string first M0_AXI_PINGPONG_FALL_THROUGH $text] < 0} {
+        error "Internal M0 fall-through integration define disappeared from $file"
+    }
+    if {[string first M1_AXI_PINGPONG_FALL_THROUGH $text] >= 0} {
+        error "M1 fall-through integration define remains after M1 switched to STAGES-only control"
     }
 }
 
-puts "PASS: custom-IP fall-through fields are GUI/IP-XACT-only retirements; internal cache-performance defines remain intact"
+foreach file {
+    Makefile
+    make.conf
+    deps/hardware-level/Makefile
+    deps/hardware-level/src/alkaid/rtl/core/config.svh
+    deps/hardware-level/src/alkaid/rtl/soc/alkaid_soc_top.sv
+} {
+    set fp [open [file join $repo_root $file] r]
+    set text [read $fp]
+    close $fp
+    if {[string first DTCM_REGISTER_RDATA $text] < 0} {
+        error "DTCM_REGISTER_RDATA 未接入 $file"
+    }
+}
+
+puts "PASS: custom-IP fall-through fields are removed; M1 ping-pong uses STAGES-only control"

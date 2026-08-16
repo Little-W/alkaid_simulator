@@ -43,6 +43,8 @@ module dispatch_hot_cache_cov_tb;
         force dut.commit_valid_i = 1'b1;
         force dut.commit_id_i = 2'd1;
         force dut.pipe_reg_waddr_o = 5'd9;
+        // 完成编号有效位与保存的目的寄存器属于同一条执行指令。
+        force dut.pipe_stage3_ticket_valid_o = 1'b1;
         force dut.reg_waddr_i = `ZeroReg;
         force dut.lsu_hot_cache_hit_o = 1'b0;
         force dut.lsu_hot_cache_ready_i = 1'b0;
@@ -93,12 +95,37 @@ module dispatch_hot_cache_cov_tb;
 
         // 前一条 x0 load 没有可发布的提交编号，即使当前 IDU 指令的目的寄存器非零也不能发布结果。
         force dut.pipe_reg_waddr_o = `ZeroReg;
+        force dut.pipe_stage3_ticket_valid_o = 1'b0;
         force dut.reg_waddr_i = 5'd9;
         #1;
         check_bit("dispatch prior x0 hot load stays suppressed", 1'b0,
                   dut.lsu_hot_bypass_valid_local);
         check_bit("dispatch prior x0 hot load has no bypass timing", 1'b0,
                   dut.exu_lsu_bypass_valid_timing);
+
+        // 普通读取响应与 DTCM 提前完成同时出现时，必须先保存已到达数据的完成编号。
+        release dut.exu_lsu_dtcm_bypass_valid_q;
+        release dut.exu_lsu_normal_bypass_valid_q;
+        release dut.exu_lsu_normal_bypass_commit_id_q;
+        release dut.exu_lsu_dtcm_bypass_commit_id_q;
+        force dut.exu_lsu_bypass_valid_i = 1'b1;
+        force dut.exu_lsu_bypass_hot_valid_i = 1'b0;
+        force dut.exu_lsu_bypass_commit_id_i = 2'd1;
+        force dut.exu_lsu_dtcm_bypass_lookahead_valid_i = 1'b1;
+        force dut.exu_lsu_dtcm_bypass_lookahead_commit_id_i = 2'd3;
+        @(posedge clk);
+        #1;
+        check_bit("dispatch retains current LSU response", 1'b1,
+                  dut.exu_lsu_normal_bypass_valid_q);
+        check_bit("dispatch defers colliding DTCM prediction", 1'b0,
+                  dut.exu_lsu_dtcm_bypass_valid_q);
+        check32("dispatch retains current LSU response id", 32'd1,
+                dut.exu_lsu_bypass_commit_id_timing);
+        release dut.exu_lsu_bypass_valid_i;
+        release dut.exu_lsu_bypass_commit_id_i;
+        release dut.exu_lsu_dtcm_bypass_lookahead_valid_i;
+        release dut.exu_lsu_dtcm_bypass_lookahead_commit_id_i;
+
         release dut.exu_lsu_dtcm_bypass_valid_q;
         release dut.exu_lsu_normal_bypass_valid_q;
         release dut.exu_lsu_bypass_hot_valid_i;
@@ -111,6 +138,7 @@ module dispatch_hot_cache_cov_tb;
         release dut.commit_valid_i;
         release dut.commit_id_i;
         release dut.pipe_reg_waddr_o;
+        release dut.pipe_stage3_ticket_valid_o;
         release dut.reg_waddr_i;
 
         // 先填充实际六十四项目录，写入事件寄存一周期后更新数据、标签和有效位数组。

@@ -9,6 +9,7 @@ module pdram_axi_cov_tb;
 
     localparam int WRITE_SAME_CYCLE = 0;
     localparam int WRITE_ADDRESS_FIRST = 1;
+    localparam int WRITE_DATA_FIRST = 2;
 
     logic clk;
     logic rst_n;
@@ -173,6 +174,7 @@ module pdram_axi_cov_tb;
         cp_write_order: coverpoint write_order iff (is_write) {
             bins same_cycle = {WRITE_SAME_CYCLE};
             bins address_first = {WRITE_ADDRESS_FIRST};
+            bins data_first = {WRITE_DATA_FIRST};
         }
         cp_write_strobe: coverpoint partial_write iff (is_write) {
             bins full_word = {1'b0};
@@ -579,23 +581,50 @@ module pdram_axi_cov_tb;
 
     task automatic q_protocol_stress;
         begin
-            // 在寄存响应配置中检查独立地址与数据通道，以及地址 FIFO 为空时的弹出保护。
+            // 在寄存响应配置中检查独立地址与数据通道，以及写数据先到时的等待行为。
             q_send_aw(8'h4c);
             q_send_w(32'h4c4c_4c4c, 4'hf, "registered address-first write");
             q_take_b("registered address-first write");
 
             @(negedge clk);
             q_awaddr = 8'h50;
-            q_bready = 1'b1;
+            q_awvalid = 1'b0;
             q_wdata = 32'h5050_5050;
             q_wstrb = 4'hf;
             q_wvalid = 1'b1;
             @(posedge clk);
             #1;
-            check_bit("registered data-first WREADY", 1'b1, q_wready);
+            check_bit("registered data-first waits for address", 1'b0,
+                      q_wready);
+            check_bit("registered data-first has no early response", 1'b0,
+                      q_bvalid);
+            check_bit("registered data-first does not update RAM", 1'b0,
+                      dut_registered.axi_controller_inst.ram_we);
             @(negedge clk);
+            q_awvalid = 1'b1;
+            q_bready = 1'b1;
+            @(posedge clk);
+            check_bit("registered data-first AWREADY", 1'b1, q_awready);
+            check_bit("registered data-first WREADY", 1'b1, q_wready);
+            #1;
+            check_bit("registered data-first BVALID", 1'b1, q_bvalid);
+            @(negedge clk);
+            q_awvalid = 1'b0;
             q_wvalid = 1'b0;
             q_bready = 1'b0;
+            pdram_fc.sample(1'b1, WRITE_DATA_FIRST, 1'b0, 1'b0, 1'b0,
+                            1'b0, 1'b0);
+
+            @(negedge clk);
+            q_araddr = 8'h50;
+            q_arvalid = 1'b1;
+            @(posedge clk);
+            check_bit("registered data-first readback ARREADY", 1'b1,
+                      q_arready);
+            @(negedge clk);
+            q_arvalid = 1'b0;
+            q_take_r(32'h5050_5050, 1'b1,
+                     "registered data-first write readback");
 
             q_send_aw_w(8'h54, 32'h5454_5454, 4'hf,
                         "registered B FIFO overlap seed");
@@ -725,13 +754,37 @@ module pdram_axi_cov_tb;
         pdram_fc.sample(1'b0, WRITE_SAME_CYCLE, 1'b0, 1'b0, 1'b0,
                         1'b0, 1'b0);
 
-        // 地址 FIFO 为空时的保留分支不属于功能项。
-        // 测试执行该分支，但不把其响应时序作为 AXI 功能结果。
+        // 写数据先到时必须保持有效，直到写地址到达后两个通道分别完成握手。
         @(negedge clk);
         d_awaddr = 8'h1c;
+        d_awvalid = 1'b0;
         d_bready = 1'b1;
-        d_send_w(32'hfeed_001c, 4'hf, 1'b0, "empty address FIFO probe");
+        d_wdata = 32'hfeed_001c;
+        d_wstrb = 4'hf;
+        d_wvalid = 1'b1;
+        @(posedge clk);
+        #1;
+        check_bit("data-first write waits for address", 1'b0, d_wready);
+        check_bit("data-first write has no early response", 1'b0, d_bvalid);
+        check_bit("data-first write does not update RAM", 1'b0,
+                  dut_direct.axi_controller_inst.ram_we);
+        @(negedge clk);
+        d_awvalid = 1'b1;
+        @(posedge clk);
+        check_bit("data-first write AWREADY", 1'b1, d_awready);
+        check_bit("data-first write WREADY", 1'b1, d_wready);
+        #1;
+        check_bit("data-first write BVALID", 1'b1, d_bvalid);
+        @(negedge clk);
+        d_awvalid = 1'b0;
+        d_wvalid = 1'b0;
         d_bready = 1'b0;
+        model_write(8'h1c, 32'hfeed_001c, 4'hf);
+        pdram_fc.sample(1'b1, WRITE_DATA_FIRST, 1'b0, 1'b0, 1'b0,
+                        1'b0, 1'b0);
+        d_issue_ar(8'h1c);
+        d_take_r(expected_mem[8'h1c >> 2], 1'b0,
+                 "data-first write readback");
 
         // 填满并清空写地址 FIFO；先前的掩码写入已经检查初始化数据的各字节通道。
         d_send_aw(8'h20);

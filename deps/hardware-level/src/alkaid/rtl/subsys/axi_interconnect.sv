@@ -43,7 +43,6 @@ module axi_interconnect #(
     parameter int M0_AXI_PINGPONG_STAGES = 0,
     parameter int M1_AXI_PINGPONG_STAGES = 0,
     parameter bit M0_AXI_PINGPONG_FALL_THROUGH = 1'b0,
-    parameter bit M1_AXI_PINGPONG_FALL_THROUGH = 1'b0,
     // 外部 ICache/DCache 与 LSU 热缓存互不依赖
     // ICache 服务 M0 指令访问，DCache 服务 M1 数据访问
     parameter bit ENABLE_ICACHE = 1'b0,
@@ -549,14 +548,12 @@ module axi_interconnect #(
         .M_AXI_RREADY (m1_cache_axi_rready)
     );
 
-    // M1 各 AXI-Lite 通道独立缓冲；事务限制由 DCache/AXI 主设备负责，
-    // pingpong 本身不生成串行准入状态。
+    // M1 各 AXI-Lite 通道独立缓冲，DCache 和 AXI 主设备各自限制未完成事务数量
+    // pingpong 不记录跨通道事务计数
     axi_lite_pingpong #(
         .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
-        .STAGES          (M1_AXI_PINGPONG_STAGES),
-        .FALL_THROUGH    (M1_AXI_PINGPONG_FALL_THROUGH),
-        .WRITE_FALL_THROUGH(1'b0)
+        .STAGES          (M1_AXI_PINGPONG_STAGES)
     ) u_m1_axi_pingpong (
         .clk          (clk),
         .rst_n        (rst_n),
@@ -911,6 +908,29 @@ module axi_interconnect #(
         m1_has_active_imem_b_nxt
     };
 
+    // 读写地址准入只允许当前未完成事务所属的目标继续接收请求。
+    // m1_slave_sel_* 已在接收首个事务时锁存目标；用这个窄 one-hot token
+    // 做匹配，避免把每个未完成计数器的比较器重新接回 AXI 地址 READY 路径。
+    // 当前没有同类未完成事务时，任意有效目标都可以开始新的事务。
+    wire [5:0] m1_active_write_target = m1_active_w | m1_active_b;
+    wire [5:0] m1_ar_target = {
+        is_m1_plic_r, is_m1_clint_r, is_m1_apb_r,
+        is_m1_dm_r, is_m1_dmem_r, is_m1_imem_r
+    };
+    wire [5:0] m1_aw_target = {
+        is_m1_plic_w, is_m1_clint_w, is_m1_apb_w,
+        is_m1_dm_w, is_m1_dmem_w, is_m1_imem_w
+    };
+    wire m1_ar_target_allowed =
+        !(|m1_active_r) ||
+        (|(m1_slave_sel_r & m1_ar_target));
+
+    // 写地址同时锁定尚未发送 W 数据和等待 B 响应的目标；m1_slave_sel_b
+    // 覆盖整个 AW 到 B 生命周期，因此同一窄 token 可安全复用为写目标锁。
+    wire m1_aw_target_allowed =
+        !(|m1_active_write_target) ||
+        (|(m1_slave_sel_b & m1_aw_target));
+
     // R 从端选择寄存器仅在该从端仍有读未完成时保持 one-hot，响应期间不改写
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -965,7 +985,7 @@ module axi_interconnect #(
         end
     end
 
-    // 以下触发器组保存各从端当前未完成事务数，供下一周期的选择和准入逻辑使用
+    // 以下触发器组保存各从端当前未完成事务数，供下一周期选择目标从端并限制新的读地址、写地址和响应接收
     gnrl_dfflr #(.DW(4)) m0_imem_r_cnt_dfflr  (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m0_imem_r_outstanding_cnt_nxt),  .qout(m0_imem_r_outstanding_cnt));
     gnrl_dfflr #(.DW(4)) m1_imem_r_cnt_dfflr  (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_imem_r_outstanding_cnt_nxt),  .qout(m1_imem_r_outstanding_cnt));
     gnrl_dfflr #(.DW(4)) m1_dmem_r_cnt_dfflr  (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_dmem_r_outstanding_cnt_nxt),  .qout(m1_dmem_r_outstanding_cnt));
@@ -1047,7 +1067,7 @@ module axi_interconnect #(
 
     // M1 优先；M0 仅在 M1 没有同目标请求且没有 IMEM 未完成读时才能发起
     assign m0_imem_ar_grant = m0_has_imem_ar_req && !m1_has_imem_ar_req && !m1_has_active_imem_r;
-    assign m1_imem_ar_grant = m1_has_imem_ar_req;
+    assign m1_imem_ar_grant = m1_has_imem_ar_req && m1_ar_target_allowed;
 
     // 本块根据 M1 当前读地址生成从端请求和授权
     // 地址不属于任何从端窗口时，不发起读事务
@@ -1057,11 +1077,11 @@ module axi_interconnect #(
     assign m1_has_clint_ar_req = m1_fabric_axi_arvalid && is_m1_clint_r;
     assign m1_has_plic_ar_req  = m1_fabric_axi_arvalid && is_m1_plic_r;
 
-    assign m1_dmem_ar_grant  = m1_has_dmem_ar_req;
-    assign m1_dm_ar_grant    = m1_has_dm_ar_req;
-    assign m1_apb_ar_grant   = m1_has_apb_ar_req;
-    assign m1_clint_ar_grant = m1_has_clint_ar_req;
-    assign m1_plic_ar_grant  = m1_has_plic_ar_req;
+    assign m1_dmem_ar_grant  = m1_has_dmem_ar_req  && m1_ar_target_allowed;
+    assign m1_dm_ar_grant    = m1_has_dm_ar_req    && m1_ar_target_allowed;
+    assign m1_apb_ar_grant   = m1_has_apb_ar_req   && m1_ar_target_allowed;
+    assign m1_clint_ar_grant = m1_has_clint_ar_req && m1_ar_target_allowed;
+    assign m1_plic_ar_grant  = m1_has_plic_ar_req  && m1_ar_target_allowed;
 
     // 本块从选中的从端取回 RDATA、RRESP 和 RVALID，只向该从端发送 RREADY
     // 全部 M0 指令响应已保存在本地 FIFO 时，外部 IMEM R 通道不再接收 M0 响应
@@ -1093,12 +1113,12 @@ module axi_interconnect #(
     assign m1_has_clint_aw_req = m1_fabric_axi_awvalid && is_m1_clint_w;
     assign m1_has_plic_aw_req  = m1_fabric_axi_awvalid && is_m1_plic_w;
 
-    assign m1_imem_aw_grant  = m1_has_imem_aw_req;
-    assign m1_dmem_aw_grant  = m1_has_dmem_aw_req;
-    assign m1_dm_aw_grant    = m1_has_dm_aw_req;
-    assign m1_apb_aw_grant   = m1_has_apb_aw_req;
-    assign m1_clint_aw_grant = m1_has_clint_aw_req;
-    assign m1_plic_aw_grant  = m1_has_plic_aw_req;
+    assign m1_imem_aw_grant  = m1_has_imem_aw_req  && m1_aw_target_allowed;
+    assign m1_dmem_aw_grant  = m1_has_dmem_aw_req  && m1_aw_target_allowed;
+    assign m1_dm_aw_grant    = m1_has_dm_aw_req    && m1_aw_target_allowed;
+    assign m1_apb_aw_grant   = m1_has_apb_aw_req   && m1_aw_target_allowed;
+    assign m1_clint_aw_grant = m1_has_clint_aw_req && m1_aw_target_allowed;
+    assign m1_plic_aw_grant  = m1_has_plic_aw_req  && m1_aw_target_allowed;
 
     // m1_select_*_w 使用实际 AW 握手事件而非单纯授权，防止 AW 尚未被从端接收而 W 先到达时错误减少计数
     assign m1_select_imem_w  = (m1_slave_sel_w[0] && m1_has_active_imem_w)  || ((~|m1_active_w) && m1_imem_aw_trans);
@@ -1149,12 +1169,12 @@ module axi_interconnect #(
     assign OM2_AXI_ARVALID  = m1_plic_ar_grant;
 
     assign m0_fabric_axi_arready = is_m0_imem_r ? (IMEM_AXI_ARREADY && m0_imem_ar_grant) : 1'b0;
-    assign m1_fabric_axi_arready = (is_m1_imem_r  && IMEM_AXI_ARREADY) ||
-                            (is_m1_dmem_r  && DMEM_AXI_ARREADY) ||
-                            (is_m1_dm_r    && DM_AXI_ARREADY)   ||
-                            (is_m1_apb_r   && OM0_AXI_ARREADY)  ||
-                            (is_m1_clint_r && OM1_AXI_ARREADY)  ||
-                            (is_m1_plic_r  && OM2_AXI_ARREADY);
+    assign m1_fabric_axi_arready = (m1_imem_ar_grant  && IMEM_AXI_ARREADY) ||
+                            (m1_dmem_ar_grant  && DMEM_AXI_ARREADY) ||
+                            (m1_dm_ar_grant    && DM_AXI_ARREADY)   ||
+                            (m1_apb_ar_grant   && OM0_AXI_ARREADY)  ||
+                            (m1_clint_ar_grant && OM1_AXI_ARREADY)  ||
+                            (m1_plic_ar_grant  && OM2_AXI_ARREADY);
 
     // 读响应通道从当前选中的从端返回数据，M0 优先读取本地 FIFO，再读取 IMEM 的直接响应
     // 三个数据源按同一层优先级选择：先选 M0 FIFO，再选 IMEM FIFO，最后选 IMEM 原始响应
@@ -1221,12 +1241,12 @@ module axi_interconnect #(
     assign OM2_AXI_AWPROT   = m1_fabric_axi_awprot;
     assign OM2_AXI_AWVALID  = m1_plic_aw_grant;
 
-    assign m1_fabric_axi_awready = (is_m1_imem_w  && IMEM_AXI_AWREADY) ||
-                            (is_m1_dmem_w  && DMEM_AXI_AWREADY) ||
-                            (is_m1_dm_w    && DM_AXI_AWREADY)   ||
-                            (is_m1_apb_w   && OM0_AXI_AWREADY)  ||
-                            (is_m1_clint_w && OM1_AXI_AWREADY)  ||
-                            (is_m1_plic_w  && OM2_AXI_AWREADY);
+    assign m1_fabric_axi_awready = (m1_imem_aw_grant  && IMEM_AXI_AWREADY) ||
+                            (m1_dmem_aw_grant  && DMEM_AXI_AWREADY) ||
+                            (m1_dm_aw_grant    && DM_AXI_AWREADY)   ||
+                            (m1_apb_aw_grant   && OM0_AXI_AWREADY)  ||
+                            (m1_clint_aw_grant && OM1_AXI_AWREADY)  ||
+                            (m1_plic_aw_grant  && OM2_AXI_AWREADY);
 
     // 写数据通道使用已保存的写目标，将 M1 的 W 字段只发送到对应从端
     assign IMEM_AXI_WDATA  = m1_fabric_axi_wdata;

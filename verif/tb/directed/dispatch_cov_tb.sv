@@ -167,8 +167,12 @@ module dispatch_cov_tb;
                   dut.exu_lsu_normal_bypass_valid_q);
         check32("dispatch delayed LSU commit ID", 32'd2,
                 dut.exu_lsu_normal_bypass_commit_id_q);
-        check32("dispatch DTCM bypass commit ID", 32'd1,
-                dut.exu_lsu_dtcm_bypass_commit_id_q);
+        // 普通读取响应与 DTCM 提前完成同时出现时，普通响应优先保存。
+        // DTCM 编号寄存器在有效位为零时没有定义值，不能读取该值作为检查条件。
+        check_bit("dispatch colliding DTCM prediction deferred", 1'b0,
+                  dut.exu_lsu_dtcm_bypass_valid_q);
+        check32("dispatch colliding LSU selected commit ID", 32'd2,
+                dut.exu_lsu_bypass_commit_id_timing);
         check_bit("dispatch ALU AGU forward valid", 1'b1,
                   dut.agu_forward_valid[3]);
         check_bit("dispatch LSU AGU forward valid", 1'b1,
@@ -177,6 +181,17 @@ module dispatch_cov_tb;
                 dut.agu_forward_data[3]);
         check32("dispatch LSU AGU forward data", 32'hcafe_babe,
                 dut.agu_forward_data[2]);
+
+        // 普通响应撤销后，DTCM 提前完成可独立保存其提交编号。
+        @(posedge clk);
+        #1;
+        exu_lsu_dtcm_bypass_lookahead_valid_i = 1'b0;
+        check_bit("dispatch delayed DTCM valid", 1'b1,
+                  dut.exu_lsu_dtcm_bypass_valid_q);
+        check32("dispatch delayed DTCM bypass commit ID", 32'd1,
+                dut.exu_lsu_dtcm_bypass_commit_id_q);
+        check32("dispatch delayed DTCM selected commit ID", 32'd1,
+                dut.exu_lsu_bypass_commit_id_timing);
 
         // P5 把 alu_result_sel[0] 改为 current/wait 并行译码后再选择。覆盖
         // 基础 ALU、条件分支、Zbb 位以及 X 选择回退到原完整控制字编码的情况。

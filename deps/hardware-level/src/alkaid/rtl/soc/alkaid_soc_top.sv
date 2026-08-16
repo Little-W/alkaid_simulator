@@ -47,7 +47,6 @@ module alkaid_soc_top #(
     parameter int M0_AXI_PINGPONG_STAGES = `M0_AXI_PINGPONG_STAGES,
     parameter int M1_AXI_PINGPONG_STAGES = `M1_AXI_PINGPONG_STAGES,
     parameter bit M0_AXI_PINGPONG_FALL_THROUGH = `M0_AXI_PINGPONG_FALL_THROUGH,
-    parameter bit M1_AXI_PINGPONG_FALL_THROUGH = `M1_AXI_PINGPONG_FALL_THROUGH,
     parameter bit ENABLE_ICACHE          = `ENABLE_ICACHE,
     parameter int ICACHE_ENTRIES         = `ICACHE_ENTRIES,
     parameter int ICACHE_WAYS            = `ICACHE_WAYS,
@@ -61,6 +60,7 @@ module alkaid_soc_top #(
     parameter string ITCM_INIT_FILE      = `ITCM_INIT_FILE,
     parameter bit INIT_DTCM              = `INIT_DTCM,
     parameter string DTCM_INIT_FILE      = `DTCM_INIT_FILE,
+    parameter bit DTCM_REGISTER_RDATA    = `DTCM_REGISTER_RDATA,
     parameter int BPU_BHT_ENTRIES        = `BPU_BHT_ENTRIES,
     parameter bit ENABLE_BPU_LOOP_PRED   = `ENABLE_BPU_LOOP_PRED,
     parameter int BPU_LOOP_ENTRIES       = `BPU_LOOP_ENTRIES,
@@ -335,10 +335,11 @@ module alkaid_soc_top #(
     // 浅流水的跳转地址修正开销不足以抵消该损失，性能配置通过 ENABLE_BPU_ENHANCED 显式选择增强预测器
     localparam bit USE_LEGACY_BPU =
         (ENABLE_LSU_HOT_CACHE || !ENABLE_BPU_ENHANCED);
-    // 只有无 DCache、无 M1 ping-pong 的直通 DTCM 响应时延固定为一拍。
-    // 缓存命中/未命中及 ping-pong 都会使 AR 到 R 的延迟可变，必须走普通完成路径。
+    // 只有 DTCM 直接返回且 M1 未插入乒乓级时，AR 握手到 R 响应的时间固定为一拍
+    // 读数据寄存器、DCache 或任意 M1 乒乓级都会改变响应时间，因此必须关闭提前完成
     localparam bit USE_DTCM_LOAD_LOOKAHEAD =
-        !ENABLE_DCACHE && (M1_AXI_PINGPONG_STAGES == 0);
+        !ENABLE_DCACHE && !DTCM_REGISTER_RDATA &&
+        (M1_AXI_PINGPONG_STAGES == 0);
     // 处理器核仅连接标准 M0/M1 AXI-Lite 端口，外部性能功能不会侵入核心接口
     core_top #(
         .PIPELINE_STAGES       (PIPELINE_STAGES),
@@ -673,7 +674,6 @@ module alkaid_soc_top #(
         .M0_AXI_PINGPONG_STAGES(M0_AXI_PINGPONG_STAGES),
         .M1_AXI_PINGPONG_STAGES(M1_AXI_PINGPONG_STAGES),
         .M0_AXI_PINGPONG_FALL_THROUGH(M0_AXI_PINGPONG_FALL_THROUGH),
-        .M1_AXI_PINGPONG_FALL_THROUGH(M1_AXI_PINGPONG_FALL_THROUGH),
         .ENABLE_ICACHE          (ENABLE_ICACHE),
         .ICACHE_ENTRIES         (ICACHE_ENTRIES),
         .ICACHE_WAYS            (ICACHE_WAYS),
@@ -898,7 +898,8 @@ module alkaid_soc_top #(
         .INIT_MEM          (INIT_DTCM),
         .INIT_FILE         (DTCM_INIT_FILE),
         .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
-        .C_S_AXI_ADDR_WIDTH(`DTCM_ADDR_WIDTH)
+        .C_S_AXI_ADDR_WIDTH(`DTCM_ADDR_WIDTH),
+        .REGISTER_RDATA    (DTCM_REGISTER_RDATA)
     ) u_dmem (
         .S_AXI_ACLK   (clk),
         .S_AXI_ARESETN(rst_n),

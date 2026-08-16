@@ -88,7 +88,7 @@ endmodule
 // 多级乒乓缓冲封装
 // STAGES=0 生成纯直通结构，是默认配置；只有显式启用时才插入寄存器级，保证
 // 原有 M0/M1 传输的周期行为与面积保持不变
-module alkaid_axi_pingpong_pipeline #(
+module axi_pingpong_pipeline #(
     parameter int DATA_WIDTH = 1,
     parameter int STAGES     = 0,
     parameter bit FALL_THROUGH = 1'b0
@@ -179,7 +179,7 @@ module axi_lite_read_pingpong #(
     wire [R_WIDTH-1:0]  m_r_payload = {M_AXI_RDATA, M_AXI_RRESP};
     wire [R_WIDTH-1:0]  s_r_payload;
 
-    alkaid_axi_pingpong_pipeline #(
+    axi_pingpong_pipeline #(
         .DATA_WIDTH(AR_WIDTH),
         .STAGES    (STAGES),
         .FALL_THROUGH(FALL_THROUGH)
@@ -194,7 +194,7 @@ module axi_lite_read_pingpong #(
         .out_data (m_ar_payload)
     );
 
-    alkaid_axi_pingpong_pipeline #(
+    axi_pingpong_pipeline #(
         .DATA_WIDTH(R_WIDTH),
         .STAGES    (RESPONSE_STAGES)
     ) u_r_pingpong (
@@ -215,16 +215,13 @@ endmodule
 // 完整 M1 AXI-Lite 的可选乒乓缓冲
 // AW 与 W 使用独立弹性通道，不假设两个通道在同一周期出现
 // B 默认直通；R 与请求方向使用同样的弹性级数，用于切断
-// 同步 Cache BRAM 输出到 LSU 控制的长组合路径。
-// 事务顺序和未完成事务数量由上游 Cache/AXI 主设备负责；本模块不再
-// 复制一套串行准入状态，避免 READY 路径和响应选择逻辑进入核心关键路径。
+// 同步 Cache BRAM 输出到 LSU 控制的长组合路径
+// 读写请求的顺序和未完成事务数量由上游 Cache 或 AXI 主设备控制
+// 本模块不记录跨通道事务计数，避免 READY 路径和响应选择逻辑进入核心关键路径
 module axi_lite_pingpong #(
     parameter int C_AXI_DATA_WIDTH = 32,
     parameter int C_AXI_ADDR_WIDTH = 32,
-    parameter int STAGES           = 0,
-    parameter int RESPONSE_STAGES  = 0,
-    parameter bit FALL_THROUGH = 1'b0,
-    parameter bit WRITE_FALL_THROUGH = 1'b0
+    parameter int STAGES           = 0
 ) (
     input wire clk,
     input wire rst_n,
@@ -296,40 +293,37 @@ module axi_lite_pingpong #(
     assign S_AXI_ARREADY = raw_s_ar_ready;
 
     // AW、W、B、AR 和 R 通道各自实例化缓冲单元，使 AXI-Lite 五个通道继续遵守独立握手规则
-    alkaid_axi_pingpong_pipeline #(
-        .DATA_WIDTH(AW_WIDTH), .STAGES(STAGES),
-        .FALL_THROUGH(WRITE_FALL_THROUGH)
+    axi_pingpong_pipeline #(
+        .DATA_WIDTH(AW_WIDTH), .STAGES(STAGES)
     ) u_aw_pingpong (
         .clk(clk), .rst_n(rst_n),
         .in_valid(S_AXI_AWVALID), .in_ready(raw_s_aw_ready),
         .in_data(s_aw_payload), .out_valid(M_AXI_AWVALID),
         .out_ready(M_AXI_AWREADY), .out_data(m_aw_payload)
     );
-    alkaid_axi_pingpong_pipeline #(
-        .DATA_WIDTH(W_WIDTH), .STAGES(STAGES),
-        .FALL_THROUGH(WRITE_FALL_THROUGH)
+    axi_pingpong_pipeline #(
+        .DATA_WIDTH(W_WIDTH), .STAGES(STAGES)
     ) u_w_pingpong (
         .clk(clk), .rst_n(rst_n),
         .in_valid(S_AXI_WVALID), .in_ready(raw_s_w_ready),
         .in_data(s_w_payload), .out_valid(M_AXI_WVALID),
         .out_ready(M_AXI_WREADY), .out_data(m_w_payload)
     );
-    alkaid_axi_pingpong_pipeline #(.DATA_WIDTH(B_WIDTH), .STAGES(RESPONSE_STAGES)) u_b_pingpong (
+    axi_pingpong_pipeline #(.DATA_WIDTH(B_WIDTH), .STAGES(STAGES)) u_b_pingpong (
         .clk(clk), .rst_n(rst_n),
         .in_valid(M_AXI_BVALID), .in_ready(M_AXI_BREADY),
         .in_data(m_b_payload), .out_valid(S_AXI_BVALID),
         .out_ready(S_AXI_BREADY), .out_data(s_b_payload)
     );
-    alkaid_axi_pingpong_pipeline #(
-        .DATA_WIDTH(AR_WIDTH), .STAGES(STAGES),
-        .FALL_THROUGH(FALL_THROUGH)
+    axi_pingpong_pipeline #(
+        .DATA_WIDTH(AR_WIDTH), .STAGES(STAGES)
     ) u_ar_pingpong (
         .clk(clk), .rst_n(rst_n),
         .in_valid(S_AXI_ARVALID), .in_ready(raw_s_ar_ready),
         .in_data(s_ar_payload), .out_valid(M_AXI_ARVALID),
         .out_ready(M_AXI_ARREADY), .out_data(m_ar_payload)
     );
-    alkaid_axi_pingpong_pipeline #(.DATA_WIDTH(R_WIDTH), .STAGES(STAGES)) u_r_pingpong (
+    axi_pingpong_pipeline #(.DATA_WIDTH(R_WIDTH), .STAGES(STAGES)) u_r_pingpong (
         .clk(clk), .rst_n(rst_n),
         .in_valid(M_AXI_RVALID), .in_ready(M_AXI_RREADY),
         .in_data(m_r_payload), .out_valid(S_AXI_RVALID),

@@ -557,8 +557,10 @@ module dispatch #(
             exu_lsu_dtcm_bypass_valid_q <= 1'b0;
         end else begin
             exu_lsu_normal_bypass_valid_q <= exu_lsu_normal_bypass_raw;
+            // 同拍普通读取结果已经进入当前写回周期，不能与下一拍 DTCM 预测结果共用完成寄存器。
             exu_lsu_dtcm_bypass_valid_q <=
-                exu_lsu_dtcm_bypass_lookahead_valid_i;
+                exu_lsu_dtcm_bypass_lookahead_valid_i &&
+                !exu_lsu_normal_bypass_raw;
         end
     end
 
@@ -566,7 +568,8 @@ module dispatch #(
         if (exu_lsu_normal_bypass_raw) begin
             exu_lsu_normal_bypass_commit_id_q <= exu_lsu_bypass_commit_id_i;
         end
-        if (exu_lsu_dtcm_bypass_lookahead_valid_i) begin
+        if (exu_lsu_dtcm_bypass_lookahead_valid_i &&
+            !exu_lsu_normal_bypass_raw) begin
             exu_lsu_dtcm_bypass_commit_id_q <=
                 exu_lsu_dtcm_bypass_lookahead_commit_id_i;
         end

@@ -104,9 +104,6 @@
 `ifndef M0_AXI_PINGPONG_FALL_THROUGH
 `define M0_AXI_PINGPONG_FALL_THROUGH 0
 `endif
-`ifndef M1_AXI_PINGPONG_FALL_THROUGH
-`define M1_AXI_PINGPONG_FALL_THROUGH 0
-`endif
 `ifndef ENABLE_ICACHE
 `define ENABLE_ICACHE 0
 `endif
@@ -297,7 +294,10 @@
 `define INIT_DTCM 0       // 控制DTCM是否初始化，1表示初始化，0表示不初始化
 `endif
 `ifndef DTCM_INIT_FILE
-`define DTCM_INIT_FILE "main_dtcm.mem" // ITCM初始化文件路径
+`define DTCM_INIT_FILE "main_dtcm.mem" // DTCM初始化文件路径
+`endif
+`ifndef DTCM_REGISTER_RDATA
+`define DTCM_REGISTER_RDATA 0 // 控制DTCM读数据是否增加一级寄存器
 `endif
 
 // 总线宽度定义

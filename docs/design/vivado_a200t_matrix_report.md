@@ -103,7 +103,7 @@ CoreMark 不再按 P3/P4/P5 的 FPGA 导出频率直接横向比较。硬件导�
 
 ### 6.0 配置定义
 
-`C0` 至 `C8` 仅表示本节的测试编号，不是 RTL 参数。每条 Cache line 为 4 B，`2048 / 1` 表示总共 2048 行、一路相联，即 8 KiB；`1024 / 2` 表示总共 1024 行、两路相联，即 4 KiB。`M0` 和 `M1` 的 `0` 表示对应 `AXI_PINGPONG_STAGES=0`、`AXI_PINGPONG_FALL_THROUGH=0`；`1` 表示 `AXI_PINGPONG_STAGES=1`、`AXI_PINGPONG_FALL_THROUGH=1`。
+`C0` 至 `C8` 仅表示本节的测试编号，不是 RTL 参数。每条 Cache line 为 4 B，`2048 / 1` 表示总共 2048 行、一路相联，即 8 KiB；`1024 / 2` 表示总共 1024 行、两路相联，即 4 KiB。`M0` 和 `M1` 的 `0` 表示对应 `AXI_PINGPONG_STAGES=0`，`1` 表示 `AXI_PINGPONG_STAGES=1`。一级配置使该接口的请求和响应各经过一级乒乓缓冲。
 
 | 编号 | ICache | DCache | M0 | M1 | 对照目的 |
 | --- | --- | --- | ---: | ---: | --- |
@@ -114,8 +114,8 @@ CoreMark 不再按 P3/P4/P5 的 FPGA 导出频率直接横向比较。硬件导�
 | C4 | 2048 行、一路、8 KiB | 1024 行、一路、4 KiB | 1 | 1 | DCache 一路与两路的对照行 |
 | C5 | 2048 行、一路、8 KiB | 1024 行、两路、4 KiB | 1 | 1 | 推荐 Cache 配置 |
 | C6 | 2048 行、两路、8 KiB | 1024 行、两路、4 KiB | 1 | 1 | ICache 一路与两路的对照行 |
-| C7 | 关闭 | 关闭 | 1 | 1 | M1 开启且 DCache 关闭，不可计分 |
-| C8 | 2048 行、一路、8 KiB | 关闭 | 1 | 1 | M1 开启且仅 ICache 开启，不可计分 |
+| C7 | 关闭 | 关闭 | 1 | 1 | 单独检查无 Cache 时 M1 一级乒乓缓冲 |
+| C8 | 2048 行、一路、8 KiB | 关闭 | 1 | 1 | 单独检查 ICache 与 M1 一级乒乓缓冲 |
 
 本节的 C0 无 Cache 行是计算相对 ticks 的基线，其 `411.184210 Iterations/Sec` 与第 5 节的 P5 性能 CoreMark 行一致。每个 CoreMark 行均为 2K performance run、单次迭代，运行时间小于 10 秒，只用于固定条件下的性能比较，不是官方 10 秒分数。
 
@@ -130,6 +130,8 @@ CoreMark 不再按 P3/P4/P5 的 FPGA 导出频率直接横向比较。硬件导�
 | C4 | `2048 / 1` | `1024 / 1` | `1 / 1` | 257287 | 388.681592 | `+13836`，`5.683279%` | `e714/1fd7/8e3a/e714` | CRC 一致 |
 | C5 | `2048 / 1` | `1024 / 2` | `1 / 1` | 256496 | 390.234765 | `+13045`，`5.358368%` | `e714/1fd7/8e3a/e714` | CRC 一致 |
 | C6 | `2048 / 2` | `1024 / 2` | `1 / 1` | 256359 | 390.234765 | `+12908`，`5.302094%` | `e714/1fd7/8e3a/e714` | CRC 一致 |
+| C7 | 关闭 | 关闭 | `1 / 1` | 349631 | 286.172161 | `+106180`，`43.614526%` | `e714/1fd7/8e3a/e714` | CRC 一致 |
+| C8 | `2048 / 1` | 关闭 | `1 / 1` | 281851 | 355.113636 | `+38400`，`15.773195%` | `e714/1fd7/8e3a/e714` | CRC 一致 |
 
 表中的 Cache 形式为“总缓存行数 / 相联路数”。因此 C5 和 C6 的 ICache 数据容量都为 8 KiB，C4、C5、C6 的 DCache 数据容量都为 4 KiB。
 
@@ -137,25 +139,20 @@ CoreMark 不再按 P3/P4/P5 的 FPGA 导出频率直接横向比较。硬件导�
 
 - C0 与 C1 的 ticks 相同，说明 M0 一级直通 pingpong 本身没有引入可见的 CoreMark 周期。
 - C2 相比 C1 增加 983 ticks。只有 ICache 时，一周期 BRAM 命中和未命中处理仍有小幅周期代价。
+- C7 的复核结果为 349631 ticks、286.172161 Iterations/Sec，相比 C0 增加 106180 ticks。无 Cache 时，M1 一级乒乓缓冲仍显著增加 DTCM 读写周期。
+- C8 的复核结果为 281851 ticks、355.113636 Iterations/Sec，相比 C0 增加 38400 ticks。ICache 消除了部分取指等待，但 M1 一级乒乓缓冲的周期代价仍然存在。
 - C3 相比 C0 增加 12210 ticks。DCache 的读写控制和 M1 R 缓冲是此项的主要周期来源。
 - C5 相比 C4 少 791 ticks。DCache 从一路改为两路后，CoreMark 的数据地址冲突减少，因此两路是推荐配置。
 - C6 相比 C5 少 137 ticks。ICache 从一路改为两路后，CoreMark 输出的 `Iterations/Sec` 因微秒级计时显示而相同，但原始 ticks 仍显示小幅改善。考虑 ICache 两路配置的 LUT 面积，推荐值仍为 C5 的一路 ICache。
 - C5 相对 C0 的性能下降为 5.358368%，即 20.949445 Iterations/Sec。该组合达到 390+，但超出分数相对无 Cache 的下降不超过 20 分门槛 0.949445 分。
 
-### 6.2 无法计分的组合
+### 6.2 C7/C8 运行状态
 
-下列组合在本轮复测中仍没有进入分数表：
-
-| 编号 | 组合 | 现象 | 原因 | 处理 |
-| --- | --- | --- | --- | --- |
-| C7 | ICache、DCache 均关闭，`M0/M1=1/1` | 计时开始前触发 PC 停滞检测，Dispatch PC 为 `0x800034a4` | P5 中 `USE_DTCM_LOAD_LOOKAHEAD` 仅在 M1 pingpong 关闭或 DCache 开启时有效 | 不作为 CoreMark 对比行 |
-| C8 | 仅 ICache 开启，`M0/M1=1/1` | 与上一行相同，计时区间不可用 | DCache 仍关闭，M1 条件仍不满足 | 使用 C2 的 `M0/M1=1/0` 组合 |
-
-该限制属于 P5 的 M1 读取提前完成条件，而不是 Cache 的 CRC 或读写功能错误。DCache 开启的 C3 至 C6 均完整输出 CoreMark 结果。
+C7 与 C8 均在主工作树 `dev` 上完成 CoreMark 复核。两项输出均包含 `Program finished` 和四项预期 CRC：`e714/1fd7/8e3a/e714`。
 
 ### 6.3 复现信息
 
-构建目录位于 `/tmp/cache_matrix_20260816_refresh/<编号>/`。每行均先以 `TEST_PLUSARGS=+coremark_finish_on_pc` 执行 `make coremark` 完成编译与计时边界检查，再直接运行 `alkaid_exec_verilator/Vtb_top +itcm_init=<...>/coremark_tmp/main` 获取标准 CoreMark 输出。构建目录名称如下：
+复核使用主工作树 `dev`。每行均先以 `TEST_PLUSARGS=+coremark_finish_on_pc` 执行 `make coremark` 完成编译与计时边界检查，再直接运行 `alkaid_exec_verilator/Vtb_top +itcm_init=<...>/coremark_tmp/main` 获取标准 CoreMark 输出。C0、C7、C8 的临时构建目录在提取结果后删除。
 
 | 编号 | 构建目录名称 |
 | --- | --- |

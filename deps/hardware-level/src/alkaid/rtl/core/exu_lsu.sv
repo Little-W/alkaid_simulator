@@ -501,6 +501,7 @@ C_M_AXI_DATA_WIDTH/8
     wire write_resp_fire;
     wire write_addr_allow;
     wire read_after_write_clear;
+    reg  write_data_sent_before_addr;
     wire normal_read_response;
     wire queued_read_response;
     wire atomic_stall;
@@ -944,13 +945,25 @@ C_M_AXI_DATA_WIDTH/8
     // 读 FIFO 读取使能：等待中的数据到达并完成握手时，释放队首请求
     assign read_fifo_rd_en = queued_read_response;
 
-    // FIFO 为空且 W 同拍握手时仍走直通；否则地址握手后缓存写数据
+    // 写数据先于写地址完成握手时记录当前请求，避免在写地址等待期间重复发送相同数据
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            write_data_sent_before_addr <= 1'b0;
+        end else if (write_addr_fire) begin
+            write_data_sent_before_addr <= 1'b0;
+        end else if (write_fifo_empty && write_data_fire) begin
+            write_data_sent_before_addr <= 1'b1;
+        end
+    end
+
+    // FIFO 为空且 AW、W 同拍握手时仍走直通；否则地址握手后缓存尚未发送的写数据
     // WVALID 不能等待 AWREADY，否则部分 AXI 从设备的 AW FIFO 满后会形成
     // AWVALID=1/WVALID=0/AWREADY=0 的死锁
     assign write_fifo_wr_en = write_addr_fire &
+	                              !write_data_sent_before_addr &
 	                              (!write_fifo_empty || !write_data_fire) &
 	                              write_fifo_wr_allow;
-    assign write_fifo_data_wr_en = write_addr_fire & write_fifo_wr_allow;
+    assign write_fifo_data_wr_en = write_fifo_wr_en;
 
     // 写 FIFO 读取使能：FIFO 非空且写数据握手完成时，释放最早的写请求
     assign write_fifo_rd_en = write_fifo_rd_allow & normal_wvalid & M_AXI_WREADY;
@@ -974,7 +987,51 @@ C_M_AXI_DATA_WIDTH/8
             reg [HOT_CACHE_TAG_WIDTH-1:0] read_fifo1_hot_tag;
             reg read_fifo0_hot_way;
             reg read_fifo1_hot_way;
+            reg read_fifo0_hot_stale;
+            reg read_fifo1_hot_stale;
             wire [C_M_AXI_DATA_WIDTH-1:0] hot_data_rdata;
+
+            // Cache data and tag state are consumed by dispatch, while the
+            // source events can originate at the end of an AXI handshake.
+            // Keep one registered update token at that ownership boundary so
+            // the response/ready cone cannot feed the distributed RAM write
+            // enables or dispatch metadata flops in the same cycle.
+            reg hot_meta_valid_q;
+            reg hot_meta_clear_q;
+            reg hot_meta_store_q;
+            reg [C_M_AXI_ADDR_WIDTH-1:0] hot_meta_addr_q;
+            reg hot_meta_way_q;
+            reg [HOT_CACHE_IDX_WIDTH-1:0] hot_meta_store_idx_q;
+            reg hot_meta_live_store_valid_q;
+            reg hot_meta_queued_store_valid_q;
+            reg hot_meta_split_store_valid_q;
+            reg hot_meta_fill_valid_q;
+            reg [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_live_store_beat_q;
+            reg [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_queued_store_beat_q;
+            reg [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_split_store_beat_q;
+            reg [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_fill_beat_q;
+            reg hot_data_update_valid_q;
+            reg [HOT_CACHE_ENTRY_WIDTH-1:0] hot_data_update_entry_q;
+            reg [C_M_AXI_DATA_WIDTH-1:0] hot_data_update_data_q;
+            reg [HOT_CACHE_IDX_WIDTH-1:0] hot_data_update_idx_q;
+            reg hot_data_update_way_q;
+
+            wire hot_meta_valid_raw;
+            wire hot_meta_clear_raw;
+            wire hot_meta_store_raw;
+            wire [C_M_AXI_ADDR_WIDTH-1:0] hot_meta_addr_raw;
+            wire hot_meta_way_raw;
+            wire hot_meta_live_store_valid_raw;
+            wire hot_meta_queued_store_valid_raw;
+            wire hot_meta_split_store_valid_raw;
+            wire hot_meta_fill_valid_raw;
+            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_live_store_beat_raw;
+            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_queued_store_beat_raw;
+            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_split_store_beat_raw;
+            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_fill_beat_raw;
+            wire hot_meta_update_pending =
+                hot_meta_valid_raw || hot_meta_clear_raw ||
+                hot_meta_valid_q || hot_meta_clear_q;
 
             wire hot_req_cacheable =
                 effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
@@ -1052,7 +1109,8 @@ C_M_AXI_DATA_WIDTH/8
                 write_fifo_empty_for_hot_cache &&
                 !atomic_busy &&
                 !split_pending_busy_for_hot_cache &&
-                !split_load_valid_q;
+                !split_load_valid_q &&
+                !hot_meta_update_pending;
 
             // 发射模块提供已寄存的热读命中有效位，该有效位已包含读请求的立即完成条件
             // 本块不能从当前活动请求重新生成该信号
@@ -1067,6 +1125,11 @@ C_M_AXI_DATA_WIDTH/8
             wire [HOT_CACHE_TAG_WIDTH-1:0] curr_hot_tag =
                 read_fifo_rd_ptr ? read_fifo1_hot_tag : read_fifo0_hot_tag;
             wire curr_hot_way = read_fifo_rd_ptr ? read_fifo1_hot_way : read_fifo0_hot_way;
+            wire curr_hot_stale =
+                read_fifo_rd_ptr ? read_fifo1_hot_stale : read_fifo0_hot_stale;
+            wire hot_meta_store_matches_current_read =
+                hot_meta_store_q &&
+                (curr_hot_idx == hot_meta_store_idx_q);
             // 每个有效存储都有非空的原始掩码，RV32 中只有字存储具备完整原始掩码，且只有未对齐访问的前半段需要按分配结果清除
             // 将该例外与输入请求一起捕获，不在出队时从读类型和存储尺寸选择器重建 split_req
             // 这样读拆分分类不会进入回送发射模块的存储地址事件
@@ -1123,7 +1186,10 @@ C_M_AXI_DATA_WIDTH/8
             // 热缓存填充只检查该标记
             // 若重新检查拆分请求，会将读类型和拆分译码加入热缓存地址事件路径
             // 当前状态已保存这些条件，因此无需再次译码
-            wire hot_fill_req = queued_read_response && curr_hot_cacheable;
+            // 较晚完成的同组存储会使未完成读取的返回数据失效，该返回数据只能完成原读取，不能再次写入热缓存。
+            wire hot_fill_req =
+                queued_read_response && curr_hot_cacheable && !curr_hot_stale &&
+                !hot_meta_store_matches_current_read;
             wire hot_wr_store = hot_store_alloc_req;
             wire hot_wr_fill = hot_fill_req && !hot_store_clear_req && !hot_wr_store;
             wire hot_wr_en = hot_wr_fill || hot_wr_store;
@@ -1150,8 +1216,9 @@ C_M_AXI_DATA_WIDTH/8
                 always_ff @(posedge clk or negedge rst_n) begin
                     if (!rst_n) begin
                         hot_victim_way <= {HOT_CACHE_SETS{1'b0}};
-                    end else if (hot_mem_wr_en) begin
-                        hot_victim_way[hot_wr_idx] <= ~hot_wr_way;
+                    end else if (hot_data_update_valid_q) begin
+                        hot_victim_way[hot_data_update_idx_q] <=
+                            ~hot_data_update_way_q;
                     end else if (hot_load_dispatch_hit) begin
                         hot_victim_way[hot_req_idx] <= ~hot_req_way;
                     end
@@ -1178,59 +1245,149 @@ C_M_AXI_DATA_WIDTH/8
             assign lsu_hot_cache_hit = hot_load_dispatch_hit;
             assign lsu_hot_cache_rdata = hot_data_rdata;
             assign lsu_hot_cache_ready_o = hot_cache_can_serve;
-            // 根据存储和填充类别生成热缓存地址事件，该事件独立于按字节复制的数据 RAM 写使能
-            // 存储事件由 hot_store_meta_req 表示，符合条件的读取返回是唯一的其他数据 RAM 写入来源
-            assign lsu_hot_cache_meta_valid_o =
+            // 根据存储和填充类别生成热缓存更新事件。该事件会先在 LSU
+            // 本地登记一拍，再向 dispatch 和数据阵列发布。
+            assign hot_meta_valid_raw =
                 hot_store_meta_req ||
                 (hot_fill_req && !(atomic_req || atomic_busy));
-            assign lsu_hot_cache_meta_addr_o =
+            assign hot_meta_addr_raw =
                 hot_store_meta_req ?
                 {HOT_CACHE_DTCM_TAG, store_meta_beat,
                  {BUS_BYTE_IDX_WIDTH{1'b0}}} :
                 {HOT_CACHE_DTCM_TAG, hot_wr_beat, {BUS_BYTE_IDX_WIDTH{1'b0}}};
-            assign lsu_hot_cache_meta_way_o = hot_store_clear_req ? 1'b0 : hot_wr_way;
-            assign lsu_hot_cache_meta_clear_o = atomic_req || atomic_busy || hot_store_clear_req;
-            // 当前周期的存储变化优先产生唯一的热缓存地址事件，并抑制同周期的填充数据写入
-            // 显式保存该优先级，同时避免将存储请求字段送入 lsu_hot_cache_meta_addr_o 的宽选择器
-            assign lsu_hot_cache_meta_live_store_valid_o =
+            assign hot_meta_way_raw = hot_store_clear_req ? 1'b0 : hot_wr_way;
+            assign hot_meta_clear_raw = atomic_req || atomic_busy || hot_store_clear_req;
+            assign hot_meta_store_raw = hot_store_meta_req;
+            // 当前周期的存储变化优先产生唯一的热缓存地址事件，并抑制同周期的填充数据写入。
+            assign hot_meta_live_store_valid_raw =
                 hot_store_nonsplit_req && store_meta_live_owner &&
                 hot_store_nonsplit_any;
-            assign lsu_hot_cache_meta_live_store_beat_o = live_store_meta_beat;
-            assign lsu_hot_cache_meta_queued_store_valid_o =
+            assign hot_meta_live_store_beat_raw = live_store_meta_beat;
+            assign hot_meta_queued_store_valid_raw =
                 hot_store_nonsplit_req && !store_meta_live_owner &&
                 hot_store_nonsplit_any;
-            assign lsu_hot_cache_meta_queued_store_beat_o = queued_store_meta_beat;
-            assign lsu_hot_cache_meta_split_store_valid_o = hot_store_split_second_req;
-            assign lsu_hot_cache_meta_split_store_beat_o = split_store_meta_beat;
-            assign lsu_hot_cache_meta_fill_valid_o =
+            assign hot_meta_queued_store_beat_raw = queued_store_meta_beat;
+            assign hot_meta_split_store_valid_raw = hot_store_split_second_req;
+            assign hot_meta_split_store_beat_raw = split_store_meta_beat;
+            assign hot_meta_fill_valid_raw =
                 !hot_store_meta_req && hot_fill_req &&
                 !(atomic_req || atomic_busy);
+            // 热缓存填充地址计算不使用 hot_wr_beat，填充直接使用已经寄存的响应 FIFO 标签和索引。
             // 热缓存填充地址计算不使用 hot_wr_beat，数据 RAM 写地址仍由存储和填充优先级选择器决定
             // 填充直接使用已经寄存的响应 FIFO 标签和索引
             if (HOT_CACHE_INDEX_BITS == 0) begin : gen_meta_fill_single_beat
-                assign lsu_hot_cache_meta_fill_beat_o = curr_hot_tag;
+                assign hot_meta_fill_beat_raw = curr_hot_tag;
             end else begin : gen_meta_fill_multi_beat
-                assign lsu_hot_cache_meta_fill_beat_o = {
+                assign hot_meta_fill_beat_raw = {
                     curr_hot_tag, curr_hot_idx[HOT_CACHE_INDEX_BITS-1:0]
                 };
             end
 
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    hot_meta_valid_q              <= 1'b0;
+                    hot_meta_clear_q              <= 1'b0;
+                    hot_meta_store_q              <= 1'b0;
+                    hot_meta_live_store_valid_q   <= 1'b0;
+                    hot_meta_queued_store_valid_q <= 1'b0;
+                    hot_meta_split_store_valid_q  <= 1'b0;
+                    hot_meta_fill_valid_q         <= 1'b0;
+                    hot_data_update_valid_q       <= 1'b0;
+                end else begin
+                    hot_meta_valid_q              <= hot_meta_valid_raw;
+                    hot_meta_clear_q              <= hot_meta_clear_raw;
+                    hot_meta_store_q              <= hot_meta_store_raw;
+                    hot_meta_live_store_valid_q   <= hot_meta_live_store_valid_raw;
+                    hot_meta_queued_store_valid_q <= hot_meta_queued_store_valid_raw;
+                    hot_meta_split_store_valid_q  <= hot_meta_split_store_valid_raw;
+                    hot_meta_fill_valid_q         <= hot_meta_fill_valid_raw;
+                    if (hot_meta_valid_raw) begin
+                        hot_meta_addr_q <= hot_meta_addr_raw;
+                        hot_meta_way_q  <= hot_meta_way_raw;
+                    end
+                    if (hot_meta_store_raw) begin
+                        hot_meta_store_idx_q <= store_meta_idx;
+                    end
+                    if (hot_meta_live_store_valid_raw) begin
+                        hot_meta_live_store_beat_q <= hot_meta_live_store_beat_raw;
+                    end
+                    if (hot_meta_queued_store_valid_raw) begin
+                        hot_meta_queued_store_beat_q <= hot_meta_queued_store_beat_raw;
+                    end
+                    if (hot_meta_split_store_valid_raw) begin
+                        hot_meta_split_store_beat_q <= hot_meta_split_store_beat_raw;
+                    end
+                    if (hot_meta_fill_valid_raw) begin
+                        hot_meta_fill_beat_q <= hot_meta_fill_beat_raw;
+                    end
+
+                    hot_data_update_valid_q <= hot_mem_wr_en;
+                    if (hot_mem_wr_en) begin
+                        hot_data_update_entry_q <= hot_wr_entry;
+                        hot_data_update_data_q  <= hot_wr_data;
+                        hot_data_update_idx_q   <= hot_wr_idx;
+                        hot_data_update_way_q   <= hot_wr_way;
+                    end
+                end
+            end
+
+            assign lsu_hot_cache_meta_valid_o              = hot_meta_valid_q;
+            assign lsu_hot_cache_meta_addr_o               = hot_meta_addr_q;
+            assign lsu_hot_cache_meta_way_o                = hot_meta_way_q;
+            assign lsu_hot_cache_meta_clear_o              = hot_meta_clear_q;
+            assign lsu_hot_cache_meta_live_store_valid_o   = hot_meta_live_store_valid_q;
+            assign lsu_hot_cache_meta_live_store_beat_o    = hot_meta_live_store_beat_q;
+            assign lsu_hot_cache_meta_queued_store_valid_o = hot_meta_queued_store_valid_q;
+            assign lsu_hot_cache_meta_queued_store_beat_o  = hot_meta_queued_store_beat_q;
+            assign lsu_hot_cache_meta_split_store_valid_o  = hot_meta_split_store_valid_q;
+            assign lsu_hot_cache_meta_split_store_beat_o   = hot_meta_split_store_beat_q;
+            assign lsu_hot_cache_meta_fill_valid_o         = hot_meta_fill_valid_q;
+            assign lsu_hot_cache_meta_fill_beat_o          = hot_meta_fill_beat_q;
+
             always_ff @(posedge clk) begin
-                if (read_fifo_wr_en) begin
-                    if (read_fifo_wr_ptr) begin
-                        read_fifo1_hot_cacheable <= hot_req_cacheable &&
-                                                    !split_req &&
-                                                    !effective_from_split_second;
-                        read_fifo1_hot_idx <= hot_req_idx;
-                        read_fifo1_hot_tag <= hot_req_tag;
-                        read_fifo1_hot_way <= hot_req_alloc_way;
-                    end else begin
-                        read_fifo0_hot_cacheable <= hot_req_cacheable &&
-                                                    !split_req &&
-                                                    !effective_from_split_second;
-                        read_fifo0_hot_idx <= hot_req_idx;
-                        read_fifo0_hot_tag <= hot_req_tag;
-                        read_fifo0_hot_way <= hot_req_alloc_way;
+                if (read_fifo_wr_en && !read_fifo_wr_ptr) begin
+                    read_fifo0_hot_cacheable <= hot_req_cacheable &&
+                                                !split_req &&
+                                                !effective_from_split_second;
+                    read_fifo0_hot_idx <= hot_req_idx;
+                    read_fifo0_hot_tag <= hot_req_tag;
+                    read_fifo0_hot_way <= hot_req_alloc_way;
+                end
+                if (read_fifo_wr_en && read_fifo_wr_ptr) begin
+                    read_fifo1_hot_cacheable <= hot_req_cacheable &&
+                                                !split_req &&
+                                                !effective_from_split_second;
+                    read_fifo1_hot_idx <= hot_req_idx;
+                    read_fifo1_hot_tag <= hot_req_tag;
+                    read_fifo1_hot_way <= hot_req_alloc_way;
+                end
+            end
+
+            // 每个读取 FIFO 项记录其发出后是否发生过同组存储，原子操作会使全部未完成读取失效。
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    read_fifo0_hot_stale <= 1'b0;
+                    read_fifo1_hot_stale <= 1'b0;
+                end else begin
+                    if (read_fifo_wr_en && !read_fifo_wr_ptr) begin
+                        read_fifo0_hot_stale <= 1'b0;
+                    end
+                    if (read_fifo_wr_en && read_fifo_wr_ptr) begin
+                        read_fifo1_hot_stale <= 1'b0;
+                    end
+                    if (hot_meta_store_q) begin
+                        if (read_fifo0_hot_cacheable &&
+                            (read_fifo0_hot_idx == hot_meta_store_idx_q)) begin
+                            read_fifo0_hot_stale <= 1'b1;
+                        end
+                        if (read_fifo1_hot_cacheable &&
+                            (read_fifo1_hot_idx == hot_meta_store_idx_q)) begin
+                            read_fifo1_hot_stale <= 1'b1;
+                        end
+                    end
+                    if (hot_meta_clear_q && !hot_meta_valid_q) begin
+                        read_fifo0_hot_stale <= 1'b1;
+                        read_fifo1_hot_stale <= 1'b1;
                     end
                 end
             end
@@ -1247,8 +1404,9 @@ C_M_AXI_DATA_WIDTH/8
                 assign hot_data_rdata[hot_byte_g*8+:8] = hot_data_byte[hot_req_entry];
 
                 always_ff @(posedge clk) begin
-                    if (hot_mem_wr_en) begin
-                        hot_data_byte[hot_wr_entry] <= hot_wr_data[hot_byte_g*8+:8];
+                    if (hot_data_update_valid_q) begin
+                        hot_data_byte[hot_data_update_entry_q] <=
+                            hot_data_update_data_q[hot_byte_g*8+:8];
                     end
                 end
             end
@@ -1915,8 +2073,9 @@ C_M_AXI_DATA_WIDTH/8
             // 写地址通道使用 effective 信号；write_fifo_full 为真时使新的地址请求处于 stall
             assign normal_awvalid = write_req_valid && write_addr_allow && !amo_bus_active;
             assign normal_wvalid  = (((write_req_valid && write_addr_allow &&
-	                                   write_fifo_empty) ||
-	                                  !write_fifo_empty) && !amo_bus_active);
+                                       write_fifo_empty &&
+                                       !write_data_sent_before_addr) ||
+                                      !write_fifo_empty) && !amo_bus_active);
             assign normal_arvalid = read_req_valid && !read_fifo_full &&
 	                                    read_after_write_clear && !lsu_hot_cache_hit &&
 	                                    !amo_bus_active && !split_load_valid_q &&
@@ -1970,8 +2129,9 @@ C_M_AXI_DATA_WIDTH/8
 
             assign normal_awvalid = write_req_valid && write_addr_allow;
             assign normal_wvalid  = (write_req_valid && write_addr_allow &&
-	                                 write_fifo_empty) ||
-	                                !write_fifo_empty;
+                                     write_fifo_empty &&
+                                     !write_data_sent_before_addr) ||
+                                    !write_fifo_empty;
             assign normal_arvalid = read_req_valid && !read_fifo_full &&
 	                                read_after_write_clear && !lsu_hot_cache_hit &&
                                     !split_load_valid_q &&

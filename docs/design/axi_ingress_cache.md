@@ -153,7 +153,7 @@ axi_lite_read_cache_overlap 是另一种可复用实现。它可记录两笔已�
 
 未命中时，缓存本身不会在下游 AR 前额外插入寄存器。若 AXI 乒乓缓冲关闭，s 等于 0，上游 AR 与下游 AR 可在 N 的同一时钟沿握手。下游 R 在 N+L 完成握手后，缓存于该时钟沿保存返回数据，上游最早在 N+L+1 完成 R 握手。因此，缓存对未命中的固定代价是下游 R 握手之后的一拍返回寄存器。
 
-M0_AXI_PINGPONG_STAGES 和 M1_AXI_PINGPONG_STAGES 分别可取 0、1、2。每个已启用的乒乓缓冲级保存请求字段，因而在缓冲为空且下游始终 READY 的条件下，每一级会使未命中请求到达下游 AR 的最早时刻延后一拍。当前互连没有传入 RESPONSE_STAGES，R 与 B 的乒乓缓冲级数保持为 0，所以乒乓缓冲不会在返回方向增加固定周期。
+M0_AXI_PINGPONG_STAGES 和 M1_AXI_PINGPONG_STAGES 分别可取 0、1、2。M0 的 AR 请求经过相应级数，R 方向仍由只读模块的 `RESPONSE_STAGES=0` 直通。M1 的 `STAGES` 同时作用于 AW、W、AR、B 和 R；每个启用级都保存一次通道传输，`STAGES=1` 时五个方向均增加一拍，`STAGES=2` 时五个方向均增加两拍。M1 不提供直通选择，因此参数值直接确定每个通道的最早传输周期。
 
 上表只描述无排队和无 back-pressure 的最早响应时间。下列情况会增加不固定的等待时间：
 
@@ -163,7 +163,7 @@ M0_AXI_PINGPONG_STAGES 和 M1_AXI_PINGPONG_STAGES 分别可取 0、1、2。每�
 * DCache 已保存 AW 或 W，或者正在等待 B 响应，导致新的 AR 被读写互斥规则阻止
 * LSU 热点缓存的输入 FIFO、读 FIFO、写 FIFO、原子状态或拆分访存状态不满足直接服务条件，此时命中候选退回普通 AXI 读
 
-DCache 的 B 响应不使用 response 寄存器。地址和数据都已保存后，S_AXI_BVALID 直接由 M_AXI_BVALID 给出，并由上游 BREADY 反向控制 M_AXI_BREADY。因此，在 AW/W 已经抵达 DCache 且上游 BREADY 为 1 的前提下，下游 B 握手与上游 B 握手可以发生在同一个时钟沿；DCache 不在 B 返回方向增加固定周期。
+DCache 的 B 响应不使用自身的返回寄存器。地址和数据都已保存后，DCache 直接传递 B 通道。M1 乒乓缓冲开启时，B 仍经过与 AW、W、AR、R 相同数目的弹性缓冲级，因此下游 B 握手与上游 B 握手相隔 `M1_AXI_PINGPONG_STAGES` 个时钟周期。
 
 ### 4.5 缓存是否使用 BRAM
 

@@ -138,13 +138,13 @@ module axi_buffer_cache_cov_tb;
     logic pp0_out_ready;
     wire [7:0] pp0_out_data;
 
-    alkaid_axi_pingpong_pipeline #(.DATA_WIDTH(8), .STAGES(2)) u_pp2 (
+    axi_pingpong_pipeline #(.DATA_WIDTH(8), .STAGES(2)) u_pp2 (
         .clk, .rst_n,
         .in_valid(pp_in_valid), .in_ready(pp_in_ready), .in_data(pp_in_data),
         .out_valid(pp_out_valid), .out_ready(pp_out_ready), .out_data(pp_out_data)
     );
 
-    alkaid_axi_pingpong_pipeline #(.DATA_WIDTH(8), .STAGES(0)) u_pp0 (
+    axi_pingpong_pipeline #(.DATA_WIDTH(8), .STAGES(0)) u_pp0 (
         .clk, .rst_n,
         .in_valid(pp0_in_valid), .in_ready(pp0_in_ready), .in_data(pp0_in_data),
         .out_valid(pp0_out_valid), .out_ready(pp0_out_ready), .out_data(pp0_out_data)

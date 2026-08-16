@@ -232,8 +232,9 @@ module pdram_axi_controller #(
     // 同时保证稍后产生的 B 响应仍有保存位置
     assign S_AXI_AWREADY = !(wfifo_full || bfifo_full);
 
-    // S_AXI_WREADY 始终为高；写数据一到达即写入 RAM，并用 wfifo_* 中最早的地址配对
-    assign S_AXI_WREADY = 1'b1;
+    // W 通道只在已有 AW 地址或本拍 AW 握手时接收数据，避免独立缓冲使 W 早于 AW 到达时写入错误地址
+    assign S_AXI_WREADY = (wr_fifo_count > 0) ||
+                          (S_AXI_AWVALID && S_AXI_AWREADY);
 
     // 此时序块维护 wfifo_* 指针、地址存储和计数；AW 进入队列后等待 W，
     // 因而支持 AXI-Lite 地址与数据分拍出现
@@ -322,7 +323,7 @@ module pdram_axi_controller #(
     assign ram_we_mask = S_AXI_WSTRB;
     assign ram_we = (S_AXI_WVALID && S_AXI_WREADY) ? 1'b1 : 1'b0;
 
-    // RAM 读端直接使用当前 AR 地址，使未启用 REGISTER_RDATA 的配置维持单拍读延迟
+    // RAM 在 AR 握手的时钟沿采样当前地址，使未启用 REGISTER_RDATA 的配置维持单拍读延迟
     assign ram_raddr = S_AXI_ARADDR[ADDR_WIDTH-1:0];
 
 endmodule
