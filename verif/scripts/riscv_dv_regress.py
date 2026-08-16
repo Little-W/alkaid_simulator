@@ -631,6 +631,8 @@ def main() -> int:
                     str(test_build_root),
                     "--pipeline-stages",
                     str(args.pipeline_stages),
+                    "--feature-set",
+                    feature_set,
                     "--image-prefix",
                     str(elf.with_suffix("")),
                     "--tohost",

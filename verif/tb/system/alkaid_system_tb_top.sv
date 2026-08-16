@@ -252,7 +252,8 @@ module alkaid_system_tb_top;
 
     property p_pc_aligned;
         @(posedge clk) disable iff (!rst_n)
-            commit_valid |-> (commit_pc[1:0] == 2'b00);
+            commit_valid |-> (`HAS_C ? (commit_pc[0] == 1'b0) :
+                                       (commit_pc[1:0] == 2'b00));
     endproperty
 
     property p_x0_not_written;
@@ -317,6 +318,7 @@ module alkaid_system_tb_top;
                     "SYSTEM_CHECK_PASS focus=%s pipeline=%0d retired=%0d writes=%0d",
                     focus_name, `PIPELINE_STAGES, retired, gpr_writes);
 `endif
+                #1;
                 $finish;
             end
         end
