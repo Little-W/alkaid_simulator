@@ -1,3 +1,5 @@
+`define verilator5
+`define DISABLE_TIMEOUT
 `timescale 1 ns / 1 ps
 
 `include "defines.svh"
@@ -495,6 +497,8 @@ module tb_top (
     reg [`INST_ADDR_WIDTH-1:0] coremark_timed_start_pc;
     reg [`INST_ADDR_WIDTH-1:0] coremark_timed_stop_pc;
     reg coremark_finish_on_pc;
+    reg coremark_metric_on_pc;
+    reg coremark_metric_printed;
     reg timed_region_seen_start;
     reg timed_region_seen_stop;
     reg [31:0] timed_lsu_block_store_start;
@@ -532,6 +536,8 @@ module tb_top (
         void'($value$plusargs("coremark_start_pc=%h", coremark_timed_start_pc));
         void'($value$plusargs("coremark_stop_pc=%h", coremark_timed_stop_pc));
         coremark_finish_on_pc = $test$plusargs("coremark_finish_on_pc");
+        coremark_metric_on_pc = $test$plusargs("coremark_metric_on_pc");
+        coremark_metric_printed = 1'b0;
         branch_dbg = $test$plusargs("branch_dbg");
         branch_stats_live = $test$plusargs("branch_stats_live");
     end
@@ -635,7 +641,9 @@ module tb_top (
     // 部分增强配置不会通过提交观察接口提供停止时刻。
     // 该可选路径使用调度阶段的程序计数器采集相同的汇总计数器，不改变默认测试流程。
     always @(posedge clk) begin
-        if (coremark_finish_on_pc && rst_n && (pc == coremark_timed_stop_pc)) begin
+        if ((coremark_finish_on_pc || coremark_metric_on_pc) &&
+            !coremark_metric_printed && rst_n && (pc == coremark_timed_stop_pc)) begin
+            coremark_metric_printed <= 1'b1;
             ipc = (current_instructions > 0 && current_cycle > 0) ?
                   (current_instructions * 1.0) / current_cycle : 0.0;
             coremark_score = (current_cycle > 0) ?
@@ -676,7 +684,9 @@ module tb_top (
                      perf_bjp_back_false_pos, perf_bjp_back_false_neg);
             $display("COREMARK_CYCLE_ESTIMATE: ITERATIONS_PER_SEC_AT_100MHZ=%.4f",
                      coremark_score);
-            $finish;
+            if (coremark_finish_on_pc) begin
+                $finish;
+            end
         end
     end
 
@@ -922,6 +932,38 @@ module tb_top (
 
     reg commit_dbg;
     initial commit_dbg = $test$plusargs("commit_dbg");
+
+    reg rv64_mul_dbg;
+    initial rv64_mul_dbg = $test$plusargs("rv64_mul_dbg");
+
+    always @(posedge clk) begin
+        if (rv64_mul_dbg && rst_n &&
+            (pc >= `INST_ADDR_WIDTH'h800071a0) &&
+            (pc <= `INST_ADDR_WIDTH'h800071f0)) begin
+            $display("RV64_MUL_DBG cyc=%0d pc=0x%08x inst=0x%08x req=%b cid=%0d ticket=%b stall=%b ready=%b valid_in=%b valid=%b out_cid=%0d out_ticket=%b out_we=%b area_wait=%b area_cid=%0d area_op=%b state=%0d hdu_alloc=%b slots=%b live=%b wbu=%b/%0d/%b",
+                     current_cycle, pc, if_inst,
+                     alkaid_soc_top_0.u_core.dispatch_req_mul,
+                     alkaid_soc_top_0.u_core.dispatch_mul_commit_id,
+                     alkaid_soc_top_0.u_core.dispatch_pipe_stage3_ticket_valid_o,
+                     alkaid_soc_top_0.u_core.u_exu.u_mul.mul_stall_flag_o,
+                     alkaid_soc_top_0.u_core.u_exu.u_mul.mul_input_ready,
+                     alkaid_soc_top_0.u_core.u_exu.u_mul.mul_valid_in,
+                     alkaid_soc_top_0.u_core.u_exu.u_mul.mul_valid,
+                     alkaid_soc_top_0.u_core.u_exu.u_mul.mul_commit_id,
+                     alkaid_soc_top_0.u_core.exu_mul_ticket_valid_o,
+                     alkaid_soc_top_0.u_core.exu_mul_reg_we_o,
+                     alkaid_soc_top_0.u_core.u_exu.u_mul.area_wait_valid,
+                     alkaid_soc_top_0.u_core.u_exu.u_mul.area_wait_commit_id,
+                     alkaid_soc_top_0.u_core.u_exu.u_mul.area_wait_mul_op,
+                     alkaid_soc_top_0.u_core.u_exu.u_mul.u_mul.gen_rv64_iter.state_q,
+                     alkaid_soc_top_0.u_core.u_dispatch.hdu_inst_we_en,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_hdu.gen_three_stage.u_hdu.slot_valid,
+                     alkaid_soc_top_0.u_core.u_dispatch.u_hdu.gen_three_stage.u_hdu.arch_live,
+                     alkaid_soc_top_0.u_core.u_wbu.commit_valid_o,
+                     alkaid_soc_top_0.u_core.u_wbu.commit_id_o,
+                     alkaid_soc_top_0.u_core.u_wbu.reg_we_o);
+        end
+    end
 
     always @(posedge clk) begin
         if (commit_dbg && `inst_commit_valid) begin

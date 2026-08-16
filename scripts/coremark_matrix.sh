@@ -20,7 +20,9 @@ Options:
 
 The profiles use PIPELINE_TARGET_CLK_MHZ=100 and the BSP default
 SYSTEM_CLOCK=100000000UL. Results include raw output, timed branch statistics,
-and normalized Iterations/MHz (Iterations/Sec divided by 100).
+the instruction count (INSTS), IPC, and normalized Iterations/MHz
+(Iterations/Sec divided by 100). The run writes summary.md and summary.csv
+under the selected output directory.
 EOF
 }
 
@@ -180,6 +182,20 @@ field_from_log() {
     sed -n "s|.*${pattern}[[:space:]]*:[[:space:]]*||p" "$log" | tail -1 | tr -d '\r'
 }
 
+numeric_field_from_log() {
+    local log=$1 pattern=$2
+    [[ -f "$log" ]] || return 0
+    sed -n "s|.*${pattern}[[:space:]]*:[[:space:]]*\([0-9][0-9]*\(\.[0-9][0-9]*\)\?\)[[:space:]]*$|\1|p" \
+        "$log" | tail -1 | tr -d '\r'
+}
+
+metric_field_from_log() {
+    local log=$1 field=$2
+    [[ -f "$log" ]] || return 0
+    sed -n "s|.*PERF_METRIC:.*${field}=\([0-9][0-9]*\(\.[0-9][0-9]*\)\?\).*|\1|p" \
+        "$log" | tail -1 | tr -d '\r'
+}
+
 branch_accuracy_from_log() {
     local log=$1
     [[ -f "$log" ]] || return 0
@@ -211,7 +227,7 @@ terminate_process_tree() {
 }
 
 write_summary_header() {
-    printf 'profile,xlen,status,exit_code,revision,total_ticks,total_seconds,iterations_sec,iterations_per_mhz,branch_accuracy,crc,raw_log,branch_log\n' > "$summary_csv"
+    printf 'profile,xlen,status,exit_code,revision,total_ticks,total_seconds,insts,ipc,iterations_sec,iterations_per_mhz,branch_accuracy,crc,raw_log,branch_log\n' > "$summary_csv"
     cat > "$summary_md" <<EOF
 # CoreMark 100 MHz Matrix
 
@@ -219,10 +235,12 @@ write_summary_header() {
 - Source: \`$source_root\`
 - XLEN: \`$xlen\`
 - Clock: \`PIPELINE_TARGET_CLK_MHZ=100\`, \`SYSTEM_CLOCK=100000000UL\`
+- Workload: CoreMark 2K performance run, \`ITERATIONS=1\`
 - Normalization: \`Iterations/MHz = Iterations/Sec / 100\`
+- INSTS and IPC: extracted from the \`PERF_METRIC\` line; \`NA\` means the run ended before the metric was emitted.
 
-| Profile | XLEN | Status | Total ticks | Total time (s) | Iterations/Sec | Iterations/MHz | Branch accuracy | CRC | Raw log |
-|---|---:|---|---:|---:|---:|---:|---:|---|---|
+| Profile | XLEN | Status | Total ticks | Total time (s) | INSTS | IPC | Iterations/Sec | Iterations/MHz | Branch accuracy | CRC | Raw log |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|---|
 EOF
 }
 
@@ -230,11 +248,13 @@ record_profile() {
     local profile=$1 status=$2 exit_code=$3 profile_dir=$4
     local raw_log="$profile_dir/coremark_raw_full.log"
     local branch_log="$profile_dir/coremark_branch_stats.log"
-    local ticks seconds iterations normalized accuracy crc
-    ticks=$(field_from_log "$raw_log" 'Total ticks')
-    seconds=$(field_from_log "$raw_log" 'Total time (secs)')
+    local ticks seconds iterations normalized accuracy crc insts ipc
+    ticks=$(numeric_field_from_log "$raw_log" 'Total ticks')
+    seconds=$(numeric_field_from_log "$raw_log" 'Total time (secs)')
     iterations=$(field_from_log "$raw_log" 'Iterations/Sec')
     normalized=$(normalize_iterations "$iterations")
+    insts=$(metric_field_from_log "$raw_log" 'INSTS')
+    ipc=$(metric_field_from_log "$raw_log" 'IPC')
     accuracy=$(branch_accuracy_from_log "$raw_log")
     if [[ -z "$accuracy" && -s "$branch_log" ]]; then
         accuracy=$(branch_accuracy_from_log "$branch_log")
@@ -248,12 +268,14 @@ record_profile() {
     [[ -n "$ticks" ]] || ticks=NA
     [[ -n "$seconds" ]] || seconds=NA
     [[ -n "$iterations" ]] || iterations=NA
-    printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
-        "$profile" "$xlen" "$status" "$exit_code" "$revision" "$ticks" "$seconds" "$iterations" \
-        "$normalized" "$accuracy" "$crc" "$raw_log" "$branch_log" >> "$summary_csv"
-    printf '| %s | %s | %s | %s | %s | %s | %s | %s%% | `%s` | `%s` |\n' \
-        "$profile" "$xlen" "$status" "$ticks" "$seconds" "$iterations" "$normalized" "$accuracy" \
-        "$crc" "$raw_log" >> "$summary_md"
+    [[ -n "$insts" ]] || insts=NA
+    [[ -n "$ipc" ]] || ipc=NA
+    printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+        "$profile" "$xlen" "$status" "$exit_code" "$revision" "$ticks" "$seconds" "$insts" "$ipc" \
+        "$iterations" "$normalized" "$accuracy" "$crc" "$raw_log" "$branch_log" >> "$summary_csv"
+    printf '| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s%% | `%s` | `%s` |\n' \
+        "$profile" "$xlen" "$status" "$ticks" "$seconds" "$insts" "$ipc" "$iterations" \
+        "$normalized" "$accuracy" "$crc" "$raw_log" >> "$summary_md"
 }
 
 run_profile() {
@@ -289,8 +311,8 @@ run_profile() {
     timeout --foreground "${timeout_seconds}s" \
         make -C "$source_root" coremark \
         SIM_ROOT_DIR="$source_root" BUILD_DIR="$profile_dir" \
-        DUMPWAVE=0 SIM_TOOL=verilator5 BRANCH_STATS=1 \
-        TEST_PLUSARGS="+branch_stats_live" "${PROFILE_ARGS[@]}" \
+        DUMPWAVE=0 SIM_TOOL=verilator5 PC_WRITE_TOHOST=0 BRANCH_STATS=1 \
+        TEST_PLUSARGS="+branch_stats_live +coremark_metric_on_pc +rv64_mul_dbg" "${PROFILE_ARGS[@]}" \
         > "$raw_log" 2>&1 &
     run_pid=$!
     started=$SECONDS

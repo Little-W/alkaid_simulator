@@ -44,10 +44,9 @@ default: compile_test_src
 #------------------------------------------------------------
 # Build assembly tests
 
-%.dump: % 
+%.dump: % %.bin
 	$(OBJDUMP) --disassemble-all $(OUT_DIR)/$< > $(OUT_DIR)/$@
 	$(OBJCOPY) -O verilog $(OUT_DIR)/$<   $(OUT_DIR)/$<.verilog
-	$(OBJCOPY) -O binary $(OUT_DIR)/$<   $(OUT_DIR)/$<.bin
 
 %.bin: %
 	$(OBJCOPY) -O binary $(OUT_DIR)/$< $(OUT_DIR)/$@
@@ -75,6 +74,7 @@ ifeq ($(strip $(USE_OPEN_GNU_GCC)),1)
 ifeq ($(XLEN),64)
 $(eval $(call compile_template,rv64ui,-march=$(RV64_ISA_OPEN_ARCH) -mabi=lp64))
 $(eval $(call compile_template,rv64um,-march=$(RV64_ISA_OPEN_ARCH) -mabi=lp64))
+$(eval $(call compile_template,rv64mi,-march=$(RV64_ISA_OPEN_ARCH) -mabi=lp64))
 ifeq ($(ENABLE_C),1)
 $(eval $(call compile_template,rv64uc,-march=$(RV64_ISA_OPEN_ARCH) -mabi=lp64))
 endif
@@ -120,6 +120,7 @@ else
 ifeq ($(XLEN),64)
 $(eval $(call compile_template,rv64ui,-march=$(RV64_ISA_ARCH) -mabi=lp64))
 $(eval $(call compile_template,rv64um,-march=$(RV64_ISA_ARCH) -mabi=lp64))
+$(eval $(call compile_template,rv64mi,-march=$(RV64_ISA_ARCH) -mabi=lp64))
 ifeq ($(ENABLE_C),1)
 $(eval $(call compile_template,rv64uc,-march=$(RV64_ISA_ARCH) -mabi=lp64))
 endif

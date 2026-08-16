@@ -11,6 +11,7 @@ DUMMY_TEST_PROGRAM     := ${BUILD_DIR}/dummy_test/dummy_test
 DHRY_ITERS ?= 2000
 BRANCH_STATS ?= 0
 BRANCH_DBG ?= 0
+PC_WRITE_TOHOST ?= 0
 RISCV_DV_VERILATOR_BUILD_DIR ?= ${BUILD_DIR}/riscv_dv_verilator
 RISCV_DV_VERILATOR_EXEC := ${RISCV_DV_VERILATOR_BUILD_DIR}/alkaid_exec_verilator/Vtb_top
 RISCV_DV_IMAGE ?=
@@ -736,7 +737,7 @@ coremark: alkaid_no_timeout
 	if [ "${BRANCH_DBG}" = "1" ]; then \
 		COREMARK_PLUSARGS="$$COREMARK_PLUSARGS +branch_dbg"; \
 	fi; \
-	make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/coremark_tmp/main" SIM_TOOL=${SIM_TOOL} TEST_PLUSARGS="$$COREMARK_PLUSARGS ${TEST_PLUSARGS}" -C ${BUILD_DIR}
+	make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/coremark_tmp/main" SIM_TOOL=${SIM_TOOL} PC_WRITE_TOHOST=${PC_WRITE_TOHOST} TEST_PLUSARGS="$$COREMARK_PLUSARGS ${TEST_PLUSARGS}" compile run -C ${BUILD_DIR}
 	@if [ "${SIM_DEBUG}" = "1" ]; then \
 		if [ -e "${BUILD_DIR}/sim_out/tb_top.vcd" ] ; then \
 			if command -v gtkwave > /dev/null 2>&1; then \

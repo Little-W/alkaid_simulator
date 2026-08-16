@@ -131,8 +131,8 @@ module axi_pingpong_pipeline #(
     end
 
 `ifndef SYNTHESIS
-    initial begin
-        if ((STAGES < 0) || (STAGES > 2)) begin
+    if ((STAGES < 0) || (STAGES > 2)) begin : gen_invalid_stage_count
+        initial begin
             $fatal(1, "AXI ping-pong STAGES must be in the range 0..2");
         end
     end

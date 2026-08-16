@@ -108,7 +108,7 @@ module csr #(
     };  // ISA和扩展支持寄存器
     wire [`REG_DATA_WIDTH-1:0] medeleg;  // 机器异常委托寄存器
     wire [`REG_DATA_WIDTH-1:0] mideleg;  // 机器中断委托寄存器
-    wire [`REG_DATA_WIDTH-1:0] mip;  // 待处理中断寄存器
+    // 本实现通过 CLINT 直接处理外部中断请求。MIP 没有软件可写字段，读取固定返回零。
     wire [`REG_DATA_WIDTH-1:0] mtval;  // 陷阱值寄存器
     wire [2:0] mcounteren_bits;  // 仅实现 CY/TM/IR 位
     wire [2:0] mcountinhibit_bits;  // 仅实现 CY/TM/IR 位
@@ -121,8 +121,65 @@ module csr #(
     wire [`REG_DATA_WIDTH-1:0] time_val;  // 低32位
     wire [`REG_DATA_WIDTH-1:0] timeh_val;  // 高32位
 
-    // 当 we_i 有效时，这三个寄存器在时钟上升沿记录 EXU 写入的有效标志、地址和数据
-    // 下一拍 raddr_i[11:0] 与记录地址相同时，读端口返回记录的数据，避免读到 CSR 寄存器的旧值
+    // MPP 字段采用写入后规范化方式处理。本核心当前只实现机器模式，
+    // 因此不支持的低权限模式写入后必须读回机器模式编码。
+    function automatic [`REG_DATA_WIDTH-1:0] normalize_mstatus_mpp;
+        input [`REG_DATA_WIDTH-1:0] value;
+        begin
+            normalize_mstatus_mpp = value;
+            if (!`MISA_S_SUPPORT && !`MISA_U_SUPPORT) begin
+                normalize_mstatus_mpp[12:11] = 2'b11;
+            end
+        end
+    endfunction
+
+    wire [`REG_DATA_WIDTH-1:0] csr_exu_write_data =
+        (waddr_i[11:0] == `CSR_MSTATUS) ? normalize_mstatus_mpp(data_i) : data_i;
+    wire [`REG_DATA_WIDTH-1:0] csr_clint_write_data =
+        (clint_waddr_i[11:0] == `CSR_MSTATUS) ? normalize_mstatus_mpp(clint_data_i) : clint_data_i;
+
+    // 仅对本模块实际保存的 CSR 写入执行前递。只读 CSR、未实现的地址和无软件可写位的 MIP
+    // 不得进入前递路径，否则读取会错误地返回未保存的写入数据。
+    wire csr_exu_write_accepted =
+        (we_i == `WriteEnable) && (
+            (waddr_i[11:0] == `CSR_MCYCLE) ||
+            (!ENABLE_RV64 && (waddr_i[11:0] == `CSR_MCYCLEH)) ||
+            (waddr_i[11:0] == `CSR_MINSTRET) ||
+            (!ENABLE_RV64 && (waddr_i[11:0] == `CSR_MINSTRETH)) ||
+            (waddr_i[11:0] == `CSR_MTVEC) ||
+            (waddr_i[11:0] == `CSR_MCAUSE) ||
+            (waddr_i[11:0] == `CSR_MEPC) ||
+            (waddr_i[11:0] == `CSR_MIE) ||
+            (waddr_i[11:0] == `CSR_MSTATUS) ||
+            (waddr_i[11:0] == `CSR_MSCRATCH) ||
+            (`MISA_S_SUPPORT && (waddr_i[11:0] == `CSR_MEDELEG)) ||
+            (`MISA_S_SUPPORT && (waddr_i[11:0] == `CSR_MIDELEG)) ||
+            (waddr_i[11:0] == `CSR_MTVAL) ||
+            ((`MISA_S_SUPPORT || `MISA_U_SUPPORT) &&
+             (waddr_i[11:0] == `CSR_MCOUNTEREN)) ||
+            (waddr_i[11:0] == `CSR_MCOUNTINHIBIT)
+        );
+    wire csr_clint_write_accepted =
+        (clint_we_i == `WriteEnable) && (
+            (clint_waddr_i[11:0] == `CSR_MCYCLE) ||
+            (!ENABLE_RV64 && (clint_waddr_i[11:0] == `CSR_MCYCLEH)) ||
+            (clint_waddr_i[11:0] == `CSR_MINSTRET) ||
+            (!ENABLE_RV64 && (clint_waddr_i[11:0] == `CSR_MINSTRETH)) ||
+            (clint_waddr_i[11:0] == `CSR_MTVEC) ||
+            (clint_waddr_i[11:0] == `CSR_MCAUSE) ||
+            (clint_waddr_i[11:0] == `CSR_MEPC) ||
+            (clint_waddr_i[11:0] == `CSR_MIE) ||
+            (clint_waddr_i[11:0] == `CSR_MSTATUS) ||
+            (clint_waddr_i[11:0] == `CSR_MSCRATCH) ||
+            (`MISA_S_SUPPORT && (clint_waddr_i[11:0] == `CSR_MEDELEG)) ||
+            (`MISA_S_SUPPORT && (clint_waddr_i[11:0] == `CSR_MIDELEG)) ||
+            (clint_waddr_i[11:0] == `CSR_MTVAL) ||
+            ((`MISA_S_SUPPORT || `MISA_U_SUPPORT) &&
+             (clint_waddr_i[11:0] == `CSR_MCOUNTEREN)) ||
+            (clint_waddr_i[11:0] == `CSR_MCOUNTINHIBIT)
+        );
+
+    // 记录上一拍实际接受的 EXU 写入，供紧邻读取使用。
     logic csr_wb_history_valid;
     logic [`BUS_ADDR_WIDTH-1:0] csr_wb_history_addr;
     logic [`REG_DATA_WIDTH-1:0] csr_wb_history_data;
@@ -133,10 +190,10 @@ module csr #(
             csr_wb_history_addr <= {`BUS_ADDR_WIDTH{1'b0}};
             csr_wb_history_data <= `ZeroWord;
         end else begin
-            csr_wb_history_valid <= (we_i == `WriteEnable);
-            if (we_i == `WriteEnable) begin
+            csr_wb_history_valid <= csr_exu_write_accepted;
+            if (csr_exu_write_accepted) begin
                 csr_wb_history_addr <= waddr_i;
-                csr_wb_history_data <= data_i;
+                csr_wb_history_data <= csr_exu_write_data;
             end
         end
     end
@@ -155,7 +212,6 @@ module csr #(
     // misa 是只读寄存器，因此不需要单独的 misa_next 信号
     wire [`REG_DATA_WIDTH-1:0] medeleg_next;
     wire [`REG_DATA_WIDTH-1:0] mideleg_next;
-    wire [`REG_DATA_WIDTH-1:0] mip_next;
     wire [`REG_DATA_WIDTH-1:0] mtval_next;
     wire [2:0] mcounteren_next;
     wire [2:0] mcountinhibit_next;
@@ -177,7 +233,6 @@ module csr #(
     wire mscratch_we;
     wire medeleg_we;
     wire mideleg_we;
-    wire mip_we;
     wire mtval_we;
     wire mcounteren_we;
     wire mcountinhibit_we;
@@ -347,7 +402,11 @@ module csr #(
 
     assign mstatus_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MSTATUS) || 
                         (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MSTATUS);
-    assign mstatus_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MSTATUS) ? data_i : clint_data_i;
+
+    wire [`REG_DATA_WIDTH-1:0] mstatus_write_data =
+        (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MSTATUS) ? csr_exu_write_data :
+        csr_clint_write_data;
+    assign mstatus_next = normalize_mstatus_mpp(mstatus_write_data);
 
     assign mscratch_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MSCRATCH) || 
                          (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MSCRATCH);
@@ -360,10 +419,6 @@ module csr #(
     assign mideleg_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MIDELEG) || 
                         (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MIDELEG);
     assign mideleg_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MIDELEG) ? data_i : clint_data_i;
-
-    assign mip_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MIP) || 
-                    (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MIP);
-    assign mip_next = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MIP) ? data_i : clint_data_i;
 
     assign mtval_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MTVAL) || 
                       (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MTVAL);
@@ -469,16 +524,6 @@ module csr #(
 
     gnrl_dfflr #(
         .DW(`REG_DATA_WIDTH)
-    ) mip_dfflr (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .lden (mip_we),
-        .dnxt (mip_next),
-        .qout (mip)
-    );
-
-    gnrl_dfflr #(
-        .DW(`REG_DATA_WIDTH)
     ) mtval_dfflr (
         .clk  (clk),
         .rst_n(rst_n),
@@ -558,7 +603,7 @@ module csr #(
                 `CSR_MISA:          csr_read_data = misa;
                 `CSR_MEDELEG:       csr_read_data = medeleg;
                 `CSR_MIDELEG:       csr_read_data = mideleg;
-                `CSR_MIP:           csr_read_data = mip;
+                `CSR_MIP:           csr_read_data = `ZeroWord;
                 `CSR_MTVAL:         csr_read_data = mtval;
                 `CSR_MCOUNTEREN:    csr_read_data = mcounteren;
                 `CSR_MCOUNTINHIBIT: csr_read_data = mcountinhibit;
@@ -592,7 +637,7 @@ module csr #(
                 `CSR_READ_MISA:          csr_read_sel_data = misa;
                 `CSR_READ_MEDELEG:       csr_read_sel_data = medeleg;
                 `CSR_READ_MIDELEG:       csr_read_sel_data = mideleg;
-                `CSR_READ_MIP:           csr_read_sel_data = mip;
+                `CSR_READ_MIP:           csr_read_sel_data = `ZeroWord;
                 `CSR_READ_MTVAL:         csr_read_sel_data = mtval;
                 `CSR_READ_MCOUNTEREN:    csr_read_sel_data = mcounteren;
                 `CSR_READ_MCOUNTINHIBIT: csr_read_sel_data = mcountinhibit;
@@ -604,10 +649,10 @@ module csr #(
     endfunction
 
     wire csr_live_write_match =
-        (we_i == `WriteEnable) &&
+        csr_exu_write_accepted &&
         (waddr_i[11:0] == raddr_i[11:0]);
     wire csr_live_clint_write_match =
-        (clint_we_i == `WriteEnable) &&
+        csr_clint_write_accepted &&
         (clint_waddr_i[11:0] == raddr_i[11:0]);
     wire csr_history_write_match =
         csr_wb_history_valid &&
@@ -617,13 +662,13 @@ module csr #(
     // 当 raddr_i[11:0] 与有效写入地址相等时，data_o 的优先级依次为 EXU 当前写数据、CLINT 当前写数据、上一拍 EXU 写数据和 CSR 寄存器值
     generate
         if (`ENABLE_CSR_READ_PREDECODE) begin : gen_predecoded_exu_csr_read
-            assign data_o = csr_live_write_match ? data_i :
-                            csr_live_clint_write_match ? clint_data_i :
+            assign data_o = csr_live_write_match ? csr_exu_write_data :
+                            csr_live_clint_write_match ? csr_clint_write_data :
                             csr_history_write_match ? csr_wb_history_data :
                             csr_read_sel_data(rsel_i);
         end else begin : gen_address_exu_csr_read
-            assign data_o = csr_live_write_match ? data_i :
-                            csr_live_clint_write_match ? clint_data_i :
+            assign data_o = csr_live_write_match ? csr_exu_write_data :
+                            csr_live_clint_write_match ? csr_clint_write_data :
                             csr_history_write_match ? csr_wb_history_data :
                             csr_read_data(raddr_i[11:0]);
         end
@@ -631,7 +676,7 @@ module csr #(
 
     // CLINT 读 CSR 寄存器
     assign clint_data_o = ((clint_waddr_i[11:0] == clint_raddr_i[11:0]) &&
-                           (clint_we_i == `WriteEnable)) ? clint_data_i :
+                           csr_clint_write_accepted) ? csr_clint_write_data :
                           csr_read_data(clint_raddr_i[11:0]);
 
 endmodule

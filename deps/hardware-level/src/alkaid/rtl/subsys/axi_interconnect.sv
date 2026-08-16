@@ -35,7 +35,7 @@
 // ICache、DCache 和乒乓缓冲在生成阶段按参数插入，默认关闭时主端直接传输
 // -----------------------------------------------------------------------------
 module axi_interconnect #(
-    parameter int C_AXI_ID_WIDTH   = 2,   // 保留该参数以兼容顶层接口；当前 AXI-Lite 数据路径不使用 ID
+    parameter int C_AXI_ID_WIDTH   = 2,   // 保留该参数以兼容顶层接口；当前 AXI-Lite 数据通路不使用标识编号
     parameter int C_AXI_DATA_WIDTH = 32,
     parameter int C_AXI_ADDR_WIDTH = 32,
     // 每一级对应一个深度为二的弹性缓冲。数值 0、1、2 分别表示直通、
@@ -225,13 +225,6 @@ module axi_interconnect #(
     input  wire                           DM_AXI_RVALID,
     output wire                           DM_AXI_RREADY
 );
-    localparam int AXI_STRB_WIDTH = C_AXI_DATA_WIDTH / 8;
-    localparam logic [1:0] AXI_RESP_OKAY = 2'b00;
-
-    // 保留参数 ABI，避免未使用参数告警
-    wire unused_axi_id_width = (C_AXI_ID_WIDTH != 0);
-    wire unused_axi_resp_okay = |AXI_RESP_OKAY;
-
     // -------------------------------------------------------------------------
     // 地址布局：优先使用 axi_interconnect 命名，缺省时回退到 mems 命名
     // -------------------------------------------------------------------------

@@ -277,6 +277,17 @@ SIM_OPTIONS   += -D ENABLE_UART_SIM
 endif
 endif
 
+ifeq ($(PC_WRITE_TOHOST),1)
+# Pass the completion monitor as a simulator define as well as maintaining
+# the legacy source-edit path below.  The latter depends on a comment anchor
+# that is not present in all copied testbenches.
+ifeq ($(TRUE_SIM_TOOL),iverilog)
+SIM_OPTIONS += -D ENABLE_PC_WRITE_TOHOST
+else
+SIM_OPTIONS += +define+ENABLE_PC_WRITE_TOHOST
+endif
+endif
+
 RTL_V_FILES		:= $(wildcard ${VSRC_DIR}/*/*.v ${VSRC_DIR}/*/*/*.v ${VSRC_DIR}/*/*.sv ${VSRC_DIR}/*/*/*.sv)
 TB_V_FILES		:= $(wildcard ${VTB_DIR}/*.v ${VTB_DIR}/*.sv)
 

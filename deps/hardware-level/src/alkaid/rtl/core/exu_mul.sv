@@ -110,6 +110,11 @@ module exu_mul #(
     // Zbc 使用独立 generate 块，不计入普通乘法器发射次数
     wire is_mul_op = normal_mul_enable;
 
+    // 这些状态在 P3 提交编号保存逻辑和乘法器输入选择逻辑中共同使用。
+    reg [`COMMIT_ID_WIDTH-1:0] commit_id_buffer;
+    reg buffer_ticket_valid;
+    reg buffer_req_valid;
+
     // P3 的普通乘法结果必须保存发射时取得的提交编号有效状态，RV32 单周期实现和 RV64 迭代实现都使用该状态。
     // P4 和 P5 直接使用结果携带的目的寄存器地址，因此不生成这组寄存器。
     generate
@@ -123,15 +128,21 @@ module exu_mul #(
                 if (!rst_n) begin
                     stage3_ticket_valid_state_q <= 1'b0;
                 end else if (mul_valid_in) begin
-                    stage3_ticket_valid_state_q <= stage3_ticket_valid_i;
+                    // 输入有效时可能发送本地缓冲中的较早请求，
+                    // 此时调度单元已经提供下一项请求的信息。
+                    stage3_ticket_valid_state_q <=
+                        buffer_req_valid ? buffer_ticket_valid :
+                        stage3_ticket_valid_i;
                 end else if (mul_valid && wb_ready) begin
                     stage3_ticket_valid_state_q <= 1'b0;
                 end
             end
             always_ff @(posedge clk) begin
                 if (mul_valid_in && stage3_ticket_valid_i) begin
-                    // 面积配置可以在上一项乘法完成的同一拍接收等待请求，此处必须保存该请求当拍取得的提交编号。
-                    stage3_ticket_commit_id_state_q <= commit_id_i;
+                    // 此状态必须与实际选中的输入保持一致；
+                    // 写回阶段使用乘法器随请求保存的提交编号。
+                    stage3_ticket_commit_id_state_q <=
+                        buffer_req_valid ? commit_id_buffer : commit_id_i;
                 end
             end
         end else begin : gen_no_stage3_ticket_state
@@ -141,9 +152,10 @@ module exu_mul #(
         end
     endgenerate
 
-    wire [`COMMIT_ID_WIDTH-1:0] normal_mul_commit_id =
-        (COMPACT_STAGE3_WADDR && stage3_ticket_valid_q) ?
-        stage3_ticket_commit_id_q : mul_commit_id;
+    // 乘法器在实际接收请求时同步保存提交编号。
+    // 吞吐配置中的请求可能来自本地缓冲，
+    // 因此不能使用调度单元当前提供的提交编号替代该值。
+    wire [`COMMIT_ID_WIDTH-1:0] normal_mul_commit_id = mul_commit_id;
 
     // 该有效位在可选 Zbc 写回选择器之前形成
     // P5 增强配置只向旁路组暴露普通 MUL 完成有效位，下方完整响应接口仍向 WBU 传递 MUL 和 Zbc 两类结果
@@ -156,10 +168,8 @@ module exu_mul #(
     reg [`REG_ADDR_WIDTH-1:0] waddr_buffer;
     reg [`REG_DATA_WIDTH-1:0] multiplicand_buffer;
     reg [`REG_DATA_WIDTH-1:0] multiplier_buffer;
-    reg [`COMMIT_ID_WIDTH-1:0] commit_id_buffer;
     reg [3:0] mul_op_buffer;  // 4位：mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i
     reg buffer_fast_low;
-    reg buffer_req_valid;
     reg buffer_sel_op1;
     reg buffer_sel_op2;
     reg buffer_sel_meta;
@@ -297,16 +307,19 @@ module exu_mul #(
             buffer_sel_op1   <= 1'b0;
             buffer_sel_op2   <= 1'b0;
             buffer_sel_meta  <= 1'b0;
+            buffer_ticket_valid <= 1'b0;
         end else if (buffer_write_en) begin
             buffer_req_valid <= 1'b1;
             buffer_sel_op1   <= 1'b1;
             buffer_sel_op2   <= 1'b1;
             buffer_sel_meta  <= 1'b1;
+            buffer_ticket_valid <= stage3_ticket_valid_i;
         end else if (buffer_send) begin
             buffer_req_valid <= 1'b0;
             buffer_sel_op1   <= 1'b0;
             buffer_sel_op2   <= 1'b0;
             buffer_sel_meta  <= 1'b0;
+            buffer_ticket_valid <= 1'b0;
         end
     end
 
