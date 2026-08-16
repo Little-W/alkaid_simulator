@@ -17,7 +17,7 @@ int main(void)
     uint32_t shift;
 
     program_check_init(&state, 0x414c5542u);
-    /* Keep wrap tests in unsigned arithmetic; signed overflow is undefined C. */
+    /* 这些回绕测试必须使用无符号算术，因为 C 语言未定义有符号整数溢出的行为。 */
     program_check_eq(&state, 1u, sign - 1u, 0x7fffffffu);
     program_check_eq(&state, 2u, 0x7fffffffu + 1u, 0x80000000u);
     program_check_eq(&state, 3u, sign < all_ones, 1u);

@@ -111,7 +111,7 @@ int main(void)
         : "=&r"(r) :: "t0");
     CHECK_EQ("back_to_back_taken_branches", r, 1);
 
-    /* All wrong-path producer classes must be killed without leaking tokens. */
+    /* 错误执行方向上的各类运算结果都必须被取消，且不得遗留依赖项编号。 */
     uint32_t flushed_load = 0x11111111u;
     uint32_t flushed_csr = 0x22222222u;
     uint32_t flushed_mul = 0x33333333u;

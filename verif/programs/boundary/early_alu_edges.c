@@ -53,7 +53,7 @@ int main(void)
              (0xf1234567u >> 15) ^ (0xf1234567u >> 16) ^
              (0xf1234567u >> 17));
 
-    /* These shifts are intentionally outside the early subset. */
+    /* 这些移位操作有意安排在早期计算子集之外。 */
     asm volatile(
         "li t0, 0x8000000c\nsrli t1, t0, 2\naddi t2, t1, 3\n"
         "srai t3, t0, 31\nslli t4, t3, 7\nxor %0, t2, t4"
@@ -88,7 +88,7 @@ int main(void)
                  : "=&r"(r) : "r"(0x100u) : "t0");
     CHECK_EQ("early_to_both_sources", r, 0x212u);
 
-    /* These consumers are outside the early-forward whitelist. */
+    /* 这些结果使用指令不在早期前递允许列表中。 */
     asm volatile(
         "addi t0, %2, 7\nbeq t0, %3, 1f\nli %0, 0\nj 2f\n"
         "1: li %0, 1\n2:"

@@ -49,7 +49,7 @@ int main(void)
 
     asm volatile("csrw mtvec, %0" :: "r"(handler));
 
-    /* A taken branch must kill the fall-through ECALL and trap at the target. */
+    /* 发生跳转的分支必须取消顺序执行方向的 ECALL，并在目标地址处触发陷阱。 */
     asm volatile(
         "li t0, 1\n"
         "beq t0, t0, 2f\n"
@@ -59,7 +59,7 @@ int main(void)
         : "=r"(expected_epc) :: "t0", "t1", "t2", "t3", "t4", "memory");
     check_last_trap("branch_ecall_count", expected_epc, 1);
 
-    /* The load-use stall must retire before the following ECALL is accepted. */
+    /* 由 load 后立即使用其结果导致的停顿必须结束，随后才可接受 ECALL。 */
     asm volatile(
         "lw t0, 0(%2)\n"
         "addi %1, t0, 1\n"
@@ -71,7 +71,7 @@ int main(void)
     CHECK_EQ("load_result_before_ecall", value, load_value + 1);
     check_last_trap("load_ecall_count", expected_epc, 2);
 
-    /* A multicycle DIV result and its dependent instruction precede ECALL. */
+    /* 多周期 DIV 指令及其结果使用指令必须在 ECALL 之前完成。 */
     asm volatile(
         "li t0, 100\n"
         "li t1, 7\n"
@@ -84,7 +84,7 @@ int main(void)
     CHECK_EQ("div_result_before_ecall", value, 15);
     check_last_trap("div_ecall_count", expected_epc, 3);
 
-    /* The instruction immediately following MRET must execute exactly once. */
+    /* 紧跟在 MRET 后的指令必须恰好执行一次。 */
     marker = 0;
     asm volatile(
         "la %0, 1f\n"
@@ -95,7 +95,7 @@ int main(void)
     CHECK_EQ("mret_first_instruction", marker, 1);
     check_last_trap("mret_ecall_count", expected_epc, 4);
 
-    /* The younger adjacent ECALL must be flushed when the first trap is taken. */
+    /* 第一条 ECALL 触发陷阱时，紧邻其后的第二条 ECALL 必须被取消。 */
     return_advance = 8;
     marker = 0;
     asm volatile(

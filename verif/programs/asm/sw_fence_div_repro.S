@@ -1,7 +1,7 @@
 #include "riscv_test.h"
 #include "sw_test_macros.h"
 
-/* 已知失败最小复现：legacy LSU 下相关 mul/div 与 fence.i 交织会丢失除法结果。 */
+/* 已知失败最小复现：旧版 load/store 单元中，相关乘除法指令与 fence.i 指令交替执行时会丢失除法结果。 */
 RVTEST_RV32U
 RVTEST_CODE_BEGIN
   la s0, result_words

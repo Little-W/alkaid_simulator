@@ -116,7 +116,7 @@ WAIVER_GROUPS = (
 def waiver_groups_for_pipeline(
     pipeline_stages: int,
 ) -> tuple[dict[str, object], ...]:
-    """Return only code that is inactive in the requested product profile."""
+    """仅返回指定产品流水线配置中不会启用的代码。"""
 
     if pipeline_stages not in SUPPORTED_PIPELINE_STAGES:
         raise ValueError(
@@ -133,7 +133,7 @@ def waiver_groups_for_pipeline(
 def waiver_targets_for_pipeline(
     pipeline_stages: int,
 ) -> tuple[tuple[str, int], ...]:
-    """Return audited source targets for one product pipeline profile."""
+    """返回一个产品流水线配置中经过审查的源码目标。"""
 
     targets = {
         (str(group["module"]), source_line)
@@ -200,7 +200,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def parse_metric_templates(values: list[str]) -> dict[str, Path]:
-    """Parse repeated ``METRIC=PATH`` arguments and reject ambiguity."""
+    """解析可重复提供的 ``METRIC=PATH`` 参数，并拒绝含义不唯一的输入。"""
 
     templates: dict[str, Path] = {}
     supported = set(METRIC_EXCLUSION_ORDER[1:])
@@ -320,12 +320,11 @@ def generate_elfile(
     targets: set[tuple[str, int]],
     output: Path,
 ) -> dict[str, object]:
-    """Select every line object located on an approved source line.
+    """选择位于已批准源码行上的全部代码行覆盖对象。
 
-    A full-exclusions template can contain several objects for one source
-    line.  They are all retained.  Conversely, no adjacent source line is
-    inferred from a basic-block grouping: the audit and the exclusion file
-    always name the same source line as the raw-report target.
+    完整排除模板可能在同一源码行包含多个对象，这些对象必须全部保留。
+    不得根据基本块分组推断相邻源码行；审查报告、排除文件和原始报告
+    必须始终指向同一源码行。
     """
 
     template_text = template_path.read_text(errors="replace")
@@ -413,9 +412,9 @@ def generate_elfile(
         output.write_text(
             "\n".join(
                 [
-                    "// Alkaid SoC产品配置line coverage waiver",
-                    "// 仅包含SoC原始报告中未命中且已由其他配置执行的源码行。",
-                    "// 每次生成时使用当前VDB的URG checksum。",
+                    "// 该文件记录 Alkaid 片上系统产品配置的代码行覆盖率排除项。",
+                    "// 仅包含片上系统原始报告中未命中且已由其他配置执行的源码行。",
+                    "// 每次生成时均使用当前覆盖率数据库中的报告校验值。",
                     "",
                     *selected_sections,
                     "",
@@ -451,7 +450,7 @@ def generate_elfile(
 
 
 def normalize_source_path(source_path: str) -> str:
-    """Normalize template paths before comparing two coverage metrics."""
+    """在比较两项覆盖率指标前规范化模板中的路径。"""
 
     return str(Path(source_path).resolve())
 
@@ -459,7 +458,7 @@ def normalize_source_path(source_path: str) -> str:
 def collect_target_source_lines(
     template_path: Path, targets: set[tuple[str, int]]
 ) -> set[tuple[str, int]]:
-    """Find the exact RTL source locations represented by line targets."""
+    """查找代码行目标所表示的准确寄存器传输级源码位置。"""
 
     source_targets: set[tuple[str, int]] = set()
     for section in re.split(
@@ -490,7 +489,7 @@ def collect_target_source_lines(
 
 
 def _uncomment(template_line: str) -> str:
-    """Remove the comment marker used by URG full_exclusions templates."""
+    """移除覆盖率报告生成工具完整排除模板使用的注释标记。"""
 
     if template_line.startswith("// "):
         return template_line[3:]
@@ -500,7 +499,7 @@ def _uncomment(template_line: str) -> str:
 
 
 def _is_metric_record(template_line: str, metric: str) -> bool:
-    """Return whether a template line is a coverable object record."""
+    """判断模板行是否为可覆盖对象记录。"""
 
     text = _uncomment(template_line).strip()
     return any(
@@ -516,11 +515,11 @@ def generate_metric_elfile(
     metric: str,
     output: Path,
 ) -> dict[str, object] | None:
-    """Generate a metric-specific exclusion file for the same source lines.
+    """为同一组源码行生成指定指标的排除文件。
 
-    Not every RTL line has an object in every metric.  In that case no file is
-    emitted; line/condition/branch propagation still handles the common code
-    coverage case without creating an invalid empty exclusion database.
+    并非每条寄存器传输级源码行都在每项指标中具有对象。遇到这种情况时
+    不生成文件；代码行、条件和分支指标的传递处理仍可覆盖常见代码覆盖
+    场景，同时避免创建无效的空排除数据库。
     """
 
     if metric not in METRIC_RECORD_PREFIXES:
@@ -629,8 +628,8 @@ def generate_metric_elfile(
     output.write_text(
         "\n".join(
             [
-                f"// Alkaid SoC product {metric} coverage waiver",
-                "// Objects are selected by the audited SoC source-line targets.",
+                f"// 该文件记录 Alkaid 片上系统产品配置的 {metric} 覆盖率排除项。",
+                "// 这些对象根据已审查的片上系统源码行目标选取。",
                 "",
                 *selected_sections,
                 "",
@@ -665,7 +664,7 @@ def verify_metric_target_scope(
     metric_elfiles: dict[str, dict[str, object]],
     targets: set[tuple[str, int]],
 ) -> None:
-    """Prove every metric selection stays on the approved source locations."""
+    """确认每项覆盖率指标选取的对象均位于已批准的源码位置。"""
 
     expected_metrics = set(METRIC_EXCLUSION_ORDER)
     actual_metrics = set(metric_elfiles)
@@ -792,7 +791,7 @@ def main() -> int:
             raise RuntimeError("line: no full-exclusion object for approved targets")
         # 当前配置没有需要排除的参数关闭代码。这里保留空文件以维持构建命令和 Verdi 命令的稳定路径，但不会把该文件加入实际排除文件列表。
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text("// No SoC coverage waiver is needed for this profile.\n")
+        output.write_text("// 当前产品配置不需要片上系统覆盖率排除项。\n")
         line_record["file"] = str(output)
     selected_blocks = line_record.get("selected_blocks", [])
     if not isinstance(selected_blocks, list):

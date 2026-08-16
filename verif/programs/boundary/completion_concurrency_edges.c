@@ -31,7 +31,7 @@ static void run_consecutive_arbitration(uint32_t round)
     uint32_t a = round + 17u;
     uint32_t b = (round & 15u) + 3u;
 
-    /* Alternate the order of a load/ALU burst and a multiply completion. */
+    /* 交替改变 load 和算术逻辑运算连续完成与乘法完成的先后顺序。 */
     switch (round & 7u) {
     case 0: RUN_MUL_THEN_ALU_LSU(""); break;
     case 1: RUN_MUL_THEN_ALU_LSU("nop\n"); break;
@@ -76,7 +76,7 @@ int main(void)
         default: RUN_MIXED_SEQUENCE("nop\nnop\nnop\n"); break;
         }
 
-        /* Keep allocating while prior completions retire and slots wrap. */
+        /* 在先前结果提交且槽位编号回绕期间持续分配新指令。 */
         asm volatile(
             "lw a1, 0(%3)\n"
             "addi a2, %4, 1\n"
@@ -92,7 +92,7 @@ int main(void)
 
         run_consecutive_arbitration(round);
 
-        /* The DIV completes late while independent older results retire. */
+        /* DIV 结果较晚完成，而此前发出的独立结果会先行提交。 */
         asm volatile(
             "lw a1, 0(%3)\n"
             "div a2, %4, %5\n"

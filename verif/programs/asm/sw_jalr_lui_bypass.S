@@ -24,7 +24,7 @@ RVTEST_CODE_BEGIN
   SW_TEST_PASSFAIL
 RVTEST_CODE_END
 
-  /* M1 writes the shared ITCM while M0 fetches it after fence.i. */
+  /* M1 端口写入共享指令紧耦合存储器，M0 端口在执行 fence.i 后从中取指。 */
   .section .text, "ax", @progbits
   .align 4
 generated_code:

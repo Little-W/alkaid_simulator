@@ -2,10 +2,8 @@
 #define ALKAID_BOUNDARY_PROGRAM_H
 
 /*
- * Bare-metal completion adapter for the directed C limit programs.  The
- * programs use the common program runtime rather than a board-specific
- * monitor, so every check contributes to the same Spike/RTL signature and
- * tohost protocol used by the other verification programs.
+ * 本文件为定向 C 极限条件程序提供裸机完成适配器。这些程序使用公共程序运行环境，不依赖开发板专用监控程序。
+ * 每项检查均写入与其他验证程序相同的 Spike 与 RTL 签名字，并使用相同的 tohost 完成协议。
  */
 
 #include <stdint.h>
@@ -20,7 +18,7 @@
 #define BOUNDARY_STRESS_ROUNDS 64u
 #endif
 
-/* Default SoC APB window: GPIO0 is enabled and PADOUT is read/write. */
+/* 默认的 SoC APB 地址范围中启用 GPIO0，并允许读写 PADOUT 寄存器。 */
 #define ALKAID_MMIO_INPUT_REG \
     ((volatile uint32_t *)(uintptr_t)0x84006004u)
 #define ALKAID_MMIO_SCRATCH_REG \

@@ -626,7 +626,7 @@ module clint_mmio_cov_tb;
         rst_n = 1'b1;
         repeat (3) @(posedge clk);
 
-        // 64-bit register access: low/high lanes, byte enables, and default read.
+        // 检查六十四位寄存器的低半部分和高半部分访问、字节写使能以及默认读取值。
         swi64_write(`CLINT_MSIP_ADDR, 64'h0000_0000_0000_0001, 8'h01);
         swi64_read(`CLINT_MSIP_ADDR, read64_data);
         check64("clint_swi64 MSIP set", 64'h0000_0000_0000_0001, read64_data);

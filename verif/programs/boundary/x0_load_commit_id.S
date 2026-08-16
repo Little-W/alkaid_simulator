@@ -1,9 +1,6 @@
 /*
- * Exercise deep-pipeline x0 load, ALU, and MUL operations that execute but
- * must not publish a completion ticket.  Each discarded result is followed
- * by a nonzero destination that can reuse the available ticket and by an
- * immediate dependent consumer, so stale completion or bypass ownership is
- * visible as a self-check failure.
+ * 本程序检查深流水线中的 x0 load、算术逻辑运算和乘法操作。这些操作可以执行，但不得发布完成提交编号。
+ * 每个被丢弃的结果之后都安排一条使用非零目的寄存器的指令，以复用可用提交编号，并紧跟一条依赖该结果的指令；因此，残留的完成状态或旁路状态会导致程序内部检查失败。
  */
 
     .section .text
@@ -12,18 +9,18 @@
     .type main, @function
 
 main:
-    li s0, 0                     /* failure count */
-    li s1, 0                     /* completed checks */
-    li s2, 0x58304c44            /* deterministic signature */
+    li s0, 0                     /* 此寄存器保存失败次数。 */
+    li s1, 0                     /* 此寄存器保存已完成的检查次数。 */
+    li s2, 0x58304c44            /* 此寄存器保存确定的签名字。 */
     la t0, x0_load_pair
     li t4, 128
 
 .Lx0_load_reuse:
-    /* This request has no architectural destination or scoreboard slot. */
+    /* 该请求没有体系结构目的寄存器，也不占用记分牌槽位。 */
     lw zero, 0(t0)
-    /* This request must retain its own ticket and data path. */
+    /* 该请求必须保留自身的提交编号和数据通路。 */
     lw t1, 4(t0)
-    addi t2, t1, 0               /* immediate dependent consumer */
+    addi t2, t1, 0               /* 该指令立即使用前一条指令的结果。 */
     li t3, 0x13579bdf
     bne t2, t3, .Lx0_load_fail
     addi s1, s1, 1
@@ -39,7 +36,7 @@ main:
     addi t4, t4, -1
     bnez t4, .Lx0_load_reuse
 
-    /* An x0 ALU result must not release or feed the ticket reused below. */
+    /* 写入 x0 的算术逻辑运算结果不得释放或写入下方指令复用的提交编号。 */
     li t0, 128
 .Lx0_alu_reuse:
     li t1, 0x1234
@@ -61,7 +58,7 @@ main:
     addi t0, t0, -1
     bnez t0, .Lx0_alu_reuse
 
-    /* A completed x0 MUL must not claim a free dependency slot either. */
+    /* 写入 x0 的乘法完成后也不得占用空闲的依赖项槽位。 */
     li t0, 128
 .Lx0_mul_reuse:
     li t1, 7
@@ -96,5 +93,5 @@ main:
     .section .data
     .align 2
 x0_load_pair:
-    .word 0xa5c3f17e             /* discarded x0-load data */
-    .word 0x13579bdf             /* required architectural result */
+    .word 0xa5c3f17e             /* 该数据由写入 x0 的 load 指令读取后丢弃。 */
+    .word 0x13579bdf             /* 该数据是必须得到的体系结构结果。 */

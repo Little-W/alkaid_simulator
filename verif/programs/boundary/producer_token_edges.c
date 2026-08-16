@@ -25,7 +25,7 @@ static uint32_t csr_store_after_token_churn(uint32_t poison)
     asm volatile(
         "csrw mscratch, %2\n"
         "csrr t0, mscratch\n"
-        /* More independent destinations than the four producer slots. */
+        /* 独立目的寄存器的数量超过四个结果暂存槽位。 */
         "addi a1, %2, 1\n"
         "xori a2, %2, 0x55\n"
         "ori  a3, %2, 0x100\n"

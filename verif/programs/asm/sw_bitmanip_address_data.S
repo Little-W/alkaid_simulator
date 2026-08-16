@@ -25,9 +25,8 @@ RVTEST_CODE_BEGIN
   clmulr t2, t0, t1
   sw t2, 28(s0)
 
-  # Exercise the implemented Zba/Zbb/Zbs/Zbc subset.  The current core does
-  # not advertise Zbkb/Zbkx, so this program intentionally avoids pack,
-  # zip/unzip and xperm instructions.
+  # 本程序检查已经实现的 Zba、Zbb、Zbs 和 Zbc 扩展子集。当前处理器核未声明支持 Zbkb 和 Zbkx 扩展，
+  # 因此本程序有意不使用 pack、zip、unzip 和 xperm 指令。
   li t0, 0x0f0f0f0f
   li t1, 0x33333333
   andn t2, t0, t1

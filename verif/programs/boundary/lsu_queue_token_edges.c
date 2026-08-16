@@ -16,13 +16,13 @@ int main(void)
         asm volatile(
             "csrw mscratch, %4\n"
             "csrr a1, mscratch\n"
-            "sw a1, 0(%0)\n"       /* head: waits for CSR */
-            "lw a2, 0(%1)\n"       /* entry 1: load */
+            "sw a1, 0(%0)\n"       /* 队首项等待控制状态寄存器结果。 */
+            "lw a2, 0(%1)\n"       /* 第一个后续项执行 load。 */
             "li a3, 0x334\n"
-            "sw a3, 4(%0)\n"       /* entry 2: ready store */
+            "sw a3, 4(%0)\n"       /* 第二个后续项执行已就绪的 store。 */
             "mul a4, %2, %3\n"
-            "sw a4, 8(%0)\n"       /* entry 3: waits for MUL */
-            "sw a2, 12(%0)"        /* enqueue/dequeue overlap */
+            "sw a4, 8(%0)\n"       /* 第三个后续项等待乘法结果。 */
+            "sw a2, 12(%0)"        /* 入队和出队在同一周期发生。 */
             :: "r"(&sink[0]), "r"(&source[round & 3]),
                "r"(mul_a), "r"(mul_b), "r"(csr_value)
             : "a1", "a2", "a3", "a4", "memory");
@@ -32,7 +32,7 @@ int main(void)
         CHECK_EQ("queue_tail_mul", sink[2], mul_a * mul_b);
         CHECK_EQ("queue_load_store", sink[3], source[round & 3]);
 
-        /* A waiting oldest store must not be bypassed by ready stores. */
+        /* 处于等待状态的最早 store 不得被已就绪的 store 越过。 */
         ordered = 0;
         asm volatile(
             "mul a1, %1, %2\n"
@@ -44,7 +44,7 @@ int main(void)
             : "a1", "a2", "a3", "a4", "memory");
         CHECK_EQ("oldest_store_order", ordered, 0x44u);
 
-        /* More than a queue depth forces head and tail through 3 -> 0. */
+        /* 连续请求数量超过队列深度，以检查队首和队尾指针从 3 回到 0 的过程。 */
         for (uint32_t turn = 0; turn < 9; turn++) {
             uint32_t value = (round << 8) | turn;
             asm volatile("sw %1, 0(%0)\nlw t0, 0(%0)"

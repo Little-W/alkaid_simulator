@@ -10,13 +10,13 @@ int main(void)
     for (uint32_t round = 0; round < 128; round++) {
         uint32_t index = round & 7u;
         volatile uint32_t *a = &data[index];
-        volatile uint32_t *alias = &data[index + 8]; /* Same hot-cache index. */
+        volatile uint32_t *alias = &data[index + 8]; /* 该地址与前一地址具有相同的缓存索引。 */
         uint32_t old;
         uint32_t expected = 0x80000000u ^ round;
         uint32_t observed;
 
-        old = *a;                       /* Starts a fill. */
-        *alias = old ^ 0x55aa55aau;     /* Invalidates the same index. */
+        old = *a;                       /* 该次读取启动缓存行填充。 */
+        *alias = old ^ 0x55aa55aau;     /* 该次写入使相同索引对应的缓存项失效。 */
         asm volatile(
             "csrw mscratch, %2\ncsrr t0, mscratch\n"
             "sw t0, 0(%1)\nlw %0, 0(%1)"

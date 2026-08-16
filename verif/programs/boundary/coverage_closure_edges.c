@@ -60,7 +60,7 @@ static void check_instret_writes(void)
         :
         : "t0", "t1", "memory");
 
-    /* IR may be hardwired to zero; the writable counter value still remains observable. */
+    /* 控制 minstret 计数器的禁止位可能固定为零；写入的计数器数值仍然可以读取并检查。 */
     CHECK_EQ("mcountinhibit_defined_bits", inhibit & ~5u, 0u);
     CHECK_EQ("minstret_write_upper_bits", lo & 0xffffff00u, 0x89abcd00u);
     CHECK_EQ("minstreth_write", hi, 0x12345678u);

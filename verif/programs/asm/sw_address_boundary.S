@@ -4,7 +4,7 @@
 RVTEST_RV32U
 RVTEST_CODE_BEGIN
 
-  /* 0x80100000 is the runtime tohost word; use the first reserved low word. */
+  /* 0x80100000 是运行环境使用的 tohost 字，测试使用预留区域中的第一个低地址字。 */
   li t0, 0x80100040
   lw s0, 0(t0)
   li t1, 0x01234567

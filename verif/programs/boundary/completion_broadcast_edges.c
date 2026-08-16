@@ -52,7 +52,7 @@ int main(void)
         :: "r"(&sink[4]) : "t0", "t1", "t2", "memory");
     CHECK_EQ("div_broadcast_to_store_data", sink[4], 142u);
 
-    /* Store address is a blocking rs1 consumer and must see the new value. */
+    /* store 地址通过 rs1 寄存器读取结果时会阻塞，且必须获得最新值。 */
     asm volatile(
         "addi t0, %0, 20\n"
         "li t1, 0x31415\n"
@@ -135,7 +135,7 @@ int main(void)
         : "+r"(marker) :: "t0", "t1", "t2");
     CHECK_EQ("div_broadcast_to_jalr", marker, 1);
 
-    /* A loaded target consumed by JALR exercises the delayed LSU lane. */
+    /* JALR 使用 load 返回的目标地址，用于检查延迟的 load/store 单元完成通道。 */
     marker = 0;
     asm volatile(
         "la t1, 2f\n"
@@ -158,7 +158,7 @@ int main(void)
         : "=&r"(r) : "r"(0x12345678u) : "t0", "memory");
     CHECK_EQ("csr_broadcast_to_csr", r, 0x12345678u);
 
-    /* Keep all three completion classes in flight before consuming results. */
+    /* 在读取结果前保持三类完成操作同时处于执行状态。 */
     clear_sink();
     asm volatile(
         "lw a1, 0(%3)\n"
@@ -174,7 +174,7 @@ int main(void)
     CHECK_EQ("multi_completion_mul", sink[1], 1147u);
     CHECK_EQ("multi_completion_alu", sink[2], 0x4321u);
 
-    /* Repeated writes to one rd must leave the youngest producer observable. */
+    /* 多条指令重复写入同一目的寄存器时，最终必须读取到最后发出指令的结果。 */
     asm volatile(
         "csrw mscratch, %2\ncsrr a5, mscratch\n"
         "li t0, 9\nli t1, 11\nmul a5, t0, t1\n"
@@ -197,7 +197,7 @@ int main(void)
         : "a5", "memory");
     CHECK_EQ("same_rd_csr_alu_load_mul", r, 99u);
 
-    /* Every producer class overwrites a5; the store must observe the DIV. */
+    /* 各类运算结果依次覆盖 a5，最终 store 必须读取到 DIV 的结果。 */
     asm volatile(
         "addi a5, %2, 5\n"
         "lw a5, 0(%3)\n"

@@ -39,7 +39,7 @@ int main(void)
         checksum ^= got_div + got_csr + got_load;
     }
 
-    /* Stop creating long-latency work and require forward progress to resume. */
+    /* 停止发出长延迟操作后，流水线必须恢复向前执行。 */
     uint32_t expected_checksum = checksum + 1u;
     asm volatile(
         "nop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\n"

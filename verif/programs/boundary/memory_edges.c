@@ -34,7 +34,7 @@ int main(void)
                  : "=&r"(r) : "r"(&word) : "memory");
     CHECK_EQ("load_use", r, 0x12345679u);
 
-    /* Same-address stores exercise byte enables and ordering before load-back. */
+    /* 向相同地址执行不同宽度的 store，用于检查字节写使能以及回读前的写入顺序。 */
     word = 0;
     asm volatile(
         "li t0, 0x89\nsb t0, 0(%1)\n"
@@ -43,7 +43,7 @@ int main(void)
         : "=&r"(r) : "r"(&word) : "t0", "memory");
     CHECK_EQ("mixed_store_size_load", r, 0x76540089u);
 
-    /* The load is admitted behind a store whose data is still a producer. */
+    /* 在前序 store 的待写数据尚未就绪时，load 请求仍进入访问队列。 */
     asm volatile(
         "li t0, 0x1234\nli t1, 9\nmul t2, t0, t1\n"
         "sw t2, 0(%1)\nlw %0, 0(%1)"

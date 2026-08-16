@@ -198,9 +198,8 @@ static void sort_check_case(struct program_check_state *state,
 static void sort_run_suite(uint32_t suite_tag)
 {
     /*
-     * Nine generated patterns at ten lengths plus an independent 100-word
-     * vector form the required 91-case matrix.  The 101-word arena and all
-     * checked vectors are part of the regression, not a local smoke test.
+     * 九种生成数据模式分别覆盖十种长度，再增加一组独立的 100 个元素向量，共形成要求的 91 个测试。
+     * 101 个元素的工作区以及所有接受检查的向量均属于完整回归测试，不是局部冒烟测试。
      */
     static const uint32_t lengths[] = {
         0u, 1u, 2u, 3u, 31u, 32u, 33u, 99u, 100u, 101u
