@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Compare a riscv-dv architectural signature produced by Spike and RTL.
-
-This checker is simulator-independent and is shared by the top-level
-Verilator regression and the UVM/VCS regression.
-"""
+"""比较 Spike 与 RTL 运行记录中的架构签名字。"""
 
 from __future__ import annotations
 
@@ -60,17 +56,25 @@ def signature_from_rtl(text: str, base: int, words: int) -> dict[int, int]:
     for match in RTL_MEM_RE.finditer(text):
         addr = int(match["addr"], 16)
         strb = int(match["strb"], 16)
-        if base <= addr < end and (addr - base) % 4 == 0 and strb == 0xF:
-            result[addr] = int(match["data"], 16) & 0xFFFF_FFFF
+        if not (base <= addr < end and (addr - base) % 4 == 0):
+            continue
+        # RV32 使用低四位写选通信号，RV64 根据地址选择八字节总线的低半段或高半段。
+        # 这里只接受恰好四个连续有效位，并从对应的四字节位置取得签名数据。
+        if strb == 0:
+            continue
+        byte_offset = (strb & -strb).bit_length() - 1
+        if (strb >> byte_offset) != 0xF:
+            continue
+        result[addr] = (
+            int(match["data"], 16) >> (byte_offset * 8)
+        ) & 0xFFFF_FFFF
     return result
 
 
 def event_overlap(spike_text: str, rtl_text: str) -> tuple[int, int, int]:
-    """Return exact GPR-result overlap as diagnostic evidence.
+    """统计通用寄存器写回结果完全相同的事件数量，该统计只用于辅助诊断。
 
-    Completion is intentionally treated as an unordered multiset: Alkaid may
-    complete independent M-extension operations out of issue order.  The
-    architectural signature below remains the pass/fail oracle.
+    相互独立的乘除法指令可能按照不同次序完成，因此本函数按不区分次序的多重集合统计。最终通过状态仍由架构签名字决定。
     """
     spike_events = Counter(
         (
@@ -85,8 +89,7 @@ def event_overlap(spike_text: str, rtl_text: str) -> tuple[int, int, int]:
     rtl_events = Counter()
     for match in RTL_COMMIT_RE.finditer(rtl_text):
         inst = int(match["inst"], 16)
-        # When WAW filtering suppresses a physical write, WBU's output rd may
-        # be zero.  The instruction still has a valid computed result.
+        # 写后写过滤可能取消寄存器写入，使 WBU 输出的 rd 为零，但该指令仍具有有效的计算结果。
         rd = int(match["rd"]) if match["we"] == "1" else (inst >> 7) & 0x1F
         if rd != 0:
             rtl_events[

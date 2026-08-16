@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""Run host-orchestrated riscv-dv, Spike and Alkaid UVM regression.
+"""在主机上调度 riscv-dv 随机指令生成、Spike 参考模型和 Alkaid 系统回归。
 
-Python, riscv-dv, GCC/binutils, Spike and Make run on the host.  VCS is called
-through the installed host passthrough, while each simv is launched only through
-verif/scripts/run_simv.sh.
+Python、随机指令生成器、编译工具、Spike 参考模型和构建程序在主机执行。VCS 通过已经安装的主机入口调用，每个仿真可执行程序只能通过 verif/scripts/run_simv.sh 启动。
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,10 +20,10 @@ from typing import IO
 
 ROOT = Path(__file__).resolve().parents[2]
 VERIF = ROOT / "verif"
-RISCV_DV = VERIF / "vendor/riscv-dv"
-TARGET = VERIF / "riscv_dv/target/alkaid"
-TESTLIST = TARGET / "testlist.yaml"
-SIMULATOR_YAML = VERIF / "riscv_dv/simulator.yaml"
+RANDOM_GENERATOR = VERIF / "scripts/random_instruction_generator.py"
+RANDOM_CONFIG = VERIF / "tb_conf/random_programs.json"
+PROGRAM_RUNTIME = VERIF / "programs/program_runtime.S"
+PROGRAM_LINKER = VERIF / "riscv_dv/link.ld"
 GCC_WRAPPER = VERIF / "scripts/riscv_gcc_wrapper.py"
 TOOLCHAIN = ROOT / "deps/software-level/bin/gcc_open/bin"
 OBJCOPY = TOOLCHAIN / "riscv64-unknown-elf-objcopy"
@@ -34,13 +33,15 @@ SPLIT_MEMORY = ROOT / "deps/tools/split_memory.py"
 COMPARE = ROOT / "deps/tools/compare_spike_signature.py"
 COVERAGE_CHECK = VERIF / "scripts/check_urg_coverage.py"
 RUN_URG = VERIF / "scripts/run_urg.sh"
-MAKEFILE = VERIF / "Makefile"
+SYSTEM_RUNNER = VERIF / "scripts/system_case_runner.py"
 CORE_HIER = VERIF / "coverage/core.cm_hier"
 CORE_FUNCTIONAL_HIER = VERIF / "coverage/core_functional.cm_hier"
 SUITE = ROOT / "deps/tools/alkaid_coverage_suite.json"
 SUITE_CONFIG = json.loads(SUITE.read_text())
 DEFAULT_TESTS = ",".join(SUITE_CONFIG["riscv_dv_tests"])
 FOCUSED_TESTS = SUITE_CONFIG["focused_tests"]
+TASK_PREFIX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-/]*$")
+ACTIVE_PIPELINE_TASK_ID = ""
 
 
 def parse_args() -> argparse.Namespace:
@@ -68,21 +69,39 @@ def parse_args() -> argparse.Namespace:
         "--test",
         default=DEFAULT_TESTS,
         help=(
-            "comma-separated riscv-dv tests; the default is the passing RV32IM "
-            "suite (use 'all' to include experimental illegal/EBREAK stress)"
+            "comma-separated riscv-dv program identifiers; the default is the "
+            "complete implemented-ISA suite"
+        ),
+    )
+    parser.add_argument(
+        "--focused-test",
+        action="append",
+        default=[],
+        help=(
+            "focused system check name; repeat or use comma-separated names. "
+            "The selected --test set must include each focused test's "
+            "generated-program prerequisite."
         ),
     )
     parser.add_argument(
         "--iterations",
         type=int,
-        default=1,
-        help="iterations per selected test",
+        default=0,
+        help="override iterations per selected test; zero uses the configuration value",
     )
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument(
         "--resume",
         action="store_true",
         help="reuse already generated and compiled ELF files in --output",
+    )
+    parser.add_argument(
+        "--system-precompiled",
+        action="store_true",
+        help=(
+            "reuse the system simulator prepared by the parent Make target; "
+            "avoids concurrent writers when suites share one profile build root"
+        ),
     )
     parser.add_argument(
         "--rtl-timeout",
@@ -94,7 +113,7 @@ def parse_args() -> argparse.Namespace:
         "--minimum-coverage",
         type=float,
         default=99.0,
-        help="minimum UVM functional group coverage (default: 99)",
+        help="minimum system functional group coverage (default: 99)",
     )
     parser.add_argument(
         "--minimum-core-line-coverage",
@@ -105,7 +124,93 @@ def parse_args() -> argparse.Namespace:
             "zero disables the gate (default: 0)"
         ),
     )
+    parser.add_argument(
+        "--run-name-prefix",
+        default="",
+        help=(
+            "optional alphanumeric/underscore prefix for system-run names; "
+            "use this for independent random-program rounds"
+        ),
+    )
+    parser.add_argument(
+        "--task-prefix",
+        default="",
+        help=(
+            "optional pipeline task prefix, for example p3; completed "
+            "differential and focused tests emit PIPELINE_TASK_* events"
+        ),
+    )
     return parser.parse_args()
+
+
+def normalized_task_prefix(value: str) -> str:
+    prefix = value.strip().strip("/")
+    if not prefix:
+        return ""
+    if not TASK_PREFIX_RE.fullmatch(prefix):
+        raise RuntimeError(
+            "--task-prefix may contain only letters, digits, dot, underscore, "
+            "dash and slash"
+        )
+    return prefix
+
+
+def selected_focused_tests(
+    requested_values: list[str], pipeline_stages: int
+) -> tuple[dict[str, str], bool]:
+    """选择聚焦系统测试，并在没有明确选择时保留默认集合。"""
+
+    active = dict(FOCUSED_TESTS)
+    requested = [
+        name.strip()
+        for value in requested_values
+        for name in value.split(",")
+        if name.strip()
+    ]
+    if not requested:
+        return active, False
+    if len(set(requested)) != len(requested):
+        raise RuntimeError("--focused-test contains duplicate names")
+    unavailable = [name for name in requested if name not in active]
+    if unavailable:
+        raise RuntimeError(
+            "--focused-test is unavailable for this pipeline profile: "
+            + ", ".join(unavailable)
+        )
+    return {name: active[name] for name in requested}, True
+
+
+def pipeline_task_id(prefix: str, category: str, name: str) -> str:
+    return f"{prefix}/{category}/{name}" if prefix else ""
+
+
+def emit_pipeline_task(task_id: str, status: str) -> None:
+    if task_id:
+        print(f"PIPELINE_TASK_{status}: {task_id}", flush=True)
+
+
+def begin_pipeline_task(prefix: str, category: str, name: str) -> str:
+    """将一个仿真独立任务标记为运行中，直至取得通过或失败结果。"""
+
+    global ACTIVE_PIPELINE_TASK_ID
+    task_id = pipeline_task_id(prefix, category, name)
+    ACTIVE_PIPELINE_TASK_ID = task_id
+    emit_pipeline_task(task_id, "RUN")
+    return task_id
+
+
+def finish_pipeline_task(task_id: str, status: str = "PASS") -> None:
+    global ACTIVE_PIPELINE_TASK_ID
+    emit_pipeline_task(task_id, status)
+    if ACTIVE_PIPELINE_TASK_ID == task_id:
+        ACTIVE_PIPELINE_TASK_ID = ""
+
+
+def fail_active_pipeline_task() -> None:
+    global ACTIVE_PIPELINE_TASK_ID
+    if ACTIVE_PIPELINE_TASK_ID:
+        emit_pipeline_task(ACTIVE_PIPELINE_TASK_ID, "FAIL")
+        ACTIVE_PIPELINE_TASK_ID = ""
 
 
 def run(
@@ -141,18 +246,106 @@ def git_head(path: Path) -> str:
     ).strip()
 
 
-def tohost_address(elf: Path) -> int:
+def source_digest(paths: list[Path]) -> str:
+    """计算随机程序生成与编译输入文件的摘要。"""
+
+    digest = hashlib.sha256()
+    for source in paths:
+        digest.update(str(source.resolve().relative_to(ROOT)).encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(source.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def compile_random_program(
+    source: Path,
+    elf: Path,
+    log: IO[str],
+    *,
+    architecture: str,
+    abi: str,
+) -> None:
+    """将一份随机汇编程序编译为整核仿真和 Spike 共用的 ELF。"""
+
+    run(
+        [
+            str(GCC_WRAPPER),
+            f"-march={architecture}",
+            f"-mabi={abi}",
+            "-nostdlib",
+            "-nostartfiles",
+            "-static",
+            "-mcmodel=medany",
+            "-fno-pic",
+            "-mno-relax",
+            "-msmall-data-limit=0",
+            "-ffreestanding",
+            "-fno-builtin",
+            str(source),
+            str(PROGRAM_RUNTIME),
+            "-Wl,--gc-sections",
+            "-T",
+            str(PROGRAM_LINKER),
+            "-lgcc",
+            "-o",
+            str(elf),
+        ],
+        log,
+    )
+
+
+def test_record(
+    configured_tests: dict[str, object], test_name: str
+) -> dict[str, object]:
+    """返回并检查一个随机指令程序的完整配置。"""
+
+    record = configured_tests.get(test_name)
+    if not isinstance(record, dict):
+        raise RuntimeError(f"invalid riscv-dv test record: {test_name}")
+    required_strings = ("riscv_dv_test", "kind", "feature_set", "arch", "abi")
+    for field in required_strings:
+        if not isinstance(record.get(field), str) or not record[field]:
+            raise RuntimeError(f"{test_name}: missing string field {field}")
+    iterations = record.get("iterations")
+    if not isinstance(iterations, int) or iterations <= 0:
+        raise RuntimeError(f"{test_name}: iterations must be positive")
+    if record["feature_set"] not in {"base", "rv32_full", "rv64_full"}:
+        raise RuntimeError(f"{test_name}: unsupported feature_set")
+    return record
+
+
+def feature_build_root(build_root: Path, feature_set: str) -> Path:
+    """返回指定指令功能配置使用的系统构建目录。"""
+
+    if feature_set == "base":
+        return build_root
+    return build_root / f"feature_{feature_set}"
+
+
+def symbol_address(elf: Path, symbol: str) -> int:
+    """返回 ELF 中指定符号的地址。"""
+
     output = subprocess.check_output([str(NM), "-n", str(elf)], text=True)
     for line in output.splitlines():
         fields = line.split()
-        if len(fields) >= 3 and fields[-1] == "tohost":
+        if len(fields) >= 3 and fields[-1] == symbol:
             return int(fields[0], 16)
-    raise RuntimeError(f"tohost symbol not found in {elf}")
+    raise RuntimeError(f"symbol {symbol} not found in {elf}")
+
+
+def tohost_address(elf: Path) -> int:
+    """返回程序完成状态区域的地址。"""
+
+    return symbol_address(elf, "tohost")
 
 
 def require_tools() -> None:
     required = [
-        RISCV_DV / "run.py",
+        RANDOM_GENERATOR,
+        RANDOM_CONFIG,
+        PROGRAM_RUNTIME,
+        PROGRAM_LINKER,
         GCC_WRAPPER,
         OBJCOPY,
         NM,
@@ -162,7 +355,7 @@ def require_tools() -> None:
         SUITE,
         CORE_HIER,
         CORE_FUNCTIONAL_HIER,
-        MAKEFILE,
+        SYSTEM_RUNNER,
     ]
     missing = [str(path) for path in required if not path.exists()]
     if missing:
@@ -176,19 +369,28 @@ def validate_system_log(path: Path) -> None:
         failures.append("missing RISCV_DV_TOHOST PASS")
     if "PC stuck detection" in text:
         failures.append("PC stuck detector fired")
-    for severity in ("UVM_ERROR", "UVM_FATAL"):
-        matches = re.findall(rf"{severity}\s*:\s*(\d+)", text)
-        if not matches:
-            failures.append(f"missing {severity} summary")
-        elif int(matches[-1]) != 0:
-            failures.append(f"{severity}={matches[-1]}")
+    if "SYSTEM_CHECK_PASS" not in text:
+        failures.append("missing SYSTEM_CHECK_PASS")
+    if "SYSTEM_CHECK_FAIL" in text:
+        failures.append("system self-check failed")
     if failures:
         raise RuntimeError(f"{path}: " + ", ".join(failures))
 
 
 def main() -> int:
     args = parse_args()
+    args.task_prefix = normalized_task_prefix(args.task_prefix)
     require_tools()
+    profile_skipped_tests: list[str] = []
+    run_name_prefix = args.run_name_prefix.strip()
+    if run_name_prefix and not re.fullmatch(r"[A-Za-z0-9_]+", run_name_prefix):
+        raise RuntimeError(
+            "--run-name-prefix may contain only letters, digits and underscores"
+        )
+
+    def system_run_name(base: str) -> str:
+        return f"{run_name_prefix}_{base}" if run_name_prefix else base
+
     build_root = args.build_root.resolve()
     output = (
         args.output.resolve()
@@ -203,7 +405,6 @@ def main() -> int:
     host_env = os.environ.copy()
     host_env.update(
         {
-            "RISCV_DV_ROOT": str(RISCV_DV),
             "RISCV_GCC": str(GCC_WRAPPER),
             "RISCV_OBJCOPY": str(OBJCOPY),
             "PIPELINE_STAGES": str(args.pipeline_stages),
@@ -211,27 +412,9 @@ def main() -> int:
         }
     )
 
-    riscv_dv_base = [
-        sys.executable,
-        str(RISCV_DV / "run.py"),
-        "--custom_target",
-        str(TARGET),
-        "--testlist",
-        str(TESTLIST),
-        "--simulator_yaml",
-        str(SIMULATOR_YAML),
-        "--test",
-        args.test,
-        "--iterations",
-        str(args.iterations),
-        "--output",
-        str(output),
-        "--isa",
-        "rv32im",
-        "--mabi",
-        "ilp32",
-    ]
-
+    random_source_digest = source_digest(
+        [RANDOM_GENERATOR, RANDOM_CONFIG, PROGRAM_RUNTIME, PROGRAM_LINKER]
+    )
     manifest: dict[str, object] = {
         "backend": "vcs",
         "coverage_backend": {
@@ -244,58 +427,119 @@ def main() -> int:
         "seed": args.seed,
         "pipeline_stages": args.pipeline_stages,
         "build_root": str(build_root),
-        "seed_mode": "seed" if args.iterations == 1 else "start_seed",
-        "iterations": args.iterations,
+        "seed_mode": "configured_iterations" if args.iterations == 0 else "override_iterations",
+        "iterations_override": args.iterations,
         "test_selection": args.test,
-        "riscv_dv_commit": git_head(RISCV_DV),
+        "focused_test_selection": args.focused_test,
+        "profile_skipped_tests": profile_skipped_tests,
+        "run_name_prefix": run_name_prefix,
+        "pipeline_task_prefix": args.task_prefix,
+        "random_generator": str(RANDOM_GENERATOR),
+        "random_source_digest": random_source_digest,
         "spike_commit": git_head(VERIF / "vendor/riscv-isa-sim"),
         "tests": [],
         "focused_tests": [],
     }
 
     with orchestration_log.open("w") as log:
-        if not args.resume:
-            run(
-                riscv_dv_base
-                + [
-                    "--simulator",
-                    "vcs",
-                    "--steps",
-                    "gen",
-                    (
-                        "--seed"
-                        if args.iterations == 1
-                        else "--start_seed"
-                    ),
-                    str(args.seed),
-                ],
-                log,
-                env=host_env,
-            )
-            run(
-                riscv_dv_base
-                + [
-                    "--steps",
-                    "gcc_compile",
-                    "--noclean",
-                ],
-                log,
-                env=host_env,
-            )
-        run(
-            ["make", "-f", str(MAKEFILE), "system-compile"],
-            log,
-            env=host_env,
-        )
-
         assembly_dir = output / "asm_test"
+        assembly_dir.mkdir(parents=True, exist_ok=True)
+        config = json.loads(RANDOM_CONFIG.read_text(encoding="utf-8"))
+        configured_tests = config.get("tests")
+        if (
+            not isinstance(config, dict)
+            or config.get("schema") != "alkaid.random-programs.v2"
+            or not isinstance(configured_tests, dict)
+            or not configured_tests
+        ):
+            raise RuntimeError(
+                f"invalid random-program configuration: {RANDOM_CONFIG}"
+            )
+        selected_test_names = (
+            list(configured_tests)
+            if args.test == "all"
+            else [name.strip() for name in args.test.split(",") if name.strip()]
+        )
+        unknown_tests = sorted(
+            set(selected_test_names).difference(configured_tests)
+        )
+        if unknown_tests:
+            raise RuntimeError(
+                "unknown riscv-dv program identifiers: " + ", ".join(unknown_tests)
+            )
+        if args.iterations < 0:
+            raise RuntimeError("--iterations cannot be negative")
+        selected_records = {
+            name: test_record(configured_tests, name)
+            for name in selected_test_names
+        }
+        manifest["test_definitions"] = selected_records
+        active_feature_sets = sorted(
+            {str(record["feature_set"]) for record in selected_records.values()}
+        )
+        manifest["system_compile_vdbs"] = [
+            str(feature_build_root(build_root, feature_set) / "system/compile.vdb")
+            for feature_set in active_feature_sets
+        ]
+        if not args.resume:
+            for test_index, test_name in enumerate(selected_test_names):
+                record = selected_records[test_name]
+                configured_iterations = int(record["iterations"])
+                iterations = args.iterations or configured_iterations
+                for iteration in range(iterations):
+                    source = assembly_dir / f"{test_name}_{iteration}.S"
+                    elf = assembly_dir / f"{test_name}_{iteration}.o"
+                    generated_seed = (
+                        args.seed + test_index * 1_000_003 + iteration
+                    )
+                    run(
+                        [
+                            sys.executable,
+                            str(RANDOM_GENERATOR),
+                            "--config",
+                            str(RANDOM_CONFIG),
+                            "--test",
+                            test_name,
+                            "--seed",
+                            str(generated_seed),
+                            "--output",
+                            str(source),
+                        ],
+                        log,
+                        env=host_env,
+                    )
+                    compile_random_program(
+                        source,
+                        elf,
+                        log,
+                        architecture=str(record["arch"]),
+                        abi=str(record["abi"]),
+                    )
+        if not args.system_precompiled:
+            for feature_set in active_feature_sets:
+                run(
+                    [
+                        sys.executable,
+                        str(SYSTEM_RUNNER),
+                        "compile",
+                        "--build-root",
+                        str(feature_build_root(build_root, feature_set)),
+                        "--pipeline-stages",
+                        str(args.pipeline_stages),
+                        "--feature-set",
+                        feature_set,
+                    ],
+                    log,
+                    env=host_env,
+                )
+
         selected_tests = (
             None
             if args.test == "all"
             else {name.strip() for name in args.test.split(",") if name.strip()}
         )
         elfs = []
-        for candidate in sorted(assembly_dir.glob("alkaid_*.o")):
+        for candidate in sorted(assembly_dir.glob("*.o")):
             match = re.match(r"(.+)_([0-9]+)$", candidate.stem)
             if match and (
                 selected_tests is None or match.group(1) in selected_tests
@@ -303,10 +547,20 @@ def main() -> int:
                 elfs.append(candidate)
         if not elfs:
             raise RuntimeError(f"no generated ELF files found under {assembly_dir}")
+        expected_elf_names = {
+            f"{name}_{iteration}"
+            for name, record in selected_records.items()
+            for iteration in range(args.iterations or int(record["iterations"]))
+        }
+        actual_elf_names = {elf.stem for elf in elfs}
+        if actual_elf_names != expected_elf_names:
+            raise RuntimeError(
+                "riscv-dv ELF inventory mismatch: "
+                f"missing={sorted(expected_elf_names - actual_elf_names)} "
+                f"extra={sorted(actual_elf_names - expected_elf_names)}"
+            )
 
-        # Keep the diff directory scoped to this invocation.  In particular,
-        # a resumed default regression must not leave reports from an earlier
-        # optional stress run looking like members of the current result set.
+        # 差分报告目录只保存当前调用生成的结果，续跑默认回归前必须删除先前可选压力测试留下的报告，防止旧报告被误认为当前结果。
         diff_dir = output / "diff"
         diff_dir.mkdir(parents=True, exist_ok=True)
         for stale_report in diff_dir.glob("*.txt"):
@@ -314,13 +568,20 @@ def main() -> int:
 
         by_test: dict[str, Path] = {}
         coverage_vdbs: list[Path] = []
+        coverage_vdbs_by_feature: dict[str, list[Path]] = {}
         for elf in elfs:
             name = elf.stem
             match = re.match(r"(.+)_([0-9]+)$", name)
             if not match:
                 raise RuntimeError(f"unexpected generated ELF name: {elf.name}")
             test_name = match.group(1)
+            record = selected_records[test_name]
+            feature_set = str(record["feature_set"])
+            test_build_root = feature_build_root(build_root, feature_set)
             by_test.setdefault(test_name, elf)
+            task_id = begin_pipeline_task(
+                args.task_prefix, "system/riscv_dv", name
+            )
 
             verilog = elf.with_suffix(".verilog")
             run(
@@ -340,13 +601,14 @@ def main() -> int:
             )
 
             tohost = tohost_address(elf)
+            signature = symbol_address(elf, "program_signature")
             spike_dir = output / "spike"
             spike_dir.mkdir(parents=True, exist_ok=True)
             spike_log = spike_dir / f"{name}.log"
             run(
                 [
                     str(SPIKE),
-                    "--isa=rv32im_zicsr_zifencei",
+                    f"--isa={record['arch']}",
                     "--priv=m",
                     "--log-commits",
                     "-l",
@@ -358,26 +620,41 @@ def main() -> int:
                 timeout=args.rtl_timeout,
             )
 
-            run_name = f"riscv_dv_{name}_system"
+            run_name = system_run_name(f"riscv_dv_{name}_system")
             run(
                 [
-                    "make",
-                    "-f",
-                    str(MAKEFILE),
-                    "system-run",
-                    f"IMAGE_PREFIX={elf.with_suffix('')}",
-                    f"TOHOST={tohost:08x}",
-                    f"RUN_NAME={run_name}",
-                    "UVM_TEST=alkaid_core_system_test",
-                    f"SIM_TIMEOUT={args.rtl_timeout}s",
+                    sys.executable,
+                    str(SYSTEM_RUNNER),
+                    "run",
+                    "--precompiled",
+                    "--build-root",
+                    str(test_build_root),
+                    "--pipeline-stages",
+                    str(args.pipeline_stages),
+                    "--image-prefix",
+                    str(elf.with_suffix("")),
+                    "--tohost",
+                    f"0x{tohost:08x}",
+                    "--run-name",
+                    run_name,
+                    "--focus",
+                    "alkaid_core_system_test",
+                    "--timeout-seconds",
+                    str(args.rtl_timeout),
+                    "--debug-arg",
+                    "+mem_write_dbg",
+                    "--debug-arg",
+                    f"+mem_write_start={signature:08x}",
+                    "--debug-arg",
+                    f"+mem_write_end={signature + 31:08x}",
                 ],
                 log,
                 env=host_env,
                 timeout=args.rtl_timeout + 30,
             )
             rtl_log = (
-                build_root
-                / "uvm/system/runs"
+                test_build_root
+                / "system/runs"
                 / run_name
                 / "run.log"
             )
@@ -391,6 +668,10 @@ def main() -> int:
                     str(spike_log),
                     "--rtl-log",
                     str(rtl_log),
+                    "--signature-base",
+                    f"0x{signature:08x}",
+                    "--signature-words",
+                    "8",
                     "--report",
                     str(diff_report),
                 ],
@@ -398,60 +679,114 @@ def main() -> int:
                 env=host_env,
             )
             coverage_vdbs.append(rtl_log.parent / "test.vdb")
+            coverage_vdbs_by_feature.setdefault(feature_set, []).append(
+                rtl_log.parent / "test.vdb"
+            )
             manifest["tests"].append(
                 {
                     "name": name,
+                    "program_id": test_name,
+                    "riscv_dv_test": record["riscv_dv_test"],
+                    "feature_set": feature_set,
+                    "architecture": record["arch"],
+                    "abi": record["abi"],
+                    "run_name": run_name,
                     "elf": str(elf),
                     "tohost": f"0x{tohost:08x}",
+                    "signature": f"0x{signature:08x}",
+                    "signature_words": 8,
                     "spike_log": str(spike_log),
                     "rtl_log": str(rtl_log),
                     "diff_report": str(diff_report),
                 }
             )
+            finish_pipeline_task(task_id)
 
-        if set(FOCUSED_TESTS.values()).issubset(by_test):
-            for uvm_test, generated_test in FOCUSED_TESTS.items():
+        active_focused_tests, explicit_focused_selection = selected_focused_tests(
+            args.focused_test, args.pipeline_stages
+        )
+        missing_focused_programs = sorted(
+            set(active_focused_tests.values()).difference(by_test)
+        )
+        if explicit_focused_selection and missing_focused_programs:
+            raise RuntimeError(
+                "selected --test set does not provide focused-program input: "
+                + ", ".join(missing_focused_programs)
+            )
+        if not missing_focused_programs:
+            for focus_name, generated_test in active_focused_tests.items():
                 if generated_test not in by_test:
                     raise RuntimeError(
-                        f"{generated_test} is required by focused test {uvm_test}"
+                        f"{generated_test} is required by focused test {focus_name}"
                     )
                 elf = by_test[generated_test]
+                task_id = begin_pipeline_task(
+                    args.task_prefix, "system/focused", focus_name
+                )
                 tohost = tohost_address(elf)
-                run_name = f"riscv_dv_focus_{uvm_test}"
+                signature = symbol_address(elf, "program_signature")
+                run_name = system_run_name(f"riscv_dv_focus_{focus_name}")
                 run(
                     [
-                        "make",
-                        "-f",
-                        str(MAKEFILE),
-                        "system-run",
-                        f"IMAGE_PREFIX={elf.with_suffix('')}",
-                        f"TOHOST={tohost:08x}",
-                        f"RUN_NAME={run_name}",
-                        f"UVM_TEST={uvm_test}",
-                        f"SIM_TIMEOUT={args.rtl_timeout}s",
+                        sys.executable,
+                        str(SYSTEM_RUNNER),
+                        "run",
+                        "--precompiled",
+                        "--build-root",
+                        str(build_root),
+                        "--pipeline-stages",
+                        str(args.pipeline_stages),
+                        "--image-prefix",
+                        str(elf.with_suffix("")),
+                        "--tohost",
+                        f"0x{tohost:08x}",
+                        "--run-name",
+                        run_name,
+                        "--focus",
+                        focus_name,
+                        "--timeout-seconds",
+                        str(args.rtl_timeout),
+                        "--debug-arg",
+                        "+mem_write_dbg",
+                        "--debug-arg",
+                        f"+mem_write_start={signature:08x}",
+                        "--debug-arg",
+                        f"+mem_write_end={signature + 31:08x}",
                     ],
                     log,
                     env=host_env,
                     timeout=args.rtl_timeout + 30,
                 )
                 coverage_vdbs.append(
-                    build_root / "uvm/system/runs" / run_name / "test.vdb"
+                    build_root / "system/runs" / run_name / "test.vdb"
+                )
+                coverage_vdbs_by_feature.setdefault("base", []).append(
+                    build_root / "system/runs" / run_name / "test.vdb"
                 )
                 focus_log = (
                     build_root
-                    / "uvm/system/runs"
+                    / "system/runs"
                     / run_name
                     / "run.log"
                 )
                 validate_system_log(focus_log)
                 manifest["focused_tests"].append(
                     {
-                        "uvm_test": uvm_test,
+                        "focus": focus_name,
                         "generated_test": generated_test,
+                        "run_name": run_name,
                         "rtl_log": str(focus_log),
                     }
                 )
+                finish_pipeline_task(task_id)
 
+        primary_feature_set = (
+            "base"
+            if "base" in coverage_vdbs_by_feature
+            else sorted(coverage_vdbs_by_feature)[0]
+        )
+        primary_build_root = feature_build_root(build_root, primary_feature_set)
+        primary_coverage_vdbs = coverage_vdbs_by_feature[primary_feature_set]
         coverage_report = output / "coverage/system"
         if coverage_report.exists():
             shutil.rmtree(coverage_report)
@@ -461,8 +796,8 @@ def main() -> int:
                 str(RUN_URG),
                 "-full64",
                 "-dir",
-                    str(build_root / "uvm/system/compile.vdb"),
-                *map(str, coverage_vdbs),
+                str(primary_build_root / "system/compile.vdb"),
+                *map(str, primary_coverage_vdbs),
                 "-report",
                 str(coverage_report),
                 "-format",
@@ -479,8 +814,8 @@ def main() -> int:
                 str(RUN_URG),
                 "-full64",
                 "-dir",
-                str(build_root / "uvm/system/compile.vdb"),
-                *map(str, coverage_vdbs),
+                str(primary_build_root / "system/compile.vdb"),
+                *map(str, primary_coverage_vdbs),
                 "-hier",
                 str(CORE_HIER),
                 "-report",
@@ -502,8 +837,8 @@ def main() -> int:
                 str(RUN_URG),
                 "-full64",
                 "-dir",
-                str(build_root / "uvm/system/compile.vdb"),
-                *map(str, coverage_vdbs),
+                str(primary_build_root / "system/compile.vdb"),
+                *map(str, primary_coverage_vdbs),
                 "-hier",
                 str(CORE_FUNCTIONAL_HIER),
                 "-report",
@@ -556,9 +891,14 @@ def main() -> int:
             ),
             "functional_core_hierarchy": str(CORE_FUNCTIONAL_HIER),
             "minimum_functional_group": args.minimum_coverage,
+            "dashboard_feature_set": primary_feature_set,
             "minimum_raw_core_line": (
                 args.minimum_core_line_coverage
             ),
+            "vdbs_by_feature_set": {
+                feature_set: [str(path) for path in paths]
+                for feature_set, paths in sorted(coverage_vdbs_by_feature.items())
+            },
         }
         manifest["coverage_dashboard"] = str(
             coverage_report / "dashboard.txt"
@@ -581,6 +921,7 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except subprocess.CalledProcessError as error:
+        fail_active_pipeline_task()
         print(
             f"FAIL: command exited with status {error.returncode}: "
             f"{' '.join(error.cmd)}",
@@ -588,8 +929,10 @@ if __name__ == "__main__":
         )
         raise SystemExit(error.returncode)
     except subprocess.TimeoutExpired as error:
+        fail_active_pipeline_task()
         print(f"FAIL: command timed out: {' '.join(error.cmd)}", file=sys.stderr)
         raise SystemExit(124)
     except (FileNotFoundError, RuntimeError) as error:
+        fail_active_pipeline_task()
         print(f"FAIL: {error}", file=sys.stderr)
         raise SystemExit(1)

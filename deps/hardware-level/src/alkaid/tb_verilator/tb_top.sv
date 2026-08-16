@@ -8,10 +8,10 @@
 
 // 宏定义控制寄存器调试输出
 // `define DEBUG_DISPLAY_REGS 1
-// `define ENABLE_IRQ_MONITOR // 监控IRQ相关信号变化
-// `define ENABLE_EXT_IRQ_MONITOR // 监控外部中断源变化 
+// `define ENABLE_IRQ_MONITOR // 启用中断请求信号变化监控。
+// `define ENABLE_EXT_IRQ_MONITOR // 启用外部中断源信号变化监控。
 `define ENABLE_DUMP_EN
-// ToHost程序地址,用于监控测试是否结束
+// 该地址用于监控程序是否写入完成状态。
 `ifdef ENABLE_PC_WRITE_TOHOST
 `define PC_WRITE_TOHOST (`HAS_C ? `INST_ADDR_WIDTH'h8000_0032 : `INST_ADDR_WIDTH'h8000_0040)
 `endif
@@ -26,7 +26,7 @@
 `define inst_wb_we alkaid_soc_top_0.u_core.u_wbu.reg_we_o
 `define inst_fifo commit_probe_fifo
 
-// 支持dump使能区间
+// 该设置用于控制波形输出的有效时间范围。
 parameter DUMP_START_CYCLE = 133262798;
 parameter DUMP_END_CYCLE = 136262728;  // 可根据需要修改，默认最大32位无符号数
 
@@ -51,9 +51,8 @@ module wbu_perf_probe (
             perf_mul_write        <= 32'b0;
             perf_alu_write        <= 32'b0;
         end else begin
-            // The current WBU keeps these producer signals inside its
-            // elaboration-specific generate blocks.  Keep the counters in
-            // the legacy trace format, but do not bind unstable internals.
+            // 当前写回单元将这些信号保存在配置专用的生成块中。
+            // 计数器继续使用原有记录格式，但不引用不同配置间不稳定的内部层级。
         end
     end
 endmodule
@@ -301,14 +300,14 @@ module tb_top (
     input clk,
     input rst_n,
 
-    // JTAG接口作为外部输入
+    // 调试接口信号作为外部输入。
     input  tck_i,
     input  tms_i,
     input  tdi_i,
     output tdo_o,
-    output dump_en, // dump_en输出端口
+    output dump_en, // 该输出用于控制波形记录。
 
-    // UART接口引脚
+    // 以下端口连接异步串行接口。
     output uart_tx,
     input  uart_rx
 );
@@ -406,21 +405,21 @@ module tb_top (
         end
     end
 
-    // 计算ITCM和DTCM的深度和字节大小
+    // 计算指令紧耦合存储器和数据紧耦合存储器的深度与字节大小。
     localparam BUS_BYTES = `BUS_DATA_WIDTH / 8;
     localparam BUS_ADDR_OFFSET = $clog2(BUS_BYTES);
-    localparam ITCM_DEPTH = (1 << (`ITCM_ADDR_WIDTH - BUS_ADDR_OFFSET));  // ITCM中的总线字数
+    localparam ITCM_DEPTH = (1 << (`ITCM_ADDR_WIDTH - BUS_ADDR_OFFSET));  // 该值表示指令紧耦合存储器包含的总线字数。
     localparam ITCM_BYTE_SIZE = ITCM_DEPTH * BUS_BYTES;  // 总字节数
-    localparam DTCM_DEPTH = (1 << (`DTCM_ADDR_WIDTH - BUS_ADDR_OFFSET));  // DTCM中的总线字数
+    localparam DTCM_DEPTH = (1 << (`DTCM_ADDR_WIDTH - BUS_ADDR_OFFSET));  // 该值表示数据紧耦合存储器包含的总线字数。
     localparam DTCM_BYTE_SIZE = DTCM_DEPTH * BUS_BYTES;  // 总字节数
 
-    // 创建与ITCM和DTCM容量相同的临时字节数组
+    // 创建与两类紧耦合存储器容量相同的临时字节数组。
     reg     [ 7:0] itcm_prog_mem                                             [0:ITCM_BYTE_SIZE-1];
     reg     [ 7:0] dtcm_prog_mem                                             [0:DTCM_BYTE_SIZE-1];
     integer        i;
     integer        j;
 
-    wire    [63:0] cycle = {csr_cycleh, csr_cyclel};  // 合并cycle高低位
+    wire    [63:0] cycle = {csr_cycleh, csr_cyclel};  // 合并周期计数控制和状态寄存器的高位与低位字段。
     wire    [31:0] current_cycle = csr_cyclel[31:0];
     wire    [31:0] current_cycleh = csr_cycleh[31:0];
     wire    [31:0] current_instructions = csr_instret[31:0];
@@ -633,9 +632,8 @@ module tb_top (
     wire timed_commit_valid = `inst_commit_valid;
     wire [`INST_ADDR_WIDTH-1:0] timed_commit_pc = `inst_fifo[`inst_commit_id].inst_addr;
 
-    // Some enhanced configurations do not expose stop_time through the
-    // commit probe.  This opt-in path uses the dispatch PC to capture the
-    // same aggregate counters without changing the default test flow.
+    // 部分增强配置不会通过提交观察接口提供停止时刻。
+    // 该可选路径使用调度阶段的程序计数器采集相同的汇总计数器，不改变默认测试流程。
     always @(posedge clk) begin
         if (coremark_finish_on_pc && rst_n && (pc == coremark_timed_stop_pc)) begin
             ipc = (current_instructions > 0 && current_cycle > 0) ?
@@ -935,14 +933,15 @@ module tb_top (
         end
     end
 
-    // Optional riscv-dv/Spike completion monitor.  riscv-dv terminates by
-    // storing a status word to its ELF `tohost` symbol.  AXI write-address and
-    // write-data channels are independent, so retain each half until the pair
-    // is complete and finish before the terminal self-loop pollutes the retire
-    // trace.
+    // 该可选监控器检查随机指令程序与 Spike 参考程序的完成状态。
+    // 程序通过 ELF 中的 tohost 符号写入状态字。AXI 写地址通道与写数据通道相互独立，因此监控器分别保存两者，直至组成完整写事务。
+    // 监控器在程序进入末尾等待循环前结束仿真，避免等待循环干扰提交记录。
     reg riscv_dv_tohost_en;
     reg riscv_dv_mem_write_dbg;
+    reg riscv_dv_mem_write_filter_en;
     reg [`BUS_ADDR_WIDTH-1:0] riscv_dv_tohost_addr;
+    reg [`BUS_ADDR_WIDTH-1:0] riscv_dv_mem_write_start;
+    reg [`BUS_ADDR_WIDTH-1:0] riscv_dv_mem_write_end;
     reg riscv_dv_aw_pending;
     reg [`BUS_ADDR_WIDTH-1:0] riscv_dv_aw_addr;
     reg riscv_dv_w_pending;
@@ -966,12 +965,19 @@ module tb_top (
     wire [(`BUS_DATA_WIDTH/8)-1:0] riscv_dv_pair_strb =
         riscv_dv_w_pending ? riscv_dv_w_strb :
         alkaid_soc_top_0.u_core.M1_AXI_WSTRB;
+    wire [31:0] riscv_dv_tohost_word = riscv_dv_pair_data[31:0];
 
     initial begin
         riscv_dv_tohost_addr = {`BUS_ADDR_WIDTH{1'b0}};
+        riscv_dv_mem_write_start = {`BUS_ADDR_WIDTH{1'b0}};
+        riscv_dv_mem_write_end = {`BUS_ADDR_WIDTH{1'b1}};
         riscv_dv_tohost_en =
             $value$plusargs("tohost_addr=%h", riscv_dv_tohost_addr);
         riscv_dv_mem_write_dbg = $test$plusargs("mem_write_dbg");
+        riscv_dv_mem_write_filter_en =
+            $value$plusargs("mem_write_start=%h", riscv_dv_mem_write_start);
+        if ($value$plusargs("mem_write_end=%h", riscv_dv_mem_write_end))
+            riscv_dv_mem_write_filter_en = 1'b1;
     end
 
     always @(posedge clk or negedge rst_n) begin
@@ -994,7 +1000,10 @@ module tb_top (
             if (riscv_dv_have_aw && riscv_dv_have_w) begin
                 riscv_dv_aw_pending <= 1'b0;
                 riscv_dv_w_pending <= 1'b0;
-                if (riscv_dv_mem_write_dbg) begin
+                if (riscv_dv_mem_write_dbg &&
+                    (!riscv_dv_mem_write_filter_en ||
+                     ((riscv_dv_pair_addr >= riscv_dv_mem_write_start) &&
+                      (riscv_dv_pair_addr <= riscv_dv_mem_write_end)))) begin
                     $display("MEM_WRITE_DBG addr=0x%08x data=0x%08x strb=0x%x",
                              riscv_dv_pair_addr, riscv_dv_pair_data,
                              riscv_dv_pair_strb);
@@ -1002,12 +1011,12 @@ module tb_top (
                 if (riscv_dv_tohost_en &&
                     (riscv_dv_pair_addr == riscv_dv_tohost_addr) &&
                     (|riscv_dv_pair_strb)) begin
-                    if (riscv_dv_pair_data == `BUS_DATA_WIDTH'(1)) begin
+                    if (riscv_dv_tohost_word == 32'd1) begin
                         $display("RISCV_DV_TOHOST PASS addr=0x%08x data=0x%08x",
-                                 riscv_dv_pair_addr, riscv_dv_pair_data);
+                                 riscv_dv_pair_addr, riscv_dv_tohost_word);
                     end else begin
                         $display("RISCV_DV_TOHOST FAIL addr=0x%08x data=0x%08x",
-                                 riscv_dv_pair_addr, riscv_dv_pair_data);
+                                 riscv_dv_pair_addr, riscv_dv_tohost_word);
                     end
 `ifndef ALKAID_DEFER_TOHOST_FINISH
                     $finish;
@@ -1016,6 +1025,41 @@ module tb_top (
             end
         end
     end
+
+`ifdef ALKAID_ENABLE_A
+    reg atomic_debug_enable;
+    initial atomic_debug_enable = $test$plusargs("atomic_dbg");
+
+    // 该诊断仅在显式传入 atomic_dbg 时输出原子访存状态，便于检查请求接收和写回时刻。
+    always @(posedge clk) begin
+        if (rst_n && atomic_debug_enable &&
+            (alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.atomic_req ||
+             alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.gen_atomic_path.amo_state != 3'd0 ||
+             alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.reg_we_o)) begin
+            $display("ATOMIC_DBG cycle=%0d dispatch_req=%b dispatch_amo=%b op=%0d issue_ticket=%b issue_commit=%0d accept=%b idle=%b state=%0d ar=%b/%b r=%b/%b reg_we=%b result=0x%0h pending_ticket=%b pending_commit=%0d wbu_commit=%b/%0d wbu_we=%b",
+                     current_cycle,
+                     alkaid_soc_top_0.u_core.dispatch_req_mem,
+                     alkaid_soc_top_0.u_core.dispatch_mem_op_amo,
+                     alkaid_soc_top_0.u_core.dispatch_mem_amo_op,
+                     alkaid_soc_top_0.u_core.dispatch_pipe_stage3_ticket_valid_o,
+                     alkaid_soc_top_0.u_core.dispatch_mem_commit_id,
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.gen_atomic_path.amo_idle_accept,
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.gen_atomic_path.normal_path_idle,
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.gen_atomic_path.amo_state,
+                     alkaid_soc_top_0.u_core.M1_AXI_ARVALID,
+                     alkaid_soc_top_0.u_core.M1_AXI_ARREADY,
+                     alkaid_soc_top_0.u_core.M1_AXI_RVALID,
+                     alkaid_soc_top_0.u_core.M1_AXI_RREADY,
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.reg_we_o,
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.reg_wdata_o,
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.pending_ticket_valid_o,
+                     alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.pending_commit_id_o,
+                     alkaid_soc_top_0.u_core.u_wbu.commit_valid_o,
+                     alkaid_soc_top_0.u_core.u_wbu.commit_id_o,
+                     alkaid_soc_top_0.u_core.u_wbu.reg_we_o);
+        end
+    end
+`endif
 
 `ifdef DEBUG_DISPLAY_REGS
     always @(posedge clk) begin
@@ -1036,7 +1080,7 @@ module tb_top (
         if (!rst_n) begin
             dump_en_reg <= 1'b0;
         end else begin
-            // 支持dump使能区间
+            // 根据配置的时间范围控制波形输出。
             if (cycle >= DUMP_START_CYCLE && cycle < DUMP_END_CYCLE) dump_en_reg <= 1'b1;
             else dump_en_reg <= 1'b0;
         end
@@ -1052,7 +1096,7 @@ module tb_top (
     reg         pc_write_to_host_flag;
     reg  [`INST_ADDR_WIDTH-1:0] last_pc;  // 保留用于监测PC变化
     reg         test_summary_printed;
-    // 周期计数器 - 同步更新last_pc和tohost监控状态，避免pc异步触发额外delta收敛
+    // 周期计数器同步更新最近程序计数器和完成状态，避免程序计数器异步变化产生额外的仿真事件。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             last_pc <= {`INST_ADDR_WIDTH{1'b0}};
@@ -1063,23 +1107,34 @@ module tb_top (
             if (pc == `PC_WRITE_TOHOST && pc != last_pc) begin
                 pc_write_to_host_cnt <= pc_write_to_host_cnt + 1'b1;
                 if (pc_write_to_host_flag == 1'b0) begin
-                    pc_write_to_host_cycle <= current_cycle;  // 使用CSR获取的cycle值
+                    pc_write_to_host_cycle <= current_cycle;  // 保存控制和状态寄存器提供的周期计数值。
                     pc_write_to_host_flag  <= 1'b1;
                 end
             end
-            last_pc <= pc;  // 仍然保留PC变化监测，用于触发to_host判断
+            last_pc <= pc;  // 保留程序计数器变化监测，以便检查程序完成状态。
         end
     end
 `endif
 
-    // 超时监控 - 使用mcycleh的最高位作为超时
+    // 仿真超时计数器独立于可由软件改写的 mcycle 寄存器，以便验证程序能够检查 mcycle 的写入行为。
+    reg [63:0] simulation_cycle_count;
+    reg [63:0] simulation_timeout_cycles;
+
+    initial begin
+        simulation_timeout_cycles = 64'd16777216;
+        void'($value$plusargs("sim_timeout_cycles=%d",
+                             simulation_timeout_cycles));
+    end
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            // Reset logic
+            simulation_cycle_count <= 64'd0;
         end else begin
+            simulation_cycle_count <= simulation_cycle_count + 1'b1;
 `ifndef NO_TIMEOUT
 `ifndef DISABLE_TIMEOUT
-            if (current_cycle[20] == 1'b1) begin
+            if ((simulation_timeout_cycles != 64'd0) &&
+                (simulation_cycle_count >= simulation_timeout_cycles)) begin
                 $display("Time Out !!!");
                 print_timed_region_metrics();
                 $finish;
@@ -1108,7 +1163,7 @@ module tb_top (
             pc_last      <= {`INST_ADDR_WIDTH{1'b0}};
             pc_stuck_cnt <= 16'b0;
         end else begin
-            // PC stuck detection: allow long RV64 divide/rem chains to retire.
+            // 程序计数器停滞检查需要允许耗时较长的 RV64 除法和求余指令完成。
             if (pc == pc_last) begin
                 pc_stuck_cnt <= pc_stuck_cnt + 1'b1;
             end else begin
@@ -1237,6 +1292,20 @@ module tb_top (
                              alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.read_fifo_rd_en,
                              alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.read_fifo_rd_ptr,
                              alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.read_fifo_wr_ptr);
+`ifdef ALKAID_ENABLE_A
+                    $display("LSU atomic: state=%0d req=%b busy=%b stall=%b ticket=%b commit=%0d reg_we=%b pending_ticket=%b pending_commit=%0d tag_valid=%b tag_waddr=%0d",
+                             alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.gen_atomic_path.amo_state,
+                             alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.atomic_req,
+                             alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.atomic_busy,
+                             alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.atomic_stall,
+                             alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.gen_atomic_path.amo_ticket_valid,
+                             alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.gen_atomic_path.amo_commit_id,
+                             alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.reg_we_o,
+                             alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.pending_ticket_valid_o,
+                             alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.pending_commit_id_o,
+                             alkaid_soc_top_0.u_core.dispatch_stage3_tag_valid_o,
+                             alkaid_soc_top_0.u_core.dispatch_stage3_tag_waddr_o);
+`endif
                     $display("BUS DMEM R: sel=%b cnt=%0d cnt_nxt=%0d RVALID=%b RREADY=%b trans=%b ARVALID=%b ARREADY=%b",
                              alkaid_soc_top_0.u_axi_interconnect.m1_select_dmem_r,
                              alkaid_soc_top_0.u_axi_interconnect.m1_dmem_r_outstanding_cnt,
@@ -1511,7 +1580,7 @@ module tb_top (
     initial begin
         $display("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!");
         if ($value$plusargs("itcm_init=%s", testcase)) begin
-            // 只输出有效的testcase内容
+            // 只输出有效的测试内容。
             display_testcase_name();
             $display("");
         end else begin
@@ -1527,20 +1596,20 @@ module tb_top (
             dtcm_prog_mem[i] = 8'h00;
         end
 
-        // 从分割后的.verilog文件中读取字节数据
+        // 从分割后的 Verilog 数据文件中读取字节数据。
         $readmemh({testcase, "_itcm.verilog"}, itcm_prog_mem);
         $readmemh({testcase, "_dtcm.verilog"}, dtcm_prog_mem);
 
-        // 处理小端序格式并更新到ITCM
-        for (i = 0; i < ITCM_DEPTH; i = i + 1) begin  // 遍历ITCM的每个总线字
+        // 按小端格式更新指令紧耦合存储器。
+        for (i = 0; i < ITCM_DEPTH; i = i + 1) begin  // 遍历指令紧耦合存储器中的每个总线字。
             `ITCM.mem_r[i] = {`BUS_DATA_WIDTH{1'b0}};
             for (j = 0; j < BUS_BYTES; j = j + 1) begin
                 `ITCM.mem_r[i][j*8+:8] = itcm_prog_mem[i*BUS_BYTES+j];
             end
         end
 
-        // 处理小端序格式并更新到DTCM
-        for (i = 0; i < DTCM_DEPTH; i = i + 1) begin  // 遍历DTCM的每个总线字
+        // 按小端格式更新数据紧耦合存储器。
+        for (i = 0; i < DTCM_DEPTH; i = i + 1) begin  // 遍历数据紧耦合存储器中的每个总线字。
             `DTCM.mem_r[i] = {`BUS_DATA_WIDTH{1'b0}};
             for (j = 0; j < BUS_BYTES; j = j + 1) begin
                 `DTCM.mem_r[i][j*8+:8] = dtcm_prog_mem[i*BUS_BYTES+j];
@@ -1558,7 +1627,7 @@ module tb_top (
     end
 
 `ifdef ENABLE_PC_WRITE_TOHOST
-    // 对pc_write_to_host_cnt的变化进行监控
+    // 监控程序完成状态计数值的变化。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             test_summary_printed <= 1'b0;
@@ -1573,7 +1642,7 @@ module tb_top (
             $display("~~~~~~~~~~~~~ Test Result Summary ~~~~~~~~~~~~~~~~~~~~~~");
             $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
             $display("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
-            // 使用处理过的输出代替直接输出testcase
+            // 输出经过整理的测试内容。
             $write("~TESTCASE: ");
             display_testcase_name();
             $display("~");
@@ -1634,7 +1703,7 @@ module tb_top (
     end
 `endif
 
-    // 添加一个任务来显示处理过的testcase名称
+    // 该任务用于显示经过整理的测试名称。
     task automatic display_testcase_name;
         integer       i;
         reg     [7:0] ch;
@@ -1714,7 +1783,7 @@ module tb_top (
         .gpio1_in_i     (jyd_gpio1_in),
         .gpio1_out_o    (jyd_gpio1_out),
         .gpio1_dir_o    (jyd_gpio1_dir),
-        // UART端口连接
+        // 连接异步串行接口端口。
         .uart0_txd_o    (uart_tx),
         .uart0_rxd_i    (uart_rx)
     );
@@ -1751,7 +1820,7 @@ module tb_top (
 `endif
 
 `ifdef ENABLE_IRQ_MONITOR
-    // 监控swi变化并打印pc和cycle
+    // 监控软件中断信号变化，并打印程序计数器和周期计数值。
     reg swi_last;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -1766,7 +1835,7 @@ module tb_top (
         end
     end
 
-    // 监控timer_irq变化并打印pc和cycle
+    // 监控定时器中断信号变化，并打印程序计数器和周期计数值。
     reg timer_irq_last;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -1783,7 +1852,7 @@ module tb_top (
 `endif
 
 `ifdef ENABLE_EXT_IRQ_MONITOR
-    // 监控irq_sources和irq_valid变化
+    // 监控中断源与中断有效信号的变化。
     reg [10:0] irq_sources_last;  // 修改为11位
     reg        irq_valid_last;
     always @(posedge clk or negedge rst_n) begin

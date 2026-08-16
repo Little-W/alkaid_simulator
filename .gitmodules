@@ -6,10 +6,6 @@
 	path = deps/uvm-pkg
 	url = git@github.com:chipsalliance/uvm-verilator.git
 
-[submodule "verif/vendor/riscv-dv"]
-	path = verif/vendor/riscv-dv
-	url = git@github.com:chipsalliance/riscv-dv.git
-
 [submodule "verif/vendor/riscv-isa-sim"]
 	path = verif/vendor/riscv-isa-sim
 	url = git@github.com:riscv-software-src/riscv-isa-sim.git
