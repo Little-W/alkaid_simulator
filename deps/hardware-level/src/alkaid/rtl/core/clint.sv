@@ -394,15 +394,15 @@ module clint #(
 
     // 中断跳转信号和中断地址逻辑
     //
-    // 四级核心抵达首条处理程序 CSR 指令时，MCAUSE 的寄存器写入还可能晚一拍
-    // 如果在 pending_release 时立即修正跳转地址，CSRRS 可能读取旧异常原因并把旧值写回新原因
-    // CLINT 保存异常处理程序目标，并在一拍后发起短流水跳转修正；如果等到最终 CSR 状态，前端可能再次执行已经触发异常的 ECALL
+    // 四级和五级核心抵达首条处理程序 CSR 指令时，MCAUSE 的寄存器写入还未完成。
+    // CLINT 先保存处理程序地址并阻止新的发射，等 MCAUSE 写入时再产生跳转脉冲。
+    // 这样处理程序读取 MCAUSE 时可以得到当前异常原因，同时不会再次执行触发异常的指令。
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
             int_jump_o <= `INT_DEASSERT;
             int_addr_o <= `ZeroWord;
         end else begin
-            if ((PIPELINE_STAGES == 4) && pending_release) begin
+            if ((PIPELINE_STAGES >= 4) && pending_release) begin
                 if (trap_pending_q) begin
                     int_jump_o <= 1'b0;
                     if (int_req && csr_mtvec[0]) begin
@@ -415,8 +415,8 @@ module clint #(
                     int_jump_o <= 1'b0;
                     int_addr_o <= csr_mepc;
                 end
-            end else if ((PIPELINE_STAGES == 4) &&
-                         ((int_state == S_INT_MEPC) ||
+            end else if ((PIPELINE_STAGES >= 4) &&
+                         ((int_state == S_INT_MCAUSE) ||
                           (int_state == S_INT_MSTATUS_MRET))) begin
                 int_jump_o <= 1'b1;
             end else if (clint_idle) begin
@@ -424,7 +424,7 @@ module clint #(
                 int_addr_o <= `ZeroWord;
             end else if (pending_release) begin
                 if (trap_pending_q) begin
-                    int_jump_o <= 1'b1;
+                    int_jump_o <= (PIPELINE_STAGES == 3);
                     if (int_req && csr_mtvec[0]) begin
                         int_addr_o <= {csr_mtvec[`INST_ADDR_WIDTH-1:2], 2'b00} +
                                       {{(`INST_ADDR_WIDTH-6){1'b0}}, cause[3:0], 2'b00};
@@ -432,14 +432,16 @@ module clint #(
                         int_addr_o <= csr_mtvec;
                     end
                 end else begin
-                    int_jump_o <= 1'b1;
+                    int_jump_o <= (PIPELINE_STAGES == 3);
                     int_addr_o <= csr_mepc;
                 end
-            end else if (PIPELINE_STAGES == 4) begin
-                int_jump_o <= `INT_DEASSERT;
             end else begin
                 int_jump_o <= `INT_DEASSERT;
-                int_addr_o <= `ZeroWord;
+                // 四级和五级在状态机完成前保留已经保存的目标地址。
+                if ((PIPELINE_STAGES == 3) ||
+                    (int_state == S_INT_IDLE)) begin
+                    int_addr_o <= `ZeroWord;
+                end
             end
         end
     end

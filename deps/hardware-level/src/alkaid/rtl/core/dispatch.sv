@@ -444,7 +444,10 @@ module dispatch #(
                 end
             end
         end else begin : gen_default_retire_boundary
-            assign p5_retire_issue_hold = 1'b0;
+            // 四级和普通五级配置也必须保持异常处理期间的发射暂停。
+            // 只有三级配置使用专用异常保持状态，不需要该输入。
+            assign p5_retire_issue_hold = (PIPELINE_STAGES >= 4) ?
+                                          retire_issue_hold_i : 1'b0;
             assign p5_retire_hdu_rollback = 1'b0;
             assign p5_retire_hdu_rollback_commit_id =
                 {`COMMIT_ID_WIDTH{1'b0}};

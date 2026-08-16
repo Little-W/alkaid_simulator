@@ -512,12 +512,14 @@ module core_top #(
 
     // 发现异常、中断或 MRET 后，本拍不再接收新的发射项；下一拍使用已登记的清除请求
     // 取消 IFU、IDU、HDU 和 WBU 中较新的指令
+    // 四级和五级需要在 CLINT 完成异常 CSR 写入前停止新的发射。
+    // 三级由专用异常保持状态处理，不使用这里的延迟控制。
     wire clint_raw_pending_req =
-        P5_ENHANCED_BPU_MODE && clint_int_assert_i;
+        (PIPELINE_STAGES >= 4) && clint_int_assert_i;
     wire clint_deferred_flush_req;
     wire clint_issue_block_req;
     generate
-        if (P5_ENHANCED_BPU_MODE) begin : gen_registered_clint_flush
+        if (PIPELINE_STAGES >= 4) begin : gen_registered_clint_flush
             reg clint_deferred_flush_req_q;
 
             always_ff @(posedge clk or negedge rst_n) begin
