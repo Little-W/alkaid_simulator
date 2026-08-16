@@ -933,38 +933,6 @@ module tb_top (
     reg commit_dbg;
     initial commit_dbg = $test$plusargs("commit_dbg");
 
-    reg rv64_mul_dbg;
-    initial rv64_mul_dbg = $test$plusargs("rv64_mul_dbg");
-
-    always @(posedge clk) begin
-        if (rv64_mul_dbg && rst_n &&
-            (pc >= `INST_ADDR_WIDTH'h800071a0) &&
-            (pc <= `INST_ADDR_WIDTH'h800071f0)) begin
-            $display("RV64_MUL_DBG cyc=%0d pc=0x%08x inst=0x%08x req=%b cid=%0d ticket=%b stall=%b ready=%b valid_in=%b valid=%b out_cid=%0d out_ticket=%b out_we=%b area_wait=%b area_cid=%0d area_op=%b state=%0d hdu_alloc=%b slots=%b live=%b wbu=%b/%0d/%b",
-                     current_cycle, pc, if_inst,
-                     alkaid_soc_top_0.u_core.dispatch_req_mul,
-                     alkaid_soc_top_0.u_core.dispatch_mul_commit_id,
-                     alkaid_soc_top_0.u_core.dispatch_pipe_stage3_ticket_valid_o,
-                     alkaid_soc_top_0.u_core.u_exu.u_mul.mul_stall_flag_o,
-                     alkaid_soc_top_0.u_core.u_exu.u_mul.mul_input_ready,
-                     alkaid_soc_top_0.u_core.u_exu.u_mul.mul_valid_in,
-                     alkaid_soc_top_0.u_core.u_exu.u_mul.mul_valid,
-                     alkaid_soc_top_0.u_core.u_exu.u_mul.mul_commit_id,
-                     alkaid_soc_top_0.u_core.exu_mul_ticket_valid_o,
-                     alkaid_soc_top_0.u_core.exu_mul_reg_we_o,
-                     alkaid_soc_top_0.u_core.u_exu.u_mul.area_wait_valid,
-                     alkaid_soc_top_0.u_core.u_exu.u_mul.area_wait_commit_id,
-                     alkaid_soc_top_0.u_core.u_exu.u_mul.area_wait_mul_op,
-                     alkaid_soc_top_0.u_core.u_exu.u_mul.u_mul.gen_rv64_iter.state_q,
-                     alkaid_soc_top_0.u_core.u_dispatch.hdu_inst_we_en,
-                     alkaid_soc_top_0.u_core.u_dispatch.u_hdu.gen_three_stage.u_hdu.slot_valid,
-                     alkaid_soc_top_0.u_core.u_dispatch.u_hdu.gen_three_stage.u_hdu.arch_live,
-                     alkaid_soc_top_0.u_core.u_wbu.commit_valid_o,
-                     alkaid_soc_top_0.u_core.u_wbu.commit_id_o,
-                     alkaid_soc_top_0.u_core.u_wbu.reg_we_o);
-        end
-    end
-
     always @(posedge clk) begin
         if (commit_dbg && `inst_commit_valid) begin
             $display("COMMIT_DBG cyc=%0d cid=%0d pc=0x%08x inst=0x%08x we=%0d rd=x%0d data=0x%08x",

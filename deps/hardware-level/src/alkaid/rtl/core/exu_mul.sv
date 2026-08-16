@@ -114,6 +114,11 @@ module exu_mul #(
     reg [`COMMIT_ID_WIDTH-1:0] commit_id_buffer;
     reg buffer_ticket_valid;
     reg buffer_req_valid;
+    // Ticket metadata follows the request selected by the multiplier
+    // handshake. A queued request may be accepted while dispatch presents a
+    // different instruction.
+    wire selected_stage3_ticket_valid = buffer_req_valid ?
+        buffer_ticket_valid : stage3_ticket_valid_i;
 
     // P3 的普通乘法结果必须保存发射时取得的提交编号有效状态，RV32 单周期实现和 RV64 迭代实现都使用该状态。
     // P4 和 P5 直接使用结果携带的目的寄存器地址，因此不生成这组寄存器。
@@ -131,14 +136,13 @@ module exu_mul #(
                     // 输入有效时可能发送本地缓冲中的较早请求，
                     // 此时调度单元已经提供下一项请求的信息。
                     stage3_ticket_valid_state_q <=
-                        buffer_req_valid ? buffer_ticket_valid :
-                        stage3_ticket_valid_i;
+                        selected_stage3_ticket_valid;
                 end else if (mul_valid && wb_ready) begin
                     stage3_ticket_valid_state_q <= 1'b0;
                 end
             end
             always_ff @(posedge clk) begin
-                if (mul_valid_in && stage3_ticket_valid_i) begin
+                if (mul_valid_in && selected_stage3_ticket_valid) begin
                     // 此状态必须与实际选中的输入保持一致；
                     // 写回阶段使用乘法器随请求保存的提交编号。
                     stage3_ticket_commit_id_state_q <=
@@ -237,8 +241,13 @@ module exu_mul #(
         (area_wait_valid ? area_wait_waddr : reg_waddr_i) :
         SINGLE_CYCLE_RV32 ? reg_waddr_i :
         (buffer_sel_meta ? waddr_buffer : reg_waddr_i);
+    // The area wait slot captures operands while the iterative multiplier is
+    // busy, but its commit id must be selected only when the request is
+    // actually accepted.  The free-slot allocator can change the live
+    // dispatch id while an older result retires; using the captured id here
+    // can therefore assign two consecutive MULs to the same scoreboard slot.
     wire [`COMMIT_ID_WIDTH-1:0] commit_id_mux = AREA_OPT ?
-        (area_wait_valid ? area_wait_commit_id : commit_id_i) :
+        ((area_wait_valid && !mul_input_ready) ? area_wait_commit_id : commit_id_i) :
         SINGLE_CYCLE_RV32 ? commit_id_i :
         (buffer_sel_meta ? commit_id_buffer : commit_id_i);
     wire [3:0] mul_op_mux_data = AREA_OPT ?

@@ -312,7 +312,7 @@ run_profile() {
         make -C "$source_root" coremark \
         SIM_ROOT_DIR="$source_root" BUILD_DIR="$profile_dir" \
         DUMPWAVE=0 SIM_TOOL=verilator5 PC_WRITE_TOHOST=0 BRANCH_STATS=1 \
-        TEST_PLUSARGS="+branch_stats_live +coremark_metric_on_pc +rv64_mul_dbg" "${PROFILE_ARGS[@]}" \
+        TEST_PLUSARGS="+branch_stats_live +coremark_metric_on_pc" "${PROFILE_ARGS[@]}" \
         > "$raw_log" 2>&1 &
     run_pid=$!
     started=$SECONDS
