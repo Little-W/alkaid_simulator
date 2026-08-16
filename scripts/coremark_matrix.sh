@@ -12,7 +12,7 @@ Options:
   --xlen N              RISC-V width, 32 or 64 (default: 32)
   --rv32                Shorthand for --xlen 32
   --rv64                Shorthand for --xlen 64
-  --timeout SEC         Per-profile host timeout (default: 300)
+  --timeout SEC         Per-profile host timeout (default: 600)
   --only PROFILE        Run one profile instead of all six
   --force               Archive an existing profile result and rerun it
   --skip-complete       Reuse a profile whose CoreMark output is complete
@@ -32,7 +32,7 @@ die() {
 source_root=""
 output_root=""
 xlen="${COREMARK_MATRIX_XLEN:-32}"
-timeout_seconds="${COREMARK_MATRIX_TIMEOUT_SEC:-300}"
+timeout_seconds="${COREMARK_MATRIX_TIMEOUT_SEC:-600}"
 only_profile=""
 force=0
 skip_complete=0
