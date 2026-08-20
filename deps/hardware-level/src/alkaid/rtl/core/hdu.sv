@@ -45,7 +45,9 @@ module hdu #(
     input wire                          alloc_cancel_i,
     // 下一条指令的译码地址只在 ID 级推进时采样
     // 当前周期的冒险判断使用下方已寄存的依赖编号
-    input wire                          id_payload_advance_i,
+    // 本地 sidecar 只需使用 ID 推进的一份就近副本，避免它成为跨模块的
+    // 高扇出控制网。
+    (* max_fanout = 16 *) input wire    id_payload_advance_i,
     input wire [   `REG_ADDR_WIDTH-1:0] next_rs1_addr_i,
     input wire [   `REG_ADDR_WIDTH-1:0] next_rs2_addr_i,
     // 如果 ID 处于 stall 时较早的等待指令完成分配，这些对齐的相等位会把结果来源更新为新分配的提交编号

@@ -47,7 +47,6 @@ module axi_lite_ro_cache_tag_valid_ram #(
     // 不使用校验位可减少 BRAM 输出后、命中比较前的逻辑级
     localparam int ENTRY_WIDTH = TAG_WIDTH + 1;
 
-    // 每一路标签使用独立的同步 RAM，读取请求登记后于下一周期输出标签和有效位
     generate
         for (genvar way = 0; way < CACHE_WAYS; way = way + 1) begin : gen_read_way
             wire entry_write_enable = clear_enable_i ||
@@ -57,6 +56,7 @@ module axi_lite_ro_cache_tag_valid_ram #(
                 clear_index_i : write_index_i;
             wire [ENTRY_WIDTH-1:0] entry_write_data = clear_enable_i ?
                 '0 : {1'b1, write_tag_i};
+            // 每一路标签使用独立的同步 RAM，读取请求登记后于下一周期输出标签和有效位
             wire [ENTRY_WIDTH-1:0] read_entry_q;
 
             tag_ram_sync #(

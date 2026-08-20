@@ -924,10 +924,14 @@ module axi_interconnect #(
         !(|m1_active_write_target) ||
         (|(m1_slave_sel_b & m1_aw_target));
 
-    // R 从端选择寄存器仅在该从端仍有读未完成时保持 one-hot，响应期间不改写
+    // 有 ping-pong 级时，读地址准入确保 m1_active_r_nxt 始终是零或 one-hot，
+    // 直接锁存可避免宽状态 case 的 CE 控制锥。零级直通保留原有自保持编码，
+    // 与该配置的零延迟通道状态行为保持一致。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m1_slave_sel_r <= 6'b000001;
+        end else if (M1_AXI_PINGPONG_STAGES != 0) begin
+            m1_slave_sel_r <= m1_active_r_nxt;
         end else begin
             case (m1_active_r_nxt)
                 6'b000000: m1_slave_sel_r <= 6'b000000;
@@ -942,10 +946,14 @@ module axi_interconnect #(
         end
     end
 
-    // B 从端选择寄存器与写响应计数配套，确保返回码送回发起写访问的主端
+    // 有 ping-pong 级时，写地址准入在 AW 至 B 的整个生命周期中保持目标唯一，
+    // m1_active_b_nxt 因而为零或 one-hot；直接锁存可避免 CE 控制锥。零级
+    // 直通保留原有自保持编码，避免改变无缓冲通道的历史交叉通道时序。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m1_slave_sel_b <= 6'b000001;
+        end else if (M1_AXI_PINGPONG_STAGES != 0) begin
+            m1_slave_sel_b <= m1_active_b_nxt;
         end else begin
             case (m1_active_b_nxt)
                 6'b000000: m1_slave_sel_b <= 6'b000000;
@@ -964,6 +972,12 @@ module axi_interconnect #(
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m1_slave_sel_w <= 6'b000001;
+        end else if (M1_AXI_PINGPONG_STAGES != 0) begin
+            // 写地址准入保证从 AW 发出到 B 返回期间只有一个目标活动；
+            // m1_active_w_nxt 因而是零或 one-hot，可直接登记而无需宽 case
+            // 控制锥。W 通道的数据选择仍保留同拍 AW 的既有回退逻辑，支持
+            // AW/W 同拍到达及分拍到达两种 AXI-Lite 时序。
+            m1_slave_sel_w <= m1_active_w_nxt;
         end else begin
             case (m1_active_w_nxt)
                 6'b000000: m1_slave_sel_w <= 6'b000000;

@@ -52,6 +52,9 @@ module axi_lite_cache_outstanding_fifo #(
     logic [PTR_WIDTH-1:0] issue_ptr_q;
     logic [COUNT_WIDTH-1:0] count_q;
     logic [COUNT_WIDTH-1:0] issued_count_q;
+    // 尚未发往下游的条目数。它与总占用和已发出数分别维护，避免
+    // issue_valid 把两个计数器的比较和进位链带到 AXI AR 通道。
+    logic [COUNT_WIDTH-1:0] unissued_count_q;
 
     function automatic [PTR_WIDTH-1:0] next_ptr(
         input logic [PTR_WIDTH-1:0] ptr
@@ -68,7 +71,7 @@ module axi_lite_cache_outstanding_fifo #(
                              response_pop_i;
     wire enqueue_fire = enqueue_valid_i && enqueue_ready_o;
 
-    wire stored_request_ready = issued_count_q < count_q;
+    wire stored_request_ready = unissued_count_q != '0;
     wire direct_issue_ready = enqueue_valid_i && enqueue_ready_o;
     assign issue_valid_o = stored_request_ready || direct_issue_ready;
     assign issue_ar_o = stored_request_ready ? ar_q[issue_ptr_q] :
@@ -91,6 +94,7 @@ module axi_lite_cache_outstanding_fifo #(
             issue_ptr_q <= '0;
             count_q <= '0;
             issued_count_q <= '0;
+            unissued_count_q <= '0;
             for (int entry = 0; entry < DEPTH; entry = entry + 1) begin
                 invalidated_q[entry] <= 1'b0;
             end
@@ -104,6 +108,14 @@ module axi_lite_cache_outstanding_fifo #(
             unique case ({issue_fire, response_pop_i})
                 2'b10: issued_count_q <= issued_count_q + COUNT_WIDTH'(1);
                 2'b01: issued_count_q <= issued_count_q - COUNT_WIDTH'(1);
+                default: begin
+                end
+            endcase
+            unique case ({enqueue_fire, issue_fire})
+                2'b10: unissued_count_q <=
+                    unissued_count_q + COUNT_WIDTH'(1);
+                2'b01: unissued_count_q <=
+                    unissued_count_q - COUNT_WIDTH'(1);
                 default: begin
                 end
             endcase
@@ -183,6 +195,8 @@ module axi_lite_cache_outstanding_fifo #(
         if (rst_n) begin
             assert (count_q <= COUNT_WIDTH'(DEPTH));
             assert (issued_count_q <= count_q);
+            assert (unissued_count_q <= COUNT_WIDTH'(DEPTH));
+            assert (unissued_count_q + issued_count_q == count_q);
             assert (!(response_pop_i && !response_valid_o));
         end
     end

@@ -868,7 +868,11 @@ module dispatch #(
     // 因此目的寄存器在时钟沿后会随下一条 ID 级指令一同生效
     wire [`REG_ADDR_WIDTH-1:0] post_edge_wait_waddr =
         wait_capture_update ? reg_waddr_i : wait_reg_waddr;
-    wire id_payload_advance = !stall_flag_i[`CU_STALL_ID];
+    // ID 推进会驱动等待槽、HDU sidecar 和载荷接收等多个局部控制点。
+    // 限制这个单比特控制的扇出，让综合工具在各消费簇就近复制其反相器，
+    // 而不改变任何接收/保持条件。
+    (* max_fanout = 16 *) wire id_payload_advance =
+        !stall_flag_i[`CU_STALL_ID];
     // 只有 wait_valid 置位时等待槽内容才会被使用
     // 当前周期为空槽，或旧等待指令已经发射并释放槽时，可以预先写入等待槽寄存器
     // 每次真实捕获都位于该窗口内，因此 HDU 较晚给出的判断不驱动宽等待槽寄存器的时钟使能

@@ -99,8 +99,13 @@ module axi_lite_ro_cache_ctrl #(
     logic tag_clear_active_q;
     logic tag_clear_guard_q;
     logic [INDEX_WIDTH-1:0] tag_clear_index_q;
+    // invalidate_i originates from the M1 write-address handshake.  Consume
+    // it through locally registered state: neither the clear scan nor the
+    // fill mask may put the interconnect write-address cone on a tag-LUTRAM
+    // write enable.
+    logic invalidate_pending_q;
     wire cache_operational = !tag_clear_active_q && !tag_clear_guard_q &&
-                             !invalidate_i;
+                             !invalidate_pending_q;
     assign tag_clear_enable_o = tag_clear_active_q;
     assign tag_clear_index_o = tag_clear_index_q;
 
@@ -198,7 +203,7 @@ module axi_lite_ro_cache_ctrl #(
     ) u_miss_fifo (
         .clk                       (clk),
         .rst_n                     (rst_n),
-        .invalidate_i              (invalidate_i),
+        .invalidate_i              (invalidate_pending_q),
         .enqueue_valid_i           (miss_start),
         .enqueue_ready_o           (miss_fifo_enqueue_ready),
         .enqueue_ar_i              (probe_ar_q),
@@ -316,18 +321,23 @@ module axi_lite_ro_cache_ctrl #(
             tag_clear_active_q <= 1'b1;
             tag_clear_guard_q <= 1'b1;
             tag_clear_index_q <= '0;
-        end else if (invalidate_i) begin
-            tag_clear_active_q <= 1'b1;
-            tag_clear_guard_q <= 1'b1;
-            tag_clear_index_q <= '0;
+            invalidate_pending_q <= 1'b0;
         end else begin
-            tag_clear_guard_q <= tag_clear_active_q;
-            if (tag_clear_active_q) begin
-                if (&tag_clear_index_q) begin
-                    tag_clear_active_q <= 1'b0;
-                    tag_clear_index_q <= '0;
-                end else begin
-                    tag_clear_index_q <= tag_clear_index_q + INDEX_WIDTH'(1);
+            invalidate_pending_q <= invalidate_i;
+            if (invalidate_pending_q) begin
+                tag_clear_active_q <= 1'b1;
+                tag_clear_guard_q <= 1'b1;
+                tag_clear_index_q <= '0;
+            end else begin
+                tag_clear_guard_q <= tag_clear_active_q;
+                if (tag_clear_active_q) begin
+                    if (&tag_clear_index_q) begin
+                        tag_clear_active_q <= 1'b0;
+                        tag_clear_index_q <= '0;
+                    end else begin
+                        tag_clear_index_q <= tag_clear_index_q +
+                                             INDEX_WIDTH'(1);
+                    end
                 end
             end
         end
@@ -348,7 +358,7 @@ module axi_lite_ro_cache_ctrl #(
             probe_read_valids_q <= '0;
             probe_read_data_q <= '0;
         end else begin
-            if (invalidate_i) begin
+            if (invalidate_pending_q) begin
                 probe_fill_allowed_q <= 1'b0;
             end
             unique case ({request_accept, probe_complete})

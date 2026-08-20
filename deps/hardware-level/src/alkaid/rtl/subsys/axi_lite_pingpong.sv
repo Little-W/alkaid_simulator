@@ -23,8 +23,9 @@
  */
 
 // 两项弹性通道，是 AXI-Lite 可选乒乓缓冲的基本单元
-// DATA 和 VALID 在本地寄存器中保存，READY 保持组合传播；满槽被弹出时可以在同拍写入新数据
-// 每级只保存两笔传输记录，用于切分长扇出路径，同时限制额外寄存器和选择逻辑
+// DATA 和 VALID 在本地寄存器中保存。输入 ready 只依赖本地占用，避免
+// 下游 READY（包括地址译码和响应状态）反向进入上游发起路径。
+// 每级只保存两笔传输记录，用于切分长扇出路径，同时限制额外寄存器和选择逻辑。
 module alkaid_axi_pingpong_stage #(
     parameter int DATA_WIDTH = 1,
     parameter bit FALL_THROUGH = 1'b0
@@ -49,11 +50,22 @@ module alkaid_axi_pingpong_stage #(
 
     // 缓冲为空且 FALL_THROUGH 打开时，本拍输入可直接完成握手，停顿时才写入两项缓冲
     assign out_valid = (count_q != 2'd0) || (FALL_THROUGH && in_valid);
-    assign out_data  = (count_q != 2'd0) ? data_q[rd_ptr_q] : in_data;
-    assign in_ready  = (count_q != 2'd2) || pop;
+    // For a non-fall-through empty stage, output data is outside the AXI
+    // valid domain.  Keep it on the local storage instead of needlessly
+    // propagating the next response payload through downstream D inputs.
+    // This does not alter any valid transfer: a stored item still selects
+    // data_q, and a fall-through item still selects in_data.
+    assign out_data  = ((count_q != 2'd0) || FALL_THROUGH) ?
+                       ((count_q != 2'd0) ? data_q[rd_ptr_q] : in_data) :
+                       data_q[rd_ptr_q];
+    // A full stage releases a slot before accepting its replacement.  Besides
+    // making the elastic boundary explicit, this keeps out_ready out of the
+    // input-ready cone for every occupancy state.
+    assign in_ready  = count_q != 2'd2;
 
-    // push 表示输入 valid/ready 握手，pop 表示输出 valid/ready 握手
-    // 两者同拍发生时，两个指针同时前进，count_q 不变，因此缓冲区每周期可传输一笔记录
+    // push 表示输入 valid/ready 握手，pop 表示输出 valid/ready 握手。
+    // 缓冲未满时两者可以同拍发生并保持占用不变；满槽时先释放一个槽位，
+    // 下一拍再接收新的传输记录。
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             wr_ptr_q <= 1'b0;
