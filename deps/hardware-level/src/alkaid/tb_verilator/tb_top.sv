@@ -1162,17 +1162,34 @@ module tb_top (
     localparam int unsigned PC_STUCK_LIMIT = `IS_RV64 ? 1024 : 100;
 `endif
     reg [15:0] pc_stuck_cnt;
+    // 固定启动代码的结束循环可能在增强取指路径中以非连续的发射地址出现。
+    // 只要取指返回该循环指令，就锁存完成事件，避免依赖发射级 PC 连续停留。
+    reg program_done_fetch_seen;
+`ifdef ENABLE_PC_WRITE_TOHOST
+    wire program_done_fetch_event = 1'b0;
+`else
+    // 带 +tohost_addr 的整核程序会在通用启动代码中正常经过该历史地址；
+    // 此时必须等待 tohost 监控器完成，不能把一次普通取指误判为性能程序的结束循环。
+    wire program_done_fetch_event =
+        !riscv_dv_tohost_en && if_inst_valid &&
+        (if_inst_addr == PROGRAM_DONE_PC);
+`endif
 `ifdef ENABLE_PC_WRITE_TOHOST
     wire program_done_loop = 1'b0;
 `else
-    wire program_done_loop = (pc_last == PROGRAM_DONE_PC);
+    wire program_done_loop = program_done_fetch_seen ||
+                             (pc_last == PROGRAM_DONE_PC);
 `endif
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             pc_last      <= {`INST_ADDR_WIDTH{1'b0}};
             pc_stuck_cnt <= 16'b0;
+            program_done_fetch_seen <= 1'b0;
         end else begin
+            if (program_done_fetch_event) begin
+                program_done_fetch_seen <= 1'b1;
+            end
             // 程序计数器停滞检查需要允许耗时较长的 RV64 除法和求余指令完成。
             if (pc == pc_last) begin
                 pc_stuck_cnt <= pc_stuck_cnt + 1'b1;
@@ -1180,8 +1197,10 @@ module tb_top (
                 pc_stuck_cnt <= 16'b0;
                 pc_last      <= pc;
             end
-            if (pc_stuck_cnt >= PC_STUCK_LIMIT[15:0]) begin
-                if (program_done_loop) begin
+            if (program_done_fetch_event || program_done_fetch_seen ||
+                (pc_stuck_cnt >= PC_STUCK_LIMIT[15:0])) begin
+                if (program_done_fetch_event || program_done_fetch_seen ||
+                    program_done_loop) begin
                     ipc = (current_instructions > 0 && current_cycle > 0) ?
                           (current_instructions * 1.0) / current_cycle : 0.0;
                     coremark_score = (current_cycle > 0) ?
