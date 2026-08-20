@@ -12,24 +12,40 @@ module clint_mmio_cov_tb;
 
     `include "verif/include/coverage_check_tasks.svh"
 
-    // 该实例检查独立六十四位 CLINT-SWI AXI-Lite 端口。
+    // 该实例检查独立六十四位 CLINT-SWI AXI4-Full 端口。
+    logic [1:0]  swi64_awid;
     logic [15:0] swi64_awaddr;
+    logic [7:0]  swi64_awlen;
+    logic [2:0]  swi64_awsize;
+    logic [1:0]  swi64_awburst;
+    logic        swi64_awlock;
+    logic [3:0]  swi64_awcache, swi64_awqos;
     logic [2:0]  swi64_awprot;
     logic        swi64_awvalid;
     wire         swi64_awready;
     logic [63:0] swi64_wdata;
     logic [7:0]  swi64_wstrb;
+    logic        swi64_wlast;
     logic        swi64_wvalid;
     wire         swi64_wready;
+    wire [1:0]   swi64_bid;
     wire [1:0]   swi64_bresp;
     wire         swi64_bvalid;
     logic        swi64_bready;
+    logic [1:0]  swi64_arid;
     logic [15:0] swi64_araddr;
+    logic [7:0]  swi64_arlen;
+    logic [2:0]  swi64_arsize;
+    logic [1:0]  swi64_arburst;
+    logic        swi64_arlock;
+    logic [3:0]  swi64_arcache, swi64_arqos;
     logic [2:0]  swi64_arprot;
     logic        swi64_arvalid;
     wire         swi64_arready;
+    wire [1:0]   swi64_rid;
     wire [63:0]  swi64_rdata;
     wire [1:0]   swi64_rresp;
+    wire         swi64_rlast;
     wire         swi64_rvalid;
     logic        swi64_rready;
     wire         swi64_timer_irq;
@@ -41,23 +57,41 @@ module clint_mmio_cov_tb;
     ) u_swi64 (
         .S_AXI_ACLK   (clk),
         .S_AXI_ARESETN(rst_n),
+        .S_AXI_AWID   (swi64_awid),
         .S_AXI_AWADDR (swi64_awaddr),
+        .S_AXI_AWLEN  (swi64_awlen),
+        .S_AXI_AWSIZE (swi64_awsize),
+        .S_AXI_AWBURST(swi64_awburst),
+        .S_AXI_AWLOCK (swi64_awlock),
+        .S_AXI_AWCACHE(swi64_awcache),
         .S_AXI_AWPROT (swi64_awprot),
+        .S_AXI_AWQOS  (swi64_awqos),
         .S_AXI_AWVALID(swi64_awvalid),
         .S_AXI_AWREADY(swi64_awready),
         .S_AXI_WDATA  (swi64_wdata),
         .S_AXI_WSTRB  (swi64_wstrb),
+        .S_AXI_WLAST  (swi64_wlast),
         .S_AXI_WVALID(swi64_wvalid),
         .S_AXI_WREADY(swi64_wready),
+        .S_AXI_BID    (swi64_bid),
         .S_AXI_BRESP  (swi64_bresp),
         .S_AXI_BVALID (swi64_bvalid),
         .S_AXI_BREADY (swi64_bready),
+        .S_AXI_ARID   (swi64_arid),
         .S_AXI_ARADDR (swi64_araddr),
+        .S_AXI_ARLEN  (swi64_arlen),
+        .S_AXI_ARSIZE (swi64_arsize),
+        .S_AXI_ARBURST(swi64_arburst),
+        .S_AXI_ARLOCK (swi64_arlock),
+        .S_AXI_ARCACHE(swi64_arcache),
         .S_AXI_ARPROT (swi64_arprot),
+        .S_AXI_ARQOS  (swi64_arqos),
         .S_AXI_ARVALID(swi64_arvalid),
         .S_AXI_ARREADY(swi64_arready),
+        .S_AXI_RID    (swi64_rid),
         .S_AXI_RDATA  (swi64_rdata),
         .S_AXI_RRESP  (swi64_rresp),
+        .S_AXI_RLAST  (swi64_rlast),
         .S_AXI_RVALID (swi64_rvalid),
         .S_AXI_RREADY(swi64_rready),
         .timer_irq    (swi64_timer_irq),
@@ -95,23 +129,39 @@ module clint_mmio_cov_tb;
     wire                         c_int_jump;
     wire                         c_int_assert;
 
+    logic [`BUS_ID_WIDTH-1:0]         c_awid;
     logic [`CLINT_AXI_ADDR_WIDTH-1:0] c_awaddr;
+    logic [7:0]                       c_awlen;
+    logic [2:0]                       c_awsize;
+    logic [1:0]                       c_awburst;
+    logic                             c_awlock;
+    logic [3:0]                       c_awcache, c_awqos;
     logic [2:0]                       c_awprot;
     logic                             c_awvalid;
     wire                              c_awready;
     logic [`CLINT_AXI_DATA_WIDTH-1:0] c_wdata;
     logic [(`CLINT_AXI_DATA_WIDTH/8)-1:0] c_wstrb;
+    logic                             c_wlast;
     logic                             c_wvalid;
     wire                              c_wready;
+    wire [`BUS_ID_WIDTH-1:0]          c_bid;
     wire [1:0]                        c_bresp;
     wire                              c_bvalid;
     logic                             c_bready;
+    logic [`BUS_ID_WIDTH-1:0]         c_arid;
     logic [`CLINT_AXI_ADDR_WIDTH-1:0] c_araddr;
+    logic [7:0]                       c_arlen;
+    logic [2:0]                       c_arsize;
+    logic [1:0]                       c_arburst;
+    logic                             c_arlock;
+    logic [3:0]                       c_arcache, c_arqos;
     logic [2:0]                       c_arprot;
     logic                             c_arvalid;
     wire                              c_arready;
+    wire [`BUS_ID_WIDTH-1:0]         c_rid;
     wire [`CLINT_AXI_DATA_WIDTH-1:0] c_rdata;
     wire [1:0]                        c_rresp;
+    wire                              c_rlast;
     wire                              c_rvalid;
     logic                             c_rready;
 
@@ -151,23 +201,41 @@ module clint_mmio_cov_tb;
         .int_assert_o        (c_int_assert),
         .S_AXI_ACLK          (clk),
         .S_AXI_ARESETN       (rst_n),
+        .S_AXI_AWID          (c_awid),
         .S_AXI_AWADDR        (c_awaddr),
+        .S_AXI_AWLEN         (c_awlen),
+        .S_AXI_AWSIZE        (c_awsize),
+        .S_AXI_AWBURST       (c_awburst),
+        .S_AXI_AWLOCK        (c_awlock),
+        .S_AXI_AWCACHE       (c_awcache),
         .S_AXI_AWPROT        (c_awprot),
+        .S_AXI_AWQOS         (c_awqos),
         .S_AXI_AWVALID       (c_awvalid),
         .S_AXI_AWREADY       (c_awready),
         .S_AXI_WDATA         (c_wdata),
         .S_AXI_WSTRB         (c_wstrb),
+        .S_AXI_WLAST         (c_wlast),
         .S_AXI_WVALID        (c_wvalid),
         .S_AXI_WREADY        (c_wready),
+        .S_AXI_BID           (c_bid),
         .S_AXI_BRESP         (c_bresp),
         .S_AXI_BVALID        (c_bvalid),
         .S_AXI_BREADY        (c_bready),
+        .S_AXI_ARID          (c_arid),
         .S_AXI_ARADDR        (c_araddr),
+        .S_AXI_ARLEN         (c_arlen),
+        .S_AXI_ARSIZE        (c_arsize),
+        .S_AXI_ARBURST       (c_arburst),
+        .S_AXI_ARLOCK        (c_arlock),
+        .S_AXI_ARCACHE       (c_arcache),
         .S_AXI_ARPROT        (c_arprot),
+        .S_AXI_ARQOS         (c_arqos),
         .S_AXI_ARVALID       (c_arvalid),
         .S_AXI_ARREADY       (c_arready),
+        .S_AXI_RID           (c_rid),
         .S_AXI_RDATA         (c_rdata),
         .S_AXI_RRESP         (c_rresp),
+        .S_AXI_RLAST         (c_rlast),
         .S_AXI_RVALID        (c_rvalid),
         .S_AXI_RREADY        (c_rready)
     );
@@ -194,6 +262,7 @@ module clint_mmio_cov_tb;
         integer cycles;
         begin
             @(negedge clk);
+            swi64_awid    = addr[3:2];
             swi64_awaddr  = addr;
             swi64_awprot  = 3'b000;
             swi64_awvalid = 1'b1;
@@ -227,6 +296,8 @@ module clint_mmio_cov_tb;
             end
             #1;
             check32("clint_swi64 write response", 32'd0, {30'd0, swi64_bresp});
+            check_bit("clint_swi64 write response ID", 1'b1,
+                      swi64_bid == swi64_awid);
             @(negedge clk);
             swi64_bready = 1'b1;
             @(posedge clk);
@@ -242,6 +313,7 @@ module clint_mmio_cov_tb;
         integer cycles;
         begin
             @(negedge clk);
+            swi64_arid    = addr[3:2];
             swi64_araddr  = addr;
             swi64_arprot  = 3'b000;
             swi64_arvalid = 1'b1;
@@ -263,6 +335,9 @@ module clint_mmio_cov_tb;
             #1;
             data = swi64_rdata;
             check32("clint_swi64 read response", 32'd0, {30'd0, swi64_rresp});
+            check_bit("clint_swi64 read response ID", 1'b1,
+                      swi64_rid == swi64_arid);
+            check_bit("clint_swi64 single-beat RLAST", 1'b1, swi64_rlast);
             @(negedge clk);
             swi64_rready = 1'b1;
             @(posedge clk);
@@ -279,6 +354,7 @@ module clint_mmio_cov_tb;
         integer cycles;
         begin
             @(negedge clk);
+            c_awid    = addr[`BUS_ID_WIDTH+1:2];
             c_awaddr  = addr;
             c_awprot  = 3'b000;
             c_awvalid = 1'b1;
@@ -312,6 +388,7 @@ module clint_mmio_cov_tb;
             end
             #1;
             check32("clint write response", 32'd0, {30'd0, c_bresp});
+            check_bit("clint write response ID", 1'b1, c_bid == c_awid);
             @(negedge clk);
             c_bready = 1'b1;
             @(posedge clk);
@@ -327,6 +404,7 @@ module clint_mmio_cov_tb;
         integer cycles;
         begin
             @(negedge clk);
+            c_arid    = addr[`BUS_ID_WIDTH+1:2];
             c_araddr  = addr;
             c_arprot  = 3'b000;
             c_arvalid = 1'b1;
@@ -348,6 +426,8 @@ module clint_mmio_cov_tb;
             #1;
             data = c_rdata;
             check32("clint read response", 32'd0, {30'd0, c_rresp});
+            check_bit("clint read response ID", 1'b1, c_rid == c_arid);
+            check_bit("clint single-beat RLAST", 1'b1, c_rlast);
             @(negedge clk);
             c_rready = 1'b1;
             @(posedge clk);
@@ -457,6 +537,9 @@ module clint_mmio_cov_tb;
     // 仅注入一次 X 以确认防护赋值能在测试结束前恢复协议状态机。
     task automatic recover_swi64_defaults;
         begin
+`ifdef VERILATOR
+            $display("INFO: skip VCS-only CLINT-SWI64 fault injection under simulation model");
+`else
             @(negedge clk);
             force u_swi64.state_write = 2'bxx;
             #1;
@@ -520,11 +603,15 @@ module clint_mmio_cov_tb;
             #1;
             check_bit("clint_swi64 X-reset write recovery", 1'b1, swi64_awready);
             check_bit("clint_swi64 X-reset read recovery", 1'b1, swi64_arready);
+`endif
         end
     endtask
 
     task automatic recover_swi32_defaults;
         begin
+`ifdef VERILATOR
+            $display("INFO: skip VCS-only CLINT-SWI32 fault injection under simulation model");
+`else
             // 产品位宽 CLINT-SWI 与六十四位实例具有相同的写状态恢复行为。
             // 测试通过其独立 AXI 端口执行，使该实例层次保留在 VDB 中。
             @(negedge clk);
@@ -571,11 +658,15 @@ module clint_mmio_cov_tb;
             #1;
             check_bit("clint_swi32 X-reset write recovery", 1'b1, c_awready);
             check_bit("clint_swi32 X-reset read recovery", 1'b1, c_arready);
+`endif
         end
     endtask
 
     task automatic recover_clint_default;
         begin
+`ifdef VERILATOR
+            $display("INFO: skip VCS-only CLINT state fault injection under simulation model");
+`else
             @(negedge clk);
             // VCS 不允许对 typedef 枚举变量执行 $deposit。
             // 保持一周期的无效编码检查同一 RTL 默认分支，释放后下一时钟恢复空闲状态。
@@ -590,6 +681,7 @@ module clint_mmio_cov_tb;
             #1;
             check_bit("clint interrupt-state default recovers", 1'b1,
                       u_clint.int_state == 7'b0000001);
+`endif
         end
     endtask
 
@@ -622,14 +714,29 @@ module clint_mmio_cov_tb;
         fail_count = 0;
         rst_n = 1'b0;
 
+        swi64_awid = '0;
         swi64_awaddr = '0;
+        swi64_awlen = '0;
+        swi64_awsize = 3'd3;
+        swi64_awburst = 2'b01;
+        swi64_awlock = 1'b0;
+        swi64_awcache = '0;
+        swi64_awqos = '0;
         swi64_awprot = '0;
         swi64_awvalid = 1'b0;
         swi64_wdata = '0;
         swi64_wstrb = '0;
+        swi64_wlast = 1'b1;
         swi64_wvalid = 1'b0;
         swi64_bready = 1'b0;
+        swi64_arid = '0;
         swi64_araddr = '0;
+        swi64_arlen = '0;
+        swi64_arsize = 3'd3;
+        swi64_arburst = 2'b01;
+        swi64_arlock = 1'b0;
+        swi64_arcache = '0;
+        swi64_arqos = '0;
         swi64_arprot = '0;
         swi64_arvalid = 1'b0;
         swi64_rready = 1'b0;
@@ -656,14 +763,29 @@ module clint_mmio_cov_tb;
         c_mstatus = 32'h0000_0008;
         c_mie = (32'h1 << 11) | (32'h1 << 7) | (32'h1 << 3);
         c_exu_stall = 1'b0;
+        c_awid = '0;
         c_awaddr = '0;
+        c_awlen = '0;
+        c_awsize = 3'd2;
+        c_awburst = 2'b01;
+        c_awlock = 1'b0;
+        c_awcache = '0;
+        c_awqos = '0;
         c_awprot = '0;
         c_awvalid = 1'b0;
         c_wdata = '0;
         c_wstrb = '0;
+        c_wlast = 1'b1;
         c_wvalid = 1'b0;
         c_bready = 1'b0;
+        c_arid = '0;
         c_araddr = '0;
+        c_arlen = '0;
+        c_arsize = 3'd2;
+        c_arburst = 2'b01;
+        c_arlock = 1'b0;
+        c_arcache = '0;
+        c_arqos = '0;
         c_arprot = '0;
         c_arvalid = 1'b0;
         c_rready = 1'b0;

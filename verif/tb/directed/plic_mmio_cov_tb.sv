@@ -2,7 +2,7 @@
 
 `include "defines.svh"
 
-// 本测试平台直接检查 PLIC 寄存器端口和 AXI-Lite 寄存器访问。
+// 本测试平台直接检查 PLIC 寄存器端口和 AXI4-Full 寄存器访问。
 // 两种访问方式均执行自检，并使响应通道暂停一周期，确保协议状态机得到执行。
 module plic_mmio_cov_tb;
     logic clk = 1'b0;
@@ -35,24 +35,40 @@ module plic_mmio_cov_tb;
         .irq_valid  (p_irq_valid)
     );
 
-    // 该实例检查产品使用的 AXI-Lite PLIC 包装模块。
+    // 该实例检查产品使用的 AXI4-Full PLIC 包装模块。
+    logic [1:0]  t_awid;
     logic [15:0] t_awaddr;
+    logic [7:0]  t_awlen;
+    logic [2:0]  t_awsize;
+    logic [1:0]  t_awburst;
+    logic        t_awlock;
+    logic [3:0]  t_awcache, t_awqos;
     logic [2:0]  t_awprot;
     logic        t_awvalid;
     wire         t_awready;
     logic [31:0] t_wdata;
     logic [3:0]  t_wstrb;
+    logic        t_wlast;
     logic        t_wvalid;
     wire         t_wready;
+    wire [1:0]   t_bid;
     wire [1:0]   t_bresp;
     wire         t_bvalid;
     logic        t_bready;
+    logic [1:0]  t_arid;
     logic [15:0] t_araddr;
+    logic [7:0]  t_arlen;
+    logic [2:0]  t_arsize;
+    logic [1:0]  t_arburst;
+    logic        t_arlock;
+    logic [3:0]  t_arcache, t_arqos;
     logic [2:0]  t_arprot;
     logic        t_arvalid;
     wire         t_arready;
+    wire [1:0]   t_rid;
     wire [31:0]  t_rdata;
     wire [1:0]   t_rresp;
+    wire         t_rlast;
     wire         t_rvalid;
     logic        t_rready;
     logic [`PLIC_NUM_SOURCES-1:0] t_irq_sources;
@@ -64,23 +80,41 @@ module plic_mmio_cov_tb;
     ) u_plic_top (
         .S_AXI_ACLK   (clk),
         .S_AXI_ARESETN(rst_n),
+        .S_AXI_AWID   (t_awid),
         .S_AXI_AWADDR (t_awaddr),
+        .S_AXI_AWLEN  (t_awlen),
+        .S_AXI_AWSIZE (t_awsize),
+        .S_AXI_AWBURST(t_awburst),
+        .S_AXI_AWLOCK (t_awlock),
+        .S_AXI_AWCACHE(t_awcache),
         .S_AXI_AWPROT (t_awprot),
+        .S_AXI_AWQOS  (t_awqos),
         .S_AXI_AWVALID(t_awvalid),
         .S_AXI_AWREADY(t_awready),
         .S_AXI_WDATA  (t_wdata),
         .S_AXI_WSTRB  (t_wstrb),
+        .S_AXI_WLAST  (t_wlast),
         .S_AXI_WVALID(t_wvalid),
         .S_AXI_WREADY(t_wready),
+        .S_AXI_BID    (t_bid),
         .S_AXI_BRESP  (t_bresp),
         .S_AXI_BVALID (t_bvalid),
         .S_AXI_BREADY (t_bready),
+        .S_AXI_ARID   (t_arid),
         .S_AXI_ARADDR (t_araddr),
+        .S_AXI_ARLEN  (t_arlen),
+        .S_AXI_ARSIZE (t_arsize),
+        .S_AXI_ARBURST(t_arburst),
+        .S_AXI_ARLOCK (t_arlock),
+        .S_AXI_ARCACHE(t_arcache),
         .S_AXI_ARPROT (t_arprot),
+        .S_AXI_ARQOS  (t_arqos),
         .S_AXI_ARVALID(t_arvalid),
         .S_AXI_ARREADY(t_arready),
+        .S_AXI_RID    (t_rid),
         .S_AXI_RDATA  (t_rdata),
         .S_AXI_RRESP  (t_rresp),
+        .S_AXI_RLAST  (t_rlast),
         .S_AXI_RVALID (t_rvalid),
         .S_AXI_RREADY(t_rready),
         .irq_sources  (t_irq_sources),
@@ -146,6 +180,7 @@ module plic_mmio_cov_tb;
         integer cycles;
         begin
             @(negedge clk);
+            t_awid = addr[3:2];
             t_awaddr = addr;
             t_awprot = 3'b000;
             t_awvalid = 1'b1;
@@ -186,6 +221,7 @@ module plic_mmio_cov_tb;
             end
             #1;
             check32("plic_top write response", 32'd0, {30'd0, t_bresp});
+            check_bit("plic_top write response ID", 1'b1, t_bid == t_awid);
             @(negedge clk);
             t_bready = 1'b1;
             @(posedge clk);
@@ -201,6 +237,7 @@ module plic_mmio_cov_tb;
         integer cycles;
         begin
             @(negedge clk);
+            t_arid = addr[3:2];
             t_araddr = addr;
             t_arprot = 3'b000;
             t_arvalid = 1'b1;
@@ -222,6 +259,8 @@ module plic_mmio_cov_tb;
             #1;
             data = t_rdata;
             check32("plic_top read response", 32'd0, {30'd0, t_rresp});
+            check_bit("plic_top read response ID", 1'b1, t_rid == t_arid);
+            check_bit("plic_top single-beat RLAST", 1'b1, t_rlast);
             @(negedge clk);
             t_rready = 1'b1;
             @(posedge clk);
@@ -308,6 +347,11 @@ module plic_mmio_cov_tb;
     // 该值只保持一个时钟，以检查默认恢复分支；普通访问不会进入这些状态。
     task automatic recover_plic_top_defaults;
         begin
+`ifdef VERILATOR
+            // The portable RTL checks above remain active; this task uses
+            // VCS-only $deposit based fault injection.
+            $display("INFO: skip VCS-only PLIC fault injection under simulation model");
+`else
             @(negedge clk);
             force u_plic_top.state_write = 2'b01;
             #1;
@@ -359,6 +403,7 @@ module plic_mmio_cov_tb;
             #1;
             check_bit("plic_top X-reset write recovery", 1'b1, t_awready);
             check_bit("plic_top X-reset read recovery", 1'b1, t_arready);
+`endif
         end
     endtask
 
@@ -376,14 +421,29 @@ module plic_mmio_cov_tb;
         p_raddr = '0;
         p_irq_sources = '0;
 
+        t_awid = '0;
         t_awaddr = '0;
+        t_awlen = '0;
+        t_awsize = 3'd2;
+        t_awburst = 2'b01;
+        t_awlock = 1'b0;
+        t_awcache = '0;
+        t_awqos = '0;
         t_awprot = '0;
         t_awvalid = 1'b0;
         t_wdata = '0;
         t_wstrb = '0;
+        t_wlast = 1'b1;
         t_wvalid = 1'b0;
         t_bready = 1'b0;
+        t_arid = '0;
         t_araddr = '0;
+        t_arlen = '0;
+        t_arsize = 3'd2;
+        t_arburst = 2'b01;
+        t_arlock = 1'b0;
+        t_arcache = '0;
+        t_arqos = '0;
         t_arprot = '0;
         t_arvalid = 1'b0;
         t_rready = 1'b0;
