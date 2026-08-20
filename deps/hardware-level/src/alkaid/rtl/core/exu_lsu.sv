@@ -138,39 +138,76 @@ C_M_AXI_DATA_WIDTH/8
 
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,
 
-    // AXI-Lite Master接口
+    // AXI4-Full master interface
     // 写地址通道
+    output wire [C_M_AXI_ID_WIDTH-1:0] M_AXI_AWID,
     output wire [C_M_AXI_ADDR_WIDTH-1:0] M_AXI_AWADDR,
+    output wire [7:0] M_AXI_AWLEN,
+    output wire [2:0] M_AXI_AWSIZE,
+    output wire [1:0] M_AXI_AWBURST,
+    output wire M_AXI_AWLOCK,
+    output wire [3:0] M_AXI_AWCACHE,
     output wire [                   2:0] M_AXI_AWPROT,
+    output wire [3:0] M_AXI_AWQOS,
     output wire                          M_AXI_AWVALID,
     input  wire                          M_AXI_AWREADY,
 
     // 写数据通道
     output wire [  C_M_AXI_DATA_WIDTH-1:0] M_AXI_WDATA,
     output wire [C_M_AXI_DATA_WIDTH/8-1:0] M_AXI_WSTRB,
+    output wire                            M_AXI_WLAST,
     output wire                            M_AXI_WVALID,
     input  wire                            M_AXI_WREADY,
 
     // 写响应通道
-    input  wire [1:0] M_AXI_BRESP,
-    input  wire       M_AXI_BVALID,
+    input  wire [C_M_AXI_ID_WIDTH-1:0] M_AXI_BID,
+    input  wire [1:0]                  M_AXI_BRESP,
+    input  wire                        M_AXI_BVALID,
     output wire       M_AXI_BREADY,
 
     // 读地址通道
+    output wire [C_M_AXI_ID_WIDTH-1:0] M_AXI_ARID,
     output wire [C_M_AXI_ADDR_WIDTH-1:0] M_AXI_ARADDR,
+    output wire [7:0] M_AXI_ARLEN,
+    output wire [2:0] M_AXI_ARSIZE,
+    output wire [1:0] M_AXI_ARBURST,
+    output wire M_AXI_ARLOCK,
+    output wire [3:0] M_AXI_ARCACHE,
     output wire [                   2:0] M_AXI_ARPROT,
+    output wire [3:0] M_AXI_ARQOS,
     output wire                          M_AXI_ARVALID,
     input  wire                          M_AXI_ARREADY,
 
     // 读数据通道
+    input  wire [C_M_AXI_ID_WIDTH-1:0]   M_AXI_RID,
     input  wire [C_M_AXI_DATA_WIDTH-1:0] M_AXI_RDATA,
     input  wire [                   1:0] M_AXI_RRESP,
+    input  wire                          M_AXI_RLAST,
     input  wire                          M_AXI_RVALID,
     output wire                          M_AXI_RREADY
 );
     // 内部信号定义
     localparam int BUS_BYTES = C_M_AXI_DATA_WIDTH / 8;
     localparam int BUS_BYTE_IDX_WIDTH = $clog2(BUS_BYTES);
+    // The LSU currently issues naturally aligned single-beat transfers.  It
+    // still emits complete AXI4 attributes so lock/ID semantics can be used
+    // by the interconnect without a protocol shim.
+    assign M_AXI_AWID    = {C_M_AXI_ID_WIDTH{1'b1}};
+    assign M_AXI_AWLEN   = 8'd0;
+    assign M_AXI_AWSIZE  = $clog2(C_M_AXI_DATA_WIDTH / 8);
+    assign M_AXI_AWBURST = 2'b01;
+    wire atomic_lock_active;
+    assign M_AXI_AWLOCK  = atomic_lock_active;
+    assign M_AXI_AWCACHE = 4'b0000;
+    assign M_AXI_AWQOS   = 4'b0000;
+    assign M_AXI_WLAST   = 1'b1;
+    assign M_AXI_ARID    = {C_M_AXI_ID_WIDTH{1'b1}};
+    assign M_AXI_ARLEN   = 8'd0;
+    assign M_AXI_ARSIZE  = $clog2(C_M_AXI_DATA_WIDTH / 8);
+    assign M_AXI_ARBURST = 2'b01;
+    assign M_AXI_ARLOCK  = atomic_lock_active;
+    assign M_AXI_ARCACHE = 4'b0000;
+    assign M_AXI_ARQOS   = 4'b0000;
     localparam logic [2:0] LOAD_TYPE_LB = 3'd0;
     localparam logic [2:0] LOAD_TYPE_LH = 3'd1;
     localparam logic [2:0] LOAD_TYPE_LW = 3'd2;
@@ -1776,6 +1813,10 @@ C_M_AXI_DATA_WIDTH/8
             wire amo_w_fire = (amo_state == AMO_AW) && !amo_w_done && M_AXI_WREADY;
             wire amo_b_fire = (amo_state == AMO_B) && M_AXI_BVALID;
             wire amo_bus_active = (amo_state != AMO_IDLE) && (amo_state != AMO_DONE);
+            // AMOs own the native AXI exclusive-access indication throughout
+            // their read-modify-write sequence.  This reaches the RAM and any
+            // future coherency/exclusive monitor without a Lite shim.
+            assign atomic_lock_active = amo_bus_active;
             wire amo_d;
             wire amo_lr = amo_op == `AMO_OP_LR;
             // 三级流水线在原子访存开始后才给出有效的提交编号，因此完成阶段必须优先使用该编号。
@@ -2043,6 +2084,7 @@ C_M_AXI_DATA_WIDTH/8
             assign reg_waddr_o = (amo_state == AMO_DONE) ? amo_rd_addr : wb_rd_addr;
             assign commit_id_o = (amo_state == AMO_DONE) ? amo_completion_commit_id : wb_commit_id;
         end else begin : gen_no_atomic_path
+            assign atomic_lock_active = 1'b0;
             assign atomic_busy = 1'b0;
             assign atomic_stall = 1'b0;
 

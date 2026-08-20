@@ -1,30 +1,49 @@
 `timescale 1 ns / 1 ps
 `include "defines.svh"
 
-// PLIC 顶层连接 AXI-Lite 寄存器接口和中断汇聚逻辑
+// PLIC 顶层连接 AXI4-Full 寄存器接口和中断汇聚逻辑
 module plic_top #(
+    parameter integer C_S_AXI_ID_WIDTH   = 2,
     parameter integer C_S_AXI_DATA_WIDTH = 32,
     parameter integer C_S_AXI_ADDR_WIDTH = 16
 ) (
     input  wire                                S_AXI_ACLK,
     input  wire                                S_AXI_ARESETN,
+    input  wire [C_S_AXI_ID_WIDTH-1 : 0]       S_AXI_AWID,
     input  wire [    C_S_AXI_ADDR_WIDTH-1 : 0] S_AXI_AWADDR,
+    input  wire [                       7 : 0] S_AXI_AWLEN,
+    input  wire [                       2 : 0] S_AXI_AWSIZE,
+    input  wire [                       1 : 0] S_AXI_AWBURST,
+    input  wire                                S_AXI_AWLOCK,
+    input  wire [                       3 : 0] S_AXI_AWCACHE,
     input  wire [                       2 : 0] S_AXI_AWPROT,
+    input  wire [                       3 : 0] S_AXI_AWQOS,
     input  wire                                S_AXI_AWVALID,
     output wire                                S_AXI_AWREADY,
     input  wire [    C_S_AXI_DATA_WIDTH-1 : 0] S_AXI_WDATA,
     input  wire [(C_S_AXI_DATA_WIDTH/8)-1 : 0] S_AXI_WSTRB,
+    input  wire                                S_AXI_WLAST,
     input  wire                                S_AXI_WVALID,
     output wire                                S_AXI_WREADY,
+    output wire [C_S_AXI_ID_WIDTH-1 : 0]       S_AXI_BID,
     output wire [                       1 : 0] S_AXI_BRESP,
     output wire                                S_AXI_BVALID,
     input  wire                                S_AXI_BREADY,
+    input  wire [C_S_AXI_ID_WIDTH-1 : 0]       S_AXI_ARID,
     input  wire [    C_S_AXI_ADDR_WIDTH-1 : 0] S_AXI_ARADDR,
+    input  wire [                       7 : 0] S_AXI_ARLEN,
+    input  wire [                       2 : 0] S_AXI_ARSIZE,
+    input  wire [                       1 : 0] S_AXI_ARBURST,
+    input  wire                                S_AXI_ARLOCK,
+    input  wire [                       3 : 0] S_AXI_ARCACHE,
     input  wire [                       2 : 0] S_AXI_ARPROT,
+    input  wire [                       3 : 0] S_AXI_ARQOS,
     input  wire                                S_AXI_ARVALID,
     output wire                                S_AXI_ARREADY,
+    output wire [C_S_AXI_ID_WIDTH-1 : 0]       S_AXI_RID,
     output wire [    C_S_AXI_DATA_WIDTH-1 : 0] S_AXI_RDATA,
     output wire [                       1 : 0] S_AXI_RRESP,
+    output wire                                S_AXI_RLAST,
     output wire                                S_AXI_RVALID,
     input  wire                                S_AXI_RREADY,
     // 外部中断源输入
@@ -33,6 +52,8 @@ module plic_top #(
 );
 
     reg  [C_S_AXI_ADDR_WIDTH-1 : 0] axi_awaddr;
+    reg  [C_S_AXI_ID_WIDTH-1 : 0]   axi_awid;
+    reg  [C_S_AXI_ID_WIDTH-1 : 0]   axi_arid;
     reg                             axi_awready;
     reg                             axi_wready;
     reg  [                   1 : 0] axi_bresp;
@@ -52,13 +73,26 @@ module plic_top #(
 
     assign S_AXI_AWREADY = axi_awready;
     assign S_AXI_WREADY  = axi_wready;
+    assign S_AXI_BID     = axi_awid;
     assign S_AXI_BRESP   = axi_bresp;
     assign S_AXI_BVALID  = axi_bvalid;
     assign S_AXI_ARREADY = axi_arready;
+    assign S_AXI_RID     = axi_arid;
     assign S_AXI_RRESP   = axi_rresp;
     assign S_AXI_RVALID  = axi_rvalid;
+    assign S_AXI_RLAST   = axi_rvalid;
     assign mem_waddr     = (S_AXI_AWVALID) ? S_AXI_AWADDR : axi_awaddr;
     assign mem_raddr     = (S_AXI_ARVALID) ? S_AXI_ARADDR : axi_araddr;
+
+    always @(posedge S_AXI_ACLK or negedge S_AXI_ARESETN) begin
+        if (!S_AXI_ARESETN) begin
+            axi_awid <= '0;
+            axi_arid <= '0;
+        end else begin
+            if (S_AXI_AWVALID && S_AXI_AWREADY) axi_awid <= S_AXI_AWID;
+            if (S_AXI_ARVALID && S_AXI_ARREADY) axi_arid <= S_AXI_ARID;
+        end
+    end
 
     reg [1:0] state_write;
     reg [1:0] state_read;

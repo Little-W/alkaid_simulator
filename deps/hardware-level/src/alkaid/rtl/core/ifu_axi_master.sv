@@ -60,15 +60,26 @@ module ifu_axi_master #(
     output wire                        meta_inst_rd_ptr_o,
     output wire                        meta_inst_fifo_empty_o,
 
-    // AXI-Lite读地址通道
+    // AXI4-Full read address channel.  Fetches are single-beat INCR
+    // transactions, but retain a real ID so two queued IFU requests can be
+    // outstanding and responses are checked by ID.
+    output wire [ID_WIDTH-1:0] M_AXI_ARID,
     output wire [C_M_AXI_ADDR_WIDTH-1:0] M_AXI_ARADDR,
+    output wire [7:0]                    M_AXI_ARLEN,
+    output wire [2:0]                    M_AXI_ARSIZE,
+    output wire [1:0]                    M_AXI_ARBURST,
+    output wire                          M_AXI_ARLOCK,
+    output wire [3:0]                    M_AXI_ARCACHE,
     output wire [                   2:0] M_AXI_ARPROT,
+    output wire [3:0]                    M_AXI_ARQOS,
     output wire                          M_AXI_ARVALID,
     input  wire                          M_AXI_ARREADY,
 
-    // AXI-Lite读数据通道
+    // AXI4-Full read data channel
+    input  wire [ID_WIDTH-1:0]           M_AXI_RID,
     input  wire [C_M_AXI_DATA_WIDTH-1:0] M_AXI_RDATA,
     input  wire [                   1:0] M_AXI_RRESP,
+    input  wire                          M_AXI_RLAST,
     input  wire                          M_AXI_RVALID,
     output wire                          M_AXI_RREADY
 );
@@ -197,9 +208,18 @@ module ifu_axi_master #(
     // 这样跳转控制不直接进入 arid_reg 的时钟使能组合逻辑
     assign live_arid = arid_reg +
         {{(ID_WIDTH-1){1'b0}}, fifo_cleanup_pending_q};
-    assign resp_batch_match =
-        !req_id_fifo_empty && req_id_fifo_top == live_arid;
+    // A redirect invalidates every fetch belonging to the previous epoch.
+    // AXI4 may still return those requests, so consume and retire the old ID
+    // from req_id_fifo, but never let its data refill the just-cleared address
+    // and instruction FIFOs.  Matching RID alone is insufficient here: an
+    // older response still matches its descriptor after a branch redirect.
+    assign resp_batch_match = !req_id_fifo_empty &&
+                              (req_id_fifo_top == M_AXI_RID) &&
+                              (M_AXI_RID == live_arid);
 
+    // jump_flag_i is produced by decode from this response in the same cycle;
+    // keep it out of the AXI ready/valid cone.  The following cleanup cycle
+    // clears any just-buffered old-epoch instruction before it is consumed.
     assign valid_resp = read_hsked && resp_batch_match;
     // 固定宽度模式下，指令地址的位 0 恒为零，因此地址 FIFO 复用该位保存请求周期的 JALR 命中状态
     // 形成地址加法结果、AXI 地址和取指 PC 前，先将该位恢复为零
@@ -274,8 +294,15 @@ module ifu_axi_master #(
 
     // I/O连接
     // 读地址通道
+    assign M_AXI_ARID = live_arid;
     assign M_AXI_ARADDR = pc_i;
+    assign M_AXI_ARLEN = 8'd0;
+    assign M_AXI_ARSIZE = $clog2(C_M_AXI_DATA_WIDTH / 8);
+    assign M_AXI_ARBURST = 2'b01;
+    assign M_AXI_ARLOCK = 1'b0;
+    assign M_AXI_ARCACHE = 4'b0000;
     assign M_AXI_ARPROT = 3'h0;
+    assign M_AXI_ARQOS = 4'b0000;
     assign M_AXI_ARVALID = axi_ar_req;
     assign M_AXI_RREADY = inst_fifo_push_room;  // RREADY不吃flush/stall组合路径
     assign arid_push_value = live_arid;
