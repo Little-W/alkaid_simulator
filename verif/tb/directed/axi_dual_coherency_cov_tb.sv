@@ -47,6 +47,9 @@ module axi_dual_coherency_cov_tb;
     wire [1:0] s_rlast;
     wire [1:0] s_rvalid;
     logic [1:0] s_rready;
+    wire snoop_invalidate_valid;
+    wire snoop_invalidate_owner;
+    wire [ADDR_WIDTH-1:0] snoop_invalidate_addr;
 
     wire [ID_WIDTH-1:0] m_awid;
     wire [ADDR_WIDTH-1:0] m_awaddr;
@@ -116,7 +119,11 @@ module axi_dual_coherency_cov_tb;
         .S_AXI_ARREADY(s_arready), .S_AXI_RID(s_rid),
         .S_AXI_RDATA(s_rdata), .S_AXI_RRESP(s_rresp),
         .S_AXI_RLAST(s_rlast), .S_AXI_RVALID(s_rvalid),
-        .S_AXI_RREADY(s_rready), .M_AXI_AWID(m_awid),
+        .S_AXI_RREADY(s_rready),
+        .SNOOP_INVALIDATE_VALID(snoop_invalidate_valid),
+        .SNOOP_INVALIDATE_OWNER(snoop_invalidate_owner),
+        .SNOOP_INVALIDATE_ADDR(snoop_invalidate_addr),
+        .M_AXI_AWID(m_awid),
         .M_AXI_AWADDR(m_awaddr), .M_AXI_AWLEN(m_awlen),
         .M_AXI_AWSIZE(m_awsize), .M_AXI_AWBURST(m_awburst),
         .M_AXI_AWLOCK(m_awlock), .M_AXI_AWCACHE(m_awcache),
@@ -289,12 +296,69 @@ module axi_dual_coherency_cov_tb;
             if (expect_forward) begin
                 check_word("forwarded write address", addr, m_awaddr);
                 check_word("forwarded write data", data, m_wdata);
+                check_bit("write emits peer snoop", 1'b1,
+                          snoop_invalidate_valid);
+                check_bit("snoop preserves source owner", owner[0],
+                          snoop_invalidate_owner);
+                check_word("snoop preserves write address", addr,
+                           snoop_invalidate_addr);
+            end else begin
+                check_bit("dropped write emits no snoop", 1'b0,
+                          snoop_invalidate_valid);
             end
             @(negedge clk);
             s_awvalid[owner] = 1'b0;
             s_wvalid[owner] = 1'b0;
             s_awatop[owner] = `AMO_OP_NONE;
             s_awlock[owner] = 1'b0;
+        end
+    endtask
+
+    task automatic test_back_to_back_writes;
+        logic [ID_WIDTH-1:0] slot0, slot1;
+        int aw_count_before;
+        begin
+            aw_count_before = downstream_aw_count;
+            @(negedge clk);
+            s_awid[0] = 2'd0;
+            s_awaddr[0] = 32'h0000_0240;
+            s_awvalid[0] = 1'b1;
+            s_wdata[0] = 32'h1010_1010;
+            s_wvalid[0] = 1'b1;
+            #1;
+            check_bit("first direct write ready", 1'b1,
+                      s_awready[0] && s_wready[0]);
+            check_bit("first direct write snoop owner", 1'b0,
+                      snoop_invalidate_owner);
+            slot0 = m_awid;
+            @(posedge clk);
+            @(negedge clk);
+            s_awvalid[0] = 1'b0;
+            s_wvalid[0] = 1'b0;
+            s_awid[1] = 2'd3;
+            s_awaddr[1] = 32'h0000_0250;
+            s_awvalid[1] = 1'b1;
+            s_wdata[1] = 32'h2020_2020;
+            s_wvalid[1] = 1'b1;
+            #1;
+            check_bit("back-to-back direct write ready", 1'b1,
+                      s_awready[1] && s_wready[1]);
+            check_bit("back-to-back direct write snoop", 1'b1,
+                      snoop_invalidate_valid);
+            check_bit("back-to-back direct write owner", 1'b1,
+                      snoop_invalidate_owner);
+            slot1 = m_awid;
+            @(posedge clk);
+            #1;
+            check_bit("two writes accepted in adjacent cycles", 1'b1,
+                      downstream_aw_count == aw_count_before + 2);
+            check_bit("back-to-back writes use distinct slots", 1'b1,
+                      slot0 != slot1);
+            @(negedge clk);
+            s_awvalid[1] = 1'b0;
+            s_wvalid[1] = 1'b0;
+            return_write(1, slot1, 2'd3, 2'b00);
+            return_write(0, slot0, 2'd0, 2'b00);
         end
     endtask
 
@@ -481,6 +545,7 @@ module axi_dual_coherency_cov_tb;
         repeat (2) @(posedge clk);
 
         test_outstanding_ids();
+        test_back_to_back_writes();
         test_lr_sc();
         test_amo_exclusion();
 

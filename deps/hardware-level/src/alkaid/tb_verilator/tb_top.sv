@@ -425,7 +425,10 @@ module tb_top (
     wire    [31:0] current_cycle = csr_cyclel[31:0];
     wire    [31:0] current_cycleh = csr_cycleh[31:0];
     wire    [31:0] current_instructions = csr_instret[31:0];
-    localparam [`INST_ADDR_WIDTH-1:0] PROGRAM_DONE_PC = `INST_ADDR_WIDTH'h8000_004c;
+    localparam [`INST_ADDR_WIDTH-1:0] DEFAULT_PROGRAM_DONE_PC =
+        `INST_ADDR_WIDTH'h8000_004c;
+    reg [`INST_ADDR_WIDTH-1:0] program_done_pc;
+    reg disable_program_done_fetch;
     real ipc;
     real coremark_score;
     reg [31:0] perf_bjp_total;
@@ -499,8 +502,12 @@ module tb_top (
     reg coremark_finish_on_pc;
     reg coremark_metric_on_pc;
     reg coremark_metric_printed;
+    integer coremark_thread_count;
+    integer coremark_total_iterations;
     reg timed_region_seen_start;
     reg timed_region_seen_stop;
+    reg [63:0] timed_cycle_start;
+    reg [63:0] timed_cycle_stop;
     reg [31:0] timed_lsu_block_store_start;
     reg [31:0] timed_lsu_block_store_same_start;
     reg [31:0] timed_lsu_block_store_diff_start;
@@ -531,12 +538,22 @@ module tb_top (
     reg [31:0] timed_bjp_false_neg_stop;
 
     initial begin
+        program_done_pc = DEFAULT_PROGRAM_DONE_PC;
+        void'($value$plusargs("program_done_pc=%h", program_done_pc));
+        disable_program_done_fetch =
+            $test$plusargs("disable_program_done_fetch");
         coremark_timed_start_pc = COREMARK_TIMED_START_PC;
         coremark_timed_stop_pc  = COREMARK_TIMED_STOP_PC;
         void'($value$plusargs("coremark_start_pc=%h", coremark_timed_start_pc));
         void'($value$plusargs("coremark_stop_pc=%h", coremark_timed_stop_pc));
         coremark_finish_on_pc = $test$plusargs("coremark_finish_on_pc");
         coremark_metric_on_pc = $test$plusargs("coremark_metric_on_pc");
+        coremark_thread_count = 1;
+        coremark_total_iterations = 1;
+        void'($value$plusargs("coremark_thread_count=%d",
+                             coremark_thread_count));
+        void'($value$plusargs("coremark_total_iterations=%d",
+                             coremark_total_iterations));
         coremark_metric_printed = 1'b0;
         branch_dbg = $test$plusargs("branch_dbg");
         branch_stats_live = $test$plusargs("branch_stats_live");
@@ -544,6 +561,7 @@ module tb_top (
 
     task automatic capture_timed_region_start;
         begin
+            timed_cycle_start <= cycle;
             timed_lsu_block_store_start <= alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_req_block_store;
             timed_lsu_block_store_same_start <= alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_block_store_same_word;
             timed_lsu_block_store_diff_start <= alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_block_store_diff_word;
@@ -563,6 +581,7 @@ module tb_top (
 
     task automatic capture_timed_region_stop;
         begin
+            timed_cycle_stop <= cycle;
             timed_lsu_block_store_stop <= alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_req_block_store;
             timed_lsu_block_store_same_stop <= alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_block_store_same_word;
             timed_lsu_block_store_diff_stop <= alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.u_exu_lsu_perf_probe.perf_read_block_store_diff_word;
@@ -609,8 +628,16 @@ module tb_top (
     endtask
 
     task automatic print_timed_region_metrics;
+        reg [63:0] timed_cycles;
+        real timed_score;
         begin
             if (timed_region_seen_start && timed_region_seen_stop) begin
+                timed_cycles = timed_cycle_stop - timed_cycle_start;
+                timed_score = timed_cycles != 0 ?
+                    (coremark_total_iterations * 100000000.0) / timed_cycles : 0.0;
+                $display("COREMARK_SMP_SCORE: THREADS=%0d ITERATIONS=%0d CYCLES=%0d ITERATIONS_PER_SEC_AT_100MHZ=%.4f",
+                         coremark_thread_count, coremark_total_iterations,
+                         timed_cycles, timed_score);
                 $display("TIMED_LSU_DETAIL: block_store=%0d same_word=%0d diff_word=%0d lat1=%0d lat2=%0d lat3=%0d lat4=%0d lat5p=%0d",
                          timed_lsu_block_store_stop - timed_lsu_block_store_start,
                          timed_lsu_block_store_same_stop - timed_lsu_block_store_same_start,
@@ -694,6 +721,8 @@ module tb_top (
         if (!rst_n) begin
             timed_region_seen_start <= 1'b0;
             timed_region_seen_stop <= 1'b0;
+            timed_cycle_start <= 64'd0;
+            timed_cycle_stop <= 64'd0;
         end else begin
             if (timed_commit_valid && !timed_region_seen_start &&
                 (timed_commit_pc == coremark_timed_start_pc)) begin
@@ -1154,9 +1183,37 @@ module tb_top (
         end
     end
 
+`ifdef ALKAID_DUAL_HART
+    reg multicore_watchdog_enable;
+    initial multicore_watchdog_enable =
+        $test$plusargs("multicore_watchdog");
+    always @(posedge clk) begin
+        if (rst_n && multicore_watchdog_enable &&
+            (simulation_cycle_count[13:0] == 14'd0)) begin
+            $display("MULTICORE_WATCHDOG cycle=%0d pc0=%08h pc1=%08h rslots=%b wslots=%b wr_active=%b amo=%b",
+                simulation_cycle_count, pc, secondary_pc,
+                alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.rslot_valid,
+                alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.wslot_valid,
+                alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.write_active,
+                alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.amo_active);
+        end
+    end
+`endif
+
     // PC卡死检测相关变量
     reg [`INST_ADDR_WIDTH-1:0] pc_last;
+`ifdef ALKAID_DUAL_HART
+    reg [`INST_ADDR_WIDTH-1:0] secondary_pc_last;
+    wire [`INST_ADDR_WIDTH-1:0] secondary_pc =
+        alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1.u_dispatch.pipe_inst_addr_o;
+`endif
 `ifdef JYD_PLATFORM
+    localparam int unsigned PC_STUCK_LIMIT = 4096;
+`elsif ALKAID_DUAL_HART
+    // A coherent write can legitimately hold both in-order cores at the same
+    // dispatch PC while AW/W routing and a peer snoop drain.  Keep the short
+    // single-hart detector, but give an SMP system enough time to distinguish
+    // that backpressure from a real fabric deadlock.
     localparam int unsigned PC_STUCK_LIMIT = 4096;
 `else
     localparam int unsigned PC_STUCK_LIMIT = `IS_RV64 ? 1024 : 100;
@@ -1171,19 +1228,22 @@ module tb_top (
     // 带 +tohost_addr 的整核程序会在通用启动代码中正常经过该历史地址；
     // 此时必须等待 tohost 监控器完成，不能把一次普通取指误判为性能程序的结束循环。
     wire program_done_fetch_event =
-        !riscv_dv_tohost_en && if_inst_valid &&
-        (if_inst_addr == PROGRAM_DONE_PC);
+        !disable_program_done_fetch && !riscv_dv_tohost_en && if_inst_valid &&
+        (if_inst_addr == program_done_pc);
 `endif
 `ifdef ENABLE_PC_WRITE_TOHOST
     wire program_done_loop = 1'b0;
 `else
     wire program_done_loop = program_done_fetch_seen ||
-                             (pc_last == PROGRAM_DONE_PC);
+                             (pc_last == program_done_pc);
 `endif
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             pc_last      <= {`INST_ADDR_WIDTH{1'b0}};
+`ifdef ALKAID_DUAL_HART
+            secondary_pc_last <= {`INST_ADDR_WIDTH{1'b0}};
+`endif
             pc_stuck_cnt <= 16'b0;
             program_done_fetch_seen <= 1'b0;
         end else begin
@@ -1191,12 +1251,25 @@ module tb_top (
                 program_done_fetch_seen <= 1'b1;
             end
             // 程序计数器停滞检查需要允许耗时较长的 RV64 除法和求余指令完成。
+`ifdef ALKAID_DUAL_HART
+            // In SMP the boot hart is expected to enter its idle loop while a
+            // worker still runs on the secondary hart.  Declare a deadlock
+            // only when neither architectural stream advances.
+            if ((pc == pc_last) && (secondary_pc == secondary_pc_last)) begin
+                pc_stuck_cnt <= pc_stuck_cnt + 1'b1;
+            end else begin
+                pc_stuck_cnt <= 16'b0;
+                pc_last      <= pc;
+                secondary_pc_last <= secondary_pc;
+            end
+`else
             if (pc == pc_last) begin
                 pc_stuck_cnt <= pc_stuck_cnt + 1'b1;
             end else begin
                 pc_stuck_cnt <= 16'b0;
                 pc_last      <= pc;
             end
+`endif
             if (program_done_fetch_event || program_done_fetch_seen ||
                 (pc_stuck_cnt >= PC_STUCK_LIMIT[15:0])) begin
                 if (program_done_fetch_event || program_done_fetch_seen ||
@@ -1287,6 +1360,10 @@ module tb_top (
                         "PC stuck detection: PC has not changed for %0d cycles, simulation terminated!",
                         PC_STUCK_LIMIT);
                     $display("Dispatch PC value when stuck: 0x%0h", pc_last);
+`ifdef ALKAID_DUAL_HART
+                    $display("Secondary dispatch PC when stuck: 0x%0h",
+                             secondary_pc_last);
+`endif
                     $display("IF PC: 0x%0h, IF inst_valid=%b, IF inst_addr=0x%0h, IF inst=0x%08x",
                              if_pc, if_inst_valid, if_inst_addr, if_inst);
                     $display("IF AXI: ARVALID=%b ARREADY=%b ARADDR=0x%08x RVALID=%b RREADY=%b",
@@ -1334,6 +1411,47 @@ module tb_top (
                              alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.pending_commit_id_o,
                              alkaid_soc_top_0.u_core.dispatch_stage3_tag_valid_o,
                              alkaid_soc_top_0.u_core.dispatch_stage3_tag_waddr_o);
+`ifdef ALKAID_DUAL_HART
+                    $display("COHERENCY: amo_active=%b owner=%0d granule=0x%08x write_active=%b write_owner=%0d aw_done=%b w_done=%b rslots=%b wslots=%b downstream(ar=%b/%b r=%b/%b aw=%b/%b w=%b/%b b=%b/%b)",
+                             alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.amo_active,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.amo_owner,
+                             {alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.amo_granule, 3'b000},
+                             alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.write_active,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.write_owner,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.write_aw_done,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.write_w_done,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.rslot_valid,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.wslot_valid,
+                             alkaid_soc_top_0.M1_AXI_ARVALID,
+                             alkaid_soc_top_0.M1_AXI_ARREADY,
+                             alkaid_soc_top_0.M1_AXI_RVALID,
+                             alkaid_soc_top_0.M1_AXI_RREADY,
+                             alkaid_soc_top_0.M1_AXI_AWVALID,
+                             alkaid_soc_top_0.M1_AXI_AWREADY,
+                             alkaid_soc_top_0.M1_AXI_WVALID,
+                             alkaid_soc_top_0.M1_AXI_WREADY,
+                             alkaid_soc_top_0.M1_AXI_BVALID,
+                             alkaid_soc_top_0.M1_AXI_BREADY);
+                    $display("HART1 LSU: pc=0x%08x atomic_state=%0d req=%b busy=%b ar=%b/%b atop=%0d addr=0x%08x r=%b/%b aw=%b/%b atop=%0d addr=0x%08x w=%b/%b b=%b/%b",
+                             alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1.u_dispatch.pipe_inst_addr_o,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1.u_exu.u_lsu_lsu.gen_atomic_path.amo_state,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1.u_exu.u_lsu_lsu.atomic_req,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1.u_exu.u_lsu_lsu.atomic_busy,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.C1_D_AXI_ARVALID,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.C1_D_AXI_ARREADY,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.C1_D_AXI_ARATOP,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.C1_D_AXI_ARADDR,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.C1_D_AXI_RVALID,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.C1_D_AXI_RREADY,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.C1_D_AXI_AWVALID,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.C1_D_AXI_AWREADY,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.C1_D_AXI_AWATOP,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.C1_D_AXI_AWADDR,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.C1_D_AXI_WVALID,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.C1_D_AXI_WREADY,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.C1_D_AXI_BVALID,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.C1_D_AXI_BREADY);
+`endif
 `endif
                     $display("BUS DMEM R: sel=%b cnt=%0d cnt_nxt=%0d RVALID=%b RREADY=%b trans=%b ARVALID=%b ARREADY=%b",
                              alkaid_soc_top_0.u_axi_interconnect.m1_select_dmem_r,
@@ -1376,6 +1494,24 @@ module tb_top (
                              alkaid_soc_top_0.S_AXI_WREADY,
                              alkaid_soc_top_0.S_AXI_BVALID,
                              alkaid_soc_top_0.S_AXI_BREADY);
+                    $display("BUS DMEM W: addr=0x%08x target=%b allowed=%b grant=%b sel_w=%b sel_b=%b active_w=%b active_b=%b aw_cnt=%0d w_cnt=%0d b_cnt=%0d AW=%b/%b W=%b/%b B=%b/%b",
+                             alkaid_soc_top_0.u_axi_interconnect.m1_fabric_axi_awaddr,
+                             alkaid_soc_top_0.u_axi_interconnect.m1_aw_target,
+                             alkaid_soc_top_0.u_axi_interconnect.m1_aw_target_allowed,
+                             alkaid_soc_top_0.u_axi_interconnect.m1_dmem_aw_grant,
+                             alkaid_soc_top_0.u_axi_interconnect.m1_select_dmem_w,
+                             alkaid_soc_top_0.u_axi_interconnect.m1_select_dmem_b,
+                             alkaid_soc_top_0.u_axi_interconnect.m1_active_w,
+                             alkaid_soc_top_0.u_axi_interconnect.m1_active_b,
+                             alkaid_soc_top_0.u_axi_interconnect.m1_dmem_w_outstanding_cnt,
+                             alkaid_soc_top_0.u_axi_interconnect.m1_dmem_w_outstanding_cnt_nxt,
+                             alkaid_soc_top_0.u_axi_interconnect.m1_dmem_b_outstanding_cnt,
+                             alkaid_soc_top_0.u_axi_interconnect.DMEM_AXI_AWVALID,
+                             alkaid_soc_top_0.u_axi_interconnect.DMEM_AXI_AWREADY,
+                             alkaid_soc_top_0.u_axi_interconnect.DMEM_AXI_WVALID,
+                             alkaid_soc_top_0.u_axi_interconnect.DMEM_AXI_WREADY,
+                             alkaid_soc_top_0.u_axi_interconnect.DMEM_AXI_BVALID,
+                             alkaid_soc_top_0.u_axi_interconnect.DMEM_AXI_BREADY);
                     $display("AXI2APB: wstate=%0d rstate=%0d apb_state=%0d awr=%b wr=%b bv=%b awaddr=0x%05x psel=%b pen=%b pwrite=%b paddr=0x%05x pready=%b devw=%b startw=%b donew=%b",
                              alkaid_soc_top_0.u_axi2apb.write_state,
                              alkaid_soc_top_0.u_axi2apb.read_state,

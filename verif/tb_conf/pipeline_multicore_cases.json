@@ -6,7 +6,9 @@
   "diagnostic_vdbs_only": true,
   "execution_notes": [
     "所有用例通过 verif_case_manager.py 从本配置登记和运行，不依赖一次性 shell 脚本。",
-    "BSP 系统用例在隔离构建目录内编译程序，并调用统一 system_case_runner.py 运行完整 SoC 仿真。"
+    "BSP 系统用例在隔离构建目录内编译程序，并调用统一 system_case_runner.py 运行完整 SoC 仿真。",
+    "RT-Thread 用例先通过 Env 的 pyconfig 入口解析 Kconfig 依赖，再由同一 runner 构建并运行 Verilator 双核模型。",
+    "CoreMark 性能门槛取 P5 单核 331.9866 分的 170%，向上取整为 564.4 分。"
   ],
   "cases": [
     {
@@ -24,12 +26,68 @@
           "{profile}",
           "--feature-set",
           "dual_rv32_full",
+          "--tool",
+          "verilator",
           "--bsp-source-dir",
           "verif/programs/multicore",
           "--bsp-hart-count",
           "2",
           "--run-name",
           "amp_dual_hart",
+          "--timeout-seconds",
+          "180"
+        ]
+      }
+    },
+    {
+      "id": "system/multicore/rtthread_smp_smoke",
+      "category": "system.multicore",
+      "description": "用 RT-Thread Env 配置双核 SMP，验证两个绑核线程、IPI 调度和跨 hart 原子计数。",
+      "profiles": [5],
+      "backend": {
+        "type": "system_case",
+        "args": [
+          "rtthread-run",
+          "--build-root",
+          "{build_root}",
+          "--pipeline-stages",
+          "{profile}",
+          "--feature-set",
+          "dual_rv32_full",
+          "--tool",
+          "verilator",
+          "--rtthread-app",
+          "smp_smoke",
+          "--run-name",
+          "rtthread_smp_smoke",
+          "--timeout-seconds",
+          "180"
+        ]
+      }
+    },
+    {
+      "id": "system/multicore/rtthread_coremark_smp",
+      "category": "system.performance",
+      "description": "在 Verilator 双核模型上运行两个绑核 RT-Thread CoreMark 上下文，检查双 hart 覆盖、CRC，并要求 100MHz 总分至少达到 P5 单核基线的 170%。",
+      "profiles": [5],
+      "backend": {
+        "type": "system_case",
+        "args": [
+          "rtthread-run",
+          "--build-root",
+          "{build_root}",
+          "--pipeline-stages",
+          "{profile}",
+          "--feature-set",
+          "dual_rv32_full",
+          "--tool",
+          "verilator",
+          "--rtthread-app",
+          "coremark_smp",
+          "--run-name",
+          "rtthread_coremark_smp",
+          "--minimum-coremark-score",
+          "564.4",
           "--timeout-seconds",
           "180"
         ]

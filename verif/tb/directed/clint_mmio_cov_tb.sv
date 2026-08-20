@@ -105,6 +105,7 @@ module clint_mmio_cov_tb;
     logic                        c_inst_len_2;
     logic                        c_jump_flag;
     logic [`INST_ADDR_WIDTH-1:0] c_jump_addr;
+    logic                        c_bjp_req;
     logic                        c_atom_busy;
     logic                        c_ecall;
     logic                        c_ebreak;
@@ -176,6 +177,7 @@ module clint_mmio_cov_tb;
         .inst_len_2_i        (c_inst_len_2),
         .jump_flag_i         (c_jump_flag),
         .jump_addr_i         (c_jump_addr),
+        .bjp_req_i           (c_bjp_req),
         .atom_opt_busy_i     (c_atom_busy),
         .sys_op_ecall_i      (c_ecall),
         .sys_op_ebreak_i     (c_ebreak),
@@ -185,6 +187,10 @@ module clint_mmio_cov_tb;
         .misaligned_store_i  (c_misaligned_store),
         .misaligned_fetch_i  (c_misaligned_fetch),
         .ext_int_req_i       (c_ext_irq),
+        .timer_irq_i         (1'b0),
+        .soft_irq_i          (1'b0),
+        .timer_irq_vec_o     (),
+        .soft_irq_vec_o      (),
         .stall_flag_i        (c_stall),
         .data_i              (c_csr_data),
         .csr_mtvec           (c_mtvec),
@@ -747,6 +753,7 @@ module clint_mmio_cov_tb;
         c_inst_len_2 = 1'b0;
         c_jump_flag = 1'b0;
         c_jump_addr = 32'h8000_0140;
+        c_bjp_req = 1'b0;
         c_atom_busy = 1'b0;
         c_ecall = 1'b0;
         c_ebreak = 1'b0;
@@ -926,9 +933,36 @@ module clint_mmio_cov_tb;
         c_misaligned_fetch = 1'b0;
         expect_trap("clint misaligned fetch", 32'd0, 1'b1, 32'd0, 32'h8000_0094, 32'h0000_0100);
 
+        // 分支/跳转发射边界直接使用 dispatch 的 BJP 请求阻止中断采样；
+        // 下一拍 BRU 给出目标地址后，中断应以该目标保存精确 MEPC。
+        c_mtvec = 32'h0000_0101;
+        @(negedge clk);
+        c_inst_addr = 32'h8000_0094;
+        c_inst_valid = 1'b1;
+        c_bjp_req = 1'b1;
+        c_ext_irq = 1'b1;
+        @(posedge clk);
+        #1;
+        check_bit("clint BJP req defers external irq", 1'b0, c_int_assert);
+        @(negedge clk);
+        c_bjp_req = 1'b0;
+        c_jump_flag = 1'b1;
+        c_jump_addr = 32'h8000_0140;
+        c_inst_addr = 32'h8000_0098;
+        @(posedge clk);
+        #1;
+        check_bit("clint post-BJP external irq pending", 1'b1, c_int_assert);
+        @(negedge clk);
+        c_jump_flag = 1'b0;
+        c_inst_valid = 1'b0;
+        expect_trap("clint post-BJP external irq", 32'h8000_000b, 1'b0,
+                    32'd0, 32'h8000_0140, 32'h0000_012c);
+        c_ext_irq = 1'b0;
+
         // 原子操作忙时必须阻止外部中断请求，直至执行单元释放。
         c_mtvec = 32'h0000_0101;
         @(negedge clk);
+        c_inst_addr = 32'h8000_0094;
         c_inst_valid = 1'b1;
         c_atom_busy = 1'b1;
         c_ext_irq = 1'b1;
