@@ -284,10 +284,10 @@ module hdu #(
     wire lsu_bypass_commit_same = lsu_load_bypass_commit_now_i &&
         commit_valid_i && (lsu_load_bypass_id_i == commit_id_i);
     // 执行结果只能使用当前有效表项或当拍新建表项的编号。
-    // x0 指令不建立表项，其完成接口携带的空闲编号不得改写之后复用该编号的依赖来源类别。
+    // 分配有效位已经由 IDU 的 reg_we 统一限定；因此 fifo_valid 本身就是
+    // 唯一的已分配所有权依据，不必再把目的寄存器地址接入该热缓存旁路路径。
     wire lsu_bypass_has_owner =
-        (fifo_valid[lsu_load_bypass_id_i] &&
-         (fifo_rd_addr[lsu_load_bypass_id_i] != `ZeroReg)) ||
+        fifo_valid[lsu_load_bypass_id_i] ||
         (sidecar_alloc_valid &&
          (commit_id_o == lsu_load_bypass_id_i));
     // MUL/Zbc 的旁路有效位已在结果产生端排除 x0，且 P4/P5 结果不可能与其
@@ -537,7 +537,8 @@ module hdu #(
         // FIFO 未满时，commit_id_o 指向空槽，因此可提前写入这些字段
         // fifo_valid 只在分配被接收后使字段生效，未接收的字段不会参与相关性判断
         if (!fifo_full_now) begin
-            // 无条件保存原始目的寄存器地址，无写入和 x0 分配不会更新 latest_owner，每个依赖查询独立排除 x0
+            // 无条件保存原始目的寄存器地址；无写入和 x0 分配不会使 fifo_valid 置位，
+            // 因此不会更新 latest_owner 或参与任何依赖查询。
             // 不需要为不可见的地址数据增加额外规范化逻辑，以免在所有 FIFO 地址位前加入较晚写使能和刷新选择
             fifo_rd_addr_n[commit_id_o] = alloc_rd_addr_i;
             fifo_is_alu_n[commit_id_o] = alloc_is_alu;
@@ -607,15 +608,15 @@ module hdu #(
         if (!rst_n) begin
             owner_alloc_valid_q <= 1'b0;
         end else begin
-            // x0 写入不会改变可见通用寄存器，所有依赖检查都会排除 ZeroReg
-            // owner_valid 写入逻辑只捕获原始有效位，使地址零比较器远离该时序端点，可能的 owner[0] 写入不会产生可见结果
+            // IDU 的 reg_we 是唯一的 x0 过滤边界；有效分配均有架构目的寄存器。
+            // owner_valid 只捕获分配有效位，避免把地址零比较器重新引入该时序端点。
             owner_alloc_valid_q <= alloc_valid && alloc_rd_we_i;
         end
     end
 
     // owner_alloc_valid_q 为低时转发数据不会被使用
     // 只复位有效位即可达到相同功能，并避免地址和提交编号寄存器同时推断置位与复位
-    // 写回关系表只在分配有效时更新，x0 由后续比较条件排除
+    // 写回关系表只在分配有效时更新；x0 已由 IDU 的 reg_we 排除。
     always_ff @(posedge clk) begin
         if (rst_n) begin
             owner_alloc_addr_q <= alloc_rd_addr_i;
@@ -956,15 +957,12 @@ module hdu_stage3_compact (
              cam_slot = cam_slot + 1) begin : gen_destination_cam
             assign rs1_cam_match[cam_slot] =
                 query_live_slots[cam_slot] && rs1_re &&
-                (rs1_addr_i != `ZeroReg) &&
                 (slot_rd_addr[cam_slot] == rs1_addr_i);
             assign rs2_cam_match[cam_slot] =
                 query_live_slots[cam_slot] && rs2_re &&
-                (rs2_addr_i != `ZeroReg) &&
                 (slot_rd_addr[cam_slot] == rs2_addr_i);
             assign rd_cam_match[cam_slot] =
                 query_live_slots[cam_slot] && rd_we &&
-                (rd_addr != `ZeroReg) &&
                 (slot_rd_addr[cam_slot] == rd_addr);
         end
     endgenerate
@@ -1031,8 +1029,8 @@ module hdu_stage3_compact (
         (!alloc_ex_info_bus_i[2] && alloc_ex_info_bus_i[1] &&
          alloc_ex_info_bus_i[0]);
     wire alloc_valid = rd_we_valid && !alloc_cancel_i;
-    wire alloc_fire = alloc_valid && alloc_rd_we_i &&
-        (alloc_rd_addr_i != `ZeroReg) && !fifo_full_o;
+    // IDU 的 rs*_re、rd_we 和分配有效位已统一过滤 x0；HDU 不重复比较地址零值。
+    wire alloc_fire = alloc_valid && alloc_rd_we_i && !fifo_full_o;
 
     // P3 等待 WBU 写回，不选择 EXU 旁路结果数据
     assign alu_result_bank_o = 1'b0;
