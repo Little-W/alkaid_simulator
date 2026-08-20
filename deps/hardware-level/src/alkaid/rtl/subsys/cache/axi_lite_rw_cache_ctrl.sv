@@ -28,6 +28,7 @@ module axi_lite_rw_cache_ctrl #(
     parameter int CACHE_WAYS = 1,
     parameter int CACHE_ENTRIES = 64,
     parameter int OUTSTANDING_DEPTH = 2,
+    parameter int C_AXI_ATOP_WIDTH = 5,
     parameter int C_AXI_DATA_WIDTH = 32,
     parameter int C_AXI_ADDR_WIDTH = 32,
     parameter int CACHE_ADDR_WIDTH = 18,
@@ -36,9 +37,13 @@ module axi_lite_rw_cache_ctrl #(
     input wire clk,
     input wire rst_n,
     input wire invalidate_i,
+    input wire snoop_invalidate_valid_i,
+    input wire [C_AXI_ADDR_WIDTH-1:0] snoop_invalidate_addr_i,
 
     input  wire [C_AXI_ADDR_WIDTH-1:0] S_AXI_AWADDR,
     input  wire [2:0] S_AXI_AWPROT,
+    input  wire [C_AXI_ATOP_WIDTH-1:0] S_AXI_AWATOP,
+    input  wire S_AXI_AW_BYPASS,
     input  wire S_AXI_AWVALID,
     output wire S_AXI_AWREADY,
     input  wire [C_AXI_DATA_WIDTH-1:0] S_AXI_WDATA,
@@ -50,6 +55,8 @@ module axi_lite_rw_cache_ctrl #(
     input  wire S_AXI_BREADY,
     input  wire [C_AXI_ADDR_WIDTH-1:0] S_AXI_ARADDR,
     input  wire [2:0] S_AXI_ARPROT,
+    input  wire [C_AXI_ATOP_WIDTH-1:0] S_AXI_ARATOP,
+    input  wire S_AXI_AR_BYPASS,
     input  wire S_AXI_ARVALID,
     output wire S_AXI_ARREADY,
     output wire [C_AXI_DATA_WIDTH-1:0] S_AXI_RDATA,
@@ -59,6 +66,7 @@ module axi_lite_rw_cache_ctrl #(
 
     output wire [C_AXI_ADDR_WIDTH-1:0] M_AXI_AWADDR,
     output wire [2:0] M_AXI_AWPROT,
+    output wire [C_AXI_ATOP_WIDTH-1:0] M_AXI_AWATOP,
     output wire M_AXI_AWVALID,
     input  wire M_AXI_AWREADY,
     output wire [C_AXI_DATA_WIDTH-1:0] M_AXI_WDATA,
@@ -70,6 +78,7 @@ module axi_lite_rw_cache_ctrl #(
     output wire M_AXI_BREADY,
     output wire [C_AXI_ADDR_WIDTH-1:0] M_AXI_ARADDR,
     output wire [2:0] M_AXI_ARPROT,
+    output wire [C_AXI_ATOP_WIDTH-1:0] M_AXI_ARATOP,
     output wire M_AXI_ARVALID,
     input  wire M_AXI_ARREADY,
     input  wire [C_AXI_DATA_WIDTH-1:0] M_AXI_RDATA,
@@ -103,7 +112,7 @@ module axi_lite_rw_cache_ctrl #(
     localparam int SET_COUNT = CACHE_ENTRIES / CACHE_WAYS;
     localparam int INDEX_WIDTH = $clog2(SET_COUNT);
     localparam int TAG_WIDTH = CACHE_ADDR_WIDTH - BYTE_BITS - INDEX_WIDTH;
-    localparam int AR_WIDTH = C_AXI_ADDR_WIDTH + 3;
+    localparam int AR_WIDTH = C_AXI_ADDR_WIDTH + 3 + 1 + C_AXI_ATOP_WIDTH;
     localparam int REQUEST_PTR_WIDTH =
         (OUTSTANDING_DEPTH > 1) ? $clog2(OUTSTANDING_DEPTH) : 1;
     localparam int REQUEST_COUNT_WIDTH = $clog2(OUTSTANDING_DEPTH + 1);
@@ -127,11 +136,12 @@ module axi_lite_rw_cache_ctrl #(
     logic tag_clear_guard_q;
     logic [INDEX_WIDTH-1:0] tag_clear_index_q;
     wire cache_operational = !tag_clear_active_q && !tag_clear_guard_q &&
-                             !invalidate_i;
+                             !invalidate_i && !snoop_invalidate_valid_i;
     assign tag_clear_enable_o = tag_clear_active_q;
     assign tag_clear_index_o = tag_clear_index_q;
 
-    wire [AR_WIDTH-1:0] request_in = {S_AXI_ARADDR, S_AXI_ARPROT};
+    wire [AR_WIDTH-1:0] request_in =
+        {S_AXI_AR_BYPASS, S_AXI_ARATOP, S_AXI_ARADDR, S_AXI_ARPROT};
     logic [AR_WIDTH-1:0] request_fifo_q [0:OUTSTANDING_DEPTH-1];
     logic [REQUEST_PTR_WIDTH-1:0] request_read_ptr_q;
     logic [REQUEST_PTR_WIDTH-1:0] request_write_ptr_q;
@@ -139,9 +149,13 @@ module axi_lite_rw_cache_ctrl #(
     wire request_valid = (request_count_q != '0) || S_AXI_ARVALID;
     wire [AR_WIDTH-1:0] request_head = (request_count_q != '0) ?
         request_fifo_q[request_read_ptr_q] : request_in;
+    wire request_bypass = request_head[AR_WIDTH-1];
+    wire [C_AXI_ATOP_WIDTH-1:0] request_atop =
+        request_head[AR_WIDTH-2 -: C_AXI_ATOP_WIDTH];
     wire [C_AXI_ADDR_WIDTH-1:0] request_addr =
-        request_head[AR_WIDTH-1:3];
+        request_head[C_AXI_ADDR_WIDTH+2:3];
     wire request_cacheable =
+        !request_bypass &&
         request_addr[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
         CACHE_BASE_ADDR[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH];
     wire [INDEX_WIDTH-1:0] request_index =
@@ -154,6 +168,8 @@ module axi_lite_rw_cache_ctrl #(
 
     logic [C_AXI_ADDR_WIDTH-1:0] aw_addr_q;
     logic [2:0] aw_prot_q;
+    logic [C_AXI_ATOP_WIDTH-1:0] aw_atop_q;
+    logic aw_cache_bypass_q;
     logic [C_AXI_DATA_WIDTH-1:0] w_data_q;
     logic [BYTE_LANES-1:0] w_strb_q;
     logic aw_info_valid_q;
@@ -169,6 +185,7 @@ module axi_lite_rw_cache_ctrl #(
 
     wire [C_AXI_ADDR_WIDTH-1:0] write_addr = aw_addr_q;
     wire write_cacheable =
+        !aw_cache_bypass_q &&
         write_addr[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
         CACHE_BASE_ADDR[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH];
     wire [INDEX_WIDTH-1:0] write_index =
@@ -182,6 +199,7 @@ module axi_lite_rw_cache_ctrl #(
     wire w_push = S_AXI_WVALID && S_AXI_WREADY;
     assign M_AXI_AWADDR = aw_addr_q;
     assign M_AXI_AWPROT = aw_prot_q;
+    assign M_AXI_AWATOP = aw_atop_q;
     assign M_AXI_AWVALID = aw_info_valid_q && !aw_issued_q;
     assign M_AXI_WDATA = w_data_q;
     assign M_AXI_WSTRB = w_strb_q;
@@ -221,6 +239,9 @@ module axi_lite_rw_cache_ctrl #(
     logic read_probe_invalid_found;
     logic [CACHE_WAYS-1:0] read_probe_hit_vec;
     logic [C_AXI_DATA_WIDTH-1:0] read_probe_hit_data;
+    wire snoop_invalidates_read_probe = snoop_invalidate_valid_i &&
+        (snoop_invalidate_addr_i[BYTE_BITS+INDEX_WIDTH-1:BYTE_BITS] ==
+         read_probe_index_q);
     always_comb begin
         read_probe_hit = 1'b0;
         read_probe_hit_way = '0;
@@ -237,6 +258,7 @@ module axi_lite_rw_cache_ctrl #(
                 read_probe_invalid_found = 1'b1;
             end
             if (read_probe_fill_allowed_q &&
+                !snoop_invalidates_read_probe &&
                 read_probe_valids_q[way] &&
                 read_probe_tag_match_q[way]) begin
                 read_probe_hit_vec[way] = 1'b1;
@@ -326,6 +348,10 @@ module axi_lite_rw_cache_ctrl #(
                        !hit_deferred_valid_q;
     wire request_pop = read_accept;
 
+    wire [AR_WIDTH-1:0] miss_issue_ar;
+    assign {M_AXI_ARATOP, M_AXI_ARADDR, M_AXI_ARPROT} =
+        miss_issue_ar[AR_WIDTH-2:0];
+
     axi_lite_cache_outstanding_fifo #(
         .DEPTH               (OUTSTANDING_DEPTH),
         .AR_WIDTH            (AR_WIDTH),
@@ -336,7 +362,8 @@ module axi_lite_rw_cache_ctrl #(
     ) u_miss_fifo (
         .clk                       (clk),
         .rst_n                     (rst_n),
-        .invalidate_i              (invalidate_i),
+        .invalidate_i              (invalidate_i ||
+                                    snoop_invalidate_valid_i),
         .enqueue_valid_i           (read_miss_start),
         .enqueue_ready_o           (miss_fifo_enqueue_ready),
         .enqueue_ar_i              (read_probe_ar_q),
@@ -346,7 +373,7 @@ module axi_lite_rw_cache_ctrl #(
         .enqueue_way_i             (read_probe_fill_way),
         .enqueue_response_index_i  (read_probe_response_index_q),
         .empty_o                   (miss_fifo_empty),
-        .issue_ar_o                ({M_AXI_ARADDR, M_AXI_ARPROT}),
+        .issue_ar_o                (miss_issue_ar),
         .issue_valid_o             (M_AXI_ARVALID),
         .issue_ready_i             (M_AXI_ARREADY),
         .response_valid_o          (miss_fifo_response_valid),
@@ -531,7 +558,7 @@ module axi_lite_rw_cache_ctrl #(
             read_probe_valids_q <= '0;
             read_probe_data_q <= '0;
         end else begin
-            if (invalidate_i) begin
+            if (invalidate_i || snoop_invalidate_valid_i) begin
                 read_probe_fill_allowed_q <= 1'b0;
             end
             unique case ({read_accept, read_probe_complete})
@@ -569,7 +596,7 @@ module axi_lite_rw_cache_ctrl #(
             if (write_probe_pending_q) begin
                 write_probe_pending_q <= 1'b0;
             end
-            if (invalidate_i) begin
+            if (invalidate_i || snoop_invalidate_valid_i) begin
                 write_probe_allowed_q <= 1'b0;
             end
             if (write_probe_start) begin
@@ -591,6 +618,7 @@ module axi_lite_rw_cache_ctrl #(
         end else if (cache_fill_response) begin
             cache_fill_pending_q <= 1'b1;
             cache_fill_invalidated_q <= miss_head_invalidated || invalidate_i ||
+                                        snoop_invalidate_valid_i ||
                                         !cache_operational;
             cache_fill_index_q <= miss_head_index;
             cache_fill_tag_q <= miss_head_tag;
@@ -658,6 +686,8 @@ module axi_lite_rw_cache_ctrl #(
             write_cache_way_q <= '0;
             aw_addr_q <= '0;
             aw_prot_q <= '0;
+            aw_atop_q <= '0;
+            aw_cache_bypass_q <= 1'b0;
             w_data_q <= '0;
             w_strb_q <= '0;
         end else begin
@@ -688,6 +718,8 @@ module axi_lite_rw_cache_ctrl #(
                 aw_info_valid_q <= 1'b1;
                 aw_addr_q <= S_AXI_AWADDR;
                 aw_prot_q <= S_AXI_AWPROT;
+                aw_atop_q <= S_AXI_AWATOP;
+                aw_cache_bypass_q <= S_AXI_AW_BYPASS;
             end
             if (w_push) begin
                 w_info_valid_q <= 1'b1;

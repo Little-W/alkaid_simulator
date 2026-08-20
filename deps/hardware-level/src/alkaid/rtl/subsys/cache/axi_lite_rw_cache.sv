@@ -27,6 +27,7 @@ module axi_lite_rw_cache #(
     parameter int CACHE_WAYS            = 1,
     parameter int CACHE_ENTRIES         = 64,
     parameter int OUTSTANDING_DEPTH     = 2,
+    parameter int C_AXI_ATOP_WIDTH      = 5,
     parameter int C_AXI_DATA_WIDTH      = 32,
     parameter int C_AXI_ADDR_WIDTH      = 32,
     parameter int CACHE_ADDR_WIDTH      = 18,
@@ -35,9 +36,13 @@ module axi_lite_rw_cache #(
     input wire clk,
     input wire rst_n,
     input wire invalidate_i,
+    input wire snoop_invalidate_valid_i,
+    input wire [C_AXI_ADDR_WIDTH-1:0] snoop_invalidate_addr_i,
 
     input  wire [C_AXI_ADDR_WIDTH-1:0]     S_AXI_AWADDR,
     input  wire [                 2:0]     S_AXI_AWPROT,
+    input  wire [C_AXI_ATOP_WIDTH-1:0]     S_AXI_AWATOP,
+    input  wire                           S_AXI_AW_BYPASS,
     input  wire                           S_AXI_AWVALID,
     output wire                           S_AXI_AWREADY,
     input  wire [C_AXI_DATA_WIDTH-1:0]     S_AXI_WDATA,
@@ -49,6 +54,8 @@ module axi_lite_rw_cache #(
     input  wire                           S_AXI_BREADY,
     input  wire [C_AXI_ADDR_WIDTH-1:0]     S_AXI_ARADDR,
     input  wire [                 2:0]     S_AXI_ARPROT,
+    input  wire [C_AXI_ATOP_WIDTH-1:0]     S_AXI_ARATOP,
+    input  wire                           S_AXI_AR_BYPASS,
     input  wire                           S_AXI_ARVALID,
     output wire                           S_AXI_ARREADY,
     output wire [C_AXI_DATA_WIDTH-1:0]     S_AXI_RDATA,
@@ -58,6 +65,7 @@ module axi_lite_rw_cache #(
 
     output wire [C_AXI_ADDR_WIDTH-1:0]     M_AXI_AWADDR,
     output wire [                 2:0]     M_AXI_AWPROT,
+    output wire [C_AXI_ATOP_WIDTH-1:0]     M_AXI_AWATOP,
     output wire                           M_AXI_AWVALID,
     input  wire                           M_AXI_AWREADY,
     output wire [C_AXI_DATA_WIDTH-1:0]     M_AXI_WDATA,
@@ -69,6 +77,7 @@ module axi_lite_rw_cache #(
     output wire                           M_AXI_BREADY,
     output wire [C_AXI_ADDR_WIDTH-1:0]     M_AXI_ARADDR,
     output wire [                 2:0]     M_AXI_ARPROT,
+    output wire [C_AXI_ATOP_WIDTH-1:0]     M_AXI_ARATOP,
     output wire                           M_AXI_ARVALID,
     input  wire                           M_AXI_ARREADY,
     input  wire [C_AXI_DATA_WIDTH-1:0]     M_AXI_RDATA,
@@ -92,8 +101,18 @@ module axi_lite_rw_cache #(
     wire [INDEX_WIDTH-1:0] write_probe_index;
     wire [CACHE_WAYS*TAG_WIDTH-1:0] write_probe_tags;
     wire [CACHE_WAYS-1:0] write_probe_valids;
-    wire tag_clear_enable;
-    wire [INDEX_WIDTH-1:0] tag_clear_index;
+    wire ctrl_tag_clear_enable;
+    wire [INDEX_WIDTH-1:0] ctrl_tag_clear_index;
+    wire snoop_addr_cacheable =
+        snoop_invalidate_addr_i[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
+        CACHE_BASE_ADDR[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH];
+    wire snoop_set_clear = snoop_invalidate_valid_i &&
+                           snoop_addr_cacheable;
+    wire [INDEX_WIDTH-1:0] snoop_set_index =
+        snoop_invalidate_addr_i[BYTE_BITS+INDEX_WIDTH-1:BYTE_BITS];
+    wire tag_clear_enable = ctrl_tag_clear_enable || snoop_set_clear;
+    wire [INDEX_WIDTH-1:0] tag_clear_index = snoop_set_clear ?
+        snoop_set_index : ctrl_tag_clear_index;
     wire tag_write_enable;
     wire [INDEX_WIDTH-1:0] tag_write_index;
     wire [TAG_WIDTH-1:0] tag_write_tag;
@@ -108,6 +127,7 @@ module axi_lite_rw_cache #(
         .CACHE_WAYS(CACHE_WAYS),
         .CACHE_ENTRIES(CACHE_ENTRIES),
         .OUTSTANDING_DEPTH(OUTSTANDING_DEPTH),
+        .C_AXI_ATOP_WIDTH(C_AXI_ATOP_WIDTH),
         .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
         .CACHE_ADDR_WIDTH(CACHE_ADDR_WIDTH),
@@ -116,8 +136,12 @@ module axi_lite_rw_cache #(
         .clk,
         .rst_n,
         .invalidate_i,
+        .snoop_invalidate_valid_i,
+        .snoop_invalidate_addr_i,
         .S_AXI_AWADDR,
         .S_AXI_AWPROT,
+        .S_AXI_AWATOP,
+        .S_AXI_AW_BYPASS,
         .S_AXI_AWVALID,
         .S_AXI_AWREADY,
         .S_AXI_WDATA,
@@ -129,6 +153,8 @@ module axi_lite_rw_cache #(
         .S_AXI_BREADY,
         .S_AXI_ARADDR,
         .S_AXI_ARPROT,
+        .S_AXI_ARATOP,
+        .S_AXI_AR_BYPASS,
         .S_AXI_ARVALID,
         .S_AXI_ARREADY,
         .S_AXI_RDATA,
@@ -137,6 +163,7 @@ module axi_lite_rw_cache #(
         .S_AXI_RREADY,
         .M_AXI_AWADDR,
         .M_AXI_AWPROT,
+        .M_AXI_AWATOP,
         .M_AXI_AWVALID,
         .M_AXI_AWREADY,
         .M_AXI_WDATA,
@@ -148,6 +175,7 @@ module axi_lite_rw_cache #(
         .M_AXI_BREADY,
         .M_AXI_ARADDR,
         .M_AXI_ARPROT,
+        .M_AXI_ARATOP,
         .M_AXI_ARVALID,
         .M_AXI_ARREADY,
         .M_AXI_RDATA,
@@ -163,8 +191,8 @@ module axi_lite_rw_cache #(
         .write_probe_index_o    (write_probe_index),
         .write_probe_tags_i     (write_probe_tags),
         .write_probe_valids_i   (write_probe_valids),
-        .tag_clear_enable_o     (tag_clear_enable),
-        .tag_clear_index_o      (tag_clear_index),
+        .tag_clear_enable_o     (ctrl_tag_clear_enable),
+        .tag_clear_index_o      (ctrl_tag_clear_index),
         .tag_write_enable_o     (tag_write_enable),
         .tag_write_index_o      (tag_write_index),
         .tag_write_tag_o        (tag_write_tag),

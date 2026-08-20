@@ -45,6 +45,7 @@ module clint #(
     // 来自 EXU 的异常和跳转处理信息
     input wire                        jump_flag_i,
     input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,
+    input wire                        bjp_req_i,
     input wire                        atom_opt_busy_i, // 原子操作忙标志
 
     // 系统操作输入端口接收 ECALL、EBREAK 和 MRET 等需要由 CLINT 处理的控制请求
@@ -226,7 +227,11 @@ module clint #(
                                illegal_inst_i || misaligned_load_i ||
                                misaligned_store_i;
 
-    wire int_env_valid = (atom_opt_busy_i == 1'b0);
+    // Dispatch already classifies every branch/jump instruction.  Reuse that
+    // request directly instead of duplicating an opcode decoder in CLINT.  An
+    // interrupt pending on the BJP issue cycle is deferred until the resolved
+    // next PC is available through jump_flag_i/jump_addr_i.
+    wire int_env_valid = !atom_opt_busy_i && !bjp_req_i;
 
     wire int_req = (ext_irq_en | timer_irq_en | soft_irq_en) & global_int_en;
 

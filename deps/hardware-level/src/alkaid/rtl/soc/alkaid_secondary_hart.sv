@@ -48,6 +48,8 @@ module alkaid_secondary_hart #(
     input wire ext_int_req_i,
     input wire timer_irq_i,
     input wire soft_irq_i,
+    input wire lsu_snoop_invalidate_valid_i,
+    input wire [`BUS_ADDR_WIDTH-1:0] lsu_snoop_invalidate_addr_i,
 
     output wire [`BUS_ID_WIDTH-1:0] I_AXI_ARID,
     output wire [`BUS_ADDR_WIDTH-1:0] I_AXI_ARADDR,
@@ -117,6 +119,7 @@ module alkaid_secondary_hart #(
     wire clint_inst_len_2;
     wire clint_jump_flag;
     wire [`INST_ADDR_WIDTH-1:0] clint_jump_addr;
+    wire clint_bjp_req;
     wire [`CU_BUS_WIDTH-1:0] clint_stall_flag;
     wire clint_atom_opt_busy;
     wire clint_sys_op_ecall;
@@ -182,6 +185,8 @@ module alkaid_secondary_hart #(
         .clk(clk),
         .rst_n(rst_n),
         .irq_sources(irq_sources),
+        .lsu_snoop_invalidate_valid_i(lsu_snoop_invalidate_valid_i),
+        .lsu_snoop_invalidate_addr_i(lsu_snoop_invalidate_addr_i),
         .clint_int_addr_i(clint_int_addr),
         .clint_int_jump_i(clint_int_jump),
         .clint_int_assert_i(clint_int_assert),
@@ -191,6 +196,7 @@ module alkaid_secondary_hart #(
         .clint_inst_len_2_o(clint_inst_len_2),
         .clint_jump_flag_o(clint_jump_flag),
         .clint_jump_addr_o(clint_jump_addr),
+        .clint_bjp_req_o(clint_bjp_req),
         .clint_stall_flag_o(clint_stall_flag),
         .clint_atom_opt_busy_o(clint_atom_opt_busy),
         .clint_sys_op_ecall_o(clint_sys_op_ecall),
@@ -251,6 +257,7 @@ module alkaid_secondary_hart #(
         .inst_addr_i(clint_inst_addr), .inst_data_i(clint_inst_data),
         .inst_valid_i(clint_inst_valid), .inst_len_2_i(clint_inst_len_2),
         .jump_flag_i(clint_jump_flag), .jump_addr_i(clint_jump_addr),
+        .bjp_req_i(clint_bjp_req),
         .atom_opt_busy_i(clint_atom_opt_busy),
         .sys_op_ecall_i(clint_sys_op_ecall),
         .sys_op_ebreak_i(clint_sys_op_ebreak),

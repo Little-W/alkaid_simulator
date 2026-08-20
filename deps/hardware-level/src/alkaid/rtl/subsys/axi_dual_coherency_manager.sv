@@ -63,6 +63,10 @@ module axi_dual_coherency_manager #(
     output wire [1:0]                 S_AXI_RVALID,
     input  wire [1:0]                 S_AXI_RREADY,
 
+    output wire                        SNOOP_INVALIDATE_VALID,
+    output wire                        SNOOP_INVALIDATE_OWNER,
+    output wire [ADDR_WIDTH-1:0]       SNOOP_INVALIDATE_ADDR,
+
     output wire [ID_WIDTH-1:0]   M_AXI_AWID,
     output wire [ADDR_WIDTH-1:0] M_AXI_AWADDR,
     output wire [7:0]            M_AXI_AWLEN,
@@ -119,6 +123,8 @@ module axi_dual_coherency_manager #(
     logic [SLOT_COUNT-1:0] wslot_exclusive;
     logic [SLOT_COUNT-1:0] wslot_amo;
     logic [ID_WIDTH-1:0] wslot_original_id [0:SLOT_COUNT-1];
+    logic [ADDR_WIDTH-1:3] wslot_start_granule [0:SLOT_COUNT-1];
+    logic [ADDR_WIDTH-1:3] wslot_end_granule [0:SLOT_COUNT-1];
     logic write_last_grant;
     logic write_free_valid;
     logic [ID_WIDTH-1:0] write_free_slot;
@@ -147,6 +153,21 @@ module axi_dual_coherency_manager #(
     logic fake_bowner;
     logic [ID_WIDTH-1:0] fake_bid;
 
+    function automatic [ADDR_WIDTH-1:3] burst_end_granule(
+        input logic [ADDR_WIDTH-1:0] addr,
+        input logic [7:0] len,
+        input logic [2:0] size
+    );
+        logic [ADDR_WIDTH:0] byte_count;
+        logic [ADDR_WIDTH:0] last_addr;
+        begin
+            byte_count = ({{(ADDR_WIDTH-8){1'b0}}, 1'b0, len} + 1'b1)
+                         << size;
+            last_addr = {1'b0, addr} + byte_count - 1'b1;
+            burst_end_granule = last_addr[ADDR_WIDTH-1:3];
+        end
+    endfunction
+
     always_comb begin
         read_free_valid = 1'b0;
         read_free_slot = {ID_WIDTH{1'b0}};
@@ -171,8 +192,41 @@ module axi_dual_coherency_manager #(
     logic [1:0] readable_request;
     always_comb begin
         for (int read_hart = 0; read_hart < 2; read_hart++) begin
+            logic [ADDR_WIDTH-1:3] read_start;
+            logic [ADDR_WIDTH-1:3] read_end;
+            logic read_write_conflict;
+
+            read_start = S_AXI_ARADDR[read_hart][ADDR_WIDTH-1:3];
+            read_end = burst_end_granule(S_AXI_ARADDR[read_hart],
+                                         S_AXI_ARLEN[read_hart],
+                                         S_AXI_ARSIZE[read_hart]);
+            read_write_conflict = 1'b0;
+            for (int source_hart = 0; source_hart < 2; source_hart++) begin
+                logic [ADDR_WIDTH-1:3] source_start;
+                logic [ADDR_WIDTH-1:3] source_end;
+
+                source_start =
+                    S_AXI_AWADDR[source_hart][ADDR_WIDTH-1:3];
+                source_end = burst_end_granule(
+                    S_AXI_AWADDR[source_hart], S_AXI_AWLEN[source_hart],
+                    S_AXI_AWSIZE[source_hart]);
+                if (S_AXI_AWVALID[source_hart] &&
+                    (read_start <= source_end) &&
+                    (source_start <= read_end)) begin
+                    read_write_conflict = 1'b1;
+                end
+            end
+            for (int conflict_slot = 0; conflict_slot < SLOT_COUNT;
+                 conflict_slot++) begin
+                if (wslot_valid[conflict_slot] &&
+                    (read_start <= wslot_end_granule[conflict_slot]) &&
+                    (wslot_start_granule[conflict_slot] <= read_end)) begin
+                    read_write_conflict = 1'b1;
+                end
+            end
             readable_request[read_hart] = S_AXI_ARVALID[read_hart] &&
-                (!amo_active || (amo_owner == read_hart[0]));
+                (!amo_active || (amo_owner == read_hart[0])) &&
+                !read_write_conflict;
             if (S_AXI_ARATOP[read_hart] >= `AMO_OP_SWAP) begin
                 readable_request[read_hart] = readable_request[read_hart] &&
                     !amo_active && !write_transactions_pending &&
@@ -266,35 +320,58 @@ module axi_dual_coherency_manager #(
     wire select_write = !write_active && !fake_bvalid &&
                         writable_request_valid && write_free_valid;
 
-    assign M_AXI_AWID = write_slot;
-    assign M_AXI_AWADDR = S_AXI_AWADDR[write_owner];
-    assign M_AXI_AWLEN = S_AXI_AWLEN[write_owner];
-    assign M_AXI_AWSIZE = S_AXI_AWSIZE[write_owner];
-    assign M_AXI_AWBURST = S_AXI_AWBURST[write_owner];
-    assign M_AXI_AWLOCK = S_AXI_AWLOCK[write_owner];
-    assign M_AXI_AWCACHE = S_AXI_AWCACHE[write_owner];
-    assign M_AXI_AWPROT = S_AXI_AWPROT[write_owner];
-    assign M_AXI_AWQOS = S_AXI_AWQOS[write_owner];
-    assign M_AXI_AWVALID = write_active && !write_drop && !write_aw_done &&
-                           S_AXI_AWVALID[write_owner];
-    assign M_AXI_WDATA = S_AXI_WDATA[write_owner];
-    assign M_AXI_WSTRB = S_AXI_WSTRB[write_owner];
-    assign M_AXI_WLAST = S_AXI_WLAST[write_owner];
-    assign M_AXI_WVALID = write_active && !write_drop && !write_w_done &&
-                          S_AXI_WVALID[write_owner];
+    // An idle manager can issue the selected request immediately.  If AW and W
+    // do not complete together, the registered state below retains the owner,
+    // slot and completed-channel mask until the remaining channel arrives.
+    // This removes the otherwise mandatory arbitration bubble between writes.
+    wire issue_write = write_active || select_write;
+    wire issue_owner = write_active ? write_owner : writable_request_owner;
+    wire [ID_WIDTH-1:0] issue_slot = write_active ? write_slot :
+                                                  write_free_slot;
+    wire [ID_WIDTH-1:0] issue_original_id = write_active ?
+        write_original_id : S_AXI_AWID[writable_request_owner];
+    wire issue_is_sc = write_active ? write_is_sc : selected_is_sc;
+    wire issue_sc_success = write_active ? write_sc_success :
+                                          selected_sc_success;
+    wire issue_is_amo = write_active ? write_is_amo :
+        (S_AXI_AWATOP[writable_request_owner] >= `AMO_OP_SWAP);
+    wire issue_drop = write_active ? write_drop :
+        (selected_is_sc && !selected_sc_success);
+    wire issue_aw_done = write_active && write_aw_done;
+    wire issue_w_done = write_active && write_w_done;
 
-    assign S_AXI_AWREADY[0] = write_active && !write_owner && !write_aw_done &&
-                              (write_drop || M_AXI_AWREADY);
-    assign S_AXI_AWREADY[1] = write_active && write_owner && !write_aw_done &&
-                              (write_drop || M_AXI_AWREADY);
-    assign S_AXI_WREADY[0] = write_active && !write_owner && !write_w_done &&
-                             (write_drop || M_AXI_WREADY);
-    assign S_AXI_WREADY[1] = write_active && write_owner && !write_w_done &&
-                             (write_drop || M_AXI_WREADY);
+    assign M_AXI_AWID = issue_slot;
+    assign M_AXI_AWADDR = S_AXI_AWADDR[issue_owner];
+    assign M_AXI_AWLEN = S_AXI_AWLEN[issue_owner];
+    assign M_AXI_AWSIZE = S_AXI_AWSIZE[issue_owner];
+    assign M_AXI_AWBURST = S_AXI_AWBURST[issue_owner];
+    assign M_AXI_AWLOCK = S_AXI_AWLOCK[issue_owner];
+    assign M_AXI_AWCACHE = S_AXI_AWCACHE[issue_owner];
+    assign M_AXI_AWPROT = S_AXI_AWPROT[issue_owner];
+    assign M_AXI_AWQOS = S_AXI_AWQOS[issue_owner];
+    assign M_AXI_AWVALID = issue_write && !issue_drop && !issue_aw_done &&
+                           S_AXI_AWVALID[issue_owner];
+    assign M_AXI_WDATA = S_AXI_WDATA[issue_owner];
+    assign M_AXI_WSTRB = S_AXI_WSTRB[issue_owner];
+    assign M_AXI_WLAST = S_AXI_WLAST[issue_owner];
+    assign M_AXI_WVALID = issue_write && !issue_drop && !issue_w_done &&
+                          S_AXI_WVALID[issue_owner];
+
+    assign S_AXI_AWREADY[0] = issue_write && !issue_owner && !issue_aw_done &&
+                              (issue_drop || M_AXI_AWREADY);
+    assign S_AXI_AWREADY[1] = issue_write && issue_owner && !issue_aw_done &&
+                              (issue_drop || M_AXI_AWREADY);
+    assign S_AXI_WREADY[0] = issue_write && !issue_owner && !issue_w_done &&
+                             (issue_drop || M_AXI_WREADY);
+    assign S_AXI_WREADY[1] = issue_write && issue_owner && !issue_w_done &&
+                             (issue_drop || M_AXI_WREADY);
 
     wire source_aw_fire = |(S_AXI_AWVALID & S_AXI_AWREADY);
     wire source_w_fire = |(S_AXI_WVALID & S_AXI_WREADY);
     wire downstream_aw_fire = M_AXI_AWVALID && M_AXI_AWREADY;
+    assign SNOOP_INVALIDATE_VALID = downstream_aw_fire;
+    assign SNOOP_INVALIDATE_OWNER = issue_owner;
+    assign SNOOP_INVALIDATE_ADDR = M_AXI_AWADDR;
 
     wire write_response_known = wslot_valid[M_AXI_BID];
     wire write_response_owner = wslot_owner[M_AXI_BID];
@@ -352,6 +429,8 @@ module axi_dual_coherency_manager #(
             for (int reset_slot = 0; reset_slot < SLOT_COUNT; reset_slot++) begin
                 rslot_original_id[reset_slot] <= {ID_WIDTH{1'b0}};
                 wslot_original_id[reset_slot] <= {ID_WIDTH{1'b0}};
+                wslot_start_granule[reset_slot] <= '0;
+                wslot_end_granule[reset_slot] <= '0;
             end
             for (int reset_hart = 0; reset_hart < 2; reset_hart++) begin
                 reservation_granule[reset_hart] <= {(ADDR_WIDTH-3){1'b0}};
@@ -380,7 +459,6 @@ module axi_dual_coherency_manager #(
             end
 
             if (select_write) begin
-                write_active <= 1'b1;
                 write_owner <= writable_request_owner;
                 write_slot <= write_free_slot;
                 write_original_id <= S_AXI_AWID[writable_request_owner];
@@ -389,11 +467,23 @@ module axi_dual_coherency_manager #(
                 write_is_amo <=
                     S_AXI_AWATOP[writable_request_owner] >= `AMO_OP_SWAP;
                 write_drop <= selected_is_sc && !selected_sc_success;
-                write_aw_done <= 1'b0;
-                write_w_done <= 1'b0;
+                write_aw_done <= source_aw_fire;
+                write_w_done <= source_w_fire;
                 write_last_grant <= writable_request_owner;
                 if (selected_is_sc) begin
                     reservation_valid[writable_request_owner] <= 1'b0;
+                end
+                if (source_aw_fire && source_w_fire) begin
+                    write_active <= 1'b0;
+                    write_aw_done <= 1'b0;
+                    write_w_done <= 1'b0;
+                    if (selected_is_sc && !selected_sc_success) begin
+                        fake_bvalid <= 1'b1;
+                        fake_bowner <= writable_request_owner;
+                        fake_bid <= S_AXI_AWID[writable_request_owner];
+                    end
+                end else begin
+                    write_active <= 1'b1;
                 end
             end else if (write_active) begin
                 if (source_aw_fire) begin
@@ -415,17 +505,21 @@ module axi_dual_coherency_manager #(
             end
 
             if (downstream_aw_fire) begin
-                wslot_valid[write_slot] <= 1'b1;
-                wslot_owner[write_slot] <= write_owner;
-                wslot_original_id[write_slot] <= write_original_id;
-                wslot_exclusive[write_slot] <=
-                    write_is_sc && write_sc_success;
-                wslot_amo[write_slot] <= write_is_amo;
+                wslot_valid[issue_slot] <= 1'b1;
+                wslot_owner[issue_slot] <= issue_owner;
+                wslot_original_id[issue_slot] <= issue_original_id;
+                wslot_exclusive[issue_slot] <=
+                    issue_is_sc && issue_sc_success;
+                wslot_amo[issue_slot] <= issue_is_amo;
+                wslot_start_granule[issue_slot] <=
+                    M_AXI_AWADDR[ADDR_WIDTH-1:3];
+                wslot_end_granule[issue_slot] <= burst_end_granule(
+                    M_AXI_AWADDR, M_AXI_AWLEN, M_AXI_AWSIZE);
                 for (int invalidate_hart = 0;
                      invalidate_hart < 2; invalidate_hart++) begin
                     if (reservation_valid[invalidate_hart] &&
                         (reservation_granule[invalidate_hart] ==
-                         S_AXI_AWADDR[write_owner][ADDR_WIDTH-1:3])) begin
+                         M_AXI_AWADDR[ADDR_WIDTH-1:3])) begin
                         reservation_valid[invalidate_hart] <= 1'b0;
                     end
                 end

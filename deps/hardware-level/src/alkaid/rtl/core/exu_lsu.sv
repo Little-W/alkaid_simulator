@@ -236,7 +236,10 @@ C_M_AXI_DATA_WIDTH/8
         (HOT_CACHE_DEPTH_REQ <= 8)  ? 8  :
         (HOT_CACHE_DEPTH_REQ <= 16)  ? 16  :
         (HOT_CACHE_DEPTH_REQ <= 32)  ? 32  :
-        (HOT_CACHE_DEPTH_REQ <= 64)  ? 64  : 128;
+        (HOT_CACHE_DEPTH_REQ <= 64)  ? 64  :
+        (HOT_CACHE_DEPTH_REQ <= 128) ? 128 :
+        (HOT_CACHE_DEPTH_REQ <= 256) ? 256 :
+        (HOT_CACHE_DEPTH_REQ <= 512) ? 512 : 1024;
     localparam int HOT_CACHE_WAYS_REQ = (LSU_HOT_CACHE_WAYS < 2) ? 1 : 2;
     localparam int HOT_CACHE_WAYS = (HOT_CACHE_DEPTH <= 1) ? 1 : HOT_CACHE_WAYS_REQ;
     localparam int HOT_CACHE_SETS = HOT_CACHE_DEPTH / HOT_CACHE_WAYS;

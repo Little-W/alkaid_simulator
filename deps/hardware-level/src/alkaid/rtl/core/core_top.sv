@@ -87,6 +87,7 @@ module core_top #(
     output wire                             clint_inst_len_2_o,
     output wire                             clint_jump_flag_o,
     output wire [`INST_ADDR_WIDTH-1:0]      clint_jump_addr_o,
+    output wire                             clint_bjp_req_o,
     output wire [`CU_BUS_WIDTH-1:0]         clint_stall_flag_o,
     output wire                             clint_atom_opt_busy_o,
     output wire                             clint_sys_op_ecall_o,
@@ -108,6 +109,10 @@ module core_top #(
     output wire [`REG_DATA_WIDTH-1:0]       clint_csr_mstatus_o,
     output wire [`REG_DATA_WIDTH-1:0]       clint_csr_mie_o,
     input  wire [                      7:0] irq_sources,      // 中断ID
+
+    // Exact peer-write invalidation for this hart's private LSU L1 directory.
+    input  wire                             lsu_snoop_invalidate_valid_i,
+    input  wire [`BUS_ADDR_WIDTH-1:0]       lsu_snoop_invalidate_addr_i,
 
     // M0 AXI4-Full interface - IFU instruction fetch
     output wire [`BUS_ID_WIDTH-1:0]         M0_AXI_ARID,
@@ -960,6 +965,8 @@ module core_top #(
             (exu_lsu_hot_cache_meta_fill_valid_o),
         .lsu_hot_cache_meta_fill_beat_i
             (exu_lsu_hot_cache_meta_fill_beat_o),
+        .lsu_hot_cache_snoop_valid_i(lsu_snoop_invalidate_valid_i),
+        .lsu_hot_cache_snoop_addr_i(lsu_snoop_invalidate_addr_i),
         .exu_mul_bypass_valid_i(
             (PIPELINE_STAGES == 3) ? 1'b0 :
             exu_mul_bypass_valid_o),
@@ -1470,6 +1477,7 @@ module core_top #(
     // CLINT 仅在空闲状态采样 BRU 候选 PC；中断目标地址直接送入 IFU，
     // 不经过此信号
     assign clint_jump_addr_o     = exu_bru_jump_addr_o;
+    assign clint_bjp_req_o       = dispatch_req_bjp;
     assign clint_stall_flag_o    = ctrl_stall_flag_o;
     assign clint_atom_opt_busy_o = dispatch_long_inst_atom_lock_o | exu_mem_store_busy_o;
     assign clint_sys_op_ecall_o  = exu_ecall_o;
