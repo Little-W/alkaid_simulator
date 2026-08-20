@@ -211,12 +211,22 @@ def validate_backend(backend: Any, registry: Path, case_id: str) -> dict[str, An
             "run_args",
             "checkers",
             "report_checkers",
+            "required_env",
         ):
             value = backend.get(list_name, [])
             if not isinstance(value, list):
                 raise CaseRegistryError(
                     f"{registry}: {case_id}: {list_name} must be an array"
                 )
+        required_env = backend.get("required_env", [])
+        if not all(
+            isinstance(name, str)
+            and re.fullmatch(r"[A-Z][A-Z0-9_]*", name) is not None
+            for name in required_env
+        ) or len(set(required_env)) != len(required_env):
+            raise CaseRegistryError(
+                f"{registry}: {case_id}: required_env must be unique uppercase names"
+            )
     elif kind == "python" or kind in PYTHON_BACKEND_SCRIPTS:
         script = backend.get("script", PYTHON_BACKEND_SCRIPTS.get(kind))
         arguments = backend.get("args", [])

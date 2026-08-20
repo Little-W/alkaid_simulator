@@ -102,6 +102,36 @@ def string_list(value: Any, name: str) -> list[str]:
     return list(value)
 
 
+def required_environment_context(backend: dict[str, Any]) -> dict[str, str]:
+    """Resolve explicitly declared external verification dependencies.
+
+    Source under the repository remains validated through the regular filelist.
+    Third-party VIP dependencies are deliberately opt-in per case, so a normal
+    module regression neither depends on nor discovers a workstation-local
+    installation by accident.
+    """
+
+    names = backend.get("required_env", [])
+    if not isinstance(names, list) or not all(
+        isinstance(name, str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", name)
+        for name in names
+    ):
+        raise RtlCaseError("required_env 必须是大写环境变量名数组")
+    if len(set(names)) != len(names):
+        raise RtlCaseError("required_env 不能包含重复项")
+
+    context: dict[str, str] = {}
+    for name in names:
+        value = os.environ.get(name)
+        if not value:
+            raise RtlCaseError(f"缺少验证依赖环境变量: {name}")
+        path = Path(value).expanduser().resolve()
+        if not path.is_dir():
+            raise RtlCaseError(f"{name} 不是有效目录: {path}")
+        context[f"env_{name}"] = str(path)
+    return context
+
+
 def validate_filelist(path: Path, visited: set[Path] | None = None) -> list[Path]:
     """检查文件清单引用，并返回其中的仓库源码文件。"""
 
@@ -525,6 +555,7 @@ def main() -> int:
             "build_root": str(build_root),
             "case_id": args.case_id,
         }
+        context.update(required_environment_context(backend))
         if args.validate_only:
             print(
                 f"PASS: {args.case_id} p{args.profile} 配置有效，"
