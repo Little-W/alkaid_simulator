@@ -39,6 +39,10 @@ module exu_lsu #(
     parameter     C_M_AXI_BUSER_WIDTH    = 1,
     parameter bit ENABLE_RV64            = 1'b0,
     parameter bit ENABLE_A               = 1'b0,
+    // A dual-master coherency manager owns LR/SC reservations when enabled.
+    // The default retains the zero-latency local monitor used by single-core
+    // configurations.
+    parameter bit EXTERNAL_EXCLUSIVE_MONITOR = 1'b0,
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
     parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
     parameter int LSU_HOT_CACHE_DEPTH    = 2,
@@ -146,6 +150,7 @@ C_M_AXI_DATA_WIDTH/8
     output wire [2:0] M_AXI_AWSIZE,
     output wire [1:0] M_AXI_AWBURST,
     output wire M_AXI_AWLOCK,
+    output wire [`AMO_OP_WIDTH-1:0] M_AXI_AWATOP,
     output wire [3:0] M_AXI_AWCACHE,
     output wire [                   2:0] M_AXI_AWPROT,
     output wire [3:0] M_AXI_AWQOS,
@@ -172,6 +177,7 @@ C_M_AXI_DATA_WIDTH/8
     output wire [2:0] M_AXI_ARSIZE,
     output wire [1:0] M_AXI_ARBURST,
     output wire M_AXI_ARLOCK,
+    output wire [`AMO_OP_WIDTH-1:0] M_AXI_ARATOP,
     output wire [3:0] M_AXI_ARCACHE,
     output wire [                   2:0] M_AXI_ARPROT,
     output wire [3:0] M_AXI_ARQOS,
@@ -197,7 +203,9 @@ C_M_AXI_DATA_WIDTH/8
     assign M_AXI_AWSIZE  = $clog2(C_M_AXI_DATA_WIDTH / 8);
     assign M_AXI_AWBURST = 2'b01;
     wire atomic_lock_active;
+    wire [`AMO_OP_WIDTH-1:0] atomic_atop;
     assign M_AXI_AWLOCK  = atomic_lock_active;
+    assign M_AXI_AWATOP  = atomic_atop;
     assign M_AXI_AWCACHE = 4'b0000;
     assign M_AXI_AWQOS   = 4'b0000;
     assign M_AXI_WLAST   = 1'b1;
@@ -206,6 +214,7 @@ C_M_AXI_DATA_WIDTH/8
     assign M_AXI_ARSIZE  = $clog2(C_M_AXI_DATA_WIDTH / 8);
     assign M_AXI_ARBURST = 2'b01;
     assign M_AXI_ARLOCK  = atomic_lock_active;
+    assign M_AXI_ARATOP  = atomic_atop;
     assign M_AXI_ARCACHE = 4'b0000;
     assign M_AXI_ARQOS   = 4'b0000;
     localparam logic [2:0] LOAD_TYPE_LB = 3'd0;
@@ -1804,7 +1813,9 @@ C_M_AXI_DATA_WIDTH/8
                 !split_load_valid_q;
             wire amo_idle_accept =
                 atomic_req && !int_assert_i && normal_path_idle && (amo_state == AMO_IDLE);
-            wire amo_sc_success = reservation_valid && (reservation_addr == mem_addr_i);
+            wire amo_sc_success = EXTERNAL_EXCLUSIVE_MONITOR ||
+                                  (reservation_valid &&
+                                   (reservation_addr == mem_addr_i));
             wire amo_req_sc = mem_amo_op_i == `AMO_OP_SC;
             wire amo_has_read_phase = mem_amo_op_i == `AMO_OP_LR || !amo_req_sc;
             wire amo_read_fire = (amo_state == AMO_AR) && M_AXI_ARREADY;
@@ -1817,6 +1828,7 @@ C_M_AXI_DATA_WIDTH/8
             // their read-modify-write sequence.  This reaches the RAM and any
             // future coherency/exclusive monitor without a Lite shim.
             assign atomic_lock_active = amo_bus_active;
+            assign atomic_atop = amo_bus_active ? amo_op : `AMO_OP_NONE;
             wire amo_d;
             wire amo_lr = amo_op == `AMO_OP_LR;
             // 三级流水线在原子访存开始后才给出有效的提交编号，因此完成阶段必须优先使用该编号。
@@ -1952,6 +1964,16 @@ C_M_AXI_DATA_WIDTH/8
                             amo_store_data <= amo_new_store_value;
                         end
                     end
+                    if (amo_b_fire && EXTERNAL_EXCLUSIVE_MONITOR &&
+                        (amo_op == `AMO_OP_SC)) begin
+                        // AXI exclusive success is encoded as EXOKAY.  A
+                        // coherent monitor suppresses a failed SC write and
+                        // returns ordinary OKAY, which maps to architectural
+                        // rd=1 without modifying memory.
+                        amo_result_data <=
+                            {{(`REG_DATA_WIDTH - 1){1'b0}},
+                             (M_AXI_BRESP != 2'b01)};
+                    end
                 end
             end
 
@@ -1992,7 +2014,8 @@ C_M_AXI_DATA_WIDTH/8
                         AMO_R: begin
                             if (amo_resp_fire) begin
                                 if (amo_lr) begin
-                                    reservation_valid <= 1'b1;
+                                    reservation_valid <=
+                                        !EXTERNAL_EXCLUSIVE_MONITOR;
                                     amo_state         <= AMO_DONE;
                                 end else begin
                                     reservation_valid <= 1'b0;
@@ -2085,6 +2108,7 @@ C_M_AXI_DATA_WIDTH/8
             assign commit_id_o = (amo_state == AMO_DONE) ? amo_completion_commit_id : wb_commit_id;
         end else begin : gen_no_atomic_path
             assign atomic_lock_active = 1'b0;
+            assign atomic_atop = `AMO_OP_NONE;
             assign atomic_busy = 1'b0;
             assign atomic_stall = 1'b0;
 

@@ -29,6 +29,7 @@
 // 参数只选择已有功能块；未启用功能由 generate 隔离，基础模式不会增加逻辑
 // 高扇出控制信号以窄有效状态跨模块传递，减少长组合路径并保持流水级行为清晰
 module core_top #(
+    parameter int unsigned HART_ID      = 0,
     parameter bit ENABLE_RV64            = 1'b0,
     parameter int PIPELINE_STAGES        = 5,
     parameter bit ENABLE_ZBA             = 1'b0,
@@ -37,6 +38,7 @@ module core_top #(
     parameter bit ENABLE_ZBC             = 1'b0,
     parameter bit ENABLE_C               = 1'b0,
     parameter bit ENABLE_A               = 1'b0,
+    parameter bit EXTERNAL_EXCLUSIVE_MONITOR = 1'b0,
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
     parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
     // 固定一拍 DTCM 完成预测仅在 M1 直达本地存储器时有效
@@ -133,6 +135,7 @@ module core_top #(
     output wire [2:0]                       M1_AXI_AWSIZE,
     output wire [1:0]                       M1_AXI_AWBURST,
     output wire                             M1_AXI_AWLOCK,
+    output wire [`AMO_OP_WIDTH-1:0]         M1_AXI_AWATOP,
     output wire [3:0]                       M1_AXI_AWCACHE,
     output wire [2:0]                       M1_AXI_AWPROT,
     output wire [3:0]                       M1_AXI_AWQOS,
@@ -153,6 +156,7 @@ module core_top #(
     output wire [2:0]                       M1_AXI_ARSIZE,
     output wire [1:0]                       M1_AXI_ARBURST,
     output wire                             M1_AXI_ARLOCK,
+    output wire [`AMO_OP_WIDTH-1:0]         M1_AXI_ARATOP,
     output wire [3:0]                       M1_AXI_ARCACHE,
     output wire [2:0]                       M1_AXI_ARPROT,
     output wire [3:0]                       M1_AXI_ARQOS,
@@ -760,7 +764,8 @@ module core_top #(
 
     // 实例化 CSR，CSR 读地址复用 dispatch_pipe 保存的 CSR 执行地址
     csr #(
-        .ENABLE_RV64(ENABLE_RV64)
+        .ENABLE_RV64(ENABLE_RV64),
+        .HART_ID    (HART_ID)
     ) u_csr (
         .clk              (clk),
         .rst_n            (rst_n),
@@ -1092,6 +1097,7 @@ module core_top #(
         .ENABLE_ZBC            (ENABLE_ZBC),
         .ENABLE_C              (ENABLE_C),
         .ENABLE_A              (ENABLE_A),
+        .EXTERNAL_EXCLUSIVE_MONITOR(EXTERNAL_EXCLUSIVE_MONITOR),
         .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
         .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
         .ENABLE_DTCM_LOAD_LOOKAHEAD(ENABLE_DTCM_LOAD_LOOKAHEAD),
@@ -1339,6 +1345,7 @@ module core_top #(
         .M_AXI_AWSIZE      (M1_AXI_AWSIZE),
         .M_AXI_AWBURST     (M1_AXI_AWBURST),
         .M_AXI_AWLOCK      (M1_AXI_AWLOCK),
+        .M_AXI_AWATOP      (M1_AXI_AWATOP),
         .M_AXI_AWCACHE     (M1_AXI_AWCACHE),
         .M_AXI_AWPROT      (M1_AXI_AWPROT),
         .M_AXI_AWQOS       (M1_AXI_AWQOS),
@@ -1359,6 +1366,7 @@ module core_top #(
         .M_AXI_ARSIZE      (M1_AXI_ARSIZE),
         .M_AXI_ARBURST     (M1_AXI_ARBURST),
         .M_AXI_ARLOCK      (M1_AXI_ARLOCK),
+        .M_AXI_ARATOP      (M1_AXI_ARATOP),
         .M_AXI_ARCACHE     (M1_AXI_ARCACHE),
         .M_AXI_ARPROT      (M1_AXI_ARPROT),
         .M_AXI_ARQOS       (M1_AXI_ARQOS),

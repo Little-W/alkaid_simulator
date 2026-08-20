@@ -27,7 +27,10 @@
 
 // 核心本地中断控制模块
 module clint #(
-    parameter int PIPELINE_STAGES = 5
+    parameter int PIPELINE_STAGES = 5,
+    parameter int HART_COUNT = 1,
+    parameter int HART_INDEX = 0,
+    parameter bit MMIO_OWNER = 1'b1
 ) (
 
     input wire clk,
@@ -57,6 +60,12 @@ module clint #(
 
     // === 外部中断输入 ===
     input wire ext_int_req_i,
+    // A non-owner trap controller receives its hart-local timer/software
+    // interrupts from the one shared CLINT MMIO bank.
+    input wire timer_irq_i,
+    input wire soft_irq_i,
+    output wire [HART_COUNT-1:0] timer_irq_vec_o,
+    output wire [HART_COUNT-1:0] soft_irq_vec_o,
 
     // 来自控制单元的刷新和 stall 控制
     input wire [`CU_BUS_WIDTH-1:0] stall_flag_i,
@@ -199,8 +208,13 @@ module clint #(
     wire MSIE = csr_mie[3];  // 机器软件中断使能位
 
     // === 定时器中断和软件中断信号 ===
-    wire timer_irq;
-    wire soft_irq;
+    wire [HART_COUNT-1:0] timer_irq_vec;
+    wire [HART_COUNT-1:0] soft_irq_vec;
+    wire timer_irq = MMIO_OWNER ? timer_irq_vec[HART_INDEX] : timer_irq_i;
+    wire soft_irq = MMIO_OWNER ? soft_irq_vec[HART_INDEX] : soft_irq_i;
+
+    assign timer_irq_vec_o = timer_irq_vec;
+    assign soft_irq_vec_o = soft_irq_vec;
 
     // === 中断请求检测（受csr_mie控制）===
     wire ext_irq_en = ext_int_req_i & MEIE;
@@ -474,11 +488,15 @@ module clint #(
     end
 
 
-    // === clint_swi实例化 ===
+    // The owner connects this instance to the fabric.  A non-owner controller
+    // receives tied-off AXI inputs at the SoC level and uses timer_irq_i and
+    // soft_irq_i, while retaining the historical u_clint_swi hierarchy used
+    // by directed coverage probes.
     clint_swi #(
         .C_S_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
         .C_S_AXI_DATA_WIDTH(`CLINT_AXI_DATA_WIDTH),
-        .C_S_AXI_ADDR_WIDTH(`CLINT_AXI_ADDR_WIDTH)
+        .C_S_AXI_ADDR_WIDTH(`CLINT_AXI_ADDR_WIDTH),
+        .HART_COUNT        (HART_COUNT)
     ) u_clint_swi (
         .S_AXI_ACLK   (clk),
         .S_AXI_ARESETN(rst_n),
@@ -519,8 +537,15 @@ module clint #(
         .S_AXI_RLAST  (S_AXI_RLAST),
         .S_AXI_RVALID (S_AXI_RVALID),
         .S_AXI_RREADY (S_AXI_RREADY),
-        .timer_irq    (timer_irq),
-        .soft_irq     (soft_irq)
+        .timer_irq    (timer_irq_vec),
+        .soft_irq     (soft_irq_vec)
     );
+
+    initial begin
+        if ((HART_COUNT < 1) || (HART_INDEX < 0) ||
+            (HART_INDEX >= HART_COUNT)) begin
+            $fatal(1, "invalid CLINT hart configuration");
+        end
+    end
 
 endmodule
