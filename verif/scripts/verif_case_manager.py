@@ -33,6 +33,7 @@ PYTHON_BACKEND_SCRIPTS = {
     "program_regress": "verif/scripts/program_regress.py",
     "riscv_dv": "verif/scripts/riscv_dv_regress.py",
     "rtl_case": "verif/scripts/rtl_case_runner.py",
+    "system_case": "verif/scripts/system_case_runner.py",
 }
 
 

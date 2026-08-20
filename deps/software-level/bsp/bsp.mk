@@ -41,6 +41,9 @@ CFLAGS += -ffunction-sections -fdata-sections -fno-builtin-printf -fno-builtin-m
 # CFLAGS += -O0
 # CFLAGS += -DSIMULATION_XLSPIKE
 CFLAGS += -DSDK_BANNER=1
+ALKAID_HART_COUNT ?= 1
+CFLAGS += -DALKAID_HART_COUNT=$(ALKAID_HART_COUNT)
+LDFLAGS += -Wl,--defsym=__alkaid_hart_count=$(ALKAID_HART_COUNT)
 
 # 禁用工具链自带的启动文件和标准库
 LDFLAGS += -nostartfiles -nostdlib -T $(LINKER_SCRIPT)

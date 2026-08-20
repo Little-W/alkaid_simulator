@@ -8,7 +8,26 @@ _start:
 	.option  norelax
 	la       gp, __global_pointer$ // 加载全局指针寄存器
 	.option  pop
-	la       sp, _sp // 初始化堆栈指针
+	// 复位后通用寄存器值未定义。C ABI 要求被调函数保存 s0-s11，若在
+	// 第一次 C 调用前不初始化，它们会把 X 值压栈并在返回时提交到架构态。
+	// 两个 hart 都先建立确定的 callee-saved 上下文，避免启动流程传播 X。
+	mv       s0, zero
+	mv       s1, zero
+	mv       s2, zero
+	mv       s3, zero
+	mv       s4, zero
+	mv       s5, zero
+	mv       s6, zero
+	mv       s7, zero
+	mv       s8, zero
+	mv       s9, zero
+	mv       s10, zero
+	mv       s11, zero
+	csrr     t0, mhartid
+#if defined(ALKAID_HART_COUNT) && (ALKAID_HART_COUNT > 1)
+	bnez     t0, .Lsecondary_start
+#endif
+	la       sp, __stack_top_hart0 // core0 启动栈
 #ifdef SIMULATION
 	csrrwi   x0, sstatus, 0x0 // 清除仿真结果标志
 #endif
@@ -48,6 +67,11 @@ bss_clear_end:
 	call     SystemInit
 #endif
 
+#if defined(ALKAID_HART_COUNT) && (ALKAID_HART_COUNT > 1)
+	// core0 在 BSS 和平台初始化完成后发布启动代际。
+	call     alkaid_amp_primary_init
+#endif
+
 	li       a0, 0 // main函数参数a0 = 0
 	li       a1, 0 // main函数参数a1 = 0
 #ifdef RTOS_RTTHREAD
@@ -59,3 +83,28 @@ bss_clear_end:
 
 loop:
 	j        loop // 死循环，防止main返回
+
+#if defined(ALKAID_HART_COUNT) && (ALKAID_HART_COUNT > 1)
+.Lsecondary_start:
+	// 当前实现支持 hart0/hart1；额外 hart 停在安全循环。
+	li       t1, 1
+	bne      t0, t1, .Lsecondary_park
+	la       sp, __stack_top_hart1
+	andi     sp, sp, -16
+	la       t1, alkaid_amp_boot_ready
+	li       t2, 0x414d5030
+.Lsecondary_wait_primary:
+	lw       t3, 0(t1)
+	bne      t3, t2, .Lsecondary_wait_primary
+	fence    r, rw
+#ifdef RTOS_RTTHREAD
+	la       t1, SW_handler
+#else
+	la       t1, trap_entry
+#endif
+	csrw     mtvec, t1
+	mv       a0, t0
+	call     alkaid_secondary_entry
+.Lsecondary_park:
+	j        .Lsecondary_park
+#endif

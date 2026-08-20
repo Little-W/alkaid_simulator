@@ -2,191 +2,170 @@
 #define CLINT_H
 
 #ifdef __cplusplus
-extern "C"
-{
+extern "C" {
 #endif
 
-#include "platform.h"
+#include "csr_features.h"
+#include "sys_defs.h"
 
-    typedef struct
-    {
-        __IOM uint32_t MSIP;              /*!< Offset: 0x000 (R/W)  System Timer SW interrupt Register */
-        __IOM uint32_t RESERVED0[0xFFF];  /*!< Offset: 0x008 - 0x3FFC Reserved */
-        __IOM uint64_t MTIMECMP;          /*!< Offset: 0x4000 (R/W)  System Timer compare Value 64bits Register */
-        __IOM uint32_t RESERVED1[0x1FFC]; /*!< Offset: 0x4008 - 0xBFF4 Reserved */
-        __IOM uint64_t MTIME;             /*!< Offset: 0xBFF8 (R/W)  System Timer load Value 64bits Register */
-    } CLINT_Type;
+#define CLINT_MSIP_OFFSET       0x0000UL
+#define CLINT_MTIMECMP_OFFSET   0x4000UL
+#define CLINT_MTIME_OFFSET      0xBFF8UL
+#define CLINT_MSIP_STRIDE       4UL
+#define CLINT_MTIMECMP_STRIDE   8UL
+#define CLINT_MSIP_MSIP_MSK     1UL
+#define CLINT_MTIMER_MSK        0xFFFFFFFFFFFFFFFFULL
+#define CLINT_MTIMECMP_MSK     0xFFFFFFFFFFFFFFFFULL
+#define CLINT_MSIP_MSK          0xFFFFFFFFUL
 
-// Timer control and status register definitions
-#define CLINT_MSIP_MSIP_POS 0U                           // Systick timer MSIP: MSIP bit position
-#define CLINT_MSIP_MSIP_MSK (1UL << CLINT_MSIP_MSIP_POS) // Systick timer MSIP: MSIP mask
+#define CLINT_REG32(offset) \
+    (*(volatile uint32_t *)(uintptr_t)(ALKAID_CLINT_BASE + (offset)))
 
-#define CLINT_MTIMER_MSK (0xFFFFFFFFFFFFFFFFULL)    // Systick timer MTIMER value mask
-#define CLINT_MTIMERCMP_MSK (0xFFFFFFFFFFFFFFFFULL) // Systick timer MTIMERCMP value mask
-#define CLINT_MSIP_MSK (0xFFFFFFFFUL)               // Systick timer MSIP value mask
+__STATIC_FORCEINLINE uint32_t CLINT_GetHartId(void)
+{
+    return (uint32_t)__RV_CSR_READ(CSR_MHARTID);
+}
 
-// System timer memory mapping of device
-#define CLINT ((CLINT_Type *)ALKAID_CLINT_BASE) // Systick configuration struct
+__STATIC_FORCEINLINE uint64_t CLINT_Read64(uintptr_t offset)
+{
+    uint32_t high0;
+    uint32_t low;
+    uint32_t high;
 
-    __STATIC_FORCEINLINE void CLINT_SetLoadValue(uint64_t value)
-    {
-        CLINT->MTIME = value;
-    }
+    do {
+        high0 = CLINT_REG32(offset + 4UL);
+        low = CLINT_REG32(offset);
+        high = CLINT_REG32(offset + 4UL);
+    } while (high0 != high);
+    return ((uint64_t)high << 32) | low;
+}
 
-    /**
-     * \brief  Get system timer load value
-     * \details
-     * This function get the system timer current value in MTIMER register.
-     * \return  current value(64bit) of system timer MTIMER register.
-     * \remarks
-     * - Load value is 64bits wide.
-     * - \ref CLINT_SetLoadValue
-     */
-    __STATIC_FORCEINLINE uint64_t CLINT_GetLoadValue(void)
-    {
-        return CLINT->MTIME;
-    }
+__STATIC_FORCEINLINE void CLINT_Write64(uintptr_t offset, uint64_t value)
+{
+    CLINT_REG32(offset) = (uint32_t)value;
+    CLINT_REG32(offset + 4UL) = (uint32_t)(value >> 32);
+}
 
-    /**
-     * \brief  Set system timer compare value
-     * \details
-     * This function set the system Timer compare value in MTIMERCMP register.
-     * \param [in]  value   compare value to set system timer MTIMERCMP register.
-     * \remarks
-     * - Compare value is 64bits wide.
-     * - If compare value is larger than current value timer interrupt generate.
-     * - Modify the load value or compare value less to clear the interrupt.
-     * - \ref CLINT_GetCompareValue
-     */
-    __STATIC_FORCEINLINE void CLINT_SetCompareValue(uint64_t value)
-    {
-        CLINT->MTIMECMP = value;
-    }
+__STATIC_FORCEINLINE uintptr_t CLINT_MtimecmpOffset(uint32_t hart_id)
+{
+    return CLINT_MTIMECMP_OFFSET + (uintptr_t)hart_id * CLINT_MTIMECMP_STRIDE;
+}
 
-    /**
-     * \brief  Get system timer compare value
-     * \details
-     * This function get the system timer compare value in MTIMERCMP register.
-     * \return  compare value of system timer MTIMERCMP register.
-     * \remarks
-     * - Compare value is 64bits wide.
-     * - \ref CLINT_SetCompareValue
-     */
-    __STATIC_FORCEINLINE uint64_t CLINT_GetCompareValue(void)
-    {
-        return CLINT->MTIMECMP;
-    }
+__STATIC_FORCEINLINE uintptr_t CLINT_MsipOffset(uint32_t hart_id)
+{
+    return CLINT_MSIP_OFFSET + (uintptr_t)hart_id * CLINT_MSIP_STRIDE;
+}
 
-    /**
-     * \brief  Trigger or set software interrupt via system timer
-     * \details
-     * This function set the system timer MSIP bit in MSIP register.
-     * \remarks
-     * - Set system timer MSIP bit and generate a SW interrupt.
-     * - \ref CLINT_ClearSWIRQ
-     * - \ref CLINT_GetMsipValue
-     */
-    __STATIC_FORCEINLINE void CLINT_SetSWIRQ(void)
-    {
-        CLINT->MSIP |= CLINT_MSIP_MSIP_MSK;
-    }
+__STATIC_FORCEINLINE void CLINT_SetLoadValue(uint64_t value)
+{
+    CLINT_Write64(CLINT_MTIME_OFFSET, value);
+}
 
-    /**
-     * \brief  Clear system timer software interrupt pending request
-     * \details
-     * This function clear the system timer MSIP bit in MSIP register.
-     * \remarks
-     * - Clear system timer MSIP bit in MSIP register to clear the software interrupt pending.
-     * - \ref CLINT_SetSWIRQ
-     * - \ref CLINT_GetMsipValue
-     */
-    __STATIC_FORCEINLINE void CLINT_ClearSWIRQ(void)
-    {
-        CLINT->MSIP &= ~CLINT_MSIP_MSIP_MSK;
-    }
+__STATIC_FORCEINLINE uint64_t CLINT_GetLoadValue(void)
+{
+    return CLINT_Read64(CLINT_MTIME_OFFSET);
+}
 
-    /**
-     * \brief  Get system timer MSIP register value
-     * \details
-     * This function get the system timer MSIP register value.
-     * \return    Value of Timer MSIP register.
-     * \remarks
-     * - Bit0 is SW interrupt flag.
-     *   Bit0 is 1 then SW interrupt set. Bit0 is 0 then SW interrupt clear.
-     * - \ref CLINT_SetSWIRQ
-     * - \ref CLINT_ClearSWIRQ
-     */
-    __STATIC_FORCEINLINE uint32_t CLINT_GetMsipValue(void)
-    {
-        return (uint32_t)(CLINT->MSIP & CLINT_MSIP_MSK);
-    }
+__STATIC_FORCEINLINE void CLINT_SetCompareValueForHart(uint32_t hart_id,
+                                                       uint64_t value)
+{
+    uintptr_t offset = CLINT_MtimecmpOffset(hart_id);
 
-    /**
-     * \brief  Set system timer MSIP register value
-     * \details
-     * This function set the system timer MSIP register value.
-     * \param [in]  msip   value to set MSIP register
-     */
-    __STATIC_FORCEINLINE void CLINT_SetMsipValue(uint32_t msip)
-    {
-        CLINT->MSIP = (msip & CLINT_MSIP_MSK);
-    }
+    /* Avoid a transient compare match while RV32 updates two words. */
+    CLINT_REG32(offset + 4UL) = 0xFFFFFFFFUL;
+    CLINT_REG32(offset) = (uint32_t)value;
+    CLINT_REG32(offset + 4UL) = (uint32_t)(value >> 32);
+}
 
-    /**
-     * \brief   System Tick Configuration
-     * \details Initializes the System Timer and its non-vector interrupt, and starts the System Tick Timer.
-     *
-     *  In our default implementation, the timer counter will be set to zero, and it will start a timer compare non-vector interrupt
-     *  when it matchs the ticks user set, during the timer interrupt user should reload the system tick using \ref SysTick_Reload function
-     *  or similar function written by user, so it can produce period timer interrupt.
-     * \param [in]  ticks  Number of ticks between two interrupts.
-     * \return          0  Function succeeded.
-     * \return          1  Function failed.
-     * \sa
-     * - \ref CLINT_SetCompareValue; CLINT_SetLoadValue
-     */
-    __STATIC_INLINE uint32_t SysTick_Config(uint64_t ticks)
-    {
+__STATIC_FORCEINLINE uint64_t CLINT_GetCompareValueForHart(uint32_t hart_id)
+{
+    return CLINT_Read64(CLINT_MtimecmpOffset(hart_id));
+}
+
+__STATIC_FORCEINLINE void CLINT_SetCompareValue(uint64_t value)
+{
+    CLINT_SetCompareValueForHart(CLINT_GetHartId(), value);
+}
+
+__STATIC_FORCEINLINE uint64_t CLINT_GetCompareValue(void)
+{
+    return CLINT_GetCompareValueForHart(CLINT_GetHartId());
+}
+
+__STATIC_FORCEINLINE void CLINT_SetMsipValueForHart(uint32_t hart_id,
+                                                    uint32_t msip)
+{
+    CLINT_REG32(CLINT_MsipOffset(hart_id)) = msip & CLINT_MSIP_MSK;
+}
+
+__STATIC_FORCEINLINE uint32_t CLINT_GetMsipValueForHart(uint32_t hart_id)
+{
+    return CLINT_REG32(CLINT_MsipOffset(hart_id)) & CLINT_MSIP_MSK;
+}
+
+__STATIC_FORCEINLINE void CLINT_SetSWIRQForHart(uint32_t hart_id)
+{
+    CLINT_SetMsipValueForHart(hart_id, CLINT_MSIP_MSIP_MSK);
+}
+
+__STATIC_FORCEINLINE void CLINT_ClearSWIRQForHart(uint32_t hart_id)
+{
+    CLINT_SetMsipValueForHart(hart_id, 0U);
+}
+
+__STATIC_FORCEINLINE void CLINT_SetSWIRQ(void)
+{
+    CLINT_SetSWIRQForHart(CLINT_GetHartId());
+}
+
+__STATIC_FORCEINLINE void CLINT_ClearSWIRQ(void)
+{
+    CLINT_ClearSWIRQForHart(CLINT_GetHartId());
+}
+
+__STATIC_FORCEINLINE uint32_t CLINT_GetMsipValue(void)
+{
+    return CLINT_GetMsipValueForHart(CLINT_GetHartId());
+}
+
+__STATIC_FORCEINLINE void CLINT_SetMsipValue(uint32_t msip)
+{
+    CLINT_SetMsipValueForHart(CLINT_GetHartId(), msip);
+}
+
+__STATIC_INLINE uint32_t SysTick_ConfigForHart(uint32_t hart_id, uint64_t ticks)
+{
+    CLINT_SetCompareValueForHart(hart_id, CLINT_GetLoadValue() + ticks);
+    __enable_timer_irq();
+    return 0UL;
+}
+
+__STATIC_INLINE uint32_t SysTick_Config(uint64_t ticks)
+{
+    return SysTick_ConfigForHart(CLINT_GetHartId(), ticks);
+}
+
+__STATIC_FORCEINLINE uint32_t SysTick_ReloadForHart(uint32_t hart_id,
+                                                    uint64_t ticks)
+{
+    uint64_t current = CLINT_GetLoadValue();
+    uint64_t reload = current + ticks;
+
+    if (reload <= current) {
         CLINT_SetLoadValue(0);
-        CLINT_SetCompareValue(ticks);
-        __enable_timer_irq();
-        return (0UL);
+        reload = ticks;
     }
+    CLINT_SetCompareValueForHart(hart_id, reload);
+    return 0UL;
+}
 
-    /**
-     * \brief   System Tick Reload
-     * \details Reload the System Timer Tick when the MTIMECMP reached TIME value
-     *
-     * \param [in]  ticks  Number of ticks between two interrupts.
-     * \return          0  Function succeeded.
-     * \return          1  Function failed.
-     * \sa
-     * - \ref CLINT_SetCompareValue
-     * - \ref CLINT_SetLoadValue
-     */
-    __STATIC_FORCEINLINE uint32_t SysTick_Reload(uint64_t ticks)
-    {
-        uint64_t cur_ticks = CLINT->MTIME;
-        uint64_t reload_ticks = ticks + cur_ticks;
-
-        if (__USUALLY(reload_ticks > cur_ticks))
-        {
-            CLINT->MTIMECMP = reload_ticks;
-        }
-        else
-        {
-            /* When added the ticks value, then the MTIMERCMP < TIMER,
-             * which means the MTIMERCMP is overflowed,
-             * so we need to reset the counter to zero */
-            CLINT->MTIME = 0;
-            CLINT->MTIMECMP = ticks;
-        }
-
-        return (0UL);
-    }
+__STATIC_FORCEINLINE uint32_t SysTick_Reload(uint64_t ticks)
+{
+    return SysTick_ReloadForHart(CLINT_GetHartId(), ticks);
+}
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif // CLINT_H
+#endif

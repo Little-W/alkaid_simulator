@@ -12,6 +12,8 @@ MEMORY
 SECTIONS
 {
    __stack_size = DEFINED(__stack_size) ? __stack_size : 16K;
+   __hart_count = DEFINED(__alkaid_hart_count) ? __alkaid_hart_count : 1;
+   __secondary_stack_size = (__hart_count > 1) ? 8K : 0;
 
   .init           :
   {
@@ -166,10 +168,15 @@ SECTIONS
   .stack (NOLOAD) :
   {
     . = ALIGN(16);
+    PROVIDE( __stack_bottom_hart1 = . );
+    . = . + __secondary_stack_size;
+    PROVIDE( __stack_top_hart1 = . );
     PROVIDE( __stack_bottom = . );
+    PROVIDE( __stack_bottom_hart0 = . );
     . = . + __stack_size;
     PROVIDE( _sp = . );
     __stack_top = .;
+    PROVIDE( __stack_top_hart0 = . );
     PROVIDE( __rt_rvstack = . );
   } >dtcm AT>dtcm
 

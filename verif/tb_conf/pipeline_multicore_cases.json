@@ -1,0 +1,39 @@
+{
+  "schema": "alkaid.verification-case-registry.v1",
+  "suite": "multicore",
+  "description": "双核启动、原子一致性、RT-Thread SMP 与多线程性能系统验证。",
+  "default_profiles": [5],
+  "diagnostic_vdbs_only": true,
+  "execution_notes": [
+    "所有用例通过 verif_case_manager.py 从本配置登记和运行，不依赖一次性 shell 脚本。",
+    "BSP 系统用例在隔离构建目录内编译程序，并调用统一 system_case_runner.py 运行完整 SoC 仿真。"
+  ],
+  "cases": [
+    {
+      "id": "system/multicore/amp_dual_hart",
+      "category": "system.multicore",
+      "description": "core0 启动 core1，并发验证跨 hart LR/SC、AMO、锁保护共享计数与结果回收。",
+      "profiles": [5],
+      "backend": {
+        "type": "system_case",
+        "args": [
+          "bsp-run",
+          "--build-root",
+          "{build_root}",
+          "--pipeline-stages",
+          "{profile}",
+          "--feature-set",
+          "dual_rv32_full",
+          "--bsp-source-dir",
+          "verif/programs/multicore",
+          "--bsp-hart-count",
+          "2",
+          "--run-name",
+          "amp_dual_hart",
+          "--timeout-seconds",
+          "180"
+        ]
+      }
+    }
+  ]
+}

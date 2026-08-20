@@ -9,6 +9,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 from typing import Any
 
@@ -26,6 +27,17 @@ from rtl_case_runner import (
 
 
 DEFAULT_CONFIG = ROOT / "verif" / "tb_conf" / "system_case.json"
+BSP_DIR = ROOT / "deps" / "software-level" / "bsp"
+BSP_MAKEFILE = BSP_DIR / "bsp.mk"
+RISCV_NM = (
+    ROOT
+    / "deps"
+    / "software-level"
+    / "bin"
+    / "gcc_open"
+    / "bin"
+    / "riscv64-unknown-elf-nm"
+)
 RUN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 HEX_RE = re.compile(r"^(?:0x)?[0-9a-fA-F]+$")
 ASSERTION_FAILURE_RE = re.compile(
@@ -42,13 +54,13 @@ class SystemCaseError(RuntimeError):
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("validate", "compile", "run"))
+    parser.add_argument("action", choices=("validate", "compile", "run", "bsp-run"))
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--build-root", type=Path, required=True)
     parser.add_argument("--pipeline-stages", type=int, choices=(3, 4, 5), required=True)
     parser.add_argument(
         "--feature-set",
-        choices=("base", "bitmanip", "rv32_full", "rv64_full", "rv32_misaligned"),
+        choices=("base", "bitmanip", "rv32_full", "dual_rv32_full", "rv64_full", "rv32_misaligned"),
         default="base",
     )
     parser.add_argument("--precompiled", action="store_true")
@@ -58,6 +70,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--focus", default="alkaid_core_system_test")
     parser.add_argument("--timeout-seconds", type=int, default=180)
     parser.add_argument("--debug-arg", action="append", default=[])
+    parser.add_argument(
+        "--bsp-source-dir",
+        type=Path,
+        help="bsp-run 使用的仓库内裸机程序源码目录",
+    )
+    parser.add_argument(
+        "--bsp-hart-count",
+        type=int,
+        choices=(1, 2),
+        default=1,
+        help="bsp-run 编译的 hart 数量",
+    )
     return parser.parse_args()
 
 
@@ -283,6 +307,78 @@ def run_system(args: argparse.Namespace, config: dict[str, Any], config_path: Pa
     return test_vdb
 
 
+def build_bsp_program(args: argparse.Namespace) -> tuple[Path, str]:
+    """通过仓库 BSP Makefile 构建配置登记的裸机系统程序。"""
+
+    if args.bsp_source_dir is None:
+        raise SystemCaseError("bsp-run 必须提供 --bsp-source-dir")
+    source_dir = args.bsp_source_dir.resolve()
+    try:
+        source_dir.relative_to(ROOT)
+    except ValueError as error:
+        raise SystemCaseError(f"BSP 程序目录必须位于仓库内: {source_dir}") from error
+    if not source_dir.is_dir():
+        raise SystemCaseError(f"BSP 程序目录不存在: {source_dir}")
+    if not any(source_dir.glob("*.c")) and not any(source_dir.glob("*.S")):
+        raise SystemCaseError(f"BSP 程序目录没有 C 或汇编源码: {source_dir}")
+    if args.bsp_hart_count > 1 and args.feature_set != "dual_rv32_full":
+        raise SystemCaseError("双 hart BSP 必须使用 dual_rv32_full 功能集合")
+
+    feature_make_vars = {
+        "base": (),
+        "bitmanip": ("ENABLE_ZBA=1", "ENABLE_ZBB=1", "ENABLE_ZBS=1", "ENABLE_ZBC=1"),
+        "rv32_full": (
+            "ENABLE_A=1", "ENABLE_C=1", "ENABLE_ZBA=1", "ENABLE_ZBB=1",
+            "ENABLE_ZBS=1", "ENABLE_ZBC=1",
+        ),
+        "dual_rv32_full": (
+            "ENABLE_A=1", "ENABLE_C=1", "ENABLE_ZBA=1", "ENABLE_ZBB=1",
+            "ENABLE_ZBS=1", "ENABLE_ZBC=1",
+        ),
+    }
+    if args.feature_set not in feature_make_vars:
+        raise SystemCaseError(
+            f"bsp-run 暂不支持功能集合 {args.feature_set}; 仅支持 RV32 BSP"
+        )
+
+    program_build = args.build_root.resolve() / "program"
+    program_build.mkdir(parents=True, exist_ok=True)
+    elf = program_build / "main.elf"
+    command = [
+        "make",
+        "-B",
+        "-f",
+        str(BSP_MAKEFILE),
+        f"SIM_ROOT_DIR={ROOT}",
+        f"BSP_DIR={BSP_DIR}",
+        f"C_SRC_DIR={source_dir}",
+        f"BUILD_DIR={program_build}",
+        f"TARGET={elf}",
+        f"ALKAID_HART_COUNT={args.bsp_hart_count}",
+        *feature_make_vars[args.feature_set],
+    ]
+    run_command(command, cwd=ROOT, log_path=program_build / "build.log")
+    if not elf.is_file():
+        raise SystemCaseError(f"BSP 构建未生成 ELF: {elf}")
+    nm_result = subprocess.run(
+        [str(RISCV_NM), "-n", str(elf)],
+        cwd=ROOT,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+    )
+    (program_build / "nm.log").write_text(nm_result.stdout, encoding="utf-8")
+    if nm_result.returncode != 0:
+        raise SystemCaseError(f"无法读取 BSP ELF 符号: {program_build / 'nm.log'}")
+    tohost_match = re.search(
+        r"^([0-9a-fA-F]+)\s+[A-Za-z]\s+tohost$", nm_result.stdout, re.MULTILINE
+    )
+    if tohost_match is None:
+        raise SystemCaseError(f"BSP ELF 缺少 tohost 符号: {elf}")
+    return program_build / "main", tohost_match.group(1)
+
+
 def main() -> int:
     args = parse_args()
     config_path = args.config.resolve()
@@ -315,6 +411,13 @@ def main() -> int:
                 feature_set=args.feature_set,
             )
             print(f"PASS: system compile p{args.pipeline_stages} feature={args.feature_set}")
+        elif args.action == "bsp-run":
+            args.image_prefix, args.tohost = build_bsp_program(args)
+            vdb = run_system(args, config, config_path)
+            print(
+                f"PASS: BSP system run p{args.pipeline_stages} "
+                f"harts={args.bsp_hart_count} vdb={vdb}"
+            )
         else:
             vdb = run_system(args, config, config_path)
             print(f"PASS: system run p{args.pipeline_stages} vdb={vdb}")
