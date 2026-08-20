@@ -97,6 +97,11 @@ SW_handler:
     STORE x30, 30 * REGBYTES(sp)
     STORE x31, 31 * REGBYTES(sp)
 #endif
+#ifdef RT_USING_SMP
+    /* SMP returns through rt_hw_context_switch_exit, which consumes slot 0. */
+    csrr  t0, mepc
+    STORE t0, 0 * REGBYTES(sp)
+#endif
     /* switch to interrupt stack */
     csrrw sp,mscratch,sp
     /* interrupt handle */
@@ -108,6 +113,11 @@ SW_handler:
     /* switch to from thread stack */
     csrrw sp,mscratch,sp
 
+#ifdef RT_USING_SMP
+    mv    a0, sp
+    call  rt_scheduler_do_irq_switch
+    tail  rt_hw_context_switch_exit
+#else
     /* Determine whether to trigger scheduling at the interrupt function */
     la    t0, rt_thread_switch_interrupt_flag
     lw    t2, 0(t0)
@@ -130,6 +140,7 @@ SW_handler:
     csrw  mepc, a0
 
 1:
+#endif
     LOAD  x1,   1 * REGBYTES(sp)
 
     /* Set the mode after MRET */
@@ -310,7 +321,7 @@ trap_entry:
     /* switch interrupt stack of current cpu */
     la    sp, __stack_start__
     addi  t1, t0, 1
-    li    t2, __STACKSIZE__
+    la    t2, __STACKSIZE__
     mul   t1, t1, t2
     add   sp, sp, t1 /* sp = (cpuid + 1) * __STACKSIZE__ + __stack_start__ */
 #endif

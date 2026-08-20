@@ -22,6 +22,11 @@ Original Author: Shay Gal-on
 */
 #include "coremark.h"
 #include <rtthread.h>
+#ifdef ALKAID_RTTHREAD_SMP_COREMARK
+volatile ee_s32 alkaid_coremark_total_errors = -1;
+volatile CORE_TICKS alkaid_coremark_total_ticks;
+volatile ee_u32 alkaid_coremark_total_iterations;
+#endif
 /* Function: iterate
         Run the benchmark for a specified number of iterations.
 
@@ -260,7 +265,9 @@ for (i = 0; i < MULTITHREAD; i++)
         results[0].iterations *= 1 + 10 / divisor;
     }
     /* perform actual benchmark */
+#ifndef ALKAID_RTTHREAD_SMP_COREMARK
     gpio_write(GPIO0, 0x00000001,1); // Set GPIO0 pin 0 high to indicate start of benchmark
+#endif
     start_time();
 #if (MULTITHREAD > 1)
     if (default_num_contexts > MULTITHREAD)
@@ -281,7 +288,9 @@ for (i = 0; i < MULTITHREAD; i++)
     iterate(&results[0]);
 #endif
     stop_time();
+#ifndef ALKAID_RTTHREAD_SMP_COREMARK
     gpio_write(GPIO0, 0x00000001,0); // Set GPIO0 pin 0 low to indicate end of benchmark
+#endif
     total_time = get_time();
     /* get a function of the input to report */
     seedcrc = crc16(results[0].seed1, seedcrc);
@@ -354,6 +363,13 @@ for (i = 0; i < MULTITHREAD; i++)
         }
     }
     total_errors += check_data_types();
+#ifdef ALKAID_RTTHREAD_SMP_COREMARK
+    total_errors += (ee_s16)alkaid_coremark_parallel_errors();
+    alkaid_coremark_total_errors = total_errors;
+    alkaid_coremark_total_ticks = total_time;
+    alkaid_coremark_total_iterations =
+        default_num_contexts * results[0].iterations;
+#endif
     /* and report results */
     ee_printf("CoreMark Size    : %lu\n", (long unsigned)results[0].size);
     ee_printf("Total ticks      : %lu\n", (long unsigned)total_time);

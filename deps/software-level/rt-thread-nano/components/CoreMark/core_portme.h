@@ -132,7 +132,11 @@ typedef size_t ee_size_t;
 	MEM_STACK - to allocate the data block on the stack (NYI).
 */
 #ifndef MEM_METHOD
+#ifdef ALKAID_RTTHREAD_SMP_COREMARK
+#define MEM_METHOD MEM_MALLOC
+#else
 #define MEM_METHOD MEM_STATIC
+#endif
 #endif
 
 /* Configuration : MULTITHREAD
@@ -151,10 +155,20 @@ typedef size_t ee_size_t;
 	to fit a particular architecture. 
 */
 #ifndef MULTITHREAD
+#ifdef ALKAID_RTTHREAD_SMP_COREMARK
+#define MULTITHREAD 2
+#else
 #define MULTITHREAD 1
+#endif
 #define USE_PTHREAD 0
 #define USE_FORK 0
 #define USE_SOCKET 0
+#endif
+
+#ifdef ALKAID_RTTHREAD_SMP_COREMARK
+#define PARALLEL_METHOD "RT-Thread SMP"
+#undef MEM_LOCATION
+#define MEM_LOCATION "RT-Thread heap"
 #endif
 
 /* Configuration : MAIN_HAS_NOARGC
@@ -189,12 +203,26 @@ extern ee_u32 default_num_contexts;
 
 typedef struct CORE_PORTABLE_S {
 	ee_u8	portable_id;
+#ifdef ALKAID_RTTHREAD_SMP_COREMARK
+	ee_u8 cpu_id;
+	ee_u8 status;
+	void *thread;
+	void *completion;
+#endif
 } core_portable;
 
 /* target specific init/fini */
 void portable_init(core_portable *p, int *argc, char *argv[]);
 void portable_fini(core_portable *p);
 void rt_fkprintf(const char *fmt, ...);
+
+#ifdef ALKAID_RTTHREAD_SMP_COREMARK
+extern volatile ee_s32 alkaid_coremark_total_errors;
+extern volatile CORE_TICKS alkaid_coremark_total_ticks;
+extern volatile ee_u32 alkaid_coremark_total_iterations;
+ee_u32 alkaid_coremark_seen_cpus(void);
+ee_u32 alkaid_coremark_parallel_errors(void);
+#endif
 
 #if !defined(PROFILE_RUN) && !defined(PERFORMANCE_RUN) && !defined(VALIDATION_RUN)
 #if (TOTAL_DATA_SIZE==1200)

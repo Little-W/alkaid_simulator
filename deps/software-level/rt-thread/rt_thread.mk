@@ -13,13 +13,14 @@ include $(SIM_ROOT_DIR)/make.conf
 
 BUILD_DIR ?= .
 TARGET ?= ${BUILD_DIR}/rtthread.elf
+RTTHREAD_APP ?= smp_smoke
 
 .PHONY: all
 all: $(TARGET)
 
 $(TARGET):
 	@echo "==> Building RT-Thread BSP with scons"
-	@cd $(RTTHREAD_BSP_DIR) && SOFTWARE_TOOLS_DIR=$(SOFTWARE_TOOLS_DIR) BSP_DIR=$(BSP_DIR) RTT_ROOT=$(RT_THREAD_ROOT) scons
+	@cd $(RTTHREAD_BSP_DIR) && SOFTWARE_TOOLS_DIR=$(SOFTWARE_TOOLS_DIR) BSP_DIR=$(BSP_DIR) RTT_ROOT=$(RT_THREAD_ROOT) ALKAID_RTTHREAD_APP=$(RTTHREAD_APP) scons
 	@mkdir -p $(BUILD_DIR)
 	@cp $(RTTHREAD_BSP_DIR)/rtthread.elf $(TARGET)
 	$(OBJCOPY) -O binary $(TARGET) ${BUILD_DIR}/main.bin

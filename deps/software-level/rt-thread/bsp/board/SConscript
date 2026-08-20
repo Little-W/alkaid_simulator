@@ -1,13 +1,15 @@
 # RT-Thread building script for component
 
 from building import *
+import os
+Import('rtconfig')
 
 cwd = GetCurrentDir()
 src = Split('''
 board.c
 trap_gcc.S
 ''')
-CPPPATH = [cwd]
+CPPPATH = [cwd, os.path.join(rtconfig.BSP_DIR, 'include')]
 
 group = DefineGroup('Drivers', src, depend = [''], CPPPATH = CPPPATH)
 
