@@ -226,6 +226,32 @@ class CoveragePolicyTest(unittest.TestCase):
                 metric_results[metric] = result
             waivers.verify_metric_target_scope(metric_results, target)
 
+    def test_partial_line_is_a_waiver_candidate(self) -> None:
+        """部分命中的源码行仍可能含有当前配置不能执行的对象。"""
+
+        with tempfile.TemporaryDirectory() as directory_text:
+            report = Path(directory_text) / "modinfo.txt"
+            report.write_text(
+                "\n".join(
+                    [
+                        "Line Coverage for Module : example_module",
+                        "             Line No.   Total   Covered  Percent",
+                        "TOTAL                        3        2   66.67",
+                        "ALWAYS                      37        3        2   66.67",
+                        "37        1/2     ==>       statement",
+                        "38        1/1                 statement",
+                        "39        0/1     ==>       statement",
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            targets, _ = waivers.read_uncovered_lines(report)
+            self.assertEqual(
+                targets,
+                {("example_module", 37), ("example_module", 39)},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -61,6 +61,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
+        "--verdi-output",
+        type=Path,
+        default=None,
+        help="可选的 Verdi 层级文件；只保留 SoC 实例树，不添加模块定义",
+    )
+    parser.add_argument(
         "--audit-report",
         type=Path,
         default=None,
@@ -319,6 +325,16 @@ def write_output(
     path.write_text("\n".join(lines) + "\n")
 
 
+def write_verdi_output(
+    path: Path,
+    top: str,
+    exclusions: list[tuple[str, Instance]],
+) -> None:
+    """写出只用于 Verdi 浏览的 SoC 实例层级文件。"""
+
+    write_output(path, top, [], exclusions)
+
+
 def write_audit(
     path: Path,
     *,
@@ -372,6 +388,12 @@ def main() -> int:
         owned_module_names(instances, rtl_root),
         exclusions,
     )
+    if args.verdi_output is not None:
+        write_verdi_output(
+            args.verdi_output.resolve(),
+            args.top,
+            exclusions,
+        )
     if args.audit_report is not None:
         write_audit(
             args.audit_report.resolve(),

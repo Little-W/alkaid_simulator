@@ -29,6 +29,7 @@ OWNED_SOC_HIER_GENERATOR = (
 )
 OWNED_SOC_HIER_FILENAME = "owned_soc.cm_hier"
 OWNED_SOC_HIER_AUDIT_FILENAME = "owned_soc_hierarchy.json"
+VERDI_SOC_HIER_FILENAME = "verdi_soc.cm_hier"
 RAW_MULTI_SOC_WAIVER_AUDIT_FILENAME = "raw_multi_soc_waiver_audit.json"
 MERGE_ALL_SOC_TOP = "alkaid_system_tb_top.u_tb.alkaid_soc_top_0"
 PROFILE_SOC_TOP = "alkaid_soc_top"
@@ -102,6 +103,7 @@ def generate_owned_soc_hierarchy(
 
     hierarchy = output / OWNED_SOC_HIER_FILENAME
     audit = output / OWNED_SOC_HIER_AUDIT_FILENAME
+    verdi_hierarchy = output / VERDI_SOC_HIER_FILENAME
     command = [
         sys.executable,
         str(OWNED_SOC_HIER_GENERATOR),
@@ -111,15 +113,21 @@ def generate_owned_soc_hierarchy(
         top,
         "--output",
         str(hierarchy),
+        "--verdi-output",
+        str(verdi_hierarchy),
         "--audit-report",
         str(audit),
     ]
     if require_all_owned_modules:
         command.append("--require-all-owned-modules")
     run(command)
-    if not hierarchy.is_file() or not audit.is_file():
+    if (
+        not hierarchy.is_file()
+        or not verdi_hierarchy.is_file()
+        or not audit.is_file()
+    ):
         raise RuntimeError(
-            "owned SoC hierarchy generator did not create its outputs"
+            "SoC hierarchy generator did not create all required outputs"
         )
     return hierarchy, audit
 
@@ -372,6 +380,7 @@ def main() -> int:
         MERGE_ALL_SOC_TOP if args.mode == "all" else PROFILE_SOC_TOP,
         require_all_owned_modules=args.mode == "all",
     )
+    verdi_hierarchy = output / VERDI_SOC_HIER_FILENAME
 
     # merge_all 根据完整配置覆盖率数据库生成源码与模块定义合并报告，使 p3、p4、p5 以及独立乘法器配置中的语句进入同一个原始代码结果，并且不加载任何排除文件。merge_soc 保留当前配置的片上系统视图，其排除列表只作用于代码覆盖指标，不作用于功能覆盖组。
     report_line = output / "report_line"
@@ -444,6 +453,7 @@ def main() -> int:
         ],
         "merged_database": str(merged_vdb),
         "line_scope": str(hierarchy),
+        "verdi_hierarchy": str(verdi_hierarchy),
         "owned_hierarchy_audit": str(hierarchy_audit),
         "raw_multi_soc_waiver_audit": (
             str(raw_multi_soc_waiver_audit)

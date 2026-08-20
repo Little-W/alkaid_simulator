@@ -28,6 +28,7 @@ PROGRAM_RUNNER = VERIF / "scripts/program_regress.py"
 RISCV_DV_RUNNER = VERIF / "scripts/riscv_dv_regress.py"
 MODULE_MERGER = VERIF / "scripts/merge_module_system_coverage.py"
 PIPELINE_MERGER = VERIF / "scripts/merge_pipeline_coverage.py"
+SOC_HIERARCHY_GENERATOR = VERIF / "scripts/generate_owned_soc_hierarchy.py"
 RUN_VERDI = VERIF / "scripts/run_verdi_cov.sh"
 MODULE_REGISTRY = VERIF / "tb_conf/pipeline_module_cases.json"
 MEMORY_PATH_REGISTRY = VERIF / "tb_conf/memory_path_cases.json"
@@ -1116,51 +1117,87 @@ def run_profiles(
     )
 
 
+def ensure_verdi_hierarchy(
+    vdb: Path,
+    coverage_root: Path,
+    top: str,
+) -> Path:
+    """依据当前 VDB 重新生成只供 Verdi 浏览的 SoC 层级文件。"""
+
+    verdi_hierarchy = coverage_root / "verdi_soc.cm_hier"
+    command = [
+        sys.executable,
+        str(SOC_HIERARCHY_GENERATOR),
+        "--vdb",
+        str(vdb),
+        "--top",
+        top,
+        "--output",
+        str(coverage_root / "owned_soc.cm_hier"),
+        "--verdi-output",
+        str(verdi_hierarchy),
+        "--audit-report",
+        str(coverage_root / "owned_soc_hierarchy.json"),
+    ]
+    subprocess.run(command, cwd=ROOT, check=True)
+    if not verdi_hierarchy.is_file():
+        raise RegressionError(
+            f"Verdi 层级文件未生成: {verdi_hierarchy}"
+        )
+    return verdi_hierarchy
+
+
 def open_verdi(action: str, profile: int, build_root: Path) -> None:
+    # URG 使用一个组合指标表达式；重复传递 -metric 可能只显示最后一项。
     metrics = [
         "-metric",
-        "line",
-        "-metric",
-        "cond",
-        "-metric",
-        "branch",
-        "-metric",
-        "fsm",
-        "-metric",
-        "tgl",
-        "-metric",
-        "assert",
-        "-metric",
-        "group",
+        "line+fsm+cond+tgl+branch+assert+group",
         "-group",
         "ratio",
     ]
     gui_conf = ROOT / "build/verif/verdi_cov/vdCov.conf"
     if action == "merge-all-verdi":
         coverage_root = ROOT / "build/verif/coverage/merge_all"
+        covdir = coverage_root / "pipeline_matrix.vdb"
+        hierarchy = ensure_verdi_hierarchy(
+            covdir,
+            coverage_root,
+            "alkaid_system_tb_top.u_tb.alkaid_soc_top_0",
+        )
         command = [
             str(RUN_VERDI),
             "-cov",
             "-covdir",
-            str(coverage_root / "pipeline_matrix.vdb"),
+            str(covdir),
             *metrics,
             "-guiConf",
             str(gui_conf),
             "-hier",
-            str(coverage_root / "owned_soc.cm_hier"),
+            str(hierarchy),
         ]
     else:
-        coverage_root = build_root / "coverage/module_system"
+        coverage_base = build_root / "coverage"
+        complete_root = coverage_base / "module_system"
+        minimum_root = coverage_base / "module_system_min"
+        # 精简覆盖率回归使用独立目录；显式传入该构建根目录时优先打开
+        # 已完成的精简结果，避免把截图命令指向旧的完整回归结果。
+        coverage_root = (
+            minimum_root
+            if minimum_root.is_dir() and not complete_root.is_dir()
+            else complete_root
+        )
+        covdir = coverage_root / "module_system_union_rv32_single.vdb"
+        hierarchy = ensure_verdi_hierarchy(covdir, coverage_root, "alkaid_soc_top")
         command = [
             str(RUN_VERDI),
             "-cov",
             "-covdir",
-            str(coverage_root / "module_system_union_rv32_single.vdb"),
+            str(covdir),
             *metrics,
             "-guiConf",
             str(gui_conf),
             "-hier",
-            str(coverage_root / "owned_soc.cm_hier"),
+            str(hierarchy),
         ]
         if action in {"merge-soc-verdi", "module-system-coverage-verdi"}:
             command.extend(
