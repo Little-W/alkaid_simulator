@@ -126,10 +126,10 @@ module hdu #(
     // 每个槽位保存一条未完成写回的最小信息，目的寄存器和提交号用于相关性查询
     reg [FIFO_DEPTH-1:0] fifo_valid;
     reg [`REG_ADDR_WIDTH-1:0] fifo_rd_addr [0:FIFO_DEPTH-1];
-    // 分配后只需保存三类冒险条件，不必保存三位 EXU 编码并在 RAW、WAW 和顺序忙碌控制中重复译码
+    // 分配后只保存 AGU 转发所需的 ALU 类别和 WAW 阻塞类别。
+    // CSR/BJP/OTHER 不再建立顺序屏障状态，完整屏障仍由 fifo_valid 覆盖。
     reg [FIFO_DEPTH-1:0] fifo_is_alu;
     reg [FIFO_DEPTH-1:0] fifo_waw_block;
-    reg [FIFO_DEPTH-1:0] fifo_ordered;
 
     // 四项 CAM 记分牌记录尚未完成的写回操作
     // 两张 LUTRAM 分别记录每个源寄存器最近分配的 commit_id，使两个源操作数能够并行查询
@@ -168,7 +168,6 @@ module hdu #(
     reg [`REG_ADDR_WIDTH-1:0] fifo_rd_addr_n [0:FIFO_DEPTH-1];
     reg [FIFO_DEPTH-1:0] fifo_is_alu_n;
     reg [FIFO_DEPTH-1:0] fifo_waw_block_n;
-    reg [FIFO_DEPTH-1:0] fifo_ordered_n;
     reg prev_fifo_push_valid_n;
     reg [`COMMIT_ID_WIDTH-1:0] prev_fifo_push_id_n;
     reg alu_alloc_bank_n;
@@ -230,8 +229,6 @@ module hdu #(
 
     wire is_alu_inst = (ex_info_bus == `EX_INFO_ALU);
     wire is_mul_inst = (ex_info_bus == `EX_INFO_MUL);
-    wire is_csr_inst = (ex_info_bus == `EX_INFO_CSR);
-    wire is_bjp_inst = (ex_info_bus == `EX_INFO_BJP);
 
     // owner_alloc_q 保存已确认但尚未写入 LUTRAM 的分配结果
     // 下一条指令可直接比较该寄存器，取得依赖 commit_id 和有效位
@@ -464,27 +461,9 @@ module hdu #(
         alu_bank_op2;
     assign alu_result_bank_o = alu_alloc_bank;
 
-    wire [FIFO_DEPTH-1:0] ordered_busy_vec;
-    wire [FIFO_DEPTH-1:0] busy_valid_vec;
-    genvar busy_i;
-    // 忙碌向量区分可旁路的 ALU 和必须保持顺序的长操作，用于结构 stall 判断
-    generate
-        for (busy_i = 0; busy_i < FIFO_DEPTH; busy_i = busy_i + 1) begin : busy_vec_gen
-            assign busy_valid_vec[busy_i] =
-                fifo_valid[busy_i] &&
-                !(commit_valid_i && (commit_id_i == busy_i));
-            assign ordered_busy_vec[busy_i] =
-                busy_valid_vec[busy_i] && fifo_ordered[busy_i];
-        end
-    endgenerate
-
     wire alloc_is_alu = (alloc_ex_info_bus_i == `EX_INFO_ALU);
     wire alloc_waw_block = alloc_ex_info_bus_i[1] ||
                            (alloc_ex_info_bus_i == `EX_INFO_BJP);
-    wire alloc_ordered =
-        (alloc_ex_info_bus_i[2] && !alloc_ex_info_bus_i[0]) ||
-        (!alloc_ex_info_bus_i[2] && alloc_ex_info_bus_i[1] &&
-         alloc_ex_info_bus_i[0]);
 
     wire alloc_alu_raw = alloc_valid &&
                          !fifo_full_now &&
@@ -500,7 +479,6 @@ module hdu #(
         fifo_valid_n = fifo_valid;
         fifo_is_alu_n = fifo_is_alu;
         fifo_waw_block_n = fifo_waw_block;
-        fifo_ordered_n = fifo_ordered;
         prev_fifo_push_valid_n = prev_fifo_push_valid;
         prev_fifo_push_id_n = prev_fifo_push_id;
         alu_alloc_bank_n = alu_alloc_bank;
@@ -546,7 +524,6 @@ module hdu #(
             // 将 WAW 阻塞条件合入保存的类别位，可以移除四个目的寄存器地址触发器和一项扫描输入，不改变 RAW 写回来源和地址定义
             fifo_waw_block_n[commit_id_o] =
                 alloc_rd_we_i && alloc_waw_block;
-            fifo_ordered_n[commit_id_o] = alloc_ordered;
         end
 
         if (alloc_valid) begin
@@ -720,12 +697,11 @@ module hdu #(
         end
     endgenerate
 
-    // 每个槽位的分配顺序位随新分配推进，供提交选择器寻找最早完成项
+    // 每个槽位的执行类别与 WAW 状态随新分配推进，供旁路和冲突检查使用
     always_ff @(posedge clk) begin
         prev_fifo_push_id <= prev_fifo_push_id_n;
         fifo_is_alu <= fifo_is_alu_n;
         fifo_waw_block <= fifo_waw_block_n;
-        fifo_ordered <= fifo_ordered_n;
         for (seq_i = 0; seq_i < FIFO_DEPTH; seq_i = seq_i + 1) begin
             fifo_rd_addr[seq_i] <= fifo_rd_addr_n[seq_i];
         end
@@ -741,18 +717,13 @@ module hdu #(
     end
 
     wire scoreboard_busy = |fifo_valid;
-    wire ordered_busy = |ordered_busy_vec;
 
     assign long_inst_atom_lock_o = scoreboard_busy;
-    assign non_alu_busy_o = ordered_busy;
+    assign non_alu_busy_o = 1'b0;
     assign waw_blocked_o = inst_valid_i && waw_hazard_o;
     assign struct_hazard_o = inst_valid_i && rd_we && fifo_full_o;
     assign barrier_hazard_o =
-        inst_valid_i &&
-        ((is_bjp_inst && ordered_busy) ||
-         (full_barrier_i && scoreboard_busy) ||
-         (is_mem_store_i && ordered_busy) ||
-         (is_csr_inst && ordered_busy));
+        inst_valid_i && full_barrier_i && scoreboard_busy;
     assign hazard_blocked_o = raw_hazard_o || waw_blocked_o ||
                               struct_hazard_o || barrier_hazard_o;
     assign stage3_arch_live_o = {(1 << `COMMIT_ID_WIDTH){1'b0}};
@@ -922,7 +893,6 @@ module hdu_stage3_compact (
     localparam int FIFO_DEPTH = (1 << `COMMIT_ID_WIDTH);
     reg [FIFO_DEPTH-1:0] slot_valid;
     reg [`REG_ADDR_WIDTH-1:0] slot_rd_addr [0:FIFO_DEPTH-1];
-    reg [FIFO_DEPTH-1:0] slot_ordered;
     reg [FIFO_DEPTH-1:0] arch_live;
 
     wire [FIFO_DEPTH-1:0] free_slots = ~slot_valid;
@@ -1005,29 +975,17 @@ module hdu_stage3_compact (
     assign waw_hazard_o = |rd_cam_match;
     assign waw_blocked_o = inst_valid_i && waw_hazard_o;
 
-    wire [FIFO_DEPTH-1:0] ordered_live_slots = query_live_slots;
     wire scoreboard_busy = |slot_valid;
-    wire ordered_busy = |(ordered_live_slots & slot_ordered);
-    wire is_bjp_inst = (ex_info_bus == `EX_INFO_BJP);
-    wire is_csr_inst = (ex_info_bus == `EX_INFO_CSR);
 
     assign long_inst_atom_lock_o = scoreboard_busy;
-    assign non_alu_busy_o = ordered_busy;
+    assign non_alu_busy_o = 1'b0;
     assign struct_hazard_o = inst_valid_i && rd_we && fifo_full_o;
     assign barrier_hazard_o =
-        inst_valid_i &&
-        ((is_bjp_inst && ordered_busy) ||
-         (full_barrier_i && scoreboard_busy) ||
-         (is_mem_store_i && ordered_busy) ||
-         (is_csr_inst && ordered_busy));
+        inst_valid_i && full_barrier_i && scoreboard_busy;
     assign hazard_blocked_o =
         raw_hazard_o || waw_blocked_o ||
         struct_hazard_o || barrier_hazard_o;
 
-    wire alloc_ordered =
-        (alloc_ex_info_bus_i[2] && !alloc_ex_info_bus_i[0]) ||
-        (!alloc_ex_info_bus_i[2] && alloc_ex_info_bus_i[1] &&
-         alloc_ex_info_bus_i[0]);
     wire alloc_valid = rd_we_valid && !alloc_cancel_i;
     // IDU 的 rs*_re、rd_we 和分配有效位已统一过滤 x0；HDU 不重复比较地址零值。
     wire alloc_fire = alloc_valid && alloc_rd_we_i && !fifo_full_o;
@@ -1051,19 +1009,16 @@ module hdu_stage3_compact (
         if (!rst_n) begin
             slot_valid <= {FIFO_DEPTH{1'b0}};
             arch_live <= {FIFO_DEPTH{1'b0}};
-            slot_ordered <= {FIFO_DEPTH{1'b0}};
         end else begin
             if (commit_slot_match) begin
                 slot_valid[commit_id_i] <= 1'b0;
                 arch_live[commit_id_i] <= 1'b0;
-                slot_ordered[commit_id_i] <= 1'b0;
             end
 
             if (alloc_fire) begin
                 slot_valid[commit_id_o] <= 1'b1;
                 arch_live[commit_id_o] <= 1'b1;
                 slot_rd_addr[commit_id_o] <= alloc_rd_addr_i;
-                slot_ordered[commit_id_o] <= alloc_ordered;
             end
 
             // flush 不会释放传输编号，因为对应响应仍会到达 WBU，必须在编号退休后才能复用
