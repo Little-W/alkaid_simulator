@@ -39,60 +39,116 @@ module alkaid_axi_pingpong_stage #(
     input  wire                  out_ready,
     output wire [DATA_WIDTH-1:0] out_data
 );
-    // wr_ptr_q 和 rd_ptr_q 分别记录写入与读取位置，count_q 是判断空满状态的唯一依据
-    logic [DATA_WIDTH-1:0] data_q [0:1];
-    logic                  wr_ptr_q;
-    logic                  rd_ptr_q;
-    logic [1:0]            count_q;
+    // The registered path is a conventional output slot plus skid slot.  It
+    // keeps the legacy two-entry capacity and full-stage backpressure policy,
+    // but records occupancy locally instead of deriving it from a pointer and
+    // two-bit counter.  That leaves upstream response control with a narrow,
+    // local state cone while preserving the non-fall-through cycle boundary.
+    if (!FALL_THROUGH) begin : gen_registered_stage
+        logic [DATA_WIDTH-1:0] out_data_q;
+        logic [DATA_WIDTH-1:0] skid_data_q;
+        logic                  out_valid_q;
+        logic                  skid_valid_q;
 
-    wire push = in_valid && in_ready;
-    wire pop  = out_valid && out_ready;
+        wire push = in_valid && in_ready;
+        wire pop  = out_valid_q && out_ready;
 
-    // 缓冲为空且 FALL_THROUGH 打开时，本拍输入可直接完成握手，停顿时才写入两项缓冲
-    assign out_valid = (count_q != 2'd0) || (FALL_THROUGH && in_valid);
-    // For a non-fall-through empty stage, output data is outside the AXI
-    // valid domain.  Keep it on the local storage instead of needlessly
-    // propagating the next response payload through downstream D inputs.
-    // This does not alter any valid transfer: a stored item still selects
-    // data_q, and a fall-through item still selects in_data.
-    assign out_data  = ((count_q != 2'd0) || FALL_THROUGH) ?
-                       ((count_q != 2'd0) ? data_q[rd_ptr_q] : in_data) :
-                       data_q[rd_ptr_q];
-    // A full stage releases a slot before accepting its replacement.  Besides
-    // making the elastic boundary explicit, this keeps out_ready out of the
-    // input-ready cone for every occupancy state.
-    assign in_ready  = count_q != 2'd2;
+        assign out_valid = out_valid_q;
+        assign out_data  = out_data_q;
+        // As before, a full stage takes the newly freed slot only on the next
+        // cycle.  Keeping READY independent of out_ready avoids a reverse
+        // combinational path through the elastic boundary.
+        assign in_ready  = !skid_valid_q;
 
-    // push 表示输入 valid/ready 握手，pop 表示输出 valid/ready 握手。
-    // 缓冲未满时两者可以同拍发生并保持占用不变；满槽时先释放一个槽位，
-    // 下一拍再接收新的传输记录。
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            wr_ptr_q <= 1'b0;
-            rd_ptr_q <= 1'b0;
-            count_q  <= 2'd0;
-        end else begin
-            unique case ({push, pop})
-                2'b10: begin
-                    data_q[wr_ptr_q] <= in_data;
-                    wr_ptr_q <= ~wr_ptr_q;
-                    count_q  <= count_q + 2'd1;
+        always_ff @(posedge clk or negedge rst_n) begin
+            if (!rst_n) begin
+                out_valid_q  <= 1'b0;
+                skid_valid_q <= 1'b0;
+            end else begin
+                if (!out_valid_q) begin
+                    if (push) begin
+                        out_valid_q <= 1'b1;
+                    end
+                end else if (skid_valid_q) begin
+                    if (pop) begin
+                        skid_valid_q <= 1'b0;
+                    end
+                end else if (pop) begin
+                    if (push) begin
+                    end else begin
+                        out_valid_q <= 1'b0;
+                    end
+                end else if (push) begin
+                    skid_valid_q <= 1'b1;
                 end
-                2'b01: begin
-                    rd_ptr_q <= ~rd_ptr_q;
-                    count_q  <= count_q - 2'd1;
+            end
+        end
+
+        // Payload is meaningful only while its associated valid bit is set.
+        // Keep it out of the asynchronous-reset process so synthesis does
+        // not infer a reset/set priority for data that intentionally has no
+        // reset value.  The three writes exactly mirror the valid-state
+        // transitions above: fill an empty output slot, replace a consumed
+        // single entry, or promote the skid entry after a full-stage pop.
+        always_ff @(posedge clk) begin
+            if (!out_valid_q) begin
+                if (push) begin
+                    out_data_q <= in_data;
                 end
-                2'b11: begin
-                    if (!FALL_THROUGH || (count_q != 2'd0)) begin
+            end else if (skid_valid_q) begin
+                if (pop) begin
+                    out_data_q <= skid_data_q;
+                end
+            end else if (pop && push) begin
+                out_data_q <= in_data;
+            end else if (push) begin
+                skid_data_q <= in_data;
+            end
+        end
+    end else begin : gen_fall_through_stage
+        // Fall-through stages retain the circular two-entry implementation:
+        // in the empty state the current input is architecturally visible on
+        // the output, which needs the explicit pointer/count representation.
+        logic [DATA_WIDTH-1:0] data_q [0:1];
+        logic                  wr_ptr_q;
+        logic                  rd_ptr_q;
+        logic [1:0]            count_q;
+
+        wire push = in_valid && in_ready;
+        wire pop  = out_valid && out_ready;
+
+        assign out_valid = (count_q != 2'd0) || in_valid;
+        assign out_data  = (count_q != 2'd0) ? data_q[rd_ptr_q] : in_data;
+        assign in_ready  = count_q != 2'd2;
+
+        always_ff @(posedge clk or negedge rst_n) begin
+            if (!rst_n) begin
+                wr_ptr_q <= 1'b0;
+                rd_ptr_q <= 1'b0;
+                count_q  <= 2'd0;
+            end else begin
+                unique case ({push, pop})
+                    2'b10: begin
                         data_q[wr_ptr_q] <= in_data;
                         wr_ptr_q <= ~wr_ptr_q;
-                        rd_ptr_q <= ~rd_ptr_q;
+                        count_q  <= count_q + 2'd1;
                     end
-                end
-                default: begin
-                    // 输入和输出均未握手时，数据、指针和计数保持当前状态
-                end
-            endcase
+                    2'b01: begin
+                        rd_ptr_q <= ~rd_ptr_q;
+                        count_q  <= count_q - 2'd1;
+                    end
+                    2'b11: begin
+                        if (count_q != 2'd0) begin
+                            data_q[wr_ptr_q] <= in_data;
+                            wr_ptr_q <= ~wr_ptr_q;
+                            rd_ptr_q <= ~rd_ptr_q;
+                        end
+                    end
+                    default: begin
+                        // 输入和输出均未握手时，数据、指针和计数保持当前状态
+                    end
+                endcase
+            end
         end
     end
 endmodule
