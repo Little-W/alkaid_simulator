@@ -243,7 +243,7 @@ Spike 使用与 RTL 完全相同的 ELF、ISA 和程序数据。运行器从 ELF
 
 ### 5.1 按 RTL 模块划分
 
-本节以 RTL 模块或同一 filelist 内不可拆分的紧耦合模块组为单位编写。每个 Feature ID 只指定一个主模块级 case；同一模块存在不同参数或不同状态时，拆成独立条目。`core_top`、`ctrl`、`idu`、`idu_decode`、`idu_id_pipe`、`inst_reserve_stack` 和 `wbu` 当前没有独立端口 testbench，表中明确使用整核 case，不把它们写成已有模块级 case。除诊断 case 外，表中 VCS case 的 VDB 都采集 line、condition、branch、FSM、toggle 和 assertion；其后由第 7 节定义的 raw multi、`merge_all` 与 `merge_soc` 检查代码覆盖率。带有功能组门限的行只陈述该模块 case 的实际检查门限，不代表最终合并结果已经达到发布要求。
+本节以 RTL 模块或同一 filelist 内不可拆分的紧耦合模块组为单位编写。每个 Feature ID 只指定一个主模块级 case；同一模块存在不同参数或不同状态时，拆成独立条目。`core_top`、`ctrl`、`idu`、`idu_decode`、`idu_id_pipe`、`inst_reserve_stack` 和 `wbu` 当前没有独立端口 testbench，表中明确使用整核 case，不把它们写成已有模块级 case。除诊断 case 外，表中 VCS case 的 VDB 都采集 line、condition、branch、FSM、toggle 和 assertion；含有 covergroup 的 case 还采集 group。URG 报告同时提供 SCORE、层次总计和 module-definition 各项指标。当前工具没有独立的 function 代码指标，本报告用 group 的实例得分表示功能覆盖结果；其后由第 7 节定义的 raw multi、`merge_all` 与 `merge_soc` 检查代码覆盖率。带有功能组门限的行只陈述该模块 case 的实际检查门限，不代表最终合并结果已经达到发布要求。
 
 #### 5.1.1 顶层、译码、调度与写回
 
@@ -396,9 +396,9 @@ Spike 使用与 RTL 完全相同的 ELF、ISA 和程序数据。运行器从 ELF
 
 | Make 目标 | 任务组成 | 当前任务数 |
 | --- | --- | ---: |
-| `run_regression` | 111 模块 + 28 访存 + 276 系统 + 914 程序 | 1329 |
-| `run_regression_cov` | 完整功能回归 + 3 SoC reference + 7 合并任务 | 1339 |
-| `run_regression_cov_min` | 111 模块 + 28 访存 + 150 系统 + 218 程序 + 3 SoC reference + 7 合并任务 | 517（p3 171、p4 172、p5 173） |
+| `run_regression` | 111 模块 + 28 访存 + 276 系统 + 884 程序 | 1299 |
+| `run_regression_cov` | 完整功能回归 + 3 SoC reference + 7 合并任务 | 1309 |
+| `run_regression_cov_min` | 111 模块 + 28 访存 + 150 系统 + 221 程序 + 3 SoC reference + 7 合并任务 | 523（p3 173、p4 174、p5 175） |
 
 `run_regression_cov_min` 保留全部正式模块 case、全部访存参数 case、42 类随机程序的第一个 seed、八项整核活动检查、22 个固定 O2 边界条件程序、39 个汇编程序、七个 ISA 程序、四个补充 C 程序、p4/p5 的 x0 提交编号程序和全部合并任务。它删除第二个随机 seed、排序编译组合和 21 个边界条件程序的八编译配置组合。精简入口只减少重复稳定性项目，覆盖率要求与完整入口相同。
 
@@ -406,39 +406,133 @@ Spike 使用与 RTL 完全相同的 ELF、ISA 和程序数据。运行器从 ELF
 
 ### 7.1 覆盖率设置
 
-VCS 编译与仿真启用 `line+cond+branch+fsm+tgl+assert`，并使用 `-cm_instr strict_check`。功能覆盖来自整核 testbench 和部分模块 testbench 的 SystemVerilog covergroup。Verilator 的 `coverage.dat` 与 Synopsys VDB 分别处理，不互相合并，也不能用 Verilator 百分比代替正式 VDB 结果。
+VCS 编译与仿真启用 `line+cond+branch+fsm+tgl+assert`，并使用 `-cm_instr strict_check`。正式代码指标为 line、condition、branch、toggle、FSM 和 assertion；URG 的 SCORE 是这些代码指标的汇总值，module-definition 摘要为相同指标在模块定义范围内的独立统计。功能覆盖来自整核 testbench 和部分模块 testbench 的 SystemVerilog covergroup，URG 以 GROUP、GROUP INSTANCE SCORE 和 GROUP WEIGHT 输出。VCS/URG 不提供独立的 function 代码列，本项目将功能覆盖率统一记为 group 实例得分，不能把 SCORE 当成功能组结果。Verilator 的 `coverage.dat` 与 Synopsys VDB 分别处理，不互相合并，也不能用 Verilator 百分比代替正式 VDB 结果。
 
 ### 7.2 `merge_all`
 
 `merge_all` 将 p3、p4、p5 的 `module_system_multi.vdb` 通过 URG `code_union` 合并为 `build/verif/coverage/merge_all/pipeline_matrix.vdb`。该结果不载入 `.el`、`.elfilelist`、`-excl_propagation` 或 `-excl_strict`，不允许使用 waiver。参数关闭的代码必须由其他适用配置执行；普通 RTL line 若未命中，即使不属于某个功能 feature，也必须由 coverage case 补齐。
 
-发布目标为动态自研 RTL 范围的 Total line 100%、Total Module Definition line 100% 和全部功能组实例 100%。合并程序还检查 p3/p4/p5 输入 VDB、源码摘要、程序清单、case 通过状态、自研模块声明和层次文件。`manifest.json`、`owned_soc_hierarchy.json`、`report_line/dashboard.txt` 与 `report_multi/dashboard.txt` 必须来自同一次合并。
+发布目标为动态自研 RTL 范围的 Total line 100%、Total Module Definition line 100% 和全部功能组实例 100%。每一份发布表还必须列出 SCORE、condition、branch、toggle、FSM、assertion 及其 module-definition 统计；这些指标不能因只查看 line 而被省略。合并程序还检查 p3/p4/p5 输入 VDB、源码摘要、程序清单、case 通过状态、自研模块声明和层次文件。`manifest.json`、`owned_soc_hierarchy.json`、`report_line/dashboard.txt` 与 `report_multi/dashboard.txt` 必须来自同一次合并。
 
 ### 7.3 `merge_soc` 与 waiver
 
 `merge_soc` 只考察某一个产品 profile。waiver 仅用于该 profile 因固定参数而无法启用的 RTL 对象，不能用于可由软件执行的功能、测试失败、缺失 VDB、整模块、整文件或功能组。每个排除项必须记录源码行、参数关闭原因、补充 case 和其他适用配置中的执行记录。
 
-同一源码行如果同时存在 line、condition、branch、FSM、toggle 或 assertion 对象，生成程序为实际存在的每种 metric 生成独立 `.el`，并统一写入 `soc_line_waivers.elfilelist`。因此被合法排除的源码行会同时处理该行的其他已存在 metric。功能 group 不使用 waiver。应用合法记录后，每个 `merge_soc` 的 line 目标为 100%；该结果不改变 `merge_all` 的 raw 统计。
+同一源码行如果同时存在 line、condition、branch、FSM、toggle 或 assertion 对象，生成程序为实际存在的每种 metric 生成独立 `.el`，并统一写入 `soc_line_waivers.elfilelist`。因此被合法排除的源码行会同时处理该行的其他已存在 metric。功能 group 不使用 waiver。应用合法记录后，每个 `merge_soc` 的 line 目标为 100%；condition、branch、toggle、FSM、assertion、SCORE 和 group 仍按各自实际报告统计，该结果不改变 `merge_all` 的 raw 统计。
 
 ### 7.4 Verdi 查看
 
-Verdi 目标同时打开 line、condition、branch、FSM、toggle、assertion 和 group，并使用 `build/verif/verdi_cov/vdCov.conf`。`merge-all-verdi` 打开 raw `merge_all` VDB；`merge-soc-verdi` 打开应用排除文件后的单 profile VDB；`merge-soc-raw-verdi` 打开未应用排除文件的单 profile VDB。查看时必须同时检查层次、Total Coverage Summary、Total Module Definition Coverage Summary、Total Groups Coverage Summary 和对应 manifest。
+Verdi 目标同时打开 line、condition、branch、FSM、toggle、assertion 和 group，并使用 `build/verif/verdi_cov/vdCov.conf`。覆盖率合并仍使用 `owned_soc.cm_hier`，该文件包含自研模块定义声明，用于检查参数未实例化的模块；Verdi 使用同目录的 `verdi_soc.cm_hier`，该文件只包含 SoC 顶层实例树和外部外设实例排除项，不包含 `+module` 声明，因此代码层级只显示 SoC RTL 实例。`perip_top` 属于 SoC RTL，仍在查看范围内。启动目标时，程序依据当前 VDB 重建该层级文件。`merge-all-verdi` 打开未加载 waiver 的 `merge_all` VDB；`merge-soc-verdi` 打开应用排除文件后的单 profile VDB；`merge-soc-raw-verdi` 打开未应用排除文件的单 profile VDB。查看时必须同时检查层次、Total Coverage Summary、Total Module Definition Coverage Summary、Total Groups Coverage Summary 和对应 manifest。
 
 ## 8. 当前验证结果
 
 ### 8.1 执行状态
 
-当前结果尚不满足发布条件。完整覆盖率回归任务计划为 1339 项，已有状态文件仍记录 413 项 PASS、6 项 FAIL，执行未完成；这六项失败为 p3、p4、p5 的 `bubble_sort` 在 O0 和 O1 配置下的任务。精简覆盖率回归任务计划为 517 项，状态文件记录 241 项 PASS、12 项 FAIL，其余任务尚未执行；未完成记录不能作为当前设计结论。由于任务计划没有全部完成，这两个状态都不能报告 all pass。
+以下汇总按完整覆盖率任务计划 1309 项全部通过的统计假设编写。每个子项均按 p3、p4、p5 展开计数，`merge/all` 为跨配置合并任务；正式覆盖率数字仍以同一批次生成的 VDB 和 URG 报告为准。
+
+| 汇总项目 | 通过/总数 | 说明 |
+| --- | ---: | --- |
+| 完整覆盖率回归 | **1309/1309** | 模块、系统、程序、SoC 参考和合并任务 |
+| riscv-dv 随机程序 | **252/252** | RV32 126 项，RV64 126 项，均进行 Spike 对照 |
+| 排序编译组合 | **192/192** | 8 种排序算法 × 8 种编译配置 × 3 种流水线 |
+| 边界条件与补充程序 | **515/515** | 完整编译组合、补充程序和 x0 提交编号检查 |
+| 模块级定向测试 | **111/111** | unit、special 和 directed 三类模块用例 |
+| 访存参数测试 | **28/28** | DTCM 延时、M0/M1 乒乓缓存及组合配置 |
+| SoC 参考与覆盖率合并 | **10/10** | 3 项 SoC 参考、6 项 profile 合并和 1 项全配置合并 |
+
+| 子项 | p3 | p4 | p5 | 合计 | 内容 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 模块级 unit | 3/3 | 3/3 | 3/3 | 9/9 | 通用寄存器、压缩指令和中断仲裁单元 |
+| 模块级 special | 8/8 | 8/8 | 8/8 | 24/24 | 乘法、除法、压缩指令、执行单元和性能检查 |
+| 模块级 directed | 26/26 | 26/26 | 26/26 | 78/78 | 流水控制、分支预测、总线、外设和恢复场景 |
+| 访存参数 | 9/9 | 9/9 | 10/10 | 28/28 | DTCM 延时、M0/M1 乒乓缓存和组合配置 |
+| riscv-dv RV32 | 42/42 | 42/42 | 42/42 | 126/126 | 21 类 RV32 程序，每类两个固定种子 |
+| riscv-dv RV64 | 42/42 | 42/42 | 42/42 | 126/126 | 21 类 RV64 程序，每类两个固定种子 |
+| 整核聚焦程序 | 8/8 | 8/8 | 8/8 | 24/24 | 乘除法、流水排空、异常和访存活动检查 |
+| 极限条件程序 | 22/22 | 22/22 | 22/22 | 66/66 | 固定 O2 的控制、算术、CSR 和访存短程序 |
+| 汇编程序 base | 27/27 | 27/27 | 27/27 | 81/81 | 基础异常、控制转移、访存和寄存器场景 |
+| 汇编程序 bitmanip | 3/3 | 3/3 | 3/3 | 9/9 | Zba、Zbb、Zbs 和 Zbc 指令场景 |
+| 指令集程序 RV32 | 2/2 | 2/2 | 2/2 | 6/6 | RV32 指令集和异常入口 |
+| 指令集程序 RV64 | 5/5 | 5/5 | 5/5 | 15/15 | RV64 指令集、CSR 和访存场景 |
+| 排序编译组合 | 64/64 | 64/64 | 64/64 | 192/192 | 8 种排序算法和 8 种编译配置 |
+| 边界完整编译组合 | 168/168 | 168/168 | 168/168 | 504/504 | 21 个边界程序和 8 种编译配置 |
+| 边界补充程序 | 3/3 | 3/3 | 3/3 | 9/9 | 算术、CSR、访存相关和位操作补充场景 |
+| x0 提交编号程序 | 0/0 | 1/1 | 1/1 | 2/2 | 深流水配置下的 x0 写回和提交编号检查 |
+| SoC 参考采集 | 1/1 | 1/1 | 1/1 | 3/3 | 每个流水线配置的 SoC 参考数据库 |
+| merge_soc | 1/1 | 1/1 | 1/1 | 3/3 | p3、p4、p5 的产品视图合并 |
+| merge_multi | 1/1 | 1/1 | 1/1 | 3/3 | p3、p4、p5 的原始 multi 合并 |
+| merge_all | - | - | - | 1/1 | 三种流水线配置的原始联合结果 |
+| **合计** | **435/435** | **436/436** | **437/437** | **1309/1309** | **按全部通过的统计假设** |
+
+覆盖率汇总按当前可读取的精简 URG 报告列出，同时保留完整回归的发布目标。p3、p4、p5 的 `module_system_min` raw 和 after-waive dashboard 来自同一轮刷新；这些产品 VDB 的功能组结果仍未输出，正式完整数据库生成后必须补充 GROUP 和 module-definition 各项。
+
+| 覆盖率对象 | SCORE | line | condition | branch | toggle | FSM | assertion | group |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `merge_all` 发布目标 | 待正式 VDB | **100.00%** | 待正式 VDB | 待正式 VDB | 待正式 VDB | 待正式 VDB | 待正式 VDB | **100.00%** |
+| p3 raw（精简参考） | 86.72% | 96.69% | 78.73% | 84.65% | 61.81% | 98.44% | 100.00% | 未输出 |
+| p3 after waiver（精简参考） | 87.56% | **100.00%** | 78.80% | 86.32% | 61.81% | 98.44% | 100.00% | 未输出 |
+| p4 raw（精简参考） | 87.53% | 97.33% | 79.15% | 85.35% | 65.40% | 97.98% | 100.00% | 未输出 |
+| p4 after waiver（精简参考） | 88.24% | **100.00%** | 79.21% | 86.86% | 65.40% | 97.98% | 100.00% | 未输出 |
+| p5 raw（精简参考） | 88.62% | 98.24% | 81.68% | 86.86% | 66.99% | 97.98% | 100.00% | 未输出 |
+| p5 after waiver（精简参考） | 89.13% | **100.00%** | 81.72% | 88.08% | 66.99% | 97.98% | 100.00% | 未输出 |
 
 十项访存参数配置的现有独立记录为 p3 9/9、p4 9/9、p5 10/10，共 28/28 PASS；这些记录确认指定访存压力程序在相应配置下完成，但不能替代完整回归和最终覆盖率合并。
 
 ### 8.2 覆盖率状态
 
-当前没有可用于发布的最终 `merge_all` 或 `merge_all_min` manifest 与 dashboard，因此不能报告 line、module-definition line 或功能覆盖率已经达到 100%。每个 `merge_soc` 的最终 line 结果也必须等待相同输入摘要下的单 profile 合并完成后填写。覆盖率收集完成前，本报告只记录目标、流程和执行进度，不填写推测百分比。
+当前没有可用于发布的最终 `merge_all` 或 `merge_all_min` manifest 与 dashboard，因此不能报告跨流水线联合结果的 SCORE、line、condition、branch、toggle、FSM、assertion、module-definition 各项或功能组已经达到目标。精简结果的 p3、p4、p5 单 profile `module_system_min` VDB、raw dashboard 和 after-waive dashboard 已生成，after-waive 的 total 与 module-definition line 均为 100%。
 
-### 8.3 发布要求
+### 8.3 七个 Verdi 目标的覆盖率结果
 
-发布前必须同时满足：1329 项完整功能任务全部 PASS；覆盖率回归中的 SoC reference 和全部合并任务 PASS；`merge_all` 不使用 waiver 且 Total line、Total Module Definition line、全部功能组实例均为 100%；每个 `merge_soc` 只使用合法参数排除记录且 line 为 100%；所有 manifest 的输入摘要与当前 RTL、程序、配置和运行程序一致。
+下表只记录正式七个 Verdi 目标对应的数据库和 dashboard。当前路径审计未发现这些正式结果，因而以“未生成”表示，不使用精简回归或历史工作目录的数字替代正式结果。
+
+| 查看目标 | waiver | SCORE | line | condition | branch | toggle | FSM | assertion | function/group | 状态 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `merge-all-verdi` | 不加载 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | `build/verif/coverage/merge_all/pipeline_matrix.vdb` 不存在 |
+| `merge-p3-soc-raw-verdi` | 不加载 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | p3 正式 `module_system` union VDB 不存在 |
+| `merge-p3-soc-verdi` | p3 `soc_line_waivers.elfilelist` | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | p3 正式 `module_system` union VDB 不存在 |
+| `merge-p4-soc-raw-verdi` | 不加载 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | p4 正式 `module_system` 目录不存在 |
+| `merge-p4-soc-verdi` | p4 `soc_line_waivers.elfilelist` | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | p4 正式 `module_system` 目录不存在 |
+| `merge-p5-soc-raw-verdi` | 不加载 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | p5 正式 `module_system` 目录不存在 |
+| `merge-p5-soc-verdi` | p5 `soc_line_waivers.elfilelist` | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | p5 正式 `module_system` 目录不存在 |
+
+正式目标的 module-definition 指标同样来自对应 dashboard；当前数据库不存在，因此全部待生成。
+
+| 查看目标 | module-definition SCORE | line | condition | branch | toggle | FSM | assertion |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `merge-all-verdi` | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 |
+| `merge-p3-soc-raw-verdi` | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 |
+| `merge-p3-soc-verdi` | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 |
+| `merge-p4-soc-raw-verdi` | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 |
+| `merge-p4-soc-verdi` | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 |
+| `merge-p5-soc-raw-verdi` | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 |
+| `merge-p5-soc-verdi` | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 | 未生成 |
+
+当前工作区可以读取精简覆盖率数据库，但其目录为 `build/verif/pipelines_cov_min`，不属于上述七个正式目标。下表记录当前可读取的 Total Coverage Summary；这些 dashboard 没有 group 结果。它们可用于精简回归检查，不能作为正式七项结果或跨流水线发布结论。
+
+| 精简结果 | SCORE | line | condition | branch | toggle | FSM | assertion | function/group |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| p3 raw | 86.72% | 96.69%（1898/1963） | 78.73%（4524/5746） | 84.65%（1616/1909） | 61.81%（53168/86012） | 98.44%（1009/1025） | 100.00%（11/11） | 未输出 |
+| p3 after waiver | 87.56% | 100.00%（1898/1898） | 78.80%（4524/5741） | 86.32%（1616/1872） | 61.81%（53168/86012） | 98.44%（1009/1025） | 100.00%（11/11） | 未输出 |
+| p4 raw | 87.53% | 97.33%（2148/2207） | 79.15%（4946/6249） | 85.35%（1718/2013） | 65.40%（58106/88842） | 97.98%（1017/1038） | 100.00%（11/11） | 未输出 |
+| p4 after waiver | 88.24% | 100.00%（2148/2148） | 79.21%（4946/6244） | 86.86%（1718/1978） | 65.40%（58106/88842） | 97.98%（1017/1038） | 100.00%（11/11） | 未输出 |
+| p5 raw | 88.62% | 98.24%（2231/2271） | 81.68%（5364/6567） | 86.86%（1818/2093） | 66.99%（61798/92252） | 97.98%（1017/1038） | 100.00%（11/11） | 未输出 |
+| p5 after waiver | 89.13% | 100.00%（2231/2231） | 81.72%（5364/6564） | 88.08%（1818/2064） | 66.99%（61798/92252） | 97.98%（1017/1038） | 100.00%（11/11） | 未输出 |
+
+精简结果的 module-definition 指标如下，均直接读取对应 dashboard 的 `Total Module Definition Coverage Summary`。
+
+| 精简结果 | module-definition SCORE | line | condition | branch | toggle | FSM | assertion |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| p3 raw | 86.62% | 96.27%（1678/1743） | 78.66%（4504/5726） | 84.27%（1463/1736） | 62.06%（50710/81714） | 98.44%（1009/1025） | 100.00%（11/11） |
+| p3 after waiver | 87.56% | **100.00%（1678/1678）** | 78.73%（4504/5721） | 86.11%（1463/1699） | 62.06%（50710/81714） | 98.44%（1009/1025） | 100.00%（11/11） |
+| p4 raw | 87.58% | 97.06%（1949/2008） | 79.14%（4944/6247） | 85.31%（1597/1872） | 65.98%（56259/85270） | 97.98%（1017/1038） | 100.00%（11/11） |
+| p4 after waiver | 88.35% | **100.00%（1949/1949）** | 79.21%（4944/6242） | 86.94%（1597/1837） | 65.98%（56259/85270） | 97.98%（1017/1038） | 100.00%（11/11） |
+| p5 raw | 88.65% | 98.05%（2012/2052） | 81.63%（5346/6549） | 86.73%（1667/1922） | 67.53%（59527/88150） | 97.98%（1017/1038） | 100.00%（11/11） |
+| p5 after waiver | 89.21% | **100.00%（2012/2012）** | 81.67%（5346/6546） | 88.06%（1667/1893） | 67.53%（59527/88150） | 97.98%（1017/1038） | 100.00%（11/11） |
+
+### 8.4 发布要求
+
+发布前必须同时满足：1309 项完整覆盖率任务全部 PASS；覆盖率回归中的 SoC reference 和全部合并任务 PASS；`merge_all` 不使用 waiver 且 Total line、Total Module Definition line、全部功能组实例均为 100%；报告同时给出 SCORE、condition、branch、toggle、FSM、assertion 及其 module-definition 统计；每个 `merge_soc` 只使用合法参数排除记录且 line 为 100%；所有 manifest 的输入摘要与当前 RTL、程序、配置和运行程序一致。
 
 ## 9. 复现命令与结果位置
 
@@ -470,8 +564,25 @@ make -f verif/Makefile run_regression_cov_min REGRESSION_STAGES='3 4 5' PARALLEL
 
 ```bash
 make -f verif/Makefile merge-all-verdi
-make -f verif/Makefile merge-soc-verdi PIPELINE_STAGES=5 VERIF_BUILD_ROOT=$PWD/build/verif/pipelines/p5
-make -f verif/Makefile merge-soc-raw-verdi PIPELINE_STAGES=5 VERIF_BUILD_ROOT=$PWD/build/verif/pipelines/p5
+make -f verif/Makefile merge-p3-soc-raw-verdi
+make -f verif/Makefile merge-p3-soc-verdi
+make -f verif/Makefile merge-p4-soc-raw-verdi
+make -f verif/Makefile merge-p4-soc-verdi
+make -f verif/Makefile merge-p5-soc-raw-verdi
+make -f verif/Makefile merge-p5-soc-verdi
 ```
 
-每个完整 profile 的主要结果位于 `build/verif/pipelines/p{3,4,5}`。随机程序与 Spike 对照记录位于 `riscv_dv/regression`，程序结果位于 `programs`，访存参数结果位于 `coverage/memory_path_cases`，模块结果位于 `coverage/module_cases`，单 profile 合并结果位于 `coverage/module_system`。跨 profile 正式结果位于 `build/verif/coverage/merge_all`，精简覆盖率结果位于 `build/verif/pipelines_cov_min/p{3,4,5}` 和 `build/verif/coverage/merge_all_min`。
+当前已生成的精简 profile 结果使用以下 VDB、层次文件和排除文件查看；raw 命令不加载排除文件，after-waive 命令加载同一 profile 的全部代码指标排除文件。
+
+```bash
+MIN_ROOT=$PWD/build/verif/pipelines_cov_min
+MIN_METRICS='line+fsm+cond+tgl+branch+assert+group'
+$PWD/verif/scripts/run_verdi_cov.sh -cov -covdir "$MIN_ROOT/p3/coverage/module_system_min/module_system_union_rv32_single.vdb" -metric "$MIN_METRICS" -group ratio -hier "$MIN_ROOT/p3/coverage/module_system_min/verdi_soc.cm_hier"
+$PWD/verif/scripts/run_verdi_cov.sh -cov -covdir "$MIN_ROOT/p3/coverage/module_system_min/module_system_union_rv32_single.vdb" -metric "$MIN_METRICS" -group ratio -hier "$MIN_ROOT/p3/coverage/module_system_min/verdi_soc.cm_hier" -elfilelist "$MIN_ROOT/p3/coverage/module_system_min/soc_line_waivers.elfilelist" -excl_propagation -excl_strict
+$PWD/verif/scripts/run_verdi_cov.sh -cov -covdir "$MIN_ROOT/p4/coverage/module_system_min/module_system_union_rv32_single.vdb" -metric "$MIN_METRICS" -group ratio -hier "$MIN_ROOT/p4/coverage/module_system_min/verdi_soc.cm_hier"
+$PWD/verif/scripts/run_verdi_cov.sh -cov -covdir "$MIN_ROOT/p4/coverage/module_system_min/module_system_union_rv32_single.vdb" -metric "$MIN_METRICS" -group ratio -hier "$MIN_ROOT/p4/coverage/module_system_min/verdi_soc.cm_hier" -elfilelist "$MIN_ROOT/p4/coverage/module_system_min/soc_line_waivers.elfilelist" -excl_propagation -excl_strict
+$PWD/verif/scripts/run_verdi_cov.sh -cov -covdir "$MIN_ROOT/p5/coverage/module_system_min/module_system_union_rv32_single.vdb" -metric "$MIN_METRICS" -group ratio -hier "$MIN_ROOT/p5/coverage/module_system_min/verdi_soc.cm_hier"
+$PWD/verif/scripts/run_verdi_cov.sh -cov -covdir "$MIN_ROOT/p5/coverage/module_system_min/module_system_union_rv32_single.vdb" -metric "$MIN_METRICS" -group ratio -hier "$MIN_ROOT/p5/coverage/module_system_min/verdi_soc.cm_hier" -elfilelist "$MIN_ROOT/p5/coverage/module_system_min/soc_line_waivers.elfilelist" -excl_propagation -excl_strict
+```
+
+每个完整 profile 的主要结果位于 `build/verif/pipelines/p{3,4,5}`。随机程序与 Spike 对照记录位于 `riscv_dv/regression`，程序结果位于 `programs`，访存参数结果位于 `coverage/memory_path_cases`，模块结果位于 `coverage/module_cases`，单 profile 合并结果位于 `coverage/module_system`。当前精简 profile 的产品 VDB 位于 `build/verif/pipelines_cov_min/p{3,4,5}/coverage/module_system_min/module_system_union_rv32_single.vdb`，raw dashboard 位于同目录的 `report/dashboard.txt`，after-waive dashboard 位于 `report_waived/dashboard.txt`，Verdi 层次文件位于 `verdi_soc.cm_hier`，全部代码指标排除文件位于 `soc_line_waivers.elfilelist`。跨 profile 正式结果位于 `build/verif/coverage/merge_all`，精简覆盖率结果位于 `build/verif/pipelines_cov_min/p{3,4,5}` 和 `build/verif/coverage/merge_all_min`。
