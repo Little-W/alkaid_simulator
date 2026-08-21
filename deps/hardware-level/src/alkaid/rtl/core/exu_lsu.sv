@@ -520,10 +520,10 @@ C_M_AXI_DATA_WIDTH/8
     wire curr_split_second;
     wire [1:0] curr_split_index;
 
-    reg [`REG_DATA_WIDTH-1:0] write_fifo0_data;
-    reg [`REG_DATA_WIDTH-1:0] write_fifo1_data;
-    reg [C_M_AXI_DATA_WIDTH/8-1:0] write_fifo0_strb;
-    reg [C_M_AXI_DATA_WIDTH/8-1:0] write_fifo1_strb;
+    wire [`REG_DATA_WIDTH-1:0] write_fifo0_data;
+    wire [`REG_DATA_WIDTH-1:0] write_fifo1_data;
+    wire [C_M_AXI_DATA_WIDTH/8-1:0] write_fifo0_strb;
+    wire [C_M_AXI_DATA_WIDTH/8-1:0] write_fifo1_strb;
 
     // 读写FIFO状态信号
     wire read_fifo_empty;
@@ -1752,17 +1752,27 @@ C_M_AXI_DATA_WIDTH/8
         end
     end
 
-    always_ff @(posedge clk) begin
-        if (write_fifo_data_wr_en) begin
-            if (write_fifo_wr_ptr) begin
-                write_fifo1_data <= effective_mem_wdata_bus;
-                write_fifo1_strb <= effective_mem_wmask_bus;
-            end else begin
-                write_fifo0_data <= effective_mem_wdata_bus;
-                write_fifo0_strb <= effective_mem_wmask_bus;
-            end
-        end
-    end
+    // The FIFO valid/count state owns whether this payload may be observed.
+    // Keep the late AW/W decision on the data input of each selected slot,
+    // rather than broadcasting it to every payload flip-flop CE.
+    wire write_fifo0_payload_wr_en = write_fifo_data_wr_en && !write_fifo_wr_ptr;
+    wire write_fifo1_payload_wr_en = write_fifo_data_wr_en && write_fifo_wr_ptr;
+    gnrl_dffl_dmux #(.DW(`REG_DATA_WIDTH)) write_fifo0_data_ff (
+        .clk (clk), .lden(write_fifo0_payload_wr_en),
+        .dnxt(effective_mem_wdata_bus), .qout(write_fifo0_data)
+    );
+    gnrl_dffl_dmux #(.DW(`REG_DATA_WIDTH)) write_fifo1_data_ff (
+        .clk (clk), .lden(write_fifo1_payload_wr_en),
+        .dnxt(effective_mem_wdata_bus), .qout(write_fifo1_data)
+    );
+    gnrl_dffl_dmux #(.DW(C_M_AXI_DATA_WIDTH/8)) write_fifo0_strb_ff (
+        .clk (clk), .lden(write_fifo0_payload_wr_en),
+        .dnxt(effective_mem_wmask_bus), .qout(write_fifo0_strb)
+    );
+    gnrl_dffl_dmux #(.DW(C_M_AXI_DATA_WIDTH/8)) write_fifo1_strb_ff (
+        .clk (clk), .lden(write_fifo1_payload_wr_en),
+        .dnxt(effective_mem_wmask_bus), .qout(write_fifo1_strb)
+    );
 
     // 写数据通道 FIFO
     // 写数据 FIFO 控制状态跟随 AW/W 配对进度，避免写数据早于对应地址被消费
