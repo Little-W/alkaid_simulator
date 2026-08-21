@@ -628,6 +628,8 @@ C_M_AXI_DATA_WIDTH/8
     wire split_store_req;
     wire [`REG_DATA_WIDTH-1:0] effective_mem_wdata_bus;
     wire [C_M_AXI_DATA_WIDTH/8-1:0] effective_mem_wmask_bus;
+    wire [`REG_DATA_WIDTH-1:0] write_fifo_preload_wdata;
+    wire [C_M_AXI_DATA_WIDTH/8-1:0] write_fifo_preload_wmask;
     wire [`REG_DATA_WIDTH-1:0] split_store_second_data;
     wire [C_M_AXI_DATA_WIDTH/8-1:0] split_second_wstrb_full;
     wire [C_M_AXI_ADDR_WIDTH-1:0] split_next_addr;
@@ -690,6 +692,7 @@ C_M_AXI_DATA_WIDTH/8
             wire split_load_word_cross = effective_load_word && (mem_addr_index != 2'd0);
             wire split_store_half_cross = effective_store_half && (mem_addr_index == 2'd3);
             wire split_store_word_cross = effective_store_word && (mem_addr_index != 2'd0);
+            wire preload_split_store;
             wire split_first_accepted;
             wire split_second_accepted = effective_from_split_second && effective_request_accepted;
             wire [1:0] split_addr_index2 = mem_addr_index[1:0];
@@ -788,6 +791,18 @@ C_M_AXI_DATA_WIDTH/8
                 split_store_req ? split_store_first_data : normal_store_data_bus;
             assign effective_mem_wmask_bus =
                 split_store_req ? split_first_wstrb_full : effective_mem_wmask_i;
+            // The inactive write FIFO slot is not observable until its AW
+            // transaction is accepted.  Its background preload therefore
+            // does not need the live request-valid/flush qualifier used by
+            // the architectural split-request decision.
+            assign preload_split_store =
+                !effective_from_split_second && split_rv32_supported &&
+                is_store_op &&
+                (split_store_half_cross || split_store_word_cross);
+            assign write_fifo_preload_wdata =
+                preload_split_store ? split_store_first_data : normal_store_data_bus;
+            assign write_fifo_preload_wmask =
+                preload_split_store ? split_first_wstrb_full : effective_mem_wmask_i;
 
             assign split_word_result32 = assemble_split_word32(
                 split_load_index_q, split_load_first_data_q, {8'b0, split_load_second_data_q}
@@ -904,6 +919,8 @@ C_M_AXI_DATA_WIDTH/8
             assign normal_store_data_bus            = effective_mem_wdata_i;
             assign effective_mem_wdata_bus          = effective_mem_wdata_i;
             assign effective_mem_wmask_bus          = effective_mem_wmask_i;
+            assign write_fifo_preload_wdata         = effective_mem_wdata_i;
+            assign write_fifo_preload_wmask         = effective_mem_wmask_i;
             assign split_store_second_data          = {`REG_DATA_WIDTH{1'b0}};
             assign split_second_wstrb_full          = {(C_M_AXI_DATA_WIDTH / 8) {1'b0}};
             assign split_next_addr                  = {C_M_AXI_ADDR_WIDTH{1'b0}};
@@ -990,7 +1007,6 @@ C_M_AXI_DATA_WIDTH/8
 
     // 写请求FIFO操作
     wire write_fifo_wr_en;
-    wire write_fifo_payload_preload_en;
     wire write_fifo_rd_en;
 
     // 读控制信号逻辑
@@ -1024,14 +1040,6 @@ C_M_AXI_DATA_WIDTH/8
 	                              !write_data_sent_before_addr &
 	                              (!write_fifo_empty || !write_data_fire) &
 	                              write_fifo_wr_allow;
-    // Payload banks may be prepared while the owning store waits for AWREADY.
-    // Their valid/count state still changes only on write_fifo_wr_en, so a
-    // preloaded slot is unobservable unless its address transaction is
-    // accepted.  This removes the late AWREADY decision from the wide-payload
-    // register enables while preserving W-before-AW handling below.
-    assign write_fifo_payload_preload_en =
-        write_req_valid && write_fifo_wr_allow;
-
     // 写 FIFO 读取使能：FIFO 非空且写数据握手完成时，释放最早的写请求
     assign write_fifo_rd_en = write_fifo_rd_allow & normal_wvalid & M_AXI_WREADY;
 
@@ -1758,28 +1766,29 @@ C_M_AXI_DATA_WIDTH/8
         end
     end
 
-    // The FIFO valid/count state owns whether this payload may be observed.
-    // Keep the late AW/W decision on the data input of each selected slot,
-    // rather than broadcasting it to every payload flip-flop CE.
+    // Only invalid slots may refresh.  The FIFO valid/count state exclusively
+    // owns whether a payload is observable, so background data preloads do
+    // not alter AW/W ordering or W-before-AW handling.  In particular the
+    // wide payload enables do not depend on the current store or flush token.
     wire write_fifo0_payload_wr_en =
-        write_fifo_payload_preload_en && !write_fifo_wr_ptr;
+        !write_fifo_full && (write_fifo_empty || !write_fifo_wr_ptr);
     wire write_fifo1_payload_wr_en =
-        write_fifo_payload_preload_en && write_fifo_wr_ptr;
+        !write_fifo_full && (write_fifo_empty || write_fifo_wr_ptr);
     gnrl_dffl_dmux #(.DW(`REG_DATA_WIDTH)) write_fifo0_data_ff (
         .clk (clk), .lden(write_fifo0_payload_wr_en),
-        .dnxt(effective_mem_wdata_bus), .qout(write_fifo0_data)
+        .dnxt(write_fifo_preload_wdata), .qout(write_fifo0_data)
     );
     gnrl_dffl_dmux #(.DW(`REG_DATA_WIDTH)) write_fifo1_data_ff (
         .clk (clk), .lden(write_fifo1_payload_wr_en),
-        .dnxt(effective_mem_wdata_bus), .qout(write_fifo1_data)
+        .dnxt(write_fifo_preload_wdata), .qout(write_fifo1_data)
     );
     gnrl_dffl_dmux #(.DW(C_M_AXI_DATA_WIDTH/8)) write_fifo0_strb_ff (
         .clk (clk), .lden(write_fifo0_payload_wr_en),
-        .dnxt(effective_mem_wmask_bus), .qout(write_fifo0_strb)
+        .dnxt(write_fifo_preload_wmask), .qout(write_fifo0_strb)
     );
     gnrl_dffl_dmux #(.DW(C_M_AXI_DATA_WIDTH/8)) write_fifo1_strb_ff (
         .clk (clk), .lden(write_fifo1_payload_wr_en),
-        .dnxt(effective_mem_wmask_bus), .qout(write_fifo1_strb)
+        .dnxt(write_fifo_preload_wmask), .qout(write_fifo1_strb)
     );
 
     // 写数据通道 FIFO
