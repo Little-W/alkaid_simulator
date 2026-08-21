@@ -141,6 +141,8 @@ module dispatch #(
     input wire                        lsu_hot_cache_meta_fill_valid_i,
     input wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
                                       lsu_hot_cache_meta_fill_beat_i,
+    input wire                        lsu_hot_cache_snoop_valid_i,
+    input wire [`BUS_ADDR_WIDTH-1:0]  lsu_hot_cache_snoop_addr_i,
     input wire                        exu_mul_bypass_valid_i,
     input wire [`COMMIT_ID_WIDTH-1:0] exu_mul_bypass_commit_id_i,
     // HDU输出信号
@@ -1018,7 +1020,10 @@ module dispatch #(
                 (HOT_CACHE_DEPTH_REQ <= 8)  ? 8  :
                 (HOT_CACHE_DEPTH_REQ <= 16)  ? 16  :
                 (HOT_CACHE_DEPTH_REQ <= 32)  ? 32  :
-                (HOT_CACHE_DEPTH_REQ <= 64)  ? 64  : 128;
+                (HOT_CACHE_DEPTH_REQ <= 64)  ? 64  :
+                (HOT_CACHE_DEPTH_REQ <= 128) ? 128 :
+                (HOT_CACHE_DEPTH_REQ <= 256) ? 256 :
+                (HOT_CACHE_DEPTH_REQ <= 512) ? 512 : 1024;
             localparam int HOT_CACHE_WAYS_REQ =
                 (LSU_HOT_CACHE_WAYS < 2) ? 1 : 2;
             localparam int HOT_CACHE_WAYS =
@@ -1084,6 +1089,16 @@ module dispatch #(
                 lsu_hot_cache_meta_clear_i && !meta_hot_event_valid;
             wire [HOT_CACHE_IDX_WIDTH-1:0] meta_hot_idx;
             wire [HOT_CACHE_TAG_WIDTH-1:0] meta_hot_tag;
+            wire snoop_hot_cacheable =
+                lsu_hot_cache_snoop_valid_i &&
+                (lsu_hot_cache_snoop_addr_i[
+                    `BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
+                 HOT_CACHE_DTCM_TAG);
+            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] snoop_hot_beat =
+                lsu_hot_cache_snoop_addr_i[
+                    `DTCM_ADDR_WIDTH-1:HOT_CACHE_BYTE_BITS];
+            wire [HOT_CACHE_IDX_WIDTH-1:0] snoop_hot_idx;
+            wire [HOT_CACHE_TAG_WIDTH-1:0] snoop_hot_tag;
             wire [HOT_META_LANES-1:0][HOT_CACHE_IDX_WIDTH-1:0]
                 meta_collision_idx;
 
@@ -1091,6 +1106,8 @@ module dispatch #(
             if (HOT_CACHE_INDEX_BITS == 0) begin : gen_meta_hot_single_entry_index
                 assign meta_hot_idx = {HOT_CACHE_IDX_WIDTH{1'b0}};
                 assign meta_hot_tag = meta_hot_beat;
+                assign snoop_hot_idx = {HOT_CACHE_IDX_WIDTH{1'b0}};
+                assign snoop_hot_tag = snoop_hot_beat;
                 for (genvar meta_lane = 0;
                      meta_lane < HOT_META_LANES;
                      meta_lane++) begin : gen_meta_collision_single_entry_index
@@ -1102,6 +1119,11 @@ module dispatch #(
                     meta_hot_beat[HOT_CACHE_INDEX_BITS-1:0];
                 assign meta_hot_tag =
                     meta_hot_beat[
+                        HOT_CACHE_OFFSET_BEAT_WIDTH-1:HOT_CACHE_INDEX_BITS];
+                assign snoop_hot_idx =
+                    snoop_hot_beat[HOT_CACHE_INDEX_BITS-1:0];
+                assign snoop_hot_tag =
+                    snoop_hot_beat[
                         HOT_CACHE_OFFSET_BEAT_WIDTH-1:HOT_CACHE_INDEX_BITS];
                 assign meta_collision_idx[HOT_META_LIVE_STORE_LANE] =
                     lsu_hot_cache_meta_live_store_beat_i[
@@ -1203,6 +1225,9 @@ module dispatch #(
                 .pending_idx_i(hot_meta_event_idx_q),
                 .pending_tag_i(hot_meta_event_tag_q),
                 .pending_way_i(hot_meta_event_way_q),
+                .snoop_valid_i(snoop_hot_cacheable),
+                .snoop_idx_i(snoop_hot_idx),
+                .snoop_tag_i(snoop_hot_tag),
                 .match0_o(current_hot_match0),
                 .match1_o(current_hot_match1)
             );
@@ -1303,6 +1328,9 @@ module dispatch #(
                     .pending_idx_i(hot_meta_event_idx_q),
                     .pending_tag_i(hot_meta_event_tag_q),
                     .pending_way_i(hot_meta_event_way_q),
+                    .snoop_valid_i(snoop_hot_cacheable),
+                    .snoop_idx_i(snoop_hot_idx),
+                    .snoop_tag_i(snoop_hot_tag),
                     .match0_o(commit_hot_match0),
                     .match1_o(commit_hot_match1)
                 );
@@ -1429,6 +1457,9 @@ module dispatch #(
                     .pending_idx_i(hot_meta_event_idx_q),
                     .pending_tag_i(hot_meta_event_tag_q),
                     .pending_way_i(hot_meta_event_way_q),
+                    .snoop_valid_i(snoop_hot_cacheable),
+                    .snoop_idx_i(snoop_hot_idx),
+                    .snoop_tag_i(snoop_hot_tag),
                     .match0_o(fwd_hot_match0),
                     .match1_o(fwd_hot_match1)
                 );
@@ -1520,6 +1551,9 @@ module dispatch #(
                     .pending_idx_i(hot_meta_event_idx_q),
                     .pending_tag_i(hot_meta_event_tag_q),
                     .pending_way_i(hot_meta_event_way_q),
+                    .snoop_valid_i(snoop_hot_cacheable),
+                    .snoop_idx_i(snoop_hot_idx),
+                    .snoop_tag_i(snoop_hot_tag),
                     .match0_o(wait_fwd_hot_match0),
                     .match1_o(wait_fwd_hot_match1)
                 );
@@ -1625,6 +1659,9 @@ module dispatch #(
                 .pending_idx_i(hot_meta_event_idx_q),
                 .pending_tag_i(hot_meta_event_tag_q),
                 .pending_way_i(hot_meta_event_way_q),
+                .snoop_valid_i(snoop_hot_cacheable),
+                .snoop_idx_i(snoop_hot_idx),
+                .snoop_tag_i(snoop_hot_tag),
                 .match0_o(wait_hot_match0),
                 .match1_o(wait_hot_match1)
             );
@@ -1827,16 +1864,64 @@ module dispatch #(
                     if (hot_meta_event_full_q) begin
                         hot_valid0 <= {HOT_CACHE_SETS{1'b0}};
                         hot_valid1 <= {HOT_CACHE_SETS{1'b0}};
-                    end else if (hot_meta_event_valid_q &&
-                                 hot_meta_event_clear_q) begin
-                        hot_valid0[hot_meta_event_idx_q] <= 1'b0;
-                        hot_valid1[hot_meta_event_idx_q] <= 1'b0;
-                    end else if (hot_meta_event_valid_q) begin
-                        if ((HOT_CACHE_WAYS == 2) &&
-                            hot_meta_event_way_q) begin
-                            hot_valid1[hot_meta_event_idx_q] <= 1'b1;
+                    end else begin
+                        // The local LSU directory event and a peer write may
+                        // arrive together.  Apply both updates in one owner
+                        // process so neither coherency event can be dropped.
+                        if (hot_meta_event_valid_q &&
+                            hot_meta_event_clear_q) begin
+                            hot_valid0[hot_meta_event_idx_q] <= 1'b0;
+                            hot_valid1[hot_meta_event_idx_q] <= 1'b0;
+                        end else if (hot_meta_event_valid_q) begin
+                            if ((HOT_CACHE_WAYS == 2) &&
+                                hot_meta_event_way_q) begin
+                                hot_valid1[hot_meta_event_idx_q] <= 1'b1;
+                            end else begin
+                                hot_valid0[hot_meta_event_idx_q] <= 1'b1;
+                            end
+                        end
+
+                        if (snoop_hot_cacheable) begin
+                            if (hot_meta_event_valid_q &&
+                                (hot_meta_event_idx_q == snoop_hot_idx)) begin
+                                if (hot_meta_event_clear_q) begin
+                                    hot_valid0[snoop_hot_idx] <= 1'b0;
+                                    hot_valid1[snoop_hot_idx] <= 1'b0;
+                                end else if ((HOT_CACHE_WAYS == 2) &&
+                                             hot_meta_event_way_q) begin
+                                    hot_valid1[snoop_hot_idx] <=
+                                        hot_meta_event_tag_q != snoop_hot_tag;
+                                    if (hot_valid0[snoop_hot_idx] &&
+                                        (hot_tag0[snoop_hot_idx] ==
+                                         snoop_hot_tag)) begin
+                                        hot_valid0[snoop_hot_idx] <= 1'b0;
+                                    end
+                                end else begin
+                                    hot_valid0[snoop_hot_idx] <=
+                                        hot_meta_event_tag_q != snoop_hot_tag;
+                                    if ((HOT_CACHE_WAYS == 2) &&
+                                        hot_valid1[snoop_hot_idx] &&
+                                        (hot_tag1[snoop_hot_idx] ==
+                                         snoop_hot_tag)) begin
+                                        hot_valid1[snoop_hot_idx] <= 1'b0;
+                                    end
+                                end
+                            end else begin
+                                if (hot_valid0[snoop_hot_idx] &&
+                                    (hot_tag0[snoop_hot_idx] ==
+                                     snoop_hot_tag)) begin
+                                    hot_valid0[snoop_hot_idx] <= 1'b0;
+                                end
+                                if ((HOT_CACHE_WAYS == 2) &&
+                                    hot_valid1[snoop_hot_idx] &&
+                                    (hot_tag1[snoop_hot_idx] ==
+                                     snoop_hot_tag)) begin
+                                    hot_valid1[snoop_hot_idx] <= 1'b0;
+                                end
+                            end
                         end else begin
-                            hot_valid0[hot_meta_event_idx_q] <= 1'b1;
+                            // No peer write this cycle; the local update above
+                            // is the sole directory mutation.
                         end
                     end
                 end

@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 
-// 本测试平台直接检查 AXI-Lite 互连。
+// 本测试平台直接检查 AXI4-Full 互连。
 // 每个地址目标均连接协议响应模型，主设备分别提交 AW 和 W，并在接受前保持读写响应。
 module axi_interconnect_cov_tb #(
     parameter bit BUFFERED_CONFIG = 1'b1,
@@ -67,55 +67,101 @@ module axi_interconnect_cov_tb #(
         end
     endtask
 
-    // 主设备零对应只读取指端口。
+    // 主设备零对应只读取指端口。所有默认事务均为单拍 INCR，
+    // 但显式驱动 Full 旁带，避免未连接字段掩盖互连实现问题。
+    logic [1:0]  m0_arid;
     logic [31:0] m0_araddr;
+    logic [7:0]  m0_arlen;
+    logic [2:0]  m0_arsize;
+    logic [1:0]  m0_arburst;
+    logic        m0_arlock;
+    logic [3:0]  m0_arcache;
     logic [2:0]  m0_arprot;
+    logic [3:0]  m0_arqos;
     logic        m0_arvalid;
     wire         m0_arready;
+    wire [1:0]   m0_rid;
     wire [31:0]  m0_rdata;
     wire [1:0]   m0_rresp;
+    wire         m0_rlast;
     wire         m0_rvalid;
     logic        m0_rready;
 
     // 主设备一对应数据和系统读写端口。
+    logic [1:0]  m1_awid;
     logic [31:0] m1_awaddr;
+    logic [7:0]  m1_awlen;
+    logic [2:0]  m1_awsize;
+    logic [1:0]  m1_awburst;
+    logic        m1_awlock;
+    logic [3:0]  m1_awcache;
     logic [2:0]  m1_awprot;
+    logic [3:0]  m1_awqos;
     logic        m1_awvalid;
     wire         m1_awready;
     logic [31:0] m1_wdata;
     logic [3:0]  m1_wstrb;
+    logic        m1_wlast;
     logic        m1_wvalid;
     wire         m1_wready;
+    wire [1:0]   m1_bid;
     wire [1:0]   m1_bresp;
     wire         m1_bvalid;
     logic        m1_bready;
+    logic [1:0]  m1_arid;
     logic [31:0] m1_araddr;
+    logic [7:0]  m1_arlen;
+    logic [2:0]  m1_arsize;
+    logic [1:0]  m1_arburst;
+    logic        m1_arlock;
+    logic [3:0]  m1_arcache;
     logic [2:0]  m1_arprot;
+    logic [3:0]  m1_arqos;
     logic        m1_arvalid;
     wire         m1_arready;
+    wire [1:0]   m1_rid;
     wire [31:0]  m1_rdata;
     wire [1:0]   m1_rresp;
+    wire         m1_rlast;
     wire         m1_rvalid;
     logic        m1_rready;
 
     // 从设备编号依次对应 IMEM、DMEM、调试模块、APB、CLINT 和 PLIC。
+    wire [1:0]   t_awid [0:TARGETS-1];
     wire [31:0] t_awaddr [0:TARGETS-1];
+    wire [7:0]  t_awlen [0:TARGETS-1];
+    wire [2:0]  t_awsize [0:TARGETS-1];
+    wire [1:0]  t_awburst [0:TARGETS-1];
+    wire        t_awlock [0:TARGETS-1];
+    wire [3:0]  t_awcache [0:TARGETS-1];
     wire [2:0]  t_awprot [0:TARGETS-1];
+    wire [3:0]  t_awqos [0:TARGETS-1];
     wire [TARGETS-1:0] t_awvalid;
     wire [TARGETS-1:0] t_awready;
     wire [31:0] t_wdata [0:TARGETS-1];
     wire [3:0]  t_wstrb [0:TARGETS-1];
+    wire        t_wlast [0:TARGETS-1];
     wire [TARGETS-1:0] t_wvalid;
     wire [TARGETS-1:0] t_wready;
+    wire [1:0] t_bid [0:TARGETS-1];
     logic [1:0] t_bresp [0:TARGETS-1];
     logic [TARGETS-1:0] t_bvalid;
     wire [TARGETS-1:0] t_bready;
+    wire [1:0]  t_arid [0:TARGETS-1];
     wire [31:0] t_araddr [0:TARGETS-1];
+    wire [7:0]  t_arlen [0:TARGETS-1];
+    wire [2:0]  t_arsize [0:TARGETS-1];
+    wire [1:0]  t_arburst [0:TARGETS-1];
+    wire        t_arlock [0:TARGETS-1];
+    wire [3:0]  t_arcache [0:TARGETS-1];
     wire [2:0]  t_arprot [0:TARGETS-1];
+    wire [3:0]  t_arqos [0:TARGETS-1];
     wire [TARGETS-1:0] t_arvalid;
     wire [TARGETS-1:0] t_arready;
+    wire [1:0]   t_rid [0:TARGETS-1];
     logic [31:0] t_rdata [0:TARGETS-1];
     logic [1:0]  t_rresp [0:TARGETS-1];
+    wire         t_rlast [0:TARGETS-1];
     logic [TARGETS-1:0] t_rvalid;
     wire [TARGETS-1:0] t_rready;
     logic [TARGETS-1:0] t_error_read;
@@ -146,6 +192,9 @@ module axi_interconnect_cov_tb #(
         assign t_awready[target] = order_test_mode ? 1'b1 : !t_bvalid[target];
         assign t_wready[target] = order_test_mode ? 1'b1 : !t_bvalid[target];
         assign t_arready[target] = order_test_mode ? 1'b1 : !t_rvalid[target];
+        assign t_bid[target] = 2'b00;
+        assign t_rid[target] = 2'b00;
+        assign t_rlast[target] = 1'b1;
     end
 
     // 每个从设备允许 AW 和 W 以任意次序到达，并保持 B 和 R 响应直至互连接受。
@@ -277,154 +326,208 @@ module axi_interconnect_cov_tb #(
     ) dut (
         .clk,
         .rst_n,
+        .M0_AXI_ARID(m0_arid),
         .M0_AXI_ARADDR(m0_araddr),
+        .M0_AXI_ARLEN(m0_arlen), .M0_AXI_ARSIZE(m0_arsize),
+        .M0_AXI_ARBURST(m0_arburst), .M0_AXI_ARLOCK(m0_arlock),
+        .M0_AXI_ARCACHE(m0_arcache), .M0_AXI_ARQOS(m0_arqos),
         .M0_AXI_ARPROT(m0_arprot),
         .M0_AXI_ARVALID(m0_arvalid),
         .M0_AXI_ARREADY(m0_arready),
-        .M0_AXI_RDATA(m0_rdata),
+        .M0_AXI_RID(m0_rid), .M0_AXI_RDATA(m0_rdata),
         .M0_AXI_RRESP(m0_rresp),
+        .M0_AXI_RLAST(m0_rlast),
         .M0_AXI_RVALID(m0_rvalid),
         .M0_AXI_RREADY(m0_rready),
-        .M1_AXI_AWADDR(m1_awaddr),
+        .M1_AXI_AWID(m1_awid), .M1_AXI_AWADDR(m1_awaddr),
+        .M1_AXI_AWLEN(m1_awlen), .M1_AXI_AWSIZE(m1_awsize),
+        .M1_AXI_AWBURST(m1_awburst), .M1_AXI_AWLOCK(m1_awlock),
+        .M1_AXI_AWCACHE(m1_awcache), .M1_AXI_AWQOS(m1_awqos),
         .M1_AXI_AWPROT(m1_awprot),
         .M1_AXI_AWVALID(m1_awvalid),
         .M1_AXI_AWREADY(m1_awready),
-        .M1_AXI_WDATA(m1_wdata),
+        .M1_AXI_WDATA(m1_wdata), .M1_AXI_WLAST(m1_wlast),
         .M1_AXI_WSTRB(m1_wstrb),
         .M1_AXI_WVALID(m1_wvalid),
         .M1_AXI_WREADY(m1_wready),
-        .M1_AXI_BRESP(m1_bresp),
+        .M1_AXI_BID(m1_bid), .M1_AXI_BRESP(m1_bresp),
         .M1_AXI_BVALID(m1_bvalid),
         .M1_AXI_BREADY(m1_bready),
-        .M1_AXI_ARADDR(m1_araddr),
+        .M1_AXI_ARID(m1_arid), .M1_AXI_ARADDR(m1_araddr),
+        .M1_AXI_ARLEN(m1_arlen), .M1_AXI_ARSIZE(m1_arsize),
+        .M1_AXI_ARBURST(m1_arburst), .M1_AXI_ARLOCK(m1_arlock),
+        .M1_AXI_ARCACHE(m1_arcache), .M1_AXI_ARQOS(m1_arqos),
         .M1_AXI_ARPROT(m1_arprot),
         .M1_AXI_ARVALID(m1_arvalid),
         .M1_AXI_ARREADY(m1_arready),
-        .M1_AXI_RDATA(m1_rdata),
+        .M1_AXI_RID(m1_rid), .M1_AXI_RDATA(m1_rdata),
         .M1_AXI_RRESP(m1_rresp),
+        .M1_AXI_RLAST(m1_rlast),
         .M1_AXI_RVALID(m1_rvalid),
         .M1_AXI_RREADY(m1_rready),
         .OM0_AXI_ACLK(),
         .OM0_AXI_ARESETN(),
-        .OM0_AXI_AWADDR(t_awaddr[APB_T]),
+        .OM0_AXI_AWID(t_awid[APB_T]), .OM0_AXI_AWADDR(t_awaddr[APB_T]),
+        .OM0_AXI_AWLEN(t_awlen[APB_T]), .OM0_AXI_AWSIZE(t_awsize[APB_T]),
+        .OM0_AXI_AWBURST(t_awburst[APB_T]), .OM0_AXI_AWLOCK(t_awlock[APB_T]),
+        .OM0_AXI_AWCACHE(t_awcache[APB_T]), .OM0_AXI_AWQOS(t_awqos[APB_T]),
         .OM0_AXI_AWPROT(t_awprot[APB_T]),
         .OM0_AXI_AWVALID(t_awvalid[APB_T]),
         .OM0_AXI_AWREADY(t_awready[APB_T]),
-        .OM0_AXI_WDATA(t_wdata[APB_T]),
+        .OM0_AXI_WDATA(t_wdata[APB_T]), .OM0_AXI_WLAST(t_wlast[APB_T]),
         .OM0_AXI_WSTRB(t_wstrb[APB_T]),
         .OM0_AXI_WVALID(t_wvalid[APB_T]),
         .OM0_AXI_WREADY(t_wready[APB_T]),
-        .OM0_AXI_BRESP(t_bresp[APB_T]),
+        .OM0_AXI_BID(t_bid[APB_T]), .OM0_AXI_BRESP(t_bresp[APB_T]),
         .OM0_AXI_BVALID(t_bvalid[APB_T]),
         .OM0_AXI_BREADY(t_bready[APB_T]),
-        .OM0_AXI_ARADDR(t_araddr[APB_T]),
+        .OM0_AXI_ARID(t_arid[APB_T]), .OM0_AXI_ARADDR(t_araddr[APB_T]),
+        .OM0_AXI_ARLEN(t_arlen[APB_T]), .OM0_AXI_ARSIZE(t_arsize[APB_T]),
+        .OM0_AXI_ARBURST(t_arburst[APB_T]), .OM0_AXI_ARLOCK(t_arlock[APB_T]),
+        .OM0_AXI_ARCACHE(t_arcache[APB_T]), .OM0_AXI_ARQOS(t_arqos[APB_T]),
         .OM0_AXI_ARPROT(t_arprot[APB_T]),
         .OM0_AXI_ARVALID(t_arvalid[APB_T]),
         .OM0_AXI_ARREADY(t_arready[APB_T]),
-        .OM0_AXI_RDATA(t_rdata[APB_T]),
+        .OM0_AXI_RID(t_rid[APB_T]), .OM0_AXI_RDATA(t_rdata[APB_T]),
         .OM0_AXI_RRESP(t_rresp[APB_T]),
+        .OM0_AXI_RLAST(t_rlast[APB_T]),
         .OM0_AXI_RVALID(t_rvalid[APB_T]),
         .OM0_AXI_RREADY(t_rready[APB_T]),
         .OM1_AXI_ACLK(),
         .OM1_AXI_ARESETN(),
-        .OM1_AXI_AWADDR(t_awaddr[CLINT_T]),
+        .OM1_AXI_AWID(t_awid[CLINT_T]), .OM1_AXI_AWADDR(t_awaddr[CLINT_T]),
+        .OM1_AXI_AWLEN(t_awlen[CLINT_T]), .OM1_AXI_AWSIZE(t_awsize[CLINT_T]),
+        .OM1_AXI_AWBURST(t_awburst[CLINT_T]), .OM1_AXI_AWLOCK(t_awlock[CLINT_T]),
+        .OM1_AXI_AWCACHE(t_awcache[CLINT_T]), .OM1_AXI_AWQOS(t_awqos[CLINT_T]),
         .OM1_AXI_AWPROT(t_awprot[CLINT_T]),
         .OM1_AXI_AWVALID(t_awvalid[CLINT_T]),
         .OM1_AXI_AWREADY(t_awready[CLINT_T]),
-        .OM1_AXI_WDATA(t_wdata[CLINT_T]),
+        .OM1_AXI_WDATA(t_wdata[CLINT_T]), .OM1_AXI_WLAST(t_wlast[CLINT_T]),
         .OM1_AXI_WSTRB(t_wstrb[CLINT_T]),
         .OM1_AXI_WVALID(t_wvalid[CLINT_T]),
         .OM1_AXI_WREADY(t_wready[CLINT_T]),
-        .OM1_AXI_BRESP(t_bresp[CLINT_T]),
+        .OM1_AXI_BID(t_bid[CLINT_T]), .OM1_AXI_BRESP(t_bresp[CLINT_T]),
         .OM1_AXI_BVALID(t_bvalid[CLINT_T]),
         .OM1_AXI_BREADY(t_bready[CLINT_T]),
-        .OM1_AXI_ARADDR(t_araddr[CLINT_T]),
+        .OM1_AXI_ARID(t_arid[CLINT_T]), .OM1_AXI_ARADDR(t_araddr[CLINT_T]),
+        .OM1_AXI_ARLEN(t_arlen[CLINT_T]), .OM1_AXI_ARSIZE(t_arsize[CLINT_T]),
+        .OM1_AXI_ARBURST(t_arburst[CLINT_T]), .OM1_AXI_ARLOCK(t_arlock[CLINT_T]),
+        .OM1_AXI_ARCACHE(t_arcache[CLINT_T]), .OM1_AXI_ARQOS(t_arqos[CLINT_T]),
         .OM1_AXI_ARPROT(t_arprot[CLINT_T]),
         .OM1_AXI_ARVALID(t_arvalid[CLINT_T]),
         .OM1_AXI_ARREADY(t_arready[CLINT_T]),
-        .OM1_AXI_RDATA(t_rdata[CLINT_T]),
+        .OM1_AXI_RID(t_rid[CLINT_T]), .OM1_AXI_RDATA(t_rdata[CLINT_T]),
         .OM1_AXI_RRESP(t_rresp[CLINT_T]),
+        .OM1_AXI_RLAST(t_rlast[CLINT_T]),
         .OM1_AXI_RVALID(t_rvalid[CLINT_T]),
         .OM1_AXI_RREADY(t_rready[CLINT_T]),
         .OM2_AXI_ACLK(),
         .OM2_AXI_ARESETN(),
-        .OM2_AXI_AWADDR(t_awaddr[PLIC_T]),
+        .OM2_AXI_AWID(t_awid[PLIC_T]), .OM2_AXI_AWADDR(t_awaddr[PLIC_T]),
+        .OM2_AXI_AWLEN(t_awlen[PLIC_T]), .OM2_AXI_AWSIZE(t_awsize[PLIC_T]),
+        .OM2_AXI_AWBURST(t_awburst[PLIC_T]), .OM2_AXI_AWLOCK(t_awlock[PLIC_T]),
+        .OM2_AXI_AWCACHE(t_awcache[PLIC_T]), .OM2_AXI_AWQOS(t_awqos[PLIC_T]),
         .OM2_AXI_AWPROT(t_awprot[PLIC_T]),
         .OM2_AXI_AWVALID(t_awvalid[PLIC_T]),
         .OM2_AXI_AWREADY(t_awready[PLIC_T]),
-        .OM2_AXI_WDATA(t_wdata[PLIC_T]),
+        .OM2_AXI_WDATA(t_wdata[PLIC_T]), .OM2_AXI_WLAST(t_wlast[PLIC_T]),
         .OM2_AXI_WSTRB(t_wstrb[PLIC_T]),
         .OM2_AXI_WVALID(t_wvalid[PLIC_T]),
         .OM2_AXI_WREADY(t_wready[PLIC_T]),
-        .OM2_AXI_BRESP(t_bresp[PLIC_T]),
+        .OM2_AXI_BID(t_bid[PLIC_T]), .OM2_AXI_BRESP(t_bresp[PLIC_T]),
         .OM2_AXI_BVALID(t_bvalid[PLIC_T]),
         .OM2_AXI_BREADY(t_bready[PLIC_T]),
-        .OM2_AXI_ARADDR(t_araddr[PLIC_T]),
+        .OM2_AXI_ARID(t_arid[PLIC_T]), .OM2_AXI_ARADDR(t_araddr[PLIC_T]),
+        .OM2_AXI_ARLEN(t_arlen[PLIC_T]), .OM2_AXI_ARSIZE(t_arsize[PLIC_T]),
+        .OM2_AXI_ARBURST(t_arburst[PLIC_T]), .OM2_AXI_ARLOCK(t_arlock[PLIC_T]),
+        .OM2_AXI_ARCACHE(t_arcache[PLIC_T]), .OM2_AXI_ARQOS(t_arqos[PLIC_T]),
         .OM2_AXI_ARPROT(t_arprot[PLIC_T]),
         .OM2_AXI_ARVALID(t_arvalid[PLIC_T]),
         .OM2_AXI_ARREADY(t_arready[PLIC_T]),
-        .OM2_AXI_RDATA(t_rdata[PLIC_T]),
+        .OM2_AXI_RID(t_rid[PLIC_T]), .OM2_AXI_RDATA(t_rdata[PLIC_T]),
         .OM2_AXI_RRESP(t_rresp[PLIC_T]),
+        .OM2_AXI_RLAST(t_rlast[PLIC_T]),
         .OM2_AXI_RVALID(t_rvalid[PLIC_T]),
         .OM2_AXI_RREADY(t_rready[PLIC_T]),
-        .IMEM_AXI_AWADDR(t_awaddr[IMEM_T]),
+        .IMEM_AXI_AWID(t_awid[IMEM_T]), .IMEM_AXI_AWADDR(t_awaddr[IMEM_T]),
+        .IMEM_AXI_AWLEN(t_awlen[IMEM_T]), .IMEM_AXI_AWSIZE(t_awsize[IMEM_T]),
+        .IMEM_AXI_AWBURST(t_awburst[IMEM_T]), .IMEM_AXI_AWLOCK(t_awlock[IMEM_T]),
+        .IMEM_AXI_AWCACHE(t_awcache[IMEM_T]), .IMEM_AXI_AWQOS(t_awqos[IMEM_T]),
         .IMEM_AXI_AWPROT(t_awprot[IMEM_T]),
         .IMEM_AXI_AWVALID(t_awvalid[IMEM_T]),
         .IMEM_AXI_AWREADY(t_awready[IMEM_T]),
-        .IMEM_AXI_WDATA(t_wdata[IMEM_T]),
+        .IMEM_AXI_WDATA(t_wdata[IMEM_T]), .IMEM_AXI_WLAST(t_wlast[IMEM_T]),
         .IMEM_AXI_WSTRB(t_wstrb[IMEM_T]),
         .IMEM_AXI_WVALID(t_wvalid[IMEM_T]),
         .IMEM_AXI_WREADY(t_wready[IMEM_T]),
-        .IMEM_AXI_BRESP(t_bresp[IMEM_T]),
+        .IMEM_AXI_BID(t_bid[IMEM_T]), .IMEM_AXI_BRESP(t_bresp[IMEM_T]),
         .IMEM_AXI_BVALID(t_bvalid[IMEM_T]),
         .IMEM_AXI_BREADY(t_bready[IMEM_T]),
-        .IMEM_AXI_ARADDR(t_araddr[IMEM_T]),
+        .IMEM_AXI_ARID(t_arid[IMEM_T]), .IMEM_AXI_ARADDR(t_araddr[IMEM_T]),
+        .IMEM_AXI_ARLEN(t_arlen[IMEM_T]), .IMEM_AXI_ARSIZE(t_arsize[IMEM_T]),
+        .IMEM_AXI_ARBURST(t_arburst[IMEM_T]), .IMEM_AXI_ARLOCK(t_arlock[IMEM_T]),
+        .IMEM_AXI_ARCACHE(t_arcache[IMEM_T]), .IMEM_AXI_ARQOS(t_arqos[IMEM_T]),
         .IMEM_AXI_ARPROT(t_arprot[IMEM_T]),
         .IMEM_AXI_ARVALID(t_arvalid[IMEM_T]),
         .IMEM_AXI_ARREADY(t_arready[IMEM_T]),
-        .IMEM_AXI_RDATA(t_rdata[IMEM_T]),
+        .IMEM_AXI_RID(t_rid[IMEM_T]), .IMEM_AXI_RDATA(t_rdata[IMEM_T]),
         .IMEM_AXI_RRESP(t_rresp[IMEM_T]),
+        .IMEM_AXI_RLAST(t_rlast[IMEM_T]),
         .IMEM_AXI_RVALID(t_rvalid[IMEM_T]),
         .IMEM_AXI_RREADY(t_rready[IMEM_T]),
         .IMEM_AXI_RDATA_RAW(t_rdata[IMEM_T]),
         .IMEM_AXI_RDATA_FIFO_HEAD(32'h0000_0000),
         .IMEM_AXI_RDATA_FIFO_NONEMPTY(1'b0),
-        .DMEM_AXI_AWADDR(t_awaddr[DMEM_T]),
+        .DMEM_AXI_AWID(t_awid[DMEM_T]), .DMEM_AXI_AWADDR(t_awaddr[DMEM_T]),
+        .DMEM_AXI_AWLEN(t_awlen[DMEM_T]), .DMEM_AXI_AWSIZE(t_awsize[DMEM_T]),
+        .DMEM_AXI_AWBURST(t_awburst[DMEM_T]), .DMEM_AXI_AWLOCK(t_awlock[DMEM_T]),
+        .DMEM_AXI_AWCACHE(t_awcache[DMEM_T]), .DMEM_AXI_AWQOS(t_awqos[DMEM_T]),
         .DMEM_AXI_AWPROT(t_awprot[DMEM_T]),
         .DMEM_AXI_AWVALID(t_awvalid[DMEM_T]),
         .DMEM_AXI_AWREADY(t_awready[DMEM_T]),
-        .DMEM_AXI_WDATA(t_wdata[DMEM_T]),
+        .DMEM_AXI_WDATA(t_wdata[DMEM_T]), .DMEM_AXI_WLAST(t_wlast[DMEM_T]),
         .DMEM_AXI_WSTRB(t_wstrb[DMEM_T]),
         .DMEM_AXI_WVALID(t_wvalid[DMEM_T]),
         .DMEM_AXI_WREADY(t_wready[DMEM_T]),
-        .DMEM_AXI_BRESP(t_bresp[DMEM_T]),
+        .DMEM_AXI_BID(t_bid[DMEM_T]), .DMEM_AXI_BRESP(t_bresp[DMEM_T]),
         .DMEM_AXI_BVALID(t_bvalid[DMEM_T]),
         .DMEM_AXI_BREADY(t_bready[DMEM_T]),
-        .DMEM_AXI_ARADDR(t_araddr[DMEM_T]),
+        .DMEM_AXI_ARID(t_arid[DMEM_T]), .DMEM_AXI_ARADDR(t_araddr[DMEM_T]),
+        .DMEM_AXI_ARLEN(t_arlen[DMEM_T]), .DMEM_AXI_ARSIZE(t_arsize[DMEM_T]),
+        .DMEM_AXI_ARBURST(t_arburst[DMEM_T]), .DMEM_AXI_ARLOCK(t_arlock[DMEM_T]),
+        .DMEM_AXI_ARCACHE(t_arcache[DMEM_T]), .DMEM_AXI_ARQOS(t_arqos[DMEM_T]),
         .DMEM_AXI_ARPROT(t_arprot[DMEM_T]),
         .DMEM_AXI_ARVALID(t_arvalid[DMEM_T]),
         .DMEM_AXI_ARREADY(t_arready[DMEM_T]),
-        .DMEM_AXI_RDATA(t_rdata[DMEM_T]),
+        .DMEM_AXI_RID(t_rid[DMEM_T]), .DMEM_AXI_RDATA(t_rdata[DMEM_T]),
         .DMEM_AXI_RRESP(t_rresp[DMEM_T]),
+        .DMEM_AXI_RLAST(t_rlast[DMEM_T]),
         .DMEM_AXI_RVALID(t_rvalid[DMEM_T]),
         .DMEM_AXI_RREADY(t_rready[DMEM_T]),
-        .DM_AXI_AWADDR(t_awaddr[DM_T]),
+        .DM_AXI_AWID(t_awid[DM_T]), .DM_AXI_AWADDR(t_awaddr[DM_T]),
+        .DM_AXI_AWLEN(t_awlen[DM_T]), .DM_AXI_AWSIZE(t_awsize[DM_T]),
+        .DM_AXI_AWBURST(t_awburst[DM_T]), .DM_AXI_AWLOCK(t_awlock[DM_T]),
+        .DM_AXI_AWCACHE(t_awcache[DM_T]), .DM_AXI_AWQOS(t_awqos[DM_T]),
         .DM_AXI_AWPROT(t_awprot[DM_T]),
         .DM_AXI_AWVALID(t_awvalid[DM_T]),
         .DM_AXI_AWREADY(t_awready[DM_T]),
-        .DM_AXI_WDATA(t_wdata[DM_T]),
+        .DM_AXI_WDATA(t_wdata[DM_T]), .DM_AXI_WLAST(t_wlast[DM_T]),
         .DM_AXI_WSTRB(t_wstrb[DM_T]),
         .DM_AXI_WVALID(t_wvalid[DM_T]),
         .DM_AXI_WREADY(t_wready[DM_T]),
-        .DM_AXI_BRESP(t_bresp[DM_T]),
+        .DM_AXI_BID(t_bid[DM_T]), .DM_AXI_BRESP(t_bresp[DM_T]),
         .DM_AXI_BVALID(t_bvalid[DM_T]),
         .DM_AXI_BREADY(t_bready[DM_T]),
-        .DM_AXI_ARADDR(t_araddr[DM_T]),
+        .DM_AXI_ARID(t_arid[DM_T]), .DM_AXI_ARADDR(t_araddr[DM_T]),
+        .DM_AXI_ARLEN(t_arlen[DM_T]), .DM_AXI_ARSIZE(t_arsize[DM_T]),
+        .DM_AXI_ARBURST(t_arburst[DM_T]), .DM_AXI_ARLOCK(t_arlock[DM_T]),
+        .DM_AXI_ARCACHE(t_arcache[DM_T]), .DM_AXI_ARQOS(t_arqos[DM_T]),
         .DM_AXI_ARPROT(t_arprot[DM_T]),
         .DM_AXI_ARVALID(t_arvalid[DM_T]),
         .DM_AXI_ARREADY(t_arready[DM_T]),
-        .DM_AXI_RDATA(t_rdata[DM_T]),
+        .DM_AXI_RID(t_rid[DM_T]), .DM_AXI_RDATA(t_rdata[DM_T]),
         .DM_AXI_RRESP(t_rresp[DM_T]),
+        .DM_AXI_RLAST(t_rlast[DM_T]),
         .DM_AXI_RVALID(t_rvalid[DM_T]),
         .DM_AXI_RREADY(t_rready[DM_T])
     );
@@ -1106,19 +1209,41 @@ module axi_interconnect_cov_tb #(
         rst_n = 1'b0;
         pass_count = 0;
         fail_count = 0;
+        m0_arid = '0;
         m0_araddr = '0;
+        m0_arlen = '0;
+        m0_arsize = 3'b010;
+        m0_arburst = 2'b01;
+        m0_arlock = 1'b0;
+        m0_arcache = '0;
         m0_arprot = '0;
+        m0_arqos = '0;
         m0_arvalid = 1'b0;
         m0_rready = 1'b0;
+        m1_awid = '0;
         m1_awaddr = '0;
+        m1_awlen = '0;
+        m1_awsize = 3'b010;
+        m1_awburst = 2'b01;
+        m1_awlock = 1'b0;
+        m1_awcache = '0;
         m1_awprot = '0;
+        m1_awqos = '0;
         m1_awvalid = 1'b0;
         m1_wdata = '0;
         m1_wstrb = '0;
+        m1_wlast = 1'b1;
         m1_wvalid = 1'b0;
         m1_bready = 1'b0;
+        m1_arid = '0;
         m1_araddr = '0;
+        m1_arlen = '0;
+        m1_arsize = 3'b010;
+        m1_arburst = 2'b01;
+        m1_arlock = 1'b0;
+        m1_arcache = '0;
         m1_arprot = '0;
+        m1_arqos = '0;
         m1_arvalid = 1'b0;
         m1_rready = 1'b0;
         t_error_read = '0;

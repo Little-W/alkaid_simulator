@@ -1,5 +1,14 @@
 menu "Hardware Drivers Config"
 
+# RT-Thread consumes this symbol in libcpu/risc-v/alkaid/SConscript, but the
+# upstream kernel intentionally leaves it for each architecture/BSP to define.
+# Keeping the declaration in Kconfig lets Env resolve the SMP dependency and
+# generate both .config and rtconfig.h instead of relying on a hand-written
+# preprocessor define.
+config RT_USING_HW_ATOMIC
+    bool
+    default n
+
 config SOC_HUMMINGBIRD
     bool
     select SOC_SERIES_HUMMINGBIRD

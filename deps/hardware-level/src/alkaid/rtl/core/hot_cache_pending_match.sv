@@ -50,6 +50,13 @@ module hot_cache_pending_match #(
     input wire [TAG_WIDTH-1:0] pending_tag_i,
     input wire                 pending_way_i,
 
+    // A peer-hart write invalidates only the matching private-L1 entry.  The
+    // raw event is included in the lookup bypass so a write accepted in this
+    // cycle cannot race a new local hot-cache hit.
+    input wire                 snoop_valid_i,
+    input wire [IDX_WIDTH-1:0] snoop_idx_i,
+    input wire [TAG_WIDTH-1:0] snoop_tag_i,
+
     output wire match0_o,
     output wire match1_o
 );
@@ -77,13 +84,16 @@ module hot_cache_pending_match #(
         pending_write_way0 && (pending_tag_i == lookup_tag_i);
     wire pending_match1 =
         pending_write_way1 && (pending_tag_i == lookup_tag_i);
+    wire snoop_match =
+        snoop_valid_i && (snoop_idx_i == lookup_idx_i) &&
+        (snoop_tag_i == lookup_tag_i);
 
     // 清除操作会遮蔽旧命中，写入操作则以挂起标签作为最新结果
     assign match0_o =
-        lookup_cacheable_i &&
+        lookup_cacheable_i && !snoop_match &&
         ((stored_match0 && !pending_replace_way0) || pending_match0);
     assign match1_o =
-        lookup_cacheable_i &&
+        lookup_cacheable_i && !snoop_match &&
         ((stored_match1 && !pending_replace_way1) || pending_match1);
 
 

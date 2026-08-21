@@ -17,6 +17,8 @@
 #include "platform.h"
 #include "rt_hw_stack_frame.h"
 
+extern void rt_hw_secondary_cpu_init(void);
+
 #ifndef RT_USING_SMP
 volatile rt_ubase_t  rt_interrupt_from_thread = 0;
 volatile rt_ubase_t  rt_interrupt_to_thread   = 0;
@@ -100,3 +102,85 @@ rt_weak void rt_hw_context_switch_interrupt(rt_ubase_t from, rt_ubase_t to, rt_t
 }
 
 #endif /* end of RT_USING_SMP */
+
+#ifdef RT_USING_SMP
+static int alkaid_rtthread_secondary_start(void *parameter)
+{
+    RT_UNUSED(parameter);
+    rt_hw_local_irq_disable();
+    rt_hw_secondary_cpu_init();
+    rt_system_scheduler_start();
+    return 0;
+}
+
+int rt_hw_cpu_id(void)
+{
+    rt_ubase_t hart_id;
+
+    __asm__ volatile("csrr %0, mhartid" : "=r"(hart_id));
+    return (int)hart_id;
+}
+
+void rt_hw_spin_lock_init(rt_hw_spinlock_t *lock)
+{
+    lock->slock = 0;
+}
+
+void rt_hw_spin_lock(rt_hw_spinlock_t *lock)
+{
+    unsigned long previous;
+    unsigned long locked = 1;
+
+    do
+    {
+        __asm__ volatile("amoswap.w.aq %0, %1, (%2)"
+                         : "=r"(previous)
+                         : "r"(locked), "r"(&lock->slock)
+                         : "memory");
+    } while (previous != 0);
+}
+
+void rt_hw_spin_unlock(rt_hw_spinlock_t *lock)
+{
+    __asm__ volatile("fence rw, w" ::: "memory");
+    lock->slock = 0;
+}
+
+void rt_hw_ipi_send(int ipi_vector, unsigned int cpu_mask)
+{
+    unsigned int hart;
+
+    RT_UNUSED(ipi_vector);
+    for (hart = 0; hart < RT_CPUS_NR; ++hart)
+    {
+        if ((cpu_mask & (1U << hart)) != 0U)
+        {
+            CLINT_SetSWIRQForHart(hart);
+        }
+    }
+}
+
+void rt_hw_secondary_cpu_up(void)
+{
+    unsigned int hart;
+
+    for (hart = 1; hart < RT_CPUS_NR; ++hart)
+    {
+        RT_ASSERT(alkaid_amp_start(hart, alkaid_rtthread_secondary_start,
+                                   RT_NULL) == 0);
+    }
+}
+
+void rt_hw_secondary_cpu_idle_exec(void)
+{
+    __asm__ volatile("wfi");
+}
+
+rt_bool_t rt_hw_interrupt_is_disabled(void)
+{
+    rt_ubase_t mstatus;
+
+    __asm__ volatile("csrr %0, mstatus" : "=r"(mstatus));
+    return (mstatus & 0x8U) == 0U ? RT_TRUE : RT_FALSE;
+}
+#endif

@@ -86,7 +86,136 @@ secs_ret time_in_secs(CORE_TICKS ticks) {
 	return retval;
 }
 
+#ifdef ALKAID_RTTHREAD_SMP_COREMARK
+ee_u32 default_num_contexts = 2;
+static rt_atomic_t coremark_seen_mask;
+static rt_atomic_t coremark_parallel_error_count;
+static ee_u32 coremark_next_context;
+static rt_atomic_t coremark_launch;
+static rt_atomic_t coremark_worker_ready_mask;
+static rt_atomic_t coremark_completed_mask;
+static rt_sem_t coremark_worker_ready;
+static core_results *coremark_local_result;
+
+typedef struct
+{
+	rt_thread_t thread;
+	core_results *result;
+	ee_u8 cpu_id;
+} coremark_worker_t;
+
+static coremark_worker_t coremark_workers[2];
+
+void *portable_malloc(ee_size_t size)
+{
+	return rt_malloc(size);
+}
+
+void portable_free(void *p)
+{
+	rt_free(p);
+}
+
+static void coremark_thread_entry(void *parameter)
+{
+	coremark_worker_t *worker = (coremark_worker_t *)parameter;
+	core_results *result;
+	ee_u32 cpu = (ee_u32)rt_hw_cpu_id();
+
+	rt_atomic_or(&coremark_worker_ready_mask,
+	             (rt_atomic_t)(1U << worker->cpu_id));
+	rt_sem_release(coremark_worker_ready);
+	while (rt_atomic_load(&coremark_launch) == 0)
+		__asm__ volatile("nop" ::: "memory");
+	result = worker->result;
+	if (rt_atomic_load(&coremark_launch) != 0 && result != RT_NULL &&
+	    cpu == worker->cpu_id && cpu == result->port.cpu_id)
+	{
+		rt_atomic_or(&coremark_seen_mask, (rt_atomic_t)(1U << cpu));
+		iterate(result);
+		result->port.status = 1;
+	}
+	else
+	{
+		rt_atomic_add(&coremark_parallel_error_count, 1);
+		if (result != RT_NULL)
+			result->port.status = 0;
+	}
+	rt_atomic_or(&coremark_completed_mask,
+	             (rt_atomic_t)(1U << worker->cpu_id));
+}
+
+ee_u8 core_start_parallel(core_results *result)
+{
+	ee_u32 context = coremark_next_context++;
+	coremark_worker_t *worker;
+
+	if (context >= default_num_contexts || context >= 2U)
+	{
+		rt_atomic_add(&coremark_parallel_error_count, 1);
+		return 0;
+	}
+	worker = &coremark_workers[context];
+	result->port.cpu_id = (ee_u8)context;
+	result->port.status = 0;
+	if (context == 0U)
+	{
+		/* Run the first context on CoreMark's calling hart.  Core1 remains an
+		 * RT-Thread worker, so the benchmark still exercises SMP scheduling
+		 * without paying an avoidable core0 thread switch in the timed region. */
+		coremark_local_result = result;
+		result->port.thread = rt_thread_self();
+		result->port.completion = RT_NULL;
+		return 1;
+	}
+	result->port.thread = worker->thread;
+	result->port.completion = RT_NULL;
+	worker->result = result;
+	if (worker->thread == RT_NULL)
+	{
+		rt_atomic_add(&coremark_parallel_error_count, 1);
+		return 0;
+	}
+	if (coremark_next_context == default_num_contexts)
+	{
+		rt_atomic_store(&coremark_launch, 1);
+		if (coremark_local_result != RT_NULL &&
+		    (ee_u32)rt_hw_cpu_id() == 0U)
+		{
+			rt_atomic_or(&coremark_seen_mask, 1);
+			iterate(coremark_local_result);
+			coremark_local_result->port.status = 1;
+		}
+		else
+		{
+			rt_atomic_add(&coremark_parallel_error_count, 1);
+		}
+	}
+	return 1;
+}
+
+ee_u8 core_stop_parallel(core_results *result)
+{
+	if (result->port.cpu_id == 0U)
+		return result->port.status;
+	while ((rt_atomic_load(&coremark_completed_mask) &
+	        (rt_atomic_t)(1U << result->port.cpu_id)) == 0)
+		__asm__ volatile("nop" ::: "memory");
+	return result->port.status;
+}
+
+ee_u32 alkaid_coremark_seen_cpus(void)
+{
+	return (ee_u32)rt_atomic_load(&coremark_seen_mask);
+}
+
+ee_u32 alkaid_coremark_parallel_errors(void)
+{
+	return (ee_u32)rt_atomic_load(&coremark_parallel_error_count);
+}
+#else
 ee_u32 default_num_contexts=1;
+#endif
 
 /* Function : portable_init
 	Target specific initialization code 
@@ -94,6 +223,9 @@ ee_u32 default_num_contexts=1;
 */
 void portable_init(core_portable *p, int *argc, char *argv[])
 {
+	static const char *const worker_names[2] = {"cm0", "cm1"};
+	ee_u32 worker_index;
+
 	ee_printf("Benchmark started, please make sure it runs for at least 10s.\n\n");
 	if (sizeof(ee_ptr_int) != sizeof(ee_u8 *)) {
 		ee_printf("ERROR! Please define ee_ptr_int to a type that holds a pointer!\n");
@@ -102,11 +234,67 @@ void portable_init(core_portable *p, int *argc, char *argv[])
 		ee_printf("ERROR! Please define ee_u32 to a 32b unsigned type!\n");
 	}
 	p->portable_id=1;
+#ifdef ALKAID_RTTHREAD_SMP_COREMARK
+	coremark_next_context = 0;
+	coremark_local_result = RT_NULL;
+	rt_atomic_store(&coremark_launch, 0);
+	rt_atomic_store(&coremark_seen_mask, 0);
+	rt_atomic_store(&coremark_parallel_error_count, 0);
+	rt_atomic_store(&coremark_worker_ready_mask, 0);
+	rt_atomic_store(&coremark_completed_mask, 0);
+	coremark_worker_ready = rt_sem_create("cmr", 0, RT_IPC_FLAG_FIFO);
+	if (coremark_worker_ready == RT_NULL)
+	{
+		rt_atomic_add(&coremark_parallel_error_count, 1);
+	}
+	for (worker_index = 1; worker_index < default_num_contexts;
+	     worker_index++)
+	{
+		coremark_worker_t *worker = &coremark_workers[worker_index];
+
+		worker->cpu_id = (ee_u8)worker_index;
+		worker->result = RT_NULL;
+		worker->thread = rt_thread_create(worker_names[worker_index],
+		                                  coremark_thread_entry, worker,
+		                                  2048, 11, 5);
+		if (worker->thread == RT_NULL ||
+		    rt_thread_control(worker->thread, RT_THREAD_CTRL_BIND_CPU,
+		                      (void *)(rt_ubase_t)worker_index) != RT_EOK ||
+		    rt_thread_startup(worker->thread) != RT_EOK)
+		{
+			rt_atomic_add(&coremark_parallel_error_count, 1);
+			continue;
+		}
+	}
+	for (worker_index = 1; worker_index < default_num_contexts;
+	     worker_index++)
+	{
+		if (coremark_worker_ready == RT_NULL ||
+		    rt_sem_take(coremark_worker_ready, RT_WAITING_FOREVER) != RT_EOK)
+		{
+			rt_atomic_add(&coremark_parallel_error_count, 1);
+			break;
+		}
+	}
+	if (rt_atomic_load(&coremark_worker_ready_mask) !=
+	    (rt_atomic_t)(((1U << default_num_contexts) - 1U) & ~1U))
+		rt_atomic_add(&coremark_parallel_error_count, 1);
+#endif
 }
 /* Function : portable_fini
 	Target specific final code 
 */
 void portable_fini(core_portable *p)
 {
+#ifdef ALKAID_RTTHREAD_SMP_COREMARK
+	for (ee_u32 worker_index = 1; worker_index < default_num_contexts;
+	     worker_index++)
+	{
+		coremark_workers[worker_index].result = RT_NULL;
+	}
+	if (coremark_worker_ready != RT_NULL)
+		rt_sem_delete(coremark_worker_ready);
+	coremark_worker_ready = RT_NULL;
+#endif
 	p->portable_id=0;
 }

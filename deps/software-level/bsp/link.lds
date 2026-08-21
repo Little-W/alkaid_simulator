@@ -12,6 +12,10 @@ MEMORY
 SECTIONS
 {
    __stack_size = DEFINED(__stack_size) ? __stack_size : 16K;
+   __hart_count = DEFINED(__alkaid_hart_count) ? __alkaid_hart_count : 1;
+   __hart_stack_size = (__hart_count > 1) ? 8K : __stack_size;
+   __secondary_stack_size = (__hart_count > 1) ? __hart_stack_size : 0;
+   PROVIDE(__STACKSIZE__ = __hart_stack_size);
 
   .init           :
   {
@@ -118,6 +122,7 @@ SECTIONS
 
   .data          :
   {
+    KEEP(*(.tohost))
     *(.rdata)
     *(.rodata .rodata.*)
     *(.gnu.linkonce.r.*)
@@ -166,11 +171,17 @@ SECTIONS
   .stack (NOLOAD) :
   {
     . = ALIGN(16);
+    PROVIDE( __stack_start__ = . );
     PROVIDE( __stack_bottom = . );
-    . = . + __stack_size;
+    PROVIDE( __stack_bottom_hart0 = . );
+    . = . + __hart_stack_size;
     PROVIDE( _sp = . );
     __stack_top = .;
+    PROVIDE( __stack_top_hart0 = . );
     PROVIDE( __rt_rvstack = . );
+    PROVIDE( __stack_bottom_hart1 = . );
+    . = . + __secondary_stack_size;
+    PROVIDE( __stack_top_hart1 = . );
   } >dtcm AT>dtcm
 
 }

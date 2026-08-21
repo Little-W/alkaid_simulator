@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import fcntl
 import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 from typing import Any
 
@@ -26,6 +28,20 @@ from rtl_case_runner import (
 
 
 DEFAULT_CONFIG = ROOT / "verif" / "tb_conf" / "system_case.json"
+BSP_DIR = ROOT / "deps" / "software-level" / "bsp"
+BSP_MAKEFILE = BSP_DIR / "bsp.mk"
+RTTHREAD_ROOT = ROOT / "deps" / "software-level" / "rt-thread"
+RTTHREAD_BSP_DIR = RTTHREAD_ROOT / "bsp"
+RTTHREAD_MAKEFILE = RTTHREAD_ROOT / "rt_thread.mk"
+RISCV_NM = (
+    ROOT
+    / "deps"
+    / "software-level"
+    / "bin"
+    / "gcc_open"
+    / "bin"
+    / "riscv64-unknown-elf-nm"
+)
 RUN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 HEX_RE = re.compile(r"^(?:0x)?[0-9a-fA-F]+$")
 ASSERTION_FAILURE_RE = re.compile(
@@ -42,22 +58,49 @@ class SystemCaseError(RuntimeError):
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("validate", "compile", "run"))
+    parser.add_argument(
+        "action",
+        choices=("validate", "compile", "run", "bsp-run", "rtthread-run"),
+    )
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--build-root", type=Path, required=True)
     parser.add_argument("--pipeline-stages", type=int, choices=(3, 4, 5), required=True)
     parser.add_argument(
         "--feature-set",
-        choices=("base", "bitmanip", "rv32_full", "rv64_full", "rv32_misaligned"),
+        choices=("base", "bitmanip", "rv32_full", "dual_rv32_full", "rv64_full", "rv32_misaligned"),
         default="base",
     )
     parser.add_argument("--precompiled", action="store_true")
+    parser.add_argument("--tool", choices=("vcs", "verilator"), default="vcs")
     parser.add_argument("--image-prefix", type=Path)
     parser.add_argument("--tohost")
     parser.add_argument("--run-name", default="alkaid_system")
     parser.add_argument("--focus", default="alkaid_core_system_test")
     parser.add_argument("--timeout-seconds", type=int, default=180)
     parser.add_argument("--debug-arg", action="append", default=[])
+    parser.add_argument(
+        "--minimum-coremark-score",
+        type=float,
+        default=0.0,
+        help="要求 COREMARK_SMP_SCORE 在 100MHz 下达到的最低 Iterations/Sec",
+    )
+    parser.add_argument(
+        "--rtthread-app",
+        choices=("smp_smoke", "coremark_smp"),
+        default="smp_smoke",
+    )
+    parser.add_argument(
+        "--bsp-source-dir",
+        type=Path,
+        help="bsp-run 使用的仓库内裸机程序源码目录",
+    )
+    parser.add_argument(
+        "--bsp-hart-count",
+        type=int,
+        choices=(1, 2),
+        default=1,
+        help="bsp-run 编译的 hart 数量",
+    )
     return parser.parse_args()
 
 
@@ -81,9 +124,12 @@ def config_digest(
     sources: list[Path],
     profile: int,
     feature_set: str,
+    tool: str,
 ) -> str:
     digest = hashlib.sha256()
-    digest.update(f"profile={profile}\0feature={feature_set}\0".encode("utf-8"))
+    digest.update(
+        f"profile={profile}\0feature={feature_set}\0tool={tool}\0".encode("utf-8")
+    )
     filelists = sorted(set(collect_filelists(filelist)))
     for path in [config_path, *filelists, *sorted(set(sources))]:
         digest.update(str(path.resolve().relative_to(ROOT)).encode("utf-8"))
@@ -100,6 +146,7 @@ def compile_system(
     build_root: Path,
     profile: int,
     feature_set: str,
+    tool: str,
 ) -> Path:
     filelist_value = config.get("filelist")
     top = config.get("top")
@@ -114,62 +161,95 @@ def compile_system(
         raise SystemCaseError(f"系统配置缺少功能集合 {feature_set}")
     system_build = build_root / "system"
     system_build.mkdir(parents=True, exist_ok=True)
-    simv = system_build / "simv"
     compile_vdb = system_build / "compile.vdb"
-    mdir = system_build / "vcs_simv.csrc"
-    for path in (
-        simv,
-        system_build / "simv.daidir",
-        compile_vdb,
-        mdir,
-        system_build / "compile_manifest.json",
-    ):
-        remove_generated(path, build_root)
-    mdir.mkdir(parents=True, exist_ok=True)
-    command = [
-        "vcs",
-        "-full64",
-        "-sverilog",
-        "-timescale=1ns/1ps",
-        "-debug_access+all",
-        "+vcs+lic+wait",
-        "-cm",
-        str(config.get("coverage_metrics", COVERAGE_METRICS)),
-        "-cm_instr",
-        "strict_check",
-        f"-Mdir={mdir}",
-        "-cm_dir",
-        str(compile_vdb),
-        "-l",
-        str(system_build / "compile.log"),
-    ]
     compile_args = config.get("compile_args", [])
     defines = config.get("defines", [])
     if not isinstance(compile_args, list) or not all(isinstance(item, str) for item in compile_args):
         raise SystemCaseError("compile_args 必须是字符串数组")
     if not isinstance(defines, list) or not all(isinstance(item, str) for item in defines):
         raise SystemCaseError("defines 必须是字符串数组")
-    command.extend(compile_args)
-    command.extend("+define+" + expand(item, profile) for item in defines)
-    command.extend("+define+" + item for item in feature_defines[feature_set])
-    command.extend(["-f", str(filelist), "-top", top, "-o", str(simv)])
+    expanded_defines = [expand(item, profile) for item in defines]
+    expanded_defines.extend(feature_defines[feature_set])
+    manifest_path = system_build / "compile_manifest.json"
+    remove_generated(manifest_path, build_root)
+
+    if tool == "vcs":
+        simv = system_build / "simv"
+        mdir = system_build / "vcs_simv.csrc"
+        for path in (simv, system_build / "simv.daidir", compile_vdb, mdir):
+            remove_generated(path, build_root)
+        mdir.mkdir(parents=True, exist_ok=True)
+        command = [
+            "vcs",
+            "-full64",
+            "-sverilog",
+            "-timescale=1ns/1ps",
+            "-debug_access+all",
+            "+vcs+lic+wait",
+            "-cm",
+            str(config.get("coverage_metrics", COVERAGE_METRICS)),
+            "-cm_instr",
+            "strict_check",
+            f"-Mdir={mdir}",
+            "-cm_dir",
+            str(compile_vdb),
+            "-l",
+            str(system_build / "compile.log"),
+            *compile_args,
+            *("+define+" + item for item in expanded_defines),
+            "-f",
+            str(filelist),
+            "-top",
+            top,
+            "-o",
+            str(simv),
+        ]
+    else:
+        object_dir = system_build / "verilator_obj"
+        remove_generated(object_dir, build_root)
+        simv = object_dir / f"V{top}"
+        command = [
+            "verilator",
+            "--binary",
+            "--timing",
+            "--timescale",
+            "1ns/1ps",
+            "--sv",
+            "--Wno-fatal",
+            "--Wno-WIDTH",
+            "--Wno-CASEINCOMPLETE",
+            "--Wno-UNOPTFLAT",
+            "--Wno-TIMESCALEMOD",
+            "-j",
+            "4",
+            "--top-module",
+            top,
+            "--Mdir",
+            str(object_dir),
+            *("+define+" + item for item in expanded_defines),
+            "-f",
+            str(filelist),
+        ]
     run_command(command, cwd=ROOT, log_path=system_build / "compile_driver.log")
-    input_digest = config_digest(config_path, filelist, sources, profile, feature_set)
+    input_digest = config_digest(
+        config_path, filelist, sources, profile, feature_set, tool
+    )
     manifest = {
         "schema": "alkaid.system-compile.v1",
         "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
         "status": "PASS",
         "pipeline_stages": profile,
         "feature_set": feature_set,
+        "tool": tool,
         "config": str(config_path),
         "filelist": str(filelist),
         "top": top,
         "source_count": len(set(sources)),
         "input_sha256": input_digest,
         "simv": str(simv),
-        "compile_vdb": str(compile_vdb),
+        "compile_vdb": str(compile_vdb) if tool == "vcs" else "",
     }
-    (system_build / "compile_manifest.json").write_text(
+    manifest_path.write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
@@ -183,22 +263,38 @@ def require_precompiled(
     build_root: Path,
     profile: int,
     feature_set: str,
+    tool: str,
 ) -> Path:
     system_build = build_root / "system"
     manifest_path = system_build / "compile_manifest.json"
-    simv = system_build / "simv"
-    if not manifest_path.is_file() or not simv.is_file():
+    if not manifest_path.is_file():
         raise SystemCaseError(
             f"预编译整核仿真器不存在: {manifest_path}; 请先执行 compile"
         )
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    simv_value = manifest.get("simv")
+    if not isinstance(simv_value, str):
+        raise SystemCaseError(f"预编译清单缺少仿真器路径: {manifest_path}")
+    simv = Path(simv_value).resolve()
+    try:
+        simv.relative_to(build_root.resolve())
+    except ValueError as error:
+        raise SystemCaseError(f"预编译仿真器超出构建目录: {simv}") from error
+    if not simv.is_file():
+        raise SystemCaseError(f"预编译仿真器不存在: {simv}")
     if manifest.get("status") != "PASS":
         raise SystemCaseError(f"预编译清单不是通过状态: {manifest_path}")
-    if manifest.get("pipeline_stages") != profile or manifest.get("feature_set") != feature_set:
+    if (
+        manifest.get("pipeline_stages") != profile
+        or manifest.get("feature_set") != feature_set
+        or manifest.get("tool") != tool
+    ):
         raise SystemCaseError(f"预编译清单的流水线配置或功能集合不匹配: {manifest_path}")
     filelist = repository_path(str(config["filelist"]), kind="文件清单")
     sources = validate_filelist(filelist)
-    expected_digest = config_digest(config_path, filelist, sources, profile, feature_set)
+    expected_digest = config_digest(
+        config_path, filelist, sources, profile, feature_set, tool
+    )
     if manifest.get("input_sha256") != expected_digest:
         raise SystemCaseError(f"预编译清单的源码摘要已失效: {manifest_path}")
     return simv
@@ -221,6 +317,7 @@ def run_system(args: argparse.Namespace, config: dict[str, Any], config_path: Pa
             build_root=build_root,
             profile=args.pipeline_stages,
             feature_set=args.feature_set,
+            tool=args.tool,
         )
         if args.precompiled
         else compile_system(
@@ -229,6 +326,7 @@ def run_system(args: argparse.Namespace, config: dict[str, Any], config_path: Pa
             build_root=build_root,
             profile=args.pipeline_stages,
             feature_set=args.feature_set,
+            tool=args.tool,
         )
     )
     image_prefix = args.image_prefix.resolve()
@@ -243,29 +341,42 @@ def run_system(args: argparse.Namespace, config: dict[str, Any], config_path: Pa
     debug_args = args.debug_arg or ["+commit_dbg", "+mem_write_dbg"]
     if not all(isinstance(item, str) and item.startswith("+") for item in debug_args):
         raise SystemCaseError("--debug-arg 必须使用加号开头的仿真参数")
-    command = [
-        "timeout",
-        "--foreground",
-        str(args.timeout_seconds),
-        str(RUN_SIMV),
-        str(simv),
+    run_log = run_dir / "run.log"
+    common_run_args = [
         f"+SYSTEM_FOCUS={args.focus}",
         f"+itcm_init={image_prefix}",
         f"+tohost_addr={args.tohost.removeprefix('0x')}",
         *debug_args,
-        "+ntb_random_seed=1",
-        "-cm",
-        str(config.get("coverage_metrics", COVERAGE_METRICS)),
-        "-cm_name",
-        args.run_name,
-        "-cm_dir",
-        str(test_vdb),
-        "-l",
-        str(run_dir / "run.log"),
-        "-no_save",
     ]
-    run_command(command, cwd=run_dir, log_path=run_dir / "driver.log")
-    run_log = run_dir / "run.log"
+    if args.tool == "vcs":
+        command = [
+            "timeout",
+            "--foreground",
+            str(args.timeout_seconds),
+            str(RUN_SIMV),
+            str(simv),
+            *common_run_args,
+            "+ntb_random_seed=1",
+            "-cm",
+            str(config.get("coverage_metrics", COVERAGE_METRICS)),
+            "-cm_name",
+            args.run_name,
+            "-cm_dir",
+            str(test_vdb),
+            "-l",
+            str(run_log),
+            "-no_save",
+        ]
+        run_command(command, cwd=run_dir, log_path=run_dir / "driver.log")
+    else:
+        command = [
+            "timeout",
+            "--foreground",
+            str(args.timeout_seconds),
+            str(simv),
+            *common_run_args,
+        ]
+        run_command(command, cwd=run_dir, log_path=run_log)
     text = run_log.read_text(encoding="utf-8", errors="replace")
     failures = []
     if "RISCV_DV_TOHOST PASS" not in text:
@@ -278,9 +389,182 @@ def run_system(args: argparse.Namespace, config: dict[str, Any], config_path: Pa
         failures.append("程序计数器停止变化")
     if ASSERTION_FAILURE_RE.search(text) is not None:
         failures.append("出现 SystemVerilog assertion 失败")
+    if args.minimum_coremark_score > 0.0:
+        score_match = re.search(
+            r"^COREMARK_SMP_SCORE:.*ITERATIONS_PER_SEC_AT_100MHZ=([0-9]+(?:\.[0-9]+)?)$",
+            text,
+            re.MULTILINE,
+        )
+        if score_match is None:
+            failures.append("缺少 COREMARK_SMP_SCORE")
+        elif float(score_match.group(1)) < args.minimum_coremark_score:
+            failures.append(
+                f"CoreMark 分数 {score_match.group(1)} 低于 "
+                f"{args.minimum_coremark_score:.4f}"
+            )
     if failures:
         raise SystemCaseError(f"{run_log}: " + "，".join(failures))
-    return test_vdb
+    return test_vdb if args.tool == "vcs" else run_log
+
+
+def build_bsp_program(args: argparse.Namespace) -> tuple[Path, str]:
+    """通过仓库 BSP Makefile 构建配置登记的裸机系统程序。"""
+
+    if args.bsp_source_dir is None:
+        raise SystemCaseError("bsp-run 必须提供 --bsp-source-dir")
+    source_dir = args.bsp_source_dir.resolve()
+    try:
+        source_dir.relative_to(ROOT)
+    except ValueError as error:
+        raise SystemCaseError(f"BSP 程序目录必须位于仓库内: {source_dir}") from error
+    if not source_dir.is_dir():
+        raise SystemCaseError(f"BSP 程序目录不存在: {source_dir}")
+    if not any(source_dir.glob("*.c")) and not any(source_dir.glob("*.S")):
+        raise SystemCaseError(f"BSP 程序目录没有 C 或汇编源码: {source_dir}")
+    if args.bsp_hart_count > 1 and args.feature_set != "dual_rv32_full":
+        raise SystemCaseError("双 hart BSP 必须使用 dual_rv32_full 功能集合")
+
+    feature_make_vars = {
+        "base": (),
+        "bitmanip": ("ENABLE_ZBA=1", "ENABLE_ZBB=1", "ENABLE_ZBS=1", "ENABLE_ZBC=1"),
+        "rv32_full": (
+            "ENABLE_A=1", "ENABLE_C=1", "ENABLE_ZBA=1", "ENABLE_ZBB=1",
+            "ENABLE_ZBS=1", "ENABLE_ZBC=1",
+        ),
+        "dual_rv32_full": (
+            "ENABLE_A=1", "ENABLE_C=1", "ENABLE_ZBA=1", "ENABLE_ZBB=1",
+            "ENABLE_ZBS=1", "ENABLE_ZBC=1",
+        ),
+    }
+    if args.feature_set not in feature_make_vars:
+        raise SystemCaseError(
+            f"bsp-run 暂不支持功能集合 {args.feature_set}; 仅支持 RV32 BSP"
+        )
+
+    program_build = args.build_root.resolve() / "program"
+    program_build.mkdir(parents=True, exist_ok=True)
+    elf = program_build / "main.elf"
+    command = [
+        "make",
+        "-B",
+        "-f",
+        str(BSP_MAKEFILE),
+        f"SIM_ROOT_DIR={ROOT}",
+        f"BSP_DIR={BSP_DIR}",
+        f"C_SRC_DIR={source_dir}",
+        f"BUILD_DIR={program_build}",
+        f"TARGET={elf}",
+        f"ALKAID_HART_COUNT={args.bsp_hart_count}",
+        *feature_make_vars[args.feature_set],
+    ]
+    run_command(command, cwd=ROOT, log_path=program_build / "build.log")
+    if not elf.is_file():
+        raise SystemCaseError(f"BSP 构建未生成 ELF: {elf}")
+    nm_result = subprocess.run(
+        [str(RISCV_NM), "-n", str(elf)],
+        cwd=ROOT,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+    )
+    (program_build / "nm.log").write_text(nm_result.stdout, encoding="utf-8")
+    if nm_result.returncode != 0:
+        raise SystemCaseError(f"无法读取 BSP ELF 符号: {program_build / 'nm.log'}")
+    tohost_match = re.search(
+        r"^([0-9a-fA-F]+)\s+[A-Za-z]\s+tohost$", nm_result.stdout, re.MULTILINE
+    )
+    if tohost_match is None:
+        raise SystemCaseError(f"BSP ELF 缺少 tohost 符号: {elf}")
+    return program_build / "main", tohost_match.group(1)
+
+
+def build_rtthread_program(args: argparse.Namespace) -> tuple[Path, str]:
+    """使用 RT-Thread Env/Kconfig 配置并构建登记的 SMP 程序。"""
+
+    if args.feature_set != "dual_rv32_full":
+        raise SystemCaseError("RT-Thread SMP 必须使用 dual_rv32_full 功能集合")
+    program_build = args.build_root.resolve() / "program"
+    program_build.mkdir(parents=True, exist_ok=True)
+    elf = program_build / "rtthread.elf"
+    env_root = program_build / "env"
+    packages_dir = env_root / "packages"
+    packages_dir.mkdir(parents=True, exist_ok=True)
+    lock_dir = ROOT / "build" / "verif" / ".locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+
+    # RT-Thread 的 SCons 构建目录位于 BSP 内。通过仓库级锁避免并行登记
+    # 用例切换 smp_smoke/coremark_smp 时互相覆盖对象；配置始终由 Env 的
+    # pyconfig 路径生成，而不是手改依赖宏。
+    with (lock_dir / "rtthread_scons.lock").open("w", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        env_command = [
+            "env",
+            f"ENV_ROOT={env_root}",
+            f"PKGS_DIR={packages_dir}",
+            f"RTT_ROOT={RTTHREAD_ROOT}",
+            f"SIM_ROOT_DIR={ROOT}",
+            f"BSP_DIR={BSP_DIR}",
+            "scons",
+            "--pyconfig-silent",
+        ]
+        run_command(
+            env_command,
+            cwd=RTTHREAD_BSP_DIR,
+            log_path=program_build / "env_config.log",
+        )
+        (RTTHREAD_BSP_DIR / ".config.old").unlink(missing_ok=True)
+        build_command = [
+            "make",
+            "-B",
+            "-f",
+            str(RTTHREAD_MAKEFILE),
+            f"SIM_ROOT_DIR={ROOT}",
+            f"RT_THREAD_ROOT={RTTHREAD_ROOT}",
+            f"BSP_DIR={BSP_DIR}",
+            f"BUILD_DIR={program_build}",
+            f"TARGET={elf}",
+            f"RTTHREAD_APP={args.rtthread_app}",
+        ]
+        run_command(build_command, cwd=ROOT, log_path=program_build / "build.log")
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+    if not elf.is_file():
+        raise SystemCaseError(f"RT-Thread 构建未生成 ELF: {elf}")
+    nm_result = subprocess.run(
+        [str(RISCV_NM), "-n", str(elf)],
+        cwd=ROOT,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+    )
+    (program_build / "nm.log").write_text(nm_result.stdout, encoding="utf-8")
+    if nm_result.returncode != 0:
+        raise SystemCaseError(f"无法读取 RT-Thread ELF 符号: {program_build / 'nm.log'}")
+
+    def require_symbol(name: str) -> str:
+        match = re.search(
+            rf"^([0-9a-fA-F]+)\s+[A-Za-z]\s+{re.escape(name)}$",
+            nm_result.stdout,
+            re.MULTILINE,
+        )
+        if match is None:
+            raise SystemCaseError(f"RT-Thread ELF 缺少 {name} 符号: {elf}")
+        return match.group(1)
+
+    tohost = require_symbol("tohost")
+    args.debug_arg.append("+sim_timeout_cycles=5000000")
+    if args.rtthread_app == "coremark_smp":
+        args.debug_arg.extend(
+            [
+                f"+coremark_start_pc={require_symbol('start_time')}",
+                f"+coremark_stop_pc={require_symbol('stop_time')}",
+                "+coremark_thread_count=2",
+                "+coremark_total_iterations=2",
+            ]
+        )
+    return program_build / "main", tohost
 
 
 def main() -> int:
@@ -313,8 +597,26 @@ def main() -> int:
                 build_root=build_root,
                 profile=args.pipeline_stages,
                 feature_set=args.feature_set,
+                tool=args.tool,
             )
-            print(f"PASS: system compile p{args.pipeline_stages} feature={args.feature_set}")
+            print(
+                f"PASS: system compile tool={args.tool} "
+                f"p{args.pipeline_stages} feature={args.feature_set}"
+            )
+        elif args.action == "bsp-run":
+            args.image_prefix, args.tohost = build_bsp_program(args)
+            vdb = run_system(args, config, config_path)
+            print(
+                f"PASS: BSP system run p{args.pipeline_stages} "
+                f"harts={args.bsp_hart_count} vdb={vdb}"
+            )
+        elif args.action == "rtthread-run":
+            args.image_prefix, args.tohost = build_rtthread_program(args)
+            result = run_system(args, config, config_path)
+            print(
+                f"PASS: RT-Thread system run tool={args.tool} "
+                f"app={args.rtthread_app} p{args.pipeline_stages} result={result}"
+            )
         else:
             vdb = run_system(args, config, config_path)
             print(f"PASS: system run p{args.pipeline_stages} vdb={vdb}")

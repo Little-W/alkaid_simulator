@@ -39,6 +39,10 @@ module exu_lsu #(
     parameter     C_M_AXI_BUSER_WIDTH    = 1,
     parameter bit ENABLE_RV64            = 1'b0,
     parameter bit ENABLE_A               = 1'b0,
+    // A dual-master coherency manager owns LR/SC reservations when enabled.
+    // The default retains the zero-latency local monitor used by single-core
+    // configurations.
+    parameter bit EXTERNAL_EXCLUSIVE_MONITOR = 1'b0,
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
     parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
     parameter int LSU_HOT_CACHE_DEPTH    = 2,
@@ -138,39 +142,81 @@ C_M_AXI_DATA_WIDTH/8
 
     output wire [`COMMIT_ID_WIDTH-1:0] commit_id_o,
 
-    // AXI-Lite Master接口
+    // AXI4-Full master interface
     // 写地址通道
+    output wire [C_M_AXI_ID_WIDTH-1:0] M_AXI_AWID,
     output wire [C_M_AXI_ADDR_WIDTH-1:0] M_AXI_AWADDR,
+    output wire [7:0] M_AXI_AWLEN,
+    output wire [2:0] M_AXI_AWSIZE,
+    output wire [1:0] M_AXI_AWBURST,
+    output wire M_AXI_AWLOCK,
+    output wire [`AMO_OP_WIDTH-1:0] M_AXI_AWATOP,
+    output wire [3:0] M_AXI_AWCACHE,
     output wire [                   2:0] M_AXI_AWPROT,
+    output wire [3:0] M_AXI_AWQOS,
     output wire                          M_AXI_AWVALID,
     input  wire                          M_AXI_AWREADY,
 
     // 写数据通道
     output wire [  C_M_AXI_DATA_WIDTH-1:0] M_AXI_WDATA,
     output wire [C_M_AXI_DATA_WIDTH/8-1:0] M_AXI_WSTRB,
+    output wire                            M_AXI_WLAST,
     output wire                            M_AXI_WVALID,
     input  wire                            M_AXI_WREADY,
 
     // 写响应通道
-    input  wire [1:0] M_AXI_BRESP,
-    input  wire       M_AXI_BVALID,
+    input  wire [C_M_AXI_ID_WIDTH-1:0] M_AXI_BID,
+    input  wire [1:0]                  M_AXI_BRESP,
+    input  wire                        M_AXI_BVALID,
     output wire       M_AXI_BREADY,
 
     // 读地址通道
+    output wire [C_M_AXI_ID_WIDTH-1:0] M_AXI_ARID,
     output wire [C_M_AXI_ADDR_WIDTH-1:0] M_AXI_ARADDR,
+    output wire [7:0] M_AXI_ARLEN,
+    output wire [2:0] M_AXI_ARSIZE,
+    output wire [1:0] M_AXI_ARBURST,
+    output wire M_AXI_ARLOCK,
+    output wire [`AMO_OP_WIDTH-1:0] M_AXI_ARATOP,
+    output wire [3:0] M_AXI_ARCACHE,
     output wire [                   2:0] M_AXI_ARPROT,
+    output wire [3:0] M_AXI_ARQOS,
     output wire                          M_AXI_ARVALID,
     input  wire                          M_AXI_ARREADY,
 
     // 读数据通道
+    input  wire [C_M_AXI_ID_WIDTH-1:0]   M_AXI_RID,
     input  wire [C_M_AXI_DATA_WIDTH-1:0] M_AXI_RDATA,
     input  wire [                   1:0] M_AXI_RRESP,
+    input  wire                          M_AXI_RLAST,
     input  wire                          M_AXI_RVALID,
     output wire                          M_AXI_RREADY
 );
     // 内部信号定义
     localparam int BUS_BYTES = C_M_AXI_DATA_WIDTH / 8;
     localparam int BUS_BYTE_IDX_WIDTH = $clog2(BUS_BYTES);
+    // The LSU currently issues naturally aligned single-beat transfers.  It
+    // still emits complete AXI4 attributes so lock/ID semantics can be used
+    // by the interconnect without a protocol shim.
+    assign M_AXI_AWID    = {C_M_AXI_ID_WIDTH{1'b1}};
+    assign M_AXI_AWLEN   = 8'd0;
+    assign M_AXI_AWSIZE  = $clog2(C_M_AXI_DATA_WIDTH / 8);
+    assign M_AXI_AWBURST = 2'b01;
+    wire atomic_lock_active;
+    wire [`AMO_OP_WIDTH-1:0] atomic_atop;
+    assign M_AXI_AWLOCK  = atomic_lock_active;
+    assign M_AXI_AWATOP  = atomic_atop;
+    assign M_AXI_AWCACHE = 4'b0000;
+    assign M_AXI_AWQOS   = 4'b0000;
+    assign M_AXI_WLAST   = 1'b1;
+    assign M_AXI_ARID    = {C_M_AXI_ID_WIDTH{1'b1}};
+    assign M_AXI_ARLEN   = 8'd0;
+    assign M_AXI_ARSIZE  = $clog2(C_M_AXI_DATA_WIDTH / 8);
+    assign M_AXI_ARBURST = 2'b01;
+    assign M_AXI_ARLOCK  = atomic_lock_active;
+    assign M_AXI_ARATOP  = atomic_atop;
+    assign M_AXI_ARCACHE = 4'b0000;
+    assign M_AXI_ARQOS   = 4'b0000;
     localparam logic [2:0] LOAD_TYPE_LB = 3'd0;
     localparam logic [2:0] LOAD_TYPE_LH = 3'd1;
     localparam logic [2:0] LOAD_TYPE_LW = 3'd2;
@@ -190,7 +236,10 @@ C_M_AXI_DATA_WIDTH/8
         (HOT_CACHE_DEPTH_REQ <= 8)  ? 8  :
         (HOT_CACHE_DEPTH_REQ <= 16)  ? 16  :
         (HOT_CACHE_DEPTH_REQ <= 32)  ? 32  :
-        (HOT_CACHE_DEPTH_REQ <= 64)  ? 64  : 128;
+        (HOT_CACHE_DEPTH_REQ <= 64)  ? 64  :
+        (HOT_CACHE_DEPTH_REQ <= 128) ? 128 :
+        (HOT_CACHE_DEPTH_REQ <= 256) ? 256 :
+        (HOT_CACHE_DEPTH_REQ <= 512) ? 512 : 1024;
     localparam int HOT_CACHE_WAYS_REQ = (LSU_HOT_CACHE_WAYS < 2) ? 1 : 2;
     localparam int HOT_CACHE_WAYS = (HOT_CACHE_DEPTH <= 1) ? 1 : HOT_CACHE_WAYS_REQ;
     localparam int HOT_CACHE_SETS = HOT_CACHE_DEPTH / HOT_CACHE_WAYS;
@@ -1767,7 +1816,9 @@ C_M_AXI_DATA_WIDTH/8
                 !split_load_valid_q;
             wire amo_idle_accept =
                 atomic_req && !int_assert_i && normal_path_idle && (amo_state == AMO_IDLE);
-            wire amo_sc_success = reservation_valid && (reservation_addr == mem_addr_i);
+            wire amo_sc_success = EXTERNAL_EXCLUSIVE_MONITOR ||
+                                  (reservation_valid &&
+                                   (reservation_addr == mem_addr_i));
             wire amo_req_sc = mem_amo_op_i == `AMO_OP_SC;
             wire amo_has_read_phase = mem_amo_op_i == `AMO_OP_LR || !amo_req_sc;
             wire amo_read_fire = (amo_state == AMO_AR) && M_AXI_ARREADY;
@@ -1776,6 +1827,11 @@ C_M_AXI_DATA_WIDTH/8
             wire amo_w_fire = (amo_state == AMO_AW) && !amo_w_done && M_AXI_WREADY;
             wire amo_b_fire = (amo_state == AMO_B) && M_AXI_BVALID;
             wire amo_bus_active = (amo_state != AMO_IDLE) && (amo_state != AMO_DONE);
+            // AMOs own the native AXI exclusive-access indication throughout
+            // their read-modify-write sequence.  This reaches the RAM and any
+            // future coherency/exclusive monitor without a Lite shim.
+            assign atomic_lock_active = amo_bus_active;
+            assign atomic_atop = amo_bus_active ? amo_op : `AMO_OP_NONE;
             wire amo_d;
             wire amo_lr = amo_op == `AMO_OP_LR;
             // 三级流水线在原子访存开始后才给出有效的提交编号，因此完成阶段必须优先使用该编号。
@@ -1911,6 +1967,16 @@ C_M_AXI_DATA_WIDTH/8
                             amo_store_data <= amo_new_store_value;
                         end
                     end
+                    if (amo_b_fire && EXTERNAL_EXCLUSIVE_MONITOR &&
+                        (amo_op == `AMO_OP_SC)) begin
+                        // AXI exclusive success is encoded as EXOKAY.  A
+                        // coherent monitor suppresses a failed SC write and
+                        // returns ordinary OKAY, which maps to architectural
+                        // rd=1 without modifying memory.
+                        amo_result_data <=
+                            {{(`REG_DATA_WIDTH - 1){1'b0}},
+                             (M_AXI_BRESP != 2'b01)};
+                    end
                 end
             end
 
@@ -1951,7 +2017,8 @@ C_M_AXI_DATA_WIDTH/8
                         AMO_R: begin
                             if (amo_resp_fire) begin
                                 if (amo_lr) begin
-                                    reservation_valid <= 1'b1;
+                                    reservation_valid <=
+                                        !EXTERNAL_EXCLUSIVE_MONITOR;
                                     amo_state         <= AMO_DONE;
                                 end else begin
                                     reservation_valid <= 1'b0;
@@ -2043,6 +2110,8 @@ C_M_AXI_DATA_WIDTH/8
             assign reg_waddr_o = (amo_state == AMO_DONE) ? amo_rd_addr : wb_rd_addr;
             assign commit_id_o = (amo_state == AMO_DONE) ? amo_completion_commit_id : wb_commit_id;
         end else begin : gen_no_atomic_path
+            assign atomic_lock_active = 1'b0;
+            assign atomic_atop = `AMO_OP_NONE;
             assign atomic_busy = 1'b0;
             assign atomic_stall = 1'b0;
 

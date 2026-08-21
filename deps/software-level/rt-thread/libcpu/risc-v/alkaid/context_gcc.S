@@ -47,7 +47,16 @@ rt_hw_interrupt_enable:
  */
     .globl rt_hw_context_switch_to
 rt_hw_context_switch_to:
+#ifdef RT_USING_SMP
+    la t0, __stack_start__
+    csrr t1, mhartid
+    addi t1, t1, 1
+    la t2, __STACKSIZE__
+    mul t1, t1, t2
+    add t0, t0, t1
+#else
     la t0, __rt_rvstack
+#endif
 #ifdef SOC_RISCV_FAMILY_CH32
 /* 
  * if it is an assembly entry code, the SP offset value is determined by the assembly code,
@@ -222,7 +231,7 @@ rt_hw_context_switch_exit:
     /* switch interrupt stack of current cpu */
     la    sp, __stack_start__
     addi  t1, t0, 1
-    li    t2, __STACKSIZE__
+    la    t2, __STACKSIZE__
     mul   t1, t1, t2
     add   sp, sp, t1 /* sp = (cpuid + 1) * __STACKSIZE__ + __stack_start__ */
 

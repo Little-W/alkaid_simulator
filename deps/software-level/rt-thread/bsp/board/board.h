@@ -15,6 +15,7 @@
 #include "platform.h"
 
 void rt_hw_board_init(void);
+void rt_hw_secondary_cpu_init(void);
 
 #endif /* __BOARD__ */
 

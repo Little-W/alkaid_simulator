@@ -342,6 +342,7 @@ module alkaid_system_tb_top;
                     "SYSTEM_CHECK_PASS focus=%s pipeline=%0d retired=%0d writes=%0d",
                     focus_name, `PIPELINE_STAGES, retired, gpr_writes);
 `endif
+                u_tb.print_timed_region_metrics();
                 #1;
                 $finish;
             end

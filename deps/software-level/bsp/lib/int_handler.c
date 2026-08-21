@@ -1,6 +1,7 @@
 #include "sys_defs.h"
 #include "clint.h"
 #include "int_handler.h"
+#include "amp.h"
 
 // 定时器事件中断处理
 void __attribute__((weak)) timer_events_handler(void)
@@ -54,7 +55,7 @@ void __attribute__((weak)) gpio1_int_handler(void)
 
 void __attribute__((weak)) machine_software_interrupt_handler(void)
 {
-    CLINT_ClearSWIRQ(); // 清除软件中断标志
+    alkaid_amp_clear_ipi(); // 清除当前 hart 的软件中断标志
     printf("machine_software_interrupt_handler called\n");
 }
 

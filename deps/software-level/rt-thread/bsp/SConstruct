@@ -45,8 +45,9 @@ Export('SDK_LIB')
 alkaid_library = 'alkaid'
 rtconfig.BSP_LIBRARY_TYPE = alkaid_library
 
-# 先准备基础objs
+# 先准备 RT-Thread BSP 与内核对象，再接入仓库共用的 Alkaid BSP。
 objs = PrepareBuilding(env, RTT_ROOT)
+objs += SConscript(os.path.join(BSP_DIR, 'SConscript'))
 
 # 获取build目录，通常SCons会有BUILD_DIR环境变量或自定义
 BUILD_DIR = os.path.join(os.getcwd(), 'build', rtconfig.BSP_LIBRARY_TYPE)

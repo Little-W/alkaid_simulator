@@ -1,3 +1,4 @@
+#define __ASSEMBLY__
 #include "cpuport.h"
 
     .globl rt_hw_do_after_save_above

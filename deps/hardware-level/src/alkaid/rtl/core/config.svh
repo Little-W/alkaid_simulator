@@ -11,6 +11,12 @@
 `define PIPELINE_STAGES 5
 `endif
 
+// SoC hart count.  The default keeps the existing single-core topology and
+// timing; dual-core software and verification profiles override this to two.
+`ifndef HART_COUNT
+`define HART_COUNT 1
+`endif
+
 `ifndef ENABLE_ZBA
 `define ENABLE_ZBA 0
 `endif

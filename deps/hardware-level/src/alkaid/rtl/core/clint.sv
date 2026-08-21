@@ -27,7 +27,10 @@
 
 // 核心本地中断控制模块
 module clint #(
-    parameter int PIPELINE_STAGES = 5
+    parameter int PIPELINE_STAGES = 5,
+    parameter int HART_COUNT = 1,
+    parameter int HART_INDEX = 0,
+    parameter bit MMIO_OWNER = 1'b1
 ) (
 
     input wire clk,
@@ -42,6 +45,7 @@ module clint #(
     // 来自 EXU 的异常和跳转处理信息
     input wire                        jump_flag_i,
     input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,
+    input wire                        bjp_req_i,
     input wire                        atom_opt_busy_i, // 原子操作忙标志
 
     // 系统操作输入端口接收 ECALL、EBREAK 和 MRET 等需要由 CLINT 处理的控制请求
@@ -57,6 +61,12 @@ module clint #(
 
     // === 外部中断输入 ===
     input wire ext_int_req_i,
+    // A non-owner trap controller receives its hart-local timer/software
+    // interrupts from the one shared CLINT MMIO bank.
+    input wire timer_irq_i,
+    input wire soft_irq_i,
+    output wire [HART_COUNT-1:0] timer_irq_vec_o,
+    output wire [HART_COUNT-1:0] soft_irq_vec_o,
 
     // 来自控制单元的刷新和 stall 控制
     input wire [`CU_BUS_WIDTH-1:0] stall_flag_i,
@@ -81,26 +91,44 @@ module clint #(
     output reg  [`INST_ADDR_WIDTH-1:0] int_addr_o,
     output reg                         int_jump_o,
     output wire                        int_assert_o, // 中断断言输出信号
-    // === clint_swi 的 AXI4-Lite 从接口 ===
+    // === clint_swi 的 AXI4-Full 从接口 ===
     input  wire                                 S_AXI_ACLK,
     input  wire                                 S_AXI_ARESETN,
+    input  wire [`BUS_ID_WIDTH-1:0]             S_AXI_AWID,
     input  wire [  `CLINT_AXI_ADDR_WIDTH-1 : 0] S_AXI_AWADDR,
+    input  wire [7:0]                           S_AXI_AWLEN,
+    input  wire [2:0]                           S_AXI_AWSIZE,
+    input  wire [1:0]                           S_AXI_AWBURST,
+    input  wire                                 S_AXI_AWLOCK,
+    input  wire [3:0]                           S_AXI_AWCACHE,
     input  wire [                          2:0] S_AXI_AWPROT,
+    input  wire [3:0]                           S_AXI_AWQOS,
     input  wire                                 S_AXI_AWVALID,
     output wire                                 S_AXI_AWREADY,
     input  wire [  `CLINT_AXI_DATA_WIDTH-1 : 0] S_AXI_WDATA,
     input  wire [(`CLINT_AXI_DATA_WIDTH/8)-1:0] S_AXI_WSTRB,
+    input  wire                                 S_AXI_WLAST,
     input  wire                                 S_AXI_WVALID,
     output wire                                 S_AXI_WREADY,
+    output wire [`BUS_ID_WIDTH-1:0]             S_AXI_BID,
     output wire [                          1:0] S_AXI_BRESP,
     output wire                                 S_AXI_BVALID,
     input  wire                                 S_AXI_BREADY,
+    input  wire [`BUS_ID_WIDTH-1:0]             S_AXI_ARID,
     input  wire [  `CLINT_AXI_ADDR_WIDTH-1 : 0] S_AXI_ARADDR,
+    input  wire [7:0]                           S_AXI_ARLEN,
+    input  wire [2:0]                           S_AXI_ARSIZE,
+    input  wire [1:0]                           S_AXI_ARBURST,
+    input  wire                                 S_AXI_ARLOCK,
+    input  wire [3:0]                           S_AXI_ARCACHE,
     input  wire [                          2:0] S_AXI_ARPROT,
+    input  wire [3:0]                           S_AXI_ARQOS,
     input  wire                                 S_AXI_ARVALID,
     output wire                                 S_AXI_ARREADY,
+    output wire [`BUS_ID_WIDTH-1:0]             S_AXI_RID,
     output wire [  `CLINT_AXI_DATA_WIDTH-1 : 0] S_AXI_RDATA,
     output wire [                          1:0] S_AXI_RRESP,
+    output wire                                 S_AXI_RLAST,
     output wire                                 S_AXI_RVALID,
     input  wire                                 S_AXI_RREADY
 );
@@ -181,8 +209,13 @@ module clint #(
     wire MSIE = csr_mie[3];  // 机器软件中断使能位
 
     // === 定时器中断和软件中断信号 ===
-    wire timer_irq;
-    wire soft_irq;
+    wire [HART_COUNT-1:0] timer_irq_vec;
+    wire [HART_COUNT-1:0] soft_irq_vec;
+    wire timer_irq = MMIO_OWNER ? timer_irq_vec[HART_INDEX] : timer_irq_i;
+    wire soft_irq = MMIO_OWNER ? soft_irq_vec[HART_INDEX] : soft_irq_i;
+
+    assign timer_irq_vec_o = timer_irq_vec;
+    assign soft_irq_vec_o = soft_irq_vec;
 
     // === 中断请求检测（受csr_mie控制）===
     wire ext_irq_en = ext_int_req_i & MEIE;
@@ -194,7 +227,11 @@ module clint #(
                                illegal_inst_i || misaligned_load_i ||
                                misaligned_store_i;
 
-    wire int_env_valid = (atom_opt_busy_i == 1'b0);
+    // Dispatch already classifies every branch/jump instruction.  Reuse that
+    // request directly instead of duplicating an opcode decoder in CLINT.  An
+    // interrupt pending on the BJP issue cycle is deferred until the resolved
+    // next PC is available through jump_flag_i/jump_addr_i.
+    wire int_env_valid = !atom_opt_busy_i && !bjp_req_i;
 
     wire int_req = (ext_irq_en | timer_irq_en | soft_irq_en) & global_int_en;
 
@@ -456,34 +493,64 @@ module clint #(
     end
 
 
-    // === clint_swi实例化 ===
+    // The owner connects this instance to the fabric.  A non-owner controller
+    // receives tied-off AXI inputs at the SoC level and uses timer_irq_i and
+    // soft_irq_i, while retaining the historical u_clint_swi hierarchy used
+    // by directed coverage probes.
     clint_swi #(
+        .C_S_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
         .C_S_AXI_DATA_WIDTH(`CLINT_AXI_DATA_WIDTH),
-        .C_S_AXI_ADDR_WIDTH(`CLINT_AXI_ADDR_WIDTH)
+        .C_S_AXI_ADDR_WIDTH(`CLINT_AXI_ADDR_WIDTH),
+        .HART_COUNT        (HART_COUNT)
     ) u_clint_swi (
         .S_AXI_ACLK   (clk),
         .S_AXI_ARESETN(rst_n),
+        .S_AXI_AWID   (S_AXI_AWID),
         .S_AXI_AWADDR (S_AXI_AWADDR),
+        .S_AXI_AWLEN  (S_AXI_AWLEN),
+        .S_AXI_AWSIZE (S_AXI_AWSIZE),
+        .S_AXI_AWBURST(S_AXI_AWBURST),
+        .S_AXI_AWLOCK (S_AXI_AWLOCK),
+        .S_AXI_AWCACHE(S_AXI_AWCACHE),
         .S_AXI_AWPROT (S_AXI_AWPROT),
+        .S_AXI_AWQOS  (S_AXI_AWQOS),
         .S_AXI_AWVALID(S_AXI_AWVALID),
         .S_AXI_AWREADY(S_AXI_AWREADY),
         .S_AXI_WDATA  (S_AXI_WDATA),
         .S_AXI_WSTRB  (S_AXI_WSTRB),
+        .S_AXI_WLAST  (S_AXI_WLAST),
         .S_AXI_WVALID (S_AXI_WVALID),
         .S_AXI_WREADY (S_AXI_WREADY),
+        .S_AXI_BID    (S_AXI_BID),
         .S_AXI_BRESP  (S_AXI_BRESP),
         .S_AXI_BVALID (S_AXI_BVALID),
         .S_AXI_BREADY (S_AXI_BREADY),
+        .S_AXI_ARID   (S_AXI_ARID),
         .S_AXI_ARADDR (S_AXI_ARADDR),
+        .S_AXI_ARLEN  (S_AXI_ARLEN),
+        .S_AXI_ARSIZE (S_AXI_ARSIZE),
+        .S_AXI_ARBURST(S_AXI_ARBURST),
+        .S_AXI_ARLOCK (S_AXI_ARLOCK),
+        .S_AXI_ARCACHE(S_AXI_ARCACHE),
         .S_AXI_ARPROT (S_AXI_ARPROT),
+        .S_AXI_ARQOS  (S_AXI_ARQOS),
         .S_AXI_ARVALID(S_AXI_ARVALID),
         .S_AXI_ARREADY(S_AXI_ARREADY),
+        .S_AXI_RID    (S_AXI_RID),
         .S_AXI_RDATA  (S_AXI_RDATA),
         .S_AXI_RRESP  (S_AXI_RRESP),
+        .S_AXI_RLAST  (S_AXI_RLAST),
         .S_AXI_RVALID (S_AXI_RVALID),
         .S_AXI_RREADY (S_AXI_RREADY),
-        .timer_irq    (timer_irq),
-        .soft_irq     (soft_irq)
+        .timer_irq    (timer_irq_vec),
+        .soft_irq     (soft_irq_vec)
     );
+
+    initial begin
+        if ((HART_COUNT < 1) || (HART_INDEX < 0) ||
+            (HART_INDEX >= HART_COUNT)) begin
+            $fatal(1, "invalid CLINT hart configuration");
+        end
+    end
 
 endmodule

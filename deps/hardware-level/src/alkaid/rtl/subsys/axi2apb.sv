@@ -1,35 +1,55 @@
 `include "defines.svh"
 
-// AXI-Lite 到 APB 的单事务桥
+// AXI4-Full 到 APB 的单事务桥
 // 写地址与写数据可以按 AXI-Lite 规则独立到达，桥在二者齐备后启动 APB 两拍访问
 // 读写共享 APB 主状态机，因此一类 APB 访问完成后才允许另一类访问开始
 // 状态寄存器保持 PSEL、PENABLE 和 PADDR 稳定，避免外设选择和返回数据跨越多个组合层级
 // 地址高位选择八个固定 APB 外设窗口
 module axi2apb #(
+    parameter integer C_S_AXI_ID_WIDTH   = 2,
     parameter integer C_S_AXI_DATA_WIDTH = 32,
     parameter integer C_S_AXI_ADDR_WIDTH = 20,
     parameter integer C_APB_ADDR_WIDTH   = 20
 ) (
-    // AXI-Lite 从端：本桥只接受单拍地址和写数据
+    // 原生 AXI4-Full 从端。APB 本身是单拍寄存器总线，因此本桥将每个
+    // AW/AR 描述符序列化到 APB；ID、lock 与缓存属性不会被降级丢弃。
     input  wire                                S_AXI_ACLK,
     input  wire                                S_AXI_ARESETN,
+    input  wire [C_S_AXI_ID_WIDTH-1 : 0] S_AXI_AWID,
     input  wire [    C_S_AXI_ADDR_WIDTH-1 : 0] S_AXI_AWADDR,
+    input  wire [                       7 : 0] S_AXI_AWLEN,
+    input  wire [                       2 : 0] S_AXI_AWSIZE,
+    input  wire [                       1 : 0] S_AXI_AWBURST,
+    input  wire                                S_AXI_AWLOCK,
+    input  wire [                       3 : 0] S_AXI_AWCACHE,
     input  wire [                       2 : 0] S_AXI_AWPROT,
+    input  wire [                       3 : 0] S_AXI_AWQOS,
     input  wire                                S_AXI_AWVALID,
     output wire                                S_AXI_AWREADY,
     input  wire [    C_S_AXI_DATA_WIDTH-1 : 0] S_AXI_WDATA,
     input  wire [(C_S_AXI_DATA_WIDTH/8)-1 : 0] S_AXI_WSTRB,
+    input  wire                                S_AXI_WLAST,
     input  wire                                S_AXI_WVALID,
     output wire                                S_AXI_WREADY,
+    output wire [C_S_AXI_ID_WIDTH-1 : 0] S_AXI_BID,
     output wire [                       1 : 0] S_AXI_BRESP,
     output wire                                S_AXI_BVALID,
     input  wire                                S_AXI_BREADY,
+    input  wire [C_S_AXI_ID_WIDTH-1 : 0] S_AXI_ARID,
     input  wire [    C_S_AXI_ADDR_WIDTH-1 : 0] S_AXI_ARADDR,
+    input  wire [                       7 : 0] S_AXI_ARLEN,
+    input  wire [                       2 : 0] S_AXI_ARSIZE,
+    input  wire [                       1 : 0] S_AXI_ARBURST,
+    input  wire                                S_AXI_ARLOCK,
+    input  wire [                       3 : 0] S_AXI_ARCACHE,
     input  wire [                       2 : 0] S_AXI_ARPROT,
+    input  wire [                       3 : 0] S_AXI_ARQOS,
     input  wire                                S_AXI_ARVALID,
     output wire                                S_AXI_ARREADY,
+    output wire [C_S_AXI_ID_WIDTH-1 : 0] S_AXI_RID,
     output wire [    C_S_AXI_DATA_WIDTH-1 : 0] S_AXI_RDATA,
     output wire [                       1 : 0] S_AXI_RRESP,
+    output wire                                S_AXI_RLAST,
     output wire                                S_AXI_RVALID,
     input  wire                                S_AXI_RREADY,
 
@@ -83,6 +103,8 @@ module axi2apb #(
     // 以下寄存器保存已握手的地址、写数据、读数据和 APB 选择结果，防止输入总线变化影响在途事务
     reg           [  C_APB_ADDR_WIDTH-1:0] awaddr_reg;
     reg           [  C_APB_ADDR_WIDTH-1:0] araddr_reg;
+    reg           [C_S_AXI_ID_WIDTH-1:0] awid_reg;
+    reg           [C_S_AXI_ID_WIDTH-1:0] arid_reg;
     reg           [  C_APB_ADDR_WIDTH-1:0] paddr_reg;
     reg           [                  31:0] wdata_reg;
     reg           [C_S_AXI_DATA_WIDTH-1:0] rdata_reg;
@@ -120,18 +142,34 @@ module axi2apb #(
     // AXI-Lite 和 APB 输出均由已寄存的事务状态驱动，减少地址译码和外设返回信号的组合扇入
     assign S_AXI_AWREADY = awready_reg;
     assign S_AXI_WREADY  = wready_reg;
+    assign S_AXI_BID     = awid_reg;
     assign S_AXI_BRESP   = bresp_reg;
     assign S_AXI_BVALID  = bvalid_reg | apb_write_done;
     assign S_AXI_ARREADY = arready_reg;
+    assign S_AXI_RID     = arid_reg;
     assign S_AXI_RDATA   = rdata_reg;
     assign S_AXI_RRESP   = rresp_reg;
     assign S_AXI_RVALID  = rvalid_reg;
+    assign S_AXI_RLAST   = rvalid_reg;
 
     assign PSEL          = psel_reg;
     assign PENABLE       = penable_reg;
     assign PADDR         = paddr_reg;
     assign PWRITE        = pwrite_reg;
     assign PWDATA        = wdata_reg;
+
+    // Capture transaction IDs at address acceptance.  The existing APB state
+    // machine may stall for many cycles, so reconstructing IDs from live AXI
+    // address inputs would be incorrect with outstanding commands.
+    always @(posedge S_AXI_ACLK or negedge S_AXI_ARESETN) begin
+        if (!S_AXI_ARESETN) begin
+            awid_reg <= '0;
+            arid_reg <= '0;
+        end else begin
+            if (S_AXI_AWVALID && S_AXI_AWREADY) awid_reg <= S_AXI_AWID;
+            if (S_AXI_ARVALID && S_AXI_ARREADY) arid_reg <= S_AXI_ARID;
+        end
+    end
     // 地址译码只产生独热 PSEL；未命中窗口返回全零，外层可据此报告错误
     function [`APB_DEV_COUNT-1:0] addr_decode;
         input [C_APB_ADDR_WIDTH-1:0] addr;

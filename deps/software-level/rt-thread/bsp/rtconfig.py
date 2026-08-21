@@ -56,7 +56,8 @@ if PLATFORM == 'gcc':
     SIZE    = PREFIX + 'size'
     OBJDUMP = PREFIX + 'objdump'
     OBJCPY  = PREFIX + 'objcopy'
-    DEVICE = ' -march=rv32im_zicsr -mabi=ilp32 -DSDK_BANNER=1 -DRTOS_RTTHREAD=1  \
+    DEVICE = ' -march=rv32imac_zicsr -mabi=ilp32 -DSDK_BANNER=1 -DRTOS_RTTHREAD=1 \
+            -DALKAID_HART_COUNT=2 \
             -mcmodel=medany -ffunction-sections -fdata-sections \
             -fno-builtin-printf -fno-builtin-malloc \
             -L.  -nostartfiles -nostdlib -lc'
@@ -65,8 +66,8 @@ if PLATFORM == 'gcc':
     LFLAGS = DEVICE
     LFLAGS += ' -Wl,--gc-sections'
     # 添加32位库路径
-    LFLAGS += f' -L{GCC_ROOT}/riscv64-unknown-elf/lib/rv32im/ilp32'
-    LFLAGS += f' -L{GCC_ROOT}/lib/gcc/riscv64-unknown-elf/12.2.0/rv32im/ilp32'
+    LFLAGS += f' -L{GCC_ROOT}/riscv64-unknown-elf/lib/rv32imac/ilp32'
+    LFLAGS += ' -Wl,--defsym=__alkaid_hart_count=2'
     # 添加链接脚本
     LFLAGS += f' -T{BSP_DIR}/link.lds'
     # LFLAGS += ' -Wl,-cref,-Map=rtthread.map'

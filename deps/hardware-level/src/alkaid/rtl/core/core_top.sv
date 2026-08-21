@@ -29,6 +29,7 @@
 // 参数只选择已有功能块；未启用功能由 generate 隔离，基础模式不会增加逻辑
 // 高扇出控制信号以窄有效状态跨模块传递，减少长组合路径并保持流水级行为清晰
 module core_top #(
+    parameter int unsigned HART_ID      = 0,
     parameter bit ENABLE_RV64            = 1'b0,
     parameter int PIPELINE_STAGES        = 5,
     parameter bit ENABLE_ZBA             = 1'b0,
@@ -37,6 +38,7 @@ module core_top #(
     parameter bit ENABLE_ZBC             = 1'b0,
     parameter bit ENABLE_C               = 1'b0,
     parameter bit ENABLE_A               = 1'b0,
+    parameter bit EXTERNAL_EXCLUSIVE_MONITOR = 1'b0,
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0,
     parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
     // 固定一拍 DTCM 完成预测仅在 M1 直达本地存储器时有效
@@ -85,6 +87,7 @@ module core_top #(
     output wire                             clint_inst_len_2_o,
     output wire                             clint_jump_flag_o,
     output wire [`INST_ADDR_WIDTH-1:0]      clint_jump_addr_o,
+    output wire                             clint_bjp_req_o,
     output wire [`CU_BUS_WIDTH-1:0]         clint_stall_flag_o,
     output wire                             clint_atom_opt_busy_o,
     output wire                             clint_sys_op_ecall_o,
@@ -107,34 +110,67 @@ module core_top #(
     output wire [`REG_DATA_WIDTH-1:0]       clint_csr_mie_o,
     input  wire [                      7:0] irq_sources,      // 中断ID
 
-    // M0 AXI-Lite接口 - IFU指令获取
+    // Exact peer-write invalidation for this hart's private LSU L1 directory.
+    input  wire                             lsu_snoop_invalidate_valid_i,
+    input  wire [`BUS_ADDR_WIDTH-1:0]       lsu_snoop_invalidate_addr_i,
+
+    // M0 AXI4-Full interface - IFU instruction fetch
+    output wire [`BUS_ID_WIDTH-1:0]         M0_AXI_ARID,
     output wire [`INST_ADDR_WIDTH-1:0]      M0_AXI_ARADDR,
+    output wire [7:0]                       M0_AXI_ARLEN,
+    output wire [2:0]                       M0_AXI_ARSIZE,
+    output wire [1:0]                       M0_AXI_ARBURST,
+    output wire                             M0_AXI_ARLOCK,
+    output wire [3:0]                       M0_AXI_ARCACHE,
     output wire [2:0]                       M0_AXI_ARPROT,
+    output wire [3:0]                       M0_AXI_ARQOS,
     output wire                             M0_AXI_ARVALID,
     input  wire                             M0_AXI_ARREADY,
+    input  wire [`BUS_ID_WIDTH-1:0]         M0_AXI_RID,
     input  wire [`BUS_DATA_WIDTH-1:0]       M0_AXI_RDATA,
     input  wire [1:0]                       M0_AXI_RRESP,
+    input  wire                             M0_AXI_RLAST,
     input  wire                             M0_AXI_RVALID,
     output wire                             M0_AXI_RREADY,
 
-    // M1 AXI-Lite接口 - EXU数据访问
+    // M1 AXI4-Full interface - EXU data access
+    output wire [`BUS_ID_WIDTH-1:0]         M1_AXI_AWID,
     output wire [`BUS_ADDR_WIDTH-1:0]       M1_AXI_AWADDR,
+    output wire [7:0]                       M1_AXI_AWLEN,
+    output wire [2:0]                       M1_AXI_AWSIZE,
+    output wire [1:0]                       M1_AXI_AWBURST,
+    output wire                             M1_AXI_AWLOCK,
+    output wire [`AMO_OP_WIDTH-1:0]         M1_AXI_AWATOP,
+    output wire [3:0]                       M1_AXI_AWCACHE,
     output wire [2:0]                       M1_AXI_AWPROT,
+    output wire [3:0]                       M1_AXI_AWQOS,
     output wire                             M1_AXI_AWVALID,
     input  wire                             M1_AXI_AWREADY,
     output wire [`BUS_DATA_WIDTH-1:0]       M1_AXI_WDATA,
     output wire [(`BUS_DATA_WIDTH/8)-1:0]   M1_AXI_WSTRB,
+    output wire                             M1_AXI_WLAST,
     output wire                             M1_AXI_WVALID,
     input  wire                             M1_AXI_WREADY,
+    input  wire [`BUS_ID_WIDTH-1:0]         M1_AXI_BID,
     input  wire [1:0]                       M1_AXI_BRESP,
     input  wire                             M1_AXI_BVALID,
     output wire                             M1_AXI_BREADY,
+    output wire [`BUS_ID_WIDTH-1:0]         M1_AXI_ARID,
     output wire [`BUS_ADDR_WIDTH-1:0]       M1_AXI_ARADDR,
+    output wire [7:0]                       M1_AXI_ARLEN,
+    output wire [2:0]                       M1_AXI_ARSIZE,
+    output wire [1:0]                       M1_AXI_ARBURST,
+    output wire                             M1_AXI_ARLOCK,
+    output wire [`AMO_OP_WIDTH-1:0]         M1_AXI_ARATOP,
+    output wire [3:0]                       M1_AXI_ARCACHE,
     output wire [2:0]                       M1_AXI_ARPROT,
+    output wire [3:0]                       M1_AXI_ARQOS,
     output wire                             M1_AXI_ARVALID,
     input  wire                             M1_AXI_ARREADY,
+    input  wire [`BUS_ID_WIDTH-1:0]         M1_AXI_RID,
     input  wire [`BUS_DATA_WIDTH-1:0]       M1_AXI_RDATA,
     input  wire [1:0]                       M1_AXI_RRESP,
+    input  wire                             M1_AXI_RLAST,
     input  wire                             M1_AXI_RVALID,
     output wire                             M1_AXI_RREADY
 );
@@ -673,13 +709,22 @@ module core_top #(
         .pred_ghr_o       (if_pred_ghr_o),
         .inst_valid_o     (if_inst_valid_o),        // 接收 IFU 的指令有效标志
 
-        // AXI-Lite接口
+        // AXI4-Full interface
+        .M_AXI_ARID        (M0_AXI_ARID),
         .M_AXI_ARADDR      (M0_AXI_ARADDR),
+        .M_AXI_ARLEN       (M0_AXI_ARLEN),
+        .M_AXI_ARSIZE      (M0_AXI_ARSIZE),
+        .M_AXI_ARBURST     (M0_AXI_ARBURST),
+        .M_AXI_ARLOCK      (M0_AXI_ARLOCK),
+        .M_AXI_ARCACHE     (M0_AXI_ARCACHE),
         .M_AXI_ARPROT      (M0_AXI_ARPROT),
+        .M_AXI_ARQOS       (M0_AXI_ARQOS),
         .M_AXI_ARVALID     (M0_AXI_ARVALID),
         .M_AXI_ARREADY     (M0_AXI_ARREADY),
+        .M_AXI_RID         (M0_AXI_RID),
         .M_AXI_RDATA       (M0_AXI_RDATA),
         .M_AXI_RRESP       (M0_AXI_RRESP),
+        .M_AXI_RLAST       (M0_AXI_RLAST),
         .M_AXI_RVALID      (M0_AXI_RVALID),
         .M_AXI_RREADY      (M0_AXI_RREADY)
     );
@@ -724,7 +769,8 @@ module core_top #(
 
     // 实例化 CSR，CSR 读地址复用 dispatch_pipe 保存的 CSR 执行地址
     csr #(
-        .ENABLE_RV64(ENABLE_RV64)
+        .ENABLE_RV64(ENABLE_RV64),
+        .HART_ID    (HART_ID)
     ) u_csr (
         .clk              (clk),
         .rst_n            (rst_n),
@@ -919,6 +965,8 @@ module core_top #(
             (exu_lsu_hot_cache_meta_fill_valid_o),
         .lsu_hot_cache_meta_fill_beat_i
             (exu_lsu_hot_cache_meta_fill_beat_o),
+        .lsu_hot_cache_snoop_valid_i(lsu_snoop_invalidate_valid_i),
+        .lsu_hot_cache_snoop_addr_i(lsu_snoop_invalidate_addr_i),
         .exu_mul_bypass_valid_i(
             (PIPELINE_STAGES == 3) ? 1'b0 :
             exu_mul_bypass_valid_o),
@@ -1056,6 +1104,7 @@ module core_top #(
         .ENABLE_ZBC            (ENABLE_ZBC),
         .ENABLE_C              (ENABLE_C),
         .ENABLE_A              (ENABLE_A),
+        .EXTERNAL_EXCLUSIVE_MONITOR(EXTERNAL_EXCLUSIVE_MONITOR),
         .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
         .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
         .ENABLE_DTCM_LOAD_LOOKAHEAD(ENABLE_DTCM_LOAD_LOOKAHEAD),
@@ -1296,24 +1345,44 @@ module core_top #(
         .misaligned_load_o (exu_misaligned_load_o),
         .misaligned_store_o(exu_misaligned_store_o),
         .misaligned_fetch_o(misaligned_fetch_o),  // misaligned fetch信号输出
-        // 连接 EXU 使用的 AXI-Lite 数据访问接口
+        // Connect the EXU AXI4-Full data access interface.
+        .M_AXI_AWID        (M1_AXI_AWID),
         .M_AXI_AWADDR      (M1_AXI_AWADDR),
+        .M_AXI_AWLEN       (M1_AXI_AWLEN),
+        .M_AXI_AWSIZE      (M1_AXI_AWSIZE),
+        .M_AXI_AWBURST     (M1_AXI_AWBURST),
+        .M_AXI_AWLOCK      (M1_AXI_AWLOCK),
+        .M_AXI_AWATOP      (M1_AXI_AWATOP),
+        .M_AXI_AWCACHE     (M1_AXI_AWCACHE),
         .M_AXI_AWPROT      (M1_AXI_AWPROT),
+        .M_AXI_AWQOS       (M1_AXI_AWQOS),
         .M_AXI_AWVALID     (M1_AXI_AWVALID),
         .M_AXI_AWREADY     (M1_AXI_AWREADY),
         .M_AXI_WDATA       (M1_AXI_WDATA),
         .M_AXI_WSTRB       (M1_AXI_WSTRB),
+        .M_AXI_WLAST       (M1_AXI_WLAST),
         .M_AXI_WVALID      (M1_AXI_WVALID),
         .M_AXI_WREADY      (M1_AXI_WREADY),
+        .M_AXI_BID         (M1_AXI_BID),
         .M_AXI_BRESP       (M1_AXI_BRESP),
         .M_AXI_BVALID      (M1_AXI_BVALID),
         .M_AXI_BREADY      (M1_AXI_BREADY),
+        .M_AXI_ARID        (M1_AXI_ARID),
         .M_AXI_ARADDR      (M1_AXI_ARADDR),
+        .M_AXI_ARLEN       (M1_AXI_ARLEN),
+        .M_AXI_ARSIZE      (M1_AXI_ARSIZE),
+        .M_AXI_ARBURST     (M1_AXI_ARBURST),
+        .M_AXI_ARLOCK      (M1_AXI_ARLOCK),
+        .M_AXI_ARATOP      (M1_AXI_ARATOP),
+        .M_AXI_ARCACHE     (M1_AXI_ARCACHE),
         .M_AXI_ARPROT      (M1_AXI_ARPROT),
+        .M_AXI_ARQOS       (M1_AXI_ARQOS),
         .M_AXI_ARVALID     (M1_AXI_ARVALID),
         .M_AXI_ARREADY     (M1_AXI_ARREADY),
+        .M_AXI_RID         (M1_AXI_RID),
         .M_AXI_RDATA       (M1_AXI_RDATA),
         .M_AXI_RRESP       (M1_AXI_RRESP),
+        .M_AXI_RLAST       (M1_AXI_RLAST),
         .M_AXI_RVALID      (M1_AXI_RVALID),
         .M_AXI_RREADY      (M1_AXI_RREADY)
     );
@@ -1408,6 +1477,7 @@ module core_top #(
     // CLINT 仅在空闲状态采样 BRU 候选 PC；中断目标地址直接送入 IFU，
     // 不经过此信号
     assign clint_jump_addr_o     = exu_bru_jump_addr_o;
+    assign clint_bjp_req_o       = dispatch_req_bjp;
     assign clint_stall_flag_o    = ctrl_stall_flag_o;
     assign clint_atom_opt_busy_o = dispatch_long_inst_atom_lock_o | exu_mem_store_busy_o;
     assign clint_sys_op_ecall_o  = exu_ecall_o;

@@ -1,18 +1,18 @@
-/*         
+/*
  The MIT License (MIT)
 
  Copyright © 2025 Yusen Wang @yusen.w@qq.com
-                                                                         
+
  Permission is hereby granted, free of charge, to any person obtaining a copy
  of this software and associated documentation files (the "Software"), to deal
  in the Software without restriction, including without limitation the rights
  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
  copies of the Software, and to permit persons to whom the Software is
  furnished to do so, subject to the following conditions:
-                                                                         
+
  The above copyright notice and this permission notice shall be included in all
  copies or substantial portions of the Software.
-                                                                         
+
  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -24,306 +24,307 @@
 
 `include "defines.svh"
 
-// 面向片上伪双口 RAM 的 AXI-Lite 控制器
+`timescale 1ns/1ps
+
+// Native AXI4-Full controller for an external pseudo-dual-port RAM.
 //
-// 写地址进入小型 FIFO，写数据到达时驱动 RAM 并生成 B 响应；读地址可以连续接收
-// 响应 FIFO 用来吸收主端 RREADY 背压，REGISTER_RDATA 可以在 RAM 输出后增加一拍数据寄存器
-// 该寄存器专门用于 RAM 到互连的数据路径较长的配置，默认直读保持单拍延迟和最小面积
+// The former implementation spoke AXI-Lite and therefore discarded IDs,
+// burst shape and lock.  This controller keeps a complete AW/AR descriptor
+// for every accepted request.  W follows AXI write-data ordering, B returns
+// the descriptor ID, and R returns the queued AR ID and RLAST.  The external
+// RAM read port is synchronous, so each read beat is issued through a small
+// response pipeline before becoming visible on R.
 module pdram_axi_controller #(
-    parameter ADDR_WIDTH = 16,  // 地址宽度参数
-    parameter DATA_WIDTH = 32,  // 数据宽度参数
-
-    // AXI-Lite接口参数
-    parameter integer C_S_AXI_DATA_WIDTH = 32,  // AXI数据宽度
-    parameter integer C_S_AXI_ADDR_WIDTH = 16,  // AXI地址宽度
-    parameter bit REGISTER_RDATA = 1'b0
+    parameter integer ADDR_WIDTH = 16,
+    parameter integer DATA_WIDTH = 32,
+    parameter integer C_S_AXI_ID_WIDTH   = 4,
+    parameter integer C_S_AXI_DATA_WIDTH = 32,
+    parameter integer C_S_AXI_ADDR_WIDTH = 16,
+    // Retained for parameter compatibility.  The AXI4 response pipeline is
+    // always registered to match the external synchronous RAM read port.
+    parameter bit     REGISTER_RDATA = 1'b0,
+    parameter integer OUTSTANDING_DEPTH = 8
 ) (
-    // S_AXI_ACLK 驱动本控制器的全部状态寄存器；S_AXI_ARESETN 为低时清空未完成事务
-    input wire S_AXI_ACLK,
-    input wire S_AXI_ARESETN,
+    input  wire                              S_AXI_ACLK,
+    input  wire                              S_AXI_ARESETN,
 
-    // S_AXI_AW* 接收写地址，并在地址握手后将地址保存到写地址 FIFO
-    input  wire [C_S_AXI_ADDR_WIDTH-1:0] S_AXI_AWADDR,
-    input  wire [                   2:0] S_AXI_AWPROT,
-    input  wire                          S_AXI_AWVALID,
-    output wire                          S_AXI_AWREADY,
+    input  wire [C_S_AXI_ID_WIDTH-1:0]       S_AXI_AWID,
+    input  wire [C_S_AXI_ADDR_WIDTH-1:0]     S_AXI_AWADDR,
+    input  wire [7:0]                        S_AXI_AWLEN,
+    input  wire [2:0]                        S_AXI_AWSIZE,
+    input  wire [1:0]                        S_AXI_AWBURST,
+    input  wire                              S_AXI_AWLOCK,
+    input  wire [3:0]                        S_AXI_AWCACHE,
+    input  wire [2:0]                        S_AXI_AWPROT,
+    input  wire [3:0]                        S_AXI_AWQOS,
+    input  wire                              S_AXI_AWVALID,
+    output wire                              S_AXI_AWREADY,
 
-    // S_AXI_W* 接收写数据和字节写使能；该通道可与写地址通道在不同周期握手
-    input  wire [    C_S_AXI_DATA_WIDTH-1:0] S_AXI_WDATA,
-    input  wire [(C_S_AXI_DATA_WIDTH/8)-1:0] S_AXI_WSTRB,
+    input  wire [C_S_AXI_DATA_WIDTH-1:0]     S_AXI_WDATA,
+    input  wire [C_S_AXI_DATA_WIDTH/8-1:0]   S_AXI_WSTRB,
+    input  wire                              S_AXI_WLAST,
     input  wire                              S_AXI_WVALID,
     output wire                              S_AXI_WREADY,
 
-    // S_AXI_B* 向主端返回已完成写操作的响应码，并遵循 valid/ready 握手规则
-    output wire [1:0] S_AXI_BRESP,
-    output wire       S_AXI_BVALID,
-    input  wire       S_AXI_BREADY,
+    output wire [C_S_AXI_ID_WIDTH-1:0]       S_AXI_BID,
+    output wire [1:0]                        S_AXI_BRESP,
+    output wire                              S_AXI_BVALID,
+    input  wire                              S_AXI_BREADY,
 
-    // S_AXI_AR* 接收读地址；读地址握手后启动一次 RAM 读取并记录未完成读请求
-    input  wire [C_S_AXI_ADDR_WIDTH-1:0] S_AXI_ARADDR,
-    input  wire [                   2:0] S_AXI_ARPROT,
-    input  wire                          S_AXI_ARVALID,
-    output wire                          S_AXI_ARREADY,
+    input  wire [C_S_AXI_ID_WIDTH-1:0]       S_AXI_ARID,
+    input  wire [C_S_AXI_ADDR_WIDTH-1:0]     S_AXI_ARADDR,
+    input  wire [7:0]                        S_AXI_ARLEN,
+    input  wire [2:0]                        S_AXI_ARSIZE,
+    input  wire [1:0]                        S_AXI_ARBURST,
+    input  wire                              S_AXI_ARLOCK,
+    input  wire [3:0]                        S_AXI_ARCACHE,
+    input  wire [2:0]                        S_AXI_ARPROT,
+    input  wire [3:0]                        S_AXI_ARQOS,
+    input  wire                              S_AXI_ARVALID,
+    output wire                              S_AXI_ARREADY,
 
-    // S_AXI_R* 按读地址接收顺序返回 RAM 数据；主端背压时，响应 FIFO 保存已返回的数据
-    output wire [C_S_AXI_DATA_WIDTH-1:0] S_AXI_RDATA,
-    output wire [                   1:0] S_AXI_RRESP,
-    output wire                          S_AXI_RVALID,
-    input  wire                          S_AXI_RREADY,
+    output wire [C_S_AXI_ID_WIDTH-1:0]       S_AXI_RID,
+    output wire [C_S_AXI_DATA_WIDTH-1:0]     S_AXI_RDATA,
+    output wire [1:0]                        S_AXI_RRESP,
+    output wire                              S_AXI_RLAST,
+    output wire                              S_AXI_RVALID,
+    input  wire                              S_AXI_RREADY,
 
-    // 内部读数据辅助输出直接给出响应 FIFO 队首和 RAM 直读两类数据源，不改变 valid/ready 协议
-    // 上级互连可以将两级优先选择合并到一个 LUT 层内
-    output wire [C_S_AXI_DATA_WIDTH-1:0] S_AXI_RDATA_RAW,
-    output wire [C_S_AXI_DATA_WIDTH-1:0] S_AXI_RDATA_FIFO_HEAD,
-    output wire                          S_AXI_RDATA_FIFO_NONEMPTY,
+    output wire [C_S_AXI_DATA_WIDTH-1:0]     S_AXI_RDATA_RAW,
+    output wire [C_S_AXI_DATA_WIDTH-1:0]     S_AXI_RDATA_FIFO_HEAD,
+    output wire                              S_AXI_RDATA_FIFO_NONEMPTY,
 
-    // ram_* 端口连接片上伪双口 RAM；写端使用字节写掩码，读端提供当前 AR 地址的数据
-    output wire [ADDR_WIDTH-1:0] ram_waddr,
-    output wire [ADDR_WIDTH-1:0] ram_raddr,
-    output wire [DATA_WIDTH-1:0] ram_wdata,
-    output wire [(DATA_WIDTH/8)-1:0] ram_we_mask,
-    output wire                  ram_we,
-    input  wire [DATA_WIDTH-1:0] ram_rdata
+    output wire [ADDR_WIDTH-1:0]             ram_waddr,
+    output wire [ADDR_WIDTH-1:0]             ram_raddr,
+    output wire [DATA_WIDTH-1:0]             ram_wdata,
+    output wire [DATA_WIDTH/8-1:0]           ram_we_mask,
+    output wire                              ram_we,
+    input  wire [DATA_WIDTH-1:0]             ram_rdata
 );
 
-    // 深度为四的 FIFO 吸收短暂的 AXI 背压，同时将指针和计数器保持为较小的面积开销
-    localparam integer FIFO_DEPTH = 4;
-    localparam integer PTR_WIDTH = $clog2(FIFO_DEPTH);
+    localparam integer PTR_WIDTH = (OUTSTANDING_DEPTH <= 2) ? 1 :
+                                   $clog2(OUTSTANDING_DEPTH);
+    localparam integer COUNT_WIDTH = $clog2(OUTSTANDING_DEPTH + 1);
+    localparam [PTR_WIDTH-1:0] LAST_PTR = PTR_WIDTH'(OUTSTANDING_DEPTH - 1);
+    localparam [COUNT_WIDTH-1:0] FULL_COUNT = COUNT_WIDTH'(OUTSTANDING_DEPTH);
 
-    wire ar_fire;
+    reg [C_S_AXI_ID_WIDTH-1:0]   w_id       [0:OUTSTANDING_DEPTH-1];
+    reg [C_S_AXI_ADDR_WIDTH-1:0] w_addr     [0:OUTSTANDING_DEPTH-1];
+    reg [C_S_AXI_ADDR_WIDTH-1:0] w_start    [0:OUTSTANDING_DEPTH-1];
+    reg [7:0]                    w_left     [0:OUTSTANDING_DEPTH-1];
+    reg [7:0]                    w_len      [0:OUTSTANDING_DEPTH-1];
+    reg [2:0]                    w_size     [0:OUTSTANDING_DEPTH-1];
+    reg [1:0]                    w_burst    [0:OUTSTANDING_DEPTH-1];
+    reg                          w_lock     [0:OUTSTANDING_DEPTH-1];
+    reg [PTR_WIDTH-1:0]          w_rd_ptr, w_wr_ptr;
+    reg [COUNT_WIDTH-1:0]        w_count;
 
-    reg read_pipe_valid_q;
-    wire response_pipe_valid;
-    wire [C_S_AXI_DATA_WIDTH-1:0] response_pipe_data;
-    reg [PTR_WIDTH:0] read_outstanding_count;
-    reg [PTR_WIDTH-1:0] rdata_fifo_rd_ptr;
-    reg [PTR_WIDTH-1:0] rdata_fifo_wr_ptr;
-    reg [PTR_WIDTH:0] rdata_fifo_count;
-    reg [C_S_AXI_DATA_WIDTH-1:0] rdata_fifo[0:FIFO_DEPTH-1];
-    wire [1:0] rdata_fifo_op;
-    wire rdata_fifo_empty;
-    wire read_outstanding_full;
-    wire read_response_valid;
-    wire read_response_fire;
-    wire rdata_fifo_pop;
-    wire pipe_response_push;
+    reg [C_S_AXI_ID_WIDTH-1:0]   r_id       [0:OUTSTANDING_DEPTH-1];
+    reg [C_S_AXI_ADDR_WIDTH-1:0] r_addr     [0:OUTSTANDING_DEPTH-1];
+    reg [C_S_AXI_ADDR_WIDTH-1:0] r_start    [0:OUTSTANDING_DEPTH-1];
+    reg [7:0]                    r_left     [0:OUTSTANDING_DEPTH-1];
+    reg [7:0]                    r_len      [0:OUTSTANDING_DEPTH-1];
+    reg [2:0]                    r_size     [0:OUTSTANDING_DEPTH-1];
+    reg [1:0]                    r_burst    [0:OUTSTANDING_DEPTH-1];
+    reg                          r_lock     [0:OUTSTANDING_DEPTH-1];
+    reg [PTR_WIDTH-1:0]          r_rd_ptr, r_wr_ptr;
+    reg [COUNT_WIDTH-1:0]        r_count;
 
-    // 读数据寄存器仅在参数启用时生成，基础模式不承担额外 FF 与一拍延迟
-    generate
-        if (REGISTER_RDATA) begin : gen_registered_read_response
-            reg response_valid_q;
-            reg [C_S_AXI_DATA_WIDTH-1:0] response_data_q;
+    reg [C_S_AXI_ID_WIDTH-1:0]   b_id       [0:OUTSTANDING_DEPTH-1];
+    reg [1:0]                    b_resp     [0:OUTSTANDING_DEPTH-1];
+    reg [PTR_WIDTH-1:0]          b_rd_ptr, b_wr_ptr;
+    reg [COUNT_WIDTH-1:0]        b_count;
 
-            // 有效位延后一拍与寄存器化数据配对，固定 RAM 输出采样时刻
-            always @(posedge S_AXI_ACLK) begin
-                if (!S_AXI_ARESETN) begin
-                    response_valid_q <= 1'b0;
-                end else begin
-                    response_valid_q <= read_pipe_valid_q;
-                end
-            end
+    reg                          r_issue_pending_q;
+    reg                          r_response_valid_q;
+    reg [C_S_AXI_DATA_WIDTH-1:0] r_response_data_q;
+    reg [C_S_AXI_ID_WIDTH-1:0]   r_response_id_q;
+    reg                          r_response_last_q;
 
-    // 数据只在 response_valid_q 有效时被使用，因此数据寄存器可以自由运行
-    // 复位和使能控制不进入 BRAM 到响应端的数据路径
-            always @(posedge S_AXI_ACLK) begin
-                response_data_q <= ram_rdata;
-            end
-
-            assign response_pipe_valid = response_valid_q;
-            assign response_pipe_data = response_data_q;
-        end else begin : gen_direct_read_response
-            assign response_pipe_valid = read_pipe_valid_q;
-            assign response_pipe_data = ram_rdata;
+    function automatic [PTR_WIDTH-1:0] ptr_inc(input [PTR_WIDTH-1:0] ptr);
+        begin
+            if (ptr == LAST_PTR) ptr_inc = '0;
+            else                 ptr_inc = ptr + 1'b1;
         end
-    endgenerate
+    endfunction
 
-    // wfifo_* 保存已经握手的 AW 地址，使 RAM 写入可等待稍后到达的 W 数据，
-    // 从而不假设 AXI-Lite 的地址和数据必须在同一周期出现
-    reg [PTR_WIDTH-1:0] wfifo_rd_ptr;
-    reg [PTR_WIDTH-1:0] wfifo_wr_ptr;
-    reg [PTR_WIDTH:0] wr_fifo_count;
-    reg [C_S_AXI_ADDR_WIDTH-1:0] wr_fifo_addr[0:FIFO_DEPTH-1];
-    wire [1:0] wr_fifo_op;
-    localparam [PTR_WIDTH:0] FIFO_FULL_COUNT = (PTR_WIDTH+1)'(FIFO_DEPTH - 1);
-    wire wfifo_full = (wr_fifo_count == FIFO_FULL_COUNT);
-
-    // bfifo_* 在主端暂不接收 B 响应时保存已完成写操作的返回码，避免阻塞后续写数据
-    reg [PTR_WIDTH-1:0] bfifo_rd_ptr;
-    reg [PTR_WIDTH-1:0] bfifo_wr_ptr;
-    reg [PTR_WIDTH:0] bfifo_count;
-    reg [1:0] bfifo_resp[0:FIFO_DEPTH-1];
-    reg [FIFO_DEPTH-1:0] bfifo_valid;
-
-    wire bfifo_full = (bfifo_count == FIFO_FULL_COUNT);
-
-    wire bvalid;
-    wire [1:0] bvalid_resp;
-
-    // wr_fifo_op 以 {地址入队, 地址出队} 编码；前者由 AW 握手触发，后者由 W 握手触发
-    assign wr_fifo_op = {
-        S_AXI_AWVALID && S_AXI_AWREADY,  // AW 握手完成时，将写地址加入 wfifo_*
-        S_AXI_WVALID && S_AXI_WREADY     // W 握手完成时，消费最早保存的写地址
-    };
-
-    assign ar_fire = S_AXI_ARVALID && S_AXI_ARREADY;
-
-    // bfifo_op 以 {响应入队, 响应出队} 编码；入队保存新写响应，出队表示主端已接收响应
-    wire [1:0] bfifo_op;
-    assign bfifo_op = {
-        bvalid && (!S_AXI_BREADY || (bfifo_count > 0)),  // 新响应不能直通 B 通道时保存到 FIFO
-        S_AXI_BREADY && S_AXI_BVALID  // B 握手完成时，从 FIFO 释放最早响应
-    };
-
-    assign rdata_fifo_empty = (rdata_fifo_count == {PTR_WIDTH+1{1'b0}});
-    assign read_outstanding_full = (read_outstanding_count == FIFO_DEPTH[PTR_WIDTH:0]);
-    assign read_response_valid = !rdata_fifo_empty || response_pipe_valid;
-    assign read_response_fire = read_response_valid && S_AXI_RREADY;
-    assign rdata_fifo_pop = !rdata_fifo_empty && S_AXI_RREADY;
-    assign pipe_response_push = response_pipe_valid && (!rdata_fifo_empty || !S_AXI_RREADY);
-    assign rdata_fifo_op = {pipe_response_push, rdata_fifo_pop};
-
-    // 读未完成计数限制 AR 准入；返回 FIFO 保证多个读响应按请求顺序输出
-    always @(posedge S_AXI_ACLK) begin
-        if (!S_AXI_ARESETN) begin
-            read_pipe_valid_q <= 1'b0;
-            read_outstanding_count <= {PTR_WIDTH+1{1'b0}};
-            rdata_fifo_rd_ptr <= {PTR_WIDTH{1'b0}};
-            rdata_fifo_wr_ptr <= {PTR_WIDTH{1'b0}};
-            rdata_fifo_count <= {PTR_WIDTH+1{1'b0}};
-        end else begin
-            read_pipe_valid_q <= ar_fire;
-
-            case ({ar_fire, read_response_fire})
-                2'b10: read_outstanding_count <= read_outstanding_count + {{PTR_WIDTH{1'b0}}, 1'b1};
-                2'b01: read_outstanding_count <= read_outstanding_count - {{PTR_WIDTH{1'b0}}, 1'b1};
-                default: read_outstanding_count <= read_outstanding_count;
-            endcase
-
-            case (rdata_fifo_op)
+    function automatic [C_S_AXI_ADDR_WIDTH-1:0] burst_next_addr(
+        input [C_S_AXI_ADDR_WIDTH-1:0] current,
+        input [C_S_AXI_ADDR_WIDTH-1:0] start,
+        input [7:0]                    len,
+        input [2:0]                    size,
+        input [1:0]                    burst
+    );
+        reg [C_S_AXI_ADDR_WIDTH-1:0] bytes_per_beat;
+        reg [C_S_AXI_ADDR_WIDTH-1:0] wrap_bytes;
+        reg [C_S_AXI_ADDR_WIDTH-1:0] wrap_base;
+        reg [C_S_AXI_ADDR_WIDTH-1:0] candidate;
+        begin
+            bytes_per_beat = {{(C_S_AXI_ADDR_WIDTH-1){1'b0}}, 1'b1} << size;
+            candidate = current + bytes_per_beat;
+            case (burst)
+                2'b00: burst_next_addr = current;
                 2'b10: begin
-                    rdata_fifo[rdata_fifo_wr_ptr] <= response_pipe_data;
-                    rdata_fifo_wr_ptr <= rdata_fifo_wr_ptr + 1'b1;
-                    rdata_fifo_count <= rdata_fifo_count + {{PTR_WIDTH{1'b0}}, 1'b1};
+                    wrap_bytes = ({{(C_S_AXI_ADDR_WIDTH-8){1'b0}}, len} + 1'b1) * bytes_per_beat;
+                    wrap_base = start & ~(wrap_bytes - 1'b1);
+                    burst_next_addr = (candidate >= (wrap_base + wrap_bytes)) ?
+                                      wrap_base : candidate;
                 end
-                2'b01: begin
-                    rdata_fifo_rd_ptr <= rdata_fifo_rd_ptr + 1'b1;
-                    rdata_fifo_count <= rdata_fifo_count - {{PTR_WIDTH{1'b0}}, 1'b1};
-                end
-                2'b11: begin
-                    rdata_fifo[rdata_fifo_wr_ptr] <= response_pipe_data;
-                    rdata_fifo_wr_ptr <= rdata_fifo_wr_ptr + 1'b1;
-                    rdata_fifo_rd_ptr <= rdata_fifo_rd_ptr + 1'b1;
-                end
-                default: begin
-                end
+                default: burst_next_addr = candidate;
             endcase
         end
-    end
+    endfunction
 
-    assign S_AXI_RVALID = read_response_valid;
+    wire aw_fire = S_AXI_AWVALID && S_AXI_AWREADY;
+    wire ar_fire = S_AXI_ARVALID && S_AXI_ARREADY;
+    wire b_fire = S_AXI_BVALID && S_AXI_BREADY;
+    wire r_fire = S_AXI_RVALID && S_AXI_RREADY;
+    wire w_use_new_aw = (w_count == 0) && aw_fire;
+    wire w_last_expected = w_use_new_aw ? (S_AXI_AWLEN == 0) :
+                           ((w_count != 0) && (w_left[w_rd_ptr] == 0));
+    wire w_fire = S_AXI_WVALID && S_AXI_WREADY;
+    wire b_push = w_fire && w_last_expected;
+    wire r_can_issue = (r_count != 0) && !r_issue_pending_q &&
+                       !r_response_valid_q;
+
+    wire [C_S_AXI_ADDR_WIDTH-1:0] active_waddr = w_use_new_aw ?
+        S_AXI_AWADDR : w_addr[w_rd_ptr];
+    wire [C_S_AXI_ADDR_WIDTH-1:0] active_raddr = r_addr[r_rd_ptr];
+
+    assign S_AXI_AWREADY = (w_count < FULL_COUNT);
+    assign S_AXI_ARREADY = (r_count < FULL_COUNT);
+    assign S_AXI_WREADY = ((w_count != 0) || (S_AXI_AWVALID && S_AXI_AWREADY)) &&
+                          (!w_last_expected || (b_count < FULL_COUNT) || b_fire);
+
+    assign S_AXI_BVALID = (b_count != 0);
+    assign S_AXI_BID = b_id[b_rd_ptr];
+    assign S_AXI_BRESP = b_resp[b_rd_ptr];
+
+    assign S_AXI_RVALID = r_response_valid_q;
+    assign S_AXI_RID = r_response_id_q;
+    assign S_AXI_RDATA = r_response_data_q;
     assign S_AXI_RRESP = 2'b00;
-    assign S_AXI_RDATA = !rdata_fifo_empty ? rdata_fifo[rdata_fifo_rd_ptr] : response_pipe_data;
-    assign S_AXI_RDATA_RAW = response_pipe_data;
-    assign S_AXI_RDATA_FIFO_HEAD = rdata_fifo[rdata_fifo_rd_ptr];
-    assign S_AXI_RDATA_FIFO_NONEMPTY = !rdata_fifo_empty;
-    assign S_AXI_ARREADY = !read_outstanding_full || read_response_fire;
+    assign S_AXI_RLAST = r_response_last_q;
+    assign S_AXI_RDATA_RAW = r_response_data_q;
+    assign S_AXI_RDATA_FIFO_HEAD = r_response_data_q;
+    assign S_AXI_RDATA_FIFO_NONEMPTY = r_response_valid_q;
 
-    // S_AXI_AWREADY 仅在写地址 FIFO 与响应 FIFO 均有空间时置位，允许多笔写地址排队，
-    // 同时保证稍后产生的 B 响应仍有保存位置
-    assign S_AXI_AWREADY = !(wfifo_full || bfifo_full);
-
-    // W 通道只在已有 AW 地址或本拍 AW 握手时接收数据，避免独立缓冲使 W 早于 AW 到达时写入错误地址
-    assign S_AXI_WREADY = (wr_fifo_count > 0) ||
-                          (S_AXI_AWVALID && S_AXI_AWREADY);
-
-    // 此时序块维护 wfifo_* 指针、地址存储和计数；AW 进入队列后等待 W，
-    // 因而支持 AXI-Lite 地址与数据分拍出现
-    always @(posedge S_AXI_ACLK) begin
-        if (!S_AXI_ARESETN) begin
-            wfifo_rd_ptr  <= 0;
-            wfifo_wr_ptr  <= 0;
-            wr_fifo_count <= 0;
-        end else begin
-            // 根据 wr_fifo_op 同步更新写地址 FIFO，避免组合读写产生额外控制逻辑
-            case (wr_fifo_op)
-                2'b10: begin  // 仅发生 AW 握手，保存新写地址
-                    wr_fifo_addr[wfifo_wr_ptr] <= S_AXI_AWADDR;  // 将 AW 地址写入当前尾部位置
-                    wfifo_wr_ptr               <= wfifo_wr_ptr + 1'd1;  // 尾指针循环前进一个条目
-                    wr_fifo_count              <= wr_fifo_count + 1'd1;
-                end
-                2'b01: begin  // 仅发生 W 握手，消费最早写地址
-                    if (wr_fifo_count > 0) begin
-                        // 写地址 FIFO 非空时才移动头指针，避免空队列下错误减少计数
-                        wfifo_rd_ptr  <= wfifo_rd_ptr + 1'd1;  // 头指针循环前进一个条目
-                        wr_fifo_count <= wr_fifo_count - 1'd1;
-                    end
-                end
-                2'b11: begin  // AW 与 W 同拍握手，替换一个队列条目
-                    wr_fifo_addr[wfifo_wr_ptr] <= S_AXI_AWADDR;  // 将新 AW 地址写入当前尾部位置
-                    wfifo_wr_ptr               <= wfifo_wr_ptr + 1'd1;
-                    wfifo_rd_ptr               <= wfifo_rd_ptr + 1'd1;
-                    // 同拍入队和出队数量相同，因此 wr_fifo_count 不变
-                end
-                default: begin  // AW 与 W 均未握手，保持写地址 FIFO 状态
-                end
-            endcase
-        end
-    end
-
-    assign bvalid      = (S_AXI_WVALID && S_AXI_WREADY);
-    assign bvalid_resp = 2'b00;
-
-    // 此时序块依据 bfifo_op 维护 bfifo_* 指针、有效位和响应码
-    // B 通道同拍消费一个响应并接收新响应时，可以直接替换队列条目，避免连续写操作出现空闲周期
-    always @(posedge S_AXI_ACLK) begin
-        if (!S_AXI_ARESETN) begin
-            bfifo_rd_ptr <= 0;
-            bfifo_wr_ptr <= 0;
-            bfifo_count  <= 0;
-        end else begin
-            case (bfifo_op)
-                2'b10: begin  // 新写响应进入 FIFO，主端尚未同时取走响应
-                    bfifo_resp[bfifo_wr_ptr]  <= bvalid_resp;
-                    bfifo_valid[bfifo_wr_ptr] <= 1'b1;
-                    bfifo_wr_ptr              <= bfifo_wr_ptr + 1'd1;
-                    bfifo_count               <= bfifo_count + 1'd1;
-                end
-                2'b01: begin  // 主端仅取走最早的已保存写响应
-                    if (bfifo_count > 0) begin
-                        // 响应 FIFO 非空时才释放头部条目，避免空队列下错误减少计数
-                        bfifo_valid[bfifo_rd_ptr] <= 1'b0;
-                        bfifo_rd_ptr              <= bfifo_rd_ptr + 1'd1;
-                        bfifo_count               <= bfifo_count - 1'd1;
-                    end
-                end
-                2'b11: begin  // 主端取走旧响应，同时将新写响应保存到 FIFO
-                    bfifo_resp[bfifo_wr_ptr]  <= bvalid_resp;
-                    bfifo_valid[bfifo_wr_ptr] <= 1'b1;
-                    bfifo_wr_ptr              <= bfifo_wr_ptr + 1'd1;
-                    bfifo_valid[bfifo_rd_ptr] <= 1'b0;
-                    bfifo_rd_ptr              <= bfifo_rd_ptr + 1'd1;
-                    // 同拍入队和出队数量相同，因此 bfifo_count 不变
-                end
-                default: begin  // 没有新的写响应且主端未握手，保持响应 FIFO 状态
-                end
-            endcase
-        end
-    end
-
-    // S_AXI_B* 优先输出 bfifo_* 头部的历史响应；FIFO 为空时，新写响应可以直接返回主端
-    assign S_AXI_BVALID = (bfifo_count > 0) ? bfifo_valid[bfifo_rd_ptr] : bvalid;
-    assign S_AXI_BRESP = (bfifo_count > 0) ? bfifo_resp[bfifo_rd_ptr] : bvalid_resp;
-
-    // RAM 写端从 wfifo_* 选择最早保存的 AW 地址；FIFO 为空时使用当前 AW 地址，
-    // 以维持地址和数据同拍到达时的原有写延迟
-    assign ram_waddr = (wr_fifo_count > 0) ?
-                       wr_fifo_addr[wfifo_rd_ptr][ADDR_WIDTH-1:0] :
-                       S_AXI_AWADDR[ADDR_WIDTH-1:0];
+    assign ram_waddr = active_waddr[ADDR_WIDTH-1:0];
     assign ram_wdata = S_AXI_WDATA;
     assign ram_we_mask = S_AXI_WSTRB;
-    assign ram_we = (S_AXI_WVALID && S_AXI_WREADY) ? 1'b1 : 1'b0;
+    assign ram_we = w_fire;
+    assign ram_raddr = active_raddr[ADDR_WIDTH-1:0];
 
-    // RAM 在 AR 握手的时钟沿采样当前地址，使未启用 REGISTER_RDATA 的配置维持单拍读延迟
-    assign ram_raddr = S_AXI_ARADDR[ADDR_WIDTH-1:0];
+    // The attributes are accepted as part of the descriptor.  Lock is stored
+    // with each request, preventing a future memory-side lock implementation
+    // from losing protocol information at this boundary.
+    wire unused_attrs = &{1'b0, S_AXI_AWCACHE, S_AXI_AWPROT, S_AXI_AWQOS,
+                          S_AXI_ARCACHE, S_AXI_ARPROT, S_AXI_ARQOS,
+                          REGISTER_RDATA, w_lock[w_rd_ptr], r_lock[r_rd_ptr]};
+
+    always @(posedge S_AXI_ACLK or negedge S_AXI_ARESETN) begin
+        if (!S_AXI_ARESETN) begin
+            w_rd_ptr <= '0;
+            w_wr_ptr <= '0;
+            w_count <= '0;
+            r_rd_ptr <= '0;
+            r_wr_ptr <= '0;
+            r_count <= '0;
+            b_rd_ptr <= '0;
+            b_wr_ptr <= '0;
+            b_count <= '0;
+            r_issue_pending_q <= 1'b0;
+            r_response_valid_q <= 1'b0;
+            r_response_data_q <= '0;
+            r_response_id_q <= '0;
+            r_response_last_q <= 1'b0;
+        end else begin
+            case ({aw_fire, w_fire && w_last_expected})
+                2'b10: w_count <= w_count + 1'b1;
+                2'b01: w_count <= w_count - 1'b1;
+                default: w_count <= w_count;
+            endcase
+            if (aw_fire) begin
+                w_id[w_wr_ptr] <= S_AXI_AWID;
+                w_addr[w_wr_ptr] <= (w_fire && w_use_new_aw && !w_last_expected) ?
+                    burst_next_addr(S_AXI_AWADDR, S_AXI_AWADDR, S_AXI_AWLEN,
+                                    S_AXI_AWSIZE, S_AXI_AWBURST) : S_AXI_AWADDR;
+                w_start[w_wr_ptr] <= S_AXI_AWADDR;
+                w_left[w_wr_ptr] <= (w_fire && w_use_new_aw && !w_last_expected) ?
+                    S_AXI_AWLEN - 1'b1 : S_AXI_AWLEN;
+                w_len[w_wr_ptr] <= S_AXI_AWLEN;
+                w_size[w_wr_ptr] <= S_AXI_AWSIZE;
+                w_burst[w_wr_ptr] <= S_AXI_AWBURST;
+                w_lock[w_wr_ptr] <= S_AXI_AWLOCK;
+                w_wr_ptr <= ptr_inc(w_wr_ptr);
+            end
+            if (w_fire) begin
+                if (w_last_expected && !w_use_new_aw) begin
+                    w_rd_ptr <= ptr_inc(w_rd_ptr);
+                end else if (!w_use_new_aw) begin
+                    w_addr[w_rd_ptr] <= burst_next_addr(
+                        w_addr[w_rd_ptr], w_start[w_rd_ptr], w_len[w_rd_ptr],
+                        w_size[w_rd_ptr], w_burst[w_rd_ptr]);
+                    w_left[w_rd_ptr] <= w_left[w_rd_ptr] - 1'b1;
+                end
+            end
+
+            case ({ar_fire, r_fire && r_response_last_q})
+                2'b10: r_count <= r_count + 1'b1;
+                2'b01: r_count <= r_count - 1'b1;
+                default: r_count <= r_count;
+            endcase
+            if (ar_fire) begin
+                r_id[r_wr_ptr] <= S_AXI_ARID;
+                r_addr[r_wr_ptr] <= S_AXI_ARADDR;
+                r_start[r_wr_ptr] <= S_AXI_ARADDR;
+                r_left[r_wr_ptr] <= S_AXI_ARLEN;
+                r_len[r_wr_ptr] <= S_AXI_ARLEN;
+                r_size[r_wr_ptr] <= S_AXI_ARSIZE;
+                r_burst[r_wr_ptr] <= S_AXI_ARBURST;
+                r_lock[r_wr_ptr] <= S_AXI_ARLOCK;
+                r_wr_ptr <= ptr_inc(r_wr_ptr);
+            end
+            if (r_fire) begin
+                if (r_response_last_q) begin
+                    r_rd_ptr <= ptr_inc(r_rd_ptr);
+                end else begin
+                    r_addr[r_rd_ptr] <= burst_next_addr(
+                        r_addr[r_rd_ptr], r_start[r_rd_ptr], r_len[r_rd_ptr],
+                        r_size[r_rd_ptr], r_burst[r_rd_ptr]);
+                    r_left[r_rd_ptr] <= r_left[r_rd_ptr] - 1'b1;
+                end
+            end
+
+            // First pending cycle lets the synchronous RAM sample ram_raddr;
+            // the following cycle captures the returned word and its metadata.
+            if (r_response_valid_q && r_fire) begin
+                r_response_valid_q <= 1'b0;
+            end
+            if (r_issue_pending_q) begin
+                r_response_data_q <= ram_rdata;
+                r_response_id_q <= r_id[r_rd_ptr];
+                r_response_last_q <= (r_left[r_rd_ptr] == 0);
+                r_response_valid_q <= 1'b1;
+                r_issue_pending_q <= 1'b0;
+            end else if (r_can_issue) begin
+                r_issue_pending_q <= 1'b1;
+            end
+
+            case ({b_push, b_fire})
+                2'b10: b_count <= b_count + 1'b1;
+                2'b01: b_count <= b_count - 1'b1;
+                default: b_count <= b_count;
+            endcase
+            if (b_push) begin
+                b_id[b_wr_ptr] <= w_use_new_aw ? S_AXI_AWID : w_id[w_rd_ptr];
+                b_resp[b_wr_ptr] <= (S_AXI_WLAST == w_last_expected) ? 2'b00 : 2'b10;
+                b_wr_ptr <= ptr_inc(b_wr_ptr);
+            end
+            if (b_fire) begin
+                b_rd_ptr <= ptr_inc(b_rd_ptr);
+            end
+        end
+    end
 
 endmodule

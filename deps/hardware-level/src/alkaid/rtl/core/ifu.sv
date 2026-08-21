@@ -107,15 +107,24 @@ module ifu #(
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
     output wire                        inst_valid_o,       // 输出取指返回是否包含可处理的指令
 
-    // AXI-Lite接口
-    // AXI读地址通道
+    // AXI4-Full interface
+    // AXI read address channel
+    output wire [`BUS_ID_WIDTH-1:0] M_AXI_ARID,
     output wire [`INST_ADDR_WIDTH-1:0] M_AXI_ARADDR,
+    output wire [7:0] M_AXI_ARLEN,
+    output wire [2:0] M_AXI_ARSIZE,
+    output wire [1:0] M_AXI_ARBURST,
+    output wire M_AXI_ARLOCK,
+    output wire [3:0] M_AXI_ARCACHE,
     output wire [                 2:0] M_AXI_ARPROT,
+    output wire [3:0] M_AXI_ARQOS,
     output wire                        M_AXI_ARVALID,
     input  wire                        M_AXI_ARREADY,
-    // AXI读数据通道
+    // AXI read data channel
+    input  wire [`BUS_ID_WIDTH-1:0] M_AXI_RID,
     input  wire [`BUS_DATA_WIDTH-1:0] M_AXI_RDATA,
     input  wire [                 1:0] M_AXI_RRESP,
+    input  wire                        M_AXI_RLAST,
     input  wire                        M_AXI_RVALID,
     output wire                        M_AXI_RREADY
 );
@@ -538,15 +547,24 @@ module ifu #(
         .meta_inst_rd_ptr_o(fetch_meta_inst_rd_ptr),
         .meta_inst_fifo_empty_o(fetch_meta_inst_fifo_empty),
 
-        // AXI-Lite读地址通道
+        // AXI4-Full read address channel
+        .M_AXI_ARID   (M_AXI_ARID),
         .M_AXI_ARADDR (M_AXI_ARADDR),
+        .M_AXI_ARLEN  (M_AXI_ARLEN),
+        .M_AXI_ARSIZE (M_AXI_ARSIZE),
+        .M_AXI_ARBURST(M_AXI_ARBURST),
+        .M_AXI_ARLOCK (M_AXI_ARLOCK),
+        .M_AXI_ARCACHE(M_AXI_ARCACHE),
         .M_AXI_ARPROT (M_AXI_ARPROT),
+        .M_AXI_ARQOS  (M_AXI_ARQOS),
         .M_AXI_ARVALID(M_AXI_ARVALID),
         .M_AXI_ARREADY(M_AXI_ARREADY),
 
-        // AXI-Lite读数据通道
+        // AXI4-Full read data channel
+        .M_AXI_RID   (M_AXI_RID),
         .M_AXI_RDATA (M_AXI_RDATA),
         .M_AXI_RRESP (M_AXI_RRESP),
+        .M_AXI_RLAST (M_AXI_RLAST),
         .M_AXI_RVALID(M_AXI_RVALID),
         .M_AXI_RREADY(M_AXI_RREADY)
     );

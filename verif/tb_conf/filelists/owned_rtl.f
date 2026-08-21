@@ -66,8 +66,11 @@ deps/hardware-level/src/alkaid/rtl/perips/apb_uart/uart_rx.v
 deps/hardware-level/src/alkaid/rtl/perips/apb_uart/uart_tx.v
 deps/hardware-level/src/alkaid/rtl/perips/jyd_perip_apb.sv
 deps/hardware-level/src/alkaid/rtl/perips/perip_top.sv
+deps/hardware-level/src/alkaid/rtl/soc/alkaid_secondary_hart.sv
 deps/hardware-level/src/alkaid/rtl/soc/alkaid_soc_top.sv
 deps/hardware-level/src/alkaid/rtl/subsys/axi2apb.sv
+deps/hardware-level/src/alkaid/rtl/subsys/axi_dual_read_arbiter.sv
+deps/hardware-level/src/alkaid/rtl/subsys/axi_dual_coherency_manager.sv
 deps/hardware-level/src/alkaid/rtl/subsys/axi_interconnect.sv
 deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_rw_cache.sv
 deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_rw_cache_ctrl.sv

@@ -49,6 +49,7 @@ Original Author: Shay Gal-on
 
 /* Actual benchmark execution in iterate */
 void *iterate(void *pres);
+int coremark(int argc, char *argv[]);
 
 /* Typedef: secs_ret
 	Always return number of seconds as a double whether the platform supports floating point or not.

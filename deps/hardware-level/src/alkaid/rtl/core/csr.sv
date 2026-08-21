@@ -26,7 +26,8 @@
 
 // CSR 寄存器模块，为 EXU 和 CLINT 提供读写端口并维护计数器
 module csr #(
-    parameter bit ENABLE_RV64 = 1'b0
+    parameter bit ENABLE_RV64 = 1'b0,
+    parameter int unsigned HART_ID = 0
 ) (
 
     input wire clk,
@@ -74,7 +75,10 @@ module csr #(
     wire [`REG_DATA_WIDTH-1:0] mvendorid = `ZeroWord;  // 供应商ID寄存器
     wire [`REG_DATA_WIDTH-1:0] marchid = `ZeroWord;  // 架构ID寄存器
     wire [`REG_DATA_WIDTH-1:0] mimpid = `ZeroWord;  // 实现ID寄存器
-    wire [`REG_DATA_WIDTH-1:0] mhartid = `ZeroWord;  // 硬件线程ID寄存器
+    // mhartid is a read-only architectural identity supplied by the core
+    // instance.  Extending the integer value to XLEN avoids per-hart state and
+    // keeps the single-core value exactly zero.
+    wire [`REG_DATA_WIDTH-1:0] mhartid = HART_ID;
     // misa 为只读寄存器，其实现位由宏定义配置
     wire [`REG_DATA_WIDTH-1:0] misa = {
         `MISA_MXL,

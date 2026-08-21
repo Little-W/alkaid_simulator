@@ -9,6 +9,10 @@ module dispatch_hot_cache_cov_tb;
     `include "verif/include/coverage_check_tasks.svh"
 
     logic rst_n;
+    logic [7:0][`REG_DATA_WIDTH-1:0] tb_commit_wdata_candidates;
+    logic [2:0] tb_commit_wdata_src_sel;
+    logic tb_snoop_valid;
+    logic [`BUS_ADDR_WIDTH-1:0] tb_snoop_addr;
 
     dispatch #(
         .PIPELINE_STAGES(5),
@@ -23,13 +27,21 @@ module dispatch_hot_cache_cov_tb;
         .ENABLE_BPU_ENHANCED(1'b1)
     ) dut (
         .clk,
-        .rst_n
+        .rst_n,
+        .commit_reg_wdata_candidates_i(tb_commit_wdata_candidates),
+        .commit_reg_wdata_src_sel_i(tb_commit_wdata_src_sel),
+        .lsu_hot_cache_snoop_valid_i(tb_snoop_valid),
+        .lsu_hot_cache_snoop_addr_i(tb_snoop_addr)
     );
 
     initial begin
         pass_count = 0;
         fail_count = 0;
         rst_n = 1'b0;
+        tb_commit_wdata_candidates = '0;
+        tb_commit_wdata_src_sel = '0;
+        tb_snoop_valid = 1'b0;
+        tb_snoop_addr = '0;
         repeat (2) @(posedge clk);
 
         @(negedge clk);
@@ -164,6 +176,31 @@ module dispatch_hot_cache_cov_tb;
         check32("dispatch hot directory tag", 32'h0000_0000,
                 dut.gen_dispatch_lsu_hot_cache.hot_tag0[6'h10]);
 
+        // A peer write masks a same-cycle lookup and invalidates exactly the
+        // matching private-L1 directory entry at the following edge.
+        @(negedge clk);
+        tb_snoop_valid = 1'b1;
+        tb_snoop_addr = 32'h8010_0040;
+        #1;
+        check_bit("dispatch peer snoop is cacheable", 1'b1,
+                  dut.gen_dispatch_lsu_hot_cache.snoop_hot_cacheable);
+        check32("dispatch peer snoop index", 32'h0000_0010,
+                dut.gen_dispatch_lsu_hot_cache.snoop_hot_idx);
+        @(posedge clk);
+        #1;
+        check_bit("dispatch peer snoop invalidates matching L1 entry", 1'b0,
+                  dut.gen_dispatch_lsu_hot_cache.hot_valid0[6'h10]);
+        @(negedge clk);
+        tb_snoop_valid = 1'b0;
+        force dut.lsu_hot_cache_meta_live_store_valid_i = 1'b1;
+        @(posedge clk);
+        @(negedge clk);
+        force dut.lsu_hot_cache_meta_live_store_valid_i = 1'b0;
+        @(posedge clk);
+        #1;
+        check_bit("dispatch local refill restores private L1 entry", 1'b1,
+                  dut.gen_dispatch_lsu_hot_cache.hot_valid0[6'h10]);
+
         // 使用 lw x0,-4(x1)，并将通用译码立即数设置为不同值。
         // WBU 提供 x1=0x80100044，因此 I 型查询地址必须为 0x0040，而不是 dec_imm_i 对应的 0x0048。
         @(negedge clk);
@@ -173,8 +210,8 @@ module dispatch_hot_cache_cov_tb;
         force dut.dec_info_bus_i =
             ({`DECINFO_WIDTH{1'b0}} | ({{(`DECINFO_WIDTH-1){1'b0}}, 1'b1}
              << `DECINFO_MEM_LW));
-        force dut.commit_reg_wdata_candidates_i[7] = 32'h8010_0044;
-        force dut.commit_reg_wdata_src_sel_i = 3'd7;
+        tb_commit_wdata_candidates[7] = 32'h8010_0044;
+        tb_commit_wdata_src_sel = 3'd7;
         force dut.current_gpr_write_through = 1'b1;
         force dut.current_gpr_raw_selected = 1'b0;
         force dut.current_rs1_agu_forward_candidate = 1'b0;

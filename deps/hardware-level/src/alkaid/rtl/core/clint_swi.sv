@@ -1,37 +1,59 @@
 `timescale 1 ns / 1 ps
 `include "defines.svh"
 
-// CLINT 软件中断 AXI-Lite 从端保存软件中断寄存器并输出中断请求
+// CLINT 软件中断 AXI4-Full 从端保存软件中断寄存器并输出中断请求
 module clint_swi #(
+    parameter integer C_S_AXI_ID_WIDTH   = 2,
     parameter integer C_S_AXI_DATA_WIDTH = 32,
-    parameter integer C_S_AXI_ADDR_WIDTH = 16
+    parameter integer C_S_AXI_ADDR_WIDTH = 16,
+    parameter integer HART_COUNT         = 1
 ) (
     input  wire                                S_AXI_ACLK,
     input  wire                                S_AXI_ARESETN,
+    input  wire [C_S_AXI_ID_WIDTH-1 : 0]       S_AXI_AWID,
     input  wire [    C_S_AXI_ADDR_WIDTH-1 : 0] S_AXI_AWADDR,
+    input  wire [                       7 : 0] S_AXI_AWLEN,
+    input  wire [                       2 : 0] S_AXI_AWSIZE,
+    input  wire [                       1 : 0] S_AXI_AWBURST,
+    input  wire                                S_AXI_AWLOCK,
+    input  wire [                       3 : 0] S_AXI_AWCACHE,
     input  wire [                       2 : 0] S_AXI_AWPROT,
+    input  wire [                       3 : 0] S_AXI_AWQOS,
     input  wire                                S_AXI_AWVALID,
     output wire                                S_AXI_AWREADY,
     input  wire [    C_S_AXI_DATA_WIDTH-1 : 0] S_AXI_WDATA,
     input  wire [(C_S_AXI_DATA_WIDTH/8)-1 : 0] S_AXI_WSTRB,
+    input  wire                                S_AXI_WLAST,
     input  wire                                S_AXI_WVALID,
     output wire                                S_AXI_WREADY,
+    output wire [C_S_AXI_ID_WIDTH-1 : 0]       S_AXI_BID,
     output wire [                       1 : 0] S_AXI_BRESP,
     output wire                                S_AXI_BVALID,
     input  wire                                S_AXI_BREADY,
+    input  wire [C_S_AXI_ID_WIDTH-1 : 0]       S_AXI_ARID,
     input  wire [    C_S_AXI_ADDR_WIDTH-1 : 0] S_AXI_ARADDR,
+    input  wire [                       7 : 0] S_AXI_ARLEN,
+    input  wire [                       2 : 0] S_AXI_ARSIZE,
+    input  wire [                       1 : 0] S_AXI_ARBURST,
+    input  wire                                S_AXI_ARLOCK,
+    input  wire [                       3 : 0] S_AXI_ARCACHE,
     input  wire [                       2 : 0] S_AXI_ARPROT,
+    input  wire [                       3 : 0] S_AXI_ARQOS,
     input  wire                                S_AXI_ARVALID,
     output wire                                S_AXI_ARREADY,
+    output wire [C_S_AXI_ID_WIDTH-1 : 0]       S_AXI_RID,
     output wire [    C_S_AXI_DATA_WIDTH-1 : 0] S_AXI_RDATA,
     output wire [                       1 : 0] S_AXI_RRESP,
+    output wire                                S_AXI_RLAST,
     output wire                                S_AXI_RVALID,
     input  wire                                S_AXI_RREADY,
-    output wire                                timer_irq,
-    output wire                                soft_irq
+    output wire [HART_COUNT-1:0]               timer_irq,
+    output wire [HART_COUNT-1:0]               soft_irq
 );
 
     reg  [C_S_AXI_ADDR_WIDTH-1 : 0] axi_awaddr;
+    reg  [C_S_AXI_ID_WIDTH-1 : 0]   axi_awid;
+    reg  [C_S_AXI_ID_WIDTH-1 : 0]   axi_arid;
     reg                             axi_awready;
     reg                             axi_wready;
     reg  [                   1 : 0] axi_bresp;
@@ -68,21 +90,40 @@ module clint_swi #(
 
 
     // CLINT寄存器
-    reg                             msip;
-    reg [31:0] mtimecmp_lo, mtimecmp_hi;
+    reg [HART_COUNT-1:0] msip;
+    reg [31:0] mtimecmp_lo [0:HART_COUNT-1];
+    reg [31:0] mtimecmp_hi [0:HART_COUNT-1];
     reg [31:0] mtime_lo, mtime_hi;
 
-    // === 定时器中断和软件中断信号 ===
-    assign timer_irq     = ({mtime_hi, mtime_lo} >= {mtimecmp_hi, mtimecmp_lo});
-    assign soft_irq      = msip;
+    // Each hart owns a standard CLINT MSIP/MTIMECMP slot while MTIME remains
+    // shared.  The generated comparators are independent so one hart can mask
+    // or reload its tick without perturbing the other.
+    for (genvar irq_hart = 0; irq_hart < HART_COUNT; irq_hart++) begin : gen_hart_irq
+        assign timer_irq[irq_hart] =
+            ({mtime_hi, mtime_lo} >= {mtimecmp_hi[irq_hart], mtimecmp_lo[irq_hart]});
+        assign soft_irq[irq_hart] = msip[irq_hart];
+    end
 
     assign S_AXI_AWREADY = axi_awready;
     assign S_AXI_WREADY  = axi_wready;
+    assign S_AXI_BID     = axi_awid;
     assign S_AXI_BRESP   = axi_bresp;
     assign S_AXI_BVALID  = axi_bvalid;
     assign S_AXI_ARREADY = axi_arready;
+    assign S_AXI_RID     = axi_arid;
     assign S_AXI_RRESP   = axi_rresp;
     assign S_AXI_RVALID  = axi_rvalid;
+    assign S_AXI_RLAST   = axi_rvalid;
+
+    always @(posedge S_AXI_ACLK or negedge S_AXI_ARESETN) begin
+        if (!S_AXI_ARESETN) begin
+            axi_awid <= '0;
+            axi_arid <= '0;
+        end else begin
+            if (S_AXI_AWVALID && S_AXI_AWREADY) axi_awid <= S_AXI_AWID;
+            if (S_AXI_ARVALID && S_AXI_ARREADY) axi_arid <= S_AXI_ARID;
+        end
+    end
 
     reg [1:0] state_write;
     reg [1:0] state_read;
@@ -207,9 +248,11 @@ module clint_swi #(
     // 写操作
     always @(posedge S_AXI_ACLK) begin
         if (S_AXI_ARESETN == 1'b0) begin
-            msip        <= 1'b0;
-            mtimecmp_lo <= 32'hFFFF_FFFF;
-            mtimecmp_hi <= 32'hFFFF_FFFF;
+            msip <= {HART_COUNT{1'b0}};
+            for (int reset_hart = 0; reset_hart < HART_COUNT; reset_hart++) begin
+                mtimecmp_lo[reset_hart] <= 32'hFFFF_FFFF;
+                mtimecmp_hi[reset_hart] <= 32'hFFFF_FFFF;
+            end
             mtime_lo    <= 32'h0;  // 复位低 32 位计时值
             mtime_hi    <= 32'h0;  // 复位高 32 位计时值
         end else begin
@@ -218,20 +261,37 @@ module clint_swi #(
             {mtime_hi, mtime_lo} <= {mtime_hi, mtime_lo} + 64'd1;
 
             if (write_cmd_valid) begin
+                for (int write_hart = 0; write_hart < HART_COUNT; write_hart++) begin
+                    if (axi_awaddr == C_S_AXI_ADDR_WIDTH'(
+                        `CLINT_MSIP_ADDR + write_hart * 4)) begin
+                        if (clint_wstrb_word[0]) begin
+                            msip[write_hart] <= clint_wdata_word[0];
+                        end
+                    end
+                    if (axi_awaddr == C_S_AXI_ADDR_WIDTH'(
+                        `CLINT_MTIMECMP_ADDR + write_hart * 8)) begin
+                        for (int cmp_lo_byte = 0; cmp_lo_byte < 4; cmp_lo_byte++) begin
+                            if (clint_wstrb_word[cmp_lo_byte]) begin
+                                mtimecmp_lo[write_hart][cmp_lo_byte*8+:8] <=
+                                    clint_wdata_word[cmp_lo_byte*8+:8];
+                            end
+                            if (bus_wstrb_high[cmp_lo_byte]) begin
+                                mtimecmp_hi[write_hart][cmp_lo_byte*8+:8] <=
+                                    bus_wdata_high[cmp_lo_byte*8+:8];
+                            end
+                        end
+                    end
+                    if (axi_awaddr == C_S_AXI_ADDR_WIDTH'(
+                        `CLINT_MTIMECMP_ADDR_H + write_hart * 8)) begin
+                        for (int cmp_hi_byte = 0; cmp_hi_byte < 4; cmp_hi_byte++) begin
+                            if (clint_wstrb_word[cmp_hi_byte]) begin
+                                mtimecmp_hi[write_hart][cmp_hi_byte*8+:8] <=
+                                    clint_wdata_word[cmp_hi_byte*8+:8];
+                            end
+                        end
+                    end
+                end
                 case (axi_awaddr)
-                    `CLINT_MSIP_ADDR: begin
-                        if (clint_wstrb_word[0]) msip <= clint_wdata_word[0];
-                    end
-                    `CLINT_MTIMECMP_ADDR: begin
-                        for (int i = 0; i < 4; i = i + 1)
-                        if (clint_wstrb_word[i]) mtimecmp_lo[i*8+:8] <= clint_wdata_word[i*8+:8];
-                        for (int i = 0; i < 4; i = i + 1)
-                        if (bus_wstrb_high[i]) mtimecmp_hi[i*8+:8] <= bus_wdata_high[i*8+:8];
-                    end
-                    `CLINT_MTIMECMP_ADDR_H: begin
-                        for (int i = 0; i < 4; i = i + 1)
-                        if (clint_wstrb_word[i]) mtimecmp_hi[i*8+:8] <= clint_wdata_word[i*8+:8];
-                    end
                     `CLINT_MTIME_ADDR: begin
                         for (int i = 0; i < 4; i = i + 1)
                         if (clint_wstrb_word[i]) mtime_lo[i*8+:8] <= clint_wdata_word[i*8+:8];
@@ -255,13 +315,25 @@ module clint_swi #(
         if (!S_AXI_ARESETN) begin
             clint_rdata <= 32'b0;
         end else if (S_AXI_ARVALID && S_AXI_ARREADY) begin
+            clint_rdata <= 32'b0;
+            for (int read_hart = 0; read_hart < HART_COUNT; read_hart++) begin
+                if (S_AXI_ARADDR == C_S_AXI_ADDR_WIDTH'(
+                    `CLINT_MSIP_ADDR + read_hart * 4)) begin
+                    clint_rdata <= {31'b0, msip[read_hart]};
+                end
+                if (S_AXI_ARADDR == C_S_AXI_ADDR_WIDTH'(
+                    `CLINT_MTIMECMP_ADDR + read_hart * 8)) begin
+                    clint_rdata <= mtimecmp_lo[read_hart];
+                end
+                if (S_AXI_ARADDR == C_S_AXI_ADDR_WIDTH'(
+                    `CLINT_MTIMECMP_ADDR_H + read_hart * 8)) begin
+                    clint_rdata <= mtimecmp_hi[read_hart];
+                end
+            end
             case (S_AXI_ARADDR)
-                `CLINT_MSIP_ADDR:       clint_rdata <= {31'b0, msip};
-                `CLINT_MTIMECMP_ADDR:   clint_rdata <= mtimecmp_lo;
-                `CLINT_MTIMECMP_ADDR_H: clint_rdata <= mtimecmp_hi;
                 `CLINT_MTIME_ADDR:      clint_rdata <= mtime_lo;
                 `CLINT_MTIME_ADDR_H:    clint_rdata <= mtime_hi;
-                default:                clint_rdata <= 32'b0;
+                default: ;
             endcase
         end
     end

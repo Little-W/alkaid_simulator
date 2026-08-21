@@ -10,7 +10,9 @@
  */
 
 #include <rtthread.h>
+#ifdef RT_USING_DEVICE
 #include <rtdevice.h>
+#endif
 #include "board.h"
 #include "cpuport.h"
 
@@ -53,6 +55,9 @@ rt_weak void rt_hw_ticksetup(void)
 void swi_handler(int vector, void *param)
 {
     CLINT_ClearSWIRQ();
+#ifdef RT_USING_SMP
+    rt_scheduler_ipi_handler(vector, param);
+#endif
 }
 
 /**
@@ -108,4 +113,14 @@ void rt_hw_board_init(void)
 #ifdef RT_USING_COMPONENTS_INIT
     rt_components_board_init();
 #endif
+}
+
+void rt_hw_secondary_cpu_init(void)
+{
+    uint32_t hart_id = (uint32_t)rt_hw_cpu_id();
+
+    CLINT_ClearSWIRQForHart(hart_id);
+    SysTick_ConfigForHart(hart_id, SYSTICK_TICK_CONST);
+    __enable_timer_irq();
+    __enable_sw_irq();
 }

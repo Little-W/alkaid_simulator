@@ -8,6 +8,7 @@ extern "C" {
 #include "sys_defs.h"
 #include "csr_features.h"
 #include "clint.h"
+#include "amp.h"
 #include "xprintf.h"
 #include "uart.h"
 #include "int_handler.h"
