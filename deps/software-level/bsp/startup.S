@@ -17,9 +17,10 @@ _start:
 	.option  norelax
 	la       gp, __global_pointer$ // 加载全局指针寄存器
 	.option  pop
-	// 复位后通用寄存器值未定义。C ABI 要求被调函数保存 s0-s11，若在
-	// 第一次 C 调用前不初始化，它们会把 X 值压栈并在返回时提交到架构态。
-	// 两个 hart 都先建立确定的 callee-saved 上下文，避免启动流程传播 X。
+	// 多 hart 仿真在进入共享启动代码前建立确定的 callee-saved 上下文，
+	// 并读取 mhartid 完成主从分流。单 hart 保留原有紧凑启动布局，避免
+	// 无关的 SMP 序言改变应用代码地址和分支预测器索引。
+#if ALKAID_STARTUP_HART_COUNT > 1
 	mv       s0, zero
 	mv       s1, zero
 	mv       s2, zero
@@ -33,7 +34,6 @@ _start:
 	mv       s10, zero
 	mv       s11, zero
 	csrr     t0, mhartid
-#if ALKAID_STARTUP_HART_COUNT > 1
 	bnez     t0, .Lsecondary_start
 #endif
 	la       sp, __stack_top_hart0 // core0 启动栈
