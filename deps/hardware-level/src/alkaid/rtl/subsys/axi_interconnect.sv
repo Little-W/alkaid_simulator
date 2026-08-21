@@ -1162,47 +1162,23 @@ module axi_interconnect #(
         !(|m1_active_write_target) ||
         (|(m1_slave_sel_b & m1_aw_target));
 
-    // 有 ping-pong 级时，读地址准入确保 m1_active_r_nxt 始终是零或 one-hot，
-    // 直接锁存可避免宽状态 case 的 CE 控制锥。零级直通保留原有自保持编码，
-    // 与该配置的零延迟通道状态行为保持一致。
+    // 地址准入将每一类 M1 未完成目标限制为零或 one-hot：当已有目标时，
+    // 只允许相同目标继续接收地址。直接登记 next-state 因此等价于原来的
+    // 枚举选择，同时避免用宽 case 推导出跨 LSU/互连的 CE 控制锥。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m1_slave_sel_r <= 6'b000001;
-        end else if (M1_AXI_PINGPONG_STAGES != 0) begin
-            m1_slave_sel_r <= m1_active_r_nxt;
         end else begin
-            case (m1_active_r_nxt)
-                6'b000000: m1_slave_sel_r <= 6'b000000;
-                6'b000001: m1_slave_sel_r <= 6'b000001;
-                6'b000010: m1_slave_sel_r <= 6'b000010;
-                6'b000100: m1_slave_sel_r <= 6'b000100;
-                6'b001000: m1_slave_sel_r <= 6'b001000;
-                6'b010000: m1_slave_sel_r <= 6'b010000;
-                6'b100000: m1_slave_sel_r <= 6'b100000;
-                default:   m1_slave_sel_r <= m1_slave_sel_r;
-            endcase
+            m1_slave_sel_r <= m1_active_r_nxt;
         end
     end
 
-    // 有 ping-pong 级时，写地址准入在 AW 至 B 的整个生命周期中保持目标唯一，
-    // m1_active_b_nxt 因而为零或 one-hot；直接锁存可避免 CE 控制锥。零级
-    // 直通保留原有自保持编码，避免改变无缓冲通道的历史交叉通道时序。
+    // 写地址准入在 AW 至 B 的整个生命周期中保持目标唯一。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m1_slave_sel_b <= 6'b000001;
-        end else if (M1_AXI_PINGPONG_STAGES != 0) begin
-            m1_slave_sel_b <= m1_active_b_nxt;
         end else begin
-            case (m1_active_b_nxt)
-                6'b000000: m1_slave_sel_b <= 6'b000000;
-                6'b000001: m1_slave_sel_b <= 6'b000001;
-                6'b000010: m1_slave_sel_b <= 6'b000010;
-                6'b000100: m1_slave_sel_b <= 6'b000100;
-                6'b001000: m1_slave_sel_b <= 6'b001000;
-                6'b010000: m1_slave_sel_b <= 6'b010000;
-                6'b100000: m1_slave_sel_b <= 6'b100000;
-                default:   m1_slave_sel_b <= m1_slave_sel_b;
-            endcase
+            m1_slave_sel_b <= m1_active_b_nxt;
         end
     end
 
@@ -1210,23 +1186,8 @@ module axi_interconnect #(
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m1_slave_sel_w <= 6'b000001;
-        end else if (M1_AXI_PINGPONG_STAGES != 0) begin
-            // 写地址准入保证从 AW 发出到 B 返回期间只有一个目标活动；
-            // m1_active_w_nxt 因而是零或 one-hot，可直接登记而无需宽 case
-            // 控制锥。W 通道的数据选择仍保留同拍 AW 的既有回退逻辑，支持
-            // AW/W 同拍到达及分拍到达两种 AXI-Lite 时序。
-            m1_slave_sel_w <= m1_active_w_nxt;
         end else begin
-            case (m1_active_w_nxt)
-                6'b000000: m1_slave_sel_w <= 6'b000000;
-                6'b000001: m1_slave_sel_w <= 6'b000001;
-                6'b000010: m1_slave_sel_w <= 6'b000010;
-                6'b000100: m1_slave_sel_w <= 6'b000100;
-                6'b001000: m1_slave_sel_w <= 6'b001000;
-                6'b010000: m1_slave_sel_w <= 6'b010000;
-                6'b100000: m1_slave_sel_w <= 6'b100000;
-                default:   m1_slave_sel_w <= m1_slave_sel_w;
-            endcase
+            m1_slave_sel_w <= m1_active_w_nxt;
         end
     end
 

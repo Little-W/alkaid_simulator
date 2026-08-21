@@ -18,8 +18,8 @@
 `define PC_WRITE_TOHOST (`HAS_C ? `INST_ADDR_WIDTH'h8000_0032 : `INST_ADDR_WIDTH'h8000_0040)
 `endif
 
-`define ITCM alkaid_soc_top_0.u_imem.ram_inst
-`define DTCM alkaid_soc_top_0.u_dmem.ram_inst
+`define ITCM alkaid_soc_top_0.u_imem.ram_inst.u_ram
+`define DTCM alkaid_soc_top_0.u_dmem.ram_inst.u_ram
 
 `define inst_commit_valid alkaid_soc_top_0.u_core.u_wbu.commit_valid_o
 `define inst_commit_id alkaid_soc_top_0.u_core.u_wbu.commit_id_o

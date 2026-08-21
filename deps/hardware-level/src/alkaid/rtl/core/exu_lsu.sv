@@ -462,14 +462,14 @@ C_M_AXI_DATA_WIDTH/8
                                        (effective_mem_op_store_i && normal_awvalid && M_AXI_AWREADY));
     wire input_request_accepted = !effective_from_split_second && effective_request_accepted;
 
-    // MEM 请求出现时先写入输入 FIFO；若 FIFO 为空且本拍已被 AXI 接受，则同拍弹出
-    // 这样当前请求仍可直通，同时避免 FIFO 写入使能经过 AXI ready、IFU 和 BRU 组成的长控制路径
+    // MEM 请求出现时先写入输入 FIFO；若 FIFO 为空且本拍已被 AXI 接受，则同拍弹出。
+    // 这样当前请求仍可直通，同时避免 FIFO 写入使能经过 AXI ready、IFU 和 BRU 组成的长控制路径。
     wire should_push_input_fifo = normal_req_mem && !int_assert_i && input_fifo_wr_allow;
 
     // 输入FIFO写入使能
     assign input_fifo_wr_en = should_push_input_fifo;
 
-    // 输入FIFO读取使能 - FIFO为空时允许push+pop丢弃已直通接受的当前请求
+    // 输入FIFO读取使能 - FIFO为空时允许push+pop丢弃已直通接受的当前请求。
     assign input_fifo_rd_en = (input_fifo_rd_allow || input_fifo_wr_en) && input_request_accepted;
 
     // 输入FIFO操作码生成
@@ -849,22 +849,34 @@ C_M_AXI_DATA_WIDTH/8
                 end
             end
 
-            // 没有待处理的拆分请求时，根据当前有效请求提前计算第二次传输所需的操作类型、地址、数据和字节掩码
-            // split_second_valid_q 仍为低，因此这些字段与 split_first_accepted 置位时保存的内容一致
-            // 有效位为高后，这些字段保持到第二次传输被 AXI 接收
-            // AXI 接收状态只更新一个有效位，不进入各宽数据字段的 CE 或复位输入
+            // 没有待处理的拆分请求时，根据当前有效请求提前计算第二次传输所需的操作类型、地址、数据和字节掩码。
+            // 第二拍待发时，公共字段必须保持；而另一种操作类别的字段不会被第二拍选择，
+            // 可以继续更新。这样不会改变有效 payload，同时避免一个有效位成为所有宽字段
+            // 寄存器的共同保持控制。
             always_ff @(posedge clk) begin
                 if (!split_second_valid_q) begin
                     split_second_is_store_q     <= is_store_op;
-                    split_second_load_type_q    <= effective_load_type_i;
-                    split_second_store_size_q   <= effective_store_size_i;
-                    split_second_rd_addr_q      <= effective_rd_addr_i;
                     split_second_mem_addr_q     <= split_next_addr;
-                    split_second_mem_wdata_q    <= split_store_second_data;
-                    split_second_mem_wmask_q    <= split_second_wstrb_full;
+                end
+            end
+
+            // Load-only metadata is ignored by a pending split store.
+            always_ff @(posedge clk) begin
+                if (!split_second_valid_q || split_second_is_store_q) begin
+                    split_second_load_type_q    <= effective_load_type_i;
+                    split_second_rd_addr_q      <= effective_rd_addr_i;
                     split_second_commit_id_q    <= effective_commit_id_i;
                     split_second_ticket_valid_q <= effective_ticket_valid_i;
                     split_second_orig_index_q   <= mem_addr_index[1:0];
+                end
+            end
+
+            // Store-only payload is ignored by a pending split load.
+            always_ff @(posedge clk) begin
+                if (!split_second_valid_q || !split_second_is_store_q) begin
+                    split_second_store_size_q <= effective_store_size_i;
+                    split_second_mem_wdata_q  <= split_store_second_data;
+                    split_second_mem_wmask_q  <= split_second_wstrb_full;
                 end
             end
 
@@ -1053,6 +1065,23 @@ C_M_AXI_DATA_WIDTH/8
             wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_queued_store_beat_raw;
             wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_split_store_beat_raw;
             wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_fill_beat_raw;
+
+            // AXI requires a write address VALID to remain asserted until its
+            // handshake.  Make the local hot-cache update visible on that
+            // first VALID cycle, rather than feeding the slave READY path
+            // back through the LSU/dispatch metadata cone.  The seen bit
+            // prevents repeated updates while a slave applies back-pressure.
+            reg hot_store_aw_seen;
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    hot_store_aw_seen <= 1'b0;
+                end else if (!normal_awvalid || write_addr_fire) begin
+                    hot_store_aw_seen <= 1'b0;
+                end else begin
+                    hot_store_aw_seen <= 1'b1;
+                end
+            end
+            wire hot_store_issue = normal_awvalid && !hot_store_aw_seen;
             wire hot_req_cacheable =
                 effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
                 HOT_CACHE_DTCM_TAG;
@@ -1182,12 +1211,12 @@ C_M_AXI_DATA_WIDTH/8
             // 从已经寄存的地址和类别状态显式形成拆分第二路普通请求
             // 该请求覆盖活动、排队和拆分首段存储，其写回编号和掩码归约在窄选择前完成
             wire hot_store_split_second_req =
-                write_addr_fire &&
+                hot_store_issue &&
                 hot_store_split_second &&
                 split_store_hot_cacheable &&
                 !(atomic_req || atomic_busy);
             wire hot_store_nonsplit_req =
-                write_addr_fire &&
+                hot_store_issue &&
                 !effective_from_split_second &&
                 (store_meta_live_owner ? live_store_hot_cacheable :
                                          queued_store_hot_cacheable) &&
@@ -1339,10 +1368,19 @@ C_M_AXI_DATA_WIDTH/8
                     read_fifo0_hot_stale <= 1'b0;
                     read_fifo1_hot_stale <= 1'b0;
                 end else begin
-                    if (read_fifo_wr_en && !read_fifo_wr_ptr) begin
+                    // A slot only carries a stale marker while its read is
+                    // outstanding.  Retire that marker with the response,
+                    // rather than clearing it on the next AR handshake.
+                    // Besides matching the FIFO lifetime directly, this
+                    // keeps the AR-ready/dispatch-address cone out of these
+                    // hot-cache metadata enables.  A full FIFO can pop and
+                    // refill the same slot in one cycle; the later store
+                    // update below intentionally retains its existing
+                    // priority for that new request.
+                    if (read_fifo_rd_en && !read_fifo_rd_ptr) begin
                         read_fifo0_hot_stale <= 1'b0;
                     end
-                    if (read_fifo_wr_en && read_fifo_wr_ptr) begin
+                    if (read_fifo_rd_en && read_fifo_rd_ptr) begin
                         read_fifo1_hot_stale <= 1'b0;
                     end
                     if (hot_meta_store_raw) begin
@@ -2078,7 +2116,12 @@ C_M_AXI_DATA_WIDTH/8
             wire amo_bready = (amo_state == AMO_B);
             wire amo_rready = (amo_state == AMO_R);
 
-            assign M_AXI_AWADDR = amo_bus_active ? amo_addr : effective_mem_addr_i;
+            // AXI payload is only meaningful while its channel valid is high.
+            // Do not broadcast a live load address on the inactive AW channel:
+            // the full-AXI interconnect decodes every address bus, so doing so
+            // needlessly feeds a load address into write-side arbitration.
+            assign M_AXI_AWADDR = amo_awvalid ? amo_addr :
+                                  (normal_awvalid ? effective_mem_addr_i : '0);
             assign M_AXI_AWPROT = 3'h0;
             assign M_AXI_AWVALID = amo_awvalid || normal_awvalid;
 
@@ -2091,7 +2134,11 @@ C_M_AXI_DATA_WIDTH/8
             assign M_AXI_BREADY = amo_bready || normal_bready;
 
             // 读地址通道使用 effective 信号；read_fifo_full 为真时使新的地址请求处于 stall
-            assign M_AXI_ARADDR = amo_bus_active ? amo_addr : effective_mem_addr_i;
+            // Symmetrically, keep an inactive AR payload local during stores
+            // and non-address AMO phases.  Valid transfers retain the exact
+            // address and stability requirements of AXI4.
+            assign M_AXI_ARADDR = amo_arvalid ? amo_addr :
+                                  (normal_arvalid ? effective_mem_addr_i : '0);
             assign M_AXI_ARPROT = 3'h0;
             assign M_AXI_ARVALID = amo_arvalid || normal_arvalid;
 
@@ -2130,7 +2177,10 @@ C_M_AXI_DATA_WIDTH/8
             assign normal_bready = axi_bready;
             assign normal_rready = axi_rready && !split_load_valid_q;
 
-            assign M_AXI_AWADDR = effective_mem_addr_i;
+            // Invalid AXI payload is architecturally don't-care.  Driving a
+            // constant here prevents a live load address from entering the
+            // write-channel target decode and its unrelated ready cone.
+            assign M_AXI_AWADDR = normal_awvalid ? effective_mem_addr_i : '0;
             assign M_AXI_AWPROT = 3'h0;
             assign M_AXI_AWVALID = normal_awvalid;
 
@@ -2140,7 +2190,9 @@ C_M_AXI_DATA_WIDTH/8
 
             assign M_AXI_BREADY = normal_bready;
 
-            assign M_AXI_ARADDR = effective_mem_addr_i;
+            // Likewise, a store must not exercise the read-channel decode
+            // through an invalid address payload.
+            assign M_AXI_ARADDR = normal_arvalid ? effective_mem_addr_i : '0;
             assign M_AXI_ARPROT = 3'h0;
             assign M_AXI_ARVALID = normal_arvalid;
 

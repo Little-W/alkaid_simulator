@@ -4012,6 +4012,12 @@ ensure_component_source_file $ip_component_xml \
 ensure_component_source_file $ip_component_xml \
     "src/hot_cache_pending_match.sv" "src/dispatch.sv"
 ensure_component_source_file $ip_component_xml \
+    "src/gnrl_ram.sv" "src/hot_cache_pending_match.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/gnrl_ram_axi.sv" "src/gnrl_ram_pseudo_dual.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/gnrl_ram_pseudo_dual_axi.sv" "src/gnrl_ram_axi.sv"
+ensure_component_source_file $ip_component_xml \
     "src/axi_lite_pingpong.sv" "src/axi_interconnect.sv"
 ensure_component_source_file $ip_component_xml \
     "src/axi_lite_rw_cache_tag_valid_ram.sv" "src/axi_lite_pingpong.sv"

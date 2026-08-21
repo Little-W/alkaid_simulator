@@ -12,8 +12,8 @@
 // ToHost程序地址,用于监控测试是否结束
 `define PC_WRITE_TOHOST `INST_ADDR_WIDTH'h8000_0040
 
-`define ITCM alkaid_soc_top_0.u_imem.ram_inst
-`define DTCM alkaid_soc_top_0.u_dmem.ram_inst
+`define ITCM alkaid_soc_top_0.u_imem.ram_inst.u_ram
+`define DTCM alkaid_soc_top_0.u_dmem.ram_inst.u_ram
 
 module tb_top ();
     // 定义信号

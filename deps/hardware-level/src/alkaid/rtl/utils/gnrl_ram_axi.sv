@@ -115,22 +115,6 @@ module gnrl_ram_axi #(
     reg [PTR_WIDTH-1:0]          b_wr_ptr;
     reg [COUNT_WIDTH-1:0]        b_count;
 
-    (* ram_style = "block" *) reg [DATA_WIDTH-1:0] mem_r [0:MEM_DEPTH-1];
-    integer init_fd;
-    integer i;
-
-    initial begin
-        if (INIT_MEM) begin
-            init_fd = $fopen(INIT_FILE, "r");
-            if (init_fd != 0) begin
-                $fclose(init_fd);
-                $readmemh(INIT_FILE, mem_r);
-            end else begin
-                $display("WARNING: %m could not open %s, skip RAM init.", INIT_FILE);
-            end
-        end
-    end
-
     function automatic [PTR_WIDTH-1:0] ptr_inc(input [PTR_WIDTH-1:0] ptr);
         begin
             if (ptr == LAST_PTR) ptr_inc = '0;
@@ -165,19 +149,40 @@ module gnrl_ram_axi #(
         end
     endfunction
 
+    // A 7-series block RAM has a synchronous read port.  Keep the descriptor
+    // queues fully decoupled, then expose each completed RAM read through a
+    // one-entry R-channel buffer.  Its independent read/write ports preserve
+    // the original AXI concurrency while avoiding an illegal asynchronous
+    // block-RAM read pattern.
+    reg r_data_valid;
+
     wire aw_fire = S_AXI_AWVALID && S_AXI_AWREADY;
     wire ar_fire = S_AXI_ARVALID && S_AXI_ARREADY;
     wire b_fire  = S_AXI_BVALID && S_AXI_BREADY;
-    wire r_fire  = S_AXI_RVALID && S_AXI_RREADY;
+    wire r_fire  = r_data_valid && S_AXI_RREADY;
     wire w_use_new_aw = (w_count == 0) && aw_fire;
     wire w_last_expected = w_use_new_aw ? (S_AXI_AWLEN == 0) :
                            ((w_count != 0) && (w_left[w_rd_ptr] == 0));
     wire w_fire = S_AXI_WVALID && S_AXI_WREADY;
     wire write_response_push = w_fire && w_last_expected;
 
-    wire [ADDR_WIDTH-ADDR_LSB-1:0] r_word_addr = r_addr[r_rd_ptr][ADDR_WIDTH-1:ADDR_LSB];
-    wire [ADDR_WIDTH-ADDR_LSB-1:0] w_word_addr = w_use_new_aw ?
-        S_AXI_AWADDR[ADDR_WIDTH-1:ADDR_LSB] : w_addr[w_rd_ptr][ADDR_WIDTH-1:ADDR_LSB];
+    wire r_last = (r_count != 0) && (r_left[r_rd_ptr] == 0);
+    // When the current final beat is consumed, a concurrently accepted AR
+    // immediately replaces it in the output slot.  Without this case the
+    // synchronous read buffer drops VALID for one cycle between every pair of
+    // single-beat reads, cutting instruction-fetch throughput in half.
+    wire r_issue_from_new = ar_fire &&
+                            ((r_count == 0) || (r_fire && r_last));
+    wire r_issue_from_head = (r_count != 0) && !(r_fire && r_last);
+    wire r_issue = (!r_data_valid || r_fire) &&
+                   (r_issue_from_new || r_issue_from_head);
+    wire [C_S_AXI_ADDR_WIDTH-1:0] r_issue_addr = r_issue_from_new ? S_AXI_ARADDR :
+        ((r_fire && !r_last) ? burst_next_addr(
+            r_addr[r_rd_ptr], r_start[r_rd_ptr], r_len[r_rd_ptr],
+            r_size[r_rd_ptr], r_burst[r_rd_ptr]) : r_addr[r_rd_ptr]);
+    wire [ADDR_WIDTH-1:0] w_ram_addr = w_use_new_aw ?
+        S_AXI_AWADDR[ADDR_WIDTH-1:0] : w_addr[w_rd_ptr][ADDR_WIDTH-1:0];
+    wire [DATA_WIDTH-1:0] ram_rdata;
 
     // Cache/protection/QoS are architecturally accepted on this RAM.  Lock is
     // retained in each descriptor, so no AXI-Lite conversion can erase it.
@@ -195,11 +200,27 @@ module gnrl_ram_axi #(
     assign S_AXI_BID    = b_id[b_rd_ptr];
     assign S_AXI_BRESP  = b_resp[b_rd_ptr];
 
-    assign S_AXI_RVALID = (r_count != 0);
+    assign S_AXI_RVALID = r_data_valid;
     assign S_AXI_RID    = r_id[r_rd_ptr];
-    assign S_AXI_RDATA  = mem_r[r_word_addr];
+    assign S_AXI_RDATA  = ram_rdata;
     assign S_AXI_RRESP  = 2'b00;
-    assign S_AXI_RLAST  = (r_count != 0) && (r_left[r_rd_ptr] == 0);
+    assign S_AXI_RLAST  = r_last;
+
+    gnrl_ram_pseudo_dual #(
+        .ADDR_WIDTH(ADDR_WIDTH),
+        .DATA_WIDTH(DATA_WIDTH),
+        .INIT_MEM  (INIT_MEM),
+        .INIT_FILE (INIT_FILE)
+    ) u_ram (
+        .clk      (S_AXI_ACLK),
+        .rst_n    (S_AXI_ARESETN),
+        .we_i     (w_fire),
+        .we_mask_i(S_AXI_WSTRB),
+        .waddr_i  (w_ram_addr),
+        .data_i   (S_AXI_WDATA),
+        .raddr_i  (r_issue_addr[ADDR_WIDTH-1:0]),
+        .data_o   (ram_rdata)
+    );
 
     always @(posedge S_AXI_ACLK or negedge S_AXI_ARESETN) begin
         if (!S_AXI_ARESETN) begin
@@ -209,10 +230,17 @@ module gnrl_ram_axi #(
             r_rd_ptr <= '0;
             r_wr_ptr <= '0;
             r_count  <= '0;
+            r_data_valid <= 1'b0;
             b_rd_ptr <= '0;
             b_wr_ptr <= '0;
             b_count  <= '0;
         end else begin
+            if (r_issue) begin
+                r_data_valid <= 1'b1;
+            end else if (r_fire) begin
+                r_data_valid <= 1'b0;
+            end
+
             case ({aw_fire, w_fire && w_last_expected})
                 2'b10: w_count <= w_count + 1'b1;
                 2'b01: w_count <= w_count - 1'b1;
@@ -233,9 +261,6 @@ module gnrl_ram_axi #(
                 w_wr_ptr <= ptr_inc(w_wr_ptr);
             end
             if (w_fire) begin
-                for (i = 0; i < DATA_BYTES; i = i + 1) begin
-                    if (S_AXI_WSTRB[i]) mem_r[w_word_addr][i*8+:8] <= S_AXI_WDATA[i*8+:8];
-                end
                 if (w_last_expected && !w_use_new_aw) begin
                     w_rd_ptr <= ptr_inc(w_rd_ptr);
                 end else if (!w_use_new_aw) begin
