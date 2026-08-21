@@ -339,6 +339,7 @@ module axi_interconnect #(
 
     wire [C_AXI_ADDR_WIDTH-1:0] m1_fabric_axi_awaddr;
     wire [                 2:0] m1_fabric_axi_awprot;
+    wire [                 5:0] m1_fabric_axi_awroute;
     wire                       m1_fabric_axi_awvalid;
     wire                       m1_fabric_axi_awready;
     wire [C_AXI_DATA_WIDTH-1:0] m1_fabric_axi_wdata;
@@ -356,6 +357,24 @@ module axi_interconnect #(
     wire [                 1:0] m1_fabric_axi_rresp;
     wire                       m1_fabric_axi_rvalid;
     wire                       m1_fabric_axi_rready;
+
+    // The route tag is captured as part of the AW elastic payload.  It stays
+    // aligned with the queue head even when two write addresses are buffered,
+    // unlike a separately sampled address decode.
+    wire [5:0] m1_cache_axi_awroute = {
+        (m1_cache_axi_awaddr[C_AXI_ADDR_WIDTH-1:PLIC_ADDR_WIDTH_L] ==
+         PLIC_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:PLIC_ADDR_WIDTH_L]),
+        (m1_cache_axi_awaddr[C_AXI_ADDR_WIDTH-1:CLINT_ADDR_WIDTH_L] ==
+         CLINT_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:CLINT_ADDR_WIDTH_L]),
+        (m1_cache_axi_awaddr[C_AXI_ADDR_WIDTH-1:APB_ADDR_WIDTH_L] ==
+         APB_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:APB_ADDR_WIDTH_L]),
+        (m1_cache_axi_awaddr[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L] ==
+         DM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L]),
+        (m1_cache_axi_awaddr[C_AXI_ADDR_WIDTH-1:DMEM_ADDR_WIDTH_L] ==
+         DMEM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DMEM_ADDR_WIDTH_L]),
+        (m1_cache_axi_awaddr[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L] ==
+         IMEM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L])
+    };
 
     // 默认配置不生成 ICache，独立保留 M0 直通生成分支
     // 基础 P3/P4/P5 配置不会带入缓存状态、失效比较和额外 AXI 包装逻辑
@@ -546,12 +565,14 @@ module axi_interconnect #(
     axi_lite_pingpong #(
         .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
-        .STAGES          (M1_AXI_PINGPONG_STAGES)
+        .STAGES          (M1_AXI_PINGPONG_STAGES),
+        .AW_ROUTE_WIDTH  (6)
     ) u_m1_axi_pingpong (
         .clk          (clk),
         .rst_n        (rst_n),
         .S_AXI_AWADDR (m1_cache_axi_awaddr),
         .S_AXI_AWPROT (m1_cache_axi_awprot),
+        .S_AXI_AWROUTE(m1_cache_axi_awroute),
         .S_AXI_AWVALID(m1_cache_axi_awvalid),
         .S_AXI_AWREADY(m1_cache_axi_awready),
         .S_AXI_WDATA  (m1_cache_axi_wdata),
@@ -571,6 +592,7 @@ module axi_interconnect #(
         .S_AXI_RREADY (m1_cache_axi_rready),
         .M_AXI_AWADDR (m1_fabric_axi_awaddr),
         .M_AXI_AWPROT (m1_fabric_axi_awprot),
+        .M_AXI_AWROUTE(m1_fabric_axi_awroute),
         .M_AXI_AWVALID(m1_fabric_axi_awvalid),
         .M_AXI_AWREADY(m1_fabric_axi_awready),
         .M_AXI_WDATA  (m1_fabric_axi_wdata),
@@ -1135,12 +1157,46 @@ module axi_interconnect #(
     assign m1_select_clint_w = (m1_slave_sel_w[4] && m1_has_active_clint_w) || ((~|m1_active_w) && m1_clint_aw_trans);
     assign m1_select_plic_w  = (m1_slave_sel_w[5] && m1_has_active_plic_w)  || ((~|m1_active_w) && m1_plic_aw_trans);
 
-    assign m1_select_imem_b  = (m1_slave_sel_b[0] && m1_has_active_imem_b)  || ((~|m1_active_b) && m1_imem_aw_trans);
-    assign m1_select_dmem_b  = (m1_slave_sel_b[1] && m1_has_active_dmem_b)  || ((~|m1_active_b) && m1_dmem_aw_trans);
-    assign m1_select_dm_b    = (m1_slave_sel_b[2] && m1_has_active_dm_b)    || ((~|m1_active_b) && m1_dm_aw_trans);
-    assign m1_select_apb_b   = (m1_slave_sel_b[3] && m1_has_active_apb_b)   || ((~|m1_active_b) && m1_apb_aw_trans);
-    assign m1_select_clint_b = (m1_slave_sel_b[4] && m1_has_active_clint_b) || ((~|m1_active_b) && m1_clint_aw_trans);
-    assign m1_select_plic_b  = (m1_slave_sel_b[5] && m1_has_active_plic_b)  || ((~|m1_active_b) && m1_plic_aw_trans);
+    generate
+        if (M1_AXI_PINGPONG_STAGES != 0) begin : gen_registered_m1_b_select
+            // With an M1 elastic stage, m1_slave_sel_b is written from the
+            // one-hot active-B state and stays valid from the accepted AW
+            // until its B handshake.  Rechecking all six outstanding counters
+            // here only puts those wide response counters on the B mux path.
+            // The zero-selector fallback covers a same-cycle first AW/B
+            // response before m1_slave_sel_b is captured.  Its target is
+            // carried in the AW elastic payload, rather than re-decoded from
+            // the queue output in this response cone.
+            assign m1_select_imem_b  = m1_slave_sel_b[0] ||
+                                       ((~|m1_slave_sel_b) && m1_fabric_axi_awvalid &&
+                                        m1_fabric_axi_awroute[0]);
+            assign m1_select_dmem_b  = m1_slave_sel_b[1] ||
+                                       ((~|m1_slave_sel_b) && m1_fabric_axi_awvalid &&
+                                        m1_fabric_axi_awroute[1]);
+            assign m1_select_dm_b    = m1_slave_sel_b[2] ||
+                                       ((~|m1_slave_sel_b) && m1_fabric_axi_awvalid &&
+                                        m1_fabric_axi_awroute[2]);
+            assign m1_select_apb_b   = m1_slave_sel_b[3] ||
+                                       ((~|m1_slave_sel_b) && m1_fabric_axi_awvalid &&
+                                        m1_fabric_axi_awroute[3]);
+            assign m1_select_clint_b = m1_slave_sel_b[4] ||
+                                       ((~|m1_slave_sel_b) && m1_fabric_axi_awvalid &&
+                                        m1_fabric_axi_awroute[4]);
+            assign m1_select_plic_b  = m1_slave_sel_b[5] ||
+                                       ((~|m1_slave_sel_b) && m1_fabric_axi_awvalid &&
+                                        m1_fabric_axi_awroute[5]);
+        end else begin : gen_direct_m1_b_select
+            // Preserve the pre-existing live-counter selection for a zero
+            // stage interface, where the response path intentionally remains
+            // fully combinational and does not own a registered selector.
+            assign m1_select_imem_b  = (m1_slave_sel_b[0] && m1_has_active_imem_b)  || ((~|m1_active_b) && m1_imem_aw_trans);
+            assign m1_select_dmem_b  = (m1_slave_sel_b[1] && m1_has_active_dmem_b)  || ((~|m1_active_b) && m1_dmem_aw_trans);
+            assign m1_select_dm_b    = (m1_slave_sel_b[2] && m1_has_active_dm_b)    || ((~|m1_active_b) && m1_dm_aw_trans);
+            assign m1_select_apb_b   = (m1_slave_sel_b[3] && m1_has_active_apb_b)   || ((~|m1_active_b) && m1_apb_aw_trans);
+            assign m1_select_clint_b = (m1_slave_sel_b[4] && m1_has_active_clint_b) || ((~|m1_active_b) && m1_clint_aw_trans);
+            assign m1_select_plic_b  = (m1_slave_sel_b[5] && m1_has_active_plic_b)  || ((~|m1_active_b) && m1_plic_aw_trans);
+        end
+    endgenerate
 
     // 以下赋值将内部选择结果连接到各 AXI-Lite 从端端口，所有从端均使用系统时钟和复位
     assign OM0_AXI_ACLK    = clk;

@@ -106,48 +106,65 @@ module alkaid_axi_pingpong_stage #(
             end
         end
     end else begin : gen_fall_through_stage
-        // Fall-through stages retain the circular two-entry implementation:
-        // in the empty state the current input is architecturally visible on
-        // the output, which needs the explicit pointer/count representation.
-        logic [DATA_WIDTH-1:0] data_q [0:1];
-        logic                  wr_ptr_q;
-        logic                  rd_ptr_q;
-        logic [1:0]            count_q;
+        // Fall-through retains the same two-entry capacity and local-ready
+        // policy as the registered path, but exposes a first transfer directly
+        // while the output slot is empty.  Its state is still output+skid,
+        // rather than a pointer/count FIFO, so the response-ready cone stays
+        // local when this form is used to hide a response-cycle boundary.
+        logic [DATA_WIDTH-1:0] out_data_q;
+        logic [DATA_WIDTH-1:0] skid_data_q;
+        logic                  out_valid_q;
+        logic                  skid_valid_q;
 
         wire push = in_valid && in_ready;
         wire pop  = out_valid && out_ready;
 
-        assign out_valid = (count_q != 2'd0) || in_valid;
-        assign out_data  = (count_q != 2'd0) ? data_q[rd_ptr_q] : in_data;
-        assign in_ready  = count_q != 2'd2;
+        assign out_valid = out_valid_q || in_valid;
+        assign out_data  = out_valid_q ? out_data_q : in_data;
+        // A full stage deliberately waits a cycle after its pop before
+        // accepting another transfer, matching the original two-entry policy
+        // and keeping input READY independent of downstream READY.
+        assign in_ready  = !skid_valid_q;
 
         always_ff @(posedge clk or negedge rst_n) begin
             if (!rst_n) begin
-                wr_ptr_q <= 1'b0;
-                rd_ptr_q <= 1'b0;
-                count_q  <= 2'd0;
+                out_valid_q  <= 1'b0;
+                skid_valid_q <= 1'b0;
             end else begin
-                unique case ({push, pop})
-                    2'b10: begin
-                        data_q[wr_ptr_q] <= in_data;
-                        wr_ptr_q <= ~wr_ptr_q;
-                        count_q  <= count_q + 2'd1;
+                if (!out_valid_q) begin
+                    // Empty + ready performs a direct push/pop and leaves no
+                    // state behind; otherwise capture the first item locally.
+                    if (push && !out_ready) begin
+                        out_valid_q <= 1'b1;
                     end
-                    2'b01: begin
-                        rd_ptr_q <= ~rd_ptr_q;
-                        count_q  <= count_q - 2'd1;
+                end else if (skid_valid_q) begin
+                    if (pop) begin
+                        skid_valid_q <= 1'b0;
                     end
-                    2'b11: begin
-                        if (count_q != 2'd0) begin
-                            data_q[wr_ptr_q] <= in_data;
-                            wr_ptr_q <= ~wr_ptr_q;
-                            rd_ptr_q <= ~rd_ptr_q;
-                        end
+                end else if (pop) begin
+                    if (push) begin
+                    end else begin
+                        out_valid_q <= 1'b0;
                     end
-                    default: begin
-                        // 输入和输出均未握手时，数据、指针和计数保持当前状态
-                    end
-                endcase
+                end else if (push) begin
+                    skid_valid_q <= 1'b1;
+                end
+            end
+        end
+
+        always_ff @(posedge clk) begin
+            if (!out_valid_q) begin
+                if (push && !out_ready) begin
+                    out_data_q <= in_data;
+                end
+            end else if (skid_valid_q) begin
+                if (pop) begin
+                    out_data_q <= skid_data_q;
+                end
+            end else if (pop && push) begin
+                out_data_q <= in_data;
+            end else if (push) begin
+                skid_data_q <= in_data;
             end
         end
     end
@@ -289,13 +306,19 @@ endmodule
 module axi_lite_pingpong #(
     parameter int C_AXI_DATA_WIDTH = 32,
     parameter int C_AXI_ADDR_WIDTH = 32,
-    parameter int STAGES           = 0
+    parameter int STAGES           = 0,
+    // Keep route metadata in lockstep with the AW payload.  This is an
+    // internal sideband only: it lets an interconnect retain a decoded AW
+    // target across an elastic boundary without feeding address bits back
+    // into a same-cycle B response mux.
+    parameter int AW_ROUTE_WIDTH   = 1
 ) (
     input wire clk,
     input wire rst_n,
 
     input  wire [C_AXI_ADDR_WIDTH-1:0]     S_AXI_AWADDR,
     input  wire [                 2:0]     S_AXI_AWPROT,
+    input  wire [AW_ROUTE_WIDTH-1:0]       S_AXI_AWROUTE,
     input  wire                           S_AXI_AWVALID,
     output wire                           S_AXI_AWREADY,
     input  wire [C_AXI_DATA_WIDTH-1:0]     S_AXI_WDATA,
@@ -316,6 +339,7 @@ module axi_lite_pingpong #(
 
     output wire [C_AXI_ADDR_WIDTH-1:0]     M_AXI_AWADDR,
     output wire [                 2:0]     M_AXI_AWPROT,
+    output wire [AW_ROUTE_WIDTH-1:0]       M_AXI_AWROUTE,
     output wire                           M_AXI_AWVALID,
     input  wire                           M_AXI_AWREADY,
     output wire [C_AXI_DATA_WIDTH-1:0]     M_AXI_WDATA,
@@ -335,13 +359,14 @@ module axi_lite_pingpong #(
     output wire                           M_AXI_RREADY
 );
     // 本模块将 AW、W、B、AR 和 R 五个 AXI-Lite 通道分别打包为向量，使通用缓冲单元无需了解字段布局
-    localparam int AW_WIDTH = C_AXI_ADDR_WIDTH + 3;
+    localparam int AW_WIDTH = C_AXI_ADDR_WIDTH + 3 + AW_ROUTE_WIDTH;
     localparam int W_WIDTH  = C_AXI_DATA_WIDTH + (C_AXI_DATA_WIDTH / 8);
     localparam int B_WIDTH  = 2;
     localparam int AR_WIDTH = C_AXI_ADDR_WIDTH + 3;
     localparam int R_WIDTH  = C_AXI_DATA_WIDTH + 2;
 
-    wire [AW_WIDTH-1:0] s_aw_payload = {S_AXI_AWADDR, S_AXI_AWPROT};
+    wire [AW_WIDTH-1:0] s_aw_payload = {S_AXI_AWADDR, S_AXI_AWPROT,
+                                         S_AXI_AWROUTE};
     wire [AW_WIDTH-1:0] m_aw_payload;
     wire [W_WIDTH-1:0]  s_w_payload = {S_AXI_WDATA, S_AXI_WSTRB};
     wire [W_WIDTH-1:0]  m_w_payload;
@@ -377,7 +402,13 @@ module axi_lite_pingpong #(
         .in_data(s_w_payload), .out_valid(M_AXI_WVALID),
         .out_ready(M_AXI_WREADY), .out_data(m_w_payload)
     );
-    axi_pingpong_pipeline #(.DATA_WIDTH(B_WIDTH), .STAGES(STAGES)) u_b_pingpong (
+    // A write response only feeds the write-completion bookkeeping.  Let its
+    // first response fall through the otherwise registered M1 boundary to
+    // avoid an avoidable completion bubble; its two-entry local skid still
+    // isolates READY once the boundary is occupied.
+    axi_pingpong_pipeline #(
+        .DATA_WIDTH(B_WIDTH), .STAGES(STAGES), .FALL_THROUGH(1'b1)
+    ) u_b_pingpong (
         .clk(clk), .rst_n(rst_n),
         .in_valid(M_AXI_BVALID), .in_ready(M_AXI_BREADY),
         .in_data(m_b_payload), .out_valid(S_AXI_BVALID),
@@ -398,7 +429,7 @@ module axi_lite_pingpong #(
         .out_ready(S_AXI_RREADY), .out_data(s_r_payload)
     );
 
-    assign {M_AXI_AWADDR, M_AXI_AWPROT} = m_aw_payload;
+    assign {M_AXI_AWADDR, M_AXI_AWPROT, M_AXI_AWROUTE} = m_aw_payload;
     assign {M_AXI_WDATA, M_AXI_WSTRB} = m_w_payload;
     assign S_AXI_BRESP = s_b_payload;
     assign {M_AXI_ARADDR, M_AXI_ARPROT} = m_ar_payload;
