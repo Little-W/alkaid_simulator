@@ -4,6 +4,8 @@
 
 ## 设计说明
 
+- [Alkaid多核模式设计](Alkaid多核模式设计.md)：双hart硬件、软件、验证与性能设计说明
+- [多核CPU设计和一致性处理](多核CPU设计和一致性处理.md)：多核基础、主流Cache一致性协议、原子操作与验证教程
 - [架构改进与设计文档同步说明](architecture_update_report.md)：列出受影响模块、接口、配置参数和各设计文档的同步内容
 - [单表增强 BPU 设计](single_table_bpu_refactor.md)：当前单表查询时序、恢复路径与旧多表结构的对比
 - [Cache 设计说明](axi_ingress_cache.md)：AXI4-Lite Cache、乒乓缓存、ICache、DCache 与 LSU L0 Cache 的结构和边界
