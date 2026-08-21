@@ -723,6 +723,7 @@ coremark: alkaid_no_timeout
 	@echo "Simulating with DTCM: ${BUILD_DIR}/coremark_tmp/main_dtcm.verilog"
 		COREMARK_START_PC=$$(${OBJDUMP} -d ${BUILD_DIR}/coremark_tmp/test | awk '/^[[:xdigit:]]+ <main>:/ {in_main=1} in_main && /<start_time>/ {addr=$$1; sub(/:/, "", addr); print addr; exit}'); \
 		COREMARK_STOP_PC=$$(${OBJDUMP} -d ${BUILD_DIR}/coremark_tmp/test | awk '/^[[:xdigit:]]+ <main>:/ {in_main=1} in_main && /<stop_time>/ {addr=$$1; sub(/:/, "", addr); print addr; exit}'); \
+	COREMARK_DONE_PC=$$(${OBJDUMP} -t ${BUILD_DIR}/coremark_tmp/test | awk '$$NF == "loop" {print $$1; exit}'); \
 	COREMARK_PLUSARGS=""; \
 	if [ -n "$$COREMARK_START_PC" ] && [ -n "$$COREMARK_STOP_PC" ]; then \
 		COREMARK_PLUSARGS="+coremark_start_pc=$$COREMARK_START_PC +coremark_stop_pc=$$COREMARK_STOP_PC"; \
@@ -730,6 +731,10 @@ coremark: alkaid_no_timeout
 	elif [ "${BRANCH_STATS}" = "1" ] || [ "${BRANCH_DBG}" = "1" ]; then \
 		echo "Error: failed to find CoreMark timed probe PCs"; \
 		exit 1; \
+	fi; \
+	if [ -n "$$COREMARK_DONE_PC" ]; then \
+		COREMARK_PLUSARGS="$$COREMARK_PLUSARGS +program_done_pc=$$COREMARK_DONE_PC"; \
+		echo "CoreMark done-loop PC: $$COREMARK_DONE_PC"; \
 	fi; \
 	if [ "${BRANCH_STATS}" = "1" ]; then \
 		COREMARK_PLUSARGS="$$COREMARK_PLUSARGS +branch_stats_live"; \

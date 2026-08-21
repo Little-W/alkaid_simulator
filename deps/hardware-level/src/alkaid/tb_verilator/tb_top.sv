@@ -1275,13 +1275,26 @@ module tb_top (
     localparam int unsigned PC_STUCK_LIMIT = `IS_RV64 ? 1024 : 100;
 `endif
     reg [15:0] pc_stuck_cnt;
+    reg program_done_fetch_seen;
+`ifdef ENABLE_PC_WRITE_TOHOST
+    wire program_done_fetch_event = 1'b0;
+`else
+    // 增强 BPU 可以在自循环被送入 dispatch 之前直接维持取指 PC，因而
+    // 完成检测允许观察取指地址；但必须等计时区间已经提交 stop_time，
+    // 防止启动阶段的推测取指或历史固定地址误触发。
+    wire program_done_fetch_event =
+        !disable_program_done_fetch && !riscv_dv_tohost_en &&
+        timed_region_seen_stop && if_inst_valid &&
+        (if_inst_addr == program_done_pc);
+`endif
 `ifdef ENABLE_PC_WRITE_TOHOST
     wire program_done_loop = 1'b0;
 `else
-    // program_done_pc位于通用启动段：单次取指并不是程序完成。
-    // 只有发射级 PC 已稳定停在该地址才是结束循环；这也保留了 tohost
-    // 监控和普通性能程序的独立完成语义。
-    wire program_done_loop = (pc_last == program_done_pc);
+    // program_done_pc 由程序映像中的 loop 符号提供。只有调度 PC 在该
+    // 地址持续停留达到门限才算完成，既不依赖推测取指，也不会把启动
+    // 段中恰好位于历史默认地址的普通指令误判成结束。
+    wire program_done_loop = program_done_fetch_seen ||
+                             (pc_last == program_done_pc);
 `endif
 
     always @(posedge clk or negedge rst_n) begin
@@ -1291,7 +1304,11 @@ module tb_top (
             secondary_pc_last <= {`INST_ADDR_WIDTH{1'b0}};
 `endif
             pc_stuck_cnt <= 16'b0;
+            program_done_fetch_seen <= 1'b0;
         end else begin
+            if (program_done_fetch_event) begin
+                program_done_fetch_seen <= 1'b1;
+            end
             // 程序计数器停滞检查需要允许耗时较长的 RV64 除法和求余指令完成。
 `ifdef ALKAID_DUAL_HART
             // In SMP the boot hart is expected to enter its idle loop while a
@@ -1312,8 +1329,10 @@ module tb_top (
                 pc_last      <= pc;
             end
 `endif
-            if (pc_stuck_cnt >= PC_STUCK_LIMIT[15:0]) begin
-                if (program_done_loop) begin
+            if (program_done_fetch_event || program_done_fetch_seen ||
+                (pc_stuck_cnt >= PC_STUCK_LIMIT[15:0])) begin
+                if (program_done_fetch_event || program_done_fetch_seen ||
+                    program_done_loop) begin
                     ipc = (current_instructions > 0 && current_cycle > 0) ?
                           (current_instructions * 1.0) / current_cycle : 0.0;
                     coremark_score = (current_cycle > 0) ?
