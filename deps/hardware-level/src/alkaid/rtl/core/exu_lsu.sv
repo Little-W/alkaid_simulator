@@ -990,7 +990,7 @@ C_M_AXI_DATA_WIDTH/8
 
     // 写请求FIFO操作
     wire write_fifo_wr_en;
-    wire write_fifo_data_wr_en;
+    wire write_fifo_payload_preload_en;
     wire write_fifo_rd_en;
 
     // 读控制信号逻辑
@@ -1024,7 +1024,13 @@ C_M_AXI_DATA_WIDTH/8
 	                              !write_data_sent_before_addr &
 	                              (!write_fifo_empty || !write_data_fire) &
 	                              write_fifo_wr_allow;
-    assign write_fifo_data_wr_en = write_fifo_wr_en;
+    // Payload banks may be prepared while the owning store waits for AWREADY.
+    // Their valid/count state still changes only on write_fifo_wr_en, so a
+    // preloaded slot is unobservable unless its address transaction is
+    // accepted.  This removes the late AWREADY decision from the wide-payload
+    // register enables while preserving W-before-AW handling below.
+    assign write_fifo_payload_preload_en =
+        write_req_valid && write_fifo_wr_allow;
 
     // 写 FIFO 读取使能：FIFO 非空且写数据握手完成时，释放最早的写请求
     assign write_fifo_rd_en = write_fifo_rd_allow & normal_wvalid & M_AXI_WREADY;
@@ -1755,8 +1761,10 @@ C_M_AXI_DATA_WIDTH/8
     // The FIFO valid/count state owns whether this payload may be observed.
     // Keep the late AW/W decision on the data input of each selected slot,
     // rather than broadcasting it to every payload flip-flop CE.
-    wire write_fifo0_payload_wr_en = write_fifo_data_wr_en && !write_fifo_wr_ptr;
-    wire write_fifo1_payload_wr_en = write_fifo_data_wr_en && write_fifo_wr_ptr;
+    wire write_fifo0_payload_wr_en =
+        write_fifo_payload_preload_en && !write_fifo_wr_ptr;
+    wire write_fifo1_payload_wr_en =
+        write_fifo_payload_preload_en && write_fifo_wr_ptr;
     gnrl_dffl_dmux #(.DW(`REG_DATA_WIDTH)) write_fifo0_data_ff (
         .clk (clk), .lden(write_fifo0_payload_wr_en),
         .dnxt(effective_mem_wdata_bus), .qout(write_fifo0_data)
