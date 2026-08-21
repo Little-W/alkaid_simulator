@@ -242,6 +242,12 @@ module pdram_axi_cov_tb;
         expect_r(3'h6, 32'haaaa_bbbb, 1'b1);
         expect_r(3'h2, 32'h4444_0003, 1'b1);
 
+        // Seed the second WRAP address so the byte-strobe check compares
+        // retained, architecturally known bytes rather than uninitialized RAM.
+        send_aw(3'h5, 8'ha8, 8'd0, 2'b01, 1'b0);
+        send_w(32'h0000_0000, 4'hf, 1'b1);
+        expect_b(3'h5, 2'b00);
+
         // A two-beat WRAP burst returns 0xac then wraps to 0xa8.  The second
         // beat uses byte strobes, so only the low half-word changes.
         send_aw(3'h3, 8'hac, 8'd1, 2'b10, 1'b0);

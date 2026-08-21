@@ -182,7 +182,7 @@ module gnrl_ram_axi_cov_tb;
         expect_r(3'h3, 32'hdead_beef, 1'b0);
         expect_r(3'h3, 32'h0000_3344, 1'b1);
 
-        $display("COV_CASE_PASS module=gnrl_ram_axi checks=%0d", checks);
+        $display("COV_CASE_PASS module=gnrl_ram_axi pass=%0d fail=0", checks);
         $finish;
     end
 
