@@ -1,8 +1,9 @@
 `timescale 1 ns / 1 ps
 `include "defines.svh"
 
-// Secondary hart complex.  Core1 owns architectural CSR/trap state but uses
-// core0's shared CLINT MMIO bank for timer and software interrupt sources.
+// Secondary hart complex. Core1's private L1 and architectural CLINT state
+// live in core_top; hart0's MMIO-owner CLINT supplies shared timer/software
+// interrupt vectors to this non-owner instance.
 module alkaid_secondary_hart #(
     parameter bit ENABLE_RV64 = 1'b0,
     parameter int PIPELINE_STAGES = 5,
@@ -16,6 +17,15 @@ module alkaid_secondary_hart #(
     parameter bit ENABLE_LSU_HOT_CACHE = 1'b0,
     parameter int LSU_HOT_CACHE_DEPTH = 2,
     parameter int LSU_HOT_CACHE_WAYS = 1,
+    parameter bit ENABLE_L1_ICACHE = 1'b0,
+    parameter int L1_ICACHE_ENTRIES = 1024,
+    parameter int L1_ICACHE_WAYS = 1,
+    parameter int L1_ICACHE_OUTSTANDING_DEPTH = 1,
+    parameter bit L1_ICACHE_PREFETCH = 1'b0,
+    parameter bit ENABLE_L1_DCACHE = 1'b0,
+    parameter int L1_DCACHE_ENTRIES = 1024,
+    parameter int L1_DCACHE_WAYS = 1,
+    parameter int L1_DCACHE_OUTSTANDING_DEPTH = 1,
     parameter bit ENABLE_BPU_LEGACY = 1'b1,
     parameter int BPU_BHT_ENTRIES = 32,
     parameter bit ENABLE_BPU_LOOP_PRED = 1'b1,
@@ -110,36 +120,6 @@ module alkaid_secondary_hart #(
     output wire D_AXI_RREADY
 );
 
-    wire [`INST_ADDR_WIDTH-1:0] clint_int_addr;
-    wire clint_int_jump;
-    wire clint_int_assert;
-    wire [`INST_ADDR_WIDTH-1:0] clint_inst_addr;
-    wire [`INST_DATA_WIDTH-1:0] clint_inst_data;
-    wire clint_inst_valid;
-    wire clint_inst_len_2;
-    wire clint_jump_flag;
-    wire [`INST_ADDR_WIDTH-1:0] clint_jump_addr;
-    wire clint_bjp_req;
-    wire [`CU_BUS_WIDTH-1:0] clint_stall_flag;
-    wire clint_atom_opt_busy;
-    wire clint_sys_op_ecall;
-    wire clint_sys_op_ebreak;
-    wire clint_sys_op_mret;
-    wire clint_illegal_inst;
-    wire clint_misaligned_load;
-    wire clint_misaligned_store;
-    wire clint_misaligned_fetch;
-    wire clint_exu_stall;
-    wire clint_we;
-    wire [`BUS_ADDR_WIDTH-1:0] clint_waddr;
-    wire [`BUS_ADDR_WIDTH-1:0] clint_raddr;
-    wire [`REG_DATA_WIDTH-1:0] clint_data_to_core;
-    wire [`REG_DATA_WIDTH-1:0] clint_data_from_core;
-    wire [`REG_DATA_WIDTH-1:0] clint_csr_mtvec;
-    wire [`REG_DATA_WIDTH-1:0] clint_csr_mepc;
-    wire [`REG_DATA_WIDTH-1:0] clint_csr_mstatus;
-    wire [`REG_DATA_WIDTH-1:0] clint_csr_mie;
-
     core_top #(
         .HART_ID               (1),
         .ENABLE_RV64           (ENABLE_RV64),
@@ -153,6 +133,17 @@ module alkaid_secondary_hart #(
         .EXTERNAL_EXCLUSIVE_MONITOR(1'b1),
         .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
         .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
+        .CLINT_HART_COUNT      (2),
+        .CLINT_MMIO_OWNER      (1'b0),
+        .ENABLE_L1_ICACHE      (ENABLE_L1_ICACHE),
+        .L1_ICACHE_ENTRIES     (L1_ICACHE_ENTRIES),
+        .L1_ICACHE_WAYS        (L1_ICACHE_WAYS),
+        .L1_ICACHE_OUTSTANDING_DEPTH(L1_ICACHE_OUTSTANDING_DEPTH),
+        .L1_ICACHE_PREFETCH    (L1_ICACHE_PREFETCH),
+        .ENABLE_L1_DCACHE      (ENABLE_L1_DCACHE),
+        .L1_DCACHE_ENTRIES     (L1_DCACHE_ENTRIES),
+        .L1_DCACHE_WAYS        (L1_DCACHE_WAYS),
+        .L1_DCACHE_OUTSTANDING_DEPTH(L1_DCACHE_OUTSTANDING_DEPTH),
         .ENABLE_DTCM_LOAD_LOOKAHEAD(1'b0),
         .ENABLE_BPU_LEGACY     (ENABLE_BPU_LEGACY),
         .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH),
@@ -187,35 +178,50 @@ module alkaid_secondary_hart #(
         .irq_sources(irq_sources),
         .lsu_snoop_invalidate_valid_i(lsu_snoop_invalidate_valid_i),
         .lsu_snoop_invalidate_addr_i(lsu_snoop_invalidate_addr_i),
-        .clint_int_addr_i(clint_int_addr),
-        .clint_int_jump_i(clint_int_jump),
-        .clint_int_assert_i(clint_int_assert),
-        .clint_inst_addr_o(clint_inst_addr),
-        .clint_inst_data_o(clint_inst_data),
-        .clint_inst_valid_o(clint_inst_valid),
-        .clint_inst_len_2_o(clint_inst_len_2),
-        .clint_jump_flag_o(clint_jump_flag),
-        .clint_jump_addr_o(clint_jump_addr),
-        .clint_bjp_req_o(clint_bjp_req),
-        .clint_stall_flag_o(clint_stall_flag),
-        .clint_atom_opt_busy_o(clint_atom_opt_busy),
-        .clint_sys_op_ecall_o(clint_sys_op_ecall),
-        .clint_sys_op_ebreak_o(clint_sys_op_ebreak),
-        .clint_sys_op_mret_o(clint_sys_op_mret),
-        .clint_illegal_inst_o(clint_illegal_inst),
-        .clint_misaligned_load_o(clint_misaligned_load),
-        .clint_misaligned_store_o(clint_misaligned_store),
-        .clint_misaligned_fetch_o(clint_misaligned_fetch),
-        .clint_exu_stall_o(clint_exu_stall),
-        .clint_we_i(clint_we),
-        .clint_waddr_i(clint_waddr),
-        .clint_raddr_i(clint_raddr),
-        .clint_data_i(clint_data_to_core),
-        .clint_data_o(clint_data_from_core),
-        .clint_csr_mtvec_o(clint_csr_mtvec),
-        .clint_csr_mepc_o(clint_csr_mepc),
-        .clint_csr_mstatus_o(clint_csr_mstatus),
-        .clint_csr_mie_o(clint_csr_mie),
+        .clint_ext_int_req_i(ext_int_req_i),
+        .clint_timer_irq_i(timer_irq_i),
+        .clint_soft_irq_i(soft_irq_i),
+        .clint_timer_irq_vec_o(),
+        .clint_soft_irq_vec_o(),
+        .S_CLINT_AXI_ACLK(clk),
+        .S_CLINT_AXI_ARESETN(rst_n),
+        .S_CLINT_AXI_AWID('0),
+        .S_CLINT_AXI_AWADDR('0),
+        .S_CLINT_AXI_AWLEN('0),
+        .S_CLINT_AXI_AWSIZE('0),
+        .S_CLINT_AXI_AWBURST('0),
+        .S_CLINT_AXI_AWLOCK(1'b0),
+        .S_CLINT_AXI_AWCACHE('0),
+        .S_CLINT_AXI_AWPROT('0),
+        .S_CLINT_AXI_AWQOS('0),
+        .S_CLINT_AXI_AWVALID(1'b0),
+        .S_CLINT_AXI_AWREADY(),
+        .S_CLINT_AXI_WDATA('0),
+        .S_CLINT_AXI_WSTRB('0),
+        .S_CLINT_AXI_WLAST(1'b1),
+        .S_CLINT_AXI_WVALID(1'b0),
+        .S_CLINT_AXI_WREADY(),
+        .S_CLINT_AXI_BID(),
+        .S_CLINT_AXI_BRESP(),
+        .S_CLINT_AXI_BVALID(),
+        .S_CLINT_AXI_BREADY(1'b0),
+        .S_CLINT_AXI_ARID('0),
+        .S_CLINT_AXI_ARADDR('0),
+        .S_CLINT_AXI_ARLEN('0),
+        .S_CLINT_AXI_ARSIZE('0),
+        .S_CLINT_AXI_ARBURST('0),
+        .S_CLINT_AXI_ARLOCK(1'b0),
+        .S_CLINT_AXI_ARCACHE('0),
+        .S_CLINT_AXI_ARPROT('0),
+        .S_CLINT_AXI_ARQOS('0),
+        .S_CLINT_AXI_ARVALID(1'b0),
+        .S_CLINT_AXI_ARREADY(),
+        .S_CLINT_AXI_RID(),
+        .S_CLINT_AXI_RDATA(),
+        .S_CLINT_AXI_RRESP(),
+        .S_CLINT_AXI_RLAST(),
+        .S_CLINT_AXI_RVALID(),
+        .S_CLINT_AXI_RREADY(1'b0),
         .M0_AXI_ARID(I_AXI_ARID), .M0_AXI_ARADDR(I_AXI_ARADDR),
         .M0_AXI_ARLEN(I_AXI_ARLEN), .M0_AXI_ARSIZE(I_AXI_ARSIZE),
         .M0_AXI_ARBURST(I_AXI_ARBURST), .M0_AXI_ARLOCK(I_AXI_ARLOCK),
@@ -245,50 +251,6 @@ module alkaid_secondary_hart #(
         .M1_AXI_RDATA(D_AXI_RDATA), .M1_AXI_RRESP(D_AXI_RRESP),
         .M1_AXI_RLAST(D_AXI_RLAST), .M1_AXI_RVALID(D_AXI_RVALID),
         .M1_AXI_RREADY(D_AXI_RREADY)
-    );
-
-    clint #(
-        .PIPELINE_STAGES(PIPELINE_STAGES),
-        .HART_COUNT(2),
-        .HART_INDEX(1),
-        .MMIO_OWNER(1'b0)
-    ) u_clint1 (
-        .clk(clk), .rst_n(rst_n),
-        .inst_addr_i(clint_inst_addr), .inst_data_i(clint_inst_data),
-        .inst_valid_i(clint_inst_valid), .inst_len_2_i(clint_inst_len_2),
-        .jump_flag_i(clint_jump_flag), .jump_addr_i(clint_jump_addr),
-        .bjp_req_i(clint_bjp_req),
-        .atom_opt_busy_i(clint_atom_opt_busy),
-        .sys_op_ecall_i(clint_sys_op_ecall),
-        .sys_op_ebreak_i(clint_sys_op_ebreak),
-        .sys_op_mret_i(clint_sys_op_mret),
-        .illegal_inst_i(clint_illegal_inst),
-        .misaligned_load_i(clint_misaligned_load),
-        .misaligned_store_i(clint_misaligned_store),
-        .misaligned_fetch_i(clint_misaligned_fetch),
-        .ext_int_req_i(ext_int_req_i),
-        .timer_irq_i(timer_irq_i), .soft_irq_i(soft_irq_i),
-        .timer_irq_vec_o(), .soft_irq_vec_o(),
-        .stall_flag_i(clint_stall_flag),
-        .data_i(clint_data_from_core), .csr_mtvec(clint_csr_mtvec),
-        .csr_mepc(clint_csr_mepc), .csr_mstatus(clint_csr_mstatus),
-        .csr_mie(clint_csr_mie), .exu_stall_i(clint_exu_stall),
-        .we_o(clint_we), .waddr_o(clint_waddr), .raddr_o(clint_raddr),
-        .data_o(clint_data_to_core), .int_addr_o(clint_int_addr),
-        .int_jump_o(clint_int_jump), .int_assert_o(clint_int_assert),
-        .S_AXI_ACLK(clk), .S_AXI_ARESETN(rst_n),
-        .S_AXI_AWID('0), .S_AXI_AWADDR('0), .S_AXI_AWLEN('0),
-        .S_AXI_AWSIZE('0), .S_AXI_AWBURST('0), .S_AXI_AWLOCK(1'b0),
-        .S_AXI_AWCACHE('0), .S_AXI_AWPROT('0), .S_AXI_AWQOS('0),
-        .S_AXI_AWVALID(1'b0), .S_AXI_AWREADY(), .S_AXI_WDATA('0),
-        .S_AXI_WSTRB('0), .S_AXI_WLAST(1'b1), .S_AXI_WVALID(1'b0),
-        .S_AXI_WREADY(), .S_AXI_BID(), .S_AXI_BRESP(), .S_AXI_BVALID(),
-        .S_AXI_BREADY(1'b0), .S_AXI_ARID('0), .S_AXI_ARADDR('0),
-        .S_AXI_ARLEN('0), .S_AXI_ARSIZE('0), .S_AXI_ARBURST('0),
-        .S_AXI_ARLOCK(1'b0), .S_AXI_ARCACHE('0), .S_AXI_ARPROT('0),
-        .S_AXI_ARQOS('0), .S_AXI_ARVALID(1'b0), .S_AXI_ARREADY(),
-        .S_AXI_RID(), .S_AXI_RDATA(), .S_AXI_RRESP(), .S_AXI_RLAST(),
-        .S_AXI_RVALID(), .S_AXI_RREADY(1'b0)
     );
 
 endmodule

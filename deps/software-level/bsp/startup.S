@@ -2,6 +2,15 @@
 	.globl   _start // 声明全局入口符号
 	.type    _start,@function // 声明_start为函数类型
 
+#ifdef RTOS_RTTHREAD
+#include <rtconfig.h>
+#define ALKAID_STARTUP_HART_COUNT RT_CPUS_NR
+#elif defined(ALKAID_HART_COUNT)
+#define ALKAID_STARTUP_HART_COUNT ALKAID_HART_COUNT
+#else
+#define ALKAID_STARTUP_HART_COUNT 1
+#endif
+
 	//       程序入口
 _start:
 	.option  push
@@ -24,7 +33,7 @@ _start:
 	mv       s10, zero
 	mv       s11, zero
 	csrr     t0, mhartid
-#if defined(ALKAID_HART_COUNT) && (ALKAID_HART_COUNT > 1)
+#if ALKAID_STARTUP_HART_COUNT > 1
 	bnez     t0, .Lsecondary_start
 #endif
 	la       sp, __stack_top_hart0 // core0 启动栈
@@ -67,7 +76,7 @@ bss_clear_end:
 	call     SystemInit
 #endif
 
-#if defined(ALKAID_HART_COUNT) && (ALKAID_HART_COUNT > 1)
+#if ALKAID_STARTUP_HART_COUNT > 1
 	// core0 在 BSS 和平台初始化完成后发布启动代际。
 	call     alkaid_amp_primary_init
 #endif
@@ -84,7 +93,7 @@ bss_clear_end:
 loop:
 	j        loop // 死循环，防止main返回
 
-#if defined(ALKAID_HART_COUNT) && (ALKAID_HART_COUNT > 1)
+#if ALKAID_STARTUP_HART_COUNT > 1
 .Lsecondary_start:
 	// 当前实现支持 hart0/hart1；额外 hart 停在安全循环。
 	li       t1, 1

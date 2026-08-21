@@ -3,6 +3,11 @@
 
 #include <stdint.h>
 
+#if defined(RTOS_RTTHREAD) && !defined(ALKAID_HART_COUNT)
+#include <rtconfig.h>
+#define ALKAID_HART_COUNT RT_CPUS_NR
+#endif
+
 #ifndef ALKAID_HART_COUNT
 #define ALKAID_HART_COUNT 1
 #endif

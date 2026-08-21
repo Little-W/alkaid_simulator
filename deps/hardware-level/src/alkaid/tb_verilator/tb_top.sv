@@ -358,8 +358,8 @@ module tb_top (
     wire [31:0] csr_cyclel = alkaid_soc_top_0.u_core.u_csr.cycle[31:0];
     wire [31:0] csr_cycleh = alkaid_soc_top_0.u_core.u_csr.cycleh[31:0];
     wire [31:0] csr_instret = alkaid_soc_top_0.u_core.u_csr.minstret[31:0];
-    wire swi = alkaid_soc_top_0.u_clint.soft_irq;
-    wire timer_irq = alkaid_soc_top_0.u_clint.timer_irq;
+    wire swi = alkaid_soc_top_0.u_core.u_clint.soft_irq;
+    wire timer_irq = alkaid_soc_top_0.u_core.u_clint.timer_irq;
     wire [10:0] irq_sources = alkaid_soc_top_0.u_plic.irq_sources;  // 修改为11位
     wire irq_valid = alkaid_soc_top_0.u_plic.irq_valid;
 
@@ -488,6 +488,9 @@ module tb_top (
     reg [31:0] perf_ifu_addr_full;
     reg [31:0] perf_ifu_req_full;
     reg [31:0] perf_ifu_inst_buffered;
+    reg [31:0] perf_ifu_fetch_valid;
+    reg [31:0] perf_ifu_stream_valid;
+    reg [31:0] perf_ifu_c_stream_stall;
     reg [31:0] perf_lsu_ar_fire;
     reg [31:0] perf_lsu_r_fire;
     reg [31:0] perf_lsu_aw_fire;
@@ -522,6 +525,14 @@ module tb_top (
     reg [31:0] timed_bjp_rollback_start;
     reg [31:0] timed_bjp_false_pos_start;
     reg [31:0] timed_bjp_false_neg_start;
+    reg [31:0] timed_ifu_ar_start;
+    reg [31:0] timed_ifu_r_start;
+    reg [31:0] timed_ifu_fetch_valid_start;
+    reg [31:0] timed_ifu_stream_valid_start;
+    reg [31:0] timed_ifu_issue_valid_start;
+    reg [31:0] timed_ifu_pc_stall_start;
+    reg [31:0] timed_ifu_c_stream_stall_start;
+    reg [31:0] timed_ifu_inst_buffered_start;
     reg [31:0] timed_lsu_block_store_stop;
     reg [31:0] timed_lsu_block_store_same_stop;
     reg [31:0] timed_lsu_block_store_diff_stop;
@@ -536,6 +547,14 @@ module tb_top (
     reg [31:0] timed_bjp_rollback_stop;
     reg [31:0] timed_bjp_false_pos_stop;
     reg [31:0] timed_bjp_false_neg_stop;
+    reg [31:0] timed_ifu_ar_stop;
+    reg [31:0] timed_ifu_r_stop;
+    reg [31:0] timed_ifu_fetch_valid_stop;
+    reg [31:0] timed_ifu_stream_valid_stop;
+    reg [31:0] timed_ifu_issue_valid_stop;
+    reg [31:0] timed_ifu_pc_stall_stop;
+    reg [31:0] timed_ifu_c_stream_stall_stop;
+    reg [31:0] timed_ifu_inst_buffered_stop;
 
     initial begin
         program_done_pc = DEFAULT_PROGRAM_DONE_PC;
@@ -576,6 +595,14 @@ module tb_top (
             timed_bjp_rollback_start <= perf_bjp_rollback;
             timed_bjp_false_pos_start <= perf_bjp_false_pos;
             timed_bjp_false_neg_start <= perf_bjp_false_neg;
+            timed_ifu_ar_start <= perf_ifu_ar_fire;
+            timed_ifu_r_start <= perf_ifu_r_fire;
+            timed_ifu_fetch_valid_start <= perf_ifu_fetch_valid;
+            timed_ifu_stream_valid_start <= perf_ifu_stream_valid;
+            timed_ifu_issue_valid_start <= perf_ifu_inst_valid;
+            timed_ifu_pc_stall_start <= perf_ifu_pc_stall;
+            timed_ifu_c_stream_stall_start <= perf_ifu_c_stream_stall;
+            timed_ifu_inst_buffered_start <= perf_ifu_inst_buffered;
         end
     endtask
 
@@ -596,6 +623,14 @@ module tb_top (
             timed_bjp_rollback_stop <= perf_bjp_rollback;
             timed_bjp_false_pos_stop <= perf_bjp_false_pos;
             timed_bjp_false_neg_stop <= perf_bjp_false_neg;
+            timed_ifu_ar_stop <= perf_ifu_ar_fire;
+            timed_ifu_r_stop <= perf_ifu_r_fire;
+            timed_ifu_fetch_valid_stop <= perf_ifu_fetch_valid;
+            timed_ifu_stream_valid_stop <= perf_ifu_stream_valid;
+            timed_ifu_issue_valid_stop <= perf_ifu_inst_valid;
+            timed_ifu_pc_stall_stop <= perf_ifu_pc_stall;
+            timed_ifu_c_stream_stall_stop <= perf_ifu_c_stream_stall;
+            timed_ifu_inst_buffered_stop <= perf_ifu_inst_buffered;
         end
     endtask
 
@@ -655,6 +690,15 @@ module tb_top (
                 $display("TIMED_BRANCH_MISPRED_METRIC: false_pos=%0d false_neg=%0d",
                          timed_bjp_false_pos_stop - timed_bjp_false_pos_start,
                          timed_bjp_false_neg_stop - timed_bjp_false_neg_start);
+                $display("TIMED_IFU_DETAIL: ar=%0d r=%0d fetch_valid=%0d stream_valid=%0d issue_valid=%0d pc_stall=%0d c_stream_stall=%0d inst_buffered=%0d",
+                         timed_ifu_ar_stop - timed_ifu_ar_start,
+                         timed_ifu_r_stop - timed_ifu_r_start,
+                         timed_ifu_fetch_valid_stop - timed_ifu_fetch_valid_start,
+                         timed_ifu_stream_valid_stop - timed_ifu_stream_valid_start,
+                         timed_ifu_issue_valid_stop - timed_ifu_issue_valid_start,
+                         timed_ifu_pc_stall_stop - timed_ifu_pc_stall_start,
+                         timed_ifu_c_stream_stall_stop - timed_ifu_c_stream_stall_start,
+                         timed_ifu_inst_buffered_stop - timed_ifu_inst_buffered_start);
             end else begin
                 $display("TIMED_REGION_METRIC: unavailable start=%0d stop=%0d",
                          timed_region_seen_start, timed_region_seen_stop);
@@ -750,6 +794,9 @@ module tb_top (
             perf_ifu_addr_full <= 32'd0;
             perf_ifu_req_full <= 32'd0;
             perf_ifu_inst_buffered <= 32'd0;
+            perf_ifu_fetch_valid <= 32'd0;
+            perf_ifu_stream_valid <= 32'd0;
+            perf_ifu_c_stream_stall <= 32'd0;
             perf_lsu_ar_fire <= 32'd0;
             perf_lsu_r_fire <= 32'd0;
             perf_lsu_aw_fire <= 32'd0;
@@ -773,6 +820,15 @@ module tb_top (
             end
             if (!alkaid_soc_top_0.u_core.u_ifu.u_ifu_axi_master.inst_fifo_empty) begin
                 perf_ifu_inst_buffered <= perf_ifu_inst_buffered + 32'd1;
+            end
+            if (alkaid_soc_top_0.u_core.u_ifu.inst_valid) begin
+                perf_ifu_fetch_valid <= perf_ifu_fetch_valid + 32'd1;
+            end
+            if (alkaid_soc_top_0.u_core.u_ifu.pred_inst_valid) begin
+                perf_ifu_stream_valid <= perf_ifu_stream_valid + 32'd1;
+            end
+            if (alkaid_soc_top_0.u_core.u_ifu.c_stream_fetch_stall) begin
+                perf_ifu_c_stream_stall <= perf_ifu_c_stream_stall + 32'd1;
             end
             if (alkaid_soc_top_0.u_core.M1_AXI_ARVALID &&
                 alkaid_soc_top_0.u_core.M1_AXI_ARREADY) begin

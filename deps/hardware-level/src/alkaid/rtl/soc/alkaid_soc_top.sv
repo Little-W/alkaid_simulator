@@ -26,9 +26,9 @@
 
 // Alkaid 片上系统顶层
 //
-// 本模块将处理器核、片上存储、AXI-Lite 互连、APB 外设和中断控制器组合为一个单时钟域系统
-// 外部缓存和乒乓缓冲由参数控制，默认配置不生成这些部件，使基础配置保持原有面积和访问时延
-// 启用相关参数后，缓存和缓冲只位于处理器核外部
+// 本模块将 hart complex、片上存储、AXI4-Full 互连与 APB 外设组合为单时钟域系统。
+// 每个 hart 的私有 L1 和 CLINT 都封装在 core_top 内；SoC 层只保留跨 hart 仲裁、
+// 数据一致性管理、互连乒乓级以及共享存储/外设。
 module alkaid_soc_top #(
     parameter int HART_COUNT             = `HART_COUNT,
     parameter bit ENABLE_RV64            = `IS_RV64,
@@ -43,7 +43,7 @@ module alkaid_soc_top #(
     parameter bit ENABLE_LSU_HOT_CACHE   = `ENABLE_LSU_HOT_CACHE,
     parameter int LSU_HOT_CACHE_DEPTH    = `LSU_HOT_CACHE_DEPTH,
     parameter int LSU_HOT_CACHE_WAYS     = `LSU_HOT_CACHE_WAYS,
-    // 互连入口功能独立于 LSU 本地缓存；当 L0STAGES=0 且两个外部缓存关闭时，M0 和 M1 仍保持直接传输
+    // 互连入口功能独立于 core_top 内的 L1；当 L0STAGES=0 时，M0/M1 保持直接传输。
     // 因此基础配置不会引入额外的请求阶段
     parameter int M0_AXI_PINGPONG_STAGES = `M0_AXI_PINGPONG_STAGES,
     parameter int M1_AXI_PINGPONG_STAGES = `M1_AXI_PINGPONG_STAGES,
@@ -61,8 +61,8 @@ module alkaid_soc_top #(
     parameter int DUAL_PRIVATE_ICACHE_WAYS = 2,
     parameter int DUAL_PRIVATE_ICACHE_OUTSTANDING_DEPTH = 4,
     // The LSU hot cache is instantiated inside each core and is the default
-    // private L1 D-cache.  This optional outer write-through cache remains
-    // available for experiments, but is not shared and is disabled by default.
+    // private L1 D-cache. This optional second private write-through level in
+    // core_top remains available for experiments and is disabled by default.
     parameter bit ENABLE_DUAL_PRIVATE_DCACHE = 1'b0,
     parameter int DUAL_PRIVATE_DCACHE_ENTRIES = 1024,
     parameter int DUAL_PRIVATE_DCACHE_WAYS = 2,
@@ -502,36 +502,8 @@ module alkaid_soc_top #(
     wire [31:0] gpio0_dir;
     wire [31:0] gpio1_dir;
 
-    // clint_* 在处理器核与 CLINT 之间传递异常、返回跳转、CSR、存储访问和中断控制信息
-    wire [`INST_ADDR_WIDTH-1:0] clint_int_addr_i;
-    wire                        clint_int_jump_i;
-    wire                        clint_int_assert_i;
-    wire [`INST_ADDR_WIDTH-1:0] clint_inst_addr_o;
-    wire [`INST_DATA_WIDTH-1:0] clint_inst_data_o;
-    wire                        clint_inst_valid_o;
-    wire                        clint_inst_len_2_o;
-    wire                        clint_jump_flag_o;
-    wire [`INST_ADDR_WIDTH-1:0] clint_jump_addr_o;
-    wire                        clint_bjp_req_o;
-    wire [`CU_BUS_WIDTH-1:0]    clint_stall_flag_o;
-    wire                        clint_atom_opt_busy_o;
-    wire                        clint_sys_op_ecall_o;
-    wire                        clint_sys_op_ebreak_o;
-    wire                        clint_sys_op_mret_o;
-    wire                        clint_illegal_inst_o;
-    wire                        clint_misaligned_load_o;
-    wire                        clint_misaligned_store_o;
-    wire                        clint_misaligned_fetch_o;
-    wire                        clint_exu_stall_o;
-    wire                        clint_we_i;
-    wire [`BUS_ADDR_WIDTH-1:0]  clint_waddr_i;
-    wire [`BUS_ADDR_WIDTH-1:0]  clint_raddr_i;
-    wire [`REG_DATA_WIDTH-1:0]  clint_data_i;
-    wire [`REG_DATA_WIDTH-1:0]  clint_data_o;
-    wire [`REG_DATA_WIDTH-1:0]  clint_csr_mtvec_o;
-    wire [`REG_DATA_WIDTH-1:0]  clint_csr_mepc_o;
-    wire [`REG_DATA_WIDTH-1:0]  clint_csr_mstatus_o;
-    wire [`REG_DATA_WIDTH-1:0]  clint_csr_mie_o;
+    // Hart0 core_top owns the shared CLINT MMIO bank and exposes only the
+    // inter-hart timer/software interrupt vectors at the SoC boundary.
     wire                        clint_ext_int_req;
     wire [HART_COUNT-1:0]       clint_timer_irq;
     wire [HART_COUNT-1:0]       clint_soft_irq;
@@ -545,7 +517,7 @@ module alkaid_soc_top #(
     localparam bit USE_DTCM_LOAD_LOOKAHEAD =
         (HART_COUNT == 1) && !ENABLE_DCACHE && !DTCM_REGISTER_RDATA &&
         (M1_AXI_PINGPONG_STAGES == 0);
-    // 处理器核仅连接标准 M0/M1 AXI-Lite 端口，外部性能功能不会侵入核心接口
+    // core_top 通过原生 M0/M1 AXI4-Full 端口连接 SoC 仲裁/一致性边界。
     core_top #(
         .HART_ID               (0),
         .PIPELINE_STAGES       (PIPELINE_STAGES),
@@ -559,6 +531,27 @@ module alkaid_soc_top #(
         .EXTERNAL_EXCLUSIVE_MONITOR(HART_COUNT > 1),
         .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
         .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
+        .CLINT_HART_COUNT      (HART_COUNT),
+        .CLINT_MMIO_OWNER      (1'b1),
+        .ENABLE_L1_ICACHE      ((HART_COUNT == 1) ? ENABLE_ICACHE :
+                                ENABLE_DUAL_PRIVATE_ICACHE),
+        .L1_ICACHE_ENTRIES     ((HART_COUNT == 1) ? ICACHE_ENTRIES :
+                                DUAL_PRIVATE_ICACHE_ENTRIES),
+        .L1_ICACHE_WAYS        ((HART_COUNT == 1) ? ICACHE_WAYS :
+                                DUAL_PRIVATE_ICACHE_WAYS),
+        .L1_ICACHE_OUTSTANDING_DEPTH(
+            (HART_COUNT == 1) ? ICACHE_OUTSTANDING_DEPTH :
+                                DUAL_PRIVATE_ICACHE_OUTSTANDING_DEPTH),
+        .L1_ICACHE_PREFETCH    (ICACHE_PREFETCH),
+        .ENABLE_L1_DCACHE      ((HART_COUNT == 1) ? ENABLE_DCACHE :
+                                ENABLE_DUAL_PRIVATE_DCACHE),
+        .L1_DCACHE_ENTRIES     ((HART_COUNT == 1) ? DCACHE_ENTRIES :
+                                DUAL_PRIVATE_DCACHE_ENTRIES),
+        .L1_DCACHE_WAYS        ((HART_COUNT == 1) ? DCACHE_WAYS :
+                                DUAL_PRIVATE_DCACHE_WAYS),
+        .L1_DCACHE_OUTSTANDING_DEPTH(
+            (HART_COUNT == 1) ? DCACHE_OUTSTANDING_DEPTH :
+                                DUAL_PRIVATE_DCACHE_OUTSTANDING_DEPTH),
         .ENABLE_DTCM_LOAD_LOOKAHEAD(USE_DTCM_LOAD_LOOKAHEAD),
         .ENABLE_BPU_LEGACY     (USE_LEGACY_BPU),
         .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH),
@@ -593,35 +586,52 @@ module alkaid_soc_top #(
         .irq_sources(irq_vec[7:0]), // 中断向量输入
         .lsu_snoop_invalidate_valid_i(core0_lsu_snoop_valid),
         .lsu_snoop_invalidate_addr_i(core0_lsu_snoop_addr),
-        .clint_int_addr_i      (clint_int_addr_i),
-        .clint_int_jump_i      (clint_int_jump_i),
-        .clint_int_assert_i    (clint_int_assert_i),
-        .clint_inst_addr_o     (clint_inst_addr_o),
-        .clint_inst_data_o     (clint_inst_data_o),
-        .clint_inst_valid_o    (clint_inst_valid_o),
-        .clint_inst_len_2_o    (clint_inst_len_2_o),
-        .clint_jump_flag_o     (clint_jump_flag_o),
-        .clint_jump_addr_o     (clint_jump_addr_o),
-        .clint_bjp_req_o       (clint_bjp_req_o),
-        .clint_stall_flag_o    (clint_stall_flag_o),
-        .clint_atom_opt_busy_o (clint_atom_opt_busy_o),
-        .clint_sys_op_ecall_o  (clint_sys_op_ecall_o),
-        .clint_sys_op_ebreak_o (clint_sys_op_ebreak_o),
-        .clint_sys_op_mret_o   (clint_sys_op_mret_o),
-        .clint_illegal_inst_o  (clint_illegal_inst_o),
-        .clint_misaligned_load_o(clint_misaligned_load_o),
-        .clint_misaligned_store_o(clint_misaligned_store_o),
-        .clint_misaligned_fetch_o(clint_misaligned_fetch_o),
-        .clint_exu_stall_o     (clint_exu_stall_o),
-        .clint_we_i            (clint_we_i),
-        .clint_waddr_i         (clint_waddr_i),
-        .clint_raddr_i         (clint_raddr_i),
-        .clint_data_i          (clint_data_i),
-        .clint_data_o          (clint_data_o),
-        .clint_csr_mtvec_o     (clint_csr_mtvec_o),
-        .clint_csr_mepc_o      (clint_csr_mepc_o),
-        .clint_csr_mstatus_o   (clint_csr_mstatus_o),
-        .clint_csr_mie_o       (clint_csr_mie_o),
+        .clint_ext_int_req_i   (clint_ext_int_req),
+        .clint_timer_irq_i     (1'b0),
+        .clint_soft_irq_i      (1'b0),
+        .clint_timer_irq_vec_o (clint_timer_irq),
+        .clint_soft_irq_vec_o  (clint_soft_irq),
+        .S_CLINT_AXI_ACLK      (OM1_AXI_ACLK),
+        .S_CLINT_AXI_ARESETN   (OM1_AXI_ARESETN),
+        .S_CLINT_AXI_AWID      (OM1_AXI_AWID),
+        .S_CLINT_AXI_AWADDR    (OM1_AXI_AWADDR[
+                                    `CLINT_AXI_ADDR_WIDTH-1:0]),
+        .S_CLINT_AXI_AWLEN     (OM1_AXI_AWLEN),
+        .S_CLINT_AXI_AWSIZE    (OM1_AXI_AWSIZE),
+        .S_CLINT_AXI_AWBURST   (OM1_AXI_AWBURST),
+        .S_CLINT_AXI_AWLOCK    (OM1_AXI_AWLOCK),
+        .S_CLINT_AXI_AWCACHE   (OM1_AXI_AWCACHE),
+        .S_CLINT_AXI_AWPROT    (OM1_AXI_AWPROT),
+        .S_CLINT_AXI_AWQOS     (OM1_AXI_AWQOS),
+        .S_CLINT_AXI_AWVALID   (OM1_AXI_AWVALID),
+        .S_CLINT_AXI_AWREADY   (OM1_AXI_AWREADY),
+        .S_CLINT_AXI_WDATA     (OM1_AXI_WDATA),
+        .S_CLINT_AXI_WSTRB     (OM1_AXI_WSTRB),
+        .S_CLINT_AXI_WLAST     (OM1_AXI_WLAST),
+        .S_CLINT_AXI_WVALID    (OM1_AXI_WVALID),
+        .S_CLINT_AXI_WREADY    (OM1_AXI_WREADY),
+        .S_CLINT_AXI_BID       (OM1_AXI_BID),
+        .S_CLINT_AXI_BRESP     (OM1_AXI_BRESP),
+        .S_CLINT_AXI_BVALID    (OM1_AXI_BVALID),
+        .S_CLINT_AXI_BREADY    (OM1_AXI_BREADY),
+        .S_CLINT_AXI_ARID      (OM1_AXI_ARID),
+        .S_CLINT_AXI_ARADDR    (OM1_AXI_ARADDR[
+                                    `CLINT_AXI_ADDR_WIDTH-1:0]),
+        .S_CLINT_AXI_ARLEN     (OM1_AXI_ARLEN),
+        .S_CLINT_AXI_ARSIZE    (OM1_AXI_ARSIZE),
+        .S_CLINT_AXI_ARBURST   (OM1_AXI_ARBURST),
+        .S_CLINT_AXI_ARLOCK    (OM1_AXI_ARLOCK),
+        .S_CLINT_AXI_ARCACHE   (OM1_AXI_ARCACHE),
+        .S_CLINT_AXI_ARPROT    (OM1_AXI_ARPROT),
+        .S_CLINT_AXI_ARQOS     (OM1_AXI_ARQOS),
+        .S_CLINT_AXI_ARVALID   (OM1_AXI_ARVALID),
+        .S_CLINT_AXI_ARREADY   (OM1_AXI_ARREADY),
+        .S_CLINT_AXI_RID       (OM1_AXI_RID),
+        .S_CLINT_AXI_RDATA     (OM1_AXI_RDATA),
+        .S_CLINT_AXI_RRESP     (OM1_AXI_RRESP),
+        .S_CLINT_AXI_RLAST     (OM1_AXI_RLAST),
+        .S_CLINT_AXI_RVALID    (OM1_AXI_RVALID),
+        .S_CLINT_AXI_RREADY    (OM1_AXI_RREADY),
 
         // M0_AXI_* carries native AXI4-Full instruction reads.
         .M0_AXI_ARID   (C0_I_AXI_ARID),
@@ -746,9 +756,6 @@ module alkaid_soc_top #(
             assign C0_D_AXI_RVALID = M1_AXI_RVALID;
             assign M1_AXI_RREADY = C0_D_AXI_RREADY;
         end else if (HART_COUNT == 2) begin : gen_dual_hart_fabric
-            localparam logic [`BUS_ADDR_WIDTH-1:0] ITCM_BASE_ADDR_L =
-                `ITCM_BASE_ADDR;
-
             wire [`BUS_ID_WIDTH-1:0] C1_I_AXI_ARID;
             wire [`BUS_ADDR_WIDTH-1:0] C1_I_AXI_ARADDR;
             wire [7:0] C1_I_AXI_ARLEN;
@@ -815,6 +822,17 @@ module alkaid_soc_top #(
                 .ENABLE_LSU_HOT_CACHE(ENABLE_LSU_HOT_CACHE),
                 .LSU_HOT_CACHE_DEPTH(LSU_HOT_CACHE_DEPTH),
                 .LSU_HOT_CACHE_WAYS(LSU_HOT_CACHE_WAYS),
+                .ENABLE_L1_ICACHE(ENABLE_DUAL_PRIVATE_ICACHE),
+                .L1_ICACHE_ENTRIES(DUAL_PRIVATE_ICACHE_ENTRIES),
+                .L1_ICACHE_WAYS(DUAL_PRIVATE_ICACHE_WAYS),
+                .L1_ICACHE_OUTSTANDING_DEPTH(
+                    DUAL_PRIVATE_ICACHE_OUTSTANDING_DEPTH),
+                .L1_ICACHE_PREFETCH(ICACHE_PREFETCH),
+                .ENABLE_L1_DCACHE(ENABLE_DUAL_PRIVATE_DCACHE),
+                .L1_DCACHE_ENTRIES(DUAL_PRIVATE_DCACHE_ENTRIES),
+                .L1_DCACHE_WAYS(DUAL_PRIVATE_DCACHE_WAYS),
+                .L1_DCACHE_OUTSTANDING_DEPTH(
+                    DUAL_PRIVATE_DCACHE_OUTSTANDING_DEPTH),
                 .ENABLE_BPU_LEGACY(USE_LEGACY_BPU),
                 .BPU_BHT_ENTRIES(BPU_BHT_ENTRIES),
                 .ENABLE_BPU_LOOP_PRED(ENABLE_BPU_LOOP_PRED),
@@ -907,129 +925,28 @@ module alkaid_soc_top #(
             wire [1:0] core_i_rready =
                 {C1_I_AXI_RREADY, C0_I_AXI_RREADY};
 
-            wire [1:0][`BUS_ID_WIDTH-1:0] cached_i_arid;
-            wire [1:0][`BUS_ADDR_WIDTH-1:0] cached_i_araddr;
-            wire [1:0][7:0] cached_i_arlen;
-            wire [1:0][2:0] cached_i_arsize;
-            wire [1:0][1:0] cached_i_arburst;
-            wire [1:0] cached_i_arlock;
-            wire [1:0][3:0] cached_i_arcache;
-            wire [1:0][2:0] cached_i_arprot;
-            wire [1:0][3:0] cached_i_arqos;
-            wire [1:0] cached_i_arvalid;
-            wire [1:0] cached_i_arready;
-            wire [1:0][`BUS_ID_WIDTH-1:0] cached_i_rid;
-            wire [1:0][`BUS_DATA_WIDTH-1:0] cached_i_rdata;
-            wire [1:0][1:0] cached_i_rresp;
-            wire [1:0] cached_i_rlast;
-            wire [1:0] cached_i_rvalid;
-            wire [1:0] cached_i_rready;
-
-            wire private_icache_invalidate =
-                M1_AXI_AWVALID && M1_AXI_AWREADY &&
-                (M1_AXI_AWADDR[`BUS_ADDR_WIDTH-1:`ITCM_ADDR_WIDTH] ==
-                 ITCM_BASE_ADDR_L[`BUS_ADDR_WIDTH-1:`ITCM_ADDR_WIDTH]);
-
-            for (genvar ihart = 0; ihart < 2; ihart++) begin : gen_private_icache
-                axi_lite_cache #(
-                    .ENABLE_CACHE(ENABLE_DUAL_PRIVATE_ICACHE),
-                    .READ_ONLY(1'b1),
-                    .CACHE_WAYS(DUAL_PRIVATE_ICACHE_WAYS),
-                    .CACHE_ENTRIES(DUAL_PRIVATE_ICACHE_ENTRIES),
-                    .READ_OUTSTANDING_DEPTH(
-                        DUAL_PRIVATE_ICACHE_OUTSTANDING_DEPTH),
-                    .ENABLE_READ_PREFETCH(ICACHE_PREFETCH),
-                    .C_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
-                    .C_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH),
-                    .C_AXI_ID_WIDTH(`BUS_ID_WIDTH),
-                    .CACHE_ADDR_WIDTH(`ITCM_ADDR_WIDTH),
-                    .CACHE_BASE_ADDR(`ITCM_BASE_ADDR)
-                ) u_private_icache (
-                    .clk(clk), .rst_n(rst_n),
-                    .invalidate_i(private_icache_invalidate),
-                    .snoop_invalidate_valid_i(1'b0),
-                    .snoop_invalidate_addr_i('0),
-                    .S_AXI_AWID('0), .S_AXI_AWADDR('0),
-                    .S_AXI_AWLEN('0), .S_AXI_AWSIZE('0),
-                    .S_AXI_AWBURST('0), .S_AXI_AWLOCK(1'b0),
-                    .S_AXI_AWCACHE('0), .S_AXI_AWPROT('0),
-                    .S_AXI_AWQOS('0), .S_AXI_AWATOP('0),
-                    .S_AXI_AWVALID(1'b0),
-                    .S_AXI_AWREADY(), .S_AXI_WDATA('0),
-                    .S_AXI_WSTRB('0), .S_AXI_WLAST(1'b1),
-                    .S_AXI_WVALID(1'b0), .S_AXI_WREADY(),
-                    .S_AXI_BID(), .S_AXI_BRESP(), .S_AXI_BVALID(),
-                    .S_AXI_BREADY(1'b0),
-                    .S_AXI_ARID(core_i_arid[ihart]),
-                    .S_AXI_ARADDR(core_i_araddr[ihart]),
-                    .S_AXI_ARLEN(core_i_arlen[ihart]),
-                    .S_AXI_ARSIZE(core_i_arsize[ihart]),
-                    .S_AXI_ARBURST(core_i_arburst[ihart]),
-                    .S_AXI_ARLOCK(core_i_arlock[ihart]),
-                    .S_AXI_ARCACHE(core_i_arcache[ihart]),
-                    .S_AXI_ARPROT(core_i_arprot[ihart]),
-                    .S_AXI_ARQOS(core_i_arqos[ihart]),
-                    .S_AXI_ARATOP('0),
-                    .S_AXI_ARVALID(core_i_arvalid[ihart]),
-                    .S_AXI_ARREADY(core_i_arready[ihart]),
-                    .S_AXI_RID(core_i_rid[ihart]),
-                    .S_AXI_RDATA(core_i_rdata[ihart]),
-                    .S_AXI_RRESP(core_i_rresp[ihart]),
-                    .S_AXI_RLAST(core_i_rlast[ihart]),
-                    .S_AXI_RVALID(core_i_rvalid[ihart]),
-                    .S_AXI_RREADY(core_i_rready[ihart]),
-                    .M_AXI_AWID(), .M_AXI_AWADDR(), .M_AXI_AWLEN(),
-                    .M_AXI_AWSIZE(), .M_AXI_AWBURST(), .M_AXI_AWLOCK(),
-                    .M_AXI_AWCACHE(), .M_AXI_AWPROT(), .M_AXI_AWQOS(),
-                    .M_AXI_AWATOP(),
-                    .M_AXI_AWVALID(), .M_AXI_AWREADY(1'b0),
-                    .M_AXI_WDATA(), .M_AXI_WSTRB(), .M_AXI_WLAST(),
-                    .M_AXI_WVALID(), .M_AXI_WREADY(1'b0),
-                    .M_AXI_BID('0), .M_AXI_BRESP('0),
-                    .M_AXI_BVALID(1'b0), .M_AXI_BREADY(),
-                    .M_AXI_ARID(cached_i_arid[ihart]),
-                    .M_AXI_ARADDR(cached_i_araddr[ihart]),
-                    .M_AXI_ARLEN(cached_i_arlen[ihart]),
-                    .M_AXI_ARSIZE(cached_i_arsize[ihart]),
-                    .M_AXI_ARBURST(cached_i_arburst[ihart]),
-                    .M_AXI_ARLOCK(cached_i_arlock[ihart]),
-                    .M_AXI_ARCACHE(cached_i_arcache[ihart]),
-                    .M_AXI_ARPROT(cached_i_arprot[ihart]),
-                    .M_AXI_ARQOS(cached_i_arqos[ihart]),
-                    .M_AXI_ARATOP(),
-                    .M_AXI_ARVALID(cached_i_arvalid[ihart]),
-                    .M_AXI_ARREADY(cached_i_arready[ihart]),
-                    .M_AXI_RID(cached_i_rid[ihart]),
-                    .M_AXI_RDATA(cached_i_rdata[ihart]),
-                    .M_AXI_RRESP(cached_i_rresp[ihart]),
-                    .M_AXI_RLAST(cached_i_rlast[ihart]),
-                    .M_AXI_RVALID(cached_i_rvalid[ihart]),
-                    .M_AXI_RREADY(cached_i_rready[ihart])
-                );
-            end
-
             axi_dual_read_arbiter #(
                 .ID_WIDTH(`BUS_ID_WIDTH), .ADDR_WIDTH(`BUS_ADDR_WIDTH),
                 .DATA_WIDTH(`BUS_DATA_WIDTH)
             ) u_instruction_arbiter (
                 .clk(clk), .rst_n(rst_n),
-                .S_AXI_ARID(cached_i_arid),
-                .S_AXI_ARADDR(cached_i_araddr),
-                .S_AXI_ARLEN(cached_i_arlen),
-                .S_AXI_ARSIZE(cached_i_arsize),
-                .S_AXI_ARBURST(cached_i_arburst),
-                .S_AXI_ARLOCK(cached_i_arlock),
-                .S_AXI_ARCACHE(cached_i_arcache),
-                .S_AXI_ARPROT(cached_i_arprot),
-                .S_AXI_ARQOS(cached_i_arqos),
-                .S_AXI_ARVALID(cached_i_arvalid),
-                .S_AXI_ARREADY(cached_i_arready),
-                .S_AXI_RID(cached_i_rid),
-                .S_AXI_RDATA(cached_i_rdata),
-                .S_AXI_RRESP(cached_i_rresp),
-                .S_AXI_RLAST(cached_i_rlast),
-                .S_AXI_RVALID(cached_i_rvalid),
-                .S_AXI_RREADY(cached_i_rready),
+                .S_AXI_ARID(core_i_arid),
+                .S_AXI_ARADDR(core_i_araddr),
+                .S_AXI_ARLEN(core_i_arlen),
+                .S_AXI_ARSIZE(core_i_arsize),
+                .S_AXI_ARBURST(core_i_arburst),
+                .S_AXI_ARLOCK(core_i_arlock),
+                .S_AXI_ARCACHE(core_i_arcache),
+                .S_AXI_ARPROT(core_i_arprot),
+                .S_AXI_ARQOS(core_i_arqos),
+                .S_AXI_ARVALID(core_i_arvalid),
+                .S_AXI_ARREADY(core_i_arready),
+                .S_AXI_RID(core_i_rid),
+                .S_AXI_RDATA(core_i_rdata),
+                .S_AXI_RRESP(core_i_rresp),
+                .S_AXI_RLAST(core_i_rlast),
+                .S_AXI_RVALID(core_i_rvalid),
+                .S_AXI_RREADY(core_i_rready),
                 .M_AXI_ARID(M0_AXI_ARID), .M_AXI_ARADDR(M0_AXI_ARADDR),
                 .M_AXI_ARLEN(M0_AXI_ARLEN), .M_AXI_ARSIZE(M0_AXI_ARSIZE),
                 .M_AXI_ARBURST(M0_AXI_ARBURST), .M_AXI_ARLOCK(M0_AXI_ARLOCK),
@@ -1120,39 +1037,6 @@ module alkaid_soc_top #(
             wire [1:0] core_d_rready =
                 {C1_D_AXI_RREADY, C0_D_AXI_RREADY};
 
-            wire [1:0][`BUS_ID_WIDTH-1:0] l1d_awid;
-            wire [1:0][`BUS_ADDR_WIDTH-1:0] l1d_awaddr;
-            wire [1:0][7:0] l1d_awlen;
-            wire [1:0][2:0] l1d_awsize;
-            wire [1:0][1:0] l1d_awburst;
-            wire [1:0] l1d_awlock;
-            wire [1:0][3:0] l1d_awcache;
-            wire [1:0][2:0] l1d_awprot;
-            wire [1:0][3:0] l1d_awqos;
-            wire [1:0][`AMO_OP_WIDTH-1:0] l1d_awatop;
-            wire [1:0] l1d_awvalid, l1d_awready;
-            wire [1:0][`BUS_DATA_WIDTH-1:0] l1d_wdata;
-            wire [1:0][(`BUS_DATA_WIDTH/8)-1:0] l1d_wstrb;
-            wire [1:0] l1d_wlast, l1d_wvalid, l1d_wready;
-            wire [1:0][`BUS_ID_WIDTH-1:0] l1d_bid;
-            wire [1:0][1:0] l1d_bresp;
-            wire [1:0] l1d_bvalid, l1d_bready;
-            wire [1:0][`BUS_ID_WIDTH-1:0] l1d_arid;
-            wire [1:0][`BUS_ADDR_WIDTH-1:0] l1d_araddr;
-            wire [1:0][7:0] l1d_arlen;
-            wire [1:0][2:0] l1d_arsize;
-            wire [1:0][1:0] l1d_arburst;
-            wire [1:0] l1d_arlock;
-            wire [1:0][3:0] l1d_arcache;
-            wire [1:0][2:0] l1d_arprot;
-            wire [1:0][3:0] l1d_arqos;
-            wire [1:0][`AMO_OP_WIDTH-1:0] l1d_aratop;
-            wire [1:0] l1d_arvalid, l1d_arready;
-            wire [1:0][`BUS_ID_WIDTH-1:0] l1d_rid;
-            wire [1:0][`BUS_DATA_WIDTH-1:0] l1d_rdata;
-            wire [1:0][1:0] l1d_rresp;
-            wire [1:0] l1d_rlast, l1d_rvalid, l1d_rready;
-
             wire l1d_snoop_valid, l1d_snoop_owner;
             wire [`BUS_ADDR_WIDTH-1:0] l1d_snoop_addr;
             // Every core owns an independent LSU L1 directory.  A write is
@@ -1165,141 +1049,33 @@ module alkaid_soc_top #(
                 l1d_snoop_valid && (l1d_snoop_owner != 1'b1);
             assign core1_lsu_snoop_addr = l1d_snoop_addr;
 
-            for (genvar dhart = 0; dhart < 2; dhart++) begin : gen_private_dcache
-                axi_lite_cache #(
-                    .ENABLE_CACHE(ENABLE_DUAL_PRIVATE_DCACHE),
-                    .READ_ONLY(1'b0),
-                    .CACHE_WAYS(DUAL_PRIVATE_DCACHE_WAYS),
-                    .CACHE_ENTRIES(DUAL_PRIVATE_DCACHE_ENTRIES),
-                    .READ_OUTSTANDING_DEPTH(
-                        DUAL_PRIVATE_DCACHE_OUTSTANDING_DEPTH),
-                    .C_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
-                    .C_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH),
-                    .C_AXI_ID_WIDTH(`BUS_ID_WIDTH),
-                    .C_AXI_ATOP_WIDTH(`AMO_OP_WIDTH),
-                    .CACHE_ADDR_WIDTH(`DTCM_ADDR_WIDTH),
-                    .CACHE_BASE_ADDR(`DTCM_BASE_ADDR)
-                ) u_private_dcache (
-                    .clk(clk), .rst_n(rst_n), .invalidate_i(1'b0),
-                    // The local write-through L1 updates its own line when the
-                    // downstream write completes.  Only the peer L1 must
-                    // discard a copy of the line written by this hart.
-                    .snoop_invalidate_valid_i(l1d_snoop_valid &&
-                                              (l1d_snoop_owner != dhart[0])),
-                    .snoop_invalidate_addr_i(l1d_snoop_addr),
-                    .S_AXI_AWID(core_d_awid[dhart]),
-                    .S_AXI_AWADDR(core_d_awaddr[dhart]),
-                    .S_AXI_AWLEN(core_d_awlen[dhart]),
-                    .S_AXI_AWSIZE(core_d_awsize[dhart]),
-                    .S_AXI_AWBURST(core_d_awburst[dhart]),
-                    .S_AXI_AWLOCK(core_d_awlock[dhart]),
-                    .S_AXI_AWCACHE(core_d_awcache[dhart]),
-                    .S_AXI_AWPROT(core_d_awprot[dhart]),
-                    .S_AXI_AWQOS(core_d_awqos[dhart]),
-                    .S_AXI_AWATOP(core_d_awatop[dhart]),
-                    .S_AXI_AWVALID(core_d_awvalid[dhart]),
-                    .S_AXI_AWREADY(core_d_awready[dhart]),
-                    .S_AXI_WDATA(core_d_wdata[dhart]),
-                    .S_AXI_WSTRB(core_d_wstrb[dhart]),
-                    .S_AXI_WLAST(core_d_wlast[dhart]),
-                    .S_AXI_WVALID(core_d_wvalid[dhart]),
-                    .S_AXI_WREADY(core_d_wready[dhart]),
-                    .S_AXI_BID(core_d_bid[dhart]),
-                    .S_AXI_BRESP(core_d_bresp[dhart]),
-                    .S_AXI_BVALID(core_d_bvalid[dhart]),
-                    .S_AXI_BREADY(core_d_bready[dhart]),
-                    .S_AXI_ARID(core_d_arid[dhart]),
-                    .S_AXI_ARADDR(core_d_araddr[dhart]),
-                    .S_AXI_ARLEN(core_d_arlen[dhart]),
-                    .S_AXI_ARSIZE(core_d_arsize[dhart]),
-                    .S_AXI_ARBURST(core_d_arburst[dhart]),
-                    .S_AXI_ARLOCK(core_d_arlock[dhart]),
-                    .S_AXI_ARCACHE(core_d_arcache[dhart]),
-                    .S_AXI_ARPROT(core_d_arprot[dhart]),
-                    .S_AXI_ARQOS(core_d_arqos[dhart]),
-                    .S_AXI_ARATOP(core_d_aratop[dhart]),
-                    .S_AXI_ARVALID(core_d_arvalid[dhart]),
-                    .S_AXI_ARREADY(core_d_arready[dhart]),
-                    .S_AXI_RID(core_d_rid[dhart]),
-                    .S_AXI_RDATA(core_d_rdata[dhart]),
-                    .S_AXI_RRESP(core_d_rresp[dhart]),
-                    .S_AXI_RLAST(core_d_rlast[dhart]),
-                    .S_AXI_RVALID(core_d_rvalid[dhart]),
-                    .S_AXI_RREADY(core_d_rready[dhart]),
-                    .M_AXI_AWID(l1d_awid[dhart]),
-                    .M_AXI_AWADDR(l1d_awaddr[dhart]),
-                    .M_AXI_AWLEN(l1d_awlen[dhart]),
-                    .M_AXI_AWSIZE(l1d_awsize[dhart]),
-                    .M_AXI_AWBURST(l1d_awburst[dhart]),
-                    .M_AXI_AWLOCK(l1d_awlock[dhart]),
-                    .M_AXI_AWCACHE(l1d_awcache[dhart]),
-                    .M_AXI_AWPROT(l1d_awprot[dhart]),
-                    .M_AXI_AWQOS(l1d_awqos[dhart]),
-                    .M_AXI_AWATOP(l1d_awatop[dhart]),
-                    .M_AXI_AWVALID(l1d_awvalid[dhart]),
-                    .M_AXI_AWREADY(l1d_awready[dhart]),
-                    .M_AXI_WDATA(l1d_wdata[dhart]),
-                    .M_AXI_WSTRB(l1d_wstrb[dhart]),
-                    .M_AXI_WLAST(l1d_wlast[dhart]),
-                    .M_AXI_WVALID(l1d_wvalid[dhart]),
-                    .M_AXI_WREADY(l1d_wready[dhart]),
-                    .M_AXI_BID(l1d_bid[dhart]),
-                    .M_AXI_BRESP(l1d_bresp[dhart]),
-                    .M_AXI_BVALID(l1d_bvalid[dhart]),
-                    .M_AXI_BREADY(l1d_bready[dhart]),
-                    .M_AXI_ARID(l1d_arid[dhart]),
-                    .M_AXI_ARADDR(l1d_araddr[dhart]),
-                    .M_AXI_ARLEN(l1d_arlen[dhart]),
-                    .M_AXI_ARSIZE(l1d_arsize[dhart]),
-                    .M_AXI_ARBURST(l1d_arburst[dhart]),
-                    .M_AXI_ARLOCK(l1d_arlock[dhart]),
-                    .M_AXI_ARCACHE(l1d_arcache[dhart]),
-                    .M_AXI_ARPROT(l1d_arprot[dhart]),
-                    .M_AXI_ARQOS(l1d_arqos[dhart]),
-                    .M_AXI_ARATOP(l1d_aratop[dhart]),
-                    .M_AXI_ARVALID(l1d_arvalid[dhart]),
-                    .M_AXI_ARREADY(l1d_arready[dhart]),
-                    .M_AXI_RID(l1d_rid[dhart]),
-                    .M_AXI_RDATA(l1d_rdata[dhart]),
-                    .M_AXI_RRESP(l1d_rresp[dhart]),
-                    .M_AXI_RLAST(l1d_rlast[dhart]),
-                    .M_AXI_RVALID(l1d_rvalid[dhart]),
-                    .M_AXI_RREADY(l1d_rready[dhart])
-                );
-            end
-
-            wire [1:0] d_awready, d_wready, d_bvalid, d_arready;
-            wire [1:0] d_rlast, d_rvalid;
-            wire [1:0][`BUS_ID_WIDTH-1:0] d_bid, d_rid;
-            wire [1:0][1:0] d_bresp, d_rresp;
-            wire [1:0][`BUS_DATA_WIDTH-1:0] d_rdata;
             axi_dual_coherency_manager #(
                 .ID_WIDTH(`BUS_ID_WIDTH), .ADDR_WIDTH(`BUS_ADDR_WIDTH),
                 .DATA_WIDTH(`BUS_DATA_WIDTH)
             ) u_coherency_manager (
                 .clk(clk), .rst_n(rst_n),
-                .S_AXI_AWID(l1d_awid), .S_AXI_AWADDR(l1d_awaddr),
-                .S_AXI_AWLEN(l1d_awlen), .S_AXI_AWSIZE(l1d_awsize),
-                .S_AXI_AWBURST(l1d_awburst), .S_AXI_AWLOCK(l1d_awlock),
-                .S_AXI_AWCACHE(l1d_awcache), .S_AXI_AWPROT(l1d_awprot),
-                .S_AXI_AWQOS(l1d_awqos), .S_AXI_AWATOP(l1d_awatop),
-                .S_AXI_AWVALID(l1d_awvalid),
-                .S_AXI_AWREADY(d_awready),
-                .S_AXI_WDATA(l1d_wdata), .S_AXI_WSTRB(l1d_wstrb),
-                .S_AXI_WLAST(l1d_wlast), .S_AXI_WVALID(l1d_wvalid),
-                .S_AXI_WREADY(d_wready), .S_AXI_BID(d_bid),
-                .S_AXI_BRESP(d_bresp), .S_AXI_BVALID(d_bvalid),
-                .S_AXI_BREADY(l1d_bready),
-                .S_AXI_ARID(l1d_arid), .S_AXI_ARADDR(l1d_araddr),
-                .S_AXI_ARLEN(l1d_arlen), .S_AXI_ARSIZE(l1d_arsize),
-                .S_AXI_ARBURST(l1d_arburst), .S_AXI_ARLOCK(l1d_arlock),
-                .S_AXI_ARCACHE(l1d_arcache), .S_AXI_ARPROT(l1d_arprot),
-                .S_AXI_ARQOS(l1d_arqos), .S_AXI_ARATOP(l1d_aratop),
-                .S_AXI_ARVALID(l1d_arvalid),
-                .S_AXI_ARREADY(d_arready), .S_AXI_RID(d_rid),
-                .S_AXI_RDATA(d_rdata), .S_AXI_RRESP(d_rresp),
-                .S_AXI_RLAST(d_rlast), .S_AXI_RVALID(d_rvalid),
-                .S_AXI_RREADY(l1d_rready),
+                .S_AXI_AWID(core_d_awid), .S_AXI_AWADDR(core_d_awaddr),
+                .S_AXI_AWLEN(core_d_awlen), .S_AXI_AWSIZE(core_d_awsize),
+                .S_AXI_AWBURST(core_d_awburst), .S_AXI_AWLOCK(core_d_awlock),
+                .S_AXI_AWCACHE(core_d_awcache), .S_AXI_AWPROT(core_d_awprot),
+                .S_AXI_AWQOS(core_d_awqos), .S_AXI_AWATOP(core_d_awatop),
+                .S_AXI_AWVALID(core_d_awvalid),
+                .S_AXI_AWREADY(core_d_awready),
+                .S_AXI_WDATA(core_d_wdata), .S_AXI_WSTRB(core_d_wstrb),
+                .S_AXI_WLAST(core_d_wlast), .S_AXI_WVALID(core_d_wvalid),
+                .S_AXI_WREADY(core_d_wready), .S_AXI_BID(core_d_bid),
+                .S_AXI_BRESP(core_d_bresp), .S_AXI_BVALID(core_d_bvalid),
+                .S_AXI_BREADY(core_d_bready),
+                .S_AXI_ARID(core_d_arid), .S_AXI_ARADDR(core_d_araddr),
+                .S_AXI_ARLEN(core_d_arlen), .S_AXI_ARSIZE(core_d_arsize),
+                .S_AXI_ARBURST(core_d_arburst), .S_AXI_ARLOCK(core_d_arlock),
+                .S_AXI_ARCACHE(core_d_arcache), .S_AXI_ARPROT(core_d_arprot),
+                .S_AXI_ARQOS(core_d_arqos), .S_AXI_ARATOP(core_d_aratop),
+                .S_AXI_ARVALID(core_d_arvalid),
+                .S_AXI_ARREADY(core_d_arready), .S_AXI_RID(core_d_rid),
+                .S_AXI_RDATA(core_d_rdata), .S_AXI_RRESP(core_d_rresp),
+                .S_AXI_RLAST(core_d_rlast), .S_AXI_RVALID(core_d_rvalid),
+                .S_AXI_RREADY(core_d_rready),
                 .SNOOP_INVALIDATE_VALID(l1d_snoop_valid),
                 .SNOOP_INVALIDATE_OWNER(l1d_snoop_owner),
                 .SNOOP_INVALIDATE_ADDR(l1d_snoop_addr),
@@ -1323,18 +1099,6 @@ module alkaid_soc_top #(
                 .M_AXI_RLAST(M1_AXI_RLAST), .M_AXI_RVALID(M1_AXI_RVALID),
                 .M_AXI_RREADY(M1_AXI_RREADY)
             );
-            assign l1d_awready = d_awready;
-            assign l1d_wready = d_wready;
-            assign l1d_bid = d_bid;
-            assign l1d_bresp = d_bresp;
-            assign l1d_bvalid = d_bvalid;
-            assign l1d_arready = d_arready;
-            assign l1d_rid = d_rid;
-            assign l1d_rdata = d_rdata;
-            assign l1d_rresp = d_rresp;
-            assign l1d_rlast = d_rlast;
-            assign l1d_rvalid = d_rvalid;
-
             assign C0_D_AXI_AWREADY = core_d_awready[0];
             assign C1_D_AXI_AWREADY = core_d_awready[1];
             assign C0_D_AXI_WREADY = core_d_wready[0];
@@ -1362,91 +1126,7 @@ module alkaid_soc_top #(
         end
     endgenerate
 
-    // CLINT 同时处理异常、软件/定时中断和其 AXI-Lite 配置寄存器
-    clint #(
-        .PIPELINE_STAGES(PIPELINE_STAGES),
-        .HART_COUNT     (HART_COUNT),
-        .HART_INDEX     (0),
-        .MMIO_OWNER     (1'b1)
-    ) u_clint (
-        .clk               (clk),
-        .rst_n             (rst_n),
-        .inst_addr_i       (clint_inst_addr_o),
-        .inst_data_i       (clint_inst_data_o),
-        .inst_valid_i      (clint_inst_valid_o),
-        .inst_len_2_i      (clint_inst_len_2_o),
-        .jump_flag_i       (clint_jump_flag_o),
-        .jump_addr_i       (clint_jump_addr_o),
-        .bjp_req_i         (clint_bjp_req_o),
-        .stall_flag_i      (clint_stall_flag_o),
-        .atom_opt_busy_i   (clint_atom_opt_busy_o),
-        .sys_op_ecall_i    (clint_sys_op_ecall_o),
-        .sys_op_ebreak_i   (clint_sys_op_ebreak_o),
-        .sys_op_mret_i     (clint_sys_op_mret_o),
-        .illegal_inst_i    (clint_illegal_inst_o),
-        .misaligned_load_i (clint_misaligned_load_o),
-        .misaligned_store_i(clint_misaligned_store_o),
-        .misaligned_fetch_i(clint_misaligned_fetch_o),
-        .exu_stall_i       (clint_exu_stall_o),
-        .data_i            (clint_data_o),
-        .csr_mtvec         (clint_csr_mtvec_o),
-        .csr_mepc          (clint_csr_mepc_o),
-        .csr_mstatus       (clint_csr_mstatus_o),
-        .csr_mie           (clint_csr_mie_o),
-        .we_o              (clint_we_i),
-        .waddr_o           (clint_waddr_i),
-        .raddr_o           (clint_raddr_i),
-        .data_o            (clint_data_i),
-        .int_addr_o        (clint_int_addr_i),
-        .int_jump_o        (clint_int_jump_i),
-        .int_assert_o      (clint_int_assert_i),
-        .ext_int_req_i     (clint_ext_int_req),
-        .timer_irq_i       (1'b0),
-        .soft_irq_i        (1'b0),
-        .timer_irq_vec_o   (clint_timer_irq),
-        .soft_irq_vec_o    (clint_soft_irq),
-        .S_AXI_ACLK        (OM1_AXI_ACLK),
-        .S_AXI_ARESETN     (OM1_AXI_ARESETN),
-        .S_AXI_AWID        (OM1_AXI_AWID),
-        .S_AXI_AWADDR      (OM1_AXI_AWADDR[`CLINT_AXI_ADDR_WIDTH-1:0]),
-        .S_AXI_AWLEN       (OM1_AXI_AWLEN),
-        .S_AXI_AWSIZE      (OM1_AXI_AWSIZE),
-        .S_AXI_AWBURST     (OM1_AXI_AWBURST),
-        .S_AXI_AWLOCK      (OM1_AXI_AWLOCK),
-        .S_AXI_AWCACHE     (OM1_AXI_AWCACHE),
-        .S_AXI_AWPROT      (OM1_AXI_AWPROT),
-        .S_AXI_AWQOS       (OM1_AXI_AWQOS),
-        .S_AXI_AWVALID     (OM1_AXI_AWVALID),
-        .S_AXI_AWREADY     (OM1_AXI_AWREADY),
-        .S_AXI_WDATA       (OM1_AXI_WDATA),
-        .S_AXI_WSTRB       (OM1_AXI_WSTRB),
-        .S_AXI_WLAST       (OM1_AXI_WLAST),
-        .S_AXI_WVALID      (OM1_AXI_WVALID),
-        .S_AXI_WREADY      (OM1_AXI_WREADY),
-        .S_AXI_BID         (OM1_AXI_BID),
-        .S_AXI_BRESP       (OM1_AXI_BRESP),
-        .S_AXI_BVALID      (OM1_AXI_BVALID),
-        .S_AXI_BREADY      (OM1_AXI_BREADY),
-        .S_AXI_ARID        (OM1_AXI_ARID),
-        .S_AXI_ARADDR      (OM1_AXI_ARADDR[`CLINT_AXI_ADDR_WIDTH-1:0]),
-        .S_AXI_ARLEN       (OM1_AXI_ARLEN),
-        .S_AXI_ARSIZE      (OM1_AXI_ARSIZE),
-        .S_AXI_ARBURST     (OM1_AXI_ARBURST),
-        .S_AXI_ARLOCK      (OM1_AXI_ARLOCK),
-        .S_AXI_ARCACHE     (OM1_AXI_ARCACHE),
-        .S_AXI_ARPROT      (OM1_AXI_ARPROT),
-        .S_AXI_ARQOS       (OM1_AXI_ARQOS),
-        .S_AXI_ARVALID     (OM1_AXI_ARVALID),
-        .S_AXI_ARREADY     (OM1_AXI_ARREADY),
-        .S_AXI_RID         (OM1_AXI_RID),
-        .S_AXI_RDATA       (OM1_AXI_RDATA),
-        .S_AXI_RRESP       (OM1_AXI_RRESP),
-        .S_AXI_RLAST       (OM1_AXI_RLAST),
-        .S_AXI_RVALID      (OM1_AXI_RVALID),
-        .S_AXI_RREADY      (OM1_AXI_RREADY)
-    );
-
-    // PLIC 汇聚外设中断，优先级寄存器通过独立 AXI-Lite 从端访问
+    // PLIC 汇聚外设中断，优先级寄存器通过独立 AXI4-Full 从端访问。
     plic_top #(
         .C_S_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
         .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
@@ -1495,7 +1175,7 @@ module alkaid_soc_top #(
         .irq_valid    (clint_ext_int_req)
     );
 
-    // u_axi2apb 将互连提供的 AXI-Lite 读写请求转换为 APB 两拍访问，并把外设响应返回互连
+    // u_axi2apb 将互连提供的 AXI4-Full 读写请求转换为 APB 访问。
     axi2apb #(
         .C_S_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
         .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
@@ -1647,7 +1327,7 @@ module alkaid_soc_top #(
     assign gpio0_dir_o = ~gpio0_dir;
     assign gpio1_dir_o = ~gpio1_dir;
 
-    // u_axi_interconnect 对 M0/M1 请求进行地址选择和仲裁，并在参数启用时插入核外缓存或乒乓缓冲
+    // u_axi_interconnect 对 M0/M1 请求进行地址选择和仲裁，并可插入互连乒乓级。
     axi_interconnect #(
         .C_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
         .C_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
@@ -1655,16 +1335,15 @@ module alkaid_soc_top #(
         .M0_AXI_PINGPONG_STAGES(M0_AXI_PINGPONG_STAGES),
         .M1_AXI_PINGPONG_STAGES(M1_AXI_PINGPONG_STAGES),
         .M0_AXI_PINGPONG_FALL_THROUGH(M0_AXI_PINGPONG_FALL_THROUGH),
-        // Dual-hart mode caches each instruction stream before the shared
-        // miss arbiter.  Do not add a redundant serialized cache afterwards.
-        .ENABLE_ICACHE          (ENABLE_ICACHE && (HART_COUNT == 1)),
+        // All private L1 caches now live inside core_top.  The SoC-level
+        // interconnect remains an uncached boundary suitable for a future
+        // shared L2 implementation.
+        .ENABLE_ICACHE          (1'b0),
         .ICACHE_ENTRIES         (ICACHE_ENTRIES),
         .ICACHE_WAYS            (ICACHE_WAYS),
         .ICACHE_OUTSTANDING_DEPTH(ICACHE_OUTSTANDING_DEPTH),
         .ICACHE_PREFETCH        (ICACHE_PREFETCH),
-        // Dual-hart mode owns two coherent L1 D-caches before the manager;
-        // the post-manager position is reserved for a future shared L2.
-        .ENABLE_DCACHE          (ENABLE_DCACHE && (HART_COUNT == 1)),
+        .ENABLE_DCACHE          (1'b0),
         .DCACHE_ENTRIES         (DCACHE_ENTRIES),
         .DCACHE_WAYS            (DCACHE_WAYS),
         .DCACHE_OUTSTANDING_DEPTH(DCACHE_OUTSTANDING_DEPTH)
@@ -1934,7 +1613,7 @@ module alkaid_soc_top #(
         .OM2_AXI_RVALID (OM2_AXI_RVALID),
         .OM2_AXI_RREADY (OM2_AXI_RREADY),
 
-    // 此片上系统变体没有调试模块 AXI-Lite 从端，所有调试从端到主端的输入都绑定为确定且不接收的值
+    // 此片上系统变体没有调试模块 AXI4-Full 从端，所有调试通道输入均绑定为不接收值。
     // 互连地址译码不能留下 Z 或 X，也不能接收指向无法返回响应的调试窗口 AR 请求
         .DM_AXI_AWID   (),
         .DM_AXI_AWADDR (),

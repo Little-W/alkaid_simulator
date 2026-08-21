@@ -53,8 +53,8 @@ module tb_top ();
     wire    [   63:0] cycle = {csr_cycleh, csr_cycle};
     wire    [  10:0] irq_sources = alkaid_soc_top_0.u_plic.irq_sources;
     wire              irq_valid = alkaid_soc_top_0.u_plic.irq_valid;
-    wire              swi = alkaid_soc_top_0.u_clint.soft_irq;
-    wire              timer_irq = alkaid_soc_top_0.u_clint.timer_irq;
+    wire              swi = alkaid_soc_top_0.u_core.u_clint.soft_irq;
+    wire              timer_irq = alkaid_soc_top_0.u_core.u_clint.timer_irq;
 
     integer           r;
     reg     [8*300:1] testcase;
