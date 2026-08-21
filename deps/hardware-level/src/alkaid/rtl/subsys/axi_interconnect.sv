@@ -1231,14 +1231,24 @@ module axi_interconnect #(
     reg [RDATA_FIFO_ADDR_WIDTH-1:0] m0_rdata_wr_ptr;
     reg [RDATA_FIFO_ADDR_WIDTH-1:0] m0_rdata_rd_ptr;
     reg [RDATA_FIFO_ADDR_WIDTH:0]   m0_rdata_count;
+    // This is response-routing ownership, not data payload state.  Register
+    // it beside the FIFO counters so the M1 response mux does not repeatedly
+    // compare the M0 FIFO and outstanding-read counters across the fabric.
+    reg                             m0_rdata_all_cached_q;
 
     wire m0_rdata_empty = (m0_rdata_count == 0);
     wire m0_rdata_full  = (m0_rdata_count == RDATA_FIFO_FULL_COUNT);
-    wire m0_rdata_all_cached = ({1'b0, m0_rdata_count} == m0_imem_r_outstanding_cnt);
+    wire m0_rdata_all_cached = m0_rdata_all_cached_q;
 
     wire m0_rdata_push = IMEM_AXI_RVALID && m0_select_imem_r &&
                          ((!m0_fabric_axi_rready) || (m0_rdata_count > 0));
     wire m0_rdata_pop = !m0_rdata_empty && m0_fabric_axi_rready;
+    wire [RDATA_FIFO_ADDR_WIDTH:0] m0_rdata_count_nxt =
+        (m0_rdata_push && m0_rdata_pop) ? m0_rdata_count :
+        (m0_rdata_push && !m0_rdata_full) ? (m0_rdata_count + 1'b1) :
+        m0_rdata_pop ? (m0_rdata_count - 1'b1) : m0_rdata_count;
+    wire m0_rdata_all_cached_nxt =
+        ({1'b0, m0_rdata_count_nxt} == m0_imem_r_outstanding_cnt_nxt);
 
     integer fifo_i;
     // FIFO 同拍推入和取出时两个指针前移，保持连续取指返回吞吐
@@ -1247,6 +1257,7 @@ module axi_interconnect #(
             m0_rdata_wr_ptr <= '0;
             m0_rdata_rd_ptr <= '0;
             m0_rdata_count  <= '0;
+            m0_rdata_all_cached_q <= 1'b1;
             for (fifo_i = 0; fifo_i < RDATA_FIFO_DEPTH; fifo_i = fifo_i + 1) begin
                 m0_rdata_rdata[fifo_i] <= '0;
                 m0_rdata_rresp[fifo_i] <= '0;
@@ -1254,6 +1265,7 @@ module axi_interconnect #(
                 m0_rdata_rlast[fifo_i] <= 1'b0;
             end
         end else begin
+            m0_rdata_all_cached_q <= m0_rdata_all_cached_nxt;
             if (m0_rdata_push && m0_rdata_pop) begin
                 m0_rdata_rdata[m0_rdata_wr_ptr] <= IMEM_AXI_RDATA;
                 m0_rdata_rresp[m0_rdata_wr_ptr] <= IMEM_AXI_RRESP;
