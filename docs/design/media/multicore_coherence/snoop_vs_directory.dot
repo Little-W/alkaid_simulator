@@ -1,0 +1,94 @@
+digraph snoop_vs_directory {
+  graph [
+    rankdir=TB,
+    newrank=true,
+    bgcolor="white",
+    pad="0.3",
+    nodesep="0.42",
+    ranksep="0.55",
+    compound=true,
+    splines=polyline,
+    fontname="Noto Sans CJK SC",
+    fontsize=25,
+    label="监听式与目录式一致性结构对比",
+    labelloc=t
+  ];
+
+  node [
+    shape=box,
+    style="rounded,filled",
+    color="#334155",
+    fillcolor="#FFFFFF",
+    fontname="Noto Sans CJK SC",
+    fontsize=19,
+    penwidth=1.8,
+    margin="0.16,0.11"
+  ];
+
+  edge [
+    fontname="Noto Sans CJK SC",
+    fontsize=16,
+    color="#475569",
+    fontcolor="#334155",
+    penwidth=2,
+    arrowsize=0.85
+  ];
+
+  subgraph cluster_snoop {
+    label="监听式：请求广播给全部私有Cache";
+    color="#2563EB";
+    fillcolor="#EFF6FF";
+    style="rounded,filled";
+    penwidth=2.4;
+    fontname="Noto Sans CJK SC";
+    fontsize=21;
+
+    sr [label="请求方\nL1 Cache", fillcolor="#DBEAFE"];
+    bus [label="共享监听控制\n广播地址", fillcolor="#BFDBFE", color="#1D4ED8"];
+    s0 [label="L1 Cache 0\n标签查询"];
+    s1 [label="L1 Cache 1\n标签查询"];
+    sn [label="L1 Cache N\n标签查询"];
+    sm [label="共享存储"];
+    st [shape=note, label="优点：控制直观\n限制：每个请求占用全部监听端口", fillcolor="#F8FAFC", fontsize=17];
+
+    sr -> bus [label="一致性请求"];
+    bus -> s0 [label="广播", color="#DC2626", fontcolor="#B91C1C"];
+    bus -> s1 [label="广播", color="#DC2626", fontcolor="#B91C1C"];
+    bus -> sn [label="广播", color="#DC2626", fontcolor="#B91C1C"];
+    bus -> sm [label="未命中时访问"];
+    s0 -> bus [label="响应", style=dashed];
+    s1 -> bus [label="响应", style=dashed];
+    sn -> bus [label="响应", style=dashed];
+    sm -> st [style=invis];
+  }
+
+  subgraph cluster_dir {
+    label="目录式：只请求可能持有副本的Cache";
+    color="#059669";
+    fillcolor="#ECFDF5";
+    style="rounded,filled";
+    penwidth=2.4;
+    fontname="Noto Sans CJK SC";
+    fontsize=21;
+
+    dr [label="请求方\nL1 Cache", fillcolor="#D1FAE5"];
+    home [label="Home / 目录\n状态 + 共享者集合", fillcolor="#A7F3D0", color="#047857"];
+    d0 [label="L1 Cache 0\n无副本", fillcolor="#F8FAFC"];
+    d1 [label="L1 Cache 1\n持有副本", fillcolor="#FFFFFF"];
+    dn [label="L1 Cache N\n无副本", fillcolor="#F8FAFC"];
+    dm [label="共享存储"];
+    dt [shape=note, label="优点：减少广播\n代价：目录存储、查询与溢出处理", fillcolor="#F8FAFC", fontsize=17];
+
+    dr -> home [label="一致性请求"];
+    home -> d1 [label="定向监听", color="#DC2626", fontcolor="#B91C1C"];
+    home -> dm [label="需要时访问"];
+    d1 -> home [label="响应 / 数据", style=dashed];
+    home -> d0 [style=dotted, arrowhead=none, label="不发送", color="#94A3B8", fontcolor="#64748B"];
+    home -> dn [style=dotted, arrowhead=none, label="不发送", color="#94A3B8", fontcolor="#64748B"];
+    dm -> dt [style=invis];
+  }
+
+  { rank=same; sr; dr; }
+  { rank=same; bus; home; }
+  { rank=same; sm; dm; }
+}

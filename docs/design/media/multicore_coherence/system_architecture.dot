@@ -1,0 +1,119 @@
+digraph multicore_architecture {
+  graph [
+    rankdir=TB,
+    newrank=true,
+    bgcolor="white",
+    pad="0.28",
+    nodesep="0.52",
+    ranksep="0.72",
+    splines=polyline,
+    fontname="Noto Sans CJK SC",
+    fontsize=24,
+    label="双hart私有L1与共享一致性边界",
+    labelloc=t,
+    labeljust=c
+  ];
+
+  node [
+    shape=box,
+    style="rounded,filled",
+    color="#334155",
+    fillcolor="#F8FAFC",
+    fontname="Noto Sans CJK SC",
+    fontsize=20,
+    fontcolor="#0F172A",
+    penwidth=1.8,
+    margin="0.18,0.12"
+  ];
+
+  edge [
+    color="#475569",
+    fontname="Noto Sans CJK SC",
+    fontsize=17,
+    fontcolor="#334155",
+    penwidth=1.8,
+    arrowsize=0.85
+  ];
+
+  subgraph cluster_hart0 {
+    label="hart 0（私有）";
+    color="#3B82F6";
+    fillcolor="#EFF6FF";
+    style="rounded,filled";
+    penwidth=2.2;
+    fontname="Noto Sans CJK SC";
+    fontsize=21;
+
+    cpu0 [label="CPU流水线\nGPR / CSR / LSU", fillcolor="#DBEAFE"];
+    ic0 [label="私有ICache", fillcolor="#FFFFFF"];
+    l00 [label="LSU L0 Cache", fillcolor="#FFFFFF"];
+    dc0 [label="私有DCache", fillcolor="#FFFFFF"];
+
+    cpu0 -> ic0 [label="取指"];
+    cpu0 -> l00 [label="数据访问"];
+    l00 -> dc0 [label="命中或下送"];
+  }
+
+  subgraph cluster_hart1 {
+    label="hart 1（私有）";
+    color="#8B5CF6";
+    fillcolor="#F5F3FF";
+    style="rounded,filled";
+    penwidth=2.2;
+    fontname="Noto Sans CJK SC";
+    fontsize=21;
+
+    cpu1 [label="CPU流水线\nGPR / CSR / LSU", fillcolor="#EDE9FE"];
+    ic1 [label="私有ICache", fillcolor="#FFFFFF"];
+    l01 [label="LSU L0 Cache", fillcolor="#FFFFFF"];
+    dc1 [label="私有DCache", fillcolor="#FFFFFF"];
+
+    cpu1 -> ic1 [label="取指"];
+    cpu1 -> l01 [label="数据访问"];
+    l01 -> dc1 [label="命中或下送"];
+  }
+
+  { rank=same; cpu0; cpu1; }
+  { rank=same; ic0; l00; ic1; l01; }
+  { rank=same; dc0; dc1; }
+
+  sys [
+    shape=plain,
+    label=<
+      <TABLE BORDER="0" CELLBORDER="1" CELLSPACING="0" CELLPADDING="12" COLOR="#0F766E">
+        <TR><TD BGCOLOR="#CCFBF1"><B>共享一致性与AXI4-Full控制</B></TD></TR>
+        <TR><TD ALIGN="LEFT">取指读仲裁 · 数据仲裁 · AXI ID记录</TD></TR>
+        <TR><TD ALIGN="LEFT">写穿透 · peer写失效 · 原子操作串行化</TD></TR>
+      </TABLE>
+    >
+  ];
+
+  memory [label="共享存储 / IMEM\n未来可加入共享L2", fillcolor="#DCFCE7", color="#15803D"];
+  irq [label="CLINT / PLIC\n每hart中断状态", fillcolor="#FEF3C7", color="#B45309"];
+  mmio [label="共享MMIO外设", fillcolor="#FEF3C7", color="#B45309"];
+
+  ic0 -> sys [label="AR / R", dir=both, color="#2563EB"];
+  dc0 -> sys [label="读写 / 原子", dir=both, color="#2563EB"];
+  ic1 -> sys [label="AR / R", dir=both, color="#7C3AED"];
+  dc1 -> sys [label="读写 / 原子", dir=both, color="#7C3AED"];
+
+  sys -> ic0 [label="失效", style=dashed, color="#DC2626", fontcolor="#B91C1C", constraint=false];
+  sys -> dc0 [label="失效", style=dashed, color="#DC2626", fontcolor="#B91C1C", constraint=false];
+  sys -> ic1 [label="失效", style=dashed, color="#DC2626", fontcolor="#B91C1C", constraint=false];
+  sys -> dc1 [label="失效", style=dashed, color="#DC2626", fontcolor="#B91C1C", constraint=false];
+
+  sys -> memory [label="AXI4-Full\n突发 / ID / outstanding", dir=both, color="#0F766E"];
+  sys -> irq [label="定时器 / IPI", dir=both, color="#B45309"];
+  sys -> mmio [label="设备访问", dir=both, color="#B45309"];
+
+  { rank=same; memory; irq; mmio; }
+
+  note [
+    shape=note,
+    label="边界原则：L1不共享；所有跨核写可见性与原子互斥在共享控制处完成。",
+    fillcolor="#F1F5F9",
+    color="#64748B",
+    fontsize=18
+  ];
+  memory -> note [style=invis];
+}

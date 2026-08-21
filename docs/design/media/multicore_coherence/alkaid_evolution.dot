@@ -1,0 +1,78 @@
+digraph alkaid_evolution {
+  graph [
+    rankdir=LR,
+    bgcolor="white",
+    pad="0.32",
+    nodesep="0.55",
+    ranksep="0.58",
+    splines=polyline,
+    fontname="Noto Sans CJK SC",
+    fontsize=25,
+    label="Alkaid一致性结构的分阶段演进",
+    labelloc=t
+  ];
+
+  node [
+    shape=plain,
+    fontname="Noto Sans CJK SC",
+    fontsize=19,
+    fontcolor="#0F172A"
+  ];
+
+  edge [
+    color="#0F766E",
+    penwidth=3.2,
+    arrowsize=1.0,
+    fontname="Noto Sans CJK SC",
+    fontsize=17,
+    fontcolor="#115E59"
+  ];
+
+  p1 [label=<
+    <TABLE BORDER="2" CELLBORDER="1" CELLSPACING="0" CELLPADDING="12" COLOR="#2563EB">
+      <TR><TD BGCOLOR="#DBEAFE"><B>阶段1：当前双hart</B></TD></TR>
+      <TR><TD ALIGN="LEFT">私有ICache / DCache / L0</TD></TR>
+      <TR><TD ALIGN="LEFT">L1写穿透</TD></TR>
+      <TR><TD ALIGN="LEFT">共享控制广播失效</TD></TR>
+      <TR><TD ALIGN="LEFT">共享存储保存最新值</TD></TR>
+      <TR><TD BGCOLOR="#EFF6FF"><B>重点：先保证正确性与双核利用率</B></TD></TR>
+    </TABLE>
+  >];
+
+  p2 [label=<
+    <TABLE BORDER="2" CELLBORDER="1" CELLSPACING="0" CELLPADDING="12" COLOR="#0F766E">
+      <TR><TD BGCOLOR="#CCFBF1"><B>阶段2：加入共享L2</B></TD></TR>
+      <TR><TD ALIGN="LEFT">私有L1保持写穿透</TD></TR>
+      <TR><TD ALIGN="LEFT">L2吸收重复访问</TD></TR>
+      <TR><TD ALIGN="LEFT">L2记录共享者集合</TD></TR>
+      <TR><TD ALIGN="LEFT">定向发送L1失效</TD></TR>
+      <TR><TD BGCOLOR="#F0FDFA"><B>重点：降低外部访问与广播</B></TD></TR>
+    </TABLE>
+  >];
+
+  p3 [label=<
+    <TABLE BORDER="2" CELLBORDER="1" CELLSPACING="0" CELLPADDING="12" COLOR="#DC2626">
+      <TR><TD BGCOLOR="#FEE2E2"><B>阶段3：评估写回MESI</B></TD></TR>
+      <TR><TD ALIGN="LEFT">私有L1加入M/E/S/I状态</TD></TR>
+      <TR><TD ALIGN="LEFT">L2作为Home与目录</TD></TR>
+      <TR><TD ALIGN="LEFT">支持脏行介入与写回缓冲</TD></TR>
+      <TR><TD ALIGN="LEFT">增加瞬态与冲突管理</TD></TR>
+      <TR><TD BGCOLOR="#FEF2F2"><B>前提：写带宽已成为主要限制</B></TD></TR>
+    </TABLE>
+  >];
+
+  p1 -> p2 [label="L1命中率与外部带宽\n证明共享L2有收益"];
+  p2 -> p3 [label="性能统计证明\n写穿透成为限制"];
+
+  v1 [shape=box, style="rounded,filled", fillcolor="#F8FAFC", color="#64748B", label="验证门槛\n双hart启动 · 随机失效 · 原子冲突"];
+  v2 [shape=box, style="rounded,filled", fillcolor="#F8FAFC", color="#64748B", label="验证门槛\nL2目录 · 替换 · 定向失效"];
+  v3 [shape=box, style="rounded,filled", fillcolor="#F8FAFC", color="#64748B", label="验证门槛\nMESI瞬态 · 脏行介入 · 死锁检查"];
+
+  p1 -> v1 [style=dashed, color="#94A3B8", arrowhead=none];
+  p2 -> v2 [style=dashed, color="#94A3B8", arrowhead=none];
+  p3 -> v3 [style=dashed, color="#94A3B8", arrowhead=none];
+
+  { rank=same; p1; v1; }
+  { rank=same; p2; v2; }
+  { rank=same; p3; v3; }
+}
