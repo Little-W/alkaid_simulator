@@ -224,16 +224,14 @@ module exu_bru #(
                 bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i;
 
             assign jump_flag = jump_flag_selected;
-            // 固定宽度配置将条件分支方向错误输出为两个单比特事件
+            // 条件分支方向错误输出为两个单比特事件。dispatch
+            // 已根据 inst_len_2_i 保存压缩指令的 +2 顺序地址，因此 C
+            // 模式与固定 32 位模式可以共用相同的窄恢复通道。
             // 这两类事件不会置位 IFU 的通用跳转地址修正请求
             // 目标地址预测错误、JAL、JALR 和 fence 仍使用 BRU 的通用跳转地址修正请求
-            if (!ENABLE_C) begin : gen_no_c_enhanced_generic_redirect
-                assign ifu_generic_redirect_raw =
-                    sys_op_fence_i || redirect_target_miss ||
-                    noncond_direction_miss;
-            end else begin : gen_c_enhanced_generic_redirect
-                assign ifu_generic_redirect_raw = jump_flag;
-            end
+            assign ifu_generic_redirect_raw =
+                sys_op_fence_i || redirect_target_miss ||
+                noncond_direction_miss;
             assign jump_addr_o =
                 (redirect_not_taken || sys_op_fence_i) ? bjp_next_pc :
                 redirect_target;
@@ -390,11 +388,11 @@ module exu_bru #(
     // 条件分支预测跳转而实际不跳转时，IFU 采用该分支的顺序地址
     // JAL、JALR 和预测目标地址错误仍通过通用跳转地址修正处理
     assign cond_taken_redirect_o =
-        ENABLE_BPU_ENHANCED && !ENABLE_C &&
+        ENABLE_BPU_ENHANCED &&
         direct_cond_taken_miss &&
         !jal_target_misaligned && !int_assert_i;
     assign cond_rollback_redirect_o =
-        ENABLE_BPU_ENHANCED && !ENABLE_C &&
+        ENABLE_BPU_ENHANCED &&
         direct_cond_rollback_miss &&
         !int_assert_i;
     // jump_flag_o 仍表示需要清除错误路径的指令和总线请求

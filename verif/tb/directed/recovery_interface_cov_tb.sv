@@ -354,8 +354,8 @@ module recovery_interface_cov_tb;
         check_bit("P5 enhanced taken rollback clear", 1'b0, p5e_rollback);
         check_bit("P5 enhanced taken generic clear", 1'b0, p5e_generic);
         check32("P5 enhanced taken unified address", 32'h8000_1040, p5e_addr);
-        check_bit("P4 enhanced C taken event disabled", 1'b0, p4e_taken);
-        check_bit("P4 enhanced C taken generic", 1'b1, p4e_generic);
+        check_bit("P4 enhanced C taken event", 1'b1, p4e_taken);
+        check_bit("P4 enhanced C taken generic clear", 1'b0, p4e_generic);
         check32("P4 enhanced C taken address", 32'h8000_1040, p4e_addr);
         check_bit("P3 legacy taken retains jump", 1'b1, p3l_jump);
         check_bit("P3 legacy taken event disabled", 1'b0, p3l_taken);
@@ -384,8 +384,8 @@ module recovery_interface_cov_tb;
         check_bit("P5 enhanced rollback event", 1'b1, p5e_rollback);
         check_bit("P5 enhanced rollback generic clear", 1'b0, p5e_generic);
         check32("P5 enhanced rollback unified address", 32'h8000_1104, p5e_addr);
-        check_bit("P4 enhanced C rollback event disabled", 1'b0, p4e_rollback);
-        check_bit("P4 enhanced C rollback generic", 1'b1, p4e_generic);
+        check_bit("P4 enhanced C rollback event", 1'b1, p4e_rollback);
+        check_bit("P4 enhanced C rollback generic clear", 1'b0, p4e_generic);
         check32("P4 enhanced C rollback address", 32'h8000_1102, p4e_addr);
         check_bit("P3 legacy rollback event disabled", 1'b0, p3l_rollback);
         check_bit("P5 legacy rollback event disabled", 1'b0, p5l_rollback);
@@ -410,7 +410,9 @@ module recovery_interface_cov_tb;
         #1;
         check_bit("P4 legacy C unaligned rollback generic", 1'b1,
                   p4l_generic);
-        check_bit("P4 enhanced C unaligned rollback generic", 1'b1,
+        check_bit("P4 enhanced C unaligned rollback event", 1'b1,
+                  p4e_rollback);
+        check_bit("P4 enhanced C unaligned rollback generic clear", 1'b0,
                   p4e_generic);
         check_bit("P4 enhanced C unaligned rollback fetch clear", 1'b0,
                   p4e_misaligned);

@@ -190,6 +190,16 @@ module ifu #(
     wire fetch_meta_inst_rd_ptr;
     wire fetch_meta_inst_fifo_empty;
 
+    // 高性能固定宽度软件模式仍保留 C 解码能力，但由软件契约保证
+    // ELF 不含 16 位指令。此时每笔取指请求都精确对应一条指令，
+    // 可安全复用固定宽度的请求级预测和元数据 FIFO，避免等待 AXI 响应。
+`ifdef ALKAID_C_FIXED_WIDTH_EARLY_PREDICT
+    localparam bit USE_C_FIXED_WIDTH_EARLY_PREDICT =
+        ENABLE_C && ENABLE_BPU_ENHANCED;
+`else
+    localparam bit USE_C_FIXED_WIDTH_EARLY_PREDICT = 1'b0;
+`endif
+
     // 合并跳转信号和地址
     wire jump_flag = jump_flag_i | branch_taken;  // 跳转标志
     wire [`INST_ADDR_WIDTH-1:0] jump_addr = jump_flag_i ? jump_addr_i : branch_addr;  // 跳转地址
@@ -201,7 +211,9 @@ module ifu #(
     wire flush_flag = stall_flag_i[`CU_FLUSH];  // 冲刷信号
     wire stall_fetch = stall_if | pc_misaligned | c_stream_fetch_stall;
     wire stall_predict = stall_if | pc_misaligned;
-    wire stall_pc = stall_fetch || axi_pc_stall;  // PC stall 信号
+    // RVC 整理器发射已缓存的高半字时只暂停消费 AXI 响应。
+    // PC/AR 请求仍可前进，下一个取指字会进入 AXI master 内部 FIFO。
+    wire stall_pc = stall_predict || axi_pc_stall;  // PC stall 信号
     wire normal_lookup_advance = !stall_pc && M_AXI_ARREADY;
     wire normal_recovery_fire = interrupt_jump_flag_i || bru_pc_redirect_i;
     // IFU 更新 PC 为预测错误修正地址或中断入口时，在同一时钟沿寄存该标记
@@ -212,15 +224,18 @@ module ifu #(
     // 该握手不参与 query_pc_q 的数据选择或写使能，BPU 在内部于下一拍处理查询状态
     wire bpu_lookup_advance = normal_lookup_advance;
     wire cond_recovery_select;
-    assign enhanced_pc_valid = ENABLE_C ?
+    assign enhanced_pc_valid = USE_C_FIXED_WIDTH_EARLY_PREDICT ?
+        (!stall_pc && !jump_flag_i) : ENABLE_C ?
         (pred_inst_valid && !jump_flag_i && !flush_flag) :
         (!stall_pc && !jump_flag_i);
     // 压缩指令模式使用已确认的指令地址，固定宽度模式使用 IFU 当前 PC
-    assign enhanced_predict_pc = ENABLE_C ? pred_inst_addr : pc;
+    assign enhanced_predict_pc =
+        (ENABLE_C && !USE_C_FIXED_WIDTH_EARLY_PREDICT) ?
+            pred_inst_addr : pc;
     // 条件分支方向预测错误时，IFU 选择发射级保存的实际下一条 PC 和对应 GHR
     wire direct_cond_recovery_fire =
         cond_taken_redirect_i || cond_rollback_redirect_i;
-    wire enhanced_direct_cond_recovery = ENABLE_BPU_ENHANCED && !ENABLE_C;
+    wire enhanced_direct_cond_recovery = ENABLE_BPU_ENHANCED;
 
     assign cond_recovery_select =
         enhanced_direct_cond_recovery && direct_cond_recovery_fire &&
@@ -254,7 +269,10 @@ module ifu #(
     generate
         if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_bpu
             enhanced_bpu #(
-                .ENABLE_C           (ENABLE_C),
+                // 固定宽度软件契约下，预测器按 PC[1:0] 对齐并启用
+                // 请求级元数据 FIFO；IFU 的 C 解码参数本身仍为高。
+                .ENABLE_C           (ENABLE_C &&
+                                     !USE_C_FIXED_WIDTH_EARLY_PREDICT),
                 .BPU_BTB_SETS       (BPU_BTB_SETS),
                 .BPU_GSHARE_ENTRIES (BPU_GSHARE_ENTRIES),
                 .BPU_GHR_BITS       (BPU_GHR_BITS),
@@ -392,7 +410,8 @@ module ifu #(
     endgenerate
 
     generate
-        if (ENABLE_BPU_ENHANCED && ENABLE_C) begin : gen_enhanced_c_fetch_meta_select
+        if (ENABLE_BPU_ENHANCED && ENABLE_C &&
+            !USE_C_FIXED_WIDTH_EARLY_PREDICT) begin : gen_enhanced_c_fetch_meta_select
             assign pipe_pred_taken = pred_taken;
             assign pipe_is_pred_branch = is_pred_branch;
             assign pipe_is_pred_jalr = is_pred_jalr;
@@ -529,6 +548,7 @@ module ifu #(
         .clk              (clk),
         .rst_n            (rst_n),
         .stall_axi_i      (stall_fetch),
+        .stall_request_i  (stall_predict),
         .jump_flag_i      (axi_jump_flag),
         .pc_i             (pc),
         .read_resp_error_o(read_resp_error_o),

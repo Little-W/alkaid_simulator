@@ -35,7 +35,10 @@ module ifu_axi_master #(
     input wire rst_n,
 
     // 控制信号
-    input wire stall_axi_i,  // 无法接受新的指令(Flush或者Stall)
+    input wire stall_axi_i,  // 下游暂时无法接受新的指令
+    // 取指请求通路的独立背压。RVC 流整理器输出已缓存的高半字时，
+    // stall_axi_i 保护当前输出，但 stall_request_i 仍可为低以提前发出下一个 AR。
+    input wire stall_request_i,
     input wire jump_flag_i,  // 跳转标志信号
     input wire [`INST_ADDR_WIDTH-1:0] pc_i,  // PC指针
     output wire read_resp_error_o,  // 读响应错误信号
@@ -84,9 +87,9 @@ module ifu_axi_master #(
     output wire                          M_AXI_RREADY
 );
 
-    localparam ADDR_FIFO_DEPTH = 2;  // 地址FIFO深度参数化
-    localparam INST_FIFO_DEPTH = 2;  // 指令FIFO深度
-    localparam REQ_ID_FIFO_DEPTH = 2;  // 请求批次FIFO深度
+    localparam ADDR_FIFO_DEPTH = 2;
+    localparam INST_FIFO_DEPTH = 2;
+    localparam REQ_ID_FIFO_DEPTH = 2;
     localparam int INSTS_PER_AXI_BEAT = C_M_AXI_DATA_WIDTH / `INST_DATA_WIDTH;
 
     // 内部寄存器
@@ -263,7 +266,7 @@ module ifu_axi_master #(
     assign meta_inst_fifo_empty_o = inst_fifo_empty;
 
     assign ar_ready_for_req =
-        !stall_axi_i && !addr_fifo_full && !req_id_fifo_full &&
+        !stall_request_i && !addr_fifo_full && !req_id_fifo_full &&
         inst_fifo_pop_room;
     assign axi_ar_req = ar_ready_for_req;
     assign push_addr_fifo = axi_ar_req && M_AXI_ARREADY && !addr_fifo_full;
