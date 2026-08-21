@@ -62,7 +62,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "action",
         choices=("validate", "compile", "run", "bsp-run", "rtthread-run",
-                 "rtthread-coremark-compare"),
+                 "coremark-run", "rtthread-coremark-compare"),
     )
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--build-root", type=Path, required=True)
@@ -95,6 +95,11 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=1.70,
         help="同 ISA/flag 的双核 CoreMark 相对单核的最低加速比",
+    )
+    parser.add_argument(
+        "--coremark-profile",
+        default="baremetal_p5_perf_tage",
+        help="system_case.json 中登记的裸机 CoreMark make 配置",
     )
     parser.add_argument(
         "--rtthread-app",
@@ -509,6 +514,174 @@ def build_bsp_program(args: argparse.Namespace) -> tuple[Path, str]:
     return program_build / "main", tohost_match.group(1)
 
 
+def run_baremetal_coremark(
+    args: argparse.Namespace, config: dict[str, Any]
+) -> Path:
+    """运行配置登记的裸机 CoreMark，并检查性能、ISA、flag 与 CRC 契约。"""
+
+    profiles = config.get("coremark_make_profiles")
+    if not isinstance(profiles, dict):
+        raise SystemCaseError("系统配置缺少 coremark_make_profiles")
+    profile = profiles.get(args.coremark_profile)
+    if not isinstance(profile, dict):
+        raise SystemCaseError(f"未知 CoreMark 配置 {args.coremark_profile}")
+
+    expected_pipeline = profile.get("pipeline_stages")
+    if expected_pipeline != args.pipeline_stages:
+        raise SystemCaseError(
+            f"CoreMark 配置 {args.coremark_profile} 要求 P{expected_pipeline}，"
+            f"当前为 P{args.pipeline_stages}"
+        )
+    sim_tool = profile.get("sim_tool")
+    make_vars = profile.get("make_vars")
+    if not isinstance(sim_tool, str) or not sim_tool:
+        raise SystemCaseError("CoreMark 配置缺少 sim_tool")
+    if args.timeout_seconds <= 0:
+        raise SystemCaseError("--timeout-seconds 必须是正整数")
+    if not isinstance(make_vars, dict) or not make_vars:
+        raise SystemCaseError("CoreMark 配置缺少 make_vars")
+    protected_vars = {"BUILD_DIR", "PIPELINE_STAGES", "SIM_TOOL"}
+    for key, value in make_vars.items():
+        if (
+            not isinstance(key, str)
+            or re.fullmatch(r"[A-Z][A-Z0-9_]*", key) is None
+            or key in protected_vars
+            or not isinstance(value, (str, int, float))
+        ):
+            raise SystemCaseError(f"CoreMark make 变量无效: {key}={value!r}")
+
+    minimum_score = profile.get("minimum_score")
+    expected_flags = profile.get("expected_compiler_flags")
+    expected_isa = profile.get("expected_elf_isa")
+    expected_crcs = profile.get("expected_crcs")
+    if not isinstance(minimum_score, (int, float)) or minimum_score <= 0:
+        raise SystemCaseError("CoreMark 配置的 minimum_score 必须为正数")
+    if not isinstance(expected_flags, str) or not expected_flags:
+        raise SystemCaseError("CoreMark 配置缺少 expected_compiler_flags")
+    if not isinstance(expected_isa, str) or not expected_isa:
+        raise SystemCaseError("CoreMark 配置缺少 expected_elf_isa")
+    if not isinstance(expected_crcs, dict) or set(expected_crcs) != {
+        "crclist", "crcmatrix", "crcstate", "crcfinal"
+    }:
+        raise SystemCaseError("CoreMark 配置必须登记四项 expected_crcs")
+
+    build_root = args.build_root.resolve()
+    coremark_build = build_root / "coremark"
+    coremark_build.mkdir(parents=True, exist_ok=True)
+    run_log = build_root / "coremark.log"
+    command = [
+        "timeout",
+        "--foreground",
+        str(args.timeout_seconds),
+        "make",
+        "coremark",
+        f"BUILD_DIR={coremark_build}",
+        f"SIM_TOOL={sim_tool}",
+        f"PIPELINE_STAGES={args.pipeline_stages}",
+        *(f"{key}={value}" for key, value in make_vars.items()),
+    ]
+    run_command(command, cwd=ROOT, log_path=run_log)
+    text = run_log.read_text(encoding="utf-8", errors="replace")
+
+    def require_match(pattern: str, description: str) -> re.Match[str]:
+        match = re.search(pattern, text, re.MULTILINE)
+        if match is None:
+            raise SystemCaseError(f"{run_log}: 缺少 {description}")
+        return match
+
+    ticks = int(
+        require_match(r"^Total ticks\s+:\s+(\d+)$", "Total ticks").group(1)
+    )
+    score = float(
+        require_match(
+            r"^Iterations/Sec\s+:\s+([0-9]+(?:\.[0-9]+)?)$",
+            "Iterations/Sec",
+        ).group(1)
+    )
+    compiler_flags = " ".join(
+        require_match(r"^Compiler flags\s+:\s+(.+)$", "Compiler flags")
+        .group(1)
+        .split()
+    )
+    if score < float(minimum_score):
+        raise SystemCaseError(
+            f"CoreMark 分数 {score:.6f} 低于 {float(minimum_score):.6f}: {run_log}"
+        )
+    if compiler_flags != " ".join(expected_flags.split()):
+        raise SystemCaseError(
+            f"CoreMark 编译 flag 漂移: actual={compiler_flags!r}; "
+            f"expected={expected_flags!r}"
+        )
+    if "Program Done Loop Reached" not in text:
+        raise SystemCaseError(f"CoreMark 未正常到达结束循环: {run_log}")
+
+    actual_crcs: dict[str, str] = {}
+    for name, expected in expected_crcs.items():
+        if (
+            not isinstance(expected, str)
+            or re.fullmatch(r"[0-9a-fA-F]{4}", expected) is None
+        ):
+            raise SystemCaseError(f"CoreMark 配置 CRC 无效: {name}={expected!r}")
+        actual = require_match(
+            rf"^\[0\]{re.escape(name)}\s+:\s+0x([0-9a-fA-F]{{4}})$",
+            name,
+        ).group(1).lower()
+        actual_crcs[name] = actual
+        if actual != expected.lower():
+            raise SystemCaseError(
+                f"CoreMark {name} 错误: actual={actual}; expected={expected.lower()}"
+            )
+
+    elf = coremark_build / "coremark_tmp" / "test"
+    if not elf.is_file():
+        raise SystemCaseError(f"CoreMark ELF 不存在: {elf}")
+    attributes = subprocess.run(
+        [str(RISCV_READELF), "-A", str(elf)],
+        cwd=ROOT,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+    )
+    attributes_log = build_root / "coremark_elf_attributes.log"
+    attributes_log.write_text(attributes.stdout, encoding="utf-8")
+    if attributes.returncode != 0:
+        raise SystemCaseError(f"无法读取 CoreMark ELF ISA: {attributes_log}")
+    isa_match = re.search(r'Tag_RISCV_arch:\s*"([^"]+)"', attributes.stdout)
+    if isa_match is None or isa_match.group(1) != expected_isa:
+        actual_isa = isa_match.group(1) if isa_match is not None else "<missing>"
+        raise SystemCaseError(
+            f"CoreMark ELF ISA 漂移: actual={actual_isa}; expected={expected_isa}"
+        )
+
+    report = {
+        "schema": "alkaid.baremetal-coremark-performance.v1",
+        "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        "status": "PASS",
+        "profile": args.coremark_profile,
+        "pipeline_stages": args.pipeline_stages,
+        "sim_tool": sim_tool,
+        "make_vars": make_vars,
+        "ticks": ticks,
+        "score_iterations_per_second": score,
+        "minimum_score": float(minimum_score),
+        "compiler_flags": compiler_flags,
+        "elf_isa": isa_match.group(1),
+        "crcs": actual_crcs,
+        "run_log": str(run_log),
+    }
+    report_path = build_root / "coremark_report.json"
+    report_path.write_text(
+        json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    print(
+        "COREMARK_PERF_GATE: "
+        f"PROFILE={args.coremark_profile} TICKS={ticks} SCORE={score:.6f} "
+        f"MINIMUM={float(minimum_score):.6f} ISA={isa_match.group(1)}"
+    )
+    return report_path
+
+
 def build_rtthread_program(args: argparse.Namespace) -> tuple[Path, str]:
     """使用 RT-Thread Env/Kconfig 配置并构建登记的 SMP 程序。"""
 
@@ -847,6 +1020,12 @@ def main() -> int:
             print(
                 f"PASS: RT-Thread system run tool={args.tool} "
                 f"app={args.rtthread_app} p{args.pipeline_stages} result={result}"
+            )
+        elif args.action == "coremark-run":
+            report = run_baremetal_coremark(args, config)
+            print(
+                f"PASS: bare-metal CoreMark performance gate "
+                f"p{args.pipeline_stages} report={report}"
             )
         elif args.action == "rtthread-coremark-compare":
             report = run_coremark_comparison(args, config, config_path)

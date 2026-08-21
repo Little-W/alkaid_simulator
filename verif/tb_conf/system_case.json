@@ -19,5 +19,34 @@
     "dual_rv32_perf_c_hw_noc_sw": ["XLEN=32","HART_COUNT=2","ENABLE_LSU_HOT_CACHE=1","LSU_HOT_CACHE_DEPTH=1024","LSU_HOT_CACHE_WAYS=1","ENABLE_BPU_ENHANCED=1","ENABLE_BPU_TAGE=1","ENABLE_CSR_READ_PREDECODE=1","ALKAID_C_FIXED_WIDTH_EARLY_PREDICT","ALKAID_DUAL_HART","ALKAID_ENABLE_A","ALKAID_ENABLE_C","ALKAID_ENABLE_ZBA","ALKAID_ENABLE_ZBB","ALKAID_ENABLE_ZBS","ALKAID_ENABLE_ZBC","ALKAID_ENABLE_MISALIGNED_DATA"],
     "rv64_full": ["XLEN=64","ENABLE_LSU_HOT_CACHE=0","LSU_HOT_CACHE_DEPTH=2","LSU_HOT_CACHE_WAYS=1","ALKAID_ENABLE_A","ALKAID_ENABLE_C","ALKAID_ENABLE_ZBA","ALKAID_ENABLE_ZBB","ALKAID_ENABLE_ZBS","ALKAID_ENABLE_ZBC"],
     "rv32_misaligned": ["XLEN=32","ENABLE_LSU_HOT_CACHE=0","LSU_HOT_CACHE_DEPTH=2","LSU_HOT_CACHE_WAYS=1","ALKAID_ENABLE_MISALIGNED_DATA"]
+  },
+  "coremark_make_profiles": {
+    "baremetal_p5_perf_tage": {
+      "description": "P5 裸机性能基线；显式启用增强 BPU 与 TAGE，并固定编译 flag、ELF ISA、CRC 和 411 分门槛。",
+      "pipeline_stages": 5,
+      "sim_tool": "verilator5",
+      "minimum_score": 411.0,
+      "expected_compiler_flags": "-O3 -mtune=alkaid -ffunction-sections -fdata-sections -fno-common -funroll-loops -finline-functions --param max-inline-insns-auto=20 -falign-functions=4 -falign-jumps=4 -falign-loops=4 -fno-strict-aliasing -frename-registers",
+      "expected_elf_isa": "rv32i2p1_m2p0_b1p0_zicsr2p0_zmmul1p0_zba1p0_zbb1p0_zbc1p0_zbs1p0",
+      "expected_crcs": {
+        "crclist": "e714",
+        "crcmatrix": "1fd7",
+        "crcstate": "8e3a",
+        "crcfinal": "e714"
+      },
+      "make_vars": {
+        "ENABLE_ZBA": 1,
+        "ENABLE_ZBB": 1,
+        "ENABLE_ZBS": 1,
+        "ENABLE_ZBC": 1,
+        "ENABLE_MISALIGNED_DATA": 1,
+        "ENABLE_LSU_HOT_CACHE": 1,
+        "LSU_HOT_CACHE_DEPTH": 64,
+        "LSU_HOT_CACHE_WAYS": 1,
+        "ENABLE_CSR_READ_PREDECODE": 1,
+        "ENABLE_BPU_ENHANCED": 1,
+        "ENABLE_BPU_TAGE": 1
+      }
+    }
   }
 }

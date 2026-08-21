@@ -40,6 +40,26 @@
       }
     },
     {
+      "id": "system/performance/baremetal_coremark_p5_tage",
+      "category": "system.performance",
+      "description": "用显式增强 BPU+TAGE 性能配置运行裸机 CoreMark，校验 411 分门槛、固定 O3 flag、ELF ISA、CRC 与正常结束。",
+      "profiles": [5],
+      "backend": {
+        "type": "system_case",
+        "args": [
+          "coremark-run",
+          "--build-root",
+          "{build_root}",
+          "--pipeline-stages",
+          "{profile}",
+          "--coremark-profile",
+          "baremetal_p5_perf_tage",
+          "--timeout-seconds",
+          "180"
+        ]
+      }
+    },
+    {
       "id": "system/multicore/rtthread_coremark_up",
       "category": "system.performance",
       "description": "使用与 SMP 完全相同的无压缩 ISA 和已验证 perf flag 运行单 hart CoreMark；硬件 C 解码保持开启。",
