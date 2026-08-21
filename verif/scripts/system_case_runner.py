@@ -42,6 +42,7 @@ RISCV_NM = (
     / "bin"
     / "riscv64-unknown-elf-nm"
 )
+RISCV_READELF = RISCV_NM.with_name("riscv64-unknown-elf-readelf")
 RUN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 HEX_RE = re.compile(r"^(?:0x)?[0-9a-fA-F]+$")
 ASSERTION_FAILURE_RE = re.compile(
@@ -60,14 +61,19 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "action",
-        choices=("validate", "compile", "run", "bsp-run", "rtthread-run"),
+        choices=("validate", "compile", "run", "bsp-run", "rtthread-run",
+                 "rtthread-coremark-compare"),
     )
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--build-root", type=Path, required=True)
     parser.add_argument("--pipeline-stages", type=int, choices=(3, 4, 5), required=True)
     parser.add_argument(
         "--feature-set",
-        choices=("base", "bitmanip", "rv32_full", "dual_rv32_full", "rv64_full", "rv32_misaligned"),
+        choices=("base", "bitmanip", "rv32_full", "single_rv32_full",
+                 "dual_rv32_full", "single_rv32_perf", "dual_rv32_perf",
+                 "single_rv32_perf_noc", "single_rv32_perf_c_hw_noc_sw",
+                 "dual_rv32_perf_c_hw_noc_sw",
+                 "rv64_full", "rv32_misaligned"),
         default="base",
     )
     parser.add_argument("--precompiled", action="store_true")
@@ -85,9 +91,22 @@ def parse_args() -> argparse.Namespace:
         help="要求 COREMARK_SMP_SCORE 在 100MHz 下达到的最低 Iterations/Sec",
     )
     parser.add_argument(
+        "--minimum-coremark-speedup",
+        type=float,
+        default=1.70,
+        help="同 ISA/flag 的双核 CoreMark 相对单核的最低加速比",
+    )
+    parser.add_argument(
         "--rtthread-app",
         choices=("smp_smoke", "coremark_smp"),
         default="smp_smoke",
+    )
+    parser.add_argument(
+        "--rtthread-hart-count",
+        type=int,
+        choices=(1, 2),
+        default=2,
+        help="RT-Thread Env 配置、BSP 链接和仿真的 hart 数量",
     )
     parser.add_argument(
         "--bsp-source-dir",
@@ -169,7 +188,16 @@ def compile_system(
     if not isinstance(defines, list) or not all(isinstance(item, str) for item in defines):
         raise SystemCaseError("defines 必须是字符串数组")
     expanded_defines = [expand(item, profile) for item in defines]
-    expanded_defines.extend(feature_defines[feature_set])
+    # Feature profiles may intentionally override a common parameter (for
+    # example the verified performance BPU). Keep the feature value last
+    # without emitting duplicate +define entries.
+    for feature_define in feature_defines[feature_set]:
+        define_key = feature_define.split("=", 1)[0]
+        expanded_defines = [
+            item for item in expanded_defines
+            if item.split("=", 1)[0] != define_key
+        ]
+        expanded_defines.append(feature_define)
     manifest_path = system_build / "compile_manifest.json"
     remove_generated(manifest_path, build_root)
 
@@ -373,6 +401,8 @@ def run_system(args: argparse.Namespace, config: dict[str, Any], config_path: Pa
             "timeout",
             "--foreground",
             str(args.timeout_seconds),
+            "stdbuf",
+            "-oL",
             str(simv),
             *common_run_args,
         ]
@@ -482,8 +512,28 @@ def build_bsp_program(args: argparse.Namespace) -> tuple[Path, str]:
 def build_rtthread_program(args: argparse.Namespace) -> tuple[Path, str]:
     """使用 RT-Thread Env/Kconfig 配置并构建登记的 SMP 程序。"""
 
-    if args.feature_set != "dual_rv32_full":
-        raise SystemCaseError("RT-Thread SMP 必须使用 dual_rv32_full 功能集合")
+    if args.rtthread_app == "coremark_smp":
+        expected_features = (
+            ("single_rv32_perf", "single_rv32_perf_noc",
+             "single_rv32_perf_c_hw_noc_sw")
+            if args.rtthread_hart_count == 1
+            else ("dual_rv32_perf", "dual_rv32_perf_c_hw_noc_sw")
+        )
+    else:
+        expected_features = ((
+            "single_rv32_full"
+            if args.rtthread_hart_count == 1
+            else "dual_rv32_full"
+        ),)
+    if args.feature_set not in expected_features:
+        raise SystemCaseError(
+            f"RT-Thread {args.rtthread_hart_count} hart 必须使用 "
+            f"{'/'.join(expected_features)} 功能集合"
+        )
+    enable_c = args.feature_set not in (
+        "single_rv32_perf_noc", "single_rv32_perf_c_hw_noc_sw",
+        "dual_rv32_perf_c_hw_noc_sw"
+    )
     program_build = args.build_root.resolve() / "program"
     program_build.mkdir(parents=True, exist_ok=True)
     elf = program_build / "rtthread.elf"
@@ -494,40 +544,63 @@ def build_rtthread_program(args: argparse.Namespace) -> tuple[Path, str]:
     lock_dir.mkdir(parents=True, exist_ok=True)
 
     # RT-Thread 的 SCons 构建目录位于 BSP 内。通过仓库级锁避免并行登记
-    # 用例切换 smp_smoke/coremark_smp 时互相覆盖对象；配置始终由 Env 的
-    # pyconfig 路径生成，而不是手改依赖宏。
+    # 用例切换 UP/SMP 选项时互相覆盖对象。Runner 只更改用户选择
+    # RT_USING_SMP/RT_CPUS_NR，其余依赖始终由 Env pyconfig 解析。
     with (lock_dir / "rtthread_scons.lock").open("w", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        env_command = [
-            "env",
-            f"ENV_ROOT={env_root}",
-            f"PKGS_DIR={packages_dir}",
-            f"RTT_ROOT={RTTHREAD_ROOT}",
-            f"SIM_ROOT_DIR={ROOT}",
-            f"BSP_DIR={BSP_DIR}",
-            "scons",
-            "--pyconfig-silent",
-        ]
-        run_command(
-            env_command,
-            cwd=RTTHREAD_BSP_DIR,
-            log_path=program_build / "env_config.log",
-        )
-        (RTTHREAD_BSP_DIR / ".config.old").unlink(missing_ok=True)
-        build_command = [
-            "make",
-            "-B",
-            "-f",
-            str(RTTHREAD_MAKEFILE),
-            f"SIM_ROOT_DIR={ROOT}",
-            f"RT_THREAD_ROOT={RTTHREAD_ROOT}",
-            f"BSP_DIR={BSP_DIR}",
-            f"BUILD_DIR={program_build}",
-            f"TARGET={elf}",
-            f"RTTHREAD_APP={args.rtthread_app}",
-        ]
-        run_command(build_command, cwd=ROOT, log_path=program_build / "build.log")
-        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        config_path = RTTHREAD_BSP_DIR / ".config"
+        rtconfig_path = RTTHREAD_BSP_DIR / "rtconfig.h"
+        original_config = config_path.read_text(encoding="utf-8")
+        original_rtconfig = rtconfig_path.read_text(encoding="utf-8")
+        selected_config = original_config
+        if args.rtthread_hart_count == 1:
+            selected_config = selected_config.replace(
+                "CONFIG_RT_USING_SMP=y", "# CONFIG_RT_USING_SMP is not set"
+            ).replace("CONFIG_RT_CPUS_NR=2", "CONFIG_RT_CPUS_NR=1")
+        else:
+            selected_config = selected_config.replace(
+                "# CONFIG_RT_USING_SMP is not set", "CONFIG_RT_USING_SMP=y"
+            ).replace("CONFIG_RT_CPUS_NR=1", "CONFIG_RT_CPUS_NR=2")
+        config_path.write_text(selected_config, encoding="utf-8")
+        try:
+            env_command = [
+                "env",
+                f"ENV_ROOT={env_root}",
+                f"PKGS_DIR={packages_dir}",
+                f"RTT_ROOT={RTTHREAD_ROOT}",
+                f"SIM_ROOT_DIR={ROOT}",
+                f"BSP_DIR={BSP_DIR}",
+                f"ALKAID_RTTHREAD_ENABLE_C={int(enable_c)}",
+                "scons",
+                "--pyconfig-silent",
+            ]
+            run_command(
+                env_command,
+                cwd=RTTHREAD_BSP_DIR,
+                log_path=program_build / "env_config.log",
+            )
+            (RTTHREAD_BSP_DIR / ".config.old").unlink(missing_ok=True)
+            build_command = [
+                "make",
+                "-B",
+                "-f",
+                str(RTTHREAD_MAKEFILE),
+                f"SIM_ROOT_DIR={ROOT}",
+                f"RT_THREAD_ROOT={RTTHREAD_ROOT}",
+                f"BSP_DIR={BSP_DIR}",
+                f"BUILD_DIR={program_build}",
+                f"TARGET={elf}",
+                f"RTTHREAD_APP={args.rtthread_app}",
+                f"RTTHREAD_ENABLE_C={int(enable_c)}",
+            ]
+            run_command(
+                build_command, cwd=ROOT, log_path=program_build / "build.log"
+            )
+        finally:
+            config_path.write_text(original_config, encoding="utf-8")
+            rtconfig_path.write_text(original_rtconfig, encoding="utf-8")
+            (RTTHREAD_BSP_DIR / ".config.old").unlink(missing_ok=True)
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
     if not elf.is_file():
         raise SystemCaseError(f"RT-Thread 构建未生成 ELF: {elf}")
@@ -554,17 +627,175 @@ def build_rtthread_program(args: argparse.Namespace) -> tuple[Path, str]:
         return match.group(1)
 
     tohost = require_symbol("tohost")
-    args.debug_arg.append("+sim_timeout_cycles=5000000")
+    if not any(item.startswith("+sim_timeout_cycles=")
+               for item in args.debug_arg):
+        args.debug_arg.append("+sim_timeout_cycles=5000000")
     if args.rtthread_app == "coremark_smp":
         args.debug_arg.extend(
             [
                 f"+coremark_start_pc={require_symbol('start_time')}",
                 f"+coremark_stop_pc={require_symbol('stop_time')}",
-                "+coremark_thread_count=2",
-                "+coremark_total_iterations=2",
+                f"+coremark_thread_count={args.rtthread_hart_count}",
+                f"+coremark_total_iterations={args.rtthread_hart_count}",
             ]
         )
     return program_build / "main", tohost
+
+
+def extract_coremark_metrics(run_log: Path) -> dict[str, Any]:
+    text = run_log.read_text(encoding="utf-8", errors="replace")
+    match = re.search(
+        r"^COREMARK_SMP_SCORE: THREADS=(\d+) ITERATIONS=(\d+) CYCLES=(\d+) "
+        r"ITERATIONS_PER_SEC_AT_100MHZ=([0-9]+(?:\.[0-9]+)?)$",
+        text,
+        re.MULTILINE,
+    )
+    if match is None:
+        raise SystemCaseError(f"缺少 COREMARK_SMP_SCORE: {run_log}")
+
+    def counter_line(prefix: str) -> dict[str, int]:
+        line_match = re.search(rf"^{re.escape(prefix)}: (.+)$", text, re.MULTILINE)
+        if line_match is None:
+            return {}
+        return {
+            key: int(value)
+            for key, value in re.findall(r"([a-z0-9_]+)=([0-9]+)", line_match.group(1))
+        }
+
+    return {
+        "threads": int(match.group(1)),
+        "iterations": int(match.group(2)),
+        "cycles": int(match.group(3)),
+        "score_iterations_per_second_at_100mhz": float(match.group(4)),
+        "timed_lsu": counter_line("TIMED_LSU_DETAIL"),
+        "timed_ifu": counter_line("TIMED_IFU_DETAIL"),
+        "timed_branch": counter_line("TIMED_BRANCH_METRIC"),
+        "timed_branch_mispredict": counter_line("TIMED_BRANCH_MISPRED_METRIC"),
+    }
+
+
+def read_coremark_build_contract(program_build: Path) -> tuple[str, str]:
+    build_log = program_build / "build.log"
+    text = build_log.read_text(encoding="utf-8", errors="replace")
+    match = re.search(r"^COREMARK_COMPILE_CONTRACT=(.+)$", text, re.MULTILINE)
+    if match is None:
+        raise SystemCaseError(f"缺少 CoreMark 编译契约: {build_log}")
+    contract = " ".join(match.group(1).split())
+
+    elf = program_build / "rtthread.elf"
+    result = subprocess.run(
+        [str(RISCV_READELF), "-A", str(elf)],
+        cwd=ROOT,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+    )
+    attributes_log = program_build / "elf_attributes.log"
+    attributes_log.write_text(result.stdout, encoding="utf-8")
+    if result.returncode != 0:
+        raise SystemCaseError(f"无法读取 ELF ISA 属性: {attributes_log}")
+    isa_match = re.search(r'Tag_RISCV_arch:\s*"([^"]+)"', result.stdout)
+    if isa_match is None:
+        raise SystemCaseError(f"ELF 缺少 Tag_RISCV_arch: {attributes_log}")
+    return contract, isa_match.group(1)
+
+
+def run_coremark_comparison(
+    args: argparse.Namespace, config: dict[str, Any], config_path: Path
+) -> Path:
+    """使用相同编译/链接 flag 和 ISA 分别运行 UP/SMP CoreMark。"""
+
+    results: dict[str, dict[str, Any]] = {}
+    contracts: dict[str, str] = {}
+    isa_attributes: dict[str, str] = {}
+    for label, hart_count, feature_set in (
+        ("up", 1, "single_rv32_perf_c_hw_noc_sw"),
+        ("smp", 2, "dual_rv32_perf_c_hw_noc_sw"),
+    ):
+        run_args = argparse.Namespace(**vars(args))
+        run_args.build_root = args.build_root.resolve() / label
+        run_args.feature_set = feature_set
+        run_args.rtthread_app = "coremark_smp"
+        run_args.rtthread_hart_count = hart_count
+        run_args.run_name = f"rtthread_coremark_{label}"
+        run_args.image_prefix = None
+        run_args.tohost = None
+        run_args.precompiled = False
+        run_args.minimum_coremark_score = 0.0
+        run_args.debug_arg = list(args.debug_arg)
+
+        run_args.image_prefix, run_args.tohost = build_rtthread_program(run_args)
+        contract, isa = read_coremark_build_contract(
+            run_args.build_root / "program"
+        )
+        run_log = run_system(run_args, config, config_path)
+        metrics = extract_coremark_metrics(run_log)
+        contracts[label] = contract
+        isa_attributes[label] = isa
+        results[label] = {
+            "hart_count": hart_count,
+            "feature_set": feature_set,
+            "run_log": str(run_log),
+            "compile_contract": contract,
+            "elf_isa": isa,
+            **metrics,
+        }
+
+    if contracts["up"] != contracts["smp"]:
+        raise SystemCaseError(
+            "CoreMark UP/SMP 编译或链接 flag 不一致; "
+            f"UP={contracts['up']!r}; SMP={contracts['smp']!r}"
+        )
+    if isa_attributes["up"] != isa_attributes["smp"]:
+        raise SystemCaseError(
+            "CoreMark UP/SMP ELF ISA 不一致; "
+            f"UP={isa_attributes['up']}; SMP={isa_attributes['smp']}"
+        )
+
+    up_score = results["up"]["score_iterations_per_second_at_100mhz"]
+    if up_score < args.minimum_coremark_score:
+        raise SystemCaseError(
+            f"CoreMark 单核分数 {up_score:.4f} 低于 "
+            f"{args.minimum_coremark_score:.4f}"
+        )
+
+    speedup = results["smp"]["score_iterations_per_second_at_100mhz"] / results[
+        "up"
+    ]["score_iterations_per_second_at_100mhz"]
+    parallel_efficiency = speedup / 2.0
+    cycle_overhead = results["smp"]["cycles"] / results["up"]["cycles"] - 1.0
+    if speedup < args.minimum_coremark_speedup:
+        raise SystemCaseError(
+            f"CoreMark 双核加速比 {speedup:.4f} 低于 "
+            f"{args.minimum_coremark_speedup:.4f}"
+        )
+
+    report = {
+        "schema": "alkaid.coremark-fair-comparison.v1",
+        "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        "status": "PASS",
+        "compile_flags_match": True,
+        "elf_isa_match": True,
+        "minimum_speedup": args.minimum_coremark_speedup,
+        "minimum_single_score": args.minimum_coremark_score,
+        "speedup": speedup,
+        "parallel_efficiency": parallel_efficiency,
+        "cycle_overhead": cycle_overhead,
+        "results": results,
+    }
+    report_path = args.build_root.resolve() / "coremark_comparison.json"
+    report_path.write_text(
+        json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    print(
+        "COREMARK_FAIR_COMPARE: "
+        f"UP={results['up']['score_iterations_per_second_at_100mhz']:.4f} "
+        f"SMP={results['smp']['score_iterations_per_second_at_100mhz']:.4f} "
+        f"SPEEDUP={speedup:.4f} EFFICIENCY={parallel_efficiency:.4f} "
+        f"CYCLE_OVERHEAD={cycle_overhead:.4f} FLAGS_MATCH=1 ISA_MATCH=1"
+    )
+    return report_path
 
 
 def main() -> int:
@@ -616,6 +847,12 @@ def main() -> int:
             print(
                 f"PASS: RT-Thread system run tool={args.tool} "
                 f"app={args.rtthread_app} p{args.pipeline_stages} result={result}"
+            )
+        elif args.action == "rtthread-coremark-compare":
+            report = run_coremark_comparison(args, config, config_path)
+            print(
+                f"PASS: RT-Thread fair CoreMark comparison "
+                f"p{args.pipeline_stages} report={report}"
             )
         else:
             vdb = run_system(args, config, config_path)

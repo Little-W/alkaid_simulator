@@ -50,7 +50,7 @@ int main(void)
         finish(27U);
     }
     if (alkaid_coremark_total_ticks == 0U ||
-        alkaid_coremark_total_iterations != 2U)
+        alkaid_coremark_total_iterations != RT_CPUS_NR)
     {
         finish(29U);
     }

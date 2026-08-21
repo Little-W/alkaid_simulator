@@ -44,6 +44,14 @@ else:
 
 # Configurable options below
 if PLATFORM == 'gcc':
+    ENABLE_C = os.getenv('ALKAID_RTTHREAD_ENABLE_C', '1')
+    if ENABLE_C not in ('0', '1'):
+        raise ValueError('ALKAID_RTTHREAD_ENABLE_C must be 0 or 1')
+    RISCV_ARCH = (
+        'rv32imac_zicsr_zba_zbb_zbs_zbc'
+        if ENABLE_C == '1'
+        else 'rv32ima_zicsr_zba_zbb_zbs_zbc'
+    )
     # toolchains
     PREFIX  = 'riscv64-unknown-elf-'
     CC      = PREFIX + 'gcc'
@@ -56,8 +64,7 @@ if PLATFORM == 'gcc':
     SIZE    = PREFIX + 'size'
     OBJDUMP = PREFIX + 'objdump'
     OBJCPY  = PREFIX + 'objcopy'
-    DEVICE = ' -march=rv32imac_zicsr -mabi=ilp32 -DSDK_BANNER=1 -DRTOS_RTTHREAD=1 \
-            -DALKAID_HART_COUNT=2 \
+    DEVICE = f' -march={RISCV_ARCH} -mabi=ilp32 -DSDK_BANNER=1 -DRTOS_RTTHREAD=1 \
             -mcmodel=medany -ffunction-sections -fdata-sections \
             -fno-builtin-printf -fno-builtin-malloc \
             -L.  -nostartfiles -nostdlib -lc'
@@ -65,8 +72,18 @@ if PLATFORM == 'gcc':
     AFLAGS  = CFLAGS
     LFLAGS = DEVICE
     LFLAGS += ' -Wl,--gc-sections'
-    # 添加32位库路径
-    LFLAGS += f' -L{GCC_ROOT}/riscv64-unknown-elf/lib/rv32imac/ilp32'
+    # The toolchain has no dedicated rv32ima multilib.  A-enabled no-C code
+    # can safely link against the rv32im libraries because those libraries do
+    # not emit atomics; application code still uses the selected rv32ima ISA.
+    MULTILIB_ARCH = 'rv32imac' if ENABLE_C == '1' else 'rv32im'
+    GCC_VERSION_ROOT = os.path.join(GCC_ROOT, 'lib', 'gcc',
+                                    'riscv64-unknown-elf')
+    GCC_VERSION = sorted(os.listdir(GCC_VERSION_ROOT))[-1]
+    LFLAGS += f' -L{GCC_ROOT}/riscv64-unknown-elf/lib/{MULTILIB_ARCH}/ilp32'
+    LFLAGS += (f' -L{GCC_VERSION_ROOT}/{GCC_VERSION}/'
+               f'{MULTILIB_ARCH}/ilp32')
+    # UP/SMP 性能对比使用完全相同的链接 flag。两者均预留两个
+    # hart 栈，实际启动数只由 Env/Kconfig 生成的 RT_CPUS_NR 决定。
     LFLAGS += ' -Wl,--defsym=__alkaid_hart_count=2'
     # 添加链接脚本
     LFLAGS += f' -T{BSP_DIR}/link.lds'

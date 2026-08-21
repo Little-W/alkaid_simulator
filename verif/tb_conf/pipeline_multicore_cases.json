@@ -8,7 +8,7 @@
     "所有用例通过 verif_case_manager.py 从本配置登记和运行，不依赖一次性 shell 脚本。",
     "BSP 系统用例在隔离构建目录内编译程序，并调用统一 system_case_runner.py 运行完整 SoC 仿真。",
     "RT-Thread 用例先通过 Env 的 pyconfig 入口解析 Kconfig 依赖，再由同一 runner 构建并运行 Verilator 双核模型。",
-    "CoreMark 性能门槛取 P5 单核 331.9866 分的 170%，向上取整为 564.4 分。"
+    "CoreMark UP/SMP 使用相同源码、编译/链接 flag、ISA 和迭代参数，只由 Env/Kconfig 切换 RT_CPUS_NR 与仿真 hart 数。"
   ],
   "cases": [
     {
@@ -34,6 +34,94 @@
           "2",
           "--run-name",
           "amp_dual_hart",
+          "--timeout-seconds",
+          "180"
+        ]
+      }
+    },
+    {
+      "id": "system/multicore/rtthread_coremark_up",
+      "category": "system.performance",
+      "description": "使用与 SMP 完全相同的无压缩 ISA 和已验证 perf flag 运行单 hart CoreMark；硬件 C 解码保持开启。",
+      "profiles": [5],
+      "backend": {
+        "type": "system_case",
+        "args": [
+          "rtthread-run",
+          "--build-root",
+          "{build_root}",
+          "--pipeline-stages",
+          "{profile}",
+          "--feature-set",
+          "single_rv32_perf_c_hw_noc_sw",
+          "--tool",
+          "verilator",
+          "--rtthread-app",
+          "coremark_smp",
+          "--rtthread-hart-count",
+          "1",
+          "--run-name",
+          "rtthread_coremark_up",
+          "--minimum-coremark-score",
+          "385",
+          "--debug-arg",
+          "+sim_timeout_cycles=1000000",
+          "--timeout-seconds",
+          "180"
+        ]
+      }
+    },
+    {
+      "id": "system/multicore/rtthread_coremark_up_noc_reference",
+      "category": "system.performance.diagnostic",
+      "description": "仅用于量化 C 取指路径开销的单 hart 无 C 参考点；不作为双核加速比基线。",
+      "profiles": [5],
+      "backend": {
+        "type": "system_case",
+        "args": [
+          "rtthread-run",
+          "--build-root",
+          "{build_root}",
+          "--pipeline-stages",
+          "{profile}",
+          "--feature-set",
+          "single_rv32_perf_noc",
+          "--tool",
+          "verilator",
+          "--rtthread-app",
+          "coremark_smp",
+          "--rtthread-hart-count",
+          "1",
+          "--run-name",
+          "rtthread_coremark_up_noc_reference",
+          "--timeout-seconds",
+          "180"
+        ]
+      }
+    },
+    {
+      "id": "system/multicore/rtthread_coremark_c_hw_noc_sw_reference",
+      "category": "system.performance.diagnostic",
+      "description": "保持硬件 C 解码开启但使用无压缩指令 ELF，隔离 C 硬件选择与压缩代码流的性能影响。",
+      "profiles": [5],
+      "backend": {
+        "type": "system_case",
+        "args": [
+          "rtthread-run",
+          "--build-root",
+          "{build_root}",
+          "--pipeline-stages",
+          "{profile}",
+          "--feature-set",
+          "single_rv32_perf_c_hw_noc_sw",
+          "--tool",
+          "verilator",
+          "--rtthread-app",
+          "coremark_smp",
+          "--rtthread-hart-count",
+          "1",
+          "--run-name",
+          "rtthread_coremark_c_hw_noc_sw_reference",
           "--timeout-seconds",
           "180"
         ]
@@ -68,7 +156,7 @@
     {
       "id": "system/multicore/rtthread_coremark_smp",
       "category": "system.performance",
-      "description": "在 Verilator 双核模型上运行两个绑核 RT-Thread CoreMark 上下文，检查双 hart 覆盖、CRC，并要求 100MHz 总分至少达到 P5 单核基线的 170%。",
+      "description": "在 Verilator 双核模型上用已验证无压缩 perf 契约运行两个绑核 CoreMark 上下文，硬件 C 解码保持开启。",
       "profiles": [5],
       "backend": {
         "type": "system_case",
@@ -79,15 +167,45 @@
           "--pipeline-stages",
           "{profile}",
           "--feature-set",
-          "dual_rv32_full",
+          "dual_rv32_perf_c_hw_noc_sw",
           "--tool",
           "verilator",
           "--rtthread-app",
           "coremark_smp",
+          "--rtthread-hart-count",
+          "2",
           "--run-name",
           "rtthread_coremark_smp",
+          "--debug-arg",
+          "+sim_timeout_cycles=1000000",
+          "--timeout-seconds",
+          "180"
+        ]
+      }
+    },
+    {
+      "id": "system/multicore/rtthread_coremark_fair_compare",
+      "category": "system.performance",
+      "description": "依次运行硬件 C 开启、ELF 无压缩的 UP/SMP CoreMark，校验完整 flag 和 ELF ISA 一致，并要求单核至少 385 分、双核至少提升 170%。",
+      "profiles": [5],
+      "backend": {
+        "type": "system_case",
+        "args": [
+          "rtthread-coremark-compare",
+          "--build-root",
+          "{build_root}",
+          "--pipeline-stages",
+          "{profile}",
+          "--feature-set",
+          "dual_rv32_perf",
+          "--tool",
+          "verilator",
+          "--minimum-coremark-speedup",
+          "1.70",
           "--minimum-coremark-score",
-          "564.4",
+          "385",
+          "--debug-arg",
+          "+sim_timeout_cycles=1000000",
           "--timeout-seconds",
           "180"
         ]

@@ -22,12 +22,39 @@ if os.getenv('ALKAID_RTTHREAD_APP', 'smp_smoke') == 'coremark_smp':
         'MEM_METHOD=1',
         'MAIN_HAS_NOARGC=1',
     ]
-    local_ccflags = (
-        ' -O3 -march=rv32imac_zicsr_zba_zbb_zbs_zbc'
-        ' -fno-common -funroll-loops -finline-functions'
-        ' --param max-inline-insns-auto=20 -falign-functions=4'
-        ' -falign-jumps=4 -falign-loops=4 -fno-strict-aliasing'
+    # Keep this profile aligned with the validated bare-metal CoreMark perf
+    # mode in deps/software-level/test/coremark/coremark.mk.  The local flags
+    # deliberately appear after rtconfig's generic -O2/-Os settings, so -O3
+    # and the Alkaid-specific optimizer contract are the effective choices.
+    coremark_arch = (
+        'rv32imac_zicsr_zba_zbb_zbs_zbc'
+        if os.getenv('ALKAID_RTTHREAD_ENABLE_C', '1') == '1'
+        else 'rv32ima_zicsr_zba_zbb_zbs_zbc'
     )
+    local_ccflags = (
+        ' -march=' + coremark_arch + ' -mtune=alkaid'
+        ' -ffunction-sections -fdata-sections -fno-common'
+        ' -funroll-loops -funroll-all-loops'
+        ' -finline-functions -finline-small-functions -findirect-inlining'
+        ' -finline-functions-called-once'
+        ' --param max-inline-insns-auto=4000'
+        ' --param large-function-insns=4000'
+        ' --param large-function-growth=4000'
+        ' --param inline-unit-growth=4000 -finline-limit=4000'
+        ' -frename-registers -fweb -fomit-frame-pointer'
+        ' -falign-functions=4 -falign-jumps=4 -falign-loops=4'
+        ' -fno-tree-loop-distribute-patterns -fno-tree-loop-vectorize'
+        ' -fno-tree-slp-vectorize -fno-caller-saves'
+        ' -fno-branch-count-reg -fno-crossjumping -fno-if-conversion'
+        ' -fno-if-conversion2 -fno-peel-loops -fno-split-loops'
+        ' -fno-code-hoisting -fno-tree-dse -fno-section-anchors'
+        ' -fno-tree-forwprop -fno-tree-partial-pre'
+        ' -fno-strict-aliasing -O3'
+    )
+    print('COREMARK_COMPILE_CONTRACT=' + ' '.join(
+        ('CFLAGS=' + rtconfig.CFLAGS + ' LFLAGS=' + rtconfig.LFLAGS +
+         ' LOCAL_CCFLAGS=' + local_ccflags +
+         ' CPPDEFINES=' + ','.join(local_defines)).split()))
 
 group = DefineGroup('Applications', src, depend = [''], CPPPATH = CPPPATH,
                     LOCAL_CPPDEFINES = local_defines,

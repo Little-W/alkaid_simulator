@@ -87,7 +87,10 @@ secs_ret time_in_secs(CORE_TICKS ticks) {
 }
 
 #ifdef ALKAID_RTTHREAD_SMP_COREMARK
-ee_u32 default_num_contexts = 2;
+/* Keep the same parallel CoreMark build for UP and SMP measurements.  Env's
+ * RT_CPUS_NR is the only benchmark-context selector; ISA and optimization
+ * flags remain byte-for-byte identical between the two builds. */
+ee_u32 default_num_contexts = RT_CPUS_NR;
 static rt_atomic_t coremark_seen_mask;
 static rt_atomic_t coremark_parallel_error_count;
 static ee_u32 coremark_next_context;
@@ -106,6 +109,15 @@ typedef struct
 
 static coremark_worker_t coremark_workers[2];
 
+static ee_u32 coremark_cpu_id(void)
+{
+#ifdef RT_USING_SMP
+	return (ee_u32)rt_hw_cpu_id();
+#else
+	return 0U;
+#endif
+}
+
 void *portable_malloc(ee_size_t size)
 {
 	return rt_malloc(size);
@@ -120,7 +132,7 @@ static void coremark_thread_entry(void *parameter)
 {
 	coremark_worker_t *worker = (coremark_worker_t *)parameter;
 	core_results *result;
-	ee_u32 cpu = (ee_u32)rt_hw_cpu_id();
+	ee_u32 cpu = coremark_cpu_id();
 
 	rt_atomic_or(&coremark_worker_ready_mask,
 	             (rt_atomic_t)(1U << worker->cpu_id));
@@ -166,21 +178,22 @@ ee_u8 core_start_parallel(core_results *result)
 		coremark_local_result = result;
 		result->port.thread = rt_thread_self();
 		result->port.completion = RT_NULL;
-		return 1;
 	}
-	result->port.thread = worker->thread;
-	result->port.completion = RT_NULL;
-	worker->result = result;
-	if (worker->thread == RT_NULL)
+	else
 	{
-		rt_atomic_add(&coremark_parallel_error_count, 1);
-		return 0;
+		result->port.thread = worker->thread;
+		result->port.completion = RT_NULL;
+		worker->result = result;
+		if (worker->thread == RT_NULL)
+		{
+			rt_atomic_add(&coremark_parallel_error_count, 1);
+			return 0;
+		}
 	}
 	if (coremark_next_context == default_num_contexts)
 	{
 		rt_atomic_store(&coremark_launch, 1);
-		if (coremark_local_result != RT_NULL &&
-		    (ee_u32)rt_hw_cpu_id() == 0U)
+		if (coremark_local_result != RT_NULL && coremark_cpu_id() == 0U)
 		{
 			rt_atomic_or(&coremark_seen_mask, 1);
 			iterate(coremark_local_result);
@@ -242,6 +255,18 @@ void portable_init(core_portable *p, int *argc, char *argv[])
 	rt_atomic_store(&coremark_parallel_error_count, 0);
 	rt_atomic_store(&coremark_worker_ready_mask, 0);
 	rt_atomic_store(&coremark_completed_mask, 0);
+#ifdef RT_USING_SMP
+	/* The RT-Thread main thread is initially migratable.  Pin the local
+	 * CoreMark context to hart0 before creating the hart1 worker; otherwise
+	 * the scheduler may start main on hart1, where its higher-priority busy
+	 * wait starves the worker while hart0 remains idle. */
+	if (rt_thread_control(rt_thread_self(), RT_THREAD_CTRL_BIND_CPU,
+	                      (void *)(rt_ubase_t)0) != RT_EOK ||
+	    coremark_cpu_id() != 0U)
+	{
+		rt_atomic_add(&coremark_parallel_error_count, 1);
+	}
+#endif
 	coremark_worker_ready = rt_sem_create("cmr", 0, RT_IPC_FLAG_FIFO);
 	if (coremark_worker_ready == RT_NULL)
 	{
