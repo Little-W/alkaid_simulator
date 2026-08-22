@@ -104,6 +104,12 @@ module gnrl_ram_axi #(
     reg [C_S_AXI_ADDR_WIDTH-1:0] r_next_addr[0:OUTSTANDING_DEPTH-1];
     reg [C_S_AXI_ADDR_WIDTH-1:0] r_start    [0:OUTSTANDING_DEPTH-1];
     reg [7:0]                    r_left     [0:OUTSTANDING_DEPTH-1];
+    // The final-beat predicate is consumed every response cycle.  Keep it
+    // beside the descriptor as a one-bit state rather than selecting the
+    // eight-bit remaining count and comparing it to zero in the RAM address
+    // release path.  r_count makes unallocated entries unobservable, so this
+    // vector needs no reset payload.
+    reg [OUTSTANDING_DEPTH-1:0]   r_last_q;
     reg [7:0]                    r_len      [0:OUTSTANDING_DEPTH-1];
     reg [2:0]                    r_size     [0:OUTSTANDING_DEPTH-1];
     reg [1:0]                    r_burst    [0:OUTSTANDING_DEPTH-1];
@@ -170,7 +176,7 @@ module gnrl_ram_axi #(
     wire w_fire = S_AXI_WVALID && S_AXI_WREADY;
     wire write_response_push = w_fire && w_last_expected;
 
-    wire r_last = (r_count != 0) && (r_left[r_rd_ptr] == 0);
+    wire r_last = (r_count != 0) && r_last_q[r_rd_ptr];
     // When the current final beat is consumed, a concurrently accepted AR
     // immediately replaces it in the output slot.  Without this case the
     // synchronous read buffer drops VALID for one cycle between every pair of
@@ -290,6 +296,7 @@ module gnrl_ram_axi #(
                     S_AXI_ARSIZE, S_AXI_ARBURST);
                 r_start[r_wr_ptr] <= S_AXI_ARADDR;
                 r_left[r_wr_ptr]  <= S_AXI_ARLEN;
+                r_last_q[r_wr_ptr] <= (S_AXI_ARLEN == 0);
                 r_len[r_wr_ptr]   <= S_AXI_ARLEN;
                 r_size[r_wr_ptr]  <= S_AXI_ARSIZE;
                 r_burst[r_wr_ptr] <= S_AXI_ARBURST;
@@ -305,6 +312,7 @@ module gnrl_ram_axi #(
                         r_next_addr[r_rd_ptr], r_start[r_rd_ptr], r_len[r_rd_ptr],
                         r_size[r_rd_ptr], r_burst[r_rd_ptr]);
                     r_left[r_rd_ptr] <= r_left[r_rd_ptr] - 1'b1;
+                    r_last_q[r_rd_ptr] <= (r_left[r_rd_ptr] == 8'd1);
                 end
             end
 
