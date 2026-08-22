@@ -544,6 +544,11 @@ module dispatch_pipe #(
     pipe_payload_t payload_q;
     pipe_payload_t payload_d;
 
+    // 热缓存 payload 与其架构可见性分开保存。这样 branch/flush 只更新
+    // 一位本地 token，而不会反馈到四个热缓存字段的寄存器 D 输入。
+    wire lsu_hot_cache_payload_valid;
+    reg  lsu_hot_cache_payload_valid_q;
+
     wire [BPU_GHR_BITS-1:0] bpu_cond_recovery_ghr_d;
     if (BPU_GHR_BITS == 1) begin : gen_single_bit_bpu_cond_recovery_ghr
         assign bpu_cond_recovery_ghr_d = !pred_taken_i;
@@ -701,17 +706,16 @@ module dispatch_pipe #(
             req_mem_i ? mem_wmask_i : {(`BUS_DATA_WIDTH/8){1'b0}};
         payload_d.mem_misaligned_load = req_mem_i && mem_misaligned_load_i;
         payload_d.mem_misaligned_store = req_mem_i && mem_misaligned_store_i;
-        // 热缓存结果与发射有效位在同一寄存器位置捕获。这样不用让一个独立
-        // 的有效位在下一拍扇出到两条命中/路号控制网络；停顿时各字段仍整体保持。
-        // 条目失效仍由下方的 meta-update 分支即时清除，因而不会复活过期命中。
+        // 热缓存数据字段不组合依赖本拍 flush；下方的局部有效 token
+        // 在同一寄存器边界保存它们的架构可见性。
         payload_d.lsu_hot_cache_hit =
-            !flush_en && inst_valid_i && lsu_hot_cache_hit_i;
+            inst_valid_i && lsu_hot_cache_hit_i;
         payload_d.lsu_hot_cache_way =
-            !flush_en && inst_valid_i && lsu_hot_cache_way_i;
+            inst_valid_i && lsu_hot_cache_way_i;
         payload_d.lsu_hot_cache_raw_hit =
-            !flush_en && inst_valid_i && lsu_hot_cache_raw_hit_i;
+            inst_valid_i && lsu_hot_cache_raw_hit_i;
         payload_d.lsu_hot_cache_raw_way =
-            !flush_en && inst_valid_i && lsu_hot_cache_raw_way_i;
+            inst_valid_i && lsu_hot_cache_raw_way_i;
         payload_d.lsu_hot_cache_epoch = lsu_hot_cache_epoch_i;
         payload_d.is_pred_branch = is_pred_branch_i;
         payload_d.is_pred_jalr = is_pred_jalr_i;
@@ -759,6 +763,23 @@ module dispatch_pipe #(
             payload_q.lsu_hot_cache_raw_way <= 1'b0;
         end
     end
+
+        if (ENABLE_LSU_HOT_CACHE) begin : gen_registered_lsu_hot_valid
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    lsu_hot_cache_payload_valid_q <= 1'b0;
+                end else if (reg_update_en) begin
+                    lsu_hot_cache_payload_valid_q <=
+                        !flush_en && inst_valid_i;
+                end else if (lsu_hot_cache_meta_update_i) begin
+                    lsu_hot_cache_payload_valid_q <= 1'b0;
+                end
+            end
+            assign lsu_hot_cache_payload_valid =
+                lsu_hot_cache_payload_valid_q;
+        end else begin : gen_no_registered_lsu_hot_valid
+            assign lsu_hot_cache_payload_valid = 1'b0;
+        end
 
     // 有效位独立复位，指令控制数据无需复位即可避免额外控制资源
     always_ff @(posedge clk or negedge rst_n) begin
@@ -883,8 +904,10 @@ module dispatch_pipe #(
         (payload_q.lsu_hot_cache_way || payload_q.lsu_hot_cache_raw_way);
 
     assign lsu_hot_cache_hit_o =
+        lsu_hot_cache_payload_valid &&
         !lsu_hot_cache_meta_update_i && lsu_hot_cache_payload_hit;
     assign lsu_hot_cache_way_o =
+        lsu_hot_cache_payload_valid &&
         !lsu_hot_cache_meta_update_i && lsu_hot_cache_payload_way;
     assign lsu_hot_cache_epoch_o = BYPASS_DISPATCH_STAGE ?
         lsu_hot_cache_epoch_i : payload_q.lsu_hot_cache_epoch;
