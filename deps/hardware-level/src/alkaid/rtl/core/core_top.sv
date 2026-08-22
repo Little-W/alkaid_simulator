@@ -1252,12 +1252,11 @@ module core_top #(
         .csr_waddr_i(dispatch_inst_csr_addr),  // CSR地址来自已寄存的指令字段
         .csr_rdata_i(csr_data_o),
         .dec_imm_i(dispatch_bru_imm),
-        // EXU cancels operations with the same flush token used by the
-        // pipeline.  For the P5 registered-flush sequence this avoids
-        // fanning the raw CLINT pending bit through every execution-unit
-        // control cone; clint_issue_block_req above still blocks a new
-        // dispatch in the cycle in which the raw request is observed.
-        .int_assert_i(clint_pipeline_flush_req),
+        // EXU cancellation must observe the raw CLINT request in the same
+        // cycle as dispatch issue blocking.  Using the deferred pipeline
+        // flush token here shifts cancellation by one cycle and can discard
+        // the first instruction after an interrupt return.
+        .int_assert_i(clint_int_assert_i),
         .int_jump_i(clint_int_jump_i),  // 接收 CLINT 产生的中断跳转请求
         .is_pred_branch_i(dis_is_pred_branch_o),  // 连接预测分支信号输入
         .is_pred_jalr_i(dis_is_pred_jalr_o),
