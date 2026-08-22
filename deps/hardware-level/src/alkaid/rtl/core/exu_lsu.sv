@@ -2161,11 +2161,11 @@ C_M_AXI_DATA_WIDTH/8
             assign M_AXI_BREADY = amo_bready || normal_bready;
 
             // 读地址通道使用 effective 信号；read_fifo_full 为真时使新的地址请求处于 stall
-            // Symmetrically, keep an inactive AR payload local during stores
-            // and non-address AMO phases.  Valid transfers retain the exact
-            // address and stability requirements of AXI4.
+            // ARVALID 是读地址事务的唯一有效条件。保持已选地址连续驱动，
+            // 可让下游缓存预读下一项；ARVALID 为零时 AXI 不采样地址，
+            // 因而不会形成无效访问或改变有效事务的地址稳定性。
             assign M_AXI_ARADDR = amo_arvalid ? amo_addr :
-                                  (normal_arvalid ? effective_mem_addr_i : '0);
+                                  effective_mem_addr_i;
             assign M_AXI_ARPROT = 3'h0;
             assign M_AXI_ARVALID = amo_arvalid || normal_arvalid;
 
@@ -2217,9 +2217,9 @@ C_M_AXI_DATA_WIDTH/8
 
             assign M_AXI_BREADY = normal_bready;
 
-            // Likewise, a store must not exercise the read-channel decode
-            // through an invalid address payload.
-            assign M_AXI_ARADDR = normal_arvalid ? effective_mem_addr_i : '0;
+            // ARVALID 为零时读地址在 AXI 上不可见；连续驱动有效载荷可供
+            // 下游缓存预读，且不影响存储或其他无效读周期的架构语义。
+            assign M_AXI_ARADDR = effective_mem_addr_i;
             assign M_AXI_ARPROT = 3'h0;
             assign M_AXI_ARVALID = normal_arvalid;
 
