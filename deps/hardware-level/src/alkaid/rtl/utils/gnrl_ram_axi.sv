@@ -98,6 +98,10 @@ module gnrl_ram_axi #(
 
     reg [C_S_AXI_ID_WIDTH-1:0]   r_id       [0:OUTSTANDING_DEPTH-1];
     reg [C_S_AXI_ADDR_WIDTH-1:0] r_addr     [0:OUTSTANDING_DEPTH-1];
+    // r_next_addr is the address after r_addr.  Precomputing it when a
+    // descriptor enters the queue keeps RLAST/count release out of the
+    // synchronous RAM address path on a continuing burst.
+    reg [C_S_AXI_ADDR_WIDTH-1:0] r_next_addr[0:OUTSTANDING_DEPTH-1];
     reg [C_S_AXI_ADDR_WIDTH-1:0] r_start    [0:OUTSTANDING_DEPTH-1];
     reg [7:0]                    r_left     [0:OUTSTANDING_DEPTH-1];
     reg [7:0]                    r_len      [0:OUTSTANDING_DEPTH-1];
@@ -176,10 +180,12 @@ module gnrl_ram_axi #(
     wire r_issue_from_head = (r_count != 0) && !(r_fire && r_last);
     wire r_issue = (!r_data_valid || r_fire) &&
                    (r_issue_from_new || r_issue_from_head);
+    // The current descriptor address is needed when an older queued request
+    // first reaches the read port.  During the common R-channel refill case,
+    // however, the following address has already been registered.  This
+    // avoids carrying r_left/rlast through the burst adder before BRAM setup.
     wire [C_S_AXI_ADDR_WIDTH-1:0] r_issue_addr = r_issue_from_new ? S_AXI_ARADDR :
-        ((r_fire && !r_last) ? burst_next_addr(
-            r_addr[r_rd_ptr], r_start[r_rd_ptr], r_len[r_rd_ptr],
-            r_size[r_rd_ptr], r_burst[r_rd_ptr]) : r_addr[r_rd_ptr]);
+        (r_fire ? r_next_addr[r_rd_ptr] : r_addr[r_rd_ptr]);
     wire [ADDR_WIDTH-1:0] w_ram_addr = w_use_new_aw ?
         S_AXI_AWADDR[ADDR_WIDTH-1:0] : w_addr[w_rd_ptr][ADDR_WIDTH-1:0];
     wire [DATA_WIDTH-1:0] ram_rdata;
@@ -279,6 +285,9 @@ module gnrl_ram_axi #(
             if (ar_fire) begin
                 r_id[r_wr_ptr]    <= S_AXI_ARID;
                 r_addr[r_wr_ptr]  <= S_AXI_ARADDR;
+                r_next_addr[r_wr_ptr] <= burst_next_addr(
+                    S_AXI_ARADDR, S_AXI_ARADDR, S_AXI_ARLEN,
+                    S_AXI_ARSIZE, S_AXI_ARBURST);
                 r_start[r_wr_ptr] <= S_AXI_ARADDR;
                 r_left[r_wr_ptr]  <= S_AXI_ARLEN;
                 r_len[r_wr_ptr]   <= S_AXI_ARLEN;
@@ -291,8 +300,9 @@ module gnrl_ram_axi #(
                 if (S_AXI_RLAST) begin
                     r_rd_ptr <= ptr_inc(r_rd_ptr);
                 end else begin
-                    r_addr[r_rd_ptr] <= burst_next_addr(
-                        r_addr[r_rd_ptr], r_start[r_rd_ptr], r_len[r_rd_ptr],
+                    r_addr[r_rd_ptr] <= r_next_addr[r_rd_ptr];
+                    r_next_addr[r_rd_ptr] <= burst_next_addr(
+                        r_next_addr[r_rd_ptr], r_start[r_rd_ptr], r_len[r_rd_ptr],
                         r_size[r_rd_ptr], r_burst[r_rd_ptr]);
                     r_left[r_rd_ptr] <= r_left[r_rd_ptr] - 1'b1;
                 end
