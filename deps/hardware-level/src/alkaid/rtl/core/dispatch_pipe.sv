@@ -569,27 +569,6 @@ module dispatch_pipe #(
     wire pipe_action_valid =
         BYPASS_DISPATCH_STAGE ? direct_action_valid : inst_valid_q;
 
-    // 热缓存命中结果只在当前发射项有效时使用，该触发器与 inst_valid_q
-    // 同步保存相同的有效状态，专门提供给热缓存输出，将热缓存的控制
-    // 访存请求字段不使用通用有效位直接控制
-    // 这样可减少该单比特状态同时驱动冒险处理和取指保留队列时的扇出
-    wire lsu_hot_cache_action_valid;
-        if (!BYPASS_DISPATCH_STAGE && ENABLE_LSU_HOT_CACHE) begin : gen_hot_cache_action_valid
-            reg lsu_hot_cache_action_valid_q;
-
-            always_ff @(posedge clk or negedge rst_n) begin
-                if (!rst_n) begin
-                    lsu_hot_cache_action_valid_q <= 1'b0;
-                end else if (reg_update_en) begin
-                    lsu_hot_cache_action_valid_q <=
-                        flush_en ? 1'b0 : inst_valid_i;
-                end
-            end
-
-            assign lsu_hot_cache_action_valid = lsu_hot_cache_action_valid_q;
-        end else begin : gen_shared_hot_cache_action_valid
-            assign lsu_hot_cache_action_valid = pipe_action_valid;
-        end
     wire div_op_word_pipe_i;
 
     function automatic [`ALU_RESULT_SEL_WIDTH-1:0]
@@ -722,14 +701,17 @@ module dispatch_pipe #(
             req_mem_i ? mem_wmask_i : {(`BUS_DATA_WIDTH/8){1'b0}};
         payload_d.mem_misaligned_load = req_mem_i && mem_misaligned_load_i;
         payload_d.mem_misaligned_store = req_mem_i && mem_misaligned_store_i;
-        // 查询输入已经包含请求有效控制，并且已经按发射来源选择读命中数据，寄存器直接捕获该数据
-        // 如果把发射接收、刷新和前一 MEM 完成有效位接入这些 D 输入，会形成较晚反馈控制路径
-        // 下方寄存器只保存本地有效状态和 MEM 完成状态
-        // 指令字段在发射为执行请求时再检查有效位，因此气泡和跳转地址修正不会产生执行动作
-        payload_d.lsu_hot_cache_hit = lsu_hot_cache_hit_i;
-        payload_d.lsu_hot_cache_way = lsu_hot_cache_way_i;
-        payload_d.lsu_hot_cache_raw_hit = lsu_hot_cache_raw_hit_i;
-        payload_d.lsu_hot_cache_raw_way = lsu_hot_cache_raw_way_i;
+        // 热缓存结果与发射有效位在同一寄存器位置捕获。这样不用让一个独立
+        // 的有效位在下一拍扇出到两条命中/路号控制网络；停顿时各字段仍整体保持。
+        // 条目失效仍由下方的 meta-update 分支即时清除，因而不会复活过期命中。
+        payload_d.lsu_hot_cache_hit =
+            !flush_en && inst_valid_i && lsu_hot_cache_hit_i;
+        payload_d.lsu_hot_cache_way =
+            !flush_en && inst_valid_i && lsu_hot_cache_way_i;
+        payload_d.lsu_hot_cache_raw_hit =
+            !flush_en && inst_valid_i && lsu_hot_cache_raw_hit_i;
+        payload_d.lsu_hot_cache_raw_way =
+            !flush_en && inst_valid_i && lsu_hot_cache_raw_way_i;
         payload_d.lsu_hot_cache_epoch = lsu_hot_cache_epoch_i;
         payload_d.is_pred_branch = is_pred_branch_i;
         payload_d.is_pred_jalr = is_pred_jalr_i;
@@ -901,13 +883,9 @@ module dispatch_pipe #(
         (payload_q.lsu_hot_cache_way || payload_q.lsu_hot_cache_raw_way);
 
     assign lsu_hot_cache_hit_o =
-        lsu_hot_cache_action_valid &&
-        !lsu_hot_cache_meta_update_i &&
-        lsu_hot_cache_payload_hit;
+        !lsu_hot_cache_meta_update_i && lsu_hot_cache_payload_hit;
     assign lsu_hot_cache_way_o =
-        lsu_hot_cache_action_valid &&
-        !lsu_hot_cache_meta_update_i &&
-        lsu_hot_cache_payload_way;
+        !lsu_hot_cache_meta_update_i && lsu_hot_cache_payload_way;
     assign lsu_hot_cache_epoch_o = BYPASS_DISPATCH_STAGE ?
         lsu_hot_cache_epoch_i : payload_q.lsu_hot_cache_epoch;
     assign is_pred_branch_o = BYPASS_DISPATCH_STAGE ?

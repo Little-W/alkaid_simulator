@@ -265,50 +265,73 @@ module csr #(
     assign clint_csr_mie = mie;
 
     // mcycle 在复位释放后按周期递增，并允许 CSR 写操作覆盖计数值
-    assign mcycle_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCYCLE) || 
-                      (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MCYCLE);
-    assign mcycleh_we = !ENABLE_RV64 && (
-                        (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCYCLEH) ||
-                        (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MCYCLEH));
+    wire exu_mcycle_we =
+        we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCYCLE;
+    wire clint_mcycle_we =
+        clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MCYCLE;
+    wire exu_mcycleh_we = !ENABLE_RV64 &&
+        we_i == `WriteEnable && waddr_i[11:0] == `CSR_MCYCLEH;
+    wire clint_mcycleh_we = !ENABLE_RV64 &&
+        clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MCYCLEH;
+    wire [`REG_DATA_WIDTH-1:0] mcycle_write_data =
+        exu_mcycle_we ? data_i : clint_data_i;
+    wire [`REG_DATA_WIDTH-1:0] mcycleh_write_data =
+        exu_mcycleh_we ? data_i : clint_data_i;
+
+    assign mcycle_we = exu_mcycle_we || clint_mcycle_we;
+    assign mcycleh_we = exu_mcycleh_we || clint_mcycleh_we;
 
     // 检测低32位溢出产生进位
     wire mcycle_carry;
     assign mcycle_carry = (mcycle == {`REG_DATA_WIDTH{1'b1}}) ? 1'b1 : 1'b0;
 
     // 低32位寄存器更新
-    assign mcycle_next = mcycle_we ? (we_i == `WriteEnable ? data_i : clint_data_i) : 
+    assign mcycle_next = mcycle_we ? mcycle_write_data :
                                     (inhibit_cy ? mcycle : mcycle + 1'b1);
 
-    // 高32位寄存器更新，考虑写操作和进位
-    assign mcycleh_next = mcycleh_we
-        ? ((we_i == `WriteEnable ? data_i : clint_data_i) +
-           {{(`REG_DATA_WIDTH-1){1'b0}}, (mcycle_carry && !inhibit_cy)})
-        : (mcycle_carry && !inhibit_cy ? mcycleh + 1'b1 : mcycleh);
+    // 高半字写入和低半字回绕同拍发生时，写入值仍要接收这一次进位，
+    // 以保持 64 位计数器连续。先选定本拍基值再统一加 0/1，避免两条
+    // 等价加法支路在写入/自增选择点重复实现。写源优先级已在
+    // mcycleh_write_data 中明确。
+    wire [`REG_DATA_WIDTH-1:0] mcycleh_base =
+        mcycleh_we ? mcycleh_write_data : mcycleh;
+    assign mcycleh_next = mcycleh_base +
+        {{(`REG_DATA_WIDTH-1){1'b0}}, (mcycle_carry && !inhibit_cy)};
 
     assign cycle  = mcycle;
     assign cycleh = mcycleh;
 
 
     // 指令完成计数器，可写入
-    assign minstret_we = (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MINSTRET) || 
-                         (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MINSTRET);
-    assign minstreth_we = !ENABLE_RV64 && (
-                          (we_i == `WriteEnable && waddr_i[11:0] == `CSR_MINSTRETH) ||
-                          (clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MINSTRETH));
+    wire exu_minstret_we =
+        we_i == `WriteEnable && waddr_i[11:0] == `CSR_MINSTRET;
+    wire clint_minstret_we =
+        clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MINSTRET;
+    wire exu_minstreth_we = !ENABLE_RV64 &&
+        we_i == `WriteEnable && waddr_i[11:0] == `CSR_MINSTRETH;
+    wire clint_minstreth_we = !ENABLE_RV64 &&
+        clint_we_i == `WriteEnable && clint_waddr_i[11:0] == `CSR_MINSTRETH;
+    wire [`REG_DATA_WIDTH-1:0] minstret_write_data =
+        exu_minstret_we ? data_i : clint_data_i;
+    wire [`REG_DATA_WIDTH-1:0] minstreth_write_data =
+        exu_minstreth_we ? data_i : clint_data_i;
+
+    assign minstret_we = exu_minstret_we || clint_minstret_we;
+    assign minstreth_we = exu_minstreth_we || clint_minstreth_we;
 
     // 检测低32位溢出产生进位
     wire minstret_carry;
     assign minstret_carry = inst_valid_i && (minstret == {`REG_DATA_WIDTH{1'b1}}) ? 1'b1 : 1'b0;
 
     // 低32位寄存器更新
-    assign minstret_next = minstret_we ? (we_i == `WriteEnable ? data_i : clint_data_i) :
+    assign minstret_next = minstret_we ? minstret_write_data :
                                         ((inst_valid_i && !inhibit_ir) ? minstret + 1'b1 : minstret);
 
-    // 高32位寄存器更新，考虑写操作和进位
-    assign minstreth_next = minstreth_we
-        ? ((we_i == `WriteEnable ? data_i : clint_data_i) +
-           {{(`REG_DATA_WIDTH-1){1'b0}}, (minstret_carry && !inhibit_ir)})
-        : (minstret_carry && !inhibit_ir ? minstreth + 1'b1 : minstreth);
+    // 与 mcycleh 相同，写入值在同拍退休事件使低半字回绕时接收进位。
+    wire [`REG_DATA_WIDTH-1:0] minstreth_base =
+        minstreth_we ? minstreth_write_data : minstreth;
+    assign minstreth_next = minstreth_base +
+        {{(`REG_DATA_WIDTH-1){1'b0}}, (minstret_carry && !inhibit_ir)};
 
     // 实时时钟，每个周期自增
     wire time_carry;
