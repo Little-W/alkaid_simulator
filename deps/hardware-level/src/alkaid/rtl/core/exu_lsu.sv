@@ -529,10 +529,6 @@ C_M_AXI_DATA_WIDTH/8
     wire read_fifo_empty;
     wire read_fifo_full;
     wire write_fifo_empty;
-    // 热缓存完成判断只检查写 FIFO 是否为空
-    // 本块单独保存该状态，避免热缓存、普通写请求、AXI 写通道和访存 stall 共用同一高扇出触发器输出
-    // 仅启用热缓存时生成该副本，两个状态位使用相同更新规则
-    wire write_fifo_empty_for_hot_cache;
     wire write_fifo_full;
     wire read_fifo_wr_allow;  // 允许写入
     wire read_fifo_rd_allow;  // 允许读取
@@ -564,17 +560,13 @@ C_M_AXI_DATA_WIDTH/8
 
     generate
         if (ENABLE_LSU_HOT_CACHE) begin : gen_registered_fifo_empty
-            reg write_fifo_empty_for_hot_cache_q;
-
             assign read_fifo_empty                = read_fifo_empty_q;
             assign write_fifo_empty               = write_fifo_empty_q;
-            assign write_fifo_empty_for_hot_cache = write_fifo_empty_for_hot_cache_q;
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     read_fifo_empty_q                <= 1'b1;
                     write_fifo_empty_q               <= 1'b1;
-                    write_fifo_empty_for_hot_cache_q <= 1'b1;
                 end else begin
                     case (read_fifo_op)
                         2'b10: read_fifo_empty_q <= 1'b0;
@@ -590,20 +582,11 @@ C_M_AXI_DATA_WIDTH/8
                             (write_fifo_count == {{(FIFO_CNT_WIDTH-1){1'b0}}, 1'b1});
                         default: write_fifo_empty_q <= write_fifo_empty_q;
                     endcase
-                    case (write_fifo_op)
-                        2'b10: write_fifo_empty_for_hot_cache_q <= 1'b0;
-                        2'b01:
-                        write_fifo_empty_for_hot_cache_q <=
-                            (write_fifo_count == {{(FIFO_CNT_WIDTH-1){1'b0}}, 1'b1});
-                        default:
-                        write_fifo_empty_for_hot_cache_q <= write_fifo_empty_for_hot_cache_q;
-                    endcase
                 end
             end
         end else begin : gen_count_fifo_empty
             assign read_fifo_empty                = read_fifo_empty_from_count;
             assign write_fifo_empty               = write_fifo_empty_from_count;
-            assign write_fifo_empty_for_hot_cache = write_fifo_empty_from_count;
         end
     endgenerate
 
@@ -1169,7 +1152,6 @@ C_M_AXI_DATA_WIDTH/8
             wire hot_cache_can_serve =
                 input_fifo_empty &&
                 read_fifo_empty &&
-                write_fifo_empty_for_hot_cache &&
                 !atomic_busy &&
                 !split_pending_busy_for_hot_cache &&
                 !split_load_valid_q;
