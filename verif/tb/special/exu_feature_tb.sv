@@ -122,6 +122,8 @@ module exu_feature_tb;
     logic mem_misaligned_store_i;
     logic lsu_hot_cache_hit_i;
     logic lsu_hot_cache_way_i;
+    logic lsu_hot_cache_snoop_valid_i;
+    logic [`BUS_ADDR_WIDTH-1:0] lsu_hot_cache_snoop_addr_i;
 
     logic sys_op_nop_i;
     logic sys_op_mret_i;
@@ -210,23 +212,43 @@ module exu_feature_tb;
     wire misaligned_fetch_o;
     wire flush_flag_o;
 
+    wire [`BUS_ID_WIDTH-1:0] M_AXI_AWID;
     wire [`BUS_ADDR_WIDTH-1:0] M_AXI_AWADDR;
+    wire [7:0] M_AXI_AWLEN;
+    wire [2:0] M_AXI_AWSIZE;
+    wire [1:0] M_AXI_AWBURST;
+    wire M_AXI_AWLOCK;
+    wire [`AMO_OP_WIDTH-1:0] M_AXI_AWATOP;
+    wire [3:0] M_AXI_AWCACHE;
     wire [2:0] M_AXI_AWPROT;
+    wire [3:0] M_AXI_AWQOS;
     wire M_AXI_AWVALID;
     logic M_AXI_AWREADY;
     wire [`BUS_DATA_WIDTH-1:0] M_AXI_WDATA;
     wire [(`BUS_DATA_WIDTH/8)-1:0] M_AXI_WSTRB;
+    wire M_AXI_WLAST;
     wire M_AXI_WVALID;
     logic M_AXI_WREADY;
+    logic [`BUS_ID_WIDTH-1:0] M_AXI_BID;
     logic [1:0] M_AXI_BRESP;
     logic M_AXI_BVALID;
     wire M_AXI_BREADY;
+    wire [`BUS_ID_WIDTH-1:0] M_AXI_ARID;
     wire [`BUS_ADDR_WIDTH-1:0] M_AXI_ARADDR;
+    wire [7:0] M_AXI_ARLEN;
+    wire [2:0] M_AXI_ARSIZE;
+    wire [1:0] M_AXI_ARBURST;
+    wire M_AXI_ARLOCK;
+    wire [`AMO_OP_WIDTH-1:0] M_AXI_ARATOP;
+    wire [3:0] M_AXI_ARCACHE;
     wire [2:0] M_AXI_ARPROT;
+    wire [3:0] M_AXI_ARQOS;
     wire M_AXI_ARVALID;
     logic M_AXI_ARREADY;
+    logic [`BUS_ID_WIDTH-1:0] M_AXI_RID;
     logic [`BUS_DATA_WIDTH-1:0] M_AXI_RDATA;
     logic [1:0] M_AXI_RRESP;
+    logic M_AXI_RLAST;
     logic M_AXI_RVALID;
     wire M_AXI_RREADY;
     // 当前 EXU/LSU 接口包含 DTCM 读取命中信号。
@@ -495,6 +517,8 @@ module exu_feature_tb;
         mem_misaligned_store_i = 0;
         lsu_hot_cache_hit_i = 0;
         lsu_hot_cache_way_i = 0;
+        lsu_hot_cache_snoop_valid_i = 0;
+        lsu_hot_cache_snoop_addr_i = 0;
         sys_op_fence_i = 0;
         is_pred_branch_i = 0;
         is_pred_jalr_i = 0;
@@ -1410,6 +1434,45 @@ module exu_feature_tb;
         @(negedge clk);
     endtask
 
+    task automatic run_direct_read_response();
+        logic saved_ticket_valid;
+
+        @(negedge clk);
+        clear_requests();
+        saved_ticket_valid = stage3_issue_ticket_valid_i;
+        stage3_issue_ticket_valid_i = 1'b1;
+        axi_auto_read_response_enable = 1'b0;
+        reg_waddr_i = 5'd24;
+        mem_commit_id_i = 2'd3;
+        mem_addr_i = 32'h0000_0080;
+        mem_op_load_i = 1'b1;
+        mem_op_lw_i = 1'b1;
+        req_mem_i = 1'b1;
+        M_AXI_RDATA = 32'h6c3a_95e1;
+        M_AXI_RRESP = 2'b00;
+        M_AXI_RVALID = 1'b1;
+        #1;
+        check_bit("LSU direct response address valid", 1'b1,
+                  M_AXI_ARVALID);
+        check_bit("LSU direct response write valid", 1'b1,
+                  lsu_reg_we_o);
+        check_bit("LSU direct response fast bypass", 1'b1,
+                  lsu_bypass_hot_valid_o);
+        check32("LSU direct response data", 32'h6c3a_95e1,
+                lsu_reg_wdata_o);
+        check32("LSU direct response rd/cid",
+                {25'd0, 2'd3, expected_completion_waddr(5'd24)},
+                {25'd0, lsu_commit_id_o, lsu_reg_waddr_o});
+
+        @(posedge clk);
+        #1;
+        @(negedge clk);
+        clear_requests();
+        M_AXI_RVALID = 1'b0;
+        axi_auto_read_response_enable = 1'b1;
+        stage3_issue_ticket_valid_i = saved_ticket_valid;
+    endtask
+
     task automatic run_store(
         input int kind, input logic [31:0] address,
         input logic [31:0] data, input logic [3:0] mask,
@@ -1840,7 +1903,7 @@ module exu_feature_tb;
         clear_requests();
     endtask
 
-    // 较早读取的总线响应晚于同地址存储到达时，该响应只能完成原读取，不能再次覆盖热缓存中的新数据。
+    // 较早读取的总线响应晚于同组不同地址存储到达时，该响应只能完成原读取，不能覆盖存储写入的新数据。
     task automatic run_hot_cache_store_before_old_response();
         int timeout;
         logic store_way;
@@ -1853,7 +1916,7 @@ module exu_feature_tb;
         captured_w_count = 0;
         reg_waddr_i = 5'd21;
         mem_commit_id_i = 2'd1;
-        mem_addr_i = 32'h8010_0060;
+        mem_addr_i = 32'h8010_0068;
         mem_op_load_i = 1'b1;
         mem_op_lw_i = 1'b1;
         req_mem_i = 1'b1;
@@ -1874,15 +1937,15 @@ module exu_feature_tb;
         mem_op_sw_i = 1'b1;
         req_mem_i = 1'b1;
         #1;
-        check_bit("LSU store before old response metadata valid", 1'b1,
+        check_bit("LSU different-word store before old response metadata valid", 1'b1,
                   lsu_hot_cache_meta_live_store_valid_o);
         store_way = lsu_hot_cache_meta_way_o;
 
         @(posedge clk);
         #1;
-        check32("LSU store before old response address count", 32'd1,
+        check32("LSU different-word store before old response address count", 32'd1,
                 captured_aw_count);
-        check32("LSU store before old response data count", 32'd1,
+        check32("LSU different-word store before old response data count", 32'd1,
                 captured_w_count);
 
         @(negedge clk);
@@ -1914,7 +1977,7 @@ module exu_feature_tb;
         clear_requests();
         reg_waddr_i = 5'd22;
         mem_commit_id_i = 2'd2;
-        mem_addr_i = 32'h8010_0060;
+        mem_addr_i = 32'h8010_0068;
         mem_op_load_i = 1'b1;
         mem_op_lw_i = 1'b1;
         lsu_hot_cache_hit_i = 1'b1;
@@ -2335,10 +2398,13 @@ module exu_feature_tb;
         sys_op_dret_i = 0;
         M_AXI_AWREADY = 1;
         M_AXI_WREADY = 1;
+        M_AXI_BID = 0;
         M_AXI_BRESP = 0;
         M_AXI_BVALID = 0;
+        M_AXI_RID = 0;
         M_AXI_RDATA = 0;
         M_AXI_RRESP = 0;
+        M_AXI_RLAST = 1;
         M_AXI_RVALID = 0;
         axi_arready_enable = 1;
         axi_read_word = 0;
@@ -2582,6 +2648,7 @@ module exu_feature_tb;
         // 明确更新 MUL 旁路寄存器组，避免前面的 Zbc 写回结果影响当前检查。
         run_mul(0, 32'd1, 32'd1, 32'd1);
         run_bypass();
+        run_direct_read_response();
         // 使用无法缩减为16位的操作数检查分段乘法器低位结果。
         run_mul(0, 32'h1234_5678, 32'h0001_0001, 32'h68ac_5678);
         run_mul_invalid_op();

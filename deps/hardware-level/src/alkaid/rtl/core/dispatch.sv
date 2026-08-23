@@ -580,13 +580,18 @@ module dispatch #(
         end
     end
 
-    // 只有热缓存命中、LSU 允许立即完成、当前载荷确有架构结果分配且不存在中断时，
-    // 热缓存结果才能旁路。该标签与目的寄存器/提交编号同拍寄存，不能用后来
-    // 可能被复用的五位写地址重新判断 x0。
-    wire lsu_hot_bypass_valid_local =
+    // 当前流水级中的 LSU L0 Cache 命中可由本模块立即确认；EXU 的快速完成
+    // 标志还覆盖当拍返回的完整 AXI 读取。后者使用随请求保存的 commit id，
+    // 因此排队请求不依赖当前流水级中的编号。
+    wire lsu_local_hot_cache_bypass_valid =
         ENABLE_LSU_HOT_CACHE && lsu_hot_cache_hit_o &&
         lsu_hot_cache_ready_i && !int_assert_i &&
         pipe_stage3_ticket_valid_o;
+    wire lsu_exu_fast_bypass_valid =
+        exu_lsu_bypass_hot_valid_i && exu_lsu_bypass_valid_i &&
+        !int_assert_i;
+    wire lsu_hot_bypass_valid_local =
+        lsu_local_hot_cache_bypass_valid || lsu_exu_fast_bypass_valid;
 
     // DTCM 和普通响应保留原有优先级；热命中只在两者都不存在时成为
     // 本拍的 LSU 旁路来源，提交编号选择和有效位使用同一优先顺序，避免
@@ -603,7 +608,8 @@ module dispatch #(
         exu_lsu_dtcm_bypass_commit_id_q :
         exu_lsu_normal_bypass_valid_q ?
         exu_lsu_normal_bypass_commit_id_q :
-        commit_id_o;
+        lsu_exu_fast_bypass_valid ? exu_lsu_bypass_commit_id_i :
+                                    commit_id_o;
     // 只有已寄存的普通 AXI 或 DTCM 完成才会在当前 WBU 周期提交
     // 热缓存结果仍保留本拍操作数旁路，并在下一拍写回，因此不能作为当前提交项
     wire lsu_load_bypass_commit_now = lsu_bypass_prior_valid;
@@ -1750,10 +1756,15 @@ module dispatch #(
             wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] pipe_hot_beat =
                 mem_addr_o[`DTCM_ADDR_WIDTH-1:HOT_CACHE_BYTE_BITS];
             wire [HOT_CACHE_IDX_WIDTH-1:0] pipe_hot_idx;
+            wire [HOT_CACHE_TAG_WIDTH-1:0] pipe_hot_tag;
             if (HOT_CACHE_INDEX_BITS == 0) begin : gen_token_pipe_hot_single_entry_index
                 assign pipe_hot_idx = {HOT_CACHE_IDX_WIDTH{1'b0}};
+                assign pipe_hot_tag = pipe_hot_beat;
             end else begin : gen_token_pipe_hot_multi_entry_index
                 assign pipe_hot_idx = pipe_hot_beat[HOT_CACHE_INDEX_BITS-1:0];
+                assign pipe_hot_tag =
+                    pipe_hot_beat[
+                        HOT_CACHE_OFFSET_BEAT_WIDTH-1:HOT_CACHE_INDEX_BITS];
             end
 
             // issue_lsu_hot_hit 表示读请求可使用热缓存，不是单纯的标签匹配结果
@@ -1836,6 +1847,9 @@ module dispatch #(
                         (meta_collision_idx[meta_lane] == pipe_hot_idx);
             end
             wire raw_hot_meta_full_clear = meta_hot_event_full_clear;
+            wire pipe_snoop_hot_conflict = snoop_hot_cacheable &&
+                (snoop_hot_idx == pipe_hot_idx) &&
+                (snoop_hot_tag == pipe_hot_tag);
             reg pipe_hot_meta_conflict_q;
 
             // 热缓存地址冲突标志在时钟沿取样，供下一拍屏蔽可能过期的命中结果
@@ -1850,7 +1864,7 @@ module dispatch #(
             end
 
             assign pipe_lsu_hot_cache_meta_conflict =
-                pipe_hot_meta_conflict_q;
+                pipe_hot_meta_conflict_q || pipe_snoop_hot_conflict;
             // dispatch_pipe 负责本地有效位、MEM 请求和冲突条件
             // 本层只转送已稳定的热缓存命中结果
             wire pipe_lsu_hot_cache_load_hit =

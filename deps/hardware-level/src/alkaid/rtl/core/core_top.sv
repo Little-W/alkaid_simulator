@@ -1352,6 +1352,8 @@ module core_top #(
         .mem_misaligned_store_i(dispatch_mem_misaligned_store),
         .lsu_hot_cache_hit_i(dispatch_lsu_hot_cache_hit),
         .lsu_hot_cache_way_i(dispatch_lsu_hot_cache_way),
+        .lsu_hot_cache_snoop_valid_i(lsu_snoop_invalidate_valid_i),
+        .lsu_hot_cache_snoop_addr_i(lsu_snoop_invalidate_addr_i),
 
         .sys_op_nop_i   (dispatch_sys_op_nop),
         .sys_op_mret_i  (dispatch_sys_op_mret),

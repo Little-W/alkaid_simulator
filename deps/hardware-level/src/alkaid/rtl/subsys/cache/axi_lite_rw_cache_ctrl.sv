@@ -135,10 +135,24 @@ module axi_lite_rw_cache_ctrl #(
     logic tag_clear_active_q;
     logic tag_clear_guard_q;
     logic [INDEX_WIDTH-1:0] tag_clear_index_q;
-    wire cache_operational = !tag_clear_active_q && !tag_clear_guard_q &&
-                             !invalidate_i && !snoop_invalidate_valid_i;
-    assign tag_clear_enable_o = tag_clear_active_q;
-    assign tag_clear_index_o = tag_clear_index_q;
+    logic local_bypass_clear_pending_q;
+    logic [INDEX_WIDTH-1:0] local_bypass_clear_index_q;
+    wire local_bypass_clear_request =
+        S_AXI_AWVALID && S_AXI_AWREADY && S_AXI_AW_BYPASS &&
+        (S_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
+         CACHE_BASE_ADDR[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH]);
+    wire local_bypass_set_clear = local_bypass_clear_pending_q &&
+        !tag_clear_active_q && !snoop_invalidate_valid_i;
+    wire cache_state_available = !tag_clear_active_q && !tag_clear_guard_q &&
+                                 !local_bypass_clear_pending_q &&
+                                 !local_bypass_clear_request && !invalidate_i;
+    // 标签RAM只有一个写端口。失效通知出现时暂停填充和写更新，但不同组的
+    // 通知不应取消已经完成的写探测；写更新会保留到下一可用周期。
+    wire cache_operational = cache_state_available &&
+                             !snoop_invalidate_valid_i;
+    assign tag_clear_enable_o = tag_clear_active_q || local_bypass_set_clear;
+    assign tag_clear_index_o = tag_clear_active_q ? tag_clear_index_q :
+                               local_bypass_clear_index_q;
 
     wire [AR_WIDTH-1:0] request_in =
         {S_AXI_AR_BYPASS, S_AXI_ARATOP, S_AXI_ARADDR, S_AXI_ARPROT};
@@ -192,11 +206,37 @@ module axi_lite_rw_cache_ctrl #(
         write_addr[BYTE_BITS+INDEX_WIDTH-1:BYTE_BITS];
     wire [TAG_WIDTH-1:0] write_tag =
         write_addr[CACHE_ADDR_WIDTH-1:BYTE_BITS+INDEX_WIDTH];
+    wire snoop_addr_cacheable =
+        snoop_invalidate_addr_i[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
+        CACHE_BASE_ADDR[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH];
+    wire [INDEX_WIDTH-1:0] snoop_index =
+        snoop_invalidate_addr_i[BYTE_BITS+INDEX_WIDTH-1:BYTE_BITS];
+    wire snoop_conflicts_write_set = snoop_invalidate_valid_i &&
+        snoop_addr_cacheable && (snoop_index == write_index);
 
     assign S_AXI_AWREADY = !aw_info_valid_q;
     assign S_AXI_WREADY = !w_info_valid_q;
     wire aw_push = S_AXI_AWVALID && S_AXI_AWREADY;
     wire w_push = S_AXI_WVALID && S_AXI_WREADY;
+
+    // 原子、排他和突发写旁路普通DCache更新。写请求来源CPU不会接收
+    // 自己产生的跨hart失效事件，因此在本地接受旁路AW后清除目标组。
+    // 清除请求保持到标签写端口没有全Cache清除或外部失效占用为止。
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n || invalidate_i) begin
+            local_bypass_clear_pending_q <= 1'b0;
+            local_bypass_clear_index_q <= '0;
+        end else begin
+            if (local_bypass_set_clear) begin
+                local_bypass_clear_pending_q <= 1'b0;
+            end
+            if (local_bypass_clear_request) begin
+                local_bypass_clear_pending_q <= 1'b1;
+                local_bypass_clear_index_q <=
+                    S_AXI_AWADDR[BYTE_BITS+INDEX_WIDTH-1:BYTE_BITS];
+            end
+        end
+    end
     assign M_AXI_AWADDR = aw_addr_q;
     assign M_AXI_AWPROT = aw_prot_q;
     assign M_AXI_AWATOP = aw_atop_q;
@@ -220,7 +260,6 @@ module axi_lite_rw_cache_ctrl #(
                           aw_issued_q && w_issued_q;
     wire write_response = M_AXI_BVALID && M_AXI_BREADY;
     wire write_response_pop = S_AXI_BVALID && S_AXI_BREADY;
-
     logic replacement_way_q [0:SET_COUNT-1];
     logic read_probe_pending_q;
     logic [AR_WIDTH-1:0] read_probe_ar_q;
@@ -240,8 +279,7 @@ module axi_lite_rw_cache_ctrl #(
     logic [CACHE_WAYS-1:0] read_probe_hit_vec;
     logic [C_AXI_DATA_WIDTH-1:0] read_probe_hit_data;
     wire snoop_invalidates_read_probe = snoop_invalidate_valid_i &&
-        (snoop_invalidate_addr_i[BYTE_BITS+INDEX_WIDTH-1:BYTE_BITS] ==
-         read_probe_index_q);
+        snoop_addr_cacheable && (snoop_index == read_probe_index_q);
     always_comb begin
         read_probe_hit = 1'b0;
         read_probe_hit_way = '0;
@@ -318,6 +356,13 @@ module axi_lite_rw_cache_ctrl #(
     logic hit_deferred_valid_q;
     logic [RESPONSE_INDEX_WIDTH-1:0] hit_deferred_index_q;
     logic [C_AXI_DATA_WIDTH-1:0] hit_deferred_data_q;
+    logic fast_hit;
+    logic [C_AXI_DATA_WIDTH-1:0] fast_hit_data;
+    logic fast_request_valid_q;
+    logic fast_request_cacheable_q;
+    logic [TAG_WIDTH-1:0] fast_request_tag_q;
+    logic fast_hold_valid_q;
+    logic [C_AXI_DATA_WIDTH-1:0] fast_hold_data_q;
 
     logic cache_fill_pending_q;
     logic cache_fill_invalidated_q;
@@ -341,11 +386,56 @@ module axi_lite_rw_cache_ctrl #(
     wire read_probe_ready = !read_probe_pending_q || read_probe_complete;
     wire cache_port_ready = !cache_fill_pending_q &&
                             !write_commit_pending_q;
-    wire write_probe_start = write_probe_request && cache_port_ready;
+    // 端口B与标签写入共用同一个时钟过程。失效通知写标签RAM的周期不能
+    // 同时发起写探测，否则端口B保持上一次读数，控制器可能误判命中并
+    // 把部分写写入错误的路。等待失效通知结束后再发起探测；已经在前一
+    // 周期完成的探测仍只在同组失效时取消。
+    wire write_probe_start = write_probe_request && cache_port_ready &&
+                             !snoop_invalidate_valid_i;
     wire request_control_ready = cache_port_ready;
-    wire read_accept = request_valid && request_control_ready &&
-                       read_probe_ready && response_allocate_ready &&
-                       !hit_deferred_valid_q;
+    // 标签和数据RAM在下降沿读取。没有较早响应时，可在下一上升沿将
+    // 确认命中的请求与R响应同时完成，避免再经过读探测寄存器一拍。
+    // 请求有效状态和标签也在下降沿登记，RVALID不形成AXI输入到输出的
+    // 组合路径。
+    always_ff @(negedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            fast_request_valid_q <= 1'b0;
+            fast_request_cacheable_q <= 1'b0;
+            fast_request_tag_q <= '0;
+        end else begin
+            fast_request_valid_q <= request_valid;
+            fast_request_cacheable_q <= request_cacheable;
+            fast_request_tag_q <= request_tag;
+        end
+    end
+
+    always_comb begin
+        fast_hit = 1'b0;
+        fast_hit_data = cache_read_data_i[0 +: C_AXI_DATA_WIDTH];
+        for (int fast_way = 0; fast_way < CACHE_WAYS;
+             fast_way = fast_way + 1) begin
+            if (cache_read_valids_i[fast_way] &&
+                (cache_read_tags_i[fast_way*TAG_WIDTH +: TAG_WIDTH] ==
+                 fast_request_tag_q)) begin
+                fast_hit = 1'b1;
+                fast_hit_data = cache_read_data_i[
+                    fast_way*C_AXI_DATA_WIDTH +: C_AXI_DATA_WIDTH];
+            end
+        end
+    end
+    wire fast_read_valid = fast_request_valid_q &&
+                           fast_request_cacheable_q &&
+                           cache_operational && request_control_ready &&
+                           !read_probe_pending_q && miss_fifo_empty &&
+                           !response_head_allocated &&
+                           !hit_deferred_valid_q && !fast_hold_valid_q &&
+                           fast_hit;
+    wire normal_read_accept = request_valid && request_control_ready &&
+                              read_probe_ready && response_allocate_ready &&
+                              !hit_deferred_valid_q && !fast_read_valid;
+    wire fast_read_accept = fast_read_valid;
+    wire read_accept = normal_read_accept || fast_read_accept;
+    wire read_probe_accept = normal_read_accept;
     wire request_pop = read_accept;
 
     wire [AR_WIDTH-1:0] miss_issue_ar;
@@ -419,7 +509,9 @@ module axi_lite_rw_cache_ctrl #(
                              !response_head_valid &&
                              (miss_head_response_index ==
                               response_head_index);
-    wire response_pop = S_AXI_RVALID && S_AXI_RREADY;
+    wire queued_response_valid = response_head_valid ||
+                                 hit_direct_valid || miss_direct_valid;
+    wire response_pop = queued_response_valid && S_AXI_RREADY;
     wire hit_direct_pop = hit_direct_valid && S_AXI_RREADY;
     wire miss_direct_pop = miss_direct_valid && S_AXI_RREADY;
     wire hit_capture = read_probe_pending_q && read_probe_hit &&
@@ -448,7 +540,7 @@ module axi_lite_rw_cache_ctrl #(
     ) u_response_fifo (
         .clk                (clk),
         .rst_n              (rst_n),
-        .allocate_valid_i   (read_accept),
+        .allocate_valid_i   (read_probe_accept),
         .allocate_ready_o   (response_allocate_ready),
         .allocate_index_o   (response_allocate_index),
         .allocate_is_head_o (response_allocate_is_head),
@@ -472,12 +564,33 @@ module axi_lite_rw_cache_ctrl #(
     assign cache_read_index_o = request_index;
     assign write_probe_enable_o = write_probe_start;
     assign write_probe_index_o = write_index;
-    assign S_AXI_RDATA = response_head_valid ? response_head_data :
+    assign S_AXI_RDATA = fast_hold_valid_q ? fast_hold_data_q :
+                         fast_read_valid ? fast_hit_data :
+                         response_head_valid ? response_head_data :
                          hit_direct_valid ? read_probe_hit_data : M_AXI_RDATA;
-    assign S_AXI_RRESP = response_head_valid ? response_head_resp :
+    assign S_AXI_RRESP = (fast_hold_valid_q || fast_read_valid) ? 2'b00 :
+                         response_head_valid ? response_head_resp :
                          miss_direct_valid ? M_AXI_RRESP : 2'b00;
-    assign S_AXI_RVALID = response_head_valid || hit_direct_valid ||
+    assign S_AXI_RVALID = fast_hold_valid_q || fast_read_valid ||
+                          response_head_valid || hit_direct_valid ||
                           miss_direct_valid;
+
+    wire fast_hold_capture = fast_read_valid && !S_AXI_RREADY;
+    wire fast_hold_pop = fast_hold_valid_q && S_AXI_RREADY;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            fast_hold_valid_q <= 1'b0;
+            fast_hold_data_q <= '0;
+        end else begin
+            if (fast_hold_pop) begin
+                fast_hold_valid_q <= 1'b0;
+            end
+            if (fast_hold_capture) begin
+                fast_hold_valid_q <= 1'b1;
+                fast_hold_data_q <= fast_hit_data;
+            end
+        end
+    end
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -561,13 +674,13 @@ module axi_lite_rw_cache_ctrl #(
             if (invalidate_i || snoop_invalidate_valid_i) begin
                 read_probe_fill_allowed_q <= 1'b0;
             end
-            unique case ({read_accept, read_probe_complete})
+            unique case ({read_probe_accept, read_probe_complete})
                 2'b10: read_probe_pending_q <= 1'b1;
                 2'b01: read_probe_pending_q <= 1'b0;
                 default: begin
                 end
             endcase
-            if (read_accept) begin
+            if (read_probe_accept) begin
                 read_probe_ar_q <= request_head;
                 read_probe_addr_cacheable_q <= request_cacheable;
                 read_probe_fill_allowed_q <= request_cacheable &&
@@ -596,13 +709,14 @@ module axi_lite_rw_cache_ctrl #(
             if (write_probe_pending_q) begin
                 write_probe_pending_q <= 1'b0;
             end
-            if (invalidate_i || snoop_invalidate_valid_i) begin
+            if (invalidate_i || snoop_conflicts_write_set) begin
                 write_probe_allowed_q <= 1'b0;
             end
             if (write_probe_start) begin
                 write_probe_pending_q <= 1'b1;
                 write_probe_allowed_q <= write_cacheable &&
-                                         cache_operational;
+                                         cache_state_available &&
+                                         !snoop_conflicts_write_set;
             end
         end
     end
@@ -655,15 +769,17 @@ module axi_lite_rw_cache_ctrl #(
             write_commit_data_q <= '0;
             write_commit_strb_q <= '0;
         end else begin
-            if (write_commit_ready) begin
+            if (write_commit) begin
                 write_commit_pending_q <= 1'b0;
             end
             if (write_response && (M_AXI_BRESP == 2'b00) &&
-                write_cacheable && cache_operational) begin
+                write_cacheable && cache_state_available) begin
                 write_commit_pending_q <= 1'b1;
                 write_commit_update_q <= write_probe_pending_q ?
-                    (cache_operational && ((&w_strb_q) || write_hit)) :
-                    write_cache_update_allowed_q;
+                    (cache_state_available && !snoop_conflicts_write_set &&
+                     ((&w_strb_q) || write_hit)) :
+                    (write_cache_update_allowed_q &&
+                     !snoop_conflicts_write_set);
                 write_commit_index_q <= write_index;
                 write_commit_tag_q <= write_tag;
                 write_commit_way_q <= write_probe_pending_q ?
@@ -699,6 +815,9 @@ module axi_lite_rw_cache_ctrl #(
                 write_cache_checked_q <= 1'b0;
                 write_cache_update_allowed_q <= 1'b0;
             end else begin
+                if (invalidate_i || snoop_conflicts_write_set) begin
+                    write_cache_update_allowed_q <= 1'b0;
+                end
                 if (aw_issue) begin
                     aw_issued_q <= 1'b1;
                 end
@@ -707,9 +826,10 @@ module axi_lite_rw_cache_ctrl #(
                 end
                 if (write_probe_pending_q) begin
                     write_cache_checked_q <= 1'b1;
-                    write_cache_update_allowed_q <= cache_operational &&
-                                                    ((&w_strb_q) ||
-                                                     write_hit);
+                    write_cache_update_allowed_q <=
+                        cache_state_available &&
+                        !snoop_conflicts_write_set &&
+                        ((&w_strb_q) || write_hit);
                     write_cache_way_q <= write_hit ?
                                          write_hit_way : write_fill_way;
                 end
