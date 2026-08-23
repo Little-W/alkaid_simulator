@@ -231,7 +231,11 @@ module clint #(
     // request directly instead of duplicating an opcode decoder in CLINT.  An
     // interrupt pending on the BJP issue cycle is deferred until the resolved
     // next PC is available through jump_flag_i/jump_addr_i.
-    wire int_env_valid = !atom_opt_busy_i && !bjp_req_i;
+    // 控制流指令尚未给出下一 PC 时延后接收中断。无条件跳转、已确定目标的
+    // 间接跳转以及需要修正方向的条件分支会同时给出 jump_flag_i，此时已经
+    // 可以保存准确的恢复 PC。该条件也避免紧密无条件跳转循环持续阻止中断。
+    wire int_env_valid = !atom_opt_busy_i &&
+                         (!bjp_req_i || jump_flag_i);
 
     wire int_req = (ext_irq_en | timer_irq_en | soft_irq_en) & global_int_en;
 
