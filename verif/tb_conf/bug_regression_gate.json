@@ -1,0 +1,42 @@
+{
+  "schema": "alkaid.bug-regression-gate.v1",
+  "description": "近期缺陷修复对应的必过回归清单。用例使用稳定名称，不依赖会随注册表变化的数字编号。",
+  "groups": {
+    "rtl": {
+      "description": "直接复现缺陷触发时序的 RTL 定向用例。",
+      "cases": [
+        {"id":"module/special/exu_lsu_data_first_edge","profiles":[3,4,5],"reason":"写数据先于写地址完成握手后不得重复发送，写响应必须排空。"},
+        {"id":"module/special/exu_lsu_hot_store_order_edge","profiles":[3,4,5],"reason":"较早读取响应不得覆盖 LSU L0 Cache 中较新的存储数据。"},
+        {"id":"module/special/exu_lsu_direct_response_edge","profiles":[3,4,5],"reason":"请求周期直接返回读取响应时，数据、目标寄存器和 commit id 必须一致。"},
+        {"id":"module/special/exu_lsu_queue_edge","profiles":[3,4,5],"reason":"读取与写入队列在暂停、满状态和同周期入队出队时不得丢失或重复请求。"},
+        {"id":"module/special/perf_probe","profiles":[3,4,5],"reason":"按字地址检查 LSU 数据冒险，只暂停确有相关性的访问，并检查队列事件。"},
+        {"id":"module/directed/dispatch_hot_cache","profiles":[5],"reason":"其他 hart 写入时必须使匹配的 LSU L0 Cache 表项失效，并取消同周期命中。"},
+        {"id":"module/directed/axi_buffer_cache_bug_edges","profiles":[3,4,5],"reason":"检查 DCache 与 ICache 热命中、响应暂停、写探测、原子写清除和失效期间返回。"},
+        {"id":"module/directed/clint_resolved_branch_irq","profiles":[3,4,5],"reason":"分支目标确定的周期必须接受中断，并把已确定的目标地址写入 MEPC。"},
+        {"id":"module/directed/axi_interconnect_m1_p1_order","profiles":[5],"reason":"一级 AXI4-Lite Cache与乒乓缓存开启时，不同从端的读写响应必须返回原请求端。"},
+        {"id":"module/directed/axi_dual_read_arbiter","profiles":[3],"reason":"双 hart 取指请求使用共享 ID 时，四笔 outstanding 响应必须准确返回请求端。"},
+        {"id":"module/directed/axi_dual_coherency","profiles":[3],"reason":"双 hart 数据访问的 ID、outstanding、LR/SC 和 AMO 处理必须保持一致。"},
+        {"id":"module/directed/clint_multihart","profiles":[3],"reason":"各 hart 的软件中断、定时器中断和 AXI ID 响应必须彼此独立。"}
+      ]
+    },
+    "program": {
+      "description": "在三级、四级和五级流水线中检查软件可见结果的自检程序。",
+      "cases": [
+        {"id":"program/limit/hazard_edges","profiles":[3,4,5],"reason":"检查寄存器相关性和数据冒险暂停。"},
+        {"id":"program/limit/lsu_queue_token_edges","profiles":[3,4,5],"reason":"检查 LSU 连续读写、队列压力和完成编号。"},
+        {"id":"program/limit/trap_pipeline_edges","profiles":[3,4,5],"reason":"检查异常、中断、返回和流水线清除。"},
+        {"id":"program/limit/mmio_dtcm_order_edges","profiles":[3,4,5],"reason":"检查 MMIO 与 DTCM 访问次序。"},
+        {"id":"program/limit/writeback_pressure","profiles":[3,4,5],"reason":"检查写回暂停时的数据与 commit id。"},
+        {"id":"program/boundary/O3/trap_pipeline_edges","profiles":[5],"reason":"使用曾触发中断返回故障的 O3 配置复查五级流水线。"}
+      ]
+    },
+    "system": {
+      "description": "检查真实性能配置、单 hart 中断返回和双 hart 执行。",
+      "cases": [
+        {"id":"system/performance/baremetal_coremark_p5_tage","profiles":[5],"reason":"保持既定 ISA、编译参数、CRC 和单 hart 性能门槛。"},
+        {"id":"system/multicore/rtthread_coremark_up","profiles":[5],"reason":"复查 RT-Thread 定时器中断返回后的单 hart 正常执行。"},
+        {"id":"system/multicore/rtthread_coremark_fair_compare","profiles":[5],"reason":"复查 UP 与 SMP 使用相同 ISA 和编译参数时的结果及加速比。"}
+      ]
+    }
+  }
+}

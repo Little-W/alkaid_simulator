@@ -157,7 +157,7 @@ class RegressionControlTest(unittest.TestCase):
             coverage_min=True,
         )
         identifiers = [task["id"] for task in tasks]
-        self.assertEqual(len(tasks), 173)
+        self.assertEqual(len(tasks), 179)
         self.assertIn(
             "p3/system/riscv_dv/rv32_arithmetic_basic_0", identifiers
         )

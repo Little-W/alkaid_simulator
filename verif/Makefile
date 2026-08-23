@@ -8,6 +8,7 @@ CASE_MANAGER := python3 $(VERIF_DIR)/scripts/verif_case_manager.py
 REGRESSION_MANAGER := python3 $(VERIF_DIR)/scripts/verif_regression.py
 REGRESSION_PLAN_MANAGER := python3 $(VERIF_DIR)/scripts/regression_task_plan.py
 REGRESSION_OUTPUT_MANAGER := python3 $(VERIF_DIR)/scripts/run_regression.py
+BUG_REGRESSION_MANAGER := python3 $(VERIF_DIR)/scripts/run_bug_regression_gate.py
 
 PIPELINE_STAGES ?= 5
 REGRESSION_STAGES ?= 3 4 5
@@ -54,6 +55,8 @@ VERDI_PROFILE_TARGETS := \
 	merge-p5-soc-raw-verdi merge-p5-soc-verdi
 
 .PHONY: list_case run_case run_regression run_regression_cov run_regression_cov_min \
+	bug-regression-list bug-regression-rtl bug-regression-program \
+	bug-regression-system bug-regression-targeted bug-regression-gate \
 	$(GLOBAL_TARGETS) $(VERDI_PROFILE_TARGETS)
 
 list_case:
@@ -66,6 +69,44 @@ run_case:
 	fi
 	@$(CASE_MANAGER) run $(RUN_CASE_ARGS) \
 		--build-root "$(VERIF_BUILD_ROOT)" \
+		--jobs "$(PARALLEL_JOBS)" \
+		$(if $(filter 1 true yes,$(RUN_CASE_VERBOSE)),--verbose,) \
+		$(if $(filter 1 true yes,$(RUN_CASE_DRY_RUN)),--dry-run,)
+
+bug-regression-list:
+	@$(BUG_REGRESSION_MANAGER) --list
+
+bug-regression-rtl:
+	@$(BUG_REGRESSION_MANAGER) --group rtl \
+		--build-root "$(VERIF_BUILD_ROOT)/bug-regression" \
+		--jobs "$(PARALLEL_JOBS)" \
+		$(if $(filter 1 true yes,$(RUN_CASE_VERBOSE)),--verbose,) \
+		$(if $(filter 1 true yes,$(RUN_CASE_DRY_RUN)),--dry-run,)
+
+bug-regression-program:
+	@$(BUG_REGRESSION_MANAGER) --group program \
+		--build-root "$(VERIF_BUILD_ROOT)/bug-regression" \
+		--jobs "$(PARALLEL_JOBS)" \
+		$(if $(filter 1 true yes,$(RUN_CASE_VERBOSE)),--verbose,) \
+		$(if $(filter 1 true yes,$(RUN_CASE_DRY_RUN)),--dry-run,)
+
+bug-regression-system:
+	@$(BUG_REGRESSION_MANAGER) --group system \
+		--build-root "$(VERIF_BUILD_ROOT)/bug-regression" \
+		--jobs "$(PARALLEL_JOBS)" \
+		$(if $(filter 1 true yes,$(RUN_CASE_VERBOSE)),--verbose,) \
+		$(if $(filter 1 true yes,$(RUN_CASE_DRY_RUN)),--dry-run,)
+
+bug-regression-targeted:
+	@$(BUG_REGRESSION_MANAGER) --group rtl --group program \
+		--build-root "$(VERIF_BUILD_ROOT)/bug-regression" \
+		--jobs "$(PARALLEL_JOBS)" \
+		$(if $(filter 1 true yes,$(RUN_CASE_VERBOSE)),--verbose,) \
+		$(if $(filter 1 true yes,$(RUN_CASE_DRY_RUN)),--dry-run,)
+
+bug-regression-gate:
+	@$(BUG_REGRESSION_MANAGER) --group all \
+		--build-root "$(VERIF_BUILD_ROOT)/bug-regression" \
 		--jobs "$(PARALLEL_JOBS)" \
 		$(if $(filter 1 true yes,$(RUN_CASE_VERBOSE)),--verbose,) \
 		$(if $(filter 1 true yes,$(RUN_CASE_DRY_RUN)),--dry-run,)
