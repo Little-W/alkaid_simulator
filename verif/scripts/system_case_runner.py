@@ -744,7 +744,7 @@ def build_rtthread_program(args: argparse.Namespace) -> tuple[Path, str]:
                 f"SIM_ROOT_DIR={ROOT}",
                 f"BSP_DIR={BSP_DIR}",
                 f"ALKAID_RTTHREAD_ENABLE_C={int(enable_c)}",
-                "scons",
+                str(ROOT / "verif/scripts/run_rtthread_scons.sh"),
                 "--pyconfig-silent",
             ]
             run_command(
@@ -765,6 +765,7 @@ def build_rtthread_program(args: argparse.Namespace) -> tuple[Path, str]:
                 f"TARGET={elf}",
                 f"RTTHREAD_APP={args.rtthread_app}",
                 f"RTTHREAD_ENABLE_C={int(enable_c)}",
+                f"SCONS={ROOT / 'verif/scripts/run_rtthread_scons.sh'}",
             ]
             run_command(
                 build_command, cwd=ROOT, log_path=program_build / "build.log"
