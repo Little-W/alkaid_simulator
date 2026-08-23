@@ -1140,6 +1140,59 @@ module axi_buffer_cache_cov_tb #(
         end
     endtask
 
+    // 集中复现近期 DCache 和 ICache 修复涉及的关键时序：热命中快速返回、
+    // 返回暂停、写探测与失效同时发生、原子写清除以及未命中期间失效。
+    task automatic run_cache_bug_edges;
+        begin
+            dc_read(16'h8004, 32'hc100_8004, 2'b00);
+            check32("dcache bug gate first miss count", 32'd1,
+                    dc_ar_count);
+            dc_warm_hit_same_cycle(16'h8004, 32'hc100_8004);
+            check32("dcache bug gate warm hit count", 32'd1,
+                    dc_ar_count);
+
+            dc_read(16'h8020, 32'hc100_8020, 2'b00);
+            dc_write(16'h8020, 32'h1122_3344, 4'b1111, 2'b00);
+            dc_write_with_unrelated_snoop(16'h8024, 32'h0000_1234,
+                                          4'b0011, 16'h8020);
+            dc_read(16'h8024, 32'hc100_8024, 2'b00);
+            check32("dcache bug gate snoop overlap count", 32'd3,
+                    dc_ar_count);
+
+            dc_read(16'h8030, 32'hc100_8030, 2'b00);
+            dc_warm_hit_same_cycle(16'h8030, 32'hc100_8030);
+            dc_s_awatop = 5'd4;
+            dc_write(16'h8030, 32'ha5a5_5a5a, 4'b1111, 2'b00);
+            dc_s_awatop = 5'd0;
+            dc_read(16'h8030, 32'hc100_8030, 2'b00);
+            check32("dcache bug gate atomic invalidation count", 32'd5,
+                    dc_ar_count);
+
+            ic_read(16'h8004, 32'he100_8004, 1'b1);
+            check32("icache bug gate first miss count", 32'd1,
+                    ic_ar_count);
+            ic_warm_hit_same_cycle(16'h8004, 32'he100_8004);
+            ic_warm_hit_backpressure(16'h8004, 32'he100_8004);
+            check32("icache bug gate warm hit count", 32'd1,
+                    ic_ar_count);
+
+            @(negedge clk);
+            ic_invalidate = 1'b1;
+            @(posedge clk);
+            @(negedge clk);
+            ic_invalidate = 1'b0;
+            ic_read(16'h8004, 32'he100_8004, 1'b1);
+            check32("icache bug gate completed invalidation count", 32'd2,
+                    ic_ar_count);
+            ic_miss_then_invalidate(16'h8010, 32'he100_8010);
+            check32("icache bug gate invalidated miss count", 32'd3,
+                    ic_ar_count);
+            ic_read(16'h8010, 32'he100_8010, 1'b1);
+            check32("icache bug gate stale fill count", 32'd4,
+                    ic_ar_count);
+        end
+    endtask
+
     initial begin
         clk = 1'b0;
         rst_n = 1'b0;
@@ -1215,6 +1268,17 @@ module axi_buffer_cache_cov_tb #(
         repeat (3) @(posedge clk);
         rst_n = 1'b1;
         repeat (2) @(posedge clk);
+
+        if ($test$plusargs("AXI_BUFFER_CACHE_BUG_EDGES_ONLY")) begin
+            run_cache_bug_edges();
+            if (fail_count != 0) begin
+                $fatal(1, "COV_CASE_FAIL module=axi_buffer_cache_bug_edges pass=%0d fail=%0d",
+                       pass_count, fail_count);
+            end
+            $display("COV_CASE_PASS module=axi_buffer_cache_bug_edges pass=%0d fail=%0d",
+                     pass_count, fail_count);
+            $finish;
+        end
 
         // 旁路模式不保存事务，并在同一周期传递握手
         @(negedge clk);

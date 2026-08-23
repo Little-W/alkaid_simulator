@@ -2486,6 +2486,28 @@ module exu_feature_tb;
             $finish;
         end
 
+        if ($test$plusargs("EXU_LSU_DIRECT_RESPONSE_ONLY")) begin
+            run_direct_read_response();
+            if (fail_count != 0) begin
+                $fatal(1, "EXU_LSU_DIRECT_RESPONSE_TEST_FAIL pass=%0d fail=%0d",
+                       pass_count, fail_count);
+            end
+            $display("EXU_LSU_DIRECT_RESPONSE_TEST_PASS pass=%0d fail=%0d",
+                     pass_count, fail_count);
+            $finish;
+        end
+
+        if ($test$plusargs("EXU_LSU_QUEUE_EDGE_ONLY")) begin
+            run_lsu_queue_backpressure();
+            if (fail_count != 0) begin
+                $fatal(1, "EXU_LSU_QUEUE_EDGE_TEST_FAIL pass=%0d fail=%0d",
+                       pass_count, fail_count);
+            end
+            $display("EXU_LSU_QUEUE_EDGE_TEST_PASS pass=%0d fail=%0d",
+                     pass_count, fail_count);
+            $finish;
+        end
+
         run_alu(0, `ALU_OP_ADD, `ALU_RESULT_ADDER,
                 32'd10, 32'd20, 32'd30, "ADD");
         run_alu(1, `ALU_OP_SUB, `ALU_RESULT_ADDER,

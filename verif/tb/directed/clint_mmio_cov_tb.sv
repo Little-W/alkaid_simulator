@@ -712,6 +712,39 @@ module clint_mmio_cov_tb;
         end
     endtask
 
+    // BJP 请求有效时先推迟外部中断；分支目标在下一周期确定后必须立即
+    // 接受中断，并把已确定的目标地址写入 MEPC。
+    task automatic run_resolved_branch_irq_edge;
+        begin
+            c_mtvec = 32'h0000_0101;
+            @(negedge clk);
+            c_inst_addr = 32'h8000_0094;
+            c_inst_valid = 1'b1;
+            c_bjp_req = 1'b1;
+            c_ext_irq = 1'b1;
+            @(posedge clk);
+            #1;
+            check_bit("clint BJP req defers external irq", 1'b0,
+                      c_int_assert);
+            @(negedge clk);
+            c_bjp_req = 1'b0;
+            c_jump_flag = 1'b1;
+            c_jump_addr = 32'h8000_0140;
+            c_inst_addr = 32'h8000_0098;
+            @(posedge clk);
+            #1;
+            check_bit("clint post-BJP external irq pending", 1'b1,
+                      c_int_assert);
+            @(negedge clk);
+            c_jump_flag = 1'b0;
+            c_inst_valid = 1'b0;
+            expect_trap("clint post-BJP external irq", 32'h8000_000b,
+                        1'b0, 32'd0, 32'h8000_0140, 32'h0000_012c);
+            c_ext_irq = 1'b0;
+            c_mtvec = 32'h0000_0100;
+        end
+    endtask
+
     logic [63:0] read64_data;
     logic [`CLINT_AXI_DATA_WIDTH-1:0] clint_read_data;
 
@@ -800,6 +833,11 @@ module clint_mmio_cov_tb;
         repeat (3) @(posedge clk);
         rst_n = 1'b1;
         repeat (3) @(posedge clk);
+
+        if ($test$plusargs("CLINT_RESOLVED_BRANCH_IRQ_ONLY")) begin
+            run_resolved_branch_irq_edge();
+            finish_case("clint_resolved_branch_irq_edge");
+        end
 
         // 检查六十四位寄存器的低半部分和高半部分访问、字节写使能以及默认读取值。
         swi64_write(`CLINT_MSIP_ADDR, 64'h0000_0000_0000_0001, 8'h01);
@@ -933,31 +971,7 @@ module clint_mmio_cov_tb;
         c_misaligned_fetch = 1'b0;
         expect_trap("clint misaligned fetch", 32'd0, 1'b1, 32'd0, 32'h8000_0094, 32'h0000_0100);
 
-        // 分支/跳转发射边界直接使用 dispatch 的 BJP 请求阻止中断采样；
-        // 下一拍 BRU 给出目标地址后，中断应以该目标保存精确 MEPC。
-        c_mtvec = 32'h0000_0101;
-        @(negedge clk);
-        c_inst_addr = 32'h8000_0094;
-        c_inst_valid = 1'b1;
-        c_bjp_req = 1'b1;
-        c_ext_irq = 1'b1;
-        @(posedge clk);
-        #1;
-        check_bit("clint BJP req defers external irq", 1'b0, c_int_assert);
-        @(negedge clk);
-        c_bjp_req = 1'b0;
-        c_jump_flag = 1'b1;
-        c_jump_addr = 32'h8000_0140;
-        c_inst_addr = 32'h8000_0098;
-        @(posedge clk);
-        #1;
-        check_bit("clint post-BJP external irq pending", 1'b1, c_int_assert);
-        @(negedge clk);
-        c_jump_flag = 1'b0;
-        c_inst_valid = 1'b0;
-        expect_trap("clint post-BJP external irq", 32'h8000_000b, 1'b0,
-                    32'd0, 32'h8000_0140, 32'h0000_012c);
-        c_ext_irq = 1'b0;
+        run_resolved_branch_irq_edge();
 
         // 原子操作忙时必须阻止外部中断请求，直至执行单元释放。
         c_mtvec = 32'h0000_0101;
