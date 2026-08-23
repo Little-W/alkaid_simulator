@@ -78,10 +78,10 @@ def template_object_lines(group: dict[str, object]) -> frozenset[int]:
 WAIVER_GROUPS = (
     {
         "module": "exu_mul",
-        "lines": line_set((312, 322), (329, 334)),
+        "lines": line_set((321, 331), (338, 343)),
         # URG 将同一时序基本块中的连续赋值合并为首条可排除对象。
         # 物理源码行仍全部保留在审计清单中，排除文件只选择实际存在的对象行。
-        "template_object_lines": line_set((312, 312), (318, 318), (329, 329)),
+        "template_object_lines": line_set((321, 321), (327, 327), (338, 338)),
         "feature": "产品配置不启用乘法输入缓冲",
         "affected_signals": (
             "buffer_req_valid、buffer_sel_op1、buffer_sel_op2、buffer_sel_meta、"
@@ -114,7 +114,7 @@ WAIVER_GROUPS = (
     },
     {
         "module": "dispatch",
-        "lines": line_set((2330, 2330)),
+        "lines": line_set((2438, 2438)),
         "feature": "非三级流水线的地址生成转发状态清除",
         "affected_signals": "agu_forward_valid[hdu_alloc_commit_id_q]",
         "reason": (
@@ -126,7 +126,7 @@ WAIVER_GROUPS = (
     },
     {
         "module": "dispatch_pipe",
-        "lines": line_set((744, 744)),
+        "lines": line_set((730, 730)),
         "feature": "五级流水线的低位结果选择",
         "affected_signals": "payload_d.alu_result_sel[0]",
         "reason": (
@@ -153,9 +153,9 @@ WAIVER_GROUPS = (
     },
     {
         "module": "exu_mul",
-        "lines": line_set((284, 284), (290, 294)),
+        "lines": line_set((293, 293), (299, 303)),
         # 连续等待寄存器赋值在 URG 模板中只登记首条赋值对象。
-        "template_object_lines": line_set((284, 284), (290, 290)),
+        "template_object_lines": line_set((293, 293), (299, 299)),
         "feature": "面积优先乘法器的等待请求保存",
         "affected_signals": (
             "area_wait_valid、area_wait_waddr、area_wait_multiplicand、"
@@ -173,9 +173,9 @@ WAIVER_GROUPS = (
     },
     {
         "module": "clint",
-        "lines": line_set((426, 436)),
+        "lines": line_set((467, 477)),
         # 多行地址赋值在 URG 完整排除模板中只产生以下五个对象。
-        "template_object_lines": line_set((426, 427), (429, 429), (432, 432), (435, 435)),
+        "template_object_lines": line_set((467, 468), (470, 470), (473, 473), (476, 476)),
         "feature": "三级流水线的直接中断目标选择",
         "affected_signals": "int_jump_o、int_addr_o",
         "reason": (
@@ -187,10 +187,10 @@ WAIVER_GROUPS = (
     },
     {
         "module": "clint",
-        "lines": line_set((406, 409), (412, 412), (415, 416), (421, 421)),
+        "lines": line_set((447, 450), (453, 453), (456, 457), (462, 462)),
         # 向量地址的续行和相邻赋值由前一条可覆盖对象表示。
         "template_object_lines": line_set(
-            (406, 407), (409, 409), (412, 412), (415, 415), (421, 421)
+            (447, 448), (450, 450), (453, 453), (456, 456), (462, 462)
         ),
         "feature": "四级流水线待释放中断目标选择",
         "affected_signals": "int_jump_o、int_addr_o",
@@ -203,7 +203,9 @@ WAIVER_GROUPS = (
     },
     {
         "module": "clint_swi",
-        "lines": line_set((229, 229), (239, 239)),
+        "lines": line_set((278, 280), (299, 299)),
+        # 多 hart 数组写入拆成条件、赋值和数据三行，模板对象位于前两行。
+        "template_object_lines": line_set((278, 279), (299, 299)),
         "feature": "32位CLINT AXI-Lite端口的高数据通道写入",
         "affected_signals": "mtimecmp_hi、mtime_hi",
         "reason": (
@@ -235,7 +237,7 @@ WAIVER_GROUPS = (
     },
     {
         "module": "exu_lsu",
-        "lines": line_set((881, 881)),
+        "lines": line_set((987, 987)),
         "feature": "非对齐读取的第二拍写回编号保存",
         "affected_signals": "split_load_ticket_valid_q",
         "reason": (
@@ -249,10 +251,10 @@ WAIVER_GROUPS = (
     },
     {
         "module": "exu_lsu",
-        # VCS将889至894行作为同一个基本块，只为889行生成完整排除对象。
+        # VCS将995至1000行作为同一个基本块，只为995行生成完整排除对象。
         # 该对象作用于六个赋值语句，因此审核记录同时保留全部物理源码行。
-        "source_lines": line_set((889, 894)),
-        "object_lines": line_set((889, 889)),
+        "source_lines": line_set((995, 1000)),
+        "object_lines": line_set((995, 995)),
         "feature": "非对齐读取的第二拍数据与目的信息保存",
         "affected_signals": (
             "split_load_first_data_q、split_load_second_data_q、"
@@ -270,7 +272,7 @@ WAIVER_GROUPS = (
     },
     {
         "module": "exu_lsu",
-        "lines": line_set((1472, 1472), (1474, 1474)),
+        "lines": line_set((1700, 1700), (1702, 1702)),
         "feature": "关闭热缓存和非对齐访存时的读取写回数据选择",
         "affected_signals": "current_reg_wdata、hot_load_data、split_load_result",
         "reason": (

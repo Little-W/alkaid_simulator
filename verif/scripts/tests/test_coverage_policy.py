@@ -22,29 +22,29 @@ class CoveragePolicyTest(unittest.TestCase):
 
         expected_statements = {
             "exu_mul": {
-                312: "buffer_req_valid <= 1'b1;",
-                313: "buffer_sel_op1   <= 1'b1;",
-                314: "buffer_sel_op2   <= 1'b1;",
-                315: "buffer_sel_meta  <= 1'b1;",
-                316: "buffer_ticket_valid <= stage3_ticket_valid_i;",
-                317: "end else if (buffer_send) begin",
-                318: "buffer_req_valid <= 1'b0;",
-                319: "buffer_sel_op1   <= 1'b0;",
-                320: "buffer_sel_op2   <= 1'b0;",
-                321: "buffer_sel_meta  <= 1'b0;",
-                322: "buffer_ticket_valid <= 1'b0;",
-                329: "waddr_buffer        <= reg_waddr_i;",
-                330: "multiplicand_buffer <= current_reg1_rdata_mux;",
-                331: "multiplier_buffer   <= current_reg2_rdata_mux;",
-                332: "commit_id_buffer    <= commit_id_i;",
-                333: "mul_op_buffer       <= {mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i};",
-                334: "buffer_fast_low     <= current_fast_low_op;",
-                284: "area_wait_valid <= 1'b1;",
-                290: "area_wait_waddr        <= reg_waddr_i;",
-                291: "area_wait_multiplicand <= current_reg1_rdata_mux;",
-                292: "area_wait_multiplier   <= current_reg2_rdata_mux;",
-                293: "area_wait_commit_id    <= commit_id_i;",
-                294: "area_wait_mul_op       <= current_mul_op_data;",
+                321: "buffer_req_valid <= 1'b1;",
+                322: "buffer_sel_op1   <= 1'b1;",
+                323: "buffer_sel_op2   <= 1'b1;",
+                324: "buffer_sel_meta  <= 1'b1;",
+                325: "buffer_ticket_valid <= stage3_ticket_valid_i;",
+                326: "end else if (buffer_send) begin",
+                327: "buffer_req_valid <= 1'b0;",
+                328: "buffer_sel_op1   <= 1'b0;",
+                329: "buffer_sel_op2   <= 1'b0;",
+                330: "buffer_sel_meta  <= 1'b0;",
+                331: "buffer_ticket_valid <= 1'b0;",
+                338: "waddr_buffer        <= reg_waddr_i;",
+                339: "multiplicand_buffer <= current_reg1_rdata_mux;",
+                340: "multiplier_buffer   <= current_reg2_rdata_mux;",
+                341: "commit_id_buffer    <= commit_id_i;",
+                342: "mul_op_buffer       <= {mul_op_mulhu_i, mul_op_mulhsu_i, mul_op_mulh_i, mul_op_mul_i};",
+                343: "buffer_fast_low     <= current_fast_low_op;",
+                293: "area_wait_valid <= 1'b1;",
+                299: "area_wait_waddr        <= reg_waddr_i;",
+                300: "area_wait_multiplicand <= current_reg1_rdata_mux;",
+                301: "area_wait_multiplier   <= current_reg2_rdata_mux;",
+                302: "area_wait_commit_id    <= commit_id_i;",
+                303: "area_wait_mul_op       <= current_mul_op_data;",
             },
             "exu_alu": {
                 569: "`ALU_RESULT_CLZ: word_res32 = word_clz_res;",
@@ -71,32 +71,34 @@ class CoveragePolicyTest(unittest.TestCase):
                 710: "normal_res = normal_bitcount_res;",
             },
             "clint": {
-                426: "if (trap_pending_q) begin",
-                427: "int_jump_o <= (PIPELINE_STAGES == 3);",
-                428: "if (int_req && csr_mtvec[0]) begin",
-                429: "int_addr_o <= {csr_mtvec[`INST_ADDR_WIDTH-1:2], 2'b00} +",
-                430: "{{(`INST_ADDR_WIDTH-6){1'b0}}, cause[3:0], 2'b00};",
-                431: "end else begin",
-                432: "int_addr_o <= csr_mtvec;",
-                433: "end",
-                434: "end else begin",
-                435: "int_jump_o <= (PIPELINE_STAGES == 3);",
-                436: "int_addr_o <= csr_mepc;",
+                467: "if (trap_pending_q) begin",
+                468: "int_jump_o <= (PIPELINE_STAGES == 3);",
+                469: "if (int_req && csr_mtvec[0]) begin",
+                470: "int_addr_o <= {csr_mtvec[`INST_ADDR_WIDTH-1:2], 2'b00} +",
+                471: "{{(`INST_ADDR_WIDTH-6){1'b0}}, cause[3:0], 2'b00};",
+                472: "end else begin",
+                473: "int_addr_o <= csr_mtvec;",
+                474: "end",
+                475: "end else begin",
+                476: "int_jump_o <= (PIPELINE_STAGES == 3);",
+                477: "int_addr_o <= csr_mepc;",
             },
             "clint_swi": {
-                229: "if (bus_wstrb_high[i]) mtimecmp_hi[i*8+:8] <= bus_wdata_high[i*8+:8];",
-                239: "if (bus_wstrb_high[i]) mtime_hi[i*8+:8] <= bus_wdata_high[i*8+:8];",
+                278: "if (bus_wstrb_high[cmp_lo_byte]) begin",
+                279: "mtimecmp_hi[write_hart][cmp_lo_byte*8+:8] <=",
+                280: "bus_wdata_high[cmp_lo_byte*8+:8];",
+                299: "if (bus_wstrb_high[i]) mtime_hi[i*8+:8] <= bus_wdata_high[i*8+:8];",
             },
             "exu_lsu": {
-                881: "split_load_ticket_valid_q <= curr_ticket_valid;",
-                889: "split_load_first_data_q  <= split_read_hold_data;",
-                890: "split_load_second_data_q <= M_AXI_RDATA[23:0];",
-                891: "split_load_index_q       <= curr_split_index;",
-                892: "split_load_type_q        <= curr_load_type;",
-                893: "split_load_rd_addr_q     <= curr_rd_addr;",
-                894: "split_load_commit_id_q   <= curr_commit_id;",
-                1472: "current_reg_wdata = hot_load_data;",
-                1474: "current_reg_wdata = split_load_result;",
+                987: "split_load_ticket_valid_q <= response_ticket_valid;",
+                995: "split_load_first_data_q  <= split_read_hold_data;",
+                996: "split_load_second_data_q <= M_AXI_RDATA[23:0];",
+                997: "split_load_index_q       <= response_split_index;",
+                998: "split_load_type_q        <= response_load_type;",
+                999: "split_load_rd_addr_q     <= response_rd_addr;",
+                1000: "split_load_commit_id_q   <= response_commit_id;",
+                1700: "current_reg_wdata = hot_load_data;",
+                1702: "current_reg_wdata = split_load_result;",
             },
         }
         rtl_paths = {
@@ -117,7 +119,7 @@ class CoveragePolicyTest(unittest.TestCase):
             for line_number in statements
         }
         expected_object_targets = expected_source_targets - {
-            ("exu_lsu", line_number) for line_number in range(890, 895)
+            ("exu_lsu", line_number) for line_number in range(996, 1001)
         }
         self.assertEqual(
             set(waivers.waiver_source_targets_for_pipeline(5)),
@@ -143,17 +145,17 @@ class CoveragePolicyTest(unittest.TestCase):
             / "deps/hardware-level/src/alkaid/rtl/core/dispatch_pipe.sv"
         ).read_text(encoding="utf-8").splitlines()
         self.assertEqual(
-            " ".join(dispatch_source[743].split()),
+            " ".join(dispatch_source[729].split()),
             "payload_d.alu_result_sel[0] = alu_result_sel_lsb_i;",
         )
 
         split_load_description = waivers.describe_target(
-            "exu_lsu", 889, waivers.waiver_groups_for_pipeline(5)
+            "exu_lsu", 995, waivers.waiver_groups_for_pipeline(5)
         )
         self.assertEqual(
-            split_load_description["source_lines"], list(range(889, 895))
+            split_load_description["source_lines"], list(range(995, 1001))
         )
-        self.assertEqual(split_load_description["object_lines"], [889])
+        self.assertEqual(split_load_description["object_lines"], [995])
 
     def test_every_metric_selects_only_the_requested_source_line(self) -> None:
         """存在覆盖对象时，每项指标都必须选择同一个模块和源码行。"""
