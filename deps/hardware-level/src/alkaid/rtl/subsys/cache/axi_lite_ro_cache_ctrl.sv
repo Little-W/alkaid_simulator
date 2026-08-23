@@ -182,15 +182,74 @@ module axi_lite_ro_cache_ctrl #(
     logic hit_deferred_valid_q;
     logic [RESPONSE_INDEX_WIDTH-1:0] hit_deferred_index_q;
     logic [C_AXI_DATA_WIDTH-1:0] hit_deferred_data_q;
+    logic fast_hit;
+    logic [C_AXI_DATA_WIDTH-1:0] fast_hit_data;
+    logic [WAY_INDEX_WIDTH-1:0] fast_fill_way;
+    logic fast_invalid_found;
+    logic fast_request_valid_q;
+    logic fast_request_cacheable_q;
+    logic [TAG_WIDTH-1:0] fast_request_tag_q;
+    logic fast_hold_valid_q;
+    logic [C_AXI_DATA_WIDTH-1:0] fast_hold_data_q;
 
+    // 标签和数据存储在下降沿完成查询。没有更早请求或响应时，当前命中
+    // 可以在紧接的上升沿同时完成AR和R握手。请求有效位、可缓存属性和
+    // 标签均在下降沿保存，避免AXI输入直接影响同周期响应输出。
+    always_ff @(negedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            fast_request_valid_q <= 1'b0;
+            fast_request_cacheable_q <= 1'b0;
+            fast_request_tag_q <= '0;
+        end else begin
+            fast_request_valid_q <= request_valid;
+            fast_request_cacheable_q <= request_cacheable;
+            fast_request_tag_q <= request_tag;
+        end
+    end
+
+    always_comb begin
+        fast_hit = 1'b0;
+        fast_hit_data = cache_read_data_i[0 +: C_AXI_DATA_WIDTH];
+        fast_fill_way = (CACHE_WAYS == 1) ? '0 :
+            WAY_INDEX_WIDTH'(replacement_way_read_q);
+        fast_invalid_found = 1'b0;
+        for (int fast_way = 0; fast_way < CACHE_WAYS;
+             fast_way = fast_way + 1) begin
+            if (!fast_invalid_found && !cache_read_valids_i[fast_way]) begin
+                fast_fill_way = WAY_INDEX_WIDTH'(fast_way);
+                fast_invalid_found = 1'b1;
+            end
+            if (cache_read_valids_i[fast_way] &&
+                (cache_read_tags_i[fast_way*TAG_WIDTH +: TAG_WIDTH] ==
+                 fast_request_tag_q)) begin
+                fast_hit = 1'b1;
+                fast_hit_data = cache_read_data_i[
+                    fast_way*C_AXI_DATA_WIDTH +: C_AXI_DATA_WIDTH];
+            end
+        end
+    end
+
+    wire fast_lookup_available = fast_request_valid_q &&
+                                 fast_request_cacheable_q &&
+                                 cache_operational && !probe_pending_q &&
+                                 miss_fifo_empty && !response_head_allocated &&
+                                 !hit_deferred_valid_q && !fast_hold_valid_q;
+    wire fast_read_valid = fast_lookup_available && fast_hit;
+    wire fast_miss_accept = fast_lookup_available && !fast_hit &&
+                            miss_fifo_enqueue_ready &&
+                            response_allocate_ready;
     wire miss_start = probe_pending_q && !probe_hit &&
                       miss_fifo_enqueue_ready;
     wire probe_complete = probe_pending_q &&
                           (probe_hit || miss_fifo_enqueue_ready);
     wire probe_ready = !probe_pending_q || probe_complete;
-    wire request_accept = request_valid && probe_ready &&
-                          response_allocate_ready &&
-                          !hit_deferred_valid_q;
+    wire normal_request_accept = request_valid && probe_ready &&
+                                 response_allocate_ready &&
+                                 !hit_deferred_valid_q && !fast_read_valid &&
+                                 !fast_miss_accept;
+    wire fast_request_accept = fast_read_valid;
+    wire request_accept = normal_request_accept || fast_request_accept ||
+                          fast_miss_accept;
     wire request_pop = request_accept;
 
     axi_lite_cache_outstanding_fifo #(
@@ -204,14 +263,21 @@ module axi_lite_ro_cache_ctrl #(
         .clk                       (clk),
         .rst_n                     (rst_n),
         .invalidate_i              (invalidate_pending_q),
-        .enqueue_valid_i           (miss_start),
+        .enqueue_valid_i           (miss_start || fast_miss_accept),
         .enqueue_ready_o           (miss_fifo_enqueue_ready),
-        .enqueue_ar_i              (probe_ar_q),
-        .enqueue_cacheable_i       (probe_fill_allowed_q),
-        .enqueue_index_i           (probe_index_q),
-        .enqueue_tag_i             (probe_tag_q),
-        .enqueue_way_i             (probe_fill_way),
-        .enqueue_response_index_i  (probe_response_index_q),
+        .enqueue_ar_i              (fast_miss_accept ? request_head :
+                                                       probe_ar_q),
+        .enqueue_cacheable_i       (fast_miss_accept ? 1'b1 :
+                                                       probe_fill_allowed_q),
+        .enqueue_index_i           (fast_miss_accept ? request_index :
+                                                       probe_index_q),
+        .enqueue_tag_i             (fast_miss_accept ? request_tag :
+                                                       probe_tag_q),
+        .enqueue_way_i             (fast_miss_accept ? fast_fill_way :
+                                                       probe_fill_way),
+        .enqueue_response_index_i  (fast_miss_accept ?
+                                     response_allocate_index :
+                                     probe_response_index_q),
         .empty_o                   (miss_fifo_empty),
         .issue_ar_o                ({M_AXI_ARADDR, M_AXI_ARPROT}),
         .issue_valid_o             (M_AXI_ARVALID),
@@ -243,7 +309,9 @@ module axi_lite_ro_cache_ctrl #(
                              !response_head_valid &&
                              (miss_head_response_index ==
                               response_head_index);
-    wire response_pop = S_AXI_RVALID && S_AXI_RREADY;
+    wire queued_response_valid = response_head_valid ||
+                                 hit_direct_valid || miss_direct_valid;
+    wire response_pop = queued_response_valid && S_AXI_RREADY;
     wire hit_direct_pop = hit_direct_valid && S_AXI_RREADY;
     wire miss_direct_pop = miss_direct_valid && S_AXI_RREADY;
     wire hit_capture = probe_pending_q && probe_hit && !hit_direct_pop;
@@ -270,7 +338,7 @@ module axi_lite_ro_cache_ctrl #(
     ) u_response_fifo (
         .clk                (clk),
         .rst_n              (rst_n),
-        .allocate_valid_i   (request_accept),
+        .allocate_valid_i   (normal_request_accept || fast_miss_accept),
         .allocate_ready_o   (response_allocate_ready),
         .allocate_index_o   (response_allocate_index),
         .allocate_is_head_o (response_allocate_is_head),
@@ -292,12 +360,33 @@ module axi_lite_ro_cache_ctrl #(
 
     assign cache_read_enable_o = 1'b1;
     assign cache_read_index_o = request_index;
-    assign S_AXI_RDATA = response_head_valid ? response_head_data :
+    assign S_AXI_RDATA = fast_hold_valid_q ? fast_hold_data_q :
+                         fast_read_valid ? fast_hit_data :
+                         response_head_valid ? response_head_data :
                          hit_direct_valid ? probe_hit_data : M_AXI_RDATA;
-    assign S_AXI_RRESP = response_head_valid ? response_head_resp :
+    assign S_AXI_RRESP = (fast_hold_valid_q || fast_read_valid) ? 2'b00 :
+                         response_head_valid ? response_head_resp :
                          miss_direct_valid ? M_AXI_RRESP : 2'b00;
-    assign S_AXI_RVALID = response_head_valid || hit_direct_valid ||
+    assign S_AXI_RVALID = fast_hold_valid_q || fast_read_valid ||
+                          response_head_valid || hit_direct_valid ||
                           miss_direct_valid;
+
+    wire fast_hold_capture = fast_read_valid && !S_AXI_RREADY;
+    wire fast_hold_pop = fast_hold_valid_q && S_AXI_RREADY;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            fast_hold_valid_q <= 1'b0;
+            fast_hold_data_q <= '0;
+        end else begin
+            if (fast_hold_pop) begin
+                fast_hold_valid_q <= 1'b0;
+            end
+            if (fast_hold_capture) begin
+                fast_hold_valid_q <= 1'b1;
+                fast_hold_data_q <= fast_hit_data;
+            end
+        end
+    end
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -361,13 +450,13 @@ module axi_lite_ro_cache_ctrl #(
             if (invalidate_pending_q) begin
                 probe_fill_allowed_q <= 1'b0;
             end
-            unique case ({request_accept, probe_complete})
+            unique case ({normal_request_accept, probe_complete})
                 2'b10: probe_pending_q <= 1'b1;
                 2'b01: probe_pending_q <= 1'b0;
                 default: begin
                 end
             endcase
-            if (request_accept) begin
+            if (normal_request_accept) begin
                 probe_ar_q <= request_head;
                 probe_addr_cacheable_q <= request_cacheable;
                 probe_fill_allowed_q <= request_cacheable &&
@@ -426,6 +515,25 @@ module axi_lite_ro_cache_ctrl #(
     longint unsigned cache_stats_chain_count;
     logic cache_stats_prev_miss_valid_q;
     logic [C_AXI_ADDR_WIDTH-1:0] cache_stats_prev_miss_addr_q;
+    wire cache_stats_fast_hit = fast_request_accept;
+    wire cache_stats_fast_miss = fast_miss_accept;
+    wire cache_stats_probe_event = probe_complete;
+    wire cache_stats_request_event = cache_stats_fast_hit ||
+                                     cache_stats_fast_miss ||
+                                     cache_stats_probe_event;
+    wire cache_stats_request_cacheable = cache_stats_fast_hit ||
+                                         cache_stats_fast_miss ||
+                                         probe_addr_cacheable_q;
+    wire cache_stats_request_hit = cache_stats_fast_hit ||
+                                   (cache_stats_probe_event && probe_hit);
+    wire cache_stats_request_miss = cache_stats_fast_miss ||
+                                    (cache_stats_probe_event &&
+                                     probe_addr_cacheable_q && !probe_hit);
+    wire [C_AXI_ADDR_WIDTH-1:0] cache_stats_request_addr =
+        cache_stats_fast_miss ? request_addr : probe_ar_q[AR_WIDTH-1:3];
+    wire cache_stats_invalid_found = cache_stats_fast_miss ?
+                                     fast_invalid_found :
+                                     probe_invalid_found;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -438,26 +546,26 @@ module axi_lite_ro_cache_ctrl #(
             cache_stats_chain_count <= '0;
             cache_stats_prev_miss_valid_q <= 1'b0;
             cache_stats_prev_miss_addr_q <= '0;
-        end else if (probe_complete) begin
-            if (probe_addr_cacheable_q) begin
+        end else if (cache_stats_request_event) begin
+            if (cache_stats_request_cacheable) begin
                 cache_stats_request_count <= cache_stats_request_count + 1;
-                if (probe_hit) begin
+                if (cache_stats_request_hit) begin
                     cache_stats_hit_count <= cache_stats_hit_count + 1;
                 end else begin
                     cache_stats_miss_count <= cache_stats_miss_count + 1;
-                    if (!probe_invalid_found) begin
+                    if (!cache_stats_invalid_found) begin
                         cache_stats_replacement_count <=
                             cache_stats_replacement_count + 1;
                     end
                     if (cache_stats_prev_miss_valid_q &&
-                        (probe_ar_q[AR_WIDTH-1:3] ==
+                        (cache_stats_request_addr ==
                          cache_stats_prev_miss_addr_q +
                          C_AXI_ADDR_WIDTH'(BYTE_LANES))) begin
                         cache_stats_seq1_miss_count <=
                             cache_stats_seq1_miss_count + 1;
                     end
                     cache_stats_prev_miss_valid_q <= 1'b1;
-                    cache_stats_prev_miss_addr_q <= probe_ar_q[AR_WIDTH-1:3];
+                    cache_stats_prev_miss_addr_q <= cache_stats_request_addr;
                 end
             end else begin
                 cache_stats_bypass_count <= cache_stats_bypass_count + 1;

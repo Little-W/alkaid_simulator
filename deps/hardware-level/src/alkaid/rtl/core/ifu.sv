@@ -189,6 +189,7 @@ module ifu #(
     wire fetch_meta_inst_wr_ptr;
     wire fetch_meta_inst_rd_ptr;
     wire fetch_meta_inst_fifo_empty;
+    wire fetch_meta_direct_response;
 
     // 高性能固定宽度软件模式仍保留 C 解码能力，但由软件契约保证
     // ELF 不含 16 位指令。此时每笔取指请求都精确对应一条指令，
@@ -314,6 +315,7 @@ module ifu #(
                 .fetch_meta_inst_wr_ptr_i(fetch_meta_inst_wr_ptr),
                 .fetch_meta_inst_rd_ptr_i(fetch_meta_inst_rd_ptr),
                 .fetch_meta_inst_empty_i(fetch_meta_inst_fifo_empty),
+                .fetch_meta_direct_i(fetch_meta_direct_response),
                 .fetch_pred_taken_o(fetch_pred_taken),
                 .fetch_is_pred_branch_o(fetch_is_pred_branch),
                 .fetch_is_pred_jalr_o(fetch_is_pred_jalr),
@@ -363,6 +365,7 @@ module ifu #(
                 .fetch_meta_inst_wr_ptr_i(fetch_meta_inst_wr_ptr),
                 .fetch_meta_inst_rd_ptr_i(fetch_meta_inst_rd_ptr),
                 .fetch_meta_inst_empty_i(fetch_meta_inst_fifo_empty),
+                .fetch_meta_direct_i(fetch_meta_direct_response),
                 .any_stall_i     (stall_predict),
                 .bp_update_valid_i(bp_update_valid_i),
                 .bp_update_pc_i   (bp_update_pc_i),
@@ -566,6 +569,7 @@ module ifu #(
         .meta_inst_wr_ptr_o(fetch_meta_inst_wr_ptr),
         .meta_inst_rd_ptr_o(fetch_meta_inst_rd_ptr),
         .meta_inst_fifo_empty_o(fetch_meta_inst_fifo_empty),
+        .meta_direct_response_o(fetch_meta_direct_response),
 
         // AXI4-Full read address channel
         .M_AXI_ARID   (M_AXI_ARID),

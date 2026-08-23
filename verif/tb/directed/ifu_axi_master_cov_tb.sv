@@ -56,6 +56,7 @@ module ifu_axi_master_cov_tb;
         .meta_inst_wr_ptr_o(),
         .meta_inst_rd_ptr_o(),
         .meta_inst_fifo_empty_o(),
+        .meta_direct_response_o(),
         .M_AXI_ARID,
         .M_AXI_ARADDR,
         .M_AXI_ARLEN,

@@ -62,6 +62,7 @@ module sbpu #(
     input wire                        fetch_meta_inst_wr_ptr_i,
     input wire                        fetch_meta_inst_rd_ptr_i,
     input wire                        fetch_meta_inst_empty_i,
+    input wire                        fetch_meta_direct_i,
     input wire                        any_stall_i,   // 流水线 stall 信号
     input wire                        bp_update_valid_i,
     input wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_i,
@@ -424,12 +425,14 @@ module sbpu #(
 
                 if (fetch_meta_inst_push_i) begin
                     cond_pred_inst_meta[fetch_meta_inst_wr_ptr_i] <=
+                        fetch_meta_direct_i ? live_cond_pred_agree :
                         cond_pred_addr_meta[fetch_meta_addr_rd_ptr_i];
                 end
             end
 
             assign selected_cond_pred_agree = fetch_meta_inst_empty_i ?
-                cond_pred_addr_meta[fetch_meta_addr_rd_ptr_i] :
+                (fetch_meta_direct_i ? live_cond_pred_agree :
+                 cond_pred_addr_meta[fetch_meta_addr_rd_ptr_i]) :
                 cond_pred_inst_meta[fetch_meta_inst_rd_ptr_i];
         end else begin : gen_direct_cond_prediction
             assign selected_cond_pred_agree = live_cond_pred_agree;

@@ -22,6 +22,7 @@ module sbpu_cov_tb;
     logic fetch_meta_inst_wr_ptr_i;
     logic fetch_meta_inst_rd_ptr_i;
     logic fetch_meta_inst_empty_i;
+    logic fetch_meta_direct_i;
     logic any_stall_i;
     logic bp_update_valid_i;
     logic [`INST_ADDR_WIDTH-1:0] bp_update_pc_i;
@@ -59,6 +60,7 @@ module sbpu_cov_tb;
         .fetch_meta_inst_wr_ptr_i,
         .fetch_meta_inst_rd_ptr_i,
         .fetch_meta_inst_empty_i,
+        .fetch_meta_direct_i,
         .any_stall_i,
         .bp_update_valid_i,
         .bp_update_pc_i,
@@ -91,6 +93,7 @@ module sbpu_cov_tb;
         fetch_meta_inst_wr_ptr_i = 1'b0;
         fetch_meta_inst_rd_ptr_i = 1'b0;
         fetch_meta_inst_empty_i = 1'b1;
+        fetch_meta_direct_i = 1'b0;
         any_stall_i = 1'b0;
         bp_update_valid_i = 1'b0;
         bp_update_pc_i = '0;

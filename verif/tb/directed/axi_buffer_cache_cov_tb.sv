@@ -90,7 +90,9 @@ endmodule
 
 // 本测试平台直接检查全部可选 AXI-Lite 输入模块的协议行为
 // 互连测试使用片上系统中的相同模块，本顶层额外检查旁路配置和缓存内部行为
-module axi_buffer_cache_cov_tb;
+module axi_buffer_cache_cov_tb #(
+    parameter bit ENABLE_READ_MISS_OVERLAP = 1'b0
+);
     logic clk;
     logic rst_n;
     int pass_count;
@@ -461,6 +463,7 @@ module axi_buffer_cache_cov_tb;
     // 该实例检查带缓存的 DTCM 输入接口
     logic [15:0] dc_s_awaddr;
     logic [2:0] dc_s_awprot;
+    logic [4:0] dc_s_awatop;
     logic dc_s_awvalid;
     wire dc_s_awready;
     logic [31:0] dc_s_wdata;
@@ -499,6 +502,8 @@ module axi_buffer_cache_cov_tb;
     wire dc_m_rready;
     logic dc_error_read;
     logic dc_error_write;
+    logic dc_snoop_valid;
+    logic [15:0] dc_snoop_addr;
     wire [31:0] dc_ar_count;
     wire [31:0] dc_aw_count;
     wire [31:0] dc_w_count;
@@ -506,14 +511,17 @@ module axi_buffer_cache_cov_tb;
     axi_lite_cache #(
         .ENABLE_CACHE(1'b1), .READ_ONLY(1'b0), .CACHE_WAYS(2),
         .CACHE_ENTRIES(4),
+        .READ_OUTSTANDING_DEPTH(ENABLE_READ_MISS_OVERLAP ? 2 : 1),
         .C_AXI_ADDR_WIDTH(16), .CACHE_ADDR_WIDTH(12),
         .CACHE_BASE_ADDR(16'h8000)
     ) u_dcache (
         .clk, .rst_n, .invalidate_i(1'b0),
-        .snoop_invalidate_valid_i(1'b0), .snoop_invalidate_addr_i('0),
+        .snoop_invalidate_valid_i(dc_snoop_valid),
+        .snoop_invalidate_addr_i(dc_snoop_addr),
         .S_AXI_AWID('0), .S_AXI_AWLEN('0), .S_AXI_AWSIZE(3'd2),
         .S_AXI_AWBURST(2'b01), .S_AXI_AWLOCK(1'b0),
-        .S_AXI_AWCACHE('0), .S_AXI_AWQOS('0), .S_AXI_AWATOP('0),
+        .S_AXI_AWCACHE('0), .S_AXI_AWQOS('0),
+        .S_AXI_AWATOP(dc_s_awatop),
         .S_AXI_AWADDR(dc_s_awaddr), .S_AXI_AWPROT(dc_s_awprot),
         .S_AXI_AWVALID(dc_s_awvalid), .S_AXI_AWREADY(dc_s_awready),
         .S_AXI_WDATA(dc_s_wdata), .S_AXI_WSTRB(dc_s_wstrb),
@@ -565,7 +573,10 @@ module axi_buffer_cache_cov_tb;
     );
         int cycles;
         begin
-            @(negedge clk);
+            // 在上升沿后驱动新请求，使下降沿同步RAM查询和下一上升沿
+            // AXI握手在不同模拟器中都具有确定的采样次序。
+            @(posedge clk);
+            #1;
             dc_s_araddr = addr;
             dc_s_arvalid = 1'b1;
             cycles = 0;
@@ -575,7 +586,7 @@ module axi_buffer_cache_cov_tb;
                 if (cycles > 30) $fatal(1, "timeout waiting for dcache AR");
             end
             @(posedge clk);
-            @(negedge clk);
+            #1;
             dc_s_arvalid = 1'b0;
             cycles = 0;
             while (!dc_s_rvalid) begin
@@ -595,34 +606,85 @@ module axi_buffer_cache_cov_tb;
         end
     endtask
 
-    task automatic dc_warm_hit_one_cycle(
+    task automatic dc_write_with_unrelated_snoop(
+        input logic [15:0] addr,
+        input logic [31:0] data,
+        input logic [3:0] strb,
+        input logic [15:0] snoop_addr
+    );
+        int cycles;
+        begin
+            @(negedge clk);
+            dc_s_awaddr = addr;
+            dc_s_awvalid = 1'b1;
+            cycles = 0;
+            while (!dc_s_awready) begin
+                @(posedge clk);
+                cycles++;
+                if (cycles > 30) $fatal(1, "timeout waiting for dcache AW");
+            end
+            @(posedge clk);
+            @(negedge clk);
+            dc_s_awvalid = 1'b0;
+            dc_s_wdata = data;
+            dc_s_wstrb = strb;
+            dc_s_wvalid = 1'b1;
+            cycles = 0;
+            while (!dc_s_wready) begin
+                @(posedge clk);
+                cycles++;
+                if (cycles > 30) $fatal(1, "timeout waiting for dcache W");
+            end
+            @(posedge clk);
+            @(negedge clk);
+            dc_s_wvalid = 1'b0;
+            dc_snoop_addr = snoop_addr;
+            dc_snoop_valid = 1'b1;
+            @(posedge clk);
+            @(negedge clk);
+            dc_snoop_valid = 1'b0;
+            cycles = 0;
+            while (!dc_s_bvalid) begin
+                @(posedge clk);
+                cycles++;
+                if (cycles > 50) $fatal(1, "timeout waiting for dcache B");
+            end
+            check32("dcache snoop-overlap write response", 32'h0,
+                    {30'h0, dc_s_bresp});
+            @(negedge clk);
+            dc_s_bready = 1'b1;
+            @(posedge clk);
+            @(negedge clk);
+            dc_s_bready = 1'b0;
+        end
+    endtask
+
+    task automatic dc_warm_hit_same_cycle(
         input logic [15:0] addr,
         input logic [31:0] expected_data
     );
         begin
-            @(negedge clk);
+            // CPU在上升沿后给出地址，DCache在下降沿读取同步RAM，
+            // 并在下一个上升沿同时完成AR和R握手。
+            @(posedge clk);
+            #1;
             dc_s_araddr = addr;
             dc_s_arvalid = 1'b1;
             dc_s_rready = 1'b1;
+            @(negedge clk);
             #1;
             check_bit("dcache warm hit ARREADY", 1'b1, dc_s_arready);
-            check_bit("dcache warm hit has no same-cycle RVALID", 1'b0,
+            check_bit("dcache warm hit has same-cycle RVALID", 1'b1,
                       dc_s_rvalid);
+            check32("dcache same-cycle warm response data", expected_data,
+                    dc_s_rdata);
             check_bit("dcache warm hit does not forward AR", 1'b0,
                       dc_m_arvalid);
             @(posedge clk);
-            @(negedge clk);
+            #1;
             dc_s_arvalid = 1'b0;
             dc_s_rready = 1'b0;
-            #1;
-            check_bit("dcache warm response arrives in one cycle", 1'b1,
-                      dc_s_rvalid);
-            check32("dcache one-cycle warm response data", expected_data,
-                    dc_s_rdata);
-            dc_s_rready = 1'b1;
-            @(posedge clk);
             @(negedge clk);
-            dc_s_rready = 1'b0;
             #1;
             check_bit("dcache warm response is consumed", 1'b0,
                       dc_s_rvalid);
@@ -781,25 +843,33 @@ module axi_buffer_cache_cov_tb;
         input logic expect_downstream
     );
         int cycles;
+        logic [31:0] ar_count_before;
         begin
-            @(negedge clk);
+            ar_count_before = ic_ar_count;
+            @(posedge clk);
+            #1;
             ic_s_araddr = addr;
             ic_s_arvalid = 1'b1;
             cycles = 0;
             while (!ic_s_arready) begin
                 @(posedge clk);
+                #1;
                 cycles++;
                 if (cycles > 30) $fatal(1, "timeout waiting for icache AR");
             end
             @(posedge clk);
-            @(negedge clk);
+            #1;
             ic_s_arvalid = 1'b0;
+            @(negedge clk);
             #1;
             if (expect_downstream) begin
-                check_bit("icache miss/noncacheable registered AR", 1'b1,
-                          ic_m_arvalid);
-                check32("icache registered ARADDR", {16'h0, addr},
-                        {16'h0, ic_m_araddr});
+                check_bit("icache miss/noncacheable AR issued", 1'b1,
+                          ic_m_arvalid ||
+                          (ic_ar_count == ar_count_before + 1'b1));
+                if (ic_m_arvalid) begin
+                    check32("icache pending ARADDR", {16'h0, addr},
+                            {16'h0, ic_m_araddr});
+                end
             end
             cycles = 0;
             while (!ic_s_rvalid) begin
@@ -818,36 +888,34 @@ module axi_buffer_cache_cov_tb;
         end
     endtask
 
-    task automatic ic_warm_hit_registered_response(
+    task automatic ic_warm_hit_same_cycle(
         input logic [15:0] addr,
         input logic [31:0] expected_data
     );
         begin
-            @(negedge clk);
+            // 上升沿后给出请求，ICache在下降沿完成同步存储查询，并在
+            // 下一个上升沿同时接受AR和R。
+            @(posedge clk);
+            #1;
             ic_s_araddr = addr;
             ic_s_arvalid = 1'b1;
             ic_s_rready = 1'b1;
+            @(negedge clk);
             #1;
             check_bit("icache warm hit ARREADY", 1'b1, ic_s_arready);
-            check_bit("icache registered warm hit has no same-cycle RVALID", 1'b0,
+            check_bit("icache warm hit has same-cycle RVALID", 1'b1,
                       ic_s_rvalid);
             check_bit("icache warm hit does not forward AR", 1'b0,
                       ic_m_arvalid);
+            check32("icache same-cycle warm response data", expected_data,
+                    ic_s_rdata);
             @(posedge clk);
-            @(negedge clk);
+            #1;
             ic_s_arvalid = 1'b0;
             ic_s_rready = 1'b0;
-            #1;
-            check_bit("icache registered warm response arrives next cycle", 1'b1,
-                      ic_s_rvalid);
-            check32("icache registered warm response data", expected_data,
-                    ic_s_rdata);
-            ic_s_rready = 1'b1;
-            @(posedge clk);
             @(negedge clk);
-            ic_s_rready = 1'b0;
             #1;
-            check_bit("icache registered warm response is consumed", 1'b0,
+            check_bit("icache same-cycle warm response is consumed", 1'b0,
                       ic_s_rvalid);
         end
     endtask
@@ -857,20 +925,23 @@ module axi_buffer_cache_cov_tb;
         input logic [31:0] expected_data
     );
         begin
-            @(negedge clk);
+            @(posedge clk);
+            #1;
             ic_s_araddr = addr;
             ic_s_arvalid = 1'b1;
             ic_s_rready = 1'b0;
+            @(negedge clk);
             #1;
             check_bit("icache stalled warm hit ARREADY", 1'b1,
                       ic_s_arready);
-            check_bit("icache stalled warm hit has no same-cycle RVALID", 1'b0,
+            check_bit("icache stalled warm hit has same-cycle RVALID", 1'b1,
                       ic_s_rvalid);
             check_bit("icache stalled warm hit does not forward AR", 1'b0,
                       ic_m_arvalid);
             @(posedge clk);
-            @(negedge clk);
+            #1;
             ic_s_arvalid = 1'b0;
+            @(negedge clk);
             #1;
             check_bit("icache buffers stalled warm response", 1'b1,
                       ic_s_rvalid);
@@ -901,22 +972,23 @@ module axi_buffer_cache_cov_tb;
     );
         int cycles;
         begin
-            @(negedge clk);
+            @(posedge clk);
+            #1;
             ic_s_araddr = addr;
             ic_s_arvalid = 1'b1;
             ic_s_rready = 1'b0;
-            @(posedge clk);
             @(negedge clk);
-            ic_s_arvalid = 1'b0;
             #1;
-            check_bit("icache stale-fill test registered miss", 1'b1,
+            check_bit("icache stale-fill test fast miss", 1'b1,
                       ic_m_arvalid);
-            check32("icache stale-fill registered ARADDR", {16'h0, addr},
+            check32("icache stale-fill fast ARADDR", {16'h0, addr},
                     {16'h0, ic_m_araddr});
             // 快速目录在上游 AR 握手前完成未命中判断
             // 下游 AR 握手时清除缓存，确保本次返回数据不写入缓存行
             ic_invalidate = 1'b1;
             @(posedge clk);
+            #1;
+            ic_s_arvalid = 1'b0;
             @(negedge clk);
             ic_invalidate = 1'b0;
             #1;
@@ -1100,6 +1172,7 @@ module axi_buffer_cache_cov_tb;
         p_error_write = 1'b0;
         dc_s_awaddr = '0;
         dc_s_awprot = '0;
+        dc_s_awatop = '0;
         dc_s_awvalid = 1'b0;
         dc_s_wdata = '0;
         dc_s_wstrb = '0;
@@ -1111,6 +1184,8 @@ module axi_buffer_cache_cov_tb;
         dc_s_rready = 1'b0;
         dc_error_read = 1'b0;
         dc_error_write = 1'b0;
+        dc_snoop_valid = 1'b0;
+        dc_snoop_addr = '0;
         ic_invalidate = 1'b0;
         ic_s_awaddr = '0;
         ic_s_awprot = '0;
@@ -1185,7 +1260,7 @@ module axi_buffer_cache_cov_tb;
 
         dc_read(16'h8004, 32'hc100_8004, 2'b00);
         check32("dcache first miss count", 32'd1, dc_ar_count);
-        dc_warm_hit_one_cycle(16'h8004, 32'hc100_8004);
+        dc_warm_hit_same_cycle(16'h8004, 32'hc100_8004);
         check32("dcache hit does not issue AR", 32'd1, dc_ar_count);
         dc_write(16'h8004, 32'hdead_beef, 4'b0011, 2'b00);
         dc_read(16'h8004, 32'hc100_beef, 2'b00);
@@ -1203,21 +1278,44 @@ module axi_buffer_cache_cov_tb;
         // 第三次填充按真 LRU 替换较早访问的一路，所有热命中均为一周期返回
         dc_read(16'h800c, 32'hc100_800c, 2'b00);
         dc_read(16'h8014, 32'hc100_8014, 2'b00);
-        dc_warm_hit_one_cycle(16'h800c, 32'hc100_800c);
-        dc_warm_hit_one_cycle(16'h8014, 32'hc100_8014);
+        dc_warm_hit_same_cycle(16'h800c, 32'hc100_800c);
+        dc_warm_hit_same_cycle(16'h8014, 32'hc100_8014);
         check32("dcache two-way retains same-set lines", 32'd7,
                 dc_ar_count);
         dc_read(16'h801c, 32'hc100_801c, 2'b00);
-        dc_warm_hit_one_cycle(16'h8014, 32'hc100_8014);
+        dc_warm_hit_same_cycle(16'h8014, 32'hc100_8014);
         dc_read(16'h800c, 32'hc100_800c, 2'b00);
         check32("dcache true-LRU replacement", 32'd9, dc_ar_count);
 
+        // 标签端口B与失效清除共用写入时钟过程。先用0x8020留下
+        // 一次有效写探测结果，再让相同标签、不同组的0x8024部分写
+        // 与0x8020所在组的失效通知重合。写探测必须延后，不能把
+        // 旧端口结果当作0x8024命中，也不能为部分写未命中建立表项。
+        dc_read(16'h8020, 32'hc100_8020, 2'b00);
+        dc_write(16'h8020, 32'h1122_3344, 4'b1111, 2'b00);
+        dc_write_with_unrelated_snoop(16'h8024, 32'h0000_1234,
+                                      4'b0011, 16'h8020);
+        dc_read(16'h8024, 32'hc100_8024, 2'b00);
+        check32("dcache snoop overlap retries write probe", 32'd11,
+                dc_ar_count);
+
+        // 原子写旁路普通DCache更新，写请求来源CPU又不会收到自己的
+        // 跨hart失效通知，因此本地必须主动清除包含该地址的组。
+        dc_read(16'h8030, 32'hc100_8030, 2'b00);
+        dc_warm_hit_same_cycle(16'h8030, 32'hc100_8030);
+        dc_s_awatop = 5'd4;
+        dc_write(16'h8030, 32'ha5a5_5a5a, 4'b1111, 2'b00);
+        dc_s_awatop = 5'd0;
+        dc_read(16'h8030, 32'hc100_8030, 2'b00);
+        check32("dcache local atomic bypass clears cached data", 32'd13,
+                dc_ar_count);
+
         // 首次可缓存请求未命中并填充 ICache，随后检查热命中严格在下一周期返回
-        // R 通道 stall 时，命中响应数据和有效状态维持不变
+        // R 通道暂停时，命中响应数据和有效状态维持不变
         ic_read(16'h8004, 32'he100_8004, 1'b1);
         check32("icache first miss count", 32'd1, ic_ar_count);
-        ic_warm_hit_registered_response(16'h8004, 32'he100_8004);
-        check32("icache registered warm hit does not issue AR", 32'd1,
+        ic_warm_hit_same_cycle(16'h8004, 32'he100_8004);
+        check32("icache same-cycle warm hit does not issue AR", 32'd1,
                 ic_ar_count);
         ic_warm_hit_backpressure(16'h8004, 32'he100_8004);
         check32("icache buffered warm hit does not issue AR", 32'd1,
@@ -1247,12 +1345,12 @@ module axi_buffer_cache_cov_tb;
         repeat (4) @(posedge clk);
         ic_read(16'h8004, 32'he100_8004, 1'b1);
         ic_read(16'h800c, 32'he100_800c, 1'b1);
-        ic_warm_hit_registered_response(16'h8004, 32'he100_8004);
-        ic_warm_hit_registered_response(16'h800c, 32'he100_800c);
+        ic_warm_hit_same_cycle(16'h8004, 32'he100_8004);
+        ic_warm_hit_same_cycle(16'h800c, 32'he100_800c);
         check32("icache two-way retained both same-set lines", 32'd8,
                 ic_ar_count);
         ic_read(16'h8014, 32'he100_8014, 1'b1);
-        ic_warm_hit_registered_response(16'h800c, 32'he100_800c);
+        ic_warm_hit_same_cycle(16'h800c, 32'he100_800c);
         ic_read(16'h8004, 32'he100_8004, 1'b1);
         check32("icache two-way replacement chooses least-recent line", 32'd10,
                 ic_ar_count);

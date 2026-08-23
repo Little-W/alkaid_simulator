@@ -89,6 +89,7 @@ module enhanced_bpu #(
     input wire                         fetch_meta_inst_wr_ptr_i,
     input wire                         fetch_meta_inst_rd_ptr_i,
     input wire                         fetch_meta_inst_empty_i,
+    input wire                         fetch_meta_direct_i,
     output wire                        fetch_pred_taken_o,
     output wire                        fetch_is_pred_branch_o,
     output wire                        fetch_is_pred_jalr_o,
@@ -1038,11 +1039,14 @@ module enhanced_bpu #(
 
             wire [FETCH_META_DATA_WIDTH-1:0] selected_fetch_meta_data =
                 fetch_meta_inst_empty_i ?
-                    fetch_addr_meta_data[fetch_meta_addr_rd_ptr_i] :
+                    (fetch_meta_direct_i ? live_fetch_meta_data :
+                     fetch_addr_meta_data[fetch_meta_addr_rd_ptr_i]) :
                     fetch_inst_meta_data[fetch_meta_inst_rd_ptr_i];
             wire [FETCH_META_FLAGS_WIDTH-1:0] selected_fetch_meta_flags =
                 fetch_meta_inst_empty_i ?
-                    selected_fetch_addr_flags : selected_fetch_inst_flags;
+                    (fetch_meta_direct_i ? live_fetch_meta_flags :
+                     selected_fetch_addr_flags) :
+                    selected_fetch_inst_flags;
             wire [FETCH_META_WIDTH-1:0] selected_fetch_meta = {
                 selected_fetch_meta_flags, selected_fetch_meta_data};
 
@@ -1064,12 +1068,17 @@ module enhanced_bpu #(
 
                 if (fetch_meta_inst_push_i) begin
                     fetch_inst_meta_data[fetch_meta_inst_wr_ptr_i] <=
+                        fetch_meta_direct_i ? live_fetch_meta_data :
                         fetch_addr_meta_data[fetch_meta_addr_rd_ptr_i];
                     case (fetch_meta_inst_wr_ptr_i)
                         1'b0: fetch_inst_meta_flags0_q <=
-                            selected_fetch_addr_stored_flags;
+                            fetch_meta_direct_i ?
+                                stored_live_fetch_meta_flags :
+                                selected_fetch_addr_stored_flags;
                         1'b1: fetch_inst_meta_flags1_q <=
-                            selected_fetch_addr_stored_flags;
+                            fetch_meta_direct_i ?
+                                stored_live_fetch_meta_flags :
+                                selected_fetch_addr_stored_flags;
                         default: begin
                         end
                     endcase

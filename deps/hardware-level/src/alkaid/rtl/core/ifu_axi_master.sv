@@ -62,6 +62,7 @@ module ifu_axi_master #(
     output wire                        meta_inst_wr_ptr_o,
     output wire                        meta_inst_rd_ptr_o,
     output wire                        meta_inst_fifo_empty_o,
+    output wire                        meta_direct_response_o,
 
     // AXI4-Full read address channel.  Fetches are single-beat INCR
     // transactions, but retain a real ID so two queued IFU requests can be
@@ -149,6 +150,7 @@ module ifu_axi_master #(
     wire valid_resp;  // 有效响应信号
     wire inst_fifo_pop_room;
     wire inst_fifo_push_room;
+    wire direct_response_match;
     wire [`INST_ADDR_WIDTH-1:0] resp_addr_meta;
     wire [C_M_AXI_ADDR_WIDTH-1:0] resp_addr;
     wire [`INST_ADDR_WIDTH-1:0] selected_inst_addr_meta;
@@ -216,9 +218,15 @@ module ifu_axi_master #(
     // from req_id_fifo, but never let its data refill the just-cleared address
     // and instruction FIFOs.  Matching RID alone is insufficient here: an
     // older response still matches its descriptor after a branch redirect.
-    assign resp_batch_match = !req_id_fifo_empty &&
-                              (req_id_fifo_top == M_AXI_RID) &&
-                              (M_AXI_RID == live_arid);
+    // ICache命中可以在AR接受的同一上升沿给出R响应。队列为空时，
+    // 该响应直接对应当前请求，地址、JALR命中状态和预测信息均取当前值；
+    // 已有未完成请求时仍严格使用队首ID和地址记录。
+    assign direct_response_match = resp_accept && req_id_fifo_empty &&
+                                   addr_fifo_empty && push_addr_fifo &&
+                                   (M_AXI_RID == live_arid);
+    assign resp_batch_match =
+        (!req_id_fifo_empty && (req_id_fifo_top == M_AXI_RID) &&
+         (M_AXI_RID == live_arid)) || direct_response_match;
 
     // jump_flag_i is produced by decode from this response in the same cycle;
     // keep it out of the AXI ready/valid cone.  The following cleanup cycle
@@ -226,7 +234,9 @@ module ifu_axi_master #(
     assign valid_resp = read_hsked && resp_batch_match;
     // 固定宽度模式下，指令地址的位 0 恒为零，因此地址 FIFO 复用该位保存请求周期的 JALR 命中状态
     // 形成地址加法结果、AXI 地址和取指 PC 前，先将该位恢复为零
-    assign resp_addr_meta = addr_fifo[addr_rd_ptr_live];
+    assign resp_addr_meta = direct_response_match ?
+        {M_AXI_ARADDR[`INST_ADDR_WIDTH-1:1], jalr_request_hit_i} :
+        addr_fifo[addr_rd_ptr_live];
     assign resp_addr = {
         resp_addr_meta[C_M_AXI_ADDR_WIDTH-1:1],
         1'b0
@@ -259,11 +269,13 @@ module ifu_axi_master #(
                         req_id_fifo_full || !inst_fifo_pop_room;
     assign meta_addr_push_o = push_addr_fifo;
     assign meta_addr_push_ptr_o = addr_push_ptr;
-    assign meta_addr_rd_ptr_o = addr_rd_ptr_live;
+    assign meta_addr_rd_ptr_o = direct_response_match ?
+                                addr_push_ptr : addr_rd_ptr_live;
     assign meta_inst_push_o = push_inst_fifo;
     assign meta_inst_wr_ptr_o = inst_wr_ptr_live;
     assign meta_inst_rd_ptr_o = inst_rd_ptr_live;
     assign meta_inst_fifo_empty_o = inst_fifo_empty;
+    assign meta_direct_response_o = valid_resp && direct_response_match;
 
     assign ar_ready_for_req =
         !stall_request_i && !addr_fifo_full && !req_id_fifo_full &&
@@ -272,7 +284,8 @@ module ifu_axi_master #(
     assign push_addr_fifo = axi_ar_req && M_AXI_ARREADY && !addr_fifo_full;
 
     // 响应一旦匹配当前批次就弹出地址；缓存指令地址由inst FIFO保存
-    assign pop_addr_fifo = valid_resp && !addr_fifo_empty;
+    assign pop_addr_fifo = (valid_resp && !addr_fifo_empty) ||
+                           direct_response_match;
     assign addr_push_ptr = addr_wr_ptr_live;
 
     // 地址FIFO操作类型
@@ -290,7 +303,8 @@ module ifu_axi_master #(
     assign inst_fifo_op = {push_inst_fifo, pop_inst_fifo};
 
     assign push_req_id_fifo = axi_ar_req && M_AXI_ARREADY && !req_id_fifo_full;
-    assign pop_req_id_fifo = resp_accept && !req_id_fifo_empty;
+    assign pop_req_id_fifo = resp_accept &&
+                             (!req_id_fifo_empty || direct_response_match);
 
     // 请求批次FIFO操作类型
     assign req_id_fifo_op = {push_req_id_fifo, pop_req_id_fifo};

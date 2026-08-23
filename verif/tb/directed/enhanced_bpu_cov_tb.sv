@@ -21,6 +21,7 @@ module enhanced_bpu_cov_tb;
     logic fetch_meta_inst_wr_ptr_i;
     logic fetch_meta_inst_rd_ptr_i;
     logic fetch_meta_inst_empty_i;
+    logic fetch_meta_direct_i;
     logic update_valid_i;
     logic [`INST_ADDR_WIDTH-1:0] update_pc_i;
     logic [`INST_ADDR_WIDTH-1:0] update_target_i;
@@ -100,6 +101,7 @@ module enhanced_bpu_cov_tb;
         .fetch_meta_inst_wr_ptr_i(fetch_meta_inst_wr_ptr_i),
         .fetch_meta_inst_rd_ptr_i(fetch_meta_inst_rd_ptr_i),
         .fetch_meta_inst_empty_i(fetch_meta_inst_empty_i),
+        .fetch_meta_direct_i(fetch_meta_direct_i),
         .fetch_pred_taken_o(no_tage_fetch_pred_taken_o),
         .fetch_is_pred_branch_o(no_tage_fetch_is_pred_branch_o),
         .fetch_is_pred_jalr_o(no_tage_fetch_is_pred_jalr_o),
@@ -148,6 +150,7 @@ module enhanced_bpu_cov_tb;
         .fetch_meta_inst_wr_ptr_i(fetch_meta_inst_wr_ptr_i),
         .fetch_meta_inst_rd_ptr_i(fetch_meta_inst_rd_ptr_i),
         .fetch_meta_inst_empty_i(fetch_meta_inst_empty_i),
+        .fetch_meta_direct_i(fetch_meta_direct_i),
         .fetch_pred_taken_o(tage_fetch_pred_taken_o),
         .fetch_is_pred_branch_o(tage_fetch_is_pred_branch_o),
         .fetch_is_pred_jalr_o(tage_fetch_is_pred_jalr_o),
@@ -194,6 +197,7 @@ module enhanced_bpu_cov_tb;
         .fetch_meta_inst_wr_ptr_i(fetch_meta_inst_wr_ptr_i),
         .fetch_meta_inst_rd_ptr_i(fetch_meta_inst_rd_ptr_i),
         .fetch_meta_inst_empty_i(fetch_meta_inst_empty_i),
+        .fetch_meta_direct_i(fetch_meta_direct_i),
         .update_valid_i(update_valid_i), .update_pc_i(update_pc_i),
         .update_target_i(update_target_i), .update_next_i(update_next_i),
         .update_kind_i(update_kind_i), .real_taken_i(real_taken_i),
@@ -217,6 +221,7 @@ module enhanced_bpu_cov_tb;
             fetch_meta_inst_wr_ptr_i = $urandom_range(0, 1);
             fetch_meta_inst_rd_ptr_i = $urandom_range(0, 1);
             fetch_meta_inst_empty_i = $urandom_range(0, 1);
+            fetch_meta_direct_i = 1'b0;
             update_valid_i = $urandom_range(0, 1);
             update_pc_i = {$urandom, 2'b00};
             update_target_i = {$urandom, 2'b00};
@@ -731,6 +736,7 @@ module enhanced_bpu_cov_tb;
         fetch_meta_inst_wr_ptr_i = 1'b0;
         fetch_meta_inst_rd_ptr_i = 1'b0;
         fetch_meta_inst_empty_i = 1'b1;
+        fetch_meta_direct_i = 1'b0;
         update_valid_i = 1'b0;
         update_pc_i = '0;
         update_target_i = '0;

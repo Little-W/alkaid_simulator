@@ -180,6 +180,7 @@ module axi_lite_cache #(
             logic [ID_PTR_WIDTH-1:0] response_id_read_ptr_q;
             logic [ID_PTR_WIDTH-1:0] response_id_write_ptr_q;
             logic [ID_COUNT_WIDTH-1:0] response_id_count_q;
+            wire response_id_empty = response_id_count_q == '0;
             wire response_id_full =
                 response_id_count_q ==
                 ID_COUNT_WIDTH'(READ_OUTSTANDING_DEPTH);
@@ -188,10 +189,13 @@ module axi_lite_cache #(
             wire cache_s_rvalid;
             wire response_id_push = cache_s_arvalid && cache_s_arready;
             wire response_id_pop = cache_s_rvalid && S_AXI_RREADY;
+            wire response_id_direct = response_id_empty &&
+                                      response_id_push && cache_s_rvalid;
 
             assign S_AXI_ARREADY = cache_s_arready && !response_id_full;
             assign S_AXI_RVALID = cache_s_rvalid;
-            assign S_AXI_RID = response_id_q[response_id_read_ptr_q];
+            assign S_AXI_RID = response_id_direct ? S_AXI_ARID :
+                              response_id_q[response_id_read_ptr_q];
             assign S_AXI_RLAST = 1'b1;
 
             always_ff @(posedge clk or negedge rst_n) begin
