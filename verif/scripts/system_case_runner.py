@@ -835,8 +835,74 @@ def extract_coremark_metrics(run_log: Path) -> dict[str, Any]:
             for key, value in re.findall(r"([a-z0-9_]+)=([0-9]+)", line_match.group(1))
         }
 
+    thread_count = int(match.group(1))
+    cache_config = counter_line("COREMARK_CACHE_CONFIG")
+    cache_metrics: dict[str, dict[str, dict[str, int | float]]] = {}
+    cache_stats_present = bool(counter_line("TIMED_CACHE_HART0_ICACHE"))
+    if cache_stats_present and not cache_config:
+        raise SystemCaseError(f"缺少 CoreMark Cache 配置记录: {run_log}")
+    for hart in range(thread_count if cache_stats_present else 0):
+        hart_metrics: dict[str, dict[str, int | float]] = {}
+        for cache_name, log_name in (
+            ("icache", "ICACHE"),
+            ("lsu_l0_cache", "LSU_L0"),
+            ("dcache", "DCACHE"),
+        ):
+            counters = counter_line(f"TIMED_CACHE_HART{hart}_{log_name}")
+            required = {"accesses", "hits", "misses", "forced_sync"}
+            if not required.issubset(counters):
+                raise SystemCaseError(
+                    f"缺少 hart{hart} {cache_name} 计时统计: {run_log}"
+                )
+            if counters["accesses"] != counters["hits"] + counters["misses"]:
+                raise SystemCaseError(
+                    f"hart{hart} {cache_name} 命中与未命中计数不一致: {run_log}"
+                )
+            accesses = counters["accesses"]
+            hart_metrics[cache_name] = {
+                **counters,
+                "hit_rate": counters["hits"] / accesses if accesses else 0.0,
+                "forced_sync_rate_per_access": (
+                    counters["forced_sync"] / accesses if accesses else 0.0
+                ),
+            }
+        cache_metrics[f"hart{hart}"] = hart_metrics
+
+    cache_aggregate: dict[str, dict[str, int | float]] = {}
+    for cache_name in (
+        ("icache", "lsu_l0_cache", "dcache")
+        if cache_stats_present
+        else ()
+    ):
+        accesses = sum(
+            int(hart_metrics[cache_name]["accesses"])
+            for hart_metrics in cache_metrics.values()
+        )
+        hits = sum(
+            int(hart_metrics[cache_name]["hits"])
+            for hart_metrics in cache_metrics.values()
+        )
+        misses = sum(
+            int(hart_metrics[cache_name]["misses"])
+            for hart_metrics in cache_metrics.values()
+        )
+        forced_sync = sum(
+            int(hart_metrics[cache_name]["forced_sync"])
+            for hart_metrics in cache_metrics.values()
+        )
+        cache_aggregate[cache_name] = {
+            "accesses": accesses,
+            "hits": hits,
+            "misses": misses,
+            "forced_sync": forced_sync,
+            "hit_rate": hits / accesses if accesses else 0.0,
+            "forced_sync_rate_per_access": (
+                forced_sync / accesses if accesses else 0.0
+            ),
+        }
+
     return {
-        "threads": int(match.group(1)),
+        "threads": thread_count,
         "iterations": int(match.group(2)),
         "cycles": int(match.group(3)),
         "score_iterations_per_second_at_100mhz": float(match.group(4)),
@@ -844,6 +910,11 @@ def extract_coremark_metrics(run_log: Path) -> dict[str, Any]:
         "timed_ifu": counter_line("TIMED_IFU_DETAIL"),
         "timed_branch": counter_line("TIMED_BRANCH_METRIC"),
         "timed_branch_mispredict": counter_line("TIMED_BRANCH_MISPRED_METRIC"),
+        "timed_cache": {
+            "config": cache_config,
+            "per_hart": cache_metrics,
+            "aggregate": cache_aggregate,
+        },
     }
 
 
@@ -904,6 +975,8 @@ def run_coremark_comparison(
         )
         run_log = run_system(run_args, config, config_path)
         metrics = extract_coremark_metrics(run_log)
+        if not metrics["timed_cache"]["aggregate"]:
+            raise SystemCaseError(f"CoreMark {label} 缺少 Cache 计时统计: {run_log}")
         contracts[label] = contract
         isa_attributes[label] = isa
         results[label] = {
@@ -924,6 +997,22 @@ def run_coremark_comparison(
         raise SystemCaseError(
             "CoreMark UP/SMP ELF ISA 不一致; "
             f"UP={isa_attributes['up']}; SMP={isa_attributes['smp']}"
+        )
+
+    up_cache_config = {
+        key: value
+        for key, value in results["up"]["timed_cache"]["config"].items()
+        if key != "hart_count"
+    }
+    smp_cache_config = {
+        key: value
+        for key, value in results["smp"]["timed_cache"]["config"].items()
+        if key != "hart_count"
+    }
+    if up_cache_config != smp_cache_config:
+        raise SystemCaseError(
+            "CoreMark UP/SMP Cache或乒乓缓存参数不一致; "
+            f"UP={up_cache_config}; SMP={smp_cache_config}"
         )
 
     up_score = results["up"]["score_iterations_per_second_at_100mhz"]
@@ -950,6 +1039,7 @@ def run_coremark_comparison(
         "status": "PASS",
         "compile_flags_match": True,
         "elf_isa_match": True,
+        "cache_parameters_match": True,
         "minimum_speedup": args.minimum_coremark_speedup,
         "minimum_single_score": args.minimum_coremark_score,
         "speedup": speedup,

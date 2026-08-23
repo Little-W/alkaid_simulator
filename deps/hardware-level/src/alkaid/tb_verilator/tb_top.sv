@@ -555,6 +555,25 @@ module tb_top (
     reg [31:0] timed_ifu_pc_stall_stop;
     reg [31:0] timed_ifu_c_stream_stall_stop;
     reg [31:0] timed_ifu_inst_buffered_stop;
+    reg cache_timed_active;
+    reg [63:0] timed_h0_icache_access;
+    reg [63:0] timed_h0_icache_hit;
+    reg [63:0] timed_h0_icache_forced_sync;
+    reg [63:0] timed_h0_lsu_l0_access;
+    reg [63:0] timed_h0_lsu_l0_hit;
+    reg [63:0] timed_h0_lsu_l0_forced_sync;
+    reg [63:0] timed_h0_dcache_access;
+    reg [63:0] timed_h0_dcache_hit;
+    reg [63:0] timed_h0_dcache_forced_sync;
+    reg [63:0] timed_h1_icache_access;
+    reg [63:0] timed_h1_icache_hit;
+    reg [63:0] timed_h1_icache_forced_sync;
+    reg [63:0] timed_h1_lsu_l0_access;
+    reg [63:0] timed_h1_lsu_l0_hit;
+    reg [63:0] timed_h1_lsu_l0_forced_sync;
+    reg [63:0] timed_h1_dcache_access;
+    reg [63:0] timed_h1_dcache_hit;
+    reg [63:0] timed_h1_dcache_forced_sync;
 
     initial begin
         program_done_pc = DEFAULT_PROGRAM_DONE_PC;
@@ -699,6 +718,45 @@ module tb_top (
                          timed_ifu_pc_stall_stop - timed_ifu_pc_stall_start,
                          timed_ifu_c_stream_stall_stop - timed_ifu_c_stream_stall_start,
                          timed_ifu_inst_buffered_stop - timed_ifu_inst_buffered_start);
+`ifdef ALKAID_COREMARK_CACHE_METRICS
+                $display("COREMARK_CACHE_CONFIG: hart_count=%0d icache_enabled=%0d icache_entries=%0d icache_ways=%0d icache_outstanding=%0d icache_prefetch=%0d lsu_l0_enabled=%0d lsu_l0_entries=%0d lsu_l0_ways=%0d dcache_enabled=%0d dcache_entries=%0d dcache_ways=%0d dcache_outstanding=%0d m0_pingpong_stages=%0d m0_pingpong_fall_through=%0d m1_pingpong_stages=%0d m1_pingpong_fall_through=%0d",
+                         `HART_COUNT, `ENABLE_ICACHE, `ICACHE_ENTRIES,
+                         `ICACHE_WAYS, `ICACHE_OUTSTANDING_DEPTH,
+                         `ICACHE_PREFETCH, `ENABLE_LSU_HOT_CACHE,
+                         `LSU_HOT_CACHE_DEPTH, `LSU_HOT_CACHE_WAYS,
+                         `ENABLE_DCACHE, `DCACHE_ENTRIES, `DCACHE_WAYS,
+                         `DCACHE_OUTSTANDING_DEPTH,
+                         `M0_AXI_PINGPONG_STAGES,
+                         `M0_AXI_PINGPONG_FALL_THROUGH,
+                         `M1_AXI_PINGPONG_STAGES,
+                         `M1_AXI_PINGPONG_FALL_THROUGH);
+                $display("TIMED_CACHE_HART0_ICACHE: accesses=%0d hits=%0d misses=%0d forced_sync=%0d",
+                         timed_h0_icache_access, timed_h0_icache_hit,
+                         timed_h0_icache_access - timed_h0_icache_hit,
+                         timed_h0_icache_forced_sync);
+                $display("TIMED_CACHE_HART0_LSU_L0: accesses=%0d hits=%0d misses=%0d forced_sync=%0d",
+                         timed_h0_lsu_l0_access, timed_h0_lsu_l0_hit,
+                         timed_h0_lsu_l0_access - timed_h0_lsu_l0_hit,
+                         timed_h0_lsu_l0_forced_sync);
+                $display("TIMED_CACHE_HART0_DCACHE: accesses=%0d hits=%0d misses=%0d forced_sync=%0d",
+                         timed_h0_dcache_access, timed_h0_dcache_hit,
+                         timed_h0_dcache_access - timed_h0_dcache_hit,
+                         timed_h0_dcache_forced_sync);
+`ifdef ALKAID_DUAL_HART
+                $display("TIMED_CACHE_HART1_ICACHE: accesses=%0d hits=%0d misses=%0d forced_sync=%0d",
+                         timed_h1_icache_access, timed_h1_icache_hit,
+                         timed_h1_icache_access - timed_h1_icache_hit,
+                         timed_h1_icache_forced_sync);
+                $display("TIMED_CACHE_HART1_LSU_L0: accesses=%0d hits=%0d misses=%0d forced_sync=%0d",
+                         timed_h1_lsu_l0_access, timed_h1_lsu_l0_hit,
+                         timed_h1_lsu_l0_access - timed_h1_lsu_l0_hit,
+                         timed_h1_lsu_l0_forced_sync);
+                $display("TIMED_CACHE_HART1_DCACHE: accesses=%0d hits=%0d misses=%0d forced_sync=%0d",
+                         timed_h1_dcache_access, timed_h1_dcache_hit,
+                         timed_h1_dcache_access - timed_h1_dcache_hit,
+                         timed_h1_dcache_forced_sync);
+`endif
+`endif
             end else begin
                 $display("TIMED_REGION_METRIC: unavailable start=%0d stop=%0d",
                          timed_region_seen_start, timed_region_seen_stop);
@@ -708,6 +766,260 @@ module tb_top (
 
     wire timed_commit_valid = `inst_commit_valid;
     wire [`INST_ADDR_WIDTH-1:0] timed_commit_pc = `inst_fifo[`inst_commit_id].inst_addr;
+
+`ifdef ALKAID_COREMARK_CACHE_METRICS
+    wire timed_h0_icache_access_event =
+        alkaid_soc_top_0.u_core.u_l1_icache.gen_read_only_cache
+            .u_read_cache.u_ctrl.fast_request_accept ||
+        alkaid_soc_top_0.u_core.u_l1_icache.gen_read_only_cache
+            .u_read_cache.u_ctrl.fast_miss_accept ||
+        (alkaid_soc_top_0.u_core.u_l1_icache.gen_read_only_cache
+            .u_read_cache.u_ctrl.probe_complete &&
+         alkaid_soc_top_0.u_core.u_l1_icache.gen_read_only_cache
+            .u_read_cache.u_ctrl.probe_addr_cacheable_q);
+    wire timed_h0_icache_hit_event =
+        alkaid_soc_top_0.u_core.u_l1_icache.gen_read_only_cache
+            .u_read_cache.u_ctrl.fast_request_accept ||
+        (alkaid_soc_top_0.u_core.u_l1_icache.gen_read_only_cache
+            .u_read_cache.u_ctrl.probe_complete &&
+         alkaid_soc_top_0.u_core.u_l1_icache.gen_read_only_cache
+            .u_read_cache.u_ctrl.probe_addr_cacheable_q &&
+         alkaid_soc_top_0.u_core.u_l1_icache.gen_read_only_cache
+            .u_read_cache.u_ctrl.probe_hit);
+    wire timed_h0_icache_forced_sync_event =
+        alkaid_soc_top_0.u_core.peer_itcm_write;
+    wire timed_h0_lsu_l0_hit_event =
+        alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.lsu_hot_cache_hit;
+    wire timed_h0_lsu_l0_miss_event =
+        alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.normal_arvalid &&
+        alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.M_AXI_ARREADY &&
+        (alkaid_soc_top_0.u_core.u_exu.u_lsu_lsu.M_AXI_ARADDR[
+            `BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
+         (`DTCM_BASE_ADDR >> `DTCM_ADDR_WIDTH));
+    wire timed_h0_lsu_l0_access_event = timed_h0_lsu_l0_hit_event ||
+                                         timed_h0_lsu_l0_miss_event;
+    wire timed_h0_lsu_l0_forced_sync_event =
+        alkaid_soc_top_0.u_core.u_dispatch.gen_dispatch_lsu_hot_cache
+            .snoop_hot_cacheable;
+    wire timed_h0_dcache_access_event =
+        alkaid_soc_top_0.u_core.u_l1_dcache.gen_read_write_cache
+            .u_read_write_cache.u_ctrl.fast_read_accept ||
+        (alkaid_soc_top_0.u_core.u_l1_dcache.gen_read_write_cache
+            .u_read_write_cache.u_ctrl.read_probe_complete &&
+         alkaid_soc_top_0.u_core.u_l1_dcache.gen_read_write_cache
+            .u_read_write_cache.u_ctrl.read_probe_addr_cacheable_q);
+    wire timed_h0_dcache_hit_event =
+        alkaid_soc_top_0.u_core.u_l1_dcache.gen_read_write_cache
+            .u_read_write_cache.u_ctrl.fast_read_accept ||
+        (alkaid_soc_top_0.u_core.u_l1_dcache.gen_read_write_cache
+            .u_read_write_cache.u_ctrl.read_probe_complete &&
+         alkaid_soc_top_0.u_core.u_l1_dcache.gen_read_write_cache
+            .u_read_write_cache.u_ctrl.read_probe_addr_cacheable_q &&
+         alkaid_soc_top_0.u_core.u_l1_dcache.gen_read_write_cache
+            .u_read_write_cache.u_ctrl.read_probe_hit);
+    wire timed_h0_dcache_forced_sync_event =
+        alkaid_soc_top_0.u_core.u_l1_dcache.gen_read_write_cache
+            .u_read_write_cache.snoop_set_clear;
+
+`ifdef ALKAID_DUAL_HART
+    wire timed_h1_icache_access_event =
+        alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_l1_icache.gen_read_only_cache.u_read_cache.u_ctrl
+            .fast_request_accept ||
+        alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_l1_icache.gen_read_only_cache.u_read_cache.u_ctrl
+            .fast_miss_accept ||
+        (alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_l1_icache.gen_read_only_cache.u_read_cache.u_ctrl
+            .probe_complete &&
+         alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_l1_icache.gen_read_only_cache.u_read_cache.u_ctrl
+            .probe_addr_cacheable_q);
+    wire timed_h1_icache_hit_event =
+        alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_l1_icache.gen_read_only_cache.u_read_cache.u_ctrl
+            .fast_request_accept ||
+        (alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_l1_icache.gen_read_only_cache.u_read_cache.u_ctrl
+            .probe_complete &&
+         alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_l1_icache.gen_read_only_cache.u_read_cache.u_ctrl
+            .probe_addr_cacheable_q &&
+         alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_l1_icache.gen_read_only_cache.u_read_cache.u_ctrl.probe_hit);
+    wire timed_h1_icache_forced_sync_event =
+        alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .peer_itcm_write;
+    wire timed_h1_lsu_l0_hit_event =
+        alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_exu.u_lsu_lsu.lsu_hot_cache_hit;
+    wire timed_h1_lsu_l0_miss_event =
+        alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_exu.u_lsu_lsu.normal_arvalid &&
+        alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_exu.u_lsu_lsu.M_AXI_ARREADY &&
+        (alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_exu.u_lsu_lsu.M_AXI_ARADDR[
+                `BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
+         (`DTCM_BASE_ADDR >> `DTCM_ADDR_WIDTH));
+    wire timed_h1_lsu_l0_access_event = timed_h1_lsu_l0_hit_event ||
+                                         timed_h1_lsu_l0_miss_event;
+    wire timed_h1_lsu_l0_forced_sync_event =
+        alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_dispatch.gen_dispatch_lsu_hot_cache.snoop_hot_cacheable;
+    wire timed_h1_dcache_access_event =
+        alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_l1_dcache.gen_read_write_cache.u_read_write_cache.u_ctrl
+            .fast_read_accept ||
+        (alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_l1_dcache.gen_read_write_cache.u_read_write_cache.u_ctrl
+            .read_probe_complete &&
+         alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_l1_dcache.gen_read_write_cache.u_read_write_cache.u_ctrl
+            .read_probe_addr_cacheable_q);
+    wire timed_h1_dcache_hit_event =
+        alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_l1_dcache.gen_read_write_cache.u_read_write_cache.u_ctrl
+            .fast_read_accept ||
+        (alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_l1_dcache.gen_read_write_cache.u_read_write_cache.u_ctrl
+            .read_probe_complete &&
+         alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_l1_dcache.gen_read_write_cache.u_read_write_cache.u_ctrl
+            .read_probe_addr_cacheable_q &&
+         alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_l1_dcache.gen_read_write_cache.u_read_write_cache.u_ctrl
+            .read_probe_hit);
+    wire timed_h1_dcache_forced_sync_event =
+        alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
+            .u_l1_dcache.gen_read_write_cache.u_read_write_cache
+            .snoop_set_clear;
+`else
+    wire timed_h1_icache_access_event = 1'b0;
+    wire timed_h1_icache_hit_event = 1'b0;
+    wire timed_h1_icache_forced_sync_event = 1'b0;
+    wire timed_h1_lsu_l0_access_event = 1'b0;
+    wire timed_h1_lsu_l0_hit_event = 1'b0;
+    wire timed_h1_lsu_l0_miss_event = 1'b0;
+    wire timed_h1_lsu_l0_forced_sync_event = 1'b0;
+    wire timed_h1_dcache_access_event = 1'b0;
+    wire timed_h1_dcache_hit_event = 1'b0;
+    wire timed_h1_dcache_forced_sync_event = 1'b0;
+`endif
+`else
+    wire timed_h0_icache_access_event = 1'b0;
+    wire timed_h0_icache_hit_event = 1'b0;
+    wire timed_h0_icache_forced_sync_event = 1'b0;
+    wire timed_h0_lsu_l0_access_event = 1'b0;
+    wire timed_h0_lsu_l0_hit_event = 1'b0;
+    wire timed_h0_lsu_l0_miss_event = 1'b0;
+    wire timed_h0_lsu_l0_forced_sync_event = 1'b0;
+    wire timed_h0_dcache_access_event = 1'b0;
+    wire timed_h0_dcache_hit_event = 1'b0;
+    wire timed_h0_dcache_forced_sync_event = 1'b0;
+    wire timed_h1_icache_access_event = 1'b0;
+    wire timed_h1_icache_hit_event = 1'b0;
+    wire timed_h1_icache_forced_sync_event = 1'b0;
+    wire timed_h1_lsu_l0_access_event = 1'b0;
+    wire timed_h1_lsu_l0_hit_event = 1'b0;
+    wire timed_h1_lsu_l0_miss_event = 1'b0;
+    wire timed_h1_lsu_l0_forced_sync_event = 1'b0;
+    wire timed_h1_dcache_access_event = 1'b0;
+    wire timed_h1_dcache_hit_event = 1'b0;
+    wire timed_h1_dcache_forced_sync_event = 1'b0;
+`endif
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            cache_timed_active <= 1'b0;
+            timed_h0_icache_access <= 64'd0;
+            timed_h0_icache_hit <= 64'd0;
+            timed_h0_icache_forced_sync <= 64'd0;
+            timed_h0_lsu_l0_access <= 64'd0;
+            timed_h0_lsu_l0_hit <= 64'd0;
+            timed_h0_lsu_l0_forced_sync <= 64'd0;
+            timed_h0_dcache_access <= 64'd0;
+            timed_h0_dcache_hit <= 64'd0;
+            timed_h0_dcache_forced_sync <= 64'd0;
+            timed_h1_icache_access <= 64'd0;
+            timed_h1_icache_hit <= 64'd0;
+            timed_h1_icache_forced_sync <= 64'd0;
+            timed_h1_lsu_l0_access <= 64'd0;
+            timed_h1_lsu_l0_hit <= 64'd0;
+            timed_h1_lsu_l0_forced_sync <= 64'd0;
+            timed_h1_dcache_access <= 64'd0;
+            timed_h1_dcache_hit <= 64'd0;
+            timed_h1_dcache_forced_sync <= 64'd0;
+        end else if (timed_commit_valid && !timed_region_seen_start &&
+                     (timed_commit_pc == coremark_timed_start_pc)) begin
+            cache_timed_active <= 1'b1;
+            timed_h0_icache_access <= 64'd0;
+            timed_h0_icache_hit <= 64'd0;
+            timed_h0_icache_forced_sync <= 64'd0;
+            timed_h0_lsu_l0_access <= 64'd0;
+            timed_h0_lsu_l0_hit <= 64'd0;
+            timed_h0_lsu_l0_forced_sync <= 64'd0;
+            timed_h0_dcache_access <= 64'd0;
+            timed_h0_dcache_hit <= 64'd0;
+            timed_h0_dcache_forced_sync <= 64'd0;
+            timed_h1_icache_access <= 64'd0;
+            timed_h1_icache_hit <= 64'd0;
+            timed_h1_icache_forced_sync <= 64'd0;
+            timed_h1_lsu_l0_access <= 64'd0;
+            timed_h1_lsu_l0_hit <= 64'd0;
+            timed_h1_lsu_l0_forced_sync <= 64'd0;
+            timed_h1_dcache_access <= 64'd0;
+            timed_h1_dcache_hit <= 64'd0;
+            timed_h1_dcache_forced_sync <= 64'd0;
+        end else if (timed_commit_valid && timed_region_seen_start &&
+                     !timed_region_seen_stop &&
+                     (timed_commit_pc == coremark_timed_stop_pc)) begin
+            cache_timed_active <= 1'b0;
+        end else if (cache_timed_active) begin
+            if (timed_h0_icache_access_event)
+                timed_h0_icache_access <= timed_h0_icache_access + 1'b1;
+            if (timed_h0_icache_hit_event)
+                timed_h0_icache_hit <= timed_h0_icache_hit + 1'b1;
+            if (timed_h0_icache_forced_sync_event)
+                timed_h0_icache_forced_sync <=
+                    timed_h0_icache_forced_sync + 1'b1;
+            if (timed_h0_lsu_l0_access_event)
+                timed_h0_lsu_l0_access <= timed_h0_lsu_l0_access + 1'b1;
+            if (timed_h0_lsu_l0_hit_event)
+                timed_h0_lsu_l0_hit <= timed_h0_lsu_l0_hit + 1'b1;
+            if (timed_h0_lsu_l0_forced_sync_event)
+                timed_h0_lsu_l0_forced_sync <=
+                    timed_h0_lsu_l0_forced_sync + 1'b1;
+            if (timed_h0_dcache_access_event)
+                timed_h0_dcache_access <= timed_h0_dcache_access + 1'b1;
+            if (timed_h0_dcache_hit_event)
+                timed_h0_dcache_hit <= timed_h0_dcache_hit + 1'b1;
+            if (timed_h0_dcache_forced_sync_event)
+                timed_h0_dcache_forced_sync <=
+                    timed_h0_dcache_forced_sync + 1'b1;
+            if (timed_h1_icache_access_event)
+                timed_h1_icache_access <= timed_h1_icache_access + 1'b1;
+            if (timed_h1_icache_hit_event)
+                timed_h1_icache_hit <= timed_h1_icache_hit + 1'b1;
+            if (timed_h1_icache_forced_sync_event)
+                timed_h1_icache_forced_sync <=
+                    timed_h1_icache_forced_sync + 1'b1;
+            if (timed_h1_lsu_l0_access_event)
+                timed_h1_lsu_l0_access <= timed_h1_lsu_l0_access + 1'b1;
+            if (timed_h1_lsu_l0_hit_event)
+                timed_h1_lsu_l0_hit <= timed_h1_lsu_l0_hit + 1'b1;
+            if (timed_h1_lsu_l0_forced_sync_event)
+                timed_h1_lsu_l0_forced_sync <=
+                    timed_h1_lsu_l0_forced_sync + 1'b1;
+            if (timed_h1_dcache_access_event)
+                timed_h1_dcache_access <= timed_h1_dcache_access + 1'b1;
+            if (timed_h1_dcache_hit_event)
+                timed_h1_dcache_hit <= timed_h1_dcache_hit + 1'b1;
+            if (timed_h1_dcache_forced_sync_event)
+                timed_h1_dcache_forced_sync <=
+                    timed_h1_dcache_forced_sync + 1'b1;
+        end
+    end
 
     // 部分增强配置不会通过提交观察接口提供停止时刻。
     // 该可选路径使用调度阶段的程序计数器采集相同的汇总计数器，不改变默认测试流程。
