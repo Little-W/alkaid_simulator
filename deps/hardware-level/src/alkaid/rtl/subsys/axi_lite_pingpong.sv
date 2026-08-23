@@ -252,6 +252,9 @@ module axi_lite_pingpong #(
     parameter int C_AXI_DATA_WIDTH = 32,
     parameter int C_AXI_ADDR_WIDTH = 32,
     parameter int STAGES           = 0,
+    parameter int B_RESPONSE_STAGES = STAGES,
+    parameter int R_RESPONSE_STAGES = STAGES,
+    parameter bit FALL_THROUGH     = 1'b0,
     // Keep route metadata in lockstep with the AW payload.  This is an
     // internal sideband only: it lets an interconnect retain a decoded AW
     // target across an elastic boundary without feeding address bits back
@@ -338,21 +341,34 @@ module axi_lite_pingpong #(
     wire [AR_WIDTH-1:0] m_ar_payload;
     wire [R_WIDTH-1:0] m_r_payload = {M_AXI_RID, M_AXI_RDATA, M_AXI_RRESP, M_AXI_RLAST};
     wire [R_WIDTH-1:0] s_r_payload;
-    axi_pingpong_pipeline #(.DATA_WIDTH(AW_WIDTH), .STAGES(STAGES)) u_aw (
+    axi_pingpong_pipeline #(
+        .DATA_WIDTH(AW_WIDTH), .STAGES(STAGES),
+        .FALL_THROUGH(FALL_THROUGH)
+    ) u_aw (
         .clk(clk), .rst_n(rst_n), .in_valid(S_AXI_AWVALID), .in_ready(S_AXI_AWREADY),
         .in_data(s_aw_payload), .out_valid(M_AXI_AWVALID), .out_ready(M_AXI_AWREADY), .out_data(m_aw_payload));
-    axi_pingpong_pipeline #(.DATA_WIDTH(W_WIDTH), .STAGES(STAGES)) u_w (
+    axi_pingpong_pipeline #(
+        .DATA_WIDTH(W_WIDTH), .STAGES(STAGES),
+        .FALL_THROUGH(FALL_THROUGH)
+    ) u_w (
         .clk(clk), .rst_n(rst_n), .in_valid(S_AXI_WVALID), .in_ready(S_AXI_WREADY),
         .in_data(s_w_payload), .out_valid(M_AXI_WVALID), .out_ready(M_AXI_WREADY), .out_data(m_w_payload));
     axi_pingpong_pipeline #(
-        .DATA_WIDTH(B_WIDTH), .STAGES(STAGES), .FALL_THROUGH(1'b1)
+        .DATA_WIDTH(B_WIDTH), .STAGES(B_RESPONSE_STAGES),
+        .FALL_THROUGH(FALL_THROUGH)
     ) u_b (
         .clk(clk), .rst_n(rst_n), .in_valid(M_AXI_BVALID), .in_ready(M_AXI_BREADY),
         .in_data(m_b_payload), .out_valid(S_AXI_BVALID), .out_ready(S_AXI_BREADY), .out_data(s_b_payload));
-    axi_pingpong_pipeline #(.DATA_WIDTH(AR_WIDTH), .STAGES(STAGES)) u_ar (
+    axi_pingpong_pipeline #(
+        .DATA_WIDTH(AR_WIDTH), .STAGES(STAGES),
+        .FALL_THROUGH(FALL_THROUGH)
+    ) u_ar (
         .clk(clk), .rst_n(rst_n), .in_valid(S_AXI_ARVALID), .in_ready(S_AXI_ARREADY),
         .in_data(s_ar_payload), .out_valid(M_AXI_ARVALID), .out_ready(M_AXI_ARREADY), .out_data(m_ar_payload));
-    axi_pingpong_pipeline #(.DATA_WIDTH(R_WIDTH), .STAGES(STAGES)) u_r (
+    axi_pingpong_pipeline #(
+        .DATA_WIDTH(R_WIDTH), .STAGES(R_RESPONSE_STAGES),
+        .FALL_THROUGH(FALL_THROUGH)
+    ) u_r (
         .clk(clk), .rst_n(rst_n), .in_valid(M_AXI_RVALID), .in_ready(M_AXI_RREADY),
         .in_data(m_r_payload), .out_valid(S_AXI_RVALID), .out_ready(S_AXI_RREADY), .out_data(s_r_payload));
     assign {M_AXI_AWID, M_AXI_AWADDR, M_AXI_AWLEN, M_AXI_AWSIZE, M_AXI_AWBURST,

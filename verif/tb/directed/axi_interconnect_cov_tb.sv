@@ -578,6 +578,7 @@ module axi_interconnect_cov_tb #(
         int cycles;
         begin
             @(negedge clk);
+            #1;
             m1_araddr = addr;
             m1_arprot = 3'b000;
             m1_arvalid = 1'b1;

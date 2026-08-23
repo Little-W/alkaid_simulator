@@ -43,6 +43,7 @@ module axi_interconnect #(
     parameter int M0_AXI_PINGPONG_STAGES = 0,
     parameter int M1_AXI_PINGPONG_STAGES = 0,
     parameter bit M0_AXI_PINGPONG_FALL_THROUGH = 1'b0,
+    parameter bit M1_AXI_PINGPONG_FALL_THROUGH = 1'b0,
     // 外部 ICache/DCache 与 LSU 热缓存互不依赖
     // ICache 服务 M0 指令访问，DCache 服务 M1 数据访问
     parameter bit ENABLE_ICACHE = 1'b0,
@@ -768,6 +769,9 @@ module axi_interconnect #(
         .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
         .STAGES          (M1_AXI_PINGPONG_STAGES),
+        .B_RESPONSE_STAGES(0),
+        .R_RESPONSE_STAGES(M1_AXI_PINGPONG_STAGES),
+        .FALL_THROUGH    (M1_AXI_PINGPONG_FALL_THROUGH),
         .AW_ROUTE_WIDTH  (6)
     ) u_m1_axi_pingpong (
         .clk          (clk),

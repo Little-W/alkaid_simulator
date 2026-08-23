@@ -206,7 +206,7 @@
     {
       "id": "system/multicore/rtthread_coremark_fair_compare",
       "category": "system.performance",
-      "description": "依次运行硬件 C 开启、ELF 无压缩的 UP/SMP CoreMark，校验完整 flag 和 ELF ISA 一致，并要求单核至少 385 分、双核至少提升 170%。",
+      "description": "依次运行硬件 A 开启、C 关闭且 ELF 无压缩的 UP/SMP CoreMark，校验完整 flag 和 ELF ISA 一致，并要求单核至少 385 分、双核至少提升 170%。",
       "profiles": [5],
       "backend": {
         "type": "system_case",

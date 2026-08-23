@@ -48,6 +48,7 @@ module alkaid_soc_top #(
     parameter int M0_AXI_PINGPONG_STAGES = `M0_AXI_PINGPONG_STAGES,
     parameter int M1_AXI_PINGPONG_STAGES = `M1_AXI_PINGPONG_STAGES,
     parameter bit M0_AXI_PINGPONG_FALL_THROUGH = `M0_AXI_PINGPONG_FALL_THROUGH,
+    parameter bit M1_AXI_PINGPONG_FALL_THROUGH = `M1_AXI_PINGPONG_FALL_THROUGH,
     parameter bit ENABLE_ICACHE          = `ENABLE_ICACHE,
     parameter int ICACHE_ENTRIES         = `ICACHE_ENTRIES,
     parameter int ICACHE_WAYS            = `ICACHE_WAYS,
@@ -57,20 +58,21 @@ module alkaid_soc_top #(
     // hart therefore owns a read-only cache before the shared miss arbiter;
     // only refill traffic consumes the single IMEM AXI port.
     parameter bit ENABLE_DUAL_PRIVATE_ICACHE = 1'b1,
-    parameter int DUAL_PRIVATE_ICACHE_ENTRIES = 2048,
-    parameter int DUAL_PRIVATE_ICACHE_WAYS = 2,
-    parameter int DUAL_PRIVATE_ICACHE_OUTSTANDING_DEPTH = 4,
+    parameter int DUAL_PRIVATE_ICACHE_ENTRIES = `ICACHE_ENTRIES,
+    parameter int DUAL_PRIVATE_ICACHE_WAYS = `ICACHE_WAYS,
+    parameter int DUAL_PRIVATE_ICACHE_OUTSTANDING_DEPTH =
+        `ICACHE_OUTSTANDING_DEPTH,
     // The LSU hot cache is instantiated inside each core and is the default
     // private L1 D-cache. This optional second private write-through level in
     // core_top remains available for experiments and is disabled by default.
-    parameter bit ENABLE_DUAL_PRIVATE_DCACHE = 1'b0,
-    parameter int DUAL_PRIVATE_DCACHE_ENTRIES = 1024,
-    parameter int DUAL_PRIVATE_DCACHE_WAYS = 2,
+    parameter bit ENABLE_DUAL_PRIVATE_DCACHE = `ENABLE_DCACHE,
+    parameter int DUAL_PRIVATE_DCACHE_ENTRIES = `DCACHE_ENTRIES,
+    parameter int DUAL_PRIVATE_DCACHE_WAYS = `DCACHE_WAYS,
     // The current LSU consumes load responses in issue order without IDs.
-    // Keep each private L1 D-cache single-outstanding at its core-facing
-    // boundary; the coherency manager/downstream AXI fabric still support
-    // multiple independent transactions from the two harts.
-    parameter int DUAL_PRIVATE_DCACHE_OUTSTANDING_DEPTH = 1,
+    // The private D-cache response FIFO therefore returns hits and refills in
+    // request order even when more than one read is unfinished downstream.
+    parameter int DUAL_PRIVATE_DCACHE_OUTSTANDING_DEPTH =
+        `DCACHE_OUTSTANDING_DEPTH,
     parameter bit ENABLE_DCACHE          = `ENABLE_DCACHE,
     parameter int DCACHE_ENTRIES         = `DCACHE_ENTRIES,
     parameter int DCACHE_WAYS            = `DCACHE_WAYS,
@@ -1335,6 +1337,7 @@ module alkaid_soc_top #(
         .M0_AXI_PINGPONG_STAGES(M0_AXI_PINGPONG_STAGES),
         .M1_AXI_PINGPONG_STAGES(M1_AXI_PINGPONG_STAGES),
         .M0_AXI_PINGPONG_FALL_THROUGH(M0_AXI_PINGPONG_FALL_THROUGH),
+        .M1_AXI_PINGPONG_FALL_THROUGH(M1_AXI_PINGPONG_FALL_THROUGH),
         // All private L1 caches now live inside core_top.  The SoC-level
         // interconnect remains an uncached boundary suitable for a future
         // shared L2 implementation.
