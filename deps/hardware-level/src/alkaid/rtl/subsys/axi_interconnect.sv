@@ -38,8 +38,8 @@ module axi_interconnect #(
     parameter int C_AXI_ID_WIDTH   = 2,
     parameter int C_AXI_DATA_WIDTH = 32,
     parameter int C_AXI_ADDR_WIDTH = 32,
-    // 每一级对应一个深度为二的弹性缓冲。数值 0、1、2 分别表示直通、
-    // 一层和两层 ping-pong 缓冲。
+    // STAGES 是该通道 FIFO 的总容量：0 表示直通，1/2 分别表示一项/两项
+    // 的弹性缓冲。每个级联 stage 只保存一项事务。
     parameter int M0_AXI_PINGPONG_STAGES = 0,
     parameter int M1_AXI_PINGPONG_STAGES = 0,
     parameter bit M0_AXI_PINGPONG_FALL_THROUGH = 1'b0,
