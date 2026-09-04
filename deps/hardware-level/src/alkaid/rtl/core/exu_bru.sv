@@ -182,9 +182,17 @@ module exu_bru #(
                 bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i;
             wire redirect_not_taken = pred_taken_i && !redirect_actual_taken;
             wire redirect_new_taken = !pred_taken_i && redirect_actual_taken;
-            wire redirect_target_miss =
-                pred_taken_i && redirect_actual_taken &&
+            // 条件分支的实际目标恒为 bjp_adder_result_i；将它与 JAL/JALR
+            // 的目标检查拆开，避免 JALR 加法结果选择器进入条件恢复路径。
+            // 两类请求由 cond_branch_req 互斥，因此合并后保持原事件语义。
+            wire cond_redirect_target_miss =
+                cond_branch_req && pred_taken_i && cond_branch_taken &&
+                (pred_target_i != bjp_adder_result_i);
+            wire noncond_redirect_target_miss =
+                !cond_branch_req && pred_taken_i && noncond_actual_taken &&
                 (pred_target_i != redirect_target);
+            wire redirect_target_miss =
+                cond_redirect_target_miss || noncond_redirect_target_miss;
 
             wire jump_actual_no_cond = noncond_actual_taken;
             wire jump_actual_cond =
