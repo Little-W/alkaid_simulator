@@ -1121,14 +1121,18 @@ module axi_buffer_cache_cov_tb;
         pp0_in_valid = 1'b0;
         pp0_out_ready = 1'b0;
 
+        // STAGES is the total FIFO depth: two stages hold exactly two
+        // transactions, rather than two two-entry ping-pong banks.
         pp2_send(8'h11);
         pp2_send(8'h22);
-        pp2_send(8'h33);
-        pp2_send(8'h44);
         repeat (2) @(posedge clk);
         check_bit("pipeline full backpressure", 1'b0, pp_in_ready);
         pp2_receive(8'h11);
         pp2_receive(8'h22);
+        pp2_send(8'h33);
+        pp2_send(8'h44);
+        repeat (2) @(posedge clk);
+        check_bit("pipeline full backpressure after refill", 1'b0, pp_in_ready);
         pp2_receive(8'h33);
         pp2_receive(8'h44);
 

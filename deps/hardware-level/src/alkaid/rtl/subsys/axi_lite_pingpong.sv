@@ -16,40 +16,35 @@ module alkaid_axi_pingpong_stage #(
     output wire out_valid, input wire out_ready,
     output wire [DATA_WIDTH-1:0] out_data
 );
-    logic [DATA_WIDTH-1:0] data_q [0:1];
-    logic wr_ptr_q, rd_ptr_q;
-    logic [1:0] count_q;
+    // Every configured stage is one ordinary valid/ready FIFO entry.  More
+    // capacity is expressed by cascading STAGES entries in axi_pingpong_pipeline;
+    // the storage primitive itself never owns routing or cross-channel state.
+    logic [DATA_WIDTH-1:0] data_q;
+    logic valid_q;
     wire push = in_valid && in_ready;
     wire pop = out_valid && out_ready;
-    assign out_valid = (count_q != 2'd0) || (FALL_THROUGH && in_valid);
-    assign out_data = (count_q != 2'd0) ? data_q[rd_ptr_q] : in_data;
-    // Keep the two-entry stage's input side fully registered when it is
-    // occupied.  Accepting a replacement item in the same cycle as a pop
-    // feeds the downstream ready/address-decode cone back to the input data
-    // register enable.  Waiting for the following cycle at full occupancy is
-    // AXI compliant and keeps each buffered transaction boundary local.
-    assign in_ready = (count_q != 2'd2);
+
+    assign out_valid = valid_q || (FALL_THROUGH && in_valid);
+    assign out_data = valid_q ? data_q : in_data;
+    // A full entry remains back-pressured for this cycle, even if its output
+    // is consumed.  This keeps READY a function of local FIFO occupancy only.
+    assign in_ready = !valid_q;
+
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            wr_ptr_q <= 1'b0; rd_ptr_q <= 1'b0; count_q <= 2'd0;
-        end else begin
-            unique case ({push, pop})
-                2'b10: begin
-                    data_q[wr_ptr_q] <= in_data;
-                    wr_ptr_q <= ~wr_ptr_q;
-                    count_q <= count_q + 2'd1;
-                end
-                2'b01: begin
-                    rd_ptr_q <= ~rd_ptr_q;
-                    count_q <= count_q - 2'd1;
-                end
-                2'b11: if (!FALL_THROUGH || (count_q != 2'd0)) begin
-                    data_q[wr_ptr_q] <= in_data;
-                    wr_ptr_q <= ~wr_ptr_q;
-                    rd_ptr_q <= ~rd_ptr_q;
-                end
-                default: begin end
-            endcase
+            valid_q <= 1'b0;
+        end else if (valid_q) begin
+            if (pop) valid_q <= 1'b0;
+        end else if (push && (!FALL_THROUGH || !out_ready)) begin
+            // In fall-through mode an empty direct handshake allocates no
+            // storage; otherwise this is the only enqueue transition.
+            valid_q <= 1'b1;
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (!valid_q && push && (!FALL_THROUGH || !out_ready)) begin
+            data_q <= in_data;
         end
     end
 endmodule
