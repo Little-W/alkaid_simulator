@@ -129,9 +129,11 @@ module ifu_ifetch #(
             localparam logic [1:0] PC_BANK_NORMAL = 2'b00;
             localparam logic [1:0] PC_BANK_PRED   = 2'b01;
             localparam logic [1:0] PC_BANK_COND   = 2'b10;
+            localparam logic [1:0] PC_BANK_HOLD   = 2'b11;
 
             reg [`INST_ADDR_WIDTH-1:0] predict_pc_r;
             reg [`INST_ADDR_WIDTH-1:0] cond_pc_r;
+            reg [`INST_ADDR_WIDTH-1:0] hold_pc_r;
             reg [1:0] pc_bank_sel_r;
 
             // 主 PC 寄存器只接收较早形成或已寄存的下一条地址
@@ -156,9 +158,10 @@ module ifu_ifetch #(
                 end else if (resolved_jump_flag_i) begin
                     pc_bank_sel_nxt = PC_BANK_NORMAL;
                 end else if (direct_predict_flag_i ||
-                             predict_jump_flag_i ||
-                             stall_pc_actual) begin
+                             predict_jump_flag_i) begin
                     pc_bank_sel_nxt = PC_BANK_PRED;
+                end else if (stall_pc_actual) begin
+                    pc_bank_sel_nxt = PC_BANK_HOLD;
                 end
             end
 
@@ -177,8 +180,9 @@ module ifu_ifetch #(
             always_ff @(posedge clk) begin
                 predict_pc_r <= direct_predict_flag_i ?
                     direct_predict_addr_i :
-                    predict_jump_flag_i ? predict_jump_addr_i : pc_o;
+                    predict_jump_addr_i;
                 cond_pc_r <= direct_cond_pc_i;
+                hold_pc_r <= pc_o;
             end
 
             reg [`INST_ADDR_WIDTH-1:0] banked_pc;
@@ -186,6 +190,7 @@ module ifu_ifetch #(
                 case (pc_bank_sel_r)
                     PC_BANK_PRED:   banked_pc = predict_pc_r;
                     PC_BANK_COND:   banked_pc = cond_pc_r;
+                    PC_BANK_HOLD:   banked_pc = hold_pc_r;
                     default:        banked_pc = pc_r;
                 endcase
             end
