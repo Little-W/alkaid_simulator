@@ -25,7 +25,10 @@ module alkaid_axi_pingpong_stage #(
     wire pop = out_valid && out_ready;
 
     assign out_valid = valid_q || (FALL_THROUGH && in_valid);
-    assign out_data = valid_q ? data_q : in_data;
+    // In registered mode an empty entry does not present a transaction.  Its
+    // payload is therefore a protocol don't-care; drive a constant instead
+    // of leaking the upstream combinational cone into the downstream channel.
+    assign out_data = valid_q ? data_q : (FALL_THROUGH ? in_data : '0);
     // A full entry remains back-pressured for this cycle, even if its output
     // is consumed.  This keeps READY a function of local FIFO occupancy only.
     assign in_ready = !valid_q;
