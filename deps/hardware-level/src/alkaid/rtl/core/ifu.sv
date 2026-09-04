@@ -425,11 +425,12 @@ module ifu #(
     // IFetch 只管理 PC，不在本模块中加入额外 IFU 流水寄存器
     ifu_ifetch #(
         .ENABLE_C(ENABLE_C),
-        // 增强预测器在普通 PC 寄存器前选择条件分支已保存的实际下一条地址
-        // 该结构只使用一组 PC 寄存器，避免新增宽地址寄存器和额外选择器
+        // 固定宽度的五级流水使用 PC bank 保存预测/恢复地址；最后到达的
+        // 分支方向只选择一个已登记的地址 bank，不再进入主 PC 寄存器的
+        // 宽数据 mux。增强与传统预测器都只通过相同的预测接口驱动该结构。
         .ENABLE_DIRECT_PC_BANK(
-            (PIPELINE_STAGES == 5) && ENABLE_BPU_LEGACY &&
-            !ENABLE_BPU_ENHANCED && !ENABLE_C
+            (PIPELINE_STAGES == 5) && !ENABLE_C &&
+            (ENABLE_BPU_LEGACY || ENABLE_BPU_ENHANCED)
         )
     ) u_ifu_ifetch (
         .clk            (clk),
