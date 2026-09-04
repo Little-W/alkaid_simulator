@@ -520,8 +520,13 @@ module axi_interconnect #(
             wire [C_AXI_DATA_WIDTH-1:0] m0_cache_axi_rdata;
             wire [                 1:0] m0_cache_axi_rresp;
             wire m0_cache_axi_rlast, m0_cache_axi_rvalid, m0_cache_axi_rready;
+            // Start the ICache invalidation as soon as a buffered M1 write
+            // address targets IMEM.  The address remains stable until the AXI
+            // handshake, so this is conservatively early but never late.  In
+            // particular, it avoids feeding the fabric AWREADY arbitration
+            // cone back into the cache RAM control path.
             wire m0_icache_invalidate =
-                m1_fabric_axi_awvalid && m1_fabric_axi_awready &&
+                m1_fabric_axi_awvalid &&
                 (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L] ==
                  IMEM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L]);
 
@@ -919,6 +924,10 @@ module axi_interconnect #(
     wire m1_apb_ar_trans   = m1_apb_ar_grant   && OM0_AXI_ARREADY;
     wire m1_clint_ar_trans = m1_clint_ar_grant && OM1_AXI_ARREADY;
     wire m1_plic_ar_trans  = m1_plic_ar_grant  && OM2_AXI_ARREADY;
+    wire [5:0] m1_ar_trans_target = {
+        m1_plic_ar_trans, m1_clint_ar_trans, m1_apb_ar_trans,
+        m1_dm_ar_trans, m1_dmem_ar_trans, m1_imem_ar_trans
+    };
 
     wire m1_imem_r_trans  = m1_fabric_axi_rvalid && m1_fabric_axi_rready && m1_select_imem_r && IMEM_AXI_RLAST;
     wire m1_dmem_r_trans  = m1_fabric_axi_rvalid && m1_fabric_axi_rready && m1_select_dmem_r && DMEM_AXI_RLAST;
@@ -948,6 +957,10 @@ module axi_interconnect #(
     wire m1_apb_aw_trans   = m1_apb_aw_grant   && OM0_AXI_AWREADY;
     wire m1_clint_aw_trans = m1_clint_aw_grant && OM1_AXI_AWREADY;
     wire m1_plic_aw_trans  = m1_plic_aw_grant  && OM2_AXI_AWREADY;
+    wire [5:0] m1_aw_trans_target = {
+        m1_plic_aw_trans, m1_clint_aw_trans, m1_apb_aw_trans,
+        m1_dm_aw_trans, m1_dmem_aw_trans, m1_imem_aw_trans
+    };
 
     wire m1_imem_w_trans  = m1_fabric_axi_wvalid && IMEM_AXI_WREADY && m1_select_imem_w && m1_fabric_axi_wlast;
     wire m1_dmem_w_trans  = m1_fabric_axi_wvalid && DMEM_AXI_WREADY && m1_select_dmem_w && m1_fabric_axi_wlast;
@@ -1036,27 +1049,6 @@ module axi_interconnect #(
     assign m1_clint_b_outstanding_cnt_nxt = cnt_nxt(m1_clint_b_outstanding_cnt, m1_clint_aw_trans, m1_clint_b_trans);
     assign m1_plic_b_outstanding_cnt_nxt  = cnt_nxt(m1_plic_b_outstanding_cnt,  m1_plic_aw_trans,  m1_plic_b_trans);
 
-    wire m1_has_active_imem_r_nxt  = (m1_imem_r_outstanding_cnt_nxt  > 0);
-    wire m1_has_active_dmem_r_nxt  = (m1_dmem_r_outstanding_cnt_nxt  > 0);
-    wire m1_has_active_dm_r_nxt    = (m1_dm_r_outstanding_cnt_nxt    > 0);
-    wire m1_has_active_apb_r_nxt   = (m1_apb_r_outstanding_cnt_nxt   > 0);
-    wire m1_has_active_clint_r_nxt = (m1_clint_r_outstanding_cnt_nxt > 0);
-    wire m1_has_active_plic_r_nxt  = (m1_plic_r_outstanding_cnt_nxt  > 0);
-
-    wire m1_has_active_imem_w_nxt  = (m1_imem_w_outstanding_cnt_nxt  > 0);
-    wire m1_has_active_dmem_w_nxt  = (m1_dmem_w_outstanding_cnt_nxt  > 0);
-    wire m1_has_active_dm_w_nxt    = (m1_dm_w_outstanding_cnt_nxt    > 0);
-    wire m1_has_active_apb_w_nxt   = (m1_apb_w_outstanding_cnt_nxt   > 0);
-    wire m1_has_active_clint_w_nxt = (m1_clint_w_outstanding_cnt_nxt > 0);
-    wire m1_has_active_plic_w_nxt  = (m1_plic_w_outstanding_cnt_nxt  > 0);
-
-    wire m1_has_active_imem_b_nxt  = (m1_imem_b_outstanding_cnt_nxt  > 0);
-    wire m1_has_active_dmem_b_nxt  = (m1_dmem_b_outstanding_cnt_nxt  > 0);
-    wire m1_has_active_dm_b_nxt    = (m1_dm_b_outstanding_cnt_nxt    > 0);
-    wire m1_has_active_apb_b_nxt   = (m1_apb_b_outstanding_cnt_nxt   > 0);
-    wire m1_has_active_clint_b_nxt = (m1_clint_b_outstanding_cnt_nxt > 0);
-    wire m1_has_active_plic_b_nxt  = (m1_plic_b_outstanding_cnt_nxt  > 0);
-
     // ==================== 优先级跟踪寄存器 ====================
     // 位零至位五依次对应 IMEM、DMEM、DM、APB、CLINT 和 PLIC
     reg [5:0] m1_slave_sel_r;
@@ -1088,29 +1080,32 @@ module axi_interconnect #(
         m1_has_active_imem_b
     };
 
+    // Kept as next-state observability for the directed interconnect testbench.
+    // Routing uses the handshake-captured selector tokens below rather than
+    // feeding this wide arithmetic cone into a selector register.
     wire [5:0] m1_active_r_nxt = {
-        m1_has_active_plic_r_nxt,
-        m1_has_active_clint_r_nxt,
-        m1_has_active_apb_r_nxt,
-        m1_has_active_dm_r_nxt,
-        m1_has_active_dmem_r_nxt,
-        m1_has_active_imem_r_nxt
+        (m1_plic_r_outstanding_cnt_nxt  > 0),
+        (m1_clint_r_outstanding_cnt_nxt > 0),
+        (m1_apb_r_outstanding_cnt_nxt   > 0),
+        (m1_dm_r_outstanding_cnt_nxt    > 0),
+        (m1_dmem_r_outstanding_cnt_nxt  > 0),
+        (m1_imem_r_outstanding_cnt_nxt  > 0)
     };
     wire [5:0] m1_active_w_nxt = {
-        m1_has_active_plic_w_nxt,
-        m1_has_active_clint_w_nxt,
-        m1_has_active_apb_w_nxt,
-        m1_has_active_dm_w_nxt,
-        m1_has_active_dmem_w_nxt,
-        m1_has_active_imem_w_nxt
+        (m1_plic_w_outstanding_cnt_nxt  > 0),
+        (m1_clint_w_outstanding_cnt_nxt > 0),
+        (m1_apb_w_outstanding_cnt_nxt   > 0),
+        (m1_dm_w_outstanding_cnt_nxt    > 0),
+        (m1_dmem_w_outstanding_cnt_nxt  > 0),
+        (m1_imem_w_outstanding_cnt_nxt  > 0)
     };
     wire [5:0] m1_active_b_nxt = {
-        m1_has_active_plic_b_nxt,
-        m1_has_active_clint_b_nxt,
-        m1_has_active_apb_b_nxt,
-        m1_has_active_dm_b_nxt,
-        m1_has_active_dmem_b_nxt,
-        m1_has_active_imem_b_nxt
+        (m1_plic_b_outstanding_cnt_nxt  > 0),
+        (m1_clint_b_outstanding_cnt_nxt > 0),
+        (m1_apb_b_outstanding_cnt_nxt   > 0),
+        (m1_dm_b_outstanding_cnt_nxt    > 0),
+        (m1_dmem_b_outstanding_cnt_nxt  > 0),
+        (m1_imem_b_outstanding_cnt_nxt  > 0)
     };
 
     // 读写地址准入只允许当前未完成事务所属的目标继续接收请求。
@@ -1136,57 +1131,33 @@ module axi_interconnect #(
         !(|m1_active_write_target) ||
         (|(m1_slave_sel_b & m1_aw_target));
 
-    // R 从端选择寄存器仅在该从端仍有读未完成时保持 one-hot，响应期间不改写
+    // 读、写目标已由 m1_{ar,aw}_target_allowed 串行化。因而选择寄存器
+    // 仅需在地址握手时捕获 one-hot 目标；未完成计数清零后保留的旧值会被
+    // m1_has_active_* 门控，既不会被用于响应路由，也不会限制下一笔请求。
+    // 这避免让六个计数器的加减/比较逻辑反向驱动选择器触发器的 CE 路径。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m1_slave_sel_r <= 6'b000001;
-        end else begin
-            case (m1_active_r_nxt)
-                6'b000000: m1_slave_sel_r <= 6'b000000;
-                6'b000001: m1_slave_sel_r <= 6'b000001;
-                6'b000010: m1_slave_sel_r <= 6'b000010;
-                6'b000100: m1_slave_sel_r <= 6'b000100;
-                6'b001000: m1_slave_sel_r <= 6'b001000;
-                6'b010000: m1_slave_sel_r <= 6'b010000;
-                6'b100000: m1_slave_sel_r <= 6'b100000;
-                default:   m1_slave_sel_r <= m1_slave_sel_r;
-            endcase
+        end else if (|m1_ar_trans_target) begin
+            m1_slave_sel_r <= m1_ar_trans_target;
         end
     end
 
-    // B 从端选择寄存器与写响应计数配套，确保返回码送回发起写访问的主端
+    // B/W 均由同一个 AW 握手目标锁定；写地址在所有 W 与 B 完成前不得
+    // 切换目标，因此该 token 可安全覆盖整个写事务生命周期。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m1_slave_sel_b <= 6'b000001;
-        end else begin
-            case (m1_active_b_nxt)
-                6'b000000: m1_slave_sel_b <= 6'b000000;
-                6'b000001: m1_slave_sel_b <= 6'b000001;
-                6'b000010: m1_slave_sel_b <= 6'b000010;
-                6'b000100: m1_slave_sel_b <= 6'b000100;
-                6'b001000: m1_slave_sel_b <= 6'b001000;
-                6'b010000: m1_slave_sel_b <= 6'b010000;
-                6'b100000: m1_slave_sel_b <= 6'b100000;
-                default:   m1_slave_sel_b <= m1_slave_sel_b;
-            endcase
+        end else if (|m1_aw_trans_target) begin
+            m1_slave_sel_b <= m1_aw_trans_target;
         end
     end
 
-    // W 从端选择寄存器锁定 AW 已选中的目标，支持地址和数据分拍到达
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m1_slave_sel_w <= 6'b000001;
-        end else begin
-            case (m1_active_w_nxt)
-                6'b000000: m1_slave_sel_w <= 6'b000000;
-                6'b000001: m1_slave_sel_w <= 6'b000001;
-                6'b000010: m1_slave_sel_w <= 6'b000010;
-                6'b000100: m1_slave_sel_w <= 6'b000100;
-                6'b001000: m1_slave_sel_w <= 6'b001000;
-                6'b010000: m1_slave_sel_w <= 6'b010000;
-                6'b100000: m1_slave_sel_w <= 6'b100000;
-                default:   m1_slave_sel_w <= m1_slave_sel_w;
-            endcase
+        end else if (|m1_aw_trans_target) begin
+            m1_slave_sel_w <= m1_aw_trans_target;
         end
     end
 

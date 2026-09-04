@@ -54,7 +54,14 @@ module gnrl_ram_pseudo_dual #(
     // mem_r 指定为块 RAM 风格，综合工具在容量合适时可推导片上存储资源以节省 LUT
     (* ram_style = "block" *) reg [DATA_WIDTH-1:0] mem_r[0:DEPTH-1];
 
+    integer init_i;
     initial begin
+        // A partial byte write must have deterministic untouched bytes even
+        // when no boot image is requested.  Zero is also the FPGA power-up
+        // value used for this RAM; a supplied image below overrides it.
+        for (init_i = 0; init_i < DEPTH; init_i = init_i + 1) begin
+            mem_r[init_i] = '0;
+        end
         if (INIT_MEM) begin
             $readmemh(INIT_FILE, mem_r);
         end

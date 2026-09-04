@@ -23,7 +23,12 @@ module alkaid_axi_pingpong_stage #(
     wire pop = out_valid && out_ready;
     assign out_valid = (count_q != 2'd0) || (FALL_THROUGH && in_valid);
     assign out_data = (count_q != 2'd0) ? data_q[rd_ptr_q] : in_data;
-    assign in_ready = (count_q != 2'd2) || pop;
+    // Keep the two-entry stage's input side fully registered when it is
+    // occupied.  Accepting a replacement item in the same cycle as a pop
+    // feeds the downstream ready/address-decode cone back to the input data
+    // register enable.  Waiting for the following cycle at full occupancy is
+    // AXI compliant and keeps each buffered transaction boundary local.
+    assign in_ready = (count_q != 2'd2);
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             wr_ptr_q <= 1'b0; rd_ptr_q <= 1'b0; count_q <= 2'd0;
