@@ -52,6 +52,12 @@ module axi_lite_cache_outstanding_fifo #(
     logic [PTR_WIDTH-1:0] issue_ptr_q;
     logic [COUNT_WIDTH-1:0] count_q;
     logic [COUNT_WIDTH-1:0] issued_count_q;
+    // `issued_count_q < count_q` identifies stored entries that have not yet
+    // crossed the AR handshake.  Keep the same fact as a local state bit so
+    // the wide count comparator is not on the AR address/arbitration cone.
+    // This does not add a request stage: the empty-FIFO direct-issue path
+    // below is retained.
+    logic issue_pending_q;
 
     function automatic [PTR_WIDTH-1:0] next_ptr(
         input logic [PTR_WIDTH-1:0] ptr
@@ -68,7 +74,7 @@ module axi_lite_cache_outstanding_fifo #(
                              response_pop_i;
     wire enqueue_fire = enqueue_valid_i && enqueue_ready_o;
 
-    wire stored_request_ready = issued_count_q < count_q;
+    wire stored_request_ready = issue_pending_q;
     wire direct_issue_ready = enqueue_valid_i && enqueue_ready_o;
     assign issue_valid_o = stored_request_ready || direct_issue_ready;
     assign issue_ar_o = stored_request_ready ? ar_q[issue_ptr_q] :
@@ -91,6 +97,7 @@ module axi_lite_cache_outstanding_fifo #(
             issue_ptr_q <= '0;
             count_q <= '0;
             issued_count_q <= '0;
+            issue_pending_q <= 1'b0;
             for (int entry = 0; entry < DEPTH; entry = entry + 1) begin
                 invalidated_q[entry] <= 1'b0;
             end
@@ -104,6 +111,16 @@ module axi_lite_cache_outstanding_fifo #(
             unique case ({issue_fire, response_pop_i})
                 2'b10: issued_count_q <= issued_count_q + COUNT_WIDTH'(1);
                 2'b01: issued_count_q <= issued_count_q - COUNT_WIDTH'(1);
+                default: begin
+                end
+            endcase
+            // A stored request appears when enqueue succeeds but its direct
+            // AR transfer does not.  An issued stored request disappears
+            // unless the same cycle enqueues its replacement.  The two
+            // counters above retain exact outstanding-response accounting.
+            unique case ({enqueue_fire, issue_fire})
+                2'b10: issue_pending_q <= 1'b1;
+                2'b01: issue_pending_q <= 1'b0;
                 default: begin
                 end
             endcase
@@ -183,6 +200,7 @@ module axi_lite_cache_outstanding_fifo #(
         if (rst_n) begin
             assert (count_q <= COUNT_WIDTH'(DEPTH));
             assert (issued_count_q <= count_q);
+            assert (issue_pending_q == (issued_count_q < count_q));
             assert (!(response_pop_i && !response_valid_o));
         end
     end
