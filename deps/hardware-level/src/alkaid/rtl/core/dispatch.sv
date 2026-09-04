@@ -868,7 +868,13 @@ module dispatch #(
     // 因此目的寄存器在时钟沿后会随下一条 ID 级指令一同生效
     wire [`REG_ADDR_WIDTH-1:0] post_edge_wait_waddr =
         wait_capture_update ? reg_waddr_i : wait_reg_waddr;
-    wire id_payload_advance = !stall_flag_i[`CU_STALL_ID];
+    // P4/P5 的 ID 停顿恰好是 EX 停顿与本地 queue_stall 的或。
+    // 这些 sidecar 寄存器只需该本地等价握手，避免 LSU 唤醒经 core_top
+    // 和 ctrl 往返后再作为本地时钟使能。P3 仍保留其全局 ID 停顿，
+    // 因为其 trap/IRS 保持语义不同。
+    wire id_payload_advance =
+        (PIPELINE_STAGES == 3) ? !stall_flag_i[`CU_STALL_ID] :
+        !(stall_flag_i[`CU_STALL_DISPATCH] || queue_stall);
     // 只有 wait_valid 置位时等待槽内容才会被使用
     // 当前周期为空槽，或旧等待指令已经发射并释放槽时，可以预先写入等待槽寄存器
     // 每次真实捕获都位于该窗口内，因此 HDU 较晚给出的判断不驱动宽等待槽寄存器的时钟使能
