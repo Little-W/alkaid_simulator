@@ -172,7 +172,11 @@ module pdram_axi_controller #(
             case (burst)
                 2'b00: burst_next_addr = current;
                 2'b10: begin
-                    wrap_bytes = ({{(C_S_AXI_ADDR_WIDTH-8){1'b0}}, len} + 1'b1) * bytes_per_beat;
+                    // AXI bytes/beat is exactly 2**size.  Express the WRAP
+                    // span as a shift rather than a generic multiply: this
+                    // keeps the descriptor successor in regular fabric and
+                    // avoids an unregistered DSP48 on the address path.
+                    wrap_bytes = ({{(C_S_AXI_ADDR_WIDTH-8){1'b0}}, len} + 1'b1) << size;
                     wrap_base = start & ~(wrap_bytes - 1'b1);
                     burst_next_addr = (candidate >= (wrap_base + wrap_bytes)) ?
                                       wrap_base : candidate;
