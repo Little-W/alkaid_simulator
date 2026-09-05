@@ -22,8 +22,8 @@
  SOFTWARE.
  */
 
-// ICache 每一路使用同步 BRAM 保存标签和有效位
-// 请求地址与数据 RAM 同周期采样，读出结果供控制器完成命中比较
+// ICache 每一路使用分布式 LUT RAM 保存标签和有效位；控制器在数据
+// BRAM 发起读的同一上升沿锁存 tag 命中结果，并在下一拍与数据配对。
 module axi_lite_ro_cache_tag_valid_ram #(
     parameter int CACHE_WAYS = 1,
     parameter int SET_COUNT = 64,
@@ -43,11 +43,10 @@ module axi_lite_ro_cache_tag_valid_ram #(
     input  wire [TAG_WIDTH-1:0] write_tag_i,
     input  wire [WAY_INDEX_WIDTH-1:0] write_way_i
 );
-    // 仅保存 tag 和 valid，tag_ram_sync 依然显式约束为 BRAM
-    // 不使用校验位可减少 BRAM 输出后、命中比较前的逻辑级
+    // 仅保存 tag 和 valid；不使用校验位可减少 tag 比较前的逻辑级。
     localparam int ENTRY_WIDTH = TAG_WIDTH + 1;
 
-    // 每一路标签使用独立的同步 RAM，读取请求登记后于下一周期输出标签和有效位
+    // 每一路标签使用独立的 LUT RAM，读取结果在请求周期内可用。
     generate
         for (genvar way = 0; way < CACHE_WAYS; way = way + 1) begin : gen_read_way
             wire entry_write_enable = clear_enable_i ||

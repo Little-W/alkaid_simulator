@@ -22,8 +22,7 @@
  SOFTWARE.
  */
 
-// DCache 每一路数据表均为独立同步 BRAM
-// 下降沿读取所有路，各路数据在下一上升沿分别登记
+// DCache 每一路数据表均为独立同步 BRAM，读写均在上升沿进行。
 module axi_lite_rw_cache_ram #(
     parameter int CACHE_WAYS = 1,
     parameter int SET_COUNT = 64,
@@ -52,7 +51,7 @@ module axi_lite_rw_cache_ram #(
             assign read_data_o[way*C_AXI_DATA_WIDTH +: C_AXI_DATA_WIDTH] =
                 read_data_q;
 
-            always_ff @(negedge clk) begin
+            always_ff @(posedge clk) begin
                 if (read_enable_i) begin
                     read_data_q <= data_q[read_index_i];
                 end

@@ -107,7 +107,6 @@ module axi_lite_ro_cache_ctrl #(
     // 两路配置使用独立 BRAM 保存每组下一次被替换的路编号
     (* ram_style = "block" *)
     logic replacement_way_mem_q [0:SET_COUNT-1];
-    logic replacement_way_read_q;
     logic probe_pending_q;
     logic [AR_WIDTH-1:0] probe_ar_q;
     logic probe_addr_cacheable_q;
@@ -117,9 +116,10 @@ module axi_lite_ro_cache_ctrl #(
     logic probe_replacement_way_q;
     logic [RESPONSE_INDEX_WIDTH-1:0] probe_response_index_q;
     logic probe_response_is_head_q;
+    // Tag/valid are captured at request issue, while the corresponding data
+    // word returns from the synchronous data BRAM one clock later.
     logic [CACHE_WAYS-1:0] probe_tag_match_q;
     logic [CACHE_WAYS-1:0] probe_read_valids_q;
-    logic [CACHE_WAYS*C_AXI_DATA_WIDTH-1:0] probe_read_data_q;
     logic probe_hit;
     logic [WAY_INDEX_WIDTH-1:0] probe_hit_way;
     logic [WAY_INDEX_WIDTH-1:0] probe_fill_way;
@@ -133,7 +133,7 @@ module axi_lite_ro_cache_ctrl #(
             WAY_INDEX_WIDTH'(probe_replacement_way_q);
         probe_invalid_found = 1'b0;
         probe_hit_vec = '0;
-        probe_hit_data = probe_read_data_q[0 +: C_AXI_DATA_WIDTH];
+        probe_hit_data = cache_read_data_i[0 +: C_AXI_DATA_WIDTH];
         for (int way = 0; way < CACHE_WAYS; way = way + 1) begin
             if (!probe_invalid_found && !probe_read_valids_q[way]) begin
                 probe_fill_way = WAY_INDEX_WIDTH'(way);
@@ -144,15 +144,11 @@ module axi_lite_ro_cache_ctrl #(
                 probe_hit_vec[way] = 1'b1;
                 probe_hit_way = WAY_INDEX_WIDTH'(way);
                 probe_hit_data =
-                    probe_read_data_q[way*C_AXI_DATA_WIDTH +:
+                    cache_read_data_i[way*C_AXI_DATA_WIDTH +:
                                       C_AXI_DATA_WIDTH];
             end
         end
         probe_hit = |probe_hit_vec;
-    end
-
-    always_ff @(negedge clk) begin
-        replacement_way_read_q <= replacement_way_mem_q[request_index];
     end
 
     wire miss_fifo_empty;
@@ -346,7 +342,6 @@ module axi_lite_ro_cache_ctrl #(
             probe_response_is_head_q <= 1'b0;
             probe_tag_match_q <= '0;
             probe_read_valids_q <= '0;
-            probe_read_data_q <= '0;
         end else begin
             if (invalidate_i) begin
                 probe_fill_allowed_q <= 1'b0;
@@ -364,7 +359,7 @@ module axi_lite_ro_cache_ctrl #(
                                         cache_operational;
                 probe_index_q <= request_index;
                 probe_tag_q <= request_tag;
-                probe_replacement_way_q <= replacement_way_read_q;
+                probe_replacement_way_q <= replacement_way_mem_q[request_index];
                 probe_response_index_q <= response_allocate_index;
                 probe_response_is_head_q <= response_allocate_is_head;
                 for (int way = 0; way < CACHE_WAYS; way = way + 1) begin
@@ -373,7 +368,6 @@ module axi_lite_ro_cache_ctrl #(
                         request_tag;
                 end
                 probe_read_valids_q <= cache_read_valids_i;
-                probe_read_data_q <= cache_read_data_i;
             end
         end
     end

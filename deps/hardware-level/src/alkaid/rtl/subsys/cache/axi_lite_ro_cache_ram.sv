@@ -22,8 +22,8 @@
  SOFTWARE.
  */
 
-// 本模块为 ICache 每一路提供下降沿同步读和上升沿同步写端口
-// 各路读数据在下一上升沿分别登记，数据选择位于寄存器之后
+// 本模块为 ICache 每一路提供上升沿同步读写端口。
+// 各路读数据在采样后的完整时钟周期内保持稳定。
 module axi_lite_ro_cache_ram #(
     parameter int CACHE_WAYS = 1,
     parameter int SET_COUNT = 64,
@@ -43,13 +43,14 @@ module axi_lite_ro_cache_ram #(
     generate
         for (genvar way = 0; way < CACHE_WAYS; way = way + 1) begin : gen_read_way
             // 每一路使用独立的一维同步 RAM
+            (* ram_style = "block" *)
             logic [C_AXI_DATA_WIDTH-1:0] data_q [0:SET_COUNT-1];
             logic [C_AXI_DATA_WIDTH-1:0] read_data_q;
 
             assign read_data_o[way*C_AXI_DATA_WIDTH +: C_AXI_DATA_WIDTH] =
                 read_data_q;
 
-            always_ff @(negedge clk) begin
+            always_ff @(posedge clk) begin
                 if (read_enable_i) begin
                     read_data_q <= data_q[read_index_i];
                 end

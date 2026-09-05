@@ -213,9 +213,10 @@ module axi_lite_rw_cache_ctrl #(
     logic [TAG_WIDTH-1:0] read_probe_tag_q;
     logic [RESPONSE_INDEX_WIDTH-1:0] read_probe_response_index_q;
     logic read_probe_response_is_head_q;
+    // Capture the asynchronous LUT-RAM tag result together with the request;
+    // data arrives from the BRAM on the following clock edge.
     logic [CACHE_WAYS-1:0] read_probe_tag_match_q;
     logic [CACHE_WAYS-1:0] read_probe_valids_q;
-    logic [CACHE_WAYS*C_AXI_DATA_WIDTH-1:0] read_probe_data_q;
     logic read_probe_hit;
     logic [WAY_INDEX_WIDTH-1:0] read_probe_hit_way;
     logic [WAY_INDEX_WIDTH-1:0] read_probe_fill_way;
@@ -229,8 +230,7 @@ module axi_lite_rw_cache_ctrl #(
             WAY_INDEX_WIDTH'(replacement_way_q[read_probe_index_q]);
         read_probe_invalid_found = 1'b0;
         read_probe_hit_vec = '0;
-        read_probe_hit_data =
-            read_probe_data_q[0 +: C_AXI_DATA_WIDTH];
+        read_probe_hit_data = cache_read_data_i[0 +: C_AXI_DATA_WIDTH];
         for (int way = 0; way < CACHE_WAYS; way = way + 1) begin
             if (!read_probe_invalid_found &&
                 !read_probe_valids_q[way]) begin
@@ -238,12 +238,11 @@ module axi_lite_rw_cache_ctrl #(
                 read_probe_invalid_found = 1'b1;
             end
             if (read_probe_fill_allowed_q &&
-                read_probe_valids_q[way] &&
-                read_probe_tag_match_q[way]) begin
+                read_probe_valids_q[way] && read_probe_tag_match_q[way]) begin
                 read_probe_hit_vec[way] = 1'b1;
                 read_probe_hit_way = WAY_INDEX_WIDTH'(way);
                 read_probe_hit_data =
-                    read_probe_data_q[way*C_AXI_DATA_WIDTH +:
+                    cache_read_data_i[way*C_AXI_DATA_WIDTH +:
                                       C_AXI_DATA_WIDTH];
             end
         end
@@ -592,7 +591,6 @@ module axi_lite_rw_cache_ctrl #(
             read_probe_response_is_head_q <= 1'b0;
             read_probe_tag_match_q <= '0;
             read_probe_valids_q <= '0;
-            read_probe_data_q <= '0;
         end else begin
             if (invalidate_i) begin
                 read_probe_fill_allowed_q <= 1'b0;
@@ -619,7 +617,6 @@ module axi_lite_rw_cache_ctrl #(
                         request_tag;
                 end
                 read_probe_valids_q <= cache_read_valids_i;
-                read_probe_data_q <= cache_read_data_i;
             end
         end
     end

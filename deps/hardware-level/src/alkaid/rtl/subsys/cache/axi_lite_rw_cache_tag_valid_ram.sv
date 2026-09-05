@@ -22,8 +22,8 @@
  SOFTWARE.
  */
 
-// DCache 每一路使用同步 BRAM 保存标签和有效位
-// 读请求和写更新检查共用读端口，控制器负责请求选择
+// DCache 每一路使用分布式 LUT RAM 保存标签和有效位。读请求和写更新
+// 检查使用独立组合读端口，数据阵列仍由同步 BRAM 保持一拍响应。
 module axi_lite_rw_cache_tag_valid_ram #(
     parameter int CACHE_WAYS = 1,
     parameter int SET_COUNT = 64,

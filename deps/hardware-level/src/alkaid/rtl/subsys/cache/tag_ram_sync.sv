@@ -22,9 +22,10 @@
  SOFTWARE.
  */
 
-// 本模块提供一个只读端口和一个读写复用端口
-// 读请求端口在下降沿采样地址，标签相等结果在下一上升沿登记
-// 更新检查端口与写端口使用上升沿
+// Tag/valid 阵列使用分布式 LUT RAM。两个读端口均为组合读，供控制器在
+// 数据 BRAM 读请求的上升沿锁存命中信息；写端口仅在上升沿更新。由此，
+// tag 查找不会引入半周期时序约束，而缓存对外的响应仍由数据 BRAM 保持为
+// 固定的一拍延迟。
 module tag_ram_sync #(
     parameter int SET_COUNT = 64,
     parameter int DATA_WIDTH = 8,
@@ -41,25 +42,18 @@ module tag_ram_sync #(
     input  wire [INDEX_WIDTH-1:0] write_index_i,
     input  wire [DATA_WIDTH-1:0] write_data_i
 );
-    (* ram_style = "block" *)
+    (* ram_style = "distributed" *)
     logic [DATA_WIDTH-1:0] data_q [0:SET_COUNT-1];
-    logic [DATA_WIDTH-1:0] read_data_q;
-    logic [DATA_WIDTH-1:0] read_b_data_q;
 
-    assign read_data_o = read_data_q;
-    assign read_b_data_o = read_b_data_q;
-
-    always_ff @(negedge clk) begin
-        if (read_enable_i) begin
-            read_data_q <= data_q[read_index_i];
-        end
-    end
+    // Keep both addresses visible throughout the cycle.  The enables mark
+    // transaction ownership for the callers; they must not gate the read
+    // data, otherwise a one-cycle probe would lose its tag before compare.
+    assign read_data_o = data_q[read_index_i];
+    assign read_b_data_o = data_q[read_b_index_i];
 
     always_ff @(posedge clk) begin
         if (write_enable_i) begin
             data_q[write_index_i] <= write_data_i;
-        end else if (read_b_enable_i) begin
-            read_b_data_q <= data_q[read_b_index_i];
         end
     end
 

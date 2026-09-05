@@ -158,6 +158,75 @@ module axi_lite_cache #(
             assign S_AXI_RVALID  = M_AXI_RVALID;
             assign M_AXI_RREADY  = S_AXI_RREADY;
         end else if (READ_ONLY) begin : gen_read_only_cache
+            // The cache may satisfy a read locally, so M_AXI_RID cannot be
+            // forwarded as the response ID.  Keep the upstream IDs in the
+            // same ordered window as the cache controller's response FIFO.
+            // Cacheable accesses are single-beat by construction.
+            localparam int ID_PTR_WIDTH =
+                (READ_OUTSTANDING_DEPTH > 1) ?
+                $clog2(READ_OUTSTANDING_DEPTH) : 1;
+            localparam int ID_COUNT_WIDTH =
+                $clog2(READ_OUTSTANDING_DEPTH + 1);
+
+            logic [C_AXI_ID_WIDTH-1:0] response_id_q
+                [0:READ_OUTSTANDING_DEPTH-1];
+            logic [ID_PTR_WIDTH-1:0] response_id_read_ptr_q;
+            logic [ID_PTR_WIDTH-1:0] response_id_write_ptr_q;
+            logic [ID_COUNT_WIDTH-1:0] response_id_count_q;
+            wire response_id_empty = response_id_count_q == '0;
+            wire response_id_full =
+                response_id_count_q ==
+                ID_COUNT_WIDTH'(READ_OUTSTANDING_DEPTH);
+            wire cache_s_arready;
+            wire cache_s_arvalid = S_AXI_ARVALID && !response_id_full;
+            wire cache_s_rvalid;
+            wire response_id_push = cache_s_arvalid && cache_s_arready;
+            wire response_id_pop = cache_s_rvalid && S_AXI_RREADY;
+            wire response_id_direct = response_id_empty &&
+                                      response_id_push && cache_s_rvalid;
+
+            assign S_AXI_ARREADY = cache_s_arready && !response_id_full;
+            assign S_AXI_RVALID = cache_s_rvalid;
+            assign S_AXI_RID = response_id_direct ? S_AXI_ARID :
+                               response_id_q[response_id_read_ptr_q];
+            assign S_AXI_RLAST = 1'b1;
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    response_id_read_ptr_q <= '0;
+                    response_id_write_ptr_q <= '0;
+                    response_id_count_q <= '0;
+                end else begin
+                    unique case ({response_id_push, response_id_pop})
+                        2'b10: response_id_count_q <= response_id_count_q +
+                                                     ID_COUNT_WIDTH'(1);
+                        2'b01: response_id_count_q <= response_id_count_q -
+                                                     ID_COUNT_WIDTH'(1);
+                        default: begin
+                        end
+                    endcase
+                    if (response_id_push) begin
+                        response_id_q[response_id_write_ptr_q] <= S_AXI_ARID;
+                        if (response_id_write_ptr_q ==
+                            ID_PTR_WIDTH'(READ_OUTSTANDING_DEPTH - 1)) begin
+                            response_id_write_ptr_q <= '0;
+                        end else begin
+                            response_id_write_ptr_q <=
+                                response_id_write_ptr_q + ID_PTR_WIDTH'(1);
+                        end
+                    end
+                    if (response_id_pop) begin
+                        if (response_id_read_ptr_q ==
+                            ID_PTR_WIDTH'(READ_OUTSTANDING_DEPTH - 1)) begin
+                            response_id_read_ptr_q <= '0;
+                        end else begin
+                            response_id_read_ptr_q <=
+                                response_id_read_ptr_q + ID_PTR_WIDTH'(1);
+                        end
+                    end
+                end
+            end
+
             // 只读缓存不持有写侧状态，所有写通道完整直通
             assign M_AXI_AWID    = S_AXI_AWID;
             assign M_AXI_AWADDR  = S_AXI_AWADDR;
@@ -189,8 +258,6 @@ module axi_lite_cache #(
             assign M_AXI_ARLOCK  = S_AXI_ARLOCK;
             assign M_AXI_ARCACHE = S_AXI_ARCACHE;
             assign M_AXI_ARQOS   = S_AXI_ARQOS;
-            assign S_AXI_RID     = M_AXI_RID;
-            assign S_AXI_RLAST   = M_AXI_RLAST;
             axi_lite_ro_cache #(
                 .CACHE_WAYS         (CACHE_WAYS),
                 .CACHE_ENTRIES       (CACHE_ENTRIES),
@@ -206,11 +273,11 @@ module axi_lite_cache #(
                 .invalidate_i (invalidate_i),
                 .S_AXI_ARADDR (S_AXI_ARADDR),
                 .S_AXI_ARPROT (S_AXI_ARPROT),
-                .S_AXI_ARVALID(S_AXI_ARVALID),
-                .S_AXI_ARREADY(S_AXI_ARREADY),
+                .S_AXI_ARVALID(cache_s_arvalid),
+                .S_AXI_ARREADY(cache_s_arready),
                 .S_AXI_RDATA  (S_AXI_RDATA),
                 .S_AXI_RRESP  (S_AXI_RRESP),
-                .S_AXI_RVALID (S_AXI_RVALID),
+                .S_AXI_RVALID (cache_s_rvalid),
                 .S_AXI_RREADY (S_AXI_RREADY),
                 .M_AXI_ARADDR (M_AXI_ARADDR),
                 .M_AXI_ARPROT (M_AXI_ARPROT),
@@ -222,6 +289,74 @@ module axi_lite_cache #(
                 .M_AXI_RREADY (M_AXI_RREADY)
             );
         end else begin : gen_read_write_cache
+            // Read responses can be supplied by the local DCache rather than
+            // by M_AXI.  Preserve the upstream transaction ID in response
+            // order so a warm hit cannot inherit an unrelated miss ID.
+            localparam int ID_PTR_WIDTH =
+                (READ_OUTSTANDING_DEPTH > 1) ?
+                $clog2(READ_OUTSTANDING_DEPTH) : 1;
+            localparam int ID_COUNT_WIDTH =
+                $clog2(READ_OUTSTANDING_DEPTH + 1);
+
+            logic [C_AXI_ID_WIDTH-1:0] response_id_q
+                [0:READ_OUTSTANDING_DEPTH-1];
+            logic [ID_PTR_WIDTH-1:0] response_id_read_ptr_q;
+            logic [ID_PTR_WIDTH-1:0] response_id_write_ptr_q;
+            logic [ID_COUNT_WIDTH-1:0] response_id_count_q;
+            wire response_id_empty = response_id_count_q == '0;
+            wire response_id_full =
+                response_id_count_q ==
+                ID_COUNT_WIDTH'(READ_OUTSTANDING_DEPTH);
+            wire cache_s_arready;
+            wire cache_s_arvalid = S_AXI_ARVALID && !response_id_full;
+            wire cache_s_rvalid;
+            wire response_id_push = cache_s_arvalid && cache_s_arready;
+            wire response_id_pop = cache_s_rvalid && S_AXI_RREADY;
+            wire response_id_direct = response_id_empty &&
+                                      response_id_push && cache_s_rvalid;
+
+            assign S_AXI_ARREADY = cache_s_arready && !response_id_full;
+            assign S_AXI_RVALID = cache_s_rvalid;
+            assign S_AXI_RID = response_id_direct ? S_AXI_ARID :
+                               response_id_q[response_id_read_ptr_q];
+            assign S_AXI_RLAST = 1'b1;
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    response_id_read_ptr_q <= '0;
+                    response_id_write_ptr_q <= '0;
+                    response_id_count_q <= '0;
+                end else begin
+                    unique case ({response_id_push, response_id_pop})
+                        2'b10: response_id_count_q <= response_id_count_q +
+                                                     ID_COUNT_WIDTH'(1);
+                        2'b01: response_id_count_q <= response_id_count_q -
+                                                     ID_COUNT_WIDTH'(1);
+                        default: begin
+                        end
+                    endcase
+                    if (response_id_push) begin
+                        response_id_q[response_id_write_ptr_q] <= S_AXI_ARID;
+                        if (response_id_write_ptr_q ==
+                            ID_PTR_WIDTH'(READ_OUTSTANDING_DEPTH - 1)) begin
+                            response_id_write_ptr_q <= '0;
+                        end else begin
+                            response_id_write_ptr_q <=
+                                response_id_write_ptr_q + ID_PTR_WIDTH'(1);
+                        end
+                    end
+                    if (response_id_pop) begin
+                        if (response_id_read_ptr_q ==
+                            ID_PTR_WIDTH'(READ_OUTSTANDING_DEPTH - 1)) begin
+                            response_id_read_ptr_q <= '0;
+                        end else begin
+                            response_id_read_ptr_q <=
+                                response_id_read_ptr_q + ID_PTR_WIDTH'(1);
+                        end
+                    end
+                end
+            end
+
             assign M_AXI_AWID    = S_AXI_AWID;
             assign M_AXI_AWLEN   = S_AXI_AWLEN;
             assign M_AXI_AWSIZE  = S_AXI_AWSIZE;
@@ -238,8 +373,6 @@ module axi_lite_cache #(
             assign M_AXI_ARLOCK  = S_AXI_ARLOCK;
             assign M_AXI_ARCACHE = S_AXI_ARCACHE;
             assign M_AXI_ARQOS   = S_AXI_ARQOS;
-            assign S_AXI_RID     = M_AXI_RID;
-            assign S_AXI_RLAST   = M_AXI_RLAST;
             axi_lite_rw_cache #(
                 .CACHE_WAYS       (CACHE_WAYS),
                 .CACHE_ENTRIES    (CACHE_ENTRIES),
@@ -266,11 +399,11 @@ module axi_lite_cache #(
                 .S_AXI_BREADY (S_AXI_BREADY),
                 .S_AXI_ARADDR (S_AXI_ARADDR),
                 .S_AXI_ARPROT (S_AXI_ARPROT),
-                .S_AXI_ARVALID(S_AXI_ARVALID),
-                .S_AXI_ARREADY(S_AXI_ARREADY),
+                .S_AXI_ARVALID(cache_s_arvalid),
+                .S_AXI_ARREADY(cache_s_arready),
                 .S_AXI_RDATA  (S_AXI_RDATA),
                 .S_AXI_RRESP  (S_AXI_RRESP),
-                .S_AXI_RVALID (S_AXI_RVALID),
+                .S_AXI_RVALID (cache_s_rvalid),
                 .S_AXI_RREADY (S_AXI_RREADY),
                 .M_AXI_AWADDR (M_AXI_AWADDR),
                 .M_AXI_AWPROT (M_AXI_AWPROT),
