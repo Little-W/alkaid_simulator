@@ -422,10 +422,11 @@ module hdu #(
     wire lsu_src_op2 = (is_alu_inst || bjp_cond_compare_i ||
                         is_mul_inst || is_mem_store_i) &&
                        rs2_lsu_bank_bypass;
-    // MUL 结果旁路对 CoreMark 收益较低，却会将乘法结果数据接入分支跳转地址修正控制路径
-    // MUL 旁路仅保留给 ALU、MUL 和存储
+    // A same-cycle MUL result has not reached mul_bank0 yet.  Stores must
+    // wait for the registered bank value; ALU and MUL consumers retain their
+    // ordinary same-cycle bypass.
     wire mul_src_op1 = (is_alu_inst || is_mul_inst) && rs1_mul_bank_bypass;
-    wire mul_src_op2 = (is_alu_inst || is_mul_inst || is_mem_store_i) &&
+    wire mul_src_op2 = (is_alu_inst || is_mul_inst) &&
                        rs2_mul_bank_bypass;
 
     wire rs1_exu_bypass_ready = alu_src_op1 || lsu_src_op1 || mul_src_op1;

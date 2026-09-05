@@ -500,6 +500,10 @@ C_M_AXI_DATA_WIDTH/8
     reg [4:0] read_fifo1_rd_addr;
     reg [BUS_BYTE_IDX_WIDTH-1:0] read_fifo0_mem_addr_index;
     reg [BUS_BYTE_IDX_WIDTH-1:0] read_fifo1_mem_addr_index;
+    // Retain the aligned address of each in-flight read so stores need only
+    // wait for true same-word dependencies.
+    reg [C_M_AXI_ADDR_WIDTH-BUS_BYTE_IDX_WIDTH-1:0] read_fifo0_word_addr;
+    reg [C_M_AXI_ADDR_WIDTH-BUS_BYTE_IDX_WIDTH-1:0] read_fifo1_word_addr;
     reg [`COMMIT_ID_WIDTH-1:0] read_fifo0_commit_id;
     reg [`COMMIT_ID_WIDTH-1:0] read_fifo1_commit_id;
     reg read_fifo0_ticket_valid;
@@ -530,7 +534,16 @@ C_M_AXI_DATA_WIDTH/8
     wire axi_bready;
     localparam int WRITE_RESP_DEPTH = 4;
     localparam int WRITE_RESP_CNT_WIDTH = $clog2(WRITE_RESP_DEPTH + 1);
+    localparam int WRITE_RESP_PTR_WIDTH =
+        (WRITE_RESP_DEPTH > 1) ? $clog2(WRITE_RESP_DEPTH) : 1;
+    localparam int WRITE_RESP_ADDR_WIDTH =
+        C_M_AXI_ADDR_WIDTH - BUS_BYTE_IDX_WIDTH;
     reg [WRITE_RESP_CNT_WIDTH-1:0] write_resp_count;
+    reg [WRITE_RESP_PTR_WIDTH-1:0] write_resp_wr_ptr;
+    reg [WRITE_RESP_PTR_WIDTH-1:0] write_resp_rd_ptr;
+    reg [WRITE_RESP_DEPTH-1:0] write_resp_addr_valid;
+    reg [WRITE_RESP_ADDR_WIDTH-1:0]
+        write_resp_word_addr [0:WRITE_RESP_DEPTH-1];
     wire write_resp_pending = |write_resp_count;
     wire write_resp_full = (write_resp_count == WRITE_RESP_DEPTH[WRITE_RESP_CNT_WIDTH-1:0]);
     wire write_addr_fire;
@@ -538,6 +551,7 @@ C_M_AXI_DATA_WIDTH/8
     wire write_resp_fire;
     wire write_addr_allow;
     wire read_after_write_clear;
+    reg  read_after_write_word_conflict;
     reg  write_data_sent_before_addr;
     wire normal_read_response;
     wire queued_read_response;
@@ -610,6 +624,24 @@ C_M_AXI_DATA_WIDTH/8
     wire [`COMMIT_ID_WIDTH-1:0] curr_commit_id =
         read_fifo_rd_ptr ? read_fifo1_commit_id : read_fifo0_commit_id;
     wire curr_ticket_valid = read_fifo_rd_ptr ? read_fifo1_ticket_valid : read_fifo0_ticket_valid;
+    wire [C_M_AXI_ADDR_WIDTH-BUS_BYTE_IDX_WIDTH-1:0]
+        curr_read_word_addr = read_fifo_rd_ptr ? read_fifo1_word_addr :
+                                                 read_fifo0_word_addr;
+    wire [C_M_AXI_ADDR_WIDTH-BUS_BYTE_IDX_WIDTH-1:0]
+        next_read_word_addr = read_fifo_rd_ptr ? read_fifo0_word_addr :
+                                                 read_fifo1_word_addr;
+    wire [C_M_AXI_ADDR_WIDTH-BUS_BYTE_IDX_WIDTH-1:0]
+        effective_word_addr =
+            effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
+    // AXI read and write channels may progress independently, while accesses
+    // to one aligned word must retain architectural order.  A response that
+    // is consumed this cycle no longer blocks a following store.
+    wire read_head_remains = !read_fifo_empty && !queued_read_response;
+    wire read_second_remains =
+        (read_fifo_count == FIFO_DEPTH[FIFO_CNT_WIDTH-1:0]);
+    wire store_after_read_conflict = is_store_op &&
+        ((read_head_remains && (curr_read_word_addr == effective_word_addr)) ||
+         (read_second_remains && (next_read_word_addr == effective_word_addr)));
 
     wire split_req;
     wire split_load_req;
@@ -936,7 +968,23 @@ C_M_AXI_DATA_WIDTH/8
     assign read_req_valid = valid_op && is_load_op;
     assign write_req_valid = valid_op && is_store_op;
     assign write_addr_allow = !write_fifo_full && !write_resp_full;
-    assign read_after_write_clear = !write_resp_pending && write_fifo_empty;
+    // Keep read-after-write ordering only for outstanding stores to the same
+    // naturally aligned bus word.  AXI B responses share one ID and retire
+    // the recorded AW addresses in issue order.
+    integer write_resp_addr_index;
+    always @(*) begin
+        read_after_write_word_conflict = 1'b0;
+        for (write_resp_addr_index = 0;
+             write_resp_addr_index < WRITE_RESP_DEPTH;
+             write_resp_addr_index = write_resp_addr_index + 1) begin
+            if (write_resp_addr_valid[write_resp_addr_index] &&
+                (write_resp_word_addr[write_resp_addr_index] ==
+                 effective_word_addr)) begin
+                read_after_write_word_conflict = 1'b1;
+            end
+        end
+    end
+    assign read_after_write_clear = !read_after_write_word_conflict;
     // 访存阻塞信号 - 简化为32位指令处理
     assign mem_stall_o = (normal_req_mem && !int_assert_i && input_fifo_full) || atomic_stall;
     assign mem_busy_o = write_req_valid || !write_fifo_empty ||
@@ -1620,14 +1668,43 @@ C_M_AXI_DATA_WIDTH/8
                 read_fifo1_load_type      <= effective_load_type_i;
                 read_fifo1_rd_addr        <= effective_rd_addr_i;
                 read_fifo1_mem_addr_index <= mem_addr_index;
+                read_fifo1_word_addr      <= effective_word_addr;
                 read_fifo1_commit_id      <= effective_commit_id_i;
                 read_fifo1_ticket_valid   <= effective_ticket_valid_i;
             end else begin
                 read_fifo0_load_type      <= effective_load_type_i;
                 read_fifo0_rd_addr        <= effective_rd_addr_i;
                 read_fifo0_mem_addr_index <= mem_addr_index;
+                read_fifo0_word_addr      <= effective_word_addr;
                 read_fifo0_commit_id      <= effective_commit_id_i;
                 read_fifo0_ticket_valid   <= effective_ticket_valid_i;
+            end
+        end
+    end
+
+    // B responses share one AXI ID and therefore retire stored AW addresses
+    // in order.  Maintain the address table alongside the response count.
+    integer write_resp_reset_index;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            write_resp_wr_ptr     <= {WRITE_RESP_PTR_WIDTH{1'b0}};
+            write_resp_rd_ptr     <= {WRITE_RESP_PTR_WIDTH{1'b0}};
+            write_resp_addr_valid <= {WRITE_RESP_DEPTH{1'b0}};
+            for (write_resp_reset_index = 0;
+                 write_resp_reset_index < WRITE_RESP_DEPTH;
+                 write_resp_reset_index = write_resp_reset_index + 1) begin
+                write_resp_word_addr[write_resp_reset_index] <=
+                    {WRITE_RESP_ADDR_WIDTH{1'b0}};
+            end
+        end else begin
+            if (write_addr_fire) begin
+                write_resp_word_addr[write_resp_wr_ptr] <= effective_word_addr;
+                write_resp_addr_valid[write_resp_wr_ptr] <= 1'b1;
+                write_resp_wr_ptr <= write_resp_wr_ptr + 1'b1;
+            end
+            if (write_resp_fire && (write_resp_pending || write_addr_fire)) begin
+                write_resp_addr_valid[write_resp_rd_ptr] <= 1'b0;
+                write_resp_rd_ptr <= write_resp_rd_ptr + 1'b1;
             end
         end
     end
@@ -2033,8 +2110,10 @@ C_M_AXI_DATA_WIDTH/8
             assign axi_bready = 1'b1;  // 始终准备接收写响应
 
             // 写地址通道使用 effective 信号；write_fifo_full 为真时使新的地址请求处于 stall
-            assign normal_awvalid = write_req_valid && write_addr_allow && !amo_bus_active;
+            assign normal_awvalid = write_req_valid && write_addr_allow &&
+                                    !store_after_read_conflict && !amo_bus_active;
             assign normal_wvalid  = (((write_req_valid && write_addr_allow &&
+                                       !store_after_read_conflict &&
                                        write_fifo_empty &&
                                        !write_data_sent_before_addr) ||
                                       !write_fifo_empty) && !amo_bus_active);
@@ -2090,8 +2169,10 @@ C_M_AXI_DATA_WIDTH/8
 
             assign axi_bready = 1'b1;
 
-            assign normal_awvalid = write_req_valid && write_addr_allow;
+            assign normal_awvalid = write_req_valid && write_addr_allow &&
+                                    !store_after_read_conflict;
             assign normal_wvalid  = (write_req_valid && write_addr_allow &&
+                                     !store_after_read_conflict &&
                                      write_fifo_empty &&
                                      !write_data_sent_before_addr) ||
                                     !write_fifo_empty;
