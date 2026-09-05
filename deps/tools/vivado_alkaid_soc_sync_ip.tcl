@@ -977,7 +977,7 @@ proc alkaid_axi_cache_parameter_specs {} {
         [list ENABLE_DCACHE "DCache" "DCache" \
             "启用 LSU 数据路径上的可选直写 DCache" 0 0 1 56 1] \
         [list DCACHE_ENTRIES "DCache条目数" "DCache条目数" \
-            "DCache 所有相联路合计的缓存行数，使用 2 到 2048 的二次幂" 64 2 2048 57 0] \
+            "DCache 所有相联路合计的缓存行数，使用 2 到 8192 的二次幂" 64 2 8192 57 0] \
         [list DCACHE_WAYS "Data Cache Ways" "DCache相联路数" \
             "DCache 可选择一路直接相联或两路组相联，总缓存行数不随路数增加" 2 1 2 58 0] \
         [list DCACHE_OUTSTANDING_DEPTH "DCache Outstanding Depth" "DCache未完成读深度" \
@@ -3653,9 +3653,9 @@ proc configure_alkaid_feature_parameters {} {
         }
         if {![string is integer -strict $dcache_entries] ||
                 $dcache_entries < (2 * $dcache_ways) ||
-                $dcache_entries > 2048 ||
+                $dcache_entries > 8192 ||
                 ($dcache_entries & ($dcache_entries - 1)) != 0} {
-            error "Unsupported DCACHE_ENTRIES '$dcache_entries'; use a total power-of-two capacity from twice DCACHE_WAYS through 2048"
+            error "Unsupported DCACHE_ENTRIES '$dcache_entries'; use a total power-of-two capacity from twice DCACHE_WAYS through 8192"
         }
     }
 
