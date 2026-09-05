@@ -4,17 +4,19 @@
 // 每个地址目标均连接协议响应模型，主设备分别提交 AW 和 W，并在接受前保持读写响应。
 module axi_interconnect_cov_tb #(
     parameter bit BUFFERED_CONFIG = 1'b1,
+    parameter bit ENABLE_NPU_AXI = 1'b0,
     // 参数默认覆盖 crossbar 两侧各一级 FIFO，也支持分别检查 0、1、2 项深度。
     parameter int AXI_PINGPONG_MASTER_STAGES = BUFFERED_CONFIG ? 1 : 0,
     parameter int AXI_PINGPONG_SLAVE_STAGES = BUFFERED_CONFIG ? 1 : 0
 );
-    localparam int TARGETS = 6;
+    localparam int TARGETS = 7;
     localparam int IMEM_T  = 0;
     localparam int DMEM_T  = 1;
     localparam int DM_T    = 2;
     localparam int APB_T   = 3;
     localparam int CLINT_T = 4;
     localparam int PLIC_T  = 5;
+    localparam int NPU_T   = 6;
 
     localparam logic [31:0] IMEM_BASE  = `ITCM_BASE_ADDR;
     localparam logic [31:0] DMEM_BASE  = `DTCM_BASE_ADDR;
@@ -22,6 +24,7 @@ module axi_interconnect_cov_tb #(
     localparam logic [31:0] APB_BASE   = `APB_BASE_ADDR;
     localparam logic [31:0] CLINT_BASE = `CLINT_BASE_ADDR;
     localparam logic [31:0] PLIC_BASE  = `PLIC_BASE_ADDR;
+    localparam logic [31:0] NPU_BASE   = 32'h9000_0000;
 
     logic clk;
     logic rst_n;
@@ -37,7 +40,8 @@ module axi_interconnect_cov_tb #(
             DM_T:    target_tag = 32'hc000_0000;
             APB_T:   target_tag = 32'hd000_0000;
             CLINT_T: target_tag = 32'he000_0000;
-            default: target_tag = 32'hf000_0000;
+            PLIC_T:  target_tag = 32'hf000_0000;
+            default: target_tag = 32'h9000_0000;
         endcase
     endfunction
 
@@ -125,6 +129,46 @@ module axi_interconnect_cov_tb #(
     wire         m1_rlast;
     wire         m1_rvalid;
     logic        m1_rready;
+
+    // NPU DMA master.  The NPU-focused variant of this test drives both the
+    // read and write paths and checks that DTCM responses return only here.
+    logic [1:0]  m2_awid;
+    logic [31:0] m2_awaddr;
+    logic [7:0]  m2_awlen;
+    logic [2:0]  m2_awsize;
+    logic [1:0]  m2_awburst;
+    logic        m2_awlock;
+    logic [3:0]  m2_awcache;
+    logic [2:0]  m2_awprot;
+    logic [3:0]  m2_awqos;
+    logic        m2_awvalid;
+    wire         m2_awready;
+    logic [31:0] m2_wdata;
+    logic [3:0]  m2_wstrb;
+    logic        m2_wlast;
+    logic        m2_wvalid;
+    wire         m2_wready;
+    wire [1:0]   m2_bid;
+    wire [1:0]   m2_bresp;
+    wire         m2_bvalid;
+    logic        m2_bready;
+    logic [1:0]  m2_arid;
+    logic [31:0] m2_araddr;
+    logic [7:0]  m2_arlen;
+    logic [2:0]  m2_arsize;
+    logic [1:0]  m2_arburst;
+    logic        m2_arlock;
+    logic [3:0]  m2_arcache;
+    logic [2:0]  m2_arprot;
+    logic [3:0]  m2_arqos;
+    logic        m2_arvalid;
+    wire         m2_arready;
+    wire [1:0]   m2_rid;
+    wire [31:0]  m2_rdata;
+    wire [1:0]   m2_rresp;
+    wire         m2_rlast;
+    wire         m2_rvalid;
+    logic        m2_rready;
 
     // 从设备编号依次对应 IMEM、DMEM、调试模块、APB、CLINT 和 PLIC。
     wire [1:0]   t_awid [0:TARGETS-1];
@@ -322,7 +366,9 @@ module axi_interconnect_cov_tb #(
         .AXI_PINGPONG_MASTER_STAGES(AXI_PINGPONG_MASTER_STAGES),
         .AXI_PINGPONG_SLAVE_STAGES (AXI_PINGPONG_SLAVE_STAGES),
         .ENABLE_DCACHE(BUFFERED_CONFIG),
-        .DCACHE_ENTRIES(4)
+        .DCACHE_ENTRIES(4),
+        .ENABLE_NPU_AXI(ENABLE_NPU_AXI),
+        .NPU_BASE_ADDR(NPU_BASE)
     ) dut (
         .clk,
         .rst_n,
@@ -365,6 +411,26 @@ module axi_interconnect_cov_tb #(
         .M1_AXI_RLAST(m1_rlast),
         .M1_AXI_RVALID(m1_rvalid),
         .M1_AXI_RREADY(m1_rready),
+        .M2_AXI_AWID(m2_awid), .M2_AXI_AWADDR(m2_awaddr),
+        .M2_AXI_AWLEN(m2_awlen), .M2_AXI_AWSIZE(m2_awsize),
+        .M2_AXI_AWBURST(m2_awburst), .M2_AXI_AWLOCK(m2_awlock),
+        .M2_AXI_AWCACHE(m2_awcache), .M2_AXI_AWQOS(m2_awqos),
+        .M2_AXI_AWPROT(m2_awprot),
+        .M2_AXI_AWVALID(m2_awvalid), .M2_AXI_AWREADY(m2_awready),
+        .M2_AXI_WDATA(m2_wdata), .M2_AXI_WLAST(m2_wlast),
+        .M2_AXI_WSTRB(m2_wstrb), .M2_AXI_WVALID(m2_wvalid),
+        .M2_AXI_WREADY(m2_wready), .M2_AXI_BID(m2_bid),
+        .M2_AXI_BRESP(m2_bresp), .M2_AXI_BVALID(m2_bvalid),
+        .M2_AXI_BREADY(m2_bready),
+        .M2_AXI_ARID(m2_arid), .M2_AXI_ARADDR(m2_araddr),
+        .M2_AXI_ARLEN(m2_arlen), .M2_AXI_ARSIZE(m2_arsize),
+        .M2_AXI_ARBURST(m2_arburst), .M2_AXI_ARLOCK(m2_arlock),
+        .M2_AXI_ARCACHE(m2_arcache), .M2_AXI_ARQOS(m2_arqos),
+        .M2_AXI_ARPROT(m2_arprot),
+        .M2_AXI_ARVALID(m2_arvalid), .M2_AXI_ARREADY(m2_arready),
+        .M2_AXI_RID(m2_rid), .M2_AXI_RDATA(m2_rdata),
+        .M2_AXI_RRESP(m2_rresp), .M2_AXI_RLAST(m2_rlast),
+        .M2_AXI_RVALID(m2_rvalid), .M2_AXI_RREADY(m2_rready),
         .OM0_AXI_ACLK(),
         .OM0_AXI_ARESETN(),
         .OM0_AXI_AWID(t_awid[APB_T]), .OM0_AXI_AWADDR(t_awaddr[APB_T]),
@@ -449,6 +515,28 @@ module axi_interconnect_cov_tb #(
         .OM2_AXI_RLAST(t_rlast[PLIC_T]),
         .OM2_AXI_RVALID(t_rvalid[PLIC_T]),
         .OM2_AXI_RREADY(t_rready[PLIC_T]),
+        .OM3_AXI_ACLK(),
+        .OM3_AXI_ARESETN(),
+        .OM3_AXI_AWID(t_awid[NPU_T]), .OM3_AXI_AWADDR(t_awaddr[NPU_T]),
+        .OM3_AXI_AWLEN(t_awlen[NPU_T]), .OM3_AXI_AWSIZE(t_awsize[NPU_T]),
+        .OM3_AXI_AWBURST(t_awburst[NPU_T]), .OM3_AXI_AWLOCK(t_awlock[NPU_T]),
+        .OM3_AXI_AWCACHE(t_awcache[NPU_T]), .OM3_AXI_AWQOS(t_awqos[NPU_T]),
+        .OM3_AXI_AWPROT(t_awprot[NPU_T]), .OM3_AXI_AWVALID(t_awvalid[NPU_T]),
+        .OM3_AXI_AWREADY(t_awready[NPU_T]),
+        .OM3_AXI_WDATA(t_wdata[NPU_T]), .OM3_AXI_WLAST(t_wlast[NPU_T]),
+        .OM3_AXI_WSTRB(t_wstrb[NPU_T]), .OM3_AXI_WVALID(t_wvalid[NPU_T]),
+        .OM3_AXI_WREADY(t_wready[NPU_T]), .OM3_AXI_BID(t_bid[NPU_T]),
+        .OM3_AXI_BRESP(t_bresp[NPU_T]), .OM3_AXI_BVALID(t_bvalid[NPU_T]),
+        .OM3_AXI_BREADY(t_bready[NPU_T]),
+        .OM3_AXI_ARID(t_arid[NPU_T]), .OM3_AXI_ARADDR(t_araddr[NPU_T]),
+        .OM3_AXI_ARLEN(t_arlen[NPU_T]), .OM3_AXI_ARSIZE(t_arsize[NPU_T]),
+        .OM3_AXI_ARBURST(t_arburst[NPU_T]), .OM3_AXI_ARLOCK(t_arlock[NPU_T]),
+        .OM3_AXI_ARCACHE(t_arcache[NPU_T]), .OM3_AXI_ARQOS(t_arqos[NPU_T]),
+        .OM3_AXI_ARPROT(t_arprot[NPU_T]), .OM3_AXI_ARVALID(t_arvalid[NPU_T]),
+        .OM3_AXI_ARREADY(t_arready[NPU_T]), .OM3_AXI_RID(t_rid[NPU_T]),
+        .OM3_AXI_RDATA(t_rdata[NPU_T]), .OM3_AXI_RRESP(t_rresp[NPU_T]),
+        .OM3_AXI_RLAST(t_rlast[NPU_T]), .OM3_AXI_RVALID(t_rvalid[NPU_T]),
+        .OM3_AXI_RREADY(t_rready[NPU_T]),
         .IMEM_AXI_AWID(t_awid[IMEM_T]), .IMEM_AXI_AWADDR(t_awaddr[IMEM_T]),
         .IMEM_AXI_AWLEN(t_awlen[IMEM_T]), .IMEM_AXI_AWSIZE(t_awsize[IMEM_T]),
         .IMEM_AXI_AWBURST(t_awburst[IMEM_T]), .IMEM_AXI_AWLOCK(t_awlock[IMEM_T]),
@@ -709,6 +797,80 @@ module axi_interconnect_cov_tb #(
             @(posedge clk);
             @(negedge clk);
             m1_bready = 1'b0;
+        end
+    endtask
+
+    task automatic m2_read(input logic [31:0] addr, input logic [31:0] expected_data);
+        int cycles;
+        begin
+            @(negedge clk);
+            m2_araddr = addr;
+            m2_arvalid = 1'b1;
+            cycles = 0;
+            while (!m2_arready) begin
+                @(posedge clk);
+                cycles++;
+                if (cycles > 80) $fatal(1, "timeout waiting for M2 ARREADY");
+            end
+            @(posedge clk);
+            @(negedge clk);
+            m2_arvalid = 1'b0;
+            cycles = 0;
+            while (!m2_rvalid) begin
+                @(posedge clk);
+                cycles++;
+                if (cycles > 120) $fatal(1, "timeout waiting for M2 RVALID");
+            end
+            @(negedge clk);
+            check32("M2 DTCM read data", expected_data, m2_rdata);
+            check2("M2 DTCM read response", 2'b00, m2_rresp);
+            check2("M2 DTCM read last", 2'b01, {1'b0, m2_rlast});
+            m2_rready = 1'b1;
+            @(posedge clk);
+            @(negedge clk);
+            m2_rready = 1'b0;
+        end
+    endtask
+
+    task automatic m2_write(input logic [31:0] addr, input logic [31:0] data);
+        int cycles;
+        begin
+            @(negedge clk);
+            m2_awaddr = addr;
+            m2_awvalid = 1'b1;
+            cycles = 0;
+            while (!m2_awready) begin
+                @(posedge clk);
+                cycles++;
+                if (cycles > 80) $fatal(1, "timeout waiting for M2 AWREADY");
+            end
+            @(posedge clk);
+            @(negedge clk);
+            m2_awvalid = 1'b0;
+            m2_wdata = data;
+            m2_wstrb = 4'hf;
+            m2_wvalid = 1'b1;
+            cycles = 0;
+            while (!m2_wready) begin
+                @(posedge clk);
+                cycles++;
+                if (cycles > 80) $fatal(1, "timeout waiting for M2 WREADY");
+            end
+            @(posedge clk);
+            @(negedge clk);
+            m2_wvalid = 1'b0;
+            cycles = 0;
+            while (!m2_bvalid) begin
+                @(posedge clk);
+                cycles++;
+                if (cycles > 120) $fatal(1, "timeout waiting for M2 BVALID");
+            end
+            @(negedge clk);
+            check2("M2 DTCM write response", 2'b00, m2_bresp);
+            m2_bready = 1'b1;
+            @(posedge clk);
+            @(negedge clk);
+            m2_bready = 1'b0;
         end
     endtask
 
@@ -1248,6 +1410,32 @@ module axi_interconnect_cov_tb #(
         m1_arqos = '0;
         m1_arvalid = 1'b0;
         m1_rready = 1'b0;
+        m2_awid = '0;
+        m2_awaddr = '0;
+        m2_awlen = '0;
+        m2_awsize = 3'b010;
+        m2_awburst = 2'b01;
+        m2_awlock = 1'b0;
+        m2_awcache = '0;
+        m2_awprot = '0;
+        m2_awqos = '0;
+        m2_awvalid = 1'b0;
+        m2_wdata = '0;
+        m2_wstrb = '0;
+        m2_wlast = 1'b1;
+        m2_wvalid = 1'b0;
+        m2_bready = 1'b0;
+        m2_arid = '0;
+        m2_araddr = '0;
+        m2_arlen = '0;
+        m2_arsize = 3'b010;
+        m2_arburst = 2'b01;
+        m2_arlock = 1'b0;
+        m2_arcache = '0;
+        m2_arprot = '0;
+        m2_arqos = '0;
+        m2_arvalid = 1'b0;
+        m2_rready = 1'b0;
         t_error_read = '0;
         t_error_write = '0;
         order_test_mode = $test$plusargs("M1_CROSS_TARGET_ORDER_ONLY");
@@ -1284,6 +1472,16 @@ module axi_interconnect_cov_tb #(
                     (PLIC_BASE + 32'h0004), 2'b10);
             t_error_read[PLIC_T] = 1'b0;
 
+            if (ENABLE_NPU_AXI) begin
+                // CPU reaches the NPU control aperture through OM3, while the
+                // accelerator itself reaches DTCM through the independent M2
+                // AXI master.  Both are checked with real ready/valid stalls.
+                m1_read(NPU_BASE + 32'h0004, target_tag(NPU_T) ^
+                        (NPU_BASE + 32'h0004), 2'b00);
+                m2_read(DMEM_BASE + 32'h0040, target_tag(DMEM_T) ^
+                        (DMEM_BASE + 32'h0040));
+            end
+
             m1_write(IMEM_BASE + 32'h0008, 32'h1111_0001, 1'b0, 2'b00);
             m1_write(DMEM_BASE + 32'h0010, 32'h2222_0002, BUFFERED_CONFIG, 2'b00);
             m1_write(DM_BASE + 32'h0008, 32'h3333_0003, 1'b0, 2'b00);
@@ -1292,6 +1490,10 @@ module axi_interconnect_cov_tb #(
             t_error_write[PLIC_T] = 1'b1;
             m1_write(PLIC_BASE + 32'h0008, 32'h6666_0006, BUFFERED_CONFIG, 2'b10);
             t_error_write[PLIC_T] = 1'b0;
+            if (ENABLE_NPU_AXI) begin
+                m1_write(NPU_BASE + 32'h0008, 32'h9999_0009, 1'b0, 2'b00);
+                m2_write(DMEM_BASE + 32'h0044, 32'ha2a2_0044);
+            end
 
             m0_m1_imem_contention();
 
@@ -1308,15 +1510,24 @@ module axi_interconnect_cov_tb #(
             m0_drain(target_tag(IMEM_T) ^ (IMEM_BASE + 32'h008c));
 
             check32("IMEM reads", 32'd7, t_ar_count[IMEM_T]);
-            check32("DMEM reads", BUFFERED_CONFIG ? 32'd1 : 32'd2,
+            check32("DMEM reads", (BUFFERED_CONFIG ? 32'd1 : 32'd2) +
+                    (ENABLE_NPU_AXI ? 32'd1 : 32'd0),
                     t_ar_count[DMEM_T]);
             check32("DM reads", 32'd1, t_ar_count[DM_T]);
             check32("APB reads", 32'd1, t_ar_count[APB_T]);
             check32("CLINT reads", 32'd1, t_ar_count[CLINT_T]);
             check32("PLIC reads", 32'd1, t_ar_count[PLIC_T]);
+            check32("NPU reads", ENABLE_NPU_AXI ? 32'd1 : 32'd0,
+                    t_ar_count[NPU_T]);
             for (int target = 0; target < TARGETS; target++) begin
-                check32("target AW count", 32'd1, t_aw_count[target]);
-                check32("target W count", 32'd1, t_w_count[target]);
+                check32("target AW count",
+                        (target == DMEM_T && ENABLE_NPU_AXI) ? 32'd2 :
+                        (target == NPU_T && !ENABLE_NPU_AXI) ? 32'd0 : 32'd1,
+                        t_aw_count[target]);
+                check32("target W count",
+                        (target == DMEM_T && ENABLE_NPU_AXI) ? 32'd2 :
+                        (target == NPU_T && !ENABLE_NPU_AXI) ? 32'd0 : 32'd1,
+                        t_w_count[target]);
             end
 
             if (!BUFFERED_CONFIG) begin
