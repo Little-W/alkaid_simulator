@@ -87,7 +87,7 @@ module axi_lite_ro_cache_tag_valid_ram #(
     initial begin
         if (((CACHE_WAYS != 1) && (CACHE_WAYS != 2)) ||
             (SET_COUNT < 2) ||
-            ((SET_COUNT & (SET_COUNT - 1)) != 0) || (SET_COUNT > 2048) ||
+            ((SET_COUNT & (SET_COUNT - 1)) != 0) || (SET_COUNT > 4096) ||
             TAG_WIDTH < 1) begin
             $fatal(1, "Unsupported read-cache tag geometry");
         end

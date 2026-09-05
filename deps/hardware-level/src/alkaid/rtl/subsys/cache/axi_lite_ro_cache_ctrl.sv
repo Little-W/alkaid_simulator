@@ -476,7 +476,7 @@ module axi_lite_ro_cache_ctrl #(
             (C_AXI_DATA_WIDTH & (C_AXI_DATA_WIDTH - 1)) != 0 ||
             CACHE_ENTRIES < 2 ||
             ((CACHE_ENTRIES & (CACHE_ENTRIES - 1)) != 0) ||
-            CACHE_ENTRIES > 2048 ||
+            CACHE_ENTRIES > 8192 ||
             CACHE_ENTRIES < (2 * CACHE_WAYS) ||
             (CACHE_ENTRIES % CACHE_WAYS) != 0 ||
             OUTSTANDING_DEPTH < 1 || OUTSTANDING_DEPTH > 4 ||

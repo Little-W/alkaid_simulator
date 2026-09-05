@@ -78,7 +78,7 @@ module axi_lite_rw_cache_ram #(
         if (((CACHE_WAYS != 1) && (CACHE_WAYS != 2)) ||
             (SET_COUNT < 2) ||
             ((SET_COUNT & (SET_COUNT - 1)) != 0) ||
-            (SET_COUNT > 2048) || (C_AXI_DATA_WIDTH < 8)) begin
+            (SET_COUNT > 4096) || (C_AXI_DATA_WIDTH < 8)) begin
             $fatal(1, "Unsupported read-write cache data geometry");
         end
     end

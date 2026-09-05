@@ -67,7 +67,7 @@ module tag_ram_sync #(
     initial begin
         if ((SET_COUNT < 2) ||
             ((SET_COUNT & (SET_COUNT - 1)) != 0) ||
-            (SET_COUNT > 2048) || (DATA_WIDTH < 1)) begin
+            (SET_COUNT > 4096) || (DATA_WIDTH < 1)) begin
             $fatal(1, "Unsupported synchronous tag RAM geometry");
         end
     end
