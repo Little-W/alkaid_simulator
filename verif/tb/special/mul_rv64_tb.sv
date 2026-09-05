@@ -197,6 +197,92 @@ module mul_rv64_tb;
     endtask
 
 `ifndef MUL_SEGMENTED_RV64_COV
+    task automatic run_fast_replacement_backpressure();
+        // 默认 MULW 可以逐拍接收。在旧结果消费的同一沿接收下一项，
+        // 随后保持另一请求等待背压释放，检查数据和提交编号不会错配。
+        while (!ready_o) begin
+            @(posedge clk);
+            #1;
+        end
+        @(negedge clk);
+        ctrl_ready_i = 1'b1;
+        multiplicand_i = 64'hdead_beef_7fff_ffff;
+        multiplier_i = 64'h0123_4567_0000_0002;
+        operand_capture_i = 1'b1;
+        valid_in = 1'b1;
+        op_i = 4'b0011;
+        reg_waddr_i = 5'd11;
+        commit_id_i = 2'd0;
+        @(posedge clk);
+        #1;
+        check_bit("RV64 MULW first fast valid", 1'b1, valid_o);
+        check_bit("RV64 MULW first fast ready", 1'b1, ready_o);
+        check64("RV64 MULW first fast result",
+                64'hffff_ffff_ffff_fffe, result_o);
+        check32("RV64 MULW first fast destination", 5'd11, reg_waddr_o);
+        check32("RV64 MULW first fast commit", 2'd0, commit_id_o);
+
+        @(negedge clk);
+        multiplicand_i = 64'h8000_0000_8000_0001;
+        multiplier_i = 64'hffff_ffff_ffff_ffff;
+        reg_waddr_i = 5'd12;
+        commit_id_i = 2'd3;
+        #1;
+        check64("RV64 MULW old result before replacement",
+                64'hffff_ffff_ffff_fffe, result_o);
+        @(posedge clk);
+        #1;
+        check_bit("RV64 MULW replacement valid", 1'b1, valid_o);
+        check_bit("RV64 MULW replacement ready", 1'b1, ready_o);
+        check64("RV64 MULW replacement positive result",
+                64'h0000_0000_7fff_ffff, result_o);
+        check32("RV64 MULW replacement destination", 5'd12, reg_waddr_o);
+        check32("RV64 MULW replacement commit", 2'd3, commit_id_o);
+
+        // 第三项在 ready=0 时必须保持等待，不得覆盖第二项的完成结果。
+        @(negedge clk);
+        ctrl_ready_i = 1'b0;
+        multiplicand_i = 64'h55aa_55aa_0000_0007;
+        multiplier_i = 64'haaaa_ffff_ffff_fffd;
+        reg_waddr_i = 5'd13;
+        commit_id_i = 2'd1;
+        repeat (3) begin
+            @(posedge clk);
+            #1;
+            check_bit("RV64 MULW backpressure valid", 1'b1, valid_o);
+            check_bit("RV64 MULW backpressure ready", 1'b0, ready_o);
+            check64("RV64 MULW backpressure held result",
+                    64'h0000_0000_7fff_ffff, result_o);
+            check32("RV64 MULW backpressure held destination",
+                    5'd12, reg_waddr_o);
+            check32("RV64 MULW backpressure held commit", 2'd3, commit_id_o);
+        end
+
+        // 释放背压的沿同时消费旧结果并接收等待项，不能额外插入空拍。
+        @(negedge clk);
+        ctrl_ready_i = 1'b1;
+        #1;
+        check_bit("RV64 MULW resumed ready", 1'b1, ready_o);
+        check64("RV64 MULW held until resume edge",
+                64'h0000_0000_7fff_ffff, result_o);
+        @(posedge clk);
+        #1;
+        check_bit("RV64 MULW resumed replacement valid", 1'b1, valid_o);
+        check64("RV64 MULW resumed negative result",
+                64'hffff_ffff_ffff_ffeb, result_o);
+        check32("RV64 MULW resumed destination", 5'd13, reg_waddr_o);
+        check32("RV64 MULW resumed commit", 2'd1, commit_id_o);
+
+        @(negedge clk);
+        clear_request();
+        @(posedge clk);
+        #1;
+        check_bit("RV64 MULW final result consumed", 1'b0, valid_o);
+        @(posedge clk);
+        #1;
+        check_bit("RV64 MULW no duplicate completion", 1'b0, valid_o);
+    endtask
+
     task automatic run_unreachable_rv64_states();
         // 快速 MULW 通常不经过 select_result64，此处使用一次慢速通道检查 MULW 结果选择逻辑。
         force dut.gen_rv64_iter.fast_low_op = 1'b0;
@@ -267,6 +353,7 @@ module mul_rv64_tb;
             64'h0000_0000_0000_0000, 5'd6, 2'd1, 1'b0);
         run_reset_abort();
 `ifndef MUL_SEGMENTED_RV64_COV
+        run_fast_replacement_backpressure();
         run_unreachable_rv64_states();
 `endif
 

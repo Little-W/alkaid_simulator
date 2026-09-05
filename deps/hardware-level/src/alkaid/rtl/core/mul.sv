@@ -87,6 +87,17 @@ module mul #(
             reg [PRODUCT_WIDTH-1:0] product_acc_q;
             reg [1:0] row_q;
             reg [1:0] col_q;
+            // The next pair of 16-bit terms is selected one cycle early.
+            // This keeps the row/column-to-64-bit mux off the DSP plus
+            // 128-bit accumulator timing path.
+            reg [15:0] iter_multiplicand_chunk_q;
+            reg [15:0] iter_multiplier_chunk_q;
+            // Fast MULW and slow wide-product responses are registered in
+            // separate banks.  Their selection and MULW sign extension are
+            // consequently after, rather than before, the result registers.
+            reg [31:0] fast_result_q;
+            reg [63:0] slow_result_q;
+            reg result_fast_q;
 
             wire op_mulh = (op_i == 4'b0010);
             wire op_mulhsu = (op_i == 4'b0100);
@@ -186,20 +197,26 @@ module mul #(
             // 低位乘法可直接使用快速阶段，高位乘法进入部分积累加流程
             wire fast_low_op = (op_i == 4'b0011);
             wire input_fire = valid_in && ready_o;
-            wire [63:0] fast_low_result =
-                sext32(low32_from_operands(multiplicand_i, multiplier_i));
-            wire [15:0] iter_multiplicand_chunk = select_chunk64(multiplicand_abs_q, row_q);
-            wire [15:0] iter_multiplier_chunk = select_chunk64(multiplier_abs_q, col_q);
+            wire [31:0] fast_low_result =
+                low32_from_operands(multiplicand_i, multiplier_i);
+            wire [15:0] iter_multiplicand_chunk = iter_multiplicand_chunk_q;
+            wire [15:0] iter_multiplier_chunk = iter_multiplier_chunk_q;
             wire [PART_WIDTH-1:0] iter_part_product =
                 iter_multiplicand_chunk * iter_multiplier_chunk;
             wire [PRODUCT_WIDTH-1:0] iter_part_ext =
                 extend_part64(iter_part_product, {1'b0, row_q} + {1'b0, col_q});
             wire [PRODUCT_WIDTH-1:0] product_acc_next = product_acc_q + iter_part_ext;
             wire last_iter = (row_q == 2'd3) && (col_q == 2'd3);
+            wire [1:0] iter_row_next =
+                (col_q == 2'd3) ? (row_q + 2'd1) : row_q;
+            wire [1:0] iter_col_next =
+                (col_q == 2'd3) ? 2'd0 : (col_q + 2'd1);
 
             assign fast_ready_o = (state_q == ST_IDLE) && ctrl_ready_i;
             assign slow_ready_o = fast_ready_o;
             assign ready_o = fast_ready_o;
+            assign result_o = result_fast_q ?
+                              sext32(fast_result_q) : slow_result_q;
 
             // 状态机只控制接收、累加和结果保持，输出 valid 等待写回端确认
             // 迭代状态机在写回端接收结果前保持 valid，防止下一请求覆盖完成乘积
@@ -249,7 +266,8 @@ module mul #(
                     ST_IDLE: begin
                         if (input_fire) begin
                             if (fast_low_op) begin
-                                result_o    <= fast_low_result;
+                                fast_result_q <= fast_low_result;
+                                result_fast_q <= 1'b1;
                                 reg_waddr_o <= reg_waddr_i;
                                 commit_id_o <= commit_id_i;
                             end else begin
@@ -262,12 +280,25 @@ module mul #(
                                 product_acc_q      <= {PRODUCT_WIDTH{1'b0}};
                                 row_q              <= 2'd0;
                                 col_q              <= 2'd0;
+                                // The first ST_ITER cycle still consumes
+                                // (row,col)=(0,0), so this inserts no bubble.
+                                iter_multiplicand_chunk_q <= multiplicand_abs[15:0];
+                                iter_multiplier_chunk_q   <= multiplier_abs[15:0];
                             end
                         end
                     end
 
                     ST_ITER: begin
                         product_acc_q <= product_acc_next;
+                        // Preselect operands for precisely the next row/col.
+                        // The final iteration has no consumer, so leave the
+                        // payload unchanged rather than add useless toggles.
+                        if (!last_iter) begin
+                            iter_multiplicand_chunk_q <=
+                                select_chunk64(multiplicand_abs_q, iter_row_next);
+                            iter_multiplier_chunk_q <=
+                                select_chunk64(multiplier_abs_q, iter_col_next);
+                        end
                         if (col_q == 2'd3) begin
                             row_q <= row_q + 2'd1;
                             col_q <= 2'd0;
@@ -280,7 +311,8 @@ module mul #(
                         logic [PRODUCT_WIDTH-1:0] product_signed;
 
                         product_signed = restore_sign64(result_sign_q, product_acc_q);
-                        result_o    <= select_result64(op_q, product_signed);
+                        slow_result_q <= select_result64(op_q, product_signed);
+                        result_fast_q <= 1'b0;
                         reg_waddr_o <= reg_waddr_q;
                         commit_id_o <= commit_id_q;
                     end
