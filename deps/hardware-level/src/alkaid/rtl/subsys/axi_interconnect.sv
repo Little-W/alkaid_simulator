@@ -969,7 +969,9 @@ module axi_interconnect #(
     wire m1_clint_w_trans = m1_fabric_axi_wvalid && OM1_AXI_WREADY  && m1_select_clint_w && m1_fabric_axi_wlast;
     wire m1_plic_w_trans  = m1_fabric_axi_wvalid && OM2_AXI_WREADY  && m1_select_plic_w && m1_fabric_axi_wlast;
 
-    // 以下计数器记录已写入从端但尚未向 M1 返回 B 响应的写事务
+    // 以下计数器记录已完成最后一个 W beat、但尚未向 M1 返回 B 响应的写事务。
+    // B 只能在 WLAST 被从端接收后产生，因此不在 AW 握手时预支一个
+    // B 路由令牌；这也保证 B 通道不会借用 AW 同拍的组合路径。
     wire [3:0] m1_imem_b_outstanding_cnt;
     wire [3:0] m1_dmem_b_outstanding_cnt;
     wire [3:0] m1_dm_b_outstanding_cnt;
@@ -1042,12 +1044,12 @@ module axi_interconnect #(
     assign m1_clint_w_outstanding_cnt_nxt = cnt_nxt(m1_clint_w_outstanding_cnt, m1_clint_aw_trans, m1_clint_w_trans);
     assign m1_plic_w_outstanding_cnt_nxt  = cnt_nxt(m1_plic_w_outstanding_cnt,  m1_plic_aw_trans,  m1_plic_w_trans);
 
-    assign m1_imem_b_outstanding_cnt_nxt  = cnt_nxt(m1_imem_b_outstanding_cnt,  m1_imem_aw_trans,  m1_imem_b_trans);
-    assign m1_dmem_b_outstanding_cnt_nxt  = cnt_nxt(m1_dmem_b_outstanding_cnt,  m1_dmem_aw_trans,  m1_dmem_b_trans);
-    assign m1_dm_b_outstanding_cnt_nxt    = cnt_nxt(m1_dm_b_outstanding_cnt,    m1_dm_aw_trans,    m1_dm_b_trans);
-    assign m1_apb_b_outstanding_cnt_nxt   = cnt_nxt(m1_apb_b_outstanding_cnt,   m1_apb_aw_trans,   m1_apb_b_trans);
-    assign m1_clint_b_outstanding_cnt_nxt = cnt_nxt(m1_clint_b_outstanding_cnt, m1_clint_aw_trans, m1_clint_b_trans);
-    assign m1_plic_b_outstanding_cnt_nxt  = cnt_nxt(m1_plic_b_outstanding_cnt,  m1_plic_aw_trans,  m1_plic_b_trans);
+    assign m1_imem_b_outstanding_cnt_nxt  = cnt_nxt(m1_imem_b_outstanding_cnt,  m1_imem_w_trans,  m1_imem_b_trans);
+    assign m1_dmem_b_outstanding_cnt_nxt  = cnt_nxt(m1_dmem_b_outstanding_cnt,  m1_dmem_w_trans,  m1_dmem_b_trans);
+    assign m1_dm_b_outstanding_cnt_nxt    = cnt_nxt(m1_dm_b_outstanding_cnt,    m1_dm_w_trans,    m1_dm_b_trans);
+    assign m1_apb_b_outstanding_cnt_nxt   = cnt_nxt(m1_apb_b_outstanding_cnt,   m1_apb_w_trans,   m1_apb_b_trans);
+    assign m1_clint_b_outstanding_cnt_nxt = cnt_nxt(m1_clint_b_outstanding_cnt, m1_clint_w_trans, m1_clint_b_trans);
+    assign m1_plic_b_outstanding_cnt_nxt  = cnt_nxt(m1_plic_b_outstanding_cnt,  m1_plic_w_trans,  m1_plic_b_trans);
 
     // ==================== 优先级跟踪寄存器 ====================
     // 位零至位五依次对应 IMEM、DMEM、DM、APB、CLINT 和 PLIC
@@ -1312,12 +1314,12 @@ module axi_interconnect #(
     assign m1_select_clint_w = (m1_slave_sel_w[4] && m1_has_active_clint_w) || ((~|m1_active_w) && m1_clint_aw_trans);
     assign m1_select_plic_w  = (m1_slave_sel_w[5] && m1_has_active_plic_w)  || ((~|m1_active_w) && m1_plic_aw_trans);
 
-    assign m1_select_imem_b  = (m1_slave_sel_b[0] && m1_has_active_imem_b)  || ((~|m1_active_b) && m1_imem_aw_trans);
-    assign m1_select_dmem_b  = (m1_slave_sel_b[1] && m1_has_active_dmem_b)  || ((~|m1_active_b) && m1_dmem_aw_trans);
-    assign m1_select_dm_b    = (m1_slave_sel_b[2] && m1_has_active_dm_b)    || ((~|m1_active_b) && m1_dm_aw_trans);
-    assign m1_select_apb_b   = (m1_slave_sel_b[3] && m1_has_active_apb_b)   || ((~|m1_active_b) && m1_apb_aw_trans);
-    assign m1_select_clint_b = (m1_slave_sel_b[4] && m1_has_active_clint_b) || ((~|m1_active_b) && m1_clint_aw_trans);
-    assign m1_select_plic_b  = (m1_slave_sel_b[5] && m1_has_active_plic_b)  || ((~|m1_active_b) && m1_plic_aw_trans);
+    assign m1_select_imem_b  = m1_slave_sel_b[0] && m1_has_active_imem_b;
+    assign m1_select_dmem_b  = m1_slave_sel_b[1] && m1_has_active_dmem_b;
+    assign m1_select_dm_b    = m1_slave_sel_b[2] && m1_has_active_dm_b;
+    assign m1_select_apb_b   = m1_slave_sel_b[3] && m1_has_active_apb_b;
+    assign m1_select_clint_b = m1_slave_sel_b[4] && m1_has_active_clint_b;
+    assign m1_select_plic_b  = m1_slave_sel_b[5] && m1_has_active_plic_b;
 
     // 以下赋值将内部选择结果连接到各 AXI4-Full 从端端口，所有从端均使用系统时钟和复位
     assign OM0_AXI_ACLK    = clk;
