@@ -210,23 +210,45 @@ module exu_feature_tb;
     wire misaligned_fetch_o;
     wire flush_flag_o;
 
+    // EXU now exports a complete AXI4 master interface.  Keep the feature
+    // testbench's wildcard connection complete as well; the responder still
+    // issues only single-beat transactions, so IDs remain zero and RLAST is
+    // asserted for every generated read response.
+    wire [`BUS_ID_WIDTH-1:0] M_AXI_AWID;
     wire [`BUS_ADDR_WIDTH-1:0] M_AXI_AWADDR;
+    wire [7:0] M_AXI_AWLEN;
+    wire [2:0] M_AXI_AWSIZE;
+    wire [1:0] M_AXI_AWBURST;
+    wire M_AXI_AWLOCK;
+    wire [3:0] M_AXI_AWCACHE;
     wire [2:0] M_AXI_AWPROT;
+    wire [3:0] M_AXI_AWQOS;
     wire M_AXI_AWVALID;
     logic M_AXI_AWREADY;
     wire [`BUS_DATA_WIDTH-1:0] M_AXI_WDATA;
     wire [(`BUS_DATA_WIDTH/8)-1:0] M_AXI_WSTRB;
+    wire M_AXI_WLAST;
     wire M_AXI_WVALID;
     logic M_AXI_WREADY;
+    logic [`BUS_ID_WIDTH-1:0] M_AXI_BID;
     logic [1:0] M_AXI_BRESP;
     logic M_AXI_BVALID;
     wire M_AXI_BREADY;
+    wire [`BUS_ID_WIDTH-1:0] M_AXI_ARID;
     wire [`BUS_ADDR_WIDTH-1:0] M_AXI_ARADDR;
+    wire [7:0] M_AXI_ARLEN;
+    wire [2:0] M_AXI_ARSIZE;
+    wire [1:0] M_AXI_ARBURST;
+    wire M_AXI_ARLOCK;
+    wire [3:0] M_AXI_ARCACHE;
     wire [2:0] M_AXI_ARPROT;
+    wire [3:0] M_AXI_ARQOS;
     wire M_AXI_ARVALID;
     logic M_AXI_ARREADY;
+    logic [`BUS_ID_WIDTH-1:0] M_AXI_RID;
     logic [`BUS_DATA_WIDTH-1:0] M_AXI_RDATA;
     logic [1:0] M_AXI_RRESP;
+    logic M_AXI_RLAST;
     logic M_AXI_RVALID;
     wire M_AXI_RREADY;
     // 当前 EXU/LSU 接口包含 DTCM 读取命中信号。
@@ -1874,22 +1896,30 @@ module exu_feature_tb;
         mem_op_sw_i = 1'b1;
         req_mem_i = 1'b1;
         #1;
-        check_bit("LSU store before old response metadata valid", 1'b1,
+        // 同一对齐字上的旧读尚未返回时，store 必须先保存在输入 FIFO，不能
+        // 提前出现在 AW/W 通道或更新热缓存；R 响应同拍才允许它前进。
+        check_bit("LSU store waits for old response metadata valid", 1'b0,
                   lsu_hot_cache_meta_live_store_valid_o);
-        store_way = lsu_hot_cache_meta_way_o;
+        check_bit("LSU store waits for old response AW valid", 1'b0,
+                  M_AXI_AWVALID);
 
         @(posedge clk);
         #1;
-        check32("LSU store before old response address count", 32'd1,
+        check32("LSU store waits for old response address count", 32'd0,
                 captured_aw_count);
-        check32("LSU store before old response data count", 32'd1,
+        check32("LSU store waits for old response data count", 32'd0,
                 captured_w_count);
 
         @(negedge clk);
-        clear_requests();
         M_AXI_RDATA = 32'h2468_ace0;
         M_AXI_RRESP = 2'b00;
         M_AXI_RVALID = 1'b1;
+        #1;
+        // 请求已在前一拍进入输入 FIFO，因此此处必须走 queued-store 元数据通道，
+        // 而不是误当作仍由组合输入直接拥有的 live-store。
+        check_bit("LSU queued store advances with old response metadata valid", 1'b1,
+                  lsu_hot_cache_meta_queued_store_valid_o);
+        store_way = lsu_hot_cache_meta_way_o;
 
         @(posedge clk);
         check_bit("LSU delayed old response completes load", 1'b1,
@@ -1899,6 +1929,13 @@ module exu_feature_tb;
         #1;
         check32("LSU delayed old response releases read FIFO", 32'd0,
                 dut.u_lsu_lsu.read_fifo_count);
+        check32("LSU store issues with old response address count", 32'd1,
+                captured_aw_count);
+        check32("LSU store issues with old response data count", 32'd1,
+                captured_w_count);
+
+        @(negedge clk);
+        clear_requests();
 
         timeout = 0;
         while ((dut.u_lsu_lsu.write_resp_pending || M_AXI_BVALID) &&
@@ -2335,10 +2372,13 @@ module exu_feature_tb;
         sys_op_dret_i = 0;
         M_AXI_AWREADY = 1;
         M_AXI_WREADY = 1;
+        M_AXI_BID = '0;
         M_AXI_BRESP = 0;
         M_AXI_BVALID = 0;
+        M_AXI_RID = '0;
         M_AXI_RDATA = 0;
         M_AXI_RRESP = 0;
+        M_AXI_RLAST = 1'b1;
         M_AXI_RVALID = 0;
         axi_arready_enable = 1;
         axi_read_word = 0;
