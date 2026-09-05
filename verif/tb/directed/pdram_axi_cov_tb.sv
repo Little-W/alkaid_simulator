@@ -53,6 +53,13 @@ module pdram_axi_cov_tb;
     int checks;
     int fails;
 
+    // The WRAP write below updates only the low half-word at 0xa8.  Seed that
+    // word explicitly so its unchanged upper half has a defined architectural
+    // value; INIT_MEM=0 deliberately leaves the RAM array unspecified.
+    initial begin
+        ram.mem_r[8'hA8 >> 2] = '0;
+    end
+
     always #5 clk = ~clk;
 
     pdram_axi_controller #(
