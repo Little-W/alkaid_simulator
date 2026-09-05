@@ -102,6 +102,11 @@
 `ifndef AXI_PINGPONG_SLAVE_STAGES
 `define AXI_PINGPONG_SLAVE_STAGES 0
 `endif
+// External NPU ports are optional and require the RV64 physical-address fabric.
+`ifndef ENABLE_NPU_AXI
+`define ENABLE_NPU_AXI 0
+`endif
+
 `ifndef ENABLE_ICACHE
 `define ENABLE_ICACHE 0
 `endif

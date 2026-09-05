@@ -45,6 +45,9 @@ module alkaid_soc_top #(
     // 在 crossbar 两侧插入完整 AXI4-Full FIFO；0 保持直通。
     parameter int AXI_PINGPONG_MASTER_STAGES = `AXI_PINGPONG_MASTER_STAGES,
     parameter int AXI_PINGPONG_SLAVE_STAGES  = `AXI_PINGPONG_SLAVE_STAGES,
+    parameter bit ENABLE_NPU_AXI = `ENABLE_NPU_AXI,
+    parameter logic [63:0] NPU_BASE_ADDR = 64'h0000_0000_9000_0000,
+    parameter int unsigned NPU_ADDR_WIDTH = 24,
     parameter bit ENABLE_ICACHE          = `ENABLE_ICACHE,
     parameter int ICACHE_ENTRIES         = `ICACHE_ENTRIES,
     parameter int ICACHE_WAYS            = `ICACHE_WAYS,
@@ -96,6 +99,83 @@ module alkaid_soc_top #(
     input wire clk,
     input wire rst_n,
 
+    // External NPU attachment.  Both interfaces carry 64-bit physical
+    // addresses/data and 8-bit IDs; ENABLE_NPU_AXI requires an RV64 fabric.
+    input  wire [7:0] NPU_DMA_AXI_AWID,
+    input  wire [63:0] NPU_DMA_AXI_AWADDR,
+    input  wire [7:0] NPU_DMA_AXI_AWLEN,
+    input  wire [2:0] NPU_DMA_AXI_AWSIZE,
+    input  wire [1:0] NPU_DMA_AXI_AWBURST,
+    input  wire NPU_DMA_AXI_AWLOCK,
+    input  wire [3:0] NPU_DMA_AXI_AWCACHE,
+    input  wire [2:0] NPU_DMA_AXI_AWPROT,
+    input  wire [3:0] NPU_DMA_AXI_AWQOS,
+    input  wire NPU_DMA_AXI_AWVALID,
+    output wire NPU_DMA_AXI_AWREADY,
+    input  wire [63:0] NPU_DMA_AXI_WDATA,
+    input  wire [7:0] NPU_DMA_AXI_WSTRB,
+    input  wire NPU_DMA_AXI_WLAST,
+    input  wire NPU_DMA_AXI_WVALID,
+    output wire NPU_DMA_AXI_WREADY,
+    output wire [7:0] NPU_DMA_AXI_BID,
+    output wire [1:0] NPU_DMA_AXI_BRESP,
+    output wire NPU_DMA_AXI_BVALID,
+    input  wire NPU_DMA_AXI_BREADY,
+    input  wire [7:0] NPU_DMA_AXI_ARID,
+    input  wire [63:0] NPU_DMA_AXI_ARADDR,
+    input  wire [7:0] NPU_DMA_AXI_ARLEN,
+    input  wire [2:0] NPU_DMA_AXI_ARSIZE,
+    input  wire [1:0] NPU_DMA_AXI_ARBURST,
+    input  wire NPU_DMA_AXI_ARLOCK,
+    input  wire [3:0] NPU_DMA_AXI_ARCACHE,
+    input  wire [2:0] NPU_DMA_AXI_ARPROT,
+    input  wire [3:0] NPU_DMA_AXI_ARQOS,
+    input  wire NPU_DMA_AXI_ARVALID,
+    output wire NPU_DMA_AXI_ARREADY,
+    output wire [7:0] NPU_DMA_AXI_RID,
+    output wire [63:0] NPU_DMA_AXI_RDATA,
+    output wire [1:0] NPU_DMA_AXI_RRESP,
+    output wire NPU_DMA_AXI_RLAST,
+    output wire NPU_DMA_AXI_RVALID,
+    input  wire NPU_DMA_AXI_RREADY,
+    output wire [7:0] NPU_CTRL_AXI_AWID,
+    output wire [63:0] NPU_CTRL_AXI_AWADDR,
+    output wire [7:0] NPU_CTRL_AXI_AWLEN,
+    output wire [2:0] NPU_CTRL_AXI_AWSIZE,
+    output wire [1:0] NPU_CTRL_AXI_AWBURST,
+    output wire NPU_CTRL_AXI_AWLOCK,
+    output wire [3:0] NPU_CTRL_AXI_AWCACHE,
+    output wire [2:0] NPU_CTRL_AXI_AWPROT,
+    output wire [3:0] NPU_CTRL_AXI_AWQOS,
+    output wire NPU_CTRL_AXI_AWVALID,
+    input  wire NPU_CTRL_AXI_AWREADY,
+    output wire [63:0] NPU_CTRL_AXI_WDATA,
+    output wire [7:0] NPU_CTRL_AXI_WSTRB,
+    output wire NPU_CTRL_AXI_WLAST,
+    output wire NPU_CTRL_AXI_WVALID,
+    input  wire NPU_CTRL_AXI_WREADY,
+    input  wire [7:0] NPU_CTRL_AXI_BID,
+    input  wire [1:0] NPU_CTRL_AXI_BRESP,
+    input  wire NPU_CTRL_AXI_BVALID,
+    output wire NPU_CTRL_AXI_BREADY,
+    output wire [7:0] NPU_CTRL_AXI_ARID,
+    output wire [63:0] NPU_CTRL_AXI_ARADDR,
+    output wire [7:0] NPU_CTRL_AXI_ARLEN,
+    output wire [2:0] NPU_CTRL_AXI_ARSIZE,
+    output wire [1:0] NPU_CTRL_AXI_ARBURST,
+    output wire NPU_CTRL_AXI_ARLOCK,
+    output wire [3:0] NPU_CTRL_AXI_ARCACHE,
+    output wire [2:0] NPU_CTRL_AXI_ARPROT,
+    output wire [3:0] NPU_CTRL_AXI_ARQOS,
+    output wire NPU_CTRL_AXI_ARVALID,
+    input  wire NPU_CTRL_AXI_ARREADY,
+    input  wire [7:0] NPU_CTRL_AXI_RID,
+    input  wire [63:0] NPU_CTRL_AXI_RDATA,
+    input  wire [1:0] NPU_CTRL_AXI_RRESP,
+    input  wire NPU_CTRL_AXI_RLAST,
+    input  wire NPU_CTRL_AXI_RVALID,
+    output wire NPU_CTRL_AXI_RREADY,
+
     // UART0 使用独立接收和发送引脚，不经过 GPIO 复用选择
     input  wire uart0_rxd_i,
     output wire uart0_txd_o,
@@ -112,6 +192,179 @@ module alkaid_soc_top #(
     // low_speed_clk_i 作为外设定时器的可选低速时钟输入
     input wire low_speed_clk_i
 );
+
+    wire [`BUS_ID_WIDTH-1:0] npu_dma_AWID;
+    wire [63:0] npu_dma_AWADDR;
+    wire [7:0] npu_dma_AWLEN;
+    wire [2:0] npu_dma_AWSIZE;
+    wire [1:0] npu_dma_AWBURST;
+    wire npu_dma_AWLOCK;
+    wire [3:0] npu_dma_AWCACHE;
+    wire [2:0] npu_dma_AWPROT;
+    wire [3:0] npu_dma_AWQOS;
+    wire npu_dma_AWVALID;
+    wire npu_dma_AWREADY;
+    wire [63:0] npu_dma_WDATA;
+    wire [7:0] npu_dma_WSTRB;
+    wire npu_dma_WLAST;
+    wire npu_dma_WVALID;
+    wire npu_dma_WREADY;
+    wire [`BUS_ID_WIDTH-1:0] npu_dma_BID;
+    wire [1:0] npu_dma_BRESP;
+    wire npu_dma_BVALID;
+    wire npu_dma_BREADY;
+    wire [`BUS_ID_WIDTH-1:0] npu_dma_ARID;
+    wire [63:0] npu_dma_ARADDR;
+    wire [7:0] npu_dma_ARLEN;
+    wire [2:0] npu_dma_ARSIZE;
+    wire [1:0] npu_dma_ARBURST;
+    wire npu_dma_ARLOCK;
+    wire [3:0] npu_dma_ARCACHE;
+    wire [2:0] npu_dma_ARPROT;
+    wire [3:0] npu_dma_ARQOS;
+    wire npu_dma_ARVALID;
+    wire npu_dma_ARREADY;
+    wire [`BUS_ID_WIDTH-1:0] npu_dma_RID;
+    wire [63:0] npu_dma_RDATA;
+    wire [1:0] npu_dma_RRESP;
+    wire npu_dma_RLAST;
+    wire npu_dma_RVALID;
+    wire npu_dma_RREADY;
+    wire [`BUS_ID_WIDTH-1:0] npu_ctrl_AWID, npu_ctrl_ARID;
+    assign NPU_CTRL_AXI_AWID = 8'(npu_ctrl_AWID);
+    assign NPU_CTRL_AXI_ARID = 8'(npu_ctrl_ARID);
+
+    // Keep NPU DMA traffic outside the CPU DCache.  This attachment is
+    // noncoherent: software must not DMA-write CPU-cached DTCM data.  Only
+    // the DTCM aperture is routed; other DMA destinations are unsupported.
+    // M2 grants only one read and one write at a time.  Retain each native
+    // NPU ID until the last R beat / B response; the narrow CPU fabric sees
+    // ID zero, and no NPU ID bits are discarded at the external boundary.
+    generate
+        if (ENABLE_NPU_AXI) begin : gen_npu_axi
+            if (`BUS_ADDR_WIDTH != 64 || `BUS_DATA_WIDTH != 64) begin : gen_width_error
+                initial $fatal(1, "ENABLE_NPU_AXI requires 64-bit data and physical addresses");
+            end
+            npu_axi_master_boundary #(
+                .FABRIC_ID_WIDTH(`BUS_ID_WIDTH),
+                .STAGES(AXI_PINGPONG_MASTER_STAGES)
+            ) u_npu_dma_boundary (
+                .clk(clk), .rst_n(rst_n),
+                .S_AXI_AWID(NPU_DMA_AXI_AWID),
+                .M_AXI_AWID(npu_dma_AWID),
+                .S_AXI_AWADDR(NPU_DMA_AXI_AWADDR),
+                .M_AXI_AWADDR(npu_dma_AWADDR),
+                .S_AXI_AWLEN(NPU_DMA_AXI_AWLEN),
+                .M_AXI_AWLEN(npu_dma_AWLEN),
+                .S_AXI_AWSIZE(NPU_DMA_AXI_AWSIZE),
+                .M_AXI_AWSIZE(npu_dma_AWSIZE),
+                .S_AXI_AWBURST(NPU_DMA_AXI_AWBURST),
+                .M_AXI_AWBURST(npu_dma_AWBURST),
+                .S_AXI_AWLOCK(NPU_DMA_AXI_AWLOCK),
+                .M_AXI_AWLOCK(npu_dma_AWLOCK),
+                .S_AXI_AWCACHE(NPU_DMA_AXI_AWCACHE),
+                .M_AXI_AWCACHE(npu_dma_AWCACHE),
+                .S_AXI_AWPROT(NPU_DMA_AXI_AWPROT),
+                .M_AXI_AWPROT(npu_dma_AWPROT),
+                .S_AXI_AWQOS(NPU_DMA_AXI_AWQOS),
+                .M_AXI_AWQOS(npu_dma_AWQOS),
+                .S_AXI_AWVALID(NPU_DMA_AXI_AWVALID),
+                .M_AXI_AWVALID(npu_dma_AWVALID),
+                .S_AXI_AWREADY(NPU_DMA_AXI_AWREADY),
+                .M_AXI_AWREADY(npu_dma_AWREADY),
+                .S_AXI_WDATA(NPU_DMA_AXI_WDATA),
+                .M_AXI_WDATA(npu_dma_WDATA),
+                .S_AXI_WSTRB(NPU_DMA_AXI_WSTRB),
+                .M_AXI_WSTRB(npu_dma_WSTRB),
+                .S_AXI_WLAST(NPU_DMA_AXI_WLAST),
+                .M_AXI_WLAST(npu_dma_WLAST),
+                .S_AXI_WVALID(NPU_DMA_AXI_WVALID),
+                .M_AXI_WVALID(npu_dma_WVALID),
+                .S_AXI_WREADY(NPU_DMA_AXI_WREADY),
+                .M_AXI_WREADY(npu_dma_WREADY),
+                .S_AXI_BID(NPU_DMA_AXI_BID),
+                .M_AXI_BID(npu_dma_BID),
+                .S_AXI_BRESP(NPU_DMA_AXI_BRESP),
+                .M_AXI_BRESP(npu_dma_BRESP),
+                .S_AXI_BVALID(NPU_DMA_AXI_BVALID),
+                .M_AXI_BVALID(npu_dma_BVALID),
+                .S_AXI_BREADY(NPU_DMA_AXI_BREADY),
+                .M_AXI_BREADY(npu_dma_BREADY),
+                .S_AXI_ARID(NPU_DMA_AXI_ARID),
+                .M_AXI_ARID(npu_dma_ARID),
+                .S_AXI_ARADDR(NPU_DMA_AXI_ARADDR),
+                .M_AXI_ARADDR(npu_dma_ARADDR),
+                .S_AXI_ARLEN(NPU_DMA_AXI_ARLEN),
+                .M_AXI_ARLEN(npu_dma_ARLEN),
+                .S_AXI_ARSIZE(NPU_DMA_AXI_ARSIZE),
+                .M_AXI_ARSIZE(npu_dma_ARSIZE),
+                .S_AXI_ARBURST(NPU_DMA_AXI_ARBURST),
+                .M_AXI_ARBURST(npu_dma_ARBURST),
+                .S_AXI_ARLOCK(NPU_DMA_AXI_ARLOCK),
+                .M_AXI_ARLOCK(npu_dma_ARLOCK),
+                .S_AXI_ARCACHE(NPU_DMA_AXI_ARCACHE),
+                .M_AXI_ARCACHE(npu_dma_ARCACHE),
+                .S_AXI_ARPROT(NPU_DMA_AXI_ARPROT),
+                .M_AXI_ARPROT(npu_dma_ARPROT),
+                .S_AXI_ARQOS(NPU_DMA_AXI_ARQOS),
+                .M_AXI_ARQOS(npu_dma_ARQOS),
+                .S_AXI_ARVALID(NPU_DMA_AXI_ARVALID),
+                .M_AXI_ARVALID(npu_dma_ARVALID),
+                .S_AXI_ARREADY(NPU_DMA_AXI_ARREADY),
+                .M_AXI_ARREADY(npu_dma_ARREADY),
+                .S_AXI_RID(NPU_DMA_AXI_RID),
+                .M_AXI_RID(npu_dma_RID),
+                .S_AXI_RDATA(NPU_DMA_AXI_RDATA),
+                .M_AXI_RDATA(npu_dma_RDATA),
+                .S_AXI_RRESP(NPU_DMA_AXI_RRESP),
+                .M_AXI_RRESP(npu_dma_RRESP),
+                .S_AXI_RLAST(NPU_DMA_AXI_RLAST),
+                .M_AXI_RLAST(npu_dma_RLAST),
+                .S_AXI_RVALID(NPU_DMA_AXI_RVALID),
+                .M_AXI_RVALID(npu_dma_RVALID),
+                .S_AXI_RREADY(NPU_DMA_AXI_RREADY),
+                .M_AXI_RREADY(npu_dma_RREADY)
+            );
+        end else begin : gen_no_npu_axi
+            assign npu_dma_AWID = '0;
+            assign npu_dma_AWADDR = '0;
+            assign npu_dma_AWLEN = '0;
+            assign npu_dma_AWSIZE = '0;
+            assign npu_dma_AWBURST = '0;
+            assign npu_dma_AWLOCK = '0;
+            assign npu_dma_AWCACHE = '0;
+            assign npu_dma_AWPROT = '0;
+            assign npu_dma_AWQOS = '0;
+            assign npu_dma_AWVALID = '0;
+            assign NPU_DMA_AXI_AWREADY = '0;
+            assign npu_dma_WDATA = '0;
+            assign npu_dma_WSTRB = '0;
+            assign npu_dma_WLAST = '0;
+            assign npu_dma_WVALID = '0;
+            assign NPU_DMA_AXI_WREADY = '0;
+            assign NPU_DMA_AXI_BID = '0;
+            assign NPU_DMA_AXI_BRESP = '0;
+            assign NPU_DMA_AXI_BVALID = '0;
+            assign npu_dma_BREADY = '0;
+            assign npu_dma_ARID = '0;
+            assign npu_dma_ARADDR = '0;
+            assign npu_dma_ARLEN = '0;
+            assign npu_dma_ARSIZE = '0;
+            assign npu_dma_ARBURST = '0;
+            assign npu_dma_ARLOCK = '0;
+            assign npu_dma_ARCACHE = '0;
+            assign npu_dma_ARPROT = '0;
+            assign npu_dma_ARQOS = '0;
+            assign npu_dma_ARVALID = '0;
+            assign NPU_DMA_AXI_ARREADY = '0;
+            assign NPU_DMA_AXI_RID = '0;
+            assign NPU_DMA_AXI_RDATA = '0;
+            assign NPU_DMA_AXI_RRESP = '0;
+            assign NPU_DMA_AXI_RLAST = '0;
+            assign NPU_DMA_AXI_RVALID = '0;
+            assign npu_dma_RREADY = '0;
+        end
+    endgenerate
 
     // AXI2APB 桥与外设槽位信号：APB 时钟与复位由系统时钟直接派生
     wire                           S_AXI_ACLK;
@@ -870,6 +1123,8 @@ module alkaid_soc_top #(
     // u_axi_interconnect 对 M0/M1 请求进行地址选择和仲裁，并在参数启用时插入核外缓存或乒乓缓冲
     axi_interconnect #(
         .C_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
+        .ENABLE_NPU_AXI(ENABLE_NPU_AXI),
+        .NPU_BASE_ADDR(NPU_BASE_ADDR), .NPU_ADDR_WIDTH(NPU_ADDR_WIDTH),
         .C_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH),
         .AXI_PINGPONG_MASTER_STAGES(AXI_PINGPONG_MASTER_STAGES),
@@ -889,6 +1144,80 @@ module alkaid_soc_top #(
         .rst_n(rst_n),
 
         // M0 AXI4-Full instruction-read channel
+        .M2_AXI_AWID(npu_dma_AWID),
+        .M2_AXI_AWADDR(npu_dma_AWADDR),
+        .M2_AXI_AWLEN(npu_dma_AWLEN),
+        .M2_AXI_AWSIZE(npu_dma_AWSIZE),
+        .M2_AXI_AWBURST(npu_dma_AWBURST),
+        .M2_AXI_AWLOCK(npu_dma_AWLOCK),
+        .M2_AXI_AWCACHE(npu_dma_AWCACHE),
+        .M2_AXI_AWPROT(npu_dma_AWPROT),
+        .M2_AXI_AWQOS(npu_dma_AWQOS),
+        .M2_AXI_AWVALID(npu_dma_AWVALID),
+        .M2_AXI_AWREADY(npu_dma_AWREADY),
+        .M2_AXI_WDATA(npu_dma_WDATA),
+        .M2_AXI_WSTRB(npu_dma_WSTRB),
+        .M2_AXI_WLAST(npu_dma_WLAST),
+        .M2_AXI_WVALID(npu_dma_WVALID),
+        .M2_AXI_WREADY(npu_dma_WREADY),
+        .M2_AXI_BID(npu_dma_BID),
+        .M2_AXI_BRESP(npu_dma_BRESP),
+        .M2_AXI_BVALID(npu_dma_BVALID),
+        .M2_AXI_BREADY(npu_dma_BREADY),
+        .M2_AXI_ARID(npu_dma_ARID),
+        .M2_AXI_ARADDR(npu_dma_ARADDR),
+        .M2_AXI_ARLEN(npu_dma_ARLEN),
+        .M2_AXI_ARSIZE(npu_dma_ARSIZE),
+        .M2_AXI_ARBURST(npu_dma_ARBURST),
+        .M2_AXI_ARLOCK(npu_dma_ARLOCK),
+        .M2_AXI_ARCACHE(npu_dma_ARCACHE),
+        .M2_AXI_ARPROT(npu_dma_ARPROT),
+        .M2_AXI_ARQOS(npu_dma_ARQOS),
+        .M2_AXI_ARVALID(npu_dma_ARVALID),
+        .M2_AXI_ARREADY(npu_dma_ARREADY),
+        .M2_AXI_RID(npu_dma_RID),
+        .M2_AXI_RDATA(npu_dma_RDATA),
+        .M2_AXI_RRESP(npu_dma_RRESP),
+        .M2_AXI_RLAST(npu_dma_RLAST),
+        .M2_AXI_RVALID(npu_dma_RVALID),
+        .M2_AXI_RREADY(npu_dma_RREADY),
+        .OM3_AXI_AWID(npu_ctrl_AWID),
+        .OM3_AXI_AWADDR(NPU_CTRL_AXI_AWADDR),
+        .OM3_AXI_AWLEN(NPU_CTRL_AXI_AWLEN),
+        .OM3_AXI_AWSIZE(NPU_CTRL_AXI_AWSIZE),
+        .OM3_AXI_AWBURST(NPU_CTRL_AXI_AWBURST),
+        .OM3_AXI_AWLOCK(NPU_CTRL_AXI_AWLOCK),
+        .OM3_AXI_AWCACHE(NPU_CTRL_AXI_AWCACHE),
+        .OM3_AXI_AWPROT(NPU_CTRL_AXI_AWPROT),
+        .OM3_AXI_AWQOS(NPU_CTRL_AXI_AWQOS),
+        .OM3_AXI_AWVALID(NPU_CTRL_AXI_AWVALID),
+        .OM3_AXI_AWREADY(NPU_CTRL_AXI_AWREADY),
+        .OM3_AXI_WDATA(NPU_CTRL_AXI_WDATA),
+        .OM3_AXI_WSTRB(NPU_CTRL_AXI_WSTRB),
+        .OM3_AXI_WLAST(NPU_CTRL_AXI_WLAST),
+        .OM3_AXI_WVALID(NPU_CTRL_AXI_WVALID),
+        .OM3_AXI_WREADY(NPU_CTRL_AXI_WREADY),
+        .OM3_AXI_BID(NPU_CTRL_AXI_BID[`BUS_ID_WIDTH-1:0]),
+        .OM3_AXI_BRESP(NPU_CTRL_AXI_BRESP),
+        .OM3_AXI_BVALID(NPU_CTRL_AXI_BVALID),
+        .OM3_AXI_BREADY(NPU_CTRL_AXI_BREADY),
+        .OM3_AXI_ARID(npu_ctrl_ARID),
+        .OM3_AXI_ARADDR(NPU_CTRL_AXI_ARADDR),
+        .OM3_AXI_ARLEN(NPU_CTRL_AXI_ARLEN),
+        .OM3_AXI_ARSIZE(NPU_CTRL_AXI_ARSIZE),
+        .OM3_AXI_ARBURST(NPU_CTRL_AXI_ARBURST),
+        .OM3_AXI_ARLOCK(NPU_CTRL_AXI_ARLOCK),
+        .OM3_AXI_ARCACHE(NPU_CTRL_AXI_ARCACHE),
+        .OM3_AXI_ARPROT(NPU_CTRL_AXI_ARPROT),
+        .OM3_AXI_ARQOS(NPU_CTRL_AXI_ARQOS),
+        .OM3_AXI_ARVALID(NPU_CTRL_AXI_ARVALID),
+        .OM3_AXI_ARREADY(NPU_CTRL_AXI_ARREADY),
+        .OM3_AXI_RID(NPU_CTRL_AXI_RID[`BUS_ID_WIDTH-1:0]),
+        .OM3_AXI_RDATA(NPU_CTRL_AXI_RDATA),
+        .OM3_AXI_RRESP(NPU_CTRL_AXI_RRESP),
+        .OM3_AXI_RLAST(NPU_CTRL_AXI_RLAST),
+        .OM3_AXI_RVALID(NPU_CTRL_AXI_RVALID),
+        .OM3_AXI_RREADY(NPU_CTRL_AXI_RREADY),
         .M0_AXI_ARID   (M0_AXI_ARID),
         .M0_AXI_ARADDR (M0_AXI_ARADDR),
         .M0_AXI_ARLEN  (M0_AXI_ARLEN),

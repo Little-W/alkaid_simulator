@@ -1,3 +1,5 @@
+source [file join [file dirname [info script]] vivado_alkaid_soc_npu_ports.tcl]
+
 set project_path [lindex $argv 0]
 if {$project_path eq ""} {
     set project_path "/home/etc/FPGA/jichuangsai/alkaid_soc/rv_test.xpr"
@@ -960,6 +962,8 @@ proc alkaid_lsu_xgui_param_enable_proc {name} {
 
 proc alkaid_axi_cache_parameter_specs {} {
     return [list \
+        [list ENABLE_NPU_AXI "External NPU AXI" "NPU AXI接口" \
+            "启用原生64位NPU DMA和控制接口；需要RV64。DMA只路由DTCM且不提供缓存一致性。" 0 0 1 71 1] \
         [list AXI_PINGPONG_MASTER_STAGES "Crossbar Master FIFO" "Crossbar 主端 FIFO" \
             "在 M0/M1 进入 crossbar 仲裁前为完整 AXI4-Full 五通道设置 FIFO 深度：0 为直通，1/2 为一项/两项。" 0 0 2 47 0] \
         [list AXI_PINGPONG_SLAVE_STAGES "Crossbar Slave FIFO" "Crossbar 从端 FIFO" \
@@ -3682,6 +3686,7 @@ proc configure_alkaid_feature_parameters {} {
         LSU_HOT_CACHE_DEPTH [verilog_define_value LSU_HOT_CACHE_DEPTH 2] \
         AXI_PINGPONG_MASTER_STAGES $axi_pingpong_master_stages \
         AXI_PINGPONG_SLAVE_STAGES $axi_pingpong_slave_stages \
+        ENABLE_NPU_AXI [verilog_define_bool ENABLE_NPU_AXI 0] \
         ENABLE_ICACHE $enable_icache \
         ICACHE_ENTRIES $icache_entries \
         ICACHE_WAYS $icache_ways \
@@ -3799,6 +3804,10 @@ proc alkaid_soc_cell_needs_port_refresh {cell} {
     }
 
     set needs_refresh 0
+    if {[bd_config_bool $cell ENABLE_NPU_AXI 0] &&
+        [llength [get_bd_intf_pins -quiet ${cell_path}/NPU_DMA_AXI]] == 0} {
+        set needs_refresh 1
+    }
     set enable_uart0 [bd_config_bool $cell ENABLE_PERIP_UART0 1]
     set enable_gpio0 [bd_config_bool $cell ENABLE_PERIP_GPIO0 1]
     set enable_gpio1 [bd_config_bool $cell ENABLE_PERIP_GPIO1 0]
@@ -3962,6 +3971,7 @@ ensure_alkaid_mem_init_component_parameters $ip_component_xml
 ensure_alkaid_perip_component_parameters $ip_component_xml
 ensure_alkaid_bpu_component_parameters $ip_component_xml
 ensure_alkaid_build_component_parameters $ip_component_xml
+ensure_alkaid_npu_component_ports $ip_component_xml
 ensure_alkaid_pipeline_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_zbc_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_hot_cache_xgui_parameters $ip_xgui_tcl
@@ -4015,6 +4025,8 @@ ensure_component_source_file $ip_component_xml \
     "src/gnrl_ram_pseudo_dual_axi.sv" "src/pdram_axi_controller.sv"
 ensure_component_source_file $ip_component_xml \
     "src/axi_lite_pingpong.sv" "src/axi_interconnect.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/npu_axi_master_boundary.sv" "src/axi_lite_pingpong.sv"
 ensure_component_source_file $ip_component_xml \
     "src/axi_lite_rw_cache_tag_valid_ram.sv" "src/axi_lite_pingpong.sv"
 ensure_component_source_file $ip_component_xml \
@@ -4076,6 +4088,8 @@ configure_alkaid_feature_parameters
 refresh_alkaid_soc_cell_ports_if_needed
 configure_alkaid_feature_parameters
 configure_alkaid_profile_clock
+externalize_alkaid_npu_interfaces [lindex [get_bd_cells -hier -filter {VLNV =~ *:alkaid_soc:*}] 0] [require_clock_wizard_output_frequency]
+constrain_alkaid_npu_interfaces $project_path [lindex [get_bd_cells -hier -filter {VLNV =~ *:alkaid_soc:*}] 0]
 validate_bd_design
 save_bd_design
 # Keep the Alkaid SoC custom IP as an out-of-context checkpoint. CORE area is

@@ -154,7 +154,7 @@ module axi_interconnect_cov_tb #(
 
     // NPU DMA master.  The NPU-focused variant of this test drives both the
     // read and write paths and checks that DTCM responses return only here.
-    logic [1:0]  m2_awid;
+    logic [7:0]  m2_awid;
     logic [C_AXI_ADDR_WIDTH-1:0] m2_awaddr;
     logic [7:0]  m2_awlen;
     logic [2:0]  m2_awsize;
@@ -170,11 +170,11 @@ module axi_interconnect_cov_tb #(
     logic        m2_wlast;
     logic        m2_wvalid;
     wire         m2_wready;
-    wire [1:0]   m2_bid;
+    wire [7:0]   m2_bid;
     wire [1:0]   m2_bresp;
     wire         m2_bvalid;
     logic        m2_bready;
-    logic [1:0]  m2_arid;
+    logic [7:0]  m2_arid;
     logic [C_AXI_ADDR_WIDTH-1:0] m2_araddr;
     logic [7:0]  m2_arlen;
     logic [2:0]  m2_arsize;
@@ -185,7 +185,7 @@ module axi_interconnect_cov_tb #(
     logic [3:0]  m2_arqos;
     logic        m2_arvalid;
     wire         m2_arready;
-    wire [1:0]   m2_rid;
+    wire [7:0]   m2_rid;
     wire [63:0]  m2_rdata;
     wire [1:0]   m2_rresp;
     wire         m2_rlast;
@@ -193,6 +193,8 @@ module axi_interconnect_cov_tb #(
     logic        m2_rready;
 
     // 从设备编号依次对应 IMEM、DMEM、调试模块、APB、CLINT 和 PLIC。
+    logic [C_AXI_DATA_WIDTH-1:0] t_last_wdata [0:TARGETS-1];
+    logic [(C_AXI_DATA_WIDTH/8)-1:0] t_last_wstrb [0:TARGETS-1];
     wire [1:0]   t_awid [0:TARGETS-1];
     wire [C_AXI_ADDR_WIDTH-1:0] t_awaddr [0:TARGETS-1];
     wire [7:0]  t_awlen [0:TARGETS-1];
@@ -228,6 +230,9 @@ module axi_interconnect_cov_tb #(
     logic [C_AXI_DATA_WIDTH-1:0] t_rdata [0:TARGETS-1];
     logic [1:0]  t_rresp [0:TARGETS-1];
     wire         t_rlast [0:TARGETS-1];
+    logic [7:0] t_read_remaining [0:TARGETS-1];
+    logic [C_AXI_ADDR_WIDTH-1:0] t_read_addr [0:TARGETS-1];
+    logic [2:0] t_read_size [0:TARGETS-1];
     logic [TARGETS-1:0] t_rvalid;
     wire [TARGETS-1:0] t_rready;
     logic [TARGETS-1:0] t_error_read;
@@ -260,7 +265,7 @@ module axi_interconnect_cov_tb #(
         assign t_arready[target] = order_test_mode ? 1'b1 : !t_rvalid[target];
         assign t_bid[target] = 2'b00;
         assign t_rid[target] = 2'b00;
-        assign t_rlast[target] = 1'b1;
+        assign t_rlast[target] = order_test_mode || (t_read_remaining[target] == 0);
     end
 
     // 每个从设备允许 AW 和 W 以任意次序到达，并保持 B 和 R 响应直至互连接受。
@@ -276,6 +281,9 @@ module axi_interconnect_cov_tb #(
             for (target_i = 0; target_i < TARGETS; target_i = target_i + 1) begin
                 t_bresp[target_i] <= 2'b00;
                 t_rdata[target_i] <= '0;
+                t_read_remaining[target_i] <= '0;
+                t_read_addr[target_i] <= '0;
+                t_read_size[target_i] <= '0;
                 t_rresp[target_i] <= 2'b00;
                 t_ar_count[target_i] <= '0;
                 t_aw_count[target_i] <= '0;
@@ -356,23 +364,35 @@ module axi_interconnect_cov_tb #(
                         t_aw_count[target_i] <= t_aw_count[target_i] + 1'b1;
                     end
                     if (t_wvalid[target_i] && t_wready[target_i]) begin
-                        t_w_seen[target_i] <= 1'b1;
+                        t_last_wdata[target_i] <= t_wdata[target_i];
+                        t_last_wstrb[target_i] <= t_wstrb[target_i];
+                        t_w_seen[target_i] <= t_wlast[target_i];
                         t_w_count[target_i] <= t_w_count[target_i] + 1'b1;
                     end
                     if (!t_bvalid[target_i] &&
                         (t_aw_seen[target_i] ||
                          (t_awvalid[target_i] && t_awready[target_i])) &&
                         (t_w_seen[target_i] ||
-                         (t_wvalid[target_i] && t_wready[target_i]))) begin
+                         (t_wvalid[target_i] && t_wready[target_i] && t_wlast[target_i]))) begin
                         t_bvalid[target_i] <= 1'b1;
                         t_bresp[target_i] <=
                             t_error_write[target_i] ? 2'b10 : 2'b00;
                     end
                     if (t_rvalid[target_i] && t_rready[target_i]) begin
-                        t_rvalid[target_i] <= 1'b0;
+                        if (t_read_remaining[target_i] != 0) begin
+                            t_read_remaining[target_i] <= t_read_remaining[target_i] - 1'b1;
+                            t_read_addr[target_i] <= t_read_addr[target_i] + (C_AXI_ADDR_WIDTH'(1) << t_read_size[target_i]);
+                            t_rdata[target_i] <= target_tag(target_i) ^
+                                (t_read_addr[target_i] + (C_AXI_ADDR_WIDTH'(1) << t_read_size[target_i]));
+                        end else begin
+                            t_rvalid[target_i] <= 1'b0;
+                        end
                     end
                     if (t_arvalid[target_i] && t_arready[target_i]) begin
                         t_rvalid[target_i] <= 1'b1;
+                        t_read_remaining[target_i] <= t_arlen[target_i];
+                        t_read_addr[target_i] <= t_araddr[target_i];
+                        t_read_size[target_i] <= t_arsize[target_i];
                         t_rdata[target_i] <=
                             target_tag(target_i) ^ t_araddr[target_i];
                         t_rresp[target_i] <=
@@ -383,6 +403,122 @@ module axi_interconnect_cov_tb #(
             end
         end
     end
+
+    // Same native ID8 FIFO/ID-retention boundary used by alkaid_soc_top.
+    wire [1:0] m2_link_awid;
+    wire [63:0] m2_link_awaddr;
+    wire [7:0] m2_link_awlen;
+    wire [2:0] m2_link_awsize;
+    wire [1:0] m2_link_awburst;
+    wire m2_link_awlock;
+    wire [3:0] m2_link_awcache;
+    wire [2:0] m2_link_awprot;
+    wire [3:0] m2_link_awqos;
+    wire m2_link_awvalid;
+    wire m2_link_awready;
+    wire [63:0] m2_link_wdata;
+    wire [7:0] m2_link_wstrb;
+    wire m2_link_wlast;
+    wire m2_link_wvalid;
+    wire m2_link_wready;
+    wire [1:0] m2_link_bid;
+    wire [1:0] m2_link_bresp;
+    wire m2_link_bvalid;
+    wire m2_link_bready;
+    wire [1:0] m2_link_arid;
+    wire [63:0] m2_link_araddr;
+    wire [7:0] m2_link_arlen;
+    wire [2:0] m2_link_arsize;
+    wire [1:0] m2_link_arburst;
+    wire m2_link_arlock;
+    wire [3:0] m2_link_arcache;
+    wire [2:0] m2_link_arprot;
+    wire [3:0] m2_link_arqos;
+    wire m2_link_arvalid;
+    wire m2_link_arready;
+    wire [1:0] m2_link_rid;
+    wire [63:0] m2_link_rdata;
+    wire [1:0] m2_link_rresp;
+    wire m2_link_rlast;
+    wire m2_link_rvalid;
+    wire m2_link_rready;
+    npu_axi_master_boundary #(.STAGES(AXI_PINGPONG_MASTER_STAGES)) npu_boundary (
+        .clk(clk), .rst_n(rst_n),
+        .S_AXI_AWID(m2_awid),
+        .M_AXI_AWID(m2_link_awid),
+        .S_AXI_AWADDR(m2_awaddr),
+        .M_AXI_AWADDR(m2_link_awaddr),
+        .S_AXI_AWLEN(m2_awlen),
+        .M_AXI_AWLEN(m2_link_awlen),
+        .S_AXI_AWSIZE(m2_awsize),
+        .M_AXI_AWSIZE(m2_link_awsize),
+        .S_AXI_AWBURST(m2_awburst),
+        .M_AXI_AWBURST(m2_link_awburst),
+        .S_AXI_AWLOCK(m2_awlock),
+        .M_AXI_AWLOCK(m2_link_awlock),
+        .S_AXI_AWCACHE(m2_awcache),
+        .M_AXI_AWCACHE(m2_link_awcache),
+        .S_AXI_AWPROT(m2_awprot),
+        .M_AXI_AWPROT(m2_link_awprot),
+        .S_AXI_AWQOS(m2_awqos),
+        .M_AXI_AWQOS(m2_link_awqos),
+        .S_AXI_AWVALID(m2_awvalid),
+        .M_AXI_AWVALID(m2_link_awvalid),
+        .S_AXI_AWREADY(m2_awready),
+        .M_AXI_AWREADY(m2_link_awready),
+        .S_AXI_WDATA(m2_wdata),
+        .M_AXI_WDATA(m2_link_wdata),
+        .S_AXI_WSTRB(m2_wstrb),
+        .M_AXI_WSTRB(m2_link_wstrb),
+        .S_AXI_WLAST(m2_wlast),
+        .M_AXI_WLAST(m2_link_wlast),
+        .S_AXI_WVALID(m2_wvalid),
+        .M_AXI_WVALID(m2_link_wvalid),
+        .S_AXI_WREADY(m2_wready),
+        .M_AXI_WREADY(m2_link_wready),
+        .S_AXI_BID(m2_bid),
+        .M_AXI_BID(m2_link_bid),
+        .S_AXI_BRESP(m2_bresp),
+        .M_AXI_BRESP(m2_link_bresp),
+        .S_AXI_BVALID(m2_bvalid),
+        .M_AXI_BVALID(m2_link_bvalid),
+        .S_AXI_BREADY(m2_bready),
+        .M_AXI_BREADY(m2_link_bready),
+        .S_AXI_ARID(m2_arid),
+        .M_AXI_ARID(m2_link_arid),
+        .S_AXI_ARADDR(m2_araddr),
+        .M_AXI_ARADDR(m2_link_araddr),
+        .S_AXI_ARLEN(m2_arlen),
+        .M_AXI_ARLEN(m2_link_arlen),
+        .S_AXI_ARSIZE(m2_arsize),
+        .M_AXI_ARSIZE(m2_link_arsize),
+        .S_AXI_ARBURST(m2_arburst),
+        .M_AXI_ARBURST(m2_link_arburst),
+        .S_AXI_ARLOCK(m2_arlock),
+        .M_AXI_ARLOCK(m2_link_arlock),
+        .S_AXI_ARCACHE(m2_arcache),
+        .M_AXI_ARCACHE(m2_link_arcache),
+        .S_AXI_ARPROT(m2_arprot),
+        .M_AXI_ARPROT(m2_link_arprot),
+        .S_AXI_ARQOS(m2_arqos),
+        .M_AXI_ARQOS(m2_link_arqos),
+        .S_AXI_ARVALID(m2_arvalid),
+        .M_AXI_ARVALID(m2_link_arvalid),
+        .S_AXI_ARREADY(m2_arready),
+        .M_AXI_ARREADY(m2_link_arready),
+        .S_AXI_RID(m2_rid),
+        .M_AXI_RID(m2_link_rid),
+        .S_AXI_RDATA(m2_rdata),
+        .M_AXI_RDATA(m2_link_rdata),
+        .S_AXI_RRESP(m2_rresp),
+        .M_AXI_RRESP(m2_link_rresp),
+        .S_AXI_RLAST(m2_rlast),
+        .M_AXI_RLAST(m2_link_rlast),
+        .S_AXI_RVALID(m2_rvalid),
+        .M_AXI_RVALID(m2_link_rvalid),
+        .S_AXI_RREADY(m2_rready),
+        .M_AXI_RREADY(m2_link_rready)
+    );
 
     axi_interconnect #(
         .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
@@ -435,26 +571,26 @@ module axi_interconnect_cov_tb #(
         .M1_AXI_RLAST(m1_rlast),
         .M1_AXI_RVALID(m1_rvalid),
         .M1_AXI_RREADY(m1_rready),
-        .M2_AXI_AWID(m2_awid), .M2_AXI_AWADDR(m2_awaddr),
-        .M2_AXI_AWLEN(m2_awlen), .M2_AXI_AWSIZE(m2_awsize),
-        .M2_AXI_AWBURST(m2_awburst), .M2_AXI_AWLOCK(m2_awlock),
-        .M2_AXI_AWCACHE(m2_awcache), .M2_AXI_AWQOS(m2_awqos),
-        .M2_AXI_AWPROT(m2_awprot),
-        .M2_AXI_AWVALID(m2_awvalid), .M2_AXI_AWREADY(m2_awready),
-        .M2_AXI_WDATA(m2_wdata), .M2_AXI_WLAST(m2_wlast),
-        .M2_AXI_WSTRB(m2_wstrb), .M2_AXI_WVALID(m2_wvalid),
-        .M2_AXI_WREADY(m2_wready), .M2_AXI_BID(m2_bid),
-        .M2_AXI_BRESP(m2_bresp), .M2_AXI_BVALID(m2_bvalid),
-        .M2_AXI_BREADY(m2_bready),
-        .M2_AXI_ARID(m2_arid), .M2_AXI_ARADDR(m2_araddr),
-        .M2_AXI_ARLEN(m2_arlen), .M2_AXI_ARSIZE(m2_arsize),
-        .M2_AXI_ARBURST(m2_arburst), .M2_AXI_ARLOCK(m2_arlock),
-        .M2_AXI_ARCACHE(m2_arcache), .M2_AXI_ARQOS(m2_arqos),
-        .M2_AXI_ARPROT(m2_arprot),
-        .M2_AXI_ARVALID(m2_arvalid), .M2_AXI_ARREADY(m2_arready),
-        .M2_AXI_RID(m2_rid), .M2_AXI_RDATA(m2_rdata),
-        .M2_AXI_RRESP(m2_rresp), .M2_AXI_RLAST(m2_rlast),
-        .M2_AXI_RVALID(m2_rvalid), .M2_AXI_RREADY(m2_rready),
+        .M2_AXI_AWID(m2_link_awid), .M2_AXI_AWADDR(m2_link_awaddr),
+        .M2_AXI_AWLEN(m2_link_awlen), .M2_AXI_AWSIZE(m2_link_awsize),
+        .M2_AXI_AWBURST(m2_link_awburst), .M2_AXI_AWLOCK(m2_link_awlock),
+        .M2_AXI_AWCACHE(m2_link_awcache), .M2_AXI_AWQOS(m2_link_awqos),
+        .M2_AXI_AWPROT(m2_link_awprot),
+        .M2_AXI_AWVALID(m2_link_awvalid), .M2_AXI_AWREADY(m2_link_awready),
+        .M2_AXI_WDATA(m2_link_wdata), .M2_AXI_WLAST(m2_link_wlast),
+        .M2_AXI_WSTRB(m2_link_wstrb), .M2_AXI_WVALID(m2_link_wvalid),
+        .M2_AXI_WREADY(m2_link_wready), .M2_AXI_BID(m2_link_bid),
+        .M2_AXI_BRESP(m2_link_bresp), .M2_AXI_BVALID(m2_link_bvalid),
+        .M2_AXI_BREADY(m2_link_bready),
+        .M2_AXI_ARID(m2_link_arid), .M2_AXI_ARADDR(m2_link_araddr),
+        .M2_AXI_ARLEN(m2_link_arlen), .M2_AXI_ARSIZE(m2_link_arsize),
+        .M2_AXI_ARBURST(m2_link_arburst), .M2_AXI_ARLOCK(m2_link_arlock),
+        .M2_AXI_ARCACHE(m2_link_arcache), .M2_AXI_ARQOS(m2_link_arqos),
+        .M2_AXI_ARPROT(m2_link_arprot),
+        .M2_AXI_ARVALID(m2_link_arvalid), .M2_AXI_ARREADY(m2_link_arready),
+        .M2_AXI_RID(m2_link_rid), .M2_AXI_RDATA(m2_link_rdata),
+        .M2_AXI_RRESP(m2_link_rresp), .M2_AXI_RLAST(m2_link_rlast),
+        .M2_AXI_RVALID(m2_link_rvalid), .M2_AXI_RREADY(m2_link_rready),
         .OM0_AXI_ACLK(),
         .OM0_AXI_ARESETN(),
         .OM0_AXI_AWID(t_awid[APB_T]), .OM0_AXI_AWADDR(t_awaddr[APB_T]),
@@ -684,7 +820,7 @@ module axi_interconnect_cov_tb #(
 
     task automatic m1_read(
         input logic [C_AXI_ADDR_WIDTH-1:0] addr,
-        input logic [31:0] expected_data,
+        input logic [C_AXI_DATA_WIDTH-1:0] expected_data,
         input logic [1:0] expected_resp
     );
         int cycles;
@@ -709,7 +845,7 @@ module axi_interconnect_cov_tb #(
                 if (cycles > 120) $fatal(1, "timeout waiting for M1 RVALID");
             end
             @(negedge clk);
-            check32("M1 read data", expected_data, m1_rdata);
+            check64("M1 read data", 64'(expected_data), 64'(m1_rdata));
             check2("M1 read response", expected_resp, m1_rresp);
             repeat (2) @(posedge clk);
             @(negedge clk);
@@ -759,7 +895,7 @@ module axi_interconnect_cov_tb #(
 
     task automatic m1_write(
         input logic [C_AXI_ADDR_WIDTH-1:0] addr,
-        input logic [31:0] data,
+        input logic [C_AXI_DATA_WIDTH-1:0] data,
         input logic w_first,
         input logic [1:0] expected_resp
     );
@@ -768,7 +904,7 @@ module axi_interconnect_cov_tb #(
             if (w_first) begin
                 @(negedge clk);
                 m1_wdata = data;
-                m1_wstrb = 4'hf;
+                m1_wstrb = (ENABLE_NPU_AXI && (addr[C_AXI_ADDR_WIDTH-1:24] == NPU_BASE[C_AXI_ADDR_WIDTH-1:24])) ? 8'hff : 8'h0f;
                 m1_wvalid = 1'b1;
                 cycles = 0;
                 while (!m1_wready) begin
@@ -795,7 +931,7 @@ module axi_interconnect_cov_tb #(
             m1_awvalid = 1'b0;
             if (!w_first) begin
                 m1_wdata = data;
-                m1_wstrb = 4'hf;
+                m1_wstrb = (ENABLE_NPU_AXI && (addr[C_AXI_ADDR_WIDTH-1:24] == NPU_BASE[C_AXI_ADDR_WIDTH-1:24])) ? 8'hff : 8'h0f;
                 m1_wvalid = 1'b1;
                 cycles = 0;
                 while (!m1_wready) begin
@@ -824,6 +960,110 @@ module axi_interconnect_cov_tb #(
         end
     endtask
 
+    task automatic npu_write_bursts_with_cpu_contention;
+        logic [63:0] addr;
+        int cycles;
+        begin
+            addr = DMEM_BASE + 64'h0400;
+            fork
+                begin
+                    // A four-beat write followed by another ID.  Both may be
+                    // queued while the first B is held at the external FIFO.
+                    for (int txn = 0; txn < 2; txn++) begin
+                        @(negedge clk);
+                        m2_awid = txn == 0 ? 8'hf2 : 8'h6d;
+                        m2_awaddr = addr + 64'(txn * 128);
+                        m2_awlen = txn == 0 ? 3 : 0;
+                        m2_awvalid = 1'b1;
+                        do @(posedge clk); while (!m2_awready);
+                        @(negedge clk);
+                        m2_awvalid = 1'b0;
+                        for (int beat = 0; beat < (txn == 0 ? 4 : 1); beat++) begin
+                            m2_wdata = 64'hdead_beef_cafe_0000 | 64'(txn * 16 + beat);
+                            m2_wstrb = 8'hff;
+                            m2_wlast = txn != 0 || beat == 3;
+                            m2_wvalid = 1'b1;
+                            do @(posedge clk); while (!m2_wready);
+                            @(negedge clk);
+                            m2_wvalid = 1'b0;
+                        end
+                    end
+                    for (int txn = 0; txn < 2; txn++) begin
+                        cycles = 0;
+                        while (!m2_bvalid) begin
+                            @(negedge clk);
+                            if (cycles++ > 150) $fatal(1, "NPU write burst timeout");
+                        end
+                        check32("NPU write burst native ID", txn == 0 ? 32'hf2 : 32'h6d, {24'd0, m2_bid});
+                        repeat (4) @(posedge clk);
+                        @(negedge clk);
+                        check32("NPU write burst stalled ID", txn == 0 ? 32'hf2 : 32'h6d, {24'd0, m2_bid});
+                        m2_bready = 1'b1;
+                        @(posedge clk);
+                        @(negedge clk);
+                        m2_bready = 1'b0;
+                    end
+                    m2_awlen = 0;
+                    m2_awid = 8'ha5;
+                end
+                begin
+                    m1_write(DMEM_BASE + 64'h0580, 64'h1234_0001, 1'b0, 2'b00);
+                end
+            join
+        end
+    endtask
+
+    task automatic npu_read_burst_with_cpu_contention;
+        int cycles;
+        logic [63:0] addr;
+        begin
+            addr = DMEM_BASE + 64'h0200;
+            fork
+                begin
+                    @(negedge clk);
+                    m2_arid = 8'he7;
+                    m2_araddr = addr;
+                    m2_arlen = 3;
+                    m2_arvalid = 1'b1;
+                    do @(posedge clk); while (!m2_arready);
+                    @(negedge clk);
+                    m2_arvalid = 1'b0;
+                    // Queue an independent ID while the first burst is backpressured.
+                    m2_arid = 8'h9c;
+                    m2_araddr = addr + 64'h80;
+                    m2_arlen = 0;
+                    m2_arvalid = 1'b1;
+                    do @(posedge clk); while (!m2_arready);
+                    @(negedge clk);
+                    m2_arvalid = 1'b0;
+                    for (int beat = 0; beat < 5; beat++) begin
+                        cycles = 0;
+                        while (!m2_rvalid) begin
+                            @(negedge clk);
+                            if (cycles++ > 150) $fatal(1, "NPU read burst timeout");
+                        end
+                        check64("NPU burst payload", target_tag(DMEM_T) ^
+                                (beat < 4 ? addr + 64'(beat * 8) : addr + 64'h80), m2_rdata);
+                        check32("NPU burst native ID", beat < 4 ? 32'he7 : 32'h9c, {24'd0, m2_rid});
+                        check2("NPU burst RLAST", beat >= 3 ? 2'b01 : 2'b00, {1'b0, m2_rlast});
+                        repeat (3) @(posedge clk);
+                        @(negedge clk);
+                        check32("NPU burst stalled ID", beat < 4 ? 32'he7 : 32'h9c, {24'd0, m2_rid});
+                        m2_rready = 1'b1;
+                        @(posedge clk);
+                        @(negedge clk);
+                        m2_rready = 1'b0;
+                    end
+                    m2_arid = 8'hd3;
+                end
+                begin
+                    m1_read(DMEM_BASE + 64'h0380,
+                            target_tag(DMEM_T) ^ (DMEM_BASE + 64'h0380), 2'b00);
+                end
+            join
+        end
+    endtask
+
     task automatic m2_read(input logic [C_AXI_ADDR_WIDTH-1:0] addr, input logic [63:0] expected_data);
         int cycles;
         begin
@@ -847,6 +1087,11 @@ module axi_interconnect_cov_tb #(
             end
             @(negedge clk);
             check64("M2 DTCM read data", expected_data, m2_rdata);
+            check32("M2 native read ID", 32'hd3, {24'd0, m2_rid});
+            repeat (4) @(posedge clk);
+            @(negedge clk);
+            check64("M2 stalled read payload", expected_data, m2_rdata);
+            check32("M2 stalled read ID", 32'hd3, {24'd0, m2_rid});
             check2("M2 DTCM read response", 2'b00, m2_rresp);
             check2("M2 DTCM read last", 2'b01, {1'b0, m2_rlast});
             m2_rready = 1'b1;
@@ -882,7 +1127,7 @@ module axi_interconnect_cov_tb #(
             end
             @(posedge clk);
             @(negedge clk);
-            check64("M2 full-width write payload", data, t_wdata[DMEM_T]);
+
             m2_wvalid = 1'b0;
             cycles = 0;
             while (!m2_bvalid) begin
@@ -892,6 +1137,12 @@ module axi_interconnect_cov_tb #(
             end
             @(negedge clk);
             check2("M2 DTCM write response", 2'b00, m2_bresp);
+            check32("M2 native write ID", 32'ha5, {24'd0, m2_bid});
+            check64("M2 full-width write payload", data, t_last_wdata[DMEM_T]);
+            check32("M2 full-width write strobes", 32'hff, 32'(t_last_wstrb[DMEM_T]));
+            repeat (4) @(posedge clk);
+            @(negedge clk);
+            check32("M2 stalled write ID", 32'ha5, {24'd0, m2_bid});
             m2_bready = 1'b1;
             @(posedge clk);
             @(negedge clk);
@@ -1435,10 +1686,10 @@ module axi_interconnect_cov_tb #(
         m1_arqos = '0;
         m1_arvalid = 1'b0;
         m1_rready = 1'b0;
-        m2_awid = '0;
+        m2_awid = 8'ha5;
         m2_awaddr = '0;
         m2_awlen = '0;
-        m2_awsize = 3'b010;
+        m2_awsize = 3'b011;
         m2_awburst = 2'b01;
         m2_awlock = 1'b0;
         m2_awcache = '0;
@@ -1450,10 +1701,10 @@ module axi_interconnect_cov_tb #(
         m2_wlast = 1'b1;
         m2_wvalid = 1'b0;
         m2_bready = 1'b0;
-        m2_arid = '0;
+        m2_arid = 8'hd3;
         m2_araddr = '0;
         m2_arlen = '0;
-        m2_arsize = 3'b010;
+        m2_arsize = 3'b011;
         m2_arburst = 2'b01;
         m2_arlock = 1'b0;
         m2_arcache = '0;
@@ -1501,8 +1752,10 @@ module axi_interconnect_cov_tb #(
                 // CPU reaches the NPU control aperture through OM3, while the
                 // accelerator itself reaches DTCM through the independent M2
                 // AXI master.  Both are checked with real ready/valid stalls.
-                m1_read(NPU_BASE + 32'h0004, target_tag(NPU_T) ^
-                        (NPU_BASE + 32'h0004), 2'b00);
+                m1_arsize = 3'b011;
+                m1_read(NPU_BASE + 32'h0010, target_tag(NPU_T) ^
+                        (NPU_BASE + 32'h0010), 2'b00);
+                m1_arsize = 3'b010;
                 m2_read(DMEM_BASE + 32'h0040, target_tag(DMEM_T) ^
                         (DMEM_BASE + 32'h0040));
             end
@@ -1516,8 +1769,12 @@ module axi_interconnect_cov_tb #(
             m1_write(PLIC_BASE + 32'h0008, 32'h6666_0006, BUFFERED_CONFIG, 2'b10);
             t_error_write[PLIC_T] = 1'b0;
             if (ENABLE_NPU_AXI) begin
-                m1_write(NPU_BASE + 32'h0008, 32'h9999_0009, 1'b0, 2'b00);
-                m2_write(DMEM_BASE + 32'h0044, 64'ha2a2_0044_5a5a_0044);
+                m1_awsize = 3'b011;
+                m1_write(NPU_BASE + 32'h0008, 64'hc0de_9999_7654_0009, 1'b0, 2'b00);
+                check64("NPU control full-width write", 64'hc0de_9999_7654_0009, t_last_wdata[NPU_T]);
+                check32("NPU control full-width strobes", 32'hff, 32'(t_last_wstrb[NPU_T]));
+                m1_awsize = 3'b010;
+                m2_write(DMEM_BASE + 32'h0048, 64'ha2a2_0048_5a5a_0048);
             end
 
             m0_m1_imem_contention();
@@ -1560,6 +1817,10 @@ module axi_interconnect_cov_tb #(
             end
         end
 
+        if (ENABLE_NPU_AXI && !order_test_mode) begin
+            npu_read_burst_with_cpu_contention();
+            npu_write_bursts_with_cpu_contention();
+        end
         exercise_internal_hold_paths();
 
         if (fail_count != 0) begin
