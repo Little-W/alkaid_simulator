@@ -141,6 +141,11 @@ module dispatch #(
     input wire                        lsu_hot_cache_meta_fill_valid_i,
     input wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
                                       lsu_hot_cache_meta_fill_beat_i,
+    // A pre-handshake store notice only cancels a same-index lookup.  It is
+    // intentionally not a directory/data update event.
+    input wire                        lsu_hot_cache_meta_store_pending_valid_i,
+    input wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+                                      lsu_hot_cache_meta_store_pending_beat_i,
     input wire                        exu_mul_bypass_valid_i,
     input wire [`COMMIT_ID_WIDTH-1:0] exu_mul_bypass_commit_id_i,
     // HDU输出信号
@@ -1055,11 +1060,21 @@ module dispatch #(
             localparam int HOT_META_QUEUED_STORE_LANE = 1;
             localparam int HOT_META_SPLIT_STORE_LANE = 2;
             localparam int HOT_META_FILL_LANE = 3;
-            wire [HOT_META_LANES-1:0] meta_collision_valid = {
+            wire [HOT_META_LANES-1:0] meta_event_valid = {
                 lsu_hot_cache_meta_fill_valid_i,
                 lsu_hot_cache_meta_split_store_valid_i,
                 lsu_hot_cache_meta_queued_store_valid_i,
                 lsu_hot_cache_meta_live_store_valid_i
+            };
+            // Only the fill event and the pre-handshake store notice can
+            // cancel a pipe hot lookup.  Confirmed store events remain in
+            // meta_event_valid for directory/data updates, but no longer
+            // feed this timing-sensitive cancellation cone.
+            wire [HOT_META_LANES-1:0] meta_collision_valid = {
+                lsu_hot_cache_meta_fill_valid_i,
+                1'b0,
+                1'b0,
+                lsu_hot_cache_meta_store_pending_valid_i
             };
             // 性能配置在热缓存地址、标签或失效状态变化时生成一次紧凑写入请求，选择过程完全在发射模块内完成
             // 写入请求只携带热缓存索引、标签和有效状态，避免完整 LSU 地址参与待处理更新事件寄存器的更新
@@ -1073,7 +1088,7 @@ module dispatch #(
                 lsu_hot_cache_meta_fill_valid_i ?
                     lsu_hot_cache_meta_fill_beat_i :
                 {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
-            wire compact_meta_hot_valid = |meta_collision_valid;
+            wire compact_meta_hot_valid = |meta_event_valid;
             wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] meta_hot_beat =
                 ((PIPELINE_STAGES == 5) && ENABLE_BPU_ENHANCED) ?
                 compact_meta_hot_beat :
@@ -1106,7 +1121,7 @@ module dispatch #(
                     meta_hot_beat[
                         HOT_CACHE_OFFSET_BEAT_WIDTH-1:HOT_CACHE_INDEX_BITS];
                 assign meta_collision_idx[HOT_META_LIVE_STORE_LANE] =
-                    lsu_hot_cache_meta_live_store_beat_i[
+                    lsu_hot_cache_meta_store_pending_beat_i[
                         HOT_CACHE_INDEX_BITS-1:0];
                 assign meta_collision_idx[HOT_META_QUEUED_STORE_LANE] =
                     lsu_hot_cache_meta_queued_store_beat_i[

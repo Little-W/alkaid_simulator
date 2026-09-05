@@ -202,6 +202,9 @@ module exu_feature_tb;
     wire lsu_hot_cache_meta_fill_valid_o;
     wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
         lsu_hot_cache_meta_fill_beat_o;
+    wire lsu_hot_cache_meta_store_pending_valid_o;
+    wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+        lsu_hot_cache_meta_store_pending_beat_o;
     wire exu_op_ecall_o;
     wire exu_op_ebreak_o;
     wire exu_op_mret_o;
@@ -430,6 +433,8 @@ module exu_feature_tb;
         .lsu_hot_cache_meta_split_store_beat_o(),
         .lsu_hot_cache_meta_fill_valid_o(),
         .lsu_hot_cache_meta_fill_beat_o(),
+        .lsu_hot_cache_meta_store_pending_valid_o(),
+        .lsu_hot_cache_meta_store_pending_beat_o(),
         .reg_wdata_o(),
         .reg_we_o(),
         .reg_hot_we_o(),

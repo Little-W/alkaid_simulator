@@ -118,6 +118,12 @@ C_M_AXI_DATA_WIDTH/8
 )-1:0] lsu_hot_cache_meta_split_store_beat_o,
     output wire lsu_hot_cache_meta_fill_valid_o,
     output wire [`DTCM_ADDR_WIDTH-$clog2(C_M_AXI_DATA_WIDTH/8)-1:0] lsu_hot_cache_meta_fill_beat_o,
+    // This is an early, index-only cancellation notice for dispatch.  It
+    // never updates the hot-cache directory or data array: those remain
+    // qualified by the confirmed AXI AW handshake above.
+    output wire lsu_hot_cache_meta_store_pending_valid_o,
+    output wire [`DTCM_ADDR_WIDTH-$clog2(C_M_AXI_DATA_WIDTH/8)-1:0]
+        lsu_hot_cache_meta_store_pending_beat_o,
 
     // 寄存器写回接口
     output wire [ `REG_DATA_WIDTH-1:0] reg_wdata_o,
@@ -1215,6 +1221,18 @@ C_M_AXI_DATA_WIDTH/8
             wire hot_store_nonsplit_full = !store_split_word_first && nonsplit_store_mask_full;
             wire hot_store_nonsplit_any = nonsplit_store_mask_any;
 
+            // A store that is waiting behind an older same-word read cannot
+            // issue AW this cycle, but its index is already stable.  Export a
+            // narrow cancellation notice so dispatch cannot retain a stale
+            // same-index hot-read result while the real store event waits for
+            // its handshake.  This is deliberately separate from the cache
+            // mutation event: all data/tag changes still use write_addr_fire.
+            wire hot_store_collision_preflight =
+                write_req_valid && write_addr_allow && store_meta_cacheable &&
+                !(atomic_req || atomic_busy) &&
+                (effective_from_split_second ? hot_store_split_second :
+                                              hot_store_nonsplit_any);
+
             // 从已经寄存的地址和类别状态显式形成拆分第二路普通请求
             // 该请求覆盖活动、排队和拆分首段存储，其写回编号和掩码归约在窄选择前完成
             wire hot_store_split_second_req =
@@ -1349,6 +1367,9 @@ C_M_AXI_DATA_WIDTH/8
             assign lsu_hot_cache_meta_split_store_beat_o   = hot_meta_split_store_beat_raw;
             assign lsu_hot_cache_meta_fill_valid_o         = hot_meta_fill_valid_raw;
             assign lsu_hot_cache_meta_fill_beat_o          = hot_meta_fill_beat_raw;
+            assign lsu_hot_cache_meta_store_pending_valid_o =
+                hot_store_collision_preflight;
+            assign lsu_hot_cache_meta_store_pending_beat_o = store_meta_beat;
 
             always_ff @(posedge clk) begin
                 if (read_fifo_wr_en && !read_fifo_wr_ptr) begin
@@ -1432,6 +1453,9 @@ C_M_AXI_DATA_WIDTH/8
             assign lsu_hot_cache_meta_split_store_beat_o   = {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
             assign lsu_hot_cache_meta_fill_valid_o         = 1'b0;
             assign lsu_hot_cache_meta_fill_beat_o          = {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
+            assign lsu_hot_cache_meta_store_pending_valid_o = 1'b0;
+            assign lsu_hot_cache_meta_store_pending_beat_o =
+                {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
         end
     endgenerate
 

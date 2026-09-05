@@ -154,6 +154,8 @@ module dispatch_hot_cache_cov_tb;
         force dut.lsu_hot_cache_meta_split_store_beat_i = '0;
         force dut.lsu_hot_cache_meta_fill_valid_i = 1'b0;
         force dut.lsu_hot_cache_meta_fill_beat_i = '0;
+        force dut.lsu_hot_cache_meta_store_pending_valid_i = 1'b0;
+        force dut.lsu_hot_cache_meta_store_pending_beat_i = '0;
         @(posedge clk);
         @(negedge clk);
         force dut.lsu_hot_cache_meta_live_store_valid_i = 1'b0;
@@ -181,6 +183,10 @@ module dispatch_hot_cache_cov_tb;
         force dut.issue_from_wait = 1'b0;
         force dut.dispatch_pipe_stall_flag = '0;
         force dut.lsu_hot_cache_meta_live_store_valid_i = 1'b1;
+        // This cancellation input is intentionally independent of the
+        // confirmed directory-write event above.
+        force dut.lsu_hot_cache_meta_store_pending_valid_i = 1'b1;
+        force dut.lsu_hot_cache_meta_store_pending_beat_i = 14'h0010;
         #1;
 
         check32("dispatch hot I immediate", 32'hffff_fffc,
@@ -215,6 +221,7 @@ module dispatch_hot_cache_cov_tb;
         @(negedge clk);
         force dut.inst_i = 32'hffd0_a003;
         force dut.dec_imm_i = 32'hffff_fffd;
+        force dut.lsu_hot_cache_meta_store_pending_valid_i = 1'b0;
         #1;
         check32("dispatch hot unaligned I immediate", 32'hffff_fffd,
                 dut.gen_dispatch_lsu_hot_cache.gen_commit_hot_lookup[7]

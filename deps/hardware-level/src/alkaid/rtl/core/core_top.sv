@@ -317,6 +317,9 @@ module core_top #(
     wire exu_lsu_hot_cache_meta_fill_valid_o;
     wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
         exu_lsu_hot_cache_meta_fill_beat_o;
+    wire exu_lsu_hot_cache_meta_store_pending_valid_o;
+    wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+        exu_lsu_hot_cache_meta_store_pending_beat_o;
 
     // wbu输出信号
     wire [`REG_DATA_WIDTH-1:0] wbu_reg_wdata_o;
@@ -955,6 +958,10 @@ module core_top #(
             (exu_lsu_hot_cache_meta_fill_valid_o),
         .lsu_hot_cache_meta_fill_beat_i
             (exu_lsu_hot_cache_meta_fill_beat_o),
+        .lsu_hot_cache_meta_store_pending_valid_i
+            (exu_lsu_hot_cache_meta_store_pending_valid_o),
+        .lsu_hot_cache_meta_store_pending_beat_i
+            (exu_lsu_hot_cache_meta_store_pending_beat_o),
         .exu_mul_bypass_valid_i(
             (PIPELINE_STAGES == 3) ? 1'b0 :
             exu_mul_bypass_valid_o),
@@ -1284,6 +1291,10 @@ module core_top #(
             (exu_lsu_hot_cache_meta_fill_valid_o),
         .lsu_hot_cache_meta_fill_beat_o
             (exu_lsu_hot_cache_meta_fill_beat_o),
+        .lsu_hot_cache_meta_store_pending_valid_o
+            (exu_lsu_hot_cache_meta_store_pending_valid_o),
+        .lsu_hot_cache_meta_store_pending_beat_o
+            (exu_lsu_hot_cache_meta_store_pending_beat_o),
         .alu_bypass_bank_o(exu_alu_bypass_bank_o),
         .mul_bypass_valid_o(exu_mul_bypass_valid_o),
         .mul_bypass_commit_id_o(exu_mul_bypass_commit_id_o),
