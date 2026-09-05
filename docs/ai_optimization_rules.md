@@ -31,6 +31,7 @@
 - RV32IM 性能底线不能套用 C/A 的放宽标准。`ENABLE_C=0 ENABLE_A=0` 的 RV32IM、以及 RV32IM 下通过宏打开的独立功能候选，都必须保持 CoreMark `293.703007`；此前 `289`/`290` 级性能余量只适用于 C/A 面积时序收敛阶段，不能用来接受 RV32IM baseline 或 RV32IM macro-on 回归。
 - RV64 专属优化必须用宏定义或 generate 块隔离结构本身，保证 RV32 elaboration 中不会出现新增寄存器、mux、控制扇入或探测逻辑；不能只依赖 `IS_RV64 ? value : 0` 让综合器“应该会优化掉”。任何 RV64-only RTL 修改都要单独记录 RV32 CoreMark 与 smoke 结果，证明 RV32 基线未漂移。
 - RV64 P5 PERF 的 cache+ping-pong 性能红线：`XLEN=64`、`PIPELINE_STAGES=5`、100 MHz、`Zba/Zbb/Zbs/Zbc=1`、`C/A=0`、非对齐访问、LSU hot cache `64x1`、CSR read predecode、I$ `2048x2`/D$ `4096x2`（D$ prefetch=1、outstanding=4）、AXI master/slave ping-pong 均为 1 级、enhanced BPU+4x128 TAGE。基线为 `317.839707 Iterations/Sec`（`3.17839707 Iterations/MHz`）、分支预测准确率 `91.8729%`、CRC `e714/1fd7/8e3a/e714`。后续影响该配置的 RTL 必须保持 CRC 正确且不得低于该分数；`04857136` 与 `ab2beb36` 的 RTL tree 相同，前者的实测结果可作为后者的代码基线。
+- RV64 P5 PERF 上述性能红线的机器可读配置、真实 UART 摘录和复测方法保存在 [`verif/baselines/`](../verif/baselines/README.md)。使用 `python3 scripts/coremark_rv64_cache_gate.py` 检查；只认程序原始 `Iterations/Sec`，不认测试台 `COREMARK_CYCLE_ESTIMATE`。这是 1 轮、未满 10 秒的仿真回归基线，不是正式合格的 CoreMark 成绩。每次接受性能提升时必须上调已保存的分数底线，禁止用时序收益抵消退分、下调门槛或以不同配置替换基线。
 - probe、性能计数器、debug FIFO、PC history 和临时观测信号只能放在 testbench/bind 模块中，禁止插入可综合 RTL。已确认无用的 RTL 观测变量要直接删除，不能用 `ifndef SYNTHESIS` 暂时包住后留在设计里。
 - 时序通过之后再做面积优化。当前版本发现新的 Vivado implementation 控制回路长路径，阶段已切回 timing-first；面积优化和性能补偿只能在不恶化 post-route timing 的前提下继续。
 - 面积优化的首要方向是结构复用和无用逻辑精简，例如 ALU/BRU/AGU 加法器复用、控制路径去冗余、FIFO/表项合理缩减。

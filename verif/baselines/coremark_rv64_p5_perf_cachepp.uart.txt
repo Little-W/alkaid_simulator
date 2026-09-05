@@ -1,0 +1,20 @@
+TIMED_BRANCH_SNAPSHOT: total=54115 cond=51236 pred=21124 rollback=1650 false_pos=1650 false_neg=2514 miss=4164 correct=47072 accuracy=91.8729%
+[INFO] Benchmark finished. Processing results...
+2K performance run parameters for coremark.
+CoreMark Size    : 666
+Total ticks      : 314855
+Total time (secs): 0.003146
+Iterations/Sec   : 317.839707
+ERROR! Must execute for at least 10 secs for a valid result!
+Iterations       : 1
+Compiler version : GCC16.1.0
+Compiler flags   : -O3  -ffunction-sections -fdata-sections -fno-common -funroll-loops -finline-functions --param max-inline-insns-auto=20 -falign-functions=4 -falign-jumps=4 -falign-loops=4 -fno-strict-aliasing -frename-registers
+Memory location  : STATIC
+seedcrc          : 0xe9f5
+[INFO] Outputting CRC and results. Please check below...
+[0]crclist       : 0xe714
+[0]crcmatrix     : 0x1fd7
+[0]crcstate      : 0x8e3a
+[0]crcfinal      : 0xe714
+Errors detected
+[INFO] Program finished. You may now check all results above.
