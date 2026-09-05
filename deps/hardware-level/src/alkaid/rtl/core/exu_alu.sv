@@ -240,10 +240,22 @@ module exu_alu #(
     wire        compare_lt_unsigned;
     generate
         if (`REG_DATA_WIDTH == 64) begin : gen_rv64_compare
-            wire [`REG_DATA_WIDTH:0] compare_sub_res =
-                {1'b0, alu_op1} + {1'b0, ~mux_op2} + {{`REG_DATA_WIDTH{1'b0}}, 1'b1};
-            assign compare_lt_signed = signs_differ ? op1_sign : compare_sub_res[`REG_DATA_WIDTH-1];
-            assign compare_lt_unsigned = ~compare_sub_res[`REG_DATA_WIDTH];
+            // RV64 只需判断高半字是否已经决定大小；高半字相等时才采用低半字。
+            // 两个 32 位借位链代替原先单条 65 位链，保持 SLT/SLTU 以及 MIN/MAX 的
+            // 数值语义不变，同时缩短低位操作数到比较结果的最长进位路径。
+            wire [32:0] compare_sub_hi =
+                {1'b0, alu_op1[63:32]} + {1'b0, ~mux_op2[63:32]} + 33'd1;
+            wire [32:0] compare_sub_lo =
+                {1'b0, alu_op1[31:0]} + {1'b0, ~mux_op2[31:0]} + 33'd1;
+            wire compare_hi_eq = ~|(alu_op1[63:32] ^ mux_op2[63:32]);
+            wire compare_hi_lt_unsigned = ~compare_sub_hi[32];
+            wire compare_lo_lt_unsigned = ~compare_sub_lo[32];
+            wire compare_rv64_lt_unsigned =
+                compare_hi_lt_unsigned |
+                (compare_hi_eq & compare_lo_lt_unsigned);
+
+            assign compare_lt_signed = signs_differ ? op1_sign : compare_rv64_lt_unsigned;
+            assign compare_lt_unsigned = compare_rv64_lt_unsigned;
         end else begin : gen_rv32_compare
             assign compare_lt_signed = signs_differ ? op1_sign : adder_res[`REG_DATA_WIDTH-1];
             assign compare_lt_unsigned = ~adder_res[`REG_DATA_WIDTH];
