@@ -4,7 +4,8 @@
 // 模型独立接受 AW 和 W 握手，并保持响应直至主设备接受
 module axi_lite_cov_responder #(
     parameter int ADDR_WIDTH = 32,
-    parameter logic [31:0] DATA_TAG = 32'hc000_0000
+    parameter int DATA_WIDTH = 32,
+    parameter logic [DATA_WIDTH-1:0] DATA_TAG = 32'hc000_0000
 ) (
     input  wire                  clk,
     input  wire                  rst_n,
@@ -12,8 +13,8 @@ module axi_lite_cov_responder #(
     input  wire [2:0]            S_AXI_AWPROT,
     input  wire                  S_AXI_AWVALID,
     output wire                  S_AXI_AWREADY,
-    input  wire [31:0]           S_AXI_WDATA,
-    input  wire [3:0]            S_AXI_WSTRB,
+    input  wire [DATA_WIDTH-1:0] S_AXI_WDATA,
+    input  wire [(DATA_WIDTH/8)-1:0] S_AXI_WSTRB,
     input  wire                  S_AXI_WVALID,
     output wire                  S_AXI_WREADY,
     output logic [1:0]           S_AXI_BRESP,
@@ -23,7 +24,7 @@ module axi_lite_cov_responder #(
     input  wire [2:0]            S_AXI_ARPROT,
     input  wire                  S_AXI_ARVALID,
     output wire                  S_AXI_ARREADY,
-    output logic [31:0]          S_AXI_RDATA,
+    output logic [DATA_WIDTH-1:0] S_AXI_RDATA,
     output logic [1:0]           S_AXI_RRESP,
     output logic                 S_AXI_RVALID,
     input  wire                  S_AXI_RREADY,
@@ -90,7 +91,11 @@ endmodule
 
 // 本测试平台直接检查全部可选 AXI-Lite 输入模块的协议行为
 // 互连测试使用片上系统中的相同模块，本顶层额外检查旁路配置和缓存内部行为
-module axi_buffer_cache_cov_tb;
+module axi_buffer_cache_cov_tb #(
+    // The default keeps the established 32-bit directed coverage unchanged.
+    // The RV64 case enables a second cache with a 64-bit master-facing bus.
+    parameter bit ENABLE_RV64_CACHE = 1'b0
+);
     logic clk;
     logic rst_n;
     int pass_count;
@@ -121,6 +126,19 @@ module axi_buffer_cache_cov_tb;
         end else begin
             fail_count++;
             $error("%s expected=%08x actual=%08x", label, expected, actual);
+        end
+    endtask
+
+    task automatic check64(
+        input string label,
+        input logic [63:0] expected,
+        input logic [63:0] actual
+    );
+        if (actual === expected) begin
+            pass_count++;
+        end else begin
+            fail_count++;
+            $error("%s expected=%016x actual=%016x", label, expected, actual);
         end
     endtask
 
@@ -666,6 +684,213 @@ module axi_buffer_cache_cov_tb;
         end
     endtask
 
+    // RV64 DCache coverage: the actual cache boundary is 64 bits wide and
+    // high physical addresses must survive both the miss path and a warm hit.
+    logic [63:0] rv64_dc_s_awaddr;
+    logic [2:0] rv64_dc_s_awprot;
+    logic rv64_dc_s_awvalid;
+    wire rv64_dc_s_awready;
+    logic [63:0] rv64_dc_s_wdata;
+    logic [7:0] rv64_dc_s_wstrb;
+    logic rv64_dc_s_wvalid;
+    wire rv64_dc_s_wready;
+    wire [1:0] rv64_dc_s_bresp;
+    wire rv64_dc_s_bvalid;
+    logic rv64_dc_s_bready;
+    logic [63:0] rv64_dc_s_araddr;
+    logic [2:0] rv64_dc_s_arprot;
+    logic rv64_dc_s_arvalid;
+    wire rv64_dc_s_arready;
+    wire [63:0] rv64_dc_s_rdata;
+    wire [1:0] rv64_dc_s_rresp;
+    wire rv64_dc_s_rvalid;
+    logic rv64_dc_s_rready;
+    wire [63:0] rv64_dc_m_awaddr;
+    wire [2:0] rv64_dc_m_awprot;
+    wire rv64_dc_m_awvalid;
+    wire rv64_dc_m_awready;
+    wire [63:0] rv64_dc_m_wdata;
+    wire [7:0] rv64_dc_m_wstrb;
+    wire rv64_dc_m_wvalid;
+    wire rv64_dc_m_wready;
+    wire [1:0] rv64_dc_m_bresp;
+    wire rv64_dc_m_bvalid;
+    wire rv64_dc_m_bready;
+    wire [63:0] rv64_dc_m_araddr;
+    wire [2:0] rv64_dc_m_arprot;
+    wire rv64_dc_m_arvalid;
+    wire rv64_dc_m_arready;
+    wire [63:0] rv64_dc_m_rdata;
+    wire [1:0] rv64_dc_m_rresp;
+    wire rv64_dc_m_rvalid;
+    wire rv64_dc_m_rready;
+    logic rv64_dc_error_read;
+    logic rv64_dc_error_write;
+    wire [31:0] rv64_dc_ar_count;
+    wire [31:0] rv64_dc_aw_count;
+    wire [31:0] rv64_dc_w_count;
+
+    axi_lite_cache #(
+        .ENABLE_CACHE(1'b1), .READ_ONLY(1'b0), .CACHE_WAYS(2),
+        .CACHE_ENTRIES(4), .C_AXI_DATA_WIDTH(64), .C_AXI_ADDR_WIDTH(64),
+        .CACHE_ADDR_WIDTH(32), .CACHE_BASE_ADDR(64'h0000_0001_8000_0000)
+    ) u_rv64_dcache (
+        .clk, .rst_n, .invalidate_i(1'b0),
+        .S_AXI_AWADDR(rv64_dc_s_awaddr), .S_AXI_AWPROT(rv64_dc_s_awprot),
+        .S_AXI_AWVALID(rv64_dc_s_awvalid), .S_AXI_AWREADY(rv64_dc_s_awready),
+        .S_AXI_WDATA(rv64_dc_s_wdata), .S_AXI_WSTRB(rv64_dc_s_wstrb),
+        .S_AXI_WVALID(rv64_dc_s_wvalid), .S_AXI_WREADY(rv64_dc_s_wready),
+        .S_AXI_BRESP(rv64_dc_s_bresp), .S_AXI_BVALID(rv64_dc_s_bvalid),
+        .S_AXI_BREADY(rv64_dc_s_bready),
+        .S_AXI_ARADDR(rv64_dc_s_araddr), .S_AXI_ARPROT(rv64_dc_s_arprot),
+        .S_AXI_ARVALID(rv64_dc_s_arvalid), .S_AXI_ARREADY(rv64_dc_s_arready),
+        .S_AXI_RDATA(rv64_dc_s_rdata), .S_AXI_RRESP(rv64_dc_s_rresp),
+        .S_AXI_RVALID(rv64_dc_s_rvalid), .S_AXI_RREADY(rv64_dc_s_rready),
+        .M_AXI_AWADDR(rv64_dc_m_awaddr), .M_AXI_AWPROT(rv64_dc_m_awprot),
+        .M_AXI_AWVALID(rv64_dc_m_awvalid), .M_AXI_AWREADY(rv64_dc_m_awready),
+        .M_AXI_WDATA(rv64_dc_m_wdata), .M_AXI_WSTRB(rv64_dc_m_wstrb),
+        .M_AXI_WVALID(rv64_dc_m_wvalid), .M_AXI_WREADY(rv64_dc_m_wready),
+        .M_AXI_BRESP(rv64_dc_m_bresp), .M_AXI_BVALID(rv64_dc_m_bvalid),
+        .M_AXI_BREADY(rv64_dc_m_bready),
+        .M_AXI_ARADDR(rv64_dc_m_araddr), .M_AXI_ARPROT(rv64_dc_m_arprot),
+        .M_AXI_ARVALID(rv64_dc_m_arvalid), .M_AXI_ARREADY(rv64_dc_m_arready),
+        .M_AXI_RDATA(rv64_dc_m_rdata), .M_AXI_RRESP(rv64_dc_m_rresp),
+        .M_AXI_RVALID(rv64_dc_m_rvalid), .M_AXI_RREADY(rv64_dc_m_rready)
+    );
+
+    axi_lite_cov_responder #(
+        .ADDR_WIDTH(64), .DATA_WIDTH(64),
+        .DATA_TAG(64'hc100_0000_0000_0000)
+    ) u_rv64_dc_target (
+        .clk, .rst_n,
+        .S_AXI_AWADDR(rv64_dc_m_awaddr), .S_AXI_AWPROT(rv64_dc_m_awprot),
+        .S_AXI_AWVALID(rv64_dc_m_awvalid), .S_AXI_AWREADY(rv64_dc_m_awready),
+        .S_AXI_WDATA(rv64_dc_m_wdata), .S_AXI_WSTRB(rv64_dc_m_wstrb),
+        .S_AXI_WVALID(rv64_dc_m_wvalid), .S_AXI_WREADY(rv64_dc_m_wready),
+        .S_AXI_BRESP(rv64_dc_m_bresp), .S_AXI_BVALID(rv64_dc_m_bvalid),
+        .S_AXI_BREADY(rv64_dc_m_bready),
+        .S_AXI_ARADDR(rv64_dc_m_araddr), .S_AXI_ARPROT(rv64_dc_m_arprot),
+        .S_AXI_ARVALID(rv64_dc_m_arvalid), .S_AXI_ARREADY(rv64_dc_m_arready),
+        .S_AXI_RDATA(rv64_dc_m_rdata), .S_AXI_RRESP(rv64_dc_m_rresp),
+        .S_AXI_RVALID(rv64_dc_m_rvalid), .S_AXI_RREADY(rv64_dc_m_rready),
+        .error_read_i(rv64_dc_error_read),
+        .error_write_i(rv64_dc_error_write),
+        .ar_count_o(rv64_dc_ar_count), .aw_count_o(rv64_dc_aw_count),
+        .w_count_o(rv64_dc_w_count)
+    );
+
+    task automatic rv64_dc_read(
+        input logic [63:0] addr,
+        input logic [63:0] expected_data
+    );
+        int cycles;
+        begin
+            @(negedge clk);
+            rv64_dc_s_araddr = addr;
+            rv64_dc_s_arvalid = 1'b1;
+            cycles = 0;
+            while (!rv64_dc_s_arready) begin
+                @(posedge clk);
+                cycles++;
+                if (cycles > 30) $fatal(1, "timeout waiting for RV64 DCache AR");
+            end
+            @(posedge clk);
+            @(negedge clk);
+            rv64_dc_s_arvalid = 1'b0;
+            cycles = 0;
+            while (!rv64_dc_s_rvalid) begin
+                @(posedge clk);
+                cycles++;
+                if (cycles > 50) $fatal(1, "timeout waiting for RV64 DCache R");
+            end
+            check64("RV64 DCache read data", expected_data, rv64_dc_s_rdata);
+            check32("RV64 DCache read response", 32'h0000_0000,
+                    {30'h0, rv64_dc_s_rresp});
+            @(negedge clk);
+            rv64_dc_s_rready = 1'b1;
+            @(posedge clk);
+            @(negedge clk);
+            rv64_dc_s_rready = 1'b0;
+        end
+    endtask
+
+    task automatic rv64_dc_warm_hit_one_cycle(
+        input logic [63:0] addr,
+        input logic [63:0] expected_data
+    );
+        begin
+            @(negedge clk);
+            rv64_dc_s_araddr = addr;
+            rv64_dc_s_arvalid = 1'b1;
+            rv64_dc_s_rready = 1'b1;
+            #1;
+            check_bit("RV64 DCache warm hit ARREADY", 1'b1,
+                      rv64_dc_s_arready);
+            check_bit("RV64 DCache warm hit does not forward AR", 1'b0,
+                      rv64_dc_m_arvalid);
+            @(posedge clk);
+            @(negedge clk);
+            rv64_dc_s_arvalid = 1'b0;
+            rv64_dc_s_rready = 1'b0;
+            #1;
+            check_bit("RV64 DCache warm response arrives in one cycle", 1'b1,
+                      rv64_dc_s_rvalid);
+            check64("RV64 DCache one-cycle warm response data", expected_data,
+                    rv64_dc_s_rdata);
+            rv64_dc_s_rready = 1'b1;
+            @(posedge clk);
+            @(negedge clk);
+            rv64_dc_s_rready = 1'b0;
+        end
+    endtask
+
+    task automatic rv64_dc_write(
+        input logic [63:0] addr,
+        input logic [63:0] data,
+        input logic [7:0] strb
+    );
+        int cycles;
+        begin
+            @(negedge clk);
+            rv64_dc_s_awaddr = addr;
+            rv64_dc_s_awvalid = 1'b1;
+            cycles = 0;
+            while (!rv64_dc_s_awready) begin
+                @(posedge clk);
+                cycles++;
+                if (cycles > 30) $fatal(1, "timeout waiting for RV64 DCache AW");
+            end
+            @(posedge clk);
+            @(negedge clk);
+            rv64_dc_s_awvalid = 1'b0;
+            rv64_dc_s_wdata = data;
+            rv64_dc_s_wstrb = strb;
+            rv64_dc_s_wvalid = 1'b1;
+            cycles = 0;
+            while (!rv64_dc_s_wready) begin
+                @(posedge clk);
+                cycles++;
+                if (cycles > 30) $fatal(1, "timeout waiting for RV64 DCache W");
+            end
+            @(posedge clk);
+            @(negedge clk);
+            rv64_dc_s_wvalid = 1'b0;
+            cycles = 0;
+            while (!rv64_dc_s_bvalid) begin
+                @(posedge clk);
+                cycles++;
+                if (cycles > 50) $fatal(1, "timeout waiting for RV64 DCache B");
+            end
+            check32("RV64 DCache write response", 32'h0000_0000,
+                    {30'h0, rv64_dc_s_bresp});
+            @(negedge clk);
+            rv64_dc_s_bready = 1'b1;
+            @(posedge clk);
+            @(negedge clk);
+            rv64_dc_s_bready = 1'b0;
+        end
+    endtask
+
     // 只读入口缓存单独覆盖 READ_ONLY 分支的 AR/R 行为
     logic ic_invalidate;
     logic [15:0] ic_s_awaddr;
@@ -1078,6 +1303,19 @@ module axi_buffer_cache_cov_tb;
         dc_s_rready = 1'b0;
         dc_error_read = 1'b0;
         dc_error_write = 1'b0;
+        rv64_dc_s_awaddr = '0;
+        rv64_dc_s_awprot = '0;
+        rv64_dc_s_awvalid = 1'b0;
+        rv64_dc_s_wdata = '0;
+        rv64_dc_s_wstrb = '0;
+        rv64_dc_s_wvalid = 1'b0;
+        rv64_dc_s_bready = 1'b0;
+        rv64_dc_s_araddr = '0;
+        rv64_dc_s_arprot = '0;
+        rv64_dc_s_arvalid = 1'b0;
+        rv64_dc_s_rready = 1'b0;
+        rv64_dc_error_read = 1'b0;
+        rv64_dc_error_write = 1'b0;
         ic_invalidate = 1'b0;
         ic_s_awaddr = '0;
         ic_s_awprot = '0;
@@ -1182,6 +1420,29 @@ module axi_buffer_cache_cov_tb;
         dc_warm_hit_one_cycle(16'h8014, 32'hc100_8014);
         dc_read(16'h800c, 32'hc100_800c, 2'b00);
         check32("dcache true-LRU replacement", 32'd9, dc_ar_count);
+
+        if (ENABLE_RV64_CACHE) begin
+            // 0x1_8000_0018 is above 4 GiB.  The returned high dword proves
+            // that neither address nor 64-bit cache data is silently narrowed.
+            rv64_dc_read(64'h0000_0001_8000_0018,
+                         64'hc100_0001_8000_0018);
+            check32("RV64 DCache first high-address miss", 32'd1,
+                    rv64_dc_ar_count);
+            rv64_dc_warm_hit_one_cycle(64'h0000_0001_8000_0018,
+                                       64'hc100_0001_8000_0018);
+            check32("RV64 DCache warm hit has no downstream read", 32'd1,
+                    rv64_dc_ar_count);
+            // Update only the upper four byte lanes, then verify that the
+            // full 64-bit cached value preserves the untouched low half.
+            rv64_dc_write(64'h0000_0001_8000_0018,
+                          64'hdead_beef_cafe_1234, 8'hf0);
+            check32("RV64 DCache write-through count", 32'd1,
+                    rv64_dc_aw_count);
+            rv64_dc_warm_hit_one_cycle(64'h0000_0001_8000_0018,
+                                       64'hdead_beef_8000_0018);
+            check32("RV64 DCache write keeps warm line", 32'd1,
+                    rv64_dc_ar_count);
+        end
 
         // 首次可缓存请求未命中并填充 ICache，随后检查热命中严格在下一周期返回
         // R 通道 stall 时，命中响应数据和有效状态维持不变
