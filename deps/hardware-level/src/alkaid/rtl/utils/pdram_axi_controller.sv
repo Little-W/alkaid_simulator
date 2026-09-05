@@ -178,7 +178,13 @@ module pdram_axi_controller #(
                     // avoids an unregistered DSP48 on the address path.
                     wrap_bytes = ({{(C_S_AXI_ADDR_WIDTH-8){1'b0}}, len} + 1'b1) << size;
                     wrap_base = start & ~(wrap_bytes - 1'b1);
-                    burst_next_addr = (candidate >= (wrap_base + wrap_bytes)) ?
+                    // A WRAP burst advances one aligned beat at a time, so
+                    // the candidate leaves its window exactly when its
+                    // window mask no longer equals the saved base.  This is
+                    // equivalent to the former candidate >= base + span
+                    // test, but avoids rebuilding the span-end adder and
+                    // wide magnitude comparator on every descriptor update.
+                    burst_next_addr = ((candidate & ~(wrap_bytes - 1'b1)) != wrap_base) ?
                                       wrap_base : candidate;
                 end
                 default: burst_next_addr = candidate;
