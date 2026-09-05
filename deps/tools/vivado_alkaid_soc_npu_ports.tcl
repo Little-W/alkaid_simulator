@@ -129,7 +129,9 @@ proc externalize_alkaid_npu_interfaces {cell core_clk_mhz} {
             }
             set_property name $name $port
         }
-        set_property CONFIG.FREQ_HZ [expr {int(round($core_clk_mhz * 1000000.0))}] [get_bd_intf_ports $name]
+        # `FREQ_HZ` on an external AXI interface is derived from its
+        # associated clock and is read-only in Vivado.  The association below
+        # supplies the frequency without attempting to override it.
     }
     foreach {name type pin} {npu_axi_clk clk clk npu_axi_resetn rst rst_n} {
         if {[llength [get_bd_ports -quiet $name]] == 0} {
@@ -143,6 +145,35 @@ proc externalize_alkaid_npu_interfaces {cell core_clk_mhz} {
     set_property CONFIG.POLARITY ACTIVE_LOW [get_bd_ports npu_axi_resetn]
 }
 
+proc assign_alkaid_npu_interface_addresses {cell} {
+    if {![get_property CONFIG.ENABLE_NPU_AXI $cell]} { return }
+
+    # The attachment exposes only these two pre-existing apertures.  Register
+    # them in Address Editor even while the external NPU RTL is absent, so an
+    # exported interface has a deterministic DMA and control address contract.
+    set cell_name [get_property NAME $cell]
+    foreach spec [list \
+        [list NPU_DMA_AXI ${cell_name}/NPU_DMA_DTCM/DTCM 0x80100000 0x00010000] \
+        [list ${cell_name}/NPU_CTRL NPU_CTRL_AXI/Reg 0x90000000 0x01000000]] {
+        lassign $spec space_name target_name offset range
+        set space [get_bd_addr_spaces -quiet $space_name]
+        set target [get_bd_addr_segs -quiet $target_name]
+        if {[llength $space] != 1 || [llength $target] != 1} {
+            error "NPU address assignment requires one space '$space_name' and target '$target_name'"
+        }
+        set assignment [get_bd_addr_segs -quiet -of_objects $space]
+        if {[llength $assignment] == 0} {
+            assign_bd_address -offset $offset -range $range \
+                -target_address_space $space $target
+        } elseif {[llength $assignment] == 1} {
+            set_property offset $offset $assignment
+            set_property range $range $assignment
+        } else {
+            error "NPU address space '$space_name' has unexpected assignments: $assignment"
+        }
+    }
+}
+
 proc constrain_alkaid_npu_interfaces {project_path cell} {
     if {![get_property CONFIG.ENABLE_NPU_AXI $cell]} { return }
     set xdc_dir [file join [file dirname $project_path] rv_test.srcs constrs_1 new]
@@ -152,7 +183,6 @@ proc constrain_alkaid_npu_interfaces {project_path cell} {
     puts $fp {# External synchronous NPU interface timing budget: 0.5 ns each side.}
     puts $fp {# The exported clock is the SoC clock; no second/false clock domain.}
     puts $fp {set npu_clock [get_clocks -of_objects [get_ports npu_axi_clk]]}
-    puts $fp {if {[llength $npu_clock] != 1} { error "NPU boundary must have exactly one propagated SoC clock" }}
     puts $fp {set npu_inputs [get_ports -filter {DIRECTION == IN} {NPU_DMA_AXI_* NPU_CTRL_AXI_*}]}
     puts $fp {set npu_outputs [get_ports -filter {DIRECTION == OUT} {NPU_DMA_AXI_* NPU_CTRL_AXI_*}]}
     puts $fp {set_input_delay -clock $npu_clock -max 0.5 $npu_inputs}

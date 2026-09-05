@@ -4089,6 +4089,7 @@ refresh_alkaid_soc_cell_ports_if_needed
 configure_alkaid_feature_parameters
 configure_alkaid_profile_clock
 externalize_alkaid_npu_interfaces [lindex [get_bd_cells -hier -filter {VLNV =~ *:alkaid_soc:*}] 0] [require_clock_wizard_output_frequency]
+assign_alkaid_npu_interface_addresses [lindex [get_bd_cells -hier -filter {VLNV =~ *:alkaid_soc:*}] 0]
 constrain_alkaid_npu_interfaces $project_path [lindex [get_bd_cells -hier -filter {VLNV =~ *:alkaid_soc:*}] 0]
 validate_bd_design
 save_bd_design
