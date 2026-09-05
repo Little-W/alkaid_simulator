@@ -29,7 +29,11 @@ module axi_interconnect_cov_tb #(
     localparam logic [C_AXI_ADDR_WIDTH-1:0] APB_BASE   = `APB_BASE_ADDR;
     localparam logic [C_AXI_ADDR_WIDTH-1:0] CLINT_BASE = `CLINT_BASE_ADDR;
     localparam logic [C_AXI_ADDR_WIDTH-1:0] PLIC_BASE  = `PLIC_BASE_ADDR;
-    localparam logic [C_AXI_ADDR_WIDTH-1:0] NPU_BASE   = 32'h9000_0000;
+    // In the NPU variant, place OM3 above 4 GiB.  A successful access proves
+    // that the RV64 physical-address high half reaches the decoder rather
+    // than being silently truncated to the legacy 32-bit map.
+    localparam logic [C_AXI_ADDR_WIDTH-1:0] NPU_BASE = ENABLE_NPU_AXI ?
+        64'h0000_0001_9000_0000 : 32'h9000_0000;
 
     logic clk;
     logic rst_n;
@@ -641,7 +645,7 @@ module axi_interconnect_cov_tb #(
     );
 
     task automatic m0_read(
-        input logic [31:0] addr,
+        input logic [C_AXI_ADDR_WIDTH-1:0] addr,
         input logic [31:0] expected_data,
         input logic [1:0] expected_resp
     );
@@ -679,7 +683,7 @@ module axi_interconnect_cov_tb #(
     endtask
 
     task automatic m1_read(
-        input logic [31:0] addr,
+        input logic [C_AXI_ADDR_WIDTH-1:0] addr,
         input logic [31:0] expected_data,
         input logic [1:0] expected_resp
     );
@@ -716,7 +720,7 @@ module axi_interconnect_cov_tb #(
         end
     endtask
 
-    task automatic m0_issue(input logic [31:0] addr);
+    task automatic m0_issue(input logic [C_AXI_ADDR_WIDTH-1:0] addr);
         int cycles;
         begin
             @(negedge clk);
@@ -754,7 +758,7 @@ module axi_interconnect_cov_tb #(
     endtask
 
     task automatic m1_write(
-        input logic [31:0] addr,
+        input logic [C_AXI_ADDR_WIDTH-1:0] addr,
         input logic [31:0] data,
         input logic w_first,
         input logic [1:0] expected_resp
@@ -895,7 +899,7 @@ module axi_interconnect_cov_tb #(
         end
     endtask
 
-    task automatic m1_issue_read(input logic [31:0] addr);
+    task automatic m1_issue_read(input logic [C_AXI_ADDR_WIDTH-1:0] addr);
         int cycles;
         begin
             @(negedge clk);
@@ -932,7 +936,7 @@ module axi_interconnect_cov_tb #(
     endtask
 
     task automatic m1_issue_write(
-        input logic [31:0] addr,
+        input logic [C_AXI_ADDR_WIDTH-1:0] addr,
         input logic [31:0] data
     );
         int cycles;
@@ -983,7 +987,7 @@ module axi_interconnect_cov_tb #(
         end
     endtask
 
-    task automatic m1_issue_aw_only(input logic [31:0] addr);
+    task automatic m1_issue_aw_only(input logic [C_AXI_ADDR_WIDTH-1:0] addr);
         int cycles;
         begin
             @(negedge clk);
