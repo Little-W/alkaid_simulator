@@ -121,8 +121,15 @@ module pdram_axi_controller #(
 
     reg [C_S_AXI_ID_WIDTH-1:0]   r_id       [0:OUTSTANDING_DEPTH-1];
     reg [C_S_AXI_ADDR_WIDTH-1:0] r_addr     [0:OUTSTANDING_DEPTH-1];
+    // Precompute the descriptor successor at allocation/advance time.  The
+    // response path then selects only registered local state instead of
+    // rebuilding burst address arithmetic while releasing the RAM response.
+    reg [C_S_AXI_ADDR_WIDTH-1:0] r_next_addr[0:OUTSTANDING_DEPTH-1];
     reg [C_S_AXI_ADDR_WIDTH-1:0] r_start    [0:OUTSTANDING_DEPTH-1];
     reg [7:0]                    r_left     [0:OUTSTANDING_DEPTH-1];
+    // This flag belongs to the live read descriptor; unallocated slots are
+    // hidden by r_count, so its payload does not need reset initialization.
+    reg [OUTSTANDING_DEPTH-1:0]   r_last_q;
     reg [7:0]                    r_len      [0:OUTSTANDING_DEPTH-1];
     reg [2:0]                    r_size     [0:OUTSTANDING_DEPTH-1];
     reg [1:0]                    r_burst    [0:OUTSTANDING_DEPTH-1];
@@ -277,8 +284,12 @@ module pdram_axi_controller #(
             if (ar_fire) begin
                 r_id[r_wr_ptr] <= S_AXI_ARID;
                 r_addr[r_wr_ptr] <= S_AXI_ARADDR;
+                r_next_addr[r_wr_ptr] <= burst_next_addr(
+                    S_AXI_ARADDR, S_AXI_ARADDR, S_AXI_ARLEN,
+                    S_AXI_ARSIZE, S_AXI_ARBURST);
                 r_start[r_wr_ptr] <= S_AXI_ARADDR;
                 r_left[r_wr_ptr] <= S_AXI_ARLEN;
+                r_last_q[r_wr_ptr] <= (S_AXI_ARLEN == 0);
                 r_len[r_wr_ptr] <= S_AXI_ARLEN;
                 r_size[r_wr_ptr] <= S_AXI_ARSIZE;
                 r_burst[r_wr_ptr] <= S_AXI_ARBURST;
@@ -289,10 +300,12 @@ module pdram_axi_controller #(
                 if (r_response_last_q) begin
                     r_rd_ptr <= ptr_inc(r_rd_ptr);
                 end else begin
-                    r_addr[r_rd_ptr] <= burst_next_addr(
-                        r_addr[r_rd_ptr], r_start[r_rd_ptr], r_len[r_rd_ptr],
+                    r_addr[r_rd_ptr] <= r_next_addr[r_rd_ptr];
+                    r_next_addr[r_rd_ptr] <= burst_next_addr(
+                        r_next_addr[r_rd_ptr], r_start[r_rd_ptr], r_len[r_rd_ptr],
                         r_size[r_rd_ptr], r_burst[r_rd_ptr]);
                     r_left[r_rd_ptr] <= r_left[r_rd_ptr] - 1'b1;
+                    r_last_q[r_rd_ptr] <= (r_left[r_rd_ptr] == 8'd1);
                 end
             end
 
@@ -304,7 +317,7 @@ module pdram_axi_controller #(
             if (r_issue_pending_q) begin
                 r_response_data_q <= ram_rdata;
                 r_response_id_q <= r_id[r_rd_ptr];
-                r_response_last_q <= (r_left[r_rd_ptr] == 0);
+                r_response_last_q <= r_last_q[r_rd_ptr];
                 r_response_valid_q <= 1'b1;
                 r_issue_pending_q <= 1'b0;
             end else if (r_can_issue) begin
