@@ -121,14 +121,14 @@ module mul #(
             function automatic [31:0] low32_from_operands;
                 input [63:0] multiplicand;
                 input [63:0] multiplier;
-                logic [PART_WIDTH-1:0] p00;
-                logic [PART_WIDTH-1:0] p01;
-                logic [PART_WIDTH-1:0] p10;
+                logic [63:0] low_product;
                 begin
-                    p00 = multiplicand[15:0] * multiplier[15:0];
-                    p01 = multiplicand[15:0] * multiplier[31:16];
-                    p10 = multiplicand[31:16] * multiplier[15:0];
-                    low32_from_operands = low32_from_parts(p00, p01, p10);
+                    // MULW only observes the low 32 bits.  A direct 32x32
+                    // expression exposes that truncation to synthesis;
+                    // sign does not affect the product's low half, so this
+                    // is equivalent to the former three-partial-product sum.
+                    low_product = multiplicand[31:0] * multiplier[31:0];
+                    low32_from_operands = low_product[31:0];
                 end
             endfunction
 
