@@ -113,7 +113,20 @@ proc externalize_alkaid_npu_interfaces {cell core_clk_mhz} {
         set pin [get_bd_intf_pins -quiet ${cell}/${name}]
         if {[llength $pin] != 1} { error "Enabled NPU interface missing: ${cell}/${name}" }
         if {[llength [get_bd_intf_ports -quiet $name]] == 0} {
-            set port [make_bd_intf_pins_external $pin]
+            # Vivado returns a status value from make_bd_intf_pins_external,
+            # rather than the newly-created interface object.  Discover the
+            # single new object after the call before renaming it.
+            set old_ports [get_bd_intf_ports -quiet *]
+            make_bd_intf_pins_external $pin
+            set port {}
+            foreach candidate [get_bd_intf_ports -quiet *] {
+                if {[lsearch -exact $old_ports $candidate] < 0} {
+                    lappend port $candidate
+                }
+            }
+            if {[llength $port] != 1} {
+                error "Could not identify external NPU interface created for ${cell}/${name}: $port"
+            }
             set_property name $name $port
         }
         set_property CONFIG.FREQ_HZ [expr {int(round($core_clk_mhz * 1000000.0))}] [get_bd_intf_ports $name]
