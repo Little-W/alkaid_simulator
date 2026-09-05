@@ -244,7 +244,12 @@
 `endif
 
 `ifndef ALKAID_ADDR_WIDTH
-`define ALKAID_ADDR_WIDTH 32
+// The physical AXI address must be as wide as the architectural integer
+// address in the default configurations.  Keeping RV64 on a 32-bit fabric
+// silently discarded the high half of load/store and DMA addresses before
+// address decode.  Integrations that intentionally implement a narrower
+// physical-address space may still override ALKAID_ADDR_WIDTH explicitly.
+`define ALKAID_ADDR_WIDTH `XLEN
 `endif
 
 `define PC_RESET_ADDR `ALKAID_ADDR_WIDTH'h8000_0000

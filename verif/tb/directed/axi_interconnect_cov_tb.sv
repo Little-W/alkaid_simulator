@@ -17,14 +17,19 @@ module axi_interconnect_cov_tb #(
     localparam int CLINT_T = 4;
     localparam int PLIC_T  = 5;
     localparam int NPU_T   = 6;
+    // The NPU test uses the real 64-bit DMA/control data contract together
+    // with a 64-bit physical-address fabric.  Legacy M0/M1-only variants
+    // remain the compact RV32 configuration.
+    localparam int C_AXI_DATA_WIDTH = ENABLE_NPU_AXI ? 64 : 32;
+    localparam int C_AXI_ADDR_WIDTH = ENABLE_NPU_AXI ? 64 : 32;
 
-    localparam logic [31:0] IMEM_BASE  = `ITCM_BASE_ADDR;
-    localparam logic [31:0] DMEM_BASE  = `DTCM_BASE_ADDR;
-    localparam logic [31:0] DM_BASE    = `DM_BASE_ADDR;
-    localparam logic [31:0] APB_BASE   = `APB_BASE_ADDR;
-    localparam logic [31:0] CLINT_BASE = `CLINT_BASE_ADDR;
-    localparam logic [31:0] PLIC_BASE  = `PLIC_BASE_ADDR;
-    localparam logic [31:0] NPU_BASE   = 32'h9000_0000;
+    localparam logic [C_AXI_ADDR_WIDTH-1:0] IMEM_BASE  = `ITCM_BASE_ADDR;
+    localparam logic [C_AXI_ADDR_WIDTH-1:0] DMEM_BASE  = `DTCM_BASE_ADDR;
+    localparam logic [C_AXI_ADDR_WIDTH-1:0] DM_BASE    = `DM_BASE_ADDR;
+    localparam logic [C_AXI_ADDR_WIDTH-1:0] APB_BASE   = `APB_BASE_ADDR;
+    localparam logic [C_AXI_ADDR_WIDTH-1:0] CLINT_BASE = `CLINT_BASE_ADDR;
+    localparam logic [C_AXI_ADDR_WIDTH-1:0] PLIC_BASE  = `PLIC_BASE_ADDR;
+    localparam logic [C_AXI_ADDR_WIDTH-1:0] NPU_BASE   = 32'h9000_0000;
 
     logic clk;
     logic rst_n;
@@ -33,15 +38,15 @@ module axi_interconnect_cov_tb #(
 
     always #5 clk = ~clk;
 
-    function automatic logic [31:0] target_tag(input int target);
+    function automatic logic [C_AXI_DATA_WIDTH-1:0] target_tag(input int target);
         case (target)
-            IMEM_T:  target_tag = 32'ha000_0000;
-            DMEM_T:  target_tag = 32'hb000_0000;
-            DM_T:    target_tag = 32'hc000_0000;
-            APB_T:   target_tag = 32'hd000_0000;
-            CLINT_T: target_tag = 32'he000_0000;
-            PLIC_T:  target_tag = 32'hf000_0000;
-            default: target_tag = 32'h9000_0000;
+            IMEM_T:  target_tag = 64'ha000_0000_a000_0000;
+            DMEM_T:  target_tag = 64'hb000_0000_b000_0000;
+            DM_T:    target_tag = 64'hc000_0000_c000_0000;
+            APB_T:   target_tag = 64'hd000_0000_d000_0000;
+            CLINT_T: target_tag = 64'he000_0000_e000_0000;
+            PLIC_T:  target_tag = 64'hf000_0000_f000_0000;
+            default: target_tag = 64'h9000_0000_9000_0000;
         endcase
     endfunction
 
@@ -55,6 +60,19 @@ module axi_interconnect_cov_tb #(
         end else begin
             fail_count++;
             $error("%s expected=%08x actual=%08x", label, expected, actual);
+        end
+    endtask
+
+    task automatic check64(
+        input string label,
+        input logic [63:0] expected,
+        input logic [63:0] actual
+    );
+        if (actual === expected) begin
+            pass_count++;
+        end else begin
+            fail_count++;
+            $error("%s expected=%016x actual=%016x", label, expected, actual);
         end
     endtask
 
@@ -74,7 +92,7 @@ module axi_interconnect_cov_tb #(
     // 主设备零对应只读取指端口。所有默认事务均为单拍 INCR，
     // 但显式驱动 Full 旁带，避免未连接字段掩盖互连实现问题。
     logic [1:0]  m0_arid;
-    logic [31:0] m0_araddr;
+    logic [C_AXI_ADDR_WIDTH-1:0] m0_araddr;
     logic [7:0]  m0_arlen;
     logic [2:0]  m0_arsize;
     logic [1:0]  m0_arburst;
@@ -85,7 +103,7 @@ module axi_interconnect_cov_tb #(
     logic        m0_arvalid;
     wire         m0_arready;
     wire [1:0]   m0_rid;
-    wire [31:0]  m0_rdata;
+    wire [C_AXI_DATA_WIDTH-1:0] m0_rdata;
     wire [1:0]   m0_rresp;
     wire         m0_rlast;
     wire         m0_rvalid;
@@ -93,7 +111,7 @@ module axi_interconnect_cov_tb #(
 
     // 主设备一对应数据和系统读写端口。
     logic [1:0]  m1_awid;
-    logic [31:0] m1_awaddr;
+    logic [C_AXI_ADDR_WIDTH-1:0] m1_awaddr;
     logic [7:0]  m1_awlen;
     logic [2:0]  m1_awsize;
     logic [1:0]  m1_awburst;
@@ -103,8 +121,8 @@ module axi_interconnect_cov_tb #(
     logic [3:0]  m1_awqos;
     logic        m1_awvalid;
     wire         m1_awready;
-    logic [31:0] m1_wdata;
-    logic [3:0]  m1_wstrb;
+    logic [C_AXI_DATA_WIDTH-1:0] m1_wdata;
+    logic [(C_AXI_DATA_WIDTH/8)-1:0] m1_wstrb;
     logic        m1_wlast;
     logic        m1_wvalid;
     wire         m1_wready;
@@ -113,7 +131,7 @@ module axi_interconnect_cov_tb #(
     wire         m1_bvalid;
     logic        m1_bready;
     logic [1:0]  m1_arid;
-    logic [31:0] m1_araddr;
+    logic [C_AXI_ADDR_WIDTH-1:0] m1_araddr;
     logic [7:0]  m1_arlen;
     logic [2:0]  m1_arsize;
     logic [1:0]  m1_arburst;
@@ -124,7 +142,7 @@ module axi_interconnect_cov_tb #(
     logic        m1_arvalid;
     wire         m1_arready;
     wire [1:0]   m1_rid;
-    wire [31:0]  m1_rdata;
+    wire [C_AXI_DATA_WIDTH-1:0] m1_rdata;
     wire [1:0]   m1_rresp;
     wire         m1_rlast;
     wire         m1_rvalid;
@@ -133,7 +151,7 @@ module axi_interconnect_cov_tb #(
     // NPU DMA master.  The NPU-focused variant of this test drives both the
     // read and write paths and checks that DTCM responses return only here.
     logic [1:0]  m2_awid;
-    logic [31:0] m2_awaddr;
+    logic [C_AXI_ADDR_WIDTH-1:0] m2_awaddr;
     logic [7:0]  m2_awlen;
     logic [2:0]  m2_awsize;
     logic [1:0]  m2_awburst;
@@ -143,8 +161,8 @@ module axi_interconnect_cov_tb #(
     logic [3:0]  m2_awqos;
     logic        m2_awvalid;
     wire         m2_awready;
-    logic [31:0] m2_wdata;
-    logic [3:0]  m2_wstrb;
+    logic [63:0] m2_wdata;
+    logic [7:0]  m2_wstrb;
     logic        m2_wlast;
     logic        m2_wvalid;
     wire         m2_wready;
@@ -153,7 +171,7 @@ module axi_interconnect_cov_tb #(
     wire         m2_bvalid;
     logic        m2_bready;
     logic [1:0]  m2_arid;
-    logic [31:0] m2_araddr;
+    logic [C_AXI_ADDR_WIDTH-1:0] m2_araddr;
     logic [7:0]  m2_arlen;
     logic [2:0]  m2_arsize;
     logic [1:0]  m2_arburst;
@@ -164,7 +182,7 @@ module axi_interconnect_cov_tb #(
     logic        m2_arvalid;
     wire         m2_arready;
     wire [1:0]   m2_rid;
-    wire [31:0]  m2_rdata;
+    wire [63:0]  m2_rdata;
     wire [1:0]   m2_rresp;
     wire         m2_rlast;
     wire         m2_rvalid;
@@ -172,7 +190,7 @@ module axi_interconnect_cov_tb #(
 
     // 从设备编号依次对应 IMEM、DMEM、调试模块、APB、CLINT 和 PLIC。
     wire [1:0]   t_awid [0:TARGETS-1];
-    wire [31:0] t_awaddr [0:TARGETS-1];
+    wire [C_AXI_ADDR_WIDTH-1:0] t_awaddr [0:TARGETS-1];
     wire [7:0]  t_awlen [0:TARGETS-1];
     wire [2:0]  t_awsize [0:TARGETS-1];
     wire [1:0]  t_awburst [0:TARGETS-1];
@@ -182,8 +200,8 @@ module axi_interconnect_cov_tb #(
     wire [3:0]  t_awqos [0:TARGETS-1];
     wire [TARGETS-1:0] t_awvalid;
     wire [TARGETS-1:0] t_awready;
-    wire [31:0] t_wdata [0:TARGETS-1];
-    wire [3:0]  t_wstrb [0:TARGETS-1];
+    wire [C_AXI_DATA_WIDTH-1:0] t_wdata [0:TARGETS-1];
+    wire [(C_AXI_DATA_WIDTH/8)-1:0] t_wstrb [0:TARGETS-1];
     wire        t_wlast [0:TARGETS-1];
     wire [TARGETS-1:0] t_wvalid;
     wire [TARGETS-1:0] t_wready;
@@ -192,7 +210,7 @@ module axi_interconnect_cov_tb #(
     logic [TARGETS-1:0] t_bvalid;
     wire [TARGETS-1:0] t_bready;
     wire [1:0]  t_arid [0:TARGETS-1];
-    wire [31:0] t_araddr [0:TARGETS-1];
+    wire [C_AXI_ADDR_WIDTH-1:0] t_araddr [0:TARGETS-1];
     wire [7:0]  t_arlen [0:TARGETS-1];
     wire [2:0]  t_arsize [0:TARGETS-1];
     wire [1:0]  t_arburst [0:TARGETS-1];
@@ -203,7 +221,7 @@ module axi_interconnect_cov_tb #(
     wire [TARGETS-1:0] t_arvalid;
     wire [TARGETS-1:0] t_arready;
     wire [1:0]   t_rid [0:TARGETS-1];
-    logic [31:0] t_rdata [0:TARGETS-1];
+    logic [C_AXI_DATA_WIDTH-1:0] t_rdata [0:TARGETS-1];
     logic [1:0]  t_rresp [0:TARGETS-1];
     wire         t_rlast [0:TARGETS-1];
     logic [TARGETS-1:0] t_rvalid;
@@ -222,7 +240,7 @@ module axi_interconnect_cov_tb #(
     logic order_test_mode;
     logic order_read_response_release;
     logic order_write_response_release;
-    logic [31:0] t_order_ar_queue [0:TARGETS-1][0:ORDER_QUEUE_DEPTH-1];
+    logic [C_AXI_ADDR_WIDTH-1:0] t_order_ar_queue [0:TARGETS-1][0:ORDER_QUEUE_DEPTH-1];
     logic [1:0] t_order_ar_write_pointer [0:TARGETS-1];
     logic [1:0] t_order_ar_read_pointer [0:TARGETS-1];
     logic [2:0] t_order_ar_pending [0:TARGETS-1];
@@ -230,7 +248,7 @@ module axi_interconnect_cov_tb #(
     logic [2:0] t_order_w_pending [0:TARGETS-1];
     integer order_w_sequence_count;
     integer order_w_target [0:4];
-    logic [31:0] order_w_data [0:4];
+    logic [C_AXI_DATA_WIDTH-1:0] order_w_data [0:4];
 
     for (genvar target = 0; target < TARGETS; target = target + 1) begin : gen_target_ready
         assign t_awready[target] = order_test_mode ? 1'b1 : !t_bvalid[target];
@@ -363,6 +381,8 @@ module axi_interconnect_cov_tb #(
     end
 
     axi_interconnect #(
+        .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
+        .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
         .AXI_PINGPONG_MASTER_STAGES(AXI_PINGPONG_MASTER_STAGES),
         .AXI_PINGPONG_SLAVE_STAGES (AXI_PINGPONG_SLAVE_STAGES),
         .ENABLE_DCACHE(BUFFERED_CONFIG),
@@ -564,7 +584,7 @@ module axi_interconnect_cov_tb #(
         .IMEM_AXI_RVALID(t_rvalid[IMEM_T]),
         .IMEM_AXI_RREADY(t_rready[IMEM_T]),
         .IMEM_AXI_RDATA_RAW(t_rdata[IMEM_T]),
-        .IMEM_AXI_RDATA_FIFO_HEAD(32'h0000_0000),
+        .IMEM_AXI_RDATA_FIFO_HEAD({C_AXI_DATA_WIDTH{1'b0}}),
         .IMEM_AXI_RDATA_FIFO_NONEMPTY(1'b0),
         .DMEM_AXI_AWID(t_awid[DMEM_T]), .DMEM_AXI_AWADDR(t_awaddr[DMEM_T]),
         .DMEM_AXI_AWLEN(t_awlen[DMEM_T]), .DMEM_AXI_AWSIZE(t_awsize[DMEM_T]),
@@ -800,7 +820,7 @@ module axi_interconnect_cov_tb #(
         end
     endtask
 
-    task automatic m2_read(input logic [31:0] addr, input logic [31:0] expected_data);
+    task automatic m2_read(input logic [C_AXI_ADDR_WIDTH-1:0] addr, input logic [63:0] expected_data);
         int cycles;
         begin
             @(negedge clk);
@@ -822,7 +842,7 @@ module axi_interconnect_cov_tb #(
                 if (cycles > 120) $fatal(1, "timeout waiting for M2 RVALID");
             end
             @(negedge clk);
-            check32("M2 DTCM read data", expected_data, m2_rdata);
+            check64("M2 DTCM read data", expected_data, m2_rdata);
             check2("M2 DTCM read response", 2'b00, m2_rresp);
             check2("M2 DTCM read last", 2'b01, {1'b0, m2_rlast});
             m2_rready = 1'b1;
@@ -832,7 +852,7 @@ module axi_interconnect_cov_tb #(
         end
     endtask
 
-    task automatic m2_write(input logic [31:0] addr, input logic [31:0] data);
+    task automatic m2_write(input logic [C_AXI_ADDR_WIDTH-1:0] addr, input logic [63:0] data);
         int cycles;
         begin
             @(negedge clk);
@@ -848,7 +868,7 @@ module axi_interconnect_cov_tb #(
             @(negedge clk);
             m2_awvalid = 1'b0;
             m2_wdata = data;
-            m2_wstrb = 4'hf;
+            m2_wstrb = 8'hff;
             m2_wvalid = 1'b1;
             cycles = 0;
             while (!m2_wready) begin
@@ -858,6 +878,7 @@ module axi_interconnect_cov_tb #(
             end
             @(posedge clk);
             @(negedge clk);
+            check64("M2 full-width write payload", data, t_wdata[DMEM_T]);
             m2_wvalid = 1'b0;
             cycles = 0;
             while (!m2_bvalid) begin
@@ -1492,7 +1513,7 @@ module axi_interconnect_cov_tb #(
             t_error_write[PLIC_T] = 1'b0;
             if (ENABLE_NPU_AXI) begin
                 m1_write(NPU_BASE + 32'h0008, 32'h9999_0009, 1'b0, 2'b00);
-                m2_write(DMEM_BASE + 32'h0044, 32'ha2a2_0044);
+                m2_write(DMEM_BASE + 32'h0044, 64'ha2a2_0044_5a5a_0044);
             end
 
             m0_m1_imem_contention();

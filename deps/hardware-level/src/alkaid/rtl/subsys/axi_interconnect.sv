@@ -135,8 +135,11 @@ module axi_interconnect #(
     input  wire [3:0]                      M2_AXI_AWQOS,
     input  wire                            M2_AXI_AWVALID,
     output wire                            M2_AXI_AWREADY,
-    input  wire [C_AXI_DATA_WIDTH-1:0]     M2_AXI_WDATA,
-    input  wire [(C_AXI_DATA_WIDTH/8)-1:0] M2_AXI_WSTRB,
+    // Transformer_NPU exposes a 64-bit DMA datapath.  Keep this contract
+    // independent of the CPU's optional 32-bit configuration rather than
+    // silently narrowing NPU stores or load responses.
+    input  wire [63:0]                      M2_AXI_WDATA,
+    input  wire [7:0]                       M2_AXI_WSTRB,
     input  wire                            M2_AXI_WLAST,
     input  wire                            M2_AXI_WVALID,
     output wire                            M2_AXI_WREADY,
@@ -156,7 +159,7 @@ module axi_interconnect #(
     input  wire                            M2_AXI_ARVALID,
     output wire                            M2_AXI_ARREADY,
     output wire [C_AXI_ID_WIDTH-1:0]       M2_AXI_RID,
-    output wire [C_AXI_DATA_WIDTH-1:0]     M2_AXI_RDATA,
+    output wire [63:0]                      M2_AXI_RDATA,
     output wire [1:0]                      M2_AXI_RRESP,
     output wire                            M2_AXI_RLAST,
     output wire                            M2_AXI_RVALID,
@@ -301,8 +304,9 @@ module axi_interconnect #(
     output wire [3:0]                            OM3_AXI_AWQOS,
     output wire                                  OM3_AXI_AWVALID,
     input  wire                                  OM3_AXI_AWREADY,
-    output wire [C_AXI_DATA_WIDTH-1:0]           OM3_AXI_WDATA,
-    output wire [(C_AXI_DATA_WIDTH/8)-1:0]       OM3_AXI_WSTRB,
+    // NPU control uses the same native 64-bit data width as its DMA master.
+    output wire [63:0]                            OM3_AXI_WDATA,
+    output wire [7:0]                             OM3_AXI_WSTRB,
     output wire                                  OM3_AXI_WLAST,
     output wire                                  OM3_AXI_WVALID,
     input  wire                                  OM3_AXI_WREADY,
@@ -322,7 +326,7 @@ module axi_interconnect #(
     output wire                                  OM3_AXI_ARVALID,
     input  wire                                  OM3_AXI_ARREADY,
     input  wire [C_AXI_ID_WIDTH-1:0]             OM3_AXI_RID,
-    input  wire [C_AXI_DATA_WIDTH-1:0]           OM3_AXI_RDATA,
+    input  wire [63:0]                            OM3_AXI_RDATA,
     input  wire [1:0]                            OM3_AXI_RRESP,
     input  wire                                  OM3_AXI_RLAST,
     input  wire                                  OM3_AXI_RVALID,
@@ -448,6 +452,15 @@ module axi_interconnect #(
     input  wire                           DM_AXI_RVALID,
     output wire                           DM_AXI_RREADY
 );
+    // The optional NPU endpoint follows Transformer_NPU's native 64-bit AXI
+    // data contract.  A 32-bit core fabric needs an explicit width-converter;
+    // it must never obtain a silently truncated M2/OM3 connection.
+    generate
+        if (ENABLE_NPU_AXI && (C_AXI_DATA_WIDTH != 64)) begin : gen_npu_width_error
+            initial $fatal(1, "ENABLE_NPU_AXI requires C_AXI_DATA_WIDTH=64; add an explicit AXI width converter for a 32-bit fabric");
+        end
+    endgenerate
+
     // -------------------------------------------------------------------------
     // 地址布局：优先使用 axi_interconnect 命名，缺省时回退到 mems 命名
     // -------------------------------------------------------------------------
