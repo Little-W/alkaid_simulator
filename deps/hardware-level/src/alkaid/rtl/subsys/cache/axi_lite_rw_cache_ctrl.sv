@@ -28,6 +28,7 @@ module axi_lite_rw_cache_ctrl #(
     parameter int CACHE_WAYS = 1,
     parameter int CACHE_ENTRIES = 64,
     parameter int OUTSTANDING_DEPTH = 2,
+    parameter bit ENABLE_PREFETCH = 1'b0,
     parameter int C_AXI_DATA_WIDTH = 32,
     parameter int C_AXI_ADDR_WIDTH = 32,
     parameter int CACHE_ADDR_WIDTH = 18,
@@ -283,7 +284,19 @@ module axi_lite_rw_cache_ctrl #(
     wire [WAY_INDEX_WIDTH-1:0] miss_head_way;
     wire miss_head_invalidated;
     wire [RESPONSE_INDEX_WIDTH-1:0] miss_head_response_index;
+    wire [AR_WIDTH-1:0] miss_head_ar;
     wire miss_response;
+
+    // A prefetch is deliberately kept outside the demand response FIFO.
+    // It is a single, low-priority AXI read: demand AR traffic wins every
+    // cycle, while its R beat is consumed and used only to fill the cache.
+    logic prefetch_pending_q;
+    logic prefetch_issued_q;
+    logic prefetch_invalidated_q;
+    logic [AR_WIDTH-1:0] prefetch_ar_q;
+    logic [INDEX_WIDTH-1:0] prefetch_index_q;
+    logic [TAG_WIDTH-1:0] prefetch_tag_q;
+    logic [WAY_INDEX_WIDTH-1:0] prefetch_way_q;
 
     wire response_allocate_ready;
     wire [RESPONSE_INDEX_WIDTH-1:0] response_allocate_index;
@@ -326,6 +339,10 @@ module axi_lite_rw_cache_ctrl #(
                        !hit_deferred_valid_q;
     wire request_pop = read_accept;
 
+    wire [AR_WIDTH-1:0] miss_issue_ar;
+    wire miss_issue_valid;
+    wire miss_issue_ready;
+
     axi_lite_cache_outstanding_fifo #(
         .DEPTH               (OUTSTANDING_DEPTH),
         .AR_WIDTH            (AR_WIDTH),
@@ -346,12 +363,12 @@ module axi_lite_rw_cache_ctrl #(
         .enqueue_way_i             (read_probe_fill_way),
         .enqueue_response_index_i  (read_probe_response_index_q),
         .empty_o                   (miss_fifo_empty),
-        .issue_ar_o                ({M_AXI_ARADDR, M_AXI_ARPROT}),
-        .issue_valid_o             (M_AXI_ARVALID),
-        .issue_ready_i             (M_AXI_ARREADY),
+        .issue_ar_o                (miss_issue_ar),
+        .issue_valid_o             (miss_issue_valid),
+        .issue_ready_i             (miss_issue_ready),
         .response_valid_o          (miss_fifo_response_valid),
         .response_pop_i            (miss_response),
-        .response_ar_o             (),
+        .response_ar_o             (miss_head_ar),
         .response_cacheable_o      (miss_head_cacheable),
         .response_index_o          (miss_head_index),
         .response_tag_o            (miss_head_tag),
@@ -360,9 +377,52 @@ module axi_lite_rw_cache_ctrl #(
         .response_index_id_o       (miss_head_response_index)
     );
 
+    // Never let speculative traffic displace a demand address handshake.
+    // Wait until the previous fill has committed so a prefetch cannot contend
+    // for the single cache write port with the miss that generated it.  The
+    // demand FIFO must also be empty: AXI R responses follow AR order, so a
+    // prefetched read may not be inserted ahead of an older demand response.
+    wire prefetch_arvalid = ENABLE_PREFETCH && prefetch_pending_q &&
+                            !prefetch_issued_q && !miss_issue_valid &&
+                            miss_fifo_empty && !cache_fill_pending_q &&
+                            cache_operational;
+    wire prefetch_issue = prefetch_arvalid && M_AXI_ARREADY;
+    assign M_AXI_ARVALID = miss_issue_valid || prefetch_arvalid;
+    assign {M_AXI_ARADDR, M_AXI_ARPROT} = miss_issue_valid ? miss_issue_ar :
+                                                  prefetch_ar_q;
+    assign miss_issue_ready = M_AXI_ARREADY && !prefetch_arvalid;
+
+    wire [C_AXI_ADDR_WIDTH-1:0] prefetch_candidate_addr =
+        miss_head_ar[AR_WIDTH-1:3] + C_AXI_ADDR_WIDTH'(BYTE_LANES);
+    wire prefetch_candidate_cacheable =
+        prefetch_candidate_addr[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
+        CACHE_BASE_ADDR[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH];
+    wire [INDEX_WIDTH-1:0] prefetch_candidate_index =
+        prefetch_candidate_addr[BYTE_BITS+INDEX_WIDTH-1:BYTE_BITS];
+    wire [TAG_WIDTH-1:0] prefetch_candidate_tag =
+        prefetch_candidate_addr[CACHE_ADDR_WIDTH-1:BYTE_BITS+INDEX_WIDTH];
+    wire aw_prefetch_conflict = aw_push &&
+        (S_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
+         CACHE_BASE_ADDR[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH]) &&
+        (S_AXI_AWADDR[BYTE_BITS+INDEX_WIDTH-1:BYTE_BITS] ==
+         prefetch_index_q) &&
+        (S_AXI_AWADDR[CACHE_ADDR_WIDTH-1:BYTE_BITS+INDEX_WIDTH] ==
+         prefetch_tag_q);
+
     wire cache_fill_response = miss_response && miss_head_cacheable &&
                                (M_AXI_RRESP == 2'b00);
-    wire cache_fill = cache_fill_pending_q &&
+    wire prefetch_response = M_AXI_RVALID && prefetch_issued_q;
+    wire prefetch_fill_response = prefetch_response && !prefetch_invalidated_q &&
+                                  !aw_prefetch_conflict &&
+                                  (M_AXI_RRESP == 2'b00);
+    wire aw_cache_fill_conflict = aw_push &&
+        (S_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
+         CACHE_BASE_ADDR[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH]) &&
+        (S_AXI_AWADDR[BYTE_BITS+INDEX_WIDTH-1:BYTE_BITS] ==
+         cache_fill_index_q) &&
+        (S_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:BYTE_BITS+INDEX_WIDTH] ==
+         cache_fill_tag_q);
+    wire cache_fill = cache_fill_pending_q && !aw_cache_fill_conflict &&
                       !cache_fill_invalidated_q && cache_operational;
 
     wire write_commit_ready = write_commit_pending_q &&
@@ -388,6 +448,7 @@ module axi_lite_rw_cache_ctrl #(
                             !response_head_valid &&
                             read_probe_response_is_head_q;
     wire miss_direct_valid = M_AXI_RVALID && miss_fifo_response_valid &&
+                             !prefetch_issued_q &&
                              response_head_allocated &&
                              !response_head_valid &&
                              (miss_head_response_index ==
@@ -397,8 +458,10 @@ module axi_lite_rw_cache_ctrl #(
     wire miss_direct_pop = miss_direct_valid && S_AXI_RREADY;
     wire hit_capture = read_probe_pending_q && read_probe_hit &&
                        !hit_direct_pop;
-    assign M_AXI_RREADY = miss_fifo_response_valid;
-    assign miss_response = M_AXI_RVALID && M_AXI_RREADY;
+    assign M_AXI_RREADY = prefetch_issued_q ? 1'b1 :
+                                             miss_fifo_response_valid;
+    assign miss_response = M_AXI_RVALID && M_AXI_RREADY &&
+                         !prefetch_issued_q;
     wire miss_response_capture = miss_response && !miss_direct_pop;
     wire hit_collision = hit_capture && miss_response_capture;
     wire hit_deferred_write = hit_deferred_valid_q &&
@@ -588,17 +651,67 @@ module axi_lite_rw_cache_ctrl #(
             cache_fill_tag_q <= '0;
             cache_fill_way_q <= '0;
             cache_fill_data_q <= '0;
-        end else if (cache_fill_response) begin
+        end else if (cache_fill_response || prefetch_fill_response) begin
             cache_fill_pending_q <= 1'b1;
-            cache_fill_invalidated_q <= miss_head_invalidated || invalidate_i ||
-                                        !cache_operational;
-            cache_fill_index_q <= miss_head_index;
-            cache_fill_tag_q <= miss_head_tag;
-            cache_fill_way_q <= miss_head_way;
+            cache_fill_invalidated_q <= cache_fill_response ?
+                (miss_head_invalidated || invalidate_i || !cache_operational) :
+                (invalidate_i || !cache_operational);
+            cache_fill_index_q <= cache_fill_response ? miss_head_index :
+                                                        prefetch_index_q;
+            cache_fill_tag_q <= cache_fill_response ? miss_head_tag :
+                                                      prefetch_tag_q;
+            cache_fill_way_q <= cache_fill_response ? miss_head_way :
+                                                      prefetch_way_q;
             cache_fill_data_q <= M_AXI_RDATA;
         end else if (cache_fill_pending_q) begin
             cache_fill_pending_q <= 1'b0;
             cache_fill_invalidated_q <= 1'b0;
+        end
+    end
+
+    // A demand miss trains a one-word next-line prefetch.  There is no
+    // response-FIFO allocation for this transaction and demand addresses
+    // always outrank it at the AXI AR mux.  The current 8K working set does
+    // not encounter replacements; way zero therefore gives deterministic
+    // behaviour without extending the demand tag/read path.
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            prefetch_pending_q <= 1'b0;
+            prefetch_issued_q <= 1'b0;
+            prefetch_invalidated_q <= 1'b0;
+            prefetch_ar_q <= '0;
+            prefetch_index_q <= '0;
+            prefetch_tag_q <= '0;
+            prefetch_way_q <= '0;
+        end else begin
+            if (invalidate_i) begin
+                prefetch_pending_q <= 1'b0;
+            end
+            if (prefetch_issue) begin
+                prefetch_pending_q <= 1'b0;
+                prefetch_issued_q <= 1'b1;
+                prefetch_invalidated_q <= 1'b0;
+            end
+            if (prefetch_response) begin
+                prefetch_issued_q <= 1'b0;
+                prefetch_invalidated_q <= 1'b0;
+            end
+            if (aw_prefetch_conflict) begin
+                prefetch_invalidated_q <= 1'b1;
+            end
+            if (cache_fill_response && ENABLE_PREFETCH &&
+                !prefetch_pending_q && !prefetch_issued_q &&
+                !aw_info_valid_q && !w_info_valid_q &&
+                !write_commit_pending_q && prefetch_candidate_cacheable &&
+                cache_operational) begin
+                prefetch_pending_q <= 1'b1;
+                prefetch_invalidated_q <= 1'b0;
+                prefetch_ar_q <= {prefetch_candidate_addr,
+                                  miss_head_ar[2:0]};
+                prefetch_index_q <= prefetch_candidate_index;
+                prefetch_tag_q <= prefetch_candidate_tag;
+                prefetch_way_q <= '0;
+            end
         end
     end
 
@@ -718,6 +831,10 @@ module axi_lite_rw_cache_ctrl #(
     longint unsigned cache_stats_hit_count;
     longint unsigned cache_stats_miss_count;
     longint unsigned cache_stats_bypass_count;
+    longint unsigned cache_stats_replacement_count;
+    longint unsigned cache_stats_seq1_miss_count;
+    logic cache_stats_prev_miss_valid_q;
+    logic [C_AXI_ADDR_WIDTH-1:0] cache_stats_prev_miss_addr_q;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -725,6 +842,10 @@ module axi_lite_rw_cache_ctrl #(
             cache_stats_hit_count <= '0;
             cache_stats_miss_count <= '0;
             cache_stats_bypass_count <= '0;
+            cache_stats_replacement_count <= '0;
+            cache_stats_seq1_miss_count <= '0;
+            cache_stats_prev_miss_valid_q <= 1'b0;
+            cache_stats_prev_miss_addr_q <= '0;
         end else if (read_probe_complete) begin
             if (read_probe_addr_cacheable_q) begin
                 cache_stats_request_count <= cache_stats_request_count + 1;
@@ -732,6 +853,20 @@ module axi_lite_rw_cache_ctrl #(
                     cache_stats_hit_count <= cache_stats_hit_count + 1;
                 end else begin
                     cache_stats_miss_count <= cache_stats_miss_count + 1;
+                    if (!read_probe_invalid_found) begin
+                        cache_stats_replacement_count <=
+                            cache_stats_replacement_count + 1;
+                    end
+                    if (cache_stats_prev_miss_valid_q &&
+                        (read_probe_ar_q[AR_WIDTH-1:3] ==
+                         cache_stats_prev_miss_addr_q +
+                         C_AXI_ADDR_WIDTH'(BYTE_LANES))) begin
+                        cache_stats_seq1_miss_count <=
+                            cache_stats_seq1_miss_count + 1;
+                    end
+                    cache_stats_prev_miss_valid_q <= 1'b1;
+                    cache_stats_prev_miss_addr_q <=
+                        read_probe_ar_q[AR_WIDTH-1:3];
                 end
             end else begin
                 cache_stats_bypass_count <= cache_stats_bypass_count + 1;
@@ -740,10 +875,11 @@ module axi_lite_rw_cache_ctrl #(
     end
 
     final begin
-        $display("CACHE_RW_STATS: entries=%0d ways=%0d requests=%0d hits=%0d miss=%0d bypass=%0d",
+        $display("CACHE_RW_STATS: entries=%0d ways=%0d requests=%0d hits=%0d miss=%0d bypass=%0d replace=%0d seq1=%0d",
                  CACHE_ENTRIES, CACHE_WAYS, cache_stats_request_count,
                  cache_stats_hit_count, cache_stats_miss_count,
-                 cache_stats_bypass_count);
+                 cache_stats_bypass_count, cache_stats_replacement_count,
+                 cache_stats_seq1_miss_count);
     end
 `endif
 

@@ -52,7 +52,8 @@ module axi_interconnect #(
     parameter bit ENABLE_DCACHE = 1'b0,
     parameter int DCACHE_ENTRIES = 64,
     parameter int DCACHE_WAYS = 2,
-    parameter int DCACHE_OUTSTANDING_DEPTH = 2
+    parameter int DCACHE_OUTSTANDING_DEPTH = 2,
+    parameter bit DCACHE_PREFETCH = 1'b0
 ) (
     // clk 驱动互连中的所有选择寄存器和计数器；rst_n 为低时清空在途事务状态
     input wire clk,
@@ -770,6 +771,7 @@ module axi_interconnect #(
         .CACHE_WAYS        (DCACHE_WAYS),
         .CACHE_ENTRIES     (DCACHE_ENTRIES),
         .READ_OUTSTANDING_DEPTH(DCACHE_OUTSTANDING_DEPTH),
+        .ENABLE_READ_PREFETCH(DCACHE_PREFETCH),
         .C_AXI_DATA_WIDTH  (C_AXI_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH  (C_AXI_ADDR_WIDTH),
         .C_AXI_ID_WIDTH    (C_AXI_ID_WIDTH),

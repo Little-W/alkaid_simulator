@@ -244,6 +244,7 @@ module axi_lite_cache #(
                 .CACHE_WAYS       (CACHE_WAYS),
                 .CACHE_ENTRIES    (CACHE_ENTRIES),
                 .OUTSTANDING_DEPTH(READ_OUTSTANDING_DEPTH),
+                .ENABLE_PREFETCH  (ENABLE_READ_PREFETCH),
                 .C_AXI_DATA_WIDTH (C_AXI_DATA_WIDTH),
                 .C_AXI_ADDR_WIDTH (C_AXI_ADDR_WIDTH),
                 .CACHE_ADDR_WIDTH (CACHE_ADDR_WIDTH),

@@ -54,6 +54,7 @@ module alkaid_soc_top #(
     parameter int DCACHE_ENTRIES         = `DCACHE_ENTRIES,
     parameter int DCACHE_WAYS            = `DCACHE_WAYS,
     parameter int DCACHE_OUTSTANDING_DEPTH = `DCACHE_OUTSTANDING_DEPTH,
+    parameter bit DCACHE_PREFETCH        = `DCACHE_PREFETCH,
     parameter bit INIT_ITCM              = `INIT_ITCM,
     parameter string ITCM_INIT_FILE      = `ITCM_INIT_FILE,
     parameter bit INIT_DTCM              = `INIT_DTCM,
@@ -881,7 +882,8 @@ module alkaid_soc_top #(
         .ENABLE_DCACHE          (ENABLE_DCACHE),
         .DCACHE_ENTRIES         (DCACHE_ENTRIES),
         .DCACHE_WAYS            (DCACHE_WAYS),
-        .DCACHE_OUTSTANDING_DEPTH(DCACHE_OUTSTANDING_DEPTH)
+        .DCACHE_OUTSTANDING_DEPTH(DCACHE_OUTSTANDING_DEPTH),
+        .DCACHE_PREFETCH        (DCACHE_PREFETCH)
     ) u_axi_interconnect (
         .clk  (clk),
         .rst_n(rst_n),
