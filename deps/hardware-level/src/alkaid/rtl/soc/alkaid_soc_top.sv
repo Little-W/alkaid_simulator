@@ -42,11 +42,9 @@ module alkaid_soc_top #(
     parameter bit ENABLE_LSU_HOT_CACHE   = `ENABLE_LSU_HOT_CACHE,
     parameter int LSU_HOT_CACHE_DEPTH    = `LSU_HOT_CACHE_DEPTH,
     parameter int LSU_HOT_CACHE_WAYS     = `LSU_HOT_CACHE_WAYS,
-    // 互连入口功能独立于 LSU 本地缓存；当 L0STAGES=0 且两个外部缓存关闭时，M0 和 M1 仍保持直接传输
-    // 因此基础配置不会引入额外的请求阶段
-    parameter int M0_AXI_PINGPONG_STAGES = `M0_AXI_PINGPONG_STAGES,
-    parameter int M1_AXI_PINGPONG_STAGES = `M1_AXI_PINGPONG_STAGES,
-    parameter bit M0_AXI_PINGPONG_FALL_THROUGH = `M0_AXI_PINGPONG_FALL_THROUGH,
+    // 在 crossbar 两侧插入完整 AXI4-Full FIFO；0 保持直通。
+    parameter int AXI_PINGPONG_MASTER_STAGES = `AXI_PINGPONG_MASTER_STAGES,
+    parameter int AXI_PINGPONG_SLAVE_STAGES  = `AXI_PINGPONG_SLAVE_STAGES,
     parameter bit ENABLE_ICACHE          = `ENABLE_ICACHE,
     parameter int ICACHE_ENTRIES         = `ICACHE_ENTRIES,
     parameter int ICACHE_WAYS            = `ICACHE_WAYS,
@@ -453,11 +451,12 @@ module alkaid_soc_top #(
     // 浅流水的跳转地址修正开销不足以抵消该损失，性能配置通过 ENABLE_BPU_ENHANCED 显式选择增强预测器
     localparam bit USE_LEGACY_BPU =
         (ENABLE_LSU_HOT_CACHE || !ENABLE_BPU_ENHANCED);
-    // 只有 DTCM 直接返回且 M1 未插入乒乓级时，AR 握手到 R 响应的时间固定为一拍
-    // 读数据寄存器、DCache 或任意 M1 乒乓级都会改变响应时间，因此必须关闭提前完成
-    localparam bit USE_DTCM_LOAD_LOOKAHEAD =
-        !ENABLE_DCACHE && !DTCM_REGISTER_RDATA &&
-        (M1_AXI_PINGPONG_STAGES == 0);
+    // TCM is implemented with a synchronous block-RAM read port.  AXI
+    // response latency is therefore an interface property, not a fixed
+    // one-cycle promise that the LSU may speculate on.  Keep completion on
+    // the ordinary R-channel handshake for every topology; caches and
+    // ping-pong stages then require no profile-specific exception either.
+    localparam bit USE_DTCM_LOAD_LOOKAHEAD = 1'b0;
     // 处理器核仅连接标准 M0/M1 AXI-Lite 端口，外部性能功能不会侵入核心接口
     core_top #(
         .PIPELINE_STAGES       (PIPELINE_STAGES),
@@ -872,9 +871,8 @@ module alkaid_soc_top #(
         .C_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
         .C_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH),
-        .M0_AXI_PINGPONG_STAGES(M0_AXI_PINGPONG_STAGES),
-        .M1_AXI_PINGPONG_STAGES(M1_AXI_PINGPONG_STAGES),
-        .M0_AXI_PINGPONG_FALL_THROUGH(M0_AXI_PINGPONG_FALL_THROUGH),
+        .AXI_PINGPONG_MASTER_STAGES(AXI_PINGPONG_MASTER_STAGES),
+        .AXI_PINGPONG_SLAVE_STAGES (AXI_PINGPONG_SLAVE_STAGES),
         .ENABLE_ICACHE          (ENABLE_ICACHE),
         .ICACHE_ENTRIES         (ICACHE_ENTRIES),
         .ICACHE_WAYS            (ICACHE_WAYS),

@@ -7,8 +7,7 @@
  */
 
 module alkaid_axi_pingpong_stage #(
-    parameter int DATA_WIDTH = 1,
-    parameter bit FALL_THROUGH = 1'b0
+    parameter int DATA_WIDTH = 1
 ) (
     input wire clk, input wire rst_n,
     input wire in_valid, output wire in_ready,
@@ -24,11 +23,11 @@ module alkaid_axi_pingpong_stage #(
     wire push = in_valid && in_ready;
     wire pop = out_valid && out_ready;
 
-    assign out_valid = valid_q || (FALL_THROUGH && in_valid);
-    // In registered mode an empty entry does not present a transaction.  Its
-    // payload is therefore a protocol don't-care; drive a constant instead
-    // of leaking the upstream combinational cone into the downstream channel.
-    assign out_data = valid_q ? data_q : (FALL_THROUGH ? in_data : '0);
+    assign out_valid = valid_q;
+    // An empty registered FIFO never presents a transaction.  Its payload is
+    // a protocol don't-care; drive a constant rather than leaking the
+    // upstream combinational cone into the downstream channel.
+    assign out_data = valid_q ? data_q : '0;
     // A full entry remains back-pressured for this cycle, even if its output
     // is consumed.  This keeps READY a function of local FIFO occupancy only.
     assign in_ready = !valid_q;
@@ -38,15 +37,13 @@ module alkaid_axi_pingpong_stage #(
             valid_q <= 1'b0;
         end else if (valid_q) begin
             if (pop) valid_q <= 1'b0;
-        end else if (push && (!FALL_THROUGH || !out_ready)) begin
-            // In fall-through mode an empty direct handshake allocates no
-            // storage; otherwise this is the only enqueue transition.
+        end else if (push) begin
             valid_q <= 1'b1;
         end
     end
 
     always_ff @(posedge clk) begin
-        if (!valid_q && push && (!FALL_THROUGH || !out_ready)) begin
+        if (!valid_q && push) begin
             data_q <= in_data;
         end
     end
@@ -54,8 +51,7 @@ endmodule
 
 module axi_pingpong_pipeline #(
     parameter int DATA_WIDTH = 1,
-    parameter int STAGES = 0,
-    parameter bit FALL_THROUGH = 1'b0
+    parameter int STAGES = 0
 ) (
     input wire clk, input wire rst_n,
     input wire in_valid, output wire in_ready,
@@ -73,7 +69,7 @@ module axi_pingpong_pipeline #(
     assign out_data = data_link[STAGES];
     assign ready_link[STAGES] = out_ready;
     for (genvar stage = 0; stage < STAGES; stage++) begin : g_stage
-        alkaid_axi_pingpong_stage #(.DATA_WIDTH(DATA_WIDTH), .FALL_THROUGH(FALL_THROUGH)) u_stage (
+        alkaid_axi_pingpong_stage #(.DATA_WIDTH(DATA_WIDTH)) u_stage (
             .clk(clk), .rst_n(rst_n), .in_valid(valid_link[stage]),
             .in_ready(ready_link[stage]), .in_data(data_link[stage]),
             .out_valid(valid_link[stage+1]), .out_ready(ready_link[stage+1]),
@@ -93,9 +89,10 @@ module axi_lite_read_pingpong #(
     parameter int C_AXI_ID_WIDTH = 1,
     parameter int C_AXI_DATA_WIDTH = 32,
     parameter int C_AXI_ADDR_WIDTH = 32,
-    parameter int STAGES = 0,
-    parameter int RESPONSE_STAGES = 0,
-    parameter bit FALL_THROUGH = 1'b0
+    // Each channel receives STAGES ordinary registered FIFO entries.  This
+    // wrapper is retained for the read-only M0 port; full AXI links use the
+    // five-channel wrapper below.
+    parameter int STAGES = 0
 ) (
     input wire clk, input wire rst_n,
     input wire [C_AXI_ID_WIDTH-1:0] S_AXI_ARID,
@@ -134,10 +131,10 @@ module axi_lite_read_pingpong #(
     wire [AR_WIDTH-1:0] m_ar_payload;
     wire [R_WIDTH-1:0] m_r_payload = {M_AXI_RID, M_AXI_RDATA, M_AXI_RRESP, M_AXI_RLAST};
     wire [R_WIDTH-1:0] s_r_payload;
-    axi_pingpong_pipeline #(.DATA_WIDTH(AR_WIDTH), .STAGES(STAGES), .FALL_THROUGH(FALL_THROUGH)) u_ar (
+    axi_pingpong_pipeline #(.DATA_WIDTH(AR_WIDTH), .STAGES(STAGES)) u_ar (
         .clk(clk), .rst_n(rst_n), .in_valid(S_AXI_ARVALID), .in_ready(S_AXI_ARREADY),
         .in_data(s_ar_payload), .out_valid(M_AXI_ARVALID), .out_ready(M_AXI_ARREADY), .out_data(m_ar_payload));
-    axi_pingpong_pipeline #(.DATA_WIDTH(R_WIDTH), .STAGES(RESPONSE_STAGES)) u_r (
+    axi_pingpong_pipeline #(.DATA_WIDTH(R_WIDTH), .STAGES(STAGES)) u_r (
         .clk(clk), .rst_n(rst_n), .in_valid(M_AXI_RVALID), .in_ready(M_AXI_RREADY),
         .in_data(m_r_payload), .out_valid(S_AXI_RVALID), .out_ready(S_AXI_RREADY), .out_data(s_r_payload));
     assign {M_AXI_ARID, M_AXI_ARADDR, M_AXI_ARLEN, M_AXI_ARSIZE, M_AXI_ARBURST,
@@ -147,7 +144,8 @@ endmodule
 
 // Kept under the legacy name to avoid source-list churn.  All five AXI4-Full
 // channels are elastic independently; metadata cannot be detached from a
-// request when STAGES is nonzero.
+// request when STAGES is nonzero.  A wrapper is placed at one boundary of the
+// crossbar, so it always contains all five AXI4-Full channels.
 module axi_lite_pingpong #(
     parameter int C_AXI_ID_WIDTH = 1,
     parameter int C_AXI_DATA_WIDTH = 32,

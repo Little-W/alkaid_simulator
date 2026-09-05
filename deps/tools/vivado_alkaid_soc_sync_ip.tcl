@@ -960,10 +960,10 @@ proc alkaid_lsu_xgui_param_enable_proc {name} {
 
 proc alkaid_axi_cache_parameter_specs {} {
     return [list \
-        [list M0_AXI_PINGPONG_STAGES "IFU乒乓缓存" "IFU乒乓缓存" \
-            "IFU 与 AXI 互连之间的双项乒乓缓存级数：0 为直通，1 为一级，2 为两级。" 0 0 2 47 0] \
-        [list M1_AXI_PINGPONG_STAGES "LSU乒乓缓存" "LSU乒乓缓存" \
-            "LSU 与 AXI 互连之间的双项乒乓缓存级数：0 为直通，1 为一级，2 为两级。" 0 0 2 48 0] \
+        [list AXI_PINGPONG_MASTER_STAGES "Crossbar Master FIFO" "Crossbar 主端 FIFO" \
+            "在 M0/M1 进入 crossbar 仲裁前为完整 AXI4-Full 五通道设置 FIFO 深度：0 为直通，1/2 为一项/两项。" 0 0 2 47 0] \
+        [list AXI_PINGPONG_SLAVE_STAGES "Crossbar Slave FIFO" "Crossbar 从端 FIFO" \
+            "在 crossbar 路由后的每个目标端为完整 AXI4-Full 五通道设置 FIFO 深度：0 为直通，1/2 为一项/两项。" 0 0 2 48 0] \
         [list ENABLE_ICACHE "ICache" "ICache" \
             "启用 IFU 取指路径上的可选只读 ICache" 0 0 1 51 1] \
         [list ICACHE_ENTRIES "ICache条目数" "ICache条目数" \
@@ -988,7 +988,7 @@ proc alkaid_axi_pingpong_parameter_specs {} {
     set pingpong_specs [list]
     foreach spec [alkaid_axi_cache_parameter_specs] {
         lassign $spec name
-        if {$name in {M0_AXI_PINGPONG_STAGES M1_AXI_PINGPONG_STAGES}} {
+        if {$name in {AXI_PINGPONG_MASTER_STAGES AXI_PINGPONG_SLAVE_STAGES}} {
             lappend pingpong_specs $spec
         }
     }
@@ -999,7 +999,7 @@ proc alkaid_axi_cache_xgui_parameter_specs {} {
     set gui_specs [list]
     foreach spec [alkaid_axi_cache_parameter_specs] {
         lassign $spec name
-        if {$name in {M0_AXI_PINGPONG_STAGES M1_AXI_PINGPONG_STAGES}} {
+        if {$name in {AXI_PINGPONG_MASTER_STAGES AXI_PINGPONG_SLAVE_STAGES}} {
             continue
         }
         lappend gui_specs $spec
@@ -1126,11 +1126,10 @@ proc remove_retired_axi_data_buffer_xgui_parameters {xgui_tcl} {
     }
 }
 
-# Fall-through is a define-backed integration policy, not an independently
-# configurable cache or ping-pong capacity.  Keep the internal RTL/Make
-# defines available to performance profiles, but remove obsolete IP-XACT
-# fields so the GUI exposes only IFU/LSU ping-pong depth.
-proc remove_retired_axi_pingpong_fall_through_component_parameters {component_xml} {
+# The original per-master and fall-through policies have been replaced by the
+# two complete crossbar-boundary FIFOs.  Remove stale IP-XACT metadata before
+# adding the replacement parameters, so a regenerated GUI cannot expose both.
+proc remove_retired_axi_pingpong_component_parameters {component_xml} {
     if {![file exists $component_xml]} {
         return
     }
@@ -1140,7 +1139,7 @@ proc remove_retired_axi_pingpong_fall_through_component_parameters {component_xm
     close $fp
 
     set changed 0
-    foreach name {M0_AXI_PINGPONG_FALL_THROUGH M1_AXI_PINGPONG_FALL_THROUGH} {
+    foreach name {M0_AXI_PINGPONG_STAGES M1_AXI_PINGPONG_STAGES M0_AXI_PINGPONG_FALL_THROUGH M1_AXI_PINGPONG_FALL_THROUGH} {
         set content [remove_xml_named_block $content modelParameter $name changed]
         set content [remove_xml_named_block $content parameter $name changed]
     }
@@ -1155,11 +1154,11 @@ proc remove_retired_axi_pingpong_fall_through_component_parameters {component_xm
         set fp [open $component_xml w]
         puts -nonewline $fp $content
         close $fp
-        puts "Removed retired AXI ping-pong fall-through IP parameters from $component_xml"
+        puts "Removed retired AXI ping-pong IP parameters from $component_xml"
     }
 }
 
-proc remove_retired_axi_pingpong_fall_through_xgui_parameters {xgui_tcl} {
+proc remove_retired_axi_pingpong_xgui_parameters {xgui_tcl} {
     if {![file exists $xgui_tcl]} {
         return
     }
@@ -1169,7 +1168,7 @@ proc remove_retired_axi_pingpong_fall_through_xgui_parameters {xgui_tcl} {
     close $fp
 
     set changed 0
-    foreach name {M0_AXI_PINGPONG_FALL_THROUGH M1_AXI_PINGPONG_FALL_THROUGH} {
+    foreach name {M0_AXI_PINGPONG_STAGES M1_AXI_PINGPONG_STAGES M0_AXI_PINGPONG_FALL_THROUGH M1_AXI_PINGPONG_FALL_THROUGH} {
         foreach proc_name [list \
                 "update_PARAM_VALUE.$name" \
                 "validate_PARAM_VALUE.$name" \
@@ -1185,7 +1184,7 @@ proc remove_retired_axi_pingpong_fall_through_xgui_parameters {xgui_tcl} {
         set fp [open $xgui_tcl w]
         puts -nonewline $fp $content
         close $fp
-        puts "Removed retired AXI ping-pong fall-through XGUI callbacks from $xgui_tcl"
+        puts "Removed retired AXI ping-pong XGUI callbacks from $xgui_tcl"
     }
 }
 
@@ -3402,13 +3401,13 @@ proc remove_retired_axi_data_buffer_bd_config {} {
     }
 }
 
-proc remove_retired_axi_pingpong_fall_through_bd_config {} {
+proc remove_retired_axi_pingpong_bd_config {} {
     set cell [alkaid_soc_bd_cell]
     if {$cell eq ""} {
         return
     }
 
-    foreach feature {M0_AXI_PINGPONG_FALL_THROUGH M1_AXI_PINGPONG_FALL_THROUGH} {
+    foreach feature {M0_AXI_PINGPONG_STAGES M1_AXI_PINGPONG_STAGES M0_AXI_PINGPONG_FALL_THROUGH M1_AXI_PINGPONG_FALL_THROUGH} {
         set property_name CONFIG.$feature
         if {[lsearch -exact [list_property $cell] $property_name] < 0} {
             continue
@@ -3590,9 +3589,8 @@ proc configure_alkaid_feature_parameters {} {
     set enable_bpu_corr_pred [verilog_define_bool ENABLE_BPU_CORR_PRED 1]
     set enable_bpu_tage [verilog_define_bool ENABLE_BPU_TAGE 0]
     set pipeline_stages [verilog_define_value PIPELINE_STAGES 5]
-    set m0_axi_pingpong_stages [verilog_define_value M0_AXI_PINGPONG_STAGES 0]
-    set m1_axi_pingpong_stages [verilog_define_value M1_AXI_PINGPONG_STAGES 0]
-    set m0_axi_pingpong_fall_through [verilog_define_bool M0_AXI_PINGPONG_FALL_THROUGH 0]
+    set axi_pingpong_master_stages [verilog_define_value AXI_PINGPONG_MASTER_STAGES 0]
+    set axi_pingpong_slave_stages [verilog_define_value AXI_PINGPONG_SLAVE_STAGES 0]
     set enable_icache [verilog_define_bool ENABLE_ICACHE 0]
     set icache_entries [verilog_define_value ICACHE_ENTRIES 64]
     set icache_ways [verilog_define_value ICACHE_WAYS 1]
@@ -3608,16 +3606,14 @@ proc configure_alkaid_feature_parameters {} {
     }
 
     foreach {name value} [list \
-            M0_AXI_PINGPONG_STAGES $m0_axi_pingpong_stages \
-            M1_AXI_PINGPONG_STAGES $m1_axi_pingpong_stages] {
+            AXI_PINGPONG_MASTER_STAGES $axi_pingpong_master_stages \
+            AXI_PINGPONG_SLAVE_STAGES $axi_pingpong_slave_stages] {
         if {![string is integer -strict $value] || $value < 0 || $value > 2} {
             error "Unsupported $name '$value'; use an integer from 0 through 2"
         }
     }
 
-    foreach {name value} [list \
-            M0_AXI_PINGPONG_FALL_THROUGH $m0_axi_pingpong_fall_through \
-            DTCM_REGISTER_RDATA $dtcm_register_rdata] {
+    foreach {name value} [list DTCM_REGISTER_RDATA $dtcm_register_rdata] {
         if {$value ni {0 1}} {
             error "Unsupported $name '$value'; use 0 or 1"
         }
@@ -3684,8 +3680,8 @@ proc configure_alkaid_feature_parameters {} {
         ENABLE_MISALIGNED_DATA [verilog_define_bool ENABLE_MISALIGNED_DATA 0] \
         ENABLE_LSU_HOT_CACHE $enable_lsu_hot_cache \
         LSU_HOT_CACHE_DEPTH [verilog_define_value LSU_HOT_CACHE_DEPTH 2] \
-        M0_AXI_PINGPONG_STAGES $m0_axi_pingpong_stages \
-        M1_AXI_PINGPONG_STAGES $m1_axi_pingpong_stages \
+        AXI_PINGPONG_MASTER_STAGES $axi_pingpong_master_stages \
+        AXI_PINGPONG_SLAVE_STAGES $axi_pingpong_slave_stages \
         ENABLE_ICACHE $enable_icache \
         ICACHE_ENTRIES $icache_entries \
         ICACHE_WAYS $icache_ways \
@@ -3956,8 +3952,8 @@ migrate_retired_p6_cache_component_parameters $ip_component_xml
 migrate_retired_p6_cache_xgui_parameters $ip_xgui_tcl
 remove_retired_axi_data_buffer_component_parameters $ip_component_xml
 remove_retired_axi_data_buffer_xgui_parameters $ip_xgui_tcl
-remove_retired_axi_pingpong_fall_through_component_parameters $ip_component_xml
-remove_retired_axi_pingpong_fall_through_xgui_parameters $ip_xgui_tcl
+remove_retired_axi_pingpong_component_parameters $ip_component_xml
+remove_retired_axi_pingpong_xgui_parameters $ip_xgui_tcl
 ensure_alkaid_pipeline_component_parameters $ip_component_xml
 ensure_alkaid_zbc_component_parameters $ip_component_xml
 ensure_alkaid_hot_cache_component_parameters $ip_component_xml
@@ -4075,7 +4071,7 @@ if {[llength $alkaid_ips] > 0} {
 upgrade_alkaid_bd_cells
 remove_retired_tage_shared_write_index_bd_config
 remove_retired_axi_data_buffer_bd_config
-remove_retired_axi_pingpong_fall_through_bd_config
+remove_retired_axi_pingpong_bd_config
 configure_alkaid_feature_parameters
 refresh_alkaid_soc_cell_ports_if_needed
 configure_alkaid_feature_parameters

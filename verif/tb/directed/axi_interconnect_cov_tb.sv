@@ -4,9 +4,9 @@
 // 每个地址目标均连接协议响应模型，主设备分别提交 AW 和 W，并在接受前保持读写响应。
 module axi_interconnect_cov_tb #(
     parameter bit BUFFERED_CONFIG = 1'b1,
-    // 参数默认保留零级和一级测试模式，覆盖率配置可分别改为产品使用的两级 M0/M1 输入流水。
-    parameter int M0_AXI_PINGPONG_STAGES = BUFFERED_CONFIG ? 1 : 0,
-    parameter int M1_AXI_PINGPONG_STAGES = BUFFERED_CONFIG ? 1 : 0
+    // 参数默认覆盖 crossbar 两侧各一级 FIFO，也支持分别检查 0、1、2 项深度。
+    parameter int AXI_PINGPONG_MASTER_STAGES = BUFFERED_CONFIG ? 1 : 0,
+    parameter int AXI_PINGPONG_SLAVE_STAGES = BUFFERED_CONFIG ? 1 : 0
 );
     localparam int TARGETS = 6;
     localparam int IMEM_T  = 0;
@@ -319,8 +319,8 @@ module axi_interconnect_cov_tb #(
     end
 
     axi_interconnect #(
-        .M0_AXI_PINGPONG_STAGES(M0_AXI_PINGPONG_STAGES),
-        .M1_AXI_PINGPONG_STAGES(M1_AXI_PINGPONG_STAGES),
+        .AXI_PINGPONG_MASTER_STAGES(AXI_PINGPONG_MASTER_STAGES),
+        .AXI_PINGPONG_SLAVE_STAGES (AXI_PINGPONG_SLAVE_STAGES),
         .ENABLE_DCACHE(BUFFERED_CONFIG),
         .DCACHE_ENTRIES(4)
     ) dut (
@@ -970,9 +970,11 @@ module axi_interconnect_cov_tb #(
             apb_addr = APB_BASE + 32'h0104;
             dmem_addr_second = DMEM_BASE + 32'h0108;
 
-            if (BUFFERED_CONFIG || (M1_AXI_PINGPONG_STAGES < 0) ||
-                (M1_AXI_PINGPONG_STAGES > 2)) begin
-                $fatal(1, "M1 ordered access test requires disabled DCache and zero to two ping-pong stages");
+            if (BUFFERED_CONFIG || (AXI_PINGPONG_MASTER_STAGES < 0) ||
+                (AXI_PINGPONG_MASTER_STAGES > 2) ||
+                (AXI_PINGPONG_SLAVE_STAGES < 0) ||
+                (AXI_PINGPONG_SLAVE_STAGES > 2)) begin
+                $fatal(1, "M1 ordered access test requires disabled DCache and zero to two FIFO stages per crossbar side");
             end
 
             // 响应暂停期间，两笔同目标读请求都必须进入 DMEM。

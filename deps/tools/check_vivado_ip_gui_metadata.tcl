@@ -23,8 +23,13 @@ uplevel #0 [string range $sync_source 0 [expr {$entrypoint_at - 1}]]
 
 foreach spec [alkaid_axi_cache_parameter_specs] {
     lassign $spec name
-    if {$name in {M0_AXI_PINGPONG_FALL_THROUGH M1_AXI_PINGPONG_FALL_THROUGH}} {
-        error "Retired fall-through field remains in the GUI/IP-XACT spec list: $name"
+    if {$name in {M0_AXI_PINGPONG_STAGES M1_AXI_PINGPONG_STAGES M0_AXI_PINGPONG_FALL_THROUGH M1_AXI_PINGPONG_FALL_THROUGH}} {
+        error "Retired AXI ping-pong field remains in the GUI/IP-XACT spec list: $name"
+    }
+}
+foreach name {AXI_PINGPONG_MASTER_STAGES AXI_PINGPONG_SLAVE_STAGES} {
+    if {[string first $name [alkaid_axi_pingpong_parameter_specs]] < 0} {
+        error "Crossbar-side FIFO parameter is missing from the GUI/IP-XACT spec list: $name"
     }
 }
 
@@ -43,9 +48,9 @@ if {!$dtcm_register_spec_found} {
 }
 
 set layout [alkaid_xgui_init_gui_block]
-foreach name {M0_AXI_PINGPONG_FALL_THROUGH M1_AXI_PINGPONG_FALL_THROUGH} {
+foreach name {M0_AXI_PINGPONG_STAGES M1_AXI_PINGPONG_STAGES M0_AXI_PINGPONG_FALL_THROUGH M1_AXI_PINGPONG_FALL_THROUGH} {
     if {[string first $name $layout] >= 0} {
-        error "Retired fall-through field remains in the generated XGUI layout: $name"
+        error "Retired AXI ping-pong field remains in the generated XGUI layout: $name"
     }
 }
 
@@ -89,12 +94,12 @@ if {[string first {DTCM_REGISTER_RDATA $dtcm_register_rdata} $config_list] < 0} 
     error "Vivado 配置列表缺少 DTCM_REGISTER_RDATA"
 }
 foreach {name lane} {
-    M0_AXI_PINGPONG_FALL_THROUGH m0
-    M1_AXI_PINGPONG_FALL_THROUGH m1
+    AXI_PINGPONG_MASTER_STAGES master
+    AXI_PINGPONG_SLAVE_STAGES slave
 } {
-    set config_token [format {%s $%s_axi_pingpong_fall_through} $name $lane]
-    if {[string first $config_token $config_list] >= 0} {
-        error "Retired fall-through field is still written as a BD CONFIG property: $name"
+    set config_token [format {%s $axi_pingpong_%s_stages} $name $lane]
+    if {[string first $config_token $config_list] < 0} {
+        error "Crossbar-side FIFO field is not written as a BD CONFIG property: $name"
     }
 }
 
@@ -110,21 +115,17 @@ try {
     set fp [open $component_xml w]
     puts -nonewline $fp {<component>
   <xilinx:coreRevision>42</xilinx:coreRevision>
-  <spirit:modelParameter>
-    <spirit:name>M0_AXI_PINGPONG_FALL_THROUGH</spirit:name>
-  </spirit:modelParameter>
-  <spirit:modelParameter>
-    <spirit:name>M1_AXI_PINGPONG_FALL_THROUGH</spirit:name>
-  </spirit:modelParameter>
+  <spirit:modelParameter><spirit:name>M0_AXI_PINGPONG_STAGES</spirit:name></spirit:modelParameter>
+  <spirit:modelParameter><spirit:name>M1_AXI_PINGPONG_STAGES</spirit:name></spirit:modelParameter>
+  <spirit:modelParameter><spirit:name>M0_AXI_PINGPONG_FALL_THROUGH</spirit:name></spirit:modelParameter>
+  <spirit:modelParameter><spirit:name>M1_AXI_PINGPONG_FALL_THROUGH</spirit:name></spirit:modelParameter>
   <spirit:modelParameter>
     <spirit:name>KEEP_MODEL</spirit:name>
   </spirit:modelParameter>
-  <spirit:parameter>
-    <spirit:name>M0_AXI_PINGPONG_FALL_THROUGH</spirit:name>
-  </spirit:parameter>
-  <spirit:parameter>
-    <spirit:name>M1_AXI_PINGPONG_FALL_THROUGH</spirit:name>
-  </spirit:parameter>
+  <spirit:parameter><spirit:name>M0_AXI_PINGPONG_STAGES</spirit:name></spirit:parameter>
+  <spirit:parameter><spirit:name>M1_AXI_PINGPONG_STAGES</spirit:name></spirit:parameter>
+  <spirit:parameter><spirit:name>M0_AXI_PINGPONG_FALL_THROUGH</spirit:name></spirit:parameter>
+  <spirit:parameter><spirit:name>M1_AXI_PINGPONG_FALL_THROUGH</spirit:name></spirit:parameter>
   <spirit:parameter>
     <spirit:name>KEEP_PARAM</spirit:name>
   </spirit:parameter>
@@ -142,8 +143,8 @@ proc update_MODELPARAM_VALUE.M1_AXI_PINGPONG_FALL_THROUGH { MODELPARAM_VALUE.M1_
 proc update_PARAM_VALUE.KEEP_PARAM { PARAM_VALUE.KEEP_PARAM } {}}
     close $fp
 
-    remove_retired_axi_pingpong_fall_through_component_parameters $component_xml
-    remove_retired_axi_pingpong_fall_through_xgui_parameters $xgui_tcl
+    remove_retired_axi_pingpong_component_parameters $component_xml
+    remove_retired_axi_pingpong_xgui_parameters $xgui_tcl
 
     set fp [open $component_xml r]
     set component_text [read $fp]
@@ -152,7 +153,7 @@ proc update_PARAM_VALUE.KEEP_PARAM { PARAM_VALUE.KEEP_PARAM } {}}
     set xgui_text [read $fp]
     close $fp
 
-    foreach name {M0_AXI_PINGPONG_FALL_THROUGH M1_AXI_PINGPONG_FALL_THROUGH} {
+    foreach name {M0_AXI_PINGPONG_STAGES M1_AXI_PINGPONG_STAGES M0_AXI_PINGPONG_FALL_THROUGH M1_AXI_PINGPONG_FALL_THROUGH} {
         if {[string first $name $component_text] >= 0 || [string first $name $xgui_text] >= 0} {
             error "Migration left stale IP-XACT or XGUI metadata for $name"
         }
@@ -204,7 +205,8 @@ proc update_PARAM_VALUE.KEEP_PARAM { PARAM_VALUE.KEEP_PARAM } {}}
     file delete -force $tmp_path
 }
 
-# M0 的直通策略仍是内部集成参数，M1 只使用 STAGES 控制双向寄存器级数
+# Crossbar 边界深度由两个独立参数控制；旧的 per-master 与 fall-through
+# 参数不得再渗入 RTL、Make 或 GUI 集成路径。
 foreach file {
     Makefile
     make.conf
@@ -215,11 +217,15 @@ foreach file {
     set fp [open [file join $repo_root $file] r]
     set text [read $fp]
     close $fp
-    if {[string first M0_AXI_PINGPONG_FALL_THROUGH $text] < 0} {
-        error "Internal M0 fall-through integration define disappeared from $file"
+    foreach retired {M0_AXI_PINGPONG_STAGES M1_AXI_PINGPONG_STAGES M0_AXI_PINGPONG_FALL_THROUGH M1_AXI_PINGPONG_FALL_THROUGH} {
+        if {[string first $retired $text] >= 0} {
+            error "Retired AXI ping-pong integration field remains in $file: $retired"
+        }
     }
-    if {[string first M1_AXI_PINGPONG_FALL_THROUGH $text] >= 0} {
-        error "M1 fall-through integration define remains after M1 switched to STAGES-only control"
+    foreach active {AXI_PINGPONG_MASTER_STAGES AXI_PINGPONG_SLAVE_STAGES} {
+        if {[string first $active $text] < 0} {
+            error "Crossbar-side FIFO integration field is missing from $file: $active"
+        }
     }
 }
 
@@ -238,4 +244,4 @@ foreach file {
     }
 }
 
-puts "PASS: custom-IP fall-through fields are removed; M1 ping-pong uses STAGES-only control"
+puts "PASS: custom-IP exposes only complete master/slave crossbar FIFO depths"

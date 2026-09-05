@@ -93,16 +93,14 @@
 `define ENABLE_CSR_READ_PREDECODE 0
 `endif
 
-// 以下参数控制 AXI-Lite 主端的乒乓缓冲和缓存功能，与 LSU 热缓存独立
-// 默认值为零，主端直接传输 AXI-Lite 请求和响应
-`ifndef M0_AXI_PINGPONG_STAGES
-`define M0_AXI_PINGPONG_STAGES 0
+// 以下参数控制 crossbar 两侧的 AXI4-Full 乒乓 FIFO，与 LSU 热缓存独立。
+// 每个值都是准确 FIFO 深度：0 为直通，1/2 为一项/两项注册 FIFO。每个
+// 启用的边界同时包含 AW、W、B、AR 和 R 五个通道。
+`ifndef AXI_PINGPONG_MASTER_STAGES
+`define AXI_PINGPONG_MASTER_STAGES 0
 `endif
-`ifndef M1_AXI_PINGPONG_STAGES
-`define M1_AXI_PINGPONG_STAGES 0
-`endif
-`ifndef M0_AXI_PINGPONG_FALL_THROUGH
-`define M0_AXI_PINGPONG_FALL_THROUGH 0
+`ifndef AXI_PINGPONG_SLAVE_STAGES
+`define AXI_PINGPONG_SLAVE_STAGES 0
 `endif
 `ifndef ENABLE_ICACHE
 `define ENABLE_ICACHE 0
