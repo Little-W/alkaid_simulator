@@ -48,6 +48,21 @@ module alkaid_soc_top #(
     parameter bit ENABLE_NPU_AXI = `ENABLE_NPU_AXI,
     parameter logic [63:0] NPU_BASE_ADDR = 64'h0000_0000_9000_0000,
     parameter int unsigned NPU_ADDR_WIDTH = 24,
+    // Sparse simulated external DDR occupies a high RV64 physical-address
+    // window.  Its default 2 GiB aperture can be enlarged to 16 GiB without
+    // allocating host memory; only written words are stored by the simulator.
+    // The default starts at 64 GiB, leaving the complete 64--80 GiB maximum
+    // range outside the existing low-address TCM/MMIO/NPU windows.
+    parameter bit ENABLE_DDR_SIM = 1'b0,
+    parameter logic [63:0] DDR_SIM_BASE_ADDR = 64'h0000_0010_0000_0000,
+    parameter logic [63:0] DDR_SIM_SIZE_BYTES = 64'd2 * 1024 * 1024 * 1024,
+    parameter bit DDR_SIM_ENABLE_TIMING = 1'b1,
+    parameter int unsigned DDR_SIM_BANK_COUNT = 8,
+    parameter int unsigned DDR_SIM_ROW_BYTES = 8192,
+    parameter int unsigned DDR_SIM_T_RCD = 6,
+    parameter int unsigned DDR_SIM_T_CL = 6,
+    parameter int unsigned DDR_SIM_T_RP = 6,
+    parameter int unsigned DDR_SIM_T_CCD = 2,
     parameter bit ENABLE_ICACHE          = `ENABLE_ICACHE,
     parameter int ICACHE_ENTRIES         = `ICACHE_ENTRIES,
     parameter int ICACHE_WAYS            = `ICACHE_WAYS,
@@ -1125,6 +1140,14 @@ module alkaid_soc_top #(
         .C_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
         .ENABLE_NPU_AXI(ENABLE_NPU_AXI),
         .NPU_BASE_ADDR(NPU_BASE_ADDR), .NPU_ADDR_WIDTH(NPU_ADDR_WIDTH),
+        .ENABLE_DDR_SIM(ENABLE_DDR_SIM),
+        .DDR_SIM_BASE_ADDR(DDR_SIM_BASE_ADDR),
+        .DDR_SIM_SIZE_BYTES(DDR_SIM_SIZE_BYTES),
+        .DDR_SIM_ENABLE_TIMING(DDR_SIM_ENABLE_TIMING),
+        .DDR_SIM_BANK_COUNT(DDR_SIM_BANK_COUNT),
+        .DDR_SIM_ROW_BYTES(DDR_SIM_ROW_BYTES),
+        .DDR_SIM_T_RCD(DDR_SIM_T_RCD), .DDR_SIM_T_CL(DDR_SIM_T_CL),
+        .DDR_SIM_T_RP(DDR_SIM_T_RP), .DDR_SIM_T_CCD(DDR_SIM_T_CCD),
         .C_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH),
         .AXI_PINGPONG_MASTER_STAGES(AXI_PINGPONG_MASTER_STAGES),

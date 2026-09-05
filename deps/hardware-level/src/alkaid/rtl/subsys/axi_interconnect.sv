@@ -58,7 +58,21 @@ module axi_interconnect #(
     // this attachment off keeps existing single-hart integrations inert.
     parameter bit ENABLE_NPU_AXI = 1'b0,
     parameter logic [C_AXI_ADDR_WIDTH-1:0] NPU_BASE_ADDR = 32'h9000_0000,
-    parameter int unsigned NPU_ADDR_WIDTH = 24
+    parameter int unsigned NPU_ADDR_WIDTH = 24,
+    // Optional sparse behavioural DDR target.  It is deliberately a separate
+    // target from OM0..OM3 so external-memory experiments never perturb the
+    // APB, interrupt-controller, or NPU-control address paths.  The 64 GiB
+    // base keeps even the maximum 16 GiB aperture above those low windows.
+    parameter bit ENABLE_DDR_SIM = 1'b0,
+    parameter logic [C_AXI_ADDR_WIDTH-1:0] DDR_SIM_BASE_ADDR = 64'h0000_0010_0000_0000,
+    parameter logic [63:0] DDR_SIM_SIZE_BYTES = 64'd2 * 1024 * 1024 * 1024,
+    parameter bit DDR_SIM_ENABLE_TIMING = 1'b1,
+    parameter int unsigned DDR_SIM_BANK_COUNT = 8,
+    parameter int unsigned DDR_SIM_ROW_BYTES = 8192,
+    parameter int unsigned DDR_SIM_T_RCD = 6,
+    parameter int unsigned DDR_SIM_T_CL = 6,
+    parameter int unsigned DDR_SIM_T_RP = 6,
+    parameter int unsigned DDR_SIM_T_CCD = 2
 ) (
     // clk 驱动互连中的所有选择寄存器和计数器；rst_n 为低时清空在途事务状态
     input wire clk,
@@ -459,6 +473,9 @@ module axi_interconnect #(
         if (ENABLE_NPU_AXI && (C_AXI_DATA_WIDTH != 64)) begin : gen_npu_width_error
             initial $fatal(1, "ENABLE_NPU_AXI requires C_AXI_DATA_WIDTH=64; add an explicit AXI width converter for a 32-bit fabric");
         end
+        if (ENABLE_DDR_SIM && (C_AXI_ADDR_WIDTH != 64)) begin : gen_ddr_address_width_error
+            initial $fatal(1, "ENABLE_DDR_SIM requires a 64-bit physical-address fabric");
+        end
     endgenerate
 
     // -------------------------------------------------------------------------
@@ -649,6 +666,8 @@ module axi_interconnect #(
     `ALKAID_DECLARE_AXI_LINK(om1_xbar_axi)
     `ALKAID_DECLARE_AXI_LINK(om2_xbar_axi)
     `ALKAID_DECLARE_AXI_LINK(om3_xbar_axi)
+    `ALKAID_DECLARE_AXI_LINK(om4_xbar_axi)
+    `ALKAID_DECLARE_AXI_LINK(ddr_sim_AXI)
 
 `define ALKAID_AXI_TARGET_PINGPONG(INST, FABRIC, PORT) \
     axi_lite_pingpong #( \
@@ -1020,6 +1039,9 @@ module axi_interconnect #(
     wire is_m1_npu_r   = ENABLE_NPU_AXI &&
                          (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:NPU_ADDR_WIDTH] ==
                           NPU_BASE_ADDR[C_AXI_ADDR_WIDTH-1:NPU_ADDR_WIDTH]);
+    wire is_m1_ddr_r   = ENABLE_DDR_SIM &&
+                         (m1_fabric_axi_araddr >= DDR_SIM_BASE_ADDR) &&
+                         ((m1_fabric_axi_araddr - DDR_SIM_BASE_ADDR) < DDR_SIM_SIZE_BYTES);
 
     wire is_m1_imem_w  = (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L]  ==
                           IMEM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:IMEM_ADDR_WIDTH_L]);
@@ -1037,6 +1059,9 @@ module axi_interconnect #(
     wire is_m1_npu_w   = ENABLE_NPU_AXI &&
                          (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:NPU_ADDR_WIDTH] ==
                           NPU_BASE_ADDR[C_AXI_ADDR_WIDTH-1:NPU_ADDR_WIDTH]);
+    wire is_m1_ddr_w   = ENABLE_DDR_SIM &&
+                         (m1_fabric_axi_awaddr >= DDR_SIM_BASE_ADDR) &&
+                         ((m1_fabric_axi_awaddr - DDR_SIM_BASE_ADDR) < DDR_SIM_SIZE_BYTES);
 
     // The NPU DMA master is deliberately restricted to the native DTCM
     // window.  It gets one read and one write ownership token, so an M1
@@ -1055,19 +1080,21 @@ module axi_interconnect #(
     wire m0_imem_ar_grant;
     wire m1_imem_ar_grant;
 
-    // 以下信号根据 M1 读地址选择 DMEM、调试模块、APB、CLINT 或 PLIC，并产生对应授权
+    // 以下信号根据 M1 读地址选择 DMEM、调试模块、APB、CLINT、PLIC、NPU 或模拟 DDR，并产生对应授权
     wire m1_has_dmem_ar_req;
     wire m1_has_dm_ar_req;
     wire m1_has_apb_ar_req;
     wire m1_has_clint_ar_req;
     wire m1_has_plic_ar_req;
     wire m1_has_npu_ar_req;
+    wire m1_has_ddr_ar_req;
     wire m1_dmem_ar_grant;
     wire m1_dm_ar_grant;
     wire m1_apb_ar_grant;
     wire m1_clint_ar_grant;
     wire m1_plic_ar_grant;
     wire m1_npu_ar_grant;
+    wire m1_ddr_ar_grant;
 
     // 以下信号选择当前应返回给 M0 或 M1 的读响应，并只对被选从端施加 RREADY
     wire m0_select_imem_r;
@@ -1078,6 +1105,7 @@ module axi_interconnect #(
     wire m1_select_clint_r;
     wire m1_select_plic_r;
     wire m1_select_npu_r;
+    wire m1_select_ddr_r;
     wire m0_imem_rready;
     wire m1_imem_rready;
     wire m1_dmem_rready;
@@ -1086,6 +1114,7 @@ module axi_interconnect #(
     wire m1_clint_rready;
     wire m1_plic_rready;
     wire m1_npu_rready;
+    wire m1_ddr_rready;
 
     // 以下信号根据 M1 写地址选择从端，并保存选择结果以支持 AW 和 W 分拍握手
     wire m1_has_imem_aw_req;
@@ -1095,6 +1124,7 @@ module axi_interconnect #(
     wire m1_has_clint_aw_req;
     wire m1_has_plic_aw_req;
     wire m1_has_npu_aw_req;
+    wire m1_has_ddr_aw_req;
     wire m1_imem_aw_grant;
     wire m1_dmem_aw_grant;
     wire m1_dm_aw_grant;
@@ -1102,6 +1132,7 @@ module axi_interconnect #(
     wire m1_clint_aw_grant;
     wire m1_plic_aw_grant;
     wire m1_npu_aw_grant;
+    wire m1_ddr_aw_grant;
     wire m1_select_imem_w;
     wire m1_select_dmem_w;
     wire m1_select_dm_w;
@@ -1109,6 +1140,7 @@ module axi_interconnect #(
     wire m1_select_clint_w;
     wire m1_select_plic_w;
     wire m1_select_npu_w;
+    wire m1_select_ddr_w;
     wire m1_select_imem_b;
     wire m1_select_dmem_b;
     wire m1_select_dm_b;
@@ -1116,6 +1148,7 @@ module axi_interconnect #(
     wire m1_select_clint_b;
     wire m1_select_plic_b;
     wire m1_select_npu_b;
+    wire m1_select_ddr_b;
 
     // 以下计数器记录各读从端尚未返回的事务数；对应传输信号只在 valid/ready 握手完成时置位
     wire [3:0] m0_imem_r_outstanding_cnt;
@@ -1126,6 +1159,7 @@ module axi_interconnect #(
     wire [3:0] m1_clint_r_outstanding_cnt;
     wire [3:0] m1_plic_r_outstanding_cnt;
     wire [3:0] m1_npu_r_outstanding_cnt;
+    wire [3:0] m1_ddr_r_outstanding_cnt;
 
     wire m0_has_active_imem_r = m0_imem_r_outstanding_cnt > 0;
     wire m1_has_active_imem_r = m1_imem_r_outstanding_cnt > 0;
@@ -1135,6 +1169,7 @@ module axi_interconnect #(
     wire m1_has_active_clint_r = m1_clint_r_outstanding_cnt > 0;
     wire m1_has_active_plic_r = m1_plic_r_outstanding_cnt > 0;
     wire m1_has_active_npu_r = m1_npu_r_outstanding_cnt > 0;
+    wire m1_has_active_ddr_r = m1_ddr_r_outstanding_cnt > 0;
 
     wire m0_imem_ar_trans = m0_imem_ar_grant && imem_xbar_axi_ARREADY;
     wire m0_imem_r_trans  = m0_fabric_axi_rvalid && m0_fabric_axi_rready && m0_fabric_axi_rlast;
@@ -1146,8 +1181,9 @@ module axi_interconnect #(
     wire m1_clint_ar_trans = m1_clint_ar_grant && om1_xbar_axi_ARREADY;
     wire m1_plic_ar_trans  = m1_plic_ar_grant  && om2_xbar_axi_ARREADY;
     wire m1_npu_ar_trans   = m1_npu_ar_grant   && om3_xbar_axi_ARREADY;
-    wire [6:0] m1_ar_trans_target = {
-        m1_npu_ar_trans, m1_plic_ar_trans, m1_clint_ar_trans, m1_apb_ar_trans,
+    wire m1_ddr_ar_trans   = m1_ddr_ar_grant   && om4_xbar_axi_ARREADY;
+    wire [7:0] m1_ar_trans_target = {
+        m1_ddr_ar_trans, m1_npu_ar_trans, m1_plic_ar_trans, m1_clint_ar_trans, m1_apb_ar_trans,
         m1_dm_ar_trans, m1_dmem_ar_trans, m1_imem_ar_trans
     };
 
@@ -1158,6 +1194,7 @@ module axi_interconnect #(
     wire m1_clint_r_trans = m1_fabric_axi_rvalid && m1_fabric_axi_rready && m1_select_clint_r && om1_xbar_axi_RLAST;
     wire m1_plic_r_trans  = m1_fabric_axi_rvalid && m1_fabric_axi_rready && m1_select_plic_r && om2_xbar_axi_RLAST;
     wire m1_npu_r_trans   = m1_fabric_axi_rvalid && m1_fabric_axi_rready && m1_select_npu_r && om3_xbar_axi_RLAST;
+    wire m1_ddr_r_trans   = m1_fabric_axi_rvalid && m1_fabric_axi_rready && m1_select_ddr_r && om4_xbar_axi_RLAST;
 
     // 以下计数器记录已接受 AW 但尚未接收 W 数据的写事务，并保持 W 通道目标不变
     wire [3:0] m1_imem_w_outstanding_cnt;
@@ -1167,6 +1204,7 @@ module axi_interconnect #(
     wire [3:0] m1_clint_w_outstanding_cnt;
     wire [3:0] m1_plic_w_outstanding_cnt;
     wire [3:0] m1_npu_w_outstanding_cnt;
+    wire [3:0] m1_ddr_w_outstanding_cnt;
 
     wire m1_has_active_imem_w = m1_imem_w_outstanding_cnt > 0;
     wire m1_has_active_dmem_w = m1_dmem_w_outstanding_cnt > 0;
@@ -1175,6 +1213,7 @@ module axi_interconnect #(
     wire m1_has_active_clint_w = m1_clint_w_outstanding_cnt > 0;
     wire m1_has_active_plic_w = m1_plic_w_outstanding_cnt > 0;
     wire m1_has_active_npu_w = m1_npu_w_outstanding_cnt > 0;
+    wire m1_has_active_ddr_w = m1_ddr_w_outstanding_cnt > 0;
 
     wire m1_imem_aw_trans  = m1_imem_aw_grant  && imem_xbar_axi_AWREADY;
     wire m1_dmem_aw_trans  = m1_dmem_aw_grant  && dmem_xbar_axi_AWREADY;
@@ -1183,8 +1222,9 @@ module axi_interconnect #(
     wire m1_clint_aw_trans = m1_clint_aw_grant && om1_xbar_axi_AWREADY;
     wire m1_plic_aw_trans  = m1_plic_aw_grant  && om2_xbar_axi_AWREADY;
     wire m1_npu_aw_trans   = m1_npu_aw_grant   && om3_xbar_axi_AWREADY;
-    wire [6:0] m1_aw_trans_target = {
-        m1_npu_aw_trans, m1_plic_aw_trans, m1_clint_aw_trans, m1_apb_aw_trans,
+    wire m1_ddr_aw_trans   = m1_ddr_aw_grant   && om4_xbar_axi_AWREADY;
+    wire [7:0] m1_aw_trans_target = {
+        m1_ddr_aw_trans, m1_npu_aw_trans, m1_plic_aw_trans, m1_clint_aw_trans, m1_apb_aw_trans,
         m1_dm_aw_trans, m1_dmem_aw_trans, m1_imem_aw_trans
     };
 
@@ -1195,6 +1235,7 @@ module axi_interconnect #(
     wire m1_clint_w_trans = m1_fabric_axi_wvalid && om1_xbar_axi_WREADY  && m1_select_clint_w && m1_fabric_axi_wlast;
     wire m1_plic_w_trans  = m1_fabric_axi_wvalid && om2_xbar_axi_WREADY  && m1_select_plic_w && m1_fabric_axi_wlast;
     wire m1_npu_w_trans   = m1_fabric_axi_wvalid && om3_xbar_axi_WREADY  && m1_select_npu_w && m1_fabric_axi_wlast;
+    wire m1_ddr_w_trans   = m1_fabric_axi_wvalid && om4_xbar_axi_WREADY  && m1_select_ddr_w && m1_fabric_axi_wlast;
 
     // 以下计数器记录已完成最后一个 W beat、但尚未向 M1 返回 B 响应的写事务。
     // B 只能在 WLAST 被从端接收后产生，因此不在 AW 握手时预支一个
@@ -1206,6 +1247,7 @@ module axi_interconnect #(
     wire [3:0] m1_clint_b_outstanding_cnt;
     wire [3:0] m1_plic_b_outstanding_cnt;
     wire [3:0] m1_npu_b_outstanding_cnt;
+    wire [3:0] m1_ddr_b_outstanding_cnt;
 
     wire m1_has_active_imem_b = m1_imem_b_outstanding_cnt > 0;
     wire m1_has_active_dmem_b = m1_dmem_b_outstanding_cnt > 0;
@@ -1214,6 +1256,7 @@ module axi_interconnect #(
     wire m1_has_active_clint_b = m1_clint_b_outstanding_cnt > 0;
     wire m1_has_active_plic_b = m1_plic_b_outstanding_cnt > 0;
     wire m1_has_active_npu_b = m1_npu_b_outstanding_cnt > 0;
+    wire m1_has_active_ddr_b = m1_ddr_b_outstanding_cnt > 0;
 
     wire m1_imem_b_trans  = imem_xbar_axi_BVALID && m1_fabric_axi_bready && m1_select_imem_b;
     wire m1_dmem_b_trans  = dmem_xbar_axi_BVALID && m1_fabric_axi_bready && m1_select_dmem_b;
@@ -1222,6 +1265,7 @@ module axi_interconnect #(
     wire m1_clint_b_trans = om1_xbar_axi_BVALID  && m1_fabric_axi_bready && m1_select_clint_b;
     wire m1_plic_b_trans  = om2_xbar_axi_BVALID  && m1_fabric_axi_bready && m1_select_plic_b;
     wire m1_npu_b_trans   = om3_xbar_axi_BVALID  && m1_fabric_axi_bready && m1_select_npu_b;
+    wire m1_ddr_b_trans   = om4_xbar_axi_BVALID  && m1_fabric_axi_bready && m1_select_ddr_b;
 
     // bus_trans_cnt 根据地址接受和响应消费事件更新各从端未完成事务数，避免响应被路由到错误主端
     wire [3:0] m0_imem_r_outstanding_cnt_nxt;
@@ -1232,6 +1276,7 @@ module axi_interconnect #(
     wire [3:0] m1_clint_r_outstanding_cnt_nxt;
     wire [3:0] m1_plic_r_outstanding_cnt_nxt;
     wire [3:0] m1_npu_r_outstanding_cnt_nxt;
+    wire [3:0] m1_ddr_r_outstanding_cnt_nxt;
 
     wire [3:0] m1_imem_w_outstanding_cnt_nxt;
     wire [3:0] m1_dmem_w_outstanding_cnt_nxt;
@@ -1240,6 +1285,7 @@ module axi_interconnect #(
     wire [3:0] m1_clint_w_outstanding_cnt_nxt;
     wire [3:0] m1_plic_w_outstanding_cnt_nxt;
     wire [3:0] m1_npu_w_outstanding_cnt_nxt;
+    wire [3:0] m1_ddr_w_outstanding_cnt_nxt;
 
     wire [3:0] m1_imem_b_outstanding_cnt_nxt;
     wire [3:0] m1_dmem_b_outstanding_cnt_nxt;
@@ -1248,6 +1294,7 @@ module axi_interconnect #(
     wire [3:0] m1_clint_b_outstanding_cnt_nxt;
     wire [3:0] m1_plic_b_outstanding_cnt_nxt;
     wire [3:0] m1_npu_b_outstanding_cnt_nxt;
+    wire [3:0] m1_ddr_b_outstanding_cnt_nxt;
 
     // 各从端未完成计数共用此增减函数，用于将响应送回正确主端并防止计数溢出
     function automatic [3:0] cnt_nxt(
@@ -1270,6 +1317,7 @@ module axi_interconnect #(
     assign m1_clint_r_outstanding_cnt_nxt = cnt_nxt(m1_clint_r_outstanding_cnt, m1_clint_ar_trans, m1_clint_r_trans);
     assign m1_plic_r_outstanding_cnt_nxt  = cnt_nxt(m1_plic_r_outstanding_cnt,  m1_plic_ar_trans,  m1_plic_r_trans);
     assign m1_npu_r_outstanding_cnt_nxt   = cnt_nxt(m1_npu_r_outstanding_cnt,   m1_npu_ar_trans,   m1_npu_r_trans);
+    assign m1_ddr_r_outstanding_cnt_nxt   = cnt_nxt(m1_ddr_r_outstanding_cnt,   m1_ddr_ar_trans,   m1_ddr_r_trans);
 
     assign m1_imem_w_outstanding_cnt_nxt  = cnt_nxt(m1_imem_w_outstanding_cnt,  m1_imem_aw_trans,  m1_imem_w_trans);
     assign m1_dmem_w_outstanding_cnt_nxt  = cnt_nxt(m1_dmem_w_outstanding_cnt,  m1_dmem_aw_trans,  m1_dmem_w_trans);
@@ -1278,6 +1326,7 @@ module axi_interconnect #(
     assign m1_clint_w_outstanding_cnt_nxt = cnt_nxt(m1_clint_w_outstanding_cnt, m1_clint_aw_trans, m1_clint_w_trans);
     assign m1_plic_w_outstanding_cnt_nxt  = cnt_nxt(m1_plic_w_outstanding_cnt,  m1_plic_aw_trans,  m1_plic_w_trans);
     assign m1_npu_w_outstanding_cnt_nxt   = cnt_nxt(m1_npu_w_outstanding_cnt,   m1_npu_aw_trans,   m1_npu_w_trans);
+    assign m1_ddr_w_outstanding_cnt_nxt   = cnt_nxt(m1_ddr_w_outstanding_cnt,   m1_ddr_aw_trans,   m1_ddr_w_trans);
 
     assign m1_imem_b_outstanding_cnt_nxt  = cnt_nxt(m1_imem_b_outstanding_cnt,  m1_imem_w_trans,  m1_imem_b_trans);
     assign m1_dmem_b_outstanding_cnt_nxt  = cnt_nxt(m1_dmem_b_outstanding_cnt,  m1_dmem_w_trans,  m1_dmem_b_trans);
@@ -1286,14 +1335,16 @@ module axi_interconnect #(
     assign m1_clint_b_outstanding_cnt_nxt = cnt_nxt(m1_clint_b_outstanding_cnt, m1_clint_w_trans, m1_clint_b_trans);
     assign m1_plic_b_outstanding_cnt_nxt  = cnt_nxt(m1_plic_b_outstanding_cnt,  m1_plic_w_trans,  m1_plic_b_trans);
     assign m1_npu_b_outstanding_cnt_nxt   = cnt_nxt(m1_npu_b_outstanding_cnt,   m1_npu_w_trans,   m1_npu_b_trans);
+    assign m1_ddr_b_outstanding_cnt_nxt   = cnt_nxt(m1_ddr_b_outstanding_cnt,   m1_ddr_w_trans,   m1_ddr_b_trans);
 
     // ==================== 优先级跟踪寄存器 ====================
-    // 位零至位六依次对应 IMEM、DMEM、DM、APB、CLINT、PLIC 和 NPU。
-    reg [6:0] m1_slave_sel_r;
-    reg [6:0] m1_slave_sel_b;
-    reg [6:0] m1_slave_sel_w;
+    // 位零至位七依次对应 IMEM、DMEM、DM、APB、CLINT、PLIC、NPU 和 DDR。
+    reg [7:0] m1_slave_sel_r;
+    reg [7:0] m1_slave_sel_b;
+    reg [7:0] m1_slave_sel_w;
 
-    wire [6:0] m1_active_r = {
+    wire [7:0] m1_active_r = {
+        m1_has_active_ddr_r,
         m1_has_active_npu_r,
         m1_has_active_plic_r,
         m1_has_active_clint_r,
@@ -1302,7 +1353,8 @@ module axi_interconnect #(
         m1_has_active_dmem_r,
         m1_has_active_imem_r
     };
-    wire [6:0] m1_active_w = {
+    wire [7:0] m1_active_w = {
+        m1_has_active_ddr_w,
         m1_has_active_npu_w,
         m1_has_active_plic_w,
         m1_has_active_clint_w,
@@ -1311,7 +1363,8 @@ module axi_interconnect #(
         m1_has_active_dmem_w,
         m1_has_active_imem_w
     };
-    wire [6:0] m1_active_b = {
+    wire [7:0] m1_active_b = {
+        m1_has_active_ddr_b,
         m1_has_active_npu_b,
         m1_has_active_plic_b,
         m1_has_active_clint_b,
@@ -1324,7 +1377,8 @@ module axi_interconnect #(
     // Kept as next-state observability for the directed interconnect testbench.
     // Routing uses the handshake-captured selector tokens below rather than
     // feeding this wide arithmetic cone into a selector register.
-    wire [6:0] m1_active_r_nxt = {
+    wire [7:0] m1_active_r_nxt = {
+        (m1_ddr_r_outstanding_cnt_nxt   > 0),
         (m1_npu_r_outstanding_cnt_nxt   > 0),
         (m1_plic_r_outstanding_cnt_nxt  > 0),
         (m1_clint_r_outstanding_cnt_nxt > 0),
@@ -1333,7 +1387,8 @@ module axi_interconnect #(
         (m1_dmem_r_outstanding_cnt_nxt  > 0),
         (m1_imem_r_outstanding_cnt_nxt  > 0)
     };
-    wire [6:0] m1_active_w_nxt = {
+    wire [7:0] m1_active_w_nxt = {
+        (m1_ddr_w_outstanding_cnt_nxt   > 0),
         (m1_npu_w_outstanding_cnt_nxt   > 0),
         (m1_plic_w_outstanding_cnt_nxt  > 0),
         (m1_clint_w_outstanding_cnt_nxt > 0),
@@ -1342,7 +1397,8 @@ module axi_interconnect #(
         (m1_dmem_w_outstanding_cnt_nxt  > 0),
         (m1_imem_w_outstanding_cnt_nxt  > 0)
     };
-    wire [6:0] m1_active_b_nxt = {
+    wire [7:0] m1_active_b_nxt = {
+        (m1_ddr_b_outstanding_cnt_nxt   > 0),
         (m1_npu_b_outstanding_cnt_nxt   > 0),
         (m1_plic_b_outstanding_cnt_nxt  > 0),
         (m1_clint_b_outstanding_cnt_nxt > 0),
@@ -1356,13 +1412,13 @@ module axi_interconnect #(
     // m1_slave_sel_* 已在接收首个事务时锁存目标；用这个窄 one-hot token
     // 做匹配，避免把每个未完成计数器的比较器重新接回 AXI 地址 READY 路径。
     // 当前没有同类未完成事务时，任意有效目标都可以开始新的事务。
-    wire [6:0] m1_active_write_target = m1_active_w | m1_active_b;
-    wire [6:0] m1_ar_target = {
-        is_m1_npu_r, is_m1_plic_r, is_m1_clint_r, is_m1_apb_r,
+    wire [7:0] m1_active_write_target = m1_active_w | m1_active_b;
+    wire [7:0] m1_ar_target = {
+        is_m1_ddr_r, is_m1_npu_r, is_m1_plic_r, is_m1_clint_r, is_m1_apb_r,
         is_m1_dm_r, is_m1_dmem_r, is_m1_imem_r
     };
-    wire [6:0] m1_aw_target = {
-        is_m1_npu_w, is_m1_plic_w, is_m1_clint_w, is_m1_apb_w,
+    wire [7:0] m1_aw_target = {
+        is_m1_ddr_w, is_m1_npu_w, is_m1_plic_w, is_m1_clint_w, is_m1_apb_w,
         is_m1_dm_w, is_m1_dmem_w, is_m1_imem_w
     };
     wire m1_ar_target_allowed =
@@ -1381,7 +1437,7 @@ module axi_interconnect #(
     // 这避免让六个计数器的加减/比较逻辑反向驱动选择器触发器的 CE 路径。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            m1_slave_sel_r <= 7'b0000001;
+            m1_slave_sel_r <= 8'b00000001;
         end else if (|m1_ar_trans_target) begin
             m1_slave_sel_r <= m1_ar_trans_target;
         end
@@ -1391,7 +1447,7 @@ module axi_interconnect #(
     // 切换目标，因此该 token 可安全覆盖整个写事务生命周期。
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            m1_slave_sel_b <= 7'b0000001;
+            m1_slave_sel_b <= 8'b00000001;
         end else if (|m1_aw_trans_target) begin
             m1_slave_sel_b <= m1_aw_trans_target;
         end
@@ -1399,7 +1455,7 @@ module axi_interconnect #(
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            m1_slave_sel_w <= 7'b0000001;
+            m1_slave_sel_w <= 8'b00000001;
         end else if (|m1_aw_trans_target) begin
             m1_slave_sel_w <= m1_aw_trans_target;
         end
@@ -1414,6 +1470,7 @@ module axi_interconnect #(
     gnrl_dfflr #(.DW(4)) m1_clint_r_cnt_dfflr (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_clint_r_outstanding_cnt_nxt), .qout(m1_clint_r_outstanding_cnt));
     gnrl_dfflr #(.DW(4)) m1_plic_r_cnt_dfflr  (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_plic_r_outstanding_cnt_nxt),  .qout(m1_plic_r_outstanding_cnt));
     gnrl_dfflr #(.DW(4)) m1_npu_r_cnt_dfflr   (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_npu_r_outstanding_cnt_nxt),   .qout(m1_npu_r_outstanding_cnt));
+    gnrl_dfflr #(.DW(4)) m1_ddr_r_cnt_dfflr   (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_ddr_r_outstanding_cnt_nxt),   .qout(m1_ddr_r_outstanding_cnt));
 
     gnrl_dfflr #(.DW(4)) m1_imem_w_cnt_dfflr  (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_imem_w_outstanding_cnt_nxt),  .qout(m1_imem_w_outstanding_cnt));
     gnrl_dfflr #(.DW(4)) m1_dmem_w_cnt_dfflr  (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_dmem_w_outstanding_cnt_nxt),  .qout(m1_dmem_w_outstanding_cnt));
@@ -1422,6 +1479,7 @@ module axi_interconnect #(
     gnrl_dfflr #(.DW(4)) m1_clint_w_cnt_dfflr (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_clint_w_outstanding_cnt_nxt), .qout(m1_clint_w_outstanding_cnt));
     gnrl_dfflr #(.DW(4)) m1_plic_w_cnt_dfflr  (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_plic_w_outstanding_cnt_nxt),  .qout(m1_plic_w_outstanding_cnt));
     gnrl_dfflr #(.DW(4)) m1_npu_w_cnt_dfflr   (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_npu_w_outstanding_cnt_nxt),   .qout(m1_npu_w_outstanding_cnt));
+    gnrl_dfflr #(.DW(4)) m1_ddr_w_cnt_dfflr   (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_ddr_w_outstanding_cnt_nxt),   .qout(m1_ddr_w_outstanding_cnt));
 
     gnrl_dfflr #(.DW(4)) m1_imem_b_cnt_dfflr  (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_imem_b_outstanding_cnt_nxt),  .qout(m1_imem_b_outstanding_cnt));
     gnrl_dfflr #(.DW(4)) m1_dmem_b_cnt_dfflr  (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_dmem_b_outstanding_cnt_nxt),  .qout(m1_dmem_b_outstanding_cnt));
@@ -1430,6 +1488,7 @@ module axi_interconnect #(
     gnrl_dfflr #(.DW(4)) m1_clint_b_cnt_dfflr (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_clint_b_outstanding_cnt_nxt), .qout(m1_clint_b_outstanding_cnt));
     gnrl_dfflr #(.DW(4)) m1_plic_b_cnt_dfflr  (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_plic_b_outstanding_cnt_nxt),  .qout(m1_plic_b_outstanding_cnt));
     gnrl_dfflr #(.DW(4)) m1_npu_b_cnt_dfflr   (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_npu_b_outstanding_cnt_nxt),   .qout(m1_npu_b_outstanding_cnt));
+    gnrl_dfflr #(.DW(4)) m1_ddr_b_cnt_dfflr   (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_ddr_b_outstanding_cnt_nxt),   .qout(m1_ddr_b_outstanding_cnt));
 
     // M2 has a deliberately small, explicit ownership domain at DTCM.  It
     // never overlaps an M1 DTCM response, W burst, or B response.  This keeps
@@ -1523,6 +1582,7 @@ module axi_interconnect #(
     assign m1_has_clint_ar_req = m1_fabric_axi_arvalid && is_m1_clint_r;
     assign m1_has_plic_ar_req  = m1_fabric_axi_arvalid && is_m1_plic_r;
     assign m1_has_npu_ar_req   = m1_fabric_axi_arvalid && is_m1_npu_r;
+    assign m1_has_ddr_ar_req   = m1_fabric_axi_arvalid && is_m1_ddr_r;
 
     // M1 wins simultaneous DTCM requests; once M2 wins, it owns DTCM R until
     // its final beat is accepted.  A completed M1 transaction is required
@@ -1533,6 +1593,7 @@ module axi_interconnect #(
     assign m1_clint_ar_grant = m1_has_clint_ar_req && m1_ar_target_allowed;
     assign m1_plic_ar_grant  = m1_has_plic_ar_req  && m1_ar_target_allowed;
     assign m1_npu_ar_grant   = m1_has_npu_ar_req   && m1_ar_target_allowed;
+    assign m1_ddr_ar_grant   = m1_has_ddr_ar_req   && m1_ar_target_allowed;
 
     assign m2_dmem_ar_grant = is_m2_dmem_r && M2_AXI_ARVALID &&
                                !m2_dmem_r_active_q &&
@@ -1553,6 +1614,7 @@ module axi_interconnect #(
     assign m1_select_clint_r= m1_slave_sel_r[4] && m1_has_active_clint_r;
     assign m1_select_plic_r = m1_slave_sel_r[5] && m1_has_active_plic_r;
     assign m1_select_npu_r  = m1_slave_sel_r[6] && m1_has_active_npu_r;
+    assign m1_select_ddr_r  = m1_slave_sel_r[7] && m1_has_active_ddr_r;
 
     assign m0_imem_rready = ((m0_select_imem_r && m0_fabric_axi_rready) || m0_rdata_push) &&
                             !(m0_rdata_full && !m0_fabric_axi_rready);
@@ -1563,6 +1625,7 @@ module axi_interconnect #(
     assign m1_clint_rready= m1_select_clint_r&& m1_fabric_axi_rready;
     assign m1_plic_rready = m1_select_plic_r && m1_fabric_axi_rready;
     assign m1_npu_rready  = m1_select_npu_r  && m1_fabric_axi_rready;
+    assign m1_ddr_rready  = m1_select_ddr_r  && m1_fabric_axi_rready;
 
     // 此处根据 M1 当前写地址产生各从端 AW 授权，并保留写数据与写响应所需的目标选择
     assign m1_has_imem_aw_req  = m1_fabric_axi_awvalid && is_m1_imem_w;
@@ -1572,6 +1635,7 @@ module axi_interconnect #(
     assign m1_has_clint_aw_req = m1_fabric_axi_awvalid && is_m1_clint_w;
     assign m1_has_plic_aw_req  = m1_fabric_axi_awvalid && is_m1_plic_w;
     assign m1_has_npu_aw_req   = m1_fabric_axi_awvalid && is_m1_npu_w;
+    assign m1_has_ddr_aw_req   = m1_fabric_axi_awvalid && is_m1_ddr_w;
 
     assign m1_imem_aw_grant  = m1_has_imem_aw_req  && m1_aw_target_allowed;
     assign m1_dmem_aw_grant  = m1_has_dmem_aw_req  && m1_aw_target_allowed && !m2_dmem_w_active_q;
@@ -1580,6 +1644,7 @@ module axi_interconnect #(
     assign m1_clint_aw_grant = m1_has_clint_aw_req && m1_aw_target_allowed;
     assign m1_plic_aw_grant  = m1_has_plic_aw_req  && m1_aw_target_allowed;
     assign m1_npu_aw_grant   = m1_has_npu_aw_req   && m1_aw_target_allowed;
+    assign m1_ddr_aw_grant   = m1_has_ddr_aw_req   && m1_aw_target_allowed;
 
     assign m2_dmem_aw_grant = is_m2_dmem_w && M2_AXI_AWVALID &&
                                !m2_dmem_w_active_q &&
@@ -1613,6 +1678,7 @@ module axi_interconnect #(
     assign m1_select_clint_w = (m1_slave_sel_w[4] && m1_has_active_clint_w) || ((~|m1_active_w) && m1_clint_aw_trans);
     assign m1_select_plic_w  = (m1_slave_sel_w[5] && m1_has_active_plic_w)  || ((~|m1_active_w) && m1_plic_aw_trans);
     assign m1_select_npu_w   = (m1_slave_sel_w[6] && m1_has_active_npu_w)   || ((~|m1_active_w) && m1_npu_aw_trans);
+    assign m1_select_ddr_w   = (m1_slave_sel_w[7] && m1_has_active_ddr_w)   || ((~|m1_active_w) && m1_ddr_aw_trans);
 
     assign m1_select_imem_b  = m1_slave_sel_b[0] && m1_has_active_imem_b;
     assign m1_select_dmem_b  = m1_slave_sel_b[1] && m1_has_active_dmem_b;
@@ -1621,6 +1687,7 @@ module axi_interconnect #(
     assign m1_select_clint_b = m1_slave_sel_b[4] && m1_has_active_clint_b;
     assign m1_select_plic_b  = m1_slave_sel_b[5] && m1_has_active_plic_b;
     assign m1_select_npu_b   = m1_slave_sel_b[6] && m1_has_active_npu_b;
+    assign m1_select_ddr_b   = m1_slave_sel_b[7] && m1_has_active_ddr_b;
 
     // 以下赋值将内部选择结果连接到各 AXI4-Full 从端端口，所有从端均使用系统时钟和复位
     assign OM0_AXI_ACLK    = clk;
@@ -1710,6 +1777,17 @@ module axi_interconnect #(
     assign om3_xbar_axi_ARQOS    = m1_fabric_axi_arqos;
     assign om3_xbar_axi_ARVALID  = m1_npu_ar_grant;
 
+    assign om4_xbar_axi_ARADDR   = m1_fabric_axi_araddr;
+    assign om4_xbar_axi_ARID     = m1_fabric_axi_arid;
+    assign om4_xbar_axi_ARLEN    = m1_fabric_axi_arlen;
+    assign om4_xbar_axi_ARSIZE   = m1_fabric_axi_arsize;
+    assign om4_xbar_axi_ARBURST  = m1_fabric_axi_arburst;
+    assign om4_xbar_axi_ARLOCK   = m1_fabric_axi_arlock;
+    assign om4_xbar_axi_ARCACHE  = m1_fabric_axi_arcache;
+    assign om4_xbar_axi_ARPROT   = m1_fabric_axi_arprot;
+    assign om4_xbar_axi_ARQOS    = m1_fabric_axi_arqos;
+    assign om4_xbar_axi_ARVALID  = m1_ddr_ar_grant;
+
     assign m0_fabric_axi_arready = is_m0_imem_r ? (imem_xbar_axi_ARREADY && m0_imem_ar_grant) : 1'b0;
     assign m1_fabric_axi_arready = (m1_imem_ar_grant  && imem_xbar_axi_ARREADY) ||
                             (m1_dmem_ar_grant  && dmem_xbar_axi_ARREADY) ||
@@ -1717,7 +1795,8 @@ module axi_interconnect #(
                             (m1_apb_ar_grant   && om0_xbar_axi_ARREADY)  ||
                             (m1_clint_ar_grant && om1_xbar_axi_ARREADY)  ||
                             (m1_plic_ar_grant  && om2_xbar_axi_ARREADY)  ||
-                            (m1_npu_ar_grant   && om3_xbar_axi_ARREADY);
+                            (m1_npu_ar_grant   && om3_xbar_axi_ARREADY)  ||
+                            (m1_ddr_ar_grant   && om4_xbar_axi_ARREADY);
     assign M2_AXI_ARREADY = m2_dmem_ar_grant && dmem_xbar_axi_ARREADY;
 
     // 读响应通道从当前选中的从端返回数据，M0 优先读取本地 FIFO。没有
@@ -1739,6 +1818,7 @@ module axi_interconnect #(
     assign om1_xbar_axi_RREADY  = m1_clint_rready;
     assign om2_xbar_axi_RREADY  = m1_plic_rready;
     assign om3_xbar_axi_RREADY  = m1_npu_rready;
+    assign om4_xbar_axi_RREADY  = m1_ddr_rready;
 
     assign M2_AXI_RID    = m2_dmem_r_owned ? dmem_xbar_axi_RID    : '0;
     assign M2_AXI_RDATA  = m2_dmem_r_owned ? dmem_xbar_axi_RDATA  : '0;
@@ -1753,7 +1833,8 @@ module axi_interconnect #(
                           m1_select_apb_r   ? om0_xbar_axi_RDATA :
                           m1_select_clint_r ? om1_xbar_axi_RDATA :
                           m1_select_plic_r  ? om2_xbar_axi_RDATA :
-                          m1_select_npu_r   ? om3_xbar_axi_RDATA : '0;
+                          m1_select_npu_r   ? om3_xbar_axi_RDATA :
+                          m1_select_ddr_r   ? om4_xbar_axi_RDATA : '0;
 
     assign m1_fabric_axi_rresp = m1_select_dmem_r  ? dmem_xbar_axi_RRESP :
                           m1_select_imem_r  ? imem_xbar_axi_RRESP :
@@ -1761,7 +1842,8 @@ module axi_interconnect #(
                           m1_select_apb_r   ? om0_xbar_axi_RRESP :
                           m1_select_clint_r ? om1_xbar_axi_RRESP :
                           m1_select_plic_r  ? om2_xbar_axi_RRESP :
-                          m1_select_npu_r   ? om3_xbar_axi_RRESP : 2'b00;
+                          m1_select_npu_r   ? om3_xbar_axi_RRESP :
+                          m1_select_ddr_r   ? om4_xbar_axi_RRESP : 2'b00;
 
     assign m1_fabric_axi_rvalid = m1_select_dmem_r  ? dmem_xbar_axi_RVALID :
                            m1_select_imem_r  ? imem_xbar_axi_RVALID :
@@ -1769,7 +1851,8 @@ module axi_interconnect #(
                            m1_select_apb_r   ? om0_xbar_axi_RVALID :
                            m1_select_clint_r ? om1_xbar_axi_RVALID :
                            m1_select_plic_r  ? om2_xbar_axi_RVALID :
-                           m1_select_npu_r   ? om3_xbar_axi_RVALID : 1'b0;
+                           m1_select_npu_r   ? om3_xbar_axi_RVALID :
+                           m1_select_ddr_r   ? om4_xbar_axi_RVALID : 1'b0;
 
     // 写地址通道把 M1 的 AW 字段广播到从端，仅由目标从端的 AWVALID 接收请求
     assign imem_xbar_axi_AWADDR  = m1_fabric_axi_awaddr;
@@ -1849,13 +1932,25 @@ module axi_interconnect #(
     assign om3_xbar_axi_AWQOS    = m1_fabric_axi_awqos;
     assign om3_xbar_axi_AWVALID  = m1_npu_aw_grant;
 
+    assign om4_xbar_axi_AWADDR   = m1_fabric_axi_awaddr;
+    assign om4_xbar_axi_AWID     = m1_fabric_axi_awid;
+    assign om4_xbar_axi_AWLEN    = m1_fabric_axi_awlen;
+    assign om4_xbar_axi_AWSIZE   = m1_fabric_axi_awsize;
+    assign om4_xbar_axi_AWBURST  = m1_fabric_axi_awburst;
+    assign om4_xbar_axi_AWLOCK   = m1_fabric_axi_awlock;
+    assign om4_xbar_axi_AWCACHE  = m1_fabric_axi_awcache;
+    assign om4_xbar_axi_AWPROT   = m1_fabric_axi_awprot;
+    assign om4_xbar_axi_AWQOS    = m1_fabric_axi_awqos;
+    assign om4_xbar_axi_AWVALID  = m1_ddr_aw_grant;
+
     assign m1_fabric_axi_awready = (m1_imem_aw_grant  && imem_xbar_axi_AWREADY) ||
                             (m1_dmem_aw_grant  && dmem_xbar_axi_AWREADY) ||
                             (m1_dm_aw_grant    && dm_xbar_axi_AWREADY)   ||
                             (m1_apb_aw_grant   && om0_xbar_axi_AWREADY)  ||
                             (m1_clint_aw_grant && om1_xbar_axi_AWREADY)  ||
                             (m1_plic_aw_grant  && om2_xbar_axi_AWREADY)  ||
-                            (m1_npu_aw_grant   && om3_xbar_axi_AWREADY);
+                            (m1_npu_aw_grant   && om3_xbar_axi_AWREADY)  ||
+                            (m1_ddr_aw_grant   && om4_xbar_axi_AWREADY);
     assign M2_AXI_AWREADY = m2_dmem_aw_grant && dmem_xbar_axi_AWREADY;
 
     // 写数据通道使用已保存的写目标，将 M1 的 W 字段只发送到对应从端
@@ -1895,13 +1990,19 @@ module axi_interconnect #(
     assign om3_xbar_axi_WLAST   = m1_fabric_axi_wlast;
     assign om3_xbar_axi_WVALID  = m1_fabric_axi_wvalid && m1_select_npu_w;
 
+    assign om4_xbar_axi_WDATA   = m1_fabric_axi_wdata;
+    assign om4_xbar_axi_WSTRB   = m1_fabric_axi_wstrb;
+    assign om4_xbar_axi_WLAST   = m1_fabric_axi_wlast;
+    assign om4_xbar_axi_WVALID  = m1_fabric_axi_wvalid && m1_select_ddr_w;
+
     assign m1_fabric_axi_wready = (m1_select_imem_w  && imem_xbar_axi_WREADY) ||
                            (m1_select_dmem_w  && dmem_xbar_axi_WREADY) ||
                            (m1_select_dm_w    && dm_xbar_axi_WREADY)   ||
                            (m1_select_apb_w   && om0_xbar_axi_WREADY)  ||
                            (m1_select_clint_w && om1_xbar_axi_WREADY)  ||
                            (m1_select_plic_w  && om2_xbar_axi_WREADY)  ||
-                           (m1_select_npu_w   && om3_xbar_axi_WREADY);
+                           (m1_select_npu_w   && om3_xbar_axi_WREADY)  ||
+                           (m1_select_ddr_w   && om4_xbar_axi_WREADY);
     assign M2_AXI_WREADY = m2_dmem_w_owned && dmem_xbar_axi_WREADY;
 
     // 写响应通道只允许当前写目标与 M1 进行 B 通道握手，并把该从端的响应码返回 M1
@@ -1913,6 +2014,7 @@ module axi_interconnect #(
     assign om1_xbar_axi_BREADY  = m1_fabric_axi_bready && m1_select_clint_b;
     assign om2_xbar_axi_BREADY  = m1_fabric_axi_bready && m1_select_plic_b;
     assign om3_xbar_axi_BREADY  = m1_fabric_axi_bready && m1_select_npu_b;
+    assign om4_xbar_axi_BREADY  = m1_fabric_axi_bready && m1_select_ddr_b;
 
     assign M2_AXI_BID    = m2_dmem_w_active_q ? dmem_xbar_axi_BID   : '0;
     assign M2_AXI_BRESP  = m2_dmem_w_active_q ? dmem_xbar_axi_BRESP : 2'b00;
@@ -1925,7 +2027,8 @@ module axi_interconnect #(
                           m1_select_apb_b   ? om0_xbar_axi_BRESP :
                           m1_select_clint_b ? om1_xbar_axi_BRESP :
                           m1_select_plic_b  ? om2_xbar_axi_BRESP :
-                          m1_select_npu_b   ? om3_xbar_axi_BRESP : 2'b00;
+                          m1_select_npu_b   ? om3_xbar_axi_BRESP :
+                          m1_select_ddr_b   ? om4_xbar_axi_BRESP : 2'b00;
 
     assign m1_fabric_axi_bvalid = m1_select_imem_b  ? imem_xbar_axi_BVALID :
                            m1_select_dmem_b  ? dmem_xbar_axi_BVALID :
@@ -1933,7 +2036,8 @@ module axi_interconnect #(
                            m1_select_apb_b   ? om0_xbar_axi_BVALID :
                            m1_select_clint_b ? om1_xbar_axi_BVALID :
                            m1_select_plic_b  ? om2_xbar_axi_BVALID :
-                           m1_select_npu_b   ? om3_xbar_axi_BVALID : 1'b0;
+                           m1_select_npu_b   ? om3_xbar_axi_BVALID :
+                           m1_select_ddr_b   ? om4_xbar_axi_BVALID : 1'b0;
 
     // IDs and RLAST always originate at the native target response; they are
     // never reconstructed from the current address channel.  The cache and
@@ -1946,24 +2050,82 @@ module axi_interconnect #(
                           m1_select_apb_b   ? om0_xbar_axi_BID :
                           m1_select_clint_b ? om1_xbar_axi_BID :
                           m1_select_plic_b  ? om2_xbar_axi_BID :
-                          m1_select_npu_b   ? om3_xbar_axi_BID : '0;
+                          m1_select_npu_b   ? om3_xbar_axi_BID :
+                          m1_select_ddr_b   ? om4_xbar_axi_BID : '0;
     assign m1_fabric_axi_rid   = m1_select_dmem_r  ? dmem_xbar_axi_RID :
                           m1_select_imem_r  ? imem_xbar_axi_RID :
                           m1_select_dm_r    ? dm_xbar_axi_RID :
                           m1_select_apb_r   ? om0_xbar_axi_RID :
                           m1_select_clint_r ? om1_xbar_axi_RID :
                           m1_select_plic_r  ? om2_xbar_axi_RID :
-                          m1_select_npu_r   ? om3_xbar_axi_RID : '0;
+                          m1_select_npu_r   ? om3_xbar_axi_RID :
+                          m1_select_ddr_r   ? om4_xbar_axi_RID : '0;
     assign m1_fabric_axi_rlast = m1_select_dmem_r  ? dmem_xbar_axi_RLAST :
                           m1_select_imem_r  ? imem_xbar_axi_RLAST :
                           m1_select_dm_r    ? dm_xbar_axi_RLAST :
                           m1_select_apb_r   ? om0_xbar_axi_RLAST :
                           m1_select_clint_r ? om1_xbar_axi_RLAST :
                           m1_select_plic_r  ? om2_xbar_axi_RLAST :
-                          m1_select_npu_r   ? om3_xbar_axi_RLAST : 1'b0;
+                          m1_select_npu_r   ? om3_xbar_axi_RLAST :
+                          m1_select_ddr_r   ? om4_xbar_axi_RLAST : 1'b0;
+
+    // Keep the model behind the same five-channel FIFO boundary as the real
+    // peripheral targets.  ENABLE_DDR_SIM only affects address decode; the
+    // dormant model is otherwise isolated from CPU timing and synthesis paths.
+    generate
+    if (ENABLE_DDR_SIM) begin : gen_ddr_sim_target
+    ddr_sim_axi_controller #(
+        .C_S_AXI_ID_WIDTH  (C_AXI_ID_WIDTH),
+        .C_S_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
+        .C_S_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
+        .BASE_ADDR         (DDR_SIM_BASE_ADDR),
+        .MEMORY_BYTES      (DDR_SIM_SIZE_BYTES),
+        .ENABLE_DDR_TIMING (DDR_SIM_ENABLE_TIMING),
+        .BANK_COUNT        (DDR_SIM_BANK_COUNT),
+        .ROW_BYTES         (DDR_SIM_ROW_BYTES),
+        .DDR_T_RCD         (DDR_SIM_T_RCD),
+        .DDR_T_CL          (DDR_SIM_T_CL),
+        .DDR_T_RP          (DDR_SIM_T_RP),
+        .DDR_T_CCD         (DDR_SIM_T_CCD)
+    ) u_ddr_sim_axi_controller (
+        .S_AXI_ACLK(clk), .S_AXI_ARESETN(rst_n),
+        .S_AXI_AWID(ddr_sim_AXI_AWID), .S_AXI_AWADDR(ddr_sim_AXI_AWADDR),
+        .S_AXI_AWLEN(ddr_sim_AXI_AWLEN), .S_AXI_AWSIZE(ddr_sim_AXI_AWSIZE),
+        .S_AXI_AWBURST(ddr_sim_AXI_AWBURST), .S_AXI_AWLOCK(ddr_sim_AXI_AWLOCK),
+        .S_AXI_AWCACHE(ddr_sim_AXI_AWCACHE), .S_AXI_AWPROT(ddr_sim_AXI_AWPROT),
+        .S_AXI_AWQOS(ddr_sim_AXI_AWQOS), .S_AXI_AWVALID(ddr_sim_AXI_AWVALID),
+        .S_AXI_AWREADY(ddr_sim_AXI_AWREADY), .S_AXI_WDATA(ddr_sim_AXI_WDATA),
+        .S_AXI_WSTRB(ddr_sim_AXI_WSTRB), .S_AXI_WLAST(ddr_sim_AXI_WLAST),
+        .S_AXI_WVALID(ddr_sim_AXI_WVALID), .S_AXI_WREADY(ddr_sim_AXI_WREADY),
+        .S_AXI_BID(ddr_sim_AXI_BID), .S_AXI_BRESP(ddr_sim_AXI_BRESP),
+        .S_AXI_BVALID(ddr_sim_AXI_BVALID), .S_AXI_BREADY(ddr_sim_AXI_BREADY),
+        .S_AXI_ARID(ddr_sim_AXI_ARID), .S_AXI_ARADDR(ddr_sim_AXI_ARADDR),
+        .S_AXI_ARLEN(ddr_sim_AXI_ARLEN), .S_AXI_ARSIZE(ddr_sim_AXI_ARSIZE),
+        .S_AXI_ARBURST(ddr_sim_AXI_ARBURST), .S_AXI_ARLOCK(ddr_sim_AXI_ARLOCK),
+        .S_AXI_ARCACHE(ddr_sim_AXI_ARCACHE), .S_AXI_ARPROT(ddr_sim_AXI_ARPROT),
+        .S_AXI_ARQOS(ddr_sim_AXI_ARQOS), .S_AXI_ARVALID(ddr_sim_AXI_ARVALID),
+        .S_AXI_ARREADY(ddr_sim_AXI_ARREADY), .S_AXI_RID(ddr_sim_AXI_RID),
+        .S_AXI_RDATA(ddr_sim_AXI_RDATA), .S_AXI_RRESP(ddr_sim_AXI_RRESP),
+        .S_AXI_RLAST(ddr_sim_AXI_RLAST), .S_AXI_RVALID(ddr_sim_AXI_RVALID),
+        .S_AXI_RREADY(ddr_sim_AXI_RREADY)
+    );
+    end else begin : gen_no_ddr_sim_target
+        assign ddr_sim_AXI_AWREADY = 1'b0;
+        assign ddr_sim_AXI_WREADY  = 1'b0;
+        assign ddr_sim_AXI_BID     = '0;
+        assign ddr_sim_AXI_BRESP   = 2'b00;
+        assign ddr_sim_AXI_BVALID  = 1'b0;
+        assign ddr_sim_AXI_ARREADY = 1'b0;
+        assign ddr_sim_AXI_RID     = '0;
+        assign ddr_sim_AXI_RDATA   = '0;
+        assign ddr_sim_AXI_RRESP   = 2'b00;
+        assign ddr_sim_AXI_RLAST   = 1'b1;
+        assign ddr_sim_AXI_RVALID  = 1'b0;
+    end
+    endgenerate
 
     // Every crossbar target gets the same complete AXI4-Full boundary.  The
-    // master side above isolates M0/M1 before arbitration; these seven wrappers
+    // master side above isolates M0/M1 before arbitration; these eight wrappers
     // isolate the routed target ports from that arbitration and selection cone.
     `ALKAID_AXI_TARGET_PINGPONG(imem, imem_xbar_axi, IMEM)
     `ALKAID_AXI_TARGET_PINGPONG(dmem, dmem_xbar_axi, DMEM)
@@ -1972,6 +2134,7 @@ module axi_interconnect #(
     `ALKAID_AXI_TARGET_PINGPONG(om1, om1_xbar_axi, OM1)
     `ALKAID_AXI_TARGET_PINGPONG(om2, om2_xbar_axi, OM2)
     `ALKAID_AXI_TARGET_PINGPONG(om3, om3_xbar_axi, OM3)
+    `ALKAID_AXI_TARGET_PINGPONG(ddr_sim, om4_xbar_axi, ddr_sim)
 
 `undef ALKAID_AXI_TARGET_PINGPONG
 `undef ALKAID_DECLARE_AXI_LINK

@@ -5,6 +5,7 @@
 module axi_interconnect_cov_tb #(
     parameter bit BUFFERED_CONFIG = 1'b1,
     parameter bit ENABLE_NPU_AXI = 1'b0,
+    parameter bit ENABLE_DDR_SIM = 1'b0,
     // 参数默认覆盖 crossbar 两侧各一级 FIFO，也支持分别检查 0、1、2 项深度。
     parameter int AXI_PINGPONG_MASTER_STAGES = BUFFERED_CONFIG ? 1 : 0,
     parameter int AXI_PINGPONG_SLAVE_STAGES = BUFFERED_CONFIG ? 1 : 0
@@ -20,8 +21,8 @@ module axi_interconnect_cov_tb #(
     // The NPU test uses the real 64-bit DMA/control data contract together
     // with a 64-bit physical-address fabric.  Legacy M0/M1-only variants
     // remain the compact RV32 configuration.
-    localparam int C_AXI_DATA_WIDTH = ENABLE_NPU_AXI ? 64 : 32;
-    localparam int C_AXI_ADDR_WIDTH = ENABLE_NPU_AXI ? 64 : 32;
+    localparam int C_AXI_DATA_WIDTH = (ENABLE_NPU_AXI || ENABLE_DDR_SIM) ? 64 : 32;
+    localparam int C_AXI_ADDR_WIDTH = (ENABLE_NPU_AXI || ENABLE_DDR_SIM) ? 64 : 32;
 
     localparam logic [C_AXI_ADDR_WIDTH-1:0] IMEM_BASE  = `ITCM_BASE_ADDR;
     localparam logic [C_AXI_ADDR_WIDTH-1:0] DMEM_BASE  = `DTCM_BASE_ADDR;
@@ -34,6 +35,7 @@ module axi_interconnect_cov_tb #(
     // than being silently truncated to the legacy 32-bit map.
     localparam logic [C_AXI_ADDR_WIDTH-1:0] NPU_BASE = ENABLE_NPU_AXI ?
         64'h0000_0001_9000_0000 : 32'h9000_0000;
+    localparam logic [C_AXI_ADDR_WIDTH-1:0] DDR_BASE = 64'h0000_0010_0000_0000;
 
     logic clk;
     logic rst_n;
@@ -528,7 +530,11 @@ module axi_interconnect_cov_tb #(
         .ENABLE_DCACHE(BUFFERED_CONFIG),
         .DCACHE_ENTRIES(4),
         .ENABLE_NPU_AXI(ENABLE_NPU_AXI),
-        .NPU_BASE_ADDR(NPU_BASE)
+        .NPU_BASE_ADDR(NPU_BASE),
+        .ENABLE_DDR_SIM(ENABLE_DDR_SIM),
+        .DDR_SIM_BASE_ADDR(DDR_BASE),
+        .DDR_SIM_SIZE_BYTES(64'd16 * 1024 * 1024 * 1024),
+        .DDR_SIM_T_RCD(3), .DDR_SIM_T_CL(2), .DDR_SIM_T_RP(4)
     ) dut (
         .clk,
         .rst_n,
@@ -1758,6 +1764,16 @@ module axi_interconnect_cov_tb #(
                 m1_arsize = 3'b010;
                 m2_read(DMEM_BASE + 32'h0040, target_tag(DMEM_T) ^
                         (DMEM_BASE + 32'h0040));
+            end
+
+            if (ENABLE_DDR_SIM) begin
+                // The DDR target is internal to the crossbar, so a read and
+                // a partial write here verify the high 64-bit decode plus the
+                // sparse backing store without adding a mock external slave.
+                m1_read(DDR_BASE + 64'h0080, '0, 2'b00);
+                m1_write(DDR_BASE + 64'h0080, 64'h0000_0000_dead_beef,
+                         1'b0, 2'b00);
+                m1_read(DDR_BASE + 64'h0080, 64'h0000_0000_dead_beef, 2'b00);
             end
 
             m1_write(IMEM_BASE + 32'h0008, 32'h1111_0001, 1'b0, 2'b00);

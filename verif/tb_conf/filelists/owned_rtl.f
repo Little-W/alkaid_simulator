@@ -92,5 +92,6 @@ deps/hardware-level/src/alkaid/rtl/utils/gnrl_ram_axi.sv
 deps/hardware-level/src/alkaid/rtl/utils/gnrl_ram_pseudo_dual.sv
 deps/hardware-level/src/alkaid/rtl/utils/gnrl_ram_pseudo_dual_axi.sv
 deps/hardware-level/src/alkaid/rtl/utils/pdram_axi_controller.sv
+deps/hardware-level/src/alkaid/rtl/utils/ddr_sim_axi_controller.sv
 deps/hardware-level/src/alkaid/rtl/utils/reg_wb_fifo.sv
 deps/hardware-level/src/alkaid/rtl/utils/simple_axi_ram.sv
