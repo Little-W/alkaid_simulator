@@ -89,10 +89,9 @@ DIRECTED_CASE_MODULES = {
     "enhanced_bpu": ("enhanced_bpu",),
     "axi2apb": ("axi2apb",),
     "axi_buffer_cache": (
-        "alkaid_axi_pingpong_stage",
-        "axi_pingpong_pipeline",
-        "axi_lite_read_pingpong",
-        "axi_lite_pingpong",
+        "axi_channel_fifo",
+        "axi_full_read_fifo",
+        "axi_full_fifo",
         "axi_lite_cache",
         "axi_lite_rw_cache",
         "axi_lite_ro_cache",

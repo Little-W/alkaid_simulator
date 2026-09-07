@@ -156,13 +156,13 @@ module axi_buffer_cache_cov_tb #(
     logic pp0_out_ready;
     wire [7:0] pp0_out_data;
 
-    axi_pingpong_pipeline #(.DATA_WIDTH(8), .STAGES(2)) u_pp2 (
+    axi_channel_fifo #(.DATA_WIDTH(8), .STAGES(2)) u_pp2 (
         .clk, .rst_n,
         .in_valid(pp_in_valid), .in_ready(pp_in_ready), .in_data(pp_in_data),
         .out_valid(pp_out_valid), .out_ready(pp_out_ready), .out_data(pp_out_data)
     );
 
-    axi_pingpong_pipeline #(.DATA_WIDTH(8), .STAGES(0)) u_pp0 (
+    axi_channel_fifo #(.DATA_WIDTH(8), .STAGES(0)) u_pp0 (
         .clk, .rst_n,
         .in_valid(pp0_in_valid), .in_ready(pp0_in_ready), .in_data(pp0_in_data),
         .out_valid(pp0_out_valid), .out_ready(pp0_out_ready), .out_data(pp0_out_data)
@@ -228,7 +228,7 @@ module axi_buffer_cache_cov_tb #(
     wire [31:0] rp_aw_count;
     wire [31:0] rp_w_count;
 
-    axi_lite_read_pingpong #(.STAGES(1)) u_read_pingpong (
+    axi_full_read_fifo #(.STAGES(1)) u_read_pingpong (
         .clk, .rst_n,
         .S_AXI_ARADDR(rp_s_araddr), .S_AXI_ARPROT(rp_s_arprot),
         .S_AXI_ARVALID(rp_s_arvalid), .S_AXI_ARREADY(rp_s_arready),
@@ -336,7 +336,7 @@ module axi_buffer_cache_cov_tb #(
     wire [31:0] p_aw_count;
     wire [31:0] p_w_count;
 
-    axi_lite_pingpong #(.STAGES(1)) u_pingpong (
+    axi_full_fifo #(.STAGES(1)) u_pingpong (
         .clk, .rst_n,
         .S_AXI_AWADDR(p_s_awaddr), .S_AXI_AWPROT(p_s_awprot),
         .S_AXI_AWVALID(p_s_awvalid), .S_AXI_AWREADY(p_s_awready),
@@ -1359,8 +1359,32 @@ module axi_buffer_cache_cov_tb #(
         pp0_in_valid = 1'b0;
         pp0_out_ready = 1'b0;
 
+        // A two-entry FIFO uses a registered head and tail rather than a
+        // fall-through path.  With one valid head, downstream READY must not
+        // alter upstream READY.  A simultaneous pop/push stores the incoming
+        // beat in the tail; it becomes the head only after this clock edge.
+        pp2_send(8'h0a);
+        check32("two-entry FIFO initial head", 32'h0000000a,
+                {24'h0, pp_out_data});
+        pp_out_ready = 1'b0;
+        #1;
+        check_bit("two-entry FIFO local ready while stalled", 1'b1, pp_in_ready);
+        pp_out_ready = 1'b1;
+        #1;
+        check_bit("two-entry FIFO ready isolated from output ready", 1'b1, pp_in_ready);
+        pp_in_data = 8'h0b;
+        pp_in_valid = 1'b1;
+        @(posedge clk);
+        @(negedge clk);
+        pp_in_valid = 1'b0;
+        check_bit("two-entry FIFO replacement valid", 1'b1, pp_out_valid);
+        check32("two-entry FIFO replacement head", 32'h0000000b,
+                {24'h0, pp_out_data});
+        pp_out_ready = 1'b0;
+        pp2_receive(8'h0b);
+
         // STAGES is the total FIFO depth: two stages hold exactly two
-        // transactions, rather than two two-entry ping-pong banks.
+        // transactions, rather than a pair of AXI-Lite pipeline stages.
         pp2_send(8'h11);
         pp2_send(8'h22);
         repeat (2) @(posedge clk);

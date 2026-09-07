@@ -52,18 +52,18 @@ P5 perf 推荐配置为一路 8 KiB ICache、两路 4 KiB DCache、两项 outsta
 ```text
 IFU M0
   -> axi_lite_cache，选择只读 ICache
-  -> axi_lite_read_pingpong，一级 AR 缓冲
-  -> AXI-Lite 互连
+  -> axi_full_read_fifo，一级 AR 通道 FIFO
+  -> AXI4-Full 互连
   -> IMEM / ITCM
 
 LSU M1
   -> axi_lite_cache，选择读写 DCache
-  -> axi_lite_pingpong，一级请求和 R 响应缓冲
-  -> AXI-Lite 互连
+  -> axi_full_fifo，一级请求和 R 响应 FIFO
+  -> AXI4-Full 互连
   -> DMEM / DTCM / 外设
 ```
 
-命中请求由 Cache 本地返回，不进入 pingpong 缓冲和下游互连。未命中、不可缓存访问以及 DCache 写请求进入下游。所有接口只使用标准 AXI-Lite AW、W、B、AR、R 通道，不存在额外的读命中信号。
+命中请求由 Cache 本地返回，不进入通道 FIFO 和下游互连。未命中、不可缓存访问以及 DCache 写请求进入下游。所有接口使用标准 AXI4-Full AW、W、B、AR、R 通道，不存在额外的读命中信号。
 
 ### 3.2 Cache 内部层次
 

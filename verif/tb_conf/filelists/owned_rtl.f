@@ -74,7 +74,7 @@ deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_rw_cache_ctrl.sv
 deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_rw_cache_ram.sv
 deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_rw_cache_tag_valid_ram.sv
 deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_cache.sv
-deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_pingpong.sv
+deps/hardware-level/src/alkaid/rtl/subsys/axi_full_fifo.sv
 deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_cache_outstanding_fifo.sv
 deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_ro_cache.sv
 deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_ro_cache_ctrl.sv

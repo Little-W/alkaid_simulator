@@ -4026,11 +4026,11 @@ ensure_component_source_file $ip_component_xml \
 ensure_component_source_file $ip_component_xml \
     "src/gnrl_ram_pseudo_dual_axi.sv" "src/pdram_axi_controller.sv"
 ensure_component_source_file $ip_component_xml \
-    "src/axi_lite_pingpong.sv" "src/axi_interconnect.sv"
+    "src/axi_full_fifo.sv" "src/axi_interconnect.sv"
 ensure_component_source_file $ip_component_xml \
-    "src/npu_axi_master_boundary.sv" "src/axi_lite_pingpong.sv"
+    "src/npu_axi_master_boundary.sv" "src/axi_full_fifo.sv"
 ensure_component_source_file $ip_component_xml \
-    "src/axi_lite_rw_cache_tag_valid_ram.sv" "src/axi_lite_pingpong.sv"
+    "src/axi_lite_rw_cache_tag_valid_ram.sv" "src/axi_full_fifo.sv"
 ensure_component_source_file $ip_component_xml \
     "src/axi_lite_rw_cache_ram.sv" "src/axi_lite_rw_cache_tag_valid_ram.sv"
 ensure_component_source_file $ip_component_xml \
@@ -4126,8 +4126,8 @@ ensure_generated_ip_source_files $project_path "gnrl_ram_2r1w_async.sv" "gnrl_ra
 ensure_generated_ip_source_files $project_path "gnrl_ram_4r1w_async.sv" "gnrl_ram_2r1w_async.sv"
 ensure_generated_ip_source_files $project_path "enhanced_bpu.sv" "gnrl_ram_4r1w_async.sv"
 ensure_generated_ip_source_files $project_path "ddr_sim_axi_controller.sv" "pdram_axi_controller.sv"
-ensure_generated_ip_source_files $project_path "axi_lite_pingpong.sv" "axi_interconnect.sv"
-ensure_generated_ip_source_files $project_path "axi_lite_rw_cache_tag_valid_ram.sv" "axi_lite_pingpong.sv"
+ensure_generated_ip_source_files $project_path "axi_full_fifo.sv" "axi_interconnect.sv"
+ensure_generated_ip_source_files $project_path "axi_lite_rw_cache_tag_valid_ram.sv" "axi_full_fifo.sv"
 ensure_generated_ip_source_files $project_path "axi_lite_rw_cache_ram.sv" "axi_lite_rw_cache_tag_valid_ram.sv"
 ensure_generated_ip_source_files $project_path "axi_lite_cache_outstanding_fifo.sv" "axi_lite_rw_cache_ram.sv"
 ensure_generated_ip_source_files $project_path "axi_lite_rw_cache_ctrl.sv" "axi_lite_cache_outstanding_fifo.sv"

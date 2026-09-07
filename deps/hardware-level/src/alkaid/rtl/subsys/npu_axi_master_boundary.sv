@@ -170,7 +170,7 @@ module npu_axi_master_boundary #(
     assign fifo_RLAST = M_AXI_RLAST;
     assign fifo_RVALID = M_AXI_RVALID;
     assign M_AXI_RREADY = fifo_RREADY;
-    axi_lite_pingpong #(
+    axi_full_fifo #(
         .C_AXI_ID_WIDTH(8), .C_AXI_ADDR_WIDTH(64), .C_AXI_DATA_WIDTH(64),
         .STAGES(STAGES)
     ) u_fifo (
