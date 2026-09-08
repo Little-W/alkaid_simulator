@@ -52,13 +52,13 @@ P5 perf 推荐配置为一路 8 KiB ICache、两路 4 KiB DCache、两项 outsta
 ```text
 IFU M0
   -> axi_lite_cache，选择只读 ICache
-  -> axi_full_read_fifo，一级 AR 通道 FIFO
+  -> axi_full_read_pingpong，一级 AR 通道 FIFO
   -> AXI4-Full 互连
   -> IMEM / ITCM
 
 LSU M1
   -> axi_lite_cache，选择读写 DCache
-  -> axi_full_fifo，一级请求和 R 响应 FIFO
+  -> axi_full_pingpong，一级请求和 R 响应 FIFO
   -> AXI4-Full 互连
   -> DMEM / DTCM / 外设
 ```

@@ -298,10 +298,10 @@ Spike 使用与 RTL 完全相同的 ELF、ISA 和程序数据。运行器从 ELF
 | --- | --- | --- | --- | --- | --- |
 | F-AXI2APB-01 | `axi2apb` | 地址选择、APB 等待和错误响应 | `module/directed/axi2apb` | `program/limit/mmio_dtcm_order_edges` | `COV_CASE_PASS` 与 case VDB |
 | F-AXI-INT-01 | `axi_interconnect` | 默认缓冲级数下的仲裁和返回选择 | `module/directed/axi_interconnect` | `system/memory_path/dtcm_response_default` | `COV_CASE_PASS` 与 case VDB |
-| F-AXI-INT-02 | `axi_interconnect`、`axi_full_fifo` | M0/M1 均为两项 AXI 通道 FIFO 时的仲裁和返回选择 | `module/directed/axi_interconnect_p2` | `system/memory_path/dtcm_registered_pingpong_stage2` | `COV_CASE_PASS` 与 case VDB |
-| F-AXI-INT-03 | `axi_interconnect`、`axi_full_fifo` | DCache 关闭、M1 直通时 DMEM、APB、DMEM 的读写次序 | `module/directed/axi_interconnect_m1_p0_order` | `system/memory_path/dtcm_response_default` | `COV_CASE_PASS` 与 case VDB |
-| F-AXI-INT-04 | `axi_interconnect`、`axi_full_fifo` | DCache 关闭、M1 一级通道 FIFO 时的读写次序 | `module/directed/axi_interconnect_m1_p1_order` | `system/memory_path/m1_pingpong_stage1` | `COV_CASE_PASS` 与 case VDB |
-| F-AXI-INT-05 | `axi_interconnect`、`axi_full_fifo` | DCache 关闭、M1 两项通道 FIFO 时的读写次序 | `module/directed/axi_interconnect_m1_p2_order` | `system/memory_path/m1_pingpong_stage2` | `COV_CASE_PASS` 与 case VDB |
+| F-AXI-INT-02 | `axi_interconnect`、`axi_full_pingpong` | M0/M1 均为两项 AXI 通道 FIFO 时的仲裁和返回选择 | `module/directed/axi_interconnect_p2` | `system/memory_path/dtcm_registered_pingpong_stage2` | `COV_CASE_PASS` 与 case VDB |
+| F-AXI-INT-03 | `axi_interconnect`、`axi_full_pingpong` | DCache 关闭、M1 直通时 DMEM、APB、DMEM 的读写次序 | `module/directed/axi_interconnect_m1_p0_order` | `system/memory_path/dtcm_response_default` | `COV_CASE_PASS` 与 case VDB |
+| F-AXI-INT-04 | `axi_interconnect`、`axi_full_pingpong` | DCache 关闭、M1 一级通道 FIFO 时的读写次序 | `module/directed/axi_interconnect_m1_p1_order` | `system/memory_path/m1_pingpong_stage1` | `COV_CASE_PASS` 与 case VDB |
+| F-AXI-INT-05 | `axi_interconnect`、`axi_full_pingpong` | DCache 关闭、M1 两项通道 FIFO 时的读写次序 | `module/directed/axi_interconnect_m1_p2_order` | `system/memory_path/m1_pingpong_stage2` | `COV_CASE_PASS` 与 case VDB |
 | F-CACHE-01 | `axi_lite_cache`、`axi_lite_rw_cache`、`axi_lite_rw_cache_ctrl` | 可写缓存的命中、缺失、替换和写响应 | `module/directed/axi_buffer_cache` | `system/memory_path/m0_pingpong_stage2` | `COV_CASE_PASS` 与 case VDB |
 | F-CACHE-02 | `axi_lite_ro_cache`、`axi_lite_ro_cache_ctrl` | 只读缓存的命中、缺失和填充控制 | `module/directed/axi_buffer_cache` | `system/riscv_dv/rv32_memory_stress` | `COV_CASE_PASS` 与 case VDB |
 | F-CACHE-03 | `axi_lite_rw_cache_ram`、`axi_lite_ro_cache_ram`、`tag_ram_sync` | 数据 RAM、标签 RAM 与有效位读写 | `module/directed/axi_buffer_cache` | `system/memory_path/dtcm_response_registered` | `COV_CASE_PASS` 与 case VDB |

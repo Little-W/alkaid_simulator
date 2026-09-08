@@ -240,7 +240,7 @@ module axi_buffer_cache_cov_tb #(
     wire [31:0] rp_aw_count;
     wire [31:0] rp_w_count;
 
-    axi_full_read_fifo #(.STAGES(1)) u_read_pingpong (
+    axi_full_read_pingpong #(.STAGES(1)) u_read_pingpong (
         .clk, .rst_n,
         .S_AXI_ARADDR(rp_s_araddr), .S_AXI_ARPROT(rp_s_arprot),
         .S_AXI_ARVALID(rp_s_arvalid), .S_AXI_ARREADY(rp_s_arready),
@@ -348,7 +348,7 @@ module axi_buffer_cache_cov_tb #(
     wire [31:0] p_aw_count;
     wire [31:0] p_w_count;
 
-    axi_full_fifo #(.STAGES(1)) u_pingpong (
+    axi_full_pingpong #(.STAGES(1)) u_pingpong (
         .clk, .rst_n,
         .S_AXI_AWADDR(p_s_awaddr), .S_AXI_AWPROT(p_s_awprot),
         .S_AXI_AWVALID(p_s_awvalid), .S_AXI_AWREADY(p_s_awready),

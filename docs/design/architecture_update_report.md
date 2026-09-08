@@ -275,8 +275,8 @@ SoC 级设计资料需要把中断控制、互连、片上存储器、协议转�
 | --- | --- |
 | `alkaid_axi_fifo_stage` | 一个一拍延时的 head/tail 双缓冲阶段，隔离两端握手组合路径 |
 | `axi_channel_fifo` | 按 `STAGES` 生成零级直通、一级或两级双缓冲流水 |
-| `axi_full_read_fifo` | 传输完整 AXI4-Full AR/R 元数据的只读通道 FIFO |
-| `axi_full_fifo` | 对 AW、W、B、AR、R 五个完整 AXI4-Full 通道应用相同 FIFO 深度 |
+| `axi_full_read_pingpong` | 传输完整 AXI4-Full AR/R 元数据的只读通道 FIFO |
+| `axi_full_pingpong` | 对 AW、W、B、AR、R 五个完整 AXI4-Full 通道应用相同 FIFO 深度 |
 
 | 项目类型 | 名称 | 方向或取值 | 位宽 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -295,7 +295,7 @@ SoC 级设计资料需要把中断控制、互连、片上存储器、协议转�
 
 ### 4.2 只读接口缓冲器
 
-模块 `axi_full_read_fifo` 用于指令主接口，参数如下：
+模块 `axi_full_read_pingpong` 用于指令主接口，参数如下：
 
 | 参数 | 说明 |
 | --- | --- |
@@ -324,7 +324,7 @@ SoC 级设计资料需要把中断控制、互连、片上存储器、协议转�
 
 ### 4.3 完整读写接口缓冲器
 
-模块 `axi_full_fifo` 用于数据主接口。除数据和地址位宽外，只有 `STAGES` 控制五个 AXI4-Full 通道增加的寄存器延时拍数。`AW`、`W`、`AR`、`B` 和 `R` 都使用相同级数；`STAGES=1` 时每个通道各有一拍 head/tail 双缓冲，`STAGES=2` 时每个通道串接两拍双缓冲。
+模块 `axi_full_pingpong` 用于数据主接口。除数据和地址位宽外，只有 `STAGES` 控制五个 AXI4-Full 通道增加的寄存器延时拍数。`AW`、`W`、`AR`、`B` 和 `R` 都使用相同级数；`STAGES=1` 时每个通道各有一拍 head/tail 双缓冲，`STAGES=2` 时每个通道串接两拍双缓冲。
 
 处理器侧和存储器侧均包含完整 AXI4-Full 五通道接口，各端口定义如下。
 

@@ -107,7 +107,7 @@ module axi_channel_fifo #(
 endmodule
 
 // Native AXI4-Full read FIFO: all AR and R metadata travels with each beat.
-module axi_full_read_fifo #(
+module axi_full_read_pingpong #(
     parameter int C_AXI_ID_WIDTH = 1,
     parameter int C_AXI_DATA_WIDTH = 32,
     parameter int C_AXI_ADDR_WIDTH = 32,
@@ -167,7 +167,7 @@ endmodule
 // All five AXI4-Full channels are buffered independently; metadata cannot be
 // detached from a request when STAGES is nonzero.  One wrapper sits at each
 // selected crossbar boundary, so AW/W/B/AR/R use the same delay stage count.
-module axi_full_fifo #(
+module axi_full_pingpong #(
     parameter int C_AXI_ID_WIDTH = 1,
     parameter int C_AXI_DATA_WIDTH = 32,
     parameter int C_AXI_ADDR_WIDTH = 32,

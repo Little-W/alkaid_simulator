@@ -6,7 +6,7 @@ deps/hardware-level/src/alkaid/rtl/utils/ddr_sim_axi_controller.sv
 deps/hardware-level/src/alkaid/rtl/utils/gnrl_ram_pseudo_dual.sv
 deps/hardware-level/src/alkaid/rtl/utils/gnrl_ram_pseudo_dual_axi.sv
 deps/hardware-level/src/alkaid/rtl/subsys/cache/tag_ram_sync.sv
-deps/hardware-level/src/alkaid/rtl/subsys/axi_full_fifo.sv
+deps/hardware-level/src/alkaid/rtl/subsys/axi_full_pingpong.sv
 deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_cache_outstanding_fifo.sv
 deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_rw_cache.sv
 deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_rw_cache_ctrl.sv

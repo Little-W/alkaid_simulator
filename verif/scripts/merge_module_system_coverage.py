@@ -91,8 +91,8 @@ DIRECTED_CASE_MODULES = {
     "axi_buffer_cache": (
         "alkaid_axi_fifo_stage",
         "axi_channel_fifo",
-        "axi_full_read_fifo",
-        "axi_full_fifo",
+        "axi_full_read_pingpong",
+        "axi_full_pingpong",
         "axi_lite_cache",
         "axi_lite_rw_cache",
         "axi_lite_ro_cache",
