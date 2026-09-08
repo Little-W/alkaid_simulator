@@ -3,9 +3,62 @@
  *
  * These wrappers transport native AXI4-Full metadata (ID, burst shape, lock,
  * cache/QoS and response IDs); they never perform an AXI4-to-Lite conversion.
- * STAGES is the exact registered FIFO depth per channel: 0 is a direct link,
- * 1 is a single isolated entry, and 2 is a two-entry FIFO.
+ * STAGES is the registered latency in clocks per channel: 0 is a direct link,
+ * 1 is one head/tail double-buffered stage, and 2 cascades two such stages.
  */
+
+// One registered elastic stage has a presentation (head) slot and a reserve
+// (tail) slot.  READY depends exclusively on its registered occupancy.  Thus
+// the stage breaks both directions of the AXI combinational handshake path
+// while sustaining one transfer per clock whenever occupancy is one.
+module alkaid_axi_fifo_stage #(
+    parameter int DATA_WIDTH = 1
+) (
+    input wire clk, input wire rst_n,
+    input wire in_valid, output wire in_ready,
+    input wire [DATA_WIDTH-1:0] in_data,
+    output wire out_valid, input wire out_ready,
+    output wire [DATA_WIDTH-1:0] out_data
+);
+    logic [DATA_WIDTH-1:0] data_q [0:1];
+    logic rd_ptr_q;
+    logic wr_ptr_q;
+    logic [1:0] count_q;
+    wire push = in_valid && in_ready;
+    wire pop = out_valid && out_ready;
+
+    assign out_valid = (count_q != 0);
+    assign out_data = out_valid ? data_q[rd_ptr_q] : '0;
+    // Never use pop/out_ready here: this is the timing boundary.  At
+    // occupancy one, the spare tail accepts a replacement during a head pop.
+    assign in_ready = (count_q != 2);
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            rd_ptr_q <= 1'b0;
+            wr_ptr_q <= 1'b0;
+            count_q <= '0;
+        end else begin
+            case ({push, pop})
+                2'b10: begin
+                    data_q[wr_ptr_q] <= in_data;
+                    wr_ptr_q <= ~wr_ptr_q;
+                    count_q <= count_q + 1'b1;
+                end
+                2'b01: begin
+                    rd_ptr_q <= ~rd_ptr_q;
+                    count_q <= count_q - 1'b1;
+                end
+                2'b11: begin
+                    data_q[wr_ptr_q] <= in_data;
+                    rd_ptr_q <= ~rd_ptr_q;
+                    wr_ptr_q <= ~wr_ptr_q;
+                end
+                default: begin end
+            endcase
+        end
+    end
+endmodule
 
 module axi_channel_fifo #(
     parameter int DATA_WIDTH = 1,
@@ -23,74 +76,27 @@ module axi_channel_fifo #(
         assign in_ready = out_ready;
         assign out_valid = in_valid;
         assign out_data = in_data;
-    end else if (STAGES == 1) begin : g_one_entry
-        logic [DATA_WIDTH-1:0] data_q;
-        logic valid_q;
-        wire push = in_valid && in_ready;
-        wire pop = out_valid && out_ready;
+    end else if (STAGES == 1) begin : g_one_cycle
+        alkaid_axi_fifo_stage #(.DATA_WIDTH(DATA_WIDTH)) u_stage (
+            .clk(clk), .rst_n(rst_n),
+            .in_valid(in_valid), .in_ready(in_ready), .in_data(in_data),
+            .out_valid(out_valid), .out_ready(out_ready), .out_data(out_data)
+        );
+    end else if (STAGES == 2) begin : g_two_cycles
+        wire stage0_valid;
+        wire stage0_ready;
+        wire [DATA_WIDTH-1:0] stage0_data;
 
-        assign out_valid = valid_q;
-        assign out_data = valid_q ? data_q : '0;
-        // Deliberately do not use pop/out_ready here.  This is the registered
-        // timing cut: downstream READY cannot reach the upstream interface.
-        // A full one-entry FIFO consequently has one recovery bubble.
-        assign in_ready = !valid_q;
-
-        always_ff @(posedge clk or negedge rst_n) begin
-            if (!rst_n) begin
-                valid_q <= 1'b0;
-            end else if (valid_q) begin
-                if (pop) valid_q <= 1'b0;
-            end else if (push) begin
-                valid_q <= 1'b1;
-            end
-        end
-
-        always_ff @(posedge clk) begin
-            if (!valid_q && push) begin
-                data_q <= in_data;
-            end
-        end
-    end else if (STAGES == 2) begin : g_two_entries
-        logic [DATA_WIDTH-1:0] data_q [0:1];
-        logic rd_ptr_q;
-        logic wr_ptr_q;
-        logic [1:0] count_q;
-        wire push = in_valid && in_ready;
-        wire pop = out_valid && out_ready;
-
-        assign out_valid = (count_q != 0);
-        assign out_data = out_valid ? data_q[rd_ptr_q] : '0;
-        // This is intentionally an occupancy-only READY.  At occupancy one,
-        // simultaneous push/pop sustains one transfer per cycle without any
-        // downstream READY-to-upstream READY combinational path.
-        assign in_ready = (count_q != 2);
-
-        always_ff @(posedge clk or negedge rst_n) begin
-            if (!rst_n) begin
-                rd_ptr_q <= 1'b0;
-                wr_ptr_q <= 1'b0;
-                count_q <= '0;
-            end else begin
-                case ({push, pop})
-                    2'b10: begin
-                        data_q[wr_ptr_q] <= in_data;
-                        wr_ptr_q <= ~wr_ptr_q;
-                        count_q <= count_q + 1'b1;
-                    end
-                    2'b01: begin
-                        rd_ptr_q <= ~rd_ptr_q;
-                        count_q <= count_q - 1'b1;
-                    end
-                    2'b11: begin
-                        data_q[wr_ptr_q] <= in_data;
-                        rd_ptr_q <= ~rd_ptr_q;
-                        wr_ptr_q <= ~wr_ptr_q;
-                    end
-                    default: begin end
-                endcase
-            end
-        end
+        alkaid_axi_fifo_stage #(.DATA_WIDTH(DATA_WIDTH)) u_stage0 (
+            .clk(clk), .rst_n(rst_n),
+            .in_valid(in_valid), .in_ready(in_ready), .in_data(in_data),
+            .out_valid(stage0_valid), .out_ready(stage0_ready), .out_data(stage0_data)
+        );
+        alkaid_axi_fifo_stage #(.DATA_WIDTH(DATA_WIDTH)) u_stage1 (
+            .clk(clk), .rst_n(rst_n),
+            .in_valid(stage0_valid), .in_ready(stage0_ready), .in_data(stage0_data),
+            .out_valid(out_valid), .out_ready(out_ready), .out_data(out_data)
+        );
     end
     endgenerate
 `ifndef SYNTHESIS
@@ -105,9 +111,9 @@ module axi_full_read_fifo #(
     parameter int C_AXI_ID_WIDTH = 1,
     parameter int C_AXI_DATA_WIDTH = 32,
     parameter int C_AXI_ADDR_WIDTH = 32,
-    // Each channel receives STAGES ordinary registered FIFO entries.  This
-    // wrapper is retained for the read-only M0 port; full AXI links use the
-    // five-channel wrapper below.
+    // Each channel receives STAGES registered double-buffered delay stages.
+    // This wrapper is retained for the read-only M0 port; full AXI links use
+    // the five-channel wrapper below.
     parameter int STAGES = 0
 ) (
     input wire clk, input wire rst_n,
@@ -160,7 +166,7 @@ endmodule
 
 // All five AXI4-Full channels are buffered independently; metadata cannot be
 // detached from a request when STAGES is nonzero.  One wrapper sits at each
-// selected crossbar boundary, so AW/W/B/AR/R always use the same FIFO depth.
+// selected crossbar boundary, so AW/W/B/AR/R use the same delay stage count.
 module axi_full_fifo #(
     parameter int C_AXI_ID_WIDTH = 1,
     parameter int C_AXI_DATA_WIDTH = 32,

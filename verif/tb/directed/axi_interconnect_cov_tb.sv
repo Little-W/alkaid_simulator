@@ -998,7 +998,14 @@ module axi_interconnect_cov_tb #(
                         cycles = 0;
                         while (!m2_bvalid) begin
                             @(negedge clk);
-                            if (cycles++ > 150) $fatal(1, "NPU write burst timeout");
+                            if (cycles++ > 150) $fatal(1,
+                                "NPU write burst timeout: src_aw=%b/%b src_w=%b/%b link_aw=%b/%b link_w=%b/%b link_b=%b/%b m2_active=%b dmem_b=%b/%b target_aw_seen=%b target_w_seen=%b target_b=%b/%b aw_count=%0d w_count=%0d",
+                                m2_awvalid, m2_awready, m2_wvalid, m2_wready,
+                                m2_link_awvalid, m2_link_awready, m2_link_wvalid, m2_link_wready,
+                                m2_link_bvalid, m2_link_bready, dut.m2_dmem_w_active_q,
+                                dut.dmem_xbar_axi_BVALID, dut.dmem_xbar_axi_BREADY,
+                                t_aw_seen[DMEM_T], t_w_seen[DMEM_T], t_bvalid[DMEM_T], t_bready[DMEM_T],
+                                t_aw_count[DMEM_T], t_w_count[DMEM_T]);
                         end
                         check32("NPU write burst native ID", txn == 0 ? 32'hf2 : 32'h6d, {24'd0, m2_bid});
                         repeat (4) @(posedge clk);

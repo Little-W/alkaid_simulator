@@ -142,7 +142,7 @@ module axi_buffer_cache_cov_tb #(
         end
     endtask
 
-    // 分别例化两级弹性流水和直接旁路配置
+    // 分别例化一级双缓冲和直接旁路配置。
     logic pp_in_valid;
     wire pp_in_ready;
     logic [7:0] pp_in_data;
@@ -155,8 +155,14 @@ module axi_buffer_cache_cov_tb #(
     wire pp0_out_valid;
     logic pp0_out_ready;
     wire [7:0] pp0_out_data;
+    logic pp2_in_valid;
+    wire pp2_in_ready;
+    logic [7:0] pp2_in_data;
+    wire pp2_out_valid;
+    logic pp2_out_ready;
+    wire [7:0] pp2_out_data;
 
-    axi_channel_fifo #(.DATA_WIDTH(8), .STAGES(2)) u_pp2 (
+    axi_channel_fifo #(.DATA_WIDTH(8), .STAGES(1)) u_pp1 (
         .clk, .rst_n,
         .in_valid(pp_in_valid), .in_ready(pp_in_ready), .in_data(pp_in_data),
         .out_valid(pp_out_valid), .out_ready(pp_out_ready), .out_data(pp_out_data)
@@ -168,7 +174,13 @@ module axi_buffer_cache_cov_tb #(
         .out_valid(pp0_out_valid), .out_ready(pp0_out_ready), .out_data(pp0_out_data)
     );
 
-    task automatic pp2_send(input logic [7:0] data);
+    axi_channel_fifo #(.DATA_WIDTH(8), .STAGES(2)) u_pp2 (
+        .clk, .rst_n,
+        .in_valid(pp2_in_valid), .in_ready(pp2_in_ready), .in_data(pp2_in_data),
+        .out_valid(pp2_out_valid), .out_ready(pp2_out_ready), .out_data(pp2_out_data)
+    );
+
+    task automatic pp1_send(input logic [7:0] data);
         int cycles;
         begin
             @(negedge clk);
@@ -178,7 +190,7 @@ module axi_buffer_cache_cov_tb #(
             while (!pp_in_ready) begin
                 @(posedge clk);
                 cycles++;
-                if (cycles > 20) $fatal(1, "timeout waiting for pp2 input");
+                if (cycles > 20) $fatal(1, "timeout waiting for pp1 input");
             end
             @(posedge clk);
             @(negedge clk);
@@ -186,14 +198,14 @@ module axi_buffer_cache_cov_tb #(
         end
     endtask
 
-    task automatic pp2_receive(input logic [7:0] expected);
+    task automatic pp1_receive(input logic [7:0] expected);
         int cycles;
         begin
             cycles = 0;
             while (!pp_out_valid) begin
                 @(negedge clk);
                 cycles++;
-                if (cycles > 30) $fatal(1, "timeout waiting for pp2 output");
+                if (cycles > 30) $fatal(1, "timeout waiting for pp1 output");
             end
             check32("pingpong pipeline data", {24'h0, expected},
                     {24'h0, pp_out_data});
@@ -1358,12 +1370,15 @@ module axi_buffer_cache_cov_tb #(
         @(negedge clk);
         pp0_in_valid = 1'b0;
         pp0_out_ready = 1'b0;
+        pp2_in_valid = 1'b0;
+        pp2_in_data = '0;
+        pp2_out_ready = 1'b0;
 
         // A two-entry FIFO uses a registered head and tail rather than a
         // fall-through path.  With one valid head, downstream READY must not
         // alter upstream READY.  A simultaneous pop/push stores the incoming
         // beat in the tail; it becomes the head only after this clock edge.
-        pp2_send(8'h0a);
+        pp1_send(8'h0a);
         check32("two-entry FIFO initial head", 32'h0000000a,
                 {24'h0, pp_out_data});
         pp_out_ready = 1'b0;
@@ -1381,22 +1396,42 @@ module axi_buffer_cache_cov_tb #(
         check32("two-entry FIFO replacement head", 32'h0000000b,
                 {24'h0, pp_out_data});
         pp_out_ready = 1'b0;
-        pp2_receive(8'h0b);
+        pp1_receive(8'h0b);
 
-        // STAGES is the total FIFO depth: two stages hold exactly two
-        // transactions, rather than a pair of AXI-Lite pipeline stages.
-        pp2_send(8'h11);
-        pp2_send(8'h22);
+        // STAGES=1 is one clock of delay and provides exactly two registered
+        // slots: a visible head and an isolated tail.
+        pp1_send(8'h11);
+        pp1_send(8'h22);
         repeat (2) @(posedge clk);
         check_bit("pipeline full backpressure", 1'b0, pp_in_ready);
-        pp2_receive(8'h11);
-        pp2_receive(8'h22);
-        pp2_send(8'h33);
-        pp2_send(8'h44);
+        pp1_receive(8'h11);
+        pp1_receive(8'h22);
+        pp1_send(8'h33);
+        pp1_send(8'h44);
         repeat (2) @(posedge clk);
         check_bit("pipeline full backpressure after refill", 1'b0, pp_in_ready);
-        pp2_receive(8'h33);
-        pp2_receive(8'h44);
+        pp1_receive(8'h33);
+        pp1_receive(8'h44);
+
+        // STAGES measures delay, not capacity: the two-stage form must keep
+        // a new word invisible for one complete additional clock after the
+        // first registered double-buffer stage accepts it.
+        @(negedge clk);
+        pp2_in_data = 8'h5c;
+        pp2_in_valid = 1'b1;
+        check_bit("two-cycle FIFO input ready", 1'b1, pp2_in_ready);
+        @(posedge clk);
+        @(negedge clk);
+        pp2_in_valid = 1'b0;
+        check_bit("two-cycle FIFO no early output", 1'b0, pp2_out_valid);
+        @(posedge clk);
+        @(negedge clk);
+        check_bit("two-cycle FIFO output valid", 1'b1, pp2_out_valid);
+        check32("two-cycle FIFO output data", 32'h0000005c, {24'h0, pp2_out_data});
+        pp2_out_ready = 1'b1;
+        @(posedge clk);
+        @(negedge clk);
+        pp2_out_ready = 1'b0;
 
         rp_read(32'h0000_1004, 2'b00);
         rp_error_read = 1'b1;

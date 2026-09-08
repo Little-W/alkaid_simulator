@@ -273,14 +273,15 @@ SoC 级设计资料需要把中断控制、互连、片上存储器、协议转�
 
 | 模块 | 设计变化 |
 | --- | --- |
-| `axi_channel_fifo` | 按 `STAGES` 生成零深度直通、单项 FIFO 或双槽 FIFO |
+| `alkaid_axi_fifo_stage` | 一个一拍延时的 head/tail 双缓冲阶段，隔离两端握手组合路径 |
+| `axi_channel_fifo` | 按 `STAGES` 生成零级直通、一级或两级双缓冲流水 |
 | `axi_full_read_fifo` | 传输完整 AXI4-Full AR/R 元数据的只读通道 FIFO |
 | `axi_full_fifo` | 对 AW、W、B、AR、R 五个完整 AXI4-Full 通道应用相同 FIFO 深度 |
 
 | 项目类型 | 名称 | 方向或取值 | 位宽 | 说明 |
 | --- | --- | --- | --- | --- |
 | 参数 | `DATA_WIDTH` | 正整数 | — | 控制输入和输出数据宽度 |
-| 参数 | `STAGES` | 0、1、2 | — | 只属于 `axi_channel_fifo`，表示每条通道的精确 FIFO 深度 |
+| 参数 | `STAGES` | 0、1、2 | — | 只属于 `axi_channel_fifo`，表示每条通道增加的寄存器延时拍数 |
 | 端口 | `clk` | 输入 | 1 位 | 时钟 |
 | 端口 | `rst_n` | 输入 | 1 位 | 低电平有效复位 |
 | 端口 | `in_valid` | 输入 | 1 位 | 输入数据有效 |
@@ -290,7 +291,7 @@ SoC 级设计资料需要把中断控制、互连、片上存储器、协议转�
 | 端口 | `out_ready` | 输入 | 1 位 | 下游可以接收输出 |
 | 端口 | `out_data` | 输出 | `DATA_WIDTH` 位 | 输出数据 |
 
-`STAGES=0` 时不增加寄存器周期；`STAGES=1` 时插入一个隔离的单项 FIFO；`STAGES=2` 时使用 head/tail 双槽 FIFO。双槽 FIFO 在 occupancy 为一时可同周期读出和写入，写入数据在时钟沿后成为新的 head；`in_ready` 只由寄存器化 occupancy 决定，不存在下游 `ready` 到上游 `ready` 的组合路径。
+`STAGES=0` 时不增加寄存器周期；`STAGES=1` 时插入一个一拍延时的 head/tail 双槽 FIFO；`STAGES=2` 时串接两个同样的双缓冲阶段，形成两拍延时。每个双槽阶段在 occupancy 为一时可同周期读出和写入，写入数据在时钟沿后成为新的 head；`in_ready` 只由寄存器化 occupancy 决定，不存在下游 `ready` 到上游 `ready` 的组合路径。
 
 ### 4.2 只读接口缓冲器
 
@@ -300,7 +301,7 @@ SoC 级设计资料需要把中断控制、互连、片上存储器、协议转�
 | --- | --- |
 | `C_AXI_DATA_WIDTH` | AXI4-Full 读数据宽度 |
 | `C_AXI_ADDR_WIDTH` | AXI4-Full 读地址宽度 |
-| `STAGES` | AR 与 R 两个方向各自的 FIFO 深度 |
+| `STAGES` | AR 与 R 两个方向各自增加的寄存器延时拍数 |
 
 | 接口侧 | 端口 | 方向 | 位宽 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -323,7 +324,7 @@ SoC 级设计资料需要把中断控制、互连、片上存储器、协议转�
 
 ### 4.3 完整读写接口缓冲器
 
-模块 `axi_full_fifo` 用于数据主接口。除数据和地址位宽外，只有 `STAGES` 控制五个 AXI4-Full 通道的 FIFO 深度。`AW`、`W`、`AR`、`B` 和 `R` 都使用相同深度；`STAGES=1` 时每个通道各有一个隔离寄存器槽，`STAGES=2` 时每个通道各有 head/tail 双槽。
+模块 `axi_full_fifo` 用于数据主接口。除数据和地址位宽外，只有 `STAGES` 控制五个 AXI4-Full 通道增加的寄存器延时拍数。`AW`、`W`、`AR`、`B` 和 `R` 都使用相同级数；`STAGES=1` 时每个通道各有一拍 head/tail 双缓冲，`STAGES=2` 时每个通道串接两拍双缓冲。
 
 处理器侧和存储器侧均包含完整 AXI4-Full 五通道接口，各端口定义如下。
 
