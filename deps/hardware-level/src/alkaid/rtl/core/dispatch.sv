@@ -765,7 +765,7 @@ module dispatch #(
     // 仅增强分支预测配置使用预计算访存地址；默认配置由 dispatch_logic 内部加法器计算，避免生成 6 个冗余 32 位加法器
     logic [`BUS_ADDR_WIDTH-1:0] current_mem_addr_sum;
     generate
-        if (ENABLE_BPU_ENHANCED) begin : gen_precomp_current_mem_addr
+        if ((PIPELINE_STAGES == 5) || ENABLE_BPU_ENHANCED) begin : gen_precomp_current_mem_addr
             logic [`BUS_ADDR_WIDTH-1:0] current_raw_mem_addr_sum;
             logic [`BUS_ADDR_WIDTH-1:0] current_commit_mem_addr_sum;
             logic [`BUS_ADDR_WIDTH-1:0] current_fwd_mem_addr_sum [0:AGU_FORWARD_DEPTH-1];
@@ -836,7 +836,7 @@ module dispatch #(
             wait_rs1_rdata[`BUS_ADDR_WIDTH-1:0];
     logic [`BUS_ADDR_WIDTH-1:0] wait_mem_addr_sum;
     generate
-        if (ENABLE_BPU_ENHANCED) begin : gen_precomp_wait_mem_addr
+        if ((PIPELINE_STAGES == 5) || ENABLE_BPU_ENHANCED) begin : gen_precomp_wait_mem_addr
             assign wait_mem_addr_sum = wait_rs1_rdata_mem_fast + wait_dec_imm[`BUS_ADDR_WIDTH-1:0];
         end else begin : gen_no_precomp_wait_mem_addr
             assign wait_mem_addr_sum = {`BUS_ADDR_WIDTH{1'b0}};
@@ -2147,11 +2147,54 @@ module dispatch #(
     // 仅增强分支预测配置预计算分支目标地址；默认配置由 dispatch_logic 内部加法器计算
     logic [`INST_ADDR_WIDTH-1:0] issue_bjp_addr_precomputed;
     generate
-        if (ENABLE_BPU_ENHANCED) begin : gen_precomp_bjp_addr
+        if ((PIPELINE_STAGES == 5) || ENABLE_BPU_ENHANCED) begin : gen_precomp_bjp_addr
             logic [`INST_ADDR_WIDTH-1:0] wait_bjp_addr_r;
             logic [`INST_ADDR_WIDTH-1:0] current_bjp_addr_precomputed;
 
-            assign current_bjp_addr_precomputed = dec_pc_i + dec_imm_i[`INST_ADDR_WIDTH-1:0];
+            // P5 分支目标预计算采用 4-bit 进位选择 + Kogge-Stone 并行前缀加法器，压缩 6-LUT 级数
+            localparam int BJP_BLK_W    = 4;
+            localparam int BJP_NUM_BLK  = `INST_ADDR_WIDTH / BJP_BLK_W;
+            localparam int BJP_TREE_LVL = $clog2(BJP_NUM_BLK);
+
+            logic [BJP_BLK_W-1:0] bjp_csa_sum0 [0:BJP_NUM_BLK-1];
+            logic [BJP_BLK_W-1:0] bjp_csa_sum1 [0:BJP_NUM_BLK-1];
+            logic                 bjp_csa_g    [0:BJP_TREE_LVL][0:BJP_NUM_BLK-1];
+            logic                 bjp_csa_p    [0:BJP_TREE_LVL][0:BJP_NUM_BLK-1];
+
+            for (genvar blk = 0; blk < BJP_NUM_BLK; blk = blk + 1) begin : g_bjp_csa_blk
+                logic [BJP_BLK_W-1:0] blk_a;
+                logic [BJP_BLK_W-1:0] blk_b;
+                logic [BJP_BLK_W:0]   blk_res0;
+                logic [BJP_BLK_W:0]   blk_res1;
+
+                assign blk_a             = dec_pc_i[blk*BJP_BLK_W +: BJP_BLK_W];
+                assign blk_b             = dec_imm_i[blk*BJP_BLK_W +: BJP_BLK_W];
+                assign blk_res0          = {1'b0, blk_a} + {1'b0, blk_b};
+                assign blk_res1          = {1'b0, blk_a} + {1'b0, blk_b} + {{BJP_BLK_W{1'b0}}, 1'b1};
+                assign bjp_csa_sum0[blk] = blk_res0[BJP_BLK_W-1:0];
+                assign bjp_csa_sum1[blk] = blk_res1[BJP_BLK_W-1:0];
+                assign bjp_csa_g[0][blk] = blk_res0[BJP_BLK_W];
+                assign bjp_csa_p[0][blk] = blk_res1[BJP_BLK_W];
+            end
+
+            for (genvar lvl = 0; lvl < BJP_TREE_LVL; lvl = lvl + 1) begin : g_bjp_csa_lvl
+                localparam int STRIDE = 1 << lvl;
+                for (genvar blk = 0; blk < BJP_NUM_BLK; blk = blk + 1) begin : g_bjp_csa_node
+                    if (blk >= STRIDE) begin : g_combine
+                        assign bjp_csa_g[lvl+1][blk] = bjp_csa_g[lvl][blk] | (bjp_csa_p[lvl][blk] & bjp_csa_g[lvl][blk-STRIDE]);
+                        assign bjp_csa_p[lvl+1][blk] = bjp_csa_p[lvl][blk] & bjp_csa_p[lvl][blk-STRIDE];
+                    end else begin : g_pass
+                        assign bjp_csa_g[lvl+1][blk] = bjp_csa_g[lvl][blk];
+                        assign bjp_csa_p[lvl+1][blk] = bjp_csa_p[lvl][blk];
+                    end
+                end
+            end
+
+            assign current_bjp_addr_precomputed[BJP_BLK_W-1:0] = bjp_csa_sum0[0];
+            for (genvar blk = 1; blk < BJP_NUM_BLK; blk = blk + 1) begin : g_bjp_csa_mux
+                assign current_bjp_addr_precomputed[blk*BJP_BLK_W +: BJP_BLK_W] =
+                    bjp_csa_g[BJP_TREE_LVL][blk-1] ? bjp_csa_sum1[blk] : bjp_csa_sum0[blk];
+            end
             assign wait_bjp_addr_q              = wait_bjp_addr_r;
             assign issue_bjp_addr_precomputed   = issue_from_wait ? wait_bjp_addr_r :
                                                                     current_bjp_addr_precomputed;
@@ -2905,7 +2948,8 @@ module dispatch #(
         .ENABLE_ZBS (ENABLE_ZBS),
         .ENABLE_A   (ENABLE_A),
         .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
-        .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED)
+        .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
+        .USE_PRECOMP_MEM_ADDR((PIPELINE_STAGES == 5) || ENABLE_BPU_ENHANCED)
     ) u_dispatch_logic (
         .dec_info_bus_i(issue_dec_info_bus),
         .op_alu_i      (issue_group_alu),

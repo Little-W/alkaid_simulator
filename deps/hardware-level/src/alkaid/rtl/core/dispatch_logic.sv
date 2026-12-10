@@ -39,6 +39,7 @@ module dispatch_logic #(
     parameter bit ENABLE_A               = 1'b0,  // A 原子扩展使能
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0,  // 非对齐访存硬件支持使能
     parameter bit ENABLE_BPU_ENHANCED    = 1'b0,  // 增强分支预测（外部预计算地址）使能
+    parameter bit USE_PRECOMP_MEM_ADDR   = 1'b0,  // 外部预计算访存地址使能
     parameter bit USE_SPLIT_ADDR_ADDERS  = 1'b0   // 访存/分支地址加法器拆分使能
 ) (
     input  logic [`DECINFO_WIDTH-1:0]      dec_info_bus_i,          // 译码信息总线
@@ -140,11 +141,56 @@ module dispatch_logic #(
     logic [`INST_ADDR_WIDTH-1:0] bjp_addr_sum;
 
     generate
-        if (ENABLE_BPU_ENHANCED) begin : gen_precomputed_mem_addr
+        if (ENABLE_BPU_ENHANCED || USE_PRECOMP_MEM_ADDR) begin : gen_precomputed_mem_addr
             assign mem_addr_sum = mem_addr_precomputed_i;
             assign bjp_addr_sum = bjp_addr_precomputed_i;
         end else if (USE_SPLIT_ADDR_ADDERS) begin : gen_split_addr_adders
-            assign mem_addr_sum = mem_rs1_rdata_i + dec_imm_i[`BUS_ADDR_WIDTH-1:0];
+            // P5 分离访存地址加法器：采用 4-bit 进位选择 + Kogge-Stone 并行前缀进位树，
+            // 将 32/64 位访存地址加法关键路径压缩至 O(log N) 级 6-LUT，零周期开销
+            localparam int CSA_BLK_W    = 4;
+            localparam int CSA_NUM_BLK  = `BUS_ADDR_WIDTH / CSA_BLK_W;
+            localparam int CSA_TREE_LVL = $clog2(CSA_NUM_BLK);
+
+            logic [CSA_BLK_W-1:0] csa_sum0 [0:CSA_NUM_BLK-1];
+            logic [CSA_BLK_W-1:0] csa_sum1 [0:CSA_NUM_BLK-1];
+            logic                 csa_g    [0:CSA_TREE_LVL][0:CSA_NUM_BLK-1];
+            logic                 csa_p    [0:CSA_TREE_LVL][0:CSA_NUM_BLK-1];
+
+            for (genvar blk = 0; blk < CSA_NUM_BLK; blk = blk + 1) begin : g_csa_blk
+                logic [CSA_BLK_W-1:0] blk_a;
+                logic [CSA_BLK_W-1:0] blk_b;
+                logic [CSA_BLK_W:0]   blk_res0;
+                logic [CSA_BLK_W:0]   blk_res1;
+
+                assign blk_a        = mem_rs1_rdata_i[blk*CSA_BLK_W +: CSA_BLK_W];
+                assign blk_b        = dec_imm_i[blk*CSA_BLK_W +: CSA_BLK_W];
+                assign blk_res0     = {1'b0, blk_a} + {1'b0, blk_b};
+                assign blk_res1     = {1'b0, blk_a} + {1'b0, blk_b} + {{CSA_BLK_W{1'b0}}, 1'b1};
+                assign csa_sum0[blk] = blk_res0[CSA_BLK_W-1:0];
+                assign csa_sum1[blk] = blk_res1[CSA_BLK_W-1:0];
+                assign csa_g[0][blk] = blk_res0[CSA_BLK_W];
+                assign csa_p[0][blk] = blk_res1[CSA_BLK_W];
+            end
+
+            for (genvar lvl = 0; lvl < CSA_TREE_LVL; lvl = lvl + 1) begin : g_csa_lvl
+                localparam int STRIDE = 1 << lvl;
+                for (genvar blk = 0; blk < CSA_NUM_BLK; blk = blk + 1) begin : g_csa_node
+                    if (blk >= STRIDE) begin : g_combine
+                        assign csa_g[lvl+1][blk] = csa_g[lvl][blk] | (csa_p[lvl][blk] & csa_g[lvl][blk-STRIDE]);
+                        assign csa_p[lvl+1][blk] = csa_p[lvl][blk] & csa_p[lvl][blk-STRIDE];
+                    end else begin : g_pass
+                        assign csa_g[lvl+1][blk] = csa_g[lvl][blk];
+                        assign csa_p[lvl+1][blk] = csa_p[lvl][blk];
+                    end
+                end
+            end
+
+            assign mem_addr_sum[CSA_BLK_W-1:0] = csa_sum0[0];
+            for (genvar blk = 1; blk < CSA_NUM_BLK; blk = blk + 1) begin : g_csa_mux
+                assign mem_addr_sum[blk*CSA_BLK_W +: CSA_BLK_W] =
+                    csa_g[CSA_TREE_LVL][blk-1] ? csa_sum1[blk] : csa_sum0[blk];
+            end
+
             assign bjp_addr_sum = dec_pc_i + dec_imm_i[`INST_ADDR_WIDTH-1:0];
         end else begin : gen_shared_addr_adder
             logic [`BUS_ADDR_WIDTH-1:0] shared_addr_op1;
