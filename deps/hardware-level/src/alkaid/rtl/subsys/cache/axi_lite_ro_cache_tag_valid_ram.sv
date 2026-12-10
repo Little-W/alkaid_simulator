@@ -22,63 +22,76 @@
  SOFTWARE.
  */
 
-// ICache 每一路使用分布式 LUT RAM 保存标签和有效位；控制器在数据
-// BRAM 发起读的同一上升沿锁存 tag 命中结果，并在下一拍与数据配对。
+`default_nettype none
+
+// =============================================================================
+// 模块名称：axi_lite_ro_cache_tag_valid_ram
+// 模块功能与架构说明：
+//   ICache（只读缓存）标签与有效位阵列封装模块。
+//   - 每路实例化一个 tag_ram_sync，打包存储 {valid, tag}（共 TAG_WIDTH + 1 位）。
+//   - 读操作采用组合读，供控制器在数据 BRAM 发起读的同一上升沿直接比较并锁存命中。
+//   - 写操作在失效清零（clear_enable_i）与读未命中填充（write_enable_i）之间仲裁：
+//     失效清零优先级高于填充，清零时所有路同时将 clear_index_i 对应项写为全 0。
+// =============================================================================
 module axi_lite_ro_cache_tag_valid_ram #(
-    parameter int CACHE_WAYS = 1,
-    parameter int SET_COUNT = 64,
-    parameter int TAG_WIDTH = 8,
-    parameter int INDEX_WIDTH = $clog2(SET_COUNT),
-    parameter int WAY_INDEX_WIDTH = (CACHE_WAYS > 1) ? $clog2(CACHE_WAYS) : 1
+    parameter int CACHE_WAYS      = 1,                                      // 相联路数（支持 1 或 2）
+    parameter int SET_COUNT       = 64,                                     // 缓存组数（必须为 2 的幂）
+    parameter int TAG_WIDTH       = 8,                                      // 标签位宽
+    parameter int INDEX_WIDTH     = $clog2(SET_COUNT),                      // 组索引位宽
+    parameter int WAY_INDEX_WIDTH = (CACHE_WAYS > 1) ? $clog2(CACHE_WAYS) : 1 // 路编号位宽
 ) (
-    input  wire clk,
-    input  wire read_enable_i,
-    input  wire [INDEX_WIDTH-1:0] read_index_i,
-    output wire [CACHE_WAYS*TAG_WIDTH-1:0] read_tags_o,
-    output wire [CACHE_WAYS-1:0] read_valids_o,
-    input  wire clear_enable_i,
-    input  wire [INDEX_WIDTH-1:0] clear_index_i,
-    input  wire write_enable_i,
-    input  wire [INDEX_WIDTH-1:0] write_index_i,
-    input  wire [TAG_WIDTH-1:0] write_tag_i,
-    input  wire [WAY_INDEX_WIDTH-1:0] write_way_i
+    input  logic                             clk,            // 系统时钟
+    input  logic                             read_enable_i,  // 读请求使能
+    input  logic [INDEX_WIDTH-1:0]           read_index_i,   // 读请求组索引
+    output logic [CACHE_WAYS*TAG_WIDTH-1:0]  read_tags_o,    // 各路读出标签拼接向量
+    output logic [CACHE_WAYS-1:0]            read_valids_o,  // 各路读出有效位向量
+    input  logic                             clear_enable_i, // 失效扫描逐组清零使能（高有效，优先于填充）
+    input  logic [INDEX_WIDTH-1:0]           clear_index_i,  // 失效扫描当前清零组索引
+    input  logic                             write_enable_i, // 填充写使能（高有效）
+    input  logic [INDEX_WIDTH-1:0]           write_index_i,  // 填充写组索引
+    input  logic [TAG_WIDTH-1:0]             write_tag_i,    // 填充写入标签
+    input  logic [WAY_INDEX_WIDTH-1:0]       write_way_i     // 填充目标路编号
 );
-    // 仅保存 tag 和 valid；不使用校验位可减少 tag 比较前的逻辑级。
+    // 存储项位宽：最高位为有效位 valid，低 TAG_WIDTH 位为标签 tag
     localparam int ENTRY_WIDTH = TAG_WIDTH + 1;
 
-    // 每一路标签使用独立的 LUT RAM，读取结果在请求周期内可用。
     generate
         for (genvar way = 0; way < CACHE_WAYS; way = way + 1) begin : gen_read_way
-            wire entry_write_enable = clear_enable_i ||
-                                      (write_enable_i &&
-                                       (write_way_i == WAY_INDEX_WIDTH'(way)));
-            wire [INDEX_WIDTH-1:0] entry_write_index = clear_enable_i ?
-                clear_index_i : write_index_i;
-            wire [ENTRY_WIDTH-1:0] entry_write_data = clear_enable_i ?
-                '0 : {1'b1, write_tag_i};
-            wire [ENTRY_WIDTH-1:0] read_entry_q;
+            logic                   entry_write_enable;
+            logic [INDEX_WIDTH-1:0] entry_write_index;
+            logic [ENTRY_WIDTH-1:0] entry_write_data;
+            logic [ENTRY_WIDTH-1:0] read_entry;
+            /* verilator lint_off UNUSEDSIGNAL */
+            logic [ENTRY_WIDTH-1:0] unused_read_b_data;
+            /* verilator lint_on UNUSEDSIGNAL */
+
+            // 失效清零优先于正常填充：清零期间覆盖所有路的对应组为无效（全 0）
+            assign entry_write_enable = clear_enable_i ||
+                                        (write_enable_i &&
+                                         (write_way_i == WAY_INDEX_WIDTH'(way)));
+            assign entry_write_index  = clear_enable_i ? clear_index_i : write_index_i;
+            assign entry_write_data   = clear_enable_i ? '0 : {1'b1, write_tag_i};
 
             tag_ram_sync #(
                 .SET_COUNT   (SET_COUNT),
                 .DATA_WIDTH  (ENTRY_WIDTH),
                 .INDEX_WIDTH (INDEX_WIDTH)
             ) u_tag_ram_sync (
-                .clk          (clk),
-                .read_enable_i(read_enable_i),
-                .read_index_i (read_index_i),
-                .read_data_o  (read_entry_q),
-                .read_b_enable_i(1'b0),
-                .read_b_index_i ('0),
-                .read_b_data_o  (),
-                .write_enable_i(entry_write_enable),
-                .write_index_i (entry_write_index),
-                .write_data_i  (entry_write_data)
+                .clk             (clk),
+                .read_enable_i   (read_enable_i),
+                .read_index_i    (read_index_i),
+                .read_data_o     (read_entry),
+                .read_b_enable_i (1'b0),
+                .read_b_index_i  ('0),
+                .read_b_data_o   (unused_read_b_data),
+                .write_enable_i  (entry_write_enable),
+                .write_index_i   (entry_write_index),
+                .write_data_i    (entry_write_data)
             );
 
-            assign read_tags_o[way*TAG_WIDTH +: TAG_WIDTH] =
-                read_entry_q[TAG_WIDTH-1:0];
-            assign read_valids_o[way] = read_entry_q[TAG_WIDTH];
-
+            // 拆分打包项为标签与有效位输出
+            assign read_tags_o[way*TAG_WIDTH +: TAG_WIDTH] = read_entry[TAG_WIDTH-1:0];
+            assign read_valids_o[way]                      = read_entry[TAG_WIDTH];
         end
     endgenerate
 
@@ -86,10 +99,13 @@ module axi_lite_ro_cache_tag_valid_ram #(
     initial begin
         if (((CACHE_WAYS != 1) && (CACHE_WAYS != 2)) ||
             (SET_COUNT < 2) ||
-            ((SET_COUNT & (SET_COUNT - 1)) != 0) || (SET_COUNT > 8192) ||
-            TAG_WIDTH < 1) begin
+            ((SET_COUNT & (SET_COUNT - 1)) != 0) ||
+            (SET_COUNT > 8192) ||
+            (TAG_WIDTH < 1)) begin
             $fatal(1, "Unsupported read-cache tag geometry");
         end
     end
 `endif
 endmodule
+
+`default_nettype wire
