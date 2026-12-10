@@ -75,23 +75,32 @@ module mul #(
             // ----------------------------------------------------------------
             localparam int PRODUCT_WIDTH = 128;
             localparam int PART_WIDTH    = 32;
+            localparam int COL_SUM_WIDTH = 36;
 
             localparam logic [1:0] ST_IDLE   = 2'd0;
             localparam logic [1:0] ST_ITER   = 2'd1;
             localparam logic [1:0] ST_RESULT = 2'd2;
 
-            // 状态机与数据通路打拍寄存器
+            // 状态机与流水化对角线 36-bit 累加数据通路寄存器
             logic [                1:0] state_q;
             logic                       op_low_q;                  // 1 表示 MUL（低 64 位），0 表示 MULH*（高 64 位）
+            logic                       op_high_q;                 // 1 表示 MULH/MULHSU/MULHU（高 64 位）
+            logic                       op_word_q;                 // 1 表示 MULW（低 32 位符号扩展）
             logic                       result_sign_q;             // 高位有符号乘法结果取负标志
             logic [ `REG_ADDR_WIDTH-1:0] reg_waddr_q;              // 迭代期间锁存的目的寄存器地址
             logic [`COMMIT_ID_WIDTH-1:0] commit_id_q;              // 迭代期间锁存的提交编号
             logic [               63:0] multiplicand_abs_q;        // 被乘数绝对值
             logic [               63:0] multiplier_abs_q;          // 乘数绝对值
-            logic [  PRODUCT_WIDTH-1:0] product_acc_q;             // 128 位部分积累加器
-            logic [                1:0] row_q;                     // 当前 16 位分块行索引
-            logic [                1:0] col_q;                     // 当前 16 位分块列索引
-            // 提前一拍预选下一对 16 位分块，使 64 位选块多路器脱离 DSP + 128 位累加关键路径
+            logic [  PRODUCT_WIDTH-1:0] product_acc_q;             // 128 位完整乘积寄存（由低 96 位移位+末列 32 位拼装）
+            logic [  COL_SUM_WIDTH-1:0] col_sum_q;                 // 当前对角线权重的 36 位列累加器
+            logic [                2:0] mul_diag_q;                // 乘法级对角线编号 (0..6)
+            logic [                1:0] mul_row_q;                 // 乘法级行索引 (0..3)
+            logic [                2:0] acc_diag_q;                // 累加级对角线编号 (0..6)
+            logic [                1:0] acc_row_q;                 // 累加级行索引 (0..3)
+            logic                       acc_valid_q;               // 累加级流水有效标志
+            logic                       mul_done_q;                // 乘法级完成标志（下一拍完成末次累加）
+            logic [   PART_WIDTH-1:0] iter_part_q;               // 16x16 部分积流水寄存器（隔离乘法与加法）
+            // 提前一拍预选下一对 16 位分块，使 64 位选块多路器脱离 16x16 乘法路径
             logic [               15:0] iter_multiplicand_chunk_q;
             logic [               15:0] iter_multiplier_chunk_q;
             // 快速 MULW 与慢速 64 位结果分寄存器存放，符号扩展放在输出端
@@ -115,15 +124,52 @@ module mul #(
             assign mplier_signed    = op_mulh;
             assign mcand_is_neg     = mcand_signed & multiplicand_i[63];
             assign mplier_is_neg    = mplier_signed & multiplier_i[63];
-            assign multiplicand_abs = mcand_is_neg  ? (~multiplicand_i + 64'd1) : multiplicand_i;
-            assign multiplier_abs   = mplier_is_neg ? (~multiplier_i   + 64'd1) : multiplier_i;
+            assign multiplicand_abs = mcand_is_neg  ? fast_inc64(~multiplicand_i) : multiplicand_i;
+            assign multiplier_abs   = mplier_is_neg ? fast_inc64(~multiplier_i)   : multiplier_i;
+
+            // 64 位并行前缀 +1 递增器：将绝对值与补码 +1 压缩至 4 级 6-LUT
+            function automatic logic [63:0] fast_inc64(input logic [63:0] x);
+                logic [63:0] x_inc;
+                logic [12:0] grp_and;
+                logic [12:0] grp_cin;
+                for (int g = 0; g < 12; g = g + 1) begin
+                    grp_and[g] = &x[g*5 +: 5];
+                end
+                grp_and[12] = 1'b0;
+                grp_cin[0] = 1'b1;
+                for (int g = 1; g < 13; g = g + 1) begin
+                    logic c;
+                    c = 1'b1;
+                    for (int k = 0; k < 12; k = k + 1) begin
+                        if (k < g) begin
+                            c = c & grp_and[k];
+                        end
+                    end
+                    grp_cin[g] = c;
+                end
+                for (int i = 0; i < 64; i = i + 1) begin
+                    int grp_idx;
+                    int bit_in_grp;
+                    logic local_and;
+                    grp_idx    = i / 5;
+                    bit_in_grp = i % 5;
+                    local_and  = grp_cin[grp_idx];
+                    for (int k = 0; k < 5; k = k + 1) begin
+                        if (k < bit_in_grp) begin
+                            local_and = local_and & x[grp_idx * 5 + k];
+                        end
+                    end
+                    x_inc[i] = x[i] ^ local_and;
+                end
+                fast_inc64 = x_inc;
+            endfunction
 
             // 32 位结果有符号扩展至 64 位
             function automatic logic [63:0] sext32(input logic [31:0] data);
                 sext32 = 64'($signed(data));
             endfunction
 
-            // MULW 仅取低 32 位乘积，直接 32x32 截断便于综合映射低位 DSP
+            // MULW 仅取低 32 位乘积，直接 32x32 截断便于综合映射低位逻辑
             function automatic logic [31:0] low32_from_operands(
                 input logic [63:0] multiplicand,
                 input logic [63:0] multiplier
@@ -146,32 +192,20 @@ module mul #(
                 endcase
             endfunction
 
-            // 将 32 位部分积按 chunk 移位量对齐至 128 位累加器宽度
-            function automatic logic [PRODUCT_WIDTH-1:0] extend_part64(
-                input logic [PART_WIDTH-1:0] part,
-                input logic [           2:0] shift_chunks
-            );
-                unique case (shift_chunks)
-                    3'd0:    extend_part64 = {96'd0, part};
-                    3'd1:    extend_part64 = {80'd0, part, 16'd0};
-                    3'd2:    extend_part64 = {64'd0, part, 32'd0};
-                    3'd3:    extend_part64 = {48'd0, part, 48'd0};
-                    3'd4:    extend_part64 = {32'd0, part, 64'd0};
-                    3'd5:    extend_part64 = {16'd0, part, 80'd0};
-                    default: extend_part64 = {part, 96'd0};
-                endcase
-            endfunction
-
-            // 组合计算路径：MULW 快速低位、16x16 部分积累加与 64 位高位符号恢复
+            // 组合计算路径：MULW 快速低位、流水化 16x16 乘法、36 位列累加与 64 位高位符号恢复
             logic                     fast_low_op;
             logic                     input_fire;
             logic [             31:0] fast_low_result;
             logic [   PART_WIDTH-1:0] iter_part_product;
-            logic [PRODUCT_WIDTH-1:0] iter_part_ext;
-            logic [PRODUCT_WIDTH-1:0] product_acc_next;
-            logic                     last_iter;
-            logic [              1:0] iter_row_next;
-            logic [              1:0] iter_col_next;
+            logic [COL_SUM_WIDTH-1:0] col_sum_next;
+            logic [              1:0] mul_row_end;
+            logic                     mul_diag_done;
+            logic                     mul_last_iter;
+            logic [              2:0] mul_diag_next;
+            logic [              1:0] mul_row_next;
+            logic [              1:0] mul_col_next;
+            logic [              1:0] acc_row_end;
+            logic                     acc_diag_done;
 
             // MUL 与 MULHU 的 result_sign_q 恒为 0；仅 MULH/MULHSU 需符号恢复且只取高 64 位
             // (-{H, L})[127:64] == (~H) + (L == 0 ? 1 : 0)，将 128 位补码加法器缩减为 64 位
@@ -183,17 +217,28 @@ module mul #(
             assign input_fire        = valid_in && ready_o;
             assign fast_low_result   = low32_from_operands(multiplicand_i, multiplier_i);
             assign iter_part_product = iter_multiplicand_chunk_q * iter_multiplier_chunk_q;
-            assign iter_part_ext     = extend_part64(iter_part_product, {1'b0, row_q} + {1'b0, col_q});
-            assign product_acc_next  = product_acc_q + iter_part_ext;
-            assign last_iter         = (row_q == 2'd3) && (col_q == 2'd3);
-            assign iter_row_next     = (col_q == 2'd3) ? (row_q + 2'd1) : row_q;
-            assign iter_col_next     = (col_q == 2'd3) ? 2'd0 : (col_q + 2'd1);
+            assign col_sum_next      = col_sum_q + {{(COL_SUM_WIDTH-PART_WIDTH){1'b0}}, iter_part_q};
+
+            assign mul_row_end   = (mul_diag_q <= 3'd3) ? mul_diag_q[1:0] : 2'd3;
+            assign mul_diag_done = (mul_row_q == mul_row_end);
+            assign mul_last_iter = (mul_diag_q == 3'd6) && mul_diag_done;
+            assign mul_diag_next = mul_diag_done ? (mul_diag_q + 3'd1) : mul_diag_q;
+            assign mul_row_next  = mul_diag_done ?
+                                   ((mul_diag_next <= 3'd3) ? 2'd0 : (mul_diag_next[1:0] - 2'd3)) :
+                                   (mul_row_q + 2'd1);
+            assign mul_col_next  = mul_diag_next[1:0] - mul_row_next;
+
+            assign acc_row_end   = (acc_diag_q <= 3'd3) ? acc_diag_q[1:0] : 2'd3;
+            assign acc_diag_done = (acc_row_q == acc_row_end);
 
             assign low64_is_zero     = (product_acc_q[63:0] == 64'd0);
-            assign high64_signed     = result_sign_q ?
-                                       (~product_acc_q[127:64] + {63'd0, low64_is_zero}) :
-                                       product_acc_q[127:64];
-            assign slow_result_next  = op_low_q ? product_acc_q[63:0] : high64_signed;
+            assign high64_signed     = (result_sign_q && low64_is_zero) ? fast_inc64(~product_acc_q[127:64]) :
+                                       result_sign_q                    ? ~product_acc_q[127:64] :
+                                                                          product_acc_q[127:64];
+            assign slow_result_next  = op_word_q ? sext32(product_acc_q[31:0]) :
+                                       op_low_q  ? product_acc_q[63:0] :
+                                       op_high_q ? high64_signed :
+                                                   64'd0;
 
             assign fast_ready_o = (state_q == ST_IDLE) && ctrl_ready_i;
             assign slow_ready_o = fast_ready_o;
@@ -223,7 +268,7 @@ module mul #(
                         end
 
                         ST_ITER: begin
-                            if (last_iter) begin
+                            if (mul_done_q) begin
                                 state_q <= ST_RESULT;
                             end
                         end
@@ -255,12 +300,19 @@ module mul #(
                                 reg_waddr_q               <= reg_waddr_i;
                                 commit_id_q               <= commit_id_i;
                                 op_low_q                  <= (op_i == 4'b0001);
+                                op_high_q                 <= (op_i == 4'b0010) || (op_i == 4'b0100) || (op_i == 4'b1000);
+                                op_word_q                 <= (op_i == 4'b0011);
                                 result_sign_q             <= mcand_is_neg ^ mplier_is_neg;
                                 multiplicand_abs_q        <= multiplicand_abs;
                                 multiplier_abs_q          <= multiplier_abs;
                                 product_acc_q             <= {PRODUCT_WIDTH{1'b0}};
-                                row_q                     <= 2'd0;
-                                col_q                     <= 2'd0;
+                                col_sum_q                 <= {COL_SUM_WIDTH{1'b0}};
+                                mul_diag_q                <= 3'd0;
+                                mul_row_q                 <= 2'd0;
+                                acc_diag_q                <= 3'd0;
+                                acc_row_q                 <= 2'd0;
+                                acc_valid_q               <= 1'b0;
+                                mul_done_q                <= 1'b0;
                                 // 首拍 ST_ITER 直接消费 (0,0) 分块，无额外气泡
                                 iter_multiplicand_chunk_q <= multiplicand_abs[15:0];
                                 iter_multiplier_chunk_q   <= multiplier_abs[15:0];
@@ -269,16 +321,30 @@ module mul #(
                     end
 
                     ST_ITER: begin
-                        product_acc_q <= product_acc_next;
-                        if (!last_iter) begin
-                            iter_multiplicand_chunk_q <= select_chunk64(multiplicand_abs_q, iter_row_next);
-                            iter_multiplier_chunk_q   <= select_chunk64(multiplier_abs_q,   iter_col_next);
+                        if (!mul_done_q) begin
+                            iter_part_q <= iter_part_product;
+                            acc_valid_q <= 1'b1;
+                            if (mul_last_iter) begin
+                                mul_done_q <= 1'b1;
+                            end else begin
+                                iter_multiplicand_chunk_q <= select_chunk64(multiplicand_abs_q, mul_row_next);
+                                iter_multiplier_chunk_q   <= select_chunk64(multiplier_abs_q,   mul_col_next);
+                                mul_diag_q                <= mul_diag_next;
+                                mul_row_q                 <= mul_row_next;
+                            end
                         end
-                        if (col_q == 2'd3) begin
-                            row_q <= row_q + 2'd1;
-                            col_q <= 2'd0;
-                        end else begin
-                            col_q <= col_q + 2'd1;
+                        if (mul_done_q) begin
+                            product_acc_q <= {col_sum_next[31:0], product_acc_q[95:0]};
+                        end else if (acc_valid_q) begin
+                            if (acc_diag_done) begin
+                                product_acc_q[95:0] <= {col_sum_next[15:0], product_acc_q[95:16]};
+                                col_sum_q           <= {16'd0, col_sum_next[COL_SUM_WIDTH-1:16]};
+                                acc_diag_q          <= acc_diag_q + 3'd1;
+                                acc_row_q           <= (acc_diag_q + 3'd1 <= 3'd3) ? 2'd0 : (acc_diag_q[1:0] - 2'd2);
+                            end else begin
+                                col_sum_q <= col_sum_next;
+                                acc_row_q <= acc_row_q + 2'd1;
+                            end
                         end
                     end
 
