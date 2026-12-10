@@ -1,18 +1,18 @@
-/*         
+/*
  The MIT License (MIT)
 
  Copyright © 2025 Yusen Wang @yusen.w@qq.com
-                                                                         
+
  Permission is hereby granted, free of charge, to any person obtaining a copy
  of this software and associated documentation files (the "Software"), to deal
  in the Software without restriction, including without limitation the rights
  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
  copies of the Software, and to permit persons to whom the Software is
  furnished to do so, subject to the following conditions:
-                                                                         
+
  The above copyright notice and this permission notice shall be included in all
  copies or substantial portions of the Software.
-                                                                         
+
  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -25,105 +25,113 @@
 `timescale 1 ns / 1 ps
 `include "defines.svh"
 
-// 核心本地中断控制模块
+// ============================================================================
+// 模块名称: clint
+// 功能描述: 核心本地中断控制器（Core Local Interruptor）
+//           1. 接收同步异常（ECALL/EBREAK/非法指令/非对齐访存取指）、MRET 及
+//              外部/定时器/软件中断请求；
+//           2. 驱动多拍 CSR 状态机依次写回 mepc/mstatus/mtval/mcause，并输出
+//              异常入口跳转脉冲与目标 PC；
+//           3. 例化 clint_swi 提供 AXI4-Full 映射的 msip/mtime/mtimecmp 寄存器。
+// ============================================================================
 module clint #(
-    parameter int PIPELINE_STAGES = 5
+    parameter int PIPELINE_STAGES = 5   // 流水线级数（3/4/5）
 ) (
+    input  logic                                clk,
+    input  logic                                rst_n,
 
-    input wire clk,
-    input wire rst_n,
+    // 来自 IDU 的指令与系统操作信息
+    input  logic [`INST_ADDR_WIDTH-1:0]         inst_addr_i,
+    input  logic [ `REG_DATA_WIDTH-1:0]         inst_data_i,        // 非法指令编码内容
+    input  logic                                inst_valid_i,       // 指令有效标志
+    input  logic                                inst_len_2_i,       // 压缩指令（2 字节）标志
 
-    // 来自 IDU 的系统指令控制信息
-    input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,
-    input wire [ `REG_DATA_WIDTH-1:0] inst_data_i,  // 非法指令内容
-    input wire                        inst_valid_i, // 指令有效标志
-    input wire                        inst_len_2_i, // 当前指令占用两个字节时置位
+    // 来自 EXU 的跳转与原子忙状态
+    input  logic                                jump_flag_i,
+    input  logic [`INST_ADDR_WIDTH-1:0]         jump_addr_i,
+    input  logic                                atom_opt_busy_i,    // 记分牌/原子操作忙标志
 
-    // 来自 EXU 的异常和跳转处理信息
-    input wire                        jump_flag_i,
-    input wire [`INST_ADDR_WIDTH-1:0] jump_addr_i,
-    input wire                        atom_opt_busy_i, // 原子操作忙标志
+    // 同步异常与系统指令请求
+    input  logic                                sys_op_ecall_i,
+    input  logic                                sys_op_ebreak_i,
+    input  logic                                sys_op_mret_i,
+    input  logic                                illegal_inst_i,
+    input  logic                                misaligned_load_i,
+    input  logic                                misaligned_store_i,
+    input  logic                                misaligned_fetch_i,
 
-    // 系统操作输入端口接收 ECALL、EBREAK 和 MRET 等需要由 CLINT 处理的控制请求
-    input wire sys_op_ecall_i,
-    input wire sys_op_ebreak_i,
-    input wire sys_op_mret_i,
-    input wire illegal_inst_i,     // 非法指令
-    input wire misaligned_load_i,  // 未对齐加载异常输入端口
-    input wire misaligned_store_i, // 未对齐存储异常输入端口
+    // 外部中断输入（来自 PLIC）
+    input  logic                                ext_int_req_i,
 
-    // 非对齐取指异常相关端口
-    input wire misaligned_fetch_i,  // 非对齐取指异常输入端口
+    // 来自控制单元的停顿标志
+    input  logic [   `CU_BUS_WIDTH-1:0]         stall_flag_i,
 
-    // === 外部中断输入 ===
-    input wire ext_int_req_i,
+    // 来自 CSR 的机器态关键寄存器
+    input  logic [ `REG_DATA_WIDTH-1:0]         data_i,
+    input  logic [ `REG_DATA_WIDTH-1:0]         csr_mtvec,
+    input  logic [ `REG_DATA_WIDTH-1:0]         csr_mepc,
+    input  logic [ `REG_DATA_WIDTH-1:0]         csr_mstatus,
+    input  logic [ `REG_DATA_WIDTH-1:0]         csr_mie,
 
-    // 来自控制单元的刷新和 stall 控制
-    input wire [`CU_BUS_WIDTH-1:0] stall_flag_i,
+    // EXU 停顿标志
+    input  logic                                exu_stall_i,
 
-    // 来自 CSR 模块的机器状态寄存器数据
-    input wire [`REG_DATA_WIDTH-1:0] data_i,
-    input wire [`REG_DATA_WIDTH-1:0] csr_mtvec,
-    input wire [`REG_DATA_WIDTH-1:0] csr_mepc,
-    input wire [`REG_DATA_WIDTH-1:0] csr_mstatus,
-    input wire [`REG_DATA_WIDTH-1:0] csr_mie,
+    // 输出到 CSR 的写入接口
+    output logic                                we_o,
+    output logic [ `BUS_ADDR_WIDTH-1:0]         waddr_o,
+    output logic [ `BUS_ADDR_WIDTH-1:0]         raddr_o,
+    output logic [ `REG_DATA_WIDTH-1:0]         data_o,
 
-    // EXU stall 信号输入
-    input wire exu_stall_i,
+    // 输出到 EXU/IFU 的中断跳转与断言信号
+    output logic [`INST_ADDR_WIDTH-1:0]         int_addr_o,
+    output logic                                int_jump_o,
+    output logic                                int_assert_o,
 
-    // 输出到 CSR 模块的写入请求和地址数据
-    output reg                       we_o,
-    output reg [`BUS_ADDR_WIDTH-1:0] waddr_o,
-    output reg [`BUS_ADDR_WIDTH-1:0] raddr_o,
-    output reg [`REG_DATA_WIDTH-1:0] data_o,
-
-    // 输出到 EXU 的异常处理结果
-    output reg  [`INST_ADDR_WIDTH-1:0] int_addr_o,
-    output reg                         int_jump_o,
-    output wire                        int_assert_o, // 中断断言输出信号
-    // === clint_swi 的 AXI4-Full 从接口 ===
-    input  wire                                 S_AXI_ACLK,
-    input  wire                                 S_AXI_ARESETN,
-    input  wire [`BUS_ID_WIDTH-1:0]             S_AXI_AWID,
-    input  wire [  `CLINT_AXI_ADDR_WIDTH-1 : 0] S_AXI_AWADDR,
-    input  wire [7:0]                           S_AXI_AWLEN,
-    input  wire [2:0]                           S_AXI_AWSIZE,
-    input  wire [1:0]                           S_AXI_AWBURST,
-    input  wire                                 S_AXI_AWLOCK,
-    input  wire [3:0]                           S_AXI_AWCACHE,
-    input  wire [                          2:0] S_AXI_AWPROT,
-    input  wire [3:0]                           S_AXI_AWQOS,
-    input  wire                                 S_AXI_AWVALID,
-    output wire                                 S_AXI_AWREADY,
-    input  wire [  `CLINT_AXI_DATA_WIDTH-1 : 0] S_AXI_WDATA,
-    input  wire [(`CLINT_AXI_DATA_WIDTH/8)-1:0] S_AXI_WSTRB,
-    input  wire                                 S_AXI_WLAST,
-    input  wire                                 S_AXI_WVALID,
-    output wire                                 S_AXI_WREADY,
-    output wire [`BUS_ID_WIDTH-1:0]             S_AXI_BID,
-    output wire [                          1:0] S_AXI_BRESP,
-    output wire                                 S_AXI_BVALID,
-    input  wire                                 S_AXI_BREADY,
-    input  wire [`BUS_ID_WIDTH-1:0]             S_AXI_ARID,
-    input  wire [  `CLINT_AXI_ADDR_WIDTH-1 : 0] S_AXI_ARADDR,
-    input  wire [7:0]                           S_AXI_ARLEN,
-    input  wire [2:0]                           S_AXI_ARSIZE,
-    input  wire [1:0]                           S_AXI_ARBURST,
-    input  wire                                 S_AXI_ARLOCK,
-    input  wire [3:0]                           S_AXI_ARCACHE,
-    input  wire [                          2:0] S_AXI_ARPROT,
-    input  wire [3:0]                           S_AXI_ARQOS,
-    input  wire                                 S_AXI_ARVALID,
-    output wire                                 S_AXI_ARREADY,
-    output wire [`BUS_ID_WIDTH-1:0]             S_AXI_RID,
-    output wire [  `CLINT_AXI_DATA_WIDTH-1 : 0] S_AXI_RDATA,
-    output wire [                          1:0] S_AXI_RRESP,
-    output wire                                 S_AXI_RLAST,
-    output wire                                 S_AXI_RVALID,
-    input  wire                                 S_AXI_RREADY
+    // clint_swi 的 AXI4-Full 从接口
+    input  logic                                S_AXI_ACLK,
+    input  logic                                S_AXI_ARESETN,
+    input  logic [   `BUS_ID_WIDTH-1:0]         S_AXI_AWID,
+    input  logic [  `CLINT_AXI_ADDR_WIDTH-1:0]  S_AXI_AWADDR,
+    input  logic [7:0]                          S_AXI_AWLEN,
+    input  logic [2:0]                          S_AXI_AWSIZE,
+    input  logic [1:0]                          S_AXI_AWBURST,
+    input  logic                                S_AXI_AWLOCK,
+    input  logic [3:0]                          S_AXI_AWCACHE,
+    input  logic [2:0]                          S_AXI_AWPROT,
+    input  logic [3:0]                          S_AXI_AWQOS,
+    input  logic                                S_AXI_AWVALID,
+    output logic                                S_AXI_AWREADY,
+    input  logic [  `CLINT_AXI_DATA_WIDTH-1:0]  S_AXI_WDATA,
+    input  logic [(`CLINT_AXI_DATA_WIDTH/8)-1:0] S_AXI_WSTRB,
+    input  logic                                S_AXI_WLAST,
+    input  logic                                S_AXI_WVALID,
+    output logic                                S_AXI_WREADY,
+    output logic [   `BUS_ID_WIDTH-1:0]         S_AXI_BID,
+    output logic [1:0]                          S_AXI_BRESP,
+    output logic                                S_AXI_BVALID,
+    input  logic                                S_AXI_BREADY,
+    input  logic [   `BUS_ID_WIDTH-1:0]         S_AXI_ARID,
+    input  logic [  `CLINT_AXI_ADDR_WIDTH-1:0]  S_AXI_ARADDR,
+    input  logic [7:0]                          S_AXI_ARLEN,
+    input  logic [2:0]                          S_AXI_ARSIZE,
+    input  logic [1:0]                          S_AXI_ARBURST,
+    input  logic                                S_AXI_ARLOCK,
+    input  logic [3:0]                          S_AXI_ARCACHE,
+    input  logic [2:0]                          S_AXI_ARPROT,
+    input  logic [3:0]                          S_AXI_ARQOS,
+    input  logic                                S_AXI_ARVALID,
+    output logic                                S_AXI_ARREADY,
+    output logic [   `BUS_ID_WIDTH-1:0]         S_AXI_RID,
+    output logic [  `CLINT_AXI_DATA_WIDTH-1:0]  S_AXI_RDATA,
+    output logic [1:0]                          S_AXI_RRESP,
+    output logic                                S_AXI_RLAST,
+    output logic                                S_AXI_RVALID,
+    input  logic                                S_AXI_RREADY
 );
 
-    // 合并后的中断状态机类型定义
+    // ------------------------------------------------------------------------
+    // 1. 中断/异常 CSR 写回状态机定义
+    // ------------------------------------------------------------------------
     typedef enum logic [6:0] {
         S_INT_IDLE         = 7'b0000001,
         S_INT_MEPC         = 7'b0001000,
@@ -133,41 +141,45 @@ module clint #(
         S_INT_MSTATUS_MRET = 7'b0000011
     } int_state_e;
 
-    int_state_e                        int_state;  // 合并后的状态机
+    int_state_e int_state;
 
-    // 中断状态机空闲时保存当前指令地址、顺序地址和跳转地址三种恢复 PC 候选
-    // 较晚到达的异常或分支结果只保存为 cause 和 jump_flag_r，不直接驱动宽 PC 寄存器的 CE 或 D 输入
-    reg         [`INST_ADDR_WIDTH-1:0] saved_inst_pc;
-    reg         [`INST_ADDR_WIDTH-1:0] saved_next_pc;
-    reg         [`INST_ADDR_WIDTH-1:0] saved_jump_pc;
-    // IDLE 状态分别采样各类异常原因，并在本地单比特寄存器中保存
-    // 异常优先级编码和异常原因扩展在这些寄存器之后完成；IDLE 期间的采样值尚未确认，只有异常状态机推进后才对外生效
-    reg cause_ecall_r;
-    reg cause_ebreak_r;
-    reg cause_misaligned_load_r;
-    reg cause_misaligned_store_r;
-    reg cause_illegal_inst_r;
-    reg cause_ext_irq_r;
-    reg cause_timer_irq_r;
-    reg cause_soft_irq_r;
+    // 恢复 PC 三路候选寄存器（在 IDLE 时采样，避免晚到分支直接驱动宽 PC 使能）
+    logic [`INST_ADDR_WIDTH-1:0] saved_inst_pc;
+    logic [`INST_ADDR_WIDTH-1:0] saved_next_pc;
+    logic [`INST_ADDR_WIDTH-1:0] saved_jump_pc;
 
-    // 已解析分支和取指未对齐是较晚到达的异常输入，只保存为本地异常有效位
-    // 这些有效位不直接驱动共享待处理寄存器、MRET 有效位、MTVAL 有效位或 32 位 MTVAL 数据，并在 CSR 序列结束前保持异常原因
-    reg misaligned_fetch_pending_q;
-    reg other_trap_pending_q;
-    reg mret_pending_q;
+    // 单比特异常与中断原因采样寄存器
+    logic cause_ecall_r;
+    logic cause_ebreak_r;
+    logic cause_misaligned_load_r;
+    logic cause_misaligned_store_r;
+    logic cause_illegal_inst_r;
+    logic cause_ext_irq_r;
+    logic cause_timer_irq_r;
+    logic cause_soft_irq_r;
 
-    wire cause_misaligned_fetch_r = misaligned_fetch_pending_q;
+    // 待处理异常/MRET 锁存标志
+    logic misaligned_fetch_pending_q;
+    logic other_trap_pending_q;
+    logic mret_pending_q;
 
-    wire cause_exception_r = cause_ecall_r || cause_ebreak_r ||
-                             cause_misaligned_fetch_r ||
-                             cause_misaligned_load_r ||
-                             cause_misaligned_store_r ||
-                             cause_illegal_inst_r;
-    wire cause_interrupt_r = !cause_exception_r &&
-                             (cause_ext_irq_r || cause_timer_irq_r ||
-                              cause_soft_irq_r);
-    wire [3:0] cause_code_r =
+    logic cause_misaligned_fetch_r;
+    assign cause_misaligned_fetch_r = misaligned_fetch_pending_q;
+
+    // 异常/中断优先级编码
+    logic cause_exception_r;
+    logic cause_interrupt_r;
+    logic [3:0] cause_code_r;
+    logic [`REG_DATA_WIDTH-1:0] cause;
+
+    assign cause_exception_r = cause_ecall_r || cause_ebreak_r ||
+                               cause_misaligned_fetch_r ||
+                               cause_misaligned_load_r ||
+                               cause_misaligned_store_r ||
+                               cause_illegal_inst_r;
+    assign cause_interrupt_r = !cause_exception_r &&
+                               (cause_ext_irq_r || cause_timer_irq_r || cause_soft_irq_r);
+    assign cause_code_r =
         cause_ecall_r            ? 4'd11 :
         cause_ebreak_r           ? 4'd3  :
         cause_misaligned_fetch_r ? 4'd0  :
@@ -176,113 +188,101 @@ module clint #(
         cause_illegal_inst_r     ? 4'd2  :
         cause_ext_irq_r          ? 4'd11 :
         cause_timer_irq_r        ? 4'd7  :
-        cause_soft_irq_r         ? 4'd3  :
-                                   4'd0;
-    wire        [`REG_DATA_WIDTH-1:0] cause = {
-        cause_interrupt_r,
-        {(`REG_DATA_WIDTH-5){1'b0}},
-        cause_code_r
-    };
+        cause_soft_irq_r         ? 4'd3  : 4'd0;
+    assign cause = {cause_interrupt_r, {(`REG_DATA_WIDTH-5){1'b0}}, cause_code_r};
 
-    reg jump_flag_r;
-    reg [`REG_DATA_WIDTH-1:0] mtval_reg;
-    wire mtval_valid_r = cause_illegal_inst_r ||
-                         cause_misaligned_fetch_r ||
-                         cause_misaligned_load_r ||
-                         cause_misaligned_store_r;
+    logic                       jump_flag_r;
+    logic [`REG_DATA_WIDTH-1:0] mtval_reg;
+    logic                       mtval_valid_r;
+    assign mtval_valid_r = cause_illegal_inst_r || cause_misaligned_fetch_r ||
+                           cause_misaligned_load_r || cause_misaligned_store_r;
 
-    wire global_int_en = (csr_mstatus[3] == 1'b1);  // 全局中断使能标志
+    // ------------------------------------------------------------------------
+    // 2. 中断使能与事件有效判定
+    // ------------------------------------------------------------------------
+    logic global_int_en;
+    logic MEIE;
+    logic MTIE;
+    logic MSIE;
+    logic timer_irq;
+    logic soft_irq;
+    logic ext_irq_en;
+    logic timer_irq_en;
+    logic soft_irq_en;
 
-    // === 定义MEIE、MTIE、MSIE ===
-    wire MEIE = csr_mie[11];  // 机器外部中断使能位
-    wire MTIE = csr_mie[7];  // 机器定时器中断使能位
-    wire MSIE = csr_mie[3];  // 机器软件中断使能位
+    assign global_int_en = (csr_mstatus[3] == 1'b1);
+    assign MEIE          = csr_mie[11];
+    assign MTIE          = csr_mie[7];
+    assign MSIE          = csr_mie[3];
+    assign ext_irq_en    = ext_int_req_i & MEIE;
+    assign timer_irq_en  = timer_irq & MTIE;
+    assign soft_irq_en   = soft_irq & MSIE;
 
-    // === 定时器中断和软件中断信号 ===
-    wire timer_irq;
-    wire soft_irq;
+    logic other_exception_req;
+    logic int_env_valid;
+    logic int_req;
+    logic misaligned_fetch_valid;
+    logic other_exception_valid;
+    logic int_valid;
 
-    // === 中断请求检测（受csr_mie控制）===
-    wire ext_irq_en = ext_int_req_i & MEIE;
-    wire timer_irq_en = timer_irq & MTIE;
-    wire soft_irq_en = soft_irq & MSIE;
+    assign other_exception_req    = sys_op_ecall_i || sys_op_ebreak_i || illegal_inst_i ||
+                                    misaligned_load_i || misaligned_store_i;
+    assign int_env_valid          = (atom_opt_busy_i == 1'b0);
+    assign int_req                = (ext_irq_en | timer_irq_en | soft_irq_en) & global_int_en;
+    assign misaligned_fetch_valid = misaligned_fetch_i && !exu_stall_i;
+    assign other_exception_valid  = other_exception_req && !exu_stall_i && inst_valid_i;
+    assign int_valid              = int_req && int_env_valid && !exu_stall_i && inst_valid_i;
 
-    // === 对 exception_req/int_req/jump_flag_i/inst_valid_i/inst_addr_i/inst_data_i 打一拍 ===
-    wire other_exception_req = sys_op_ecall_i || sys_op_ebreak_i ||
-                               illegal_inst_i || misaligned_load_i ||
-                               misaligned_store_i;
+    logic [`INST_ADDR_WIDTH-1:0] saved_pc;
+    assign saved_pc = cause[`REG_DATA_WIDTH-1] ?
+                      (jump_flag_r ? saved_jump_pc : saved_next_pc) :
+                      saved_inst_pc;
 
-    wire int_env_valid = (atom_opt_busy_i == 1'b0);
+    logic trap_pending_q;
+    logic pending_any_q;
+    logic clint_state_idle;
+    logic clint_idle;
+    logic pending_release;
 
-    wire int_req = (ext_irq_en | timer_irq_en | soft_irq_en) & global_int_en;
+    assign trap_pending_q   = misaligned_fetch_pending_q || other_trap_pending_q;
+    assign pending_any_q    = trap_pending_q || mret_pending_q;
+    assign clint_state_idle = (int_state == S_INT_IDLE);
+    assign clint_idle       = clint_state_idle && !pending_any_q;
+    assign pending_release  = clint_state_idle && pending_any_q && int_env_valid;
+    assign int_assert_o     = clint_state_idle && pending_any_q;
 
-    // 旧 exception_valid 的布尔等价分解：
-    //   ((other_exception_req || misaligned_fetch_i) && !exu_stall_i &&
-    //    (inst_valid_i || misaligned_fetch_i))
-    // 取指未对齐独立于 inst_valid_i 判定有效，其余同步异常仍要求有效指令
-    wire misaligned_fetch_valid = misaligned_fetch_i && !exu_stall_i;
-    wire other_exception_valid = other_exception_req && !exu_stall_i &&
-                                 inst_valid_i;
-    // 异步中断只在依赖记分牌和未完成存储路径空闲时置位 int_valid
-    // 若过早置位待处理中断有效位，int_assert_o 可能持续多个周期
-    // 此时中断处理可能取消不属于当前被中断指令的发射级分配
-    wire int_valid = int_req && int_env_valid && !exu_stall_i && inst_valid_i;
-    wire [`INST_ADDR_WIDTH-1:0] saved_pc =
-        cause[`REG_DATA_WIDTH-1] ?
-            (jump_flag_r ? saved_jump_pc : saved_next_pc) :
-            saved_inst_pc;
-
-    wire trap_pending_q = misaligned_fetch_pending_q || other_trap_pending_q;
-    wire pending_any_q = trap_pending_q || mret_pending_q;
-    wire clint_state_idle = (int_state == S_INT_IDLE);
-    wire clint_idle = clint_state_idle && !pending_any_q;
-    wire pending_release = clint_state_idle && pending_any_q && int_env_valid;
-
-    assign int_assert_o = clint_state_idle && pending_any_q;
-
-    // 三个恢复程序计数器寄存器只在旧状态为空闲且没有待处理事件时更新。
-    // 因此它们与 saved_pc 的选择使用同一拍输入
-    // 原因字段最高位区分中断与同步异常，jump_flag_r 记录后续写入 MEPC 时应选择顺序地址还是跳转地址
-    always @(posedge clk or negedge rst_n) begin
-        if (~rst_n) begin
+    // ------------------------------------------------------------------------
+    // 3. 上下文与待处理状态寄存
+    // ------------------------------------------------------------------------
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
             saved_inst_pc <= `ZeroWord;
             saved_next_pc <= `ZeroWord;
             saved_jump_pc <= `ZeroWord;
+            jump_flag_r   <= 1'b0;
         end else if (clint_idle) begin
             saved_inst_pc <= inst_addr_i;
-            saved_next_pc <= inst_addr_i +
-                (inst_len_2_i ? `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4);
+            saved_next_pc <= inst_addr_i + (inst_len_2_i ? `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4);
             saved_jump_pc <= jump_addr_i;
+            jump_flag_r   <= jump_flag_i;
         end
     end
 
-    // 较晚到达的分支结果只写入 jump_flag_r 的 D 输入，不直接参与事件或状态机使能逻辑
-    // IDLE 期间的 cause 和 jump_flag_r 只是暂存值
-    // 异常状态机接收事件后，它们才在待处理和 CSR 写入过程中用于选择 saved_pc
-    always @(posedge clk or negedge rst_n) begin
-        if (~rst_n) begin
-            jump_flag_r <= 1'b0;
-        end else if (clint_idle) begin
-            jump_flag_r <= jump_flag_i;
-        end
-    end
-
-    always @(posedge clk or negedge rst_n) begin
-        if (~rst_n) begin
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
             misaligned_fetch_pending_q <= 1'b0;
             other_trap_pending_q       <= 1'b0;
         end else if (clint_idle) begin
             misaligned_fetch_pending_q <= misaligned_fetch_valid;
             other_trap_pending_q       <= other_exception_valid || int_valid;
-        end else if ((int_state == S_INT_MCAUSE) ||
-                     (int_state == S_INT_MSTATUS_MRET)) begin
+        end else if ((int_state == S_INT_MCAUSE) || (int_state == S_INT_MSTATUS_MRET)) begin
             misaligned_fetch_pending_q <= 1'b0;
             other_trap_pending_q       <= 1'b0;
         end
     end
 
-    always @(posedge clk or negedge rst_n) begin
-        if (~rst_n) begin
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
             mret_pending_q <= 1'b0;
         end else if (clint_idle) begin
             mret_pending_q <= sys_op_mret_i;
@@ -291,47 +291,32 @@ module clint #(
         end
     end
 
-    always @(posedge clk or negedge rst_n) begin
-        if (~rst_n) begin
+    // 中断/异常写回状态机跳转
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
             int_state <= S_INT_IDLE;
         end else begin
             case (int_state)
                 S_INT_IDLE: begin
                     if (pending_release) begin
-                        if (trap_pending_q) int_state <= S_INT_MEPC;
-                        else int_state <= S_INT_MSTATUS_MRET;
+                        int_state <= trap_pending_q ? S_INT_MEPC : S_INT_MSTATUS_MRET;
                     end else begin
                         int_state <= S_INT_IDLE;
                     end
                 end
-                S_INT_MEPC: begin
-                    int_state <= S_INT_MSTATUS;
-                end
-                S_INT_MSTATUS: begin
-                    if (mtval_valid_r) int_state <= S_INT_MTVAL;
-                    else int_state <= S_INT_MCAUSE;
-                end
-                S_INT_MTVAL: begin
-                    int_state <= S_INT_MCAUSE;
-                end
-                S_INT_MCAUSE: begin
-                    int_state <= S_INT_IDLE;
-                end
-                // S_INT_MRET: begin
-                //     int_state <= S_INT_MSTATUS_MRET;
-                // end
-                S_INT_MSTATUS_MRET: begin
-                    int_state <= S_INT_IDLE;
-                end
-                default: int_state <= S_INT_IDLE;
+                S_INT_MEPC:         int_state <= S_INT_MSTATUS;
+                S_INT_MSTATUS:      int_state <= mtval_valid_r ? S_INT_MTVAL : S_INT_MCAUSE;
+                S_INT_MTVAL:        int_state <= S_INT_MCAUSE;
+                S_INT_MCAUSE:       int_state <= S_INT_IDLE;
+                S_INT_MSTATUS_MRET: int_state <= S_INT_IDLE;
+                default:            int_state <= S_INT_IDLE;
             endcase
         end
     end
 
-    // 异常原因采样使能只依赖本地状态，不经过优先级编码器
-    // 真实异常进入时，时钟沿前的状态为 IDLE，寄存的原因随后用于待处理阶段和全部 CSR 写入
-    always @(posedge clk or negedge rst_n) begin
-        if (~rst_n) begin
+    // 异常/中断原因位采样
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
             cause_ecall_r            <= 1'b0;
             cause_ebreak_r           <= 1'b0;
             cause_misaligned_load_r  <= 1'b0;
@@ -352,56 +337,53 @@ module clint #(
         end
     end
 
-    // 保存异常内容
-    always @(posedge clk or negedge rst_n) begin
-        if (~rst_n) begin
-            mtval_reg     <= `ZeroWord;
+    // 保存异常附加值（mtval）
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            mtval_reg <= `ZeroWord;
         end else if (clint_idle) begin
-            // IDLE 状态采样的异常内容在异常有效位推进状态机前不可见，并保持 illegal 与取指未对齐同时出现时由 inst_data_i 提供 MTVAL 的行为
-            if (illegal_inst_i) begin
-                mtval_reg <= inst_data_i;
-            end else begin
-                mtval_reg <= `ZeroWord;
-            end
+            mtval_reg <= illegal_inst_i ? inst_data_i : `ZeroWord;
         end
     end
 
-    // CSR写使能、写地址和写数据逻辑
-    always @(posedge clk or negedge rst_n) begin
-        if (~rst_n) begin
+    // ------------------------------------------------------------------------
+    // 4. CSR 写端口输出（写地址仅寄存 12 位有效宽度，读地址恒为 0 省去 32 FF）
+    // ------------------------------------------------------------------------
+    logic [11:0] waddr_r;
+    assign waddr_o = {{(`BUS_ADDR_WIDTH-12){1'b0}}, waddr_r};
+    assign raddr_o = `ZeroWord;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
             we_o    <= `WriteDisable;
-            waddr_o <= `ZeroWord;
+            waddr_r <= 12'd0;
             data_o  <= `ZeroWord;
         end else begin
             case (int_state)
                 S_INT_MEPC: begin
                     we_o    <= `WriteEnable;
-                    waddr_o <= {{(`BUS_ADDR_WIDTH-12){1'b0}}, `CSR_MEPC};
+                    waddr_r <= `CSR_MEPC;
                     data_o  <= saved_pc;
                 end
                 S_INT_MSTATUS: begin
-                    we_o <= `WriteEnable;
-                    waddr_o <= {{(`BUS_ADDR_WIDTH-12){1'b0}}, `CSR_MSTATUS};
-                    data_o <= {
-                        csr_mstatus[`REG_DATA_WIDTH-1:8], csr_mstatus[3], csr_mstatus[6:4], 1'b0, csr_mstatus[2:0]
-                    };
+                    we_o    <= `WriteEnable;
+                    waddr_r <= `CSR_MSTATUS;
+                    data_o  <= {csr_mstatus[`REG_DATA_WIDTH-1:8], csr_mstatus[3], csr_mstatus[6:4], 1'b0, csr_mstatus[2:0]};
                 end
                 S_INT_MTVAL: begin
                     we_o    <= `WriteEnable;
-                    waddr_o <= {{(`BUS_ADDR_WIDTH-12){1'b0}}, `CSR_MTVAL};
+                    waddr_r <= `CSR_MTVAL;
                     data_o  <= mtval_reg;
                 end
                 S_INT_MCAUSE: begin
                     we_o    <= `WriteEnable;
-                    waddr_o <= {{(`BUS_ADDR_WIDTH-12){1'b0}}, `CSR_MCAUSE};
+                    waddr_r <= `CSR_MCAUSE;
                     data_o  <= cause;
                 end
                 S_INT_MSTATUS_MRET: begin
-                    we_o <= `WriteEnable;
-                    waddr_o <= {{(`BUS_ADDR_WIDTH-12){1'b0}}, `CSR_MSTATUS};
-                    data_o <= {
-                        csr_mstatus[`REG_DATA_WIDTH-1:8], 1'b1, csr_mstatus[6:4], csr_mstatus[7], csr_mstatus[2:0]
-                    };
+                    we_o    <= `WriteEnable;
+                    waddr_r <= `CSR_MSTATUS;
+                    data_o  <= {csr_mstatus[`REG_DATA_WIDTH-1:8], 1'b1, csr_mstatus[6:4], csr_mstatus[7], csr_mstatus[2:0]};
                 end
                 default: begin
                     we_o <= `WriteDisable;
@@ -410,13 +392,11 @@ module clint #(
         end
     end
 
-    // 中断跳转信号和中断地址逻辑
-    //
-    // 四级和五级核心抵达首条处理程序 CSR 指令时，MCAUSE 的寄存器写入还未完成。
-    // CLINT 先保存处理程序地址并阻止新的发射，等 MCAUSE 写入时再产生跳转脉冲。
-    // 这样处理程序读取 MCAUSE 时可以得到当前异常原因，同时不会再次执行触发异常的指令。
-    always @(posedge clk or negedge rst_n) begin
-        if (~rst_n) begin
+    // ------------------------------------------------------------------------
+    // 5. 异常/中断跳转脉冲与目标地址输出
+    // ------------------------------------------------------------------------
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
             int_jump_o <= `INT_DEASSERT;
             int_addr_o <= `ZeroWord;
         end else begin
@@ -434,8 +414,7 @@ module clint #(
                     int_addr_o <= csr_mepc;
                 end
             end else if ((PIPELINE_STAGES >= 4) &&
-                         ((int_state == S_INT_MCAUSE) ||
-                          (int_state == S_INT_MSTATUS_MRET))) begin
+                         ((int_state == S_INT_MCAUSE) || (int_state == S_INT_MSTATUS_MRET))) begin
                 int_jump_o <= 1'b1;
             end else if (clint_idle) begin
                 int_jump_o <= 1'b0;
@@ -455,26 +434,16 @@ module clint #(
                 end
             end else begin
                 int_jump_o <= `INT_DEASSERT;
-                // 四级和五级在状态机完成前保留已经保存的目标地址。
-                if ((PIPELINE_STAGES == 3) ||
-                    (int_state == S_INT_IDLE)) begin
+                if ((PIPELINE_STAGES == 3) || (int_state == S_INT_IDLE)) begin
                     int_addr_o <= `ZeroWord;
                 end
             end
         end
     end
 
-    // 读地址寄存器更新逻辑
-    always @(posedge clk or negedge rst_n) begin
-        if (~rst_n) begin
-            raddr_o <= `ZeroWord;
-        end else begin
-            raddr_o <= `ZeroWord;
-        end
-    end
-
-
-    // === clint_swi实例化 ===
+    // ------------------------------------------------------------------------
+    // 6. 定时器与软件中断 AXI4-Full 从端实例化
+    // ------------------------------------------------------------------------
     clint_swi #(
         .C_S_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
         .C_S_AXI_DATA_WIDTH(`CLINT_AXI_DATA_WIDTH),

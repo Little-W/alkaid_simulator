@@ -180,354 +180,364 @@ module core_top #(
         (PIPELINE_STAGES == 5) && ENABLE_BPU_ENHANCED;
 
     // pc_reg模块输出信号
-    wire [`INST_ADDR_WIDTH-1:0] pc_pc_o;
+    logic [`INST_ADDR_WIDTH-1:0] pc_pc_o;
 
     // if_id模块输出信号
-    wire [`INST_DATA_WIDTH-1:0] if_inst_o;
-    wire [`INST_ADDR_WIDTH-1:0] if_inst_addr_o;
-    wire if_inst_len_2_o;
-    wire [`INST_DATA_WIDTH-1:0] if_int_flag_o;
-    wire if_is_pred_branch_o;  // IFU 输出的预测条件分支标志
-    wire if_is_pred_jalr_o;
-    wire [`INST_ADDR_WIDTH-1:0] if_pred_target_o;
-    wire if_pred_taken_o;
-    wire [BPU_GHR_BITS-1:0] if_pred_ghr_o;
+    logic [`INST_DATA_WIDTH-1:0] if_inst_o;
+    logic [`INST_ADDR_WIDTH-1:0] if_inst_addr_o;
+    logic if_inst_len_2_o;
+    logic [`INST_DATA_WIDTH-1:0] if_int_flag_o;
+    logic if_is_pred_branch_o;  // IFU 输出的预测条件分支标志
+    logic if_is_pred_jalr_o;
+    logic [`INST_ADDR_WIDTH-1:0] if_pred_target_o;
+    logic if_pred_taken_o;
+    logic [BPU_GHR_BITS-1:0] if_pred_ghr_o;
 
     // id模块输出信号
-    wire [`INST_ADDR_WIDTH-1:0] idu_inst_addr_o;
-    wire idu_inst_len_2_o;
-    wire idu_reg_we_o;
-    wire [`REG_ADDR_WIDTH-1:0] idu_reg_waddr_o;
-    wire [`REG_ADDR_WIDTH-1:0] idu_reg1_raddr_o;
-    wire [`REG_ADDR_WIDTH-1:0] idu_reg2_raddr_o;
-    wire [`REG_ADDR_WIDTH-1:0] idu_next_reg_waddr_o;
-    wire [`REG_ADDR_WIDTH-1:0] idu_next_reg1_raddr_o;
-    wire [`REG_ADDR_WIDTH-1:0] idu_next_reg2_raddr_o;
-    wire idu_csr_we_o;
-    wire [`REG_DATA_WIDTH-1:0] idu_csr_rdata_o;
-    wire [`REG_DATA_WIDTH-1:0] idu_dec_imm_o;
-    wire [`DECINFO_WIDTH-1:0] idu_dec_info_bus_o;
-    wire idu_is_pred_branch_o;  // IDU 输出的预测条件分支标志
-    wire idu_is_pred_jalr_o;
-    wire [`INST_ADDR_WIDTH-1:0] idu_pred_target_o;
-    wire idu_pred_taken_o;
-    wire [BPU_GHR_BITS-1:0] idu_pred_ghr_o;
+    logic [`INST_ADDR_WIDTH-1:0] idu_inst_addr_o;
+    logic idu_inst_len_2_o;
+    logic idu_reg_we_o;
+    logic [`REG_ADDR_WIDTH-1:0] idu_reg_waddr_o;
+    logic [`REG_ADDR_WIDTH-1:0] idu_reg1_raddr_o;
+    logic [`REG_ADDR_WIDTH-1:0] idu_reg2_raddr_o;
+    logic [`REG_ADDR_WIDTH-1:0] idu_next_reg_waddr_o;
+    logic [`REG_ADDR_WIDTH-1:0] idu_next_reg1_raddr_o;
+    logic [`REG_ADDR_WIDTH-1:0] idu_next_reg2_raddr_o;
+    logic idu_csr_we_o;
+    logic [`REG_DATA_WIDTH-1:0] idu_csr_rdata_o;
+    logic [`REG_DATA_WIDTH-1:0] idu_dec_imm_o;
+    logic [`DECINFO_WIDTH-1:0] idu_dec_info_bus_o;
+    logic idu_is_pred_branch_o;  // IDU 输出的预测条件分支标志
+    logic idu_is_pred_jalr_o;
+    logic [`INST_ADDR_WIDTH-1:0] idu_pred_target_o;
+    logic idu_pred_taken_o;
+    logic [BPU_GHR_BITS-1:0] idu_pred_ghr_o;
     // rs1/rs2读使能信号
-    wire idu_rs1_re_o;
-    wire idu_rs2_re_o;
-    wire [`EX_INFO_BUS_WIDTH-1:0] idu_ex_info_bus_o;  // IDU ex_info_bus信号
-    wire idu_irs_stall_flag_o;
+    logic idu_rs1_re_o;
+    logic idu_rs2_re_o;
+    logic [`EX_INFO_BUS_WIDTH-1:0] idu_ex_info_bus_o;  // IDU ex_info_bus信号
+    logic idu_irs_stall_flag_o;
     // exu模块输出信号
-    wire exu_stall_flag_o;
-    wire exu_jump_flag_o;
-    wire exu_flush_flag_o;
-    wire exu_bru_jump_flag_o;
-    wire [`INST_ADDR_WIDTH-1:0] exu_bru_jump_addr_o;
-    wire exu_bru_ifu_generic_redirect_o;
-    wire exu_bru_cond_taken_redirect_o;
-    wire exu_bru_cond_rollback_redirect_o;
-    wire [`INST_ADDR_WIDTH-1:0] exu_jump_sequential_addr_o;
-    wire exu_bp_update_valid_o;
-    wire [`INST_ADDR_WIDTH-1:0] exu_bp_update_pc_o;
-    wire exu_bp_update_taken_o;
-    wire exu_bp_update_static_taken_o;
-    wire exu_bp_update_backward_o;
-    wire exu_jalr_update_valid_o;
-    wire [`INST_ADDR_WIDTH-1:0] exu_jalr_update_pc_o;
-    wire [`INST_ADDR_WIDTH-1:0] exu_jalr_update_target_o;
-    wire exu_bp_enh_update_valid_o;
-    wire [`INST_ADDR_WIDTH-1:0] exu_bp_enh_update_pc_o;
-    wire [`INST_ADDR_WIDTH-1:0] exu_bp_enh_update_target_o;
-    wire [`INST_ADDR_WIDTH-1:0] exu_bp_enh_update_next_o;
-    wire [`BP_KIND_WIDTH-1:0] exu_bp_enh_update_kind_o;
-    wire exu_bp_enh_update_taken_o;
-    wire [BPU_GHR_BITS-1:0] exu_bp_enh_update_ghr_o;
-    wire [`REG_DATA_WIDTH-1:0] exu_csr_wdata_o;
-    wire exu_csr_we_o;
-    wire [`BUS_ADDR_WIDTH-1:0] exu_csr_waddr_o;
+    logic exu_stall_flag_o;
+    logic exu_jump_flag_o;
+    logic exu_flush_flag_o;
+    logic exu_bru_jump_flag_o;
+    logic [`INST_ADDR_WIDTH-1:0] exu_bru_jump_addr_o;
+    logic exu_bru_ifu_generic_redirect_o;
+    logic exu_bru_cond_taken_redirect_o;
+    logic exu_bru_cond_rollback_redirect_o;
+    logic [`INST_ADDR_WIDTH-1:0] exu_jump_sequential_addr_o;
+    logic exu_bp_update_valid_o;
+    logic [`INST_ADDR_WIDTH-1:0] exu_bp_update_pc_o;
+    logic exu_bp_update_taken_o;
+    logic exu_bp_update_static_taken_o;
+    logic exu_bp_update_backward_o;
+    logic exu_jalr_update_valid_o;
+    logic [`INST_ADDR_WIDTH-1:0] exu_jalr_update_pc_o;
+    logic [`INST_ADDR_WIDTH-1:0] exu_jalr_update_target_o;
+    logic exu_bp_enh_update_valid_o;
+    logic [`INST_ADDR_WIDTH-1:0] exu_bp_enh_update_pc_o;
+    logic [`INST_ADDR_WIDTH-1:0] exu_bp_enh_update_target_o;
+    logic [`INST_ADDR_WIDTH-1:0] exu_bp_enh_update_next_o;
+    logic [`BP_KIND_WIDTH-1:0] exu_bp_enh_update_kind_o;
+    logic exu_bp_enh_update_taken_o;
+    logic [BPU_GHR_BITS-1:0] exu_bp_enh_update_ghr_o;
+    logic [`REG_DATA_WIDTH-1:0] exu_csr_wdata_o;
+    logic exu_csr_we_o;
+    logic [`BUS_ADDR_WIDTH-1:0] exu_csr_waddr_o;
 
     // 系统操作信号
-    wire exu_ecall_o;
-    wire exu_ebreak_o;
-    wire exu_mret_o;
+    logic exu_ecall_o;
+    logic exu_ebreak_o;
+    logic exu_mret_o;
 
     // CSR寄存器写数据信号
-    wire [`REG_DATA_WIDTH-1:0] exu_csr_reg_wdata_o;
-    wire [`REG_ADDR_WIDTH-1:0] exu_csr_reg_waddr_o;
-    wire exu_csr_reg_we_o;  // csr_reg_we信号线
-    wire exu_csr_ticket_valid_o;
+    logic [`REG_DATA_WIDTH-1:0] exu_csr_reg_wdata_o;
+    logic [`REG_ADDR_WIDTH-1:0] exu_csr_reg_waddr_o;
+    logic exu_csr_reg_we_o;  // csr_reg_we信号线
+    logic exu_csr_ticket_valid_o;
 
     // EXU的Commit ID信号
-    wire [`COMMIT_ID_WIDTH-1:0] exu_csr_commit_id_o;
-    wire [`COMMIT_ID_WIDTH-1:0] exu_alu_commit_id_o;
-    wire [`COMMIT_ID_WIDTH-1:0] exu_mul_commit_id_o;
-    wire [`COMMIT_ID_WIDTH-1:0] exu_div_commit_id_o;
-    wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_commit_id_o;
+    logic [`COMMIT_ID_WIDTH-1:0] exu_csr_commit_id_o;
+    logic [`COMMIT_ID_WIDTH-1:0] exu_alu_commit_id_o;
+    logic [`COMMIT_ID_WIDTH-1:0] exu_mul_commit_id_o;
+    logic [`COMMIT_ID_WIDTH-1:0] exu_div_commit_id_o;
+    logic [`COMMIT_ID_WIDTH-1:0] exu_lsu_commit_id_o;
 
     // EXU到WBU的数据通路信号
-    wire [`REG_DATA_WIDTH-1:0] exu_alu_reg_wdata_o;
-    wire exu_alu_reg_we_o;
-    wire [`REG_ADDR_WIDTH-1:0] exu_alu_reg_waddr_o;
-    wire exu_alu_ticket_valid_o;
-    wire exu_alu_agu_forward_valid_o;
-    wire [`BUS_ADDR_WIDTH-1:0] exu_alu_agu_forward_data_o;
-    wire exu_alu_bypass_valid_o;
-    wire exu_alu_agu_forward_arch_valid_o;
+    logic [`REG_DATA_WIDTH-1:0] exu_alu_reg_wdata_o;
+    logic exu_alu_reg_we_o;
+    logic [`REG_ADDR_WIDTH-1:0] exu_alu_reg_waddr_o;
+    logic exu_alu_ticket_valid_o;
+    logic exu_alu_agu_forward_valid_o;
+    logic [`BUS_ADDR_WIDTH-1:0] exu_alu_agu_forward_data_o;
+    logic exu_alu_bypass_valid_o;
+    logic exu_alu_agu_forward_arch_valid_o;
 
-    wire [`REG_DATA_WIDTH-1:0] exu_mul_reg_wdata_o;
-    wire exu_mul_reg_we_o;
-    wire [`REG_ADDR_WIDTH-1:0] exu_mul_reg_waddr_o;
-    wire exu_mul_ticket_valid_o;
-    wire exu_mul_bypass_valid_o;
-    wire [`COMMIT_ID_WIDTH-1:0] exu_mul_bypass_commit_id_o;
+    logic [`REG_DATA_WIDTH-1:0] exu_mul_reg_wdata_o;
+    logic exu_mul_reg_we_o;
+    logic [`REG_ADDR_WIDTH-1:0] exu_mul_reg_waddr_o;
+    logic exu_mul_ticket_valid_o;
+    logic exu_mul_bypass_valid_o;
+    logic [`COMMIT_ID_WIDTH-1:0] exu_mul_bypass_commit_id_o;
 
-    wire [`REG_DATA_WIDTH-1:0] exu_div_reg_wdata_o;
-    wire exu_div_reg_we_o;
-    wire [`REG_ADDR_WIDTH-1:0] exu_div_reg_waddr_o;
-    wire exu_div_ticket_valid_o;
+    logic [`REG_DATA_WIDTH-1:0] exu_div_reg_wdata_o;
+    logic exu_div_reg_we_o;
+    logic [`REG_ADDR_WIDTH-1:0] exu_div_reg_waddr_o;
+    logic exu_div_ticket_valid_o;
 
-    wire [`REG_DATA_WIDTH-1:0] exu_lsu_reg_wdata_o;
-    wire [`REG_DATA_WIDTH-1:0] exu_lsu_bypass_bank_data_o;
-    wire exu_lsu_reg_we_o;
-    wire exu_lsu_bypass_hot_valid_o;
-    wire exu_lsu_bypass_ticket_valid_o;
-    wire [`REG_ADDR_WIDTH-1:0] exu_lsu_pending_reg_waddr_o;
-    wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_pending_commit_id_o;
-    wire exu_lsu_pending_ticket_valid_o;
-    wire [`REG_ADDR_WIDTH-1:0] exu_lsu_hot_reg_waddr_o;
-    wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_hot_commit_id_o;
-    wire exu_lsu_hot_ticket_valid_o;
-    wire exu_lsu_dtcm_bypass_lookahead_valid_o;
-    wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_dtcm_bypass_lookahead_commit_id_o;
-    wire [`REG_ADDR_WIDTH-1:0] exu_lsu_reg_waddr_o;
-    wire exu_lsu_hot_cache_ready_o;
-    wire exu_lsu_hot_cache_meta_valid_o;
-    wire [`BUS_ADDR_WIDTH-1:0] exu_lsu_hot_cache_meta_addr_o;
-    wire exu_lsu_hot_cache_meta_way_o;
-    wire exu_lsu_hot_cache_meta_clear_o;
-    wire exu_lsu_hot_cache_meta_live_store_valid_o;
-    wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+    logic [`REG_DATA_WIDTH-1:0] exu_lsu_reg_wdata_o;
+    logic [`REG_DATA_WIDTH-1:0] exu_lsu_bypass_bank_data_o;
+    logic exu_lsu_reg_we_o;
+    logic exu_lsu_bypass_hot_valid_o;
+    logic exu_lsu_bypass_ticket_valid_o;
+    logic [`REG_ADDR_WIDTH-1:0] exu_lsu_pending_reg_waddr_o;
+    logic [`COMMIT_ID_WIDTH-1:0] exu_lsu_pending_commit_id_o;
+    logic exu_lsu_pending_ticket_valid_o;
+    logic [`REG_ADDR_WIDTH-1:0] exu_lsu_hot_reg_waddr_o;
+    logic [`COMMIT_ID_WIDTH-1:0] exu_lsu_hot_commit_id_o;
+    logic exu_lsu_hot_ticket_valid_o;
+    logic exu_lsu_dtcm_bypass_lookahead_valid_o;
+    logic [`COMMIT_ID_WIDTH-1:0] exu_lsu_dtcm_bypass_lookahead_commit_id_o;
+    logic [`REG_ADDR_WIDTH-1:0] exu_lsu_reg_waddr_o;
+    logic exu_lsu_hot_cache_ready_o;
+    logic exu_lsu_hot_cache_meta_valid_o;
+    logic [`BUS_ADDR_WIDTH-1:0] exu_lsu_hot_cache_meta_addr_o;
+    logic exu_lsu_hot_cache_meta_way_o;
+    logic exu_lsu_hot_cache_meta_clear_o;
+    logic exu_lsu_hot_cache_meta_live_store_valid_o;
+    logic [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
         exu_lsu_hot_cache_meta_live_store_beat_o;
-    wire exu_lsu_hot_cache_meta_queued_store_valid_o;
-    wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+    logic exu_lsu_hot_cache_meta_queued_store_valid_o;
+    logic [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
         exu_lsu_hot_cache_meta_queued_store_beat_o;
-    wire exu_lsu_hot_cache_meta_split_store_valid_o;
-    wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+    logic exu_lsu_hot_cache_meta_split_store_valid_o;
+    logic [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
         exu_lsu_hot_cache_meta_split_store_beat_o;
-    wire exu_lsu_hot_cache_meta_fill_valid_o;
-    wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+    logic exu_lsu_hot_cache_meta_fill_valid_o;
+    logic [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
         exu_lsu_hot_cache_meta_fill_beat_o;
-    wire exu_lsu_hot_cache_meta_store_pending_valid_o;
-    wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
+    logic exu_lsu_hot_cache_meta_store_pending_valid_o;
+    logic [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
         exu_lsu_hot_cache_meta_store_pending_beat_o;
 
     // wbu输出信号
-    wire [`REG_DATA_WIDTH-1:0] wbu_reg_wdata_o;
-    wire wbu_reg_we_o;
-    wire [`REG_ADDR_WIDTH-1:0] wbu_reg_waddr_o;
-    wire [2:0] wbu_reg_wdata_src_sel_o;
-    wire [7:0][`REG_DATA_WIDTH-1:0] wbu_reg_wdata_candidates_o;
+    logic [`REG_DATA_WIDTH-1:0] wbu_reg_wdata_o;
+    logic wbu_reg_we_o;
+    logic [`REG_ADDR_WIDTH-1:0] wbu_reg_waddr_o;
+    logic [2:0] wbu_reg_wdata_src_sel_o;
+    logic [7:0][`REG_DATA_WIDTH-1:0] wbu_reg_wdata_candidates_o;
 
     // WBU CSR输出信号
-    wire [`REG_DATA_WIDTH-1:0] wbu_csr_wdata_o;
-    wire wbu_csr_we_o;
-    wire [`BUS_ADDR_WIDTH-1:0] wbu_csr_waddr_o;
+    logic [`REG_DATA_WIDTH-1:0] wbu_csr_wdata_o;
+    logic wbu_csr_we_o;
+    logic [`BUS_ADDR_WIDTH-1:0] wbu_csr_waddr_o;
 
     // regs模块输出信号
-    wire [`REG_DATA_WIDTH-1:0] regs_rdata1_o;
-    wire [`REG_DATA_WIDTH-1:0] regs_rdata1_raw_o;
-    wire [`REG_DATA_WIDTH-1:0] regs_rdata2_o;
+    logic [`REG_DATA_WIDTH-1:0] regs_rdata1_o;
+    logic [`REG_DATA_WIDTH-1:0] regs_rdata1_raw_o;
+    logic [`REG_DATA_WIDTH-1:0] regs_rdata2_o;
 
     // csr_reg模块输出信号
-    wire [`REG_DATA_WIDTH-1:0] csr_data_o;
+    logic [`REG_DATA_WIDTH-1:0] csr_data_o;
 
     // ctrl模块输出信号
-    wire [`CU_BUS_WIDTH-1:0] ctrl_stall_flag_o;
-    wire ctrl_jump_flag_o;
-    wire [`INST_ADDR_WIDTH-1:0] ctrl_jump_addr_o;
+    logic [`CU_BUS_WIDTH-1:0] ctrl_stall_flag_o;
+    logic ctrl_jump_flag_o;
+    logic [`INST_ADDR_WIDTH-1:0] ctrl_jump_addr_o;
 
     // 信号定义
-    wire ifu_read_resp_error_o;
-    wire exu_mem_stall_o;
-    wire exu_mem_store_busy_o;
-    wire dispatch_stall_flag_o;
-    wire dispatch_long_inst_atom_lock_o;
-    wire [`COMMIT_ID_WIDTH-1:0] hdu_long_inst_id_o;
-    wire [`COMMIT_ID_WIDTH-1:0] wbu_commit_id_o;
-    wire wbu_alu_ready_o;
-    wire wbu_mul_ready_o;
-    wire wbu_div_ready_o;
-    wire wbu_csr_ready_o;
+    logic ifu_read_resp_error_o;
+    logic exu_mem_stall_o;
+    logic exu_mem_store_busy_o;
+    logic dispatch_stall_flag_o;
+    logic dispatch_long_inst_atom_lock_o;
+    logic [`COMMIT_ID_WIDTH-1:0] hdu_long_inst_id_o;
+    logic [`COMMIT_ID_WIDTH-1:0] wbu_commit_id_o;
+    logic wbu_alu_ready_o;
+    logic wbu_mul_ready_o;
+    logic wbu_div_ready_o;
+    logic wbu_csr_ready_o;
     // 显式声明原子操作忙信号，避免隐式定义
-    wire atom_opt_busy;
+    logic atom_opt_busy;
     // 声明原子操作完成和流水控制所需的内部信号
-    wire wbu_commit_valid_o;
-    wire [`COMMIT_ID_WIDTH-1:0] dispatch_commit_id_o;
-    wire dispatch_wb_alloc_valid_o;
-    wire [`REG_ADDR_WIDTH-1:0] dispatch_wb_alloc_waddr_o;
-    wire [`COMMIT_ID_WIDTH-1:0] dispatch_wb_alloc_commit_id_o;
-    wire dispatch_wb_alloc_rollback_o;
-    wire [`COMMIT_ID_WIDTH-1:0] dispatch_wb_alloc_rollback_commit_id_o;
-    wire dispatch_wb_alloc_prewrite_inhibit_o;
-    wire [`COMMIT_ID_WIDTH-1:0]
+    logic wbu_commit_valid_o;
+    logic [`COMMIT_ID_WIDTH-1:0] dispatch_commit_id_o;
+    logic dispatch_wb_alloc_valid_o;
+    logic [`REG_ADDR_WIDTH-1:0] dispatch_wb_alloc_waddr_o;
+    logic [`COMMIT_ID_WIDTH-1:0] dispatch_wb_alloc_commit_id_o;
+    logic dispatch_wb_alloc_rollback_o;
+    logic [`COMMIT_ID_WIDTH-1:0] dispatch_wb_alloc_rollback_commit_id_o;
+    logic dispatch_wb_alloc_prewrite_inhibit_o;
+    logic [`COMMIT_ID_WIDTH-1:0]
         dispatch_wb_alloc_prewrite_inhibit_commit_id_o;
-    wire [(1 << `COMMIT_ID_WIDTH)-1:0] dispatch_stage3_arch_live_o;
-    wire dispatch_stage3_tag_query_valid_o;
-    wire [`COMMIT_ID_WIDTH-1:0] dispatch_stage3_tag_query_id_o;
-    wire dispatch_stage3_tag_valid_o;
-    wire [`REG_ADDR_WIDTH-1:0] dispatch_stage3_tag_waddr_o;
-    wire dispatch_pipe_stage3_ticket_valid_o;
+    logic [(1 << `COMMIT_ID_WIDTH)-1:0] dispatch_stage3_arch_live_o;
+    logic dispatch_stage3_tag_query_valid_o;
+    logic [`COMMIT_ID_WIDTH-1:0] dispatch_stage3_tag_query_id_o;
+    logic dispatch_stage3_tag_valid_o;
+    logic [`REG_ADDR_WIDTH-1:0] dispatch_stage3_tag_waddr_o;
+    logic dispatch_pipe_stage3_ticket_valid_o;
 
     // inst_valid相关信号定义
-    wire if_inst_valid_o;  // IFU输出指令有效信号
-    wire idu_inst_valid_o;  // IDU输出指令有效信号
-    wire dispatch_inst_valid_o;  // dispatch输出流水线指令有效信号
-    wire idu_illegal_inst_o;  // IDU输出非法指令信号
-    wire [`INST_DATA_WIDTH-1:0] idu_inst_o;  // IDU输出非法指令内容
-    wire exu_misaligned_load_o;  // EXU输出misaligned load信号
-    wire exu_misaligned_store_o;  // EXU输出misaligned store信号
-    wire dispatch_illegal_inst_o;  // dispatch输出非法指令信号
-    wire misaligned_fetch_o;  // EXU输出misaligned fetch信号
+    logic if_inst_valid_o;  // IFU输出指令有效信号
+    logic idu_inst_valid_o;  // IDU输出指令有效信号
+    logic dispatch_inst_valid_o;  // dispatch输出流水线指令有效信号
+    logic idu_illegal_inst_o;  // IDU输出非法指令信号
+    logic [`INST_DATA_WIDTH-1:0] idu_inst_o;  // IDU输出非法指令内容
+    logic exu_misaligned_load_o;  // EXU输出misaligned load信号
+    logic exu_misaligned_store_o;  // EXU输出misaligned store信号
+    logic dispatch_illegal_inst_o;  // dispatch输出非法指令信号
+    logic misaligned_fetch_o;  // EXU输出misaligned fetch信号
 
     // 发射至 ALU 的控制字段
-    wire [`REG_DATA_WIDTH-1:0] dispatch_alu_op1;
-    wire [`REG_DATA_WIDTH-1:0] dispatch_alu_op2;
-    wire dispatch_req_alu;
-    wire [`ALU_OP_WIDTH-1:0] dispatch_alu_op_info;
-    wire [`ALU_RESULT_SEL_WIDTH-1:0] dispatch_alu_result_sel;
-    wire [`BYPASS_SRC_WIDTH-1:0] dispatch_bypass_src_op1;
-    wire [`BYPASS_SRC_WIDTH-1:0] dispatch_bypass_src_op2;
-    wire dispatch_bypass_bank_op1;
-    wire dispatch_bypass_bank_op2;
-    wire dispatch_alu_result_bank;
-    wire exu_alu_bypass_bank_o;
+    logic [`REG_DATA_WIDTH-1:0] dispatch_alu_op1;
+    logic [`REG_DATA_WIDTH-1:0] dispatch_alu_op2;
+    logic dispatch_req_alu;
+    logic [`ALU_OP_WIDTH-1:0] dispatch_alu_op_info;
+    logic [`ALU_RESULT_SEL_WIDTH-1:0] dispatch_alu_result_sel;
+    logic [`BYPASS_SRC_WIDTH-1:0] dispatch_bypass_src_op1;
+    logic [`BYPASS_SRC_WIDTH-1:0] dispatch_bypass_src_op2;
+    logic dispatch_bypass_bank_op1;
+    logic dispatch_bypass_bank_op2;
+    logic dispatch_alu_result_bank;
+    logic exu_alu_bypass_bank_o;
 
     // 发射至分支单元的控制字段
-    wire dispatch_req_bjp;
-    wire dispatch_bjp_op_jal;
-    wire dispatch_bjp_op_beq;
-    wire dispatch_bjp_op_bne;
-    wire dispatch_bjp_op_blt;
-    wire dispatch_bjp_op_bltu;
-    wire dispatch_bjp_op_bge;
-    wire dispatch_bjp_op_bgeu;
-    wire dispatch_bjp_op_jalr;
-    wire [`INST_ADDR_WIDTH-1:0] dispatch_bjp_adder_result;
-    wire [`INST_ADDR_WIDTH-1:0] dispatch_bpu_cond_recovery_pc;
-    wire [BPU_GHR_BITS-1:0] dispatch_bpu_cond_recovery_ghr;
+    logic dispatch_req_bjp;
+    logic dispatch_bjp_op_jal;
+    logic dispatch_bjp_op_beq;
+    logic dispatch_bjp_op_bne;
+    logic dispatch_bjp_op_blt;
+    logic dispatch_bjp_op_bltu;
+    logic dispatch_bjp_op_bge;
+    logic dispatch_bjp_op_bgeu;
+    logic dispatch_bjp_op_jalr;
+    logic [`INST_ADDR_WIDTH-1:0] dispatch_bjp_adder_result;
+    logic [`INST_ADDR_WIDTH-1:0] dispatch_bpu_cond_recovery_pc;
+    logic [BPU_GHR_BITS-1:0] dispatch_bpu_cond_recovery_ghr;
 
     // 发射至乘法单元的控制字段
-    wire dispatch_req_mul;
-    wire [`REG_DATA_WIDTH-1:0] dispatch_mul_op1;
-    wire [`REG_DATA_WIDTH-1:0] dispatch_mul_op2;
-    wire dispatch_mul_op_mul;
-    wire dispatch_mul_op_mulh;
-    wire dispatch_mul_op_mulhsu;
-    wire dispatch_mul_op_mulhu;
-    wire dispatch_mul_op_clmul;
-    wire dispatch_mul_op_clmulh;
-    wire dispatch_mul_op_clmulr;
-    wire [`COMMIT_ID_WIDTH-1:0] dispatch_mul_commit_id;
+    logic dispatch_req_mul;
+    logic [`REG_DATA_WIDTH-1:0] dispatch_mul_op1;
+    logic [`REG_DATA_WIDTH-1:0] dispatch_mul_op2;
+    logic dispatch_mul_op_mul;
+    logic dispatch_mul_op_mulh;
+    logic dispatch_mul_op_mulhsu;
+    logic dispatch_mul_op_mulhu;
+    logic dispatch_mul_op_clmul;
+    logic dispatch_mul_op_clmulh;
+    logic dispatch_mul_op_clmulr;
+    logic [`COMMIT_ID_WIDTH-1:0] dispatch_mul_commit_id;
 
     // 发射至除法单元的控制字段
-    wire dispatch_req_div;
-    wire [`REG_DATA_WIDTH-1:0] dispatch_div_op1;
-    wire [`REG_DATA_WIDTH-1:0] dispatch_div_op2;
-    wire dispatch_div_op_div;
-    wire dispatch_div_op_divu;
-    wire dispatch_div_op_rem;
-    wire dispatch_div_op_remu;
-    wire dispatch_div_op_word;
-    wire [`COMMIT_ID_WIDTH-1:0] dispatch_div_commit_id;
+    logic dispatch_req_div;
+    logic [`REG_DATA_WIDTH-1:0] dispatch_div_op1;
+    logic [`REG_DATA_WIDTH-1:0] dispatch_div_op2;
+    logic dispatch_div_op_div;
+    logic dispatch_div_op_divu;
+    logic dispatch_div_op_rem;
+    logic dispatch_div_op_remu;
+    logic dispatch_div_op_word;
+    logic [`COMMIT_ID_WIDTH-1:0] dispatch_div_commit_id;
 
     // 发射至 CSR 单元的控制字段
-    wire dispatch_req_csr;
-    wire [`REG_DATA_WIDTH-1:0] dispatch_csr_op1;
-    wire dispatch_csr_csrrw;
-    wire dispatch_csr_csrrs;
-    wire dispatch_csr_csrrc;
-    wire dispatch_reg_we_o;
-    wire [`REG_ADDR_WIDTH-1:0] dispatch_reg_waddr_o;
-    wire dispatch_csr_we_o;
-    wire [`INST_ADDR_WIDTH-1:0] dispatch_inst_addr_o;
-    wire dispatch_inst_len_2_o;
-    wire [`INST_DATA_WIDTH-1:0] dispatch_inst_o;  // 指令内容输出
-    wire [`BUS_ADDR_WIDTH-1:0] dispatch_inst_csr_addr;
-    wire [`CSR_READ_SEL_WIDTH-1:0] dispatch_csr_read_sel;
-    wire [`REG_DATA_WIDTH-1:0] dispatch_bru_imm =
+    logic dispatch_req_csr;
+    logic [`REG_DATA_WIDTH-1:0] dispatch_csr_op1;
+    logic dispatch_csr_csrrw;
+    logic dispatch_csr_csrrs;
+    logic dispatch_csr_csrrc;
+    logic dispatch_reg_we_o;
+    logic [`REG_ADDR_WIDTH-1:0] dispatch_reg_waddr_o;
+    logic dispatch_csr_we_o;
+    logic [`INST_ADDR_WIDTH-1:0] dispatch_inst_addr_o;
+    logic dispatch_inst_len_2_o;
+    logic [`INST_DATA_WIDTH-1:0] dispatch_inst_o;  // 指令内容输出
+    logic [`BUS_ADDR_WIDTH-1:0] dispatch_inst_csr_addr;
+    logic [`CSR_READ_SEL_WIDTH-1:0] dispatch_csr_read_sel;
+    logic [`REG_DATA_WIDTH-1:0] dispatch_bru_imm;
+    assign dispatch_bru_imm =
         {{(`REG_DATA_WIDTH-12){dispatch_inst_o[31]}}, dispatch_inst_o[31:20]};
 
     // 发射至访存单元的控制字段
-    wire dispatch_req_mem;
-    wire [`COMMIT_ID_WIDTH-1:0] dispatch_mem_commit_id;
-    wire dispatch_mem_op_lb;
-    wire dispatch_mem_op_lh;
-    wire dispatch_mem_op_lw;
-    wire dispatch_mem_op_lbu;
-    wire dispatch_mem_op_lhu;
-    wire dispatch_mem_op_lwu;
-    wire dispatch_mem_op_ld;
-    wire dispatch_mem_op_load;
-    wire dispatch_mem_op_store;
-    wire dispatch_mem_op_sb;
-    wire dispatch_mem_op_sh;
-    wire dispatch_mem_op_sw;
-    wire dispatch_mem_op_sd;
-    wire dispatch_mem_op_amo;
-    wire [`AMO_OP_WIDTH-1:0] dispatch_mem_amo_op;
-    wire dispatch_mem_op_amo_d;
-    wire [`BUS_ADDR_WIDTH-1:0] dispatch_mem_addr;
-    wire [`REG_DATA_WIDTH-1:0] dispatch_mem_wdata;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] dispatch_mem_wmask;
-    wire dispatch_mem_misaligned_load;
-    wire dispatch_mem_misaligned_store;
-    wire dispatch_lsu_hot_cache_hit;
-    wire dispatch_lsu_hot_cache_way;
+    logic dispatch_req_mem;
+    logic [`COMMIT_ID_WIDTH-1:0] dispatch_mem_commit_id;
+    logic dispatch_mem_op_lb;
+    logic dispatch_mem_op_lh;
+    logic dispatch_mem_op_lw;
+    logic dispatch_mem_op_lbu;
+    logic dispatch_mem_op_lhu;
+    logic dispatch_mem_op_lwu;
+    logic dispatch_mem_op_ld;
+    logic dispatch_mem_op_load;
+    logic dispatch_mem_op_store;
+    logic dispatch_mem_op_sb;
+    logic dispatch_mem_op_sh;
+    logic dispatch_mem_op_sw;
+    logic dispatch_mem_op_sd;
+    logic dispatch_mem_op_amo;
+    logic [`AMO_OP_WIDTH-1:0] dispatch_mem_amo_op;
+    logic dispatch_mem_op_amo_d;
+    logic [`BUS_ADDR_WIDTH-1:0] dispatch_mem_addr;
+    logic [`REG_DATA_WIDTH-1:0] dispatch_mem_wdata;
+    logic [(`BUS_DATA_WIDTH/8)-1:0] dispatch_mem_wmask;
+    logic dispatch_mem_misaligned_load;
+    logic dispatch_mem_misaligned_store;
+    logic dispatch_lsu_hot_cache_hit;
+    logic dispatch_lsu_hot_cache_way;
 
     // 发射至系统单元的控制字段
-    wire dispatch_sys_op_nop;
-    wire dispatch_sys_op_mret;
-    wire dispatch_sys_op_ecall;
-    wire dispatch_sys_op_ebreak;
-    wire dispatch_sys_op_fence;
-    wire dispatch_sys_op_dret;
+    logic dispatch_sys_op_nop;
+    logic dispatch_sys_op_mret;
+    logic dispatch_sys_op_ecall;
+    logic dispatch_sys_op_ebreak;
+    logic dispatch_sys_op_fence;
+    logic dispatch_sys_op_dret;
 
-    wire [`REG_DATA_WIDTH-1:0] dispatch_rs1_rdata;
+    logic [`REG_DATA_WIDTH-1:0] dispatch_rs1_rdata;
 
     // 给dispatch和HDU的译码信息
-    wire dis_is_pred_branch_o;
-    wire dis_is_pred_jalr_o;
-    wire [`INST_ADDR_WIDTH-1:0] dis_pred_target_o;
-    wire dis_pred_taken_o;
-    wire [BPU_GHR_BITS-1:0] dis_pred_ghr_o;
+    logic dis_is_pred_branch_o;
+    logic dis_is_pred_jalr_o;
+    logic [`INST_ADDR_WIDTH-1:0] dis_pred_target_o;
+    logic dis_pred_taken_o;
+    logic [BPU_GHR_BITS-1:0] dis_pred_ghr_o;
     // 只有六种条件分支会产生“跳转”与“顺序执行”两种下一地址
     // JAL 和 JALR 不属于条件分支，不能使用下面的备用预测结果
-    wire dispatch_direct_cond = dispatch_req_bjp &&
+    logic dispatch_direct_cond;
+    assign dispatch_direct_cond = dispatch_req_bjp &&
                                 (dispatch_bjp_op_beq  || dispatch_bjp_op_bne ||
                                  dispatch_bjp_op_blt  || dispatch_bjp_op_bltu ||
                                  dispatch_bjp_op_bge  || dispatch_bjp_op_bgeu);
     // 当前发射项是条件分支时，增强预测器额外保存与当前预测方向相反的预测结果
     // 该结果只来自已寄存的发射信息，不依赖执行阶段稍后得到的比较结果
-    wire bpu_cond_recovery_valid = ENABLE_BPU_ENHANCED && !ENABLE_C &&
+    logic bpu_cond_recovery_valid;
+    assign bpu_cond_recovery_valid = ENABLE_BPU_ENHANCED && !ENABLE_C &&
                                    dispatch_direct_cond;
-    wire inst_valid = (ctrl_stall_flag_o == 0);
-    wire inst_exu_valid = dispatch_inst_valid_o && !dispatch_sys_op_nop;
-    wire inst_clint_valid = dispatch_inst_valid_o && !dis_is_pred_branch_o;
-    wire jump_addr_valid = (dispatch_req_bjp && dispatch_bjp_op_jal) || exu_jump_flag_o;
+    logic inst_valid;
+    assign inst_valid = (ctrl_stall_flag_o == 0);
+    logic inst_exu_valid;
+    assign inst_exu_valid = dispatch_inst_valid_o && !dispatch_sys_op_nop;
+    logic inst_clint_valid;
+    assign inst_clint_valid = dispatch_inst_valid_o && !dis_is_pred_branch_o;
+    logic jump_addr_valid;
+    assign jump_addr_valid = (dispatch_req_bjp && dispatch_bjp_op_jal) || exu_jump_flag_o;
     // 固定 32 位增强预测器用两个单比特信号表示条件分支的方向预测错误
     // 发射级已向预测器查询另一种方向的地址，IFU 收到有效信号后使用该已保存的地址更新 PC
     // EXU 处于 stall 时不能更新 PC，因此两个有效信号也必须在 stall 期间保持为无效
-    wire ifu_cond_taken_redirect =
+    logic ifu_cond_taken_redirect;
+    assign ifu_cond_taken_redirect =
         ENABLE_BPU_ENHANCED && !ENABLE_C &&
         exu_bru_cond_taken_redirect_o &&
         !exu_stall_flag_o;
-    wire ifu_cond_rollback_redirect =
+    logic ifu_cond_rollback_redirect;
+    assign ifu_cond_rollback_redirect =
         ENABLE_BPU_ENHANCED && !ENABLE_C &&
         exu_bru_cond_rollback_redirect_o &&
         !exu_stall_flag_o;
     // 通用 PC 更新只处理目标地址预测错误、JAL、JALR、fence 等未由上述两项处理的情况
     // 条件分支的方向预测错误已由专用输入更新 PC，不能同时触发通用 PC 更新
-    wire ifu_bru_jump_flag =
+    logic ifu_bru_jump_flag;
+    assign ifu_bru_jump_flag =
         (ENABLE_BPU_ENHANCED ?
             exu_bru_ifu_generic_redirect_o : exu_bru_jump_flag_o) &&
         !exu_stall_flag_o;
@@ -535,22 +545,26 @@ module core_top #(
     // 固定宽度增强预测器的条件方向错误由 ifu_cond_* 专用输入处理，
     // 不能再让完整跳转信号参与通用 PC 选择，其他配置中
     // ifu_bru_jump_flag 等于原有跳转结果，因此保持原有行为
-    wire ifu_bru_pc_redirect = ifu_bru_jump_flag;
-    wire [`INST_ADDR_WIDTH-1:0] ifu_bru_jump_addr =
+    logic ifu_bru_pc_redirect;
+    assign ifu_bru_pc_redirect = ifu_bru_jump_flag;
+    logic [`INST_ADDR_WIDTH-1:0] ifu_bru_jump_addr;
+    assign ifu_bru_jump_addr =
         exu_bru_jump_addr_o;
-    wire ifu_int_jump_flag = clint_int_jump_i && !exu_stall_flag_o;
+    logic ifu_int_jump_flag;
+    assign ifu_int_jump_flag = clint_int_jump_i && !exu_stall_flag_o;
 
     // 发现异常、中断或 MRET 后，本拍不再接收新的发射项；下一拍使用已登记的清除请求
     // 取消 IFU、IDU、HDU 和 WBU 中较新的指令
     // 四级和五级需要在 CLINT 完成异常 CSR 写入前停止新的发射。
     // 三级由专用异常保持状态处理，不使用这里的延迟控制。
-    wire clint_raw_pending_req =
+    logic clint_raw_pending_req;
+    assign clint_raw_pending_req =
         (PIPELINE_STAGES >= 4) && clint_int_assert_i;
-    wire clint_deferred_flush_req;
-    wire clint_issue_block_req;
+    logic clint_deferred_flush_req;
+    logic clint_issue_block_req;
     generate
         if (PIPELINE_STAGES >= 4) begin : gen_registered_clint_flush
-            reg clint_deferred_flush_req_q;
+            logic clint_deferred_flush_req_q;
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
@@ -574,7 +588,8 @@ module core_top #(
     endgenerate
     // 该请求是各流水级应清除后续指令的唯一 CLINT 控制输入：P5 使用上一拍登记的状态，
     // 其余配置直接使用 CLINT 的待处理状态
-    wire clint_pipeline_flush_req = P5_ENHANCED_BPU_MODE ?
+    logic clint_pipeline_flush_req;
+    assign clint_pipeline_flush_req = P5_ENHANCED_BPU_MODE ?
         clint_deferred_flush_req : clint_int_assert_i;
 
     // 五级流水无法在 CLINT 完成架构 CSR 更新前抵达异常处理程序
@@ -582,30 +597,34 @@ module core_top #(
     //
     // 三级配置只保留窄异常有效位，同步异常请求到达后立即保持 IF 响应无效
     // 寄存的异常有效位阻止跳转处理程序进入执行，直至最后一次 CLINT CSR 写入提交；MRET 序列较短，因此在 MSTATUS 更新时释放
-    wire stage3_sync_trap_req =
+    logic stage3_sync_trap_req;
+    assign stage3_sync_trap_req =
         (PIPELINE_STAGES == 3) &&
         (dispatch_sys_op_ecall || dispatch_sys_op_ebreak ||
          dispatch_sys_op_mret || dispatch_illegal_inst_o ||
          exu_misaligned_load_o || exu_misaligned_store_o ||
          misaligned_fetch_o);
-    wire stage3_sync_trap_mret =
+    logic stage3_sync_trap_mret;
+    assign stage3_sync_trap_mret =
         (PIPELINE_STAGES == 3) && dispatch_sys_op_mret;
-    wire stage3_trap_hold_q;
-    wire stage3_trap_mret_q;
-    wire stage3_trap_csr_done =
+    logic stage3_trap_hold_q;
+    logic stage3_trap_mret_q;
+    logic stage3_trap_csr_done;
+    assign stage3_trap_csr_done =
         (PIPELINE_STAGES == 3) && stage3_trap_hold_q && clint_we_i &&
         (stage3_trap_mret_q ?
             (clint_waddr_i[11:0] == `CSR_MSTATUS) :
             (clint_waddr_i[11:0] == `CSR_MCAUSE));
-    wire stage3_trap_hold =
+    logic stage3_trap_hold;
+    assign stage3_trap_hold =
         (PIPELINE_STAGES == 3) &&
         (stage3_sync_trap_req || clint_int_assert_i ||
          stage3_trap_hold_q);
 
     generate
         if (PIPELINE_STAGES == 3) begin : gen_stage3_trap_token
-            reg stage3_trap_hold_r;
-            reg stage3_trap_mret_r;
+            logic stage3_trap_hold_r;
+            logic stage3_trap_mret_r;
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
