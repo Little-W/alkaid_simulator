@@ -625,7 +625,7 @@ module hdu #(
     end
 
     // 分布式最近分配表更新（不复位，由有效标志门控读取，便于综合推断分布式 RAM）
-    always_ff @(posedge clk) begin
+    always @(posedge clk) begin
         if (owner_alloc_live_q) begin
             latest_owner_rs1[owner_alloc_addr_q] <= owner_alloc_id_q;
             latest_owner_rs2[owner_alloc_addr_q] <= owner_alloc_id_q;

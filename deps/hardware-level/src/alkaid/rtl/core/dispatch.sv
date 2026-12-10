@@ -728,6 +728,8 @@ module dispatch #(
         exu_alu_bypass_bank_i;
     localparam int AGU_FORWARD_DEPTH = (1 << `COMMIT_ID_WIDTH);
     logic [AGU_FORWARD_DEPTH-1:0] agu_forward_valid;
+    logic agu_alu_wr_en;
+    logic agu_lsu_wr_en;
     // 使用非压缩二维数组避免 sv2v 综合为 128 位桶形移位器
     logic [`BUS_ADDR_WIDTH-1:0]   agu_forward_data [0:AGU_FORWARD_DEPTH-1];
     localparam logic [AGU_FORWARD_DEPTH-1:0] AGU_FORWARD_ID_ZERO =
@@ -2763,8 +2765,6 @@ module dispatch #(
     end
 
     // 按槽位展开旁路数据写入（保留 LSU 覆盖 ALU 的原有优先级），避免生成宽桶形移位器
-    logic agu_alu_wr_en;
-    logic agu_lsu_wr_en;
     assign agu_alu_wr_en = exu_alu_agu_forward_valid_i &&
                            !(commit_valid_i && (commit_id_i == exu_alu_bypass_commit_id_i));
     assign agu_lsu_wr_en = exu_lsu_bypass_valid_i &&
