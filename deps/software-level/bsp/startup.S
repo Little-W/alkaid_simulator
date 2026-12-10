@@ -57,5 +57,6 @@ bss_clear_end:
 	call     main
 #endif
 
-loop:
-	j        loop // 死循环，防止main返回
+	.globl   __alkaid_program_done
+__alkaid_program_done:
+	j        __alkaid_program_done // main返回后保持在结束循环

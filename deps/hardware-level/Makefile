@@ -365,9 +365,9 @@ endif
 SIM_EXEC := ${CPU_EXEC_DIR}/Vtb_top
 
 ifeq ($(DUMPWAVE),1)
-SIM_CMD := ${SIM_EXEC}  -t +itcm_init=${PROGRAM} ${TEST_PLUSARGS}
+SIM_CMD := ${SIM_EXEC}  -t +itcm_init=${PROGRAM} ${TEST_PLUSARGS} $${done_arg}
 else
-SIM_CMD := ${SIM_EXEC}  +itcm_init=${PROGRAM} ${TEST_PLUSARGS}
+SIM_CMD := ${SIM_EXEC}  +itcm_init=${PROGRAM} ${TEST_PLUSARGS} $${done_arg}
 endif
 ifeq ($(DUMPWAVE),1)
 DEBUG_CMD := ${SIM_EXEC}  -t +itcm_init=${PROGRAM}
@@ -392,7 +392,7 @@ ifeq ($(TRUE_SIM_TOOL),iverilog)
 CPU_EXEC_DIR := ${BUILD_DIR}/alkaid_exec_iverilog
 SIM_EXEC      := ${IVERILOG_DIR}/vvp ${CPU_EXEC_DIR}/vvp.exec -lxt2
 SIM_TOOL_EXEC := ${IVERILOG_DIR}/iverilog
-SIM_CMD := ${SIM_EXEC} +dumpwave=${DUMPWAVE} +itcm_init=${PROGRAM} ${TEST_PLUSARGS} 2>&1 | tee ${SIM_OUT_DIR}/run.log
+SIM_CMD := ${SIM_EXEC} +dumpwave=${DUMPWAVE} +itcm_init=${PROGRAM} ${TEST_PLUSARGS} $${done_arg} 2>&1 | tee ${SIM_OUT_DIR}/run.log
 TEST_CMD := mkdir -p ${TEST_RUNDIR} && cd ${TEST_RUNDIR} && ${SIM_EXEC} +dumpwave=${DUMPWAVE} +itcm_init=${TEST_PROGRAM} ${TEST_PLUSARGS} 2>&1 | tee ${TEST_NAME}.log
 EXEC_POST_PROC := @cp -f ${BUILD_DIR}/vvp.exec ${CPU_EXEC_DIR}
 
@@ -577,7 +577,15 @@ wave:
 run:
 	@rm -rf ${SIM_OUT_DIR}
 	@mkdir ${SIM_OUT_DIR}
-	@cd ${SIM_OUT_DIR};${SIM_CMD}
+	@done_arg=""; \
+	if [ -z "$(filter +program_done_pc=%,$(TEST_PLUSARGS))" ] && [ -f "${PROGRAM}.dump" ]; then \
+		done_pc=$$(awk '$$2 == "<__alkaid_program_done>:" { print $$1; exit }' "${PROGRAM}.dump"); \
+		if [ -n "$$done_pc" ]; then \
+			done_arg="+program_done_pc=$$done_pc"; \
+			echo "Program completion address: 0x$$done_pc"; \
+		fi; \
+	fi; \
+	cd ${SIM_OUT_DIR}; ${SIM_CMD}
 
 test:
 	@if [ ! -e ${TEST_RUNDIR} ] ;	\

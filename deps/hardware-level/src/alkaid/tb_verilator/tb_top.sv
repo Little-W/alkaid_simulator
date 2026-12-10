@@ -425,7 +425,12 @@ module tb_top (
     wire    [31:0] current_cycle = csr_cyclel[31:0];
     wire    [31:0] current_cycleh = csr_cycleh[31:0];
     wire    [31:0] current_instructions = csr_instret[31:0];
-    localparam [`INST_ADDR_WIDTH-1:0] PROGRAM_DONE_PC = `INST_ADDR_WIDTH'h8000_004c;
+    reg [`INST_ADDR_WIDTH-1:0] program_done_pc;
+    reg program_done_pc_valid;
+    initial begin
+        program_done_pc = {`INST_ADDR_WIDTH{1'b0}};
+        program_done_pc_valid = $value$plusargs("program_done_pc=%h", program_done_pc);
+    end
     real ipc;
     real coremark_score;
     reg [31:0] perf_bjp_total;
@@ -1162,23 +1167,21 @@ module tb_top (
     localparam int unsigned PC_STUCK_LIMIT = `IS_RV64 ? 1024 : 100;
 `endif
     reg [15:0] pc_stuck_cnt;
-    // 固定启动代码的结束循环可能在增强取指路径中以非连续的发射地址出现。
-    // 只要取指返回该循环指令，就锁存完成事件，避免依赖发射级 PC 连续停留。
+    // 结束循环的地址由程序符号确定；取指到达该地址时锁存完成事件。
     reg program_done_fetch_seen;
 `ifdef ENABLE_PC_WRITE_TOHOST
     wire program_done_fetch_event = 1'b0;
 `else
-    // 带 +tohost_addr 的整核程序会在通用启动代码中正常经过该历史地址；
-    // 此时必须等待 tohost 监控器完成，不能把一次普通取指误判为性能程序的结束循环。
     wire program_done_fetch_event =
-        !riscv_dv_tohost_en && if_inst_valid &&
-        (if_inst_addr == PROGRAM_DONE_PC);
+        program_done_pc_valid && !riscv_dv_tohost_en && if_inst_valid &&
+        (if_inst_addr == program_done_pc);
 `endif
 `ifdef ENABLE_PC_WRITE_TOHOST
     wire program_done_loop = 1'b0;
 `else
     wire program_done_loop = program_done_fetch_seen ||
-                             (pc_last == PROGRAM_DONE_PC);
+                             (program_done_pc_valid && !riscv_dv_tohost_en &&
+                              (pc_last == program_done_pc));
 `endif
 
     always @(posedge clk or negedge rst_n) begin
