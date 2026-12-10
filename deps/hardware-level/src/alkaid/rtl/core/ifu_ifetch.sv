@@ -82,7 +82,45 @@ module ifu_ifetch #(
     logic [`INST_ADDR_WIDTH-3:0] pc_word_inc;
 
     assign stall_pc_actual = stall_pc_i || !axi_arready_i;
-    assign pc_word_inc     = pc_o[`INST_ADDR_WIDTH-1:2] + {{(`INST_ADDR_WIDTH-3){1'b0}}, 1'b1};
+    // 并行前缀字递增器：将 30-bit +1 压缩至 3 级 6-LUT，缩短 pc_o -> pc_r 关键路径
+    function automatic logic [`INST_ADDR_WIDTH-3:0] fast_inc_word(
+        input logic [`INST_ADDR_WIDTH-3:0] w
+    );
+        localparam int WORD_W  = `INST_ADDR_WIDTH - 2;
+        localparam int NUM_GRP = (WORD_W + 4) / 5;
+        logic [WORD_W-1:0]  w_inc;
+        logic [NUM_GRP-1:0] grp_and;
+        logic [NUM_GRP-1:0] grp_cin;
+        for (int g = 0; g < NUM_GRP; g = g + 1) begin
+            grp_and[g] = 1'b1;
+            for (int k = 0; k < 5; k = k + 1) begin
+                if ((g * 5 + k) < WORD_W) begin
+                    grp_and[g] = grp_and[g] & w[g * 5 + k];
+                end
+            end
+        end
+        grp_cin[0] = 1'b1;
+        for (int g = 1; g < NUM_GRP; g = g + 1) begin
+            grp_cin[g] = grp_cin[g - 1] & grp_and[g - 1];
+        end
+        for (int i = 0; i < WORD_W; i = i + 1) begin
+            int grp_idx;
+            int bit_in_grp;
+            logic local_and;
+            grp_idx    = i / 5;
+            bit_in_grp = i % 5;
+            local_and  = grp_cin[grp_idx];
+            for (int k = 0; k < 5; k = k + 1) begin
+                if (k < bit_in_grp) begin
+                    local_and = local_and & w[grp_idx * 5 + k];
+                end
+            end
+            w_inc[i] = w[i] ^ local_and;
+        end
+        fast_inc_word = w_inc;
+    endfunction
+
+    assign pc_word_inc     = fast_inc_word(pc_o[`INST_ADDR_WIDTH-1:2]);
 
     // 顺序步进地址与非对齐检测按是否启用 C 扩展隔离
     generate

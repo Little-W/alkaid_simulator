@@ -866,8 +866,8 @@ module enhanced_bpu #(
                     .read1_data_o   (tage_update_entry_mem)
                 );
 
-                assign tage_pred_entry[table_t] = tage_pred_forward ?
-                    tage_wr_entry_q[table_t] : tage_pred_entry_mem;
+                // 预测读端直接使用 TAGE RAM 读出值，省去 7-bit 索引比较与前递选择器以缩短关键路径
+                assign tage_pred_entry[table_t] = tage_pred_entry_mem;
                 assign tage_upd_entry[table_t] = tage_update_forward ?
                     tage_wr_entry_q[table_t] : tage_update_entry_mem;
             end
@@ -1368,14 +1368,57 @@ module enhanced_bpu #(
             // 若使用 pc_valid_i，BRU 控制会进入 query_pc_q 的更新路径
             // 本预测结果只更新 query_pc_q，不驱动 IFU 架构 PC、AXI 清理或保存到请求 FIFO 的预测字段
             // published_pred_target 已包含 RAS 为 RET 选择的返回地址，不能改为原始 BTB 目标地址
+            // 并行前缀 +4 递增器：将 30-bit 字递增压缩至 3 级 6-LUT，消除长进位链对 query_pc_q 的时序瓶颈
+            function automatic logic [`INST_ADDR_WIDTH-1:0] fast_inc_pc4(
+                input logic [`INST_ADDR_WIDTH-1:0] pc_val
+            );
+                localparam int WORD_W  = `INST_ADDR_WIDTH - 2;
+                localparam int NUM_GRP = (WORD_W + 4) / 5;
+                logic [WORD_W-1:0]  w;
+                logic [WORD_W-1:0]  w_inc;
+                logic [NUM_GRP-1:0] grp_and;
+                logic [NUM_GRP-1:0] grp_cin;
+                w = pc_val[`INST_ADDR_WIDTH-1:2];
+                // 每 5 bit 一组（匹配 6-LUT 输入宽度）计算组内全 1 传播信号
+                for (int g = 0; g < NUM_GRP; g = g + 1) begin
+                    grp_and[g] = 1'b1;
+                    for (int k = 0; k < 5; k = k + 1) begin
+                        if ((g * 5 + k) < WORD_W) begin
+                            grp_and[g] = grp_and[g] & w[g * 5 + k];
+                        end
+                    end
+                end
+                // 组间进位并行展开
+                grp_cin[0] = 1'b1;
+                for (int g = 1; g < NUM_GRP; g = g + 1) begin
+                    grp_cin[g] = grp_cin[g - 1] & grp_and[g - 1];
+                end
+                // 组内各 bit 求和
+                for (int i = 0; i < WORD_W; i = i + 1) begin
+                    int grp_idx;
+                    int bit_in_grp;
+                    logic local_and;
+                    grp_idx    = i / 5;
+                    bit_in_grp = i % 5;
+                    local_and  = grp_cin[grp_idx];
+                    for (int k = 0; k < 5; k = k + 1) begin
+                        if (k < bit_in_grp) begin
+                            local_and = local_and & w[grp_idx * 5 + k];
+                        end
+                    end
+                    w_inc[i] = w[i] ^ local_and;
+                end
+                fast_inc_pc4 = {w_inc, pc_val[1:0]};
+            endfunction
+
             assign normal_query_pred_taken = published_pred_taken;
             assign normal_query_pc_next = normal_query_pred_taken ?
-                published_pred_target : query_pc_q + `INST_ADDR_WIDTH'd4;
+                published_pred_target : fast_inc_pc4(query_pc_q);
 
             // pc_i 是 IFU 已寄存的架构取指 PC
             // 预测关闭时，BPU 不查询 pc_i 本身，而将查询地址预置为 pc_i 的顺序下一地址 PC+4
             // 该加法器不接收 BRU 的跳转地址总线
-            assign suspend_after_jump_query_pc = pc_i + `INST_ADDR_WIDTH'd4;
+            assign suspend_after_jump_query_pc = fast_inc_pc4(pc_i);
 
             // 预测关闭状态由 IFU 已寄存的一拍恢复标记和本地 stall 状态组成
             // AXI 地址通道没有 stall 时，关闭状态只持续一拍
