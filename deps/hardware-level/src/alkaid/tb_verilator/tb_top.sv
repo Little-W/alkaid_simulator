@@ -1167,32 +1167,23 @@ module tb_top (
     localparam int unsigned PC_STUCK_LIMIT = `IS_RV64 ? 1024 : 100;
 `endif
     reg [15:0] pc_stuck_cnt;
-    // 结束循环的地址由程序符号确定；取指到达该地址时锁存完成事件。
-    reg program_done_fetch_seen;
+    // 结束循环的地址由程序符号确定，并在对应跳转指令执行时确认程序完成。
 `ifdef ENABLE_PC_WRITE_TOHOST
-    wire program_done_fetch_event = 1'b0;
+    wire program_done_event = 1'b0;
 `else
-    wire program_done_fetch_event =
-        program_done_pc_valid && !riscv_dv_tohost_en && if_inst_valid &&
-        (if_inst_addr == program_done_pc);
-`endif
-`ifdef ENABLE_PC_WRITE_TOHOST
-    wire program_done_loop = 1'b0;
-`else
-    wire program_done_loop = program_done_fetch_seen ||
-                             (program_done_pc_valid && !riscv_dv_tohost_en &&
-                              (pc_last == program_done_pc));
+    wire program_done_event =
+        program_done_pc_valid && !riscv_dv_tohost_en &&
+        alkaid_soc_top_0.u_core.u_exu.u_bru.req_bjp_i &&
+        alkaid_soc_top_0.u_core.u_exu.u_bru.bjp_op_jal_i &&
+        !alkaid_soc_top_0.u_core.u_exu.u_bru.int_assert_i &&
+        (alkaid_soc_top_0.u_core.u_exu.u_bru.bp_update_pc_i == program_done_pc);
 `endif
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             pc_last      <= {`INST_ADDR_WIDTH{1'b0}};
             pc_stuck_cnt <= 16'b0;
-            program_done_fetch_seen <= 1'b0;
         end else begin
-            if (program_done_fetch_event) begin
-                program_done_fetch_seen <= 1'b1;
-            end
             // 程序计数器停滞检查需要允许耗时较长的 RV64 除法和求余指令完成。
             if (pc == pc_last) begin
                 pc_stuck_cnt <= pc_stuck_cnt + 1'b1;
@@ -1200,10 +1191,8 @@ module tb_top (
                 pc_stuck_cnt <= 16'b0;
                 pc_last      <= pc;
             end
-            if (program_done_fetch_event || program_done_fetch_seen ||
-                (pc_stuck_cnt >= PC_STUCK_LIMIT[15:0])) begin
-                if (program_done_fetch_event || program_done_fetch_seen ||
-                    program_done_loop) begin
+            if (program_done_event || (pc_stuck_cnt >= PC_STUCK_LIMIT[15:0])) begin
+                if (program_done_event) begin
                     ipc = (current_instructions > 0 && current_cycle > 0) ?
                           (current_instructions * 1.0) / current_cycle : 0.0;
                     coremark_score = (current_cycle > 0) ?
