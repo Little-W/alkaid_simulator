@@ -243,13 +243,14 @@ module clint #(
     logic clint_state_idle;
     logic clint_idle;
     logic pending_release;
+    logic int_assert_q;
 
     assign trap_pending_q   = misaligned_fetch_pending_q || other_trap_pending_q;
     assign pending_any_q    = trap_pending_q || mret_pending_q;
     assign clint_state_idle = (int_state == S_INT_IDLE);
     assign clint_idle       = clint_state_idle && !pending_any_q;
-    assign pending_release  = clint_state_idle && pending_any_q && int_env_valid;
-    assign int_assert_o     = clint_state_idle && pending_any_q;
+    assign pending_release  = int_assert_q && int_env_valid;
+    assign int_assert_o     = int_assert_q;
 
     // ------------------------------------------------------------------------
     // 3. 上下文与待处理状态寄存
@@ -288,6 +289,19 @@ module clint #(
             mret_pending_q <= sys_op_mret_i;
         end else if (pending_release) begin
             mret_pending_q <= 1'b0;
+        end
+    end
+
+    // 寄存 int_assert_o（与 clint_state_idle && pending_any_q 周期级严格等价），
+    // 消除高扇出中断冲刷信号发射端 2 级 LUT 延迟，缓解 CLINT->Core->BPU 关键路径
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            int_assert_q <= 1'b0;
+        end else if (clint_idle) begin
+            int_assert_q <= misaligned_fetch_valid || other_exception_valid ||
+                            int_valid || sys_op_mret_i;
+        end else if (pending_release) begin
+            int_assert_q <= 1'b0;
         end
     end
 
