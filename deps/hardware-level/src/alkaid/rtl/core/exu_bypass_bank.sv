@@ -116,20 +116,24 @@ module exu_bypass_bank #(
     assign lsu_bypass_data_o = lsu_bank0;
 
     // ========================================================================
-    // 2. 共享预选数据通路（ALU Bank 选通与 LSU/ALU 预选复用）
+    // 2. 共享两级 6-LUT 预选数据通路（将原始操作数折叠进第一级 LUT5）
+    //    bypass_src 编码：00=NONE（原操作数）, 01=ALU, 10=LSU, 11=MUL
     // ========================================================================
-    logic [`REG_DATA_WIDTH-1:0] alu_data_op1;
-    logic [`REG_DATA_WIDTH-1:0] alu_data_op2;
-    logic [`REG_DATA_WIDTH-1:0] lsu_or_alu_op1;
-    logic [`REG_DATA_WIDTH-1:0] lsu_or_alu_op2;
+    logic [`REG_DATA_WIDTH-1:0] none_or_alu_op1;
+    logic [`REG_DATA_WIDTH-1:0] none_or_alu_op2;
+    logic [`REG_DATA_WIDTH-1:0] lsu_or_mul_op1;
+    logic [`REG_DATA_WIDTH-1:0] lsu_or_mul_op2;
 
-    assign alu_data_op1   = bypass_bank_op1_i ? alu_bank1 : alu_bank0;
-    assign alu_data_op2   = bypass_bank_op2_i ? alu_bank1 : alu_bank0;
-    assign lsu_or_alu_op1 = bypass_src_op1_i[1] ? lsu_bank0 : alu_data_op1;
-    assign lsu_or_alu_op2 = bypass_src_op2_i[1] ? lsu_bank0 : alu_data_op2;
+    // 第一级并行：5 输入单级 LUT5 完成 NONE/ALU0/ALU1 选择，LUT3 完成 LSU/MUL 选择
+    assign none_or_alu_op1 = bypass_src_op1_i[0] ?
+        (bypass_bank_op1_i ? alu_bank1 : alu_bank0) : branch_raw_op1_i;
+    assign none_or_alu_op2 = bypass_src_op2_i[0] ?
+        (bypass_bank_op2_i ? alu_bank1 : alu_bank0) : branch_raw_op2_i;
+    assign lsu_or_mul_op1  = bypass_src_op1_i[0] ? mul_bank0 : lsu_bank0;
+    assign lsu_or_mul_op2  = bypass_src_op2_i[0] ? mul_bank0 : lsu_bank0;
 
     // ========================================================================
-    // 3. 本地条件分支快速比较器（复用 lsu_or_alu_op1/2，消除重复选择器）
+    // 3. 本地条件分支快速比较器（复用 none_or_alu_op1/2，2 级 LUT 完成前递选择）
     // ========================================================================
     generate
         if (ENABLE_LOCAL_BRANCH_COMPARE) begin : gen_local_branch_compare
@@ -141,9 +145,9 @@ module exu_bypass_bank #(
             logic                       branch_compare_lt_unsigned;
 
             assign branch_compare_op1 =
-                (|bypass_src_op1_i) ? lsu_or_alu_op1 : branch_raw_op1_i;
+                bypass_src_op1_i[1] ? lsu_bank0 : none_or_alu_op1;
             assign branch_compare_op2 =
-                (|bypass_src_op2_i) ? lsu_or_alu_op2 : branch_raw_op2_i;
+                bypass_src_op2_i[1] ? lsu_bank0 : none_or_alu_op2;
 
             if (`REG_DATA_WIDTH == 32) begin : gen_balanced_branch_compare_rv32
                 // RV32：4 字节并行比较 + 两级平衡归约，避免 32 位串行进位链
@@ -218,24 +222,10 @@ module exu_bypass_bank #(
     endgenerate
 
     // ========================================================================
-    // 4. 操作数 1/2 最终旁路数据选择
+    // 4. 操作数 1/2 最终旁路数据选择（第二级 LUT3，已含 NONE 原操作数）
+    //    保留 USE_ASSOC_BYPASS_SELECT 参数兼容外部例化
     // ========================================================================
-    generate
-        if (USE_ASSOC_BYPASS_SELECT) begin : gen_assoc_bypass_select
-            // 结合型 2 级选择树，复用 lsu_or_alu_op1/2 降低非对齐配置路径拥塞
-            logic [`REG_DATA_WIDTH-1:0] src1_op1_data;
-            logic [`REG_DATA_WIDTH-1:0] src1_op2_data;
-
-            assign src1_op1_data     = bypass_src_op1_i[1] ? mul_bank0 : alu_data_op1;
-            assign src1_op2_data     = bypass_src_op2_i[1] ? mul_bank0 : alu_data_op2;
-            assign bypass_data_op1_o = bypass_src_op1_i[0] ? src1_op1_data : lsu_or_alu_op1;
-            assign bypass_data_op2_o = bypass_src_op2_i[0] ? src1_op2_data : lsu_or_alu_op2;
-        end else begin : gen_legacy_bypass_select
-            assign bypass_data_op1_o = bypass_src_op1_i[1] ?
-                (bypass_src_op1_i[0] ? mul_bank0 : lsu_bank0) : alu_data_op1;
-            assign bypass_data_op2_o = bypass_src_op2_i[1] ?
-                (bypass_src_op2_i[0] ? mul_bank0 : lsu_bank0) : alu_data_op2;
-        end
-    endgenerate
+    assign bypass_data_op1_o = bypass_src_op1_i[1] ? lsu_or_mul_op1 : none_or_alu_op1;
+    assign bypass_data_op2_o = bypass_src_op2_i[1] ? lsu_or_mul_op2 : none_or_alu_op2;
 
 endmodule

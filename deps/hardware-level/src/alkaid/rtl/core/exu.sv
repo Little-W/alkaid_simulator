@@ -448,10 +448,6 @@ module exu #(
     // req_alu_exec 只限定结果接收动作
     // 接收端还会用 alu_reg_we_o 或 agu_forward_valid_o 检查结果是否有效
     // 因此无效指令可能产生无关的 ALU 数据，但不会写入架构状态，也不会让较晚的 dispatch 有效位进入宽数据控制路径
-    logic alu_pass_op1;
-    assign alu_pass_op1 = bypass_op1_used;
-    logic alu_pass_op2;
-    assign alu_pass_op2 = bypass_op2_used;
     logic bjp_pass_op1;
     assign bjp_pass_op1 = 1'b0;
     logic mul_pass_op1;
@@ -782,14 +778,16 @@ module exu #(
         .rst_n                  (rst_n),
         .req_alu_i              (req_alu_exec),
         .hazard_stall_i         (hazard_stall_i),         // 来自 HDU 的冒险 stall 信号
-        .alu_op1_i              (alu_op1_i),
-        .alu_op2_i              (alu_op2_i),
+        // bypass_data_op1/2 已在 exu_bypass_bank 中以两级 LUT 折叠原始操作数，
+        // 直接送入 ALU 可消除 exu_alu 内部第三级旁路选择器的组合级数
+        .alu_op1_i              (bypass_data_op1),
+        .alu_op2_i              (bypass_data_op2),
         .alu_op_info_i          (alu_op_info_i),
         .alu_result_sel_i       (alu_result_sel_i),
         .alu_rd_i               (reg_waddr_i),
         .commit_id_i            (commit_id_i),
-        .alu_pass_op1_i         (alu_pass_op1),
-        .alu_pass_op2_i         (alu_pass_op2),
+        .alu_pass_op1_i         (1'b0),
+        .alu_pass_op2_i         (1'b0),
         .alu_result_bypass_op1_i(bypass_data_op1),
         .alu_result_bypass_op2_i(bypass_data_op2),
         .wb_ready_i             (alu_wb_ready_i),
