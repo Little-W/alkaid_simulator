@@ -40,21 +40,21 @@ module axi_lite_rw_cache_tag_valid_ram #(
     parameter int INDEX_WIDTH     = $clog2(SET_COUNT),                      // 组索引位宽
     parameter int WAY_INDEX_WIDTH = (CACHE_WAYS > 1) ? $clog2(CACHE_WAYS) : 1 // 路编号位宽
 ) (
-    input  logic                             clk,                  // 系统时钟
-    input  logic                             read_enable_i,        // 读请求探测使能
-    input  logic [INDEX_WIDTH-1:0]           read_bram_index_i,    // 读请求组索引
+    input  wire                              clk,                  // 系统时钟
+    input  wire                              read_enable_i,        // 读请求探测使能
+    input  wire  [INDEX_WIDTH-1:0]           read_bram_index_i,    // 读请求组索引
     output logic [CACHE_WAYS*TAG_WIDTH-1:0]  read_bram_tags_o,     // 读请求各路标签输出
     output logic [CACHE_WAYS-1:0]            read_bram_valids_o,   // 读请求各路有效位输出
-    input  logic                             write_probe_enable_i, // 写探测使能
-    input  logic [INDEX_WIDTH-1:0]           write_probe_index_i,  // 写探测组索引
+    input  wire                              write_probe_enable_i, // 写探测使能
+    input  wire  [INDEX_WIDTH-1:0]           write_probe_index_i,  // 写探测组索引
     output logic [CACHE_WAYS*TAG_WIDTH-1:0]  write_probe_tags_o,   // 写探测各路标签输出
     output logic [CACHE_WAYS-1:0]            write_probe_valids_o, // 写探测各路有效位输出
-    input  logic                             clear_enable_i,       // 失效扫描逐组清零使能（优先于写）
-    input  logic [INDEX_WIDTH-1:0]           clear_index_i,        // 失效扫描清零组索引
-    input  logic                             write_enable_i,       // 读填充/写提交标签写使能
-    input  logic [INDEX_WIDTH-1:0]           write_index_i,        // 标签写组索引
-    input  logic [TAG_WIDTH-1:0]             write_tag_i,          // 写入标签值
-    input  logic [WAY_INDEX_WIDTH-1:0]       write_way_i           // 写入目标路编号
+    input  wire                              clear_enable_i,       // 失效扫描逐组清零使能（优先于写）
+    input  wire  [INDEX_WIDTH-1:0]           clear_index_i,        // 失效扫描清零组索引
+    input  wire                              write_enable_i,       // 读填充/写提交标签写使能
+    input  wire  [INDEX_WIDTH-1:0]           write_index_i,        // 标签写组索引
+    input  wire  [TAG_WIDTH-1:0]             write_tag_i,          // 写入标签值
+    input  wire  [WAY_INDEX_WIDTH-1:0]       write_way_i           // 写入目标路编号
 );
     // 存储项位宽：最高位为有效位 valid，低 TAG_WIDTH 位为标签 tag
     localparam int ENTRY_WIDTH = TAG_WIDTH + 1;
