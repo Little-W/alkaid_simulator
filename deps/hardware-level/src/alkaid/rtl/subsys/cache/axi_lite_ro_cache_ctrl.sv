@@ -48,36 +48,36 @@ module axi_lite_ro_cache_ctrl #(
     parameter int CACHE_ADDR_WIDTH                         = 18,  // 可缓存地址窗口有效位宽
     parameter logic [C_AXI_ADDR_WIDTH-1:0] CACHE_BASE_ADDR = '0   // 可缓存地址区间基地址
 ) (
-    input  logic clk,          // 系统时钟
-    input  logic rst_n,        // 低有效异步复位
-    input  logic invalidate_i, // 全表失效脉冲（例如 M1 写入 IMEM/ITCM 时拉高）
+    input  wire  clk,          // 系统时钟
+    input  wire  rst_n,        // 低有效异步复位
+    input  wire  invalidate_i, // 全表失效脉冲（例如 M1 写入 IMEM/ITCM 时拉高）
 
     // 上游从端 AXI-Lite 读通道（连接 IFU / 主设备）
-    input  logic [C_AXI_ADDR_WIDTH-1:0] S_AXI_ARADDR,  // 上游读地址
-    input  logic [2:0]                  S_AXI_ARPROT,  // 上游读保护属性
-    input  logic                        S_AXI_ARVALID, // 上游读地址有效
+    input  wire  [C_AXI_ADDR_WIDTH-1:0] S_AXI_ARADDR,  // 上游读地址
+    input  wire  [2:0]                  S_AXI_ARPROT,  // 上游读保护属性
+    input  wire                         S_AXI_ARVALID, // 上游读地址有效
     output logic                        S_AXI_ARREADY, // 上游读地址就绪
     output logic [C_AXI_DATA_WIDTH-1:0] S_AXI_RDATA,   // 上游读返回数据
     output logic [1:0]                  S_AXI_RRESP,   // 上游读返回响应码
     output logic                        S_AXI_RVALID,  // 上游读返回有效
-    input  logic                        S_AXI_RREADY,  // 上游读返回就绪
+    input  wire                         S_AXI_RREADY,  // 上游读返回就绪
 
     // 下游主端 AXI-Lite 读通道（连接互连 / IMEM）
     output logic [C_AXI_ADDR_WIDTH-1:0] M_AXI_ARADDR,  // 下游未命中/旁路读地址
     output logic [2:0]                  M_AXI_ARPROT,  // 下游读保护属性
     output logic                        M_AXI_ARVALID, // 下游读地址有效
-    input  logic                        M_AXI_ARREADY, // 下游读地址就绪
-    input  logic [C_AXI_DATA_WIDTH-1:0] M_AXI_RDATA,   // 下游读返回数据
-    input  logic [1:0]                  M_AXI_RRESP,   // 下游读返回响应码
-    input  logic                        M_AXI_RVALID,  // 下游读返回有效
+    input  wire                         M_AXI_ARREADY, // 下游读地址就绪
+    input  wire  [C_AXI_DATA_WIDTH-1:0] M_AXI_RDATA,   // 下游读返回数据
+    input  wire  [1:0]                  M_AXI_RRESP,   // 下游读返回响应码
+    input  wire                         M_AXI_RVALID,  // 下游读返回有效
     output logic                        M_AXI_RREADY,  // 下游读返回就绪
 
     // 外部数据 BRAM 与标签 LUTRAM 控制接口
     output logic cache_read_enable_o, // 读阵列使能（常开以缩短关键路径）
     output logic [$clog2(CACHE_ENTRIES/CACHE_WAYS)-1:0] cache_read_index_o, // 读阵列组索引
-    input  logic [CACHE_WAYS*C_AXI_DATA_WIDTH-1:0] cache_read_data_i, // 各路数据 BRAM 同步读出值
-    input  logic [CACHE_WAYS*(CACHE_ADDR_WIDTH-$clog2(C_AXI_DATA_WIDTH/8)-$clog2(CACHE_ENTRIES/CACHE_WAYS))-1:0] cache_read_tags_i, // 各路标签组合读出值
-    input  logic [CACHE_WAYS-1:0] cache_read_valids_i, // 各路有效位组合读出值
+    input  wire  [CACHE_WAYS*C_AXI_DATA_WIDTH-1:0] cache_read_data_i, // 各路数据 BRAM 同步读出值
+    input  wire  [CACHE_WAYS*(CACHE_ADDR_WIDTH-$clog2(C_AXI_DATA_WIDTH/8)-$clog2(CACHE_ENTRIES/CACHE_WAYS))-1:0] cache_read_tags_i, // 各路标签组合读出值
+    input  wire  [CACHE_WAYS-1:0] cache_read_valids_i, // 各路有效位组合读出值
     output logic tag_clear_enable_o, // 失效逐组清零使能
     output logic [$clog2(CACHE_ENTRIES/CACHE_WAYS)-1:0] tag_clear_index_o, // 失效清零组索引
     output logic cache_fill_enable_o, // 读未命中回填写使能（同时写 Tag 与 Data）

@@ -44,29 +44,29 @@ module axi_lite_cache_outstanding_fifo #(
     parameter int WAY_INDEX_WIDTH      = 1,  // 填充路编号位宽
     parameter int RESPONSE_INDEX_WIDTH = 1   // 顺序响应 FIFO 槽位编号位宽
 ) (
-    input  logic                            clk,                      // 系统时钟
-    input  logic                            rst_n,                    // 低有效异步复位
-    input  logic                            invalidate_i,             // 缓存失效脉冲（标记所有在途项不可回填）
+    input  wire                             clk,                      // 系统时钟
+    input  wire                             rst_n,                    // 低有效异步复位
+    input  wire                             invalidate_i,             // 缓存失效脉冲（标记所有在途项不可回填）
 
     // 未命中请求入队接口
-    input  logic                            enqueue_valid_i,          // 入队请求有效
+    input  wire                             enqueue_valid_i,          // 入队请求有效
     output logic                            enqueue_ready_o,          // 队列可接收新请求（非满或同拍弹出）
-    input  logic [AR_WIDTH-1:0]             enqueue_ar_i,             // 入队 {ARADDR, ARPROT}
-    input  logic                            enqueue_cacheable_i,      // 入队请求是否允许回填缓存
-    input  logic [INDEX_WIDTH-1:0]          enqueue_index_i,          // 入队请求的组索引
-    input  logic [TAG_WIDTH-1:0]            enqueue_tag_i,            // 入队请求的标签
-    input  logic [WAY_INDEX_WIDTH-1:0]      enqueue_way_i,            // 预选填充目标路编号
-    input  logic [RESPONSE_INDEX_WIDTH-1:0] enqueue_response_index_i, // 预留的响应 FIFO 槽位编号
+    input  wire  [AR_WIDTH-1:0]             enqueue_ar_i,             // 入队 {ARADDR, ARPROT}
+    input  wire                             enqueue_cacheable_i,      // 入队请求是否允许回填缓存
+    input  wire  [INDEX_WIDTH-1:0]          enqueue_index_i,          // 入队请求的组索引
+    input  wire  [TAG_WIDTH-1:0]            enqueue_tag_i,            // 入队请求的标签
+    input  wire  [WAY_INDEX_WIDTH-1:0]      enqueue_way_i,            // 预选填充目标路编号
+    input  wire  [RESPONSE_INDEX_WIDTH-1:0] enqueue_response_index_i, // 预留的响应 FIFO 槽位编号
 
     // 下游 AR 发射接口
     output logic                            empty_o,                  // 队列空标志（无任何未完成未命中）
     output logic [AR_WIDTH-1:0]             issue_ar_o,               // 待发往下游的 {ARADDR, ARPROT}
     output logic                            issue_valid_o,            // 下游 AR 发射有效
-    input  logic                            issue_ready_i,            // 下游 AR 就绪（M_AXI_ARREADY）
+    input  wire                             issue_ready_i,            // 下游 AR 就绪（M_AXI_ARREADY）
 
     // 下游 R 返回配对与弹出接口
     output logic                            response_valid_o,         // 存在已发出且等待返回的队首项
-    input  logic                            response_pop_i,           // 下游 R 完成握手，弹出队首项
+    input  wire                             response_pop_i,           // 下游 R 完成握手，弹出队首项
     output logic [AR_WIDTH-1:0]             response_ar_o,            // 队首项的 {ARADDR, ARPROT}
     output logic                            response_cacheable_o,     // 队首项是否允许回填
     output logic [INDEX_WIDTH-1:0]          response_index_o,         // 队首项组索引
@@ -271,26 +271,26 @@ module axi_lite_cache_response_fifo #(
     parameter int DATA_WIDTH  = 32,                                // 读数据位宽（32 或 64 位）
     parameter int INDEX_WIDTH = (DEPTH > 1) ? $clog2(DEPTH) : 1    // 槽位编号位宽
 ) (
-    input  logic                   clk,                // 系统时钟
-    input  logic                   rst_n,              // 低有效异步复位
+    input  wire                    clk,                // 系统时钟
+    input  wire                    rst_n,              // 低有效异步复位
 
     // 槽位预留接口（上游 AR 接受时调用）
-    input  logic                   allocate_valid_i,   // 预留请求有效
+    input  wire                    allocate_valid_i,   // 预留请求有效
     output logic                   allocate_ready_o,   // 队列可预留（非满或同拍弹出）
     output logic [INDEX_WIDTH-1:0] allocate_index_o,   // 分配得到的槽位编号
     output logic                   allocate_is_head_o, // 本次分配的槽位是否立即成为队首
 
     // 命中结果写入端口（与未命中写入端口互斥，由控制器仲裁）
-    input  logic                   hit_write_valid_i,  // 命中写入有效
-    input  logic [INDEX_WIDTH-1:0] hit_write_index_i,  // 命中目标槽位编号
-    input  logic [DATA_WIDTH-1:0]  hit_write_data_i,   // 命中读数据
-    input  logic [1:0]             hit_write_resp_i,   // 命中响应码（通常为 OKAY=2'b00）
+    input  wire                    hit_write_valid_i,  // 命中写入有效
+    input  wire  [INDEX_WIDTH-1:0] hit_write_index_i,  // 命中目标槽位编号
+    input  wire  [DATA_WIDTH-1:0]  hit_write_data_i,   // 命中读数据
+    input  wire  [1:0]             hit_write_resp_i,   // 命中响应码（通常为 OKAY=2'b00）
 
     // 未命中结果写入端口
-    input  logic                   miss_write_valid_i, // 未命中写入有效
-    input  logic [INDEX_WIDTH-1:0] miss_write_index_i, // 未命中目标槽位编号
-    input  logic [DATA_WIDTH-1:0]  miss_write_data_i,  // 下游返回的读数据
-    input  logic [1:0]             miss_write_resp_i,  // 下游返回的 RRESP
+    input  wire                    miss_write_valid_i, // 未命中写入有效
+    input  wire  [INDEX_WIDTH-1:0] miss_write_index_i, // 未命中目标槽位编号
+    input  wire  [DATA_WIDTH-1:0]  miss_write_data_i,  // 下游返回的读数据
+    input  wire  [1:0]             miss_write_resp_i,  // 下游返回的 RRESP
 
     // 队首顺序交付与弹出接口
     output logic                   head_valid_o,       // 队首槽位已分配且数据已就绪
@@ -298,7 +298,7 @@ module axi_lite_cache_response_fifo #(
     output logic [INDEX_WIDTH-1:0] head_index_o,       // 当前队首槽位编号
     output logic [DATA_WIDTH-1:0]  head_data_o,        // 当前队首读数据
     output logic [1:0]             head_resp_o,        // 当前队首响应码
-    input  logic                   head_pop_i          // 上游 R 通道完成握手，弹出队首
+    input  wire                    head_pop_i          // 上游 R 通道完成握手，弹出队首
 );
     localparam int COUNT_WIDTH = $clog2(DEPTH + 1);
     localparam int ENTRY_WIDTH = DATA_WIDTH + 2;

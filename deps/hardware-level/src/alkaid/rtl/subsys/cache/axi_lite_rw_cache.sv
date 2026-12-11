@@ -42,50 +42,50 @@ module axi_lite_rw_cache #(
     parameter int CACHE_ADDR_WIDTH                         = 18,   // 可缓存地址窗口位宽
     parameter logic [C_AXI_ADDR_WIDTH-1:0] CACHE_BASE_ADDR = '0    // 可缓存地址基址
 ) (
-    input  logic                            clk,          // 系统时钟
-    input  logic                            rst_n,        // 低有效异步复位
-    input  logic                            invalidate_i, // 全表失效脉冲
+    input  wire                             clk,          // 系统时钟
+    input  wire                             rst_n,        // 低有效异步复位
+    input  wire                             invalidate_i, // 全表失效脉冲
 
     // 上游从端 AXI-Lite 读写通道
-    input  logic [C_AXI_ADDR_WIDTH-1:0]     S_AXI_AWADDR,  // 上游写地址
-    input  logic [2:0]                      S_AXI_AWPROT,  // 上游写保护属性
-    input  logic                            S_AXI_AWVALID, // 上游写地址有效
+    input  wire  [C_AXI_ADDR_WIDTH-1:0]     S_AXI_AWADDR,  // 上游写地址
+    input  wire  [2:0]                      S_AXI_AWPROT,  // 上游写保护属性
+    input  wire                             S_AXI_AWVALID, // 上游写地址有效
     output logic                            S_AXI_AWREADY, // 上游写地址就绪
-    input  logic [C_AXI_DATA_WIDTH-1:0]     S_AXI_WDATA,   // 上游写数据
-    input  logic [(C_AXI_DATA_WIDTH/8)-1:0] S_AXI_WSTRB,   // 上游字节写使能
-    input  logic                            S_AXI_WVALID,  // 上游写数据有效
+    input  wire  [C_AXI_DATA_WIDTH-1:0]     S_AXI_WDATA,   // 上游写数据
+    input  wire  [(C_AXI_DATA_WIDTH/8)-1:0] S_AXI_WSTRB,   // 上游字节写使能
+    input  wire                             S_AXI_WVALID,  // 上游写数据有效
     output logic                            S_AXI_WREADY,  // 上游写数据就绪
     output logic [1:0]                      S_AXI_BRESP,   // 上游写响应码
     output logic                            S_AXI_BVALID,  // 上游写响应有效
-    input  logic                            S_AXI_BREADY,  // 上游写响应就绪
-    input  logic [C_AXI_ADDR_WIDTH-1:0]     S_AXI_ARADDR,  // 上游读地址
-    input  logic [2:0]                      S_AXI_ARPROT,  // 上游读保护属性
-    input  logic                            S_AXI_ARVALID, // 上游读地址有效
+    input  wire                             S_AXI_BREADY,  // 上游写响应就绪
+    input  wire  [C_AXI_ADDR_WIDTH-1:0]     S_AXI_ARADDR,  // 上游读地址
+    input  wire  [2:0]                      S_AXI_ARPROT,  // 上游读保护属性
+    input  wire                             S_AXI_ARVALID, // 上游读地址有效
     output logic                            S_AXI_ARREADY, // 上游读地址就绪
     output logic [C_AXI_DATA_WIDTH-1:0]     S_AXI_RDATA,   // 上游读数据
     output logic [1:0]                      S_AXI_RRESP,   // 上游读响应码
     output logic                            S_AXI_RVALID,  // 上游读响应有效
-    input  logic                            S_AXI_RREADY,  // 上游读响应就绪
+    input  wire                             S_AXI_RREADY,  // 上游读响应就绪
 
     // 下游主端 AXI-Lite 读写通道
     output logic [C_AXI_ADDR_WIDTH-1:0]     M_AXI_AWADDR,  // 下游写地址
     output logic [2:0]                      M_AXI_AWPROT,  // 下游写保护属性
     output logic                            M_AXI_AWVALID, // 下游写地址有效
-    input  logic                            M_AXI_AWREADY, // 下游写地址就绪
+    input  wire                             M_AXI_AWREADY, // 下游写地址就绪
     output logic [C_AXI_DATA_WIDTH-1:0]     M_AXI_WDATA,   // 下游写数据
     output logic [(C_AXI_DATA_WIDTH/8)-1:0] M_AXI_WSTRB,   // 下游字节写使能
     output logic                            M_AXI_WVALID,  // 下游写数据有效
-    input  logic                            M_AXI_WREADY,  // 下游写数据就绪
-    input  logic [1:0]                      M_AXI_BRESP,   // 下游写响应码
-    input  logic                            M_AXI_BVALID,  // 下游写响应有效
+    input  wire                             M_AXI_WREADY,  // 下游写数据就绪
+    input  wire  [1:0]                      M_AXI_BRESP,   // 下游写响应码
+    input  wire                             M_AXI_BVALID,  // 下游写响应有效
     output logic                            M_AXI_BREADY,  // 下游写响应就绪
     output logic [C_AXI_ADDR_WIDTH-1:0]     M_AXI_ARADDR,  // 下游读地址
     output logic [2:0]                      M_AXI_ARPROT,  // 下游读保护属性
     output logic                            M_AXI_ARVALID, // 下游读地址有效
-    input  logic                            M_AXI_ARREADY, // 下游读地址就绪
-    input  logic [C_AXI_DATA_WIDTH-1:0]     M_AXI_RDATA,   // 下游读数据
-    input  logic [1:0]                      M_AXI_RRESP,   // 下游读响应码
-    input  logic                            M_AXI_RVALID,  // 下游读响应有效
+    input  wire                             M_AXI_ARREADY, // 下游读地址就绪
+    input  wire  [C_AXI_DATA_WIDTH-1:0]     M_AXI_RDATA,   // 下游读数据
+    input  wire  [1:0]                      M_AXI_RRESP,   // 下游读响应码
+    input  wire                             M_AXI_RVALID,  // 下游读响应有效
     output logic                            M_AXI_RREADY   // 下游读响应就绪
 );
     localparam int BYTE_BITS       = $clog2(C_AXI_DATA_WIDTH / 8);

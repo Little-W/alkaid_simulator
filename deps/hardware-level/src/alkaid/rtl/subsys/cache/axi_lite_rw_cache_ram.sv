@@ -41,15 +41,15 @@ module axi_lite_rw_cache_ram #(
     parameter int INDEX_WIDTH      = $clog2(SET_COUNT),                      // 组索引位宽
     parameter int WAY_INDEX_WIDTH  = (CACHE_WAYS > 1) ? $clog2(CACHE_WAYS) : 1 // 路编号位宽
 ) (
-    input  logic                                    clk,            // 系统时钟
-    input  logic                                    read_enable_i,  // 同步读使能（高有效）
-    input  logic [INDEX_WIDTH-1:0]                  read_index_i,   // 读组索引
+    input  wire                                     clk,            // 系统时钟
+    input  wire                                     read_enable_i,  // 同步读使能（高有效）
+    input  wire  [INDEX_WIDTH-1:0]                  read_index_i,   // 读组索引
     output logic [CACHE_WAYS*C_AXI_DATA_WIDTH-1:0]  read_data_o,    // 各路并行同步读出数据拼接向量
-    input  logic                                    write_enable_i, // 写使能（读填充或写通提交）
-    input  logic [INDEX_WIDTH-1:0]                  write_index_i,  // 写组索引
-    input  logic [WAY_INDEX_WIDTH-1:0]              write_way_i,    // 写目标路编号
-    input  logic [C_AXI_DATA_WIDTH-1:0]             write_data_i,   // 写数据字
-    input  logic [(C_AXI_DATA_WIDTH/8)-1:0]         write_strb_i    // 字节写使能掩码（每比特对应 1 字节）
+    input  wire                                     write_enable_i, // 写使能（读填充或写通提交）
+    input  wire  [INDEX_WIDTH-1:0]                  write_index_i,  // 写组索引
+    input  wire  [WAY_INDEX_WIDTH-1:0]              write_way_i,    // 写目标路编号
+    input  wire  [C_AXI_DATA_WIDTH-1:0]             write_data_i,   // 写数据字
+    input  wire  [(C_AXI_DATA_WIDTH/8)-1:0]         write_strb_i    // 字节写使能掩码（每比特对应 1 字节）
 );
     localparam int BYTE_LANES = C_AXI_DATA_WIDTH / 8;
 

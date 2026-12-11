@@ -51,49 +51,49 @@ module axi_lite_cache #(
     parameter logic [C_AXI_ADDR_WIDTH-1:0] CACHE_BASE_ADDR = '0    // 可缓存地址区间基地址
 ) (
     /* verilator lint_off UNUSEDSIGNAL */
-    input  logic                            clk,          // 系统时钟（ENABLE_CACHE=0 时未使用）
-    input  logic                            rst_n,        // 低有效异步复位（ENABLE_CACHE=0 时未使用）
-    input  logic                            invalidate_i, // 全表失效脉冲（阻止在途未命中回填）
+    input  wire                             clk,          // 系统时钟（ENABLE_CACHE=0 时未使用）
+    input  wire                             rst_n,        // 低有效异步复位（ENABLE_CACHE=0 时未使用）
+    input  wire                             invalidate_i, // 全表失效脉冲（阻止在途未命中回填）
     /* verilator lint_on UNUSEDSIGNAL */
 
     // 上游从端 AXI4 通道（连接 CPU IFU/LSU 主设备）
-    input  logic [C_AXI_ID_WIDTH-1:0]       S_AXI_AWID,    // 上游写事务 ID
-    input  logic [C_AXI_ADDR_WIDTH-1:0]     S_AXI_AWADDR,  // 上游写地址
-    input  logic [7:0]                      S_AXI_AWLEN,   // 上游写突发长度
-    input  logic [2:0]                      S_AXI_AWSIZE,  // 上游写突发宽度
-    input  logic [1:0]                      S_AXI_AWBURST, // 上游写突发类型
-    input  logic                            S_AXI_AWLOCK,  // 上游写原子锁标志
-    input  logic [3:0]                      S_AXI_AWCACHE, // 上游写缓存属性
-    input  logic [2:0]                      S_AXI_AWPROT,  // 上游写保护属性
-    input  logic [3:0]                      S_AXI_AWQOS,   // 上游写 QoS
-    input  logic                            S_AXI_AWVALID, // 上游写地址有效
+    input  wire  [C_AXI_ID_WIDTH-1:0]       S_AXI_AWID,    // 上游写事务 ID
+    input  wire  [C_AXI_ADDR_WIDTH-1:0]     S_AXI_AWADDR,  // 上游写地址
+    input  wire  [7:0]                      S_AXI_AWLEN,   // 上游写突发长度
+    input  wire  [2:0]                      S_AXI_AWSIZE,  // 上游写突发宽度
+    input  wire  [1:0]                      S_AXI_AWBURST, // 上游写突发类型
+    input  wire                             S_AXI_AWLOCK,  // 上游写原子锁标志
+    input  wire  [3:0]                      S_AXI_AWCACHE, // 上游写缓存属性
+    input  wire  [2:0]                      S_AXI_AWPROT,  // 上游写保护属性
+    input  wire  [3:0]                      S_AXI_AWQOS,   // 上游写 QoS
+    input  wire                             S_AXI_AWVALID, // 上游写地址有效
     output logic                            S_AXI_AWREADY, // 上游写地址就绪
-    input  logic [C_AXI_DATA_WIDTH-1:0]     S_AXI_WDATA,   // 上游写数据
-    input  logic [(C_AXI_DATA_WIDTH/8)-1:0] S_AXI_WSTRB,   // 上游写字节使能
-    input  logic                            S_AXI_WLAST,   // 上游写末拍标志
-    input  logic                            S_AXI_WVALID,  // 上游写数据有效
+    input  wire  [C_AXI_DATA_WIDTH-1:0]     S_AXI_WDATA,   // 上游写数据
+    input  wire  [(C_AXI_DATA_WIDTH/8)-1:0] S_AXI_WSTRB,   // 上游写字节使能
+    input  wire                             S_AXI_WLAST,   // 上游写末拍标志
+    input  wire                             S_AXI_WVALID,  // 上游写数据有效
     output logic                            S_AXI_WREADY,  // 上游写数据就绪
     output logic [C_AXI_ID_WIDTH-1:0]       S_AXI_BID,     // 上游写响应 ID
     output logic [1:0]                      S_AXI_BRESP,   // 上游写响应码
     output logic                            S_AXI_BVALID,  // 上游写响应有效
-    input  logic                            S_AXI_BREADY,  // 上游写响应就绪
-    input  logic [C_AXI_ID_WIDTH-1:0]       S_AXI_ARID,    // 上游读事务 ID
-    input  logic [C_AXI_ADDR_WIDTH-1:0]     S_AXI_ARADDR,  // 上游读地址
-    input  logic [7:0]                      S_AXI_ARLEN,   // 上游读突发长度
-    input  logic [2:0]                      S_AXI_ARSIZE,  // 上游读突发宽度
-    input  logic [1:0]                      S_AXI_ARBURST, // 上游读突发类型
-    input  logic                            S_AXI_ARLOCK,  // 上游读原子锁标志
-    input  logic [3:0]                      S_AXI_ARCACHE, // 上游读缓存属性
-    input  logic [2:0]                      S_AXI_ARPROT,  // 上游读保护属性
-    input  logic [3:0]                      S_AXI_ARQOS,   // 上游读 QoS
-    input  logic                            S_AXI_ARVALID, // 上游读地址有效
+    input  wire                             S_AXI_BREADY,  // 上游写响应就绪
+    input  wire  [C_AXI_ID_WIDTH-1:0]       S_AXI_ARID,    // 上游读事务 ID
+    input  wire  [C_AXI_ADDR_WIDTH-1:0]     S_AXI_ARADDR,  // 上游读地址
+    input  wire  [7:0]                      S_AXI_ARLEN,   // 上游读突发长度
+    input  wire  [2:0]                      S_AXI_ARSIZE,  // 上游读突发宽度
+    input  wire  [1:0]                      S_AXI_ARBURST, // 上游读突发类型
+    input  wire                             S_AXI_ARLOCK,  // 上游读原子锁标志
+    input  wire  [3:0]                      S_AXI_ARCACHE, // 上游读缓存属性
+    input  wire  [2:0]                      S_AXI_ARPROT,  // 上游读保护属性
+    input  wire  [3:0]                      S_AXI_ARQOS,   // 上游读 QoS
+    input  wire                             S_AXI_ARVALID, // 上游读地址有效
     output logic                            S_AXI_ARREADY, // 上游读地址就绪
     output logic [C_AXI_ID_WIDTH-1:0]       S_AXI_RID,     // 上游读响应 ID
     output logic [C_AXI_DATA_WIDTH-1:0]     S_AXI_RDATA,   // 上游读数据
     output logic [1:0]                      S_AXI_RRESP,   // 上游读响应码
     output logic                            S_AXI_RLAST,   // 上游读末拍标志
     output logic                            S_AXI_RVALID,  // 上游读响应有效
-    input  logic                            S_AXI_RREADY,  // 上游读响应就绪
+    input  wire                             S_AXI_RREADY,  // 上游读响应就绪
 
     // 下游主端 AXI4 通道（连接 Pingpong 缓冲 / 互连）
     output logic [C_AXI_ID_WIDTH-1:0]       M_AXI_AWID,    // 下游写事务 ID
@@ -106,15 +106,15 @@ module axi_lite_cache #(
     output logic [2:0]                      M_AXI_AWPROT,  // 下游写保护属性
     output logic [3:0]                      M_AXI_AWQOS,   // 下游写 QoS
     output logic                            M_AXI_AWVALID, // 下游写地址有效
-    input  logic                            M_AXI_AWREADY, // 下游写地址就绪
+    input  wire                             M_AXI_AWREADY, // 下游写地址就绪
     output logic [C_AXI_DATA_WIDTH-1:0]     M_AXI_WDATA,   // 下游写数据
     output logic [(C_AXI_DATA_WIDTH/8)-1:0] M_AXI_WSTRB,   // 下游写字节使能
     output logic                            M_AXI_WLAST,   // 下游写末拍标志
     output logic                            M_AXI_WVALID,  // 下游写数据有效
-    input  logic                            M_AXI_WREADY,  // 下游写数据就绪
-    input  logic [C_AXI_ID_WIDTH-1:0]       M_AXI_BID,     // 下游写响应 ID
-    input  logic [1:0]                      M_AXI_BRESP,   // 下游写响应码
-    input  logic                            M_AXI_BVALID,  // 下游写响应有效
+    input  wire                             M_AXI_WREADY,  // 下游写数据就绪
+    input  wire  [C_AXI_ID_WIDTH-1:0]       M_AXI_BID,     // 下游写响应 ID
+    input  wire  [1:0]                      M_AXI_BRESP,   // 下游写响应码
+    input  wire                             M_AXI_BVALID,  // 下游写响应有效
     output logic                            M_AXI_BREADY,  // 下游写响应就绪
     output logic [C_AXI_ID_WIDTH-1:0]       M_AXI_ARID,    // 下游读事务 ID
     output logic [C_AXI_ADDR_WIDTH-1:0]     M_AXI_ARADDR,  // 下游读地址
@@ -126,12 +126,12 @@ module axi_lite_cache #(
     output logic [2:0]                      M_AXI_ARPROT,  // 下游读保护属性
     output logic [3:0]                      M_AXI_ARQOS,   // 下游读 QoS
     output logic                            M_AXI_ARVALID, // 下游读地址有效
-    input  logic                            M_AXI_ARREADY, // 下游读地址就绪
-    input  logic [C_AXI_ID_WIDTH-1:0]       M_AXI_RID,     // 下游读响应 ID
-    input  logic [C_AXI_DATA_WIDTH-1:0]     M_AXI_RDATA,   // 下游读数据
-    input  logic [1:0]                      M_AXI_RRESP,   // 下游读响应码
-    input  logic                            M_AXI_RLAST,   // 下游读末拍标志
-    input  logic                            M_AXI_RVALID,  // 下游读响应有效
+    input  wire                             M_AXI_ARREADY, // 下游读地址就绪
+    input  wire  [C_AXI_ID_WIDTH-1:0]       M_AXI_RID,     // 下游读响应 ID
+    input  wire  [C_AXI_DATA_WIDTH-1:0]     M_AXI_RDATA,   // 下游读数据
+    input  wire  [1:0]                      M_AXI_RRESP,   // 下游读响应码
+    input  wire                             M_AXI_RLAST,   // 下游读末拍标志
+    input  wire                             M_AXI_RVALID,  // 下游读响应有效
     output logic                            M_AXI_RREADY   // 下游读响应就绪
 );
     generate

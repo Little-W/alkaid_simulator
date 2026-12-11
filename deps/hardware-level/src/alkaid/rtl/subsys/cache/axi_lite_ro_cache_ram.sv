@@ -41,14 +41,14 @@ module axi_lite_ro_cache_ram #(
     parameter int INDEX_WIDTH      = $clog2(SET_COUNT),                      // 组索引位宽
     parameter int WAY_INDEX_WIDTH  = (CACHE_WAYS > 1) ? $clog2(CACHE_WAYS) : 1 // 路编号位宽
 ) (
-    input  logic                                    clk,            // 系统时钟
-    input  logic                                    read_enable_i,  // 同步读使能（高有效）
-    input  logic [INDEX_WIDTH-1:0]                  read_index_i,   // 读组索引
+    input  wire                                     clk,            // 系统时钟
+    input  wire                                     read_enable_i,  // 同步读使能（高有效）
+    input  wire  [INDEX_WIDTH-1:0]                  read_index_i,   // 读组索引
     output logic [CACHE_WAYS*C_AXI_DATA_WIDTH-1:0]  read_data_o,    // 各路并行同步读出数据拼接向量
-    input  logic                                    write_enable_i, // 填充写使能（高有效）
-    input  logic [INDEX_WIDTH-1:0]                  write_index_i,  // 填充写组索引
-    input  logic [WAY_INDEX_WIDTH-1:0]              write_way_i,    // 填充目标路编号（1 路模式下固定为 0）
-    input  logic [C_AXI_DATA_WIDTH-1:0]             write_data_i    // 填充写入的整字指令数据
+    input  wire                                     write_enable_i, // 填充写使能（高有效）
+    input  wire  [INDEX_WIDTH-1:0]                  write_index_i,  // 填充写组索引
+    input  wire  [WAY_INDEX_WIDTH-1:0]              write_way_i,    // 填充目标路编号（1 路模式下固定为 0）
+    input  wire  [C_AXI_DATA_WIDTH-1:0]             write_data_i    // 填充写入的整字指令数据
 );
     // 按路展开独立同步数据 RAM，实现可移植 BRAM 推断
     generate

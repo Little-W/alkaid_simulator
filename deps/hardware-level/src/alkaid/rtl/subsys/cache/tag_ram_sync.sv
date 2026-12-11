@@ -41,20 +41,20 @@ module tag_ram_sync #(
     parameter int DATA_WIDTH  = 8,                  // 每项位宽（通常为 TAG_WIDTH + 1 位 Valid）
     parameter int INDEX_WIDTH = $clog2(SET_COUNT)   // 组索引位宽
 ) (
-    input  logic                   clk,             // 系统时钟
+    input  wire                    clk,             // 系统时钟
     /* verilator lint_off UNUSEDSIGNAL */
-    input  logic                   read_enable_i,   // 读端口 A 事务使能标记（组合读不门控输出，保留端口兼容性）
+    input  wire                    read_enable_i,   // 读端口 A 事务使能标记（组合读不门控输出，保留端口兼容性）
     /* verilator lint_on UNUSEDSIGNAL */
-    input  logic [INDEX_WIDTH-1:0] read_index_i,    // 读端口 A 组索引
+    input  wire  [INDEX_WIDTH-1:0] read_index_i,    // 读端口 A 组索引
     output logic [DATA_WIDTH-1:0]  read_data_o,     // 读端口 A 组合输出数据（{valid, tag}）
     /* verilator lint_off UNUSEDSIGNAL */
-    input  logic                   read_b_enable_i, // 读端口 B 事务使能标记（组合读不门控输出，保留端口兼容性）
+    input  wire                    read_b_enable_i, // 读端口 B 事务使能标记（组合读不门控输出，保留端口兼容性）
     /* verilator lint_on UNUSEDSIGNAL */
-    input  logic [INDEX_WIDTH-1:0] read_b_index_i,  // 读端口 B 组索引（DCache 写探测用）
+    input  wire  [INDEX_WIDTH-1:0] read_b_index_i,  // 读端口 B 组索引（DCache 写探测用）
     output logic [DATA_WIDTH-1:0]  read_b_data_o,   // 读端口 B 组合输出数据（{valid, tag}）
-    input  logic                   write_enable_i,  // 写使能（高有效，上升沿写入）
-    input  logic [INDEX_WIDTH-1:0] write_index_i,   // 写目标组索引
-    input  logic [DATA_WIDTH-1:0]  write_data_i     // 写数据（填充时为 {1'b1, tag}，清零时为全 0）
+    input  wire                    write_enable_i,  // 写使能（高有效，上升沿写入）
+    input  wire  [INDEX_WIDTH-1:0] write_index_i,   // 写目标组索引
+    input  wire  [DATA_WIDTH-1:0]  write_data_i     // 写数据（填充时为 {1'b1, tag}，清零时为全 0）
 );
     // 可移植分布式 RAM 存储阵列：异步读 + 同步写，综合工具可自动推断为 LUTRAM
     logic [DATA_WIDTH-1:0] data_q [0:SET_COUNT-1];
