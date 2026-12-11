@@ -478,8 +478,14 @@ module exu_alu #(
             assign ctz_count = (|alu_op1[31:0]) ?
                 {1'b0, ctz32_lo} :
                 (7'd32 + {1'b0, ctz32_hi});
-            assign cpop_count =
-                {1'b0, cpop32_lo} + {1'b0, cpop32_hi};
+            logic unused_cpop_co;
+            logic [5:0] cpop_sum_lo;
+            logic cpop_all_ones;
+
+            // CPOP 的第七位仅在 64 个输入位全部为 1 时置位，使用归约与避免进位链。
+            assign {unused_cpop_co, cpop_sum_lo} = {1'b0, cpop32_lo} + {1'b0, cpop32_hi};
+            assign cpop_all_ones = (&alu_op1[31:0]) & (&alu_op1[63:32]);
+            assign cpop_count = {cpop_all_ones, cpop_sum_lo};
         end else begin : gen_bitcount32_tieoff
             assign clz32_hi = 6'd32;
             assign ctz32_hi = 6'd32;

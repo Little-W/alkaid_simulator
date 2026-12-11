@@ -75,11 +75,14 @@ module mul #(
             localparam [1:0] ST_IDLE = 2'd0;
             localparam [1:0] ST_ITER = 2'd1;
             localparam [1:0] ST_RESULT = 2'd2;
+            localparam [1:0] ST_PREP = 2'd3;
 
             // RV64 迭代状态记录当前 16 位行列位置，避免一次形成完整 64 位乘积
             reg [1:0] state_q;
             reg [3:0] op_q;
             reg result_sign_q;
+            reg mcand_signed_q;
+            reg mplier_signed_q;
             reg [`REG_ADDR_WIDTH-1:0] reg_waddr_q;
             reg [`COMMIT_ID_WIDTH-1:0] commit_id_q;
             reg [63:0] multiplicand_abs_q;
@@ -92,12 +95,11 @@ module mul #(
             wire op_mulhsu = (op_i == 4'b0100);
             wire mcand_signed = op_mulh | op_mulhsu;
             wire mplier_signed = op_mulh;
-            wire mcand_is_neg = mcand_signed & multiplicand_i[63];
-            wire mplier_is_neg = mplier_signed & multiplier_i[63];
-            wire [63:0] multiplicand_abs =
-                mcand_is_neg ? (~multiplicand_i + 64'd1) : multiplicand_i;
-            wire [63:0] multiplier_abs =
-                mplier_is_neg ? (~multiplier_i + 64'd1) : multiplier_i;
+            wire need_signed_prep = mcand_signed | mplier_signed;
+            wire prep_mcand_neg = mcand_signed_q & multiplicand_abs_q[63];
+            wire prep_mplier_neg = mplier_signed_q & multiplier_abs_q[63];
+            wire [63:0] prep_mcand_abs = prep_mcand_neg ? (~multiplicand_abs_q + 64'd1) : multiplicand_abs_q;
+            wire [63:0] prep_mplier_abs = prep_mplier_neg ? (~multiplier_abs_q + 64'd1) : multiplier_abs_q;
 
             // 字操作结果需要在 RV64 输出端符号扩展，局部函数避免多个状态重复拼接
             function automatic [63:0] sext32;
@@ -162,14 +164,6 @@ module mul #(
                 end
             endfunction
 
-            function automatic [PRODUCT_WIDTH-1:0] restore_sign64;
-                input logic sign;
-                input logic [PRODUCT_WIDTH-1:0] product_abs;
-                begin
-                    restore_sign64 = sign ? (~product_abs + 128'd1) : product_abs;
-                end
-            endfunction
-
             function automatic [63:0] select_result64;
                 input logic [3:0] op;
                 input logic [PRODUCT_WIDTH-1:0] product;
@@ -177,7 +171,6 @@ module mul #(
                     unique case (op)
                         4'b0001: select_result64 = product[63:0];
                         4'b0011: select_result64 = sext32(product[31:0]);
-                        4'b0010, 4'b0100, 4'b1000: select_result64 = product[127:64];
                         default: select_result64 = `ZeroWord;
                     endcase
                 end
@@ -195,6 +188,11 @@ module mul #(
             wire [PRODUCT_WIDTH-1:0] iter_part_ext =
                 extend_part64(iter_part_product, {1'b0, row_q} + {1'b0, col_q});
             wire [PRODUCT_WIDTH-1:0] product_acc_next = product_acc_q + iter_part_ext;
+            wire low64_is_zero = (product_acc_q[63:0] == 64'd0);
+            wire [63:0] high64_neg_inc = (~product_acc_q[127:64]) + 64'd1;
+            wire [63:0] high64_signed = result_sign_q ?
+                (low64_is_zero ? high64_neg_inc : ~product_acc_q[127:64]) : product_acc_q[127:64];
+            wire is_high_op = (op_q == 4'b0010) || (op_q == 4'b0100) || (op_q == 4'b1000);
             wire last_iter = (row_q == 2'd3) && (col_q == 2'd3);
 
             assign fast_ready_o = (state_q == ST_IDLE) && ctrl_ready_i;
@@ -219,9 +217,13 @@ module mul #(
                                     valid_o <= 1'b1;
                                 end else begin
                                     valid_o <= 1'b0;
-                                    state_q <= ST_ITER;
+                                    state_q <= need_signed_prep ? ST_PREP : ST_ITER;
                                 end
                             end
+                        end
+
+                        ST_PREP: begin
+                            state_q <= ST_ITER;
                         end
 
                         ST_ITER: begin
@@ -256,14 +258,23 @@ module mul #(
                                 reg_waddr_q        <= reg_waddr_i;
                                 commit_id_q        <= commit_id_i;
                                 op_q               <= op_i;
-                                result_sign_q      <= mcand_is_neg ^ mplier_is_neg;
-                                multiplicand_abs_q <= multiplicand_abs;
-                                multiplier_abs_q   <= multiplier_abs;
+                                mcand_signed_q     <= mcand_signed;
+                                mplier_signed_q    <= mplier_signed;
+                                result_sign_q      <= 1'b0;
+                                // 发射拍锁存原始操作数，有符号高位乘法在 ST_PREP 中完成绝对值计算。
+                                multiplicand_abs_q <= multiplicand_i;
+                                multiplier_abs_q   <= multiplier_i;
                                 product_acc_q      <= {PRODUCT_WIDTH{1'b0}};
                                 row_q              <= 2'd0;
                                 col_q              <= 2'd0;
                             end
                         end
+                    end
+
+                    ST_PREP: begin
+                        result_sign_q      <= prep_mcand_neg ^ prep_mplier_neg;
+                        multiplicand_abs_q <= prep_mcand_abs;
+                        multiplier_abs_q   <= prep_mplier_abs;
                     end
 
                     ST_ITER: begin
@@ -277,10 +288,11 @@ module mul #(
                     end
 
                     ST_RESULT: begin
-                        logic [PRODUCT_WIDTH-1:0] product_signed;
-
-                        product_signed = restore_sign64(result_sign_q, product_acc_q);
-                        result_o    <= select_result64(op_q, product_signed);
+                        if (is_high_op) begin
+                            result_o <= high64_signed;
+                        end else begin
+                            result_o <= select_result64(op_q, product_acc_q);
+                        end
                         reg_waddr_o <= reg_waddr_q;
                         commit_id_o <= commit_id_q;
                     end

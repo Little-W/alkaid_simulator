@@ -123,9 +123,10 @@ module reg_wb_fifo #(
                 `REG_DATA_WIDTH + `REG_ADDR_WIDTH + `COMMIT_ID_WIDTH;
 
             // 深度为二的 FIFO 使用该存储编码，使 Vivado 将写回记录实现为 LUTRAM
-            // packed 记录最低六位就是 wdata[5:0]；将这六位拆到两个显式槽，
-            // 其余字段仍保留在分布式 RAM 中，避免把整条记录改成触发器。
-            localparam int unsigned FIFO_SCALAR_WIDTH = 6;
+            // RV32 CPOP 结果占 wdata[5:0]（6 位），RV64 CPOP 结果占 wdata[6:0]（7 位）；
+            // 将对应低位拆到两个显式触发器槽中，避免最高有效位落入 RAMD32 分布式 RAM 建立时间瓶颈，
+            // 其余字段仍保留在分布式 RAM 中，RV32 保持 6 位零改动。
+            localparam int unsigned FIFO_SCALAR_WIDTH = (`REG_DATA_WIDTH == 64) ? 7 : 6;
             (* ram_style = "distributed" *)
             reg [FIFO_DATA_WIDTH-FIFO_SCALAR_WIDTH-1:0] fifo_mem [0:1];
             reg [FIFO_SCALAR_WIDTH-1:0] fifo_wdata_lo_slot0_q;
