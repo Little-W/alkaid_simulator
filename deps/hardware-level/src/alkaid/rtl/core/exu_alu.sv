@@ -254,8 +254,23 @@ module exu_alu #(
             assign compare_lt_signed   = signs_differ ? op1_sign : compare_rv64_lt_u;
             assign compare_lt_unsigned = compare_rv64_lt_u;
         end else begin : gen_rv32_compare
-            assign compare_lt_signed   = signs_differ ? op1_sign : adder_res[XLEN_BITS-1];
-            assign compare_lt_unsigned = ~adder_res[XLEN_BITS];
+            // RV32 分高低 16 位并行比较，绕过 Zba 移位多路器并将进位链缩短至 4 级 CARRY4
+            logic [16:0] compare_sub_hi;
+            logic [16:0] compare_sub_lo;
+            logic        compare_hi_eq;
+            logic        compare_hi_lt_u;
+            logic        compare_lo_lt_u;
+            logic        compare_rv32_lt_u;
+
+            assign compare_sub_hi    = {1'b0, alu_op1[31:16]} + {1'b0, ~mux_op2[31:16]} + 17'd1;
+            assign compare_sub_lo    = {1'b0, alu_op1[15:0]}  + {1'b0, ~mux_op2[15:0]}  + 17'd1;
+            assign compare_hi_eq     = (alu_op1[31:16] == mux_op2[31:16]);
+            assign compare_hi_lt_u   = ~compare_sub_hi[16];
+            assign compare_lo_lt_u   = ~compare_sub_lo[16];
+            assign compare_rv32_lt_u = compare_hi_lt_u | (compare_hi_eq & compare_lo_lt_u);
+
+            assign compare_lt_signed   = signs_differ ? op1_sign : compare_rv32_lt_u;
+            assign compare_lt_unsigned = compare_rv32_lt_u;
         end
     endgenerate
 
@@ -544,38 +559,21 @@ module exu_alu #(
     endgenerate
 
     // ========================================================================
-    // 7. 两级结果选择树（高频加法/比较/移位直通顶层 4:1 选择器）
+    // 7. 晚选结果选择树（非比较族与并行比较器同时求值，末级单级 6-LUT 汇合）
     // ========================================================================
-    logic                 normal_compare_unsigned;
-    logic                 normal_compare_lt;
-    logic [XLEN_BITS-1:0] normal_compare_res;
+    logic normal_compare_unsigned;
+    logic normal_compare_lt;
 
     generate
         if (ENABLE_ZBB) begin : gen_compare_res_zbb
-            logic                 normal_compare_set;
-            logic                 normal_compare_max;
-            logic                 normal_compare_select_op1;
-            logic [XLEN_BITS-1:0] normal_compare_operand;
-
             assign normal_compare_unsigned =
                 (alu_result_sel_i == `ALU_RESULT_SLTU) ||
                 (alu_result_sel_i == `ALU_RESULT_MINU) ||
                 (alu_result_sel_i == `ALU_RESULT_MAXU);
-            assign normal_compare_set =
-                (alu_result_sel_i == `ALU_RESULT_SLT)  ||
-                (alu_result_sel_i == `ALU_RESULT_SLTU);
-            assign normal_compare_max =
-                (alu_result_sel_i == `ALU_RESULT_MAX)  ||
-                (alu_result_sel_i == `ALU_RESULT_MAXU);
-            assign normal_compare_lt         = normal_compare_unsigned ? compare_lt_unsigned : compare_lt_signed;
-            assign normal_compare_select_op1 = normal_compare_lt ^ normal_compare_max;
-            assign normal_compare_operand    = normal_compare_select_op1 ? alu_op1 : mux_op2;
-            assign normal_compare_res        = normal_compare_set ?
-                {{(XLEN_BITS-1){1'b0}}, normal_compare_lt} : normal_compare_operand;
+            assign normal_compare_lt = normal_compare_unsigned ? compare_lt_unsigned : compare_lt_signed;
         end else begin : gen_compare_res_basic
             assign normal_compare_unsigned = (alu_result_sel_i == `ALU_RESULT_SLTU);
             assign normal_compare_lt       = normal_compare_unsigned ? compare_lt_unsigned : compare_lt_signed;
-            assign normal_compare_res      = {{(XLEN_BITS-1){1'b0}}, normal_compare_lt};
         end
     endgenerate
 
@@ -614,44 +612,55 @@ module exu_alu #(
         end
     endgenerate
 
-    localparam logic [1:0] FAMILY_ADDER   = 2'd0;
-    localparam logic [1:0] FAMILY_COMPARE = 2'd1;
-    localparam logic [1:0] FAMILY_SHIFT   = 2'd2;
-    localparam logic [1:0] FAMILY_MISC    = 2'd3;
-
+    // 将非比较族（加法/移位/杂项）与比较器并行归约，末级以单级 6-LUT 完成比较/MIN/MAX 晚选
     logic fast_adder;
-    logic fast_compare;
     logic fast_shift;
-    logic [1:0] result_family;
+    logic fast_compare_set;
+    logic fast_compare_minmax;
+    logic [XLEN_BITS-1:0] non_compare_res;
 
-    assign fast_adder   = (alu_result_sel_i == `ALU_RESULT_ADDER);
-    assign fast_compare = (alu_result_sel_i == `ALU_RESULT_SLT)  ||
-                          (alu_result_sel_i == `ALU_RESULT_SLTU) ||
-                          (ENABLE_ZBB && ((alu_result_sel_i == `ALU_RESULT_MIN)  ||
-                                          (alu_result_sel_i == `ALU_RESULT_MAX)  ||
-                                          (alu_result_sel_i == `ALU_RESULT_MINU) ||
-                                          (alu_result_sel_i == `ALU_RESULT_MAXU)));
-    assign fast_shift   = (alu_result_sel_i == `ALU_RESULT_SLL) ||
-                          (alu_result_sel_i == `ALU_RESULT_SRL) ||
-                          (alu_result_sel_i == `ALU_RESULT_SRA) ||
-                          (ENABLE_ZBB && ((alu_result_sel_i == `ALU_RESULT_ROL) ||
-                                          (alu_result_sel_i == `ALU_RESULT_ROR))) ||
-                          (ENABLE_ZBS && (alu_result_sel_i == `ALU_RESULT_BEXT));
+    assign fast_adder       = (alu_result_sel_i == `ALU_RESULT_ADDER);
+    assign fast_shift       = (alu_result_sel_i == `ALU_RESULT_SLL) ||
+                              (alu_result_sel_i == `ALU_RESULT_SRL) ||
+                              (alu_result_sel_i == `ALU_RESULT_SRA) ||
+                              (ENABLE_ZBB && ((alu_result_sel_i == `ALU_RESULT_ROL) ||
+                                              (alu_result_sel_i == `ALU_RESULT_ROR))) ||
+                              (ENABLE_ZBS && (alu_result_sel_i == `ALU_RESULT_BEXT));
+    assign fast_compare_set = (alu_result_sel_i == `ALU_RESULT_SLT) ||
+                              (alu_result_sel_i == `ALU_RESULT_SLTU);
+    assign fast_compare_minmax = ENABLE_ZBB &&
+                                 ((alu_result_sel_i == `ALU_RESULT_MIN)  ||
+                                  (alu_result_sel_i == `ALU_RESULT_MAX)  ||
+                                  (alu_result_sel_i == `ALU_RESULT_MINU) ||
+                                  (alu_result_sel_i == `ALU_RESULT_MAXU));
 
-    assign result_family = fast_adder   ? FAMILY_ADDER   :
-                           fast_compare ? FAMILY_COMPARE :
-                           fast_shift   ? FAMILY_SHIFT   :
-                                          FAMILY_MISC;
+    assign non_compare_res = fast_adder ? adder_res[XLEN_BITS-1:0] :
+                             fast_shift ? normal_shift_family_res  :
+                                          normal_misc_res;
 
     logic [XLEN_BITS-1:0] normal_res;
-    always_comb begin
-        unique case (result_family)
-            FAMILY_ADDER:   normal_res = adder_res[XLEN_BITS-1:0];
-            FAMILY_COMPARE: normal_res = normal_compare_res;
-            FAMILY_SHIFT:   normal_res = normal_shift_family_res;
-            default:        normal_res = normal_misc_res;
-        endcase
-    end
+    generate
+        if (ENABLE_ZBB) begin : gen_late_select_zbb
+            logic late_cmp_max;
+            logic late_cmp_pick_op1;
+            assign late_cmp_max      = (alu_result_sel_i == `ALU_RESULT_MAX) ||
+                                       (alu_result_sel_i == `ALU_RESULT_MAXU);
+            assign late_cmp_pick_op1 = normal_compare_lt ^ late_cmp_max;
+
+            assign normal_res[0] =
+                fast_compare_set    ? normal_compare_lt :
+                fast_compare_minmax ? (late_cmp_pick_op1 ? alu_op1[0] : mux_op2[0]) :
+                                      non_compare_res[0];
+            assign normal_res[XLEN_BITS-1:1] =
+                fast_compare_set    ? {(XLEN_BITS-1){1'b0}} :
+                fast_compare_minmax ? (late_cmp_pick_op1 ? alu_op1[XLEN_BITS-1:1] : mux_op2[XLEN_BITS-1:1]) :
+                                      non_compare_res[XLEN_BITS-1:1];
+        end else begin : gen_late_select_basic
+            assign normal_res[0] = fast_compare_set ? normal_compare_lt : non_compare_res[0];
+            assign normal_res[XLEN_BITS-1:1] =
+                fast_compare_set ? {(XLEN_BITS-1){1'b0}} : non_compare_res[XLEN_BITS-1:1];
+        end
+    endgenerate
 
     logic [XLEN_BITS-1:0] alu_res_raw;
     generate
