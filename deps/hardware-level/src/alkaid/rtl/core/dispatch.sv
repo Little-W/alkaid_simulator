@@ -146,6 +146,8 @@ module dispatch #(
     input wire                        lsu_hot_cache_meta_store_pending_valid_i,
     input wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
                                       lsu_hot_cache_meta_store_pending_beat_i,
+    input wire                        lsu_hot_cache_meta_full_clear_i,
+    input wire                        lsu_hot_cache_meta_fill_preflight_i,
     input wire                        exu_mul_bypass_valid_i,
     input wire [`COMMIT_ID_WIDTH-1:0] exu_mul_bypass_commit_id_i,
     // HDU输出信号
@@ -817,14 +819,27 @@ module dispatch #(
     assign stage3_wait_rs2_commit_now =
         (PIPELINE_STAGES == 3) && wait_valid_live && !wait_rs2_ready &&
         commit_wait_wakeup && (wait_rs2_dep_id == commit_id_i);
+    // 直接并行汇总 EXU 旁路唤醒匹配，避免经 2-bit 编码的 wait_bypass_src_op* 串入 wait_ready/stall
+    logic wait_rs1_exu_wakeup;
+    assign wait_rs1_exu_wakeup =
+        wait_exu_bypass_allowed &&
+        ((exu_alu_bypass_valid_i && (wait_rs1_dep_id == exu_alu_bypass_commit_id_i)) ||
+         (exu_lsu_bypass_valid_timing && (wait_rs1_dep_id == exu_lsu_bypass_commit_id_timing)) ||
+         (exu_mul_bypass_valid_timing && (wait_rs1_dep_id == exu_mul_bypass_commit_id_timing)));
+    logic wait_rs2_exu_wakeup;
+    assign wait_rs2_exu_wakeup =
+        wait_exu_bypass_allowed &&
+        ((exu_alu_bypass_valid_i && (wait_rs2_dep_id == exu_alu_bypass_commit_id_i)) ||
+         (exu_lsu_bypass_valid_timing && (wait_rs2_dep_id == exu_lsu_bypass_commit_id_timing)) ||
+         (exu_mul_bypass_valid_timing && (wait_rs2_dep_id == exu_mul_bypass_commit_id_timing)));
     logic wait_rs1_ready_fast;
     assign wait_rs1_ready_fast = wait_rs1_ready ||
-                               (|wait_bypass_src_op1) ||
+                               wait_rs1_exu_wakeup ||
                                wait_rs1_agu_bypass_hold_now ||
                                stage3_wait_rs1_commit_now;
     logic wait_rs2_ready_fast;
     assign wait_rs2_ready_fast = wait_rs2_ready ||
-                               (|wait_bypass_src_op2) ||
+                               wait_rs2_exu_wakeup ||
                                stage3_wait_rs2_commit_now;
     logic [`REG_DATA_WIDTH-1:0] wait_rs1_rdata_fast;
     assign wait_rs1_rdata_fast =
@@ -1001,10 +1016,20 @@ module dispatch #(
     assign wait_capture_update = !dispatch_wait_update_blocked &&
                                capture_current_pre;
     // 真实捕获会填充空槽，或替换当前周期已发射的等待指令
-    // 因此目的寄存器在时钟沿后会随下一条 ID 级指令一同生效
-    logic [`REG_ADDR_WIDTH-1:0] post_edge_wait_waddr;
-    assign post_edge_wait_waddr =
-        wait_capture_update ? reg_waddr_i : wait_reg_waddr;
+    // 将 5 位地址相等比较提前至 wait_capture_update 之前并行完成，
+    // 使高延迟 wait_capture_update 仅驱动末级 2:1 选择器
+    logic next_rs1_eq_cur_rd;
+    logic next_rs1_eq_wait_rd;
+    logic next_rs2_eq_cur_rd;
+    logic next_rs2_eq_wait_rd;
+    logic next_rd_eq_cur_rd;
+    logic next_rd_eq_wait_rd;
+    assign next_rs1_eq_cur_rd  = (next_reg1_raddr_i == reg_waddr_i);
+    assign next_rs1_eq_wait_rd = (next_reg1_raddr_i == wait_reg_waddr);
+    assign next_rs2_eq_cur_rd  = (next_reg2_raddr_i == reg_waddr_i);
+    assign next_rs2_eq_wait_rd = (next_reg2_raddr_i == wait_reg_waddr);
+    assign next_rd_eq_cur_rd   = (next_reg_waddr_i  == reg_waddr_i);
+    assign next_rd_eq_wait_rd  = (next_reg_waddr_i  == wait_reg_waddr);
     // P4/P5 的 ID 停顿恰好是 EX 停顿与本地 queue_stall 的或。
     // 这些 sidecar 寄存器只需该本地等价握手，避免 LSU 唤醒经 core_top
     // 和 ctrl 往返后再作为本地时钟使能。P3 仍保留其全局 ID 停顿，
@@ -1233,9 +1258,10 @@ module dispatch #(
             // cancel a pipe hot lookup.  Confirmed store events remain in
             // meta_event_valid for directory/data updates, but no longer
             // feed this timing-sensitive cancellation cone.
+            // 使用预握手填充有效位与预握手存储通知，彻底断开 AWREADY 到冲突寄存器的组合链
             logic [HOT_META_LANES-1:0] meta_collision_valid;
             assign meta_collision_valid = {
-                lsu_hot_cache_meta_fill_valid_i,
+                lsu_hot_cache_meta_fill_preflight_i,
                 1'b0,
                 1'b0,
                 lsu_hot_cache_meta_store_pending_valid_i
@@ -1265,9 +1291,10 @@ module dispatch #(
             assign meta_hot_event_valid =
                 ((PIPELINE_STAGES == 5) && ENABLE_BPU_ENHANCED) ?
                 compact_meta_hot_valid : lsu_hot_cache_meta_valid_i;
+            // 全表失效仅由原子操作触发，直接使用 LSU 预握手全清信号避免经 meta_event_valid 引入 AWREADY
             logic meta_hot_event_full_clear;
             assign meta_hot_event_full_clear =
-                lsu_hot_cache_meta_clear_i && !meta_hot_event_valid;
+                lsu_hot_cache_meta_full_clear_i;
             logic [HOT_CACHE_IDX_WIDTH-1:0] meta_hot_idx;
             logic [HOT_CACHE_TAG_WIDTH-1:0] meta_hot_tag;
             logic [HOT_META_LANES-1:0][HOT_CACHE_IDX_WIDTH-1:0]
@@ -2895,11 +2922,11 @@ module dispatch #(
             current_wait_rd_match_q <= 1'b0;
         end else if (id_payload_advance) begin
             current_wait_rs1_match_q <=
-                (next_reg1_raddr_i == post_edge_wait_waddr);
+                wait_capture_update ? next_rs1_eq_cur_rd : next_rs1_eq_wait_rd;
             current_wait_rs2_match_q <=
-                (next_reg2_raddr_i == post_edge_wait_waddr);
+                wait_capture_update ? next_rs2_eq_cur_rd : next_rs2_eq_wait_rd;
             current_wait_rd_match_q <=
-                (next_reg_waddr_i == post_edge_wait_waddr);
+                wait_capture_update ? next_rd_eq_cur_rd : next_rd_eq_wait_rd;
         end
     end
 

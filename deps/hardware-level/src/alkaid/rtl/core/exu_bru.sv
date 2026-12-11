@@ -449,7 +449,9 @@ module exu_bru #(
             assign jalr_target_misaligned = jalr_target_addr[0];
         end else begin : gen_no_c_target_alignment
             assign jal_target_misaligned  = bjp_adder_result_i[1];
-            assign jalr_target_misaligned = jalr_target_addr[1];
+            // 直接由最低 2 位计算 JALR 目标地址 bit[1]，避免 32 位进位链进入非对齐判定
+            assign jalr_target_misaligned =
+                bru_op1[1] ^ dec_imm_i[1] ^ (bru_op1[0] & dec_imm_i[0]);
         end
     endgenerate
 

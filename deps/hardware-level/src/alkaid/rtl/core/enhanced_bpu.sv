@@ -496,29 +496,38 @@ module enhanced_bpu #(
             logic [3:0] pred_wz_pad;
             assign pred_wz_pad = pred_weak_pad & pred_useful_zero_pad;
 
-            logic pred_lo_fb0;
             logic pred_lo_fb_taken;
-            logic pred_lo_sel_taken;
-            assign pred_lo_fb0      = pred_hit_pad[0] ? pred_taken_pad[0] : bht_pred_taken;
-            assign pred_lo_fb_taken = pred_hit_pad[1] ? pred_taken_pad[1] : pred_lo_fb0;
-            assign pred_lo_sel_taken =
-                pred_hit_pad[1] ? (pred_wz_pad[1] ? pred_lo_fb0 : pred_taken_pad[1]) :
+            logic pred_lo_t1_hit_taken;
+            logic pred_lo_t1_miss_taken;
+            assign pred_lo_fb_taken =
+                pred_hit_pad[1] ? pred_taken_pad[1] :
+                (pred_hit_pad[0] ? pred_taken_pad[0] : bht_pred_taken);
+            assign pred_lo_t1_hit_taken =
+                pred_wz_pad[1] ? (pred_hit_pad[0] ? pred_taken_pad[0] : bht_pred_taken) :
+                                 pred_taken_pad[1];
+            assign pred_lo_t1_miss_taken =
                 pred_hit_pad[0] ? (pred_wz_pad[0] ? bht_pred_taken : pred_taken_pad[0]) :
                                   base_direction;
 
             logic pred_hi_any_hit;
             logic pred_hi_use_lo_fb;
             logic pred_hi_own_taken;
-            assign pred_hi_any_hit   = pred_hit_pad[3] || pred_hit_pad[2];
-            assign pred_hi_use_lo_fb = (pred_hit_pad[3] && pred_wz_pad[3] && !pred_hit_pad[2]) ||
-                                       (!pred_hit_pad[3] && pred_hit_pad[2] && pred_wz_pad[2]);
-            assign pred_hi_own_taken = pred_hit_pad[3] ?
+            logic pred_tage_use_hi_own;
+            logic pred_tage_use_lo_fb;
+            assign pred_hi_any_hit      = pred_hit_pad[3] || pred_hit_pad[2];
+            assign pred_hi_use_lo_fb    = (pred_hit_pad[3] && pred_wz_pad[3] && !pred_hit_pad[2]) ||
+                                          (!pred_hit_pad[3] && pred_hit_pad[2] && pred_wz_pad[2]);
+            assign pred_hi_own_taken    = pred_hit_pad[3] ?
                 (pred_wz_pad[3] ? pred_taken_pad[2] : pred_taken_pad[3]) :
                 pred_taken_pad[2];
+            assign pred_tage_use_hi_own = pred_hi_any_hit && !pred_hi_use_lo_fb;
+            assign pred_tage_use_lo_fb  = pred_hi_any_hit && pred_hi_use_lo_fb;
 
-            assign tage_pred_taken = pred_hi_any_hit ?
-                (pred_hi_use_lo_fb ? pred_lo_fb_taken : pred_hi_own_taken) :
-                pred_lo_sel_taken;
+            assign tage_pred_taken =
+                pred_tage_use_hi_own ? pred_hi_own_taken :
+                pred_tage_use_lo_fb  ? pred_lo_fb_taken  :
+                pred_hit_pad[1]      ? pred_lo_t1_hit_taken :
+                                       pred_lo_t1_miss_taken;
 
             logic [TAGE_INDEX_WIDTH-1:0] upd_base;
             assign upd_base =
@@ -978,8 +987,28 @@ module enhanced_bpu #(
         end
     end
 
-    assign branch_taken_o =
-        pc_valid_i && !prediction_suspended && published_pred_taken;
+    logic predict_is_cond_branch;
+    logic predict_is_uncond_taken;
+    assign predict_is_cond_branch =
+        btb_hit && (btb_hit_kind == `BPKIND_BRANCH);
+    assign predict_is_uncond_taken =
+        btb_hit &&
+        ((btb_hit_kind == `BPKIND_JAL) ||
+         (btb_hit_kind == `BPKIND_CALL) ||
+         (btb_hit_kind == `BPKIND_RET) ||
+         (btb_hit_kind == `BPKIND_INDIRECT) ||
+         (btb_hit_kind == `BPKIND_ICALL));
+
+    // 固定宽度模式下将不依赖 TAGE 的 BTB 类别与有效门控提前合并，使 branch_dir_pred 末级单级合入 branch_taken_o
+    logic branch_taken_uncond_fast;
+    logic branch_taken_cond_en_fast;
+    assign branch_taken_uncond_fast =
+        pc_valid_i && !prediction_suspended && predict_is_uncond_taken;
+    assign branch_taken_cond_en_fast =
+        pc_valid_i && !prediction_suspended && predict_is_cond_branch;
+    assign branch_taken_o = ENABLE_C ?
+        (pc_valid_i && !prediction_suspended && published_pred_taken) :
+        (branch_taken_uncond_fast || (branch_taken_cond_en_fast && branch_dir_pred));
     assign branch_addr_o = prediction_suspended ?
         {`INST_ADDR_WIDTH{1'b0}} : published_pred_target;
     assign pred_taken_o =
@@ -1423,9 +1452,11 @@ module enhanced_bpu #(
                 fast_inc_pc4 = {w_inc, pc_val[1:0]};
             endfunction
 
+            logic [`INST_ADDR_WIDTH-1:0] query_pc_plus4;
+            assign query_pc_plus4 = fast_inc_pc4(query_pc_q);
             assign normal_query_pred_taken = published_pred_taken;
             assign normal_query_pc_next = normal_query_pred_taken ?
-                published_pred_target : fast_inc_pc4(query_pc_q);
+                published_pred_target : query_pc_plus4;
 
             // pc_i 是 IFU 已寄存的架构取指 PC
             // 预测关闭时，BPU 不查询 pc_i 本身，而将查询地址预置为 pc_i 的顺序下一地址 PC+4
@@ -1449,6 +1480,30 @@ module enhanced_bpu #(
                 suspend_after_jump_query_ghr : query_ghr_q;
             assign suspend_after_jump_query_ghr = suspend_after_jump_token_i ?
                 previous_query_ghr_q : query_ghr_q;
+
+            // 并行预计算所有不依赖 branch_dir_pred 的 query_pc_q 次态，
+            // 使 TAGE/BHT 方向输出在末级单级选择器直接切入 query_pc_q
+            logic                        query_pc_use_branch_dir;
+            logic [`INST_ADDR_WIDTH-1:0] query_pc_non_branch_next;
+            logic [`INST_ADDR_WIDTH-1:0] query_pc_next_fast;
+            assign query_pc_use_branch_dir =
+                !cond_recovery_select_i && !suspend_after_jump_active &&
+                normal_query_advance && predict_is_cond_branch;
+            always_comb begin
+                if (cond_recovery_select_i) begin
+                    query_pc_non_branch_next = cond_recovery_pc_i;
+                end else if (suspend_after_jump_active) begin
+                    query_pc_non_branch_next = suspend_after_jump_query_pc;
+                end else if (normal_query_advance) begin
+                    query_pc_non_branch_next = predict_is_uncond_taken ?
+                        published_pred_target : query_pc_plus4;
+                end else begin
+                    query_pc_non_branch_next = query_pc_q;
+                end
+            end
+            assign query_pc_next_fast = query_pc_use_branch_dir ?
+                (branch_dir_pred ? btb_hit_target : query_pc_plus4) :
+                query_pc_non_branch_next;
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
@@ -1474,19 +1529,18 @@ module enhanced_bpu #(
                         suspend_after_jump_hold_q <= 1'b0;
                     end
 
+                    query_pc_q <= query_pc_next_fast;
+
                     if (cond_recovery_select_i) begin
                         // 发射级寄存器随条件分支保存实际下一条地址和 GHR
                         // 本拍同时更新查询地址和 GHR，不经过 BRU 的跳转地址总线
-                        query_pc_q <= cond_recovery_pc_i;
                         query_ghr_q <= cond_recovery_ghr_i;
                     end else if (suspend_after_jump_active) begin
                         // IFU 已在上一拍将架构 PC 写为预测错误修正地址或中断入口
                         // 当前周期将查询地址置为该已寄存地址的 PC+4，并关闭预测输出
                         // 本块不会读取或转发当前 BRU 的跳转地址
-                        query_pc_q <= suspend_after_jump_query_pc;
                         query_ghr_q <= suspend_after_jump_query_ghr;
                     end else if (normal_query_advance) begin
-                        query_pc_q <= normal_query_pc_next;
                         if (btb_hit && (btb_hit_kind == `BPKIND_BRANCH)) begin
                             query_ghr_q <= query_ghr_after_predict;
                         end

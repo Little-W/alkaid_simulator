@@ -435,6 +435,8 @@ module exu_feature_tb;
         .lsu_hot_cache_meta_fill_beat_o(),
         .lsu_hot_cache_meta_store_pending_valid_o(),
         .lsu_hot_cache_meta_store_pending_beat_o(),
+        .lsu_hot_cache_meta_full_clear_o(),
+        .lsu_hot_cache_meta_fill_preflight_o(),
         .reg_wdata_o(),
         .reg_we_o(),
         .reg_hot_we_o(),

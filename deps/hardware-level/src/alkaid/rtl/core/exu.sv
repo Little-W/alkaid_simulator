@@ -279,6 +279,8 @@ module exu #(
     output wire lsu_hot_cache_meta_store_pending_valid_o,
     output wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
                 lsu_hot_cache_meta_store_pending_beat_o,
+    output wire lsu_hot_cache_meta_full_clear_o,
+    output wire lsu_hot_cache_meta_fill_preflight_o,
 
     // 系统操作信号输出到顶层，供 CLINT 识别需要处理的系统指令
     output wire exu_op_ecall_o,
@@ -711,6 +713,10 @@ module exu #(
                                       (lsu_hot_cache_meta_store_pending_valid_o),
         .lsu_hot_cache_meta_store_pending_beat_o
                                       (lsu_hot_cache_meta_store_pending_beat_o),
+        .lsu_hot_cache_meta_full_clear_o
+                                      (lsu_hot_cache_meta_full_clear_o),
+        .lsu_hot_cache_meta_fill_preflight_o
+                                      (lsu_hot_cache_meta_fill_preflight_o),
         .reg_wdata_o                 (lsu_reg_wdata),
         .reg_we_o                    (lsu_reg_we),
         .reg_hot_we_o                (lsu_bypass_hot_valid_o),

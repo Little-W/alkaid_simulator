@@ -124,6 +124,9 @@ C_M_AXI_DATA_WIDTH/8
     output wire lsu_hot_cache_meta_store_pending_valid_o,
     output wire [`DTCM_ADDR_WIDTH-$clog2(C_M_AXI_DATA_WIDTH/8)-1:0]
         lsu_hot_cache_meta_store_pending_beat_o,
+    // 预握手热缓存全清与填充取消通知（与 write_addr_fire 完全解耦）
+    output wire lsu_hot_cache_meta_full_clear_o,
+    output wire lsu_hot_cache_meta_fill_preflight_o,
 
     // 寄存器写回接口
     output wire [ `REG_DATA_WIDTH-1:0] reg_wdata_o,
@@ -655,12 +658,6 @@ C_M_AXI_DATA_WIDTH/8
         read_fifo_rd_ptr ? read_fifo1_commit_id : read_fifo0_commit_id;
     logic curr_ticket_valid;
     assign curr_ticket_valid = read_fifo_rd_ptr ? read_fifo1_ticket_valid : read_fifo0_ticket_valid;
-    logic [ORDER_CONFLICT_TAG_WIDTH-1:0] curr_read_word_addr;
-    assign curr_read_word_addr = read_fifo_rd_ptr ? read_fifo1_word_addr :
-                                                    read_fifo0_word_addr;
-    logic [ORDER_CONFLICT_TAG_WIDTH-1:0] next_read_word_addr;
-    assign next_read_word_addr = read_fifo_rd_ptr ? read_fifo0_word_addr :
-                                                    read_fifo1_word_addr;
     logic [ORDER_CONFLICT_TAG_WIDTH-1:0] effective_word_addr;
     assign effective_word_addr =
         effective_mem_addr_i[BUS_BYTE_IDX_WIDTH + ORDER_CONFLICT_TAG_WIDTH - 1 : BUS_BYTE_IDX_WIDTH];
@@ -672,10 +669,41 @@ C_M_AXI_DATA_WIDTH/8
     logic read_second_remains;
     assign read_second_remains =
         (read_fifo_count == FIFO_DEPTH[FIFO_CNT_WIDTH-1:0]);
+    // 按 FIFO 物理槽位直接并行比较，消除 8-bit 读指针多路选择并按 3-bit 分块压缩比较级数
+    logic read_entry0_remains;
+    logic read_entry1_remains;
+    assign read_entry0_remains = read_fifo_rd_ptr ? read_second_remains : read_head_remains;
+    assign read_entry1_remains = read_fifo_rd_ptr ? read_head_remains : read_second_remains;
+
     logic store_after_read_conflict;
-    assign store_after_read_conflict = is_store_op &&
-        ((read_head_remains && (curr_read_word_addr == effective_word_addr)) ||
-         (read_second_remains && (next_read_word_addr == effective_word_addr)));
+    generate
+        if (ORDER_CONFLICT_TAG_WIDTH == 8) begin : gen_sar_cmp8_balanced
+            logic sar_rf0_eq_lo;
+            logic sar_rf0_eq_mid;
+            logic sar_rf0_eq_hi;
+            logic sar_rf1_eq_lo;
+            logic sar_rf1_eq_mid;
+            logic sar_rf1_eq_hi;
+
+            assign sar_rf0_eq_lo  = (read_fifo0_word_addr[2:0] == effective_word_addr[2:0]);
+            assign sar_rf0_eq_mid = (read_fifo0_word_addr[5:3] == effective_word_addr[5:3]);
+            assign sar_rf0_eq_hi  = read_entry0_remains &&
+                                    (read_fifo0_word_addr[7:6] == effective_word_addr[7:6]);
+
+            assign sar_rf1_eq_lo  = (read_fifo1_word_addr[2:0] == effective_word_addr[2:0]);
+            assign sar_rf1_eq_mid = (read_fifo1_word_addr[5:3] == effective_word_addr[5:3]);
+            assign sar_rf1_eq_hi  = read_entry1_remains &&
+                                    (read_fifo1_word_addr[7:6] == effective_word_addr[7:6]);
+
+            assign store_after_read_conflict =
+                (sar_rf0_eq_lo && sar_rf0_eq_mid && sar_rf0_eq_hi) ||
+                (sar_rf1_eq_lo && sar_rf1_eq_mid && sar_rf1_eq_hi);
+        end else begin : gen_sar_cmp_generic
+            assign store_after_read_conflict =
+                (read_entry0_remains && (read_fifo0_word_addr == effective_word_addr)) ||
+                (read_entry1_remains && (read_fifo1_word_addr == effective_word_addr));
+        end
+    endgenerate
 
     logic split_req;
     logic split_load_req;
@@ -1298,37 +1326,53 @@ C_M_AXI_DATA_WIDTH/8
                 (effective_from_split_second ? hot_store_split_second :
                                               hot_store_nonsplit_any);
 
+            // 预握手热缓存条件（不依赖 write_addr_fire），用于将 AWREADY 推至单级晚选 LUT3
+            logic hot_atomic_active;
+            assign hot_atomic_active = atomic_req || atomic_busy;
+            logic hot_store_nonsplit_cacheable;
+            assign hot_store_nonsplit_cacheable =
+                !effective_from_split_second &&
+                (store_meta_live_owner ? live_store_hot_cacheable :
+                                         queued_store_hot_cacheable);
+            logic hot_store_split_preflight;
+            assign hot_store_split_preflight =
+                hot_store_split_second && split_store_hot_cacheable && !hot_atomic_active;
+            logic hot_store_alloc_preflight;
+            assign hot_store_alloc_preflight =
+                hot_store_nonsplit_cacheable && hot_store_nonsplit_full && !hot_atomic_active;
+            logic hot_store_clear_preflight;
+            assign hot_store_clear_preflight =
+                hot_store_split_preflight ||
+                (hot_store_nonsplit_cacheable &&
+                 hot_store_nonsplit_any &&
+                 !hot_store_nonsplit_full &&
+                 !hot_atomic_active);
+            logic hot_fill_candidate;
+            assign hot_fill_candidate =
+                queued_read_response && curr_hot_cacheable && !curr_hot_stale && !hot_atomic_active;
+            logic hot_mem_wr_en_on_aw;
+            assign hot_mem_wr_en_on_aw =
+                hot_store_alloc_preflight || (hot_fill_candidate && !hot_store_clear_preflight);
+
             // 从已经寄存的地址和类别状态显式形成拆分第二路普通请求
             // 该请求覆盖活动、排队和拆分首段存储，其写回编号和掩码归约在窄选择前完成
             logic hot_store_split_second_req;
             assign hot_store_split_second_req =
-                write_addr_fire &&
-                hot_store_split_second &&
-                split_store_hot_cacheable &&
-                !(atomic_req || atomic_busy);
+                write_addr_fire && hot_store_split_preflight;
             logic hot_store_nonsplit_req;
             assign hot_store_nonsplit_req =
-                write_addr_fire &&
-                !effective_from_split_second &&
-                (store_meta_live_owner ? live_store_hot_cacheable :
-                                         queued_store_hot_cacheable) &&
-                !(atomic_req || atomic_busy);
+                write_addr_fire && hot_store_nonsplit_cacheable && !hot_atomic_active;
             logic hot_store_clear_req;
             assign hot_store_clear_req =
-                hot_store_split_second_req ||
-                (hot_store_nonsplit_req &&
-                 hot_store_nonsplit_any &&
-                 !hot_store_nonsplit_full);
+                write_addr_fire && hot_store_clear_preflight;
             logic hot_store_alloc_req;
-            assign hot_store_alloc_req = hot_store_nonsplit_req && hot_store_nonsplit_full;
+            assign hot_store_alloc_req =
+                write_addr_fire && hot_store_alloc_preflight;
             logic hot_store_meta_req;
             assign hot_store_meta_req =
                 hot_store_split_second_req ||
                 (hot_store_nonsplit_req && hot_store_nonsplit_any);
             // read_fifo*_hot_cacheable 只标记可填入热缓存的非拆分读取响应
-            // 热缓存填充只检查该标记
-            // 若重新检查拆分请求，会将读类型和拆分译码加入热缓存地址事件路径
-            // 当前状态已保存这些条件，因此无需再次译码
             // 较晚完成的同组存储会使未完成读取的返回数据失效，该返回数据只能完成原读取，不能再次写入热缓存。
             logic hot_fill_req;
             assign hot_fill_req =
@@ -1337,9 +1381,10 @@ C_M_AXI_DATA_WIDTH/8
             logic hot_wr_store;
             assign hot_wr_store = hot_store_alloc_req;
             logic hot_wr_fill;
-            assign hot_wr_fill = hot_fill_req && !hot_store_clear_req && !hot_wr_store;
+            assign hot_wr_fill = hot_fill_candidate && !hot_store_clear_req && !hot_wr_store;
             logic hot_wr_en;
-            assign hot_wr_en = hot_wr_fill || hot_wr_store;
+            assign hot_wr_en =
+                write_addr_fire ? hot_mem_wr_en_on_aw : hot_fill_candidate;
             logic [HOT_CACHE_IDX_WIDTH-1:0] hot_wr_idx;
             assign hot_wr_idx =
                 hot_wr_store ? store_meta_idx : curr_hot_idx;
@@ -1353,7 +1398,9 @@ C_M_AXI_DATA_WIDTH/8
             assign hot_wr_data =
                 hot_wr_store ? effective_mem_wdata_bus : M_AXI_RDATA;
             logic hot_mem_wr_en;
-            assign hot_mem_wr_en = hot_wr_en && !(atomic_req || atomic_busy);
+            // write_addr_fire 仅作为末级 2:1 选择器进入分布式 RAM 写使能，消除经元数据事件链回环的 3 级 LUT
+            assign hot_mem_wr_en =
+                write_addr_fire ? hot_mem_wr_en_on_aw : hot_fill_candidate;
             logic [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_wr_beat;
 
             // 单路热缓存没有替换状态，单独生成该实例；用常量保护每次写入会让 Vivado 先推断再删除整组寄存器
@@ -1449,6 +1496,8 @@ C_M_AXI_DATA_WIDTH/8
             assign lsu_hot_cache_meta_store_pending_valid_o =
                 hot_store_collision_preflight;
             assign lsu_hot_cache_meta_store_pending_beat_o = store_meta_beat;
+            assign lsu_hot_cache_meta_full_clear_o      = hot_atomic_active;
+            assign lsu_hot_cache_meta_fill_preflight_o  = hot_fill_candidate;
 
             always_ff @(posedge clk) begin
                 if (read_fifo_wr_en && !read_fifo_wr_ptr) begin
@@ -1528,6 +1577,8 @@ C_M_AXI_DATA_WIDTH/8
             assign lsu_hot_cache_meta_store_pending_valid_o = 1'b0;
             assign lsu_hot_cache_meta_store_pending_beat_o =
                 {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
+            assign lsu_hot_cache_meta_full_clear_o      = 1'b0;
+            assign lsu_hot_cache_meta_fill_preflight_o  = 1'b0;
         end
     endgenerate
 

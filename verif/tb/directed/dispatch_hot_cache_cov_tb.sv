@@ -156,6 +156,8 @@ module dispatch_hot_cache_cov_tb;
         force dut.lsu_hot_cache_meta_fill_beat_i = '0;
         force dut.lsu_hot_cache_meta_store_pending_valid_i = 1'b0;
         force dut.lsu_hot_cache_meta_store_pending_beat_i = '0;
+        force dut.lsu_hot_cache_meta_full_clear_i = 1'b0;
+        force dut.lsu_hot_cache_meta_fill_preflight_i = 1'b0;
         @(posedge clk);
         @(negedge clk);
         force dut.lsu_hot_cache_meta_live_store_valid_i = 1'b0;

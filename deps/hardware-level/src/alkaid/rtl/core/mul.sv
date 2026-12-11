@@ -828,7 +828,9 @@ module mul #(
                             commit_id_o <= fast_commit_id_q;
                         end
 
-                        if (slow_input_fire) begin
+                        // ST_IDLE 下 slow_*_q 仅在转入 ST_MUL 时被消费；用无操作数依赖的 valid_in 门控捕获，
+                        // 避免 fast_low_op 的 16 位操作数比较进入分段乘法器输入寄存器使能端
+                        if (valid_in && slow_ready_o) begin
                             reg_waddr_q          <= reg_waddr_i;
                             commit_id_q          <= commit_id_i;
                             op_q                 <= op_i;

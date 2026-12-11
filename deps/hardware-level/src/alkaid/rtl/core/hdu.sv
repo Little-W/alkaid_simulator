@@ -293,32 +293,50 @@ module hdu #(
     assign registered_rs1_dep_oh = rs1_dep_visible_live ? id_to_onehot(rs1_dep_id_q) : {FIFO_DEPTH{1'b0}};
     assign registered_rs2_dep_oh = rs2_dep_visible_live ? id_to_onehot(rs2_dep_id_q) : {FIFO_DEPTH{1'b0}};
 
-    // P4 直连查询，P5 使用寄存后的依赖编号
-    logic [FIFO_DEPTH-1:0] rs1_query_oh;
-    logic [FIFO_DEPTH-1:0] rs2_query_oh;
-    assign rs1_query_oh = (PIPELINE_STAGES == 4) ? direct_rs1_dep_oh : registered_rs1_dep_oh;
-    assign rs2_query_oh = (PIPELINE_STAGES == 4) ? direct_rs2_dep_oh : registered_rs2_dep_oh;
+    // P4 直连查询，P5 使用寄存后的依赖编号；直接基于 2-bit ID 比较提交命中，
+    // 避免经 commit_oh -> live_oh -> bypass_src 多级往返拉长 WBU 提交到停顿控制的链路
+    logic rs1_query_live;
+    logic rs2_query_live;
+    assign rs1_query_live = (PIPELINE_STAGES == 4) ? next_rs1_base_live : rs1_dep_visible_live;
+    assign rs2_query_live = (PIPELINE_STAGES == 4) ? next_rs2_base_live : rs2_dep_visible_live;
+
+    logic [`COMMIT_ID_WIDTH-1:0] rs1_latest_id;
+    logic [`COMMIT_ID_WIDTH-1:0] rs2_latest_id;
+    assign rs1_latest_id = (PIPELINE_STAGES == 4) ? next_rs1_base_id : rs1_dep_id_q;
+    assign rs2_latest_id = (PIPELINE_STAGES == 4) ? next_rs2_base_id : rs2_dep_id_q;
+
+    logic rs1_commit_hit_raw;
+    logic rs2_commit_hit_raw;
+    assign rs1_commit_hit_raw = commit_valid_i && (rs1_latest_id == commit_id_i);
+    assign rs2_commit_hit_raw = commit_valid_i && (rs2_latest_id == commit_id_i);
+
+    logic rs1_still_live;
+    logic rs2_still_live;
+    assign rs1_still_live = rs1_query_live && !rs1_commit_hit_raw;
+    assign rs2_still_live = rs2_query_live && !rs2_commit_hit_raw;
+
+    logic rs1_commit_hit;
+    logic rs2_commit_hit;
+    assign rs1_commit_hit = rs1_query_live && rs1_commit_hit_raw;
+    assign rs2_commit_hit = rs2_query_live && rs2_commit_hit_raw;
 
     logic [FIFO_DEPTH-1:0] rs1_live_oh;
     logic [FIFO_DEPTH-1:0] rs2_live_oh;
-    assign rs1_live_oh = rs1_query_oh & ~held_commit_kill_oh;
-    assign rs2_live_oh = rs2_query_oh & ~held_commit_kill_oh;
+    assign rs1_live_oh = ((PIPELINE_STAGES == 4) ? direct_rs1_dep_oh : registered_rs1_dep_oh) &
+                         ~held_commit_kill_oh;
+    assign rs2_live_oh = ((PIPELINE_STAGES == 4) ? direct_rs2_dep_oh : registered_rs2_dep_oh) &
+                         ~held_commit_kill_oh;
 
     // 与当前 WBU 同编号的 LSU 结果保留本拍旁路可见性
     logic rs1_lsu_commit_visible;
     logic rs2_lsu_commit_visible;
-    assign rs1_lsu_commit_visible = lsu_bypass_commit_same && (|(rs1_query_oh & commit_oh));
-    assign rs2_lsu_commit_visible = lsu_bypass_commit_same && (|(rs2_query_oh & commit_oh));
-
-    logic [`COMMIT_ID_WIDTH-1:0] rs1_latest_id;
-    logic [`COMMIT_ID_WIDTH-1:0] rs2_latest_id;
-    assign rs1_latest_id = (PIPELINE_STAGES == 4) ? onehot_to_id(direct_rs1_dep_oh) : rs1_dep_id_q;
-    assign rs2_latest_id = (PIPELINE_STAGES == 4) ? onehot_to_id(direct_rs2_dep_oh) : rs2_dep_id_q;
+    assign rs1_lsu_commit_visible = lsu_bypass_commit_same && rs1_commit_hit;
+    assign rs2_lsu_commit_visible = lsu_bypass_commit_same && rs2_commit_hit;
 
     logic rs1_latest_live;
     logic rs2_latest_live;
-    assign rs1_latest_live = (|rs1_live_oh) || rs1_lsu_commit_visible;
-    assign rs2_latest_live = (|rs2_live_oh) || rs2_lsu_commit_visible;
+    assign rs1_latest_live = rs1_still_live || rs1_lsu_commit_visible;
+    assign rs2_latest_live = rs2_still_live || rs2_lsu_commit_visible;
 
     // 译码已保证 x0 的 rs*_re 为低，无需重复零比较
     logic rs1_raw_base;
@@ -329,33 +347,52 @@ module hdu #(
     logic [FIFO_DEPTH-1:0] alu_owner_oh;
     assign alu_owner_oh = alu_bank_owner_oh[0] | alu_bank_owner_oh[1];
 
+    logic rs1_alu_owner_hit;
+    logic rs2_alu_owner_hit;
+    logic rs1_lsu_owner_hit;
+    logic rs2_lsu_owner_hit;
+    logic rs1_mul_owner_hit;
+    logic rs2_mul_owner_hit;
+    assign rs1_alu_owner_hit = alu_owner_oh[rs1_latest_id];
+    assign rs2_alu_owner_hit = alu_owner_oh[rs2_latest_id];
+    assign rs1_lsu_owner_hit = lsu_bank_owner_oh[rs1_latest_id];
+    assign rs2_lsu_owner_hit = lsu_bank_owner_oh[rs2_latest_id];
+    assign rs1_mul_owner_hit = mul_bank_owner_oh[rs1_latest_id];
+    assign rs2_mul_owner_hit = mul_bank_owner_oh[rs2_latest_id];
+
+    // rs*_still_live 已排除本拍 WBU 提交，不依赖 lsu_bypass_commit_same
     logic rs1_alu_bank_bypass;
     logic rs2_alu_bank_bypass;
-    assign rs1_alu_bank_bypass = rs1_raw_base && (|(rs1_live_oh & alu_owner_oh));
-    assign rs2_alu_bank_bypass = rs2_raw_base && (|(rs2_live_oh & alu_owner_oh));
+    assign rs1_alu_bank_bypass = rs1_re && rs1_still_live && rs1_alu_owner_hit;
+    assign rs2_alu_bank_bypass = rs2_re && rs2_still_live && rs2_alu_owner_hit;
 
-    logic rs1_lsu_live_bypass;
-    logic rs2_lsu_live_bypass;
+    logic rs1_lsu_live_match;
+    logic rs2_lsu_live_match;
+    assign rs1_lsu_live_match = lsu_load_bypass_i && (rs1_latest_id == lsu_load_bypass_id_i);
+    assign rs2_lsu_live_match = lsu_load_bypass_i && (rs2_latest_id == lsu_load_bypass_id_i);
+
     logic rs1_lsu_bank_bypass;
     logic rs2_lsu_bank_bypass;
-    assign rs1_lsu_live_bypass = rs1_raw_base && lsu_load_bypass_i && (rs1_latest_id == lsu_load_bypass_id_i);
-    assign rs2_lsu_live_bypass = rs2_raw_base && lsu_load_bypass_i && (rs2_latest_id == lsu_load_bypass_id_i);
-    assign rs1_lsu_bank_bypass = rs1_lsu_live_bypass || (rs1_raw_base && (|(rs1_live_oh & lsu_bank_owner_oh)));
-    assign rs2_lsu_bank_bypass = rs2_lsu_live_bypass || (rs2_raw_base && (|(rs2_live_oh & lsu_bank_owner_oh)));
+    assign rs1_lsu_bank_bypass =
+        rs1_re && (rs1_lsu_commit_visible ||
+                   (rs1_still_live && (rs1_lsu_live_match || rs1_lsu_owner_hit)));
+    assign rs2_lsu_bank_bypass =
+        rs2_re && (rs2_lsu_commit_visible ||
+                   (rs2_still_live && (rs2_lsu_live_match || rs2_lsu_owner_hit)));
 
-    logic rs1_mul_live_bypass;
-    logic rs2_mul_live_bypass;
+    logic rs1_mul_live_match;
+    logic rs2_mul_live_match;
     logic rs1_mul_bank_bypass;
     logic rs2_mul_bank_bypass;
-    assign rs1_mul_live_bypass = rs1_raw_base && mul_bypass_i && (rs1_latest_id == mul_bypass_id_i);
-    assign rs2_mul_live_bypass = rs2_raw_base && mul_bypass_i && (rs2_latest_id == mul_bypass_id_i);
-    assign rs1_mul_bank_bypass = rs1_mul_live_bypass || (rs1_raw_base && (|(rs1_live_oh & mul_bank_owner_oh)));
-    assign rs2_mul_bank_bypass = rs2_mul_live_bypass || (rs2_raw_base && (|(rs2_live_oh & mul_bank_owner_oh)));
+    assign rs1_mul_live_match  = mul_bypass_i && (rs1_latest_id == mul_bypass_id_i);
+    assign rs2_mul_live_match  = mul_bypass_i && (rs2_latest_id == mul_bypass_id_i);
+    assign rs1_mul_bank_bypass = rs1_re && rs1_still_live && (rs1_mul_live_match || rs1_mul_owner_hit);
+    assign rs2_mul_bank_bypass = rs2_re && rs2_still_live && (rs2_mul_live_match || rs2_mul_owner_hit);
 
     // AGU 早期结果转发判定（仅服务固定延迟 ALU 结果作为访存基址）
     logic rs1_agu_forward_candidate;
     logic rs1_agu_forward;
-    assign rs1_agu_forward_candidate = is_mem_inst_i && rs1_re && rs1_raw_base && fifo_is_alu[rs1_latest_id];
+    assign rs1_agu_forward_candidate = is_mem_inst_i && rs1_re && rs1_still_live && fifo_is_alu[rs1_latest_id];
     assign rs1_agu_forward           = rs1_agu_forward_candidate && agu_forward_valid_i[rs1_latest_id];
 
     assign rs1_dep_valid_o     = rs1_raw_base;
@@ -384,27 +421,41 @@ module hdu #(
     // ------------------------------------------------------------------------
     // 6. 旁路选择编码与 RAW 阻塞汇总
     // ------------------------------------------------------------------------
+    logic rs1_can_lsu_bypass;
+    logic rs2_can_lsu_bypass;
+    assign rs1_can_lsu_bypass = is_alu_inst || is_mul_inst || bjp_cond_compare_i;
+    assign rs2_can_lsu_bypass = is_alu_inst || is_mul_inst || bjp_cond_compare_i || is_mem_store_i;
+
     logic alu_src_op1, alu_src_op2;
     logic lsu_src_op1, lsu_src_op2;
     logic mul_src_op1, mul_src_op2;
-    assign alu_src_op1 = (is_alu_inst || is_mul_inst || bjp_cond_compare_i) && rs1_alu_bank_bypass;
-    assign alu_src_op2 = (is_alu_inst || is_mul_inst || bjp_cond_compare_i || is_mem_store_i) && rs2_alu_bank_bypass;
-    assign lsu_src_op1 = (is_alu_inst || is_mul_inst || bjp_cond_compare_i) && rs1_lsu_bank_bypass;
-    assign lsu_src_op2 = (is_alu_inst || bjp_cond_compare_i || is_mul_inst || is_mem_store_i) && rs2_lsu_bank_bypass;
+    assign alu_src_op1 = rs1_can_lsu_bypass && rs1_alu_bank_bypass;
+    assign alu_src_op2 = rs2_can_lsu_bypass && rs2_alu_bank_bypass;
+    assign lsu_src_op1 = rs1_can_lsu_bypass && rs1_lsu_bank_bypass;
+    assign lsu_src_op2 = rs2_can_lsu_bypass && rs2_lsu_bank_bypass;
     assign mul_src_op1 = (is_alu_inst || is_mul_inst) && rs1_mul_bank_bypass;
     assign mul_src_op2 = (is_alu_inst || is_mul_inst) && rs2_mul_bank_bypass;
 
-    logic rs1_exu_bypass_ready;
-    logic rs2_exu_bypass_ready;
-    logic rs1_dep_ready;
-    logic rs2_dep_ready;
-    assign rs1_exu_bypass_ready = alu_src_op1 || lsu_src_op1 || mul_src_op1;
-    assign rs2_exu_bypass_ready = alu_src_op2 || lsu_src_op2 || mul_src_op2;
-    assign rs1_dep_ready        = rs1_exu_bypass_ready || rs1_agu_forward;
-    assign rs2_dep_ready        = rs2_exu_bypass_ready;
+    // 独立于 commit_valid_i/commit_id_i 并行计算存活槽的就绪条件，
+    // 末级仅以 rs*_commit_hit_raw 一次 2:1 选择生成 dep_blocked_o
+    logic rs1_ready_if_live;
+    logic rs2_ready_if_live;
+    assign rs1_ready_if_live =
+        (rs1_can_lsu_bypass && (rs1_alu_owner_hit || rs1_lsu_owner_hit || rs1_lsu_live_match)) ||
+        ((is_alu_inst || is_mul_inst) && (rs1_mul_owner_hit || rs1_mul_live_match)) ||
+        (is_mem_inst_i && fifo_is_alu[rs1_latest_id] && agu_forward_valid_i[rs1_latest_id]);
+    assign rs2_ready_if_live =
+        (rs2_can_lsu_bypass && (rs2_alu_owner_hit || rs2_lsu_owner_hit || rs2_lsu_live_match)) ||
+        ((is_alu_inst || is_mul_inst) && (rs2_mul_owner_hit || rs2_mul_live_match));
 
-    assign rs1_dep_blocked_o           = rs1_raw_base && !rs1_dep_ready;
-    assign rs2_dep_blocked_o           = rs2_raw_base && !rs2_dep_ready;
+    assign rs1_dep_blocked_o =
+        rs1_re && rs1_query_live &&
+        (rs1_commit_hit_raw ? (!rs1_can_lsu_bypass && lsu_bypass_commit_same)
+                            : !rs1_ready_if_live);
+    assign rs2_dep_blocked_o =
+        rs2_re && rs2_query_live &&
+        (rs2_commit_hit_raw ? (!rs2_can_lsu_bypass && lsu_bypass_commit_same)
+                            : !rs2_ready_if_live);
     assign raw_hazard_o                = inst_valid_i && (rs1_dep_blocked_o || rs2_dep_blocked_o);
     assign agu_forward_op1_o           = rs1_agu_forward;
     assign agu_forward_candidate_op1_o = rs1_agu_forward_candidate;

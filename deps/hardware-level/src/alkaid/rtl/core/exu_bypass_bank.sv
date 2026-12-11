@@ -95,7 +95,6 @@ module exu_bypass_bank #(
 
         if (lsu_write_en_i) begin
             lsu_bank0_lo <= lsu_write_data_i[7:0];
-            lsu_bank0_hi <= lsu_write_data_i[`REG_DATA_WIDTH-1:16];
         end
 
         if (mul_write_en_i) begin
@@ -103,12 +102,14 @@ module exu_bypass_bank #(
         end
     end
 
-    // 仅对字节 1 保留异步复位以配合浅层 LSU 读格式化路径，其余数据位免复位以节省布线资源
+    // 对字节 1 及高位字保留异步复位，避免符号扩展全 1 被综合为高建立时间的同步置位端
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             lsu_bank0_byte1 <= 8'b0;
+            lsu_bank0_hi    <= {(`REG_DATA_WIDTH-16){1'b0}};
         end else if (lsu_write_en_i) begin
             lsu_bank0_byte1 <= lsu_write_data_i[15:8];
+            lsu_bank0_hi    <= lsu_write_data_i[`REG_DATA_WIDTH-1:16];
         end
     end
 
@@ -149,17 +150,20 @@ module exu_bypass_bank #(
             assign branch_compare_op2 =
                 bypass_src_op2_i[1] ? lsu_bank0 : none_or_alu_op2;
 
+            logic cond_branch_taken;
             if (`REG_DATA_WIDTH == 32) begin : gen_balanced_branch_compare_rv32
-                // RV32：4 字节并行比较 + 两级平衡归约，避免 32 位串行进位链
+                // RV32：4 字节并行比较，并将符号覆盖、相等模式与字节 3 末级合并为单级选择，
+                // 避免有符号/无符号两条归约链后再经模式选择增加额外逻辑级数
                 logic [3:0] branch_byte_eq;
                 logic [3:0] branch_byte_lt_unsigned;
-                logic       branch_hi_eq;
-                logic       branch_lo_eq;
-                logic       branch_hi_lt_unsigned;
-                logic       branch_lo_lt_unsigned;
+                logic       branch_is_eq_mode;
+                logic       branch_is_lt_mode;
+                logic       branch_is_lt_signed;
                 logic       branch_signs_differ;
-                logic       branch_msb_byte_lt_signed;
-                logic       branch_hi_lt_signed;
+                logic       branch_lt_sign_override;
+                logic       branch_use_lt_bits;
+                logic       branch_eq3_and_lt_lo;
+                logic       branch_fallback_taken;
 
                 assign branch_byte_eq[3] = branch_compare_op1[31:24] == branch_compare_op2[31:24];
                 assign branch_byte_eq[2] = branch_compare_op1[23:16] == branch_compare_op2[23:16];
@@ -171,24 +175,28 @@ module exu_bypass_bank #(
                 assign branch_byte_lt_unsigned[1] = branch_compare_op1[15:8]  < branch_compare_op2[15:8];
                 assign branch_byte_lt_unsigned[0] = branch_compare_op1[7:0]   < branch_compare_op2[7:0];
 
-                assign branch_hi_eq          = branch_byte_eq[3] & branch_byte_eq[2];
-                assign branch_lo_eq          = branch_byte_eq[1] & branch_byte_eq[0];
-                assign branch_hi_lt_unsigned = branch_byte_lt_unsigned[3] |
-                                               (branch_byte_eq[3] & branch_byte_lt_unsigned[2]);
-                assign branch_lo_lt_unsigned = branch_byte_lt_unsigned[1] |
-                                               (branch_byte_eq[1] & branch_byte_lt_unsigned[0]);
+                assign branch_compare_eq          = &branch_byte_eq;
+                assign branch_eq3_and_lt_lo       = branch_byte_eq[3] &
+                    (branch_byte_lt_unsigned[2] |
+                     (branch_byte_eq[2] &
+                      (branch_byte_lt_unsigned[1] |
+                       (branch_byte_eq[1] & branch_byte_lt_unsigned[0]))));
+                assign branch_compare_lt_unsigned = branch_byte_lt_unsigned[3] | branch_eq3_and_lt_lo;
+                assign branch_signs_differ        = branch_compare_op1[31] ^ branch_compare_op2[31];
+                assign branch_compare_lt_signed   = branch_signs_differ ? branch_compare_op1[31] :
+                                                                          branch_compare_lt_unsigned;
 
-                assign branch_signs_differ       = branch_compare_op1[31] ^ branch_compare_op2[31];
-                assign branch_msb_byte_lt_signed = branch_signs_differ ? branch_compare_op1[31] :
-                                                                         branch_byte_lt_unsigned[3];
-                assign branch_hi_lt_signed       = branch_msb_byte_lt_signed |
-                                                   (branch_byte_eq[3] & branch_byte_lt_unsigned[2]);
-
-                assign branch_compare_eq          = branch_hi_eq & branch_lo_eq;
-                assign branch_compare_lt_unsigned = branch_hi_lt_unsigned |
-                                                    (branch_hi_eq & branch_lo_lt_unsigned);
-                assign branch_compare_lt_signed   = branch_hi_lt_signed |
-                                                    (branch_hi_eq & branch_lo_lt_unsigned);
+                assign branch_is_eq_mode       = (branch_compare_mode_i == 2'b01);
+                assign branch_is_lt_mode       = branch_compare_mode_i[1];
+                assign branch_is_lt_signed     = (branch_compare_mode_i == 2'b10);
+                assign branch_lt_sign_override = branch_is_lt_signed && branch_signs_differ;
+                assign branch_use_lt_bits      = branch_is_lt_mode && !branch_lt_sign_override;
+                assign branch_fallback_taken   = branch_is_lt_mode ?
+                    (branch_compare_op1[31] ^ branch_compare_invert_i) :
+                    (branch_is_eq_mode && (branch_compare_eq ^ branch_compare_invert_i));
+                assign cond_branch_taken       = branch_use_lt_bits ?
+                    ((branch_byte_lt_unsigned[3] | branch_eq3_and_lt_lo) ^ branch_compare_invert_i) :
+                    branch_fallback_taken;
             end else begin : gen_legacy_branch_compare_other_width
                 // RV64：通用宽度减法比较器
                 logic [`REG_DATA_WIDTH:0] branch_compare_sub;
@@ -203,17 +211,15 @@ module exu_bypass_bank #(
                     branch_compare_op1[`REG_DATA_WIDTH-1] :
                     branch_compare_sub[`REG_DATA_WIDTH-1];
                 assign branch_compare_lt_unsigned = branch_compare_sub[`REG_DATA_WIDTH];
-            end
 
-            // 6 输入单级 LUT6 完成模式选择与可选取反
-            logic cond_branch_taken;
-            always_comb begin
-                unique case (branch_compare_mode_i)
-                    2'b01:   cond_branch_taken = branch_compare_eq          ^ branch_compare_invert_i;
-                    2'b10:   cond_branch_taken = branch_compare_lt_signed   ^ branch_compare_invert_i;
-                    2'b11:   cond_branch_taken = branch_compare_lt_unsigned ^ branch_compare_invert_i;
-                    default: cond_branch_taken = 1'b0;
-                endcase
+                always_comb begin
+                    unique case (branch_compare_mode_i)
+                        2'b01:   cond_branch_taken = branch_compare_eq          ^ branch_compare_invert_i;
+                        2'b10:   cond_branch_taken = branch_compare_lt_signed   ^ branch_compare_invert_i;
+                        2'b11:   cond_branch_taken = branch_compare_lt_unsigned ^ branch_compare_invert_i;
+                        default: cond_branch_taken = 1'b0;
+                    endcase
+                end
             end
             assign cond_branch_taken_o = cond_branch_taken;
         end else begin : gen_no_local_branch_compare
