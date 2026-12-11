@@ -328,8 +328,8 @@ module pdram_axi_controller #(
     // -------------------------------------------------------------------------
     assign S_AXI_AWREADY = (w_count < p_full_cnt);
     assign S_AXI_ARREADY = (r_count < p_full_cnt);
-    assign S_AXI_WREADY  = ((w_count != '0) || (S_AXI_AWVALID && S_AXI_AWREADY)) &&
-                           (!w_last_expected || (b_count < p_full_cnt) || b_fire);
+    // 写数据就绪直接以 B 队列未满为门控，移除 w_last_expected 与 b_fire 以压缩 ram_we 关键路径
+    assign S_AXI_WREADY  = ((w_count != '0) || aw_fire) && (b_count < p_full_cnt);
 
     assign S_AXI_BVALID = (b_count != '0);
     assign S_AXI_BID    = b_id[b_rd_ptr];
