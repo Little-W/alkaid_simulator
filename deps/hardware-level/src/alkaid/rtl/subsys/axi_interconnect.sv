@@ -1422,11 +1422,12 @@ module axi_interconnect #(
         is_m1_dm_w, is_m1_dmem_w, is_m1_imem_w
     };
     // 维护 M1 全局在途读/写/写响应计数与 1-bit 活跃寄存器，避免 32/64 位计数器归约进入 AXI 握手路径
-    wire m1_any_ar_trans = |m1_ar_trans_target;
+    // 直接使用主端 AR/AW 握手信号，并用 1 级 LUT 逻辑计算下一拍非零标志，绕过 4-bit 加法器链
+    wire m1_any_ar_trans = m1_fabric_axi_arvalid && m1_fabric_axi_arready;
     wire m1_any_r_trans  = m1_imem_r_trans  || m1_dmem_r_trans  || m1_dm_r_trans   ||
                            m1_apb_r_trans   || m1_clint_r_trans || m1_plic_r_trans ||
                            m1_npu_r_trans   || m1_ddr_r_trans;
-    wire m1_any_aw_trans = |m1_aw_trans_target;
+    wire m1_any_aw_trans = m1_fabric_axi_awvalid && m1_fabric_axi_awready;
     wire m1_any_w_trans  = m1_imem_w_trans  || m1_dmem_w_trans  || m1_dm_w_trans   ||
                            m1_apb_w_trans   || m1_clint_w_trans || m1_plic_w_trans ||
                            m1_npu_w_trans   || m1_ddr_w_trans;
@@ -1445,6 +1446,19 @@ module axi_interconnect #(
     wire [3:0] m1_w_total_cnt_nxt  = cnt_nxt(m1_w_total_cnt_q,  m1_any_aw_trans, m1_any_w_trans);
     wire [3:0] m1_wb_total_cnt_nxt = cnt_nxt(m1_wb_total_cnt_q, m1_any_aw_trans, m1_any_b_trans);
 
+    wire m1_r_any_active_nxt =
+        (|m1_r_total_cnt_q[3:1]) ||
+        (m1_r_total_cnt_q[0] ? (m1_any_ar_trans || !m1_any_r_trans) :
+                               (m1_any_ar_trans && !m1_any_r_trans));
+    wire m1_w_any_active_nxt =
+        (|m1_w_total_cnt_q[3:1]) ||
+        (m1_w_total_cnt_q[0] ? (m1_any_aw_trans || !m1_any_w_trans) :
+                               (m1_any_aw_trans && !m1_any_w_trans));
+    wire m1_wb_any_active_nxt =
+        (|m1_wb_total_cnt_q[3:1]) ||
+        (m1_wb_total_cnt_q[0] ? (m1_any_aw_trans || !m1_any_b_trans) :
+                                (m1_any_aw_trans && !m1_any_b_trans));
+
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m1_r_total_cnt_q   <= 4'd0;
@@ -1457,21 +1471,16 @@ module axi_interconnect #(
             m1_r_total_cnt_q   <= m1_r_total_cnt_nxt;
             m1_w_total_cnt_q   <= m1_w_total_cnt_nxt;
             m1_wb_total_cnt_q  <= m1_wb_total_cnt_nxt;
-            m1_r_any_active_q  <= (m1_r_total_cnt_nxt  != 4'd0);
-            m1_w_any_active_q  <= (m1_w_total_cnt_nxt  != 4'd0);
-            m1_wb_any_active_q <= (m1_wb_total_cnt_nxt != 4'd0);
+            m1_r_any_active_q  <= m1_r_any_active_nxt;
+            m1_w_any_active_q  <= m1_w_any_active_nxt;
+            m1_wb_any_active_q <= m1_wb_any_active_nxt;
         end
     end
 
-    wire m1_ar_target_allowed =
-        !m1_r_any_active_q ||
-        (|(m1_slave_sel_r & m1_ar_target));
-
-    // 写地址同时锁定尚未发送 W 数据和等待 B 响应的目标；m1_slave_sel_b
-    // 覆盖整个 AW 到 B 生命周期，因此同一窄 token 可安全复用为写目标锁。
-    wire m1_aw_target_allowed =
-        !m1_wb_any_active_q ||
-        (|(m1_slave_sel_b & m1_aw_target));
+    // 纯寄存器驱动的逐从端允许掩码（零地址译码依赖），直接分发至各互斥从端授权与 READY，
+    // 消除 8 路地址与或归约树（减少 2 级 LUT6 延迟）
+    wire [7:0] m1_ar_allow_mask = m1_r_any_active_q  ? m1_slave_sel_r : 8'hFF;
+    wire [7:0] m1_aw_allow_mask = m1_wb_any_active_q ? m1_slave_sel_b : 8'hFF;
 
     // 读、写目标已由 m1_{ar,aw}_target_allowed 串行化。因而选择寄存器
     // 仅需在地址握手时捕获 one-hot 目标；未完成计数清零后保留的旧值会被
@@ -1648,7 +1657,7 @@ module axi_interconnect #(
     // M1 优先；M0 仅在 M1 没有同目标请求且没有 IMEM 未完成读时才能发起（已锁定 M0 时保持至握手）
     assign m0_imem_ar_grant = imem_ar_lock_m0_q ||
                               (m0_has_imem_ar_req && !m1_has_imem_ar_req && !m1_has_active_imem_r);
-    assign m1_imem_ar_grant = m1_has_imem_ar_req && m1_ar_target_allowed && !imem_ar_lock_m0_q;
+    assign m1_imem_ar_grant = m1_has_imem_ar_req && m1_ar_allow_mask[0] && !imem_ar_lock_m0_q;
 
     // 本块根据 M1 当前读地址生成从端请求和授权
     // 地址不属于任何从端窗口时，不发起读事务
@@ -1663,14 +1672,14 @@ module axi_interconnect #(
     // M1 wins simultaneous DTCM requests; once M2 wins, it owns DTCM R until
     // its final beat is accepted.  A completed M1 transaction is required
     // before handing the single native slave port to the NPU.
-    assign m1_dmem_ar_grant  = m1_has_dmem_ar_req  && m1_ar_target_allowed &&
+    assign m1_dmem_ar_grant  = m1_has_dmem_ar_req  && m1_ar_allow_mask[1] &&
                                !m2_dmem_r_active_q && !dmem_ar_lock_m2_q;
-    assign m1_dm_ar_grant    = m1_has_dm_ar_req    && m1_ar_target_allowed;
-    assign m1_apb_ar_grant   = m1_has_apb_ar_req   && m1_ar_target_allowed;
-    assign m1_clint_ar_grant = m1_has_clint_ar_req && m1_ar_target_allowed;
-    assign m1_plic_ar_grant  = m1_has_plic_ar_req  && m1_ar_target_allowed;
-    assign m1_npu_ar_grant   = m1_has_npu_ar_req   && m1_ar_target_allowed;
-    assign m1_ddr_ar_grant   = m1_has_ddr_ar_req   && m1_ar_target_allowed;
+    assign m1_dm_ar_grant    = m1_has_dm_ar_req    && m1_ar_allow_mask[2];
+    assign m1_apb_ar_grant   = m1_has_apb_ar_req   && m1_ar_allow_mask[3];
+    assign m1_clint_ar_grant = m1_has_clint_ar_req && m1_ar_allow_mask[4];
+    assign m1_plic_ar_grant  = m1_has_plic_ar_req  && m1_ar_allow_mask[5];
+    assign m1_npu_ar_grant   = m1_has_npu_ar_req   && m1_ar_allow_mask[6];
+    assign m1_ddr_ar_grant   = m1_has_ddr_ar_req   && m1_ar_allow_mask[7];
 
     assign m2_dmem_ar_grant = dmem_ar_lock_m2_q ||
                               (is_m2_dmem_r && M2_AXI_ARVALID &&
@@ -1715,15 +1724,15 @@ module axi_interconnect #(
     assign m1_has_npu_aw_req   = m1_fabric_axi_awvalid && is_m1_npu_w;
     assign m1_has_ddr_aw_req   = m1_fabric_axi_awvalid && is_m1_ddr_w;
 
-    assign m1_imem_aw_grant  = m1_has_imem_aw_req  && m1_aw_target_allowed;
-    assign m1_dmem_aw_grant  = m1_has_dmem_aw_req  && m1_aw_target_allowed &&
+    assign m1_imem_aw_grant  = m1_has_imem_aw_req  && m1_aw_allow_mask[0];
+    assign m1_dmem_aw_grant  = m1_has_dmem_aw_req  && m1_aw_allow_mask[1] &&
                                !m2_dmem_w_active_q && !dmem_aw_lock_m2_q;
-    assign m1_dm_aw_grant    = m1_has_dm_aw_req    && m1_aw_target_allowed;
-    assign m1_apb_aw_grant   = m1_has_apb_aw_req   && m1_aw_target_allowed;
-    assign m1_clint_aw_grant = m1_has_clint_aw_req && m1_aw_target_allowed;
-    assign m1_plic_aw_grant  = m1_has_plic_aw_req  && m1_aw_target_allowed;
-    assign m1_npu_aw_grant   = m1_has_npu_aw_req   && m1_aw_target_allowed;
-    assign m1_ddr_aw_grant   = m1_has_ddr_aw_req   && m1_aw_target_allowed;
+    assign m1_dm_aw_grant    = m1_has_dm_aw_req    && m1_aw_allow_mask[2];
+    assign m1_apb_aw_grant   = m1_has_apb_aw_req   && m1_aw_allow_mask[3];
+    assign m1_clint_aw_grant = m1_has_clint_aw_req && m1_aw_allow_mask[4];
+    assign m1_plic_aw_grant  = m1_has_plic_aw_req  && m1_aw_allow_mask[5];
+    assign m1_npu_aw_grant   = m1_has_npu_aw_req   && m1_aw_allow_mask[6];
+    assign m1_ddr_aw_grant   = m1_has_ddr_aw_req   && m1_aw_allow_mask[7];
 
     assign m2_dmem_aw_grant = dmem_aw_lock_m2_q ||
                               (is_m2_dmem_w && M2_AXI_AWVALID &&
@@ -1875,15 +1884,15 @@ module axi_interconnect #(
     assign m0_fabric_axi_arready = (imem_ar_lock_m0_q ||
                                     (is_m0_imem_r && !m1_has_imem_ar_req && !m1_has_active_imem_r)) &&
                                    imem_xbar_axi_ARREADY;
-    assign m1_fabric_axi_arready = m1_ar_target_allowed && (
-                                   (is_m1_imem_r  && !imem_ar_lock_m0_q && imem_xbar_axi_ARREADY) ||
-                                   (is_m1_dmem_r  && !m2_dmem_r_active_q && !dmem_ar_lock_m2_q && dmem_xbar_axi_ARREADY) ||
-                                   (is_m1_dm_r    && dm_xbar_axi_ARREADY)   ||
-                                   (is_m1_apb_r   && om0_xbar_axi_ARREADY)  ||
-                                   (is_m1_clint_r && om1_xbar_axi_ARREADY)  ||
-                                   (is_m1_plic_r  && om2_xbar_axi_ARREADY)  ||
-                                   (is_m1_npu_r   && om3_xbar_axi_ARREADY)  ||
-                                   (is_m1_ddr_r   && om4_xbar_axi_ARREADY));
+    assign m1_fabric_axi_arready =
+                                   (is_m1_imem_r  && m1_ar_allow_mask[0] && !imem_ar_lock_m0_q && imem_xbar_axi_ARREADY) ||
+                                   (is_m1_dmem_r  && m1_ar_allow_mask[1] && !m2_dmem_r_active_q && !dmem_ar_lock_m2_q && dmem_xbar_axi_ARREADY) ||
+                                   (is_m1_dm_r    && m1_ar_allow_mask[2] && dm_xbar_axi_ARREADY)   ||
+                                   (is_m1_apb_r   && m1_ar_allow_mask[3] && om0_xbar_axi_ARREADY)  ||
+                                   (is_m1_clint_r && m1_ar_allow_mask[4] && om1_xbar_axi_ARREADY)  ||
+                                   (is_m1_plic_r  && m1_ar_allow_mask[5] && om2_xbar_axi_ARREADY)  ||
+                                   (is_m1_npu_r   && m1_ar_allow_mask[6] && om3_xbar_axi_ARREADY)  ||
+                                   (is_m1_ddr_r   && m1_ar_allow_mask[7] && om4_xbar_axi_ARREADY);
     assign M2_AXI_ARREADY = (dmem_ar_lock_m2_q ||
                              (is_m2_dmem_r && !m2_dmem_r_active_q &&
                               !m1_has_active_dmem_r && !m1_has_dmem_ar_req)) &&
@@ -2034,15 +2043,15 @@ module axi_interconnect #(
     assign om4_xbar_axi_AWVALID  = m1_ddr_aw_grant;
 
     // AWREADY 与本端 AWVALID 解耦，避免 LSU 写地址有效信号经互联回环到写使能与热缓存元数据
-    assign m1_fabric_axi_awready = m1_aw_target_allowed && (
-                                   (is_m1_imem_w  && imem_xbar_axi_AWREADY) ||
-                                   (is_m1_dmem_w  && !m2_dmem_w_active_q && !dmem_aw_lock_m2_q && dmem_xbar_axi_AWREADY) ||
-                                   (is_m1_dm_w    && dm_xbar_axi_AWREADY)   ||
-                                   (is_m1_apb_w   && om0_xbar_axi_AWREADY)  ||
-                                   (is_m1_clint_w && om1_xbar_axi_AWREADY)  ||
-                                   (is_m1_plic_w  && om2_xbar_axi_AWREADY)  ||
-                                   (is_m1_npu_w   && om3_xbar_axi_AWREADY)  ||
-                                   (is_m1_ddr_w   && om4_xbar_axi_AWREADY));
+    assign m1_fabric_axi_awready =
+                                   (is_m1_imem_w  && m1_aw_allow_mask[0] && imem_xbar_axi_AWREADY) ||
+                                   (is_m1_dmem_w  && m1_aw_allow_mask[1] && !m2_dmem_w_active_q && !dmem_aw_lock_m2_q && dmem_xbar_axi_AWREADY) ||
+                                   (is_m1_dm_w    && m1_aw_allow_mask[2] && dm_xbar_axi_AWREADY)   ||
+                                   (is_m1_apb_w   && m1_aw_allow_mask[3] && om0_xbar_axi_AWREADY)  ||
+                                   (is_m1_clint_w && m1_aw_allow_mask[4] && om1_xbar_axi_AWREADY)  ||
+                                   (is_m1_plic_w  && m1_aw_allow_mask[5] && om2_xbar_axi_AWREADY)  ||
+                                   (is_m1_npu_w   && m1_aw_allow_mask[6] && om3_xbar_axi_AWREADY)  ||
+                                   (is_m1_ddr_w   && m1_aw_allow_mask[7] && om4_xbar_axi_AWREADY);
     assign M2_AXI_AWREADY = (dmem_aw_lock_m2_q ||
                              (is_m2_dmem_w && !m2_dmem_w_active_q &&
                               !m1_has_active_dmem_w && !m1_has_active_dmem_b &&
