@@ -611,11 +611,7 @@ module mul #(
             logic [                 3:0] op_q;
             logic [ `REG_ADDR_WIDTH-1:0] reg_waddr_q;
             logic [`COMMIT_ID_WIDTH-1:0] commit_id_q;
-            logic                        fast_valid_q;
-            logic signed [         16:0] fast_multiplicand_q;
-            logic signed [         16:0] fast_multiplier_q;
-            logic [ `REG_ADDR_WIDTH-1:0] fast_reg_waddr_q;
-            logic [`COMMIT_ID_WIDTH-1:0] fast_commit_id_q;
+            logic                        unused_operand_capture;
             logic                        slow_mcand_signed_q;
             logic                        slow_mplier_signed_q;
             logic [     CHUNK_WIDTH-1:0] slow_multiplicand_chunk_q[0:CHUNK_COUNT-1];
@@ -743,10 +739,10 @@ module mul #(
             logic signed [16:0] fast_low_multiplicand;
             logic signed [16:0] fast_low_multiplier;
             logic signed [33:0] fast_product;
-            logic               fast_stage_ready;
             logic               fast_input_fire;
             logic               slow_input_fire;
 
+            assign unused_operand_capture = operand_capture_i;
             assign low_result_op =
                 ((`REG_DATA_WIDTH == 32) && ((op_i == 4'b0001) || (op_i == 4'b0011))) ||
                 ((`REG_DATA_WIDTH == 64) && (op_i == 4'b0011));
@@ -764,33 +760,26 @@ module mul #(
             assign fast_low_multiplier   = multiplier_sext16 ?
                                            $signed({multiplier_i[15], multiplier_i[15:0]}) :
                                            $signed({1'b0, multiplier_i[15:0]});
-            assign fast_product        = fast_multiplicand_q * fast_multiplier_q;
-            assign fast_stage_ready    = !fast_valid_q || ctrl_ready_i;
-            assign fast_ready_o        = (state_q == ST_IDLE) && fast_stage_ready;
-            assign slow_ready_o        = (state_q == ST_IDLE) && !fast_valid_q && ctrl_ready_i;
-            assign ready_o             = fast_low_op ? fast_ready_o : slow_ready_o;
+            assign fast_product        = fast_low_multiplicand * fast_low_multiplier;
+            assign fast_ready_o        = (state_q == ST_IDLE) && ctrl_ready_i;
+            assign slow_ready_o        = fast_ready_o;
+            assign ready_o             = fast_ready_o;
             assign fast_input_fire     = input_fire && fast_low_op;
             assign slow_input_fire     = input_fire && !fast_low_op;
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    state_q      <= ST_IDLE;
-                    valid_o      <= 1'b0;
-                    fast_valid_q <= 1'b0;
+                    state_q <= ST_IDLE;
+                    valid_o <= 1'b0;
                 end else begin
-                    if (fast_stage_ready) begin
-                        fast_valid_q <= fast_input_fire;
-                    end
-
                     if (ctrl_ready_i) begin
                         valid_o <= 1'b0;
-                        if ((state_q == ST_IDLE) && fast_valid_q) begin
-                            valid_o <= 1'b1;
-                        end
                     end
 
                     if (state_q == ST_IDLE) begin
-                        if (slow_input_fire) begin
+                        if (fast_input_fire) begin
+                            valid_o <= 1'b1;
+                        end else if (slow_input_fire) begin
                             state_q <= ST_MUL;
                         end
                     end else if (state_q == ST_MUL) begin
@@ -808,24 +797,14 @@ module mul #(
             end
 
             always_ff @(posedge clk) begin
-                if (operand_capture_i && fast_stage_ready) begin
-                    fast_multiplicand_q <= fast_low_multiplicand;
-                    fast_multiplier_q   <= fast_low_multiplier;
-                end
-
-                if (fast_input_fire) begin
-                    fast_reg_waddr_q <= reg_waddr_i;
-                    fast_commit_id_q <= commit_id_i;
-                end
-
                 case (state_q)
                     ST_IDLE: begin
-                        if (ctrl_ready_i && fast_valid_q) begin
+                        if (fast_input_fire) begin
                             result_o    <= (`REG_DATA_WIDTH == 64) ?
                                            sext32(fast_product[31:0]) :
                                            fast_product[31:0];
-                            reg_waddr_o <= fast_reg_waddr_q;
-                            commit_id_o <= fast_commit_id_q;
+                            reg_waddr_o <= reg_waddr_i;
+                            commit_id_o <= commit_id_i;
                         end
 
                         if (slow_input_fire) begin
