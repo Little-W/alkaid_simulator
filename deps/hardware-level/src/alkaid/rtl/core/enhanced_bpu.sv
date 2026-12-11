@@ -454,14 +454,25 @@ module enhanced_bpu #(
                     tage_pred_entry[pred_t][TAGE_USEFUL_LSB +: 2];
                 assign tage_pred_valid[pred_t] =
                     tage_pred_entry[pred_t][TAGE_VALID_LSB];
-                assign pred_hit_vec[pred_t] =
-                    tage_init_done && tage_pred_valid[pred_t] &&
-                    (tage_pred_tag[pred_t] == tage_tag[pred_t]);
+                // 将标签比较按 3-bit 分块映射为平衡 2 级 6-LUT 树，避免串行链式比较
+                if (TAGE_TAG_WIDTH == 7) begin : gen_tage_tag_cmp7
+                    logic tag_eq_lo;
+                    logic tag_eq_mid;
+                    logic tag_eq_hi;
+                    assign tag_eq_lo  = (tage_pred_tag[pred_t][2:0] == tage_tag[pred_t][2:0]);
+                    assign tag_eq_mid = (tage_pred_tag[pred_t][5:3] == tage_tag[pred_t][5:3]);
+                    assign tag_eq_hi  = (tage_pred_tag[pred_t][6] == tage_tag[pred_t][6]) &&
+                                        tage_pred_valid[pred_t] && tage_init_done;
+                    assign pred_hit_vec[pred_t] = tag_eq_lo && tag_eq_mid && tag_eq_hi;
+                end else begin : gen_tage_tag_cmp_generic
+                    assign pred_hit_vec[pred_t] =
+                        tage_init_done && tage_pred_valid[pred_t] &&
+                        (tage_pred_tag[pred_t] == tage_tag[pred_t]);
+                end
                 assign pred_ctr_taken_vec[pred_t] =
                     tage_pred_ctr[pred_t][1];
                 assign pred_ctr_weak_vec[pred_t] =
-                    (tage_pred_ctr[pred_t] == WEAK_NOT_TAKEN) ||
-                    (tage_pred_ctr[pred_t] == WEAK_TAKEN);
+                    tage_pred_ctr[pred_t][1] ^ tage_pred_ctr[pred_t][0];
                 assign pred_useful_zero_vec[pred_t] =
                     (tage_pred_useful[pred_t] == 2'b00);
             end
@@ -480,33 +491,34 @@ module enhanced_bpu #(
             assign base_direction =
                 bht_weak ? btfn_pred_taken : bht_pred_taken;
 
-            // 编号最高的命中 TAGE 表提供方向预测
-            // 若该表项的计数器为弱状态且 useful 为零，则改用编号较低的首个命中表
-            logic pred_fallback3;
-            assign pred_fallback3 = pred_hit_pad[2] ? pred_taken_pad[2] :
-                                  pred_hit_pad[1] ? pred_taken_pad[1] :
-                                  pred_hit_pad[0] ? pred_taken_pad[0] :
-                                                    bht_pred_taken;
-            logic pred_fallback2;
-            assign pred_fallback2 = pred_hit_pad[1] ? pred_taken_pad[1] :
-                                  pred_hit_pad[0] ? pred_taken_pad[0] :
-                                                    bht_pred_taken;
-            logic pred_fallback1;
-            assign pred_fallback1 = pred_hit_pad[0] ? pred_taken_pad[0] :
-                                                    bht_pred_taken;
-            assign tage_pred_taken = pred_hit_pad[3] ?
-                ((pred_weak_pad[3] && pred_useful_zero_pad[3]) ?
-                    pred_fallback3 : pred_taken_pad[3]) :
-                pred_hit_pad[2] ?
-                ((pred_weak_pad[2] && pred_useful_zero_pad[2]) ?
-                    pred_fallback2 : pred_taken_pad[2]) :
-                pred_hit_pad[1] ?
-                ((pred_weak_pad[1] && pred_useful_zero_pad[1]) ?
-                    pred_fallback1 : pred_taken_pad[1]) :
-                pred_hit_pad[0] ?
-                ((pred_weak_pad[0] && pred_useful_zero_pad[0]) ?
-                    bht_pred_taken : pred_taken_pad[0]) :
-                base_direction;
+            // 编号最高的命中 TAGE 表提供方向预测（若弱计数且 useful==0 则回退到次高命中表）
+            // 将 4 表串行级联拆分为低对 {0,1} 与高对 {2,3} 并行归约树，消除跨表长组合链
+            logic [3:0] pred_wz_pad;
+            assign pred_wz_pad = pred_weak_pad & pred_useful_zero_pad;
+
+            logic pred_lo_fb0;
+            logic pred_lo_fb_taken;
+            logic pred_lo_sel_taken;
+            assign pred_lo_fb0      = pred_hit_pad[0] ? pred_taken_pad[0] : bht_pred_taken;
+            assign pred_lo_fb_taken = pred_hit_pad[1] ? pred_taken_pad[1] : pred_lo_fb0;
+            assign pred_lo_sel_taken =
+                pred_hit_pad[1] ? (pred_wz_pad[1] ? pred_lo_fb0 : pred_taken_pad[1]) :
+                pred_hit_pad[0] ? (pred_wz_pad[0] ? bht_pred_taken : pred_taken_pad[0]) :
+                                  base_direction;
+
+            logic pred_hi_any_hit;
+            logic pred_hi_use_lo_fb;
+            logic pred_hi_own_taken;
+            assign pred_hi_any_hit   = pred_hit_pad[3] || pred_hit_pad[2];
+            assign pred_hi_use_lo_fb = (pred_hit_pad[3] && pred_wz_pad[3] && !pred_hit_pad[2]) ||
+                                       (!pred_hit_pad[3] && pred_hit_pad[2] && pred_wz_pad[2]);
+            assign pred_hi_own_taken = pred_hit_pad[3] ?
+                (pred_wz_pad[3] ? pred_taken_pad[2] : pred_taken_pad[3]) :
+                pred_taken_pad[2];
+
+            assign tage_pred_taken = pred_hi_any_hit ?
+                (pred_hi_use_lo_fb ? pred_lo_fb_taken : pred_hi_own_taken) :
+                pred_lo_sel_taken;
 
             logic [TAGE_INDEX_WIDTH-1:0] upd_base;
             assign upd_base =
