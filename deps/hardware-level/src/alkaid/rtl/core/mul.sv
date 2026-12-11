@@ -77,15 +77,18 @@ module mul #(
             localparam int PART_WIDTH    = 32;
             localparam int COL_SUM_WIDTH = 36;
 
-            localparam logic [1:0] ST_IDLE   = 2'd0;
-            localparam logic [1:0] ST_ITER   = 2'd1;
-            localparam logic [1:0] ST_RESULT = 2'd2;
+            localparam logic [2:0] ST_IDLE   = 3'd0;
+            localparam logic [2:0] ST_ITER   = 3'd1;
+            localparam logic [2:0] ST_RESULT = 3'd2;
+            localparam logic [2:0] ST_PREP   = 3'd4;
 
             // 状态机与流水化对角线 36-bit 累加数据通路寄存器
-            logic [                1:0] state_q;
+            logic [                2:0] state_q;
             logic                       op_low_q;                  // 1 表示 MUL（低 64 位），0 表示 MULH*（高 64 位）
             logic                       op_high_q;                 // 1 表示 MULH/MULHSU/MULHU（高 64 位）
             logic                       op_word_q;                 // 1 表示 MULW（低 32 位符号扩展）
+            logic                       mcand_signed_q;            // ST_PREP 锁存的被乘数有符号标志
+            logic                       mplier_signed_q;           // ST_PREP 锁存的乘数有符号标志
             logic                       result_sign_q;             // 高位有符号乘法结果取负标志
             logic [ `REG_ADDR_WIDTH-1:0] reg_waddr_q;              // 迭代期间锁存的目的寄存器地址
             logic [`COMMIT_ID_WIDTH-1:0] commit_id_q;              // 迭代期间锁存的提交编号
@@ -108,61 +111,28 @@ module mul #(
             logic [               63:0] slow_result_q;
             logic                       result_fast_q;
 
-            // 输入符号与绝对值预处理
+            // 输入符号解码与 ST_PREP 寄存器级绝对值预处理（采用原生 64-bit CARRY4 递增，
+            // 彻底脱离 EXU 旁路发射关键路径；MUL/MULHU 无需取绝对值，零额外周期开销）
             logic        op_mulh;
             logic        op_mulhsu;
             logic        mcand_signed;
             logic        mplier_signed;
-            logic        mcand_is_neg;
-            logic        mplier_is_neg;
-            logic [63:0] multiplicand_abs;
-            logic [63:0] multiplier_abs;
+            logic        need_signed_prep;
+            logic        prep_mcand_neg;
+            logic        prep_mplier_neg;
+            logic [63:0] prep_mcand_abs;
+            logic [63:0] prep_mplier_abs;
 
             assign op_mulh          = (op_i == 4'b0010);
             assign op_mulhsu        = (op_i == 4'b0100);
             assign mcand_signed     = op_mulh | op_mulhsu;
             assign mplier_signed    = op_mulh;
-            assign mcand_is_neg     = mcand_signed & multiplicand_i[63];
-            assign mplier_is_neg    = mplier_signed & multiplier_i[63];
-            assign multiplicand_abs = mcand_is_neg  ? fast_inc64(~multiplicand_i) : multiplicand_i;
-            assign multiplier_abs   = mplier_is_neg ? fast_inc64(~multiplier_i)   : multiplier_i;
+            assign need_signed_prep = mcand_signed | mplier_signed;
 
-            // 64 位并行前缀 +1 递增器：将绝对值与补码 +1 压缩至 4 级 6-LUT
-            function automatic logic [63:0] fast_inc64(input logic [63:0] x);
-                logic [63:0] x_inc;
-                logic [12:0] grp_and;
-                logic [12:0] grp_cin;
-                for (int g = 0; g < 12; g = g + 1) begin
-                    grp_and[g] = &x[g*5 +: 5];
-                end
-                grp_and[12] = 1'b0;
-                grp_cin[0] = 1'b1;
-                for (int g = 1; g < 13; g = g + 1) begin
-                    logic c;
-                    c = 1'b1;
-                    for (int k = 0; k < 12; k = k + 1) begin
-                        if (k < g) begin
-                            c = c & grp_and[k];
-                        end
-                    end
-                    grp_cin[g] = c;
-                end
-                for (int i = 0; i < 64; i = i + 1) begin
-                    int grp_idx;
-                    int bit_in_grp;
-                    logic local_and;
-                    grp_idx    = i / 5;
-                    bit_in_grp = i % 5;
-                    local_and  = grp_cin[grp_idx];
-                    for (int k = 0; k < 5; k = k + 1) begin
-                        if (k < bit_in_grp) begin
-                            local_and = local_and & x[grp_idx * 5 + k];
-                        end
-                    end
-                    x_inc[i] = x[i] ^ local_and;
-                end
-                fast_inc64 = x_inc;
-            endfunction
+            assign prep_mcand_neg   = mcand_signed_q  & multiplicand_abs_q[63];
+            assign prep_mplier_neg  = mplier_signed_q & multiplier_abs_q[63];
+            assign prep_mcand_abs   = prep_mcand_neg  ? ((~multiplicand_abs_q) + 64'd1) : multiplicand_abs_q;
+            assign prep_mplier_abs  = prep_mplier_neg ? ((~multiplier_abs_q)   + 64'd1) : multiplier_abs_q;
 
             // 32 位结果有符号扩展至 64 位
             function automatic logic [63:0] sext32(input logic [31:0] data);
@@ -208,8 +178,9 @@ module mul #(
             logic                     acc_diag_done;
 
             // MUL 与 MULHU 的 result_sign_q 恒为 0；仅 MULH/MULHSU 需符号恢复且只取高 64 位
-            // (-{H, L})[127:64] == (~H) + (L == 0 ? 1 : 0)，将 128 位补码加法器缩减为 64 位
+            // (-{H, L})[127:64] == (~H) + (L == 0 ? 1 : 0)，用并行原生 64 位 CARRY4 替代 LUT 链
             logic                     low64_is_zero;
+            logic [             63:0] high64_neg_inc;
             logic [             63:0] high64_signed;
             logic [             63:0] slow_result_next;
 
@@ -232,7 +203,8 @@ module mul #(
             assign acc_diag_done = (acc_row_q == acc_row_end);
 
             assign low64_is_zero     = (product_acc_q[63:0] == 64'd0);
-            assign high64_signed     = (result_sign_q && low64_is_zero) ? fast_inc64(~product_acc_q[127:64]) :
+            assign high64_neg_inc    = (~product_acc_q[127:64]) + 64'd1;
+            assign high64_signed     = (result_sign_q && low64_is_zero) ? high64_neg_inc :
                                        result_sign_q                    ? ~product_acc_q[127:64] :
                                                                           product_acc_q[127:64];
             assign slow_result_next  = op_word_q ? sext32(product_acc_q[31:0]) :
@@ -262,9 +234,13 @@ module mul #(
                                     valid_o <= 1'b1;
                                 end else begin
                                     valid_o <= 1'b0;
-                                    state_q <= ST_ITER;
+                                    state_q <= need_signed_prep ? ST_PREP : ST_ITER;
                                 end
                             end
+                        end
+
+                        ST_PREP: begin
+                            state_q <= ST_ITER;
                         end
 
                         ST_ITER: begin
@@ -302,9 +278,12 @@ module mul #(
                                 op_low_q                  <= (op_i == 4'b0001);
                                 op_high_q                 <= (op_i == 4'b0010) || (op_i == 4'b0100) || (op_i == 4'b1000);
                                 op_word_q                 <= (op_i == 4'b0011);
-                                result_sign_q             <= mcand_is_neg ^ mplier_is_neg;
-                                multiplicand_abs_q        <= multiplicand_abs;
-                                multiplier_abs_q          <= multiplier_abs;
+                                mcand_signed_q            <= mcand_signed;
+                                mplier_signed_q           <= mplier_signed;
+                                result_sign_q             <= 1'b0;
+                                // 发射拍直接锁存原始操作数（零 64 位加法器），有符号 MULH/MULHSU 在 ST_PREP 取绝对值
+                                multiplicand_abs_q        <= multiplicand_i;
+                                multiplier_abs_q          <= multiplier_i;
                                 product_acc_q             <= {PRODUCT_WIDTH{1'b0}};
                                 col_sum_q                 <= {COL_SUM_WIDTH{1'b0}};
                                 mul_diag_q                <= 3'd0;
@@ -313,11 +292,19 @@ module mul #(
                                 acc_row_q                 <= 2'd0;
                                 acc_valid_q               <= 1'b0;
                                 mul_done_q                <= 1'b0;
-                                // 首拍 ST_ITER 直接消费 (0,0) 分块，无额外气泡
-                                iter_multiplicand_chunk_q <= multiplicand_abs[15:0];
-                                iter_multiplier_chunk_q   <= multiplier_abs[15:0];
+                                // MUL/MULHU 首拍 ST_ITER 直接消费 (0,0) 分块，无额外气泡
+                                iter_multiplicand_chunk_q <= multiplicand_i[15:0];
+                                iter_multiplier_chunk_q   <= multiplier_i[15:0];
                             end
                         end
+                    end
+
+                    ST_PREP: begin
+                        result_sign_q             <= prep_mcand_neg ^ prep_mplier_neg;
+                        multiplicand_abs_q        <= prep_mcand_abs;
+                        multiplier_abs_q          <= prep_mplier_abs;
+                        iter_multiplicand_chunk_q <= prep_mcand_abs[15:0];
+                        iter_multiplier_chunk_q   <= prep_mplier_abs[15:0];
                     end
 
                     ST_ITER: begin

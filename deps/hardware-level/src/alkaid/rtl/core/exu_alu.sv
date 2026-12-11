@@ -440,6 +440,9 @@ module exu_alu #(
                 logic [31:0] lz_in_hi;
                 logic [5:0]  lz32_hi;
                 logic [5:0]  cpop32_hi;
+                logic        unused_cpop_co;
+                logic [5:0]  cpop_sum_lo;
+                logic        cpop_all_ones;
 
                 assign lz_in_hi = is_ctz_sel ? bitrev32(alu_op1[63:32]) : alu_op1[63:32];
 
@@ -453,7 +456,10 @@ module exu_alu #(
                 assign lz_count = is_ctz_sel ?
                     ((|alu_op1[31:0])  ? {1'b0, lz32_lo} : (7'd32 + {1'b0, lz32_hi})) :
                     ((|alu_op1[63:32]) ? {1'b0, lz32_hi} : (7'd32 + {1'b0, lz32_lo}));
-                assign cpop_count = {1'b0, cpop32_lo} + {1'b0, cpop32_hi};
+                // 64 位 CPOP 仅在全 1 输入时 bit[6]=1，用并行与归约替代高位进位链，消除 bit[6] 关键路径
+                assign {unused_cpop_co, cpop_sum_lo} = {1'b0, cpop32_lo} + {1'b0, cpop32_hi};
+                assign cpop_all_ones                 = (&alu_op1[31:0]) & (&alu_op1[63:32]);
+                assign cpop_count                    = {cpop_all_ones, cpop_sum_lo};
             end else begin : gen_bitcount32
                 assign lz_count   = {1'b0, lz32_lo};
                 assign cpop_count = {1'b0, cpop32_lo};
