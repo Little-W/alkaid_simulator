@@ -750,20 +750,56 @@ module mul #(
             assign low_result_op =
                 ((`REG_DATA_WIDTH == 32) && ((op_i == 4'b0001) || (op_i == 4'b0011))) ||
                 ((`REG_DATA_WIDTH == 64) && (op_i == 4'b0011));
-            assign multiplicand_sext16 = (multiplicand_i[`REG_DATA_WIDTH-1:16] == {(`REG_DATA_WIDTH - 16){multiplicand_i[15]}});
-            assign multiplier_sext16   = (multiplier_i[`REG_DATA_WIDTH-1:16]   == {(`REG_DATA_WIDTH - 16){multiplier_i[15]}});
-            assign multiplicand_zext16 = (multiplicand_i[`REG_DATA_WIDTH-1:16] == {(`REG_DATA_WIDTH - 16){1'b0}});
-            assign multiplier_zext16   = (multiplier_i[`REG_DATA_WIDTH-1:16]   == {(`REG_DATA_WIDTH - 16){1'b0}});
-            assign fast_low_op         = low_result_op &&
-                                         (multiplicand_sext16 || multiplicand_zext16) &&
-                                         (multiplier_sext16   || multiplier_zext16);
+            if (`REG_DATA_WIDTH == 32) begin : gen_fast_low_cmp32
+                // 面向 6 输入 LUT 的 2 级高 16 位全 0 / 符号扩展判定（6+5+5 分块）
+                logic mcand_z0, mcand_z1, mcand_z2;
+                logic mcand_o0, mcand_o1, mcand_o2_s;
+                logic mplier_z0, mplier_z1, mplier_z2;
+                logic mplier_o0, mplier_o1, mplier_o2_s;
+                logic mcand_neg_sext16;
+                logic mplier_neg_sext16;
+
+                assign mcand_z0          = ~(|multiplicand_i[21:16]);
+                assign mcand_z1          = ~(|multiplicand_i[26:22]);
+                assign mcand_z2          = ~(|multiplicand_i[31:27]);
+                assign mcand_o0          = &multiplicand_i[21:16];
+                assign mcand_o1          = &multiplicand_i[26:22];
+                assign mcand_o2_s        = (&multiplicand_i[31:27]) & multiplicand_i[15];
+                assign mcand_neg_sext16  = mcand_o0 & mcand_o1 & mcand_o2_s;
+
+                assign mplier_z0         = ~(|multiplier_i[21:16]);
+                assign mplier_z1         = ~(|multiplier_i[26:22]);
+                assign mplier_z2         = ~(|multiplier_i[31:27]);
+                assign mplier_o0         = &multiplier_i[21:16];
+                assign mplier_o1         = &multiplier_i[26:22];
+                assign mplier_o2_s       = (&multiplier_i[31:27]) & multiplier_i[15];
+                assign mplier_neg_sext16 = mplier_o0 & mplier_o1 & mplier_o2_s;
+
+                assign multiplicand_zext16 = mcand_z0 & mcand_z1 & mcand_z2;
+                assign multiplier_zext16   = mplier_z0 & mplier_z1 & mplier_z2;
+                assign multiplicand_sext16 = mcand_neg_sext16 | (multiplicand_zext16 & ~multiplicand_i[15]);
+                assign multiplier_sext16   = mplier_neg_sext16 | (multiplier_zext16 & ~multiplier_i[15]);
+                assign fast_low_op         = low_result_op &&
+                                             ((mcand_z0 & mcand_z1 & mcand_z2) | (mcand_o0 & mcand_o1 & mcand_o2_s)) &&
+                                             ((mplier_z0 & mplier_z1 & mplier_z2) | (mplier_o0 & mplier_o1 & mplier_o2_s));
+                assign fast_low_multiplicand = $signed({mcand_neg_sext16, multiplicand_i[15:0]});
+                assign fast_low_multiplier   = $signed({mplier_neg_sext16, multiplier_i[15:0]});
+            end else begin : gen_fast_low_cmp_wide
+                assign multiplicand_sext16 = (multiplicand_i[`REG_DATA_WIDTH-1:16] == {(`REG_DATA_WIDTH - 16){multiplicand_i[15]}});
+                assign multiplier_sext16   = (multiplier_i[`REG_DATA_WIDTH-1:16]   == {(`REG_DATA_WIDTH - 16){multiplier_i[15]}});
+                assign multiplicand_zext16 = (multiplicand_i[`REG_DATA_WIDTH-1:16] == {(`REG_DATA_WIDTH - 16){1'b0}});
+                assign multiplier_zext16   = (multiplier_i[`REG_DATA_WIDTH-1:16]   == {(`REG_DATA_WIDTH - 16){1'b0}});
+                assign fast_low_op         = low_result_op &&
+                                             (multiplicand_sext16 || multiplicand_zext16) &&
+                                             (multiplier_sext16   || multiplier_zext16);
+                assign fast_low_multiplicand = multiplicand_sext16 ?
+                                               $signed({multiplicand_i[15], multiplicand_i[15:0]}) :
+                                               $signed({1'b0, multiplicand_i[15:0]});
+                assign fast_low_multiplier   = multiplier_sext16 ?
+                                               $signed({multiplier_i[15], multiplier_i[15:0]}) :
+                                               $signed({1'b0, multiplier_i[15:0]});
+            end
             assign input_fire          = valid_in && ready_o;
-            assign fast_low_multiplicand = multiplicand_sext16 ?
-                                           $signed({multiplicand_i[15], multiplicand_i[15:0]}) :
-                                           $signed({1'b0, multiplicand_i[15:0]});
-            assign fast_low_multiplier   = multiplier_sext16 ?
-                                           $signed({multiplier_i[15], multiplier_i[15:0]}) :
-                                           $signed({1'b0, multiplier_i[15:0]});
             assign fast_product        = fast_multiplicand_q * fast_multiplier_q;
             assign fast_stage_ready    = !fast_valid_q || ctrl_ready_i;
             assign fast_ready_o        = (state_q == ST_IDLE) && fast_stage_ready;
@@ -808,14 +844,13 @@ module mul #(
             end
 
             always_ff @(posedge clk) begin
+                // fast_reg_waddr_q / fast_commit_id_q 仅在 fast_valid_q=1 时消费，
+                // 与快速通道操作数共用无操作数依赖的 operand_capture_i 门控
                 if (operand_capture_i && fast_stage_ready) begin
                     fast_multiplicand_q <= fast_low_multiplicand;
                     fast_multiplier_q   <= fast_low_multiplier;
-                end
-
-                if (fast_input_fire) begin
-                    fast_reg_waddr_q <= reg_waddr_i;
-                    fast_commit_id_q <= commit_id_i;
+                    fast_reg_waddr_q    <= reg_waddr_i;
+                    fast_commit_id_q    <= commit_id_i;
                 end
 
                 case (state_q)
@@ -828,9 +863,9 @@ module mul #(
                             commit_id_o <= fast_commit_id_q;
                         end
 
-                        // ST_IDLE 下 slow_*_q 仅在转入 ST_MUL 时被消费；用无操作数依赖的 valid_in 门控捕获，
-                        // 避免 fast_low_op 的 16 位操作数比较进入分段乘法器输入寄存器使能端
-                        if (valid_in && slow_ready_o) begin
+                        // ST_IDLE 下 slow_*_q 仅在转入 ST_MUL 时被消费；改用完全无操作数依赖的
+                        // operand_capture_i 门控，切断 current_fast_low_op -> valid_in -> DSP CEA2/CEB2 路径
+                        if (operand_capture_i && slow_ready_o) begin
                             reg_waddr_q          <= reg_waddr_i;
                             commit_id_q          <= commit_id_i;
                             op_q                 <= op_i;

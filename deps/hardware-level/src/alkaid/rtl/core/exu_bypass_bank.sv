@@ -142,7 +142,6 @@ module exu_bypass_bank #(
             logic [`REG_DATA_WIDTH-1:0] branch_compare_op1;
             logic [`REG_DATA_WIDTH-1:0] branch_compare_op2;
             logic                       branch_compare_eq;
-            logic                       branch_compare_lt_signed;
             logic                       branch_compare_lt_unsigned;
 
             assign branch_compare_op1 =
@@ -152,55 +151,37 @@ module exu_bypass_bank #(
 
             logic cond_branch_taken;
             if (`REG_DATA_WIDTH == 32) begin : gen_balanced_branch_compare_rv32
-                // RV32：4 字节并行比较，并将符号覆盖、相等模式与字节 3 末级合并为单级选择，
-                // 避免有符号/无符号两条归约链后再经模式选择增加额外逻辑级数
-                logic [3:0] branch_byte_eq;
-                logic [3:0] branch_byte_lt_unsigned;
-                logic       branch_is_eq_mode;
-                logic       branch_is_lt_mode;
-                logic       branch_is_lt_signed;
-                logic       branch_signs_differ;
-                logic       branch_lt_sign_override;
-                logic       branch_use_lt_bits;
-                logic       branch_eq3_and_lt_lo;
-                logic       branch_fallback_taken;
+                // RV32：使用原生 32 位进位链并行比较（面向 7-Series CARRY4），
+                // 有符号比较通过翻转 MSB 复用同一条无符号比较链，消除字节级联后的 4 级 LUT 归约树
+                logic        branch_is_eq_mode;
+                logic        branch_is_lt_signed;
+                logic [31:0] branch_lt_op1;
+                logic [31:0] branch_lt_op2;
 
-                assign branch_byte_eq[3] = branch_compare_op1[31:24] == branch_compare_op2[31:24];
-                assign branch_byte_eq[2] = branch_compare_op1[23:16] == branch_compare_op2[23:16];
-                assign branch_byte_eq[1] = branch_compare_op1[15:8]  == branch_compare_op2[15:8];
-                assign branch_byte_eq[0] = branch_compare_op1[7:0]   == branch_compare_op2[7:0];
+                assign branch_is_eq_mode   = (branch_compare_mode_i == 2'b01);
+                assign branch_is_lt_signed = (branch_compare_mode_i == 2'b10);
 
-                assign branch_byte_lt_unsigned[3] = branch_compare_op1[31:24] < branch_compare_op2[31:24];
-                assign branch_byte_lt_unsigned[2] = branch_compare_op1[23:16] < branch_compare_op2[23:16];
-                assign branch_byte_lt_unsigned[1] = branch_compare_op1[15:8]  < branch_compare_op2[15:8];
-                assign branch_byte_lt_unsigned[0] = branch_compare_op1[7:0]   < branch_compare_op2[7:0];
+                assign branch_lt_op1 = {
+                    branch_compare_op1[31] ^ branch_is_lt_signed,
+                    branch_compare_op1[30:0]
+                };
+                assign branch_lt_op2 = {
+                    branch_compare_op2[31] ^ branch_is_lt_signed,
+                    branch_compare_op2[30:0]
+                };
 
-                assign branch_compare_eq          = &branch_byte_eq;
-                assign branch_eq3_and_lt_lo       = branch_byte_eq[3] &
-                    (branch_byte_lt_unsigned[2] |
-                     (branch_byte_eq[2] &
-                      (branch_byte_lt_unsigned[1] |
-                       (branch_byte_eq[1] & branch_byte_lt_unsigned[0]))));
-                assign branch_compare_lt_unsigned = branch_byte_lt_unsigned[3] | branch_eq3_and_lt_lo;
-                assign branch_signs_differ        = branch_compare_op1[31] ^ branch_compare_op2[31];
-                assign branch_compare_lt_signed   = branch_signs_differ ? branch_compare_op1[31] :
-                                                                          branch_compare_lt_unsigned;
+                assign branch_compare_eq          = (branch_compare_op1 == branch_compare_op2);
+                assign branch_compare_lt_unsigned = (branch_lt_op1 < branch_lt_op2);
 
-                assign branch_is_eq_mode       = (branch_compare_mode_i == 2'b01);
-                assign branch_is_lt_mode       = branch_compare_mode_i[1];
-                assign branch_is_lt_signed     = (branch_compare_mode_i == 2'b10);
-                assign branch_lt_sign_override = branch_is_lt_signed && branch_signs_differ;
-                assign branch_use_lt_bits      = branch_is_lt_mode && !branch_lt_sign_override;
-                assign branch_fallback_taken   = branch_is_lt_mode ?
-                    (branch_compare_op1[31] ^ branch_compare_invert_i) :
-                    (branch_is_eq_mode && (branch_compare_eq ^ branch_compare_invert_i));
-                assign cond_branch_taken       = branch_use_lt_bits ?
-                    ((branch_byte_lt_unsigned[3] | branch_eq3_and_lt_lo) ^ branch_compare_invert_i) :
-                    branch_fallback_taken;
+                assign cond_branch_taken =
+                    (branch_compare_mode_i == 2'b00) ? 1'b0 :
+                    ((branch_is_eq_mode ? branch_compare_eq : branch_compare_lt_unsigned) ^
+                     branch_compare_invert_i);
             end else begin : gen_legacy_branch_compare_other_width
                 // RV64：通用宽度减法比较器
                 logic [`REG_DATA_WIDTH:0] branch_compare_sub;
                 logic                     branch_compare_signs_differ;
+                logic                     branch_compare_lt_signed;
 
                 assign branch_compare_sub = {1'b0, branch_compare_op1} - {1'b0, branch_compare_op2};
                 assign branch_compare_signs_differ =

@@ -739,14 +739,10 @@ module dispatch #(
     // 深流水分配事件已经在本模块边界寄存。新编号获得者可见的整个周期内
     // 先屏蔽旧 AGU 地址，并在周期末清除保存位，从而避免将 WBU 提交、
     // HDU 分配和四个动态索引寄存器的 CE 串成一条组合路径。
-    logic [AGU_FORWARD_DEPTH-1:0] agu_forward_realloc_mask;
-    assign agu_forward_realloc_mask =
-        ((PIPELINE_STAGES != 3) && hdu_alloc_event_q) ?
-        (AGU_FORWARD_ID_ZERO << hdu_alloc_commit_id_q) :
-        {AGU_FORWARD_DEPTH{1'b0}};
+    logic [AGU_FORWARD_DEPTH-1:0] agu_forward_realloc_mask_q;
     logic [AGU_FORWARD_DEPTH-1:0] agu_forward_valid_live;
     assign agu_forward_valid_live =
-        agu_forward_valid & ~agu_forward_realloc_mask;
+        agu_forward_valid & ~agu_forward_realloc_mask_q;
     logic current_rs1_agu_forward_hold;
     assign current_rs1_agu_forward_hold = hdu_agu_forward_op1;
     // 从稳定的记分牌状态选择由结果来源编号保存的地址，agu_forward_valid 仍决定指令能否发射
@@ -2754,6 +2750,7 @@ module dispatch #(
             wait_retire_event_q <= 1'b0;
             hdu_alloc_event_q <= 1'b0;
             hdu_alloc_commit_id_q <= {`COMMIT_ID_WIDTH{1'b0}};
+            agu_forward_realloc_mask_q <= {AGU_FORWARD_DEPTH{1'b0}};
             preserve_wait_on_flush <= 1'b0;
         end else begin
     // EXU 跳转修正先在原始一位事件寄存器中登记，下一周期所有等待槽判断使用寄存后的本地状态
@@ -2766,6 +2763,11 @@ module dispatch #(
             hdu_alloc_event_q <= hdu_inst_we_en;
             if (hdu_inst_we_en) begin
                 hdu_alloc_commit_id_q <= hdu_long_inst_id;
+            end
+            if ((PIPELINE_STAGES != 3) && hdu_inst_we_en) begin
+                agu_forward_realloc_mask_q <= (AGU_FORWARD_ID_ZERO << hdu_long_inst_id);
+            end else begin
+                agu_forward_realloc_mask_q <= {AGU_FORWARD_DEPTH{1'b0}};
             end
             preserve_wait_on_flush <= issue_current_bjp_over_wait_early;
         end
@@ -2783,8 +2785,7 @@ module dispatch #(
                     (agu_alu_wr_en && (exu_alu_bypass_commit_id_i == `COMMIT_ID_WIDTH'(slot_idx)))) begin
                     agu_forward_valid[slot_idx] <= 1'b1;
                 end else if ((commit_valid_i && (commit_id_i == `COMMIT_ID_WIDTH'(slot_idx))) ||
-                             ((PIPELINE_STAGES != 3) && hdu_alloc_event_q &&
-                              (hdu_alloc_commit_id_q == `COMMIT_ID_WIDTH'(slot_idx)))) begin
+                             agu_forward_realloc_mask_q[slot_idx]) begin
                     agu_forward_valid[slot_idx] <= 1'b0;
                 end
             end

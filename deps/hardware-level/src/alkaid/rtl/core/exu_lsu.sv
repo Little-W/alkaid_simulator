@@ -662,10 +662,11 @@ C_M_AXI_DATA_WIDTH/8
     assign effective_word_addr =
         effective_mem_addr_i[BUS_BYTE_IDX_WIDTH + ORDER_CONFLICT_TAG_WIDTH - 1 : BUS_BYTE_IDX_WIDTH];
     // AXI read and write channels may progress independently, while accesses
-    // to one aligned word must retain architectural order.  A response that
-    // is consumed this cycle no longer blocks a following store.
+    // to one aligned word must retain architectural order.  Do not bypass
+    // same-cycle RVALID into store_after_read_conflict, which breaks the
+    // AXI R -> interconnect -> AW/W combinational turnaround path.
     logic read_head_remains;
-    assign read_head_remains = !read_fifo_empty && !queued_read_response;
+    assign read_head_remains = !read_fifo_empty;
     logic read_second_remains;
     assign read_second_remains =
         (read_fifo_count == FIFO_DEPTH[FIFO_CNT_WIDTH-1:0]);

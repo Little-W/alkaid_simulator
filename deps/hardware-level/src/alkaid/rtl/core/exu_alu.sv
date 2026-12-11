@@ -714,27 +714,23 @@ module exu_alu_bitcount32 (
     output logic [5:0]  cpop_o        // 置位比特计数（0..32）
 );
 
-    // 5 级平衡二叉树前导零编码器（2 -> 4 -> 8 -> 16 -> 32）
-    logic [15:0] lz_v2;
-    logic [15:0] lz_p2;
+    // 面向 6 输入 LUT 的 4 级前导零编码器（4 -> 8 -> 16 -> 32）
     logic [7:0]  lz_v4;
     logic [1:0]  lz_p4  [0:7];
     logic [3:0]  lz_v8;
     logic [2:0]  lz_p8  [0:3];
     logic [1:0]  lz_v16;
     logic [3:0]  lz_p16 [0:1];
-    logic        lz_v32;
-    logic [4:0]  lz_p32;
 
     genvar i;
     generate
-        for (i = 0; i < 16; i = i + 1) begin : gen_lz2
-            assign lz_v2[i] = lz_data_i[2*i+1] | lz_data_i[2*i];
-            assign lz_p2[i] = ~lz_data_i[2*i+1];
-        end
         for (i = 0; i < 8; i = i + 1) begin : gen_lz4
-            assign lz_v4[i] = lz_v2[2*i+1] | lz_v2[2*i];
-            assign lz_p4[i] = lz_v2[2*i+1] ? {1'b0, lz_p2[2*i+1]} : {1'b1, lz_p2[2*i]};
+            logic [3:0] nib;
+            assign nib      = lz_data_i[4*i +: 4];
+            assign lz_v4[i] = |nib;
+            assign lz_p4[i] = nib[3] ? 2'd0 :
+                              nib[2] ? 2'd1 :
+                              nib[1] ? 2'd2 : 2'd3;
         end
         for (i = 0; i < 4; i = i + 1) begin : gen_lz8
             assign lz_v8[i] = lz_v4[2*i+1] | lz_v4[2*i];
@@ -746,30 +742,31 @@ module exu_alu_bitcount32 (
         end
     endgenerate
 
-    assign lz_v32 = lz_v16[1] | lz_v16[0];
-    assign lz_p32 = lz_v16[1] ? {1'b0, lz_p16[1]} : {1'b1, lz_p16[0]};
-    assign lz_o   = lz_v32 ? {1'b0, lz_p32} : 6'd32;
+    assign lz_o = lz_v16[1] ? {2'b00, lz_p16[1]} :
+                  lz_v16[0] ? {2'b01, lz_p16[0]} : 6'd32;
 
-    // 平衡归约树 CPOP（4 -> 8 -> 16 -> 32，适配 6 输入 LUT）
-    logic [2:0] pop4  [0:7];
-    logic [3:0] pop8  [0:3];
-    logic [4:0] pop16 [0:1];
+    // 面向 6 输入 LUT 的 6-bit 分块 CPOP（5x6 + 2 -> 3x4-bit -> 6-bit）
+    logic [2:0] pop6 [0:4];
+    logic [1:0] pop2;
+    logic [3:0] pop12_0;
+    logic [3:0] pop12_1;
+    logic [3:0] pop8_2;
 
     generate
-        for (i = 0; i < 8; i = i + 1) begin : gen_pop4
-            assign pop4[i] = {2'b00, cpop_data_i[4*i]}     +
-                             {2'b00, cpop_data_i[4*i + 1]} +
-                             {2'b00, cpop_data_i[4*i + 2]} +
-                             {2'b00, cpop_data_i[4*i + 3]};
-        end
-        for (i = 0; i < 4; i = i + 1) begin : gen_pop8
-            assign pop8[i] = {1'b0, pop4[2*i]} + {1'b0, pop4[2*i + 1]};
-        end
-        for (i = 0; i < 2; i = i + 1) begin : gen_pop16
-            assign pop16[i] = {1'b0, pop8[2*i]} + {1'b0, pop8[2*i + 1]};
+        for (i = 0; i < 5; i = i + 1) begin : gen_pop6
+            assign pop6[i] = {2'b00, cpop_data_i[6*i]}     +
+                             {2'b00, cpop_data_i[6*i + 1]} +
+                             {2'b00, cpop_data_i[6*i + 2]} +
+                             {2'b00, cpop_data_i[6*i + 3]} +
+                             {2'b00, cpop_data_i[6*i + 4]} +
+                             {2'b00, cpop_data_i[6*i + 5]};
         end
     endgenerate
 
-    assign cpop_o = {1'b0, pop16[0]} + {1'b0, pop16[1]};
+    assign pop2    = {1'b0, cpop_data_i[30]} + {1'b0, cpop_data_i[31]};
+    assign pop12_0 = {1'b0, pop6[0]} + {1'b0, pop6[1]};
+    assign pop12_1 = {1'b0, pop6[2]} + {1'b0, pop6[3]};
+    assign pop8_2  = {1'b0, pop6[4]} + {2'b00, pop2};
+    assign cpop_o  = {2'b00, pop12_0} + {2'b00, pop12_1} + {2'b00, pop8_2};
 
 endmodule

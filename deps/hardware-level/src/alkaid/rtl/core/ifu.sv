@@ -223,9 +223,12 @@ module ifu #(
     assign normal_recovery_fire  = interrupt_jump_flag_i || bru_pc_redirect_i;
     assign bpu_lookup_advance    = normal_lookup_advance;
 
+    // !ENABLE_C 模式下 enhanced_pc_valid 仅门控预测输出，而 u_ifu_ifetch 中
+    // interrupt/cond_recovery/resolved_jump 均严格高于 predict_jump_flag_i；
+    // 去掉冗余的 !jump_flag_i 可将 bru_flush_flag 从 pc_bank_sel_r 的关键路径中移除两级 LUT
     assign enhanced_pc_valid = ENABLE_C ?
         (pred_inst_valid && !jump_flag_i && !flush_flag) :
-        (!stall_pc && !jump_flag_i);
+        (!stall_pc);
     assign enhanced_predict_pc = ENABLE_C ? pred_inst_addr : pc;
 
     assign direct_cond_recovery_fire =

@@ -261,18 +261,54 @@ module exu_mul #(
             assign current_low_result_op =
                 ((`REG_DATA_WIDTH == 32) && ((current_mul_op_data == 4'b0001) || (current_mul_op_data == 4'b0011))) ||
                 ((`REG_DATA_WIDTH == 64) && (current_mul_op_data == 4'b0011));
-            assign current_multiplicand_sext16 =
-                (current_reg1_rdata_mux[`REG_DATA_WIDTH-1:16] == {(`REG_DATA_WIDTH - 16){current_reg1_rdata_mux[15]}});
-            assign current_multiplier_sext16 =
-                (current_reg2_rdata_mux[`REG_DATA_WIDTH-1:16] == {(`REG_DATA_WIDTH - 16){current_reg2_rdata_mux[15]}});
-            assign current_multiplicand_zext16 =
-                (current_reg1_rdata_mux[`REG_DATA_WIDTH-1:16] == {(`REG_DATA_WIDTH - 16){1'b0}});
-            assign current_multiplier_zext16 =
-                (current_reg2_rdata_mux[`REG_DATA_WIDTH-1:16] == {(`REG_DATA_WIDTH - 16){1'b0}});
-            assign current_fast_low_op =
-                current_low_result_op &&
-                (current_multiplicand_sext16 || current_multiplicand_zext16) &&
-                (current_multiplier_sext16   || current_multiplier_zext16);
+            if (`REG_DATA_WIDTH == 32) begin : gen_curr_fast_low_cmp32
+                logic curr_mcand_z0, curr_mcand_z1, curr_mcand_z2;
+                logic curr_mcand_o0, curr_mcand_o1, curr_mcand_o2_s;
+                logic curr_mplier_z0, curr_mplier_z1, curr_mplier_z2;
+                logic curr_mplier_o0, curr_mplier_o1, curr_mplier_o2_s;
+
+                assign curr_mcand_z0   = ~(|current_reg1_rdata_mux[21:16]);
+                assign curr_mcand_z1   = ~(|current_reg1_rdata_mux[26:22]);
+                assign curr_mcand_z2   = ~(|current_reg1_rdata_mux[31:27]);
+                assign curr_mcand_o0   = &current_reg1_rdata_mux[21:16];
+                assign curr_mcand_o1   = &current_reg1_rdata_mux[26:22];
+                assign curr_mcand_o2_s = (&current_reg1_rdata_mux[31:27]) & current_reg1_rdata_mux[15];
+
+                assign curr_mplier_z0   = ~(|current_reg2_rdata_mux[21:16]);
+                assign curr_mplier_z1   = ~(|current_reg2_rdata_mux[26:22]);
+                assign curr_mplier_z2   = ~(|current_reg2_rdata_mux[31:27]);
+                assign curr_mplier_o0   = &current_reg2_rdata_mux[21:16];
+                assign curr_mplier_o1   = &current_reg2_rdata_mux[26:22];
+                assign curr_mplier_o2_s = (&current_reg2_rdata_mux[31:27]) & current_reg2_rdata_mux[15];
+
+                assign current_multiplicand_zext16 = curr_mcand_z0 & curr_mcand_z1 & curr_mcand_z2;
+                assign current_multiplier_zext16   = curr_mplier_z0 & curr_mplier_z1 & curr_mplier_z2;
+                assign current_multiplicand_sext16 =
+                    (curr_mcand_o0 & curr_mcand_o1 & curr_mcand_o2_s) |
+                    (current_multiplicand_zext16 & ~current_reg1_rdata_mux[15]);
+                assign current_multiplier_sext16 =
+                    (curr_mplier_o0 & curr_mplier_o1 & curr_mplier_o2_s) |
+                    (current_multiplier_zext16 & ~current_reg2_rdata_mux[15]);
+                assign current_fast_low_op =
+                    current_low_result_op &&
+                    ((curr_mcand_z0 & curr_mcand_z1 & curr_mcand_z2) |
+                     (curr_mcand_o0 & curr_mcand_o1 & curr_mcand_o2_s)) &&
+                    ((curr_mplier_z0 & curr_mplier_z1 & curr_mplier_z2) |
+                     (curr_mplier_o0 & curr_mplier_o1 & curr_mplier_o2_s));
+            end else begin : gen_curr_fast_low_cmp_wide
+                assign current_multiplicand_sext16 =
+                    (current_reg1_rdata_mux[`REG_DATA_WIDTH-1:16] == {(`REG_DATA_WIDTH - 16){current_reg1_rdata_mux[15]}});
+                assign current_multiplier_sext16 =
+                    (current_reg2_rdata_mux[`REG_DATA_WIDTH-1:16] == {(`REG_DATA_WIDTH - 16){current_reg2_rdata_mux[15]}});
+                assign current_multiplicand_zext16 =
+                    (current_reg1_rdata_mux[`REG_DATA_WIDTH-1:16] == {(`REG_DATA_WIDTH - 16){1'b0}});
+                assign current_multiplier_zext16 =
+                    (current_reg2_rdata_mux[`REG_DATA_WIDTH-1:16] == {(`REG_DATA_WIDTH - 16){1'b0}});
+                assign current_fast_low_op =
+                    current_low_result_op &&
+                    (current_multiplicand_sext16 || current_multiplicand_zext16) &&
+                    (current_multiplier_sext16   || current_multiplier_zext16);
+            end
             assign current_requires_buffer = current_uses_bypass && !current_fast_low_op;
             assign current_direct_send     = normal_mul_enable && !current_requires_buffer;
 
