@@ -224,7 +224,13 @@ module chi_dual_coherency_tb;
         .i_s_axi_aratop(s0_aratop), .i_s_axi_arvalid(s0_arvalid), .o_s_axi_arready(s0_arready),
         .o_s_axi_rid(s0_rid), .o_s_axi_rdata(s0_rdata), .o_s_axi_rresp(s0_rresp),
         .o_s_axi_rlast(s0_rlast), .o_s_axi_rvalid(s0_rvalid), .i_s_axi_rready(s0_rready),
+        .o_s_axi_r_unique(),
         .o_snoop_invalidate_valid(s0_snoop_valid), .o_snoop_invalidate_addr(s0_snoop_addr),
+        .o_dcache_snp_req_valid(), .o_dcache_snp_req_addr(), .o_dcache_snp_req_is_unique(),
+        .i_dcache_snp_req_ready(1'b1),
+        .i_dcache_snp_rsp_valid(1'b0), .i_dcache_snp_rsp_has_data(1'b0),
+        .i_dcache_snp_rsp_data('0), .i_dcache_snp_rsp_resp('0),
+        .o_dcache_snp_rsp_ready(),
         .o_txreq_flitpend(rn0_txreq_flitpend), .o_txreq_flitv(rn0_txreq_flitv),
         .o_txreq_srcid(rn0_txreq_srcid), .o_txreq_tgtid(rn0_txreq_tgtid),
         .o_txreq_txnid(rn0_txreq_txnid), .o_txreq_opcode(rn0_txreq_opcode),
@@ -277,7 +283,13 @@ module chi_dual_coherency_tb;
         .i_s_axi_aratop(s1_aratop), .i_s_axi_arvalid(s1_arvalid), .o_s_axi_arready(s1_arready),
         .o_s_axi_rid(s1_rid), .o_s_axi_rdata(s1_rdata), .o_s_axi_rresp(s1_rresp),
         .o_s_axi_rlast(s1_rlast), .o_s_axi_rvalid(s1_rvalid), .i_s_axi_rready(s1_rready),
+        .o_s_axi_r_unique(),
         .o_snoop_invalidate_valid(s1_snoop_valid), .o_snoop_invalidate_addr(s1_snoop_addr),
+        .o_dcache_snp_req_valid(), .o_dcache_snp_req_addr(), .o_dcache_snp_req_is_unique(),
+        .i_dcache_snp_req_ready(1'b1),
+        .i_dcache_snp_rsp_valid(1'b0), .i_dcache_snp_rsp_has_data(1'b0),
+        .i_dcache_snp_rsp_data('0), .i_dcache_snp_rsp_resp('0),
+        .o_dcache_snp_rsp_ready(),
         .o_txreq_flitpend(rn1_txreq_flitpend), .o_txreq_flitv(rn1_txreq_flitv),
         .o_txreq_srcid(rn1_txreq_srcid), .o_txreq_tgtid(rn1_txreq_tgtid),
         .o_txreq_txnid(rn1_txreq_txnid), .o_txreq_opcode(rn1_txreq_opcode),
@@ -314,7 +326,8 @@ module chi_dual_coherency_tb;
 
     chi_hnf_coherency_hub #(
         .p_id_w(ID_WIDTH), .p_addr_w(ADDR_WIDTH), .p_data_w(DATA_WIDTH),
-        .p_hnf_id(chi_pkg::p_node_hnf), .p_rn0_id(chi_pkg::p_node_rn0), .p_rn1_id(chi_pkg::p_node_rn1)
+        .p_hnf_id(chi_pkg::p_node_hnf), .p_rn0_id(chi_pkg::p_node_rn0), .p_rn1_id(chi_pkg::p_node_rn1),
+        .p_chi_enable_snoop_filter(1'b0)
     ) u_hnf (
         .clk(clk), .rst_n(rst_n),
         .i_rn0_txreq_flitpend(rn0_txreq_flitpend), .i_rn0_txreq_flitv(rn0_txreq_flitv),
