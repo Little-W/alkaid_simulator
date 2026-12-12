@@ -23,6 +23,7 @@ module alkaid_secondary_hart #(
     parameter int L1_ICACHE_OUTSTANDING_DEPTH = 1,
     parameter bit L1_ICACHE_PREFETCH = 1'b0,
     parameter bit ENABLE_L1_DCACHE = 1'b0,
+    parameter bit ENABLE_DCACHE_WRITE_BACK = 1'b0,
     parameter int L1_DCACHE_ENTRIES = 1024,
     parameter int L1_DCACHE_WAYS = 1,
     parameter int L1_DCACHE_OUTSTANDING_DEPTH = 1,
@@ -117,7 +118,17 @@ module alkaid_secondary_hart #(
     input  wire [1:0] D_AXI_RRESP,
     input  wire D_AXI_RLAST,
     input  wire D_AXI_RVALID,
-    output wire D_AXI_RREADY
+    output wire D_AXI_RREADY,
+    input  wire D_AXI_R_UNIQUE,
+    input  wire dcache_snp_req_valid_i,
+    input  wire [`BUS_ADDR_WIDTH-1:0] dcache_snp_req_addr_i,
+    input  wire dcache_snp_req_is_unique_i,
+    output wire dcache_snp_req_ready_o,
+    output wire dcache_snp_rsp_valid_o,
+    output wire dcache_snp_rsp_has_data_o,
+    output wire [`BUS_DATA_WIDTH-1:0] dcache_snp_rsp_data_o,
+    output wire [2:0] dcache_snp_rsp_resp_o,
+    input  wire dcache_snp_rsp_ready_i
 );
 
     core_top #(
@@ -141,6 +152,7 @@ module alkaid_secondary_hart #(
         .L1_ICACHE_OUTSTANDING_DEPTH(L1_ICACHE_OUTSTANDING_DEPTH),
         .L1_ICACHE_PREFETCH    (L1_ICACHE_PREFETCH),
         .ENABLE_L1_DCACHE      (ENABLE_L1_DCACHE),
+        .ENABLE_DCACHE_WRITE_BACK(ENABLE_DCACHE_WRITE_BACK),
         .L1_DCACHE_ENTRIES     (L1_DCACHE_ENTRIES),
         .L1_DCACHE_WAYS        (L1_DCACHE_WAYS),
         .L1_DCACHE_OUTSTANDING_DEPTH(L1_DCACHE_OUTSTANDING_DEPTH),
@@ -250,7 +262,17 @@ module alkaid_secondary_hart #(
         .M1_AXI_ARREADY(D_AXI_ARREADY), .M1_AXI_RID(D_AXI_RID),
         .M1_AXI_RDATA(D_AXI_RDATA), .M1_AXI_RRESP(D_AXI_RRESP),
         .M1_AXI_RLAST(D_AXI_RLAST), .M1_AXI_RVALID(D_AXI_RVALID),
-        .M1_AXI_RREADY(D_AXI_RREADY)
+        .M1_AXI_RREADY(D_AXI_RREADY),
+        .M1_AXI_R_UNIQUE(D_AXI_R_UNIQUE),
+        .dcache_snp_req_valid_i(dcache_snp_req_valid_i),
+        .dcache_snp_req_addr_i(dcache_snp_req_addr_i),
+        .dcache_snp_req_is_unique_i(dcache_snp_req_is_unique_i),
+        .dcache_snp_req_ready_o(dcache_snp_req_ready_o),
+        .dcache_snp_rsp_valid_o(dcache_snp_rsp_valid_o),
+        .dcache_snp_rsp_has_data_o(dcache_snp_rsp_has_data_o),
+        .dcache_snp_rsp_data_o(dcache_snp_rsp_data_o),
+        .dcache_snp_rsp_resp_o(dcache_snp_rsp_resp_o),
+        .dcache_snp_rsp_ready_i(dcache_snp_rsp_ready_i)
     );
 
 endmodule

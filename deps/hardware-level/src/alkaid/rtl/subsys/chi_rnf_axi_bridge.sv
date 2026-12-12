@@ -2,24 +2,26 @@
 `include "defines.svh"
 `default_nettype none
 
-// AMBA CHI (Issue E/F subset) RN-F to AXI4 + ATOP + Snoop bridge.
+// AMBA CHI (Issue E/F subset) RN-F to AXI4 + ATOP + Write-Back Snoop bridge.
 //
 // Connects one Alkaid hart's data AXI4 master (with RISC-V A-extension
-// AWATOP/ARATOP sideband and local snoop-invalidate port) to a standard
-// 6-channel AMBA CHI RN-F interface (TXREQ, TXRSP, TXDAT, RXRSP, RXDAT, RXSNP)
-// with link-layer credit flow control (FLITPEND, FLITV, FLIT, LCRDV).
+// AWATOP/ARATOP sideband, optional private Write-Back DCache snoop steal port,
+// and local LSU L0 hot-cache snoop-invalidate port) to a standard 6-channel
+// AMBA CHI RN-F interface (TXREQ, TXRSP, TXDAT, RXRSP, RXDAT, RXSNP) with
+// link-layer credit flow control (FLITPEND, FLITV, FLIT, LCRDV).
 //
 // Timing design:
 //   * Zero combinational paths across CHI channel boundaries: all outgoing
 //     FLITPEND, FLITV, FLIT, and LCRDV signals are driven directly from flops.
-//   * All incoming CHI flits are captured into registered input buffers.
-//   * Flat control paths kept well below the single-core LUT6 depth budget.
+//   * 0-bubble AXI bypass paths for posted WriteBackFull BVALID, RXSNP->DCache,
+//     and empty-FIFO RXDAT->RVALID keep latency minimal at <= 7 LUT6.
 module chi_rnf_axi_bridge #(
     parameter int p_id_w      = 2,
     parameter int p_addr_w    = 32,
     parameter int p_data_w    = 32,
     parameter logic [chi_pkg::p_chi_node_id_w-1:0] p_node_id = chi_pkg::p_node_rn0,
-    parameter logic [chi_pkg::p_chi_node_id_w-1:0] p_hnf_id  = chi_pkg::p_node_hnf
+    parameter logic [chi_pkg::p_chi_node_id_w-1:0] p_hnf_id  = chi_pkg::p_node_hnf,
+    parameter bit p_enable_writeback = 1'b0
 ) (
     input  logic clk,
     input  logic rst_n,
@@ -71,9 +73,24 @@ module chi_rnf_axi_bridge #(
     output logic                        o_s_axi_rvalid,
     input  logic                        i_s_axi_rready,
 
-    // Local private L1D / LSU hot-cache snoop invalidation port
+    // CHI fill uniqueness sideband to private WB DCache (1=UC/Exclusive, 0=SC)
+    output logic                        o_s_axi_r_unique,
+
+    // Local LSU L0 hot-cache snoop invalidation port
     output logic                        o_snoop_invalidate_valid,
     output logic [p_addr_w-1:0]         o_snoop_invalidate_addr,
+
+    // Private Write-Back DCache snoop steal port (used when p_enable_writeback=1)
+    output logic                        o_dcache_snp_req_valid,
+    output logic [p_addr_w-1:0]         o_dcache_snp_req_addr,
+    output logic                        o_dcache_snp_req_is_unique,
+    input  logic                        i_dcache_snp_req_ready,
+
+    input  logic                        i_dcache_snp_rsp_valid,
+    input  logic                        i_dcache_snp_rsp_has_data,
+    input  logic [p_data_w-1:0]         i_dcache_snp_rsp_data,
+    input  logic [chi_pkg::p_chi_resp_w-1:0] i_dcache_snp_rsp_resp,
+    output logic                        o_dcache_snp_rsp_ready,
 
     // -------------------------------------------------------------------------
     // AMBA CHI RN-F TXREQ (RN-F -> HN-F)
@@ -174,17 +191,20 @@ module chi_rnf_axi_bridge #(
     localparam int p_rdat_depth   = 4;
     localparam int p_wbuf_depth   = 4;
 
+    localparam logic [3:0] p_qos_wb_or_ru    = 4'd1;
+    localparam logic [3:0] p_qos_make_unique = 4'd2;
+
     // -------------------------------------------------------------------------
     // Intentionally unused AXI / CHI metadata inputs
     // -------------------------------------------------------------------------
     logic unused_signals;
     assign unused_signals = (&{1'b0,
-        i_s_axi_awburst, i_s_axi_awlock, i_s_axi_awprot, i_s_axi_awqos,
-        i_s_axi_arburst, i_s_axi_arlock, i_s_axi_arprot, i_s_axi_arqos,
+        i_s_axi_awburst, i_s_axi_awlock, i_s_axi_awprot,
+        i_s_axi_arburst, i_s_axi_arlock, i_s_axi_arprot,
         i_rxrsp_flitpend, i_rxrsp_srcid, i_rxrsp_tgtid, i_rxrsp_resp,
         i_rxdat_flitpend, i_rxdat_srcid, i_rxdat_tgtid, i_rxdat_opcode,
-        i_rxdat_be, i_rxdat_dataid, i_rxdat_resp,
-        i_rxsnp_flitpend, i_rxsnp_opcode, i_rxsnp_rettosrc,
+        i_rxdat_be, i_rxdat_dataid,
+        i_rxsnp_flitpend, i_rxsnp_rettosrc,
         i_s_axi_awcache[3:2], i_s_axi_awcache[0],
         i_s_axi_arcache[3:2], i_s_axi_arcache[0],
         i_rxdat_txnid[3:2]
@@ -271,6 +291,8 @@ module chi_rnf_axi_bridge #(
     logic [1:0]               w_order_q;
     logic                     w_snpattr_q;
     logic [3:0]               w_memattr_q;
+    logic                     w_is_wb_q;
+    logic                     w_is_mkuniq_q;
     logic [chi_pkg::p_chi_dbid_w-1:0] w_dbid_q;
     logic                     w_comp_rcvd_q;
     logic [1:0]               w_bresp_q;
@@ -311,35 +333,47 @@ module chi_rnf_axi_bridge #(
     assign o_txreq_expcompack = chi_pkg::p_chi_enable_compack;
 
     // -------------------------------------------------------------------------
-    // Registered CHI TXDAT output stage
+    // Registered CHI TXDAT output stage (shared: write data + SnpRespData)
     // -------------------------------------------------------------------------
     logic                               txdat_flitv_q;
+    logic [chi_pkg::p_chi_node_id_w-1:0] txdat_tgtid_q;
     logic [chi_pkg::p_chi_txn_id_w-1:0] txdat_txnid_q;
+    logic [chi_pkg::p_chi_dat_op_w-1:0] txdat_opcode_q;
     logic [p_data_w-1:0]                txdat_data_q;
     logic [p_strb_w-1:0]                txdat_be_q;
     logic [chi_pkg::p_chi_dataid_w-1:0] txdat_dataid_q;
+    logic [chi_pkg::p_chi_resp_w-1:0]   txdat_resp_q;
 
-    assign o_txdat_flitpend = txdat_flitv_q || (w_state_q == W_SEND_DAT);
+    assign o_txdat_flitpend = txdat_flitv_q || (w_state_q == W_SEND_DAT) ||
+                              (p_enable_writeback && i_dcache_snp_rsp_valid && i_dcache_snp_rsp_has_data);
     assign o_txdat_flitv    = txdat_flitv_q;
     assign o_txdat_srcid    = p_node_id;
-    assign o_txdat_tgtid    = p_hnf_id;
+    assign o_txdat_tgtid    = txdat_tgtid_q;
     assign o_txdat_txnid    = txdat_txnid_q;
-    assign o_txdat_opcode   = chi_pkg::p_dat_non_copyback_wr;
+    assign o_txdat_opcode   = txdat_opcode_q;
     assign o_txdat_data     = txdat_data_q;
     assign o_txdat_be       = txdat_be_q;
     assign o_txdat_dataid   = txdat_dataid_q;
-    assign o_txdat_resp     = chi_pkg::p_resp_i;
+    assign o_txdat_resp     = txdat_resp_q;
     assign o_txdat_resperr  = chi_pkg::p_resperr_ok;
 
     // -------------------------------------------------------------------------
-    // Registered CHI RXSNP -> local snoop invalidation -> TXRSP (SnpResp)
+    // Registered CHI RXSNP -> WB DCache / LSU L0 snoop -> TXRSP / TXDAT
     // -------------------------------------------------------------------------
     logic [3:0]                          snp_fifo_valid_q;
-    logic [chi_pkg::p_chi_node_id_w-1:0] snp_fifo_srcid_q [0:3];
-    logic [chi_pkg::p_chi_txn_id_w-1:0]  snp_fifo_txnid_q [0:3];
-    logic [p_addr_w-1:0]                 snp_fifo_addr_q  [0:3];
+    logic [chi_pkg::p_chi_node_id_w-1:0] snp_fifo_srcid_q  [0:3];
+    logic [chi_pkg::p_chi_txn_id_w-1:0]  snp_fifo_txnid_q  [0:3];
+    logic [p_addr_w-1:0]                 snp_fifo_addr_q   [0:3];
+    logic [3:0]                          snp_fifo_unique_q;
     logic [1:0]                          snp_wr_ptr_q;
     logic [1:0]                          snp_rd_ptr_q;
+
+    // Active snoop waiting for WB DCache probe response
+    logic                                snp_wait_rsp_q;
+    logic [chi_pkg::p_chi_node_id_w-1:0] snp_act_srcid_q;
+    logic [chi_pkg::p_chi_txn_id_w-1:0]  snp_act_txnid_q;
+    logic [p_addr_w-1:0]                 snp_act_addr_q;
+    logic                                snp_act_unique_q;
 
     logic                                snoop_inv_valid_q;
     logic [p_addr_w-1:0]                 snoop_inv_addr_q;
@@ -347,26 +381,43 @@ module chi_rnf_axi_bridge #(
     logic                                txrsp_flitv_q;
     logic [chi_pkg::p_chi_node_id_w-1:0] txrsp_tgtid_q;
     logic [chi_pkg::p_chi_txn_id_w-1:0]  txrsp_txnid_q;
+    logic [chi_pkg::p_chi_resp_w-1:0]    txrsp_resp_q;
 
     assign o_snoop_invalidate_valid = snoop_inv_valid_q;
     assign o_snoop_invalidate_addr  = snoop_inv_addr_q;
 
-    assign o_txrsp_flitpend = txrsp_flitv_q || snp_fifo_valid_q[snp_rd_ptr_q];
+    // 0-bubble RXSNP -> WB DCache direct bypass when FIFO is empty
+    logic rxsnp_is_unique;
+    logic snp_direct_bypass;
+    logic snp_dcache_req_fire;
+    assign rxsnp_is_unique     = (i_rxsnp_opcode != chi_pkg::p_snp_shared);
+    assign snp_direct_bypass   = p_enable_writeback && i_rxsnp_flitv &&
+                                 !snp_fifo_valid_q[snp_rd_ptr_q] && !snp_wait_rsp_q;
+    assign o_dcache_snp_req_valid     = p_enable_writeback && !snp_wait_rsp_q &&
+                                        (snp_fifo_valid_q[snp_rd_ptr_q] || i_rxsnp_flitv);
+    assign o_dcache_snp_req_addr      = snp_fifo_valid_q[snp_rd_ptr_q]
+                                        ? snp_fifo_addr_q[snp_rd_ptr_q] : i_rxsnp_addr;
+    assign o_dcache_snp_req_is_unique = snp_fifo_valid_q[snp_rd_ptr_q]
+                                        ? snp_fifo_unique_q[snp_rd_ptr_q] : rxsnp_is_unique;
+    assign snp_dcache_req_fire        = o_dcache_snp_req_valid && i_dcache_snp_req_ready;
+
+    assign o_txrsp_flitpend = txrsp_flitv_q || snp_fifo_valid_q[snp_rd_ptr_q] || snp_wait_rsp_q;
     assign o_txrsp_flitv    = txrsp_flitv_q;
     assign o_txrsp_srcid    = p_node_id;
     assign o_txrsp_tgtid    = txrsp_tgtid_q;
     assign o_txrsp_txnid    = txrsp_txnid_q;
     assign o_txrsp_opcode   = chi_pkg::p_rsp_snp_resp;
-    assign o_txrsp_resp     = chi_pkg::p_resp_i;
+    assign o_txrsp_resp     = txrsp_resp_q;
     assign o_txrsp_resperr  = chi_pkg::p_resperr_ok;
 
     // -------------------------------------------------------------------------
-    // Registered CHI RXDAT FIFO (4 entries) -> AXI R channel
+    // Registered CHI RXDAT FIFO (4 entries) -> AXI R channel (with 0-bubble bypass)
     // -------------------------------------------------------------------------
     logic [p_rdat_depth-1:0]            rdat_valid_q;
     logic [1:0]                         rdat_slot_q   [0:p_rdat_depth-1];
     logic [p_data_w-1:0]                rdat_data_q   [0:p_rdat_depth-1];
     logic [1:0]                         rdat_rresp_q  [0:p_rdat_depth-1];
+    logic [p_rdat_depth-1:0]            rdat_uniq_q;
     logic [1:0]                         rdat_wr_ptr_q;
     logic [1:0]                         rdat_rd_ptr_q;
 
@@ -395,6 +446,12 @@ module chi_rnf_axi_bridge #(
             ar_chi_opcode = chi_pkg::p_req_read_unique;
             ar_chi_excl   = 1'b0;
             ar_chi_order  = chi_pkg::p_order_endpoint_order;
+        end else if (p_enable_writeback && i_s_axi_arcache[1]) begin
+            ar_chi_opcode = (i_s_axi_arqos == p_qos_wb_or_ru)
+                            ? chi_pkg::p_req_read_unique
+                            : chi_pkg::p_req_read_shared;
+            ar_chi_excl   = 1'b0;
+            ar_chi_order  = chi_pkg::p_order_none;
         end else if (i_s_axi_arcache[1]) begin
             ar_chi_opcode = chi_pkg::p_req_read_once;
             ar_chi_excl   = 1'b0;
@@ -410,8 +467,13 @@ module chi_rnf_axi_bridge #(
     logic [chi_pkg::p_chi_req_op_w-1:0] aw_chi_opcode;
     logic                               aw_chi_excl;
     logic [1:0]                         aw_chi_order;
+    logic                               aw_is_wb;
+    logic                               aw_is_mkuniq;
 
     always_comb begin
+        aw_is_wb     = 1'b0;
+        aw_is_mkuniq = 1'b0;
+
         if (i_s_axi_awlen == 8'd0) begin
             aw_chi_size = i_s_axi_awsize;
         end else if (i_s_axi_awlen == 8'd1) begin
@@ -428,6 +490,16 @@ module chi_rnf_axi_bridge #(
             aw_chi_opcode = chi_pkg::p_req_write_unique_ptl;
             aw_chi_excl   = 1'b0;
             aw_chi_order  = chi_pkg::p_order_endpoint_order;
+        end else if (p_enable_writeback && (i_s_axi_awqos == p_qos_wb_or_ru)) begin
+            aw_chi_opcode = chi_pkg::p_req_write_back_full;
+            aw_chi_excl   = 1'b0;
+            aw_chi_order  = chi_pkg::p_order_none;
+            aw_is_wb      = 1'b1;
+        end else if (p_enable_writeback && (i_s_axi_awqos == p_qos_make_unique)) begin
+            aw_chi_opcode = chi_pkg::p_req_make_unique;
+            aw_chi_excl   = 1'b0;
+            aw_chi_order  = chi_pkg::p_order_none;
+            aw_is_mkuniq  = 1'b1;
         end else if (i_s_axi_awlen != 8'd0) begin
             aw_chi_opcode = chi_pkg::p_req_write_unique_full;
             aw_chi_excl   = 1'b0;
@@ -440,11 +512,68 @@ module chi_rnf_axi_bridge #(
     end
 
     // -------------------------------------------------------------------------
-    // AXI handshakes
+    // CHI TXDAT & TXRSP send conditions
+    // -------------------------------------------------------------------------
+    logic txdat_can_send;
+    logic txrsp_can_send;
+    logic txdat_send_snp;
+    logic txrsp_send_snp;
+    logic txdat_send_beat;
+    logic txdat_last_beat;
+    logic snp_done_pulse;
+
+    assign txdat_can_send = (txdat_cred_q != 3'd0);
+    assign txrsp_can_send = (txrsp_cred_q != 3'd0);
+
+    // Snoop response priority on TXDAT over write beats (prevents deadlock!)
+    assign txdat_send_snp = p_enable_writeback && snp_wait_rsp_q &&
+                            i_dcache_snp_rsp_valid && i_dcache_snp_rsp_has_data &&
+                            txdat_can_send;
+    assign txrsp_send_snp = p_enable_writeback
+                            ? (snp_wait_rsp_q && i_dcache_snp_rsp_valid &&
+                               !i_dcache_snp_rsp_has_data && txrsp_can_send)
+                            : (txrsp_can_send && snp_fifo_valid_q[snp_rd_ptr_q]);
+    assign o_dcache_snp_rsp_ready = p_enable_writeback && snp_wait_rsp_q &&
+                                    (i_dcache_snp_rsp_has_data ? txdat_can_send : txrsp_can_send);
+    assign snp_done_pulse = txdat_send_snp || txrsp_send_snp;
+
+    assign txdat_send_beat = (w_state_q == W_SEND_DAT) &&
+                             !txdat_send_snp &&
+                             txdat_can_send &&
+                             (w_sent_cnt_q < w_rcvd_cnt_q);
+    assign txdat_last_beat = (w_sent_cnt_q == {1'b0, w_beats_q});
+
+    // -------------------------------------------------------------------------
+    // Translate CHI RespErr to AXI RRESP / BRESP
+    // -------------------------------------------------------------------------
+    logic [1:0] rxrsp_bresp_dec;
+    logic [1:0] rxdat_rresp_dec;
+
+    always_comb begin
+        rxrsp_bresp_dec = 2'b00;
+        case (i_rxrsp_resperr)
+            chi_pkg::p_resperr_ok:   rxrsp_bresp_dec = 2'b00;
+            chi_pkg::p_resperr_exok: rxrsp_bresp_dec = 2'b01;
+            default:                 rxrsp_bresp_dec = 2'b10;
+        endcase
+    end
+
+    always_comb begin
+        rxdat_rresp_dec = 2'b00;
+        case (i_rxdat_resperr)
+            chi_pkg::p_resperr_ok:   rxdat_rresp_dec = 2'b00;
+            chi_pkg::p_resperr_exok: rxdat_rresp_dec = 2'b01;
+            default:                 rxdat_rresp_dec = 2'b10;
+        endcase
+    end
+
+    // -------------------------------------------------------------------------
+    // AXI handshakes (with 0-bubble WB BVALID & empty-FIFO RXDAT RVALID bypass)
     // -------------------------------------------------------------------------
     logic ar_fire;
     logic aw_fire;
     logic w_fire;
+    logic b_bypass_wb;
     logic b_fire;
     logic r_fire;
 
@@ -456,25 +585,33 @@ module chi_rnf_axi_bridge #(
     assign aw_fire = i_s_axi_awvalid && o_s_axi_awready;
     assign w_fire  = i_s_axi_wvalid  && o_s_axi_wready;
 
-    assign o_s_axi_bvalid = (w_state_q == W_SEND_B);
+    // 0-bubble posted WriteBackFull BVALID bypass on last TXDAT beat
+    assign b_bypass_wb    = (w_state_q == W_SEND_DAT) && txdat_send_beat &&
+                            txdat_last_beat && w_comp_rcvd_q;
+    assign o_s_axi_bvalid = (w_state_q == W_SEND_B) || b_bypass_wb;
     assign o_s_axi_bid    = w_orig_id_q;
     assign o_s_axi_bresp  = w_bresp_q;
     assign b_fire         = o_s_axi_bvalid && i_s_axi_bready;
 
+    // 0-bubble RXDAT -> S_AXI_RVALID direct bypass when FIFO is empty
     logic       rdat_head_valid;
-    logic [1:0] rdat_head_slot;
-    logic       rdat_head_last;
+    logic       rdat_direct_bypass;
+    logic [1:0] rdat_eff_slot;
+    logic       rdat_eff_last;
 
-    assign rdat_head_valid = rdat_valid_q[rdat_rd_ptr_q];
-    assign rdat_head_slot  = rdat_slot_q[rdat_rd_ptr_q];
-    assign rdat_head_last  = (rslot_rcvd_q[rdat_head_slot] == rslot_beats_q[rdat_head_slot]);
+    assign rdat_head_valid    = rdat_valid_q[rdat_rd_ptr_q];
+    assign rdat_direct_bypass = !rdat_head_valid && i_rxdat_flitv;
+    assign rdat_eff_slot      = rdat_head_valid ? rdat_slot_q[rdat_rd_ptr_q] : i_rxdat_txnid[1:0];
+    assign rdat_eff_last      = (rslot_rcvd_q[rdat_eff_slot] == rslot_beats_q[rdat_eff_slot]);
 
-    assign o_s_axi_rvalid = rdat_head_valid;
-    assign o_s_axi_rid    = rslot_orig_id_q[rdat_head_slot];
-    assign o_s_axi_rdata  = rdat_data_q[rdat_rd_ptr_q];
-    assign o_s_axi_rresp  = rdat_rresp_q[rdat_rd_ptr_q];
-    assign o_s_axi_rlast  = rdat_head_last;
-    assign r_fire         = o_s_axi_rvalid && i_s_axi_rready;
+    assign o_s_axi_rvalid   = rdat_head_valid || i_rxdat_flitv;
+    assign o_s_axi_rid      = rslot_orig_id_q[rdat_eff_slot];
+    assign o_s_axi_rdata    = rdat_head_valid ? rdat_data_q[rdat_rd_ptr_q] : i_rxdat_data;
+    assign o_s_axi_rresp    = rdat_head_valid ? rdat_rresp_q[rdat_rd_ptr_q] : rxdat_rresp_dec;
+    assign o_s_axi_rlast    = rdat_eff_last;
+    assign o_s_axi_r_unique = rdat_head_valid ? rdat_uniq_q[rdat_rd_ptr_q]
+                                              : (i_rxdat_resp == chi_pkg::p_resp_uc);
+    assign r_fire           = o_s_axi_rvalid && i_s_axi_rready;
 
     // -------------------------------------------------------------------------
     // CHI TXREQ arbitration between buffered AR and buffered AW
@@ -501,46 +638,6 @@ module chi_rnf_axi_bridge #(
                 txreq_send_wr = 1'b1;
             end
         end
-    end
-
-    // CHI TXDAT send condition
-    logic txdat_can_send;
-    logic txdat_send_beat;
-    logic txdat_last_beat;
-
-    assign txdat_can_send  = (txdat_cred_q != 3'd0);
-    assign txdat_send_beat = (w_state_q == W_SEND_DAT) &&
-                             txdat_can_send &&
-                             (w_sent_cnt_q < w_rcvd_cnt_q);
-    assign txdat_last_beat = (w_sent_cnt_q == {1'b0, w_beats_q});
-
-    // CHI TXRSP (SnpResp) send condition
-    logic txrsp_can_send;
-    logic txrsp_send_snp;
-
-    assign txrsp_can_send = (txrsp_cred_q != 3'd0);
-    assign txrsp_send_snp = txrsp_can_send && snp_fifo_valid_q[snp_rd_ptr_q];
-
-    // Translate CHI RespErr to AXI RRESP / BRESP
-    logic [1:0] rxrsp_bresp_dec;
-    logic [1:0] rxdat_rresp_dec;
-
-    always_comb begin
-        rxrsp_bresp_dec = 2'b00;
-        case (i_rxrsp_resperr)
-            chi_pkg::p_resperr_ok:   rxrsp_bresp_dec = 2'b00; // OKAY
-            chi_pkg::p_resperr_exok: rxrsp_bresp_dec = 2'b01; // EXOKAY
-            default:                 rxrsp_bresp_dec = 2'b10; // SLVERR
-        endcase
-    end
-
-    always_comb begin
-        rxdat_rresp_dec = 2'b00;
-        case (i_rxdat_resperr)
-            chi_pkg::p_resperr_ok:   rxdat_rresp_dec = 2'b00; // OKAY
-            chi_pkg::p_resperr_exok: rxdat_rresp_dec = 2'b01; // EXOKAY
-            default:                 rxdat_rresp_dec = 2'b10; // SLVERR
-        endcase
     end
 
     // -------------------------------------------------------------------------
@@ -579,6 +676,8 @@ module chi_rnf_axi_bridge #(
             w_order_q           <= 2'b00;
             w_snpattr_q         <= 1'b0;
             w_memattr_q         <= 4'd0;
+            w_is_wb_q           <= 1'b0;
+            w_is_mkuniq_q       <= 1'b0;
             w_dbid_q            <= '0;
             w_comp_rcvd_q       <= 1'b0;
             w_bresp_q           <= 2'b00;
@@ -598,22 +697,33 @@ module chi_rnf_axi_bridge #(
             txreq_last_was_wr_q <= 1'b0;
 
             txdat_flitv_q       <= 1'b0;
+            txdat_tgtid_q       <= p_hnf_id;
             txdat_txnid_q       <= '0;
+            txdat_opcode_q      <= chi_pkg::p_dat_non_copyback_wr;
             txdat_data_q        <= '0;
             txdat_be_q          <= '0;
             txdat_dataid_q      <= 2'd0;
+            txdat_resp_q        <= chi_pkg::p_resp_i;
 
             snp_fifo_valid_q    <= '0;
+            snp_fifo_unique_q   <= '0;
             snp_wr_ptr_q        <= 2'd0;
             snp_rd_ptr_q        <= 2'd0;
+            snp_wait_rsp_q      <= 1'b0;
+            snp_act_srcid_q     <= p_hnf_id;
+            snp_act_txnid_q     <= '0;
+            snp_act_addr_q      <= '0;
+            snp_act_unique_q    <= 1'b0;
             snoop_inv_valid_q   <= 1'b0;
             snoop_inv_addr_q    <= '0;
 
             txrsp_flitv_q       <= 1'b0;
             txrsp_tgtid_q       <= p_hnf_id;
             txrsp_txnid_q       <= '0;
+            txrsp_resp_q        <= chi_pkg::p_resp_i;
 
             rdat_valid_q        <= '0;
+            rdat_uniq_q         <= '0;
             rdat_wr_ptr_q       <= 2'd0;
             rdat_rd_ptr_q       <= 2'd0;
 
@@ -640,7 +750,7 @@ module chi_rnf_axi_bridge #(
             // -----------------------------------------------------------------
             txreq_cred_q <= txreq_cred_q + {2'd0, i_txreq_lcrdv} - {2'd0, (txreq_send_rd || txreq_send_wr)};
             txrsp_cred_q <= txrsp_cred_q + {2'd0, i_txrsp_lcrdv} - {2'd0, txrsp_send_snp};
-            txdat_cred_q <= txdat_cred_q + {2'd0, i_txdat_lcrdv} - {2'd0, txdat_send_beat};
+            txdat_cred_q <= txdat_cred_q + {2'd0, i_txdat_lcrdv} - {2'd0, (txdat_send_beat || txdat_send_snp)};
 
             // -----------------------------------------------------------------
             // 2. CHI credit return (RX): init credits first, then on consume
@@ -649,7 +759,6 @@ module chi_rnf_axi_bridge #(
                 rxrsp_init_q  <= rxrsp_init_q - 3'd1;
                 rxrsp_lcrdv_q <= 1'b1;
             end else begin
-                // RXRSP is consumed immediately in 1 cycle
                 rxrsp_lcrdv_q <= i_rxrsp_flitv;
             end
 
@@ -664,7 +773,7 @@ module chi_rnf_axi_bridge #(
                 rxsnp_init_q  <= rxsnp_init_q - 3'd1;
                 rxsnp_lcrdv_q <= 1'b1;
             end else begin
-                rxsnp_lcrdv_q <= txrsp_send_snp;
+                rxsnp_lcrdv_q <= snp_done_pulse;
             end
 
             // -----------------------------------------------------------------
@@ -718,7 +827,7 @@ module chi_rnf_axi_bridge #(
                 ar_buf_valid_q      <= 1'b0;
             end else if (txreq_send_wr) begin
                 txreq_flitv_q       <= 1'b1;
-                txreq_txnid_q       <= 4'b1000; // Write TxnID bit[3]=1
+                txreq_txnid_q       <= 4'b1000;
                 txreq_opcode_q      <= w_opcode_q;
                 txreq_addr_q        <= w_addr_q;
                 txreq_size_q        <= w_chi_size_q;
@@ -730,15 +839,30 @@ module chi_rnf_axi_bridge #(
             end
 
             // -----------------------------------------------------------------
-            // 6. CHI TXDAT emission (registered)
+            // 6. CHI TXDAT emission (registered: SnpRespData or Write data)
             // -----------------------------------------------------------------
             txdat_flitv_q <= 1'b0;
-            if (txdat_send_beat) begin
+            if (txdat_send_snp) begin
                 txdat_flitv_q  <= 1'b1;
+                txdat_tgtid_q  <= snp_act_srcid_q;
+                txdat_txnid_q  <= snp_act_txnid_q;
+                txdat_opcode_q <= chi_pkg::p_dat_snp_resp_data;
+                txdat_data_q   <= i_dcache_snp_rsp_data;
+                txdat_be_q     <= {p_strb_w{1'b1}};
+                txdat_dataid_q <= 2'd0;
+                txdat_resp_q   <= snp_act_unique_q ? chi_pkg::p_resp_ud_pd
+                                                   : chi_pkg::p_resp_sc;
+            end else if (txdat_send_beat) begin
+                txdat_flitv_q  <= 1'b1;
+                txdat_tgtid_q  <= p_hnf_id;
                 txdat_txnid_q  <= w_dbid_q;
+                txdat_opcode_q <= w_is_wb_q ? chi_pkg::p_dat_copyback_wr_data
+                                            : chi_pkg::p_dat_non_copyback_wr;
                 txdat_data_q   <= w_data_q[w_sent_cnt_q[1:0]];
                 txdat_be_q     <= w_strb_q[w_sent_cnt_q[1:0]];
                 txdat_dataid_q <= w_sent_cnt_q[1:0];
+                txdat_resp_q   <= w_is_wb_q ? chi_pkg::p_resp_ud_pd
+                                            : chi_pkg::p_resp_i;
                 w_sent_cnt_q   <= w_sent_cnt_q + 3'd1;
             end
 
@@ -755,9 +879,11 @@ module chi_rnf_axi_bridge #(
                         w_opcode_q    <= aw_chi_opcode;
                         w_excl_q      <= aw_chi_excl;
                         w_order_q     <= aw_chi_order;
-                        w_snpattr_q   <= 1'b1; // Always snoop peer private L1D on writes
+                        w_snpattr_q   <= !aw_is_wb;
                         w_memattr_q   <= i_s_axi_awcache[1] ? chi_pkg::p_memattr_normal_wb
                                                             : chi_pkg::p_memattr_device_nre;
+                        w_is_wb_q     <= aw_is_wb;
+                        w_is_mkuniq_q <= aw_is_mkuniq;
                         w_comp_rcvd_q <= 1'b0;
                         w_bresp_q     <= 2'b00;
                         w_sent_cnt_q  <= 3'd0;
@@ -780,7 +906,7 @@ module chi_rnf_axi_bridge #(
                             w_dbid_q      <= i_rxrsp_dbid;
                             w_comp_rcvd_q <= 1'b1;
                             w_bresp_q     <= rxrsp_bresp_dec;
-                            w_state_q     <= W_SEND_DAT;
+                            w_state_q     <= w_is_mkuniq_q ? W_SEND_B : W_SEND_DAT;
                         end else if (i_rxrsp_opcode == chi_pkg::p_rsp_comp) begin
                             w_comp_rcvd_q <= 1'b1;
                             w_bresp_q     <= rxrsp_bresp_dec;
@@ -790,14 +916,19 @@ module chi_rnf_axi_bridge #(
                 end
 
                 W_SEND_DAT: begin
-                    // Comp may arrive while sending TXDAT beats
                     if (i_rxrsp_flitv && (i_rxrsp_txnid == 4'b1000) &&
                         (i_rxrsp_opcode == chi_pkg::p_rsp_comp)) begin
                         w_comp_rcvd_q <= 1'b1;
                         w_bresp_q     <= rxrsp_bresp_dec;
                     end
                     if (txdat_send_beat && txdat_last_beat) begin
-                        if (w_comp_rcvd_q ||
+                        if (b_bypass_wb && i_s_axi_bready) begin
+                            w_state_q     <= W_IDLE;
+                            w_rcvd_cnt_q  <= 3'd0;
+                            w_sent_cnt_q  <= 3'd0;
+                            w_last_rcvd_q <= 1'b0;
+                            w_comp_rcvd_q <= 1'b0;
+                        end else if (w_comp_rcvd_q ||
                             (i_rxrsp_flitv && (i_rxrsp_txnid == 4'b1000) &&
                              (i_rxrsp_opcode == chi_pkg::p_rsp_comp))) begin
                             w_state_q <= W_SEND_B;
@@ -832,48 +963,92 @@ module chi_rnf_axi_bridge #(
             endcase
 
             // -----------------------------------------------------------------
-            // 8. CHI RXDAT reception -> AXI R FIFO
+            // 8. CHI RXDAT reception -> AXI R FIFO (with 0-bubble empty bypass)
             // -----------------------------------------------------------------
-            if (i_rxdat_flitv) begin
+            if (i_rxdat_flitv && !(rdat_direct_bypass && i_s_axi_rready)) begin
                 rdat_valid_q[rdat_wr_ptr_q] <= 1'b1;
                 rdat_slot_q[rdat_wr_ptr_q]  <= i_rxdat_txnid[1:0];
                 rdat_data_q[rdat_wr_ptr_q]  <= i_rxdat_data;
                 rdat_rresp_q[rdat_wr_ptr_q] <= rxdat_rresp_dec;
+                rdat_uniq_q[rdat_wr_ptr_q]  <= (i_rxdat_resp == chi_pkg::p_resp_uc);
                 rdat_wr_ptr_q               <= rdat_wr_ptr_q + 2'd1;
             end
 
             if (r_fire) begin
-                rdat_valid_q[rdat_rd_ptr_q] <= 1'b0;
-                rdat_rd_ptr_q               <= rdat_rd_ptr_q + 2'd1;
-                if (rdat_head_last) begin
-                    rslot_valid_q[rdat_head_slot] <= 1'b0;
-                    rslot_rcvd_q[rdat_head_slot]  <= 2'd0;
+                if (rdat_head_valid) begin
+                    rdat_valid_q[rdat_rd_ptr_q] <= 1'b0;
+                    rdat_rd_ptr_q               <= rdat_rd_ptr_q + 2'd1;
+                end
+                if (rdat_eff_last) begin
+                    rslot_valid_q[rdat_eff_slot] <= 1'b0;
+                    rslot_rcvd_q[rdat_eff_slot]  <= 2'd0;
                 end else begin
-                    rslot_rcvd_q[rdat_head_slot] <= rslot_rcvd_q[rdat_head_slot] + 2'd1;
+                    rslot_rcvd_q[rdat_eff_slot] <= rslot_rcvd_q[rdat_eff_slot] + 2'd1;
                 end
             end
 
             // -----------------------------------------------------------------
-            // 9. CHI RXSNP reception -> local L1D invalidate -> TXRSP (SnpResp)
+            // 9. CHI RXSNP reception -> WB DCache / LSU L0 snoop -> TXRSP/TXDAT
             // -----------------------------------------------------------------
-            snoop_inv_valid_q <= 1'b0;
-            if (i_rxsnp_flitv) begin
-                snp_fifo_valid_q[snp_wr_ptr_q] <= 1'b1;
-                snp_fifo_srcid_q[snp_wr_ptr_q] <= i_rxsnp_srcid;
-                snp_fifo_txnid_q[snp_wr_ptr_q] <= i_rxsnp_txnid;
-                snp_fifo_addr_q[snp_wr_ptr_q]  <= i_rxsnp_addr;
-                snp_wr_ptr_q                   <= snp_wr_ptr_q + 2'd1;
+            // Back-invalidate LSU L0 hot-cache on WriteBackFull eviction to keep
+            // chi_wb_dcache strictly inclusive of LSU L0 hot-cache.
+            snoop_inv_valid_q <= p_enable_writeback && aw_fire && aw_is_wb;
+            if (p_enable_writeback && aw_fire && aw_is_wb) begin
+                snoop_inv_addr_q <= i_s_axi_awaddr;
+            end
+
+            if (i_rxsnp_flitv && !(snp_direct_bypass && i_dcache_snp_req_ready)) begin
+                snp_fifo_valid_q[snp_wr_ptr_q]  <= 1'b1;
+                snp_fifo_srcid_q[snp_wr_ptr_q]  <= i_rxsnp_srcid;
+                snp_fifo_txnid_q[snp_wr_ptr_q]  <= i_rxsnp_txnid;
+                snp_fifo_addr_q[snp_wr_ptr_q]   <= i_rxsnp_addr;
+                snp_fifo_unique_q[snp_wr_ptr_q] <= rxsnp_is_unique;
+                snp_wr_ptr_q                    <= snp_wr_ptr_q + 2'd1;
             end
 
             txrsp_flitv_q <= 1'b0;
-            if (txrsp_send_snp) begin
-                snoop_inv_valid_q              <= 1'b1;
-                snoop_inv_addr_q               <= snp_fifo_addr_q[snp_rd_ptr_q];
-                txrsp_flitv_q                  <= 1'b1;
-                txrsp_tgtid_q                  <= snp_fifo_srcid_q[snp_rd_ptr_q];
-                txrsp_txnid_q                  <= snp_fifo_txnid_q[snp_rd_ptr_q];
-                snp_fifo_valid_q[snp_rd_ptr_q] <= 1'b0;
-                snp_rd_ptr_q                   <= snp_rd_ptr_q + 2'd1;
+            if (p_enable_writeback) begin
+                if (snp_dcache_req_fire) begin
+                    snp_wait_rsp_q <= 1'b1;
+                    if (snp_fifo_valid_q[snp_rd_ptr_q]) begin
+                        snp_act_srcid_q                <= snp_fifo_srcid_q[snp_rd_ptr_q];
+                        snp_act_txnid_q                <= snp_fifo_txnid_q[snp_rd_ptr_q];
+                        snp_act_addr_q                 <= snp_fifo_addr_q[snp_rd_ptr_q];
+                        snp_act_unique_q               <= snp_fifo_unique_q[snp_rd_ptr_q];
+                        snp_fifo_valid_q[snp_rd_ptr_q] <= 1'b0;
+                        snp_rd_ptr_q                   <= snp_rd_ptr_q + 2'd1;
+                    end else begin
+                        snp_act_srcid_q  <= i_rxsnp_srcid;
+                        snp_act_txnid_q  <= i_rxsnp_txnid;
+                        snp_act_addr_q   <= i_rxsnp_addr;
+                        snp_act_unique_q <= rxsnp_is_unique;
+                    end
+                end
+
+                if (snp_done_pulse) begin
+                    snp_wait_rsp_q <= 1'b0;
+                    if (snp_act_unique_q) begin
+                        snoop_inv_valid_q <= 1'b1;
+                        snoop_inv_addr_q  <= snp_act_addr_q;
+                    end
+                    if (txrsp_send_snp) begin
+                        txrsp_flitv_q <= 1'b1;
+                        txrsp_tgtid_q <= snp_act_srcid_q;
+                        txrsp_txnid_q <= snp_act_txnid_q;
+                        txrsp_resp_q  <= i_dcache_snp_rsp_resp;
+                    end
+                end
+            end else begin
+                if (txrsp_send_snp) begin
+                    snoop_inv_valid_q              <= 1'b1;
+                    snoop_inv_addr_q               <= snp_fifo_addr_q[snp_rd_ptr_q];
+                    txrsp_flitv_q                  <= 1'b1;
+                    txrsp_tgtid_q                  <= snp_fifo_srcid_q[snp_rd_ptr_q];
+                    txrsp_txnid_q                  <= snp_fifo_txnid_q[snp_rd_ptr_q];
+                    txrsp_resp_q                   <= chi_pkg::p_resp_i;
+                    snp_fifo_valid_q[snp_rd_ptr_q] <= 1'b0;
+                    snp_rd_ptr_q                   <= snp_rd_ptr_q + 2'd1;
+                end
             end
         end
     end

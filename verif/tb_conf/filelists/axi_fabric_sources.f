@@ -16,4 +16,5 @@ deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_ro_cache_ctrl.sv
 deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_ro_cache_ram.sv
 deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_ro_cache_tag_valid_ram.sv
 deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_cache.sv
+deps/hardware-level/src/alkaid/rtl/subsys/cache/chi_wb_dcache.sv
 deps/hardware-level/src/alkaid/rtl/subsys/axi_interconnect.sv

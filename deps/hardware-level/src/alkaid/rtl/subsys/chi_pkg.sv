@@ -18,7 +18,7 @@ package chi_pkg;
     localparam bit p_chi_enable_stash         = 1'b0;
     localparam bit p_chi_enable_compack       = 1'b0;
     localparam bit p_chi_enable_poison        = 1'b0;
-    localparam bit p_chi_enable_writeback_snp = 1'b0;
+    localparam bit p_chi_enable_writeback_snp = 1'b1;
 
     // -------------------------------------------------------------------------
     // Link-layer & flit field widths (AMBA CHI Issue E/F)
@@ -49,8 +49,10 @@ package chi_pkg;
     localparam logic [p_chi_req_op_w-1:0] p_req_read_once          = 7'h03;
     localparam logic [p_chi_req_op_w-1:0] p_req_read_no_snp        = 7'h04;
     localparam logic [p_chi_req_op_w-1:0] p_req_read_unique        = 7'h07;
+    localparam logic [p_chi_req_op_w-1:0] p_req_make_unique        = 7'h0C;
     localparam logic [p_chi_req_op_w-1:0] p_req_write_unique_ptl   = 7'h18;
     localparam logic [p_chi_req_op_w-1:0] p_req_write_unique_full  = 7'h19;
+    localparam logic [p_chi_req_op_w-1:0] p_req_write_back_full    = 7'h1B;
     localparam logic [p_chi_req_op_w-1:0] p_req_write_no_snp_ptl   = 7'h1C;
     localparam logic [p_chi_req_op_w-1:0] p_req_write_no_snp_full  = 7'h1D;
     localparam logic [p_chi_req_op_w-1:0] p_req_atomic_load_add    = 7'h28;
@@ -74,6 +76,7 @@ package chi_pkg;
     // -------------------------------------------------------------------------
     // DAT channel opcodes (AMBA CHI Issue E/F Table 13-15)
     // -------------------------------------------------------------------------
+    localparam logic [p_chi_dat_op_w-1:0] p_dat_snp_resp_data      = 4'h1;
     localparam logic [p_chi_dat_op_w-1:0] p_dat_copyback_wr_data   = 4'h2;
     localparam logic [p_chi_dat_op_w-1:0] p_dat_non_copyback_wr    = 4'h3;
     localparam logic [p_chi_dat_op_w-1:0] p_dat_comp_data          = 4'h4;
@@ -81,6 +84,7 @@ package chi_pkg;
     // -------------------------------------------------------------------------
     // SNP channel opcodes (AMBA CHI Issue E/F Table 13-13)
     // -------------------------------------------------------------------------
+    localparam logic [p_chi_snp_op_w-1:0] p_snp_shared             = 5'h01;
     localparam logic [p_chi_snp_op_w-1:0] p_snp_unique             = 5'h07;
     localparam logic [p_chi_snp_op_w-1:0] p_snp_make_invalid       = 5'h0D;
 
@@ -90,6 +94,7 @@ package chi_pkg;
     localparam logic [p_chi_resp_w-1:0] p_resp_i                   = 3'b000;
     localparam logic [p_chi_resp_w-1:0] p_resp_sc                  = 3'b001;
     localparam logic [p_chi_resp_w-1:0] p_resp_uc                  = 3'b010;
+    localparam logic [p_chi_resp_w-1:0] p_resp_ud_pd               = 3'b110;
 
     localparam logic [p_chi_resperr_w-1:0] p_resperr_ok            = 2'b00;
     localparam logic [p_chi_resperr_w-1:0] p_resperr_exok          = 2'b01;

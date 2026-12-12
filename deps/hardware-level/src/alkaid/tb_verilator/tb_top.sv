@@ -802,24 +802,11 @@ module tb_top (
         alkaid_soc_top_0.u_core.u_dispatch.gen_dispatch_lsu_hot_cache
             .snoop_hot_cacheable;
     wire timed_h0_dcache_access_event =
-        alkaid_soc_top_0.u_core.u_l1_dcache.gen_read_write_cache
-            .u_read_write_cache.u_ctrl.fast_read_accept ||
-        (alkaid_soc_top_0.u_core.u_l1_dcache.gen_read_write_cache
-            .u_read_write_cache.u_ctrl.read_probe_complete &&
-         alkaid_soc_top_0.u_core.u_l1_dcache.gen_read_write_cache
-            .u_read_write_cache.u_ctrl.read_probe_addr_cacheable_q);
+        alkaid_soc_top_0.u_core.l1_dcache_stat_access;
     wire timed_h0_dcache_hit_event =
-        alkaid_soc_top_0.u_core.u_l1_dcache.gen_read_write_cache
-            .u_read_write_cache.u_ctrl.fast_read_accept ||
-        (alkaid_soc_top_0.u_core.u_l1_dcache.gen_read_write_cache
-            .u_read_write_cache.u_ctrl.read_probe_complete &&
-         alkaid_soc_top_0.u_core.u_l1_dcache.gen_read_write_cache
-            .u_read_write_cache.u_ctrl.read_probe_addr_cacheable_q &&
-         alkaid_soc_top_0.u_core.u_l1_dcache.gen_read_write_cache
-            .u_read_write_cache.u_ctrl.read_probe_hit);
+        alkaid_soc_top_0.u_core.l1_dcache_stat_hit;
     wire timed_h0_dcache_forced_sync_event =
-        alkaid_soc_top_0.u_core.u_l1_dcache.gen_read_write_cache
-            .u_read_write_cache.snoop_set_clear;
+        alkaid_soc_top_0.u_core.l1_dcache_stat_snoop_inv;
 
 `ifdef ALKAID_DUAL_HART
     wire timed_h1_icache_access_event =
@@ -869,31 +856,13 @@ module tb_top (
             .u_dispatch.gen_dispatch_lsu_hot_cache.snoop_hot_cacheable;
     wire timed_h1_dcache_access_event =
         alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
-            .u_l1_dcache.gen_read_write_cache.u_read_write_cache.u_ctrl
-            .fast_read_accept ||
-        (alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
-            .u_l1_dcache.gen_read_write_cache.u_read_write_cache.u_ctrl
-            .read_probe_complete &&
-         alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
-            .u_l1_dcache.gen_read_write_cache.u_read_write_cache.u_ctrl
-            .read_probe_addr_cacheable_q);
+            .l1_dcache_stat_access;
     wire timed_h1_dcache_hit_event =
         alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
-            .u_l1_dcache.gen_read_write_cache.u_read_write_cache.u_ctrl
-            .fast_read_accept ||
-        (alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
-            .u_l1_dcache.gen_read_write_cache.u_read_write_cache.u_ctrl
-            .read_probe_complete &&
-         alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
-            .u_l1_dcache.gen_read_write_cache.u_read_write_cache.u_ctrl
-            .read_probe_addr_cacheable_q &&
-         alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
-            .u_l1_dcache.gen_read_write_cache.u_read_write_cache.u_ctrl
-            .read_probe_hit);
+            .l1_dcache_stat_hit;
     wire timed_h1_dcache_forced_sync_event =
         alkaid_soc_top_0.gen_dual_hart_fabric.u_secondary.u_core1
-            .u_l1_dcache.gen_read_write_cache.u_read_write_cache
-            .snoop_set_clear;
+            .l1_dcache_stat_snoop_inv;
 `else
     wire timed_h1_icache_access_event = 1'b0;
     wire timed_h1_icache_hit_event = 1'b0;
