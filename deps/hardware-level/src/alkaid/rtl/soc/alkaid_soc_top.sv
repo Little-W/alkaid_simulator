@@ -1327,7 +1327,7 @@ module alkaid_soc_top #(
                 .p_hnf_id(chi_pkg::p_node_hnf),
                 .p_rn0_id(chi_pkg::p_node_rn0),
                 .p_rn1_id(chi_pkg::p_node_rn1),
-                .p_chi_enable_snoop_filter(1'b1)
+                .p_chi_enable_snoop_filter(ENABLE_DUAL_PRIVATE_DCACHE)
             ) u_chi_hnf (
                 .clk(clk), .rst_n(rst_n),
                 .i_rn0_txreq_flitpend(rn0_txreq_flitpend), .i_rn0_txreq_flitv(rn0_txreq_flitv),
@@ -2074,3 +2074,4 @@ module alkaid_soc_top #(
     );
 
 endmodule
+

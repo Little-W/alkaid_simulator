@@ -326,7 +326,8 @@ module chi_dual_coherency_tb;
 
     chi_hnf_coherency_hub #(
         .p_id_w(ID_WIDTH), .p_addr_w(ADDR_WIDTH), .p_data_w(DATA_WIDTH),
-        .p_hnf_id(chi_pkg::p_node_hnf), .p_rn0_id(chi_pkg::p_node_rn0), .p_rn1_id(chi_pkg::p_node_rn1)
+        .p_hnf_id(chi_pkg::p_node_hnf), .p_rn0_id(chi_pkg::p_node_rn0), .p_rn1_id(chi_pkg::p_node_rn1),
+        .p_chi_enable_snoop_filter(1'b0)
     ) u_hnf (
         .clk(clk), .rst_n(rst_n),
         .i_rn0_txreq_flitpend(rn0_txreq_flitpend), .i_rn0_txreq_flitv(rn0_txreq_flitv),
