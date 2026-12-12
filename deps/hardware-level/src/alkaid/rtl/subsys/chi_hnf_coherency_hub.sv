@@ -26,201 +26,201 @@ module chi_hnf_coherency_hub #(
     parameter logic [chi_pkg::p_chi_node_id_w-1:0] p_rn1_id = chi_pkg::p_node_rn1,
     parameter bit p_chi_enable_snoop_filter = 1'b1
 ) (
-    input  logic clk,
-    input  logic rst_n,
+    input  wire  clk,
+    input  wire  rst_n,
 
     // -------------------------------------------------------------------------
     // RN0 CHI Interface (Hart 0)
     // -------------------------------------------------------------------------
-    input  logic                                    i_rn0_txreq_flitpend,
-    input  logic                                    i_rn0_txreq_flitv,
-    input  logic [chi_pkg::p_chi_node_id_w-1:0]     i_rn0_txreq_srcid,
-    input  logic [chi_pkg::p_chi_node_id_w-1:0]     i_rn0_txreq_tgtid,
-    input  logic [chi_pkg::p_chi_txn_id_w-1:0]      i_rn0_txreq_txnid,
-    input  logic [chi_pkg::p_chi_req_op_w-1:0]      i_rn0_txreq_opcode,
-    input  logic [p_addr_w-1:0]                     i_rn0_txreq_addr,
-    input  logic [chi_pkg::p_chi_size_w-1:0]        i_rn0_txreq_size,
-    input  logic                                    i_rn0_txreq_excl,
-    input  logic [chi_pkg::p_chi_order_w-1:0]       i_rn0_txreq_order,
-    input  logic                                    i_rn0_txreq_snpattr,
-    input  logic [chi_pkg::p_chi_memattr_w-1:0]     i_rn0_txreq_memattr,
-    input  logic                                    i_rn0_txreq_expcompack,
-    output logic                                    o_rn0_txreq_lcrdv,
+    input  wire                                     i_rn0_txreq_flitpend,
+    input  wire                                     i_rn0_txreq_flitv,
+    input  wire  [chi_pkg::p_chi_node_id_w-1:0]     i_rn0_txreq_srcid,
+    input  wire  [chi_pkg::p_chi_node_id_w-1:0]     i_rn0_txreq_tgtid,
+    input  wire  [chi_pkg::p_chi_txn_id_w-1:0]      i_rn0_txreq_txnid,
+    input  wire  [chi_pkg::p_chi_req_op_w-1:0]      i_rn0_txreq_opcode,
+    input  wire  [p_addr_w-1:0]                     i_rn0_txreq_addr,
+    input  wire  [chi_pkg::p_chi_size_w-1:0]        i_rn0_txreq_size,
+    input  wire                                     i_rn0_txreq_excl,
+    input  wire  [chi_pkg::p_chi_order_w-1:0]       i_rn0_txreq_order,
+    input  wire                                     i_rn0_txreq_snpattr,
+    input  wire  [chi_pkg::p_chi_memattr_w-1:0]     i_rn0_txreq_memattr,
+    input  wire                                     i_rn0_txreq_expcompack,
+    output wire                                     o_rn0_txreq_lcrdv,
 
-    input  logic                                    i_rn0_txrsp_flitpend,
-    input  logic                                    i_rn0_txrsp_flitv,
-    input  logic [chi_pkg::p_chi_node_id_w-1:0]     i_rn0_txrsp_srcid,
-    input  logic [chi_pkg::p_chi_node_id_w-1:0]     i_rn0_txrsp_tgtid,
-    input  logic [chi_pkg::p_chi_txn_id_w-1:0]      i_rn0_txrsp_txnid,
-    input  logic [chi_pkg::p_chi_rsp_op_w-1:0]      i_rn0_txrsp_opcode,
-    input  logic [chi_pkg::p_chi_resp_w-1:0]        i_rn0_txrsp_resp,
-    input  logic [chi_pkg::p_chi_resperr_w-1:0]     i_rn0_txrsp_resperr,
-    output logic                                    o_rn0_txrsp_lcrdv,
+    input  wire                                     i_rn0_txrsp_flitpend,
+    input  wire                                     i_rn0_txrsp_flitv,
+    input  wire  [chi_pkg::p_chi_node_id_w-1:0]     i_rn0_txrsp_srcid,
+    input  wire  [chi_pkg::p_chi_node_id_w-1:0]     i_rn0_txrsp_tgtid,
+    input  wire  [chi_pkg::p_chi_txn_id_w-1:0]      i_rn0_txrsp_txnid,
+    input  wire  [chi_pkg::p_chi_rsp_op_w-1:0]      i_rn0_txrsp_opcode,
+    input  wire  [chi_pkg::p_chi_resp_w-1:0]        i_rn0_txrsp_resp,
+    input  wire  [chi_pkg::p_chi_resperr_w-1:0]     i_rn0_txrsp_resperr,
+    output wire                                     o_rn0_txrsp_lcrdv,
 
-    input  logic                                    i_rn0_txdat_flitpend,
-    input  logic                                    i_rn0_txdat_flitv,
-    input  logic [chi_pkg::p_chi_node_id_w-1:0]     i_rn0_txdat_srcid,
-    input  logic [chi_pkg::p_chi_node_id_w-1:0]     i_rn0_txdat_tgtid,
-    input  logic [chi_pkg::p_chi_txn_id_w-1:0]      i_rn0_txdat_txnid,
-    input  logic [chi_pkg::p_chi_dat_op_w-1:0]      i_rn0_txdat_opcode,
-    input  logic [p_data_w-1:0]                     i_rn0_txdat_data,
-    input  logic [(p_data_w/8)-1:0]                 i_rn0_txdat_be,
-    input  logic [chi_pkg::p_chi_dataid_w-1:0]      i_rn0_txdat_dataid,
-    input  logic [chi_pkg::p_chi_resp_w-1:0]        i_rn0_txdat_resp,
-    input  logic [chi_pkg::p_chi_resperr_w-1:0]     i_rn0_txdat_resperr,
-    output logic                                    o_rn0_txdat_lcrdv,
+    input  wire                                     i_rn0_txdat_flitpend,
+    input  wire                                     i_rn0_txdat_flitv,
+    input  wire  [chi_pkg::p_chi_node_id_w-1:0]     i_rn0_txdat_srcid,
+    input  wire  [chi_pkg::p_chi_node_id_w-1:0]     i_rn0_txdat_tgtid,
+    input  wire  [chi_pkg::p_chi_txn_id_w-1:0]      i_rn0_txdat_txnid,
+    input  wire  [chi_pkg::p_chi_dat_op_w-1:0]      i_rn0_txdat_opcode,
+    input  wire  [p_data_w-1:0]                     i_rn0_txdat_data,
+    input  wire  [(p_data_w/8)-1:0]                 i_rn0_txdat_be,
+    input  wire  [chi_pkg::p_chi_dataid_w-1:0]      i_rn0_txdat_dataid,
+    input  wire  [chi_pkg::p_chi_resp_w-1:0]        i_rn0_txdat_resp,
+    input  wire  [chi_pkg::p_chi_resperr_w-1:0]     i_rn0_txdat_resperr,
+    output wire                                     o_rn0_txdat_lcrdv,
 
-    output logic                                    o_rn0_rxrsp_flitpend,
-    output logic                                    o_rn0_rxrsp_flitv,
-    output logic [chi_pkg::p_chi_node_id_w-1:0]     o_rn0_rxrsp_srcid,
-    output logic [chi_pkg::p_chi_node_id_w-1:0]     o_rn0_rxrsp_tgtid,
-    output logic [chi_pkg::p_chi_txn_id_w-1:0]      o_rn0_rxrsp_txnid,
-    output logic [chi_pkg::p_chi_rsp_op_w-1:0]      o_rn0_rxrsp_opcode,
-    output logic [chi_pkg::p_chi_resp_w-1:0]        o_rn0_rxrsp_resp,
-    output logic [chi_pkg::p_chi_resperr_w-1:0]     o_rn0_rxrsp_resperr,
-    output logic [chi_pkg::p_chi_dbid_w-1:0]        o_rn0_rxrsp_dbid,
-    input  logic                                    i_rn0_rxrsp_lcrdv,
+    output wire                                     o_rn0_rxrsp_flitpend,
+    output wire                                     o_rn0_rxrsp_flitv,
+    output wire  [chi_pkg::p_chi_node_id_w-1:0]     o_rn0_rxrsp_srcid,
+    output wire  [chi_pkg::p_chi_node_id_w-1:0]     o_rn0_rxrsp_tgtid,
+    output wire  [chi_pkg::p_chi_txn_id_w-1:0]      o_rn0_rxrsp_txnid,
+    output wire  [chi_pkg::p_chi_rsp_op_w-1:0]      o_rn0_rxrsp_opcode,
+    output wire  [chi_pkg::p_chi_resp_w-1:0]        o_rn0_rxrsp_resp,
+    output wire  [chi_pkg::p_chi_resperr_w-1:0]     o_rn0_rxrsp_resperr,
+    output wire  [chi_pkg::p_chi_dbid_w-1:0]        o_rn0_rxrsp_dbid,
+    input  wire                                     i_rn0_rxrsp_lcrdv,
 
-    output logic                                    o_rn0_rxdat_flitpend,
-    output logic                                    o_rn0_rxdat_flitv,
-    output logic [chi_pkg::p_chi_node_id_w-1:0]     o_rn0_rxdat_srcid,
-    output logic [chi_pkg::p_chi_node_id_w-1:0]     o_rn0_rxdat_tgtid,
-    output logic [chi_pkg::p_chi_txn_id_w-1:0]      o_rn0_rxdat_txnid,
-    output logic [chi_pkg::p_chi_dat_op_w-1:0]      o_rn0_rxdat_opcode,
-    output logic [p_data_w-1:0]                     o_rn0_rxdat_data,
-    output logic [(p_data_w/8)-1:0]                 o_rn0_rxdat_be,
-    output logic [chi_pkg::p_chi_dataid_w-1:0]      o_rn0_rxdat_dataid,
-    output logic [chi_pkg::p_chi_resp_w-1:0]        o_rn0_rxdat_resp,
-    output logic [chi_pkg::p_chi_resperr_w-1:0]     o_rn0_rxdat_resperr,
-    input  logic                                    i_rn0_rxdat_lcrdv,
+    output wire                                     o_rn0_rxdat_flitpend,
+    output wire                                     o_rn0_rxdat_flitv,
+    output wire  [chi_pkg::p_chi_node_id_w-1:0]     o_rn0_rxdat_srcid,
+    output wire  [chi_pkg::p_chi_node_id_w-1:0]     o_rn0_rxdat_tgtid,
+    output wire  [chi_pkg::p_chi_txn_id_w-1:0]      o_rn0_rxdat_txnid,
+    output wire  [chi_pkg::p_chi_dat_op_w-1:0]      o_rn0_rxdat_opcode,
+    output wire  [p_data_w-1:0]                     o_rn0_rxdat_data,
+    output wire  [(p_data_w/8)-1:0]                 o_rn0_rxdat_be,
+    output wire  [chi_pkg::p_chi_dataid_w-1:0]      o_rn0_rxdat_dataid,
+    output wire  [chi_pkg::p_chi_resp_w-1:0]        o_rn0_rxdat_resp,
+    output wire  [chi_pkg::p_chi_resperr_w-1:0]     o_rn0_rxdat_resperr,
+    input  wire                                     i_rn0_rxdat_lcrdv,
 
-    output logic                                    o_rn0_rxsnp_flitpend,
-    output logic                                    o_rn0_rxsnp_flitv,
-    output logic [chi_pkg::p_chi_node_id_w-1:0]     o_rn0_rxsnp_srcid,
-    output logic [chi_pkg::p_chi_txn_id_w-1:0]      o_rn0_rxsnp_txnid,
-    output logic [chi_pkg::p_chi_snp_op_w-1:0]      o_rn0_rxsnp_opcode,
-    output logic [p_addr_w-1:0]                     o_rn0_rxsnp_addr,
-    output logic                                    o_rn0_rxsnp_rettosrc,
-    input  logic                                    i_rn0_rxsnp_lcrdv,
+    output wire                                     o_rn0_rxsnp_flitpend,
+    output wire                                     o_rn0_rxsnp_flitv,
+    output wire  [chi_pkg::p_chi_node_id_w-1:0]     o_rn0_rxsnp_srcid,
+    output wire  [chi_pkg::p_chi_txn_id_w-1:0]      o_rn0_rxsnp_txnid,
+    output wire  [chi_pkg::p_chi_snp_op_w-1:0]      o_rn0_rxsnp_opcode,
+    output wire  [p_addr_w-1:0]                     o_rn0_rxsnp_addr,
+    output wire                                     o_rn0_rxsnp_rettosrc,
+    input  wire                                     i_rn0_rxsnp_lcrdv,
 
     // -------------------------------------------------------------------------
     // RN1 CHI Interface (Hart 1)
     // -------------------------------------------------------------------------
-    input  logic                                    i_rn1_txreq_flitpend,
-    input  logic                                    i_rn1_txreq_flitv,
-    input  logic [chi_pkg::p_chi_node_id_w-1:0]     i_rn1_txreq_srcid,
-    input  logic [chi_pkg::p_chi_node_id_w-1:0]     i_rn1_txreq_tgtid,
-    input  logic [chi_pkg::p_chi_txn_id_w-1:0]      i_rn1_txreq_txnid,
-    input  logic [chi_pkg::p_chi_req_op_w-1:0]      i_rn1_txreq_opcode,
-    input  logic [p_addr_w-1:0]                     i_rn1_txreq_addr,
-    input  logic [chi_pkg::p_chi_size_w-1:0]        i_rn1_txreq_size,
-    input  logic                                    i_rn1_txreq_excl,
-    input  logic [chi_pkg::p_chi_order_w-1:0]       i_rn1_txreq_order,
-    input  logic                                    i_rn1_txreq_snpattr,
-    input  logic [chi_pkg::p_chi_memattr_w-1:0]     i_rn1_txreq_memattr,
-    input  logic                                    i_rn1_txreq_expcompack,
-    output logic                                    o_rn1_txreq_lcrdv,
+    input  wire                                     i_rn1_txreq_flitpend,
+    input  wire                                     i_rn1_txreq_flitv,
+    input  wire  [chi_pkg::p_chi_node_id_w-1:0]     i_rn1_txreq_srcid,
+    input  wire  [chi_pkg::p_chi_node_id_w-1:0]     i_rn1_txreq_tgtid,
+    input  wire  [chi_pkg::p_chi_txn_id_w-1:0]      i_rn1_txreq_txnid,
+    input  wire  [chi_pkg::p_chi_req_op_w-1:0]      i_rn1_txreq_opcode,
+    input  wire  [p_addr_w-1:0]                     i_rn1_txreq_addr,
+    input  wire  [chi_pkg::p_chi_size_w-1:0]        i_rn1_txreq_size,
+    input  wire                                     i_rn1_txreq_excl,
+    input  wire  [chi_pkg::p_chi_order_w-1:0]       i_rn1_txreq_order,
+    input  wire                                     i_rn1_txreq_snpattr,
+    input  wire  [chi_pkg::p_chi_memattr_w-1:0]     i_rn1_txreq_memattr,
+    input  wire                                     i_rn1_txreq_expcompack,
+    output wire                                     o_rn1_txreq_lcrdv,
 
-    input  logic                                    i_rn1_txrsp_flitpend,
-    input  logic                                    i_rn1_txrsp_flitv,
-    input  logic [chi_pkg::p_chi_node_id_w-1:0]     i_rn1_txrsp_srcid,
-    input  logic [chi_pkg::p_chi_node_id_w-1:0]     i_rn1_txrsp_tgtid,
-    input  logic [chi_pkg::p_chi_txn_id_w-1:0]      i_rn1_txrsp_txnid,
-    input  logic [chi_pkg::p_chi_rsp_op_w-1:0]      i_rn1_txrsp_opcode,
-    input  logic [chi_pkg::p_chi_resp_w-1:0]        i_rn1_txrsp_resp,
-    input  logic [chi_pkg::p_chi_resperr_w-1:0]     i_rn1_txrsp_resperr,
-    output logic                                    o_rn1_txrsp_lcrdv,
+    input  wire                                     i_rn1_txrsp_flitpend,
+    input  wire                                     i_rn1_txrsp_flitv,
+    input  wire  [chi_pkg::p_chi_node_id_w-1:0]     i_rn1_txrsp_srcid,
+    input  wire  [chi_pkg::p_chi_node_id_w-1:0]     i_rn1_txrsp_tgtid,
+    input  wire  [chi_pkg::p_chi_txn_id_w-1:0]      i_rn1_txrsp_txnid,
+    input  wire  [chi_pkg::p_chi_rsp_op_w-1:0]      i_rn1_txrsp_opcode,
+    input  wire  [chi_pkg::p_chi_resp_w-1:0]        i_rn1_txrsp_resp,
+    input  wire  [chi_pkg::p_chi_resperr_w-1:0]     i_rn1_txrsp_resperr,
+    output wire                                     o_rn1_txrsp_lcrdv,
 
-    input  logic                                    i_rn1_txdat_flitpend,
-    input  logic                                    i_rn1_txdat_flitv,
-    input  logic [chi_pkg::p_chi_node_id_w-1:0]     i_rn1_txdat_srcid,
-    input  logic [chi_pkg::p_chi_node_id_w-1:0]     i_rn1_txdat_tgtid,
-    input  logic [chi_pkg::p_chi_txn_id_w-1:0]      i_rn1_txdat_txnid,
-    input  logic [chi_pkg::p_chi_dat_op_w-1:0]      i_rn1_txdat_opcode,
-    input  logic [p_data_w-1:0]                     i_rn1_txdat_data,
-    input  logic [(p_data_w/8)-1:0]                 i_rn1_txdat_be,
-    input  logic [chi_pkg::p_chi_dataid_w-1:0]      i_rn1_txdat_dataid,
-    input  logic [chi_pkg::p_chi_resp_w-1:0]        i_rn1_txdat_resp,
-    input  logic [chi_pkg::p_chi_resperr_w-1:0]     i_rn1_txdat_resperr,
-    output logic                                    o_rn1_txdat_lcrdv,
+    input  wire                                     i_rn1_txdat_flitpend,
+    input  wire                                     i_rn1_txdat_flitv,
+    input  wire  [chi_pkg::p_chi_node_id_w-1:0]     i_rn1_txdat_srcid,
+    input  wire  [chi_pkg::p_chi_node_id_w-1:0]     i_rn1_txdat_tgtid,
+    input  wire  [chi_pkg::p_chi_txn_id_w-1:0]      i_rn1_txdat_txnid,
+    input  wire  [chi_pkg::p_chi_dat_op_w-1:0]      i_rn1_txdat_opcode,
+    input  wire  [p_data_w-1:0]                     i_rn1_txdat_data,
+    input  wire  [(p_data_w/8)-1:0]                 i_rn1_txdat_be,
+    input  wire  [chi_pkg::p_chi_dataid_w-1:0]      i_rn1_txdat_dataid,
+    input  wire  [chi_pkg::p_chi_resp_w-1:0]        i_rn1_txdat_resp,
+    input  wire  [chi_pkg::p_chi_resperr_w-1:0]     i_rn1_txdat_resperr,
+    output wire                                     o_rn1_txdat_lcrdv,
 
-    output logic                                    o_rn1_rxrsp_flitpend,
-    output logic                                    o_rn1_rxrsp_flitv,
-    output logic [chi_pkg::p_chi_node_id_w-1:0]     o_rn1_rxrsp_srcid,
-    output logic [chi_pkg::p_chi_node_id_w-1:0]     o_rn1_rxrsp_tgtid,
-    output logic [chi_pkg::p_chi_txn_id_w-1:0]      o_rn1_rxrsp_txnid,
-    output logic [chi_pkg::p_chi_rsp_op_w-1:0]      o_rn1_rxrsp_opcode,
-    output logic [chi_pkg::p_chi_resp_w-1:0]        o_rn1_rxrsp_resp,
-    output logic [chi_pkg::p_chi_resperr_w-1:0]     o_rn1_rxrsp_resperr,
-    output logic [chi_pkg::p_chi_dbid_w-1:0]        o_rn1_rxrsp_dbid,
-    input  logic                                    i_rn1_rxrsp_lcrdv,
+    output wire                                     o_rn1_rxrsp_flitpend,
+    output wire                                     o_rn1_rxrsp_flitv,
+    output wire  [chi_pkg::p_chi_node_id_w-1:0]     o_rn1_rxrsp_srcid,
+    output wire  [chi_pkg::p_chi_node_id_w-1:0]     o_rn1_rxrsp_tgtid,
+    output wire  [chi_pkg::p_chi_txn_id_w-1:0]      o_rn1_rxrsp_txnid,
+    output wire  [chi_pkg::p_chi_rsp_op_w-1:0]      o_rn1_rxrsp_opcode,
+    output wire  [chi_pkg::p_chi_resp_w-1:0]        o_rn1_rxrsp_resp,
+    output wire  [chi_pkg::p_chi_resperr_w-1:0]     o_rn1_rxrsp_resperr,
+    output wire  [chi_pkg::p_chi_dbid_w-1:0]        o_rn1_rxrsp_dbid,
+    input  wire                                     i_rn1_rxrsp_lcrdv,
 
-    output logic                                    o_rn1_rxdat_flitpend,
-    output logic                                    o_rn1_rxdat_flitv,
-    output logic [chi_pkg::p_chi_node_id_w-1:0]     o_rn1_rxdat_srcid,
-    output logic [chi_pkg::p_chi_node_id_w-1:0]     o_rn1_rxdat_tgtid,
-    output logic [chi_pkg::p_chi_txn_id_w-1:0]      o_rn1_rxdat_txnid,
-    output logic [chi_pkg::p_chi_dat_op_w-1:0]      o_rn1_rxdat_opcode,
-    output logic [p_data_w-1:0]                     o_rn1_rxdat_data,
-    output logic [(p_data_w/8)-1:0]                 o_rn1_rxdat_be,
-    output logic [chi_pkg::p_chi_dataid_w-1:0]      o_rn1_rxdat_dataid,
-    output logic [chi_pkg::p_chi_resp_w-1:0]        o_rn1_rxdat_resp,
-    output logic [chi_pkg::p_chi_resperr_w-1:0]     o_rn1_rxdat_resperr,
-    input  logic                                    i_rn1_rxdat_lcrdv,
+    output wire                                     o_rn1_rxdat_flitpend,
+    output wire                                     o_rn1_rxdat_flitv,
+    output wire  [chi_pkg::p_chi_node_id_w-1:0]     o_rn1_rxdat_srcid,
+    output wire  [chi_pkg::p_chi_node_id_w-1:0]     o_rn1_rxdat_tgtid,
+    output wire  [chi_pkg::p_chi_txn_id_w-1:0]      o_rn1_rxdat_txnid,
+    output wire  [chi_pkg::p_chi_dat_op_w-1:0]      o_rn1_rxdat_opcode,
+    output wire  [p_data_w-1:0]                     o_rn1_rxdat_data,
+    output wire  [(p_data_w/8)-1:0]                 o_rn1_rxdat_be,
+    output wire  [chi_pkg::p_chi_dataid_w-1:0]      o_rn1_rxdat_dataid,
+    output wire  [chi_pkg::p_chi_resp_w-1:0]        o_rn1_rxdat_resp,
+    output wire  [chi_pkg::p_chi_resperr_w-1:0]     o_rn1_rxdat_resperr,
+    input  wire                                     i_rn1_rxdat_lcrdv,
 
-    output logic                                    o_rn1_rxsnp_flitpend,
-    output logic                                    o_rn1_rxsnp_flitv,
-    output logic [chi_pkg::p_chi_node_id_w-1:0]     o_rn1_rxsnp_srcid,
-    output logic [chi_pkg::p_chi_txn_id_w-1:0]      o_rn1_rxsnp_txnid,
-    output logic [chi_pkg::p_chi_snp_op_w-1:0]      o_rn1_rxsnp_opcode,
-    output logic [p_addr_w-1:0]                     o_rn1_rxsnp_addr,
-    output logic                                    o_rn1_rxsnp_rettosrc,
-    input  logic                                    i_rn1_rxsnp_lcrdv,
+    output wire                                     o_rn1_rxsnp_flitpend,
+    output wire                                     o_rn1_rxsnp_flitv,
+    output wire  [chi_pkg::p_chi_node_id_w-1:0]     o_rn1_rxsnp_srcid,
+    output wire  [chi_pkg::p_chi_txn_id_w-1:0]      o_rn1_rxsnp_txnid,
+    output wire  [chi_pkg::p_chi_snp_op_w-1:0]      o_rn1_rxsnp_opcode,
+    output wire  [p_addr_w-1:0]                     o_rn1_rxsnp_addr,
+    output wire                                     o_rn1_rxsnp_rettosrc,
+    input  wire                                     i_rn1_rxsnp_lcrdv,
 
     // -------------------------------------------------------------------------
     // Downstream native AXI4-Full Master Interface (to u_axi_interconnect)
     // -------------------------------------------------------------------------
-    output logic [p_id_w-1:0]           o_m_axi_awid,
-    output logic [p_addr_w-1:0]         o_m_axi_awaddr,
-    output logic [7:0]                  o_m_axi_awlen,
-    output logic [2:0]                  o_m_axi_awsize,
-    output logic [1:0]                  o_m_axi_awburst,
-    output logic                        o_m_axi_awlock,
-    output logic [3:0]                  o_m_axi_awcache,
-    output logic [2:0]                  o_m_axi_awprot,
-    output logic [3:0]                  o_m_axi_awqos,
-    output logic                        o_m_axi_awvalid,
-    input  logic                        i_m_axi_awready,
+    output wire  [p_id_w-1:0]           o_m_axi_awid,
+    output wire  [p_addr_w-1:0]         o_m_axi_awaddr,
+    output wire  [7:0]                  o_m_axi_awlen,
+    output wire  [2:0]                  o_m_axi_awsize,
+    output wire  [1:0]                  o_m_axi_awburst,
+    output wire                         o_m_axi_awlock,
+    output wire  [3:0]                  o_m_axi_awcache,
+    output wire  [2:0]                  o_m_axi_awprot,
+    output wire  [3:0]                  o_m_axi_awqos,
+    output wire                         o_m_axi_awvalid,
+    input  wire                         i_m_axi_awready,
 
-    output logic [p_data_w-1:0]         o_m_axi_wdata,
-    output logic [(p_data_w/8)-1:0]     o_m_axi_wstrb,
-    output logic                        o_m_axi_wlast,
-    output logic                        o_m_axi_wvalid,
-    input  logic                        i_m_axi_wready,
+    output wire  [p_data_w-1:0]         o_m_axi_wdata,
+    output wire  [(p_data_w/8)-1:0]     o_m_axi_wstrb,
+    output wire                         o_m_axi_wlast,
+    output wire                         o_m_axi_wvalid,
+    input  wire                         i_m_axi_wready,
 
-    input  logic [p_id_w-1:0]           i_m_axi_bid,
-    input  logic [1:0]                  i_m_axi_bresp,
-    input  logic                        i_m_axi_bvalid,
-    output logic                        o_m_axi_bready,
+    input  wire  [p_id_w-1:0]           i_m_axi_bid,
+    input  wire  [1:0]                  i_m_axi_bresp,
+    input  wire                         i_m_axi_bvalid,
+    output wire                         o_m_axi_bready,
 
-    output logic [p_id_w-1:0]           o_m_axi_arid,
-    output logic [p_addr_w-1:0]         o_m_axi_araddr,
-    output logic [7:0]                  o_m_axi_arlen,
-    output logic [2:0]                  o_m_axi_arsize,
-    output logic [1:0]                  o_m_axi_arburst,
-    output logic                        o_m_axi_arlock,
-    output logic [3:0]                  o_m_axi_arcache,
-    output logic [2:0]                  o_m_axi_arprot,
-    output logic [3:0]                  o_m_axi_arqos,
-    output logic                        o_m_axi_arvalid,
-    input  logic                        i_m_axi_arready,
+    output wire  [p_id_w-1:0]           o_m_axi_arid,
+    output wire  [p_addr_w-1:0]         o_m_axi_araddr,
+    output wire  [7:0]                  o_m_axi_arlen,
+    output wire  [2:0]                  o_m_axi_arsize,
+    output wire  [1:0]                  o_m_axi_arburst,
+    output wire                         o_m_axi_arlock,
+    output wire  [3:0]                  o_m_axi_arcache,
+    output wire  [2:0]                  o_m_axi_arprot,
+    output wire  [3:0]                  o_m_axi_arqos,
+    output wire                         o_m_axi_arvalid,
+    input  wire                         i_m_axi_arready,
 
-    input  logic [p_id_w-1:0]           i_m_axi_rid,
-    input  logic [p_data_w-1:0]         i_m_axi_rdata,
-    input  logic [1:0]                  i_m_axi_rresp,
-    input  logic                        i_m_axi_rlast,
-    input  logic                        i_m_axi_rvalid,
-    output logic                        o_m_axi_rready
+    input  wire  [p_id_w-1:0]           i_m_axi_rid,
+    input  wire  [p_data_w-1:0]         i_m_axi_rdata,
+    input  wire  [1:0]                  i_m_axi_rresp,
+    input  wire                         i_m_axi_rlast,
+    input  wire                         i_m_axi_rvalid,
+    output wire                         o_m_axi_rready
 );
 
     // -------------------------------------------------------------------------
@@ -236,6 +236,15 @@ module chi_hnf_coherency_hub #(
     localparam int p_sf_sets      = 256;
     localparam int p_sf_idx_w     = 8;
     localparam int p_sf_tag_w     = p_addr_w - p_word_off_w - p_sf_idx_w;
+    logic [p_data_w-1:0] o_m_axi_wdata_r;
+    logic o_m_axi_wlast_r;
+    logic [(p_data_w/8)-1:0] o_m_axi_wstrb_r;
+    logic o_m_axi_wvalid_r;
+    assign o_m_axi_wdata = o_m_axi_wdata_r;
+    assign o_m_axi_wlast = o_m_axi_wlast_r;
+    assign o_m_axi_wstrb = o_m_axi_wstrb_r;
+    assign o_m_axi_wvalid = o_m_axi_wvalid_r;
+
 
     // -------------------------------------------------------------------------
     // Intentionally unused CHI metadata inputs
@@ -626,20 +635,20 @@ module chi_hnf_coherency_hub #(
 
     always_comb begin
         if (hw_state_q == HW_RD_WB_AND_RET) begin
-            o_m_axi_wdata  = w_snp_dirty_data_q;
-            o_m_axi_wstrb  = {p_strb_w{1'b1}};
-            o_m_axi_wlast  = 1'b1;
-            o_m_axi_wvalid = w_w_pending_q;
+            o_m_axi_wdata_r  = w_snp_dirty_data_q;
+            o_m_axi_wstrb_r  = {p_strb_w{1'b1}};
+            o_m_axi_wlast_r  = 1'b1;
+            o_m_axi_wvalid_r = w_w_pending_q;
         end else if (m_w_active_use_dirty) begin
-            o_m_axi_wdata  = w_merged_data;
-            o_m_axi_wstrb  = {p_strb_w{1'b1}};
-            o_m_axi_wlast  = (w_beats_rem_q == 2'd0);
-            o_m_axi_wvalid = w_w_pending_q && !w_snp_pending_q && w_dat_head_valid;
+            o_m_axi_wdata_r  = w_merged_data;
+            o_m_axi_wstrb_r  = {p_strb_w{1'b1}};
+            o_m_axi_wlast_r  = (w_beats_rem_q == 2'd0);
+            o_m_axi_wvalid_r = w_w_pending_q && !w_snp_pending_q && w_dat_head_valid;
         end else begin
-            o_m_axi_wdata  = w_dat_head_data;
-            o_m_axi_wstrb  = w_dat_head_be;
-            o_m_axi_wlast  = (w_beats_rem_q == 2'd0);
-            o_m_axi_wvalid = (hw_state_q == HW_ACTIVE) && w_w_pending_q &&
+            o_m_axi_wdata_r  = w_dat_head_data;
+            o_m_axi_wstrb_r  = w_dat_head_be;
+            o_m_axi_wlast_r  = (w_beats_rem_q == 2'd0);
+            o_m_axi_wvalid_r = (hw_state_q == HW_ACTIVE) && w_w_pending_q &&
                              (!w_snp_pending_q || w_is_wb_q) && w_dat_head_valid;
         end
     end
@@ -793,7 +802,7 @@ module chi_hnf_coherency_hub #(
         for (int rn = 0; rn < 2; rn++) begin
             rd_need_snoop[rn] = h_snpattr[rn] && h_cacheable[rn] && sf_peer_hit[rn];
             wr_need_snoop[rn] = h_snpattr[rn] && !h_is_wb[rn] &&
-                                (!h_cacheable[rn] ? 1'b0 : sf_peer_hit[rn]);
+                                (!p_chi_enable_snoop_filter || (h_cacheable[rn] && sf_peer_hit[rn]));
         end
     end
 
@@ -1021,7 +1030,7 @@ module chi_hnf_coherency_hub #(
 
     assign m_ar_fire = o_m_axi_arvalid && i_m_axi_arready;
     assign m_aw_fire = o_m_axi_awvalid && i_m_axi_awready;
-    assign m_w_fire  = o_m_axi_wvalid  && i_m_axi_wready;
+    assign m_w_fire  = o_m_axi_wvalid_r  && i_m_axi_wready;
     assign m_b_fire  = i_m_axi_bvalid  && o_m_axi_bready;
 
     // -------------------------------------------------------------------------
@@ -1466,6 +1475,7 @@ module chi_hnf_coherency_hub #(
                     amo_granule_q <= h_addr[rn][p_addr_w-1:3];
                 end
 
+                last_snp_dirty_valid_q[rn]        <= 1'b0;
                 req_valid_q[rn][req_rd_ptr_q[rn]] <= 1'b0;
                 req_rd_ptr_q[rn]                  <= req_rd_ptr_q[rn] + 2'd1;
             end
@@ -1535,6 +1545,7 @@ module chi_hnf_coherency_hub #(
                         m_aw_len_q          <= h_axi_len[rn];
                         m_aw_size_q         <= h_axi_size[rn];
                         m_aw_cache_q        <= h_cacheable[rn] ? 4'b1111 : 4'b0000;
+                        last_snp_dirty_valid_q[rn] <= 1'b0;
 
                         req_valid_q[rn][req_rd_ptr_q[rn]] <= 1'b0;
                         req_rd_ptr_q[rn]                  <= req_rd_ptr_q[rn] + 2'd1;
@@ -1542,6 +1553,9 @@ module chi_hnf_coherency_hub #(
                         // Clear own reservation on SC; clear peer reservation on real writes
                         if (h_is_sc[rn]) begin
                             resv_valid_q[rn] <= 1'b0;
+                        end
+                        if (!h_is_wb[rn]) begin
+                            last_snp_dirty_valid_q[rn] <= 1'b0;
                         end
                         if (!h_is_wb[rn] && !(h_is_sc[rn] && !sc_pass)) begin
                             resv_clr_peer_q <= 1'b1;
@@ -1896,5 +1910,7 @@ module chi_hnf_coherency_hub #(
     end
 
 endmodule
+
+
 
 `default_nettype wire

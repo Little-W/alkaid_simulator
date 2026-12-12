@@ -21,118 +21,118 @@ module chi_wb_dcache #(
     parameter int CACHE_ADDR_WIDTH = 18,
     parameter logic [C_AXI_ADDR_WIDTH-1:0] CACHE_BASE_ADDR = 32'h8010_0000
 ) (
-    input  logic                              clk,
-    input  logic                              rst_n,
+    input  wire                               clk,
+    input  wire                               rst_n,
 
     // Upstream CPU AXI4 + ATOP slave port
-    input  logic [C_AXI_ID_WIDTH-1:0]         S_AXI_AWID,
-    input  logic [C_AXI_ADDR_WIDTH-1:0]       S_AXI_AWADDR,
-    input  logic [7:0]                        S_AXI_AWLEN,
-    input  logic [2:0]                        S_AXI_AWSIZE,
-    input  logic [1:0]                        S_AXI_AWBURST,
-    input  logic                              S_AXI_AWLOCK,
-    input  logic [3:0]                        S_AXI_AWCACHE,
-    input  logic [2:0]                        S_AXI_AWPROT,
-    input  logic [3:0]                        S_AXI_AWQOS,
-    input  logic [C_AXI_ATOP_WIDTH-1:0]       S_AXI_AWATOP,
-    input  logic                              S_AXI_AWVALID,
-    output logic                              S_AXI_AWREADY,
+    input  wire  [C_AXI_ID_WIDTH-1:0]         S_AXI_AWID,
+    input  wire  [C_AXI_ADDR_WIDTH-1:0]       S_AXI_AWADDR,
+    input  wire  [7:0]                        S_AXI_AWLEN,
+    input  wire  [2:0]                        S_AXI_AWSIZE,
+    input  wire  [1:0]                        S_AXI_AWBURST,
+    input  wire                               S_AXI_AWLOCK,
+    input  wire  [3:0]                        S_AXI_AWCACHE,
+    input  wire  [2:0]                        S_AXI_AWPROT,
+    input  wire  [3:0]                        S_AXI_AWQOS,
+    input  wire  [C_AXI_ATOP_WIDTH-1:0]       S_AXI_AWATOP,
+    input  wire                               S_AXI_AWVALID,
+    output wire                               S_AXI_AWREADY,
 
-    input  logic [C_AXI_DATA_WIDTH-1:0]       S_AXI_WDATA,
-    input  logic [(C_AXI_DATA_WIDTH/8)-1:0]   S_AXI_WSTRB,
-    input  logic                              S_AXI_WLAST,
-    input  logic                              S_AXI_WVALID,
-    output logic                              S_AXI_WREADY,
+    input  wire  [C_AXI_DATA_WIDTH-1:0]       S_AXI_WDATA,
+    input  wire  [(C_AXI_DATA_WIDTH/8)-1:0]   S_AXI_WSTRB,
+    input  wire                               S_AXI_WLAST,
+    input  wire                               S_AXI_WVALID,
+    output wire                               S_AXI_WREADY,
 
-    output logic [C_AXI_ID_WIDTH-1:0]         S_AXI_BID,
-    output logic [1:0]                        S_AXI_BRESP,
-    output logic                              S_AXI_BVALID,
-    input  logic                              S_AXI_BREADY,
+    output wire  [C_AXI_ID_WIDTH-1:0]         S_AXI_BID,
+    output wire  [1:0]                        S_AXI_BRESP,
+    output wire                               S_AXI_BVALID,
+    input  wire                               S_AXI_BREADY,
 
-    input  logic [C_AXI_ID_WIDTH-1:0]         S_AXI_ARID,
-    input  logic [C_AXI_ADDR_WIDTH-1:0]       S_AXI_ARADDR,
-    input  logic [7:0]                        S_AXI_ARLEN,
-    input  logic [2:0]                        S_AXI_ARSIZE,
-    input  logic [1:0]                        S_AXI_ARBURST,
-    input  logic                              S_AXI_ARLOCK,
-    input  logic [3:0]                        S_AXI_ARCACHE,
-    input  logic [2:0]                        S_AXI_ARPROT,
-    input  logic [3:0]                        S_AXI_ARQOS,
-    input  logic [C_AXI_ATOP_WIDTH-1:0]       S_AXI_ARATOP,
-    input  logic                              S_AXI_ARVALID,
-    output logic                              S_AXI_ARREADY,
+    input  wire  [C_AXI_ID_WIDTH-1:0]         S_AXI_ARID,
+    input  wire  [C_AXI_ADDR_WIDTH-1:0]       S_AXI_ARADDR,
+    input  wire  [7:0]                        S_AXI_ARLEN,
+    input  wire  [2:0]                        S_AXI_ARSIZE,
+    input  wire  [1:0]                        S_AXI_ARBURST,
+    input  wire                               S_AXI_ARLOCK,
+    input  wire  [3:0]                        S_AXI_ARCACHE,
+    input  wire  [2:0]                        S_AXI_ARPROT,
+    input  wire  [3:0]                        S_AXI_ARQOS,
+    input  wire  [C_AXI_ATOP_WIDTH-1:0]       S_AXI_ARATOP,
+    input  wire                               S_AXI_ARVALID,
+    output wire                               S_AXI_ARREADY,
 
-    output logic [C_AXI_ID_WIDTH-1:0]         S_AXI_RID,
-    output logic [C_AXI_DATA_WIDTH-1:0]       S_AXI_RDATA,
-    output logic [1:0]                        S_AXI_RRESP,
-    output logic                              S_AXI_RLAST,
-    output logic                              S_AXI_RVALID,
-    input  logic                              S_AXI_RREADY,
+    output wire  [C_AXI_ID_WIDTH-1:0]         S_AXI_RID,
+    output wire  [C_AXI_DATA_WIDTH-1:0]       S_AXI_RDATA,
+    output wire  [1:0]                        S_AXI_RRESP,
+    output wire                               S_AXI_RLAST,
+    output wire                               S_AXI_RVALID,
+    input  wire                               S_AXI_RREADY,
 
     // Downstream CHI RN-F AXI4 + ATOP master port
-    output logic [C_AXI_ID_WIDTH-1:0]         M_AXI_AWID,
-    output logic [C_AXI_ADDR_WIDTH-1:0]       M_AXI_AWADDR,
-    output logic [7:0]                        M_AXI_AWLEN,
-    output logic [2:0]                        M_AXI_AWSIZE,
-    output logic [1:0]                        M_AXI_AWBURST,
-    output logic                              M_AXI_AWLOCK,
-    output logic [3:0]                        M_AXI_AWCACHE,
-    output logic [2:0]                        M_AXI_AWPROT,
-    output logic [3:0]                        M_AXI_AWQOS,
-    output logic [C_AXI_ATOP_WIDTH-1:0]       M_AXI_AWATOP,
-    output logic                              M_AXI_AWVALID,
-    input  logic                              M_AXI_AWREADY,
+    output wire  [C_AXI_ID_WIDTH-1:0]         M_AXI_AWID,
+    output wire  [C_AXI_ADDR_WIDTH-1:0]       M_AXI_AWADDR,
+    output wire  [7:0]                        M_AXI_AWLEN,
+    output wire  [2:0]                        M_AXI_AWSIZE,
+    output wire  [1:0]                        M_AXI_AWBURST,
+    output wire                               M_AXI_AWLOCK,
+    output wire  [3:0]                        M_AXI_AWCACHE,
+    output wire  [2:0]                        M_AXI_AWPROT,
+    output wire  [3:0]                        M_AXI_AWQOS,
+    output wire  [C_AXI_ATOP_WIDTH-1:0]       M_AXI_AWATOP,
+    output wire                               M_AXI_AWVALID,
+    input  wire                               M_AXI_AWREADY,
 
-    output logic [C_AXI_DATA_WIDTH-1:0]       M_AXI_WDATA,
-    output logic [(C_AXI_DATA_WIDTH/8)-1:0]   M_AXI_WSTRB,
-    output logic                              M_AXI_WLAST,
-    output logic                              M_AXI_WVALID,
-    input  logic                              M_AXI_WREADY,
+    output wire  [C_AXI_DATA_WIDTH-1:0]       M_AXI_WDATA,
+    output wire  [(C_AXI_DATA_WIDTH/8)-1:0]   M_AXI_WSTRB,
+    output wire                               M_AXI_WLAST,
+    output wire                               M_AXI_WVALID,
+    input  wire                               M_AXI_WREADY,
 
-    input  logic [C_AXI_ID_WIDTH-1:0]         M_AXI_BID,
-    input  logic [1:0]                        M_AXI_BRESP,
-    input  logic                              M_AXI_BVALID,
-    output logic                              M_AXI_BREADY,
+    input  wire  [C_AXI_ID_WIDTH-1:0]         M_AXI_BID,
+    input  wire  [1:0]                        M_AXI_BRESP,
+    input  wire                               M_AXI_BVALID,
+    output wire                               M_AXI_BREADY,
 
-    output logic [C_AXI_ID_WIDTH-1:0]         M_AXI_ARID,
-    output logic [C_AXI_ADDR_WIDTH-1:0]       M_AXI_ARADDR,
-    output logic [7:0]                        M_AXI_ARLEN,
-    output logic [2:0]                        M_AXI_ARSIZE,
-    output logic [1:0]                        M_AXI_ARBURST,
-    output logic                              M_AXI_ARLOCK,
-    output logic [3:0]                        M_AXI_ARCACHE,
-    output logic [2:0]                        M_AXI_ARPROT,
-    output logic [3:0]                        M_AXI_ARQOS,
-    output logic [C_AXI_ATOP_WIDTH-1:0]       M_AXI_ARATOP,
-    output logic                              M_AXI_ARVALID,
-    input  logic                              M_AXI_ARREADY,
+    output wire  [C_AXI_ID_WIDTH-1:0]         M_AXI_ARID,
+    output wire  [C_AXI_ADDR_WIDTH-1:0]       M_AXI_ARADDR,
+    output wire  [7:0]                        M_AXI_ARLEN,
+    output wire  [2:0]                        M_AXI_ARSIZE,
+    output wire  [1:0]                        M_AXI_ARBURST,
+    output wire                               M_AXI_ARLOCK,
+    output wire  [3:0]                        M_AXI_ARCACHE,
+    output wire  [2:0]                        M_AXI_ARPROT,
+    output wire  [3:0]                        M_AXI_ARQOS,
+    output wire  [C_AXI_ATOP_WIDTH-1:0]       M_AXI_ARATOP,
+    output wire                               M_AXI_ARVALID,
+    input  wire                               M_AXI_ARREADY,
 
-    input  logic [C_AXI_ID_WIDTH-1:0]         M_AXI_RID,
-    input  logic [C_AXI_DATA_WIDTH-1:0]       M_AXI_RDATA,
-    input  logic [1:0]                        M_AXI_RRESP,
-    input  logic                              M_AXI_RLAST,
-    input  logic                              M_AXI_RVALID,
-    output logic                              M_AXI_RREADY,
+    input  wire  [C_AXI_ID_WIDTH-1:0]         M_AXI_RID,
+    input  wire  [C_AXI_DATA_WIDTH-1:0]       M_AXI_RDATA,
+    input  wire  [1:0]                        M_AXI_RRESP,
+    input  wire                               M_AXI_RLAST,
+    input  wire                               M_AXI_RVALID,
+    output wire                               M_AXI_RREADY,
 
     // CHI fill uniqueness sideband (1=UC/Exclusive -> E, 0=SC/Shared -> S)
-    input  logic                              i_m_axi_r_unique,
+    input  wire                               i_m_axi_r_unique,
 
     // Snoop steal interface (from/to chi_rnf_axi_bridge)
-    input  logic                              i_snp_req_valid,
-    input  logic [C_AXI_ADDR_WIDTH-1:0]       i_snp_req_addr,
-    input  logic                              i_snp_req_is_unique,
-    output logic                              o_snp_req_ready,
+    input  wire                               i_snp_req_valid,
+    input  wire  [C_AXI_ADDR_WIDTH-1:0]       i_snp_req_addr,
+    input  wire                               i_snp_req_is_unique,
+    output wire                               o_snp_req_ready,
 
-    output logic                              o_snp_rsp_valid,
-    output logic                              o_snp_rsp_has_data,
-    output logic [C_AXI_DATA_WIDTH-1:0]       o_snp_rsp_data,
-    output logic [chi_pkg::p_chi_resp_w-1:0]  o_snp_rsp_resp,
-    input  logic                              i_snp_rsp_ready,
+    output wire                               o_snp_rsp_valid,
+    output wire                               o_snp_rsp_has_data,
+    output wire  [C_AXI_DATA_WIDTH-1:0]       o_snp_rsp_data,
+    output wire  [chi_pkg::p_chi_resp_w-1:0]  o_snp_rsp_resp,
+    input  wire                               i_snp_rsp_ready,
 
     // Performance counters
-    output logic                              o_stat_access,
-    output logic                              o_stat_hit,
-    output logic                              o_stat_snoop_inv
+    output wire                               o_stat_access,
+    output wire                               o_stat_hit,
+    output wire                               o_stat_snoop_inv
 );
 
     // -------------------------------------------------------------------------
@@ -154,7 +154,77 @@ module chi_wb_dcache #(
     // Downstream QoS sideband encodings for chi_rnf_axi_bridge
     localparam logic [3:0] p_qos_normal      = 4'd0;
     localparam logic [3:0] p_qos_wb_or_ru    = 4'd1; // AR: ReadUnique, AW: WriteBackFull
-    localparam logic [3:0] p_qos_make_unique = 4'd2; // AW: MakeUnique
+    localparam logic [3:0] p_qos_make_unique = 4'd2;
+    logic [C_AXI_ADDR_WIDTH-1:0] m_axi_awaddr_r;
+    logic [C_AXI_ATOP_WIDTH-1:0] m_axi_awatop_r;
+    logic [1:0] m_axi_awburst_r;
+    logic [3:0] m_axi_awcache_r;
+    logic [C_AXI_ID_WIDTH-1:0] m_axi_awid_r;
+    logic [7:0] m_axi_awlen_r;
+    logic m_axi_awlock_r;
+    logic [2:0] m_axi_awprot_r;
+    logic [3:0] m_axi_awqos_r;
+    logic [2:0] m_axi_awsize_r;
+    logic m_axi_awvalid_r;
+    logic [C_AXI_DATA_WIDTH-1:0] m_axi_wdata_r;
+    logic m_axi_wlast_r;
+    logic [(C_AXI_DATA_WIDTH/8)-1:0] m_axi_wstrb_r;
+    logic m_axi_wvalid_r;
+    assign M_AXI_AWADDR = m_axi_awaddr_r;
+    assign M_AXI_AWATOP = m_axi_awatop_r;
+    assign M_AXI_AWBURST = m_axi_awburst_r;
+    assign M_AXI_AWCACHE = m_axi_awcache_r;
+    assign M_AXI_AWID = m_axi_awid_r;
+    assign M_AXI_AWLEN = m_axi_awlen_r;
+    assign M_AXI_AWLOCK = m_axi_awlock_r;
+    assign M_AXI_AWPROT = m_axi_awprot_r;
+    assign M_AXI_AWQOS = m_axi_awqos_r;
+    assign M_AXI_AWSIZE = m_axi_awsize_r;
+    assign M_AXI_AWVALID = m_axi_awvalid_r;
+    assign M_AXI_WDATA = m_axi_wdata_r;
+    assign M_AXI_WLAST = m_axi_wlast_r;
+    assign M_AXI_WSTRB = m_axi_wstrb_r;
+    assign M_AXI_WVALID = m_axi_wvalid_r;
+
+    logic [C_AXI_ADDR_WIDTH-1:0] m_axi_araddr_r;
+    logic [C_AXI_ATOP_WIDTH-1:0] m_axi_aratop_r;
+    logic [1:0] m_axi_arburst_r;
+    logic [3:0] m_axi_arcache_r;
+    logic [C_AXI_ID_WIDTH-1:0] m_axi_arid_r;
+    logic [7:0] m_axi_arlen_r;
+    logic m_axi_arlock_r;
+    logic [2:0] m_axi_arprot_r;
+    logic [3:0] m_axi_arqos_r;
+    logic [2:0] m_axi_arsize_r;
+    logic m_axi_arvalid_r;
+    logic [C_AXI_ID_WIDTH-1:0] s_axi_bid_r;
+    logic [1:0] s_axi_bresp_r;
+    logic s_axi_bvalid_r;
+    logic [C_AXI_DATA_WIDTH-1:0] s_axi_rdata_r;
+    logic [C_AXI_ID_WIDTH-1:0] s_axi_rid_r;
+    logic s_axi_rlast_r;
+    logic [1:0] s_axi_rresp_r;
+    logic s_axi_rvalid_r;
+    assign M_AXI_ARADDR = m_axi_araddr_r;
+    assign M_AXI_ARATOP = m_axi_aratop_r;
+    assign M_AXI_ARBURST = m_axi_arburst_r;
+    assign M_AXI_ARCACHE = m_axi_arcache_r;
+    assign M_AXI_ARID = m_axi_arid_r;
+    assign M_AXI_ARLEN = m_axi_arlen_r;
+    assign M_AXI_ARLOCK = m_axi_arlock_r;
+    assign M_AXI_ARPROT = m_axi_arprot_r;
+    assign M_AXI_ARQOS = m_axi_arqos_r;
+    assign M_AXI_ARSIZE = m_axi_arsize_r;
+    assign M_AXI_ARVALID = m_axi_arvalid_r;
+    assign S_AXI_BID = s_axi_bid_r;
+    assign S_AXI_BRESP = s_axi_bresp_r;
+    assign S_AXI_BVALID = s_axi_bvalid_r;
+    assign S_AXI_RDATA = s_axi_rdata_r;
+    assign S_AXI_RID = s_axi_rid_r;
+    assign S_AXI_RLAST = s_axi_rlast_r;
+    assign S_AXI_RRESP = s_axi_rresp_r;
+    assign S_AXI_RVALID = s_axi_rvalid_r;
+ // AW: MakeUnique
 
     // Intentionally unused inputs
     logic unused_signals;
@@ -548,51 +618,51 @@ module chi_wb_dcache #(
     assign snp_probe_active = (snp_st_q == SNP_PROBE);
 
     always_comb begin
-        S_AXI_RVALID = 1'b0;
-        S_AXI_RID    = req_id_q;
-        S_AXI_RDATA  = resp_rdata_q;
-        S_AXI_RRESP  = resp_rresp_q;
-        S_AXI_RLAST  = 1'b1;
+        s_axi_rvalid_r = 1'b0;
+        s_axi_rid_r    = req_id_q;
+        s_axi_rdata_r  = resp_rdata_q;
+        s_axi_rresp_r  = resp_rresp_q;
+        s_axi_rlast_r  = 1'b1;
 
         if (rd_probe_hit) begin
-            S_AXI_RVALID = 1'b1;
-            S_AXI_RDATA  = cpu_hit_data;
-            S_AXI_RRESP  = 2'b00;
-            S_AXI_RLAST  = 1'b1;
+            s_axi_rvalid_r = 1'b1;
+            s_axi_rdata_r  = cpu_hit_data;
+            s_axi_rresp_r  = 2'b00;
+            s_axi_rlast_r  = 1'b1;
         end else if ((cpu_st_q == CPU_MISS_RD_WAIT) && !req_is_wr_q && !snp_probe_active && M_AXI_RVALID) begin
-            S_AXI_RVALID = 1'b1;
-            S_AXI_RDATA  = M_AXI_RDATA;
-            S_AXI_RRESP  = M_AXI_RRESP;
-            S_AXI_RLAST  = 1'b1;
+            s_axi_rvalid_r = 1'b1;
+            s_axi_rdata_r  = M_AXI_RDATA;
+            s_axi_rresp_r  = M_AXI_RRESP;
+            s_axi_rlast_r  = 1'b1;
         end else if (cpu_st_q == CPU_RD_RESP) begin
-            S_AXI_RVALID = 1'b1;
+            s_axi_rvalid_r = 1'b1;
         end else if (cpu_st_q == CPU_BYP_RD_WAIT) begin
-            S_AXI_RVALID = M_AXI_RVALID;
-            S_AXI_RDATA  = M_AXI_RDATA;
-            S_AXI_RRESP  = M_AXI_RRESP;
-            S_AXI_RLAST  = M_AXI_RLAST;
+            s_axi_rvalid_r = M_AXI_RVALID;
+            s_axi_rdata_r  = M_AXI_RDATA;
+            s_axi_rresp_r  = M_AXI_RRESP;
+            s_axi_rlast_r  = M_AXI_RLAST;
         end
     end
 
     always_comb begin
-        S_AXI_BVALID = 1'b0;
-        S_AXI_BID    = req_id_q;
-        S_AXI_BRESP  = resp_bresp_q;
+        s_axi_bvalid_r = 1'b0;
+        s_axi_bid_r    = req_id_q;
+        s_axi_bresp_r  = resp_bresp_q;
 
         if (wr_probe_hit_em) begin
-            S_AXI_BVALID = 1'b1;
-            S_AXI_BRESP  = 2'b00;
+            s_axi_bvalid_r = 1'b1;
+            s_axi_bresp_r  = 2'b00;
         end else if ((cpu_st_q == CPU_MISS_RD_WAIT) && req_is_wr_q && !snp_probe_active && M_AXI_RVALID) begin
-            S_AXI_BVALID = 1'b1;
-            S_AXI_BRESP  = 2'b00;
+            s_axi_bvalid_r = 1'b1;
+            s_axi_bresp_r  = 2'b00;
         end else if ((cpu_st_q == CPU_UPG_WAIT_B) && !snp_probe_active && M_AXI_BVALID) begin
-            S_AXI_BVALID = 1'b1;
-            S_AXI_BRESP  = M_AXI_BRESP;
+            s_axi_bvalid_r = 1'b1;
+            s_axi_bresp_r  = M_AXI_BRESP;
         end else if (cpu_st_q == CPU_WR_RESP) begin
-            S_AXI_BVALID = 1'b1;
+            s_axi_bvalid_r = 1'b1;
         end else if (cpu_st_q == CPU_BYP_WR_WAIT) begin
-            S_AXI_BVALID = M_AXI_BVALID;
-            S_AXI_BRESP  = M_AXI_BRESP;
+            s_axi_bvalid_r = M_AXI_BVALID;
+            s_axi_bresp_r  = M_AXI_BRESP;
         end
     end
 
@@ -621,34 +691,34 @@ module chi_wb_dcache #(
     // Downstream M_AXI master outputs (registered state + 0-bubble launch)
     // -------------------------------------------------------------------------
     always_comb begin
-        M_AXI_ARVALID = 1'b0;
-        M_AXI_ARID    = '0;
-        M_AXI_ARADDR  = {req_addr_q[C_AXI_ADDR_WIDTH-1:p_word_off_w], {p_word_off_w{1'b0}}};
-        M_AXI_ARLEN   = 8'd0;
-        M_AXI_ARSIZE  = p_word_size;
-        M_AXI_ARBURST = 2'b01;
-        M_AXI_ARLOCK  = 1'b0;
-        M_AXI_ARCACHE = 4'b1111;
-        M_AXI_ARPROT  = 3'b000;
-        M_AXI_ARQOS   = p_qos_normal;
-        M_AXI_ARATOP  = '0;
+        m_axi_arvalid_r = 1'b0;
+        m_axi_arid_r    = '0;
+        m_axi_araddr_r  = {req_addr_q[C_AXI_ADDR_WIDTH-1:p_word_off_w], {p_word_off_w{1'b0}}};
+        m_axi_arlen_r   = 8'd0;
+        m_axi_arsize_r  = p_word_size;
+        m_axi_arburst_r = 2'b01;
+        m_axi_arlock_r  = 1'b0;
+        m_axi_arcache_r = 4'b1111;
+        m_axi_arprot_r  = 3'b000;
+        m_axi_arqos_r   = p_qos_normal;
+        m_axi_aratop_r  = '0;
 
         if ((cpu_st_q == CPU_MISS_RD_REQ) || probe_rd_clean_miss || probe_wr_need_ru || wb_b_to_miss_rd) begin
-            M_AXI_ARVALID = 1'b1;
-            M_AXI_ARID    = req_id_q;
-            M_AXI_ARQOS   = req_is_wr_q ? p_qos_wb_or_ru : p_qos_normal;
+            m_axi_arvalid_r = 1'b1;
+            m_axi_arid_r    = req_id_q;
+            m_axi_arqos_r   = req_is_wr_q ? p_qos_wb_or_ru : p_qos_normal;
         end else if (cpu_st_q == CPU_BYP_RD_REQ) begin
-            M_AXI_ARVALID = 1'b1;
-            M_AXI_ARID    = req_id_q;
-            M_AXI_ARADDR  = req_addr_q;
-            M_AXI_ARLEN   = req_len_q;
-            M_AXI_ARSIZE  = req_size_q;
-            M_AXI_ARBURST = req_burst_q;
-            M_AXI_ARLOCK  = req_lock_q;
-            M_AXI_ARCACHE = req_cache_q;
-            M_AXI_ARPROT  = req_prot_q;
-            M_AXI_ARQOS   = p_qos_normal;
-            M_AXI_ARATOP  = req_atop_q;
+            m_axi_arvalid_r = 1'b1;
+            m_axi_arid_r    = req_id_q;
+            m_axi_araddr_r  = req_addr_q;
+            m_axi_arlen_r   = req_len_q;
+            m_axi_arsize_r  = req_size_q;
+            m_axi_arburst_r = req_burst_q;
+            m_axi_arlock_r  = req_lock_q;
+            m_axi_arcache_r = req_cache_q;
+            m_axi_arprot_r  = req_prot_q;
+            m_axi_arqos_r   = p_qos_normal;
+            m_axi_aratop_r  = req_atop_q;
         end
     end
 
@@ -656,70 +726,70 @@ module chi_wb_dcache #(
                           ((cpu_st_q == CPU_BYP_RD_WAIT)  && S_AXI_RREADY);
 
     always_comb begin
-        M_AXI_AWVALID = 1'b0;
-        M_AXI_AWID    = req_id_q;
-        M_AXI_AWADDR  = req_addr_q;
-        M_AXI_AWLEN   = 8'd0;
-        M_AXI_AWSIZE  = p_word_size;
-        M_AXI_AWBURST = 2'b01;
-        M_AXI_AWLOCK  = 1'b0;
-        M_AXI_AWCACHE = 4'b1111;
-        M_AXI_AWPROT  = 3'b000;
-        M_AXI_AWQOS   = p_qos_normal;
-        M_AXI_AWATOP  = '0;
+        m_axi_awvalid_r = 1'b0;
+        m_axi_awid_r    = req_id_q;
+        m_axi_awaddr_r  = req_addr_q;
+        m_axi_awlen_r   = 8'd0;
+        m_axi_awsize_r  = p_word_size;
+        m_axi_awburst_r = 2'b01;
+        m_axi_awlock_r  = 1'b0;
+        m_axi_awcache_r = 4'b1111;
+        m_axi_awprot_r  = 3'b000;
+        m_axi_awqos_r   = p_qos_normal;
+        m_axi_awatop_r  = '0;
 
-        M_AXI_WVALID  = 1'b0;
-        M_AXI_WDATA   = req_wdata_q;
-        M_AXI_WSTRB   = req_wstrb_q;
-        M_AXI_WLAST   = 1'b1;
+        m_axi_wvalid_r  = 1'b0;
+        m_axi_wdata_r   = req_wdata_q;
+        m_axi_wstrb_r   = req_wstrb_q;
+        m_axi_wlast_r   = 1'b1;
 
         if (cpu_st_q == CPU_WB_REQ) begin
-            M_AXI_AWVALID = !wb_aw_done_q;
-            M_AXI_AWADDR  = vic_addr_q;
-            M_AXI_AWQOS   = p_qos_wb_or_ru;
-            M_AXI_WVALID  = !wb_w_done_q;
-            M_AXI_WDATA   = vic_data_q;
-            M_AXI_WSTRB   = {p_strb_w{1'b1}};
-            M_AXI_WLAST   = 1'b1;
+            m_axi_awvalid_r = !wb_aw_done_q;
+            m_axi_awaddr_r  = vic_addr_q;
+            m_axi_awqos_r   = p_qos_wb_or_ru;
+            m_axi_wvalid_r  = !wb_w_done_q;
+            m_axi_wdata_r   = vic_data_q;
+            m_axi_wstrb_r   = {p_strb_w{1'b1}};
+            m_axi_wlast_r   = 1'b1;
         end else if (cpu_st_q == CPU_UPG_REQ) begin
-            M_AXI_AWVALID = !upg_aw_done_q;
-            M_AXI_AWADDR  = {req_addr_q[C_AXI_ADDR_WIDTH-1:p_word_off_w], {p_word_off_w{1'b0}}};
-            M_AXI_AWQOS   = p_qos_make_unique;
-            M_AXI_WVALID  = !upg_w_done_q;
-            M_AXI_WDATA   = req_wdata_q;
-            M_AXI_WSTRB   = {p_strb_w{1'b1}};
-            M_AXI_WLAST   = 1'b1;
+            m_axi_awvalid_r = !upg_aw_done_q;
+            m_axi_awaddr_r  = {req_addr_q[C_AXI_ADDR_WIDTH-1:p_word_off_w], {p_word_off_w{1'b0}}};
+            m_axi_awqos_r   = p_qos_make_unique;
+            m_axi_wvalid_r  = !upg_w_done_q;
+            m_axi_wdata_r   = req_wdata_q;
+            m_axi_wstrb_r   = {p_strb_w{1'b1}};
+            m_axi_wlast_r   = 1'b1;
         end else if (probe_wr_need_upg || wb_b_to_upg) begin
-            M_AXI_AWVALID = 1'b1;
-            M_AXI_AWADDR  = {req_addr_q[C_AXI_ADDR_WIDTH-1:p_word_off_w], {p_word_off_w{1'b0}}};
-            M_AXI_AWQOS   = p_qos_make_unique;
-            M_AXI_WVALID  = 1'b1;
-            M_AXI_WDATA   = req_wdata_q;
-            M_AXI_WSTRB   = {p_strb_w{1'b1}};
-            M_AXI_WLAST   = 1'b1;
+            m_axi_awvalid_r = 1'b1;
+            m_axi_awaddr_r  = {req_addr_q[C_AXI_ADDR_WIDTH-1:p_word_off_w], {p_word_off_w{1'b0}}};
+            m_axi_awqos_r   = p_qos_make_unique;
+            m_axi_wvalid_r  = 1'b1;
+            m_axi_wdata_r   = req_wdata_q;
+            m_axi_wstrb_r   = {p_strb_w{1'b1}};
+            m_axi_wlast_r   = 1'b1;
         end else if (cpu_st_q == CPU_BYP_WR_REQ) begin
-            M_AXI_AWVALID = !byp_aw_done_q;
-            M_AXI_AWADDR  = req_addr_q;
-            M_AXI_AWLEN   = req_len_q;
-            M_AXI_AWSIZE  = req_size_q;
-            M_AXI_AWBURST = req_burst_q;
-            M_AXI_AWLOCK  = req_lock_q;
-            M_AXI_AWCACHE = req_cache_q;
-            M_AXI_AWPROT  = req_prot_q;
-            M_AXI_AWQOS   = p_qos_normal;
-            M_AXI_AWATOP  = req_atop_q;
+            m_axi_awvalid_r = !byp_aw_done_q;
+            m_axi_awaddr_r  = req_addr_q;
+            m_axi_awlen_r   = req_len_q;
+            m_axi_awsize_r  = req_size_q;
+            m_axi_awburst_r = req_burst_q;
+            m_axi_awlock_r  = req_lock_q;
+            m_axi_awcache_r = req_cache_q;
+            m_axi_awprot_r  = req_prot_q;
+            m_axi_awqos_r   = p_qos_normal;
+            m_axi_awatop_r  = req_atop_q;
 
             if (!byp_w_done_q) begin
                 if (req_has_w_q) begin
-                    M_AXI_WVALID = 1'b1;
-                    M_AXI_WDATA  = req_wdata_q;
-                    M_AXI_WSTRB  = req_wstrb_q;
-                    M_AXI_WLAST  = req_wlast_q;
+                    m_axi_wvalid_r = 1'b1;
+                    m_axi_wdata_r  = req_wdata_q;
+                    m_axi_wstrb_r  = req_wstrb_q;
+                    m_axi_wlast_r  = req_wlast_q;
                 end else begin
-                    M_AXI_WVALID = S_AXI_WVALID;
-                    M_AXI_WDATA  = S_AXI_WDATA;
-                    M_AXI_WSTRB  = S_AXI_WSTRB;
-                    M_AXI_WLAST  = S_AXI_WLAST;
+                    m_axi_wvalid_r = S_AXI_WVALID;
+                    m_axi_wdata_r  = S_AXI_WDATA;
+                    m_axi_wstrb_r  = S_AXI_WSTRB;
+                    m_axi_wlast_r  = S_AXI_WLAST;
                 end
             end
         end
@@ -1252,8 +1322,8 @@ module chi_wb_dcache #(
                 CPU_WB_REQ: begin
                     logic aw_done_nxt;
                     logic w_done_nxt;
-                    aw_done_nxt = wb_aw_done_q || (M_AXI_AWVALID && M_AXI_AWREADY);
-                    w_done_nxt  = wb_w_done_q  || (M_AXI_WVALID  && M_AXI_WREADY);
+                    aw_done_nxt = wb_aw_done_q || (m_axi_awvalid_r && M_AXI_AWREADY);
+                    w_done_nxt  = wb_w_done_q  || (m_axi_wvalid_r  && M_AXI_WREADY);
                     wb_aw_done_q <= aw_done_nxt;
                     wb_w_done_q  <= w_done_nxt;
                     if (aw_done_nxt && w_done_nxt) begin
@@ -1283,7 +1353,7 @@ module chi_wb_dcache #(
                 end
 
                 CPU_MISS_RD_REQ: begin
-                    if (M_AXI_ARVALID && M_AXI_ARREADY) begin
+                    if (m_axi_arvalid_r && M_AXI_ARREADY) begin
                         cpu_st_q <= CPU_MISS_RD_WAIT;
                     end
                 end
@@ -1312,8 +1382,8 @@ module chi_wb_dcache #(
                 CPU_UPG_REQ: begin
                     logic aw_done_nxt;
                     logic w_done_nxt;
-                    aw_done_nxt = upg_aw_done_q || (M_AXI_AWVALID && M_AXI_AWREADY);
-                    w_done_nxt  = upg_w_done_q  || (M_AXI_WVALID  && M_AXI_WREADY);
+                    aw_done_nxt = upg_aw_done_q || (m_axi_awvalid_r && M_AXI_AWREADY);
+                    w_done_nxt  = upg_w_done_q  || (m_axi_wvalid_r  && M_AXI_WREADY);
                     upg_aw_done_q <= aw_done_nxt;
                     upg_w_done_q  <= w_done_nxt;
                     if (aw_done_nxt && w_done_nxt) begin
@@ -1345,7 +1415,7 @@ module chi_wb_dcache #(
                 end
 
                 CPU_BYP_RD_REQ: begin
-                    if (M_AXI_ARVALID && M_AXI_ARREADY) begin
+                    if (m_axi_arvalid_r && M_AXI_ARREADY) begin
                         cpu_st_q <= CPU_BYP_RD_WAIT;
                     end
                 end
@@ -1359,8 +1429,8 @@ module chi_wb_dcache #(
                 CPU_BYP_WR_REQ: begin
                     logic aw_done_nxt;
                     logic w_done_nxt;
-                    aw_done_nxt = byp_aw_done_q || (M_AXI_AWVALID && M_AXI_AWREADY);
-                    w_done_nxt  = byp_w_done_q  || (M_AXI_WVALID && M_AXI_WREADY && M_AXI_WLAST);
+                    aw_done_nxt = byp_aw_done_q || (m_axi_awvalid_r && M_AXI_AWREADY);
+                    w_done_nxt  = byp_w_done_q  || (m_axi_wvalid_r && M_AXI_WREADY && m_axi_wlast_r);
                     byp_aw_done_q <= aw_done_nxt;
                     byp_w_done_q  <= w_done_nxt;
                     if (aw_done_nxt && w_done_nxt) begin
@@ -1381,6 +1451,5 @@ module chi_wb_dcache #(
         end
     end
 
-endmodule
 
-`default_nettype wire
+endmodule

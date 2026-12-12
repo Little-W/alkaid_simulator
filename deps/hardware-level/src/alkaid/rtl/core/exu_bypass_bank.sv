@@ -41,6 +41,7 @@ module exu_bypass_bank #(
     input wire [ `REG_DATA_WIDTH-1:0] lsu_write_data_i,
     input wire                        mul_write_en_i,
     input wire [ `REG_DATA_WIDTH-1:0] mul_write_data_i,
+    input wire                        exu_stall_i,
 
     input wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op1_i,
     input wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op2_i,
@@ -66,6 +67,30 @@ module exu_bypass_bank #(
     reg [7:0] lsu_bank0_byte1;
     reg [`REG_DATA_WIDTH-17:0] lsu_bank0_hi;
     reg [`REG_DATA_WIDTH-1:0] mul_bank0;
+    reg [`REG_DATA_WIDTH-1:0] mul_bank_hold;
+    reg                       mul_hold_valid_q;
+
+    wire op1_uses_mul_bank = (bypass_src_op1_i == `BYPASS_SRC_MUL);
+    wire op2_uses_mul_bank = (bypass_src_op2_i == `BYPASS_SRC_MUL);
+    wire mul_hold_capture = exu_stall_i && mul_write_en_i &&
+                            !mul_hold_valid_q &&
+                            (op1_uses_mul_bank || op2_uses_mul_bank);
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            mul_hold_valid_q <= 1'b0;
+        end else if (!exu_stall_i) begin
+            mul_hold_valid_q <= 1'b0;
+        end else if (mul_hold_capture) begin
+            mul_hold_valid_q <= 1'b1;
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (mul_hold_capture) begin
+            mul_bank_hold <= mul_bank0;
+        end
+    end
 
     assign alu_bypass_bank_o = alu_write_bank_i;
 
@@ -109,8 +134,10 @@ module exu_bypass_bank #(
         bypass_bank_op2_i ? alu_bank1 : alu_bank0;
     wire [`REG_DATA_WIDTH-1:0] lsu_data_op1 = lsu_bank0;
     wire [`REG_DATA_WIDTH-1:0] lsu_data_op2 = lsu_bank0;
-    wire [`REG_DATA_WIDTH-1:0] mul_data_op1 = mul_bank0;
-    wire [`REG_DATA_WIDTH-1:0] mul_data_op2 = mul_bank0;
+    wire [`REG_DATA_WIDTH-1:0] mul_data_op1 =
+        mul_hold_valid_q ? mul_bank_hold : mul_bank0;
+    wire [`REG_DATA_WIDTH-1:0] mul_data_op2 =
+        mul_hold_valid_q ? mul_bank_hold : mul_bank0;
 
     generate
         if (ENABLE_LOCAL_BRANCH_COMPARE) begin : gen_local_branch_compare

@@ -258,7 +258,7 @@ module gnrl_ram_axi #(
                 2'b01: w_count <= w_count - 1'b1;
                 default: w_count <= w_count;
             endcase
-            if (aw_fire) begin
+            if (aw_fire && !(w_fire && w_use_new_aw && w_last_expected)) begin
                 w_id[w_wr_ptr]    <= S_AXI_AWID;
                 w_addr[w_wr_ptr]  <= (w_fire && w_use_new_aw && !w_last_expected) ?
                     burst_next_addr(S_AXI_AWADDR, S_AXI_AWADDR, S_AXI_AWLEN,

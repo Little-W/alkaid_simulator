@@ -369,10 +369,10 @@ module hdu #(
     wire rs2_mul_live_bypass = rs2_raw_base && mul_bypass_i &&
                                (rs2_latest_id == mul_bypass_id_i);
     wire rs1_mul_bank_bypass = rs1_mul_live_bypass ||
-                               (rs1_raw_base &&
+                               (!mul_bypass_i && rs1_raw_base &&
                                 (|(rs1_live_oh & mul_bank_owner_oh)));
     wire rs2_mul_bank_bypass = rs2_mul_live_bypass ||
-                               (rs2_raw_base &&
+                               (!mul_bypass_i && rs2_raw_base &&
                                 (|(rs2_live_oh & mul_bank_owner_oh)));
     // 当前周期的 AGU 释放只服务固定延迟 ALU 结果来源，LSU 地址序列使用等待槽保存的 AGU 转发
     // 结果来源类别和依赖编号在转发地址有效前已经稳定，单独导出该选择
