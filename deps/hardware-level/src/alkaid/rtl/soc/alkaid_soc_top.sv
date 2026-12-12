@@ -1547,14 +1547,22 @@ module alkaid_soc_top #(
     assign gpio0_dir_o = ~gpio0_dir;
     assign gpio1_dir_o = ~gpio1_dir;
 
+    // 双核模式下 M0 路径经过 axi_dual_read_arbiter 组合仲裁；当外部未配置 M0 乒乓级时，
+    // 自动插入 1 级非直通寄存切片以切断 L1 ICache -> 读仲裁器 -> 互连的长组合路径，
+    // 单核模式保持原有参数完全不变。
+    localparam int EFFECTIVE_M0_AXI_PINGPONG_STAGES =
+        ((HART_COUNT > 1) && (M0_AXI_PINGPONG_STAGES == 0)) ? 1 : M0_AXI_PINGPONG_STAGES;
+    localparam bit EFFECTIVE_M0_AXI_PINGPONG_FALL_THROUGH =
+        ((HART_COUNT > 1) && (M0_AXI_PINGPONG_STAGES == 0)) ? 1'b0 : M0_AXI_PINGPONG_FALL_THROUGH;
+
     // u_axi_interconnect 对 M0/M1 请求进行地址选择和仲裁，并可插入互连乒乓级。
     axi_interconnect #(
         .C_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
         .C_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH),
-        .M0_AXI_PINGPONG_STAGES(M0_AXI_PINGPONG_STAGES),
+        .M0_AXI_PINGPONG_STAGES(EFFECTIVE_M0_AXI_PINGPONG_STAGES),
         .M1_AXI_PINGPONG_STAGES(M1_AXI_PINGPONG_STAGES),
-        .M0_AXI_PINGPONG_FALL_THROUGH(M0_AXI_PINGPONG_FALL_THROUGH),
+        .M0_AXI_PINGPONG_FALL_THROUGH(EFFECTIVE_M0_AXI_PINGPONG_FALL_THROUGH),
         .M1_AXI_PINGPONG_FALL_THROUGH(M1_AXI_PINGPONG_FALL_THROUGH),
         // All private L1 caches now live inside core_top.  The SoC-level
         // interconnect remains an uncached boundary suitable for a future

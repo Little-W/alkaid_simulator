@@ -223,7 +223,10 @@ module axi_lite_rw_cache_ctrl #(
     // 自己产生的跨hart失效事件，因此在本地接受旁路AW后清除目标组。
     // 清除请求保持到标签写端口没有全Cache清除或外部失效占用为止。
     always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n || invalidate_i) begin
+        if (!rst_n) begin
+            local_bypass_clear_pending_q <= 1'b0;
+            local_bypass_clear_index_q <= '0;
+        end else if (invalidate_i) begin
             local_bypass_clear_pending_q <= 1'b0;
             local_bypass_clear_index_q <= '0;
         end else begin

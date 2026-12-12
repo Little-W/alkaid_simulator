@@ -96,12 +96,20 @@ module clint_swi #(
     reg [31:0] mtime_lo, mtime_hi;
 
     // Each hart owns a standard CLINT MSIP/MTIMECMP slot while MTIME remains
-    // shared.  The generated comparators are independent so one hart can mask
-    // or reload its tick without perturbing the other.
+    // shared.  Register the 64-bit comparator output per hart so cross-core
+    // timer_irq routing starts from a flop rather than a 64-bit carry chain.
+    logic [HART_COUNT-1:0] timer_irq_q;
     for (genvar irq_hart = 0; irq_hart < HART_COUNT; irq_hart++) begin : gen_hart_irq
-        assign timer_irq[irq_hart] =
-            ({mtime_hi, mtime_lo} >= {mtimecmp_hi[irq_hart], mtimecmp_lo[irq_hart]});
-        assign soft_irq[irq_hart] = msip[irq_hart];
+        always_ff @(posedge S_AXI_ACLK or negedge S_AXI_ARESETN) begin
+            if (!S_AXI_ARESETN) begin
+                timer_irq_q[irq_hart] <= 1'b0;
+            end else begin
+                timer_irq_q[irq_hart] <=
+                    ({mtime_hi, mtime_lo} >= {mtimecmp_hi[irq_hart], mtimecmp_lo[irq_hart]});
+            end
+        end
+        assign timer_irq[irq_hart] = timer_irq_q[irq_hart];
+        assign soft_irq[irq_hart]  = msip[irq_hart];
     end
 
     assign S_AXI_AWREADY = axi_awready;
