@@ -517,6 +517,7 @@ module exu #(
                 .lsu_write_data_i   (lsu_reg_wdata),
                 .mul_write_en_i     (mul_bypass_valid_o),
                 .mul_write_data_i   (mul_reg_wdata),
+                .exu_stall_i        (stall_flag_o),
                 .bypass_src_op1_i   (bypass_src_op1_i),
                 .bypass_src_op2_i   (bypass_src_op2_i),
                 .bypass_bank_op1_i  (bypass_bank_op1_i),
