@@ -2,7 +2,9 @@
   "schema": "alkaid.verification-case-registry.v1",
   "suite": "multicore",
   "description": "双核启动、原子一致性、RT-Thread SMP 与多线程性能系统验证。",
-  "default_profiles": [5],
+  "default_profiles": [
+    5
+  ],
   "diagnostic_vdbs_only": true,
   "execution_notes": [
     "所有用例通过 verif_case_manager.py 从本配置登记和运行，不依赖一次性 shell 脚本。",
@@ -15,7 +17,9 @@
       "id": "system/multicore/amp_dual_hart",
       "category": "system.multicore",
       "description": "core0 启动 core1，并发验证跨 hart LR/SC、AMO、锁保护共享计数与结果回收。",
-      "profiles": [5],
+      "profiles": [
+        5
+      ],
       "backend": {
         "type": "system_case",
         "args": [
@@ -40,10 +44,44 @@
       }
     },
     {
+      "id": "system/multicore/chi_stress_test",
+      "category": "system.multicore",
+      "description": "双核 AMBA CHI 四阶段一致性压测：LR/SC 竞争、AMO 并发、8 行 Cache 乒乓监听失效与 CLINT MSIP 核间中断。",
+      "profiles": [
+        5
+      ],
+      "backend": {
+        "type": "system_case",
+        "args": [
+          "bsp-run",
+          "--build-root",
+          "{build_root}",
+          "--pipeline-stages",
+          "{profile}",
+          "--feature-set",
+          "dual_rv32_full",
+          "--tool",
+          "verilator",
+          "--bsp-source-dir",
+          "verif/programs/multicore_chi_stress",
+          "--bsp-hart-count",
+          "2",
+          "--run-name",
+          "chi_stress_test",
+          "--debug-arg",
+          "+sim_timeout_cycles=3000000",
+          "--timeout-seconds",
+          "240"
+        ]
+      }
+    },
+    {
       "id": "system/performance/baremetal_coremark_p5_tage",
       "category": "system.performance",
       "description": "用显式增强 BPU+TAGE 性能配置运行裸机 CoreMark，校验 411 分门槛、固定 O3 flag、ELF ISA、CRC 与正常结束。",
-      "profiles": [5],
+      "profiles": [
+        5
+      ],
       "backend": {
         "type": "system_case",
         "args": [
@@ -63,7 +101,9 @@
       "id": "system/multicore/rtthread_coremark_up",
       "category": "system.performance",
       "description": "使用与 SMP 完全相同的无压缩 ISA 和已验证 perf flag 运行单 hart CoreMark；硬件 C 解码保持开启。",
-      "profiles": [5],
+      "profiles": [
+        5
+      ],
       "backend": {
         "type": "system_case",
         "args": [
@@ -95,7 +135,9 @@
       "id": "system/multicore/rtthread_coremark_up_noc_reference",
       "category": "system.performance.diagnostic",
       "description": "仅用于量化 C 取指路径开销的单 hart 无 C 参考点；不作为双核加速比基线。",
-      "profiles": [5],
+      "profiles": [
+        5
+      ],
       "backend": {
         "type": "system_case",
         "args": [
@@ -123,7 +165,9 @@
       "id": "system/multicore/rtthread_coremark_c_hw_noc_sw_reference",
       "category": "system.performance.diagnostic",
       "description": "保持硬件 C 解码开启但使用无压缩指令 ELF，隔离 C 硬件选择与压缩代码流的性能影响。",
-      "profiles": [5],
+      "profiles": [
+        5
+      ],
       "backend": {
         "type": "system_case",
         "args": [
@@ -151,7 +195,9 @@
       "id": "system/multicore/rtthread_smp_smoke",
       "category": "system.multicore",
       "description": "用 RT-Thread Env 配置双核 SMP，验证两个绑核线程、IPI 调度和跨 hart 原子计数。",
-      "profiles": [5],
+      "profiles": [
+        5
+      ],
       "backend": {
         "type": "system_case",
         "args": [
@@ -177,7 +223,9 @@
       "id": "system/multicore/rtthread_coremark_smp",
       "category": "system.performance",
       "description": "在 Verilator 双核模型上用已验证无压缩 perf 契约运行两个绑核 CoreMark 上下文，硬件 C 解码保持开启。",
-      "profiles": [5],
+      "profiles": [
+        5
+      ],
       "backend": {
         "type": "system_case",
         "args": [
@@ -207,7 +255,9 @@
       "id": "system/multicore/rtthread_coremark_fair_compare",
       "category": "system.performance",
       "description": "依次运行硬件 A 开启、C 关闭且 ELF 无压缩的 UP/SMP CoreMark，校验完整 flag 和 ELF ISA 一致，并要求单核至少 385 分、双核至少提升 170%。",
-      "profiles": [5],
+      "profiles": [
+        5
+      ],
       "backend": {
         "type": "system_case",
         "args": [

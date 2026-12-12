@@ -27,7 +27,8 @@ module chi_hnf_coherency_hub #(
     parameter int p_data_w    = 32,
     parameter logic [chi_pkg::p_chi_node_id_w-1:0] p_hnf_id = chi_pkg::p_node_hnf,
     parameter logic [chi_pkg::p_chi_node_id_w-1:0] p_rn0_id = chi_pkg::p_node_rn0,
-    parameter logic [chi_pkg::p_chi_node_id_w-1:0] p_rn1_id = chi_pkg::p_node_rn1
+    parameter logic [chi_pkg::p_chi_node_id_w-1:0] p_rn1_id = chi_pkg::p_node_rn1,
+    parameter bit p_chi_enable_snoop_filter = 1'b0
 ) (
     input  logic clk,
     input  logic rst_n,
@@ -395,6 +396,15 @@ module chi_hnf_coherency_hub #(
     logic                amo_owner_q;
     logic [p_addr_w-1:3] amo_granule_q;
 
+    // Standard AMBA CHI HN-F Snoop Filter (per-RN 64-bit presence bitmap).
+    // Monotonic sticky per RN-F: bit [idx] is set on both read grants and write grants
+    // from RN-F[rn] (covering write-allocate / write-update caches), guaranteeing zero
+    // false negatives while filtering private-region snoops in <=2 LUT6.
+    localparam int p_sf_entries = 64;
+    localparam int p_sf_lsb     = 10;
+    localparam int p_sf_msb     = p_sf_lsb + 5;
+    logic [p_sf_entries-1:0] sf_present_q [0:1];
+
     // -------------------------------------------------------------------------
     // Read slot table (4 outstanding downstream AXI AR transactions)
     // -------------------------------------------------------------------------
@@ -683,6 +693,26 @@ module chi_hnf_coherency_hub #(
         end
     end
 
+    // Parallel pre-decoded granule matches (removes serial wr_grant_rn -> 29b cmp cone)
+    logic [1:0] amo_granule_match;
+    logic [1:0] resv_match [0:1];
+    logic [1:0] wr_need_snoop;
+
+    always_comb begin
+        for (int rn = 0; rn < 2; rn++) begin
+            logic peer;
+            peer = ~rn[0];
+            amo_granule_match[rn] = (amo_granule_q == h_addr[rn][p_addr_w-1:3]);
+            resv_match[rn][0]     = resv_valid_q[0] &&
+                                    (resv_granule_q[0] == h_addr[rn][p_addr_w-1:3]);
+            resv_match[rn][1]     = resv_valid_q[1] &&
+                                    (resv_granule_q[1] == h_addr[rn][p_addr_w-1:3]);
+            wr_need_snoop[rn]     = h_snpattr[rn] &&
+                                    (!p_chi_enable_snoop_filter ||
+                                     sf_present_q[peer][h_addr[rn][p_sf_msb:p_sf_lsb]]);
+        end
+    end
+
     // Write arbitration (checks AMO exclusion + CHI RXRSP/RXSNP credits)
     always_comb begin
         for (int rn = 0; rn < 2; rn++) begin
@@ -693,13 +723,13 @@ module chi_hnf_coherency_hub #(
             peer = ~rn[0];
             if (h_is_amowr[rn]) begin
                 amo_ok = amo_active_q && (amo_owner_q == rn[0]) &&
-                         (amo_granule_q == h_addr[rn][p_addr_w-1:3]);
+                         amo_granule_match[rn];
             end else begin
                 amo_ok = !amo_active_q || (amo_owner_q == rn[0]);
             end
 
             cred_ok = (rn_rxrsp_cred_q[rn] != 3'd0) &&
-                      (!h_snpattr[rn] || (rn_rxsnp_cred_q[peer] != 3'd0));
+                      (!wr_need_snoop[rn] || (rn_rxsnp_cred_q[peer] != 3'd0));
 
             wr_eligible[rn] = h_valid[rn] && h_is_write[rn] && amo_ok && cred_ok;
         end
@@ -768,8 +798,7 @@ module chi_hnf_coherency_hub #(
     logic wr_grant_sc_ok;
     logic wr_grant_sc_fail;
 
-    assign wr_grant_sc_ok   = resv_valid_q[wr_grant_rn] &&
-                              (resv_granule_q[wr_grant_rn] == h_addr[wr_grant_rn][p_addr_w-1:3]);
+    assign wr_grant_sc_ok   = wr_grant_rn ? resv_match[1][1] : resv_match[0][0];
     assign wr_grant_sc_fail = h_is_sc[wr_grant_rn] && !wr_grant_sc_ok;
 
     // Track per-RN CHI TX sends this cycle for credit updates
@@ -792,7 +821,7 @@ module chi_hnf_coherency_hub #(
         if (wr_grant_valid) begin
             pop_req[wr_grant_rn]    = 1'b1;
             send_rxrsp[wr_grant_rn] = 1'b1;
-            if (!wr_grant_sc_fail && h_snpattr[wr_grant_rn]) begin
+            if (!wr_grant_sc_fail && wr_need_snoop[wr_grant_rn]) begin
                 send_rxsnp[~wr_grant_rn] = 1'b1;
             end
         end
@@ -817,6 +846,8 @@ module chi_hnf_coherency_hub #(
             rn_txdat_lcrdv_q   <= 2'b00;
             resv_valid_q       <= 2'b00;
             amo_active_q       <= 1'b0;
+            sf_present_q[0] <= '0;
+            sf_present_q[1] <= '0;
             amo_owner_q        <= 1'b0;
             amo_granule_q      <= '0;
             rslot_valid_q      <= '0;
@@ -1000,6 +1031,9 @@ module chi_hnf_coherency_hub #(
                 m_ar_size_q  <= h_axi_size[rd_grant_rn];
                 m_ar_cache_q <= h_cacheable[rd_grant_rn] ? 4'b0011 : 4'b0000;
 
+                if (p_chi_enable_snoop_filter) begin
+                    sf_present_q[rd_grant_rn][h_addr[rd_grant_rn][p_sf_msb:p_sf_lsb]] <= 1'b1;
+                end
                 if (h_is_lr[rd_grant_rn]) begin
                     resv_valid_q[rd_grant_rn]   <= 1'b1;
                     resv_granule_q[rd_grant_rn] <= h_addr[rd_grant_rn][p_addr_w-1:3];
@@ -1065,14 +1099,15 @@ module chi_hnf_coherency_hub #(
                             m_aw_cache_q   <= h_cacheable[wr_grant_rn] ? 4'b0011 : 4'b0000;
 
                             // Clear writer reservation on SC & invalidate any matching granule
+                            // using pre-computed parallel resv_match bits
                             if (h_is_sc[wr_grant_rn]) begin
                                 resv_valid_q[wr_grant_rn] <= 1'b0;
                             end
-                            for (int h = 0; h < 2; h++) begin
-                                if (resv_valid_q[h] &&
-                                    (resv_granule_q[h] == h_addr[wr_grant_rn][p_addr_w-1:3])) begin
-                                    resv_valid_q[h] <= 1'b0;
-                                end
+                            if (wr_grant_rn ? resv_match[1][0] : resv_match[0][0]) begin
+                                resv_valid_q[0] <= 1'b0;
+                            end
+                            if (wr_grant_rn ? resv_match[1][1] : resv_match[0][1]) begin
+                                resv_valid_q[1] <= 1'b0;
                             end
 
                             // Send DBIDResp to writer
@@ -1082,8 +1117,8 @@ module chi_hnf_coherency_hub #(
                             out_rxrsp_resperr_q[wr_grant_rn] <= chi_pkg::p_resperr_ok;
                             out_rxrsp_dbid_q[wr_grant_rn]    <= 4'd0;
 
-                            // Dispatch SnpMakeInvalid to peer RN-F if coherent
-                            if (h_snpattr[wr_grant_rn]) begin
+                            // Dispatch SnpMakeInvalid to peer RN-F if coherent and not filtered
+                            if (wr_need_snoop[wr_grant_rn]) begin
                                 w_snp_pending_q                  <= 1'b1;
                                 out_rxsnp_flitv_q[~wr_grant_rn]  <= 1'b1;
                                 out_rxsnp_txnid_q[~wr_grant_rn]  <= 4'd1;
@@ -1100,6 +1135,9 @@ module chi_hnf_coherency_hub #(
                 HW_ACTIVE: begin
                     if (m_aw_fire) begin
                         w_aw_pending_q <= 1'b0;
+                        if (p_chi_enable_snoop_filter) begin
+                            sf_present_q[w_owner_q][m_aw_addr_q[p_sf_msb:p_sf_lsb]] <= 1'b1;
+                        end
                     end
                     if (m_w_fire) begin
                         if (w_beats_rem_q == 2'd0) begin

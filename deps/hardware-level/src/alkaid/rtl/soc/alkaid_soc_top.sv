@@ -1252,7 +1252,8 @@ module alkaid_soc_top #(
                 .p_data_w(`BUS_DATA_WIDTH),
                 .p_hnf_id(chi_pkg::p_node_hnf),
                 .p_rn0_id(chi_pkg::p_node_rn0),
-                .p_rn1_id(chi_pkg::p_node_rn1)
+                .p_rn1_id(chi_pkg::p_node_rn1),
+                .p_chi_enable_snoop_filter(1'b1)
             ) u_chi_hnf (
                 .clk(clk), .rst_n(rst_n),
                 .i_rn0_txreq_flitpend(rn0_txreq_flitpend), .i_rn0_txreq_flitv(rn0_txreq_flitv),
@@ -1554,6 +1555,11 @@ module alkaid_soc_top #(
         ((HART_COUNT > 1) && (M0_AXI_PINGPONG_STAGES == 0)) ? 1 : M0_AXI_PINGPONG_STAGES;
     localparam bit EFFECTIVE_M0_AXI_PINGPONG_FALL_THROUGH =
         ((HART_COUNT > 1) && (M0_AXI_PINGPONG_STAGES == 0)) ? 1'b0 : M0_AXI_PINGPONG_FALL_THROUGH;
+    // 双核 CHI 模式下 u_chi_hnf 已对 M1 下游 AXI 全通道打拍输出，无需在互连端再叠加冗余 M1 乒乓级。
+    localparam int EFFECTIVE_M1_AXI_PINGPONG_STAGES =
+        (HART_COUNT > 1) ? 0 : M1_AXI_PINGPONG_STAGES;
+    localparam bit EFFECTIVE_M1_AXI_PINGPONG_FALL_THROUGH =
+        (HART_COUNT > 1) ? 1'b0 : M1_AXI_PINGPONG_FALL_THROUGH;
 
     // u_axi_interconnect 对 M0/M1 请求进行地址选择和仲裁，并可插入互连乒乓级。
     axi_interconnect #(
@@ -1561,9 +1567,9 @@ module alkaid_soc_top #(
         .C_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH),
         .M0_AXI_PINGPONG_STAGES(EFFECTIVE_M0_AXI_PINGPONG_STAGES),
-        .M1_AXI_PINGPONG_STAGES(M1_AXI_PINGPONG_STAGES),
+        .M1_AXI_PINGPONG_STAGES(EFFECTIVE_M1_AXI_PINGPONG_STAGES),
         .M0_AXI_PINGPONG_FALL_THROUGH(EFFECTIVE_M0_AXI_PINGPONG_FALL_THROUGH),
-        .M1_AXI_PINGPONG_FALL_THROUGH(M1_AXI_PINGPONG_FALL_THROUGH),
+        .M1_AXI_PINGPONG_FALL_THROUGH(EFFECTIVE_M1_AXI_PINGPONG_FALL_THROUGH),
         // All private L1 caches now live inside core_top.  The SoC-level
         // interconnect remains an uncached boundary suitable for a future
         // shared L2 implementation.
