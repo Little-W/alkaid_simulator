@@ -972,157 +972,375 @@ module alkaid_soc_top #(
             assign C0_I_AXI_RVALID = core_i_rvalid[0];
             assign C1_I_AXI_RVALID = core_i_rvalid[1];
 
-            wire [1:0][`BUS_ID_WIDTH-1:0] core_d_awid =
-                {C1_D_AXI_AWID, C0_D_AXI_AWID};
-            wire [1:0][`BUS_ADDR_WIDTH-1:0] core_d_awaddr =
-                {C1_D_AXI_AWADDR, C0_D_AXI_AWADDR};
-            wire [1:0][7:0] core_d_awlen =
-                {C1_D_AXI_AWLEN, C0_D_AXI_AWLEN};
-            wire [1:0][2:0] core_d_awsize =
-                {C1_D_AXI_AWSIZE, C0_D_AXI_AWSIZE};
-            wire [1:0][1:0] core_d_awburst =
-                {C1_D_AXI_AWBURST, C0_D_AXI_AWBURST};
-            wire [1:0] core_d_awlock =
-                {C1_D_AXI_AWLOCK, C0_D_AXI_AWLOCK};
-            wire [1:0][3:0] core_d_awcache =
-                {C1_D_AXI_AWCACHE, C0_D_AXI_AWCACHE};
-            wire [1:0][2:0] core_d_awprot =
-                {C1_D_AXI_AWPROT, C0_D_AXI_AWPROT};
-            wire [1:0][3:0] core_d_awqos =
-                {C1_D_AXI_AWQOS, C0_D_AXI_AWQOS};
-            wire [1:0][`AMO_OP_WIDTH-1:0] core_d_awatop =
-                {C1_D_AXI_AWATOP, C0_D_AXI_AWATOP};
-            wire [1:0] core_d_awvalid =
-                {C1_D_AXI_AWVALID, C0_D_AXI_AWVALID};
-            wire [1:0] core_d_awready;
-            wire [1:0][`BUS_DATA_WIDTH-1:0] core_d_wdata =
-                {C1_D_AXI_WDATA, C0_D_AXI_WDATA};
-            wire [1:0][(`BUS_DATA_WIDTH/8)-1:0] core_d_wstrb =
-                {C1_D_AXI_WSTRB, C0_D_AXI_WSTRB};
-            wire [1:0] core_d_wlast =
-                {C1_D_AXI_WLAST, C0_D_AXI_WLAST};
-            wire [1:0] core_d_wvalid =
-                {C1_D_AXI_WVALID, C0_D_AXI_WVALID};
-            wire [1:0] core_d_wready;
-            wire [1:0][`BUS_ID_WIDTH-1:0] core_d_bid;
-            wire [1:0][1:0] core_d_bresp;
-            wire [1:0] core_d_bvalid;
-            wire [1:0] core_d_bready =
-                {C1_D_AXI_BREADY, C0_D_AXI_BREADY};
-            wire [1:0][`BUS_ID_WIDTH-1:0] core_d_arid =
-                {C1_D_AXI_ARID, C0_D_AXI_ARID};
-            wire [1:0][`BUS_ADDR_WIDTH-1:0] core_d_araddr =
-                {C1_D_AXI_ARADDR, C0_D_AXI_ARADDR};
-            wire [1:0][7:0] core_d_arlen =
-                {C1_D_AXI_ARLEN, C0_D_AXI_ARLEN};
-            wire [1:0][2:0] core_d_arsize =
-                {C1_D_AXI_ARSIZE, C0_D_AXI_ARSIZE};
-            wire [1:0][1:0] core_d_arburst =
-                {C1_D_AXI_ARBURST, C0_D_AXI_ARBURST};
-            wire [1:0] core_d_arlock =
-                {C1_D_AXI_ARLOCK, C0_D_AXI_ARLOCK};
-            wire [1:0][3:0] core_d_arcache =
-                {C1_D_AXI_ARCACHE, C0_D_AXI_ARCACHE};
-            wire [1:0][2:0] core_d_arprot =
-                {C1_D_AXI_ARPROT, C0_D_AXI_ARPROT};
-            wire [1:0][3:0] core_d_arqos =
-                {C1_D_AXI_ARQOS, C0_D_AXI_ARQOS};
-            wire [1:0][`AMO_OP_WIDTH-1:0] core_d_aratop =
-                {C1_D_AXI_ARATOP, C0_D_AXI_ARATOP};
-            wire [1:0] core_d_arvalid =
-                {C1_D_AXI_ARVALID, C0_D_AXI_ARVALID};
-            wire [1:0] core_d_arready;
-            wire [1:0][`BUS_ID_WIDTH-1:0] core_d_rid;
-            wire [1:0][`BUS_DATA_WIDTH-1:0] core_d_rdata;
-            wire [1:0][1:0] core_d_rresp;
-            wire [1:0] core_d_rlast, core_d_rvalid;
-            wire [1:0] core_d_rready =
-                {C1_D_AXI_RREADY, C0_D_AXI_RREADY};
+            // Standard 6-channel AMBA CHI (Issue E/F subset) RN-F <-> HN-F fabric
+            // connecting Hart 0 and Hart 1 to the shared downstream AXI4 interconnect.
+            logic                                    rn0_txreq_flitpend;
+            logic                                    rn0_txreq_flitv;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn0_txreq_srcid;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn0_txreq_tgtid;
+            logic [chi_pkg::p_chi_txn_id_w-1:0]      rn0_txreq_txnid;
+            logic [chi_pkg::p_chi_req_op_w-1:0]      rn0_txreq_opcode;
+            logic [`BUS_ADDR_WIDTH-1:0]              rn0_txreq_addr;
+            logic [chi_pkg::p_chi_size_w-1:0]        rn0_txreq_size;
+            logic                                    rn0_txreq_excl;
+            logic [chi_pkg::p_chi_order_w-1:0]       rn0_txreq_order;
+            logic                                    rn0_txreq_snpattr;
+            logic [chi_pkg::p_chi_memattr_w-1:0]     rn0_txreq_memattr;
+            logic                                    rn0_txreq_expcompack;
+            logic                                    rn0_txreq_lcrdv;
 
-            wire l1d_snoop_valid, l1d_snoop_owner;
-            wire [`BUS_ADDR_WIDTH-1:0] l1d_snoop_addr;
-            // Every core owns an independent LSU L1 directory.  A write is
-            // sent only to the peer hart; the writer's local store path has
-            // already updated/invalidated its own directory.
-            assign core0_lsu_snoop_valid =
-                l1d_snoop_valid && (l1d_snoop_owner != 1'b0);
-            assign core0_lsu_snoop_addr = l1d_snoop_addr;
-            assign core1_lsu_snoop_valid =
-                l1d_snoop_valid && (l1d_snoop_owner != 1'b1);
-            assign core1_lsu_snoop_addr = l1d_snoop_addr;
+            logic                                    rn0_txrsp_flitpend;
+            logic                                    rn0_txrsp_flitv;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn0_txrsp_srcid;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn0_txrsp_tgtid;
+            logic [chi_pkg::p_chi_txn_id_w-1:0]      rn0_txrsp_txnid;
+            logic [chi_pkg::p_chi_rsp_op_w-1:0]      rn0_txrsp_opcode;
+            logic [chi_pkg::p_chi_resp_w-1:0]        rn0_txrsp_resp;
+            logic [chi_pkg::p_chi_resperr_w-1:0]     rn0_txrsp_resperr;
+            logic                                    rn0_txrsp_lcrdv;
 
-            axi_dual_coherency_manager #(
-                .ID_WIDTH(`BUS_ID_WIDTH), .ADDR_WIDTH(`BUS_ADDR_WIDTH),
-                .DATA_WIDTH(`BUS_DATA_WIDTH)
-            ) u_coherency_manager (
+            logic                                    rn0_txdat_flitpend;
+            logic                                    rn0_txdat_flitv;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn0_txdat_srcid;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn0_txdat_tgtid;
+            logic [chi_pkg::p_chi_txn_id_w-1:0]      rn0_txdat_txnid;
+            logic [chi_pkg::p_chi_dat_op_w-1:0]      rn0_txdat_opcode;
+            logic [`BUS_DATA_WIDTH-1:0]              rn0_txdat_data;
+            logic [(`BUS_DATA_WIDTH/8)-1:0]          rn0_txdat_be;
+            logic [chi_pkg::p_chi_dataid_w-1:0]      rn0_txdat_dataid;
+            logic [chi_pkg::p_chi_resp_w-1:0]        rn0_txdat_resp;
+            logic [chi_pkg::p_chi_resperr_w-1:0]     rn0_txdat_resperr;
+            logic                                    rn0_txdat_lcrdv;
+
+            logic                                    rn0_rxrsp_flitpend;
+            logic                                    rn0_rxrsp_flitv;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn0_rxrsp_srcid;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn0_rxrsp_tgtid;
+            logic [chi_pkg::p_chi_txn_id_w-1:0]      rn0_rxrsp_txnid;
+            logic [chi_pkg::p_chi_rsp_op_w-1:0]      rn0_rxrsp_opcode;
+            logic [chi_pkg::p_chi_resp_w-1:0]        rn0_rxrsp_resp;
+            logic [chi_pkg::p_chi_resperr_w-1:0]     rn0_rxrsp_resperr;
+            logic [chi_pkg::p_chi_dbid_w-1:0]        rn0_rxrsp_dbid;
+            logic                                    rn0_rxrsp_lcrdv;
+
+            logic                                    rn0_rxdat_flitpend;
+            logic                                    rn0_rxdat_flitv;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn0_rxdat_srcid;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn0_rxdat_tgtid;
+            logic [chi_pkg::p_chi_txn_id_w-1:0]      rn0_rxdat_txnid;
+            logic [chi_pkg::p_chi_dat_op_w-1:0]      rn0_rxdat_opcode;
+            logic [`BUS_DATA_WIDTH-1:0]              rn0_rxdat_data;
+            logic [(`BUS_DATA_WIDTH/8)-1:0]          rn0_rxdat_be;
+            logic [chi_pkg::p_chi_dataid_w-1:0]      rn0_rxdat_dataid;
+            logic [chi_pkg::p_chi_resp_w-1:0]        rn0_rxdat_resp;
+            logic [chi_pkg::p_chi_resperr_w-1:0]     rn0_rxdat_resperr;
+            logic                                    rn0_rxdat_lcrdv;
+
+            logic                                    rn0_rxsnp_flitpend;
+            logic                                    rn0_rxsnp_flitv;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn0_rxsnp_srcid;
+            logic [chi_pkg::p_chi_txn_id_w-1:0]      rn0_rxsnp_txnid;
+            logic [chi_pkg::p_chi_snp_op_w-1:0]      rn0_rxsnp_opcode;
+            logic [`BUS_ADDR_WIDTH-1:0]              rn0_rxsnp_addr;
+            logic                                    rn0_rxsnp_rettosrc;
+            logic                                    rn0_rxsnp_lcrdv;
+
+            logic                                    rn1_txreq_flitpend;
+            logic                                    rn1_txreq_flitv;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn1_txreq_srcid;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn1_txreq_tgtid;
+            logic [chi_pkg::p_chi_txn_id_w-1:0]      rn1_txreq_txnid;
+            logic [chi_pkg::p_chi_req_op_w-1:0]      rn1_txreq_opcode;
+            logic [`BUS_ADDR_WIDTH-1:0]              rn1_txreq_addr;
+            logic [chi_pkg::p_chi_size_w-1:0]        rn1_txreq_size;
+            logic                                    rn1_txreq_excl;
+            logic [chi_pkg::p_chi_order_w-1:0]       rn1_txreq_order;
+            logic                                    rn1_txreq_snpattr;
+            logic [chi_pkg::p_chi_memattr_w-1:0]     rn1_txreq_memattr;
+            logic                                    rn1_txreq_expcompack;
+            logic                                    rn1_txreq_lcrdv;
+
+            logic                                    rn1_txrsp_flitpend;
+            logic                                    rn1_txrsp_flitv;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn1_txrsp_srcid;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn1_txrsp_tgtid;
+            logic [chi_pkg::p_chi_txn_id_w-1:0]      rn1_txrsp_txnid;
+            logic [chi_pkg::p_chi_rsp_op_w-1:0]      rn1_txrsp_opcode;
+            logic [chi_pkg::p_chi_resp_w-1:0]        rn1_txrsp_resp;
+            logic [chi_pkg::p_chi_resperr_w-1:0]     rn1_txrsp_resperr;
+            logic                                    rn1_txrsp_lcrdv;
+
+            logic                                    rn1_txdat_flitpend;
+            logic                                    rn1_txdat_flitv;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn1_txdat_srcid;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn1_txdat_tgtid;
+            logic [chi_pkg::p_chi_txn_id_w-1:0]      rn1_txdat_txnid;
+            logic [chi_pkg::p_chi_dat_op_w-1:0]      rn1_txdat_opcode;
+            logic [`BUS_DATA_WIDTH-1:0]              rn1_txdat_data;
+            logic [(`BUS_DATA_WIDTH/8)-1:0]          rn1_txdat_be;
+            logic [chi_pkg::p_chi_dataid_w-1:0]      rn1_txdat_dataid;
+            logic [chi_pkg::p_chi_resp_w-1:0]        rn1_txdat_resp;
+            logic [chi_pkg::p_chi_resperr_w-1:0]     rn1_txdat_resperr;
+            logic                                    rn1_txdat_lcrdv;
+
+            logic                                    rn1_rxrsp_flitpend;
+            logic                                    rn1_rxrsp_flitv;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn1_rxrsp_srcid;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn1_rxrsp_tgtid;
+            logic [chi_pkg::p_chi_txn_id_w-1:0]      rn1_rxrsp_txnid;
+            logic [chi_pkg::p_chi_rsp_op_w-1:0]      rn1_rxrsp_opcode;
+            logic [chi_pkg::p_chi_resp_w-1:0]        rn1_rxrsp_resp;
+            logic [chi_pkg::p_chi_resperr_w-1:0]     rn1_rxrsp_resperr;
+            logic [chi_pkg::p_chi_dbid_w-1:0]        rn1_rxrsp_dbid;
+            logic                                    rn1_rxrsp_lcrdv;
+
+            logic                                    rn1_rxdat_flitpend;
+            logic                                    rn1_rxdat_flitv;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn1_rxdat_srcid;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn1_rxdat_tgtid;
+            logic [chi_pkg::p_chi_txn_id_w-1:0]      rn1_rxdat_txnid;
+            logic [chi_pkg::p_chi_dat_op_w-1:0]      rn1_rxdat_opcode;
+            logic [`BUS_DATA_WIDTH-1:0]              rn1_rxdat_data;
+            logic [(`BUS_DATA_WIDTH/8)-1:0]          rn1_rxdat_be;
+            logic [chi_pkg::p_chi_dataid_w-1:0]      rn1_rxdat_dataid;
+            logic [chi_pkg::p_chi_resp_w-1:0]        rn1_rxdat_resp;
+            logic [chi_pkg::p_chi_resperr_w-1:0]     rn1_rxdat_resperr;
+            logic                                    rn1_rxdat_lcrdv;
+
+            logic                                    rn1_rxsnp_flitpend;
+            logic                                    rn1_rxsnp_flitv;
+            logic [chi_pkg::p_chi_node_id_w-1:0]     rn1_rxsnp_srcid;
+            logic [chi_pkg::p_chi_txn_id_w-1:0]      rn1_rxsnp_txnid;
+            logic [chi_pkg::p_chi_snp_op_w-1:0]      rn1_rxsnp_opcode;
+            logic [`BUS_ADDR_WIDTH-1:0]              rn1_rxsnp_addr;
+            logic                                    rn1_rxsnp_rettosrc;
+            logic                                    rn1_rxsnp_lcrdv;
+
+            chi_rnf_axi_bridge #(
+                .p_id_w   (`BUS_ID_WIDTH),
+                .p_addr_w (`BUS_ADDR_WIDTH),
+                .p_data_w (`BUS_DATA_WIDTH),
+                .p_node_id(chi_pkg::p_node_rn0),
+                .p_hnf_id (chi_pkg::p_node_hnf)
+            ) u_chi_rnf_hart0 (
                 .clk(clk), .rst_n(rst_n),
-                .S_AXI_AWID(core_d_awid), .S_AXI_AWADDR(core_d_awaddr),
-                .S_AXI_AWLEN(core_d_awlen), .S_AXI_AWSIZE(core_d_awsize),
-                .S_AXI_AWBURST(core_d_awburst), .S_AXI_AWLOCK(core_d_awlock),
-                .S_AXI_AWCACHE(core_d_awcache), .S_AXI_AWPROT(core_d_awprot),
-                .S_AXI_AWQOS(core_d_awqos), .S_AXI_AWATOP(core_d_awatop),
-                .S_AXI_AWVALID(core_d_awvalid),
-                .S_AXI_AWREADY(core_d_awready),
-                .S_AXI_WDATA(core_d_wdata), .S_AXI_WSTRB(core_d_wstrb),
-                .S_AXI_WLAST(core_d_wlast), .S_AXI_WVALID(core_d_wvalid),
-                .S_AXI_WREADY(core_d_wready), .S_AXI_BID(core_d_bid),
-                .S_AXI_BRESP(core_d_bresp), .S_AXI_BVALID(core_d_bvalid),
-                .S_AXI_BREADY(core_d_bready),
-                .S_AXI_ARID(core_d_arid), .S_AXI_ARADDR(core_d_araddr),
-                .S_AXI_ARLEN(core_d_arlen), .S_AXI_ARSIZE(core_d_arsize),
-                .S_AXI_ARBURST(core_d_arburst), .S_AXI_ARLOCK(core_d_arlock),
-                .S_AXI_ARCACHE(core_d_arcache), .S_AXI_ARPROT(core_d_arprot),
-                .S_AXI_ARQOS(core_d_arqos), .S_AXI_ARATOP(core_d_aratop),
-                .S_AXI_ARVALID(core_d_arvalid),
-                .S_AXI_ARREADY(core_d_arready), .S_AXI_RID(core_d_rid),
-                .S_AXI_RDATA(core_d_rdata), .S_AXI_RRESP(core_d_rresp),
-                .S_AXI_RLAST(core_d_rlast), .S_AXI_RVALID(core_d_rvalid),
-                .S_AXI_RREADY(core_d_rready),
-                .SNOOP_INVALIDATE_VALID(l1d_snoop_valid),
-                .SNOOP_INVALIDATE_OWNER(l1d_snoop_owner),
-                .SNOOP_INVALIDATE_ADDR(l1d_snoop_addr),
-                .M_AXI_AWID(M1_AXI_AWID), .M_AXI_AWADDR(M1_AXI_AWADDR),
-                .M_AXI_AWLEN(M1_AXI_AWLEN), .M_AXI_AWSIZE(M1_AXI_AWSIZE),
-                .M_AXI_AWBURST(M1_AXI_AWBURST), .M_AXI_AWLOCK(M1_AXI_AWLOCK),
-                .M_AXI_AWCACHE(M1_AXI_AWCACHE), .M_AXI_AWPROT(M1_AXI_AWPROT),
-                .M_AXI_AWQOS(M1_AXI_AWQOS), .M_AXI_AWVALID(M1_AXI_AWVALID),
-                .M_AXI_AWREADY(M1_AXI_AWREADY), .M_AXI_WDATA(M1_AXI_WDATA),
-                .M_AXI_WSTRB(M1_AXI_WSTRB), .M_AXI_WLAST(M1_AXI_WLAST),
-                .M_AXI_WVALID(M1_AXI_WVALID), .M_AXI_WREADY(M1_AXI_WREADY),
-                .M_AXI_BID(M1_AXI_BID), .M_AXI_BRESP(M1_AXI_BRESP),
-                .M_AXI_BVALID(M1_AXI_BVALID), .M_AXI_BREADY(M1_AXI_BREADY),
-                .M_AXI_ARID(M1_AXI_ARID), .M_AXI_ARADDR(M1_AXI_ARADDR),
-                .M_AXI_ARLEN(M1_AXI_ARLEN), .M_AXI_ARSIZE(M1_AXI_ARSIZE),
-                .M_AXI_ARBURST(M1_AXI_ARBURST), .M_AXI_ARLOCK(M1_AXI_ARLOCK),
-                .M_AXI_ARCACHE(M1_AXI_ARCACHE), .M_AXI_ARPROT(M1_AXI_ARPROT),
-                .M_AXI_ARQOS(M1_AXI_ARQOS), .M_AXI_ARVALID(M1_AXI_ARVALID),
-                .M_AXI_ARREADY(M1_AXI_ARREADY), .M_AXI_RID(M1_AXI_RID),
-                .M_AXI_RDATA(M1_AXI_RDATA), .M_AXI_RRESP(M1_AXI_RRESP),
-                .M_AXI_RLAST(M1_AXI_RLAST), .M_AXI_RVALID(M1_AXI_RVALID),
-                .M_AXI_RREADY(M1_AXI_RREADY)
+                .i_s_axi_awid(C0_D_AXI_AWID), .i_s_axi_awaddr(C0_D_AXI_AWADDR),
+                .i_s_axi_awlen(C0_D_AXI_AWLEN), .i_s_axi_awsize(C0_D_AXI_AWSIZE),
+                .i_s_axi_awburst(C0_D_AXI_AWBURST), .i_s_axi_awlock(C0_D_AXI_AWLOCK),
+                .i_s_axi_awcache(C0_D_AXI_AWCACHE), .i_s_axi_awprot(C0_D_AXI_AWPROT),
+                .i_s_axi_awqos(C0_D_AXI_AWQOS), .i_s_axi_awatop(C0_D_AXI_AWATOP),
+                .i_s_axi_awvalid(C0_D_AXI_AWVALID), .o_s_axi_awready(C0_D_AXI_AWREADY),
+                .i_s_axi_wdata(C0_D_AXI_WDATA), .i_s_axi_wstrb(C0_D_AXI_WSTRB),
+                .i_s_axi_wlast(C0_D_AXI_WLAST), .i_s_axi_wvalid(C0_D_AXI_WVALID),
+                .o_s_axi_wready(C0_D_AXI_WREADY), .o_s_axi_bid(C0_D_AXI_BID),
+                .o_s_axi_bresp(C0_D_AXI_BRESP), .o_s_axi_bvalid(C0_D_AXI_BVALID),
+                .i_s_axi_bready(C0_D_AXI_BREADY), .i_s_axi_arid(C0_D_AXI_ARID),
+                .i_s_axi_araddr(C0_D_AXI_ARADDR), .i_s_axi_arlen(C0_D_AXI_ARLEN),
+                .i_s_axi_arsize(C0_D_AXI_ARSIZE), .i_s_axi_arburst(C0_D_AXI_ARBURST),
+                .i_s_axi_arlock(C0_D_AXI_ARLOCK), .i_s_axi_arcache(C0_D_AXI_ARCACHE),
+                .i_s_axi_arprot(C0_D_AXI_ARPROT), .i_s_axi_arqos(C0_D_AXI_ARQOS),
+                .i_s_axi_aratop(C0_D_AXI_ARATOP), .i_s_axi_arvalid(C0_D_AXI_ARVALID),
+                .o_s_axi_arready(C0_D_AXI_ARREADY), .o_s_axi_rid(C0_D_AXI_RID),
+                .o_s_axi_rdata(C0_D_AXI_RDATA), .o_s_axi_rresp(C0_D_AXI_RRESP),
+                .o_s_axi_rlast(C0_D_AXI_RLAST), .o_s_axi_rvalid(C0_D_AXI_RVALID),
+                .i_s_axi_rready(C0_D_AXI_RREADY),
+                .o_snoop_invalidate_valid(core0_lsu_snoop_valid),
+                .o_snoop_invalidate_addr(core0_lsu_snoop_addr),
+                .o_txreq_flitpend(rn0_txreq_flitpend), .o_txreq_flitv(rn0_txreq_flitv),
+                .o_txreq_srcid(rn0_txreq_srcid), .o_txreq_tgtid(rn0_txreq_tgtid),
+                .o_txreq_txnid(rn0_txreq_txnid), .o_txreq_opcode(rn0_txreq_opcode),
+                .o_txreq_addr(rn0_txreq_addr), .o_txreq_size(rn0_txreq_size),
+                .o_txreq_excl(rn0_txreq_excl), .o_txreq_order(rn0_txreq_order),
+                .o_txreq_snpattr(rn0_txreq_snpattr), .o_txreq_memattr(rn0_txreq_memattr),
+                .o_txreq_expcompack(rn0_txreq_expcompack), .i_txreq_lcrdv(rn0_txreq_lcrdv),
+                .o_txrsp_flitpend(rn0_txrsp_flitpend), .o_txrsp_flitv(rn0_txrsp_flitv),
+                .o_txrsp_srcid(rn0_txrsp_srcid), .o_txrsp_tgtid(rn0_txrsp_tgtid),
+                .o_txrsp_txnid(rn0_txrsp_txnid), .o_txrsp_opcode(rn0_txrsp_opcode),
+                .o_txrsp_resp(rn0_txrsp_resp), .o_txrsp_resperr(rn0_txrsp_resperr),
+                .i_txrsp_lcrdv(rn0_txrsp_lcrdv),
+                .o_txdat_flitpend(rn0_txdat_flitpend), .o_txdat_flitv(rn0_txdat_flitv),
+                .o_txdat_srcid(rn0_txdat_srcid), .o_txdat_tgtid(rn0_txdat_tgtid),
+                .o_txdat_txnid(rn0_txdat_txnid), .o_txdat_opcode(rn0_txdat_opcode),
+                .o_txdat_data(rn0_txdat_data), .o_txdat_be(rn0_txdat_be),
+                .o_txdat_dataid(rn0_txdat_dataid), .o_txdat_resp(rn0_txdat_resp),
+                .o_txdat_resperr(rn0_txdat_resperr), .i_txdat_lcrdv(rn0_txdat_lcrdv),
+                .i_rxrsp_flitpend(rn0_rxrsp_flitpend), .i_rxrsp_flitv(rn0_rxrsp_flitv),
+                .i_rxrsp_srcid(rn0_rxrsp_srcid), .i_rxrsp_tgtid(rn0_rxrsp_tgtid),
+                .i_rxrsp_txnid(rn0_rxrsp_txnid), .i_rxrsp_opcode(rn0_rxrsp_opcode),
+                .i_rxrsp_resp(rn0_rxrsp_resp), .i_rxrsp_resperr(rn0_rxrsp_resperr),
+                .i_rxrsp_dbid(rn0_rxrsp_dbid), .o_rxrsp_lcrdv(rn0_rxrsp_lcrdv),
+                .i_rxdat_flitpend(rn0_rxdat_flitpend), .i_rxdat_flitv(rn0_rxdat_flitv),
+                .i_rxdat_srcid(rn0_rxdat_srcid), .i_rxdat_tgtid(rn0_rxdat_tgtid),
+                .i_rxdat_txnid(rn0_rxdat_txnid), .i_rxdat_opcode(rn0_rxdat_opcode),
+                .i_rxdat_data(rn0_rxdat_data), .i_rxdat_be(rn0_rxdat_be),
+                .i_rxdat_dataid(rn0_rxdat_dataid), .i_rxdat_resp(rn0_rxdat_resp),
+                .i_rxdat_resperr(rn0_rxdat_resperr), .o_rxdat_lcrdv(rn0_rxdat_lcrdv),
+                .i_rxsnp_flitpend(rn0_rxsnp_flitpend), .i_rxsnp_flitv(rn0_rxsnp_flitv),
+                .i_rxsnp_srcid(rn0_rxsnp_srcid), .i_rxsnp_txnid(rn0_rxsnp_txnid),
+                .i_rxsnp_opcode(rn0_rxsnp_opcode), .i_rxsnp_addr(rn0_rxsnp_addr),
+                .i_rxsnp_rettosrc(rn0_rxsnp_rettosrc), .o_rxsnp_lcrdv(rn0_rxsnp_lcrdv)
             );
-            assign C0_D_AXI_AWREADY = core_d_awready[0];
-            assign C1_D_AXI_AWREADY = core_d_awready[1];
-            assign C0_D_AXI_WREADY = core_d_wready[0];
-            assign C1_D_AXI_WREADY = core_d_wready[1];
-            assign C0_D_AXI_BID = core_d_bid[0];
-            assign C1_D_AXI_BID = core_d_bid[1];
-            assign C0_D_AXI_BRESP = core_d_bresp[0];
-            assign C1_D_AXI_BRESP = core_d_bresp[1];
-            assign C0_D_AXI_BVALID = core_d_bvalid[0];
-            assign C1_D_AXI_BVALID = core_d_bvalid[1];
-            assign C0_D_AXI_ARREADY = core_d_arready[0];
-            assign C1_D_AXI_ARREADY = core_d_arready[1];
-            assign C0_D_AXI_RID = core_d_rid[0];
-            assign C1_D_AXI_RID = core_d_rid[1];
-            assign C0_D_AXI_RDATA = core_d_rdata[0];
-            assign C1_D_AXI_RDATA = core_d_rdata[1];
-            assign C0_D_AXI_RRESP = core_d_rresp[0];
-            assign C1_D_AXI_RRESP = core_d_rresp[1];
-            assign C0_D_AXI_RLAST = core_d_rlast[0];
-            assign C1_D_AXI_RLAST = core_d_rlast[1];
-            assign C0_D_AXI_RVALID = core_d_rvalid[0];
-            assign C1_D_AXI_RVALID = core_d_rvalid[1];
+
+            chi_rnf_axi_bridge #(
+                .p_id_w   (`BUS_ID_WIDTH),
+                .p_addr_w (`BUS_ADDR_WIDTH),
+                .p_data_w (`BUS_DATA_WIDTH),
+                .p_node_id(chi_pkg::p_node_rn1),
+                .p_hnf_id (chi_pkg::p_node_hnf)
+            ) u_chi_rnf_hart1 (
+                .clk(clk), .rst_n(rst_n),
+                .i_s_axi_awid(C1_D_AXI_AWID), .i_s_axi_awaddr(C1_D_AXI_AWADDR),
+                .i_s_axi_awlen(C1_D_AXI_AWLEN), .i_s_axi_awsize(C1_D_AXI_AWSIZE),
+                .i_s_axi_awburst(C1_D_AXI_AWBURST), .i_s_axi_awlock(C1_D_AXI_AWLOCK),
+                .i_s_axi_awcache(C1_D_AXI_AWCACHE), .i_s_axi_awprot(C1_D_AXI_AWPROT),
+                .i_s_axi_awqos(C1_D_AXI_AWQOS), .i_s_axi_awatop(C1_D_AXI_AWATOP),
+                .i_s_axi_awvalid(C1_D_AXI_AWVALID), .o_s_axi_awready(C1_D_AXI_AWREADY),
+                .i_s_axi_wdata(C1_D_AXI_WDATA), .i_s_axi_wstrb(C1_D_AXI_WSTRB),
+                .i_s_axi_wlast(C1_D_AXI_WLAST), .i_s_axi_wvalid(C1_D_AXI_WVALID),
+                .o_s_axi_wready(C1_D_AXI_WREADY), .o_s_axi_bid(C1_D_AXI_BID),
+                .o_s_axi_bresp(C1_D_AXI_BRESP), .o_s_axi_bvalid(C1_D_AXI_BVALID),
+                .i_s_axi_bready(C1_D_AXI_BREADY), .i_s_axi_arid(C1_D_AXI_ARID),
+                .i_s_axi_araddr(C1_D_AXI_ARADDR), .i_s_axi_arlen(C1_D_AXI_ARLEN),
+                .i_s_axi_arsize(C1_D_AXI_ARSIZE), .i_s_axi_arburst(C1_D_AXI_ARBURST),
+                .i_s_axi_arlock(C1_D_AXI_ARLOCK), .i_s_axi_arcache(C1_D_AXI_ARCACHE),
+                .i_s_axi_arprot(C1_D_AXI_ARPROT), .i_s_axi_arqos(C1_D_AXI_ARQOS),
+                .i_s_axi_aratop(C1_D_AXI_ARATOP), .i_s_axi_arvalid(C1_D_AXI_ARVALID),
+                .o_s_axi_arready(C1_D_AXI_ARREADY), .o_s_axi_rid(C1_D_AXI_RID),
+                .o_s_axi_rdata(C1_D_AXI_RDATA), .o_s_axi_rresp(C1_D_AXI_RRESP),
+                .o_s_axi_rlast(C1_D_AXI_RLAST), .o_s_axi_rvalid(C1_D_AXI_RVALID),
+                .i_s_axi_rready(C1_D_AXI_RREADY),
+                .o_snoop_invalidate_valid(core1_lsu_snoop_valid),
+                .o_snoop_invalidate_addr(core1_lsu_snoop_addr),
+                .o_txreq_flitpend(rn1_txreq_flitpend), .o_txreq_flitv(rn1_txreq_flitv),
+                .o_txreq_srcid(rn1_txreq_srcid), .o_txreq_tgtid(rn1_txreq_tgtid),
+                .o_txreq_txnid(rn1_txreq_txnid), .o_txreq_opcode(rn1_txreq_opcode),
+                .o_txreq_addr(rn1_txreq_addr), .o_txreq_size(rn1_txreq_size),
+                .o_txreq_excl(rn1_txreq_excl), .o_txreq_order(rn1_txreq_order),
+                .o_txreq_snpattr(rn1_txreq_snpattr), .o_txreq_memattr(rn1_txreq_memattr),
+                .o_txreq_expcompack(rn1_txreq_expcompack), .i_txreq_lcrdv(rn1_txreq_lcrdv),
+                .o_txrsp_flitpend(rn1_txrsp_flitpend), .o_txrsp_flitv(rn1_txrsp_flitv),
+                .o_txrsp_srcid(rn1_txrsp_srcid), .o_txrsp_tgtid(rn1_txrsp_tgtid),
+                .o_txrsp_txnid(rn1_txrsp_txnid), .o_txrsp_opcode(rn1_txrsp_opcode),
+                .o_txrsp_resp(rn1_txrsp_resp), .o_txrsp_resperr(rn1_txrsp_resperr),
+                .i_txrsp_lcrdv(rn1_txrsp_lcrdv),
+                .o_txdat_flitpend(rn1_txdat_flitpend), .o_txdat_flitv(rn1_txdat_flitv),
+                .o_txdat_srcid(rn1_txdat_srcid), .o_txdat_tgtid(rn1_txdat_tgtid),
+                .o_txdat_txnid(rn1_txdat_txnid), .o_txdat_opcode(rn1_txdat_opcode),
+                .o_txdat_data(rn1_txdat_data), .o_txdat_be(rn1_txdat_be),
+                .o_txdat_dataid(rn1_txdat_dataid), .o_txdat_resp(rn1_txdat_resp),
+                .o_txdat_resperr(rn1_txdat_resperr), .i_txdat_lcrdv(rn1_txdat_lcrdv),
+                .i_rxrsp_flitpend(rn1_rxrsp_flitpend), .i_rxrsp_flitv(rn1_rxrsp_flitv),
+                .i_rxrsp_srcid(rn1_rxrsp_srcid), .i_rxrsp_tgtid(rn1_rxrsp_tgtid),
+                .i_rxrsp_txnid(rn1_rxrsp_txnid), .i_rxrsp_opcode(rn1_rxrsp_opcode),
+                .i_rxrsp_resp(rn1_rxrsp_resp), .i_rxrsp_resperr(rn1_rxrsp_resperr),
+                .i_rxrsp_dbid(rn1_rxrsp_dbid), .o_rxrsp_lcrdv(rn1_rxrsp_lcrdv),
+                .i_rxdat_flitpend(rn1_rxdat_flitpend), .i_rxdat_flitv(rn1_rxdat_flitv),
+                .i_rxdat_srcid(rn1_rxdat_srcid), .i_rxdat_tgtid(rn1_rxdat_tgtid),
+                .i_rxdat_txnid(rn1_rxdat_txnid), .i_rxdat_opcode(rn1_rxdat_opcode),
+                .i_rxdat_data(rn1_rxdat_data), .i_rxdat_be(rn1_rxdat_be),
+                .i_rxdat_dataid(rn1_rxdat_dataid), .i_rxdat_resp(rn1_rxdat_resp),
+                .i_rxdat_resperr(rn1_rxdat_resperr), .o_rxdat_lcrdv(rn1_rxdat_lcrdv),
+                .i_rxsnp_flitpend(rn1_rxsnp_flitpend), .i_rxsnp_flitv(rn1_rxsnp_flitv),
+                .i_rxsnp_srcid(rn1_rxsnp_srcid), .i_rxsnp_txnid(rn1_rxsnp_txnid),
+                .i_rxsnp_opcode(rn1_rxsnp_opcode), .i_rxsnp_addr(rn1_rxsnp_addr),
+                .i_rxsnp_rettosrc(rn1_rxsnp_rettosrc), .o_rxsnp_lcrdv(rn1_rxsnp_lcrdv)
+            );
+
+            chi_hnf_coherency_hub #(
+                .p_id_w  (`BUS_ID_WIDTH),
+                .p_addr_w(`BUS_ADDR_WIDTH),
+                .p_data_w(`BUS_DATA_WIDTH),
+                .p_hnf_id(chi_pkg::p_node_hnf),
+                .p_rn0_id(chi_pkg::p_node_rn0),
+                .p_rn1_id(chi_pkg::p_node_rn1)
+            ) u_chi_hnf (
+                .clk(clk), .rst_n(rst_n),
+                .i_rn0_txreq_flitpend(rn0_txreq_flitpend), .i_rn0_txreq_flitv(rn0_txreq_flitv),
+                .i_rn0_txreq_srcid(rn0_txreq_srcid), .i_rn0_txreq_tgtid(rn0_txreq_tgtid),
+                .i_rn0_txreq_txnid(rn0_txreq_txnid), .i_rn0_txreq_opcode(rn0_txreq_opcode),
+                .i_rn0_txreq_addr(rn0_txreq_addr), .i_rn0_txreq_size(rn0_txreq_size),
+                .i_rn0_txreq_excl(rn0_txreq_excl), .i_rn0_txreq_order(rn0_txreq_order),
+                .i_rn0_txreq_snpattr(rn0_txreq_snpattr), .i_rn0_txreq_memattr(rn0_txreq_memattr),
+                .i_rn0_txreq_expcompack(rn0_txreq_expcompack), .o_rn0_txreq_lcrdv(rn0_txreq_lcrdv),
+                .i_rn0_txrsp_flitpend(rn0_txrsp_flitpend), .i_rn0_txrsp_flitv(rn0_txrsp_flitv),
+                .i_rn0_txrsp_srcid(rn0_txrsp_srcid), .i_rn0_txrsp_tgtid(rn0_txrsp_tgtid),
+                .i_rn0_txrsp_txnid(rn0_txrsp_txnid), .i_rn0_txrsp_opcode(rn0_txrsp_opcode),
+                .i_rn0_txrsp_resp(rn0_txrsp_resp), .i_rn0_txrsp_resperr(rn0_txrsp_resperr),
+                .o_rn0_txrsp_lcrdv(rn0_txrsp_lcrdv),
+                .i_rn0_txdat_flitpend(rn0_txdat_flitpend), .i_rn0_txdat_flitv(rn0_txdat_flitv),
+                .i_rn0_txdat_srcid(rn0_txdat_srcid), .i_rn0_txdat_tgtid(rn0_txdat_tgtid),
+                .i_rn0_txdat_txnid(rn0_txdat_txnid), .i_rn0_txdat_opcode(rn0_txdat_opcode),
+                .i_rn0_txdat_data(rn0_txdat_data), .i_rn0_txdat_be(rn0_txdat_be),
+                .i_rn0_txdat_dataid(rn0_txdat_dataid), .i_rn0_txdat_resp(rn0_txdat_resp),
+                .i_rn0_txdat_resperr(rn0_txdat_resperr), .o_rn0_txdat_lcrdv(rn0_txdat_lcrdv),
+                .o_rn0_rxrsp_flitpend(rn0_rxrsp_flitpend), .o_rn0_rxrsp_flitv(rn0_rxrsp_flitv),
+                .o_rn0_rxrsp_srcid(rn0_rxrsp_srcid), .o_rn0_rxrsp_tgtid(rn0_rxrsp_tgtid),
+                .o_rn0_rxrsp_txnid(rn0_rxrsp_txnid), .o_rn0_rxrsp_opcode(rn0_rxrsp_opcode),
+                .o_rn0_rxrsp_resp(rn0_rxrsp_resp), .o_rn0_rxrsp_resperr(rn0_rxrsp_resperr),
+                .o_rn0_rxrsp_dbid(rn0_rxrsp_dbid), .i_rn0_rxrsp_lcrdv(rn0_rxrsp_lcrdv),
+                .o_rn0_rxdat_flitpend(rn0_rxdat_flitpend), .o_rn0_rxdat_flitv(rn0_rxdat_flitv),
+                .o_rn0_rxdat_srcid(rn0_rxdat_srcid), .o_rn0_rxdat_tgtid(rn0_rxdat_tgtid),
+                .o_rn0_rxdat_txnid(rn0_rxdat_txnid), .o_rn0_rxdat_opcode(rn0_rxdat_opcode),
+                .o_rn0_rxdat_data(rn0_rxdat_data), .o_rn0_rxdat_be(rn0_rxdat_be),
+                .o_rn0_rxdat_dataid(rn0_rxdat_dataid), .o_rn0_rxdat_resp(rn0_rxdat_resp),
+                .o_rn0_rxdat_resperr(rn0_rxdat_resperr), .i_rn0_rxdat_lcrdv(rn0_rxdat_lcrdv),
+                .o_rn0_rxsnp_flitpend(rn0_rxsnp_flitpend), .o_rn0_rxsnp_flitv(rn0_rxsnp_flitv),
+                .o_rn0_rxsnp_srcid(rn0_rxsnp_srcid), .o_rn0_rxsnp_txnid(rn0_rxsnp_txnid),
+                .o_rn0_rxsnp_opcode(rn0_rxsnp_opcode), .o_rn0_rxsnp_addr(rn0_rxsnp_addr),
+                .o_rn0_rxsnp_rettosrc(rn0_rxsnp_rettosrc), .i_rn0_rxsnp_lcrdv(rn0_rxsnp_lcrdv),
+                .i_rn1_txreq_flitpend(rn1_txreq_flitpend), .i_rn1_txreq_flitv(rn1_txreq_flitv),
+                .i_rn1_txreq_srcid(rn1_txreq_srcid), .i_rn1_txreq_tgtid(rn1_txreq_tgtid),
+                .i_rn1_txreq_txnid(rn1_txreq_txnid), .i_rn1_txreq_opcode(rn1_txreq_opcode),
+                .i_rn1_txreq_addr(rn1_txreq_addr), .i_rn1_txreq_size(rn1_txreq_size),
+                .i_rn1_txreq_excl(rn1_txreq_excl), .i_rn1_txreq_order(rn1_txreq_order),
+                .i_rn1_txreq_snpattr(rn1_txreq_snpattr), .i_rn1_txreq_memattr(rn1_txreq_memattr),
+                .i_rn1_txreq_expcompack(rn1_txreq_expcompack), .o_rn1_txreq_lcrdv(rn1_txreq_lcrdv),
+                .i_rn1_txrsp_flitpend(rn1_txrsp_flitpend), .i_rn1_txrsp_flitv(rn1_txrsp_flitv),
+                .i_rn1_txrsp_srcid(rn1_txrsp_srcid), .i_rn1_txrsp_tgtid(rn1_txrsp_tgtid),
+                .i_rn1_txrsp_txnid(rn1_txrsp_txnid), .i_rn1_txrsp_opcode(rn1_txrsp_opcode),
+                .i_rn1_txrsp_resp(rn1_txrsp_resp), .i_rn1_txrsp_resperr(rn1_txrsp_resperr),
+                .o_rn1_txrsp_lcrdv(rn1_txrsp_lcrdv),
+                .i_rn1_txdat_flitpend(rn1_txdat_flitpend), .i_rn1_txdat_flitv(rn1_txdat_flitv),
+                .i_rn1_txdat_srcid(rn1_txdat_srcid), .i_rn1_txdat_tgtid(rn1_txdat_tgtid),
+                .i_rn1_txdat_txnid(rn1_txdat_txnid), .i_rn1_txdat_opcode(rn1_txdat_opcode),
+                .i_rn1_txdat_data(rn1_txdat_data), .i_rn1_txdat_be(rn1_txdat_be),
+                .i_rn1_txdat_dataid(rn1_txdat_dataid), .i_rn1_txdat_resp(rn1_txdat_resp),
+                .i_rn1_txdat_resperr(rn1_txdat_resperr), .o_rn1_txdat_lcrdv(rn1_txdat_lcrdv),
+                .o_rn1_rxrsp_flitpend(rn1_rxrsp_flitpend), .o_rn1_rxrsp_flitv(rn1_rxrsp_flitv),
+                .o_rn1_rxrsp_srcid(rn1_rxrsp_srcid), .o_rn1_rxrsp_tgtid(rn1_rxrsp_tgtid),
+                .o_rn1_rxrsp_txnid(rn1_rxrsp_txnid), .o_rn1_rxrsp_opcode(rn1_rxrsp_opcode),
+                .o_rn1_rxrsp_resp(rn1_rxrsp_resp), .o_rn1_rxrsp_resperr(rn1_rxrsp_resperr),
+                .o_rn1_rxrsp_dbid(rn1_rxrsp_dbid), .i_rn1_rxrsp_lcrdv(rn1_rxrsp_lcrdv),
+                .o_rn1_rxdat_flitpend(rn1_rxdat_flitpend), .o_rn1_rxdat_flitv(rn1_rxdat_flitv),
+                .o_rn1_rxdat_srcid(rn1_rxdat_srcid), .o_rn1_rxdat_tgtid(rn1_rxdat_tgtid),
+                .o_rn1_rxdat_txnid(rn1_rxdat_txnid), .o_rn1_rxdat_opcode(rn1_rxdat_opcode),
+                .o_rn1_rxdat_data(rn1_rxdat_data), .o_rn1_rxdat_be(rn1_rxdat_be),
+                .o_rn1_rxdat_dataid(rn1_rxdat_dataid), .o_rn1_rxdat_resp(rn1_rxdat_resp),
+                .o_rn1_rxdat_resperr(rn1_rxdat_resperr), .i_rn1_rxdat_lcrdv(rn1_rxdat_lcrdv),
+                .o_rn1_rxsnp_flitpend(rn1_rxsnp_flitpend), .o_rn1_rxsnp_flitv(rn1_rxsnp_flitv),
+                .o_rn1_rxsnp_srcid(rn1_rxsnp_srcid), .o_rn1_rxsnp_txnid(rn1_rxsnp_txnid),
+                .o_rn1_rxsnp_opcode(rn1_rxsnp_opcode), .o_rn1_rxsnp_addr(rn1_rxsnp_addr),
+                .o_rn1_rxsnp_rettosrc(rn1_rxsnp_rettosrc), .i_rn1_rxsnp_lcrdv(rn1_rxsnp_lcrdv),
+                .o_m_axi_awid(M1_AXI_AWID), .o_m_axi_awaddr(M1_AXI_AWADDR),
+                .o_m_axi_awlen(M1_AXI_AWLEN), .o_m_axi_awsize(M1_AXI_AWSIZE),
+                .o_m_axi_awburst(M1_AXI_AWBURST), .o_m_axi_awlock(M1_AXI_AWLOCK),
+                .o_m_axi_awcache(M1_AXI_AWCACHE), .o_m_axi_awprot(M1_AXI_AWPROT),
+                .o_m_axi_awqos(M1_AXI_AWQOS), .o_m_axi_awvalid(M1_AXI_AWVALID),
+                .i_m_axi_awready(M1_AXI_AWREADY), .o_m_axi_wdata(M1_AXI_WDATA),
+                .o_m_axi_wstrb(M1_AXI_WSTRB), .o_m_axi_wlast(M1_AXI_WLAST),
+                .o_m_axi_wvalid(M1_AXI_WVALID), .i_m_axi_wready(M1_AXI_WREADY),
+                .i_m_axi_bid(M1_AXI_BID), .i_m_axi_bresp(M1_AXI_BRESP),
+                .i_m_axi_bvalid(M1_AXI_BVALID), .o_m_axi_bready(M1_AXI_BREADY),
+                .o_m_axi_arid(M1_AXI_ARID), .o_m_axi_araddr(M1_AXI_ARADDR),
+                .o_m_axi_arlen(M1_AXI_ARLEN), .o_m_axi_arsize(M1_AXI_ARSIZE),
+                .o_m_axi_arburst(M1_AXI_ARBURST), .o_m_axi_arlock(M1_AXI_ARLOCK),
+                .o_m_axi_arcache(M1_AXI_ARCACHE), .o_m_axi_arprot(M1_AXI_ARPROT),
+                .o_m_axi_arqos(M1_AXI_ARQOS), .o_m_axi_arvalid(M1_AXI_ARVALID),
+                .i_m_axi_arready(M1_AXI_ARREADY), .i_m_axi_rid(M1_AXI_RID),
+                .i_m_axi_rdata(M1_AXI_RDATA), .i_m_axi_rresp(M1_AXI_RRESP),
+                .i_m_axi_rlast(M1_AXI_RLAST), .i_m_axi_rvalid(M1_AXI_RVALID),
+                .o_m_axi_rready(M1_AXI_RREADY)
+            );
         end else begin : gen_unsupported_hart_count
             initial $fatal(1, "alkaid_soc_top supports HART_COUNT=1 or 2");
         end

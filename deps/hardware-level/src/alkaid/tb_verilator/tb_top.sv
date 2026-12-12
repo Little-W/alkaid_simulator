@@ -1558,12 +1558,12 @@ module tb_top (
     always @(posedge clk) begin
         if (rst_n && multicore_watchdog_enable &&
             (simulation_cycle_count[13:0] == 14'd0)) begin
-            $display("MULTICORE_WATCHDOG cycle=%0d pc0=%08h pc1=%08h rslots=%b wslots=%b wr_active=%b amo=%b",
+            $display("MULTICORE_WATCHDOG cycle=%0d pc0=%08h pc1=%08h rslots=%b wstate=%0d wr_active=%b amo=%b",
                 simulation_cycle_count, pc, secondary_pc,
-                alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.rslot_valid,
-                alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.wslot_valid,
-                alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.write_active,
-                alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.amo_active);
+                alkaid_soc_top_0.gen_dual_hart_fabric.u_chi_hnf.rslot_valid_q,
+                alkaid_soc_top_0.gen_dual_hart_fabric.u_chi_hnf.hw_state_q,
+                alkaid_soc_top_0.gen_dual_hart_fabric.u_chi_hnf.w_busy,
+                alkaid_soc_top_0.gen_dual_hart_fabric.u_chi_hnf.amo_active_q);
         end
     end
 `endif
@@ -1783,16 +1783,16 @@ module tb_top (
                              alkaid_soc_top_0.u_core.dispatch_stage3_tag_valid_o,
                              alkaid_soc_top_0.u_core.dispatch_stage3_tag_waddr_o);
 `ifdef ALKAID_DUAL_HART
-                    $display("COHERENCY: amo_active=%b owner=%0d granule=0x%08x write_active=%b write_owner=%0d aw_done=%b w_done=%b rslots=%b wslots=%b downstream(ar=%b/%b r=%b/%b aw=%b/%b w=%b/%b b=%b/%b)",
-                             alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.amo_active,
-                             alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.amo_owner,
-                             {alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.amo_granule, 3'b000},
-                             alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.write_active,
-                             alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.write_owner,
-                             alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.write_aw_done,
-                             alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.write_w_done,
-                             alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.rslot_valid,
-                             alkaid_soc_top_0.gen_dual_hart_fabric.u_coherency_manager.wslot_valid,
+                    $display("COHERENCY(CHI): amo_active=%b owner=%0d granule=0x%08x wstate=%0d write_owner=%0d aw_done=%b w_done=%b rslots=%b snp_done=%b downstream(ar=%b/%b r=%b/%b aw=%b/%b w=%b/%b b=%b/%b)",
+                             alkaid_soc_top_0.gen_dual_hart_fabric.u_chi_hnf.amo_active_q,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.u_chi_hnf.amo_owner_q,
+                             {alkaid_soc_top_0.gen_dual_hart_fabric.u_chi_hnf.amo_granule_q, 3'b000},
+                             alkaid_soc_top_0.gen_dual_hart_fabric.u_chi_hnf.hw_state_q,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.u_chi_hnf.w_owner_q,
+                             ~alkaid_soc_top_0.gen_dual_hart_fabric.u_chi_hnf.w_aw_pending_q,
+                             ~alkaid_soc_top_0.gen_dual_hart_fabric.u_chi_hnf.w_w_pending_q,
+                             alkaid_soc_top_0.gen_dual_hart_fabric.u_chi_hnf.rslot_valid_q,
+                             ~alkaid_soc_top_0.gen_dual_hart_fabric.u_chi_hnf.w_snp_pending_q,
                              alkaid_soc_top_0.M1_AXI_ARVALID,
                              alkaid_soc_top_0.M1_AXI_ARREADY,
                              alkaid_soc_top_0.M1_AXI_RVALID,

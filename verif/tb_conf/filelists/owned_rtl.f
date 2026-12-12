@@ -1,6 +1,7 @@
 +incdir+deps/hardware-level/src/alkaid/rtl/core
 +incdir+deps/hardware-level/src/alkaid/rtl/perips
 +incdir+deps/hardware-level/src/alkaid/rtl/perips/apb_i2c
+deps/hardware-level/src/alkaid/rtl/subsys/chi_pkg.sv
 deps/hardware-level/src/alkaid/rtl/core/agu.sv
 deps/hardware-level/src/alkaid/rtl/core/clint.sv
 deps/hardware-level/src/alkaid/rtl/core/clint_swi.sv
@@ -71,6 +72,8 @@ deps/hardware-level/src/alkaid/rtl/soc/alkaid_soc_top.sv
 deps/hardware-level/src/alkaid/rtl/subsys/axi2apb.sv
 deps/hardware-level/src/alkaid/rtl/subsys/axi_dual_read_arbiter.sv
 deps/hardware-level/src/alkaid/rtl/subsys/axi_dual_coherency_manager.sv
+deps/hardware-level/src/alkaid/rtl/subsys/chi_rnf_axi_bridge.sv
+deps/hardware-level/src/alkaid/rtl/subsys/chi_hnf_coherency_hub.sv
 deps/hardware-level/src/alkaid/rtl/subsys/axi_interconnect.sv
 deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_rw_cache.sv
 deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_rw_cache_ctrl.sv
