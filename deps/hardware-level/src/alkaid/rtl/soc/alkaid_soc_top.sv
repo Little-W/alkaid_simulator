@@ -329,6 +329,26 @@ module alkaid_soc_top #(
     wire C0_D_AXI_RVALID;
     wire C0_D_AXI_RREADY;
     wire core0_lsu_snoop_valid;
+    wire C0_D_AXI_R_UNIQUE;
+    wire C1_D_AXI_R_UNIQUE;
+    wire core0_dcache_snp_req_valid;
+    wire [`BUS_ADDR_WIDTH-1:0] core0_dcache_snp_req_addr;
+    wire core0_dcache_snp_req_is_unique;
+    wire core0_dcache_snp_req_ready;
+    wire core0_dcache_snp_rsp_valid;
+    wire core0_dcache_snp_rsp_has_data;
+    wire [`BUS_DATA_WIDTH-1:0] core0_dcache_snp_rsp_data;
+    wire [2:0] core0_dcache_snp_rsp_resp;
+    wire core0_dcache_snp_rsp_ready;
+    wire core1_dcache_snp_req_valid;
+    wire [`BUS_ADDR_WIDTH-1:0] core1_dcache_snp_req_addr;
+    wire core1_dcache_snp_req_is_unique;
+    wire core1_dcache_snp_req_ready;
+    wire core1_dcache_snp_rsp_valid;
+    wire core1_dcache_snp_rsp_has_data;
+    wire [`BUS_DATA_WIDTH-1:0] core1_dcache_snp_rsp_data;
+    wire [2:0] core1_dcache_snp_rsp_resp;
+    wire core1_dcache_snp_rsp_ready;
     wire [`BUS_ADDR_WIDTH-1:0] core0_lsu_snoop_addr;
     wire core1_lsu_snoop_valid;
     wire [`BUS_ADDR_WIDTH-1:0] core1_lsu_snoop_addr;
@@ -547,6 +567,7 @@ module alkaid_soc_top #(
         .L1_ICACHE_PREFETCH    (ICACHE_PREFETCH),
         .ENABLE_L1_DCACHE      ((HART_COUNT == 1) ? ENABLE_DCACHE :
                                 ENABLE_DUAL_PRIVATE_DCACHE),
+        .ENABLE_DCACHE_WRITE_BACK((HART_COUNT > 1) && ENABLE_DUAL_PRIVATE_DCACHE),
         .L1_DCACHE_ENTRIES     ((HART_COUNT == 1) ? DCACHE_ENTRIES :
                                 DUAL_PRIVATE_DCACHE_ENTRIES),
         .L1_DCACHE_WAYS        ((HART_COUNT == 1) ? DCACHE_WAYS :
@@ -693,7 +714,17 @@ module alkaid_soc_top #(
         .M1_AXI_RRESP  (C0_D_AXI_RRESP),
         .M1_AXI_RLAST  (C0_D_AXI_RLAST),
         .M1_AXI_RVALID (C0_D_AXI_RVALID),
-        .M1_AXI_RREADY (C0_D_AXI_RREADY)
+        .M1_AXI_RREADY (C0_D_AXI_RREADY),
+        .M1_AXI_R_UNIQUE(C0_D_AXI_R_UNIQUE),
+        .dcache_snp_req_valid_i(core0_dcache_snp_req_valid),
+        .dcache_snp_req_addr_i(core0_dcache_snp_req_addr),
+        .dcache_snp_req_is_unique_i(core0_dcache_snp_req_is_unique),
+        .dcache_snp_req_ready_o(core0_dcache_snp_req_ready),
+        .dcache_snp_rsp_valid_o(core0_dcache_snp_rsp_valid),
+        .dcache_snp_rsp_has_data_o(core0_dcache_snp_rsp_has_data),
+        .dcache_snp_rsp_data_o(core0_dcache_snp_rsp_data),
+        .dcache_snp_rsp_resp_o(core0_dcache_snp_rsp_resp),
+        .dcache_snp_rsp_ready_i(core0_dcache_snp_rsp_ready)
     );
 
     generate
@@ -702,6 +733,16 @@ module alkaid_soc_top #(
             assign core0_lsu_snoop_addr = {`BUS_ADDR_WIDTH{1'b0}};
             assign core1_lsu_snoop_valid = 1'b0;
             assign core1_lsu_snoop_addr = {`BUS_ADDR_WIDTH{1'b0}};
+            assign C0_D_AXI_R_UNIQUE = 1'b1;
+            assign C1_D_AXI_R_UNIQUE = 1'b1;
+            assign core0_dcache_snp_req_valid = 1'b0;
+            assign core0_dcache_snp_req_addr = {`BUS_ADDR_WIDTH{1'b0}};
+            assign core0_dcache_snp_req_is_unique = 1'b0;
+            assign core0_dcache_snp_rsp_ready = 1'b1;
+            assign core1_dcache_snp_req_valid = 1'b0;
+            assign core1_dcache_snp_req_addr = {`BUS_ADDR_WIDTH{1'b0}};
+            assign core1_dcache_snp_req_is_unique = 1'b0;
+            assign core1_dcache_snp_rsp_ready = 1'b1;
             assign M0_AXI_ARID = C0_I_AXI_ARID;
             assign M0_AXI_ARADDR = C0_I_AXI_ARADDR;
             assign M0_AXI_ARLEN = C0_I_AXI_ARLEN;
@@ -831,6 +872,7 @@ module alkaid_soc_top #(
                     DUAL_PRIVATE_ICACHE_OUTSTANDING_DEPTH),
                 .L1_ICACHE_PREFETCH(ICACHE_PREFETCH),
                 .ENABLE_L1_DCACHE(ENABLE_DUAL_PRIVATE_DCACHE),
+                .ENABLE_DCACHE_WRITE_BACK(ENABLE_DUAL_PRIVATE_DCACHE),
                 .L1_DCACHE_ENTRIES(DUAL_PRIVATE_DCACHE_ENTRIES),
                 .L1_DCACHE_WAYS(DUAL_PRIVATE_DCACHE_WAYS),
                 .L1_DCACHE_OUTSTANDING_DEPTH(
@@ -895,7 +937,17 @@ module alkaid_soc_top #(
                 .D_AXI_ARREADY(C1_D_AXI_ARREADY), .D_AXI_RID(C1_D_AXI_RID),
                 .D_AXI_RDATA(C1_D_AXI_RDATA), .D_AXI_RRESP(C1_D_AXI_RRESP),
                 .D_AXI_RLAST(C1_D_AXI_RLAST), .D_AXI_RVALID(C1_D_AXI_RVALID),
-                .D_AXI_RREADY(C1_D_AXI_RREADY)
+                .D_AXI_RREADY(C1_D_AXI_RREADY),
+                .D_AXI_R_UNIQUE(C1_D_AXI_R_UNIQUE),
+                .dcache_snp_req_valid_i(core1_dcache_snp_req_valid),
+                .dcache_snp_req_addr_i(core1_dcache_snp_req_addr),
+                .dcache_snp_req_is_unique_i(core1_dcache_snp_req_is_unique),
+                .dcache_snp_req_ready_o(core1_dcache_snp_req_ready),
+                .dcache_snp_rsp_valid_o(core1_dcache_snp_rsp_valid),
+                .dcache_snp_rsp_has_data_o(core1_dcache_snp_rsp_has_data),
+                .dcache_snp_rsp_data_o(core1_dcache_snp_rsp_data),
+                .dcache_snp_rsp_resp_o(core1_dcache_snp_rsp_resp),
+                .dcache_snp_rsp_ready_i(core1_dcache_snp_rsp_ready)
             );
 
             wire [1:0][`BUS_ID_WIDTH-1:0] core_i_arid =
@@ -1121,7 +1173,8 @@ module alkaid_soc_top #(
                 .p_addr_w (`BUS_ADDR_WIDTH),
                 .p_data_w (`BUS_DATA_WIDTH),
                 .p_node_id(chi_pkg::p_node_rn0),
-                .p_hnf_id (chi_pkg::p_node_hnf)
+                .p_hnf_id (chi_pkg::p_node_hnf),
+                .p_enable_writeback(ENABLE_DUAL_PRIVATE_DCACHE)
             ) u_chi_rnf_hart0 (
                 .clk(clk), .rst_n(rst_n),
                 .i_s_axi_awid(C0_D_AXI_AWID), .i_s_axi_awaddr(C0_D_AXI_AWADDR),
@@ -1144,8 +1197,18 @@ module alkaid_soc_top #(
                 .o_s_axi_rdata(C0_D_AXI_RDATA), .o_s_axi_rresp(C0_D_AXI_RRESP),
                 .o_s_axi_rlast(C0_D_AXI_RLAST), .o_s_axi_rvalid(C0_D_AXI_RVALID),
                 .i_s_axi_rready(C0_D_AXI_RREADY),
+                .o_s_axi_r_unique(C0_D_AXI_R_UNIQUE),
                 .o_snoop_invalidate_valid(core0_lsu_snoop_valid),
                 .o_snoop_invalidate_addr(core0_lsu_snoop_addr),
+                .o_dcache_snp_req_valid(core0_dcache_snp_req_valid),
+                .o_dcache_snp_req_addr(core0_dcache_snp_req_addr),
+                .o_dcache_snp_req_is_unique(core0_dcache_snp_req_is_unique),
+                .i_dcache_snp_req_ready(core0_dcache_snp_req_ready),
+                .i_dcache_snp_rsp_valid(core0_dcache_snp_rsp_valid),
+                .i_dcache_snp_rsp_has_data(core0_dcache_snp_rsp_has_data),
+                .i_dcache_snp_rsp_data(core0_dcache_snp_rsp_data),
+                .i_dcache_snp_rsp_resp(core0_dcache_snp_rsp_resp),
+                .o_dcache_snp_rsp_ready(core0_dcache_snp_rsp_ready),
                 .o_txreq_flitpend(rn0_txreq_flitpend), .o_txreq_flitv(rn0_txreq_flitv),
                 .o_txreq_srcid(rn0_txreq_srcid), .o_txreq_tgtid(rn0_txreq_tgtid),
                 .o_txreq_txnid(rn0_txreq_txnid), .o_txreq_opcode(rn0_txreq_opcode),
@@ -1186,7 +1249,8 @@ module alkaid_soc_top #(
                 .p_addr_w (`BUS_ADDR_WIDTH),
                 .p_data_w (`BUS_DATA_WIDTH),
                 .p_node_id(chi_pkg::p_node_rn1),
-                .p_hnf_id (chi_pkg::p_node_hnf)
+                .p_hnf_id (chi_pkg::p_node_hnf),
+                .p_enable_writeback(ENABLE_DUAL_PRIVATE_DCACHE)
             ) u_chi_rnf_hart1 (
                 .clk(clk), .rst_n(rst_n),
                 .i_s_axi_awid(C1_D_AXI_AWID), .i_s_axi_awaddr(C1_D_AXI_AWADDR),
@@ -1209,8 +1273,18 @@ module alkaid_soc_top #(
                 .o_s_axi_rdata(C1_D_AXI_RDATA), .o_s_axi_rresp(C1_D_AXI_RRESP),
                 .o_s_axi_rlast(C1_D_AXI_RLAST), .o_s_axi_rvalid(C1_D_AXI_RVALID),
                 .i_s_axi_rready(C1_D_AXI_RREADY),
+                .o_s_axi_r_unique(C1_D_AXI_R_UNIQUE),
                 .o_snoop_invalidate_valid(core1_lsu_snoop_valid),
                 .o_snoop_invalidate_addr(core1_lsu_snoop_addr),
+                .o_dcache_snp_req_valid(core1_dcache_snp_req_valid),
+                .o_dcache_snp_req_addr(core1_dcache_snp_req_addr),
+                .o_dcache_snp_req_is_unique(core1_dcache_snp_req_is_unique),
+                .i_dcache_snp_req_ready(core1_dcache_snp_req_ready),
+                .i_dcache_snp_rsp_valid(core1_dcache_snp_rsp_valid),
+                .i_dcache_snp_rsp_has_data(core1_dcache_snp_rsp_has_data),
+                .i_dcache_snp_rsp_data(core1_dcache_snp_rsp_data),
+                .i_dcache_snp_rsp_resp(core1_dcache_snp_rsp_resp),
+                .o_dcache_snp_rsp_ready(core1_dcache_snp_rsp_ready),
                 .o_txreq_flitpend(rn1_txreq_flitpend), .o_txreq_flitv(rn1_txreq_flitv),
                 .o_txreq_srcid(rn1_txreq_srcid), .o_txreq_tgtid(rn1_txreq_tgtid),
                 .o_txreq_txnid(rn1_txreq_txnid), .o_txreq_opcode(rn1_txreq_opcode),
@@ -1253,7 +1327,7 @@ module alkaid_soc_top #(
                 .p_hnf_id(chi_pkg::p_node_hnf),
                 .p_rn0_id(chi_pkg::p_node_rn0),
                 .p_rn1_id(chi_pkg::p_node_rn1),
-                .p_chi_enable_snoop_filter(1'b1)
+                .p_chi_enable_snoop_filter(ENABLE_DUAL_PRIVATE_DCACHE)
             ) u_chi_hnf (
                 .clk(clk), .rst_n(rst_n),
                 .i_rn0_txreq_flitpend(rn0_txreq_flitpend), .i_rn0_txreq_flitv(rn0_txreq_flitv),
@@ -2000,3 +2074,4 @@ module alkaid_soc_top #(
     );
 
 endmodule
+
