@@ -470,7 +470,7 @@ test_all: alkaid_test compile_test_src
 #   make jtag_sim  [JTAG_RBB_HOST=127.0.0.1] [JTAG_RBB_PORT=9824] [JTAG_FLASH_HEX=...] [DUMPWAVE=0|1]
 #   make jtag_openocd [JTAG_RBB_HOST=127.0.0.1] [JTAG_RBB_PORT=9824] [OPENOCD_GDB_PORT=3333]
 #   make jtag_gdb  [GDB_ELF=path/to/app.elf] [OPENOCD_GDB_PORT=3333]
-#   make jtag_openocd_gdb [GDB_ELF=path/to/app.elf]   # 一键启动仿真 + OpenOCD + GDB
+#   make jtag_openocd_gdb jtag_flash_download [GDB_ELF=path/to/app.elf]   # 一键启动仿真 + OpenOCD + GDB
 # ============================================================================
 JTAG_BUILD_DIR ?= ${BUILD_DIR}/jtag_dm_verilator
 JTAG_EXEC      := ${JTAG_BUILD_DIR}/Vtb_jtag_dm
@@ -582,6 +582,19 @@ jtag_openocd_gdb: jtag_compile
 		-ex "target extended-remote localhost:${OPENOCD_GDB_PORT}" \
 		-ex "info reg" \
 		${GDB_EXTRA_ARGS} $$ELF_ARG
+
+jtag_flash_download:
+	@if [ -z "${FLASH_ELF}" ] && [ -z "${FLASH_BIN}" ]; then \
+		echo "Error: specify FLASH_ELF=<path/to/app.elf> or FLASH_BIN=<path/to/image.bin>"; \
+		echo "Example (OpenOCD running): make jtag_flash_download FLASH_ELF=build/app.elf OPENOCD_TCL_PORT=6666"; \
+		echo "Example (direct sim RBB):  make jtag_flash_download FLASH_ELF=build/app.elf FLASH_BACKEND=rbb JTAG_RBB_PORT=9824"; \
+		exit 1; \
+	fi
+	@DL_ARGS="--backend ${FLASH_BACKEND} --host ${OPENOCD_TCL_HOST} --port ${OPENOCD_TCL_PORT} --rbb-host ${JTAG_RBB_HOST} --rbb-port ${JTAG_RBB_PORT} --flash-addr ${FLASH_ADDR}"; \
+	if [ -n "${FLASH_ELF}" ]; then DL_ARGS="$$DL_ARGS --elf ${FLASH_ELF}"; else DL_ARGS="$$DL_ARGS --bin ${FLASH_BIN}"; fi; \
+	if [ "${FLASH_VERIFY}" = "0" ]; then DL_ARGS="$$DL_ARGS --no-verify"; fi; \
+	if [ "${FLASH_REBOOT}" = "0" ]; then DL_ARGS="$$DL_ARGS --no-reboot"; fi; \
+	${PYTHON} ${SIM_ROOT_DIR}/deps/tools/jtag_flash_download.py $$DL_ARGS ${FLASH_EXTRA_ARGS}
 
 debug_sim: jtag_sim
 
