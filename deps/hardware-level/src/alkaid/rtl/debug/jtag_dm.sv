@@ -176,10 +176,12 @@ module jtag_dm #(
     typedef enum logic [1:0] {
         ABS_IDLE    = 2'd0,
         ABS_EXEC    = 2'd1,
-        ABS_PROGBUF = 2'd2
+        ABS_PROGBUF = 2'd2,
+        ABS_RD_WAIT = 2'd3
     } abs_state_e;
 
     abs_state_e  abs_state_q;
+    logic [1:0]  abs_rd_wait_q;
     logic [31:0] abs_cmd_q;
     logic        dbg_gpr_we_q;
     logic [4:0]  dbg_gpr_addr_q;
@@ -386,6 +388,7 @@ module jtag_dm #(
             progbuf_q[3]       <= 32'h0000_0013;
             cmderr_q           <= CMDERR_NONE;
             abs_state_q        <= ABS_IDLE;
+            abs_rd_wait_q      <= 2'd0;
             abs_cmd_q          <= 32'd0;
             dbg_gpr_we_q       <= 1'b0;
             dbg_gpr_addr_q     <= 5'd0;
@@ -430,6 +433,15 @@ module jtag_dm #(
 
             // ---- 抽象指令执行状态机 ----
             case (abs_state_q)
+                ABS_RD_WAIT: begin
+                    // 等待 1 拍前向地址寄存 + 1 拍核内读数据寄存（共 2 拍）后采样
+                    if (abs_rd_wait_q == 2'd0) begin
+                        abs_state_q <= ABS_EXEC;
+                    end else begin
+                        abs_rd_wait_q <= abs_rd_wait_q - 2'd1;
+                    end
+                end
+
                 ABS_EXEC: begin
                     // 检查 regno 范围并执行一次 GPR/CSR 读写（若 transfer=1）
                     if (abs_cmd_q[17]) begin
@@ -578,6 +590,7 @@ module jtag_dm #(
                             resumeack_q       <= 1'b0;
                             cmderr_q          <= CMDERR_NONE;
                             abs_state_q       <= ABS_IDLE;
+                            abs_rd_wait_q     <= 2'd0;
                             sbbusyerror_q     <= 1'b0;
                             sberror_q         <= SBERR_NONE;
                         end else begin
@@ -633,8 +646,14 @@ module jtag_dm #(
                                         cmderr_q <= CMDERR_UNSUPPORTED;
                                     end else begin
                                         abs_cmd_q      <= dmi_req_data_i;
-                                        abs_state_q    <= ABS_EXEC;
-                                        // 提前送出 GPR/CSR 读地址，下一拍在 ABS_EXEC 采样返回数据
+                                        // 读操作需等待 2 拍（前向地址寄存 + 核内读回寄存），写/仅 postexec 直接进入 ABS_EXEC
+                                        if (dmi_req_data_i[17] && !dmi_req_data_i[16]) begin
+                                            abs_state_q   <= ABS_RD_WAIT;
+                                            abs_rd_wait_q <= 2'd1;
+                                        end else begin
+                                            abs_state_q   <= ABS_EXEC;
+                                        end
+                                        // 提前送出 GPR/CSR 读地址，待核内流水线对齐后在 ABS_EXEC 采样返回数据
                                         dbg_gpr_addr_q <= dmi_req_data_i[4:0];
                                         dbg_csr_addr_q <= dmi_req_data_i[11:0];
                                     end

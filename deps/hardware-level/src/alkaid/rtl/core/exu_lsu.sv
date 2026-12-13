@@ -465,11 +465,10 @@ C_M_AXI_DATA_WIDTH/8
     logic [C_M_AXI_DATA_WIDTH-1:0] lsu_hot_cache_rdata;
 
     logic effective_request_accepted;
-    assign effective_request_accepted = effective_req_mem_i && !int_assert_i &&
-                                      ((effective_mem_op_load_i &&
-                                        ((normal_arvalid && M_AXI_ARREADY) ||
-                                         lsu_hot_cache_hit)) ||
-                                       (effective_mem_op_store_i && normal_awvalid && M_AXI_AWREADY));
+    assign effective_request_accepted =
+        (normal_arvalid && M_AXI_ARREADY) ||
+        (effective_req_mem_i && !int_assert_i && effective_mem_op_load_i && lsu_hot_cache_hit) ||
+        (normal_awvalid && M_AXI_AWREADY);
     logic input_request_accepted;
     assign input_request_accepted = !effective_from_split_second && effective_request_accepted;
 
@@ -481,8 +480,8 @@ C_M_AXI_DATA_WIDTH/8
     // 输入FIFO写入使能
     assign input_fifo_wr_en = should_push_input_fifo;
 
-    // 输入FIFO读取使能 - FIFO为空时允许push+pop丢弃已直通接受的当前请求
-    assign input_fifo_rd_en = (input_fifo_rd_allow || input_fifo_wr_en) && input_request_accepted;
+    // 输入FIFO读取使能 - input_request_accepted 为高时必有队头可弹或空队直通推入
+    assign input_fifo_rd_en = input_request_accepted;
 
     // 输入FIFO操作码生成
     assign input_fifo_op    = {input_fifo_wr_en, input_fifo_rd_en};
@@ -1720,42 +1719,62 @@ C_M_AXI_DATA_WIDTH/8
     assign mem_wmask_out =
         !write_fifo_empty ? write_fifo_strb_rd : effective_mem_wmask_bus;
 
+    // 将 M_AXI_AWREADY 因子化到 input_fifo0_ce 末级单 LUT3，并限制 CE 扇出以缩短关键路径
+    logic input_fifo0_pop_needed;
+    logic input_fifo0_ce_no_aw;
+    logic input_fifo0_ce_aw_qual;
+    logic input_fifo0_ce;
+
+    assign input_fifo0_pop_needed = !effective_from_split_second &&
+                                    (input_fifo_full || input_fifo_wr_en);
+    assign input_fifo0_ce_no_aw =
+        (input_fifo_wr_en && input_fifo_empty) ||
+        (input_fifo0_pop_needed &&
+         ((normal_arvalid && M_AXI_ARREADY) ||
+          (read_req_valid && lsu_hot_cache_hit)));
+    assign input_fifo0_ce_aw_qual = input_fifo0_pop_needed && normal_awvalid;
+    assign input_fifo0_ce = input_fifo0_ce_no_aw ||
+                            (input_fifo0_ce_aw_qual && M_AXI_AWREADY);
+
     // 输入 FIFO 采用 2 项移位头寄存器结构：slot0 始终保存队头，满队弹出时由 slot1 前移
+    // 当 input_fifo0_ce 有效时，input_fifo_full 唯一决定数据来源（满队必移位、非满必载新请求）
     always_ff @(posedge clk) begin
-        if (input_fifo_rd_en && input_fifo_full) begin
-            input_fifo0_load_type            <= input_fifo1_load_type;
-            input_fifo0_store_size           <= input_fifo1_store_size;
-            input_fifo0_is_store             <= input_fifo1_is_store;
-            input_fifo0_rd_addr              <= input_fifo1_rd_addr;
-            input_fifo0_mem_addr             <= input_fifo1_mem_addr;
-            input_fifo0_hot_cacheable        <= input_fifo1_hot_cacheable;
-            input_fifo0_hot_beat             <= input_fifo1_hot_beat;
-            input_fifo0_hot_mask_full        <= input_fifo1_hot_mask_full;
-            input_fifo0_hot_mask_any         <= input_fifo1_hot_mask_any;
-            input_fifo0_hot_split_word_first <= input_fifo1_hot_split_word_first;
-            input_fifo0_mem_wdata            <= input_fifo1_mem_wdata;
-            input_fifo0_mem_wmask            <= input_fifo1_mem_wmask;
-            input_fifo0_commit_id            <= input_fifo1_commit_id;
-            input_fifo0_ticket_valid         <= input_fifo1_ticket_valid;
-        end else if (input_fifo_wr_en && (input_fifo_empty || input_fifo_rd_en)) begin
-            input_fifo0_load_type            <= mem_load_type_i;
-            input_fifo0_store_size           <= mem_store_size_i;
-            input_fifo0_is_store             <= mem_op_store_i;
-            input_fifo0_rd_addr              <= COMPACT_STAGE3_WADDR ? `ZeroReg : rd_addr_i;
-            input_fifo0_mem_addr             <= mem_addr_i;
-            input_fifo0_hot_cacheable        <=
-                mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
-                HOT_CACHE_DTCM_TAG;
-            input_fifo0_hot_beat             <= mem_addr_i[`DTCM_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
-            input_fifo0_hot_mask_full        <= &mem_wmask_i;
-            input_fifo0_hot_mask_any         <= |mem_wmask_i;
-            input_fifo0_hot_split_word_first <=
-                ENABLE_MISALIGNED_DATA && !ENABLE_RV64 &&
-                (&mem_wmask_i) && (|mem_addr_i[1:0]);
-            input_fifo0_mem_wdata            <= mem_wdata_i;
-            input_fifo0_mem_wmask            <= mem_wmask_i;
-            input_fifo0_commit_id            <= commit_id_i;
-            input_fifo0_ticket_valid         <= stage3_ticket_valid_i;
+        if (input_fifo0_ce) begin
+            if (input_fifo_full) begin
+                input_fifo0_load_type            <= input_fifo1_load_type;
+                input_fifo0_store_size           <= input_fifo1_store_size;
+                input_fifo0_is_store             <= input_fifo1_is_store;
+                input_fifo0_rd_addr              <= input_fifo1_rd_addr;
+                input_fifo0_mem_addr             <= input_fifo1_mem_addr;
+                input_fifo0_hot_cacheable        <= input_fifo1_hot_cacheable;
+                input_fifo0_hot_beat             <= input_fifo1_hot_beat;
+                input_fifo0_hot_mask_full        <= input_fifo1_hot_mask_full;
+                input_fifo0_hot_mask_any         <= input_fifo1_hot_mask_any;
+                input_fifo0_hot_split_word_first <= input_fifo1_hot_split_word_first;
+                input_fifo0_mem_wdata            <= input_fifo1_mem_wdata;
+                input_fifo0_mem_wmask            <= input_fifo1_mem_wmask;
+                input_fifo0_commit_id            <= input_fifo1_commit_id;
+                input_fifo0_ticket_valid         <= input_fifo1_ticket_valid;
+            end else begin
+                input_fifo0_load_type            <= mem_load_type_i;
+                input_fifo0_store_size           <= mem_store_size_i;
+                input_fifo0_is_store             <= mem_op_store_i;
+                input_fifo0_rd_addr              <= COMPACT_STAGE3_WADDR ? `ZeroReg : rd_addr_i;
+                input_fifo0_mem_addr             <= mem_addr_i;
+                input_fifo0_hot_cacheable        <=
+                    mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
+                    HOT_CACHE_DTCM_TAG;
+                input_fifo0_hot_beat             <= mem_addr_i[`DTCM_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
+                input_fifo0_hot_mask_full        <= &mem_wmask_i;
+                input_fifo0_hot_mask_any         <= |mem_wmask_i;
+                input_fifo0_hot_split_word_first <=
+                    ENABLE_MISALIGNED_DATA && !ENABLE_RV64 &&
+                    (&mem_wmask_i) && (|mem_addr_i[1:0]);
+                input_fifo0_mem_wdata            <= mem_wdata_i;
+                input_fifo0_mem_wmask            <= mem_wmask_i;
+                input_fifo0_commit_id            <= commit_id_i;
+                input_fifo0_ticket_valid         <= stage3_ticket_valid_i;
+            end
         end
 
         if (input_fifo_wr_en && !input_fifo_empty) begin

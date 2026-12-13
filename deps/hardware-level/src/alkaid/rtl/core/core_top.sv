@@ -741,28 +741,76 @@ module core_top #(
     logic                        pb_issue_valid;
     logic [`INST_ADDR_WIDTH-1:0] exu_next_pc_calc;
 
+    // DM <-> Core 1 拍边界流水线内部连线（dbg_resethaltreq_i 保留直连异步复位分支）
+    logic                        dbg_halt_req_pipe;
+    logic                        dbg_resume_req_pipe;
+    logic                        dbg_gpr_we_pipe;
+    logic [4:0]                  dbg_gpr_addr_pipe;
+    logic [31:0]                 dbg_gpr_wdata_pipe;
+    logic                        dbg_csr_we_pipe;
+    logic [11:0]                 dbg_csr_addr_pipe;
+    logic [31:0]                 dbg_csr_wdata_pipe;
+    logic                        dbg_progbuf_run_pipe;
+    logic [31:0]                 dbg_progbuf0_pipe;
+    logic [31:0]                 dbg_progbuf1_pipe;
+    logic [31:0]                 dbg_progbuf2_pipe;
+    logic [31:0]                 dbg_progbuf3_pipe;
+
     assign exu_next_pc_calc = exu_bru_jump_flag_o ? exu_bru_jump_addr_o :
                               (dispatch_inst_addr_o + (dispatch_inst_len_2_o ?
                                {{(`INST_ADDR_WIDTH-2){1'b0}}, 2'd2} :
                                {{(`INST_ADDR_WIDTH-3){1'b0}}, 3'd4}));
 
-    assign dbg_csr_is_dbg_reg = (dbg_csr_addr_i == 12'h7B0) ||
-                                (dbg_csr_addr_i == 12'h7B1) ||
-                                (dbg_csr_addr_i == 12'h7B2) ||
-                                (dbg_csr_addr_i == 12'h7B3);
+    assign dbg_csr_is_dbg_reg = (dbg_csr_addr_pipe == 12'h7B0) ||
+                                (dbg_csr_addr_pipe == 12'h7B1) ||
+                                (dbg_csr_addr_pipe == 12'h7B2) ||
+                                (dbg_csr_addr_pipe == 12'h7B3);
 
     always_comb begin
         case (pb_idx_q)
-            3'd0:    pb_cur_inst = dbg_progbuf0_i;
-            3'd1:    pb_cur_inst = dbg_progbuf1_i;
-            3'd2:    pb_cur_inst = dbg_progbuf2_i;
-            3'd3:    pb_cur_inst = dbg_progbuf3_i;
+            3'd0:    pb_cur_inst = dbg_progbuf0_pipe;
+            3'd1:    pb_cur_inst = dbg_progbuf1_pipe;
+            3'd2:    pb_cur_inst = dbg_progbuf2_pipe;
+            3'd3:    pb_cur_inst = dbg_progbuf3_pipe;
             default: pb_cur_inst = 32'h0010_0073; // 隐式 ebreak
         endcase
     end
 
     generate
         if (ENABLE_JTAG_DM) begin : gen_jtag_debug_ctrl
+            // DM -> Core 1 拍输入寄存切片与 Core -> DM 1 拍输出寄存切片
+            logic        dbg_halt_req_q;
+            logic        dbg_resume_req_q;
+            logic        dbg_gpr_we_q;
+            logic [4:0]  dbg_gpr_addr_q;
+            logic [31:0] dbg_gpr_wdata_q;
+            logic        dbg_csr_we_q;
+            logic [11:0] dbg_csr_addr_q;
+            logic [31:0] dbg_csr_wdata_q;
+            logic        dbg_progbuf_run_q;
+            logic [31:0] dbg_progbuf0_q;
+            logic [31:0] dbg_progbuf1_q;
+            logic [31:0] dbg_progbuf2_q;
+            logic [31:0] dbg_progbuf3_q;
+            logic        dbg_halted_q;
+            logic [31:0] dbg_gpr_rdata_q;
+            logic [31:0] dbg_csr_rdata_q;
+            logic [31:0] dbg_csr_rdata_mux;
+
+            assign dbg_halt_req_pipe    = dbg_halt_req_q;
+            assign dbg_resume_req_pipe  = dbg_resume_req_q;
+            assign dbg_gpr_we_pipe      = dbg_gpr_we_q;
+            assign dbg_gpr_addr_pipe    = dbg_gpr_addr_q;
+            assign dbg_gpr_wdata_pipe   = dbg_gpr_wdata_q;
+            assign dbg_csr_we_pipe      = dbg_csr_we_q;
+            assign dbg_csr_addr_pipe    = dbg_csr_addr_q;
+            assign dbg_csr_wdata_pipe   = dbg_csr_wdata_q;
+            assign dbg_progbuf_run_pipe = dbg_progbuf_run_q;
+            assign dbg_progbuf0_pipe    = dbg_progbuf0_q;
+            assign dbg_progbuf1_pipe    = dbg_progbuf1_q;
+            assign dbg_progbuf2_pipe    = dbg_progbuf2_q;
+            assign dbg_progbuf3_pipe    = dbg_progbuf3_q;
+
             assign dbg_ebreak_hit = (dbg_state_q == DBG_RUN) &&
                                     dcsr_q[15] && exu_ebreak_o && inst_clint_valid;
             assign dbg_step_hit   = (dbg_state_q == DBG_RUN) &&
@@ -770,7 +818,7 @@ module core_top #(
 
             assign dbg_parked     = (dbg_state_q == DBG_HALTED);
             assign dbg_in_progbuf = (dbg_state_q == DBG_PROGBUF);
-            assign dbg_halted_o   = (dbg_state_q == DBG_HALTED) || (dbg_state_q == DBG_PROGBUF);
+            assign dbg_halted_o   = dbg_halted_q;
             assign dbg_resume_ack_o   = dbg_resume_ack_q;
             assign dbg_progbuf_done_o = dbg_progbuf_done_q;
             assign dbg_resume_jump    = (dbg_state_q == DBG_RESUME_SYNC);
@@ -800,6 +848,22 @@ module core_top #(
                     dbg_step_armed_q     <= 1'b0;
                     dbg_resume_ack_q     <= 1'b0;
                     dbg_progbuf_done_q   <= 1'b0;
+                    dbg_halt_req_q       <= 1'b0;
+                    dbg_resume_req_q     <= 1'b0;
+                    dbg_gpr_we_q         <= 1'b0;
+                    dbg_gpr_addr_q       <= 5'd0;
+                    dbg_gpr_wdata_q      <= 32'd0;
+                    dbg_csr_we_q         <= 1'b0;
+                    dbg_csr_addr_q       <= 12'd0;
+                    dbg_csr_wdata_q      <= 32'd0;
+                    dbg_progbuf_run_q    <= 1'b0;
+                    dbg_progbuf0_q       <= 32'h0000_0013;
+                    dbg_progbuf1_q       <= 32'h0000_0013;
+                    dbg_progbuf2_q       <= 32'h0000_0013;
+                    dbg_progbuf3_q       <= 32'h0000_0013;
+                    dbg_halted_q         <= dbg_resethaltreq_i;
+                    dbg_gpr_rdata_q      <= 32'd0;
+                    dbg_csr_rdata_q      <= 32'd0;
                     // dcsr 默认值：xdebugver=4(v0.13), ebreakm=1, prv=3(M-mode)
                     dcsr_q               <= {4'd4, 12'd0, 1'b1, 6'd0, 3'd0, 3'd0, 1'b0, 2'd3};
                     dpc_q                <= reset_pc;
@@ -809,6 +873,26 @@ module core_top #(
                 end else begin
                     dbg_resume_ack_q   <= 1'b0;
                     dbg_progbuf_done_q <= 1'b0;
+
+                    // 采样 DM -> Core 输入控制/数据（同拍对齐写使能与 progbuf 启动）
+                    dbg_halt_req_q     <= dbg_halt_req_i;
+                    dbg_resume_req_q   <= dbg_resume_req_i;
+                    dbg_gpr_we_q       <= dbg_gpr_we_i;
+                    dbg_gpr_addr_q     <= dbg_gpr_addr_i;
+                    dbg_gpr_wdata_q    <= dbg_gpr_wdata_i;
+                    dbg_csr_we_q       <= dbg_csr_we_i;
+                    dbg_csr_addr_q     <= dbg_csr_addr_i;
+                    dbg_csr_wdata_q    <= dbg_csr_wdata_i;
+                    dbg_progbuf_run_q  <= dbg_progbuf_run_i;
+                    dbg_progbuf0_q     <= dbg_progbuf0_i;
+                    dbg_progbuf1_q     <= dbg_progbuf1_i;
+                    dbg_progbuf2_q     <= dbg_progbuf2_i;
+                    dbg_progbuf3_q     <= dbg_progbuf3_i;
+
+                    // 寄存 Core -> DM 状态与读回数据，断开 GPR/CSR 组合路径
+                    dbg_halted_q       <= (dbg_state_q == DBG_HALTED) || (dbg_state_q == DBG_PROGBUF);
+                    dbg_gpr_rdata_q    <= regs_rdata2_o[31:0];
+                    dbg_csr_rdata_q    <= dbg_csr_rdata_mux;
 
                     // 跟踪最近一次已退休指令的下一条 PC，用于异步 haltreq 精准捕获 dpc
                     if ((dbg_state_q == DBG_RUN) || (dbg_state_q == DBG_HALTING)) begin
@@ -835,7 +919,7 @@ module core_top #(
                                 dbg_step_armed_q <= 1'b0;
                                 halt_drain_cnt_q <= 3'd0;
                                 dbg_state_q      <= DBG_HALTING;
-                            end else if (dbg_halt_req_i) begin
+                            end else if (dbg_halt_req_pipe) begin
                                 dcsr_q[8:6]      <= 3'd3; // cause = haltreq
                                 dpc_captured_q   <= 1'b0;
                                 dbg_step_armed_q <= 1'b0;
@@ -865,27 +949,27 @@ module core_top #(
 
                         DBG_HALTED: begin
                             // 抽象指令直接写调试专用 CSR（dcsr/dpc/dscratch0/dscratch1）
-                            if (dbg_csr_we_i && dbg_csr_is_dbg_reg) begin
-                                case (dbg_csr_addr_i)
+                            if (dbg_csr_we_pipe && dbg_csr_is_dbg_reg) begin
+                                case (dbg_csr_addr_pipe)
                                     12'h7B0: begin
                                         // 保留 xdebugver=4 与 prv=3，允许写 ebreakm[15] 与 step[2]
-                                        dcsr_q[15] <= dbg_csr_wdata_i[15];
-                                        dcsr_q[2]  <= dbg_csr_wdata_i[2];
+                                        dcsr_q[15] <= dbg_csr_wdata_pipe[15];
+                                        dcsr_q[2]  <= dbg_csr_wdata_pipe[2];
                                     end
-                                    12'h7B1: dpc_q       <= {{(`INST_ADDR_WIDTH-32){1'b0}}, dbg_csr_wdata_i};
-                                    12'h7B2: dscratch0_q <= dbg_csr_wdata_i;
-                                    12'h7B3: dscratch1_q <= dbg_csr_wdata_i;
+                                    12'h7B1: dpc_q       <= {{(`INST_ADDR_WIDTH-32){1'b0}}, dbg_csr_wdata_pipe};
+                                    12'h7B2: dscratch0_q <= dbg_csr_wdata_pipe;
+                                    12'h7B3: dscratch1_q <= dbg_csr_wdata_pipe;
                                     default: begin end
                                 endcase
                             end
 
-                            if (dbg_progbuf_run_i) begin
+                            if (dbg_progbuf_run_pipe) begin
                                 pb_idx_q       <= 3'd0;
                                 pb_phase_q     <= PB_ISSUE;
                                 pb_wait_cnt_q  <= 4'd0;
                                 pb_drain_cnt_q <= 3'd0;
                                 dbg_state_q    <= DBG_PROGBUF;
-                            end else if (dbg_resume_req_i) begin
+                            end else if (dbg_resume_req_pipe) begin
                                 dbg_resume_ack_q     <= 1'b1;
                                 dbg_step_armed_q     <= dcsr_q[2];
                                 last_valid_next_pc_q <= dpc_q;
@@ -941,11 +1025,10 @@ module core_top #(
                 end
             end
 
-            assign dbg_gpr_rdata_o = regs_rdata2_o[31:0];
+            assign dbg_gpr_rdata_o = dbg_gpr_rdata_q;
 
-            logic [31:0] dbg_csr_rdata_mux;
             always_comb begin
-                case (dbg_csr_addr_i)
+                case (dbg_csr_addr_pipe)
                     12'h7B0: dbg_csr_rdata_mux = dcsr_q;
                     12'h7B1: dbg_csr_rdata_mux = dpc_q[31:0];
                     12'h7B2: dbg_csr_rdata_mux = dscratch0_q;
@@ -953,8 +1036,21 @@ module core_top #(
                     default: dbg_csr_rdata_mux = csr_data_o[31:0];
                 endcase
             end
-            assign dbg_csr_rdata_o = dbg_csr_rdata_mux;
+            assign dbg_csr_rdata_o = dbg_csr_rdata_q;
         end else begin : gen_no_jtag_debug_ctrl
+            assign dbg_halt_req_pipe         = 1'b0;
+            assign dbg_resume_req_pipe       = 1'b0;
+            assign dbg_gpr_we_pipe           = 1'b0;
+            assign dbg_gpr_addr_pipe         = 5'd0;
+            assign dbg_gpr_wdata_pipe        = 32'd0;
+            assign dbg_csr_we_pipe           = 1'b0;
+            assign dbg_csr_addr_pipe         = 12'd0;
+            assign dbg_csr_wdata_pipe        = 32'd0;
+            assign dbg_progbuf_run_pipe      = 1'b0;
+            assign dbg_progbuf0_pipe         = 32'd0;
+            assign dbg_progbuf1_pipe         = 32'd0;
+            assign dbg_progbuf2_pipe         = 32'd0;
+            assign dbg_progbuf3_pipe         = 32'd0;
             assign dbg_ebreak_hit            = 1'b0;
             assign dbg_step_hit              = 1'b0;
             assign dbg_parked                = 1'b0;
@@ -1125,15 +1221,15 @@ module core_top #(
     gpr u_gpr (
         .clk     (clk),
         .rst_n   (rst_n),
-        .we_i    (dbg_parked ? dbg_gpr_we_i    : wbu_reg_we_o),
-        .waddr_i (dbg_parked ? dbg_gpr_addr_i  : wbu_reg_waddr_o),
-        .wdata_i (dbg_parked ? {{(`REG_DATA_WIDTH-32){1'b0}}, dbg_gpr_wdata_i} : wbu_reg_wdata_o),
+        .we_i    (dbg_parked ? dbg_gpr_we_pipe    : wbu_reg_we_o),
+        .waddr_i (dbg_parked ? dbg_gpr_addr_pipe  : wbu_reg_waddr_o),
+        .wdata_i (dbg_parked ? {{(`REG_DATA_WIDTH-32){1'b0}}, dbg_gpr_wdata_pipe} : wbu_reg_wdata_o),
         // 译码地址与指令字段在该寄存位置按拍对齐，使 GPR 读端口使用已寄存的指令位
         // 这样可以避免 HDU 地址路径同时驱动每个 LUTRAM 的读数据组合逻辑
         .raddr1_i(idu_inst_o[19:15]),
         .rdata1_o(regs_rdata1_o),
         .rdata1_raw_o(regs_rdata1_raw_o),
-        .raddr2_i(dbg_parked ? dbg_gpr_addr_i  : idu_inst_o[24:20]),
+        .raddr2_i(dbg_parked ? dbg_gpr_addr_pipe  : idu_inst_o[24:20]),
         .rdata2_o(regs_rdata2_o)
     );
 
@@ -1143,11 +1239,11 @@ module core_top #(
     ) u_csr (
         .clk              (clk),
         .rst_n            (rst_n),
-        .we_i             (dbg_parked ? (dbg_csr_we_i && !dbg_csr_is_dbg_reg) : wbu_csr_we_o),
-        .raddr_i          (dbg_parked ? {{(`BUS_ADDR_WIDTH-12){1'b0}}, dbg_csr_addr_i} : dispatch_inst_csr_addr),
+        .we_i             (dbg_parked ? (dbg_csr_we_pipe && !dbg_csr_is_dbg_reg) : wbu_csr_we_o),
+        .raddr_i          (dbg_parked ? {{(`BUS_ADDR_WIDTH-12){1'b0}}, dbg_csr_addr_pipe} : dispatch_inst_csr_addr),
         .rsel_i           (dispatch_csr_read_sel),
-        .waddr_i          (dbg_parked ? {{(`BUS_ADDR_WIDTH-12){1'b0}}, dbg_csr_addr_i} : wbu_csr_waddr_o),
-        .data_i           (dbg_parked ? {{(`REG_DATA_WIDTH-32){1'b0}}, dbg_csr_wdata_i} : wbu_csr_wdata_o),
+        .waddr_i          (dbg_parked ? {{(`BUS_ADDR_WIDTH-12){1'b0}}, dbg_csr_addr_pipe} : wbu_csr_waddr_o),
+        .data_i           (dbg_parked ? {{(`REG_DATA_WIDTH-32){1'b0}}, dbg_csr_wdata_pipe} : wbu_csr_wdata_o),
         .inst_valid_i     (inst_exu_valid),
         .data_o           (csr_data_o),
         .clint_we_i       (clint_we_i),

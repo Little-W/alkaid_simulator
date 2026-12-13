@@ -1209,6 +1209,7 @@ module axi_interconnect #(
     wire m0_select_sram_r;
     wire m0_select_bootrom_r;
     wire m1_select_sram_r;
+    wire m1_select_sram_r_ctrl;
     wire m1_select_bootrom_r;
     wire m1_select_itcm_r;
     wire m1_select_dtcm_r;
@@ -1350,7 +1351,7 @@ module axi_interconnect #(
     };
 
     // 各从端读完成脉冲直接采用本从端 RVALID，避免经由 10 路 RVALID 合路树回环
-    wire m1_sram_r_trans    = sram_xbar_axi_RVALID    && m1_fabric_axi_rready && m1_select_sram_r    && sram_xbar_axi_RLAST;
+    wire m1_sram_r_trans    = sram_xbar_axi_RVALID    && m1_fabric_axi_rready && m1_select_sram_r_ctrl && sram_xbar_axi_RLAST;
     wire m1_bootrom_r_trans = bootrom_xbar_axi_RVALID && m1_fabric_axi_rready && m1_select_bootrom_r && bootrom_xbar_axi_RLAST;
     wire m1_itcm_r_trans    = itcm_xbar_axi_RVALID    && m1_fabric_axi_rready && m1_select_itcm_r    && itcm_xbar_axi_RLAST;
     wire m1_dtcm_r_trans    = dtcm_xbar_axi_RVALID    && m1_fabric_axi_rready && m1_select_dtcm_r    && dtcm_xbar_axi_RLAST;
@@ -1691,11 +1692,16 @@ module axi_interconnect #(
     wire [9:0] m1_aw_allow_mask = m1_decerr_wb_active  ? 10'h000 :
                                   (m1_wb_any_active_q  ? m1_slave_sel_b : 10'h3FF);
 
-    always @(posedge clk or negedge rst_n) begin
+    logic [9:2] m1_select_r_q;
+    wire  [9:0] m1_slave_sel_r_nxt = (|m1_ar_trans_target) ? m1_ar_trans_target : m1_slave_sel_r;
+
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m1_slave_sel_r <= 10'b00_0000_0001;
-        end else if (|m1_ar_trans_target) begin
-            m1_slave_sel_r <= m1_ar_trans_target;
+            m1_select_r_q  <= 8'h00;
+        end else begin
+            m1_slave_sel_r <= m1_slave_sel_r_nxt;
+            m1_select_r_q  <= m1_r_any_active_nxt ? m1_slave_sel_r_nxt[9:2] : 8'h00;
         end
     end
 
@@ -1808,11 +1814,60 @@ module axi_interconnect #(
     wire bootrom_r_owner_pop   = !bootrom_r_owner_empty &&
                                  bootrom_xbar_axi_RVALID && bootrom_xbar_axi_RREADY && bootrom_xbar_axi_RLAST;
 
+    // 预译码 1-bit 队头归属标志寄存器：消除 R 通道关键路径上的 4-bit 判空与队头比较 LUT
+    logic sram_r_owner_is_m0_q;
+    logic sram_r_owner_is_m1_q;
+    logic sram_r_owner_is_m1_ctrl_q;
+    logic sram_r_owner_is_m2_q;
+    logic bootrom_r_owner_is_m0_q;
+    logic bootrom_r_owner_is_m1_q;
+
+    logic       sram_r_owner_nonempty_nxt;
+    logic [1:0] sram_r_owner_head_nxt;
+    logic       bootrom_r_owner_nonempty_nxt;
+    logic       bootrom_r_owner_head_nxt;
+
+    always_comb begin
+        sram_r_owner_nonempty_nxt = !sram_r_owner_empty;
+        sram_r_owner_head_nxt     = sram_r_owner_mem[0];
+        if (sram_r_owner_push && sram_r_owner_pop) begin
+            sram_r_owner_nonempty_nxt = 1'b1;
+            sram_r_owner_head_nxt     = (sram_r_owner_count == (OWNER_FIFO_AW+1)'(1))
+                                      ? sram_r_owner_din : sram_r_owner_mem[1];
+        end else if (sram_r_owner_push && !sram_r_owner_full) begin
+            sram_r_owner_nonempty_nxt = 1'b1;
+            sram_r_owner_head_nxt     = sram_r_owner_empty ? sram_r_owner_din : sram_r_owner_mem[0];
+        end else if (sram_r_owner_pop) begin
+            sram_r_owner_nonempty_nxt = (sram_r_owner_count > (OWNER_FIFO_AW+1)'(1));
+            sram_r_owner_head_nxt     = sram_r_owner_mem[1];
+        end
+
+        bootrom_r_owner_nonempty_nxt = !bootrom_r_owner_empty;
+        bootrom_r_owner_head_nxt     = bootrom_r_owner_mem[0];
+        if (bootrom_r_owner_push && bootrom_r_owner_pop) begin
+            bootrom_r_owner_nonempty_nxt = 1'b1;
+            bootrom_r_owner_head_nxt     = (bootrom_r_owner_count == (OWNER_FIFO_AW+1)'(1))
+                                         ? bootrom_r_owner_din : bootrom_r_owner_mem[1];
+        end else if (bootrom_r_owner_push && !bootrom_r_owner_full) begin
+            bootrom_r_owner_nonempty_nxt = 1'b1;
+            bootrom_r_owner_head_nxt     = bootrom_r_owner_empty ? bootrom_r_owner_din : bootrom_r_owner_mem[0];
+        end else if (bootrom_r_owner_pop) begin
+            bootrom_r_owner_nonempty_nxt = (bootrom_r_owner_count > (OWNER_FIFO_AW+1)'(1));
+            bootrom_r_owner_head_nxt     = bootrom_r_owner_mem[1];
+        end
+    end
+
     integer owner_i;
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            sram_r_owner_count    <= '0;
-            bootrom_r_owner_count <= '0;
+            sram_r_owner_count        <= '0;
+            bootrom_r_owner_count     <= '0;
+            sram_r_owner_is_m0_q      <= 1'b0;
+            sram_r_owner_is_m1_q      <= 1'b0;
+            sram_r_owner_is_m1_ctrl_q <= 1'b0;
+            sram_r_owner_is_m2_q      <= 1'b0;
+            bootrom_r_owner_is_m0_q   <= 1'b0;
+            bootrom_r_owner_is_m1_q   <= 1'b0;
             for (owner_i = 0; owner_i < OWNER_FIFO_DEPTH; owner_i = owner_i + 1) begin
                 sram_r_owner_mem[owner_i]    <= OWNER_M0;
                 bootrom_r_owner_mem[owner_i] <= 1'b0;
@@ -1861,6 +1916,13 @@ module axi_interconnect #(
                 end
                 bootrom_r_owner_count <= bootrom_r_owner_count - 1'b1;
             end
+
+            sram_r_owner_is_m0_q      <= sram_r_owner_nonempty_nxt && (sram_r_owner_head_nxt == OWNER_M0);
+            sram_r_owner_is_m1_q      <= sram_r_owner_nonempty_nxt && (sram_r_owner_head_nxt == OWNER_M1);
+            sram_r_owner_is_m1_ctrl_q <= sram_r_owner_nonempty_nxt && (sram_r_owner_head_nxt == OWNER_M1);
+            sram_r_owner_is_m2_q      <= sram_r_owner_nonempty_nxt && (sram_r_owner_head_nxt == OWNER_M2);
+            bootrom_r_owner_is_m0_q   <= bootrom_r_owner_nonempty_nxt && (bootrom_r_owner_head_nxt == 1'b0);
+            bootrom_r_owner_is_m1_q   <= bootrom_r_owner_nonempty_nxt && (bootrom_r_owner_head_nxt == 1'b1);
         end
     end
 
@@ -1998,17 +2060,21 @@ module axi_interconnect #(
 
     logic [1:0] sram_ar_lock_q;
     logic [1:0] bootrom_ar_lock_q;
+    logic       sram_ar_m1_prio_q;
+    logic       bootrom_ar_m1_prio_q;
     logic       sram_aw_lock_m2_q;
     logic       dtcm_ar_lock_m2_q;
     logic       dtcm_aw_lock_m2_q;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            sram_ar_lock_q    <= LOCK_NONE;
-            bootrom_ar_lock_q <= LOCK_NONE;
-            sram_aw_lock_m2_q <= 1'b0;
-            dtcm_ar_lock_m2_q <= 1'b0;
-            dtcm_aw_lock_m2_q <= 1'b0;
+            sram_ar_lock_q       <= LOCK_NONE;
+            bootrom_ar_lock_q    <= LOCK_NONE;
+            sram_ar_m1_prio_q    <= 1'b0;
+            bootrom_ar_m1_prio_q <= 1'b0;
+            sram_aw_lock_m2_q    <= 1'b0;
+            dtcm_ar_lock_m2_q    <= 1'b0;
+            dtcm_aw_lock_m2_q    <= 1'b0;
         end else begin
             // SRAM AR 锁定直至握手完成
             if (sram_ar_lock_q != LOCK_NONE) begin
@@ -2029,6 +2095,20 @@ module axi_interconnect #(
             end else if (!bootrom_xbar_axi_ARREADY) begin
                 if (m1_bootrom_ar_grant)      bootrom_ar_lock_q <= LOCK_M1;
                 else if (m0_bootrom_ar_grant) bootrom_ar_lock_q <= LOCK_M0;
+            end
+
+            // M1 共享从端 AR 寄存优先级令牌：默认 M0 优先以切断 M1->M0_ARREADY 组合路径，
+            // 若 M1 同拍被阻塞则下一拍独占优先权，保证无饥饿且零额外空闲延迟
+            if (m1_sram_ar_trans || !m1_sram_ar_req_elig) begin
+                sram_ar_m1_prio_q <= 1'b0;
+            end else if (m1_sram_ar_req_elig && !m1_sram_ar_grant) begin
+                sram_ar_m1_prio_q <= 1'b1;
+            end
+
+            if (m1_bootrom_ar_trans || !m1_bootrom_ar_req_elig) begin
+                bootrom_ar_m1_prio_q <= 1'b0;
+            end else if (m1_bootrom_ar_req_elig && !m1_bootrom_ar_grant) begin
+                bootrom_ar_m1_prio_q <= 1'b1;
             end
 
             // M2 SRAM AW 锁定
@@ -2078,22 +2158,25 @@ module axi_interconnect #(
     wire m1_bootrom_ar_req_elig = m1_has_bootrom_ar_req && m1_ar_allow_mask[1];
     wire m0_bootrom_ar_req_elig = m0_has_bootrom_ar_req && !m0_has_active_sram_r && !m0_decerr_r_active_q;
 
-    // SRAM AR 仲裁：M1 > M0 > M2
-    assign m1_sram_ar_grant = (sram_ar_lock_q == LOCK_M1) ||
-                              ((sram_ar_lock_q == LOCK_NONE) && m1_sram_ar_req_elig && !sram_r_owner_full);
+    // SRAM AR 仲裁：默认 M0 > M1 > M2，M1 冲突后由 sram_ar_m1_prio_q 提升为 M1 > M0 > M2
     assign m0_sram_ar_grant = (sram_ar_lock_q == LOCK_M0) ||
-                              ((sram_ar_lock_q == LOCK_NONE) && m0_sram_ar_req_elig &&
-                               !m1_sram_ar_req_elig && !sram_r_owner_full);
+                              ((sram_ar_lock_q == LOCK_NONE) && !sram_ar_m1_prio_q &&
+                               m0_sram_ar_req_elig && !sram_r_owner_full);
+    assign m1_sram_ar_grant = (sram_ar_lock_q == LOCK_M1) ||
+                              ((sram_ar_lock_q == LOCK_NONE) && m1_sram_ar_req_elig &&
+                               (sram_ar_m1_prio_q || !m0_sram_ar_req_elig) && !sram_r_owner_full);
     assign m2_sram_ar_grant = (sram_ar_lock_q == LOCK_M2) ||
-                              ((sram_ar_lock_q == LOCK_NONE) && m2_sram_ar_req_elig &&
-                               !m1_sram_ar_req_elig && !m0_sram_ar_req_elig && !sram_r_owner_full);
+                              ((sram_ar_lock_q == LOCK_NONE) && !sram_ar_m1_prio_q &&
+                               m2_sram_ar_req_elig && !m1_sram_ar_req_elig &&
+                               !m0_sram_ar_req_elig && !sram_r_owner_full);
 
-    // BootROM AR 仲裁：M1 > M0
-    assign m1_bootrom_ar_grant = (bootrom_ar_lock_q == LOCK_M1) ||
-                                 ((bootrom_ar_lock_q == LOCK_NONE) && m1_bootrom_ar_req_elig && !bootrom_r_owner_full);
+    // BootROM AR 仲裁：默认 M0 > M1，M1 冲突后由 bootrom_ar_m1_prio_q 提升为 M1 > M0
     assign m0_bootrom_ar_grant = (bootrom_ar_lock_q == LOCK_M0) ||
-                                 ((bootrom_ar_lock_q == LOCK_NONE) && m0_bootrom_ar_req_elig &&
-                                  !m1_bootrom_ar_req_elig && !bootrom_r_owner_full);
+                                 ((bootrom_ar_lock_q == LOCK_NONE) && !bootrom_ar_m1_prio_q &&
+                                  m0_bootrom_ar_req_elig && !bootrom_r_owner_full);
+    assign m1_bootrom_ar_grant = (bootrom_ar_lock_q == LOCK_M1) ||
+                                 ((bootrom_ar_lock_q == LOCK_NONE) && m1_bootrom_ar_req_elig &&
+                                  (bootrom_ar_m1_prio_q || !m0_bootrom_ar_req_elig) && !bootrom_r_owner_full);
 
     // M0 未命中地址时串行进入 DECERR 响应
     assign m0_decerr_ar_grant = m0_fabric_axi_arvalid && is_m0_decerr_r &&
@@ -2124,31 +2207,30 @@ module axi_interconnect #(
     // -------------------------------------------------------------------------
     // 读响应选择与 RREADY 分发
     // -------------------------------------------------------------------------
-    wire m2_sram_r_selected = !sram_r_owner_empty && (sram_r_owner_head == OWNER_M2);
+    // 直接使用预寄存的 1-bit 队头归属与从端选择标志，消除 R 通道上的归约与高扇出 LUT
+    wire m2_sram_r_selected    = sram_r_owner_is_m2_q;
 
-    assign m0_select_sram_r    = !sram_r_owner_empty    && (sram_r_owner_head == OWNER_M0);
-    assign m0_select_bootrom_r = !bootrom_r_owner_empty && (bootrom_r_owner_head == 1'b0);
+    assign m0_select_sram_r      = sram_r_owner_is_m0_q;
+    assign m0_select_bootrom_r   = bootrom_r_owner_is_m0_q;
 
-    // 结合 1-bit 活跃寄存器与独热从端锁存信号生成读选择，避免 4-bit 计数器归约进入关键路径
-    assign m1_select_sram_r    = m1_slave_sel_r[0] && m1_r_any_active_q &&
-                                 !sram_r_owner_empty && (sram_r_owner_head == OWNER_M1);
-    assign m1_select_bootrom_r = m1_slave_sel_r[1] && m1_r_any_active_q &&
-                                 !bootrom_r_owner_empty && (bootrom_r_owner_head == 1'b1);
-    assign m1_select_itcm_r    = m1_slave_sel_r[2] && m1_r_any_active_q;
-    assign m1_select_dtcm_r    = m1_slave_sel_r[3] && m1_r_any_active_q;
-    assign m1_select_dm_r      = m1_slave_sel_r[4] && m1_r_any_active_q;
-    assign m1_select_apb_r     = m1_slave_sel_r[5] && m1_r_any_active_q;
-    assign m1_select_clint_r   = m1_slave_sel_r[6] && m1_r_any_active_q;
-    assign m1_select_plic_r    = m1_slave_sel_r[7] && m1_r_any_active_q;
-    assign m1_select_npu_r     = m1_slave_sel_r[8] && m1_r_any_active_q;
-    assign m1_select_ddr_r     = m1_slave_sel_r[9] && m1_r_any_active_q;
+    assign m1_select_sram_r      = sram_r_owner_is_m1_q;
+    assign m1_select_sram_r_ctrl = sram_r_owner_is_m1_ctrl_q;
+    assign m1_select_bootrom_r   = bootrom_r_owner_is_m1_q;
+    assign m1_select_itcm_r      = m1_select_r_q[2];
+    assign m1_select_dtcm_r      = m1_select_r_q[3];
+    assign m1_select_dm_r        = m1_select_r_q[4];
+    assign m1_select_apb_r       = m1_select_r_q[5];
+    assign m1_select_clint_r     = m1_select_r_q[6];
+    assign m1_select_plic_r      = m1_select_r_q[7];
+    assign m1_select_npu_r       = m1_select_r_q[8];
+    assign m1_select_ddr_r       = m1_select_r_q[9];
 
     // M0 RREADY 与从端 RVALID 解耦：FIFO 未满或 M0 就绪即可接收
     wire m0_can_accept_r    = !m0_rdata_full || m0_fabric_axi_rready;
     assign m0_sram_rready    = m0_select_sram_r    && m0_can_accept_r;
     assign m0_bootrom_rready = m0_select_bootrom_r && m0_can_accept_r;
 
-    assign m1_sram_rready    = m1_select_sram_r    && m1_fabric_axi_rready;
+    assign m1_sram_rready    = m1_select_sram_r_ctrl && m1_fabric_axi_rready;
     assign m1_bootrom_rready = m1_select_bootrom_r && m1_fabric_axi_rready;
     assign m1_itcm_rready    = m1_select_itcm_r    && m1_fabric_axi_rready;
     assign m1_dtcm_rready    = m1_select_dtcm_r    && m1_fabric_axi_rready;
@@ -2272,10 +2354,11 @@ module axi_interconnect #(
     // AR 通道路由至 10 路从端
     // -------------------------------------------------------------------------
     wire sram_ar_sel_m1 = (sram_ar_lock_q == LOCK_M1) ||
-                          ((sram_ar_lock_q == LOCK_NONE) && m1_sram_ar_req_elig);
+                          ((sram_ar_lock_q == LOCK_NONE) && m1_sram_ar_req_elig &&
+                           (sram_ar_m1_prio_q || !m0_sram_ar_req_elig));
     wire sram_ar_sel_m2 = (sram_ar_lock_q == LOCK_M2) ||
-                          ((sram_ar_lock_q == LOCK_NONE) && m2_sram_ar_req_elig &&
-                           !m1_sram_ar_req_elig && !m0_sram_ar_req_elig);
+                          ((sram_ar_lock_q == LOCK_NONE) && !sram_ar_m1_prio_q &&
+                           m2_sram_ar_req_elig && !m1_sram_ar_req_elig && !m0_sram_ar_req_elig);
 
     assign sram_xbar_axi_ARADDR  = sram_ar_sel_m1 ? m1_fabric_axi_araddr  : (sram_ar_sel_m2 ? M2_AXI_ARADDR  : m0_fabric_axi_araddr);
     assign sram_xbar_axi_ARID    = sram_ar_sel_m1 ? m1_fabric_axi_arid    : (sram_ar_sel_m2 ? M2_AXI_ARID    : m0_fabric_axi_arid);
@@ -2289,7 +2372,8 @@ module axi_interconnect #(
     assign sram_xbar_axi_ARVALID = m1_sram_ar_grant || m0_sram_ar_grant || m2_sram_ar_grant;
 
     wire bootrom_ar_sel_m1 = (bootrom_ar_lock_q == LOCK_M1) ||
-                             ((bootrom_ar_lock_q == LOCK_NONE) && m1_bootrom_ar_req_elig);
+                             ((bootrom_ar_lock_q == LOCK_NONE) && m1_bootrom_ar_req_elig &&
+                              (bootrom_ar_m1_prio_q || !m0_bootrom_ar_req_elig));
 
     assign bootrom_xbar_axi_ARADDR  = bootrom_ar_sel_m1 ? m1_fabric_axi_araddr  : m0_fabric_axi_araddr;
     assign bootrom_xbar_axi_ARID    = bootrom_ar_sel_m1 ? m1_fabric_axi_arid    : m0_fabric_axi_arid;
@@ -2390,23 +2474,25 @@ module axi_interconnect #(
     assign om4_xbar_axi_ARQOS    = m1_fabric_axi_arqos;
     assign om4_xbar_axi_ARVALID  = m1_ddr_ar_grant;
 
-    // ARREADY 与本端 ARVALID 解耦，避免组合回环
+    // ARREADY 与本端 ARVALID 解耦，且 M0_ARREADY 不依赖组合 M1 AR 请求（仅受寄存令牌门控）
     assign m0_fabric_axi_arready =
         (((sram_ar_lock_q == LOCK_M0) ||
-          ((sram_ar_lock_q == LOCK_NONE) && is_m0_sram_r &&
+          ((sram_ar_lock_q == LOCK_NONE) && !sram_ar_m1_prio_q && is_m0_sram_r &&
            !m0_has_active_bootrom_r && !m0_decerr_r_active_q &&
-           !m1_sram_ar_req_elig && !sram_r_owner_full)) && sram_xbar_axi_ARREADY) ||
+           !sram_r_owner_full)) && sram_xbar_axi_ARREADY) ||
         (((bootrom_ar_lock_q == LOCK_M0) ||
-          ((bootrom_ar_lock_q == LOCK_NONE) && is_m0_bootrom_r &&
+          ((bootrom_ar_lock_q == LOCK_NONE) && !bootrom_ar_m1_prio_q && is_m0_bootrom_r &&
            !m0_has_active_sram_r && !m0_decerr_r_active_q &&
-           !m1_bootrom_ar_req_elig && !bootrom_r_owner_full)) && bootrom_xbar_axi_ARREADY) ||
+           !bootrom_r_owner_full)) && bootrom_xbar_axi_ARREADY) ||
         (is_m0_decerr_r && !m0_has_active_sram_r && !m0_has_active_bootrom_r && !m0_decerr_r_active_q);
 
     assign m1_fabric_axi_arready =
         (((sram_ar_lock_q == LOCK_M1) ||
-          ((sram_ar_lock_q == LOCK_NONE) && is_m1_sram_r && m1_ar_allow_mask[0] && !sram_r_owner_full)) && sram_xbar_axi_ARREADY) ||
+          ((sram_ar_lock_q == LOCK_NONE) && is_m1_sram_r && m1_ar_allow_mask[0] &&
+           (sram_ar_m1_prio_q || !m0_sram_ar_req_elig) && !sram_r_owner_full)) && sram_xbar_axi_ARREADY) ||
         (((bootrom_ar_lock_q == LOCK_M1) ||
-          ((bootrom_ar_lock_q == LOCK_NONE) && is_m1_bootrom_r && m1_ar_allow_mask[1] && !bootrom_r_owner_full)) && bootrom_xbar_axi_ARREADY) ||
+          ((bootrom_ar_lock_q == LOCK_NONE) && is_m1_bootrom_r && m1_ar_allow_mask[1] &&
+           (bootrom_ar_m1_prio_q || !m0_bootrom_ar_req_elig) && !bootrom_r_owner_full)) && bootrom_xbar_axi_ARREADY) ||
         (is_m1_itcm_r  && m1_ar_allow_mask[2] && itcm_xbar_axi_ARREADY) ||
         (is_m1_dtcm_r  && m1_ar_allow_mask[3] && !m2_dtcm_r_active_q && !dtcm_ar_lock_m2_q && dtcm_xbar_axi_ARREADY) ||
         (is_m1_dm_r    && m1_ar_allow_mask[4] && dm_xbar_axi_ARREADY)   ||
@@ -2419,7 +2505,7 @@ module axi_interconnect #(
 
     assign M2_AXI_ARREADY =
         (((sram_ar_lock_q == LOCK_M2) ||
-          ((sram_ar_lock_q == LOCK_NONE) && is_m2_sram_r &&
+          ((sram_ar_lock_q == LOCK_NONE) && !sram_ar_m1_prio_q && is_m2_sram_r &&
            !m2_sram_r_active_q && !m2_dtcm_r_active_q && !dtcm_ar_lock_m2_q &&
            !m1_sram_ar_req_elig && !m0_sram_ar_req_elig && !sram_r_owner_full)) && sram_xbar_axi_ARREADY) ||
         ((dtcm_ar_lock_m2_q ||
@@ -2490,7 +2576,7 @@ module axi_interconnect #(
         ({2{m1_select_ddr_r}}     & om4_xbar_axi_RRESP));
 
     assign m1_fabric_axi_rvalid = m1_decerr_r_active_q ||
-        (m1_select_sram_r    && sram_xbar_axi_RVALID)    ||
+        (m1_select_sram_r_ctrl && sram_xbar_axi_RVALID)  ||
         (m1_select_bootrom_r && bootrom_xbar_axi_RVALID) ||
         (m1_select_itcm_r    && itcm_xbar_axi_RVALID)    ||
         (m1_select_dtcm_r    && dtcm_xbar_axi_RVALID)    ||
