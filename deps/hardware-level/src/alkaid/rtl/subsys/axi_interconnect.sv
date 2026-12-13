@@ -54,6 +54,8 @@ module axi_interconnect #(
     parameter int DCACHE_WAYS = 2,
     parameter int DCACHE_OUTSTANDING_DEPTH = 2,
     parameter bit DCACHE_PREFETCH = 1'b0,
+    // 是否挂载独立的 AXI 调试模块从端（DM_AXI）；未挂载时关闭，使其地址窗口走 DECERR 响应
+    parameter bit ENABLE_DM_AXI = 1'b1,
     // M2 为 NPU DMA 主端，OM3 为 NPU 控制从端；默认关闭以保持单核集成零开销
     parameter bit ENABLE_NPU_AXI = 1'b0,
     parameter logic [C_AXI_ADDR_WIDTH-1:0] NPU_BASE_ADDR = 32'h9000_0000,
@@ -1112,7 +1114,7 @@ module axi_interconnect #(
                             ITCM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:ITCM_ADDR_WIDTH_L]);
     wire is_m1_dtcm_r    = (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:DTCM_ADDR_WIDTH_L] ==
                             DTCM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DTCM_ADDR_WIDTH_L]);
-    wire is_m1_dm_r      = HAS_DM_L &&
+    wire is_m1_dm_r      = ENABLE_DM_AXI && HAS_DM_L &&
                            (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L] ==
                             DM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L]);
     wire is_m1_apb_r     = (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:APB_ADDR_WIDTH_L] ==
@@ -1127,6 +1129,9 @@ module axi_interconnect #(
     wire is_m1_ddr_r     = ENABLE_DDR_SIM &&
                            (m1_fabric_axi_araddr >= DDR_SIM_BASE_ADDR) &&
                            ((m1_fabric_axi_araddr - DDR_SIM_BASE_ADDR) < DDR_SIM_SIZE_BYTES);
+    wire is_m1_decerr_r  = !is_m1_sram_r && !is_m1_bootrom_r && !is_m1_itcm_r &&
+                           !is_m1_dtcm_r && !is_m1_dm_r && !is_m1_apb_r &&
+                           !is_m1_clint_r && !is_m1_plic_r && !is_m1_npu_r && !is_m1_ddr_r;
 
     wire is_m1_sram_w    = (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:SRAM_ADDR_WIDTH_L] ==
                             SRAM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:SRAM_ADDR_WIDTH_L]);
@@ -1136,7 +1141,7 @@ module axi_interconnect #(
                             ITCM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:ITCM_ADDR_WIDTH_L]);
     wire is_m1_dtcm_w    = (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:DTCM_ADDR_WIDTH_L] ==
                             DTCM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DTCM_ADDR_WIDTH_L]);
-    wire is_m1_dm_w      = HAS_DM_L &&
+    wire is_m1_dm_w      = ENABLE_DM_AXI && HAS_DM_L &&
                            (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L] ==
                             DM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L]);
     wire is_m1_apb_w     = (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:APB_ADDR_WIDTH_L] ==
@@ -1151,6 +1156,9 @@ module axi_interconnect #(
     wire is_m1_ddr_w     = ENABLE_DDR_SIM &&
                            (m1_fabric_axi_awaddr >= DDR_SIM_BASE_ADDR) &&
                            ((m1_fabric_axi_awaddr - DDR_SIM_BASE_ADDR) < DDR_SIM_SIZE_BYTES);
+    wire is_m1_decerr_w  = !is_m1_sram_w && !is_m1_bootrom_w && !is_m1_itcm_w &&
+                           !is_m1_dtcm_w && !is_m1_dm_w && !is_m1_apb_w &&
+                           !is_m1_clint_w && !is_m1_plic_w && !is_m1_npu_w && !is_m1_ddr_w;
 
     // M2（NPU DMA）支持访问统一总线 SRAM 与 DTCM，通过显式归属令牌避免与 M0/M1 响应混叠
     wire is_m2_sram_r = ENABLE_NPU_AXI &&
@@ -1196,6 +1204,7 @@ module axi_interconnect #(
     wire m1_plic_ar_grant;
     wire m1_npu_ar_grant;
     wire m1_ddr_ar_grant;
+    wire m1_decerr_ar_grant;
 
     wire m0_select_sram_r;
     wire m0_select_bootrom_r;
@@ -1244,6 +1253,7 @@ module axi_interconnect #(
     wire m1_plic_aw_grant;
     wire m1_npu_aw_grant;
     wire m1_ddr_aw_grant;
+    wire m1_decerr_aw_grant;
 
     wire m1_select_sram_w;
     wire m1_select_bootrom_w;
@@ -1302,6 +1312,16 @@ module axi_interconnect #(
     logic                      m0_decerr_r_active_q;
     logic [C_AXI_ID_WIDTH-1:0] m0_decerr_rid_q;
     logic [7:0]                m0_decerr_len_q;
+
+    // M1 未命中地址 DECERR 读写响应状态（单事务串行返回 DECERR，防止访问非法地址时总线/SBA 挂死）
+    logic                      m1_decerr_r_active_q;
+    logic [C_AXI_ID_WIDTH-1:0] m1_decerr_rid_q;
+    logic [7:0]                m1_decerr_rlen_q;
+    logic                      m1_decerr_w_active_q;
+    logic                      m1_decerr_b_active_q;
+    logic [C_AXI_ID_WIDTH-1:0] m1_decerr_bid_q;
+    logic                      m1_decerr_wb_active;
+    assign m1_decerr_wb_active = m1_decerr_w_active_q || m1_decerr_b_active_q;
 
     wire m0_sram_ar_trans    = m0_sram_ar_grant    && sram_xbar_axi_ARREADY;
     wire m0_bootrom_ar_trans = m0_bootrom_ar_grant && bootrom_xbar_axi_ARREADY;
@@ -1601,12 +1621,12 @@ module axi_interconnect #(
         is_m1_dm_w, is_m1_dtcm_w, is_m1_itcm_w, is_m1_bootrom_w, is_m1_sram_w
     };
 
-    // 维护 M1 全局在途读/写/写响应计数与 1-bit 活跃寄存器，缩短地址准入关键路径
-    wire m1_any_ar_trans = m1_fabric_axi_arvalid && m1_fabric_axi_arready;
-    wire m1_any_r_trans  = m1_fabric_axi_rvalid && m1_fabric_axi_rready && m1_fabric_axi_rlast;
-    wire m1_any_aw_trans = m1_fabric_axi_awvalid && m1_fabric_axi_awready;
-    wire m1_any_w_trans  = m1_fabric_axi_wvalid && m1_fabric_axi_wready && m1_fabric_axi_wlast;
-    wire m1_any_b_trans  = m1_fabric_axi_bvalid && m1_fabric_axi_bready;
+    // 维护 M1 全局在途读/写/写响应计数与 1-bit 活跃寄存器（仅统计 10 路实体从端，DECERR 事务独立串行隔离）
+    wire m1_any_ar_trans = m1_fabric_axi_arvalid && m1_fabric_axi_arready && !is_m1_decerr_r;
+    wire m1_any_r_trans  = m1_fabric_axi_rvalid && m1_fabric_axi_rready && m1_fabric_axi_rlast && !m1_decerr_r_active_q;
+    wire m1_any_aw_trans = m1_fabric_axi_awvalid && m1_fabric_axi_awready && !is_m1_decerr_w;
+    wire m1_any_w_trans  = m1_fabric_axi_wvalid && m1_fabric_axi_wready && m1_fabric_axi_wlast && !m1_decerr_w_active_q;
+    wire m1_any_b_trans  = m1_fabric_axi_bvalid && m1_fabric_axi_bready && !m1_decerr_b_active_q;
 
     logic [3:0] m1_r_total_cnt_q;
     logic [3:0] m1_w_total_cnt_q;
@@ -1665,9 +1685,11 @@ module axi_interconnect #(
         end
     end
 
-    // 纯寄存器驱动的 10 路逐从端允许掩码
-    wire [9:0] m1_ar_allow_mask = m1_r_any_active_q  ? m1_slave_sel_r : 10'h3FF;
-    wire [9:0] m1_aw_allow_mask = m1_wb_any_active_q ? m1_slave_sel_b : 10'h3FF;
+    // 纯寄存器驱动的 10 路逐从端允许掩码（M1 DECERR 活跃期间暂停向实体从端派发新事务）
+    wire [9:0] m1_ar_allow_mask = m1_decerr_r_active_q ? 10'h000 :
+                                  (m1_r_any_active_q   ? m1_slave_sel_r : 10'h3FF);
+    wire [9:0] m1_aw_allow_mask = m1_decerr_wb_active  ? 10'h000 :
+                                  (m1_wb_any_active_q  ? m1_slave_sel_b : 10'h3FF);
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -1928,6 +1950,44 @@ module axi_interconnect #(
         end
     end
 
+    // M1 未命中地址 DECERR 读状态更新
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            m1_decerr_r_active_q <= 1'b0;
+            m1_decerr_rid_q      <= '0;
+            m1_decerr_rlen_q     <= 8'd0;
+        end else if (m1_decerr_ar_grant) begin
+            m1_decerr_r_active_q <= 1'b1;
+            m1_decerr_rid_q      <= m1_fabric_axi_arid;
+            m1_decerr_rlen_q     <= m1_fabric_axi_arlen;
+        end else if (m1_decerr_r_active_q && m1_fabric_axi_rready) begin
+            if (m1_decerr_rlen_q == 8'd0) begin
+                m1_decerr_r_active_q <= 1'b0;
+            end else begin
+                m1_decerr_rlen_q <= m1_decerr_rlen_q - 8'd1;
+            end
+        end
+    end
+
+    // M1 未命中地址 DECERR 写状态更新（先吞掉 W burst 至 WLAST，再返回 BRESP=DECERR）
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            m1_decerr_w_active_q <= 1'b0;
+            m1_decerr_b_active_q <= 1'b0;
+            m1_decerr_bid_q      <= '0;
+        end else begin
+            if (m1_decerr_aw_grant) begin
+                m1_decerr_w_active_q <= 1'b1;
+                m1_decerr_bid_q      <= m1_fabric_axi_awid;
+            end else if (m1_decerr_w_active_q && m1_fabric_axi_wvalid && m1_fabric_axi_wlast) begin
+                m1_decerr_w_active_q <= 1'b0;
+                m1_decerr_b_active_q <= 1'b1;
+            end else if (m1_decerr_b_active_q && m1_fabric_axi_bready) begin
+                m1_decerr_b_active_q <= 1'b0;
+            end
+        end
+    end
+
     // -------------------------------------------------------------------------
     // AXI4 通道稳定性锁与共享从端 AR/AW 仲裁（优先级：M1 > M0 > M2）
     // -------------------------------------------------------------------------
@@ -2047,8 +2107,10 @@ module axi_interconnect #(
     assign m1_apb_ar_grant   = m1_has_apb_ar_req   && m1_ar_allow_mask[5];
     assign m1_clint_ar_grant = m1_has_clint_ar_req && m1_ar_allow_mask[6];
     assign m1_plic_ar_grant  = m1_has_plic_ar_req  && m1_ar_allow_mask[7];
-    assign m1_npu_ar_grant   = m1_has_npu_ar_req   && m1_ar_allow_mask[8];
-    assign m1_ddr_ar_grant   = m1_has_ddr_ar_req   && m1_ar_allow_mask[9];
+    assign m1_npu_ar_grant    = m1_has_npu_ar_req   && m1_ar_allow_mask[8];
+    assign m1_ddr_ar_grant    = m1_has_ddr_ar_req   && m1_ar_allow_mask[9];
+    assign m1_decerr_ar_grant = m1_fabric_axi_arvalid && is_m1_decerr_r &&
+                                !m1_r_any_active_q && !m1_decerr_r_active_q;
 
     assign m2_dtcm_ar_grant = dtcm_ar_lock_m2_q ||
                               (is_m2_dtcm_r && M2_AXI_ARVALID &&
@@ -2123,6 +2185,8 @@ module axi_interconnect #(
     assign m1_plic_aw_grant    = m1_has_plic_aw_req    && m1_aw_allow_mask[7];
     assign m1_npu_aw_grant     = m1_has_npu_aw_req     && m1_aw_allow_mask[8];
     assign m1_ddr_aw_grant     = m1_has_ddr_aw_req     && m1_aw_allow_mask[9];
+    assign m1_decerr_aw_grant  = m1_fabric_axi_awvalid && is_m1_decerr_w &&
+                                 !m1_wb_any_active_q && !m1_decerr_wb_active;
 
     assign m2_sram_aw_grant = sram_aw_lock_m2_q ||
                               (is_m2_sram_w && M2_AXI_AWVALID &&
@@ -2350,7 +2414,8 @@ module axi_interconnect #(
         (is_m1_clint_r && m1_ar_allow_mask[6] && om1_xbar_axi_ARREADY)  ||
         (is_m1_plic_r  && m1_ar_allow_mask[7] && om2_xbar_axi_ARREADY)  ||
         (is_m1_npu_r   && m1_ar_allow_mask[8] && om3_xbar_axi_ARREADY)  ||
-        (is_m1_ddr_r   && m1_ar_allow_mask[9] && om4_xbar_axi_ARREADY);
+        (is_m1_ddr_r   && m1_ar_allow_mask[9] && om4_xbar_axi_ARREADY)  ||
+        (is_m1_decerr_r && !m1_r_any_active_q && !m1_decerr_r_active_q);
 
     assign M2_AXI_ARREADY =
         (((sram_ar_lock_q == LOCK_M2) ||
@@ -2399,8 +2464,8 @@ module axi_interconnect #(
     assign m2_sram_r_trans = m2_sram_r_selected && sram_xbar_axi_RVALID && M2_AXI_RREADY && sram_xbar_axi_RLAST;
     assign m2_dtcm_r_trans = m2_dtcm_r_owned    && dtcm_xbar_axi_RVALID && M2_AXI_RREADY && dtcm_xbar_axi_RLAST;
 
-    // m1_select_*_r 严格互斥独热，采用平衡与或树替代 10 级串联优先链
-    assign m1_fabric_axi_rdata =
+    // m1_select_*_r 与 m1_decerr_r_active_q 严格互斥独热，采用平衡与或树替代优先链
+    assign m1_fabric_axi_rdata = m1_decerr_r_active_q ? '0 : (
         ({C_AXI_DATA_WIDTH{m1_select_sram_r}}    & sram_xbar_axi_RDATA)    |
         ({C_AXI_DATA_WIDTH{m1_select_bootrom_r}} & bootrom_xbar_axi_RDATA) |
         ({C_AXI_DATA_WIDTH{m1_select_itcm_r}}    & itcm_xbar_axi_RDATA)    |
@@ -2410,9 +2475,9 @@ module axi_interconnect #(
         ({C_AXI_DATA_WIDTH{m1_select_clint_r}}   & om1_xbar_axi_RDATA)     |
         ({C_AXI_DATA_WIDTH{m1_select_plic_r}}    & om2_xbar_axi_RDATA)     |
         ({C_AXI_DATA_WIDTH{m1_select_npu_r}}     & om3_xbar_axi_RDATA)     |
-        ({C_AXI_DATA_WIDTH{m1_select_ddr_r}}     & om4_xbar_axi_RDATA);
+        ({C_AXI_DATA_WIDTH{m1_select_ddr_r}}     & om4_xbar_axi_RDATA));
 
-    assign m1_fabric_axi_rresp =
+    assign m1_fabric_axi_rresp = m1_decerr_r_active_q ? 2'b11 : (
         ({2{m1_select_sram_r}}    & sram_xbar_axi_RRESP)    |
         ({2{m1_select_bootrom_r}} & bootrom_xbar_axi_RRESP) |
         ({2{m1_select_itcm_r}}    & itcm_xbar_axi_RRESP)    |
@@ -2422,9 +2487,9 @@ module axi_interconnect #(
         ({2{m1_select_clint_r}}   & om1_xbar_axi_RRESP)     |
         ({2{m1_select_plic_r}}    & om2_xbar_axi_RRESP)     |
         ({2{m1_select_npu_r}}     & om3_xbar_axi_RRESP)     |
-        ({2{m1_select_ddr_r}}     & om4_xbar_axi_RRESP);
+        ({2{m1_select_ddr_r}}     & om4_xbar_axi_RRESP));
 
-    assign m1_fabric_axi_rvalid =
+    assign m1_fabric_axi_rvalid = m1_decerr_r_active_q ||
         (m1_select_sram_r    && sram_xbar_axi_RVALID)    ||
         (m1_select_bootrom_r && bootrom_xbar_axi_RVALID) ||
         (m1_select_itcm_r    && itcm_xbar_axi_RVALID)    ||
@@ -2436,7 +2501,7 @@ module axi_interconnect #(
         (m1_select_npu_r     && om3_xbar_axi_RVALID)     ||
         (m1_select_ddr_r     && om4_xbar_axi_RVALID);
 
-    assign m1_fabric_axi_rid =
+    assign m1_fabric_axi_rid = m1_decerr_r_active_q ? m1_decerr_rid_q : (
         ({C_AXI_ID_WIDTH{m1_select_sram_r}}    & sram_xbar_axi_RID)    |
         ({C_AXI_ID_WIDTH{m1_select_bootrom_r}} & bootrom_xbar_axi_RID) |
         ({C_AXI_ID_WIDTH{m1_select_itcm_r}}    & itcm_xbar_axi_RID)    |
@@ -2446,9 +2511,9 @@ module axi_interconnect #(
         ({C_AXI_ID_WIDTH{m1_select_clint_r}}   & om1_xbar_axi_RID)     |
         ({C_AXI_ID_WIDTH{m1_select_plic_r}}    & om2_xbar_axi_RID)     |
         ({C_AXI_ID_WIDTH{m1_select_npu_r}}     & om3_xbar_axi_RID)     |
-        ({C_AXI_ID_WIDTH{m1_select_ddr_r}}     & om4_xbar_axi_RID);
+        ({C_AXI_ID_WIDTH{m1_select_ddr_r}}     & om4_xbar_axi_RID));
 
-    assign m1_fabric_axi_rlast =
+    assign m1_fabric_axi_rlast = m1_decerr_r_active_q ? (m1_decerr_rlen_q == 8'd0) : (
         (m1_select_sram_r    && sram_xbar_axi_RLAST)    ||
         (m1_select_bootrom_r && bootrom_xbar_axi_RLAST) ||
         (m1_select_itcm_r    && itcm_xbar_axi_RLAST)    ||
@@ -2458,7 +2523,7 @@ module axi_interconnect #(
         (m1_select_clint_r   && om1_xbar_axi_RLAST)     ||
         (m1_select_plic_r    && om2_xbar_axi_RLAST)     ||
         (m1_select_npu_r     && om3_xbar_axi_RLAST)     ||
-        (m1_select_ddr_r     && om4_xbar_axi_RLAST);
+        (m1_select_ddr_r     && om4_xbar_axi_RLAST));
 
     // -------------------------------------------------------------------------
     // AW 通道路由至 10 路从端
@@ -2584,7 +2649,8 @@ module axi_interconnect #(
         (is_m1_clint_w   && m1_aw_allow_mask[6] && om1_xbar_axi_AWREADY)     ||
         (is_m1_plic_w    && m1_aw_allow_mask[7] && om2_xbar_axi_AWREADY)     ||
         (is_m1_npu_w     && m1_aw_allow_mask[8] && om3_xbar_axi_AWREADY)     ||
-        (is_m1_ddr_w     && m1_aw_allow_mask[9] && om4_xbar_axi_AWREADY);
+        (is_m1_ddr_w     && m1_aw_allow_mask[9] && om4_xbar_axi_AWREADY)     ||
+        (is_m1_decerr_w  && !m1_wb_any_active_q && !m1_decerr_wb_active);
 
     assign M2_AXI_AWREADY =
         ((sram_aw_lock_m2_q ||
@@ -2658,7 +2724,8 @@ module axi_interconnect #(
                                   (m1_select_clint_w   && om1_xbar_axi_WREADY)     ||
                                   (m1_select_plic_w    && om2_xbar_axi_WREADY)     ||
                                   (m1_select_npu_w     && om3_xbar_axi_WREADY)     ||
-                                  (m1_select_ddr_w     && om4_xbar_axi_WREADY);
+                                  (m1_select_ddr_w     && om4_xbar_axi_WREADY)     ||
+                                  m1_decerr_w_active_q;
 
     assign M2_AXI_WREADY = (m2_sram_w_active_q && sram_xbar_axi_WREADY) ||
                            (m2_dtcm_w_active_q && dtcm_xbar_axi_WREADY);
@@ -2688,8 +2755,8 @@ module axi_interconnect #(
     assign m2_sram_b_trans = m2_sram_w_active_q && sram_xbar_axi_BVALID && M2_AXI_BREADY;
     assign m2_dtcm_b_trans = m2_dtcm_w_active_q && dtcm_xbar_axi_BVALID && M2_AXI_BREADY;
 
-    // m1_select_*_b 严格互斥独热，采用平衡与或树替代 10 级串联优先链
-    assign m1_fabric_axi_bresp =
+    // m1_select_*_b 与 m1_decerr_b_active_q 严格互斥独热，采用平衡与或树替代优先链
+    assign m1_fabric_axi_bresp = m1_decerr_b_active_q ? 2'b11 : (
         ({2{m1_select_sram_b}}    & sram_xbar_axi_BRESP)    |
         ({2{m1_select_bootrom_b}} & bootrom_xbar_axi_BRESP) |
         ({2{m1_select_itcm_b}}    & itcm_xbar_axi_BRESP)    |
@@ -2699,9 +2766,9 @@ module axi_interconnect #(
         ({2{m1_select_clint_b}}   & om1_xbar_axi_BRESP)     |
         ({2{m1_select_plic_b}}    & om2_xbar_axi_BRESP)     |
         ({2{m1_select_npu_b}}     & om3_xbar_axi_BRESP)     |
-        ({2{m1_select_ddr_b}}     & om4_xbar_axi_BRESP);
+        ({2{m1_select_ddr_b}}     & om4_xbar_axi_BRESP));
 
-    assign m1_fabric_axi_bvalid =
+    assign m1_fabric_axi_bvalid = m1_decerr_b_active_q ||
         (m1_select_sram_b    && sram_xbar_axi_BVALID)    ||
         (m1_select_bootrom_b && bootrom_xbar_axi_BVALID) ||
         (m1_select_itcm_b    && itcm_xbar_axi_BVALID)    ||
@@ -2713,7 +2780,7 @@ module axi_interconnect #(
         (m1_select_npu_b     && om3_xbar_axi_BVALID)     ||
         (m1_select_ddr_b     && om4_xbar_axi_BVALID);
 
-    assign m1_fabric_axi_bid =
+    assign m1_fabric_axi_bid = m1_decerr_b_active_q ? m1_decerr_bid_q : (
         ({C_AXI_ID_WIDTH{m1_select_sram_b}}    & sram_xbar_axi_BID)    |
         ({C_AXI_ID_WIDTH{m1_select_bootrom_b}} & bootrom_xbar_axi_BID) |
         ({C_AXI_ID_WIDTH{m1_select_itcm_b}}    & itcm_xbar_axi_BID)    |
@@ -2723,7 +2790,7 @@ module axi_interconnect #(
         ({C_AXI_ID_WIDTH{m1_select_clint_b}}   & om1_xbar_axi_BID)     |
         ({C_AXI_ID_WIDTH{m1_select_plic_b}}    & om2_xbar_axi_BID)     |
         ({C_AXI_ID_WIDTH{m1_select_npu_b}}     & om3_xbar_axi_BID)     |
-        ({C_AXI_ID_WIDTH{m1_select_ddr_b}}     & om4_xbar_axi_BID);
+        ({C_AXI_ID_WIDTH{m1_select_ddr_b}}     & om4_xbar_axi_BID));
 
     // -------------------------------------------------------------------------
     // 可选内部行为级外部 DDR 从端（位于 OM4 乒乓边界之后）

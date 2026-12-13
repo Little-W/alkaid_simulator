@@ -283,6 +283,36 @@ public:
         return dmi_read(DM_SBDATA0);
     }
 
+    uint32_t dm_wait_sba_status() {
+        for (int i = 0; i < 200; ++i) {
+            uint32_t sbcs = dmi_read(DM_SBCS);
+            if ((sbcs & (1u << 21)) == 0u) {
+                return (sbcs >> 12) & 7u;
+            }
+            step_sys(8);
+        }
+        std::fprintf(stderr, "ERROR: SBA timeout waiting for status\n");
+        std::exit(1);
+    }
+
+    uint32_t sba_read_expect_err(uint32_t addr, uint32_t access_size = 2) {
+        dmi_write(DM_SBCS, (1u << 22) | (7u << 12) | (1u << 20) | (access_size << 17));
+        dmi_write(DM_SBADDRESS0, addr);
+        uint32_t err = dm_wait_sba_status();
+        // W1C 清除 sberror 以便后续 SBA 事务继续运行
+        dmi_write(DM_SBCS, (1u << 22) | (7u << 12) | (access_size << 17));
+        return err;
+    }
+
+    uint32_t sba_write_expect_err(uint32_t addr, uint32_t val, uint32_t access_size = 2) {
+        dmi_write(DM_SBCS, (1u << 22) | (7u << 12) | (access_size << 17));
+        dmi_write(DM_SBADDRESS0, addr);
+        dmi_write(DM_SBDATA0, val);
+        uint32_t err = dm_wait_sba_status();
+        dmi_write(DM_SBCS, (1u << 22) | (7u << 12) | (access_size << 17));
+        return err;
+    }
+
     void sba_write_burst32(uint32_t base_addr, const std::vector<uint32_t> &words) {
         dmi_write(DM_SBCS, (2u << 17) | (1u << 16));
         dmi_write(DM_SBADDRESS0, base_addr);
@@ -687,6 +717,17 @@ int main(int argc, char **argv) {
 
         uint32_t rom_word0 = jtag.sba_read(0x00010000u, 2);
         check(rom_word0 != 0u && rom_word0 != 0xFFFFFFFFu, "SBA read BootROM[0x00010000]");
+
+        // Unmapped / unattached addresses must return AXI DECERR -> SBERR_BADADDR (2) without hanging
+        check(jtag.sba_read_expect_err(0x00000000u, 2) == 2u &&
+              jtag.sba_write_expect_err(0x00000000u, 0xDEADBEEFu, 2) == 2u &&
+              jtag.sba_read_expect_err(0x50000000u, 2) == 2u &&
+              jtag.sba_write_expect_err(0x50000000u, 0x12345678u, 2) == 2u,
+              "SBA DECERR bus error on 0x00000000 and unmapped 0x50000000");
+
+        // Verify SBA recovers cleanly after clearing sberror
+        check(jtag.sba_read(0x80002000u, 2) == 0xDDCCEE44u,
+              "SBA recovery read after DECERR");
     }
 
     // =========================================================================

@@ -1609,6 +1609,7 @@ module alkaid_soc_top #(
     // u_axi_interconnect 对 M0/M1 请求进行地址选择和仲裁，并在参数启用时插入核外缓存或乒乓缓冲
     axi_interconnect #(
         .C_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
+        .ENABLE_DM_AXI   (1'b0),
         .ENABLE_NPU_AXI(ENABLE_NPU_AXI),
         .NPU_BASE_ADDR(NPU_BASE_ADDR), .NPU_ADDR_WIDTH(NPU_ADDR_WIDTH),
         .ENABLE_DDR_SIM(ENABLE_DDR_SIM),
