@@ -73,7 +73,11 @@ module tb_qspi_flash_model #(
         for (fi = 0; fi < MEM_BYTES; fi = fi + 1) begin
             mem[fi] = 8'hFF;
         end
-        flash_base_addr = 32'h0;
+`ifdef SOC_FLASH_APP_OFFSET
+        flash_base_addr = `SOC_FLASH_APP_OFFSET;
+`else
+        flash_base_addr = 32'h00E00000;
+`endif
         void'($value$plusargs("flash_base_addr=%h", flash_base_addr));
         if ($value$plusargs("flash_img=%s", flash_img_path)) begin
             flash_fd = $fopen(flash_img_path, "r");

@@ -56,7 +56,7 @@
  * on FPGA boards where the lower 6 MB stores the bitstream).
  */
 #ifndef BOOTROM_FLASH_BASE_ADDR
-#define BOOTROM_FLASH_BASE_ADDR 0x000000u
+#define BOOTROM_FLASH_BASE_ADDR 0x00E00000u
 #endif
 
 /*

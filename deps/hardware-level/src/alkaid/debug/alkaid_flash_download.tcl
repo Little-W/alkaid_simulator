@@ -18,6 +18,11 @@
 set _ALKAID_DL_ENTRY   0x00010F80
 set _ALKAID_MBOX_BASE  0x09003F00
 set _ALKAID_MBOX_MAGIC 0x444C4D42
+if { [info exists ::env(SOC_FLASH_APP_OFFSET)] && $::env(SOC_FLASH_APP_OFFSET) ne "" } {
+    set _ALKAID_FLASH_APP_OFFSET [expr {$::env(SOC_FLASH_APP_OFFSET)}]
+} else {
+    set _ALKAID_FLASH_APP_OFFSET 0x00E00000
+}
 
 proc _alkaid_read_u32 {addr} {
     set val [read_memory $addr 32 1]
@@ -74,7 +79,9 @@ proc alkaid_flash_reboot {} {
     riscv dmi_write 0x10 0x00000001
 }
 
-proc alkaid_flash_download {bin_path {flash_addr 0x0} {sram_buf 0x80001000} {chunk_size 16384} {verify 1} {reboot 1}} {
+proc alkaid_flash_download {bin_path {flash_addr ""} {sram_buf 0x80001000} {chunk_size 16384} {verify 1} {reboot 1}} {
+    global _ALKAID_FLASH_APP_OFFSET
+    if {$flash_addr eq ""} { set flash_addr $_ALKAID_FLASH_APP_OFFSET }
     if {![file exists $bin_path]} {
         error "Binary file not found: $bin_path"
     }

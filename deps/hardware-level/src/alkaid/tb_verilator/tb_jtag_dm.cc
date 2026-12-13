@@ -44,6 +44,10 @@ static constexpr uint32_t BOOTROM_DL_ENTRY = 0x00010F80u;
 static constexpr uint32_t DL_MBOX_BASE     = 0x09003F00u;
 static constexpr uint32_t DL_MBOX_MAGIC    = 0x444C4D42u;
 static constexpr uint32_t TOHOST_ADDR      = 0x80004080u;
+#ifndef SOC_FLASH_APP_OFFSET
+#define SOC_FLASH_APP_OFFSET 0x00E00000u
+#endif
+static constexpr uint32_t FLASH_APP_OFFSET = static_cast<uint32_t>(SOC_FLASH_APP_OFFSET);
 
 static volatile std::sig_atomic_t g_stop_requested = 0;
 
@@ -745,15 +749,15 @@ int main(int argc, char **argv) {
         check(st == 2u && res == 0x0020BA18u,
               "BootROM download mode READ_JEDEC == 0x0020BA18 (Micron MT25QL128ABA)");
 
-        jtag.run_dl_cmd(1u, 0x000000u, 0u, 4096u, &st, &res);
+        jtag.run_dl_cmd(1u, FLASH_APP_OFFSET, 0u, 4096u, &st, &res);
         std::printf("[T6b] ERASE_4K: status=%u result=%u\n", st, res);
         check(st == 2u && res == 4096u, "BootROM download mode ERASE_4K (0x20)");
 
-        jtag.run_dl_cmd(2u, 0x000000u, 0x80001000u, img_len, &st, &res);
+        jtag.run_dl_cmd(2u, FLASH_APP_OFFSET, 0x80001000u, img_len, &st, &res);
         std::printf("[T6c] PROGRAM: status=%u result=%u\n", st, res);
         check(st == 2u && res == img_len, "BootROM download mode PROGRAM (0x02)");
 
-        jtag.run_dl_cmd(3u, 0x000000u, 0x80001000u, img_len, &st, &res);
+        jtag.run_dl_cmd(3u, FLASH_APP_OFFSET, 0x80001000u, img_len, &st, &res);
         std::printf("[T6d] VERIFY: status=%u result=%u\n", st, res);
         check(st == 2u && res == img_len, "BootROM download mode VERIFY (0x03) bit-exact match");
 

@@ -58,6 +58,44 @@ IR_DTMCS = 0x10
 IR_DMI = 0x11
 
 
+def load_soc_flash_conf(repo_root: Path) -> Tuple[int, int]:
+    """Read SOC_FLASH_APP_OFFSET and SOC_FLASH_APP_SIZE from make.conf."""
+    offset = 0x00E00000
+    size = 0x00200000
+    conf_path = repo_root / "make.conf"
+    if conf_path.is_file():
+        for raw_line in conf_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw_line.split("#", 1)[0].strip()
+            if not line or "=" not in line:
+                continue
+            for key, is_off in (("SOC_FLASH_APP_OFFSET", True), ("SOC_FLASH_APP_SIZE", False)):
+                if line.startswith(key):
+                    val_str = line.split("=", 1)[1].strip()
+                    try:
+                        val = int(val_str, 0)
+                        if is_off:
+                            offset = val
+                        else:
+                            size = val
+                    except ValueError:
+                        pass
+    return offset, size
+
+
+def validate_flash_range(flash_addr: int, data_len: int, app_offset: int, app_size: int, allow_unsafe: bool) -> None:
+    erase_len = ((data_len + 4095) // 4096) * 4096
+    if erase_len == 0:
+        erase_len = 4096
+    app_end = app_offset + app_size
+    if not allow_unsafe:
+        if flash_addr < app_offset or (flash_addr + erase_len) > app_end:
+            raise RuntimeError(
+                f"Refusing to write Flash [0x{flash_addr:06x}, 0x{flash_addr + erase_len:06x}): "
+                f"outside SoC Flash partition [0x{app_offset:06x}, 0x{app_end:06x}) "
+                f"(front region is reserved for FPGA bitstream; pass --allow-unsafe-flash-range to override)."
+            )
+
+
 class OpenOcdTclRpcClient:
     """Client for OpenOCD's built-in Tcl RPC server (0x1a-delimited TCP, default port 6666)."""
 
@@ -456,6 +494,7 @@ def download_via_rbb(args: argparse.Namespace, img_path: Optional[Path]) -> None
 
 
 def main() -> int:
+    soc_flash_offset, soc_flash_size = load_soc_flash_conf(REPO_ROOT)
     default_dbg_dir = REPO_ROOT / "deps/hardware-level/src/alkaid/debug"
     parser = argparse.ArgumentParser(
         description="Alkaid SoC JTAG-to-Flash Downloader (unified for OpenOCD simulation & real hardware)"
@@ -480,8 +519,10 @@ def main() -> int:
                         help="[openocd-cli] Path to OpenOCD target config")
     parser.add_argument("--flash-tcl", default=str(default_dbg_dir / "alkaid_flash_download.tcl"),
                         help="Path to OpenOCD Flash download Tcl helper")
-    parser.add_argument("--flash-addr", type=lambda x: int(x, 0), default=0x0,
-                        help="Target Flash byte address (default: 0x0)")
+    parser.add_argument("--flash-addr", type=lambda x: int(x, 0), default=soc_flash_offset,
+                        help=f"Target Flash byte address (default from make.conf: 0x{soc_flash_offset:06x})")
+    parser.add_argument("--allow-unsafe-flash-range", action="store_true",
+                        help="Allow erasing/programming outside [SOC_FLASH_APP_OFFSET, +SOC_FLASH_APP_SIZE)")
     parser.add_argument("--sram-buf", type=lambda x: int(x, 0), default=0x80001000,
                         help="SRAM staging buffer address (default: 0x80001000)")
     parser.add_argument("--chunk-size", type=int, default=16384,
@@ -501,6 +542,13 @@ def main() -> int:
     try:
         if not args.jedec_only:
             img_path, is_tmp = prepare_image(args.elf, args.bin, args.save_alkb)
+            validate_flash_range(
+                args.flash_addr,
+                img_path.stat().st_size,
+                soc_flash_offset,
+                soc_flash_size,
+                args.allow_unsafe_flash_range,
+            )
         if args.backend == "openocd-rpc":
             download_via_openocd_rpc(args, img_path)
         elif args.backend == "openocd-cli":

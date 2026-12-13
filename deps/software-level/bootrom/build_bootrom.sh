@@ -5,6 +5,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 SVH_OUT="${REPO_ROOT}/deps/hardware-level/src/alkaid/rtl/utils/bootrom_rom_data.svh"
 
+if [ -z "${SOC_FLASH_APP_OFFSET:-}" ] && [ -f "${REPO_ROOT}/make.conf" ]; then
+    SOC_FLASH_APP_OFFSET="$(awk '/^SOC_FLASH_APP_OFFSET[[:space:]]*[?:]?=/ {print $NF; exit}' "${REPO_ROOT}/make.conf")"
+fi
+SOC_FLASH_APP_OFFSET="${SOC_FLASH_APP_OFFSET:-0x00E00000}"
+echo "BootROM Flash base offset: ${SOC_FLASH_APP_OFFSET}"
+
 CC="${RISCV_CC:-/usr/bin/riscv64-unknown-elf-gcc}"
 OBJCOPY="${RISCV_OBJCOPY:-/usr/bin/riscv64-unknown-elf-objcopy}"
 OBJDUMP="${RISCV_OBJDUMP:-/usr/bin/riscv64-unknown-elf-objdump}"
@@ -18,6 +24,7 @@ CFLAGS=(
     -nostartfiles
     -ffreestanding
     -fno-builtin
+    -DBOOTROM_FLASH_BASE_ADDR="${SOC_FLASH_APP_OFFSET}u"
     -Wall
     -Wextra
 )

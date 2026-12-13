@@ -478,6 +478,9 @@ JTAG_RTL_DIR   := ${HARDWARE_SRC_DIR}/${CORE}/rtl
 JTAG_TB_DIR    := ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator
 JTAG_TRACE_OPT := $(if $(filter 1,$(DUMPWAVE)),--trace,)
 
+bootrom:
+	@SOC_FLASH_APP_OFFSET=${SOC_FLASH_APP_OFFSET} ${SIM_ROOT_DIR}/deps/software-level/bootrom/build_bootrom.sh
+
 jtag_compile:
 	@mkdir -p ${JTAG_BUILD_DIR}
 	@echo "[JTAG] Building Verilator JTAG DM simulator (${JTAG_EXEC}, DUMPWAVE=${DUMPWAVE})..."
@@ -485,7 +488,7 @@ jtag_compile:
 	RTL_SRCS=$$(find ${JTAG_RTL_DIR} \( -name '*.sv' -o -name '*.v' \) ! -name '*_tb.sv' ! -name 'tb_*.sv' | sort); \
 	${VERILATOR} --cc --exe --build --no-timing ${JTAG_TRACE_OPT} \
 		-j ${VERILATOR_COMPILE_JOBS} -Wno-fatal \
-		-DENABLE_JTAG_DM=1 -DENABLE_PERIP_SPI=1 \
+		-DENABLE_JTAG_DM=1 -DENABLE_PERIP_SPI=1 -DSOC_FLASH_APP_OFFSET=${SOC_FLASH_APP_OFFSET_DEC} -CFLAGS "-DSOC_FLASH_APP_OFFSET=${SOC_FLASH_APP_OFFSET}" \
 		-Wno-UNUSED -Wno-UNDRIVEN -Wno-PINCONNECTEMPTY -Wno-DECLFILENAME \
 		-Wno-MODDUP -Wno-TIMESCALEMOD -Wno-WIDTH -Wno-CASEINCOMPLETE \
 		-Wno-UNSIGNED -Wno-BLKSEQ -Wno-LATCH -Wno-COMBDLY -Wno-SYNCASYNCNET \
@@ -1039,4 +1042,4 @@ rt_thread_nano: alkaid_no_timeout
 	fi; \
 	make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/rt_thread_nano_tmp/main" SIM_TOOL=${SIM_TOOL} TEST_PLUSARGS="$$RTT_COREMARK_PLUSARGS" -C ${BUILD_DIR}
 
-.PHONY: compile install clean all alkaid alkaid_jyd test test_all compile_test_src jyd_image jyd_run jyd_test_all jtag_compile jtag_test jtag_sim jtag_openocd jtag_gdb jtag_openocd_gdb debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update riscv_dv_verilator_compile riscv_dv_verilator_run vivado_alkaid_soc_build_rtthread_nano_mem vivado_alkaid_soc_sync_mem_init vivado_alkaid_soc_sync_rtl vivado_alkaid_soc_refresh_ip vivado_alkaid_soc_sync_ip vivado_alkaid_soc_ip_synth vivado_alkaid_soc_synth vivado_alkaid_soc_impl vivado_alkaid_soc rtl-structure-flist rtl-xml rtl-structure rtl-vivado-correlation
+.PHONY: compile install clean all alkaid alkaid_jyd test test_all compile_test_src jyd_image jyd_run jyd_test_all bootrom jtag_compile jtag_test jtag_sim jtag_openocd jtag_gdb jtag_openocd_gdb debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update riscv_dv_verilator_compile riscv_dv_verilator_run vivado_alkaid_soc_build_rtthread_nano_mem vivado_alkaid_soc_sync_mem_init vivado_alkaid_soc_sync_rtl vivado_alkaid_soc_refresh_ip vivado_alkaid_soc_sync_ip vivado_alkaid_soc_ip_synth vivado_alkaid_soc_synth vivado_alkaid_soc_impl vivado_alkaid_soc rtl-structure-flist rtl-xml rtl-structure rtl-vivado-correlation
