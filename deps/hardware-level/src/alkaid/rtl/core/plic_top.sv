@@ -1,60 +1,55 @@
 `timescale 1 ns / 1 ps
 `include "defines.svh"
 
-// ============================================================================
-// 模块名称: plic_top
-// 功能描述: PLIC 顶层封装模块
-//           提供 AXI4-Full 从接口，将总线读写事务转换为伪双端口寄存器访问，
-//           并例化 plic 核心完成外部中断汇聚与优先级仲裁。
-// ============================================================================
+// PLIC 顶层连接 AXI4-Full 寄存器接口和中断汇聚逻辑
 module plic_top #(
     parameter int C_S_AXI_ID_WIDTH   = 2,
     parameter int C_S_AXI_DATA_WIDTH = 32,
     parameter int C_S_AXI_ADDR_WIDTH = 16
 ) (
-    input  logic                                S_AXI_ACLK,
-    input  logic                                S_AXI_ARESETN,
-    input  logic [   C_S_AXI_ID_WIDTH-1:0]      S_AXI_AWID,
-    input  logic [ C_S_AXI_ADDR_WIDTH-1:0]      S_AXI_AWADDR,
-    input  logic [7:0]                          S_AXI_AWLEN,
-    input  logic [2:0]                          S_AXI_AWSIZE,
-    input  logic [1:0]                          S_AXI_AWBURST,
-    input  logic                                S_AXI_AWLOCK,
-    input  logic [3:0]                          S_AXI_AWCACHE,
-    input  logic [2:0]                          S_AXI_AWPROT,
-    input  logic [3:0]                          S_AXI_AWQOS,
-    input  logic                                S_AXI_AWVALID,
-    output logic                                S_AXI_AWREADY,
-    input  logic [ C_S_AXI_DATA_WIDTH-1:0]      S_AXI_WDATA,
-    input  logic [(C_S_AXI_DATA_WIDTH/8)-1:0]   S_AXI_WSTRB,
-    input  logic                                S_AXI_WLAST,
-    input  logic                                S_AXI_WVALID,
-    output logic                                S_AXI_WREADY,
-    output logic [   C_S_AXI_ID_WIDTH-1:0]      S_AXI_BID,
-    output logic [1:0]                          S_AXI_BRESP,
-    output logic                                S_AXI_BVALID,
-    input  logic                                S_AXI_BREADY,
-    input  logic [   C_S_AXI_ID_WIDTH-1:0]      S_AXI_ARID,
-    input  logic [ C_S_AXI_ADDR_WIDTH-1:0]      S_AXI_ARADDR,
-    input  logic [7:0]                          S_AXI_ARLEN,
-    input  logic [2:0]                          S_AXI_ARSIZE,
-    input  logic [1:0]                          S_AXI_ARBURST,
-    input  logic                                S_AXI_ARLOCK,
-    input  logic [3:0]                          S_AXI_ARCACHE,
-    input  logic [2:0]                          S_AXI_ARPROT,
-    input  logic [3:0]                          S_AXI_ARQOS,
-    input  logic                                S_AXI_ARVALID,
-    output logic                                S_AXI_ARREADY,
-    output logic [   C_S_AXI_ID_WIDTH-1:0]      S_AXI_RID,
-    output logic [ C_S_AXI_DATA_WIDTH-1:0]      S_AXI_RDATA,
-    output logic [1:0]                          S_AXI_RRESP,
-    output logic                                S_AXI_RLAST,
-    output logic                                S_AXI_RVALID,
-    input  logic                                S_AXI_RREADY,
+    input  wire                                S_AXI_ACLK,
+    input  wire                                S_AXI_ARESETN,
+    input  wire [   C_S_AXI_ID_WIDTH-1:0]      S_AXI_AWID,
+    input  wire [ C_S_AXI_ADDR_WIDTH-1:0]      S_AXI_AWADDR,
+    input  wire [7:0]                          S_AXI_AWLEN,
+    input  wire [2:0]                          S_AXI_AWSIZE,
+    input  wire [1:0]                          S_AXI_AWBURST,
+    input  wire                                S_AXI_AWLOCK,
+    input  wire [3:0]                          S_AXI_AWCACHE,
+    input  wire [2:0]                          S_AXI_AWPROT,
+    input  wire [3:0]                          S_AXI_AWQOS,
+    input  wire                                S_AXI_AWVALID,
+    output wire                                S_AXI_AWREADY,
+    input  wire [ C_S_AXI_DATA_WIDTH-1:0]      S_AXI_WDATA,
+    input  wire [(C_S_AXI_DATA_WIDTH/8)-1:0]   S_AXI_WSTRB,
+    input  wire                                S_AXI_WLAST,
+    input  wire                                S_AXI_WVALID,
+    output wire                                S_AXI_WREADY,
+    output wire [   C_S_AXI_ID_WIDTH-1:0]      S_AXI_BID,
+    output wire [1:0]                          S_AXI_BRESP,
+    output wire                                S_AXI_BVALID,
+    input  wire                                S_AXI_BREADY,
+    input  wire [   C_S_AXI_ID_WIDTH-1:0]      S_AXI_ARID,
+    input  wire [ C_S_AXI_ADDR_WIDTH-1:0]      S_AXI_ARADDR,
+    input  wire [7:0]                          S_AXI_ARLEN,
+    input  wire [2:0]                          S_AXI_ARSIZE,
+    input  wire [1:0]                          S_AXI_ARBURST,
+    input  wire                                S_AXI_ARLOCK,
+    input  wire [3:0]                          S_AXI_ARCACHE,
+    input  wire [2:0]                          S_AXI_ARPROT,
+    input  wire [3:0]                          S_AXI_ARQOS,
+    input  wire                                S_AXI_ARVALID,
+    output wire                                S_AXI_ARREADY,
+    output wire [   C_S_AXI_ID_WIDTH-1:0]      S_AXI_RID,
+    output wire [ C_S_AXI_DATA_WIDTH-1:0]      S_AXI_RDATA,
+    output wire [1:0]                          S_AXI_RRESP,
+    output wire                                S_AXI_RLAST,
+    output wire                                S_AXI_RVALID,
+    input  wire                                S_AXI_RREADY,
 
     // 外部中断源与仲裁结果输出
-    input  logic [`PLIC_NUM_SOURCES-1:0]        irq_sources,
-    output logic                                irq_valid
+    input  wire [`PLIC_NUM_SOURCES-1:0]        irq_sources,
+    output wire                                irq_valid
 );
 
     // AXI 通道状态与地址/ID 锁存寄存器
@@ -63,21 +58,19 @@ module plic_top #(
     logic [  C_S_AXI_ID_WIDTH-1:0] axi_arid;
     logic                          axi_awready;
     logic                          axi_wready;
-    logic [1:0]                    axi_bresp;
     logic                          axi_bvalid;
     logic [C_S_AXI_ADDR_WIDTH-1:0] axi_araddr;
     logic                          axi_arready;
-    logic [1:0]                    axi_rresp;
     logic                          axi_rvalid;
 
     assign S_AXI_AWREADY = axi_awready;
     assign S_AXI_WREADY  = axi_wready;
     assign S_AXI_BID     = axi_awid;
-    assign S_AXI_BRESP   = axi_bresp;
+    assign S_AXI_BRESP   = 2'b00;
     assign S_AXI_BVALID  = axi_bvalid;
     assign S_AXI_ARREADY = axi_arready;
     assign S_AXI_RID     = axi_arid;
-    assign S_AXI_RRESP   = axi_rresp;
+    assign S_AXI_RRESP   = 2'b00;
     assign S_AXI_RVALID  = axi_rvalid;
     assign S_AXI_RLAST   = axi_rvalid;
 
@@ -106,7 +99,6 @@ module plic_top #(
             axi_awready <= 1'b0;
             axi_wready  <= 1'b0;
             axi_bvalid  <= 1'b0;
-            axi_bresp   <= 2'b00;
             axi_awaddr  <= {C_S_AXI_ADDR_WIDTH{1'b0}};
             state_write <= Idle;
         end else begin
@@ -156,7 +148,6 @@ module plic_top #(
         if (!S_AXI_ARESETN) begin
             axi_arready <= 1'b0;
             axi_rvalid  <= 1'b0;
-            axi_rresp   <= 2'b00;
             axi_araddr  <= {C_S_AXI_ADDR_WIDTH{1'b0}};
             state_read  <= Idle;
         end else begin
