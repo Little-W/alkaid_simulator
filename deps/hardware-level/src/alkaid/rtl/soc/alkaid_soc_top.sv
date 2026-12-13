@@ -78,6 +78,9 @@ module alkaid_soc_top #(
     parameter bit INIT_DTCM              = `INIT_DTCM,
     parameter string DTCM_INIT_FILE      = `DTCM_INIT_FILE,
     parameter bit DTCM_REGISTER_RDATA    = `DTCM_REGISTER_RDATA,
+    // 统一总线 SRAM 初始化参数（默认关闭，可通过仿真/综合参数覆写）
+    parameter bit INIT_SRAM              = 1'b0,
+    parameter string SRAM_INIT_FILE      = "main_sram.mem",
     parameter int BPU_BHT_ENTRIES        = `BPU_BHT_ENTRIES,
     parameter bit ENABLE_BPU_LOOP_PRED   = `ENABLE_BPU_LOOP_PRED,
     parameter int BPU_LOOP_ENTRIES       = `BPU_LOOP_ENTRIES,
@@ -113,6 +116,8 @@ module alkaid_soc_top #(
 ) (
     input wire clk,
     input wire rst_n,
+    // 启动源选择信号：1=从片上 BootROM (0x0001_0000) 启动，0=从核心直连 ITCM (0x0800_0000) 启动
+    input wire boot_sel_i,
 
     // External NPU attachment.  Both interfaces carry 64-bit physical
     // addresses/data and 8-bit IDs; ENABLE_NPU_AXI requires an RV64 fabric.
@@ -514,90 +519,158 @@ module alkaid_soc_top #(
     wire                        M1_AXI_RVALID;
     wire                        M1_AXI_RREADY;
 
-    // IMEM 和 DMEM 均为原生 AXI4-Full RAM 从端。
-    wire [`BUS_ID_WIDTH-1:0] IMEM_AXI_AWID;
-    wire [    `BUS_ADDR_WIDTH-1:0] IMEM_AXI_AWADDR;
-    wire [7:0] IMEM_AXI_AWLEN;
-    wire [2:0] IMEM_AXI_AWSIZE;
-    wire [1:0] IMEM_AXI_AWBURST;
-    wire IMEM_AXI_AWLOCK;
-    wire [3:0] IMEM_AXI_AWCACHE;
-    wire [                 2:0] IMEM_AXI_AWPROT;
-    wire [3:0] IMEM_AXI_AWQOS;
-    wire                        IMEM_AXI_AWVALID;
-    wire                        IMEM_AXI_AWREADY;
-    wire [    `BUS_DATA_WIDTH-1:0] IMEM_AXI_WDATA;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] IMEM_AXI_WSTRB;
-    wire IMEM_AXI_WLAST;
-    wire                        IMEM_AXI_WVALID;
-    wire                        IMEM_AXI_WREADY;
-    wire [`BUS_ID_WIDTH-1:0] IMEM_AXI_BID;
-    wire [                 1:0] IMEM_AXI_BRESP;
-    wire                        IMEM_AXI_BVALID;
-    wire                        IMEM_AXI_BREADY;
-    wire [`BUS_ID_WIDTH-1:0] IMEM_AXI_ARID;
-    wire [    `BUS_ADDR_WIDTH-1:0] IMEM_AXI_ARADDR;
-    wire [7:0] IMEM_AXI_ARLEN;
-    wire [2:0] IMEM_AXI_ARSIZE;
-    wire [1:0] IMEM_AXI_ARBURST;
-    wire IMEM_AXI_ARLOCK;
-    wire [3:0] IMEM_AXI_ARCACHE;
-    wire [                 2:0] IMEM_AXI_ARPROT;
-    wire [3:0] IMEM_AXI_ARQOS;
-    wire                        IMEM_AXI_ARVALID;
-    wire                        IMEM_AXI_ARREADY;
-    wire [`BUS_ID_WIDTH-1:0] IMEM_AXI_RID;
-    wire [    `BUS_DATA_WIDTH-1:0] IMEM_AXI_RDATA;
-    wire [                 1:0] IMEM_AXI_RRESP;
-    wire IMEM_AXI_RLAST;
-    wire                        IMEM_AXI_RVALID;
-    wire                        IMEM_AXI_RREADY;
-    wire [    `BUS_DATA_WIDTH-1:0] IMEM_AXI_RDATA_RAW;
-    wire [    `BUS_DATA_WIDTH-1:0] IMEM_AXI_RDATA_FIFO_HEAD;
-    wire                        IMEM_AXI_RDATA_FIFO_NONEMPTY;
+    // 处理器核直连紧耦合存储器（ITCM/DTCM）本地端口信号
+    wire                           core_itcm_req;
+    wire [   `ITCM_ADDR_WIDTH-1:0] core_itcm_addr;
+    wire                           core_itcm_gnt;
+    wire [    `BUS_DATA_WIDTH-1:0] core_itcm_rdata;
+    wire                           core_itcm_rvalid;
 
-    wire [`BUS_ID_WIDTH-1:0] DMEM_AXI_AWID;
-    wire [    `BUS_ADDR_WIDTH-1:0] DMEM_AXI_AWADDR;
-    wire [7:0] DMEM_AXI_AWLEN;
-    wire [2:0] DMEM_AXI_AWSIZE;
-    wire [1:0] DMEM_AXI_AWBURST;
-    wire DMEM_AXI_AWLOCK;
-    wire [3:0] DMEM_AXI_AWCACHE;
-    wire [                 2:0] DMEM_AXI_AWPROT;
-    wire [3:0] DMEM_AXI_AWQOS;
-    wire                        DMEM_AXI_AWVALID;
-    wire                        DMEM_AXI_AWREADY;
-    wire [    `BUS_DATA_WIDTH-1:0] DMEM_AXI_WDATA;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] DMEM_AXI_WSTRB;
-    wire DMEM_AXI_WLAST;
-    wire                        DMEM_AXI_WVALID;
-    wire                        DMEM_AXI_WREADY;
-    wire [`BUS_ID_WIDTH-1:0] DMEM_AXI_BID;
-    wire [                 1:0] DMEM_AXI_BRESP;
-    wire                        DMEM_AXI_BVALID;
-    wire                        DMEM_AXI_BREADY;
-    wire [`BUS_ID_WIDTH-1:0] DMEM_AXI_ARID;
-    wire [    `BUS_ADDR_WIDTH-1:0] DMEM_AXI_ARADDR;
-    wire [7:0] DMEM_AXI_ARLEN;
-    wire [2:0] DMEM_AXI_ARSIZE;
-    wire [1:0] DMEM_AXI_ARBURST;
-    wire DMEM_AXI_ARLOCK;
-    wire [3:0] DMEM_AXI_ARCACHE;
-    wire [                 2:0] DMEM_AXI_ARPROT;
-    wire [3:0] DMEM_AXI_ARQOS;
-    wire                        DMEM_AXI_ARVALID;
-    wire                        DMEM_AXI_ARREADY;
-    wire [`BUS_ID_WIDTH-1:0] DMEM_AXI_RID;
-    wire [    `BUS_DATA_WIDTH-1:0] DMEM_AXI_RDATA;
-    wire [                 1:0] DMEM_AXI_RRESP;
-    wire DMEM_AXI_RLAST;
-    wire                        DMEM_AXI_RVALID;
-    wire                        DMEM_AXI_RREADY;
-    // 两个存储端口都完整连接 RAM 控制器的读数据辅助输出
-    // LSU 当前不使用数据侧副本，但省略具名连接会使 IP 包装器报告 RTL 告警
-    wire [    `BUS_DATA_WIDTH-1:0] DMEM_AXI_RDATA_RAW;
-    wire [    `BUS_DATA_WIDTH-1:0] DMEM_AXI_RDATA_FIFO_HEAD;
-    wire                        DMEM_AXI_RDATA_FIFO_NONEMPTY;
+    wire                           core_dtcm_re;
+    wire [   `DTCM_ADDR_WIDTH-1:0] core_dtcm_raddr;
+    wire [    `BUS_DATA_WIDTH-1:0] core_dtcm_rdata;
+    wire                           core_dtcm_rvalid;
+    wire                           core_dtcm_we;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] core_dtcm_wstrb;
+    wire [   `DTCM_ADDR_WIDTH-1:0] core_dtcm_waddr;
+    wire [    `BUS_DATA_WIDTH-1:0] core_dtcm_wdata;
+    wire                           core_dtcm_gnt;
+
+    // SRAM_AXI_* 连接统一总线 SRAM（0x8000_0000，256 KB）
+    wire [      `BUS_ID_WIDTH-1:0] SRAM_AXI_AWID;
+    wire [    `BUS_ADDR_WIDTH-1:0] SRAM_AXI_AWADDR;
+    wire [                    7:0] SRAM_AXI_AWLEN;
+    wire [                    2:0] SRAM_AXI_AWSIZE;
+    wire [                    1:0] SRAM_AXI_AWBURST;
+    wire                           SRAM_AXI_AWLOCK;
+    wire [                    3:0] SRAM_AXI_AWCACHE;
+    wire [                    2:0] SRAM_AXI_AWPROT;
+    wire [                    3:0] SRAM_AXI_AWQOS;
+    wire                           SRAM_AXI_AWVALID;
+    wire                           SRAM_AXI_AWREADY;
+    wire [    `BUS_DATA_WIDTH-1:0] SRAM_AXI_WDATA;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] SRAM_AXI_WSTRB;
+    wire                           SRAM_AXI_WLAST;
+    wire                           SRAM_AXI_WVALID;
+    wire                           SRAM_AXI_WREADY;
+    wire [      `BUS_ID_WIDTH-1:0] SRAM_AXI_BID;
+    wire [                    1:0] SRAM_AXI_BRESP;
+    wire                           SRAM_AXI_BVALID;
+    wire                           SRAM_AXI_BREADY;
+    wire [      `BUS_ID_WIDTH-1:0] SRAM_AXI_ARID;
+    wire [    `BUS_ADDR_WIDTH-1:0] SRAM_AXI_ARADDR;
+    wire [                    7:0] SRAM_AXI_ARLEN;
+    wire [                    2:0] SRAM_AXI_ARSIZE;
+    wire [                    1:0] SRAM_AXI_ARBURST;
+    wire                           SRAM_AXI_ARLOCK;
+    wire [                    3:0] SRAM_AXI_ARCACHE;
+    wire [                    2:0] SRAM_AXI_ARPROT;
+    wire [                    3:0] SRAM_AXI_ARQOS;
+    wire                           SRAM_AXI_ARVALID;
+    wire                           SRAM_AXI_ARREADY;
+    wire [      `BUS_ID_WIDTH-1:0] SRAM_AXI_RID;
+    wire [    `BUS_DATA_WIDTH-1:0] SRAM_AXI_RDATA;
+    wire [                    1:0] SRAM_AXI_RRESP;
+    wire                           SRAM_AXI_RLAST;
+    wire                           SRAM_AXI_RVALID;
+    wire                           SRAM_AXI_RREADY;
+    // 连接 RAM 控制器的读数据辅助输出，避免具名端口悬空告警
+    wire [    `BUS_DATA_WIDTH-1:0] SRAM_AXI_RDATA_RAW;
+    wire [    `BUS_DATA_WIDTH-1:0] SRAM_AXI_RDATA_FIFO_HEAD;
+    wire                           SRAM_AXI_RDATA_FIFO_NONEMPTY;
+
+    // BOOTROM_AXI_* 连接片上 BootROM（0x0001_0000，4 KB）
+    wire [      `BUS_ID_WIDTH-1:0] BOOTROM_AXI_AWID;
+    wire [    `BUS_ADDR_WIDTH-1:0] BOOTROM_AXI_AWADDR;
+    wire [                    7:0] BOOTROM_AXI_AWLEN;
+    wire [                    2:0] BOOTROM_AXI_AWSIZE;
+    wire [                    1:0] BOOTROM_AXI_AWBURST;
+    wire                           BOOTROM_AXI_AWVALID;
+    wire                           BOOTROM_AXI_AWREADY;
+    wire [    `BUS_DATA_WIDTH-1:0] BOOTROM_AXI_WDATA;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] BOOTROM_AXI_WSTRB;
+    wire                           BOOTROM_AXI_WLAST;
+    wire                           BOOTROM_AXI_WVALID;
+    wire                           BOOTROM_AXI_WREADY;
+    wire [      `BUS_ID_WIDTH-1:0] BOOTROM_AXI_BID;
+    wire [                    1:0] BOOTROM_AXI_BRESP;
+    wire                           BOOTROM_AXI_BVALID;
+    wire                           BOOTROM_AXI_BREADY;
+    wire [      `BUS_ID_WIDTH-1:0] BOOTROM_AXI_ARID;
+    wire [    `BUS_ADDR_WIDTH-1:0] BOOTROM_AXI_ARADDR;
+    wire [                    7:0] BOOTROM_AXI_ARLEN;
+    wire [                    2:0] BOOTROM_AXI_ARSIZE;
+    wire [                    1:0] BOOTROM_AXI_ARBURST;
+    wire                           BOOTROM_AXI_ARVALID;
+    wire                           BOOTROM_AXI_ARREADY;
+    wire [      `BUS_ID_WIDTH-1:0] BOOTROM_AXI_RID;
+    wire [    `BUS_DATA_WIDTH-1:0] BOOTROM_AXI_RDATA;
+    wire [                    1:0] BOOTROM_AXI_RRESP;
+    wire                           BOOTROM_AXI_RLAST;
+    wire                           BOOTROM_AXI_RVALID;
+    wire                           BOOTROM_AXI_RREADY;
+
+    // ITCM_AXI_* 连接 ITCM AXI4 后门从端（0x0800_0000，32 KB）
+    wire [      `BUS_ID_WIDTH-1:0] ITCM_AXI_AWID;
+    wire [    `BUS_ADDR_WIDTH-1:0] ITCM_AXI_AWADDR;
+    wire [                    7:0] ITCM_AXI_AWLEN;
+    wire [                    2:0] ITCM_AXI_AWSIZE;
+    wire [                    1:0] ITCM_AXI_AWBURST;
+    wire                           ITCM_AXI_AWVALID;
+    wire                           ITCM_AXI_AWREADY;
+    wire [    `BUS_DATA_WIDTH-1:0] ITCM_AXI_WDATA;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] ITCM_AXI_WSTRB;
+    wire                           ITCM_AXI_WLAST;
+    wire                           ITCM_AXI_WVALID;
+    wire                           ITCM_AXI_WREADY;
+    wire [      `BUS_ID_WIDTH-1:0] ITCM_AXI_BID;
+    wire [                    1:0] ITCM_AXI_BRESP;
+    wire                           ITCM_AXI_BVALID;
+    wire                           ITCM_AXI_BREADY;
+    wire [      `BUS_ID_WIDTH-1:0] ITCM_AXI_ARID;
+    wire [    `BUS_ADDR_WIDTH-1:0] ITCM_AXI_ARADDR;
+    wire [                    7:0] ITCM_AXI_ARLEN;
+    wire [                    2:0] ITCM_AXI_ARSIZE;
+    wire [                    1:0] ITCM_AXI_ARBURST;
+    wire                           ITCM_AXI_ARVALID;
+    wire                           ITCM_AXI_ARREADY;
+    wire [      `BUS_ID_WIDTH-1:0] ITCM_AXI_RID;
+    wire [    `BUS_DATA_WIDTH-1:0] ITCM_AXI_RDATA;
+    wire [                    1:0] ITCM_AXI_RRESP;
+    wire                           ITCM_AXI_RLAST;
+    wire                           ITCM_AXI_RVALID;
+    wire                           ITCM_AXI_RREADY;
+
+    // DTCM_AXI_* 连接 DTCM AXI4 后门从端（0x0900_0000，16 KB）
+    wire [      `BUS_ID_WIDTH-1:0] DTCM_AXI_AWID;
+    wire [    `BUS_ADDR_WIDTH-1:0] DTCM_AXI_AWADDR;
+    wire [                    7:0] DTCM_AXI_AWLEN;
+    wire [                    2:0] DTCM_AXI_AWSIZE;
+    wire [                    1:0] DTCM_AXI_AWBURST;
+    wire                           DTCM_AXI_AWVALID;
+    wire                           DTCM_AXI_AWREADY;
+    wire [    `BUS_DATA_WIDTH-1:0] DTCM_AXI_WDATA;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] DTCM_AXI_WSTRB;
+    wire                           DTCM_AXI_WLAST;
+    wire                           DTCM_AXI_WVALID;
+    wire                           DTCM_AXI_WREADY;
+    wire [      `BUS_ID_WIDTH-1:0] DTCM_AXI_BID;
+    wire [                    1:0] DTCM_AXI_BRESP;
+    wire                           DTCM_AXI_BVALID;
+    wire                           DTCM_AXI_BREADY;
+    wire [      `BUS_ID_WIDTH-1:0] DTCM_AXI_ARID;
+    wire [    `BUS_ADDR_WIDTH-1:0] DTCM_AXI_ARADDR;
+    wire [                    7:0] DTCM_AXI_ARLEN;
+    wire [                    2:0] DTCM_AXI_ARSIZE;
+    wire [                    1:0] DTCM_AXI_ARBURST;
+    wire                           DTCM_AXI_ARVALID;
+    wire                           DTCM_AXI_ARREADY;
+    wire [      `BUS_ID_WIDTH-1:0] DTCM_AXI_RID;
+    wire [    `BUS_DATA_WIDTH-1:0] DTCM_AXI_RDATA;
+    wire [                    1:0] DTCM_AXI_RRESP;
+    wire                           DTCM_AXI_RLAST;
+    wire                           DTCM_AXI_RVALID;
+    wire                           DTCM_AXI_RREADY;
 
     // OM1_AXI_* 连接 CLINT 的 AXI4-Full 从端。
     wire                           OM1_AXI_ACLK;
@@ -720,12 +793,9 @@ module alkaid_soc_top #(
     // 浅流水的跳转地址修正开销不足以抵消该损失，性能配置通过 ENABLE_BPU_ENHANCED 显式选择增强预测器
     localparam bit USE_LEGACY_BPU =
         (ENABLE_LSU_HOT_CACHE || !ENABLE_BPU_ENHANCED);
-    // TCM is implemented with a synchronous block-RAM read port.  AXI
-    // response latency is therefore an interface property, not a fixed
-    // one-cycle promise that the LSU may speculate on.  Keep completion on
-    // the ordinary R-channel handshake for every topology; caches and
-    // ping-pong stages then require no profile-specific exception either.
-    localparam bit USE_DTCM_LOAD_LOOKAHEAD = 1'b0;
+    // DTCM 现已核心直连（不经过 AXI 与 DCache），同步读端口具有确定性单拍时延，
+    // 因此启用 DTCM Load 前瞻以获得单周期数据访问性能。
+    localparam bit USE_DTCM_LOAD_LOOKAHEAD = 1'b1;
     // 处理器核仅连接标准 M0/M1 AXI-Lite 端口，外部性能功能不会侵入核心接口
     core_top #(
         .PIPELINE_STAGES       (PIPELINE_STAGES),
@@ -769,6 +839,7 @@ module alkaid_soc_top #(
     ) u_core (
         .clk        (clk),
         .rst_n      (rst_n),
+        .boot_sel_i (boot_sel_i),   // 启动源选择（1=BootROM，0=ITCM）
         .irq_sources(irq_vec[7:0]), // 中断向量输入
         .clint_int_addr_i      (clint_int_addr_i),
         .clint_int_jump_i      (clint_int_jump_i),
@@ -855,7 +926,25 @@ module alkaid_soc_top #(
         .M1_AXI_RRESP  (M1_AXI_RRESP),
         .M1_AXI_RLAST  (M1_AXI_RLAST),
         .M1_AXI_RVALID (M1_AXI_RVALID),
-        .M1_AXI_RREADY (M1_AXI_RREADY)
+        .M1_AXI_RREADY (M1_AXI_RREADY),
+
+        // 核内直连 ITCM 本地读接口
+        .itcm_req_o    (core_itcm_req),
+        .itcm_addr_o   (core_itcm_addr),
+        .itcm_gnt_i    (core_itcm_gnt),
+        .itcm_rdata_i  (core_itcm_rdata),
+        .itcm_rvalid_i (core_itcm_rvalid),
+
+        // 核内直连 DTCM 本地读写接口
+        .dtcm_re_o     (core_dtcm_re),
+        .dtcm_raddr_o  (core_dtcm_raddr),
+        .dtcm_rdata_i  (core_dtcm_rdata),
+        .dtcm_rvalid_i (core_dtcm_rvalid),
+        .dtcm_we_o     (core_dtcm_we),
+        .dtcm_wstrb_o  (core_dtcm_wstrb),
+        .dtcm_waddr_o  (core_dtcm_waddr),
+        .dtcm_wdata_o  (core_dtcm_wdata),
+        .dtcm_gnt_i    (core_dtcm_gnt)
     );
 
     // CLINT 同时处理异常、软件/定时中断和其 AXI-Lite 配置寄存器
@@ -1204,6 +1293,8 @@ module alkaid_soc_top #(
         .M2_AXI_RLAST(npu_dma_RLAST),
         .M2_AXI_RVALID(npu_dma_RVALID),
         .M2_AXI_RREADY(npu_dma_RREADY),
+        .OM3_AXI_ACLK(),
+        .OM3_AXI_ARESETN(),
         .OM3_AXI_AWID(npu_ctrl_AWID),
         .OM3_AXI_AWADDR(NPU_CTRL_AXI_AWADDR),
         .OM3_AXI_AWLEN(NPU_CTRL_AXI_AWLEN),
@@ -1298,86 +1389,161 @@ module alkaid_soc_top #(
         .M1_AXI_RVALID (M1_AXI_RVALID),
         .M1_AXI_RREADY (M1_AXI_RREADY),
 
-        // IMEM_AXI_* 原生 AXI4-Full 指令存储器端口
-        .IMEM_AXI_AWID   (IMEM_AXI_AWID),
-        .IMEM_AXI_AWADDR (IMEM_AXI_AWADDR),
-        .IMEM_AXI_AWLEN  (IMEM_AXI_AWLEN),
-        .IMEM_AXI_AWSIZE (IMEM_AXI_AWSIZE),
-        .IMEM_AXI_AWBURST(IMEM_AXI_AWBURST),
-        .IMEM_AXI_AWLOCK (IMEM_AXI_AWLOCK),
-        .IMEM_AXI_AWCACHE(IMEM_AXI_AWCACHE),
-        .IMEM_AXI_AWPROT (IMEM_AXI_AWPROT),
-        .IMEM_AXI_AWQOS  (IMEM_AXI_AWQOS),
-        .IMEM_AXI_AWVALID(IMEM_AXI_AWVALID),
-        .IMEM_AXI_AWREADY(IMEM_AXI_AWREADY),
-        .IMEM_AXI_WDATA  (IMEM_AXI_WDATA),
-        .IMEM_AXI_WSTRB  (IMEM_AXI_WSTRB),
-        .IMEM_AXI_WLAST  (IMEM_AXI_WLAST),
-        .IMEM_AXI_WVALID (IMEM_AXI_WVALID),
-        .IMEM_AXI_WREADY (IMEM_AXI_WREADY),
-        .IMEM_AXI_BID    (IMEM_AXI_BID),
-        .IMEM_AXI_BRESP  (IMEM_AXI_BRESP),
-        .IMEM_AXI_BVALID (IMEM_AXI_BVALID),
-        .IMEM_AXI_BREADY (IMEM_AXI_BREADY),
-        .IMEM_AXI_ARID   (IMEM_AXI_ARID),
-        .IMEM_AXI_ARADDR (IMEM_AXI_ARADDR),
-        .IMEM_AXI_ARLEN  (IMEM_AXI_ARLEN),
-        .IMEM_AXI_ARSIZE (IMEM_AXI_ARSIZE),
-        .IMEM_AXI_ARBURST(IMEM_AXI_ARBURST),
-        .IMEM_AXI_ARLOCK (IMEM_AXI_ARLOCK),
-        .IMEM_AXI_ARCACHE(IMEM_AXI_ARCACHE),
-        .IMEM_AXI_ARPROT (IMEM_AXI_ARPROT),
-        .IMEM_AXI_ARQOS  (IMEM_AXI_ARQOS),
-        .IMEM_AXI_ARVALID(IMEM_AXI_ARVALID),
-        .IMEM_AXI_ARREADY(IMEM_AXI_ARREADY),
-        .IMEM_AXI_RID    (IMEM_AXI_RID),
-        .IMEM_AXI_RDATA  (IMEM_AXI_RDATA),
-        .IMEM_AXI_RRESP  (IMEM_AXI_RRESP),
-        .IMEM_AXI_RLAST  (IMEM_AXI_RLAST),
-        .IMEM_AXI_RVALID (IMEM_AXI_RVALID),
-        .IMEM_AXI_RREADY (IMEM_AXI_RREADY),
-        .IMEM_AXI_RDATA_RAW          (IMEM_AXI_RDATA_RAW),
-        .IMEM_AXI_RDATA_FIFO_HEAD    (IMEM_AXI_RDATA_FIFO_HEAD),
-        .IMEM_AXI_RDATA_FIFO_NONEMPTY(IMEM_AXI_RDATA_FIFO_NONEMPTY),
+        // SRAM_AXI_* 原生 AXI4-Full 统一总线 SRAM 端口（0x8000_0000，256 KB）
+        .SRAM_AXI_AWID   (SRAM_AXI_AWID),
+        .SRAM_AXI_AWADDR (SRAM_AXI_AWADDR),
+        .SRAM_AXI_AWLEN  (SRAM_AXI_AWLEN),
+        .SRAM_AXI_AWSIZE (SRAM_AXI_AWSIZE),
+        .SRAM_AXI_AWBURST(SRAM_AXI_AWBURST),
+        .SRAM_AXI_AWLOCK (SRAM_AXI_AWLOCK),
+        .SRAM_AXI_AWCACHE(SRAM_AXI_AWCACHE),
+        .SRAM_AXI_AWPROT (SRAM_AXI_AWPROT),
+        .SRAM_AXI_AWQOS  (SRAM_AXI_AWQOS),
+        .SRAM_AXI_AWVALID(SRAM_AXI_AWVALID),
+        .SRAM_AXI_AWREADY(SRAM_AXI_AWREADY),
+        .SRAM_AXI_WDATA  (SRAM_AXI_WDATA),
+        .SRAM_AXI_WSTRB  (SRAM_AXI_WSTRB),
+        .SRAM_AXI_WLAST  (SRAM_AXI_WLAST),
+        .SRAM_AXI_WVALID (SRAM_AXI_WVALID),
+        .SRAM_AXI_WREADY (SRAM_AXI_WREADY),
+        .SRAM_AXI_BID    (SRAM_AXI_BID),
+        .SRAM_AXI_BRESP  (SRAM_AXI_BRESP),
+        .SRAM_AXI_BVALID (SRAM_AXI_BVALID),
+        .SRAM_AXI_BREADY (SRAM_AXI_BREADY),
+        .SRAM_AXI_ARID   (SRAM_AXI_ARID),
+        .SRAM_AXI_ARADDR (SRAM_AXI_ARADDR),
+        .SRAM_AXI_ARLEN  (SRAM_AXI_ARLEN),
+        .SRAM_AXI_ARSIZE (SRAM_AXI_ARSIZE),
+        .SRAM_AXI_ARBURST(SRAM_AXI_ARBURST),
+        .SRAM_AXI_ARLOCK (SRAM_AXI_ARLOCK),
+        .SRAM_AXI_ARCACHE(SRAM_AXI_ARCACHE),
+        .SRAM_AXI_ARPROT (SRAM_AXI_ARPROT),
+        .SRAM_AXI_ARQOS  (SRAM_AXI_ARQOS),
+        .SRAM_AXI_ARVALID(SRAM_AXI_ARVALID),
+        .SRAM_AXI_ARREADY(SRAM_AXI_ARREADY),
+        .SRAM_AXI_RID    (SRAM_AXI_RID),
+        .SRAM_AXI_RDATA  (SRAM_AXI_RDATA),
+        .SRAM_AXI_RRESP  (SRAM_AXI_RRESP),
+        .SRAM_AXI_RLAST  (SRAM_AXI_RLAST),
+        .SRAM_AXI_RVALID (SRAM_AXI_RVALID),
+        .SRAM_AXI_RREADY (SRAM_AXI_RREADY),
 
-        // DMEM_AXI_* 原生 AXI4-Full 数据存储器端口
-        .DMEM_AXI_AWID   (DMEM_AXI_AWID),
-        .DMEM_AXI_AWADDR (DMEM_AXI_AWADDR),
-        .DMEM_AXI_AWLEN  (DMEM_AXI_AWLEN),
-        .DMEM_AXI_AWSIZE (DMEM_AXI_AWSIZE),
-        .DMEM_AXI_AWBURST(DMEM_AXI_AWBURST),
-        .DMEM_AXI_AWLOCK (DMEM_AXI_AWLOCK),
-        .DMEM_AXI_AWCACHE(DMEM_AXI_AWCACHE),
-        .DMEM_AXI_AWPROT (DMEM_AXI_AWPROT),
-        .DMEM_AXI_AWQOS  (DMEM_AXI_AWQOS),
-        .DMEM_AXI_AWVALID(DMEM_AXI_AWVALID),
-        .DMEM_AXI_AWREADY(DMEM_AXI_AWREADY),
-        .DMEM_AXI_WDATA  (DMEM_AXI_WDATA),
-        .DMEM_AXI_WSTRB  (DMEM_AXI_WSTRB),
-        .DMEM_AXI_WLAST  (DMEM_AXI_WLAST),
-        .DMEM_AXI_WVALID (DMEM_AXI_WVALID),
-        .DMEM_AXI_WREADY (DMEM_AXI_WREADY),
-        .DMEM_AXI_BID    (DMEM_AXI_BID),
-        .DMEM_AXI_BRESP  (DMEM_AXI_BRESP),
-        .DMEM_AXI_BVALID (DMEM_AXI_BVALID),
-        .DMEM_AXI_BREADY (DMEM_AXI_BREADY),
-        .DMEM_AXI_ARID   (DMEM_AXI_ARID),
-        .DMEM_AXI_ARADDR (DMEM_AXI_ARADDR),
-        .DMEM_AXI_ARLEN  (DMEM_AXI_ARLEN),
-        .DMEM_AXI_ARSIZE (DMEM_AXI_ARSIZE),
-        .DMEM_AXI_ARBURST(DMEM_AXI_ARBURST),
-        .DMEM_AXI_ARLOCK (DMEM_AXI_ARLOCK),
-        .DMEM_AXI_ARCACHE(DMEM_AXI_ARCACHE),
-        .DMEM_AXI_ARPROT (DMEM_AXI_ARPROT),
-        .DMEM_AXI_ARQOS  (DMEM_AXI_ARQOS),
-        .DMEM_AXI_ARVALID(DMEM_AXI_ARVALID),
-        .DMEM_AXI_ARREADY(DMEM_AXI_ARREADY),
-        .DMEM_AXI_RID    (DMEM_AXI_RID),
-        .DMEM_AXI_RDATA  (DMEM_AXI_RDATA),
-        .DMEM_AXI_RRESP  (DMEM_AXI_RRESP),
-        .DMEM_AXI_RLAST  (DMEM_AXI_RLAST),
-        .DMEM_AXI_RVALID (DMEM_AXI_RVALID),
-        .DMEM_AXI_RREADY (DMEM_AXI_RREADY),
+        // BOOTROM_AXI_* 片上 BootROM 端口（0x0001_0000，4 KB）
+        .BOOTROM_AXI_AWID   (BOOTROM_AXI_AWID),
+        .BOOTROM_AXI_AWADDR (BOOTROM_AXI_AWADDR),
+        .BOOTROM_AXI_AWLEN  (BOOTROM_AXI_AWLEN),
+        .BOOTROM_AXI_AWSIZE (BOOTROM_AXI_AWSIZE),
+        .BOOTROM_AXI_AWBURST(BOOTROM_AXI_AWBURST),
+        .BOOTROM_AXI_AWLOCK (),
+        .BOOTROM_AXI_AWCACHE(),
+        .BOOTROM_AXI_AWPROT (),
+        .BOOTROM_AXI_AWQOS  (),
+        .BOOTROM_AXI_AWVALID(BOOTROM_AXI_AWVALID),
+        .BOOTROM_AXI_AWREADY(BOOTROM_AXI_AWREADY),
+        .BOOTROM_AXI_WDATA  (BOOTROM_AXI_WDATA),
+        .BOOTROM_AXI_WSTRB  (BOOTROM_AXI_WSTRB),
+        .BOOTROM_AXI_WLAST  (BOOTROM_AXI_WLAST),
+        .BOOTROM_AXI_WVALID (BOOTROM_AXI_WVALID),
+        .BOOTROM_AXI_WREADY (BOOTROM_AXI_WREADY),
+        .BOOTROM_AXI_BID    (BOOTROM_AXI_BID),
+        .BOOTROM_AXI_BRESP  (BOOTROM_AXI_BRESP),
+        .BOOTROM_AXI_BVALID (BOOTROM_AXI_BVALID),
+        .BOOTROM_AXI_BREADY (BOOTROM_AXI_BREADY),
+        .BOOTROM_AXI_ARID   (BOOTROM_AXI_ARID),
+        .BOOTROM_AXI_ARADDR (BOOTROM_AXI_ARADDR),
+        .BOOTROM_AXI_ARLEN  (BOOTROM_AXI_ARLEN),
+        .BOOTROM_AXI_ARSIZE (BOOTROM_AXI_ARSIZE),
+        .BOOTROM_AXI_ARBURST(BOOTROM_AXI_ARBURST),
+        .BOOTROM_AXI_ARLOCK (),
+        .BOOTROM_AXI_ARCACHE(),
+        .BOOTROM_AXI_ARPROT (),
+        .BOOTROM_AXI_ARQOS  (),
+        .BOOTROM_AXI_ARVALID(BOOTROM_AXI_ARVALID),
+        .BOOTROM_AXI_ARREADY(BOOTROM_AXI_ARREADY),
+        .BOOTROM_AXI_RID    (BOOTROM_AXI_RID),
+        .BOOTROM_AXI_RDATA  (BOOTROM_AXI_RDATA),
+        .BOOTROM_AXI_RRESP  (BOOTROM_AXI_RRESP),
+        .BOOTROM_AXI_RLAST  (BOOTROM_AXI_RLAST),
+        .BOOTROM_AXI_RVALID (BOOTROM_AXI_RVALID),
+        .BOOTROM_AXI_RREADY (BOOTROM_AXI_RREADY),
+
+        // ITCM_AXI_* ITCM AXI4 后门端口（0x0800_0000，32 KB）
+        .ITCM_AXI_AWID   (ITCM_AXI_AWID),
+        .ITCM_AXI_AWADDR (ITCM_AXI_AWADDR),
+        .ITCM_AXI_AWLEN  (ITCM_AXI_AWLEN),
+        .ITCM_AXI_AWSIZE (ITCM_AXI_AWSIZE),
+        .ITCM_AXI_AWBURST(ITCM_AXI_AWBURST),
+        .ITCM_AXI_AWLOCK (),
+        .ITCM_AXI_AWCACHE(),
+        .ITCM_AXI_AWPROT (),
+        .ITCM_AXI_AWQOS  (),
+        .ITCM_AXI_AWVALID(ITCM_AXI_AWVALID),
+        .ITCM_AXI_AWREADY(ITCM_AXI_AWREADY),
+        .ITCM_AXI_WDATA  (ITCM_AXI_WDATA),
+        .ITCM_AXI_WSTRB  (ITCM_AXI_WSTRB),
+        .ITCM_AXI_WLAST  (ITCM_AXI_WLAST),
+        .ITCM_AXI_WVALID (ITCM_AXI_WVALID),
+        .ITCM_AXI_WREADY (ITCM_AXI_WREADY),
+        .ITCM_AXI_BID    (ITCM_AXI_BID),
+        .ITCM_AXI_BRESP  (ITCM_AXI_BRESP),
+        .ITCM_AXI_BVALID (ITCM_AXI_BVALID),
+        .ITCM_AXI_BREADY (ITCM_AXI_BREADY),
+        .ITCM_AXI_ARID   (ITCM_AXI_ARID),
+        .ITCM_AXI_ARADDR (ITCM_AXI_ARADDR),
+        .ITCM_AXI_ARLEN  (ITCM_AXI_ARLEN),
+        .ITCM_AXI_ARSIZE (ITCM_AXI_ARSIZE),
+        .ITCM_AXI_ARBURST(ITCM_AXI_ARBURST),
+        .ITCM_AXI_ARLOCK (),
+        .ITCM_AXI_ARCACHE(),
+        .ITCM_AXI_ARPROT (),
+        .ITCM_AXI_ARQOS  (),
+        .ITCM_AXI_ARVALID(ITCM_AXI_ARVALID),
+        .ITCM_AXI_ARREADY(ITCM_AXI_ARREADY),
+        .ITCM_AXI_RID    (ITCM_AXI_RID),
+        .ITCM_AXI_RDATA  (ITCM_AXI_RDATA),
+        .ITCM_AXI_RRESP  (ITCM_AXI_RRESP),
+        .ITCM_AXI_RLAST  (ITCM_AXI_RLAST),
+        .ITCM_AXI_RVALID (ITCM_AXI_RVALID),
+        .ITCM_AXI_RREADY (ITCM_AXI_RREADY),
+
+        // DTCM_AXI_* DTCM AXI4 后门端口（0x0900_0000，16 KB）
+        .DTCM_AXI_AWID   (DTCM_AXI_AWID),
+        .DTCM_AXI_AWADDR (DTCM_AXI_AWADDR),
+        .DTCM_AXI_AWLEN  (DTCM_AXI_AWLEN),
+        .DTCM_AXI_AWSIZE (DTCM_AXI_AWSIZE),
+        .DTCM_AXI_AWBURST(DTCM_AXI_AWBURST),
+        .DTCM_AXI_AWLOCK (),
+        .DTCM_AXI_AWCACHE(),
+        .DTCM_AXI_AWPROT (),
+        .DTCM_AXI_AWQOS  (),
+        .DTCM_AXI_AWVALID(DTCM_AXI_AWVALID),
+        .DTCM_AXI_AWREADY(DTCM_AXI_AWREADY),
+        .DTCM_AXI_WDATA  (DTCM_AXI_WDATA),
+        .DTCM_AXI_WSTRB  (DTCM_AXI_WSTRB),
+        .DTCM_AXI_WLAST  (DTCM_AXI_WLAST),
+        .DTCM_AXI_WVALID (DTCM_AXI_WVALID),
+        .DTCM_AXI_WREADY (DTCM_AXI_WREADY),
+        .DTCM_AXI_BID    (DTCM_AXI_BID),
+        .DTCM_AXI_BRESP  (DTCM_AXI_BRESP),
+        .DTCM_AXI_BVALID (DTCM_AXI_BVALID),
+        .DTCM_AXI_BREADY (DTCM_AXI_BREADY),
+        .DTCM_AXI_ARID   (DTCM_AXI_ARID),
+        .DTCM_AXI_ARADDR (DTCM_AXI_ARADDR),
+        .DTCM_AXI_ARLEN  (DTCM_AXI_ARLEN),
+        .DTCM_AXI_ARSIZE (DTCM_AXI_ARSIZE),
+        .DTCM_AXI_ARBURST(DTCM_AXI_ARBURST),
+        .DTCM_AXI_ARLOCK (),
+        .DTCM_AXI_ARCACHE(),
+        .DTCM_AXI_ARPROT (),
+        .DTCM_AXI_ARQOS  (),
+        .DTCM_AXI_ARVALID(DTCM_AXI_ARVALID),
+        .DTCM_AXI_ARREADY(DTCM_AXI_ARREADY),
+        .DTCM_AXI_RID    (DTCM_AXI_RID),
+        .DTCM_AXI_RDATA  (DTCM_AXI_RDATA),
+        .DTCM_AXI_RRESP  (DTCM_AXI_RRESP),
+        .DTCM_AXI_RLAST  (DTCM_AXI_RLAST),
+        .DTCM_AXI_RVALID (DTCM_AXI_RVALID),
+        .DTCM_AXI_RREADY (DTCM_AXI_RREADY),
 
         // OM0_AXI_* 连接 AXI2APB 桥，承载软件对 APB 外设窗口的读写访问
         .OM0_AXI_ACLK   (S_AXI_ACLK),
@@ -1543,114 +1709,201 @@ module alkaid_soc_top #(
         .DM_AXI_RREADY ()
     );
 
-    // u_imem 提供指令存储器；REGISTER_RDATA 固定关闭以维持既有取指读延迟
-    gnrl_ram_pseudo_dual_axi #(
+    // u_itcm 提供核内直连 ITCM（32 KB）及 AXI4 后门访问接口
+    itcm_wrapper #(
         .ADDR_WIDTH        (`ITCM_ADDR_WIDTH),
         .DATA_WIDTH        (`BUS_DATA_WIDTH),
-        .INIT_MEM          (INIT_ITCM),
-        .INIT_FILE         (ITCM_INIT_FILE),
         .C_S_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
-        .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
-        .C_S_AXI_ADDR_WIDTH(`ITCM_ADDR_WIDTH),
-        .REGISTER_RDATA    (1'b0)
-    ) u_imem (
-        .S_AXI_ACLK   (clk),
-        .S_AXI_ARESETN(rst_n),
-        .S_AXI_AWID   (IMEM_AXI_AWID),
-        .S_AXI_AWADDR (IMEM_AXI_AWADDR[`ITCM_ADDR_WIDTH-1:0]),
-        .S_AXI_AWLEN  (IMEM_AXI_AWLEN),
-        .S_AXI_AWSIZE (IMEM_AXI_AWSIZE),
-        .S_AXI_AWBURST(IMEM_AXI_AWBURST),
-        .S_AXI_AWLOCK (IMEM_AXI_AWLOCK),
-        .S_AXI_AWCACHE(IMEM_AXI_AWCACHE),
-        .S_AXI_AWPROT (IMEM_AXI_AWPROT),
-        .S_AXI_AWQOS  (IMEM_AXI_AWQOS),
-        .S_AXI_AWVALID(IMEM_AXI_AWVALID),
-        .S_AXI_AWREADY(IMEM_AXI_AWREADY),
-        .S_AXI_WDATA  (IMEM_AXI_WDATA),
-        .S_AXI_WSTRB  (IMEM_AXI_WSTRB),
-        .S_AXI_WLAST  (IMEM_AXI_WLAST),
-        .S_AXI_WVALID (IMEM_AXI_WVALID),
-        .S_AXI_WREADY (IMEM_AXI_WREADY),
-        .S_AXI_BID    (IMEM_AXI_BID),
-        .S_AXI_BRESP  (IMEM_AXI_BRESP),
-        .S_AXI_BVALID (IMEM_AXI_BVALID),
-        .S_AXI_BREADY (IMEM_AXI_BREADY),
-        .S_AXI_ARID   (IMEM_AXI_ARID),
-        .S_AXI_ARADDR (IMEM_AXI_ARADDR[`ITCM_ADDR_WIDTH-1:0]),
-        .S_AXI_ARLEN  (IMEM_AXI_ARLEN),
-        .S_AXI_ARSIZE (IMEM_AXI_ARSIZE),
-        .S_AXI_ARBURST(IMEM_AXI_ARBURST),
-        .S_AXI_ARLOCK (IMEM_AXI_ARLOCK),
-        .S_AXI_ARCACHE(IMEM_AXI_ARCACHE),
-        .S_AXI_ARPROT (IMEM_AXI_ARPROT),
-        .S_AXI_ARQOS  (IMEM_AXI_ARQOS),
-        .S_AXI_ARVALID(IMEM_AXI_ARVALID),
-        .S_AXI_ARREADY(IMEM_AXI_ARREADY),
-        .S_AXI_RID    (IMEM_AXI_RID),
-        .S_AXI_RDATA  (IMEM_AXI_RDATA),
-        .S_AXI_RRESP  (IMEM_AXI_RRESP),
-        .S_AXI_RLAST  (IMEM_AXI_RLAST),
-        .S_AXI_RVALID (IMEM_AXI_RVALID),
-        .S_AXI_RREADY (IMEM_AXI_RREADY),
-        .S_AXI_RDATA_RAW          (IMEM_AXI_RDATA_RAW),
-        .S_AXI_RDATA_FIFO_HEAD    (IMEM_AXI_RDATA_FIFO_HEAD),
-        .S_AXI_RDATA_FIFO_NONEMPTY(IMEM_AXI_RDATA_FIFO_NONEMPTY)
+        .C_S_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH),
+        .INIT_MEM          (INIT_ITCM),
+        .INIT_FILE         (ITCM_INIT_FILE)
+    ) u_itcm (
+        .clk          (clk),
+        .rst_n        (rst_n),
+        // 核心直连取指接口
+        .itcm_req_i   (core_itcm_req),
+        .itcm_addr_i  (core_itcm_addr),
+        .itcm_gnt_o   (core_itcm_gnt),
+        .itcm_rdata_o (core_itcm_rdata),
+        .itcm_rvalid_o(core_itcm_rvalid),
+        // AXI4 后门读写接口
+        .S_AXI_AWID   (ITCM_AXI_AWID),
+        .S_AXI_AWADDR (ITCM_AXI_AWADDR),
+        .S_AXI_AWLEN  (ITCM_AXI_AWLEN),
+        .S_AXI_AWSIZE (ITCM_AXI_AWSIZE),
+        .S_AXI_AWBURST(ITCM_AXI_AWBURST),
+        .S_AXI_AWVALID(ITCM_AXI_AWVALID),
+        .S_AXI_AWREADY(ITCM_AXI_AWREADY),
+        .S_AXI_WDATA  (ITCM_AXI_WDATA),
+        .S_AXI_WSTRB  (ITCM_AXI_WSTRB),
+        .S_AXI_WLAST  (ITCM_AXI_WLAST),
+        .S_AXI_WVALID (ITCM_AXI_WVALID),
+        .S_AXI_WREADY (ITCM_AXI_WREADY),
+        .S_AXI_BID    (ITCM_AXI_BID),
+        .S_AXI_BRESP  (ITCM_AXI_BRESP),
+        .S_AXI_BVALID (ITCM_AXI_BVALID),
+        .S_AXI_BREADY (ITCM_AXI_BREADY),
+        .S_AXI_ARID   (ITCM_AXI_ARID),
+        .S_AXI_ARADDR (ITCM_AXI_ARADDR),
+        .S_AXI_ARLEN  (ITCM_AXI_ARLEN),
+        .S_AXI_ARSIZE (ITCM_AXI_ARSIZE),
+        .S_AXI_ARBURST(ITCM_AXI_ARBURST),
+        .S_AXI_ARVALID(ITCM_AXI_ARVALID),
+        .S_AXI_ARREADY(ITCM_AXI_ARREADY),
+        .S_AXI_RID    (ITCM_AXI_RID),
+        .S_AXI_RDATA  (ITCM_AXI_RDATA),
+        .S_AXI_RRESP  (ITCM_AXI_RRESP),
+        .S_AXI_RLAST  (ITCM_AXI_RLAST),
+        .S_AXI_RVALID (ITCM_AXI_RVALID),
+        .S_AXI_RREADY (ITCM_AXI_RREADY)
     );
 
-    // u_dmem 提供数据存储器；其伪双端口 RAM 允许独立读写地址同时工作
-    gnrl_ram_pseudo_dual_axi #(
+    // u_dtcm 提供核内直连 DTCM（16 KB）及 AXI4 后门访问接口
+    dtcm_wrapper #(
         .ADDR_WIDTH        (`DTCM_ADDR_WIDTH),
         .DATA_WIDTH        (`BUS_DATA_WIDTH),
+        .C_S_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
+        .C_S_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH),
         .INIT_MEM          (INIT_DTCM),
-        .INIT_FILE         (DTCM_INIT_FILE),
+        .INIT_FILE         (DTCM_INIT_FILE)
+    ) u_dtcm (
+        .clk          (clk),
+        .rst_n        (rst_n),
+        // 核心直连数据读写接口
+        .dtcm_re_i    (core_dtcm_re),
+        .dtcm_raddr_i (core_dtcm_raddr),
+        .dtcm_rdata_o (core_dtcm_rdata),
+        .dtcm_rvalid_o(core_dtcm_rvalid),
+        .dtcm_we_i    (core_dtcm_we),
+        .dtcm_wstrb_i (core_dtcm_wstrb),
+        .dtcm_waddr_i (core_dtcm_waddr),
+        .dtcm_wdata_i (core_dtcm_wdata),
+        .dtcm_gnt_o   (core_dtcm_gnt),
+        // AXI4 后门读写接口
+        .S_AXI_AWID   (DTCM_AXI_AWID),
+        .S_AXI_AWADDR (DTCM_AXI_AWADDR),
+        .S_AXI_AWLEN  (DTCM_AXI_AWLEN),
+        .S_AXI_AWSIZE (DTCM_AXI_AWSIZE),
+        .S_AXI_AWBURST(DTCM_AXI_AWBURST),
+        .S_AXI_AWVALID(DTCM_AXI_AWVALID),
+        .S_AXI_AWREADY(DTCM_AXI_AWREADY),
+        .S_AXI_WDATA  (DTCM_AXI_WDATA),
+        .S_AXI_WSTRB  (DTCM_AXI_WSTRB),
+        .S_AXI_WLAST  (DTCM_AXI_WLAST),
+        .S_AXI_WVALID (DTCM_AXI_WVALID),
+        .S_AXI_WREADY (DTCM_AXI_WREADY),
+        .S_AXI_BID    (DTCM_AXI_BID),
+        .S_AXI_BRESP  (DTCM_AXI_BRESP),
+        .S_AXI_BVALID (DTCM_AXI_BVALID),
+        .S_AXI_BREADY (DTCM_AXI_BREADY),
+        .S_AXI_ARID   (DTCM_AXI_ARID),
+        .S_AXI_ARADDR (DTCM_AXI_ARADDR),
+        .S_AXI_ARLEN  (DTCM_AXI_ARLEN),
+        .S_AXI_ARSIZE (DTCM_AXI_ARSIZE),
+        .S_AXI_ARBURST(DTCM_AXI_ARBURST),
+        .S_AXI_ARVALID(DTCM_AXI_ARVALID),
+        .S_AXI_ARREADY(DTCM_AXI_ARREADY),
+        .S_AXI_RID    (DTCM_AXI_RID),
+        .S_AXI_RDATA  (DTCM_AXI_RDATA),
+        .S_AXI_RRESP  (DTCM_AXI_RRESP),
+        .S_AXI_RLAST  (DTCM_AXI_RLAST),
+        .S_AXI_RVALID (DTCM_AXI_RVALID),
+        .S_AXI_RREADY (DTCM_AXI_RREADY)
+    );
+
+    // u_sram 提供统一总线主 SRAM（0x8000_0000，256 KB）；伪双端口 RAM 支持并发读写
+    gnrl_ram_pseudo_dual_axi #(
+        .ADDR_WIDTH        (`SRAM_ADDR_WIDTH),
+        .DATA_WIDTH        (`BUS_DATA_WIDTH),
+        .INIT_MEM          (INIT_SRAM),
+        .INIT_FILE         (SRAM_INIT_FILE),
         .C_S_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
         .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
-        .C_S_AXI_ADDR_WIDTH(`DTCM_ADDR_WIDTH),
-        .REGISTER_RDATA    (DTCM_REGISTER_RDATA)
-    ) u_dmem (
+        .C_S_AXI_ADDR_WIDTH(`SRAM_ADDR_WIDTH),
+        .REGISTER_RDATA    (1'b0)
+    ) u_sram (
         .S_AXI_ACLK   (clk),
         .S_AXI_ARESETN(rst_n),
-        .S_AXI_AWID   (DMEM_AXI_AWID),
-        .S_AXI_AWADDR (DMEM_AXI_AWADDR[`DTCM_ADDR_WIDTH-1:0]),
-        .S_AXI_AWLEN  (DMEM_AXI_AWLEN),
-        .S_AXI_AWSIZE (DMEM_AXI_AWSIZE),
-        .S_AXI_AWBURST(DMEM_AXI_AWBURST),
-        .S_AXI_AWLOCK (DMEM_AXI_AWLOCK),
-        .S_AXI_AWCACHE(DMEM_AXI_AWCACHE),
-        .S_AXI_AWPROT (DMEM_AXI_AWPROT),
-        .S_AXI_AWQOS  (DMEM_AXI_AWQOS),
-        .S_AXI_AWVALID(DMEM_AXI_AWVALID),
-        .S_AXI_AWREADY(DMEM_AXI_AWREADY),
-        .S_AXI_WDATA  (DMEM_AXI_WDATA),
-        .S_AXI_WSTRB  (DMEM_AXI_WSTRB),
-        .S_AXI_WLAST  (DMEM_AXI_WLAST),
-        .S_AXI_WVALID (DMEM_AXI_WVALID),
-        .S_AXI_WREADY (DMEM_AXI_WREADY),
-        .S_AXI_BID    (DMEM_AXI_BID),
-        .S_AXI_BRESP  (DMEM_AXI_BRESP),
-        .S_AXI_BVALID (DMEM_AXI_BVALID),
-        .S_AXI_BREADY (DMEM_AXI_BREADY),
-        .S_AXI_ARID   (DMEM_AXI_ARID),
-        .S_AXI_ARADDR (DMEM_AXI_ARADDR[`DTCM_ADDR_WIDTH-1:0]),
-        .S_AXI_ARLEN  (DMEM_AXI_ARLEN),
-        .S_AXI_ARSIZE (DMEM_AXI_ARSIZE),
-        .S_AXI_ARBURST(DMEM_AXI_ARBURST),
-        .S_AXI_ARLOCK (DMEM_AXI_ARLOCK),
-        .S_AXI_ARCACHE(DMEM_AXI_ARCACHE),
-        .S_AXI_ARPROT (DMEM_AXI_ARPROT),
-        .S_AXI_ARQOS  (DMEM_AXI_ARQOS),
-        .S_AXI_ARVALID(DMEM_AXI_ARVALID),
-        .S_AXI_ARREADY(DMEM_AXI_ARREADY),
-        .S_AXI_RID    (DMEM_AXI_RID),
-        .S_AXI_RDATA  (DMEM_AXI_RDATA),
-        .S_AXI_RRESP  (DMEM_AXI_RRESP),
-        .S_AXI_RLAST  (DMEM_AXI_RLAST),
-        .S_AXI_RVALID (DMEM_AXI_RVALID),
-        .S_AXI_RREADY (DMEM_AXI_RREADY),
-        .S_AXI_RDATA_RAW          (DMEM_AXI_RDATA_RAW),
-        .S_AXI_RDATA_FIFO_HEAD    (DMEM_AXI_RDATA_FIFO_HEAD),
-        .S_AXI_RDATA_FIFO_NONEMPTY(DMEM_AXI_RDATA_FIFO_NONEMPTY)
+        .S_AXI_AWID   (SRAM_AXI_AWID),
+        .S_AXI_AWADDR (SRAM_AXI_AWADDR[`SRAM_ADDR_WIDTH-1:0]),
+        .S_AXI_AWLEN  (SRAM_AXI_AWLEN),
+        .S_AXI_AWSIZE (SRAM_AXI_AWSIZE),
+        .S_AXI_AWBURST(SRAM_AXI_AWBURST),
+        .S_AXI_AWLOCK (SRAM_AXI_AWLOCK),
+        .S_AXI_AWCACHE(SRAM_AXI_AWCACHE),
+        .S_AXI_AWPROT (SRAM_AXI_AWPROT),
+        .S_AXI_AWQOS  (SRAM_AXI_AWQOS),
+        .S_AXI_AWVALID(SRAM_AXI_AWVALID),
+        .S_AXI_AWREADY(SRAM_AXI_AWREADY),
+        .S_AXI_WDATA  (SRAM_AXI_WDATA),
+        .S_AXI_WSTRB  (SRAM_AXI_WSTRB),
+        .S_AXI_WLAST  (SRAM_AXI_WLAST),
+        .S_AXI_WVALID (SRAM_AXI_WVALID),
+        .S_AXI_WREADY (SRAM_AXI_WREADY),
+        .S_AXI_BID    (SRAM_AXI_BID),
+        .S_AXI_BRESP  (SRAM_AXI_BRESP),
+        .S_AXI_BVALID (SRAM_AXI_BVALID),
+        .S_AXI_BREADY (SRAM_AXI_BREADY),
+        .S_AXI_ARID   (SRAM_AXI_ARID),
+        .S_AXI_ARADDR (SRAM_AXI_ARADDR[`SRAM_ADDR_WIDTH-1:0]),
+        .S_AXI_ARLEN  (SRAM_AXI_ARLEN),
+        .S_AXI_ARSIZE (SRAM_AXI_ARSIZE),
+        .S_AXI_ARBURST(SRAM_AXI_ARBURST),
+        .S_AXI_ARLOCK (SRAM_AXI_ARLOCK),
+        .S_AXI_ARCACHE(SRAM_AXI_ARCACHE),
+        .S_AXI_ARPROT (SRAM_AXI_ARPROT),
+        .S_AXI_ARQOS  (SRAM_AXI_ARQOS),
+        .S_AXI_ARVALID(SRAM_AXI_ARVALID),
+        .S_AXI_ARREADY(SRAM_AXI_ARREADY),
+        .S_AXI_RID    (SRAM_AXI_RID),
+        .S_AXI_RDATA  (SRAM_AXI_RDATA),
+        .S_AXI_RRESP  (SRAM_AXI_RRESP),
+        .S_AXI_RLAST  (SRAM_AXI_RLAST),
+        .S_AXI_RVALID (SRAM_AXI_RVALID),
+        .S_AXI_RREADY (SRAM_AXI_RREADY),
+        .S_AXI_RDATA_RAW          (SRAM_AXI_RDATA_RAW),
+        .S_AXI_RDATA_FIFO_HEAD    (SRAM_AXI_RDATA_FIFO_HEAD),
+        .S_AXI_RDATA_FIFO_NONEMPTY(SRAM_AXI_RDATA_FIFO_NONEMPTY)
+    );
+
+    // u_bootrom 提供片上只读 BootROM（0x0001_0000，4 KB）
+    bootrom_axi_slave #(
+        .ADDR_WIDTH        (`BOOTROM_ADDR_WIDTH),
+        .DATA_WIDTH        (`BUS_DATA_WIDTH),
+        .C_S_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
+        .C_S_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH)
+    ) u_bootrom (
+        .clk          (clk),
+        .rst_n        (rst_n),
+        .S_AXI_AWID   (BOOTROM_AXI_AWID),
+        .S_AXI_AWADDR (BOOTROM_AXI_AWADDR),
+        .S_AXI_AWLEN  (BOOTROM_AXI_AWLEN),
+        .S_AXI_AWSIZE (BOOTROM_AXI_AWSIZE),
+        .S_AXI_AWBURST(BOOTROM_AXI_AWBURST),
+        .S_AXI_AWVALID(BOOTROM_AXI_AWVALID),
+        .S_AXI_AWREADY(BOOTROM_AXI_AWREADY),
+        .S_AXI_WDATA  (BOOTROM_AXI_WDATA),
+        .S_AXI_WSTRB  (BOOTROM_AXI_WSTRB),
+        .S_AXI_WLAST  (BOOTROM_AXI_WLAST),
+        .S_AXI_WVALID (BOOTROM_AXI_WVALID),
+        .S_AXI_WREADY (BOOTROM_AXI_WREADY),
+        .S_AXI_BID    (BOOTROM_AXI_BID),
+        .S_AXI_BRESP  (BOOTROM_AXI_BRESP),
+        .S_AXI_BVALID (BOOTROM_AXI_BVALID),
+        .S_AXI_BREADY (BOOTROM_AXI_BREADY),
+        .S_AXI_ARID   (BOOTROM_AXI_ARID),
+        .S_AXI_ARADDR (BOOTROM_AXI_ARADDR),
+        .S_AXI_ARLEN  (BOOTROM_AXI_ARLEN),
+        .S_AXI_ARSIZE (BOOTROM_AXI_ARSIZE),
+        .S_AXI_ARBURST(BOOTROM_AXI_ARBURST),
+        .S_AXI_ARVALID(BOOTROM_AXI_ARVALID),
+        .S_AXI_ARREADY(BOOTROM_AXI_ARREADY),
+        .S_AXI_RID    (BOOTROM_AXI_RID),
+        .S_AXI_RDATA  (BOOTROM_AXI_RDATA),
+        .S_AXI_RRESP  (BOOTROM_AXI_RRESP),
+        .S_AXI_RLAST  (BOOTROM_AXI_RLAST),
+        .S_AXI_RVALID (BOOTROM_AXI_RVALID),
+        .S_AXI_RREADY (BOOTROM_AXI_RREADY)
     );
 
 endmodule
