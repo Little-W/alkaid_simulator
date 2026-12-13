@@ -69,7 +69,8 @@ module core_top #(
     parameter int BPU_TAGE_HIST0         = 4,
     parameter int BPU_TAGE_HIST1         = 8,
     parameter int BPU_TAGE_HIST2         = 12,
-    parameter int BPU_TAGE_HIST3         = 16
+    parameter int BPU_TAGE_HIST3         = 16,
+    parameter bit ENABLE_JTAG_DM         = `ENABLE_JTAG_DM
 ) (
 
     input  wire                             clk,
@@ -182,7 +183,28 @@ module core_top #(
     output wire [(`BUS_DATA_WIDTH/8)-1:0]   dtcm_wstrb_o,     // DTCM 写字节掩码
     output wire [`DTCM_ADDR_WIDTH-1:0]      dtcm_waddr_o,     // DTCM 写局部字节地址
     output wire [`BUS_DATA_WIDTH-1:0]       dtcm_wdata_o,     // DTCM 写数据
-    input  wire                             dtcm_gnt_i        // DTCM 访存授权
+    input  wire                             dtcm_gnt_i,       // DTCM 访存授权
+
+    // 片上调试接口（连接 jtag_dm，ENABLE_JTAG_DM=0 时由顶层绑零）
+    input  wire                             dbg_halt_req_i,    // 调试暂停请求
+    input  wire                             dbg_resume_req_i,  // 调试恢复脉冲
+    input  wire                             dbg_resethaltreq_i,// 复位即暂停标志
+    output wire                             dbg_halted_o,      // 核处于暂停态标志
+    output wire                             dbg_resume_ack_o,  // 恢复执行应答脉冲
+    input  wire                             dbg_gpr_we_i,      // 抽象指令写 GPR 使能
+    input  wire [4:0]                       dbg_gpr_addr_i,    // 抽象指令 GPR 索引
+    input  wire [31:0]                      dbg_gpr_wdata_i,   // 抽象指令 GPR 写数据
+    output wire [31:0]                      dbg_gpr_rdata_o,   // 抽象指令 GPR 读数据
+    input  wire                             dbg_csr_we_i,      // 抽象指令写 CSR 使能
+    input  wire [11:0]                      dbg_csr_addr_i,    // 抽象指令 CSR 地址
+    input  wire [31:0]                      dbg_csr_wdata_i,   // 抽象指令 CSR 写数据
+    output wire [31:0]                      dbg_csr_rdata_o,   // 抽象指令 CSR 读数据
+    input  wire                             dbg_progbuf_run_i, // 触发 Program Buffer 执行
+    output wire                             dbg_progbuf_done_o,// Program Buffer 完成脉冲
+    input  wire [31:0]                      dbg_progbuf0_i,    // Program Buffer 指令 0
+    input  wire [31:0]                      dbg_progbuf1_i,    // Program Buffer 指令 1
+    input  wire [31:0]                      dbg_progbuf2_i,    // Program Buffer 指令 2
+    input  wire [31:0]                      dbg_progbuf3_i     // Program Buffer 指令 3
 );
 
     generate
@@ -673,6 +695,309 @@ module core_top #(
     // 启动复位 PC 选择：boot_sel_i=1 从 BootROM 启动，否则从 ITCM 启动
     wire [`INST_ADDR_WIDTH-1:0] reset_pc = boot_sel_i ? `PC_RESET_BOOTROM : `PC_RESET_ITCM;
 
+    // ------------------------------------------------------------------------
+    // 片上调试控制单元（支持 Halt/Resume/Single-Step/ebreak/抽象指令/Progbuf）
+    // ------------------------------------------------------------------------
+    typedef enum logic [2:0] {
+        DBG_RUN         = 3'd0,
+        DBG_HALTING     = 3'd1,
+        DBG_HALTED      = 3'd2,
+        DBG_PROGBUF     = 3'd3,
+        DBG_RESUME_SYNC = 3'd4
+    } dbg_state_e;
+
+    typedef enum logic [1:0] {
+        PB_ISSUE     = 2'd0,
+        PB_WAIT_EXEC = 2'd1,
+        PB_DRAIN     = 2'd2
+    } pb_phase_e;
+
+    dbg_state_e                  dbg_state_q;
+    pb_phase_e                   pb_phase_q;
+    logic [2:0]                  pb_idx_q;
+    logic [3:0]                  pb_wait_cnt_q;
+    logic [2:0]                  pb_drain_cnt_q;
+    logic [2:0]                  halt_drain_cnt_q;
+    logic                        dpc_captured_q;
+    logic                        dbg_step_armed_q;
+    logic                        dbg_resume_ack_q;
+    logic                        dbg_progbuf_done_q;
+    logic [31:0]                 dcsr_q;
+    logic [`INST_ADDR_WIDTH-1:0] dpc_q;
+    logic [31:0]                 dscratch0_q;
+    logic [31:0]                 dscratch1_q;
+    logic [`INST_ADDR_WIDTH-1:0] last_valid_next_pc_q;
+
+    logic                        dbg_parked;
+    logic                        dbg_in_progbuf;
+    logic                        dbg_stall_if;
+    logic                        dbg_flush_pipe;
+    logic                        dbg_resume_jump;
+    logic                        dbg_suppress_clint_ebreak;
+    logic                        dbg_ebreak_hit;
+    logic                        dbg_step_hit;
+    logic                        dbg_csr_is_dbg_reg;
+    logic [31:0]                 pb_cur_inst;
+    logic                        pb_issue_valid;
+    logic [`INST_ADDR_WIDTH-1:0] exu_next_pc_calc;
+
+    assign exu_next_pc_calc = exu_bru_jump_flag_o ? exu_bru_jump_addr_o :
+                              (dispatch_inst_addr_o + (dispatch_inst_len_2_o ?
+                               {{(`INST_ADDR_WIDTH-2){1'b0}}, 2'd2} :
+                               {{(`INST_ADDR_WIDTH-3){1'b0}}, 3'd4}));
+
+    assign dbg_csr_is_dbg_reg = (dbg_csr_addr_i == 12'h7B0) ||
+                                (dbg_csr_addr_i == 12'h7B1) ||
+                                (dbg_csr_addr_i == 12'h7B2) ||
+                                (dbg_csr_addr_i == 12'h7B3);
+
+    always_comb begin
+        case (pb_idx_q)
+            3'd0:    pb_cur_inst = dbg_progbuf0_i;
+            3'd1:    pb_cur_inst = dbg_progbuf1_i;
+            3'd2:    pb_cur_inst = dbg_progbuf2_i;
+            3'd3:    pb_cur_inst = dbg_progbuf3_i;
+            default: pb_cur_inst = 32'h0010_0073; // 隐式 ebreak
+        endcase
+    end
+
+    generate
+        if (ENABLE_JTAG_DM) begin : gen_jtag_debug_ctrl
+            assign dbg_ebreak_hit = (dbg_state_q == DBG_RUN) &&
+                                    dcsr_q[15] && exu_ebreak_o && inst_clint_valid;
+            assign dbg_step_hit   = (dbg_state_q == DBG_RUN) &&
+                                    dbg_step_armed_q && inst_exu_valid && !dbg_ebreak_hit;
+
+            assign dbg_parked     = (dbg_state_q == DBG_HALTED);
+            assign dbg_in_progbuf = (dbg_state_q == DBG_PROGBUF);
+            assign dbg_halted_o   = (dbg_state_q == DBG_HALTED) || (dbg_state_q == DBG_PROGBUF);
+            assign dbg_resume_ack_o   = dbg_resume_ack_q;
+            assign dbg_progbuf_done_o = dbg_progbuf_done_q;
+            assign dbg_resume_jump    = (dbg_state_q == DBG_RESUME_SYNC);
+            assign dbg_stall_if       = (dbg_state_q == DBG_HALTING) ||
+                                        (dbg_state_q == DBG_HALTED)  ||
+                                        (dbg_state_q == DBG_PROGBUF) ||
+                                        dbg_ebreak_hit || dbg_step_hit;
+            assign dbg_flush_pipe     = (dbg_state_q == DBG_HALTING) ||
+                                        (dbg_state_q == DBG_HALTED)  ||
+                                        (dbg_state_q == DBG_RESUME_SYNC) ||
+                                        dbg_ebreak_hit || dbg_step_hit;
+            assign dbg_suppress_clint_ebreak = dbg_ebreak_hit || (dbg_state_q != DBG_RUN);
+            assign pb_issue_valid     = (dbg_state_q == DBG_PROGBUF) &&
+                                        (pb_phase_q == PB_ISSUE) &&
+                                        (pb_idx_q < 3'd4) &&
+                                        (pb_cur_inst != 32'h0010_0073);
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    dbg_state_q          <= dbg_resethaltreq_i ? DBG_HALTED : DBG_RUN;
+                    pb_phase_q           <= PB_ISSUE;
+                    pb_idx_q             <= 3'd0;
+                    pb_wait_cnt_q        <= 4'd0;
+                    pb_drain_cnt_q       <= 3'd0;
+                    halt_drain_cnt_q     <= 3'd0;
+                    dpc_captured_q       <= 1'b0;
+                    dbg_step_armed_q     <= 1'b0;
+                    dbg_resume_ack_q     <= 1'b0;
+                    dbg_progbuf_done_q   <= 1'b0;
+                    // dcsr 默认值：xdebugver=4(v0.13), ebreakm=1, prv=3(M-mode)
+                    dcsr_q               <= {4'd4, 12'd0, 1'b1, 6'd0, 3'd0, 3'd0, 1'b0, 2'd3};
+                    dpc_q                <= reset_pc;
+                    dscratch0_q          <= 32'd0;
+                    dscratch1_q          <= 32'd0;
+                    last_valid_next_pc_q <= reset_pc;
+                end else begin
+                    dbg_resume_ack_q   <= 1'b0;
+                    dbg_progbuf_done_q <= 1'b0;
+
+                    // 跟踪最近一次已退休指令的下一条 PC，用于异步 haltreq 精准捕获 dpc
+                    if ((dbg_state_q == DBG_RUN) || (dbg_state_q == DBG_HALTING)) begin
+                        if (clint_int_jump_i) begin
+                            last_valid_next_pc_q <= clint_int_addr_i;
+                        end else if (inst_exu_valid && !dbg_ebreak_hit) begin
+                            last_valid_next_pc_q <= exu_next_pc_calc;
+                        end
+                    end
+
+                    case (dbg_state_q)
+                        DBG_RUN: begin
+                            if (dbg_ebreak_hit) begin
+                                dpc_q            <= dispatch_inst_addr_o;
+                                dcsr_q[8:6]      <= 3'd1; // cause = ebreak
+                                dpc_captured_q   <= 1'b1;
+                                dbg_step_armed_q <= 1'b0;
+                                halt_drain_cnt_q <= 3'd0;
+                                dbg_state_q      <= DBG_HALTING;
+                            end else if (dbg_step_hit) begin
+                                dpc_q            <= exu_next_pc_calc;
+                                dcsr_q[8:6]      <= 3'd4; // cause = step
+                                dpc_captured_q   <= 1'b1;
+                                dbg_step_armed_q <= 1'b0;
+                                halt_drain_cnt_q <= 3'd0;
+                                dbg_state_q      <= DBG_HALTING;
+                            end else if (dbg_halt_req_i) begin
+                                dcsr_q[8:6]      <= 3'd3; // cause = haltreq
+                                dpc_captured_q   <= 1'b0;
+                                dbg_step_armed_q <= 1'b0;
+                                halt_drain_cnt_q <= 3'd0;
+                                dbg_state_q      <= DBG_HALTING;
+                            end
+                        end
+
+                        DBG_HALTING: begin
+                            if (halt_drain_cnt_q < 3'd7) begin
+                                halt_drain_cnt_q <= halt_drain_cnt_q + 3'd1;
+                            end
+                            // 等待在途访存、长指令与写回全部排空后再进入稳态暂停
+                            if ((halt_drain_cnt_q >= 3'd3) &&
+                                !dispatch_inst_valid_o &&
+                                !atom_opt_busy &&
+                                !exu_mem_stall_o &&
+                                !exu_mem_store_busy_o &&
+                                !wbu_reg_we_o &&
+                                !wbu_csr_we_o) begin
+                                if (!dpc_captured_q) begin
+                                    dpc_q <= last_valid_next_pc_q;
+                                end
+                                dbg_state_q <= DBG_HALTED;
+                            end
+                        end
+
+                        DBG_HALTED: begin
+                            // 抽象指令直接写调试专用 CSR（dcsr/dpc/dscratch0/dscratch1）
+                            if (dbg_csr_we_i && dbg_csr_is_dbg_reg) begin
+                                case (dbg_csr_addr_i)
+                                    12'h7B0: begin
+                                        // 保留 xdebugver=4 与 prv=3，允许写 ebreakm[15] 与 step[2]
+                                        dcsr_q[15] <= dbg_csr_wdata_i[15];
+                                        dcsr_q[2]  <= dbg_csr_wdata_i[2];
+                                    end
+                                    12'h7B1: dpc_q       <= {{(`INST_ADDR_WIDTH-32){1'b0}}, dbg_csr_wdata_i};
+                                    12'h7B2: dscratch0_q <= dbg_csr_wdata_i;
+                                    12'h7B3: dscratch1_q <= dbg_csr_wdata_i;
+                                    default: begin end
+                                endcase
+                            end
+
+                            if (dbg_progbuf_run_i) begin
+                                pb_idx_q       <= 3'd0;
+                                pb_phase_q     <= PB_ISSUE;
+                                pb_wait_cnt_q  <= 4'd0;
+                                pb_drain_cnt_q <= 3'd0;
+                                dbg_state_q    <= DBG_PROGBUF;
+                            end else if (dbg_resume_req_i) begin
+                                dbg_resume_ack_q     <= 1'b1;
+                                dbg_step_armed_q     <= dcsr_q[2];
+                                last_valid_next_pc_q <= dpc_q;
+                                dbg_state_q          <= DBG_RESUME_SYNC;
+                            end
+                        end
+
+                        DBG_PROGBUF: begin
+                            case (pb_phase_q)
+                                PB_ISSUE: begin
+                                    if ((pb_idx_q >= 3'd4) || (pb_cur_inst == 32'h0010_0073)) begin
+                                        dbg_progbuf_done_q <= 1'b1;
+                                        dbg_state_q        <= DBG_HALTED;
+                                    end else begin
+                                        pb_wait_cnt_q <= 4'd0;
+                                        pb_phase_q    <= PB_WAIT_EXEC;
+                                    end
+                                end
+
+                                PB_WAIT_EXEC: begin
+                                    pb_wait_cnt_q <= pb_wait_cnt_q + 4'd1;
+                                    if (inst_exu_valid || (pb_wait_cnt_q >= 4'd8)) begin
+                                        pb_drain_cnt_q <= 3'd0;
+                                        pb_phase_q     <= PB_DRAIN;
+                                    end
+                                end
+
+                                PB_DRAIN: begin
+                                    if (pb_drain_cnt_q < 3'd7) begin
+                                        pb_drain_cnt_q <= pb_drain_cnt_q + 3'd1;
+                                    end
+                                    if ((pb_drain_cnt_q >= 3'd2) &&
+                                        !atom_opt_busy &&
+                                        !exu_mem_stall_o &&
+                                        !exu_mem_store_busy_o &&
+                                        !wbu_reg_we_o &&
+                                        !wbu_csr_we_o) begin
+                                        pb_idx_q   <= pb_idx_q + 3'd1;
+                                        pb_phase_q <= PB_ISSUE;
+                                    end
+                                end
+
+                                default: pb_phase_q <= PB_ISSUE;
+                            endcase
+                        end
+
+                        DBG_RESUME_SYNC: begin
+                            dbg_state_q <= DBG_RUN;
+                        end
+
+                        default: dbg_state_q <= DBG_RUN;
+                    endcase
+                end
+            end
+
+            assign dbg_gpr_rdata_o = regs_rdata2_o[31:0];
+
+            logic [31:0] dbg_csr_rdata_mux;
+            always_comb begin
+                case (dbg_csr_addr_i)
+                    12'h7B0: dbg_csr_rdata_mux = dcsr_q;
+                    12'h7B1: dbg_csr_rdata_mux = dpc_q[31:0];
+                    12'h7B2: dbg_csr_rdata_mux = dscratch0_q;
+                    12'h7B3: dbg_csr_rdata_mux = dscratch1_q;
+                    default: dbg_csr_rdata_mux = csr_data_o[31:0];
+                endcase
+            end
+            assign dbg_csr_rdata_o = dbg_csr_rdata_mux;
+        end else begin : gen_no_jtag_debug_ctrl
+            assign dbg_ebreak_hit            = 1'b0;
+            assign dbg_step_hit              = 1'b0;
+            assign dbg_parked                = 1'b0;
+            assign dbg_in_progbuf            = 1'b0;
+            assign dbg_halted_o              = 1'b0;
+            assign dbg_resume_ack_o          = 1'b0;
+            assign dbg_progbuf_done_o        = 1'b0;
+            assign dbg_resume_jump           = 1'b0;
+            assign dbg_stall_if              = 1'b0;
+            assign dbg_flush_pipe            = 1'b0;
+            assign dbg_suppress_clint_ebreak = 1'b0;
+            assign pb_issue_valid            = 1'b0;
+            assign dbg_gpr_rdata_o           = 32'd0;
+            assign dbg_csr_rdata_o           = 32'd0;
+            assign dpc_q                     = reset_pc;
+        end
+    endgenerate
+
+    // 合并调试与常规控制流信号，零侵入 IFU/IDU/CTRL 内部时序
+    wire                        ifu_int_jump_eff  = ifu_int_jump_flag | dbg_resume_jump;
+    wire [`INST_ADDR_WIDTH-1:0] ifu_int_addr_eff  = dbg_resume_jump ? dpc_q : clint_int_addr_i;
+    wire [`CU_BUS_WIDTH-1:0]    ifu_stall_eff     = {
+        ctrl_stall_flag_o[`CU_STALL_DISPATCH],
+        ctrl_stall_flag_o[`CU_STALL_ID],
+        ctrl_stall_flag_o[`CU_STALL_IF] | dbg_stall_if,
+        ctrl_stall_flag_o[`CU_FLUSH]    | dbg_flush_pipe
+    };
+    wire [`CU_BUS_WIDTH-1:0]    pipe_stall_eff    = {
+        ctrl_stall_flag_o[`CU_STALL_DISPATCH],
+        ctrl_stall_flag_o[`CU_STALL_ID],
+        ctrl_stall_flag_o[`CU_STALL_IF],
+        ctrl_stall_flag_o[`CU_FLUSH] | dbg_flush_pipe
+    };
+
+    wire [`INST_DATA_WIDTH-1:0] idu_inst_in_eff      = dbg_in_progbuf ? pb_cur_inst : if_inst_o;
+    wire [`INST_ADDR_WIDTH-1:0] idu_inst_addr_in_eff = dbg_in_progbuf ?
+        {{(`INST_ADDR_WIDTH-12){1'b0}}, 12'h800 + {7'd0, pb_idx_q, 2'b00}} : if_inst_addr_o;
+    wire                        idu_inst_len_2_eff   = dbg_in_progbuf ? 1'b0 : if_inst_len_2_o;
+    wire                        idu_inst_valid_eff   = dbg_in_progbuf ? pb_issue_valid : if_inst_valid_o;
+    wire                        idu_pred_branch_eff  = dbg_in_progbuf ? 1'b0 : if_is_pred_branch_o;
+    wire                        idu_pred_jalr_eff    = dbg_in_progbuf ? 1'b0 : if_is_pred_jalr_o;
+    wire                        idu_pred_taken_eff   = dbg_in_progbuf ? 1'b0 : if_pred_taken_o;
+
     // IFU模块例化
     ifu #(
         .PIPELINE_STAGES           (PIPELINE_STAGES),
@@ -707,20 +1032,20 @@ module core_top #(
         .clk              (clk),
         .rst_n            (rst_n),
         .reset_pc_i       (reset_pc),
-        .jump_flag_i      (ctrl_jump_flag_o),
-        .jump_addr_i      (ctrl_jump_addr_o),
+        .jump_flag_i      (ctrl_jump_flag_o | dbg_resume_jump),
+        .jump_addr_i      (dbg_resume_jump ? dpc_q : ctrl_jump_addr_o),
         .resolved_jump_flag_i(ifu_bru_jump_flag),
         .bru_pc_redirect_i(ifu_bru_pc_redirect),
         .resolved_jump_addr_i(ifu_bru_jump_addr),
         .cond_taken_redirect_i(ifu_cond_taken_redirect),
         .cond_rollback_redirect_i(ifu_cond_rollback_redirect),
-        .interrupt_jump_flag_i(ifu_int_jump_flag),
-        .interrupt_jump_addr_i(clint_int_addr_i),
+        .interrupt_jump_flag_i(ifu_int_jump_eff),
+        .interrupt_jump_addr_i(ifu_int_addr_eff),
         .jump_sequential_addr_i(exu_jump_sequential_addr_o),
         .cond_recovery_valid_i(bpu_cond_recovery_valid),
         .cond_recovery_pc_i(dispatch_bpu_cond_recovery_pc),
         .cond_recovery_ghr_i(dispatch_bpu_cond_recovery_ghr),
-        .stall_flag_i     (ctrl_stall_flag_o),
+        .stall_flag_i     (ifu_stall_eff),
         .bp_update_valid_i(exu_bp_update_valid_o),
         .bp_update_pc_i   (exu_bp_update_pc_o),
         .bp_update_taken_i(exu_bp_update_taken_o),
@@ -800,15 +1125,15 @@ module core_top #(
     gpr u_gpr (
         .clk     (clk),
         .rst_n   (rst_n),
-        .we_i    (wbu_reg_we_o),
-        .waddr_i (wbu_reg_waddr_o),
-        .wdata_i (wbu_reg_wdata_o),
+        .we_i    (dbg_parked ? dbg_gpr_we_i    : wbu_reg_we_o),
+        .waddr_i (dbg_parked ? dbg_gpr_addr_i  : wbu_reg_waddr_o),
+        .wdata_i (dbg_parked ? {{(`REG_DATA_WIDTH-32){1'b0}}, dbg_gpr_wdata_i} : wbu_reg_wdata_o),
         // 译码地址与指令字段在该寄存位置按拍对齐，使 GPR 读端口使用已寄存的指令位
         // 这样可以避免 HDU 地址路径同时驱动每个 LUTRAM 的读数据组合逻辑
         .raddr1_i(idu_inst_o[19:15]),
         .rdata1_o(regs_rdata1_o),
         .rdata1_raw_o(regs_rdata1_raw_o),
-        .raddr2_i(idu_inst_o[24:20]),
+        .raddr2_i(dbg_parked ? dbg_gpr_addr_i  : idu_inst_o[24:20]),
         .rdata2_o(regs_rdata2_o)
     );
 
@@ -818,11 +1143,11 @@ module core_top #(
     ) u_csr (
         .clk              (clk),
         .rst_n            (rst_n),
-        .we_i             (wbu_csr_we_o),
-        .raddr_i          (dispatch_inst_csr_addr),
+        .we_i             (dbg_parked ? (dbg_csr_we_i && !dbg_csr_is_dbg_reg) : wbu_csr_we_o),
+        .raddr_i          (dbg_parked ? {{(`BUS_ADDR_WIDTH-12){1'b0}}, dbg_csr_addr_i} : dispatch_inst_csr_addr),
         .rsel_i           (dispatch_csr_read_sel),
-        .waddr_i          (wbu_csr_waddr_o),
-        .data_i           (wbu_csr_wdata_o),
+        .waddr_i          (dbg_parked ? {{(`BUS_ADDR_WIDTH-12){1'b0}}, dbg_csr_addr_i} : wbu_csr_waddr_o),
+        .data_i           (dbg_parked ? {{(`REG_DATA_WIDTH-32){1'b0}}, dbg_csr_wdata_i} : wbu_csr_wdata_o),
         .inst_valid_i     (inst_exu_valid),
         .data_o           (csr_data_o),
         .clint_we_i       (clint_we_i),
@@ -851,16 +1176,16 @@ module core_top #(
     ) u_idu (
         .clk             (clk),
         .rst_n           (rst_n),
-        .inst_i          (if_inst_o),
-        .inst_addr_i     (if_inst_addr_o),
-        .inst_len_2_i    (if_inst_len_2_o),
-        .stall_flag_i    (ctrl_stall_flag_o),
-        .is_pred_branch_i(if_is_pred_branch_o),  // 连接预测分支信号输入
-        .is_pred_jalr_i  (if_is_pred_jalr_o),
+        .inst_i          (idu_inst_in_eff),
+        .inst_addr_i     (idu_inst_addr_in_eff),
+        .inst_len_2_i    (idu_inst_len_2_eff),
+        .stall_flag_i    (pipe_stall_eff),
+        .is_pred_branch_i(idu_pred_branch_eff),  // 连接预测分支信号输入
+        .is_pred_jalr_i  (idu_pred_jalr_eff),
         .pred_target_i   (if_pred_target_o),
-        .pred_taken_i    (if_pred_taken_o),
+        .pred_taken_i    (idu_pred_taken_eff),
         .pred_ghr_i      (if_pred_ghr_o),
-        .inst_valid_i    (if_inst_valid_o),      // 将 IFU 的指令有效标志送入 IDU
+        .inst_valid_i    (idu_inst_valid_eff),   // 将 IFU/Progbuf 的指令有效标志送入 IDU
 
         .inst_addr_o     (idu_inst_addr_o),
         .inst_len_2_o    (idu_inst_len_2_o),
@@ -908,7 +1233,7 @@ module core_top #(
     ) u_dispatch (
         .clk           (clk),
         .rst_n         (rst_n),
-        .stall_flag_i  (ctrl_stall_flag_o),
+        .stall_flag_i  (pipe_stall_eff),
         .inst_valid_i  (idu_inst_valid_o),
         .illegal_inst_i(idu_illegal_inst_o),
 
@@ -1673,7 +1998,7 @@ module core_top #(
     assign clint_stall_flag_o    = ctrl_stall_flag_o;
     assign clint_atom_opt_busy_o = dispatch_long_inst_atom_lock_o | exu_mem_store_busy_o;
     assign clint_sys_op_ecall_o  = exu_ecall_o;
-    assign clint_sys_op_ebreak_o = exu_ebreak_o;
+    assign clint_sys_op_ebreak_o = exu_ebreak_o & ~dbg_suppress_clint_ebreak;
     assign clint_sys_op_mret_o   = exu_mret_o;
     assign clint_illegal_inst_o  = dispatch_illegal_inst_o;
     assign clint_misaligned_load_o = exu_misaligned_load_o;

@@ -366,4 +366,8 @@
 
 `define APB_DEV_COUNT 8    // 外设数量
 
+`ifndef ENABLE_JTAG_DM
+`define ENABLE_JTAG_DM 1 // 使能 JTAG 调试模块（抽象指令 + Program Buffer + SBA）
+`endif
+
 `define FPGA_SOURCE 1 // FPGA源代码标志

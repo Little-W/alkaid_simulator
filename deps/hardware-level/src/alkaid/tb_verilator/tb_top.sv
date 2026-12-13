@@ -1912,7 +1912,13 @@ module tb_top (
         .gpio1_dir_o    (jyd_gpio1_dir),
         // 连接异步串行接口端口。
         .uart0_txd_o    (uart_tx),
-        .uart0_rxd_i    (uart_rx)
+        .uart0_rxd_i    (uart_rx),
+        // 默认 JTAG 调试端口空闲电平（独立 JTAG 测试平台直接驱动该接口）
+        .jtag_tck_i     (1'b0),
+        .jtag_tms_i     (1'b1),
+        .jtag_tdi_i     (1'b0),
+        .jtag_tdo_o     (),
+        .jtag_trst_n_i  (1'b1)
     );
 
     // 添加可选的寄存器调试输出功能
