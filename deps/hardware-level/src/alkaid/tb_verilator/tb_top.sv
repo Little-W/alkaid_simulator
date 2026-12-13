@@ -957,11 +957,16 @@ module tb_top (
     reg [`BUS_ADDR_WIDTH-1:0] riscv_dv_tohost_addr;
     reg [`BUS_ADDR_WIDTH-1:0] riscv_dv_mem_write_start;
     reg [`BUS_ADDR_WIDTH-1:0] riscv_dv_mem_write_end;
-    reg riscv_dv_aw_pending;
-    reg [`BUS_ADDR_WIDTH-1:0] riscv_dv_aw_addr;
-    reg riscv_dv_w_pending;
-    reg [`BUS_DATA_WIDTH-1:0] riscv_dv_w_data;
-    reg [(`BUS_DATA_WIDTH/8)-1:0] riscv_dv_w_strb;
+    localparam integer RISCV_DV_FIFO_DEPTH = 8;
+    reg [`BUS_ADDR_WIDTH-1:0] riscv_dv_aw_fifo [0:RISCV_DV_FIFO_DEPTH-1];
+    reg [2:0] riscv_dv_aw_head;
+    reg [2:0] riscv_dv_aw_tail;
+    reg [3:0] riscv_dv_aw_cnt;
+    reg [`BUS_DATA_WIDTH-1:0] riscv_dv_w_data_fifo [0:RISCV_DV_FIFO_DEPTH-1];
+    reg [(`BUS_DATA_WIDTH/8)-1:0] riscv_dv_w_strb_fifo [0:RISCV_DV_FIFO_DEPTH-1];
+    reg [2:0] riscv_dv_w_head;
+    reg [2:0] riscv_dv_w_tail;
+    reg [3:0] riscv_dv_w_cnt;
 
     wire riscv_dv_aw_fire =
         alkaid_soc_top_0.u_core.M1_AXI_AWVALID &&
@@ -969,16 +974,19 @@ module tb_top (
     wire riscv_dv_w_fire =
         alkaid_soc_top_0.u_core.M1_AXI_WVALID &&
         alkaid_soc_top_0.u_core.M1_AXI_WREADY;
-    wire riscv_dv_have_aw = riscv_dv_aw_pending || riscv_dv_aw_fire;
-    wire riscv_dv_have_w = riscv_dv_w_pending || riscv_dv_w_fire;
+    wire riscv_dv_aw_nonempty = (riscv_dv_aw_cnt != 4'd0);
+    wire riscv_dv_w_nonempty = (riscv_dv_w_cnt != 4'd0);
+    wire riscv_dv_have_aw = riscv_dv_aw_nonempty || riscv_dv_aw_fire;
+    wire riscv_dv_have_w = riscv_dv_w_nonempty || riscv_dv_w_fire;
+    wire riscv_dv_pair_fire = riscv_dv_have_aw && riscv_dv_have_w;
     wire [`BUS_ADDR_WIDTH-1:0] riscv_dv_pair_addr =
-        riscv_dv_aw_pending ? riscv_dv_aw_addr :
+        riscv_dv_aw_nonempty ? riscv_dv_aw_fifo[riscv_dv_aw_head] :
         alkaid_soc_top_0.u_core.M1_AXI_AWADDR;
     wire [`BUS_DATA_WIDTH-1:0] riscv_dv_pair_data =
-        riscv_dv_w_pending ? riscv_dv_w_data :
+        riscv_dv_w_nonempty ? riscv_dv_w_data_fifo[riscv_dv_w_head] :
         alkaid_soc_top_0.u_core.M1_AXI_WDATA;
     wire [(`BUS_DATA_WIDTH/8)-1:0] riscv_dv_pair_strb =
-        riscv_dv_w_pending ? riscv_dv_w_strb :
+        riscv_dv_w_nonempty ? riscv_dv_w_strb_fifo[riscv_dv_w_head] :
         alkaid_soc_top_0.u_core.M1_AXI_WSTRB;
     wire [31:0] riscv_dv_tohost_word = riscv_dv_pair_data[31:0];
 
@@ -997,24 +1005,38 @@ module tb_top (
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            riscv_dv_aw_pending <= 1'b0;
-            riscv_dv_aw_addr <= {`BUS_ADDR_WIDTH{1'b0}};
-            riscv_dv_w_pending <= 1'b0;
-            riscv_dv_w_data <= {`BUS_DATA_WIDTH{1'b0}};
-            riscv_dv_w_strb <= {(`BUS_DATA_WIDTH/8){1'b0}};
+            riscv_dv_aw_head <= 3'd0;
+            riscv_dv_aw_tail <= 3'd0;
+            riscv_dv_aw_cnt <= 4'd0;
+            riscv_dv_w_head <= 3'd0;
+            riscv_dv_w_tail <= 3'd0;
+            riscv_dv_w_cnt <= 4'd0;
         end else begin
-            if (riscv_dv_aw_fire && !riscv_dv_aw_pending) begin
-                riscv_dv_aw_pending <= 1'b1;
-                riscv_dv_aw_addr <= alkaid_soc_top_0.u_core.M1_AXI_AWADDR;
+            // 支持流水线 AW 与 W 同拍退休/入队，避免单槽覆盖丢失 tohost 写事务
+            if (riscv_dv_aw_fire && !(riscv_dv_pair_fire && !riscv_dv_aw_nonempty)) begin
+                riscv_dv_aw_fifo[riscv_dv_aw_tail] <= alkaid_soc_top_0.u_core.M1_AXI_AWADDR;
+                riscv_dv_aw_tail <= riscv_dv_aw_tail + 3'd1;
             end
-            if (riscv_dv_w_fire && !riscv_dv_w_pending) begin
-                riscv_dv_w_pending <= 1'b1;
-                riscv_dv_w_data <= alkaid_soc_top_0.u_core.M1_AXI_WDATA;
-                riscv_dv_w_strb <= alkaid_soc_top_0.u_core.M1_AXI_WSTRB;
+            if (riscv_dv_pair_fire && riscv_dv_aw_nonempty) begin
+                riscv_dv_aw_head <= riscv_dv_aw_head + 3'd1;
             end
-            if (riscv_dv_have_aw && riscv_dv_have_w) begin
-                riscv_dv_aw_pending <= 1'b0;
-                riscv_dv_w_pending <= 1'b0;
+            riscv_dv_aw_cnt <= riscv_dv_aw_cnt +
+                ((riscv_dv_aw_fire && !(riscv_dv_pair_fire && !riscv_dv_aw_nonempty)) ? 4'd1 : 4'd0) -
+                ((riscv_dv_pair_fire && riscv_dv_aw_nonempty) ? 4'd1 : 4'd0);
+
+            if (riscv_dv_w_fire && !(riscv_dv_pair_fire && !riscv_dv_w_nonempty)) begin
+                riscv_dv_w_data_fifo[riscv_dv_w_tail] <= alkaid_soc_top_0.u_core.M1_AXI_WDATA;
+                riscv_dv_w_strb_fifo[riscv_dv_w_tail] <= alkaid_soc_top_0.u_core.M1_AXI_WSTRB;
+                riscv_dv_w_tail <= riscv_dv_w_tail + 3'd1;
+            end
+            if (riscv_dv_pair_fire && riscv_dv_w_nonempty) begin
+                riscv_dv_w_head <= riscv_dv_w_head + 3'd1;
+            end
+            riscv_dv_w_cnt <= riscv_dv_w_cnt +
+                ((riscv_dv_w_fire && !(riscv_dv_pair_fire && !riscv_dv_w_nonempty)) ? 4'd1 : 4'd0) -
+                ((riscv_dv_pair_fire && riscv_dv_w_nonempty) ? 4'd1 : 4'd0);
+
+            if (riscv_dv_pair_fire) begin
                 if (riscv_dv_mem_write_dbg &&
                     (!riscv_dv_mem_write_filter_en ||
                      ((riscv_dv_pair_addr >= riscv_dv_mem_write_start) &&
