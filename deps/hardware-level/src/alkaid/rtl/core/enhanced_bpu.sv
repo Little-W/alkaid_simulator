@@ -1082,25 +1082,27 @@ module enhanced_bpu #(
             logic [FETCH_META_FLAGS_WIDTH-1:0] fetch_addr_meta_flags1_q;
             logic [FETCH_META_FLAGS_WIDTH-1:0] fetch_inst_meta_flags0_q;
             logic [FETCH_META_FLAGS_WIDTH-1:0] fetch_inst_meta_flags1_q;
-            logic [FETCH_META_DATA_WIDTH-1:0] fetch_addr_meta_data [0:1];
-            logic [FETCH_META_DATA_WIDTH-1:0] fetch_inst_meta_data [0:1];
+            logic [FETCH_META_DATA_WIDTH-1:0] fetch_addr_meta_data0_q;
+            logic [FETCH_META_DATA_WIDTH-1:0] fetch_addr_meta_data1_q;
+            logic [FETCH_META_DATA_WIDTH-1:0] fetch_inst_meta_data0_q;
+            logic [FETCH_META_DATA_WIDTH-1:0] fetch_inst_meta_data1_q;
 
             // 这些拼接 wire 保留原有的层次化观察名，供定向回归检查预测方向、类别、目标地址和 GHR
-            // 这些 wire 不驱动综合逻辑，实际运行数据使用上方分离的存储结构
+            // 这些 wire 不驱动综合逻辑，实际运行数据使用上方显式标量寄存器（避免推断 RAMD32）
             logic [FETCH_META_WIDTH-1:0] fetch_addr_meta [0:1];
             logic [FETCH_META_WIDTH-1:0] fetch_inst_meta [0:1];
             assign fetch_addr_meta[0] = {
                 fetch_meta_flags_code(fetch_addr_meta_flags0_q),
-                fetch_addr_meta_data[0]};
+                fetch_addr_meta_data0_q};
             assign fetch_addr_meta[1] = {
                 fetch_meta_flags_code(fetch_addr_meta_flags1_q),
-                fetch_addr_meta_data[1]};
+                fetch_addr_meta_data1_q};
             assign fetch_inst_meta[0] = {
                 fetch_meta_flags_code(fetch_inst_meta_flags0_q),
-                fetch_inst_meta_data[0]};
+                fetch_inst_meta_data0_q};
             assign fetch_inst_meta[1] = {
                 fetch_meta_flags_code(fetch_inst_meta_flags1_q),
-                fetch_inst_meta_data[1]};
+                fetch_inst_meta_data1_q};
 
             // 存储数组以未知读指针访问时应返回 X
             // 当两个槽内容相同时，三元选择会错误返回已知值，因此此处使用 case 保留 X 传播
@@ -1133,11 +1135,26 @@ module enhanced_bpu #(
             assign selected_fetch_inst_flags =
                 fetch_meta_flags_code(selected_fetch_inst_stored_flags);
 
+            logic [FETCH_META_DATA_WIDTH-1:0] selected_fetch_addr_data;
+            logic [FETCH_META_DATA_WIDTH-1:0] selected_fetch_inst_data;
+            always_comb begin
+                case (fetch_meta_addr_rd_ptr_i)
+                    1'b0:    selected_fetch_addr_data = fetch_addr_meta_data0_q;
+                    1'b1:    selected_fetch_addr_data = fetch_addr_meta_data1_q;
+                    default: selected_fetch_addr_data = {FETCH_META_DATA_WIDTH{1'bx}};
+                endcase
+                case (fetch_meta_inst_rd_ptr_i)
+                    1'b0:    selected_fetch_inst_data = fetch_inst_meta_data0_q;
+                    1'b1:    selected_fetch_inst_data = fetch_inst_meta_data1_q;
+                    default: selected_fetch_inst_data = {FETCH_META_DATA_WIDTH{1'bx}};
+                endcase
+            end
+
             logic [FETCH_META_DATA_WIDTH-1:0] selected_fetch_meta_data;
             assign selected_fetch_meta_data =
                 fetch_meta_inst_empty_i ?
-                    fetch_addr_meta_data[fetch_meta_addr_rd_ptr_i] :
-                    fetch_inst_meta_data[fetch_meta_inst_rd_ptr_i];
+                    selected_fetch_addr_data :
+                    selected_fetch_inst_data;
             logic [FETCH_META_FLAGS_WIDTH-1:0] selected_fetch_meta_flags;
             assign selected_fetch_meta_flags =
                 fetch_meta_inst_empty_i ?
@@ -1148,28 +1165,32 @@ module enhanced_bpu #(
 
             always_ff @(posedge clk) begin
                 if (fetch_meta_addr_push_i) begin
-                    fetch_addr_meta_data[fetch_meta_addr_push_ptr_i] <=
-                        live_fetch_meta_data;
                     // 存储数组以未知写指针写入时不应修改任何槽
                     // 不能使用 if (ptr)，因为它会将 X 或 Z 视为假并错误写入 slot0
                     case (fetch_meta_addr_push_ptr_i)
-                        1'b0: fetch_addr_meta_flags0_q <=
-                            stored_live_fetch_meta_flags;
-                        1'b1: fetch_addr_meta_flags1_q <=
-                            stored_live_fetch_meta_flags;
+                        1'b0: begin
+                            fetch_addr_meta_data0_q  <= live_fetch_meta_data;
+                            fetch_addr_meta_flags0_q <= stored_live_fetch_meta_flags;
+                        end
+                        1'b1: begin
+                            fetch_addr_meta_data1_q  <= live_fetch_meta_data;
+                            fetch_addr_meta_flags1_q <= stored_live_fetch_meta_flags;
+                        end
                         default: begin
                         end
                     endcase
                 end
 
                 if (fetch_meta_inst_push_i) begin
-                    fetch_inst_meta_data[fetch_meta_inst_wr_ptr_i] <=
-                        fetch_addr_meta_data[fetch_meta_addr_rd_ptr_i];
                     case (fetch_meta_inst_wr_ptr_i)
-                        1'b0: fetch_inst_meta_flags0_q <=
-                            selected_fetch_addr_stored_flags;
-                        1'b1: fetch_inst_meta_flags1_q <=
-                            selected_fetch_addr_stored_flags;
+                        1'b0: begin
+                            fetch_inst_meta_data0_q  <= selected_fetch_addr_data;
+                            fetch_inst_meta_flags0_q <= selected_fetch_addr_stored_flags;
+                        end
+                        1'b1: begin
+                            fetch_inst_meta_data1_q  <= selected_fetch_addr_data;
+                            fetch_inst_meta_flags1_q <= selected_fetch_addr_stored_flags;
+                        end
                         default: begin
                         end
                     endcase

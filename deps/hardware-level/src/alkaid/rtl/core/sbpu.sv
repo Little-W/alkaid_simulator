@@ -486,24 +486,46 @@ module sbpu #(
     // 固定宽度模式因此可以在响应周期直接使用保存的方向结果，不必重新读取预测表
     generate
         if (!ENABLE_C) begin : gen_cond_pred_meta_fifo
-            logic cond_pred_addr_meta [0:1];
-            logic cond_pred_inst_meta [0:1];
+            logic cond_pred_addr_meta_0_q;
+            logic cond_pred_addr_meta_1_q;
+            logic cond_pred_inst_meta_0_q;
+            logic cond_pred_inst_meta_1_q;
+            logic cond_pred_addr_rd_val;
+            logic cond_pred_inst_rd_val;
+
+            always_comb begin
+                case (fetch_meta_addr_rd_ptr_i)
+                    1'b0:    cond_pred_addr_rd_val = cond_pred_addr_meta_0_q;
+                    1'b1:    cond_pred_addr_rd_val = cond_pred_addr_meta_1_q;
+                    default: cond_pred_addr_rd_val = 1'bx;
+                endcase
+                case (fetch_meta_inst_rd_ptr_i)
+                    1'b0:    cond_pred_inst_rd_val = cond_pred_inst_meta_0_q;
+                    1'b1:    cond_pred_inst_rd_val = cond_pred_inst_meta_1_q;
+                    default: cond_pred_inst_rd_val = 1'bx;
+                endcase
+            end
 
             always_ff @(posedge clk) begin
                 if (fetch_meta_addr_push_i) begin
-                    cond_pred_addr_meta[fetch_meta_addr_push_ptr_i] <=
-                        live_cond_pred_agree;
+                    case (fetch_meta_addr_push_ptr_i)
+                        1'b0:    cond_pred_addr_meta_0_q <= live_cond_pred_agree;
+                        1'b1:    cond_pred_addr_meta_1_q <= live_cond_pred_agree;
+                        default: begin end
+                    endcase
                 end
 
                 if (fetch_meta_inst_push_i) begin
-                    cond_pred_inst_meta[fetch_meta_inst_wr_ptr_i] <=
-                        cond_pred_addr_meta[fetch_meta_addr_rd_ptr_i];
+                    case (fetch_meta_inst_wr_ptr_i)
+                        1'b0:    cond_pred_inst_meta_0_q <= cond_pred_addr_rd_val;
+                        1'b1:    cond_pred_inst_meta_1_q <= cond_pred_addr_rd_val;
+                        default: begin end
+                    endcase
                 end
             end
 
             assign selected_cond_pred_agree = fetch_meta_inst_empty_i ?
-                cond_pred_addr_meta[fetch_meta_addr_rd_ptr_i] :
-                cond_pred_inst_meta[fetch_meta_inst_rd_ptr_i];
+                cond_pred_addr_rd_val : cond_pred_inst_rd_val;
         end else begin : gen_direct_cond_prediction
             assign selected_cond_pred_agree = live_cond_pred_agree;
         end

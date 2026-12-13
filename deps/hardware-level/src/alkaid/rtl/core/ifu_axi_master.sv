@@ -123,7 +123,8 @@ module ifu_axi_master #(
     logic [1:0]                  inst_fifo_count;
 
     // 2 项在途请求批次 ID FIFO（按 AXI 握手顺序退休旧批次响应）
-    logic [ID_WIDTH-1:0] req_id_fifo [0:REQ_ID_FIFO_DEPTH-1];
+    logic [ID_WIDTH-1:0] req_id_fifo_0_q;
+    logic [ID_WIDTH-1:0] req_id_fifo_1_q;
     logic [ID_WIDTH-1:0] req_id_fifo_top;
     logic                req_id_rd_ptr;
     logic                req_id_wr_ptr;
@@ -160,7 +161,7 @@ module ifu_axi_master #(
     assign inst_fifo_full    = (inst_fifo_count_live == 2'd2);
     assign req_id_fifo_empty = (req_id_fifo_count == 2'd0);
     assign req_id_fifo_full  = (req_id_fifo_count == 2'd2);
-    assign req_id_fifo_top   = req_id_fifo[req_id_rd_ptr];
+    assign req_id_fifo_top   = req_id_rd_ptr ? req_id_fifo_1_q : req_id_fifo_0_q;
 
     // AXI 响应握手与批次过滤
     logic                resp_accept;
@@ -346,7 +347,11 @@ module ifu_axi_master #(
         end
 
         if (push_req_id_fifo) begin
-            req_id_fifo[req_id_wr_ptr] <= live_arid;
+            if (req_id_wr_ptr) begin
+                req_id_fifo_1_q <= live_arid;
+            end else begin
+                req_id_fifo_0_q <= live_arid;
+            end
         end
     end
 
