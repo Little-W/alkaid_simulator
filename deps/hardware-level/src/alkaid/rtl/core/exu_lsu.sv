@@ -2008,6 +2008,8 @@ C_M_AXI_DATA_WIDTH/8
             localparam logic [2:0] AMO_DONE = 3'd5;
 
             logic [2:0] amo_state;
+            logic       amo_idle_q;
+            logic       amo_bus_active_q;
             logic [`AMO_OP_WIDTH-1:0] amo_op;
             logic amo_reg_we;
             logic amo_aw_done;
@@ -2030,7 +2032,7 @@ C_M_AXI_DATA_WIDTH/8
                 !split_load_valid_q;
             logic amo_idle_accept;
             assign amo_idle_accept =
-                atomic_req && !int_assert_i && normal_path_idle && (amo_state == AMO_IDLE);
+                atomic_req && !int_assert_i && normal_path_idle && amo_idle_q;
             logic amo_sc_success;
             assign amo_sc_success = reservation_valid && (reservation_addr == mem_addr_i);
             logic amo_req_sc;
@@ -2048,7 +2050,7 @@ C_M_AXI_DATA_WIDTH/8
             logic amo_b_fire;
             assign amo_b_fire = (amo_state == AMO_B) && M_AXI_BVALID;
             logic amo_bus_active;
-            assign amo_bus_active = (amo_state != AMO_IDLE) && (amo_state != AMO_DONE);
+            assign amo_bus_active = amo_bus_active_q;
             // AMOs own the native AXI exclusive-access indication throughout
             // their read-modify-write sequence.  This reaches the RAM and any
             // future coherency/exclusive monitor without a Lite shim.
@@ -2059,7 +2061,7 @@ C_M_AXI_DATA_WIDTH/8
             // 三级流水线在原子访存开始后才给出有效的提交编号，因此完成阶段必须优先使用该编号。
             logic amo_stage3_ticket_available;
             assign amo_stage3_ticket_available =
-                COMPACT_STAGE3_WADDR && (amo_state != AMO_IDLE) &&
+                COMPACT_STAGE3_WADDR && !amo_idle_q &&
                 stage3_ticket_valid_i;
             logic [`COMMIT_ID_WIDTH-1:0] amo_completion_commit_id;
             assign amo_completion_commit_id =
@@ -2068,10 +2070,10 @@ C_M_AXI_DATA_WIDTH/8
             logic amo_completion_ticket_valid;
             assign amo_completion_ticket_valid = amo_ticket_valid || amo_stage3_ticket_available;
 
-            assign atomic_busy = (amo_state != AMO_IDLE) || atomic_req;
+            assign atomic_busy = !amo_idle_q || atomic_req;
             assign atomic_stall =
-                (atomic_req && !int_assert_i && (amo_state == AMO_IDLE)) ||
-                ((amo_state != AMO_IDLE) && (amo_state != AMO_DONE));
+                (atomic_req && !int_assert_i && amo_idle_q) ||
+                amo_bus_active_q;
 
             // 双字原子操作仅在 RV64 保存高半部分，RV32 不生成这些寄存器
             if (ENABLE_RV64) begin : gen_amo_d_hold
@@ -2208,10 +2210,12 @@ C_M_AXI_DATA_WIDTH/8
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     amo_state         <= AMO_IDLE;
+                    amo_idle_q        <= 1'b1;
+                    amo_bus_active_q  <= 1'b0;
                     amo_aw_done       <= 1'b0;
                     amo_w_done        <= 1'b0;
                     reservation_valid <= 1'b0;
-                end else if (int_assert_i && (amo_state == AMO_IDLE)) begin
+                end else if (int_assert_i && amo_idle_q) begin
                     reservation_valid <= 1'b0;
                 end else begin
                     unique case (amo_state)
@@ -2219,11 +2223,14 @@ C_M_AXI_DATA_WIDTH/8
                             amo_aw_done <= 1'b0;
                             amo_w_done  <= 1'b0;
                             if (amo_idle_accept) begin
+                                amo_idle_q <= 1'b0;
                                 if (amo_req_sc) begin
                                     reservation_valid <= 1'b0;
                                     amo_state         <= amo_sc_success ? AMO_AW : AMO_DONE;
+                                    amo_bus_active_q  <= amo_sc_success;
                                 end else begin
-                                    amo_state <= amo_has_read_phase ? AMO_AR : AMO_DONE;
+                                    amo_state        <= amo_has_read_phase ? AMO_AR : AMO_DONE;
+                                    amo_bus_active_q <= amo_has_read_phase;
                                 end
                             end
                         end
@@ -2237,6 +2244,7 @@ C_M_AXI_DATA_WIDTH/8
                                 if (amo_lr) begin
                                     reservation_valid <= 1'b1;
                                     amo_state         <= AMO_DONE;
+                                    amo_bus_active_q  <= 1'b0;
                                 end else begin
                                     reservation_valid <= 1'b0;
                                     amo_state         <= AMO_AW;
@@ -2258,14 +2266,19 @@ C_M_AXI_DATA_WIDTH/8
                         end
                         AMO_B: begin
                             if (amo_b_fire) begin
-                                amo_state <= AMO_DONE;
+                                amo_state        <= AMO_DONE;
+                                amo_bus_active_q <= 1'b0;
                             end
                         end
                         AMO_DONE: begin
-                            amo_state <= AMO_IDLE;
+                            amo_state        <= AMO_IDLE;
+                            amo_idle_q       <= 1'b1;
+                            amo_bus_active_q <= 1'b0;
                         end
                         default: begin
-                            amo_state <= AMO_IDLE;
+                            amo_state        <= AMO_IDLE;
+                            amo_idle_q       <= 1'b1;
+                            amo_bus_active_q <= 1'b0;
                         end
                     endcase
                 end

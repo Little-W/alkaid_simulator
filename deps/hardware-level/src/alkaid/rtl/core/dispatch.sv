@@ -817,26 +817,75 @@ module dispatch #(
         commit_wait_wakeup && (wait_rs2_dep_id == commit_id_i);
     // 直接并行汇总 EXU 旁路唤醒匹配，避免经 2-bit 编码的 wait_bypass_src_op* 串入 wait_ready/stall
     logic wait_rs1_exu_wakeup;
-    assign wait_rs1_exu_wakeup =
+    // 将 LSU 热旁路唤醒拆分为无热旁路/有热旁路两条并行分支，晚级再由 lsu_hot_bypass_valid_local 选择
+    logic [`COMMIT_ID_WIDTH-1:0] lsu_bypass_prior_commit_id;
+    assign lsu_bypass_prior_commit_id =
+        exu_lsu_dtcm_bypass_valid_q ?
+        exu_lsu_dtcm_bypass_commit_id_q :
+        exu_lsu_normal_bypass_commit_id_q;
+    logic wait_rs1_lsu_prior_match;
+    logic wait_rs2_lsu_prior_match;
+    logic wait_rs1_lsu_hot_match;
+    logic wait_rs2_lsu_hot_match;
+    assign wait_rs1_lsu_prior_match =
+        lsu_bypass_prior_valid && (wait_rs1_dep_id == lsu_bypass_prior_commit_id);
+    assign wait_rs2_lsu_prior_match =
+        lsu_bypass_prior_valid && (wait_rs2_dep_id == lsu_bypass_prior_commit_id);
+    assign wait_rs1_lsu_hot_match =
+        !lsu_bypass_prior_valid && (wait_rs1_dep_id == commit_id_o);
+    assign wait_rs2_lsu_hot_match =
+        !lsu_bypass_prior_valid && (wait_rs2_dep_id == commit_id_o);
+
+    logic wait_rs1_exu_wakeup_no_hot;
+    logic wait_rs2_exu_wakeup_no_hot;
+    logic wait_rs1_exu_wakeup_if_hot;
+    logic wait_rs2_exu_wakeup_if_hot;
+    assign wait_rs1_exu_wakeup_no_hot =
         wait_exu_bypass_allowed &&
         ((exu_alu_bypass_valid_i && (wait_rs1_dep_id == exu_alu_bypass_commit_id_i)) ||
-         (exu_lsu_bypass_valid_timing && (wait_rs1_dep_id == exu_lsu_bypass_commit_id_timing)) ||
+         wait_rs1_lsu_prior_match ||
          (exu_mul_bypass_valid_timing && (wait_rs1_dep_id == exu_mul_bypass_commit_id_timing)));
-    logic wait_rs2_exu_wakeup;
-    assign wait_rs2_exu_wakeup =
+    assign wait_rs2_exu_wakeup_no_hot =
         wait_exu_bypass_allowed &&
         ((exu_alu_bypass_valid_i && (wait_rs2_dep_id == exu_alu_bypass_commit_id_i)) ||
-         (exu_lsu_bypass_valid_timing && (wait_rs2_dep_id == exu_lsu_bypass_commit_id_timing)) ||
+         wait_rs2_lsu_prior_match ||
          (exu_mul_bypass_valid_timing && (wait_rs2_dep_id == exu_mul_bypass_commit_id_timing)));
+    assign wait_rs1_exu_wakeup_if_hot =
+        wait_rs1_exu_wakeup_no_hot || (wait_exu_bypass_allowed && wait_rs1_lsu_hot_match);
+    assign wait_rs2_exu_wakeup_if_hot =
+        wait_rs2_exu_wakeup_no_hot || (wait_exu_bypass_allowed && wait_rs2_lsu_hot_match);
+
+    assign wait_rs1_exu_wakeup =
+        lsu_hot_bypass_valid_local ? wait_rs1_exu_wakeup_if_hot : wait_rs1_exu_wakeup_no_hot;
+    logic wait_rs2_exu_wakeup;
+    assign wait_rs2_exu_wakeup =
+        lsu_hot_bypass_valid_local ? wait_rs2_exu_wakeup_if_hot : wait_rs2_exu_wakeup_no_hot;
+
+    logic wait_rs1_ready_no_hot;
+    logic wait_rs2_ready_no_hot;
+    logic wait_rs1_ready_if_hot;
+    logic wait_rs2_ready_if_hot;
+    assign wait_rs1_ready_no_hot = wait_rs1_ready ||
+                                   wait_rs1_exu_wakeup_no_hot ||
+                                   wait_rs1_agu_bypass_hold_now ||
+                                   stage3_wait_rs1_commit_now;
+    assign wait_rs2_ready_no_hot = wait_rs2_ready ||
+                                   wait_rs2_exu_wakeup_no_hot ||
+                                   stage3_wait_rs2_commit_now;
+    assign wait_rs1_ready_if_hot = wait_rs1_ready ||
+                                   wait_rs1_exu_wakeup_if_hot ||
+                                   wait_rs1_agu_bypass_hold_now ||
+                                   stage3_wait_rs1_commit_now;
+    assign wait_rs2_ready_if_hot = wait_rs2_ready ||
+                                   wait_rs2_exu_wakeup_if_hot ||
+                                   stage3_wait_rs2_commit_now;
+
     logic wait_rs1_ready_fast;
-    assign wait_rs1_ready_fast = wait_rs1_ready ||
-                               wait_rs1_exu_wakeup ||
-                               wait_rs1_agu_bypass_hold_now ||
-                               stage3_wait_rs1_commit_now;
+    assign wait_rs1_ready_fast =
+        lsu_hot_bypass_valid_local ? wait_rs1_ready_if_hot : wait_rs1_ready_no_hot;
     logic wait_rs2_ready_fast;
-    assign wait_rs2_ready_fast = wait_rs2_ready ||
-                               wait_rs2_exu_wakeup ||
-                               stage3_wait_rs2_commit_now;
+    assign wait_rs2_ready_fast =
+        lsu_hot_bypass_valid_local ? wait_rs2_ready_if_hot : wait_rs2_ready_no_hot;
     logic [`REG_DATA_WIDTH-1:0] wait_rs1_rdata_fast;
     assign wait_rs1_rdata_fast =
         stage3_wait_rs1_commit_now ? commit_reg_wdata_i : wait_rs1_rdata;
@@ -865,8 +914,12 @@ module dispatch #(
     assign wait_rs2_rdata_exu_fast =
         wait_rs2_rdata_fast;
 
+    logic wait_ready_no_hot;
+    logic wait_ready_if_hot;
     logic wait_ready;
-    assign wait_ready = wait_valid_live && wait_rs1_ready_fast && wait_rs2_ready_fast;
+    assign wait_ready_no_hot = wait_valid_live && wait_rs1_ready_no_hot && wait_rs2_ready_no_hot;
+    assign wait_ready_if_hot = wait_valid_live && wait_rs1_ready_if_hot && wait_rs2_ready_if_hot;
+    assign wait_ready        = lsu_hot_bypass_valid_local ? wait_ready_if_hot : wait_ready_no_hot;
     // 带寄存配置使用与 ID 级指令对齐的相等比较结果和有效位，直连配置没有该寄存器，
     // 因而直接将活动 IF 响应与等待目的寄存器比较
     logic current_wait_rs1_match;

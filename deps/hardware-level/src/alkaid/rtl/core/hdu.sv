@@ -591,7 +591,7 @@ module hdu #(
 
     // P5 增强预测模式使用粘滞退休标记，其余配置直接清除依赖有效位
     generate
-        if ((PIPELINE_STAGES == 5) && ENABLE_BPU_ENHANCED) begin : gen_p5_perf_sticky_retire
+        if (PIPELINE_STAGES == 5) begin : gen_p5_perf_sticky_retire
             logic rs1_dep_retire_q;
             logic rs2_dep_retire_q;
 

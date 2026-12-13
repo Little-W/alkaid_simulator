@@ -129,8 +129,27 @@ module exu_bru #(
     assign cond_branch_taken = cond_branch_taken_i;
     assign branch_cond       = cond_branch_taken | (req_bjp_i & bjp_op_jalr_i);
     assign pred_rollback     = is_pred_branch_i & req_bjp_i & ~cond_branch_taken;
+    // 3:2 CSA 免进位传播 JALR 预测目标比较：直接判断 ((bru_op1 + dec_imm_i) & ~1) != pred_target_i
+    logic [`INST_ADDR_WIDTH-1:0] jalr_a;
+    logic [`INST_ADDR_WIDTH-1:0] jalr_b;
+    logic [`INST_ADDR_WIDTH-1:0] jalr_c_inv;
+    logic [`INST_ADDR_WIDTH-1:0] jalr_csa_p;
+    logic [`INST_ADDR_WIDTH-1:0] jalr_csa_g;
+    logic [`INST_ADDR_WIDTH-1:0] jalr_csa_g_shifted;
+    logic                        jalr_eq_mismatch;
+
+    assign jalr_a             = bru_op1[`INST_ADDR_WIDTH-1:0];
+    assign jalr_b             = dec_imm_i[`INST_ADDR_WIDTH-1:0];
+    assign jalr_c_inv         = ~pred_target_i;
+    assign jalr_csa_p         = jalr_a ^ jalr_b ^ jalr_c_inv;
+    assign jalr_csa_g         = (jalr_a & jalr_b) | (jalr_a & jalr_c_inv) | (jalr_b & jalr_c_inv);
+    assign jalr_csa_g_shifted = {jalr_csa_g[`INST_ADDR_WIDTH-2:1], (jalr_a[0] & jalr_b[0]), 1'b0};
+    assign jalr_eq_mismatch   = pred_target_i[0] ||
+                                (|(jalr_csa_p[`INST_ADDR_WIDTH-1:1] ^
+                                   ~jalr_csa_g_shifted[`INST_ADDR_WIDTH-1:1]));
+
     assign pred_jalr_miss    = is_pred_jalr_i & req_bjp_i & bjp_op_jalr_i &
-                               (jalr_target_addr != pred_target_i);
+                               jalr_eq_mismatch;
     assign cond_branch_req   = req_bjp_i & (
         bjp_op_beq_i | bjp_op_bne_i | bjp_op_blt_i |
         bjp_op_bltu_i | bjp_op_bge_i | bjp_op_bgeu_i
@@ -176,11 +195,15 @@ module exu_bru #(
             logic [`INST_ADDR_WIDTH-1:0] jalr_target_next_pc;
             logic [`INST_ADDR_WIDTH-1:0] bjp_next_next_pc;
 
+            logic [`INST_ADDR_WIDTH-1:0] dec_imm_plus4;
+            assign dec_imm_plus4         = dec_imm_i[`INST_ADDR_WIDTH-1:0] + `INST_ADDR_WIDTH'd4;
             assign branch_target_next_pc = bjp_adder_result_i + `INST_ADDR_WIDTH'd4;
-            assign jalr_target_next_pc   = jalr_target_addr + `INST_ADDR_WIDTH'd4;
+            assign jalr_target_next_pc   = (bru_op1[`INST_ADDR_WIDTH-1:0] + dec_imm_plus4) &
+                                           ~`INST_ADDR_WIDTH'h1;
 
             if (ENABLE_C) begin : gen_c_rollback_next_pc
-                assign bjp_next_next_pc = bjp_next_pc + `INST_ADDR_WIDTH'd4;
+                assign bjp_next_next_pc = bp_update_pc_i +
+                                          (inst_len_2_i ? `INST_ADDR_WIDTH'd6 : `INST_ADDR_WIDTH'd8);
             end else begin : gen_no_c_rollback_next_pc
                 assign bjp_next_next_pc = bp_update_pc_i + `INST_ADDR_WIDTH'd8;
             end
@@ -211,9 +234,11 @@ module exu_bru #(
             assign cond_redirect_target_miss =
                 cond_branch_req && pred_taken_i && cond_branch_taken &&
                 (pred_target_i != bjp_adder_result_i);
+            logic bjp_adder_target_diff;
+            assign bjp_adder_target_diff = (pred_target_i != bjp_adder_result_i);
             assign noncond_redirect_target_miss =
                 !cond_branch_req && pred_taken_i && noncond_actual_taken &&
-                (pred_target_i != redirect_target);
+                (bjp_op_jalr_i ? jalr_eq_mismatch : bjp_adder_target_diff);
             assign redirect_target_miss =
                 cond_redirect_target_miss || noncond_redirect_target_miss;
 
@@ -229,7 +254,7 @@ module exu_bru #(
 
             assign jump_actual_no_cond = noncond_actual_taken;
             assign jump_actual_cond    = noncond_actual_taken || cond_branch_taken;
-            assign jump_target_diff    = (pred_target_i != redirect_target);
+            assign jump_target_diff    = bjp_op_jalr_i ? jalr_eq_mismatch : bjp_adder_target_diff;
             assign jump_direction_miss_no_cond =
                 (pred_taken_i && !jump_actual_no_cond) |
                 (!pred_taken_i && jump_actual_no_cond);
