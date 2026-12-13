@@ -46,46 +46,46 @@ module exu_alu #(
     // P3 经 WBU 提交编号表解析目的寄存器，此时省略并行 5 位直连写地址
     parameter bit COMPACT_STAGE3_WADDR = 1'b0
 ) (
-    input  logic                             rst_n,                       // 复位信号（保留接口兼容）
+    input  wire                              rst_n,                       // 复位信号（保留接口兼容）
 
     // ALU 请求与操作数输入
-    input  logic                             req_alu_i,                   // ALU 请求有效
-    input  logic                             hazard_stall_i,              // HDU 冒险停顿标志
-    input  logic [`REG_DATA_WIDTH-1:0]       alu_op1_i,                   // 源操作数 1
-    input  logic [`REG_DATA_WIDTH-1:0]       alu_op2_i,                   // 源操作数 2
-    input  logic [`ALU_OP_WIDTH-1:0]         alu_op_info_i,               // 统一 ALU 操作码向量
-    input  logic [`ALU_RESULT_SEL_WIDTH-1:0] alu_result_sel_i,            // 预译码结果选择码
-    input  logic [4:0]                       alu_rd_i,                    // 目的寄存器号
-    input  logic [`COMMIT_ID_WIDTH-1:0]      commit_id_i,                 // 提交编号
+    input  wire                              req_alu_i,                   // ALU 请求有效
+    input  wire                              hazard_stall_i,              // HDU 冒险停顿标志
+    input  wire  [`REG_DATA_WIDTH-1:0]       alu_op1_i,                   // 源操作数 1
+    input  wire  [`REG_DATA_WIDTH-1:0]       alu_op2_i,                   // 源操作数 2
+    input  wire  [`ALU_OP_WIDTH-1:0]         alu_op_info_i,               // 统一 ALU 操作码向量
+    input  wire  [`ALU_RESULT_SEL_WIDTH-1:0] alu_result_sel_i,            // 预译码结果选择码
+    input  wire  [4:0]                       alu_rd_i,                    // 目的寄存器号
+    input  wire  [`COMMIT_ID_WIDTH-1:0]      commit_id_i,                 // 提交编号
 
     // 前递数据输入
-    input  logic                             alu_pass_op1_i,              // op1 旁路有效
-    input  logic                             alu_pass_op2_i,              // op2 旁路有效
-    input  logic [`REG_DATA_WIDTH-1:0]       alu_result_bypass_op1_i,     // op1 旁路数据
-    input  logic [`REG_DATA_WIDTH-1:0]       alu_result_bypass_op2_i,     // op2 旁路数据
+    input  wire                              alu_pass_op1_i,              // op1 旁路有效
+    input  wire                              alu_pass_op2_i,              // op2 旁路有效
+    input  wire  [`REG_DATA_WIDTH-1:0]       alu_result_bypass_op1_i,     // op1 旁路数据
+    input  wire  [`REG_DATA_WIDTH-1:0]       alu_result_bypass_op2_i,     // op2 旁路数据
 
     // 写回握手与控制
-    input  logic                             wb_ready_i,                  // WBU 接收就绪
-    input  logic                             reg_we_i,                    // 寄存器写使能
-    input  logic                             arch_result_ticket_valid_i,  // 架构写回凭证有效
-    output logic                             alu_stall_o,                 // ALU 反压停顿
+    input  wire                              wb_ready_i,                  // WBU 接收就绪
+    input  wire                              reg_we_i,                    // 寄存器写使能
+    input  wire                              arch_result_ticket_valid_i,  // 架构写回凭证有效
+    output wire                              alu_stall_o,                 // ALU 反压停顿
 
     // 中断与取指异常
-    input  logic                             int_assert_i,                // 中断取消信号
-    input  logic                             misaligned_fetch_i,          // 跳转目标未对齐异常
+    input  wire                              int_assert_i,                // 中断取消信号
+    input  wire                              misaligned_fetch_i,          // 跳转目标未对齐异常
 
     // 结果与旁路输出
-    output logic [`REG_DATA_WIDTH-1:0]       result_o,                    // ALU 主结果输出
-    output logic [`REG_DATA_WIDTH-1:0]       agu_forward_result_o,        // AGU 快速前递结果
-    output logic                             agu_forward_valid_o,         // AGU 快速前递有效
-    output logic                             bypass_valid_o,              // 窄架构写回旁路有效
-    output logic                             agu_forward_arch_valid_o,    // AGU 架构前递有效
-    output logic                             compare_eq_o,                // 相等比较标志
-    output logic                             compare_lt_signed_o,         // 有符号小于比较标志
-    output logic                             compare_lt_unsigned_o,       // 无符号小于比较标志
-    output logic                             reg_we_o,                    // 寄存器写回使能
-    output logic [`REG_ADDR_WIDTH-1:0]       reg_waddr_o,                 // 目的寄存器地址
-    output logic [`COMMIT_ID_WIDTH-1:0]      commit_id_o                  // 输出提交编号
+    output wire  [`REG_DATA_WIDTH-1:0]       result_o,                    // ALU 主结果输出
+    output wire  [`REG_DATA_WIDTH-1:0]       agu_forward_result_o,        // AGU 快速前递结果
+    output wire                              agu_forward_valid_o,         // AGU 快速前递有效
+    output wire                              bypass_valid_o,              // 窄架构写回旁路有效
+    output wire                              agu_forward_arch_valid_o,    // AGU 架构前递有效
+    output wire                              compare_eq_o,                // 相等比较标志
+    output wire                              compare_lt_signed_o,         // 有符号小于比较标志
+    output wire                              compare_lt_unsigned_o,       // 无符号小于比较标志
+    output wire                              reg_we_o,                    // 寄存器写回使能
+    output wire  [`REG_ADDR_WIDTH-1:0]       reg_waddr_o,                 // 目的寄存器地址
+    output wire  [`COMMIT_ID_WIDTH-1:0]      commit_id_o                  // 输出提交编号
 );
 
     localparam int XLEN_BITS   = `REG_DATA_WIDTH;
@@ -713,13 +713,89 @@ endmodule
 // ============================================================================
 // 子模块名称：exu_alu_bitcount32
 // 功能说明：平衡树 32 位前导零（通过外部位反转同时支持尾零）与 1 位计数（CPOP）
+// 设计要点：
+//   CPOP 采用显式 6 输入 / 5 输入真值表查找函数（popcount6 / sum_u2_u3 / sum_u3_u3），
+//   使综合器将每一级压缩与加法直接映射为单级 LUT6/LUT5，消除窄加法器串行进位链，
+//   将整个 32 位 CPOP 逻辑深度严格收敛至 4 级 LUT。
 // ============================================================================
 module exu_alu_bitcount32 (
-    input  logic [31:0] lz_data_i,    // 前导零输入（CTZ 时外部已位反转）
-    input  logic [31:0] cpop_data_i,  // CPOP 输入原值
-    output logic [5:0]  lz_o,         // 前导零计数（0..32）
-    output logic [5:0]  cpop_o        // 置位比特计数（0..32）
+    input  wire [31:0] lz_data_i,    // 前导零输入（CTZ 时外部已位反转）
+    input  wire [31:0] cpop_data_i,  // CPOP 输入原值
+    output wire [5:0]  lz_o,         // 前导零计数（0..32）
+    output wire [5:0]  cpop_o        // 置位比特计数（0..32）
 );
+
+    // 显式 6 输入置位计数真值表（每输出比特严格映射为单级 LUT6，零行波进位链）
+    function automatic [2:0] popcount6;
+        input [5:0] x;
+        begin
+        popcount6 = 3'd0;
+        case (x)
+            6'd 0: popcount6 = 3'd0;  6'd 1: popcount6 = 3'd1;  6'd 2: popcount6 = 3'd1;  6'd 3: popcount6 = 3'd2;
+            6'd 4: popcount6 = 3'd1;  6'd 5: popcount6 = 3'd2;  6'd 6: popcount6 = 3'd2;  6'd 7: popcount6 = 3'd3;
+            6'd 8: popcount6 = 3'd1;  6'd 9: popcount6 = 3'd2;  6'd10: popcount6 = 3'd2;  6'd11: popcount6 = 3'd3;
+            6'd12: popcount6 = 3'd2;  6'd13: popcount6 = 3'd3;  6'd14: popcount6 = 3'd3;  6'd15: popcount6 = 3'd4;
+            6'd16: popcount6 = 3'd1;  6'd17: popcount6 = 3'd2;  6'd18: popcount6 = 3'd2;  6'd19: popcount6 = 3'd3;
+            6'd20: popcount6 = 3'd2;  6'd21: popcount6 = 3'd3;  6'd22: popcount6 = 3'd3;  6'd23: popcount6 = 3'd4;
+            6'd24: popcount6 = 3'd2;  6'd25: popcount6 = 3'd3;  6'd26: popcount6 = 3'd3;  6'd27: popcount6 = 3'd4;
+            6'd28: popcount6 = 3'd3;  6'd29: popcount6 = 3'd4;  6'd30: popcount6 = 3'd4;  6'd31: popcount6 = 3'd5;
+            6'd32: popcount6 = 3'd1;  6'd33: popcount6 = 3'd2;  6'd34: popcount6 = 3'd2;  6'd35: popcount6 = 3'd3;
+            6'd36: popcount6 = 3'd2;  6'd37: popcount6 = 3'd3;  6'd38: popcount6 = 3'd3;  6'd39: popcount6 = 3'd4;
+            6'd40: popcount6 = 3'd2;  6'd41: popcount6 = 3'd3;  6'd42: popcount6 = 3'd3;  6'd43: popcount6 = 3'd4;
+            6'd44: popcount6 = 3'd3;  6'd45: popcount6 = 3'd4;  6'd46: popcount6 = 3'd4;  6'd47: popcount6 = 3'd5;
+            6'd48: popcount6 = 3'd2;  6'd49: popcount6 = 3'd3;  6'd50: popcount6 = 3'd3;  6'd51: popcount6 = 3'd4;
+            6'd52: popcount6 = 3'd3;  6'd53: popcount6 = 3'd4;  6'd54: popcount6 = 3'd4;  6'd55: popcount6 = 3'd5;
+            6'd56: popcount6 = 3'd3;  6'd57: popcount6 = 3'd4;  6'd58: popcount6 = 3'd4;  6'd59: popcount6 = 3'd5;
+            6'd60: popcount6 = 3'd4;  6'd61: popcount6 = 3'd5;  6'd62: popcount6 = 3'd5;  6'd63: popcount6 = 3'd6;
+        endcase
+        end
+    endfunction
+
+    // 显式 5 输入（2-bit + 3-bit）求和真值表（每输出比特严格映射为单级 LUT5）
+    function automatic [3:0] sum_u2_u3;
+        input [1:0] a;
+        input [2:0] b;
+        begin
+        sum_u2_u3 = 4'd0;
+        case ({a, b})
+            5'd 0: sum_u2_u3 = 4'd 0;  5'd 1: sum_u2_u3 = 4'd 1;  5'd 2: sum_u2_u3 = 4'd 2;  5'd 3: sum_u2_u3 = 4'd 3;
+            5'd 4: sum_u2_u3 = 4'd 4;  5'd 5: sum_u2_u3 = 4'd 5;  5'd 6: sum_u2_u3 = 4'd 6;  5'd 7: sum_u2_u3 = 4'd 7;
+            5'd 8: sum_u2_u3 = 4'd 1;  5'd 9: sum_u2_u3 = 4'd 2;  5'd10: sum_u2_u3 = 4'd 3;  5'd11: sum_u2_u3 = 4'd 4;
+            5'd12: sum_u2_u3 = 4'd 5;  5'd13: sum_u2_u3 = 4'd 6;  5'd14: sum_u2_u3 = 4'd 7;  5'd15: sum_u2_u3 = 4'd 8;
+            5'd16: sum_u2_u3 = 4'd 2;  5'd17: sum_u2_u3 = 4'd 3;  5'd18: sum_u2_u3 = 4'd 4;  5'd19: sum_u2_u3 = 4'd 5;
+            5'd20: sum_u2_u3 = 4'd 6;  5'd21: sum_u2_u3 = 4'd 7;  5'd22: sum_u2_u3 = 4'd 8;  5'd23: sum_u2_u3 = 4'd 9;
+            5'd24: sum_u2_u3 = 4'd 3;  5'd25: sum_u2_u3 = 4'd 4;  5'd26: sum_u2_u3 = 4'd 5;  5'd27: sum_u2_u3 = 4'd 6;
+            5'd28: sum_u2_u3 = 4'd 7;  5'd29: sum_u2_u3 = 4'd 8;  5'd30: sum_u2_u3 = 4'd 9;  5'd31: sum_u2_u3 = 4'd10;
+        endcase
+        end
+    endfunction
+
+    // 显式 6 输入（3-bit + 3-bit）求和真值表（每输出比特严格映射为单级 LUT6）
+    function automatic [3:0] sum_u3_u3;
+        input [2:0] a;
+        input [2:0] b;
+        begin
+        sum_u3_u3 = 4'd0;
+        case ({a, b})
+            6'd 0: sum_u3_u3 = 4'd 0;  6'd 1: sum_u3_u3 = 4'd 1;  6'd 2: sum_u3_u3 = 4'd 2;  6'd 3: sum_u3_u3 = 4'd 3;
+            6'd 4: sum_u3_u3 = 4'd 4;  6'd 5: sum_u3_u3 = 4'd 5;  6'd 6: sum_u3_u3 = 4'd 6;  6'd 7: sum_u3_u3 = 4'd 7;
+            6'd 8: sum_u3_u3 = 4'd 1;  6'd 9: sum_u3_u3 = 4'd 2;  6'd10: sum_u3_u3 = 4'd 3;  6'd11: sum_u3_u3 = 4'd 4;
+            6'd12: sum_u3_u3 = 4'd 5;  6'd13: sum_u3_u3 = 4'd 6;  6'd14: sum_u3_u3 = 4'd 7;  6'd15: sum_u3_u3 = 4'd 8;
+            6'd16: sum_u3_u3 = 4'd 2;  6'd17: sum_u3_u3 = 4'd 3;  6'd18: sum_u3_u3 = 4'd 4;  6'd19: sum_u3_u3 = 4'd 5;
+            6'd20: sum_u3_u3 = 4'd 6;  6'd21: sum_u3_u3 = 4'd 7;  6'd22: sum_u3_u3 = 4'd 8;  6'd23: sum_u3_u3 = 4'd 9;
+            6'd24: sum_u3_u3 = 4'd 3;  6'd25: sum_u3_u3 = 4'd 4;  6'd26: sum_u3_u3 = 4'd 5;  6'd27: sum_u3_u3 = 4'd 6;
+            6'd28: sum_u3_u3 = 4'd 7;  6'd29: sum_u3_u3 = 4'd 8;  6'd30: sum_u3_u3 = 4'd 9;  6'd31: sum_u3_u3 = 4'd10;
+            6'd32: sum_u3_u3 = 4'd 4;  6'd33: sum_u3_u3 = 4'd 5;  6'd34: sum_u3_u3 = 4'd 6;  6'd35: sum_u3_u3 = 4'd 7;
+            6'd36: sum_u3_u3 = 4'd 8;  6'd37: sum_u3_u3 = 4'd 9;  6'd38: sum_u3_u3 = 4'd10;  6'd39: sum_u3_u3 = 4'd11;
+            6'd40: sum_u3_u3 = 4'd 5;  6'd41: sum_u3_u3 = 4'd 6;  6'd42: sum_u3_u3 = 4'd 7;  6'd43: sum_u3_u3 = 4'd 8;
+            6'd44: sum_u3_u3 = 4'd 9;  6'd45: sum_u3_u3 = 4'd10;  6'd46: sum_u3_u3 = 4'd11;  6'd47: sum_u3_u3 = 4'd12;
+            6'd48: sum_u3_u3 = 4'd 6;  6'd49: sum_u3_u3 = 4'd 7;  6'd50: sum_u3_u3 = 4'd 8;  6'd51: sum_u3_u3 = 4'd 9;
+            6'd52: sum_u3_u3 = 4'd10;  6'd53: sum_u3_u3 = 4'd11;  6'd54: sum_u3_u3 = 4'd12;  6'd55: sum_u3_u3 = 4'd13;
+            6'd56: sum_u3_u3 = 4'd 7;  6'd57: sum_u3_u3 = 4'd 8;  6'd58: sum_u3_u3 = 4'd 9;  6'd59: sum_u3_u3 = 4'd10;
+            6'd60: sum_u3_u3 = 4'd11;  6'd61: sum_u3_u3 = 4'd12;  6'd62: sum_u3_u3 = 4'd13;  6'd63: sum_u3_u3 = 4'd14;
+        endcase
+        end
+    endfunction
 
     // 面向 6 输入 LUT 的 4 级前导零编码器（4 -> 8 -> 16 -> 32）
     logic [7:0]  lz_v4;
@@ -752,43 +828,35 @@ module exu_alu_bitcount32 (
     assign lz_o = lz_v16[1] ? {2'b00, lz_p16[1]} :
                   lz_v16[0] ? {2'b01, lz_p16[0]} : 6'd32;
 
-    // 面向 6 输入 LUT 的 4 级位列压缩树 CPOP（每级严格 <= 6 输入，消除窄加法器串行进位链）
-    // 第 1 级：5 组 6-bit 与 1 组 2-bit 并行置位计数
+    // 严格 4 级 LUT6/LUT5 位列压缩树 CPOP
+    // 第 1 级（1 级 LUT6）：5 组 6-bit 查找表与 1 组 2-bit 并行置位计数
     logic [2:0] pop6 [0:4];
     logic [1:0] pop2;
 
     generate
         for (i = 0; i < 5; i = i + 1) begin : gen_pop6
-            assign pop6[i] = {2'b00, cpop_data_i[6*i]}     +
-                             {2'b00, cpop_data_i[6*i + 1]} +
-                             {2'b00, cpop_data_i[6*i + 2]} +
-                             {2'b00, cpop_data_i[6*i + 3]} +
-                             {2'b00, cpop_data_i[6*i + 4]} +
-                             {2'b00, cpop_data_i[6*i + 5]};
+            assign pop6[i] = popcount6(cpop_data_i[6*i +: 6]);
         end
     endgenerate
 
     assign pop2 = {cpop_data_i[30] & cpop_data_i[31], cpop_data_i[30] ^ cpop_data_i[31]};
 
-    // 第 2 级：按权值 2^0 / 2^1 / 2^2 做 6:3 与 5:3 位列压缩（单级 6-LUT / 5-LUT）
+    // 第 2 级（1 级 LUT6/LUT5）：按权值 2^0 / 2^1 / 2^2 做 6:3 与 5:3 查找表位列压缩
     logic [2:0] col0;
     logic [2:0] col1;
     logic [2:0] col2;
 
-    assign col0 = {2'b00, pop6[0][0]} + {2'b00, pop6[1][0]} + {2'b00, pop6[2][0]} +
-                  {2'b00, pop6[3][0]} + {2'b00, pop6[4][0]} + {2'b00, pop2[0]};
-    assign col1 = {2'b00, pop6[0][1]} + {2'b00, pop6[1][1]} + {2'b00, pop6[2][1]} +
-                  {2'b00, pop6[3][1]} + {2'b00, pop6[4][1]} + {2'b00, pop2[1]};
-    assign col2 = {2'b00, pop6[0][2]} + {2'b00, pop6[1][2]} + {2'b00, pop6[2][2]} +
-                  {2'b00, pop6[3][2]} + {2'b00, pop6[4][2]};
+    assign col0 = popcount6({pop6[4][0], pop6[3][0], pop6[2][0], pop6[1][0], pop6[0][0], pop2[0]});
+    assign col1 = popcount6({pop6[4][1], pop6[3][1], pop6[2][1], pop6[1][1], pop6[0][1], pop2[1]});
+    assign col2 = popcount6({1'b0,       pop6[4][2], pop6[3][2], pop6[2][2], pop6[1][2], pop6[0][2]});
 
-    // 第 3 级：5 输入合并 col0[2:1] + col1[2:0]（最大 3+6=9，单级 5-LUT）
+    // 第 3 级（1 级 LUT5）：5 输入查找表合并 col0[2:1] + col1[2:0]（最大 3+6=9）
     logic [3:0] s01;
-    assign s01 = {2'b00, col0[2:1]} + {1'b0, col1};
+    assign s01 = sum_u2_u3(col0[2:1], col1);
 
-    // 第 4 级：6 输入合并 s01[3:1] + col2[2:0]（3-bit + 3-bit，单级 6-LUT）
+    // 第 4 级（1 级 LUT6）：6 输入查找表合并 s01[3:1] + col2[2:0]（最大 4+5=9）
     logic [3:0] cpop_hi;
-    assign cpop_hi   = {1'b0, s01[3:1]} + {1'b0, col2};
-    assign cpop_o    = {cpop_hi, s01[0], col0[0]};
+    assign cpop_hi = sum_u3_u3(s01[3:1], col2);
+    assign cpop_o  = {cpop_hi, s01[0], col0[0]};
 
 endmodule

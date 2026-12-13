@@ -111,6 +111,8 @@ module enhanced_bpu #(
     // 非压缩模式且 BTB 为 128 项时，BTB 使用固定的折叠索引规则
     localparam bit BTB_INDEX_FOLD_ACTIVE =
         !ENABLE_C && (BTB_INDEX_WIDTH == 7);
+    // 128 项 BTB 显式拆分为双 64 项异步读 Bank，并在各 Bank 输出端并行完成标签与类别判定
+    localparam bit BTB_SPLIT_64X2 = (BTB_SETS == 128);
     localparam [BTB_INDEX_WIDTH-1:0] BTB_LAST_INDEX =
         BTB_INDEX_WIDTH'(BTB_SETS - 1);
     localparam int PC_ALIGN_BITS = ENABLE_C ? 1 : 2;
@@ -188,25 +190,16 @@ module enhanced_bpu #(
     assign btb_pc_tag =
         predictor_pc[`INST_ADDR_WIDTH-1:BTB_INDEX_WIDTH+PC_ALIGN_BITS];
     logic [BTB_ENTRY_WIDTH-1:0] btb_hit_entry;
-    logic [BTB_TAG_WIDTH-1:0] btb_hit_tag;
-    assign btb_hit_tag =
-        btb_hit_entry[BTB_TAG_LSB +: BTB_TAG_WIDTH];
-    logic btb_hit_valid;
-    assign btb_hit_valid = btb_hit_entry[BTB_VALID_LSB];
-    logic btb_tag_match;
-    logic btb_hit;
-    assign btb_hit = btb_init_done && btb_hit_valid && btb_tag_match;
-    logic [`BP_KIND_WIDTH-1:0] btb_hit_kind;
-    assign btb_hit_kind =
-        btb_hit_entry[BTB_KIND_LSB +: `BP_KIND_WIDTH];
+    logic predict_is_cond_branch;
+    logic predict_is_uncond_taken;
+    logic predict_is_ret;
+    logic predict_is_jalr;
+    logic btb_kind_is_ret;
     logic [`INST_ADDR_WIDTH-1:0] btb_hit_target;
     assign btb_hit_target =
         btb_hit_entry[BTB_TARGET_LSB +: `INST_ADDR_WIDTH];
     logic btb_hit_backward;
     assign btb_hit_backward = btb_hit_entry[BTB_BACKWARD_LSB];
-
-    // 标签比较仅针对当前查询地址进行；每张 BTB 表项只保存一份
-    assign btb_tag_match = (btb_hit_tag == btb_pc_tag);
 
     // 压缩指令模式使用按提交顺序更新的 GHR
     // 固定宽度模式保存每次查询对应的 GHR，两种状态由生成块分开
@@ -1030,9 +1023,6 @@ module enhanced_bpu #(
     assign ras_top_index =
         ras_nonempty ? ras_top_ptr[RAS_INDEX_WIDTH-1:0] :
                        {RAS_INDEX_WIDTH{1'b0}};
-    logic [`INST_ADDR_WIDTH-1:0] ras_target;
-    assign ras_target =
-        ras_nonempty ? ras_stack[ras_top_index] : btb_hit_target;
     logic predict_taken;
     logic predict_branch;
     logic predict_jalr;
@@ -1054,54 +1044,13 @@ module enhanced_bpu #(
     // 该信号不使用当前周期 BRU 或中断的组合控制
     logic prediction_suspended;
 
-    // 本组合块先按 BTB 类别生成基础预测，再对条件分支采用方向预测结果
-    always_comb begin
-        predict_taken = 1'b0;
-        predict_branch = 1'b0;
-        predict_jalr = 1'b0;
-        // 只有 predict_taken 为高时才使用目标地址
-        // 不在此处选择顺序 PC，避免在 IFU 的 PC 选择器前增加冗余的 PC+4 与 BTB 目标地址选择器
-        predict_target = btb_hit_target;
-
-        if (btb_hit) begin
-            unique case (btb_hit_kind)
-                `BPKIND_BRANCH: begin
-                    predict_taken = branch_dir_pred;
-                    predict_branch = branch_dir_pred;
-                end
-                `BPKIND_JAL,
-                `BPKIND_CALL: begin
-                    predict_taken = 1'b1;
-                    predict_target = btb_hit_target;
-                end
-                `BPKIND_RET: begin
-                    predict_taken = 1'b1;
-                    predict_jalr = 1'b1;
-                    predict_target = ras_target;
-                end
-                `BPKIND_INDIRECT,
-                `BPKIND_ICALL: begin
-                    predict_taken = 1'b1;
-                    predict_jalr = 1'b1;
-                    predict_target = btb_hit_target;
-                end
-                default: begin
-                end
-            endcase
-        end
-    end
-
-    logic predict_is_cond_branch;
-    logic predict_is_uncond_taken;
-    assign predict_is_cond_branch =
-        btb_hit && (btb_hit_kind == `BPKIND_BRANCH);
-    assign predict_is_uncond_taken =
-        btb_hit &&
-        ((btb_hit_kind == `BPKIND_JAL) ||
-         (btb_hit_kind == `BPKIND_CALL) ||
-         (btb_hit_kind == `BPKIND_RET) ||
-         (btb_hit_kind == `BPKIND_INDIRECT) ||
-         (btb_hit_kind == `BPKIND_ICALL));
+    // 直接由并行 BTB 命中与类别判定结果生成基础预测与目标地址，缩短后级组合级数
+    assign predict_taken  = predict_is_uncond_taken || (predict_is_cond_branch && branch_dir_pred);
+    assign predict_branch = predict_is_cond_branch && branch_dir_pred;
+    assign predict_jalr   = predict_is_jalr;
+    // 仅在命中 RET 且 RAS 非空时选用返回栈顶，其余情况直接输出 BTB 目标地址
+    assign predict_target = (predict_is_ret && ras_nonempty) ?
+        ras_stack[ras_top_index] : btb_hit_target;
 
     // 固定宽度模式下将不依赖 TAGE 的 BTB 类别与有效门控提前合并，使 branch_dir_pred 末级单级合入 branch_taken_o
     logic branch_taken_uncond_fast;
@@ -1378,18 +1327,182 @@ module enhanced_bpu #(
     assign btb_write_entry =
         btb_init_done ? update_btb_entry : {BTB_ENTRY_WIDTH{1'b0}};
 
-    gnrl_ram_1r1w_async #(
-        .DATA_WIDTH (BTB_ENTRY_WIDTH),
-        .ADDR_WIDTH (BTB_INDEX_WIDTH),
-        .DEPTH      (BTB_SETS)
-    ) u_btb (
-        .clk            (clk),
-        .write_enable_i (btb_write_enable),
-        .write_addr_i   (btb_write_idx),
-        .write_data_i   (btb_write_entry),
-        .read_addr_i    (btb_idx),
-        .read_data_o    (btb_hit_entry)
-    );
+    generate
+        if (BTB_SPLIT_64X2) begin : gen_btb_ram_split64
+            // 显式拆分为双 64 项异步读 RAM，消除 128 项分布式 RAM 后置 Bank 多路复用与进位链比较器级联
+            localparam int BTB_TAG_CHUNKS    = (BTB_TAG_WIDTH + 2) / 3;
+            localparam int BTB_TAG_CHUNKS_LO = BTB_TAG_CHUNKS / 2;
+
+            logic                       btb_wr_en_b0;
+            logic                       btb_wr_en_b1;
+            logic [BTB_ENTRY_WIDTH-1:0] btb_hit_entry_b0;
+            logic [BTB_ENTRY_WIDTH-1:0] btb_hit_entry_b1;
+            logic                       btb_bank_sel;
+
+            assign btb_wr_en_b0 = btb_write_enable && !btb_write_idx[6];
+            assign btb_wr_en_b1 = btb_write_enable &&  btb_write_idx[6];
+            assign btb_bank_sel = btb_idx[6];
+
+            gnrl_ram_1r1w_async #(
+                .DATA_WIDTH (BTB_ENTRY_WIDTH),
+                .ADDR_WIDTH (6),
+                .DEPTH      (64)
+            ) u_btb_b0 (
+                .clk            (clk),
+                .write_enable_i (btb_wr_en_b0),
+                .write_addr_i   (btb_write_idx[5:0]),
+                .write_data_i   (btb_write_entry),
+                .read_addr_i    (btb_idx[5:0]),
+                .read_data_o    (btb_hit_entry_b0)
+            );
+
+            gnrl_ram_1r1w_async #(
+                .DATA_WIDTH (BTB_ENTRY_WIDTH),
+                .ADDR_WIDTH (6),
+                .DEPTH      (64)
+            ) u_btb_b1 (
+                .clk            (clk),
+                .write_enable_i (btb_wr_en_b1),
+                .write_addr_i   (btb_write_idx[5:0]),
+                .write_data_i   (btb_write_entry),
+                .read_addr_i    (btb_idx[5:0]),
+                .read_data_o    (btb_hit_entry_b1)
+            );
+
+            assign btb_hit_entry = btb_bank_sel ?
+                btb_hit_entry_b1 : btb_hit_entry_b0;
+
+            logic [BTB_TAG_WIDTH-1:0]  b0_tag;
+            logic [BTB_TAG_WIDTH-1:0]  b1_tag;
+            logic                      b0_valid;
+            logic                      b1_valid;
+            logic [`BP_KIND_WIDTH-1:0] b0_kind;
+            logic [`BP_KIND_WIDTH-1:0] b1_kind;
+
+            assign b0_tag   = btb_hit_entry_b0[BTB_TAG_LSB +: BTB_TAG_WIDTH];
+            assign b1_tag   = btb_hit_entry_b1[BTB_TAG_LSB +: BTB_TAG_WIDTH];
+            assign b0_valid = btb_hit_entry_b0[BTB_VALID_LSB];
+            assign b1_valid = btb_hit_entry_b1[BTB_VALID_LSB];
+            assign b0_kind  = btb_hit_entry_b0[BTB_KIND_LSB +: `BP_KIND_WIDTH];
+            assign b1_kind  = btb_hit_entry_b1[BTB_KIND_LSB +: `BP_KIND_WIDTH];
+
+            // 第 1 级：每 3-bit 打包为单级 6-LUT 标签比较，并同步译码各 Bank 控制流类别
+            logic [BTB_TAG_CHUNKS-1:0] b0_tag_eq;
+            logic [BTB_TAG_CHUNKS-1:0] b1_tag_eq;
+            for (genvar c = 0; c < BTB_TAG_CHUNKS; c = c + 1) begin : gen_btb_tag_chunk
+                localparam int CHUNK_LSB = c * 3;
+                localparam int CHUNK_W   =
+                    ((BTB_TAG_WIDTH - CHUNK_LSB) >= 3) ? 3 : (BTB_TAG_WIDTH - CHUNK_LSB);
+                assign b0_tag_eq[c] =
+                    (b0_tag[CHUNK_LSB +: CHUNK_W] == btb_pc_tag[CHUNK_LSB +: CHUNK_W]);
+                assign b1_tag_eq[c] =
+                    (b1_tag[CHUNK_LSB +: CHUNK_W] == btb_pc_tag[CHUNK_LSB +: CHUNK_W]);
+            end
+
+            logic b0_is_branch;
+            logic b0_is_uncond;
+            logic b0_is_ret;
+            logic b0_is_jalr;
+            logic b1_is_branch;
+            logic b1_is_uncond;
+            logic b1_is_ret;
+            logic b1_is_jalr;
+
+            assign b0_is_branch = (b0_kind == `BPKIND_BRANCH);
+            assign b0_is_uncond =
+                (b0_kind == `BPKIND_JAL) || (b0_kind == `BPKIND_CALL) ||
+                (b0_kind == `BPKIND_RET) || (b0_kind == `BPKIND_INDIRECT) ||
+                (b0_kind == `BPKIND_ICALL);
+            assign b0_is_ret  = (b0_kind == `BPKIND_RET);
+            assign b0_is_jalr =
+                (b0_kind == `BPKIND_RET) || (b0_kind == `BPKIND_INDIRECT) ||
+                (b0_kind == `BPKIND_ICALL);
+
+            assign b1_is_branch = (b1_kind == `BPKIND_BRANCH);
+            assign b1_is_uncond =
+                (b1_kind == `BPKIND_JAL) || (b1_kind == `BPKIND_CALL) ||
+                (b1_kind == `BPKIND_RET) || (b1_kind == `BPKIND_INDIRECT) ||
+                (b1_kind == `BPKIND_ICALL);
+            assign b1_is_ret  = (b1_kind == `BPKIND_RET);
+            assign b1_is_jalr =
+                (b1_kind == `BPKIND_RET) || (b1_kind == `BPKIND_INDIRECT) ||
+                (b1_kind == `BPKIND_ICALL);
+
+            // 第 2 级：每个 Bank 内以 6-LUT 平衡归约高低半段标签比较、有效位与类别
+            logic b0_hit_lo;
+            logic b0_branch_hi;
+            logic b0_uncond_hi;
+            logic b0_ret_hi;
+            logic b0_jalr_hi;
+            logic b1_hit_lo;
+            logic b1_branch_hi;
+            logic b1_uncond_hi;
+            logic b1_ret_hi;
+            logic b1_jalr_hi;
+
+            assign b0_hit_lo    = (&b0_tag_eq[BTB_TAG_CHUNKS_LO-1:0]) && !btb_bank_sel && b0_valid;
+            assign b0_branch_hi = (&b0_tag_eq[BTB_TAG_CHUNKS-1:BTB_TAG_CHUNKS_LO]) && btb_init_done && b0_is_branch;
+            assign b0_uncond_hi = (&b0_tag_eq[BTB_TAG_CHUNKS-1:BTB_TAG_CHUNKS_LO]) && btb_init_done && b0_is_uncond;
+            assign b0_ret_hi    = (&b0_tag_eq[BTB_TAG_CHUNKS-1:BTB_TAG_CHUNKS_LO]) && btb_init_done && b0_is_ret;
+            assign b0_jalr_hi   = (&b0_tag_eq[BTB_TAG_CHUNKS-1:BTB_TAG_CHUNKS_LO]) && btb_init_done && b0_is_jalr;
+
+            assign b1_hit_lo    = (&b1_tag_eq[BTB_TAG_CHUNKS_LO-1:0]) &&  btb_bank_sel && b1_valid;
+            assign b1_branch_hi = (&b1_tag_eq[BTB_TAG_CHUNKS-1:BTB_TAG_CHUNKS_LO]) && btb_init_done && b1_is_branch;
+            assign b1_uncond_hi = (&b1_tag_eq[BTB_TAG_CHUNKS-1:BTB_TAG_CHUNKS_LO]) && btb_init_done && b1_is_uncond;
+            assign b1_ret_hi    = (&b1_tag_eq[BTB_TAG_CHUNKS-1:BTB_TAG_CHUNKS_LO]) && btb_init_done && b1_is_ret;
+            assign b1_jalr_hi   = (&b1_tag_eq[BTB_TAG_CHUNKS-1:BTB_TAG_CHUNKS_LO]) && btb_init_done && b1_is_jalr;
+
+            // 第 3 级：单级 LUT4 合并双 Bank 命中与类别输出
+            assign predict_is_cond_branch  = (b0_hit_lo && b0_branch_hi) || (b1_hit_lo && b1_branch_hi);
+            assign predict_is_uncond_taken = (b0_hit_lo && b0_uncond_hi) || (b1_hit_lo && b1_uncond_hi);
+            assign predict_is_ret          = (b0_hit_lo && b0_ret_hi)    || (b1_hit_lo && b1_ret_hi);
+            assign predict_is_jalr         = (b0_hit_lo && b0_jalr_hi)   || (b1_hit_lo && b1_jalr_hi);
+            assign btb_kind_is_ret         = btb_bank_sel ? b1_is_ret : b0_is_ret;
+        end else begin : gen_btb_ram_single
+            logic [BTB_TAG_WIDTH-1:0]  btb_hit_tag;
+            logic                      btb_hit_valid;
+            logic [`BP_KIND_WIDTH-1:0] btb_hit_kind;
+            logic                      btb_tag_match;
+            logic                      btb_hit;
+
+            gnrl_ram_1r1w_async #(
+                .DATA_WIDTH (BTB_ENTRY_WIDTH),
+                .ADDR_WIDTH (BTB_INDEX_WIDTH),
+                .DEPTH      (BTB_SETS)
+            ) u_btb (
+                .clk            (clk),
+                .write_enable_i (btb_write_enable),
+                .write_addr_i   (btb_write_idx),
+                .write_data_i   (btb_write_entry),
+                .read_addr_i    (btb_idx),
+                .read_data_o    (btb_hit_entry)
+            );
+
+            assign btb_hit_tag   = btb_hit_entry[BTB_TAG_LSB +: BTB_TAG_WIDTH];
+            assign btb_hit_valid = btb_hit_entry[BTB_VALID_LSB];
+            assign btb_hit_kind  = btb_hit_entry[BTB_KIND_LSB +: `BP_KIND_WIDTH];
+            assign btb_tag_match = (btb_hit_tag == btb_pc_tag);
+            assign btb_hit       = btb_init_done && btb_hit_valid && btb_tag_match;
+
+            assign predict_is_cond_branch =
+                btb_hit && (btb_hit_kind == `BPKIND_BRANCH);
+            assign predict_is_uncond_taken =
+                btb_hit &&
+                ((btb_hit_kind == `BPKIND_JAL) ||
+                 (btb_hit_kind == `BPKIND_CALL) ||
+                 (btb_hit_kind == `BPKIND_RET) ||
+                 (btb_hit_kind == `BPKIND_INDIRECT) ||
+                 (btb_hit_kind == `BPKIND_ICALL));
+            assign predict_is_ret =
+                btb_hit && (btb_hit_kind == `BPKIND_RET);
+            assign predict_is_jalr =
+                btb_hit &&
+                ((btb_hit_kind == `BPKIND_RET) ||
+                 (btb_hit_kind == `BPKIND_INDIRECT) ||
+                 (btb_hit_kind == `BPKIND_ICALL));
+            assign btb_kind_is_ret = (btb_hit_kind == `BPKIND_RET);
+        end
+    endgenerate
 
     logic [LOOP_INDEX_WIDTH-1:0] loop_update_index;
     assign loop_update_index =
@@ -1505,8 +1618,6 @@ module enhanced_bpu #(
             // 该寄存器不使用当前 BRU 的组合控制
             logic                        suspend_after_jump_hold_q;
             logic [GHR_WIDTH-1:0]       query_ghr_after_predict;
-            logic                        normal_query_pred_taken;
-            logic [`INST_ADDR_WIDTH-1:0] normal_query_pc_next;
             logic [`INST_ADDR_WIDTH-1:0] suspend_after_jump_query_pc;
             logic [GHR_WIDTH-1:0]       suspend_after_jump_query_ghr;
             logic                        suspend_after_jump_active;
@@ -1579,9 +1690,6 @@ module enhanced_bpu #(
 
             logic [`INST_ADDR_WIDTH-1:0] query_pc_plus4;
             assign query_pc_plus4 = fast_inc_pc4(query_pc_q);
-            assign normal_query_pred_taken = published_pred_taken;
-            assign normal_query_pc_next = normal_query_pred_taken ?
-                published_pred_target : query_pc_plus4;
 
             // pc_i 是 IFU 已寄存的架构取指 PC
             // 预测关闭时，BPU 不查询 pc_i 本身，而将查询地址预置为 pc_i 的顺序下一地址 PC+4
@@ -1606,35 +1714,36 @@ module enhanced_bpu #(
             assign suspend_after_jump_query_ghr = suspend_after_jump_token_i ?
                 previous_query_ghr_q : query_ghr_q;
 
-            // 并行预计算所有不依赖 branch_dir_pred 的 query_pc_q 次态，
-            // 使 TAGE/BHT 方向输出在末级单级选择器直接切入 query_pc_q
-            logic                        query_pc_use_branch_dir;
-            logic [`INST_ADDR_WIDTH-1:0] query_pc_non_branch_next;
+            // 扁平化 query_pc_q 次态选择：将不依赖 BTB 命中的顺序/恢复候选与跳转目标并行预计算，
+            // 使 BTB 命中与 TAGE/BHT 方向预测在末级 5-input LUT 直接选择 query_pc_q 次态
+            logic                        query_pc_normal_en;
+            logic [`INST_ADDR_WIDTH-1:0] query_pc_override_next;
+            logic [`INST_ADDR_WIDTH-1:0] query_pc_fallthrough_next;
+            logic                        query_pc_use_ras_target;
+            logic [`INST_ADDR_WIDTH-1:0] query_pc_btb_target;
+            logic                        query_pc_take_uncond;
+            logic                        query_pc_take_cond_en;
             logic [`INST_ADDR_WIDTH-1:0] query_pc_next_fast;
-            assign query_pc_use_branch_dir =
-                !cond_recovery_select_i && !suspend_after_jump_active &&
-                normal_query_advance && predict_is_cond_branch;
-            always_comb begin
-                if (cond_recovery_select_i) begin
-                    query_pc_non_branch_next = cond_recovery_pc_i;
-                end else if (suspend_after_jump_active) begin
-                    query_pc_non_branch_next = suspend_after_jump_query_pc;
-                end else if (normal_query_advance) begin
-                    query_pc_non_branch_next = predict_is_uncond_taken ?
-                        published_pred_target : query_pc_plus4;
-                end else begin
-                    query_pc_non_branch_next = query_pc_q;
-                end
-            end
-            // 预先展开 branch_dir_pred=0/1 两条候选次态，使晚到达的方向预测仅驱动末级单级 2:1 选择器
-            logic [`INST_ADDR_WIDTH-1:0] query_pc_next_if_t0;
-            logic [`INST_ADDR_WIDTH-1:0] query_pc_next_if_t1;
-            assign query_pc_next_if_t0 = query_pc_use_branch_dir ?
-                query_pc_plus4 : query_pc_non_branch_next;
-            assign query_pc_next_if_t1 = query_pc_use_branch_dir ?
-                btb_hit_target : query_pc_non_branch_next;
-            assign query_pc_next_fast = branch_dir_pred ?
-                query_pc_next_if_t1 : query_pc_next_if_t0;
+
+            assign query_pc_normal_en =
+                !cond_recovery_select_i && normal_query_advance;
+            assign query_pc_override_next =
+                cond_recovery_select_i    ? cond_recovery_pc_i :
+                suspend_after_jump_active ? suspend_after_jump_query_pc :
+                                            query_pc_q;
+            assign query_pc_fallthrough_next =
+                query_pc_normal_en ? query_pc_plus4 : query_pc_override_next;
+            // 仅在 BTB 命中且跳转生效时使用该目标，因此 RAS 选择无需等待 btb_tag_match
+            assign query_pc_use_ras_target = btb_kind_is_ret && ras_nonempty;
+            assign query_pc_btb_target = query_pc_use_ras_target ?
+                ras_stack[ras_top_index] : btb_hit_target;
+            assign query_pc_take_uncond =
+                query_pc_normal_en && predict_is_uncond_taken;
+            assign query_pc_take_cond_en =
+                query_pc_normal_en && predict_is_cond_branch;
+            assign query_pc_next_fast =
+                (query_pc_take_uncond || (query_pc_take_cond_en && branch_dir_pred)) ?
+                    query_pc_btb_target : query_pc_fallthrough_next;
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
@@ -1672,7 +1781,7 @@ module enhanced_bpu #(
                         // 本块不会读取或转发当前 BRU 的跳转地址
                         query_ghr_q <= suspend_after_jump_query_ghr;
                     end else if (normal_query_advance) begin
-                        if (btb_hit && (btb_hit_kind == `BPKIND_BRANCH)) begin
+                        if (predict_is_cond_branch) begin
                             query_ghr_q <= query_ghr_after_predict;
                         end
                     end
