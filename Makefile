@@ -464,25 +464,130 @@ test_all: alkaid_test compile_test_src
 		find ${BUILD_DIR}/test_out/ -name "rv${XLEN}*.log" -exec ${SIM_ROOT_DIR}/deps/tools/find_test_fail.sh {} \; ; \
 	fi
 
-debug_env:
-	@rm -f ${BUILD_DIR}/Makefile
-	@ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile
-	
-debug_sim: debug_env
-	@mkdir -p ${BUILD_DIR}/${CORE}_tb/
-	@rm -rf ${BUILD_DIR}/${CORE}_tb/tb ${BUILD_DIR}/${CORE}_tb/tb_verilator
-	@cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb/ ${BUILD_DIR}/${CORE}_tb/tb
-	@cp -rf ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator ${BUILD_DIR}/${CORE}_tb/tb_verilator
-	make debug_sim SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM=${DUMMY_TEST_PROGRAM} SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
+# ============================================================================
+# JTAG Debug Module 测试与 OpenOCD + GDB 联合调试目标
+#   make jtag_test [JTAG_CASE=all|tap|abstract|sba|progbuf|step|flash] [JTAG_FLASH_BIN=...] [DUMPWAVE=0|1]
+#   make jtag_sim  [JTAG_RBB_HOST=127.0.0.1] [JTAG_RBB_PORT=9824] [JTAG_FLASH_HEX=...] [DUMPWAVE=0|1]
+#   make jtag_openocd [JTAG_RBB_HOST=127.0.0.1] [JTAG_RBB_PORT=9824] [OPENOCD_GDB_PORT=3333]
+#   make jtag_gdb  [GDB_ELF=path/to/app.elf] [OPENOCD_GDB_PORT=3333]
+#   make jtag_openocd_gdb [GDB_ELF=path/to/app.elf]   # 一键启动仿真 + OpenOCD + GDB
+# ============================================================================
+JTAG_BUILD_DIR ?= ${BUILD_DIR}/jtag_dm_verilator
+JTAG_EXEC      := ${JTAG_BUILD_DIR}/Vtb_jtag_dm
+JTAG_RTL_DIR   := ${HARDWARE_SRC_DIR}/${CORE}/rtl
+JTAG_TB_DIR    := ${HARDWARE_SRC_DIR}/${CORE}/tb_verilator
+JTAG_TRACE_OPT := $(if $(filter 1,$(DUMPWAVE)),--trace,)
 
-debug_openocd: 
-	make debug_openocd SIM_ROOT_DIR=${SIM_ROOT_DIR} -C ${BUILD_DIR}
+jtag_compile:
+	@mkdir -p ${JTAG_BUILD_DIR}
+	@echo "[JTAG] Building Verilator JTAG DM simulator (${JTAG_EXEC}, DUMPWAVE=${DUMPWAVE})..."
+	@INC_FLAGS=$$(find ${JTAG_RTL_DIR} -type d | sed 's/^/-I/'); \
+	RTL_SRCS=$$(find ${JTAG_RTL_DIR} \( -name '*.sv' -o -name '*.v' \) ! -name '*_tb.sv' ! -name 'tb_*.sv' | sort); \
+	${VERILATOR} --cc --exe --build --no-timing ${JTAG_TRACE_OPT} \
+		-j ${VERILATOR_COMPILE_JOBS} -Wno-fatal \
+		-DENABLE_JTAG_DM=1 -DENABLE_PERIP_SPI=1 \
+		-Wno-UNUSED -Wno-UNDRIVEN -Wno-PINCONNECTEMPTY -Wno-DECLFILENAME \
+		-Wno-MODDUP -Wno-TIMESCALEMOD -Wno-WIDTH -Wno-CASEINCOMPLETE \
+		-Wno-UNSIGNED -Wno-BLKSEQ -Wno-LATCH -Wno-COMBDLY -Wno-SYNCASYNCNET \
+		-Wno-MULTIDRIVEN -Wno-UNOPTFLAT -Wno-ASSIGNDLY \
+		--Mdir ${JTAG_BUILD_DIR} $$INC_FLAGS \
+		--top-module tb_jtag_dm \
+		${JTAG_TB_DIR}/tb_jtag_dm.sv ${JTAG_TB_DIR}/tb_qspi_flash_model.sv ${JTAG_TB_DIR}/tb_jtag_dm.cc \
+		$$RTL_SRCS
 
-debug_gdb: 
-	@mkdir -p ${BUILD_DIR}
-	@rm -f ${BUILD_DIR}/Makefile
-	@ln -s ${HARDWARE_DEPS_ROOT}/Makefile ${BUILD_DIR}/Makefile
-	make debug_gdb SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM=${PROGRAM} SIM_TOOL=${SIM_TOOL} -C ${BUILD_DIR}
+jtag_test: jtag_compile
+	@echo "[JTAG] Running JTAG DM test case: ${JTAG_CASE}"
+	@EXTRA_ARGS="--case ${JTAG_CASE}"; \
+	if [ -n "${JTAG_FLASH_BIN}" ]; then EXTRA_ARGS="$$EXTRA_ARGS --flash-bin ${JTAG_FLASH_BIN}"; fi; \
+	if [ "${DUMPWAVE}" = "1" ]; then EXTRA_ARGS="$$EXTRA_ARGS --vcd ${JTAG_BUILD_DIR}/tb_jtag_dm.vcd"; fi; \
+	${JTAG_EXEC} $$EXTRA_ARGS
+
+jtag_sim: jtag_compile
+	@echo "[JTAG] Launching Verilator remote_bitbang server on ${JTAG_RBB_HOST}:${JTAG_RBB_PORT}"
+	@EXTRA_ARGS="--rbb-host ${JTAG_RBB_HOST} --rbb-port ${JTAG_RBB_PORT}"; \
+	if [ -n "${JTAG_FLASH_HEX}" ]; then EXTRA_ARGS="$$EXTRA_ARGS +flash_img=${JTAG_FLASH_HEX}"; fi; \
+	if [ "${DUMPWAVE}" = "1" ]; then EXTRA_ARGS="$$EXTRA_ARGS --vcd ${JTAG_BUILD_DIR}/tb_jtag_dm_rbb.vcd"; fi; \
+	${JTAG_EXEC} $$EXTRA_ARGS
+
+jtag_openocd:
+	@if [ ! -x "${OPENOCD_BIN}" ] && ! command -v "${OPENOCD_BIN}" >/dev/null 2>&1; then \
+		echo "Error: OpenOCD binary not found ('${OPENOCD_BIN}'). Install openocd or pass OPENOCD_BIN=/path/to/openocd"; \
+		exit 1; \
+	fi
+	@test -f "${OPENOCD_CFG}" || { echo "Error: OpenOCD config not found: ${OPENOCD_CFG}"; exit 1; }
+	@echo "[JTAG] Starting OpenOCD (RBB=${JTAG_RBB_HOST}:${JTAG_RBB_PORT}, GDB=:${OPENOCD_GDB_PORT}, Telnet=:${OPENOCD_TELNET_PORT})"
+	@JTAG_RBB_HOST="${JTAG_RBB_HOST}" JTAG_RBB_PORT="${JTAG_RBB_PORT}" \
+	OPENOCD_GDB_PORT="${OPENOCD_GDB_PORT}" OPENOCD_TELNET_PORT="${OPENOCD_TELNET_PORT}" OPENOCD_TCL_PORT="${OPENOCD_TCL_PORT}" \
+	"${OPENOCD_BIN}" -f "${OPENOCD_CFG}"
+
+jtag_gdb:
+	@if [ ! -x "${GDB_BIN}" ] && ! command -v "${GDB_BIN}" >/dev/null 2>&1; then \
+		echo "Error: RISC-V GDB binary not found ('${GDB_BIN}'). Install riscv32/riscv64-unknown-elf-gdb or gdb-multiarch, or pass GDB_BIN=/path/to/gdb"; \
+		exit 1; \
+	fi
+	@ELF_ARG="${GDB_ELF}"; \
+	if [ -z "$$ELF_ARG" ] && [ -f "${PROGRAM}.elf" ]; then ELF_ARG="${PROGRAM}.elf"; fi; \
+	echo "[JTAG] Launching GDB (${GDB_BIN}) -> localhost:${OPENOCD_GDB_PORT} (ELF=$${ELF_ARG:-<none>})"; \
+	"${GDB_BIN}" \
+		-ex "set remotetimeout 30" \
+		-ex "target extended-remote localhost:${OPENOCD_GDB_PORT}" \
+		-ex "info reg" \
+		${GDB_EXTRA_ARGS} $$ELF_ARG
+
+jtag_openocd_gdb: jtag_compile
+	@if [ ! -x "${OPENOCD_BIN}" ] && ! command -v "${OPENOCD_BIN}" >/dev/null 2>&1; then \
+		echo "Error: OpenOCD binary not found ('${OPENOCD_BIN}'). Install openocd or pass OPENOCD_BIN=/path/to/openocd"; \
+		exit 1; \
+	fi
+	@if [ ! -x "${GDB_BIN}" ] && ! command -v "${GDB_BIN}" >/dev/null 2>&1; then \
+		echo "Error: RISC-V GDB binary not found ('${GDB_BIN}'). Install riscv32/riscv64-unknown-elf-gdb or gdb-multiarch, or pass GDB_BIN=/path/to/gdb"; \
+		exit 1; \
+	fi
+	@set -e; \
+	mkdir -p ${JTAG_BUILD_DIR}; \
+	SIM_LOG="${JTAG_BUILD_DIR}/jtag_sim.log"; \
+	OCD_LOG="${JTAG_BUILD_DIR}/openocd.log"; \
+	SIM_ARGS="--rbb-host ${JTAG_RBB_HOST} --rbb-port ${JTAG_RBB_PORT}"; \
+	if [ -n "${JTAG_FLASH_HEX}" ]; then SIM_ARGS="$$SIM_ARGS +flash_img=${JTAG_FLASH_HEX}"; fi; \
+	if [ "${DUMPWAVE}" = "1" ]; then SIM_ARGS="$$SIM_ARGS --vcd ${JTAG_BUILD_DIR}/tb_jtag_dm_rbb.vcd"; fi; \
+	SIM_PID=""; OCD_PID=""; \
+	cleanup() { \
+		if [ -n "$$OCD_PID" ]; then kill "$$OCD_PID" 2>/dev/null || true; fi; \
+		if [ -n "$$SIM_PID" ]; then kill "$$SIM_PID" 2>/dev/null || true; fi; \
+	}; \
+	trap cleanup EXIT INT TERM; \
+	echo "[JTAG] Starting Verilator RBB server (log: $$SIM_LOG)..."; \
+	${JTAG_EXEC} $$SIM_ARGS > "$$SIM_LOG" 2>&1 & \
+	SIM_PID=$$!; \
+	${PYTHON} -c "import socket,time,sys; \
+		for _ in range(100): \
+			try: s=socket.create_connection(('${JTAG_RBB_HOST}', ${JTAG_RBB_PORT}), 0.2); s.close(); sys.exit(0) \
+			except OSError: time.sleep(0.1); \
+		sys.exit(1)" || { echo "Error: Verilator RBB server failed to listen on ${JTAG_RBB_HOST}:${JTAG_RBB_PORT}"; cat "$$SIM_LOG"; exit 1; }; \
+	echo "[JTAG] Starting OpenOCD (log: $$OCD_LOG)..."; \
+	JTAG_RBB_HOST="${JTAG_RBB_HOST}" JTAG_RBB_PORT="${JTAG_RBB_PORT}" \
+	OPENOCD_GDB_PORT="${OPENOCD_GDB_PORT}" OPENOCD_TELNET_PORT="${OPENOCD_TELNET_PORT}" OPENOCD_TCL_PORT="${OPENOCD_TCL_PORT}" \
+	"${OPENOCD_BIN}" -f "${OPENOCD_CFG}" > "$$OCD_LOG" 2>&1 & \
+	OCD_PID=$$!; \
+	${PYTHON} -c "import socket,time,sys; \
+		for _ in range(150): \
+			try: s=socket.create_connection(('127.0.0.1', ${OPENOCD_GDB_PORT}), 0.2); s.close(); sys.exit(0) \
+			except OSError: time.sleep(0.1); \
+		sys.exit(1)" || { echo "Error: OpenOCD failed to open GDB port ${OPENOCD_GDB_PORT}"; cat "$$OCD_LOG"; exit 1; }; \
+	ELF_ARG="${GDB_ELF}"; \
+	if [ -z "$$ELF_ARG" ] && [ -f "${PROGRAM}.elf" ]; then ELF_ARG="${PROGRAM}.elf"; fi; \
+	echo "[JTAG] OpenOCD ready. Launching GDB -> localhost:${OPENOCD_GDB_PORT} (ELF=$${ELF_ARG:-<none>})"; \
+	"${GDB_BIN}" \
+		-ex "set remotetimeout 30" \
+		-ex "target extended-remote localhost:${OPENOCD_GDB_PORT}" \
+		-ex "info reg" \
+		${GDB_EXTRA_ARGS} $$ELF_ARG
+
+debug_sim: jtag_sim
+
+debug_openocd: jtag_openocd
+
+debug_gdb: jtag_gdb
 
 clean:
 	@rm -rf build
@@ -921,4 +1026,4 @@ rt_thread_nano: alkaid_no_timeout
 	fi; \
 	make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/rt_thread_nano_tmp/main" SIM_TOOL=${SIM_TOOL} TEST_PLUSARGS="$$RTT_COREMARK_PLUSARGS" -C ${BUILD_DIR}
 
-.PHONY: compile install clean all alkaid alkaid_jyd test test_all compile_test_src jyd_image jyd_run jyd_test_all debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update riscv_dv_verilator_compile riscv_dv_verilator_run vivado_alkaid_soc_build_rtthread_nano_mem vivado_alkaid_soc_sync_mem_init vivado_alkaid_soc_sync_rtl vivado_alkaid_soc_refresh_ip vivado_alkaid_soc_sync_ip vivado_alkaid_soc_ip_synth vivado_alkaid_soc_synth vivado_alkaid_soc_impl vivado_alkaid_soc rtl-structure-flist rtl-xml rtl-structure rtl-vivado-correlation
+.PHONY: compile install clean all alkaid alkaid_jyd test test_all compile_test_src jyd_image jyd_run jyd_test_all jtag_compile jtag_test jtag_sim jtag_openocd jtag_gdb jtag_openocd_gdb debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update riscv_dv_verilator_compile riscv_dv_verilator_run vivado_alkaid_soc_build_rtthread_nano_mem vivado_alkaid_soc_sync_mem_init vivado_alkaid_soc_sync_rtl vivado_alkaid_soc_refresh_ip vivado_alkaid_soc_sync_ip vivado_alkaid_soc_ip_synth vivado_alkaid_soc_synth vivado_alkaid_soc_impl vivado_alkaid_soc rtl-structure-flist rtl-xml rtl-structure rtl-vivado-correlation
