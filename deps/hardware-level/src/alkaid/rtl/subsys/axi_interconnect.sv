@@ -40,7 +40,7 @@ module axi_interconnect #(
     parameter int C_AXI_ADDR_WIDTH = 32,
     // 两个设置分别控制 crossbar 的 master/slave 边界；每个边界的
     // AW、W、B、AR、R 五通道都使用相同的准确 FIFO 深度。
-    parameter int AXI_PINGPONG_MASTER_STAGES = 0,
+    parameter int AXI_PINGPONG_MASTER_STAGES = 1,
     parameter int AXI_PINGPONG_SLAVE_STAGES  = 0,
     // 外部 ICache/DCache 与 LSU 热缓存互不依赖
     // ICache 服务 M0 指令访问（仅缓存 SRAM），DCache 服务 M1 数据访问（仅缓存 SRAM）

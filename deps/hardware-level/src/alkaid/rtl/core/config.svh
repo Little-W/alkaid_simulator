@@ -97,7 +97,7 @@
 // 每个值都是准确 FIFO 深度：0 为直通，1/2 为一项/两项注册 FIFO。每个
 // 启用的边界同时包含 AW、W、B、AR 和 R 五个通道。
 `ifndef AXI_PINGPONG_MASTER_STAGES
-`define AXI_PINGPONG_MASTER_STAGES 0
+`define AXI_PINGPONG_MASTER_STAGES 1
 `endif
 `ifndef AXI_PINGPONG_SLAVE_STAGES
 `define AXI_PINGPONG_SLAVE_STAGES 0
