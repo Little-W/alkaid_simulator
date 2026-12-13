@@ -51,8 +51,8 @@ module gnrl_ram_pseudo_dual #(
     // DEPTH 由字地址位数计算得到，使存储阵列容量随地址和数据宽度参数一起变化
     localparam DEPTH = (1 << (ADDR_WIDTH - ADDR_OFFSET));
 
-    // mem_r 指定为块 RAM 风格，综合工具在容量合适时可推导片上存储资源以节省 LUT
-    (* ram_style = "block" *) reg [DATA_WIDTH-1:0] mem_r[0:DEPTH-1];
+    // mem_r 为纯 RTL 伪双端口存储阵列，不绑定特定平台综合属性
+    reg [DATA_WIDTH-1:0] mem_r[0:DEPTH-1];
 
     initial begin
         // When no image is selected, verification benches initialise mem_r
