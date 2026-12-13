@@ -319,6 +319,9 @@ module enhanced_bpu #(
                 (BPU_TAGE_HIST3 >= GHR_WIDTH);
             localparam [TAGE_INDEX_WIDTH-1:0] TAGE_LAST_INDEX =
                 TAGE_INDEX_WIDTH'(TAGE_ENTRIES - 1);
+            // 128 项 7-bit 标签配置显式拆分为双 64 项 Bank，使标签比较直接并行紧接 RAMD64E 输出
+            localparam bit TAGE_SPLIT_64X2 =
+                (TAGE_ENTRIES == 128) && (TAGE_TAG_WIDTH == 7);
             logic tage_init_done;
             logic [TAGE_INDEX_WIDTH-1:0] tage_init_idx;
 
@@ -332,6 +335,9 @@ module enhanced_bpu #(
             logic [TAGE_INDEX_WIDTH-1:0] tage_idx [0:TAGE_TABLE_COUNT-1];
             logic [TAGE_TAG_WIDTH-1:0] tage_tag [0:TAGE_TABLE_COUNT-1];
             logic [TAGE_ENTRY_WIDTH-1:0] tage_pred_entry [0:TAGE_TABLE_COUNT-1];
+            logic [TAGE_ENTRY_WIDTH-1:0] tage_pred_entry_b0 [0:TAGE_TABLE_COUNT-1];
+            logic [TAGE_ENTRY_WIDTH-1:0] tage_pred_entry_b1 [0:TAGE_TABLE_COUNT-1];
+            logic [TAGE_TABLE_COUNT-1:0] tage_pred_bank_sel;
             logic [TAGE_TAG_WIDTH-1:0] tage_pred_tag [0:TAGE_TABLE_COUNT-1];
             logic [1:0] tage_pred_ctr [0:TAGE_TABLE_COUNT-1];
             logic [1:0] tage_pred_useful [0:TAGE_TABLE_COUNT-1];
@@ -455,27 +461,74 @@ module enhanced_bpu #(
                     tage_pred_entry[pred_t][TAGE_USEFUL_LSB +: 2];
                 assign tage_pred_valid[pred_t] =
                     tage_pred_entry[pred_t][TAGE_VALID_LSB];
-                // 将标签比较按 3-bit 分块映射为平衡 2 级 6-LUT 树，避免串行链式比较
-                if (TAGE_TAG_WIDTH == 7) begin : gen_tage_tag_cmp7
-                    logic tag_eq_lo;
-                    logic tag_eq_mid;
-                    logic tag_eq_hi;
-                    assign tag_eq_lo  = (tage_pred_tag[pred_t][2:0] == tage_tag[pred_t][2:0]);
-                    assign tag_eq_mid = (tage_pred_tag[pred_t][5:3] == tage_tag[pred_t][5:3]);
-                    assign tag_eq_hi  = (tage_pred_tag[pred_t][6] == tage_tag[pred_t][6]) &&
-                                        tage_pred_valid[pred_t] && tage_init_done;
-                    assign pred_hit_vec[pred_t] = tag_eq_lo && tag_eq_mid && tag_eq_hi;
-                end else begin : gen_tage_tag_cmp_generic
+                // 128 项 7-bit 标签模式对双 64 项 Bank 并行做 6-LUT 标签比较，省去 RAM 后置 Bank 多路复用级数
+                if (TAGE_SPLIT_64X2) begin : gen_tage_tag_cmp7_split64
+                    logic [TAGE_TAG_WIDTH-1:0] b0_tag;
+                    logic [1:0]                b0_ctr;
+                    logic [1:0]                b0_useful;
+                    logic                      b0_valid;
+                    logic [TAGE_TAG_WIDTH-1:0] b1_tag;
+                    logic [1:0]                b1_ctr;
+                    logic [1:0]                b1_useful;
+                    logic                      b1_valid;
+                    logic                      bank_sel;
+                    logic                      b0_eq_lo;
+                    logic                      b0_eq_mid;
+                    logic                      b0_eq_hi;
+                    logic                      b1_eq_lo;
+                    logic                      b1_eq_mid;
+                    logic                      b1_eq_hi;
+
+                    assign b0_tag    = tage_pred_entry_b0[pred_t][TAGE_TAG_LSB +: TAGE_TAG_WIDTH];
+                    assign b0_ctr    = tage_pred_entry_b0[pred_t][TAGE_CTR_LSB +: 2];
+                    assign b0_useful = tage_pred_entry_b0[pred_t][TAGE_USEFUL_LSB +: 2];
+                    assign b0_valid  = tage_pred_entry_b0[pred_t][TAGE_VALID_LSB];
+                    assign b1_tag    = tage_pred_entry_b1[pred_t][TAGE_TAG_LSB +: TAGE_TAG_WIDTH];
+                    assign b1_ctr    = tage_pred_entry_b1[pred_t][TAGE_CTR_LSB +: 2];
+                    assign b1_useful = tage_pred_entry_b1[pred_t][TAGE_USEFUL_LSB +: 2];
+                    assign b1_valid  = tage_pred_entry_b1[pred_t][TAGE_VALID_LSB];
+                    assign bank_sel  = tage_pred_bank_sel[pred_t];
+
+                    assign b0_eq_lo  = (b0_tag[2:0] == tage_tag[pred_t][2:0]);
+                    assign b0_eq_mid = (b0_tag[5:3] == tage_tag[pred_t][5:3]);
+                    assign b0_eq_hi  = !bank_sel && (b0_tag[6] == tage_tag[pred_t][6]) &&
+                                       b0_valid && tage_init_done;
+                    assign b1_eq_lo  = (b1_tag[2:0] == tage_tag[pred_t][2:0]);
+                    assign b1_eq_mid = (b1_tag[5:3] == tage_tag[pred_t][5:3]);
+                    assign b1_eq_hi  = bank_sel && (b1_tag[6] == tage_tag[pred_t][6]) &&
+                                       b1_valid && tage_init_done;
                     assign pred_hit_vec[pred_t] =
-                        tage_init_done && tage_pred_valid[pred_t] &&
-                        (tage_pred_tag[pred_t] == tage_tag[pred_t]);
+                        (b0_eq_lo && b0_eq_mid && b0_eq_hi) ||
+                        (b1_eq_lo && b1_eq_mid && b1_eq_hi);
+                    assign pred_ctr_taken_vec[pred_t] =
+                        bank_sel ? b1_ctr[1] : b0_ctr[1];
+                    assign pred_ctr_weak_vec[pred_t] =
+                        bank_sel ? (b1_ctr[1] ^ b1_ctr[0]) : (b0_ctr[1] ^ b0_ctr[0]);
+                    assign pred_useful_zero_vec[pred_t] =
+                        bank_sel ? (b1_useful == 2'b00) : (b0_useful == 2'b00);
+                end else begin : gen_tage_tag_cmp_standard
+                    // 将标签比较按 3-bit 分块映射为平衡 2 级 6-LUT 树，避免串行链式比较
+                    if (TAGE_TAG_WIDTH == 7) begin : gen_tage_tag_cmp7
+                        logic tag_eq_lo;
+                        logic tag_eq_mid;
+                        logic tag_eq_hi;
+                        assign tag_eq_lo  = (tage_pred_tag[pred_t][2:0] == tage_tag[pred_t][2:0]);
+                        assign tag_eq_mid = (tage_pred_tag[pred_t][5:3] == tage_tag[pred_t][5:3]);
+                        assign tag_eq_hi  = (tage_pred_tag[pred_t][6] == tage_tag[pred_t][6]) &&
+                                            tage_pred_valid[pred_t] && tage_init_done;
+                        assign pred_hit_vec[pred_t] = tag_eq_lo && tag_eq_mid && tag_eq_hi;
+                    end else begin : gen_tage_tag_cmp_generic
+                        assign pred_hit_vec[pred_t] =
+                            tage_init_done && tage_pred_valid[pred_t] &&
+                            (tage_pred_tag[pred_t] == tage_tag[pred_t]);
+                    end
+                    assign pred_ctr_taken_vec[pred_t] =
+                        tage_pred_ctr[pred_t][1];
+                    assign pred_ctr_weak_vec[pred_t] =
+                        tage_pred_ctr[pred_t][1] ^ tage_pred_ctr[pred_t][0];
+                    assign pred_useful_zero_vec[pred_t] =
+                        (tage_pred_useful[pred_t] == 2'b00);
                 end
-                assign pred_ctr_taken_vec[pred_t] =
-                    tage_pred_ctr[pred_t][1];
-                assign pred_ctr_weak_vec[pred_t] =
-                    tage_pred_ctr[pred_t][1] ^ tage_pred_ctr[pred_t][0];
-                assign pred_useful_zero_vec[pred_t] =
-                    (tage_pred_useful[pred_t] == 2'b00);
             end
 
             // SystemVerilog 会将较窄的 TAGE 向量零扩展为四位
@@ -873,20 +926,70 @@ module enhanced_bpu #(
                     tage_wr_update_index_match_q[table_t];
                 logic [TAGE_ENTRY_WIDTH-1:0] tage_pred_entry_mem;
                 logic [TAGE_ENTRY_WIDTH-1:0] tage_update_entry_mem;
-                gnrl_ram_2r1w_async #(
-                    .DATA_WIDTH (TAGE_ENTRY_WIDTH),
-                    .ADDR_WIDTH (TAGE_INDEX_WIDTH),
-                    .DEPTH      (TAGE_ENTRIES)
-                ) u_tage_ram (
-                    .clk            (clk),
-                    .write_enable_i (tage_ram_write_enable),
-                    .write_addr_i   (tage_ram_write_addr),
-                    .write_data_i   (tage_ram_write_entry),
-                    .read0_addr_i   (tage_ram_pred_addr),
-                    .read0_data_o   (tage_pred_entry_mem),
-                    .read1_addr_i   (tage_ram_update_addr),
-                    .read1_data_o   (tage_update_entry_mem)
-                );
+                if (TAGE_SPLIT_64X2) begin : gen_tage_ram_split64
+                    // 显式拆分为双 64 项异步读 RAM，消除 128 项分布式 RAM 读出端隐式 Bank 选择器与标签比较串行合并
+                    logic [TAGE_ENTRY_WIDTH-1:0] tage_pred_entry_mem_b0;
+                    logic [TAGE_ENTRY_WIDTH-1:0] tage_pred_entry_mem_b1;
+                    logic [TAGE_ENTRY_WIDTH-1:0] tage_update_entry_mem_b0;
+                    logic [TAGE_ENTRY_WIDTH-1:0] tage_update_entry_mem_b1;
+
+                    gnrl_ram_2r1w_async #(
+                        .DATA_WIDTH (TAGE_ENTRY_WIDTH),
+                        .ADDR_WIDTH (6),
+                        .DEPTH      (64)
+                    ) u_tage_ram_b0 (
+                        .clk            (clk),
+                        .write_enable_i (tage_ram_write_enable && !tage_ram_write_addr[6]),
+                        .write_addr_i   (tage_ram_write_addr[5:0]),
+                        .write_data_i   (tage_ram_write_entry),
+                        .read0_addr_i   (tage_ram_pred_addr[5:0]),
+                        .read0_data_o   (tage_pred_entry_mem_b0),
+                        .read1_addr_i   (tage_ram_update_addr[5:0]),
+                        .read1_data_o   (tage_update_entry_mem_b0)
+                    );
+
+                    gnrl_ram_2r1w_async #(
+                        .DATA_WIDTH (TAGE_ENTRY_WIDTH),
+                        .ADDR_WIDTH (6),
+                        .DEPTH      (64)
+                    ) u_tage_ram_b1 (
+                        .clk            (clk),
+                        .write_enable_i (tage_ram_write_enable && tage_ram_write_addr[6]),
+                        .write_addr_i   (tage_ram_write_addr[5:0]),
+                        .write_data_i   (tage_ram_write_entry),
+                        .read0_addr_i   (tage_ram_pred_addr[5:0]),
+                        .read0_data_o   (tage_pred_entry_mem_b1),
+                        .read1_addr_i   (tage_ram_update_addr[5:0]),
+                        .read1_data_o   (tage_update_entry_mem_b1)
+                    );
+
+                    assign tage_pred_entry_b0[table_t] = tage_pred_entry_mem_b0;
+                    assign tage_pred_entry_b1[table_t] = tage_pred_entry_mem_b1;
+                    assign tage_pred_bank_sel[table_t] = tage_ram_pred_addr[6];
+                    assign tage_pred_entry_mem = tage_ram_pred_addr[6] ?
+                        tage_pred_entry_mem_b1 : tage_pred_entry_mem_b0;
+                    assign tage_update_entry_mem = tage_ram_update_addr[6] ?
+                        tage_update_entry_mem_b1 : tage_update_entry_mem_b0;
+                end else begin : gen_tage_ram_single
+                    gnrl_ram_2r1w_async #(
+                        .DATA_WIDTH (TAGE_ENTRY_WIDTH),
+                        .ADDR_WIDTH (TAGE_INDEX_WIDTH),
+                        .DEPTH      (TAGE_ENTRIES)
+                    ) u_tage_ram (
+                        .clk            (clk),
+                        .write_enable_i (tage_ram_write_enable),
+                        .write_addr_i   (tage_ram_write_addr),
+                        .write_data_i   (tage_ram_write_entry),
+                        .read0_addr_i   (tage_ram_pred_addr),
+                        .read0_data_o   (tage_pred_entry_mem),
+                        .read1_addr_i   (tage_ram_update_addr),
+                        .read1_data_o   (tage_update_entry_mem)
+                    );
+
+                    assign tage_pred_entry_b0[table_t] = tage_pred_entry_mem;
+                    assign tage_pred_entry_b1[table_t] = tage_pred_entry_mem;
+                    assign tage_pred_bank_sel[table_t] = 1'b0;
+                end
 
                 // 预测读端直接使用 TAGE RAM 读出值，省去 7-bit 索引比较与前递选择器以缩短关键路径
                 assign tage_pred_entry[table_t] = tage_pred_entry_mem;
@@ -1523,9 +1626,15 @@ module enhanced_bpu #(
                     query_pc_non_branch_next = query_pc_q;
                 end
             end
-            assign query_pc_next_fast = query_pc_use_branch_dir ?
-                (branch_dir_pred ? btb_hit_target : query_pc_plus4) :
-                query_pc_non_branch_next;
+            // 预先展开 branch_dir_pred=0/1 两条候选次态，使晚到达的方向预测仅驱动末级单级 2:1 选择器
+            logic [`INST_ADDR_WIDTH-1:0] query_pc_next_if_t0;
+            logic [`INST_ADDR_WIDTH-1:0] query_pc_next_if_t1;
+            assign query_pc_next_if_t0 = query_pc_use_branch_dir ?
+                query_pc_plus4 : query_pc_non_branch_next;
+            assign query_pc_next_if_t1 = query_pc_use_branch_dir ?
+                btb_hit_target : query_pc_non_branch_next;
+            assign query_pc_next_fast = branch_dir_pred ?
+                query_pc_next_if_t1 : query_pc_next_if_t0;
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin

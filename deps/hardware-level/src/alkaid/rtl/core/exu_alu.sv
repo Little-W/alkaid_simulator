@@ -698,7 +698,8 @@ module exu_alu #(
     assign result_o                 = alu_res_raw;
     assign agu_forward_result_o     = agu_forward_res;
     assign agu_forward_valid_o      = alu_result_write_active && agu_forward_op;
-    assign bypass_valid_o           = alu_r_we && alu_completion_ticket_live;
+    // 将旁路唤醒有效位与 link_misaligned 解耦：非对齐异常由 alu_r_waddr 强制清零并在下一拍由 CLINT 冲刷保护架构状态
+    assign bypass_valid_o           = alu_r_we && arch_result_ticket_valid_i;
     assign agu_forward_arch_valid_o = agu_forward_valid_o && alu_completion_ticket_live;
     assign compare_eq_o             = compare_eq;
     assign compare_lt_signed_o      = compare_lt_signed;
@@ -751,12 +752,10 @@ module exu_alu_bitcount32 (
     assign lz_o = lz_v16[1] ? {2'b00, lz_p16[1]} :
                   lz_v16[0] ? {2'b01, lz_p16[0]} : 6'd32;
 
-    // 面向 6 输入 LUT 的 6-bit 分块 CPOP（5x6 + 2 -> 3x4-bit -> 6-bit）
+    // 面向 6 输入 LUT 的 4 级位列压缩树 CPOP（每级严格 <= 6 输入，消除窄加法器串行进位链）
+    // 第 1 级：5 组 6-bit 与 1 组 2-bit 并行置位计数
     logic [2:0] pop6 [0:4];
     logic [1:0] pop2;
-    logic [3:0] pop12_0;
-    logic [3:0] pop12_1;
-    logic [3:0] pop8_2;
 
     generate
         for (i = 0; i < 5; i = i + 1) begin : gen_pop6
@@ -769,10 +768,27 @@ module exu_alu_bitcount32 (
         end
     endgenerate
 
-    assign pop2    = {1'b0, cpop_data_i[30]} + {1'b0, cpop_data_i[31]};
-    assign pop12_0 = {1'b0, pop6[0]} + {1'b0, pop6[1]};
-    assign pop12_1 = {1'b0, pop6[2]} + {1'b0, pop6[3]};
-    assign pop8_2  = {1'b0, pop6[4]} + {2'b00, pop2};
-    assign cpop_o  = {2'b00, pop12_0} + {2'b00, pop12_1} + {2'b00, pop8_2};
+    assign pop2 = {cpop_data_i[30] & cpop_data_i[31], cpop_data_i[30] ^ cpop_data_i[31]};
+
+    // 第 2 级：按权值 2^0 / 2^1 / 2^2 做 6:3 与 5:3 位列压缩（单级 6-LUT / 5-LUT）
+    logic [2:0] col0;
+    logic [2:0] col1;
+    logic [2:0] col2;
+
+    assign col0 = {2'b00, pop6[0][0]} + {2'b00, pop6[1][0]} + {2'b00, pop6[2][0]} +
+                  {2'b00, pop6[3][0]} + {2'b00, pop6[4][0]} + {2'b00, pop2[0]};
+    assign col1 = {2'b00, pop6[0][1]} + {2'b00, pop6[1][1]} + {2'b00, pop6[2][1]} +
+                  {2'b00, pop6[3][1]} + {2'b00, pop6[4][1]} + {2'b00, pop2[1]};
+    assign col2 = {2'b00, pop6[0][2]} + {2'b00, pop6[1][2]} + {2'b00, pop6[2][2]} +
+                  {2'b00, pop6[3][2]} + {2'b00, pop6[4][2]};
+
+    // 第 3 级：5 输入合并 col0[2:1] + col1[2:0]（最大 3+6=9，单级 5-LUT）
+    logic [3:0] s01;
+    assign s01 = {2'b00, col0[2:1]} + {1'b0, col1};
+
+    // 第 4 级：6 输入合并 s01[3:1] + col2[2:0]（3-bit + 3-bit，单级 6-LUT）
+    logic [3:0] cpop_hi;
+    assign cpop_hi   = {1'b0, s01[3:1]} + {1'b0, col2};
+    assign cpop_o    = {cpop_hi, s01[0], col0[0]};
 
 endmodule

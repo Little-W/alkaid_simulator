@@ -359,44 +359,34 @@ module inst_reserve_stack #(
                 end
             end
 
+            // 读指针使能仅依赖 fifo_empty、push_req_i 与 fifo_stall_i，避免经 fifo_op 串入 push_do
+            logic rd_ptr_load_empty;
+            logic rd_ptr_adv;
+            assign rd_ptr_load_empty = fifo_empty && inst_valid_i && push_req_i;
+            assign rd_ptr_adv        = !fifo_empty && !fifo_stall_i;
+
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     wr_ptr <= 2'd0;
                     rd_ptr <= 2'd0;
                 end else begin
-                    unique case (fifo_op)
-                        2'b10: begin
-                            if (fifo_empty) begin
-                                rd_ptr <= wr_ptr;
-                            end
-                            wr_ptr <= ptr_inc3(wr_ptr);
-                        end
-                        2'b01: begin
-                            rd_ptr <= ptr_inc3(rd_ptr);
-                        end
-                        2'b11: begin
-                            wr_ptr <= ptr_inc3(wr_ptr);
-                            rd_ptr <= ptr_inc3(rd_ptr);
-                        end
-                        default: begin
-                        end
-                    endcase
+                    if (push_do) begin
+                        wr_ptr <= ptr_inc3(wr_ptr);
+                    end
+                    if (rd_ptr_load_empty) begin
+                        rd_ptr <= wr_ptr;
+                    end else if (rd_ptr_adv) begin
+                        rd_ptr <= ptr_inc3(rd_ptr);
+                    end
                 end
             end
 
             always_ff @(posedge clk) begin
-                unique case (fifo_op)
-                    2'b10: begin
-                        if (fifo_empty) begin
-                            inst_rd_ptr <= wr_ptr;
-                        end
-                    end
-                    2'b01, 2'b11: begin
-                        inst_rd_ptr <= ptr_inc3(inst_rd_ptr);
-                    end
-                    default: begin
-                    end
-                endcase
+                if (rd_ptr_load_empty) begin
+                    inst_rd_ptr <= wr_ptr;
+                end else if (rd_ptr_adv) begin
+                    inst_rd_ptr <= ptr_inc3(inst_rd_ptr);
+                end
             end
 
             always_ff @(posedge clk or negedge rst_n) begin

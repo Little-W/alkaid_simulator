@@ -142,27 +142,38 @@ module gnrl_ram_axi #(
         end
     endfunction
 
-    // 无乘法器的 AXI4 突发地址递推：WRAP 突发长度为 2/4/8/16（wrap_len = 2^k - 1），
-    // 利用对齐掩码 (wrap_len << size) | (bytes_per_beat - 1) 直接回绕，无需 start 寄存器与乘法器。
+    // 无乘法器的分段 AXI4 突发地址递推：
+    // wrap_len<=15 且 size<=3 时最大 WRAP 边界为 128B（低 7 位），故仅低 7 位参与步进加法与 WRAP 回绕，
+    // 高位与低 7 位并行预加 1 并按低位进位选择（FIXED/WRAP 高位保持不变），缩短 CARRY4 链并消除高位掩码 LUT。
     function automatic [C_S_AXI_ADDR_WIDTH-1:0] burst_next_addr(
         input [C_S_AXI_ADDR_WIDTH-1:0] current,
         input [3:0]                    wrap_len,
         input [1:0]                    size,
         input [1:0]                    burst
     );
-        reg [C_S_AXI_ADDR_WIDTH-1:0] bytes_per_beat;
-        reg [C_S_AXI_ADDR_WIDTH-1:0] wrap_mask;
-        reg [C_S_AXI_ADDR_WIDTH-1:0] candidate;
+        reg [3:0]                    low_step;
+        reg [7:0]                    low_sum;
+        reg [6:0]                    low_wrap_mask;
+        reg [6:0]                    low_next;
+        reg [C_S_AXI_ADDR_WIDTH-1:0] hi_cur;
+        reg [C_S_AXI_ADDR_WIDTH-1:0] hi_inc;
+        reg [C_S_AXI_ADDR_WIDTH-1:0] hi_next;
+        reg                          is_incr;
         begin
-            bytes_per_beat = {{(C_S_AXI_ADDR_WIDTH-1){1'b0}}, 1'b1} << size;
-            candidate      = current + bytes_per_beat;
-            wrap_mask      = ({{(C_S_AXI_ADDR_WIDTH-4){1'b0}}, wrap_len} << size) |
-                             (bytes_per_beat - {{(C_S_AXI_ADDR_WIDTH-1){1'b0}}, 1'b1});
+            low_step      = 4'd1 << size;
+            low_sum       = {1'b0, current[6:0]} + {4'd0, low_step};
+            low_wrap_mask = ({3'd0, wrap_len} << size) | ({3'd0, low_step} - 7'd1);
             case (burst)
-                2'b00:   burst_next_addr = current; // FIXED
-                2'b10:   burst_next_addr = (current & ~wrap_mask) | (candidate & wrap_mask); // WRAP
-                default: burst_next_addr = candidate; // INCR
+                2'b00:   low_next = current[6:0]; // FIXED
+                2'b10:   low_next = (current[6:0] & ~low_wrap_mask) | (low_sum[6:0] & low_wrap_mask); // WRAP
+                default: low_next = low_sum[6:0]; // INCR
             endcase
+
+            is_incr = (burst != 2'b00) && (burst != 2'b10);
+            hi_cur  = current >> 7;
+            hi_inc  = hi_cur + {{(C_S_AXI_ADDR_WIDTH-1){1'b0}}, 1'b1};
+            hi_next = (is_incr && low_sum[7]) ? hi_inc : hi_cur;
+            burst_next_addr = (hi_next << 7) | {{(C_S_AXI_ADDR_WIDTH-7){1'b0}}, low_next};
         end
     endfunction
 

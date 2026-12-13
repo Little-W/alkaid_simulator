@@ -148,15 +148,20 @@ module lsu_dtcm_router #(
     assign hit_dtcm_w = (S_AXI_AWADDR[ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
                          DTCM_BASE_PADDED[ADDR_WIDTH-1:`DTCM_ADDR_WIDTH]);
 
-    // 外部 AXI 在途跟踪寄存器
+    // 外部 AXI 在途跟踪寄存器（同步预寄存 1-bit 状态标志以压缩组合 LUT 级数，零额外周期）
     logic [2:0] axi_r_cnt_q;
     logic       axi_r_pending_q;       // 预寄存 (axi_r_cnt_q != 3'd0)
+    logic       axi_r_full_q;          // 预寄存 (axi_r_cnt_q == 3'd7)
     logic [2:0] axi_w_cnt_q;
+    logic       axi_w_pending_q;       // 预寄存 (axi_w_cnt_q != 3'd0)
+    logic       axi_w_full_q;          // 预寄存 (axi_w_cnt_q == 3'd7)
     logic [2:0] axi_w_need_data_cnt_q; // 已发 AW 尚未发完 WLAST 的 AXI 写事务数
+    logic       axi_w_need_data_q;     // 预寄存 (axi_w_need_data_cnt_q != 3'd0)
     logic       axi_w_ahead_q;         // 外部 AXI 写数据先于写地址完成标志
 
     // DTCM 读路径跟踪与 2 项移位队头 skid 队列
     logic [1:0]            dtcm_r_cnt_q;
+    logic                  dtcm_r_pending_q;      // 预寄存 (dtcm_r_cnt_q != 2'd0)
     logic [ID_WIDTH-1:0]   dtcm_rid_q;
     logic [1:0]            dtcm_skid_cnt_q;
     logic                  dtcm_skid_valid_q;     // 预寄存 (dtcm_skid_cnt_q != 2'd0)
@@ -170,34 +175,39 @@ module lsu_dtcm_router #(
     logic [`DTCM_ADDR_WIDTH-1:0] dtcm_aw_addr_q;
     logic [ID_WIDTH-1:0]         dtcm_aw_id_q;
     logic [1:0]                  dtcm_b_cnt_q;
+    logic                        dtcm_b_valid_q;  // 预寄存 (dtcm_b_cnt_q != 2'd0)
     logic [ID_WIDTH-1:0]         dtcm_bid0_q;
     logic [ID_WIDTH-1:0]         dtcm_bid1_q;
 
-    // 跨通路忙状态判定（纯寄存器组合）
+    // 跨通路忙状态判定（均由 1-bit 预寄存标志直接组合，单级 LUT3/LUT4 完成）
     logic axi_busy;
     logic dtcm_busy;
     logic dtcm_skid_has_data;
     logic dtcm_b_valid;
 
     assign dtcm_skid_has_data = dtcm_skid_valid_q;
-    assign dtcm_b_valid       = (dtcm_b_cnt_q != 2'd0);
-    assign axi_busy           = axi_r_pending_q || (axi_w_cnt_q != 3'd0) ||
-                                (axi_w_need_data_cnt_q != 3'd0) || axi_w_ahead_q;
-    assign dtcm_busy          = (dtcm_r_cnt_q != 2'd0) || dtcm_b_valid || dtcm_aw_pend_q;
+    assign dtcm_b_valid       = dtcm_b_valid_q;
+    assign axi_busy           = axi_r_pending_q || axi_w_pending_q ||
+                                axi_w_need_data_q || axi_w_ahead_q;
+    assign dtcm_busy          = dtcm_r_pending_q || dtcm_b_valid_q || dtcm_aw_pend_q;
 
-    // 各通路发射允许信号
-    //   - dtcm_r_can_issue / dtcm_w_can_issue：纯寄存器判定，完全不依赖 RREADY/BREADY 或对端地址
-    //   - axi_w_can_issue：仅用 1-bit S_AXI_ARVALID 防跨通路冲突，彻底将 AGU 的 S_AXI_ARADDR 隔离在写路径之外
-    //   - axi_r_can_issue：利用已寄存的 S_AXI_AWADDR（hit_dtcm_w）避让同拍 DTCM 写，确保全场景无死锁互斥
+    // 各通路发射允许信号（零额外周期）：
+    //   - axi_w_can_issue：纯寄存器判定（单级 LUT4），彻底移除对 S_AXI_ARVALID 的跨通道依赖，
+    //     避免将 exu_lsu 读路径 RAW 冲突链引入 M_AXI_AWVALID/WVALID 及外部写计数控制
+    //   - dtcm_r_can_issue：空闲态下若同拍存在外部 AXI 写（S_AXI_AWVALID && !hit_dtcm_w）则由 DTCM 读避让，
+    //     在保持通用 AXI 跨通路严格互斥且无死锁的同时不增加外部写路径深度
+    //   - axi_r_can_issue：空闲态下若同拍存在 DTCM 写（S_AXI_AWVALID && hit_dtcm_w）则由外部读避让
     logic dtcm_r_can_issue;
     logic dtcm_w_can_issue;
     logic axi_r_can_issue;
     logic axi_w_can_issue;
 
-    assign dtcm_r_can_issue = !axi_busy && !dtcm_r_cnt_q[1];
+    assign dtcm_r_can_issue = !axi_busy && !dtcm_r_cnt_q[1] &&
+                              (dtcm_busy || !S_AXI_AWVALID || hit_dtcm_w);
     assign dtcm_w_can_issue = !axi_busy && !dtcm_aw_pend_q && !dtcm_b_cnt_q[1];
-    assign axi_w_can_issue  = !dtcm_busy && (axi_w_cnt_q != 3'd7) && (axi_busy || !S_AXI_ARVALID);
-    assign axi_r_can_issue  = !dtcm_busy && (axi_r_cnt_q != 3'd7) &&
+    assign axi_w_can_issue  = !dtcm_r_pending_q && !dtcm_b_valid_q &&
+                              !dtcm_aw_pend_q && !axi_w_full_q;
+    assign axi_r_can_issue  = !dtcm_busy && !axi_r_full_q &&
                               (axi_busy || !S_AXI_AWVALID || !hit_dtcm_w);
 
     // ---------------- 读通路控制 ----------------
@@ -242,15 +252,13 @@ module lsu_dtcm_router #(
     assign dtcm_w_fire           = dtcm_we_comb && dtcm_gnt_i;
     assign dtcm_b_retire         = dtcm_b_valid && S_AXI_BREADY;
 
-    // 外部 AXI 写
-    assign axi_aw_valid_comb  = S_AXI_AWVALID && !hit_dtcm_w && axi_w_can_issue && !dtcm_aw_pend_q;
+    // 外部 AXI 写（axi_w_can_issue 已隐含 !dtcm_aw_pend_q，直接使用预寄存 1-bit 标志简化逻辑）
+    assign axi_aw_valid_comb  = S_AXI_AWVALID && !hit_dtcm_w && axi_w_can_issue;
     assign axi_aw_fire        = axi_aw_valid_comb && M_AXI_AWREADY;
-    assign axi_w_route_active = !axi_w_ahead_q &&
-                                ((axi_w_need_data_cnt_q != 3'd0) ||
-                                 (!dtcm_aw_pend_q && S_AXI_AWVALID && !hit_dtcm_w && axi_w_can_issue));
+    assign axi_w_route_active = !axi_w_ahead_q && (axi_w_need_data_q || axi_aw_valid_comb);
     assign axi_w_valid_comb   = S_AXI_WVALID && axi_w_route_active;
     assign axi_w_last_fire    = axi_w_valid_comb && M_AXI_WREADY && S_AXI_WLAST;
-    assign axi_b_fire         = !dtcm_b_valid && (axi_w_cnt_q != 3'd0) &&
+    assign axi_b_fire         = !dtcm_b_valid_q && axi_w_pending_q &&
                                 M_AXI_BVALID && S_AXI_BREADY;
 
     // ---------------- 组合输出驱动 ----------------
@@ -288,8 +296,7 @@ module lsu_dtcm_router #(
                             (S_AXI_AWVALID && hit_dtcm_w && dtcm_w_can_issue) ? dtcm_gnt_i :
                             axi_w_route_active ? M_AXI_WREADY : 1'b0;
 
-    assign s_bvalid_comb  = dtcm_b_valid ? 1'b1 :
-                            ((axi_w_cnt_q != 3'd0) ? M_AXI_BVALID : 1'b0);
+    assign s_bvalid_comb  = dtcm_b_valid_q || (axi_w_pending_q && M_AXI_BVALID);
     assign s_bid_comb     = dtcm_b_valid ? dtcm_bid0_q : M_AXI_BID;
     assign s_bresp_comb   = dtcm_b_valid ? 2'b00 : M_AXI_BRESP;
     assign m_bready_comb  = dtcm_b_valid ? 1'b0 : S_AXI_BREADY;
@@ -354,10 +361,15 @@ module lsu_dtcm_router #(
         if (!rst_n) begin
             axi_r_cnt_q           <= 3'd0;
             axi_r_pending_q       <= 1'b0;
+            axi_r_full_q          <= 1'b0;
             axi_w_cnt_q           <= 3'd0;
+            axi_w_pending_q       <= 1'b0;
+            axi_w_full_q          <= 1'b0;
             axi_w_need_data_cnt_q <= 3'd0;
+            axi_w_need_data_q     <= 1'b0;
             axi_w_ahead_q         <= 1'b0;
             dtcm_r_cnt_q          <= 2'd0;
+            dtcm_r_pending_q      <= 1'b0;
             dtcm_rid_q            <= {ID_WIDTH{1'b0}};
             dtcm_skid_cnt_q       <= 2'd0;
             dtcm_skid_valid_q     <= 1'b0;
@@ -369,30 +381,46 @@ module lsu_dtcm_router #(
             dtcm_aw_addr_q        <= {`DTCM_ADDR_WIDTH{1'b0}};
             dtcm_aw_id_q          <= {ID_WIDTH{1'b0}};
             dtcm_b_cnt_q          <= 2'd0;
+            dtcm_b_valid_q        <= 1'b0;
             dtcm_bid0_q           <= {ID_WIDTH{1'b0}};
             dtcm_bid1_q           <= {ID_WIDTH{1'b0}};
         end else begin
-            // 外部 AXI 读在途计数与 1-bit 非零标志
+            // 外部 AXI 读在途计数与 1-bit 非零/满标志
             case ({axi_ar_fire, axi_r_last_fire})
                 2'b10: begin
                     axi_r_cnt_q     <= axi_r_cnt_q + 3'd1;
                     axi_r_pending_q <= 1'b1;
+                    axi_r_full_q    <= (axi_r_cnt_q == 3'd6);
                 end
                 2'b01: begin
                     axi_r_cnt_q     <= axi_r_cnt_q - 3'd1;
                     axi_r_pending_q <= (axi_r_cnt_q != 3'd1);
+                    axi_r_full_q    <= 1'b0;
                 end
                 default: begin
                     axi_r_cnt_q     <= axi_r_cnt_q;
                     axi_r_pending_q <= axi_r_pending_q;
+                    axi_r_full_q    <= axi_r_full_q;
                 end
             endcase
 
-            // 外部 AXI 写在途计数
+            // 外部 AXI 写在途计数与 1-bit 非零/满标志
             case ({axi_aw_fire, axi_b_fire})
-                2'b10:   axi_w_cnt_q <= axi_w_cnt_q + 3'd1;
-                2'b01:   axi_w_cnt_q <= axi_w_cnt_q - 3'd1;
-                default: axi_w_cnt_q <= axi_w_cnt_q;
+                2'b10: begin
+                    axi_w_cnt_q     <= axi_w_cnt_q + 3'd1;
+                    axi_w_pending_q <= 1'b1;
+                    axi_w_full_q    <= (axi_w_cnt_q == 3'd6);
+                end
+                2'b01: begin
+                    axi_w_cnt_q     <= axi_w_cnt_q - 3'd1;
+                    axi_w_pending_q <= (axi_w_cnt_q != 3'd1);
+                    axi_w_full_q    <= 1'b0;
+                end
+                default: begin
+                    axi_w_cnt_q     <= axi_w_cnt_q;
+                    axi_w_pending_q <= axi_w_pending_q;
+                    axi_w_full_q    <= axi_w_full_q;
+                end
             endcase
 
             // 外部 AXI AW 与 WLAST 配对跟踪
@@ -401,20 +429,31 @@ module lsu_dtcm_router #(
                     axi_w_ahead_q <= 1'b0;
                 end else begin
                     axi_w_need_data_cnt_q <= axi_w_need_data_cnt_q + 3'd1;
+                    axi_w_need_data_q     <= 1'b1;
                 end
             end else if (!axi_aw_fire && axi_w_last_fire) begin
-                if (axi_w_need_data_cnt_q != 3'd0) begin
+                if (axi_w_need_data_q) begin
                     axi_w_need_data_cnt_q <= axi_w_need_data_cnt_q - 3'd1;
+                    axi_w_need_data_q     <= (axi_w_need_data_cnt_q != 3'd1);
                 end else begin
                     axi_w_ahead_q <= 1'b1;
                 end
             end
 
-            // DTCM 读在途计数与 ID 锁存
+            // DTCM 读在途计数与 1-bit 非零标志
             case ({dtcm_r_fire, dtcm_r_retire})
-                2'b10:   dtcm_r_cnt_q <= dtcm_r_cnt_q + 2'd1;
-                2'b01:   dtcm_r_cnt_q <= dtcm_r_cnt_q - 2'd1;
-                default: dtcm_r_cnt_q <= dtcm_r_cnt_q;
+                2'b10: begin
+                    dtcm_r_cnt_q     <= dtcm_r_cnt_q + 2'd1;
+                    dtcm_r_pending_q <= 1'b1;
+                end
+                2'b01: begin
+                    dtcm_r_cnt_q     <= dtcm_r_cnt_q - 2'd1;
+                    dtcm_r_pending_q <= (dtcm_r_cnt_q != 2'd1);
+                end
+                default: begin
+                    dtcm_r_cnt_q     <= dtcm_r_cnt_q;
+                    dtcm_r_pending_q <= dtcm_r_pending_q;
+                end
             endcase
 
             if (dtcm_r_fire) begin
@@ -476,24 +515,29 @@ module lsu_dtcm_router #(
             case (dtcm_b_cnt_q)
                 2'd0: begin
                     if (dtcm_w_fire) begin
-                        dtcm_b_cnt_q <= 2'd1;
-                        dtcm_bid0_q  <= dtcm_w_bid_in;
+                        dtcm_b_cnt_q   <= 2'd1;
+                        dtcm_b_valid_q <= 1'b1;
+                        dtcm_bid0_q    <= dtcm_w_bid_in;
                     end
                 end
                 2'd1: begin
                     if (dtcm_w_fire && dtcm_b_retire) begin
-                        dtcm_b_cnt_q <= 2'd1;
-                        dtcm_bid0_q  <= dtcm_w_bid_in;
+                        dtcm_b_cnt_q   <= 2'd1;
+                        dtcm_b_valid_q <= 1'b1;
+                        dtcm_bid0_q    <= dtcm_w_bid_in;
                     end else if (dtcm_w_fire && !dtcm_b_retire) begin
-                        dtcm_b_cnt_q <= 2'd2;
-                        dtcm_bid1_q  <= dtcm_w_bid_in;
+                        dtcm_b_cnt_q   <= 2'd2;
+                        dtcm_b_valid_q <= 1'b1;
+                        dtcm_bid1_q    <= dtcm_w_bid_in;
                     end else if (!dtcm_w_fire && dtcm_b_retire) begin
-                        dtcm_b_cnt_q <= 2'd0;
+                        dtcm_b_cnt_q   <= 2'd0;
+                        dtcm_b_valid_q <= 1'b0;
                     end
                 end
                 default: begin // 2'd2
                     if (dtcm_b_retire) begin
-                        dtcm_bid0_q <= dtcm_bid1_q;
+                        dtcm_bid0_q    <= dtcm_bid1_q;
+                        dtcm_b_valid_q <= 1'b1;
                         if (dtcm_w_fire) begin
                             dtcm_b_cnt_q <= 2'd2;
                             dtcm_bid1_q  <= dtcm_w_bid_in;

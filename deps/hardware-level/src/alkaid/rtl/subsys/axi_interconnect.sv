@@ -1098,34 +1098,50 @@ module axi_interconnect #(
     );
 
     // -------------------------------------------------------------------------
-    // 地址译码：M0（SRAM / BootROM / 未命中 DECERR）、M1（10 路从端）、M2（SRAM / DTCM）
+    // 地址窗口分组预译码：M0（SRAM / BootROM / DECERR）、M1（10 路从端）、M2（SRAM / DTCM）
     // -------------------------------------------------------------------------
-    wire is_m0_sram_r    = (m0_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:SRAM_ADDR_WIDTH_L] ==
-                            SRAM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:SRAM_ADDR_WIDTH_L]);
-    wire is_m0_bootrom_r = (m0_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:BOOTROM_ADDR_WIDTH_L] ==
-                            BOOTROM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:BOOTROM_ADDR_WIDTH_L]);
+    // 将 [31:0] 按 6-bit 分组平衡比较，使 12~20 位前缀比较稳定收敛至 2 级 LUT6；
+    // 当 C_AXI_ADDR_WIDTH > 32（RV64）时自动校验高 32 位前缀，保持 RV32/RV64 统一无告警。
+    function automatic logic addr_match_window(
+        input logic [C_AXI_ADDR_WIDTH-1:0] addr,
+        input logic [C_AXI_ADDR_WIDTH-1:0] base,
+        input int unsigned                 width
+    );
+        logic [C_AXI_ADDR_WIDTH-1:0] mask;
+        logic [C_AXI_ADDR_WIDTH-1:0] diff;
+        logic                        lo_match;
+        logic                        hi_match;
+        begin
+            mask     = ({C_AXI_ADDR_WIDTH{1'b1}} << width);
+            diff     = (addr ^ base) & mask;
+            lo_match = (diff[31:26] == 6'd0) &&
+                       (diff[25:20] == 6'd0) &&
+                       (diff[19:14] == 6'd0) &&
+                       (diff[13:8]  == 6'd0) &&
+                       (diff[7:0]   == 8'd0);
+            hi_match = (C_AXI_ADDR_WIDTH <= 32) ? 1'b1 :
+                       ((diff >> ((C_AXI_ADDR_WIDTH > 32) ? 32 : 0)) == '0);
+            addr_match_window = lo_match && hi_match;
+        end
+    endfunction
+
+    // M0（取指只读主端）读地址窗口译码
+    wire is_m0_sram_r    = addr_match_window(m0_fabric_axi_araddr, SRAM_BASE_ADDR_L,    SRAM_ADDR_WIDTH_L);
+    wire is_m0_bootrom_r = addr_match_window(m0_fabric_axi_araddr, BOOTROM_BASE_ADDR_L, BOOTROM_ADDR_WIDTH_L);
     wire is_m0_decerr_r  = !is_m0_sram_r && !is_m0_bootrom_r;
 
-    wire is_m1_sram_r    = (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:SRAM_ADDR_WIDTH_L] ==
-                            SRAM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:SRAM_ADDR_WIDTH_L]);
-    wire is_m1_bootrom_r = (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:BOOTROM_ADDR_WIDTH_L] ==
-                            BOOTROM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:BOOTROM_ADDR_WIDTH_L]);
-    wire is_m1_itcm_r    = (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:ITCM_ADDR_WIDTH_L] ==
-                            ITCM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:ITCM_ADDR_WIDTH_L]);
-    wire is_m1_dtcm_r    = (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:DTCM_ADDR_WIDTH_L] ==
-                            DTCM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DTCM_ADDR_WIDTH_L]);
+    // M1（数据与系统读写主端）读地址窗口译码
+    wire is_m1_sram_r    = addr_match_window(m1_fabric_axi_araddr, SRAM_BASE_ADDR_L,    SRAM_ADDR_WIDTH_L);
+    wire is_m1_bootrom_r = addr_match_window(m1_fabric_axi_araddr, BOOTROM_BASE_ADDR_L, BOOTROM_ADDR_WIDTH_L);
+    wire is_m1_itcm_r    = addr_match_window(m1_fabric_axi_araddr, ITCM_BASE_ADDR_L,    ITCM_ADDR_WIDTH_L);
+    wire is_m1_dtcm_r    = addr_match_window(m1_fabric_axi_araddr, DTCM_BASE_ADDR_L,    DTCM_ADDR_WIDTH_L);
     wire is_m1_dm_r      = ENABLE_DM_AXI && HAS_DM_L &&
-                           (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L] ==
-                            DM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L]);
-    wire is_m1_apb_r     = (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:APB_ADDR_WIDTH_L] ==
-                            APB_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:APB_ADDR_WIDTH_L]);
-    wire is_m1_clint_r   = (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:CLINT_ADDR_WIDTH_L] ==
-                            CLINT_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:CLINT_ADDR_WIDTH_L]);
-    wire is_m1_plic_r    = (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:PLIC_ADDR_WIDTH_L] ==
-                            PLIC_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:PLIC_ADDR_WIDTH_L]);
+                           addr_match_window(m1_fabric_axi_araddr, DM_BASE_ADDR_L,      DM_ADDR_WIDTH_L);
+    wire is_m1_apb_r     = addr_match_window(m1_fabric_axi_araddr, APB_BASE_ADDR_L,     APB_ADDR_WIDTH_L);
+    wire is_m1_clint_r   = addr_match_window(m1_fabric_axi_araddr, CLINT_BASE_ADDR_L,   CLINT_ADDR_WIDTH_L);
+    wire is_m1_plic_r    = addr_match_window(m1_fabric_axi_araddr, PLIC_BASE_ADDR_L,    PLIC_ADDR_WIDTH_L);
     wire is_m1_npu_r     = ENABLE_NPU_AXI &&
-                           (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:NPU_ADDR_WIDTH] ==
-                            NPU_BASE_ADDR[C_AXI_ADDR_WIDTH-1:NPU_ADDR_WIDTH]);
+                           addr_match_window(m1_fabric_axi_araddr, NPU_BASE_ADDR,       NPU_ADDR_WIDTH);
     wire is_m1_ddr_r     = ENABLE_DDR_SIM &&
                            (m1_fabric_axi_araddr >= DDR_SIM_BASE_ADDR) &&
                            ((m1_fabric_axi_araddr - DDR_SIM_BASE_ADDR) < DDR_SIM_SIZE_BYTES);
@@ -1133,26 +1149,18 @@ module axi_interconnect #(
                            !is_m1_dtcm_r && !is_m1_dm_r && !is_m1_apb_r &&
                            !is_m1_clint_r && !is_m1_plic_r && !is_m1_npu_r && !is_m1_ddr_r;
 
-    wire is_m1_sram_w    = (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:SRAM_ADDR_WIDTH_L] ==
-                            SRAM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:SRAM_ADDR_WIDTH_L]);
-    wire is_m1_bootrom_w = (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:BOOTROM_ADDR_WIDTH_L] ==
-                            BOOTROM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:BOOTROM_ADDR_WIDTH_L]);
-    wire is_m1_itcm_w    = (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:ITCM_ADDR_WIDTH_L] ==
-                            ITCM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:ITCM_ADDR_WIDTH_L]);
-    wire is_m1_dtcm_w    = (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:DTCM_ADDR_WIDTH_L] ==
-                            DTCM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DTCM_ADDR_WIDTH_L]);
+    // M1（数据与系统读写主端）写地址窗口译码
+    wire is_m1_sram_w    = addr_match_window(m1_fabric_axi_awaddr, SRAM_BASE_ADDR_L,    SRAM_ADDR_WIDTH_L);
+    wire is_m1_bootrom_w = addr_match_window(m1_fabric_axi_awaddr, BOOTROM_BASE_ADDR_L, BOOTROM_ADDR_WIDTH_L);
+    wire is_m1_itcm_w    = addr_match_window(m1_fabric_axi_awaddr, ITCM_BASE_ADDR_L,    ITCM_ADDR_WIDTH_L);
+    wire is_m1_dtcm_w    = addr_match_window(m1_fabric_axi_awaddr, DTCM_BASE_ADDR_L,    DTCM_ADDR_WIDTH_L);
     wire is_m1_dm_w      = ENABLE_DM_AXI && HAS_DM_L &&
-                           (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L] ==
-                            DM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DM_ADDR_WIDTH_L]);
-    wire is_m1_apb_w     = (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:APB_ADDR_WIDTH_L] ==
-                            APB_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:APB_ADDR_WIDTH_L]);
-    wire is_m1_clint_w   = (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:CLINT_ADDR_WIDTH_L] ==
-                            CLINT_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:CLINT_ADDR_WIDTH_L]);
-    wire is_m1_plic_w    = (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:PLIC_ADDR_WIDTH_L] ==
-                            PLIC_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:PLIC_ADDR_WIDTH_L]);
+                           addr_match_window(m1_fabric_axi_awaddr, DM_BASE_ADDR_L,      DM_ADDR_WIDTH_L);
+    wire is_m1_apb_w     = addr_match_window(m1_fabric_axi_awaddr, APB_BASE_ADDR_L,     APB_ADDR_WIDTH_L);
+    wire is_m1_clint_w   = addr_match_window(m1_fabric_axi_awaddr, CLINT_BASE_ADDR_L,   CLINT_ADDR_WIDTH_L);
+    wire is_m1_plic_w    = addr_match_window(m1_fabric_axi_awaddr, PLIC_BASE_ADDR_L,    PLIC_ADDR_WIDTH_L);
     wire is_m1_npu_w     = ENABLE_NPU_AXI &&
-                           (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:NPU_ADDR_WIDTH] ==
-                            NPU_BASE_ADDR[C_AXI_ADDR_WIDTH-1:NPU_ADDR_WIDTH]);
+                           addr_match_window(m1_fabric_axi_awaddr, NPU_BASE_ADDR,       NPU_ADDR_WIDTH);
     wire is_m1_ddr_w     = ENABLE_DDR_SIM &&
                            (m1_fabric_axi_awaddr >= DDR_SIM_BASE_ADDR) &&
                            ((m1_fabric_axi_awaddr - DDR_SIM_BASE_ADDR) < DDR_SIM_SIZE_BYTES);
@@ -1160,19 +1168,15 @@ module axi_interconnect #(
                            !is_m1_dtcm_w && !is_m1_dm_w && !is_m1_apb_w &&
                            !is_m1_clint_w && !is_m1_plic_w && !is_m1_npu_w && !is_m1_ddr_w;
 
-    // M2（NPU DMA）支持访问统一总线 SRAM 与 DTCM，通过显式归属令牌避免与 M0/M1 响应混叠
-    wire is_m2_sram_r = ENABLE_NPU_AXI &&
-                        (M2_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:SRAM_ADDR_WIDTH_L] ==
-                         SRAM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:SRAM_ADDR_WIDTH_L]);
-    wire is_m2_sram_w = ENABLE_NPU_AXI &&
-                        (M2_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:SRAM_ADDR_WIDTH_L] ==
-                         SRAM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:SRAM_ADDR_WIDTH_L]);
-    wire is_m2_dtcm_r = ENABLE_NPU_AXI &&
-                        (M2_AXI_ARADDR[C_AXI_ADDR_WIDTH-1:DTCM_ADDR_WIDTH_L] ==
-                         DTCM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DTCM_ADDR_WIDTH_L]);
-    wire is_m2_dtcm_w = ENABLE_NPU_AXI &&
-                        (M2_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:DTCM_ADDR_WIDTH_L] ==
-                         DTCM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DTCM_ADDR_WIDTH_L]);
+    // M2（NPU DMA 主端）读/写地址窗口译码（仅访问 SRAM 与 DTCM）
+    wire is_m2_sram_r    = ENABLE_NPU_AXI &&
+                           addr_match_window(M2_AXI_ARADDR, SRAM_BASE_ADDR_L, SRAM_ADDR_WIDTH_L);
+    wire is_m2_sram_w    = ENABLE_NPU_AXI &&
+                           addr_match_window(M2_AXI_AWADDR, SRAM_BASE_ADDR_L, SRAM_ADDR_WIDTH_L);
+    wire is_m2_dtcm_r    = ENABLE_NPU_AXI &&
+                           addr_match_window(M2_AXI_ARADDR, DTCM_BASE_ADDR_L, DTCM_ADDR_WIDTH_L);
+    wire is_m2_dtcm_w    = ENABLE_NPU_AXI &&
+                           addr_match_window(M2_AXI_AWADDR, DTCM_BASE_ADDR_L, DTCM_ADDR_WIDTH_L);
 
     // -------------------------------------------------------------------------
     // 请求、授权与选择信号声明
@@ -1622,10 +1626,13 @@ module axi_interconnect #(
         is_m1_dm_w, is_m1_dtcm_w, is_m1_itcm_w, is_m1_bootrom_w, is_m1_sram_w
     };
 
-    // 维护 M1 全局在途读/写/写响应计数与 1-bit 活跃寄存器（仅统计 10 路实体从端，DECERR 事务独立串行隔离）
-    wire m1_any_ar_trans = m1_fabric_axi_arvalid && m1_fabric_axi_arready && !is_m1_decerr_r;
+    // -------------------------------------------------------------------------
+    // M1 读/写活跃计数与从设备选择解耦（仅统计 10 路实体从端，DECERR 独立串行隔离）
+    // -------------------------------------------------------------------------
+    // AR/AW 发起脉冲直接由 10 路实体从端握手向量归约，彻底剥离 is_m1_decerr_r/w 与 11 路 READY 合路链
+    wire m1_any_ar_trans = |m1_ar_trans_target;
     wire m1_any_r_trans  = m1_fabric_axi_rvalid && m1_fabric_axi_rready && m1_fabric_axi_rlast && !m1_decerr_r_active_q;
-    wire m1_any_aw_trans = m1_fabric_axi_awvalid && m1_fabric_axi_awready && !is_m1_decerr_w;
+    wire m1_any_aw_trans = |m1_aw_trans_target;
     wire m1_any_w_trans  = m1_fabric_axi_wvalid && m1_fabric_axi_wready && m1_fabric_axi_wlast && !m1_decerr_w_active_q;
     wire m1_any_b_trans  = m1_fabric_axi_bvalid && m1_fabric_axi_bready && !m1_decerr_b_active_q;
 
@@ -1636,8 +1643,7 @@ module axi_interconnect #(
     logic       m1_w_any_active_q;
     logic       m1_wb_any_active_q;
 
-    wire [3:0] m1_r_total_cnt_nxt  = cnt_nxt(m1_r_total_cnt_q,  m1_any_ar_trans, m1_any_r_trans);
-    // 在途写数据计数更新：空闲同拍 AW+W 直通仅决定 bit[0]，避免 aw_trans->wready 串入 4-bit 加减器
+    // 在途写数据计数更新：空闲同拍 AW+W 直通仅决定 bit[0]，避免 aw_trans -> wready 串入 4-bit 加减器
     wire m1_wready_active =
         (m1_slave_sel_w[0] && sram_xbar_axi_WREADY)    ||
         (m1_slave_sel_w[1] && bootrom_xbar_axi_WREADY) ||
@@ -1650,23 +1656,22 @@ module axi_interconnect #(
         (m1_slave_sel_w[8] && om3_xbar_axi_WREADY)     ||
         (m1_slave_sel_w[9] && om4_xbar_axi_WREADY);
     wire m1_any_w_trans_active = m1_fabric_axi_wvalid && m1_wready_active && m1_fabric_axi_wlast;
+
+    wire [3:0] m1_r_total_cnt_nxt  = cnt_nxt(m1_r_total_cnt_q,  m1_any_ar_trans, m1_any_r_trans);
     wire [3:0] m1_w_total_cnt_nxt  = m1_w_any_active_q
-        ? cnt_nxt(m1_w_total_cnt_q, m1_any_aw_trans, m1_any_w_trans_active)
-        : {3'd0, (m1_any_aw_trans && !m1_any_w_trans)};
+                                   ? cnt_nxt(m1_w_total_cnt_q, m1_any_aw_trans, m1_any_w_trans_active)
+                                   : {3'd0, (m1_any_aw_trans && !m1_any_w_trans)};
     wire [3:0] m1_wb_total_cnt_nxt = cnt_nxt(m1_wb_total_cnt_q, m1_any_aw_trans, m1_any_b_trans);
 
-    wire m1_r_any_active_nxt =
-        (|m1_r_total_cnt_q[3:1]) ||
-        (m1_r_total_cnt_q[0] ? (m1_any_ar_trans || !m1_any_r_trans) :
-                               (m1_any_ar_trans && !m1_any_r_trans));
-    wire m1_w_any_active_nxt =
-        (|m1_w_total_cnt_q[3:1]) ||
-        (m1_w_total_cnt_q[0] ? (m1_any_aw_trans || !m1_any_w_trans) :
-                               (m1_any_aw_trans && !m1_any_w_trans));
-    wire m1_wb_any_active_nxt =
-        (|m1_wb_total_cnt_q[3:1]) ||
-        (m1_wb_total_cnt_q[0] ? (m1_any_aw_trans || !m1_any_b_trans) :
-                                (m1_any_aw_trans && !m1_any_b_trans));
+    wire m1_r_any_active_nxt  = (|m1_r_total_cnt_q[3:1]) ||
+                                (m1_r_total_cnt_q[0]  ? (m1_any_ar_trans || !m1_any_r_trans) :
+                                                        (m1_any_ar_trans && !m1_any_r_trans));
+    wire m1_w_any_active_nxt  = (|m1_w_total_cnt_q[3:1]) ||
+                                (m1_w_total_cnt_q[0]  ? (m1_any_aw_trans || !m1_any_w_trans) :
+                                                        (m1_any_aw_trans && !m1_any_w_trans));
+    wire m1_wb_any_active_nxt = (|m1_wb_total_cnt_q[3:1]) ||
+                                (m1_wb_total_cnt_q[0] ? (m1_any_aw_trans || !m1_any_b_trans) :
+                                                        (m1_any_aw_trans && !m1_any_b_trans));
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -1686,37 +1691,41 @@ module axi_interconnect #(
         end
     end
 
-    // 纯寄存器驱动的 10 路逐从端允许掩码（M1 DECERR 活跃期间暂停向实体从端派发新事务）
+    // 纯寄存器驱动的 10 路逐从端允许掩码（DECERR 活跃期间暂停向实体从端派发新事务）
     wire [9:0] m1_ar_allow_mask = m1_decerr_r_active_q ? 10'h000 :
                                   (m1_r_any_active_q   ? m1_slave_sel_r : 10'h3FF);
     wire [9:0] m1_aw_allow_mask = m1_decerr_wb_active  ? 10'h000 :
                                   (m1_wb_any_active_q  ? m1_slave_sel_b : 10'h3FF);
 
+    // 逐从端解耦 m1_select_r_q[9:2] 次态：
+    // - 空闲态（m1_r_any_active_q==0）：仅由本从端 m1_ar_trans_target[i] 置位，无需跨从端 10 路归约；
+    // - 活跃态（m1_r_any_active_q==1）：m1_ar_allow_mask 已锁定单从端 m1_slave_sel_r，仅本槽可维持或续发。
     logic [9:2] m1_select_r_q;
-    wire  [9:0] m1_slave_sel_r_nxt = (|m1_ar_trans_target) ? m1_ar_trans_target : m1_slave_sel_r;
+    wire  [9:0] m1_slave_sel_r_nxt     = (|m1_ar_trans_target) ? m1_ar_trans_target : m1_slave_sel_r;
+    wire        m1_r_stay_active_no_ar = (|m1_r_total_cnt_q[3:1]) || !m1_any_r_trans;
 
+    integer sel_r_i;
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m1_slave_sel_r <= 10'b00_0000_0001;
             m1_select_r_q  <= 8'h00;
         end else begin
             m1_slave_sel_r <= m1_slave_sel_r_nxt;
-            m1_select_r_q  <= m1_r_any_active_nxt ? m1_slave_sel_r_nxt[9:2] : 8'h00;
+            for (sel_r_i = 2; sel_r_i <= 9; sel_r_i = sel_r_i + 1) begin
+                m1_select_r_q[sel_r_i] <= m1_r_any_active_q
+                    ? (m1_slave_sel_r[sel_r_i] && (m1_r_stay_active_no_ar || m1_ar_trans_target[sel_r_i]))
+                    : (m1_ar_trans_target[sel_r_i] && !m1_any_r_trans);
+            end
         end
     end
 
-    always @(posedge clk or negedge rst_n) begin
+    // 写数据与写响应通道目标从端锁存（随 AW 握手切换，串行保证同拍仅命中单一从端）
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m1_slave_sel_b <= 10'b00_0000_0001;
-        end else if (|m1_aw_trans_target) begin
-            m1_slave_sel_b <= m1_aw_trans_target;
-        end
-    end
-
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
             m1_slave_sel_w <= 10'b00_0000_0001;
         end else if (|m1_aw_trans_target) begin
+            m1_slave_sel_b <= m1_aw_trans_target;
             m1_slave_sel_w <= m1_aw_trans_target;
         end
     end
@@ -1790,90 +1799,103 @@ module axi_interconnect #(
     localparam [1:0] OWNER_M1 = 2'd1;
     localparam [1:0] OWNER_M2 = 2'd2;
 
-    // 移位队头读归属 FIFO：队头恒为 index 0，消除 R 通道读指针 8:1 多路选择器
+    // -------------------------------------------------------------------------
+    // SRAM / BootROM 读归属移位队列与预寄存标志（队头恒为 index 0）
+    // -------------------------------------------------------------------------
+    // 队列存储与预寄存 1-bit 状态标志：将判空/深度比较前移至寄存器，避免串入 AR 关键路径
     logic [1:0]             sram_r_owner_mem [OWNER_FIFO_DEPTH-1:0];
     logic [OWNER_FIFO_AW:0] sram_r_owner_count;
-
-    wire sram_r_owner_empty = (sram_r_owner_count == '0);
-    wire sram_r_owner_full  = (sram_r_owner_count == OWNER_FIFO_FULL);
-    wire [1:0] sram_r_owner_head = sram_r_owner_mem[0];
-    wire sram_r_owner_push  = m1_sram_ar_trans || m0_sram_ar_trans || m2_sram_ar_trans;
-    wire [1:0] sram_r_owner_din = m1_sram_ar_trans ? OWNER_M1 :
-                                  m0_sram_ar_trans ? OWNER_M0 : OWNER_M2;
-    wire sram_r_owner_pop   = !sram_r_owner_empty &&
-                              sram_xbar_axi_RVALID && sram_xbar_axi_RREADY && sram_xbar_axi_RLAST;
+    logic                   sram_r_owner_empty_q;
+    logic                   sram_r_owner_cnt_eq1_q;
+    logic                   sram_r_owner_cnt_gt1_q;
+    logic                   sram_r_owner_is_m0_q;
+    logic                   sram_r_owner_is_m1_q;
+    logic                   sram_r_owner_is_m1_ctrl_q;
+    logic                   sram_r_owner_is_m2_q;
 
     logic                   bootrom_r_owner_mem [OWNER_FIFO_DEPTH-1:0];
     logic [OWNER_FIFO_AW:0] bootrom_r_owner_count;
+    logic                   bootrom_r_owner_empty_q;
+    logic                   bootrom_r_owner_cnt_eq1_q;
+    logic                   bootrom_r_owner_cnt_gt1_q;
+    logic                   bootrom_r_owner_is_m0_q;
+    logic                   bootrom_r_owner_is_m1_q;
 
-    wire bootrom_r_owner_empty = (bootrom_r_owner_count == '0);
-    wire bootrom_r_owner_full  = (bootrom_r_owner_count == OWNER_FIFO_FULL);
-    wire bootrom_r_owner_head  = bootrom_r_owner_mem[0];
-    wire bootrom_r_owner_push  = m1_bootrom_ar_trans || m0_bootrom_ar_trans;
-    wire bootrom_r_owner_din   = m1_bootrom_ar_trans ? 1'b1 : 1'b0;
-    wire bootrom_r_owner_pop   = !bootrom_r_owner_empty &&
-                                 bootrom_xbar_axi_RVALID && bootrom_xbar_axi_RREADY && bootrom_xbar_axi_RLAST;
+    // 队列入队/出队与深度次态
+    wire       sram_r_owner_empty    = sram_r_owner_empty_q;
+    wire       sram_r_owner_full     = (sram_r_owner_count == OWNER_FIFO_FULL);
+    wire [1:0] sram_r_owner_head     = sram_r_owner_mem[0];
+    wire       sram_r_owner_push     = m1_sram_ar_trans || m0_sram_ar_trans || m2_sram_ar_trans;
+    wire [1:0] sram_r_owner_din      = m1_sram_ar_trans ? OWNER_M1 :
+                                       m0_sram_ar_trans ? OWNER_M0 : OWNER_M2;
+    wire       sram_r_owner_pop      = !sram_r_owner_empty &&
+                                       sram_xbar_axi_RVALID && sram_xbar_axi_RREADY && sram_xbar_axi_RLAST;
 
-    // 预译码 1-bit 队头归属标志寄存器：消除 R 通道关键路径上的 4-bit 判空与队头比较 LUT
-    logic sram_r_owner_is_m0_q;
-    logic sram_r_owner_is_m1_q;
-    logic sram_r_owner_is_m1_ctrl_q;
-    logic sram_r_owner_is_m2_q;
-    logic bootrom_r_owner_is_m0_q;
-    logic bootrom_r_owner_is_m1_q;
+    wire       bootrom_r_owner_empty = bootrom_r_owner_empty_q;
+    wire       bootrom_r_owner_full  = (bootrom_r_owner_count == OWNER_FIFO_FULL);
+    wire       bootrom_r_owner_head  = bootrom_r_owner_mem[0];
+    wire       bootrom_r_owner_push  = m1_bootrom_ar_trans || m0_bootrom_ar_trans;
+    wire       bootrom_r_owner_din   = m1_bootrom_ar_trans ? 1'b1 : 1'b0;
+    wire       bootrom_r_owner_pop   = !bootrom_r_owner_empty &&
+                                       bootrom_xbar_axi_RVALID && bootrom_xbar_axi_RREADY && bootrom_xbar_axi_RLAST;
 
-    logic       sram_r_owner_nonempty_nxt;
-    logic [1:0] sram_r_owner_head_nxt;
-    logic       bootrom_r_owner_nonempty_nxt;
-    logic       bootrom_r_owner_head_nxt;
+    wire [OWNER_FIFO_AW:0] sram_r_owner_count_nxt =
+        (sram_r_owner_push && sram_r_owner_pop)   ? sram_r_owner_count :
+        (sram_r_owner_push && !sram_r_owner_full) ? (sram_r_owner_count + (OWNER_FIFO_AW+1)'(1)) :
+        sram_r_owner_pop                          ? (sram_r_owner_count - (OWNER_FIFO_AW+1)'(1)) :
+                                                    sram_r_owner_count;
 
-    always_comb begin
-        sram_r_owner_nonempty_nxt = !sram_r_owner_empty;
-        sram_r_owner_head_nxt     = sram_r_owner_mem[0];
-        if (sram_r_owner_push && sram_r_owner_pop) begin
-            sram_r_owner_nonempty_nxt = 1'b1;
-            sram_r_owner_head_nxt     = (sram_r_owner_count == (OWNER_FIFO_AW+1)'(1))
-                                      ? sram_r_owner_din : sram_r_owner_mem[1];
-        end else if (sram_r_owner_push && !sram_r_owner_full) begin
-            sram_r_owner_nonempty_nxt = 1'b1;
-            sram_r_owner_head_nxt     = sram_r_owner_empty ? sram_r_owner_din : sram_r_owner_mem[0];
-        end else if (sram_r_owner_pop) begin
-            sram_r_owner_nonempty_nxt = (sram_r_owner_count > (OWNER_FIFO_AW+1)'(1));
-            sram_r_owner_head_nxt     = sram_r_owner_mem[1];
-        end
+    wire [OWNER_FIFO_AW:0] bootrom_r_owner_count_nxt =
+        (bootrom_r_owner_push && bootrom_r_owner_pop)   ? bootrom_r_owner_count :
+        (bootrom_r_owner_push && !bootrom_r_owner_full) ? (bootrom_r_owner_count + (OWNER_FIFO_AW+1)'(1)) :
+        bootrom_r_owner_pop                             ? (bootrom_r_owner_count - (OWNER_FIFO_AW+1)'(1)) :
+                                                          bootrom_r_owner_count;
 
-        bootrom_r_owner_nonempty_nxt = !bootrom_r_owner_empty;
-        bootrom_r_owner_head_nxt     = bootrom_r_owner_mem[0];
-        if (bootrom_r_owner_push && bootrom_r_owner_pop) begin
-            bootrom_r_owner_nonempty_nxt = 1'b1;
-            bootrom_r_owner_head_nxt     = (bootrom_r_owner_count == (OWNER_FIFO_AW+1)'(1))
-                                         ? bootrom_r_owner_din : bootrom_r_owner_mem[1];
-        end else if (bootrom_r_owner_push && !bootrom_r_owner_full) begin
-            bootrom_r_owner_nonempty_nxt = 1'b1;
-            bootrom_r_owner_head_nxt     = bootrom_r_owner_empty ? bootrom_r_owner_din : bootrom_r_owner_mem[0];
-        end else if (bootrom_r_owner_pop) begin
-            bootrom_r_owner_nonempty_nxt = (bootrom_r_owner_count > (OWNER_FIFO_AW+1)'(1));
-            bootrom_r_owner_head_nxt     = bootrom_r_owner_mem[1];
-        end
-    end
+    // 队头直选控制与保持值均不依赖本拍 AR 握手，使 *_ar_trans 到 *_owner_is_*_q 仅余 1 级 2:1 LUT
+    wire sram_r_head_takes_din    = sram_r_owner_empty_q || (sram_r_owner_cnt_eq1_q && sram_r_owner_pop);
+    wire sram_r_head_hold_m0      = sram_r_owner_pop
+                                  ? (sram_r_owner_cnt_gt1_q && (sram_r_owner_mem[1] == OWNER_M0))
+                                  : sram_r_owner_is_m0_q;
+    wire sram_r_head_hold_m1      = sram_r_owner_pop
+                                  ? (sram_r_owner_cnt_gt1_q && (sram_r_owner_mem[1] == OWNER_M1))
+                                  : sram_r_owner_is_m1_q;
+    wire sram_r_head_hold_m2      = sram_r_owner_pop
+                                  ? (sram_r_owner_cnt_gt1_q && (sram_r_owner_mem[1] == OWNER_M2))
+                                  : sram_r_owner_is_m2_q;
+
+    wire bootrom_r_head_takes_din = bootrom_r_owner_empty_q || (bootrom_r_owner_cnt_eq1_q && bootrom_r_owner_pop);
+    wire bootrom_r_head_hold_m0   = bootrom_r_owner_pop
+                                  ? (bootrom_r_owner_cnt_gt1_q && (bootrom_r_owner_mem[1] == 1'b0))
+                                  : bootrom_r_owner_is_m0_q;
+    wire bootrom_r_head_hold_m1   = bootrom_r_owner_pop
+                                  ? (bootrom_r_owner_cnt_gt1_q && (bootrom_r_owner_mem[1] == 1'b1))
+                                  : bootrom_r_owner_is_m1_q;
 
     integer owner_i;
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             sram_r_owner_count        <= '0;
-            bootrom_r_owner_count     <= '0;
+            sram_r_owner_empty_q      <= 1'b1;
+            sram_r_owner_cnt_eq1_q    <= 1'b0;
+            sram_r_owner_cnt_gt1_q    <= 1'b0;
             sram_r_owner_is_m0_q      <= 1'b0;
             sram_r_owner_is_m1_q      <= 1'b0;
             sram_r_owner_is_m1_ctrl_q <= 1'b0;
             sram_r_owner_is_m2_q      <= 1'b0;
+
+            bootrom_r_owner_count     <= '0;
+            bootrom_r_owner_empty_q   <= 1'b1;
+            bootrom_r_owner_cnt_eq1_q <= 1'b0;
+            bootrom_r_owner_cnt_gt1_q <= 1'b0;
             bootrom_r_owner_is_m0_q   <= 1'b0;
             bootrom_r_owner_is_m1_q   <= 1'b0;
+
             for (owner_i = 0; owner_i < OWNER_FIFO_DEPTH; owner_i = owner_i + 1) begin
                 sram_r_owner_mem[owner_i]    <= OWNER_M0;
                 bootrom_r_owner_mem[owner_i] <= 1'b0;
             end
         end else begin
-            // SRAM 移位队头读归属 FIFO 更新
+            // 1) SRAM 读归属移位队列与深度标志更新
             if (sram_r_owner_push && sram_r_owner_pop) begin
                 for (owner_i = 0; owner_i < OWNER_FIFO_DEPTH - 1; owner_i = owner_i + 1) begin
                     if (sram_r_owner_count == (OWNER_FIFO_AW+1)'(owner_i + 1)) begin
@@ -1887,15 +1909,17 @@ module axi_interconnect #(
                 end
             end else if (sram_r_owner_push && !sram_r_owner_full) begin
                 sram_r_owner_mem[sram_r_owner_count[OWNER_FIFO_AW-1:0]] <= sram_r_owner_din;
-                sram_r_owner_count <= sram_r_owner_count + 1'b1;
             end else if (sram_r_owner_pop) begin
                 for (owner_i = 0; owner_i < OWNER_FIFO_DEPTH - 1; owner_i = owner_i + 1) begin
                     sram_r_owner_mem[owner_i] <= sram_r_owner_mem[owner_i + 1];
                 end
-                sram_r_owner_count <= sram_r_owner_count - 1'b1;
             end
+            sram_r_owner_count        <= sram_r_owner_count_nxt;
+            sram_r_owner_empty_q      <= (sram_r_owner_count_nxt == '0);
+            sram_r_owner_cnt_eq1_q    <= (sram_r_owner_count_nxt == (OWNER_FIFO_AW+1)'(1));
+            sram_r_owner_cnt_gt1_q    <= (sram_r_owner_count_nxt >  (OWNER_FIFO_AW+1)'(1));
 
-            // BootROM 移位队头读归属 FIFO 更新
+            // 2) BootROM 读归属移位队列与深度标志更新
             if (bootrom_r_owner_push && bootrom_r_owner_pop) begin
                 for (owner_i = 0; owner_i < OWNER_FIFO_DEPTH - 1; owner_i = owner_i + 1) begin
                     if (bootrom_r_owner_count == (OWNER_FIFO_AW+1)'(owner_i + 1)) begin
@@ -1909,20 +1933,23 @@ module axi_interconnect #(
                 end
             end else if (bootrom_r_owner_push && !bootrom_r_owner_full) begin
                 bootrom_r_owner_mem[bootrom_r_owner_count[OWNER_FIFO_AW-1:0]] <= bootrom_r_owner_din;
-                bootrom_r_owner_count <= bootrom_r_owner_count + 1'b1;
             end else if (bootrom_r_owner_pop) begin
                 for (owner_i = 0; owner_i < OWNER_FIFO_DEPTH - 1; owner_i = owner_i + 1) begin
                     bootrom_r_owner_mem[owner_i] <= bootrom_r_owner_mem[owner_i + 1];
                 end
-                bootrom_r_owner_count <= bootrom_r_owner_count - 1'b1;
             end
+            bootrom_r_owner_count     <= bootrom_r_owner_count_nxt;
+            bootrom_r_owner_empty_q   <= (bootrom_r_owner_count_nxt == '0);
+            bootrom_r_owner_cnt_eq1_q <= (bootrom_r_owner_count_nxt == (OWNER_FIFO_AW+1)'(1));
+            bootrom_r_owner_cnt_gt1_q <= (bootrom_r_owner_count_nxt >  (OWNER_FIFO_AW+1)'(1));
 
-            sram_r_owner_is_m0_q      <= sram_r_owner_nonempty_nxt && (sram_r_owner_head_nxt == OWNER_M0);
-            sram_r_owner_is_m1_q      <= sram_r_owner_nonempty_nxt && (sram_r_owner_head_nxt == OWNER_M1);
-            sram_r_owner_is_m1_ctrl_q <= sram_r_owner_nonempty_nxt && (sram_r_owner_head_nxt == OWNER_M1);
-            sram_r_owner_is_m2_q      <= sram_r_owner_nonempty_nxt && (sram_r_owner_head_nxt == OWNER_M2);
-            bootrom_r_owner_is_m0_q   <= bootrom_r_owner_nonempty_nxt && (bootrom_r_owner_head_nxt == 1'b0);
-            bootrom_r_owner_is_m1_q   <= bootrom_r_owner_nonempty_nxt && (bootrom_r_owner_head_nxt == 1'b1);
+            // 3) 预寄存 1-bit 队头归属标志更新（R 通道直接消费）
+            sram_r_owner_is_m0_q      <= sram_r_head_takes_din    ? m0_sram_ar_trans    : sram_r_head_hold_m0;
+            sram_r_owner_is_m1_q      <= sram_r_head_takes_din    ? m1_sram_ar_trans    : sram_r_head_hold_m1;
+            sram_r_owner_is_m1_ctrl_q <= sram_r_head_takes_din    ? m1_sram_ar_trans    : sram_r_head_hold_m1;
+            sram_r_owner_is_m2_q      <= sram_r_head_takes_din    ? m2_sram_ar_trans    : sram_r_head_hold_m2;
+            bootrom_r_owner_is_m0_q   <= bootrom_r_head_takes_din ? m0_bootrom_ar_trans : bootrom_r_head_hold_m0;
+            bootrom_r_owner_is_m1_q   <= bootrom_r_head_takes_din ? m1_bootrom_ar_trans : bootrom_r_head_hold_m1;
         end
     end
 
