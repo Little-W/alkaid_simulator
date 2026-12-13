@@ -40,7 +40,7 @@ INCLUDE_DIRS := $(shell find $(RT_THREAD_ROOT) -type d -exec bash -c 'ls "$$0"/*
 INCLUDES += $(addprefix -I, $(INCLUDE_DIRS))
 
 LINKER_SCRIPT := $(BSP_DIR)/link.lds
-DEFAULT_RISCV_TUNE ?= $(if $(filter 64,$(XLEN)),,alkaid)
+DEFAULT_RISCV_TUNE ?=
 RISCV_SYSROOT ?= $(shell $(CC) -print-sysroot)
 RISCV_TUNE_CFLAG := $(if $(strip $(DEFAULT_RISCV_TUNE)),-mtune=$(DEFAULT_RISCV_TUNE),)
 

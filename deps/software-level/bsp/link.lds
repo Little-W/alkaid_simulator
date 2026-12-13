@@ -1,28 +1,28 @@
 OUTPUT_ARCH( "riscv" )
 ENTRY(_start)
 
-
 MEMORY
 {
-  itcm (rwx) : ORIGIN = 0x80000000, LENGTH = 128K
-  dtcm (rwx) : ORIGIN = 0x80100000, LENGTH = 64K
+  itcm (rxai!w) : ORIGIN = 0x08000000, LENGTH = 32K
+  dtcm (wxa!ri) : ORIGIN = 0x09000000, LENGTH = 16K
+  sram (rwx)    : ORIGIN = 0x80000000, LENGTH = 256K
 }
-
 
 SECTIONS
 {
-   __stack_size = DEFINED(__stack_size) ? __stack_size : 16K;
+  __stack_size = DEFINED(__stack_size) ? __stack_size : 4K;
 
-  .init           :
+  .init :
   {
     KEEP (*(SORT_NONE(.init)))
-  } >itcm AT>itcm 
+  } >itcm AT>itcm
 
-  .text           :
+  .text :
   {
+    *(.itcm.text .itcm.text.*)
     *(.text.unlikely .text.unlikely.*)
     *(.text.startup .text.startup.*)
-    *(.text .text.*)
+    *(EXCLUDE_FILE(*xprintf*.o) .text EXCLUDE_FILE(*xprintf*.o) .text.*)
     *(.gnu.linkonce.t.*)
 
     /* section information for utest */
@@ -54,7 +54,13 @@ SECTIONS
     __rtmsymtab_start = .;
     KEEP(*(RTMSymTab))
     __rtmsymtab_end = .;
+  } >itcm AT>itcm
 
+  .itcm.rodata :
+  {
+    . = ALIGN(8);
+    *(.itcm.rodata .itcm.rodata.*)
+    . = ALIGN(8);
   } >itcm AT>itcm
 
   . = ALIGN(8);
@@ -63,64 +69,59 @@ SECTIONS
   PROVIDE (_etext = .);
   PROVIDE (etext = .);
 
-  .preinit_array  :
+  .preinit_array :
   {
     PROVIDE_HIDDEN (__preinit_array_start = .);
     KEEP (*(.preinit_array))
     PROVIDE_HIDDEN (__preinit_array_end = .);
-  } >itcm AT>itcm 
+  } >itcm AT>itcm
 
-  .init_array     :
+  .init_array :
   {
     PROVIDE_HIDDEN (__init_array_start = .);
     KEEP (*(SORT_BY_INIT_PRIORITY(.init_array.*) SORT_BY_INIT_PRIORITY(.ctors.*)))
     KEEP (*(.init_array EXCLUDE_FILE (*crtbegin.o *crtbegin?.o *crtend.o *crtend?.o ) .ctors))
     PROVIDE_HIDDEN (__init_array_end = .);
-  } >itcm AT>itcm 
+  } >itcm AT>itcm
 
-  .fini_array     :
+  .fini_array :
   {
     PROVIDE_HIDDEN (__fini_array_start = .);
     KEEP (*(SORT_BY_INIT_PRIORITY(.fini_array.*) SORT_BY_INIT_PRIORITY(.dtors.*)))
     KEEP (*(.fini_array EXCLUDE_FILE (*crtbegin.o *crtbegin?.o *crtend.o *crtend?.o ) .dtors))
     PROVIDE_HIDDEN (__fini_array_end = .);
-  } >itcm AT>itcm 
+  } >itcm AT>itcm
 
-  .ctors          :
+  .ctors :
   {
     KEEP (*crtbegin.o(.ctors))
     KEEP (*crtbegin?.o(.ctors))
     KEEP (*(EXCLUDE_FILE (*crtend.o *crtend?.o ) .ctors))
     KEEP (*(SORT(.ctors.*)))
     KEEP (*(.ctors))
-  } >itcm AT>itcm 
+  } >itcm AT>itcm
 
-  .dtors          :
+  .dtors :
   {
     KEEP (*crtbegin.o(.dtors))
     KEEP (*crtbegin?.o(.dtors))
     KEEP (*(EXCLUDE_FILE (*crtend.o *crtend?.o ) .dtors))
     KEEP (*(SORT(.dtors.*)))
     KEEP (*(.dtors))
-  } >itcm AT>itcm 
-
-  .lalign         :
-  {
-    . = ALIGN(8);
-    PROVIDE( _data_lma = . );
   } >itcm AT>itcm
 
-  .dalign         :
+  .dalign :
   {
     . = ALIGN(8);
     PROVIDE( _data = . );
-  } >dtcm
+  } >dtcm AT>dtcm
 
-  .data          :
+  .data :
   {
     *(.rdata)
     *(.rodata .rodata.*)
     *(.gnu.linkonce.r.*)
+    *(.dtcm.data .dtcm.data.*)
     *(.data .data.*)
     *(.gnu.linkonce.d.*)
     . = ALIGN(8);
@@ -133,27 +134,79 @@ SECTIONS
     *(.srodata.cst4)
     *(.srodata.cst2)
     *(.srodata .srodata.*)
-  } >dtcm
+    . = ALIGN(8);
+  } >dtcm AT>dtcm
 
-  . = ALIGN(8);
+  PROVIDE( _data_lma = LOADADDR(.data) );
   PROVIDE( _edata = . );
   PROVIDE( edata = . );
 
   PROVIDE( _fbss = . );
   PROVIDE( __bss_start = . );
-  .bss            :
+  .bss (NOLOAD) :
   {
+    *(.dtcm.bss .dtcm.bss.*)
     *(.sbss*)
     *(.gnu.linkonce.sb.*)
     *(.bss .bss.*)
     *(.gnu.linkonce.b.*)
     *(COMMON)
     . = ALIGN(8);
-  } >dtcm AT>dtcm
+  } >dtcm
 
   . = ALIGN(8);
   PROVIDE( _end = . );
   PROVIDE( end = . );
+
+  .stack (NOLOAD) :
+  {
+    . = ALIGN(16);
+    PROVIDE( __stack_bottom = . );
+    . = . + __stack_size;
+    PROVIDE( _sp = ORIGIN(dtcm) + LENGTH(dtcm) );
+    __stack_top = _sp;
+    PROVIDE( __rt_rvstack = _sp );
+  } >dtcm
+
+  /* ---- On-Chip Main SRAM (0x80000000, 256KB) ---- */
+  .sram.text :
+  {
+    . = ALIGN(8);
+    *(.sram.text .sram.text.*)
+    *xprintf*.o(.text .text.*)
+    . = ALIGN(8);
+  } >sram AT>sram
+
+  .sram.rodata :
+  {
+    . = ALIGN(8);
+    *(.sram.rodata .sram.rodata.*)
+    . = ALIGN(8);
+  } >sram AT>sram
+
+  .tohost (NOLOAD) :
+  {
+    . = ALIGN(64);
+    KEEP(*(.tohost .tohost.*))
+    KEEP(*(.fromhost .fromhost.*))
+    . = ALIGN(64);
+  } >sram
+
+  .sram.data :
+  {
+    . = ALIGN(8);
+    *(.sram.data .sram.data.*)
+    . = ALIGN(8);
+  } >sram AT>sram
+
+  .sram.bss (NOLOAD) :
+  {
+    . = ALIGN(8);
+    PROVIDE( __sram_bss_start = . );
+    *(.sram.bss .sram.bss.*)
+    . = ALIGN(8);
+    PROVIDE( _sram_bss_end = . );
+  } >sram
 
   .heap (NOLOAD) :
   {
@@ -161,16 +214,5 @@ SECTIONS
     PROVIDE( _heap_start = . );
     . = . + 16K;
     PROVIDE( _heap_end = . );
-  } >dtcm
-
-  .stack (NOLOAD) :
-  {
-    . = ALIGN(16);
-    PROVIDE( __stack_bottom = . );
-    . = . + __stack_size;
-    PROVIDE( _sp = . );
-    __stack_top = .;
-    PROVIDE( __rt_rvstack = . );
-  } >dtcm AT>dtcm
-
+  } >sram
 }

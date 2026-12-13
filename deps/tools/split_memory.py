@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-内存分割脚本 - 将.verilog或.hex文件分割为itcm和dtcm两部分
-用法: python3 split_memory.py <verilog_file|hex_file>
+内存分割脚本 - 将 .verilog 或 .hex 文件分割为 itcm、dtcm 和 sram 三部分
+用法: python3 split_memory.py <verilog_file|hex_file> [--force]
 """
 
 import sys
@@ -10,22 +10,26 @@ import re
 from pathlib import Path
 from typing import Dict, Tuple, Optional
 
-# 定义内存区域配置
+# 定义内存区域配置 (Phase 1+ 统一地址映射: ITCM 32KB, DTCM 16KB, SRAM 256KB)
 MEMORY_REGIONS = {
     'itcm': {
-        'start': 0x80000000,
-        'size': 256 * 1024,  # 256KB
+        'start': 0x08000000,
+        'size': 32 * 1024,    # 32KB
     },
     'dtcm': {
-        'start': 0x80100000,
-        'size': 256 * 1024,  # 256KB
-    }
+        'start': 0x09000000,
+        'size': 16 * 1024,    # 16KB
+    },
+    'sram': {
+        'start': 0x80000000,
+        'size': 256 * 1024,   # 256KB
+    },
 }
 
 
 class HexParser:
     """Intel HEX 解析器"""
-    
+
     @staticmethod
     def parse_hex_line(line: str) -> Optional[Tuple[int, bytes]]:
         line = line.strip()
@@ -37,11 +41,11 @@ class HexParser:
             record_type = int(line[7:9], 16)
             if record_type != 0x00:
                 return None
-            data_bytes = bytes.fromhex(line[9:9+byte_count*2])
+            data_bytes = bytes.fromhex(line[9:9 + byte_count * 2])
             return (address, data_bytes)
         except (ValueError, IndexError):
             return None
-    
+
     @staticmethod
     def read_hex_file(filepath: Path) -> Dict[int, int]:
         memory = {}
@@ -60,9 +64,9 @@ class HexParser:
                         continue
                     if record_type == 0x00:
                         full_address = extended_address + address
-                        data_hex = line[9:9+byte_count*2]
+                        data_hex = line[9:9 + byte_count * 2]
                         for i in range(byte_count):
-                            byte_val = int(data_hex[i*2:i*2+2], 16)
+                            byte_val = int(data_hex[i * 2:i * 2 + 2], 16)
                             memory[full_address + i] = byte_val
                     elif record_type == 0x01:
                         break
@@ -171,19 +175,17 @@ class MemorySplitter:
         for region_name, config in self.memory_regions.items():
             print(f"{region_name.upper()} range: 0x{config['start']:08x} - 0x{config['end']:08x}")
         memory = HexParser.read_hex_file(self.input_file)
-        if not memory:
-            print("Warning: No data found in hex file")
-            return
-        print(f"Loaded {len(memory)} bytes from hex file")
         verilog_handlers = {}
         for region_name, region in self.regions.items():
             verilog_handlers[region_name] = open(region['verilog_file'], 'w')
         try:
-            sorted_addresses = sorted(memory.keys())
-            for addr in sorted_addresses:
-                byte_val = memory[addr]
-                byte_hex = f"{byte_val:02x}"
-                self.process_byte(addr, byte_hex, verilog_handlers)
+            if not memory:
+                print("Warning: No data found in hex file")
+            else:
+                print(f"Loaded {len(memory)} bytes from hex file")
+                for addr in sorted(memory.keys()):
+                    byte_hex = f"{memory[addr]:02x}"
+                    self.process_byte(addr, byte_hex, verilog_handlers)
         finally:
             for handler in verilog_handlers.values():
                 handler.close()
@@ -232,7 +234,7 @@ class MemorySplitter:
 
 def main():
     import argparse
-    parser = argparse.ArgumentParser(description="内存分割脚本 - 将.verilog或.hex文件分割为itcm和dtcm两部分")
+    parser = argparse.ArgumentParser(description="内存分割脚本 - 将.verilog或.hex文件分割为itcm、dtcm和sram三部分")
     parser.add_argument("input_file", help="输入的.verilog或.hex文件路径")
     parser.add_argument("--force", action="store_true", help="覆盖已存在的输出文件")
     args = parser.parse_args()
