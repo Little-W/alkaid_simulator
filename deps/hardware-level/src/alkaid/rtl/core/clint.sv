@@ -37,96 +37,96 @@
 module clint #(
     parameter int PIPELINE_STAGES = 5   // 流水线级数（3/4/5）
 ) (
-    input  logic                                clk,
-    input  logic                                rst_n,
+    input  wire                                clk,
+    input  wire                                rst_n,
 
     // 来自 IDU 的指令与系统操作信息
-    input  logic [`INST_ADDR_WIDTH-1:0]         inst_addr_i,
-    input  logic [ `REG_DATA_WIDTH-1:0]         inst_data_i,        // 非法指令编码内容
-    input  logic                                inst_valid_i,       // 指令有效标志
-    input  logic                                inst_len_2_i,       // 压缩指令（2 字节）标志
+    input  wire [`INST_ADDR_WIDTH-1:0]         inst_addr_i,
+    input  wire [ `REG_DATA_WIDTH-1:0]         inst_data_i,        // 非法指令编码内容
+    input  wire                                inst_valid_i,       // 指令有效标志
+    input  wire                                inst_len_2_i,       // 压缩指令（2 字节）标志
 
     // 来自 EXU 的跳转与原子忙状态
-    input  logic                                jump_flag_i,
-    input  logic [`INST_ADDR_WIDTH-1:0]         jump_addr_i,
-    input  logic                                atom_opt_busy_i,    // 记分牌/原子操作忙标志
+    input  wire                                jump_flag_i,
+    input  wire [`INST_ADDR_WIDTH-1:0]         jump_addr_i,
+    input  wire                                atom_opt_busy_i,    // 记分牌/原子操作忙标志
 
     // 同步异常与系统指令请求
-    input  logic                                sys_op_ecall_i,
-    input  logic                                sys_op_ebreak_i,
-    input  logic                                sys_op_mret_i,
-    input  logic                                illegal_inst_i,
-    input  logic                                misaligned_load_i,
-    input  logic                                misaligned_store_i,
-    input  logic                                misaligned_fetch_i,
+    input  wire                                sys_op_ecall_i,
+    input  wire                                sys_op_ebreak_i,
+    input  wire                                sys_op_mret_i,
+    input  wire                                illegal_inst_i,
+    input  wire                                misaligned_load_i,
+    input  wire                                misaligned_store_i,
+    input  wire                                misaligned_fetch_i,
 
     // 外部中断输入（来自 PLIC）
-    input  logic                                ext_int_req_i,
+    input  wire                                ext_int_req_i,
 
     // 来自控制单元的停顿标志
-    input  logic [   `CU_BUS_WIDTH-1:0]         stall_flag_i,
+    input  wire [   `CU_BUS_WIDTH-1:0]         stall_flag_i,
 
     // 来自 CSR 的机器态关键寄存器
-    input  logic [ `REG_DATA_WIDTH-1:0]         data_i,
-    input  logic [ `REG_DATA_WIDTH-1:0]         csr_mtvec,
-    input  logic [ `REG_DATA_WIDTH-1:0]         csr_mepc,
-    input  logic [ `REG_DATA_WIDTH-1:0]         csr_mstatus,
-    input  logic [ `REG_DATA_WIDTH-1:0]         csr_mie,
+    input  wire [ `REG_DATA_WIDTH-1:0]         data_i,
+    input  wire [ `REG_DATA_WIDTH-1:0]         csr_mtvec,
+    input  wire [ `REG_DATA_WIDTH-1:0]         csr_mepc,
+    input  wire [ `REG_DATA_WIDTH-1:0]         csr_mstatus,
+    input  wire [ `REG_DATA_WIDTH-1:0]         csr_mie,
 
     // EXU 停顿标志
-    input  logic                                exu_stall_i,
+    input  wire                                exu_stall_i,
 
     // 输出到 CSR 的写入接口
-    output logic                                we_o,
-    output logic [ `BUS_ADDR_WIDTH-1:0]         waddr_o,
-    output logic [ `BUS_ADDR_WIDTH-1:0]         raddr_o,
-    output logic [ `REG_DATA_WIDTH-1:0]         data_o,
+    output wire                                we_o,
+    output wire [ `BUS_ADDR_WIDTH-1:0]         waddr_o,
+    output wire [ `BUS_ADDR_WIDTH-1:0]         raddr_o,
+    output wire [ `REG_DATA_WIDTH-1:0]         data_o,
 
     // 输出到 EXU/IFU 的中断跳转与断言信号
-    output logic [`INST_ADDR_WIDTH-1:0]         int_addr_o,
-    output logic                                int_jump_o,
-    output logic                                int_assert_o,
+    output wire [`INST_ADDR_WIDTH-1:0]         int_addr_o,
+    output wire                                int_jump_o,
+    output wire                                int_assert_o,
 
     // clint_swi 的 AXI4-Full 从接口
-    input  logic                                S_AXI_ACLK,
-    input  logic                                S_AXI_ARESETN,
-    input  logic [   `BUS_ID_WIDTH-1:0]         S_AXI_AWID,
-    input  logic [  `CLINT_AXI_ADDR_WIDTH-1:0]  S_AXI_AWADDR,
-    input  logic [7:0]                          S_AXI_AWLEN,
-    input  logic [2:0]                          S_AXI_AWSIZE,
-    input  logic [1:0]                          S_AXI_AWBURST,
-    input  logic                                S_AXI_AWLOCK,
-    input  logic [3:0]                          S_AXI_AWCACHE,
-    input  logic [2:0]                          S_AXI_AWPROT,
-    input  logic [3:0]                          S_AXI_AWQOS,
-    input  logic                                S_AXI_AWVALID,
-    output logic                                S_AXI_AWREADY,
-    input  logic [  `CLINT_AXI_DATA_WIDTH-1:0]  S_AXI_WDATA,
-    input  logic [(`CLINT_AXI_DATA_WIDTH/8)-1:0] S_AXI_WSTRB,
-    input  logic                                S_AXI_WLAST,
-    input  logic                                S_AXI_WVALID,
-    output logic                                S_AXI_WREADY,
-    output logic [   `BUS_ID_WIDTH-1:0]         S_AXI_BID,
-    output logic [1:0]                          S_AXI_BRESP,
-    output logic                                S_AXI_BVALID,
-    input  logic                                S_AXI_BREADY,
-    input  logic [   `BUS_ID_WIDTH-1:0]         S_AXI_ARID,
-    input  logic [  `CLINT_AXI_ADDR_WIDTH-1:0]  S_AXI_ARADDR,
-    input  logic [7:0]                          S_AXI_ARLEN,
-    input  logic [2:0]                          S_AXI_ARSIZE,
-    input  logic [1:0]                          S_AXI_ARBURST,
-    input  logic                                S_AXI_ARLOCK,
-    input  logic [3:0]                          S_AXI_ARCACHE,
-    input  logic [2:0]                          S_AXI_ARPROT,
-    input  logic [3:0]                          S_AXI_ARQOS,
-    input  logic                                S_AXI_ARVALID,
-    output logic                                S_AXI_ARREADY,
-    output logic [   `BUS_ID_WIDTH-1:0]         S_AXI_RID,
-    output logic [  `CLINT_AXI_DATA_WIDTH-1:0]  S_AXI_RDATA,
-    output logic [1:0]                          S_AXI_RRESP,
-    output logic                                S_AXI_RLAST,
-    output logic                                S_AXI_RVALID,
-    input  logic                                S_AXI_RREADY
+    input  wire                                S_AXI_ACLK,
+    input  wire                                S_AXI_ARESETN,
+    input  wire [   `BUS_ID_WIDTH-1:0]         S_AXI_AWID,
+    input  wire [  `CLINT_AXI_ADDR_WIDTH-1:0]  S_AXI_AWADDR,
+    input  wire [7:0]                          S_AXI_AWLEN,
+    input  wire [2:0]                          S_AXI_AWSIZE,
+    input  wire [1:0]                          S_AXI_AWBURST,
+    input  wire                                S_AXI_AWLOCK,
+    input  wire [3:0]                          S_AXI_AWCACHE,
+    input  wire [2:0]                          S_AXI_AWPROT,
+    input  wire [3:0]                          S_AXI_AWQOS,
+    input  wire                                S_AXI_AWVALID,
+    output wire                                S_AXI_AWREADY,
+    input  wire [  `CLINT_AXI_DATA_WIDTH-1:0]  S_AXI_WDATA,
+    input  wire [(`CLINT_AXI_DATA_WIDTH/8)-1:0] S_AXI_WSTRB,
+    input  wire                                S_AXI_WLAST,
+    input  wire                                S_AXI_WVALID,
+    output wire                                S_AXI_WREADY,
+    output wire [   `BUS_ID_WIDTH-1:0]         S_AXI_BID,
+    output wire [1:0]                          S_AXI_BRESP,
+    output wire                                S_AXI_BVALID,
+    input  wire                                S_AXI_BREADY,
+    input  wire [   `BUS_ID_WIDTH-1:0]         S_AXI_ARID,
+    input  wire [  `CLINT_AXI_ADDR_WIDTH-1:0]  S_AXI_ARADDR,
+    input  wire [7:0]                          S_AXI_ARLEN,
+    input  wire [2:0]                          S_AXI_ARSIZE,
+    input  wire [1:0]                          S_AXI_ARBURST,
+    input  wire                                S_AXI_ARLOCK,
+    input  wire [3:0]                          S_AXI_ARCACHE,
+    input  wire [2:0]                          S_AXI_ARPROT,
+    input  wire [3:0]                          S_AXI_ARQOS,
+    input  wire                                S_AXI_ARVALID,
+    output wire                                S_AXI_ARREADY,
+    output wire [   `BUS_ID_WIDTH-1:0]         S_AXI_RID,
+    output wire [  `CLINT_AXI_DATA_WIDTH-1:0]  S_AXI_RDATA,
+    output wire [1:0]                          S_AXI_RRESP,
+    output wire                                S_AXI_RLAST,
+    output wire                                S_AXI_RVALID,
+    input  wire                                S_AXI_RREADY
 );
 
     // ------------------------------------------------------------------------
@@ -227,7 +227,7 @@ module clint #(
 
     assign other_exception_req    = sys_op_ecall_i || sys_op_ebreak_i || illegal_inst_i ||
                                     misaligned_load_i || misaligned_store_i;
-    assign int_env_valid          = (atom_opt_busy_i == 1'b0);
+    assign int_env_valid          = !atom_opt_busy_i;
     assign int_req                = (ext_irq_en | timer_irq_en | soft_irq_en) & global_int_en;
     assign misaligned_fetch_valid = misaligned_fetch_i && !exu_stall_i;
     assign other_exception_valid  = other_exception_req && !exu_stall_i && inst_valid_i;
@@ -249,7 +249,9 @@ module clint #(
     assign pending_any_q    = trap_pending_q || mret_pending_q;
     assign clint_state_idle = (int_state == S_INT_IDLE);
     assign clint_idle       = clint_state_idle && !pending_any_q;
-    assign pending_release  = int_assert_q && int_env_valid;
+    // 异常/中断/MRET 进入待处理态后，恢复 PC 与异常原因已锁存且 int_assert_o 已屏蔽后续发射，
+    // pending_release 仅需等待在途原子/写缓冲排空，彻底与 jump_flag_i 解耦。
+    assign pending_release  = int_assert_q && !atom_opt_busy_i;
     assign int_assert_o     = int_assert_q;
 
     // ------------------------------------------------------------------------
@@ -363,97 +365,108 @@ module clint #(
     // ------------------------------------------------------------------------
     // 4. CSR 写端口输出（写地址仅寄存 12 位有效宽度，读地址恒为 0 省去 32 FF）
     // ------------------------------------------------------------------------
-    logic [11:0] waddr_r;
+    logic                       we_q;
+    logic [11:0]                waddr_r;
+    logic [`REG_DATA_WIDTH-1:0] data_q;
+
+    assign we_o    = we_q;
     assign waddr_o = {{(`BUS_ADDR_WIDTH-12){1'b0}}, waddr_r};
     assign raddr_o = `ZeroWord;
+    assign data_o  = data_q;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            we_o    <= `WriteDisable;
+            we_q    <= `WriteDisable;
             waddr_r <= 12'd0;
-            data_o  <= `ZeroWord;
+            data_q  <= `ZeroWord;
         end else begin
             case (int_state)
                 S_INT_MEPC: begin
-                    we_o    <= `WriteEnable;
+                    we_q    <= `WriteEnable;
                     waddr_r <= `CSR_MEPC;
-                    data_o  <= saved_pc;
+                    data_q  <= saved_pc;
                 end
                 S_INT_MSTATUS: begin
-                    we_o    <= `WriteEnable;
+                    we_q    <= `WriteEnable;
                     waddr_r <= `CSR_MSTATUS;
-                    data_o  <= {csr_mstatus[`REG_DATA_WIDTH-1:8], csr_mstatus[3], csr_mstatus[6:4], 1'b0, csr_mstatus[2:0]};
+                    data_q  <= {csr_mstatus[`REG_DATA_WIDTH-1:8], csr_mstatus[3], csr_mstatus[6:4], 1'b0, csr_mstatus[2:0]};
                 end
                 S_INT_MTVAL: begin
-                    we_o    <= `WriteEnable;
+                    we_q    <= `WriteEnable;
                     waddr_r <= `CSR_MTVAL;
-                    data_o  <= mtval_reg;
+                    data_q  <= mtval_reg;
                 end
                 S_INT_MCAUSE: begin
-                    we_o    <= `WriteEnable;
+                    we_q    <= `WriteEnable;
                     waddr_r <= `CSR_MCAUSE;
-                    data_o  <= cause;
+                    data_q  <= cause;
                 end
                 S_INT_MSTATUS_MRET: begin
-                    we_o    <= `WriteEnable;
+                    we_q    <= `WriteEnable;
                     waddr_r <= `CSR_MSTATUS;
-                    data_o  <= {csr_mstatus[`REG_DATA_WIDTH-1:8], 1'b1, csr_mstatus[6:4], csr_mstatus[7], csr_mstatus[2:0]};
+                    data_q  <= {csr_mstatus[`REG_DATA_WIDTH-1:8], 1'b1, csr_mstatus[6:4], csr_mstatus[7], csr_mstatus[2:0]};
                 end
                 default: begin
-                    we_o <= `WriteDisable;
+                    we_q <= `WriteDisable;
                 end
             endcase
         end
     end
 
     // ------------------------------------------------------------------------
-    // 5. 异常/中断跳转脉冲与目标地址输出
+    // 5. 异常/中断跳转脉冲与目标地址输出（按流水级数 generate 分离并提取公共向量计算）
     // ------------------------------------------------------------------------
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            int_jump_o <= `INT_DEASSERT;
-            int_addr_o <= `ZeroWord;
-        end else begin
-            if ((PIPELINE_STAGES >= 4) && pending_release) begin
-                if (trap_pending_q) begin
-                    int_jump_o <= 1'b0;
-                    if (int_req && csr_mtvec[0]) begin
-                        int_addr_o <= {csr_mtvec[`INST_ADDR_WIDTH-1:2], 2'b00} +
-                                      {{(`INST_ADDR_WIDTH-6){1'b0}}, cause[3:0], 2'b00};
-                    end else begin
-                        int_addr_o <= csr_mtvec;
-                    end
+    logic [`INST_ADDR_WIDTH-1:0] trap_vector_addr;
+    logic [`INST_ADDR_WIDTH-1:0] release_target_addr;
+    logic [`INST_ADDR_WIDTH-1:0] int_addr_q;
+    logic                        int_jump_q;
+
+    assign trap_vector_addr =
+        (int_req && csr_mtvec[0]) ?
+            ({csr_mtvec[`INST_ADDR_WIDTH-1:2], 2'b00} +
+             {{(`INST_ADDR_WIDTH-6){1'b0}}, cause[3:0], 2'b00}) :
+            csr_mtvec;
+    assign release_target_addr =
+        trap_pending_q ? trap_vector_addr : csr_mepc;
+
+    assign int_addr_o = int_addr_q;
+    assign int_jump_o = int_jump_q;
+
+    generate
+        if (PIPELINE_STAGES >= 4) begin : gen_int_jump_deep_pipe
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    int_jump_q <= `INT_DEASSERT;
+                    int_addr_q <= `ZeroWord;
+                end else if (pending_release) begin
+                    int_jump_q <= 1'b0;
+                    int_addr_q <= release_target_addr;
+                end else if ((int_state == S_INT_MCAUSE) ||
+                             (int_state == S_INT_MSTATUS_MRET)) begin
+                    int_jump_q <= 1'b1;
                 end else begin
-                    int_jump_o <= 1'b0;
-                    int_addr_o <= csr_mepc;
-                end
-            end else if ((PIPELINE_STAGES >= 4) &&
-                         ((int_state == S_INT_MCAUSE) || (int_state == S_INT_MSTATUS_MRET))) begin
-                int_jump_o <= 1'b1;
-            end else if (clint_idle) begin
-                int_jump_o <= 1'b0;
-                int_addr_o <= `ZeroWord;
-            end else if (pending_release) begin
-                if (trap_pending_q) begin
-                    int_jump_o <= (PIPELINE_STAGES == 3);
-                    if (int_req && csr_mtvec[0]) begin
-                        int_addr_o <= {csr_mtvec[`INST_ADDR_WIDTH-1:2], 2'b00} +
-                                      {{(`INST_ADDR_WIDTH-6){1'b0}}, cause[3:0], 2'b00};
-                    end else begin
-                        int_addr_o <= csr_mtvec;
+                    int_jump_q <= `INT_DEASSERT;
+                    // 四级和五级在状态机完成前保留已经保存的目标地址
+                    if (int_state == S_INT_IDLE) begin
+                        int_addr_q <= `ZeroWord;
                     end
-                end else begin
-                    int_jump_o <= (PIPELINE_STAGES == 3);
-                    int_addr_o <= csr_mepc;
                 end
-            end else begin
-                int_jump_o <= `INT_DEASSERT;
-                if ((PIPELINE_STAGES == 3) || (int_state == S_INT_IDLE)) begin
-                    int_addr_o <= `ZeroWord;
+            end
+        end else begin : gen_int_jump_stage3
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    int_jump_q <= `INT_DEASSERT;
+                    int_addr_q <= `ZeroWord;
+                end else if (pending_release) begin
+                    int_jump_q <= 1'b1;
+                    int_addr_q <= release_target_addr;
+                end else begin
+                    int_jump_q <= `INT_DEASSERT;
+                    int_addr_q <= `ZeroWord;
                 end
             end
         end
-    end
+    endgenerate
 
     // ------------------------------------------------------------------------
     // 6. 定时器与软件中断 AXI4-Full 从端实例化

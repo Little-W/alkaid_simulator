@@ -28,7 +28,8 @@
 // 模块名称：exu_bru（分支与跳转执行单元）
 // 功能说明：根据分支比较结果、JALR 目标计算和前端预测字段，生成取指地址修正、
 //           冲刷信号、非对齐取指异常以及传统/增强 BPU 训练更新信号。
-//           优化：非增强 BPU 模式下消除冗余 jump_addr_o+4 加法器，采用 2-bit 目标选择器。
+//           优化：3:2 CSA 免进位 JALR 比较、并行 jalr_target_next_pc、
+//                 折叠 bjp_next_next_pc、以及 cond_branch_taken 末级 2:1 选择。
 // ============================================================================
 module exu_bru #(
     parameter bit ENABLE_C            = 1'b0, // 是否启用 RVC 16 位压缩指令
@@ -37,76 +38,78 @@ module exu_bru #(
     parameter int BPU_GHR_BITS        = 2,    // 增强 BPU 全局历史寄存器位宽
     parameter int PIPELINE_STAGES     = 5     // 流水线级数（保留位置参数顺序）
 ) (
-    input  logic                        rst_n,                   // 低有效复位（供仿真断言使用）
+    input  wire                        rst_n,                   // 低有效复位（供仿真断言使用）
 
     // 译码分支/跳转控制输入
-    input  logic                        req_bjp_i,               // 分支/跳转指令请求有效
-    input  logic                        bjp_op_jal_i,            // JAL 指令标志
-    input  logic                        bjp_op_beq_i,            // BEQ 指令标志
-    input  logic                        bjp_op_bne_i,            // BNE 指令标志
-    input  logic                        bjp_op_blt_i,            // BLT 指令标志
-    input  logic                        bjp_op_bltu_i,           // BLTU 指令标志
-    input  logic                        bjp_op_bge_i,            // BGE 指令标志
-    input  logic                        bjp_op_bgeu_i,           // BGEU 指令标志
-    input  logic                        bjp_op_jalr_i,           // JALR 指令标志
+    input  wire                        req_bjp_i,               // 分支/跳转指令请求有效
+    input  wire                        bjp_op_jal_i,            // JAL 指令标志
+    input  wire                        bjp_op_beq_i,            // BEQ 指令标志
+    input  wire                        bjp_op_bne_i,            // BNE 指令标志
+    input  wire                        bjp_op_blt_i,            // BLT 指令标志
+    input  wire                        bjp_op_bltu_i,           // BLTU 指令标志
+    input  wire                        bjp_op_bge_i,            // BGE 指令标志
+    input  wire                        bjp_op_bgeu_i,           // BGEU 指令标志
+    input  wire                        bjp_op_jalr_i,           // JALR 指令标志
 
     // 前端分支预测信息输入
-    input  logic                        pred_taken_i,            // 前端预测是否跳转
-    input  logic                        is_pred_branch_i,        // 传统 BPU 条件分支预测命中
-    input  logic                        is_pred_jalr_i,          // 传统 BPU JALR 预测命中
-    input  logic [`INST_ADDR_WIDTH-1:0] pred_target_i,           // 前端预测目标地址
-    input  logic [BPU_GHR_BITS-1:0]     pred_ghr_i,              // 前端预测时的 GHR 快照
+    input  wire                        pred_taken_i,            // 前端预测是否跳转
+    input  wire                        is_pred_branch_i,        // 传统 BPU 条件分支预测命中
+    input  wire                        is_pred_jalr_i,          // 传统 BPU JALR 预测命中
+    input  wire [`INST_ADDR_WIDTH-1:0] pred_target_i,           // 前端预测目标地址
+    input  wire [BPU_GHR_BITS-1:0]     pred_ghr_i,              // 前端预测时的 GHR 快照
 
     // 地址、指令与操作数输入
-    input  logic [`INST_ADDR_WIDTH-1:0] bjp_adder_result_i,      // PC + imm 预计算目标地址
-    input  logic [`INST_DATA_WIDTH-1:0] inst_i,                  // 当前指令编码（供增强 BPU 识别 CALL/RET）
-    input  logic                        inst_len_2_i,            // 压缩指令 2 字节长度标志
-    input  logic [ `REG_DATA_WIDTH-1:0] dec_imm_i,               // 译码立即数
-    input  logic [`INST_ADDR_WIDTH-1:0] bp_update_pc_i,          // 当前指令 PC
-    input  logic [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,            // rs1 寄存器读数据
-    input  logic                        bjp_pass_op1_i,          // rs1 旁路使能
-    input  logic [ `REG_DATA_WIDTH-1:0] bjp_bypass_data_op1_i,   // rs1 旁路数据
-    input  logic                        cond_branch_taken_i,     // 条件分支比较结果（是否跳转）
-    input  logic                        sys_op_fence_i,          // FENCE.I/FENCE 刷新指令标志
-    input  logic                        int_assert_i,            // 中断/异常屏蔽信号
+    input  wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_i,      // PC + imm 预计算目标地址
+    input  wire [`INST_DATA_WIDTH-1:0] inst_i,                  // 当前指令编码（供增强 BPU 识别 CALL/RET）
+    input  wire                        inst_len_2_i,            // 压缩指令 2 字节长度标志
+    input  wire [ `REG_DATA_WIDTH-1:0] dec_imm_i,               // 译码立即数
+    input  wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_i,          // 当前指令 PC
+    input  wire [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,            // rs1 寄存器读数据
+    input  wire                        bjp_pass_op1_i,          // rs1 旁路使能
+    input  wire [ `REG_DATA_WIDTH-1:0] bjp_bypass_data_op1_i,   // rs1 旁路数据
+    input  wire                        cond_branch_taken_i,     // 条件分支比较结果（是否跳转）
+    input  wire                        sys_op_fence_i,          // FENCE.I/FENCE 刷新指令标志
+    input  wire                        int_assert_i,            // 中断/异常屏蔽信号
 
     // 跳转与冲刷控制输出
-    output logic                        jump_flag_o,             // IFU PC 修正有效标志（屏蔽非对齐与中断）
-    output logic                        flush_flag_o,            // 流水线冲刷标志（非对齐时仍取消错误路径指令）
-    output logic [`INST_ADDR_WIDTH-1:0] jump_addr_o,             // 修正后的跳转目标地址
-    output logic [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_o,  // 目标后的顺序地址（仅接口/增强 BPU 保留）
-    output logic                        ifu_generic_redirect_o,  // IFU 通用重定向请求
-    output logic                        cond_taken_redirect_o,   // 固定宽度增强 BPU 条件跳转漏预测重定向
-    output logic                        cond_rollback_redirect_o,// 固定宽度增强 BPU 条件不跳转回滚重定向
+    output wire                        jump_flag_o,             // IFU PC 修正有效标志（屏蔽非对齐与中断）
+    output wire                        flush_flag_o,            // 流水线冲刷标志（非对齐时仍取消错误路径指令）
+    output wire [`INST_ADDR_WIDTH-1:0] jump_addr_o,             // 修正后的跳转目标地址
+    output wire [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_o,  // 目标后的顺序地址（仅接口/增强 BPU 保留）
+    output wire                        ifu_generic_redirect_o,  // IFU 通用重定向请求
+    output wire                        cond_taken_redirect_o,   // 固定宽度增强 BPU 条件跳转漏预测重定向
+    output wire                        cond_rollback_redirect_o,// 固定宽度增强 BPU 条件不跳转回滚重定向
 
     // 传统 BPU 训练接口输出
-    output logic                        bp_update_valid_o,       // 传统 BPU 条件分支更新有效
-    output logic [`INST_ADDR_WIDTH-1:0] bp_update_pc_o,          // 传统 BPU 更新 PC
-    output logic                        bp_update_taken_o,       // 传统 BPU 实际跳转方向
-    output logic                        bp_update_static_taken_o,// 静态预测倾向（向后跳或高频前向分支）
-    output logic                        bp_update_backward_o,    // 是否为向后分支
+    output wire                        bp_update_valid_o,       // 传统 BPU 条件分支更新有效
+    output wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_o,          // 传统 BPU 更新 PC
+    output wire                        bp_update_taken_o,       // 传统 BPU 实际跳转方向
+    output wire                        bp_update_static_taken_o,// 静态预测倾向（向后跳或高频前向分支）
+    output wire                        bp_update_backward_o,    // 是否为向后分支
 
     // 增强 BPU 训练接口输出
-    output logic                        bp_enh_update_valid_o,   // 增强 BPU 更新有效
-    output logic [`INST_ADDR_WIDTH-1:0] bp_enh_update_pc_o,      // 增强 BPU 更新 PC
-    output logic [`INST_ADDR_WIDTH-1:0] bp_enh_update_target_o,  // 增强 BPU 实际目标地址
-    output logic [`INST_ADDR_WIDTH-1:0] bp_enh_update_next_o,    // 增强 BPU 顺序下一条 PC
-    output logic [  `BP_KIND_WIDTH-1:0] bp_enh_update_kind_o,    // 增强 BPU 控制流类别
-    output logic                        bp_enh_update_taken_o,   // 增强 BPU 实际跳转方向
-    output logic [BPU_GHR_BITS-1:0]     bp_enh_update_ghr_o,     // 增强 BPU GHR 快照
+    output wire                        bp_enh_update_valid_o,   // 增强 BPU 更新有效
+    output wire [`INST_ADDR_WIDTH-1:0] bp_enh_update_pc_o,      // 增强 BPU 更新 PC
+    output wire [`INST_ADDR_WIDTH-1:0] bp_enh_update_target_o,  // 增强 BPU 实际目标地址
+    output wire [`INST_ADDR_WIDTH-1:0] bp_enh_update_next_o,    // 增强 BPU 顺序下一条 PC
+    output wire [  `BP_KIND_WIDTH-1:0] bp_enh_update_kind_o,    // 增强 BPU 控制流类别
+    output wire                        bp_enh_update_taken_o,   // 增强 BPU 实际跳转方向
+    output wire [BPU_GHR_BITS-1:0]     bp_enh_update_ghr_o,     // 增强 BPU GHR 快照
 
     // JALR 预测器训练接口输出
-    output logic                        jalr_update_valid_o,     // JALR 目标缓存更新有效
-    output logic [`INST_ADDR_WIDTH-1:0] jalr_update_pc_o,        // JALR 指令 PC
-    output logic [`INST_ADDR_WIDTH-1:0] jalr_update_target_o,    // JALR 实际目标地址
+    output wire                        jalr_update_valid_o,     // JALR 目标缓存更新有效
+    output wire [`INST_ADDR_WIDTH-1:0] jalr_update_pc_o,        // JALR 指令 PC
+    output wire [`INST_ADDR_WIDTH-1:0] jalr_update_target_o,    // JALR 实际目标地址
 
     // 非对齐取指异常输出
-    output logic                        misaligned_fetch_o,      // 跳转目标地址非对齐异常
-    output logic                        link_misaligned_o        // JAL/JALR 链接跳转目标非对齐标志
+    output wire                        misaligned_fetch_o,      // 跳转目标地址非对齐异常
+    output wire                        link_misaligned_o        // JAL/JALR 链接跳转目标非对齐标志
 );
 
     // 内部控制与地址信号
     logic                        jump_flag;
+    logic                        jump_flag_t0;
+    logic                        jump_flag_t1;
     logic [`INST_ADDR_WIDTH-1:0] jalr_target_addr;
     logic                        branch_cond;
     logic                        ifu_generic_redirect_raw;
@@ -213,7 +216,6 @@ module exu_bru #(
             logic noncond_direction_miss;
             logic [`INST_ADDR_WIDTH-1:0] redirect_target;
             logic redirect_not_taken;
-            logic redirect_new_taken;
             logic cond_redirect_target_miss;
             logic noncond_redirect_target_miss;
             logic redirect_target_miss;
@@ -228,58 +230,32 @@ module exu_bru #(
                  (!pred_taken_i && noncond_actual_taken));
             assign redirect_target    = bjp_op_jalr_i ? jalr_target_addr : bjp_adder_result_i;
             assign redirect_not_taken = pred_taken_i && !redirect_actual_taken;
-            assign redirect_new_taken = !pred_taken_i && redirect_actual_taken;
 
             // 将条件分支与 JAL/JALR 目标比较分离，避免 JALR 加法结果选择器进入条件恢复路径
-            assign cond_redirect_target_miss =
-                cond_branch_req && pred_taken_i && cond_branch_taken &&
-                (pred_target_i != bjp_adder_result_i);
             logic bjp_adder_target_diff;
             assign bjp_adder_target_diff = (pred_target_i != bjp_adder_result_i);
+            assign cond_redirect_target_miss =
+                cond_branch_req && pred_taken_i && cond_branch_taken &&
+                bjp_adder_target_diff;
             assign noncond_redirect_target_miss =
                 !cond_branch_req && pred_taken_i && noncond_actual_taken &&
                 (bjp_op_jalr_i ? jalr_eq_mismatch : bjp_adder_target_diff);
             assign redirect_target_miss =
                 cond_redirect_target_miss || noncond_redirect_target_miss;
 
-            logic jump_actual_no_cond;
-            logic jump_actual_cond;
             logic jump_target_diff;
-            logic jump_direction_miss_no_cond;
-            logic jump_direction_miss_cond;
-            logic jump_target_miss_no_cond;
-            logic jump_target_miss_cond;
-            logic jump_flag_base;
-            logic jump_flag_selected;
+            assign jump_target_diff = bjp_op_jalr_i ? jalr_eq_mismatch : bjp_adder_target_diff;
 
-            assign jump_actual_no_cond = noncond_actual_taken;
-            assign jump_actual_cond    = noncond_actual_taken || cond_branch_taken;
-            assign jump_target_diff    = bjp_op_jalr_i ? jalr_eq_mismatch : bjp_adder_target_diff;
-            assign jump_direction_miss_no_cond =
-                (pred_taken_i && !jump_actual_no_cond) |
-                (!pred_taken_i && jump_actual_no_cond);
-            assign jump_direction_miss_cond =
-                (pred_taken_i && !jump_actual_cond) |
-                (!pred_taken_i && jump_actual_cond);
-            assign jump_target_miss_no_cond =
-                pred_taken_i && jump_actual_no_cond && jump_target_diff;
-            assign jump_target_miss_cond =
-                pred_taken_i && jump_actual_cond && jump_target_diff;
-            assign jump_flag_base =
-                redirect_not_taken | redirect_new_taken |
-                redirect_target_miss | sys_op_fence_i;
-
-            always_comb begin
-                case (cond_branch_req)
-                    1'b0: jump_flag_selected =
-                        jump_direction_miss_no_cond | jump_target_miss_no_cond | sys_op_fence_i;
-                    1'b1: jump_flag_selected =
-                        jump_direction_miss_cond | jump_target_miss_cond | sys_op_fence_i;
-                    default: jump_flag_selected = jump_flag_base;
-                endcase
-            end
-
-            assign jump_flag = jump_flag_selected;
+            // 将较晚到达的 cond_branch_taken 推至最终单级 2:1 选择器，
+            // 提前并行计算 cond_branch_taken=0 与 cond_branch_taken=1 两种跳转标志
+            assign jump_flag_t0 =
+                (pred_taken_i ^ noncond_actual_taken) |
+                (pred_taken_i & noncond_actual_taken & jump_target_diff) |
+                sys_op_fence_i;
+            assign jump_flag_t1 = cond_branch_req ?
+                (!pred_taken_i | jump_target_diff | sys_op_fence_i) :
+                jump_flag_t0;
+            assign jump_flag = cond_branch_taken ? jump_flag_t1 : jump_flag_t0;
 
             // 固定宽度增强 BPU 下条件方向失配走专用单比特通道，其余走通用重定向
             if (!ENABLE_C) begin : gen_no_c_enhanced_generic_redirect
@@ -290,7 +266,10 @@ module exu_bru #(
             end
 
             // 2-bit 目标选择器：2'b00 顺序 PC，2'b01 分支/JAL 目标，2'b10 JALR 目标
-            logic [1:0] enh_target_sel;
+            logic [1:0]                  enh_target_sel;
+            logic [`INST_ADDR_WIDTH-1:0] enh_jump_addr;
+            logic [`INST_ADDR_WIDTH-1:0] enh_jump_seq_addr;
+
             always_comb begin
                 if (redirect_not_taken || sys_op_fence_i) begin
                     enh_target_sel = 2'b00;
@@ -304,19 +283,22 @@ module exu_bru #(
             always_comb begin
                 case (enh_target_sel)
                     2'b00: begin
-                        jump_addr_o            = bjp_next_pc;
-                        jump_sequential_addr_o = bjp_next_next_pc;
+                        enh_jump_addr     = bjp_next_pc;
+                        enh_jump_seq_addr = bjp_next_next_pc;
                     end
                     2'b10: begin
-                        jump_addr_o            = jalr_target_addr;
-                        jump_sequential_addr_o = jalr_target_next_pc;
+                        enh_jump_addr     = jalr_target_addr;
+                        enh_jump_seq_addr = jalr_target_next_pc;
                     end
                     default: begin
-                        jump_addr_o            = bjp_adder_result_i;
-                        jump_sequential_addr_o = branch_target_next_pc;
+                        enh_jump_addr     = bjp_adder_result_i;
+                        enh_jump_seq_addr = branch_target_next_pc;
                     end
                 endcase
             end
+
+            assign jump_addr_o            = enh_jump_addr;
+            assign jump_sequential_addr_o = enh_jump_seq_addr;
 
             // 增强 BPU 类别译码（BRANCH / JAL / CALL / RET / ICALL / INDIRECT）
             logic [`REG_ADDR_WIDTH-1:0] bpu_inst_rd;
@@ -352,23 +334,44 @@ module exu_bru #(
 
         end else if (ENABLE_BPU_LEGACY) begin : gen_legacy_bpu_controls
             if (!ENABLE_C) begin : gen_no_c_jump_flag
-                // 固定宽度传统预测器不检查条件分支目标失配，直接组合比较结果
+                // 固定宽度传统预测器不检查条件分支目标失配，
+                // 提前并行形成 cond_branch_taken=0/1 两个候选，将比较结果推至最后一级 LUT
                 logic independent_redirect;
+                logic unpred_inst;
                 assign independent_redirect = pred_jalr_miss | sys_op_fence_i;
-                assign jump_flag =
+                assign unpred_inst          = ~is_pred_branch_i & ~is_pred_jalr_i;
+
+                assign jump_flag_t0 =
                     independent_redirect |
-                    (cond_branch_taken && ~is_pred_branch_i && ~is_pred_jalr_i) |
-                    (req_bjp_i && bjp_op_jalr_i && ~is_pred_branch_i && ~is_pred_jalr_i) |
-                    (is_pred_branch_i && req_bjp_i && ~cond_branch_taken);
-            end else begin : gen_c_jump_flag
+                    (req_bjp_i & bjp_op_jalr_i & unpred_inst) |
+                    (is_pred_branch_i & req_bjp_i);
+                assign jump_flag_t1 =
+                    independent_redirect | unpred_inst;
                 assign jump_flag =
-                    (branch_cond & ~is_pred_branch_i & ~is_pred_jalr_i) |
-                    pred_branch_target_miss | pred_jalr_miss |
-                    sys_op_fence_i | pred_rollback;
+                    cond_branch_taken ? jump_flag_t1 : jump_flag_t0;
+            end else begin : gen_c_jump_flag
+                logic unpred_inst;
+                logic base_redirect;
+                logic c_target_diff;
+                assign unpred_inst = ~is_pred_branch_i & ~is_pred_jalr_i;
+                assign base_redirect =
+                    pred_jalr_miss | sys_op_fence_i |
+                    (req_bjp_i & bjp_op_jalr_i & unpred_inst);
+                assign c_target_diff =
+                    is_pred_branch_i & cond_branch_req &
+                    (bjp_adder_result_i != pred_target_i);
+
+                assign jump_flag_t0 =
+                    base_redirect | (is_pred_branch_i & req_bjp_i);
+                assign jump_flag_t1 =
+                    base_redirect | unpred_inst | c_target_diff;
+                assign jump_flag =
+                    cond_branch_taken ? jump_flag_t1 : jump_flag_t0;
             end
 
             // 2-bit 扁平化目标选择器：2'b00 顺序 PC，2'b01 分支/JAL 目标，2'b10 JALR 目标
-            logic [1:0] legacy_target_sel;
+            logic [1:0]                  legacy_target_sel;
+            logic [`INST_ADDR_WIDTH-1:0] legacy_jump_addr;
             always_comb begin
                 if (pred_jalr_miss) begin
                     legacy_target_sel = 2'b10;
@@ -385,11 +388,13 @@ module exu_bru #(
 
             always_comb begin
                 case (legacy_target_sel)
-                    2'b00:   jump_addr_o = bjp_next_pc;
-                    2'b10:   jump_addr_o = jalr_target_addr;
-                    default: jump_addr_o = bjp_adder_result_i;
+                    2'b00:   legacy_jump_addr = bjp_next_pc;
+                    2'b10:   legacy_jump_addr = jalr_target_addr;
+                    default: legacy_jump_addr = bjp_adder_result_i;
                 endcase
             end
+
+            assign jump_addr_o = legacy_jump_addr;
 
             // 下游 IFU 未使用 jump_sequential_addr_i，直接复用 bjp_next_pc 省去 64 位增量器
             assign jump_sequential_addr_o = bjp_next_pc;
@@ -407,12 +412,13 @@ module exu_bru #(
 
         end else begin : gen_no_bpu_controls
             // 未启用预测器时，所有控制转移（含 JAL）均在 BRU 生成修正请求
-            logic actual_taken;
-            logic [1:0] nobpu_target_sel;
+            logic [1:0]                  nobpu_target_sel;
+            logic [`INST_ADDR_WIDTH-1:0] nobpu_jump_addr;
 
-            assign actual_taken =
-                req_bjp_i && (bjp_op_jal_i || bjp_op_jalr_i || cond_branch_taken);
-            assign jump_flag = actual_taken || sys_op_fence_i;
+            assign jump_flag_t0 =
+                (req_bjp_i && (bjp_op_jal_i || bjp_op_jalr_i)) || sys_op_fence_i;
+            assign jump_flag_t1 = req_bjp_i || sys_op_fence_i;
+            assign jump_flag    = cond_branch_taken ? jump_flag_t1 : jump_flag_t0;
 
             // 2-bit 目标选择器：2'b00 顺序 PC，2'b01 分支/JAL 目标，2'b10 JALR 目标
             always_comb begin
@@ -427,11 +433,13 @@ module exu_bru #(
 
             always_comb begin
                 case (nobpu_target_sel)
-                    2'b00:   jump_addr_o = bjp_next_pc;
-                    2'b10:   jump_addr_o = jalr_target_addr;
-                    default: jump_addr_o = bjp_adder_result_i;
+                    2'b00:   nobpu_jump_addr = bjp_next_pc;
+                    2'b10:   nobpu_jump_addr = jalr_target_addr;
+                    default: nobpu_jump_addr = bjp_adder_result_i;
                 endcase
             end
+
+            assign jump_addr_o = nobpu_jump_addr;
 
             // 下游 IFU 未使用 jump_sequential_addr_i，直接复用 bjp_next_pc 省去 64 位增量器
             assign jump_sequential_addr_o = bjp_next_pc;
@@ -542,7 +550,19 @@ module exu_bru #(
 `endif
 
     // 目标地址未对齐时仍立即冲刷错误路径指令，但抑制 IFU 更新 PC（交由 CLINT 接管异常）
-    assign flush_flag_o = jump_flag & ~int_assert_i;
-    assign jump_flag_o  = flush_flag_o & ~misaligned_fetch_o;
+    // 将 cond_branch_taken 推至最终单级 2:1 选择器，缩短比较结果到 flush_flag_o/jump_flag_o 的级数
+    logic flush_flag_t0;
+    logic flush_flag_t1;
+    logic jump_flag_out_t0;
+    logic jump_flag_out_t1;
+
+    assign flush_flag_t0    = jump_flag_t0 & ~int_assert_i;
+    assign flush_flag_t1    = jump_flag_t1 & ~int_assert_i;
+    assign jump_flag_out_t0 = flush_flag_t0 & ~link_misaligned_o;
+    assign jump_flag_out_t1 =
+        flush_flag_t1 & ~link_misaligned_o & ~(req_bjp_i & jal_target_misaligned);
+
+    assign flush_flag_o = cond_branch_taken ? flush_flag_t1 : flush_flag_t0;
+    assign jump_flag_o  = cond_branch_taken ? jump_flag_out_t1 : jump_flag_out_t0;
 
 endmodule
