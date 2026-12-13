@@ -89,9 +89,11 @@ module itcm_wrapper #(
     logic [C_S_AXI_ID_WIDTH-1:0]     aw_id_q;
     logic [ADDR_WIDTH-1:0]           aw_addr_q;
     logic [7:0]                      aw_len_q;
-    logic [2:0]                      aw_size_q;
+    logic [3:0]                      aw_step_q;
     logic [1:0]                      aw_burst_q;
     logic [7:0]                      w_beat_cnt_q;
+    // 两段进位选择低 8 位和，缩短写突发地址递增进位链
+    wire  [8:0]                      aw_addr_lo_sum = {1'b0, aw_addr_q[7:0]} + {5'd0, aw_step_q};
 
     logic                            aw_ready_comb;
     logic                            w_ready_comb;
@@ -116,7 +118,7 @@ module itcm_wrapper #(
             aw_id_q      <= '0;
             aw_addr_q    <= '0;
             aw_len_q     <= 8'd0;
-            aw_size_q    <= 3'd0;
+            aw_step_q    <= 4'd0;
             aw_burst_q   <= 2'd0;
             w_beat_cnt_q <= 8'd0;
         end else begin
@@ -126,7 +128,7 @@ module itcm_wrapper #(
                         aw_id_q      <= S_AXI_AWID;
                         aw_addr_q    <= S_AXI_AWADDR[ADDR_WIDTH-1:0];
                         aw_len_q     <= S_AXI_AWLEN;
-                        aw_size_q    <= S_AXI_AWSIZE;
+                        aw_step_q    <= (4'd1 << S_AXI_AWSIZE[1:0]);
                         aw_burst_q   <= S_AXI_AWBURST;
                         w_beat_cnt_q <= 8'd0;
                         w_state_q    <= W_DATA;
@@ -140,7 +142,11 @@ module itcm_wrapper #(
                         end else begin
                             w_beat_cnt_q <= w_beat_cnt_q + 8'd1;
                             if (aw_burst_q != AXI_BURST_FIXED) begin
-                                aw_addr_q <= aw_addr_q + (ADDR_ONE << aw_size_q);
+                                aw_addr_q <= {
+                                    (aw_addr_lo_sum[8] ? (aw_addr_q[ADDR_WIDTH-1:8] + {{(ADDR_WIDTH-9){1'b0}}, 1'b1})
+                                                       : aw_addr_q[ADDR_WIDTH-1:8]),
+                                    aw_addr_lo_sum[7:0]
+                                };
                             end
                         end
                     end
@@ -177,9 +183,11 @@ module itcm_wrapper #(
     logic [C_S_AXI_ID_WIDTH-1:0]     ar_id_q;
     logic [ADDR_WIDTH-1:0]           ar_addr_q;
     logic [7:0]                      ar_len_q;
-    logic [2:0]                      ar_size_q;
+    logic [3:0]                      ar_step_q;
     logic [1:0]                      ar_burst_q;
     logic [7:0]                      ar_beat_cnt_q;
+    // 两段进位选择低 8 位和，缩短读突发地址递增进位链
+    wire  [8:0]                      ar_addr_lo_sum = {1'b0, ar_addr_q[7:0]} + {5'd0, ar_step_q};
     logic                            ar_issue_done_q;
 
     // 防饥饿计数：当 AXI 等待读且 IFU 占用读端口时递增，达到阈值后强制让出 1 拍给 AXI
@@ -217,7 +225,7 @@ module itcm_wrapper #(
             ar_id_q           <= '0;
             ar_addr_q         <= '0;
             ar_len_q          <= 8'd0;
-            ar_size_q         <= 3'd0;
+            ar_step_q         <= 4'd0;
             ar_burst_q        <= 2'd0;
             ar_beat_cnt_q     <= 8'd0;
             ar_issue_done_q   <= 1'b0;
@@ -260,7 +268,7 @@ module itcm_wrapper #(
                         ar_id_q         <= S_AXI_ARID;
                         ar_addr_q       <= S_AXI_ARADDR[ADDR_WIDTH-1:0];
                         ar_len_q        <= S_AXI_ARLEN;
-                        ar_size_q       <= S_AXI_ARSIZE;
+                        ar_step_q       <= (4'd1 << S_AXI_ARSIZE[1:0]);
                         ar_burst_q      <= S_AXI_ARBURST;
                         ar_beat_cnt_q   <= 8'd0;
                         ar_issue_done_q <= 1'b0;
@@ -277,7 +285,11 @@ module itcm_wrapper #(
                         end else begin
                             ar_beat_cnt_q <= ar_beat_cnt_q + 8'd1;
                             if (ar_burst_q != AXI_BURST_FIXED) begin
-                                ar_addr_q <= ar_addr_q + (ADDR_ONE << ar_size_q);
+                                ar_addr_q <= {
+                                    (ar_addr_lo_sum[8] ? (ar_addr_q[ADDR_WIDTH-1:8] + {{(ADDR_WIDTH-9){1'b0}}, 1'b1})
+                                                       : ar_addr_q[ADDR_WIDTH-1:8]),
+                                    ar_addr_lo_sum[7:0]
+                                };
                             end
                         end
                     end

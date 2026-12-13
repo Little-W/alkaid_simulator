@@ -88,9 +88,11 @@ module bootrom_axi_slave #(
     logic [C_S_AXI_ID_WIDTH-1:0]     ar_id_q;
     logic [ADDR_WIDTH-1:0]           ar_addr_q;
     logic [7:0]                      ar_len_q;
-    logic [2:0]                      ar_size_q;
+    logic [3:0]                      ar_step_q;
     logic [1:0]                      ar_burst_q;
     logic [7:0]                      ar_beat_cnt_q;
+    // 两段进位选择低 8 位和，缩短读突发地址递增进位链
+    wire  [8:0]                      ar_addr_lo_sum = {1'b0, ar_addr_q[7:0]} + {5'd0, ar_step_q};
     logic [DATA_WIDTH-1:0]           r_data_q;
     logic                            r_last_q;
 
@@ -139,7 +141,7 @@ module bootrom_axi_slave #(
             ar_id_q       <= '0;
             ar_addr_q     <= '0;
             ar_len_q      <= 8'd0;
-            ar_size_q     <= 3'd0;
+            ar_step_q     <= 4'd0;
             ar_burst_q    <= 2'd0;
             ar_beat_cnt_q <= 8'd0;
             r_data_q      <= '0;
@@ -150,14 +152,14 @@ module bootrom_axi_slave #(
                     if (S_AXI_ARVALID) begin
                         ar_id_q       <= S_AXI_ARID;
                         ar_len_q      <= S_AXI_ARLEN;
-                        ar_size_q     <= S_AXI_ARSIZE;
+                        ar_step_q     <= (4'd1 << S_AXI_ARSIZE[1:0]);
                         ar_burst_q    <= S_AXI_ARBURST;
                         ar_beat_cnt_q <= 8'd0;
                         // 同步寄存首拍 ROM 查表结果，并预先推进后续突发地址
                         r_data_q      <= rom_rdata_comb;
                         r_last_q      <= (S_AXI_ARLEN == 8'd0);
                         if (S_AXI_ARBURST != AXI_BURST_FIXED) begin
-                            ar_addr_q <= ar_addr_init + (ADDR_ONE << S_AXI_ARSIZE);
+                            ar_addr_q <= ar_addr_init + {{(ADDR_WIDTH-4){1'b0}}, (4'd1 << S_AXI_ARSIZE[1:0])};
                         end else begin
                             ar_addr_q <= ar_addr_init;
                         end
@@ -174,7 +176,11 @@ module bootrom_axi_slave #(
                             r_data_q      <= rom_rdata_comb;
                             r_last_q      <= ((ar_beat_cnt_q + 8'd1) == ar_len_q);
                             if (ar_burst_q != AXI_BURST_FIXED) begin
-                                ar_addr_q <= ar_addr_q + (ADDR_ONE << ar_size_q);
+                                ar_addr_q <= {
+                                    (ar_addr_lo_sum[8] ? (ar_addr_q[ADDR_WIDTH-1:8] + {{(ADDR_WIDTH-9){1'b0}}, 1'b1})
+                                                       : ar_addr_q[ADDR_WIDTH-1:8]),
+                                    ar_addr_lo_sum[7:0]
+                                };
                             end
                         end
                     end

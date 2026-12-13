@@ -24,12 +24,13 @@
 
 `include "defines.svh"
 
-// IFU ITCM/AXI 路由模块
+// IFU ITCM/AXI 路由模块（零气泡 2-deep 时序优化版）
 // 功能：
 //   1. 位于 u_ifu_axi_master 与外部 M0 AXI 总线之间，根据取指地址将请求分流至
 //      单周期零气泡 ITCM 直连读口或外部 AXI4-Full 读通道；
 //   2. 严格维护跨通路保序（ITCM 与 AXI 在途请求互斥），防止跨边界响应乱序；
-//   3. 内置 1 项 ITCM 响应 skid buffer，在 S_AXI_RREADY 拉低时安全缓存响应并透传 ARID。
+//   3. 内置 2 项移位队头 ITCM 响应 skid 队列，使 itcm_can_issue 成为纯寄存器判定
+//      （完全解耦 S_AXI_RREADY -> S_AXI_ARREADY/itcm_req_o 组合路径，并消除背压恢复气泡）。
 module ifu_tcm_router #(
     parameter int ID_WIDTH   = `BUS_ID_WIDTH,    // AXI 事务 ID 位宽
     parameter int ADDR_WIDTH = `INST_ADDR_WIDTH, // AXI 地址总线位宽
@@ -93,15 +94,18 @@ module ifu_tcm_router #(
     assign hit_itcm = (S_AXI_ARADDR[ADDR_WIDTH-1:`ITCM_ADDR_WIDTH] ==
                        ITCM_BASE_PADDED[ADDR_WIDTH-1:`ITCM_ADDR_WIDTH]);
 
-    // 在途计数与 ITCM 响应 skid buffer 寄存器
+    // 在途计数与 2 项移位队头 ITCM 响应队列
     logic [2:0]            axi_inflight_cnt_q;
     logic [1:0]            itcm_inflight_cnt_q;
     logic [ID_WIDTH-1:0]   itcm_req_id_q;
-    logic                  itcm_skid_valid_q;
-    logic [DATA_WIDTH-1:0] itcm_skid_data_q;
-    logic [ID_WIDTH-1:0]   itcm_skid_id_q;
+    logic [1:0]            itcm_skid_cnt_q;
+    logic [DATA_WIDTH-1:0] itcm_skid_data0_q;
+    logic [ID_WIDTH-1:0]   itcm_skid_id0_q;
+    logic [DATA_WIDTH-1:0] itcm_skid_data1_q;
+    logic [ID_WIDTH-1:0]   itcm_skid_id1_q;
 
-    // 跨通路互斥与 1 周期背靠背发射判定
+    // 跨通路互斥与纯寄存器发射判定（不依赖 S_AXI_RREADY，支持最多 2 笔 ITCM 在途）
+    logic itcm_skid_has_data;
     logic itcm_can_issue;
     logic axi_can_issue;
     logic itcm_req_comb;
@@ -112,15 +116,13 @@ module ifu_tcm_router #(
     logic itcm_r_retire;
     logic axi_r_last_fire;
 
-    // 当无 AXI 在途请求、skid buffer 为空，且当前无 ITCM 在途请求或旧响应同拍退休时，允许发射新 ITCM 请求
-    assign itcm_can_issue = (axi_inflight_cnt_q == 3'd0) &&
-                            !itcm_skid_valid_q &&
-                            ((itcm_inflight_cnt_q == 2'd0) || (itcm_rvalid_i && S_AXI_RREADY));
+    assign itcm_skid_has_data = (itcm_skid_cnt_q != 2'd0);
 
-    // 当无 ITCM 在途请求且 skid buffer 为空时，允许发射外部 AXI 请求
-    assign axi_can_issue = (itcm_inflight_cnt_q == 2'd0) &&
-                           !itcm_skid_valid_q &&
-                           (axi_inflight_cnt_q != 3'd7);
+    // 纯寄存器判定：无 AXI 在途且 ITCM 总在途数 < 2 时即可零气泡发射
+    assign itcm_can_issue = (axi_inflight_cnt_q == 3'd0) && !itcm_inflight_cnt_q[1];
+
+    // 当无 ITCM 在途请求时允许发射外部 AXI 请求
+    assign axi_can_issue  = (itcm_inflight_cnt_q == 2'd0) && (axi_inflight_cnt_q != 3'd7);
 
     // 下游请求驱动
     assign itcm_req_comb     = S_AXI_ARVALID && hit_itcm && itcm_can_issue;
@@ -129,7 +131,7 @@ module ifu_tcm_router #(
     assign axi_ar_fire       = axi_ar_valid_comb && M_AXI_ARREADY;
 
     // 读响应来源判定与握手事件
-    assign resp_from_itcm  = itcm_skid_valid_q || itcm_rvalid_i;
+    assign resp_from_itcm  = itcm_skid_has_data || itcm_rvalid_i;
     assign itcm_r_retire   = resp_from_itcm && S_AXI_RREADY;
     assign axi_r_last_fire = !resp_from_itcm && (axi_inflight_cnt_q != 3'd0) &&
                              M_AXI_RVALID && S_AXI_RREADY && M_AXI_RLAST;
@@ -148,10 +150,10 @@ module ifu_tcm_router #(
 
     assign s_rvalid_comb = resp_from_itcm ? 1'b1 :
                            ((axi_inflight_cnt_q != 3'd0) ? M_AXI_RVALID : 1'b0);
-    assign s_rdata_comb  = itcm_skid_valid_q ? itcm_skid_data_q :
-                           itcm_rvalid_i     ? itcm_rdata_i     : M_AXI_RDATA;
-    assign s_rid_comb    = itcm_skid_valid_q ? itcm_skid_id_q   :
-                           itcm_rvalid_i     ? itcm_req_id_q    : M_AXI_RID;
+    assign s_rdata_comb  = itcm_skid_has_data ? itcm_skid_data0_q :
+                           itcm_rvalid_i      ? itcm_rdata_i      : M_AXI_RDATA;
+    assign s_rid_comb    = itcm_skid_has_data ? itcm_skid_id0_q   :
+                           itcm_rvalid_i      ? itcm_req_id_q     : M_AXI_RID;
     assign s_rresp_comb  = resp_from_itcm ? 2'b00 : M_AXI_RRESP;
     assign s_rlast_comb  = resp_from_itcm ? 1'b1  : M_AXI_RLAST;
     assign m_rready_comb = resp_from_itcm ? 1'b0  : S_AXI_RREADY;
@@ -178,15 +180,17 @@ module ifu_tcm_router #(
     assign itcm_req_o    = itcm_req_comb;
     assign itcm_addr_o   = S_AXI_ARADDR[`ITCM_ADDR_WIDTH-1:0];
 
-    // 时序状态更新：在途计数器、ITCM 事务 ID 锁存与 skid buffer 管理
+    // 时序状态更新：在途计数器、ITCM 事务 ID 锁存与 2 项移位队头 skid 队列
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             axi_inflight_cnt_q  <= 3'd0;
             itcm_inflight_cnt_q <= 2'd0;
             itcm_req_id_q       <= {ID_WIDTH{1'b0}};
-            itcm_skid_valid_q   <= 1'b0;
-            itcm_skid_data_q    <= {DATA_WIDTH{1'b0}};
-            itcm_skid_id_q      <= {ID_WIDTH{1'b0}};
+            itcm_skid_cnt_q     <= 2'd0;
+            itcm_skid_data0_q   <= {DATA_WIDTH{1'b0}};
+            itcm_skid_id0_q     <= {ID_WIDTH{1'b0}};
+            itcm_skid_data1_q   <= {DATA_WIDTH{1'b0}};
+            itcm_skid_id1_q     <= {ID_WIDTH{1'b0}};
         end else begin
             // 外部 AXI 在途读请求计数更新
             case ({axi_ar_fire, axi_r_last_fire})
@@ -195,7 +199,7 @@ module ifu_tcm_router #(
                 default: axi_inflight_cnt_q <= axi_inflight_cnt_q;
             endcase
 
-            // ITCM 在途读请求计数更新
+            // ITCM 在途读请求计数更新（涵盖 RAM 在途 + skid 队列）
             case ({itcm_fire, itcm_r_retire})
                 2'b10:   itcm_inflight_cnt_q <= itcm_inflight_cnt_q + 2'd1;
                 2'b01:   itcm_inflight_cnt_q <= itcm_inflight_cnt_q - 2'd1;
@@ -207,16 +211,45 @@ module ifu_tcm_router #(
                 itcm_req_id_q <= S_AXI_ARID;
             end
 
-            // ITCM 响应 skid buffer：当下游背压时暂存返回数据，待 S_AXI_RREADY 有效后释放
-            if (itcm_skid_valid_q) begin
-                if (S_AXI_RREADY) begin
-                    itcm_skid_valid_q <= 1'b0;
+            // 2 项移位队头 skid 队列维护：始终保证最老未消费数据位于 slot0
+            case (itcm_skid_cnt_q)
+                2'd0: begin
+                    if (itcm_rvalid_i && !S_AXI_RREADY) begin
+                        itcm_skid_cnt_q   <= 2'd1;
+                        itcm_skid_data0_q <= itcm_rdata_i;
+                        itcm_skid_id0_q   <= itcm_req_id_q;
+                    end
                 end
-            end else if (itcm_rvalid_i && !S_AXI_RREADY) begin
-                itcm_skid_valid_q <= 1'b1;
-                itcm_skid_data_q  <= itcm_rdata_i;
-                itcm_skid_id_q    <= itcm_req_id_q;
-            end
+                2'd1: begin
+                    if (S_AXI_RREADY && itcm_rvalid_i) begin
+                        // 队头 slot0 退休，同时新返回数据补入 slot0
+                        itcm_skid_cnt_q   <= 2'd1;
+                        itcm_skid_data0_q <= itcm_rdata_i;
+                        itcm_skid_id0_q   <= itcm_req_id_q;
+                    end else if (S_AXI_RREADY && !itcm_rvalid_i) begin
+                        itcm_skid_cnt_q   <= 2'd0;
+                    end else if (!S_AXI_RREADY && itcm_rvalid_i) begin
+                        // 背压期间新返回数据入队至 slot1
+                        itcm_skid_cnt_q   <= 2'd2;
+                        itcm_skid_data1_q <= itcm_rdata_i;
+                        itcm_skid_id1_q   <= itcm_req_id_q;
+                    end
+                end
+                default: begin // 2'd2
+                    if (S_AXI_RREADY) begin
+                        // 队头退休，slot1 上移至 slot0
+                        itcm_skid_data0_q <= itcm_skid_data1_q;
+                        itcm_skid_id0_q   <= itcm_skid_id1_q;
+                        if (itcm_rvalid_i) begin
+                            itcm_skid_cnt_q   <= 2'd2;
+                            itcm_skid_data1_q <= itcm_rdata_i;
+                            itcm_skid_id1_q   <= itcm_req_id_q;
+                        end else begin
+                            itcm_skid_cnt_q   <= 2'd1;
+                        end
+                    end
+                end
+            endcase
         end
     end
 
