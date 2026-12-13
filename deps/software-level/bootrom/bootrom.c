@@ -15,14 +15,19 @@
 #define SPI_SPIADR      (SPI_BASE + 0x0Cu)
 #define SPI_SPILEN      (SPI_BASE + 0x10u)
 #define SPI_SPIDUM      (SPI_BASE + 0x14u)
+#define SPI_TXFIFO      (SPI_BASE + 0x18u)
 #define SPI_RXFIFO      (SPI_BASE + 0x20u)
 
 /* Micron MT25Q / N25Q SPI / QPI NOR Flash commands (MSB-aligned in SPICMD) */
+#define SPI_CMD_PP          0x02000000u  /* 0x02 Page Program (1-1-1, 24-bit addr, <=256B/page) */
 #define SPI_CMD_READ_111    0x03000000u  /* 0x03 Standard Read (1-1-1, 24-bit addr, 0 dummy) */
 #define SPI_CMD_RDSR        0x05000000u  /* 0x05 Read Status Register (bit0 = WIP) */
+#define SPI_CMD_WREN        0x06000000u  /* 0x06 Write Enable */
+#define SPI_CMD_SE_4K       0x20000000u  /* 0x20 4KB Subsector Erase (1-1-1, 24-bit addr) */
 #define SPI_CMD_ENTER_QPI   0x35000000u  /* 0x35 Micron Enter 4-4-4 Quad I/O Mode */
 #define SPI_CMD_RESET_EN    0x66000000u  /* 0x66 Reset Enable */
 #define SPI_CMD_RESET       0x99000000u  /* 0x99 Reset Memory */
+#define SPI_CMD_RDID        0x9F000000u  /* 0x9F Read JEDEC ID (3 bytes) */
 #define SPI_CMD_FAST_RD_QPI 0xEB000000u  /* 0xEB Quad I/O Fast Read (4-4-4, 24-bit addr, 10 dummy) */
 #define SPI_CMD_EXIT_QPI    0xF5000000u  /* 0xF5 Micron Reset (Exit) 4-4-4 Quad I/O Mode */
 
@@ -64,7 +69,35 @@
 
 /* ALKB Flash image magic: 'A','L','K','B' -> 0x414C4B42 */
 #define ALKB_MAGIC          0x414C4B42u
-#define SPI_CHUNK_WORDS     8u           /* 32 bytes per transfer (RXFIFO depth = 10) */
+#define SPI_CHUNK_WORDS     8u           /* 32 bytes per transfer (TX/RX FIFO depth = 10) */
+
+/* ============================================================================
+ * JTAG Flash 下载模式邮箱定义（位于 DTCM 顶部 0x0900_3F00）
+ * ============================================================================ */
+#define DL_MBOX_BASE        0x09003F00u
+#define DL_MBOX_MAGIC       0x444C4D42u  /* 'DLMB' */
+
+#define DL_CMD_ERASE_4K     1u
+#define DL_CMD_PROGRAM      2u
+#define DL_CMD_VERIFY       3u
+#define DL_CMD_READ_JEDEC   4u
+#define DL_CMD_REBOOT       5u
+
+#define DL_STATUS_BUSY      1u
+#define DL_STATUS_OK        2u
+#define DL_ERR_BAD_MAGIC    0xE1u
+#define DL_ERR_BAD_CMD      0xE2u
+#define DL_ERR_VERIFY_FAIL  0xE3u
+
+typedef struct {
+    volatile uint32_t magic;
+    volatile uint32_t cmd;
+    volatile uint32_t flash_addr;
+    volatile uint32_t mem_addr;
+    volatile uint32_t length;
+    volatile uint32_t status;
+    volatile uint32_t result;
+} dl_mailbox_t;
 
 static inline uint32_t bswap32(uint32_t x) {
     return ((x & 0x000000FFu) << 24) |
@@ -107,6 +140,20 @@ static uint8_t spi_read_status(void) {
 static void spi_wait_flash_ready(void) {
     while ((spi_read_status() & 0x01u) != 0u) {
     }
+}
+
+static void spi_init_and_reset_flash(void) {
+    REG32(GPIO0_IOFCFG) = GPIO0_SPI_MASK;
+    REG32(SPI_STATUS)   = SPI_SWRST;
+    REG32(SPI_CLKDIV)   = SPI_BOOT_CLKDIV;
+    REG32(SPI_SPIDUM)   = 0u;
+
+    /* Reset Micron Flash cleanly regardless of prior 4-4-4 QPI or 1-1-1 state */
+    spi_send_cmd_only(SPI_CMD_RESET_EN, SPI_START_QWR_CS0);
+    spi_send_cmd_only(SPI_CMD_RESET,    SPI_START_QWR_CS0);
+    spi_send_cmd_only(SPI_CMD_RESET_EN, SPI_START_WR_CS0);
+    spi_send_cmd_only(SPI_CMD_RESET,    SPI_START_WR_CS0);
+    spi_wait_flash_ready();
 }
 
 /* Read nwords (1..SPI_CHUNK_WORDS) from Flash at (BOOTROM_FLASH_BASE_ADDR + flash_off) */
@@ -177,42 +224,28 @@ void bootrom_main(void) {
     uint32_t hdr[8];
     uint32_t desc[4];
 
-    /* 1. Enable SPI pin mux on GPIO0[22:30] and configure SPI controller */
-    REG32(GPIO0_IOFCFG) = GPIO0_SPI_MASK;
-    REG32(SPI_STATUS)   = SPI_SWRST;
-    REG32(SPI_CLKDIV)   = SPI_BOOT_CLKDIV;
-    REG32(SPI_SPIDUM)   = 0u;
-
-    /*
-     * 2. Reset Micron SPI NOR Flash cleanly regardless of prior mode:
-     *    issue 0x66->0x99 in 4-4-4 QPI first (recovers if left in QPI across warm reset),
-     *    then issue 0x66->0x99 in 1-1-1 Extended SPI and poll WIP ready (0x05).
-     */
-    spi_send_cmd_only(SPI_CMD_RESET_EN, SPI_START_QWR_CS0);
-    spi_send_cmd_only(SPI_CMD_RESET,    SPI_START_QWR_CS0);
-    spi_send_cmd_only(SPI_CMD_RESET_EN, SPI_START_WR_CS0);
-    spi_send_cmd_only(SPI_CMD_RESET,    SPI_START_WR_CS0);
-    spi_wait_flash_ready();
+    /* 1. Initialize SPI pinmux, controller, and reset Micron Flash */
+    spi_init_and_reset_flash();
 
 #if BOOTROM_USE_QPI
-    /* 3. Switch Micron Flash to 4-4-4 QPI mode (0x35) for 4x faster cold-boot loading */
+    /* 2. Switch Micron Flash to 4-4-4 QPI mode (0x35) for 4x faster cold-boot loading */
     spi_send_cmd_only(SPI_CMD_ENTER_QPI, SPI_START_WR_CS0);
 #endif
 
-    /* 4. Read 32-byte ALKB header at Flash base offset */
+    /* 3. Read 32-byte ALKB header at Flash base offset */
     spi_read_words(0x0u, hdr, 8u);
 
     uint32_t magic     = hdr[0];
     uint32_t entry_pc  = hdr[2];
     uint32_t seg_count = hdr[3];
 
-    /* 5. Verify magic */
+    /* 4. Verify magic */
     if (magic != ALKB_MAGIC) {
         for (;;) {
         }
     }
 
-    /* 6. Load each segment described at offset 0x20 + 16*i */
+    /* 5. Load each segment described at offset 0x20 + 16*i */
     for (uint32_t i = 0u; i < seg_count; ++i) {
         spi_read_words(0x20u + (i << 4), desc, 4u);
         uint32_t flash_off = desc[0];
@@ -224,12 +257,12 @@ void bootrom_main(void) {
     }
 
 #if BOOTROM_USE_QPI
-    /* 7. Exit 4-4-4 QPI mode (0xF5) so user drivers find Flash in standard 1-1-1 mode */
+    /* 6. Exit 4-4-4 QPI mode (0xF5) so user drivers find Flash in standard 1-1-1 mode */
     spi_send_cmd_only(SPI_CMD_EXIT_QPI, SPI_START_QWR_CS0);
     REG32(SPI_SPIDUM) = 0u;
 #endif
 
-    /* 8. Synchronize instruction & data streams, then jump to entry_pc */
+    /* 7. Synchronize instruction & data streams, then jump to entry_pc */
     __asm__ volatile ("fence" ::: "memory");
     __asm__ volatile ("fence.i" ::: "memory");
 
@@ -237,5 +270,163 @@ void bootrom_main(void) {
     entry_fn();
 
     for (;;) {
+    }
+}
+
+/* ============================================================================
+ * BootROM 尾部 JTAG 辅助 Flash 下载模式（固定入口 0x0001_0F80 -> bootrom_download_main）
+ * 支持：4KB 扇区擦除 (0x20)、页编程 (0x02)、读回校验 (0x03)、读取 JEDEC ID (0x9F) 与重启
+ * ============================================================================ */
+
+static void spi_erase_4k_sector(uint32_t flash_addr) {
+    spi_send_cmd_only(SPI_CMD_WREN, SPI_START_WR_CS0);
+    spi_wait_idle();
+    REG32(SPI_SPICMD) = SPI_CMD_SE_4K;
+    REG32(SPI_SPIADR) = (flash_addr & 0x00FFFFFFu) << 8;
+    REG32(SPI_SPILEN) = (24u << 8) | 8u; /* cmd=8, addr=24, data=0 */
+    REG32(SPI_SPIDUM) = 0u;
+    REG32(SPI_STATUS) = SPI_START_WR_CS0;
+    spi_wait_idle();
+    spi_wait_flash_ready();
+}
+
+static void spi_program_chunk(uint32_t flash_addr, const volatile uint8_t *src, uint32_t chunk) {
+    uint32_t nwords = (chunk + 3u) >> 2;
+    uint32_t nbits  = chunk << 3;
+
+    spi_send_cmd_only(SPI_CMD_WREN, SPI_START_WR_CS0);
+    spi_wait_idle();
+
+    REG32(SPI_SPICMD) = SPI_CMD_PP;
+    REG32(SPI_SPIADR) = (flash_addr & 0x00FFFFFFu) << 8;
+    REG32(SPI_SPILEN) = (nbits << 16) | (24u << 8) | 8u;
+    REG32(SPI_SPIDUM) = 0u;
+
+    /* 预装填 TXFIFO（chunk <= 32B，nwords <= 8 < FIFO 深度 10），MSB 先发 */
+    for (uint32_t w = 0u; w < nwords; ++w) {
+        uint32_t base = w << 2;
+        uint32_t b0 = (base + 0u < chunk) ? (uint32_t)src[base + 0u] : 0xFFu;
+        uint32_t b1 = (base + 1u < chunk) ? (uint32_t)src[base + 1u] : 0xFFu;
+        uint32_t b2 = (base + 2u < chunk) ? (uint32_t)src[base + 2u] : 0xFFu;
+        uint32_t b3 = (base + 3u < chunk) ? (uint32_t)src[base + 3u] : 0xFFu;
+        REG32(SPI_TXFIFO) = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
+    }
+
+    REG32(SPI_STATUS) = SPI_START_WR_CS0;
+    spi_wait_idle();
+    spi_wait_flash_ready();
+}
+
+static void spi_read_111_chunk(uint32_t flash_addr, uint8_t *dst, uint32_t chunk) {
+    uint32_t nwords = (chunk + 3u) >> 2;
+    uint32_t nbits  = nwords << 5;
+
+    spi_wait_idle();
+    REG32(SPI_SPICMD) = SPI_CMD_READ_111;
+    REG32(SPI_SPIADR) = (flash_addr & 0x00FFFFFFu) << 8;
+    REG32(SPI_SPILEN) = (nbits << 16) | (24u << 8) | 8u;
+    REG32(SPI_SPIDUM) = 0u;
+    REG32(SPI_STATUS) = SPI_START_RD_CS0;
+
+    for (uint32_t w = 0u; w < nwords; ++w) {
+        while (((REG32(SPI_STATUS) >> 16) & 0x1Fu) == 0u) {
+        }
+        uint32_t word = bswap32(REG32(SPI_RXFIFO));
+        uint32_t base = w << 2;
+        for (uint32_t b = 0u; b < 4u && (base + b) < chunk; ++b) {
+            dst[base + b] = (uint8_t)(word >> (b << 3));
+        }
+    }
+    spi_wait_idle();
+}
+
+static uint32_t spi_read_jedec_id(void) {
+    spi_wait_idle();
+    REG32(SPI_SPICMD) = SPI_CMD_RDID;
+    REG32(SPI_SPIADR) = 0u;
+    REG32(SPI_SPILEN) = (24u << 16) | 8u; /* cmd=8, addr=0, data=24 */
+    REG32(SPI_SPIDUM) = 0u;
+    REG32(SPI_STATUS) = SPI_START_RD_CS0;
+
+    while (((REG32(SPI_STATUS) >> 16) & 0x1Fu) == 0u) {
+    }
+    uint32_t id = REG32(SPI_RXFIFO) & 0x00FFFFFFu;
+    spi_wait_idle();
+    return id;
+}
+
+void bootrom_download_main(void) {
+    dl_mailbox_t *mb = (dl_mailbox_t *)(uintptr_t)DL_MBOX_BASE;
+
+    if (mb->magic != DL_MBOX_MAGIC) {
+        mb->status = DL_ERR_BAD_MAGIC;
+        return;
+    }
+
+    mb->status = DL_STATUS_BUSY;
+    mb->result = 0u;
+
+    spi_init_and_reset_flash();
+
+    uint32_t cmd        = mb->cmd;
+    uint32_t flash_addr = mb->flash_addr & 0x00FFFFFFu;
+    uint32_t mem_addr   = mb->mem_addr;
+    uint32_t length     = mb->length;
+
+    if (cmd == DL_CMD_ERASE_4K) {
+        uint32_t erased = 0u;
+        uint32_t cur    = flash_addr & ~0xFFFu;
+        uint32_t total  = (length == 0u) ? 4096u : length;
+        while (erased < total) {
+            spi_erase_4k_sector(cur);
+            cur    += 4096u;
+            erased += 4096u;
+        }
+        mb->result = erased;
+        mb->status = DL_STATUS_OK;
+    } else if (cmd == DL_CMD_PROGRAM) {
+        const volatile uint8_t *src = (const volatile uint8_t *)(uintptr_t)mem_addr;
+        uint32_t done = 0u;
+        while (done < length) {
+            uint32_t cur_addr = flash_addr + done;
+            uint32_t page_rem = 256u - (cur_addr & 0xFFu);
+            uint32_t left     = length - done;
+            uint32_t chunk    = (left < 32u) ? left : 32u;
+            if (chunk > page_rem) {
+                chunk = page_rem;
+            }
+            spi_program_chunk(cur_addr, src + done, chunk);
+            done += chunk;
+        }
+        mb->result = done;
+        mb->status = DL_STATUS_OK;
+    } else if (cmd == DL_CMD_VERIFY) {
+        const volatile uint8_t *src = (const volatile uint8_t *)(uintptr_t)mem_addr;
+        uint8_t buf[32];
+        uint32_t done = 0u;
+        while (done < length) {
+            uint32_t left  = length - done;
+            uint32_t chunk = (left < 32u) ? left : 32u;
+            spi_read_111_chunk(flash_addr + done, buf, chunk);
+            for (uint32_t i = 0u; i < chunk; ++i) {
+                if (buf[i] != src[done + i]) {
+                    mb->result = done + i;
+                    mb->status = DL_ERR_VERIFY_FAIL;
+                    return;
+                }
+            }
+            done += chunk;
+        }
+        mb->result = done;
+        mb->status = DL_STATUS_OK;
+    } else if (cmd == DL_CMD_READ_JEDEC) {
+        mb->result = spi_read_jedec_id();
+        mb->status = DL_STATUS_OK;
+    } else if (cmd == DL_CMD_REBOOT) {
+        mb->status = DL_STATUS_OK;
+        void (*rom_entry)(void) = (void (*)(void))(uintptr_t)0x00010000u;
+        rom_entry();
+    } else {
+        mb->status = DL_ERR_BAD_CMD;
     }
 }
