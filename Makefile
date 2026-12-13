@@ -467,7 +467,7 @@ test_all: alkaid_test compile_test_src
 # ============================================================================
 # JTAG Debug Module 测试与 OpenOCD + GDB 联合调试目标
 #   make jtag_test [JTAG_CASE=all|tap|abstract|sba|progbuf|step|flash] [JTAG_FLASH_BIN=...] [DUMPWAVE=0|1]
-#   make jtag_sim  [JTAG_RBB_HOST=127.0.0.1] [JTAG_RBB_PORT=9824] [JTAG_FLASH_HEX=...] [DUMPWAVE=0|1]
+#   make jtag_sim  [JTAG_RBB_HOST=127.0.0.1] [JTAG_RBB_PORT=9824] [JTAG_RBB_START_HALTED=0|1] [JTAG_FLASH_HEX=...] [DUMPWAVE=0|1]
 #   make jtag_openocd [JTAG_RBB_HOST=127.0.0.1] [JTAG_RBB_PORT=9824] [OPENOCD_GDB_PORT=3333]
 #   make jtag_gdb  [GDB_ELF=path/to/app.elf] [OPENOCD_GDB_PORT=3333]
 #   make jtag_openocd_gdb jtag_flash_download [GDB_ELF=path/to/app.elf]   # 一键启动仿真 + OpenOCD + GDB
@@ -508,6 +508,7 @@ jtag_test: jtag_compile
 jtag_sim: jtag_compile
 	@echo "[JTAG] Launching Verilator remote_bitbang server on ${JTAG_RBB_HOST}:${JTAG_RBB_PORT}"
 	@EXTRA_ARGS="--rbb-host ${JTAG_RBB_HOST} --rbb-port ${JTAG_RBB_PORT}"; \
+	if [ "${JTAG_RBB_START_HALTED}" = "1" ]; then EXTRA_ARGS="$$EXTRA_ARGS --rbb-start-halted"; fi; \
 	if [ -n "${JTAG_FLASH_HEX}" ]; then EXTRA_ARGS="$$EXTRA_ARGS +flash_img=${JTAG_FLASH_HEX}"; fi; \
 	if [ "${DUMPWAVE}" = "1" ]; then EXTRA_ARGS="$$EXTRA_ARGS --vcd ${JTAG_BUILD_DIR}/tb_jtag_dm_rbb.vcd"; fi; \
 	${JTAG_EXEC} $$EXTRA_ARGS
@@ -534,7 +535,7 @@ jtag_gdb:
 	"${GDB_BIN}" \
 		-ex "set remotetimeout 30" \
 		-ex "target extended-remote localhost:${OPENOCD_GDB_PORT}" \
-		-ex "info reg" \
+		-ex "info registers" \
 		${GDB_EXTRA_ARGS} $$ELF_ARG
 
 jtag_openocd_gdb: jtag_compile
@@ -551,6 +552,7 @@ jtag_openocd_gdb: jtag_compile
 	SIM_LOG="${JTAG_BUILD_DIR}/jtag_sim.log"; \
 	OCD_LOG="${JTAG_BUILD_DIR}/openocd.log"; \
 	SIM_ARGS="--rbb-host ${JTAG_RBB_HOST} --rbb-port ${JTAG_RBB_PORT}"; \
+	SIM_ARGS="$$SIM_ARGS --rbb-start-halted"; \
 	if [ -n "${JTAG_FLASH_HEX}" ]; then SIM_ARGS="$$SIM_ARGS +flash_img=${JTAG_FLASH_HEX}"; fi; \
 	if [ "${DUMPWAVE}" = "1" ]; then SIM_ARGS="$$SIM_ARGS --vcd ${JTAG_BUILD_DIR}/tb_jtag_dm_rbb.vcd"; fi; \
 	SIM_PID=""; OCD_PID=""; \
@@ -562,28 +564,20 @@ jtag_openocd_gdb: jtag_compile
 	echo "[JTAG] Starting Verilator RBB server (log: $$SIM_LOG)..."; \
 	${JTAG_EXEC} $$SIM_ARGS > "$$SIM_LOG" 2>&1 & \
 	SIM_PID=$$!; \
-	${PYTHON} -c "import socket,time,sys; \
-		for _ in range(100): \
-			try: s=socket.create_connection(('${JTAG_RBB_HOST}', ${JTAG_RBB_PORT}), 0.2); s.close(); sys.exit(0) \
-			except OSError: time.sleep(0.1); \
-		sys.exit(1)" || { echo "Error: Verilator RBB server failed to listen on ${JTAG_RBB_HOST}:${JTAG_RBB_PORT}"; cat "$$SIM_LOG"; exit 1; }; \
+	${PYTHON} -c "import socket,time,sys; exec('for _ in range(100):\\n try:\\n  s=socket.create_connection((\'${JTAG_RBB_HOST}\', ${JTAG_RBB_PORT}), 0.2); s.close(); sys.exit(0)\\n except OSError: time.sleep(0.1)\\nsys.exit(1)')" || { echo "Error: Verilator RBB server failed to listen on ${JTAG_RBB_HOST}:${JTAG_RBB_PORT}"; cat "$$SIM_LOG"; exit 1; }; \
 	echo "[JTAG] Starting OpenOCD (log: $$OCD_LOG)..."; \
 	JTAG_RBB_HOST="${JTAG_RBB_HOST}" JTAG_RBB_PORT="${JTAG_RBB_PORT}" \
 	OPENOCD_GDB_PORT="${OPENOCD_GDB_PORT}" OPENOCD_TELNET_PORT="${OPENOCD_TELNET_PORT}" OPENOCD_TCL_PORT="${OPENOCD_TCL_PORT}" \
 	"${OPENOCD_BIN}" -f "${OPENOCD_CFG}" > "$$OCD_LOG" 2>&1 & \
 	OCD_PID=$$!; \
-	${PYTHON} -c "import socket,time,sys; \
-		for _ in range(150): \
-			try: s=socket.create_connection(('127.0.0.1', ${OPENOCD_GDB_PORT}), 0.2); s.close(); sys.exit(0) \
-			except OSError: time.sleep(0.1); \
-		sys.exit(1)" || { echo "Error: OpenOCD failed to open GDB port ${OPENOCD_GDB_PORT}"; cat "$$OCD_LOG"; exit 1; }; \
+	${PYTHON} -c "import socket,time,sys; exec('for _ in range(150):\\n try:\\n  s=socket.create_connection((\'127.0.0.1\', ${OPENOCD_GDB_PORT}), 0.2); s.close(); sys.exit(0)\\n except OSError: time.sleep(0.1)\\nsys.exit(1)')" || { echo "Error: OpenOCD failed to open GDB port ${OPENOCD_GDB_PORT}"; cat "$$OCD_LOG"; exit 1; }; \
 	ELF_ARG="${GDB_ELF}"; \
 	if [ -z "$$ELF_ARG" ] && [ -f "${PROGRAM}.elf" ]; then ELF_ARG="${PROGRAM}.elf"; fi; \
 	echo "[JTAG] OpenOCD ready. Launching GDB -> localhost:${OPENOCD_GDB_PORT} (ELF=$${ELF_ARG:-<none>})"; \
 	"${GDB_BIN}" \
 		-ex "set remotetimeout 30" \
 		-ex "target extended-remote localhost:${OPENOCD_GDB_PORT}" \
-		-ex "info reg" \
+		-ex "info registers" \
 		${GDB_EXTRA_ARGS} $$ELF_ARG
 
 jtag_flash_download:

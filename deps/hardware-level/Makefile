@@ -428,17 +428,11 @@ ifeq ($(ARCH),x86_64)
 		shell := $(shell rm -rf ${SOFTWARE_TOOLS_DIR}/gcc)
 		shell := $(shell mkdir -p ${SOFTWARE_TOOLS_DIR}/gcc && mv x86_64-riscv-gnu-toolchain.tar.xz ${SOFTWARE_TOOLS_DIR}/gcc && cd ${SOFTWARE_TOOLS_DIR}/gcc && tar -xvf x86_64-riscv-gnu-toolchain.tar.xz && rm x86_64-riscv-gnu-toolchain.tar.xz)
 		else
-		shell := $(shell rm riscv-elf-ubuntu-22.04-gcc-nightly.tar.xz)
-		shell := $(shell wget https://hf-mirror.com/datasets/Yusen/tools/resolve/main/riscv-elf-ubuntu-22.04-gcc-nightly.tar.xz || rm riscv-elf-ubuntu-22.04-gcc-nightly.tar.xz)
-		shell := $(shell rm -rf ${SOFTWARE_TOOLS_DIR}/gcc_open)
-		shell := $(shell mkdir -p ${SOFTWARE_TOOLS_DIR}/gcc_open && mv x86_64-open_riscv-gnu-toolchain.tar.xz ${SOFTWARE_TOOLS_DIR}/gcc_open && cd ${SOFTWARE_TOOLS_DIR}/gcc_open && tar -xvf x86_64-open_riscv-gnu-toolchain.tar.xz && rm x86_64-open_riscv-gnu-toolchain.tar.xz)
+		shell := $(shell rm -f riscv64-elf-ubuntu-22.04-gcc.tar.xz && wget -O riscv64-elf-ubuntu-22.04-gcc.tar.xz https://github.com/riscv-collab/riscv-gnu-toolchain/releases/download/2026.10.29/riscv64-elf-ubuntu-22.04-gcc.tar.xz && echo '610f6b108f7a59bfd7f12fddece90e7cd5faccdd951558375fd52628777b5325  riscv64-elf-ubuntu-22.04-gcc.tar.xz' | sha256sum -c - && rm -rf ${SOFTWARE_TOOLS_DIR}/gcc_open && mkdir -p ${SOFTWARE_TOOLS_DIR}/gcc_open && tar -xJf riscv64-elf-ubuntu-22.04-gcc.tar.xz -C ${SOFTWARE_TOOLS_DIR}/gcc_open && mv ${SOFTWARE_TOOLS_DIR}/gcc_open/riscv/* ${SOFTWARE_TOOLS_DIR}/gcc_open/ && rm -rf ${SOFTWARE_TOOLS_DIR}/gcc_open/riscv && rm riscv64-elf-ubuntu-22.04-gcc.tar.xz)
 		endif
 	endif
-	ifeq ($(wildcard $(OPENOCD)),)
-	shell := $(shell rm openocd-12.0_x86_64.tar.xz)
-	shell := $(shell wget https://bitbucket.org/little-w/e203_simulator/downloads/openocd-12.0_x86_64.tar.xz ||  rm openocd-12.0_x86_64.tar.xz)
-	shell := $(shell rm -rf ${SOFTWARE_TOOLS_DIR}/openocd)
-	shell := $(shell mkdir -p ${SOFTWARE_TOOLS_DIR}/openocd && mv openocd-12.0_x86_64.tar.xz ${SOFTWARE_TOOLS_DIR}/openocd && cd ${SOFTWARE_TOOLS_DIR}/openocd && tar -xvf openocd-12.0_x86_64.tar.xz && rm openocd-12.0_x86_64.tar.xz)
+	ifeq ($(shell ${OPENOCD} --version 2>/dev/null | grep -F gacff23f),)
+	shell := $(shell rm -f openocd-0.12.0-dev-x86_64-lin.tar.gz && wget -O openocd-0.12.0-dev-x86_64-lin.tar.gz https://github.com/raspberrypi/pico-sdk-tools/releases/download/v2.3.1-0/openocd-0.12.0%2Bdev-x86_64-lin.tar.gz && echo '7b2ad4bb310356c7e50c17d0a813f7f803765ea4a0610a2191909767835f3b0d  openocd-0.12.0-dev-x86_64-lin.tar.gz' | sha256sum -c - && rm -rf ${SOFTWARE_TOOLS_DIR}/openocd && mkdir -p ${SOFTWARE_TOOLS_DIR}/openocd && tar -xzf openocd-0.12.0-dev-x86_64-lin.tar.gz -C ${SOFTWARE_TOOLS_DIR}/openocd && mkdir -p ${SOFTWARE_TOOLS_DIR}/openocd/bin && ln -sfn ../openocd ${SOFTWARE_TOOLS_DIR}/openocd/bin/openocd && rm openocd-0.12.0-dev-x86_64-lin.tar.gz)
 	endif
 	ifeq ($(wildcard $(QEMU_EXEC)),)
 	shell := $(shell rm openocd-12.0_x86_64.tar.xz)
@@ -462,11 +456,8 @@ else ifeq ($(ARCH),aarch64)
 		shell := $(shell mkdir -p ${SOFTWARE_TOOLS_DIR}/gcc_open && mv arm64-open_riscv-gnu-toolchain.tar.xz ${SOFTWARE_TOOLS_DIR}/gcc_open && cd ${SOFTWARE_TOOLS_DIR}/gcc_open && tar -xvf arm64-open_riscv-gnu-toolchain.tar.xz && rm arm64-open_riscv-gnu-toolchain.tar.xz && mv riscv/* ${SOFTWARE_TOOLS_DIR}/gcc_open && rm -rf riscv)
 		endif
 	endif
-	ifeq ($(wildcard $(OPENOCD)),)
-	shell := $(shell rm openocd-12.0_arm64.tar.xz)
-	shell := $(shell wget https://bitbucket.org/little-w/e203_simulator/downloads/openocd-12.0_arm64.tar.xz || rm openocd-12.0_arm64.tar.xz)
-	shell := $(shell rm -rf ${SOFTWARE_TOOLS_DIR}/openocd)
-	shell := $(shell mkdir -p ${SOFTWARE_TOOLS_DIR}/openocd && mv openocd-12.0_arm64.tar.xz ${SOFTWARE_TOOLS_DIR}/openocd && cd ${SOFTWARE_TOOLS_DIR}/openocd && tar -xvf openocd-12.0_arm64.tar.xz && rm openocd-12.0_arm64.tar.xz)
+	ifeq ($(shell ${OPENOCD} --version 2>/dev/null | grep -F gacff23f),)
+	shell := $(shell rm -f openocd-0.12.0-dev-aarch64-lin.tar.gz && wget -O openocd-0.12.0-dev-aarch64-lin.tar.gz https://github.com/raspberrypi/pico-sdk-tools/releases/download/v2.3.1-0/openocd-0.12.0%2Bdev-aarch64-lin.tar.gz && echo '7b2d56d74ca27485bfc5a72fd59ac6684877a41e09abddcc18475cc9291adff5  openocd-0.12.0-dev-aarch64-lin.tar.gz' | sha256sum -c - && rm -rf ${SOFTWARE_TOOLS_DIR}/openocd && mkdir -p ${SOFTWARE_TOOLS_DIR}/openocd && tar -xzf openocd-0.12.0-dev-aarch64-lin.tar.gz -C ${SOFTWARE_TOOLS_DIR}/openocd && mkdir -p ${SOFTWARE_TOOLS_DIR}/openocd/bin && ln -sfn ../openocd ${SOFTWARE_TOOLS_DIR}/openocd/bin/openocd && rm openocd-0.12.0-dev-aarch64-lin.tar.gz)
 	endif
 	ifeq ($(wildcard $(QEMU_EXEC)),)
 	shell := $(shell rm arm64_qemu-riscv.tar.xz)

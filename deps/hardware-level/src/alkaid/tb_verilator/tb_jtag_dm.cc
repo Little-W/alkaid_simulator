@@ -525,6 +525,7 @@ static void print_usage(const char *prog) {
         "  --flash-bin <path> | +dl_bin=<path>               ALKB Flash binary for T6 (default: built-in 320B image)\n"
         "  --rbb-port <port>                                 Run OpenOCD remote_bitbang TCP server on <port>\n"
         "  --rbb-host <addr>                                 Bind address for remote_bitbang (default: 127.0.0.1)\n"
+        "  --rbb-start-halted                               Halt the hart before accepting OpenOCD\n"
         "  --vcd <path>                                      Dump VCD waveform (requires --trace build)\n"
         "  --help                                            Show this help message\n",
         prog);
@@ -537,6 +538,7 @@ int main(int argc, char **argv) {
     std::string flash_bin_path;
     std::string rbb_host = "127.0.0.1";
     int rbb_port = 0;
+    bool rbb_start_halted = false;
     std::string vcd_path;
 
     for (int i = 1; i < argc; ++i) {
@@ -550,6 +552,8 @@ int main(int argc, char **argv) {
             rbb_port = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "--rbb-host") == 0 && i + 1 < argc) {
             rbb_host = argv[++i];
+        } else if (std::strcmp(argv[i], "--rbb-start-halted") == 0) {
+            rbb_start_halted = true;
         } else if (std::strcmp(argv[i], "--vcd") == 0 && i + 1 < argc) {
             vcd_path = argv[++i];
         } else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
@@ -587,6 +591,12 @@ int main(int argc, char **argv) {
     jtag.step_sys(200);
 
     if (rbb_port > 0) {
+        if (rbb_start_halted) {
+            jtag.reset_tap();
+            jtag.dmi_write(DM_DMCONTROL, 1u);
+            jtag.dm_halt();
+            std::printf("[RBB] Hart halted before OpenOCD connects\n");
+        }
         int rc = run_remote_bitbang_server(dut, jtag, rbb_host, rbb_port);
 #if VM_TRACE
         if (tfp) {
