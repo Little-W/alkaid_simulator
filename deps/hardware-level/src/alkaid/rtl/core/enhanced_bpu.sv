@@ -49,6 +49,7 @@ module enhanced_bpu #(
 ) (
     input wire clk,
     input wire rst_n,
+    input wire [`INST_ADDR_WIDTH-1:0] reset_pc_i, // 复位启动 PC
 
     // pc_i 是 IFU 已寄存的取指 PC，压缩指令模式直接用它查询预测表
     input wire [`INST_ADDR_WIDTH-1:0] pc_i,
@@ -1528,7 +1529,7 @@ module enhanced_bpu #(
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    query_pc_q <= `PC_RESET_ADDR;
+                    query_pc_q <= reset_pc_i;
                     query_ghr_q <= {GHR_WIDTH{1'b0}};
                     previous_query_ghr_q <= {GHR_WIDTH{1'b0}};
                     suspend_after_jump_hold_q <= 1'b0;

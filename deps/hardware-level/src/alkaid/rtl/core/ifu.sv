@@ -60,6 +60,7 @@ module ifu #(
 ) (
     input  wire                        clk,
     input  wire                        rst_n,
+    input  wire [`INST_ADDR_WIDTH-1:0] reset_pc_i,               // 复位启动 PC
 
     // 来自控制单元与执行级的跳转、恢复及更新接口
     input  wire                        jump_flag_i,              // 流水线跳转冲刷标志
@@ -123,7 +124,14 @@ module ifu #(
     input  wire [1:0]                  M_AXI_RRESP,
     input  wire                        M_AXI_RLAST,
     input  wire                        M_AXI_RVALID,
-    output wire                        M_AXI_RREADY
+    output wire                        M_AXI_RREADY,
+
+    // ITCM 直连只读接口（单周期零气泡取指）
+    output wire                        itcm_req_o,               // ITCM 读请求有效
+    output wire [`ITCM_ADDR_WIDTH-1:0] itcm_addr_o,              // ITCM 局部字节地址
+    input  wire                        itcm_gnt_i,               // ITCM 读请求授权
+    input  wire [`BUS_DATA_WIDTH-1:0]  itcm_rdata_i,             // ITCM 读返回数据
+    input  wire                        itcm_rvalid_i             // ITCM 读返回有效
 );
 
     // 内部配置派生参数，用于子模块精准 generate 隔离
@@ -180,6 +188,25 @@ module ifu #(
     logic [`INST_ADDR_WIDTH-1:0] enhanced_predict_pc;
     logic                        enhanced_pc_valid;
 
+    // u_ifu_axi_master 与 u_ifu_tcm_router 之间的内部 AXI4-Full 读通道连线
+    logic [`BUS_ID_WIDTH-1:0]    ifu_arid;
+    logic [`INST_ADDR_WIDTH-1:0] ifu_araddr;
+    logic [7:0]                  ifu_arlen;
+    logic [2:0]                  ifu_arsize;
+    logic [1:0]                  ifu_arburst;
+    logic                        ifu_arlock;
+    logic [3:0]                  ifu_arcache;
+    logic [2:0]                  ifu_arprot;
+    logic [3:0]                  ifu_arqos;
+    logic                        ifu_arvalid;
+    logic                        ifu_arready;
+    logic [`BUS_ID_WIDTH-1:0]    ifu_rid;
+    logic [`BUS_DATA_WIDTH-1:0]  ifu_rdata;
+    logic [1:0]                  ifu_rresp;
+    logic                        ifu_rlast;
+    logic                        ifu_rvalid;
+    logic                        ifu_rready;
+
     // AXI 主机同步给预测器的 FIFO 元数据指针
     logic                        fetch_meta_addr_push;
     logic                        fetch_meta_addr_push_ptr;
@@ -219,7 +246,7 @@ module ifu #(
     assign stall_fetch           = stall_if | pc_misaligned | c_stream_fetch_stall;
     assign stall_predict         = stall_if | pc_misaligned;
     assign stall_pc              = stall_fetch || axi_pc_stall;
-    assign normal_lookup_advance = !stall_pc && M_AXI_ARREADY;
+    assign normal_lookup_advance = !stall_pc && ifu_arready;
     assign normal_recovery_fire  = interrupt_jump_flag_i || bru_pc_redirect_i;
     assign bpu_lookup_advance    = normal_lookup_advance;
 
@@ -278,6 +305,7 @@ module ifu #(
             ) u_enhanced_bpu (
                 .clk                        (clk),
                 .rst_n                      (rst_n),
+                .reset_pc_i                 (reset_pc_i),
                 .pc_i                       (enhanced_predict_pc),
                 .pc_valid_i                 (enhanced_pc_valid),
                 .lookup_advance_i           (bpu_lookup_advance),
@@ -338,7 +366,7 @@ module ifu #(
                 .inst_valid_i               (pred_inst_valid),
                 .inst_len_2_i               (pred_inst_len_2),
                 .pc_i                       (pred_inst_addr),
-                .request_pc_i               (M_AXI_ARADDR),
+                .request_pc_i               (ifu_araddr),
                 .direct_target_i            (inst_direct_target),
                 .jalr_hit_meta_i            (inst_jalr_hit_meta),
                 .fetch_meta_addr_push_i     (fetch_meta_addr_push),
@@ -429,6 +457,7 @@ module ifu #(
     ) u_ifu_ifetch (
         .clk                      (clk),
         .rst_n                    (rst_n),
+        .reset_pc_i               (reset_pc_i),
         .resolved_jump_flag_i     (resolved_jump_flag_i),
         .bru_pc_redirect_i        (bru_pc_redirect_i),
         .resolved_jump_addr_i     (resolved_jump_addr_i),
@@ -442,7 +471,7 @@ module ifu #(
         .predict_jump_flag_i      (ifetch_generic_predict),
         .predict_jump_addr_i      (branch_addr),
         .stall_pc_i               (stall_pc),
-        .axi_arready_i            (M_AXI_ARREADY),
+        .axi_arready_i            (ifu_arready),
         .pc_o                     (pc),
         .pc_next_o                (pc_next),
         .normal_recovery_fire_i   (normal_recovery_fire),
@@ -547,7 +576,57 @@ module ifu #(
         .meta_inst_rd_ptr_o     (fetch_meta_inst_rd_ptr),
         .meta_inst_fifo_empty_o (fetch_meta_inst_fifo_empty),
 
-        // AXI4-Full 读地址通道
+        // AXI4-Full 读地址通道（接入本地 ITCM/AXI 路由器）
+        .M_AXI_ARID    (ifu_arid),
+        .M_AXI_ARADDR  (ifu_araddr),
+        .M_AXI_ARLEN   (ifu_arlen),
+        .M_AXI_ARSIZE  (ifu_arsize),
+        .M_AXI_ARBURST (ifu_arburst),
+        .M_AXI_ARLOCK  (ifu_arlock),
+        .M_AXI_ARCACHE (ifu_arcache),
+        .M_AXI_ARPROT  (ifu_arprot),
+        .M_AXI_ARQOS   (ifu_arqos),
+        .M_AXI_ARVALID (ifu_arvalid),
+        .M_AXI_ARREADY (ifu_arready),
+
+        // AXI4-Full 读数据通道（接入本地 ITCM/AXI 路由器）
+        .M_AXI_RID     (ifu_rid),
+        .M_AXI_RDATA   (ifu_rdata),
+        .M_AXI_RRESP   (ifu_rresp),
+        .M_AXI_RLAST   (ifu_rlast),
+        .M_AXI_RVALID  (ifu_rvalid),
+        .M_AXI_RREADY  (ifu_rready)
+    );
+
+    // ITCM/AXI 取指路由模块例化：命中 ITCM 走单周期直连，否则透传至外部 AXI
+    ifu_tcm_router #(
+        .ID_WIDTH   (`BUS_ID_WIDTH),
+        .ADDR_WIDTH (`INST_ADDR_WIDTH),
+        .DATA_WIDTH (`BUS_DATA_WIDTH)
+    ) u_ifu_tcm_router (
+        .clk           (clk),
+        .rst_n         (rst_n),
+
+        // 上游 AXI 从端（连接 u_ifu_axi_master）
+        .S_AXI_ARID    (ifu_arid),
+        .S_AXI_ARADDR  (ifu_araddr),
+        .S_AXI_ARLEN   (ifu_arlen),
+        .S_AXI_ARSIZE  (ifu_arsize),
+        .S_AXI_ARBURST (ifu_arburst),
+        .S_AXI_ARLOCK  (ifu_arlock),
+        .S_AXI_ARCACHE (ifu_arcache),
+        .S_AXI_ARPROT  (ifu_arprot),
+        .S_AXI_ARQOS   (ifu_arqos),
+        .S_AXI_ARVALID (ifu_arvalid),
+        .S_AXI_ARREADY (ifu_arready),
+        .S_AXI_RID     (ifu_rid),
+        .S_AXI_RDATA   (ifu_rdata),
+        .S_AXI_RRESP   (ifu_rresp),
+        .S_AXI_RLAST   (ifu_rlast),
+        .S_AXI_RVALID  (ifu_rvalid),
+        .S_AXI_RREADY  (ifu_rready),
+
+        // 下游 AXI 主端（连接外部系统总线）
         .M_AXI_ARID    (M_AXI_ARID),
         .M_AXI_ARADDR  (M_AXI_ARADDR),
         .M_AXI_ARLEN   (M_AXI_ARLEN),
@@ -559,14 +638,19 @@ module ifu #(
         .M_AXI_ARQOS   (M_AXI_ARQOS),
         .M_AXI_ARVALID (M_AXI_ARVALID),
         .M_AXI_ARREADY (M_AXI_ARREADY),
-
-        // AXI4-Full 读数据通道
         .M_AXI_RID     (M_AXI_RID),
         .M_AXI_RDATA   (M_AXI_RDATA),
         .M_AXI_RRESP   (M_AXI_RRESP),
         .M_AXI_RLAST   (M_AXI_RLAST),
         .M_AXI_RVALID  (M_AXI_RVALID),
-        .M_AXI_RREADY  (M_AXI_RREADY)
+        .M_AXI_RREADY  (M_AXI_RREADY),
+
+        // ITCM 直连只读接口
+        .itcm_req_o    (itcm_req_o),
+        .itcm_addr_o   (itcm_addr_o),
+        .itcm_gnt_i    (itcm_gnt_i),
+        .itcm_rdata_i  (itcm_rdata_i),
+        .itcm_rvalid_i (itcm_rvalid_i)
     );
 
 endmodule

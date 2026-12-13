@@ -1,0 +1,432 @@
+/*
+ The MIT License (MIT)
+
+ Copyright © 2025 Yusen Wang @yusen.w@qq.com
+
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ copies of the Software, and to permit persons to whom the Software is
+ furnished to do so, subject to the following conditions:
+
+ The above copyright notice and this permission notice shall be included in all
+ copies or substantial portions of the Software.
+
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ SOFTWARE.
+ */
+
+`include "defines.svh"
+
+// LSU DTCM/AXI 路由模块
+// 功能：
+//   1. 位于 u_exu 的 M1 AXI 主端与外部 M1 AXI 总线之间，按访存地址将读写请求分流至
+//      单周期零气泡 DTCM 直连口或外部 AXI4-Full 通道；
+//   2. 严格维护跨通路保序（DTCM 与外部 AXI 在途读写互斥），确保存储器访问顺序一致；
+//   3. DTCM 读支持单周期零气泡背靠背发射（适配 ENABLE_DTCM_LOAD_LOOKAHEAD），内置 1 项读 skid buffer；
+//   4. DTCM 写支持 AW/W 同拍或 AW 先行单拍写入，次拍返回 BVALID 并支持背靠背写入。
+module lsu_dtcm_router #(
+    parameter int ID_WIDTH   = `BUS_ID_WIDTH,   // AXI 事务 ID 位宽
+    parameter int ADDR_WIDTH = `BUS_ADDR_WIDTH, // AXI 地址总线位宽
+    parameter int DATA_WIDTH = `BUS_DATA_WIDTH  // AXI 数据总线位宽
+) (
+    input  wire                        clk,
+    input  wire                        rst_n,
+
+    // 上游 AXI4-Full 从端接口（连接 u_exu）
+    input  wire [ID_WIDTH-1:0]         S_AXI_AWID,
+    input  wire [ADDR_WIDTH-1:0]       S_AXI_AWADDR,
+    input  wire [7:0]                  S_AXI_AWLEN,
+    input  wire [2:0]                  S_AXI_AWSIZE,
+    input  wire [1:0]                  S_AXI_AWBURST,
+    input  wire                        S_AXI_AWLOCK,
+    input  wire [3:0]                  S_AXI_AWCACHE,
+    input  wire [2:0]                  S_AXI_AWPROT,
+    input  wire [3:0]                  S_AXI_AWQOS,
+    input  wire                        S_AXI_AWVALID,
+    output wire                        S_AXI_AWREADY,
+
+    input  wire [DATA_WIDTH-1:0]       S_AXI_WDATA,
+    input  wire [(DATA_WIDTH/8)-1:0]   S_AXI_WSTRB,
+    input  wire                        S_AXI_WLAST,
+    input  wire                        S_AXI_WVALID,
+    output wire                        S_AXI_WREADY,
+
+    output wire [ID_WIDTH-1:0]         S_AXI_BID,
+    output wire [1:0]                  S_AXI_BRESP,
+    output wire                        S_AXI_BVALID,
+    input  wire                        S_AXI_BREADY,
+
+    input  wire [ID_WIDTH-1:0]         S_AXI_ARID,
+    input  wire [ADDR_WIDTH-1:0]       S_AXI_ARADDR,
+    input  wire [7:0]                  S_AXI_ARLEN,
+    input  wire [2:0]                  S_AXI_ARSIZE,
+    input  wire [1:0]                  S_AXI_ARBURST,
+    input  wire                        S_AXI_ARLOCK,
+    input  wire [3:0]                  S_AXI_ARCACHE,
+    input  wire [2:0]                  S_AXI_ARPROT,
+    input  wire [3:0]                  S_AXI_ARQOS,
+    input  wire                        S_AXI_ARVALID,
+    output wire                        S_AXI_ARREADY,
+
+    output wire [ID_WIDTH-1:0]         S_AXI_RID,
+    output wire [DATA_WIDTH-1:0]       S_AXI_RDATA,
+    output wire [1:0]                  S_AXI_RRESP,
+    output wire                        S_AXI_RLAST,
+    output wire                        S_AXI_RVALID,
+    input  wire                        S_AXI_RREADY,
+
+    // 下游 AXI4-Full 主端接口（连接外部系统总线）
+    output wire [ID_WIDTH-1:0]         M_AXI_AWID,
+    output wire [ADDR_WIDTH-1:0]       M_AXI_AWADDR,
+    output wire [7:0]                  M_AXI_AWLEN,
+    output wire [2:0]                  M_AXI_AWSIZE,
+    output wire [1:0]                  M_AXI_AWBURST,
+    output wire                        M_AXI_AWLOCK,
+    output wire [3:0]                  M_AXI_AWCACHE,
+    output wire [2:0]                  M_AXI_AWPROT,
+    output wire [3:0]                  M_AXI_AWQOS,
+    output wire                        M_AXI_AWVALID,
+    input  wire                        M_AXI_AWREADY,
+
+    output wire [DATA_WIDTH-1:0]       M_AXI_WDATA,
+    output wire [(DATA_WIDTH/8)-1:0]   M_AXI_WSTRB,
+    output wire                        M_AXI_WLAST,
+    output wire                        M_AXI_WVALID,
+    input  wire                        M_AXI_WREADY,
+
+    input  wire [ID_WIDTH-1:0]         M_AXI_BID,
+    input  wire [1:0]                  M_AXI_BRESP,
+    input  wire                        M_AXI_BVALID,
+    output wire                        M_AXI_BREADY,
+
+    output wire [ID_WIDTH-1:0]         M_AXI_ARID,
+    output wire [ADDR_WIDTH-1:0]       M_AXI_ARADDR,
+    output wire [7:0]                  M_AXI_ARLEN,
+    output wire [2:0]                  M_AXI_ARSIZE,
+    output wire [1:0]                  M_AXI_ARBURST,
+    output wire                        M_AXI_ARLOCK,
+    output wire [3:0]                  M_AXI_ARCACHE,
+    output wire [2:0]                  M_AXI_ARPROT,
+    output wire [3:0]                  M_AXI_ARQOS,
+    output wire                        M_AXI_ARVALID,
+    input  wire                        M_AXI_ARREADY,
+
+    input  wire [ID_WIDTH-1:0]         M_AXI_RID,
+    input  wire [DATA_WIDTH-1:0]       M_AXI_RDATA,
+    input  wire [1:0]                  M_AXI_RRESP,
+    input  wire                        M_AXI_RLAST,
+    input  wire                        M_AXI_RVALID,
+    output wire                        M_AXI_RREADY,
+
+    // DTCM 直连读写端口
+    output wire                        dtcm_re_o,     // DTCM 读使能
+    output wire [`DTCM_ADDR_WIDTH-1:0] dtcm_raddr_o,  // DTCM 读局部字节地址
+    input  wire [DATA_WIDTH-1:0]       dtcm_rdata_i,  // DTCM 读返回数据
+    input  wire                        dtcm_rvalid_i, // DTCM 读返回有效
+    output wire                        dtcm_we_o,     // DTCM 写使能
+    output wire [(DATA_WIDTH/8)-1:0]   dtcm_wstrb_o,  // DTCM 写字节掩码
+    output wire [`DTCM_ADDR_WIDTH-1:0] dtcm_waddr_o,  // DTCM 写局部字节地址
+    output wire [DATA_WIDTH-1:0]       dtcm_wdata_o,  // DTCM 写数据
+    input  wire                        dtcm_gnt_i     // DTCM 访存授权
+);
+
+    localparam logic [ADDR_WIDTH-1:0] DTCM_BASE_PADDED = ADDR_WIDTH'(`DTCM_BASE_ADDR);
+
+    // 读写地址译码
+    logic hit_dtcm_r;
+    logic hit_dtcm_w;
+    assign hit_dtcm_r = (S_AXI_ARADDR[ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
+                         DTCM_BASE_PADDED[ADDR_WIDTH-1:`DTCM_ADDR_WIDTH]);
+    assign hit_dtcm_w = (S_AXI_AWADDR[ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
+                         DTCM_BASE_PADDED[ADDR_WIDTH-1:`DTCM_ADDR_WIDTH]);
+
+    // 外部 AXI 在途跟踪寄存器
+    logic [2:0] axi_r_cnt_q;
+    logic [2:0] axi_w_cnt_q;
+    logic [2:0] axi_w_need_data_cnt_q; // 已发 AW 尚未发完 WLAST 的 AXI 写事务数
+    logic       axi_w_ahead_q;         // 外部 AXI 写数据先于写地址完成标志
+
+    // DTCM 读路径跟踪与 1 项 skid buffer
+    logic [1:0]            dtcm_r_cnt_q;
+    logic [ID_WIDTH-1:0]   dtcm_rid_q;
+    logic                  dtcm_skid_valid_q;
+    logic [DATA_WIDTH-1:0] dtcm_skid_data_q;
+    logic [ID_WIDTH-1:0]   dtcm_skid_id_q;
+
+    // DTCM 写路径跟踪（支持 AW/W 同拍或 AW 先行）
+    logic                        dtcm_aw_pend_q;
+    logic [`DTCM_ADDR_WIDTH-1:0] dtcm_aw_addr_q;
+    logic [ID_WIDTH-1:0]         dtcm_aw_id_q;
+    logic                        dtcm_b_valid_q;
+    logic [ID_WIDTH-1:0]         dtcm_bid_q;
+
+    // 跨通路忙状态判定
+    logic axi_busy;
+    logic dtcm_busy;
+    assign axi_busy  = (axi_r_cnt_q != 3'd0) || (axi_w_cnt_q != 3'd0) ||
+                       (axi_w_need_data_cnt_q != 3'd0) || axi_w_ahead_q;
+    assign dtcm_busy = (dtcm_r_cnt_q != 2'd0) || dtcm_skid_valid_q ||
+                       dtcm_b_valid_q || dtcm_aw_pend_q;
+
+    // 同拍读写分别命中不同目标时，读请求优先，严格维持跨通路互斥
+    logic ar_targets_dtcm;
+    logic ar_targets_axi;
+    assign ar_targets_dtcm = S_AXI_ARVALID && hit_dtcm_r;
+    assign ar_targets_axi  = S_AXI_ARVALID && !hit_dtcm_r;
+
+    // 各通路发射允许信号
+    logic dtcm_r_can_issue;
+    logic dtcm_w_can_issue;
+    logic axi_r_can_issue;
+    logic axi_w_can_issue;
+
+    assign dtcm_r_can_issue = !axi_busy && !dtcm_skid_valid_q &&
+                              ((dtcm_r_cnt_q == 2'd0) || (dtcm_rvalid_i && S_AXI_RREADY));
+    assign dtcm_w_can_issue = !axi_busy && !ar_targets_axi && !dtcm_aw_pend_q &&
+                              (!dtcm_b_valid_q || S_AXI_BREADY);
+    assign axi_r_can_issue  = !dtcm_busy && (axi_r_cnt_q != 3'd7);
+    assign axi_w_can_issue  = !dtcm_busy && !ar_targets_dtcm && (axi_w_cnt_q != 3'd7);
+
+    // ---------------- 读通路控制 ----------------
+    logic dtcm_re_comb;
+    logic dtcm_r_fire;
+    logic axi_ar_valid_comb;
+    logic axi_ar_fire;
+    logic resp_from_dtcm;
+    logic dtcm_r_retire;
+    logic axi_r_last_fire;
+
+    assign dtcm_re_comb      = ar_targets_dtcm && dtcm_r_can_issue;
+    assign dtcm_r_fire       = dtcm_re_comb && dtcm_gnt_i;
+    assign axi_ar_valid_comb = ar_targets_axi && axi_r_can_issue;
+    assign axi_ar_fire       = axi_ar_valid_comb && M_AXI_ARREADY;
+
+    assign resp_from_dtcm  = dtcm_skid_valid_q || dtcm_rvalid_i;
+    assign dtcm_r_retire   = resp_from_dtcm && S_AXI_RREADY;
+    assign axi_r_last_fire = !resp_from_dtcm && (axi_r_cnt_q != 3'd0) &&
+                             M_AXI_RVALID && S_AXI_RREADY && M_AXI_RLAST;
+
+    // ---------------- 写通路控制 ----------------
+    logic dtcm_w_same_cycle_req;
+    logic dtcm_aw_only_accept;
+    logic dtcm_w_from_pend_req;
+    logic dtcm_we_comb;
+    logic dtcm_w_fire;
+    logic dtcm_b_retire;
+
+    logic axi_aw_valid_comb;
+    logic axi_aw_fire;
+    logic axi_w_route_active;
+    logic axi_w_valid_comb;
+    logic axi_w_last_fire;
+    logic axi_b_fire;
+
+    // DTCM 写：同拍 AW+W 直接写入；若仅 AW 到达则先锁存地址等待 W
+    assign dtcm_w_same_cycle_req = S_AXI_AWVALID && S_AXI_WVALID && hit_dtcm_w && dtcm_w_can_issue;
+    assign dtcm_aw_only_accept   = S_AXI_AWVALID && !S_AXI_WVALID && hit_dtcm_w && dtcm_w_can_issue;
+    assign dtcm_w_from_pend_req  = dtcm_aw_pend_q && S_AXI_WVALID && (!dtcm_b_valid_q || S_AXI_BREADY);
+    assign dtcm_we_comb          = dtcm_w_from_pend_req || dtcm_w_same_cycle_req;
+    assign dtcm_w_fire           = dtcm_we_comb && dtcm_gnt_i;
+    assign dtcm_b_retire         = dtcm_b_valid_q && S_AXI_BREADY;
+
+    // 外部 AXI 写
+    assign axi_aw_valid_comb  = S_AXI_AWVALID && !hit_dtcm_w && axi_w_can_issue && !dtcm_aw_pend_q;
+    assign axi_aw_fire        = axi_aw_valid_comb && M_AXI_AWREADY;
+    assign axi_w_route_active = !axi_w_ahead_q &&
+                                ((axi_w_need_data_cnt_q != 3'd0) ||
+                                 (!dtcm_aw_pend_q && S_AXI_AWVALID && !hit_dtcm_w && axi_w_can_issue));
+    assign axi_w_valid_comb   = S_AXI_WVALID && axi_w_route_active;
+    assign axi_w_last_fire    = axi_w_valid_comb && M_AXI_WREADY && S_AXI_WLAST;
+    assign axi_b_fire         = !dtcm_b_valid_q && (axi_w_cnt_q != 3'd0) &&
+                                M_AXI_BVALID && S_AXI_BREADY;
+
+    // ---------------- 组合输出驱动 ----------------
+    logic                        s_arready_comb;
+    logic [ID_WIDTH-1:0]         s_rid_comb;
+    logic [DATA_WIDTH-1:0]       s_rdata_comb;
+    logic [1:0]                  s_rresp_comb;
+    logic                        s_rlast_comb;
+    logic                        s_rvalid_comb;
+    logic                        m_rready_comb;
+
+    logic                        s_awready_comb;
+    logic                        s_wready_comb;
+    logic [ID_WIDTH-1:0]         s_bid_comb;
+    logic [1:0]                  s_bresp_comb;
+    logic                        s_bvalid_comb;
+    logic                        m_bready_comb;
+    logic [`DTCM_ADDR_WIDTH-1:0] dtcm_waddr_comb;
+
+    assign s_arready_comb = hit_dtcm_r ? (dtcm_r_can_issue && dtcm_gnt_i) :
+                                         (axi_r_can_issue && M_AXI_ARREADY);
+    assign s_rvalid_comb  = resp_from_dtcm ? 1'b1 :
+                            ((axi_r_cnt_q != 3'd0) ? M_AXI_RVALID : 1'b0);
+    assign s_rdata_comb   = dtcm_skid_valid_q ? dtcm_skid_data_q :
+                            dtcm_rvalid_i     ? dtcm_rdata_i     : M_AXI_RDATA;
+    assign s_rid_comb     = dtcm_skid_valid_q ? dtcm_skid_id_q   :
+                            dtcm_rvalid_i     ? dtcm_rid_q       : M_AXI_RID;
+    assign s_rresp_comb   = resp_from_dtcm ? 2'b00 : M_AXI_RRESP;
+    assign s_rlast_comb   = resp_from_dtcm ? 1'b1  : M_AXI_RLAST;
+    assign m_rready_comb  = resp_from_dtcm ? 1'b0  : S_AXI_RREADY;
+
+    assign s_awready_comb = dtcm_aw_pend_q ? 1'b0 :
+                            hit_dtcm_w     ? (dtcm_w_can_issue && (S_AXI_WVALID ? dtcm_gnt_i : 1'b1)) :
+                                             (axi_w_can_issue && M_AXI_AWREADY);
+    assign s_wready_comb  = dtcm_aw_pend_q ? ((!dtcm_b_valid_q || S_AXI_BREADY) && dtcm_gnt_i) :
+                            (S_AXI_AWVALID && hit_dtcm_w && dtcm_w_can_issue) ? dtcm_gnt_i :
+                            axi_w_route_active ? M_AXI_WREADY : 1'b0;
+
+    assign s_bvalid_comb  = dtcm_b_valid_q ? 1'b1 :
+                            ((axi_w_cnt_q != 3'd0) ? M_AXI_BVALID : 1'b0);
+    assign s_bid_comb     = dtcm_b_valid_q ? dtcm_bid_q : M_AXI_BID;
+    assign s_bresp_comb   = dtcm_b_valid_q ? 2'b00 : M_AXI_BRESP;
+    assign m_bready_comb  = dtcm_b_valid_q ? 1'b0 : S_AXI_BREADY;
+
+    assign dtcm_waddr_comb = dtcm_aw_pend_q ? dtcm_aw_addr_q : S_AXI_AWADDR[`DTCM_ADDR_WIDTH-1:0];
+
+    // 上游 AXI 从端输出连接
+    assign S_AXI_AWREADY = s_awready_comb;
+    assign S_AXI_WREADY  = s_wready_comb;
+    assign S_AXI_BID     = s_bid_comb;
+    assign S_AXI_BRESP   = s_bresp_comb;
+    assign S_AXI_BVALID  = s_bvalid_comb;
+    assign S_AXI_ARREADY = s_arready_comb;
+    assign S_AXI_RID     = s_rid_comb;
+    assign S_AXI_RDATA   = s_rdata_comb;
+    assign S_AXI_RRESP   = s_rresp_comb;
+    assign S_AXI_RLAST   = s_rlast_comb;
+    assign S_AXI_RVALID  = s_rvalid_comb;
+
+    // 下游 AXI 主端输出连接
+    assign M_AXI_AWID    = S_AXI_AWID;
+    assign M_AXI_AWADDR  = S_AXI_AWADDR;
+    assign M_AXI_AWLEN   = S_AXI_AWLEN;
+    assign M_AXI_AWSIZE  = S_AXI_AWSIZE;
+    assign M_AXI_AWBURST = S_AXI_AWBURST;
+    assign M_AXI_AWLOCK  = S_AXI_AWLOCK;
+    assign M_AXI_AWCACHE = S_AXI_AWCACHE;
+    assign M_AXI_AWPROT  = S_AXI_AWPROT;
+    assign M_AXI_AWQOS   = S_AXI_AWQOS;
+    assign M_AXI_AWVALID = axi_aw_valid_comb;
+    assign M_AXI_WDATA   = S_AXI_WDATA;
+    assign M_AXI_WSTRB   = S_AXI_WSTRB;
+    assign M_AXI_WLAST   = S_AXI_WLAST;
+    assign M_AXI_WVALID  = axi_w_valid_comb;
+    assign M_AXI_BREADY  = m_bready_comb;
+
+    assign M_AXI_ARID    = S_AXI_ARID;
+    assign M_AXI_ARADDR  = S_AXI_ARADDR;
+    assign M_AXI_ARLEN   = S_AXI_ARLEN;
+    assign M_AXI_ARSIZE  = S_AXI_ARSIZE;
+    assign M_AXI_ARBURST = S_AXI_ARBURST;
+    assign M_AXI_ARLOCK  = S_AXI_ARLOCK;
+    assign M_AXI_ARCACHE = S_AXI_ARCACHE;
+    assign M_AXI_ARPROT  = S_AXI_ARPROT;
+    assign M_AXI_ARQOS   = S_AXI_ARQOS;
+    assign M_AXI_ARVALID = axi_ar_valid_comb;
+    assign M_AXI_RREADY  = m_rready_comb;
+
+    // DTCM 直连输出连接
+    assign dtcm_re_o    = dtcm_re_comb;
+    assign dtcm_raddr_o = S_AXI_ARADDR[`DTCM_ADDR_WIDTH-1:0];
+    assign dtcm_we_o    = dtcm_we_comb;
+    assign dtcm_wstrb_o = S_AXI_WSTRB;
+    assign dtcm_waddr_o = dtcm_waddr_comb;
+    assign dtcm_wdata_o = S_AXI_WDATA;
+
+    // 时序状态更新
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            axi_r_cnt_q           <= 3'd0;
+            axi_w_cnt_q           <= 3'd0;
+            axi_w_need_data_cnt_q <= 3'd0;
+            axi_w_ahead_q         <= 1'b0;
+            dtcm_r_cnt_q          <= 2'd0;
+            dtcm_rid_q            <= {ID_WIDTH{1'b0}};
+            dtcm_skid_valid_q     <= 1'b0;
+            dtcm_skid_data_q      <= {DATA_WIDTH{1'b0}};
+            dtcm_skid_id_q        <= {ID_WIDTH{1'b0}};
+            dtcm_aw_pend_q        <= 1'b0;
+            dtcm_aw_addr_q        <= {`DTCM_ADDR_WIDTH{1'b0}};
+            dtcm_aw_id_q          <= {ID_WIDTH{1'b0}};
+            dtcm_b_valid_q        <= 1'b0;
+            dtcm_bid_q            <= {ID_WIDTH{1'b0}};
+        end else begin
+            // 外部 AXI 读在途计数
+            case ({axi_ar_fire, axi_r_last_fire})
+                2'b10:   axi_r_cnt_q <= axi_r_cnt_q + 3'd1;
+                2'b01:   axi_r_cnt_q <= axi_r_cnt_q - 3'd1;
+                default: axi_r_cnt_q <= axi_r_cnt_q;
+            endcase
+
+            // 外部 AXI 写在途计数
+            case ({axi_aw_fire, axi_b_fire})
+                2'b10:   axi_w_cnt_q <= axi_w_cnt_q + 3'd1;
+                2'b01:   axi_w_cnt_q <= axi_w_cnt_q - 3'd1;
+                default: axi_w_cnt_q <= axi_w_cnt_q;
+            endcase
+
+            // 外部 AXI AW 与 WLAST 配对跟踪
+            if (axi_aw_fire && !axi_w_last_fire) begin
+                if (axi_w_ahead_q) begin
+                    axi_w_ahead_q <= 1'b0;
+                end else begin
+                    axi_w_need_data_cnt_q <= axi_w_need_data_cnt_q + 3'd1;
+                end
+            end else if (!axi_aw_fire && axi_w_last_fire) begin
+                if (axi_w_need_data_cnt_q != 3'd0) begin
+                    axi_w_need_data_cnt_q <= axi_w_need_data_cnt_q - 3'd1;
+                end else begin
+                    axi_w_ahead_q <= 1'b1;
+                end
+            end
+
+            // DTCM 读在途计数与 ID 锁存
+            case ({dtcm_r_fire, dtcm_r_retire})
+                2'b10:   dtcm_r_cnt_q <= dtcm_r_cnt_q + 2'd1;
+                2'b01:   dtcm_r_cnt_q <= dtcm_r_cnt_q - 2'd1;
+                default: dtcm_r_cnt_q <= dtcm_r_cnt_q;
+            endcase
+
+            if (dtcm_r_fire) begin
+                dtcm_rid_q <= S_AXI_ARID;
+            end
+
+            // DTCM 读响应 skid buffer
+            if (dtcm_skid_valid_q) begin
+                if (S_AXI_RREADY) begin
+                    dtcm_skid_valid_q <= 1'b0;
+                end
+            end else if (dtcm_rvalid_i && !S_AXI_RREADY) begin
+                dtcm_skid_valid_q <= 1'b1;
+                dtcm_skid_data_q  <= dtcm_rdata_i;
+                dtcm_skid_id_q    <= dtcm_rid_q;
+            end
+
+            // DTCM 写地址缓存（仅 AW 先于 W 到达时置位）
+            if (dtcm_aw_only_accept) begin
+                dtcm_aw_pend_q <= 1'b1;
+                dtcm_aw_addr_q <= S_AXI_AWADDR[`DTCM_ADDR_WIDTH-1:0];
+                dtcm_aw_id_q   <= S_AXI_AWID;
+            end else if (dtcm_w_from_pend_req && dtcm_gnt_i) begin
+                dtcm_aw_pend_q <= 1'b0;
+            end
+
+            // DTCM 写响应通道状态
+            if (dtcm_w_fire) begin
+                dtcm_b_valid_q <= 1'b1;
+                dtcm_bid_q     <= dtcm_aw_pend_q ? dtcm_aw_id_q : S_AXI_AWID;
+            end else if (dtcm_b_retire) begin
+                dtcm_b_valid_q <= 1'b0;
+            end
+        end
+    end
+
+endmodule

@@ -74,6 +74,7 @@ module core_top #(
 
     input  wire                             clk,
     input  wire                             rst_n,
+    input  wire                             boot_sel_i,       // 启动介质选择：1=BootROM，0=ITCM
     // 外部CLINT接口 - 由SoC层实例化
     input  wire [`INST_ADDR_WIDTH-1:0]      clint_int_addr_i,
     input  wire                             clint_int_jump_i,
@@ -163,7 +164,25 @@ module core_top #(
     input  wire [1:0]                       M1_AXI_RRESP,
     input  wire                             M1_AXI_RLAST,
     input  wire                             M1_AXI_RVALID,
-    output wire                             M1_AXI_RREADY
+    output wire                             M1_AXI_RREADY,
+
+    // ITCM 直连只读接口（单周期零气泡取指）
+    output wire                             itcm_req_o,       // ITCM 读请求有效
+    output wire [`ITCM_ADDR_WIDTH-1:0]      itcm_addr_o,      // ITCM 局部字节地址
+    input  wire                             itcm_gnt_i,       // ITCM 读请求授权
+    input  wire [`BUS_DATA_WIDTH-1:0]       itcm_rdata_i,     // ITCM 读返回数据
+    input  wire                             itcm_rvalid_i,    // ITCM 读返回有效
+
+    // DTCM 直连读写接口（单周期零气泡访存）
+    output wire                             dtcm_re_o,        // DTCM 读使能
+    output wire [`DTCM_ADDR_WIDTH-1:0]      dtcm_raddr_o,     // DTCM 读局部字节地址
+    input  wire [`BUS_DATA_WIDTH-1:0]       dtcm_rdata_i,     // DTCM 读返回数据
+    input  wire                             dtcm_rvalid_i,    // DTCM 读返回有效
+    output wire                             dtcm_we_o,        // DTCM 写使能
+    output wire [(`BUS_DATA_WIDTH/8)-1:0]   dtcm_wstrb_o,     // DTCM 写字节掩码
+    output wire [`DTCM_ADDR_WIDTH-1:0]      dtcm_waddr_o,     // DTCM 写局部字节地址
+    output wire [`BUS_DATA_WIDTH-1:0]       dtcm_wdata_o,     // DTCM 写数据
+    input  wire                             dtcm_gnt_i        // DTCM 访存授权
 );
 
     generate
@@ -651,6 +670,9 @@ module core_top #(
         end
     endgenerate
 
+    // 启动复位 PC 选择：boot_sel_i=1 从 BootROM 启动，否则从 ITCM 启动
+    wire [`INST_ADDR_WIDTH-1:0] reset_pc = boot_sel_i ? `PC_RESET_BOOTROM : `PC_RESET_ITCM;
+
     // IFU模块例化
     ifu #(
         .PIPELINE_STAGES           (PIPELINE_STAGES),
@@ -684,6 +706,7 @@ module core_top #(
     ) u_ifu (
         .clk              (clk),
         .rst_n            (rst_n),
+        .reset_pc_i       (reset_pc),
         .jump_flag_i      (ctrl_jump_flag_o),
         .jump_addr_i      (ctrl_jump_addr_o),
         .resolved_jump_flag_i(ifu_bru_jump_flag),
@@ -741,7 +764,14 @@ module core_top #(
         .M_AXI_RRESP       (M0_AXI_RRESP),
         .M_AXI_RLAST       (M0_AXI_RLAST),
         .M_AXI_RVALID      (M0_AXI_RVALID),
-        .M_AXI_RREADY      (M0_AXI_RREADY)
+        .M_AXI_RREADY      (M0_AXI_RREADY),
+
+        // ITCM 直连只读接口
+        .itcm_req_o        (itcm_req_o),
+        .itcm_addr_o       (itcm_addr_o),
+        .itcm_gnt_i        (itcm_gnt_i),
+        .itcm_rdata_i      (itcm_rdata_i),
+        .itcm_rvalid_i     (itcm_rvalid_i)
     );
 
     // ctrl 模块接收 dispatch 提供的 HDU stall 信号并控制流水线进入 stall
@@ -1114,6 +1144,45 @@ module core_top #(
 
     );
 
+    // u_exu 与 u_lsu_dtcm_router 之间的内部 M1 AXI4-Full 连线
+    logic [`BUS_ID_WIDTH-1:0]       exu_m1_axi_awid;
+    logic [`BUS_ADDR_WIDTH-1:0]     exu_m1_axi_awaddr;
+    logic [7:0]                     exu_m1_axi_awlen;
+    logic [2:0]                     exu_m1_axi_awsize;
+    logic [1:0]                     exu_m1_axi_awburst;
+    logic                           exu_m1_axi_awlock;
+    logic [3:0]                     exu_m1_axi_awcache;
+    logic [2:0]                     exu_m1_axi_awprot;
+    logic [3:0]                     exu_m1_axi_awqos;
+    logic                           exu_m1_axi_awvalid;
+    logic                           exu_m1_axi_awready;
+    logic [`BUS_DATA_WIDTH-1:0]     exu_m1_axi_wdata;
+    logic [(`BUS_DATA_WIDTH/8)-1:0] exu_m1_axi_wstrb;
+    logic                           exu_m1_axi_wlast;
+    logic                           exu_m1_axi_wvalid;
+    logic                           exu_m1_axi_wready;
+    logic [`BUS_ID_WIDTH-1:0]       exu_m1_axi_bid;
+    logic [1:0]                     exu_m1_axi_bresp;
+    logic                           exu_m1_axi_bvalid;
+    logic                           exu_m1_axi_bready;
+    logic [`BUS_ID_WIDTH-1:0]       exu_m1_axi_arid;
+    logic [`BUS_ADDR_WIDTH-1:0]     exu_m1_axi_araddr;
+    logic [7:0]                     exu_m1_axi_arlen;
+    logic [2:0]                     exu_m1_axi_arsize;
+    logic [1:0]                     exu_m1_axi_arburst;
+    logic                           exu_m1_axi_arlock;
+    logic [3:0]                     exu_m1_axi_arcache;
+    logic [2:0]                     exu_m1_axi_arprot;
+    logic [3:0]                     exu_m1_axi_arqos;
+    logic                           exu_m1_axi_arvalid;
+    logic                           exu_m1_axi_arready;
+    logic [`BUS_ID_WIDTH-1:0]       exu_m1_axi_rid;
+    logic [`BUS_DATA_WIDTH-1:0]     exu_m1_axi_rdata;
+    logic [1:0]                     exu_m1_axi_rresp;
+    logic                           exu_m1_axi_rlast;
+    logic                           exu_m1_axi_rvalid;
+    logic                           exu_m1_axi_rready;
+
     // 实例化 exu 模块，并连接各执行结果的 commit_id
     exu #(
         .PIPELINE_STAGES        (PIPELINE_STAGES),
@@ -1372,44 +1441,143 @@ module core_top #(
         .misaligned_load_o (exu_misaligned_load_o),
         .misaligned_store_o(exu_misaligned_store_o),
         .misaligned_fetch_o(misaligned_fetch_o),  // misaligned fetch信号输出
-        // Connect the EXU AXI4-Full data access interface.
-        .M_AXI_AWID        (M1_AXI_AWID),
-        .M_AXI_AWADDR      (M1_AXI_AWADDR),
-        .M_AXI_AWLEN       (M1_AXI_AWLEN),
-        .M_AXI_AWSIZE      (M1_AXI_AWSIZE),
-        .M_AXI_AWBURST     (M1_AXI_AWBURST),
-        .M_AXI_AWLOCK      (M1_AXI_AWLOCK),
-        .M_AXI_AWCACHE     (M1_AXI_AWCACHE),
-        .M_AXI_AWPROT      (M1_AXI_AWPROT),
-        .M_AXI_AWQOS       (M1_AXI_AWQOS),
-        .M_AXI_AWVALID     (M1_AXI_AWVALID),
-        .M_AXI_AWREADY     (M1_AXI_AWREADY),
-        .M_AXI_WDATA       (M1_AXI_WDATA),
-        .M_AXI_WSTRB       (M1_AXI_WSTRB),
-        .M_AXI_WLAST       (M1_AXI_WLAST),
-        .M_AXI_WVALID      (M1_AXI_WVALID),
-        .M_AXI_WREADY      (M1_AXI_WREADY),
-        .M_AXI_BID         (M1_AXI_BID),
-        .M_AXI_BRESP       (M1_AXI_BRESP),
-        .M_AXI_BVALID      (M1_AXI_BVALID),
-        .M_AXI_BREADY      (M1_AXI_BREADY),
-        .M_AXI_ARID        (M1_AXI_ARID),
-        .M_AXI_ARADDR      (M1_AXI_ARADDR),
-        .M_AXI_ARLEN       (M1_AXI_ARLEN),
-        .M_AXI_ARSIZE      (M1_AXI_ARSIZE),
-        .M_AXI_ARBURST     (M1_AXI_ARBURST),
-        .M_AXI_ARLOCK      (M1_AXI_ARLOCK),
-        .M_AXI_ARCACHE     (M1_AXI_ARCACHE),
-        .M_AXI_ARPROT      (M1_AXI_ARPROT),
-        .M_AXI_ARQOS       (M1_AXI_ARQOS),
-        .M_AXI_ARVALID     (M1_AXI_ARVALID),
-        .M_AXI_ARREADY     (M1_AXI_ARREADY),
-        .M_AXI_RID         (M1_AXI_RID),
-        .M_AXI_RDATA       (M1_AXI_RDATA),
-        .M_AXI_RRESP       (M1_AXI_RRESP),
-        .M_AXI_RLAST       (M1_AXI_RLAST),
-        .M_AXI_RVALID      (M1_AXI_RVALID),
-        .M_AXI_RREADY      (M1_AXI_RREADY)
+        // EXU AXI4-Full 数据访存接口接入本地 DTCM/AXI 路由器
+        .M_AXI_AWID        (exu_m1_axi_awid),
+        .M_AXI_AWADDR      (exu_m1_axi_awaddr),
+        .M_AXI_AWLEN       (exu_m1_axi_awlen),
+        .M_AXI_AWSIZE      (exu_m1_axi_awsize),
+        .M_AXI_AWBURST     (exu_m1_axi_awburst),
+        .M_AXI_AWLOCK      (exu_m1_axi_awlock),
+        .M_AXI_AWCACHE     (exu_m1_axi_awcache),
+        .M_AXI_AWPROT      (exu_m1_axi_awprot),
+        .M_AXI_AWQOS       (exu_m1_axi_awqos),
+        .M_AXI_AWVALID     (exu_m1_axi_awvalid),
+        .M_AXI_AWREADY     (exu_m1_axi_awready),
+        .M_AXI_WDATA       (exu_m1_axi_wdata),
+        .M_AXI_WSTRB       (exu_m1_axi_wstrb),
+        .M_AXI_WLAST       (exu_m1_axi_wlast),
+        .M_AXI_WVALID      (exu_m1_axi_wvalid),
+        .M_AXI_WREADY      (exu_m1_axi_wready),
+        .M_AXI_BID         (exu_m1_axi_bid),
+        .M_AXI_BRESP       (exu_m1_axi_bresp),
+        .M_AXI_BVALID      (exu_m1_axi_bvalid),
+        .M_AXI_BREADY      (exu_m1_axi_bready),
+        .M_AXI_ARID        (exu_m1_axi_arid),
+        .M_AXI_ARADDR      (exu_m1_axi_araddr),
+        .M_AXI_ARLEN       (exu_m1_axi_arlen),
+        .M_AXI_ARSIZE      (exu_m1_axi_arsize),
+        .M_AXI_ARBURST     (exu_m1_axi_arburst),
+        .M_AXI_ARLOCK      (exu_m1_axi_arlock),
+        .M_AXI_ARCACHE     (exu_m1_axi_arcache),
+        .M_AXI_ARPROT      (exu_m1_axi_arprot),
+        .M_AXI_ARQOS       (exu_m1_axi_arqos),
+        .M_AXI_ARVALID     (exu_m1_axi_arvalid),
+        .M_AXI_ARREADY     (exu_m1_axi_arready),
+        .M_AXI_RID         (exu_m1_axi_rid),
+        .M_AXI_RDATA       (exu_m1_axi_rdata),
+        .M_AXI_RRESP       (exu_m1_axi_rresp),
+        .M_AXI_RLAST       (exu_m1_axi_rlast),
+        .M_AXI_RVALID      (exu_m1_axi_rvalid),
+        .M_AXI_RREADY      (exu_m1_axi_rready)
+    );
+
+    // LSU DTCM/AXI 路由模块例化：命中 DTCM 走单周期直连，否则透传至外部 M1 AXI
+    lsu_dtcm_router #(
+        .ID_WIDTH   (`BUS_ID_WIDTH),
+        .ADDR_WIDTH (`BUS_ADDR_WIDTH),
+        .DATA_WIDTH (`BUS_DATA_WIDTH)
+    ) u_lsu_dtcm_router (
+        .clk           (clk),
+        .rst_n         (rst_n),
+
+        // 上游 AXI 从端（连接 u_exu）
+        .S_AXI_AWID    (exu_m1_axi_awid),
+        .S_AXI_AWADDR  (exu_m1_axi_awaddr),
+        .S_AXI_AWLEN   (exu_m1_axi_awlen),
+        .S_AXI_AWSIZE  (exu_m1_axi_awsize),
+        .S_AXI_AWBURST (exu_m1_axi_awburst),
+        .S_AXI_AWLOCK  (exu_m1_axi_awlock),
+        .S_AXI_AWCACHE (exu_m1_axi_awcache),
+        .S_AXI_AWPROT  (exu_m1_axi_awprot),
+        .S_AXI_AWQOS   (exu_m1_axi_awqos),
+        .S_AXI_AWVALID (exu_m1_axi_awvalid),
+        .S_AXI_AWREADY (exu_m1_axi_awready),
+        .S_AXI_WDATA   (exu_m1_axi_wdata),
+        .S_AXI_WSTRB   (exu_m1_axi_wstrb),
+        .S_AXI_WLAST   (exu_m1_axi_wlast),
+        .S_AXI_WVALID  (exu_m1_axi_wvalid),
+        .S_AXI_WREADY  (exu_m1_axi_wready),
+        .S_AXI_BID     (exu_m1_axi_bid),
+        .S_AXI_BRESP   (exu_m1_axi_bresp),
+        .S_AXI_BVALID  (exu_m1_axi_bvalid),
+        .S_AXI_BREADY  (exu_m1_axi_bready),
+        .S_AXI_ARID    (exu_m1_axi_arid),
+        .S_AXI_ARADDR  (exu_m1_axi_araddr),
+        .S_AXI_ARLEN   (exu_m1_axi_arlen),
+        .S_AXI_ARSIZE  (exu_m1_axi_arsize),
+        .S_AXI_ARBURST (exu_m1_axi_arburst),
+        .S_AXI_ARLOCK  (exu_m1_axi_arlock),
+        .S_AXI_ARCACHE (exu_m1_axi_arcache),
+        .S_AXI_ARPROT  (exu_m1_axi_arprot),
+        .S_AXI_ARQOS   (exu_m1_axi_arqos),
+        .S_AXI_ARVALID (exu_m1_axi_arvalid),
+        .S_AXI_ARREADY (exu_m1_axi_arready),
+        .S_AXI_RID     (exu_m1_axi_rid),
+        .S_AXI_RDATA   (exu_m1_axi_rdata),
+        .S_AXI_RRESP   (exu_m1_axi_rresp),
+        .S_AXI_RLAST   (exu_m1_axi_rlast),
+        .S_AXI_RVALID  (exu_m1_axi_rvalid),
+        .S_AXI_RREADY  (exu_m1_axi_rready),
+
+        // 下游 AXI 主端（连接外部 M1 AXI 总线）
+        .M_AXI_AWID    (M1_AXI_AWID),
+        .M_AXI_AWADDR  (M1_AXI_AWADDR),
+        .M_AXI_AWLEN   (M1_AXI_AWLEN),
+        .M_AXI_AWSIZE  (M1_AXI_AWSIZE),
+        .M_AXI_AWBURST (M1_AXI_AWBURST),
+        .M_AXI_AWLOCK  (M1_AXI_AWLOCK),
+        .M_AXI_AWCACHE (M1_AXI_AWCACHE),
+        .M_AXI_AWPROT  (M1_AXI_AWPROT),
+        .M_AXI_AWQOS   (M1_AXI_AWQOS),
+        .M_AXI_AWVALID (M1_AXI_AWVALID),
+        .M_AXI_AWREADY (M1_AXI_AWREADY),
+        .M_AXI_WDATA   (M1_AXI_WDATA),
+        .M_AXI_WSTRB   (M1_AXI_WSTRB),
+        .M_AXI_WLAST   (M1_AXI_WLAST),
+        .M_AXI_WVALID  (M1_AXI_WVALID),
+        .M_AXI_WREADY  (M1_AXI_WREADY),
+        .M_AXI_BID     (M1_AXI_BID),
+        .M_AXI_BRESP   (M1_AXI_BRESP),
+        .M_AXI_BVALID  (M1_AXI_BVALID),
+        .M_AXI_BREADY  (M1_AXI_BREADY),
+        .M_AXI_ARID    (M1_AXI_ARID),
+        .M_AXI_ARADDR  (M1_AXI_ARADDR),
+        .M_AXI_ARLEN   (M1_AXI_ARLEN),
+        .M_AXI_ARSIZE  (M1_AXI_ARSIZE),
+        .M_AXI_ARBURST (M1_AXI_ARBURST),
+        .M_AXI_ARLOCK  (M1_AXI_ARLOCK),
+        .M_AXI_ARCACHE (M1_AXI_ARCACHE),
+        .M_AXI_ARPROT  (M1_AXI_ARPROT),
+        .M_AXI_ARQOS   (M1_AXI_ARQOS),
+        .M_AXI_ARVALID (M1_AXI_ARVALID),
+        .M_AXI_ARREADY (M1_AXI_ARREADY),
+        .M_AXI_RID     (M1_AXI_RID),
+        .M_AXI_RDATA   (M1_AXI_RDATA),
+        .M_AXI_RRESP   (M1_AXI_RRESP),
+        .M_AXI_RLAST   (M1_AXI_RLAST),
+        .M_AXI_RVALID  (M1_AXI_RVALID),
+        .M_AXI_RREADY  (M1_AXI_RREADY),
+
+        // DTCM 直连读写接口
+        .dtcm_re_o     (dtcm_re_o),
+        .dtcm_raddr_o  (dtcm_raddr_o),
+        .dtcm_rdata_i  (dtcm_rdata_i),
+        .dtcm_rvalid_i (dtcm_rvalid_i),
+        .dtcm_we_o     (dtcm_we_o),
+        .dtcm_wstrb_o  (dtcm_wstrb_o),
+        .dtcm_waddr_o  (dtcm_waddr_o),
+        .dtcm_wdata_o  (dtcm_wdata_o),
+        .dtcm_gnt_i    (dtcm_gnt_i)
     );
 
     // wbu模块例化

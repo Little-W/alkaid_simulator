@@ -237,15 +237,21 @@
 `endif
 
 // 内存和地址配置
+`ifndef BOOTROM_ADDR_WIDTH
+`define BOOTROM_ADDR_WIDTH 12  // BootROM地址宽度，12位对应4KB
+`endif
 `ifndef ITCM_ADDR_WIDTH
-`define ITCM_ADDR_WIDTH 17  // ITCM地址宽度，17位对应128KB
+`define ITCM_ADDR_WIDTH 15  // ITCM地址宽度，15位对应32KB
 `endif
 `ifndef DTCM_ADDR_WIDTH
 `ifdef JYD_PLATFORM
 `define DTCM_ADDR_WIDTH 18  // JYD DRAM 地址范围为0x8010_0000--0x8013_FFFF
 `else
-`define DTCM_ADDR_WIDTH 16  // DTCM地址宽度，16位对应64KB
+`define DTCM_ADDR_WIDTH 14  // DTCM地址宽度，14位对应16KB
 `endif
+`endif
+`ifndef SRAM_ADDR_WIDTH
+`define SRAM_ADDR_WIDTH 18  // 统一总线SRAM地址宽度，18位对应256KB
 `endif
 
 `ifndef ALKAID_ADDR_WIDTH
@@ -257,13 +263,20 @@
 `define ALKAID_ADDR_WIDTH `XLEN
 `endif
 
-`define PC_RESET_ADDR `ALKAID_ADDR_WIDTH'h8000_0000
-
 // 内存地址规划
-`define ITCM_BASE_ADDR 32'h8000_0000         // ITCM基地址
-`define ITCM_SIZE (1 << `ITCM_ADDR_WIDTH)
-`define DTCM_BASE_ADDR 32'h8010_0000 // DTCM基地址
-`define DTCM_SIZE (1 << `DTCM_ADDR_WIDTH)
+`define BOOTROM_BASE_ADDR `ALKAID_ADDR_WIDTH'h0001_0000 // BootROM基地址
+`define BOOTROM_SIZE (32'h1 << `BOOTROM_ADDR_WIDTH)     // BootROM大小
+`define ITCM_BASE_ADDR `ALKAID_ADDR_WIDTH'h0800_0000    // ITCM基地址
+`define ITCM_SIZE (32'h1 << `ITCM_ADDR_WIDTH)           // ITCM大小
+`define DTCM_BASE_ADDR `ALKAID_ADDR_WIDTH'h0900_0000    // DTCM基地址
+`define DTCM_SIZE (32'h1 << `DTCM_ADDR_WIDTH)           // DTCM大小
+`define SRAM_BASE_ADDR `ALKAID_ADDR_WIDTH'h8000_0000    // 统一总线SRAM基地址
+`define SRAM_SIZE (32'h1 << `SRAM_ADDR_WIDTH)           // 统一总线SRAM大小
+
+// 复位向量配置
+`define PC_RESET_BOOTROM `BOOTROM_BASE_ADDR // 从BootROM启动时的复位PC
+`define PC_RESET_ITCM    `ITCM_BASE_ADDR    // 从ITCM启动时的复位PC
+`define PC_RESET_ADDR    `PC_RESET_ITCM     // 默认复位PC（兼容旧宏）
 
 // APB地址配置
 `define APB_ADDR_WIDTH 20  // APB地址宽度，20位

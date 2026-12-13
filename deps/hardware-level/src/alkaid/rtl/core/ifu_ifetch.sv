@@ -36,6 +36,7 @@ module ifu_ifetch #(
 ) (
     input  wire                        clk,
     input  wire                        rst_n,
+    input  wire [`INST_ADDR_WIDTH-1:0] reset_pc_i, // 复位启动 PC
 
     // 执行级通用跳转修正接口（覆盖目标地址预测错误、JAL、JALR 和 fence）
     input  wire                        resolved_jump_flag_i,
@@ -229,7 +230,7 @@ module ifu_ifetch #(
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    pc_r                    <= `PC_RESET_ADDR;
+                    pc_r                    <= reset_pc_i;
                     pc_bank_sel_r           <= PC_BANK_NORMAL;
                     normal_recovery_valid_r <= 1'b0;
                 end else begin
@@ -262,7 +263,7 @@ module ifu_ifetch #(
         end else begin : gen_single_pc_bank
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    pc_r <= `PC_RESET_ADDR;
+                    pc_r <= reset_pc_i;
                 end else begin
                     pc_r <= pc_nxt;
                 end
