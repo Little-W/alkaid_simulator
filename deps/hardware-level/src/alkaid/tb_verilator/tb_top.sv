@@ -18,8 +18,9 @@
 `define PC_WRITE_TOHOST (`HAS_C ? `INST_ADDR_WIDTH'h8000_0032 : `INST_ADDR_WIDTH'h8000_0040)
 `endif
 
-`define ITCM alkaid_soc_top_0.u_imem.ram_inst
-`define DTCM alkaid_soc_top_0.u_dmem.ram_inst
+`define ITCM alkaid_soc_top_0.u_itcm.ram_inst
+`define DTCM alkaid_soc_top_0.u_dtcm.ram_inst
+`define SRAM alkaid_soc_top_0.u_sram.ram_inst
 
 `define inst_commit_valid alkaid_soc_top_0.u_core.u_wbu.commit_valid_o
 `define inst_commit_id alkaid_soc_top_0.u_core.u_wbu.commit_id_o
@@ -414,12 +415,23 @@ module tb_top (
     localparam ITCM_BYTE_SIZE = ITCM_DEPTH * BUS_BYTES;  // 总字节数
     localparam DTCM_DEPTH = (1 << (`DTCM_ADDR_WIDTH - BUS_ADDR_OFFSET));  // 该值表示数据紧耦合存储器包含的总线字数。
     localparam DTCM_BYTE_SIZE = DTCM_DEPTH * BUS_BYTES;  // 总字节数
+`ifdef SRAM_ADDR_WIDTH
+    localparam SRAM_DEPTH = (1 << (`SRAM_ADDR_WIDTH - BUS_ADDR_OFFSET));
+`else
+    localparam SRAM_DEPTH = (1 << (18 - BUS_ADDR_OFFSET));
+`endif
+    localparam SRAM_BYTE_SIZE = SRAM_DEPTH * BUS_BYTES;
 
-    // 创建与两类紧耦合存储器容量相同的临时字节数组。
+    // 创建与紧耦合存储器及片上主 SRAM 容量相同的临时字节数组。
     reg     [ 7:0] itcm_prog_mem                                             [0:ITCM_BYTE_SIZE-1];
     reg     [ 7:0] dtcm_prog_mem                                             [0:DTCM_BYTE_SIZE-1];
+    reg     [ 7:0] sram_prog_mem                                             [0:SRAM_BYTE_SIZE-1];
     integer        i;
     integer        j;
+    integer        mem_fd;
+    reg            boot_sel;
+    integer        boot_sel_arg;
+    wire    [ 3:0] qspi_flash_sdi;
 
     wire    [63:0] cycle = {csr_cycleh, csr_cyclel};  // 合并周期计数控制和状态寄存器的高位与低位字段。
     wire    [31:0] current_cycle = csr_cyclel[31:0];
@@ -989,6 +1001,14 @@ module tb_top (
         riscv_dv_w_nonempty ? riscv_dv_w_strb_fifo[riscv_dv_w_head] :
         alkaid_soc_top_0.u_core.M1_AXI_WSTRB;
     wire [31:0] riscv_dv_tohost_word = riscv_dv_pair_data[31:0];
+    wire riscv_dv_dtcm_fire = |alkaid_soc_top_0.u_core.dtcm_we_o;
+    localparam [`BUS_ADDR_WIDTH-1:0] RISCV_DV_DTCM_BASE = `DTCM_BASE_ADDR;
+    wire [`BUS_ADDR_WIDTH-1:0] riscv_dv_dtcm_addr = {
+        RISCV_DV_DTCM_BASE[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH],
+        alkaid_soc_top_0.u_core.dtcm_waddr_o
+    };
+    wire [`BUS_DATA_WIDTH-1:0] riscv_dv_dtcm_data = alkaid_soc_top_0.u_core.dtcm_wdata_o;
+    wire [31:0] riscv_dv_dtcm_tohost_word = riscv_dv_dtcm_data[31:0];
 
     initial begin
         riscv_dv_tohost_addr = {`BUS_ADDR_WIDTH{1'b0}};
@@ -1054,6 +1074,29 @@ module tb_top (
                     end else begin
                         $display("RISCV_DV_TOHOST FAIL addr=0x%08x data=0x%08x",
                                  riscv_dv_pair_addr, riscv_dv_tohost_word);
+                    end
+`ifndef ALKAID_DEFER_TOHOST_FINISH
+                    $finish;
+`endif
+                end
+            end
+
+            if (riscv_dv_dtcm_fire) begin
+                if (riscv_dv_mem_write_dbg &&
+                    (!riscv_dv_mem_write_filter_en ||
+                     ((riscv_dv_dtcm_addr >= riscv_dv_mem_write_start) &&
+                      (riscv_dv_dtcm_addr <= riscv_dv_mem_write_end)))) begin
+                    $display("MEM_WRITE_DBG addr=0x%08x data=0x%08x strb=0xf (DTCM)",
+                             riscv_dv_dtcm_addr, riscv_dv_dtcm_data);
+                end
+                if (riscv_dv_tohost_en &&
+                    (riscv_dv_dtcm_addr == riscv_dv_tohost_addr)) begin
+                    if (riscv_dv_dtcm_tohost_word == 32'd1) begin
+                        $display("RISCV_DV_TOHOST PASS addr=0x%08x data=0x%08x",
+                                 riscv_dv_dtcm_addr, riscv_dv_dtcm_tohost_word);
+                    end else begin
+                        $display("RISCV_DV_TOHOST FAIL addr=0x%08x data=0x%08x",
+                                 riscv_dv_dtcm_addr, riscv_dv_dtcm_tohost_word);
                     end
 `ifndef ALKAID_DEFER_TOHOST_FINISH
                     $finish;
@@ -1349,32 +1392,16 @@ module tb_top (
                              alkaid_soc_top_0.u_core.dispatch_stage3_tag_valid_o,
                              alkaid_soc_top_0.u_core.dispatch_stage3_tag_waddr_o);
 `endif
-                    $display("BUS DMEM R: sel=%b cnt=%0d cnt_nxt=%0d RVALID=%b RREADY=%b trans=%b ARVALID=%b ARREADY=%b",
-                             alkaid_soc_top_0.u_axi_interconnect.m1_select_dmem_r,
-                             alkaid_soc_top_0.u_axi_interconnect.m1_dmem_r_outstanding_cnt,
-                             alkaid_soc_top_0.u_axi_interconnect.m1_dmem_r_outstanding_cnt_nxt,
-                             alkaid_soc_top_0.u_axi_interconnect.DMEM_AXI_RVALID,
-                             alkaid_soc_top_0.u_axi_interconnect.DMEM_AXI_RREADY,
-                             alkaid_soc_top_0.u_axi_interconnect.m1_dmem_r_trans,
-                             alkaid_soc_top_0.u_axi_interconnect.DMEM_AXI_ARVALID,
-                             alkaid_soc_top_0.u_axi_interconnect.DMEM_AXI_ARREADY);
-                    $display("BUS IMEM R: m0_cnt=%0d m0_cnt_nxt=%0d m0_sel=%b m0_req=%b m0_grant=%b m0_cached=%b m0_fifo=%0d m1_cnt=%0d m1_cnt_nxt=%0d m1_sel=%b m1_req=%b m1_grant=%b IM_ARVALID=%b IM_ARREADY=%b IM_RVALID=%b IM_RREADY=%b",
-                             alkaid_soc_top_0.u_axi_interconnect.m0_imem_r_outstanding_cnt,
-                             alkaid_soc_top_0.u_axi_interconnect.m0_imem_r_outstanding_cnt_nxt,
-                             alkaid_soc_top_0.u_axi_interconnect.m0_select_imem_r,
-                             alkaid_soc_top_0.u_axi_interconnect.m0_has_imem_ar_req,
-                             alkaid_soc_top_0.u_axi_interconnect.m0_imem_ar_grant,
-                             alkaid_soc_top_0.u_axi_interconnect.m0_rdata_all_cached,
-                             alkaid_soc_top_0.u_axi_interconnect.m0_rdata_count,
-                             alkaid_soc_top_0.u_axi_interconnect.m1_imem_r_outstanding_cnt,
-                             alkaid_soc_top_0.u_axi_interconnect.m1_imem_r_outstanding_cnt_nxt,
-                             alkaid_soc_top_0.u_axi_interconnect.m1_select_imem_r,
-                             alkaid_soc_top_0.u_axi_interconnect.m1_has_imem_ar_req,
-                             alkaid_soc_top_0.u_axi_interconnect.m1_imem_ar_grant,
-                             alkaid_soc_top_0.u_axi_interconnect.IMEM_AXI_ARVALID,
-                             alkaid_soc_top_0.u_axi_interconnect.IMEM_AXI_ARREADY,
-                             alkaid_soc_top_0.u_axi_interconnect.IMEM_AXI_RVALID,
-                             alkaid_soc_top_0.u_axi_interconnect.IMEM_AXI_RREADY);
+                    $display("BUS SRAM/TCM: SRAM_ARV=%b SRAM_ARR=%b SRAM_RV=%b SRAM_RR=%b ITCM_REQ=%b ITCM_GNT=%b ITCM_RV=%b DTCM_RE=%b DTCM_WE=%b",
+                             alkaid_soc_top_0.u_axi_interconnect.SRAM_AXI_ARVALID,
+                             alkaid_soc_top_0.u_axi_interconnect.SRAM_AXI_ARREADY,
+                             alkaid_soc_top_0.u_axi_interconnect.SRAM_AXI_RVALID,
+                             alkaid_soc_top_0.u_axi_interconnect.SRAM_AXI_RREADY,
+                             alkaid_soc_top_0.u_core.itcm_req_o,
+                             alkaid_soc_top_0.u_core.itcm_gnt_i,
+                             alkaid_soc_top_0.u_core.itcm_rvalid_i,
+                             alkaid_soc_top_0.u_core.dtcm_re_o,
+                             alkaid_soc_top_0.u_core.dtcm_we_o);
                     $display("BUS APB W: is_apb=%b has_req=%b grant=%b sel_w=%b sel_b=%b aw_cnt=%0d w_cnt=%0d b_cnt=%0d OM_AWV=%b OM_AWR=%b OM_WV=%b OM_WR=%b OM_BV=%b OM_BR=%b",
                              alkaid_soc_top_0.u_axi_interconnect.is_m1_apb_w,
                              alkaid_soc_top_0.u_axi_interconnect.m1_has_apb_aw_req,
@@ -1619,54 +1646,95 @@ module tb_top (
     end
 `endif
 
-    // 测试用例解析
+    // 测试用例解析与存储预加载（支持 boot_sel=1 时跳过 itcm_init 直接从 BootROM/QSPI 启动）
     initial begin
-        $display("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!");
-        if ($value$plusargs("itcm_init=%s", testcase)) begin
-            // 只输出有效的测试内容。
-            display_testcase_name();
-            $display("");
-        end else begin
-            $display("No itcm_init defined!");
-            $finish;
-        end
+        boot_sel_arg = 0;
+        void'($value$plusargs("boot_sel=%d", boot_sel_arg));
+        boot_sel = (boot_sel_arg != 0);
 
-        // 初始化内存数组
+        // 初始化临时字节数组和片上存储器，避免未加载区域出现 X 态
         for (i = 0; i < ITCM_BYTE_SIZE; i = i + 1) begin
             itcm_prog_mem[i] = 8'h00;
         end
         for (i = 0; i < DTCM_BYTE_SIZE; i = i + 1) begin
             dtcm_prog_mem[i] = 8'h00;
         end
-
-        // 从分割后的 Verilog 数据文件中读取字节数据。
-        $readmemh({testcase, "_itcm.verilog"}, itcm_prog_mem);
-        $readmemh({testcase, "_dtcm.verilog"}, dtcm_prog_mem);
-
-        // 按小端格式更新指令紧耦合存储器。
-        for (i = 0; i < ITCM_DEPTH; i = i + 1) begin  // 遍历指令紧耦合存储器中的每个总线字。
+        for (i = 0; i < SRAM_BYTE_SIZE; i = i + 1) begin
+            sram_prog_mem[i] = 8'h00;
+        end
+        for (i = 0; i < ITCM_DEPTH; i = i + 1) begin
             `ITCM.mem_r[i] = {`BUS_DATA_WIDTH{1'b0}};
-            for (j = 0; j < BUS_BYTES; j = j + 1) begin
-                `ITCM.mem_r[i][j*8+:8] = itcm_prog_mem[i*BUS_BYTES+j];
-            end
         end
-
-        // 按小端格式更新数据紧耦合存储器。
-        for (i = 0; i < DTCM_DEPTH; i = i + 1) begin  // 遍历数据紧耦合存储器中的每个总线字。
+        for (i = 0; i < DTCM_DEPTH; i = i + 1) begin
             `DTCM.mem_r[i] = {`BUS_DATA_WIDTH{1'b0}};
-            for (j = 0; j < BUS_BYTES; j = j + 1) begin
-                `DTCM.mem_r[i][j*8+:8] = dtcm_prog_mem[i*BUS_BYTES+j];
-            end
+        end
+        for (i = 0; i < SRAM_DEPTH; i = i + 1) begin
+            `SRAM.mem_r[i] = {`BUS_DATA_WIDTH{1'b0}};
         end
 
-        $display("Successfully loaded instructions to ITCM and data to DTCM");
-        $display("ITCM 0x00: %h", `ITCM.mem_r[0]);
-        $display("ITCM 0x01: %h", `ITCM.mem_r[1]);
-        $display("ITCM 0x02: %h", `ITCM.mem_r[2]);
-        $display("ITCM 0x03: %h", `ITCM.mem_r[3]);
-        $display("ITCM 0x04: %h", `ITCM.mem_r[4]);
-        $display("DTCM 0x00: %h", `DTCM.mem_r[0]);
-        $display("DTCM 0x01: %h", `DTCM.mem_r[1]);
+        $display("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!");
+        if ($value$plusargs("itcm_init=%s", testcase)) begin
+            // 只输出有效的测试内容。
+            display_testcase_name();
+            $display("");
+
+            // 安全检查文件存在后再调用 $readmemh，兼容缺少某个分区的旧用例
+            mem_fd = $fopen({testcase, "_itcm.verilog"}, "r");
+            if (mem_fd != 0) begin
+                $fclose(mem_fd);
+                $readmemh({testcase, "_itcm.verilog"}, itcm_prog_mem);
+            end
+            mem_fd = $fopen({testcase, "_dtcm.verilog"}, "r");
+            if (mem_fd != 0) begin
+                $fclose(mem_fd);
+                $readmemh({testcase, "_dtcm.verilog"}, dtcm_prog_mem);
+            end
+            mem_fd = $fopen({testcase, "_sram.verilog"}, "r");
+            if (mem_fd != 0) begin
+                $fclose(mem_fd);
+                $readmemh({testcase, "_sram.verilog"}, sram_prog_mem);
+            end
+
+            // 按小端格式更新指令紧耦合存储器。
+            for (i = 0; i < ITCM_DEPTH; i = i + 1) begin
+                `ITCM.mem_r[i] = {`BUS_DATA_WIDTH{1'b0}};
+                for (j = 0; j < BUS_BYTES; j = j + 1) begin
+                    `ITCM.mem_r[i][j*8+:8] = itcm_prog_mem[i*BUS_BYTES+j];
+                end
+            end
+
+            // 按小端格式更新数据紧耦合存储器。
+            for (i = 0; i < DTCM_DEPTH; i = i + 1) begin
+                `DTCM.mem_r[i] = {`BUS_DATA_WIDTH{1'b0}};
+                for (j = 0; j < BUS_BYTES; j = j + 1) begin
+                    `DTCM.mem_r[i][j*8+:8] = dtcm_prog_mem[i*BUS_BYTES+j];
+                end
+            end
+
+            // 按小端格式更新片上主 SRAM。
+            for (i = 0; i < SRAM_DEPTH; i = i + 1) begin
+                `SRAM.mem_r[i] = {`BUS_DATA_WIDTH{1'b0}};
+                for (j = 0; j < BUS_BYTES; j = j + 1) begin
+                    `SRAM.mem_r[i][j*8+:8] = sram_prog_mem[i*BUS_BYTES+j];
+                end
+            end
+
+            $display("Successfully loaded ITCM, DTCM, and SRAM images");
+            $display("ITCM 0x00: %h", `ITCM.mem_r[0]);
+            $display("ITCM 0x01: %h", `ITCM.mem_r[1]);
+            $display("ITCM 0x02: %h", `ITCM.mem_r[2]);
+            $display("ITCM 0x03: %h", `ITCM.mem_r[3]);
+            $display("ITCM 0x04: %h", `ITCM.mem_r[4]);
+            $display("DTCM 0x00: %h", `DTCM.mem_r[0]);
+            $display("DTCM 0x01: %h", `DTCM.mem_r[1]);
+            $display("SRAM 0x00: %h", `SRAM.mem_r[0]);
+            $display("SRAM 0x01: %h", `SRAM.mem_r[1]);
+        end else if (boot_sel) begin
+            $display("Booting from on-chip BootROM / QSPI Flash (boot_sel=1, no itcm_init preload)");
+        end else begin
+            $display("No itcm_init defined!");
+            $finish;
+        end
     end
 
 `ifdef ENABLE_PC_WRITE_TOHOST
@@ -1815,12 +1883,28 @@ module tb_top (
         void'($value$plusargs("jyd_sw1=%h", jyd_gpio1_in));
     end
 
+    wire [31:0] soc_gpio0_in = {
+        jyd_gpio0_in[31],
+        qspi_flash_sdi[3:0],
+        jyd_gpio0_in[26:0]
+    };
+
+    // 外部 QSPI Flash 行为模型（复用 GPIO0[22:30]，alkaid_soc_top 输出 dir_o 为反相方向，故 oe = ~gpio0_dir_o）
+    tb_qspi_flash_model u_qspi_flash (
+        .spi_clk (jyd_gpio0_out[22]),
+        .spi_csn (jyd_gpio0_out[23]),
+        .spi_sdo (jyd_gpio0_out[30:27]),
+        .spi_oe  (~jyd_gpio0_dir[30:27]),
+        .spi_sdi (qspi_flash_sdi)
+    );
+
     // 实例化顶层模块
     alkaid_soc_top alkaid_soc_top_0 (
         .clk            (clk),
         .rst_n          (rst_n),
+        .boot_sel_i     (boot_sel),
         .low_speed_clk_i(lfextclk),
-        .gpio0_in_i     (jyd_gpio0_in),
+        .gpio0_in_i     (soc_gpio0_in),
         .gpio0_out_o    (jyd_gpio0_out),
         .gpio0_dir_o    (jyd_gpio0_dir),
         .gpio1_in_i     (jyd_gpio1_in),
