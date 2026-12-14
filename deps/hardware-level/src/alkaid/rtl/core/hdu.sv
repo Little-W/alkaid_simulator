@@ -125,6 +125,8 @@ module hdu #(
     logic [`REG_ADDR_WIDTH-1:0] fifo_rd_addr [0:FIFO_DEPTH-1];
     // 分配后只保存 WAW 阻塞类别（AGU 转发已统一支持 ALU 与 LSU 结果）
     logic [FIFO_DEPTH-1:0]      fifo_waw_block;
+    // 预合并各槽位有效位与 WAW 阻塞属性，缩短 rd_addr 比较链前级输入宽度
+    logic [FIFO_DEPTH-1:0]      fifo_waw_active_q;
 
     // 两张分布式 LUTRAM 分别记录每个源寄存器最近分配的 commit_id，支持双源并行查询
     logic [`COMMIT_ID_WIDTH-1:0] latest_owner_rs1 [0:REG_COUNT-1];
@@ -155,6 +157,7 @@ module hdu #(
     logic [FIFO_DEPTH-1:0]       fifo_valid_n;
     logic [ `REG_ADDR_WIDTH-1:0] fifo_rd_addr_n [0:FIFO_DEPTH-1];
     logic [FIFO_DEPTH-1:0]       fifo_waw_block_n;
+    logic [FIFO_DEPTH-1:0]       fifo_waw_active_n;
     logic                        prev_fifo_push_valid_n;
     logic [`COMMIT_ID_WIDTH-1:0] prev_fifo_push_id_n;
     logic                        alu_alloc_bank_n;
@@ -286,10 +289,12 @@ module hdu #(
 
     logic rs1_dep_visible_live;
     logic rs2_dep_visible_live;
+    logic [`COMMIT_ID_WIDTH-1:0] rs1_eff_dep_id;
+    logic [`COMMIT_ID_WIDTH-1:0] rs2_eff_dep_id;
     logic [FIFO_DEPTH-1:0] registered_rs1_dep_oh;
     logic [FIFO_DEPTH-1:0] registered_rs2_dep_oh;
-    assign registered_rs1_dep_oh = rs1_dep_visible_live ? id_to_onehot(rs1_dep_id_q) : {FIFO_DEPTH{1'b0}};
-    assign registered_rs2_dep_oh = rs2_dep_visible_live ? id_to_onehot(rs2_dep_id_q) : {FIFO_DEPTH{1'b0}};
+    assign registered_rs1_dep_oh = rs1_dep_visible_live ? id_to_onehot(rs1_eff_dep_id) : {FIFO_DEPTH{1'b0}};
+    assign registered_rs2_dep_oh = rs2_dep_visible_live ? id_to_onehot(rs2_eff_dep_id) : {FIFO_DEPTH{1'b0}};
 
     // P4 直连查询，P5 使用寄存后的依赖编号；直接基于 2-bit ID 比较提交命中，
     // 避免经 commit_oh -> live_oh -> bypass_src 多级往返拉长 WBU 提交到停顿控制的链路
@@ -300,8 +305,8 @@ module hdu #(
 
     logic [`COMMIT_ID_WIDTH-1:0] rs1_latest_id;
     logic [`COMMIT_ID_WIDTH-1:0] rs2_latest_id;
-    assign rs1_latest_id = (PIPELINE_STAGES == 4) ? next_rs1_base_id : rs1_dep_id_q;
-    assign rs2_latest_id = (PIPELINE_STAGES == 4) ? next_rs2_base_id : rs2_dep_id_q;
+    assign rs1_latest_id = (PIPELINE_STAGES == 4) ? next_rs1_base_id : rs1_eff_dep_id;
+    assign rs2_latest_id = (PIPELINE_STAGES == 4) ? next_rs2_base_id : rs2_eff_dep_id;
 
     logic rs1_commit_hit_raw;
     logic rs2_commit_hit_raw;
@@ -403,20 +408,26 @@ module hdu #(
     assign rs2_dep_has_older_o = 1'b0;
 
     // ------------------------------------------------------------------------
-    // 5. WAW 扫描（4 槽并行比较，复用 commit_oh 掩码避免重复比较器）
+    // 5. WAW 扫描（4 槽两级均衡比较树，commit_oh 与 rd_we 分别在 2/3 级合流）
     // ------------------------------------------------------------------------
-    logic [FIFO_DEPTH-1:0] rd_waw_block_vec;
+    logic [FIFO_DEPTH-1:0] rd_waw_lo_eq;
+    logic [FIFO_DEPTH-1:0] rd_waw_hi_eq;
+    logic                  rd_waw_pair01;
+    logic                  rd_waw_pair23;
+    logic                  rd_waw_any_hit;
     always_comb begin
         for (int waw_i = 0; waw_i < FIFO_DEPTH; waw_i = waw_i + 1) begin
-            rd_waw_block_vec[waw_i] =
-                rd_we &&
-                fifo_valid[waw_i] &&
-                !commit_oh[waw_i] &&
-                (fifo_rd_addr[waw_i] == rd_addr) &&
-                fifo_waw_block[waw_i];
+            rd_waw_lo_eq[waw_i] = (fifo_rd_addr[waw_i][2:0] == rd_addr[2:0]);
+            rd_waw_hi_eq[waw_i] = fifo_waw_active_q[waw_i] && !commit_oh[waw_i] &&
+                                  (fifo_rd_addr[waw_i][`REG_ADDR_WIDTH-1:3] == rd_addr[`REG_ADDR_WIDTH-1:3]);
         end
     end
-    assign waw_hazard_o = |rd_waw_block_vec;
+    assign rd_waw_pair01  = (rd_waw_lo_eq[0] && rd_waw_hi_eq[0]) ||
+                            (rd_waw_lo_eq[1] && rd_waw_hi_eq[1]);
+    assign rd_waw_pair23  = (rd_waw_lo_eq[2] && rd_waw_hi_eq[2]) ||
+                            (rd_waw_lo_eq[3] && rd_waw_hi_eq[3]);
+    assign rd_waw_any_hit = rd_waw_pair01 || rd_waw_pair23;
+    assign waw_hazard_o   = rd_we && rd_waw_any_hit;
 
     // ------------------------------------------------------------------------
     // 6. 旁路选择编码与 RAW 阻塞汇总
@@ -516,6 +527,8 @@ module hdu #(
             end
         end
 
+        fifo_waw_active_n = fifo_valid_n & fifo_waw_block_n;
+
         // 最近入队记录更新（顺序优先级：分配 > 回滚 > 提交清除 > 保持）
         prev_fifo_push_valid_n = prev_fifo_push_valid;
         prev_fifo_push_id_n    = prev_fifo_push_id;
@@ -560,6 +573,7 @@ module hdu #(
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             fifo_valid           <= {FIFO_DEPTH{1'b0}};
+            fifo_waw_active_q    <= {FIFO_DEPTH{1'b0}};
             prev_fifo_push_valid <= 1'b0;
             alu_bank_owner_oh[0] <= {FIFO_DEPTH{1'b0}};
             alu_bank_owner_oh[1] <= {FIFO_DEPTH{1'b0}};
@@ -568,6 +582,7 @@ module hdu #(
             alu_alloc_bank       <= 1'b0;
         end else begin
             fifo_valid           <= fifo_valid_n;
+            fifo_waw_active_q    <= fifo_waw_active_n;
             prev_fifo_push_valid <= prev_fifo_push_valid_n;
             alu_bank_owner_oh[0] <= alu_bank_owner_oh_n[0];
             alu_bank_owner_oh[1] <= alu_bank_owner_oh_n[1];
@@ -597,51 +612,75 @@ module hdu #(
     // ID 级依赖退休判定（复用 retire_oh 掩码）
     logic rs1_dep_retire;
     logic rs2_dep_retire;
-    assign rs1_dep_retire = retire_oh[rs1_dep_id_q];
-    assign rs2_dep_retire = retire_oh[rs2_dep_id_q];
+    assign rs1_dep_retire = retire_oh[rs1_eff_dep_id];
+    assign rs2_dep_retire = retire_oh[rs2_eff_dep_id];
 
     // P5 增强预测模式使用粘滞退休标记，其余配置直接清除依赖有效位
     generate
         if (PIPELINE_STAGES == 5) begin : gen_p5_perf_sticky_retire
-            logic rs1_dep_retire_q;
-            logic rs2_dep_retire_q;
+            logic                        rs1_dep_retire_q;
+            logic                        rs2_dep_retire_q;
+            logic                        rs1_held_override_q;
+            logic                        rs2_held_override_q;
+            logic [`COMMIT_ID_WIDTH-1:0] rs1_held_override_id_q;
+            logic [`COMMIT_ID_WIDTH-1:0] rs2_held_override_id_q;
+            logic                        rs1_held_alloc_hit;
+            logic                        rs2_held_alloc_hit;
 
-            assign rs1_dep_visible_live = rs1_dep_live_q && !rs1_dep_retire_q;
-            assign rs2_dep_visible_live = rs2_dep_live_q && !rs2_dep_retire_q;
+            assign rs1_held_alloc_hit   = sidecar_alloc_valid && held_rs1_alloc_match_i;
+            assign rs2_held_alloc_hit   = sidecar_alloc_valid && held_rs2_alloc_match_i;
+            assign rs1_eff_dep_id       = rs1_held_override_q ? rs1_held_override_id_q : rs1_dep_id_q;
+            assign rs2_eff_dep_id       = rs2_held_override_q ? rs2_held_override_id_q : rs2_dep_id_q;
+            assign rs1_dep_visible_live = (rs1_held_override_q || rs1_dep_live_q) && !rs1_dep_retire_q;
+            assign rs2_dep_visible_live = (rs2_held_override_q || rs2_dep_live_q) && !rs2_dep_retire_q;
 
+            // 主依赖寄存器仅以 id_payload_advance_i 为时钟使能，消除多条件 CE 逻辑级
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    rs1_dep_id_q     <= {`COMMIT_ID_WIDTH{1'b0}};
-                    rs2_dep_id_q     <= {`COMMIT_ID_WIDTH{1'b0}};
-                    rs1_dep_live_q   <= 1'b0;
-                    rs2_dep_live_q   <= 1'b0;
-                    rs1_dep_retire_q <= 1'b0;
-                    rs2_dep_retire_q <= 1'b0;
+                    rs1_dep_id_q   <= {`COMMIT_ID_WIDTH{1'b0}};
+                    rs2_dep_id_q   <= {`COMMIT_ID_WIDTH{1'b0}};
+                    rs1_dep_live_q <= 1'b0;
+                    rs2_dep_live_q <= 1'b0;
                 end else if (id_payload_advance_i) begin
-                    rs1_dep_id_q     <= next_rs1_dep_id;
-                    rs2_dep_id_q     <= next_rs2_dep_id;
-                    rs1_dep_live_q   <= next_rs1_dep_live;
-                    rs2_dep_live_q   <= next_rs2_dep_live;
-                    rs1_dep_retire_q <= 1'b0;
-                    rs2_dep_retire_q <= 1'b0;
+                    rs1_dep_id_q   <= next_rs1_dep_id;
+                    rs2_dep_id_q   <= next_rs2_dep_id;
+                    rs1_dep_live_q <= next_rs1_dep_live;
+                    rs2_dep_live_q <= next_rs2_dep_live;
+                end
+            end
+
+            // 停顿期间的同拍分配覆盖编号仅依赖 rs*_held_alloc_hit，完全脱离 id_payload_advance_i
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    rs1_held_override_id_q <= {`COMMIT_ID_WIDTH{1'b0}};
+                    rs2_held_override_id_q <= {`COMMIT_ID_WIDTH{1'b0}};
                 end else begin
-                    if (sidecar_alloc_valid && held_rs1_alloc_match_i) begin
-                        rs1_dep_id_q     <= commit_id_o;
-                        rs1_dep_live_q   <= 1'b1;
-                        rs1_dep_retire_q <= 1'b0;
-                    end else begin
-                        rs1_dep_retire_q <= rs1_dep_retire_q || rs1_dep_retire;
+                    if (rs1_held_alloc_hit) begin
+                        rs1_held_override_id_q <= commit_id_o;
                     end
-                    if (sidecar_alloc_valid && held_rs2_alloc_match_i) begin
-                        rs2_dep_id_q     <= commit_id_o;
-                        rs2_dep_live_q   <= 1'b1;
-                        rs2_dep_retire_q <= 1'b0;
-                    end else begin
-                        rs2_dep_retire_q <= rs2_dep_retire_q || rs2_dep_retire;
+                    if (rs2_held_alloc_hit) begin
+                        rs2_held_override_id_q <= commit_id_o;
                     end
                 end
             end
+
+            // 覆盖标志与粘滞退休标志无 CE 门控，id_payload_advance_i 仅经单级 LUT 驱动 D 端
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    rs1_held_override_q <= 1'b0;
+                    rs2_held_override_q <= 1'b0;
+                    rs1_dep_retire_q    <= 1'b0;
+                    rs2_dep_retire_q    <= 1'b0;
+                end else begin
+                    rs1_held_override_q <= !id_payload_advance_i && (rs1_held_override_q || rs1_held_alloc_hit);
+                    rs2_held_override_q <= !id_payload_advance_i && (rs2_held_override_q || rs2_held_alloc_hit);
+                    rs1_dep_retire_q    <= !id_payload_advance_i && !rs1_held_alloc_hit && (rs1_dep_retire_q || rs1_dep_retire);
+                    rs2_dep_retire_q    <= !id_payload_advance_i && !rs2_held_alloc_hit && (rs2_dep_retire_q || rs2_dep_retire);
+                end
+            end
         end else begin : gen_default_dependency_sidecars
+            assign rs1_eff_dep_id       = rs1_dep_id_q;
+            assign rs2_eff_dep_id       = rs2_dep_id_q;
             assign rs1_dep_visible_live = rs1_dep_live_q;
             assign rs2_dep_visible_live = rs2_dep_live_q;
 
@@ -700,7 +739,7 @@ module hdu #(
     assign scoreboard_busy       = |fifo_valid;
     assign long_inst_atom_lock_o = scoreboard_busy;
     assign non_alu_busy_o        = 1'b0;
-    assign waw_blocked_o         = inst_valid_i && waw_hazard_o;
+    assign waw_blocked_o         = inst_valid_i && rd_we && rd_waw_any_hit;
     assign struct_hazard_o       = inst_valid_i && rd_we && fifo_full_o;
     assign barrier_hazard_o      = inst_valid_i && full_barrier_i && scoreboard_busy;
     assign hazard_blocked_o      = raw_hazard_o || waw_blocked_o || struct_hazard_o || barrier_hazard_o;

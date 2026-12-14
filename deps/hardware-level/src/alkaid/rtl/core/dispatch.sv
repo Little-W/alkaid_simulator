@@ -987,10 +987,12 @@ module dispatch #(
                                 illegal_inst_i;
     logic current_struct_blocked;
     assign current_struct_blocked = hdu_struct_hazard;
+    logic current_early_nonraw_blocked;
+    assign current_early_nonraw_blocked = current_struct_blocked ||
+                                          hdu_barrier_hazard;
     logic current_nonraw_blocked;
     assign current_nonraw_blocked = current_waw_blocked ||
-                                  current_struct_blocked ||
-                                  hdu_barrier_hazard;
+                                    current_early_nonraw_blocked;
     // 紧凑默认配置只使用一个等待槽并按顺序发射，从而减少状态和比较器数量
     // 性能配置保留等待槽绕行和同拍结果来源旁路功能
     logic wait_blocks_current_order;
@@ -1013,28 +1015,39 @@ module dispatch #(
     assign current_can_ooo_issue_static =
         !current_is_barrier && !wait_blocks_current_order &&
         !current_dep_wait_queue && !current_waw_wait_queue;
+    // 将 HDU 非 RAW 冒险（WAW/结构/屏障）从发射/捕获/停顿主锥抽离至末级 LUT，
+    // 消除 u_hdu -> hazard_stall_o / id_payload_advance / hdu_alloc_accept 的串行共享链
+    logic current_can_issue_no_bjp_no_hdu;
+    assign current_can_issue_no_bjp_no_hdu =
+        current_inst_valid && (!wait_valid_live || current_can_ooo_issue_static);
     logic current_can_issue_no_bjp_pass;
     assign current_can_issue_no_bjp_pass =
-        current_inst_valid && !current_nonraw_blocked &&
-        (!wait_valid_live || current_can_ooo_issue_static);
+        !current_nonraw_blocked && current_can_issue_no_bjp_no_hdu;
     logic current_can_issue_bjp_pass_pre;
     assign current_can_issue_bjp_pass_pre =
         (PIPELINE_STAGES != 3) && inst_valid_i &&
         wait_valid_live && current_bjp_cond_compare &&
         !current_bjp_backward && !current_dep_wait_queue;
+    logic current_can_issue_if_raw_ready_no_hdu;
+    assign current_can_issue_if_raw_ready_no_hdu =
+        current_can_issue_no_bjp_no_hdu ||
+        (!wait_ready && current_can_issue_bjp_pass_pre);
+    // 条件分支不写 rd 且非系统屏障（恒满足 !current_nonraw_blocked），任一非 RAW 冒险均使发射窗口为 0
     logic current_can_issue_if_raw_ready;
     assign current_can_issue_if_raw_ready =
-        current_can_issue_no_bjp_pass ||
-        (!wait_ready && current_can_issue_bjp_pass_pre);
+        !current_nonraw_blocked && current_can_issue_if_raw_ready_no_hdu;
     logic issue_current_if_raw_ready;
     assign issue_current_if_raw_ready =
         !issue_wait_pre && current_can_issue_if_raw_ready;
     logic issue_current_pre;
-    assign issue_current_pre = !current_raw_blocked &&
-                             issue_current_if_raw_ready;
+    assign issue_current_pre =
+        !issue_wait_pre && !current_raw_blocked && !current_nonraw_blocked &&
+        current_can_issue_if_raw_ready_no_hdu;
     logic issue_valid_pre;
     assign issue_valid_pre =
-        issue_wait_pre || (!current_raw_blocked && current_can_issue_if_raw_ready);
+        issue_wait_pre ||
+        (!current_raw_blocked && !current_nonraw_blocked &&
+         current_can_issue_if_raw_ready_no_hdu);
     logic issue_from_wait;
     assign issue_from_wait = issue_wait_pre;
     logic issue_from_current;
@@ -1049,55 +1062,77 @@ module dispatch #(
     logic preserve_wait_payload;
     assign preserve_wait_payload =
         preserve_wait_on_flush && !dispatch_flush_event_q && wait_valid_live;
+    logic current_queueable_no_hdu;
+    assign current_queueable_no_hdu = current_inst_valid && !current_is_barrier;
     logic current_queueable;
-    assign current_queueable = current_inst_valid &&
-                             !current_is_barrier &&
-                             !current_waw_blocked &&
-                             !current_struct_blocked;
+    assign current_queueable =
+        current_queueable_no_hdu && !current_waw_blocked && !current_struct_blocked;
     // 四级流水配置按顺序处理仍在执行的 commit_id，相关指令会使 ID 级 stall
     // ALU、LSU 和 MUL 的完成编号、数据和有效位到达发射级后，相关指令仍可通过 EXU 本地旁路发射
-    logic current_capture_window;
-    assign current_capture_window =
+    logic current_capture_window_no_hdu;
+    assign current_capture_window_no_hdu =
         (PIPELINE_STAGES == 4) ? 1'b0 :
         (wait_slot_available &&
          !preserve_wait_payload &&
-         current_queueable);
+         current_queueable_no_hdu);
+    logic current_capture_window;
+    assign current_capture_window =
+        current_capture_window_no_hdu && !current_waw_blocked && !current_struct_blocked;
     logic capture_current_if_raw_ready;
     assign capture_current_if_raw_ready =
         current_capture_window && issue_wait_pre &&
         current_dep_wait_queue;
+    logic capture_current_pre_no_hdu;
+    assign capture_current_pre_no_hdu =
+        current_capture_window_no_hdu &&
+        (current_raw_blocked || (issue_wait_pre && current_dep_wait_queue));
     logic capture_current_pre;
-    assign capture_current_pre = current_capture_window &&
-                               (current_raw_blocked ||
-                                (issue_wait_pre && current_dep_wait_queue));
-    // 按 issue_wait_pre 分支并行计算 queue_stall，使晚到的 issue_wait_pre 仅驱动末级 2:1 选择
+    assign capture_current_pre =
+        capture_current_pre_no_hdu && !current_waw_blocked && !current_struct_blocked;
+    // 先并行计算完全独立于 HDU 冒险的停顿条件，再将结构/屏障与最晚的 WAW/RAW 在末级 1~2 级 LUT 汇合
+    logic capture_window_if_wait_no_hdu;
+    assign capture_window_if_wait_no_hdu =
+        (PIPELINE_STAGES == 4) ? 1'b0 :
+        (!preserve_wait_payload && current_queueable_no_hdu);
     logic capture_window_if_wait;
     assign capture_window_if_wait =
-        (PIPELINE_STAGES == 4) ? 1'b0 :
-        (!preserve_wait_payload && current_queueable);
-    // 按 RAW 阻塞与否拆分两条并行停顿路径，使晚到的 rs1/rs2 RAW 阻塞仅经末级单层 LUT4 输出 queue_stall
-    logic qstall_cap_if_wait_dep;
-    assign qstall_cap_if_wait_dep = capture_window_if_wait && current_dep_wait_queue;
-    logic qstall_if_raw;
-    assign qstall_if_raw =
+        capture_window_if_wait_no_hdu && !current_waw_blocked && !current_struct_blocked;
+    logic qstall_cap_if_wait_dep_no_hdu;
+    assign qstall_cap_if_wait_dep_no_hdu =
+        capture_window_if_wait_no_hdu && current_dep_wait_queue;
+    logic qstall_if_raw_no_hdu;
+    assign qstall_if_raw_no_hdu =
         current_inst_valid &&
-        !((!wait_valid_live || issue_wait_pre) && capture_window_if_wait);
-    logic qstall_if_noraw;
-    assign qstall_if_noraw =
+        !((!wait_valid_live || issue_wait_pre) && capture_window_if_wait_no_hdu);
+    logic qstall_if_noraw_no_hdu;
+    assign qstall_if_noraw_no_hdu =
         current_inst_valid &&
         (issue_wait_pre
-            ? !qstall_cap_if_wait_dep
-            : !(current_can_issue_no_bjp_pass || (!wait_ready && current_can_issue_bjp_pass_pre)));
+            ? !qstall_cap_if_wait_dep_no_hdu
+            : !(current_can_issue_no_bjp_no_hdu ||
+                (!wait_ready && current_can_issue_bjp_pass_pre)));
+    // WAW/结构/屏障冒险均隐含 current_inst_valid 且非条件分支绕行，恒使 queue_stall 为 1；
+    // 先合并较早的结构/屏障冒险，使最晚的 current_waw_blocked 与 RAW 阻塞仅经单级 LUT5 输出 queue_stall
+    logic qstall_if_raw_no_waw;
+    assign qstall_if_raw_no_waw =
+        qstall_if_raw_no_hdu || current_struct_blocked || hdu_barrier_hazard;
+    logic qstall_if_noraw_no_waw;
+    assign qstall_if_noraw_no_waw =
+        qstall_if_noraw_no_hdu || current_struct_blocked || hdu_barrier_hazard;
     logic queue_stall;
     assign queue_stall =
-        (current_rs1_dep_blocked || current_rs2_dep_blocked) ? qstall_if_raw : qstall_if_noraw;
+        current_waw_blocked ||
+        ((current_rs1_dep_blocked || current_rs2_dep_blocked) ?
+            qstall_if_raw_no_waw : qstall_if_noraw_no_waw);
     logic dispatch_wait_update_blocked;
     assign dispatch_wait_update_blocked = stall_flag_i[`CU_STALL_DISPATCH] ||
                                         (queue_stall && !issue_wait_pre);
     // capture_current_pre 成立时 queue_stall 恒为 0，直接用全局停顿门控，切断 queue_stall 回环
     logic wait_capture_update;
     assign wait_capture_update = !stall_flag_i[`CU_STALL_DISPATCH] &&
-                               capture_current_pre;
+                               !current_waw_blocked &&
+                               !current_struct_blocked &&
+                               capture_current_pre_no_hdu;
     // 真实捕获会填充空槽，或替换当前周期已发射的等待指令
     // 将 5 位地址相等比较提前至 wait_capture_update 之前并行完成，
     // 使高延迟 wait_capture_update 仅驱动末级 2:1 选择器
@@ -1114,13 +1149,22 @@ module dispatch #(
     assign next_rd_eq_cur_rd   = (next_reg_waddr_i  == reg_waddr_i);
     assign next_rd_eq_wait_rd  = (next_reg_waddr_i  == wait_reg_waddr);
     // P4/P5 的 ID 停顿恰好是 EX 停顿与本地 queue_stall 的或。
-    // 这些 sidecar 寄存器只需该本地等价握手，避免 LSU 唤醒经 core_top
-    // 和 ctrl 往返后再作为本地时钟使能。P3 仍保留其全局 ID 停顿，
-    // 因为其 trap/IRS 保持语义不同。
+    // 将 EX 停顿与结构/屏障冒险提前并入非 WAW 分支，使 id_payload_advance 与 hazard_stall_o 并行由末级单层 LUT5 输出，
+    // 避免再串行经过 queue_stall 后驱动 u_hdu/rs*_dep_*_q 与 current_wait_*_match_q/CE。
+    logic id_stall_if_raw_no_waw;
+    assign id_stall_if_raw_no_waw =
+        stall_flag_i[`CU_STALL_DISPATCH] || qstall_if_raw_no_hdu ||
+        current_struct_blocked || hdu_barrier_hazard;
+    logic id_stall_if_noraw_no_waw;
+    assign id_stall_if_noraw_no_waw =
+        stall_flag_i[`CU_STALL_DISPATCH] || qstall_if_noraw_no_hdu ||
+        current_struct_blocked || hdu_barrier_hazard;
     logic id_payload_advance;
     assign id_payload_advance =
         (PIPELINE_STAGES == 3) ? !stall_flag_i[`CU_STALL_ID] :
-        !(stall_flag_i[`CU_STALL_DISPATCH] || queue_stall);
+        !(current_waw_blocked ||
+          ((current_rs1_dep_blocked || current_rs2_dep_blocked) ?
+              id_stall_if_raw_no_waw : id_stall_if_noraw_no_waw));
     // 只有 wait_valid 置位时等待槽内容才会被使用
     // 当前周期为空槽，或旧等待指令已经发射并释放槽时，可以预先写入等待槽寄存器
     // 每次真实捕获都位于该窗口内，因此 HDU 较晚给出的判断不驱动宽等待槽寄存器的时钟使能
@@ -1162,13 +1206,18 @@ module dispatch #(
     assign issue_hdu_accept =
         issue_hdu_accept_pre_retire &&
         !p5_retire_issue_hold;
+    logic wait_data_capture_pre_no_hdu;
+    assign wait_data_capture_pre_no_hdu = wait_slot_available &&
+                                          !preserve_wait_payload &&
+                                          current_queueable_no_hdu;
     logic wait_data_capture_pre;
-    assign wait_data_capture_pre = wait_slot_available &&
-                                 !preserve_wait_payload &&
-                                 current_queueable;
+    assign wait_data_capture_pre =
+        wait_data_capture_pre_no_hdu && !current_waw_blocked && !current_struct_blocked;
     logic wait_data_capture_update;
     assign wait_data_capture_update = !stall_flag_i[`CU_STALL_DISPATCH] &&
-                                    wait_data_capture_pre;
+                                      !current_waw_blocked &&
+                                      !current_struct_blocked &&
+                                      wait_data_capture_pre_no_hdu;
     logic issue_accept;
     assign issue_accept = issue_hdu_accept && !stall_flag_i[`CU_FLUSH];
     // 该分支绕过等待槽的已接收标志只在下一周期使用，并取自较早的发射接收结果
@@ -3008,14 +3057,20 @@ module dispatch #(
         !stall_flag_i[`CU_STALL_DISPATCH] &&
         !p5_retire_issue_hold &&
         !stage3_allocation_killed;
-    logic hdu_alloc_cur_gate;
-    assign hdu_alloc_cur_gate =
+    logic hdu_alloc_wait_gate;
+    assign hdu_alloc_wait_gate = issue_accept_gate && wait_reg_we;
+    // 写 rd 指令非条件分支，复用无 HDU 冒险的常规发射窗口，末级单层 LUT6 合并 WAW/RAW 阻塞
+    logic hdu_alloc_cur_gate_no_waw;
+    assign hdu_alloc_cur_gate_no_waw =
         issue_accept_gate &&
-        current_can_issue_if_raw_ready &&
+        current_can_issue_no_bjp_no_hdu &&
+        !current_struct_blocked &&
+        !hdu_barrier_hazard &&
         reg_we_i;
     assign hdu_alloc_accept =
-        issue_from_wait ? (issue_accept_gate && wait_reg_we) :
-                          (!current_raw_blocked && hdu_alloc_cur_gate);
+        issue_from_wait ? hdu_alloc_wait_gate :
+                          (!current_rs1_dep_blocked && !current_rs2_dep_blocked &&
+                           !current_waw_blocked && hdu_alloc_cur_gate_no_waw);
     assign hdu_inst_we_en = hdu_alloc_accept;
     assign wb_alloc_valid_o = hdu_inst_we_en;
     assign wb_alloc_waddr_o = issue_reg_waddr;
@@ -3027,6 +3082,14 @@ module dispatch #(
     assign wb_alloc_prewrite_inhibit_o = p5_wb_alloc_prewrite_inhibit;
     assign wb_alloc_prewrite_inhibit_commit_id_o =
         p5_wb_alloc_prewrite_inhibit_commit_id;
+
+    // 将 WAW/结构阻塞移至 wait_retire_event_q 末级 LUT4，避免与 capture_window_if_wait 串行共享
+    logic wait_retire_base;
+    assign wait_retire_base =
+        issue_from_wait && !stall_flag_i[`CU_STALL_DISPATCH] && !p5_retire_issue_hold;
+    logic wait_retire_blocked_no_hdu;
+    assign wait_retire_blocked_no_hdu =
+        capture_window_if_wait_no_hdu && (current_raw_blocked || current_dep_wait_queue);
 
     // 等待槽寄存器在接收新指令时整体更新，异常和 flush 会撤销其有效位
     always_ff @(posedge clk or negedge rst_n) begin
@@ -3046,9 +3109,8 @@ module dispatch #(
             dispatch_int_event_q <= int_assert_i;
             dispatch_flush_preserve_q <= preserve_wait_payload;
             wait_retire_event_q <=
-                issue_from_wait && !stall_flag_i[`CU_STALL_DISPATCH] &&
-                !p5_retire_issue_hold &&
-                !(capture_window_if_wait && (current_raw_blocked || current_dep_wait_queue));
+                wait_retire_base &&
+                (current_waw_blocked || current_struct_blocked || !wait_retire_blocked_no_hdu);
             hdu_alloc_event_q <= hdu_inst_we_en;
             if (hdu_inst_we_en) begin
                 hdu_alloc_commit_id_q <= hdu_long_inst_id;
@@ -3205,6 +3267,12 @@ module dispatch #(
         end
     end
 
+    // P4/P5 中 id_payload_advance 有效时恒满足 !CU_STALL_DISPATCH 与 !current_nonraw_blocked，
+    // 数据选择端无需重复经过 WAW/结构阻塞和全局停顿
+    logic current_wait_match_use_cur;
+    assign current_wait_match_use_cur =
+        (PIPELINE_STAGES == 3) ? wait_capture_update : capture_current_pre_no_hdu;
+
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             current_wait_rs1_match_q <= 1'b0;
@@ -3212,11 +3280,11 @@ module dispatch #(
             current_wait_rd_match_q <= 1'b0;
         end else if (id_payload_advance) begin
             current_wait_rs1_match_q <=
-                wait_capture_update ? next_rs1_eq_cur_rd : next_rs1_eq_wait_rd;
+                current_wait_match_use_cur ? next_rs1_eq_cur_rd : next_rs1_eq_wait_rd;
             current_wait_rs2_match_q <=
-                wait_capture_update ? next_rs2_eq_cur_rd : next_rs2_eq_wait_rd;
+                current_wait_match_use_cur ? next_rs2_eq_cur_rd : next_rs2_eq_wait_rd;
             current_wait_rd_match_q <=
-                wait_capture_update ? next_rd_eq_cur_rd : next_rd_eq_wait_rd;
+                current_wait_match_use_cur ? next_rd_eq_cur_rd : next_rd_eq_wait_rd;
         end
     end
 

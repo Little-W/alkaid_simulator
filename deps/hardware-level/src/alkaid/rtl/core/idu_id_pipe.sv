@@ -27,8 +27,9 @@
 // ID/EX 级间打拍寄存器模块（供 5 级流水线使用）
 // 功能：锁存译码后的控制字、立即数、寄存器编号及分支预测元数据，支持停顿保持与单拍延迟冲刷屏蔽。
 //       本模块仅使用标准可综合 RTL 寄存器（不含厂商原语、综合属性与仿真延时），并按参数隔离 RV64/C/增强 BPU 字段。
-//       5 级流水下，仅 DECINFO_GRP_BUS（3 位）保持直出触发器以不增加 dispatch 发射级延迟，其余载荷采用共享
-//       双 Bank 乒乓结构彻底断开 stall_flag_i 到高扇出载荷 CE/R 引脚的组合路径。
+//       5 级流水下，DECINFO_GRP_BUS（3 位）及冒险/地址关键字段（reg_waddr/reg1_raddr/reg2_raddr/reg_we/
+//       rs1_re/rs2_re/ex_info_bus/illegal_inst）采用直出触发器以消除输出 MUX 延迟，其余宽载荷维持共享
+//       双 Bank 乒乓结构，将 stall_flag_i 的 CE 扇出控制在极小规模。
 module idu_id_pipe #(
     parameter int PIPELINE_STAGES     = 5,    // 流水线级数
     parameter bit ENABLE_RV64         = 1'b0, // 使能 RV64
@@ -136,7 +137,7 @@ module idu_id_pipe #(
 
     generate
         if (PIPELINE_STAGES == 5) begin : gen_p5_pingpong_pipe
-            // 5 级流水共享双 Bank 乒乓选择位：仅 1 位翻转触发器，显式 D 端更新避免映射至 CE
+            // 5 级流水共享双 Bank 乒乓选择位：仅 1 位翻转触发器，显式 D 端更新避免映射至高扇出网络
             logic payload_bank_sel_q;
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
@@ -146,8 +147,7 @@ module idu_id_pipe #(
                 end
             end
 
-            // DECINFO_GRP_BUS（低 3 位）直出触发器：不经输出 MUX，保持到 dispatch 的最小发射延迟；
-            // 仅 3 位使用 stall_en 显式 D 端选择，避免提取为高扇出 FDRE/CE 或 FDRE/R
+            // DECINFO_GRP_BUS（低 3 位）直出触发器：不经输出 MUX，保持到 dispatch 的最小发射延迟
             for (genvar grp_bit = 0; grp_bit < `DECINFO_GRP_WIDTH; grp_bit = grp_bit + 1) begin : gen_dec_grp_ff
                 logic grp_bit_q;
                 always_ff @(posedge clk) begin
@@ -155,6 +155,38 @@ module idu_id_pipe #(
                 end
                 assign dec_info_bus_q[grp_bit] = grp_bit_q;
             end
+
+            // 冒险检测与寄存器地址关键字段直出触发器（22 位）：不经双 Bank 输出 MUX，
+            // 使 reg_waddr/reg1_raddr/reg2_raddr/ex_info_bus 零 LUT 直出，缩短到 HDU/dispatch/DTCM 的关键路径；
+            // 与 payload_bank_sel_q(1) 及 dec_grp_ff(3) 合计仅 26 位受 stall_en 控制，维持低扇出 CE
+            logic                          reg_we_direct_q;
+            logic [`REG_ADDR_WIDTH-1:0]    reg_waddr_direct_q;
+            logic [`REG_ADDR_WIDTH-1:0]    reg1_raddr_direct_q;
+            logic [`REG_ADDR_WIDTH-1:0]    reg2_raddr_direct_q;
+            logic                          rs1_re_direct_q;
+            logic                          rs2_re_direct_q;
+            logic [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_direct_q;
+            logic                          illegal_inst_direct_q;
+
+            always_ff @(posedge clk) begin
+                reg_we_direct_q       <= stall_en ? reg_we_direct_q       : reg_we_i;
+                reg_waddr_direct_q    <= stall_en ? reg_waddr_direct_q    : reg_waddr_i;
+                reg1_raddr_direct_q   <= stall_en ? reg1_raddr_direct_q   : reg1_raddr_i;
+                reg2_raddr_direct_q   <= stall_en ? reg2_raddr_direct_q   : reg2_raddr_i;
+                rs1_re_direct_q       <= stall_en ? rs1_re_direct_q       : rs1_re;
+                rs2_re_direct_q       <= stall_en ? rs2_re_direct_q       : rs2_re;
+                ex_info_bus_direct_q  <= stall_en ? ex_info_bus_direct_q  : ex_info_bus_i;
+                illegal_inst_direct_q <= stall_en ? illegal_inst_direct_q : illegal_inst_i;
+            end
+
+            assign reg_we_q       = reg_we_direct_q;
+            assign reg_waddr_q    = reg_waddr_direct_q;
+            assign reg1_raddr_q   = reg1_raddr_direct_q;
+            assign reg2_raddr_q   = reg2_raddr_direct_q;
+            assign rs1_re_q       = rs1_re_direct_q;
+            assign rs2_re_q       = rs2_re_direct_q;
+            assign ex_info_bus_q  = ex_info_bus_direct_q;
+            assign illegal_inst_q = illegal_inst_direct_q;
 
             // 译码信息高位（含所有可能触发同步复位提取的细粒度操作位）：双 Bank 乒乓存储，
             // 写控制仅依赖寄存后的 payload_bank_sel_q，完全脱离 stall_flag_i 关键路径
@@ -180,89 +212,49 @@ module idu_id_pipe #(
                 end
             end
 
-            // 双 Bank 乒乓载荷寄存器（写使能仅依赖 payload_bank_sel_q，零 stall_flag_i 路径）
-            logic [`INST_ADDR_WIDTH-1:0]   inst_addr_bank0_q;
-            logic [`INST_ADDR_WIDTH-1:0]   inst_addr_bank1_q;
-            logic                          reg_we_bank0_q;
-            logic                          reg_we_bank1_q;
-            logic [`REG_ADDR_WIDTH-1:0]    reg_waddr_bank0_q;
-            logic [`REG_ADDR_WIDTH-1:0]    reg_waddr_bank1_q;
-            logic [`REG_ADDR_WIDTH-1:0]    reg1_raddr_bank0_q;
-            logic [`REG_ADDR_WIDTH-1:0]    reg1_raddr_bank1_q;
-            logic [`REG_ADDR_WIDTH-1:0]    reg2_raddr_bank0_q;
-            logic [`REG_ADDR_WIDTH-1:0]    reg2_raddr_bank1_q;
-            logic                          csr_we_bank0_q;
-            logic                          csr_we_bank1_q;
-            logic [`REG_DATA_WIDTH-1:0]    dec_imm_bank0_q;
-            logic [`REG_DATA_WIDTH-1:0]    dec_imm_bank1_q;
-            logic                          is_pred_branch_bank0_q;
-            logic                          is_pred_branch_bank1_q;
-            logic                          is_pred_jalr_bank0_q;
-            logic                          is_pred_jalr_bank1_q;
-            logic [`INST_ADDR_WIDTH-1:0]   pred_target_bank0_q;
-            logic [`INST_ADDR_WIDTH-1:0]   pred_target_bank1_q;
-            logic                          illegal_inst_bank0_q;
-            logic                          illegal_inst_bank1_q;
-            logic [`INST_DATA_WIDTH-1:0]   inst_bank0_q;
-            logic [`INST_DATA_WIDTH-1:0]   inst_bank1_q;
-            logic                          rs1_re_bank0_q;
-            logic                          rs1_re_bank1_q;
-            logic                          rs2_re_bank0_q;
-            logic                          rs2_re_bank1_q;
-            logic [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_bank0_q;
-            logic [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_bank1_q;
+            // 双 Bank 乒乓宽载荷寄存器（写使能仅依赖 payload_bank_sel_q，零 stall_flag_i 路径）
+            logic [`INST_ADDR_WIDTH-1:0] inst_addr_bank0_q;
+            logic [`INST_ADDR_WIDTH-1:0] inst_addr_bank1_q;
+            logic                        csr_we_bank0_q;
+            logic                        csr_we_bank1_q;
+            logic [`REG_DATA_WIDTH-1:0]  dec_imm_bank0_q;
+            logic [`REG_DATA_WIDTH-1:0]  dec_imm_bank1_q;
+            logic                        is_pred_branch_bank0_q;
+            logic                        is_pred_branch_bank1_q;
+            logic                        is_pred_jalr_bank0_q;
+            logic                        is_pred_jalr_bank1_q;
+            logic [`INST_ADDR_WIDTH-1:0] pred_target_bank0_q;
+            logic [`INST_ADDR_WIDTH-1:0] pred_target_bank1_q;
+            logic [`INST_DATA_WIDTH-1:0] inst_bank0_q;
+            logic [`INST_DATA_WIDTH-1:0] inst_bank1_q;
 
             always_ff @(posedge clk) begin
                 if (payload_bank_sel_q) begin
                     inst_addr_bank0_q      <= inst_addr_i;
-                    reg_we_bank0_q         <= reg_we_i;
-                    reg_waddr_bank0_q      <= reg_waddr_i;
-                    reg1_raddr_bank0_q     <= reg1_raddr_i;
-                    reg2_raddr_bank0_q     <= reg2_raddr_i;
                     csr_we_bank0_q         <= csr_we_i;
                     dec_imm_bank0_q        <= dec_imm_i;
                     is_pred_branch_bank0_q <= is_pred_branch_i;
                     is_pred_jalr_bank0_q   <= is_pred_jalr_i;
                     pred_target_bank0_q    <= pred_target_i;
-                    illegal_inst_bank0_q   <= illegal_inst_i;
                     inst_bank0_q           <= inst_i;
-                    rs1_re_bank0_q         <= rs1_re;
-                    rs2_re_bank0_q         <= rs2_re;
-                    ex_info_bus_bank0_q    <= ex_info_bus_i;
                 end else begin
                     inst_addr_bank1_q      <= inst_addr_i;
-                    reg_we_bank1_q         <= reg_we_i;
-                    reg_waddr_bank1_q      <= reg_waddr_i;
-                    reg1_raddr_bank1_q     <= reg1_raddr_i;
-                    reg2_raddr_bank1_q     <= reg2_raddr_i;
                     csr_we_bank1_q         <= csr_we_i;
                     dec_imm_bank1_q        <= dec_imm_i;
                     is_pred_branch_bank1_q <= is_pred_branch_i;
                     is_pred_jalr_bank1_q   <= is_pred_jalr_i;
                     pred_target_bank1_q    <= pred_target_i;
-                    illegal_inst_bank1_q   <= illegal_inst_i;
                     inst_bank1_q           <= inst_i;
-                    rs1_re_bank1_q         <= rs1_re;
-                    rs2_re_bank1_q         <= rs2_re;
-                    ex_info_bus_bank1_q    <= ex_info_bus_i;
                 end
             end
 
             assign inst_addr_q      = payload_bank_sel_q ? inst_addr_bank1_q      : inst_addr_bank0_q;
-            assign reg_we_q         = payload_bank_sel_q ? reg_we_bank1_q         : reg_we_bank0_q;
-            assign reg_waddr_q      = payload_bank_sel_q ? reg_waddr_bank1_q      : reg_waddr_bank0_q;
-            assign reg1_raddr_q     = payload_bank_sel_q ? reg1_raddr_bank1_q     : reg1_raddr_bank0_q;
-            assign reg2_raddr_q     = payload_bank_sel_q ? reg2_raddr_bank1_q     : reg2_raddr_bank0_q;
             assign csr_we_q         = payload_bank_sel_q ? csr_we_bank1_q         : csr_we_bank0_q;
             assign dec_imm_q        = payload_bank_sel_q ? dec_imm_bank1_q        : dec_imm_bank0_q;
             assign is_pred_branch_q = payload_bank_sel_q ? is_pred_branch_bank1_q : is_pred_branch_bank0_q;
             assign is_pred_jalr_q   = payload_bank_sel_q ? is_pred_jalr_bank1_q   : is_pred_jalr_bank0_q;
             assign pred_target_q    = payload_bank_sel_q ? pred_target_bank1_q    : pred_target_bank0_q;
-            assign illegal_inst_q   = payload_bank_sel_q ? illegal_inst_bank1_q   : illegal_inst_bank0_q;
             assign inst_q           = payload_bank_sel_q ? inst_bank1_q           : inst_bank0_q;
-            assign rs1_re_q         = payload_bank_sel_q ? rs1_re_bank1_q         : rs1_re_bank0_q;
-            assign rs2_re_q         = payload_bank_sel_q ? rs2_re_bank1_q         : rs2_re_bank0_q;
-            assign ex_info_bus_q    = payload_bank_sel_q ? ex_info_bus_bank1_q    : ex_info_bus_bank0_q;
 
             // RVC 压缩指令长度标志（未启用 C 扩展时恒零）
             if (ENABLE_C) begin : gen_c_inst_len_2
