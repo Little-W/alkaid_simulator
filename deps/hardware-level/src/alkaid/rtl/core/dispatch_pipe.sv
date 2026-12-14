@@ -659,8 +659,34 @@ module dispatch_pipe #(
                 assign bpu_cond_recovery_pc_o = {`INST_ADDR_WIDTH{1'b0}};
             end
 
-            // LSU 热缓存命中寄存器（仅 ENABLE_LSU_HOT_CACHE=1 生成）
-            if (ENABLE_LSU_HOT_CACHE) begin : gen_hot_cache_pipe
+            // LSU 热缓存 / 提前 DTCM 读命中寄存器
+            localparam bit USE_EARLY_DTCM_READ =
+                ENABLE_LSU_HOT_CACHE && !ENABLE_RV64 && (PIPELINE_STAGES == 5) && (`DTCM_REGISTER_RDATA == 0);
+            if (USE_EARLY_DTCM_READ) begin : gen_early_dtcm_pipe
+                logic lsu_hot_cache_action_valid_q;
+                logic lsu_hot_cache_hit_q;
+
+                always_ff @(posedge clk or negedge rst_n) begin
+                    if (!rst_n) begin
+                        lsu_hot_cache_action_valid_q <= 1'b0;
+                    end else if (reg_update_en) begin
+                        lsu_hot_cache_action_valid_q <= flush_en ? 1'b0 : inst_valid_i;
+                    end
+                end
+
+                // EX 阻塞保持同一指令时清除提前读标志，回退至常规 DTCM 读以防读数据过期
+                always_ff @(posedge clk) begin
+                    if (reg_update_en) begin
+                        lsu_hot_cache_hit_q <= lsu_hot_cache_hit_i;
+                    end else begin
+                        lsu_hot_cache_hit_q <= 1'b0;
+                    end
+                end
+
+                assign lsu_hot_cache_hit_o   = lsu_hot_cache_action_valid_q && lsu_hot_cache_hit_q;
+                assign lsu_hot_cache_way_o   = 1'b0;
+                assign lsu_hot_cache_epoch_o = {LSU_HOT_CACHE_EPOCH_WIDTH{1'b0}};
+            end else if (ENABLE_LSU_HOT_CACHE) begin : gen_hot_cache_pipe
                 logic                                 lsu_hot_cache_action_valid_q;
                 logic                                 lsu_hot_cache_hit_q;
                 logic                                 lsu_hot_cache_way_q;

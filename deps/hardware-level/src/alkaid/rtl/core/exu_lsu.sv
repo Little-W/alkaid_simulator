@@ -96,6 +96,8 @@ module exu_lsu #(
 
     input wire lsu_hot_cache_hit_i,
     input wire lsu_hot_cache_way_i,
+    input wire [C_M_AXI_DATA_WIDTH-1:0] dtcm_early_rdata_i,
+    output wire lsu_early_dtcm_ready_o,
     output wire lsu_hot_cache_ready_o,
     output wire lsu_hot_cache_meta_valid_o,
     output wire [C_M_AXI_ADDR_WIDTH-1:0] lsu_hot_cache_meta_addr_o,
@@ -252,6 +254,9 @@ C_M_AXI_DATA_WIDTH/8
     localparam logic [C_M_AXI_ADDR_WIDTH-1:0] HOT_CACHE_DTCM_BASE = C_M_AXI_ADDR_WIDTH'(`DTCM_BASE_ADDR);
     localparam logic [HOT_CACHE_DTCM_TAG_WIDTH-1:0] HOT_CACHE_DTCM_TAG =
         HOT_CACHE_DTCM_BASE[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH];
+    // 5 级 RV32 非寄存 DTCM 性能配置启用发射级 DTCM 提前读，替代有损热缓存数据阵列
+    localparam bit USE_EARLY_DTCM_READ =
+        ENABLE_LSU_HOT_CACHE && !ENABLE_RV64 && (PIPELINE_STAGES == 5) && (`DTCM_REGISTER_RDATA == 0);
 
     // 地址低位决定字节选择和非对齐处理；完整地址保留给 AXI 请求端口
     logic [BUS_BYTE_IDX_WIDTH-1:0] mem_addr_index;
@@ -1170,7 +1175,72 @@ C_M_AXI_DATA_WIDTH/8
     // 热缓存将近期可缓存地址的标签和数据分开保存，命中时只改变读数据选择
     // 该表只在参数启用时生成，普通访存不携带热缓存的标签、索引或数据状态
     generate
-        if (ENABLE_LSU_HOT_CACHE) begin : gen_lsu_hot_cache
+        if (USE_EARLY_DTCM_READ) begin : gen_lsu_early_dtcm_read
+            // 发射级已于上一拍直接读取 DTCM（含同拍写旁路），本拍零气泡完成装载
+            logic hot_cache_can_serve;
+            assign hot_cache_can_serve =
+                input_fifo_empty &&
+                read_fifo_empty &&
+                write_fifo_empty_for_hot_cache &&
+                !atomic_busy &&
+                !split_pending_busy_for_hot_cache &&
+                !split_load_valid_q;
+
+            logic hot_load_dispatch_hit;
+            assign hot_load_dispatch_hit =
+                lsu_hot_cache_hit_i && !int_assert_i && hot_cache_can_serve;
+
+            // 当前 EX 指令不占用 DTCM 读口、不发外部 AXI 且无拆分/原子事务时允许下一条 DTCM 装载提前读
+            logic ex_blocks_early_dtcm;
+            assign ex_blocks_early_dtcm =
+                split_req || atomic_req ||
+                (req_mem_i && !int_assert_i &&
+                 ((mem_op_load_i && !lsu_hot_cache_hit_i) ||
+                  (mem_op_store_i && !live_hit_dtcm)));
+
+            // 跟踪在途外部（非 DTCM）写事务，避免与路由器外部 AXI 写通路并发
+            logic aw_hit_dtcm;
+            assign aw_hit_dtcm =
+                (M_AXI_AWADDR[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] == HOT_CACHE_DTCM_TAG);
+
+            logic ext_write_pending_q;
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    ext_write_pending_q <= 1'b0;
+                end else if (write_addr_fire && !aw_hit_dtcm) begin
+                    ext_write_pending_q <= 1'b1;
+                end else if (!write_resp_pending ||
+                             (write_resp_fire &&
+                              (write_resp_count == {{(WRITE_RESP_CNT_WIDTH-1){1'b0}}, 1'b1}))) begin
+                    ext_write_pending_q <= 1'b0;
+                end
+            end
+
+            assign lsu_early_dtcm_ready_o =
+                hot_cache_can_serve && !ex_blocks_early_dtcm &&
+                !ext_write_pending_q && !write_data_sent_before_addr;
+            assign lsu_hot_cache_hit                       = hot_load_dispatch_hit;
+            assign lsu_hot_cache_rdata                     = dtcm_early_rdata_i;
+            assign lsu_hot_cache_ready_o                   = hot_cache_can_serve;
+            assign lsu_hot_cache_meta_valid_o              = 1'b0;
+            assign lsu_hot_cache_meta_addr_o               = {C_M_AXI_ADDR_WIDTH{1'b0}};
+            assign lsu_hot_cache_meta_way_o                = 1'b0;
+            assign lsu_hot_cache_meta_clear_o              = 1'b0;
+            assign lsu_hot_cache_meta_live_store_valid_o   = 1'b0;
+            assign lsu_hot_cache_meta_live_store_beat_o    = {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
+            assign lsu_hot_cache_meta_queued_store_valid_o = 1'b0;
+            assign lsu_hot_cache_meta_queued_store_beat_o  = {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
+            assign lsu_hot_cache_meta_split_store_valid_o  = 1'b0;
+            assign lsu_hot_cache_meta_split_store_beat_o   = {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
+            assign lsu_hot_cache_meta_fill_valid_o         = 1'b0;
+            assign lsu_hot_cache_meta_fill_beat_o          = {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
+            assign lsu_hot_cache_meta_store_pending_valid_o = 1'b0;
+            assign lsu_hot_cache_meta_store_pending_beat_o =
+                {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
+            assign lsu_hot_cache_meta_full_clear_o         = 1'b0;
+            assign lsu_hot_cache_meta_fill_preflight_o     = 1'b0;
+        end else if (ENABLE_LSU_HOT_CACHE) begin : gen_lsu_hot_cache
+            assign lsu_early_dtcm_ready_o = 1'b0;
             logic read_fifo0_hot_cacheable;
             logic read_fifo1_hot_cacheable;
             logic [HOT_CACHE_IDX_WIDTH-1:0] read_fifo0_hot_idx;
@@ -1588,6 +1658,7 @@ C_M_AXI_DATA_WIDTH/8
                 end
             end
         end else begin : gen_no_lsu_hot_cache
+            assign lsu_early_dtcm_ready_o                  = 1'b0;
             assign lsu_hot_cache_hit                       = 1'b0;
             assign lsu_hot_cache_rdata                     = {C_M_AXI_DATA_WIDTH{1'b0}};
             assign lsu_hot_cache_ready_o                   = 1'b0;

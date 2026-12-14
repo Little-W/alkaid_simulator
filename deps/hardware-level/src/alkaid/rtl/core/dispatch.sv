@@ -122,6 +122,7 @@ module dispatch #(
     input wire [`COMMIT_ID_WIDTH-1:0] exu_lsu_bypass_commit_id_i,
     input wire [`BUS_ADDR_WIDTH-1:0]  exu_lsu_bypass_data_i,
     input wire [ `REG_DATA_WIDTH-1:0] exu_lsu_bypass_bank_data_i,
+    input wire                        lsu_dtcm_early_ready_i,
     input wire                        lsu_hot_cache_ready_i,
     input wire                        lsu_hot_cache_meta_valid_i,
     input wire [`BUS_ADDR_WIDTH-1:0]  lsu_hot_cache_meta_addr_i,
@@ -257,6 +258,8 @@ module dispatch #(
     output wire                        mem_misaligned_store_o,
     output wire                        lsu_hot_cache_hit_o,
     output wire                        lsu_hot_cache_way_o,
+    output wire                        dtcm_early_re_o,
+    output wire [`DTCM_ADDR_WIDTH-1:0] dtcm_early_raddr_o,
 
     // 发射至系统单元的控制字段
     output wire sys_op_nop_o,
@@ -1239,9 +1242,54 @@ module dispatch #(
         current_rs2_commit_wakeup ? commit_reg_wdata_i :
                                     current_rs2_capture_data;
 
+    // 5 级 RV32 非寄存 DTCM 性能配置采用发射级 DTCM 提前读，省去 64 项热缓存目录与冲突匹配树
+    localparam bit USE_EARLY_DTCM_READ =
+        ENABLE_LSU_HOT_CACHE && !ENABLE_RV64 && (PIPELINE_STAGES == 5) && (`DTCM_REGISTER_RDATA == 0);
+
     // 热缓存的有效位、标签比较和旁路只在功能启用时生成，普通发射路径保持原有资源规模
     generate
-        if (ENABLE_LSU_HOT_CACHE) begin : gen_dispatch_lsu_hot_cache
+        if (USE_EARLY_DTCM_READ) begin : gen_dispatch_early_dtcm_read
+            localparam int EARLY_DTCM_TAG_WIDTH = `BUS_ADDR_WIDTH - `DTCM_ADDR_WIDTH;
+            localparam logic [`BUS_ADDR_WIDTH-1:0] EARLY_DTCM_BASE =
+                `BUS_ADDR_WIDTH'(`DTCM_BASE_ADDR);
+            localparam logic [EARLY_DTCM_TAG_WIDTH-1:0] EARLY_DTCM_TAG =
+                EARLY_DTCM_BASE[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH];
+
+            logic issue_hit_dtcm;
+            logic issue_load_split;
+            logic dtcm_early_cand;
+
+            assign issue_hit_dtcm =
+                (issue_mem_addr_precomputed[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
+                 EARLY_DTCM_TAG);
+            assign issue_load_split =
+                (logic_mem_op_lw && (issue_mem_addr_precomputed[1:0] != 2'b00)) ||
+                ((logic_mem_op_lh || logic_mem_op_lhu) &&
+                 (issue_mem_addr_precomputed[1:0] == 2'b11));
+            assign dtcm_early_cand =
+                lsu_dtcm_early_ready_i &&
+                logic_req_mem && logic_mem_op_load && !logic_mem_op_amo &&
+                !issue_load_split && issue_hit_dtcm;
+
+            assign dtcm_early_re_o =
+                issue_inst_valid && !dispatch_pipe_stall_flag[`CU_STALL_DISPATCH] &&
+                dtcm_early_cand;
+            assign dtcm_early_raddr_o =
+                issue_mem_addr_precomputed[`DTCM_ADDR_WIDTH-1:0];
+
+            assign issue_lsu_hot_hit                = dtcm_early_cand;
+            assign issue_lsu_hot_way                = 1'b0;
+            assign issue_lsu_hot_nonraw_hit         = dtcm_early_cand;
+            assign issue_lsu_hot_nonraw_way         = 1'b0;
+            assign issue_lsu_hot_raw_hit            = 1'b0;
+            assign issue_lsu_hot_raw_way            = 1'b0;
+            assign issue_lsu_hot_cache_epoch        = {LSU_HOT_CACHE_EPOCH_WIDTH{1'b0}};
+            assign pipe_lsu_hot_cache_meta_conflict = 1'b0;
+            assign lsu_hot_cache_hit_o              = pipe_lsu_hot_cache_hit;
+            assign lsu_hot_cache_way_o              = 1'b0;
+        end else if (ENABLE_LSU_HOT_CACHE) begin : gen_dispatch_lsu_hot_cache
+            assign dtcm_early_re_o    = 1'b0;
+            assign dtcm_early_raddr_o = {`DTCM_ADDR_WIDTH{1'b0}};
             localparam int HOT_CACHE_DEPTH_REQ =
                 (LSU_HOT_CACHE_DEPTH < 1) ? 1 : LSU_HOT_CACHE_DEPTH;
             localparam int HOT_CACHE_DEPTH =
@@ -2177,6 +2225,8 @@ module dispatch #(
             end
 
         end else begin : gen_no_dispatch_lsu_hot_cache
+            assign dtcm_early_re_o    = 1'b0;
+            assign dtcm_early_raddr_o = {`DTCM_ADDR_WIDTH{1'b0}};
             assign issue_lsu_hot_hit = 1'b0;
             assign issue_lsu_hot_way = 1'b0;
             assign issue_lsu_hot_nonraw_hit = 1'b0;

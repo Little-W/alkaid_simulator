@@ -1395,6 +1395,7 @@ module core_top #(
         .exu_lsu_bypass_commit_id_i(exu_lsu_commit_id_o),
         .exu_lsu_bypass_data_i(exu_lsu_reg_wdata_o[`BUS_ADDR_WIDTH-1:0]),
         .exu_lsu_bypass_bank_data_i(exu_lsu_bypass_bank_data_o),
+        .lsu_dtcm_early_ready_i(exu_lsu_early_dtcm_ready && dtcm_gnt_i),
         .lsu_hot_cache_ready_i(exu_lsu_hot_cache_ready_o),
         .lsu_hot_cache_meta_valid_i(exu_lsu_hot_cache_meta_valid_o),
         .lsu_hot_cache_meta_addr_i(exu_lsu_hot_cache_meta_addr_o),
@@ -1535,6 +1536,8 @@ module core_top #(
         .mem_misaligned_store_o(dispatch_mem_misaligned_store),
         .lsu_hot_cache_hit_o(dispatch_lsu_hot_cache_hit),
         .lsu_hot_cache_way_o(dispatch_lsu_hot_cache_way),
+        .dtcm_early_re_o(dispatch_dtcm_early_re),
+        .dtcm_early_raddr_o(dispatch_dtcm_early_raddr),
         .sys_op_nop_o      (dispatch_sys_op_nop),
         .sys_op_mret_o     (dispatch_sys_op_mret),
         .sys_op_ecall_o    (dispatch_sys_op_ecall),
@@ -1548,6 +1551,25 @@ module core_top #(
         .illegal_inst_o    (dispatch_illegal_inst_o)       // 连接IDU的非法指令输出
 
     );
+
+    // 发射级 DTCM 提前读与路由器复用连线
+    logic                        exu_lsu_early_dtcm_ready;
+    logic                        dispatch_dtcm_early_re;
+    logic [`DTCM_ADDR_WIDTH-1:0] dispatch_dtcm_early_raddr;
+    logic                        router_dtcm_re;
+    logic [`DTCM_ADDR_WIDTH-1:0] router_dtcm_raddr;
+    logic                        router_dtcm_re_q;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            router_dtcm_re_q <= 1'b0;
+        end else begin
+            router_dtcm_re_q <= router_dtcm_re && dtcm_gnt_i;
+        end
+    end
+
+    assign dtcm_re_o    = router_dtcm_re || dispatch_dtcm_early_re;
+    assign dtcm_raddr_o = router_dtcm_re ? router_dtcm_raddr : dispatch_dtcm_early_raddr;
 
     // u_exu 与 u_lsu_dtcm_router 之间的内部 M1 AXI4-Full 连线
     logic [`BUS_ID_WIDTH-1:0]       exu_m1_axi_awid;
@@ -1715,6 +1737,7 @@ module core_top #(
         .mem_misaligned_store_i(dispatch_mem_misaligned_store),
         .lsu_hot_cache_hit_i(dispatch_lsu_hot_cache_hit),
         .lsu_hot_cache_way_i(dispatch_lsu_hot_cache_way),
+        .dtcm_early_rdata_i(dtcm_rdata_i),
 
         .sys_op_nop_i   (dispatch_sys_op_nop),
         .sys_op_mret_i  (dispatch_sys_op_mret),
@@ -1767,6 +1790,7 @@ module core_top #(
         .lsu_reg_waddr_o(exu_lsu_reg_waddr_o),
         .lsu_commit_id_o(exu_lsu_commit_id_o),
         .lsu_bypass_bank_data_o(exu_lsu_bypass_bank_data_o),
+        .lsu_early_dtcm_ready_o(exu_lsu_early_dtcm_ready),
         .lsu_hot_cache_ready_o(exu_lsu_hot_cache_ready_o),
         .lsu_hot_cache_meta_valid_o(exu_lsu_hot_cache_meta_valid_o),
         .lsu_hot_cache_meta_addr_o(exu_lsu_hot_cache_meta_addr_o),
@@ -1971,15 +1995,15 @@ module core_top #(
         .M_AXI_RREADY  (M1_AXI_RREADY),
 
         // DTCM 直连读写接口
-        .dtcm_re_o     (dtcm_re_o),
-        .dtcm_raddr_o  (dtcm_raddr_o),
-        .dtcm_rdata_i  (dtcm_rdata_i),
-        .dtcm_rvalid_i (dtcm_rvalid_i),
-        .dtcm_we_o     (dtcm_we_o),
-        .dtcm_wstrb_o  (dtcm_wstrb_o),
-        .dtcm_waddr_o  (dtcm_waddr_o),
-        .dtcm_wdata_o  (dtcm_wdata_o),
-        .dtcm_gnt_i    (dtcm_gnt_i)
+        .dtcm_re_o          (router_dtcm_re),
+        .dtcm_raddr_o       (router_dtcm_raddr),
+        .dtcm_rdata_i       (dtcm_rdata_i),
+        .dtcm_rvalid_i      (dtcm_rvalid_i && router_dtcm_re_q),
+        .dtcm_we_o          (dtcm_we_o),
+        .dtcm_wstrb_o       (dtcm_wstrb_o),
+        .dtcm_waddr_o       (dtcm_waddr_o),
+        .dtcm_wdata_o       (dtcm_wdata_o),
+        .dtcm_gnt_i         (dtcm_gnt_i)
     );
 
     // wbu模块例化

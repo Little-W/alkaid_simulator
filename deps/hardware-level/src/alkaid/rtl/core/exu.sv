@@ -160,6 +160,7 @@ module exu #(
     input wire                           mem_misaligned_store_i,
     input wire                           lsu_hot_cache_hit_i,
     input wire                           lsu_hot_cache_way_i,
+    input wire [    `BUS_DATA_WIDTH-1:0] dtcm_early_rdata_i,
 
     // 发射到系统操作单元
     input wire sys_op_nop_i,
@@ -212,6 +213,7 @@ module exu #(
     output wire [ `REG_ADDR_WIDTH-1:0] lsu_reg_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] lsu_commit_id_o,
     output wire [ `REG_DATA_WIDTH-1:0] lsu_bypass_bank_data_o,
+    output wire                        lsu_early_dtcm_ready_o,
     output wire                        alu_bypass_bank_o,
     output wire                        mul_bypass_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] mul_bypass_commit_id_o,
@@ -684,6 +686,8 @@ module exu #(
         .mem_busy_o                  (lsu_mem_busy),
         .lsu_hot_cache_hit_i         (lsu_hot_cache_hit_i),
         .lsu_hot_cache_way_i         (lsu_hot_cache_way_i),
+        .dtcm_early_rdata_i          (dtcm_early_rdata_i),
+        .lsu_early_dtcm_ready_o      (lsu_early_dtcm_ready_o),
         .lsu_hot_cache_ready_o       (lsu_hot_cache_ready_o),
         .lsu_hot_cache_meta_valid_o  (lsu_hot_cache_meta_valid_o),
         .lsu_hot_cache_meta_addr_o   (lsu_hot_cache_meta_addr_o),
