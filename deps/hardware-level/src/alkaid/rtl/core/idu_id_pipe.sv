@@ -40,7 +40,8 @@ module idu_id_pipe #(
     parameter int PIPELINE_STAGES     = 5,    // 流水线级数
     parameter bit ENABLE_RV64         = 1'b0, // 使能 RV64
     parameter bit ENABLE_C            = 1'b0, // 使能 RVC 压缩指令
-    parameter bit ENABLE_BPU_ENHANCED = 1'b0  // 使能增强分支预测器元数据
+    parameter bit ENABLE_BPU_ENHANCED = 1'b0, // 使能增强分支预测器元数据
+    parameter bit ENABLE_MMU_SV39     = 1'b0  // 使能 Sv39 MMU 取指异常侧带打拍
 ) (
     input  wire                          clk,
     input  wire                          rst_n,
@@ -48,6 +49,7 @@ module idu_id_pipe #(
     // 来自译码器与保留栈的输入载荷
     input  wire [`INST_ADDR_WIDTH-1:0]   inst_addr_i,      // 指令地址
     input  wire                          inst_len_2_i,     // 压缩指令标志
+    input  wire [2:0]                    inst_fault_info_i,// 取指异常侧带 {valid, is_access, plus2}
     input  wire                          reg_we_i,         // 写通用寄存器使能
     input  wire [`REG_ADDR_WIDTH-1:0]    reg_waddr_i,      // 写通用寄存器地址
     input  wire [`REG_ADDR_WIDTH-1:0]    reg1_raddr_i,     // rs1 地址
@@ -72,6 +74,7 @@ module idu_id_pipe #(
     // 输出到执行/发射级的打拍结果
     output wire [`INST_ADDR_WIDTH-1:0]   inst_addr_o,      // 指令地址
     output wire                          inst_len_2_o,     // 压缩指令标志
+    output wire [2:0]                    inst_fault_info_o,// 取指异常侧带输出
     output wire                          reg_we_o,         // 写通用寄存器使能
     output wire [`REG_ADDR_WIDTH-1:0]    reg_waddr_o,      // 写通用寄存器地址
     output wire [`REG_ADDR_WIDTH-1:0]    reg1_raddr_o,     // rs1 地址
@@ -123,9 +126,25 @@ module idu_id_pipe #(
     end
     assign inst_valid_o = visible_inst_valid;
 
-    // ------------------------------------------------------------------------
-    // 2. 内部打拍载荷汇总信号
-    // ------------------------------------------------------------------------
+    // 取指异常侧带打拍（仅 ENABLE_MMU_SV39=1 生成寄存器）
+    generate
+        if (ENABLE_MMU_SV39) begin : gen_mmu_fault_id_pipe
+            logic [2:0] inst_fault_info_q;
+            gnrl_dffl #(3) inst_fault_info_ff (
+                .clk  (clk),
+                .lden (payload_update_en),
+                .dnxt (inst_fault_info_i),
+                .qout (inst_fault_info_q)
+            );
+            assign inst_fault_info_o = visible_inst_valid ? inst_fault_info_q : 3'b000;
+        end else begin : gen_no_mmu_fault_id_pipe
+            assign inst_fault_info_o = 3'b000;
+            logic unused_id_fault;
+            assign unused_id_fault = ^inst_fault_info_i;
+        end
+    endgenerate
+
+    // 内部打拍载荷汇总信号
     logic [`INST_ADDR_WIDTH-1:0]   inst_addr_q;
     logic                          inst_len_2_q;
     logic                          reg_we_q;

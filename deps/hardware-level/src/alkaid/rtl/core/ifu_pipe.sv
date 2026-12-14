@@ -34,7 +34,8 @@ module ifu_pipe #(
     parameter bit ENABLE_RV64         = 1'b0, // 使能 RV64（用于 RVC 解压器）
     parameter bit ENABLE_C            = 1'b0, // 使能 RVC 16 位压缩指令解压
     parameter bit ENABLE_BPU_ENHANCED = 1'b0, // 使能增强分支预测器元数据通道
-    parameter bit ENABLE_BPU          = 1'b1  // 使能分支预测元数据打拍（无 BPU 时隔离）
+    parameter bit ENABLE_BPU          = 1'b1, // 使能分支预测元数据打拍（无 BPU 时隔离）
+    parameter bit ENABLE_MMU_SV39     = 1'b0  // 使能 Sv39 MMU 取指异常侧带打拍
 ) (
     input  wire                        clk,
     input  wire                        rst_n,
@@ -43,6 +44,7 @@ module ifu_pipe #(
     input  wire [`INST_DATA_WIDTH-1:0] inst_i,           // 指令码
     input  wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,      // 指令地址
     input  wire                        inst_len_2_i,     // 压缩指令（2 字节）标志
+    input  wire [2:0]                  inst_fault_info_i,// 取指异常侧带 {valid, is_access, plus2}
     input  wire                        pred_taken_i,     // 增强 BPU 预测跳转标志
     input  wire                        is_pred_branch_i, // 预测为条件分支标志
     input  wire                        is_pred_jalr_i,   // 预测为 JALR 标志
@@ -57,6 +59,7 @@ module ifu_pipe #(
     output wire [`INST_DATA_WIDTH-1:0] inst_o,           // 寄存（或解压后）的 32 位指令码
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,      // 寄存后的指令地址
     output wire                        inst_len_2_o,     // 寄存后的压缩指令标志
+    output wire [2:0]                  inst_fault_info_o,// 寄存后的取指异常侧带
     output wire                        pred_taken_o,     // 寄存后的预测跳转标志
     output wire                        is_pred_branch_o, // 寄存后的预测条件分支标志
     output wire                        is_pred_jalr_o,   // 寄存后的预测 JALR 标志
@@ -68,6 +71,7 @@ module ifu_pipe #(
     logic [`INST_DATA_WIDTH-1:0] registered_inst;
     logic [`INST_ADDR_WIDTH-1:0] registered_inst_addr;
     logic                        registered_inst_len_2;
+    logic [2:0]                  registered_inst_fault_info;
     logic                        registered_pred_taken;
     logic                        registered_is_pred_branch;
     logic                        registered_is_pred_jalr;
@@ -95,25 +99,9 @@ module ifu_pipe #(
         .qout (flush_pending)
     );
 
-    // 指令码与指令地址打拍寄存器
-    logic [`INST_DATA_WIDTH-1:0] inst_r;
-    gnrl_dffl #(`INST_DATA_WIDTH) inst_ff (
-        .clk  (clk),
-        .lden (payload_update_en),
-        .dnxt (inst_i),
-        .qout (inst_r)
-    );
-
-    logic [`INST_ADDR_WIDTH-1:0] inst_addr_r;
-    gnrl_dffl #(`INST_ADDR_WIDTH) inst_addr_ff (
-        .clk  (clk),
-        .lden (payload_update_en),
-        .dnxt (inst_addr_i),
-        .qout (inst_addr_r)
-    );
-    assign registered_inst_addr = inst_addr_r;
-
-    // RVC 压缩指令长度打拍与解压逻辑（未启用 C 扩展时完全隔离）
+    // RVC 压缩指令前置解压与长度打拍（将 RVC 解压移至 IF/ID 寄存器之前，
+    // 彻底避免 rvc_decompressor 与 IDU 译码串联形成 15 级 6-LUT 路径，输出逐拍等价）
+    logic [`INST_DATA_WIDTH-1:0] inst_dnxt;
     generate
         if (ENABLE_C) begin : gen_c_pipe
             logic                        inst_len_2_r;
@@ -130,13 +118,50 @@ module ifu_pipe #(
             rvc_decompressor #(
                 .ENABLE_RV64(ENABLE_RV64)
             ) u_rvc_decompressor (
-                .inst_i(inst_r[15:0]),
+                .inst_i(inst_i[15:0]),
                 .inst_o(decomp_inst)
             );
-            assign registered_inst = inst_len_2_r ? decomp_inst : inst_r;
+            assign inst_dnxt = inst_len_2_i ? decomp_inst : inst_i;
         end else begin : gen_no_c_pipe
-            assign registered_inst       = inst_r;
+            assign inst_dnxt             = inst_i;
             assign registered_inst_len_2 = 1'b0;
+        end
+    endgenerate
+
+    // 指令码与指令地址打拍寄存器
+    logic [`INST_DATA_WIDTH-1:0] inst_r;
+    gnrl_dffl #(`INST_DATA_WIDTH) inst_ff (
+        .clk  (clk),
+        .lden (payload_update_en),
+        .dnxt (inst_dnxt),
+        .qout (inst_r)
+    );
+    assign registered_inst = inst_r;
+
+    logic [`INST_ADDR_WIDTH-1:0] inst_addr_r;
+    gnrl_dffl #(`INST_ADDR_WIDTH) inst_addr_ff (
+        .clk  (clk),
+        .lden (payload_update_en),
+        .dnxt (inst_addr_i),
+        .qout (inst_addr_r)
+    );
+    assign registered_inst_addr = inst_addr_r;
+
+    // 取指异常侧带打拍（仅 ENABLE_MMU_SV39=1 生成寄存器）
+    generate
+        if (ENABLE_MMU_SV39) begin : gen_mmu_fault_pipe
+            logic [2:0] inst_fault_info_r;
+            gnrl_dffl #(3) inst_fault_info_ff (
+                .clk  (clk),
+                .lden (payload_update_en),
+                .dnxt (inst_fault_info_i),
+                .qout (inst_fault_info_r)
+            );
+            assign registered_inst_fault_info = visible_inst_valid ? inst_fault_info_r : 3'b000;
+        end else begin : gen_no_mmu_fault_pipe
+            assign registered_inst_fault_info = 3'b000;
+            logic unused_inst_fault_info;
+            assign unused_inst_fault_info = ^inst_fault_info_i;
         end
     endgenerate
 
@@ -207,7 +232,8 @@ module ifu_pipe #(
     // 模块输出连接
     assign inst_o           = registered_inst;
     assign inst_addr_o      = registered_inst_addr;
-    assign inst_len_2_o     = registered_inst_len_2;
+    assign inst_len_2_o      = registered_inst_len_2;
+    assign inst_fault_info_o = registered_inst_fault_info;
     assign pred_taken_o     = registered_pred_taken;
     assign is_pred_branch_o = registered_is_pred_branch;
     assign is_pred_jalr_o   = registered_is_pred_jalr;

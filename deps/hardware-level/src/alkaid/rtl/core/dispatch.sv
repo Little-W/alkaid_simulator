@@ -50,7 +50,9 @@ module dispatch #(
     parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
     parameter int LSU_HOT_CACHE_DEPTH    = 2,
     parameter int LSU_HOT_CACHE_WAYS     = 1,
-    parameter bit ENABLE_BPU_ENHANCED    = 1'b0
+    parameter bit ENABLE_BPU_ENHANCED    = 1'b0,
+    parameter int BPU_GHR_BITS           = 2,
+    parameter bit ENABLE_MMU_SV39        = 1'b0
 ) (
     input wire                     clk,
     input wire                     rst_n,
@@ -67,6 +69,7 @@ module dispatch #(
     input wire [`INST_ADDR_WIDTH-1:0] dec_pc_i,
     input wire [`INST_DATA_WIDTH-1:0] inst_i,
     input wire                        inst_len_2_i,
+    input wire [2:0]                  inst_fault_info_i,
     input wire [ `REG_DATA_WIDTH-1:0] rs1_rdata_i,
     // GPR 原始读值尚未经过 x0 处理和当前周期写回选择
     // 热缓存表会并行检查该值以及 WBU 各路候选写回数据
@@ -155,6 +158,9 @@ module dispatch #(
                                       lsu_hot_cache_meta_store_pending_beat_i,
     input wire                        lsu_hot_cache_meta_full_clear_i,
     input wire                        lsu_hot_cache_meta_fill_preflight_i,
+    // EXU LSU 同步异常提交编号回收（防止异常加载锁死记分牌）
+    input wire                        lsu_fault_cancel_valid_i,
+    input wire [`COMMIT_ID_WIDTH-1:0] lsu_fault_cancel_id_i,
     input wire                        exu_mul_bypass_valid_i,
     input wire [`COMMIT_ID_WIDTH-1:0] exu_mul_bypass_commit_id_i,
     // HDU输出信号
@@ -176,6 +182,7 @@ module dispatch #(
     output wire [`INST_ADDR_WIDTH-1:0] pipe_inst_addr_o,
     output wire [`INST_DATA_WIDTH-1:0] pipe_inst_o,
     output wire                        pipe_inst_len_2_o,
+    output wire [2:0]                  pipe_inst_fault_info_o,
     // 指令有效信号输出
     output wire                        pipe_inst_valid_o,
     // 当前执行载荷的架构结果分配标签；P3 也用它确认直连 WBU 结果。
@@ -276,6 +283,9 @@ module dispatch #(
     output wire sys_op_ebreak_o,
     output wire sys_op_fence_o,
     output wire sys_op_dret_o,
+    output wire sys_op_sret_o,
+    output wire sys_op_sfence_vma_o,
+    output wire [15:0] sfence_asid_o,
     output wire pred_taken_o,
     output wire is_pred_branch_o, // 预测分支信号输出
     output wire is_pred_jalr_o,
@@ -364,6 +374,8 @@ module dispatch #(
     logic                        logic_sys_op_ebreak;
     logic                        logic_sys_op_fence;
     logic                        logic_sys_op_dret;
+    logic                        logic_sys_op_sret;
+    logic                        logic_sys_op_sfence_vma;
 
     logic hdu_alloc_accept;
     logic hdu_inst_we_en;
@@ -813,44 +825,211 @@ module dispatch #(
     logic [`BUS_ADDR_WIDTH-1:0] current_mem_base;
     logic                       current_mem_addr_carry_lo;
     logic [`BUS_ADDR_WIDTH-1:0] current_mem_addr_sum;
+    logic [`BUS_ADDR_WIDTH-1:0] current_fwd_mem_addr_sel;
+    logic [`BUS_ADDR_WIDTH-1:0] current_gpr_mem_addr_sel;
     generate
         if ((PIPELINE_STAGES == 5) || ENABLE_BPU_ENHANCED) begin : gen_precomp_current_mem_addr
-            logic [`BUS_ADDR_WIDTH-1:0]  current_fwd_mem_base;
-            logic [`BUS_ADDR_WIDTH-1:0]  current_gpr_non_wt_base;
-            logic [`BUS_ADDR_WIDTH-1:0]  current_non_wt_mem_base;
-            logic                        current_mem_wt_en;
-            logic                        current_mem_wt_sel;
-            logic [`DTCM_ADDR_WIDTH-1:0] current_mem_addr_lo;
-            logic [`BUS_ADDR_WIDTH-`DTCM_ADDR_WIDTH-1:0] current_mem_addr_hi;
+            if (!ENABLE_RV64) begin : gen_rv32_precomp_addr
+                logic [`BUS_ADDR_WIDTH-1:0]  current_fwd_mem_base;
+                logic [`BUS_ADDR_WIDTH-1:0]  current_gpr_non_wt_base;
+                logic [`BUS_ADDR_WIDTH-1:0]  current_non_wt_mem_base;
+                logic                        current_mem_wt_en;
+                logic                        current_mem_wt_sel;
+                logic [`DTCM_ADDR_WIDTH-1:0] current_mem_addr_lo;
+                logic [`BUS_ADDR_WIDTH-`DTCM_ADDR_WIDTH-1:0] current_mem_addr_hi;
 
-            assign current_fwd_mem_base = agu_forward_data[hdu_rs1_dep_id];
-            assign current_gpr_non_wt_base =
-                (reg1_raddr_i == `ZeroReg) ? {`BUS_ADDR_WIDTH{1'b0}} :
-                                             rs1_raw_rdata_i[`BUS_ADDR_WIDTH-1:0];
-            assign current_non_wt_mem_base =
-                current_rs1_agu_forward_candidate ? current_fwd_mem_base :
-                                                    current_gpr_non_wt_base;
-            assign current_mem_wt_en =
-                commit_reg_we_i && !current_rs1_agu_forward_candidate;
-            assign current_mem_wt_sel =
-                current_mem_wt_en &&
-                current_gpr_write_through_lo &&
-                (reg1_raddr_i[4:3] == commit_reg_waddr_i[4:3]);
-            assign current_mem_base =
-                current_mem_wt_sel ? commit_reg_wdata_i[`BUS_ADDR_WIDTH-1:0] :
-                                     current_non_wt_mem_base;
-            // 将 32 位加法按 DTCM 低位宽度拆出进位，供提前 DTCM 命中与低位加法并行判定
-            assign {current_mem_addr_carry_lo, current_mem_addr_lo} =
-                {1'b0, current_mem_base[`DTCM_ADDR_WIDTH-1:0]} +
-                {1'b0, dec_imm_i[`DTCM_ADDR_WIDTH-1:0]};
-            assign current_mem_addr_hi =
-                current_mem_base[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] +
-                dec_imm_i[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] +
-                {{(`BUS_ADDR_WIDTH-`DTCM_ADDR_WIDTH-1){1'b0}}, current_mem_addr_carry_lo};
-            assign current_mem_addr_sum = {current_mem_addr_hi, current_mem_addr_lo};
+                assign current_fwd_mem_base = agu_forward_data[hdu_rs1_dep_id];
+                assign current_gpr_non_wt_base =
+                    (reg1_raddr_i == `ZeroReg) ? {`BUS_ADDR_WIDTH{1'b0}} :
+                                                 rs1_raw_rdata_i[`BUS_ADDR_WIDTH-1:0];
+                assign current_non_wt_mem_base =
+                    current_rs1_agu_forward_candidate ? current_fwd_mem_base :
+                                                        current_gpr_non_wt_base;
+                assign current_mem_wt_en =
+                    commit_reg_we_i && !current_rs1_agu_forward_candidate;
+                assign current_mem_wt_sel =
+                    current_mem_wt_en &&
+                    current_gpr_write_through_lo &&
+                    (reg1_raddr_i[4:3] == commit_reg_waddr_i[4:3]);
+                assign current_mem_base =
+                    current_mem_wt_sel ? commit_reg_wdata_i[`BUS_ADDR_WIDTH-1:0] :
+                                         current_non_wt_mem_base;
+                // 将 32 位加法按 DTCM 低位宽度拆出进位，供提前 DTCM 命中与低位加法并行判定
+                assign {current_mem_addr_carry_lo, current_mem_addr_lo} =
+                    {1'b0, current_mem_base[`DTCM_ADDR_WIDTH-1:0]} +
+                    {1'b0, dec_imm_i[`DTCM_ADDR_WIDTH-1:0]};
+                assign current_mem_addr_hi =
+                    current_mem_base[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] +
+                    dec_imm_i[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] +
+                    {{(`BUS_ADDR_WIDTH-`DTCM_ADDR_WIDTH-1){1'b0}}, current_mem_addr_carry_lo};
+                assign current_mem_addr_sum     = {current_mem_addr_hi, current_mem_addr_lo};
+                assign current_fwd_mem_addr_sel = current_mem_addr_sum;
+                assign current_gpr_mem_addr_sel = current_mem_addr_sum;
+            end else begin : gen_rv64_precomp_addr
+                logic [`BUS_ADDR_WIDTH-1:0] current_raw_mem_addr_sum;
+                logic [`BUS_ADDR_WIDTH-1:0] current_fwd_mem_addr_sum [0:AGU_FORWARD_DEPTH-1];
+                logic [`BUS_ADDR_WIDTH-1:0] current_gpr_mem_addr_sum;
+
+                // RV64 访存（Load/Store/AMO）偏移恒为 12 位有符号立即数（高位全为 imm[11] 符号扩展）：
+                // 低 12 位用 4 组 3-bit 进位选择，高 52 位退化为 +0/+1/-1 的 6-bit 分组并向前缀，
+                // 将 64 位访存地址加法器总深度由 7 级压至 4 级 6-LUT（零周期开销、面积更小）
+                function automatic [63:0] add64_imm12(input [63:0] a, input [11:0] imm12);
+                    logic [2:0]  sum0 [0:3];
+                    logic [2:0]  sum1 [0:3];
+                    logic [3:0]  g0, p0;
+                    logic [3:0]  r0, r1;
+                    logic        c0, c1, c2, g_lo, g_hi, p_hi, cin12;
+                    logic        inc_hi, dec_hi;
+                    logic [7:0]  g_all1, g_all0;
+                    logic [5:0]  p1_grp, p0_grp;
+                    logic        p1_lo5, p0_lo5;
+                    logic        loc1, loc0, t1, t0;
+                    logic [63:0] res;
+                    begin
+                        // 低 12 位：4x 3-bit 分块；显式展开每块进位生成/传播（6 输入单级 6-LUT），
+                        // 避免 Yosys techmap 将 4 位加法拆成行波进位链导致 abc -fast 映射深度膨胀
+                        for (int blk = 0; blk < 4; blk = blk + 1) begin
+                            logic [2:0] bx, by, bg, bp;
+                            bx        = a[blk*3 +: 3];
+                            by        = imm12[blk*3 +: 3];
+                            bg        = bx & by;
+                            bp        = bx | by;
+                            r0        = {1'b0, bx} + {1'b0, by};
+                            r1        = {1'b0, bx} + {1'b0, by} + 4'd1;
+                            sum0[blk] = r0[2:0];
+                            sum1[blk] = r1[2:0];
+                            g0[blk]   = bg[2] | (bp[2] & bg[1]) | (bp[2] & bp[1] & bg[0]);
+                            p0[blk]   = bg[2] | (bp[2] & bg[1]) | (bp[2] & bp[1] & bp[0]);
+                        end
+                        c0    = g0[0];
+                        c1    = g0[1] | (p0[1] & g0[0]);
+                        c2    = g0[2] | (p0[2] & g0[1]) | (p0[2] & p0[1] & g0[0]);
+                        g_lo  = c1;
+                        g_hi  = g0[3] | (p0[3] & g0[2]);
+                        p_hi  = p0[3] & p0[2];
+                        cin12 = g_hi | (p_hi & g_lo);
+                        inc_hi = !imm12[11] &  cin12;
+                        dec_hi =  imm12[11] & !cin12;
+
+                        res[2:0]  = sum0[0];
+                        res[5:3]  = c0 ? sum1[1] : sum0[1];
+                        res[8:6]  = c1 ? sum1[2] : sum0[2];
+                        res[11:9] = c2 ? sum1[3] : sum0[3];
+
+                        // 高 52 位：8 组 6-bit + 顶 4-bit 并向前缀与门树
+                        for (int g = 0; g < 8; g = g + 1) begin
+                            g_all1[g] = &a[12 + g*6 +: 6];
+                            g_all0[g] = &(~a[12 + g*6 +: 6]);
+                        end
+                        p1_grp[0] = 1'b1;
+                        p0_grp[0] = 1'b1;
+                        p1_grp[1] = g_all1[0];
+                        p0_grp[1] = g_all0[0];
+                        p1_grp[2] = &g_all1[1:0];
+                        p0_grp[2] = &g_all0[1:0];
+                        p1_grp[3] = &g_all1[2:0];
+                        p0_grp[3] = &g_all0[2:0];
+                        p1_grp[4] = &g_all1[3:0];
+                        p0_grp[4] = &g_all0[3:0];
+                        p1_grp[5] = &g_all1[4:0];
+                        p0_grp[5] = &g_all0[4:0];
+                        // 平衡两级前缀与树（lo4 与 hi2/hi3/hi4 并行），将高位 bits[63:48] 进位传播压缩至恒定 2 级 6-LUT
+                        p1_lo5    = p1_grp[4];
+                        p0_lo5    = p0_grp[4];
+
+                        for (int g = 0; g < 9; g = g + 1) begin
+                            for (int j = 0; j < 6; j = j + 1) begin
+                                if ((12 + g*6 + j) < 64) begin
+                                    loc1 = 1'b1;
+                                    loc0 = 1'b1;
+                                    for (int b = 0; b < 5; b = b + 1) begin
+                                        if (b < j) begin
+                                            loc1 = loc1 &  a[12 + g*6 + b];
+                                            loc0 = loc0 & ~a[12 + g*6 + b];
+                                        end
+                                    end
+                                    if (g <= 5) begin
+                                        t1 = p1_grp[g] & loc1;
+                                        t0 = p0_grp[g] & loc0;
+                                    end else if (g == 6) begin
+                                        t1 = p1_lo5 & (&g_all1[5:4]) & loc1;
+                                        t0 = p0_lo5 & (&g_all0[5:4]) & loc0;
+                                    end else if (g == 7) begin
+                                        t1 = p1_lo5 & (&g_all1[6:4]) & loc1;
+                                        t0 = p0_lo5 & (&g_all0[6:4]) & loc0;
+                                    end else begin
+                                        t1 = p1_lo5 & (&g_all1[7:4]) & loc1;
+                                        t0 = p0_lo5 & (&g_all0[7:4]) & loc0;
+                                    end
+                                    res[12 + g*6 + j] = a[12 + g*6 + j] ^ (inc_hi & t1) ^ (dec_hi & t0);
+                                end
+                            end
+                        end
+                        add64_imm12 = res;
+                    end
+                endfunction
+
+                assign current_raw_mem_addr_sum =
+                    add64_imm12(rs1_raw_rdata_i[63:0], dec_imm_i[11:0]);
+                // 提交写回侧对 8 路纯寄存候选来源并行预计算访存地址，
+                // 将 WBU 8:1 选择器后置到 64 位加法器之后，彻底切断 wb_src_sel_ff -> mem_addr_q 关键路径
+                logic [63:0] current_commit_cand_mem_addr [0:7];
+                assign current_commit_cand_mem_addr[0] = dec_imm_i[63:0];
+                for (genvar commit_src = 1;
+                     commit_src < 8;
+                     commit_src = commit_src + 1) begin : gen_current_commit_cand_addr
+                    assign current_commit_cand_mem_addr[commit_src] =
+                        add64_imm12(commit_reg_wdata_candidates_i[commit_src][63:0], dec_imm_i[11:0]);
+                end
+                // 将 8:1 提交候选选择器拆为两组并行 4:1（各 1 级 6-LUT），末级 2:1 与 ZeroReg/write_through
+                // 折叠进同一级 4:1（6 输入 = 单级 6-LUT），稳定削减 1 级 6-LUT 深度
+                logic [63:0] current_commit_lo4_mem_addr;
+                logic [63:0] current_commit_hi4_mem_addr;
+                assign current_commit_lo4_mem_addr =
+                    commit_reg_wdata_src_sel_i[1] ?
+                        (commit_reg_wdata_src_sel_i[0] ? current_commit_cand_mem_addr[3] :
+                                                         current_commit_cand_mem_addr[2]) :
+                        (commit_reg_wdata_src_sel_i[0] ? current_commit_cand_mem_addr[1] :
+                                                         current_commit_cand_mem_addr[0]);
+                assign current_commit_hi4_mem_addr =
+                    commit_reg_wdata_src_sel_i[1] ?
+                        (commit_reg_wdata_src_sel_i[0] ? current_commit_cand_mem_addr[7] :
+                                                         current_commit_cand_mem_addr[6]) :
+                        (commit_reg_wdata_src_sel_i[0] ? current_commit_cand_mem_addr[5] :
+                                                         current_commit_cand_mem_addr[4]);
+
+                for (genvar mem_fwd_id = 0;
+                     mem_fwd_id < AGU_FORWARD_DEPTH;
+                     mem_fwd_id = mem_fwd_id + 1) begin : gen_current_fwd_mem_addr
+                    assign current_fwd_mem_addr_sum[mem_fwd_id] =
+                        add64_imm12(agu_forward_data[mem_fwd_id][63:0], dec_imm_i[11:0]);
+                end
+
+                logic [1:0] current_gpr_addr_sel;
+                assign current_gpr_addr_sel =
+                    (reg1_raddr_i == `ZeroReg)    ? 2'd0 :
+                    !current_gpr_write_through    ? 2'd1 :
+                    commit_reg_wdata_src_sel_i[2] ? 2'd3 : 2'd2;
+                assign current_gpr_mem_addr_sum =
+                    (current_gpr_addr_sel == 2'd0) ? dec_imm_i[`BUS_ADDR_WIDTH-1:0] :
+                    (current_gpr_addr_sel == 2'd1) ? current_raw_mem_addr_sum       :
+                    (current_gpr_addr_sel == 2'd2) ? current_commit_lo4_mem_addr    :
+                                                     current_commit_hi4_mem_addr;
+
+                assign current_mem_base          = {`BUS_ADDR_WIDTH{1'b0}};
+                assign current_mem_addr_carry_lo = 1'b0;
+                assign current_fwd_mem_addr_sel  = current_fwd_mem_addr_sum[hdu_rs1_dep_id];
+                assign current_gpr_mem_addr_sel  = current_gpr_mem_addr_sum;
+                assign current_mem_addr_sum =
+                    current_rs1_agu_forward_candidate ?
+                        current_fwd_mem_addr_sel :
+                        current_gpr_mem_addr_sel;
+            end
         end else begin : gen_no_precomp_current_mem_addr
             assign current_mem_base          = {`BUS_ADDR_WIDTH{1'b0}};
             assign current_mem_addr_carry_lo = 1'b0;
+            assign current_fwd_mem_addr_sel  = {`BUS_ADDR_WIDTH{1'b0}};
+            assign current_gpr_mem_addr_sel  = {`BUS_ADDR_WIDTH{1'b0}};
             assign current_mem_addr_sum      = {`BUS_ADDR_WIDTH{1'b0}};
         end
     endgenerate
@@ -926,16 +1105,122 @@ module dispatch #(
     logic [`BUS_ADDR_WIDTH-1:0] wait_mem_addr_sum;
     generate
         if ((PIPELINE_STAGES == 5) || ENABLE_BPU_ENHANCED) begin : gen_precomp_wait_mem_addr
-            logic [`DTCM_ADDR_WIDTH-1:0]                 wait_mem_addr_lo;
-            logic [`BUS_ADDR_WIDTH-`DTCM_ADDR_WIDTH-1:0] wait_mem_addr_hi;
-            assign {wait_mem_addr_carry_lo, wait_mem_addr_lo} =
-                {1'b0, wait_rs1_rdata_mem_fast[`DTCM_ADDR_WIDTH-1:0]} +
-                {1'b0, wait_dec_imm[`DTCM_ADDR_WIDTH-1:0]};
-            assign wait_mem_addr_hi =
-                wait_rs1_rdata_mem_fast[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] +
-                wait_dec_imm[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] +
-                {{(`BUS_ADDR_WIDTH-`DTCM_ADDR_WIDTH-1){1'b0}}, wait_mem_addr_carry_lo};
-            assign wait_mem_addr_sum = {wait_mem_addr_hi, wait_mem_addr_lo};
+            if (ENABLE_RV64) begin : gen_rv64_wait_mem_addr
+                // 等待槽访存同样使用 12 位有符号立即数快速 64 位加法器（4 级 6-LUT）
+                function automatic [63:0] add64_wait_imm12(input [63:0] a, input [11:0] imm12);
+                    logic [2:0]  sum0 [0:3];
+                    logic [2:0]  sum1 [0:3];
+                    logic [3:0]  g0, p0;
+                    logic [3:0]  r0, r1;
+                    logic        c0, c1, c2, g_lo, g_hi, p_hi, cin12;
+                    logic        inc_hi, dec_hi;
+                    logic [7:0]  g_all1, g_all0;
+                    logic [5:0]  p1_grp, p0_grp;
+                    logic        p1_lo5, p0_lo5;
+                    logic        loc1, loc0, t1, t0;
+                    logic [63:0] res;
+                    begin
+                        for (int blk = 0; blk < 4; blk = blk + 1) begin
+                            r0        = {1'b0, a[blk*3 +: 3]} + {1'b0, imm12[blk*3 +: 3]};
+                            r1        = {1'b0, a[blk*3 +: 3]} + {1'b0, imm12[blk*3 +: 3]} + 4'd1;
+                            sum0[blk] = r0[2:0];
+                            sum1[blk] = r1[2:0];
+                            g0[blk]   = r0[3];
+                            p0[blk]   = r1[3];
+                        end
+                        c0    = g0[0];
+                        c1    = g0[1] | (p0[1] & g0[0]);
+                        c2    = g0[2] | (p0[2] & g0[1]) | (p0[2] & p0[1] & g0[0]);
+                        g_lo  = c1;
+                        g_hi  = g0[3] | (p0[3] & g0[2]);
+                        p_hi  = p0[3] & p0[2];
+                        cin12 = g_hi | (p_hi & g_lo);
+                        inc_hi = !imm12[11] &  cin12;
+                        dec_hi =  imm12[11] & !cin12;
+
+                        res[2:0]  = sum0[0];
+                        res[5:3]  = c0 ? sum1[1] : sum0[1];
+                        res[8:6]  = c1 ? sum1[2] : sum0[2];
+                        res[11:9] = c2 ? sum1[3] : sum0[3];
+
+                        for (int g = 0; g < 8; g = g + 1) begin
+                            g_all1[g] = &a[12 + g*6 +: 6];
+                            g_all0[g] = &(~a[12 + g*6 +: 6]);
+                        end
+                        p1_grp[0] = 1'b1;
+                        p0_grp[0] = 1'b1;
+                        p1_grp[1] = g_all1[0];
+                        p0_grp[1] = g_all0[0];
+                        p1_grp[2] = &g_all1[1:0];
+                        p0_grp[2] = &g_all0[1:0];
+                        p1_grp[3] = &g_all1[2:0];
+                        p0_grp[3] = &g_all0[2:0];
+                        p1_grp[4] = &g_all1[3:0];
+                        p0_grp[4] = &g_all0[3:0];
+                        p1_grp[5] = &g_all1[4:0];
+                        p0_grp[5] = &g_all0[4:0];
+                        // 平衡两级前缀与树（lo4 与 hi2/hi3/hi4 并行），将高位 bits[63:48] 进位传播压缩至恒定 2 级 6-LUT
+                        p1_lo5    = p1_grp[4];
+                        p0_lo5    = p0_grp[4];
+
+                        for (int g = 0; g < 9; g = g + 1) begin
+                            for (int j = 0; j < 6; j = j + 1) begin
+                                if ((12 + g*6 + j) < 64) begin
+                                    loc1 = 1'b1;
+                                    loc0 = 1'b1;
+                                    for (int b = 0; b < 5; b = b + 1) begin
+                                        if (b < j) begin
+                                            loc1 = loc1 &  a[12 + g*6 + b];
+                                            loc0 = loc0 & ~a[12 + g*6 + b];
+                                        end
+                                    end
+                                    if (g <= 5) begin
+                                        t1 = p1_grp[g] & loc1;
+                                        t0 = p0_grp[g] & loc0;
+                                    end else if (g == 6) begin
+                                        t1 = p1_lo5 & (&g_all1[5:4]) & loc1;
+                                        t0 = p0_lo5 & (&g_all0[5:4]) & loc0;
+                                    end else if (g == 7) begin
+                                        t1 = p1_lo5 & (&g_all1[6:4]) & loc1;
+                                        t0 = p0_lo5 & (&g_all0[6:4]) & loc0;
+                                    end else begin
+                                        t1 = p1_lo5 & (&g_all1[7:4]) & loc1;
+                                        t0 = p0_lo5 & (&g_all0[7:4]) & loc0;
+                                    end
+                                    res[12 + g*6 + j] = a[12 + g*6 + j] ^ (inc_hi & t1) ^ (dec_hi & t0);
+                                end
+                            end
+                        end
+                        add64_wait_imm12 = res;
+                    end
+                endfunction
+                // 将 wait_rs1_agu_bypass_hold_now 选择后置到 64 位加法器之后，
+                // 切断 wait_valid -> wait_rs1_agu_bypass_hold_now -> 64 位地址加法器的 14 级关键路径
+                logic [63:0] wait_base_rs1_addr;
+                logic [63:0] wait_base_mem_addr_sum;
+                logic [63:0] wait_fwd_mem_addr_sum;
+                assign wait_base_rs1_addr =
+                    stage3_wait_rs1_commit_now ? commit_reg_wdata_i[63:0] : wait_rs1_rdata[63:0];
+                assign wait_base_mem_addr_sum =
+                    add64_wait_imm12(wait_base_rs1_addr, wait_dec_imm[11:0]);
+                assign wait_fwd_mem_addr_sum =
+                    add64_wait_imm12(agu_forward_data[wait_rs1_dep_id][63:0], wait_dec_imm[11:0]);
+                assign wait_mem_addr_carry_lo = 1'b0;
+                assign wait_mem_addr_sum =
+                    (!stage3_wait_rs1_commit_now && wait_rs1_agu_bypass_hold_now) ?
+                        wait_fwd_mem_addr_sum : wait_base_mem_addr_sum;
+            end else begin : gen_rv32_wait_mem_addr
+                logic [`DTCM_ADDR_WIDTH-1:0]                 wait_mem_addr_lo;
+                logic [`BUS_ADDR_WIDTH-`DTCM_ADDR_WIDTH-1:0] wait_mem_addr_hi;
+                assign {wait_mem_addr_carry_lo, wait_mem_addr_lo} =
+                    {1'b0, wait_rs1_rdata_mem_fast[`DTCM_ADDR_WIDTH-1:0]} +
+                    {1'b0, wait_dec_imm[`DTCM_ADDR_WIDTH-1:0]};
+                assign wait_mem_addr_hi =
+                    wait_rs1_rdata_mem_fast[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] +
+                    wait_dec_imm[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] +
+                    {{(`BUS_ADDR_WIDTH-`DTCM_ADDR_WIDTH-1){1'b0}}, wait_mem_addr_carry_lo};
+                assign wait_mem_addr_sum = {wait_mem_addr_hi, wait_mem_addr_lo};
+            end
         end else begin : gen_no_precomp_wait_mem_addr
             assign wait_mem_addr_carry_lo = 1'b0;
             assign wait_mem_addr_sum      = {`BUS_ADDR_WIDTH{1'b0}};
@@ -1073,6 +1358,7 @@ module dispatch #(
         !issue_wait_pre && !current_raw_blocked && !current_nonraw_blocked &&
         current_can_issue_if_raw_ready_no_hdu;
     logic issue_valid_pre;
+    // 布尔恒等化简：A || (!A && B) == A || B，避免 issue_wait_pre 串联进入 current 路径
     assign issue_valid_pre =
         issue_wait_pre ||
         (!current_raw_blocked && !current_nonraw_blocked &&
@@ -2455,8 +2741,8 @@ module dispatch #(
 
             logic [BJP_BLK_W-1:0] bjp_csa_sum0 [0:BJP_NUM_BLK-1];
             logic [BJP_BLK_W-1:0] bjp_csa_sum1 [0:BJP_NUM_BLK-1];
-            logic                 bjp_csa_g    [0:BJP_TREE_LVL][0:BJP_NUM_BLK-1];
-            logic                 bjp_csa_p    [0:BJP_TREE_LVL][0:BJP_NUM_BLK-1];
+            logic                 bjp_csa_g    [0:BJP_TREE_LVL][0:BJP_NUM_BLK-1] /* verilator split_var */;
+            logic                 bjp_csa_p    [0:BJP_TREE_LVL][0:BJP_NUM_BLK-1] /* verilator split_var */;
 
             for (genvar blk = 0; blk < BJP_NUM_BLK; blk = blk + 1) begin : g_bjp_csa_blk
                 logic [BJP_BLK_W-1:0] blk_a;
@@ -2512,17 +2798,43 @@ module dispatch #(
     );
         logic [7:0]                     hi;
         logic [3:0]                     lo;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_10;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_14;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_18;
         logic [`CSR_READ_SEL_WIDTH-1:0] sel_30;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_32;
         logic [`CSR_READ_SEL_WIDTH-1:0] sel_34;
-        logic [`CSR_READ_SEL_WIDTH-1:0] sel_f1;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_3a;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_3b;
         logic [`CSR_READ_SEL_WIDTH-1:0] sel_b0;
         logic [`CSR_READ_SEL_WIDTH-1:0] sel_b8;
         logic [`CSR_READ_SEL_WIDTH-1:0] sel_c0;
         logic [`CSR_READ_SEL_WIDTH-1:0] sel_c8;
-        logic [`CSR_READ_SEL_WIDTH-1:0] sel_32;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_f1;
         begin
+            // 按高 8 位地址组与低 4 位偏移两级并行译码，覆盖 M/S/U/Sv39/PMP CSR 并压缩优先级链深度
             hi = csr_addr[11:4];
             lo = csr_addr[3:0];
+
+            case (lo)
+                4'h0:    sel_10 = `CSR_READ_SSTATUS;
+                4'h4:    sel_10 = `CSR_READ_SIE;
+                4'h5:    sel_10 = `CSR_READ_STVEC;
+                4'h6:    sel_10 = `CSR_READ_SCOUNTEREN;
+                4'hA:    sel_10 = `CSR_READ_SENVCFG;
+                default: sel_10 = `CSR_READ_NONE;
+            endcase
+
+            case (lo)
+                4'h0:    sel_14 = `CSR_READ_SSCRATCH;
+                4'h1:    sel_14 = `CSR_READ_SEPC;
+                4'h2:    sel_14 = `CSR_READ_SCAUSE;
+                4'h3:    sel_14 = `CSR_READ_STVAL;
+                4'h4:    sel_14 = `CSR_READ_SIP;
+                default: sel_14 = `CSR_READ_NONE;
+            endcase
+
+            sel_18 = (lo == 4'h0) ? `CSR_READ_SATP : `CSR_READ_NONE;
 
             case (lo)
                 4'h0:    sel_30 = `CSR_READ_MSTATUS;
@@ -2532,8 +2844,11 @@ module dispatch #(
                 4'h4:    sel_30 = `CSR_READ_MIE;
                 4'h5:    sel_30 = `CSR_READ_MTVEC;
                 4'h6:    sel_30 = `CSR_READ_MCOUNTEREN;
+                4'hA:    sel_30 = `CSR_READ_MENVCFG;
                 default: sel_30 = `CSR_READ_NONE;
             endcase
+
+            sel_32 = (lo == 4'h0) ? `CSR_READ_MCOUNTINHIBIT : `CSR_READ_NONE;
 
             case (lo)
                 4'h0:    sel_34 = `CSR_READ_MSCRATCH;
@@ -2544,6 +2859,35 @@ module dispatch #(
                 default: sel_34 = `CSR_READ_NONE;
             endcase
 
+            sel_3a = (lo == 4'h0) ? `CSR_READ_PMPCFG0 : `CSR_READ_NONE;
+
+            case (lo)
+                4'h0:    sel_3b = `CSR_READ_PMPADDR0;
+                4'h1:    sel_3b = `CSR_READ_PMPADDR1;
+                4'h2:    sel_3b = `CSR_READ_PMPADDR2;
+                4'h3:    sel_3b = `CSR_READ_PMPADDR3;
+                default: sel_3b = `CSR_READ_NONE;
+            endcase
+
+            sel_b0 = (lo == 4'h0) ? `CSR_READ_MCYCLE :
+                     (lo == 4'h2) ? `CSR_READ_MINSTRET : `CSR_READ_NONE;
+            sel_b8 = (lo == 4'h0) ? `CSR_READ_MCYCLEH :
+                     (lo == 4'h2) ? `CSR_READ_MINSTRETH : `CSR_READ_NONE;
+
+            case (lo)
+                4'h0:    sel_c0 = `CSR_READ_CYCLE;
+                4'h1:    sel_c0 = `CSR_READ_TIME;
+                4'h2:    sel_c0 = `CSR_READ_INSTRET;
+                default: sel_c0 = `CSR_READ_NONE;
+            endcase
+
+            case (lo)
+                4'h0:    sel_c8 = `CSR_READ_CYCLEH;
+                4'h1:    sel_c8 = `CSR_READ_TIMEH;
+                4'h2:    sel_c8 = `CSR_READ_INSTRETH;
+                default: sel_c8 = `CSR_READ_NONE;
+            endcase
+
             case (lo)
                 4'h1:    sel_f1 = `CSR_READ_MVENDORID;
                 4'h2:    sel_f1 = `CSR_READ_MARCHID;
@@ -2552,20 +2896,15 @@ module dispatch #(
                 default: sel_f1 = `CSR_READ_NONE;
             endcase
 
-            sel_b0 = (lo == 4'h0) ? `CSR_READ_MCYCLE :
-                     (lo == 4'h2) ? `CSR_READ_MINSTRET : `CSR_READ_NONE;
-            sel_b8 = (lo == 4'h0) ? `CSR_READ_MCYCLEH :
-                     (lo == 4'h2) ? `CSR_READ_MINSTRETH : `CSR_READ_NONE;
-            sel_c0 = (lo == 4'h0) ? `CSR_READ_CYCLE :
-                     (lo == 4'h1) ? `CSR_READ_TIME : `CSR_READ_NONE;
-            sel_c8 = (lo == 4'h0) ? `CSR_READ_CYCLEH :
-                     (lo == 4'h1) ? `CSR_READ_TIMEH : `CSR_READ_NONE;
-            sel_32 = (lo == 4'h0) ? `CSR_READ_MCOUNTINHIBIT : `CSR_READ_NONE;
-
             encode_csr_read_sel =
+                ({`CSR_READ_SEL_WIDTH{hi == 8'h10}} & sel_10) |
+                ({`CSR_READ_SEL_WIDTH{hi == 8'h14}} & sel_14) |
+                ({`CSR_READ_SEL_WIDTH{hi == 8'h18}} & sel_18) |
                 ({`CSR_READ_SEL_WIDTH{hi == 8'h30}} & sel_30) |
                 ({`CSR_READ_SEL_WIDTH{hi == 8'h32}} & sel_32) |
                 ({`CSR_READ_SEL_WIDTH{hi == 8'h34}} & sel_34) |
+                ({`CSR_READ_SEL_WIDTH{hi == 8'h3A}} & sel_3a) |
+                ({`CSR_READ_SEL_WIDTH{hi == 8'h3B}} & sel_3b) |
                 ({`CSR_READ_SEL_WIDTH{hi == 8'hB0}} & sel_b0) |
                 ({`CSR_READ_SEL_WIDTH{hi == 8'hB8}} & sel_b8) |
                 ({`CSR_READ_SEL_WIDTH{hi == 8'hC0}} & sel_c0) |
@@ -2618,6 +2957,24 @@ module dispatch #(
             end
         end else begin : gen_no_c_issue_len
             assign issue_inst_len_2 = 1'b0;
+        end
+    endgenerate
+
+    // 启用 Sv39 MMU 时，等待槽保存 3 位取指异常侧带信息
+    logic [2:0] issue_inst_fault_info;
+    generate
+        if (ENABLE_MMU_SV39) begin : gen_mmu_issue_fault
+            logic [2:0] wait_inst_fault_info;
+            assign issue_inst_fault_info = issue_from_wait ? wait_inst_fault_info : inst_fault_info_i;
+            always_ff @(posedge clk) begin
+                if (wait_payload_local_update) begin
+                    wait_inst_fault_info <= inst_fault_info_i;
+                end
+            end
+        end else begin : gen_no_mmu_issue_fault
+            assign issue_inst_fault_info = 3'b000;
+            logic unused_dispatch_fault;
+            assign unused_dispatch_fault = ^inst_fault_info_i;
         end
     endgenerate
     logic [`DECINFO_WIDTH-1:0] issue_data_dec_info_bus;
@@ -2939,9 +3296,21 @@ module dispatch #(
             {`BUS_ADDR_WIDTH{1'b0}} :
         issue_from_wait ? wait_rs1_rdata_mem_fast :
         current_rs1_mem_addr_data;
+    // RV64 将 wait / current_fwd / current_gpr 三路访存地址折叠进单级 6-LUT（3 数据 + 2 选择 = 5 输入）；
+    // RV32 复用已合并的 current_mem_addr_sum，保持 2:1 末级选择
+    logic [1:0] issue_mem_addr_sel;
+    assign issue_mem_addr_sel =
+        issue_from_wait                   ? 2'd0 :
+        current_rs1_agu_forward_candidate ? 2'd1 : 2'd2;
     logic [`BUS_ADDR_WIDTH-1:0] issue_mem_addr_precomputed;
     assign issue_mem_addr_precomputed =
-        issue_from_wait ? wait_mem_addr_sum : current_mem_addr_sum;
+        ENABLE_RV64 ? (
+            (issue_mem_addr_sel == 2'd0) ? wait_mem_addr_sum :
+            (issue_mem_addr_sel == 2'd1) ? current_fwd_mem_addr_sel :
+                                           current_gpr_mem_addr_sel
+        ) : (
+            issue_from_wait ? wait_mem_addr_sum : current_mem_addr_sum
+        );
     logic [`REG_DATA_WIDTH-1:0] issue_rs2_rdata_base;
     assign issue_rs2_rdata_base =
         issue_from_wait ? (issue_data_exu_local_op_pre ? wait_rs2_rdata_exu_fast :
@@ -3211,6 +3580,8 @@ module dispatch #(
         .rd_we_valid(hdu_alloc_accept),
         .alloc_cancel_i     (1'b0),
         .flush_pop_i         (int_assert_i || hdu_flush_rollback),
+        .lsu_fault_cancel_valid_i(lsu_fault_cancel_valid_i),
+        .lsu_fault_cancel_id_i   (lsu_fault_cancel_id_i),
         .id_payload_advance_i(id_payload_advance),
         .next_rs1_addr_i(next_reg1_raddr_i),
         .next_rs2_addr_i(next_reg2_raddr_i),
@@ -3457,8 +3828,10 @@ module dispatch #(
         .sys_op_mret_o  (logic_sys_op_mret),
         .sys_op_ecall_o (logic_sys_op_ecall),
         .sys_op_ebreak_o(logic_sys_op_ebreak),
-        .sys_op_fence_o (logic_sys_op_fence),
-        .sys_op_dret_o  (logic_sys_op_dret)
+        .sys_op_fence_o     (logic_sys_op_fence),
+        .sys_op_dret_o      (logic_sys_op_dret),
+        .sys_op_sret_o      (logic_sys_op_sret),
+        .sys_op_sfence_vma_o(logic_sys_op_sfence_vma)
     );
 
 
@@ -3471,7 +3844,9 @@ module dispatch #(
         .ENABLE_A   (ENABLE_A),
         .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
         .ENABLE_LSU_HOT_CACHE(ENABLE_LSU_HOT_CACHE),
-        .LSU_HOT_CACHE_EPOCH_WIDTH(LSU_HOT_CACHE_EPOCH_WIDTH)
+        .BPU_GHR_BITS(BPU_GHR_BITS),
+        .LSU_HOT_CACHE_EPOCH_WIDTH(LSU_HOT_CACHE_EPOCH_WIDTH),
+        .ENABLE_MMU_SV39(ENABLE_MMU_SV39)
     ) u_dispatch_pipe (
         .clk         (clk),
         .rst_n       (rst_n),
@@ -3480,7 +3855,8 @@ module dispatch #(
         .inst_valid_i(issue_inst_valid),
         .inst_addr_i (issue_dec_pc),
         .inst_i      (issue_inst),
-        .inst_len_2_i(issue_inst_len_2),
+        .inst_len_2_i     (issue_inst_len_2),
+        .inst_fault_info_i(issue_inst_fault_info),
         .commit_id_i (hdu_long_inst_id),
         .stage3_issue_ticket_valid_i(hdu_inst_we_en),
 
@@ -3581,13 +3957,16 @@ module dispatch #(
         .sys_op_mret_i  (logic_sys_op_mret),
         .sys_op_ecall_i (logic_sys_op_ecall),
         .sys_op_ebreak_i(logic_sys_op_ebreak),
-        .sys_op_fence_i (logic_sys_op_fence),
-        .sys_op_dret_i  (logic_sys_op_dret),
+        .sys_op_fence_i     (logic_sys_op_fence),
+        .sys_op_dret_i      (logic_sys_op_dret),
+        .sys_op_sret_i      (logic_sys_op_sret),
+        .sys_op_sfence_vma_i(logic_sys_op_sfence_vma),
 
         // 指令地址和ID输出
         .inst_addr_o   (pipe_inst_addr_o),
         .inst_o        (pipe_inst_o),
-        .inst_len_2_o  (pipe_inst_len_2_o),
+        .inst_len_2_o     (pipe_inst_len_2_o),
+        .inst_fault_info_o(pipe_inst_fault_info_o),
         .commit_id_o   (commit_id_o),
         .inst_valid_o  (pipe_inst_valid_o),
         .stage3_issue_ticket_valid_o(pipe_stage3_ticket_valid_o),
@@ -3686,8 +4065,11 @@ module dispatch #(
         .sys_op_mret_o     (sys_op_mret_o),
         .sys_op_ecall_o    (sys_op_ecall_o),
         .sys_op_ebreak_o   (sys_op_ebreak_o),
-        .sys_op_fence_o    (sys_op_fence_o),
-        .sys_op_dret_o     (sys_op_dret_o),
+        .sys_op_fence_o     (sys_op_fence_o),
+        .sys_op_dret_o      (sys_op_dret_o),
+        .sys_op_sret_o      (sys_op_sret_o),
+        .sys_op_sfence_vma_o(sys_op_sfence_vma_o),
+        .sfence_asid_o      (sfence_asid_o),
         .pred_taken_o      (pred_taken_o),
         .is_pred_branch_o  (is_pred_branch_o),    // 连接预测分支信号输出
         .is_pred_jalr_o    (is_pred_jalr_o),

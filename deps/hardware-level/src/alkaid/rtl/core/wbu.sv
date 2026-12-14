@@ -263,7 +263,8 @@ module wbu #(
                 end else begin
                     reg_we_q       <= selected_publish && selected_stage3_live;
                     commit_valid_q <= selected_publish;
-                    csr_we_q       <= csr_we_i;
+                    // csr_stall 期间仅在 WBU 就绪接收时置位 csr_we_q，避免重复写 CSR 并破坏 rd 返回值
+                    csr_we_q       <= csr_we_i && csr_ready_o;
                 end
             end
 

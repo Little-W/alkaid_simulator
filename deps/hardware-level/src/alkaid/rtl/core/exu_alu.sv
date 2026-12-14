@@ -222,7 +222,83 @@ module exu_alu #(
 
     assign adder_sub = op_sub | op_compare;
     assign adder_in2 = adder_sub ? ~mux_op2 : mux_op2;
-    assign adder_res = {1'b0, adder_base_op1} + {1'b0, adder_in2} + {{XLEN_BITS{1'b0}}, adder_sub};
+
+    generate
+        if (XLEN_BITS == 64) begin : gen_rv64_fast_adder
+            // RV64 浅层 64 位加减法器：4-bit 分块 + Radix-3 前缀树（仅 3 级前缀），
+            // 消除 64 位行波进位链，将旁路 -> ALU -> WBU 关键路径压至 12 级 6-LUT 以内
+            function automatic [64:0] alu_r3_add64_cin(
+                input [63:0] a,
+                input [63:0] b,
+                input        cin
+            );
+                logic [3:0]  sum0 [0:15];
+                logic [3:0]  sum1 [0:15];
+                logic [15:0] g0, p0, g1, p1, g2, p2, g3;
+                logic [4:0]  r0, r1;
+                logic [63:0] res;
+                begin
+                    r0      = {1'b0, a[3:0]} + {1'b0, b[3:0]} + {4'd0, cin};
+                    sum0[0] = r0[3:0];
+                    sum1[0] = r0[3:0];
+                    g0[0]   = r0[4];
+                    p0[0]   = r0[4];
+                    for (int blk = 1; blk < 16; blk = blk + 1) begin
+                        r0        = {1'b0, a[blk*4 +: 4]} + {1'b0, b[blk*4 +: 4]};
+                        r1        = {1'b0, a[blk*4 +: 4]} + {1'b0, b[blk*4 +: 4]} + 5'd1;
+                        sum0[blk] = r0[3:0];
+                        sum1[blk] = r1[3:0];
+                        g0[blk]   = r0[4];
+                        p0[blk]   = r1[4];
+                    end
+
+                    // 前缀第 1 级：3 路归约（覆盖 [blk-2 .. blk]）
+                    g1[0] = g0[0];
+                    p1[0] = p0[0];
+                    g1[1] = g0[1] | (p0[1] & g0[0]);
+                    p1[1] = p0[1] & p0[0];
+                    for (int blk = 2; blk < 16; blk = blk + 1) begin
+                        g1[blk] = g0[blk] | (p0[blk] & g0[blk-1]) |
+                                  (p0[blk] & p0[blk-1] & g0[blk-2]);
+                        p1[blk] = p0[blk] & p0[blk-1] & p0[blk-2];
+                    end
+
+                    // 前缀第 2 级：跨距 3 的 3 路归约（覆盖 [blk-8 .. blk]）
+                    for (int blk = 0; blk < 3; blk = blk + 1) begin
+                        g2[blk] = g1[blk];
+                        p2[blk] = p1[blk];
+                    end
+                    for (int blk = 3; blk < 6; blk = blk + 1) begin
+                        g2[blk] = g1[blk] | (p1[blk] & g1[blk-3]);
+                        p2[blk] = p1[blk] & p1[blk-3];
+                    end
+                    for (int blk = 6; blk < 16; blk = blk + 1) begin
+                        g2[blk] = g1[blk] | (p1[blk] & g1[blk-3]) |
+                                  (p1[blk] & p1[blk-3] & g1[blk-6]);
+                        p2[blk] = p1[blk] & p1[blk-3] & p1[blk-6];
+                    end
+
+                    // 前缀第 3 级：跨距 9 的 2 路归约（覆盖 [0 .. blk]）
+                    for (int blk = 0; blk < 9; blk = blk + 1) begin
+                        g3[blk] = g2[blk];
+                    end
+                    for (int blk = 9; blk < 16; blk = blk + 1) begin
+                        g3[blk] = g2[blk] | (p2[blk] & g2[blk-9]);
+                    end
+
+                    res[3:0] = sum0[0];
+                    for (int blk = 1; blk < 16; blk = blk + 1) begin
+                        res[blk*4 +: 4] = g3[blk-1] ? sum1[blk] : sum0[blk];
+                    end
+                    alu_r3_add64_cin = {g3[15], res};
+                end
+            endfunction
+
+            assign adder_res = alu_r3_add64_cin(adder_base_op1[63:0], adder_in2[63:0], adder_sub);
+        end else begin : gen_rv32_adder
+            assign adder_res = {1'b0, adder_base_op1} + {1'b0, adder_in2} + {{XLEN_BITS{1'b0}}, adder_sub};
+        end
+    endgenerate
 
     logic op1_sign;
     logic op2_sign;
@@ -238,21 +314,34 @@ module exu_alu #(
 
     generate
         if (XLEN_BITS == 64) begin : gen_rv64_compare
-            // RV64 分高低 32 位并行比较，缩短 64 位进位链
-            logic [32:0] compare_sub_hi;
-            logic [32:0] compare_sub_lo;
-            logic        compare_hi_eq;
-            logic        compare_hi_lt_u;
-            logic        compare_lo_lt_u;
-            logic        compare_rv64_lt_u;
+            // RV64 浅层 64 位无符号比较器：4-bit 分块 + 3 路平衡归约树，消除 32 位行波减法链
+            function automatic logic alu_lt64_u(input [63:0] a, input [63:0] b);
+                logic [15:0] lt0, eq0;
+                logic [5:0]  lt1, eq1;
+                logic [1:0]  lt2, eq2;
+                begin
+                    for (int blk = 0; blk < 16; blk = blk + 1) begin
+                        lt0[blk] = (a[blk*4 +: 4] <  b[blk*4 +: 4]);
+                        eq0[blk] = (a[blk*4 +: 4] == b[blk*4 +: 4]);
+                    end
+                    for (int i = 0; i < 5; i = i + 1) begin
+                        lt1[i] = lt0[3*i+2] | (eq0[3*i+2] & lt0[3*i+1]) |
+                                 (eq0[3*i+2] & eq0[3*i+1] & lt0[3*i]);
+                        eq1[i] = eq0[3*i+2] & eq0[3*i+1] & eq0[3*i];
+                    end
+                    lt1[5] = lt0[15];
+                    eq1[5] = eq0[15];
+                    for (int i = 0; i < 2; i = i + 1) begin
+                        lt2[i] = lt1[3*i+2] | (eq1[3*i+2] & lt1[3*i+1]) |
+                                 (eq1[3*i+2] & eq1[3*i+1] & lt1[3*i]);
+                        eq2[i] = eq1[3*i+2] & eq1[3*i+1] & eq1[3*i];
+                    end
+                    alu_lt64_u = lt2[1] | (eq2[1] & lt2[0]);
+                end
+            endfunction
 
-            assign compare_sub_hi    = {1'b0, alu_op1[63:32]} + {1'b0, ~mux_op2[63:32]} + 33'd1;
-            assign compare_sub_lo    = {1'b0, alu_op1[31:0]}  + {1'b0, ~mux_op2[31:0]}  + 33'd1;
-            assign compare_hi_eq     = ~|(alu_op1[63:32] ^ mux_op2[63:32]);
-            assign compare_hi_lt_u   = ~compare_sub_hi[32];
-            assign compare_lo_lt_u   = ~compare_sub_lo[32];
-            assign compare_rv64_lt_u = compare_hi_lt_u | (compare_hi_eq & compare_lo_lt_u);
-
+            logic compare_rv64_lt_u;
+            assign compare_rv64_lt_u   = alu_lt64_u(alu_op1[63:0], mux_op2[63:0]);
             assign compare_lt_signed   = signs_differ ? op1_sign : compare_rv64_lt_u;
             assign compare_lt_unsigned = compare_rv64_lt_u;
         end else begin : gen_rv32_compare

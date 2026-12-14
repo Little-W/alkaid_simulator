@@ -4,7 +4,8 @@
 // ============================================================================
 // 模块名称: clint_swi
 // 功能描述: CLINT 软件中断与定时器 AXI4-Full 从端模块
-//           实现 msip、mtime、mtimecmp 寄存器的读写访问，输出 timer_irq 与 soft_irq。
+//           实现 msip、mtime、mtimecmp 寄存器的读写访问，输出 timer_irq、
+//           soft_irq 以及 64 位实时计数器 mtime_o（供 CSR time/timeh 读取）。
 // ============================================================================
 `default_nettype none
 
@@ -53,7 +54,8 @@ module clint_swi #(
     output logic                                S_AXI_RVALID,
     input  wire                                 S_AXI_RREADY,
     output logic                                timer_irq,      // 机器定时器中断输出
-    output logic                                soft_irq        // 机器软件中断输出
+    output logic                                soft_irq        // 机器软件中断输出,
+    output logic [63:0]                         mtime_o         // 64 位实时计数器输出（供 time CSR 使用）
 );
 
     // AXI 通道状态与地址/ID 锁存寄存器
@@ -100,6 +102,7 @@ module clint_swi #(
 
     assign timer_irq     = ({mtime_hi, mtime_lo} >= {mtimecmp_hi, mtimecmp_lo});
     assign soft_irq      = msip;
+    assign mtime_o       = {mtime_hi, mtime_lo};
 
     assign S_AXI_AWREADY = axi_awready;
     assign S_AXI_WREADY  = axi_wready;
@@ -309,11 +312,32 @@ module clint_swi #(
         end
     end
 
+    // RV64/64位总线扩展：访问低 64 位对齐地址时同拍锁存高 32 位，防止 64 位读高半字补 0 或跨拍撕裂
     generate
         if (C_S_AXI_DATA_WIDTH >= 64) begin : gen_bus64_rdata
-            assign S_AXI_RDATA = axi_read_hi_lane ?
-                                 {clint_rdata, 32'b0} :
-                                 {{(C_S_AXI_DATA_WIDTH - 32){1'b0}}, clint_rdata};
+            logic [31:0] clint_rdata_hi;
+
+            always_ff @(posedge S_AXI_ACLK) begin
+                if (!S_AXI_ARESETN) begin
+                    clint_rdata_hi <= 32'b0;
+                end else if (S_AXI_ARVALID && S_AXI_ARREADY) begin
+                    case (S_AXI_ARADDR)
+                        `CLINT_MTIMECMP_ADDR: clint_rdata_hi <= mtimecmp_hi;
+                        `CLINT_MTIME_ADDR:    clint_rdata_hi <= mtime_hi;
+                        default:              clint_rdata_hi <= 32'b0;
+                    endcase
+                end
+            end
+
+            if (C_S_AXI_DATA_WIDTH > 64) begin : gen_bus_gt64_rdata
+                assign S_AXI_RDATA = axi_read_hi_lane ?
+                                     {{(C_S_AXI_DATA_WIDTH - 64){1'b0}}, clint_rdata, 32'b0} :
+                                     {{(C_S_AXI_DATA_WIDTH - 64){1'b0}}, clint_rdata_hi, clint_rdata};
+            end else begin : gen_bus_eq64_rdata
+                assign S_AXI_RDATA = axi_read_hi_lane ?
+                                     {clint_rdata, 32'b0} :
+                                     {clint_rdata_hi, clint_rdata};
+            end
         end else begin : gen_bus32_rdata
             assign S_AXI_RDATA = clint_rdata;
         end

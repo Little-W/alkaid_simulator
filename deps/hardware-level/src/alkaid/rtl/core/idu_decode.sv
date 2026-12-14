@@ -32,12 +32,13 @@
 `default_nettype none
 
 module idu_decode #(
-    parameter bit ENABLE_RV64 = 1'b0,
-    parameter bit ENABLE_ZBA  = 1'b0,
-    parameter bit ENABLE_ZBB  = 1'b0,
-    parameter bit ENABLE_ZBS  = 1'b0,
-    parameter bit ENABLE_ZBC  = 1'b0,
-    parameter bit ENABLE_A    = 1'b0
+    parameter bit ENABLE_RV64       = 1'b0,
+    parameter bit ENABLE_ZBA        = 1'b0,
+    parameter bit ENABLE_ZBB        = 1'b0,
+    parameter bit ENABLE_ZBS        = 1'b0,
+    parameter bit ENABLE_ZBC        = 1'b0,
+    parameter bit ENABLE_A          = 1'b0,
+    parameter bit ENABLE_SUPERVISOR = `HAS_SUPERVISOR
 ) (
     input wire rst_n,
 
@@ -45,6 +46,14 @@ module idu_decode #(
     input wire [`INST_DATA_WIDTH-1:0] inst_i,       // 指令内容
     input wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,  // 指令地址
     input wire                        inst_valid_i,
+
+    // 来自 CSR 的当前特权级与门控位（ENABLE_SUPERVISOR=1 时生效）
+    input wire [1:0]                  cur_priv_i, // 当前特权级
+    input wire                        mstatus_tvm_i,    // mstatus.TVM
+    input wire                        mstatus_tw_i,    // mstatus.TW
+    input wire                        mstatus_tsr_i,    // mstatus.TSR
+    input wire [2:0]                  mcounteren_i,    // mcounteren[2:0]
+    input wire [2:0]                  scounteren_i,    // scounteren[2:0]
 
     // 输出到通用寄存器堆的读地址
     output wire [`REG_ADDR_WIDTH-1:0] reg1_raddr_o,  // 读通用寄存器1地址
@@ -474,12 +483,16 @@ module idu_decode #(
     assign inst_wfi = (inst == `INST_WFI);
     logic inst_mret;
     assign inst_mret = (inst == `INST_MRET);
-    logic inst_dret;
-    assign inst_dret = (inst == `INST_DRET);
     logic inst_sret;
-    assign inst_sret = (inst == 32'h10200073);
+    assign inst_sret = (inst == `INST_SRET);
     logic inst_sfence_vma;
-    assign inst_sfence_vma = opcode_1110011 & funct3_000 & (funct7 == 7'b0001001);
+    assign inst_sfence_vma = opcode_1110011 & funct3_000 & (funct7 == 7'b0001001) & (rd == 5'd0);
+
+    // 吸收未直接使用或特性关闭时的输入信号，避免 lint 警告
+    logic unused_priv_decode_inputs;
+    assign unused_priv_decode_inputs = rst_n ^ inst_valid_i ^ (^cur_priv_i) ^
+                                       mstatus_tvm_i ^ mstatus_tw_i ^ mstatus_tsr_i ^
+                                       (^mcounteren_i) ^ (^scounteren_i);
     logic amo_width_w;
     assign amo_width_w = funct3_010;
     logic amo_width_d;
@@ -579,79 +592,149 @@ module idu_decode #(
         end
     endgenerate
 
-    // 将指令分类 - 提前计算常用指令类型分组，避免重复判断
+    // 将指令分类（全部采用显式平衡二叉树归约，杜绝 10~13 项左结合 OR 链拖长 illegal_inst 路径）
     logic inst_type_load;
-    assign inst_type_load = inst_lb | inst_lh | inst_lw | inst_lbu | inst_lhu | inst_lwu | inst_ld;
+    assign inst_type_load = ((inst_lb | inst_lh) | (inst_lw | inst_lbu)) |
+                            ((inst_lhu | inst_lwu) | inst_ld);
     logic inst_type_store;
-    assign inst_type_store = inst_sb | inst_sh | inst_sw | inst_sd;
+    assign inst_type_store = (inst_sb | inst_sh) | (inst_sw | inst_sd);
     logic inst_type_branch;
-    assign inst_type_branch = inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu;
+    assign inst_type_branch = ((inst_beq | inst_bne) | (inst_blt | inst_bge)) |
+                              (inst_bltu | inst_bgeu);
     logic inst_type_op_imm;
-    assign inst_type_op_imm = inst_addi | inst_slti | inst_sltiu | inst_xori | inst_ori | inst_andi |
-                            inst_slli | inst_srli | inst_srai;
+    assign inst_type_op_imm = (((inst_addi | inst_slti) | (inst_sltiu | inst_xori)) |
+                               ((inst_ori | inst_andi) | (inst_slli | inst_srli))) | inst_srai;
     logic inst_type_op;
-    assign inst_type_op = inst_add | inst_sub | inst_sll | inst_slt | inst_sltu | inst_xor |
-                        inst_srl | inst_sra | inst_or | inst_and;
+    assign inst_type_op = (((inst_add | inst_sub) | (inst_sll | inst_slt)) |
+                           ((inst_sltu | inst_xor) | (inst_srl | inst_sra))) |
+                          (inst_or | inst_and);
     logic inst_type_op_imm_32;
-    assign inst_type_op_imm_32 = inst_addiw | inst_slliw | inst_srliw | inst_sraiw;
+    assign inst_type_op_imm_32 = (inst_addiw | inst_slliw) | (inst_srliw | inst_sraiw);
     logic inst_type_op_32;
-    assign inst_type_op_32 = inst_addw | inst_subw | inst_sllw | inst_srlw | inst_sraw;
+    assign inst_type_op_32 = ((inst_addw | inst_subw) | (inst_sllw | inst_srlw)) | inst_sraw;
     logic inst_type_op_imm_zba;
     assign inst_type_op_imm_zba = inst_slli_uw;
     logic inst_type_op_zba;
-    assign inst_type_op_zba = inst_add_uw | inst_sh1add | inst_sh2add | inst_sh3add |
-                             inst_sh1add_uw | inst_sh2add_uw | inst_sh3add_uw;
+    assign inst_type_op_zba = ((inst_add_uw | inst_sh1add) | (inst_sh2add | inst_sh3add)) |
+                              ((inst_sh1add_uw | inst_sh2add_uw) | inst_sh3add_uw);
     logic inst_type_op_imm_zbb;
-    assign inst_type_op_imm_zbb = inst_clz | inst_ctz | inst_cpop |
-                                inst_clzw | inst_ctzw | inst_cpopw |
-                                inst_orc_b | inst_rev8 | inst_rori | inst_roriw |
-                                inst_sext_b | inst_sext_h | inst_zext_h;
+    assign inst_type_op_imm_zbb = (((inst_clz | inst_ctz) | (inst_cpop | inst_clzw)) |
+                                   ((inst_ctzw | inst_cpopw) | (inst_orc_b | inst_rev8))) |
+                                  (((inst_rori | inst_roriw) | (inst_sext_b | inst_sext_h)) | inst_zext_h);
     logic inst_type_op_zbb;
-    assign inst_type_op_zbb = inst_andn | inst_orn | inst_xnor |
-                            inst_min | inst_max | inst_minu | inst_maxu |
-                            inst_rol | inst_ror | inst_rolw | inst_rorw;
+    assign inst_type_op_zbb = (((inst_andn | inst_orn) | (inst_xnor | inst_min)) |
+                               ((inst_max | inst_minu) | (inst_maxu | inst_rol))) |
+                              ((inst_ror | inst_rolw) | inst_rorw);
     logic inst_type_op_zbs;
-    assign inst_type_op_zbs = inst_bset | inst_bext | inst_bclr | inst_binv;
+    assign inst_type_op_zbs = (inst_bset | inst_bext) | (inst_bclr | inst_binv);
     logic inst_type_op_imm_zbs;
-    assign inst_type_op_imm_zbs = inst_bseti | inst_bexti | inst_bclri | inst_binvi;
+    assign inst_type_op_imm_zbs = (inst_bseti | inst_bexti) | (inst_bclri | inst_binvi);
     logic inst_type_op_mul_low;
     assign inst_type_op_mul_low = 1'b0;
     logic inst_type_csr;
-    assign inst_type_csr = inst_csrrw | inst_csrrs | inst_csrrc | inst_csrrwi | inst_csrrsi | inst_csrrci;
+    // CSR 6 条指令等价于 SYSTEM 操作码且 funct3[1:0] != 2'b00，单级并行判定
+    assign inst_type_csr = opcode_1110011 && (funct3[1:0] != 2'b00);
     // CSR 指令只能访问本核实现的寄存器。未实现地址必须进入
     // illegal-instruction 处理，不能当作返回零的普通 CSR 读改写。
-    logic implemented_csr;
-    assign implemented_csr = (inst[31:20] == `CSR_MSTATUS) || (inst[31:20] == `CSR_MISA) ||
-        (inst[31:20] == `CSR_MEDELEG) || (inst[31:20] == `CSR_MIDELEG) ||
-        (inst[31:20] == `CSR_MIE) || (inst[31:20] == `CSR_MTVEC) ||
-        (inst[31:20] == `CSR_MCOUNTEREN) || (inst[31:20] == `CSR_MSCRATCH) ||
-        (inst[31:20] == `CSR_MEPC) || (inst[31:20] == `CSR_MCAUSE) ||
-        (inst[31:20] == `CSR_MTVAL) || (inst[31:20] == `CSR_MIP) ||
-        (inst[31:20] == `CSR_MCOUNTINHIBIT) ||
-        (inst[31:20] == `CSR_MCYCLE) || (inst[31:20] == `CSR_MINSTRET) ||
-        (!ENABLE_RV64 && ((inst[31:20] == `CSR_MCYCLEH) ||
-                          (inst[31:20] == `CSR_MINSTRETH))) ||
-        (inst[31:20] == `CSR_CYCLE) || (inst[31:20] == `CSR_TIME) ||
-        (!ENABLE_RV64 && ((inst[31:20] == `CSR_CYCLEH) ||
-                          (inst[31:20] == `CSR_TIMEH))) ||
-        (inst[31:20] == `CSR_MVENDORID) || (inst[31:20] == `CSR_MARCHID) ||
-        (inst[31:20] == `CSR_MIMPID) || (inst[31:20] == `CSR_MHARTID);
+    logic [11:0] csr_addr_dec;
+    assign csr_addr_dec = inst[31:20];
+    // 按 CSR 地址高/中/低 4 位分组查位图 ROM，彻底消除 37 项长或链（仅需 3~4 级 6-LUT）
+    logic [3:0] csr_hi;
+    logic [3:0] csr_mid;
+    logic [3:0] csr_lo;
+    logic       csr_mid_0_or_8;
+    logic       csr_imp_hi_grp;
+    logic       csr_imp_lo_grp;
+
+    assign csr_hi         = csr_addr_dec[11:8];
+    assign csr_mid        = csr_addr_dec[7:4];
+    assign csr_lo         = csr_addr_dec[3:0];
+    assign csr_mid_0_or_8 = (csr_mid == 4'h0) || (!ENABLE_RV64 && (csr_mid == 4'h8));
+
+    // 严格 3 级 6-LUT 扁平积之和译码：拆为两组输出，与权限检查并行合并以省去 1 级 LUT6
+    always_comb begin
+        logic hi_is_1, hi_is_3, hi_is_b, hi_is_c, hi_is_f;
+        logic mid_is_0, mid_is_1, mid_is_2, mid_is_4, mid_is_8, mid_is_a, mid_is_b;
+        logic lo_is_0, lo_is_0_to_4, lo_is_0_to_3, lo_is_1_to_4;
+        logic lo_m10, lo_m30, lo_mb, lo_mc;
+        logic t0, t1, t2, t3, t4, t5;
+
+        hi_is_1      = ENABLE_SUPERVISOR && (csr_hi == 4'h1);
+        hi_is_3      = (csr_hi == 4'h3);
+        hi_is_b      = (csr_hi == 4'hb);
+        hi_is_c      = (csr_hi == 4'hc);
+        hi_is_f      = (csr_hi == 4'hf);
+
+        mid_is_0     = (csr_mid == 4'h0);
+        mid_is_1     = (csr_mid == 4'h1);
+        mid_is_2     = (csr_mid == 4'h2);
+        mid_is_4     = (csr_mid == 4'h4);
+        mid_is_8     = (csr_mid == 4'h8);
+        mid_is_a     = ENABLE_SUPERVISOR && (csr_mid == 4'ha);
+        mid_is_b     = ENABLE_SUPERVISOR && (csr_mid == 4'hb);
+
+        lo_is_0      = (csr_lo == 4'h0);
+        lo_is_0_to_3 = (csr_lo[3:2] == 2'b00);
+        lo_is_0_to_4 = (csr_lo <= 4'h4);
+        lo_is_1_to_4 = (csr_lo >= 4'h1) && (csr_lo <= 4'h4);
+        lo_m10       = (csr_lo == 4'h0) || (csr_lo == 4'h4) || (csr_lo == 4'h5) ||
+                       (csr_lo == 4'h6) || (csr_lo == 4'ha);
+        lo_m30       = (csr_lo <= 4'h6) || (ENABLE_SUPERVISOR && (csr_lo == 4'ha));
+        lo_mb        = (csr_lo == 4'h0) || (csr_lo == 4'h2);
+        lo_mc        = (csr_lo == 4'h0) || (csr_lo == 4'h1) || (ENABLE_SUPERVISOR && (csr_lo == 4'h2));
+
+        t0 = (hi_is_1 & mid_is_0 & lo_m10)      | (hi_is_1 & mid_is_4 & lo_is_0_to_4);
+        t1 = (hi_is_1 & mid_is_8 & lo_is_0)     | (hi_is_3 & mid_is_0 & lo_m30);
+        t2 = (hi_is_3 & mid_is_2 & lo_is_0)     | (hi_is_3 & mid_is_4 & lo_is_0_to_4);
+        t3 = (hi_is_3 & mid_is_a & lo_is_0)     | (hi_is_3 & mid_is_b & lo_is_0_to_3);
+        t4 = (hi_is_b & csr_mid_0_or_8 & lo_mb) | (hi_is_c & csr_mid_0_or_8 & lo_mc);
+        t5 = (hi_is_f & mid_is_1 & lo_is_1_to_4);
+
+        csr_imp_hi_grp = t0 | t1 | t2;
+        csr_imp_lo_grp = t3 | t4 | t5;
+    end
+    // 当 inst_type_csr 为真时，写意图等价于 funct3[1:0]==2'b01 或 rs1!=0，省去 6 路指令译码串联
     logic csr_write_attempt;
-    assign csr_write_attempt = inst_csrrw || inst_csrrwi ||
-        ((inst_csrrs || inst_csrrc) && (rs1 != 5'd0)) ||
-        ((inst_csrrsi || inst_csrrci) && (rs1 != 5'd0));
+    assign csr_write_attempt = (funct3[1:0] == 2'b01) || (rs1 != 5'd0);
     logic csr_read_only;
-    assign csr_read_only = (inst[31:30] == 2'b11);
-    logic unsupported_csr;
-    assign unsupported_csr = inst_type_csr &&
-        (!implemented_csr || (csr_read_only && csr_write_attempt));
+    assign csr_read_only = (csr_addr_dec[11:10] == 2'b11);
+    // 特权级检查（cur_priv >= csr_addr[9:8]）、TVM 限制 satp、mcounteren/scounteren 门控（复用 4-bit 译码）
+    logic csr_priv_illegal;
+    logic csr_tvm_illegal;
+    logic csr_cnt_prefix;
+    logic csr_is_cnt_cy;
+    logic csr_is_cnt_tm;
+    logic csr_is_cnt_ir;
+    logic csr_cnt_illegal;
+    assign csr_priv_illegal = ENABLE_SUPERVISOR && (cur_priv_i < csr_addr_dec[9:8]);
+    assign csr_tvm_illegal  = ENABLE_SUPERVISOR && (cur_priv_i == `PRIV_S) && mstatus_tvm_i &&
+                              (csr_hi == 4'h1) && (csr_mid == 4'h8) && (csr_lo == 4'h0);
+    assign csr_cnt_prefix   = (csr_hi == 4'hc) && csr_mid_0_or_8;
+    assign csr_is_cnt_cy    = csr_cnt_prefix && (csr_lo == 4'h0);
+    assign csr_is_cnt_tm    = csr_cnt_prefix && (csr_lo == 4'h1);
+    assign csr_is_cnt_ir    = csr_cnt_prefix && (csr_lo == 4'h2);
+    assign csr_cnt_illegal  = ENABLE_SUPERVISOR && (
+        ((cur_priv_i == `PRIV_S) &&
+         ((csr_is_cnt_cy && !mcounteren_i[0]) ||
+          (csr_is_cnt_tm && !mcounteren_i[1]) ||
+          (csr_is_cnt_ir && !mcounteren_i[2]))) ||
+        ((cur_priv_i == `PRIV_U) &&
+         ((csr_is_cnt_cy && !(mcounteren_i[0] && scounteren_i[0])) ||
+          (csr_is_cnt_tm && !(mcounteren_i[1] && scounteren_i[1])) ||
+          (csr_is_cnt_ir && !(mcounteren_i[2] && scounteren_i[2]))))
+    );
+    // 将 inst_type_csr 与权限/只读/TVM/计数器检查合并为单级并行门控，避免与 implemented_csr 串联
+    logic csr_perm_and_type_ok;
+    assign csr_perm_and_type_ok = inst_type_csr && !(csr_read_only && csr_write_attempt) &&
+                                  !csr_priv_illegal && !csr_tvm_illegal && !csr_cnt_illegal;
 
     // 优化乘除法类型指令判断，避免重复逻辑
+    // 显式平衡二叉树归约乘除法类型标志，消除 11 级左结合 OR 链
     logic inst_type_mul;
-    assign inst_type_mul = inst_mul | inst_mulh | inst_mulhsu | inst_mulhu |
-                         inst_clmul | inst_clmulh | inst_clmulr;
+    assign inst_type_mul = ((inst_mul | inst_mulh) | (inst_mulhsu | inst_mulhu)) |
+                           ((inst_clmul | inst_clmulh) | inst_clmulr);
     logic inst_type_div;
-    assign inst_type_div = inst_div | inst_divu | inst_rem | inst_remu;
+    assign inst_type_div = (inst_div | inst_divu) | (inst_rem | inst_remu);
     logic inst_type_muldiv;
     assign inst_type_muldiv = inst_type_mul | inst_type_div;
 
@@ -868,33 +951,52 @@ module idu_decode #(
         end
     endgenerate
 
-    logic [`DECINFO_SYS_BUS_WIDTH-1:0] dec_sys_info_bus;
-    assign dec_sys_info_bus[`DECINFO_GRP_BUS]    = `DECINFO_GRP_SYS;
-    assign dec_sys_info_bus[`DECINFO_SYS_ECALL]  = inst_ecall;
-    assign dec_sys_info_bus[`DECINFO_SYS_EBREAK] = inst_ebreak;
-    assign dec_sys_info_bus[`DECINFO_SYS_NOP]    = inst_nop | inst_wfi;  // WFI作为NOP处理
-    assign dec_sys_info_bus[`DECINFO_SYS_MRET]   = inst_mret;
-    assign dec_sys_info_bus[`DECINFO_SYS_DRET]   = inst_dret;
-    assign dec_sys_info_bus[`DECINFO_SYS_FENCE]  = inst_fence | inst_fence_i;
+    // 特权系统指令合法性检查（MRET/SRET/SFENCE.VMA/WFI）
+    logic inst_mret_legal;
+    logic inst_sret_legal;
+    logic inst_sfence_vma_legal;
+    logic inst_wfi_legal;
+    assign inst_mret_legal       = inst_mret && (!ENABLE_SUPERVISOR || (cur_priv_i == `PRIV_M));
+    assign inst_sret_legal       = ENABLE_SUPERVISOR && inst_sret &&
+                                   ((cur_priv_i == `PRIV_M) || ((cur_priv_i == `PRIV_S) && !mstatus_tsr_i));
+    assign inst_sfence_vma_legal = ENABLE_SUPERVISOR && inst_sfence_vma &&
+                                   ((cur_priv_i == `PRIV_M) || ((cur_priv_i == `PRIV_S) && !mstatus_tvm_i));
+    assign inst_wfi_legal        = inst_wfi && (!ENABLE_SUPERVISOR || (cur_priv_i == `PRIV_M) || !mstatus_tw_i);
 
-    // 操作码逻辑优化
+    logic [`DECINFO_SYS_BUS_WIDTH-1:0] dec_sys_info_bus;
+    assign dec_sys_info_bus[`DECINFO_GRP_BUS]        = `DECINFO_GRP_SYS;
+    assign dec_sys_info_bus[`DECINFO_SYS_ECALL]      = inst_ecall;
+    assign dec_sys_info_bus[`DECINFO_SYS_EBREAK]     = inst_ebreak;
+    assign dec_sys_info_bus[`DECINFO_SYS_NOP]        = inst_nop | inst_wfi_legal;  // WFI作为NOP处理
+    assign dec_sys_info_bus[`DECINFO_SYS_MRET]       = inst_mret_legal;
+    // 非调试模式下 DRET 不作为合法系统指令译码（按规范触发非法指令异常 Cause=2）
+    assign dec_sys_info_bus[`DECINFO_SYS_DRET]       = 1'b0;
+    assign dec_sys_info_bus[`DECINFO_SYS_FENCE]      = inst_fence | inst_fence_i;
+    assign dec_sys_info_bus[`DECINFO_SYS_SRET]       = inst_sret_legal;
+    assign dec_sys_info_bus[`DECINFO_SYS_SFENCE_VMA] = inst_sfence_vma_legal;
+
+    // 操作码逻辑显式平衡二叉树归约，压低 op_alu / op_sys / valid_inst 组合深度
     logic op_alu;
-    assign op_alu = inst_lui | inst_auipc | inst_type_op_imm | inst_type_op |
-                  inst_type_op_imm_32 | inst_type_op_32 | inst_type_op_imm_zba | inst_type_op_zba |
-                  inst_type_op_imm_zbb | inst_type_op_zbb | inst_type_op_zbs |
-                  inst_type_op_imm_zbs;
+    assign op_alu = (((inst_lui | inst_auipc) | (inst_type_op_imm | inst_type_op)) |
+                     ((inst_type_op_imm_32 | inst_type_op_32) | (inst_type_op_imm_zba | inst_type_op_zba))) |
+                    ((inst_type_op_imm_zbb | inst_type_op_zbb) | (inst_type_op_zbs | inst_type_op_imm_zbs));
     logic op_bjp;
-    assign op_bjp = inst_jal | inst_jalr | inst_type_branch;
+    assign op_bjp = (inst_jal | inst_jalr) | inst_type_branch;
     logic op_muldiv;
     assign op_muldiv = inst_type_muldiv;
     logic op_csr;
-    assign op_csr = inst_type_csr && !unsupported_csr;
+    assign op_csr = (csr_imp_hi_grp | csr_imp_lo_grp) && csr_perm_and_type_ok;
     logic op_sys;
-    assign op_sys = inst_ebreak | inst_ecall | inst_nop | inst_wfi | inst_mret | inst_fence | inst_fence_i | inst_dret;
+    assign op_sys = (((inst_ebreak | inst_ecall) | (inst_nop | inst_wfi_legal)) |
+                     ((inst_mret_legal | inst_sret_legal) | (inst_sfence_vma_legal | inst_fence))) |
+                    inst_fence_i;
     logic op_mem;
-    assign op_mem = inst_type_load | inst_type_store | inst_type_atomic;
+    assign op_mem = (inst_type_load | inst_type_store) | inst_type_atomic;
+    // 将较晚到达的 op_csr 置于最顶层合并，缩短 illegal_inst 关键路径
+    logic valid_non_csr;
+    assign valid_non_csr = (op_alu | op_bjp) | ((op_muldiv | op_sys) | op_mem);
     logic valid_inst;
-    assign valid_inst = op_alu | op_bjp | op_muldiv | op_csr | op_sys | op_mem;
+    assign valid_inst = valid_non_csr | op_csr;
 
     logic [`DECINFO_WIDTH-1:0] dec_alu_info_ext;
     assign dec_alu_info_ext = dec_alu_info_bus;
@@ -954,6 +1056,8 @@ module idu_decode #(
             mask[`DECINFO_SYS_MRET] = 1'b1;
             mask[`DECINFO_SYS_FENCE] = 1'b1;
             mask[`DECINFO_SYS_DRET] = 1'b1;
+            mask[`DECINFO_SYS_SRET] = 1'b1;
+            mask[`DECINFO_SYS_SFENCE_VMA] = 1'b1;
             make_sys_self_qualified_mask = mask;
         end
     endfunction
@@ -964,19 +1068,40 @@ module idu_decode #(
     assign qualified_dec_sys_info = dec_sys_info_ext &
         ({`DECINFO_WIDTH{op_sys}} | SYS_SELF_QUALIFIED_MASK);
 
-    assign dec_info_bus_o = qualified_dec_alu_info |
-                            ({`DECINFO_WIDTH{op_bjp}} & dec_bjp_info_ext) |
-                            ({`DECINFO_WIDTH{op_muldiv}} & dec_muldiv_info_ext) |
-                            ({`DECINFO_WIDTH{op_csr}} & dec_csr_info_ext) |
-                            ({`DECINFO_WIDTH{op_mem}} & dec_mem_info_ext) |
-                            qualified_dec_sys_info;
+    // BJP/MULDIV/MEM 的操作位（高于 DECINFO_GRP_BUS 的全部位）已由精确单条指令条件自限定，仅需对低 3 位分组编码门控
+    // 彻底切断 op_muldiv / op_mem / op_bjp 宽归约链进入 dec_info_bus_o[3+]
+    localparam logic [`DECINFO_WIDTH-1:0] DECINFO_OP_SELF_MASK =
+        ~{{(`DECINFO_WIDTH-`DECINFO_GRP_WIDTH){1'b0}}, {`DECINFO_GRP_WIDTH{1'b1}}};
+
+    logic [`DECINFO_WIDTH-1:0] qualified_dec_bjp_info;
+    logic [`DECINFO_WIDTH-1:0] qualified_dec_muldiv_info;
+    logic [`DECINFO_WIDTH-1:0] qualified_dec_mem_info;
+    assign qualified_dec_bjp_info    = dec_bjp_info_ext    & ({`DECINFO_WIDTH{op_bjp}}    | DECINFO_OP_SELF_MASK);
+    assign qualified_dec_muldiv_info = dec_muldiv_info_ext & ({`DECINFO_WIDTH{op_muldiv}} | DECINFO_OP_SELF_MASK);
+    assign qualified_dec_mem_info    = dec_mem_info_ext    & ({`DECINFO_WIDTH{op_mem}}    | DECINFO_OP_SELF_MASK);
+
+    // 显式平衡二叉树合并六类指令译码总线，避免左结合 6 级串联 OR 链
+    logic [`DECINFO_WIDTH-1:0] dec_info_grp0;
+    logic [`DECINFO_WIDTH-1:0] dec_info_grp1;
+    logic [`DECINFO_WIDTH-1:0] dec_info_grp2;
+    assign dec_info_grp0  = qualified_dec_alu_info | qualified_dec_bjp_info;
+    // CSR 有效载荷位（bit 3+）仅需 inst_type_csr 门控；非法 CSR 通过 DECINFO_GRP_BUS=NONE 与 illegal_inst_o 拦截
+    logic [`DECINFO_WIDTH-1:0] qualified_dec_csr_info;
+    assign qualified_dec_csr_info =
+        dec_csr_info_ext &
+        (({`DECINFO_WIDTH{inst_type_csr}} & DECINFO_OP_SELF_MASK) |
+         ({`DECINFO_WIDTH{op_csr}}        & ~DECINFO_OP_SELF_MASK));
+    assign dec_info_grp1  = qualified_dec_muldiv_info | qualified_dec_csr_info;
+    assign dec_info_grp2  = qualified_dec_mem_info | qualified_dec_sys_info;
+    assign dec_info_bus_o = (dec_info_grp0 | dec_info_grp1) | dec_info_grp2;
 
 
     // 是否需要访问rs1寄存器 - 优化为使用指令类型判断
     logic access_rs1;
     assign access_rs1 = (~inst_lui) & (~inst_auipc) & (~inst_jal) & 
                       (~inst_ecall) & (~inst_ebreak) & (~inst_csr_i_type) & 
-                      (~inst_nop) & (~inst_wfi) & (~inst_fence) & (~inst_fence_i) & (~inst_mret);
+                      (~inst_nop) & (~inst_wfi) & (~inst_fence) & (~inst_fence_i) & (~inst_mret) &
+                      (~inst_sret);
 
     // rs1_re_o 表示当前指令是否实际读取 rs1
     // reg1_raddr_o 始终保留原始指令中的寄存器编号
@@ -989,7 +1114,7 @@ module idu_decode #(
     assign access_rs2 = inst_type_op | inst_type_op_32 | inst_type_op_zba | inst_type_op_zbb |
                       inst_type_op_zbs |
                       inst_type_muldiv | inst_type_store | inst_type_branch |
-                      inst_sc | inst_type_amo_rmw;
+                      inst_sc | inst_type_amo_rmw | inst_sfence_vma_legal;
 
     assign reg2_raddr_o = rs2;
     assign rs2_re_o     = access_rs2 && (rs2 != 0);
@@ -1011,7 +1136,8 @@ module idu_decode #(
     assign reg_waddr_o = rd;
     assign reg_we_o    = access_rd;
 
-    assign csr_we_o    = op_csr;
+    // CSRRS/CSRRC (rs1==x0) 与 CSRRSI/CSRRCI (uimm==0) 仅读不写，禁止产生写副作用
+    assign csr_we_o    = op_csr && csr_write_attempt;
 
     // 非法指令标志直接由所有合法指令分组的公共归约结果取反得到，移除冗余未用特例连线
     assign illegal_inst_o = !valid_inst;

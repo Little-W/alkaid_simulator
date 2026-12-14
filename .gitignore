@@ -132,3 +132,23 @@ hs_err_pid*.log
 *.tar
 *.tar.*
 *.tgz
+
+# Linux SoC / RV64 verification build outputs
+/build_cm32/
+/build_cm64/
+/verif/linux_soc_tb/build*/
+/verif/core_mmu_tb/obj*/
+/verif/mmu_unit_tb/obj*/
+/verif/soc_linux_unit_tb/obj*/
+/sw_linux/opensbi/src/
+/sw_linux/opensbi/build/
+/sw_linux/opensbi/fw_jump.elf
+/sw_linux/riscv-tests/src/
+/sw_linux/riscv-tests/build/
+/sw_linux/tests/build/
+
+# Keep essential prebuilt Linux boot artifacts tracked for out-of-the-box `make linux_shell`
+!/sw_linux/dts/alkaid_linux.dtb
+!/sw_linux/opensbi/fw_jump.bin
+!/sw_linux/linux/Image
+!/sw_linux/linux/initramfs.cpio.gz

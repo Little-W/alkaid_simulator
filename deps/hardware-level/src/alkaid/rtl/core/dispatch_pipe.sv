@@ -43,7 +43,9 @@ module dispatch_pipe #(
     parameter bit ENABLE_A                  = 1'b0,  // A 原子扩展使能
     parameter bit ENABLE_BPU_ENHANCED       = 1'b0,  // 增强分支预测使能
     parameter bit ENABLE_LSU_HOT_CACHE      = 1'b0,  // LSU 热缓存使能
-    parameter int LSU_HOT_CACHE_EPOCH_WIDTH = 1      // 热缓存纪元位宽
+    parameter int BPU_GHR_BITS              = 2,     // 保留兼容参数（增强分支预测器已裁剪外部 GHR 通路）
+    parameter int LSU_HOT_CACHE_EPOCH_WIDTH = 1,     // 热缓存纪元位宽
+    parameter bit ENABLE_MMU_SV39           = 1'b0   // Sv39 MMU 取指异常侧带使能
 ) (
     input  wire                                   clk,
     input  wire                                   rst_n,
@@ -53,6 +55,7 @@ module dispatch_pipe #(
     input  wire                                   inst_valid_i,
     input  wire [`INST_DATA_WIDTH-1:0]            inst_i,
     input  wire                                   inst_len_2_i,
+    input  wire [2:0]                             inst_fault_info_i,
     input  wire [`INST_ADDR_WIDTH-1:0]            inst_addr_i,
     input  wire [`COMMIT_ID_WIDTH-1:0]            commit_id_i,
     input  wire                                   stage3_issue_ticket_valid_i,
@@ -154,6 +157,8 @@ module dispatch_pipe #(
     input  wire                                   sys_op_ebreak_i,
     input  wire                                   sys_op_fence_i,
     input  wire                                   sys_op_dret_i,
+    input  wire                                   sys_op_sret_i,
+    input  wire                                   sys_op_sfence_vma_i,
 
     // 指令信息输出端口
     output wire [`INST_ADDR_WIDTH-1:0]            inst_addr_o,
@@ -162,6 +167,7 @@ module dispatch_pipe #(
     output wire                                   inst_valid_o,
     output wire [`INST_DATA_WIDTH-1:0]            inst_o,
     output wire                                   inst_len_2_o,
+    output wire [2:0]                             inst_fault_info_o,
 
     // 寄存器与预测输出端口
     output wire                                   reg_we_o,
@@ -260,6 +266,9 @@ module dispatch_pipe #(
     output wire                                   sys_op_ebreak_o,
     output wire                                   sys_op_fence_o,
     output wire                                   sys_op_dret_o,
+    output wire                                   sys_op_sret_o,
+    output wire                                   sys_op_sfence_vma_o,
+    output wire [15:0]                            sfence_asid_o,
     output wire                                   is_pred_branch_o,
     output wire                                   is_pred_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0]            pred_target_o,
@@ -343,9 +352,12 @@ module dispatch_pipe #(
             assign inst_valid_o                = action_valid;
             assign inst_o                      = inst_i;
             assign inst_len_2_o                = ENABLE_C ? inst_len_2_i : 1'b0;
+            assign inst_fault_info_o           = (ENABLE_MMU_SV39 && action_valid) ? inst_fault_info_i : 3'b000;
             assign reg_we_o                    = action_valid && reg_we_i;
             assign reg_waddr_o                 = reg_waddr_i;
-            assign csr_we_o                    = action_valid && req_csr_i;
+            // 按 RISC-V CSR 写语义门控：CSRRW/CSRRWI 恒写，CSRRS/CSRRC/CSRRSI/CSRRCI 仅 rs1/uimm 非零时写
+            assign csr_we_o                    = action_valid && req_csr_i &&
+                                                 ((inst_i[13:12] == 2'b01) || (inst_i[19:15] != 5'd0));
             assign rs1_rdata_o                 = rs1_rdata_i;
             assign pred_taken_o                = ENABLE_BPU_ENHANCED ? (action_valid && pred_taken_i) : 1'b0;
 
@@ -434,9 +446,12 @@ module dispatch_pipe #(
                                                  {LSU_HOT_CACHE_EPOCH_WIDTH{1'b0}};
 
             assign {sys_op_nop_o, sys_op_mret_o, sys_op_ecall_o,
-                    sys_op_ebreak_o, sys_op_fence_o, sys_op_dret_o} =
+                    sys_op_ebreak_o, sys_op_fence_o, sys_op_dret_o,
+                    sys_op_sret_o, sys_op_sfence_vma_o} =
                 {sys_op_nop_i, sys_op_mret_i, sys_op_ecall_i,
-                 sys_op_ebreak_i, sys_op_fence_i, sys_op_dret_i} & {6{action_valid}};
+                 sys_op_ebreak_i, sys_op_fence_i, sys_op_dret_i,
+                 sys_op_sret_i, sys_op_sfence_vma_i} & {8{action_valid}};
+            assign sfence_asid_o = rs2_rdata_i[15:0];
             assign is_pred_branch_o            = action_valid && is_pred_branch_i;
             assign is_pred_jalr_o              = action_valid && is_pred_jalr_i;
             assign pred_target_o               = pred_target_i;
@@ -495,7 +510,7 @@ module dispatch_pipe #(
             logic       req_div_q;
             logic       req_csr_q;
             logic       req_mem_q;
-            logic [5:0] sys_ctrl_q;
+            logic [7:0] sys_ctrl_q;
 
             logic [`ALU_RESULT_SEL_WIDTH-1:0] alu_result_sel_enc;
             logic [`ALU_RESULT_SEL_WIDTH-1:0] alu_result_sel_d;
@@ -536,6 +551,21 @@ module dispatch_pipe #(
                 assign inst_len_2_o = inst_len_2_q;
             end else begin : gen_no_c_inst_len
                 assign inst_len_2_o = 1'b0;
+            end
+
+            // Sv39 MMU 取指异常侧带寄存器（仅 ENABLE_MMU_SV39=1 生成）
+            if (ENABLE_MMU_SV39) begin : gen_mmu_fault_dp
+                logic [2:0] inst_fault_info_q;
+                always_ff @(posedge clk) begin
+                    if (reg_update_en) begin
+                        inst_fault_info_q <= inst_fault_info_i;
+                    end
+                end
+                assign inst_fault_info_o = inst_valid_q ? inst_fault_info_q : 3'b000;
+            end else begin : gen_no_mmu_fault_dp
+                assign inst_fault_info_o = 3'b000;
+                logic unused_dp_fault;
+                assign unused_dp_fault = ^inst_fault_info_i;
             end
 
             // A 扩展原子控制寄存器（仅 ENABLE_A=1 生成）
@@ -678,8 +708,9 @@ module dispatch_pipe #(
                     bjp_adder_result_q         <= bjp_adder_result_i;
                     mem_addr_q                 <= mem_addr_i;
                     mem_wmask_q                <= mem_wmask_i;
-                    mem_misaligned_load_q      <= req_mem_i && mem_misaligned_load_i;
-                    mem_misaligned_store_q     <= req_mem_i && mem_misaligned_store_i;
+                    // agu 内部已将 op_mem(req_mem_i) 折叠进非对齐判定，此处直接打拍省去 1 级尾端 LUT
+                    mem_misaligned_load_q      <= mem_misaligned_load_i;
+                    mem_misaligned_store_q     <= mem_misaligned_store_i;
                     is_pred_branch_q           <= is_pred_branch_i;
                     is_pred_jalr_q             <= is_pred_jalr_i;
                     pred_target_q              <= pred_target_i;
@@ -717,7 +748,7 @@ module dispatch_pipe #(
                     req_div_q      <= 1'b0;
                     req_csr_q      <= 1'b0;
                     req_mem_q      <= 1'b0;
-                    sys_ctrl_q     <= 6'b0;
+                    sys_ctrl_q     <= 8'b0;
                 end else if (reg_update_en) begin
                     inst_valid_q   <= flush_en ? 1'b0 : inst_valid_i;
                     illegal_inst_q <= illegal_inst_i;
@@ -728,7 +759,8 @@ module dispatch_pipe #(
                     req_csr_q      <= req_csr_i;
                     req_mem_q      <= req_mem_i;
                     sys_ctrl_q     <= {sys_op_nop_i, sys_op_mret_i, sys_op_ecall_i,
-                                       sys_op_ebreak_i, sys_op_fence_i, sys_op_dret_i};
+                                       sys_op_ebreak_i, sys_op_fence_i, sys_op_dret_i,
+                                       sys_op_sret_i, sys_op_sfence_vma_i};
                 end
             end
 
@@ -740,7 +772,9 @@ module dispatch_pipe #(
             assign inst_o                      = inst_q;
             assign reg_we_o                    = inst_valid_q && reg_we_q;
             assign reg_waddr_o                 = reg_waddr_q;
-            assign csr_we_o                    = inst_valid_q && req_csr_q;
+            // 按 RISC-V CSR 写语义门控：CSRRW/CSRRWI 恒写，CSRRS/CSRRC/CSRRSI/CSRRCI 仅 rs1/uimm 非零时写
+            assign csr_we_o                    = inst_valid_q && req_csr_q &&
+                                                 ((inst_q[13:12] == 2'b01) || (inst_q[19:15] != 5'd0));
             assign rs1_rdata_o                 = rs1_rdata_q;
 
             assign req_alu_o                   = inst_valid_q && req_alu_q;
@@ -805,8 +839,10 @@ module dispatch_pipe #(
             assign mem_misaligned_store_o      = mem_misaligned_store_q;
 
             assign {sys_op_nop_o, sys_op_mret_o, sys_op_ecall_o,
-                    sys_op_ebreak_o, sys_op_fence_o, sys_op_dret_o} =
-                sys_ctrl_q & {6{inst_valid_q}};
+                    sys_op_ebreak_o, sys_op_fence_o, sys_op_dret_o,
+                    sys_op_sret_o, sys_op_sfence_vma_o} =
+                sys_ctrl_q & {8{inst_valid_q}};
+            assign sfence_asid_o = rs2_rdata_q[15:0];
             assign is_pred_branch_o            = is_pred_branch_q;
             assign is_pred_jalr_o              = is_pred_jalr_q;
             assign pred_target_o               = pred_target_q;

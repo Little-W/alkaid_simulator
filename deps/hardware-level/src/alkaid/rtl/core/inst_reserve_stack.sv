@@ -37,7 +37,9 @@
 module inst_reserve_stack #(
     parameter int FIFO_DEPTH          = 4,    // 保留栈深度（P3=1，P4/P5=3）
     parameter bit ENABLE_C            = 1'b0, // 使能 RVC 压缩指令（影响 PC 最低位裁剪与长度位）
-    parameter bit ENABLE_BPU_ENHANCED = 1'b0  // 使能增强分支预测器元数据存储
+    parameter bit ENABLE_BPU_ENHANCED = 1'b0, // 使能增强分支预测器元数据存储
+    parameter int BPU_GHR_BITS        = 2,    // 保留兼容参数（增强分支预测器已裁剪外部 GHR 通路）
+    parameter bit ENABLE_MMU_SV39     = 1'b0  // 使能 Sv39 MMU 取指异常侧带存储
 ) (
     input  wire                        clk,
     input  wire                        rst_n,
@@ -52,6 +54,7 @@ module inst_reserve_stack #(
     input  wire [`INST_DATA_WIDTH-1:0] inst_i,           // 指令码
     input  wire [`INST_ADDR_WIDTH-1:0] inst_addr_i,      // 指令地址
     input  wire                        inst_len_2_i,     // 压缩指令标志
+    input  wire [2:0]                  inst_fault_info_i,// 取指异常侧带 {valid, is_access, plus2}
     input  wire                        pred_taken_i,     // 预测跳转标志
     input  wire                        is_pred_branch_i, // 预测条件分支标志
     input  wire                        is_pred_jalr_i,   // 预测 JALR 标志
@@ -62,6 +65,7 @@ module inst_reserve_stack #(
     output wire [`INST_DATA_WIDTH-1:0] inst_o,           // 指令码输出
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,      // 指令地址输出
     output wire                        inst_len_2_o,     // 压缩指令标志输出
+    output wire [2:0]                  inst_fault_info_o,// 取指异常侧带输出
     output wire                        pred_taken_o,     // 预测跳转标志输出
     output wire                        is_pred_branch_o, // 预测条件分支标志输出
     output wire                        is_pred_jalr_o,   // 预测 JALR 标志输出
@@ -115,6 +119,21 @@ module inst_reserve_stack #(
                 assign inst_len_2_o = skid_valid_q ? skid_inst_len_2_q : inst_len_2_i;
             end else begin : gen_depth1_no_c_meta
                 assign inst_len_2_o = 1'b0;
+            end
+
+            // Sv39 MMU 取指异常侧带按参数隔离
+            if (ENABLE_MMU_SV39) begin : gen_depth1_mmu_fault
+                logic [2:0] skid_inst_fault_info_q;
+                always_ff @(posedge clk) begin
+                    if (!fifo_flush_i && skid_capture_i) begin
+                        skid_inst_fault_info_q <= inst_fault_info_i;
+                    end
+                end
+                assign inst_fault_info_o = skid_valid_q ? skid_inst_fault_info_q : inst_fault_info_i;
+            end else begin : gen_depth1_no_mmu_fault
+                assign inst_fault_info_o = 3'b000;
+                logic unused_d1_fault;
+                assign unused_d1_fault = ^inst_fault_info_i;
             end
 
             // 增强 BPU 元数据按参数隔离
@@ -225,6 +244,20 @@ module inst_reserve_stack #(
                 assign inst_len_2_o          = 1'b0;
             end
 
+            if (ENABLE_MMU_SV39) begin : gen_depth2_mmu_fault
+                logic [2:0] meta_fault_info [0:1];
+                always_ff @(posedge clk) begin
+                    if (push_do) begin
+                        meta_fault_info[wr_ptr] <= inst_fault_info_i;
+                    end
+                end
+                assign inst_fault_info_o = fifo_empty ? inst_fault_info_i : meta_fault_info[rd_ptr];
+            end else begin : gen_depth2_no_mmu_fault
+                assign inst_fault_info_o = 3'b000;
+                logic unused_d2_fault;
+                assign unused_d2_fault = ^inst_fault_info_i;
+            end
+
             always_ff @(posedge clk) begin
                 if (push_do) begin
                     fifo_mem[wr_ptr] <= input_data;
@@ -272,13 +305,15 @@ module inst_reserve_stack #(
             localparam int SIDEBAND_BASE_WIDTH        = PC_STORE_WIDTH + 2 + PRED_STORE_WIDTH;
             localparam int SIDEBAND_LEN_WIDTH         = ENABLE_C ? 1 : 0;
             localparam int SIDEBAND_ENH_WIDTH         = ENABLE_BPU_ENHANCED ? 1 : 0;
-            localparam int SIDEBAND_WIDTH             = SIDEBAND_BASE_WIDTH + SIDEBAND_LEN_WIDTH + SIDEBAND_ENH_WIDTH;
+            localparam int SIDEBAND_FAULT_WIDTH       = ENABLE_MMU_SV39 ? 3 : 0;
+            localparam int SIDEBAND_WIDTH             = SIDEBAND_BASE_WIDTH + SIDEBAND_LEN_WIDTH + SIDEBAND_ENH_WIDTH + SIDEBAND_FAULT_WIDTH;
             localparam int SIDEBAND_PRED_TARGET_LSB   = 0;
             localparam int SIDEBAND_IS_PRED_JALR_BIT  = PRED_STORE_WIDTH;
             localparam int SIDEBAND_IS_PRED_BRANCH_BIT = SIDEBAND_IS_PRED_JALR_BIT + 1;
             localparam int SIDEBAND_INST_ADDR_LSB     = SIDEBAND_IS_PRED_BRANCH_BIT + 1;
             localparam int SIDEBAND_INST_LEN_2_BIT    = SIDEBAND_BASE_WIDTH;
             localparam int SIDEBAND_ENH_LSB           = SIDEBAND_BASE_WIDTH + SIDEBAND_LEN_WIDTH;
+            localparam int SIDEBAND_FAULT_LSB         = SIDEBAND_ENH_LSB + SIDEBAND_ENH_WIDTH;
 
             logic [1:0] fifo_count;
             logic [1:0] wr_ptr;
@@ -341,6 +376,16 @@ module inst_reserve_stack #(
                     fifo_sideband_data[SIDEBAND_ENH_LSB];
             end else begin : gen_depth3_no_enhanced_meta
                 assign pred_taken_o = 1'b0;
+            end
+
+            if (ENABLE_MMU_SV39) begin : gen_depth3_mmu_fault
+                assign input_sideband[SIDEBAND_FAULT_LSB +: 3] = inst_fault_info_i;
+                assign inst_fault_info_o = fifo_empty ? inst_fault_info_i :
+                    fifo_sideband_data[SIDEBAND_FAULT_LSB +: 3];
+            end else begin : gen_depth3_no_mmu_fault
+                assign inst_fault_info_o = 3'b000;
+                logic unused_d3_fault;
+                assign unused_d3_fault = ^inst_fault_info_i;
             end
 
             assign inst_valid_o = fifo_empty ? inst_valid_i : 1'b1;
@@ -492,6 +537,20 @@ module inst_reserve_stack #(
             end else begin : gen_no_c_len
                 assign input_data.inst_len_2 = 1'b0;
                 assign inst_len_2_o          = 1'b0;
+            end
+
+            if (ENABLE_MMU_SV39) begin : gen_generic_mmu_fault
+                logic [2:0] meta_fault_info [0:FIFO_DEPTH-1];
+                always_ff @(posedge clk) begin
+                    if (fifo_op[1]) begin
+                        meta_fault_info[wr_ptr] <= inst_fault_info_i;
+                    end
+                end
+                assign inst_fault_info_o = fifo_empty ? inst_fault_info_i : meta_fault_info[rd_ptr];
+            end else begin : gen_generic_no_mmu_fault
+                assign inst_fault_info_o = 3'b000;
+                logic unused_gen_fault;
+                assign unused_gen_fault = ^inst_fault_info_i;
             end
 
             for (genvar fifo_mem_i = 0; fifo_mem_i < FIFO_DEPTH; fifo_mem_i = fifo_mem_i + 1) begin : gen_fifo_mem_regs

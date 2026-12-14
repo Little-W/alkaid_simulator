@@ -65,6 +65,11 @@ module exu_lsu #(
     input wire clk,   // 时钟输入
     input wire rst_n,
 
+    // 来自 CSR 的特权级与 MPRV/MPP 字段（供 MMU 访存权限广播使用）
+    input wire [1:0] cur_priv_i,
+    input wire       mstatus_mprv_i,
+    input wire [1:0] mstatus_mpp_i,
+
     input wire                     req_mem_i,
     input wire                     mem_op_lb_i,
     input wire                     mem_op_lh_i,
@@ -102,6 +107,8 @@ module exu_lsu #(
 
     // 指示当前是否有未完成的传输事务
     output wire mem_busy_o,
+    // 纯寄存的在途写/拆分/原子忙标志（不含当前拍组合输入），供 FENCE/SFENCE.VMA 排空并避免组合环
+    output wire mem_inflight_busy_o,
 
     input wire lsu_hot_cache_hit_i,
     input wire lsu_hot_cache_way_i,
@@ -601,6 +608,7 @@ module exu_lsu #(
     logic atomic_busy;
     logic amo_idle_ff;
     logic amo_idle_next;
+    logic atomic_inflight_busy;
 
     // FIFO状态计算 - 使用计数器
     logic read_fifo_empty_from_count;
@@ -1101,10 +1109,15 @@ module exu_lsu #(
     assign read_after_write_clear = !read_after_write_word_conflict;
     // 访存阻塞与忙状态输出
     assign mem_stall_o = (normal_req_mem && !int_assert_i && input_fifo_full) || atomic_stall;
-    assign mem_busy_o  = write_req_valid || !write_fifo_empty ||
-                         write_resp_pending || atomic_busy ||
-                         split_req || split_pending_busy ||
-                         split_load_valid_q;
+    // 覆盖 input_fifo1 中排队在 load 之后的待发写请求，确保 FENCE/SFENCE.VMA 等待全部写事务排空
+    assign mem_busy_o = write_req_valid || (input_fifo_full && input_fifo1_is_store) ||
+                        !write_fifo_empty || write_resp_pending || atomic_busy ||
+                        split_req || split_pending_busy || split_load_valid_q;
+    // 仅由寄存器状态生成的在途写/拆分/原子忙标志，彻底隔离当前拍 req_mem_i 与 MMU 之间的组合环路
+    assign mem_inflight_busy_o = (!input_fifo_empty && input_fifo0_is_store) ||
+                                 (input_fifo_full && input_fifo1_is_store) ||
+                                 !write_fifo_empty || write_resp_pending ||
+                                 atomic_inflight_busy || split_pending_busy || split_load_valid_q;
 
     // ========================================================================
     // 6. DTCM 地址预译码、直通提前完成预告与读/写 FIFO 握手控制
@@ -2236,12 +2249,13 @@ module exu_lsu #(
     // ========================================================================
     generate
         if (ENABLE_A) begin : gen_atomic_path
-            localparam logic [2:0] AMO_IDLE = 3'd0; // 空闲态，等待普通访存通路排空后接管总线
-            localparam logic [2:0] AMO_AR   = 3'd1; // 发起独占读地址阶段
-            localparam logic [2:0] AMO_R    = 3'd2; // 等待独占读数据返回并完成 AMO 新值计算
-            localparam logic [2:0] AMO_AW   = 3'd3; // 发起独占写地址与写数据阶段
-            localparam logic [2:0] AMO_B    = 3'd4; // 等待独占写响应阶段
-            localparam logic [2:0] AMO_DONE = 3'd5; // 写回旧值/SC 状态码并释放总线
+            localparam logic [2:0] AMO_IDLE = 3'd0;
+            localparam logic [2:0] AMO_AR = 3'd1;
+            localparam logic [2:0] AMO_R = 3'd2;
+            localparam logic [2:0] AMO_AW = 3'd3;
+            localparam logic [2:0] AMO_B = 3'd4;
+            localparam logic [2:0] AMO_DONE = 3'd5;
+            localparam logic [2:0] AMO_SC_CHK = 3'd6;
 
             logic [2:0] amo_state;
             logic       amo_idle_q;
@@ -2269,8 +2283,9 @@ module exu_lsu #(
             logic amo_idle_accept;
             assign amo_idle_accept =
                 atomic_req && !int_assert_i && normal_path_idle && amo_idle_q;
+            // SC 地址匹配延后到 AMO_SC_CHK 拍对已锁存的 amo_addr 执行，避免 DTLB 物理地址再串联 64 位比较器
             logic amo_sc_success;
-            assign amo_sc_success = reservation_valid && (reservation_addr == mem_addr_i);
+            assign amo_sc_success = reservation_valid && (reservation_addr == amo_addr);
             logic amo_req_sc;
             assign amo_req_sc = (mem_amo_op_i == `AMO_OP_SC);
             logic amo_has_read_phase;
@@ -2304,9 +2319,10 @@ module exu_lsu #(
             logic amo_completion_ticket_valid;
             assign amo_completion_ticket_valid = amo_ticket_valid || amo_stage3_ticket_available;
 
-            assign amo_idle_ff = amo_idle_q;
-            assign amo_idle_next = (amo_idle_q && !amo_idle_accept) || (amo_state == AMO_DONE);
-            assign atomic_busy = !amo_idle_q || atomic_req;
+            assign amo_idle_ff          = amo_idle_q;
+            assign amo_idle_next        = (amo_idle_q && !amo_idle_accept) || (amo_state == AMO_DONE);
+            assign atomic_busy          = !amo_idle_q || atomic_req;
+            assign atomic_inflight_busy = !amo_idle_q;
             assign atomic_stall =
                 (atomic_req && !int_assert_i && amo_idle_q) ||
                 amo_bus_active_q;
@@ -2336,70 +2352,227 @@ module exu_lsu #(
             logic [31:0] amo_rs2_w;
             assign amo_rs2_w = amo_rs2_data[31:0];
 
-            function automatic logic [31:0] amo_calc32(
-                input logic [`AMO_OP_WIDTH-1:0] op_i,
-                input logic [31:0]              old_i,
-                input logic [31:0]              rs2_i
-            );
-                logic old_lt_u;
-                logic old_lt_s;
-                old_lt_u = (old_i < rs2_i);
-                old_lt_s = (old_i[31] ^ rs2_i[31]) ? old_i[31] : old_lt_u;
-                unique case (op_i)
-                    `AMO_OP_SWAP: return rs2_i;
-                    `AMO_OP_ADD:  return old_i + rs2_i;
-                    `AMO_OP_XOR:  return old_i ^ rs2_i;
-                    `AMO_OP_AND:  return old_i & rs2_i;
-                    `AMO_OP_OR:   return old_i | rs2_i;
-                    `AMO_OP_MIN:  return old_lt_s ? old_i : rs2_i;
-                    `AMO_OP_MAX:  return old_lt_s ? rs2_i : old_i;
-                    `AMO_OP_MINU: return old_lt_u ? old_i : rs2_i;
-                    `AMO_OP_MAXU: return old_lt_u ? rs2_i : old_i;
-                    default:      return rs2_i;
-                endcase
+            // 32 位原子操作浅层运算：4-bit 分块 Kogge-Stone 加法器 + 二叉树无符号比较器，
+            // 消除 32 位行波进位链，将 AMOADD.W / AMOMIN.W / AMOMAX.W 组合深度压低
+            function automatic [31:0] amo_csa32_add(input [31:0] a, input [31:0] b);
+                logic [3:0]  sum0 [0:7];
+                logic [3:0]  sum1 [0:7];
+                logic [7:0]  g0, p0, g1, p1, g2, p2, g3;
+                logic [4:0]  r0, r1;
+                logic [31:0] res;
+                begin
+                    for (int blk = 0; blk < 8; blk = blk + 1) begin
+                        r0        = {1'b0, a[blk*4 +: 4]} + {1'b0, b[blk*4 +: 4]};
+                        r1        = {1'b0, a[blk*4 +: 4]} + {1'b0, b[blk*4 +: 4]} + 5'd1;
+                        sum0[blk] = r0[3:0];
+                        sum1[blk] = r1[3:0];
+                        g0[blk]   = r0[4];
+                        p0[blk]   = r1[4];
+                    end
+                    g1[0] = g0[0]; p1[0] = p0[0];
+                    for (int blk = 1; blk < 8; blk = blk + 1) begin
+                        g1[blk] = g0[blk] | (p0[blk] & g0[blk-1]);
+                        p1[blk] = p0[blk] & p0[blk-1];
+                    end
+                    for (int blk = 0; blk < 2; blk = blk + 1) begin
+                        g2[blk] = g1[blk]; p2[blk] = p1[blk];
+                    end
+                    for (int blk = 2; blk < 8; blk = blk + 1) begin
+                        g2[blk] = g1[blk] | (p1[blk] & g1[blk-2]);
+                        p2[blk] = p1[blk] & p1[blk-2];
+                    end
+                    for (int blk = 0; blk < 4; blk = blk + 1) begin
+                        g3[blk] = g2[blk];
+                    end
+                    for (int blk = 4; blk < 8; blk = blk + 1) begin
+                        g3[blk] = g2[blk] | (p2[blk] & g2[blk-4]);
+                    end
+                    res[3:0] = sum0[0];
+                    for (int blk = 1; blk < 8; blk = blk + 1) begin
+                        res[blk*4 +: 4] = g3[blk-1] ? sum1[blk] : sum0[blk];
+                    end
+                    amo_csa32_add = res;
+                end
             endfunction
 
-            function automatic logic [`REG_DATA_WIDTH-1:0] amo_calc_xlen(
-                input logic [`AMO_OP_WIDTH-1:0]   op_i,
-                input logic [`REG_DATA_WIDTH-1:0] old_i,
-                input logic [`REG_DATA_WIDTH-1:0] rs2_i
-            );
+            function automatic logic amo_lt32_u(input [31:0] a, input [31:0] b);
+                logic [7:0] lt0, eq0;
+                logic [3:0] lt1, eq1;
+                logic [1:0] lt2, eq2;
+                begin
+                    for (int blk = 0; blk < 8; blk = blk + 1) begin
+                        lt0[blk] = (a[blk*4 +: 4] <  b[blk*4 +: 4]);
+                        eq0[blk] = (a[blk*4 +: 4] == b[blk*4 +: 4]);
+                    end
+                    for (int i = 0; i < 4; i = i + 1) begin
+                        lt1[i] = lt0[2*i+1] | (eq0[2*i+1] & lt0[2*i]);
+                        eq1[i] = eq0[2*i+1] & eq0[2*i];
+                    end
+                    for (int i = 0; i < 2; i = i + 1) begin
+                        lt2[i] = lt1[2*i+1] | (eq1[2*i+1] & lt1[2*i]);
+                        eq2[i] = eq1[2*i+1] & eq1[2*i];
+                    end
+                    amo_lt32_u = lt2[1] | (eq2[1] & lt2[0]);
+                end
+            endfunction
+
+            function automatic [31:0] amo_calc32;
+                input [`AMO_OP_WIDTH-1:0] op_i;
+                input [31:0] old_i;
+                input [31:0] rs2_i;
                 logic old_lt_u;
                 logic old_lt_s;
-                old_lt_u = (old_i < rs2_i);
-                old_lt_s = (old_i[`REG_DATA_WIDTH-1] ^ rs2_i[`REG_DATA_WIDTH-1]) ?
-                           old_i[`REG_DATA_WIDTH-1] : old_lt_u;
-                unique case (op_i)
-                    `AMO_OP_SWAP: return rs2_i;
-                    `AMO_OP_ADD:  return old_i + rs2_i;
-                    `AMO_OP_XOR:  return old_i ^ rs2_i;
-                    `AMO_OP_AND:  return old_i & rs2_i;
-                    `AMO_OP_OR:   return old_i | rs2_i;
-                    `AMO_OP_MIN:  return old_lt_s ? old_i : rs2_i;
-                    `AMO_OP_MAX:  return old_lt_s ? rs2_i : old_i;
-                    `AMO_OP_MINU: return old_lt_u ? old_i : rs2_i;
-                    `AMO_OP_MAXU: return old_lt_u ? rs2_i : old_i;
-                    default:      return rs2_i;
-                endcase
+                logic [31:0] add_res;
+                begin
+                    old_lt_u = amo_lt32_u(old_i, rs2_i);
+                    add_res  = amo_csa32_add(old_i, rs2_i);
+                    old_lt_s = (old_i[31] ^ rs2_i[31]) ? old_i[31] : old_lt_u;
+                    unique case (op_i)
+                        `AMO_OP_SWAP: amo_calc32 = rs2_i;
+                        `AMO_OP_ADD:  amo_calc32 = add_res;
+                        `AMO_OP_XOR:  amo_calc32 = old_i ^ rs2_i;
+                        `AMO_OP_AND:  amo_calc32 = old_i & rs2_i;
+                        `AMO_OP_OR:   amo_calc32 = old_i | rs2_i;
+                        `AMO_OP_MIN:  amo_calc32 = old_lt_s ? old_i : rs2_i;
+                        `AMO_OP_MAX:  amo_calc32 = old_lt_s ? rs2_i : old_i;
+                        `AMO_OP_MINU: amo_calc32 = old_lt_u ? old_i : rs2_i;
+                        `AMO_OP_MAXU: amo_calc32 = old_lt_u ? rs2_i : old_i;
+                        default:      amo_calc32 = rs2_i;
+                    endcase
+                end
+            endfunction
+
+            // RV64 原子操作浅层 64 位运算：4-bit 分块 Kogge-Stone 加法器 + 二叉树无符号比较器，
+            // 将 AMOADD.D / AMOMIN.D / AMOMAX.D 组合深度压至 10 级 6-LUT 以内
+            function automatic [63:0] amo_csa64_add(input [63:0] a, input [63:0] b);
+                logic [3:0]  sum0 [0:15];
+                logic [3:0]  sum1 [0:15];
+                logic [15:0] g0, p0, g1, p1, g2, p2, g3, p3, g4;
+                logic [4:0]  r0, r1;
+                logic [63:0] res;
+                begin
+                    for (int blk = 0; blk < 16; blk = blk + 1) begin
+                        r0        = {1'b0, a[blk*4 +: 4]} + {1'b0, b[blk*4 +: 4]};
+                        r1        = {1'b0, a[blk*4 +: 4]} + {1'b0, b[blk*4 +: 4]} + 5'd1;
+                        sum0[blk] = r0[3:0];
+                        sum1[blk] = r1[3:0];
+                        g0[blk]   = r0[4];
+                        p0[blk]   = r1[4];
+                    end
+                    g1[0] = g0[0]; p1[0] = p0[0];
+                    for (int blk = 1; blk < 16; blk = blk + 1) begin
+                        g1[blk] = g0[blk] | (p0[blk] & g0[blk-1]);
+                        p1[blk] = p0[blk] & p0[blk-1];
+                    end
+                    for (int blk = 0; blk < 2; blk = blk + 1) begin
+                        g2[blk] = g1[blk]; p2[blk] = p1[blk];
+                    end
+                    for (int blk = 2; blk < 16; blk = blk + 1) begin
+                        g2[blk] = g1[blk] | (p1[blk] & g1[blk-2]);
+                        p2[blk] = p1[blk] & p1[blk-2];
+                    end
+                    for (int blk = 0; blk < 4; blk = blk + 1) begin
+                        g3[blk] = g2[blk]; p3[blk] = p2[blk];
+                    end
+                    for (int blk = 4; blk < 16; blk = blk + 1) begin
+                        g3[blk] = g2[blk] | (p2[blk] & g2[blk-4]);
+                        p3[blk] = p2[blk] & p2[blk-4];
+                    end
+                    for (int blk = 0; blk < 8; blk = blk + 1) begin
+                        g4[blk] = g3[blk];
+                    end
+                    for (int blk = 8; blk < 16; blk = blk + 1) begin
+                        g4[blk] = g3[blk] | (p3[blk] & g3[blk-8]);
+                    end
+                    res[3:0] = sum0[0];
+                    for (int blk = 1; blk < 16; blk = blk + 1) begin
+                        res[blk*4 +: 4] = g4[blk-1] ? sum1[blk] : sum0[blk];
+                    end
+                    amo_csa64_add = res;
+                end
+            endfunction
+
+            function automatic logic amo_lt64_u(input [63:0] a, input [63:0] b);
+                logic [15:0] lt0, eq0;
+                logic [7:0]  lt1, eq1;
+                logic [3:0]  lt2, eq2;
+                logic [1:0]  lt3, eq3;
+                begin
+                    for (int blk = 0; blk < 16; blk = blk + 1) begin
+                        lt0[blk] = (a[blk*4 +: 4] <  b[blk*4 +: 4]);
+                        eq0[blk] = (a[blk*4 +: 4] == b[blk*4 +: 4]);
+                    end
+                    for (int i = 0; i < 8; i = i + 1) begin
+                        lt1[i] = lt0[2*i+1] | (eq0[2*i+1] & lt0[2*i]);
+                        eq1[i] = eq0[2*i+1] & eq0[2*i];
+                    end
+                    for (int i = 0; i < 4; i = i + 1) begin
+                        lt2[i] = lt1[2*i+1] | (eq1[2*i+1] & lt1[2*i]);
+                        eq2[i] = eq1[2*i+1] & eq1[2*i];
+                    end
+                    for (int i = 0; i < 2; i = i + 1) begin
+                        lt3[i] = lt2[2*i+1] | (eq2[2*i+1] & lt2[2*i]);
+                        eq3[i] = eq2[2*i+1] & eq2[2*i];
+                    end
+                    amo_lt64_u = lt3[1] | (eq3[1] & lt3[0]);
+                end
+            endfunction
+
+            function automatic [`REG_DATA_WIDTH-1:0] amo_calc_xlen;
+                input [`AMO_OP_WIDTH-1:0] op_i;
+                input [`REG_DATA_WIDTH-1:0] old_i;
+                input [`REG_DATA_WIDTH-1:0] rs2_i;
+                logic old_lt_u;
+                logic old_lt_s;
+                logic [`REG_DATA_WIDTH-1:0] add_res;
+                begin
+                    if (`REG_DATA_WIDTH == 64) begin
+                        old_lt_u = amo_lt64_u(old_i[63:0], rs2_i[63:0]);
+                        add_res  = amo_csa64_add(old_i[63:0], rs2_i[63:0]);
+                    end else begin
+                        old_lt_u = old_i < rs2_i;
+                        add_res  = old_i + rs2_i;
+                    end
+                    old_lt_s = (old_i[`REG_DATA_WIDTH-1] ^ rs2_i[`REG_DATA_WIDTH-1]) ?
+                               old_i[`REG_DATA_WIDTH-1] : old_lt_u;
+                    unique case (op_i)
+                        `AMO_OP_SWAP: amo_calc_xlen = rs2_i;
+                        `AMO_OP_ADD:  amo_calc_xlen = add_res;
+                        `AMO_OP_XOR:  amo_calc_xlen = old_i ^ rs2_i;
+                        `AMO_OP_AND:  amo_calc_xlen = old_i & rs2_i;
+                        `AMO_OP_OR:   amo_calc_xlen = old_i | rs2_i;
+                        `AMO_OP_MIN:  amo_calc_xlen = old_lt_s ? old_i : rs2_i;
+                        `AMO_OP_MAX:  amo_calc_xlen = old_lt_s ? rs2_i : old_i;
+                        `AMO_OP_MINU: amo_calc_xlen = old_lt_u ? old_i : rs2_i;
+                        `AMO_OP_MAXU: amo_calc_xlen = old_lt_u ? rs2_i : old_i;
+                        default:      amo_calc_xlen = rs2_i;
+                    endcase
+                end
             endfunction
 
             logic [               31:0] amo_new_w;
-            assign amo_new_w = amo_calc32(amo_op, amo_old_w, amo_rs2_w);
-
             logic [`REG_DATA_WIDTH-1:0] amo_old_word_result;
             logic [`REG_DATA_WIDTH-1:0] amo_old_value;
             logic [`REG_DATA_WIDTH-1:0] amo_new_xlen;
             logic [`REG_DATA_WIDTH-1:0] amo_new_store_value;
             if (ENABLE_RV64) begin : gen_rv64_amo_values
                 logic [63:0] amo_old_d;
-                assign amo_old_d = M_AXI_RDATA[63:0];
+                logic [31:0] amo_new_w_lo;
+                logic [31:0] amo_new_w_hi;
+                assign amo_old_d           = M_AXI_RDATA[63:0];
                 assign amo_old_word_result = {{32{amo_old_w[31]}}, amo_old_w};
                 assign amo_old_value       = amo_d ? amo_old_d : amo_old_word_result;
+                // 低/高 32 位半字并行执行 AMO 运算，将 amo_addr[2] 后移至最终结果选择，
+                // 避免 amo_addr[2] 串联进入 32 位前缀加法与比较器
+                assign amo_new_w_lo        = amo_calc32(amo_op, M_AXI_RDATA[31:0],  amo_rs2_w);
+                assign amo_new_w_hi        = amo_calc32(amo_op, M_AXI_RDATA[63:32], amo_rs2_w);
+                assign amo_new_w           = amo_addr[2] ? amo_new_w_hi : amo_new_w_lo;
                 assign amo_new_xlen        = amo_calc_xlen(amo_op, amo_old_d, amo_rs2_data);
                 assign amo_new_store_value = amo_d ? amo_new_xlen : {2{amo_new_w}};
             end else begin : gen_rv32_amo_values
                 assign amo_old_word_result = amo_old_w;
                 assign amo_old_value       = amo_old_word_result;
+                assign amo_new_w           = amo_calc32(amo_op, amo_old_w, amo_rs2_w);
                 assign amo_new_xlen        = amo_new_w;
                 assign amo_new_store_value = amo_new_w;
             end
@@ -2416,14 +2589,14 @@ module exu_lsu #(
                     amo_rd_addr      <= COMPACT_STAGE3_WADDR ? `ZeroReg : rd_addr_i;
                     amo_commit_id    <= commit_id_i;
                     amo_ticket_valid <= stage3_ticket_valid_i;
-                    if (amo_req_sc) begin
-                        amo_result_data <= {{(`REG_DATA_WIDTH - 1) {1'b0}}, !amo_sc_success};
-                    end
                 end else begin
                     if (!amo_ticket_valid && amo_stage3_ticket_available) begin
                         // 保存三级流水线延后给出的提交编号，供原子访存完成和写回检查使用。
                         amo_commit_id    <= commit_id_i;
                         amo_ticket_valid <= 1'b1;
+                    end
+                    if (amo_state == AMO_SC_CHK) begin
+                        amo_result_data <= {{(`REG_DATA_WIDTH - 1) {1'b0}}, !amo_sc_success};
                     end
                     if (amo_resp_fire) begin
                         amo_result_data <= amo_old_value;
@@ -2459,14 +2632,18 @@ module exu_lsu #(
                             if (amo_idle_accept) begin
                                 amo_idle_q <= 1'b0;
                                 if (amo_req_sc) begin
-                                    reservation_valid <= 1'b0;
-                                    amo_state         <= amo_sc_success ? AMO_AW : AMO_DONE;
-                                    amo_bus_active_q  <= amo_sc_success;
+                                    amo_state        <= AMO_SC_CHK;
+                                    amo_bus_active_q <= 1'b1;
                                 end else begin
                                     amo_state        <= amo_has_read_phase ? AMO_AR : AMO_DONE;
                                     amo_bus_active_q <= amo_has_read_phase;
                                 end
                             end
+                        end
+                        AMO_SC_CHK: begin
+                            reservation_valid <= 1'b0;
+                            amo_state         <= amo_sc_success ? AMO_AW : AMO_DONE;
+                            amo_bus_active_q  <= amo_sc_success;
                         end
                         AMO_AR: begin
                             if (amo_read_fire) begin
@@ -2587,9 +2764,10 @@ module exu_lsu #(
                                                                       wb_commit_id;
         end else begin : gen_no_atomic_path
             assign atomic_lock_active = 1'b0;
-            assign amo_idle_ff = 1'b1;
-            assign amo_idle_next = 1'b1;
-            assign atomic_busy = 1'b0;
+            assign amo_idle_ff          = 1'b1;
+            assign amo_idle_next        = 1'b1;
+            assign atomic_busy          = 1'b0;
+            assign atomic_inflight_busy = 1'b0;
             assign atomic_stall = 1'b0;
 
             assign axi_bready = 1'b1;
@@ -2633,6 +2811,11 @@ module exu_lsu #(
             assign commit_id_o = wb_commit_id;
         end
     endgenerate
+
+
+    // 显式吸收特权级与 MPRV/MPP 输入，供第二阶段 MMU 访存翻译接入
+    logic unused_lsu_priv_bits;
+    assign unused_lsu_priv_bits = (^cur_priv_i) ^ mstatus_mprv_i ^ (^mstatus_mpp_i);
 
 endmodule
 

@@ -71,7 +71,10 @@ module core_top #(
     parameter int BPU_TAGE_HIST1         = 8,
     parameter int BPU_TAGE_HIST2         = 12,
     parameter int BPU_TAGE_HIST3         = 16,
-    parameter bit ENABLE_JTAG_DM         = `ENABLE_JTAG_DM
+    parameter bit ENABLE_JTAG_DM         = `ENABLE_JTAG_DM,
+    parameter bit ENABLE_SUPERVISOR      = `HAS_SUPERVISOR,
+    parameter bit ENABLE_MMU_SV39        = `HAS_MMU_SV39,
+    parameter int ENABLE_TLB_COALESCING  = `ENABLE_TLB_COALESCING
 ) (
 
     input  wire                             clk,
@@ -98,6 +101,8 @@ module core_top #(
     output wire                             clint_misaligned_store_o,
     output wire                             clint_misaligned_fetch_o,
     output wire                             clint_exu_stall_o,
+    // EXU/WBU 在途 CSR 写阻塞 CLINT 异步中断采样，消除 CSR 关中断生效前的 2 拍竞争
+    output wire                             clint_csr_irq_hold_o,
 
     input  wire                             clint_we_i,
     input  wire [`BUS_ADDR_WIDTH-1:0]       clint_waddr_i,
@@ -109,6 +114,49 @@ module core_top #(
     output wire [`REG_DATA_WIDTH-1:0]       clint_csr_mstatus_o,
     output wire [`REG_DATA_WIDTH-1:0]       clint_csr_mie_o,
     input  wire [                      7:0] irq_sources,      // 中断ID
+
+    // 监管态与 MMU 集成扩展接口（所有新增输入均带默认值，向后兼容 M-only SoC）
+    input  wire                             clint_priv_we_i,    // CLINT 特权级写使能
+    input  wire [1:0]                       clint_priv_next_i, // CLINT 下一特权级
+    input  wire [63:0]                      mtime_i,   // 来自 CLINT 的 64 位实时计数器
+    input  wire                             meip_i,    // 机器外部中断挂起
+    input  wire                             mtip_i,    // 机器定时器中断挂起
+    input  wire                             msip_i,    // 机器软件中断挂起
+    input  wire                             seip_i,    // 监管外部中断挂起
+    output wire                             clint_sys_op_sret_o,         // SRET 系统指令请求
+    output wire [`REG_DATA_WIDTH-1:0]       clint_csr_stvec_o,           // stvec 监管异常向量基址
+    output wire [`REG_DATA_WIDTH-1:0]       clint_csr_sepc_o,            // sepc 监管异常返回地址
+    output wire [`REG_DATA_WIDTH-1:0]       clint_csr_medeleg_o,         // medeleg 异常委托寄存器
+    output wire [`REG_DATA_WIDTH-1:0]       clint_csr_mideleg_o,         // mideleg 中断委托寄存器
+    output wire [`REG_DATA_WIDTH-1:0]       clint_csr_mip_o,             // mip 中断挂起视图
+    output wire [1:0]                       cur_priv_o,                  // 当前特权级（2'b11=M, 2'b01=S, 2'b00=U）
+    output wire [`REG_DATA_WIDTH-1:0]       csr_satp_o,                  // satp 地址翻译寄存器
+    output wire                             csr_mstatus_mprv_o,          // mstatus.MPRV
+    output wire [1:0]                       csr_mstatus_mpp_o,           // mstatus.MPP
+    output wire                             csr_mstatus_sum_o,           // mstatus.SUM
+    output wire                             csr_mstatus_mxr_o,           // mstatus.MXR
+    output wire                             sfence_vma_valid_o,          // SFENCE.VMA 有效脉冲
+    output wire [`REG_DATA_WIDTH-1:0]       sfence_vma_vaddr_o,          // SFENCE.VMA 虚拟地址（rs1!=0 有效）
+    output wire                             sfence_vma_vaddr_valid_o,    // SFENCE.VMA vaddr 有效标志
+    output wire [15:0]                      sfence_vma_asid_o,           // SFENCE.VMA ASID（rs2!=0 有效）
+    output wire                             sfence_vma_asid_valid_o,     // SFENCE.VMA asid 有效标志
+    // Sv39 MMU 同步异常与故障地址输出（送往外部 CLINT）
+    output wire                             clint_inst_access_fault_o,   // 取指访问异常(cause=1)
+    output wire                             clint_load_access_fault_o,   // 加载访问异常(cause=5)
+    output wire                             clint_store_access_fault_o,  // 存储/AMO访问异常(cause=7)
+    output wire                             clint_inst_page_fault_o,     // 取指页异常(cause=12)
+    output wire                             clint_load_page_fault_o,     // 加载页异常(cause=13)
+    output wire                             clint_store_page_fault_o,    // 存储/AMO页异常(cause=15)
+    output wire [`REG_DATA_WIDTH-1:0]       clint_fault_addr_o,          // 异常故障地址(mtval/stval)
+    // Sv39 MMU TLB/PTW 性能计数脉冲输出（ENABLE_MMU_SV39=0 时恒为 0）
+    output wire                             perf_itlb_hit_o,
+    output wire                             perf_itlb_miss_o,
+    output wire                             perf_dtlb_hit_o,
+    output wire                             perf_dtlb_miss_o,
+    output wire                             perf_stlb_hit_o,
+    output wire                             perf_stlb_miss_o,
+    output wire                             perf_ptw_req_o,
+    output wire                             perf_coalesced_fills_o,
 
     // M0 AXI4-Full interface - IFU instruction fetch
     output wire [`BUS_ID_WIDTH-1:0]         M0_AXI_ARID,
@@ -224,6 +272,8 @@ module core_top #(
     // 普通 P3/P4 配置及 P5 基础预测器维持原有结构
     localparam bit P5_ENHANCED_BPU_MODE =
         (PIPELINE_STAGES == 5) && ENABLE_BPU_ENHANCED;
+    // 仅在 RV64 且启用 Sv39 时例化 MMU 与 M1 读仲裁器，保证 RV32 与基线 100% 兼容
+    localparam bit MMU_EN = ENABLE_MMU_SV39 && ENABLE_RV64 && (`IS_RV64 == 1);
 
     // -------------------------------------------------------------------------
     // 内部信号声明：流水线各级互联与路由信号
@@ -235,6 +285,7 @@ module core_top #(
     logic [`INST_DATA_WIDTH-1:0] if_inst_o;
     logic [`INST_ADDR_WIDTH-1:0] if_inst_addr_o;
     logic if_inst_len_2_o;
+    logic [2:0] if_inst_fault_info_o;
     logic [`INST_DATA_WIDTH-1:0] if_int_flag_o;
     logic if_is_pred_branch_o;  // IFU 输出的预测条件分支标志
     logic if_is_pred_jalr_o;
@@ -244,6 +295,7 @@ module core_top #(
     // id模块输出信号
     logic [`INST_ADDR_WIDTH-1:0] idu_inst_addr_o;
     logic idu_inst_len_2_o;
+    logic [2:0] idu_inst_fault_info_o;
     logic idu_reg_we_o;
     logic [`REG_ADDR_WIDTH-1:0] idu_reg_waddr_o;
     logic [`REG_ADDR_WIDTH-1:0] idu_reg1_raddr_o;
@@ -296,6 +348,20 @@ module core_top #(
     logic exu_ecall_o;
     logic exu_ebreak_o;
     logic exu_mret_o;
+    logic exu_sret_o;
+    logic exu_sfence_vma_o;
+    logic [`REG_DATA_WIDTH-1:0] exu_sfence_vaddr_o;
+    logic [15:0] exu_sfence_asid_o;
+    logic exu_priv_illegal_o;
+
+    // CSR 特权级与门控状态内部连线
+    logic [1:0] csr_cur_priv_o;
+    logic       csr_mstatus_tvm_o;
+    logic       csr_mstatus_tw_o;
+    logic       csr_mstatus_tsr_o;
+    logic [2:0] csr_mcounteren_o;
+    logic [2:0] csr_scounteren_o;
+    logic       csr_seip_sw_o;
 
     // CSR寄存器写数据信号
     logic [`REG_DATA_WIDTH-1:0] exu_csr_reg_wdata_o;
@@ -498,6 +564,48 @@ module core_top #(
     logic dispatch_csr_we_o;
     logic [`INST_ADDR_WIDTH-1:0] dispatch_inst_addr_o;
     logic dispatch_inst_len_2_o;
+    logic [2:0] dispatch_inst_fault_info_o;
+
+    // Sv39 MMU 内部互连信号（IFU/LSU 翻译端口 + PTW AXI4 读主端口）
+    logic                        mmu_sfence_busy;
+    logic                        ifu_mmu_req_valid;
+    logic [`INST_ADDR_WIDTH-1:0] ifu_mmu_req_va;
+    logic                        ifu_mmu_stall;
+    logic                        ifu_mmu_resp_valid;
+    logic [55:0]                 ifu_mmu_resp_pa;
+    logic                        ifu_mmu_resp_fault;
+    logic [3:0]                  ifu_mmu_resp_fault_cause;
+    logic                        lsu_mmu_req_valid;
+    logic [`BUS_ADDR_WIDTH-1:0]  lsu_mmu_req_va;
+    logic [1:0]                  lsu_mmu_req_acc_type;
+    logic                        lsu_mmu_stall;
+    logic                        lsu_mmu_resp_valid;
+    logic [55:0]                 lsu_mmu_resp_pa;
+    logic                        lsu_mmu_resp_fault;
+    logic [3:0]                  lsu_mmu_resp_fault_cause;
+    logic                        exu_lsu_load_page_fault_o;
+    logic                        exu_lsu_store_page_fault_o;
+    logic                        exu_lsu_load_access_fault_o;
+    logic                        exu_lsu_store_access_fault_o;
+    logic [`BUS_ADDR_WIDTH-1:0]  exu_lsu_fault_addr_o;
+    // EXU LSU 内部 AXI4 读通道（启用 MMU 时经 core_m1_axi_arb 与 PTW 仲裁汇聚到 M1_AXI）
+    logic [`BUS_ID_WIDTH-1:0]    lsu_axi_arid;
+    logic [`BUS_ADDR_WIDTH-1:0]  lsu_axi_araddr;
+    logic [7:0]                  lsu_axi_arlen;
+    logic [2:0]                  lsu_axi_arsize;
+    logic [1:0]                  lsu_axi_arburst;
+    logic                        lsu_axi_arlock;
+    logic [3:0]                  lsu_axi_arcache;
+    logic [2:0]                  lsu_axi_arprot;
+    logic [3:0]                  lsu_axi_arqos;
+    logic                        lsu_axi_arvalid;
+    logic                        lsu_axi_arready;
+    logic [`BUS_ID_WIDTH-1:0]    lsu_axi_rid;
+    logic [`BUS_DATA_WIDTH-1:0]  lsu_axi_rdata;
+    logic [1:0]                  lsu_axi_rresp;
+    logic                        lsu_axi_rlast;
+    logic                        lsu_axi_rvalid;
+    logic                        lsu_axi_rready;
     logic [`INST_DATA_WIDTH-1:0] dispatch_inst_o;  // 指令内容输出
     logic [`BUS_ADDR_WIDTH-1:0] dispatch_inst_csr_addr;
     logic [`CSR_READ_SEL_WIDTH-1:0] dispatch_csr_read_sel;
@@ -539,6 +647,9 @@ module core_top #(
     logic dispatch_sys_op_ebreak;
     logic dispatch_sys_op_fence;
     logic dispatch_sys_op_dret;
+    logic dispatch_sys_op_sret;
+    logic dispatch_sys_op_sfence_vma;
+    logic [15:0] dispatch_sfence_asid;
 
     logic [`REG_DATA_WIDTH-1:0] dispatch_rs1_rdata;
 
@@ -575,7 +686,12 @@ module core_top #(
     logic inst_exu_valid;
     assign inst_exu_valid = dispatch_inst_valid_o && !dispatch_sys_op_nop;
     logic inst_clint_valid;
-    assign inst_clint_valid = dispatch_inst_valid_o && !dis_is_pred_branch_o;
+    // 预测命中的分支/JALR 在预测正确时不会触发 exu_jump_flag_o，
+    // 需延后一拍响应异步中断，避免 CLINT 将 sepc/mepc 误锁存为顺序下一 PC
+    logic bjp_pred_int_mask;
+    assign bjp_pred_int_mask = dispatch_req_bjp &&
+                               (dis_is_pred_branch_o || dis_is_pred_jalr_o || dis_pred_taken_o);
+    assign inst_clint_valid = dispatch_inst_valid_o && !bjp_pred_int_mask;
     logic jump_addr_valid;
     assign jump_addr_valid = (dispatch_req_bjp && dispatch_bjp_op_jal) || exu_jump_flag_o;
     // 固定 32 位增强预测器用两个单比特信号表示条件分支的方向预测错误
@@ -608,7 +724,8 @@ module core_top #(
     assign ifu_bru_jump_addr =
         exu_bru_jump_addr_o;
     logic ifu_int_jump_flag;
-    assign ifu_int_jump_flag = clint_int_jump_i && !exu_stall_flag_o;
+    // CLINT 异常/中断/MRET/SRET 跳转脉冲仅持续 1 拍且此时特权级已切换，不得被 exu_stall_flag_o 门控丢弃
+    assign ifu_int_jump_flag = clint_int_jump_i;
 
     // -------------------------------------------------------------------------
     // 时序逻辑：CLINT 延迟冲刷与三级流水异常保持（打拍信号）
@@ -661,12 +778,13 @@ module core_top #(
     assign stage3_sync_trap_req =
         (PIPELINE_STAGES == 3) &&
         (dispatch_sys_op_ecall || dispatch_sys_op_ebreak ||
-         dispatch_sys_op_mret || dispatch_illegal_inst_o ||
+         dispatch_sys_op_mret || (ENABLE_SUPERVISOR && dispatch_sys_op_sret) ||
+         dispatch_illegal_inst_o || exu_priv_illegal_o ||
          exu_misaligned_load_o || exu_misaligned_store_o ||
          misaligned_fetch_o);
     logic stage3_sync_trap_mret;
     assign stage3_sync_trap_mret =
-        (PIPELINE_STAGES == 3) && dispatch_sys_op_mret;
+        (PIPELINE_STAGES == 3) && (dispatch_sys_op_mret || (ENABLE_SUPERVISOR && dispatch_sys_op_sret));
     logic stage3_trap_hold_q;
     logic stage3_trap_mret_q;
     logic stage3_trap_csr_done;
@@ -674,7 +792,8 @@ module core_top #(
         (PIPELINE_STAGES == 3) && stage3_trap_hold_q && clint_we_i &&
         (stage3_trap_mret_q ?
             (clint_waddr_i[11:0] == `CSR_MSTATUS) :
-            (clint_waddr_i[11:0] == `CSR_MCAUSE));
+            ((clint_waddr_i[11:0] == `CSR_MCAUSE) ||
+             (ENABLE_SUPERVISOR && (clint_waddr_i[11:0] == `CSR_SCAUSE))));
     logic stage3_trap_hold;
     assign stage3_trap_hold =
         (PIPELINE_STAGES == 3) &&
@@ -774,10 +893,10 @@ module core_top #(
     logic [31:0]                 dbg_progbuf2_pipe;
     logic [31:0]                 dbg_progbuf3_pipe;
 
-    assign exu_next_pc_calc = exu_bru_jump_flag_o ? exu_bru_jump_addr_o :
-                              (dispatch_inst_addr_o + (dispatch_inst_len_2_o ?
-                               {{(`INST_ADDR_WIDTH-2){1'b0}}, 2'd2} :
-                               {{(`INST_ADDR_WIDTH-3){1'b0}}, 3'd4}));
+    // 顺序下一条 PC（仅加 2/4，不依赖 BRU 跳转判定，供调试退休捕获打拍使用）
+    assign exu_next_pc_calc = dispatch_inst_addr_o + (dispatch_inst_len_2_o ?
+                              {{(`INST_ADDR_WIDTH-2){1'b0}}, 2'd2} :
+                              {{(`INST_ADDR_WIDTH-3){1'b0}}, 3'd4});
 
     assign dbg_csr_is_dbg_reg = (dbg_csr_addr_pipe == 12'h7B0) ||
                                 (dbg_csr_addr_pipe == 12'h7B1) ||
@@ -814,6 +933,12 @@ module core_top #(
             logic [31:0] dbg_gpr_rdata_q;
             logic [31:0] dbg_csr_rdata_q;
             logic [31:0] dbg_csr_rdata_mux;
+            // 调试退休 PC 1 拍捕获寄存器：将 BRU 跳转地址选择延后 1 拍（DBG_HALTING 固定排空 >=3 拍），消除 RV64 关键路径
+            logic                        dbg_retire_vld_q;
+            logic                        dbg_retire_step_q;
+            logic                        dbg_retire_jump_q;
+            logic [`INST_ADDR_WIDTH-1:0] dbg_retire_jump_addr_q;
+            logic [`INST_ADDR_WIDTH-1:0] dbg_retire_seq_pc_q;
 
             assign dbg_halt_req_pipe    = dbg_halt_req_q;
             assign dbg_resume_req_pipe  = dbg_resume_req_q;
@@ -840,10 +965,11 @@ module core_top #(
             assign dbg_resume_ack_o   = dbg_resume_ack_q;
             assign dbg_progbuf_done_o = dbg_progbuf_done_q;
             assign dbg_resume_jump    = (dbg_state_q == DBG_RESUME_SYNC);
+            // dbg_stall_if 仅由寄存状态 dbg_state_q 译码，避免将 dispatch/exu 组合路径串入 IFU 停顿；
+            // 命中 ebreak/step 当拍已由 dbg_flush_pipe 立即冲刷，下一拍进入 DBG_HALTING 持续停顿取指
             assign dbg_stall_if       = (dbg_state_q == DBG_HALTING) ||
                                         (dbg_state_q == DBG_HALTED)  ||
-                                        (dbg_state_q == DBG_PROGBUF) ||
-                                        dbg_ebreak_hit || dbg_step_hit;
+                                        (dbg_state_q == DBG_PROGBUF);
             assign dbg_flush_pipe     = (dbg_state_q == DBG_HALTING) ||
                                         (dbg_state_q == DBG_HALTED)  ||
                                         (dbg_state_q == DBG_RESUME_SYNC) ||
@@ -886,8 +1012,13 @@ module core_top #(
                     dcsr_q               <= {4'd4, 12'd0, 1'b1, 6'd0, 3'd0, 3'd0, 1'b0, 2'd3};
                     dpc_q                <= reset_pc;
                     dscratch0_q          <= 32'd0;
-                    dscratch1_q          <= 32'd0;
-                    last_valid_next_pc_q <= reset_pc;
+                    dscratch1_q            <= 32'd0;
+                    last_valid_next_pc_q   <= reset_pc;
+                    dbg_retire_vld_q       <= 1'b0;
+                    dbg_retire_step_q      <= 1'b0;
+                    dbg_retire_jump_q      <= 1'b0;
+                    dbg_retire_jump_addr_q <= reset_pc;
+                    dbg_retire_seq_pc_q    <= reset_pc;
                 end else begin
                     dbg_resume_ack_q   <= 1'b0;
                     dbg_progbuf_done_q <= 1'b0;
@@ -912,13 +1043,28 @@ module core_top #(
                     dbg_gpr_rdata_q    <= regs_rdata2_o[31:0];
                     dbg_csr_rdata_q    <= dbg_csr_rdata_mux;
 
-                    // 跟踪最近一次已退休指令的下一条 PC，用于异步 haltreq 精准捕获 dpc
+                    // 第 1 拍：直接寄存 BRU 跳转结果与顺序下一条 PC，避免在 BRU 组合路径后叠加调试 mux
+                    dbg_retire_vld_q       <= ((dbg_state_q == DBG_RUN) || (dbg_state_q == DBG_HALTING)) &&
+                                              inst_exu_valid && !dbg_ebreak_hit && !clint_int_jump_i;
+                    dbg_retire_step_q      <= dbg_step_hit && !clint_int_jump_i;
+                    dbg_retire_jump_q      <= exu_bru_jump_flag_o;
+                    dbg_retire_jump_addr_q <= exu_bru_jump_addr_o;
+                    dbg_retire_seq_pc_q    <= exu_next_pc_calc;
+
+                    // 第 2 拍：更新最近已退休指令的下一条 PC，并在单步命中后 1 拍回填 dpc_q
                     if ((dbg_state_q == DBG_RUN) || (dbg_state_q == DBG_HALTING)) begin
                         if (clint_int_jump_i) begin
                             last_valid_next_pc_q <= clint_int_addr_i;
-                        end else if (inst_exu_valid && !dbg_ebreak_hit) begin
-                            last_valid_next_pc_q <= exu_next_pc_calc;
+                        end else if (dbg_retire_vld_q) begin
+                            last_valid_next_pc_q <= dbg_retire_jump_q ?
+                                                    dbg_retire_jump_addr_q :
+                                                    dbg_retire_seq_pc_q;
                         end
+                    end
+                    if (dbg_retire_step_q) begin
+                        dpc_q <= dbg_retire_jump_q ?
+                                 dbg_retire_jump_addr_q :
+                                 dbg_retire_seq_pc_q;
                     end
 
                     case (dbg_state_q)
@@ -931,7 +1077,7 @@ module core_top #(
                                 halt_drain_cnt_q <= 3'd0;
                                 dbg_state_q      <= DBG_HALTING;
                             end else if (dbg_step_hit) begin
-                                dpc_q            <= exu_next_pc_calc;
+                                dpc_q            <= clint_int_jump_i ? clint_int_addr_i : exu_next_pc_calc;
                                 dcsr_q[8:6]      <= 3'd4; // cause = step
                                 dpc_captured_q   <= 1'b1;
                                 dbg_step_armed_q <= 1'b0;
@@ -1157,13 +1303,25 @@ module core_top #(
         .BPU_TAGE_HIST0           (BPU_TAGE_HIST0),
         .BPU_TAGE_HIST1           (BPU_TAGE_HIST1),
         .BPU_TAGE_HIST2           (BPU_TAGE_HIST2),
-        .BPU_TAGE_HIST3           (BPU_TAGE_HIST3)
+        .BPU_TAGE_HIST3           (BPU_TAGE_HIST3),
+        .ENABLE_MMU_SV39          (MMU_EN)
     ) u_ifu (
         .clk              (clk),
         .rst_n            (rst_n),
-        .reset_pc_i       (reset_pc),
-        .jump_flag_i      (ctrl_jump_flag_o | dbg_resume_jump),
-        .jump_addr_i      (dbg_resume_jump ? dpc_q : ctrl_jump_addr_o),
+        .reset_pc_i                 (reset_pc),
+        .cur_priv_i                 (csr_cur_priv_o),
+        .ifu_mmu_req_valid_o        (ifu_mmu_req_valid),
+        .ifu_mmu_req_va_o           (ifu_mmu_req_va),
+        // 在 WBU CSR 写回、CLINT 特权级更新或 P3 陷入/MRET/SRET 保持窗口期间暂停 IFU->MMU 取指，
+        // 防止特权级切换后的首条取指使用尚未更新的旧 cur_priv
+        .mmu_sfence_busy_i          (mmu_sfence_busy || (MMU_EN && (wbu_csr_we_o || clint_priv_we_i || ((PIPELINE_STAGES == 3) && stage3_trap_hold)))),
+        .ifu_mmu_stall_i            (ifu_mmu_stall),
+        .ifu_mmu_resp_valid_i       (ifu_mmu_resp_valid),
+        .ifu_mmu_resp_pa_i          (ifu_mmu_resp_pa),
+        .ifu_mmu_resp_fault_i       (ifu_mmu_resp_fault),
+        .ifu_mmu_resp_fault_cause_i (ifu_mmu_resp_fault_cause),
+        .jump_flag_i                (ctrl_jump_flag_o | dbg_resume_jump),
+        .jump_addr_i                (dbg_resume_jump ? dpc_q : ctrl_jump_addr_o),
         .resolved_jump_flag_i(ifu_bru_jump_flag),
         .bru_pc_redirect_i(ifu_bru_pc_redirect),
         .resolved_jump_addr_i(ifu_bru_jump_addr),
@@ -1192,6 +1350,7 @@ module core_top #(
         .inst_o           (if_inst_o),
         .inst_addr_o      (if_inst_addr_o),
         .inst_len_2_o     (if_inst_len_2_o),
+        .inst_fault_info_o(if_inst_fault_info_o),
         .read_resp_error_o(ifu_read_resp_error_o),
         .is_pred_branch_o (if_is_pred_branch_o),    // 连接预测分支信号输出
         .is_pred_jalr_o   (if_is_pred_jalr_o),
@@ -1266,26 +1425,51 @@ module core_top #(
 
     // 实例化 CSR，CSR 读地址复用 dispatch_pipe 保存的 CSR 执行地址
     csr #(
-        .ENABLE_RV64(ENABLE_RV64)
+        .ENABLE_RV64      (ENABLE_RV64),
+        .ENABLE_SUPERVISOR(ENABLE_SUPERVISOR)
     ) u_csr (
-        .clk              (clk),
-        .rst_n            (rst_n),
-        .we_i             (dbg_parked ? (dbg_csr_we_pipe && !dbg_csr_is_dbg_reg) : wbu_csr_we_o),
-        .raddr_i          (dbg_parked ? {{(`BUS_ADDR_WIDTH-12){1'b0}}, dbg_csr_addr_pipe} : dispatch_inst_csr_addr),
-        .rsel_i           (dispatch_csr_read_sel),
-        .waddr_i          (dbg_parked ? {{(`BUS_ADDR_WIDTH-12){1'b0}}, dbg_csr_addr_pipe} : wbu_csr_waddr_o),
-        .data_i           (dbg_parked ? {{(`REG_DATA_WIDTH-32){1'b0}}, dbg_csr_wdata_pipe} : wbu_csr_wdata_o),
-        .inst_valid_i     (inst_exu_valid),
-        .data_o           (csr_data_o),
-        .clint_we_i       (clint_we_i),
-        .clint_raddr_i    (clint_raddr_i),
-        .clint_waddr_i    (clint_waddr_i),
-        .clint_data_i     (clint_data_i),
-        .clint_data_o     (clint_data_o),
-        .clint_csr_mtvec  (clint_csr_mtvec_o),
-        .clint_csr_mepc   (clint_csr_mepc_o),
-        .clint_csr_mstatus(clint_csr_mstatus_o),
-        .clint_csr_mie    (clint_csr_mie_o)
+        .clk               (clk),
+        .rst_n             (rst_n),
+        .we_i              (dbg_parked ? (dbg_csr_we_pipe && !dbg_csr_is_dbg_reg) : wbu_csr_we_o),
+        .raddr_i           (dbg_parked ? {{(`BUS_ADDR_WIDTH-12){1'b0}}, dbg_csr_addr_pipe} : dispatch_inst_csr_addr),
+        .rsel_i            (dispatch_csr_read_sel),
+        .waddr_i           (dbg_parked ? {{(`BUS_ADDR_WIDTH-12){1'b0}}, dbg_csr_addr_pipe} : wbu_csr_waddr_o),
+        .data_i            (dbg_parked ? {{(`REG_DATA_WIDTH-32){1'b0}}, dbg_csr_wdata_pipe} : wbu_csr_wdata_o),
+        .inst_valid_i      (inst_exu_valid),
+        .data_o            (csr_data_o),
+        .clint_we_i        (clint_we_i),
+        .clint_raddr_i     (clint_raddr_i),
+        .clint_waddr_i     (clint_waddr_i),
+        .clint_data_i      (clint_data_i),
+        .clint_priv_we_i   (clint_priv_we_i),
+        .clint_priv_next_i (clint_priv_next_i),
+        .mtime_i           (mtime_i),
+        .meip_i            (meip_i),
+        .mtip_i            (mtip_i),
+        .msip_i            (msip_i),
+        .seip_i            (seip_i),
+        .clint_data_o      (clint_data_o),
+        .clint_csr_mtvec   (clint_csr_mtvec_o),
+        .clint_csr_mepc    (clint_csr_mepc_o),
+        .clint_csr_mstatus (clint_csr_mstatus_o),
+        .clint_csr_mie     (clint_csr_mie_o),
+        .clint_csr_stvec   (clint_csr_stvec_o),
+        .clint_csr_sepc    (clint_csr_sepc_o),
+        .clint_csr_medeleg (clint_csr_medeleg_o),
+        .clint_csr_mideleg (clint_csr_mideleg_o),
+        .clint_csr_mip     (clint_csr_mip_o),
+        .cur_priv_o        (csr_cur_priv_o),
+        .csr_satp_o        (csr_satp_o),
+        .csr_mstatus_mprv_o(csr_mstatus_mprv_o),
+        .csr_mstatus_mpp_o (csr_mstatus_mpp_o),
+        .csr_mstatus_sum_o (csr_mstatus_sum_o),
+        .csr_mstatus_mxr_o (csr_mstatus_mxr_o),
+        .csr_mstatus_tvm_o (csr_mstatus_tvm_o),
+        .csr_mstatus_tw_o  (csr_mstatus_tw_o),
+        .csr_mstatus_tsr_o (csr_mstatus_tsr_o),
+        .csr_mcounteren_o  (csr_mcounteren_o),
+        .csr_scounteren_o  (csr_scounteren_o),
+        .csr_seip_sw_o     (csr_seip_sw_o)
     );
 
     // 实例化 IDU 模块并连接译码、寄存器访问和发射控制接口
@@ -1298,13 +1482,22 @@ module core_top #(
         .ENABLE_ZBC (ENABLE_ZBC),
         .ENABLE_C   (ENABLE_C),
         .ENABLE_A   (ENABLE_A),
-        .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED)
+        .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
+        .ENABLE_SUPERVISOR(ENABLE_SUPERVISOR),
+        .ENABLE_MMU_SV39(MMU_EN)
     ) u_idu (
         .clk             (clk),
         .rst_n           (rst_n),
+        .cur_priv_i      (csr_cur_priv_o),
+        .mstatus_tvm_i   (csr_mstatus_tvm_o),
+        .mstatus_tw_i    (csr_mstatus_tw_o),
+        .mstatus_tsr_i   (csr_mstatus_tsr_o),
+        .mcounteren_i    (csr_mcounteren_o),
+        .scounteren_i    (csr_scounteren_o),
         .inst_i          (idu_inst_in_eff),
         .inst_addr_i     (idu_inst_addr_in_eff),
         .inst_len_2_i    (idu_inst_len_2_eff),
+        .inst_fault_info_i(if_inst_fault_info_o),
         .stall_flag_i    (pipe_stall_eff),
         .is_pred_branch_i(idu_pred_branch_eff),  // 连接预测分支信号输入
         .is_pred_jalr_i  (idu_pred_jalr_eff),
@@ -1313,7 +1506,8 @@ module core_top #(
         .inst_valid_i    (idu_inst_valid_eff),   // 将 IFU/Progbuf 的指令有效标志送入 IDU
 
         .inst_addr_o     (idu_inst_addr_o),
-        .inst_len_2_o    (idu_inst_len_2_o),
+        .inst_len_2_o     (idu_inst_len_2_o),
+        .inst_fault_info_o(idu_inst_fault_info_o),
         .reg_we_o        (idu_reg_we_o),
         .reg_waddr_o     (idu_reg_waddr_o),
         .reg1_raddr_o    (idu_reg1_raddr_o),
@@ -1352,7 +1546,8 @@ module core_top #(
         .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
         .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH),
         .LSU_HOT_CACHE_WAYS    (LSU_HOT_CACHE_WAYS),
-        .ENABLE_BPU_ENHANCED   (ENABLE_BPU_ENHANCED)
+        .ENABLE_BPU_ENHANCED   (ENABLE_BPU_ENHANCED),
+        .ENABLE_MMU_SV39       (MMU_EN)
     ) u_dispatch (
         .clk           (clk),
         .rst_n         (rst_n),
@@ -1365,7 +1560,8 @@ module core_top #(
         .dec_imm_i       (idu_dec_imm_o),
         .dec_pc_i        (idu_inst_addr_o),
         .inst_i          (idu_inst_o),
-        .inst_len_2_i    (idu_inst_len_2_o),
+        .inst_len_2_i     (idu_inst_len_2_o),
+        .inst_fault_info_i(idu_inst_fault_info_o),
         .rs1_rdata_i     (regs_rdata1_o),
         .rs1_raw_rdata_i (regs_rdata1_raw_o),
         .rs2_rdata_i     (regs_rdata2_o),
@@ -1465,6 +1661,11 @@ module core_top #(
             (exu_lsu_hot_cache_meta_full_clear_o),
         .lsu_hot_cache_meta_fill_preflight_i
             (exu_lsu_hot_cache_meta_fill_preflight_o),
+        // Sv39 模式下访存同步异常（非对齐加载/页错误/访问异常）不进入 LSU，
+        // 需即时回收该指令的记分牌槽位，避免 CLINT 等待 atom_opt_busy 死锁
+        .lsu_fault_cancel_valid_i(MMU_EN && !clint_int_assert_i && dispatch_reg_we_o &&
+                                  (exu_misaligned_load_o || lsu_mmu_resp_fault)),
+        .lsu_fault_cancel_id_i   (dispatch_commit_id_o),
         .exu_mul_bypass_valid_i(
             (PIPELINE_STAGES == 3) ? 1'b0 :
             exu_mul_bypass_valid_o),
@@ -1496,7 +1697,8 @@ module core_top #(
         .pipe_csr_we_o      (dispatch_csr_we_o),
         .pipe_inst_addr_o   (dispatch_inst_addr_o),
         .pipe_inst_o        (dispatch_inst_o),
-        .pipe_inst_len_2_o  (dispatch_inst_len_2_o),
+        .pipe_inst_len_2_o     (dispatch_inst_len_2_o),
+        .pipe_inst_fault_info_o(dispatch_inst_fault_info_o),
         .pipe_rs1_rdata_o   (dispatch_rs1_rdata),
 
         // 分发到各功能单元的信号
@@ -1582,8 +1784,11 @@ module core_top #(
         .sys_op_mret_o     (dispatch_sys_op_mret),
         .sys_op_ecall_o    (dispatch_sys_op_ecall),
         .sys_op_ebreak_o   (dispatch_sys_op_ebreak),
-        .sys_op_fence_o    (dispatch_sys_op_fence),
-        .sys_op_dret_o     (dispatch_sys_op_dret),
+        .sys_op_fence_o     (dispatch_sys_op_fence),
+        .sys_op_dret_o      (dispatch_sys_op_dret),
+        .sys_op_sret_o      (dispatch_sys_op_sret),
+        .sys_op_sfence_vma_o(dispatch_sys_op_sfence_vma),
+        .sfence_asid_o      (dispatch_sfence_asid),
         .is_pred_branch_o  (dis_is_pred_branch_o),         // 连接预测分支信号输出
         .is_pred_jalr_o    (dis_is_pred_jalr_o),
         .pred_target_o     (dis_pred_target_o),
@@ -1602,10 +1807,6 @@ module core_top #(
             router_dtcm_re_q <= router_dtcm_re && dtcm_gnt_i;
         end
     end
-
-    // 仅向 DTCM 输出路由器精确读使能；提前读通过默认投机读口与 dtcm_axi_rd_busy_i 互斥保障
-    assign dtcm_re_o    = router_dtcm_re;
-    assign dtcm_raddr_o = router_dtcm_re ? router_dtcm_raddr : dispatch_dtcm_early_raddr;
 
     // u_exu 与 u_lsu_dtcm_router 之间的内部 M1 AXI4-Full 连线
     logic [`BUS_ID_WIDTH-1:0]       exu_m1_axi_awid;
@@ -1666,7 +1867,9 @@ module core_top #(
         // P4 复用 ALU 已计算的比较标志
         // P5 保留旁路比较器，以维持无互锁执行
         // 条件分支的既有吞吐；P3 的互锁配置已在 EXU 内固定选择共享实现
-        .ENABLE_PROFILE4_ALU_BRANCH_COMPARE(PIPELINE_STAGES == 4)
+        .ENABLE_PROFILE4_ALU_BRANCH_COMPARE(PIPELINE_STAGES == 4),
+        .ENABLE_SUPERVISOR     (ENABLE_SUPERVISOR),
+        .ENABLE_MMU_SV39       (MMU_EN)
     ) u_exu (
         .clk(clk),
         .rst_n(rst_n),
@@ -1779,8 +1982,19 @@ module core_top #(
         .sys_op_mret_i  (dispatch_sys_op_mret),
         .sys_op_ecall_i (dispatch_sys_op_ecall),
         .sys_op_ebreak_i(dispatch_sys_op_ebreak),
-        .sys_op_fence_i (dispatch_sys_op_fence),
-        .sys_op_dret_i  (dispatch_sys_op_dret),
+        .sys_op_fence_i     (dispatch_sys_op_fence),
+        .sys_op_dret_i      (dispatch_sys_op_dret),
+        .sys_op_sret_i      (dispatch_sys_op_sret),
+        .sys_op_sfence_vma_i(dispatch_sys_op_sfence_vma),
+        .sfence_asid_i      (dispatch_sfence_asid),
+        .cur_priv_i         (csr_cur_priv_o),
+        .csr_mstatus_mprv_i (csr_mstatus_mprv_o),
+        .csr_mstatus_mpp_i  (csr_mstatus_mpp_o),
+        .csr_mstatus_tvm_i  (csr_mstatus_tvm_o),
+        .csr_mstatus_tsr_i  (csr_mstatus_tsr_o),
+        .csr_mcounteren_i   (csr_mcounteren_o),
+        .csr_scounteren_i   (csr_scounteren_o),
+        .csr_seip_sw_i      (csr_seip_sw_o),
 
         .mem_stall_o     (exu_mem_stall_o),
         .mem_store_busy_o(exu_mem_store_busy_o),
@@ -1896,9 +2110,31 @@ module core_top #(
         .bp_enh_update_taken_o(exu_bp_enh_update_taken_o),
 
         // 系统操作信号输出
-        .exu_op_ecall_o (exu_ecall_o),
-        .exu_op_ebreak_o(exu_ebreak_o),
-        .exu_op_mret_o  (exu_mret_o),
+        .exu_op_ecall_o     (exu_ecall_o),
+        .exu_op_ebreak_o    (exu_ebreak_o),
+        .exu_op_mret_o      (exu_mret_o),
+        .exu_op_sret_o      (exu_sret_o),
+        .exu_op_sfence_vma_o(exu_sfence_vma_o),
+        .exu_sfence_vaddr_o (exu_sfence_vaddr_o),
+        .exu_sfence_asid_o  (exu_sfence_asid_o),
+        .exu_priv_illegal_o (exu_priv_illegal_o),
+
+        // Sv39 MMU 访存翻译与同步异常端口
+        .csr_wb_busy_i             (wbu_csr_we_o),
+        .mmu_sfence_busy_i         (mmu_sfence_busy),
+        .lsu_mmu_req_valid_o       (lsu_mmu_req_valid),
+        .lsu_mmu_req_va_o          (lsu_mmu_req_va),
+        .lsu_mmu_req_acc_type_o    (lsu_mmu_req_acc_type),
+        .lsu_mmu_stall_i           (lsu_mmu_stall),
+        .lsu_mmu_resp_valid_i      (lsu_mmu_resp_valid),
+        .lsu_mmu_resp_pa_i         (lsu_mmu_resp_pa),
+        .lsu_mmu_resp_fault_i      (lsu_mmu_resp_fault),
+        .lsu_mmu_resp_fault_cause_i(lsu_mmu_resp_fault_cause),
+        .lsu_load_page_fault_o     (exu_lsu_load_page_fault_o),
+        .lsu_store_page_fault_o    (exu_lsu_store_page_fault_o),
+        .lsu_load_access_fault_o   (exu_lsu_load_access_fault_o),
+        .lsu_store_access_fault_o  (exu_lsu_store_access_fault_o),
+        .lsu_fault_addr_o          (exu_lsu_fault_addr_o),
 
         .misaligned_load_o (exu_misaligned_load_o),
         .misaligned_store_o(exu_misaligned_store_o),
@@ -1943,104 +2179,165 @@ module core_top #(
         .M_AXI_RREADY      (exu_m1_axi_rready)
     );
 
-    // LSU DTCM/AXI 路由模块例化：命中 DTCM 走单周期直连，否则透传至外部 M1 AXI
-    lsu_dtcm_router #(
-        .ID_WIDTH   (`BUS_ID_WIDTH),
-        .ADDR_WIDTH (`BUS_ADDR_WIDTH),
-        .DATA_WIDTH (`BUS_DATA_WIDTH)
-    ) u_lsu_dtcm_router (
-        .clk           (clk),
-        .rst_n         (rst_n),
+    // LSU DTCM/AXI 路由模块例化：
+    // - 启用 Sv39 MMU 时统一走外部 M1 AXI（消除 DTCM 50-bit 地址比较器串联在 DTLB->AWREADY/ARREADY 关键路径上）
+    // - 未启用 Sv39 MMU 时保留原有 lsu_dtcm_router，命中 DTCM 走单周期直连，否则透传至外部 M1 AXI
+    generate
+        if (ENABLE_MMU_SV39) begin : gen_mmu_m1_direct
+            assign M1_AXI_AWID      = exu_m1_axi_awid;
+            assign M1_AXI_AWADDR    = exu_m1_axi_awaddr;
+            assign M1_AXI_AWLEN     = exu_m1_axi_awlen;
+            assign M1_AXI_AWSIZE    = exu_m1_axi_awsize;
+            assign M1_AXI_AWBURST   = exu_m1_axi_awburst;
+            assign M1_AXI_AWLOCK    = exu_m1_axi_awlock;
+            assign M1_AXI_AWCACHE   = exu_m1_axi_awcache;
+            assign M1_AXI_AWPROT    = exu_m1_axi_awprot;
+            assign M1_AXI_AWQOS     = exu_m1_axi_awqos;
+            assign M1_AXI_AWVALID   = exu_m1_axi_awvalid;
+            assign exu_m1_axi_awready = M1_AXI_AWREADY;
 
-        // 上游 AXI 从端（连接 u_exu）
-        .S_AXI_AWID    (exu_m1_axi_awid),
-        .S_AXI_AWADDR  (exu_m1_axi_awaddr),
-        .S_AXI_AWLEN   (exu_m1_axi_awlen),
-        .S_AXI_AWSIZE  (exu_m1_axi_awsize),
-        .S_AXI_AWBURST (exu_m1_axi_awburst),
-        .S_AXI_AWLOCK  (exu_m1_axi_awlock),
-        .S_AXI_AWCACHE (exu_m1_axi_awcache),
-        .S_AXI_AWPROT  (exu_m1_axi_awprot),
-        .S_AXI_AWQOS   (exu_m1_axi_awqos),
-        .S_AXI_AWVALID (exu_m1_axi_awvalid),
-        .S_AXI_AWREADY (exu_m1_axi_awready),
-        .S_AXI_WDATA   (exu_m1_axi_wdata),
-        .S_AXI_WSTRB   (exu_m1_axi_wstrb),
-        .S_AXI_WLAST   (exu_m1_axi_wlast),
-        .S_AXI_WVALID  (exu_m1_axi_wvalid),
-        .S_AXI_WREADY  (exu_m1_axi_wready),
-        .S_AXI_BID     (exu_m1_axi_bid),
-        .S_AXI_BRESP   (exu_m1_axi_bresp),
-        .S_AXI_BVALID  (exu_m1_axi_bvalid),
-        .S_AXI_BREADY  (exu_m1_axi_bready),
-        .S_AXI_ARID    (exu_m1_axi_arid),
-        .S_AXI_ARADDR  (exu_m1_axi_araddr),
-        .S_AXI_ARLEN   (exu_m1_axi_arlen),
-        .S_AXI_ARSIZE  (exu_m1_axi_arsize),
-        .S_AXI_ARBURST (exu_m1_axi_arburst),
-        .S_AXI_ARLOCK  (exu_m1_axi_arlock),
-        .S_AXI_ARCACHE (exu_m1_axi_arcache),
-        .S_AXI_ARPROT  (exu_m1_axi_arprot),
-        .S_AXI_ARQOS   (exu_m1_axi_arqos),
-        .S_AXI_ARVALID (exu_m1_axi_arvalid),
-        .S_AXI_ARREADY (exu_m1_axi_arready),
-        .S_AXI_RID     (exu_m1_axi_rid),
-        .S_AXI_RDATA   (exu_m1_axi_rdata),
-        .S_AXI_RRESP   (exu_m1_axi_rresp),
-        .S_AXI_RLAST   (exu_m1_axi_rlast),
-        .S_AXI_RVALID  (exu_m1_axi_rvalid),
-        .S_AXI_RREADY  (exu_m1_axi_rready),
+            assign M1_AXI_WDATA     = exu_m1_axi_wdata;
+            assign M1_AXI_WSTRB     = exu_m1_axi_wstrb;
+            assign M1_AXI_WLAST     = exu_m1_axi_wlast;
+            assign M1_AXI_WVALID    = exu_m1_axi_wvalid;
+            assign exu_m1_axi_wready = M1_AXI_WREADY;
 
-        // 下游 AXI 主端（连接外部 M1 AXI 总线）
-        .M_AXI_AWID    (M1_AXI_AWID),
-        .M_AXI_AWADDR  (M1_AXI_AWADDR),
-        .M_AXI_AWLEN   (M1_AXI_AWLEN),
-        .M_AXI_AWSIZE  (M1_AXI_AWSIZE),
-        .M_AXI_AWBURST (M1_AXI_AWBURST),
-        .M_AXI_AWLOCK  (M1_AXI_AWLOCK),
-        .M_AXI_AWCACHE (M1_AXI_AWCACHE),
-        .M_AXI_AWPROT  (M1_AXI_AWPROT),
-        .M_AXI_AWQOS   (M1_AXI_AWQOS),
-        .M_AXI_AWVALID (M1_AXI_AWVALID),
-        .M_AXI_AWREADY (M1_AXI_AWREADY),
-        .M_AXI_WDATA   (M1_AXI_WDATA),
-        .M_AXI_WSTRB   (M1_AXI_WSTRB),
-        .M_AXI_WLAST   (M1_AXI_WLAST),
-        .M_AXI_WVALID  (M1_AXI_WVALID),
-        .M_AXI_WREADY  (M1_AXI_WREADY),
-        .M_AXI_BID     (M1_AXI_BID),
-        .M_AXI_BRESP   (M1_AXI_BRESP),
-        .M_AXI_BVALID  (M1_AXI_BVALID),
-        .M_AXI_BREADY  (M1_AXI_BREADY),
-        .M_AXI_ARID    (M1_AXI_ARID),
-        .M_AXI_ARADDR  (M1_AXI_ARADDR),
-        .M_AXI_ARLEN   (M1_AXI_ARLEN),
-        .M_AXI_ARSIZE  (M1_AXI_ARSIZE),
-        .M_AXI_ARBURST (M1_AXI_ARBURST),
-        .M_AXI_ARLOCK  (M1_AXI_ARLOCK),
-        .M_AXI_ARCACHE (M1_AXI_ARCACHE),
-        .M_AXI_ARPROT  (M1_AXI_ARPROT),
-        .M_AXI_ARQOS   (M1_AXI_ARQOS),
-        .M_AXI_ARVALID (M1_AXI_ARVALID),
-        .M_AXI_ARREADY (M1_AXI_ARREADY),
-        .M_AXI_RID     (M1_AXI_RID),
-        .M_AXI_RDATA   (M1_AXI_RDATA),
-        .M_AXI_RRESP   (M1_AXI_RRESP),
-        .M_AXI_RLAST   (M1_AXI_RLAST),
-        .M_AXI_RVALID  (M1_AXI_RVALID),
-        .M_AXI_RREADY  (M1_AXI_RREADY),
+            assign exu_m1_axi_bid   = M1_AXI_BID;
+            assign exu_m1_axi_bresp = M1_AXI_BRESP;
+            assign exu_m1_axi_bvalid = M1_AXI_BVALID;
+            assign M1_AXI_BREADY    = exu_m1_axi_bready;
 
-        // DTCM 直连读写接口
-        .dtcm_re_o          (router_dtcm_re),
-        .dtcm_raddr_o       (router_dtcm_raddr),
-        .dtcm_rdata_i       (dtcm_rdata_i),
-        .dtcm_rvalid_i      (dtcm_rvalid_i && router_dtcm_re_q),
-        .dtcm_we_o          (dtcm_we_o),
-        .dtcm_wstrb_o       (dtcm_wstrb_o),
-        .dtcm_waddr_o       (dtcm_waddr_o),
-        .dtcm_wdata_o       (dtcm_wdata_o),
-        .dtcm_gnt_i         (dtcm_gnt_i)
-    );
+            assign lsu_axi_arid     = exu_m1_axi_arid;
+            assign lsu_axi_araddr   = exu_m1_axi_araddr;
+            assign lsu_axi_arlen    = exu_m1_axi_arlen;
+            assign lsu_axi_arsize   = exu_m1_axi_arsize;
+            assign lsu_axi_arburst  = exu_m1_axi_arburst;
+            assign lsu_axi_arlock   = exu_m1_axi_arlock;
+            assign lsu_axi_arcache  = exu_m1_axi_arcache;
+            assign lsu_axi_arprot   = exu_m1_axi_arprot;
+            assign lsu_axi_arqos    = exu_m1_axi_arqos;
+            assign lsu_axi_arvalid  = exu_m1_axi_arvalid;
+            assign exu_m1_axi_arready = lsu_axi_arready;
+
+            assign exu_m1_axi_rid   = lsu_axi_rid;
+            assign exu_m1_axi_rdata = lsu_axi_rdata;
+            assign exu_m1_axi_rresp = lsu_axi_rresp;
+            assign exu_m1_axi_rlast = lsu_axi_rlast;
+            assign exu_m1_axi_rvalid = lsu_axi_rvalid;
+            assign lsu_axi_rready   = exu_m1_axi_rready;
+
+            assign router_dtcm_re    = 1'b0;
+            assign router_dtcm_raddr = '0;
+            assign dtcm_re_o         = 1'b0;
+            assign dtcm_raddr_o      = '0;
+            assign dtcm_we_o         = 1'b0;
+            assign dtcm_wstrb_o      = '0;
+            assign dtcm_waddr_o      = '0;
+            assign dtcm_wdata_o      = '0;
+        end else begin : gen_lsu_dtcm_router
+            // 仅向 DTCM 输出路由器精确读使能；提前读通过默认投机读口与 dtcm_axi_rd_busy_i 互斥保障
+            assign dtcm_re_o    = router_dtcm_re;
+            assign dtcm_raddr_o = router_dtcm_re ? router_dtcm_raddr : dispatch_dtcm_early_raddr;
+
+            lsu_dtcm_router #(
+                .ID_WIDTH   (`BUS_ID_WIDTH),
+                .ADDR_WIDTH (`BUS_ADDR_WIDTH),
+                .DATA_WIDTH (`BUS_DATA_WIDTH)
+            ) u_lsu_dtcm_router (
+                .clk           (clk),
+                .rst_n         (rst_n),
+
+                // 上游 AXI 从端（连接 u_exu）
+                .S_AXI_AWID    (exu_m1_axi_awid),
+                .S_AXI_AWADDR  (exu_m1_axi_awaddr),
+                .S_AXI_AWLEN   (exu_m1_axi_awlen),
+                .S_AXI_AWSIZE  (exu_m1_axi_awsize),
+                .S_AXI_AWBURST (exu_m1_axi_awburst),
+                .S_AXI_AWLOCK  (exu_m1_axi_awlock),
+                .S_AXI_AWCACHE (exu_m1_axi_awcache),
+                .S_AXI_AWPROT  (exu_m1_axi_awprot),
+                .S_AXI_AWQOS   (exu_m1_axi_awqos),
+                .S_AXI_AWVALID (exu_m1_axi_awvalid),
+                .S_AXI_AWREADY (exu_m1_axi_awready),
+                .S_AXI_WDATA   (exu_m1_axi_wdata),
+                .S_AXI_WSTRB   (exu_m1_axi_wstrb),
+                .S_AXI_WLAST   (exu_m1_axi_wlast),
+                .S_AXI_WVALID  (exu_m1_axi_wvalid),
+                .S_AXI_WREADY  (exu_m1_axi_wready),
+                .S_AXI_BID     (exu_m1_axi_bid),
+                .S_AXI_BRESP   (exu_m1_axi_bresp),
+                .S_AXI_BVALID  (exu_m1_axi_bvalid),
+                .S_AXI_BREADY  (exu_m1_axi_bready),
+                .S_AXI_ARID    (exu_m1_axi_arid),
+                .S_AXI_ARADDR  (exu_m1_axi_araddr),
+                .S_AXI_ARLEN   (exu_m1_axi_arlen),
+                .S_AXI_ARSIZE  (exu_m1_axi_arsize),
+                .S_AXI_ARBURST (exu_m1_axi_arburst),
+                .S_AXI_ARLOCK  (exu_m1_axi_arlock),
+                .S_AXI_ARCACHE (exu_m1_axi_arcache),
+                .S_AXI_ARPROT  (exu_m1_axi_arprot),
+                .S_AXI_ARQOS   (exu_m1_axi_arqos),
+                .S_AXI_ARVALID (exu_m1_axi_arvalid),
+                .S_AXI_ARREADY (exu_m1_axi_arready),
+                .S_AXI_RID     (exu_m1_axi_rid),
+                .S_AXI_RDATA   (exu_m1_axi_rdata),
+                .S_AXI_RRESP   (exu_m1_axi_rresp),
+                .S_AXI_RLAST   (exu_m1_axi_rlast),
+                .S_AXI_RVALID  (exu_m1_axi_rvalid),
+                .S_AXI_RREADY  (exu_m1_axi_rready),
+
+                // 下游 AXI 主端（连接外部 M1 AXI 总线）
+                .M_AXI_AWID    (M1_AXI_AWID),
+                .M_AXI_AWADDR  (M1_AXI_AWADDR),
+                .M_AXI_AWLEN   (M1_AXI_AWLEN),
+                .M_AXI_AWSIZE  (M1_AXI_AWSIZE),
+                .M_AXI_AWBURST (M1_AXI_AWBURST),
+                .M_AXI_AWLOCK  (M1_AXI_AWLOCK),
+                .M_AXI_AWCACHE (M1_AXI_AWCACHE),
+                .M_AXI_AWPROT  (M1_AXI_AWPROT),
+                .M_AXI_AWQOS   (M1_AXI_AWQOS),
+                .M_AXI_AWVALID (M1_AXI_AWVALID),
+                .M_AXI_AWREADY (M1_AXI_AWREADY),
+                .M_AXI_WDATA   (M1_AXI_WDATA),
+                .M_AXI_WSTRB   (M1_AXI_WSTRB),
+                .M_AXI_WLAST   (M1_AXI_WLAST),
+                .M_AXI_WVALID  (M1_AXI_WVALID),
+                .M_AXI_WREADY  (M1_AXI_WREADY),
+                .M_AXI_BID     (M1_AXI_BID),
+                .M_AXI_BRESP   (M1_AXI_BRESP),
+                .M_AXI_BVALID  (M1_AXI_BVALID),
+                .M_AXI_BREADY  (M1_AXI_BREADY),
+                .M_AXI_ARID    (lsu_axi_arid),
+                .M_AXI_ARADDR  (lsu_axi_araddr),
+                .M_AXI_ARLEN   (lsu_axi_arlen),
+                .M_AXI_ARSIZE  (lsu_axi_arsize),
+                .M_AXI_ARBURST (lsu_axi_arburst),
+                .M_AXI_ARLOCK  (lsu_axi_arlock),
+                .M_AXI_ARCACHE (lsu_axi_arcache),
+                .M_AXI_ARPROT  (lsu_axi_arprot),
+                .M_AXI_ARQOS   (lsu_axi_arqos),
+                .M_AXI_ARVALID (lsu_axi_arvalid),
+                .M_AXI_ARREADY (lsu_axi_arready),
+                .M_AXI_RID     (lsu_axi_rid),
+                .M_AXI_RDATA   (lsu_axi_rdata),
+                .M_AXI_RRESP   (lsu_axi_rresp),
+                .M_AXI_RLAST   (lsu_axi_rlast),
+                .M_AXI_RVALID  (lsu_axi_rvalid),
+                .M_AXI_RREADY  (lsu_axi_rready),
+
+                // DTCM 直连读写接口（复用发射级提前读与路由器精确读）
+                .dtcm_re_o     (router_dtcm_re),
+                .dtcm_raddr_o  (router_dtcm_raddr),
+                .dtcm_rdata_i  (dtcm_rdata_i),
+                .dtcm_rvalid_i (dtcm_rvalid_i && router_dtcm_re_q),
+                .dtcm_we_o     (dtcm_we_o),
+                .dtcm_wstrb_o  (dtcm_wstrb_o),
+                .dtcm_waddr_o  (dtcm_waddr_o),
+                .dtcm_wdata_o  (dtcm_wdata_o),
+                .dtcm_gnt_i    (dtcm_gnt_i)
+            );
+        end
+    endgenerate
 
     // wbu模块例化
     wbu #(
@@ -2138,13 +2435,243 @@ module core_top #(
     assign clint_stall_flag_o    = ctrl_stall_flag_o;
     assign clint_atom_opt_busy_o = dispatch_long_inst_atom_lock_o | exu_mem_store_busy_o;
     assign clint_sys_op_ecall_o  = exu_ecall_o;
-    assign clint_sys_op_ebreak_o = exu_ebreak_o & ~dbg_suppress_clint_ebreak;
-    assign clint_sys_op_mret_o   = exu_mret_o;
-    assign clint_illegal_inst_o  = dispatch_illegal_inst_o;
+    assign clint_sys_op_ebreak_o    = exu_ebreak_o & ~dbg_suppress_clint_ebreak;
+    assign clint_sys_op_mret_o      = exu_mret_o;
+    assign clint_sys_op_sret_o      = exu_sret_o;
+    assign clint_illegal_inst_o     = dispatch_illegal_inst_o | exu_priv_illegal_o;
+    assign cur_priv_o               = csr_cur_priv_o;
+    assign sfence_vma_valid_o       = exu_sfence_vma_o;
+    assign sfence_vma_vaddr_valid_o = exu_sfence_vma_o && (dispatch_inst_o[19:15] != 5'd0);
+    assign sfence_vma_vaddr_o       = (dispatch_inst_o[19:15] != 5'd0) ? exu_sfence_vaddr_o : `ZeroWord;
+    assign sfence_vma_asid_valid_o  = exu_sfence_vma_o && (dispatch_inst_o[24:20] != 5'd0);
+    assign sfence_vma_asid_o        = (dispatch_inst_o[24:20] != 5'd0) ? exu_sfence_asid_o : 16'd0;
     assign clint_misaligned_load_o = exu_misaligned_load_o;
     assign clint_misaligned_store_o = exu_misaligned_store_o;
     assign clint_misaligned_fetch_o = misaligned_fetch_o;
     assign clint_exu_stall_o     = exu_stall_flag_o;
+    // 覆盖 EXU 执行拍与 WBU 写回拍的在途 CSR 写，确保 CLINT 在 CSR 生效后才采样异步中断
+    assign clint_csr_irq_hold_o  = exu_csr_we_o || wbu_csr_we_o;
+
+    // ------------------------------------------------------------------------
+    // Sv39 MMU 顶层与 M1_AXI 2:1 读通道仲裁器（按 MMU_EN 严格 generate 隔离）
+    // ------------------------------------------------------------------------
+    generate
+        if (MMU_EN) begin : gen_mmu_sv39
+            logic [63:0]                 mmu_ifu_pa_full;
+            logic [63:0]                 mmu_lsu_pa_full;
+            logic [`BUS_ID_WIDTH-1:0]    ptw_axi_arid;
+            logic [`BUS_ADDR_WIDTH-1:0]  ptw_axi_araddr;
+            logic [7:0]                  ptw_axi_arlen;
+            logic [2:0]                  ptw_axi_arsize;
+            logic [1:0]                  ptw_axi_arburst;
+            logic                        ptw_axi_arlock;
+            logic [3:0]                  ptw_axi_arcache;
+            logic [2:0]                  ptw_axi_arprot;
+            logic                        ptw_axi_arvalid;
+            logic                        ptw_axi_arready;
+            logic [`BUS_ID_WIDTH-1:0]    ptw_axi_rid;
+            logic [`BUS_DATA_WIDTH-1:0]  ptw_axi_rdata;
+            logic [1:0]                  ptw_axi_rresp;
+            logic                        ptw_axi_rlast;
+            logic                        ptw_axi_rvalid;
+            logic                        ptw_axi_rready;
+            logic [63:0]                 mmu_satp_in;
+            logic [63:0]                 mmu_sfence_va_in;
+            logic [63:0]                 mmu_ifu_va_in;
+            logic [63:0]                 mmu_lsu_va_in;
+
+            assign mmu_satp_in      = {{(64-`REG_DATA_WIDTH){1'b0}}, csr_satp_o};
+            assign mmu_sfence_va_in = {{(64-`REG_DATA_WIDTH){1'b0}}, sfence_vma_vaddr_o};
+            assign mmu_ifu_va_in    = {{(64-`INST_ADDR_WIDTH){1'b0}}, ifu_mmu_req_va};
+            assign mmu_lsu_va_in    = {{(64-`BUS_ADDR_WIDTH){1'b0}}, lsu_mmu_req_va};
+
+            mmu_top #(
+                .ENABLE_TLB_COALESCING (ENABLE_TLB_COALESCING),
+                .AXI_ID_WIDTH          (`BUS_ID_WIDTH),
+                .AXI_ADDR_WIDTH        (`BUS_ADDR_WIDTH),
+                .AXI_DATA_WIDTH        (`BUS_DATA_WIDTH)
+            ) u_mmu_top (
+                .clk                    (clk),
+                .rst_n                  (rst_n),
+                .cur_priv_i             (csr_cur_priv_o),
+                .satp_i                 (mmu_satp_in),
+                .mstatus_mprv_i         (csr_mstatus_mprv_o),
+                .mstatus_mpp_i          (csr_mstatus_mpp_o),
+                .mstatus_sum_i          (csr_mstatus_sum_o),
+                .mstatus_mxr_i          (csr_mstatus_mxr_o),
+                .sfence_valid_i         (sfence_vma_valid_o),
+                .sfence_va_valid_i      (sfence_vma_vaddr_valid_o),
+                .sfence_va_i            (mmu_sfence_va_in),
+                .sfence_asid_valid_i    (sfence_vma_asid_valid_o),
+                .sfence_asid_i          (sfence_vma_asid_o[7:0]),
+                .sfence_busy_o          (mmu_sfence_busy),
+                .ifu_req_valid_i        (ifu_mmu_req_valid),
+                .ifu_req_va_i           (mmu_ifu_va_in),
+                .ifu_resp_valid_o       (ifu_mmu_resp_valid),
+                .ifu_resp_pa_o          (mmu_ifu_pa_full),
+                .ifu_resp_fault_o       (ifu_mmu_resp_fault),
+                .ifu_resp_fault_cause_o (ifu_mmu_resp_fault_cause),
+                .ifu_stall_o            (ifu_mmu_stall),
+                .lsu_req_valid_i        (lsu_mmu_req_valid),
+                .lsu_req_va_i           (mmu_lsu_va_in),
+                .lsu_req_acc_type_i     (lsu_mmu_req_acc_type),
+                .lsu_resp_valid_o       (lsu_mmu_resp_valid),
+                .lsu_resp_pa_o          (mmu_lsu_pa_full),
+                .lsu_resp_fault_o       (lsu_mmu_resp_fault),
+                .lsu_resp_fault_cause_o (lsu_mmu_resp_fault_cause),
+                .lsu_stall_o            (lsu_mmu_stall),
+                .m_axi_arid_o           (ptw_axi_arid),
+                .m_axi_araddr_o         (ptw_axi_araddr),
+                .m_axi_arlen_o          (ptw_axi_arlen),
+                .m_axi_arsize_o         (ptw_axi_arsize),
+                .m_axi_arburst_o        (ptw_axi_arburst),
+                .m_axi_arlock_o         (ptw_axi_arlock),
+                .m_axi_arcache_o        (ptw_axi_arcache),
+                .m_axi_arprot_o         (ptw_axi_arprot),
+                .m_axi_arvalid_o        (ptw_axi_arvalid),
+                .m_axi_arready_i        (ptw_axi_arready),
+                .m_axi_rid_i            (ptw_axi_rid),
+                .m_axi_rdata_i          (ptw_axi_rdata),
+                .m_axi_rresp_i          (ptw_axi_rresp),
+                .m_axi_rlast_i          (ptw_axi_rlast),
+                .m_axi_rvalid_i         (ptw_axi_rvalid),
+                .m_axi_rready_o         (ptw_axi_rready),
+                .perf_itlb_hit_o        (perf_itlb_hit_o),
+                .perf_itlb_miss_o       (perf_itlb_miss_o),
+                .perf_dtlb_hit_o        (perf_dtlb_hit_o),
+                .perf_dtlb_miss_o       (perf_dtlb_miss_o),
+                .perf_stlb_hit_o        (perf_stlb_hit_o),
+                .perf_stlb_miss_o       (perf_stlb_miss_o),
+                .perf_ptw_req_o         (perf_ptw_req_o),
+                .perf_coalesced_fills_o (perf_coalesced_fills_o)
+            );
+
+            assign ifu_mmu_resp_pa = mmu_ifu_pa_full[55:0];
+            assign lsu_mmu_resp_pa = mmu_lsu_pa_full[55:0];
+            logic unused_mmu_pa_hi;
+            assign unused_mmu_pa_hi = (^mmu_ifu_pa_full[63:56]) ^ (^mmu_lsu_pa_full[63:56]);
+
+            // 2:1 M1_AXI 读通道仲裁器：合并 LSU 读与 PTW 读，并保证在途 LSU 写排空后再发 PTW AR
+            core_m1_axi_arb #(
+                .AXI_ID_WIDTH   (`BUS_ID_WIDTH),
+                .AXI_ADDR_WIDTH (`BUS_ADDR_WIDTH),
+                .AXI_DATA_WIDTH (`BUS_DATA_WIDTH)
+            ) u_m1_axi_arb (
+                .clk              (clk),
+                .rst_n            (rst_n),
+                .lsu_write_busy_i (exu_mem_store_busy_o || M1_AXI_AWVALID),
+                .s0_axi_arid_i    (lsu_axi_arid),
+                .s0_axi_araddr_i  (lsu_axi_araddr),
+                .s0_axi_arlen_i   (lsu_axi_arlen),
+                .s0_axi_arsize_i  (lsu_axi_arsize),
+                .s0_axi_arburst_i (lsu_axi_arburst),
+                .s0_axi_arlock_i  (lsu_axi_arlock),
+                .s0_axi_arcache_i (lsu_axi_arcache),
+                .s0_axi_arprot_i  (lsu_axi_arprot),
+                .s0_axi_arqos_i   (lsu_axi_arqos),
+                .s0_axi_arvalid_i (lsu_axi_arvalid),
+                .s0_axi_arready_o (lsu_axi_arready),
+                .s0_axi_rid_o     (lsu_axi_rid),
+                .s0_axi_rdata_o   (lsu_axi_rdata),
+                .s0_axi_rresp_o   (lsu_axi_rresp),
+                .s0_axi_rlast_o   (lsu_axi_rlast),
+                .s0_axi_rvalid_o  (lsu_axi_rvalid),
+                .s0_axi_rready_i  (lsu_axi_rready),
+                .s1_axi_arid_i    (ptw_axi_arid),
+                .s1_axi_araddr_i  (ptw_axi_araddr),
+                .s1_axi_arlen_i   (ptw_axi_arlen),
+                .s1_axi_arsize_i  (ptw_axi_arsize),
+                .s1_axi_arburst_i (ptw_axi_arburst),
+                .s1_axi_arlock_i  (ptw_axi_arlock),
+                .s1_axi_arcache_i (ptw_axi_arcache),
+                .s1_axi_arprot_i  (ptw_axi_arprot),
+                .s1_axi_arqos_i   (4'b0000),
+                .s1_axi_arvalid_i (ptw_axi_arvalid),
+                .s1_axi_arready_o (ptw_axi_arready),
+                .s1_axi_rid_o     (ptw_axi_rid),
+                .s1_axi_rdata_o   (ptw_axi_rdata),
+                .s1_axi_rresp_o   (ptw_axi_rresp),
+                .s1_axi_rlast_o   (ptw_axi_rlast),
+                .s1_axi_rvalid_o  (ptw_axi_rvalid),
+                .s1_axi_rready_i  (ptw_axi_rready),
+                .m_axi_arid_o     (M1_AXI_ARID),
+                .m_axi_araddr_o   (M1_AXI_ARADDR),
+                .m_axi_arlen_o    (M1_AXI_ARLEN),
+                .m_axi_arsize_o   (M1_AXI_ARSIZE),
+                .m_axi_arburst_o  (M1_AXI_ARBURST),
+                .m_axi_arlock_o   (M1_AXI_ARLOCK),
+                .m_axi_arcache_o  (M1_AXI_ARCACHE),
+                .m_axi_arprot_o   (M1_AXI_ARPROT),
+                .m_axi_arqos_o    (M1_AXI_ARQOS),
+                .m_axi_arvalid_o  (M1_AXI_ARVALID),
+                .m_axi_arready_i  (M1_AXI_ARREADY),
+                .m_axi_rid_i      (M1_AXI_RID),
+                .m_axi_rdata_i    (M1_AXI_RDATA),
+                .m_axi_rresp_i    (M1_AXI_RRESP),
+                .m_axi_rlast_i    (M1_AXI_RLAST),
+                .m_axi_rvalid_i   (M1_AXI_RVALID),
+                .m_axi_rready_o   (M1_AXI_RREADY)
+            );
+        end else begin : gen_no_mmu_sv39
+            // 未启用 Sv39 MMU 时直通 M1_AXI 读通道并置零全部性能计数器脉冲
+            assign mmu_sfence_busy          = 1'b0;
+            assign ifu_mmu_stall            = 1'b0;
+            assign ifu_mmu_resp_valid       = 1'b0;
+            assign ifu_mmu_resp_pa          = 56'd0;
+            assign ifu_mmu_resp_fault       = 1'b0;
+            assign ifu_mmu_resp_fault_cause = 4'd0;
+            assign lsu_mmu_stall            = 1'b0;
+            assign lsu_mmu_resp_valid       = 1'b0;
+            assign lsu_mmu_resp_pa          = 56'd0;
+            assign lsu_mmu_resp_fault       = 1'b0;
+            assign lsu_mmu_resp_fault_cause = 4'd0;
+            assign perf_itlb_hit_o          = 1'b0;
+            assign perf_itlb_miss_o         = 1'b0;
+            assign perf_dtlb_hit_o          = 1'b0;
+            assign perf_dtlb_miss_o         = 1'b0;
+            assign perf_stlb_hit_o          = 1'b0;
+            assign perf_stlb_miss_o         = 1'b0;
+            assign perf_ptw_req_o           = 1'b0;
+            assign perf_coalesced_fills_o   = 1'b0;
+            assign M1_AXI_ARID    = lsu_axi_arid;
+            assign M1_AXI_ARADDR  = lsu_axi_araddr;
+            assign M1_AXI_ARLEN   = lsu_axi_arlen;
+            assign M1_AXI_ARSIZE  = lsu_axi_arsize;
+            assign M1_AXI_ARBURST = lsu_axi_arburst;
+            assign M1_AXI_ARLOCK  = lsu_axi_arlock;
+            assign M1_AXI_ARCACHE = lsu_axi_arcache;
+            assign M1_AXI_ARPROT  = lsu_axi_arprot;
+            assign M1_AXI_ARQOS   = lsu_axi_arqos;
+            assign M1_AXI_ARVALID = lsu_axi_arvalid;
+            assign lsu_axi_arready = M1_AXI_ARREADY;
+            assign lsu_axi_rid     = M1_AXI_RID;
+            assign lsu_axi_rdata   = M1_AXI_RDATA;
+            assign lsu_axi_rresp   = M1_AXI_RRESP;
+            assign lsu_axi_rlast   = M1_AXI_RLAST;
+            assign lsu_axi_rvalid  = M1_AXI_RVALID;
+            assign M1_AXI_RREADY   = lsu_axi_rready;
+            logic unused_no_mmu_reqs;
+            assign unused_no_mmu_reqs = ifu_mmu_req_valid ^ (^ifu_mmu_req_va) ^
+                                        lsu_mmu_req_valid ^ (^lsu_mmu_req_va) ^
+                                        (^lsu_mmu_req_acc_type) ^ (^exu_lsu_fault_addr_o);
+        end
+    endgenerate
+
+    // 送往外部 CLINT 的页异常、访问异常及精确故障地址（mtval/stval）
+    assign clint_inst_access_fault_o  = MMU_EN && dispatch_inst_valid_o && dispatch_inst_fault_info_o[2] &&  dispatch_inst_fault_info_o[1];
+    assign clint_inst_page_fault_o    = MMU_EN && dispatch_inst_valid_o && dispatch_inst_fault_info_o[2] && !dispatch_inst_fault_info_o[1];
+    assign clint_load_page_fault_o    = MMU_EN && exu_lsu_load_page_fault_o;
+    assign clint_store_page_fault_o   = MMU_EN && exu_lsu_store_page_fault_o;
+    assign clint_load_access_fault_o  = MMU_EN && exu_lsu_load_access_fault_o;
+    assign clint_store_access_fault_o = MMU_EN && exu_lsu_store_access_fault_o;
+    // CLINT 仅在对应异常有效时采样 fault_addr_i，此处默认直通 dispatch_mem_addr，
+    // 避免 DTLB 页/访问异常信号串联进 64 位故障地址多路选择器。
+    assign clint_fault_addr_o =
+        (clint_inst_page_fault_o || clint_inst_access_fault_o) ?
+            (dispatch_inst_fault_info_o[0] ?
+                (dispatch_inst_addr_o + `INST_ADDR_WIDTH'd2) : dispatch_inst_addr_o) :
+        misaligned_fetch_o ? exu_bru_jump_addr_o :
+        dispatch_mem_addr;
 
     // 定义原子操作忙信号 - 使用dispatch提供的HDU原子锁信号
     assign atom_opt_busy = dispatch_long_inst_atom_lock_o | exu_mem_store_busy_o;

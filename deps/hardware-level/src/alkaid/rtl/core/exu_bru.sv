@@ -151,9 +151,32 @@ module exu_bru #(
     assign jalr_csa_p         = jalr_a ^ jalr_b ^ jalr_c_inv;
     assign jalr_csa_g         = (jalr_a & jalr_b) | (jalr_a & jalr_c_inv) | (jalr_b & jalr_c_inv);
     assign jalr_csa_g_shifted = {jalr_csa_g[`INST_ADDR_WIDTH-2:1], (jalr_a[0] & jalr_b[0]), 1'b0};
-    assign jalr_eq_mismatch   = pred_target_i[0] ||
-                                (|(jalr_csa_p[`INST_ADDR_WIDTH-1:1] ^
-                                   ~jalr_csa_g_shifted[`INST_ADDR_WIDTH-1:1]));
+    // 显式 6 路平衡 OR 归约树（避免 64 位 |(...) 在 abc -fast 下退化为 9 级串行链）
+    logic [`INST_ADDR_WIDTH-1:0] jalr_diff_vec;
+    assign jalr_diff_vec = {
+        jalr_csa_p[`INST_ADDR_WIDTH-1:1] ^ ~jalr_csa_g_shifted[`INST_ADDR_WIDTH-1:1],
+        pred_target_i[0]
+    };
+    generate
+        if (`INST_ADDR_WIDTH == 64) begin : gen_jalr_eq_tree64
+            logic [10:0] jalr_or1;
+            logic [1:0]  jalr_or2;
+            for (genvar g = 0; g < 10; g = g + 1) begin : g_or1
+                assign jalr_or1[g] = |jalr_diff_vec[g*6 +: 6];
+            end
+            assign jalr_or1[10]     = |jalr_diff_vec[63:60];
+            assign jalr_or2[0]      = |jalr_or1[5:0];
+            assign jalr_or2[1]      = |jalr_or1[10:6];
+            assign jalr_eq_mismatch = jalr_or2[0] | jalr_or2[1];
+        end else begin : gen_jalr_eq_tree32
+            logic [5:0] jalr_or1;
+            for (genvar g = 0; g < 5; g = g + 1) begin : g_or1
+                assign jalr_or1[g] = |jalr_diff_vec[g*6 +: 6];
+            end
+            assign jalr_or1[5]      = |jalr_diff_vec[`INST_ADDR_WIDTH-1:30];
+            assign jalr_eq_mismatch = |jalr_or1;
+        end
+    endgenerate
 
     assign pred_jalr_miss =
         is_pred_jalr_i & req_bjp_i & bjp_op_jalr_i & jalr_eq_mismatch;
@@ -177,12 +200,70 @@ module exu_bru #(
     // ========================================================================
     // 2. JALR 目标地址与顺序下一条 PC 计算
     // ========================================================================
-    logic [`INST_ADDR_WIDTH-1:0] jalr_target_sum;
     logic [`INST_ADDR_WIDTH-1:0] inst_step;
     logic [`INST_ADDR_WIDTH-1:0] bjp_next_pc;
 
-    // JALR 目标地址按 RISC-V 规范清除最低位
-    assign jalr_target_sum  = bru_op1[`INST_ADDR_WIDTH-1:0] + dec_imm_i[`INST_ADDR_WIDTH-1:0];
+    // JALR 目标地址计算（按 RISC-V 规范清除最低位）
+    // RV64 使用 4-bit 分块 + Radix-3 前缀树加法器，避免 bypass -> JALR -> pc_r 出现 13-14 级行波链
+    logic [`INST_ADDR_WIDTH-1:0] jalr_target_sum;
+    generate
+        if (`INST_ADDR_WIDTH == 64) begin : gen_rv64_jalr_fast_add
+            function automatic [63:0] bru_r3_add64(input [63:0] a, input [63:0] b);
+                logic [3:0]  sum0 [0:15];
+                logic [3:0]  sum1 [0:15];
+                logic [15:0] g0, p0, g1, p1, g2, p2, g3;
+                logic [4:0]  r0, r1;
+                logic [63:0] res;
+                begin
+                    for (int blk = 0; blk < 16; blk = blk + 1) begin
+                        r0        = {1'b0, a[blk*4 +: 4]} + {1'b0, b[blk*4 +: 4]};
+                        r1        = {1'b0, a[blk*4 +: 4]} + {1'b0, b[blk*4 +: 4]} + 5'd1;
+                        sum0[blk] = r0[3:0];
+                        sum1[blk] = r1[3:0];
+                        g0[blk]   = r0[4];
+                        p0[blk]   = r1[4];
+                    end
+                    g1[0] = g0[0];
+                    p1[0] = p0[0];
+                    g1[1] = g0[1] | (p0[1] & g0[0]);
+                    p1[1] = p0[1] & p0[0];
+                    for (int blk = 2; blk < 16; blk = blk + 1) begin
+                        g1[blk] = g0[blk] | (p0[blk] & g0[blk-1]) |
+                                  (p0[blk] & p0[blk-1] & g0[blk-2]);
+                        p1[blk] = p0[blk] & p0[blk-1] & p0[blk-2];
+                    end
+                    for (int blk = 0; blk < 3; blk = blk + 1) begin
+                        g2[blk] = g1[blk];
+                        p2[blk] = p1[blk];
+                    end
+                    for (int blk = 3; blk < 6; blk = blk + 1) begin
+                        g2[blk] = g1[blk] | (p1[blk] & g1[blk-3]);
+                        p2[blk] = p1[blk] & p1[blk-3];
+                    end
+                    for (int blk = 6; blk < 16; blk = blk + 1) begin
+                        g2[blk] = g1[blk] | (p1[blk] & g1[blk-3]) |
+                                  (p1[blk] & p1[blk-3] & g1[blk-6]);
+                        p2[blk] = p1[blk] & p1[blk-3] & p1[blk-6];
+                    end
+                    for (int blk = 0; blk < 9; blk = blk + 1) begin
+                        g3[blk] = g2[blk];
+                    end
+                    for (int blk = 9; blk < 16; blk = blk + 1) begin
+                        g3[blk] = g2[blk] | (p2[blk] & g2[blk-9]);
+                    end
+                    res[3:0] = sum0[0];
+                    for (int blk = 1; blk < 16; blk = blk + 1) begin
+                        res[blk*4 +: 4] = g3[blk-1] ? sum1[blk] : sum0[blk];
+                    end
+                    bru_r3_add64 = res;
+                end
+            endfunction
+
+            assign jalr_target_sum = bru_r3_add64(bru_op1[63:0], dec_imm_i[63:0]);
+        end else begin : gen_rv32_jalr_add
+            assign jalr_target_sum = bru_op1[`INST_ADDR_WIDTH-1:0] + dec_imm_i[`INST_ADDR_WIDTH-1:0];
+        end
+    endgenerate
     assign jalr_target_addr = jalr_target_sum & ~`INST_ADDR_WIDTH'h1;
 
     // 顺序下一条指令 PC（共享 PC+4/PC+2 增量器）

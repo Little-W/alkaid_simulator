@@ -131,33 +131,57 @@
 `define INST_CSRRCI 3'b111
 `define CSR_ADDR_WIDTH 12
 // 已实现 CSR 读取集合的紧凑寄存选择器完整 CSR 地址仍可用于架构状态写入及写前递
-`define CSR_READ_SEL_WIDTH 5
-`define CSR_READ_NONE          5'd0
-`define CSR_READ_MCYCLE        5'd1
-`define CSR_READ_MCYCLEH       5'd2
-`define CSR_READ_CYCLE         5'd3
-`define CSR_READ_CYCLEH        5'd4
-`define CSR_READ_MINSTRET      5'd5
-`define CSR_READ_MINSTRETH     5'd6
-`define CSR_READ_MTVEC         5'd7
-`define CSR_READ_MCAUSE        5'd8
-`define CSR_READ_MEPC          5'd9
-`define CSR_READ_MIE           5'd10
-`define CSR_READ_MSTATUS       5'd11
-`define CSR_READ_MSCRATCH      5'd12
-`define CSR_READ_MVENDORID     5'd13
-`define CSR_READ_MARCHID       5'd14
-`define CSR_READ_MIMPID        5'd15
-`define CSR_READ_MHARTID       5'd16
-`define CSR_READ_MISA          5'd17
-`define CSR_READ_MEDELEG       5'd18
-`define CSR_READ_MIDELEG       5'd19
-`define CSR_READ_MIP           5'd20
-`define CSR_READ_MTVAL         5'd21
-`define CSR_READ_MCOUNTEREN    5'd22
-`define CSR_READ_MCOUNTINHIBIT 5'd23
-`define CSR_READ_TIME          5'd24
-`define CSR_READ_TIMEH         5'd25
+// RISC-V 特权级编码（2 位）
+`define PRIV_U 2'b00          // 用户模式（User Mode）
+`define PRIV_S 2'b01          // 监管者模式（Supervisor Mode）
+`define PRIV_M 2'b11          // 机器模式（Machine Mode）
+
+`define CSR_READ_SEL_WIDTH 6
+`define CSR_READ_NONE          6'd0
+`define CSR_READ_MCYCLE        6'd1
+`define CSR_READ_MCYCLEH       6'd2
+`define CSR_READ_CYCLE         6'd3
+`define CSR_READ_CYCLEH        6'd4
+`define CSR_READ_MINSTRET      6'd5
+`define CSR_READ_MINSTRETH     6'd6
+`define CSR_READ_MTVEC         6'd7
+`define CSR_READ_MCAUSE        6'd8
+`define CSR_READ_MEPC          6'd9
+`define CSR_READ_MIE           6'd10
+`define CSR_READ_MSTATUS       6'd11
+`define CSR_READ_MSCRATCH      6'd12
+`define CSR_READ_MVENDORID     6'd13
+`define CSR_READ_MARCHID       6'd14
+`define CSR_READ_MIMPID        6'd15
+`define CSR_READ_MHARTID       6'd16
+`define CSR_READ_MISA          6'd17
+`define CSR_READ_MEDELEG       6'd18
+`define CSR_READ_MIDELEG       6'd19
+`define CSR_READ_MIP           6'd20
+`define CSR_READ_MTVAL         6'd21
+`define CSR_READ_MCOUNTEREN    6'd22
+`define CSR_READ_MCOUNTINHIBIT 6'd23
+`define CSR_READ_TIME          6'd24
+`define CSR_READ_TIMEH         6'd25
+`define CSR_READ_INSTRET       6'd26
+`define CSR_READ_INSTRETH      6'd27
+`define CSR_READ_SSTATUS       6'd28
+`define CSR_READ_SIE           6'd29
+`define CSR_READ_STVEC         6'd30
+`define CSR_READ_SCOUNTEREN    6'd31
+`define CSR_READ_SENVCFG       6'd32
+`define CSR_READ_SSCRATCH      6'd33
+`define CSR_READ_SEPC          6'd34
+`define CSR_READ_SCAUSE        6'd35
+`define CSR_READ_STVAL         6'd36
+`define CSR_READ_SIP           6'd37
+`define CSR_READ_SATP          6'd38
+`define CSR_READ_MENVCFG       6'd39
+`define CSR_READ_PMPCFG0       6'd40
+`define CSR_READ_PMPADDR0      6'd41
+`define CSR_READ_PMPADDR1      6'd42
+`define CSR_READ_PMPADDR2      6'd43
+`define CSR_READ_PMPADDR3      6'd44
 
 // CSR 寄存器地址
 // 用户级 CSR 地址
@@ -180,6 +204,8 @@
 `define CSR_SCAUSE 12'h142   // 监管者异常原因寄存器
 `define CSR_STVAL 12'h143   // 监管者陷入值寄存器
 `define CSR_SIP 12'h144   // 监管者中断挂起寄存器
+`define CSR_SENVCFG 12'h10A   // 监管者环境配置寄存器
+`define CSR_SATP 12'h180      // 监管者地址转换与保护寄存器
 
 // 机器级 CSR 地址
 `define CSR_MVENDORID 12'hF11   // 厂商ID寄存器
@@ -198,12 +224,20 @@
 `define CSR_MCAUSE 12'h342   // 机器陷阱原因寄存器
 `define CSR_MTVAL 12'h343   // 机器陷入值寄存器
 `define CSR_MIP 12'h344   // 机器中断挂起寄存器
+`define CSR_MENVCFG 12'h30A   // 机器环境配置寄存器
+`define CSR_PMPCFG0 12'h3A0   // 物理内存保护配置寄存器0
+`define CSR_PMPADDR0 12'h3B0  // 物理内存保护地址寄存器0
+`define CSR_PMPADDR1 12'h3B1  // 物理内存保护地址寄存器1
+`define CSR_PMPADDR2 12'h3B2  // 物理内存保护地址寄存器2
+`define CSR_PMPADDR3 12'h3B3  // 物理内存保护地址寄存器3
 
 // 计数器 CSR 地址
 `define CSR_TIME 12'hC01   // 时间计数器低32位
 `define CSR_TIMEH 12'hC81   // 时间计数器高32位
 `define CSR_CYCLE 12'hC00   // 周期计数器低32位
 `define CSR_CYCLEH 12'hC80   // 周期计数器高32位
+`define CSR_INSTRET 12'hC02  // 用户态退休指令计数器低32位
+`define CSR_INSTRETH 12'hC82 // 用户态退休指令计数器高32位
 
 // 机器模式计数器 CSR 地址
 `define CSR_MCYCLE 12'hB00   // 机器模式周期计数器低32位
@@ -237,6 +271,7 @@
 // 指令译码信息
 `define INST_NOP 32'h00000013
 `define INST_MRET 32'h30200073
+`define INST_SRET 32'h10200073
 `define INST_ECALL 32'h00000073
 `define INST_EBREAK 32'h00100073
 `define INST_DRET 32'h7b200073
@@ -362,13 +397,15 @@
 `define DECINFO_MEM_AMO_OP `DECINFO_GRP_WIDTH+18:`DECINFO_GRP_WIDTH+15
 `define DECINFO_MEM_AMO_D (`DECINFO_GRP_WIDTH+19)
 
-`define DECINFO_SYS_BUS_WIDTH (`DECINFO_GRP_WIDTH+6)
+`define DECINFO_SYS_BUS_WIDTH (`DECINFO_GRP_WIDTH+8)
 `define DECINFO_SYS_ECALL (`DECINFO_GRP_WIDTH+0)
 `define DECINFO_SYS_EBREAK (`DECINFO_GRP_WIDTH+1)
 `define DECINFO_SYS_NOP (`DECINFO_GRP_WIDTH+2)
 `define DECINFO_SYS_MRET (`DECINFO_GRP_WIDTH+3)
 `define DECINFO_SYS_FENCE (`DECINFO_GRP_WIDTH+4)
 `define DECINFO_SYS_DRET (`DECINFO_GRP_WIDTH+5)
+`define DECINFO_SYS_SRET (`DECINFO_GRP_WIDTH+6)
+`define DECINFO_SYS_SFENCE_VMA (`DECINFO_GRP_WIDTH+7)
 
 // 最长的那组
 `define DECINFO_WIDTH `DECINFO_ALU_BUS_WIDTH
@@ -501,9 +538,9 @@
 `define MISA_P_SUPPORT 1'b0  // 保留
 `define MISA_Q_SUPPORT 1'b0  // 四精度浮点扩展
 `define MISA_R_SUPPORT 1'b0  // 保留
-`define MISA_S_SUPPORT 1'b0  // 监管者模式支持
+`define MISA_S_SUPPORT ((`HAS_SUPERVISOR) ? 1'b1 : 1'b0)  // 监管者模式支持
 `define MISA_T_SUPPORT 1'b0  // 保留
-`define MISA_U_SUPPORT 1'b0  // 用户模式支持
+`define MISA_U_SUPPORT ((`HAS_SUPERVISOR) ? 1'b1 : 1'b0)  // 用户模式支持
 `define MISA_V_SUPPORT 1'b0  // 向量扩展
 `define MISA_W_SUPPORT 1'b0  // 保留
 `define MISA_X_SUPPORT 1'b0  // 非标准扩展

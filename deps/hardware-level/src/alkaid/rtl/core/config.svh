@@ -68,6 +68,41 @@
 `endif
 `define HAS_A_RV64 (`IS_RV64 && `HAS_A)
 
+// S/U 特权级架构使能配置（0: 仅 M 模式裸机基线；1: 完整 M/S/U 特权级）
+`ifndef ENABLE_SUPERVISOR
+`define ENABLE_SUPERVISOR 0
+`endif
+`ifdef ALKAID_ENABLE_SUPERVISOR
+`define HAS_SUPERVISOR 1'b1
+`else
+`define HAS_SUPERVISOR (`ENABLE_SUPERVISOR != 0)
+`endif
+
+// Sv39 虚拟内存 MMU 使能配置（0: 关闭，裸机直通；1: 启用 L1/L2 多页并行合并 TLB + 硬件 PTW）
+`ifndef ENABLE_MMU_SV39
+`define ENABLE_MMU_SV39 0
+`endif
+`ifdef ALKAID_ENABLE_MMU_SV39
+`define HAS_MMU_SV39 1'b1
+`else
+`define HAS_MMU_SV39 (`ENABLE_MMU_SV39 != 0)
+`endif
+
+// 高通 Oryon 风格 4 页并行合并 TLB 开关（1: 启用 4 页合并 + L0 4-beat 突发填充；0: 传统单页模式用于 A/B 对比）
+`ifndef ENABLE_TLB_COALESCING
+`define ENABLE_TLB_COALESCING 1
+`endif
+
+// Linux 最小 SoC 平台开关（0: 原裸机 ITCM/DTCM 地址映射；1: BootROM 0x10000 + CLINT + 4MB SiFive PLIC + NS16550A 0x10000000 + 128MB DRAM 0x80000000）
+`ifndef ENABLE_LINUX_SOC
+`define ENABLE_LINUX_SOC 0
+`endif
+`ifdef ALKAID_ENABLE_LINUX_SOC
+`define HAS_LINUX_SOC 1'b1
+`else
+`define HAS_LINUX_SOC (`ENABLE_LINUX_SOC != 0)
+`endif
+
 `ifndef ENABLE_MISALIGNED_DATA
 `define ENABLE_MISALIGNED_DATA 0
 `endif
@@ -272,16 +307,27 @@
 `define DTCM_SIZE (32'h1 << `DTCM_ADDR_WIDTH)           // DTCM大小
 `define SRAM_BASE_ADDR `ALKAID_ADDR_WIDTH'h8000_0000    // 统一总线SRAM基地址
 `define SRAM_SIZE (32'h1 << `SRAM_ADDR_WIDTH)           // 统一总线SRAM大小
+`define DDR_LINUX_ADDR_WIDTH 27                         // Linux 主存 DRAM 地址宽度：128MB (0x8000_0000..0x87FF_FFFF)
+`define DDR_LINUX_BASE_ADDR `ALKAID_ADDR_WIDTH'h8000_0000 // Linux 主存 DRAM 基地址
+`define DDR_LINUX_SIZE (32'h1 << `DDR_LINUX_ADDR_WIDTH)
 
 // 复位向量配置
 `define PC_RESET_BOOTROM `BOOTROM_BASE_ADDR // 从BootROM启动时的复位PC
 `define PC_RESET_ITCM    `ITCM_BASE_ADDR    // 从ITCM启动时的复位PC
+`ifndef PC_RESET_ADDR
+`ifdef ALKAID_ENABLE_LINUX_SOC
+`define PC_RESET_ADDR    `PC_RESET_BOOTROM  // Linux SoC 从 Mini BootROM 启动
+`else
 `define PC_RESET_ADDR    `PC_RESET_ITCM     // 默认复位PC（兼容旧宏）
+`endif
+`endif
 
 // APB地址配置
 `define APB_ADDR_WIDTH 20  // APB地址宽度，20位
 `ifndef APB_BASE_ADDR
-`ifdef JYD_PLATFORM
+`ifdef ALKAID_ENABLE_LINUX_SOC
+`define APB_BASE_ADDR 32'h1000_0000          // Linux SoC APB/UART0 基地址（与 QEMU virt 一致，避开 128MB DRAM）
+`elsif JYD_PLATFORM
 `define APB_BASE_ADDR 32'h8020_0000          // JYD平台外设基地址
 `else
 `define APB_BASE_ADDR 32'h8400_0000          // APB基地址
@@ -296,7 +342,11 @@
 `define CLINT_SIZE (1 << `CLINT_ADDR_WIDTH)  // CLINT大小：64KB
 
 // PLIC地址配置
+`ifdef ALKAID_ENABLE_LINUX_SOC
+`define PLIC_ADDR_WIDTH 22   // Linux SoC SiFive PLIC 地址宽度：4MB (含 Context 0/1 0x200000/0x201000)
+`else
 `define PLIC_ADDR_WIDTH 16   // PLIC地址宽度，16位
+`endif
 `define PLIC_BASE_ADDR 32'h0C00_0000         // PLIC基地址
 `define PLIC_SIZE (1 << `PLIC_ADDR_WIDTH)    // PLIC大小：64KB
 

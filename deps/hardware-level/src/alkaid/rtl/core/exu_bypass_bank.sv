@@ -181,30 +181,56 @@ module exu_bypass_bank #(
                     ((branch_is_eq_mode ? branch_compare_eq : branch_compare_lt_unsigned) ^
                      branch_compare_invert_i);
             end else begin : gen_legacy_branch_compare_other_width
-                // RV64：通用宽度减法比较器
-                logic [`REG_DATA_WIDTH:0] branch_compare_sub;
-                logic                     branch_compare_signs_differ;
-                logic                     branch_compare_lt_signed;
+                // RV64：3-bit 叶块（每块 6 输入=单级 6-LUT）+ 翻转 MSB 统一有/无符号比较 + 3 路平衡归约树，
+                // 复用同一棵 eq2[2:0] 平衡树计算 branch_compare_eq（消除 ~| 64 位线性归约链），
+                // 并将 branch_compare_invert_i 折叠进顶层 6-LUT
+                logic        branch_is_eq_mode;
+                logic        branch_is_lt_signed;
+                logic [21:0] cmp_lt0, cmp_eq0;
+                logic [7:0]  cmp_lt1, cmp_eq1;
+                logic [2:0]  cmp_lt2, cmp_eq2;
+                logic        a63_eff, b63_eff;
+                logic        branch_lt_taken;
+                logic        branch_eq_taken;
 
-                assign branch_compare_sub =
-                    {1'b0, branch_compare_op1} - {1'b0, branch_compare_op2};
-                assign branch_compare_signs_differ =
-                    branch_compare_op1[`REG_DATA_WIDTH-1] ^ branch_compare_op2[`REG_DATA_WIDTH-1];
+                assign branch_is_eq_mode   = (branch_compare_mode_i == 2'b01);
+                assign branch_is_lt_signed = (branch_compare_mode_i == 2'b10);
 
-                assign branch_compare_eq = ~|(branch_compare_op1 ^ branch_compare_op2);
-                assign branch_compare_lt_signed = branch_compare_signs_differ ?
-                    branch_compare_op1[`REG_DATA_WIDTH-1] :
-                    branch_compare_sub[`REG_DATA_WIDTH-1];
-                assign branch_compare_lt_unsigned = branch_compare_sub[`REG_DATA_WIDTH];
-
-                always_comb begin
-                    unique case (branch_compare_mode_i)
-                        2'b01:   cond_branch_taken = branch_compare_eq          ^ branch_compare_invert_i;
-                        2'b10:   cond_branch_taken = branch_compare_lt_signed   ^ branch_compare_invert_i;
-                        2'b11:   cond_branch_taken = branch_compare_lt_unsigned ^ branch_compare_invert_i;
-                        default: cond_branch_taken = 1'b0;
-                    endcase
+                for (genvar blk = 0; blk < 21; blk = blk + 1) begin : g_cmp3_leaf
+                    assign cmp_lt0[blk] = (branch_compare_op1[blk*3 +: 3] <  branch_compare_op2[blk*3 +: 3]);
+                    assign cmp_eq0[blk] = (branch_compare_op1[blk*3 +: 3] == branch_compare_op2[blk*3 +: 3]);
                 end
+                assign a63_eff     = branch_compare_op1[63] ^ branch_is_lt_signed;
+                assign b63_eff     = branch_compare_op2[63] ^ branch_is_lt_signed;
+                assign cmp_lt0[21] = (~a63_eff) & b63_eff;
+                assign cmp_eq0[21] = ~(branch_compare_op1[63] ^ branch_compare_op2[63]);
+
+                for (genvar i = 0; i < 7; i = i + 1) begin : g_cmp3_lvl1
+                    assign cmp_lt1[i] = cmp_lt0[3*i+2] | (cmp_eq0[3*i+2] & cmp_lt0[3*i+1]) |
+                                        (cmp_eq0[3*i+2] & cmp_eq0[3*i+1] & cmp_lt0[3*i]);
+                    assign cmp_eq1[i] = cmp_eq0[3*i+2] & cmp_eq0[3*i+1] & cmp_eq0[3*i];
+                end
+                assign cmp_lt1[7] = cmp_lt0[21];
+                assign cmp_eq1[7] = cmp_eq0[21];
+
+                for (genvar i = 0; i < 2; i = i + 1) begin : g_cmp3_lvl2
+                    assign cmp_lt2[i] = cmp_lt1[3*i+2] | (cmp_eq1[3*i+2] & cmp_lt1[3*i+1]) |
+                                        (cmp_eq1[3*i+2] & cmp_eq1[3*i+1] & cmp_lt1[3*i]);
+                    assign cmp_eq2[i] = cmp_eq1[3*i+2] & cmp_eq1[3*i+1] & cmp_eq1[3*i];
+                end
+                assign cmp_lt2[2] = cmp_lt1[7] | (cmp_eq1[7] & cmp_lt1[6]);
+                assign cmp_eq2[2] = cmp_eq1[7] & cmp_eq1[6];
+
+                assign branch_compare_eq          = cmp_eq2[2] & cmp_eq2[1] & cmp_eq2[0];
+                assign branch_compare_lt_unsigned = 1'b0;
+                assign branch_eq_taken            = branch_compare_eq ^ branch_compare_invert_i;
+                assign branch_lt_taken            =
+                    (cmp_lt2[2] | (cmp_eq2[2] & cmp_lt2[1]) | (cmp_eq2[2] & cmp_eq2[1] & cmp_lt2[0])) ^
+                    branch_compare_invert_i;
+
+                assign cond_branch_taken =
+                    (branch_compare_mode_i == 2'b00) ? 1'b0 :
+                    (branch_is_eq_mode ? branch_eq_taken : branch_lt_taken);
             end
 
             assign cond_branch_taken_o = cond_branch_taken;

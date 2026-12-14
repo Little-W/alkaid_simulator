@@ -32,6 +32,9 @@
 // 启用相关参数后，缓存和缓冲只位于处理器核外部
 module alkaid_soc_top #(
     parameter bit ENABLE_RV64            = `IS_RV64,
+    parameter bit ENABLE_SUPERVISOR      = `HAS_SUPERVISOR,
+    parameter bit ENABLE_MMU_SV39        = `HAS_MMU_SV39,
+    parameter bit ENABLE_TLB_COALESCING  = `ENABLE_TLB_COALESCING,
     parameter int PIPELINE_STAGES        = `PIPELINE_STAGES,
     parameter bit ENABLE_ZBA             = `HAS_ZBA,
     parameter bit ENABLE_ZBB             = `HAS_ZBB,
@@ -220,6 +223,25 @@ module alkaid_soc_top #(
     input  wire jtag_tdi_i,
     output wire jtag_tdo_o,
     input  wire jtag_trst_n_i
+`ifdef ALKAID_ENABLE_LINUX_SOC
+    ,
+    // Linux 仿真串口旁路收发接口（直连 ns16550a_uart_apb，供 Verilator 实时打印与注入命令）
+    output wire       sim_uart_tx_valid_o,
+    output wire [7:0] sim_uart_tx_data_o,
+    input  wire       sim_uart_rx_valid_i,
+    input  wire [7:0] sim_uart_rx_data_i,
+    output wire       sim_uart_rx_ready_o,
+
+    // MMU / TLB 性能计数脉冲输出（启用 ALKAID_ENABLE_MMU_SV39 时直连 core_top）
+    output wire       perf_itlb_hit_o,
+    output wire       perf_itlb_miss_o,
+    output wire       perf_dtlb_hit_o,
+    output wire       perf_dtlb_miss_o,
+    output wire       perf_stlb_hit_o,
+    output wire       perf_stlb_miss_o,
+    output wire       perf_ptw_req_o,
+    output wire       perf_coalesced_fills_o
+`endif
 );
 
     // ========================================================================
@@ -810,6 +832,7 @@ module alkaid_soc_top #(
     logic                        clint_misaligned_store_o;
     logic                        clint_misaligned_fetch_o;
     logic                        clint_exu_stall_o;
+    logic                        clint_csr_irq_hold_o;
     logic                        clint_we_i;
     logic [`BUS_ADDR_WIDTH-1:0]  clint_waddr_i;
     logic [`BUS_ADDR_WIDTH-1:0]  clint_raddr_i;
@@ -820,6 +843,55 @@ module alkaid_soc_top #(
     logic [`REG_DATA_WIDTH-1:0]  clint_csr_mstatus_o;
     logic [`REG_DATA_WIDTH-1:0]  clint_csr_mie_o;
     logic                        clint_ext_int_req;
+
+    // 监管态与 MMU 互连信号（core_top <-> clint <-> plic）
+    wire                        clint_priv_we;
+    wire [1:0]                  clint_priv_next;
+    wire [63:0]                 clint_mtime;
+    wire                        clint_timer_irq;
+    wire                        clint_soft_irq;
+    wire                        plic_seip;
+    wire                        clint_sys_op_sret_o;
+    wire                        clint_inst_access_fault_o;
+    wire                        clint_load_access_fault_o;
+    wire                        clint_store_access_fault_o;
+    wire                        clint_inst_page_fault_o;
+    wire                        clint_load_page_fault_o;
+    wire                        clint_store_page_fault_o;
+    wire [`REG_DATA_WIDTH-1:0]  clint_fault_addr_o;
+    wire [`REG_DATA_WIDTH-1:0]  clint_csr_stvec_o;
+    wire [`REG_DATA_WIDTH-1:0]  clint_csr_sepc_o;
+    wire [`REG_DATA_WIDTH-1:0]  clint_csr_medeleg_o;
+    wire [`REG_DATA_WIDTH-1:0]  clint_csr_mideleg_o;
+    wire [`REG_DATA_WIDTH-1:0]  clint_csr_mip_o;
+    wire [1:0]                  core_cur_priv_o;
+    wire [`REG_DATA_WIDTH-1:0]  core_csr_satp_o;
+    wire                        core_csr_mstatus_mprv_o;
+    wire [1:0]                  core_csr_mstatus_mpp_o;
+    wire                        core_csr_mstatus_sum_o;
+    wire                        core_csr_mstatus_mxr_o;
+    wire                        core_sfence_vma_valid_o;
+    wire [`REG_DATA_WIDTH-1:0]  core_sfence_vma_vaddr_o;
+    wire                        core_sfence_vma_vaddr_valid_o;
+    wire [15:0]                 core_sfence_vma_asid_o;
+    wire                        core_sfence_vma_asid_valid_o;
+
+`ifdef ALKAID_ENABLE_LINUX_SOC
+    // Linux 串口中断请求（连接至 PLIC 中断源 ID 1）
+    wire                        linux_uart0_irq;
+`else
+    // 非 Linux SoC 模式下用哑线吸收 core_top 的 8 个 MMU 性能计数脉冲输出，消除 PINMISSING 告警
+    /* verilator lint_off UNUSED */
+    logic unused_perf_itlb_hit;
+    logic unused_perf_itlb_miss;
+    logic unused_perf_dtlb_hit;
+    logic unused_perf_dtlb_miss;
+    logic unused_perf_stlb_hit;
+    logic unused_perf_stlb_miss;
+    logic unused_perf_ptw_req;
+    logic unused_perf_coalesced_fills;
+    /* verilator lint_on UNUSED */
+`endif
 
     // 默认短流水配置启用 USE_LEGACY_BPU，因为把循环分支全部延后到 EXU 判定会降低指令吞吐
     // 浅流水的跳转地址修正开销不足以抵消该损失，性能配置通过 ENABLE_BPU_ENHANCED 显式选择增强预测器
@@ -1190,6 +1262,11 @@ module alkaid_soc_top #(
     core_top #(
         .PIPELINE_STAGES       (PIPELINE_STAGES),
         .ENABLE_RV64           (ENABLE_RV64),
+        .ENABLE_SUPERVISOR     (ENABLE_SUPERVISOR),
+`ifdef ALKAID_ENABLE_MMU_SV39
+        .ENABLE_MMU_SV39       (ENABLE_MMU_SV39),
+        .ENABLE_TLB_COALESCING (ENABLE_TLB_COALESCING),
+`endif
         .ENABLE_ZBA            (ENABLE_ZBA),
         .ENABLE_ZBB            (ENABLE_ZBB),
         .ENABLE_ZBS            (ENABLE_ZBS),
@@ -1251,6 +1328,7 @@ module alkaid_soc_top #(
         .clint_misaligned_store_o(clint_misaligned_store_o),
         .clint_misaligned_fetch_o(clint_misaligned_fetch_o),
         .clint_exu_stall_o     (clint_exu_stall_o),
+        .clint_csr_irq_hold_o  (clint_csr_irq_hold_o),
         .clint_we_i            (clint_we_i),
         .clint_waddr_i         (clint_waddr_i),
         .clint_raddr_i         (clint_raddr_i),
@@ -1260,6 +1338,58 @@ module alkaid_soc_top #(
         .clint_csr_mepc_o      (clint_csr_mepc_o),
         .clint_csr_mstatus_o   (clint_csr_mstatus_o),
         .clint_csr_mie_o       (clint_csr_mie_o),
+
+        // 监管态与 MMU 扩展接口连接
+        .clint_priv_we_i           (clint_priv_we),
+        .clint_priv_next_i         (clint_priv_next),
+        .mtime_i                   (clint_mtime),
+        .meip_i                    (clint_ext_int_req),
+        .mtip_i                    (clint_timer_irq),
+        .msip_i                    (clint_soft_irq),
+        .seip_i                    (plic_seip),
+        .clint_sys_op_sret_o       (clint_sys_op_sret_o),
+        .clint_inst_access_fault_o (clint_inst_access_fault_o),
+        .clint_load_access_fault_o (clint_load_access_fault_o),
+        .clint_store_access_fault_o(clint_store_access_fault_o),
+        .clint_inst_page_fault_o   (clint_inst_page_fault_o),
+        .clint_load_page_fault_o   (clint_load_page_fault_o),
+        .clint_store_page_fault_o  (clint_store_page_fault_o),
+        .clint_fault_addr_o        (clint_fault_addr_o),
+        .clint_csr_stvec_o         (clint_csr_stvec_o),
+        .clint_csr_sepc_o          (clint_csr_sepc_o),
+        .clint_csr_medeleg_o       (clint_csr_medeleg_o),
+        .clint_csr_mideleg_o       (clint_csr_mideleg_o),
+        .clint_csr_mip_o           (clint_csr_mip_o),
+        .cur_priv_o                (core_cur_priv_o),
+        .csr_satp_o                (core_csr_satp_o),
+        .csr_mstatus_mprv_o        (core_csr_mstatus_mprv_o),
+        .csr_mstatus_mpp_o         (core_csr_mstatus_mpp_o),
+        .csr_mstatus_sum_o         (core_csr_mstatus_sum_o),
+        .csr_mstatus_mxr_o         (core_csr_mstatus_mxr_o),
+        .sfence_vma_valid_o        (core_sfence_vma_valid_o),
+        .sfence_vma_vaddr_o        (core_sfence_vma_vaddr_o),
+        .sfence_vma_vaddr_valid_o  (core_sfence_vma_vaddr_valid_o),
+        .sfence_vma_asid_o         (core_sfence_vma_asid_o),
+        .sfence_vma_asid_valid_o   (core_sfence_vma_asid_valid_o),
+`ifdef ALKAID_ENABLE_LINUX_SOC
+        .perf_itlb_hit_o           (perf_itlb_hit_o),
+        .perf_itlb_miss_o          (perf_itlb_miss_o),
+        .perf_dtlb_hit_o           (perf_dtlb_hit_o),
+        .perf_dtlb_miss_o          (perf_dtlb_miss_o),
+        .perf_stlb_hit_o           (perf_stlb_hit_o),
+        .perf_stlb_miss_o          (perf_stlb_miss_o),
+        .perf_ptw_req_o            (perf_ptw_req_o),
+        .perf_coalesced_fills_o    (perf_coalesced_fills_o),
+`else
+        .perf_itlb_hit_o           (unused_perf_itlb_hit),
+        .perf_itlb_miss_o          (unused_perf_itlb_miss),
+        .perf_dtlb_hit_o           (unused_perf_dtlb_hit),
+        .perf_dtlb_miss_o          (unused_perf_dtlb_miss),
+        .perf_stlb_hit_o           (unused_perf_stlb_hit),
+        .perf_stlb_miss_o          (unused_perf_stlb_miss),
+        .perf_ptw_req_o            (unused_perf_ptw_req),
+        .perf_coalesced_fills_o    (unused_perf_coalesced_fills),
+`endif
 
         // M0_AXI_* carries native AXI4-Full instruction reads.
         .M0_AXI_ARID   (M0_AXI_ARID),
@@ -1362,12 +1492,13 @@ module alkaid_soc_top #(
 
     // CLINT 同时处理异常、软件/定时中断和其 AXI-Lite 配置寄存器
     clint #(
-        .PIPELINE_STAGES(PIPELINE_STAGES)
+        .PIPELINE_STAGES  (PIPELINE_STAGES),
+        .ENABLE_SUPERVISOR(ENABLE_SUPERVISOR)
     ) u_clint (
         .clk               (clk),
         .rst_n             (soc_rst_n),
         .inst_addr_i       (clint_inst_addr_o),
-        .inst_data_i       (clint_inst_data_o),
+        .inst_data_i       ({{(`REG_DATA_WIDTH-`INST_DATA_WIDTH){1'b0}}, clint_inst_data_o}),
         .inst_valid_i      (clint_inst_valid_o),
         .inst_len_2_i      (clint_inst_len_2_o),
         .jump_flag_i       (clint_jump_flag_o),
@@ -1382,6 +1513,7 @@ module alkaid_soc_top #(
         .misaligned_store_i(clint_misaligned_store_o),
         .misaligned_fetch_i(clint_misaligned_fetch_o),
         .exu_stall_i       (clint_exu_stall_o),
+        .csr_irq_hold_i    (clint_csr_irq_hold_o),
         .data_i            (clint_data_o),
         .csr_mtvec         (clint_csr_mtvec_o),
         .csr_mepc          (clint_csr_mepc_o),
@@ -1393,8 +1525,28 @@ module alkaid_soc_top #(
         .data_o            (clint_data_i),
         .int_addr_o        (clint_int_addr_i),
         .int_jump_o        (clint_int_jump_i),
-        .int_assert_o      (clint_int_assert_i),
-        .ext_int_req_i     (clint_ext_int_req),
+        .int_assert_o        (clint_int_assert_i),
+        .ext_int_req_i       (clint_ext_int_req),
+        // 监管态与特权级切换接口连接
+        .cur_priv_i          (core_cur_priv_o),
+        .sys_op_sret_i       (clint_sys_op_sret_o),
+        .inst_access_fault_i (clint_inst_access_fault_o),
+        .load_access_fault_i (clint_load_access_fault_o),
+        .store_access_fault_i(clint_store_access_fault_o),
+        .inst_page_fault_i   (clint_inst_page_fault_o),
+        .load_page_fault_i   (clint_load_page_fault_o),
+        .store_page_fault_i  (clint_store_page_fault_o),
+        .fault_addr_i        (clint_fault_addr_o),
+        .csr_stvec           (clint_csr_stvec_o),
+        .csr_sepc            (clint_csr_sepc_o),
+        .csr_medeleg         (clint_csr_medeleg_o),
+        .csr_mideleg         (clint_csr_mideleg_o),
+        .csr_mip             (clint_csr_mip_o),
+        .priv_we_o           (clint_priv_we),
+        .priv_next_o         (clint_priv_next),
+        .mtime_o             (clint_mtime),
+        .timer_irq_o         (clint_timer_irq),
+        .soft_irq_o          (clint_soft_irq),
         .S_AXI_ACLK        (OM1_AXI_ACLK),
         .S_AXI_ARESETN     (OM1_AXI_ARESETN),
         .S_AXI_AWID        (OM1_AXI_AWID),
@@ -1436,6 +1588,59 @@ module alkaid_soc_top #(
         .S_AXI_RREADY      (OM1_AXI_RREADY)
     );
 
+`ifdef ALKAID_ENABLE_LINUX_SOC
+    // Linux 最小 SoC：使用标准 SiFive 兼容 PLIC（4MB 窗口，0x0C00_0000，支持 M/S 双上下文）
+    plic_sifive #(
+        .C_S_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
+        .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
+        .C_S_AXI_ADDR_WIDTH(`PLIC_ADDR_WIDTH),
+        .NUM_SOURCES       (31)
+    ) u_plic_sifive (
+        .S_AXI_ACLK   (OM2_AXI_ACLK),
+        .S_AXI_ARESETN(OM2_AXI_ARESETN),
+        .S_AXI_AWID   (OM2_AXI_AWID),
+        .S_AXI_AWADDR (OM2_AXI_AWADDR[`PLIC_ADDR_WIDTH-1:0]),
+        .S_AXI_AWLEN  (OM2_AXI_AWLEN),
+        .S_AXI_AWSIZE (OM2_AXI_AWSIZE),
+        .S_AXI_AWBURST(OM2_AXI_AWBURST),
+        .S_AXI_AWLOCK (OM2_AXI_AWLOCK),
+        .S_AXI_AWCACHE(OM2_AXI_AWCACHE),
+        .S_AXI_AWPROT (OM2_AXI_AWPROT),
+        .S_AXI_AWQOS  (OM2_AXI_AWQOS),
+        .S_AXI_AWVALID(OM2_AXI_AWVALID),
+        .S_AXI_AWREADY(OM2_AXI_AWREADY),
+        .S_AXI_WDATA  (OM2_AXI_WDATA),
+        .S_AXI_WSTRB  (OM2_AXI_WSTRB),
+        .S_AXI_WLAST  (OM2_AXI_WLAST),
+        .S_AXI_WVALID (OM2_AXI_WVALID),
+        .S_AXI_WREADY (OM2_AXI_WREADY),
+        .S_AXI_BID    (OM2_AXI_BID),
+        .S_AXI_BRESP  (OM2_AXI_BRESP),
+        .S_AXI_BVALID (OM2_AXI_BVALID),
+        .S_AXI_BREADY (OM2_AXI_BREADY),
+        .S_AXI_ARID   (OM2_AXI_ARID),
+        .S_AXI_ARADDR (OM2_AXI_ARADDR[`PLIC_ADDR_WIDTH-1:0]),
+        .S_AXI_ARLEN  (OM2_AXI_ARLEN),
+        .S_AXI_ARSIZE (OM2_AXI_ARSIZE),
+        .S_AXI_ARBURST(OM2_AXI_ARBURST),
+        .S_AXI_ARLOCK (OM2_AXI_ARLOCK),
+        .S_AXI_ARCACHE(OM2_AXI_ARCACHE),
+        .S_AXI_ARPROT (OM2_AXI_ARPROT),
+        .S_AXI_ARQOS  (OM2_AXI_ARQOS),
+        .S_AXI_ARVALID(OM2_AXI_ARVALID),
+        .S_AXI_ARREADY(OM2_AXI_ARREADY),
+        .S_AXI_RID    (OM2_AXI_RID),
+        .S_AXI_RDATA  (OM2_AXI_RDATA),
+        .S_AXI_RRESP  (OM2_AXI_RRESP),
+        .S_AXI_RLAST  (OM2_AXI_RLAST),
+        .S_AXI_RVALID (OM2_AXI_RVALID),
+        .S_AXI_RREADY (OM2_AXI_RREADY),
+        // 中断源 ID 1 绑定至 ns16550a_uart_apb（与 alkaid_linux.dts 中 interrupts = <1> 一致）
+        .irq_sources_i({30'd0, linux_uart0_irq}),
+        .meip_o       (clint_ext_int_req),
+        .seip_o       (plic_seip)
+    );
+`else
     // PLIC 汇聚外设中断，优先级寄存器通过独立 AXI-Lite 从端访问
     plic_top #(
         .C_S_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
@@ -1484,6 +1689,8 @@ module alkaid_soc_top #(
         .irq_sources  (irq_vec),
         .irq_valid    (clint_ext_int_req)
     );
+    assign plic_seip = 1'b0;
+`endif
 
     // ========================================================================
     // 10. APB 外设子系统例化（AXI2APB 桥、标准/JYD 外设顶层与 GPIO 方向极性适配）
@@ -1546,7 +1753,58 @@ module alkaid_soc_top #(
         .PRESETn      (PRESETn)
     );
 
-`ifdef JYD_PLATFORM
+`ifdef ALKAID_ENABLE_LINUX_SOC
+    // Linux 最小 SoC：将 ns16550a_uart_apb 直接挂载于 APB 槽位 0（0x1000_0000..0x1000_0FFF）
+    // 严格匹配 alkaid_linux.dts 中 serial@10000000（reg-shift=<2>, reg-io-width=<4>）
+    ns16550a_uart_apb #(
+        .APB_ADDR_WIDTH(12),
+        .FIFO_DEPTH    (16),
+        .RX_TIMEOUT_CYC(64),
+        .SIM_INSTANT_TX(1'b1)
+    ) u_linux_uart0 (
+        .PCLK          (PCLK),
+        .PRESETn       (PRESETn),
+        .PADDR         (PADDR[11:0]),
+        .PWDATA        (PWDATA),
+        .PWRITE        (PWRITE),
+        .PSEL          (PSEL[0]),
+        .PENABLE       (PENABLE),
+        .PRDATA        (PRDATA[0]),
+        .PREADY        (PREADY[0]),
+        .PSLVERR       (PSLVERR[0]),
+        .rx_i          (uart0_rxd_i),
+        .tx_o          (uart0_txd_o),
+        .irq_o         (linux_uart0_irq),
+        .sim_tx_valid_o(sim_uart_tx_valid_o),
+        .sim_tx_data_o (sim_uart_tx_data_o),
+        .sim_rx_valid_i(sim_uart_rx_valid_i),
+        .sim_rx_data_i (sim_uart_rx_data_i),
+        .sim_rx_ready_o(sim_uart_rx_ready_o)
+    );
+
+    // 其余未使用的 APB 槽位立即返回空闲就绪，避免软件误访时总线挂死
+    genvar apb_slot;
+    generate
+        for (apb_slot = 1; apb_slot < `APB_DEV_COUNT; apb_slot = apb_slot + 1) begin : gen_linux_unused_apb
+            assign PRDATA[apb_slot]  = 32'd0;
+            assign PREADY[apb_slot]  = 1'b1;
+            assign PSLVERR[apb_slot] = 1'b0;
+        end
+    endgenerate
+
+    assign gpio0_out_o     = 32'd0;
+    assign gpio1_out_o     = 32'd0;
+    assign gpio0_dir       = 32'd0;
+    assign gpio1_dir       = 32'd0;
+    assign uart0_event     = linux_uart0_irq;
+    assign uart1_event     = 1'b0;
+    assign spi_events      = 1'b0;
+    assign i2c0_interrupt  = 1'b0;
+    assign i2c1_interrupt  = 1'b0;
+    assign gpio0_interrupt = 1'b0;
+    assign gpio1_interrupt = 1'b0;
+    assign timer_events    = 4'b0;
+`elsif JYD_PLATFORM
     logic [39:0] jyd_virtual_seg;
     logic [31:0] jyd_seg_raw;
     logic [31:0] jyd_counter_ms;
@@ -2235,6 +2493,120 @@ module alkaid_soc_top #(
         .S_AXI_RREADY (DTCM_AXI_RREADY)
     );
 
+`ifdef ALKAID_ENABLE_LINUX_SOC
+    assign SRAM_AXI_RDATA_RAW          = '0;
+    assign SRAM_AXI_RDATA_FIFO_HEAD    = '0;
+    assign SRAM_AXI_RDATA_FIFO_NONEMPTY = 1'b0;
+
+    // 128MB 外部仿真 DDR（0x8000_0000..0x87FF_FFFF，复用统一总线 SRAM_AXI 端口，关闭时序延迟以加速 Linux 启动）
+    ddr_sim_axi_controller #(
+        .C_S_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
+        .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
+        .C_S_AXI_ADDR_WIDTH(`BUS_ADDR_WIDTH),
+        .BASE_ADDR         (64'(`DDR_LINUX_BASE_ADDR)),
+        .MEMORY_BYTES      (64'h0000_0000_0800_0000),
+        .ENABLE_DDR_TIMING (1'b0)
+    ) u_ddr_sim (
+        .S_AXI_ACLK   (clk),
+        .S_AXI_ARESETN(soc_rst_n),
+        .S_AXI_AWID   (SRAM_AXI_AWID),
+        .S_AXI_AWADDR (SRAM_AXI_AWADDR),
+        .S_AXI_AWLEN  (SRAM_AXI_AWLEN),
+        .S_AXI_AWSIZE (SRAM_AXI_AWSIZE),
+        .S_AXI_AWBURST(SRAM_AXI_AWBURST),
+        .S_AXI_AWLOCK (SRAM_AXI_AWLOCK),
+        .S_AXI_AWCACHE(SRAM_AXI_AWCACHE),
+        .S_AXI_AWPROT (SRAM_AXI_AWPROT),
+        .S_AXI_AWQOS  (SRAM_AXI_AWQOS),
+        .S_AXI_AWVALID(SRAM_AXI_AWVALID),
+        .S_AXI_AWREADY(SRAM_AXI_AWREADY),
+        .S_AXI_WDATA  (SRAM_AXI_WDATA),
+        .S_AXI_WSTRB  (SRAM_AXI_WSTRB),
+        .S_AXI_WLAST  (SRAM_AXI_WLAST),
+        .S_AXI_WVALID (SRAM_AXI_WVALID),
+        .S_AXI_WREADY (SRAM_AXI_WREADY),
+        .S_AXI_BID    (SRAM_AXI_BID),
+        .S_AXI_BRESP  (SRAM_AXI_BRESP),
+        .S_AXI_BVALID (SRAM_AXI_BVALID),
+        .S_AXI_BREADY (SRAM_AXI_BREADY),
+        .S_AXI_ARID   (SRAM_AXI_ARID),
+        .S_AXI_ARADDR (SRAM_AXI_ARADDR),
+        .S_AXI_ARLEN  (SRAM_AXI_ARLEN),
+        .S_AXI_ARSIZE (SRAM_AXI_ARSIZE),
+        .S_AXI_ARBURST(SRAM_AXI_ARBURST),
+        .S_AXI_ARLOCK (SRAM_AXI_ARLOCK),
+        .S_AXI_ARCACHE(SRAM_AXI_ARCACHE),
+        .S_AXI_ARPROT (SRAM_AXI_ARPROT),
+        .S_AXI_ARQOS  (SRAM_AXI_ARQOS),
+        .S_AXI_ARVALID(SRAM_AXI_ARVALID),
+        .S_AXI_ARREADY(SRAM_AXI_ARREADY),
+        .S_AXI_RID    (SRAM_AXI_RID),
+        .S_AXI_RDATA  (SRAM_AXI_RDATA),
+        .S_AXI_RRESP  (SRAM_AXI_RRESP),
+        .S_AXI_RLAST  (SRAM_AXI_RLAST),
+        .S_AXI_RVALID (SRAM_AXI_RVALID),
+        .S_AXI_RREADY (SRAM_AXI_RREADY)
+    );
+
+    // 4KB 只读 Linux 启动 ROM（0x0001_0000），上电后设置 a0=mhartid, a1=0x87F0_0000 并跳转 0x8000_0000
+    linux_bootrom_axi #(
+        .C_S_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
+        .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
+        .C_S_AXI_ADDR_WIDTH(`BOOTROM_ADDR_WIDTH)
+    ) u_linux_bootrom (
+        .S_AXI_ACLK   (clk),
+        .S_AXI_ARESETN(soc_rst_n),
+        .S_AXI_AWID   (BOOTROM_AXI_AWID),
+        .S_AXI_AWADDR (BOOTROM_AXI_AWADDR[`BOOTROM_ADDR_WIDTH-1:0]),
+        .S_AXI_AWLEN  (BOOTROM_AXI_AWLEN),
+        .S_AXI_AWSIZE (BOOTROM_AXI_AWSIZE),
+        .S_AXI_AWBURST(BOOTROM_AXI_AWBURST),
+        .S_AXI_AWLOCK (1'b0),
+        .S_AXI_AWCACHE(4'd0),
+        .S_AXI_AWPROT (3'd0),
+        .S_AXI_AWQOS  (4'd0),
+        .S_AXI_AWVALID(BOOTROM_AXI_AWVALID),
+        .S_AXI_AWREADY(BOOTROM_AXI_AWREADY),
+        .S_AXI_WDATA  (BOOTROM_AXI_WDATA),
+        .S_AXI_WSTRB  (BOOTROM_AXI_WSTRB),
+        .S_AXI_WLAST  (BOOTROM_AXI_WLAST),
+        .S_AXI_WVALID (BOOTROM_AXI_WVALID),
+        .S_AXI_WREADY (BOOTROM_AXI_WREADY),
+        .S_AXI_BID    (BOOTROM_AXI_BID),
+        .S_AXI_BRESP  (BOOTROM_AXI_BRESP),
+        .S_AXI_BVALID (BOOTROM_AXI_BVALID),
+        .S_AXI_BREADY (BOOTROM_AXI_BREADY),
+        .S_AXI_ARID   (BOOTROM_AXI_ARID),
+        .S_AXI_ARADDR (BOOTROM_AXI_ARADDR[`BOOTROM_ADDR_WIDTH-1:0]),
+        .S_AXI_ARLEN  (BOOTROM_AXI_ARLEN),
+        .S_AXI_ARSIZE (BOOTROM_AXI_ARSIZE),
+        .S_AXI_ARBURST(BOOTROM_AXI_ARBURST),
+        .S_AXI_ARLOCK (1'b0),
+        .S_AXI_ARCACHE(4'd0),
+        .S_AXI_ARPROT (3'd0),
+        .S_AXI_ARQOS  (4'd0),
+        .S_AXI_ARVALID(BOOTROM_AXI_ARVALID),
+        .S_AXI_ARREADY(BOOTROM_AXI_ARREADY),
+        .S_AXI_RID    (BOOTROM_AXI_RID),
+        .S_AXI_RDATA  (BOOTROM_AXI_RDATA),
+        .S_AXI_RRESP  (BOOTROM_AXI_RRESP),
+        .S_AXI_RLAST  (BOOTROM_AXI_RLAST),
+        .S_AXI_RVALID (BOOTROM_AXI_RVALID),
+        .S_AXI_RREADY (BOOTROM_AXI_RREADY)
+    );
+
+`ifndef ALKAID_ENABLE_MMU_SV39
+    // 未启用 Sv39 MMU 时，将性能计数输出绑定为 0
+    assign perf_itlb_hit_o        = 1'b0;
+    assign perf_itlb_miss_o       = 1'b0;
+    assign perf_dtlb_hit_o        = 1'b0;
+    assign perf_dtlb_miss_o       = 1'b0;
+    assign perf_stlb_hit_o        = 1'b0;
+    assign perf_stlb_miss_o       = 1'b0;
+    assign perf_ptw_req_o         = 1'b0;
+    assign perf_coalesced_fills_o = 1'b0;
+`endif
+`else
     // u_sram 提供统一总线主 SRAM（0x8000_0000，256 KB）；伪双端口 RAM 支持并发读写
     gnrl_ram_pseudo_dual_axi #(
         .ADDR_WIDTH        (`SRAM_ADDR_WIDTH),
@@ -2329,6 +2701,7 @@ module alkaid_soc_top #(
         .S_AXI_RVALID (BOOTROM_AXI_RVALID),
         .S_AXI_RREADY (BOOTROM_AXI_RREADY)
     );
+`endif
 
 endmodule
 

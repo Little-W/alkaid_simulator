@@ -91,10 +91,16 @@ module ifu_tcm_router #(
 
     localparam logic [ADDR_WIDTH-1:0] ITCM_BASE_PADDED = ADDR_WIDTH'(`ITCM_BASE_ADDR);
 
-    // 地址译码：命中 ITCM 地址窗口则走直连通路
+    // 地址译码：将高/低两段并行比对（各 <=2 级 6-LUT），在 s_arready_comb 中直接 6 输入折叠，减少 1 级 6-LUT
+    localparam int HIT_MID_BIT = (ADDR_WIDTH + `ITCM_ADDR_WIDTH) / 2;
+    logic hit_itcm_hi;
+    logic hit_itcm_lo;
     logic hit_itcm;
-    assign hit_itcm = (S_AXI_ARADDR[ADDR_WIDTH-1:`ITCM_ADDR_WIDTH] ==
-                       ITCM_BASE_PADDED[ADDR_WIDTH-1:`ITCM_ADDR_WIDTH]);
+    assign hit_itcm_hi = (S_AXI_ARADDR[ADDR_WIDTH-1:HIT_MID_BIT] ==
+                          ITCM_BASE_PADDED[ADDR_WIDTH-1:HIT_MID_BIT]);
+    assign hit_itcm_lo = (S_AXI_ARADDR[HIT_MID_BIT-1:`ITCM_ADDR_WIDTH] ==
+                          ITCM_BASE_PADDED[HIT_MID_BIT-1:`ITCM_ADDR_WIDTH]);
+    assign hit_itcm    = hit_itcm_hi && hit_itcm_lo;
 
     // 在途计数、预寄存发射/有效标志与 2 项移位队头 ITCM 响应队列
     logic [2:0]            axi_inflight_cnt_q;
@@ -151,8 +157,8 @@ module ifu_tcm_router #(
     logic                        s_rvalid_comb;
     logic                        m_rready_comb;
 
-    assign s_arready_comb = hit_itcm ? (itcm_can_issue_q && itcm_gnt_i) :
-                                       (axi_can_issue_q && M_AXI_ARREADY);
+    assign s_arready_comb = (hit_itcm_hi && hit_itcm_lo) ? (itcm_can_issue_q && itcm_gnt_i) :
+                                                           (axi_can_issue_q && M_AXI_ARREADY);
 
     assign s_rvalid_comb = resp_from_itcm || (axi_r_pending_q && M_AXI_RVALID);
     assign s_rdata_comb  = itcm_skid_has_data ? itcm_skid_data0_q :

@@ -16,7 +16,7 @@ module rvc_decompressor #(
     parameter bit ENABLE_RV64 = 1'b0
 ) (
     input  wire  [15:0] inst_i, // 16 位 RVC 压缩指令输入
-    output logic [31:0] inst_o  // 解压后的 32 位标准指令输出
+    output wire  [31:0] inst_o  // 解压后的 32 位标准指令输出
 );
     // 提取 RVC 压缩指令公共字段与压缩寄存器索引（x8..x15）
     logic [1:0] op;
@@ -141,131 +141,116 @@ module rvc_decompressor #(
     assign shamt =
         {6'b000000, inst_i[12], inst_i[6:2]};
 
-    // 三个 op 大类分别覆盖紧凑寄存器访存、算术与转移、栈指针访存
-    // 默认输出 INST_NONE，保证未实现和保留编码不会被误执行
-    always_comb begin
-        inst_o = `INST_NONE;
-        unique case (op)
-            2'b00: begin
-                unique case (funct3)
-                    3'b000: begin
-                        // C.ADDI4SPN 的零立即数是保留编码
-                        if (imm_addi4spn != 12'b0) begin
-                            inst_o = enc_i(imm_addi4spn, 5'd2, 3'b000, rd_p, 7'b0010011);
-                        end
-                    end
-                    3'b010: inst_o = enc_i(imm_lw, rs1_p, 3'b010, rd_p, 7'b0000011);
-                    3'b011: begin
-                        // C.LD/C.SD 仅在 RV64 配置可见
-                        if (ENABLE_RV64) begin
-                            inst_o = enc_i(imm_ld, rs1_p, 3'b011, rd_p, 7'b0000011);
-                        end
-                    end
-                    3'b110: inst_o = enc_s(imm_lw, rs2_p, rs1_p, 3'b010);
-                    3'b111: begin
-                        if (ENABLE_RV64) begin
-                            inst_o = enc_s(imm_ld, rs2_p, rs1_p, 3'b011);
-                        end
-                    end
-                    default: inst_o = `INST_NONE;
-                endcase
-            end
-            2'b01: begin
-                unique case (funct3)
-                    3'b000: inst_o = enc_i(imm_addi, rs1, 3'b000, rd, 7'b0010011);
-                    3'b001: begin
-                        if (ENABLE_RV64) begin
-                            inst_o = enc_i(imm_addi, rs1, 3'b000, rd, 7'b0011011);
-                        end else begin
-                            inst_o = enc_j(imm_j, 5'd1);
-                        end
-                    end
-                    3'b010: inst_o = enc_i(imm_addi, 5'd0, 3'b000, rd, 7'b0010011);
-                    3'b011: begin
-                        // C.ADDI16SP 与 C.LUI 共用该编码，需要按 rd 区分
-                        if (rd == 5'd2) begin
-                            inst_o = enc_i(imm_addi16sp, 5'd2, 3'b000, 5'd2, 7'b0010011);
-                        end else if (rd != 5'd0) begin
-                            inst_o = enc_u(imm_lui, rd, 7'b0110111);
-                        end
-                    end
-                    3'b100: begin
-                        // 算术子类使用 funct2 和高位共同选择移位、逻辑和算术操作
-                        unique case (inst_i[11:10])
-                            2'b00: inst_o = enc_i({6'b000000, inst_i[12], inst_i[6:2]},
-                                                  rs1_p, 3'b101, rs1_p, 7'b0010011);
-                            2'b01: inst_o = enc_i({6'b010000, inst_i[12], inst_i[6:2]},
-                                                  rs1_p, 3'b101, rs1_p, 7'b0010011);
-                            2'b10: inst_o = enc_i(imm_addi, rs1_p, 3'b111, rs1_p, 7'b0010011);
-                            default: begin
-                                // 高位为 1 时是紧凑寄存器算术子集
-                                unique case ({inst_i[12], inst_i[6:5]})
-                                    3'b000: inst_o = enc_r(7'b0100000, rs2_p, rs1_p, 3'b000, rs1_p, 7'b0110011);
-                                    3'b001: inst_o = enc_r(7'b0000000, rs2_p, rs1_p, 3'b100, rs1_p, 7'b0110011);
-                                    3'b010: inst_o = enc_r(7'b0000000, rs2_p, rs1_p, 3'b110, rs1_p, 7'b0110011);
-                                    3'b011: inst_o = enc_r(7'b0000000, rs2_p, rs1_p, 3'b111, rs1_p, 7'b0110011);
-                                    3'b100: begin
-                                        if (ENABLE_RV64) begin
-                                            inst_o = enc_r(7'b0100000, rs2_p, rs1_p, 3'b000, rs1_p, 7'b0111011);
-                                        end
-                                    end
-                                    3'b101: begin
-                                        if (ENABLE_RV64) begin
-                                            inst_o = enc_r(7'b0000000, rs2_p, rs1_p, 3'b000, rs1_p, 7'b0111011);
-                                        end
-                                    end
-                                    default: inst_o = `INST_NONE;
-                                endcase
-                            end
-                        endcase
-                    end
-                    3'b101: inst_o = enc_j(imm_j, 5'd0);
-                    3'b110: inst_o = enc_b(imm_b, 5'd0, rs1_p, 3'b000);
-                    3'b111: inst_o = enc_b(imm_b, 5'd0, rs1_p, 3'b001);
-                    default: inst_o = `INST_NONE;
-                endcase
-            end
-            2'b10: begin
-                unique case (funct3)
-                    3'b000: inst_o = enc_i(shamt, rs1, 3'b001, rd, 7'b0010011);
-                    3'b010: begin
-                        if (rd != 5'd0) begin
-                            inst_o = enc_i(imm_lwsp, 5'd2, 3'b010, rd, 7'b0000011);
-                        end
-                    end
-                    3'b011: begin
-                        if (ENABLE_RV64 && (rd != 5'd0)) begin
-                            inst_o = enc_i(imm_ldsp, 5'd2, 3'b011, rd, 7'b0000011);
-                        end
-                    end
-                    3'b100: begin
-                        // 此子类覆盖 JR、MV、EBREAK、JALR 和 ADD；条件按 ISA
-                        // 编码顺序排列，保证同一输入只命中一种结果
-                        if (!inst_i[12] && (rs2 == 5'd0) && (rs1 != 5'd0)) begin
-                            inst_o = enc_i(12'b0, rs1, 3'b000, 5'd0, 7'b1100111);
-                        end else if (!inst_i[12] && (rs2 != 5'd0)) begin
-                            inst_o = enc_r(7'b0000000, rs2, 5'd0, 3'b000, rd, 7'b0110011);
-                        end else if (inst_i[12] && (rd == 5'd0) && (rs2 == 5'd0)) begin
-                            inst_o = `INST_EBREAK;
-                        end else if (inst_i[12] && (rs2 == 5'd0) && (rs1 != 5'd0)) begin
-                            inst_o = enc_i(12'b0, rs1, 3'b000, 5'd1, 7'b1100111);
-                        end else if (inst_i[12] && (rs2 != 5'd0)) begin
-                            inst_o = enc_r(7'b0000000, rs2, rd, 3'b000, rd, 7'b0110011);
-                        end
-                    end
-                    3'b110: inst_o = enc_s(imm_swsp, rs2, 5'd2, 3'b010);
-                    3'b111: begin
-                        // C.SDSP 仅在 RV64 下生成双字存储
-                        if (ENABLE_RV64) begin
-                            inst_o = enc_s(imm_sdsp, rs2, 5'd2, 3'b011);
-                        end
-                    end
-                    default: inst_o = `INST_NONE;
-                endcase
-            end
-            default: inst_o = `INST_NONE;
-        endcase
-    end
+    // 三个象限并行单级译码 + 顶层 4 选 1 复用，消除四层嵌套 case/if-else 导致的 8 级 LUT6 串行链
+    logic [31:0] inst_q1_arith;
+    logic [31:0] inst_q2_misc;
+
+    // 预计算零判断标志，缩短嵌套条件路径
+    logic addi4spn_nz;
+    logic rd_nz;
+    logic rd_is_sp;
+    logic rs2_z;
+    logic rs1_nz;
+    assign addi4spn_nz = (inst_i[12:5] != 8'b0);
+    assign rd_nz       = (rd != 5'd0);
+    assign rd_is_sp    = (rd == 5'd2);
+    assign rs2_z       = (rs2 == 5'd0);
+    assign rs1_nz      = (rs1 != 5'd0);
+
+    // 显式二叉 2:1 复用树（杜绝 Yosys 将 case 展成串行 $pmux），4:1 严格 1 级 LUT6
+    function automatic [31:0] mux4(
+        input [1:0]  sel,
+        input [31:0] d0,
+        input [31:0] d1,
+        input [31:0] d2,
+        input [31:0] d3
+    );
+        mux4 = sel[1] ? (sel[0] ? d3 : d2) : (sel[0] ? d1 : d0);
+    endfunction
+
+    // 将所有非法编码零判断（addi4spn_nz / rd_nz / rs1_nz）移至并行合法位，数据路径不再被零判断拖慢
+    logic        v_q0_lo, v_q0_hi;
+    logic        v_q1_lo, v_q1_hi;
+    logic        v_q2_lo, v_q2_hi;
+    logic        v_lo_half, v_hi_half, rvc_valid;
+    logic [31:0] q0_lo, q0_hi;
+    logic [31:0] q1_lo, q1_hi;
+    logic [31:0] q2_lo, q2_hi;
+    logic [31:0] q1_ar_lo, q1_ar_hi, inst_q1_arith_r;
+    logic [31:0] q2_m_lo, q2_m_hi;
+    logic [31:0] inst_lo_half, inst_hi_half;
+
+    assign v_q0_lo = (funct3[1:0] == 2'b00) ? addi4spn_nz :
+                     (funct3[1:0] == 2'b10) ? 1'b1 :
+                     (funct3[1:0] == 2'b11) ? ENABLE_RV64 : 1'b0;
+    assign v_q0_hi = (funct3[1:0] == 2'b10) ? 1'b1 :
+                     (funct3[1:0] == 2'b11) ? ENABLE_RV64 : 1'b0;
+    assign v_q1_lo = (funct3[1:0] != 2'b11) || rd_nz;
+    assign v_q1_hi = !((funct3[1:0] == 2'b00) && (inst_i[11:10] == 2'b11) &&
+                       inst_i[12] && (inst_i[6] || !ENABLE_RV64));
+    assign v_q2_lo = (funct3[1:0] == 2'b00) ? 1'b1 :
+                     (funct3[1:0] == 2'b10) ? rd_nz :
+                     (funct3[1:0] == 2'b11) ? (ENABLE_RV64 && rd_nz) : 1'b0;
+    assign v_q2_hi = (funct3[1:0] == 2'b00) ? (inst_i[12] || !rs2_z || rs1_nz) :
+                     (funct3[1:0] == 2'b10) ? 1'b1 :
+                     (funct3[1:0] == 2'b11) ? ENABLE_RV64 : 1'b0;
+
+    assign v_lo_half = op[1] ? (op[0] ? 1'b0 : v_q2_lo) : (op[0] ? v_q1_lo : v_q0_lo);
+    assign v_hi_half = op[1] ? (op[0] ? 1'b0 : v_q2_hi) : (op[0] ? v_q1_hi : v_q0_hi);
+    assign rvc_valid = funct3[2] ? v_hi_half : v_lo_half;
+
+    assign q0_lo = funct3[1] ? (funct3[0] ? enc_i(imm_ld, rs1_p, 3'b011, rd_p, 7'b0000011)
+                                          : enc_i(imm_lw, rs1_p, 3'b010, rd_p, 7'b0000011))
+                             : enc_i(imm_addi4spn, 5'd2, 3'b000, rd_p, 7'b0010011);
+    assign q0_hi = funct3[0] ? enc_s(imm_ld, rs2_p, rs1_p, 3'b011)
+                             : enc_s(imm_lw, rs2_p, rs1_p, 3'b010);
+
+    assign q1_ar_lo = mux4(inst_i[6:5],
+                           enc_r(7'b0100000, rs2_p, rs1_p, 3'b000, rs1_p, 7'b0110011),
+                           enc_r(7'b0000000, rs2_p, rs1_p, 3'b100, rs1_p, 7'b0110011),
+                           enc_r(7'b0000000, rs2_p, rs1_p, 3'b110, rs1_p, 7'b0110011),
+                           enc_r(7'b0000000, rs2_p, rs1_p, 3'b111, rs1_p, 7'b0110011));
+    assign q1_ar_hi = inst_i[5] ? enc_r(7'b0000000, rs2_p, rs1_p, 3'b000, rs1_p, 7'b0111011)
+                                : enc_r(7'b0100000, rs2_p, rs1_p, 3'b000, rs1_p, 7'b0111011);
+    assign inst_q1_arith_r = inst_i[12] ? q1_ar_hi : q1_ar_lo;
+    assign inst_q1_arith   = mux4(inst_i[11:10],
+                                  enc_i({6'b000000, inst_i[12], inst_i[6:2]}, rs1_p, 3'b101, rs1_p, 7'b0010011),
+                                  enc_i({6'b010000, inst_i[12], inst_i[6:2]}, rs1_p, 3'b101, rs1_p, 7'b0010011),
+                                  enc_i(imm_addi, rs1_p, 3'b111, rs1_p, 7'b0010011),
+                                  inst_q1_arith_r);
+
+    assign q1_lo = mux4(funct3[1:0],
+                        enc_i(imm_addi, rs1, 3'b000, rd, 7'b0010011),
+                        ENABLE_RV64 ? enc_i(imm_addi, rs1, 3'b000, rd, 7'b0011011) : enc_j(imm_j, 5'd1),
+                        enc_i(imm_addi, 5'd0, 3'b000, rd, 7'b0010011),
+                        rd_is_sp ? enc_i(imm_addi16sp, 5'd2, 3'b000, 5'd2, 7'b0010011)
+                                 : enc_u(imm_lui, rd, 7'b0110111));
+    assign q1_hi = mux4(funct3[1:0],
+                        inst_q1_arith,
+                        enc_j(imm_j, 5'd0),
+                        enc_b(imm_b, 5'd0, rs1_p, 3'b000),
+                        enc_b(imm_b, 5'd0, rs1_p, 3'b001));
+
+    assign q2_m_lo = rs2_z ? enc_i(12'b0, rs1, 3'b000, 5'd0, 7'b1100111)
+                           : enc_r(7'b0000000, rs2, 5'd0, 3'b000, rd, 7'b0110011);
+    assign q2_m_hi = rs2_z ? (rs1_nz ? enc_i(12'b0, rs1, 3'b000, 5'd1, 7'b1100111) : `INST_EBREAK)
+                           : enc_r(7'b0000000, rs2, rd, 3'b000, rd, 7'b0110011);
+    assign inst_q2_misc = inst_i[12] ? q2_m_hi : q2_m_lo;
+
+    assign q2_lo = funct3[1] ? (funct3[0] ? enc_i(imm_ldsp, 5'd2, 3'b011, rd, 7'b0000011)
+                                          : enc_i(imm_lwsp, 5'd2, 3'b010, rd, 7'b0000011))
+                             : enc_i(shamt, rs1, 3'b001, rd, 7'b0010011);
+    assign q2_hi = funct3[1] ? (funct3[0] ? enc_s(imm_sdsp, rs2, 5'd2, 3'b011)
+                                          : enc_s(imm_swsp, rs2, 5'd2, 3'b010))
+                             : inst_q2_misc;
+
+    logic [31:0] inst_raw;
+    assign inst_lo_half = mux4(op, q0_lo, q1_lo, q2_lo, `INST_NONE);
+    assign inst_hi_half = mux4(op, q0_hi, q1_hi, q2_hi, `INST_NONE);
+    assign inst_raw     = funct3[2] ? inst_hi_half : inst_lo_half;
+    // 非法压缩指令输出 INST_NONE(32'h0)，保证 mtval 与非法指令异常语义完全一致
+    assign inst_o       = rvc_valid ? inst_raw : `INST_NONE;
+
 endmodule
 
 `default_nettype wire

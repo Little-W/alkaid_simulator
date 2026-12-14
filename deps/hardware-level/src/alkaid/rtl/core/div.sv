@@ -113,35 +113,135 @@ module div (
             logic [63:0] neg_a_out;
             logic [63:0] divisor_neg;
 
-            assign neg_a_in    = ((state == STATE_END) && !op_quotient_r) ? remain_r[63:0] : dividend_r;
-            assign neg_a_out   = ~neg_a_in + 64'd1;
-            assign divisor_neg = ~divisor_r + 64'd1;
+            // 64 位浅层补码取反器：4-bit 分块 + 平衡二叉树归约（固定 <=4 级 6-LUT，无行波进位链）
+            function automatic [63:0] fast_neg64(input [63:0] x);
+                logic [15:0] z0;
+                logic [2:0]  g16;
+                logic        g32, g48;
+                logic [15:0] cin;
+                logic [63:0] nx;
+                logic [63:0] res;
+                begin
+                    nx = ~x;
+                    for (int blk = 0; blk < 16; blk = blk + 1) begin
+                        z0[blk] = (x[blk*4 +: 4] == 4'd0);
+                    end
+                    g16[0] = (z0[0] & z0[1]) & (z0[2] & z0[3]);
+                    g16[1] = (z0[4] & z0[5]) & (z0[6] & z0[7]);
+                    g16[2] = (z0[8] & z0[9]) & (z0[10] & z0[11]);
+                    g32    = g16[0] & g16[1];
+                    g48    = g32 & g16[2];
+
+                    cin[0]  = 1'b1;
+                    cin[1]  = z0[0];
+                    cin[2]  = z0[0] & z0[1];
+                    cin[3]  = (z0[0] & z0[1]) & z0[2];
+                    cin[4]  = g16[0];
+                    cin[5]  = g16[0] & z0[4];
+                    cin[6]  = g16[0] & (z0[4] & z0[5]);
+                    cin[7]  = (g16[0] & z0[4]) & (z0[5] & z0[6]);
+                    cin[8]  = g32;
+                    cin[9]  = g32 & z0[8];
+                    cin[10] = g32 & (z0[8] & z0[9]);
+                    cin[11] = (g32 & z0[8]) & (z0[9] & z0[10]);
+                    cin[12] = g48;
+                    cin[13] = g48 & z0[12];
+                    cin[14] = g48 & (z0[12] & z0[13]);
+                    cin[15] = (g48 & z0[12]) & (z0[13] & z0[14]);
+
+                    for (int blk = 0; blk < 16; blk = blk + 1) begin
+                        res[blk*4 +: 4] = cin[blk] ? (nx[blk*4 +: 4] + 4'd1) : nx[blk*4 +: 4];
+                    end
+                    fast_neg64 = res;
+                end
+            endfunction
+
+            // 被除数取绝对值与最终结果符号恢复分离，避免 state 晚到信号串入 dividend_r 64 位取反器
+            logic [63:0] dividend_neg;
+            assign dividend_neg = fast_neg64(dividend_r);
+            assign neg_a_in     = op_quotient_r ? dividend_r : remain_r[63:0];
+            assign neg_a_out    = fast_neg64(neg_a_in);
+            assign divisor_neg  = fast_neg64(divisor_r);
 
             logic [63:0] dividend_abs_raw;
             logic [63:0] dividend_abs_aligned;
             logic [63:0] divisor_abs_raw;
             logic [63:0] divisor_abs;
 
-            assign dividend_abs_raw     = (op_signed && dividend_sign) ? neg_a_out : dividend_r;
+            assign dividend_abs_raw     = (op_signed && dividend_sign) ? dividend_neg : dividend_r;
             assign dividend_abs_aligned = op_word ? {dividend_abs_raw[31:0], 32'd0} : dividend_abs_raw;
             assign divisor_abs_raw      = (op_signed && divisor_sign) ? divisor_neg : divisor_r;
             assign divisor_abs          = op_word ? {32'd0, divisor_abs_raw[31:0]} : divisor_abs_raw;
 
+            // 32 位浅层带进位加法器（4-bit 分块 Kogge-Stone，输出 {cout, sum[31:0]}），
+            // 消除 STEP_LO / STEP_HI 33/34 位试减行波进位链，将组合深度压至 12 级 6-LUT 以内
+            function automatic [32:0] div_add32_cin(
+                input [31:0] a,
+                input [31:0] b,
+                input        cin
+            );
+                logic [3:0]  sum0 [0:7];
+                logic [3:0]  sum1 [0:7];
+                logic [7:0]  g0, p0, g1, p1, g2, p2, g3;
+                logic [4:0]  r0, r1;
+                logic [31:0] res;
+                begin
+                    r0      = {1'b0, a[3:0]} + {1'b0, b[3:0]} + {4'd0, cin};
+                    sum0[0] = r0[3:0];
+                    sum1[0] = r0[3:0];
+                    g0[0]   = r0[4];
+                    p0[0]   = r0[4];
+                    for (int blk = 1; blk < 8; blk = blk + 1) begin
+                        r0        = {1'b0, a[blk*4 +: 4]} + {1'b0, b[blk*4 +: 4]};
+                        r1        = {1'b0, a[blk*4 +: 4]} + {1'b0, b[blk*4 +: 4]} + 5'd1;
+                        sum0[blk] = r0[3:0];
+                        sum1[blk] = r1[3:0];
+                        g0[blk]   = r0[4];
+                        p0[blk]   = r1[4];
+                    end
+                    g1[0] = g0[0]; p1[0] = p0[0];
+                    for (int blk = 1; blk < 8; blk = blk + 1) begin
+                        g1[blk] = g0[blk] | (p0[blk] & g0[blk-1]);
+                        p1[blk] = p0[blk] & p0[blk-1];
+                    end
+                    for (int blk = 0; blk < 2; blk = blk + 1) begin
+                        g2[blk] = g1[blk]; p2[blk] = p1[blk];
+                    end
+                    for (int blk = 2; blk < 8; blk = blk + 1) begin
+                        g2[blk] = g1[blk] | (p1[blk] & g1[blk-2]);
+                        p2[blk] = p1[blk] & p1[blk-2];
+                    end
+                    for (int blk = 0; blk < 4; blk = blk + 1) begin
+                        g3[blk] = g2[blk];
+                    end
+                    for (int blk = 4; blk < 8; blk = blk + 1) begin
+                        g3[blk] = g2[blk] | (p2[blk] & g2[blk-4]);
+                    end
+                    res[3:0] = sum0[0];
+                    for (int blk = 1; blk < 8; blk = blk + 1) begin
+                        res[blk*4 +: 4] = g3[blk-1] ? sum1[blk] : sum0[blk];
+                    end
+                    div_add32_cin = {g3[7], res};
+                end
+            endfunction
+
             // 分半拍恢复除法组合路径：STEP_LO 算低 32 位借位，STEP_HI 算高 33 位试减
             logic [64:0] trial_next;
+            logic [32:0] sub_low_raw;
             logic [32:0] sub_low_next;
-            logic [33:0] sub_high_next;
+            logic [32:0] sub_high_raw32;
+            logic        sub_high_bit32;
             logic        trial_ge_divisor;
             logic [64:0] remain_sub_next;
             logic [64:0] remain_after_step;
 
             assign trial_next        = {remain_r[63:0], dividend_r[63]};
-            assign sub_low_next      = {1'b0, trial_next[31:0]} - {1'b0, divisor_r[31:0]};
-            assign sub_high_next     = {1'b0, trial_r[64:32]} -
-                                       {2'b00, divisor_r[63:32]} -
-                                       {33'd0, borrow_low_r};
-            assign trial_ge_divisor  = ~sub_high_next[33];
-            assign remain_sub_next   = {sub_high_next[32:0], sub_low_r};
+            assign sub_low_raw       = div_add32_cin(trial_next[31:0], ~divisor_r[31:0], 1'b1);
+            assign sub_low_next      = {~sub_low_raw[32], sub_low_raw[31:0]};
+            assign sub_high_raw32    = div_add32_cin(trial_r[63:32], ~divisor_r[63:32], ~borrow_low_r);
+            assign sub_high_bit32    = ~(trial_r[64] ^ sub_high_raw32[32]);
+            assign trial_ge_divisor  = trial_r[64] | sub_high_raw32[32];
+            assign remain_sub_next   = {sub_high_bit32, sub_high_raw32[31:0], sub_low_r};
             assign remain_after_step = trial_ge_divisor ? remain_sub_next : trial_r;
 
             // 最终结果选择与符号恢复（先选择无符号商/余数，再经共享单取反器恢复符号）

@@ -110,7 +110,8 @@ module mul #(
             logic [                1:0] acc_row_q;                 // 累加级行索引 (0..3)
             logic                       acc_valid_q;               // 累加级流水有效标志
             logic                       mul_done_q;                // 乘法级完成标志（下一拍完成末次累加）
-            logic [   PART_WIDTH-1:0] iter_part_q;               // 16x16 部分积流水寄存器（隔离乘法与加法）
+            logic [   PART_WIDTH-1:0] iter_part_sum_q;           // 16x16 部分积 CSA 和向量流水寄存器（零额外周期）
+            logic [   PART_WIDTH-1:0] iter_part_carry_q;         // 16x16 部分积 CSA 进位向量流水寄存器
             // 提前一拍预选下一对 16 位分块，使 64 位选块多路器脱离 16x16 乘法路径
             logic [               15:0] iter_multiplicand_chunk_q;
             logic [               15:0] iter_multiplier_chunk_q;
@@ -137,10 +138,95 @@ module mul #(
             assign mplier_signed    = op_mulh;
             assign need_signed_prep = mcand_signed | mplier_signed;
 
+            // 64 位浅层补码取反器（4-bit 分块 + 平衡树归约，<=4 级 6-LUT，消除 64 位行波递增链）
+            function automatic [63:0] mul_fast_neg64(input [63:0] x);
+                logic [15:0] z0;
+                logic [2:0]  g16;
+                logic        g32, g48;
+                logic [15:0] cin;
+                logic [63:0] nx;
+                logic [63:0] res;
+                begin
+                    nx = ~x;
+                    for (int blk = 0; blk < 16; blk = blk + 1) begin
+                        z0[blk] = (x[blk*4 +: 4] == 4'd0);
+                    end
+                    g16[0] = (z0[0] & z0[1]) & (z0[2] & z0[3]);
+                    g16[1] = (z0[4] & z0[5]) & (z0[6] & z0[7]);
+                    g16[2] = (z0[8] & z0[9]) & (z0[10] & z0[11]);
+                    g32    = g16[0] & g16[1];
+                    g48    = g32 & g16[2];
+
+                    cin[0]  = 1'b1;
+                    cin[1]  = z0[0];
+                    cin[2]  = z0[0] & z0[1];
+                    cin[3]  = (z0[0] & z0[1]) & z0[2];
+                    cin[4]  = g16[0];
+                    cin[5]  = g16[0] & z0[4];
+                    cin[6]  = g16[0] & (z0[4] & z0[5]);
+                    cin[7]  = (g16[0] & z0[4]) & (z0[5] & z0[6]);
+                    cin[8]  = g32;
+                    cin[9]  = g32 & z0[8];
+                    cin[10] = g32 & (z0[8] & z0[9]);
+                    cin[11] = (g32 & z0[8]) & (z0[9] & z0[10]);
+                    cin[12] = g48;
+                    cin[13] = g48 & z0[12];
+                    cin[14] = g48 & (z0[12] & z0[13]);
+                    cin[15] = (g48 & z0[12]) & (z0[13] & z0[14]);
+
+                    for (int blk = 0; blk < 16; blk = blk + 1) begin
+                        res[blk*4 +: 4] = cin[blk] ? (nx[blk*4 +: 4] + 4'd1) : nx[blk*4 +: 4];
+                    end
+                    mul_fast_neg64 = res;
+                end
+            endfunction
+
+            // 36 位浅层列累加加法器（4-bit 分块 + Radix-3 前缀，消除 36 位行波进位链）
+            function automatic [35:0] mul_add36(input [35:0] a, input [35:0] b);
+                logic [3:0]  sum0 [0:8];
+                logic [3:0]  sum1 [0:8];
+                logic [8:0]  g0, p0, g1, p1, g2;
+                logic [4:0]  r0, r1;
+                logic [35:0] res;
+                begin
+                    for (int blk = 0; blk < 9; blk = blk + 1) begin
+                        r0        = {1'b0, a[blk*4 +: 4]} + {1'b0, b[blk*4 +: 4]};
+                        r1        = {1'b0, a[blk*4 +: 4]} + {1'b0, b[blk*4 +: 4]} + 5'd1;
+                        sum0[blk] = r0[3:0];
+                        sum1[blk] = r1[3:0];
+                        g0[blk]   = r0[4];
+                        p0[blk]   = r1[4];
+                    end
+                    g1[0] = g0[0]; p1[0] = p0[0];
+                    g1[1] = g0[1] | (p0[1] & g0[0]);
+                    p1[1] = p0[1] & p0[0];
+                    for (int blk = 2; blk < 9; blk = blk + 1) begin
+                        g1[blk] = g0[blk] | (p0[blk] & g0[blk-1]) |
+                                  (p0[blk] & p0[blk-1] & g0[blk-2]);
+                        p1[blk] = p0[blk] & p0[blk-1] & p0[blk-2];
+                    end
+                    for (int blk = 0; blk < 3; blk = blk + 1) begin
+                        g2[blk] = g1[blk];
+                    end
+                    for (int blk = 3; blk < 6; blk = blk + 1) begin
+                        g2[blk] = g1[blk] | (p1[blk] & g1[blk-3]);
+                    end
+                    for (int blk = 6; blk < 9; blk = blk + 1) begin
+                        g2[blk] = g1[blk] | (p1[blk] & g1[blk-3]) |
+                                  (p1[blk] & p1[blk-3] & g1[blk-6]);
+                    end
+                    res[3:0] = sum0[0];
+                    for (int blk = 1; blk < 9; blk = blk + 1) begin
+                        res[blk*4 +: 4] = g2[blk-1] ? sum1[blk] : sum0[blk];
+                    end
+                    mul_add36 = res;
+                end
+            endfunction
+
             assign prep_mcand_neg   = mcand_signed_q  & multiplicand_abs_q[63];
             assign prep_mplier_neg  = mplier_signed_q & multiplier_abs_q[63];
-            assign prep_mcand_abs   = prep_mcand_neg  ? ((~multiplicand_abs_q) + 64'd1) : multiplicand_abs_q;
-            assign prep_mplier_abs  = prep_mplier_neg ? ((~multiplier_abs_q)   + 64'd1) : multiplier_abs_q;
+            assign prep_mcand_abs   = prep_mcand_neg  ? mul_fast_neg64(multiplicand_abs_q) : multiplicand_abs_q;
+            assign prep_mplier_abs  = prep_mplier_neg ? mul_fast_neg64(multiplier_abs_q)   : multiplier_abs_q;
 
             // 32 位结果有符号扩展至 64 位
             function automatic logic [63:0] sext32(input logic [31:0] data);
@@ -174,7 +260,10 @@ module mul #(
             logic                     fast_low_op;
             logic                     input_fire;
             logic [             31:0] fast_low_result;
-            logic [   PART_WIDTH-1:0] iter_part_product;
+            logic [   PART_WIDTH-1:0] iter_part_sum;
+            logic [   PART_WIDTH-1:0] iter_part_carry;
+            logic [COL_SUM_WIDTH-1:0] acc_csa_sum;
+            logic [COL_SUM_WIDTH-1:0] acc_csa_carry;
             logic [COL_SUM_WIDTH-1:0] col_sum_next;
             logic [              1:0] mul_row_end;
             logic                     mul_diag_done;
@@ -192,11 +281,71 @@ module mul #(
             logic [             63:0] high64_signed;
             logic [             63:0] slow_result_next;
 
-            assign fast_low_op       = (op_i == 4'b0011);
+            // MULW 统一复用迭代 16x16 乘法通路（已原生支持 op_word_q 符号扩展），
+            // 消除旁路输入直连 32x32 组合乘法器产生的 14 级 6-LUT 关键路径
+            assign fast_low_op       = 1'b0;
             assign input_fire        = valid_in && ready_o;
-            assign fast_low_result   = low32_from_operands(multiplicand_i, multiplier_i);
-            assign iter_part_product = iter_multiplicand_chunk_q * iter_multiplier_chunk_q;
-            assign col_sum_next      = col_sum_q + {{(COL_SUM_WIDTH-PART_WIDTH){1'b0}}, iter_part_q};
+            assign fast_low_result   = 32'd0;
+            // 16x16 无符号 Wallace/CSA 压缩树（仅做 6 级 3:2 压缩输出 {sum, carry}，
+            // 将末级加法推迟到下一拍累加级与 col_sum_q 融合，两级均 <=8 级 6-LUT 且零周期开销）
+            function automatic [63:0] mul16x16_csa_sc(input [15:0] a, input [15:0] b);
+                logic [31:0] r0 [0:15];
+                logic [31:0] r1 [0:10];
+                logic [31:0] r2 [0:7];
+                logic [31:0] r3 [0:5];
+                logic [31:0] r4 [0:3];
+                logic [31:0] r5 [0:2];
+                logic [31:0] s6, c6;
+                begin
+                    for (int k = 0; k < 16; k = k + 1) begin
+                        r0[k] = (b[k] ? {16'd0, a} : 32'd0) << k;
+                    end
+                    // 第 1 级：16 -> 11
+                    for (int i = 0; i < 5; i = i + 1) begin
+                        r1[2*i]   = r0[3*i] ^ r0[3*i+1] ^ r0[3*i+2];
+                        r1[2*i+1] = ((r0[3*i] & r0[3*i+1]) | (r0[3*i] & r0[3*i+2]) | (r0[3*i+1] & r0[3*i+2])) << 1;
+                    end
+                    r1[10] = r0[15];
+                    // 第 2 级：11 -> 8
+                    for (int i = 0; i < 3; i = i + 1) begin
+                        r2[2*i]   = r1[3*i] ^ r1[3*i+1] ^ r1[3*i+2];
+                        r2[2*i+1] = ((r1[3*i] & r1[3*i+1]) | (r1[3*i] & r1[3*i+2]) | (r1[3*i+1] & r1[3*i+2])) << 1;
+                    end
+                    r2[6] = r1[9];
+                    r2[7] = r1[10];
+                    // 第 3 级：8 -> 6
+                    for (int i = 0; i < 2; i = i + 1) begin
+                        r3[2*i]   = r2[3*i] ^ r2[3*i+1] ^ r2[3*i+2];
+                        r3[2*i+1] = ((r2[3*i] & r2[3*i+1]) | (r2[3*i] & r2[3*i+2]) | (r2[3*i+1] & r2[3*i+2])) << 1;
+                    end
+                    r3[4] = r2[6];
+                    r3[5] = r2[7];
+                    // 第 4 级：6 -> 4
+                    for (int i = 0; i < 2; i = i + 1) begin
+                        r4[2*i]   = r3[3*i] ^ r3[3*i+1] ^ r3[3*i+2];
+                        r4[2*i+1] = ((r3[3*i] & r3[3*i+1]) | (r3[3*i] & r3[3*i+2]) | (r3[3*i+1] & r3[3*i+2])) << 1;
+                    end
+                    // 第 5 级：4 -> 3
+                    r5[0] = r4[0] ^ r4[1] ^ r4[2];
+                    r5[1] = ((r4[0] & r4[1]) | (r4[0] & r4[2]) | (r4[1] & r4[2])) << 1;
+                    r5[2] = r4[3];
+                    // 第 6 级：3 -> 2
+                    s6 = r5[0] ^ r5[1] ^ r5[2];
+                    c6 = ((r5[0] & r5[1]) | (r5[0] & r5[2]) | (r5[1] & r5[2])) << 1;
+                    mul16x16_csa_sc = {s6, c6};
+                end
+            endfunction
+
+            assign {iter_part_sum, iter_part_carry} = mul16x16_csa_sc(iter_multiplicand_chunk_q, iter_multiplier_chunk_q);
+            // 累加级：1 级 3:2 CSA 融合 (col_sum_q, iter_part_sum_q, iter_part_carry_q) 再送 36 位前缀加法
+            assign acc_csa_sum   = col_sum_q ^
+                                   {{(COL_SUM_WIDTH-PART_WIDTH){1'b0}}, iter_part_sum_q} ^
+                                   {{(COL_SUM_WIDTH-PART_WIDTH){1'b0}}, iter_part_carry_q};
+            assign acc_csa_carry = ((col_sum_q & {{(COL_SUM_WIDTH-PART_WIDTH){1'b0}}, iter_part_sum_q}) |
+                                    (col_sum_q & {{(COL_SUM_WIDTH-PART_WIDTH){1'b0}}, iter_part_carry_q}) |
+                                    ({{(COL_SUM_WIDTH-PART_WIDTH){1'b0}}, iter_part_sum_q} &
+                                     {{(COL_SUM_WIDTH-PART_WIDTH){1'b0}}, iter_part_carry_q})) << 1;
+            assign col_sum_next  = mul_add36(acc_csa_sum, acc_csa_carry);
 
             assign mul_row_end   = (mul_diag_q <= 3'd3) ? mul_diag_q[1:0] : 2'd3;
             assign mul_diag_done = (mul_row_q == mul_row_end);
@@ -211,7 +360,7 @@ module mul #(
             assign acc_diag_done = (acc_row_q == acc_row_end);
 
             assign low64_is_zero     = (product_acc_q[63:0] == 64'd0);
-            assign high64_neg_inc    = (~product_acc_q[127:64]) + 64'd1;
+            assign high64_neg_inc    = mul_fast_neg64(product_acc_q[127:64]);
             assign high64_signed     = (result_sign_q && low64_is_zero) ? high64_neg_inc :
                                        result_sign_q                    ? ~product_acc_q[127:64] :
                                                                           product_acc_q[127:64];
@@ -324,7 +473,8 @@ module mul #(
 
                     ST_ITER: begin
                         if (!mul_done_q) begin
-                            iter_part_q <= iter_part_product;
+                            iter_part_sum_q   <= iter_part_sum;
+                            iter_part_carry_q <= iter_part_carry;
                             acc_valid_q <= 1'b1;
                             if (mul_last_iter) begin
                                 mul_done_q <= 1'b1;
@@ -433,6 +583,9 @@ module mul #(
             logic signed [         16:0] multiplier_high_q;
             logic signed [         16:0] iter_multiplier_q;
             logic signed [         33:0] column_sum_q;
+            // 两拍拆分 17x17 部分积与 34 位累加，切断 RV32 乘法器 13 级 6-LUT 关键路径
+            logic                        iter_acc_phase_q;
+            logic signed [         33:0] iter_part_product_q;
 
             // 快速 17x17 低位通道与共享元数据寄存
             logic                        fast_valid_q;
@@ -492,14 +645,58 @@ module mul #(
             assign iter_part_product = iter_multiplicand_q * iter_multiplier_q;
             // 奇数阶段（P01/P11，state_q[0]=1）采用右移 16 位进位，偶数阶段采用完整跨列和
             assign column_carry      = state_q[0] ? (column_sum_q >>> 16) : column_sum_q;
-            assign column_sum_next   = iter_part_product + column_carry;
+            // 采用 4-bit 分块进位选择 + Kogge-Stone 前缀树完成 34 位累加，压低组合深度
+            function automatic [33:0] csa34_add(input [33:0] a, input [33:0] b);
+                logic [3:0] sum0 [0:7];
+                logic [3:0] sum1 [0:7];
+                logic [7:0] g0, p0, g1, p1, g2, p2, g3;
+                logic [4:0] r0, r1;
+                logic [1:0] hi0, hi1;
+                logic [33:0] res;
+                begin
+                    for (int blk = 0; blk < 8; blk = blk + 1) begin
+                        r0        = {1'b0, a[blk*4 +: 4]} + {1'b0, b[blk*4 +: 4]};
+                        r1        = {1'b0, a[blk*4 +: 4]} + {1'b0, b[blk*4 +: 4]} + 5'd1;
+                        sum0[blk] = r0[3:0];
+                        sum1[blk] = r1[3:0];
+                        g0[blk]   = r0[4];
+                        p0[blk]   = r1[4];
+                    end
+                    hi0 = a[33:32] + b[33:32];
+                    hi1 = a[33:32] + b[33:32] + 2'd1;
+                    g1[0] = g0[0]; p1[0] = p0[0];
+                    for (int blk = 1; blk < 8; blk = blk + 1) begin
+                        g1[blk] = g0[blk] | (p0[blk] & g0[blk-1]);
+                        p1[blk] = p0[blk] & p0[blk-1];
+                    end
+                    g2[0] = g1[0]; p2[0] = p1[0];
+                    g2[1] = g1[1]; p2[1] = p1[1];
+                    for (int blk = 2; blk < 8; blk = blk + 1) begin
+                        g2[blk] = g1[blk] | (p1[blk] & g1[blk-2]);
+                        p2[blk] = p1[blk] & p1[blk-2];
+                    end
+                    g3[0] = g2[0]; g3[1] = g2[1]; g3[2] = g2[2]; g3[3] = g2[3];
+                    for (int blk = 4; blk < 8; blk = blk + 1) begin
+                        g3[blk] = g2[blk] | (p2[blk] & g2[blk-4]);
+                    end
+                    res[3:0] = sum0[0];
+                    for (int blk = 1; blk < 8; blk = blk + 1) begin
+                        res[blk*4 +: 4] = g3[blk-1] ? sum1[blk] : sum0[blk];
+                    end
+                    res[33:32] = g3[7] ? hi1 : hi0;
+                    csa34_add  = res;
+                end
+            endfunction
+            assign column_sum_next   = $signed(csa34_add(iter_part_product_q, column_carry));
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    state_q         <= ST_IDLE;
-                    valid_o         <= 1'b0;
-                    valid_nonzero_q <= 1'b0;
-                    fast_valid_q    <= 1'b0;
+                    state_q             <= ST_IDLE;
+                    valid_o             <= 1'b0;
+                    valid_nonzero_q     <= 1'b0;
+                    fast_valid_q        <= 1'b0;
+                    iter_acc_phase_q    <= 1'b0;
+                    iter_part_product_q <= 34'sd0;
                 end else begin
                     if (fast_stage_ready) begin
                         fast_valid_q <= fast_input_fire;
@@ -530,46 +727,72 @@ module mul #(
                                 multiplier_high_q   <= $signed({op_mulh && multiplier_i[31], multiplier_i[31:16]});
                                 iter_multiplier_q   <= $signed({1'b0, multiplier_i[15:0]});
                                 column_sum_q        <= 34'sd0;
+                                iter_acc_phase_q    <= 1'b0;
                                 state_q             <= (!fast_valid_q && ctrl_ready_i) ? ST_P00 : ST_WAIT;
                             end
                         end
 
                         ST_WAIT: begin
                             if (ctrl_ready_i) begin
-                                state_q <= ST_P00;
+                                iter_acc_phase_q <= 1'b0;
+                                state_q          <= ST_P00;
                             end
                         end
 
                         ST_P00: begin
-                            column_sum_q      <= column_sum_next;
-                            result_o[15:0]    <= column_sum_next[15:0];
-                            iter_multiplier_q <= multiplier_high_q;
-                            state_q           <= ST_P01;
+                            if (!iter_acc_phase_q) begin
+                                iter_part_product_q <= iter_part_product;
+                                iter_acc_phase_q    <= 1'b1;
+                            end else begin
+                                iter_acc_phase_q  <= 1'b0;
+                                column_sum_q      <= column_sum_next;
+                                result_o[15:0]    <= column_sum_next[15:0];
+                                iter_multiplier_q <= multiplier_high_q;
+                                state_q           <= ST_P01;
+                            end
                         end
 
                         ST_P01: begin
-                            column_sum_q        <= column_sum_next;
-                            iter_multiplicand_q <= high_multiplicand_q;
-                            iter_multiplier_q   <= $signed({1'b0, multiplier_low_q});
-                            state_q             <= ST_P10;
+                            if (!iter_acc_phase_q) begin
+                                iter_part_product_q <= iter_part_product;
+                                iter_acc_phase_q    <= 1'b1;
+                            end else begin
+                                iter_acc_phase_q    <= 1'b0;
+                                column_sum_q        <= column_sum_next;
+                                iter_multiplicand_q <= high_multiplicand_q;
+                                iter_multiplier_q   <= $signed({1'b0, multiplier_low_q});
+                                state_q             <= ST_P10;
+                            end
                         end
 
                         ST_P10: begin
-                            column_sum_q      <= column_sum_next;
-                            result_o[31:16]   <= column_sum_next[15:0];
-                            iter_multiplier_q <= multiplier_high_q;
-                            state_q           <= ST_P11;
+                            if (!iter_acc_phase_q) begin
+                                iter_part_product_q <= iter_part_product;
+                                iter_acc_phase_q    <= 1'b1;
+                            end else begin
+                                iter_acc_phase_q  <= 1'b0;
+                                column_sum_q      <= column_sum_next;
+                                result_o[31:16]   <= column_sum_next[15:0];
+                                iter_multiplier_q <= multiplier_high_q;
+                                state_q           <= ST_P11;
+                            end
                         end
 
                         ST_P11: begin
-                            if (high_result_q) begin
-                                result_o <= column_sum_next[31:0];
+                            if (!iter_acc_phase_q) begin
+                                iter_part_product_q <= iter_part_product;
+                                iter_acc_phase_q    <= 1'b1;
+                            end else begin
+                                iter_acc_phase_q <= 1'b0;
+                                if (high_result_q) begin
+                                    result_o <= column_sum_next[31:0];
+                                end
+                                reg_waddr_o     <= input_reg_waddr_q;
+                                commit_id_o     <= input_commit_id_q;
+                                valid_o         <= 1'b1;
+                                valid_nonzero_q <= input_reg_waddr_nonzero_q;
+                                state_q         <= ST_HOLD;
                             end
-                            reg_waddr_o     <= input_reg_waddr_q;
-                            commit_id_o     <= input_commit_id_q;
-                            valid_o         <= 1'b1;
-                            valid_nonzero_q <= input_reg_waddr_nonzero_q;
-                            state_q         <= ST_HOLD;
                         end
 
                         ST_HOLD: begin

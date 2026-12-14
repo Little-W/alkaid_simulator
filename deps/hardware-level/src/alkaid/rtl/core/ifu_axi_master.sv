@@ -39,7 +39,8 @@ module ifu_axi_master #(
     parameter int C_M_AXI_DATA_WIDTH   = 32,   // AXI 数据总线位宽
     parameter bit ENABLE_C             = 1'b0, // 使能 RVC 压缩指令（影响 PC 最低有效位裁剪）
     parameter bit ENABLE_DIRECT_TARGET = 1'b1, // 使能响应侧直接跳转目标预计算与缓存
-    parameter bit ENABLE_JALR_META     = 1'b1  // 使能地址环低位复用保存 JALR 命中元数据
+    parameter bit ENABLE_JALR_META     = 1'b1, // 使能地址环低位复用保存 JALR 命中元数据
+    parameter bit ENABLE_MMU_SV39      = 1'b0  // 使能 Sv39 MMU 取指地址翻译与异常注入
 ) (
     // 时钟与异步低有效复位
     input  wire                        clk,
@@ -59,6 +60,18 @@ module ifu_axi_master #(
     output wire                        jalr_hit_meta_o,    // 随指令返回的 JALR 命中标志
     output wire                        inst_valid_o,       // 输出指令有效标志
     output wire                        pc_stall_o,         // 反馈给 IFetch 的 PC 停顿信号
+
+    // Sv39 MMU 取指翻译响应与异常注入接口（ENABLE_MMU_SV39=1 生效）
+    input  wire                        mmu_sfence_busy_i,      // MMU SFENCE.VMA 冲刷忙标志
+    input  wire                        mmu_stall_i,            // MMU TLB 缺失/PTW 停顿标志
+    input  wire                        mmu_resp_valid_i,       // MMU 取指翻译响应有效
+    input  wire [55:0]                 mmu_resp_pa_i,          // MMU 翻译后 56 位物理地址
+    input  wire                        mmu_resp_fault_i,       // MMU 取指异常标志
+    input  wire [3:0]                  mmu_resp_fault_cause_i, // MMU 取指异常原因（12/1）
+    output wire                        axi_buf_full_o,         // AXI 缓冲满信号（无组合环，供 MMU 请求门控）
+    output wire                        fault_hold_o,           // 已锁存/已注入取指异常保持标志
+    output wire                        inst_fault_valid_o,     // 注入的取指异常有效标志
+    output wire                        inst_fault_is_access_o, // 1=取指访问异常(1)，0=取指页异常(12)
 
     // 同步给分支预测器本地元数据 FIFO 的指针与状态信号
     output wire                        meta_addr_push_o,
@@ -180,7 +193,7 @@ module ifu_axi_master #(
                               (M_AXI_RID == live_arid);
     assign valid_resp       = read_hsked && resp_batch_match;
 
-    // 合并地址环写入值与读出值重构
+    // 合并地址环写入值与读出值重构（始终保存虚拟地址 pc_i，保证架构 PC 语义）
     logic [PC_RING_WIDTH-1:0]   pc_ring_wr_entry;
     logic [PC_RING_WIDTH-1:0]   pc_ring_out_entry;
     logic [`INST_ADDR_WIDTH-1:0] out_addr_full;
@@ -190,16 +203,16 @@ module ifu_axi_master #(
 
     generate
         if (ENABLE_JALR_META) begin : gen_pc_ring_with_jalr_meta
-            assign pc_ring_wr_entry = {M_AXI_ARADDR[`INST_ADDR_WIDTH-1:1], jalr_request_hit_i};
+            assign pc_ring_wr_entry = {pc_i[`INST_ADDR_WIDTH-1:1], jalr_request_hit_i};
             assign out_addr_full    = {pc_ring_out_entry[`INST_ADDR_WIDTH-1:1], 1'b0};
             assign out_jalr_meta    = pc_ring_out_entry[0];
         end else if (ENABLE_C) begin : gen_pc_ring_c_only
-            assign pc_ring_wr_entry = M_AXI_ARADDR[`INST_ADDR_WIDTH-1:1];
+            assign pc_ring_wr_entry = pc_i[`INST_ADDR_WIDTH-1:1];
             assign out_addr_full    = {pc_ring_out_entry, 1'b0};
             assign out_jalr_meta    = 1'b0;
         end else begin : gen_pc_ring_word_aligned
             // 定宽无 JALR 元数据模式：非对齐请求已被 IFU 阻塞，低 2 位恒为 2'b00
-            assign pc_ring_wr_entry = M_AXI_ARADDR[`INST_ADDR_WIDTH-1:2];
+            assign pc_ring_wr_entry = pc_i[`INST_ADDR_WIDTH-1:2];
             assign out_addr_full    = {pc_ring_out_entry, 2'b00};
             assign out_jalr_meta    = 1'b0;
         end
@@ -252,15 +265,118 @@ module ifu_axi_master #(
     logic [1:0] req_id_fifo_op;
     logic       ring_out_inc;
 
+    // Sv39 MMU 取指异常锁存与按序注入控制（仅 ENABLE_MMU_SV39=1 生成有效逻辑）
+    logic                        fault_pending_q;
+    logic                        fault_pending_is_access_q;
+    logic [`INST_ADDR_WIDTH-1:0] fault_pending_va_q;
+    logic                        fault_injected_q;
+    logic                        fault_pending_live;
+    logic                        fault_injected_live;
+    logic                        fault_inject_now;
+    logic                        fault_inject_out;
+    logic                        fault_can_inject;
+    logic                        fault_inject_fire;
+    logic                        fault_inject_is_access;
+    logic [`INST_ADDR_WIDTH-1:0] fault_inject_va;
+
+    generate
+        if (ENABLE_MMU_SV39) begin : gen_mmu_ifetch_fault
+            // 复用单拍延迟清理标志 fifo_cleanup_pending_q 屏蔽旧路径异常状态，
+            // 彻底避免晚到的 jump_flag_i 进入 fault_pending_va_q/fault_pending_q 的使能关键路径
+            assign fault_pending_live  = fifo_cleanup_pending_q ? 1'b0 : fault_pending_q;
+            assign fault_injected_live = fifo_cleanup_pending_q ? 1'b0 : fault_injected_q;
+            // 在途 AXI 请求与指令 FIFO 全部排空后，按程序顺序向下游注入取指异常包
+            assign fault_inject_now = mmu_resp_valid_i && mmu_resp_fault_i &&
+                                      !fault_injected_live && !fault_pending_live;
+            // 统一将取指异常脉冲寄存 1 拍至 fault_pending_q 后再注入下游，
+            // 彻底切断 jump_flag -> ifu_mmu_req_valid -> MMU -> ifu_c_stream -> ifu_pipe 组合路径（正常执行零开销）；
+            // 输出选择 fault_inject_out 仅依赖纯寄存 FIFO 空与 fault_pending_live，切断 stall_axi_i -> inst_data_o -> RVC 解压路径
+            assign fault_inject_out = addr_fifo_empty && inst_fifo_empty && fault_pending_live;
+            assign fault_can_inject = addr_fifo_empty && inst_fifo_empty &&
+                                      !stall_axi_i;
+            assign fault_inject_fire      = fault_can_inject && fault_pending_live;
+            assign fault_inject_is_access = fault_pending_is_access_q;
+            assign fault_inject_va        = fault_pending_va_q;
+            assign fault_hold_o           = fault_pending_live || fault_injected_live;
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    fault_pending_q  <= 1'b0;
+                    fault_injected_q <= 1'b0;
+                end else if (fault_inject_fire) begin
+                    fault_pending_q  <= 1'b0;
+                    fault_injected_q <= 1'b1;
+                end else if (fault_inject_now) begin
+                    // 锁存 1 拍故障脉冲等待下游排空（若同拍处于清理拍，同步清零 fault_injected_q）
+                    fault_pending_q  <= 1'b1;
+                    fault_injected_q <= 1'b0;
+                end else if (fifo_cleanup_pending_q) begin
+                    fault_pending_q  <= 1'b0;
+                    fault_injected_q <= 1'b0;
+                end
+            end
+
+            // 故障地址与类型载荷仅在捕获新故障时更新，无需受 jump_flag_i 门控
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    fault_pending_is_access_q <= 1'b0;
+                    fault_pending_va_q        <= {`INST_ADDR_WIDTH{1'b0}};
+                end else if (fault_inject_now) begin
+                    fault_pending_is_access_q <= (mmu_resp_fault_cause_i == 4'd1);
+                    fault_pending_va_q        <= pc_i;
+                end
+            end
+        end else begin : gen_no_mmu_ifetch_fault
+            assign fault_pending_q           = 1'b0;
+            assign fault_pending_is_access_q = 1'b0;
+            assign fault_pending_va_q        = {`INST_ADDR_WIDTH{1'b0}};
+            assign fault_injected_q          = 1'b0;
+            assign fault_pending_live        = 1'b0;
+            assign fault_injected_live       = 1'b0;
+            assign fault_inject_now          = 1'b0;
+            assign fault_inject_out          = 1'b0;
+            assign fault_can_inject          = 1'b0;
+            assign fault_inject_fire         = 1'b0;
+            assign fault_inject_is_access    = 1'b0;
+            assign fault_inject_va           = {`INST_ADDR_WIDTH{1'b0}};
+            assign fault_hold_o              = 1'b0;
+            logic unused_mmu_ifetch_sigs;
+            assign unused_mmu_ifetch_sigs = mmu_sfence_busy_i ^ mmu_stall_i ^
+                                            mmu_resp_valid_i ^ (^mmu_resp_pa_i) ^
+                                            mmu_resp_fault_i ^ (^mmu_resp_fault_cause_i);
+        end
+    endgenerate
+
     assign inst_fifo_pop_room  = !inst_fifo_full || (!stall_axi_i && !inst_fifo_empty);
     assign inst_fifo_push_room = !inst_fifo_full;
-    assign pc_stall_o          = (M_AXI_ARVALID && !M_AXI_ARREADY) || addr_fifo_full ||
-                                 req_id_fifo_full || !inst_fifo_pop_room;
+    // 仅使用纯寄存 FIFO 满标志门控 MMU 取指请求，切断 stall_axi_i（含 ifu_c_stream / stall_if）
+    // 经 ifu_mmu_req_valid_o -> MMU -> ifu_mmu_stall_i -> pc_stall_o 绕回 pc_next 的 14 级组合路径
+    assign axi_buf_full_o      = addr_fifo_full || req_id_fifo_full || inst_fifo_full;
+    // 布尔吸收化简：stall_pc = stall_axi_i | F | ((!stall_axi_i & !F) & !ARREADY) === stall_axi_i | F | !ARREADY，
+    // 消除 M_AXI_ARVALID 经 pc_stall_o 绕回 pc_next 的 4 级冗余 LUT 路径（逐拍完全等价）
+    // ifu_ifetch 与 ifu 内部已直接并入 !axi_arready_i，此处移除冗余的 !M_AXI_ARREADY，
+    // 切断 ITLB -> hit_itcm -> S_AXI_ARREADY -> pc_stall_o -> stall_pc -> pc_next 重复串行级
+    assign pc_stall_o          = addr_fifo_full ||
+                                 req_id_fifo_full || !inst_fifo_pop_room ||
+                                 (ENABLE_MMU_SV39 && (mmu_stall_i || mmu_sfence_busy_i ||
+                                  mmu_resp_fault_i || fault_pending_live ||
+                                  fault_injected_live || !mmu_resp_valid_i));
 
+    logic ar_pre_ok;
+    logic ar_fire_pre;
     assign ar_ready_for_req = !stall_axi_i && !addr_fifo_full && !req_id_fifo_full &&
                               inst_fifo_pop_room;
-    assign axi_ar_req       = ar_ready_for_req;
-    assign push_addr_fifo   = axi_ar_req && M_AXI_ARREADY && !addr_fifo_full;
+    assign ar_pre_ok        = ENABLE_MMU_SV39 ?
+                              (ar_ready_for_req && !mmu_sfence_busy_i && !fault_hold_o) :
+                              ar_ready_for_req;
+    assign ar_fire_pre      = ar_pre_ok && M_AXI_ARREADY;
+    assign axi_ar_req       = ENABLE_MMU_SV39 ?
+                              (ar_pre_ok && mmu_resp_valid_i && !mmu_resp_fault_i) :
+                              ar_pre_ok;
+    // 与 M_AXI_ARVALID 并行 1 级 LUT 折叠握手推进，避免经 M_AXI_ARVALID 串行至 FIFO 计数
+    assign push_addr_fifo   = ENABLE_MMU_SV39 ?
+                              (ar_fire_pre && mmu_resp_valid_i && !mmu_resp_fault_i) :
+                              ar_fire_pre;
     assign pop_addr_fifo    = valid_resp && !addr_fifo_empty;
     assign addr_fifo_op     = {push_addr_fifo, pop_addr_fifo};
 
@@ -272,7 +388,7 @@ module ifu_axi_master #(
     // ring_out_ptr 在指令 FIFO 弹出或空队列直通消费时推进 1（两条件互斥）
     assign ring_out_inc     = pop_inst_fifo || (pop_addr_fifo && !push_inst_fifo);
 
-    assign push_req_id_fifo = axi_ar_req && M_AXI_ARREADY && !req_id_fifo_full;
+    assign push_req_id_fifo = push_addr_fifo;
     assign pop_req_id_fifo  = resp_accept && !req_id_fifo_empty;
     assign req_id_fifo_op   = {push_req_id_fifo, pop_req_id_fifo};
 
@@ -320,9 +436,22 @@ module ifu_axi_master #(
         end
     endgenerate
 
-    // AXI4-Full 通道输出驱动
+    // AXI4-Full 通道输出驱动（启用 MMU 时向总线发送翻译后的物理地址）
+    logic [C_M_AXI_ADDR_WIDTH-1:0] mmu_araddr_ext;
+    generate
+        if (ENABLE_MMU_SV39) begin : gen_mmu_araddr
+            if (C_M_AXI_ADDR_WIDTH > 56) begin : gen_pa_zext
+                assign mmu_araddr_ext = {{(C_M_AXI_ADDR_WIDTH-56){1'b0}}, mmu_resp_pa_i};
+            end else begin : gen_pa_trunc
+                assign mmu_araddr_ext = mmu_resp_pa_i[C_M_AXI_ADDR_WIDTH-1:0];
+            end
+        end else begin : gen_no_mmu_araddr
+            assign mmu_araddr_ext = pc_i;
+        end
+    endgenerate
+
     assign M_AXI_ARID    = live_arid;
-    assign M_AXI_ARADDR  = pc_i;
+    assign M_AXI_ARADDR  = ENABLE_MMU_SV39 ? mmu_araddr_ext : pc_i;
     assign M_AXI_ARLEN   = 8'd0;
     assign M_AXI_ARSIZE  = AXI_ARSIZE_INT[2:0];
     assign M_AXI_ARBURST = 2'b01;
@@ -344,11 +473,14 @@ module ifu_axi_master #(
             inst_fifo_data[inst_wr_ptr_live] <= selected_inst_data;
         end
 
-        if (push_addr_fifo) begin
+        // 不变量保证 !addr_fifo_full 时 ring_wr_ptr_live 必指向空闲槽位（总占用 <=3 < 4），
+        // 提前以纯寄存满标志预写可彻底切断 ITLB -> hit_itcm -> M_AXI_ARREADY -> pc_ring 写使能长路径
+        if (!addr_fifo_full) begin
             pc_ring[ring_wr_ptr_live] <= pc_ring_wr_entry;
         end
 
-        if (push_req_id_fifo) begin
+        // 同理 !req_id_fifo_full 时 req_id_wr_ptr 必指向空闲槽位，仅在 push_req_id_fifo 时推进写指针
+        if (!req_id_fifo_full) begin
             if (req_id_wr_ptr) begin
                 req_id_fifo_1_q <= live_arid;
             end else begin
@@ -470,11 +602,14 @@ module ifu_axi_master #(
         end
     end
 
-    // 下游指令与地址输出：pc_ring[ring_out_ptr_live] 自动覆盖缓存与直通两种路径
-    assign inst_data_o     = !inst_fifo_empty ? inst_fifo_data[inst_rd_ptr_live] : selected_inst_data;
-    assign inst_addr_o     = out_addr_full;
-    assign jalr_hit_meta_o = out_jalr_meta;
-    assign inst_valid_o    = !inst_fifo_empty || valid_resp;
+    // 下游指令与地址输出：故障注入时输出 NOP 与故障虚拟地址（使用纯寄存 fault_inject_out 避免 stall_axi_i 串入数据通路）
+    assign inst_data_o            = fault_inject_out ? 32'h0000_0013 :
+                                    (!inst_fifo_empty ? inst_fifo_data[inst_rd_ptr_live] : selected_inst_data);
+    assign inst_addr_o            = fault_inject_out ? fault_inject_va : out_addr_full;
+    assign jalr_hit_meta_o        = fault_inject_out ? 1'b0 : out_jalr_meta;
+    assign inst_valid_o           = fault_inject_out || !inst_fifo_empty || valid_resp;
+    assign inst_fault_valid_o     = fault_inject_out;
+    assign inst_fault_is_access_o = fault_inject_out ? fault_inject_is_access : 1'b0;
 
 endmodule
 

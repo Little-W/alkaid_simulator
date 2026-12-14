@@ -59,75 +59,77 @@ module dispatch_logic #(
     input  wire  [`BUS_ADDR_WIDTH-1:0]     mem_addr_precomputed_i,  // 预计算访存地址（增强 BPU）
 
     // ALU 请求及运算编码输出
-    output logic                           req_alu_o,
-    output logic [`ALU_OP_WIDTH-1:0]       alu_op_info_o,
+    output wire                           req_alu_o,
+    output wire [`ALU_OP_WIDTH-1:0]       alu_op_info_o,
 
     // 分支与跳转执行单元请求输出
-    output logic                           req_bjp_o,
-    output logic                           bjp_op_jal_o,
-    output logic                           bjp_op_beq_o,
-    output logic                           bjp_op_bne_o,
-    output logic                           bjp_op_blt_o,
-    output logic                           bjp_op_bltu_o,
-    output logic                           bjp_op_bge_o,
-    output logic                           bjp_op_bgeu_o,
-    output logic                           bjp_op_jalr_o,
-    output logic [`INST_ADDR_WIDTH-1:0]    bjp_adder_result_o,
+    output wire                           req_bjp_o,
+    output wire                           bjp_op_jal_o,
+    output wire                           bjp_op_beq_o,
+    output wire                           bjp_op_bne_o,
+    output wire                           bjp_op_blt_o,
+    output wire                           bjp_op_bltu_o,
+    output wire                           bjp_op_bge_o,
+    output wire                           bjp_op_bgeu_o,
+    output wire                           bjp_op_jalr_o,
+    output wire [`INST_ADDR_WIDTH-1:0]    bjp_adder_result_o,
 
     // 乘法及无进位乘法请求输出
-    output logic                           mul_op_mul_o,
-    output logic                           mul_op_mulh_o,
-    output logic                           mul_op_mulhsu_o,
-    output logic                           mul_op_mulhu_o,
-    output logic                           mul_op_clmul_o,
-    output logic                           mul_op_clmulh_o,
-    output logic                           mul_op_clmulr_o,
-    output logic                           req_mul_o,
+    output wire                           mul_op_mul_o,
+    output wire                           mul_op_mulh_o,
+    output wire                           mul_op_mulhsu_o,
+    output wire                           mul_op_mulhu_o,
+    output wire                           mul_op_clmul_o,
+    output wire                           mul_op_clmulh_o,
+    output wire                           mul_op_clmulr_o,
+    output wire                           req_mul_o,
 
     // 除法与余数请求输出
-    output logic                           div_op_div_o,
-    output logic                           div_op_divu_o,
-    output logic                           div_op_rem_o,
-    output logic                           div_op_remu_o,
-    output logic                           div_op_word_o,
-    output logic                           req_div_o,
+    output wire                           div_op_div_o,
+    output wire                           div_op_divu_o,
+    output wire                           div_op_rem_o,
+    output wire                           div_op_remu_o,
+    output wire                           div_op_word_o,
+    output wire                           req_div_o,
 
     // CSR 读写请求输出
-    output logic                           req_csr_o,
-    output logic                           csr_csrrw_o,
-    output logic                           csr_csrrs_o,
-    output logic                           csr_csrrc_o,
+    output wire                           req_csr_o,
+    output wire                           csr_csrrw_o,
+    output wire                           csr_csrrs_o,
+    output wire                           csr_csrrc_o,
 
     // 访存与原子操作请求输出
-    output logic                           req_mem_o,
-    output logic                           mem_op_lb_o,
-    output logic                           mem_op_lh_o,
-    output logic                           mem_op_lw_o,
-    output logic                           mem_op_lbu_o,
-    output logic                           mem_op_lhu_o,
-    output logic                           mem_op_lwu_o,
-    output logic                           mem_op_ld_o,
-    output logic                           mem_op_load_o,
-    output logic                           mem_op_store_o,
-    output logic                           mem_op_sb_o,
-    output logic                           mem_op_sh_o,
-    output logic                           mem_op_sw_o,
-    output logic                           mem_op_sd_o,
-    output logic                           mem_op_amo_o,
-    output logic [`AMO_OP_WIDTH-1:0]       mem_amo_op_o,
-    output logic                           mem_op_amo_d_o,
-    output logic [`BUS_ADDR_WIDTH-1:0]     mem_addr_o,
-    output logic [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_o,
-    output logic                           misaligned_load_o,
-    output logic                           misaligned_store_o,
+    output wire                           req_mem_o,
+    output wire                           mem_op_lb_o,
+    output wire                           mem_op_lh_o,
+    output wire                           mem_op_lw_o,
+    output wire                           mem_op_lbu_o,
+    output wire                           mem_op_lhu_o,
+    output wire                           mem_op_lwu_o,
+    output wire                           mem_op_ld_o,
+    output wire                           mem_op_load_o,
+    output wire                           mem_op_store_o,
+    output wire                           mem_op_sb_o,
+    output wire                           mem_op_sh_o,
+    output wire                           mem_op_sw_o,
+    output wire                           mem_op_sd_o,
+    output wire                           mem_op_amo_o,
+    output wire [`AMO_OP_WIDTH-1:0]       mem_amo_op_o,
+    output wire                           mem_op_amo_d_o,
+    output wire [`BUS_ADDR_WIDTH-1:0]     mem_addr_o,
+    output wire [(`BUS_DATA_WIDTH/8)-1:0] mem_wmask_o,
+    output wire                           misaligned_load_o,
+    output wire                           misaligned_store_o,
 
     // 特权系统操作请求输出
-    output logic                           sys_op_nop_o,
-    output logic                           sys_op_mret_o,
-    output logic                           sys_op_ecall_o,
-    output logic                           sys_op_ebreak_o,
-    output logic                           sys_op_fence_o,
-    output logic                           sys_op_dret_o
+    output wire                           sys_op_nop_o,
+    output wire                           sys_op_mret_o,
+    output wire                           sys_op_ecall_o,
+    output wire                           sys_op_ebreak_o,
+    output wire                           sys_op_fence_o,
+    output wire                           sys_op_dret_o,
+    output wire                           sys_op_sret_o,
+    output wire                           sys_op_sfence_vma_o
 );
 
     // 吸收未直接参与地址计算的保留端口，避免 lint 警告
@@ -427,8 +429,10 @@ module dispatch_logic #(
     assign sys_op_mret_o   = sys_info[`DECINFO_SYS_MRET];
     assign sys_op_ecall_o  = sys_info[`DECINFO_SYS_ECALL];
     assign sys_op_ebreak_o = sys_info[`DECINFO_SYS_EBREAK];
-    assign sys_op_fence_o  = sys_info[`DECINFO_SYS_FENCE];
-    assign sys_op_dret_o   = sys_info[`DECINFO_SYS_DRET];
+    assign sys_op_fence_o      = sys_info[`DECINFO_SYS_FENCE];
+    assign sys_op_dret_o       = sys_info[`DECINFO_SYS_DRET];
+    assign sys_op_sret_o       = sys_info[`DECINFO_SYS_SRET];
+    assign sys_op_sfence_vma_o = sys_info[`DECINFO_SYS_SFENCE_VMA];
 
 endmodule
 

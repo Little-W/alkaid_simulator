@@ -1037,3 +1037,55 @@ rt_thread_nano: alkaid_no_timeout
 	make SIM_ROOT_DIR=${SIM_ROOT_DIR} DUMPWAVE=${DUMPWAVE} PROGRAM="${BUILD_DIR}/rt_thread_nano_tmp/main" SIM_TOOL=${SIM_TOOL} TEST_PLUSARGS="$$RTT_COREMARK_PLUSARGS" -C ${BUILD_DIR}
 
 .PHONY: compile install clean all alkaid alkaid_jyd test test_all compile_test_src jyd_image jyd_run jyd_test_all bootrom jtag_compile jtag_test jtag_sim jtag_openocd jtag_gdb jtag_openocd_gdb debug_gdb debug_openocd debug_sim asm run c_src run_csrc sim_csrc coremark dhrystone alkaid_no_timeout rt_thread build_rt_thread sim_rt_thread menuconfig pkgs_update riscv_dv_verilator_compile riscv_dv_verilator_run vivado_alkaid_soc_build_rtthread_nano_mem vivado_alkaid_soc_sync_mem_init vivado_alkaid_soc_sync_rtl vivado_alkaid_soc_refresh_ip vivado_alkaid_soc_sync_ip vivado_alkaid_soc_ip_synth vivado_alkaid_soc_synth vivado_alkaid_soc_impl vivado_alkaid_soc rtl-structure-flist rtl-xml rtl-structure rtl-vivado-correlation
+
+# ============================================================================
+# Linux 6.6.65 SoC 仿真与宿主终端直连交互目标
+# ============================================================================
+LINUX_SOC_TB_DIR       ?= ${SIM_ROOT_DIR}/verif/linux_soc_tb
+LINUX_SOC_BUILD_DIR    ?= ${LINUX_SOC_TB_DIR}/build
+LINUX_SOC_COAL         ?= 1
+LINUX_SOC_RESTORE_CKPT ?=
+LINUX_SOC_SAVE_CKPT    ?=
+LINUX_SOC_MAX_CYCLES   ?= 450000000
+
+linux_soc_build:
+	$(MAKE) -C $(LINUX_SOC_TB_DIR) \
+		BUILD_DIR=$(LINUX_SOC_BUILD_DIR) \
+		ENABLE_TLB_COALESCING=$(LINUX_SOC_COAL) \
+		VERILATOR_JOBS=$(VERILATOR_COMPILE_JOBS) \
+		build
+
+linux_soc_lint:
+	$(MAKE) -C $(LINUX_SOC_TB_DIR) \
+		ENABLE_TLB_COALESCING=$(LINUX_SOC_COAL) \
+		lint
+
+linux_soc_sbi_test:
+	$(MAKE) -C $(LINUX_SOC_TB_DIR) \
+		BUILD_DIR=$(LINUX_SOC_BUILD_DIR) \
+		ENABLE_TLB_COALESCING=$(LINUX_SOC_COAL) \
+		VERILATOR_JOBS=$(VERILATOR_COMPILE_JOBS) \
+		run-sbi-test
+
+linux_soc_run:
+	$(MAKE) -C $(LINUX_SOC_TB_DIR) \
+		BUILD_DIR=$(LINUX_SOC_BUILD_DIR) \
+		ENABLE_TLB_COALESCING=$(LINUX_SOC_COAL) \
+		VERILATOR_JOBS=$(VERILATOR_COMPILE_JOBS) \
+		LINUX_MAX_CYCLES=$(LINUX_SOC_MAX_CYCLES) \
+		run-linux
+
+# 在当前终端直接交互式启动仿真 Linux 控制台 (Ctrl-A X 或 Ctrl-] 退出)
+# 可选: make linux_shell LINUX_SOC_RESTORE_CKPT=/path/to/linux_init.ckpt
+linux_shell:
+	$(MAKE) -C $(LINUX_SOC_TB_DIR) \
+		BUILD_DIR=$(LINUX_SOC_BUILD_DIR) \
+		ENABLE_TLB_COALESCING=$(LINUX_SOC_COAL) \
+		VERILATOR_JOBS=$(VERILATOR_COMPILE_JOBS) \
+		RESTORE_CKPT="$(LINUX_SOC_RESTORE_CKPT)" \
+		SAVE_CKPT="$(LINUX_SOC_SAVE_CKPT)" \
+		run-linux-interactive
+
+run_linux_interactive: linux_shell
+
+.PHONY: linux_soc_build linux_soc_lint linux_soc_sbi_test linux_soc_run linux_shell run_linux_interactive

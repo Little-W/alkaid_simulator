@@ -56,11 +56,25 @@ module ifu #(
     parameter int BPU_TAGE_HIST0           = 4,    // TAGE 表 0 历史长度
     parameter int BPU_TAGE_HIST1           = 8,    // TAGE 表 1 历史长度
     parameter int BPU_TAGE_HIST2           = 12,   // TAGE 表 2 历史长度
-    parameter int BPU_TAGE_HIST3           = 16    // TAGE 表 3 历史长度
+    parameter int BPU_TAGE_HIST3           = 16,   // TAGE 表 3 历史长度
+    parameter bit ENABLE_MMU_SV39          = 1'b0  // 使能 Sv39 MMU 取指地址翻译
 ) (
     input  wire                        clk,
     input  wire                        rst_n,
     input  wire [`INST_ADDR_WIDTH-1:0] reset_pc_i,               // 复位启动 PC
+
+    // 来自 CSR 的当前特权级（供 MMU 取指权限检查广播使用）
+    input  wire [1:0]                  cur_priv_i,
+
+    // Sv39 MMU 取指地址翻译握手接口（ENABLE_MMU_SV39=1 生效）
+    output wire                        ifu_mmu_req_valid_o,      // 向 MMU 发起取指翻译请求
+    output wire [`INST_ADDR_WIDTH-1:0] ifu_mmu_req_va_o,         // 待翻译的取指虚拟地址
+    input  wire                        mmu_sfence_busy_i,        // MMU SFENCE.VMA 冲刷忙
+    input  wire                        ifu_mmu_stall_i,          // MMU 取指停顿信号
+    input  wire                        ifu_mmu_resp_valid_i,     // MMU 取指翻译响应有效
+    input  wire [55:0]                 ifu_mmu_resp_pa_i,        // MMU 翻译后物理地址
+    input  wire                        ifu_mmu_resp_fault_i,     // MMU 取指异常标志
+    input  wire [3:0]                  ifu_mmu_resp_fault_cause_i, // MMU 取指异常原因
 
     // 来自控制单元与执行级的跳转、恢复及更新接口
     input  wire                        jump_flag_i,              // 流水线跳转冲刷标志
@@ -95,6 +109,7 @@ module ifu #(
     output wire [`INST_DATA_WIDTH-1:0] inst_o,                   // 输出指令内容
     output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,              // 输出指令地址
     output wire                        inst_len_2_o,             // 输出压缩指令标志
+    output wire [2:0]                  inst_fault_info_o,        // 输出取指异常侧带 {valid, is_access, plus2}
     output wire                        read_resp_error_o,        // AXI 读响应错误标志
     output wire                        pred_taken_o,             // 预测跳转标志
     output wire                        is_pred_branch_o,         // 预测条件分支标志
@@ -153,9 +168,14 @@ module ifu #(
     logic                        inst_jalr_hit_meta;
     logic                        jalr_req_hit;
     logic                        inst_valid;
+    logic                        axi_buf_full;
+    logic                        axi_fault_hold;
+    logic                        inst_fault_valid;
+    logic                        inst_fault_is_access;
     logic [`INST_DATA_WIDTH-1:0] pred_inst_data;
     logic [`INST_ADDR_WIDTH-1:0] pred_inst_addr;
     logic                        pred_inst_len_2;
+    logic [2:0]                  pred_inst_fault_info;
     logic                        pred_inst_valid;
     logic                        c_stream_fetch_stall;
     logic                        c_stream_flush;
@@ -257,9 +277,15 @@ module ifu #(
     // 150 MHz 时序优化：!ENABLE_C 模式下 enhanced_pc_valid 仅门控预测输出，而 u_ifu_ifetch 中
     // interrupt/cond_recovery/resolved_jump 均严格高于 predict_jump_flag_i；
     // 去掉冗余的 !jump_flag_i 可将 bru_flush_flag 从 pc_bank_sel_r 的关键路径中移除两级 LUT
+    // 向 Sv39 MMU 发送取指翻译请求（不串入晚到 jump_flag_i/flush_flag，避免经 MMU->stall_pc 拖长 pc_next 关键路径；
+    // 跳转拍的 AXI AR 发起与异常注入均由 ifu_axi_master / ifu_ifetch 各自独立屏蔽）
+    assign ifu_mmu_req_valid_o = ENABLE_MMU_SV39 ?
+        (!axi_buf_full && !axi_fault_hold && !mmu_sfence_busy_i) : 1'b0;
+    assign ifu_mmu_req_va_o = pc;
+
     assign enhanced_pc_valid = ENABLE_C ?
-        (pred_inst_valid && (!jump_flag_i) && (!flush_flag)) :
-        (!stall_pc);
+        (pred_inst_valid && !pred_inst_fault_info[2] && !jump_flag_i && !flush_flag) :
+        (!stall_pc && ifu_arready);
     assign enhanced_predict_pc = ENABLE_C ? pred_inst_addr : pc;
 
     assign direct_cond_recovery_fire =
@@ -379,7 +405,7 @@ module ifu #(
                 .inst_valid_i               (pred_inst_valid),
                 .inst_len_2_i               (pred_inst_len_2),
                 .pc_i                       (pred_inst_addr),
-                .request_pc_i               (ifu_araddr),
+                .request_pc_i               (pc),
                 .direct_target_i            (inst_direct_target),
                 .jalr_hit_meta_i            (inst_jalr_hit_meta),
                 .fetch_meta_addr_push_i     (fetch_meta_addr_push),
@@ -493,13 +519,15 @@ module ifu #(
         .ENABLE_RV64         (ENABLE_RV64),
         .ENABLE_C            (ENABLE_C),
         .ENABLE_BPU_ENHANCED (ENABLE_BPU_ENHANCED),
-        .ENABLE_BPU          (ENABLE_ANY_BPU)
+        .ENABLE_BPU          (ENABLE_ANY_BPU),
+        .ENABLE_MMU_SV39     (ENABLE_MMU_SV39)
     ) u_ifu_pipe (
         .clk              (clk),
         .rst_n            (rst_n),
         .inst_i           (pred_inst_data),
         .inst_addr_i      (pred_inst_addr),
         .inst_len_2_i     (pred_inst_len_2),
+        .inst_fault_info_i(pred_inst_fault_info),
         .pred_taken_i     (pipe_pred_taken),
         .is_pred_branch_i (pipe_is_pred_branch),
         .is_pred_jalr_i   (pipe_is_pred_jalr),
@@ -510,6 +538,7 @@ module ifu #(
         .inst_o           (inst_o),
         .inst_addr_o      (inst_addr_o),
         .inst_len_2_o     (inst_len_2_o),
+        .inst_fault_info_o(inst_fault_info_o),
         .pred_taken_o     (pred_taken_r),
         .is_pred_branch_o (is_pred_branch_r),
         .is_pred_jalr_o   (is_pred_jalr_r),
@@ -523,23 +552,27 @@ module ifu #(
     generate
         if (ENABLE_C) begin : gen_c_stream
             ifu_c_stream u_ifu_c_stream (
-                .clk           (clk),
-                .rst_n         (rst_n),
-                .flush_i       (c_stream_flush),
-                .stall_i       (stall_if),
-                .fetch_inst_i  (inst_data),
-                .fetch_addr_i  (inst_addr),
-                .fetch_valid_i (inst_valid),
-                .fetch_stall_o (c_stream_fetch_stall),
-                .inst_o        (pred_inst_data),
-                .inst_addr_o   (pred_inst_addr),
-                .inst_len_2_o  (pred_inst_len_2),
-                .inst_valid_o  (pred_inst_valid)
+                .clk                     (clk),
+                .rst_n                   (rst_n),
+                .flush_i                 (c_stream_flush),
+                .stall_i                 (stall_if),
+                .fetch_inst_i            (inst_data),
+                .fetch_addr_i            (inst_addr),
+                .fetch_valid_i           (inst_valid),
+                .fetch_fault_valid_i     (inst_fault_valid),
+                .fetch_fault_is_access_i (inst_fault_is_access),
+                .fetch_stall_o           (c_stream_fetch_stall),
+                .inst_o                  (pred_inst_data),
+                .inst_addr_o             (pred_inst_addr),
+                .inst_len_2_o            (pred_inst_len_2),
+                .inst_fault_info_o       (pred_inst_fault_info),
+                .inst_valid_o            (pred_inst_valid)
             );
         end else begin : gen_no_c_stream
             assign pred_inst_data       = inst_data;
             assign pred_inst_addr       = inst_addr;
             assign pred_inst_len_2      = 1'b0;
+            assign pred_inst_fault_info = {inst_fault_valid, inst_fault_is_access, 1'b0};
             assign pred_inst_valid      = inst_valid;
             assign c_stream_fetch_stall = 1'b0;
         end
@@ -554,7 +587,8 @@ module ifu #(
         .C_M_AXI_ADDR_WIDTH   (`BUS_ADDR_WIDTH),
         .ENABLE_C             (ENABLE_C),
         .ENABLE_DIRECT_TARGET (USE_FIXED_LEGACY_PREDICTION_TOKENS),
-        .ENABLE_JALR_META     (USE_FIXED_LEGACY_PREDICTION_TOKENS)
+        .ENABLE_JALR_META     (USE_FIXED_LEGACY_PREDICTION_TOKENS),
+        .ENABLE_MMU_SV39      (ENABLE_MMU_SV39)
     ) u_ifu_axi_master (
         .clk                    (clk),
         .rst_n                  (rst_n),
@@ -569,6 +603,16 @@ module ifu #(
         .jalr_hit_meta_o        (inst_jalr_hit_meta),
         .inst_valid_o           (inst_valid),
         .pc_stall_o             (axi_pc_stall),
+        .mmu_sfence_busy_i      (mmu_sfence_busy_i),
+        .mmu_stall_i            (ifu_mmu_stall_i),
+        .mmu_resp_valid_i       (ifu_mmu_resp_valid_i),
+        .mmu_resp_pa_i          (ifu_mmu_resp_pa_i),
+        .mmu_resp_fault_i       (ifu_mmu_resp_fault_i),
+        .mmu_resp_fault_cause_i (ifu_mmu_resp_fault_cause_i),
+        .axi_buf_full_o         (axi_buf_full),
+        .fault_hold_o           (axi_fault_hold),
+        .inst_fault_valid_o     (inst_fault_valid),
+        .inst_fault_is_access_o (inst_fault_is_access),
         .meta_addr_push_o       (fetch_meta_addr_push),
         .meta_addr_push_ptr_o   (fetch_meta_addr_push_ptr),
         .meta_addr_rd_ptr_o     (fetch_meta_addr_rd_ptr),
@@ -599,60 +643,91 @@ module ifu #(
         .M_AXI_RREADY  (ifu_rready)
     );
 
-    // ITCM/AXI 取指路由模块例化：命中 ITCM 走单周期直连，否则透传至外部 AXI
-    ifu_tcm_router #(
-        .ID_WIDTH   (`BUS_ID_WIDTH),
-        .ADDR_WIDTH (`INST_ADDR_WIDTH),
-        .DATA_WIDTH (`BUS_DATA_WIDTH)
-    ) u_ifu_tcm_router (
-        .clk           (clk),
-        .rst_n         (rst_n),
+    // ITCM/AXI 取指路由模块例化：
+    //   - 启用 Sv39 MMU 时取指物理地址经 ITLB 组合输出且目标为外部 BootROM/DDR，直接透传至 M0_AXI，
+    //     避免 ITCM 50-bit 地址比较器串接在 ITLB -> M_AXI_ARREADY 关键路径上；
+    //   - 未启用 Sv39 MMU 时保留零气泡核内直连 ITCM 路由，维持裸机性能不变。
+    generate
+        if (ENABLE_MMU_SV39) begin : gen_mmu_m0_direct
+            assign M_AXI_ARID    = ifu_arid;
+            assign M_AXI_ARADDR  = ifu_araddr;
+            assign M_AXI_ARLEN   = ifu_arlen;
+            assign M_AXI_ARSIZE  = ifu_arsize;
+            assign M_AXI_ARBURST = ifu_arburst;
+            assign M_AXI_ARLOCK  = ifu_arlock;
+            assign M_AXI_ARCACHE = ifu_arcache;
+            assign M_AXI_ARPROT  = ifu_arprot;
+            assign M_AXI_ARQOS   = ifu_arqos;
+            assign M_AXI_ARVALID = ifu_arvalid;
+            assign ifu_arready   = M_AXI_ARREADY;
+            assign ifu_rid       = M_AXI_RID;
+            assign ifu_rdata     = M_AXI_RDATA;
+            assign ifu_rresp     = M_AXI_RRESP;
+            assign ifu_rlast     = M_AXI_RLAST;
+            assign ifu_rvalid    = M_AXI_RVALID;
+            assign M_AXI_RREADY  = ifu_rready;
+            assign itcm_req_o    = 1'b0;
+            assign itcm_addr_o   = '0;
+        end else begin : gen_itcm_router
+            ifu_tcm_router #(
+                .ID_WIDTH   (`BUS_ID_WIDTH),
+                .ADDR_WIDTH (`INST_ADDR_WIDTH),
+                .DATA_WIDTH (`BUS_DATA_WIDTH)
+            ) u_ifu_tcm_router (
+                .clk           (clk),
+                .rst_n         (rst_n),
+        
+                // 上游 AXI 从端（连接 u_ifu_axi_master）
+                .S_AXI_ARID    (ifu_arid),
+                .S_AXI_ARADDR  (ifu_araddr),
+                .S_AXI_ARLEN   (ifu_arlen),
+                .S_AXI_ARSIZE  (ifu_arsize),
+                .S_AXI_ARBURST (ifu_arburst),
+                .S_AXI_ARLOCK  (ifu_arlock),
+                .S_AXI_ARCACHE (ifu_arcache),
+                .S_AXI_ARPROT  (ifu_arprot),
+                .S_AXI_ARQOS   (ifu_arqos),
+                .S_AXI_ARVALID (ifu_arvalid),
+                .S_AXI_ARREADY (ifu_arready),
+                .S_AXI_RID     (ifu_rid),
+                .S_AXI_RDATA   (ifu_rdata),
+                .S_AXI_RRESP   (ifu_rresp),
+                .S_AXI_RLAST   (ifu_rlast),
+                .S_AXI_RVALID  (ifu_rvalid),
+                .S_AXI_RREADY  (ifu_rready),
+        
+                // 下游 AXI 主端（连接外部系统总线）
+                .M_AXI_ARID    (M_AXI_ARID),
+                .M_AXI_ARADDR  (M_AXI_ARADDR),
+                .M_AXI_ARLEN   (M_AXI_ARLEN),
+                .M_AXI_ARSIZE  (M_AXI_ARSIZE),
+                .M_AXI_ARBURST (M_AXI_ARBURST),
+                .M_AXI_ARLOCK  (M_AXI_ARLOCK),
+                .M_AXI_ARCACHE (M_AXI_ARCACHE),
+                .M_AXI_ARPROT  (M_AXI_ARPROT),
+                .M_AXI_ARQOS   (M_AXI_ARQOS),
+                .M_AXI_ARVALID (M_AXI_ARVALID),
+                .M_AXI_ARREADY (M_AXI_ARREADY),
+                .M_AXI_RID     (M_AXI_RID),
+                .M_AXI_RDATA   (M_AXI_RDATA),
+                .M_AXI_RRESP   (M_AXI_RRESP),
+                .M_AXI_RLAST   (M_AXI_RLAST),
+                .M_AXI_RVALID  (M_AXI_RVALID),
+                .M_AXI_RREADY  (M_AXI_RREADY),
+        
+                // ITCM 直连只读接口
+                .itcm_req_o    (itcm_req_o),
+                .itcm_addr_o   (itcm_addr_o),
+                .itcm_gnt_i    (itcm_gnt_i),
+                .itcm_rdata_i  (itcm_rdata_i),
+                .itcm_rvalid_i (itcm_rvalid_i)
+            );
+        end
+    endgenerate
 
-        // 上游 AXI 从端（连接 u_ifu_axi_master）
-        .S_AXI_ARID    (ifu_arid),
-        .S_AXI_ARADDR  (ifu_araddr),
-        .S_AXI_ARLEN   (ifu_arlen),
-        .S_AXI_ARSIZE  (ifu_arsize),
-        .S_AXI_ARBURST (ifu_arburst),
-        .S_AXI_ARLOCK  (ifu_arlock),
-        .S_AXI_ARCACHE (ifu_arcache),
-        .S_AXI_ARPROT  (ifu_arprot),
-        .S_AXI_ARQOS   (ifu_arqos),
-        .S_AXI_ARVALID (ifu_arvalid),
-        .S_AXI_ARREADY (ifu_arready),
-        .S_AXI_RID     (ifu_rid),
-        .S_AXI_RDATA   (ifu_rdata),
-        .S_AXI_RRESP   (ifu_rresp),
-        .S_AXI_RLAST   (ifu_rlast),
-        .S_AXI_RVALID  (ifu_rvalid),
-        .S_AXI_RREADY  (ifu_rready),
-
-        // 下游 AXI 主端（连接外部系统总线）
-        .M_AXI_ARID    (M_AXI_ARID),
-        .M_AXI_ARADDR  (M_AXI_ARADDR),
-        .M_AXI_ARLEN   (M_AXI_ARLEN),
-        .M_AXI_ARSIZE  (M_AXI_ARSIZE),
-        .M_AXI_ARBURST (M_AXI_ARBURST),
-        .M_AXI_ARLOCK  (M_AXI_ARLOCK),
-        .M_AXI_ARCACHE (M_AXI_ARCACHE),
-        .M_AXI_ARPROT  (M_AXI_ARPROT),
-        .M_AXI_ARQOS   (M_AXI_ARQOS),
-        .M_AXI_ARVALID (M_AXI_ARVALID),
-        .M_AXI_ARREADY (M_AXI_ARREADY),
-        .M_AXI_RID     (M_AXI_RID),
-        .M_AXI_RDATA   (M_AXI_RDATA),
-        .M_AXI_RRESP   (M_AXI_RRESP),
-        .M_AXI_RLAST   (M_AXI_RLAST),
-        .M_AXI_RVALID  (M_AXI_RVALID),
-        .M_AXI_RREADY  (M_AXI_RREADY),
-
-        // ITCM 直连只读接口
-        .itcm_req_o    (itcm_req_o),
-        .itcm_addr_o   (itcm_addr_o),
-        .itcm_gnt_i    (itcm_gnt_i),
-        .itcm_rdata_i  (itcm_rdata_i),
-        .itcm_rvalid_i (itcm_rvalid_i)
-    );
+    // 显式吸收当前特权级端口，供第二阶段 MMU 取指权限检查接入
+    logic unused_ifu_priv_bits;
+    assign unused_ifu_priv_bits = ^cur_priv_i;
 
 endmodule
 

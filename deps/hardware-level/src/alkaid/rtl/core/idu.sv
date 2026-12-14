@@ -27,19 +27,22 @@
 // 指令译码单元（IDU）顶层模块
 // 功能：整合指令保留栈（inst_reserve_stack）、纯组合译码器（idu_decode）与可选 ID/EX 打拍级（idu_id_pipe）。
 //       - 3/4 级流水线配置：不例化 idu_id_pipe，组合输出译码结果直连 dispatch/EX 边界；
-//       - 5 级流水线配置：经 idu_id_pipe 打拍输出，保持原有级间时序与延迟。
+//       - 5 级流水线配置：经 idu_id_pipe 打拍输出，保持原有级间时序与延迟；
+//       - 当 ENABLE_SUPERVISOR=1 时，将当前特权级与 mstatus/counteren 门控信号送入译码器。
 `default_nettype none
 
 module idu #(
-    parameter int PIPELINE_STAGES     = 5,    // 流水线级数（3/4/5）
-    parameter bit ENABLE_RV64         = 1'b0, // 使能 RV64 指令集
-    parameter bit ENABLE_ZBA          = 1'b0, // 使能 Zba 位操作扩展
-    parameter bit ENABLE_ZBB          = 1'b0, // 使能 Zbb 位操作扩展
-    parameter bit ENABLE_ZBS          = 1'b0, // 使能 Zbs 位操作扩展
-    parameter bit ENABLE_ZBC          = 1'b0, // 使能 Zbc 位操作扩展
-    parameter bit ENABLE_C            = 1'b0, // 使能 RVC 压缩指令扩展
-    parameter bit ENABLE_A            = 1'b0, // 使能原子指令扩展
-    parameter bit ENABLE_BPU_ENHANCED = 1'b0  // 使能增强分支预测器元数据
+    parameter int PIPELINE_STAGES     = 5,               // 流水线级数（3/4/5）
+    parameter bit ENABLE_RV64         = 1'b0,            // 使能 RV64 指令集
+    parameter bit ENABLE_ZBA          = 1'b0,            // 使能 Zba 位操作扩展
+    parameter bit ENABLE_ZBB          = 1'b0,            // 使能 Zbb 位操作扩展
+    parameter bit ENABLE_ZBS          = 1'b0,            // 使能 Zbs 位操作扩展
+    parameter bit ENABLE_ZBC          = 1'b0,            // 使能 Zbc 位操作扩展
+    parameter bit ENABLE_C            = 1'b0,            // 使能 RVC 压缩指令扩展
+    parameter bit ENABLE_A            = 1'b0,            // 使能原子指令扩展
+    parameter bit ENABLE_BPU_ENHANCED = 1'b0,            // 使能增强分支预测器元数据
+    parameter bit ENABLE_SUPERVISOR   = `HAS_SUPERVISOR, // 使能 M/S/U 特权级译码检查
+    parameter bit ENABLE_MMU_SV39     = 1'b0             // 使能 Sv39 MMU 取指异常侧带传递
 ) (
     input  wire clk,
     input  wire rst_n,
@@ -48,11 +51,20 @@ module idu #(
     input  wire [`INST_DATA_WIDTH-1:0]   inst_i,            // 指令码
     input  wire [`INST_ADDR_WIDTH-1:0]   inst_addr_i,       // 指令地址
     input  wire                          inst_len_2_i,      // 16 位压缩指令标志
+    input  wire [2:0]                    inst_fault_info_i, // 取指异常侧带 {valid, is_access, plus2}
     input  wire                          pred_taken_i,      // 预测跳转标志
     input  wire                          is_pred_branch_i,  // 预测条件分支标志
     input  wire                          is_pred_jalr_i,    // 预测 JALR 标志
     input  wire [`INST_ADDR_WIDTH-1:0]   pred_target_i,     // 预测目标地址
     input  wire                          inst_valid_i,      // 指令有效标志
+
+    // 来自 CSR 的当前特权级与门控状态（ENABLE_SUPERVISOR=1 时生效）
+    input  wire [1:0]                    cur_priv_i, // 当前特权级
+    input  wire                          mstatus_tvm_i,    // mstatus.TVM
+    input  wire                          mstatus_tw_i,    // mstatus.TW
+    input  wire                          mstatus_tsr_i,    // mstatus.TSR
+    input  wire [2:0]                    mcounteren_i,    // mcounteren[2:0]
+    input  wire [2:0]                    scounteren_i,    // scounteren[2:0]
 
     // 来自控制单元的流水线停顿与冲刷标志
     input  wire [`CU_BUS_WIDTH-1:0]      stall_flag_i,
@@ -60,6 +72,7 @@ module idu #(
     // 输出到下游发射/执行单元的译码结果
     output wire [`INST_ADDR_WIDTH-1:0]   inst_addr_o,       // 指令地址
     output wire                          inst_len_2_o,      // 压缩指令标志
+    output wire [2:0]                    inst_fault_info_o, // 取指异常侧带输出
     output wire                          reg_we_o,          // 写通用寄存器使能
     output wire [`REG_ADDR_WIDTH-1:0]    reg_waddr_o,       // 写通用寄存器地址
     output wire [`REG_ADDR_WIDTH-1:0]    reg1_raddr_o,      // 源寄存器 rs1 地址
@@ -109,6 +122,7 @@ module idu #(
     logic [`INST_DATA_WIDTH-1:0] fifo_inst;
     logic [`INST_ADDR_WIDTH-1:0] fifo_inst_addr;
     logic                        fifo_inst_len_2;
+    logic [2:0]                  fifo_inst_fault_info;
     logic                        fifo_pred_taken;
     logic                        fifo_is_pred_branch;
     logic                        fifo_is_pred_jalr;
@@ -132,7 +146,8 @@ module idu #(
     inst_reserve_stack #(
         .FIFO_DEPTH          ((PIPELINE_STAGES == 3) ? 1 : 3),
         .ENABLE_C            (ENABLE_C),
-        .ENABLE_BPU_ENHANCED (ENABLE_BPU_ENHANCED)
+        .ENABLE_BPU_ENHANCED (ENABLE_BPU_ENHANCED),
+        .ENABLE_MMU_SV39     (ENABLE_MMU_SV39)
     ) u_inst_reserve_stack (
         .clk              (clk),
         .rst_n            (rst_n),
@@ -143,6 +158,7 @@ module idu #(
         .inst_i           (inst_i),
         .inst_addr_i      (inst_addr_i),
         .inst_len_2_i     (inst_len_2_i),
+        .inst_fault_info_i(inst_fault_info_i),
         .pred_taken_i     (pred_taken_i),
         .is_pred_branch_i (is_pred_branch_i),
         .is_pred_jalr_i   (is_pred_jalr_i),
@@ -151,6 +167,7 @@ module idu #(
         .inst_o           (fifo_inst),
         .inst_addr_o      (fifo_inst_addr),
         .inst_len_2_o     (fifo_inst_len_2),
+        .inst_fault_info_o(fifo_inst_fault_info),
         .pred_taken_o     (fifo_pred_taken),
         .is_pred_branch_o (fifo_is_pred_branch),
         .is_pred_jalr_o   (fifo_is_pred_jalr),
@@ -160,17 +177,24 @@ module idu #(
 
     // 组合译码器例化
     idu_decode #(
-        .ENABLE_RV64 (ENABLE_RV64),
-        .ENABLE_ZBA  (ENABLE_ZBA),
-        .ENABLE_ZBB  (ENABLE_ZBB),
-        .ENABLE_ZBS  (ENABLE_ZBS),
-        .ENABLE_ZBC  (ENABLE_ZBC),
-        .ENABLE_A    (ENABLE_A)
+        .ENABLE_RV64       (ENABLE_RV64),
+        .ENABLE_ZBA        (ENABLE_ZBA),
+        .ENABLE_ZBB        (ENABLE_ZBB),
+        .ENABLE_ZBS        (ENABLE_ZBS),
+        .ENABLE_ZBC        (ENABLE_ZBC),
+        .ENABLE_A          (ENABLE_A),
+        .ENABLE_SUPERVISOR (ENABLE_SUPERVISOR)
     ) u_idu_decode (
         .rst_n          (rst_n),
         .inst_i         (fifo_inst),
         .inst_addr_i    (fifo_inst_addr),
         .inst_valid_i   (fifo_inst_valid),
+        .cur_priv_i     (cur_priv_i),
+        .mstatus_tvm_i  (mstatus_tvm_i),
+        .mstatus_tw_i   (mstatus_tw_i),
+        .mstatus_tsr_i  (mstatus_tsr_i),
+        .mcounteren_i   (mcounteren_i),
+        .scounteren_i   (scounteren_i),
         .reg1_raddr_o   (id_reg1_raddr),
         .reg2_raddr_o   (id_reg2_raddr),
         .rs1_re_o       (id_rs1_re),
@@ -192,13 +216,15 @@ module idu #(
                 .PIPELINE_STAGES     (PIPELINE_STAGES),
                 .ENABLE_RV64         (ENABLE_RV64),
                 .ENABLE_C            (ENABLE_C),
-                .ENABLE_BPU_ENHANCED (ENABLE_BPU_ENHANCED)
+                .ENABLE_BPU_ENHANCED (ENABLE_BPU_ENHANCED),
+                .ENABLE_MMU_SV39     (ENABLE_MMU_SV39)
             ) u_idu_id_pipe (
                 .clk              (clk),
                 .rst_n            (rst_n),
                 .inst_i           (fifo_inst),
                 .inst_addr_i      (id_inst_addr),
                 .inst_len_2_i     (fifo_inst_len_2),
+                .inst_fault_info_i(fifo_inst_fault_info),
                 .reg_we_i         (id_reg_we),
                 .reg_waddr_i      (id_reg_waddr),
                 .reg1_raddr_i     (id_reg1_raddr),
@@ -218,6 +244,7 @@ module idu #(
                 .stall_flag_i     (stall_flag_i),
                 .inst_addr_o      (inst_addr_o),
                 .inst_len_2_o     (inst_len_2_o),
+                .inst_fault_info_o(inst_fault_info_o),
                 .reg_we_o         (reg_we_o),
                 .reg_waddr_o      (reg_waddr_o),
                 .reg1_raddr_o     (reg1_raddr_o),
@@ -239,7 +266,8 @@ module idu #(
         end else begin : gen_direct_decode_issue
             // P3/P4 直接输出组合译码结果，控制使能位以 fifo_inst_valid 门控
             assign inst_addr_o      = id_inst_addr;
-            assign inst_len_2_o     = fifo_inst_len_2;
+            assign inst_len_2_o      = fifo_inst_len_2;
+            assign inst_fault_info_o = fifo_inst_valid ? fifo_inst_fault_info : 3'b000;
             assign reg_we_o         = fifo_inst_valid && id_reg_we;
             assign reg_waddr_o      = id_reg_waddr;
             assign reg1_raddr_o     = id_reg1_raddr;

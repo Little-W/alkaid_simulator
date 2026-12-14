@@ -77,8 +77,10 @@ module hdu #(
     input  wire                                commit_valid_i,              // 提交有效
     input  wire  [  `COMMIT_ID_WIDTH-1:0]      commit_id_i,                 // 提交编号
 
-    // 流水线冲刷回滚信号
+    // 流水线冲刷回滚与 LSU 异常取消信号
     input  wire                                flush_pop_i,                 // 冲刷并撤销最近一次分配
+    input  wire                                lsu_fault_cancel_valid_i,    // LSU 同步异常释放对应提交编号
+    input  wire  [  `COMMIT_ID_WIDTH-1:0]      lsu_fault_cancel_id_i,       // 异常访存指令的提交编号
 
     // 分配与旁路输出
     output wire  [  `COMMIT_ID_WIDTH-1:0]      commit_id_o,                 // 新分配的提交编号
@@ -219,9 +221,11 @@ module hdu #(
     logic [FIFO_DEPTH-1:0] rollback_oh;
     logic [FIFO_DEPTH-1:0] retire_oh;
     logic [FIFO_DEPTH-1:0] fifo_valid_post_retire;
+    logic [FIFO_DEPTH-1:0] fault_cancel_oh;
     assign commit_oh              = commit_valid_i ? id_to_onehot(commit_id_i) : {FIFO_DEPTH{1'b0}};
     assign rollback_oh            = rollback_last_push ? id_to_onehot(prev_fifo_push_id) : {FIFO_DEPTH{1'b0}};
-    assign retire_oh              = commit_oh | rollback_oh;
+    assign fault_cancel_oh        = lsu_fault_cancel_valid_i ? id_to_onehot(lsu_fault_cancel_id_i) : {FIFO_DEPTH{1'b0}};
+    assign retire_oh              = commit_oh | rollback_oh | fault_cancel_oh;
     assign fifo_valid_post_retire = fifo_valid & ~retire_oh;
 
     // ------------------------------------------------------------------------
@@ -241,13 +245,19 @@ module hdu #(
     assign next_rs1_base_id           = next_rs1_owner_forward ? owner_alloc_id_q : latest_owner_rs1[next_rs1_addr_i];
     assign next_rs2_base_id           = next_rs2_owner_forward ? owner_alloc_id_q : latest_owner_rs2[next_rs2_addr_i];
 
-    // 使用统一掩码后的 fifo_valid_post_retire 判断基底槽位是否仍存活
+    // 与 latest_owner 32-to-1 查表并行预计算 4 槽存活与目的寄存器匹配，末级单 LUT6 选择，缩短 next_rs*_dep_live 路径
+    logic [FIFO_DEPTH-1:0] next_rs1_slot_live;
+    logic [FIFO_DEPTH-1:0] next_rs2_slot_live;
+    always_comb begin
+        for (int i = 0; i < FIFO_DEPTH; i = i + 1) begin
+            next_rs1_slot_live[i] = fifo_valid_post_retire[i] && (fifo_rd_addr[i] == next_rs1_addr_i);
+            next_rs2_slot_live[i] = fifo_valid_post_retire[i] && (fifo_rd_addr[i] == next_rs2_addr_i);
+        end
+    end
     logic next_rs1_base_live;
     logic next_rs2_base_live;
-    assign next_rs1_base_live = fifo_valid_post_retire[next_rs1_base_id] &&
-                                (fifo_rd_addr[next_rs1_base_id] == next_rs1_addr_i);
-    assign next_rs2_base_live = fifo_valid_post_retire[next_rs2_base_id] &&
-                                (fifo_rd_addr[next_rs2_base_id] == next_rs2_addr_i);
+    assign next_rs1_base_live = next_rs1_slot_live[next_rs1_base_id];
+    assign next_rs2_base_live = next_rs2_slot_live[next_rs2_base_id];
 
     logic alloc_valid;
     logic sidecar_alloc_valid;
@@ -262,8 +272,20 @@ module hdu #(
     assign alloc_valid          = rd_we_valid && !alloc_cancel_i;
     assign sidecar_alloc_valid  = alloc_valid && alloc_rd_we_i;
     assign alloc_slot_oh        = id_to_onehot(commit_id_o);
-    assign next_rs1_alloc_match = sidecar_alloc_valid && (alloc_rd_addr_i == next_rs1_addr_i);
-    assign next_rs2_alloc_match = sidecar_alloc_valid && (alloc_rd_addr_i == next_rs2_addr_i);
+    // 将与晚到 rd_we_valid 无关的匹配项提前并行计算，使 rs1/rs2_dep_live_q 次态折叠为单级 6-LUT
+    logic alloc_sidecar_qual;
+    logic alloc_next_rs1_eq;
+    logic alloc_next_rs2_eq;
+    logic alloc_held_rs1_eq;
+    logic alloc_held_rs2_eq;
+    assign alloc_sidecar_qual   = !alloc_cancel_i && alloc_rd_we_i;
+    assign alloc_next_rs1_eq    = alloc_sidecar_qual && (alloc_rd_addr_i == next_rs1_addr_i);
+    assign alloc_next_rs2_eq    = alloc_sidecar_qual && (alloc_rd_addr_i == next_rs2_addr_i);
+    assign alloc_held_rs1_eq    = alloc_sidecar_qual && held_rs1_alloc_match_i;
+    assign alloc_held_rs2_eq    = alloc_sidecar_qual && held_rs2_alloc_match_i;
+
+    assign next_rs1_alloc_match = rd_we_valid && alloc_next_rs1_eq;
+    assign next_rs2_alloc_match = rd_we_valid && alloc_next_rs2_eq;
     assign next_rs1_dep_id      = next_rs1_alloc_match ? commit_id_o : next_rs1_base_id;
     assign next_rs2_dep_id      = next_rs2_alloc_match ? commit_id_o : next_rs2_base_id;
     assign next_rs1_dep_live    = next_rs1_alloc_match || next_rs1_base_live;
@@ -507,20 +529,45 @@ module hdu #(
     // 7. 记分牌次态组合逻辑（统一 clear_bank_oh 掩码与 4 槽显式循环）
     // ------------------------------------------------------------------------
     logic alloc_waw_block;
-    logic alloc_alu_raw;
+    logic alloc_alu_qual;
     assign alloc_waw_block = alloc_ex_info_bus_i[1] || (alloc_ex_info_bus_i == `EX_INFO_BJP);
-    assign alloc_alu_raw   = alloc_valid && !fifo_full_now &&
+    // 将与晚到 alloc_valid 无关的分配资格与退位次态提前计算，使 alloc_valid 仅驱动末尾 1 级 2:1 选择器
+    assign alloc_alu_qual  = !fifo_full_now &&
                              ((alloc_ex_info_bus_i == `EX_INFO_ALU) || (alloc_ex_info_bus_i == `EX_INFO_BJP)) &&
                              alloc_rd_we_i;
 
-    logic [FIFO_DEPTH-1:0] alloc_set_oh;
-    logic [FIFO_DEPTH-1:0] clear_bank_oh;
-    assign alloc_set_oh  = alloc_valid ? alloc_slot_oh : {FIFO_DEPTH{1'b0}};
-    assign clear_bank_oh = retire_oh | alloc_set_oh;
+    logic [FIFO_DEPTH-1:0] alu_bank0_no_alloc;
+    logic [FIFO_DEPTH-1:0] alu_bank1_no_alloc;
+    logic [FIFO_DEPTH-1:0] alu_bank0_on_alloc;
+    logic [FIFO_DEPTH-1:0] alu_bank1_on_alloc;
+    logic [FIFO_DEPTH-1:0] lsu_bank_no_alloc;
+    logic [FIFO_DEPTH-1:0] lsu_bank_on_alloc;
+    logic [FIFO_DEPTH-1:0] mul_bank_no_alloc;
+    logic [FIFO_DEPTH-1:0] mul_bank_on_alloc;
+
+    assign alu_bank0_no_alloc = alu_bank_owner_oh[0] & ~retire_oh;
+    assign alu_bank1_no_alloc = alu_bank_owner_oh[1] & ~retire_oh;
+    assign alu_bank0_on_alloc = (alloc_alu_qual && !alu_alloc_bank) ? alloc_slot_oh : (alu_bank0_no_alloc & ~alloc_slot_oh);
+    assign alu_bank1_on_alloc = (alloc_alu_qual &&  alu_alloc_bank) ? alloc_slot_oh : (alu_bank1_no_alloc & ~alloc_slot_oh);
+
+    logic lsu_bypass_take_owner;
+    logic mul_bypass_take_owner;
+    assign lsu_bypass_take_owner = !LSU_BYPASS_COMMITS_NEXT_CYCLE &&
+                                   lsu_load_bypass_i &&
+                                   lsu_bypass_has_owner &&
+                                   !commit_oh[lsu_load_bypass_id_i];
+    assign mul_bypass_take_owner = mul_bypass_i &&
+                                   mul_bypass_has_owner &&
+                                   !commit_oh[mul_bypass_id_i];
+
+    assign lsu_bank_no_alloc = lsu_bypass_take_owner ? id_to_onehot(lsu_load_bypass_id_i) : (lsu_bank_owner_oh & ~retire_oh);
+    assign lsu_bank_on_alloc = lsu_bypass_take_owner ? id_to_onehot(lsu_load_bypass_id_i) : (lsu_bank_owner_oh & ~retire_oh & ~alloc_slot_oh);
+    assign mul_bank_no_alloc = mul_bypass_take_owner ? id_to_onehot(mul_bypass_id_i)      : (mul_bank_owner_oh & ~retire_oh);
+    assign mul_bank_on_alloc = mul_bypass_take_owner ? id_to_onehot(mul_bypass_id_i)      : (mul_bank_owner_oh & ~retire_oh & ~alloc_slot_oh);
 
     always_comb begin
-        // 槽位有效位：先清除提交与回滚槽，再置位新分配槽
-        fifo_valid_n = fifo_valid_post_retire | alloc_set_oh;
+        // 槽位有效位：alloc_valid 直接选择是否置位新分配槽（消除 alloc_set_oh 串联）
+        fifo_valid_n = alloc_valid ? (fifo_valid_post_retire | alloc_slot_oh) : fifo_valid_post_retire;
 
         // 4 槽目的寄存器与属性字段：未满时对选中空槽提前写入，减少晚到控制依赖
         for (int state_i = 0; state_i < FIFO_DEPTH; state_i = state_i + 1) begin
@@ -549,28 +596,12 @@ module hdu #(
             prev_fifo_push_id_n    = commit_id_o;
         end
 
-        // 各旁路 bank 归属向量：统一用 clear_bank_oh 清除旧条目，再按新分配/旁路置位
-        alu_bank_owner_oh_n[0] = alu_bank_owner_oh[0] & ~clear_bank_oh;
-        alu_bank_owner_oh_n[1] = alu_bank_owner_oh[1] & ~clear_bank_oh;
-        lsu_bank_owner_oh_n    = lsu_bank_owner_oh & ~clear_bank_oh;
-        mul_bank_owner_oh_n    = mul_bank_owner_oh & ~clear_bank_oh;
-        alu_alloc_bank_n       = alu_alloc_bank;
-
-        if (alloc_alu_raw) begin
-            alu_bank_owner_oh_n[alu_alloc_bank] = alloc_slot_oh;
-            alu_alloc_bank_n                    = ~alu_alloc_bank;
-        end
-
-        if (!LSU_BYPASS_COMMITS_NEXT_CYCLE &&
-            lsu_load_bypass_i &&
-            lsu_bypass_has_owner &&
-            !commit_oh[lsu_load_bypass_id_i]) begin
-            lsu_bank_owner_oh_n = id_to_onehot(lsu_load_bypass_id_i);
-        end
-
-        if (mul_bypass_i && mul_bypass_has_owner && !commit_oh[mul_bypass_id_i]) begin
-            mul_bank_owner_oh_n = id_to_onehot(mul_bypass_id_i);
-        end
+        // 各旁路 bank 归属向量：按 alloc_valid 单级 2:1 选择预计算次态，压低晚到分配路径深度
+        alu_bank_owner_oh_n[0] = alloc_valid ? alu_bank0_on_alloc : alu_bank0_no_alloc;
+        alu_bank_owner_oh_n[1] = alloc_valid ? alu_bank1_on_alloc : alu_bank1_no_alloc;
+        lsu_bank_owner_oh_n    = alloc_valid ? lsu_bank_on_alloc  : lsu_bank_no_alloc;
+        mul_bank_owner_oh_n    = alloc_valid ? mul_bank_on_alloc  : mul_bank_no_alloc;
+        alu_alloc_bank_n       = (alloc_valid && alloc_alu_qual) ? ~alu_alloc_bank : alu_alloc_bank;
     end
 
     // ------------------------------------------------------------------------
@@ -640,8 +671,8 @@ module hdu #(
             logic                        rs1_held_alloc_hit;
             logic                        rs2_held_alloc_hit;
 
-            assign rs1_held_alloc_hit   = sidecar_alloc_valid && held_rs1_alloc_match_i;
-            assign rs2_held_alloc_hit   = sidecar_alloc_valid && held_rs2_alloc_match_i;
+            assign rs1_held_alloc_hit   = rd_we_valid && alloc_held_rs1_eq;
+            assign rs2_held_alloc_hit   = rd_we_valid && alloc_held_rs2_eq;
             assign rs1_eff_dep_id       = rs1_held_override_q ? rs1_held_override_id_q : rs1_dep_id_q;
             assign rs2_eff_dep_id       = rs2_held_override_q ? rs2_held_override_id_q : rs2_dep_id_q;
             assign rs1_dep_visible_live = (rs1_held_override_q || rs1_dep_live_q) && !rs1_dep_retire_q;
@@ -807,6 +838,8 @@ module hdu_select #(
     input  wire                                commit_reg_we_i,
     input  wire  [   `REG_ADDR_WIDTH-1:0]      commit_reg_waddr_i,
     input  wire                                flush_pop_i,
+    input  wire                                lsu_fault_cancel_valid_i,
+    input  wire  [  `COMMIT_ID_WIDTH-1:0]      lsu_fault_cancel_id_i,
     output wire  [  `COMMIT_ID_WIDTH-1:0]      commit_id_o,
     output wire                                long_inst_atom_lock_o,
     output wire                                non_alu_busy_o,
@@ -1025,6 +1058,8 @@ module hdu_stage3_compact (
     input  wire                                commit_reg_we_i,
     input  wire  [   `REG_ADDR_WIDTH-1:0]      commit_reg_waddr_i,
     input  wire                                flush_pop_i,
+    input  wire                                lsu_fault_cancel_valid_i,
+    input  wire  [  `COMMIT_ID_WIDTH-1:0]      lsu_fault_cancel_id_i,
     output wire  [  `COMMIT_ID_WIDTH-1:0]      commit_id_o,
     output wire                                long_inst_atom_lock_o,
     output wire                                non_alu_busy_o,
@@ -1056,6 +1091,8 @@ module hdu_stage3_compact (
     output wire                                stage3_tag_valid_o,
     output wire  [   `REG_ADDR_WIDTH-1:0]      stage3_tag_waddr_o
 );
+    logic unused_s3_fault_cancel;
+    assign unused_s3_fault_cancel = lsu_fault_cancel_valid_i ^ (^lsu_fault_cancel_id_i);
     localparam int FIFO_DEPTH = (1 << `COMMIT_ID_WIDTH);
 
     logic [FIFO_DEPTH-1:0]      slot_valid;

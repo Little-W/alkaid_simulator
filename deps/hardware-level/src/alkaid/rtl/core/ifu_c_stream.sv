@@ -37,18 +37,27 @@ module ifu_c_stream (
     input  wire                        stall_i,       // 下游 IF/ID 停顿信号
     input  wire [`INST_DATA_WIDTH-1:0] fetch_inst_i,  // 来自 AXI 主机的 32 位取指字
     input  wire [`INST_ADDR_WIDTH-1:0] fetch_addr_i,  // 当前取指字起始地址
-    input  wire                        fetch_valid_i, // 当前取指字有效标志
-    output wire                        fetch_stall_o, // 反馈给 AXI 主机的背压停顿信号
-    output wire [`INST_DATA_WIDTH-1:0] inst_o,        // 整理后的指令输出（压缩指令位于低 16 位）
-    output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,   // 整理后的指令对应 PC
-    output wire                        inst_len_2_o,  // 当前输出为 16 位压缩指令标志
-    output wire                        inst_valid_o   // 输出指令有效标志
+    input  wire                        fetch_valid_i,           // 当前取指字有效标志
+    input  wire                        fetch_fault_valid_i,     // 当前取指字 MMU 取指异常有效标志
+    input  wire                        fetch_fault_is_access_i, // 1=取指访问异常，0=取指页异常
+    output wire                        fetch_stall_o,           // 反馈给 AXI 主机的背压停顿信号
+    output wire [`INST_DATA_WIDTH-1:0] inst_o,                  // 整理后的指令输出（压缩指令位于低 16 位）
+    output wire [`INST_ADDR_WIDTH-1:0] inst_addr_o,             // 整理后的指令对应 PC
+    output wire                        inst_len_2_o,            // 当前输出为 16 位压缩指令标志
+    output wire [2:0]                  inst_fault_info_o,       // {fault_valid, fault_is_access, fault_plus2}
+    output wire                        inst_valid_o             // 输出指令有效标志
 );
 
     // 暂存上一取指字尚未消费的高半字及其对应 PC
+    // 将晚到的 flush_i 打一拍为 flush_pending_q（与 ifu_pipe/ifu_axi_master 同构），
+    // 在下一拍通过 upper_valid_live 屏蔽旧半字，切断 flush_flag -> upper_valid 组合路径
     logic                        upper_valid;
+    logic                        flush_pending_q;
+    logic                        upper_valid_live;
     logic [15:0]                 upper_half;
     logic [`INST_ADDR_WIDTH-1:0] upper_pc;
+
+    assign upper_valid_live = flush_pending_q ? 1'b0 : upper_valid;
 
     // 半字拆分与指令长度判定（低两位为 2'b11 表示 32 位指令）
     logic        pending_is_32;
@@ -78,7 +87,16 @@ module ifu_c_stream (
     assign fetch_upper_compressed_inst = {16'b0, fetch_high_half};
     assign fetch_low_compressed_inst   = {16'b0, fetch_low_half};
 
-    // 五类互斥的输出判定条件
+    // 取指异常场景判定（含跨 4KB 页边界 32 位指令高半字缺页：pc=upper_pc，xtval=pc+2）
+    logic output_pending_full_fault;
+    logic output_direct_fault;
+
+    assign output_pending_full_fault =
+        upper_valid_live && pending_is_32 && fetch_valid_i && fetch_fault_valid_i;
+    assign output_direct_fault =
+        !upper_valid_live && fetch_valid_i && fetch_fault_valid_i;
+
+    // 五类互斥的正常输出判定条件（取指异常时屏蔽正常指令拼装）
     logic output_pending_compressed;
     logic output_pending_full;
     logic output_fetch_upper_compressed;
@@ -86,40 +104,55 @@ module ifu_c_stream (
     logic output_fetch_low_full;
 
     assign output_pending_compressed =
-        upper_valid && !pending_is_32;
+        upper_valid_live && !pending_is_32;
     assign output_pending_full =
-        upper_valid && pending_is_32 && fetch_valid_i;
+        upper_valid_live && pending_is_32 && fetch_valid_i && !fetch_fault_valid_i;
     assign output_fetch_upper_compressed =
-        !upper_valid && fetch_valid_i && fetch_starts_upper && !fetch_high_is_32;
+        !upper_valid_live && fetch_valid_i && !fetch_fault_valid_i && fetch_starts_upper && !fetch_high_is_32;
     assign output_fetch_low_compressed =
-        !upper_valid && fetch_valid_i && !fetch_starts_upper && !fetch_low_is_32;
+        !upper_valid_live && fetch_valid_i && !fetch_fault_valid_i && !fetch_starts_upper && !fetch_low_is_32;
     assign output_fetch_low_full =
-        !upper_valid && fetch_valid_i && !fetch_starts_upper && fetch_low_is_32;
+        !upper_valid_live && fetch_valid_i && !fetch_fault_valid_i && !fetch_starts_upper && fetch_low_is_32;
 
-    // 下游未停顿且满足任一输出条件时置位有效标志
+    // 下游未停顿且满足任一输出条件（含取指异常包）时置位有效标志
     assign inst_valid_o =
         !stall_i &&
         (output_pending_compressed || output_pending_full ||
          output_fetch_upper_compressed || output_fetch_low_compressed ||
-         output_fetch_low_full);
+         output_fetch_low_full || output_pending_full_fault || output_direct_fault);
 
-    // 优先输出跨字拼接的 32 位指令，其余按当前半字类型选择
-    assign inst_o =
-        output_pending_full           ? pending_full_inst :
-        output_fetch_low_full         ? direct_full_inst :
-        output_pending_compressed     ? pending_compressed_inst :
-        output_fetch_upper_compressed ? fetch_upper_compressed_inst :
-                                        fetch_low_compressed_inst;
+    // 低 16 位直接由 upper_valid_live / fetch_starts_upper 3:1 选择（不依赖 pending_is_32 / fetch_*_is_32 / fault），
+    // 为前置 RVC 解压器提供仅 1 级 LUT6 延迟的压缩指令输入；高 16 位仅在 32 位指令时有效
+    logic        inst_mux_is_fault;
+    logic [15:0] inst_lo16_fast;
+    logic [15:0] inst_hi16_fast;
+    assign inst_mux_is_fault = fetch_fault_valid_i && (!upper_valid_live || pending_is_32);
+    assign inst_lo16_fast    = upper_valid_live        ? upper_half :
+                               fetch_starts_upper ? fetch_high_half :
+                                                    fetch_low_half;
+    assign inst_hi16_fast    = inst_mux_is_fault                    ? 16'h0000 :
+                               (upper_valid_live && pending_is_32)       ? fetch_low_half :
+                               (!upper_valid_live && !fetch_starts_upper && fetch_low_is_32) ? fetch_high_half :
+                                                                      16'h0000;
+    assign inst_o            = {inst_hi16_fast, inst_mux_is_fault ? 16'h0013 : inst_lo16_fast};
 
-    // 若从暂存半字发射，则使用其配对保存的 upper_pc
-    assign inst_addr_o = upper_valid ? upper_pc : fetch_addr_i;
+    // 若从暂存半字发射（含跨页 32 位指令异常），则使用其配对保存的 upper_pc 作为 sepc/mepc
+    assign inst_addr_o = upper_valid_live ? upper_pc : fetch_addr_i;
 
     assign inst_len_2_o =
-        output_pending_compressed || output_fetch_upper_compressed ||
-        output_fetch_low_compressed;
+        !inst_mux_is_fault &&
+        (upper_valid_live ? !pending_is_32 :
+         (fetch_starts_upper ? !fetch_high_is_32 : !fetch_low_is_32));
+
+    // 编码 3 位异常侧带信息：{fault_valid, fault_is_access, fault_plus2}
+    assign inst_fault_info_o = output_pending_full_fault ?
+                               {1'b1, fetch_fault_is_access_i, 1'b1} :
+                               output_direct_fault ?
+                               {1'b1, fetch_fault_is_access_i, 1'b0} :
+                               3'b000;
 
     // 暂存半字本身为完整 16 位指令时需先消费它，因此对 AXI 取指流施加背压
-    assign fetch_stall_o = stall_i || (upper_valid && !pending_is_32);
+    assign fetch_stall_o = stall_i || (upper_valid_live && !pending_is_32);
 
     // 三类需要把当前取指字高半字写入暂存器的条件
     logic accept_fetch;
@@ -127,19 +160,26 @@ module ifu_c_stream (
     logic save_upper_from_upper_full;
     logic save_upper_from_pending_full;
 
-    assign accept_fetch = fetch_valid_i && !fetch_stall_o;
+    assign accept_fetch = fetch_valid_i && !fetch_stall_o && !fetch_fault_valid_i;
     assign save_upper_from_low_compressed =
-        accept_fetch && !upper_valid && !fetch_starts_upper && !fetch_low_is_32;
+        accept_fetch && !upper_valid_live && !fetch_starts_upper && !fetch_low_is_32;
     assign save_upper_from_upper_full =
-        accept_fetch && !upper_valid && fetch_starts_upper && fetch_high_is_32;
+        accept_fetch && !upper_valid_live && fetch_starts_upper && fetch_high_is_32;
     assign save_upper_from_pending_full =
-        accept_fetch && upper_valid && pending_is_32;
+        accept_fetch && upper_valid_live && pending_is_32;
 
-    // 暂存高半字有效位状态机
+    // 冲刷脉冲单拍寄存（直连 FF D 端，零额外 LUT）
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            upper_valid <= 1'b0;
-        end else if (flush_i) begin
+            flush_pending_q <= 1'b0;
+        end else begin
+            flush_pending_q <= flush_i;
+        end
+    end
+
+    // 暂存高半字有效位状态机（清理拍未写入新半字时同步回写清零）
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
             upper_valid <= 1'b0;
         end else if (!stall_i) begin
             if (output_pending_compressed) begin
@@ -148,9 +188,13 @@ module ifu_c_stream (
                          save_upper_from_upper_full ||
                          save_upper_from_pending_full) begin
                 upper_valid <= 1'b1;
-            end else if (output_fetch_low_full || output_fetch_upper_compressed) begin
+            end else if (output_fetch_low_full || output_fetch_upper_compressed ||
+                         output_pending_full_fault || output_direct_fault ||
+                         flush_pending_q) begin
                 upper_valid <= 1'b0;
             end
+        end else if (flush_pending_q) begin
+            upper_valid <= 1'b0;
         end
     end
 

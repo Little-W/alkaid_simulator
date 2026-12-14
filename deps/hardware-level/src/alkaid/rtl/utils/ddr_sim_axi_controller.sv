@@ -96,7 +96,13 @@ module ddr_sim_axi_controller #(
 
     // 关联数组仅在仿真模式下生效，综合阶段保持确定性的零读占位壳
 `ifndef SYNTHESIS
+`ifdef ALKAID_ENABLE_LINUX_SOC
+    // Linux SoC 仿真采用 128MB 定长平坦数组：O(1) 直接索引提速且原生兼容 Verilator --savable 快照
+    localparam int unsigned FLAT_WORDS = (128 * 1024 * 1024) / BYTE_LANES;
+    logic [C_S_AXI_DATA_WIDTH-1:0] flat_mem [0:FLAT_WORDS-1];
+`else
     logic [C_S_AXI_DATA_WIDTH-1:0] sparse_mem [longint unsigned];
+`endif
 `endif
 
     // Bank Open-Page 状态寄存器
@@ -259,8 +265,12 @@ module ddr_sim_axi_controller #(
                 memory_read = '0;
             end else begin
 `ifndef SYNTHESIS
-                key         = word_key(addr);
+                key = word_key(addr);
+`ifdef ALKAID_ENABLE_LINUX_SOC
+                memory_read = (key < FLAT_WORDS) ? flat_mem[int'(key)] : '0;
+`else
                 memory_read = (sparse_mem.exists(key) != 0) ? sparse_mem[key] : '0;
+`endif
 `else
                 // 仅用于仿真目标，综合阶段返回确定性零值占位
                 memory_read = '0;
@@ -311,6 +321,89 @@ module ddr_sim_axi_controller #(
     // 4. 仿真参数合法性检查（保留在仿真宏保护内）
     // ========================================================================
     integer bank_index;
+`ifndef SYNTHESIS
+    // 仿真专用：从二进制镜像文件按字节加载至稀疏主存 sparse_mem
+    // 按 64 位/总线字缓冲聚合写入，兼顾任意对齐与大镜像（如 Linux Image）加载速度
+    task automatic load_binary_file(
+        input string           filename,
+        input longint unsigned base_addr
+    );
+        integer fd;
+        integer ch;
+        longint unsigned cur_addr;
+        longint unsigned word_idx;
+        longint unsigned cached_idx;
+        bit              has_cached;
+        int unsigned     lane;
+        logic [C_S_AXI_DATA_WIDTH-1:0] cur_word;
+        begin
+            fd = $fopen(filename, "rb");
+            if (fd == 0) begin
+                $fatal(1, "ddr_sim_axi_controller: 无法打开镜像文件 %s", filename);
+            end
+            cur_addr   = base_addr;
+            cached_idx = 64'd0;
+            has_cached = 1'b0;
+            cur_word   = '0;
+            ch = $fgetc(fd);
+            while (ch != -1) begin
+                if ((cur_addr < BASE_ADDR) || ((cur_addr - BASE_ADDR) >= MEMORY_BYTES)) begin
+                    $fclose(fd);
+                    $fatal(1, "ddr_sim_axi_controller: 镜像地址 0x%016h 超出主存窗口 [0x%016h, 0x%016h)",
+                           cur_addr, BASE_ADDR, BASE_ADDR + MEMORY_BYTES);
+                end
+                word_idx = (cur_addr - BASE_ADDR) >> BYTE_SHIFT;
+                lane     = int'(cur_addr[BYTE_SHIFT-1:0]);
+                if (!has_cached || (word_idx != cached_idx)) begin
+                    if (has_cached) begin
+`ifdef ALKAID_ENABLE_LINUX_SOC
+                        if (cached_idx < FLAT_WORDS) flat_mem[int'(cached_idx)] = cur_word;
+`else
+                        sparse_mem[cached_idx] = cur_word;
+`endif
+                    end
+                    cached_idx = word_idx;
+                    has_cached = 1'b1;
+`ifdef ALKAID_ENABLE_LINUX_SOC
+                    cur_word   = (word_idx < FLAT_WORDS) ? flat_mem[int'(word_idx)] : '0;
+`else
+                    cur_word   = (sparse_mem.exists(word_idx) != 0) ? sparse_mem[word_idx] : '0;
+`endif
+                end
+                cur_word[lane*8 +: 8] = ch[7:0];
+                cur_addr = cur_addr + 64'd1;
+                ch = $fgetc(fd);
+            end
+            if (has_cached) begin
+`ifdef ALKAID_ENABLE_LINUX_SOC
+                if (cached_idx < FLAT_WORDS) flat_mem[int'(cached_idx)] = cur_word;
+`else
+                sparse_mem[cached_idx] = cur_word;
+`endif
+            end
+            $fclose(fd);
+        end
+    endtask
+
+    // 仿真专用：读取指定物理地址处的 64 位字（用于 tohost 监测与调试校验）
+    function automatic logic [63:0] sim_read_word64(input longint unsigned addr);
+        longint unsigned key;
+        logic [C_S_AXI_DATA_WIDTH-1:0] word_val;
+        begin
+            if ((addr < BASE_ADDR) || ((addr - BASE_ADDR) >= MEMORY_BYTES)) begin
+                sim_read_word64 = 64'd0;
+            end else begin
+                key = (addr - BASE_ADDR) >> BYTE_SHIFT;
+`ifdef ALKAID_ENABLE_LINUX_SOC
+                word_val = (key < FLAT_WORDS) ? flat_mem[int'(key)] : '0;
+`else
+                word_val = (sparse_mem.exists(key) != 0) ? sparse_mem[key] : '0;
+`endif
+                sim_read_word64 = 64'(word_val);
+            end
+        end
+    endfunction
+`endif
 
 `ifndef SYNTHESIS
     initial begin
@@ -398,10 +491,18 @@ module ddr_sim_axi_controller #(
             if (w_fire) begin
 `ifndef SYNTHESIS
                 if (address_in_range(w_addr_q)) begin
-                    automatic logic [C_S_AXI_DATA_WIDTH-1:0] write_old_word;
-                    write_old_word = memory_read(w_addr_q);
+                    /* verilator lint_off BLKSEQ */
+                    // 仿真稀疏内存同时支持 DPI-C 镜像加载（阻塞赋值），此处统一使用阻塞赋值以避免 BLKANDNBLK
+`ifdef ALKAID_ENABLE_LINUX_SOC
+                    if (word_key(w_addr_q) < FLAT_WORDS) begin
+                        flat_mem[int'(word_key(w_addr_q))] = merge_wstrb(
+                            memory_read(w_addr_q), S_AXI_WDATA, S_AXI_WSTRB);
+                    end
+`else
                     sparse_mem[word_key(w_addr_q)] = merge_wstrb(
-                        write_old_word, S_AXI_WDATA, S_AXI_WSTRB);
+                        memory_read(w_addr_q), S_AXI_WDATA, S_AXI_WSTRB);
+`endif
+                    /* verilator lint_on BLKSEQ */
                 end
 `endif
                 if (w_last_expected) begin

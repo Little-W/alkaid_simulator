@@ -192,6 +192,7 @@ module clint_mmio_cov_tb;
         .csr_mstatus         (c_mstatus),
         .csr_mie             (c_mie),
         .exu_stall_i         (c_exu_stall),
+        .csr_irq_hold_i      (1'b0),
         .we_o                (c_we),
         .waddr_o             (c_waddr),
         .raddr_o             (c_raddr),

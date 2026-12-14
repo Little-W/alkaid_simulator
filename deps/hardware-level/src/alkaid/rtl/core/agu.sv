@@ -115,7 +115,8 @@ module agu #(
     assign mem_addr       = mem_addr_i;
     assign mem_addr_index = mem_addr[BUS_BYTE_IDX_WIDTH-1:0];
     assign valid_op       = op_mem;
-    assign mem_addr_o     = valid_op ? mem_addr : {`BUS_ADDR_WIDTH{1'b0}};
+    // 下游均由 req_mem_i/op_mem 门控，直接直通 mem_addr 省去 64 位地址末级冗余 6-LUT
+    assign mem_addr_o     = mem_addr;
 
     // 按总线宽度隔离字节写掩码生成与独热位或合并（避免优先级多路器链）
     // 非对齐访问由 misaligned_* 信号报告，掩码保持自然移位截断结果
@@ -155,32 +156,51 @@ module agu #(
     assign mem_wmask_o = mem_wmask;
 
     // 根据架构与访问宽度检查地址对齐异常（RV64/RV32 隔离）
+    // 将早到的译码掩码与 valid_op 预先折叠为按位需求信号，直接与未门控的 mem_addr[2:0] 在单级 6-LUT 内完成判定
     generate
         if (ENABLE_MISALIGNED_DATA && !ENABLE_RV64) begin : gen_rv32_misaligned_data
             assign misaligned_load_o  = 1'b0;
             assign misaligned_store_o = 1'b0;
         end else if (ENABLE_RV64) begin : gen_rv64_aligned_exception
-            assign misaligned_load_o = mem_op_load_o & (
-                ((mem_op_lw_o | mem_op_lwu_o) && (mem_addr_o[1:0] != 2'b00)) ||
-                (mem_op_ld_o && (mem_addr_o[2:0] != 3'b000)) ||
-                ((mem_op_lh_o | mem_op_lhu_o) && (mem_addr_o[0] != 1'b0))
-            );
+            logic ld_need_a0;
+            logic ld_need_a1;
+            logic ld_need_a2;
+            logic st_need_a0;
+            logic st_need_a1;
+            logic st_need_a2;
 
-            assign misaligned_store_o = mem_op_store_o & (
-                (mem_op_sw && (mem_addr_o[1:0] != 2'b00)) ||
-                (mem_op_sd && (mem_addr_o[2:0] != 3'b000)) ||
-                (mem_op_sh && (mem_addr_o[0] != 1'b0))
-            );
+            assign ld_need_a0 = valid_op & mem_op_load_o &
+                                (mem_op_lh_o | mem_op_lhu_o | mem_op_lw_o | mem_op_lwu_o | mem_op_ld_o);
+            assign ld_need_a1 = valid_op & mem_op_load_o &
+                                (mem_op_lw_o | mem_op_lwu_o | mem_op_ld_o);
+            assign ld_need_a2 = valid_op & mem_op_load_o & mem_op_ld_o;
+
+            assign st_need_a0 = valid_op & mem_op_store_o & (mem_op_sh | mem_op_sw | mem_op_sd);
+            assign st_need_a1 = valid_op & mem_op_store_o & (mem_op_sw | mem_op_sd);
+            assign st_need_a2 = valid_op & mem_op_store_o & mem_op_sd;
+
+            assign misaligned_load_o  = (ld_need_a0 & mem_addr[0]) |
+                                        (ld_need_a1 & mem_addr[1]) |
+                                        (ld_need_a2 & mem_addr[2]);
+            assign misaligned_store_o = (st_need_a0 & mem_addr[0]) |
+                                        (st_need_a1 & mem_addr[1]) |
+                                        (st_need_a2 & mem_addr[2]);
         end else begin : gen_rv32_aligned_exception
-            assign misaligned_load_o = mem_op_load_o & (
-                (mem_op_lw_o && (mem_addr_o[1:0] != 2'b00)) ||
-                ((mem_op_lh_o | mem_op_lhu_o) && (mem_addr_o[0] != 1'b0))
-            );
+            logic ld_need_a0;
+            logic ld_need_a1;
+            logic st_need_a0;
+            logic st_need_a1;
 
-            assign misaligned_store_o = mem_op_store_o & (
-                (mem_op_sw && (mem_addr_o[1:0] != 2'b00)) ||
-                (mem_op_sh && (mem_addr_o[0] != 1'b0))
-            );
+            assign ld_need_a0 = valid_op & mem_op_load_o & (mem_op_lh_o | mem_op_lhu_o | mem_op_lw_o);
+            assign ld_need_a1 = valid_op & mem_op_load_o & mem_op_lw_o;
+
+            assign st_need_a0 = valid_op & mem_op_store_o & (mem_op_sh | mem_op_sw);
+            assign st_need_a1 = valid_op & mem_op_store_o & mem_op_sw;
+
+            assign misaligned_load_o  = (ld_need_a0 & mem_addr[0]) |
+                                        (ld_need_a1 & mem_addr[1]);
+            assign misaligned_store_o = (st_need_a0 & mem_addr[0]) |
+                                        (st_need_a1 & mem_addr[1]);
         end
     endgenerate
 

@@ -46,7 +46,10 @@ module exu #(
     parameter int LSU_HOT_CACHE_WAYS     = 1,
     parameter bit ENABLE_BPU_LEGACY      = 1'b1,
     parameter bit ENABLE_BPU_ENHANCED    = 1'b0,
-    parameter bit ENABLE_PROFILE4_ALU_BRANCH_COMPARE = 1'b0
+    parameter bit ENABLE_PROFILE4_ALU_BRANCH_COMPARE = 1'b0,
+    parameter int BPU_GHR_BITS           = 2,
+    parameter bit ENABLE_SUPERVISOR      = `HAS_SUPERVISOR,
+    parameter bit ENABLE_MMU_SV39        = 1'b0
 ) (
     input wire clk,
     input wire rst_n,
@@ -171,6 +174,19 @@ module exu #(
     input wire sys_op_ebreak_i,
     input wire sys_op_fence_i,
     input wire sys_op_dret_i,
+    input wire sys_op_sret_i,
+    input wire sys_op_sfence_vma_i,
+    input wire [15:0] sfence_asid_i,
+
+    // 来自 CSR 的特权级与门控状态（ENABLE_SUPERVISOR=1 时生效）
+    input wire [1:0] cur_priv_i,
+    input wire       csr_mstatus_mprv_i,
+    input wire [1:0] csr_mstatus_mpp_i,
+    input wire       csr_mstatus_tvm_i,
+    input wire       csr_mstatus_tsr_i,
+    input wire [2:0] csr_mcounteren_i,
+    input wire [2:0] csr_scounteren_i,
+    input wire       csr_seip_sw_i,
 
     // 访存阻塞信号
     output wire mem_stall_o,
@@ -287,6 +303,28 @@ module exu #(
     output wire exu_op_ecall_o,
     output wire exu_op_ebreak_o,
     output wire exu_op_mret_o,
+    output wire exu_op_sret_o,
+    output wire exu_op_sfence_vma_o,
+    output wire [`REG_DATA_WIDTH-1:0] exu_sfence_vaddr_o,
+    output wire [15:0]                exu_sfence_asid_o,
+    output wire exu_priv_illegal_o,
+
+    // Sv39 MMU 访存地址翻译与异常接口（ENABLE_MMU_SV39=1 生效）
+    input  wire                       csr_wb_busy_i,
+    input  wire                       mmu_sfence_busy_i,
+    output wire                       lsu_mmu_req_valid_o,
+    output wire [`BUS_ADDR_WIDTH-1:0] lsu_mmu_req_va_o,
+    output wire [1:0]                 lsu_mmu_req_acc_type_o,
+    input  wire                       lsu_mmu_stall_i,
+    input  wire                       lsu_mmu_resp_valid_i,
+    input  wire [55:0]                lsu_mmu_resp_pa_i,
+    input  wire                       lsu_mmu_resp_fault_i,
+    input  wire [3:0]                 lsu_mmu_resp_fault_cause_i,
+    output wire                       lsu_load_page_fault_o,
+    output wire                       lsu_store_page_fault_o,
+    output wire                       lsu_load_access_fault_o,
+    output wire                       lsu_store_access_fault_o,
+    output wire [`BUS_ADDR_WIDTH-1:0] lsu_fault_addr_o,
 
     // misaligned信号输出
     output wire                       misaligned_load_o,
@@ -359,6 +397,7 @@ module exu #(
     logic [`COMMIT_ID_WIDTH-1:0] lsu_commit_id;
     logic                        lsu_mem_stall;
     logic                        lsu_mem_busy;
+    logic                        lsu_mem_inflight_busy;
 
     logic                        bru_jump_flag;
     logic                        bru_flush_flag;
@@ -541,10 +580,68 @@ module exu #(
     logic link_misaligned_bru;
     // wire misaligned_fetch_alu; // ALU 当前不产生该信号，该端口仅用于保持接口一致
 
-    logic lsu_req_mem;
-    assign lsu_req_mem = req_mem_i;
+    // Sv39 MMU 访存翻译请求、物理地址切换与同步异常生成
+    logic                       lsu_mmu_req_valid;
+    logic [1:0]                 lsu_mmu_acc_type;
+    logic [`BUS_ADDR_WIDTH-1:0] lsu_mmu_pa_ext;
+    logic                       lsu_mmu_resp_ok;
+    logic                       lsu_mmu_fault_fire;
+    logic                       exu_mmu_stall;
+    logic                       lsu_req_mem;
     logic [`BUS_ADDR_WIDTH-1:0] lsu_mem_addr;
-    assign lsu_mem_addr = mem_addr_i;
+
+    generate
+        if (ENABLE_MMU_SV39) begin : gen_lsu_mmu_path
+            // 等待前序 CSR 写回完成及 SFENCE.VMA 排空后再发起 DTLB 查询
+            assign lsu_mmu_req_valid = req_mem_i && !int_assert_i &&
+                                       !csr_wb_busy_i && !mmu_sfence_busy_i &&
+                                       !mem_misaligned_load_i && !mem_misaligned_store_i;
+            // 遵循 mmu_pkg.svh 编码：ACC_LOAD=2'b01, ACC_STORE=2'b10, ACC_AMO=2'b11
+            assign lsu_mmu_acc_type = (ENABLE_A && mem_op_amo_i) ?
+                                      ((mem_amo_op_i == `AMO_OP_LR) ? 2'b01 :
+                                       (mem_amo_op_i == `AMO_OP_SC) ? 2'b10 : 2'b11) :
+                                      (mem_op_store_i ? 2'b10 : 2'b01);
+            if (`BUS_ADDR_WIDTH > 56) begin : gen_lsu_pa_zext
+                assign lsu_mmu_pa_ext = {{(`BUS_ADDR_WIDTH-56){1'b0}}, lsu_mmu_resp_pa_i};
+            end else begin : gen_lsu_pa_trunc
+                assign lsu_mmu_pa_ext = lsu_mmu_resp_pa_i[`BUS_ADDR_WIDTH-1:0];
+            end
+            // mmu_top 的 lsu_resp_valid/fault 已严格由 lsu_mmu_req_valid 门控，且 fault 必伴随 valid，无需重复串联
+            assign lsu_mmu_resp_ok    = lsu_mmu_resp_valid_i && !lsu_mmu_resp_fault_i;
+            assign lsu_mmu_fault_fire = lsu_mmu_resp_fault_i;
+            assign lsu_req_mem        = lsu_mmu_resp_ok;
+            assign lsu_mem_addr       = lsu_mmu_pa_ext;
+            assign lsu_mmu_req_valid_o    = lsu_mmu_req_valid;
+            assign lsu_mmu_req_va_o       = mem_addr_i;
+            assign lsu_mmu_req_acc_type_o = lsu_mmu_acc_type;
+            assign lsu_load_page_fault_o    = lsu_mmu_fault_fire && (lsu_mmu_resp_fault_cause_i == 4'd13);
+            assign lsu_store_page_fault_o   = lsu_mmu_fault_fire && (lsu_mmu_resp_fault_cause_i == 4'd15);
+            assign lsu_load_access_fault_o  = lsu_mmu_fault_fire && (lsu_mmu_resp_fault_cause_i == 4'd5);
+            assign lsu_store_access_fault_o = lsu_mmu_fault_fire && (lsu_mmu_resp_fault_cause_i == 4'd7);
+            assign lsu_fault_addr_o         = mem_addr_i;
+        end else begin : gen_no_lsu_mmu_path
+            assign lsu_mmu_req_valid      = 1'b0;
+            assign lsu_mmu_acc_type       = 2'b01;
+            assign lsu_mmu_pa_ext         = mem_addr_i;
+            assign lsu_mmu_resp_ok        = 1'b1;
+            assign lsu_mmu_fault_fire     = 1'b0;
+            assign lsu_req_mem            = req_mem_i;
+            assign lsu_mem_addr           = mem_addr_i;
+            assign lsu_mmu_req_valid_o    = 1'b0;
+            assign lsu_mmu_req_va_o       = {`BUS_ADDR_WIDTH{1'b0}};
+            assign lsu_mmu_req_acc_type_o = 2'b01;
+            assign lsu_load_page_fault_o    = 1'b0;
+            assign lsu_store_page_fault_o   = 1'b0;
+            assign lsu_load_access_fault_o  = 1'b0;
+            assign lsu_store_access_fault_o = 1'b0;
+            assign lsu_fault_addr_o         = {`BUS_ADDR_WIDTH{1'b0}};
+            logic unused_exu_mmu_sigs;
+            assign unused_exu_mmu_sigs = csr_wb_busy_i ^ mmu_sfence_busy_i ^
+                                         lsu_mmu_stall_i ^ lsu_mmu_resp_valid_i ^
+                                         (^lsu_mmu_resp_pa_i) ^ lsu_mmu_resp_fault_i ^
+                                         (^lsu_mmu_resp_fault_cause_i);
+        end
+    endgenerate
     logic [`REG_DATA_WIDTH-1:0] lsu_store_rs2_raw;
     assign lsu_store_rs2_raw =
         mem_pass_op2 ? bypass_data_op2 : mem_wdata_i;
@@ -605,10 +702,10 @@ module exu #(
 
     generate
         if (ENABLE_A) begin : gen_a_mem_ops
-            assign lsu_mem_op_amo = req_mem_i && mem_op_amo_i;
+            assign lsu_mem_op_amo = lsu_req_mem && mem_op_amo_i;
             assign lsu_mem_amo_op = lsu_mem_op_amo ? mem_amo_op_i : `AMO_OP_NONE;
             if (ENABLE_RV64) begin : gen_rv64_amo_d
-                assign lsu_mem_op_amo_d = req_mem_i && mem_op_amo_d_i;
+                assign lsu_mem_op_amo_d = lsu_req_mem && mem_op_amo_d_i;
             end else begin : gen_no_rv64_amo_d
                 assign lsu_mem_op_amo_d = 1'b0;
             end
@@ -659,6 +756,9 @@ module exu #(
     ) u_lsu_lsu (
         .clk                         (clk),
         .rst_n                       (rst_n),
+        .cur_priv_i                  (cur_priv_i),
+        .mstatus_mprv_i              (csr_mstatus_mprv_i),
+        .mstatus_mpp_i               (csr_mstatus_mpp_i),
         .req_mem_i                   (lsu_req_mem),
         .mem_op_lb_i                 (agu_mem_op_lb),
         .mem_op_lh_i                 (agu_mem_op_lh),
@@ -686,6 +786,7 @@ module exu #(
         .int_assert_i                (int_assert_i),
         .mem_stall_o                 (lsu_mem_stall),
         .mem_busy_o                  (lsu_mem_busy),
+        .mem_inflight_busy_o         (lsu_mem_inflight_busy),
         .lsu_hot_cache_hit_i         (lsu_hot_cache_hit_i),
         .lsu_hot_cache_way_i         (lsu_hot_cache_way_i),
         .dtcm_early_rdata_i          (dtcm_early_rdata_i),
@@ -819,6 +920,14 @@ module exu #(
     );
 
     // 分支单元模块例化 - 使用从顶层接收的dispatch信号
+    logic exu_csr_satp_flush;
+    // FENCE/FENCE.I 需等待 LSU 在途及排队写事务完全排空后再触发前端冲刷
+    // 使用纯寄存的 lsu_mem_inflight_busy，避免 DTLB 故障路径经由 lsu_mem_busy 串入 stall/flush 关键路径
+    logic exu_fence_stall;
+    logic exu_fence_fire;
+    assign exu_fence_stall = sys_op_fence_i && !int_assert_i && lsu_mem_inflight_busy;
+    assign exu_fence_fire  = sys_op_fence_i && !lsu_mem_inflight_busy;
+
     exu_bru #(
         .PIPELINE_STAGES     (PIPELINE_STAGES),
         .ENABLE_C           (ENABLE_C),
@@ -849,7 +958,7 @@ module exu #(
         .bjp_pass_op1_i       (bjp_pass_op1),
         .bjp_bypass_data_op1_i(bypass_data_op1),
         .cond_branch_taken_i  (cond_branch_taken),
-        .sys_op_fence_i       (sys_op_fence_i),
+        .sys_op_fence_i       (exu_fence_fire | exu_op_sfence_vma_o | exu_csr_satp_flush),
         .int_assert_i         (int_assert_i),
         .jump_flag_o          (bru_jump_flag),
         .flush_flag_o         (bru_flush_flag),
@@ -878,9 +987,19 @@ module exu #(
     );
 
     // CSR处理单元模块例化
-    exu_csr_unit u_csr_unit (
-        .clk         (clk),
-        .rst_n       (rst_n),
+    logic csr_unit_illegal;
+    exu_csr_unit #(
+        .ENABLE_RV64      (ENABLE_RV64),
+        .ENABLE_SUPERVISOR(ENABLE_SUPERVISOR)
+    ) u_csr_unit (
+        .clk              (clk),
+        .rst_n            (rst_n),
+        .cur_priv_i       (cur_priv_i),
+        .csr_mstatus_tvm_i(csr_mstatus_tvm_i),
+        .csr_mcounteren_i (csr_mcounteren_i),
+        .csr_scounteren_i (csr_scounteren_i),
+        .csr_seip_sw_i    (csr_seip_sw_i),
+        .csr_illegal_o    (csr_unit_illegal),
         .req_csr_i   (req_csr_i),
         .csr_op1_i   (csr_op1_i),
         .csr_csrrw_i (csr_csrrw_i),
@@ -998,8 +1117,17 @@ module exu #(
 
     assign mem_stall_o = lsu_mem_stall;
     assign mem_store_busy_o = lsu_mem_busy;
-    assign stall_flag_o    = mul_stall_flag | div_stall_flag | alu_stall |
-                             csr_stall | lsu_mem_stall;
+    // MMU 访存翻译停顿 / 前序 CSR 写回同步 / SFENCE.VMA 排空停顿（先等前序 CSR 写回，再等 MMU/LSU 写事务排空）
+    assign exu_mmu_stall = ENABLE_MMU_SV39 && !int_assert_i &&
+                           ((req_mem_i && !mem_misaligned_load_i && !mem_misaligned_store_i &&
+                             (csr_wb_busy_i || mmu_sfence_busy_i || lsu_mmu_stall_i)) ||
+                            (sys_op_sfence_vma_i &&
+                             (csr_wb_busy_i || (!exu_sfence_illegal && (mmu_sfence_busy_i || lsu_mem_inflight_busy)))));
+    // 提前归并寄存器源头的非 MMU 停顿信号，避免 stall_flag_o 扇入超 6 导致 exu_mmu_stall 关键路径多增 1 级 LUT6
+    logic exu_non_mmu_stall;
+    assign exu_non_mmu_stall = mul_stall_flag | div_stall_flag | alu_stall |
+                               csr_stall | exu_fence_stall;
+    assign stall_flag_o      = exu_non_mmu_stall | lsu_mem_stall | exu_mmu_stall;
     assign jump_flag_o     = bru_jump_flag || int_jump_i;
     // 中断仍参与取消事件，其地址只在 IFU 的独立中断输入使用
     assign flush_flag_o    = bru_flush_flag || int_jump_i;
@@ -1104,9 +1232,36 @@ module exu #(
     endgenerate
 
     // 将SYS操作信号连接到输出
-    assign exu_op_ecall_o     = sys_op_ecall_i;
-    assign exu_op_ebreak_o    = sys_op_ebreak_i;
-    assign exu_op_mret_o      = sys_op_mret_i;
+    // 执行级实时特权级合法性复核（兜底流水线前递边界）
+    logic exu_mret_illegal;
+    logic exu_sret_illegal;
+    logic exu_sfence_illegal;
+    assign exu_mret_illegal    = ENABLE_SUPERVISOR && sys_op_mret_i && (cur_priv_i != `PRIV_M);
+    assign exu_sret_illegal    = ENABLE_SUPERVISOR && sys_op_sret_i &&
+                                 ((cur_priv_i == `PRIV_U) || ((cur_priv_i == `PRIV_S) && csr_mstatus_tsr_i));
+    // 等待 WBU 中前序 CSR 写回完成后再判定 mstatus.TVM 非法异常，避免基于陈旧 TVM 误报
+    assign exu_sfence_illegal  = ENABLE_SUPERVISOR && sys_op_sfence_vma_i && !csr_wb_busy_i &&
+                                 ((cur_priv_i == `PRIV_U) || ((cur_priv_i == `PRIV_S) && csr_mstatus_tvm_i));
+
+    assign exu_op_ecall_o      = sys_op_ecall_i;
+    assign exu_op_ebreak_o     = sys_op_ebreak_i;
+    assign exu_op_mret_o       = sys_op_mret_i && !exu_mret_illegal;
+    assign exu_op_sret_o       = ENABLE_SUPERVISOR && sys_op_sret_i && !exu_sret_illegal;
+    // 写 satp 会立即切换 Sv39 翻译模式/根页表（如 Linux relocate_enable_mmu 在 csrw satp 后不跟 sfence.vma），
+    // 需在 EXU 级同步冲刷后续预取指令并重定向至下一条 PC，配合前端 wbu_csr_we_o 门控等待 satp 写回生效
+    assign exu_csr_satp_flush  = ENABLE_MMU_SV39 && csr_we_o && !csr_stall &&
+                                 (csr_waddr_o[11:0] == `CSR_SATP);
+
+    // SFENCE.VMA 需在前序 CSR 写回与 LSU 写事务均排空后再向 MMU 与 BRU 发射
+    assign exu_op_sfence_vma_o = ENABLE_SUPERVISOR && sys_op_sfence_vma_i &&
+                                 !exu_sfence_illegal && !int_assert_i &&
+                                 !csr_wb_busy_i && !lsu_mem_inflight_busy &&
+                                 !(ENABLE_MMU_SV39 && mmu_sfence_busy_i);
+    // SFENCE.VMA 操作数需经由 EXU 旁路网前递，避免背靠背 RAW 冒险导致冲刷错误 VA/ASID
+    assign exu_sfence_vaddr_o  = bypass_op1_used ? bypass_data_op1 : reg1_rdata_i;
+    assign exu_sfence_asid_o   = bypass_op2_used ? bypass_data_op2[15:0] : sfence_asid_i;
+    assign exu_priv_illegal_o  = ENABLE_SUPERVISOR &&
+                                 (csr_unit_illegal || exu_mret_illegal || exu_sret_illegal || exu_sfence_illegal);
 
     assign misaligned_load_o  = req_mem_i && mem_misaligned_load_i;
     assign misaligned_store_o = req_mem_i && mem_misaligned_store_i;
