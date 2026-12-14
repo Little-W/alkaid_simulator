@@ -111,8 +111,8 @@ module enhanced_bpu #(
     // 非压缩模式且 BTB 为 128 项时，BTB 使用固定的折叠索引规则
     localparam bit BTB_INDEX_FOLD_ACTIVE =
         !ENABLE_C && (BTB_INDEX_WIDTH == 7);
-    // 128 项 BTB 显式拆分为双 64 项异步读 Bank，并在各 Bank 输出端并行完成标签与类别判定
-    localparam bit BTB_SPLIT_64X2 = (BTB_SETS == 128);
+    // 使用单 Bank 128 项 BTB，避免双 Bank 复制 23-bit 标签比较器与输出多路复用开销
+    localparam bit BTB_SPLIT_64X2 = 1'b0;
     localparam [BTB_INDEX_WIDTH-1:0] BTB_LAST_INDEX =
         BTB_INDEX_WIDTH'(BTB_SETS - 1);
     localparam int PC_ALIGN_BITS = ENABLE_C ? 1 : 2;
@@ -312,9 +312,8 @@ module enhanced_bpu #(
                 (BPU_TAGE_HIST3 >= GHR_WIDTH);
             localparam [TAGE_INDEX_WIDTH-1:0] TAGE_LAST_INDEX =
                 TAGE_INDEX_WIDTH'(TAGE_ENTRIES - 1);
-            // 128 项 7-bit 标签配置显式拆分为双 64 项 Bank，使标签比较直接并行紧接 RAMD64E 输出
-            localparam bit TAGE_SPLIT_64X2 =
-                (TAGE_ENTRIES == 128) && (TAGE_TAG_WIDTH == 7);
+            // 使用单 Bank 128 项 TAGE RAM 配合 2 级平衡 7-bit 标签比较，减半读地址扇出与比较器面积
+            localparam bit TAGE_SPLIT_64X2 = 1'b0;
             logic tage_init_done;
             logic [TAGE_INDEX_WIDTH-1:0] tage_init_idx;
 
@@ -543,38 +542,33 @@ module enhanced_bpu #(
             logic [3:0] pred_wz_pad;
             assign pred_wz_pad = pred_weak_pad & pred_useful_zero_pad;
 
+            logic pred_t0_fb;
             logic pred_lo_fb_taken;
-            logic pred_lo_t1_hit_taken;
-            logic pred_lo_t1_miss_taken;
+            logic pred_lo_t0_norm;
+            logic pred_lo_norm_taken;
+            logic pred_hi_own_hit;
+            logic pred_hi_fb;
+            logic pred_hi_own_taken;
+            assign pred_t0_fb =
+                pred_hit_pad[0] ? pred_taken_pad[0] : bht_pred_taken;
             assign pred_lo_fb_taken =
-                pred_hit_pad[1] ? pred_taken_pad[1] :
-                (pred_hit_pad[0] ? pred_taken_pad[0] : bht_pred_taken);
-            assign pred_lo_t1_hit_taken =
-                pred_wz_pad[1] ? (pred_hit_pad[0] ? pred_taken_pad[0] : bht_pred_taken) :
-                                 pred_taken_pad[1];
-            assign pred_lo_t1_miss_taken =
+                pred_hit_pad[1] ? pred_taken_pad[1] : pred_t0_fb;
+            assign pred_lo_t0_norm =
                 pred_hit_pad[0] ? (pred_wz_pad[0] ? bht_pred_taken : pred_taken_pad[0]) :
                                   base_direction;
-
-            logic pred_hi_any_hit;
-            logic pred_hi_use_lo_fb;
-            logic pred_hi_own_taken;
-            logic pred_tage_use_hi_own;
-            logic pred_tage_use_lo_fb;
-            assign pred_hi_any_hit      = pred_hit_pad[3] || pred_hit_pad[2];
-            assign pred_hi_use_lo_fb    = (pred_hit_pad[3] && pred_wz_pad[3] && !pred_hit_pad[2]) ||
-                                          (!pred_hit_pad[3] && pred_hit_pad[2] && pred_wz_pad[2]);
-            assign pred_hi_own_taken    = pred_hit_pad[3] ?
-                (pred_wz_pad[3] ? pred_taken_pad[2] : pred_taken_pad[3]) :
-                pred_taken_pad[2];
-            assign pred_tage_use_hi_own = pred_hi_any_hit && !pred_hi_use_lo_fb;
-            assign pred_tage_use_lo_fb  = pred_hi_any_hit && pred_hi_use_lo_fb;
-
+            assign pred_lo_norm_taken =
+                pred_hit_pad[1] ? (pred_wz_pad[1] ? pred_t0_fb : pred_taken_pad[1]) :
+                                  pred_lo_t0_norm;
+            assign pred_hi_own_hit = pred_hit_pad[3] || pred_hit_pad[2];
+            assign pred_hi_fb =
+                (pred_hit_pad[3] && pred_wz_pad[3] && !pred_hit_pad[2]) ||
+                (!pred_hit_pad[3] && pred_hit_pad[2] && pred_wz_pad[2]);
+            assign pred_hi_own_taken =
+                (pred_hit_pad[3] && !pred_wz_pad[3]) ? pred_taken_pad[3] : pred_taken_pad[2];
             assign tage_pred_taken =
-                pred_tage_use_hi_own ? pred_hi_own_taken :
-                pred_tage_use_lo_fb  ? pred_lo_fb_taken  :
-                pred_hit_pad[1]      ? pred_lo_t1_hit_taken :
-                                       pred_lo_t1_miss_taken;
+                pred_hi_fb      ? pred_lo_fb_taken  :
+                pred_hi_own_hit ? pred_hi_own_taken :
+                                  pred_lo_norm_taken;
 
             logic [TAGE_INDEX_WIDTH-1:0] upd_base;
             assign upd_base =
@@ -1055,13 +1049,19 @@ module enhanced_bpu #(
     // 固定宽度模式下将不依赖 TAGE 的 BTB 类别与有效门控提前合并，使 branch_dir_pred 末级单级合入 branch_taken_o
     logic branch_taken_uncond_fast;
     logic branch_taken_cond_en_fast;
+    logic branch_taken_fixed_fast;
+    logic branch_taken_base_en_fast;
     assign branch_taken_uncond_fast =
         pc_valid_i && !prediction_suspended && predict_is_uncond_taken;
     assign branch_taken_cond_en_fast =
         pc_valid_i && !prediction_suspended && predict_is_cond_branch;
+    assign branch_taken_fixed_fast =
+        branch_taken_uncond_fast || (branch_taken_cond_en_fast && loop_pred_ready && loop_pred_taken);
+    assign branch_taken_base_en_fast =
+        branch_taken_cond_en_fast && !loop_pred_ready;
     assign branch_taken_o = ENABLE_C ?
         (pc_valid_i && !prediction_suspended && published_pred_taken) :
-        (branch_taken_uncond_fast || (branch_taken_cond_en_fast && branch_dir_pred));
+        (branch_taken_fixed_fast || (branch_taken_base_en_fast && base_branch_dir_pred));
     assign branch_addr_o = prediction_suspended ?
         {`INST_ADDR_WIDTH{1'b0}} : published_pred_target;
     assign pred_taken_o =
@@ -1618,7 +1618,6 @@ module enhanced_bpu #(
             // 该寄存器不使用当前 BRU 的组合控制
             logic                        suspend_after_jump_hold_q;
             logic [GHR_WIDTH-1:0]       query_ghr_after_predict;
-            logic [`INST_ADDR_WIDTH-1:0] suspend_after_jump_query_pc;
             logic [GHR_WIDTH-1:0]       suspend_after_jump_query_ghr;
             logic                        suspend_after_jump_active;
             logic                        normal_query_advance;
@@ -1646,55 +1645,22 @@ module enhanced_bpu #(
             // 本预测结果只更新 query_pc_q，不驱动 IFU 架构 PC、AXI 清理或保存到请求 FIFO 的预测字段
             // published_pred_target 已包含 RAS 为 RET 选择的返回地址，不能改为原始 BTB 目标地址
             // 并行前缀 +4 递增器：将 30-bit 字递增压缩至 3 级 6-LUT，消除长进位链对 query_pc_q 的时序瓶颈
+            // 两段进位选择 +4 递增器：兼顾低 ASIC 面积与短进位链深度
             function automatic logic [`INST_ADDR_WIDTH-1:0] fast_inc_pc4(
                 input logic [`INST_ADDR_WIDTH-1:0] pc_val
             );
-                localparam int WORD_W  = `INST_ADDR_WIDTH - 2;
-                localparam int NUM_GRP = (WORD_W + 4) / 5;
-                logic [WORD_W-1:0]  w;
-                logic [WORD_W-1:0]  w_inc;
-                logic [NUM_GRP-1:0] grp_and;
-                logic [NUM_GRP-1:0] grp_cin;
-                w = pc_val[`INST_ADDR_WIDTH-1:2];
-                // 每 5 bit 一组（匹配 6-LUT 输入宽度）计算组内全 1 传播信号
-                for (int g = 0; g < NUM_GRP; g = g + 1) begin
-                    grp_and[g] = 1'b1;
-                    for (int k = 0; k < 5; k = k + 1) begin
-                        if ((g * 5 + k) < WORD_W) begin
-                            grp_and[g] = grp_and[g] & w[g * 5 + k];
-                        end
-                    end
-                end
-                // 组间进位并行展开
-                grp_cin[0] = 1'b1;
-                for (int g = 1; g < NUM_GRP; g = g + 1) begin
-                    grp_cin[g] = grp_cin[g - 1] & grp_and[g - 1];
-                end
-                // 组内各 bit 求和
-                for (int i = 0; i < WORD_W; i = i + 1) begin
-                    int grp_idx;
-                    int bit_in_grp;
-                    logic local_and;
-                    grp_idx    = i / 5;
-                    bit_in_grp = i % 5;
-                    local_and  = grp_cin[grp_idx];
-                    for (int k = 0; k < 5; k = k + 1) begin
-                        if (k < bit_in_grp) begin
-                            local_and = local_and & w[grp_idx * 5 + k];
-                        end
-                    end
-                    w_inc[i] = w[i] ^ local_and;
-                end
-                fast_inc_pc4 = {w_inc, pc_val[1:0]};
+                localparam int WORD_W = `INST_ADDR_WIDTH - 2;
+                localparam int LO_W   = WORD_W / 2;
+                localparam int HI_W   = WORD_W - LO_W;
+                logic [LO_W-1:0] lo_inc;
+                logic            lo_carry;
+                logic [HI_W-1:0] hi_inc;
+                {lo_carry, lo_inc} = {1'b0, pc_val[2 +: LO_W]} + {{LO_W{1'b0}}, 1'b1};
+                hi_inc = pc_val[(2 + LO_W) +: HI_W] + {{(HI_W-1){1'b0}}, 1'b1};
+                fast_inc_pc4 = {(lo_carry ? hi_inc : pc_val[(2 + LO_W) +: HI_W]), lo_inc, pc_val[1:0]};
             endfunction
 
-            logic [`INST_ADDR_WIDTH-1:0] query_pc_plus4;
-            assign query_pc_plus4 = fast_inc_pc4(query_pc_q);
 
-            // pc_i 是 IFU 已寄存的架构取指 PC
-            // 预测关闭时，BPU 不查询 pc_i 本身，而将查询地址预置为 pc_i 的顺序下一地址 PC+4
-            // 该加法器不接收 BRU 的跳转地址总线
-            assign suspend_after_jump_query_pc = fast_inc_pc4(pc_i);
 
             // 预测关闭状态由 IFU 已寄存的一拍恢复标记和本地 stall 状态组成
             // AXI 地址通道没有 stall 时，关闭状态只持续一拍
@@ -1717,7 +1683,6 @@ module enhanced_bpu #(
             // 扁平化 query_pc_q 次态选择：将不依赖 BTB 命中的顺序/恢复候选与跳转目标并行预计算，
             // 使 BTB 命中与 TAGE/BHT 方向预测在末级 5-input LUT 直接选择 query_pc_q 次态
             logic                        query_pc_normal_en;
-            logic [`INST_ADDR_WIDTH-1:0] query_pc_override_next;
             logic [`INST_ADDR_WIDTH-1:0] query_pc_fallthrough_next;
             logic                        query_pc_use_ras_target;
             logic [`INST_ADDR_WIDTH-1:0] query_pc_btb_target;
@@ -1727,12 +1692,14 @@ module enhanced_bpu #(
 
             assign query_pc_normal_en =
                 !cond_recovery_select_i && normal_query_advance;
-            assign query_pc_override_next =
-                cond_recovery_select_i    ? cond_recovery_pc_i :
-                suspend_after_jump_active ? suspend_after_jump_query_pc :
-                                            query_pc_q;
+            logic [`INST_ADDR_WIDTH-1:0] shared_inc_pc_in;
+            logic [`INST_ADDR_WIDTH-1:0] shared_inc_pc_plus4;
+            assign shared_inc_pc_in = suspend_after_jump_active ? pc_i : query_pc_q;
+            assign shared_inc_pc_plus4 = fast_inc_pc4(shared_inc_pc_in);
             assign query_pc_fallthrough_next =
-                query_pc_normal_en ? query_pc_plus4 : query_pc_override_next;
+                cond_recovery_select_i ? cond_recovery_pc_i :
+                (suspend_after_jump_active || lookup_advance_i) ? shared_inc_pc_plus4 :
+                                                                   query_pc_q;
             // 仅在 BTB 命中且跳转生效时使用该目标，因此 RAS 选择无需等待 btb_tag_match
             assign query_pc_use_ras_target = btb_kind_is_ret && ras_nonempty;
             assign query_pc_btb_target = query_pc_use_ras_target ?
@@ -1741,8 +1708,14 @@ module enhanced_bpu #(
                 query_pc_normal_en && predict_is_uncond_taken;
             assign query_pc_take_cond_en =
                 query_pc_normal_en && predict_is_cond_branch;
+            logic query_pc_take_fixed;
+            logic query_pc_take_base_en;
+            assign query_pc_take_fixed =
+                query_pc_take_uncond || (query_pc_take_cond_en && loop_pred_ready && loop_pred_taken);
+            assign query_pc_take_base_en =
+                query_pc_take_cond_en && !loop_pred_ready;
             assign query_pc_next_fast =
-                (query_pc_take_uncond || (query_pc_take_cond_en && branch_dir_pred)) ?
+                (query_pc_take_fixed || (query_pc_take_base_en && base_branch_dir_pred)) ?
                     query_pc_btb_target : query_pc_fallthrough_next;
 
             always_ff @(posedge clk or negedge rst_n) begin
