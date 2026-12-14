@@ -123,8 +123,7 @@ module hdu #(
     // ------------------------------------------------------------------------
     logic [FIFO_DEPTH-1:0]      fifo_valid;
     logic [`REG_ADDR_WIDTH-1:0] fifo_rd_addr [0:FIFO_DEPTH-1];
-    // 分配后只保存 AGU 转发所需的 ALU 类别和 WAW 阻塞类别
-    logic [FIFO_DEPTH-1:0]      fifo_is_alu;
+    // 分配后只保存 WAW 阻塞类别（AGU 转发已统一支持 ALU 与 LSU 结果）
     logic [FIFO_DEPTH-1:0]      fifo_waw_block;
 
     // 两张分布式 LUTRAM 分别记录每个源寄存器最近分配的 commit_id，支持双源并行查询
@@ -155,7 +154,6 @@ module hdu #(
     // 组合次态信号
     logic [FIFO_DEPTH-1:0]       fifo_valid_n;
     logic [ `REG_ADDR_WIDTH-1:0] fifo_rd_addr_n [0:FIFO_DEPTH-1];
-    logic [FIFO_DEPTH-1:0]       fifo_is_alu_n;
     logic [FIFO_DEPTH-1:0]       fifo_waw_block_n;
     logic                        prev_fifo_push_valid_n;
     logic [`COMMIT_ID_WIDTH-1:0] prev_fifo_push_id_n;
@@ -389,10 +387,10 @@ module hdu #(
     assign rs1_mul_bank_bypass = rs1_re && rs1_still_live && (rs1_mul_live_match || rs1_mul_owner_hit);
     assign rs2_mul_bank_bypass = rs2_re && rs2_still_live && (rs2_mul_live_match || rs2_mul_owner_hit);
 
-    // AGU 早期结果转发判定（仅服务固定延迟 ALU 结果作为访存基址）
+    // AGU 早期结果转发判定（统一服务已就绪的 ALU/LSU 结果作为访存基址）
     logic rs1_agu_forward_candidate;
     logic rs1_agu_forward;
-    assign rs1_agu_forward_candidate = is_mem_inst_i && rs1_re && rs1_still_live && fifo_is_alu[rs1_latest_id];
+    assign rs1_agu_forward_candidate = is_mem_inst_i && rs1_re && rs1_still_live;
     assign rs1_agu_forward           = rs1_agu_forward_candidate && agu_forward_valid_i[rs1_latest_id];
 
     assign rs1_dep_valid_o     = rs1_raw_base;
@@ -443,7 +441,7 @@ module hdu #(
     assign rs1_ready_if_live =
         (rs1_can_lsu_bypass && (rs1_alu_owner_hit || rs1_lsu_owner_hit || rs1_lsu_live_match)) ||
         ((is_alu_inst || is_mul_inst) && (rs1_mul_owner_hit || rs1_mul_live_match)) ||
-        (is_mem_inst_i && fifo_is_alu[rs1_latest_id] && agu_forward_valid_i[rs1_latest_id]);
+        (is_mem_inst_i && agu_forward_valid_i[rs1_latest_id]);
     assign rs2_ready_if_live =
         (rs2_can_lsu_bypass && (rs2_alu_owner_hit || rs2_lsu_owner_hit || rs2_lsu_live_match)) ||
         ((is_alu_inst || is_mul_inst) && (rs2_mul_owner_hit || rs2_mul_live_match));
@@ -474,10 +472,8 @@ module hdu #(
     // ------------------------------------------------------------------------
     // 7. 记分牌次态组合逻辑（统一 clear_bank_oh 掩码与 4 槽显式循环）
     // ------------------------------------------------------------------------
-    logic alloc_is_alu;
     logic alloc_waw_block;
     logic alloc_alu_raw;
-    assign alloc_is_alu    = (alloc_ex_info_bus_i == `EX_INFO_ALU);
     assign alloc_waw_block = alloc_ex_info_bus_i[1] || (alloc_ex_info_bus_i == `EX_INFO_BJP);
     assign alloc_alu_raw   = alloc_valid && !fifo_full_now &&
                              ((alloc_ex_info_bus_i == `EX_INFO_ALU) || (alloc_ex_info_bus_i == `EX_INFO_BJP)) &&
@@ -496,11 +492,9 @@ module hdu #(
         for (int state_i = 0; state_i < FIFO_DEPTH; state_i = state_i + 1) begin
             if (!fifo_full_now && alloc_slot_oh[state_i]) begin
                 fifo_rd_addr_n[state_i]   = alloc_rd_addr_i;
-                fifo_is_alu_n[state_i]    = alloc_is_alu;
                 fifo_waw_block_n[state_i] = alloc_rd_we_i && alloc_waw_block;
             end else begin
                 fifo_rd_addr_n[state_i]   = fifo_rd_addr[state_i];
-                fifo_is_alu_n[state_i]    = fifo_is_alu[state_i];
                 fifo_waw_block_n[state_i] = fifo_waw_block[state_i];
             end
         end
@@ -668,7 +662,6 @@ module hdu #(
     // 4 槽数据与属性寄存器（由 fifo_valid 门控，不复位）
     always_ff @(posedge clk) begin
         prev_fifo_push_id <= prev_fifo_push_id_n;
-        fifo_is_alu       <= fifo_is_alu_n;
         fifo_waw_block    <= fifo_waw_block_n;
         for (int seq_i = 0; seq_i < FIFO_DEPTH; seq_i = seq_i + 1) begin
             fifo_rd_addr[seq_i] <= fifo_rd_addr_n[seq_i];

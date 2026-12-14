@@ -805,15 +805,17 @@ module dispatch #(
         (PIPELINE_STAGES != 3) &&
         wait_valid_live && wait_is_mem_inst && wait_rs1_re && !wait_rs1_ready &&
         agu_forward_valid_live[wait_rs1_dep_id];
-    // WBU 是三级配置的寄存位置，完成数据在下一个完整周期内稳定
-    // 因此可以像 GPR 当前周期写回一样唤醒等待槽的操作数
+    // WBU 提交数据与编号在当前周期有效，可直接唤醒等待槽对应未就绪源操作数，
+    // 避免双源同时满足（一侧 WBU 提交、另一侧 EXU/MUL 旁路）时错失旁路窗口；
+    // P5 下 rs1 排除访存基址路径，避免将提交数据选择器串入等待槽访存地址加法器
     logic stage3_wait_rs1_commit_now;
     assign stage3_wait_rs1_commit_now =
-        (PIPELINE_STAGES == 3) && wait_valid_live && !wait_rs1_ready &&
+        ((PIPELINE_STAGES == 3) || !wait_is_mem_inst) &&
+        wait_valid_live && !wait_rs1_ready &&
         commit_wait_wakeup && (wait_rs1_dep_id == commit_id_i);
     logic stage3_wait_rs2_commit_now;
     assign stage3_wait_rs2_commit_now =
-        (PIPELINE_STAGES == 3) && wait_valid_live && !wait_rs2_ready &&
+        wait_valid_live && !wait_rs2_ready &&
         commit_wait_wakeup && (wait_rs2_dep_id == commit_id_i);
     // 直接并行汇总 EXU 旁路唤醒匹配，避免经 2-bit 编码的 wait_bypass_src_op* 串入 wait_ready/stall
     logic wait_rs1_exu_wakeup;
@@ -891,7 +893,7 @@ module dispatch #(
         stage3_wait_rs1_commit_now ? commit_reg_wdata_i : wait_rs1_rdata;
     logic [`BUS_ADDR_WIDTH-1:0] wait_rs1_rdata_mem_fast;
     assign wait_rs1_rdata_mem_fast =
-        stage3_wait_rs1_commit_now ?
+        ((PIPELINE_STAGES == 3) && stage3_wait_rs1_commit_now) ?
             commit_reg_wdata_i[`BUS_ADDR_WIDTH-1:0] :
         wait_rs1_agu_bypass_hold_now ?
             agu_forward_data[wait_rs1_dep_id] :

@@ -244,9 +244,10 @@ module enhanced_bpu #(
     endgenerate
 
     logic [BHT_INDEX_WIDTH-1:0] bht_idx;
-    assign bht_idx =
-        predictor_pc[BHT_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] ^
-        predictor_ghr_bht_fold;
+    assign bht_idx = ENABLE_BPU_TAGE ?
+        predictor_pc[BHT_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] :
+        (predictor_pc[BHT_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] ^
+         predictor_ghr_bht_fold);
     logic [1:0] bht_ctr_raw;
     logic [1:0] bht_ctr;
     assign bht_ctr = bht_init_done ? bht_ctr_raw : WEAK_NOT_TAKEN;
@@ -278,16 +279,17 @@ module enhanced_bpu #(
         (loop_trip[loop_pred_index] != {LOOP_COUNT_WIDTH{1'b0}});
     logic loop_pred_last_iter;
     assign loop_pred_last_iter =
-        loop_iter[loop_pred_index] ==
-        (loop_trip[loop_pred_index] - {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
+        (loop_iter[loop_pred_index] ==
+         (loop_trip[loop_pred_index] - {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1}));
     logic loop_pred_taken;
     assign loop_pred_taken = !loop_pred_last_iter;
 
     // BHT 的第二读端专用于训练时读取旧计数器，预测地址只占用第一读端
     logic [BHT_INDEX_WIDTH-1:0] update_bht_idx;
-    assign update_bht_idx =
-        update_pc_i[BHT_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] ^
-        update_ghr_bht_fold;
+    assign update_bht_idx = ENABLE_BPU_TAGE ?
+        update_pc_i[BHT_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] :
+        (update_pc_i[BHT_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] ^
+         update_ghr_bht_fold);
     logic [1:0] bht_update_ctr_raw;
     // TAGE 只读取当前查询地址；它的第二读端同样用于训练
     logic tage_pred_taken;
@@ -303,13 +305,57 @@ module enhanced_bpu #(
             localparam int TAGE_TABLE_COUNT =
                 (BPU_TAGE_TABLES < 2) ? 2 :
                 ((BPU_TAGE_TABLES > 4) ? 4 : BPU_TAGE_TABLES);
-            // 当所有启用的历史长度都覆盖完整 GHR 时，各 TAGE 表的训练索引和标签相同
-            // 该配置只需寄存一份训练索引和标签，各表的 RAM 读写时序保持不变
+            // 非压缩模式使用无漂移已跳转路径历史（Taken-Branch PHR），确保预测端与训练端严格同步
+            localparam int TAGE_MAX_HIST =
+                (BPU_TAGE_HIST3 > BPU_TAGE_HIST2) ?
+                    ((BPU_TAGE_HIST3 > 16) ? 16 : BPU_TAGE_HIST3) : 16;
+            localparam int TAGE_GHR_WIDTH =
+                (!ENABLE_C && (TAGE_MAX_HIST > GHR_WIDTH)) ? TAGE_MAX_HIST : GHR_WIDTH;
+            localparam bit TAGE_USE_INT_PHR = (!ENABLE_C && (TAGE_GHR_WIDTH > GHR_WIDTH));
+            logic [TAGE_GHR_WIDTH-1:0] tage_pred_ghr;
+            logic [TAGE_GHR_WIDTH-1:0] tage_upd_ghr;
+            if (TAGE_USE_INT_PHR) begin : gen_tage_int_phr
+                logic [TAGE_GHR_WIDTH-1:0] tage_arch_phr_q;
+                logic [TAGE_GHR_WIDTH-1:0] tage_spec_phr_q;
+                logic pred_phr_bit;
+                logic upd_phr_bit;
+                logic update_is_taken_cf;
+                assign pred_phr_bit = predictor_pc[2] ^ predictor_pc[4];
+                assign upd_phr_bit  = update_pc_i[2] ^ update_pc_i[4];
+                assign update_is_taken_cf =
+                    update_valid_i && (update_kind_i != `BPKIND_INVALID) && real_taken_i;
+                always_ff @(posedge clk or negedge rst_n) begin
+                    if (!rst_n) begin
+                        tage_arch_phr_q <= {TAGE_GHR_WIDTH{1'b0}};
+                        tage_spec_phr_q <= {TAGE_GHR_WIDTH{1'b0}};
+                    end else begin
+                        if (update_is_taken_cf) begin
+                            tage_arch_phr_q <= {tage_arch_phr_q[TAGE_GHR_WIDTH-2:0], upd_phr_bit};
+                        end
+                        if (cond_recovery_select_i) begin
+                            tage_spec_phr_q <= cond_recovery_ghr_i[0] ?
+                                {tage_arch_phr_q[TAGE_GHR_WIDTH-2:0], upd_phr_bit} :
+                                tage_arch_phr_q;
+                        end else if (suspend_after_jump_token_i) begin
+                            tage_spec_phr_q <= tage_arch_phr_q;
+                        end else if (lookup_advance_i && !prediction_suspended && predict_taken) begin
+                            tage_spec_phr_q <= {tage_spec_phr_q[TAGE_GHR_WIDTH-2:0], pred_phr_bit};
+                        end
+                    end
+                end
+                assign tage_pred_ghr = tage_spec_phr_q;
+                assign tage_upd_ghr  = tage_arch_phr_q;
+            end else begin : gen_tage_ext_phr
+                assign tage_pred_ghr = predictor_ghr;
+                assign tage_upd_ghr  = update_ghr_i;
+            end
+
+            // 当所有启用的历史长度都覆盖完整 TAGE PHR 时，各 TAGE 表的训练索引和标签相同
             localparam bit TAGE_UPDATE_METADATA_SHARED =
-                (BPU_TAGE_HIST0 >= GHR_WIDTH) &&
-                (BPU_TAGE_HIST1 >= GHR_WIDTH) &&
-                (BPU_TAGE_HIST2 >= GHR_WIDTH) &&
-                (BPU_TAGE_HIST3 >= GHR_WIDTH);
+                (BPU_TAGE_HIST0 >= TAGE_GHR_WIDTH) &&
+                (BPU_TAGE_HIST1 >= TAGE_GHR_WIDTH) &&
+                (BPU_TAGE_HIST2 >= TAGE_GHR_WIDTH) &&
+                (BPU_TAGE_HIST3 >= TAGE_GHR_WIDTH);
             localparam [TAGE_INDEX_WIDTH-1:0] TAGE_LAST_INDEX =
                 TAGE_INDEX_WIDTH'(TAGE_ENTRIES - 1);
             // 使用单 Bank 128 项 TAGE RAM 配合 2 级平衡 7-bit 标签比较，减半读地址扇出与比较器面积
@@ -361,31 +407,31 @@ module enhanced_bpu #(
                         {TAGE_INDEX_WIDTH{1'b0}};
                     assign tage_upd_idx_fold[pred_t] =
                         {TAGE_INDEX_WIDTH{1'b0}};
-                end else if ((TABLE_HIST_LEN >= GHR_WIDTH) &&
-                             (GHR_WIDTH == TAGE_INDEX_WIDTH)) begin : gen_direct_tage_index_fold
-                    assign tage_pred_idx_fold[pred_t] = predictor_ghr;
-                    assign tage_upd_idx_fold[pred_t] = update_ghr_i;
-                end else if ((TABLE_HIST_LEN >= GHR_WIDTH) &&
-                             (GHR_WIDTH < TAGE_INDEX_WIDTH)) begin : gen_extend_tage_index_fold
+                end else if ((TABLE_HIST_LEN >= TAGE_GHR_WIDTH) &&
+                             (TAGE_GHR_WIDTH == TAGE_INDEX_WIDTH)) begin : gen_direct_tage_index_fold
+                    assign tage_pred_idx_fold[pred_t] = tage_pred_ghr;
+                    assign tage_upd_idx_fold[pred_t] = tage_upd_ghr;
+                end else if ((TABLE_HIST_LEN >= TAGE_GHR_WIDTH) &&
+                             (TAGE_GHR_WIDTH < TAGE_INDEX_WIDTH)) begin : gen_extend_tage_index_fold
                     assign tage_pred_idx_fold[pred_t] =
-                        {{(TAGE_INDEX_WIDTH-GHR_WIDTH){1'b0}}, predictor_ghr};
+                        {{(TAGE_INDEX_WIDTH-TAGE_GHR_WIDTH){1'b0}}, tage_pred_ghr};
                     assign tage_upd_idx_fold[pred_t] =
-                        {{(TAGE_INDEX_WIDTH-GHR_WIDTH){1'b0}}, update_ghr_i};
+                        {{(TAGE_INDEX_WIDTH-TAGE_GHR_WIDTH){1'b0}}, tage_upd_ghr};
                 end else begin : gen_xor_tage_index_fold
                     for (genvar fold_bit = 0;
                          fold_bit < TAGE_INDEX_WIDTH;
                          fold_bit = fold_bit + 1) begin : gen_tage_index_fold_bit
-                        logic [GHR_WIDTH-1:0] predictor_terms;
-                        logic [GHR_WIDTH-1:0] update_terms;
+                        logic [TAGE_GHR_WIDTH-1:0] predictor_terms;
+                        logic [TAGE_GHR_WIDTH-1:0] update_terms;
 
                         for (genvar hist_bit = 0;
-                             hist_bit < GHR_WIDTH;
+                             hist_bit < TAGE_GHR_WIDTH;
                              hist_bit = hist_bit + 1) begin : gen_tage_index_hist_bit
                             if ((hist_bit < TABLE_HIST_LEN) &&
                                 ((hist_bit % TAGE_INDEX_WIDTH) == fold_bit)) begin
                                 assign predictor_terms[hist_bit] =
-                                    predictor_ghr[hist_bit];
-                                assign update_terms[hist_bit] = update_ghr_i[hist_bit];
+                                    tage_pred_ghr[hist_bit];
+                                assign update_terms[hist_bit] = tage_upd_ghr[hist_bit];
                             end else begin
                                 assign predictor_terms[hist_bit] = 1'b0;
                                 assign update_terms[hist_bit] = 1'b0;
@@ -399,47 +445,19 @@ module enhanced_bpu #(
                     end
                 end
 
-                if (TABLE_HIST_LEN <= 0) begin : gen_zero_tage_tag_fold
+                // 复用索引折叠并循环移位 1 位作为标签折叠，零额外异或门且消除索引-标签相关冲突
+                if (TAGE_TAG_WIDTH == TAGE_INDEX_WIDTH) begin : gen_rot_tage_tag_fold
                     assign tage_pred_tag_fold[pred_t] =
-                        {TAGE_TAG_WIDTH{1'b0}};
+                        {tage_pred_idx_fold[pred_t][TAGE_TAG_WIDTH-2:0],
+                         tage_pred_idx_fold[pred_t][TAGE_TAG_WIDTH-1]};
                     assign tage_upd_tag_fold[pred_t] =
-                        {TAGE_TAG_WIDTH{1'b0}};
-                end else if ((TABLE_HIST_LEN >= GHR_WIDTH) &&
-                             (GHR_WIDTH == TAGE_TAG_WIDTH)) begin : gen_direct_tage_tag_fold
-                    assign tage_pred_tag_fold[pred_t] = predictor_ghr;
-                    assign tage_upd_tag_fold[pred_t] = update_ghr_i;
-                end else if ((TABLE_HIST_LEN >= GHR_WIDTH) &&
-                             (GHR_WIDTH < TAGE_TAG_WIDTH)) begin : gen_extend_tage_tag_fold
+                        {tage_upd_idx_fold[pred_t][TAGE_TAG_WIDTH-2:0],
+                         tage_upd_idx_fold[pred_t][TAGE_TAG_WIDTH-1]};
+                end else begin : gen_trunc_tage_tag_fold
                     assign tage_pred_tag_fold[pred_t] =
-                        {{(TAGE_TAG_WIDTH-GHR_WIDTH){1'b0}}, predictor_ghr};
+                        tage_pred_idx_fold[pred_t][TAGE_TAG_WIDTH-1:0];
                     assign tage_upd_tag_fold[pred_t] =
-                        {{(TAGE_TAG_WIDTH-GHR_WIDTH){1'b0}}, update_ghr_i};
-                end else begin : gen_xor_tage_tag_fold
-                    for (genvar fold_bit = 0;
-                         fold_bit < TAGE_TAG_WIDTH;
-                         fold_bit = fold_bit + 1) begin : gen_tage_tag_fold_bit
-                        logic [GHR_WIDTH-1:0] predictor_terms;
-                        logic [GHR_WIDTH-1:0] update_terms;
-
-                        for (genvar hist_bit = 0;
-                             hist_bit < GHR_WIDTH;
-                             hist_bit = hist_bit + 1) begin : gen_tage_tag_hist_bit
-                            if ((hist_bit < TABLE_HIST_LEN) &&
-                                ((hist_bit % TAGE_TAG_WIDTH) == fold_bit)) begin
-                                assign predictor_terms[hist_bit] =
-                                    predictor_ghr[hist_bit];
-                                assign update_terms[hist_bit] = update_ghr_i[hist_bit];
-                            end else begin
-                                assign predictor_terms[hist_bit] = 1'b0;
-                                assign update_terms[hist_bit] = 1'b0;
-                            end
-                        end
-
-                        assign tage_pred_tag_fold[pred_t][fold_bit] =
-                            ^predictor_terms;
-                        assign tage_upd_tag_fold[pred_t][fold_bit] =
-                            ^update_terms;
-                    end
+                        tage_upd_idx_fold[pred_t][TAGE_TAG_WIDTH-1:0];
                 end
                 assign tage_idx[pred_t] =
                     pc_tage_idx ^ tage_pred_idx_fold[pred_t];
@@ -533,42 +551,18 @@ module enhanced_bpu #(
             assign pred_weak_pad = pred_ctr_weak_vec;
             logic [3:0] pred_useful_zero_pad;
             assign pred_useful_zero_pad = pred_useful_zero_vec;
-            logic base_direction;
-            assign base_direction =
-                bht_weak ? btfn_pred_taken : bht_pred_taken;
-
-            // 编号最高的命中 TAGE 表提供方向预测（若弱计数且 useful==0 则回退到次高命中表）
-            // 将 4 表串行级联拆分为低对 {0,1} 与高对 {2,3} 并行归约树，消除跨表长组合链
-            logic [3:0] pred_wz_pad;
-            assign pred_wz_pad = pred_weak_pad & pred_useful_zero_pad;
-
-            logic pred_t0_fb;
-            logic pred_lo_fb_taken;
-            logic pred_lo_t0_norm;
-            logic pred_lo_norm_taken;
-            logic pred_hi_own_hit;
-            logic pred_hi_fb;
-            logic pred_hi_own_taken;
-            assign pred_t0_fb =
+            // 编号最高的命中 TAGE 表直接提供方向预测，未命中回退至纯双模态 BHT
+            logic pred_lo_taken;
+            logic pred_hi_hit;
+            logic pred_hi_taken;
+            assign pred_lo_taken =
+                pred_hit_pad[1] ? pred_taken_pad[1] :
                 pred_hit_pad[0] ? pred_taken_pad[0] : bht_pred_taken;
-            assign pred_lo_fb_taken =
-                pred_hit_pad[1] ? pred_taken_pad[1] : pred_t0_fb;
-            assign pred_lo_t0_norm =
-                pred_hit_pad[0] ? (pred_wz_pad[0] ? bht_pred_taken : pred_taken_pad[0]) :
-                                  base_direction;
-            assign pred_lo_norm_taken =
-                pred_hit_pad[1] ? (pred_wz_pad[1] ? pred_t0_fb : pred_taken_pad[1]) :
-                                  pred_lo_t0_norm;
-            assign pred_hi_own_hit = pred_hit_pad[3] || pred_hit_pad[2];
-            assign pred_hi_fb =
-                (pred_hit_pad[3] && pred_wz_pad[3] && !pred_hit_pad[2]) ||
-                (!pred_hit_pad[3] && pred_hit_pad[2] && pred_wz_pad[2]);
-            assign pred_hi_own_taken =
-                (pred_hit_pad[3] && !pred_wz_pad[3]) ? pred_taken_pad[3] : pred_taken_pad[2];
+            assign pred_hi_hit = pred_hit_pad[3] || pred_hit_pad[2];
+            assign pred_hi_taken =
+                pred_hit_pad[3] ? pred_taken_pad[3] : pred_taken_pad[2];
             assign tage_pred_taken =
-                pred_hi_fb      ? pred_lo_fb_taken  :
-                pred_hi_own_hit ? pred_hi_own_taken :
-                                  pred_lo_norm_taken;
+                pred_hi_hit ? pred_hi_taken : pred_lo_taken;
 
             logic [TAGE_INDEX_WIDTH-1:0] upd_base;
             assign upd_base =
@@ -637,36 +631,26 @@ module enhanced_bpu #(
             // 每张 TAGE 表各自寄存训练索引和标签，以便每拍接收新的训练事件
             // 前一训练事件会在同一时钟沿写入 LUTRAM
             // 因此连续训练在读改写前能看到前一事件写入的表项
+            // 每张表仅寄存标签（索引直接复用下方 tage_ram_update_addr_q 反置换，消除 28 个重复触发器）
             if (TAGE_UPDATE_METADATA_SHARED) begin : gen_shared_tage_update_metadata
-                logic [TAGE_INDEX_WIDTH-1:0] upd_idx_state_q;
                 logic [TAGE_TAG_WIDTH-1:0] upd_tag_state_q;
                 for (genvar shared_t = 0;
                      shared_t < TAGE_TABLE_COUNT;
                      shared_t = shared_t + 1) begin : gen_shared_tage_update_read
-                    assign upd_idx[shared_t] = upd_idx_state_q;
-                    // The shared form historically sampled table 0 once and
-                    // presented that same four-state value to every table.
-                    // Preserve that exact logical source for each local RAM
-                    // address register below.
                     assign upd_idx_capture[shared_t] = upd_idx_in[0];
                     assign upd_tag[shared_t] = upd_tag_state_q;
                 end
                 always_ff @(posedge clk) begin
-                    upd_idx_state_q <= upd_idx_in[0];
                     upd_tag_state_q <= upd_tag_in[0];
                 end
             end else begin : gen_per_table_tage_update_metadata
                 for (genvar update_t = 0;
                      update_t < TAGE_TABLE_COUNT;
                      update_t = update_t + 1) begin : gen_tage_update_metadata
-                    logic [TAGE_INDEX_WIDTH-1:0] upd_idx_state_q;
                     logic [TAGE_TAG_WIDTH-1:0] upd_tag_state_q;
-                    assign upd_idx[update_t] = upd_idx_state_q;
-                    assign upd_idx_capture[update_t] =
-                        upd_idx_in[update_t];
+                    assign upd_idx_capture[update_t] = upd_idx_in[update_t];
                     assign upd_tag[update_t] = upd_tag_state_q;
                     always_ff @(posedge clk) begin
-                        upd_idx_state_q <= upd_idx_in[update_t];
                         upd_tag_state_q <= upd_tag_in[update_t];
                     end
                 end
@@ -688,10 +672,10 @@ module enhanced_bpu #(
                 tage_base_pred_q <= tage_base_pred_in;
             end
 
-            // 两类训练优先级被展开为固定的独热选择
-            // 这样每个 RAM 写使能不必经过跨表的逐位优先级串联
-            // 选择规则仍优先使用编号最高的命中表或可替换表
+            // 训练优先级：provider 选最高命中表，仅在高于 provider 的表中按最低优先分配
             logic [TAGE_TABLE_COUNT-1:0] provider_sel;
+            logic [TAGE_TABLE_COUNT-1:0] higher_than_prov;
+            logic [TAGE_TABLE_COUNT-1:0] alloc_cand_vec;
             logic [TAGE_TABLE_COUNT-1:0] alloc_sel;
             logic provider_found;
             logic upd_pred;
@@ -703,16 +687,27 @@ module enhanced_bpu #(
                  priority_t = priority_t + 1) begin : gen_tage_update_priority
                 if (priority_t == TAGE_TABLE_COUNT-1) begin : gen_highest
                     assign provider_sel[priority_t] = upd_hit_vec[priority_t];
-                    assign alloc_sel[priority_t] =
-                        tage_miss && alloc_eligible_vec[priority_t];
+                    assign higher_than_prov[priority_t] = !upd_hit_vec[priority_t];
                 end else begin : gen_lower
                     assign provider_sel[priority_t] =
                         upd_hit_vec[priority_t] &&
                         !(|upd_hit_vec[TAGE_TABLE_COUNT-1:priority_t+1]);
+                    assign higher_than_prov[priority_t] =
+                        !(|upd_hit_vec[TAGE_TABLE_COUNT-1:priority_t]);
+                end
+            end
+
+            assign alloc_cand_vec = higher_than_prov & alloc_eligible_vec;
+            for (priority_t = 0;
+                 priority_t < TAGE_TABLE_COUNT;
+                 priority_t = priority_t + 1) begin : gen_tage_alloc_priority
+                if (priority_t == 0) begin : gen_alloc_lowest
                     assign alloc_sel[priority_t] =
-                        tage_miss && alloc_eligible_vec[priority_t] &&
-                        !(|alloc_eligible_vec[
-                            TAGE_TABLE_COUNT-1:priority_t+1]);
+                        tage_miss && alloc_cand_vec[priority_t];
+                end else begin : gen_alloc_higher
+                    assign alloc_sel[priority_t] =
+                        tage_miss && alloc_cand_vec[priority_t] &&
+                        !(|alloc_cand_vec[priority_t-1:0]);
                 end
             end
 
@@ -724,16 +719,13 @@ module enhanced_bpu #(
             assign tage_miss = tage_update && (upd_pred != tage_real_taken_q);
             logic [TAGE_TABLE_COUNT-1:0] provider_wr_sel;
             logic [TAGE_TABLE_COUNT-1:0] tage_wr;
-            logic [TAGE_ENTRY_WIDTH-1:0] tage_wr_entry [0:TAGE_TABLE_COUNT-1];
             logic [TAGE_TABLE_COUNT-1:0] tage_wr_q;
             logic [TAGE_INDEX_WIDTH-1:0]
                 tage_wr_idx_q [0:TAGE_TABLE_COUNT-1];
-            logic tage_wr_update_index_match_q [0:TAGE_TABLE_COUNT-1];
-            // 实际写入时 valid 恒为一，因此直接复用已对齐的写使能
-            // 训练寄存器只保存其余写入字段，不改变写入周期或同地址前递
+
+            // 实际写入时 valid 恒为一且 tag 恒为 upd_tag，省去多余的 tag 多路选择器与 alloc 标志寄存器
             logic [TAGE_VALID_LSB-1:0]
                 tage_wr_payload_q [0:TAGE_TABLE_COUNT-1];
-            logic [TAGE_TABLE_COUNT-1:0] tage_wr_alloc_q;
             logic [TAGE_ENTRY_WIDTH-1:0]
                 tage_wr_entry_q [0:TAGE_TABLE_COUNT-1];
             assign provider_wr_sel =
@@ -757,32 +749,22 @@ module enhanced_bpu #(
             // 各表的写入数据和使能仍分别保存
             if (TAGE_UPDATE_METADATA_SHARED) begin : gen_shared_tage_write_index
                 logic [TAGE_INDEX_WIDTH-1:0] tage_wr_idx_state_q;
-                logic tage_wr_update_index_match_state_q;
                 for (genvar shared_t = 0;
                      shared_t < TAGE_TABLE_COUNT;
                      shared_t = shared_t + 1) begin : gen_shared_tage_write_index_view
                     assign tage_wr_idx_q[shared_t] = tage_wr_idx_state_q;
-                    assign tage_wr_update_index_match_q[shared_t] =
-                        tage_wr_update_index_match_state_q;
                 end
                 always_ff @(posedge clk) begin
                     tage_wr_idx_state_q <= upd_idx[0];
-                    tage_wr_update_index_match_state_q <=
-                        (upd_idx[0] == upd_idx_in[0]);
                 end
             end else begin : gen_per_table_tage_write_index
                 for (genvar index_t = 0;
                      index_t < TAGE_TABLE_COUNT;
                      index_t = index_t + 1) begin : gen_tage_write_index
                     logic [TAGE_INDEX_WIDTH-1:0] tage_wr_idx_state_q;
-                    logic tage_wr_update_index_match_state_q;
                     assign tage_wr_idx_q[index_t] = tage_wr_idx_state_q;
-                    assign tage_wr_update_index_match_q[index_t] =
-                        tage_wr_update_index_match_state_q;
                     always_ff @(posedge clk) begin
                         tage_wr_idx_state_q <= upd_idx[index_t];
-                        tage_wr_update_index_match_state_q <=
-                            (upd_idx[index_t] == upd_idx_in[index_t]);
                     end
                 end
             end
@@ -793,59 +775,33 @@ module enhanced_bpu #(
             for (table_t = 0; table_t < TAGE_TABLE_COUNT; table_t = table_t + 1) begin : gen_tage_table
                 logic [1:0] provider_wr_useful;
                 assign provider_wr_useful =
-                    (!tage_miss && (upd_pred == tage_real_taken_q)) ?
-                    ((tage_upd_useful[table_t] == 2'b11) ?
-                        tage_upd_useful[table_t] :
-                        tage_upd_useful[table_t] + 2'b01) :
-                    tage_upd_useful[table_t];
+                    !tage_miss ?
+                        ((tage_upd_useful[table_t] == 2'b11) ? 2'b11 : (tage_upd_useful[table_t] + 2'b01)) :
+                        ((tage_upd_useful[table_t] == 2'b00) ? 2'b00 : (tage_upd_useful[table_t] - 2'b01));
                 logic [1:0] provider_wr_ctr;
                 assign provider_wr_ctr = tage_real_taken_q ?
                     ((tage_upd_ctr[table_t] == STRONG_TAKEN) ?
-                        tage_upd_ctr[table_t] :
-                        tage_upd_ctr[table_t] + 2'b01) :
+                        STRONG_TAKEN : (tage_upd_ctr[table_t] + 2'b01)) :
                     ((tage_upd_ctr[table_t] == STRONG_NOT_TAKEN) ?
-                        tage_upd_ctr[table_t] :
-                        tage_upd_ctr[table_t] - 2'b01);
-                logic [TAGE_ENTRY_WIDTH-1:0] provider_wr_entry;
-                assign provider_wr_entry =
-                    {1'b1, tage_upd_tag[table_t], provider_wr_useful,
-                     provider_wr_ctr};
-                logic [TAGE_ENTRY_WIDTH-1:0] alloc_wr_entry;
-                assign alloc_wr_entry =
-                    {1'b1, upd_tag[table_t], 2'b00,
-                     tage_real_taken_q ? STRONG_TAKEN : STRONG_NOT_TAKEN};
+                        STRONG_NOT_TAKEN : (tage_upd_ctr[table_t] - 2'b01));
+                logic [1:0] tage_wr_useful_d;
+                logic [1:0] tage_wr_ctr_d;
+                assign tage_wr_useful_d = alloc_sel[table_t] ? 2'b00 : provider_wr_useful;
+                assign tage_wr_ctr_d = alloc_sel[table_t] ?
+                    (tage_real_taken_q ? WEAK_TAKEN : WEAK_NOT_TAKEN) :
+                    provider_wr_ctr;
 
-                assign tage_wr_entry[table_t] =
-                    alloc_sel[table_t] ? alloc_wr_entry :
-                    provider_wr_sel[table_t] ? provider_wr_entry :
-                    tage_upd_entry[table_t];
-                logic [1:0] tage_wr_nonalloc_useful;
-                assign tage_wr_nonalloc_useful =
-                    provider_wr_sel[table_t] ? provider_wr_useful :
-                    tage_upd_useful[table_t];
-                logic [1:0] tage_wr_useful_q;
-                assign tage_wr_useful_q =
-                    tage_wr_alloc_q[table_t] ? 2'b00 :
-                    tage_wr_payload_q[table_t][TAGE_USEFUL_LSB +: 2];
-
-                // 本块每拍捕获待写入字段，只有对应 tage_wr_q 为高时才写入 RAM
-                // 非阻塞赋值使 RAM 在时钟沿使用上一拍锁存的字段，并与 tage_wr_q 对齐
-                // 分配选择单独跨过该边界，避免其恒零 useful 值被映射到同步复位端
+                // 仅当发生 provider 更新或新项分配时写回，tag 恒为 upd_tag[table_t]
                 always_ff @(posedge clk) begin
                     tage_wr_payload_q[table_t] <= {
-                        tage_wr_entry[table_t][TAGE_VALID_LSB-1:
-                                               TAGE_USEFUL_LSB+2],
-                        tage_wr_nonalloc_useful,
-                        tage_wr_entry[table_t][TAGE_USEFUL_LSB-1:0]
+                        upd_tag[table_t],
+                        tage_wr_useful_d,
+                        tage_wr_ctr_d
                     };
-                    tage_wr_alloc_q[table_t] <= alloc_sel[table_t];
                 end
                 assign tage_wr_entry_q[table_t] = {
                     tage_wr_q[table_t],
-                    tage_wr_payload_q[table_t][TAGE_VALID_LSB-1:
-                                               TAGE_USEFUL_LSB+2],
-                    tage_wr_useful_q,
-                    tage_wr_payload_q[table_t][TAGE_USEFUL_LSB-1:0]
+                    tage_wr_payload_q[table_t]
                 };
 
                 // 单表配置只保留当前预测和训练所需的两个异步读端
@@ -903,14 +859,23 @@ module enhanced_bpu #(
                     tage_ram_update_addr_q <= tage_ram_update_addr_d;
                 end
                 assign tage_ram_update_addr = tage_ram_update_addr_q;
-                logic tage_pred_forward;
-                assign tage_pred_forward =
-                    tage_init_done && tage_wr_q[table_t] &&
-                    (tage_wr_idx_q[table_t] == tage_idx[table_t]);
-                logic tage_update_forward;
-                assign tage_update_forward =
-                    tage_init_done && tage_wr_q[table_t] &&
-                    tage_wr_update_index_match_q[table_t];
+                for (genvar unperm_bit = 0;
+                     unperm_bit < TAGE_INDEX_WIDTH;
+                     unperm_bit = unperm_bit + 1) begin : gen_tage_upd_idx_unperm
+                    if ((TAGE_INDEX_WIDTH >= 7) &&
+                        (unperm_bit == (table_t[0] ? 0 : 1))) begin
+                        assign upd_idx[table_t][unperm_bit] =
+                            tage_ram_update_addr_q[TAGE_INDEX_WIDTH-1];
+                    end else if ((TAGE_INDEX_WIDTH >= 7) &&
+                                 (unperm_bit == (TAGE_INDEX_WIDTH - 1))) begin
+                        assign upd_idx[table_t][unperm_bit] =
+                            tage_ram_update_addr_q[table_t[0] ? 0 : 1];
+                    end else begin
+                        assign upd_idx[table_t][unperm_bit] =
+                            tage_ram_update_addr_q[unperm_bit];
+                    end
+                end
+
                 logic [TAGE_ENTRY_WIDTH-1:0] tage_pred_entry_mem;
                 logic [TAGE_ENTRY_WIDTH-1:0] tage_update_entry_mem;
                 if (TAGE_SPLIT_64X2) begin : gen_tage_ram_split64
@@ -980,8 +945,7 @@ module enhanced_bpu #(
 
                 // 预测读端直接使用 TAGE RAM 读出值，省去 7-bit 索引比较与前递选择器以缩短关键路径
                 assign tage_pred_entry[table_t] = tage_pred_entry_mem;
-                assign tage_upd_entry[table_t] = tage_update_forward ?
-                    tage_wr_entry_q[table_t] : tage_update_entry_mem;
+                assign tage_upd_entry[table_t] = tage_update_entry_mem;
             end
 
             always_ff @(posedge clk or negedge rst_n) begin
@@ -1010,13 +974,8 @@ module enhanced_bpu #(
     assign branch_dir_pred = loop_pred_ready ? loop_pred_taken : base_branch_dir_pred;
     logic ras_nonempty;
     assign ras_nonempty = RAS_ENABLED && |ras_sp;
-    logic [RAS_PTR_WIDTH-1:0] ras_top_ptr;
-    assign ras_top_ptr =
-        ras_sp - {{(RAS_PTR_WIDTH-1){1'b0}}, 1'b1};
     logic [RAS_INDEX_WIDTH-1:0] ras_top_index;
-    assign ras_top_index =
-        ras_nonempty ? ras_top_ptr[RAS_INDEX_WIDTH-1:0] :
-                       {RAS_INDEX_WIDTH{1'b0}};
+    assign ras_top_index = {RAS_INDEX_WIDTH{1'b0}};
     logic predict_taken;
     logic predict_branch;
     logic predict_jalr;
@@ -1517,52 +1476,59 @@ module enhanced_bpu #(
         (loop_tag[loop_update_index] == loop_update_tag);
     logic loop_iter_sat;
     assign loop_iter_sat = &loop_iter[loop_update_index];
-    logic [LOOP_COUNT_WIDTH-1:0] loop_observed_trip;
-    assign loop_observed_trip =
+    logic [LOOP_COUNT_WIDTH-1:0] loop_cur_iter;
+    logic [LOOP_COUNT_WIDTH-1:0] loop_cur_trip;
+    logic [1:0]                  loop_cur_conf;
+    assign loop_cur_iter = loop_iter[loop_update_index];
+    assign loop_cur_trip = loop_trip[loop_update_index];
+    assign loop_cur_conf = loop_conf[loop_update_index];
+    logic [LOOP_COUNT_WIDTH-1:0] loop_iter_plus1;
+    assign loop_iter_plus1 =
         loop_iter_sat ? {LOOP_COUNT_WIDTH{1'b1}} :
-                        (loop_iter[loop_update_index] +
-                         {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
+                        (loop_cur_iter + {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
+    logic loop_trip_match;
+    assign loop_trip_match =
+        !loop_iter_sat && (loop_cur_trip == loop_iter_plus1) &&
+        (loop_cur_trip != {LOOP_COUNT_WIDTH{1'b0}});
+    logic loop_upd_en;
+    assign loop_upd_en = ENABLE_LOOP_PRED && update_is_branch && update_backward;
+    logic [LOOP_COUNT_WIDTH-1:0] loop_next_trip;
+    logic [LOOP_COUNT_WIDTH-1:0] loop_next_iter;
+    logic [1:0]                  loop_next_conf;
+    assign loop_next_trip =
+        !loop_update_hit ? {LOOP_COUNT_WIDTH{1'b0}} :
+        real_taken_i     ? loop_cur_trip :
+        loop_trip_match  ? loop_cur_trip :
+                           loop_iter_plus1;
+    assign loop_next_iter =
+        !loop_update_hit ? (real_taken_i ? {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1} : {LOOP_COUNT_WIDTH{1'b0}}) :
+        real_taken_i     ? loop_iter_plus1 :
+                           {LOOP_COUNT_WIDTH{1'b0}};
+    assign loop_next_conf =
+        !loop_update_hit ? 2'b00 :
+        real_taken_i     ? loop_cur_conf :
+        loop_trip_match  ? ((loop_cur_conf == 2'b11) ? 2'b11 : (loop_cur_conf + 2'b01)) :
+                           2'b00;
 
-    // 循环预测有效位异步复位；标签与计数数据位由 loop_valid 门控，免复位以减少异步复位布线资源
+    // 循环预测有效位异步复位；共享单份次态计算并按索引使能写入，降低面积与 LUT 级数
     integer loop_i;
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             for (loop_i = 0; loop_i < LOOP_ENTRIES; loop_i = loop_i + 1) begin
                 loop_valid[loop_i] <= 1'b0;
             end
-        end else if (ENABLE_LOOP_PRED && update_is_branch && update_backward && !loop_update_hit) begin
+        end else if (loop_upd_en) begin
             loop_valid[loop_update_index] <= 1'b1;
         end
     end
 
-    // 循环预测训练状态机只更新已恢复的后向分支，饱和计数避免迭代次数回绕
+    // 循环预测训练状态机只更新已恢复的后向分支，饱和计数不触发置信度递增
     always_ff @(posedge clk) begin
-        if (ENABLE_LOOP_PRED && update_is_branch && update_backward) begin
-            if (!loop_update_hit) begin
-                loop_tag[loop_update_index]  <= loop_update_tag;
-                loop_trip[loop_update_index] <= {LOOP_COUNT_WIDTH{1'b0}};
-                loop_iter[loop_update_index] <=
-                    real_taken_i ? {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1} :
-                                   {LOOP_COUNT_WIDTH{1'b0}};
-                loop_conf[loop_update_index] <= 2'b00;
-            end else if (real_taken_i) begin
-                if (!loop_iter_sat) begin
-                    loop_iter[loop_update_index] <=
-                        loop_iter[loop_update_index] +
-                        {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1};
-                end
-            end else begin
-                if ((loop_trip[loop_update_index] == loop_observed_trip) &&
-                    (loop_trip[loop_update_index] != {LOOP_COUNT_WIDTH{1'b0}})) begin
-                    if (loop_conf[loop_update_index] != 2'b11) begin
-                        loop_conf[loop_update_index] <= loop_conf[loop_update_index] + 2'b01;
-                    end
-                end else begin
-                    loop_trip[loop_update_index] <= loop_observed_trip;
-                    loop_conf[loop_update_index] <= 2'b00;
-                end
-                loop_iter[loop_update_index] <= {LOOP_COUNT_WIDTH{1'b0}};
-            end
+        if (loop_upd_en) begin
+            loop_tag[loop_update_index]  <= loop_update_tag;
+            loop_trip[loop_update_index] <= loop_next_trip;
+            loop_iter[loop_update_index] <= loop_next_iter;
+            loop_conf[loop_update_index] <= loop_next_conf;
         end
     end
 
@@ -1650,7 +1616,7 @@ module enhanced_bpu #(
                 input logic [`INST_ADDR_WIDTH-1:0] pc_val
             );
                 localparam int WORD_W = `INST_ADDR_WIDTH - 2;
-                localparam int LO_W   = WORD_W / 2;
+                localparam int LO_W   = (WORD_W > 10) ? (WORD_W - 10) : (WORD_W / 2);
                 localparam int HI_W   = WORD_W - LO_W;
                 logic [LO_W-1:0] lo_inc;
                 logic            lo_carry;
@@ -1805,12 +1771,21 @@ module enhanced_bpu #(
         end
     end
 
-    // RAS 写入保留独立时序块；BTB 写入由其三个一读一写副本承担
+    // 移位式 RAS：栈顶恒位于 ras_stack[0]，消除读端多路复用并避免嵌套超深覆写栈底
+    integer ras_i;
     always_ff @(posedge clk) begin
-        if (RAS_ENABLED && update_valid_i &&
-            ((update_kind_i == `BPKIND_CALL) ||
-             (update_kind_i == `BPKIND_ICALL))) begin
-            ras_stack[ras_sp[RAS_INDEX_WIDTH-1:0]] <= update_next_i;
+        if (RAS_ENABLED && update_valid_i) begin
+            if ((update_kind_i == `BPKIND_CALL) ||
+                (update_kind_i == `BPKIND_ICALL)) begin
+                ras_stack[0] <= update_next_i;
+                for (ras_i = 1; ras_i < RAS_DEPTH; ras_i = ras_i + 1) begin
+                    ras_stack[ras_i] <= ras_stack[ras_i - 1];
+                end
+            end else if ((update_kind_i == `BPKIND_RET) && (ras_sp != {RAS_PTR_WIDTH{1'b0}})) begin
+                for (ras_i = 0; ras_i < RAS_DEPTH - 1; ras_i = ras_i + 1) begin
+                    ras_stack[ras_i] <= ras_stack[ras_i + 1];
+                end
+            end
         end
     end
 endmodule
