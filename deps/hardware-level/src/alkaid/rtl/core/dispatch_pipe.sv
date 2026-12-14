@@ -111,6 +111,7 @@ module dispatch_pipe #(
 
     // CSR 输入端口
     input  wire                                   req_csr_i,
+    input  wire [`CSR_READ_SEL_WIDTH-1:0]         csr_read_sel_i,
     input  wire                                   csr_csrrw_i,
     input  wire                                   csr_csrrs_i,
     input  wire                                   csr_csrrc_i,
@@ -264,76 +265,8 @@ module dispatch_pipe #(
 );
 
     // ------------------------------------------------------------------------
-    // 公共辅助函数：CSR 读预译码编码 & ALU 结果选择器编码
+    // 公共辅助函数：ALU 结果选择器编码
     // ------------------------------------------------------------------------
-    function automatic logic [`CSR_READ_SEL_WIDTH-1:0] encode_csr_read_sel(
-        input logic [`CSR_ADDR_WIDTH-1:0] csr_addr
-    );
-        logic [7:0]                   hi;
-        logic [3:0]                   lo;
-        logic [`CSR_READ_SEL_WIDTH-1:0] sel_30;
-        logic [`CSR_READ_SEL_WIDTH-1:0] sel_34;
-        logic [`CSR_READ_SEL_WIDTH-1:0] sel_f1;
-        logic [`CSR_READ_SEL_WIDTH-1:0] sel_b0;
-        logic [`CSR_READ_SEL_WIDTH-1:0] sel_b8;
-        logic [`CSR_READ_SEL_WIDTH-1:0] sel_c0;
-        logic [`CSR_READ_SEL_WIDTH-1:0] sel_c8;
-        logic [`CSR_READ_SEL_WIDTH-1:0] sel_32;
-        begin
-            // 按高 8 位地址组与低 4 位偏移两级并行译码，压缩 12 位扁平 case 的优先级链深度
-            hi = csr_addr[11:4];
-            lo = csr_addr[3:0];
-
-            case (lo)
-                4'h0:    sel_30 = `CSR_READ_MSTATUS;
-                4'h1:    sel_30 = `CSR_READ_MISA;
-                4'h2:    sel_30 = `CSR_READ_MEDELEG;
-                4'h3:    sel_30 = `CSR_READ_MIDELEG;
-                4'h4:    sel_30 = `CSR_READ_MIE;
-                4'h5:    sel_30 = `CSR_READ_MTVEC;
-                4'h6:    sel_30 = `CSR_READ_MCOUNTEREN;
-                default: sel_30 = `CSR_READ_NONE;
-            endcase
-
-            case (lo)
-                4'h0:    sel_34 = `CSR_READ_MSCRATCH;
-                4'h1:    sel_34 = `CSR_READ_MEPC;
-                4'h2:    sel_34 = `CSR_READ_MCAUSE;
-                4'h3:    sel_34 = `CSR_READ_MTVAL;
-                4'h4:    sel_34 = `CSR_READ_MIP;
-                default: sel_34 = `CSR_READ_NONE;
-            endcase
-
-            case (lo)
-                4'h1:    sel_f1 = `CSR_READ_MVENDORID;
-                4'h2:    sel_f1 = `CSR_READ_MARCHID;
-                4'h3:    sel_f1 = `CSR_READ_MIMPID;
-                4'h4:    sel_f1 = `CSR_READ_MHARTID;
-                default: sel_f1 = `CSR_READ_NONE;
-            endcase
-
-            sel_b0 = (lo == 4'h0) ? `CSR_READ_MCYCLE :
-                     (lo == 4'h2) ? `CSR_READ_MINSTRET : `CSR_READ_NONE;
-            sel_b8 = (lo == 4'h0) ? `CSR_READ_MCYCLEH :
-                     (lo == 4'h2) ? `CSR_READ_MINSTRETH : `CSR_READ_NONE;
-            sel_c0 = (lo == 4'h0) ? `CSR_READ_CYCLE :
-                     (lo == 4'h1) ? `CSR_READ_TIME : `CSR_READ_NONE;
-            sel_c8 = (lo == 4'h0) ? `CSR_READ_CYCLEH :
-                     (lo == 4'h1) ? `CSR_READ_TIMEH : `CSR_READ_NONE;
-            sel_32 = (lo == 4'h0) ? `CSR_READ_MCOUNTINHIBIT : `CSR_READ_NONE;
-
-            encode_csr_read_sel =
-                ({`CSR_READ_SEL_WIDTH{hi == 8'h30}} & sel_30) |
-                ({`CSR_READ_SEL_WIDTH{hi == 8'h32}} & sel_32) |
-                ({`CSR_READ_SEL_WIDTH{hi == 8'h34}} & sel_34) |
-                ({`CSR_READ_SEL_WIDTH{hi == 8'hB0}} & sel_b0) |
-                ({`CSR_READ_SEL_WIDTH{hi == 8'hB8}} & sel_b8) |
-                ({`CSR_READ_SEL_WIDTH{hi == 8'hC0}} & sel_c0) |
-                ({`CSR_READ_SEL_WIDTH{hi == 8'hC8}} & sel_c8) |
-                ({`CSR_READ_SEL_WIDTH{hi == 8'hF1}} & sel_f1);
-        end
-    endfunction
-
     function automatic logic [`ALU_RESULT_SEL_WIDTH-1:0] encode_alu_result_sel(
         input logic [`ALU_OP_WIDTH-1:0] op_info
     );
@@ -458,7 +391,7 @@ module dispatch_pipe #(
 
             assign req_csr_o                   = action_valid && req_csr_i;
             assign csr_addr_o                  = {{(`BUS_ADDR_WIDTH - `CSR_ADDR_WIDTH){1'b0}}, inst_i[31:20]};
-            assign csr_read_sel_o              = encode_csr_read_sel(inst_i[31:20]);
+            assign csr_read_sel_o              = csr_read_sel_i;
             assign csr_op1_o                   = inst_i[14] ?
                                                  {{(`REG_DATA_WIDTH - 5){1'b0}}, inst_i[19:15]} :
                                                  rs1_rdata_i;
@@ -542,7 +475,6 @@ module dispatch_pipe #(
             logic                             is_pred_jalr_q;
             logic [`INST_ADDR_WIDTH-1:0]      pred_target_q;
             logic [`INST_DATA_WIDTH-1:0]      inst_q;
-            logic [`CSR_READ_SEL_WIDTH-1:0]   csr_read_sel_q;
             logic [`ALU_OP_WIDTH-1:0]         alu_op_info_q;
             logic [`ALU_RESULT_SEL_WIDTH-1:0] alu_result_sel_q;
             logic [7:0]                       bjp_ctrl_q;
@@ -750,7 +682,6 @@ module dispatch_pipe #(
                     is_pred_jalr_q             <= is_pred_jalr_i;
                     pred_target_q              <= pred_target_i;
                     inst_q                     <= inst_i;
-                    csr_read_sel_q             <= encode_csr_read_sel(inst_i[31:20]);
                     alu_op_info_q              <= alu_op_info_i;
                     alu_result_sel_q           <= alu_result_sel_d;
                     bjp_ctrl_q                 <= {bjp_op_jal_i, bjp_op_beq_i, bjp_op_bne_i,
@@ -842,7 +773,20 @@ module dispatch_pipe #(
 
             assign req_csr_o                   = inst_valid_q && req_csr_q;
             assign csr_addr_o                  = {{(`BUS_ADDR_WIDTH - `CSR_ADDR_WIDTH){1'b0}}, inst_q[31:20]};
-            assign csr_read_sel_o              = csr_read_sel_q;
+            // CSR 读预译码寄存器（仅 ENABLE_CSR_READ_PREDECODE=1 生成，输入已在 dispatch 提前预译码）
+            if (`ENABLE_CSR_READ_PREDECODE) begin : gen_csr_read_sel_pipe
+                logic [`CSR_READ_SEL_WIDTH-1:0] csr_read_sel_q;
+                always_ff @(posedge clk) begin
+                    if (reg_update_en) begin
+                        csr_read_sel_q <= csr_read_sel_i;
+                    end
+                end
+                assign csr_read_sel_o = csr_read_sel_q;
+            end else begin : gen_no_csr_read_sel_pipe
+                logic unused_csr_read_sel;
+                assign unused_csr_read_sel = ^csr_read_sel_i;
+                assign csr_read_sel_o      = `CSR_READ_NONE;
+            end
             assign csr_op1_o                   = inst_q[14] ?
                                                  {{(`REG_DATA_WIDTH - 5){1'b0}}, inst_q[19:15]} :
                                                  rs1_rdata_q;

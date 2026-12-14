@@ -280,21 +280,17 @@ module inst_reserve_stack #(
                 ptr_inc3 = (ptr == 2'd2) ? 2'd0 : (ptr + 2'd1);
             endfunction
 
-            logic       fifo_empty;
-            logic       fifo_full;
-            logic       push_en;
-            logic       pop_en;
-            logic       push_do;
-            logic       fifo_mem_wr_en;
-            logic [1:0] fifo_op;
+            logic fifo_empty;
+            logic fifo_full;
+            logic push_en;
+            logic push_do;
+            logic fifo_mem_wr_en;
 
             assign fifo_empty     = flush_pending_q || (fifo_count == 2'd0);
             assign fifo_full      = !flush_pending_q && (fifo_count == 2'd3);
             assign push_en        = inst_valid_i && (push_req_i || !fifo_empty);
-            assign pop_en         = !fifo_empty && !fifo_stall_i;
             assign push_do        = push_en && !fifo_full;
             assign fifo_mem_wr_en = inst_valid_i && !fifo_full;
-            assign fifo_op        = {push_do, pop_en};
 
             logic [SIDEBAND_WIDTH-1:0] input_sideband;
             logic [SIDEBAND_WIDTH-1:0] fifo_sideband_data;
@@ -344,11 +340,28 @@ module inst_reserve_stack #(
                 end
             end
 
-            // 读指针使能仅依赖 fifo_empty、push_req_i 与 fifo_stall_i，避免经 fifo_op 串入 push_do
-            logic rd_ptr_load_empty;
-            logic rd_ptr_adv;
-            assign rd_ptr_load_empty = fifo_empty && inst_valid_i && push_req_i;
-            assign rd_ptr_adv        = !fifo_empty && !fifo_stall_i;
+            // 空态输出走直通旁路，读指针在空态无条件对齐 wr_ptr（消除 inst_valid_i/push_req_i 依赖），
+            // 并以显式下一拍数据直驱触发器 D 端，将 fifo_stall_i 到读指针与计数的组合深度压缩为单级 LUT
+            logic [1:0] rd_ptr_nxt;
+            logic [1:0] inst_rd_ptr_nxt;
+            logic [1:0] fifo_count_nxt;
+
+            assign rd_ptr_nxt      = fifo_empty ? wr_ptr : (fifo_stall_i ? rd_ptr : ptr_inc3(rd_ptr));
+            assign inst_rd_ptr_nxt = fifo_empty ? wr_ptr : (fifo_stall_i ? inst_rd_ptr : ptr_inc3(inst_rd_ptr));
+
+            always_comb begin
+                if (fifo_empty) begin
+                    fifo_count_nxt = (inst_valid_i && push_req_i) ? 2'd1 : 2'd0;
+                end else if (fifo_full) begin
+                    fifo_count_nxt = fifo_stall_i ? 2'd3 : 2'd2;
+                end else if (inst_valid_i && fifo_stall_i) begin
+                    fifo_count_nxt = fifo_count + 2'd1;
+                end else if (!inst_valid_i && !fifo_stall_i) begin
+                    fifo_count_nxt = fifo_count - 2'd1;
+                end else begin
+                    fifo_count_nxt = fifo_count;
+                end
+            end
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
@@ -358,20 +371,12 @@ module inst_reserve_stack #(
                     if (push_do) begin
                         wr_ptr <= ptr_inc3(wr_ptr);
                     end
-                    if (rd_ptr_load_empty) begin
-                        rd_ptr <= wr_ptr;
-                    end else if (rd_ptr_adv) begin
-                        rd_ptr <= ptr_inc3(rd_ptr);
-                    end
+                    rd_ptr <= rd_ptr_nxt;
                 end
             end
 
             always_ff @(posedge clk) begin
-                if (rd_ptr_load_empty) begin
-                    inst_rd_ptr <= wr_ptr;
-                end else if (rd_ptr_adv) begin
-                    inst_rd_ptr <= ptr_inc3(inst_rd_ptr);
-                end
+                inst_rd_ptr <= inst_rd_ptr_nxt;
             end
 
             always_ff @(posedge clk or negedge rst_n) begin
@@ -386,11 +391,7 @@ module inst_reserve_stack #(
                 if (!rst_n) begin
                     fifo_count <= 2'd0;
                 end else begin
-                    unique case (fifo_op)
-                        2'b10:   fifo_count <= flush_pending_q ? 2'd1 : (fifo_count + 2'd1);
-                        2'b01:   fifo_count <= fifo_count - 2'd1;
-                        default: fifo_count <= flush_pending_q ? 2'd0 : fifo_count;
-                    endcase
+                    fifo_count <= fifo_count_nxt;
                 end
             end
         end else begin : gen_generic

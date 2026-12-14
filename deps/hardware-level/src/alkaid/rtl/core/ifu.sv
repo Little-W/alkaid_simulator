@@ -253,9 +253,10 @@ module ifu #(
 
     assign direct_cond_recovery_fire =
         cond_taken_redirect_i || cond_rollback_redirect_i;
+    // 中断发生时 normal_recovery_fire 必置位，下一拍 suspend_after_jump_token_i 会屏蔽预测输出并覆写 BPU 状态；
+    // 省去 !interrupt_jump_flag_i 门控以切断中断路径至 query_pc_q/CE 的关键组合链
     assign cond_recovery_select =
-        ENHANCED_DIRECT_COND_RECOVERY && direct_cond_recovery_fire &&
-        !interrupt_jump_flag_i;
+        ENHANCED_DIRECT_COND_RECOVERY && direct_cond_recovery_fire;
 
 `ifndef SYNTHESIS
 `ifndef DISABLE_SV_ASSERTION

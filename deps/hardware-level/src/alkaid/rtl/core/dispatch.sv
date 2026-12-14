@@ -487,23 +487,27 @@ module dispatch #(
     assign current_group_mem = (current_grp == `DECINFO_GRP_MEM);
     logic current_group_sys;
     assign current_group_sys = (current_grp == `DECINFO_GRP_SYS);
+    // 直接由 dec_info_bus_i 与 ex_info_bus_i 并行展开控制位，避免串联多层 LUT2/LUT3
     logic current_mul_op;
-    assign current_mul_op = current_group_muldiv &&
-                          dec_info_bus_i[`DECINFO_MULDIV_OP_MUL];
-    logic current_bjp_jump;
-    assign current_bjp_jump = current_group_bjp &&
-                            dec_info_bus_i[`DECINFO_BJP_JUMP];
-    logic current_bjp_cond;
-    assign current_bjp_cond = current_group_bjp && !current_bjp_jump;
-    logic current_mem_store;
-    assign current_mem_store = current_group_mem &&
-                             dec_info_bus_i[`DECINFO_MEM_OP_STORE];
+    assign current_mul_op =
+        (current_grp == `DECINFO_GRP_MULDIV) && dec_info_bus_i[`DECINFO_MULDIV_OP_MUL];
+    logic current_bjp_cond_direct;
+    assign current_bjp_cond_direct =
+        (current_grp == `DECINFO_GRP_BJP) && !dec_info_bus_i[`DECINFO_BJP_JUMP];
+    logic current_mem_store_direct;
+    assign current_mem_store_direct =
+        (current_grp == `DECINFO_GRP_MEM) && dec_info_bus_i[`DECINFO_MEM_OP_STORE];
     logic [WAIT_CTRL_WIDTH-1:0] current_class_ctrl;
     assign current_class_ctrl = {
-        current_group_alu || current_bjp_cond || current_mul_op ||
-            current_mem_store,
-        current_group_alu || current_bjp_cond || current_mul_op,
-        current_group_alu || current_mul_op,
+        (current_grp == `DECINFO_GRP_ALU) ||
+            current_bjp_cond_direct ||
+            current_mul_op ||
+            current_mem_store_direct,
+        (current_grp == `DECINFO_GRP_ALU) ||
+            current_bjp_cond_direct ||
+            current_mul_op,
+        (current_grp == `DECINFO_GRP_ALU) ||
+            current_mul_op,
         current_group_sys,
         current_group_mem,
         current_group_csr,
@@ -513,21 +517,23 @@ module dispatch #(
     };
     logic current_inst_valid;
     assign current_inst_valid = inst_valid_i && ((current_grp != `DECINFO_GRP_NONE) || illegal_inst_i);
+    // 与 HDU 内 is_alu/is_mul 共用已寄存的 3 位 ex_info_bus_i，使 rs1/rs2_can_lsu_bypass 折叠为单级 LUT4/LUT5
     logic current_is_mem_inst;
-    assign current_is_mem_inst = current_group_mem;
-    logic current_is_bjp_inst;
-    assign current_is_bjp_inst = current_group_bjp;
+    assign current_is_mem_inst =
+        (ex_info_bus_i == `EX_INFO_LOAD) ||
+        ((ex_info_bus_i == `EX_INFO_OTHER) && dec_info_bus_i[`DECINFO_MEM_OP_STORE]);
     logic current_is_load;
-    assign current_is_load = current_is_mem_inst && dec_info_bus_i[`DECINFO_MEM_OP_LOAD];
+    assign current_is_load =
+        (current_grp == `DECINFO_GRP_MEM) && dec_info_bus_i[`DECINFO_MEM_OP_LOAD];
     logic current_is_store;
-    assign current_is_store = current_is_mem_inst && dec_info_bus_i[`DECINFO_MEM_OP_STORE];
-    logic current_is_mul_inst;
-    assign current_is_mul_inst = current_mul_op;
-    logic current_bjp_jalr;
-    assign current_bjp_jalr = current_is_bjp_inst && dec_info_bus_i[`DECINFO_BJP_OP1RS1];
+    assign current_is_store =
+        ((ex_info_bus_i == `EX_INFO_OTHER) ||
+         (ENABLE_A && (ex_info_bus_i == `EX_INFO_LOAD))) &&
+        dec_info_bus_i[`DECINFO_MEM_OP_STORE];
+    // IDU 已保证 JALR 的 DECINFO_BJP_JUMP 为高，故条件分支仅需判断 EX_INFO_BJP 且非 JUMP
     logic current_bjp_cond_compare;
     assign current_bjp_cond_compare =
-        current_is_bjp_inst && !current_bjp_jalr && !dec_info_bus_i[`DECINFO_BJP_JUMP];
+        (ex_info_bus_i == `EX_INFO_BJP) && !dec_info_bus_i[`DECINFO_BJP_JUMP];
     logic current_bjp_backward;
     assign current_bjp_backward =
         current_bjp_cond_compare && dec_imm_i[`REG_DATA_WIDTH-1];
@@ -535,7 +541,8 @@ module dispatch #(
     assign current_is_barrier = (current_grp == `DECINFO_GRP_BJP) ||
                               (current_grp == `DECINFO_GRP_CSR) ||
                               (current_grp == `DECINFO_GRP_SYS) ||
-                              current_is_store ||
+                              ((current_grp == `DECINFO_GRP_MEM) &&
+                               dec_info_bus_i[`DECINFO_MEM_OP_STORE]) ||
                               illegal_inst_i;
 
     logic wait_is_mem_inst;
@@ -999,20 +1006,26 @@ module dispatch #(
                                    (wait_blocks_current_order || current_is_barrier ||
                                     current_dep_wait_queue || current_waw_wait_queue) &&
                                    !current_bjp_can_pass_wait;
-    logic current_can_ooo_issue;
-    assign current_can_ooo_issue =
-        ((!current_is_barrier && !wait_blocks_current_order) ||
-         current_bjp_can_pass_wait) &&
-        !current_dep_wait_queue &&
-        !current_waw_wait_queue;
-    // wait_blocks_current_order 恒为 0，current_can_ooo_issue 已隐含 !current_blocked_by_wait
-    logic current_issue_window;
-    assign current_issue_window =
-        !wait_valid_live || current_can_ooo_issue;
+    // 将依赖 wait_ready 的条件分支绕行项与常规发射窗口彻底解耦：
+    // 条件分支不写目的寄存器且非系统屏障，恒满足 !current_nonraw_blocked 与 !current_waw_wait_queue，
+    // 避免综合工具将 current_nonraw_blocked 反向提取到 wait_ready 之后
+    logic current_can_ooo_issue_static;
+    assign current_can_ooo_issue_static =
+        !current_is_barrier && !wait_blocks_current_order &&
+        !current_dep_wait_queue && !current_waw_wait_queue;
+    logic current_can_issue_no_bjp_pass;
+    assign current_can_issue_no_bjp_pass =
+        current_inst_valid && !current_nonraw_blocked &&
+        (!wait_valid_live || current_can_ooo_issue_static);
+    logic current_can_issue_bjp_pass_pre;
+    assign current_can_issue_bjp_pass_pre =
+        (PIPELINE_STAGES != 3) && inst_valid_i &&
+        wait_valid_live && current_bjp_cond_compare &&
+        !current_bjp_backward && !current_dep_wait_queue;
     logic current_can_issue_if_raw_ready;
     assign current_can_issue_if_raw_ready =
-        current_inst_valid && !current_nonraw_blocked &&
-        current_issue_window;
+        current_can_issue_no_bjp_pass ||
+        (!wait_ready && current_can_issue_bjp_pass_pre);
     logic issue_current_if_raw_ready;
     assign issue_current_if_raw_ready =
         !issue_wait_pre && current_can_issue_if_raw_ready;
@@ -1062,20 +1075,22 @@ module dispatch #(
     assign capture_window_if_wait =
         (PIPELINE_STAGES == 4) ? 1'b0 :
         (!preserve_wait_payload && current_queueable);
-    logic capture_window_no_wait;
-    assign capture_window_no_wait =
-        (PIPELINE_STAGES == 4) ? 1'b0 :
-        (!wait_valid_live && !preserve_wait_payload && current_queueable);
-    logic queue_stall_if_wait;
-    assign queue_stall_if_wait =
+    // 按 RAW 阻塞与否拆分两条并行停顿路径，使晚到的 rs1/rs2 RAW 阻塞仅经末级单层 LUT4 输出 queue_stall
+    logic qstall_cap_if_wait_dep;
+    assign qstall_cap_if_wait_dep = capture_window_if_wait && current_dep_wait_queue;
+    logic qstall_if_raw;
+    assign qstall_if_raw =
         current_inst_valid &&
-        !(capture_window_if_wait && (current_raw_blocked || current_dep_wait_queue));
-    logic queue_stall_no_wait;
-    assign queue_stall_no_wait =
+        !((!wait_valid_live || issue_wait_pre) && capture_window_if_wait);
+    logic qstall_if_noraw;
+    assign qstall_if_noraw =
         current_inst_valid &&
-        (current_raw_blocked ? !capture_window_no_wait : !current_can_issue_if_raw_ready);
+        (issue_wait_pre
+            ? !qstall_cap_if_wait_dep
+            : !(current_can_issue_no_bjp_pass || (!wait_ready && current_can_issue_bjp_pass_pre)));
     logic queue_stall;
-    assign queue_stall = issue_wait_pre ? queue_stall_if_wait : queue_stall_no_wait;
+    assign queue_stall =
+        (current_rs1_dep_blocked || current_rs2_dep_blocked) ? qstall_if_raw : qstall_if_noraw;
     logic dispatch_wait_update_blocked;
     assign dispatch_wait_update_blocked = stall_flag_i[`CU_STALL_DISPATCH] ||
                                         (queue_stall && !issue_wait_pre);
@@ -2407,6 +2422,97 @@ module dispatch #(
             assign issue_bjp_addr_precomputed = {`INST_ADDR_WIDTH{1'b0}};
         end
     endgenerate
+    // CSR 读预译码函数：按高 8 位地址组与低 4 位偏移两级并行译码
+    function automatic logic [`CSR_READ_SEL_WIDTH-1:0] encode_csr_read_sel(
+        input logic [`CSR_ADDR_WIDTH-1:0] csr_addr
+    );
+        logic [7:0]                     hi;
+        logic [3:0]                     lo;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_30;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_34;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_f1;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_b0;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_b8;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_c0;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_c8;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_32;
+        begin
+            hi = csr_addr[11:4];
+            lo = csr_addr[3:0];
+
+            case (lo)
+                4'h0:    sel_30 = `CSR_READ_MSTATUS;
+                4'h1:    sel_30 = `CSR_READ_MISA;
+                4'h2:    sel_30 = `CSR_READ_MEDELEG;
+                4'h3:    sel_30 = `CSR_READ_MIDELEG;
+                4'h4:    sel_30 = `CSR_READ_MIE;
+                4'h5:    sel_30 = `CSR_READ_MTVEC;
+                4'h6:    sel_30 = `CSR_READ_MCOUNTEREN;
+                default: sel_30 = `CSR_READ_NONE;
+            endcase
+
+            case (lo)
+                4'h0:    sel_34 = `CSR_READ_MSCRATCH;
+                4'h1:    sel_34 = `CSR_READ_MEPC;
+                4'h2:    sel_34 = `CSR_READ_MCAUSE;
+                4'h3:    sel_34 = `CSR_READ_MTVAL;
+                4'h4:    sel_34 = `CSR_READ_MIP;
+                default: sel_34 = `CSR_READ_NONE;
+            endcase
+
+            case (lo)
+                4'h1:    sel_f1 = `CSR_READ_MVENDORID;
+                4'h2:    sel_f1 = `CSR_READ_MARCHID;
+                4'h3:    sel_f1 = `CSR_READ_MIMPID;
+                4'h4:    sel_f1 = `CSR_READ_MHARTID;
+                default: sel_f1 = `CSR_READ_NONE;
+            endcase
+
+            sel_b0 = (lo == 4'h0) ? `CSR_READ_MCYCLE :
+                     (lo == 4'h2) ? `CSR_READ_MINSTRET : `CSR_READ_NONE;
+            sel_b8 = (lo == 4'h0) ? `CSR_READ_MCYCLEH :
+                     (lo == 4'h2) ? `CSR_READ_MINSTRETH : `CSR_READ_NONE;
+            sel_c0 = (lo == 4'h0) ? `CSR_READ_CYCLE :
+                     (lo == 4'h1) ? `CSR_READ_TIME : `CSR_READ_NONE;
+            sel_c8 = (lo == 4'h0) ? `CSR_READ_CYCLEH :
+                     (lo == 4'h1) ? `CSR_READ_TIMEH : `CSR_READ_NONE;
+            sel_32 = (lo == 4'h0) ? `CSR_READ_MCOUNTINHIBIT : `CSR_READ_NONE;
+
+            encode_csr_read_sel =
+                ({`CSR_READ_SEL_WIDTH{hi == 8'h30}} & sel_30) |
+                ({`CSR_READ_SEL_WIDTH{hi == 8'h32}} & sel_32) |
+                ({`CSR_READ_SEL_WIDTH{hi == 8'h34}} & sel_34) |
+                ({`CSR_READ_SEL_WIDTH{hi == 8'hB0}} & sel_b0) |
+                ({`CSR_READ_SEL_WIDTH{hi == 8'hB8}} & sel_b8) |
+                ({`CSR_READ_SEL_WIDTH{hi == 8'hC0}} & sel_c0) |
+                ({`CSR_READ_SEL_WIDTH{hi == 8'hC8}} & sel_c8) |
+                ({`CSR_READ_SEL_WIDTH{hi == 8'hF1}} & sel_f1);
+        end
+    endfunction
+
+    // 将 CSR 读预译码前移至 issue_from_wait 之前，等待槽仅额外寄存 5-bit 预译码结果，
+    // 消除 issue_from_wait -> issue_inst -> 6 级预译码 -> csr_read_sel_q 的串行关键路径
+    logic [`CSR_READ_SEL_WIDTH-1:0] issue_csr_read_sel;
+    generate
+        if (`ENABLE_CSR_READ_PREDECODE) begin : gen_csr_read_predecode
+            logic [`CSR_READ_SEL_WIDTH-1:0] current_csr_read_sel;
+            logic [`CSR_READ_SEL_WIDTH-1:0] wait_csr_read_sel_q;
+
+            assign current_csr_read_sel = encode_csr_read_sel(inst_i[31:20]);
+
+            always_ff @(posedge clk) begin
+                if (wait_payload_local_update) begin
+                    wait_csr_read_sel_q <= current_csr_read_sel;
+                end
+            end
+
+            assign issue_csr_read_sel =
+                issue_from_wait ? wait_csr_read_sel_q : current_csr_read_sel;
+        end else begin : gen_no_csr_read_predecode
+            assign issue_csr_read_sel = `CSR_READ_NONE;
+        end
+    endgenerate
+
     logic [`INST_DATA_WIDTH-1:0] issue_inst;
     assign issue_inst =
         issue_from_wait ? wait_inst :
@@ -2940,7 +3046,9 @@ module dispatch #(
             dispatch_int_event_q <= int_assert_i;
             dispatch_flush_preserve_q <= preserve_wait_payload;
             wait_retire_event_q <=
-                issue_hdu_accept && issue_from_wait && !capture_current_pre;
+                issue_from_wait && !stall_flag_i[`CU_STALL_DISPATCH] &&
+                !p5_retire_issue_hold &&
+                !(capture_window_if_wait && (current_raw_blocked || current_dep_wait_queue));
             hdu_alloc_event_q <= hdu_inst_we_en;
             if (hdu_inst_we_en) begin
                 hdu_alloc_commit_id_q <= hdu_long_inst_id;
@@ -3326,8 +3434,9 @@ module dispatch #(
         .div_op_word_i(logic_div_op_word),
 
         // CSR信号输入
-        .req_csr_i  (logic_req_csr),
-        .csr_csrrw_i(logic_csr_csrrw),
+        .req_csr_i     (logic_req_csr),
+        .csr_read_sel_i(issue_csr_read_sel),
+        .csr_csrrw_i   (logic_csr_csrrw),
         .csr_csrrs_i(logic_csr_csrrs),
         .csr_csrrc_i(logic_csr_csrrc),
 

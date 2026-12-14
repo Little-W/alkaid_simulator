@@ -26,7 +26,9 @@
 
 // ID/EX 级间打拍寄存器模块（供 5 级流水线使用）
 // 功能：锁存译码后的控制字、立即数、寄存器编号及分支预测元数据，支持停顿保持与单拍延迟冲刷屏蔽。
-//       本模块仅使用标准可综合 RTL 寄存器（不含厂商原语与仿真延时），并按参数隔离 RV64/C/增强 BPU 字段。
+//       本模块仅使用标准可综合 RTL 寄存器（不含厂商原语、综合属性与仿真延时），并按参数隔离 RV64/C/增强 BPU 字段。
+//       5 级流水下，仅 DECINFO_GRP_BUS（3 位）保持直出触发器以不增加 dispatch 发射级延迟，其余载荷采用共享
+//       双 Bank 乒乓结构彻底断开 stall_flag_i 到高扇出载荷 CE/R 引脚的组合路径。
 module idu_id_pipe #(
     parameter int PIPELINE_STAGES     = 5,    // 流水线级数
     parameter bit ENABLE_RV64         = 1'b0, // 使能 RV64
@@ -87,14 +89,12 @@ module idu_id_pipe #(
     logic stall_en;
     logic payload_update_en;
     logic flush_pending;
-    logic valid_update_en;
     logic inst_valid;
     logic visible_inst_valid;
 
     assign flush_en           = stall_flag_i[`CU_FLUSH];
     assign stall_en           = stall_flag_i[`CU_STALL_ID];
     assign payload_update_en  = ~stall_en;
-    assign valid_update_en    = payload_update_en | flush_pending;
     assign visible_inst_valid = inst_valid && !flush_pending;
 
     gnrl_dff #(1) flush_pending_ff (
@@ -104,244 +104,364 @@ module idu_id_pipe #(
         .qout (flush_pending)
     );
 
-    // 指令地址打拍寄存器
-    logic [`INST_ADDR_WIDTH-1:0] inst_addr_q;
-    gnrl_dffl_dmux #(`INST_ADDR_WIDTH) inst_addr_ff (
-        .clk  (clk),
-        .lden (payload_update_en),
-        .dnxt (inst_addr_i),
-        .qout (inst_addr_q)
-    );
-    assign inst_addr_o = inst_addr_q;
-
-    // 压缩指令长度标志（未启用 C 扩展时恒零）
-    generate
-        if (ENABLE_C) begin : gen_c_inst_len_2
-            logic inst_len_2_q;
-            gnrl_dffl #(1) inst_len_2_ff (
-                .clk  (clk),
-                .lden (payload_update_en),
-                .dnxt (inst_len_2_i),
-                .qout (inst_len_2_q)
-            );
-            assign inst_len_2_o = inst_len_2_q;
-        end else begin : gen_no_c_inst_len_2
-            assign inst_len_2_o = 1'b0;
+    // 指令有效位：显式 D 端反馈表达（单级 LUT 直驱 FDCE/D），消除 FDCE/CE 建立惩罚与额外反相
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            inst_valid <= 1'b0;
+        end else begin
+            inst_valid <= stall_en ? (inst_valid & ~flush_pending) : inst_valid_i;
         end
-    endgenerate
+    end
+    assign inst_valid_o = visible_inst_valid;
 
-    // 通用寄存器写使能与读写地址打拍
-    logic                       reg_we_q;
-    logic [`REG_ADDR_WIDTH-1:0] reg_waddr_q;
-    logic [`REG_ADDR_WIDTH-1:0] reg1_raddr_q;
-    logic [`REG_ADDR_WIDTH-1:0] reg2_raddr_q;
-
-    gnrl_dffl_dmux #(1) reg_we_ff (
-        .clk  (clk),
-        .lden (payload_update_en),
-        .dnxt (reg_we_i),
-        .qout (reg_we_q)
-    );
-    assign reg_we_o = visible_inst_valid && reg_we_q;
-
-    gnrl_dffl_dmux #(`REG_ADDR_WIDTH) reg_waddr_ff (
-        .clk  (clk),
-        .lden (payload_update_en),
-        .dnxt (reg_waddr_i),
-        .qout (reg_waddr_q)
-    );
-    assign reg_waddr_o = reg_waddr_q;
-
-    gnrl_dffl_dmux #(`REG_ADDR_WIDTH) reg1_raddr_ff (
-        .clk  (clk),
-        .lden (payload_update_en),
-        .dnxt (reg1_raddr_i),
-        .qout (reg1_raddr_q)
-    );
-    assign reg1_raddr_o = reg1_raddr_q;
-
-    gnrl_dffl_dmux #(`REG_ADDR_WIDTH) reg2_raddr_ff (
-        .clk  (clk),
-        .lden (payload_update_en),
-        .dnxt (reg2_raddr_i),
-        .qout (reg2_raddr_q)
-    );
-    assign reg2_raddr_o = reg2_raddr_q;
-
-    // CSR 写使能打拍
-    logic csr_we_q;
-    gnrl_dffl #(1) csr_we_ff (
-        .clk  (clk),
-        .lden (payload_update_en),
-        .dnxt (csr_we_i),
-        .qout (csr_we_q)
-    );
-    assign csr_we_o = visible_inst_valid && csr_we_q;
-
-    // 译码信息总线打拍：使用标准无复位触发器，RV32 模式下将 RV64 专属位恒置为零
-    logic [`DECINFO_WIDTH-1:0] dec_info_bus_q;
-    generate
-        for (genvar dec_info_bit = 0;
-             dec_info_bit < `DECINFO_WIDTH;
-             dec_info_bit = dec_info_bit + 1) begin : gen_dec_info_ff
-            if (!ENABLE_RV64 &&
-                ((dec_info_bit == `DECINFO_ALU_WORD) ||
-                 (dec_info_bit == `DECINFO_ALU_ZEXT32))) begin : gen_rv32_const
-                assign dec_info_bus_q[dec_info_bit] = 1'b0;
-            end else begin : gen_payload_ff
-                logic bit_q;
-                always_ff @(posedge clk) begin
-                    if (payload_update_en) begin
-                        bit_q <= dec_info_bus_i[dec_info_bit];
-                    end
-                end
-                assign dec_info_bus_q[dec_info_bit] = bit_q;
-            end
-        end
-    endgenerate
-    assign dec_info_bus_o = dec_info_bus_q;
-
-    // 立即数打拍：5 级流水采用双 Bank 乒乓结构降低停顿信号扇出，其余配置采用单级打拍
-    logic [`REG_DATA_WIDTH-1:0] dec_imm_q;
-    generate
-        if (PIPELINE_STAGES == 5) begin : gen_p5_dec_imm_pingpong
-            logic                       dec_imm_bank_sel_q;
-            logic [`REG_DATA_WIDTH-1:0] dec_imm_bank0_q;
-            logic [`REG_DATA_WIDTH-1:0] dec_imm_bank1_q;
-
-            always_ff @(posedge clk or negedge rst_n) begin
-                if (!rst_n) begin
-                    dec_imm_bank_sel_q <= 1'b0;
-                end else if (payload_update_en) begin
-                    dec_imm_bank_sel_q <= ~dec_imm_bank_sel_q;
-                end
-            end
-
-            always_ff @(posedge clk or negedge rst_n) begin
-                if (!rst_n) begin
-                    dec_imm_bank0_q <= {`REG_DATA_WIDTH{1'b0}};
-                    dec_imm_bank1_q <= {`REG_DATA_WIDTH{1'b0}};
-                end else if (dec_imm_bank_sel_q) begin
-                    dec_imm_bank0_q <= dec_imm_i;
-                end else begin
-                    dec_imm_bank1_q <= dec_imm_i;
-                end
-            end
-
-            assign dec_imm_q = dec_imm_bank_sel_q ? dec_imm_bank1_q : dec_imm_bank0_q;
-        end else begin : gen_standard_dec_imm
-            gnrl_dffl_dmux #(`REG_DATA_WIDTH) dec_imm_ff (
-                .clk  (clk),
-                .lden (payload_update_en),
-                .dnxt (dec_imm_i),
-                .qout (dec_imm_q)
-            );
-        end
-    endgenerate
-    assign dec_imm_o = dec_imm_q;
-
-    // 分支预测元数据打拍
-    logic                        is_pred_branch_q;
-    logic                        is_pred_jalr_q;
-    logic [`INST_ADDR_WIDTH-1:0] pred_target_q;
-
-    gnrl_dffl_dmux #(1) is_pred_branch_ff (
-        .clk  (clk),
-        .lden (payload_update_en),
-        .dnxt (is_pred_branch_i),
-        .qout (is_pred_branch_q)
-    );
-    assign is_pred_branch_o = visible_inst_valid && is_pred_branch_q;
-
-    gnrl_dffl #(1) is_pred_jalr_ff (
-        .clk  (clk),
-        .lden (payload_update_en),
-        .dnxt (is_pred_jalr_i),
-        .qout (is_pred_jalr_q)
-    );
-    assign is_pred_jalr_o = visible_inst_valid && is_pred_jalr_q;
-
-    gnrl_dffl_dmux #(`INST_ADDR_WIDTH) pred_target_ff (
-        .clk  (clk),
-        .lden (payload_update_en),
-        .dnxt (pred_target_i),
-        .qout (pred_target_q)
-    );
-    assign pred_target_o = pred_target_q;
-
-    // 增强分支预测器专用元数据打拍
-    generate
-        if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta
-            logic pred_taken_q;
-
-            gnrl_dffl_dmux #(1) pred_taken_ff (
-                .clk  (clk),
-                .lden (payload_update_en),
-                .dnxt (pred_taken_i),
-                .qout (pred_taken_q)
-            );
-            assign pred_taken_o = visible_inst_valid && pred_taken_q;
-        end else begin : gen_no_enhanced_meta
-            assign pred_taken_o = 1'b0;
-        end
-    endgenerate
-
-    // 指令有效位、非法标志、原始指令码、源寄存器读使能与执行单元类别打拍
-    logic                          inst_valid_dnxt;
+    // 内部打拍载荷汇总信号
+    logic [`INST_ADDR_WIDTH-1:0]   inst_addr_q;
+    logic                          inst_len_2_q;
+    logic                          reg_we_q;
+    logic [`REG_ADDR_WIDTH-1:0]    reg_waddr_q;
+    logic [`REG_ADDR_WIDTH-1:0]    reg1_raddr_q;
+    logic [`REG_ADDR_WIDTH-1:0]    reg2_raddr_q;
+    logic                          csr_we_q;
+    logic [`DECINFO_WIDTH-1:0]     dec_info_bus_q;
+    logic [`REG_DATA_WIDTH-1:0]    dec_imm_q;
+    logic                          pred_taken_q;
+    logic                          is_pred_branch_q;
+    logic                          is_pred_jalr_q;
+    logic [`INST_ADDR_WIDTH-1:0]   pred_target_q;
     logic                          illegal_inst_q;
     logic [`INST_DATA_WIDTH-1:0]   inst_q;
     logic                          rs1_re_q;
     logic                          rs2_re_q;
     logic [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_q;
 
-    assign inst_valid_dnxt = payload_update_en ? inst_valid_i : 1'b0;
-    gnrl_dfflr_dmux #(1) inst_valid_ff (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .lden (valid_update_en),
-        .dnxt (inst_valid_dnxt),
-        .qout (inst_valid)
-    );
-    assign inst_valid_o = visible_inst_valid;
+    generate
+        if (PIPELINE_STAGES == 5) begin : gen_p5_pingpong_pipe
+            // 5 级流水共享双 Bank 乒乓选择位：仅 1 位翻转触发器，显式 D 端更新避免映射至 CE
+            logic payload_bank_sel_q;
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    payload_bank_sel_q <= 1'b0;
+                end else begin
+                    payload_bank_sel_q <= stall_en ? payload_bank_sel_q : ~payload_bank_sel_q;
+                end
+            end
 
-    gnrl_dffl_dmux #(1) illegal_inst_ff (
-        .clk  (clk),
-        .lden (payload_update_en),
-        .dnxt (illegal_inst_i),
-        .qout (illegal_inst_q)
-    );
-    assign illegal_inst_o = visible_inst_valid && illegal_inst_q;
+            // DECINFO_GRP_BUS（低 3 位）直出触发器：不经输出 MUX，保持到 dispatch 的最小发射延迟；
+            // 仅 3 位使用 stall_en 显式 D 端选择，避免提取为高扇出 FDRE/CE 或 FDRE/R
+            for (genvar grp_bit = 0; grp_bit < `DECINFO_GRP_WIDTH; grp_bit = grp_bit + 1) begin : gen_dec_grp_ff
+                logic grp_bit_q;
+                always_ff @(posedge clk) begin
+                    grp_bit_q <= stall_en ? grp_bit_q : dec_info_bus_i[grp_bit];
+                end
+                assign dec_info_bus_q[grp_bit] = grp_bit_q;
+            end
 
-    gnrl_dffl_dmux #(`INST_DATA_WIDTH) inst_ff (
-        .clk  (clk),
-        .lden (payload_update_en),
-        .dnxt (inst_i),
-        .qout (inst_q)
-    );
-    assign inst_o = inst_q;
+            // 译码信息高位（含所有可能触发同步复位提取的细粒度操作位）：双 Bank 乒乓存储，
+            // 写控制仅依赖寄存后的 payload_bank_sel_q，完全脱离 stall_flag_i 关键路径
+            for (genvar dec_info_bit = `DECINFO_GRP_WIDTH;
+                 dec_info_bit < `DECINFO_WIDTH;
+                 dec_info_bit = dec_info_bit + 1) begin : gen_dec_info_ff
+                if (!ENABLE_RV64 &&
+                    ((dec_info_bit == `DECINFO_ALU_WORD) ||
+                     (dec_info_bit == `DECINFO_ALU_ZEXT32))) begin : gen_rv32_const
+                    assign dec_info_bus_q[dec_info_bit] = 1'b0;
+                end else begin : gen_payload_ff
+                    logic bit_bank0_q;
+                    logic bit_bank1_q;
+                    always_ff @(posedge clk) begin
+                        if (payload_bank_sel_q) begin
+                            bit_bank0_q <= dec_info_bus_i[dec_info_bit];
+                        end else begin
+                            bit_bank1_q <= dec_info_bus_i[dec_info_bit];
+                        end
+                    end
+                    assign dec_info_bus_q[dec_info_bit] =
+                        payload_bank_sel_q ? bit_bank1_q : bit_bank0_q;
+                end
+            end
 
-    gnrl_dffl_dmux #(1) rs1_re_ff (
-        .clk  (clk),
-        .lden (payload_update_en),
-        .dnxt (rs1_re),
-        .qout (rs1_re_q)
-    );
-    assign rs1_re_o = visible_inst_valid && rs1_re_q;
+            // 双 Bank 乒乓载荷寄存器（写使能仅依赖 payload_bank_sel_q，零 stall_flag_i 路径）
+            logic [`INST_ADDR_WIDTH-1:0]   inst_addr_bank0_q;
+            logic [`INST_ADDR_WIDTH-1:0]   inst_addr_bank1_q;
+            logic                          reg_we_bank0_q;
+            logic                          reg_we_bank1_q;
+            logic [`REG_ADDR_WIDTH-1:0]    reg_waddr_bank0_q;
+            logic [`REG_ADDR_WIDTH-1:0]    reg_waddr_bank1_q;
+            logic [`REG_ADDR_WIDTH-1:0]    reg1_raddr_bank0_q;
+            logic [`REG_ADDR_WIDTH-1:0]    reg1_raddr_bank1_q;
+            logic [`REG_ADDR_WIDTH-1:0]    reg2_raddr_bank0_q;
+            logic [`REG_ADDR_WIDTH-1:0]    reg2_raddr_bank1_q;
+            logic                          csr_we_bank0_q;
+            logic                          csr_we_bank1_q;
+            logic [`REG_DATA_WIDTH-1:0]    dec_imm_bank0_q;
+            logic [`REG_DATA_WIDTH-1:0]    dec_imm_bank1_q;
+            logic                          is_pred_branch_bank0_q;
+            logic                          is_pred_branch_bank1_q;
+            logic                          is_pred_jalr_bank0_q;
+            logic                          is_pred_jalr_bank1_q;
+            logic [`INST_ADDR_WIDTH-1:0]   pred_target_bank0_q;
+            logic [`INST_ADDR_WIDTH-1:0]   pred_target_bank1_q;
+            logic                          illegal_inst_bank0_q;
+            logic                          illegal_inst_bank1_q;
+            logic [`INST_DATA_WIDTH-1:0]   inst_bank0_q;
+            logic [`INST_DATA_WIDTH-1:0]   inst_bank1_q;
+            logic                          rs1_re_bank0_q;
+            logic                          rs1_re_bank1_q;
+            logic                          rs2_re_bank0_q;
+            logic                          rs2_re_bank1_q;
+            logic [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_bank0_q;
+            logic [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_bank1_q;
 
-    gnrl_dffl_dmux #(1) rs2_re_ff (
-        .clk  (clk),
-        .lden (payload_update_en),
-        .dnxt (rs2_re),
-        .qout (rs2_re_q)
-    );
-    assign rs2_re_o = visible_inst_valid && rs2_re_q;
+            always_ff @(posedge clk) begin
+                if (payload_bank_sel_q) begin
+                    inst_addr_bank0_q      <= inst_addr_i;
+                    reg_we_bank0_q         <= reg_we_i;
+                    reg_waddr_bank0_q      <= reg_waddr_i;
+                    reg1_raddr_bank0_q     <= reg1_raddr_i;
+                    reg2_raddr_bank0_q     <= reg2_raddr_i;
+                    csr_we_bank0_q         <= csr_we_i;
+                    dec_imm_bank0_q        <= dec_imm_i;
+                    is_pred_branch_bank0_q <= is_pred_branch_i;
+                    is_pred_jalr_bank0_q   <= is_pred_jalr_i;
+                    pred_target_bank0_q    <= pred_target_i;
+                    illegal_inst_bank0_q   <= illegal_inst_i;
+                    inst_bank0_q           <= inst_i;
+                    rs1_re_bank0_q         <= rs1_re;
+                    rs2_re_bank0_q         <= rs2_re;
+                    ex_info_bus_bank0_q    <= ex_info_bus_i;
+                end else begin
+                    inst_addr_bank1_q      <= inst_addr_i;
+                    reg_we_bank1_q         <= reg_we_i;
+                    reg_waddr_bank1_q      <= reg_waddr_i;
+                    reg1_raddr_bank1_q     <= reg1_raddr_i;
+                    reg2_raddr_bank1_q     <= reg2_raddr_i;
+                    csr_we_bank1_q         <= csr_we_i;
+                    dec_imm_bank1_q        <= dec_imm_i;
+                    is_pred_branch_bank1_q <= is_pred_branch_i;
+                    is_pred_jalr_bank1_q   <= is_pred_jalr_i;
+                    pred_target_bank1_q    <= pred_target_i;
+                    illegal_inst_bank1_q   <= illegal_inst_i;
+                    inst_bank1_q           <= inst_i;
+                    rs1_re_bank1_q         <= rs1_re;
+                    rs2_re_bank1_q         <= rs2_re;
+                    ex_info_bus_bank1_q    <= ex_info_bus_i;
+                end
+            end
 
-    gnrl_dffl_dmux #(`EX_INFO_BUS_WIDTH) ex_info_bus_ff (
-        .clk  (clk),
-        .lden (payload_update_en),
-        .dnxt (ex_info_bus_i),
-        .qout (ex_info_bus_q)
-    );
-    assign ex_info_bus_o = ex_info_bus_q;
+            assign inst_addr_q      = payload_bank_sel_q ? inst_addr_bank1_q      : inst_addr_bank0_q;
+            assign reg_we_q         = payload_bank_sel_q ? reg_we_bank1_q         : reg_we_bank0_q;
+            assign reg_waddr_q      = payload_bank_sel_q ? reg_waddr_bank1_q      : reg_waddr_bank0_q;
+            assign reg1_raddr_q     = payload_bank_sel_q ? reg1_raddr_bank1_q     : reg1_raddr_bank0_q;
+            assign reg2_raddr_q     = payload_bank_sel_q ? reg2_raddr_bank1_q     : reg2_raddr_bank0_q;
+            assign csr_we_q         = payload_bank_sel_q ? csr_we_bank1_q         : csr_we_bank0_q;
+            assign dec_imm_q        = payload_bank_sel_q ? dec_imm_bank1_q        : dec_imm_bank0_q;
+            assign is_pred_branch_q = payload_bank_sel_q ? is_pred_branch_bank1_q : is_pred_branch_bank0_q;
+            assign is_pred_jalr_q   = payload_bank_sel_q ? is_pred_jalr_bank1_q   : is_pred_jalr_bank0_q;
+            assign pred_target_q    = payload_bank_sel_q ? pred_target_bank1_q    : pred_target_bank0_q;
+            assign illegal_inst_q   = payload_bank_sel_q ? illegal_inst_bank1_q   : illegal_inst_bank0_q;
+            assign inst_q           = payload_bank_sel_q ? inst_bank1_q           : inst_bank0_q;
+            assign rs1_re_q         = payload_bank_sel_q ? rs1_re_bank1_q         : rs1_re_bank0_q;
+            assign rs2_re_q         = payload_bank_sel_q ? rs2_re_bank1_q         : rs2_re_bank0_q;
+            assign ex_info_bus_q    = payload_bank_sel_q ? ex_info_bus_bank1_q    : ex_info_bus_bank0_q;
+
+            // RVC 压缩指令长度标志（未启用 C 扩展时恒零）
+            if (ENABLE_C) begin : gen_c_inst_len_2
+                logic inst_len_2_bank0_q;
+                logic inst_len_2_bank1_q;
+                always_ff @(posedge clk) begin
+                    if (payload_bank_sel_q) begin
+                        inst_len_2_bank0_q <= inst_len_2_i;
+                    end else begin
+                        inst_len_2_bank1_q <= inst_len_2_i;
+                    end
+                end
+                assign inst_len_2_q = payload_bank_sel_q ? inst_len_2_bank1_q : inst_len_2_bank0_q;
+            end else begin : gen_no_c_inst_len_2
+                assign inst_len_2_q = 1'b0;
+            end
+
+            // 增强分支预测器专用元数据打拍
+            if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta
+                logic pred_taken_bank0_q;
+                logic pred_taken_bank1_q;
+                always_ff @(posedge clk) begin
+                    if (payload_bank_sel_q) begin
+                        pred_taken_bank0_q <= pred_taken_i;
+                    end else begin
+                        pred_taken_bank1_q <= pred_taken_i;
+                    end
+                end
+                assign pred_taken_q = payload_bank_sel_q ? pred_taken_bank1_q : pred_taken_bank0_q;
+            end else begin : gen_no_enhanced_meta
+                assign pred_taken_q = 1'b0;
+            end
+        end else begin : gen_standard_pipe
+            // 非 5 级配置：保留单 Bank 载荷寄存器
+            gnrl_dffl_dmux #(`INST_ADDR_WIDTH) inst_addr_ff (
+                .clk  (clk),
+                .lden (payload_update_en),
+                .dnxt (inst_addr_i),
+                .qout (inst_addr_q)
+            );
+
+            if (ENABLE_C) begin : gen_c_inst_len_2
+                gnrl_dffl #(1) inst_len_2_ff (
+                    .clk  (clk),
+                    .lden (payload_update_en),
+                    .dnxt (inst_len_2_i),
+                    .qout (inst_len_2_q)
+                );
+            end else begin : gen_no_c_inst_len_2
+                assign inst_len_2_q = 1'b0;
+            end
+
+            gnrl_dffl_dmux #(1) reg_we_ff (
+                .clk  (clk),
+                .lden (payload_update_en),
+                .dnxt (reg_we_i),
+                .qout (reg_we_q)
+            );
+
+            gnrl_dffl_dmux #(`REG_ADDR_WIDTH) reg_waddr_ff (
+                .clk  (clk),
+                .lden (payload_update_en),
+                .dnxt (reg_waddr_i),
+                .qout (reg_waddr_q)
+            );
+
+            gnrl_dffl_dmux #(`REG_ADDR_WIDTH) reg1_raddr_ff (
+                .clk  (clk),
+                .lden (payload_update_en),
+                .dnxt (reg1_raddr_i),
+                .qout (reg1_raddr_q)
+            );
+
+            gnrl_dffl_dmux #(`REG_ADDR_WIDTH) reg2_raddr_ff (
+                .clk  (clk),
+                .lden (payload_update_en),
+                .dnxt (reg2_raddr_i),
+                .qout (reg2_raddr_q)
+            );
+
+            gnrl_dffl #(1) csr_we_ff (
+                .clk  (clk),
+                .lden (payload_update_en),
+                .dnxt (csr_we_i),
+                .qout (csr_we_q)
+            );
+
+            for (genvar dec_info_bit = 0;
+                 dec_info_bit < `DECINFO_WIDTH;
+                 dec_info_bit = dec_info_bit + 1) begin : gen_dec_info_ff
+                if (!ENABLE_RV64 &&
+                    ((dec_info_bit == `DECINFO_ALU_WORD) ||
+                     (dec_info_bit == `DECINFO_ALU_ZEXT32))) begin : gen_rv32_const
+                    assign dec_info_bus_q[dec_info_bit] = 1'b0;
+                end else begin : gen_payload_ff
+                    logic bit_q;
+                    always_ff @(posedge clk) begin
+                        if (payload_update_en) begin
+                            bit_q <= dec_info_bus_i[dec_info_bit];
+                        end
+                    end
+                    assign dec_info_bus_q[dec_info_bit] = bit_q;
+                end
+            end
+
+            gnrl_dffl_dmux #(`REG_DATA_WIDTH) dec_imm_ff (
+                .clk  (clk),
+                .lden (payload_update_en),
+                .dnxt (dec_imm_i),
+                .qout (dec_imm_q)
+            );
+
+            gnrl_dffl_dmux #(1) is_pred_branch_ff (
+                .clk  (clk),
+                .lden (payload_update_en),
+                .dnxt (is_pred_branch_i),
+                .qout (is_pred_branch_q)
+            );
+
+            gnrl_dffl #(1) is_pred_jalr_ff (
+                .clk  (clk),
+                .lden (payload_update_en),
+                .dnxt (is_pred_jalr_i),
+                .qout (is_pred_jalr_q)
+            );
+
+            gnrl_dffl_dmux #(`INST_ADDR_WIDTH) pred_target_ff (
+                .clk  (clk),
+                .lden (payload_update_en),
+                .dnxt (pred_target_i),
+                .qout (pred_target_q)
+            );
+
+            if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta
+                gnrl_dffl_dmux #(1) pred_taken_ff (
+                    .clk  (clk),
+                    .lden (payload_update_en),
+                    .dnxt (pred_taken_i),
+                    .qout (pred_taken_q)
+                );
+            end else begin : gen_no_enhanced_meta
+                assign pred_taken_q = 1'b0;
+            end
+
+            gnrl_dffl_dmux #(1) illegal_inst_ff (
+                .clk  (clk),
+                .lden (payload_update_en),
+                .dnxt (illegal_inst_i),
+                .qout (illegal_inst_q)
+            );
+
+            gnrl_dffl_dmux #(`INST_DATA_WIDTH) inst_ff (
+                .clk  (clk),
+                .lden (payload_update_en),
+                .dnxt (inst_i),
+                .qout (inst_q)
+            );
+
+            gnrl_dffl_dmux #(1) rs1_re_ff (
+                .clk  (clk),
+                .lden (payload_update_en),
+                .dnxt (rs1_re),
+                .qout (rs1_re_q)
+            );
+
+            gnrl_dffl_dmux #(1) rs2_re_ff (
+                .clk  (clk),
+                .lden (payload_update_en),
+                .dnxt (rs2_re),
+                .qout (rs2_re_q)
+            );
+
+            gnrl_dffl_dmux #(`EX_INFO_BUS_WIDTH) ex_info_bus_ff (
+                .clk  (clk),
+                .lden (payload_update_en),
+                .dnxt (ex_info_bus_i),
+                .qout (ex_info_bus_q)
+            );
+        end
+    endgenerate
+
+    // 输出端口连接（控制使能类输出受 visible_inst_valid 门控）
+    assign inst_addr_o      = inst_addr_q;
+    assign inst_len_2_o     = inst_len_2_q;
+    assign reg_we_o         = visible_inst_valid && reg_we_q;
+    assign reg_waddr_o      = reg_waddr_q;
+    assign reg1_raddr_o     = reg1_raddr_q;
+    assign reg2_raddr_o     = reg2_raddr_q;
+    assign csr_we_o         = visible_inst_valid && csr_we_q;
+    assign dec_imm_o        = dec_imm_q;
+    assign dec_info_bus_o   = dec_info_bus_q;
+    assign pred_taken_o     = ENABLE_BPU_ENHANCED ? (visible_inst_valid && pred_taken_q) : 1'b0;
+    assign is_pred_branch_o = visible_inst_valid && is_pred_branch_q;
+    assign is_pred_jalr_o   = visible_inst_valid && is_pred_jalr_q;
+    assign pred_target_o    = pred_target_q;
+    assign illegal_inst_o   = visible_inst_valid && illegal_inst_q;
+    assign inst_o           = inst_q;
+    assign rs1_re_o         = visible_inst_valid && rs1_re_q;
+    assign rs2_re_o         = visible_inst_valid && rs2_re_q;
+    assign ex_info_bus_o    = ex_info_bus_q;
 
 endmodule
