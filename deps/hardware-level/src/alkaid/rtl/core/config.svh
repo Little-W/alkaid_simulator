@@ -241,13 +241,13 @@
 `define BOOTROM_ADDR_WIDTH 12  // BootROM地址宽度，12位对应4KB
 `endif
 `ifndef ITCM_ADDR_WIDTH
-`define ITCM_ADDR_WIDTH 15  // ITCM地址宽度，15位对应32KB
+`define ITCM_ADDR_WIDTH 17  // ITCM地址宽度，17位对应128KiB
 `endif
 `ifndef DTCM_ADDR_WIDTH
 `ifdef JYD_PLATFORM
 `define DTCM_ADDR_WIDTH 18  // JYD DRAM 地址范围为0x8010_0000--0x8013_FFFF
 `else
-`define DTCM_ADDR_WIDTH 14  // DTCM地址宽度，14位对应16KB
+`define DTCM_ADDR_WIDTH 16  // DTCM地址宽度，16位对应64KB
 `endif
 `endif
 `ifndef SRAM_ADDR_WIDTH

@@ -3,8 +3,8 @@ ENTRY(_start)
 
 MEMORY
 {
-  itcm (rxai!w) : ORIGIN = 0x08000000, LENGTH = 32K
-  dtcm (wxa!ri) : ORIGIN = 0x09000000, LENGTH = 16K
+  itcm (rxai!w) : ORIGIN = 0x08000000, LENGTH = 128K
+  dtcm (wxa!ri) : ORIGIN = 0x09000000, LENGTH = 64K
   sram (rwx)    : ORIGIN = 0x80000000, LENGTH = 256K
 }
 
