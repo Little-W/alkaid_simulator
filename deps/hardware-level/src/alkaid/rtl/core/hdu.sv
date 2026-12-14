@@ -436,26 +436,41 @@ module hdu #(
     assign mul_src_op1 = (is_alu_inst || is_mul_inst) && rs1_mul_bank_bypass;
     assign mul_src_op2 = (is_alu_inst || is_mul_inst) && rs2_mul_bank_bypass;
 
-    // 独立于 commit_valid_i/commit_id_i 并行计算存活槽的就绪条件，
-    // 末级仅以 rs*_commit_hit_raw 一次 2:1 选择生成 dep_blocked_o
-    logic rs1_ready_if_live;
-    logic rs2_ready_if_live;
-    assign rs1_ready_if_live =
-        (rs1_can_lsu_bypass && (rs1_alu_owner_hit || rs1_lsu_owner_hit || rs1_lsu_live_match)) ||
-        ((is_alu_inst || is_mul_inst) && (rs1_mul_owner_hit || rs1_mul_live_match)) ||
-        (is_mem_inst_i && agu_forward_valid_i[rs1_latest_id]);
-    assign rs2_ready_if_live =
-        (rs2_can_lsu_bypass && (rs2_alu_owner_hit || rs2_lsu_owner_hit || rs2_lsu_live_match)) ||
-        ((is_alu_inst || is_mul_inst) && (rs2_mul_owner_hit || rs2_mul_live_match));
+    // 独立于 commit_valid_i/commit_id_i 与 mul_bypass 并行计算存活槽的就绪条件，
+    // 晚到的 mul_bypass 在 dep_blocked_o 末级注入，缩短乘法旁路到发射仲裁的组合深度
+    logic is_alu_or_mul;
+    assign is_alu_or_mul = is_alu_inst || is_mul_inst;
 
-    assign rs1_dep_blocked_o =
+    logic rs1_mul_bypass_hit;
+    logic rs2_mul_bypass_hit;
+    assign rs1_mul_bypass_hit = is_alu_or_mul && rs1_mul_live_match;
+    assign rs2_mul_bypass_hit = is_alu_or_mul && rs2_mul_live_match;
+
+    logic rs1_ready_if_live_no_mul;
+    logic rs2_ready_if_live_no_mul;
+    assign rs1_ready_if_live_no_mul =
+        (rs1_can_lsu_bypass && (rs1_alu_owner_hit || rs1_lsu_owner_hit || rs1_lsu_live_match)) ||
+        (is_alu_or_mul && rs1_mul_owner_hit) ||
+        (is_mem_inst_i && agu_forward_valid_i[rs1_latest_id]);
+    assign rs2_ready_if_live_no_mul =
+        (rs2_can_lsu_bypass && (rs2_alu_owner_hit || rs2_lsu_owner_hit || rs2_lsu_live_match)) ||
+        (is_alu_or_mul && rs2_mul_owner_hit);
+
+    logic rs1_dep_blocked_no_mul;
+    logic rs2_dep_blocked_no_mul;
+    assign rs1_dep_blocked_no_mul =
         rs1_re && rs1_query_live &&
         (rs1_commit_hit_raw ? (!rs1_can_lsu_bypass && lsu_bypass_commit_same)
-                            : !rs1_ready_if_live);
-    assign rs2_dep_blocked_o =
+                            : !rs1_ready_if_live_no_mul);
+    assign rs2_dep_blocked_no_mul =
         rs2_re && rs2_query_live &&
         (rs2_commit_hit_raw ? (!rs2_can_lsu_bypass && lsu_bypass_commit_same)
-                            : !rs2_ready_if_live);
+                            : !rs2_ready_if_live_no_mul);
+
+    assign rs1_dep_blocked_o =
+        rs1_dep_blocked_no_mul && (rs1_commit_hit_raw || !rs1_mul_bypass_hit);
+    assign rs2_dep_blocked_o =
+        rs2_dep_blocked_no_mul && (rs2_commit_hit_raw || !rs2_mul_bypass_hit);
     assign raw_hazard_o                = inst_valid_i && (rs1_dep_blocked_o || rs2_dep_blocked_o);
     assign agu_forward_op1_o           = rs1_agu_forward;
     assign agu_forward_candidate_op1_o = rs1_agu_forward_candidate;

@@ -61,12 +61,17 @@ module mul #(
     // 输出到执行控制单元
     output logic [ `REG_DATA_WIDTH-1:0] result_o,          // 乘法结果
     output logic                        valid_o,           // 结果有效信号
+    output wire                         valid_nonzero_o,   // 结果有效且目的寄存器非零（已寄存）
     output logic [ `REG_ADDR_WIDTH-1:0] reg_waddr_o,       // 写回目的寄存器地址
     output logic [`COMMIT_ID_WIDTH-1:0] commit_id_o,       // 写回提交编号
     output logic                        ready_o,           // 输入接收就绪
     output logic                        fast_ready_o,      // 快速通道就绪（仅含状态位）
     output logic                        slow_ready_o       // 慢速通道就绪（仅含状态位）
 );
+
+    // 预寄存结果有效且 rd != x0 标志，消除旁路与写回使能发射侧 5 位非零比较 LUT
+    logic valid_nonzero_q;
+    assign valid_nonzero_o = valid_nonzero_q;
 
     generate
         if ((`REG_DATA_WIDTH == 64) && !USE_SEGMENTED_RV64) begin : gen_rv64_iter
@@ -91,6 +96,7 @@ module mul #(
             logic                       mplier_signed_q;           // ST_PREP 锁存的乘数有符号标志
             logic                       result_sign_q;             // 高位有符号乘法结果取负标志
             logic [ `REG_ADDR_WIDTH-1:0] reg_waddr_q;              // 迭代期间锁存的目的寄存器地址
+            logic                        reg_waddr_nonzero_q;      // 迭代期间锁存的目的寄存器非零标志
             logic [`COMMIT_ID_WIDTH-1:0] commit_id_q;              // 迭代期间锁存的提交编号
             logic [               63:0] multiplicand_abs_q;        // 被乘数绝对值
             logic [               63:0] multiplier_abs_q;          // 乘数绝对值
@@ -220,21 +226,25 @@ module mul #(
             // 控制状态机时序逻辑
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    state_q <= ST_IDLE;
-                    valid_o <= 1'b0;
+                    state_q         <= ST_IDLE;
+                    valid_o         <= 1'b0;
+                    valid_nonzero_q <= 1'b0;
                 end else begin
                     if (valid_o && ctrl_ready_i) begin
-                        valid_o <= 1'b0;
+                        valid_o         <= 1'b0;
+                        valid_nonzero_q <= 1'b0;
                     end
 
                     unique case (state_q)
                         ST_IDLE: begin
                             if (input_fire) begin
                                 if (fast_low_op) begin
-                                    valid_o <= 1'b1;
+                                    valid_o         <= 1'b1;
+                                    valid_nonzero_q <= (reg_waddr_i != `ZeroReg);
                                 end else begin
-                                    valid_o <= 1'b0;
-                                    state_q <= need_signed_prep ? ST_PREP : ST_ITER;
+                                    valid_o         <= 1'b0;
+                                    valid_nonzero_q <= 1'b0;
+                                    state_q         <= need_signed_prep ? ST_PREP : ST_ITER;
                                 end
                             end
                         end
@@ -250,13 +260,15 @@ module mul #(
                         end
 
                         ST_RESULT: begin
-                            valid_o <= 1'b1;
-                            state_q <= ST_IDLE;
+                            valid_o         <= 1'b1;
+                            valid_nonzero_q <= reg_waddr_nonzero_q;
+                            state_q         <= ST_IDLE;
                         end
 
                         default: begin
-                            state_q <= ST_IDLE;
-                            valid_o <= 1'b0;
+                            state_q         <= ST_IDLE;
+                            valid_o         <= 1'b0;
+                            valid_nonzero_q <= 1'b0;
                         end
                     endcase
                 end
@@ -274,6 +286,7 @@ module mul #(
                                 commit_id_o   <= commit_id_i;
                             end else begin
                                 reg_waddr_q               <= reg_waddr_i;
+                                reg_waddr_nonzero_q       <= (reg_waddr_i != `ZeroReg);
                                 commit_id_q               <= commit_id_i;
                                 op_low_q                  <= (op_i == 4'b0001);
                                 op_high_q                 <= (op_i == 4'b0010) || (op_i == 4'b0100) || (op_i == 4'b1000);
@@ -377,9 +390,11 @@ module mul #(
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    valid_o <= 1'b0;
+                    valid_o         <= 1'b0;
+                    valid_nonzero_q <= 1'b0;
                 end else if (ctrl_ready_i) begin
-                    valid_o <= input_fire;
+                    valid_o         <= input_fire;
+                    valid_nonzero_q <= input_fire && !COMPACT_STAGE3_WADDR && (reg_waddr_i != `ZeroReg);
                     if (input_fire) begin
                         unique case (op_i)
                             4'b0001,
@@ -422,6 +437,7 @@ module mul #(
             logic signed [         16:0] fast_multiplicand_q;
             logic signed [         16:0] fast_multiplier_q;
             logic [ `REG_ADDR_WIDTH-1:0] input_reg_waddr_q;
+            logic                        input_reg_waddr_nonzero_q;
             logic [`COMMIT_ID_WIDTH-1:0] input_commit_id_q;
 
             // 快速低位分类与 17 位有符号操作数构造
@@ -478,18 +494,21 @@ module mul #(
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    state_q      <= ST_IDLE;
-                    valid_o      <= 1'b0;
-                    fast_valid_q <= 1'b0;
+                    state_q         <= ST_IDLE;
+                    valid_o         <= 1'b0;
+                    valid_nonzero_q <= 1'b0;
+                    fast_valid_q    <= 1'b0;
                 end else begin
                     if (fast_stage_ready) begin
                         fast_valid_q <= fast_input_fire;
                     end
 
                     if (ctrl_ready_i) begin
-                        valid_o <= 1'b0;
+                        valid_o         <= 1'b0;
+                        valid_nonzero_q <= 1'b0;
                         if ((state_q == ST_IDLE) && fast_valid_q) begin
-                            valid_o <= 1'b1;
+                            valid_o         <= 1'b1;
+                            valid_nonzero_q <= input_reg_waddr_nonzero_q;
                         end
                     end
 
@@ -544,23 +563,26 @@ module mul #(
                             if (high_result_q) begin
                                 result_o <= column_sum_next[31:0];
                             end
-                            reg_waddr_o <= input_reg_waddr_q;
-                            commit_id_o <= input_commit_id_q;
-                            valid_o     <= 1'b1;
-                            state_q     <= ST_HOLD;
+                            reg_waddr_o     <= input_reg_waddr_q;
+                            commit_id_o     <= input_commit_id_q;
+                            valid_o         <= 1'b1;
+                            valid_nonzero_q <= input_reg_waddr_nonzero_q;
+                            state_q         <= ST_HOLD;
                         end
 
                         ST_HOLD: begin
                             if (ctrl_ready_i) begin
-                                valid_o <= 1'b0;
-                                state_q <= ST_IDLE;
+                                valid_o         <= 1'b0;
+                                valid_nonzero_q <= 1'b0;
+                                state_q         <= ST_IDLE;
                             end
                         end
 
                         default: begin
-                            state_q      <= ST_IDLE;
-                            valid_o      <= 1'b0;
-                            fast_valid_q <= 1'b0;
+                            state_q         <= ST_IDLE;
+                            valid_o         <= 1'b0;
+                            valid_nonzero_q <= 1'b0;
+                            fast_valid_q    <= 1'b0;
                         end
                     endcase
                 end
@@ -573,8 +595,9 @@ module mul #(
                 end
 
                 if (input_fire) begin
-                    input_reg_waddr_q <= reg_waddr_i;
-                    input_commit_id_q <= commit_id_i;
+                    input_reg_waddr_q         <= reg_waddr_i;
+                    input_reg_waddr_nonzero_q <= (reg_waddr_i != `ZeroReg);
+                    input_commit_id_q         <= commit_id_i;
                 end
             end
 
@@ -597,11 +620,13 @@ module mul #(
             logic [                 1:0] state_q;
             logic [                 3:0] op_q;
             logic [ `REG_ADDR_WIDTH-1:0] reg_waddr_q;
+            logic                        reg_waddr_nonzero_q;
             logic [`COMMIT_ID_WIDTH-1:0] commit_id_q;
             logic                        fast_valid_q;
             logic signed [         16:0] fast_multiplicand_q;
             logic signed [         16:0] fast_multiplier_q;
             logic [ `REG_ADDR_WIDTH-1:0] fast_reg_waddr_q;
+            logic                        fast_reg_waddr_nonzero_q;
             logic [`COMMIT_ID_WIDTH-1:0] fast_commit_id_q;
             logic                        slow_mcand_signed_q;
             logic                        slow_mplier_signed_q;
@@ -797,18 +822,21 @@ module mul #(
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    state_q      <= ST_IDLE;
-                    valid_o      <= 1'b0;
-                    fast_valid_q <= 1'b0;
+                    state_q         <= ST_IDLE;
+                    valid_o         <= 1'b0;
+                    valid_nonzero_q <= 1'b0;
+                    fast_valid_q    <= 1'b0;
                 end else begin
                     if (fast_stage_ready) begin
                         fast_valid_q <= fast_input_fire;
                     end
 
                     if (ctrl_ready_i) begin
-                        valid_o <= 1'b0;
+                        valid_o         <= 1'b0;
+                        valid_nonzero_q <= 1'b0;
                         if ((state_q == ST_IDLE) && fast_valid_q) begin
-                            valid_o <= 1'b1;
+                            valid_o         <= 1'b1;
+                            valid_nonzero_q <= fast_reg_waddr_nonzero_q;
                         end
                     end
 
@@ -821,11 +849,13 @@ module mul #(
                     end else if (state_q == ST_ROW) begin
                         state_q <= ST_RESULT;
                     end else if (state_q == ST_RESULT) begin
-                        valid_o <= 1'b1;
-                        state_q <= ST_IDLE;
+                        valid_o         <= 1'b1;
+                        valid_nonzero_q <= reg_waddr_nonzero_q;
+                        state_q         <= ST_IDLE;
                     end else begin
-                        state_q <= ST_IDLE;
-                        valid_o <= 1'b0;
+                        state_q         <= ST_IDLE;
+                        valid_o         <= 1'b0;
+                        valid_nonzero_q <= 1'b0;
                     end
                 end
             end
@@ -834,10 +864,11 @@ module mul #(
                 // fast_reg_waddr_q / fast_commit_id_q 仅在 fast_valid_q=1 时消费，
                 // 与快速通道操作数共用无操作数依赖的 operand_capture_i 门控
                 if (operand_capture_i && fast_stage_ready) begin
-                    fast_multiplicand_q <= fast_low_multiplicand;
-                    fast_multiplier_q   <= fast_low_multiplier;
-                    fast_reg_waddr_q    <= reg_waddr_i;
-                    fast_commit_id_q    <= commit_id_i;
+                    fast_multiplicand_q      <= fast_low_multiplicand;
+                    fast_multiplier_q        <= fast_low_multiplier;
+                    fast_reg_waddr_q         <= reg_waddr_i;
+                    fast_reg_waddr_nonzero_q <= (reg_waddr_i != `ZeroReg);
+                    fast_commit_id_q         <= commit_id_i;
                 end
 
                 case (state_q)
@@ -854,6 +885,7 @@ module mul #(
                         // operand_capture_i 门控，切断 current_fast_low_op -> valid_in -> DSP CEA2/CEB2 路径
                         if (operand_capture_i && slow_ready_o) begin
                             reg_waddr_q          <= reg_waddr_i;
+                            reg_waddr_nonzero_q  <= (reg_waddr_i != `ZeroReg);
                             commit_id_q          <= commit_id_i;
                             op_q                 <= op_i;
                             slow_mcand_signed_q  <= mcand_signed;

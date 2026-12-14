@@ -84,6 +84,7 @@ module exu_mul #(
     // 底层乘法器握手与输出信号
     logic [ `REG_DATA_WIDTH-1:0] mul_result;
     logic                        mul_valid;
+    logic                        mul_valid_nonzero;
     logic [ `REG_ADDR_WIDTH-1:0] mul_waddr;
     logic [`COMMIT_ID_WIDTH-1:0] mul_commit_id;
     logic                        mul_input_ready;
@@ -148,9 +149,9 @@ module exu_mul #(
     // 普通 MUL 完成旁路通知（绕开可选 Zbc 写回选择器）
     logic [`COMMIT_ID_WIDTH-1:0] normal_mul_commit_id;
     assign normal_mul_commit_id          = mul_commit_id;
-    assign normal_mul_bypass_valid_o     = mul_valid &&
-                                           (COMPACT_STAGE3_WADDR ? stage3_ticket_valid_q :
-                                                                   (mul_waddr != `ZeroReg));
+    assign normal_mul_bypass_valid_o     = COMPACT_STAGE3_WADDR ?
+                                           (mul_valid && stage3_ticket_valid_q) :
+                                           mul_valid_nonzero;
     assign normal_mul_bypass_commit_id_o = normal_mul_commit_id;
 
     // 当前指令操作数旁路选择与操作码打包
@@ -392,6 +393,7 @@ module exu_mul #(
             logic [    `REG_ADDR_WIDTH-1:0] zbc_response_waddr_q;
             logic [   `COMMIT_ID_WIDTH-1:0] zbc_response_commit_id_q;
             logic                           zbc_bypass_rd_live_q;
+            logic                           zbc_bypass_valid_q;
             logic [   `COMMIT_ID_WIDTH-1:0] zbc_bypass_commit_id_q;
 
             logic zbc_request_kind;
@@ -517,7 +519,7 @@ module exu_mul #(
             assign response_waddr        = zbc_response_valid_q ? zbc_response_waddr_q     : mul_waddr;
             assign response_commit_id    = zbc_response_valid_q ? zbc_response_commit_id_q : normal_mul_commit_id;
 
-            assign zbc_bypass_valid_o     = zbc_response_valid_q && zbc_bypass_rd_live_q;
+            assign zbc_bypass_valid_o     = zbc_bypass_valid_q;
             assign zbc_bypass_commit_id_o = zbc_bypass_commit_id_q;
             assign mul_stall_flag_o       = zbc_stall || normal_mul_stall;
             assign reg_wdata_o            = response_wdata;
@@ -526,9 +528,9 @@ module exu_mul #(
             assign stage3_ticket_valid_o  = zbc_response_valid_q ?
                                             (COMPACT_STAGE3_WADDR && zbc_ticket_valid_q) :
                                             (COMPACT_STAGE3_WADDR && mul_valid && stage3_ticket_valid_q);
-            assign reg_we_o               = response_valid &&
-                                            (COMPACT_STAGE3_WADDR ? stage3_ticket_valid_o :
-                                                                    (response_waddr != `ZeroReg));
+            assign reg_we_o               = COMPACT_STAGE3_WADDR ?
+                                            stage3_ticket_valid_o :
+                                            (zbc_response_valid_q ? zbc_bypass_valid_q : mul_valid_nonzero);
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
@@ -546,10 +548,12 @@ module exu_mul #(
                     zbc_response_waddr_q     <= {`REG_ADDR_WIDTH{1'b0}};
                     zbc_response_commit_id_q <= {`COMMIT_ID_WIDTH{1'b0}};
                     zbc_bypass_rd_live_q     <= 1'b0;
+                    zbc_bypass_valid_q       <= 1'b0;
                     zbc_bypass_commit_id_q   <= {`COMMIT_ID_WIDTH{1'b0}};
                 end else if (zbc_start) begin
                     zbc_busy_q               <= 1'b1;
                     zbc_response_valid_q     <= 1'b0;
+                    zbc_bypass_valid_q       <= 1'b0;
                     zbc_count_q              <= {ZBC_COUNT_WIDTH{1'b0}};
                     zbc_acc_q                <= {(2 * `REG_DATA_WIDTH){1'b0}};
                     zbc_multiplicand_q       <= current_reg1_rdata_mux;
@@ -566,6 +570,7 @@ module exu_mul #(
                 end else if (zbc_busy_q && !zbc_response_valid_q) begin
                     if (zbc_last_cycle) begin
                         zbc_response_valid_q     <= 1'b1;
+                        zbc_bypass_valid_q       <= zbc_bypass_rd_live_q;
                         zbc_response_waddr_q     <= zbc_waddr_q;
                         zbc_response_commit_id_q <= zbc_commit_id_q;
                         if (zbc_op_clmulh_q) begin
@@ -584,6 +589,7 @@ module exu_mul #(
                     zbc_busy_q             <= 1'b0;
                     zbc_response_valid_q   <= 1'b0;
                     zbc_bypass_rd_live_q   <= 1'b0;
+                    zbc_bypass_valid_q     <= 1'b0;
                     zbc_bypass_commit_id_q <= {`COMMIT_ID_WIDTH{1'b0}};
                 end
             end
@@ -594,9 +600,9 @@ module exu_mul #(
             assign reg_waddr_o            = mul_waddr;
             assign commit_id_o            = normal_mul_commit_id;
             assign stage3_ticket_valid_o  = COMPACT_STAGE3_WADDR && mul_valid && stage3_ticket_valid_q;
-            assign reg_we_o               = mul_valid &&
-                                            (COMPACT_STAGE3_WADDR ? stage3_ticket_valid_o :
-                                                                    (mul_waddr != `ZeroReg));
+            assign reg_we_o               = COMPACT_STAGE3_WADDR ?
+                                            stage3_ticket_valid_o :
+                                            mul_valid_nonzero;
             assign zbc_bypass_valid_o     = 1'b0;
             assign zbc_bypass_commit_id_o = {`COMMIT_ID_WIDTH{1'b0}};
         end
@@ -620,6 +626,7 @@ module exu_mul #(
         .commit_id_i      (commit_id_mux),
         .result_o         (mul_result),
         .valid_o          (mul_valid),
+        .valid_nonzero_o  (mul_valid_nonzero),
         .reg_waddr_o      (mul_waddr),
         .commit_id_o      (mul_commit_id),
         .ready_o          (mul_input_ready),

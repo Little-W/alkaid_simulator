@@ -660,50 +660,63 @@ module dispatch #(
     assign wait_exu_bypass_allowed =
         (PIPELINE_STAGES != 3) &&
         wait_class_ctrl_q[WAIT_CTRL_EXU_BYPASS];
-    logic wait_rs1_alu_bypass_now;
-    assign wait_rs1_alu_bypass_now = wait_valid_live && !wait_rs1_ready &&
-                                    exu_alu_bypass_valid_i &&
-                                    (wait_rs1_dep_id == exu_alu_bypass_commit_id_i);
-    logic wait_rs2_alu_bypass_now;
-    assign wait_rs2_alu_bypass_now = wait_valid_live && !wait_rs2_ready &&
-                                    exu_alu_bypass_valid_i &&
-                                    (wait_rs2_dep_id == exu_alu_bypass_commit_id_i);
-    logic wait_rs1_alu_issue_bypass_now;
-    assign wait_rs1_alu_issue_bypass_now =
-        wait_exu_bypass_allowed && wait_rs1_alu_bypass_now;
-    logic wait_rs2_alu_issue_bypass_now;
-    assign wait_rs2_alu_issue_bypass_now =
-        wait_exu_bypass_allowed && wait_rs2_alu_bypass_now;
-    logic wait_rs1_lsu_bypass_now;
-    assign wait_rs1_lsu_bypass_now = wait_valid_live && !wait_rs1_ready &&
-                                    exu_lsu_bypass_valid_timing &&
-                                    (wait_rs1_dep_id == exu_lsu_bypass_commit_id_timing);
-    logic wait_rs2_lsu_bypass_now;
-    assign wait_rs2_lsu_bypass_now = wait_valid_live && !wait_rs2_ready &&
-                                    exu_lsu_bypass_valid_timing &&
-                                    (wait_rs2_dep_id == exu_lsu_bypass_commit_id_timing);
-    logic wait_rs1_lsu_issue_bypass_now;
-    assign wait_rs1_lsu_issue_bypass_now =
-        wait_exu_bypass_allowed && wait_rs1_lsu_bypass_now;
-    logic wait_rs2_lsu_issue_bypass_now;
-    assign wait_rs2_lsu_issue_bypass_now =
-        wait_exu_bypass_allowed && wait_rs2_lsu_bypass_now;
-    logic wait_rs1_mul_bypass_now;
-    assign wait_rs1_mul_bypass_now = wait_valid_live && !wait_rs1_ready &&
-                                    exu_mul_bypass_valid_timing &&
-                                    (wait_rs1_dep_id == exu_mul_bypass_commit_id_timing);
-    logic wait_rs2_mul_bypass_now;
-    assign wait_rs2_mul_bypass_now = wait_valid_live && !wait_rs2_ready &&
-                                    exu_mul_bypass_valid_timing &&
-                                    (wait_rs2_dep_id == exu_mul_bypass_commit_id_timing);
+    // 统一在单处计算等待槽外部旁路匹配，供 wait_bypass_src_op* 与 wait_ready/issue_wait_pre 共用，消除重复比较器
+    logic [`COMMIT_ID_WIDTH-1:0] lsu_bypass_prior_commit_id;
+    assign lsu_bypass_prior_commit_id =
+        exu_lsu_dtcm_bypass_valid_q ?
+        exu_lsu_dtcm_bypass_commit_id_q :
+        exu_lsu_normal_bypass_commit_id_q;
+    logic wait_rs1_lsu_prior_match;
+    logic wait_rs2_lsu_prior_match;
+    assign wait_rs1_lsu_prior_match =
+        lsu_bypass_prior_valid && (wait_rs1_dep_id == lsu_bypass_prior_commit_id);
+    assign wait_rs2_lsu_prior_match =
+        lsu_bypass_prior_valid && (wait_rs2_dep_id == lsu_bypass_prior_commit_id);
+    logic wait_rs1_lsu_hot_match;
+    logic wait_rs2_lsu_hot_match;
+    assign wait_rs1_lsu_hot_match =
+        lsu_hot_bypass_selected && (wait_rs1_dep_id == commit_id_o);
+    assign wait_rs2_lsu_hot_match =
+        lsu_hot_bypass_selected && (wait_rs2_dep_id == commit_id_o);
+    logic wait_rs1_lsu_hit;
+    logic wait_rs2_lsu_hit;
+    assign wait_rs1_lsu_hit =
+        wait_exu_bypass_allowed && (wait_rs1_lsu_prior_match || wait_rs1_lsu_hot_match);
+    assign wait_rs2_lsu_hit =
+        wait_exu_bypass_allowed && (wait_rs2_lsu_prior_match || wait_rs2_lsu_hot_match);
+
+    logic wait_rs1_alu_hit;
+    logic wait_rs2_alu_hit;
+    assign wait_rs1_alu_hit =
+        wait_exu_bypass_allowed && exu_alu_bypass_valid_i &&
+        (wait_rs1_dep_id == exu_alu_bypass_commit_id_i);
+    assign wait_rs2_alu_hit =
+        wait_exu_bypass_allowed && exu_alu_bypass_valid_i &&
+        (wait_rs2_dep_id == exu_alu_bypass_commit_id_i);
+
     // P5 在此只提供普通整数乘法完成有效位；Zbc 结果已在 exu_mul 的响应输出处过滤
     // 保留已寄存的普通乘法唤醒可恢复原有读后计算依赖吞吐，且不将 Zbc 响应数据、目的寄存器和 commit_id 重新接入发射模块
+    logic wait_rs1_mul_hit;
+    logic wait_rs2_mul_hit;
+    assign wait_rs1_mul_hit =
+        wait_exu_bypass_allowed && exu_mul_bypass_valid_timing &&
+        (wait_rs1_dep_id == exu_mul_bypass_commit_id_timing);
+    assign wait_rs2_mul_hit =
+        wait_exu_bypass_allowed && exu_mul_bypass_valid_timing &&
+        (wait_rs2_dep_id == exu_mul_bypass_commit_id_timing);
+
+    logic wait_rs1_alu_issue_bypass_now;
+    assign wait_rs1_alu_issue_bypass_now = wait_valid_live && !wait_rs1_ready && wait_rs1_alu_hit;
+    logic wait_rs2_alu_issue_bypass_now;
+    assign wait_rs2_alu_issue_bypass_now = wait_valid_live && !wait_rs2_ready && wait_rs2_alu_hit;
+    logic wait_rs1_lsu_issue_bypass_now;
+    assign wait_rs1_lsu_issue_bypass_now = wait_valid_live && !wait_rs1_ready && wait_rs1_lsu_hit;
+    logic wait_rs2_lsu_issue_bypass_now;
+    assign wait_rs2_lsu_issue_bypass_now = wait_valid_live && !wait_rs2_ready && wait_rs2_lsu_hit;
     logic wait_rs1_mul_issue_bypass_now;
-    assign wait_rs1_mul_issue_bypass_now =
-        wait_exu_bypass_allowed && wait_rs1_mul_bypass_now;
+    assign wait_rs1_mul_issue_bypass_now = wait_valid_live && !wait_rs1_ready && wait_rs1_mul_hit;
     logic wait_rs2_mul_issue_bypass_now;
-    assign wait_rs2_mul_issue_bypass_now =
-        wait_exu_bypass_allowed && wait_rs2_mul_bypass_now;
+    assign wait_rs2_mul_issue_bypass_now = wait_valid_live && !wait_rs2_ready && wait_rs2_mul_hit;
     logic [`BYPASS_SRC_WIDTH-1:0] wait_bypass_src_op1;
     assign wait_bypass_src_op1 = {
         wait_rs1_lsu_issue_bypass_now || wait_rs1_mul_issue_bypass_now,
@@ -791,11 +804,14 @@ module dispatch #(
             assign current_mem_addr_sum = {`BUS_ADDR_WIDTH{1'b0}};
         end
     endgenerate
-    // WAW 过滤可能抑制较早结果来源对寄存器堆的写入，但等待槽接收端仍需要其完成数据
+    // P4/P5 的 WBU commit_valid_i 已在寄存前限定目的寄存器非 x0，直接复用单拍寄存有效位；
+    // P3 仍保留原非零目的寄存器过滤条件（WAW 过滤可能抑制写回使能，但等待槽仍需其完成数据）
+    logic commit_has_dest;
+    assign commit_has_dest =
+        commit_reg_we_i || (commit_reg_waddr_i != `ZeroReg);
     logic commit_wait_wakeup;
     assign commit_wait_wakeup =
-        commit_valid_i &&
-        (commit_reg_we_i || (commit_reg_waddr_i != `ZeroReg));
+        (PIPELINE_STAGES == 3) ? (commit_valid_i && commit_has_dest) : commit_valid_i;
     logic wait_rs1_agu_bypass_hold_now;
     assign wait_rs1_agu_bypass_hold_now =
         (PIPELINE_STAGES != 3) &&
@@ -804,93 +820,46 @@ module dispatch #(
     // WBU 提交数据与编号在当前周期有效，可直接唤醒等待槽对应未就绪源操作数，
     // 避免双源同时满足（一侧 WBU 提交、另一侧 EXU/MUL 旁路）时错失旁路窗口；
     // P5 下 rs1 排除访存基址路径，避免将提交数据选择器串入等待槽访存地址加法器
+    logic wait_rs1_commit_allowed;
+    assign wait_rs1_commit_allowed = (PIPELINE_STAGES == 3) || !wait_is_mem_inst;
+    logic wait_rs1_commit_hit;
+    logic wait_rs2_commit_hit;
+    assign wait_rs1_commit_hit =
+        wait_rs1_commit_allowed && commit_wait_wakeup &&
+        (wait_rs1_dep_id == commit_id_i);
+    assign wait_rs2_commit_hit =
+        commit_wait_wakeup && (wait_rs2_dep_id == commit_id_i);
+    // 提交数据选择器仅在 issue_from_wait 有效时被下游消费，无需串入 wait_valid_live
     logic stage3_wait_rs1_commit_now;
     assign stage3_wait_rs1_commit_now =
-        ((PIPELINE_STAGES == 3) || !wait_is_mem_inst) &&
-        wait_valid_live && !wait_rs1_ready &&
-        commit_wait_wakeup && (wait_rs1_dep_id == commit_id_i);
+        !wait_rs1_ready && wait_rs1_commit_hit;
     logic stage3_wait_rs2_commit_now;
     assign stage3_wait_rs2_commit_now =
-        wait_valid_live && !wait_rs2_ready &&
-        commit_wait_wakeup && (wait_rs2_dep_id == commit_id_i);
-    // 直接并行汇总 EXU 旁路唤醒匹配，避免经 2-bit 编码的 wait_bypass_src_op* 串入 wait_ready/stall
-    logic wait_rs1_exu_wakeup;
-    // 将 ALU、已寄存 LSU（DTCM/普通）与 MUL 旁路合并为 4-bit 唤醒掩码，
-    // 供 wait_rs1/wait_rs2 按 2-bit dep_id 并行查表，并将 wait_valid_live 留在末级与门
-    logic [AGU_FORWARD_DEPTH-1:0] exu_wakeup_no_hot_oh;
-    logic [AGU_FORWARD_DEPTH-1:0] wait_rs1_wakeup_no_hot_oh;
-    logic [AGU_FORWARD_DEPTH-1:0] wait_rs2_wakeup_no_hot_oh;
+        !wait_rs2_ready && wait_rs2_commit_hit;
+
+    // 按到达时间拆分等待槽唤醒锥：
+    // 1) 本地已寄存来源（wait_rs*_ready、DTCM/普通 LSU 旁路、热缓存旁路、AGU 转发）先行合并；
+    // 2) 外部 ALU/WBU/MUL 旁路复用上方单级平坦比较；
+    // 3) 晚到的 MUL 旁路在 wait_ready/issue_wait_pre 的最后一级 LUT 注入，缩短中段组合锥。
     logic wait_rs1_agu_en;
-    logic wait_rs1_commit_en;
-    assign wait_rs1_agu_en    = (PIPELINE_STAGES != 3) && wait_is_mem_inst && wait_rs1_re;
-    assign wait_rs1_commit_en = ((PIPELINE_STAGES == 3) || !wait_is_mem_inst) && commit_wait_wakeup;
-    always_comb begin
-        for (int wk_id = 0; wk_id < AGU_FORWARD_DEPTH; wk_id = wk_id + 1) begin
-            logic [`COMMIT_ID_WIDTH-1:0] wk_id_u;
-            logic                        wk_commit_hit;
-            wk_id_u       = wk_id[`COMMIT_ID_WIDTH-1:0];
-            wk_commit_hit = (commit_id_i == wk_id_u);
-            exu_wakeup_no_hot_oh[wk_id] =
-                (exu_alu_bypass_valid_i && (exu_alu_bypass_commit_id_i == wk_id_u)) ||
-                (exu_lsu_dtcm_bypass_valid_q && (exu_lsu_dtcm_bypass_commit_id_q == wk_id_u)) ||
-                (!exu_lsu_dtcm_bypass_valid_q && exu_lsu_normal_bypass_valid_q &&
-                 (exu_lsu_normal_bypass_commit_id_q == wk_id_u)) ||
-                (exu_mul_bypass_valid_timing && (exu_mul_bypass_commit_id_timing == wk_id_u));
-            wait_rs1_wakeup_no_hot_oh[wk_id] =
-                (wait_exu_bypass_allowed && exu_wakeup_no_hot_oh[wk_id]) ||
-                (wait_rs1_agu_en && agu_forward_valid_live[wk_id]) ||
-                (wait_rs1_commit_en && wk_commit_hit);
-            wait_rs2_wakeup_no_hot_oh[wk_id] =
-                (wait_exu_bypass_allowed && exu_wakeup_no_hot_oh[wk_id]) ||
-                (commit_wait_wakeup && wk_commit_hit);
-        end
-    end
+    assign wait_rs1_agu_en = (PIPELINE_STAGES != 3) && wait_is_mem_inst && wait_rs1_re;
 
-    logic wait_rs1_lsu_hot_match;
-    logic wait_rs2_lsu_hot_match;
-    assign wait_rs1_lsu_hot_match =
-        !lsu_bypass_prior_valid && (wait_rs1_dep_id == commit_id_o);
-    assign wait_rs2_lsu_hot_match =
-        !lsu_bypass_prior_valid && (wait_rs2_dep_id == commit_id_o);
+    logic wait_rs1_ready_local;
+    logic wait_rs2_ready_local;
+    assign wait_rs1_ready_local =
+        wait_rs1_ready ||
+        wait_rs1_lsu_hit ||
+        (wait_rs1_agu_en && agu_forward_valid_live[wait_rs1_dep_id]);
+    assign wait_rs2_ready_local =
+        wait_rs2_ready ||
+        wait_rs2_lsu_hit;
 
-    logic wait_rs1_exu_wakeup_no_hot;
-    logic wait_rs2_exu_wakeup_no_hot;
-    logic wait_rs1_exu_wakeup_if_hot;
-    logic wait_rs2_exu_wakeup_if_hot;
-    assign wait_rs1_exu_wakeup_no_hot =
-        wait_exu_bypass_allowed && exu_wakeup_no_hot_oh[wait_rs1_dep_id];
-    assign wait_rs2_exu_wakeup_no_hot =
-        wait_exu_bypass_allowed && exu_wakeup_no_hot_oh[wait_rs2_dep_id];
-    assign wait_rs1_exu_wakeup_if_hot =
-        wait_rs1_exu_wakeup_no_hot || (wait_exu_bypass_allowed && wait_rs1_lsu_hot_match);
-    assign wait_rs2_exu_wakeup_if_hot =
-        wait_rs2_exu_wakeup_no_hot || (wait_exu_bypass_allowed && wait_rs2_lsu_hot_match);
-
-    assign wait_rs1_exu_wakeup =
-        lsu_hot_bypass_valid_local ? wait_rs1_exu_wakeup_if_hot : wait_rs1_exu_wakeup_no_hot;
-    logic wait_rs2_exu_wakeup;
-    assign wait_rs2_exu_wakeup =
-        lsu_hot_bypass_valid_local ? wait_rs2_exu_wakeup_if_hot : wait_rs2_exu_wakeup_no_hot;
-
-    logic wait_rs1_ready_no_hot;
-    logic wait_rs2_ready_no_hot;
-    logic wait_rs1_ready_if_hot;
-    logic wait_rs2_ready_if_hot;
-    assign wait_rs1_ready_no_hot = wait_rs1_ready ||
-                                   wait_rs1_wakeup_no_hot_oh[wait_rs1_dep_id];
-    assign wait_rs2_ready_no_hot = wait_rs2_ready ||
-                                   wait_rs2_wakeup_no_hot_oh[wait_rs2_dep_id];
-    assign wait_rs1_ready_if_hot = wait_rs1_ready_no_hot ||
-                                   (wait_exu_bypass_allowed && wait_rs1_lsu_hot_match);
-    assign wait_rs2_ready_if_hot = wait_rs2_ready_no_hot ||
-                                   (wait_exu_bypass_allowed && wait_rs2_lsu_hot_match);
-
-    logic wait_rs1_ready_fast;
-    assign wait_rs1_ready_fast =
-        lsu_hot_bypass_valid_local ? wait_rs1_ready_if_hot : wait_rs1_ready_no_hot;
-    logic wait_rs2_ready_fast;
-    assign wait_rs2_ready_fast =
-        lsu_hot_bypass_valid_local ? wait_rs2_ready_if_hot : wait_rs2_ready_no_hot;
+    logic wait_rs1_ready_no_mul;
+    logic wait_rs2_ready_no_mul;
+    assign wait_rs1_ready_no_mul =
+        wait_rs1_ready_local || wait_rs1_alu_hit || wait_rs1_commit_hit;
+    assign wait_rs2_ready_no_mul =
+        wait_rs2_ready_local || wait_rs2_alu_hit || wait_rs2_commit_hit;
     logic [`REG_DATA_WIDTH-1:0] wait_rs1_rdata_fast;
     assign wait_rs1_rdata_fast =
         stage3_wait_rs1_commit_now ? commit_reg_wdata_i : wait_rs1_rdata;
@@ -921,12 +890,13 @@ module dispatch #(
     assign wait_rs2_rdata_exu_fast =
         wait_rs2_rdata_fast;
 
-    logic wait_ready_no_hot;
-    logic wait_ready_if_hot;
+    logic wait_can_issue_ctrl;
+    assign wait_can_issue_ctrl = wait_valid_live && !(wait_reg_we && hdu_fifo_full);
     logic wait_ready;
-    assign wait_ready_no_hot = wait_valid_live && wait_rs1_ready_no_hot && wait_rs2_ready_no_hot;
-    assign wait_ready_if_hot = wait_valid_live && wait_rs1_ready_if_hot && wait_rs2_ready_if_hot;
-    assign wait_ready        = lsu_hot_bypass_valid_local ? wait_ready_if_hot : wait_ready_no_hot;
+    assign wait_ready =
+        wait_valid_live &&
+        (wait_rs1_ready_no_mul || wait_rs1_mul_hit) &&
+        (wait_rs2_ready_no_mul || wait_rs2_mul_hit);
     // 带寄存配置使用与 ID 级指令对齐的相等比较结果和有效位，直连配置没有该寄存器，
     // 因而直接将活动 IF 响应与等待目的寄存器比较
     logic current_wait_rs1_match;
@@ -957,8 +927,12 @@ module dispatch #(
                                   current_wait_rd_match;
     logic wait_struct_blocked;
     assign wait_struct_blocked = wait_ready && wait_reg_we && hdu_fifo_full;
+    // 将静态槽位控制与 MUL 唤醒在末级 5-输入 LUT 合并，使 mul_bypass 距 issue_from_wait 仅 2 级 LUT6
     logic issue_wait_pre;
-    assign issue_wait_pre = wait_ready && !(wait_reg_we && hdu_fifo_full);
+    assign issue_wait_pre =
+        wait_can_issue_ctrl &&
+        (wait_rs1_ready_no_mul || wait_rs1_mul_hit) &&
+        (wait_rs2_ready_no_mul || wait_rs2_mul_hit);
     logic current_rs1_dep_blocked;
     assign current_rs1_dep_blocked = hdu_rs1_dep_blocked;
     logic current_rs2_dep_blocked;
@@ -1000,10 +974,10 @@ module dispatch #(
          current_bjp_can_pass_wait) &&
         !current_dep_wait_queue &&
         !current_waw_wait_queue;
+    // wait_blocks_current_order 恒为 0，current_can_ooo_issue 已隐含 !current_blocked_by_wait
     logic current_issue_window;
     assign current_issue_window =
-        (!wait_valid_live || current_can_ooo_issue) &&
-        !current_blocked_by_wait;
+        !wait_valid_live || current_can_ooo_issue;
     logic current_can_issue_if_raw_ready;
     assign current_can_issue_if_raw_ready =
         current_inst_valid && !current_nonraw_blocked &&
@@ -1015,7 +989,8 @@ module dispatch #(
     assign issue_current_pre = !current_raw_blocked &&
                              issue_current_if_raw_ready;
     logic issue_valid_pre;
-    assign issue_valid_pre = issue_wait_pre || issue_current_pre;
+    assign issue_valid_pre =
+        issue_wait_pre || (!current_raw_blocked && current_can_issue_if_raw_ready);
     logic issue_from_wait;
     assign issue_from_wait = issue_wait_pre;
     logic issue_from_current;
@@ -1051,25 +1026,31 @@ module dispatch #(
     assign capture_current_pre = current_capture_window &&
                                (current_raw_blocked ||
                                 (issue_wait_pre && current_dep_wait_queue));
-    // RAW 未满足的指令只能进入捕获窗口，RAW 已满足的指令使用独立计算的发射或捕获条件
-    // queue_stall 先按 RAW 状态分开计算，避免发射和捕获条件在同一条控制路径上重复判断
-    // 该改写不改变发射和捕获的有效条件，也不改变寄存器之间的可见时刻
-    logic queue_stall_if_raw_blocked;
-    assign queue_stall_if_raw_blocked =
-        current_inst_valid && !current_capture_window;
-    logic queue_stall_if_raw_ready;
-    assign queue_stall_if_raw_ready =
-        current_inst_valid && !issue_current_if_raw_ready &&
-        !capture_current_if_raw_ready;
+    // 按 issue_wait_pre 分支并行计算 queue_stall，使晚到的 issue_wait_pre 仅驱动末级 2:1 选择
+    logic capture_window_if_wait;
+    assign capture_window_if_wait =
+        (PIPELINE_STAGES == 4) ? 1'b0 :
+        (!preserve_wait_payload && current_queueable);
+    logic capture_window_no_wait;
+    assign capture_window_no_wait =
+        (PIPELINE_STAGES == 4) ? 1'b0 :
+        (!wait_valid_live && !preserve_wait_payload && current_queueable);
+    logic queue_stall_if_wait;
+    assign queue_stall_if_wait =
+        current_inst_valid &&
+        !(capture_window_if_wait && (current_raw_blocked || current_dep_wait_queue));
+    logic queue_stall_no_wait;
+    assign queue_stall_no_wait =
+        current_inst_valid &&
+        (current_raw_blocked ? !capture_window_no_wait : !current_can_issue_if_raw_ready);
     logic queue_stall;
-    assign queue_stall = current_raw_blocked ?
-                       queue_stall_if_raw_blocked :
-                       queue_stall_if_raw_ready;
+    assign queue_stall = issue_wait_pre ? queue_stall_if_wait : queue_stall_no_wait;
     logic dispatch_wait_update_blocked;
     assign dispatch_wait_update_blocked = stall_flag_i[`CU_STALL_DISPATCH] ||
                                         (queue_stall && !issue_wait_pre);
+    // capture_current_pre 成立时 queue_stall 恒为 0，直接用全局停顿门控，切断 queue_stall 回环
     logic wait_capture_update;
-    assign wait_capture_update = !dispatch_wait_update_blocked &&
+    assign wait_capture_update = !stall_flag_i[`CU_STALL_DISPATCH] &&
                                capture_current_pre;
     // 真实捕获会填充空槽，或替换当前周期已发射的等待指令
     // 将 5 位地址相等比较提前至 wait_capture_update 之前并行完成，
@@ -2783,9 +2764,21 @@ module dispatch #(
     // HDU 和 WBU 只接收已经被发射级确认的分配
     // CLINT 原始事件和下一拍的清除请求都会阻止确认，因此两种周期均不会留下新的目的寄存器占用状态
     // 非 P5 配置中的 issue_hdu_accept 与先前条件等价，保持原有行为
-    assign hdu_alloc_accept = issue_hdu_accept &&
-                              !stage3_allocation_killed &&
-                              issue_scoreboard_we;
+    // 按等待槽发射/当前发射拆分记分牌分配条件，避免 issue_valid_pre 与 issue_reg_we_raw 串行汇合
+    logic issue_accept_gate;
+    assign issue_accept_gate =
+        stage3_issue_available &&
+        !stall_flag_i[`CU_STALL_DISPATCH] &&
+        !p5_retire_issue_hold &&
+        !stage3_allocation_killed;
+    logic hdu_alloc_cur_gate;
+    assign hdu_alloc_cur_gate =
+        issue_accept_gate &&
+        current_can_issue_if_raw_ready &&
+        reg_we_i;
+    assign hdu_alloc_accept =
+        issue_from_wait ? (issue_accept_gate && wait_reg_we) :
+                          (!current_raw_blocked && hdu_alloc_cur_gate);
     assign hdu_inst_we_en = hdu_alloc_accept;
     assign wb_alloc_valid_o = hdu_inst_we_en;
     assign wb_alloc_waddr_o = issue_reg_waddr;

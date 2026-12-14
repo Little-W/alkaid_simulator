@@ -397,25 +397,41 @@ module wbu #(
                                      !wb_alloc_prewrite_inhibit_match;
 
             // LSU 双路并行编号表查询（去除无效的 P3 同拍旁路项）
+            logic lsu_pending_waddr_nonzero;
+            logic lsu_hot_waddr_nonzero;
             logic lsu_pending_owner_forward;
             logic lsu_pending_owner_match;
             logic lsu_hot_owner_forward;
             logic lsu_hot_owner_match;
             logic lsu_owner_match;
 
+            assign lsu_pending_waddr_nonzero = (lsu_pending_reg_waddr_i != `ZeroReg);
+            assign lsu_hot_waddr_nonzero     = (lsu_hot_reg_waddr_i != `ZeroReg);
             assign lsu_pending_owner_forward = wb_alloc_live_q && (wb_alloc_waddr_q == lsu_pending_reg_waddr_i);
-            assign lsu_pending_owner_match   = (lsu_pending_reg_waddr_i != `ZeroReg) &&
+            assign lsu_pending_owner_match   = lsu_pending_waddr_nonzero &&
                                                (lsu_pending_owner_forward ?
                                                    (wb_alloc_commit_id_q == lsu_pending_commit_id_i) :
                                                    (wb_reg_owner_lsu_pending[lsu_pending_reg_waddr_i] == lsu_pending_commit_id_i));
             assign lsu_hot_owner_forward     = wb_alloc_live_q && (wb_alloc_waddr_q == lsu_hot_reg_waddr_i);
-            assign lsu_hot_owner_match       = (lsu_hot_reg_waddr_i != `ZeroReg) &&
+            assign lsu_hot_owner_match       = lsu_hot_waddr_nonzero &&
                                                (lsu_hot_owner_forward ?
                                                    (wb_alloc_commit_id_q == lsu_hot_commit_id_i) :
                                                    (wb_reg_owner_lsu_hot[lsu_hot_reg_waddr_i] == lsu_hot_commit_id_i));
             assign lsu_owner_match           = lsu_reg_hot_we_i ? lsu_hot_owner_match : lsu_pending_owner_match;
 
-            assign mul_ready_o = !mul_fifo_full;
+            // 预寄存 MUL 写回就绪标志（与深度 1 FIFO 互反），消除 mul_ready_o 发射端反相 LUT
+            logic mul_ready_q;
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    mul_ready_q <= 1'b1;
+                end else if (mul_fifo_push) begin
+                    mul_ready_q <= 1'b0;
+                end else if (mul_fifo_pop) begin
+                    mul_ready_q <= 1'b1;
+                end
+            end
+
+            assign mul_ready_o = mul_ready_q;
             assign alu_ready_o = !alu_fifo_full;
 
             // 非 LSU 候选提前独立仲裁
@@ -529,7 +545,7 @@ module wbu #(
                     reg_waddr_r      = lsu_reg_hot_we_i ? lsu_hot_reg_waddr_i : lsu_pending_reg_waddr_i;
                     commit_id_r      = lsu_reg_hot_we_i ? lsu_hot_commit_id_i : lsu_pending_commit_id_i;
                     reg_we_r         = lsu_owner_match;
-                    commit_valid_sel = (reg_waddr_r != `ZeroReg);
+                    commit_valid_sel = lsu_reg_hot_we_i ? lsu_hot_waddr_nonzero : lsu_pending_waddr_nonzero;
                     wb_src_sel_r     = WB_SRC_LSU;
                 end
             end
