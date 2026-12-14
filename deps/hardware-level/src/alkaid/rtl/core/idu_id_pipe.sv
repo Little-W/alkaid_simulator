@@ -31,8 +31,7 @@ module idu_id_pipe #(
     parameter int PIPELINE_STAGES     = 5,    // 流水线级数
     parameter bit ENABLE_RV64         = 1'b0, // 使能 RV64
     parameter bit ENABLE_C            = 1'b0, // 使能 RVC 压缩指令
-    parameter bit ENABLE_BPU_ENHANCED = 1'b0, // 使能增强分支预测器元数据
-    parameter int BPU_GHR_BITS        = 2     // 增强分支预测器全局历史位宽
+    parameter bit ENABLE_BPU_ENHANCED = 1'b0  // 使能增强分支预测器元数据
 ) (
     input  wire                          clk,
     input  wire                          rst_n,
@@ -51,7 +50,6 @@ module idu_id_pipe #(
     input  wire                          is_pred_branch_i, // 预测条件分支标志
     input  wire                          is_pred_jalr_i,   // 预测 JALR 标志
     input  wire [`INST_ADDR_WIDTH-1:0]   pred_target_i,    // 预测目标地址
-    input  wire [BPU_GHR_BITS-1:0]       pred_ghr_i,       // 预测全局历史快照
     input  wire                          inst_valid_i,     // 指令有效输入
     input  wire                          illegal_inst_i,   // 非法指令输入
     input  wire [`INST_DATA_WIDTH-1:0]   inst_i,           // 指令码输入
@@ -76,7 +74,6 @@ module idu_id_pipe #(
     output wire                          is_pred_branch_o, // 预测条件分支标志
     output wire                          is_pred_jalr_o,   // 预测 JALR 标志
     output wire [`INST_ADDR_WIDTH-1:0]   pred_target_o,    // 预测目标地址
-    output wire [BPU_GHR_BITS-1:0]       pred_ghr_o,       // 预测全局历史快照
     output wire                          inst_valid_o,     // 指令有效输出
     output wire                          illegal_inst_o,   // 非法指令输出
     output wire [`INST_DATA_WIDTH-1:0]   inst_o,           // 指令码输出
@@ -275,8 +272,7 @@ module idu_id_pipe #(
     // 增强分支预测器专用元数据打拍
     generate
         if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta
-            logic                    pred_taken_q;
-            logic [BPU_GHR_BITS-1:0] pred_ghr_q;
+            logic pred_taken_q;
 
             gnrl_dffl_dmux #(1) pred_taken_ff (
                 .clk  (clk),
@@ -285,17 +281,8 @@ module idu_id_pipe #(
                 .qout (pred_taken_q)
             );
             assign pred_taken_o = visible_inst_valid && pred_taken_q;
-
-            gnrl_dffl_dmux #(BPU_GHR_BITS) pred_ghr_ff (
-                .clk  (clk),
-                .lden (payload_update_en),
-                .dnxt (pred_ghr_i),
-                .qout (pred_ghr_q)
-            );
-            assign pred_ghr_o = pred_ghr_q;
         end else begin : gen_no_enhanced_meta
             assign pred_taken_o = 1'b0;
-            assign pred_ghr_o   = {BPU_GHR_BITS{1'b0}};
         end
     endgenerate
 

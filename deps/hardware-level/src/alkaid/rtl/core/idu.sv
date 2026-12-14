@@ -37,8 +37,7 @@ module idu #(
     parameter bit ENABLE_ZBC          = 1'b0, // 使能 Zbc 位操作扩展
     parameter bit ENABLE_C            = 1'b0, // 使能 RVC 压缩指令扩展
     parameter bit ENABLE_A            = 1'b0, // 使能原子指令扩展
-    parameter bit ENABLE_BPU_ENHANCED = 1'b0, // 使能增强分支预测器元数据
-    parameter int BPU_GHR_BITS        = 2     // 增强分支预测器全局历史位宽
+    parameter bit ENABLE_BPU_ENHANCED = 1'b0  // 使能增强分支预测器元数据
 ) (
     input  wire clk,
     input  wire rst_n,
@@ -51,7 +50,6 @@ module idu #(
     input  wire                          is_pred_branch_i,  // 预测条件分支标志
     input  wire                          is_pred_jalr_i,    // 预测 JALR 标志
     input  wire [`INST_ADDR_WIDTH-1:0]   pred_target_i,     // 预测目标地址
-    input  wire [BPU_GHR_BITS-1:0]       pred_ghr_i,        // 预测全局历史快照
     input  wire                          inst_valid_i,      // 指令有效标志
 
     // 来自控制单元的流水线停顿与冲刷标志
@@ -74,7 +72,6 @@ module idu #(
     output wire                          is_pred_branch_o,  // 预测条件分支标志
     output wire                          is_pred_jalr_o,    // 预测 JALR 标志
     output wire [`INST_ADDR_WIDTH-1:0]   pred_target_o,     // 预测目标地址
-    output wire [BPU_GHR_BITS-1:0]       pred_ghr_o,        // 预测全局历史快照
     output wire                          inst_valid_o,      // 指令有效输出
     output wire                          illegal_inst_o,    // 非法指令标志
     output wire [`INST_DATA_WIDTH-1:0]   inst_o,            // 指令码输出
@@ -114,7 +111,6 @@ module idu #(
     logic                        fifo_is_pred_branch;
     logic                        fifo_is_pred_jalr;
     logic [`INST_ADDR_WIDTH-1:0] fifo_pred_target;
-    logic [BPU_GHR_BITS-1:0]     fifo_pred_ghr;
     logic                        fifo_inst_valid;
     logic                        fifo_full;
 
@@ -134,8 +130,7 @@ module idu #(
     inst_reserve_stack #(
         .FIFO_DEPTH          ((PIPELINE_STAGES == 3) ? 1 : 3),
         .ENABLE_C            (ENABLE_C),
-        .ENABLE_BPU_ENHANCED (ENABLE_BPU_ENHANCED),
-        .BPU_GHR_BITS        (BPU_GHR_BITS)
+        .ENABLE_BPU_ENHANCED (ENABLE_BPU_ENHANCED)
     ) u_inst_reserve_stack (
         .clk              (clk),
         .rst_n            (rst_n),
@@ -150,7 +145,6 @@ module idu #(
         .is_pred_branch_i (is_pred_branch_i),
         .is_pred_jalr_i   (is_pred_jalr_i),
         .pred_target_i    (pred_target_i),
-        .pred_ghr_i       (pred_ghr_i),
         .inst_valid_i     (inst_valid_i),
         .inst_o           (fifo_inst),
         .inst_addr_o      (fifo_inst_addr),
@@ -159,7 +153,6 @@ module idu #(
         .is_pred_branch_o (fifo_is_pred_branch),
         .is_pred_jalr_o   (fifo_is_pred_jalr),
         .pred_target_o    (fifo_pred_target),
-        .pred_ghr_o       (fifo_pred_ghr),
         .inst_valid_o     (fifo_inst_valid)
     );
 
@@ -197,8 +190,7 @@ module idu #(
                 .PIPELINE_STAGES     (PIPELINE_STAGES),
                 .ENABLE_RV64         (ENABLE_RV64),
                 .ENABLE_C            (ENABLE_C),
-                .ENABLE_BPU_ENHANCED (ENABLE_BPU_ENHANCED),
-                .BPU_GHR_BITS        (BPU_GHR_BITS)
+                .ENABLE_BPU_ENHANCED (ENABLE_BPU_ENHANCED)
             ) u_idu_id_pipe (
                 .clk              (clk),
                 .rst_n            (rst_n),
@@ -218,7 +210,6 @@ module idu #(
                 .is_pred_branch_i (fifo_is_pred_branch),
                 .is_pred_jalr_i   (fifo_is_pred_jalr),
                 .pred_target_i    (fifo_pred_target),
-                .pred_ghr_i       (fifo_pred_ghr),
                 .inst_valid_i     (fifo_inst_valid),
                 .illegal_inst_i   (id_illegal_inst),
                 .ex_info_bus_i    (id_ex_info_bus),
@@ -236,7 +227,6 @@ module idu #(
                 .is_pred_branch_o (is_pred_branch_o),
                 .is_pred_jalr_o   (is_pred_jalr_o),
                 .pred_target_o    (pred_target_o),
-                .pred_ghr_o       (pred_ghr_o),
                 .inst_valid_o     (inst_valid_o),
                 .illegal_inst_o   (illegal_inst_o),
                 .inst_o           (inst_o),
@@ -259,7 +249,6 @@ module idu #(
             assign is_pred_branch_o = fifo_inst_valid && fifo_is_pred_branch;
             assign is_pred_jalr_o   = fifo_inst_valid && fifo_is_pred_jalr;
             assign pred_target_o    = fifo_pred_target;
-            assign pred_ghr_o       = fifo_pred_ghr;
             assign inst_valid_o     = fifo_inst_valid;
             assign illegal_inst_o   = fifo_inst_valid && id_illegal_inst;
             assign inst_o           = fifo_inst;

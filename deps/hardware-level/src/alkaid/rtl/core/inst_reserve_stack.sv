@@ -31,8 +31,7 @@
 module inst_reserve_stack #(
     parameter int FIFO_DEPTH          = 4,    // 保留栈深度（P3=1，P4/P5=3）
     parameter bit ENABLE_C            = 1'b0, // 使能 RVC 压缩指令（影响 PC 最低位裁剪与长度位）
-    parameter bit ENABLE_BPU_ENHANCED = 1'b0, // 使能增强分支预测器元数据存储
-    parameter int BPU_GHR_BITS        = 2     // 增强分支预测器全局历史位宽
+    parameter bit ENABLE_BPU_ENHANCED = 1'b0  // 使能增强分支预测器元数据存储
 ) (
     input  wire                        clk,
     input  wire                        rst_n,
@@ -51,7 +50,6 @@ module inst_reserve_stack #(
     input  wire                        is_pred_branch_i, // 预测条件分支标志
     input  wire                        is_pred_jalr_i,   // 预测 JALR 标志
     input  wire [`INST_ADDR_WIDTH-1:0] pred_target_i,    // 预测目标地址
-    input  wire [BPU_GHR_BITS-1:0]     pred_ghr_i,       // 预测全局历史快照
     input  wire                        inst_valid_i,     // 指令有效标志
 
     // 输出到译码器与 ID/EX 级的载荷
@@ -62,7 +60,6 @@ module inst_reserve_stack #(
     output wire                        is_pred_branch_o, // 预测条件分支标志输出
     output wire                        is_pred_jalr_o,   // 预测 JALR 标志输出
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,    // 预测目标地址输出
-    output wire [BPU_GHR_BITS-1:0]     pred_ghr_o,       // 预测全局历史输出
     output wire                        inst_valid_o      // 指令有效输出
 );
 
@@ -111,19 +108,15 @@ module inst_reserve_stack #(
 
             // 增强 BPU 元数据按参数隔离
             if (ENABLE_BPU_ENHANCED) begin : gen_depth1_enhanced_meta
-                logic                    skid_pred_taken_q;
-                logic [BPU_GHR_BITS-1:0] skid_pred_ghr_q;
+                logic skid_pred_taken_q;
                 always_ff @(posedge clk) begin
                     if (!fifo_flush_i && skid_capture_i) begin
                         skid_pred_taken_q <= pred_taken_i;
-                        skid_pred_ghr_q   <= pred_ghr_i;
                     end
                 end
                 assign pred_taken_o = skid_valid_q ? skid_pred_taken_q : pred_taken_i;
-                assign pred_ghr_o   = skid_valid_q ? skid_pred_ghr_q : pred_ghr_i;
             end else begin : gen_depth1_no_enhanced_meta
                 assign pred_taken_o = 1'b0;
-                assign pred_ghr_o   = {BPU_GHR_BITS{1'b0}};
             end
 
             // 有效位状态机与数据载荷打拍（仅有效位需要异步复位）
@@ -200,21 +193,17 @@ module inst_reserve_stack #(
             assign fifo_full_o      = fifo_full_r;
 
             if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta
-                logic                    meta_pred_taken [0:1];
-                logic [BPU_GHR_BITS-1:0] meta_pred_ghr [0:1];
+                logic meta_pred_taken [0:1];
 
                 always_ff @(posedge clk) begin
                     if (push_do) begin
                         meta_pred_taken[wr_ptr] <= pred_taken_i;
-                        meta_pred_ghr[wr_ptr]   <= pred_ghr_i;
                     end
                 end
 
                 assign pred_taken_o = fifo_empty ? pred_taken_i : meta_pred_taken[rd_ptr];
-                assign pred_ghr_o   = fifo_empty ? pred_ghr_i   : meta_pred_ghr[rd_ptr];
             end else begin : gen_no_enhanced_meta
                 assign pred_taken_o = 1'b0;
-                assign pred_ghr_o   = {BPU_GHR_BITS{1'b0}};
             end
 
             if (ENABLE_C) begin : gen_c_len
@@ -269,7 +258,7 @@ module inst_reserve_stack #(
             // P4/P5 专用深度 3 环形 FIFO：指令与侧带元数据分体存储，减少分布式 RAM 端口复制
             localparam int SIDEBAND_BASE_WIDTH        = PC_STORE_WIDTH + 2 + PRED_STORE_WIDTH;
             localparam int SIDEBAND_LEN_WIDTH         = ENABLE_C ? 1 : 0;
-            localparam int SIDEBAND_ENH_WIDTH         = ENABLE_BPU_ENHANCED ? (1 + BPU_GHR_BITS) : 0;
+            localparam int SIDEBAND_ENH_WIDTH         = ENABLE_BPU_ENHANCED ? 1 : 0;
             localparam int SIDEBAND_WIDTH             = SIDEBAND_BASE_WIDTH + SIDEBAND_LEN_WIDTH + SIDEBAND_ENH_WIDTH;
             localparam int SIDEBAND_PRED_TARGET_LSB   = 0;
             localparam int SIDEBAND_IS_PRED_JALR_BIT  = PRED_STORE_WIDTH;
@@ -339,14 +328,10 @@ module inst_reserve_stack #(
 
             if (ENABLE_BPU_ENHANCED) begin : gen_depth3_enhanced_meta
                 assign input_sideband[SIDEBAND_ENH_LSB] = pred_taken_i;
-                assign input_sideband[SIDEBAND_ENH_LSB + 1 +: BPU_GHR_BITS] = pred_ghr_i;
                 assign pred_taken_o = fifo_empty ? pred_taken_i :
                     fifo_sideband_data[SIDEBAND_ENH_LSB];
-                assign pred_ghr_o = fifo_empty ? pred_ghr_i :
-                    fifo_sideband_data[SIDEBAND_ENH_LSB + 1 +: BPU_GHR_BITS];
             end else begin : gen_depth3_no_enhanced_meta
                 assign pred_taken_o = 1'b0;
-                assign pred_ghr_o   = {BPU_GHR_BITS{1'b0}};
             end
 
             assign inst_valid_o = fifo_empty ? inst_valid_i : 1'b1;
@@ -474,21 +459,17 @@ module inst_reserve_stack #(
             assign fifo_full_o      = fifo_full_r;
 
             if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta
-                logic                    meta_pred_taken [0:FIFO_DEPTH-1];
-                logic [BPU_GHR_BITS-1:0] meta_pred_ghr [0:FIFO_DEPTH-1];
+                logic meta_pred_taken [0:FIFO_DEPTH-1];
 
                 always_ff @(posedge clk) begin
                     if (fifo_op[1]) begin
                         meta_pred_taken[wr_ptr] <= pred_taken_i;
-                        meta_pred_ghr[wr_ptr]   <= pred_ghr_i;
                     end
                 end
 
                 assign pred_taken_o = fifo_empty ? pred_taken_i : meta_pred_taken[rd_ptr];
-                assign pred_ghr_o   = fifo_empty ? pred_ghr_i   : meta_pred_ghr[rd_ptr];
             end else begin : gen_no_enhanced_meta
                 assign pred_taken_o = 1'b0;
-                assign pred_ghr_o   = {BPU_GHR_BITS{1'b0}};
             end
 
             if (ENABLE_C) begin : gen_c_len

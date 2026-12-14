@@ -61,7 +61,7 @@ module core_top #(
     parameter bit ENABLE_BPU_TAGE        = 1'b0,
     parameter int BPU_BTB_SETS           = 128,
     parameter int BPU_GSHARE_ENTRIES     = 256,
-    parameter int BPU_GHR_BITS           = 2,
+    parameter int BPU_GHR_BITS           = 2, // 保留参数以兼容外部构建脚本（增强型 BPU 已裁剪外部 GHR 通路）
     parameter int BPU_ENH_RAS_DEPTH      = 2,
     parameter int BPU_TAGE_TABLES        = 4,
     parameter int BPU_TAGE_ENTRIES       = 128,
@@ -232,7 +232,6 @@ module core_top #(
     logic if_is_pred_jalr_o;
     logic [`INST_ADDR_WIDTH-1:0] if_pred_target_o;
     logic if_pred_taken_o;
-    logic [BPU_GHR_BITS-1:0] if_pred_ghr_o;
 
     // id模块输出信号
     logic [`INST_ADDR_WIDTH-1:0] idu_inst_addr_o;
@@ -252,7 +251,6 @@ module core_top #(
     logic idu_is_pred_jalr_o;
     logic [`INST_ADDR_WIDTH-1:0] idu_pred_target_o;
     logic idu_pred_taken_o;
-    logic [BPU_GHR_BITS-1:0] idu_pred_ghr_o;
     // rs1/rs2读使能信号
     logic idu_rs1_re_o;
     logic idu_rs2_re_o;
@@ -282,7 +280,6 @@ module core_top #(
     logic [`INST_ADDR_WIDTH-1:0] exu_bp_enh_update_next_o;
     logic [`BP_KIND_WIDTH-1:0] exu_bp_enh_update_kind_o;
     logic exu_bp_enh_update_taken_o;
-    logic [BPU_GHR_BITS-1:0] exu_bp_enh_update_ghr_o;
     logic [`REG_DATA_WIDTH-1:0] exu_csr_wdata_o;
     logic exu_csr_we_o;
     logic [`BUS_ADDR_WIDTH-1:0] exu_csr_waddr_o;
@@ -457,7 +454,6 @@ module core_top #(
     logic dispatch_bjp_op_jalr;
     logic [`INST_ADDR_WIDTH-1:0] dispatch_bjp_adder_result;
     logic [`INST_ADDR_WIDTH-1:0] dispatch_bpu_cond_recovery_pc;
-    logic [BPU_GHR_BITS-1:0] dispatch_bpu_cond_recovery_ghr;
 
     // 发射至乘法单元的控制字段
     logic dispatch_req_mul;
@@ -543,7 +539,6 @@ module core_top #(
     logic dis_is_pred_jalr_o;
     logic [`INST_ADDR_WIDTH-1:0] dis_pred_target_o;
     logic dis_pred_taken_o;
-    logic [BPU_GHR_BITS-1:0] dis_pred_ghr_o;
     // 只有六种条件分支会产生“跳转”与“顺序执行”两种下一地址
     // JAL 和 JALR 不属于条件分支，不能使用下面的备用预测结果
     logic dispatch_direct_cond;
@@ -1115,7 +1110,6 @@ module core_top #(
         .ENABLE_BPU_TAGE          (ENABLE_BPU_TAGE),
         .BPU_BTB_SETS             (BPU_BTB_SETS),
         .BPU_GSHARE_ENTRIES       (BPU_GSHARE_ENTRIES),
-        .BPU_GHR_BITS             (BPU_GHR_BITS),
         .BPU_ENH_RAS_DEPTH        (BPU_ENH_RAS_DEPTH),
         .BPU_TAGE_TABLES          (BPU_TAGE_TABLES),
         .BPU_TAGE_ENTRIES         (BPU_TAGE_ENTRIES),
@@ -1140,7 +1134,6 @@ module core_top #(
         .jump_sequential_addr_i(exu_jump_sequential_addr_o),
         .cond_recovery_valid_i(bpu_cond_recovery_valid),
         .cond_recovery_pc_i(dispatch_bpu_cond_recovery_pc),
-        .cond_recovery_ghr_i(dispatch_bpu_cond_recovery_ghr),
         .stall_flag_i     (ifu_stall_eff),
         .bp_update_valid_i(exu_bp_update_valid_o),
         .bp_update_pc_i   (exu_bp_update_pc_o),
@@ -1156,7 +1149,6 @@ module core_top #(
         .bp_enh_update_next_i(exu_bp_enh_update_next_o),
         .bp_enh_update_kind_i(exu_bp_enh_update_kind_o),
         .bp_enh_update_taken_i(exu_bp_enh_update_taken_o),
-        .bp_enh_update_ghr_i(exu_bp_enh_update_ghr_o),
         .inst_o           (if_inst_o),
         .inst_addr_o      (if_inst_addr_o),
         .inst_len_2_o     (if_inst_len_2_o),
@@ -1165,7 +1157,6 @@ module core_top #(
         .is_pred_jalr_o   (if_is_pred_jalr_o),
         .pred_target_o    (if_pred_target_o),
         .pred_taken_o     (if_pred_taken_o),
-        .pred_ghr_o       (if_pred_ghr_o),
         .inst_valid_o     (if_inst_valid_o),        // 接收 IFU 的指令有效标志
 
         // AXI4-Full interface
@@ -1267,8 +1258,7 @@ module core_top #(
         .ENABLE_ZBC (ENABLE_ZBC),
         .ENABLE_C   (ENABLE_C),
         .ENABLE_A   (ENABLE_A),
-        .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
-        .BPU_GHR_BITS(BPU_GHR_BITS)
+        .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED)
     ) u_idu (
         .clk             (clk),
         .rst_n           (rst_n),
@@ -1280,7 +1270,6 @@ module core_top #(
         .is_pred_jalr_i  (idu_pred_jalr_eff),
         .pred_target_i   (if_pred_target_o),
         .pred_taken_i    (idu_pred_taken_eff),
-        .pred_ghr_i      (if_pred_ghr_o),
         .inst_valid_i    (idu_inst_valid_eff),   // 将 IFU/Progbuf 的指令有效标志送入 IDU
 
         .inst_addr_o     (idu_inst_addr_o),
@@ -1299,7 +1288,6 @@ module core_top #(
         .is_pred_jalr_o  (idu_is_pred_jalr_o),
         .pred_target_o   (idu_pred_target_o),
         .pred_taken_o    (idu_pred_taken_o),
-        .pred_ghr_o      (idu_pred_ghr_o),
         .inst_valid_o    (idu_inst_valid_o),      // 接收 IDU 输出的指令有效标志
         .illegal_inst_o  (idu_illegal_inst_o),
         .inst_o          (idu_inst_o),            // 接收 IDU 检测到的非法指令内容
@@ -1324,8 +1312,7 @@ module core_top #(
         .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
         .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH),
         .LSU_HOT_CACHE_WAYS    (LSU_HOT_CACHE_WAYS),
-        .ENABLE_BPU_ENHANCED   (ENABLE_BPU_ENHANCED),
-        .BPU_GHR_BITS          (BPU_GHR_BITS)
+        .ENABLE_BPU_ENHANCED   (ENABLE_BPU_ENHANCED)
     ) u_dispatch (
         .clk           (clk),
         .rst_n         (rst_n),
@@ -1346,7 +1333,6 @@ module core_top #(
         .is_pred_jalr_i  (idu_is_pred_jalr_o),
         .pred_target_i   (idu_pred_target_o),
         .pred_taken_i    (idu_pred_taken_o),
-        .pred_ghr_i      (idu_pred_ghr_o),
 
         // 寄存器访问信息 - 用于HDU冒险检测
         .reg_waddr_i (idu_reg_waddr_o),
@@ -1495,7 +1481,6 @@ module core_top #(
         .bjp_op_jalr_o        (dispatch_bjp_op_jalr),
         .bjp_adder_result_o   (dispatch_bjp_adder_result),
         .bpu_cond_recovery_pc_o(dispatch_bpu_cond_recovery_pc),
-        .bpu_cond_recovery_ghr_o(dispatch_bpu_cond_recovery_ghr),
 
         .req_mul_o      (dispatch_req_mul),
         .mul_op1_o      (dispatch_mul_op1),
@@ -1560,7 +1545,6 @@ module core_top #(
         .is_pred_jalr_o    (dis_is_pred_jalr_o),
         .pred_target_o     (dis_pred_target_o),
         .pred_taken_o      (dis_pred_taken_o),
-        .pred_ghr_o        (dis_pred_ghr_o),
         .illegal_inst_o    (dispatch_illegal_inst_o)       // 连接IDU的非法指令输出
 
     );
@@ -1624,8 +1608,7 @@ module core_top #(
         // P4 复用 ALU 已计算的比较标志
         // P5 保留旁路比较器，以维持无互锁执行
         // 条件分支的既有吞吐；P3 的互锁配置已在 EXU 内固定选择共享实现
-        .ENABLE_PROFILE4_ALU_BRANCH_COMPARE(PIPELINE_STAGES == 4),
-        .BPU_GHR_BITS          (BPU_GHR_BITS)
+        .ENABLE_PROFILE4_ALU_BRANCH_COMPARE(PIPELINE_STAGES == 4)
     ) u_exu (
         .clk(clk),
         .rst_n(rst_n),
@@ -1643,7 +1626,6 @@ module core_top #(
         .is_pred_jalr_i(dis_is_pred_jalr_o),
         .pred_target_i(dis_pred_target_o),
         .pred_taken_i(dis_pred_taken_o),
-        .pred_ghr_i(dis_pred_ghr_o),
         .inst_i(dispatch_inst_o),
 
         // 从dispatch获取长指令ID
@@ -1852,7 +1834,6 @@ module core_top #(
         .bp_enh_update_next_o(exu_bp_enh_update_next_o),
         .bp_enh_update_kind_o(exu_bp_enh_update_kind_o),
         .bp_enh_update_taken_o(exu_bp_enh_update_taken_o),
-        .bp_enh_update_ghr_o(exu_bp_enh_update_ghr_o),
 
         // 系统操作信号输出
         .exu_op_ecall_o (exu_ecall_o),

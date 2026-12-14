@@ -44,8 +44,7 @@ module exu #(
     parameter int LSU_HOT_CACHE_WAYS     = 1,
     parameter bit ENABLE_BPU_LEGACY      = 1'b1,
     parameter bit ENABLE_BPU_ENHANCED    = 1'b0,
-    parameter bit ENABLE_PROFILE4_ALU_BRANCH_COMPARE = 1'b0,
-    parameter int BPU_GHR_BITS           = 2
+    parameter bit ENABLE_PROFILE4_ALU_BRANCH_COMPARE = 1'b0
 ) (
     input wire clk,
     input wire rst_n,
@@ -73,7 +72,6 @@ module exu #(
     input wire is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
     input wire pred_taken_i,
-    input wire [BPU_GHR_BITS-1:0] pred_ghr_i,
     input wire [`INST_DATA_WIDTH-1:0] inst_i,
 
     // 来自通用寄存器堆
@@ -255,7 +253,6 @@ module exu #(
     output wire [`INST_ADDR_WIDTH-1:0] bp_enh_update_next_o,
     output wire [`BP_KIND_WIDTH-1:0]   bp_enh_update_kind_o,
     output wire                        bp_enh_update_taken_o,
-    output wire [BPU_GHR_BITS-1:0]     bp_enh_update_ghr_o,
 
     // 输出LSU未完成传输事务信号
     output wire mem_store_busy_o,
@@ -380,7 +377,6 @@ module exu #(
     logic [`INST_ADDR_WIDTH-1:0] bru_bp_enh_update_next;
     logic [`BP_KIND_WIDTH-1:0]   bru_bp_enh_update_kind;
     logic                        bru_bp_enh_update_taken;
-    logic [BPU_GHR_BITS-1:0]     bru_bp_enh_update_ghr;
     // 后向分支标志打拍寄存器：增强 BPU 与传统 BPU 均需使用
     logic                       bp_update_backward_r;
 
@@ -821,8 +817,7 @@ module exu #(
         .PIPELINE_STAGES     (PIPELINE_STAGES),
         .ENABLE_C           (ENABLE_C),
         .ENABLE_BPU_LEGACY  (ENABLE_BPU_LEGACY),
-        .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
-        .BPU_GHR_BITS       (BPU_GHR_BITS)
+        .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED)
     ) u_bru (
         .rst_n                (rst_n),
         .req_bjp_i            (req_bjp_i),
@@ -838,7 +833,6 @@ module exu #(
         .is_pred_jalr_i       (is_pred_jalr_i),
         .pred_target_i        (pred_target_i),
         .pred_taken_i         (pred_taken_i),
-        .pred_ghr_i           (pred_ghr_i),
         // 信号
         .bjp_adder_result_i   (bjp_adder_result_i),
         .inst_i               (inst_i),
@@ -872,7 +866,6 @@ module exu #(
         .bp_enh_update_next_o (bru_bp_enh_update_next),
         .bp_enh_update_kind_o (bru_bp_enh_update_kind),
         .bp_enh_update_taken_o(bru_bp_enh_update_taken),
-        .bp_enh_update_ghr_o  (bru_bp_enh_update_ghr),
         // 连接misaligned_fetch信号
         .misaligned_fetch_o   (misaligned_fetch_bru),
         .link_misaligned_o    (link_misaligned_bru)
@@ -1071,7 +1064,6 @@ module exu #(
             logic [`INST_ADDR_WIDTH-1:0] bp_enh_update_next_r;
             logic [`BP_KIND_WIDTH-1:0]   bp_enh_update_kind_r;
             logic                        bp_enh_update_taken_r;
-            logic [BPU_GHR_BITS-1:0]     bp_enh_update_ghr_r;
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
@@ -1087,7 +1079,6 @@ module exu #(
                 bp_enh_update_next_r <= bru_bp_enh_update_next;
                 bp_enh_update_kind_r <= bru_bp_enh_update_kind;
                 bp_enh_update_taken_r <= bru_bp_enh_update_taken;
-                bp_enh_update_ghr_r <= bru_bp_enh_update_ghr;
             end
 
             assign bp_enh_update_valid_o = bp_enh_update_valid_r;
@@ -1096,7 +1087,6 @@ module exu #(
             assign bp_enh_update_next_o = bp_enh_update_next_r;
             assign bp_enh_update_kind_o = bp_enh_update_kind_r;
             assign bp_enh_update_taken_o = bp_enh_update_taken_r;
-            assign bp_enh_update_ghr_o = bp_enh_update_ghr_r;
         end else begin : gen_no_enhanced_bp_update_pipe
             assign bp_enh_update_valid_o = 1'b0;
             assign bp_enh_update_pc_o = {`INST_ADDR_WIDTH{1'b0}};
@@ -1104,7 +1094,6 @@ module exu #(
             assign bp_enh_update_next_o = {`INST_ADDR_WIDTH{1'b0}};
             assign bp_enh_update_kind_o = `BPKIND_INVALID;
             assign bp_enh_update_taken_o = 1'b0;
-            assign bp_enh_update_ghr_o = {BPU_GHR_BITS{1'b0}};
         end
     endgenerate
 

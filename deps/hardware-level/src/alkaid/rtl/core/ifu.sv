@@ -47,8 +47,7 @@ module ifu #(
     parameter bit ENABLE_BPU_ENHANCED      = 1'b0, // 使能增强分支预测器（enhanced_bpu）
     parameter bit ENABLE_BPU_TAGE          = 1'b0, // 使能 TAGE 分支预测器
     parameter int BPU_BTB_SETS             = 128,  // 增强 BPU BTB 组数
-    parameter int BPU_GSHARE_ENTRIES       = 128,  // 增强 BPU Gshare 表项数
-    parameter int BPU_GHR_BITS             = 2,    // 全局历史寄存器位宽
+    parameter int BPU_GSHARE_ENTRIES       = 128,  // 增强 BPU 双模态 BHT 表项数
     parameter int BPU_ENH_RAS_DEPTH        = 2,    // 增强 BPU 返回地址栈深度
     parameter int BPU_TAGE_TABLES          = 4,    // TAGE 表数量
     parameter int BPU_TAGE_ENTRIES         = 128,  // TAGE 单表项数
@@ -75,7 +74,6 @@ module ifu #(
     input  wire [`INST_ADDR_WIDTH-1:0] jump_sequential_addr_i,   // 接口兼容保留端口
     input  wire                        cond_recovery_valid_i,    // 增强 BPU 条件分支恢复有效
     input  wire [`INST_ADDR_WIDTH-1:0] cond_recovery_pc_i,       // 增强 BPU 条件分支恢复 PC
-    input  wire [BPU_GHR_BITS-1:0]     cond_recovery_ghr_i,      // 增强 BPU 条件分支恢复 GHR
     input  wire [`CU_BUS_WIDTH-1:0]    stall_flag_i,             // 流水线停顿与冲刷控制总线
     input  wire                        bp_update_valid_i,        // 传统 BPU 更新有效
     input  wire [`INST_ADDR_WIDTH-1:0] bp_update_pc_i,           // 传统 BPU 更新 PC
@@ -88,7 +86,6 @@ module ifu #(
     input  wire [`INST_ADDR_WIDTH-1:0] bp_enh_update_next_i,     // 增强 BPU 更新顺序地址
     input  wire [`BP_KIND_WIDTH-1:0]   bp_enh_update_kind_i,     // 增强 BPU 更新分支类别
     input  wire                        bp_enh_update_taken_i,    // 增强 BPU 更新实际方向
-    input  wire [BPU_GHR_BITS-1:0]     bp_enh_update_ghr_i,      // 增强 BPU 更新 GHR
     input  wire                        jalr_update_valid_i,      // JALR 目标缓存更新有效
     input  wire [`INST_ADDR_WIDTH-1:0] jalr_update_pc_i,         // JALR 更新 PC
     input  wire [`INST_ADDR_WIDTH-1:0] jalr_update_target_i,     // JALR 更新目标地址
@@ -99,7 +96,6 @@ module ifu #(
     output wire                        inst_len_2_o,             // 输出压缩指令标志
     output wire                        read_resp_error_o,        // AXI 读响应错误标志
     output wire                        pred_taken_o,             // 预测跳转标志
-    output wire [BPU_GHR_BITS-1:0]     pred_ghr_o,               // 预测全局历史快照
     output wire                        is_pred_branch_o,         // 预测条件分支标志
     output wire                        is_pred_jalr_o,           // 预测 JALR 标志
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,            // 预测目标地址
@@ -170,20 +166,17 @@ module ifu #(
     logic                        is_pred_jalr_r;
     logic                        pred_taken;
     logic                        pred_taken_r;
-    logic [BPU_GHR_BITS-1:0]     pred_ghr;
-    logic [BPU_GHR_BITS-1:0]     pred_ghr_r;
+
     logic [`INST_ADDR_WIDTH-1:0] pred_target;
     logic [`INST_ADDR_WIDTH-1:0] pred_target_r;
     logic                        fetch_pred_taken;
     logic                        fetch_is_pred_branch;
     logic                        fetch_is_pred_jalr;
     logic [`INST_ADDR_WIDTH-1:0] fetch_pred_target;
-    logic [BPU_GHR_BITS-1:0]     fetch_pred_ghr;
     logic                        pipe_pred_taken;
     logic                        pipe_is_pred_branch;
     logic                        pipe_is_pred_jalr;
     logic [`INST_ADDR_WIDTH-1:0] pipe_pred_target;
-    logic [BPU_GHR_BITS-1:0]     pipe_pred_ghr;
     logic                        axi_jump_flag;
     logic [`INST_ADDR_WIDTH-1:0] enhanced_predict_pc;
     logic                        enhanced_pc_valid;
@@ -288,7 +281,6 @@ module ifu #(
                 .ENABLE_C             (ENABLE_C),
                 .BPU_BTB_SETS         (BPU_BTB_SETS),
                 .BPU_GSHARE_ENTRIES   (BPU_GSHARE_ENTRIES),
-                .BPU_GHR_BITS         (BPU_GHR_BITS),
                 .ENABLE_BPU_LOOP_PRED (ENABLE_BPU_LOOP_PRED),
                 .BPU_LOOP_ENTRIES     (BPU_LOOP_ENTRIES),
                 .BPU_LOOP_TAG_WIDTH   (BPU_LOOP_TAG_WIDTH),
@@ -311,7 +303,7 @@ module ifu #(
                 .lookup_advance_i           (bpu_lookup_advance),
                 .suspend_after_jump_token_i (bpu_suspend_after_jump_token),
                 .cond_recovery_pc_i         (cond_recovery_pc_i),
-                .cond_recovery_ghr_i        (cond_recovery_ghr_i),
+                .cond_recovery_taken_i      (cond_taken_redirect_i),
                 .cond_recovery_select_i     (cond_recovery_select),
                 .branch_taken_o             (branch_taken),
                 .branch_addr_o              (branch_addr),
@@ -319,7 +311,6 @@ module ifu #(
                 .is_pred_branch_o           (is_pred_branch),
                 .is_pred_jalr_o             (is_pred_jalr),
                 .pred_target_o              (pred_target),
-                .pred_ghr_o                 (pred_ghr),
                 .fetch_meta_addr_push_i     (fetch_meta_addr_push),
                 .fetch_meta_addr_push_ptr_i (fetch_meta_addr_push_ptr),
                 .fetch_meta_addr_rd_ptr_i   (fetch_meta_addr_rd_ptr),
@@ -331,15 +322,13 @@ module ifu #(
                 .fetch_is_pred_branch_o     (fetch_is_pred_branch),
                 .fetch_is_pred_jalr_o       (fetch_is_pred_jalr),
                 .fetch_pred_target_o        (fetch_pred_target),
-                .fetch_pred_ghr_o           (fetch_pred_ghr),
                 .update_valid_i             (bp_enh_update_valid_i),
                 .update_pc_i                (bp_enh_update_pc_i),
                 .update_target_i            (bp_enh_update_target_i),
                 .update_next_i              (bp_enh_update_next_i),
                 .update_kind_i              (bp_enh_update_kind_i),
                 .real_taken_i               (bp_enh_update_taken_i),
-                .update_backward_i          (bp_update_backward_i),
-                .update_ghr_i               (bp_enh_update_ghr_i)
+                .update_backward_i          (bp_update_backward_i)
             );
             assign jalr_req_hit          = 1'b0;
             assign legacy_direct_predict = 1'b0;
@@ -395,12 +384,10 @@ module ifu #(
                 .jalr_request_hit_o         (jalr_req_hit)
             );
             assign pred_taken           = branch_taken;
-            assign pred_ghr             = {BPU_GHR_BITS{1'b0}};
             assign fetch_pred_taken     = 1'b0;
             assign fetch_is_pred_branch = 1'b0;
             assign fetch_is_pred_jalr   = 1'b0;
             assign fetch_pred_target    = {`INST_ADDR_WIDTH{1'b0}};
-            assign fetch_pred_ghr       = {BPU_GHR_BITS{1'b0}};
         end else begin : gen_no_bpu
             // 未启用预测器时所有预测输出置零，零额外面积开销
             assign branch_taken          = 1'b0;
@@ -408,13 +395,11 @@ module ifu #(
             assign is_pred_branch        = 1'b0;
             assign is_pred_jalr          = 1'b0;
             assign pred_taken            = 1'b0;
-            assign pred_ghr              = {BPU_GHR_BITS{1'b0}};
             assign pred_target           = {`INST_ADDR_WIDTH{1'b0}};
             assign fetch_pred_taken      = 1'b0;
             assign fetch_is_pred_branch  = 1'b0;
             assign fetch_is_pred_jalr    = 1'b0;
             assign fetch_pred_target     = {`INST_ADDR_WIDTH{1'b0}};
-            assign fetch_pred_ghr        = {BPU_GHR_BITS{1'b0}};
             assign jalr_req_hit          = 1'b0;
             assign legacy_direct_predict = 1'b0;
             assign legacy_jalr_predict   = 1'b0;
@@ -428,21 +413,18 @@ module ifu #(
             assign pipe_is_pred_branch = is_pred_branch;
             assign pipe_is_pred_jalr   = is_pred_jalr;
             assign pipe_pred_target    = pred_target;
-            assign pipe_pred_ghr       = pred_ghr;
             assign axi_jump_flag       = jump_flag;
         end else if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_fetch_meta_select
             assign pipe_pred_taken     = fetch_pred_taken;
             assign pipe_is_pred_branch = fetch_is_pred_branch;
             assign pipe_is_pred_jalr   = fetch_is_pred_jalr;
             assign pipe_pred_target    = fetch_pred_target;
-            assign pipe_pred_ghr       = fetch_pred_ghr;
             assign axi_jump_flag       = jump_flag_i | interrupt_jump_flag_i;
         end else begin : gen_legacy_fetch_meta_select
             assign pipe_pred_taken     = pred_taken;
             assign pipe_is_pred_branch = is_pred_branch;
             assign pipe_is_pred_jalr   = is_pred_jalr;
             assign pipe_pred_target    = pred_target;
-            assign pipe_pred_ghr       = pred_ghr;
             assign axi_jump_flag       = jump_flag;
         end
     endgenerate
@@ -486,7 +468,6 @@ module ifu #(
         .ENABLE_RV64         (ENABLE_RV64),
         .ENABLE_C            (ENABLE_C),
         .ENABLE_BPU_ENHANCED (ENABLE_BPU_ENHANCED),
-        .BPU_GHR_BITS        (BPU_GHR_BITS),
         .ENABLE_BPU          (ENABLE_ANY_BPU)
     ) u_ifu_pipe (
         .clk              (clk),
@@ -498,7 +479,6 @@ module ifu #(
         .is_pred_branch_i (pipe_is_pred_branch),
         .is_pred_jalr_i   (pipe_is_pred_jalr),
         .pred_target_i    (pipe_pred_target),
-        .pred_ghr_i       (pipe_pred_ghr),
         .flush_flag_i     (flush_flag),
         .inst_valid_i     (pred_inst_valid),
         .stall_i          (stall_if),
@@ -509,7 +489,6 @@ module ifu #(
         .is_pred_branch_o (is_pred_branch_r),
         .is_pred_jalr_o   (is_pred_jalr_r),
         .pred_target_o    (pred_target_r),
-        .pred_ghr_o       (pred_ghr_r),
         .inst_valid_o     (inst_valid_o)
     );
 
@@ -544,7 +523,6 @@ module ifu #(
     assign is_pred_jalr_o   = is_pred_jalr_r;
     assign pred_target_o    = pred_target_r;
     assign pred_taken_o     = pred_taken_r;
-    assign pred_ghr_o       = pred_ghr_r;
 
     // AXI4 取指主机模块例化
     ifu_axi_master #(

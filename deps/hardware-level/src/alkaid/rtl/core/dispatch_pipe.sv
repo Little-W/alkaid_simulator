@@ -41,7 +41,6 @@ module dispatch_pipe #(
     parameter bit ENABLE_A                  = 1'b0,  // A 原子扩展使能
     parameter bit ENABLE_BPU_ENHANCED       = 1'b0,  // 增强分支预测使能
     parameter bit ENABLE_LSU_HOT_CACHE      = 1'b0,  // LSU 热缓存使能
-    parameter int BPU_GHR_BITS              = 2,     // 全局分支历史位宽
     parameter int LSU_HOT_CACHE_EPOCH_WIDTH = 1      // 热缓存纪元位宽
 ) (
     input  wire                                   clk,
@@ -66,7 +65,6 @@ module dispatch_pipe #(
     input  wire                                   is_pred_branch_i,
     input  wire                                   is_pred_jalr_i,
     input  wire [`INST_ADDR_WIDTH-1:0]            pred_target_i,
-    input  wire [BPU_GHR_BITS-1:0]                pred_ghr_i,
     input  wire                                   illegal_inst_i,
 
     // ALU 输入端口
@@ -168,7 +166,6 @@ module dispatch_pipe #(
     output wire                                   csr_we_o,
     output wire [`REG_DATA_WIDTH-1:0]             rs1_rdata_o,
     output wire                                   pred_taken_o,
-    output wire [BPU_GHR_BITS-1:0]                pred_ghr_o,
 
     // ALU 输出端口
     output wire                                   req_alu_o,
@@ -194,7 +191,6 @@ module dispatch_pipe #(
     output wire                                   bjp_op_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0]            bjp_adder_result_o,
     output wire [`INST_ADDR_WIDTH-1:0]            bpu_cond_recovery_pc_o,
-    output wire [BPU_GHR_BITS-1:0]                bpu_cond_recovery_ghr_o,
 
     // MUL 输出端口
     output wire                                   req_mul_o,
@@ -365,22 +361,12 @@ module dispatch_pipe #(
                                       alu_result_sel_lsb_i;
 
             if (ENABLE_BPU_ENHANCED) begin : gen_direct_bpu_recovery
-                logic [BPU_GHR_BITS-1:0] direct_bpu_cond_recovery_ghr;
-                if (BPU_GHR_BITS == 1) begin : gen_direct_single_bit_ghr
-                    assign direct_bpu_cond_recovery_ghr = !pred_taken_i;
-                end else begin : gen_direct_multi_bit_ghr
-                    assign direct_bpu_cond_recovery_ghr =
-                        {pred_ghr_i[BPU_GHR_BITS-2:0], !pred_taken_i};
-                end
-
                 assign bpu_cond_recovery_pc_o = pred_taken_i ?
                     (inst_addr_i + (ENABLE_C && inst_len_2_i ?
                         `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4)) :
                     bjp_adder_result_i;
-                assign bpu_cond_recovery_ghr_o = direct_bpu_cond_recovery_ghr;
             end else begin : gen_no_direct_bpu_recovery
                 assign bpu_cond_recovery_pc_o  = {`INST_ADDR_WIDTH{1'b0}};
-                assign bpu_cond_recovery_ghr_o = {BPU_GHR_BITS{1'b0}};
             end
 
             assign inst_addr_o                 = inst_addr_i;
@@ -394,7 +380,6 @@ module dispatch_pipe #(
             assign csr_we_o                    = action_valid && req_csr_i;
             assign rs1_rdata_o                 = rs1_rdata_i;
             assign pred_taken_o                = ENABLE_BPU_ENHANCED ? (action_valid && pred_taken_i) : 1'b0;
-            assign pred_ghr_o                  = ENABLE_BPU_ENHANCED ? pred_ghr_i : {BPU_GHR_BITS{1'b0}};
 
             assign req_alu_o                   = action_valid && req_alu_i;
             assign alu_op1_o                   = alu_op1_i;
@@ -616,20 +601,11 @@ module dispatch_pipe #(
                 assign mem_op_amo_d_o = 1'b0;
             end
 
-            // 增强 BPU 条件分支恢复 PC/GHR 及预测方向寄存（仅 ENABLE_BPU_ENHANCED=1 生成）
+            // 增强 BPU 条件分支恢复 PC 及预测方向寄存（仅 ENABLE_BPU_ENHANCED=1 生成）
             if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta_out
                 logic                        pred_taken_q;
-                logic [BPU_GHR_BITS-1:0]     pred_ghr_q;
                 logic [`INST_ADDR_WIDTH-1:0] bpu_cond_recovery_pc_q;
-                logic [BPU_GHR_BITS-1:0]     bpu_cond_recovery_ghr_q;
-                logic [BPU_GHR_BITS-1:0]     bpu_cond_recovery_ghr_d;
                 logic [`INST_ADDR_WIDTH-1:0] bpu_cond_recovery_pc_d;
-
-                if (BPU_GHR_BITS == 1) begin : gen_single_bit_bpu_cond_recovery_ghr
-                    assign bpu_cond_recovery_ghr_d = !pred_taken_i;
-                end else begin : gen_multi_bit_bpu_cond_recovery_ghr
-                    assign bpu_cond_recovery_ghr_d = {pred_ghr_i[BPU_GHR_BITS-2:0], !pred_taken_i};
-                end
 
                 assign bpu_cond_recovery_pc_d = pred_taken_i ?
                     (inst_addr_i + (ENABLE_C && inst_len_2_i ?
@@ -638,22 +614,16 @@ module dispatch_pipe #(
 
                 always_ff @(posedge clk) begin
                     if (reg_update_en) begin
-                        pred_taken_q            <= pred_taken_i;
-                        pred_ghr_q              <= pred_ghr_i;
-                        bpu_cond_recovery_pc_q  <= bpu_cond_recovery_pc_d;
-                        bpu_cond_recovery_ghr_q <= bpu_cond_recovery_ghr_d;
+                        pred_taken_q           <= pred_taken_i;
+                        bpu_cond_recovery_pc_q <= bpu_cond_recovery_pc_d;
                     end
                 end
 
-                assign pred_taken_o            = inst_valid_q && pred_taken_q;
-                assign pred_ghr_o              = pred_ghr_q;
-                assign bpu_cond_recovery_pc_o  = bpu_cond_recovery_pc_q;
-                assign bpu_cond_recovery_ghr_o = bpu_cond_recovery_ghr_q;
+                assign pred_taken_o           = inst_valid_q && pred_taken_q;
+                assign bpu_cond_recovery_pc_o = bpu_cond_recovery_pc_q;
             end else begin : gen_no_enhanced_meta_out
-                assign pred_taken_o            = 1'b0;
-                assign pred_ghr_o              = {BPU_GHR_BITS{1'b0}};
-                assign bpu_cond_recovery_pc_o  = {`INST_ADDR_WIDTH{1'b0}};
-                assign bpu_cond_recovery_ghr_o = {BPU_GHR_BITS{1'b0}};
+                assign pred_taken_o           = 1'b0;
+                assign bpu_cond_recovery_pc_o = {`INST_ADDR_WIDTH{1'b0}};
             end
 
             // LSU 热缓存命中寄存器（仅 ENABLE_LSU_HOT_CACHE=1 生成）

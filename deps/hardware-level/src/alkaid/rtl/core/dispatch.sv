@@ -42,8 +42,7 @@ module dispatch #(
     parameter bit ENABLE_LSU_HOT_CACHE   = 1'b0,
     parameter int LSU_HOT_CACHE_DEPTH    = 2,
     parameter int LSU_HOT_CACHE_WAYS     = 1,
-    parameter bit ENABLE_BPU_ENHANCED    = 1'b0,
-    parameter int BPU_GHR_BITS           = 2
+    parameter bit ENABLE_BPU_ENHANCED    = 1'b0
 ) (
     input wire                     clk,
     input wire                     rst_n,
@@ -69,7 +68,6 @@ module dispatch #(
     input wire                        is_pred_branch_i,
     input wire                        is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
-    input wire [BPU_GHR_BITS-1:0]     pred_ghr_i,
 
     // 寄存器写入信息 - 用于HDU检测冒险
     input wire [   `REG_ADDR_WIDTH-1:0] reg_waddr_i,
@@ -200,7 +198,6 @@ module dispatch #(
     output wire        bjp_op_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_o,
     output wire [`INST_ADDR_WIDTH-1:0] bpu_cond_recovery_pc_o,
-    output wire [BPU_GHR_BITS-1:0]     bpu_cond_recovery_ghr_o,
 
     // 发射至乘法单元的控制字段
     output wire                        req_mul_o,
@@ -272,7 +269,6 @@ module dispatch #(
     output wire is_pred_branch_o, // 预测分支信号输出
     output wire is_pred_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
-    output wire [BPU_GHR_BITS-1:0] pred_ghr_o,
 
     // 非法指令信号输出
     output wire illegal_inst_o,
@@ -2750,10 +2746,6 @@ module dispatch #(
     assign issue_pred_target =
         issue_from_wait ? {`INST_ADDR_WIDTH{1'b0}} :
         pred_target_i;
-    logic [BPU_GHR_BITS-1:0] issue_pred_ghr;
-    assign issue_pred_ghr =
-        (issue_from_wait || !ENABLE_BPU_ENHANCED) ? {BPU_GHR_BITS{1'b0}} :
-        pred_ghr_i;
     logic issue_illegal_inst;
     assign issue_illegal_inst =
         issue_inst_valid && !issue_from_wait && illegal_inst_i;
@@ -3130,7 +3122,6 @@ module dispatch #(
 	        .ENABLE_A   (ENABLE_A),
 	        .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
 	        .ENABLE_LSU_HOT_CACHE(ENABLE_LSU_HOT_CACHE),
-	        .BPU_GHR_BITS(BPU_GHR_BITS),
 	        .LSU_HOT_CACHE_EPOCH_WIDTH(LSU_HOT_CACHE_EPOCH_WIDTH)
 	    ) u_dispatch_pipe (
 	        .clk         (clk),
@@ -3155,7 +3146,6 @@ module dispatch #(
         .is_pred_branch_i(issue_is_pred_branch),  // 连接预测分支信号输入
         .is_pred_jalr_i  (issue_is_pred_jalr),
         .pred_target_i   (issue_pred_target),
-        .pred_ghr_i      (issue_pred_ghr),
         // 非法指令信号输入
         .illegal_inst_i  (issue_illegal_inst),
 
@@ -3281,7 +3271,6 @@ module dispatch #(
         .bjp_op_jalr_o        (bjp_op_jalr_o),
         .bjp_adder_result_o   (bjp_adder_result_o),
         .bpu_cond_recovery_pc_o(bpu_cond_recovery_pc_o),
-        .bpu_cond_recovery_ghr_o(bpu_cond_recovery_ghr_o),
 
         // MUL信号输出
         .req_mul_o      (req_mul_o),
@@ -3353,7 +3342,6 @@ module dispatch #(
         .is_pred_branch_o  (is_pred_branch_o),    // 连接预测分支信号输出
         .is_pred_jalr_o    (is_pred_jalr_o),
         .pred_target_o     (pred_target_o),
-        .pred_ghr_o        (pred_ghr_o),
         .illegal_inst_o    (illegal_inst_o)       // 非法指令信号输出
     );
 

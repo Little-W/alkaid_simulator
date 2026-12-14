@@ -35,7 +35,6 @@ module exu_bru #(
     parameter bit ENABLE_C            = 1'b0, // 是否启用 RVC 16 位压缩指令
     parameter bit ENABLE_BPU_LEGACY   = 1'b1, // 是否启用传统分支预测器
     parameter bit ENABLE_BPU_ENHANCED = 1'b0, // 是否启用增强分支预测器
-    parameter int BPU_GHR_BITS        = 2,    // 增强 BPU 全局历史寄存器位宽
     parameter int PIPELINE_STAGES     = 5     // 流水线级数（保留位置参数顺序）
 ) (
     input  wire                        rst_n,                   // 低有效复位（供仿真断言使用）
@@ -56,7 +55,6 @@ module exu_bru #(
     input  wire                        is_pred_branch_i,        // 传统 BPU 条件分支预测命中
     input  wire                        is_pred_jalr_i,          // 传统 BPU JALR 预测命中
     input  wire [`INST_ADDR_WIDTH-1:0] pred_target_i,           // 前端预测目标地址
-    input  wire [BPU_GHR_BITS-1:0]     pred_ghr_i,              // 前端预测时的 GHR 快照
 
     // 地址、指令与操作数输入
     input  wire [`INST_ADDR_WIDTH-1:0] bjp_adder_result_i,      // PC + imm 预计算目标地址
@@ -94,7 +92,6 @@ module exu_bru #(
     output wire [`INST_ADDR_WIDTH-1:0] bp_enh_update_next_o,    // 增强 BPU 顺序下一条 PC
     output wire [  `BP_KIND_WIDTH-1:0] bp_enh_update_kind_o,    // 增强 BPU 控制流类别
     output wire                        bp_enh_update_taken_o,   // 增强 BPU 实际跳转方向
-    output wire [BPU_GHR_BITS-1:0]     bp_enh_update_ghr_o,     // 增强 BPU GHR 快照
 
     // JALR 预测器训练接口输出
     output wire                        jalr_update_valid_o,     // JALR 目标缓存更新有效
@@ -330,7 +327,6 @@ module exu_bru #(
             assign bp_enh_update_next_o   = bjp_next_pc;
             assign bp_enh_update_kind_o   = bpu_update_kind;
             assign bp_enh_update_taken_o  = redirect_actual_taken;
-            assign bp_enh_update_ghr_o    = pred_ghr_i;
 
         end else if (ENABLE_BPU_LEGACY) begin : gen_legacy_bpu_controls
             if (!ENABLE_C) begin : gen_no_c_jump_flag
@@ -408,7 +404,6 @@ module exu_bru #(
             assign bp_enh_update_next_o   = {`INST_ADDR_WIDTH{1'b0}};
             assign bp_enh_update_kind_o   = `BPKIND_INVALID;
             assign bp_enh_update_taken_o  = 1'b0;
-            assign bp_enh_update_ghr_o    = {BPU_GHR_BITS{1'b0}};
 
         end else begin : gen_no_bpu_controls
             // 未启用预测器时，所有控制转移（含 JAL）均在 BRU 生成修正请求
@@ -452,7 +447,6 @@ module exu_bru #(
             assign bp_enh_update_next_o   = {`INST_ADDR_WIDTH{1'b0}};
             assign bp_enh_update_kind_o   = `BPKIND_INVALID;
             assign bp_enh_update_taken_o  = 1'b0;
-            assign bp_enh_update_ghr_o    = {BPU_GHR_BITS{1'b0}};
         end
     endgenerate
 

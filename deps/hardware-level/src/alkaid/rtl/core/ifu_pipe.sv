@@ -32,7 +32,6 @@ module ifu_pipe #(
     parameter bit ENABLE_RV64         = 1'b0, // 使能 RV64（用于 RVC 解压器）
     parameter bit ENABLE_C            = 1'b0, // 使能 RVC 16 位压缩指令解压
     parameter bit ENABLE_BPU_ENHANCED = 1'b0, // 使能增强分支预测器元数据通道
-    parameter int BPU_GHR_BITS        = 2,    // 增强分支预测器全局历史位宽
     parameter bit ENABLE_BPU          = 1'b1  // 使能分支预测元数据打拍（无 BPU 时隔离）
 ) (
     input  wire                        clk,
@@ -46,7 +45,6 @@ module ifu_pipe #(
     input  wire                        is_pred_branch_i, // 预测为条件分支标志
     input  wire                        is_pred_jalr_i,   // 预测为 JALR 标志
     input  wire [`INST_ADDR_WIDTH-1:0] pred_target_i,    // 预测目标地址
-    input  wire [BPU_GHR_BITS-1:0]     pred_ghr_i,       // 预测时全局历史快照
 
     // 流水线控制输入
     input  wire                        flush_flag_i,     // 冲刷标志
@@ -61,7 +59,6 @@ module ifu_pipe #(
     output wire                        is_pred_branch_o, // 寄存后的预测条件分支标志
     output wire                        is_pred_jalr_o,   // 寄存后的预测 JALR 标志
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,    // 寄存后的预测目标地址
-    output wire [BPU_GHR_BITS-1:0]     pred_ghr_o,       // 寄存后的全局历史快照
     output wire                        inst_valid_o      // 寄存并经冲刷屏蔽后的指令有效标志
 );
 
@@ -73,7 +70,6 @@ module ifu_pipe #(
     logic                        registered_is_pred_branch;
     logic                        registered_is_pred_jalr;
     logic [`INST_ADDR_WIDTH-1:0] registered_pred_target;
-    logic [BPU_GHR_BITS-1:0]     registered_pred_ghr;
     logic                        registered_inst_valid;
 
     // 冲刷与更新使能控制
@@ -179,11 +175,10 @@ module ifu_pipe #(
         end
     endgenerate
 
-    // 增强分支预测器专用元数据打拍（预测方向与全局历史快照）
+    // 增强分支预测器专用元数据打拍（预测方向）
     generate
         if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta
-            logic                    pred_taken_r;
-            logic [BPU_GHR_BITS-1:0] pred_ghr_r;
+            logic pred_taken_r;
 
             gnrl_dffl #(1) pred_taken_ff (
                 .clk  (clk),
@@ -192,17 +187,8 @@ module ifu_pipe #(
                 .qout (pred_taken_r)
             );
             assign registered_pred_taken = visible_inst_valid && pred_taken_r;
-
-            gnrl_dffl #(BPU_GHR_BITS) pred_ghr_ff (
-                .clk  (clk),
-                .lden (payload_update_en),
-                .dnxt (pred_ghr_i),
-                .qout (pred_ghr_r)
-            );
-            assign registered_pred_ghr = pred_ghr_r;
         end else begin : gen_no_enhanced_meta
             assign registered_pred_taken = 1'b0;
-            assign registered_pred_ghr   = {BPU_GHR_BITS{1'b0}};
         end
     endgenerate
 
@@ -224,7 +210,6 @@ module ifu_pipe #(
     assign is_pred_branch_o = registered_is_pred_branch;
     assign is_pred_jalr_o   = registered_is_pred_jalr;
     assign pred_target_o    = registered_pred_target;
-    assign pred_ghr_o       = registered_pred_ghr;
     assign inst_valid_o     = registered_inst_valid;
 
 endmodule

@@ -32,7 +32,6 @@ module enhanced_bpu #(
     parameter bit ENABLE_C              = 1'b0,
     parameter int BPU_BTB_SETS          = 128,
     parameter int BPU_GSHARE_ENTRIES    = 256,
-    parameter int BPU_GHR_BITS          = 2,
     parameter bit ENABLE_BPU_LOOP_PRED  = 1'b1,
     parameter int BPU_LOOP_ENTRIES      = 8,
     parameter int BPU_LOOP_TAG_WIDTH    = 10,
@@ -65,11 +64,10 @@ module enhanced_bpu #(
     // 条件分支方向预测错误时，发射级寄存器提供该分支实际应取的下一条地址
     // 该地址不经过 BRU 的跳转地址总线，因此 BPU 可以立即更新 query_pc_q
     input wire [`INST_ADDR_WIDTH-1:0] cond_recovery_pc_i,
-    // 条件分支方向预测错误时，IFU 同时提供实际方向对应的 GHR
-    // BPU 使用该 GHR 开始下一次查询，不为另一个地址额外读取预测表
-    input wire [BPU_GHR_BITS-1:0]     cond_recovery_ghr_i,
+    // 条件分支方向预测错误时，IFU 提供该分支的实际跳转方向（1 表示实际跳转）
+    input wire                        cond_recovery_taken_i,
     // 条件分支方向预测错误时，IFU 置位该信号
-    // BPU 在同一时钟沿采样 cond_recovery_pc_i 和 cond_recovery_ghr_i
+    // BPU 在同一时钟沿采样 cond_recovery_pc_i 和 cond_recovery_taken_i
     // 下一周期 BPU 从条件分支实际下一条地址开始查询
     input wire                        cond_recovery_select_i,
     output wire                        branch_taken_o,
@@ -78,9 +76,8 @@ module enhanced_bpu #(
     output wire                        is_pred_branch_o,
     output wire                        is_pred_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] pred_target_o,
-    output wire [BPU_GHR_BITS-1:0]     pred_ghr_o,
 
-    // 固定宽度模式在 AXI 读地址握手时保存该地址的预测方向、控制流类别、目标地址和 GHR
+    // 固定宽度模式在 AXI 读地址握手时保存该地址的预测方向、控制流类别和目标地址
     // AXI 地址 FIFO 与指令 FIFO 只传递双槽编号和握手状态
     // 指令返回时，BPU 用槽编号取回对应预测字段，避免在 IFU FIFO 中重复存储完整预测信息
     input wire                         fetch_meta_addr_push_i,
@@ -94,7 +91,6 @@ module enhanced_bpu #(
     output wire                        fetch_is_pred_branch_o,
     output wire                        fetch_is_pred_jalr_o,
     output wire [`INST_ADDR_WIDTH-1:0] fetch_pred_target_o,
-    output wire [BPU_GHR_BITS-1:0]     fetch_pred_ghr_o,
 
     input wire                        update_valid_i,
     input wire [`INST_ADDR_WIDTH-1:0] update_pc_i,
@@ -102,8 +98,7 @@ module enhanced_bpu #(
     input wire [`INST_ADDR_WIDTH-1:0] update_next_i,
     input wire [`BP_KIND_WIDTH-1:0]   update_kind_i,
     input wire                        real_taken_i,
-    input wire                        update_backward_i,
-    input wire [BPU_GHR_BITS-1:0]     update_ghr_i
+    input wire                        update_backward_i
 );
     localparam int BTB_SETS_REQ = (BPU_BTB_SETS < 2) ? 2 : BPU_BTB_SETS;
     localparam int BTB_INDEX_WIDTH = $clog2(BTB_SETS_REQ);
@@ -122,7 +117,6 @@ module enhanced_bpu #(
     localparam int BHT_ENTRIES = (1 << BHT_INDEX_WIDTH);
     localparam [BHT_INDEX_WIDTH-1:0] BHT_LAST_INDEX =
         BHT_INDEX_WIDTH'(BHT_ENTRIES - 1);
-    localparam int GHR_WIDTH = (BPU_GHR_BITS < 1) ? 1 : BPU_GHR_BITS;
     localparam bit ENABLE_LOOP_PRED = ENABLE_BPU_LOOP_PRED;
     localparam int LOOP_REQUESTED_ENTRIES =
         (BPU_LOOP_ENTRIES < 2) ? 2 : BPU_LOOP_ENTRIES;
@@ -201,53 +195,9 @@ module enhanced_bpu #(
     logic btb_hit_backward;
     assign btb_hit_backward = btb_hit_entry[BTB_BACKWARD_LSB];
 
-    // 压缩指令模式使用按提交顺序更新的 GHR
-    // 固定宽度模式保存每次查询对应的 GHR，两种状态由生成块分开
-    logic [GHR_WIDTH-1:0] predictor_ghr;
-    logic [BHT_INDEX_WIDTH-1:0] predictor_ghr_bht_fold;
-    logic [BHT_INDEX_WIDTH-1:0] update_ghr_bht_fold;
-    // GHR 折叠只依赖静态宽度
-    // 短 GHR 直接连接或零扩展，长 GHR 才生成固定异或树
-    generate
-        if (GHR_WIDTH == BHT_INDEX_WIDTH) begin : gen_bht_ghr_fold_direct
-            assign predictor_ghr_bht_fold = predictor_ghr;
-            assign update_ghr_bht_fold = update_ghr_i;
-        end else if (GHR_WIDTH < BHT_INDEX_WIDTH) begin : gen_bht_ghr_fold_extend
-            assign predictor_ghr_bht_fold =
-                {{(BHT_INDEX_WIDTH-GHR_WIDTH){1'b0}}, predictor_ghr};
-            assign update_ghr_bht_fold =
-                {{(BHT_INDEX_WIDTH-GHR_WIDTH){1'b0}}, update_ghr_i};
-        end else begin : gen_bht_ghr_fold_xor
-            for (genvar fold_bit = 0;
-                 fold_bit < BHT_INDEX_WIDTH;
-                 fold_bit = fold_bit + 1) begin : gen_bht_fold_bit
-                logic [GHR_WIDTH-1:0] predictor_terms;
-                logic [GHR_WIDTH-1:0] update_terms;
-
-                for (genvar hist_bit = 0;
-                     hist_bit < GHR_WIDTH;
-                     hist_bit = hist_bit + 1) begin : gen_bht_hist_bit
-                    if ((hist_bit % BHT_INDEX_WIDTH) == fold_bit) begin
-                        assign predictor_terms[hist_bit] =
-                            predictor_ghr[hist_bit];
-                        assign update_terms[hist_bit] = update_ghr_i[hist_bit];
-                    end else begin
-                        assign predictor_terms[hist_bit] = 1'b0;
-                        assign update_terms[hist_bit] = 1'b0;
-                    end
-                end
-
-                assign predictor_ghr_bht_fold[fold_bit] = ^predictor_terms;
-                assign update_ghr_bht_fold[fold_bit] = ^update_terms;
-            end
-        end
-    endgenerate
-
+    // 增强模式已裁剪外部 GHR，基础 BHT 直接使用 PC 索引双模态表
     logic [BHT_INDEX_WIDTH-1:0] bht_idx;
-    assign bht_idx = ENABLE_BPU_TAGE ?
-        predictor_pc[BHT_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] :
-        (predictor_pc[BHT_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] ^
-         predictor_ghr_bht_fold);
+    assign bht_idx = predictor_pc[BHT_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS];
     logic [1:0] bht_ctr_raw;
     logic [1:0] bht_ctr;
     assign bht_ctr = bht_init_done ? bht_ctr_raw : WEAK_NOT_TAKEN;
@@ -286,10 +236,7 @@ module enhanced_bpu #(
 
     // BHT 的第二读端专用于训练时读取旧计数器，预测地址只占用第一读端
     logic [BHT_INDEX_WIDTH-1:0] update_bht_idx;
-    assign update_bht_idx = ENABLE_BPU_TAGE ?
-        update_pc_i[BHT_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] :
-        (update_pc_i[BHT_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] ^
-         update_ghr_bht_fold);
+    assign update_bht_idx = update_pc_i[BHT_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS];
     logic [1:0] bht_update_ctr_raw;
     // TAGE 只读取当前查询地址；它的第二读端同样用于训练
     logic tage_pred_taken;
@@ -305,25 +252,23 @@ module enhanced_bpu #(
             localparam int TAGE_TABLE_COUNT =
                 (BPU_TAGE_TABLES < 2) ? 2 :
                 ((BPU_TAGE_TABLES > 4) ? 4 : BPU_TAGE_TABLES);
-            // 非压缩模式使用无漂移已跳转路径历史（Taken-Branch PHR），确保预测端与训练端严格同步
+            // 统一使用内部已跳转路径历史（Taken-Branch PHR），完全替代外部跨级 GHR
             localparam int TAGE_MAX_HIST =
                 (BPU_TAGE_HIST3 > BPU_TAGE_HIST2) ?
                     ((BPU_TAGE_HIST3 > 16) ? 16 : BPU_TAGE_HIST3) : 16;
-            localparam int TAGE_GHR_WIDTH =
-                (!ENABLE_C && (TAGE_MAX_HIST > GHR_WIDTH)) ? TAGE_MAX_HIST : GHR_WIDTH;
-            localparam bit TAGE_USE_INT_PHR = (!ENABLE_C && (TAGE_GHR_WIDTH > GHR_WIDTH));
+            localparam int TAGE_GHR_WIDTH = (TAGE_MAX_HIST < 1) ? 1 : TAGE_MAX_HIST;
             logic [TAGE_GHR_WIDTH-1:0] tage_pred_ghr;
             logic [TAGE_GHR_WIDTH-1:0] tage_upd_ghr;
-            if (TAGE_USE_INT_PHR) begin : gen_tage_int_phr
-                logic [TAGE_GHR_WIDTH-1:0] tage_arch_phr_q;
+            logic [TAGE_GHR_WIDTH-1:0] tage_arch_phr_q;
+            logic pred_phr_bit;
+            logic upd_phr_bit;
+            logic update_is_taken_cf;
+            assign pred_phr_bit = predictor_pc[PC_ALIGN_BITS] ^ predictor_pc[PC_ALIGN_BITS + 2];
+            assign upd_phr_bit  = update_pc_i[PC_ALIGN_BITS] ^ update_pc_i[PC_ALIGN_BITS + 2];
+            assign update_is_taken_cf =
+                update_valid_i && (update_kind_i != `BPKIND_INVALID) && real_taken_i;
+            if (!ENABLE_C) begin : gen_tage_spec_phr
                 logic [TAGE_GHR_WIDTH-1:0] tage_spec_phr_q;
-                logic pred_phr_bit;
-                logic upd_phr_bit;
-                logic update_is_taken_cf;
-                assign pred_phr_bit = predictor_pc[2] ^ predictor_pc[4];
-                assign upd_phr_bit  = update_pc_i[2] ^ update_pc_i[4];
-                assign update_is_taken_cf =
-                    update_valid_i && (update_kind_i != `BPKIND_INVALID) && real_taken_i;
                 always_ff @(posedge clk or negedge rst_n) begin
                     if (!rst_n) begin
                         tage_arch_phr_q <= {TAGE_GHR_WIDTH{1'b0}};
@@ -333,7 +278,7 @@ module enhanced_bpu #(
                             tage_arch_phr_q <= {tage_arch_phr_q[TAGE_GHR_WIDTH-2:0], upd_phr_bit};
                         end
                         if (cond_recovery_select_i) begin
-                            tage_spec_phr_q <= cond_recovery_ghr_i[0] ?
+                            tage_spec_phr_q <= cond_recovery_taken_i ?
                                 {tage_arch_phr_q[TAGE_GHR_WIDTH-2:0], upd_phr_bit} :
                                 tage_arch_phr_q;
                         end else if (suspend_after_jump_token_i) begin
@@ -345,9 +290,17 @@ module enhanced_bpu #(
                 end
                 assign tage_pred_ghr = tage_spec_phr_q;
                 assign tage_upd_ghr  = tage_arch_phr_q;
-            end else begin : gen_tage_ext_phr
-                assign tage_pred_ghr = predictor_ghr;
-                assign tage_upd_ghr  = update_ghr_i;
+            end else begin : gen_tage_c_arch_phr
+                always_ff @(posedge clk or negedge rst_n) begin
+                    if (!rst_n) begin
+                        tage_arch_phr_q <= {TAGE_GHR_WIDTH{1'b0}};
+                    end else if (update_is_taken_cf) begin
+                        tage_arch_phr_q <= {tage_arch_phr_q[TAGE_GHR_WIDTH-2:0], upd_phr_bit};
+                    end
+                end
+                assign tage_pred_ghr = update_is_taken_cf ?
+                    {tage_arch_phr_q[TAGE_GHR_WIDTH-2:0], upd_phr_bit} : tage_arch_phr_q;
+                assign tage_upd_ghr  = tage_arch_phr_q;
             end
 
             // 当所有启用的历史长度都覆盖完整 TAGE PHR 时，各 TAGE 表的训练索引和标签相同
@@ -981,17 +934,15 @@ module enhanced_bpu #(
     logic predict_jalr;
     logic [`INST_ADDR_WIDTH-1:0] predict_target;
     // 下方生成块分别为压缩指令模式和固定宽度模式提供预测结果
-    // 固定宽度模式由 query_pc_q 与 query_ghr_q 驱动 BTB、BHT 和可选 TAGE 的异步读端
+    // 固定宽度模式由 query_pc_q 驱动 BTB、BHT 和可选 TAGE 的异步读端
     // 这些预测表在当前周期产生 query_pc_q 的预测结果
     logic published_pred_taken;
     logic published_pred_branch;
     logic published_pred_jalr;
     logic [`INST_ADDR_WIDTH-1:0] published_pred_target;
-    logic [GHR_WIDTH-1:0] published_pred_ghr;
     logic fetch_meta_live_taken;
     logic fetch_meta_live_branch;
     logic fetch_meta_live_jalr;
-    logic [GHR_WIDTH-1:0] fetch_meta_live_ghr;
     // 固定宽度模式在预测错误修正地址或中断入口之后，先跳过该地址本身的预测
     // prediction_suspended 由 IFU 延后一拍的 suspend_after_jump_token_i 和本地等待标记组成
     // 该信号不使用当前周期 BRU 或中断的组合控制
@@ -1029,7 +980,7 @@ module enhanced_bpu #(
         pc_valid_i && !prediction_suspended && published_pred_branch;
     assign is_pred_jalr_o =
         pc_valid_i && !prediction_suspended && published_pred_jalr;
-    // prediction_suspended 为高时，预测错误修正地址或中断入口的 AXI 请求只保存查询 GHR
+    // prediction_suspended 为高时，预测错误修正地址或中断入口的 AXI 请求不产生有效预测
     // 此时预测方向、条件分支标记、JALR 标记和目标地址均输出零
     // 地址修正周期中，AXI AR 通道仍可能接收修正前 PC 的请求，AXI 请求清理逻辑会丢弃该批请求
     // 因此该请求仍保存原先的预测类别，当前 BRU 或中断控制不会直接驱动预测字段的 RAM 写数据
@@ -1041,17 +992,15 @@ module enhanced_bpu #(
         !prediction_suspended && published_pred_jalr;
     assign pred_target_o = prediction_suspended ?
         {`INST_ADDR_WIDTH{1'b0}} : published_pred_target;
-    assign pred_ghr_o = fetch_meta_live_ghr;
 
-    // 每个被 AXI 接受的读地址都保存对应的预测方向、控制流类别、目标地址和 GHR
+    // 每个被 AXI 接受的读地址都保存对应的预测方向、控制流类别和目标地址
     // 地址 FIFO 与指令 FIFO 使用相同槽编号传递这些字段，直到该请求的指令响应到达
     // 地址侧写入和响应侧复制均使用非阻塞赋值，响应在同一时钟沿只能读取写入前的槽内容
     // 该顺序避免返回指令与新请求的预测字段错配
     generate
         if (!ENABLE_C) begin : gen_fetch_meta_fifo
             localparam int FETCH_META_FLAGS_WIDTH = 3;
-            localparam int FETCH_META_DATA_WIDTH =
-                `INST_ADDR_WIDTH + BPU_GHR_BITS;
+            localparam int FETCH_META_DATA_WIDTH = `INST_ADDR_WIDTH;
             localparam int FETCH_META_WIDTH =
                 FETCH_META_FLAGS_WIDTH + FETCH_META_DATA_WIDTH;
             function automatic logic [FETCH_META_FLAGS_WIDTH-1:0]
@@ -1082,14 +1031,11 @@ module enhanced_bpu #(
             assign stored_live_fetch_meta_flags =
                 fetch_meta_flags_code(live_fetch_meta_flags);
             logic [FETCH_META_DATA_WIDTH-1:0] live_fetch_meta_data;
-            assign live_fetch_meta_data = {
-                prediction_suspended ? {`INST_ADDR_WIDTH{1'b0}} :
-                                       pred_target_o,
-                fetch_meta_live_ghr
-            };
+            assign live_fetch_meta_data =
+                prediction_suspended ? {`INST_ADDR_WIDTH{1'b0}} : pred_target_o;
             // 预测方向和控制流类别只有三个比特，使用四个显式双槽寄存器保存
-            // 这样 query_ghr_q 到 TAGE 的查询路径不会进入目标地址和 GHR 的宽数据存储端口
-            // 目标地址和 GHR 仍使用双槽数组支持异步读取
+            // 这样 TAGE 查询路径不会进入目标地址的宽数据存储端口
+            // 目标地址使用显式双槽标量寄存器保存
             logic [FETCH_META_FLAGS_WIDTH-1:0] fetch_addr_meta_flags0_q;
             logic [FETCH_META_FLAGS_WIDTH-1:0] fetch_addr_meta_flags1_q;
             logic [FETCH_META_FLAGS_WIDTH-1:0] fetch_inst_meta_flags0_q;
@@ -1099,7 +1045,7 @@ module enhanced_bpu #(
             logic [FETCH_META_DATA_WIDTH-1:0] fetch_inst_meta_data0_q;
             logic [FETCH_META_DATA_WIDTH-1:0] fetch_inst_meta_data1_q;
 
-            // 这些拼接 wire 保留原有的层次化观察名，供定向回归检查预测方向、类别、目标地址和 GHR
+            // 这些拼接 wire 保留原有的层次化观察名，供定向回归检查预测方向、类别和目标地址
             // 这些 wire 不驱动综合逻辑，实际运行数据使用上方显式标量寄存器（避免推断 RAMD32）
             logic [FETCH_META_WIDTH-1:0] fetch_addr_meta [0:1];
             logic [FETCH_META_WIDTH-1:0] fetch_inst_meta [0:1];
@@ -1213,15 +1159,13 @@ module enhanced_bpu #(
                 fetch_pred_taken_o,
                 fetch_is_pred_branch_o,
                 fetch_is_pred_jalr_o,
-                fetch_pred_target_o,
-                fetch_pred_ghr_o
+                fetch_pred_target_o
             } = selected_fetch_meta;
         end else begin : gen_no_fetch_meta_fifo
             assign fetch_pred_taken_o = 1'b0;
             assign fetch_is_pred_branch_o = 1'b0;
             assign fetch_is_pred_jalr_o = 1'b0;
             assign fetch_pred_target_o = {`INST_ADDR_WIDTH{1'b0}};
-            assign fetch_pred_ghr_o = {BPU_GHR_BITS{1'b0}};
         end
     endgenerate
 
@@ -1532,78 +1476,32 @@ module enhanced_bpu #(
         end
     end
 
-    // 压缩指令模式按提交顺序更新 GHR，固定宽度模式保存每次查询对应的地址和 GHR
+    // 压缩指令模式直接使用 IFU PC，固定宽度模式保存下一次查询地址
     // 两套状态由静态参数隔离，未选择的一套不会生成硬件
     generate
         if (ENABLE_C) begin : gen_c_predictor_state
-            logic [GHR_WIDTH-1:0] c_ghr_q;
-            logic [GHR_WIDTH-1:0] c_ghr_after_update;
-            logic c_update_is_control;
-            assign c_update_is_control =
-                update_valid_i && (update_kind_i != `BPKIND_INVALID);
-
-            if (GHR_WIDTH == 1) begin : gen_single_bit_c_ghr_update
-                assign c_ghr_after_update = real_taken_i;
-            end else begin : gen_multi_bit_c_ghr_update
-                assign c_ghr_after_update =
-                    {c_ghr_q[GHR_WIDTH-2:0], real_taken_i};
-            end
-
-            // 训练在当前时钟沿发生时，查询逻辑直接使用更新后的 GHR
-            assign predictor_ghr =
-                (update_valid_i && (update_kind_i != `BPKIND_INVALID)) ?
-                c_ghr_after_update : c_ghr_q;
             assign predictor_pc = pc_i;
             assign published_pred_taken = predict_taken;
             assign published_pred_branch = predict_branch;
             assign published_pred_jalr = predict_jalr;
             assign published_pred_target = predict_target;
-            assign published_pred_ghr = predictor_ghr;
-            assign fetch_meta_live_ghr = predictor_ghr;
             assign prediction_suspended = 1'b0;
-
-            always_ff @(posedge clk or negedge rst_n) begin
-                if (!rst_n) begin
-                    c_ghr_q <= {GHR_WIDTH{1'b0}};
-                end else if (c_update_is_control) begin
-                    c_ghr_q <= c_ghr_after_update;
-                end
-            end
         end else begin : gen_no_c_predictor_state
-            // 固定宽度模式在这两个寄存器中保存下一次查询的地址和 GHR
-            // 下一周期，唯一的 BTB、BHT 和 TAGE 异步读端由这组寄存器驱动
+            // 固定宽度模式在 query_pc_q 中保存下一次查询地址
+            // 下一周期，唯一的 BTB、BHT 和 TAGE 异步读端由该寄存器驱动
             logic [`INST_ADDR_WIDTH-1:0] query_pc_q;
-            logic [GHR_WIDTH-1:0]        query_ghr_q;
-            // previous_query_ghr_q 保存 query_ghr_q 的上一拍值
-            // IFU 完成跳转地址修正或切换中断入口后，恢复标记在下一拍才到达 BPU
-            // 因此恢复标记首次有效时，该寄存器保存地址修正前的查询 GHR
-            // 该值只恢复查询状态，不表示触发地址修正指令的精确提交 GHR
-            logic [GHR_WIDTH-1:0]        previous_query_ghr_q;
             // IFU 的恢复标记只持续一拍，AXI 读地址通道 stall 时无法覆盖完整恢复过程
             // 预测错误修正地址或中断入口尚未完成 AXI 地址握手时，该寄存器延长预测关闭状态
             // 该寄存器不使用当前 BRU 的组合控制
             logic                        suspend_after_jump_hold_q;
-            logic [GHR_WIDTH-1:0]       query_ghr_after_predict;
-            logic [GHR_WIDTH-1:0]       suspend_after_jump_query_ghr;
             logic                        suspend_after_jump_active;
             logic                        normal_query_advance;
 
-            // 只有已识别为条件分支的预测结果会推进查询 GHR
-            // 条件分支方向预测错误时，下方专用恢复分支写入执行级计算出的 GHR
-            if (GHR_WIDTH == 1) begin : gen_single_bit_query_ghr
-                assign query_ghr_after_predict = branch_dir_pred;
-            end else begin : gen_multi_bit_query_ghr
-                assign query_ghr_after_predict =
-                    {query_ghr_q[GHR_WIDTH-2:0], branch_dir_pred};
-            end
-
             assign predictor_pc = query_pc_q;
-            assign predictor_ghr = query_ghr_q;
             assign published_pred_taken = predict_taken;
             assign published_pred_branch = predict_branch;
             assign published_pred_jalr = predict_jalr;
             assign published_pred_target = predict_target;
-            assign published_pred_ghr = query_ghr_q;
 
             // 正常查询时，预测跳转采用最终预测目标地址，顺序执行采用当前 query_pc_q 加 4
             // 此选择器不使用 pc_valid_i，因为 BRU 跳转地址修正会将 pc_valid_i 清零
@@ -1637,14 +1535,6 @@ module enhanced_bpu #(
             assign prediction_suspended = suspend_after_jump_active;
             assign normal_query_advance = lookup_advance_i &&
                                           !suspend_after_jump_active;
-
-            // 预测关闭时，预测错误修正地址或中断入口的首个请求携带地址修正前保存的 GHR
-            // 若 AXI stall 延长关闭状态，首个关闭周期已恢复 GHR，后续周期直接继续使用该值
-            // 其他预测字段在模块输出端置零
-            assign fetch_meta_live_ghr = prediction_suspended ?
-                suspend_after_jump_query_ghr : query_ghr_q;
-            assign suspend_after_jump_query_ghr = suspend_after_jump_token_i ?
-                previous_query_ghr_q : query_ghr_q;
 
             // 扁平化 query_pc_q 次态选择：将不依赖 BTB 命中的顺序/恢复候选与跳转目标并行预计算，
             // 使 BTB 命中与 TAGE/BHT 方向预测在末级 5-input LUT 直接选择 query_pc_q 次态
@@ -1687,14 +1577,8 @@ module enhanced_bpu #(
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     query_pc_q <= reset_pc_i;
-                    query_ghr_q <= {GHR_WIDTH{1'b0}};
-                    previous_query_ghr_q <= {GHR_WIDTH{1'b0}};
                     suspend_after_jump_hold_q <= 1'b0;
                 end else begin
-                    // 本块无条件保存本拍更新前的查询 GHR
-                    // 该寄存器的数据和写使能不依赖当前 BRU 或中断控制，为下一拍恢复标记提供时序边界
-                    previous_query_ghr_q <= query_ghr_q;
-
                     // 条件分支方向预测错误使用独立的提前恢复信息
                     // 中断优先时，上层不会同时请求该恢复，因此该恢复可清除此前因 AXI stall 延长的关闭状态
                     if (cond_recovery_select_i) begin
@@ -1709,21 +1593,6 @@ module enhanced_bpu #(
                     end
 
                     query_pc_q <= query_pc_next_fast;
-
-                    if (cond_recovery_select_i) begin
-                        // 发射级寄存器随条件分支保存实际下一条地址和 GHR
-                        // 本拍同时更新查询地址和 GHR，不经过 BRU 的跳转地址总线
-                        query_ghr_q <= cond_recovery_ghr_i;
-                    end else if (suspend_after_jump_active) begin
-                        // IFU 已在上一拍将架构 PC 写为预测错误修正地址或中断入口
-                        // 当前周期将查询地址置为该已寄存地址的 PC+4，并关闭预测输出
-                        // 本块不会读取或转发当前 BRU 的跳转地址
-                        query_ghr_q <= suspend_after_jump_query_ghr;
-                    end else if (normal_query_advance) begin
-                        if (predict_is_cond_branch) begin
-                            query_ghr_q <= query_ghr_after_predict;
-                        end
-                    end
                 end
             end
         end
