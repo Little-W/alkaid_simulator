@@ -1,0 +1,125 @@
+{
+  "signal": [
+    {
+      "name": "clk",
+      "wave": "p......."
+    },
+    {},
+    [
+      "AGU 地址拆分",
+      {
+        "name": "inst_i",
+        "wave": "7x85x6x.",
+        "data": [
+          "LW0",
+          "SW0",
+          "LW1",
+          "LW2"
+        ]
+      },
+      {
+        "name": "cur_mem_addr_lo",
+        "wave": "7x85x6x.",
+        "data": [
+          "0020(s2)",
+          "0020(s2)",
+          "0020(s2)",
+          "0024(s3)"
+        ]
+      },
+      {
+        "name": "cur_tag_ok_eq",
+        "wave": "10.1010."
+      },
+      {
+        "name": "issue_lsu_hot_hit",
+        "wave": "10.1010."
+      }
+    ],
+    {},
+    [
+      "早期 DTCM 发起",
+      {
+        "name": "lsu_dtcm_early_ready",
+        "wave": "1..01..."
+      },
+      {
+        "name": "dtcm_early_re_o",
+        "wave": "10...10."
+      },
+      {
+        "name": "dtcm_early_raddr_o",
+        "wave": "7x...6x.",
+        "data": [
+          "0020",
+          "0024"
+        ]
+      }
+    ],
+    {},
+    [
+      "L0 冲突预检",
+      {
+        "name": "store_pending_valid",
+        "wave": "0..10..."
+      },
+      {
+        "name": "store_pending_idx",
+        "wave": "x..8x...",
+        "data": [
+          "set=2"
+        ]
+      },
+      {
+        "name": "pipe_meta_conflict_q",
+        "wave": "0...10.."
+      },
+      {
+        "name": "hot_meta_clear_q",
+        "wave": "0...10.."
+      }
+    ],
+    {},
+    [
+      "派遣与路径",
+      {
+        "name": "pipe_inst_valid_o",
+        "wave": "0101.010"
+      },
+      {
+        "name": "mem_addr_o",
+        "wave": "x7x85x6x",
+        "data": [
+          "0020",
+          "0020",
+          "0020",
+          "0024"
+        ]
+      },
+      {
+        "name": "lsu_hot_cache_hit_o",
+        "wave": "010...10"
+      },
+      {
+        "name": "LSU 执行路径",
+        "wave": "x7x85x6x",
+        "data": [
+          "快速返回",
+          "常规写回",
+          "转常规读",
+          "快速返回"
+        ]
+      }
+    ]
+  ],
+  "head": {
+    "text": "DISPATCH 地址高低位拆分、早期 DTCM 读发起与 LSU L0 Cache 在途写冲突预检时序",
+    "tick": 0
+  },
+  "foot": {
+    "text": "T0-T1: LW0 触发早期 DTCM 读/L0 命中 | T3-T4: SW0 在途导致 early_ready=0 且 L0 同组冲突取消，LW1 转常规读 | T5-T6: LW2(s3) 恢复快速返回"
+  },
+  "config": {
+    "hscale": 3
+  }
+}

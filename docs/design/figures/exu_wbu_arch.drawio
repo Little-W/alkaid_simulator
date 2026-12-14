@@ -1,0 +1,190 @@
+<mxfile host="app.diagrams.net" modified="2026-12-14T18:10:00.000Z" agent="Alkaid-DocGen" version="24.0.0">
+  <diagram id="exu-wbu-arch-google" name="EXU、Bypass Bank、WBU 与 CTRL 架构图">
+    <mxGraphModel adaptiveColors="auto" dx="1680" dy="860" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1680" pageHeight="860">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" value="&lt;b&gt;Alkaid 执行单元（EXU）、旁路寄存器组（Bypass Bank）、写回单元（WBU）与控制通路架构图&lt;/b&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=28;fontStyle=1;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="20" y="14" width="1640" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="disp_in" value="&lt;b&gt;分派级输入（DISPATCH / EX 流水接口）&lt;/b&gt;&lt;br&gt;操作数 · 预译码控制码 · 5 位 CSR 读选择码 · commit id · 预计算目标地址 · 旁路源编码" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F1F3F4;strokeColor=#202124;strokeWidth=2.0;fontSize=17;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="20" y="76" width="1640" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="alu_box" value="&lt;b&gt;ALU&lt;/b&gt;&lt;br&gt;共享加减与 Zba 移位加法&lt;br&gt;基数 4 移位与 Zbb / Zbs&lt;br&gt;6:3 CSA 压缩树 CPOP" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=1.8;fontSize=16;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="20" y="216" width="236" height="156" as="geometry" />
+        </mxCell>
+        <mxCell id="bru_box" value="&lt;b&gt;BRU&lt;/b&gt;&lt;br&gt;3:2 CSA 免进位 JALR 比较&lt;br&gt;分支失配判决与目标纠正&lt;br&gt;传统 / 增强 BPU 训练" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F28B82;strokeColor=#202124;strokeWidth=1.8;fontSize=16;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="278" y="216" width="236" height="156" as="geometry" />
+        </mxCell>
+        <mxCell id="mul_box" value="&lt;b&gt;MUL / Zbc&lt;/b&gt;&lt;br&gt;17×17 快速与多拍慢速通路&lt;br&gt;单项吞吐缓冲与等待槽&lt;br&gt;预寄存非零写回标志" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=1.8;fontSize=16;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="536" y="216" width="236" height="156" as="geometry" />
+        </mxCell>
+        <mxCell id="div_box" value="&lt;b&gt;DIV&lt;/b&gt;&lt;br&gt;串行恢复迭代状态机&lt;br&gt;除零单拍快速返回&lt;br&gt;无气泡无缝接续启动" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=1.8;fontSize=16;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="794" y="216" width="236" height="156" as="geometry" />
+        </mxCell>
+        <mxCell id="csru_box" value="&lt;b&gt;CSRU 与 CSR 寄存器堆&lt;/b&gt;&lt;br&gt;三选一新值计算与四级前递&lt;br&gt;因式分解 5 位预译码读&lt;br&gt;调试 CSR（dcsr/dpc）协同" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=1.8;fontSize=16;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="1052" y="216" width="236" height="156" as="geometry" />
+        </mxCell>
+        <mxCell id="clint_box" value="&lt;b&gt;CLINT 与 PLIC 中断异常协同&lt;/b&gt;&lt;br&gt;外部 / 定时 / 软件中断与同步异常编码&lt;br&gt;6 状态机顺序更新 mepc / mstatus / mcause&lt;br&gt;寄存 int_assert_o 屏蔽当拍写回" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F28B82;strokeColor=#202124;strokeWidth=1.8;fontSize=16;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="1324" y="216" width="336" height="156" as="geometry" />
+        </mxCell>
+        <mxCell id="byp_bank" value="&lt;b&gt;旁路寄存器组（Bypass Bank）&lt;/b&gt;&lt;br&gt;ALU 双 Bank 乒乓缓存 · LSU / MUL 单 Bank 缓存&lt;br&gt;两级 6-LUT 折叠操作数前递选择通路&lt;br&gt;RV32 原生 32 位进位链本地条件分支比较器" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=1.8;fontSize=16;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="20" y="452" width="530" height="184" as="geometry" />
+        </mxCell>
+        <mxCell id="wbu_arb" value="&lt;b&gt;写回单元（WBU）&lt;/b&gt;&lt;br&gt;LSU / MUL / ALU / DIV / CSR 七路固定优先级仲裁&lt;br&gt;深度 1 MUL 队列（预寄存 mul_ready_q）与深度 2 ALU 队列&lt;br&gt;三份并行最新写回编号表 WAW 过期过滤 · 打拍后 8:1 宽数据晚选" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#B7E1CD;strokeColor=#202124;strokeWidth=1.8;fontSize=16;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="586" y="452" width="702" height="184" as="geometry" />
+        </mxCell>
+        <mxCell id="ctrl_box" value="&lt;b&gt;全局控制通路（CTRL）&lt;/b&gt;&lt;br&gt;汇总 EXU / HDU / IRS 停顿请求&lt;br&gt;合并 BRU 跳转与 CLINT 冲刷标志&lt;br&gt;执行停顿时抑制当拍 PC 重定向" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F28B82;strokeColor=#202124;strokeWidth=1.8;fontSize=16;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="1324" y="452" width="336" height="184" as="geometry" />
+        </mxCell>
+        <mxCell id="out_disp" value="&lt;b&gt;前递与训练输出（至 DISPATCH / AGU / BPU）&lt;/b&gt;&lt;br&gt;旁路操作数 · ALU 至 AGU 快速前递 · 分支预测训练" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F1F3F4;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="20" y="716" width="530" height="96" as="geometry" />
+        </mxCell>
+        <mxCell id="out_gpr" value="&lt;b&gt;写回提交输出（至 GPR / CSR / HDU）&lt;/b&gt;&lt;br&gt;通用寄存器写回 · CSR 写回 · 释放 commit id 记分牌" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F1F3F4;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="586" y="716" width="702" height="96" as="geometry" />
+        </mxCell>
+        <mxCell id="out_ctrl" value="&lt;b&gt;流控输出（至 IFU / ID / DISPATCH）&lt;/b&gt;&lt;br&gt;PC 重定向 · 冲刷标志 · 各级停顿总线" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F1F3F4;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="1324" y="716" width="336" height="96" as="geometry" />
+        </mxCell>
+        <mxCell id="e_d_alu" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="138" y="156" as="sourcePoint" />
+            <mxPoint x="138" y="216" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_d_bru" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="396" y="156" as="sourcePoint" />
+            <mxPoint x="396" y="216" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_d_mul" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="654" y="156" as="sourcePoint" />
+            <mxPoint x="654" y="216" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_d_div" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="912" y="156" as="sourcePoint" />
+            <mxPoint x="912" y="216" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_d_csr" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1170" y="156" as="sourcePoint" />
+            <mxPoint x="1170" y="216" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_d_clint" value="" style="strokeColor=#202124;strokeWidth=2.0;dashed=1;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#202124;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1492" y="156" as="sourcePoint" />
+            <mxPoint x="1492" y="216" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_alu_byp" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#202124;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="138" y="372" as="sourcePoint" />
+            <mxPoint x="138" y="452" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_byp_bru" value="" style="strokeColor=#202124;strokeWidth=2.0;dashed=1;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#202124;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="396" y="452" as="sourcePoint" />
+            <mxPoint x="396" y="372" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_mul_wbu" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#202124;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="654" y="372" as="sourcePoint" />
+            <mxPoint x="654" y="452" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_div_wbu" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#202124;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="912" y="372" as="sourcePoint" />
+            <mxPoint x="912" y="452" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_csr_wbu" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#202124;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1170" y="372" as="sourcePoint" />
+            <mxPoint x="1170" y="452" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_csr_clint" value="" style="strokeColor=#202124;strokeWidth=2.0;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1288" y="294" as="sourcePoint" />
+            <mxPoint x="1324" y="294" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_clint_ctrl" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#202124;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1492" y="372" as="sourcePoint" />
+            <mxPoint x="1492" y="452" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_byp_wbu" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="550" y="544" as="sourcePoint" />
+            <mxPoint x="586" y="544" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_wbu_ctrl" value="" style="strokeColor=#202124;strokeWidth=2.0;dashed=1;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1288" y="544" as="sourcePoint" />
+            <mxPoint x="1324" y="544" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_byp_out" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#202124;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="285" y="636" as="sourcePoint" />
+            <mxPoint x="285" y="716" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_wbu_out" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#202124;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="937" y="636" as="sourcePoint" />
+            <mxPoint x="937" y="716" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_ctrl_out" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#202124;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1492" y="636" as="sourcePoint" />
+            <mxPoint x="1492" y="716" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="lbl_e_d_clint_0" value="系统/异常" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="1500" y="174" width="90" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_alu_byp_0" value="单拍旁路" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="146" y="400" width="90" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_byp_bru_0" value="快速比较" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="404" y="400" width="90" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_mul_wbu_0" value="乘法写回" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="662" y="400" width="90" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_div_wbu_0" value="除法写回" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="920" y="400" width="90" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_csr_wbu_0" value="CSR 写回" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="1178" y="400" width="90" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_clint_ctrl_0" value="冲刷/异常" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="1500" y="400" width="90" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_byp_out_0" value="前递与训练" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="293" y="664" width="110" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_wbu_out_0" value="打拍写回与提交" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="945" y="664" width="140" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_ctrl_out_0" value="停顿与重定向" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="1500" y="664" width="120" height="22" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

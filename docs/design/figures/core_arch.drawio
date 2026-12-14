@@ -1,0 +1,329 @@
+<mxfile host="app.diagrams.net" modified="2026-12-15T02:10:00.000Z" agent="Alkaid-DocGen" version="24.0.0">
+  <diagram id="core-arch-cortex-a510" name="Alkaid 处理器核微架构图（ARM Cortex 风格）">
+    <mxGraphModel adaptiveColors="auto" dx="1440" dy="1040" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1440" pageHeight="1040">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+
+        <!-- 顶部主标题（居中加粗，仿 Cortex-A510 风格） -->
+        <mxCell id="title" value="&lt;b&gt;Alkaid 处理器核微架构图（RV32 / RV64 参数化三/四/五级流水线）&lt;/b&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=24;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="180" y="14" width="1080" height="40" as="geometry"/>
+        </mxCell>
+
+        <!-- ==================== 三大无边框水平柔和背景分区（仿 ARM Cortex-A510） ==================== -->
+        <!-- 1. Front End（柔和浅黄 #FFF8E1） -->
+        <mxCell id="band_fe" value="&lt;b&gt;Front End（前端）&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFF8E1;strokeColor=none;verticalAlign=bottom;align=left;spacingLeft=26;spacingBottom=14;fontSize=20;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="40" y="66" width="1360" height="278" as="geometry"/>
+        </mxCell>
+
+        <!-- 2. Execution Engine（柔和薄荷绿 #E8F8F0） -->
+        <mxCell id="band_ee" value="&lt;b&gt;Execution Engine（执行引擎）&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E8F8F0;strokeColor=none;verticalAlign=bottom;align=left;spacingLeft=26;spacingBottom=14;fontSize=20;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="40" y="344" width="1360" height="356" as="geometry"/>
+        </mxCell>
+
+        <!-- 3. Memory Subsystem（柔和淡紫 #EFEAF8） -->
+        <mxCell id="band_mem" value="&lt;b&gt;Memory Subsystem（访存与总线接口子系统）&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#EFEAF8;strokeColor=none;verticalAlign=top;align=center;spacingTop=12;fontSize=20;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="40" y="700" width="1360" height="296" as="geometry"/>
+        </mxCell>
+
+        <!-- ==================== FRONT END 模块（紧贴子格 + 柔和粉/橙/绿） ==================== -->
+        <!-- 左侧：Branch Predictor（暖橙外框 + 紧贴粉色子表） -->
+        <mxCell id="bp_outer" value="&lt;b&gt;Branch Predictor（分支预测器）&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBD49B;strokeColor=#9C6500;strokeWidth=1.4;verticalAlign=top;align=center;spacingTop=6;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="76" y="76" width="330" height="212" as="geometry"/>
+        </mxCell>
+        <mxCell id="bp_btb" value="BTB（128 项折叠索引目标缓冲）" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBD6D5;strokeColor=#8C4A48;strokeWidth=1.1;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="92" y="110" width="298" height="40" as="geometry"/>
+        </mxCell>
+        <mxCell id="bp_tage" value="TAGE（4 表历史）/ Gshare / BHT" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBD6D5;strokeColor=#8C4A48;strokeWidth=1.1;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="92" y="150" width="298" height="40" as="geometry"/>
+        </mxCell>
+        <mxCell id="bp_loop" value="Loop Predictor（8 项循环预测器）" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBD6D5;strokeColor=#8C4A48;strokeWidth=1.1;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="92" y="190" width="298" height="40" as="geometry"/>
+        </mxCell>
+        <mxCell id="bp_ras" value="Return Stack（深度 2 返回地址栈）" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBD6D5;strokeColor=#8C4A48;strokeWidth=1.1;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="92" y="230" width="298" height="40" as="geometry"/>
+        </mxCell>
+
+        <!-- 中上：IFU 取指单元 -->
+        <mxCell id="ifu_top" value="&lt;b&gt;PC 生成与 4 项环形地址缓冲（iFetch · boot_sel_i）&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBD6D5;strokeColor=#8C4A48;strokeWidth=1.3;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="486" y="76" width="484" height="42" as="geometry"/>
+        </mxCell>
+        <mxCell id="ifu_main" value="&lt;b&gt;IFU 取指主机与 ifu_tcm_router&lt;/b&gt;&lt;br&gt;ITCM 单周期直连 · M0 AXI4（2 笔在途 · 批次号过滤）" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBD6D5;strokeColor=#8C4A48;strokeWidth=1.4;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="486" y="118" width="484" height="72" as="geometry"/>
+        </mxCell>
+        <mxCell id="ifu_rvc" value="&lt;b&gt;RVC 整理器&lt;/b&gt;&lt;br&gt;16/32 位跨字拼接" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBD49B;strokeColor=#9C6500;strokeWidth=1.3;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="970" y="130" width="176" height="60" as="geometry"/>
+        </mxCell>
+
+        <!-- 中下：Decode 译码级 -->
+        <mxCell id="dec_outer" value="&lt;b&gt;IDU 译码、保留栈与级间寄存器（idu_id_pipe）&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFF3CD;strokeColor=#D68910;strokeWidth=1.4;verticalAlign=top;align=center;spacingTop=6;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="486" y="236" width="484" height="92" as="geometry"/>
+        </mxCell>
+        <mxCell id="dec_irs" value="IRS（3 项）" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#D4EFDF;strokeColor=#5E9E6B;strokeWidth=1.2;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="502" y="272" width="142" height="42" as="geometry"/>
+        </mxCell>
+        <mxCell id="dec_rvc" value="RVC 解压器" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#D4EFDF;strokeColor=#5E9E6B;strokeWidth=1.2;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="644" y="272" width="142" height="42" as="geometry"/>
+        </mxCell>
+        <mxCell id="dec_main" value="译码与直出触发器" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#D4EFDF;strokeColor=#5E9E6B;strokeWidth=1.2;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="786" y="272" width="168" height="42" as="geometry"/>
+        </mxCell>
+
+        <!-- 右侧提示：CTRL 流水线控制与调试暂停 -->
+        <mxCell id="ctrl_tag" value="&lt;b&gt;CTRL 控制与调试&lt;/b&gt;&lt;br&gt;停顿 / 冲刷 / dbg_halt" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBD49B;strokeColor=#9C6500;strokeWidth=1.3;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1166" y="256" width="190" height="72" as="geometry"/>
+        </mxCell>
+
+        <!-- ==================== EXECUTION ENGINE 模块 ==================== -->
+        <!-- 顶部：Dispatch 派遣控制横条 + 左侧 HDU + 右侧 AGU -->
+        <mxCell id="hdu_box" value="&lt;b&gt;HDU 冒险检测&lt;/b&gt;&lt;br&gt;RAW / 二级 WAW 树" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFE6CC;strokeColor=#D68910;strokeWidth=1.4;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="76" y="366" width="194" height="58" as="geometry"/>
+        </mxCell>
+        <mxCell id="disp_bar" value="&lt;b&gt;Dispatch 派遣与发射控制（轻度乱序单发射 · 等待捕获与旁路唤醒）&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFE6CC;strokeColor=#D68910;strokeWidth=1.5;fontSize=16;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="304" y="366" width="840" height="58" as="geometry"/>
+        </mxCell>
+        <mxCell id="agu_box" value="&lt;b&gt;AGU 地址预计算&lt;/b&gt;&lt;br&gt;L0 预检 / 分支目标" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFE6CC;strokeColor=#D68910;strokeWidth=1.4;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1178" y="366" width="184" height="58" as="geometry"/>
+        </mxCell>
+
+        <!-- 中部：Integer Register File + exu_bypass_bank 宽粉色横条 -->
+        <mxCell id="rf_bar" value="&lt;b&gt;Integer Register File（32 × XLEN）· CSR · exu_bypass_bank（双 Bank 前递）&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBD6D5;strokeColor=#8C4A48;strokeWidth=1.5;fontSize=16;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="304" y="458" width="840" height="54" as="geometry"/>
+        </mxCell>
+
+        <!-- 下部执行管线列 -->
+        <mxCell id="pipe_lsu_agu" value="&lt;b&gt;Load / Store&lt;/b&gt;&lt;br&gt;访存发射管线" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#D4EFDF;strokeColor=#5E9E6B;strokeWidth=1.3;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="304" y="540" width="150" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="pipe_alu" value="&lt;b&gt;ALU&lt;/b&gt;&lt;br&gt;整数 / 位操作" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#DCE8FC;strokeColor=#5B7DB1;strokeWidth=1.3;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="484" y="540" width="156" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="pipe_mul" value="&lt;b&gt;INT MUL&lt;/b&gt;&lt;br&gt;快慢双通路乘法" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#DCE8FC;strokeColor=#5B7DB1;strokeWidth=1.3;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="664" y="540" width="146" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="pipe_div" value="&lt;b&gt;INT DIV&lt;/b&gt;&lt;br&gt;迭代除法与取余" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#DCE8FC;strokeColor=#5B7DB1;strokeWidth=1.3;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="834" y="540" width="146" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="pipe_bru_csr" value="&lt;b&gt;BRU / CSRU&lt;/b&gt;&lt;br&gt;分支判决与特权" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#DCE8FC;strokeColor=#5B7DB1;strokeWidth=1.3;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1004" y="540" width="140" height="64" as="geometry"/>
+        </mxCell>
+
+        <!-- WBU 有限乱序写回仲裁条 -->
+        <mxCell id="wbu_bar" value="&lt;b&gt;WBU（有限乱序写回仲裁与寄存器提交）&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBD6D5;strokeColor=#8C4A48;strokeWidth=1.5;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="484" y="634" width="660" height="46" as="geometry"/>
+        </mxCell>
+
+        <!-- ==================== MEMORY SUBSYSTEM 模块 ==================== -->
+        <!-- 左上：Load/Store Unit + lsu_dtcm_router -->
+        <mxCell id="lsu_outer" value="&lt;b&gt;Load / Store Unit（LSU）与 DTCM 路由器（lsu_dtcm_router）&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFF3CD;strokeColor=#D68910;strokeWidth=1.4;verticalAlign=top;align=center;spacingTop=6;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="96" y="750" width="580" height="96" as="geometry"/>
+        </mxCell>
+        <mxCell id="lsu_iq" value="移位输入队列（2 项）" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBD6D5;strokeColor=#8C4A48;strokeWidth=1.1;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="114" y="786" width="180" height="44" as="geometry"/>
+        </mxCell>
+        <mxCell id="lsu_sb" value="写响应跟踪表（4 项）" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBD6D5;strokeColor=#8C4A48;strokeWidth=1.1;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="294" y="786" width="180" height="44" as="geometry"/>
+        </mxCell>
+        <mxCell id="lsu_lb" value="早期读解耦 / 原子拆分" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBD6D5;strokeColor=#8C4A48;strokeWidth=1.1;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="474" y="786" width="184" height="44" as="geometry"/>
+        </mxCell>
+
+        <!-- 左下：LSU L0 Cache + 冲突检查 -->
+        <mxCell id="l0_cache" value="&lt;b&gt;LSU L0 Cache&lt;/b&gt;&lt;br&gt;参数化 1/2 路 · 单周期命中返回" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBD6D5;strokeColor=#8C4A48;strokeWidth=1.4;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="96" y="898" width="320" height="72" as="geometry"/>
+        </mxCell>
+        <mxCell id="l0_raw" value="&lt;b&gt;RAW / WAR 冲突检查&lt;/b&gt;&lt;br&gt;MMIO 自动绕过" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBD49B;strokeColor=#9C6500;strokeWidth=1.3;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="416" y="910" width="204" height="60" as="geometry"/>
+        </mxCell>
+
+        <!-- 右侧：处理器核直连 TCM 与外部 AXI4-Full 双主口接口 -->
+        <mxCell id="axi_if" value="&lt;b&gt;直连 TCM 与 AXI4-Full 双主口接口&lt;/b&gt;&lt;br&gt;ITCM/DTCM 单周期直连 · M0/M1 AXI4 · 默认 1 级主端乒乓缓冲" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBD6D5;strokeColor=#8C4A48;strokeWidth=1.4;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="760" y="898" width="584" height="72" as="geometry"/>
+        </mxCell>
+        <mxCell id="irq_if" value="&lt;b&gt;CLINT / PLIC 与 JTAG 调试接口&lt;/b&gt;&lt;br&gt;int_assert / int_jump · dbg_halt / progbuf" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBD49B;strokeColor=#9C6500;strokeWidth=1.3;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1036" y="782" width="308" height="64" as="geometry"/>
+        </mxCell>
+
+        <!-- ==================== 浅紫蓝块状箭头 (#A3A8F0) + 细黑控制箭头 ==================== -->
+        <!-- Branch Predictor -> IFU -->
+        <mxCell id="e_bp_ifu" value="" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#111111;strokeWidth=1.6;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="406" y="154" as="sourcePoint"/>
+            <mxPoint x="486" y="154" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- IFU -> IDU -->
+        <mxCell id="a_ifu_dec" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=3.2;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="728" y="190" as="sourcePoint"/>
+            <mxPoint x="728" y="236" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="lbl_fetch_bw" value="32 / 64 位指令字" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="746" y="200" width="140" height="24" as="geometry"/>
+        </mxCell>
+
+        <!-- IDU -> Dispatch -->
+        <mxCell id="a_dec_d1" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=2.6;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="594" y="328" as="sourcePoint"/>
+            <mxPoint x="594" y="366" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="a_dec_d2" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=2.6;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="728" y="328" as="sourcePoint"/>
+            <mxPoint x="728" y="366" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="a_dec_d3" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=2.6;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="866" y="328" as="sourcePoint"/>
+            <mxPoint x="866" y="366" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- HDU <-> Dispatch，Dispatch <-> AGU -->
+        <mxCell id="e_hdu_disp" value="" style="strokeColor=#111111;strokeWidth=1.6;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="270" y="395" as="sourcePoint"/>
+            <mxPoint x="304" y="395" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_disp_agu" value="" style="strokeColor=#111111;strokeWidth=1.6;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1144" y="395" as="sourcePoint"/>
+            <mxPoint x="1178" y="395" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- Dispatch -> Register File -->
+        <mxCell id="a_disp_rf1" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=2.6;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="460" y="424" as="sourcePoint"/>
+            <mxPoint x="460" y="458" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="a_disp_rf2" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=2.6;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="728" y="424" as="sourcePoint"/>
+            <mxPoint x="728" y="458" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="a_disp_rf3" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=2.6;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="990" y="424" as="sourcePoint"/>
+            <mxPoint x="990" y="458" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- Register File -> 5 条执行管线 -->
+        <mxCell id="a_rf_lsu" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=2.6;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="379" y="512" as="sourcePoint"/>
+            <mxPoint x="379" y="540" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="a_rf_alu" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=2.6;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="562" y="512" as="sourcePoint"/>
+            <mxPoint x="562" y="540" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="a_rf_mul" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=2.6;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="737" y="512" as="sourcePoint"/>
+            <mxPoint x="737" y="540" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="a_rf_div" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=2.6;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="907" y="512" as="sourcePoint"/>
+            <mxPoint x="907" y="540" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="a_rf_bru" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=2.6;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1074" y="512" as="sourcePoint"/>
+            <mxPoint x="1074" y="540" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- 执行管线 -> WBU -->
+        <mxCell id="a_alu_wbu" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=2.6;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="562" y="604" as="sourcePoint"/>
+            <mxPoint x="562" y="634" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="a_mul_wbu" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=2.6;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="737" y="604" as="sourcePoint"/>
+            <mxPoint x="737" y="634" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="a_div_wbu" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=2.6;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="907" y="604" as="sourcePoint"/>
+            <mxPoint x="907" y="634" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="a_bru_wbu" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=2.6;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1074" y="604" as="sourcePoint"/>
+            <mxPoint x="1074" y="634" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- Load/Store 管线直贯向下进入 LSU -->
+        <mxCell id="a_pipe_to_lsu" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=3.2;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="379" y="604" as="sourcePoint"/>
+            <mxPoint x="379" y="750" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- LSU <-> LSU L0 Cache -->
+        <mxCell id="a_lsu_l0_dn" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=2.6;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="200" y="846" as="sourcePoint"/>
+            <mxPoint x="200" y="898" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="a_lsu_l0_up" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=2.6;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="308" y="898" as="sourcePoint"/>
+            <mxPoint x="308" y="846" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="lbl_l0_bw" value="单周期 L0 命中返回&lt;br&gt;写更新 / 写失效" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="330" y="852" width="180" height="40" as="geometry"/>
+        </mxCell>
+
+        <!-- LSU / L0 -> TCM 与 AXI4 接口 -->
+        <mxCell id="a_l0_axi" value="" style="blockArrow=1;strokeColor=#A3A8F0;strokeWidth=3.2;startArrow=block;endArrow=block;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="620" y="940" as="sourcePoint"/>
+            <mxPoint x="760" y="940" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="lbl_axi_bw" value="TCM / AXI4" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=14;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="636" y="908" width="108" height="24" as="geometry"/>
+        </mxCell>
+
+        <!-- 中断与调试接口 -> CTRL -->
+        <mxCell id="e_irq_ctrl" value="" style="strokeColor=#111111;strokeWidth=1.6;dashed=1;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1344" y="814" as="sourcePoint"/>
+            <mxPoint x="1356" y="292" as="targetPoint"/>
+            <Array as="points">
+              <mxPoint x="1384" y="814"/>
+              <mxPoint x="1384" y="292"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

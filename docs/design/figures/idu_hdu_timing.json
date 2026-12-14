@@ -1,0 +1,28 @@
+{
+  "signal": [
+    { "name": "clk", "wave": "p........" },
+    { "name": "IF/ID 输入指令", "wave": "=====x.==", "data": ["I1:addi", "I2:add", "I3:sub", "I4:xor", "I5:or", "I6:and", "I7:sll"] },
+    { "name": "IRS fifo_count", "wave": "=..===.==", "data": ["0(直通)", "1(存I3)", "2(出I3)", "2(出I4)", "1(出I5)", "0(直通)", "0(直通)"] },
+    { "name": "payload_bank_sel_q", "wave": "010..1010" },
+    { "name": "ID/EX 当前指令", "wave": "==3.5====", "data": ["I0:lw x1", "I1:addi", "I2(等x1)", "I2(旁路)", "I3(id=2)", "I4(id=0)", "I5(id=1)", "I6(id=3)"] },
+    { "name": "rs1_dep_valid_o", "wave": "0.1..0..." },
+    { "name": "rs1_dep_id_o", "wave": "x.3..x...", "data": ["id=0"] },
+    { "name": "lsu_load_bypass_i", "wave": "0...10..." },
+    { "name": "bypass_src_op1_o", "wave": "2...52...", "data": ["NONE", "LSU", "NONE"] },
+    { "name": "raw_hazard_o", "wave": "0.1.0...." },
+    { "name": "CU_STALL_ID", "wave": "0.1.0...." },
+    { "name": "commit_valid_i", "wave": "0.10.1.0." },
+    { "name": "commit_id_i", "wave": "x.4x.34x.", "data": ["id=1", "id=0", "id=1"] },
+    { "name": "fifo_valid (记分牌)", "wave": "====.====", "data": ["0000", "0001", "0011", "0001", "0011", "0110", "0101", "0111"] }
+  ],
+  "head": {
+    "text": "Alkaid 五级流水线数据冒险检测、乒乓打拍保持与 LSU 实时旁路解除时序图",
+    "tick": 0
+  },
+  "foot": {
+    "text": "T0-T1 乒乓翻转发射 | T2-T3 I2 写后读暂停、IRS 存 I3/I4 | T4 LSU 旁路解除 | T5-T7 释放并排空"
+  },
+  "config": {
+    "hscale": 2
+  }
+}

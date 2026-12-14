@@ -1,0 +1,130 @@
+<mxfile host="app.diagrams.net" modified="2026-12-15T02:15:00.000Z" agent="Alkaid-DocGen" version="24.0.0">
+  <diagram id="ifu-bpu-arch-google" name="IFU 与 BPU 内部架构图">
+    <mxGraphModel adaptiveColors="auto" dx="1820" dy="1000" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1820" pageHeight="1000">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" value="&lt;b&gt;Alkaid 取指单元（IFU）与分支预测单元（BPU）架构图&lt;/b&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=32;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="160" y="10" width="1500" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="axi_bus" value="&lt;b&gt;外部 AXI4-Full 指令总线（AR / R 通道）&lt;/b&gt;&lt;br&gt;连接外部 ICache / BootROM / SRAM" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=2.0;fontSize=19;titleFontSize=21;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="450" y="68" width="440" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="itcm_port" value="&lt;b&gt;ITCM 直连只读端口（128 KiB）&lt;/b&gt;&lt;br&gt;0x0800_0000 窗口 · 单周期零气泡取指" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#B7E1CD;strokeColor=#202124;strokeWidth=2.0;fontSize=19;titleFontSize=21;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="930" y="68" width="440" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="ifu_frame" value="&lt;b&gt;取指单元（IFU）&lt;/b&gt;" style="rounded=1;arcSize=3;whiteSpace=wrap;html=1;fillColor=#F8F9FA;strokeColor=#5F6368;strokeWidth=1.8;dashed=1;verticalAlign=top;align=left;spacingTop=10;spacingLeft=18;fontSize=22;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="24" y="230" width="1772" height="584" as="geometry" />
+        </mxCell>
+        <mxCell id="ctrl_in" value="&lt;b&gt;控制、复位与恢复输入&lt;/b&gt;&lt;br&gt;reset_pc_i / 中断入口 / BRU 纠正&lt;br&gt;条件恢复（PC、taken）/ 冲刷暂停" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F28B82;strokeColor=#202124;strokeWidth=1.8;fontSize=18;titleFontSize=20;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="48" y="274" width="360" height="110" as="geometry" />
+        </mxCell>
+        <mxCell id="tcm_router" value="&lt;b&gt;ITCM / AXI 取指路由器（ifu_tcm_router）&lt;/b&gt;&lt;br&gt;ITCM 地址窗译码 · 跨通路互斥保序（最多 2 笔 ITCM 在途）&lt;br&gt;2 项移位队头 Skid 队列 · 预寄存 1 位发射许可标志" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#B7E1CD;strokeColor=#202124;strokeWidth=1.8;fontSize=18;titleFontSize=20;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="550" y="274" width="720" height="110" as="geometry" />
+        </mxCell>
+        <mxCell id="ifetch_pc" value="&lt;b&gt;程序计数器（ifu_ifetch）&lt;/b&gt;&lt;br&gt;固定优先级仲裁：&lt;br&gt;中断 &gt; 条件恢复 &gt; BRU 纠正&lt;br&gt;&gt; 预测跳转 &gt; 停顿 &gt; 顺序步进&lt;br&gt;5 位分组并行前缀递增器&lt;br&gt;五级定宽四组并行 PC 寄存" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=1.8;fontSize=18;titleFontSize=20;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="48" y="450" width="360" height="342" as="geometry" />
+        </mxCell>
+        <mxCell id="axi_master" value="&lt;b&gt;AXI4 取指主机（ifu_axi_master）&lt;/b&gt;&lt;br&gt;4 项合并环形 PC 缓冲（pc_ring）&lt;br&gt;2 项指令 FIFO · 2 项标量批次队列&lt;br&gt;单拍延迟清理（fifo_cleanup_pending_q）" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=1.8;fontSize=18;titleFontSize=20;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="500" y="450" width="404" height="132" as="geometry" />
+        </mxCell>
+        <mxCell id="rvc_align" value="&lt;b&gt;可选 RVC 流整理器（ifu_c_stream）&lt;/b&gt;&lt;br&gt;16 位半字拆分与高半字暂存&lt;br&gt;跨 32 位边界拼接与上游背压&lt;br&gt;冲刷即时清零暂存有效位" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=1.8;fontSize=18;titleFontSize=20;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1044" y="450" width="326" height="132" as="geometry" />
+        </mxCell>
+        <mxCell id="bpu_box" value="&lt;b&gt;分支预测单元（enhanced_bpu / sbpu，参数化三选一）&lt;/b&gt;&lt;br&gt;单 Bank 128 项 BTB · 双模态 BHT（直连 PC 索引，已裁剪外部 GHR）&lt;br&gt;2–4 表 TAGE（64×2 双 Bank 并行 6-LUT 标签比较 · 16 位 Taken-Branch PHR）&lt;br&gt;8 项循环预测器 · 移位式 RAS · 双槽标量取指元数据寄存器" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=1.8;fontSize=18;titleFontSize=20;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="500" y="644" width="870" height="148" as="geometry" />
+        </mxCell>
+        <mxCell id="if_id_pipe" value="&lt;b&gt;IF/ID 流水级（ifu_pipe）&lt;/b&gt;&lt;br&gt;指令码 / PC / 预测结果打拍&lt;br&gt;组合 RVC 解压器&lt;br&gt;（rvc_decompressor）&lt;br&gt;单拍延迟冲刷屏蔽&lt;br&gt;（flush_pending）&lt;br&gt;输出至译码单元（IDU）" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#B7E1CD;strokeColor=#202124;strokeWidth=1.8;fontSize=18;titleFontSize=20;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1460" y="450" width="312" height="342" as="geometry" />
+        </mxCell>
+        <mxCell id="bpu_train" value="&lt;b&gt;执行级分支训练与表项更新接口（来自 EXU / BRU）&lt;/b&gt;&lt;br&gt;bp_enh_update_*（PC / 目标 / 顺序地址 / 类别 / 方向 / 后向标志）· sbpu 与 JALR 目标更新" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F28B82;strokeColor=#202124;strokeWidth=2.0;fontSize=18;titleFontSize=20;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="500" y="886" width="870" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="e_axi_router" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;fontSize=16;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="720" y="152" as="sourcePoint" />
+            <mxPoint x="720" y="274" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_itcm_router" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;fontSize=16;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1100" y="152" as="sourcePoint" />
+            <mxPoint x="1100" y="274" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_router_master" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;fontSize=16;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="702" y="384" as="sourcePoint" />
+            <mxPoint x="702" y="450" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_ctrl_pc" value="" style="strokeColor=#C5221F;strokeWidth=2.2;dashed=1;endArrow=classic;fontSize=16;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="228" y="384" as="sourcePoint" />
+            <mxPoint x="228" y="450" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_pc_master" value="取指 PC" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=16;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="408" y="516" as="sourcePoint" />
+            <mxPoint x="500" y="516" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_master_rvc" value="指令字 / 背压" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;fontSize=16;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="904" y="516" as="sourcePoint" />
+            <mxPoint x="1044" y="516" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_rvc_pipe" value="指令流" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=16;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1370" y="516" as="sourcePoint" />
+            <mxPoint x="1460" y="516" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_master_bpu" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=16;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="702" y="582" as="sourcePoint" />
+            <mxPoint x="702" y="644" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_bpu_pc" value="预测跳转" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=16;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="500" y="718" as="sourcePoint" />
+            <mxPoint x="408" y="718" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_bpu_pipe" value="预测结果" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=16;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1370" y="718" as="sourcePoint" />
+            <mxPoint x="1460" y="718" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_train_bpu" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=16;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="935" y="886" as="sourcePoint" />
+            <mxPoint x="935" y="792" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="lbl_e_axi_router_0" value="外部 AXI AR/R" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="728" y="200" width="150" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_itcm_router_0" value="ITCM 直连读口" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1108" y="200" width="150" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_router_master_0" value="内部 AXI 读通道" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="710" y="404" width="160" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_ctrl_pc_0" value="纠正 / 冲刷 / 复位 PC" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#C5221F;" vertex="1" parent="1">
+          <mxGeometry x="236" y="404" width="190" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_master_bpu_0" value="槽位指针 / 握手状态" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="710" y="600" width="180" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_train_bpu_0" value="提交训练与表项更新" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="943" y="826" width="200" height="24" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

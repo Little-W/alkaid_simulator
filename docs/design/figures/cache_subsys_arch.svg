@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1728" height="956" viewBox="-4 -18 1728 956">
+<defs>
+  <style>
+    text { font-family: "Noto Sans CJK SC", "Noto Sans", "PingFang SC", "Microsoft YaHei", sans-serif; text-rendering: geometricPrecision; }
+  </style>
+  <marker id="arrow_end_classic_202124" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+  <marker id="arrow_start_classic_202124" viewBox="0 0 11 10" refX="1" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 10 1 L 1 5 L 10 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+  <marker id="arrow_end_classic_D93025" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#D93025" stroke="none" stroke-width="1.5"/></marker>
+</defs>
+<rect x="-4" y="-18" width="1728" height="956" fill="#ffffff"/>
+<text x="860.0" y="38.3" font-size="28.0" font-weight="700" fill="#202124" text-anchor="middle">Alkaid 高速缓存、存储与总线互联子系统架构图（dev 643b9466）</text>
+<rect x="24.0" y="160.0" width="300.0" height="140.0" rx="14.0" ry="14.0" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<text x="174.0" y="208.6" font-size="19.0" font-weight="700" fill="#202124" text-anchor="middle">IFU 取指主口（M0）</text>
+<text x="174.0" y="234.3" font-size="19.0" font-weight="400" fill="#202124" text-anchor="middle">直连 ITCM 读口</text>
+<text x="174.0" y="259.9" font-size="19.0" font-weight="400" fill="#202124" text-anchor="middle">只读 AXI4-Full 通道</text>
+<rect x="404.0" y="160.0" width="376.0" height="140.0" rx="14.0" ry="14.0" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<text x="592.0" y="209.8" font-size="18.0" font-weight="700" fill="#202124" text-anchor="middle">可选 ICache 与读乒乓缓存</text>
+<text x="592.0" y="234.1" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">axi_lite_ro_cache（仅缓存 SRAM）</text>
+<text x="592.0" y="258.4" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">axi_full_read_pingpong（默认 1 级切拍）</text>
+<rect x="1266.0" y="160.0" width="430.0" height="140.0" rx="14.0" ry="14.0" fill="#B7E1CD" stroke="#202124" stroke-width="1.8"/>
+<text x="1481.0" y="209.8" font-size="18.0" font-weight="700" fill="#202124" text-anchor="middle">ITCM / DTCM 存储器封装</text>
+<text x="1481.0" y="234.1" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">ITCM 128 KiB · DTCM 64/256 KiB</text>
+<text x="1481.0" y="258.4" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">直连优先 · AXI4 后门 · 同拍 RAW 旁路</text>
+<rect x="24.0" y="360.0" width="300.0" height="140.0" rx="14.0" ry="14.0" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<text x="174.0" y="408.6" font-size="19.0" font-weight="700" fill="#202124" text-anchor="middle">LSU / SBA 访存主口（M1）</text>
+<text x="174.0" y="434.3" font-size="19.0" font-weight="400" fill="#202124" text-anchor="middle">直连 DTCM 读写口</text>
+<text x="174.0" y="459.9" font-size="19.0" font-weight="400" fill="#202124" text-anchor="middle">全功能 AXI4-Full 通道</text>
+<rect x="404.0" y="360.0" width="376.0" height="140.0" rx="14.0" ry="14.0" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<text x="592.0" y="409.8" font-size="18.0" font-weight="700" fill="#202124" text-anchor="middle">可选 DCache 与五通道乒乓缓存</text>
+<text x="592.0" y="434.1" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">axi_lite_rw_cache（写通 · 仅缓存 SRAM）</text>
+<text x="592.0" y="458.4" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">axi_full_pingpong（默认 1 级切拍）</text>
+<rect x="1266.0" y="360.0" width="430.0" height="140.0" rx="14.0" ry="14.0" fill="#B7E1CD" stroke="#202124" stroke-width="1.8"/>
+<text x="1481.0" y="409.8" font-size="18.0" font-weight="700" fill="#202124" text-anchor="middle">统一 SRAM、BootROM 与 DDR_SIM</text>
+<text x="1481.0" y="434.1" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">SRAM 256 KiB（pdram_axi_controller）</text>
+<text x="1481.0" y="458.4" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">BootROM 4 KiB · 可选 DDR_SIM（64 GiB）</text>
+<rect x="24.0" y="560.0" width="300.0" height="140.0" rx="14.0" ry="14.0" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="174.0" y="608.6" font-size="19.0" font-weight="700" fill="#202124" text-anchor="middle">可选 NPU DMA 主口（M2）</text>
+<text x="174.0" y="634.3" font-size="19.0" font-weight="400" fill="#202124" text-anchor="middle">64 位 AXI4-Full 突发</text>
+<text x="174.0" y="659.9" font-size="19.0" font-weight="400" fill="#202124" text-anchor="middle">8 位原生事务 ID</text>
+<rect x="404.0" y="560.0" width="376.0" height="140.0" rx="14.0" ry="14.0" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="592.0" y="609.8" font-size="18.0" font-weight="700" fill="#202124" text-anchor="middle">NPU AXI 主机接入边界</text>
+<text x="592.0" y="634.0" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">npu_axi_master_boundary</text>
+<text x="592.0" y="658.4" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">8 位→2 位 ID 映射 · 单写准入 · 5 通道乒乓</text>
+<rect x="1266.0" y="560.0" width="430.0" height="140.0" rx="14.0" ry="14.0" fill="#B7E1CD" stroke="#202124" stroke-width="1.8"/>
+<text x="1481.0" y="609.8" font-size="18.0" font-weight="700" fill="#202124" text-anchor="middle">AXI2APB 桥与外设子系统</text>
+<text x="1481.0" y="634.0" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">axi2apb → perip_top（8 槽含 apb_adv_timer）</text>
+<text x="1481.0" y="658.4" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">或 jyd_perip_apb（教学板虚拟外设）</text>
+<rect x="24.0" y="760.0" width="756.0" height="150.0" rx="12.0" ry="12.0" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="40.0" y="804.4" font-size="17.0" font-weight="700" fill="#202124" text-anchor="start">关键时序优化与总线异常机制</text>
+<text x="40.0" y="827.4" font-size="17.0" font-weight="400" fill="#202124" text-anchor="start">1. 150 MHz 切拍：主端默认 AXI_PINGPONG_MASTER_STAGES=1，移位头双槽零组合反压</text>
+<text x="40.0" y="850.3" font-size="17.0" font-weight="400" fill="#202124" text-anchor="start">2. 地址越界保护：M0/M1 访问未映射地址及未挂接 DM 窗口统一返回 DECERR（2&#x27;b11）</text>
+<text x="40.0" y="873.2" font-size="17.0" font-weight="400" fill="#202124" text-anchor="start">3. LUT 扁平化：6 位分组译码、移位头归属队列、寄存式优先权令牌与平衡与或返回树</text>
+<rect x="1266.0" y="760.0" width="430.0" height="150.0" rx="15.0" ry="15.0" fill="#F28B82" stroke="#202124" stroke-width="1.8"/>
+<text x="1481.0" y="814.8" font-size="18.0" font-weight="700" fill="#202124" text-anchor="middle">CLINT / PLIC 与 NPU 控制口</text>
+<text x="1481.0" y="839.0" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">CLINT（0x0200_0000）· PLIC（0x0C00_0000）</text>
+<text x="1481.0" y="863.4" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">11 路外设中断仲裁 · NPU CTRL（OM3）</text>
+<rect x="840.0" y="160.0" width="366.0" height="750.0" rx="16.0" ry="16.0" fill="#FFF2CC" stroke="#202124" stroke-width="2.0"/>
+<text x="1023.0" y="368.9" font-size="18.0" font-weight="700" fill="#202124" text-anchor="middle">3M × 10S AXI4-Full 互联矩阵</text>
+<text x="1023.0" y="393.2" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">（axi_interconnect）</text>
+<text x="1023.0" y="417.6" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle"></text>
+<text x="1023.0" y="441.9" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">6 位分组地址译码（addr_match_window）</text>
+<text x="1023.0" y="466.1" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle"></text>
+<text x="1023.0" y="490.4" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">共享从端移位头归属队列（深度 8）</text>
+<text x="1023.0" y="514.8" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">寄存式优先权令牌（防饥饿零空闲）</text>
+<text x="1023.0" y="539.0" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle"></text>
+<text x="1023.0" y="563.4" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">平衡与或选择树 + 通道稳定锁</text>
+<text x="1023.0" y="587.6" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle"></text>
+<text x="1023.0" y="612.0" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">M0 / M1 未映射地址返回 DECERR</text>
+<text x="1023.0" y="636.2" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">（未挂接 DM 端口关闭）</text>
+<text x="1023.0" y="660.5" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle"></text>
+<text x="1023.0" y="684.9" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">10 路从端口可选五通道乒乓切片</text>
+<text x="1023.0" y="709.1" font-size="18.0" font-weight="400" fill="#202124" text-anchor="middle">（默认 SLAVE_STAGES=0）</text>
+<polyline points="174.0,160.0 174.0,80.0 1420.0,80.0 1420.0,160.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="820.0" y="69.6" font-size="16.0" font-weight="700" fill="#202124" text-anchor="middle">IFU 直连 ITCM（零等待读）</text>
+<polyline points="324.0,385.0 364.0,385.0 364.0,122.0 1560.0,122.0 1560.0,160.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="6,4" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="1020.0" y="111.6" font-size="16.0" font-weight="700" fill="#202124" text-anchor="middle">LSU 直连 DTCM（绝对优先读写）</text>
+<polyline points="324.0,230.0 404.0,230.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="780.0,230.0 840.0,230.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1206.0,230.0 1266.0,230.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="324.0,440.0 404.0,440.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="780.0,430.0 840.0,430.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1206.0,430.0 1266.0,430.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="324.0,630.0 404.0,630.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="780.0,630.0 840.0,630.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1206.0,630.0 1266.0,630.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1206.0,835.0 1266.0,835.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="592.0,360.0 592.0,300.0" fill="none" stroke="#D93025" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="6,4" marker-end="url(#arrow_end_classic_D93025)"/>
+<polyline points="1481.0,700.0 1481.0,760.0" fill="none" stroke="#D93025" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="6,4" marker-end="url(#arrow_end_classic_D93025)"/>
+<text x="608.0" y="333.4" font-size="15.0" font-weight="700" fill="#D93025" text-anchor="start">写 SRAM 触发 ICache 失效</text>
+<text x="1497.0" y="733.4" font-size="15.0" font-weight="700" fill="#D93025" text-anchor="start">irq_vec[10:0] 外设中断</text>
+</svg>

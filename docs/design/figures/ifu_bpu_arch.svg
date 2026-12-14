@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1828" height="1016" viewBox="-4 -18 1828 1016">
+<defs>
+  <style>
+    text { font-family: "Noto Sans CJK SC", "Noto Sans", "PingFang SC", "Microsoft YaHei", sans-serif; text-rendering: geometricPrecision; }
+  </style>
+  <marker id="arrow_end_classic_202124" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+  <marker id="arrow_start_classic_202124" viewBox="0 0 11 10" refX="1" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 10 1 L 1 5 L 10 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+  <marker id="arrow_end_classic_C5221F" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#C5221F" stroke="none" stroke-width="1.5"/></marker>
+</defs>
+<rect x="-4" y="-18" width="1828" height="1016" fill="#ffffff"/>
+<text x="910.0" y="39.2" font-size="32.0" font-weight="700" fill="#111111" text-anchor="middle">Alkaid 取指单元（IFU）与分支预测单元（BPU）架构图</text>
+<rect x="450.0" y="68.0" width="440.0" height="84.0" rx="8.4" ry="8.4" fill="#C9DAF8" stroke="#202124" stroke-width="2.0"/>
+<text x="670.0" y="101.4" font-size="19.0" font-weight="700" fill="#111111" text-anchor="middle">外部 AXI4-Full 指令总线（AR / R 通道）</text>
+<text x="670.0" y="127.1" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">连接外部 ICache / BootROM / SRAM</text>
+<rect x="930.0" y="68.0" width="440.0" height="84.0" rx="8.4" ry="8.4" fill="#B7E1CD" stroke="#202124" stroke-width="2.0"/>
+<text x="1150.0" y="101.4" font-size="19.0" font-weight="700" fill="#111111" text-anchor="middle">ITCM 直连只读端口（128 KiB）</text>
+<text x="1150.0" y="127.1" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">0x0800_0000 窗口 · 单周期零气泡取指</text>
+<rect x="24.0" y="230.0" width="1772.0" height="584.0" rx="16.0" ry="16.0" fill="#F8F9FA" stroke="#5F6368" stroke-width="1.8" stroke-dasharray="6,4"/>
+<text x="42.0" y="260.9" font-size="22.0" font-weight="700" fill="#111111" text-anchor="start">取指单元（IFU）</text>
+<rect x="48.0" y="274.0" width="360.0" height="110.0" rx="11.0" ry="11.0" fill="#F28B82" stroke="#202124" stroke-width="1.8"/>
+<text x="228.0" y="308.8" font-size="18.0" font-weight="700" fill="#111111" text-anchor="middle">控制、复位与恢复输入</text>
+<text x="228.0" y="333.1" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">reset_pc_i / 中断入口 / BRU 纠正</text>
+<text x="228.0" y="357.4" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">条件恢复（PC、taken）/ 冲刷暂停</text>
+<rect x="550.0" y="274.0" width="720.0" height="110.0" rx="11.0" ry="11.0" fill="#B7E1CD" stroke="#202124" stroke-width="1.8"/>
+<text x="910.0" y="308.8" font-size="18.0" font-weight="700" fill="#111111" text-anchor="middle">ITCM / AXI 取指路由器（ifu_tcm_router）</text>
+<text x="910.0" y="333.1" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">ITCM 地址窗译码 · 跨通路互斥保序（最多 2 笔 ITCM 在途）</text>
+<text x="910.0" y="357.4" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">2 项移位队头 Skid 队列 · 预寄存 1 位发射许可标志</text>
+<rect x="48.0" y="450.0" width="360.0" height="342.0" rx="16.0" ry="16.0" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<text x="228.0" y="564.3" font-size="18.0" font-weight="700" fill="#111111" text-anchor="middle">程序计数器（ifu_ifetch）</text>
+<text x="228.0" y="588.6" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">固定优先级仲裁：</text>
+<text x="228.0" y="612.9" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">中断 &gt; 条件恢复 &gt; BRU 纠正</text>
+<text x="228.0" y="637.2" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">&gt; 预测跳转 &gt; 停顿 &gt; 顺序步进</text>
+<text x="228.0" y="661.5" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">5 位分组并行前缀递增器</text>
+<text x="228.0" y="685.8" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">五级定宽四组并行 PC 寄存</text>
+<rect x="500.0" y="450.0" width="404.0" height="132.0" rx="13.2" ry="13.2" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<text x="702.0" y="483.6" font-size="18.0" font-weight="700" fill="#111111" text-anchor="middle">AXI4 取指主机（ifu_axi_master）</text>
+<text x="702.0" y="507.9" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">4 项合并环形 PC 缓冲（pc_ring）</text>
+<text x="702.0" y="532.2" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">2 项指令 FIFO · 2 项标量批次队列</text>
+<text x="702.0" y="556.5" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">单拍延迟清理（fifo_cleanup_pending_q）</text>
+<rect x="1044.0" y="450.0" width="326.0" height="132.0" rx="13.2" ry="13.2" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="1207.0" y="483.6" font-size="18.0" font-weight="700" fill="#111111" text-anchor="middle">可选 RVC 流整理器（ifu_c_stream）</text>
+<text x="1207.0" y="507.9" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">16 位半字拆分与高半字暂存</text>
+<text x="1207.0" y="532.2" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">跨 32 位边界拼接与上游背压</text>
+<text x="1207.0" y="556.5" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">冲刷即时清零暂存有效位</text>
+<rect x="500.0" y="644.0" width="870.0" height="148.0" rx="14.8" ry="14.8" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="935.0" y="685.6" font-size="18.0" font-weight="700" fill="#111111" text-anchor="middle">分支预测单元（enhanced_bpu / sbpu，参数化三选一）</text>
+<text x="935.0" y="709.9" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">单 Bank 128 项 BTB · 双模态 BHT（直连 PC 索引，已裁剪外部 GHR）</text>
+<text x="935.0" y="734.2" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">2–4 表 TAGE（64×2 双 Bank 并行 6-LUT 标签比较 · 16 位 Taken-Branch PHR）</text>
+<text x="935.0" y="758.5" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">8 项循环预测器 · 移位式 RAS · 双槽标量取指元数据寄存器</text>
+<rect x="1460.0" y="450.0" width="312.0" height="342.0" rx="16.0" ry="16.0" fill="#B7E1CD" stroke="#202124" stroke-width="1.8"/>
+<text x="1616.0" y="552.2" font-size="18.0" font-weight="700" fill="#111111" text-anchor="middle">IF/ID 流水级（ifu_pipe）</text>
+<text x="1616.0" y="576.5" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">指令码 / PC / 预测结果打拍</text>
+<text x="1616.0" y="600.8" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">组合 RVC 解压器</text>
+<text x="1616.0" y="625.1" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">（rvc_decompressor）</text>
+<text x="1616.0" y="649.4" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">单拍延迟冲刷屏蔽</text>
+<text x="1616.0" y="673.7" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">（flush_pending）</text>
+<text x="1616.0" y="698.0" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">输出至译码单元（IDU）</text>
+<rect x="500.0" y="886.0" width="870.0" height="84.0" rx="8.4" ry="8.4" fill="#F28B82" stroke="#202124" stroke-width="2.0"/>
+<text x="935.0" y="919.9" font-size="18.0" font-weight="700" fill="#111111" text-anchor="middle">执行级分支训练与表项更新接口（来自 EXU / BRU）</text>
+<text x="935.0" y="944.2" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">bp_enh_update_*（PC / 目标 / 顺序地址 / 类别 / 方向 / 后向标志）· sbpu 与 JALR 目标更新</text>
+<polyline points="720.0,152.0 720.0,274.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1100.0,152.0 1100.0,274.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="702.0,384.0 702.0,450.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="228.0,384.0 228.0,450.0" fill="none" stroke="#C5221F" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="6,4" marker-end="url(#arrow_end_classic_C5221F)"/>
+<polyline points="408.0,516.0 500.0,516.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="454.0" y="510.0" font-size="16.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">取指 PC</text>
+<text x="454.0" y="510.0" font-size="16.0" fill="#111111" text-anchor="middle">取指 PC</text>
+<polyline points="904.0,516.0 1044.0,516.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="974.0" y="510.0" font-size="16.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">指令字 / 背压</text>
+<text x="974.0" y="510.0" font-size="16.0" fill="#111111" text-anchor="middle">指令字 / 背压</text>
+<polyline points="1370.0,516.0 1460.0,516.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="1415.0" y="510.0" font-size="16.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">指令流</text>
+<text x="1415.0" y="510.0" font-size="16.0" fill="#111111" text-anchor="middle">指令流</text>
+<polyline points="702.0,582.0 702.0,644.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="500.0,718.0 408.0,718.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="454.0" y="712.0" font-size="16.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">预测跳转</text>
+<text x="454.0" y="712.0" font-size="16.0" fill="#111111" text-anchor="middle">预测跳转</text>
+<polyline points="1370.0,718.0 1460.0,718.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="1415.0" y="712.0" font-size="16.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">预测结果</text>
+<text x="1415.0" y="712.0" font-size="16.0" fill="#111111" text-anchor="middle">预测结果</text>
+<polyline points="935.0,886.0 935.0,792.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="734.0" y="215.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">外部 AXI AR/R</text>
+<text x="1114.0" y="215.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">ITCM 直连读口</text>
+<text x="716.0" y="419.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">内部 AXI 读通道</text>
+<text x="242.0" y="419.4" font-size="15.0" font-weight="700" fill="#C5221F" text-anchor="start">纠正 / 冲刷 / 复位 PC</text>
+<text x="716.0" y="615.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">槽位指针 / 握手状态</text>
+<text x="949.0" y="841.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">提交训练与表项更新</text>
+</svg>

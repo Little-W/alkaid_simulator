@@ -1,0 +1,121 @@
+{
+  "signal": [
+    {
+      "name": "clk",
+      "wave": "p..........."
+    },
+    {},
+    [
+      "AXI2APB 两拍桥接与 PLIC 仲裁",
+      {
+        "name": "APB_PSEL",
+        "wave": "01.0........"
+      },
+      {
+        "name": "APB_PENABLE",
+        "wave": "0.10........"
+      },
+      {
+        "name": "APB_PREADY",
+        "wave": "1..........."
+      },
+      {
+        "name": "irq_vec[7] (UART0)",
+        "wave": "0..1........"
+      },
+      {
+        "name": "clint_ext_int_req",
+        "wave": "0...1......."
+      }
+    ],
+    {},
+    [
+      "CLINT 状态与 CSR 写入",
+      {
+        "name": "int_assert_o",
+        "wave": "0....10....."
+      },
+      {
+        "name": "clint_state",
+        "wave": "5....8965...",
+        "data": [
+          "IDLE",
+          "MEPC",
+          "MSTATUS",
+          "MCAUSE",
+          "IDLE"
+        ]
+      },
+      {
+        "name": "clint_we_o",
+        "wave": "0.....1..0.."
+      },
+      {
+        "name": "clint_waddr_o",
+        "wave": "x.....896x..",
+        "data": [
+          "mepc",
+          "mstatus",
+          "mcause"
+        ]
+      },
+      {
+        "name": "int_jump_o",
+        "wave": "0........10."
+      },
+      {
+        "name": "int_addr_o",
+        "wave": "x.....6...x.",
+        "data": [
+          "mtvec (8000_0040)"
+        ]
+      }
+    ],
+    {},
+    [
+      "处理器流水线与取指",
+      {
+        "name": "core_commit_en",
+        "wave": "1....0....1."
+      },
+      {
+        "name": "CU_FLUSH",
+        "wave": "0....10....."
+      },
+      {
+        "name": "pc_o",
+        "wave": "55555x....67",
+        "data": [
+          "0100",
+          "0104",
+          "0108",
+          "010C",
+          "0110",
+          "0040",
+          "0044"
+        ]
+      },
+      {
+        "name": "M0_RDATA",
+        "wave": "x5555x.....7",
+        "data": [
+          "I0",
+          "I1",
+          "I2",
+          "I3",
+          "ISR0"
+        ]
+      }
+    ]
+  ],
+  "head": {
+    "text": "Alkaid SoC APB 两拍访问、PLIC 仲裁与 CLINT 中断跳转时序图",
+    "tick": 0
+  },
+  "foot": {
+    "text": "T1-T2: AXI2APB SETUP/ACCESS 两拍传输 | T3-T4: UART0 中断经 PLIC 仲裁 | T5: 屏蔽提交并冲刷 | T6-T8: 写 CSR | T9-T11: 跳转 mtvec 取指 ISR0"
+  },
+  "config": {
+    "hscale": 3
+  }
+}

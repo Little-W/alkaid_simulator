@@ -1,0 +1,151 @@
+{
+  "signal": [
+    {
+      "name": "clk",
+      "wave": "p.........."
+    },
+    {
+      "name": "pc_o",
+      "wave": "===========",
+      "data": [
+        "0000",
+        "0004",
+        "0008(B0)",
+        "0040(T0)",
+        "0044(T1)",
+        "0048(T2)",
+        "004C",
+        "000C(C0)",
+        "0010(C1)",
+        "0014(C2)",
+        "0018"
+      ]
+    },
+    [
+      "内部 AXI AR 通道",
+      {
+        "name": "ifu_arvalid",
+        "wave": "1.........."
+      },
+      {
+        "name": "ifu_arready",
+        "wave": "1.........."
+      },
+      {
+        "name": "ifu_arid",
+        "wave": "=......=...",
+        "data": [
+          "0",
+          "1"
+        ]
+      }
+    ],
+    [
+      "BPU PHR 与条件恢复",
+      {
+        "name": "branch_taken",
+        "wave": "0.10......."
+      },
+      {
+        "name": "branch_addr",
+        "wave": "x.=x.......",
+        "data": [
+          "0040"
+        ]
+      },
+      {
+        "name": "tage_spec_phr_q",
+        "wave": "=..=...=...",
+        "data": [
+          "H0",
+          "H0<<1|b",
+          "H0(恢复)"
+        ]
+      },
+      {
+        "name": "cond_rollback_redirect_i",
+        "wave": "0.....10..."
+      },
+      {
+        "name": "cond_recovery_pc_i",
+        "wave": "x.....=x...",
+        "data": [
+          "000C"
+        ]
+      },
+      {
+        "name": "fifo_cleanup_pending_q",
+        "wave": "0......10.."
+      }
+    ],
+    [
+      "内部 AXI R 通道",
+      {
+        "name": "ifu_rvalid",
+        "wave": "01........."
+      },
+      {
+        "name": "ifu_rid",
+        "wave": "x=......=..",
+        "data": [
+          "0",
+          "1"
+        ]
+      },
+      {
+        "name": "ifu_rdata",
+        "wave": "x==========",
+        "data": [
+          "I0",
+          "I1",
+          "B0",
+          "T0",
+          "T1",
+          "T2",
+          "旧T3(弃)",
+          "C0",
+          "C1",
+          "C2"
+        ]
+      }
+    ],
+    [
+      "IF/ID 流水输出",
+      {
+        "name": "flush_pending",
+        "wave": "0......10.."
+      },
+      {
+        "name": "inst_valid_o",
+        "wave": "0.1....0.1."
+      },
+      {
+        "name": "inst_addr_o",
+        "wave": "x.=====x.==",
+        "data": [
+          "0000",
+          "0004",
+          "0008(B0)",
+          "0040(T0)",
+          "0044(T1)",
+          "000C(C0)",
+          "0010(C1)"
+        ]
+      },
+      {
+        "name": "pred_taken_o",
+        "wave": "0...10....."
+      }
+    ]
+  ],
+  "head": {
+    "text": "IFU 连续取指、增强型 BPU PHR/TAGE 预测跳转与条件分支恢复时序图",
+    "tock": 0
+  },
+  "foot": {
+    "text": "T0-T1: 顺序取指 | T2-T5: 预测 B0 跳至 0040 并推测移入 PHR | T6: 条件回滚恢复 000C | T7: 批次号置 1 丢弃旧 T3 | T8-T10: 恢复路径 000C"
+  },
+  "config": {
+    "hscale": 3
+  }
+}

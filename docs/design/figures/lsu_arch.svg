@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2088" height="842" viewBox="-4 -14 2088 842">
+<defs>
+  <style>
+    text { font-family: "Noto Sans CJK SC", "Noto Sans", "PingFang SC", "Microsoft YaHei", sans-serif; text-rendering: geometricPrecision; }
+  </style>
+  <marker id="arrow_end_classic_202124" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+  <marker id="arrow_start_classic_202124" viewBox="0 0 11 10" refX="1" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 10 1 L 1 5 L 10 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+</defs>
+<rect x="-4" y="-14" width="2088" height="842" fill="#ffffff"/>
+<text x="1040.0" y="47.6" font-size="34.0" font-weight="700" fill="#111111" text-anchor="middle">Alkaid 加载存储单元（LSU）与 DTCM 路由器微架构图</text>
+<rect x="24.0" y="92.0" width="320.0" height="148.0" rx="14.8" ry="14.8" fill="#C9DAF8" stroke="#202124" stroke-width="2.0"/>
+<text x="184.0" y="144.6" font-size="19.0" font-weight="700" fill="#111111" text-anchor="middle">派遣与地址生成输入</text>
+<text x="184.0" y="170.3" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">req_mem_i · mem_addr_i</text>
+<text x="184.0" y="195.9" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">mem_wdata_i · mem_wmask_i</text>
+<rect x="24.0" y="346.0" width="320.0" height="168.0" rx="16.0" ry="16.0" fill="#FFF2CC" stroke="#202124" stroke-width="2.0"/>
+<text x="184.0" y="408.6" font-size="19.0" font-weight="700" fill="#111111" text-anchor="middle">发射级 L0 目录与提前读</text>
+<text x="184.0" y="434.3" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">标签比对 · 预握手冲突取消</text>
+<text x="184.0" y="459.9" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">dtcm_early_rdata_i 协同</text>
+<rect x="24.0" y="644.0" width="320.0" height="156.0" rx="15.6" ry="15.6" fill="#B7E1CD" stroke="#202124" stroke-width="2.0"/>
+<text x="184.0" y="700.6" font-size="19.0" font-weight="700" fill="#111111" text-anchor="middle">写回与状态输出</text>
+<text x="184.0" y="726.3" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">reg_we_o · reg_hot_we_o</text>
+<text x="184.0" y="751.9" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">commit_id_o · mem_stall/busy</text>
+<rect x="418.0" y="92.0" width="376.0" height="148.0" rx="14.8" ry="14.8" fill="#C9DAF8" stroke="#202124" stroke-width="2.0"/>
+<text x="606.0" y="144.6" font-size="19.0" font-weight="700" fill="#111111" text-anchor="middle">移位输入队列与跨边界拆分</text>
+<text x="606.0" y="170.3" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">深度 2 移位队头 · 空队直通</text>
+<text x="606.0" y="195.9" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">ENABLE_MISALIGNED_DATA 预锁存</text>
+<rect x="418.0" y="346.0" width="376.0" height="168.0" rx="16.0" ry="16.0" fill="#FFF2CC" stroke="#202124" stroke-width="2.0"/>
+<text x="606.0" y="408.6" font-size="19.0" font-weight="700" fill="#111111" text-anchor="middle">LSU L0 Cache 与提前读通道</text>
+<text x="606.0" y="434.3" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">64 项 1/2 路 · 单周期命中返回</text>
+<text x="606.0" y="459.9" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">写更新/写失效 · MMIO 自动绕过</text>
+<rect x="418.0" y="644.0" width="376.0" height="156.0" rx="15.6" ry="15.6" fill="#B7E1CD" stroke="#202124" stroke-width="2.0"/>
+<text x="606.0" y="700.6" font-size="19.0" font-weight="700" fill="#111111" text-anchor="middle">写回仲裁与结果选择</text>
+<text x="606.0" y="726.3" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">AMO / L0 命中 / 跨边界拼接预合</text>
+<text x="606.0" y="751.9" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">常规读数据末级 2:1 单级选通</text>
+<rect x="920.0" y="92.0" width="388.0" height="148.0" rx="14.8" ry="14.8" fill="#F28B82" stroke="#202124" stroke-width="2.0"/>
+<text x="1114.0" y="144.6" font-size="19.0" font-weight="700" fill="#111111" text-anchor="middle">RAW / WAR 冲突与 AMO 控制</text>
+<text x="1114.0" y="170.3" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">8 位字址分块比对 · 无同拍 R 旁路</text>
+<text x="1114.0" y="195.9" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">LR/SC 保留 · 6 状态原子串行机</text>
+<rect x="920.0" y="346.0" width="388.0" height="168.0" rx="16.0" ry="16.0" fill="#B7E1CD" stroke="#202124" stroke-width="2.0"/>
+<text x="1114.0" y="408.6" font-size="19.0" font-weight="700" fill="#111111" text-anchor="middle">在途事务跟踪队列</text>
+<text x="1114.0" y="434.3" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">读在途（2 项）· 写缓冲（2 项）</text>
+<text x="1114.0" y="459.9" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">写响应跟踪表（4 项）· 端口仲裁</text>
+<rect x="920.0" y="644.0" width="388.0" height="156.0" rx="15.6" ry="15.6" fill="#FFF2CC" stroke="#202124" stroke-width="2.0"/>
+<text x="1114.0" y="700.6" font-size="19.0" font-weight="700" fill="#111111" text-anchor="middle">浅层读格式化与跨边界拼接</text>
+<text x="1114.0" y="726.3" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">并行符号位选择 · 字节偏移移位</text>
+<text x="1114.0" y="751.9" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">首字保持 + 次字低 24 位拼接</text>
+<rect x="1454.0" y="92.0" width="276.0" height="708.0" rx="16.0" ry="16.0" fill="#C9DAF8" stroke="#202124" stroke-width="2.0"/>
+<text x="1592.0" y="373.3" font-size="19.0" font-weight="700" fill="#111111" text-anchor="middle">lsu_dtcm_router</text>
+<text x="1592.0" y="399.0" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle"></text>
+<text x="1592.0" y="424.6" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">DTCM / AXI 双路由译码</text>
+<text x="1592.0" y="450.3" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">跨通路在途互斥保序</text>
+<text x="1592.0" y="475.9" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">2 项读 skid 队列</text>
+<text x="1592.0" y="501.6" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">2 项 B 响应队列</text>
+<text x="1592.0" y="527.2" font-size="19.0" font-weight="400" fill="#111111" text-anchor="middle">纯寄存发射判定</text>
+<rect x="1788.0" y="92.0" width="268.0" height="316.0" rx="16.0" ry="16.0" fill="#B7E1CD" stroke="#202124" stroke-width="2.0"/>
+<text x="1922.0" y="217.6" font-size="18.0" font-weight="700" fill="#111111" text-anchor="middle">DTCM 直连端口</text>
+<text x="1922.0" y="241.9" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">dtcm_re_o（仅路由）</text>
+<text x="1922.0" y="266.2" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">默认投机读 + RAW 旁路</text>
+<text x="1922.0" y="290.5" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">dtcm_axi_rd_busy_i 互斥</text>
+<rect x="1788.0" y="484.0" width="268.0" height="316.0" rx="16.0" ry="16.0" fill="#F28B82" stroke="#202124" stroke-width="2.0"/>
+<text x="1922.0" y="609.6" font-size="18.0" font-weight="700" fill="#111111" text-anchor="middle">外部 AXI4 主端口</text>
+<text x="1922.0" y="633.9" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">AW / W / B / AR / R</text>
+<text x="1922.0" y="658.2" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">AWLOCK / ARLOCK</text>
+<text x="1922.0" y="682.5" font-size="18.0" font-weight="400" fill="#111111" text-anchor="middle">MMIO 与系统存储器</text>
+<polyline points="344.0,166.0 418.0,166.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="794.0,166.0 920.0,166.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="857.0" y="160.0" font-size="18.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">冲突检测</text>
+<text x="857.0" y="160.0" font-size="18.0" fill="#111111" text-anchor="middle">冲突检测</text>
+<polyline points="606.0,240.0 606.0,346.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1114.0,240.0 1114.0,346.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="344.0,430.0 418.0,430.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="794.0,430.0 920.0,430.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="857.0" y="424.0" font-size="18.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">未命中下发</text>
+<text x="857.0" y="424.0" font-size="18.0" fill="#111111" text-anchor="middle">未命中下发</text>
+<polyline points="1308.0,430.0 1454.0,430.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="1381.0" y="424.0" font-size="18.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">M1 AXI</text>
+<text x="1381.0" y="424.0" font-size="18.0" fill="#111111" text-anchor="middle">M1 AXI</text>
+<polyline points="1454.0,722.0 1308.0,722.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="1381.0" y="716.0" font-size="18.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">R 读返回</text>
+<text x="1381.0" y="716.0" font-size="18.0" fill="#111111" text-anchor="middle">R 读返回</text>
+<polyline points="606.0,514.0 606.0,644.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="920.0,722.0 794.0,722.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="857.0" y="716.0" font-size="18.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">格式化数据</text>
+<text x="857.0" y="716.0" font-size="18.0" fill="#111111" text-anchor="middle">格式化数据</text>
+<polyline points="418.0,722.0 344.0,722.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1730.0,250.0 1788.0,250.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1730.0,642.0 1788.0,642.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="622.0" y="296.8" font-size="17.0" font-weight="700" fill="#111111" text-anchor="start">查表 / 更新</text>
+<text x="1130.0" y="296.8" font-size="17.0" font-weight="700" fill="#111111" text-anchor="start">准入放行</text>
+<text x="622.0" y="582.8" font-size="17.0" font-weight="700" fill="#111111" text-anchor="start">单周期命中</text>
+</svg>

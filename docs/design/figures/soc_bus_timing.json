@@ -1,0 +1,128 @@
+{
+  "signal": [
+    {
+      "name": "clk",
+      "wave": "p..........."
+    },
+    {},
+    [
+      "M0 取指（统一总线 SRAM）",
+      {
+        "name": "M0_ARVALID",
+        "wave": "01.0........"
+      },
+      {
+        "name": "M0_ARREADY",
+        "wave": "1..........."
+      },
+      {
+        "name": "M0_ARADDR",
+        "wave": "x34x........",
+        "data": [
+          "8000_0000",
+          "8000_0004"
+        ]
+      },
+      {
+        "name": "M0_RVALID",
+        "wave": "0.1.0......."
+      },
+      {
+        "name": "M0_RDATA",
+        "wave": "x.34x.......",
+        "data": [
+          "Inst0",
+          "Inst1"
+        ]
+      }
+    ],
+    {},
+    [
+      "M1 访存（DTCM 后门 / APB / DECERR）",
+      {
+        "name": "M1_ARVALID",
+        "wave": "0..10....10."
+      },
+      {
+        "name": "M1_ARREADY",
+        "wave": "1..........."
+      },
+      {
+        "name": "M1_ARADDR",
+        "wave": "x..5x....9x.",
+        "data": [
+          "0900_0000",
+          "2000_0000"
+        ]
+      },
+      {
+        "name": "M1_RVALID",
+        "wave": "0...10....10"
+      },
+      {
+        "name": "M1_RRESP",
+        "wave": "x...5x....9x",
+        "data": [
+          "OKAY",
+          "DECERR"
+        ]
+      },
+      {
+        "name": "M1_AWVALID",
+        "wave": "0....10....."
+      },
+      {
+        "name": "M1_WVALID",
+        "wave": "0....10....."
+      },
+      {
+        "name": "M1_AWADDR",
+        "wave": "x....6x.....",
+        "data": [
+          "8400_4000"
+        ]
+      },
+      {
+        "name": "M1_BVALID",
+        "wave": "0.......10.."
+      },
+      {
+        "name": "M1_BRESP",
+        "wave": "x.......6x..",
+        "data": [
+          "OKAY"
+        ]
+      }
+    ],
+    {},
+    [
+      "APB 总线",
+      {
+        "name": "PSEL[4]",
+        "wave": "0.....1.0..."
+      },
+      {
+        "name": "PENABLE",
+        "wave": "0......10..."
+      },
+      {
+        "name": "PREADY[4]",
+        "wave": "0......10..."
+      },
+      {
+        "name": "PADDR",
+        "wave": "x.....6.x...",
+        "data": [
+          "0x04000"
+        ]
+      }
+    ]
+  ],
+  "head": {
+    "text": "Alkaid SoC 典型取指、DTCM 后门读、APB 外设写与未映射地址 DECERR 响应时序（直通模式，地址为十六进制）",
+    "tick": 0
+  },
+  "config": {
+    "hscale": 3
+  }
+}

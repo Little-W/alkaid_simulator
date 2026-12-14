@@ -1,0 +1,99 @@
+{
+  "signal": [
+    {
+      "name": "clk",
+      "wave": "p........"
+    },
+    [
+      "请求与模式",
+      {
+        "name": "req_mem_i",
+        "wave": "01010...."
+      },
+      {
+        "name": "访问说明",
+        "wave": "x3x4x....",
+        "data": [
+          "L0命中LW",
+          "跨界LW(+2)"
+        ]
+      },
+      {
+        "name": "lsu_hot_hit_i",
+        "wave": "010......"
+      },
+      {
+        "name": "split_second_vld",
+        "wave": "0...10..."
+      },
+      {
+        "name": "split_hold_vld",
+        "wave": "0....10.."
+      },
+      {
+        "name": "split_load_vld_q",
+        "wave": "0.....10."
+      }
+    ],
+    [
+      "AXI 读通道",
+      {
+        "name": "M_AXI_ARVALID",
+        "wave": "0..1.0..."
+      },
+      {
+        "name": "M_AXI_ARADDR",
+        "wave": "x..45x...",
+        "data": [
+          "Addr",
+          "NextWord"
+        ]
+      },
+      {
+        "name": "M_AXI_RVALID",
+        "wave": "0...1.0.."
+      },
+      {
+        "name": "M_AXI_RDATA",
+        "wave": "x...45x..",
+        "data": [
+          "W0",
+          "W1"
+        ]
+      },
+      {
+        "name": "M_AXI_RREADY",
+        "wave": "1.....01."
+      }
+    ],
+    [
+      "写回输出",
+      {
+        "name": "reg_hot_we_o",
+        "wave": "010......"
+      },
+      {
+        "name": "reg_we_o",
+        "wave": "010...10."
+      },
+      {
+        "name": "reg_wdata_o",
+        "wave": "x3xxxx6xx",
+        "data": [
+          "L0/提前字",
+          "拼接字"
+        ]
+      }
+    ]
+  ],
+  "head": {
+    "text": "LSU L0 Cache / 提前读单周期命中与跨字边界两拍拆分加载对比时序",
+    "tick": 0
+  },
+  "foot": {
+    "text": "T1 拍单周期命中直接通过 reg_hot_we_o 写回；T3→T6 拍跨界 LW(+2) 经两拍 AR/R、首字保持、次字低 24 位捕获及 T6 拍独占写回完成。"
+  },
+  "config": {
+    "hscale": 3
+  }
+}

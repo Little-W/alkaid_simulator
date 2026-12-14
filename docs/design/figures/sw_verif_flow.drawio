@@ -1,0 +1,124 @@
+<mxfile host="app.diagrams.net" modified="2026-12-15T02:15:00.000Z" agent="Alkaid-DocGen" version="24.0.0">
+  <diagram id="sw-verif-flow" name="软硬件协同验证与调试流程图">
+    <mxGraphModel adaptiveColors="auto" dx="1660" dy="940" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1660" pageHeight="940">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" value="&lt;b&gt;Alkaid 软硬件协同验证、基准回归与 JTAG 联合调试流程图&lt;/b&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=30;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="80" y="16" width="1500" height="48" as="geometry" />
+        </mxCell>
+        <mxCell id="r1_conf" value="&lt;b&gt;全局参数配置（make.conf）&lt;/b&gt;&lt;br&gt;XLEN=32/64 · PIPELINE_STAGES=3/4/5&lt;br&gt;扩展 A/C/Zba/Zbb/Zbs/Zbc · Cache 参数" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="40" y="88" width="445" height="122" as="geometry" />
+        </mxCell>
+        <mxCell id="r1_cc" value="&lt;b&gt;RISC-V 交叉编译与镜像拆分&lt;/b&gt;&lt;br&gt;riscv64-unknown-elf-gcc（-march / -mabi / -O3）&lt;br&gt;split_memory.sh 拆分 ITCM / DTCM / SRAM" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="605" y="88" width="450" height="122" as="geometry" />
+        </mxCell>
+        <mxCell id="r1_sim" value="&lt;b&gt;仿真模型编译（Makefile）&lt;/b&gt;&lt;br&gt;alkaid_test（PC_WRITE_TOHOST=1）&lt;br&gt;alkaid_no_timeout · jtag_compile（Vtb_jtag_dm）" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1175" y="88" width="445" height="122" as="geometry" />
+        </mxCell>
+        <mxCell id="r2_isa" value="&lt;b&gt;通路一：RISC-V ISA 架构回归&lt;/b&gt;&lt;br&gt;make test_all（Verilator 5）&lt;br&gt;覆盖 rv32/rv64：ui / um / ua / uc / mi&lt;br&gt;以及 uzba / uzbb / uzbs / uzbc&lt;br&gt;tohost 判定 · find_test_fail.sh 汇总" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=2.0;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="40" y="298" width="370" height="252" as="geometry" />
+        </mxCell>
+        <mxCell id="r2_bench" value="&lt;b&gt;通路二：基准测试与 RTOS 回归&lt;/b&gt;&lt;br&gt;make coremark / dhrystone / rt_thread_nano&lt;br&gt;get_cycle_value() 采样周期计数&lt;br&gt;+coremark_start/stop_pc 计时探针&lt;br&gt;4 组 CRC（e714/1fd7/8e3a/e714）校验" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#B7E1CD;strokeColor=#202124;strokeWidth=2.0;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="440" y="298" width="380" height="252" as="geometry" />
+        </mxCell>
+        <mxCell id="r2_cov" value="&lt;b&gt;通路三：分层覆盖率与 Spike 对照&lt;/b&gt;&lt;br&gt;verif/Makefile（1309 项任务计划）&lt;br&gt;模块级 / 整核级 / riscv-dv 随机程序&lt;br&gt;Spike 八字 program_signature 比对&lt;br&gt;VCS/URG merge_soc 与 merge_all 审计" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=2.0;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="850" y="298" width="370" height="252" as="geometry" />
+        </mxCell>
+        <mxCell id="r2_jtag" value="&lt;b&gt;通路四：JTAG DM 与联合调试&lt;/b&gt;&lt;br&gt;make jtag_test JTAG_CASE=all&lt;br&gt;T1–T6：TAP / Abstract / SBA / Progbuf&lt;br&gt;单步调试与 MT25Q QPI 冷启动&lt;br&gt;RBB :9824 ↔ OpenOCD :3333 ↔ GDB" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F28B82;strokeColor=#202124;strokeWidth=2.0;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1250" y="298" width="370" height="252" as="geometry" />
+        </mxCell>
+        <mxCell id="r3_diag" value="&lt;b&gt;仿真观测、波形诊断与 Flash 烧录工具链&lt;/b&gt;&lt;br&gt;UART0 实时串口回显（ENABLE_UART_SIM=1） · +branch_stats_live 分支统计&lt;br&gt;DUMPWAVE=1 导出 VCD 波形（GTKWave 观测）&lt;br&gt;jtag_flash_download.py（OpenOCD RPC / RBB 烧录 MT25Q Flash）" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="40" y="652" width="780" height="214" as="geometry" />
+        </mxCell>
+        <mxCell id="r3_gate" value="&lt;b&gt;自动化结果判定与发布门禁（docs/design/）&lt;/b&gt;&lt;br&gt;ISA 回归零失败（regress.res） · CoreMark 四组 CRC 严格一致&lt;br&gt;JTAG DM T1–T6 输出 JTAG_DM_TEST_PASS&lt;br&gt;1309 项覆盖率回归与 merge_all 100% 行与功能组达标" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#B7E1CD;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="850" y="652" width="770" height="214" as="geometry" />
+        </mxCell>
+        <mxCell id="e_r1_1" value="参数传递" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="485" y="149" as="sourcePoint" />
+            <mxPoint x="605" y="149" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_r1_2" value="镜像与宏" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1055" y="149" as="sourcePoint" />
+            <mxPoint x="1175" y="149" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_to_isa" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="225" y="210" as="sourcePoint" />
+            <mxPoint x="225" y="298" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_to_bench" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="630" y="210" as="sourcePoint" />
+            <mxPoint x="630" y="298" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_to_cov" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1035" y="210" as="sourcePoint" />
+            <mxPoint x="1035" y="298" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_to_jtag" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1435" y="210" as="sourcePoint" />
+            <mxPoint x="1435" y="298" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_isa_diag" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="225" y="550" as="sourcePoint" />
+            <mxPoint x="225" y="652" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_bench_diag" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="630" y="550" as="sourcePoint" />
+            <mxPoint x="630" y="652" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_cov_gate" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1035" y="550" as="sourcePoint" />
+            <mxPoint x="1035" y="652" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_jtag_gate" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1435" y="550" as="sourcePoint" />
+            <mxPoint x="1435" y="652" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="lbl_e_to_isa_0" value="ISA 镜像" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="235" y="242" width="110" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_to_bench_0" value="基准与 Nano 镜像" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="640" y="242" width="160" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_to_cov_0" value="随机与边界程序" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1045" y="242" width="140" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_to_jtag_0" value="Vtb_jtag_dm" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1445" y="242" width="120" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_isa_diag_0" value="日志与波形" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="235" y="589" width="110" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_bench_diag_0" value="串口与分支统计" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="640" y="589" width="150" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_cov_gate_0" value="VDB 与 manifest" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1045" y="589" width="150" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_jtag_gate_0" value="T1–T6 验收结果" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1445" y="589" width="150" height="24" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

@@ -1,0 +1,158 @@
+<mxfile host="app.diagrams.net" modified="2026-12-15T02:15:00.000Z" agent="Alkaid-DocGen" version="24.0.0">
+  <diagram id="jtag-dm-arch-google" name="JTAG 调试子系统与总线仲裁架构图">
+    <mxGraphModel adaptiveColors="auto" dx="1900" dy="980" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1900" pageHeight="980">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" value="&lt;b&gt;Alkaid JTAG 调试子系统、边界流水线与 M1 总线仲裁架构图&lt;/b&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Noto Sans CJK SC;fontSize=30;fontStyle=1;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="100" y="16" width="1700" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="jtag_pins" value="&lt;b&gt;外部 JTAG 引脚&lt;/b&gt;&lt;br&gt;&lt;br&gt;jtag_tck_i&lt;br&gt;jtag_tms_i&lt;br&gt;jtag_tdi_i&lt;br&gt;jtag_tdo_o&lt;br&gt;jtag_trst_n_i" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=2;fontFamily=Noto Sans CJK SC;fontSize=16;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="24" y="210" width="166" height="250" as="geometry" />
+        </mxCell>
+        <mxCell id="dm_top_group" value="&lt;b&gt;jtag_dm_top（仅由上电复位 rst_n 复位，不受 ndmreset 影响）&lt;/b&gt;" style="rounded=1;arcSize=4;whiteSpace=wrap;html=1;verticalAlign=top;align=left;spacingTop=10;spacingLeft=16;fillColor=#F8F9FA;strokeColor=#202124;strokeWidth=2;dashed=1;fontFamily=Noto Sans CJK SC;fontSize=17;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="276" y="84" width="844" height="860" as="geometry" />
+        </mxCell>
+        <mxCell id="dtm_box" value="&lt;b&gt;jtag_dtm（Debug Transport Module）&lt;/b&gt;" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;verticalAlign=top;align=center;spacingTop=10;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=2;fontFamily=Noto Sans CJK SC;fontSize=16;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="300" y="138" width="336" height="780" as="geometry" />
+        </mxCell>
+        <mxCell id="dtm_sync" value="&lt;b&gt;系统时钟域过采样同步器&lt;/b&gt;&lt;br&gt;tck_sync_q[2:0] 边沿检测&lt;br&gt;tck_rise 采样 · tck_fall 更新 TDO&lt;br&gt;tms / tdi / trst_n 两级同步" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.6;fontFamily=Noto Sans CJK SC;fontSize=14;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="320" y="192" width="296" height="146" as="geometry" />
+        </mxCell>
+        <mxCell id="dtm_tap" value="&lt;b&gt;IEEE 1149.1 TAP 16 状态机&lt;/b&gt;&lt;br&gt;Test-Logic-Reset → Run-Test-Idle&lt;br&gt;DR / IR 扫描分支与状态跳转" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.6;fontFamily=Noto Sans CJK SC;fontSize=14;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="320" y="370" width="296" height="128" as="geometry" />
+        </mxCell>
+        <mxCell id="dtm_regs" value="&lt;b&gt;5 位 IR 与数据移位寄存器&lt;/b&gt;&lt;br&gt;IDCODE (0x01)：0x1E20_0A6D&lt;br&gt;DTMCS (0x10)：v0.13, abits=7, idle=3&lt;br&gt;DMI (0x11)：41 位移位（7+32+2）&lt;br&gt;BYPASS (0x1F)：1 位旁路" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.6;fontFamily=Noto Sans CJK SC;fontSize=14;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="320" y="530" width="296" height="176" as="geometry" />
+        </mxCell>
+        <mxCell id="dtm_sticky" value="&lt;b&gt;DMI 事务状态控制&lt;/b&gt;&lt;br&gt;dmi_busy_q · sticky_dmistat_q&lt;br&gt;dmireset / dmihardreset 清零" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=1.6;fontFamily=Noto Sans CJK SC;fontSize=14;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="320" y="738" width="296" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="dm_box" value="&lt;b&gt;jtag_dm（RISC-V Debug Module v0.13.2）&lt;/b&gt;" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;verticalAlign=top;align=center;spacingTop=10;fillColor=#B7E1CD;strokeColor=#202124;strokeWidth=2;fontFamily=Noto Sans CJK SC;fontSize=16;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="720" y="138" width="376" height="780" as="geometry" />
+        </mxCell>
+        <mxCell id="dm_ctrl" value="&lt;b&gt;运行控制寄存器组&lt;/b&gt;&lt;br&gt;dmcontrol (0x10) · dmstatus (0x11)&lt;br&gt;hartinfo (0x12, nscratch=2)&lt;br&gt;haltreq / resumereq / ndmreset&lt;br&gt;resethaltreq / ackhavereset" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.6;fontFamily=Noto Sans CJK SC;fontSize=14;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="742" y="192" width="332" height="152" as="geometry" />
+        </mxCell>
+        <mxCell id="dm_abs" value="&lt;b&gt;抽象指令与程序缓存引擎&lt;/b&gt;&lt;br&gt;abstractcs (0x16) · command (0x17)&lt;br&gt;data0/1 (0x04..0x05)&lt;br&gt;progbuf0..3 (0x20..0x23)&lt;br&gt;状态机：ABS_IDLE → ABS_RD_WAIT →&lt;br&gt;ABS_EXEC → ABS_PROGBUF" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.6;fontFamily=Noto Sans CJK SC;fontSize=14;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="742" y="376" width="332" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="dm_sba" value="&lt;b&gt;系统总线访问（SBA）主控引擎&lt;/b&gt;&lt;br&gt;sbcs (0x38) · sbaddress0 (0x39)&lt;br&gt;sbdata0 (0x3C) · 支持 8/16/32 位与自增&lt;br&gt;状态机：SBA_IDLE / WR_ADDR / WR_RESP&lt;br&gt;SBA_RD_ADDR / SBA_RD_DATA" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=1.6;fontFamily=Noto Sans CJK SC;fontSize=14;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="742" y="610" width="332" height="278" as="geometry" />
+        </mxCell>
+        <mxCell id="pipe_slice" value="&lt;b&gt;150 MHz 双向寄存切片&lt;/b&gt;&lt;br&gt;DM→Core 1 拍输入寄存&lt;br&gt;Core→DM 1 拍输出寄存&lt;br&gt;（resethaltreq 直连复位）" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F28B82;strokeColor=#202124;strokeWidth=1.8;fontFamily=Noto Sans CJK SC;fontSize=14;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="1244" y="218" width="224" height="170" as="geometry" />
+        </mxCell>
+        <mxCell id="core_box" value="&lt;b&gt;Alkaid 处理器核（core_top）&lt;/b&gt;&lt;br&gt;&lt;br&gt;调试状态机：RUN / HALTING / HALTED /&lt;br&gt;PROGBUF / RESUME_SYNC&lt;br&gt;通用寄存器 GPR (0x1000..0x101F)&lt;br&gt;调试 CSR (dcsr/dpc/dscratch0..1)&lt;br&gt;复位源：soc_rst_n = rst_n &amp; ~ndmreset" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=2;fontFamily=Noto Sans CJK SC;fontSize=14;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="1526" y="138" width="348" height="292" as="geometry" />
+        </mxCell>
+        <mxCell id="mux_box" value="&lt;b&gt;axi_m1_dbg_mux（2:1 AXI4-Full 仲裁多路器）&lt;/b&gt;&lt;br&gt;&lt;br&gt;S0（核 M1）：常规零周期直通，单比特 s0_en_q 门控&lt;br&gt;S1（SBA）：AW / W / AR / B / R 五通道单拍寄存切片&lt;br&gt;仲裁状态机：ARB_S0 → ARB_DRAIN_S0 →&lt;br&gt;ARB_S1_WR / ARB_S1_RD → ARB_S0" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=2;fontFamily=Noto Sans CJK SC;fontSize=14;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="1244" y="544" width="374" height="240" as="geometry" />
+        </mxCell>
+        <mxCell id="xbar_box" value="&lt;b&gt;AXI4-Full 互联矩阵&lt;/b&gt;&lt;br&gt;&lt;b&gt;（u_axi_interconnect M1）&lt;/b&gt;&lt;br&gt;&lt;br&gt;ITCM · DTCM · SRAM&lt;br&gt;BootROM (0x0001_0000)&lt;br&gt;APB 外设 · CLINT · PLIC" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#B7E1CD;strokeColor=#202124;strokeWidth=2;fontFamily=Noto Sans CJK SC;fontSize=14;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="1668" y="544" width="206" height="240" as="geometry" />
+        </mxCell>
+        <mxCell id="legend" value="&lt;b&gt;图例：&lt;/b&gt; 实线箭头表示数据与总线通路；红色虚线箭头表示控制、复位与状态反馈通路。" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.2;fontFamily=Noto Sans CJK SC;fontSize=14;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="1244" y="844" width="630" height="56" as="geometry" />
+        </mxCell>
+        <mxCell id="e_pins_dtm" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;fontFamily=Noto Sans CJK SC;fontSize=14;fontStyle=1;fontColor=#202124;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry y="16" relative="1" as="geometry">
+            <mxPoint x="190" y="335" as="sourcePoint" />
+            <mxPoint x="300" y="335" as="targetPoint" />
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_sync_tap" value="" style="strokeColor=#202124;strokeWidth=2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="468" y="338" as="sourcePoint" />
+            <mxPoint x="468" y="370" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_tap_regs" value="" style="strokeColor=#202124;strokeWidth=2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="468" y="498" as="sourcePoint" />
+            <mxPoint x="468" y="530" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_regs_sticky" value="" style="strokeColor=#202124;strokeWidth=2;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="468" y="706" as="sourcePoint" />
+            <mxPoint x="468" y="738" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_dmi_req" value="DMI 请求" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontFamily=Noto Sans CJK SC;fontSize=14;fontStyle=1;fontColor=#202124;labelBackgroundColor=#F8F9FA;" edge="1" parent="1">
+          <mxGeometry y="16" relative="1" as="geometry">
+            <mxPoint x="636" y="440" as="sourcePoint" />
+            <mxPoint x="720" y="440" as="targetPoint" />
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_dmi_resp" value="DMI 响应" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontFamily=Noto Sans CJK SC;fontSize=14;fontStyle=1;fontColor=#202124;labelBackgroundColor=#F8F9FA;" edge="1" parent="1">
+          <mxGeometry y="-18" relative="1" as="geometry">
+            <mxPoint x="720" y="514" as="sourcePoint" />
+            <mxPoint x="636" y="514" as="targetPoint" />
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_dm_pipe" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;fontFamily=Noto Sans CJK SC;fontSize=13;fontStyle=1;fontColor=#202124;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry y="16" relative="1" as="geometry">
+            <mxPoint x="1096" y="303" as="sourcePoint" />
+            <mxPoint x="1244" y="303" as="targetPoint" />
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_pipe_core" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1468" y="303" as="sourcePoint" />
+            <mxPoint x="1526" y="303" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_ndmreset" value="ndmreset_o" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#D93025;strokeWidth=2;dashed=1;endArrow=classic;fontFamily=Noto Sans CJK SC;fontSize=14;fontStyle=1;fontColor=#D93025;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry y="12" relative="1" as="geometry">
+            <mxPoint x="908" y="138" as="sourcePoint" />
+            <mxPoint x="1700" y="138" as="targetPoint" />
+            <Array as="points">
+              <mxPoint x="908" y="102" />
+              <mxPoint x="1700" y="102" />
+            </Array>
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_core_s0" value="核 M1（S0）" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;fontFamily=Noto Sans CJK SC;fontSize=14;fontStyle=1;fontColor=#202124;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry x="-0.1" y="16" relative="1" as="geometry">
+            <mxPoint x="1584" y="430" as="sourcePoint" />
+            <mxPoint x="1484" y="544" as="targetPoint" />
+            <Array as="points">
+              <mxPoint x="1584" y="486" />
+              <mxPoint x="1484" y="486" />
+            </Array>
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_sba_s1" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;fontFamily=Noto Sans CJK SC;fontSize=13;fontStyle=1;fontColor=#202124;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry y="16" relative="1" as="geometry">
+            <mxPoint x="1096" y="684" as="sourcePoint" />
+            <mxPoint x="1244" y="684" as="targetPoint" />
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_mux_xbar" value="M" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;fontFamily=Noto Sans CJK SC;fontSize=14;fontStyle=1;fontColor=#202124;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry y="16" relative="1" as="geometry">
+            <mxPoint x="1618" y="664" as="sourcePoint" />
+            <mxPoint x="1668" y="664" as="targetPoint" />
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="lbl_e_pins_dtm_0" value="5 线 JTAG" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=13;fontStyle=1;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="192" y="306" width="80" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_dm_pipe_0" value="控制 / GPR / CSR" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=13;fontStyle=1;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="1124" y="274" width="116" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_sba_s1_0" value="SBA AXI4（S1）" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=13;fontStyle=1;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="1124" y="655" width="116" height="22" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

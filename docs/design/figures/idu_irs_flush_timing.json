@@ -1,0 +1,112 @@
+{
+  "signal": [
+    {
+      "name": "clk",
+      "wave": "p........"
+    },
+    {},
+    [
+      "IRS 蓄满背压",
+      {
+        "name": "CU_STALL_ID",
+        "wave": "01....0.."
+      },
+      {
+        "name": "IF/ID 输入指令",
+        "wave": "55869.x77",
+        "data": [
+          "I2",
+          "I3",
+          "I4",
+          "I5",
+          "I6(持)",
+          "R0",
+          "R1"
+        ]
+      },
+      {
+        "name": "IRS fifo_count",
+        "wave": "7.586.7..",
+        "data": [
+          "0(直通)",
+          "1(存I3)",
+          "2(存I4)",
+          "3(满)",
+          "0(清空)"
+        ]
+      },
+      {
+        "name": "irs_stall_flag_o",
+        "wave": "0...1.0.."
+      },
+      {
+        "name": "CU_STALL_IF",
+        "wave": "0...1.0.."
+      }
+    ],
+    {},
+    [
+      "冲刷与单拍屏蔽",
+      {
+        "name": "CU_FLUSH / flush_pop_i",
+        "wave": "0....10.."
+      },
+      {
+        "name": "flush_pending_q",
+        "wave": "0.....10."
+      },
+      {
+        "name": "ID/EX inst_valid_o",
+        "wave": "1.....0.1"
+      },
+      {
+        "name": "ID/EX 当前指令",
+        "wave": "89....x.7",
+        "data": [
+          "I1(误路径)",
+          "I2(保持)",
+          "R0(恢复)"
+        ]
+      }
+    ],
+    {},
+    [
+      "HDU 记分牌回滚",
+      {
+        "name": "rollback_last_push",
+        "wave": "0....10.."
+      },
+      {
+        "name": "prev_fifo_push_id",
+        "wave": "x8....x..",
+        "data": [
+          "id=1"
+        ]
+      },
+      {
+        "name": "commit_valid_i",
+        "wave": "0......10"
+      },
+      {
+        "name": "fifo_valid (记分牌)",
+        "wave": "58....5.6",
+        "data": [
+          "0001",
+          "0011",
+          "0001",
+          "0000"
+        ]
+      }
+    ]
+  ],
+  "head": {
+    "text": "IDU 指令保留栈（IRS）蓄满背压、单拍延迟冲刷屏蔽与 HDU 记分牌回滚时序图",
+    "tick": 0
+  },
+  "foot": {
+    "text": "T1-T4: 停顿致 IRS 蓄满至 3 并拉高 irs_stall_flag_o | T5: 冲刷回滚 id=1 | T6: flush_pending_q 清空并屏蔽 | T7-T8: I0 提交并恢复 R0"
+  },
+  "config": {
+    "hscale": 3
+  }
+}

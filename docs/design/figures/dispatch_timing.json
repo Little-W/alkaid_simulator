@@ -1,0 +1,47 @@
+{
+  "signal": [
+    { "name": "clk", "wave": "p........." },
+    {},
+    ["IDU 输入",
+      { "name": "inst_i", "wave": "345x..6x..", "data": ["I0:LW", "I1:ADD", "I2:ADDI", "I3:LW"] },
+      { "name": "hdu_rs1_dep_blocked", "wave": "010......." }
+    ],
+    {},
+    ["等待与双源唤醒",
+      { "name": "wait_capture_update", "wave": "010......." },
+      { "name": "wait_valid", "wave": "0.1.0....." },
+      { "name": "lsu_bypass_timing", "wave": "0..10....." },
+      { "name": "wait_rs2_commit_hit", "wave": "0..10....." },
+      { "name": "issue_from_wait", "wave": "0..10....." },
+      { "name": "issue_from_current", "wave": "1010..10.." },
+      { "name": "bypass_src_op1_o", "wave": "2...42....", "data": ["NONE", "LSU", "NONE"] }
+    ],
+    {},
+    ["提交编号",
+      { "name": "wb_alloc_valid_o", "wave": "101.0.10.." },
+      { "name": "wb_alloc_commit_id", "wave": "3x54x.6x..", "data": ["id=0", "id=1", "id=2", "id=3"] }
+    ],
+    {},
+    ["L0 冲突预检",
+      { "name": "issue_lsu_hot_hit", "wave": "10....10.." },
+      { "name": "store_pending_valid", "wave": "0.....10.." },
+      { "name": "pipe_meta_conflict_q", "wave": "0......10." },
+      { "name": "lsu_hot_cache_hit_o", "wave": "010......." }
+    ],
+    {},
+    ["派遣输出",
+      { "name": "pipe_inst_valid_o", "wave": "0101.0.10." },
+      { "name": "pipe_inst_o", "wave": "x3x54x.6x.", "data": ["I0:LW", "I2:ADDI", "I1:ADD", "I3:LW"] }
+    ]
+  ],
+  "head": {
+    "text": "DISPATCH 直通派遣、五级等待槽双源同拍唤醒与提交编号分配时序",
+    "tock": 0
+  },
+  "foot": {
+    "text": "T0-T1: I0(id=0) L0 命中 | T1-T4: I1 入槽、I2(id=1) 绕行、I1(id=2) 旁路+提交同拍唤醒 | T6-T7: I3(id=3) 冲突取消"
+  },
+  "config": {
+    "hscale": 2
+  }
+}

@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1636" height="920" viewBox="12 -12 1636 920">
+<defs>
+  <style>
+    text { font-family: "Noto Sans CJK SC", "Noto Sans", "PingFang SC", "Microsoft YaHei", sans-serif; text-rendering: geometricPrecision; }
+  </style>
+  <marker id="arrow_end_classic_202124" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+  <marker id="arrow_start_classic_202124" viewBox="0 0 11 10" refX="1" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 10 1 L 1 5 L 10 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+</defs>
+<rect x="12" y="-12" width="1636" height="920" fill="#ffffff"/>
+<text x="830.0" y="46.8" font-size="30.0" font-weight="700" fill="#111111" text-anchor="middle">RT-Thread Nano 在 Alkaid 处理器上的分层移植与调度架构图</text>
+<rect x="40.0" y="88.0" width="460.0" height="122.0" rx="12.2" ry="12.2" fill="#FFF2CC" stroke="#202124" stroke-width="2.0"/>
+<text x="270.0" y="131.0" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">用户应用入口（applications/main.c）</text>
+<text x="270.0" y="152.6" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">main_thread_entry（栈 512 B）</text>
+<text x="270.0" y="174.2" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">自动运行宏：COREMARK / DHRYSTONE</text>
+<rect x="560.0" y="88.0" width="460.0" height="122.0" rx="12.2" ry="12.2" fill="#FFF2CC" stroke="#202124" stroke-width="2.0"/>
+<text x="790.0" y="131.0" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">FinSH / MSH 交互式命令行</text>
+<text x="790.0" y="152.6" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">FINSH_USING_MSH_ONLY · 优先级 21 · 栈 4096 B</text>
+<text x="790.0" y="174.2" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">FSymTab 命令表（coremark / dhrystone）</text>
+<rect x="1150.0" y="88.0" width="470.0" height="122.0" rx="12.2" ry="12.2" fill="#FFF2CC" stroke="#202124" stroke-width="2.0"/>
+<text x="1385.0" y="131.0" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">性能基准测试组件（components/）</text>
+<text x="1385.0" y="152.6" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">CoreMark（4 组 CRC 校验 · Iterations/MHz）</text>
+<text x="1385.0" y="174.2" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">Dhrystone 2.1（ALKAID_DHRY · DMIPS/MHz）</text>
+<rect x="40.0" y="290.0" width="370.0" height="134.0" rx="13.4" ry="13.4" fill="#C9DAF8" stroke="#202124" stroke-width="2.0"/>
+<text x="225.0" y="339.0" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">内核启动与组件自动初始化</text>
+<text x="225.0" y="360.6" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">entry() → rtthread_startup()</text>
+<text x="225.0" y="382.2" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">遍历 .rti_fn* 自动初始化段</text>
+<rect x="440.0" y="290.0" width="380.0" height="134.0" rx="13.4" ry="13.4" fill="#C9DAF8" stroke="#202124" stroke-width="2.0"/>
+<text x="630.0" y="339.0" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">优先级抢占式调度器</text>
+<text x="630.0" y="360.6" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">32 级优先级（PRIORITY_MAX = 32）</text>
+<text x="630.0" y="382.2" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">rt_schedule() · 空闲线程 · 栈溢出检查</text>
+<rect x="850.0" y="290.0" width="370.0" height="134.0" rx="13.4" ry="13.4" fill="#C9DAF8" stroke="#202124" stroke-width="2.0"/>
+<text x="1035.0" y="339.0" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">系统节拍与线程间通信（IPC）</text>
+<text x="1035.0" y="360.6" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">RT_TICK_PER_SECOND = 100（10 ms）</text>
+<text x="1035.0" y="382.2" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">rt_tick_increase() · 信号量与邮箱</text>
+<rect x="1250.0" y="290.0" width="370.0" height="134.0" rx="13.4" ry="13.4" fill="#C9DAF8" stroke="#202124" stroke-width="2.0"/>
+<text x="1435.0" y="339.0" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">小内存堆与控制台服务</text>
+<text x="1435.0" y="360.6" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">RT_USING_SMALL_MEM 动态堆</text>
+<text x="1435.0" y="382.2" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">rt_kprintf 控制台缓冲 256 B</text>
+<rect x="40.0" y="506.0" width="505.0" height="150.0" rx="15.0" ry="15.0" fill="#B7E1CD" stroke="#202124" stroke-width="2.0"/>
+<text x="292.5" y="552.2" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">上下文切换（libcpu/risc-v/alkaid/context_gcc.S）</text>
+<text x="292.5" y="573.8" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">rt_hw_stack_init（预置 mstatus = 0x1880）</text>
+<text x="292.5" y="595.4" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">rt_hw_context_switch_to / rt_hw_context_switch</text>
+<text x="292.5" y="617.0" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">32 槽线程栈帧保存与 mret 恢复 MPP/MPIE</text>
+<rect x="575.0" y="506.0" width="510.0" height="150.0" rx="15.0" ry="15.0" fill="#B7E1CD" stroke="#202124" stroke-width="2.0"/>
+<text x="830.0" y="552.2" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">统一中断与陷阱分发（interrupt_gcc.S / trap_common.c）</text>
+<text x="830.0" y="573.8" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">SW_handler 保存线程现场并切换至中断栈 _sp</text>
+<text x="830.0" y="595.4" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">rt_rv32_system_irq_handler 查表 rv32irq_table[32]</text>
+<text x="830.0" y="617.0" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">延迟切换标志 rt_thread_switch_interrupt_flag</text>
+<rect x="1115.0" y="506.0" width="505.0" height="150.0" rx="15.0" ry="15.0" fill="#B7E1CD" stroke="#202124" stroke-width="2.0"/>
+<text x="1367.5" y="552.2" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">板级支持包（bsp/board.c）</text>
+<text x="1367.5" y="573.8" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">rt_hw_board_init · rt_hw_ticksetup（SysTick_Reload）</text>
+<text x="1367.5" y="595.4" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">rt_system_heap_init（_end 至 _heap_end）</text>
+<text x="1367.5" y="617.0" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">rt_hw_console_output / rt_hw_console_getchar</text>
+<rect x="40.0" y="746.0" width="370.0" height="134.0" rx="13.4" ry="13.4" fill="#F28B82" stroke="#202124" stroke-width="2.0"/>
+<text x="225.0" y="795.0" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">Alkaid RISC-V 处理器核</text>
+<text x="225.0" y="816.6" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">RV32 / RV64 通用寄存器组</text>
+<text x="225.0" y="838.2" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">mtvec / mepc / mcause / mstatus / cycle</text>
+<rect x="440.0" y="746.0" width="380.0" height="134.0" rx="13.4" ry="13.4" fill="#F28B82" stroke="#202124" stroke-width="2.0"/>
+<text x="630.0" y="795.0" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">CLINT 核内局部中断器</text>
+<text x="630.0" y="816.6" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">基址 0x0200_0000 · MSIP（IRQ 3）</text>
+<text x="630.0" y="838.2" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">MTIME / MTIMECMP（IRQ 7 节拍源）</text>
+<rect x="850.0" y="746.0" width="370.0" height="134.0" rx="13.4" ry="13.4" fill="#F28B82" stroke="#202124" stroke-width="2.0"/>
+<text x="1035.0" y="795.0" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">PLIC 平台级外部中断器</text>
+<text x="1035.0" y="816.6" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">MachineExternal_IRQn（IRQ 11）</text>
+<text x="1035.0" y="838.2" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">plic_init / plic_dispatch 外设仲裁</text>
+<rect x="1250.0" y="746.0" width="370.0" height="134.0" rx="13.4" ry="13.4" fill="#F28B82" stroke="#202124" stroke-width="2.0"/>
+<text x="1435.0" y="795.0" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">片上存储器与 APB 外设</text>
+<text x="1435.0" y="816.6" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">ITCM 128 KiB · DTCM 64 KiB</text>
+<text x="1435.0" y="838.2" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">SRAM 256 KiB · UART0（115200 bps）</text>
+<polyline points="225.0,290.0 225.0,210.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="680.0,210.0 680.0,290.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1020.0,149.0 1150.0,149.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="1085.0" y="143.0" font-size="15.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">MSH 触发</text>
+<text x="1085.0" y="143.0" font-size="15.0" fill="#111111" text-anchor="middle">MSH 触发</text>
+<polyline points="1435.0,210.0 1435.0,290.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="225.0,424.0 225.0,506.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="495.0,424.0 495.0,506.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="965.0,506.0 965.0,424.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1435.0,424.0 1435.0,506.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="225.0,656.0 225.0,746.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="660.0,746.0 660.0,656.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="985.0,746.0 985.0,656.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1435.0,656.0 1435.0,746.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="241.0" y="253.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">创建 main 线程</text>
+<text x="696.0" y="253.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">线程调度与延时</text>
+<text x="1451.0" y="253.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">日志输出与计时</text>
+<text x="241.0" y="468.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">板级初始化</text>
+<text x="511.0" y="468.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">线程级切换</text>
+<text x="981.0" y="468.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">中断节拍递增</text>
+<text x="1451.0" y="468.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">堆与串口读写</text>
+<text x="241.0" y="704.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">CSR 与寄存器恢复</text>
+<text x="676.0" y="704.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">定时/软件中断</text>
+<text x="1001.0" y="704.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">外部中断分发</text>
+<text x="1451.0" y="704.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">UART0 / GPIO0 访问</text>
+</svg>

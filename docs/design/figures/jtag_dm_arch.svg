@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1906" height="984" viewBox="-4 -12 1906 984">
+<defs>
+  <style>
+    text { font-family: "Noto Sans CJK SC", "Noto Sans", "PingFang SC", "Microsoft YaHei", sans-serif; text-rendering: geometricPrecision; }
+  </style>
+  <marker id="arrow_end_classic_202124" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+  <marker id="arrow_start_classic_202124" viewBox="0 0 11 10" refX="1" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 10 1 L 1 5 L 10 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+  <marker id="arrow_end_classic_D93025" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#D93025" stroke="none" stroke-width="1.5"/></marker>
+</defs>
+<rect x="-4" y="-12" width="1906" height="984" fill="#ffffff"/>
+<text x="950.0" y="45.8" font-size="30.0" font-weight="700" fill="#202124" text-anchor="middle">Alkaid JTAG 调试子系统、边界流水线与 M1 总线仲裁架构图</text>
+<rect x="24.0" y="210.0" width="166.0" height="250.0" rx="16.0" ry="16.0" fill="#FFF2CC" stroke="#202124" stroke-width="2.0"/>
+<text x="107.0" y="273.8" font-size="16.0" font-weight="700" fill="#202124" text-anchor="middle">外部 JTAG 引脚</text>
+<text x="107.0" y="295.4" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle"></text>
+<text x="107.0" y="317.0" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">jtag_tck_i</text>
+<text x="107.0" y="338.6" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">jtag_tms_i</text>
+<text x="107.0" y="360.2" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">jtag_tdi_i</text>
+<text x="107.0" y="381.8" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">jtag_tdo_o</text>
+<text x="107.0" y="403.4" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">jtag_trst_n_i</text>
+<rect x="276.0" y="84.0" width="844.0" height="860.0" rx="16.0" ry="16.0" fill="#F8F9FA" stroke="#202124" stroke-width="2.0" stroke-dasharray="6,4"/>
+<text x="292.0" y="110.2" font-size="17.0" font-weight="700" fill="#202124" text-anchor="start">jtag_dm_top（仅由上电复位 rst_n 复位，不受 ndmreset 影响）</text>
+<rect x="300.0" y="138.0" width="336.0" height="780.0" rx="16.0" ry="16.0" fill="#C9DAF8" stroke="#202124" stroke-width="2.0"/>
+<text x="468.0" y="163.2" font-size="16.0" font-weight="700" fill="#202124" text-anchor="middle">jtag_dtm（Debug Transport Module）</text>
+<rect x="320.0" y="192.0" width="296.0" height="146.0" rx="14.6" ry="14.6" fill="#FFFFFF" stroke="#202124" stroke-width="1.6"/>
+<text x="468.0" y="239.8" font-size="14.0" font-weight="700" fill="#202124" text-anchor="middle">系统时钟域过采样同步器</text>
+<text x="468.0" y="258.7" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">tck_sync_q[2:0] 边沿检测</text>
+<text x="468.0" y="277.6" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">tck_rise 采样 · tck_fall 更新 TDO</text>
+<text x="468.0" y="296.5" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">tms / tdi / trst_n 两级同步</text>
+<rect x="320.0" y="370.0" width="296.0" height="128.0" rx="12.8" ry="12.8" fill="#FFFFFF" stroke="#202124" stroke-width="1.6"/>
+<text x="468.0" y="418.2" font-size="14.0" font-weight="700" fill="#202124" text-anchor="middle">IEEE 1149.1 TAP 16 状态机</text>
+<text x="468.0" y="437.1" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">Test-Logic-Reset → Run-Test-Idle</text>
+<text x="468.0" y="456.1" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">DR / IR 扫描分支与状态跳转</text>
+<rect x="320.0" y="530.0" width="296.0" height="176.0" rx="16.0" ry="16.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.6"/>
+<text x="468.0" y="583.4" font-size="14.0" font-weight="700" fill="#202124" text-anchor="middle">5 位 IR 与数据移位寄存器</text>
+<text x="468.0" y="602.2" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">IDCODE (0x01)：0x1E20_0A6D</text>
+<text x="468.0" y="621.1" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">DTMCS (0x10)：v0.13, abits=7, idle=3</text>
+<text x="468.0" y="640.1" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">DMI (0x11)：41 位移位（7+32+2）</text>
+<text x="468.0" y="659.0" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">BYPASS (0x1F)：1 位旁路</text>
+<rect x="320.0" y="738.0" width="296.0" height="150.0" rx="15.0" ry="15.0" fill="#FFF2CC" stroke="#202124" stroke-width="1.6"/>
+<text x="468.0" y="797.2" font-size="14.0" font-weight="700" fill="#202124" text-anchor="middle">DMI 事务状态控制</text>
+<text x="468.0" y="816.1" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">dmi_busy_q · sticky_dmistat_q</text>
+<text x="468.0" y="835.0" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">dmireset / dmihardreset 清零</text>
+<rect x="720.0" y="138.0" width="376.0" height="780.0" rx="16.0" ry="16.0" fill="#B7E1CD" stroke="#202124" stroke-width="2.0"/>
+<text x="908.0" y="163.2" font-size="16.0" font-weight="700" fill="#202124" text-anchor="middle">jtag_dm（RISC-V Debug Module v0.13.2）</text>
+<rect x="742.0" y="192.0" width="332.0" height="152.0" rx="15.2" ry="15.2" fill="#FFFFFF" stroke="#202124" stroke-width="1.6"/>
+<text x="908.0" y="233.3" font-size="14.0" font-weight="700" fill="#202124" text-anchor="middle">运行控制寄存器组</text>
+<text x="908.0" y="252.2" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">dmcontrol (0x10) · dmstatus (0x11)</text>
+<text x="908.0" y="271.1" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">hartinfo (0x12, nscratch=2)</text>
+<text x="908.0" y="290.1" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">haltreq / resumereq / ndmreset</text>
+<text x="908.0" y="308.9" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">resethaltreq / ackhavereset</text>
+<rect x="742.0" y="376.0" width="332.0" height="200.0" rx="16.0" ry="16.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.6"/>
+<text x="908.0" y="431.9" font-size="14.0" font-weight="700" fill="#202124" text-anchor="middle">抽象指令与程序缓存引擎</text>
+<text x="908.0" y="450.8" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">abstractcs (0x16) · command (0x17)</text>
+<text x="908.0" y="469.7" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">data0/1 (0x04..0x05)</text>
+<text x="908.0" y="488.6" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">progbuf0..3 (0x20..0x23)</text>
+<text x="908.0" y="507.5" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">状态机：ABS_IDLE → ABS_RD_WAIT →</text>
+<text x="908.0" y="526.4" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">ABS_EXEC → ABS_PROGBUF</text>
+<rect x="742.0" y="610.0" width="332.0" height="278.0" rx="16.0" ry="16.0" fill="#FFF2CC" stroke="#202124" stroke-width="1.6"/>
+<text x="908.0" y="714.4" font-size="14.0" font-weight="700" fill="#202124" text-anchor="middle">系统总线访问（SBA）主控引擎</text>
+<text x="908.0" y="733.2" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">sbcs (0x38) · sbaddress0 (0x39)</text>
+<text x="908.0" y="752.1" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">sbdata0 (0x3C) · 支持 8/16/32 位与自增</text>
+<text x="908.0" y="771.1" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">状态机：SBA_IDLE / WR_ADDR / WR_RESP</text>
+<text x="908.0" y="790.0" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">SBA_RD_ADDR / SBA_RD_DATA</text>
+<rect x="1244.0" y="218.0" width="224.0" height="170.0" rx="16.0" ry="16.0" fill="#F28B82" stroke="#202124" stroke-width="1.8"/>
+<text x="1356.0" y="277.8" font-size="14.0" font-weight="700" fill="#202124" text-anchor="middle">150 MHz 双向寄存切片</text>
+<text x="1356.0" y="296.7" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">DM→Core 1 拍输入寄存</text>
+<text x="1356.0" y="315.6" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">Core→DM 1 拍输出寄存</text>
+<text x="1356.0" y="334.5" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">（resethaltreq 直连复位）</text>
+<rect x="1526.0" y="138.0" width="348.0" height="292.0" rx="16.0" ry="16.0" fill="#C9DAF8" stroke="#202124" stroke-width="2.0"/>
+<text x="1700.0" y="230.4" font-size="14.0" font-weight="700" fill="#202124" text-anchor="middle">Alkaid 处理器核（core_top）</text>
+<text x="1700.0" y="249.3" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle"></text>
+<text x="1700.0" y="268.2" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">调试状态机：RUN / HALTING / HALTED /</text>
+<text x="1700.0" y="287.1" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">PROGBUF / RESUME_SYNC</text>
+<text x="1700.0" y="306.1" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">通用寄存器 GPR (0x1000..0x101F)</text>
+<text x="1700.0" y="324.9" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">调试 CSR (dcsr/dpc/dscratch0..1)</text>
+<text x="1700.0" y="343.9" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">复位源：soc_rst_n = rst_n &amp; ~ndmreset</text>
+<rect x="1244.0" y="544.0" width="374.0" height="240.0" rx="16.0" ry="16.0" fill="#FFF2CC" stroke="#202124" stroke-width="2.0"/>
+<text x="1431.0" y="619.9" font-size="14.0" font-weight="700" fill="#202124" text-anchor="middle">axi_m1_dbg_mux（2:1 AXI4-Full 仲裁多路器）</text>
+<text x="1431.0" y="638.8" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle"></text>
+<text x="1431.0" y="657.7" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">S0（核 M1）：常规零周期直通，单比特 s0_en_q 门控</text>
+<text x="1431.0" y="676.6" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">S1（SBA）：AW / W / AR / B / R 五通道单拍寄存切片</text>
+<text x="1431.0" y="695.5" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">仲裁状态机：ARB_S0 → ARB_DRAIN_S0 →</text>
+<text x="1431.0" y="714.4" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">ARB_S1_WR / ARB_S1_RD → ARB_S0</text>
+<rect x="1668.0" y="544.0" width="206.0" height="240.0" rx="16.0" ry="16.0" fill="#B7E1CD" stroke="#202124" stroke-width="2.0"/>
+<text x="1771.0" y="619.9" font-size="14.0" font-weight="700" fill="#202124" text-anchor="middle">AXI4-Full 互联矩阵</text>
+<text x="1771.0" y="638.8" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">（u_axi_interconnect M1）</text>
+<text x="1771.0" y="657.7" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle"></text>
+<text x="1771.0" y="676.6" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">ITCM · DTCM · SRAM</text>
+<text x="1771.0" y="695.5" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">BootROM (0x0001_0000)</text>
+<text x="1771.0" y="714.4" font-size="14.0" font-weight="400" fill="#202124" text-anchor="middle">APB 外设 · CLINT · PLIC</text>
+<rect x="1244.0" y="844.0" width="630.0" height="56.0" rx="6.7" ry="6.7" fill="#FFFFFF" stroke="#202124" stroke-width="1.2"/>
+<text x="1559.0" y="875.1" font-size="14.0" font-weight="700" fill="#202124" text-anchor="middle">图例： 实线箭头表示数据与总线通路；红色虚线箭头表示控制、复位与状态反馈通路。</text>
+<polyline points="190.0,335.0 300.0,335.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="468.0,338.0 468.0,370.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="468.0,498.0 468.0,530.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="468.0,706.0 468.0,738.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="636.0,440.0 720.0,440.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="678.0" y="434.0" font-size="14.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">DMI 请求</text>
+<text x="678.0" y="434.0" font-size="14.0" fill="#202124" text-anchor="middle">DMI 请求</text>
+<polyline points="720.0,514.0 636.0,514.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="678.0" y="508.0" font-size="14.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">DMI 响应</text>
+<text x="678.0" y="508.0" font-size="14.0" fill="#202124" text-anchor="middle">DMI 响应</text>
+<polyline points="1096.0,303.0 1244.0,303.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1468.0,303.0 1526.0,303.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="908.0,138.0 908.0,102.0 1700.0,102.0 1700.0,138.0" fill="none" stroke="#D93025" stroke-width="2.0" stroke-linejoin="round" stroke-dasharray="6,4" marker-end="url(#arrow_end_classic_D93025)"/>
+<text x="1304.0" y="96.0" font-size="14.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">ndmreset_o</text>
+<text x="1304.0" y="96.0" font-size="14.0" fill="#D93025" text-anchor="middle">ndmreset_o</text>
+<polyline points="1584.0,430.0 1584.0,486.0 1484.0,486.0 1484.0,544.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="1534.0" y="480.0" font-size="14.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">核 M1（S0）</text>
+<text x="1534.0" y="480.0" font-size="14.0" fill="#202124" text-anchor="middle">核 M1（S0）</text>
+<polyline points="1096.0,684.0 1244.0,684.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1618.0,664.0 1668.0,664.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="1643.0" y="658.0" font-size="14.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">M</text>
+<text x="1643.0" y="658.0" font-size="14.0" fill="#202124" text-anchor="middle">M</text>
+<text x="232.0" y="319.9" font-size="13.0" font-weight="700" fill="#202124" text-anchor="middle">5 线 JTAG</text>
+<text x="1182.0" y="287.9" font-size="13.0" font-weight="700" fill="#202124" text-anchor="middle">控制 / GPR / CSR</text>
+<text x="1182.0" y="668.9" font-size="13.0" font-weight="700" fill="#202124" text-anchor="middle">SBA AXI4（S1）</text>
+</svg>

@@ -1,0 +1,97 @@
+{
+  "signal": [
+    {
+      "name": "clk",
+      "wave": "P.........."
+    },
+    {},
+    [
+      "上游输入",
+      {
+        "name": "in_valid",
+        "wave": "01.......0."
+      },
+      {
+        "name": "in_ready_q",
+        "wave": "1....0.1..."
+      },
+      {
+        "name": "in_data",
+        "wave": "x56789..x..",
+        "data": [
+          "T0",
+          "T1",
+          "T2",
+          "T3",
+          "T4"
+        ]
+      }
+    ],
+    {},
+    [
+      "双槽寄存器",
+      {
+        "name": "count_q",
+        "wave": "2.5..9.5.2.",
+        "data": [
+          "0",
+          "1",
+          "2 (满槽)",
+          "1",
+          "0"
+        ]
+      },
+      {
+        "name": "slot0_q",
+        "wave": "x.567..89x.",
+        "data": [
+          "T0",
+          "T1",
+          "T2",
+          "T3",
+          "T4"
+        ]
+      },
+      {
+        "name": "slot1_q",
+        "wave": "x....8.x...",
+        "data": [
+          "T3"
+        ]
+      }
+    ],
+    {},
+    [
+      "下游输出",
+      {
+        "name": "out_ready",
+        "wave": "1...0.1...."
+      },
+      {
+        "name": "out_valid_q",
+        "wave": "0.1......0."
+      },
+      {
+        "name": "out_data",
+        "wave": "x.567..89x.",
+        "data": [
+          "T0",
+          "T1",
+          "T2",
+          "T3",
+          "T4"
+        ]
+      }
+    ]
+  ],
+  "head": {
+    "text": "移位头双槽弹性缓冲（alkaid_axi_fifo_stage）满吞吐与零组合反压吸收时序",
+    "tock": 0
+  },
+  "foot": {
+    "text": "T1→T3 同拍读写每拍 1 笔直推 slot0_q；T4 下游 out_ready=0 时 in_ready_q 仍为 1 吸收 T3 至 slot1_q，T5 满槽拉低，T6 释放后 slot1_q 前移。"
+  },
+  "config": {
+    "hscale": 3
+  }
+}

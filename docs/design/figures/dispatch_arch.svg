@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1688" height="762" viewBox="-4 -14 1688 762">
+<defs>
+  <style>
+    text { font-family: "Noto Sans CJK SC", "Noto Sans", "PingFang SC", "Microsoft YaHei", sans-serif; text-rendering: geometricPrecision; }
+  </style>
+  <marker id="arrow_end_classic_202124" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+  <marker id="arrow_end_classic_D93025" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#D93025" stroke="none" stroke-width="1.5"/></marker>
+</defs>
+<rect x="-4" y="-14" width="1688" height="762" fill="#ffffff"/>
+<text x="840.0" y="44.2" font-size="32.0" font-weight="700" fill="#111111" text-anchor="middle">Alkaid 派遣级（DISPATCH）与地址生成单元（AGU）架构图</text>
+<rect x="24.0" y="76.0" width="460.0" height="148.0" rx="14.8" ry="14.8" fill="#C9DAF8" stroke="#202124" stroke-width="2.0"/>
+<text x="254.0" y="121.2" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">译码输入与冒险检测（IDU / u_hdu）</text>
+<text x="254.0" y="142.8" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">dec_info_bus_i · ex_info_bus_i · GPR 读数据</text>
+<text x="254.0" y="164.4" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">4 槽 commit id 记分牌 · RAW / WAW / 结构 / 屏障</text>
+<text x="254.0" y="186.0" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">next_reg*_raddr_i 目的寄存器提前比对</text>
+<rect x="584.0" y="76.0" width="480.0" height="148.0" rx="14.8" ry="14.8" fill="#F28B82" stroke="#202124" stroke-width="2.0"/>
+<text x="824.0" y="121.2" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">并行非 HDU 因式分解与发射仲裁</text>
+<text x="824.0" y="142.8" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">先行归约 *_no_hdu 发射、捕获与停顿主锥</text>
+<text x="824.0" y="164.4" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">末级单层 LUT5/LUT6 汇合 WAW 与 RAW 冒险</text>
+<text x="824.0" y="186.0" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">并行输出 hazard_stall_o · id_advance · hdu_alloc</text>
+<rect x="1164.0" y="76.0" width="492.0" height="148.0" rx="14.8" ry="14.8" fill="#FFF2CC" stroke="#202124" stroke-width="2.0"/>
+<text x="1410.0" y="121.2" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">地址预计算与地址生成单元（agu）</text>
+<text x="1410.0" y="142.8" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">基址先行归约 · 高低位拆分访存地址加法</text>
+<text x="1410.0" y="164.4" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">4 位 CSA + Kogge-Stone 并行前缀分支目标</text>
+<text x="1410.0" y="186.0" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">独热或合并字节写选通 mem_wmask_o · 边界检查</text>
+<rect x="24.0" y="316.0" width="460.0" height="164.0" rx="16.0" ry="16.0" fill="#C9DAF8" stroke="#202124" stroke-width="2.0"/>
+<text x="254.0" y="369.2" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">单条目等待槽与多源唤醒（Wait Slot）</text>
+<text x="254.0" y="390.8" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">wait_valid · wait_class_ctrl_q · wait_csr_sel_q</text>
+<text x="254.0" y="412.4" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">本地/LSU/AGU -&gt; ALU/WBU 同拍提交 -&gt; 末级 MUL</text>
+<text x="254.0" y="434.0" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">支持无依赖指令与向前条件分支绕行发射</text>
+<rect x="584.0" y="316.0" width="480.0" height="164.0" rx="16.0" ry="16.0" fill="#FFF2CC" stroke="#202124" stroke-width="2.0"/>
+<text x="824.0" y="369.2" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">组合译码分发与预译码（dispatch_logic）</text>
+<text x="824.0" y="390.8" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">6 组功能位拆分 · ALU 与 CSR 操作数组装</text>
+<text x="824.0" y="412.4" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">encode_csr_read_sel 高 8 位 / 低 4 位两级预译码</text>
+<text x="824.0" y="434.0" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">双路径并行预计算 alu_result_sel[0] 与旁路源编码</text>
+<rect x="1164.0" y="316.0" width="492.0" height="164.0" rx="16.0" ry="16.0" fill="#C9DAF8" stroke="#202124" stroke-width="2.0"/>
+<text x="1410.0" y="369.2" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">L0 预检（hot_cache_pending_match）与早期 DTCM 读</text>
+<text x="1410.0" y="390.8" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">多源并行查表 · 挂起更新旁路 · 预握手冲突过滤</text>
+<text x="1410.0" y="412.4" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">P5 RV32 非寄存模式：低位进位解耦直接发起</text>
+<text x="1410.0" y="434.0" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">dtcm_early_re_o 与 dtcm_early_raddr_o</text>
+<rect x="24.0" y="572.0" width="460.0" height="148.0" rx="14.8" ry="14.8" fill="#FFF2CC" stroke="#202124" stroke-width="2.0"/>
+<text x="254.0" y="617.2" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">EXU / LSU / WBU 反馈与 AGU 前递表</text>
+<text x="254.0" y="638.8" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">4 槽 agu_forward_data[0..3] 与重分配屏蔽</text>
+<text x="254.0" y="660.4" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">LSU 分级寄存（DTCM 前瞻 &gt; 普通读 &gt; L0 命中）</text>
+<text x="254.0" y="682.0" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">ALU/MUL 窄控制旁路 · WBU commit_valid_i 唤醒</text>
+<rect x="584.0" y="572.0" width="1072.0" height="148.0" rx="14.8" ry="14.8" fill="#B7E1CD" stroke="#202124" stroke-width="2.0"/>
+<text x="1120.0" y="628.0" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">派遣至执行流水级边界（dispatch_pipe）</text>
+<text x="1120.0" y="649.6" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">P3 组合直通 / P4-P5 扁平化寄存（主载荷 stall 冻结，有效位独立异步复位）</text>
+<text x="1120.0" y="671.2" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">输出已就绪操作数、旁路源编码、预计算地址、条件分支恢复 PC 与 L0 / 早期 DTCM 命中标志</text>
+<polyline points="484.0,150.0 584.0,150.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="534.0" y="144.0" font-size="16.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">冒险标志</text>
+<text x="534.0" y="144.0" font-size="16.0" fill="#111111" text-anchor="middle">冒险标志</text>
+<polyline points="1064.0,150.0 1164.0,150.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="1114.0" y="144.0" font-size="16.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">基址选通</text>
+<text x="1114.0" y="144.0" font-size="16.0" fill="#111111" text-anchor="middle">基址选通</text>
+<polyline points="254.0,224.0 254.0,316.0" fill="none" stroke="#D93025" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="6,4" marker-end="url(#arrow_end_classic_D93025)"/>
+<polyline points="824.0,224.0 824.0,316.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1410.0,224.0 1410.0,316.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="484.0,398.0 584.0,398.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="534.0" y="392.0" font-size="16.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">唤醒载荷</text>
+<text x="534.0" y="392.0" font-size="16.0" fill="#111111" text-anchor="middle">唤醒载荷</text>
+<polyline points="1064.0,398.0 1164.0,398.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="1114.0" y="392.0" font-size="16.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">访存控制</text>
+<text x="1114.0" y="392.0" font-size="16.0" fill="#111111" text-anchor="middle">访存控制</text>
+<polyline points="254.0,572.0 254.0,480.0" fill="none" stroke="#D93025" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="6,4" marker-end="url(#arrow_end_classic_D93025)"/>
+<polyline points="824.0,480.0 824.0,572.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1410.0,480.0 1410.0,572.0" fill="none" stroke="#202124" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="270.0" y="273.4" font-size="15.0" font-weight="700" fill="#D93025" text-anchor="start">RAW 入槽捕获</text>
+<text x="840.0" y="273.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">发射选通 (issue_from_wait)</text>
+<text x="1426.0" y="273.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">高低位地址与进位</text>
+<text x="270.0" y="529.4" font-size="15.0" font-weight="700" fill="#D93025" text-anchor="start">旁路与同拍提交唤醒</text>
+<text x="840.0" y="529.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">6 组控制与操作数</text>
+<text x="1426.0" y="529.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="start">L0 命中 / 早期 DTCM 标志</text>
+</svg>

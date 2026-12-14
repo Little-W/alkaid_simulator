@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1602" height="982" viewBox="20 -14 1602 982">
+<defs>
+  <style>
+    text { font-family: "Noto Sans CJK SC", "Noto Sans", "PingFang SC", "Microsoft YaHei", sans-serif; text-rendering: geometricPrecision; }
+  </style>
+  <marker id="arrow_end_block_202124" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+  <marker id="arrow_start_block_202124" viewBox="0 0 11 10" refX="1" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 10 1 L 1 5 L 10 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+</defs>
+<rect x="20" y="-14" width="1602" height="982" fill="#ffffff"/>
+<text x="820.0" y="39.4" font-size="24.0" font-weight="700" fill="#111111" text-anchor="middle">Alkaid 片上系统（SoC）整体架构图</text>
+<rect x="48.0" y="96.0" width="206.0" height="72.0" rx="8.6" ry="8.6" fill="#FFF2CC" stroke="#202124" stroke-width="1.6"/>
+<text x="151.0" y="125.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">IFU / BPU</text>
+<text x="151.0" y="145.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">取指与分支预测</text>
+<rect x="48.0" y="210.0" width="206.0" height="72.0" rx="8.6" ry="8.6" fill="#FFF2CC" stroke="#202124" stroke-width="1.6"/>
+<text x="151.0" y="239.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">IDU / idu_id_pipe</text>
+<text x="151.0" y="259.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">译码与指令保留栈</text>
+<rect x="48.0" y="324.0" width="206.0" height="74.0" rx="8.9" ry="8.9" fill="#FFF2CC" stroke="#202124" stroke-width="1.6"/>
+<text x="151.0" y="354.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">DISPATCH / HDU / AGU</text>
+<text x="151.0" y="374.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">派遣 / 二级 WAW 树</text>
+<rect x="48.0" y="440.0" width="206.0" height="74.0" rx="8.9" ry="8.9" fill="#FFF2CC" stroke="#202124" stroke-width="1.6"/>
+<text x="151.0" y="470.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">EXU / WBU</text>
+<text x="151.0" y="490.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">运算执行与写回仲裁</text>
+<rect x="48.0" y="616.0" width="206.0" height="152.0" rx="0.0" ry="0.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<rect x="62.0" y="632.0" width="24.0" height="20.0" rx="0.0" ry="0.0" fill="#FFF2CC" stroke="#202124" stroke-width="1.2"/>
+<text x="102.0" y="645.1" font-size="14.0" font-weight="700" fill="#111111" text-anchor="start">计算与流水线</text>
+<rect x="62.0" y="666.0" width="24.0" height="20.0" rx="0.0" ry="0.0" fill="#C9DAF8" stroke="#202124" stroke-width="1.2"/>
+<text x="102.0" y="679.1" font-size="14.0" font-weight="700" fill="#111111" text-anchor="start">存储、缓存与总线</text>
+<rect x="62.0" y="700.0" width="24.0" height="20.0" rx="0.0" ry="0.0" fill="#B7E1CD" stroke="#202124" stroke-width="1.2"/>
+<text x="102.0" y="713.1" font-size="14.0" font-weight="700" fill="#111111" text-anchor="start">外设与总线桥接</text>
+<rect x="62.0" y="734.0" width="24.0" height="20.0" rx="0.0" ry="0.0" fill="#F28B82" stroke="#202124" stroke-width="1.2"/>
+<text x="102.0" y="747.1" font-size="14.0" font-weight="700" fill="#111111" text-anchor="start">控制、中断与调试</text>
+<rect x="320.0" y="96.0" width="236.0" height="72.0" rx="8.6" ry="8.6" fill="#C9DAF8" stroke="#202124" stroke-width="1.6"/>
+<text x="438.0" y="125.7" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">ifu_tcm_router / ICache</text>
+<text x="438.0" y="144.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">ITCM 直连与主端乒乓缓冲</text>
+<rect x="320.0" y="210.0" width="236.0" height="72.0" rx="8.6" ry="8.6" fill="#C9DAF8" stroke="#202124" stroke-width="1.6"/>
+<text x="438.0" y="239.7" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">axi_m1_dbg_mux / DCache</text>
+<text x="438.0" y="258.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">M1 核内/SBA 仲裁与乒乓缓冲</text>
+<rect x="320.0" y="324.0" width="236.0" height="74.0" rx="8.9" ry="8.9" fill="#C9DAF8" stroke="#202124" stroke-width="1.6"/>
+<text x="438.0" y="354.7" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">GPR / CSR / exu_bypass_bank</text>
+<text x="438.0" y="373.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">寄存器堆与双 Bank 前递</text>
+<rect x="320.0" y="440.0" width="236.0" height="74.0" rx="8.9" ry="8.9" fill="#FFF2CC" stroke="#202124" stroke-width="1.6"/>
+<text x="438.0" y="470.7" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">LSU + lsu_dtcm_router</text>
+<text x="438.0" y="489.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">DTCM 直连与 LSU L0 Cache</text>
+<rect x="320.0" y="556.0" width="236.0" height="70.0" rx="9.8" ry="9.8" fill="#F28B82" stroke="#202124" stroke-width="1.6"/>
+<text x="438.0" y="584.7" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">CTRL</text>
+<text x="438.0" y="603.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">停顿 / 冲刷 / 调试暂停控制</text>
+<rect x="320.0" y="668.0" width="236.0" height="76.0" rx="10.6" ry="10.6" fill="#F28B82" stroke="#202124" stroke-width="1.6"/>
+<text x="438.0" y="699.7" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">JTAG DTM / DM v0.13.2</text>
+<text x="438.0" y="718.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">抽象指令 · ProgBuf · SBA 主端</text>
+<rect x="320.0" y="784.0" width="236.0" height="72.0" rx="8.6" ry="8.6" fill="#C9DAF8" stroke="#202124" stroke-width="1.6"/>
+<text x="438.0" y="813.7" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">npu_axi_master_boundary</text>
+<text x="438.0" y="832.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">可选 64 位 NPU DMA（ID8→ID2）</text>
+<rect x="716.0" y="88.0" width="146.0" height="772.0" rx="8.8" ry="8.8" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<text x="789.0" y="416.6" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">AXI4-Full</text>
+<text x="789.0" y="436.9" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">Crossbar</text>
+<text x="789.0" y="457.1" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle"></text>
+<text x="789.0" y="477.4" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">M0 / M1 / M2</text>
+<text x="789.0" y="497.6" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">6 位分组译码</text>
+<text x="789.0" y="517.9" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">主端乒乓 1 级</text>
+<text x="789.0" y="538.1" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">DECERR 应答</text>
+<rect x="968.0" y="88.0" width="268.0" height="66.0" rx="7.9" ry="7.9" fill="#C9DAF8" stroke="#202124" stroke-width="1.6"/>
+<text x="1102.0" y="114.7" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">BootROM（4 KB 只读）</text>
+<text x="1102.0" y="133.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">0x0001_0000 · QPI Flash 引导</text>
+<rect x="968.0" y="174.0" width="268.0" height="66.0" rx="7.9" ry="7.9" fill="#C9DAF8" stroke="#202124" stroke-width="1.6"/>
+<text x="1102.0" y="200.7" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">ITCM（128 KB）</text>
+<text x="1102.0" y="219.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">0x0800_0000 · 核直连 + AXI 后门</text>
+<rect x="968.0" y="260.0" width="268.0" height="66.0" rx="7.9" ry="7.9" fill="#C9DAF8" stroke="#202124" stroke-width="1.6"/>
+<text x="1102.0" y="286.7" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">DTCM（64 KB）</text>
+<text x="1102.0" y="305.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">0x0900_0000 · 核直连 + AXI 后门</text>
+<rect x="968.0" y="346.0" width="268.0" height="66.0" rx="7.9" ry="7.9" fill="#C9DAF8" stroke="#202124" stroke-width="1.6"/>
+<text x="1102.0" y="372.7" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">统一总线 SRAM（256 KB）</text>
+<text x="1102.0" y="391.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">0x8000_0000 · 伪双端口主存</text>
+<rect x="968.0" y="514.0" width="268.0" height="66.0" rx="7.9" ry="7.9" fill="#C9DAF8" stroke="#202124" stroke-width="1.6"/>
+<text x="1102.0" y="540.7" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">NPU 控制（OM3）/ 仿真 DDR（OM4）</text>
+<text x="1102.0" y="559.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">可选 · 0x9000_0000 / 64 GiB</text>
+<rect x="968.0" y="614.0" width="268.0" height="72.0" rx="10.1" ry="10.1" fill="#F28B82" stroke="#202124" stroke-width="1.6"/>
+<text x="1102.0" y="643.7" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">CLINT（OM1 · 0x0200_0000）</text>
+<text x="1102.0" y="662.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">本地定时与软件中断控制器</text>
+<rect x="968.0" y="726.0" width="268.0" height="72.0" rx="10.1" ry="10.1" fill="#F28B82" stroke="#202124" stroke-width="1.6"/>
+<text x="1102.0" y="755.7" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">PLIC（OM2 · 0x0C00_0000）</text>
+<text x="1102.0" y="774.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">11 路外设中断优先级仲裁</text>
+<rect x="1310.0" y="152.0" width="112.0" height="462.0" rx="9.0" ry="9.0" fill="#B7E1CD" stroke="#202124" stroke-width="1.8"/>
+<text x="1366.0" y="338.9" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">AXI2APB</text>
+<text x="1366.0" y="357.8" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">总线桥</text>
+<text x="1366.0" y="376.7" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle"></text>
+<text x="1366.0" y="395.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">OM0 窗口</text>
+<text x="1366.0" y="414.5" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">0x8400_0000</text>
+<text x="1366.0" y="433.4" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">8 槽位译码</text>
+<rect x="1484.0" y="160.0" width="110.0" height="58.0" rx="8.1" ry="8.1" fill="#B7E1CD" stroke="#202124" stroke-width="1.6"/>
+<text x="1539.0" y="192.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">UART0 / 1</text>
+<rect x="1484.0" y="250.0" width="110.0" height="58.0" rx="8.1" ry="8.1" fill="#B7E1CD" stroke="#202124" stroke-width="1.6"/>
+<text x="1539.0" y="282.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">SPI 主控</text>
+<rect x="1484.0" y="340.0" width="110.0" height="58.0" rx="8.1" ry="8.1" fill="#B7E1CD" stroke="#202124" stroke-width="1.6"/>
+<text x="1539.0" y="372.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">高级定时器</text>
+<rect x="1484.0" y="430.0" width="110.0" height="58.0" rx="8.1" ry="8.1" fill="#B7E1CD" stroke="#202124" stroke-width="1.6"/>
+<text x="1539.0" y="462.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">GPIO0 / 1</text>
+<rect x="1484.0" y="520.0" width="110.0" height="58.0" rx="8.1" ry="8.1" fill="#B7E1CD" stroke="#202124" stroke-width="1.6"/>
+<text x="1539.0" y="552.1" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">I2C0 / 1</text>
+<polyline points="151.0,168.0 151.0,210.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow_end_block_202124)"/>
+<polyline points="151.0,282.0 151.0,324.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow_end_block_202124)"/>
+<polyline points="151.0,398.0 151.0,440.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow_end_block_202124)"/>
+<polyline points="254.0,132.0 320.0,132.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<polyline points="254.0,361.0 320.0,361.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<polyline points="254.0,477.0 320.0,477.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<polyline points="556.0,477.0 598.0,477.0 598.0,250.0 556.0,250.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<text x="578.0" y="359.9" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">S0</text>
+<polyline points="556.0,706.0 638.0,706.0 638.0,268.0 556.0,268.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<text x="675.0" y="477.9" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">S1 SBA</text>
+<polyline points="556.0,132.0 716.0,132.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<text x="636.0" y="111.1" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">M0 取指</text>
+<polyline points="556.0,224.0 716.0,224.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<text x="636.0" y="207.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">M1 访存</text>
+<polyline points="556.0,820.0 716.0,820.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<text x="636.0" y="799.1" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">M2 NPU DMA</text>
+<polyline points="862.0,121.0 968.0,121.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<polyline points="862.0,207.0 968.0,207.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<polyline points="862.0,293.0 968.0,293.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<polyline points="862.0,379.0 968.0,379.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<polyline points="862.0,462.0 1310.0,462.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<text x="1078.0" y="441.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">AXI4 外设桥接通道（OM0）</text>
+<polyline points="862.0,547.0 968.0,547.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<polyline points="862.0,650.0 968.0,650.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<polyline points="862.0,762.0 968.0,762.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<polyline points="1422.0,189.0 1484.0,189.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<polyline points="1422.0,279.0 1484.0,279.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<polyline points="1422.0,369.0 1484.0,369.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<polyline points="1422.0,459.0 1484.0,459.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<polyline points="1422.0,549.0 1484.0,549.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#arrow_start_block_202124)" marker-end="url(#arrow_end_block_202124)"/>
+<polyline points="1539.0,578.0 1539.0,762.0 1236.0,762.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow_end_block_202124)"/>
+<text x="1392.0" y="741.1" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">外设中断 irq_vec[10:0]</text>
+<polyline points="1102.0,726.0 1102.0,686.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow_end_block_202124)"/>
+<polyline points="1102.0,798.0 1102.0,902.0 286.0,902.0 286.0,591.0 320.0,591.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow_end_block_202124)"/>
+<text x="706.0" y="930.1" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">中断裁决与跳转控制（int_assert / int_jump / CSR 通道）</text>
+<polyline points="438.0,668.0 438.0,626.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow_end_block_202124)"/>
+<text x="460.0" y="649.7" font-size="12.0" font-weight="700" fill="#111111" text-anchor="start">dbg_halt / ndmreset</text>
+<polyline points="438.0,556.0 438.0,514.0" fill="none" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow_end_block_202124)"/>
+</svg>

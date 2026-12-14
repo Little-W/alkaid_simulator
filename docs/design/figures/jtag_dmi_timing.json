@@ -1,0 +1,128 @@
+{
+  "config": {
+    "hscale": 3
+  },
+  "signal": [
+    {
+      "name": "clk",
+      "wave": "p............"
+    },
+    {},
+    [
+      "JTAG DTM 与 DMI 事务",
+      {
+        "name": "tck_rise",
+        "wave": "010.........."
+      },
+      {
+        "name": "tap_state_q",
+        "wave": "2.3..........",
+        "data": [
+          "UPD_DR",
+          "RTI"
+        ]
+      },
+      {
+        "name": "dmi_req_valid",
+        "wave": "0.10........."
+      },
+      {
+        "name": "dmi_req_addr",
+        "wave": "x.4x.........",
+        "data": [
+          "0x3C"
+        ]
+      },
+      {
+        "name": "dmi_req_op",
+        "wave": "x.4x.........",
+        "data": [
+          "WR(2)"
+        ]
+      },
+      {
+        "name": "dmi_resp_valid",
+        "wave": "0..10........"
+      },
+      {
+        "name": "dmi_busy_q",
+        "wave": "0.1.0........"
+      }
+    ],
+    {},
+    [
+      "SBA 主控",
+      {
+        "name": "sba_state_q",
+        "wave": "2..45......2.",
+        "data": [
+          "IDLE",
+          "WR_ADDR",
+          "WR_RESP",
+          "IDLE"
+        ]
+      },
+      {
+        "name": "SBA_AW/WVALID",
+        "wave": "0..10........"
+      },
+      {
+        "name": "SBA_BVALID",
+        "wave": "0.........10."
+      }
+    ],
+    {},
+    [
+      "axi_m1_dbg_mux 仲裁",
+      {
+        "name": "s1_aw/w_valid_q",
+        "wave": "0...1...0...."
+      },
+      {
+        "name": "s0_wr/rd_cnt_q",
+        "wave": "2.....3......",
+        "data": [
+          "1",
+          "0"
+        ]
+      },
+      {
+        "name": "arb_state_q",
+        "wave": "2....6.7..2..",
+        "data": [
+          "ARB_S0",
+          "DRAIN_S0",
+          "ARB_S1_WR",
+          "ARB_S0"
+        ]
+      },
+      {
+        "name": "s0_en_q",
+        "wave": "1....0....1.."
+      },
+      {
+        "name": "grant_s1_q",
+        "wave": "0......1..0.."
+      },
+      {
+        "name": "M_AXI_AW/WVALID",
+        "wave": "0......10...."
+      },
+      {
+        "name": "M_AXI_BVALID",
+        "wave": "0........10.."
+      },
+      {
+        "name": "s1_b_valid_q",
+        "wave": "0.........10."
+      }
+    ]
+  ],
+  "head": {
+    "text": "JTAG DMI 写 SBDATA0 (0x3C) 触发 SBA 写事务与 axi_m1_dbg_mux 排空仲裁时序",
+    "tick": 0
+  },
+  "foot": {
+    "text": "注：SBA AW/W 先入 S1 切片，待 S0 排空后进入 ARB_S1_WR 独占总线，B 响应锁存后立即交还 S0。"
+  }
+}

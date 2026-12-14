@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1716" height="960" viewBox="2 -14 1716 960">
+<defs>
+  <style>
+    text { font-family: "Noto Sans CJK SC", "Noto Sans", "PingFang SC", "Microsoft YaHei", sans-serif; text-rendering: geometricPrecision; }
+  </style>
+  <marker id="arrow_end_classic_202124" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+</defs>
+<rect x="2" y="-14" width="1716" height="960" fill="#ffffff"/>
+<text x="860.0" y="43.8" font-size="30.0" font-weight="700" fill="#111111" text-anchor="middle">Alkaid 冷启动执行流程（startup.S）与链接脚本物理存储布局（link.lds）</text>
+<rect x="30.0" y="76.0" width="730.0" height="42.0" rx="3.4" ry="3.4" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="395.0" y="101.3" font-size="19.0" font-weight="700" fill="#111111" text-anchor="middle">一、冷启动汇编与 C 运行环境建立流程</text>
+<rect x="45.0" y="138.0" width="700.0" height="84.0" rx="8.4" ry="8.4" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="395.0" y="173.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">0. 复位引导（BootROM 0x0001_0000 或直启 ITCM）</text>
+<text x="395.0" y="193.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">_bootrom_start 设 sp=0x0900_4000，经 SPI/QPI 搬运镜像后跳至 _start</text>
+<rect x="45.0" y="254.0" width="700.0" height="92.0" rx="9.2" ry="9.2" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<text x="395.0" y="283.1" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">1. 初始化全局指针 gp 与栈指针 sp（startup.S:_start）</text>
+<text x="395.0" y="303.4" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">.option norelax; la gp, __global_pointer$ · la sp, _sp（0x0901_0000）</text>
+<text x="395.0" y="323.6" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">SIMULATION 模式下执行 csrrwi x0, sstatus, 0x0 清零仿真标志</text>
+<rect x="45.0" y="378.0" width="700.0" height="82.0" rx="8.2" ry="8.2" fill="#B7E1CD" stroke="#202124" stroke-width="1.8"/>
+<text x="395.0" y="412.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">2. .data 段搬运（LMA → VMA，按 4 字节循环）</text>
+<text x="395.0" y="432.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">a0=_data_lma, a1=_data, a2=_edata；当 LMA==VMA 或 _data&gt;=_edata 时跳过</text>
+<rect x="45.0" y="492.0" width="700.0" height="82.0" rx="8.2" ry="8.2" fill="#B7E1CD" stroke="#202124" stroke-width="1.8"/>
+<text x="395.0" y="526.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">3. 双区域未初始化数据段清零（.bss 与 .sram.bss）</text>
+<text x="395.0" y="546.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">清零 DTCM [__bss_start, _end) · 清零 SRAM [__sram_bss_start, _sram_bss_end)</text>
+<rect x="45.0" y="606.0" width="700.0" height="82.0" rx="8.2" ry="8.2" fill="#F28B82" stroke="#202124" stroke-width="1.8"/>
+<text x="395.0" y="640.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">4. 配置异常与中断向量基址寄存器 mtvec</text>
+<text x="395.0" y="660.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">裸机写入 trap_entry · RTOS_RTTHREAD 宏启用时写入 SW_handler</text>
+<rect x="45.0" y="720.0" width="700.0" height="82.0" rx="8.2" ry="8.2" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="395.0" y="754.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">5. 板级初始化 SystemInit（非 RTOS 模式）</text>
+<text x="395.0" y="774.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">uart_init(UART0, 115200) → xprintf_uart_init() → SystemBannerPrint()</text>
+<rect x="45.0" y="834.0" width="700.0" height="84.0" rx="8.4" ry="8.4" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<text x="395.0" y="869.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">6. 传递空参跳转主函数与停驻循环</text>
+<text x="395.0" y="889.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">li a0, 0; li a1, 0 → call main（或 call entry）→ 返回后停驻 __alkaid_program_done</text>
+<polyline points="395.0,222.0 395.0,254.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="395.0,346.0 395.0,378.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="395.0,460.0 395.0,492.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="395.0,574.0 395.0,606.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="395.0,688.0 395.0,720.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="395.0,802.0 395.0,834.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<rect x="830.0" y="76.0" width="860.0" height="42.0" rx="3.4" ry="3.4" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="1260.0" y="101.3" font-size="19.0" font-weight="700" fill="#111111" text-anchor="middle">二、链接脚本（link.lds）段布局与物理地址空间映射</text>
+<rect x="830.0" y="138.0" width="415.0" height="98.0" rx="7.8" ry="7.8" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="1037.5" y="171.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">BootROM（0x0001_0000 – 0x0001_0FFF，4 KB，rx）</text>
+<text x="1037.5" y="190.2" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">.text.init（_bootrom_start） · .text / .rodata</text>
+<text x="1037.5" y="209.1" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">0x0001_0F80: .download_entry（JTAG 烧录入口）</text>
+<rect x="830.0" y="256.0" width="415.0" height="304.0" rx="16.0" ry="16.0" fill="#C9DAF8" stroke="#202124" stroke-width="2.0"/>
+<text x="1037.5" y="279.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">ITCM（0x0800_0000 – 0x0801_FFFF，128 KB）</text>
+<rect x="848.0" y="294.0" width="379.0" height="44.0" rx="0.0" ry="0.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="1037.5" y="319.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">.init（_start 入口，KEEP 保护）</text>
+<rect x="848.0" y="346.0" width="379.0" height="68.0" rx="0.0" ry="0.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="1037.5" y="374.1" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">.text（.itcm.text / 代码段，排除 *xprintf*.o）</text>
+<text x="1037.5" y="391.7" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">含 RT-Thread：UtestTcTab · FSymTab · VSymTab · .rti_fn*</text>
+<rect x="848.0" y="422.0" width="379.0" height="44.0" rx="0.0" ry="0.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="1037.5" y="447.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">.itcm.rodata（8B 对齐，尾部导出 _etext）</text>
+<rect x="848.0" y="474.0" width="379.0" height="70.0" rx="0.0" ry="0.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="1037.5" y="503.1" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">.preinit_array / .init_array / .fini_array / .ctors / .dtors</text>
+<text x="1037.5" y="520.7" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">C/C++ 构造与析构函数指针表</text>
+<rect x="830.0" y="580.0" width="415.0" height="338.0" rx="16.0" ry="16.0" fill="#B7E1CD" stroke="#202124" stroke-width="2.0"/>
+<text x="1037.5" y="603.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">DTCM（0x0900_0000 – 0x0900_FFFF，64 KB）</text>
+<rect x="848.0" y="618.0" width="379.0" height="94.0" rx="0.0" ry="0.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="1037.5" y="650.4" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">.data（_data → _edata，_data_lma = LOADADDR）</text>
+<text x="1037.5" y="667.9" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">.rodata · .dtcm.data · .data · .sdata · .srodata</text>
+<text x="1037.5" y="685.5" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">__global_pointer$ = . + 0x800（短数据基址）</text>
+<rect x="848.0" y="720.0" width="379.0" height="72.0" rx="0.0" ry="0.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="1037.5" y="750.2" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">.bss（NOLOAD）（__bss_start → _end）</text>
+<text x="1037.5" y="767.7" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">.dtcm.bss · .sbss* · .bss · COMMON（8B 对齐）</text>
+<rect x="848.0" y="800.0" width="379.0" height="102.0" rx="0.0" ry="0.0" fill="#FFF2CC" stroke="#202124" stroke-width="1.4"/>
+<text x="1037.5" y="836.4" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">.stack（NOLOAD，16B 对齐，默认 4 KB）</text>
+<text x="1037.5" y="853.9" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">__stack_bottom ↑ 向下生长 ← _sp = 0x0901_0000</text>
+<text x="1037.5" y="871.5" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">导出 __stack_top 与 __rt_rvstack = _sp</text>
+<rect x="1275.0" y="138.0" width="415.0" height="422.0" rx="16.0" ry="16.0" fill="#B7E1CD" stroke="#202124" stroke-width="2.0"/>
+<text x="1482.0" y="161.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">片上主 SRAM（0x8000_0000 – 0x8003_FFFF，256 KB）</text>
+<rect x="1293.0" y="178.0" width="379.0" height="52.0" rx="0.0" ry="0.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="1482.5" y="207.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">.sram.text（含 *xprintf*.o 代码段，减轻 ITCM 占用）</text>
+<rect x="1293.0" y="238.0" width="379.0" height="48.0" rx="0.0" ry="0.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="1482.5" y="265.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">.sram.rodata（SRAM 只读常量数据，8B 对齐）</text>
+<rect x="1293.0" y="294.0" width="379.0" height="60.0" rx="0.0" ry="0.0" fill="#FFF2CC" stroke="#202124" stroke-width="1.4"/>
+<text x="1482.5" y="318.1" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">.tohost / .fromhost（NOLOAD，64B 对齐）</text>
+<text x="1482.5" y="335.7" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">Spike / HTIF 仿真主机通信通道</text>
+<rect x="1293.0" y="362.0" width="379.0" height="48.0" rx="0.0" ry="0.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="1482.5" y="389.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">.sram.data（SRAM 已初始化数据段）</text>
+<rect x="1293.0" y="418.0" width="379.0" height="58.0" rx="0.0" ry="0.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="1482.5" y="441.1" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">.sram.bss（NOLOAD）</text>
+<text x="1482.5" y="458.7" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">__sram_bss_start → _sram_bss_end</text>
+<rect x="1293.0" y="484.0" width="379.0" height="60.0" rx="0.0" ry="0.0" fill="#C9DAF8" stroke="#202124" stroke-width="1.4"/>
+<text x="1482.5" y="508.1" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">.heap（NOLOAD，固定 16 KB）</text>
+<text x="1482.5" y="525.7" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">_heap_start → _heap_end（动态内存堆区）</text>
+<rect x="1275.0" y="580.0" width="415.0" height="338.0" rx="16.0" ry="16.0" fill="#F28B82" stroke="#202124" stroke-width="2.0"/>
+<text x="1482.0" y="603.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">中断控制器与 MMIO 外设地址空间</text>
+<rect x="1293.0" y="618.0" width="379.0" height="62.0" rx="0.0" ry="0.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="1482.5" y="643.2" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">CLINT（0x0200_0000）</text>
+<text x="1482.5" y="660.7" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">MSIP（+0x0）· MTIMECMP（+0x4000）· MTIME（+0xBFF8）</text>
+<rect x="1293.0" y="688.0" width="379.0" height="62.0" rx="0.0" ry="0.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="1482.5" y="713.2" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">PLIC（0x0C00_0000）</text>
+<text x="1482.5" y="730.7" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">int_en / mvec / marg / int_pri[11] / vectable / objtable</text>
+<rect x="1293.0" y="758.0" width="379.0" height="66.0" rx="0.0" ry="0.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="1482.5" y="785.2" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">APB 外设窗口（0x8400_0000 – 0x8400_7FFF）</text>
+<text x="1482.5" y="802.7" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">8 × 4 KB：PWM · SPI0 · I2C0/1 · UART0/1 · GPIO0/1</text>
+<rect x="1293.0" y="832.0" width="379.0" height="70.0" rx="0.0" ry="0.0" fill="#FFF2CC" stroke="#202124" stroke-width="1.4"/>
+<text x="1482.5" y="861.2" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">仿真控制寄存器（0xE000_0000 – 0xE000_0008）</text>
+<text x="1482.5" y="878.7" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">SIM_END_REG · SIM_STDOUT_REG · SIM_DUMP_REG</text>
+<polyline points="745.0,180.0 830.0,180.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" stroke-dasharray="6,4" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="745.0,300.0 830.0,300.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" stroke-dasharray="6,4" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="745.0,533.0 788.0,533.0 788.0,750.0 830.0,750.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" stroke-dasharray="6,4" marker-end="url(#arrow_end_classic_202124)"/>
+</svg>

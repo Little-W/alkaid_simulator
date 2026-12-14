@@ -1,0 +1,38 @@
+{
+  "signal": [
+    { "name": "clk", "wave": "p.........." },
+    ["上游请求",
+      { "name": "req_mem_i", "wave": "01.010....." },
+      { "name": "请求类型/字址", "wave": "x34x5x.....", "data": ["LW W0", "SW W0", "LW W0"] },
+      { "name": "input_fifo_cnt", "wave": "2..3....2..", "data": ["0", "1", "0"] }
+    ],
+    ["冲突监测",
+      { "name": "store_after_read", "wave": "0.1.0......" },
+      { "name": "read_after_write", "wave": "0....1.0..." }
+    ],
+    ["AXI 读通道",
+      { "name": "M_AXI_ARVALID", "wave": "010....10.." },
+      { "name": "M_AXI_ARREADY", "wave": "1.........." },
+      { "name": "M_AXI_RVALID", "wave": "0..10...10." },
+      { "name": "read_fifo_cnt", "wave": "2.3.2...32.", "data": ["0", "1", "0", "1", "0"] }
+    ],
+    ["AXI 写通道",
+      { "name": "M_AXI_AWVALID", "wave": "0...10....." },
+      { "name": "M_AXI_WVALID", "wave": "0...10....." },
+      { "name": "M_AXI_BVALID", "wave": "0.....10..." },
+      { "name": "write_resp_cnt", "wave": "2....3.2...", "data": ["0", "1", "0"] }
+    ],
+    ["写回输出",
+      { "name": "reg_we_o", "wave": "0..10...10." },
+      { "name": "reg_wdata_o", "wave": "x..3xxxx5xx", "data": ["LD1", "LD2"] }
+    ]
+  ],
+  "head": {
+    "text": "LSU 常规读写、读后写（WAR）与写后读（RAW）冲突暂停及恢复时序",
+    "tick": 0
+  },
+  "foot": {
+    "text": "T3 拍读数据返回不向同拍 WAR 旁路，T4 拍解除 WAR 并发出 SW W0，同时新到达的 LW W0 入队等待 T6 拍 B 响应确认。"
+  },
+  "config": { "hscale": 2 }
+}

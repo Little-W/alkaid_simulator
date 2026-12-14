@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1716" height="990" viewBox="2 -14 1716 990">
+<defs>
+  <style>
+    text { font-family: "Noto Sans CJK SC", "Noto Sans", "PingFang SC", "Microsoft YaHei", sans-serif; text-rendering: geometricPrecision; }
+  </style>
+  <marker id="arrow_end_classic_202124" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+</defs>
+<rect x="2" y="-14" width="1716" height="990" fill="#ffffff"/>
+<text x="860.0" y="43.5" font-size="29.0" font-weight="700" fill="#111111" text-anchor="middle">Alkaid 异常与中断上下文保护、mcause 分流及 CLINT / PLIC 完整处理流程</text>
+<rect x="30.0" y="80.0" width="400.0" height="868.0" rx="16.0" ry="16.0" fill="#FFF2CC" stroke="#202124" stroke-width="2.0"/>
+<text x="230.0" y="110.3" font-size="17.0" font-weight="700" fill="#111111" text-anchor="middle">trap_entry 栈帧上下文保护布局</text>
+<text x="230.0" y="133.3" font-size="17.0" font-weight="400" fill="#111111" text-anchor="middle">（addi sp, sp, -32*17 = -544 B）</text>
+<rect x="52.0" y="156.0" width="356.0" height="44.0" rx="0.0" ry="0.0" fill="#C9DAF8" stroke="#202124" stroke-width="1.5"/>
+<text x="230.0" y="181.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">高地址：原调用者栈顶（old_sp）</text>
+<rect x="52.0" y="200.0" width="356.0" height="106.0" rx="0.0" ry="0.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.4" stroke-dasharray="6,4"/>
+<text x="230.0" y="237.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">栈帧预留空白区</text>
+<text x="230.0" y="256.1" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">sp + 68 ～ sp + 543（共 476 字节）</text>
+<text x="230.0" y="275.1" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">（总分配 32×17 = 544 字节）</text>
+<rect x="52.0" y="306.0" width="356.0" height="66.0" rx="0.0" ry="0.0" fill="#F28B82" stroke="#202124" stroke-width="1.5"/>
+<text x="230.0" y="332.7" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">sp + 16×4（+64）：mepc</text>
+<text x="230.0" y="351.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">经 x10 暂存并写回的异常返回地址</text>
+<rect x="52.0" y="372.0" width="356.0" height="90.0" rx="0.0" ry="0.0" fill="#B7E1CD" stroke="#202124" stroke-width="1.5"/>
+<text x="230.0" y="410.7" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">sp + 12×4 ～ 15×4（+48 ～ +60）</text>
+<text x="230.0" y="429.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">x28 (t3) · x29 (t4) · x30 (t5) · x31 (t6)</text>
+<rect x="52.0" y="462.0" width="356.0" height="136.0" rx="0.0" ry="0.0" fill="#C9DAF8" stroke="#202124" stroke-width="1.5"/>
+<text x="230.0" y="514.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">sp + 4×4 ～ 11×4（+16 ～ +44）</text>
+<text x="230.0" y="533.1" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">x10 (a0) · x11 (a1) · x12 (a2) · x13 (a3)</text>
+<text x="230.0" y="552.0" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">x14 (a4) · x15 (a5) · x16 (a6) · x17 (a7)</text>
+<rect x="52.0" y="598.0" width="356.0" height="86.0" rx="0.0" ry="0.0" fill="#B7E1CD" stroke="#202124" stroke-width="1.5"/>
+<text x="230.0" y="634.7" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">sp + 1×4 ～ 3×4（+4 ～ +12）</text>
+<text x="230.0" y="653.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">x5 (t0) · x6 (t1) · x7 (t2)</text>
+<rect x="52.0" y="684.0" width="356.0" height="68.0" rx="0.0" ry="0.0" fill="#F28B82" stroke="#202124" stroke-width="1.5"/>
+<text x="230.0" y="711.7" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">sp + 0×4（+0）：x1 (ra)</text>
+<text x="230.0" y="730.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">低地址：当前新栈顶 sp</text>
+<rect x="52.0" y="772.0" width="356.0" height="154.0" rx="12.3" ry="12.3" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="230.0" y="825.6" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">调用约定说明：</text>
+<text x="230.0" y="843.1" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">仅保存 16 个调用者保存寄存器与 mepc；</text>
+<text x="230.0" y="860.7" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">s0 ～ s11 由被调用 C 处理函数按 ABI 自行保存。</text>
+<text x="230.0" y="878.2" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">返回前按逆序出栈，执行 addi sp, sp, 544 后 mret。</text>
+<rect x="470.0" y="80.0" width="1220.0" height="84.0" rx="8.4" ry="8.4" fill="#F28B82" stroke="#202124" stroke-width="1.8"/>
+<text x="1080.0" y="114.8" font-size="16.0" font-weight="700" fill="#111111" text-anchor="middle">1. 硬件陷入响应（异常或外部/定时/软件中断触发）</text>
+<text x="1080.0" y="136.4" font-size="16.0" font-weight="400" fill="#111111" text-anchor="middle">处理器核自动锁存 mepc、mcause、mstatus.MPIE ← MIE，清零 MIE，并跳转至 mtvec（trap_entry）</text>
+<rect x="470.0" y="198.0" width="1220.0" height="100.0" rx="10.0" ry="10.0" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="1080.0" y="231.1" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">2. 上下文压栈与 vector_table[0..26] 统一查表（trap_entry.S）</text>
+<text x="1080.0" y="251.4" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">保存 16 个通用寄存器与 mepc → csrr a1, mcause → slli a1, a1, 2（左移 2 位移除 bit31 并乘 4）</text>
+<text x="1080.0" y="271.6" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">计算 vector_table + a1 → lw a1, 0(a1) → jalr ra, 0(a1) 跳转对应槽位</text>
+<rect x="470.0" y="346.0" width="380.0" height="444.0" rx="16.0" ry="16.0" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<rect x="488.0" y="362.0" width="344.0" height="42.0" rx="3.4" ry="3.4" fill="#F28B82" stroke="#202124" stroke-width="1.5"/>
+<text x="660.0" y="386.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">路径 A：同步异常处理（Interrupt = 0）</text>
+<rect x="488.0" y="422.0" width="344.0" height="156.0" rx="12.5" ry="12.5" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="660.0" y="467.8" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">直接索引异常槽位</text>
+<text x="660.0" y="485.4" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">0: 指令不对齐 · 1: 取指访问错误</text>
+<text x="660.0" y="502.9" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">2: 非法指令（仿真调用 sim_ctrl_init 与 xputs）</text>
+<text x="660.0" y="520.5" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">4/5/6: 加载/存储不对齐与加载错误</text>
+<text x="660.0" y="538.0" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">8/9: U/S 模式 ECALL · 12/13/15: 页错误</text>
+<rect x="488.0" y="598.0" width="344.0" height="172.0" rx="13.8" ry="13.8" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="660.0" y="651.8" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">共用槽位二次分流（srli t1, mcause, 31 == 0）</text>
+<text x="660.0" y="669.4" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">• cause3_handler → ebreak_handler</text>
+<text x="660.0" y="686.9" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">• cause7_handler → store_access_fault_handler</text>
+<text x="660.0" y="704.5" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">• cause11_handler → ecall_handler（M 模式）</text>
+<text x="660.0" y="722.0" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">默认弱符号处理函数均为原位死循环停驻</text>
+<rect x="875.0" y="346.0" width="385.0" height="444.0" rx="16.0" ry="16.0" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<rect x="893.0" y="362.0" width="349.0" height="42.0" rx="3.4" ry="3.4" fill="#FFF2CC" stroke="#202124" stroke-width="1.5"/>
+<text x="1067.5" y="386.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">路径 B：CLINT 核内中断（Interrupt = 1）</text>
+<rect x="893.0" y="422.0" width="349.0" height="156.0" rx="12.5" ry="12.5" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="1067.5" y="467.8" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">机器软件中断（cause3_handler，IRQ 3）</text>
+<text x="1067.5" y="485.4" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">1. 判定 mcause[31] == 1</text>
+<text x="1067.5" y="502.9" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">2. 裸机跳转 machine_software_interrupt_handler</text>
+<text x="1067.5" y="520.5" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">3. 调用 CLINT_ClearSWIRQ() 清零 MSIP[0]</text>
+<text x="1067.5" y="538.0" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">（RT-Thread 模式下直接跳转 SW_handler）</text>
+<rect x="893.0" y="598.0" width="349.0" height="172.0" rx="13.8" ry="13.8" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="1067.5" y="651.8" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">机器定时器中断（cause7_handler，IRQ 7）</text>
+<text x="1067.5" y="669.4" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">1. 判定 mcause[31] == 1</text>
+<text x="1067.5" y="686.9" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">2. 跳转 machine_timer_interrupt_handler</text>
+<text x="1067.5" y="704.5" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">3. 用户覆写弱符号回调，调用 SysTick_Reload()</text>
+<text x="1067.5" y="722.0" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">更新 CLINT-&gt;MTIMECMP（0x0200_4000）清挂起</text>
+<rect x="1285.0" y="346.0" width="405.0" height="444.0" rx="16.0" ry="16.0" fill="#B7E1CD" stroke="#202124" stroke-width="1.8"/>
+<rect x="1303.0" y="362.0" width="369.0" height="42.0" rx="3.4" ry="3.4" fill="#FFF2CC" stroke="#202124" stroke-width="1.5"/>
+<text x="1487.5" y="386.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">路径 C：PLIC 外部中断（Interrupt = 1）</text>
+<rect x="1303.0" y="422.0" width="369.0" height="96.0" rx="7.7" ry="7.7" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="1487.5" y="455.4" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">1. 外设中断仲裁与入口分流（cause11_handler）</text>
+<text x="1487.5" y="472.9" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">mcause[31]==1 → machine_external_interrupt_handler</text>
+<text x="1487.5" y="490.5" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">调用 plic_dispatch() 读取硬件仲裁寄存器</text>
+<rect x="1303.0" y="534.0" width="369.0" height="106.0" rx="8.5" ry="8.5" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="1487.5" y="563.6" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">2. 硬件向量认领（mvec / marg 读取）</text>
+<text x="1487.5" y="581.1" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">handler = PLIC-&gt;mvec（0x0C00_0100）</text>
+<text x="1487.5" y="598.7" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">arg = PLIC-&gt;marg（0x0C00_0104）</text>
+<text x="1487.5" y="616.2" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">硬件按 int_en 与 int_pri[0..10] 自动选出最高优先级源</text>
+<rect x="1303.0" y="656.0" width="369.0" height="114.0" rx="9.1" ry="9.1" fill="#FFFFFF" stroke="#202124" stroke-width="1.4"/>
+<text x="1487.5" y="698.4" font-size="13.0" font-weight="700" fill="#111111" text-anchor="middle">3. 回调执行与外设源清零完成</text>
+<text x="1487.5" y="715.9" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">执行 handler(arg)（如 UART 读 IIR / RBR 清 FIFO）</text>
+<text x="1487.5" y="733.5" font-size="13.0" font-weight="400" fill="#111111" text-anchor="middle">外设源头电平撤除后，PLIC 硬件自动释放中断状态</text>
+<rect x="470.0" y="838.0" width="1220.0" height="110.0" rx="11.0" ry="11.0" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<text x="1080.0" y="886.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">4. 上下文出栈与陷入返回（trap_entry.S）</text>
+<text x="1080.0" y="906.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">lw x10, 16*4(sp); csrw mepc, x10 → 恢复 16 个调用者保存寄存器 → addi sp, sp, 32*17 → 执行 mret 恢复 MIE 并返回原指令流</text>
+<polyline points="1080.0,164.0 1080.0,198.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="470.0,248.0 430.0,248.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" stroke-dasharray="6,4" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="660.0,298.0 660.0,346.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1068.0,298.0 1068.0,346.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1488.0,298.0 1488.0,346.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1488.0,518.0 1488.0,534.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1488.0,640.0 1488.0,656.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="660.0,790.0 660.0,838.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1068.0,790.0 1068.0,838.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1488.0,790.0 1488.0,838.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+</svg>

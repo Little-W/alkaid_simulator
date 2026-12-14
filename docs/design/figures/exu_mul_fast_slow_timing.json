@@ -1,0 +1,100 @@
+{
+  "signal": [
+    {
+      "name": "clk",
+      "wave": "P.........."
+    },
+    {},
+    [
+      "发射与反压",
+      {
+        "name": "req_mul_i",
+        "wave": "101...0...."
+      },
+      {
+        "name": "发射乘法指令",
+        "wave": "7x569.x....",
+        "data": [
+          "MUL x5(低)",
+          "MUL x6(全)",
+          "MUL x7(全)",
+          "MUL x8(全)"
+        ]
+      },
+      {
+        "name": "fast_17x17",
+        "wave": "10........."
+      },
+      {
+        "name": "mul_stall_o",
+        "wave": "0...10....."
+      }
+    ],
+    {},
+    [
+      "乘法器与缓冲",
+      {
+        "name": "快速 17x17 级",
+        "wave": "7.x........",
+        "data": [
+          "x5 (2拍)"
+        ]
+      },
+      {
+        "name": "慢速 FSM 状态",
+        "wave": "x..55x66x99",
+        "data": [
+          "ST_MUL",
+          "ST_RES",
+          "ST_MUL",
+          "ST_RES",
+          "ST_MUL",
+          "ST_RES"
+        ]
+      },
+      {
+        "name": "单项吞吐缓冲",
+        "wave": "x...6.9..x.",
+        "data": [
+          "存 x7",
+          "存 x8"
+        ]
+      }
+    ],
+    {},
+    [
+      "写回与旁路",
+      {
+        "name": "mul_wb_ready_i",
+        "wave": "1.........."
+      },
+      {
+        "name": "valid_nonzero_q",
+        "wave": "0.10.10.10."
+      },
+      {
+        "name": "完成结果 (rd)",
+        "wave": "x.7x.5x.6x.",
+        "data": [
+          "x5(2拍)",
+          "x6(3拍)",
+          "x7(3拍)"
+        ]
+      },
+      {
+        "name": "mul_bypass_vld",
+        "wave": "0.10.10.10."
+      }
+    ]
+  ],
+  "head": {
+    "text": "分段乘法器 17x17 快速通道（2 拍）与 32 位慢速通道（3 拍）对比及吞吐缓冲反压时序",
+    "tock": 0
+  },
+  "foot": {
+    "text": "T0→T2 快速低位 2 拍完成；T3 缓冲吸收 x7；T4 缓冲满触发 mul_stall_o；T5 弹出 x7 并存入 x8，valid_nonzero_q 预寄存写回使能。"
+  },
+  "config": {
+    "hscale": 3
+  }
+}

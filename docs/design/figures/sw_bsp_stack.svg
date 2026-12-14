@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1676" height="1004" viewBox="2 -14 1676 1004">
+<defs>
+  <style>
+    text { font-family: "Noto Sans CJK SC", "Noto Sans", "PingFang SC", "Microsoft YaHei", sans-serif; text-rendering: geometricPrecision; }
+  </style>
+  <marker id="arrow_end_classic_202124" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+  <marker id="arrow_start_classic_202124" viewBox="0 0 11 10" refX="1" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 10 1 L 1 5 L 10 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+</defs>
+<rect x="2" y="-14" width="1676" height="1004" fill="#ffffff"/>
+<text x="840.0" y="43.8" font-size="30.0" font-weight="700" fill="#111111" text-anchor="middle">Alkaid 软件板级支持包（BSP）五层软件架构与模块映射</text>
+<rect x="30.0" y="76.0" width="1620.0" height="128.0" rx="7.7" ry="7.7" fill="#C9DAF8" stroke="#202124" stroke-width="2.0"/>
+<text x="145.0" y="120.9" font-size="17.0" font-weight="700" fill="#111111" text-anchor="middle">第 5 层</text>
+<text x="145.0" y="143.8" font-size="17.0" font-weight="400" fill="#111111" text-anchor="middle">上层裸机应用与</text>
+<text x="145.0" y="166.8" font-size="17.0" font-weight="400" fill="#111111" text-anchor="middle">实时操作系统接口层</text>
+<rect x="268.0" y="94.0" width="420.0" height="92.0" rx="7.4" ry="7.4" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="478.0" y="133.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">裸机用户应用程序</text>
+<text x="478.0" y="153.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">main() · c_src/*.c · 外设业务测试</text>
+<rect x="718.0" y="94.0" width="440.0" height="92.0" rx="7.4" ry="7.4" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="938.0" y="133.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">RT-Thread / RT-Thread Nano 适配层</text>
+<text x="938.0" y="153.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">entry · SW_handler · SConscript · 段表符号</text>
+<rect x="1188.0" y="94.0" width="436.0" height="92.0" rx="7.4" ry="7.4" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="1406.0" y="133.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">板级系统服务（platform.c / .h）</text>
+<text x="1406.0" y="153.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">SystemInit · get_cpu_freq · delay_1ms</text>
+<rect x="30.0" y="238.0" width="1620.0" height="128.0" rx="7.7" ry="7.7" fill="#FFF2CC" stroke="#202124" stroke-width="2.0"/>
+<text x="145.0" y="282.9" font-size="17.0" font-weight="700" fill="#111111" text-anchor="middle">第 4 层</text>
+<text x="145.0" y="305.8" font-size="17.0" font-weight="400" fill="#111111" text-anchor="middle">标准输出与</text>
+<text x="145.0" y="328.8" font-size="17.0" font-weight="400" fill="#111111" text-anchor="middle">仿真控制层</text>
+<rect x="268.0" y="256.0" width="420.0" height="92.0" rx="7.4" ry="7.4" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="478.0" y="286.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">格式化输出模块（xprintf.c / .h）</text>
+<text x="478.0" y="305.1" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">printf 重定向至 xprintf · xdev_out</text>
+<text x="478.0" y="324.1" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">支持整型、字符串与浮点格式化</text>
+<rect x="718.0" y="256.0" width="440.0" height="92.0" rx="7.4" ry="7.4" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="938.0" y="286.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">仿真环境控制（sim_ctrl.c / .h）</text>
+<text x="938.0" y="305.1" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">sim_ctrl_init · sim_end · sim_dump_enable</text>
+<text x="938.0" y="324.1" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">寄存器窗口：0xE000_0000 – 0xE000_0008</text>
+<rect x="1188.0" y="256.0" width="436.0" height="92.0" rx="7.4" ry="7.4" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="1406.0" y="286.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">通用运行工具（utils.c / .h）</text>
+<text x="1406.0" y="305.1" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">get_cycle_value · busy_wait</text>
+<text x="1406.0" y="324.1" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">RV64 独立内存与字符串基础函数</text>
+<rect x="30.0" y="400.0" width="1620.0" height="176.0" rx="10.6" ry="10.6" fill="#B7E1CD" stroke="#202124" stroke-width="2.0"/>
+<text x="145.0" y="468.9" font-size="17.0" font-weight="700" fill="#111111" text-anchor="middle">第 3 层</text>
+<text x="145.0" y="491.8" font-size="17.0" font-weight="400" fill="#111111" text-anchor="middle">外设驱动层</text>
+<text x="145.0" y="514.8" font-size="17.0" font-weight="400" fill="#111111" text-anchor="middle">（bsp/lib &amp; include）</text>
+<rect x="268.0" y="416.0" width="320.0" height="66.0" rx="5.3" ry="5.3" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="428.0" y="442.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">UART 串口驱动</text>
+<text x="428.0" y="462.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">uart.c / uart.h（UART0/1）</text>
+<rect x="612.0" y="416.0" width="320.0" height="66.0" rx="5.3" ry="5.3" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="772.0" y="442.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">SPI 主机驱动</text>
+<text x="772.0" y="462.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">spi.c / spi.h（标准与四线）</text>
+<rect x="956.0" y="416.0" width="320.0" height="66.0" rx="5.3" ry="5.3" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="1116.0" y="442.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">I2C 主机驱动</text>
+<text x="1116.0" y="462.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">i2c.c / i2c.h（I2C0/1）</text>
+<rect x="1300.0" y="416.0" width="324.0" height="66.0" rx="5.3" ry="5.3" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="1462.0" y="442.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">GPIO 通用端口驱动</text>
+<text x="1462.0" y="462.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">gpio.c / gpio.h（GPIO0/1）</text>
+<rect x="268.0" y="496.0" width="320.0" height="66.0" rx="5.3" ry="5.3" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="428.0" y="522.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">PWM 高级定时器驱动</text>
+<text x="428.0" y="542.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">pwm.c / pwm.h（4 定时 16 通道）</text>
+<rect x="612.0" y="496.0" width="320.0" height="66.0" rx="5.3" ry="5.3" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="772.0" y="522.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">引脚复用管理驱动</text>
+<text x="772.0" y="542.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">pinmux.c / pinmux.h（IOFCFG）</text>
+<rect x="956.0" y="496.0" width="320.0" height="66.0" rx="5.3" ry="5.3" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="1116.0" y="522.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">PLIC 外部中断驱动</text>
+<text x="1116.0" y="542.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">plic.c / plic.h（11 路向量分发）</text>
+<rect x="1300.0" y="496.0" width="324.0" height="66.0" rx="5.3" ry="5.3" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="1462.0" y="522.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">CLINT 定时与软中断驱动</text>
+<text x="1462.0" y="542.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">clint.h（MTIME/MTIMECMP/MSIP）</text>
+<rect x="30.0" y="610.0" width="1620.0" height="128.0" rx="7.7" ry="7.7" fill="#F28B82" stroke="#202124" stroke-width="2.0"/>
+<text x="145.0" y="654.9" font-size="17.0" font-weight="700" fill="#111111" text-anchor="middle">第 2 层</text>
+<text x="145.0" y="677.8" font-size="17.0" font-weight="400" fill="#111111" text-anchor="middle">BSP 启动与</text>
+<text x="145.0" y="700.8" font-size="17.0" font-weight="400" fill="#111111" text-anchor="middle">中断异常处理层</text>
+<rect x="268.0" y="628.0" width="420.0" height="92.0" rx="7.4" ry="7.4" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="478.0" y="658.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">冷启动汇编（startup.S）</text>
+<text x="478.0" y="677.1" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">_start · gp 与 sp 初始化 · .data 搬运</text>
+<text x="478.0" y="696.0" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">.bss 与 .sram.bss 清零 · mtvec 配置</text>
+<rect x="718.0" y="628.0" width="440.0" height="92.0" rx="7.4" ry="7.4" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="938.0" y="658.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">异常与中断框架（trap_entry.S / int_handler.c）</text>
+<text x="938.0" y="677.1" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">17 槽栈帧保护 · vector_table[0..26]</text>
+<text x="938.0" y="696.0" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">cause3 / 7 / 11 二次分流与弱符号回调</text>
+<rect x="1188.0" y="628.0" width="436.0" height="92.0" rx="7.4" ry="7.4" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="1406.0" y="658.2" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">链接与交叉构建（link.lds / bsp.mk）</text>
+<text x="1406.0" y="677.1" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">ITCM / DTCM / SRAM 布局 · RV32 / RV64</text>
+<text x="1406.0" y="696.0" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">objcopy 转换与 split_memory.py 切分</text>
+<rect x="30.0" y="772.0" width="1620.0" height="122.0" rx="7.3" ry="7.3" fill="#C9DAF8" stroke="#202124" stroke-width="2.0"/>
+<text x="145.0" y="813.9" font-size="17.0" font-weight="700" fill="#111111" text-anchor="middle">第 1 层</text>
+<text x="145.0" y="836.8" font-size="17.0" font-weight="400" fill="#111111" text-anchor="middle">硬件寄存器与</text>
+<text x="145.0" y="859.8" font-size="17.0" font-weight="400" fill="#111111" text-anchor="middle">指令集抽象层</text>
+<rect x="268.0" y="788.0" width="420.0" height="88.0" rx="7.0" ry="7.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="478.0" y="825.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">CSR 编码与特性位域</text>
+<text x="478.0" y="845.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">encoding.h · csr_features.h · trap_code.h</text>
+<rect x="718.0" y="788.0" width="440.0" height="88.0" rx="7.0" ry="7.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="938.0" y="825.2" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">SoC 外设基地址与寄存器结构体</text>
+<text x="938.0" y="845.5" font-size="15.0" font-weight="400" fill="#111111" text-anchor="middle">sys_defs.h（CLINT / PLIC / APB 8 外设槽位）</text>
+<rect x="1188.0" y="788.0" width="436.0" height="88.0" rx="7.0" ry="7.0" fill="#FFFFFF" stroke="#202124" stroke-width="1.5"/>
+<text x="1406.0" y="825.7" font-size="14.0" font-weight="700" fill="#111111" text-anchor="middle">编译器属性与位域宏（gcc_defs.h）</text>
+<text x="1406.0" y="844.6" font-size="14.0" font-weight="400" fill="#111111" text-anchor="middle">__IOM · __WEAK · _VAL2FLD / _FLD2VAL · 内存屏障</text>
+<rect x="30.0" y="916.0" width="1620.0" height="46.0" rx="4.6" ry="4.6" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="840.0" y="942.4" font-size="15.0" font-weight="700" fill="#111111" text-anchor="middle">Alkaid 硬件平台：RISC-V 处理器核（CSR） · BootROM（0x0001_0000） · ITCM（0x0800_0000） · DTCM（0x0900_0000） · SRAM（0x8000_0000） · CLINT / PLIC · APB 外设（0x8400_0000）</text>
+<polyline points="478.0,204.0 478.0,238.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="938.0,204.0 938.0,238.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1406.0,204.0 1406.0,238.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="478.0,366.0 478.0,400.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="938.0,366.0 938.0,400.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1406.0,366.0 1406.0,400.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="478.0,576.0 478.0,610.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="938.0,576.0 938.0,610.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1406.0,576.0 1406.0,610.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="478.0,738.0 478.0,772.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="938.0,738.0 938.0,772.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1406.0,738.0 1406.0,772.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="840.0,894.0 840.0,916.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+</svg>

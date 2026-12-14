@@ -1,0 +1,165 @@
+<mxfile host="app.diagrams.net" modified="2026-12-15T02:15:00.000Z" agent="Alkaid-DocGen" version="24.0.0">
+  <diagram id="sw-bsp-stack" name="Alkaid 软件 BSP 分层架构图">
+    <mxGraphModel adaptiveColors="auto" dx="1680" dy="980" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1680" pageHeight="980">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+
+        <!-- Title -->
+        <mxCell id="title" value="&lt;b&gt;Alkaid 软件板级支持包（BSP）五层软件架构与模块映射&lt;/b&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=30;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="140" y="14" width="1400" height="46" as="geometry"/>
+        </mxCell>
+
+        <!-- Layer 5: Application / RTOS Interface Layer -->
+        <mxCell id="l5_bg" value="" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=2.0;" vertex="1" parent="1">
+          <mxGeometry x="30" y="76" width="1620" height="128" as="geometry"/>
+        </mxCell>
+        <mxCell id="l5_lbl" value="&lt;b&gt;第 5 层&lt;br&gt;上层裸机应用与&lt;br&gt;实时操作系统接口层&lt;/b&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=17;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="40" y="88" width="210" height="104" as="geometry"/>
+        </mxCell>
+        <mxCell id="l5_b1" value="&lt;b&gt;裸机用户应用程序&lt;/b&gt;&lt;br&gt;main() · c_src/*.c · 外设业务测试" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="268" y="94" width="420" height="92" as="geometry"/>
+        </mxCell>
+        <mxCell id="l5_b2" value="&lt;b&gt;RT-Thread / RT-Thread Nano 适配层&lt;/b&gt;&lt;br&gt;entry · SW_handler · SConscript · 段表符号" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="718" y="94" width="440" height="92" as="geometry"/>
+        </mxCell>
+        <mxCell id="l5_b3" value="&lt;b&gt;板级系统服务（platform.c / .h）&lt;/b&gt;&lt;br&gt;SystemInit · get_cpu_freq · delay_1ms" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1188" y="94" width="436" height="92" as="geometry"/>
+        </mxCell>
+
+        <!-- Layer 4: Stdout, Utils & Simulation Control Layer -->
+        <mxCell id="l4_bg" value="" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=2.0;" vertex="1" parent="1">
+          <mxGeometry x="30" y="238" width="1620" height="128" as="geometry"/>
+        </mxCell>
+        <mxCell id="l4_lbl" value="&lt;b&gt;第 4 层&lt;br&gt;标准输出与&lt;br&gt;仿真控制层&lt;/b&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=17;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="40" y="250" width="210" height="104" as="geometry"/>
+        </mxCell>
+        <mxCell id="l4_b1" value="&lt;b&gt;格式化输出模块（xprintf.c / .h）&lt;/b&gt;&lt;br&gt;printf 重定向至 xprintf · xdev_out&lt;br&gt;支持整型、字符串与浮点格式化" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="268" y="256" width="420" height="92" as="geometry"/>
+        </mxCell>
+        <mxCell id="l4_b2" value="&lt;b&gt;仿真环境控制（sim_ctrl.c / .h）&lt;/b&gt;&lt;br&gt;sim_ctrl_init · sim_end · sim_dump_enable&lt;br&gt;寄存器窗口：0xE000_0000 – 0xE000_0008" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="718" y="256" width="440" height="92" as="geometry"/>
+        </mxCell>
+        <mxCell id="l4_b3" value="&lt;b&gt;通用运行工具（utils.c / .h）&lt;/b&gt;&lt;br&gt;get_cycle_value · busy_wait&lt;br&gt;RV64 独立内存与字符串基础函数" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1188" y="256" width="436" height="92" as="geometry"/>
+        </mxCell>
+
+        <!-- Layer 3: Peripheral Driver Layer -->
+        <mxCell id="l3_bg" value="" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#B7E1CD;strokeColor=#202124;strokeWidth=2.0;" vertex="1" parent="1">
+          <mxGeometry x="30" y="400" width="1620" height="176" as="geometry"/>
+        </mxCell>
+        <mxCell id="l3_lbl" value="&lt;b&gt;第 3 层&lt;br&gt;外设驱动层&lt;br&gt;（bsp/lib &amp; include）&lt;/b&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=17;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="40" y="436" width="210" height="104" as="geometry"/>
+        </mxCell>
+        <mxCell id="l3_r1c1" value="&lt;b&gt;UART 串口驱动&lt;/b&gt;&lt;br&gt;uart.c / uart.h（UART0/1）" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="268" y="416" width="320" height="66" as="geometry"/>
+        </mxCell>
+        <mxCell id="l3_r1c2" value="&lt;b&gt;SPI 主机驱动&lt;/b&gt;&lt;br&gt;spi.c / spi.h（标准与四线）" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="612" y="416" width="320" height="66" as="geometry"/>
+        </mxCell>
+        <mxCell id="l3_r1c3" value="&lt;b&gt;I2C 主机驱动&lt;/b&gt;&lt;br&gt;i2c.c / i2c.h（I2C0/1）" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="956" y="416" width="320" height="66" as="geometry"/>
+        </mxCell>
+        <mxCell id="l3_r1c4" value="&lt;b&gt;GPIO 通用端口驱动&lt;/b&gt;&lt;br&gt;gpio.c / gpio.h（GPIO0/1）" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1300" y="416" width="324" height="66" as="geometry"/>
+        </mxCell>
+        <mxCell id="l3_r2c1" value="&lt;b&gt;PWM 高级定时器驱动&lt;/b&gt;&lt;br&gt;pwm.c / pwm.h（4 定时 16 通道）" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="268" y="496" width="320" height="66" as="geometry"/>
+        </mxCell>
+        <mxCell id="l3_r2c2" value="&lt;b&gt;引脚复用管理驱动&lt;/b&gt;&lt;br&gt;pinmux.c / pinmux.h（IOFCFG）" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="612" y="496" width="320" height="66" as="geometry"/>
+        </mxCell>
+        <mxCell id="l3_r2c3" value="&lt;b&gt;PLIC 外部中断驱动&lt;/b&gt;&lt;br&gt;plic.c / plic.h（11 路向量分发）" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="956" y="496" width="320" height="66" as="geometry"/>
+        </mxCell>
+        <mxCell id="l3_r2c4" value="&lt;b&gt;CLINT 定时与软中断驱动&lt;/b&gt;&lt;br&gt;clint.h（MTIME/MTIMECMP/MSIP）" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1300" y="496" width="324" height="66" as="geometry"/>
+        </mxCell>
+
+        <!-- Layer 2: BSP Startup, Trap & Linker Layer -->
+        <mxCell id="l2_bg" value="" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#F28B82;strokeColor=#202124;strokeWidth=2.0;" vertex="1" parent="1">
+          <mxGeometry x="30" y="610" width="1620" height="128" as="geometry"/>
+        </mxCell>
+        <mxCell id="l2_lbl" value="&lt;b&gt;第 2 层&lt;br&gt;BSP 启动与&lt;br&gt;中断异常处理层&lt;/b&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=17;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="40" y="622" width="210" height="104" as="geometry"/>
+        </mxCell>
+        <mxCell id="l2_b1" value="&lt;b&gt;冷启动汇编（startup.S）&lt;/b&gt;&lt;br&gt;_start · gp 与 sp 初始化 · .data 搬运&lt;br&gt;.bss 与 .sram.bss 清零 · mtvec 配置" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="268" y="628" width="420" height="92" as="geometry"/>
+        </mxCell>
+        <mxCell id="l2_b2" value="&lt;b&gt;异常与中断框架（trap_entry.S / int_handler.c）&lt;/b&gt;&lt;br&gt;17 槽栈帧保护 · vector_table[0..26]&lt;br&gt;cause3 / 7 / 11 二次分流与弱符号回调" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="718" y="628" width="440" height="92" as="geometry"/>
+        </mxCell>
+        <mxCell id="l2_b3" value="&lt;b&gt;链接与交叉构建（link.lds / bsp.mk）&lt;/b&gt;&lt;br&gt;ITCM / DTCM / SRAM 布局 · RV32 / RV64&lt;br&gt;objcopy 转换与 split_memory.py 切分" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1188" y="628" width="436" height="92" as="geometry"/>
+        </mxCell>
+
+        <!-- Layer 1: Hardware Register & CSR Abstraction Layer -->
+        <mxCell id="l1_bg" value="" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=2.0;" vertex="1" parent="1">
+          <mxGeometry x="30" y="772" width="1620" height="122" as="geometry"/>
+        </mxCell>
+        <mxCell id="l1_lbl" value="&lt;b&gt;第 1 层&lt;br&gt;硬件寄存器与&lt;br&gt;指令集抽象层&lt;/b&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=17;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="40" y="782" width="210" height="102" as="geometry"/>
+        </mxCell>
+        <mxCell id="l1_b1" value="&lt;b&gt;CSR 编码与特性位域&lt;/b&gt;&lt;br&gt;encoding.h · csr_features.h · trap_code.h" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="268" y="788" width="420" height="88" as="geometry"/>
+        </mxCell>
+        <mxCell id="l1_b2" value="&lt;b&gt;SoC 外设基地址与寄存器结构体&lt;/b&gt;&lt;br&gt;sys_defs.h（CLINT / PLIC / APB 8 外设槽位）" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="718" y="788" width="440" height="88" as="geometry"/>
+        </mxCell>
+        <mxCell id="l1_b3" value="&lt;b&gt;编译器属性与位域宏（gcc_defs.h）&lt;/b&gt;&lt;br&gt;__IOM · __WEAK · _VAL2FLD / _FLD2VAL · 内存屏障" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.5;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1188" y="788" width="436" height="88" as="geometry"/>
+        </mxCell>
+
+        <!-- Hardware Bottom Strip -->
+        <mxCell id="hw_strip" value="&lt;b&gt;Alkaid 硬件平台：&lt;/b&gt;RISC-V 处理器核（CSR） · BootROM（0x0001_0000） · ITCM（0x0800_0000） · DTCM（0x0900_0000） · SRAM（0x8000_0000） · CLINT / PLIC · APB 外设（0x8400_0000）" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=1.8;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="30" y="916" width="1620" height="46" as="geometry"/>
+        </mxCell>
+
+        <!-- Vertical Arrows between Layers -->
+        <mxCell id="a_54_1" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="478" y="204" as="sourcePoint"/><mxPoint x="478" y="238" as="targetPoint"/></mxGeometry>
+        </mxCell>
+        <mxCell id="a_54_2" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="938" y="204" as="sourcePoint"/><mxPoint x="938" y="238" as="targetPoint"/></mxGeometry>
+        </mxCell>
+        <mxCell id="a_54_3" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="1406" y="204" as="sourcePoint"/><mxPoint x="1406" y="238" as="targetPoint"/></mxGeometry>
+        </mxCell>
+
+        <mxCell id="a_43_1" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="478" y="366" as="sourcePoint"/><mxPoint x="478" y="400" as="targetPoint"/></mxGeometry>
+        </mxCell>
+        <mxCell id="a_43_2" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="938" y="366" as="sourcePoint"/><mxPoint x="938" y="400" as="targetPoint"/></mxGeometry>
+        </mxCell>
+        <mxCell id="a_43_3" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="1406" y="366" as="sourcePoint"/><mxPoint x="1406" y="400" as="targetPoint"/></mxGeometry>
+        </mxCell>
+
+        <mxCell id="a_32_1" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="478" y="576" as="sourcePoint"/><mxPoint x="478" y="610" as="targetPoint"/></mxGeometry>
+        </mxCell>
+        <mxCell id="a_32_2" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="938" y="576" as="sourcePoint"/><mxPoint x="938" y="610" as="targetPoint"/></mxGeometry>
+        </mxCell>
+        <mxCell id="a_32_3" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="1406" y="576" as="sourcePoint"/><mxPoint x="1406" y="610" as="targetPoint"/></mxGeometry>
+        </mxCell>
+
+        <mxCell id="a_21_1" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="478" y="738" as="sourcePoint"/><mxPoint x="478" y="772" as="targetPoint"/></mxGeometry>
+        </mxCell>
+        <mxCell id="a_21_2" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="938" y="738" as="sourcePoint"/><mxPoint x="938" y="772" as="targetPoint"/></mxGeometry>
+        </mxCell>
+        <mxCell id="a_21_3" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="1406" y="738" as="sourcePoint"/><mxPoint x="1406" y="772" as="targetPoint"/></mxGeometry>
+        </mxCell>
+
+        <mxCell id="a_10_1" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="840" y="894" as="sourcePoint"/><mxPoint x="840" y="916" as="targetPoint"/></mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1780" height="1050" viewBox="0 -12 1780 1050">
+<defs>
+  <style>
+    text { font-family: "Noto Sans CJK SC", "Noto Sans", "PingFang SC", "Microsoft YaHei", sans-serif; text-rendering: geometricPrecision; }
+  </style>
+  <marker id="arrow_end_classic_202124" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+  <marker id="arrow_end_classic_D93025" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#D93025" stroke="none" stroke-width="1.5"/></marker>
+</defs>
+<rect x="0" y="-12" width="1780" height="1050" fill="#ffffff"/>
+<text x="890.0" y="45.8" font-size="30.0" font-weight="700" fill="#202124" text-anchor="middle">Alkaid BootROM 冷启动引导流程与尾部 JTAG Flash 下载流程</text>
+<rect x="28.0" y="84.0" width="852.0" height="926.0" rx="16.0" ry="16.0" fill="#F8F9FA" stroke="#202124" stroke-width="2.0" stroke-dasharray="6,4"/>
+<text x="46.0" y="113.1" font-size="18.0" font-weight="700" fill="#202124" text-anchor="start">路径 A：上电冷启动引导流程（固定入口 0x0001_0000）</text>
+<rect x="108.0" y="140.0" width="380.0" height="74.0" rx="8.9" ry="8.9" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="298.0" y="169.8" font-size="16.0" font-weight="700" fill="#202124" text-anchor="middle">1. 上电复位或 ndmreset 释放</text>
+<text x="298.0" y="191.4" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">采样启动源选择引脚 boot_sel_i</text>
+<rect x="646.0" y="140.0" width="204.0" height="74.0" rx="8.9" ry="8.9" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<text x="748.0" y="160.1" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">直连 ITCM 启动</text>
+<text x="748.0" y="180.4" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">PC = 0x0800_0000</text>
+<text x="748.0" y="200.6" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">（boot_sel_i = 0）</text>
+<rect x="68.0" y="260.0" width="644.0" height="76.0" rx="9.1" ry="9.1" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<text x="390.0" y="291.2" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">2. BootROM 启动入口（_bootrom_start @ 0x0001_0000）</text>
+<text x="390.0" y="311.5" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">初始化栈指针 sp = 0x0900_4000（16 KiB DTCM 顶），跳转 bootrom_main</text>
+<rect x="68.0" y="372.0" width="644.0" height="94.0" rx="11.3" ry="11.3" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<text x="390.0" y="402.1" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">3. SPI 引脚复用、控制器初始化与 Flash 复位</text>
+<text x="390.0" y="422.4" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">GPIO0_IOFCFG = 0x7FC0_0000 · CLKDIV = 2 (SCK = HCLK/6)</text>
+<text x="390.0" y="442.6" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">依次在 4-4-4 QPI 与 1-1-1 模式发送 0x66 / 0x99 复位并轮询 WIP = 0</text>
+<rect x="68.0" y="502.0" width="644.0" height="96.0" rx="11.5" ry="11.5" fill="#B7E1CD" stroke="#202124" stroke-width="1.8"/>
+<text x="390.0" y="533.1" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">4. 进入 4-4-4 QPI 并读取 ALKB 镜像头</text>
+<text x="390.0" y="553.4" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">发送 0x35 进入 QPI；从统一偏移 0x00E0_0000 以 0xEB（10 拍空周期）</text>
+<text x="390.0" y="573.6" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">读取 32 字节镜像头，解析 magic、entry_pc 与 seg_count</text>
+<rect x="656.0" y="636.0" width="194.0" height="86.0" rx="10.3" ry="10.3" fill="#F28B82" stroke="#202124" stroke-width="1.8"/>
+<text x="753.0" y="662.1" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">魔数校验失败</text>
+<text x="753.0" y="682.4" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">magic != 0x414C4B42</text>
+<text x="753.0" y="702.6" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">原地死循环等待调试</text>
+<rect x="68.0" y="636.0" width="548.0" height="96.0" rx="11.5" ry="11.5" fill="#B7E1CD" stroke="#202124" stroke-width="1.8"/>
+<text x="342.0" y="667.1" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">5. 按段描述符循环搬运应用镜像</text>
+<text x="342.0" y="687.4" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">读取偏移 0x20 + 16*i 处描述符（flash_off、dst_addr、load_size）</text>
+<text x="342.0" y="707.6" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">按最大 32 字节（8 字）分块经 QPI 读取并写入 ITCM / DTCM / SRAM</text>
+<rect x="68.0" y="770.0" width="644.0" height="90.0" rx="10.8" ry="10.8" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="390.0" y="798.1" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">6. 退出 QPI 模式与访存同步</text>
+<text x="390.0" y="818.4" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">发送 0xF5 恢复标准 1-1-1 模式，清零 SPI_SPIDUM</text>
+<text x="390.0" y="838.6" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">依次执行 fence 与 fence.i 同步数据与指令流</text>
+<rect x="68.0" y="898.0" width="644.0" height="78.0" rx="9.4" ry="9.4" fill="#B7E1CD" stroke="#202124" stroke-width="2.0"/>
+<text x="390.0" y="929.8" font-size="16.0" font-weight="700" fill="#202124" text-anchor="middle">7. 跳转应用入口（entry_fn()）</text>
+<text x="390.0" y="951.4" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">控制权移交至 ITCM / 目标地址（如 0x0800_0000）执行用户程序</text>
+<rect x="916.0" y="84.0" width="836.0" height="926.0" rx="16.0" ry="16.0" fill="#F8F9FA" stroke="#202124" stroke-width="2.0" stroke-dasharray="6,4"/>
+<text x="934.0" y="113.1" font-size="18.0" font-weight="700" fill="#202124" text-anchor="start">路径 B：尾部 JTAG Flash 下载流程（固定入口 0x0001_0F80）</text>
+<rect x="954.0" y="140.0" width="760.0" height="92.0" rx="11.0" ry="11.0" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="1334.0" y="169.1" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">1. 宿主机镜像打包与安全范围校验</text>
+<text x="1334.0" y="189.4" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">pack_qspi_image.py 将 ELF PT_LOAD 段封装为 ALKB 镜像</text>
+<text x="1334.0" y="209.6" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">校验烧录区间严格位于末 2 MiB 分区 [0x00E0_0000, 0x0100_0000)</text>
+<rect x="954.0" y="274.0" width="760.0" height="104.0" rx="12.5" ry="12.5" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<text x="1334.0" y="309.1" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">2. JTAG 暂停核并填充 DTCM 邮箱与暂存缓冲</text>
+<text x="1334.0" y="329.4" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">通过 SBA 向 SRAM 缓冲（0x8000_1000）装载分块数据（默认 16 KiB）</text>
+<text x="1334.0" y="349.6" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">向 DTCM 邮箱（0x0900_3F00）写入 magic=&#x27;DLMB&#x27;、cmd、flash_addr、mem_addr、length</text>
+<rect x="954.0" y="420.0" width="760.0" height="96.0" rx="11.5" ry="11.5" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<text x="1334.0" y="451.1" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">3. 配置调试状态并恢复运行至尾部入口</text>
+<text x="1334.0" y="471.4" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">置位 dcsr.ebreakm = 1、清零 dcsr.step = 0；写 dpc = 0x0001_0F80</text>
+<text x="1334.0" y="491.6" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">向 dmcontrol 写 resumereq 恢复核执行 _bootrom_download_entry</text>
+<rect x="954.0" y="558.0" width="760.0" height="122.0" rx="14.6" ry="14.6" fill="#B7E1CD" stroke="#202124" stroke-width="1.8"/>
+<text x="1334.0" y="592.0" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">4. BootROM 下载固件执行 Flash 命令（sp = 0x0900_3F00）</text>
+<text x="1334.0" y="612.2" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">校验邮箱魔数后初始化 SPI，并按 cmd 分派执行：</text>
+<text x="1334.0" y="632.5" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">READ_JEDEC (0x9F) · ERASE_4K (0x20) · PROGRAM (0x02, ≤32 B/块不跨 256 B 页)</text>
+<text x="1334.0" y="652.8" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">VERIFY (0x03 逐字节比对) · REBOOT (跳回 0x0001_0000)</text>
+<rect x="954.0" y="724.0" width="760.0" height="100.0" rx="12.0" ry="12.0" fill="#F28B82" stroke="#202124" stroke-width="1.8"/>
+<text x="1334.0" y="757.1" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">5. 写回邮箱状态并触发 ebreak 返回暂停态</text>
+<text x="1334.0" y="777.4" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">写回 status = 2 (OK) 或错误码（0xE1 / 0xE2 / 0xE3）与 result</text>
+<text x="1334.0" y="797.6" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">执行 ebreak 重新进入 JTAG 暂停态，宿主机读取邮箱结果确认完成</text>
+<rect x="954.0" y="868.0" width="760.0" height="108.0" rx="13.0" ry="13.0" fill="#FFF2CC" stroke="#202124" stroke-width="2.0"/>
+<text x="1334.0" y="905.1" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">6. 全部分块校验通过后触发 ndmreset 冷启动</text>
+<text x="1334.0" y="925.4" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">宿主机写 dmcontrol = 0x0000_0003 置位 ndmreset，随后写 0x0000_0001 释放</text>
+<text x="1334.0" y="945.6" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">系统返回路径 A 从 Flash 偏移 0x00E0_0000 冷启动运行新应用</text>
+<polyline points="488.0,177.0 646.0,177.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="567.0" y="171.0" font-size="13.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">boot_sel_i = 0</text>
+<text x="567.0" y="171.0" font-size="13.0" fill="#202124" text-anchor="middle">boot_sel_i = 0</text>
+<polyline points="298.0,214.0 298.0,260.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="314.0" y="238.9" font-size="13.0" font-weight="700" fill="#202124" text-anchor="start">boot_sel_i = 1</text>
+<polyline points="390.0,336.0 390.0,372.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="390.0,466.0 390.0,502.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="342.0,598.0 342.0,636.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="358.0" y="618.9" font-size="13.0" font-weight="700" fill="#202124" text-anchor="start">魔数匹配</text>
+<polyline points="712.0,550.0 753.0,550.0 753.0,636.0" fill="none" stroke="#D93025" stroke-width="2.0" stroke-linejoin="round" stroke-dasharray="6,4" marker-end="url(#arrow_end_classic_D93025)"/>
+<text x="766.0" y="580.9" font-size="13.0" font-weight="700" fill="#D93025" text-anchor="start">魔数不匹配</text>
+<polyline points="342.0,732.0 342.0,770.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="390.0,860.0 390.0,898.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1334.0,232.0 1334.0,274.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1334.0,378.0 1334.0,420.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1334.0,516.0 1334.0,558.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1334.0,680.0 1334.0,724.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1334.0,824.0 1334.0,868.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+</svg>

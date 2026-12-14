@@ -1,0 +1,150 @@
+<mxfile host="app.diagrams.net" modified="2026-12-15T02:10:00.000Z" agent="Alkaid-DocGen" version="24.0.0">
+  <diagram id="sw-trap-flow" name="异常与中断上下文保存及分流处理流程图">
+    <mxGraphModel adaptiveColors="auto" dx="1720" dy="980" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1720" pageHeight="980">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+
+        <!-- Title -->
+        <mxCell id="title" value="&lt;b&gt;Alkaid 异常与中断上下文保护、mcause 分流及 CLINT / PLIC 完整处理流程&lt;/b&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=29;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="80" y="14" width="1560" height="46" as="geometry"/>
+        </mxCell>
+
+        <!-- Left Panel: Trap Stack Frame Layout -->
+        <mxCell id="sf_bg" value="" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=2.0;" vertex="1" parent="1">
+          <mxGeometry x="30" y="80" width="400" height="868" as="geometry"/>
+        </mxCell>
+        <mxCell id="sf_hdr" value="&lt;b&gt;trap_entry 栈帧上下文保护布局&lt;/b&gt;&lt;br&gt;（addi sp, sp, -32*17 = -544 B）" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=17;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="45" y="92" width="370" height="52" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="sf_top" value="&lt;b&gt;高地址：原调用者栈顶（old_sp）&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=1.5;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="52" y="156" width="356" height="44" as="geometry"/>
+        </mxCell>
+        <mxCell id="sf_pad" value="&lt;b&gt;栈帧预留空白区&lt;/b&gt;&lt;br&gt;sp + 68 ～ sp + 543（共 476 字节）&lt;br&gt;（总分配 32×17 = 544 字节）" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.4;dashed=1;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="52" y="200" width="356" height="106" as="geometry"/>
+        </mxCell>
+        <mxCell id="sf_mepc" value="&lt;b&gt;sp + 16×4（+64）：mepc&lt;/b&gt;&lt;br&gt;经 x10 暂存并写回的异常返回地址" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#F28B82;strokeColor=#202124;strokeWidth=1.5;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="52" y="306" width="356" height="66" as="geometry"/>
+        </mxCell>
+        <mxCell id="sf_t36" value="&lt;b&gt;sp + 12×4 ～ 15×4（+48 ～ +60）&lt;/b&gt;&lt;br&gt;x28 (t3) · x29 (t4) · x30 (t5) · x31 (t6)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#B7E1CD;strokeColor=#202124;strokeWidth=1.5;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="52" y="372" width="356" height="90" as="geometry"/>
+        </mxCell>
+        <mxCell id="sf_a07" value="&lt;b&gt;sp + 4×4 ～ 11×4（+16 ～ +44）&lt;/b&gt;&lt;br&gt;x10 (a0) · x11 (a1) · x12 (a2) · x13 (a3)&lt;br&gt;x14 (a4) · x15 (a5) · x16 (a6) · x17 (a7)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=1.5;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="52" y="462" width="356" height="136" as="geometry"/>
+        </mxCell>
+        <mxCell id="sf_t02" value="&lt;b&gt;sp + 1×4 ～ 3×4（+4 ～ +12）&lt;/b&gt;&lt;br&gt;x5 (t0) · x6 (t1) · x7 (t2)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#B7E1CD;strokeColor=#202124;strokeWidth=1.5;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="52" y="598" width="356" height="86" as="geometry"/>
+        </mxCell>
+        <mxCell id="sf_ra" value="&lt;b&gt;sp + 0×4（+0）：x1 (ra)&lt;/b&gt;&lt;br&gt;低地址：当前新栈顶 sp" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#F28B82;strokeColor=#202124;strokeWidth=1.5;fontSize=14;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="52" y="684" width="356" height="68" as="geometry"/>
+        </mxCell>
+        <mxCell id="sf_note" value="&lt;b&gt;调用约定说明：&lt;/b&gt;&lt;br&gt;仅保存 16 个调用者保存寄存器与 mepc；&lt;br&gt;s0 ～ s11 由被调用 C 处理函数按 ABI 自行保存。&lt;br&gt;返回前按逆序出栈，执行 addi sp, sp, 544 后 mret。" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.4;fontSize=13;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="52" y="772" width="356" height="154" as="geometry"/>
+        </mxCell>
+
+        <!-- Right Flow Panel -->
+        <!-- Step 1: Hardware Trap Entry -->
+        <mxCell id="t1" value="&lt;b&gt;1. 硬件陷入响应（异常或外部/定时/软件中断触发）&lt;/b&gt;&lt;br&gt;处理器核自动锁存 mepc、mcause、mstatus.MPIE ← MIE，清零 MIE，并跳转至 mtvec（trap_entry）" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F28B82;strokeColor=#202124;strokeWidth=1.8;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="470" y="80" width="1220" height="84" as="geometry"/>
+        </mxCell>
+
+        <!-- Step 2: Save Context & Index Vector Table -->
+        <mxCell id="t2" value="&lt;b&gt;2. 上下文压栈与 vector_table[0..26] 统一查表（trap_entry.S）&lt;/b&gt;&lt;br&gt;保存 16 个通用寄存器与 mepc → csrr a1, mcause → slli a1, a1, 2（左移 2 位移除 bit31 并乘 4）&lt;br&gt;计算 vector_table + a1 → lw a1, 0(a1) → jalr ra, 0(a1) 跳转对应槽位" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=1.8;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="470" y="198" width="1220" height="100" as="geometry"/>
+        </mxCell>
+
+        <!-- Lane A: Synchronous Exceptions -->
+        <mxCell id="la_bg" value="" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=1.8;" vertex="1" parent="1">
+          <mxGeometry x="470" y="346" width="380" height="444" as="geometry"/>
+        </mxCell>
+        <mxCell id="la_hdr" value="&lt;b&gt;路径 A：同步异常处理（Interrupt = 0）&lt;/b&gt;" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#F28B82;strokeColor=#202124;strokeWidth=1.5;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="488" y="362" width="344" height="42" as="geometry"/>
+        </mxCell>
+        <mxCell id="la_1" value="&lt;b&gt;直接索引异常槽位&lt;/b&gt;&lt;br&gt;0: 指令不对齐 · 1: 取指访问错误&lt;br&gt;2: 非法指令（仿真调用 sim_ctrl_init 与 xputs）&lt;br&gt;4/5/6: 加载/存储不对齐与加载错误&lt;br&gt;8/9: U/S 模式 ECALL · 12/13/15: 页错误" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.4;fontSize=13;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="488" y="422" width="344" height="156" as="geometry"/>
+        </mxCell>
+        <mxCell id="la_2" value="&lt;b&gt;共用槽位二次分流（srli t1, mcause, 31 == 0）&lt;/b&gt;&lt;br&gt;• cause3_handler → ebreak_handler&lt;br&gt;• cause7_handler → store_access_fault_handler&lt;br&gt;• cause11_handler → ecall_handler（M 模式）&lt;br&gt;默认弱符号处理函数均为原位死循环停驻" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.4;fontSize=13;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="488" y="598" width="344" height="172" as="geometry"/>
+        </mxCell>
+
+        <!-- Lane B: CLINT Software & Timer Interrupts -->
+        <mxCell id="lb_bg" value="" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=1.8;" vertex="1" parent="1">
+          <mxGeometry x="875" y="346" width="385" height="444" as="geometry"/>
+        </mxCell>
+        <mxCell id="lb_hdr" value="&lt;b&gt;路径 B：CLINT 核内中断（Interrupt = 1）&lt;/b&gt;" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=1.5;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="893" y="362" width="349" height="42" as="geometry"/>
+        </mxCell>
+        <mxCell id="lb_1" value="&lt;b&gt;机器软件中断（cause3_handler，IRQ 3）&lt;/b&gt;&lt;br&gt;1. 判定 mcause[31] == 1&lt;br&gt;2. 裸机跳转 machine_software_interrupt_handler&lt;br&gt;3. 调用 CLINT_ClearSWIRQ() 清零 MSIP[0]&lt;br&gt;（RT-Thread 模式下直接跳转 SW_handler）" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.4;fontSize=13;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="893" y="422" width="349" height="156" as="geometry"/>
+        </mxCell>
+        <mxCell id="lb_2" value="&lt;b&gt;机器定时器中断（cause7_handler，IRQ 7）&lt;/b&gt;&lt;br&gt;1. 判定 mcause[31] == 1&lt;br&gt;2. 跳转 machine_timer_interrupt_handler&lt;br&gt;3. 用户覆写弱符号回调，调用 SysTick_Reload()&lt;br&gt;更新 CLINT-&gt;MTIMECMP（0x0200_4000）清挂起" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.4;fontSize=13;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="893" y="598" width="349" height="172" as="geometry"/>
+        </mxCell>
+
+        <!-- Lane C: PLIC External Interrupts -->
+        <mxCell id="lc_bg" value="" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#B7E1CD;strokeColor=#202124;strokeWidth=1.8;" vertex="1" parent="1">
+          <mxGeometry x="1285" y="346" width="405" height="444" as="geometry"/>
+        </mxCell>
+        <mxCell id="lc_hdr" value="&lt;b&gt;路径 C：PLIC 外部中断（Interrupt = 1）&lt;/b&gt;" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=1.5;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1303" y="362" width="369" height="42" as="geometry"/>
+        </mxCell>
+        <mxCell id="lc_1" value="&lt;b&gt;1. 外设中断仲裁与入口分流（cause11_handler）&lt;/b&gt;&lt;br&gt;mcause[31]==1 → machine_external_interrupt_handler&lt;br&gt;调用 plic_dispatch() 读取硬件仲裁寄存器" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.4;fontSize=13;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1303" y="422" width="369" height="96" as="geometry"/>
+        </mxCell>
+        <mxCell id="lc_2" value="&lt;b&gt;2. 硬件向量认领（mvec / marg 读取）&lt;/b&gt;&lt;br&gt;handler = PLIC-&gt;mvec（0x0C00_0100）&lt;br&gt;arg = PLIC-&gt;marg（0x0C00_0104）&lt;br&gt;硬件按 int_en 与 int_pri[0..10] 自动选出最高优先级源" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.4;fontSize=13;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1303" y="534" width="369" height="106" as="geometry"/>
+        </mxCell>
+        <mxCell id="lc_3" value="&lt;b&gt;3. 回调执行与外设源清零完成&lt;/b&gt;&lt;br&gt;执行 handler(arg)（如 UART 读 IIR / RBR 清 FIFO）&lt;br&gt;外设源头电平撤除后，PLIC 硬件自动释放中断状态" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#202124;strokeWidth=1.4;fontSize=13;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1303" y="656" width="369" height="114" as="geometry"/>
+        </mxCell>
+
+        <!-- Step 4: Context Restore & MRET -->
+        <mxCell id="t4" value="&lt;b&gt;4. 上下文出栈与陷入返回（trap_entry.S）&lt;/b&gt;&lt;br&gt;lw x10, 16*4(sp); csrw mepc, x10 → 恢复 16 个调用者保存寄存器 → addi sp, sp, 32*17 → 执行 mret 恢复 MIE 并返回原指令流" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=1.8;fontSize=15;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="470" y="838" width="1220" height="110" as="geometry"/>
+        </mxCell>
+
+        <!-- Flow Arrows -->
+        <mxCell id="et12" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="1080" y="164" as="sourcePoint"/><mxPoint x="1080" y="198" as="targetPoint"/></mxGeometry>
+        </mxCell>
+        <mxCell id="et2_sf" value="" style="strokeColor=#202124;strokeWidth=2.0;dashed=1;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="470" y="248" as="sourcePoint"/><mxPoint x="430" y="248" as="targetPoint"/></mxGeometry>
+        </mxCell>
+        <mxCell id="et2_a" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="660" y="298" as="sourcePoint"/>
+            <mxPoint x="660" y="346" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="et2_b" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1068" y="298" as="sourcePoint"/>
+            <mxPoint x="1068" y="346" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="et2_c" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1488" y="298" as="sourcePoint"/>
+            <mxPoint x="1488" y="346" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="elc12" value="" style="strokeColor=#202124;strokeWidth=2.0;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="1488" y="518" as="sourcePoint"/><mxPoint x="1488" y="534" as="targetPoint"/></mxGeometry>
+        </mxCell>
+        <mxCell id="elc23" value="" style="strokeColor=#202124;strokeWidth=2.0;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="1488" y="640" as="sourcePoint"/><mxPoint x="1488" y="656" as="targetPoint"/></mxGeometry>
+        </mxCell>
+        <mxCell id="ea_4" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="660" y="790" as="sourcePoint"/><mxPoint x="660" y="838" as="targetPoint"/></mxGeometry>
+        </mxCell>
+        <mxCell id="eb_4" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="1068" y="790" as="sourcePoint"/><mxPoint x="1068" y="838" as="targetPoint"/></mxGeometry>
+        </mxCell>
+        <mxCell id="ec_4" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="1488" y="790" as="sourcePoint"/><mxPoint x="1488" y="838" as="targetPoint"/></mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

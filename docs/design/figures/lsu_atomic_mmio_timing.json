@@ -1,0 +1,107 @@
+{
+  "signal": [
+    {
+      "name": "clk",
+      "wave": "P..........."
+    },
+    {},
+    [
+      "L0 与 MMIO",
+      {
+        "name": "访存请求",
+        "wave": "x795x6.....x",
+        "data": [
+          "SW(DTCM)",
+          "SB(DTCM)",
+          "LW(MMIO)",
+          "AMOADD (独占串行)"
+        ]
+      },
+      {
+        "name": "effective_hit_dtcm",
+        "wave": "01.0........"
+      },
+      {
+        "name": "L0 目录动作",
+        "wave": "x795.8x.....",
+        "data": [
+          "写更新",
+          "组失效",
+          "绕过L0",
+          "整表清"
+        ]
+      },
+      {
+        "name": "meta_clear_o",
+        "wave": "0.10.1.....0"
+      }
+    ],
+    {},
+    [
+      "原子状态机",
+      {
+        "name": "amo_state",
+        "wave": "2.....666672",
+        "data": [
+          "AMO_IDLE",
+          "AMO_AR",
+          "AMO_R",
+          "AMO_AW",
+          "AMO_B",
+          "AMO_DONE",
+          "AMO_IDLE"
+        ]
+      },
+      {
+        "name": "mem_stall_o",
+        "wave": "0....1....0."
+      },
+      {
+        "name": "M_AXI_LOCK",
+        "wave": "0.....1...0."
+      }
+    ],
+    {},
+    [
+      "AXI4 与写回",
+      {
+        "name": "M_AXI_AW/W_V",
+        "wave": "01.0....10.."
+      },
+      {
+        "name": "M_AXI_BVALID",
+        "wave": "0.1.0....10."
+      },
+      {
+        "name": "M_AXI_ARVALID",
+        "wave": "0..10.10...."
+      },
+      {
+        "name": "M_AXI_RVALID",
+        "wave": "0...10.10..."
+      },
+      {
+        "name": "reg_we_o",
+        "wave": "0...10....10"
+      },
+      {
+        "name": "reg_wdata_o",
+        "wave": "x...5x....7x",
+        "data": [
+          "外设值",
+          "AMO旧值"
+        ]
+      }
+    ]
+  ],
+  "head": {
+    "text": "LSU L0 Cache 写更新/写失效、MMIO 自动绕过与原子指令独占串行读改写时序",
+    "tock": 0
+  },
+  "foot": {
+    "text": "T1 整字写更新、T2 字节写失效；T3→T4 MMIO 绕过 L0 直发总线；T5→T10 AMOADD 整表清零并独占完成读改写。"
+  },
+  "config": {
+    "hscale": 3
+  }
+}

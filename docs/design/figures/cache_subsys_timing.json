@@ -1,0 +1,140 @@
+{
+  "signal": [
+    {
+      "name": "clk",
+      "wave": "p..............."
+    },
+    {},
+    [
+      "1. Cache 命中直出与未命中回填（SRAM 窗口）",
+      {
+        "name": "S_AXI_ARVALID",
+        "wave": "010.10.........."
+      },
+      {
+        "name": "S_AXI_ARREADY",
+        "wave": "1..............."
+      },
+      {
+        "name": "S_AXI_ARADDR",
+        "wave": "x3x.4x..........",
+        "data": [
+          "A0(Hit)",
+          "A1(Miss)"
+        ]
+      },
+      {
+        "name": "probe_hit",
+        "wave": "0.10............"
+      },
+      {
+        "name": "M_AXI_ARVALID",
+        "wave": "0....10........."
+      },
+      {
+        "name": "M_AXI_RVALID",
+        "wave": "0.......10......"
+      },
+      {
+        "name": "M_AXI_RDATA",
+        "wave": "x.......5x......",
+        "data": [
+          "D1(SRAM)"
+        ]
+      },
+      {
+        "name": "cache_fill_en",
+        "wave": "0........10....."
+      },
+      {
+        "name": "S_AXI_RVALID",
+        "wave": "0.10....10......"
+      },
+      {
+        "name": "S_AXI_RDATA",
+        "wave": "x.3x....5x......",
+        "data": [
+          "D0(Hit)",
+          "D1(旁路)"
+        ]
+      }
+    ],
+    {},
+    [
+      "2. DCache 写通提交",
+      {
+        "name": "S_AXI_AW/W_V",
+        "wave": "0.........10...."
+      },
+      {
+        "name": "M_AXI_AW/W_V",
+        "wave": "0..........10..."
+      },
+      {
+        "name": "M_AXI_BVALID",
+        "wave": "0............10."
+      },
+      {
+        "name": "write_commit",
+        "wave": "0.............10"
+      },
+      {
+        "name": "S_AXI_BVALID",
+        "wave": "0.............10"
+      }
+    ],
+    {},
+    [
+      "3. M1 未映射地址返回 DECERR",
+      {
+        "name": "M1_ARVALID",
+        "wave": "010............."
+      },
+      {
+        "name": "m1_decerr_r_q",
+        "wave": "0.10............"
+      },
+      {
+        "name": "M1_RVALID",
+        "wave": "0.10............"
+      },
+      {
+        "name": "M1_RRESP",
+        "wave": "x.9x............",
+        "data": [
+          "DECERR(11)"
+        ]
+      },
+      {
+        "name": "M1_AW/W_V",
+        "wave": "0.....10........"
+      },
+      {
+        "name": "m1_decerr_w/b_q",
+        "wave": "0......690......",
+        "data": [
+          "W吸纳",
+          "B返回"
+        ]
+      },
+      {
+        "name": "M1_BVALID",
+        "wave": "0.......10......"
+      },
+      {
+        "name": "M1_BRESP",
+        "wave": "x.......9x......",
+        "data": [
+          "DECERR(11)"
+        ]
+      }
+    ]
+  ],
+  "head": {
+    "text": "AXI4-Lite Cache 命中回填、写通提交与 M1 未映射地址 DECERR 响应时序",
+    "tick": 0
+  },
+  "config": {
+    "hscale": 3
+  }
+}

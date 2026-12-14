@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1756" height="888" viewBox="-8 -16 1756 888">
+<defs>
+  <style>
+    text { font-family: "Noto Sans CJK SC", "Noto Sans", "PingFang SC", "Microsoft YaHei", sans-serif; text-rendering: geometricPrecision; }
+  </style>
+  <marker id="arrow_end_classic_202124" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+  <marker id="arrow_end_classic_1A73E8" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#1A73E8" stroke="none" stroke-width="1.5"/></marker>
+  <marker id="arrow_end_classic_D93025" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#D93025" stroke="none" stroke-width="1.5"/></marker>
+</defs>
+<rect x="-8" y="-16" width="1756" height="888" fill="#ffffff"/>
+<text x="880.0" y="40.8" font-size="30.0" font-weight="700" fill="#202124" text-anchor="middle">Alkaid 译码单元（IDU）、通用寄存器堆（GPR）与数据冒险检查单元（HDU）微架构图</text>
+<rect x="330.0" y="66.0" width="1390.0" height="192.0" rx="7.7" ry="7.7" fill="#FAFAFA" stroke="#5F6368" stroke-width="1.6" stroke-dasharray="6,4"/>
+<text x="344.0" y="88.2" font-size="17.0" font-weight="700" fill="#202124" text-anchor="start">指令译码单元（idu.sv）</text>
+<rect x="20.0" y="102.0" width="250.0" height="140.0" rx="11.2" ry="11.2" fill="#F1F3F4" stroke="#202124" stroke-width="2.0"/>
+<text x="145.0" y="145.0" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">IF/ID 输入边界</text>
+<text x="145.0" y="165.2" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">inst_i · inst_addr_i</text>
+<text x="145.0" y="185.5" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">pred_target_i · pred_taken_i</text>
+<text x="145.0" y="205.8" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">inst_valid_i</text>
+<rect x="350.0" y="102.0" width="380.0" height="140.0" rx="11.2" ry="11.2" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<text x="540.0" y="145.0" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">inst_reserve_stack（IRS）</text>
+<text x="540.0" y="165.2" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">P4/P5 深度 3 分体环形 FIFO / P3 深度 1 暂存</text>
+<text x="540.0" y="185.5" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">PC 低位裁剪 · 独立 inst_rd_ptr</text>
+<text x="540.0" y="205.8" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">flush_pending_q 单拍冲刷 · irs_stall_flag_o</text>
+<rect x="800.0" y="102.0" width="380.0" height="140.0" rx="11.2" ry="11.2" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="990.0" y="145.0" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">idu_decode（纯组合译码器）</text>
+<text x="990.0" y="165.2" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">RV32/64 + M/A/Zba/Zbb/Zbs/Zbc 译码</text>
+<text x="990.0" y="185.5" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">按位共享折叠立即数 · 43 位 dec_info_bus</text>
+<text x="990.0" y="205.8" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">3 位 ex_info_bus · 提前送 next_rs1/2</text>
+<rect x="1250.0" y="102.0" width="450.0" height="140.0" rx="11.2" ry="11.2" fill="#B7E1CD" stroke="#202124" stroke-width="1.8"/>
+<text x="1475.0" y="145.0" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">idu_id_pipe（P5 ID/EX 级间打拍）</text>
+<text x="1475.0" y="165.2" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">共享双 Bank 乒乓宽载荷（payload_bank_sel_q 1b）</text>
+<text x="1475.0" y="185.5" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">22 位冒险/地址直出提升 + 3 位分组直出</text>
+<text x="1475.0" y="205.8" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">显式 D 端反馈 inst_valid · 单拍 flush_pending 屏蔽</text>
+<rect x="20.0" y="362.0" width="340.0" height="220.0" rx="16.0" ry="16.0" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<text x="190.0" y="434.9" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">通用寄存器堆（gpr.sv）</text>
+<text x="190.0" y="455.1" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">32 × XLEN 单体 1W2R 分布式 RAM</text>
+<text x="190.0" y="475.4" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">x0 恒零与同拍写回旁路（单级 4-LUT）</text>
+<text x="190.0" y="495.6" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">rdata1_raw_o 原始读出供发射级前递</text>
+<text x="190.0" y="515.9" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">读地址直连已寄存 inst_o[19:15]/[24:20]</text>
+<rect x="450.0" y="336.0" width="820.0" height="276.0" rx="11.0" ry="11.0" fill="#FCE8E6" stroke="#202124" stroke-width="1.8"/>
+<text x="464.0" y="358.1" font-size="17.0" font-weight="700" fill="#202124" text-anchor="start">数据冒险检查单元（hdu.sv / hdu_select）</text>
+<rect x="470.0" y="376.0" width="380.0" height="104.0" rx="8.3" ry="8.3" fill="#F28B82" stroke="#202124" stroke-width="1.6"/>
+<text x="660.0" y="401.0" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">4 槽记分牌与双 LUTRAM 最近分配表</text>
+<text x="660.0" y="421.2" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">fifo_valid[3:0] · fifo_rd_addr[0:3]</text>
+<text x="660.0" y="441.5" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">latest_owner_rs1/2 + 延迟一拍写表寄存</text>
+<text x="660.0" y="461.8" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">prev_fifo_push_id 冲刷回滚 · 原子/长指令锁</text>
+<rect x="870.0" y="376.0" width="380.0" height="104.0" rx="8.3" ry="8.3" fill="#F28B82" stroke="#202124" stroke-width="1.6"/>
+<text x="1060.0" y="401.0" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">二级均衡 WAW 检测树</text>
+<text x="1060.0" y="421.2" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">预合并 fifo_waw_active_q[3:0]</text>
+<text x="1060.0" y="441.5" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">第 1 级 [2:0] / [4:3]+!commit_oh 拆分比较</text>
+<text x="1060.0" y="461.8" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">第 2 级 pair01/pair23 归约 · 末级 rd_we 合流</text>
+<rect x="470.0" y="494.0" width="380.0" height="104.0" rx="8.3" ry="8.3" fill="#FFF2CC" stroke="#202124" stroke-width="1.6"/>
+<text x="660.0" y="519.0" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">P5 侧带依赖与 CE 解耦机制</text>
+<text x="660.0" y="539.2" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">rs*_dep_id/live_q 仅受 id_payload_advance_i 控</text>
+<text x="660.0" y="559.5" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">rs*_held_override_id_q 脱离推进使能</text>
+<text x="660.0" y="579.8" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">无 CE 覆盖标志与粘滞退休标志 rs*_dep_retire_q</text>
+<rect x="870.0" y="494.0" width="380.0" height="104.0" rx="8.3" ry="8.3" fill="#B7E1CD" stroke="#202124" stroke-width="1.6"/>
+<text x="1060.0" y="519.0" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">旁路归属掩码与末端阻塞选择</text>
+<text x="1060.0" y="539.2" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">ALU 双体乒乓归属 · LSU/MUL 归属掩码</text>
+<text x="1060.0" y="559.5" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">AGU 统一转发（支持 ALU/LSU 就绪结果）</text>
+<text x="1060.0" y="579.8" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">commit 2 位比较与晚到 mul_bypass 末级注入</text>
+<rect x="1350.0" y="362.0" width="350.0" height="220.0" rx="16.0" ry="16.0" fill="#B7E1CD" stroke="#202124" stroke-width="1.8"/>
+<text x="1525.0" y="434.9" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">发射与执行边界（dispatch / EXU）</text>
+<text x="1525.0" y="455.1" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">直收 22 位零 MUX 地址/控制与乒乓宽载荷</text>
+<text x="1525.0" y="475.4" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">消费 commit_id_o、bypass_src_op1/2_o</text>
+<text x="1525.0" y="495.6" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">消费 agu_forward_op1_o 与 rdata1/2</text>
+<text x="1525.0" y="515.9" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">输出 long_inst_atom_lock_o 至 CLINT</text>
+<rect x="20.0" y="726.0" width="340.0" height="118.0" rx="9.4" ry="9.4" fill="#F1F3F4" stroke="#202124" stroke-width="2.0"/>
+<text x="190.0" y="768.1" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">写回单元（wbu.sv）</text>
+<text x="190.0" y="788.4" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">提交写回 we_i / waddr_i / wdata_i</text>
+<text x="190.0" y="808.6" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">释放记分牌 commit_valid_i / commit_id_i</text>
+<rect x="450.0" y="726.0" width="1250.0" height="118.0" rx="9.4" ry="9.4" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="1075.0" y="768.1" font-size="15.0" font-weight="700" fill="#202124" text-anchor="middle">流水线控制单元（ctrl.sv）</text>
+<text x="1075.0" y="788.4" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">综合 EXU 跳转/停顿、CLINT 冲刷、HDU 冒险停顿与 IRS 满背压</text>
+<text x="1075.0" y="808.6" font-size="15.0" font-weight="400" fill="#202124" text-anchor="middle">输出 4 位控制总线 stall_flag_o[3:0]（CU_FLUSH / CU_STALL_IF / CU_STALL_ID / CU_STALL_DISPATCH）与 PC 重定向</text>
+<polyline points="270.0,172.0 350.0,172.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="310.0" y="166.0" font-size="14.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">取指指令流</text>
+<text x="310.0" y="166.0" font-size="14.0" fill="#202124" text-anchor="middle">取指指令流</text>
+<polyline points="730.0,172.0 800.0,172.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="765.0" y="166.0" font-size="14.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">选通载荷</text>
+<text x="765.0" y="166.0" font-size="14.0" fill="#202124" text-anchor="middle">选通载荷</text>
+<polyline points="1180.0,172.0 1250.0,172.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="1215.0" y="166.0" font-size="14.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">译码结果</text>
+<text x="1215.0" y="166.0" font-size="14.0" fill="#202124" text-anchor="middle">译码结果</text>
+<polyline points="930.0,242.0 930.0,336.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1320.0,242.0 1320.0,280.0 1180.0,280.0 1180.0,336.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1280.0,242.0 1280.0,310.0 190.0,310.0 190.0,362.0" fill="none" stroke="#1A73E8" stroke-width="2.0" stroke-linejoin="round" marker-end="url(#arrow_end_classic_1A73E8)"/>
+<text x="735.0" y="304.0" font-size="14.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">已寄存 inst_o[19:15]/[24:20] 读地址</text>
+<text x="735.0" y="304.0" font-size="14.0" fill="#1A73E8" text-anchor="middle">已寄存 inst_o[19:15]/[24:20] 读地址</text>
+<polyline points="1525.0,242.0 1525.0,362.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1270.0,472.0 1350.0,472.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="290.0,582.0 290.0,646.0 1450.0,646.0 1450.0,582.0" fill="none" stroke="#1A73E8" stroke-width="2.0" stroke-linejoin="round" marker-end="url(#arrow_end_classic_1A73E8)"/>
+<text x="870.0" y="640.0" font-size="14.0" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" text-anchor="middle">rdata1_o / rdata1_raw_o / rdata2_o</text>
+<text x="870.0" y="640.0" font-size="14.0" fill="#1A73E8" text-anchor="middle">rdata1_o / rdata1_raw_o / rdata2_o</text>
+<polyline points="160.0,726.0 160.0,582.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="360.0,786.0 394.0,786.0 394.0,556.0 450.0,556.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="424.0,242.0 424.0,756.0 450.0,756.0" fill="none" stroke="#D93025" stroke-width="2.0" stroke-linejoin="round" stroke-dasharray="6,4" marker-end="url(#arrow_end_classic_D93025)"/>
+<polyline points="1080.0,612.0 1080.0,726.0" fill="none" stroke="#D93025" stroke-width="2.0" stroke-linejoin="round" stroke-dasharray="6,4" marker-end="url(#arrow_end_classic_D93025)"/>
+<polyline points="1620.0,726.0 1620.0,582.0" fill="none" stroke="#D93025" stroke-width="2.0" stroke-linejoin="round" stroke-dasharray="6,4" marker-end="url(#arrow_end_classic_D93025)"/>
+<text x="944.0" y="280.2" font-size="14.0" font-weight="700" fill="#202124" text-anchor="start">next_rs1/2 预查询</text>
+<text x="1334.0" y="280.2" font-size="14.0" font-weight="700" fill="#202124" text-anchor="start">直出 rd/rs1/rs2/ex_info</text>
+<text x="1539.0" y="306.2" font-size="14.0" font-weight="700" fill="#202124" text-anchor="start">译码控制字与立即数</text>
+<text x="1310.0" y="457.9" font-size="13.0" font-weight="700" fill="#202124" text-anchor="middle">commit_id</text>
+<text x="1310.0" y="491.9" font-size="13.0" font-weight="700" fill="#202124" text-anchor="middle">旁路/阻塞</text>
+<text x="174.0" y="658.1" font-size="14.0" font-weight="700" fill="#202124" text-anchor="start">写回数据</text>
+<text x="380.0" y="690.1" font-size="14.0" font-weight="700" fill="#202124" text-anchor="end">commit_valid/id</text>
+<text x="438.0" y="288.2" font-size="14.0" font-weight="700" fill="#D93025" text-anchor="start">irs_stall_flag_o</text>
+<text x="1094.0" y="688.1" font-size="14.0" font-weight="700" fill="#D93025" text-anchor="start">冒险停顿请求</text>
+<text x="1606.0" y="688.1" font-size="14.0" font-weight="700" fill="#D93025" text-anchor="end">CU_STALL_ID / CU_FLUSH</text>
+</svg>

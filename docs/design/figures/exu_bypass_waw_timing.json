@@ -1,0 +1,129 @@
+{
+  "signal": [
+    {
+      "name": "clk",
+      "wave": "P......."
+    },
+    {},
+    [
+      "发射与旁路",
+      {
+        "name": "发射指令 (id)",
+        "wave": "8567x...",
+        "data": [
+          "DIV x5(0)",
+          "ADD x6(1)",
+          "SUB x5(2)",
+          "XOR x7(3)"
+        ]
+      },
+      {
+        "name": "bypass_src_op1",
+        "wave": "x.56x...",
+        "data": [
+          "ALU(B0)",
+          "ALU(B1)"
+        ]
+      },
+      {
+        "name": "bypass_src_op2",
+        "wave": "x..5x...",
+        "data": [
+          "ALU(B0)"
+        ]
+      },
+      {
+        "name": "ALU Bank0/1",
+        "wave": "x.56....",
+        "data": [
+          "B0:x6",
+          "B1:x5"
+        ]
+      }
+    ],
+    {},
+    [
+      "执行与编号表",
+      {
+        "name": "div_busy",
+        "wave": "01...0.."
+      },
+      {
+        "name": "alu_reg_we (id)",
+        "wave": "05670...",
+        "data": [
+          "x6(1)",
+          "x5(2)",
+          "x7(3)"
+        ]
+      },
+      {
+        "name": "div_reg_we (id)",
+        "wave": "0....80.",
+        "data": [
+          "x5(0)"
+        ]
+      },
+      {
+        "name": "latest_id[x5]",
+        "wave": "8.6.....",
+        "data": [
+          "id=0 (DIV)",
+          "id=2 (SUB)"
+        ]
+      }
+    ],
+    {},
+    [
+      "WBU 与 WAW",
+      {
+        "name": "WBU 仲裁胜出",
+        "wave": "x567x8x.",
+        "data": [
+          "ALU(x6)",
+          "ALU(x5)",
+          "ALU(x7)",
+          "DIV(x5)"
+        ]
+      },
+      {
+        "name": "WAW 编号比对",
+        "wave": "x567x9x.",
+        "data": [
+          "匹配",
+          "匹配",
+          "匹配",
+          "0!=2屏蔽"
+        ]
+      },
+      {
+        "name": "reg_we_o (GPR)",
+        "wave": "0.1..0.."
+      },
+      {
+        "name": "commit_valid_o",
+        "wave": "0.1..010"
+      },
+      {
+        "name": "commit_id_o",
+        "wave": "x.567x8x",
+        "data": [
+          "id=1(x6)",
+          "id=2(x5)",
+          "id=3(x7)",
+          "id=0释放"
+        ]
+      }
+    ]
+  ],
+  "head": {
+    "text": "旁路寄存器组双 Bank 零停顿前递与 WBU 基于 commit id 的 WAW 过期写回过滤时序",
+    "tock": 0
+  },
+  "foot": {
+    "text": "T3 拍并行前递 B1(x5) 与 B0(x6)；T5→T6 拍旧 DIV x5(id=0) 被 latest_id[x5]=2 屏蔽写 GPR，仍拉高 commit_valid_o 释放记分牌。"
+  },
+  "config": {
+    "hscale": 3
+  }
+}

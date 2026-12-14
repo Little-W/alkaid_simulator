@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1696" height="854" viewBox="-8 -14 1696 854">
+<defs>
+  <style>
+    text { font-family: "Noto Sans CJK SC", "Noto Sans", "PingFang SC", "Microsoft YaHei", sans-serif; text-rendering: geometricPrecision; }
+  </style>
+  <marker id="arrow_end_classic_202124" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 10 5 L 1 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+  <marker id="arrow_start_classic_202124" viewBox="0 0 11 10" refX="1" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 10 1 L 1 5 L 10 9 z" fill="#202124" stroke="none" stroke-width="1.5"/></marker>
+</defs>
+<rect x="-8" y="-14" width="1696" height="854" fill="#ffffff"/>
+<text x="840.0" y="43.3" font-size="28.0" font-weight="700" fill="#202124" text-anchor="middle">Alkaid 执行单元（EXU）、旁路寄存器组（Bypass Bank）、写回单元（WBU）与控制通路架构图</text>
+<rect x="20.0" y="76.0" width="1640.0" height="80.0" rx="8.0" ry="8.0" fill="#F1F3F4" stroke="#202124" stroke-width="2.0"/>
+<text x="840.0" y="108.3" font-size="17.0" font-weight="700" fill="#202124" text-anchor="middle">分派级输入（DISPATCH / EX 流水接口）</text>
+<text x="840.0" y="131.3" font-size="17.0" font-weight="400" fill="#202124" text-anchor="middle">操作数 · 预译码控制码 · 5 位 CSR 读选择码 · commit id · 预计算目标地址 · 旁路源编码</text>
+<rect x="20.0" y="216.0" width="236.0" height="156.0" rx="15.6" ry="15.6" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="138.0" y="265.2" font-size="16.0" font-weight="700" fill="#202124" text-anchor="middle">ALU</text>
+<text x="138.0" y="286.8" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">共享加减与 Zba 移位加法</text>
+<text x="138.0" y="308.4" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">基数 4 移位与 Zbb / Zbs</text>
+<text x="138.0" y="330.0" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">6:3 CSA 压缩树 CPOP</text>
+<rect x="278.0" y="216.0" width="236.0" height="156.0" rx="15.6" ry="15.6" fill="#F28B82" stroke="#202124" stroke-width="1.8"/>
+<text x="396.0" y="265.2" font-size="16.0" font-weight="700" fill="#202124" text-anchor="middle">BRU</text>
+<text x="396.0" y="286.8" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">3:2 CSA 免进位 JALR 比较</text>
+<text x="396.0" y="308.4" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">分支失配判决与目标纠正</text>
+<text x="396.0" y="330.0" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">传统 / 增强 BPU 训练</text>
+<rect x="536.0" y="216.0" width="236.0" height="156.0" rx="15.6" ry="15.6" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="654.0" y="265.2" font-size="16.0" font-weight="700" fill="#202124" text-anchor="middle">MUL / Zbc</text>
+<text x="654.0" y="286.8" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">17×17 快速与多拍慢速通路</text>
+<text x="654.0" y="308.4" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">单项吞吐缓冲与等待槽</text>
+<text x="654.0" y="330.0" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">预寄存非零写回标志</text>
+<rect x="794.0" y="216.0" width="236.0" height="156.0" rx="15.6" ry="15.6" fill="#FFF2CC" stroke="#202124" stroke-width="1.8"/>
+<text x="912.0" y="265.2" font-size="16.0" font-weight="700" fill="#202124" text-anchor="middle">DIV</text>
+<text x="912.0" y="286.8" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">串行恢复迭代状态机</text>
+<text x="912.0" y="308.4" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">除零单拍快速返回</text>
+<text x="912.0" y="330.0" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">无气泡无缝接续启动</text>
+<rect x="1052.0" y="216.0" width="236.0" height="156.0" rx="15.6" ry="15.6" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<text x="1170.0" y="265.2" font-size="16.0" font-weight="700" fill="#202124" text-anchor="middle">CSRU 与 CSR 寄存器堆</text>
+<text x="1170.0" y="286.8" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">三选一新值计算与四级前递</text>
+<text x="1170.0" y="308.4" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">因式分解 5 位预译码读</text>
+<text x="1170.0" y="330.0" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">调试 CSR（dcsr/dpc）协同</text>
+<rect x="1324.0" y="216.0" width="336.0" height="156.0" rx="15.6" ry="15.6" fill="#F28B82" stroke="#202124" stroke-width="1.8"/>
+<text x="1492.0" y="265.2" font-size="16.0" font-weight="700" fill="#202124" text-anchor="middle">CLINT 与 PLIC 中断异常协同</text>
+<text x="1492.0" y="286.8" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">外部 / 定时 / 软件中断与同步异常编码</text>
+<text x="1492.0" y="308.4" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">6 状态机顺序更新 mepc / mstatus / mcause</text>
+<text x="1492.0" y="330.0" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">寄存 int_assert_o 屏蔽当拍写回</text>
+<rect x="20.0" y="452.0" width="530.0" height="184.0" rx="16.0" ry="16.0" fill="#C9DAF8" stroke="#202124" stroke-width="1.8"/>
+<text x="285.0" y="515.2" font-size="16.0" font-weight="700" fill="#202124" text-anchor="middle">旁路寄存器组（Bypass Bank）</text>
+<text x="285.0" y="536.8" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">ALU 双 Bank 乒乓缓存 · LSU / MUL 单 Bank 缓存</text>
+<text x="285.0" y="558.4" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">两级 6-LUT 折叠操作数前递选择通路</text>
+<text x="285.0" y="580.0" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">RV32 原生 32 位进位链本地条件分支比较器</text>
+<rect x="586.0" y="452.0" width="702.0" height="184.0" rx="16.0" ry="16.0" fill="#B7E1CD" stroke="#202124" stroke-width="1.8"/>
+<text x="937.0" y="515.2" font-size="16.0" font-weight="700" fill="#202124" text-anchor="middle">写回单元（WBU）</text>
+<text x="937.0" y="536.8" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">LSU / MUL / ALU / DIV / CSR 七路固定优先级仲裁</text>
+<text x="937.0" y="558.4" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">深度 1 MUL 队列（预寄存 mul_ready_q）与深度 2 ALU 队列</text>
+<text x="937.0" y="580.0" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">三份并行最新写回编号表 WAW 过期过滤 · 打拍后 8:1 宽数据晚选</text>
+<rect x="1324.0" y="452.0" width="336.0" height="184.0" rx="16.0" ry="16.0" fill="#F28B82" stroke="#202124" stroke-width="1.8"/>
+<text x="1492.0" y="515.2" font-size="16.0" font-weight="700" fill="#202124" text-anchor="middle">全局控制通路（CTRL）</text>
+<text x="1492.0" y="536.8" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">汇总 EXU / HDU / IRS 停顿请求</text>
+<text x="1492.0" y="558.4" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">合并 BRU 跳转与 CLINT 冲刷标志</text>
+<text x="1492.0" y="580.0" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">执行停顿时抑制当拍 PC 重定向</text>
+<rect x="20.0" y="716.0" width="530.0" height="96.0" rx="9.6" ry="9.6" fill="#F1F3F4" stroke="#202124" stroke-width="2.0"/>
+<text x="285.0" y="756.8" font-size="16.0" font-weight="700" fill="#202124" text-anchor="middle">前递与训练输出（至 DISPATCH / AGU / BPU）</text>
+<text x="285.0" y="778.4" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">旁路操作数 · ALU 至 AGU 快速前递 · 分支预测训练</text>
+<rect x="586.0" y="716.0" width="702.0" height="96.0" rx="9.6" ry="9.6" fill="#F1F3F4" stroke="#202124" stroke-width="2.0"/>
+<text x="937.0" y="756.8" font-size="16.0" font-weight="700" fill="#202124" text-anchor="middle">写回提交输出（至 GPR / CSR / HDU）</text>
+<text x="937.0" y="778.4" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">通用寄存器写回 · CSR 写回 · 释放 commit id 记分牌</text>
+<rect x="1324.0" y="716.0" width="336.0" height="96.0" rx="9.6" ry="9.6" fill="#F1F3F4" stroke="#202124" stroke-width="2.0"/>
+<text x="1492.0" y="756.8" font-size="16.0" font-weight="700" fill="#202124" text-anchor="middle">流控输出（至 IFU / ID / DISPATCH）</text>
+<text x="1492.0" y="778.4" font-size="16.0" font-weight="400" fill="#202124" text-anchor="middle">PC 重定向 · 冲刷标志 · 各级停顿总线</text>
+<polyline points="138.0,156.0 138.0,216.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="396.0,156.0 396.0,216.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="654.0,156.0 654.0,216.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="912.0,156.0 912.0,216.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1170.0,156.0 1170.0,216.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1492.0,156.0 1492.0,216.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" stroke-dasharray="6,4" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="138.0,372.0 138.0,452.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="396.0,452.0 396.0,372.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" stroke-dasharray="6,4" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="654.0,372.0 654.0,452.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="912.0,372.0 912.0,452.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1170.0,372.0 1170.0,452.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1288.0,294.0 1324.0,294.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1492.0,372.0 1492.0,452.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="550.0,544.0 586.0,544.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-start="url(#arrow_start_classic_202124)" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1288.0,544.0 1324.0,544.0" fill="none" stroke="#202124" stroke-width="2.0" stroke-linejoin="round" stroke-dasharray="6,4" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="285.0,636.0 285.0,716.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="937.0,636.0 937.0,716.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<polyline points="1492.0,636.0 1492.0,716.0" fill="none" stroke="#202124" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow_end_classic_202124)"/>
+<text x="1506.0" y="188.2" font-size="14.0" font-weight="700" fill="#202124" text-anchor="start">系统/异常</text>
+<text x="152.0" y="414.2" font-size="14.0" font-weight="700" fill="#202124" text-anchor="start">单拍旁路</text>
+<text x="410.0" y="414.2" font-size="14.0" font-weight="700" fill="#202124" text-anchor="start">快速比较</text>
+<text x="668.0" y="414.2" font-size="14.0" font-weight="700" fill="#202124" text-anchor="start">乘法写回</text>
+<text x="926.0" y="414.2" font-size="14.0" font-weight="700" fill="#202124" text-anchor="start">除法写回</text>
+<text x="1184.0" y="414.2" font-size="14.0" font-weight="700" fill="#202124" text-anchor="start">CSR 写回</text>
+<text x="1506.0" y="414.2" font-size="14.0" font-weight="700" fill="#202124" text-anchor="start">冲刷/异常</text>
+<text x="299.0" y="678.1" font-size="14.0" font-weight="700" fill="#202124" text-anchor="start">前递与训练</text>
+<text x="951.0" y="678.1" font-size="14.0" font-weight="700" fill="#202124" text-anchor="start">打拍写回与提交</text>
+<text x="1506.0" y="678.1" font-size="14.0" font-weight="700" fill="#202124" text-anchor="start">停顿与重定向</text>
+</svg>

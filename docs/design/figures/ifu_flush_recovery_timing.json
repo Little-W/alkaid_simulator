@@ -1,0 +1,136 @@
+{
+  "signal": [
+    {
+      "name": "clk",
+      "wave": "p........"
+    },
+    {},
+    [
+      "BRU 纠正与恢复令牌",
+      {
+        "name": "bru_pc_redirect_i",
+        "wave": "0.10....."
+      },
+      {
+        "name": "jump_flag_i",
+        "wave": "0.10....."
+      },
+      {
+        "name": "resolved_jump_addr_i",
+        "wave": "x.6x.....",
+        "data": [
+          "000C"
+        ]
+      },
+      {
+        "name": "fifo_cleanup_pending_q",
+        "wave": "0..10...."
+      },
+      {
+        "name": "normal_recovery_valid_o",
+        "wave": "0..10...."
+      },
+      {
+        "name": "prediction_suspended",
+        "wave": "0..10...."
+      }
+    ],
+    {},
+    [
+      "PC 与内部 AR 通道",
+      {
+        "name": "pc_o / ifu_araddr",
+        "wave": "888555555",
+        "data": [
+          "0040",
+          "0044",
+          "0048",
+          "000C",
+          "0010",
+          "0014",
+          "0018",
+          "001C",
+          "0020"
+        ]
+      },
+      {
+        "name": "ifu_arvalid",
+        "wave": "1........"
+      },
+      {
+        "name": "ifu_arid (批次号)",
+        "wave": "8..5.....",
+        "data": [
+          "1",
+          "2"
+        ]
+      }
+    ],
+    {},
+    [
+      "R 通道批次过滤",
+      {
+        "name": "ifu_rvalid",
+        "wave": "01......."
+      },
+      {
+        "name": "ifu_rid",
+        "wave": "x8...5...",
+        "data": [
+          "1",
+          "2"
+        ]
+      },
+      {
+        "name": "ifu_rdata",
+        "wave": "x88995555",
+        "data": [
+          "T0",
+          "T1",
+          "旧T2(弃)",
+          "旧T3(弃)",
+          "C0",
+          "C1",
+          "C2",
+          "C3"
+        ]
+      },
+      {
+        "name": "resp_batch_match",
+        "wave": "01.0.1..."
+      }
+    ],
+    {},
+    [
+      "IF/ID 输出",
+      {
+        "name": "flush_pending",
+        "wave": "0..10...."
+      },
+      {
+        "name": "inst_valid_o",
+        "wave": "0.10..1.."
+      },
+      {
+        "name": "inst_o",
+        "wave": "x.8x..777",
+        "data": [
+          "T0",
+          "C0",
+          "C1",
+          "C2"
+        ]
+      }
+    ]
+  ],
+  "head": {
+    "text": "IFU 执行级分支纠正冲刷、批次号递增过滤旧在途响应与恢复取指时序图",
+    "tick": 0
+  },
+  "foot": {
+    "text": "T0-T1: 错误路径批次 1 取指 | T2: BRU 纠正目标 000C | T3-T4: 批次升至 2、预测挂起一拍并丢弃旧 T2/T3 | T5-T8: 恢复 C0/C1/C2 输出"
+  },
+  "config": {
+    "hscale": 3
+  }
+}

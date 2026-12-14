@@ -1,0 +1,160 @@
+<mxfile host="app.diagrams.net" modified="2026-12-15T02:15:00.000Z" agent="Alkaid-DocGen" version="24.0.0">
+  <diagram id="rtthread-nano-arch" name="RT-Thread Nano 移植与调度架构图">
+    <mxGraphModel adaptiveColors="auto" dx="1660" dy="940" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1660" pageHeight="940">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" value="&lt;b&gt;RT-Thread Nano 在 Alkaid 处理器上的分层移植与调度架构图&lt;/b&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=30;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="80" y="16" width="1500" height="48" as="geometry" />
+        </mxCell>
+        <mxCell id="l1_app" value="&lt;b&gt;用户应用入口（applications/main.c）&lt;/b&gt;&lt;br&gt;main_thread_entry（栈 512 B）&lt;br&gt;自动运行宏：COREMARK / DHRYSTONE" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="40" y="88" width="460" height="122" as="geometry" />
+        </mxCell>
+        <mxCell id="l1_finsh" value="&lt;b&gt;FinSH / MSH 交互式命令行&lt;/b&gt;&lt;br&gt;FINSH_USING_MSH_ONLY · 优先级 21 · 栈 4096 B&lt;br&gt;FSymTab 命令表（coremark / dhrystone）" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="560" y="88" width="460" height="122" as="geometry" />
+        </mxCell>
+        <mxCell id="l1_bench" value="&lt;b&gt;性能基准测试组件（components/）&lt;/b&gt;&lt;br&gt;CoreMark（4 组 CRC 校验 · Iterations/MHz）&lt;br&gt;Dhrystone 2.1（ALKAID_DHRY · DMIPS/MHz）" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1150" y="88" width="470" height="122" as="geometry" />
+        </mxCell>
+        <mxCell id="l2_boot" value="&lt;b&gt;内核启动与组件自动初始化&lt;/b&gt;&lt;br&gt;entry() → rtthread_startup()&lt;br&gt;遍历 .rti_fn* 自动初始化段" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="40" y="290" width="370" height="134" as="geometry" />
+        </mxCell>
+        <mxCell id="l2_sched" value="&lt;b&gt;优先级抢占式调度器&lt;/b&gt;&lt;br&gt;32 级优先级（PRIORITY_MAX = 32）&lt;br&gt;rt_schedule() · 空闲线程 · 栈溢出检查" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="440" y="290" width="380" height="134" as="geometry" />
+        </mxCell>
+        <mxCell id="l2_tick" value="&lt;b&gt;系统节拍与线程间通信（IPC）&lt;/b&gt;&lt;br&gt;RT_TICK_PER_SECOND = 100（10 ms）&lt;br&gt;rt_tick_increase() · 信号量与邮箱" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="850" y="290" width="370" height="134" as="geometry" />
+        </mxCell>
+        <mxCell id="l2_mem" value="&lt;b&gt;小内存堆与控制台服务&lt;/b&gt;&lt;br&gt;RT_USING_SMALL_MEM 动态堆&lt;br&gt;rt_kprintf 控制台缓冲 256 B" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1250" y="290" width="370" height="134" as="geometry" />
+        </mxCell>
+        <mxCell id="l3_ctx" value="&lt;b&gt;上下文切换（libcpu/risc-v/alkaid/context_gcc.S）&lt;/b&gt;&lt;br&gt;rt_hw_stack_init（预置 mstatus = 0x1880）&lt;br&gt;rt_hw_context_switch_to / rt_hw_context_switch&lt;br&gt;32 槽线程栈帧保存与 mret 恢复 MPP/MPIE" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#B7E1CD;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="40" y="506" width="505" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="l3_irq" value="&lt;b&gt;统一中断与陷阱分发（interrupt_gcc.S / trap_common.c）&lt;/b&gt;&lt;br&gt;SW_handler 保存线程现场并切换至中断栈 _sp&lt;br&gt;rt_rv32_system_irq_handler 查表 rv32irq_table[32]&lt;br&gt;延迟切换标志 rt_thread_switch_interrupt_flag" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#B7E1CD;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="575" y="506" width="510" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="l3_bsp" value="&lt;b&gt;板级支持包（bsp/board.c）&lt;/b&gt;&lt;br&gt;rt_hw_board_init · rt_hw_ticksetup（SysTick_Reload）&lt;br&gt;rt_system_heap_init（_end 至 _heap_end）&lt;br&gt;rt_hw_console_output / rt_hw_console_getchar" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#B7E1CD;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1115" y="506" width="505" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="l4_cpu" value="&lt;b&gt;Alkaid RISC-V 处理器核&lt;/b&gt;&lt;br&gt;RV32 / RV64 通用寄存器组&lt;br&gt;mtvec / mepc / mcause / mstatus / cycle" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F28B82;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="40" y="746" width="370" height="134" as="geometry" />
+        </mxCell>
+        <mxCell id="l4_clint" value="&lt;b&gt;CLINT 核内局部中断器&lt;/b&gt;&lt;br&gt;基址 0x0200_0000 · MSIP（IRQ 3）&lt;br&gt;MTIME / MTIMECMP（IRQ 7 节拍源）" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F28B82;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="440" y="746" width="380" height="134" as="geometry" />
+        </mxCell>
+        <mxCell id="l4_plic" value="&lt;b&gt;PLIC 平台级外部中断器&lt;/b&gt;&lt;br&gt;MachineExternal_IRQn（IRQ 11）&lt;br&gt;plic_init / plic_dispatch 外设仲裁" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F28B82;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="850" y="746" width="370" height="134" as="geometry" />
+        </mxCell>
+        <mxCell id="l4_mem" value="&lt;b&gt;片上存储器与 APB 外设&lt;/b&gt;&lt;br&gt;ITCM 128 KiB · DTCM 64 KiB&lt;br&gt;SRAM 256 KiB · UART0（115200 bps）" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F28B82;strokeColor=#202124;strokeWidth=2.0;fontSize=16;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1250" y="746" width="370" height="134" as="geometry" />
+        </mxCell>
+        <mxCell id="e_app_boot" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="225" y="290" as="sourcePoint" />
+            <mxPoint x="225" y="210" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_finsh_sched" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;startArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="680" y="210" as="sourcePoint" />
+            <mxPoint x="680" y="290" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_finsh_bench" value="MSH 触发" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1020" y="149" as="sourcePoint" />
+            <mxPoint x="1150" y="149" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_bench_mem" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1435" y="210" as="sourcePoint" />
+            <mxPoint x="1435" y="290" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_boot_bsp" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="225" y="424" as="sourcePoint" />
+            <mxPoint x="225" y="506" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_sched_ctx" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="495" y="424" as="sourcePoint" />
+            <mxPoint x="495" y="506" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_irq_tick" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="965" y="506" as="sourcePoint" />
+            <mxPoint x="965" y="424" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_mem_bsp" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;startArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1435" y="424" as="sourcePoint" />
+            <mxPoint x="1435" y="506" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_ctx_cpu" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;startArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="225" y="656" as="sourcePoint" />
+            <mxPoint x="225" y="746" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_clint_irq" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="660" y="746" as="sourcePoint" />
+            <mxPoint x="660" y="656" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_plic_irq" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="985" y="746" as="sourcePoint" />
+            <mxPoint x="985" y="656" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_bsp_mem" value="" style="strokeColor=#202124;strokeWidth=2.2;endArrow=classic;startArrow=classic;fontSize=15;fontStyle=1;fontColor=#111111;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1435" y="656" as="sourcePoint" />
+            <mxPoint x="1435" y="746" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="lbl_e_app_boot_0" value="创建 main 线程" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="235" y="238" width="150" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_finsh_sched_0" value="线程调度与延时" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="690" y="238" width="150" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_bench_mem_0" value="日志输出与计时" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1445" y="238" width="140" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_boot_bsp_0" value="板级初始化" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="235" y="453" width="120" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_sched_ctx_0" value="线程级切换" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="505" y="453" width="120" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_irq_tick_0" value="中断节拍递增" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="975" y="453" width="130" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_mem_bsp_0" value="堆与串口读写" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1445" y="453" width="130" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_ctx_cpu_0" value="CSR 与寄存器恢复" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="235" y="689" width="160" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_clint_irq_0" value="定时/软件中断" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="670" y="689" width="140" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_plic_irq_0" value="外部中断分发" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="995" y="689" width="140" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_bsp_mem_0" value="UART0 / GPIO0 访问" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#111111;" vertex="1" parent="1">
+          <mxGeometry x="1445" y="689" width="170" height="24" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

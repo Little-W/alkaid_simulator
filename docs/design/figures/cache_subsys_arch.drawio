@@ -1,0 +1,154 @@
+<mxfile host="app.diagrams.net" modified="2026-12-14T17:15:00.000Z" agent="Alkaid-DocGen" version="24.0.0">
+  <diagram id="cache-subsys-arch-google" name="高速缓存、存储与互联子系统架构图">
+    <mxGraphModel adaptiveColors="auto" dx="1720" dy="980" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1720" pageHeight="980">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" value="&lt;b&gt;Alkaid 高速缓存、存储与总线互联子系统架构图（dev 643b9466）&lt;/b&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=28;fontStyle=1;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="120" y="10" width="1480" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="m0_box" value="&lt;b&gt;IFU 取指主口（M0）&lt;/b&gt;&lt;br&gt;直连 ITCM 读口&lt;br&gt;只读 AXI4-Full 通道" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=1.8;fontSize=19;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="24" y="160" width="300" height="140" as="geometry" />
+        </mxCell>
+        <mxCell id="ic_pp" value="&lt;b&gt;可选 ICache 与读乒乓缓存&lt;/b&gt;&lt;br&gt;axi_lite_ro_cache（仅缓存 SRAM）&lt;br&gt;axi_full_read_pingpong（默认 1 级切拍）" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=1.8;fontSize=18;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="404" y="160" width="376" height="140" as="geometry" />
+        </mxCell>
+        <mxCell id="tcm_s" value="&lt;b&gt;ITCM / DTCM 存储器封装&lt;/b&gt;&lt;br&gt;ITCM 128 KiB · DTCM 64/256 KiB&lt;br&gt;直连优先 · AXI4 后门 · 同拍 RAW 旁路" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#B7E1CD;strokeColor=#202124;strokeWidth=1.8;fontSize=18;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="1266" y="160" width="430" height="140" as="geometry" />
+        </mxCell>
+        <mxCell id="m1_box" value="&lt;b&gt;LSU / SBA 访存主口（M1）&lt;/b&gt;&lt;br&gt;直连 DTCM 读写口&lt;br&gt;全功能 AXI4-Full 通道" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=1.8;fontSize=19;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="24" y="360" width="300" height="140" as="geometry" />
+        </mxCell>
+        <mxCell id="dc_pp" value="&lt;b&gt;可选 DCache 与五通道乒乓缓存&lt;/b&gt;&lt;br&gt;axi_lite_rw_cache（写通 · 仅缓存 SRAM）&lt;br&gt;axi_full_pingpong（默认 1 级切拍）" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#C9DAF8;strokeColor=#202124;strokeWidth=1.8;fontSize=18;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="404" y="360" width="376" height="140" as="geometry" />
+        </mxCell>
+        <mxCell id="sram_s" value="&lt;b&gt;统一 SRAM、BootROM 与 DDR_SIM&lt;/b&gt;&lt;br&gt;SRAM 256 KiB（pdram_axi_controller）&lt;br&gt;BootROM 4 KiB · 可选 DDR_SIM（64 GiB）" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#B7E1CD;strokeColor=#202124;strokeWidth=1.8;fontSize=18;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="1266" y="360" width="430" height="140" as="geometry" />
+        </mxCell>
+        <mxCell id="m2_box" value="&lt;b&gt;可选 NPU DMA 主口（M2）&lt;/b&gt;&lt;br&gt;64 位 AXI4-Full 突发&lt;br&gt;8 位原生事务 ID" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=1.8;fontSize=19;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="24" y="560" width="300" height="140" as="geometry" />
+        </mxCell>
+        <mxCell id="npu_pp" value="&lt;b&gt;NPU AXI 主机接入边界&lt;/b&gt;&lt;br&gt;npu_axi_master_boundary&lt;br&gt;8 位→2 位 ID 映射 · 单写准入 · 5 通道乒乓" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=1.8;fontSize=18;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="404" y="560" width="376" height="140" as="geometry" />
+        </mxCell>
+        <mxCell id="apb_s" value="&lt;b&gt;AXI2APB 桥与外设子系统&lt;/b&gt;&lt;br&gt;axi2apb → perip_top（8 槽含 apb_adv_timer）&lt;br&gt;或 jyd_perip_apb（教学板虚拟外设）" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#B7E1CD;strokeColor=#202124;strokeWidth=1.8;fontSize=18;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="1266" y="560" width="430" height="140" as="geometry" />
+        </mxCell>
+        <mxCell id="note_box" value="&lt;b&gt;关键时序优化与总线异常机制&lt;/b&gt;&lt;br&gt;1. 150 MHz 切拍：主端默认 AXI_PINGPONG_MASTER_STAGES=1，移位头双槽零组合反压&lt;br&gt;2. 地址越界保护：M0/M1 访问未映射地址及未挂接 DM 窗口统一返回 DECERR（2'b11）&lt;br&gt;3. LUT 扁平化：6 位分组译码、移位头归属队列、寄存式优先权令牌与平衡与或返回树" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;align=left;spacingLeft=16;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=1.8;fontSize=17;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="24" y="760" width="756" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="irq_s" value="&lt;b&gt;CLINT / PLIC 与 NPU 控制口&lt;/b&gt;&lt;br&gt;CLINT（0x0200_0000）· PLIC（0x0C00_0000）&lt;br&gt;11 路外设中断仲裁 · NPU CTRL（OM3）" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F28B82;strokeColor=#202124;strokeWidth=1.8;fontSize=18;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="1266" y="760" width="430" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="xbar_bar" value="&lt;b&gt;3M × 10S AXI4-Full 互联矩阵&lt;/b&gt;&lt;br&gt;&lt;b&gt;（axi_interconnect）&lt;/b&gt;&lt;br&gt;&lt;br&gt;6 位分组地址译码（addr_match_window）&lt;br&gt;&lt;br&gt;共享从端移位头归属队列（深度 8）&lt;br&gt;寄存式优先权令牌（防饥饿零空闲）&lt;br&gt;&lt;br&gt;平衡与或选择树 + 通道稳定锁&lt;br&gt;&lt;br&gt;M0 / M1 未映射地址返回 DECERR&lt;br&gt;（未挂接 DM 端口关闭）&lt;br&gt;&lt;br&gt;10 路从端口可选五通道乒乓切片&lt;br&gt;（默认 SLAVE_STAGES=0）" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#FFF2CC;strokeColor=#202124;strokeWidth=2.0;fontSize=18;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="840" y="160" width="366" height="750" as="geometry" />
+        </mxCell>
+        <mxCell id="e_ifu_itcm" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;strokeColor=#202124;strokeWidth=2.2;endArrow=classic;startArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="174" y="160" as="sourcePoint" />
+            <mxPoint x="1420" y="160" as="targetPoint" />
+            <Array as="points">
+              <mxPoint x="174" y="80" />
+              <mxPoint x="1420" y="80" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="lbl_ifu_itcm" value="IFU 直连 ITCM（零等待读）" style="text;html=1;strokeColor=none;fillColor=#FFFFFF;align=center;verticalAlign=middle;fontSize=16;fontStyle=1;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="700" y="54" width="240" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="e_lsu_dtcm" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;strokeColor=#202124;strokeWidth=2.2;dashed=1;endArrow=classic;startArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="324" y="385" as="sourcePoint" />
+            <mxPoint x="1560" y="160" as="targetPoint" />
+            <Array as="points">
+              <mxPoint x="364" y="385" />
+              <mxPoint x="364" y="122" />
+              <mxPoint x="1560" y="122" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="lbl_lsu_dtcm" value="LSU 直连 DTCM（绝对优先读写）" style="text;html=1;strokeColor=none;fillColor=#FFFFFF;align=center;verticalAlign=middle;fontSize=16;fontStyle=1;fontColor=#202124;" vertex="1" parent="1">
+          <mxGeometry x="875" y="96" width="290" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="e_m0_ic" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="324" y="230" as="sourcePoint" />
+            <mxPoint x="404" y="230" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_ic_xb" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="780" y="230" as="sourcePoint" />
+            <mxPoint x="840" y="230" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_xb_tcm" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1206" y="230" as="sourcePoint" />
+            <mxPoint x="1266" y="230" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_m1_dc" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="324" y="440" as="sourcePoint" />
+            <mxPoint x="404" y="440" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_dc_xb" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="780" y="430" as="sourcePoint" />
+            <mxPoint x="840" y="430" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_xb_sram" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1206" y="430" as="sourcePoint" />
+            <mxPoint x="1266" y="430" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_m2_npu" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="324" y="630" as="sourcePoint" />
+            <mxPoint x="404" y="630" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_npu_xb" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="780" y="630" as="sourcePoint" />
+            <mxPoint x="840" y="630" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_xb_apb" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1206" y="630" as="sourcePoint" />
+            <mxPoint x="1266" y="630" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_xb_irq" value="" style="strokeColor=#202124;strokeWidth=2.2;startArrow=classic;endArrow=classic;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1206" y="835" as="sourcePoint" />
+            <mxPoint x="1266" y="835" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_dc_ic_inv" value="" style="strokeColor=#D93025;strokeWidth=2.2;dashed=1;endArrow=classic;fontSize=16;fontStyle=1;fontColor=#202124;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="592" y="360" as="sourcePoint" />
+            <mxPoint x="592" y="300" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_apb_irq" value="" style="strokeColor=#D93025;strokeWidth=2.2;dashed=1;endArrow=classic;fontSize=16;fontStyle=1;fontColor=#202124;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1481" y="700" as="sourcePoint" />
+            <mxPoint x="1481" y="760" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="lbl_e_dc_ic_inv_0" value="写 SRAM 触发 ICache 失效" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#D93025;" vertex="1" parent="1">
+          <mxGeometry x="602" y="318" width="220" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_e_apb_irq_0" value="irq_vec[10:0] 外设中断" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontStyle=1;fontColor=#D93025;" vertex="1" parent="1">
+          <mxGeometry x="1491" y="718" width="200" height="24" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
