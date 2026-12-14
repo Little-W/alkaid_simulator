@@ -674,13 +674,10 @@ module dispatch_pipe #(
                     end
                 end
 
-                // EX 阻塞保持同一指令时清除提前读标志，回退至常规 DTCM 读以防读数据过期
+                // EX 阻塞保持同一指令时清除提前读标志，回退至常规 DTCM 读以防读数据过期；
+                // 直接与门折叠 reg_update_en 以压平至末级 LUT
                 always_ff @(posedge clk) begin
-                    if (reg_update_en) begin
-                        lsu_hot_cache_hit_q <= lsu_hot_cache_hit_i;
-                    end else begin
-                        lsu_hot_cache_hit_q <= 1'b0;
-                    end
+                    lsu_hot_cache_hit_q <= reg_update_en && lsu_hot_cache_hit_i;
                 end
 
                 assign lsu_hot_cache_hit_o   = lsu_hot_cache_action_valid_q && lsu_hot_cache_hit_q;

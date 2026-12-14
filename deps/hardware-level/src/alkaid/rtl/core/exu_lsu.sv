@@ -589,6 +589,8 @@ C_M_AXI_DATA_WIDTH/8
     logic queued_read_response;
     logic atomic_stall;
     logic atomic_busy;
+    logic amo_idle_ff;
+    logic amo_idle_next;
 
     // FIFO状态计算 - 使用计数器
     logic read_fifo_empty_from_count;
@@ -1102,9 +1104,28 @@ C_M_AXI_DATA_WIDTH/8
     // 直通 DTCM 在 AR 握手后一拍返回；提前登记完成所有权，避免相关指令
     // 再等待一个 RVALID 可见周期。该常量参数由 SoC 的实际 M1 拓扑限定。
     // 预译码当前有效访存是否命中 DTCM（拆分第二拍与 FIFO 队首复用已寄存标志）
+    // 按 <=6 位分块比较 DTCM 高位标签，使 16 位比较器在首级仅占 3 个并列 LUT6，便于与控制位合并
+    logic live_hit_dtcm_c0;
+    logic live_hit_dtcm_c1;
+    logic live_hit_dtcm_c2;
     logic live_hit_dtcm;
-    assign live_hit_dtcm =
-        (mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] == HOT_CACHE_DTCM_TAG);
+    generate
+        if ((HOT_CACHE_DTCM_TAG_WIDTH > 12) && (HOT_CACHE_DTCM_TAG_WIDTH <= 18)) begin : gen_live_hit_dtcm_split3
+            assign live_hit_dtcm_c0 =
+                (mem_addr_i[`DTCM_ADDR_WIDTH + 5 : `DTCM_ADDR_WIDTH] == HOT_CACHE_DTCM_TAG[5:0]);
+            assign live_hit_dtcm_c1 =
+                (mem_addr_i[`DTCM_ADDR_WIDTH + 11 : `DTCM_ADDR_WIDTH + 6] == HOT_CACHE_DTCM_TAG[11:6]);
+            assign live_hit_dtcm_c2 =
+                (mem_addr_i[C_M_AXI_ADDR_WIDTH - 1 : `DTCM_ADDR_WIDTH + 12] ==
+                 HOT_CACHE_DTCM_TAG[HOT_CACHE_DTCM_TAG_WIDTH - 1 : 12]);
+        end else begin : gen_live_hit_dtcm_generic
+            assign live_hit_dtcm_c0 =
+                (mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] == HOT_CACHE_DTCM_TAG);
+            assign live_hit_dtcm_c1 = 1'b1;
+            assign live_hit_dtcm_c2 = 1'b1;
+        end
+    endgenerate
+    assign live_hit_dtcm = live_hit_dtcm_c0 && live_hit_dtcm_c1 && live_hit_dtcm_c2;
     logic effective_hit_dtcm;
     assign effective_hit_dtcm =
         effective_from_split_second ? split_second_hit_dtcm :
@@ -1176,38 +1197,52 @@ C_M_AXI_DATA_WIDTH/8
     // 该表只在参数启用时生成，普通访存不携带热缓存的标签、索引或数据状态
     generate
         if (USE_EARLY_DTCM_READ) begin : gen_lsu_early_dtcm_read
+            // 预寄存浅层读队列/拆分写回/原子空闲联合标志，不引入输入或写队列关键路径，
+            // 将下游全部 8 个空闲触发器压缩至 6 个（单级 LUT6）
+            logic read_fifo_empty_next;
+            logic early_dtcm_r_amo_idle_q;
+
+            always_comb begin
+                case (read_fifo_op)
+                    2'b10:   read_fifo_empty_next = 1'b0;
+                    2'b01:   read_fifo_empty_next =
+                                 (read_fifo_count == {{(FIFO_CNT_WIDTH-1){1'b0}}, 1'b1});
+                    default: read_fifo_empty_next = read_fifo_empty;
+                endcase
+            end
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    early_dtcm_r_amo_idle_q <= 1'b1;
+                end else begin
+                    early_dtcm_r_amo_idle_q <=
+                        read_fifo_empty_next && !split_load_capture && amo_idle_next;
+                end
+            end
+
             // 发射级已于上一拍直接读取 DTCM（含同拍写旁路），本拍零气泡完成装载
-            logic hot_cache_can_serve;
-            assign hot_cache_can_serve =
+            // 仅 4 个纯触发器空闲标志（单级 LUT4），避免 atomic_req 提前串联拉深热读路径
+            logic hot_cache_idle_ff;
+            assign hot_cache_idle_ff =
+                early_dtcm_r_amo_idle_q &&
                 input_fifo_empty &&
-                read_fifo_empty &&
                 write_fifo_empty_for_hot_cache &&
-                !atomic_busy &&
-                !split_pending_busy_for_hot_cache &&
-                !split_load_valid_q;
+                !split_pending_busy_for_hot_cache;
+
+            logic hot_cache_can_serve;
+            assign hot_cache_can_serve = hot_cache_idle_ff && !atomic_req;
 
             logic hot_load_dispatch_hit;
             assign hot_load_dispatch_hit =
-                lsu_hot_cache_hit_i && !int_assert_i && hot_cache_can_serve;
-
-            // 当前 EX 指令不占用 DTCM 读口、不发外部 AXI 且无拆分/原子事务时允许下一条 DTCM 装载提前读
-            logic ex_blocks_early_dtcm;
-            assign ex_blocks_early_dtcm =
-                split_req || atomic_req ||
-                (req_mem_i && !int_assert_i &&
-                 ((mem_op_load_i && !lsu_hot_cache_hit_i) ||
-                  (mem_op_store_i && !live_hit_dtcm)));
+                hot_cache_idle_ff && lsu_hot_cache_hit_i && !int_assert_i && !atomic_req;
 
             // 跟踪在途外部（非 DTCM）写事务，避免与路由器外部 AXI 写通路并发
-            logic aw_hit_dtcm;
-            assign aw_hit_dtcm =
-                (M_AXI_AWADDR[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] == HOT_CACHE_DTCM_TAG);
-
+            // write_addr_fire 仅在 normal_awvalid (!amo_bus_active) 时置位，直接复用预译码的 effective_hit_dtcm
             logic ext_write_pending_q;
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     ext_write_pending_q <= 1'b0;
-                end else if (write_addr_fire && !aw_hit_dtcm) begin
+                end else if (write_addr_fire && !effective_hit_dtcm) begin
                     ext_write_pending_q <= 1'b1;
                 end else if (!write_resp_pending ||
                              (write_resp_fire &&
@@ -1216,9 +1251,50 @@ C_M_AXI_DATA_WIDTH/8
                 end
             end
 
+            // 当前 EX 指令不占用 DTCM 读口、不发外部 AXI 且无拆分/原子事务时允许下一条 DTCM 装载提前读
+            // 全部 6 个空闲触发器合并于单级 LUT6，配合原始控制位构造 <=3 级平衡阻塞树
+            logic early_dtcm_idle_ff;
+            assign early_dtcm_idle_ff =
+                early_dtcm_r_amo_idle_q &&
+                input_fifo_empty &&
+                write_fifo_empty_for_hot_cache &&
+                !split_pending_busy_for_hot_cache &&
+                !ext_write_pending_q &&
+                !write_data_sent_before_addr;
+
+            logic ex_live_req_valid;
+            assign ex_live_req_valid = req_mem_i && !int_assert_i;
+
+            // 将非热读装载与非对齐拆分条件预合为 2 级浅树，使 live_hit_dtcm 与 6-FF 空闲位直入末级 LUT6
+            logic ex_split_or_nonhot_load_block;
+            if (ENABLE_MISALIGNED_DATA) begin : gen_early_dtcm_split_block
+                // 与 mem_load_type_i / mem_store_size_i 编码优先级严格等价，直接映射为单级 LUT6 与 LUT5
+                logic live_split_load_cross;
+                assign live_split_load_cross =
+                    (!mem_op_lb_i && (mem_op_lh_i || (!mem_op_lbu_i && mem_op_lhu_i)) &&
+                     (&mem_addr_i[1:0])) ||
+                    (!mem_op_lb_i && !mem_op_lh_i && !mem_op_lbu_i && !mem_op_lhu_i &&
+                     (|mem_addr_i[1:0]));
+
+                logic live_split_store_hit;
+                assign live_split_store_hit =
+                    mem_op_store_i &&
+                    ((mem_op_sw_i && (|mem_addr_i[1:0])) ||
+                     (!mem_op_sw_i && mem_op_sh_i && (&mem_addr_i[1:0])));
+
+                assign ex_split_or_nonhot_load_block =
+                    (mem_op_load_i && (!lsu_hot_cache_hit_i || live_split_load_cross)) ||
+                    live_split_store_hit;
+            end else begin : gen_no_early_dtcm_split_block
+                assign ex_split_or_nonhot_load_block =
+                    mem_op_load_i && !lsu_hot_cache_hit_i;
+            end
+
             assign lsu_early_dtcm_ready_o =
-                hot_cache_can_serve && !ex_blocks_early_dtcm &&
-                !ext_write_pending_q && !write_data_sent_before_addr;
+                early_dtcm_idle_ff &&
+                !atomic_req &&
+                !(ex_live_req_valid &&
+                  (ex_split_or_nonhot_load_block || (mem_op_store_i && !live_hit_dtcm)));
             assign lsu_hot_cache_hit                       = hot_load_dispatch_hit;
             assign lsu_hot_cache_rdata                     = dtcm_early_rdata_i;
             assign lsu_hot_cache_ready_o                   = hot_cache_can_serve;
@@ -1339,14 +1415,17 @@ C_M_AXI_DATA_WIDTH/8
                 assign hot_req_entry = {hot_req_way, hot_req_idx};
             end
 
-            logic hot_cache_can_serve;
-            assign hot_cache_can_serve =
+            logic hot_cache_idle_ff;
+            assign hot_cache_idle_ff =
                 input_fifo_empty &&
                 read_fifo_empty &&
                 write_fifo_empty_for_hot_cache &&
-                !atomic_busy &&
+                amo_idle_ff &&
                 !split_pending_busy_for_hot_cache &&
                 !split_load_valid_q;
+
+            logic hot_cache_can_serve;
+            assign hot_cache_can_serve = hot_cache_idle_ff && !atomic_req;
 
             // 发射模块提供已寄存的热读命中有效位，该有效位已包含读请求的立即完成条件
             // 本块不能从当前活动请求重新生成该信号
@@ -1354,7 +1433,7 @@ C_M_AXI_DATA_WIDTH/8
             // LSU 本地队列、原子和拆分状态仍决定该命中有效位能否立即完成或须回退为普通读取
             logic hot_load_dispatch_hit;
             assign hot_load_dispatch_hit =
-                lsu_hot_cache_hit_i && !int_assert_i && hot_cache_can_serve;
+                hot_cache_idle_ff && lsu_hot_cache_hit_i && !int_assert_i && !atomic_req;
             logic curr_hot_cacheable;
             assign curr_hot_cacheable =
                 read_fifo_rd_ptr ? read_fifo1_hot_cacheable : read_fifo0_hot_cacheable;
@@ -1871,9 +1950,7 @@ C_M_AXI_DATA_WIDTH/8
                 input_fifo0_is_store             <= mem_op_store_i;
                 input_fifo0_rd_addr              <= COMPACT_STAGE3_WADDR ? `ZeroReg : rd_addr_i;
                 input_fifo0_mem_addr             <= mem_addr_i;
-                input_fifo0_hot_cacheable        <=
-                    mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
-                    HOT_CACHE_DTCM_TAG;
+                input_fifo0_hot_cacheable        <= live_hit_dtcm;
                 input_fifo0_hot_beat             <= mem_addr_i[`DTCM_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
                 input_fifo0_hot_mask_full        <= &mem_wmask_i;
                 input_fifo0_hot_mask_any         <= |mem_wmask_i;
@@ -1893,9 +1970,7 @@ C_M_AXI_DATA_WIDTH/8
             input_fifo1_is_store             <= mem_op_store_i;
             input_fifo1_rd_addr              <= COMPACT_STAGE3_WADDR ? `ZeroReg : rd_addr_i;
             input_fifo1_mem_addr             <= mem_addr_i;
-            input_fifo1_hot_cacheable        <=
-                mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
-                HOT_CACHE_DTCM_TAG;
+            input_fifo1_hot_cacheable        <= live_hit_dtcm;
             input_fifo1_hot_beat             <= mem_addr_i[`DTCM_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
             input_fifo1_hot_mask_full        <= &mem_wmask_i;
             input_fifo1_hot_mask_any         <= |mem_wmask_i;
@@ -2199,6 +2274,8 @@ C_M_AXI_DATA_WIDTH/8
             logic amo_completion_ticket_valid;
             assign amo_completion_ticket_valid = amo_ticket_valid || amo_stage3_ticket_available;
 
+            assign amo_idle_ff = amo_idle_q;
+            assign amo_idle_next = (amo_idle_q && !amo_idle_accept) || (amo_state == AMO_DONE);
             assign atomic_busy = !amo_idle_q || atomic_req;
             assign atomic_stall =
                 (atomic_req && !int_assert_i && amo_idle_q) ||
@@ -2483,6 +2560,8 @@ C_M_AXI_DATA_WIDTH/8
             assign commit_id_o = (amo_state == AMO_DONE) ? amo_completion_commit_id : wb_commit_id;
         end else begin : gen_no_atomic_path
             assign atomic_lock_active = 1'b0;
+            assign amo_idle_ff = 1'b1;
+            assign amo_idle_next = 1'b1;
             assign atomic_busy = 1'b0;
             assign atomic_stall = 1'b0;
 

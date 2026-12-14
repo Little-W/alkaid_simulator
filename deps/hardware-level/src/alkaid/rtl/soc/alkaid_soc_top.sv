@@ -543,6 +543,7 @@ module alkaid_soc_top #(
     wire [   `DTCM_ADDR_WIDTH-1:0] core_dtcm_waddr;
     wire [    `BUS_DATA_WIDTH-1:0] core_dtcm_wdata;
     wire                           core_dtcm_gnt;
+    wire                           core_dtcm_axi_rd_busy;
 
     // SRAM_AXI_* 连接统一总线 SRAM（0x8000_0000，256 KB）
     wire [      `BUS_ID_WIDTH-1:0] SRAM_AXI_AWID;
@@ -1306,6 +1307,7 @@ module alkaid_soc_top #(
         .dtcm_waddr_o  (core_dtcm_waddr),
         .dtcm_wdata_o  (core_dtcm_wdata),
         .dtcm_gnt_i    (core_dtcm_gnt),
+        .dtcm_axi_rd_busy_i(core_dtcm_axi_rd_busy),
 
         // 片上调试接口
         .dbg_halt_req_i    (dbg_halt_req),
@@ -2162,6 +2164,7 @@ module alkaid_soc_top #(
         .dtcm_waddr_i (core_dtcm_waddr),
         .dtcm_wdata_i (core_dtcm_wdata),
         .dtcm_gnt_o   (core_dtcm_gnt),
+        .dtcm_axi_rd_busy_o(core_dtcm_axi_rd_busy),
         // AXI4 后门读写接口
         .S_AXI_AWID   (DTCM_AXI_AWID),
         .S_AXI_AWADDR (DTCM_AXI_AWADDR),

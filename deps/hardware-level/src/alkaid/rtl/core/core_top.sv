@@ -184,6 +184,7 @@ module core_top #(
     output wire [`DTCM_ADDR_WIDTH-1:0]      dtcm_waddr_o,     // DTCM 写局部字节地址
     output wire [`BUS_DATA_WIDTH-1:0]       dtcm_wdata_o,     // DTCM 写数据
     input  wire                             dtcm_gnt_i,       // DTCM 访存授权
+    input  wire                             dtcm_axi_rd_busy_i, // DTCM AXI 后门读忙标志（抑制发射级提前读）
 
     // 片上调试接口（连接 jtag_dm，ENABLE_JTAG_DM=0 时由顶层绑零）
     input  wire                             dbg_halt_req_i,    // 调试暂停请求
@@ -1395,7 +1396,7 @@ module core_top #(
         .exu_lsu_bypass_commit_id_i(exu_lsu_commit_id_o),
         .exu_lsu_bypass_data_i(exu_lsu_reg_wdata_o[`BUS_ADDR_WIDTH-1:0]),
         .exu_lsu_bypass_bank_data_i(exu_lsu_bypass_bank_data_o),
-        .lsu_dtcm_early_ready_i(exu_lsu_early_dtcm_ready && dtcm_gnt_i),
+        .lsu_dtcm_early_ready_i(exu_lsu_early_dtcm_ready && dtcm_gnt_i && !dtcm_axi_rd_busy_i),
         .lsu_hot_cache_ready_i(exu_lsu_hot_cache_ready_o),
         .lsu_hot_cache_meta_valid_i(exu_lsu_hot_cache_meta_valid_o),
         .lsu_hot_cache_meta_addr_i(exu_lsu_hot_cache_meta_addr_o),
@@ -1568,7 +1569,8 @@ module core_top #(
         end
     end
 
-    assign dtcm_re_o    = router_dtcm_re || dispatch_dtcm_early_re;
+    // 仅向 DTCM 输出路由器精确读使能；提前读通过默认投机读口与 dtcm_axi_rd_busy_i 互斥保障
+    assign dtcm_re_o    = router_dtcm_re;
     assign dtcm_raddr_o = router_dtcm_re ? router_dtcm_raddr : dispatch_dtcm_early_raddr;
 
     // u_exu 与 u_lsu_dtcm_router 之间的内部 M1 AXI4-Full 连线

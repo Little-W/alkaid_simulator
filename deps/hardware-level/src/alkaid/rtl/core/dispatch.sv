@@ -762,49 +762,66 @@ module dispatch #(
     logic current_rs1_agu_forward_candidate;
     assign current_rs1_agu_forward_candidate =
         (PIPELINE_STAGES == 3) ? 1'b0 : hdu_agu_forward_candidate_op1;
-    // 在每个操作数来源旁并行形成可能的访存地址
-    // HDU 依赖选择和 GPR x0、当前周期写回选择只决定已完成的加法结果，不进入 32 位进位链
-    // 加法结果的低位同时供热缓存表查询使用，因此复用已有偏移加法器而不重复实例化
+    // WBU 的 commit_reg_we_i 已在输出前门控 commit_reg_waddr_i != ZeroReg，
+    // 相等匹配成立时 reg1_raddr_i 必然非 x0，省去冗余零寄存器门控以压缩比较级数。
+    logic current_gpr_write_through_lo;
     logic current_gpr_write_through;
+    assign current_gpr_write_through_lo =
+        (reg1_raddr_i[2:0] == commit_reg_waddr_i[2:0]);
     assign current_gpr_write_through =
         commit_reg_we_i &&
-        (reg1_raddr_i != `ZeroReg) &&
-        (reg1_raddr_i == commit_reg_waddr_i);
+        current_gpr_write_through_lo &&
+        (reg1_raddr_i[4:3] == commit_reg_waddr_i[4:3]);
     logic current_gpr_raw_selected;
     assign current_gpr_raw_selected =
         (reg1_raddr_i != `ZeroReg) &&
         !current_gpr_write_through;
-    // 仅增强分支预测配置使用预计算访存地址；默认配置由 dispatch_logic 内部加法器计算，避免生成 6 个冗余 32 位加法器
+    // 仅 P5 或增强分支预测配置使用预计算访存地址；
+    // 先将不依赖 WBU 写回地址的基址来源（AGU 转发 / GPR / x0）并行归约，
+    // 并将同拍写回使能与高位地址比较合并为单级 6 输入 LUT，使 commit_reg_waddr_i
+    // 仅经 2 级比较后进入末级 2:1 选择，避免在进位链前堆叠多层 LUT。
+    logic [`BUS_ADDR_WIDTH-1:0] current_mem_base;
+    logic                       current_mem_addr_carry_lo;
     logic [`BUS_ADDR_WIDTH-1:0] current_mem_addr_sum;
     generate
         if ((PIPELINE_STAGES == 5) || ENABLE_BPU_ENHANCED) begin : gen_precomp_current_mem_addr
-            logic [`BUS_ADDR_WIDTH-1:0] current_raw_mem_addr_sum;
-            logic [`BUS_ADDR_WIDTH-1:0] current_commit_mem_addr_sum;
-            logic [`BUS_ADDR_WIDTH-1:0] current_fwd_mem_addr_sum [0:AGU_FORWARD_DEPTH-1];
-            logic [`BUS_ADDR_WIDTH-1:0] current_gpr_mem_addr_sum;
+            logic [`BUS_ADDR_WIDTH-1:0]  current_fwd_mem_base;
+            logic [`BUS_ADDR_WIDTH-1:0]  current_gpr_non_wt_base;
+            logic [`BUS_ADDR_WIDTH-1:0]  current_non_wt_mem_base;
+            logic                        current_mem_wt_en;
+            logic                        current_mem_wt_sel;
+            logic [`DTCM_ADDR_WIDTH-1:0] current_mem_addr_lo;
+            logic [`BUS_ADDR_WIDTH-`DTCM_ADDR_WIDTH-1:0] current_mem_addr_hi;
 
-            assign current_raw_mem_addr_sum =
-                rs1_raw_rdata_i[`BUS_ADDR_WIDTH-1:0] + dec_imm_i[`BUS_ADDR_WIDTH-1:0];
-            assign current_commit_mem_addr_sum =
-                commit_reg_wdata_i[`BUS_ADDR_WIDTH-1:0] + dec_imm_i[`BUS_ADDR_WIDTH-1:0];
-
-            for (genvar mem_fwd_id = 0;
-                 mem_fwd_id < AGU_FORWARD_DEPTH;
-                 mem_fwd_id = mem_fwd_id + 1) begin : gen_current_fwd_mem_addr
-                assign current_fwd_mem_addr_sum[mem_fwd_id] =
-                    agu_forward_data[mem_fwd_id] + dec_imm_i[`BUS_ADDR_WIDTH-1:0];
-            end
-
-            assign current_gpr_mem_addr_sum =
-                (reg1_raddr_i == `ZeroReg) ? dec_imm_i[`BUS_ADDR_WIDTH-1:0] :
-                current_gpr_write_through  ? current_commit_mem_addr_sum    :
-                                             current_raw_mem_addr_sum;
-            assign current_mem_addr_sum =
-                current_rs1_agu_forward_candidate ?
-                    current_fwd_mem_addr_sum[hdu_rs1_dep_id] :
-                    current_gpr_mem_addr_sum;
+            assign current_fwd_mem_base = agu_forward_data[hdu_rs1_dep_id];
+            assign current_gpr_non_wt_base =
+                (reg1_raddr_i == `ZeroReg) ? {`BUS_ADDR_WIDTH{1'b0}} :
+                                             rs1_raw_rdata_i[`BUS_ADDR_WIDTH-1:0];
+            assign current_non_wt_mem_base =
+                current_rs1_agu_forward_candidate ? current_fwd_mem_base :
+                                                    current_gpr_non_wt_base;
+            assign current_mem_wt_en =
+                commit_reg_we_i && !current_rs1_agu_forward_candidate;
+            assign current_mem_wt_sel =
+                current_mem_wt_en &&
+                current_gpr_write_through_lo &&
+                (reg1_raddr_i[4:3] == commit_reg_waddr_i[4:3]);
+            assign current_mem_base =
+                current_mem_wt_sel ? commit_reg_wdata_i[`BUS_ADDR_WIDTH-1:0] :
+                                     current_non_wt_mem_base;
+            // 将 32 位加法按 DTCM 低位宽度拆出进位，供提前 DTCM 命中与低位加法并行判定
+            assign {current_mem_addr_carry_lo, current_mem_addr_lo} =
+                {1'b0, current_mem_base[`DTCM_ADDR_WIDTH-1:0]} +
+                {1'b0, dec_imm_i[`DTCM_ADDR_WIDTH-1:0]};
+            assign current_mem_addr_hi =
+                current_mem_base[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] +
+                dec_imm_i[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] +
+                {{(`BUS_ADDR_WIDTH-`DTCM_ADDR_WIDTH-1){1'b0}}, current_mem_addr_carry_lo};
+            assign current_mem_addr_sum = {current_mem_addr_hi, current_mem_addr_lo};
         end else begin : gen_no_precomp_current_mem_addr
-            assign current_mem_addr_sum = {`BUS_ADDR_WIDTH{1'b0}};
+            assign current_mem_base          = {`BUS_ADDR_WIDTH{1'b0}};
+            assign current_mem_addr_carry_lo = 1'b0;
+            assign current_mem_addr_sum      = {`BUS_ADDR_WIDTH{1'b0}};
         end
     endgenerate
     // P4/P5 的 WBU commit_valid_i 已在寄存前限定目的寄存器非 x0，直接复用单拍寄存有效位；
@@ -875,12 +892,23 @@ module dispatch #(
         ((PIPELINE_STAGES != 3) && !wait_rs1_ready) ?
             agu_forward_data[wait_rs1_dep_id] :
             wait_rs1_rdata[`BUS_ADDR_WIDTH-1:0];
+    logic                       wait_mem_addr_carry_lo;
     logic [`BUS_ADDR_WIDTH-1:0] wait_mem_addr_sum;
     generate
         if ((PIPELINE_STAGES == 5) || ENABLE_BPU_ENHANCED) begin : gen_precomp_wait_mem_addr
-            assign wait_mem_addr_sum = wait_rs1_rdata_mem_fast + wait_dec_imm[`BUS_ADDR_WIDTH-1:0];
+            logic [`DTCM_ADDR_WIDTH-1:0]                 wait_mem_addr_lo;
+            logic [`BUS_ADDR_WIDTH-`DTCM_ADDR_WIDTH-1:0] wait_mem_addr_hi;
+            assign {wait_mem_addr_carry_lo, wait_mem_addr_lo} =
+                {1'b0, wait_rs1_rdata_mem_fast[`DTCM_ADDR_WIDTH-1:0]} +
+                {1'b0, wait_dec_imm[`DTCM_ADDR_WIDTH-1:0]};
+            assign wait_mem_addr_hi =
+                wait_rs1_rdata_mem_fast[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] +
+                wait_dec_imm[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] +
+                {{(`BUS_ADDR_WIDTH-`DTCM_ADDR_WIDTH-1){1'b0}}, wait_mem_addr_carry_lo};
+            assign wait_mem_addr_sum = {wait_mem_addr_hi, wait_mem_addr_lo};
         end else begin : gen_no_precomp_wait_mem_addr
-            assign wait_mem_addr_sum = {`BUS_ADDR_WIDTH{1'b0}};
+            assign wait_mem_addr_carry_lo = 1'b0;
+            assign wait_mem_addr_sum      = {`BUS_ADDR_WIDTH{1'b0}};
         end
     endgenerate
     logic [`REG_DATA_WIDTH-1:0] wait_rs1_rdata_exu_fast;
@@ -1211,17 +1239,16 @@ module dispatch #(
     // 变延迟读可能在相关指令进入等待槽的时钟沿完成，HDU 在该沿保留 LSU 依赖
     // 因此直接使用已经提交的架构值，不保存可能过期的寄存器堆数据
     // 排除当前时钟沿分配的较早等待指令依赖，因为相同的两位提交编号不代表同一结果来源
+    // commit_wait_wakeup 已保证 commit_reg_waddr_i != ZeroReg，省去冗余的 reg*_raddr_i != ZeroReg 门控
     logic current_rs1_commit_wakeup;
     assign current_rs1_commit_wakeup =
         !current_rs1_dep_issue_wait && hdu_rs1_dep_valid &&
         commit_wait_wakeup && (hdu_rs1_dep_id == commit_id_i) &&
-        (reg1_raddr_i != `ZeroReg) &&
         (commit_reg_waddr_i == reg1_raddr_i);
     logic current_rs2_commit_wakeup;
     assign current_rs2_commit_wakeup =
         !current_rs2_dep_issue_wait && hdu_rs2_dep_valid &&
         commit_wait_wakeup && (hdu_rs2_dep_id == commit_id_i) &&
-        (reg2_raddr_i != `ZeroReg) &&
         (commit_reg_waddr_i == reg2_raddr_i);
     // 每次真实捕获中，阻塞和可旁路是有效 HDU 依赖的互斥分类
     // 就绪条件可以简化为“无依赖”或“依赖较早等待指令”，从而避免较晚的捕获和阻塞结果重新汇合
@@ -1254,26 +1281,80 @@ module dispatch #(
                 `BUS_ADDR_WIDTH'(`DTCM_BASE_ADDR);
             localparam logic [EARLY_DTCM_TAG_WIDTH-1:0] EARLY_DTCM_TAG =
                 EARLY_DTCM_BASE[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH];
+            localparam logic [EARLY_DTCM_TAG_WIDTH-1:0] EARLY_DTCM_TAG_M1 =
+                EARLY_DTCM_TAG - {{(EARLY_DTCM_TAG_WIDTH-1){1'b0}}, 1'b1};
+            localparam logic [EARLY_DTCM_TAG_WIDTH-1:0] EARLY_DTCM_TAG_P1 =
+                EARLY_DTCM_TAG + {{(EARLY_DTCM_TAG_WIDTH-1){1'b0}}, 1'b1};
 
-            logic issue_hit_dtcm;
-            logic issue_load_split;
+            // 非 AMO 读指令的 12 位有符号立即数高位恒为全 0 或全 1：
+            // 在低 16 位加法计算的同时并行比较基址高位是否等于 TAG / TAG-1 / TAG+1，
+            // 仅待低位进位 current_mem_addr_carry_lo 到达后经单级 LUT5 即可得出精确 DTCM 命中，
+            // 彻底脱离高 16 位进位链，并将 lsu_dtcm_early_ready_i 与 issue_from_wait 置于末级 LUT。
+            logic [EARLY_DTCM_TAG_WIDTH-1:0] cur_base_tag;
+            logic cur_early_load_ok;
+            logic cur_early_load_split;
+            logic cur_early_ctrl_ok;
+            logic cur_tag_ok_eq;
+            logic cur_tag_ok_m1;
+            logic cur_tag_ok_p1;
+            logic cur_dtcm_early_cand;
+
+            logic [EARLY_DTCM_TAG_WIDTH-1:0] wait_base_tag;
+            logic wait_early_load_ok;
+            logic wait_early_load_split;
+            logic wait_early_ctrl_ok;
+            logic wait_tag_ok_eq;
+            logic wait_tag_ok_m1;
+            logic wait_tag_ok_p1;
+            logic wait_dtcm_early_cand;
             logic dtcm_early_cand;
 
-            assign issue_hit_dtcm =
-                (issue_mem_addr_precomputed[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
-                 EARLY_DTCM_TAG);
-            assign issue_load_split =
-                (logic_mem_op_lw && (issue_mem_addr_precomputed[1:0] != 2'b00)) ||
-                ((logic_mem_op_lh || logic_mem_op_lhu) &&
-                 (issue_mem_addr_precomputed[1:0] == 2'b11));
+            assign cur_base_tag =
+                current_mem_base[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH];
+            assign cur_early_load_ok =
+                current_is_load && !(ENABLE_A && dec_info_bus_i[`DECINFO_MEM_AMO]);
+            assign cur_early_load_split =
+                (dec_info_bus_i[`DECINFO_MEM_LW] &&
+                 (current_mem_addr_sum[1:0] != 2'b00)) ||
+                ((dec_info_bus_i[`DECINFO_MEM_LH] ||
+                  dec_info_bus_i[`DECINFO_MEM_LHU]) &&
+                 (current_mem_addr_sum[1:0] == 2'b11));
+            assign cur_early_ctrl_ok =
+                cur_early_load_ok && !cur_early_load_split;
+            assign cur_tag_ok_eq = cur_early_ctrl_ok && (cur_base_tag == EARLY_DTCM_TAG);
+            assign cur_tag_ok_m1 = cur_early_ctrl_ok && (cur_base_tag == EARLY_DTCM_TAG_M1);
+            assign cur_tag_ok_p1 = cur_early_ctrl_ok && (cur_base_tag == EARLY_DTCM_TAG_P1);
+            assign cur_dtcm_early_cand =
+                (current_mem_addr_carry_lo == dec_imm_i[`BUS_ADDR_WIDTH-1]) ? cur_tag_ok_eq :
+                current_mem_addr_carry_lo                                   ? cur_tag_ok_m1 :
+                                                                              cur_tag_ok_p1;
+
+            assign wait_base_tag =
+                wait_rs1_rdata_mem_fast[`BUS_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH];
+            assign wait_early_load_ok =
+                wait_is_load && !(ENABLE_A && wait_dec_info_bus[`DECINFO_MEM_AMO]);
+            assign wait_early_load_split =
+                (wait_dec_info_bus[`DECINFO_MEM_LW] &&
+                 (wait_mem_addr_sum[1:0] != 2'b00)) ||
+                ((wait_dec_info_bus[`DECINFO_MEM_LH] ||
+                  wait_dec_info_bus[`DECINFO_MEM_LHU]) &&
+                 (wait_mem_addr_sum[1:0] == 2'b11));
+            assign wait_early_ctrl_ok =
+                wait_early_load_ok && !wait_early_load_split;
+            assign wait_tag_ok_eq = wait_early_ctrl_ok && (wait_base_tag == EARLY_DTCM_TAG);
+            assign wait_tag_ok_m1 = wait_early_ctrl_ok && (wait_base_tag == EARLY_DTCM_TAG_M1);
+            assign wait_tag_ok_p1 = wait_early_ctrl_ok && (wait_base_tag == EARLY_DTCM_TAG_P1);
+            assign wait_dtcm_early_cand =
+                (wait_mem_addr_carry_lo == wait_dec_imm[`BUS_ADDR_WIDTH-1]) ? wait_tag_ok_eq :
+                wait_mem_addr_carry_lo                                      ? wait_tag_ok_m1 :
+                                                                              wait_tag_ok_p1;
+
             assign dtcm_early_cand =
                 lsu_dtcm_early_ready_i &&
-                logic_req_mem && logic_mem_op_load && !logic_mem_op_amo &&
-                !issue_load_split && issue_hit_dtcm;
+                (issue_from_wait ? wait_dtcm_early_cand : cur_dtcm_early_cand);
 
-            assign dtcm_early_re_o =
-                issue_inst_valid && !dispatch_pipe_stall_flag[`CU_STALL_DISPATCH] &&
-                dtcm_early_cand;
+            // P5 下 issue_inst_valid (= issue_hdu_accept) 已包含 !stall_flag_i[`CU_STALL_DISPATCH]
+            assign dtcm_early_re_o = issue_inst_valid && dtcm_early_cand;
             assign dtcm_early_raddr_o =
                 issue_mem_addr_precomputed[`DTCM_ADDR_WIDTH-1:0];
 

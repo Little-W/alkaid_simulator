@@ -12,10 +12,11 @@
 //   1. 内部例化伪双端口 RAM（ram_inst），便于测试平台直接访问 u_dtcm.ram_inst.mem_r
 //   2. 内核 LSU 直连读写端口拥有绝对优先级（dtcm_gnt_o 恒为 1'b1）：
 //      仅在 !dtcm_re_i 时响应 AXI 后门读，仅在 !dtcm_we_i 时响应 AXI 后门写（通过 WREADY 反压）
-//   3. 支持内核 LSU 同拍同字 RAW 旁路：当 dtcm_re_i && dtcm_we_i 且字地址相同时，
-//      寄存写掩码与写数据并在下一拍按字节合入 dtcm_rdata_o，保证前瞻读始终获取最新写入字节
-//   4. dtcm_rvalid_o 严格为 dtcm_re_i 寄存一拍；AXI 后门读将地址/计数推进后移至寄存态
-//      axi_rd_issued_q 阶段，彻底解耦 dtcm_re_i 到 ar_addr_q/ar_beat_cnt_q 的时序路径
+//   3. 支持内核 LSU 同拍同字 RAW 旁路：当 dtcm_we_i 且读写字地址相同时，
+//      寄存写掩码与写数据并在下一拍按字节合入 dtcm_rdata_o，保证直连读与投机提前读均获取最新写入字节
+//   4. 读端口默认投机指向 dtcm_raddr_i，仅在 axi_rd_grant 有效时切至 ar_addr_q，
+//      并通过纯寄存器输出 dtcm_axi_rd_busy_o（axi_rd_want_q）在 AXI 后门读期间抑制核内提前读；
+//      dtcm_rvalid_o 严格为 dtcm_re_i 寄存一拍，AXI 读地址/计数推进位于寄存态 axi_rd_issued_q 阶段
 // ============================================================================
 module dtcm_wrapper #(
     parameter int    ADDR_WIDTH         = `DTCM_ADDR_WIDTH,  // 字节地址宽度（默认 16 位 = 64 KB）
@@ -38,6 +39,7 @@ module dtcm_wrapper #(
     input  wire [ADDR_WIDTH-1:0]             dtcm_waddr_i,   // LSU 写字节地址
     input  wire [DATA_WIDTH-1:0]             dtcm_wdata_i,   // LSU 写数据
     output wire                              dtcm_gnt_o,     // LSU 授权信号（恒为 1'b1）
+    output wire                              dtcm_axi_rd_busy_o, // AXI 后门读待发标志（纯寄存器输出）
 
     // ---------------- AXI4-Full 从端后门写通道 ----------------
     input  wire [C_S_AXI_ID_WIDTH-1:0]       S_AXI_AWID,     // 写地址 ID
@@ -226,12 +228,14 @@ module dtcm_wrapper #(
 
     assign core_rword    = dtcm_raddr_i[ADDR_WIDTH-1:ADDR_LSB];
     assign core_wword    = dtcm_waddr_i[ADDR_WIDTH-1:ADDR_LSB];
-    assign raw_hit_d     = dtcm_re_i && dtcm_we_i && (core_rword == core_wword);
+    // 只要同拍写使能有效且读写字地址匹配即触发 RAW 旁路，解耦对 dtcm_re_i 的依赖
+    assign raw_hit_d     = dtcm_we_i && (core_rword == core_wword);
 
     assign ar_ready_comb = (r_state_q == R_IDLE);
-    // 仅当 AXI 有待发拍、上一拍未发出且 LSU 不读时授权 AXI 读（仅驱动单比特 axi_rd_issued_q）
+    // 仅当 AXI 有待发拍、上一拍未发出且 LSU 不读时授权 AXI 读
     assign axi_rd_grant  = axi_rd_want_q && !axi_rd_issued_q && !dtcm_re_i;
-    assign ram_raddr     = dtcm_re_i ? dtcm_raddr_i : ar_addr_q;
+    // 默认投机读内核地址，仅在 AXI 获授权拍切换至 ar_addr_q，彻底移除提前读使能对 BRAM 地址的依赖
+    assign ram_raddr     = axi_rd_grant ? ar_addr_q : dtcm_raddr_i;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -323,8 +327,9 @@ module dtcm_wrapper #(
         end
     end
 
-    assign dtcm_rdata_o  = dtcm_rdata_mux;
-    assign dtcm_rvalid_o = dtcm_rvalid_q;
+    assign dtcm_rdata_o       = dtcm_rdata_mux;
+    assign dtcm_rvalid_o      = dtcm_rvalid_q;
+    assign dtcm_axi_rd_busy_o = axi_rd_want_q;
 
     assign S_AXI_ARREADY = ar_ready_comb;
     assign S_AXI_RID     = ar_id_q;
