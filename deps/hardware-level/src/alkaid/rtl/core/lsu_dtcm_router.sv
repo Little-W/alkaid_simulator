@@ -179,9 +179,9 @@ module lsu_dtcm_router #(
     logic [ID_WIDTH-1:0]         dtcm_bid0_q;
     logic [ID_WIDTH-1:0]         dtcm_bid1_q;
 
-    // 跨通路忙状态判定（均由 1-bit 预寄存标志直接组合，单级 LUT3/LUT4 完成）
+    // 跨通路忙状态预寄存标志（零额外周期，将 dtcm_re_o/M_AXI_AWVALID/S_AXI_WREADY 发射判定压至单级 LUT）
     logic axi_busy;
-    logic dtcm_busy;
+    logic dtcm_busy_q;
     logic dtcm_skid_has_data;
     logic dtcm_b_valid;
 
@@ -189,13 +189,12 @@ module lsu_dtcm_router #(
     assign dtcm_b_valid       = dtcm_b_valid_q;
     assign axi_busy           = axi_r_pending_q || axi_w_pending_q ||
                                 axi_w_need_data_q || axi_w_ahead_q;
-    assign dtcm_busy          = dtcm_r_pending_q || dtcm_b_valid_q || dtcm_aw_pend_q;
 
     // 各通路发射允许信号（零额外周期）：
-    //   - axi_w_can_issue：纯寄存器判定（单级 LUT4），彻底移除对 S_AXI_ARVALID 的跨通道依赖，
+    //   - axi_w_can_issue：双比特纯寄存器判定（单级 LUT2），彻底移除对 S_AXI_ARVALID 的跨通道依赖，
     //     避免将 exu_lsu 读路径 RAW 冲突链引入 M_AXI_AWVALID/WVALID 及外部写计数控制
     //   - dtcm_r_can_issue：空闲态下若同拍存在外部 AXI 写（S_AXI_AWVALID && !hit_dtcm_w）则由 DTCM 读避让，
-    //     在保持通用 AXI 跨通路严格互斥且无死锁的同时不增加外部写路径深度
+    //     在保持通用 AXI 跨通路严格互斥且无死锁的同时将组合判定压至单级 LUT5
     //   - axi_r_can_issue：空闲态下若同拍存在 DTCM 写（S_AXI_AWVALID && hit_dtcm_w）则由外部读避让
     logic dtcm_r_can_issue;
     logic dtcm_w_can_issue;
@@ -203,11 +202,10 @@ module lsu_dtcm_router #(
     logic axi_w_can_issue;
 
     assign dtcm_r_can_issue = !axi_busy && !dtcm_r_cnt_q[1] &&
-                              (dtcm_busy || !S_AXI_AWVALID || hit_dtcm_w);
+                              (dtcm_busy_q || !S_AXI_AWVALID || hit_dtcm_w);
     assign dtcm_w_can_issue = !axi_busy && !dtcm_aw_pend_q && !dtcm_b_cnt_q[1];
-    assign axi_w_can_issue  = !dtcm_r_pending_q && !dtcm_b_valid_q &&
-                              !dtcm_aw_pend_q && !axi_w_full_q;
-    assign axi_r_can_issue  = !dtcm_busy && !axi_r_full_q &&
+    assign axi_w_can_issue  = !dtcm_busy_q && !axi_w_full_q;
+    assign axi_r_can_issue  = !dtcm_busy_q && !axi_r_full_q &&
                               (axi_busy || !S_AXI_AWVALID || !hit_dtcm_w);
 
     // ---------------- 读通路控制 ----------------
@@ -353,12 +351,30 @@ module lsu_dtcm_router #(
     assign dtcm_waddr_o = dtcm_waddr_comb;
     assign dtcm_wdata_o = S_AXI_WDATA;
 
+    // 下一拍忙状态预计算（与各独立在途标志严格等价）
+    logic dtcm_r_pending_d;
+    logic dtcm_aw_pend_d;
+    logic dtcm_b_valid_d;
+    logic dtcm_busy_d;
+
+    assign dtcm_r_pending_d  = (dtcm_r_fire && !dtcm_r_retire) ? 1'b1 :
+                               (!dtcm_r_fire && dtcm_r_retire) ? (dtcm_r_cnt_q != 2'd1) :
+                               dtcm_r_pending_q;
+    assign dtcm_aw_pend_d    = dtcm_aw_only_accept ? 1'b1 :
+                               (dtcm_w_from_pend_req && dtcm_gnt_i) ? 1'b0 :
+                               dtcm_aw_pend_q;
+    assign dtcm_b_valid_d    = (dtcm_b_cnt_q == 2'd0) ? dtcm_w_fire :
+                               (dtcm_b_cnt_q == 2'd1) ? (dtcm_w_fire || !dtcm_b_retire) :
+                               1'b1;
+    assign dtcm_busy_d       = dtcm_r_pending_d || dtcm_b_valid_d || dtcm_aw_pend_d;
+
     // 时序状态更新
     logic [ID_WIDTH-1:0] dtcm_w_bid_in;
     assign dtcm_w_bid_in = dtcm_aw_pend_q ? dtcm_aw_id_q : S_AXI_AWID;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
+            dtcm_busy_q           <= 1'b0;
             axi_r_cnt_q           <= 3'd0;
             axi_r_pending_q       <= 1'b0;
             axi_r_full_q          <= 1'b0;
@@ -385,6 +401,8 @@ module lsu_dtcm_router #(
             dtcm_bid0_q           <= {ID_WIDTH{1'b0}};
             dtcm_bid1_q           <= {ID_WIDTH{1'b0}};
         end else begin
+            dtcm_busy_q <= dtcm_busy_d;
+
             // 外部 AXI 读在途计数与 1-bit 非零/满标志
             case ({axi_ar_fire, axi_r_last_fire})
                 2'b10: begin

@@ -269,35 +269,68 @@ module dispatch_pipe #(
     function automatic logic [`CSR_READ_SEL_WIDTH-1:0] encode_csr_read_sel(
         input logic [`CSR_ADDR_WIDTH-1:0] csr_addr
     );
+        logic [7:0]                   hi;
+        logic [3:0]                   lo;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_30;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_34;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_f1;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_b0;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_b8;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_c0;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_c8;
+        logic [`CSR_READ_SEL_WIDTH-1:0] sel_32;
         begin
-            case (csr_addr)
-                `CSR_MCYCLE:        encode_csr_read_sel = `CSR_READ_MCYCLE;
-                `CSR_MCYCLEH:       encode_csr_read_sel = `CSR_READ_MCYCLEH;
-                `CSR_CYCLE:         encode_csr_read_sel = `CSR_READ_CYCLE;
-                `CSR_CYCLEH:        encode_csr_read_sel = `CSR_READ_CYCLEH;
-                `CSR_MINSTRET:      encode_csr_read_sel = `CSR_READ_MINSTRET;
-                `CSR_MINSTRETH:     encode_csr_read_sel = `CSR_READ_MINSTRETH;
-                `CSR_MTVEC:         encode_csr_read_sel = `CSR_READ_MTVEC;
-                `CSR_MCAUSE:        encode_csr_read_sel = `CSR_READ_MCAUSE;
-                `CSR_MEPC:          encode_csr_read_sel = `CSR_READ_MEPC;
-                `CSR_MIE:           encode_csr_read_sel = `CSR_READ_MIE;
-                `CSR_MSTATUS:       encode_csr_read_sel = `CSR_READ_MSTATUS;
-                `CSR_MSCRATCH:      encode_csr_read_sel = `CSR_READ_MSCRATCH;
-                `CSR_MVENDORID:     encode_csr_read_sel = `CSR_READ_MVENDORID;
-                `CSR_MARCHID:       encode_csr_read_sel = `CSR_READ_MARCHID;
-                `CSR_MIMPID:        encode_csr_read_sel = `CSR_READ_MIMPID;
-                `CSR_MHARTID:       encode_csr_read_sel = `CSR_READ_MHARTID;
-                `CSR_MISA:          encode_csr_read_sel = `CSR_READ_MISA;
-                `CSR_MEDELEG:       encode_csr_read_sel = `CSR_READ_MEDELEG;
-                `CSR_MIDELEG:       encode_csr_read_sel = `CSR_READ_MIDELEG;
-                `CSR_MIP:           encode_csr_read_sel = `CSR_READ_MIP;
-                `CSR_MTVAL:         encode_csr_read_sel = `CSR_READ_MTVAL;
-                `CSR_MCOUNTEREN:    encode_csr_read_sel = `CSR_READ_MCOUNTEREN;
-                `CSR_MCOUNTINHIBIT: encode_csr_read_sel = `CSR_READ_MCOUNTINHIBIT;
-                `CSR_TIME:          encode_csr_read_sel = `CSR_READ_TIME;
-                `CSR_TIMEH:         encode_csr_read_sel = `CSR_READ_TIMEH;
-                default:            encode_csr_read_sel = `CSR_READ_NONE;
+            // 按高 8 位地址组与低 4 位偏移两级并行译码，压缩 12 位扁平 case 的优先级链深度
+            hi = csr_addr[11:4];
+            lo = csr_addr[3:0];
+
+            case (lo)
+                4'h0:    sel_30 = `CSR_READ_MSTATUS;
+                4'h1:    sel_30 = `CSR_READ_MISA;
+                4'h2:    sel_30 = `CSR_READ_MEDELEG;
+                4'h3:    sel_30 = `CSR_READ_MIDELEG;
+                4'h4:    sel_30 = `CSR_READ_MIE;
+                4'h5:    sel_30 = `CSR_READ_MTVEC;
+                4'h6:    sel_30 = `CSR_READ_MCOUNTEREN;
+                default: sel_30 = `CSR_READ_NONE;
             endcase
+
+            case (lo)
+                4'h0:    sel_34 = `CSR_READ_MSCRATCH;
+                4'h1:    sel_34 = `CSR_READ_MEPC;
+                4'h2:    sel_34 = `CSR_READ_MCAUSE;
+                4'h3:    sel_34 = `CSR_READ_MTVAL;
+                4'h4:    sel_34 = `CSR_READ_MIP;
+                default: sel_34 = `CSR_READ_NONE;
+            endcase
+
+            case (lo)
+                4'h1:    sel_f1 = `CSR_READ_MVENDORID;
+                4'h2:    sel_f1 = `CSR_READ_MARCHID;
+                4'h3:    sel_f1 = `CSR_READ_MIMPID;
+                4'h4:    sel_f1 = `CSR_READ_MHARTID;
+                default: sel_f1 = `CSR_READ_NONE;
+            endcase
+
+            sel_b0 = (lo == 4'h0) ? `CSR_READ_MCYCLE :
+                     (lo == 4'h2) ? `CSR_READ_MINSTRET : `CSR_READ_NONE;
+            sel_b8 = (lo == 4'h0) ? `CSR_READ_MCYCLEH :
+                     (lo == 4'h2) ? `CSR_READ_MINSTRETH : `CSR_READ_NONE;
+            sel_c0 = (lo == 4'h0) ? `CSR_READ_CYCLE :
+                     (lo == 4'h1) ? `CSR_READ_TIME : `CSR_READ_NONE;
+            sel_c8 = (lo == 4'h0) ? `CSR_READ_CYCLEH :
+                     (lo == 4'h1) ? `CSR_READ_TIMEH : `CSR_READ_NONE;
+            sel_32 = (lo == 4'h0) ? `CSR_READ_MCOUNTINHIBIT : `CSR_READ_NONE;
+
+            encode_csr_read_sel =
+                ({`CSR_READ_SEL_WIDTH{hi == 8'h30}} & sel_30) |
+                ({`CSR_READ_SEL_WIDTH{hi == 8'h32}} & sel_32) |
+                ({`CSR_READ_SEL_WIDTH{hi == 8'h34}} & sel_34) |
+                ({`CSR_READ_SEL_WIDTH{hi == 8'hB0}} & sel_b0) |
+                ({`CSR_READ_SEL_WIDTH{hi == 8'hB8}} & sel_b8) |
+                ({`CSR_READ_SEL_WIDTH{hi == 8'hC0}} & sel_c0) |
+                ({`CSR_READ_SEL_WIDTH{hi == 8'hC8}} & sel_c8) |
+                ({`CSR_READ_SEL_WIDTH{hi == 8'hF1}} & sel_f1);
         end
     endfunction
 

@@ -14,7 +14,7 @@
 //   3. RAM 读端口在内核 IFU 直连读与 AXI4 后门读之间进行 2:1 仲裁：
 //      默认 IFU 优先，同时配备 2-bit 防饥饿计数器，保证 AXI 后门读不会被持续饿死
 //   4. IFU 读响应 itcm_rvalid_o 严格为 (itcm_req_i && itcm_gnt_o) 寄存一拍；
-//      AXI 后门读使用 1 项输出保持寄存器锁存数据，确保 S_AXI_RVALID 稳定至 S_AXI_RREADY
+//      AXI 后门读将地址/计数推进后移至寄存态 axi_rd_issued_q 阶段，解耦 itcm_req_i 关键路径
 // ============================================================================
 module itcm_wrapper #(
     parameter int    ADDR_WIDTH         = `ITCM_ADDR_WIDTH,  // 字节地址宽度（默认 15 位 = 32 KB）
@@ -188,14 +188,13 @@ module itcm_wrapper #(
     logic [7:0]                      ar_beat_cnt_q;
     // 两段进位选择低 8 位和，缩短读突发地址递增进位链
     wire  [8:0]                      ar_addr_lo_sum = {1'b0, ar_addr_q[7:0]} + {5'd0, ar_step_q};
-    logic                            ar_issue_done_q;
 
     // 防饥饿计数：当 AXI 等待读且 IFU 占用读端口时递增，达到阈值后强制让出 1 拍给 AXI
     logic [1:0]                      axi_rd_wait_cnt_q;
 
-    // AXI 读流水标志与 1 项输出保持寄存器
+    // AXI 读请求待发标志、已发流水标志与 1 项输出保持寄存器
+    logic                            axi_rd_want_q;
     logic                            axi_rd_issued_q;
-    logic                            axi_rd_last_q;
     logic                            r_hold_valid_q;
     logic [DATA_WIDTH-1:0]           r_hold_data_q;
     logic                            r_hold_last_q;
@@ -204,7 +203,7 @@ module itcm_wrapper #(
     logic                            itcm_rvalid_q;
 
     logic                            ar_ready_comb;
-    logic                            axi_rd_want;
+    logic                            axi_rd_ready;
     logic                            axi_rd_force;
     logic                            axi_rd_grant;
     logic                            itcm_gnt_comb;
@@ -212,11 +211,10 @@ module itcm_wrapper #(
     wire  [DATA_WIDTH-1:0]           ram_rdata;
 
     assign ar_ready_comb = (r_state_q == R_IDLE);
-    assign axi_rd_want   = (r_state_q == R_ACTIVE) && !ar_issue_done_q
-                           && !axi_rd_issued_q && !r_hold_valid_q;
+    assign axi_rd_ready  = axi_rd_want_q && !axi_rd_issued_q;
     assign axi_rd_force  = (axi_rd_wait_cnt_q >= 2'd2);
-    assign axi_rd_grant  = axi_rd_want && (!itcm_req_i || axi_rd_force);
-    assign itcm_gnt_comb = !(axi_rd_want && axi_rd_force);
+    assign axi_rd_grant  = axi_rd_ready && (!itcm_req_i || axi_rd_force);
+    assign itcm_gnt_comb = !(axi_rd_ready && axi_rd_force);
     assign ram_raddr     = axi_rd_grant ? ar_addr_q : itcm_addr_i;
 
     always_ff @(posedge clk or negedge rst_n) begin
@@ -228,10 +226,9 @@ module itcm_wrapper #(
             ar_step_q         <= 4'd0;
             ar_burst_q        <= 2'd0;
             ar_beat_cnt_q     <= 8'd0;
-            ar_issue_done_q   <= 1'b0;
             axi_rd_wait_cnt_q <= 2'd0;
+            axi_rd_want_q     <= 1'b0;
             axi_rd_issued_q   <= 1'b0;
-            axi_rd_last_q     <= 1'b0;
             r_hold_valid_q    <= 1'b0;
             r_hold_data_q     <= '0;
             r_hold_last_q     <= 1'b0;
@@ -240,60 +237,55 @@ module itcm_wrapper #(
             // IFU 读有效严格为授权请求寄存一拍
             itcm_rvalid_q <= itcm_req_i && itcm_gnt_comb;
 
-            // 捕获上一拍发出的 AXI 读返回数据至 1 项保持寄存器
+            // 单比特记录本拍 AXI 读是否发出，解耦 itcm_req_i 到多比特地址/计数寄存器 CE
+            axi_rd_issued_q <= axi_rd_grant;
+
+            // 下一拍（axi_rd_issued_q 为寄存态）捕获 RAM 返回数据并推进突发地址与拍计数
             if (axi_rd_issued_q) begin
-                axi_rd_issued_q <= 1'b0;
-                r_hold_valid_q  <= 1'b1;
-                r_hold_data_q   <= ram_rdata;
-                r_hold_last_q   <= axi_rd_last_q;
+                axi_rd_want_q  <= 1'b0;
+                r_hold_valid_q <= 1'b1;
+                r_hold_data_q  <= ram_rdata;
+                r_hold_last_q  <= (ar_beat_cnt_q == ar_len_q);
+                if (ar_beat_cnt_q != ar_len_q) begin
+                    ar_beat_cnt_q <= ar_beat_cnt_q + 8'd1;
+                    if (ar_burst_q != AXI_BURST_FIXED) begin
+                        ar_addr_q <= {
+                            (ar_addr_lo_sum[8] ? (ar_addr_q[ADDR_WIDTH-1:8] + {{(ADDR_WIDTH-9){1'b0}}, 1'b1})
+                                               : ar_addr_q[ADDR_WIDTH-1:8]),
+                            ar_addr_lo_sum[7:0]
+                        };
+                    end
+                end
             end else if (r_hold_valid_q && S_AXI_RREADY) begin
-                r_hold_valid_q  <= 1'b0;
+                r_hold_valid_q <= 1'b0;
+                if (!r_hold_last_q) begin
+                    axi_rd_want_q <= 1'b1;
+                end
             end
 
             // 防饥饿计数器更新
-            if (axi_rd_grant) begin
+            if (axi_rd_issued_q || !axi_rd_want_q) begin
                 axi_rd_wait_cnt_q <= 2'd0;
-            end else if (axi_rd_want && itcm_req_i) begin
-                if (axi_rd_wait_cnt_q != 2'd3) begin
-                    axi_rd_wait_cnt_q <= axi_rd_wait_cnt_q + 2'd1;
-                end
-            end else if (!axi_rd_want) begin
-                axi_rd_wait_cnt_q <= 2'd0;
+            end else if (itcm_req_i && !axi_rd_force) begin
+                axi_rd_wait_cnt_q <= axi_rd_wait_cnt_q + 2'd1;
             end
 
-            // AXI 读通道主状态机
+            // AXI 读通道主状态机（与 itcm_req_i 完全解耦）
             case (r_state_q)
                 R_IDLE: begin
                     if (S_AXI_ARVALID) begin
-                        ar_id_q         <= S_AXI_ARID;
-                        ar_addr_q       <= S_AXI_ARADDR[ADDR_WIDTH-1:0];
-                        ar_len_q        <= S_AXI_ARLEN;
-                        ar_step_q       <= (4'd1 << S_AXI_ARSIZE[1:0]);
-                        ar_burst_q      <= S_AXI_ARBURST;
-                        ar_beat_cnt_q   <= 8'd0;
-                        ar_issue_done_q <= 1'b0;
-                        r_state_q       <= R_ACTIVE;
+                        ar_id_q       <= S_AXI_ARID;
+                        ar_addr_q     <= S_AXI_ARADDR[ADDR_WIDTH-1:0];
+                        ar_len_q      <= S_AXI_ARLEN;
+                        ar_step_q     <= (4'd1 << S_AXI_ARSIZE[1:0]);
+                        ar_burst_q    <= S_AXI_ARBURST;
+                        ar_beat_cnt_q <= 8'd0;
+                        axi_rd_want_q <= 1'b1;
+                        r_state_q     <= R_ACTIVE;
                     end
                 end
 
                 R_ACTIVE: begin
-                    if (axi_rd_grant) begin
-                        axi_rd_issued_q <= 1'b1;
-                        axi_rd_last_q   <= (ar_beat_cnt_q == ar_len_q);
-                        if (ar_beat_cnt_q == ar_len_q) begin
-                            ar_issue_done_q <= 1'b1;
-                        end else begin
-                            ar_beat_cnt_q <= ar_beat_cnt_q + 8'd1;
-                            if (ar_burst_q != AXI_BURST_FIXED) begin
-                                ar_addr_q <= {
-                                    (ar_addr_lo_sum[8] ? (ar_addr_q[ADDR_WIDTH-1:8] + {{(ADDR_WIDTH-9){1'b0}}, 1'b1})
-                                                       : ar_addr_q[ADDR_WIDTH-1:8]),
-                                    ar_addr_lo_sum[7:0]
-                                };
-                            end
-                        end
-                    end
-
                     // 末拍数据被 AXI 主端握手接收后返回空闲态
                     if (r_hold_valid_q && S_AXI_RREADY && r_hold_last_q) begin
                         r_state_q <= R_IDLE;

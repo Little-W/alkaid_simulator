@@ -395,8 +395,10 @@ module hdu #(
 
     assign rs1_dep_valid_o     = rs1_raw_base;
     assign rs2_dep_valid_o     = rs2_raw_base;
-    assign rs1_dep_id_o        = rs1_raw_base ? rs1_latest_id : {`COMMIT_ID_WIDTH{1'b0}};
-    assign rs2_dep_id_o        = rs2_raw_base ? rs2_latest_id : {`COMMIT_ID_WIDTH{1'b0}};
+    // 依赖编号直接输出寄存后的最新提交编号，由各消费端通过 rs*_dep_valid_o 或
+    // agu_forward_candidate_op1_o 门控，避免 lsu_bypass_commit_same 串入 AGU 基址选择
+    assign rs1_dep_id_o        = rs1_latest_id;
+    assign rs2_dep_id_o        = rs2_latest_id;
     assign rs1_dep_has_older_o = 1'b0;
     assign rs2_dep_has_older_o = 1'b0;
 

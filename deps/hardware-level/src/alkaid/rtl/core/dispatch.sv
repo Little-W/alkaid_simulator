@@ -815,20 +815,39 @@ module dispatch #(
         commit_wait_wakeup && (wait_rs2_dep_id == commit_id_i);
     // 直接并行汇总 EXU 旁路唤醒匹配，避免经 2-bit 编码的 wait_bypass_src_op* 串入 wait_ready/stall
     logic wait_rs1_exu_wakeup;
-    // 将 LSU 热旁路唤醒拆分为无热旁路/有热旁路两条并行分支，晚级再由 lsu_hot_bypass_valid_local 选择
-    logic [`COMMIT_ID_WIDTH-1:0] lsu_bypass_prior_commit_id;
-    assign lsu_bypass_prior_commit_id =
-        exu_lsu_dtcm_bypass_valid_q ?
-        exu_lsu_dtcm_bypass_commit_id_q :
-        exu_lsu_normal_bypass_commit_id_q;
-    logic wait_rs1_lsu_prior_match;
-    logic wait_rs2_lsu_prior_match;
+    // 将 ALU、已寄存 LSU（DTCM/普通）与 MUL 旁路合并为 4-bit 唤醒掩码，
+    // 供 wait_rs1/wait_rs2 按 2-bit dep_id 并行查表，并将 wait_valid_live 留在末级与门
+    logic [AGU_FORWARD_DEPTH-1:0] exu_wakeup_no_hot_oh;
+    logic [AGU_FORWARD_DEPTH-1:0] wait_rs1_wakeup_no_hot_oh;
+    logic [AGU_FORWARD_DEPTH-1:0] wait_rs2_wakeup_no_hot_oh;
+    logic wait_rs1_agu_en;
+    logic wait_rs1_commit_en;
+    assign wait_rs1_agu_en    = (PIPELINE_STAGES != 3) && wait_is_mem_inst && wait_rs1_re;
+    assign wait_rs1_commit_en = ((PIPELINE_STAGES == 3) || !wait_is_mem_inst) && commit_wait_wakeup;
+    always_comb begin
+        for (int wk_id = 0; wk_id < AGU_FORWARD_DEPTH; wk_id = wk_id + 1) begin
+            logic [`COMMIT_ID_WIDTH-1:0] wk_id_u;
+            logic                        wk_commit_hit;
+            wk_id_u       = wk_id[`COMMIT_ID_WIDTH-1:0];
+            wk_commit_hit = (commit_id_i == wk_id_u);
+            exu_wakeup_no_hot_oh[wk_id] =
+                (exu_alu_bypass_valid_i && (exu_alu_bypass_commit_id_i == wk_id_u)) ||
+                (exu_lsu_dtcm_bypass_valid_q && (exu_lsu_dtcm_bypass_commit_id_q == wk_id_u)) ||
+                (!exu_lsu_dtcm_bypass_valid_q && exu_lsu_normal_bypass_valid_q &&
+                 (exu_lsu_normal_bypass_commit_id_q == wk_id_u)) ||
+                (exu_mul_bypass_valid_timing && (exu_mul_bypass_commit_id_timing == wk_id_u));
+            wait_rs1_wakeup_no_hot_oh[wk_id] =
+                (wait_exu_bypass_allowed && exu_wakeup_no_hot_oh[wk_id]) ||
+                (wait_rs1_agu_en && agu_forward_valid_live[wk_id]) ||
+                (wait_rs1_commit_en && wk_commit_hit);
+            wait_rs2_wakeup_no_hot_oh[wk_id] =
+                (wait_exu_bypass_allowed && exu_wakeup_no_hot_oh[wk_id]) ||
+                (commit_wait_wakeup && wk_commit_hit);
+        end
+    end
+
     logic wait_rs1_lsu_hot_match;
     logic wait_rs2_lsu_hot_match;
-    assign wait_rs1_lsu_prior_match =
-        lsu_bypass_prior_valid && (wait_rs1_dep_id == lsu_bypass_prior_commit_id);
-    assign wait_rs2_lsu_prior_match =
-        lsu_bypass_prior_valid && (wait_rs2_dep_id == lsu_bypass_prior_commit_id);
     assign wait_rs1_lsu_hot_match =
         !lsu_bypass_prior_valid && (wait_rs1_dep_id == commit_id_o);
     assign wait_rs2_lsu_hot_match =
@@ -839,15 +858,9 @@ module dispatch #(
     logic wait_rs1_exu_wakeup_if_hot;
     logic wait_rs2_exu_wakeup_if_hot;
     assign wait_rs1_exu_wakeup_no_hot =
-        wait_exu_bypass_allowed &&
-        ((exu_alu_bypass_valid_i && (wait_rs1_dep_id == exu_alu_bypass_commit_id_i)) ||
-         wait_rs1_lsu_prior_match ||
-         (exu_mul_bypass_valid_timing && (wait_rs1_dep_id == exu_mul_bypass_commit_id_timing)));
+        wait_exu_bypass_allowed && exu_wakeup_no_hot_oh[wait_rs1_dep_id];
     assign wait_rs2_exu_wakeup_no_hot =
-        wait_exu_bypass_allowed &&
-        ((exu_alu_bypass_valid_i && (wait_rs2_dep_id == exu_alu_bypass_commit_id_i)) ||
-         wait_rs2_lsu_prior_match ||
-         (exu_mul_bypass_valid_timing && (wait_rs2_dep_id == exu_mul_bypass_commit_id_timing)));
+        wait_exu_bypass_allowed && exu_wakeup_no_hot_oh[wait_rs2_dep_id];
     assign wait_rs1_exu_wakeup_if_hot =
         wait_rs1_exu_wakeup_no_hot || (wait_exu_bypass_allowed && wait_rs1_lsu_hot_match);
     assign wait_rs2_exu_wakeup_if_hot =
@@ -864,19 +877,13 @@ module dispatch #(
     logic wait_rs1_ready_if_hot;
     logic wait_rs2_ready_if_hot;
     assign wait_rs1_ready_no_hot = wait_rs1_ready ||
-                                   wait_rs1_exu_wakeup_no_hot ||
-                                   wait_rs1_agu_bypass_hold_now ||
-                                   stage3_wait_rs1_commit_now;
+                                   wait_rs1_wakeup_no_hot_oh[wait_rs1_dep_id];
     assign wait_rs2_ready_no_hot = wait_rs2_ready ||
-                                   wait_rs2_exu_wakeup_no_hot ||
-                                   stage3_wait_rs2_commit_now;
-    assign wait_rs1_ready_if_hot = wait_rs1_ready ||
-                                   wait_rs1_exu_wakeup_if_hot ||
-                                   wait_rs1_agu_bypass_hold_now ||
-                                   stage3_wait_rs1_commit_now;
-    assign wait_rs2_ready_if_hot = wait_rs2_ready ||
-                                   wait_rs2_exu_wakeup_if_hot ||
-                                   stage3_wait_rs2_commit_now;
+                                   wait_rs2_wakeup_no_hot_oh[wait_rs2_dep_id];
+    assign wait_rs1_ready_if_hot = wait_rs1_ready_no_hot ||
+                                   (wait_exu_bypass_allowed && wait_rs1_lsu_hot_match);
+    assign wait_rs2_ready_if_hot = wait_rs2_ready_no_hot ||
+                                   (wait_exu_bypass_allowed && wait_rs2_lsu_hot_match);
 
     logic wait_rs1_ready_fast;
     assign wait_rs1_ready_fast =
@@ -888,10 +895,12 @@ module dispatch #(
     assign wait_rs1_rdata_fast =
         stage3_wait_rs1_commit_now ? commit_reg_wdata_i : wait_rs1_rdata;
     logic [`BUS_ADDR_WIDTH-1:0] wait_rs1_rdata_mem_fast;
+    // P4/P5 等待槽访存指令在 rs1 未就绪时仅能经 AGU 早期转发唤醒，直接以 !wait_rs1_ready
+    // 选择转发基址，将 wait_valid_live 与 agu_forward_valid_live 移出 32 位地址加法器前级
     assign wait_rs1_rdata_mem_fast =
         ((PIPELINE_STAGES == 3) && stage3_wait_rs1_commit_now) ?
             commit_reg_wdata_i[`BUS_ADDR_WIDTH-1:0] :
-        wait_rs1_agu_bypass_hold_now ?
+        ((PIPELINE_STAGES != 3) && !wait_rs1_ready) ?
             agu_forward_data[wait_rs1_dep_id] :
             wait_rs1_rdata[`BUS_ADDR_WIDTH-1:0];
     logic [`BUS_ADDR_WIDTH-1:0] wait_mem_addr_sum;
@@ -949,7 +958,7 @@ module dispatch #(
     logic wait_struct_blocked;
     assign wait_struct_blocked = wait_ready && wait_reg_we && hdu_fifo_full;
     logic issue_wait_pre;
-    assign issue_wait_pre = wait_ready && !wait_struct_blocked;
+    assign issue_wait_pre = wait_ready && !(wait_reg_we && hdu_fifo_full);
     logic current_rs1_dep_blocked;
     assign current_rs1_dep_blocked = hdu_rs1_dep_blocked;
     logic current_rs2_dep_blocked;
@@ -1954,8 +1963,9 @@ module dispatch #(
                 wait_is_load &&
                 !wait_hot_misaligned &&
                 !(ENABLE_A && wait_dec_info_bus[`DECINFO_MEM_AMO]);
+            // P4/P5 等待槽读指令在 rs1 未就绪时仅由 AGU 转发唤醒，直接以 !wait_rs1_ready 选择热缓存候选
             logic wait_hot_fwd_selected;
-            assign wait_hot_fwd_selected = wait_rs1_agu_bypass_hold_now;
+            assign wait_hot_fwd_selected = (PIPELINE_STAGES != 3) && !wait_rs1_ready;
             logic wait_hot_load_candidate_selected;
             assign wait_hot_load_candidate_selected =
                 wait_hot_fwd_selected ?
